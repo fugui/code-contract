@@ -773,6 +773,9 @@ func (s *ReplayScheduler) RediffTask(
 		"extra_ignore_paths": task.ExtraIgnorePaths,
 	})
 
+	hydrated := []models.ReplayTask{task}
+	hydrateReplayTasks(ctx, s.db, hydrated)
+	task = hydrated[0]
 	return &task, nil
 }
 
@@ -785,6 +788,9 @@ func (s *ReplayScheduler) GetTask(ctx context.Context, taskID uint64, userID uin
 	if task.OwnerID != userID && !isAdmin {
 		return nil, errors.New("403 Forbidden")
 	}
+	hydrated := []models.ReplayTask{task}
+	hydrateReplayTasks(ctx, s.db, hydrated)
+	task = hydrated[0]
 	return &task, nil
 }
 
@@ -831,6 +837,7 @@ func (s *ReplayScheduler) ListTasks(ctx context.Context, query ReplayTaskListQue
 	if err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&items).Error; err != nil {
 		return nil, 0, err
 	}
+	hydrateReplayTasks(ctx, s.db, items)
 	return items, total, nil
 }
 
@@ -876,6 +883,7 @@ func (s *ReplayScheduler) ListItems(ctx context.Context, taskID uint64, query Re
 	if err := db.Order("seq_no ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&items).Error; err != nil {
 		return nil, 0, err
 	}
+	hydrateReplayItems(ctx, s.db, items)
 	return items, total, nil
 }
 
@@ -892,6 +900,9 @@ func (s *ReplayScheduler) GetItem(ctx context.Context, taskID, itemID uint64, us
 	if task.OwnerID != userID && !isAdmin {
 		return nil, errors.New("403 Forbidden")
 	}
+	hydrated := []models.ReplayItem{item}
+	hydrateReplayItems(ctx, s.db, hydrated)
+	item = hydrated[0]
 	return &item, nil
 }
 

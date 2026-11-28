@@ -6,10 +6,17 @@ import { useModuleUser } from '../../context/ModuleUserContext';
 import * as replayApi from '../../api/replay';
 import * as trafficApi from '../../api/traffic';
 import * as agentApi from '../../api/agent';
-import type { ReplayTask, RecordingSession, Process } from '../../types';
+import type { CSGReplayStrategy, ReplayTask, RecordingSession, Process } from '../../types';
 import { ReplayTaskTable } from './ReplayTaskTable';
 import { ReplayTaskCreatorModal } from './ReplayTaskCreatorModal';
 import { ReplayReportDrawer } from './ReplayReportDrawer';
+
+const VALID_CSG_STRATEGIES: ReadonlySet<CSGReplayStrategy> = new Set([
+  'PASSTHROUGH',
+  'CLIENT_INJECT',
+  'PUB_STUB',
+  'MOCK_SERVER',
+]);
 
 export const ReplayWorkbenchPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -23,6 +30,11 @@ export const ReplayWorkbenchPage: React.FC = () => {
 
   const urlStatus = searchParams.get('status') || '';
   const urlSessionId = searchParams.get('session_id') || '';
+  const urlAgentId = searchParams.get('agent_id') || '';
+  const urlArchProcessId = searchParams.get('arch_process_id') || '';
+  const urlTargetProcessId = searchParams.get('target_process_id') || '';
+  const urlStrategyRaw = (searchParams.get('strategy') || '') as CSGReplayStrategy;
+  const urlStrategy = VALID_CSG_STRATEGIES.has(urlStrategyRaw) ? urlStrategyRaw : undefined;
 
   const [tasks, setTasks] = useState<ReplayTask[]>([]);
   const [totalTasks, setTotalTasks] = useState(0);
@@ -37,16 +49,18 @@ export const ReplayWorkbenchPage: React.FC = () => {
   const [selectedTask, setSelectedTask] = useState<ReplayTask | null>(null);
 
   useEffect(() => {
-    if (searchParams.get('auto_create') === '1') {
+    if (searchParams.get('auto_create') === '1' || (urlAgentId && urlArchProcessId && urlStrategy)) {
       setCreatorModalOpen(true);
     }
-  }, [searchParams]);
+  }, [searchParams, urlAgentId, urlArchProcessId, urlStrategy]);
 
   const loadTasks = useCallback(async () => {
     setLoading(true);
     try {
       const res = await replayApi.listReplayTasks({
         session_id: urlSessionId || undefined,
+        agent_id: urlAgentId || undefined,
+        target_process_id: urlTargetProcessId || undefined,
         result_status: urlStatus || undefined,
         page,
         page_size: pageSize,
@@ -58,11 +72,23 @@ export const ReplayWorkbenchPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [urlSessionId, urlStatus, page, pageSize, toast]);
+  }, [urlSessionId, urlAgentId, urlTargetProcessId, urlStatus, page, pageSize, toast]);
 
   useEffect(() => {
     void loadTasks();
   }, [loadTasks]);
+
+  // 当列表中存在进行中任务时按 3s 周期自动刷新
+  useEffect(() => {
+    const hasRunning = tasks.some(
+      (t) => t.lifecycle_state === 'PENDING' || t.lifecycle_state === 'ARMED' || t.lifecycle_state === 'INJECTING'
+    );
+    if (!hasRunning) return;
+    const timer = window.setInterval(() => {
+      void loadTasks();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [tasks, loadTasks]);
 
   // 加载可重放素材批次与目标进程
   useEffect(() => {
@@ -175,6 +201,10 @@ export const ReplayWorkbenchPage: React.FC = () => {
         processes={processes}
         onSuccess={() => void loadTasks()}
         defaultSessionId={urlSessionId}
+        defaultAgentId={urlAgentId}
+        defaultArchProcessId={urlArchProcessId}
+        defaultTargetProcessId={urlTargetProcessId}
+        defaultStrategy={urlStrategy}
       />
 
       {/* 双层 Diff 回归报告抽屉 */}

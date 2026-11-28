@@ -8,13 +8,19 @@ export interface FieldDiff {
 }
 
 export interface MockTraceEvent {
+  record_id?: number | string;
+  seq_no?: number;
   sno: string;
   service_name: string;
   operation: string;
-  hit_kind: 'EXACT_HASH' | 'ORDER_FALLBACK' | 'MISS';
+  tier?: string;
+  hit_kind: 'EXACT_HASH' | 'ORDER_FALLBACK' | 'MISS' | string;
   healed_fields?: string[];
   is_miss: boolean;
+  hit?: boolean;
   peer_addr?: string;
+  error_message?: string;
+  timestamp_ns?: number;
 }
 
 export type CSGReplayStrategy =
@@ -52,10 +58,13 @@ export interface ReplayTask {
   id: string;
   task_no: string;
   name: string;
-  session_id: string;
-  source_process_id: string;
-  target_process_id: string;
-  agent_id: string;
+  trigger_source?: string;
+  session_id?: string | number | null;
+  golden_suite_id?: string | number | null;
+  arch_process_id?: string | number;
+  source_process_id?: string | number | null;
+  target_process_id?: string | number | null;
+  agent_id: string | number;
   lifecycle_state: 'PENDING' | 'ARMED' | 'INJECTING' | 'COMPLETED' | 'CANCELLED' | 'FAILED';
   result_status: 'PASS' | 'FAILED' | 'MOCK_MISS' | 'TIMEOUT' | 'ERROR';
   total_requests: number;
@@ -64,6 +73,9 @@ export interface ReplayTask {
   mock_miss_requests: number;
   timeout_requests: number;
   error_requests: number;
+  mock_hit_count?: number;
+  mock_miss_count?: number;
+  violation_count?: number;
   extra_ignore_paths?: string[];
   mock_events?: MockTraceEvent[];
   csg_strategy?: CSGReplayStrategy;
@@ -76,17 +88,22 @@ export interface ReplayTask {
 export interface ReplayItem {
   id: string;
   task_id: string;
-  record_id: string;
+  record_id?: string | number;
+  suite_item_id?: string | number;
+  seq_no?: number;
   sno: string;
   service_name: string;
   operation: string;
   result_status: 'PASS' | 'FAILED' | 'MOCK_MISS' | 'TIMEOUT' | 'ERROR';
+  failed_layer?: number;
   latency_us: number;
   actual_status_code?: number;
   baseline_status_code?: number;
   header_diff_passed: boolean;
   field_diffs?: FieldDiff[];
-  mock_trace?: MockTraceEvent;
+  actual_payload?: Record<string, unknown> | unknown;
+  mock_trace?: MockTraceEvent[] | MockTraceEvent;
+  error_message?: string;
   created_at?: string;
 }
 

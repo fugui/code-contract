@@ -3,14 +3,19 @@ import type { MockTraceEvent } from '../../../types';
 
 export interface MockHitMissTimelineProps {
   mockEvents?: MockTraceEvent[];
-  itemMockTrace?: MockTraceEvent;
+  itemMockTrace?: MockTraceEvent[] | MockTraceEvent;
 }
 
 export const MockHitMissTimeline: React.FC<MockHitMissTimelineProps> = ({
   mockEvents,
   itemMockTrace,
 }) => {
-  const events = itemMockTrace ? [itemMockTrace] : mockEvents ?? [];
+  const itemEvents = Array.isArray(itemMockTrace)
+    ? itemMockTrace
+    : itemMockTrace
+      ? [itemMockTrace]
+      : [];
+  const events = itemEvents.length > 0 ? itemEvents : (mockEvents ?? []);
 
   return (
     <div className="code-anatomy-card">

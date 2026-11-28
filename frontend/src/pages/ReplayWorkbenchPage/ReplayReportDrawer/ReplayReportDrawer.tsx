@@ -135,11 +135,19 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
             </div>
             <div className="code-meta-item">
               <span className="code-meta-label">FAILED 突变:</span>
-              <span className="code-meta-val code-color-danger code-font-mono">{task.failed_requests}</span>
+              <span className="code-meta-val code-color-danger code-font-mono">{task.failed_requests ?? 0}</span>
             </div>
             <div className="code-meta-item">
               <span className="code-meta-label">MOCK_MISS 漏网:</span>
-              <span className="code-meta-val code-color-danger code-font-mono">{task.mock_miss_requests}</span>
+              <span className="code-meta-val code-color-danger code-font-mono">{task.mock_miss_requests ?? 0}</span>
+            </div>
+            <div className="code-meta-item">
+              <span className="code-meta-label">TIMEOUT 超时:</span>
+              <span className="code-meta-val code-color-warning code-font-mono">{task.timeout_requests ?? 0}</span>
+            </div>
+            <div className="code-meta-item">
+              <span className="code-meta-label">ERROR 异常:</span>
+              <span className="code-meta-val code-color-danger code-font-mono">{task.error_requests ?? 0}</span>
             </div>
             {task.csg_strategy && (
               <div className="code-meta-item">
@@ -224,20 +232,46 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
           </div>
 
           {/* 选定条目的双层 Diff 与 Mock 命中详情 */}
-          {(itemDetail?.item || selectedItem) && (
-            <div className="code-replay-item-detail code-mt-md">
-              <HeaderAssertionCard item={itemDetail?.item ?? selectedItem!} />
-              <div className="code-mt-sm">
-                <ProtoFieldDiffTable fieldDiffs={(itemDetail?.item ?? selectedItem!).field_diffs} />
+          {(itemDetail?.item || selectedItem) && (() => {
+            const activeItem = itemDetail?.item ?? selectedItem!;
+            const baselineJson = itemDetail?.baseline_rsp_anatomy?.payload?.decodedJson;
+            const actualJson = itemDetail?.actual_rsp_anatomy?.payload?.decodedJson ?? activeItem.actual_payload;
+            return (
+              <div className="code-replay-item-detail code-mt-md">
+                <HeaderAssertionCard item={activeItem} />
+                <div className="code-mt-sm">
+                  <ProtoFieldDiffTable fieldDiffs={activeItem.field_diffs} />
+                </div>
+                {(baselineJson !== undefined || actualJson !== undefined) && (
+                  <div className="code-anatomy-card code-mt-sm" data-testid="replay-payload-comparison-card">
+                    <div className="code-anatomy-card__header">
+                      <span className="code-anatomy-card__title">基线 vs 实际响应 Payload JSON 对照</span>
+                    </div>
+                    <div className="code-anatomy-card__body" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                      <div>
+                        <div className="code-text-xs code-color-muted code-mb-xs">录制基线应答 (Baseline)</div>
+                        <pre className="code-font-mono code-text-xs" style={{ margin: 0, padding: '8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-secondary)', overflowX: 'auto' }}>
+                          {baselineJson !== undefined ? JSON.stringify(baselineJson, null, 2) : '暂无解码数据'}
+                        </pre>
+                      </div>
+                      <div>
+                        <div className="code-text-xs code-color-muted code-mb-xs">本次重放实测应答 (Actual)</div>
+                        <pre className="code-font-mono code-text-xs" style={{ margin: 0, padding: '8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-secondary)', overflowX: 'auto' }}>
+                          {actualJson !== undefined ? JSON.stringify(actualJson, null, 2) : '暂无解码数据'}
+                        </pre>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                <div className="code-mt-sm">
+                  <MockHitMissTimeline
+                    mockEvents={task.mock_events}
+                    itemMockTrace={activeItem.mock_trace}
+                  />
+                </div>
               </div>
-              <div className="code-mt-sm">
-                <MockHitMissTimeline
-                  mockEvents={task.mock_events}
-                  itemMockTrace={(itemDetail?.item ?? selectedItem!).mock_trace}
-                />
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 离线重算 Diff 浮层 */}
           {rediffModalOpen && (

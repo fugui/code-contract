@@ -1,9 +1,13 @@
 package diff
 
 import (
+	"bytes"
+	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"code-contract/internal/server/decoder"
@@ -11,6 +15,7 @@ import (
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 type evaluatedReplayItem struct {
@@ -129,9 +134,12 @@ func diffHeadersAndPayloads(
 			}
 			return diffResult, fieldDiffs, 1, errMsg
 		}
-		payloadIdentical = string(expMergedPayload) == string(actMergedPayload)
-		if !payloadIdentical && dec != nil {
-			op := dec.LookupOperation(serviceName, operation)
+		payloadIdentical = bytes.Equal(expMergedPayload, actMergedPayload)
+		if !payloadIdentical {
+			var op *decoder.CompiledOperation
+			if dec != nil {
+				op = dec.LookupOperation(serviceName, operation)
+			}
 			fd, fErr := DiffLayer2ProtoSemantic(expMergedPayload, actMergedPayload, op, ignorePaths)
 			if len(fd) > 0 || fErr != nil {
 				fieldDiffs = append(fieldDiffs, fd...)
@@ -153,8 +161,11 @@ func diffHeadersAndPayloads(
 	if diffResult != nil && diffResult.Status == models.ReplayResultFailed {
 		return diffResult, diffResult.FieldDiffs, 1, diffResult.FailureReason
 	}
-	if !payloadIdentical && dec != nil {
-		op := dec.LookupOperation(serviceName, operation)
+	if !payloadIdentical {
+		var op *decoder.CompiledOperation
+		if dec != nil {
+			op = dec.LookupOperation(serviceName, operation)
+		}
 		parsedExp, errExp := crosrpc.ParsePacket(expectedRsp)
 		parsedAct, errAct := crosrpc.ParsePacket(actualRsp)
 		if errExp != nil || errAct != nil || parsedExp == nil || parsedAct == nil {
@@ -279,4 +290,115 @@ func appendUniqueIgnorePaths(base []string, extra []string) []string {
 		}
 	}
 	return out
+}
+
+// hydrateReplayTasks 批量从 contract_replay_items 聚合派生 5 态异常计数（零 N+1 查询，ADR-31 D3）
+func hydrateReplayTasks(ctx context.Context, db *gorm.DB, tasks []models.ReplayTask) {
+	if db == nil || len(tasks) == 0 {
+		return
+	}
+	taskIDs := make([]uint64, 0, len(tasks))
+	for _, t := range tasks {
+		if t.ID > 0 {
+			taskIDs = append(taskIDs, t.ID)
+		}
+	}
+	if len(taskIDs) == 0 {
+		return
+	}
+
+	type statusAggRow struct {
+		TaskID       uint64
+		ResultStatus string
+		Cnt          int
+	}
+	var rows []statusAggRow
+	if err := db.WithContext(ctx).
+		Model(&models.ReplayItem{}).
+		Select("task_id, result_status, COUNT(*) AS cnt").
+		Where("task_id IN ?", taskIDs).
+		Group("task_id, result_status").
+		Scan(&rows).Error; err != nil {
+		return
+	}
+
+	countsByTask := make(map[uint64]map[string]int, len(taskIDs))
+	for _, r := range rows {
+		m, ok := countsByTask[r.TaskID]
+		if !ok {
+			m = make(map[string]int)
+			countsByTask[r.TaskID] = m
+		}
+		m[r.ResultStatus] = r.Cnt
+	}
+
+	for i := range tasks {
+		if m, ok := countsByTask[tasks[i].ID]; ok {
+			tasks[i].FailedRequests = m[models.ReplayResultFailed]
+			tasks[i].MockMissRequests = m[models.ReplayResultMockMiss]
+			tasks[i].TimeoutRequests = m[models.ReplayResultTimeout]
+			tasks[i].ErrorRequests = m[models.ReplayResultError]
+		}
+	}
+}
+
+// hydrateReplayItems 批量派生填充前端报告所需的 sno / header_diff_passed / status_code 别名 (ADR-31 D3)
+func hydrateReplayItems(ctx context.Context, db *gorm.DB, items []models.ReplayItem) {
+	if len(items) == 0 {
+		return
+	}
+	recSNO := make(map[uint64]string)
+	suiteSNO := make(map[uint64]string)
+
+	if db != nil {
+		var recIDs, suiteIDs []uint64
+		for _, it := range items {
+			if it.RecordID != nil && *it.RecordID > 0 {
+				recIDs = append(recIDs, *it.RecordID)
+			}
+			if it.SuiteItemID != nil && *it.SuiteItemID > 0 {
+				suiteIDs = append(suiteIDs, *it.SuiteItemID)
+			}
+		}
+		if len(recIDs) > 0 {
+			type recRow struct {
+				ID  uint64
+				SNO models.U64Numeric
+			}
+			var rRows []recRow
+			if err := db.WithContext(ctx).Model(&models.TrafficRecord{}).Select("id, sno").Where("id IN ?", recIDs).Scan(&rRows).Error; err == nil {
+				for _, r := range rRows {
+					recSNO[r.ID] = r.SNO.String()
+				}
+			}
+		}
+		if len(suiteIDs) > 0 {
+			var sItems []models.GoldenSuiteItem
+			if err := db.WithContext(ctx).Select("id, raw_req_packet").Where("id IN ?", suiteIDs).Find(&sItems).Error; err == nil {
+				for _, si := range sItems {
+					if len(si.RawReqPacket) >= 16 {
+						suiteSNO[si.ID] = strconv.FormatUint(binary.BigEndian.Uint64(si.RawReqPacket[8:16]), 10)
+					}
+				}
+			}
+		}
+	}
+
+	for i := range items {
+		it := &items[i]
+		it.ActualStatusCode = uint64(it.ActualStatus)
+		it.BaselineStatusCode = uint64(it.BaselineStatus)
+		it.HeaderDiffPassed = it.FailedLayer != 1 &&
+			it.ResultStatus != models.ReplayResultError &&
+			it.ResultStatus != models.ReplayResultTimeout &&
+			it.ResultStatus != models.ReplayResultMockMiss
+
+		if it.RecordID != nil && recSNO[*it.RecordID] != "" {
+			it.SNO = recSNO[*it.RecordID]
+		} else if it.SuiteItemID != nil && suiteSNO[*it.SuiteItemID] != "" {
+			it.SNO = suiteSNO[*it.SuiteItemID]
+		} else if len(it.RawActualPacket) >= 16 {
+			it.SNO = strconv.FormatUint(binary.BigEndian.Uint64(it.RawActualPacket[8:16]), 10)
+		}
+	}
 }

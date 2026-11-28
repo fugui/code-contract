@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Modal } from '@code/common';
+import { useModulePath } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
 import * as trafficApi from '../../api/traffic';
@@ -12,6 +14,17 @@ export interface ReplayTaskCreatorModalProps {
   processes: Process[];
   onSuccess: () => void;
   defaultSessionId?: string;
+  defaultAgentId?: string;
+  defaultArchProcessId?: string;
+  defaultTargetProcessId?: string;
+  defaultStrategy?: CSGReplayStrategy;
+}
+
+interface SourceProcessOption {
+  processId: string;
+  archProcessId: string;
+  name: string;
+  listenPort?: number;
 }
 
 export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
@@ -21,14 +34,20 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   processes,
   onSuccess,
   defaultSessionId,
+  defaultAgentId,
+  defaultArchProcessId,
+  defaultTargetProcessId,
+  defaultStrategy,
 }) => {
   const toast = useToast();
+  const modulePath = useModulePath();
   const [name, setName] = useState('');
-  const [selectedSessionId, setSelectedSessionId] = useState('');
-  const [selectedProcessId, setSelectedProcessId] = useState('');
+  const [selectedSessionId, setSelectedSessionId] = useState(defaultSessionId || '');
+  const [selectedSourceProcessId, setSelectedSourceProcessId] = useState('');
+  const [selectedTargetProcessId, setSelectedTargetProcessId] = useState(defaultTargetProcessId || '');
   const [extraIgnorePaths, setExtraIgnorePaths] = useState('');
   const [timeoutMs, setTimeoutMs] = useState(5000);
-  const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>('PASSTHROUGH');
+  const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>(defaultStrategy || 'PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState('');
 
   const [ingressRecords, setIngressRecords] = useState<TrafficRecordSummary[]>([]);
@@ -36,33 +55,142 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  const effectiveSessionId = selectedSessionId || defaultSessionId || sessions[0]?.id || '';
+  const selectedSession = useMemo(
+    () => (sessions ?? []).find((s) => String(s.id) === String(effectiveSessionId)),
+    [sessions, effectiveSessionId]
+  );
+
+  // 从录制会话快照与实测记录汇聚「源录制进程」候选列表（与目标环境物理进程解耦）
+  const sourceProcessOptions = useMemo<SourceProcessOption[]>(() => {
+    const optMap = new Map<string, SourceProcessOption>();
+    for (const snap of selectedSession?.process_snapshots ?? []) {
+      const pid = String(snap.process_id);
+      optMap.set(pid, {
+        processId: pid,
+        archProcessId: snap.arch_process_id ? String(snap.arch_process_id) : '',
+        name: snap.name || snap.code || `进程 #${pid}`,
+        listenPort: snap.listen_port,
+      });
+    }
+    for (const rec of ingressRecords) {
+      const pid = String(rec.process_id || '');
+      if (!pid || optMap.has(pid)) continue;
+      optMap.set(pid, {
+        processId: pid,
+        archProcessId: rec.arch_process_id ? String(rec.arch_process_id) : '',
+        name: rec.arch_process_name || rec.process_name || `源进程 #${pid}`,
+      });
+    }
+    if (optMap.size === 0 && (selectedSession?.target_process_ids ?? []).length > 0) {
+      for (const rawPid of selectedSession?.target_process_ids ?? []) {
+        const pid = String(rawPid);
+        const pInfo = processes.find((p) => String(p.id) === pid);
+        optMap.set(pid, {
+          processId: pid,
+          archProcessId: pInfo?.arch_process_id ? String(pInfo.arch_process_id) : '',
+          name: pInfo?.name || `源进程 #${pid}`,
+          listenPort: pInfo?.listen_port,
+        });
+      }
+    }
+    return Array.from(optMap.values());
+  }, [selectedSession, ingressRecords, processes]);
+
+  const effectiveSourceProcessId = useMemo(() => {
+    if (selectedSourceProcessId && sourceProcessOptions.some((o) => o.processId === selectedSourceProcessId)) {
+      return selectedSourceProcessId;
+    }
+    if (defaultArchProcessId) {
+      const match = sourceProcessOptions.find((o) => o.archProcessId === String(defaultArchProcessId));
+      if (match) return match.processId;
+    }
+    return sourceProcessOptions[0]?.processId || '';
+  }, [selectedSourceProcessId, sourceProcessOptions, defaultArchProcessId]);
+
+  const activeSourceArchProcessId = useMemo(() => {
+    const srcOpt = sourceProcessOptions.find((o) => o.processId === effectiveSourceProcessId);
+    if (srcOpt?.archProcessId) return srcOpt.archProcessId;
+    if (defaultArchProcessId) return String(defaultArchProcessId);
+    const procMatch = processes.find((p) => String(p.id) === String(effectiveSourceProcessId));
+    return procMatch?.arch_process_id ? String(procMatch.arch_process_id) : '';
+  }, [sourceProcessOptions, effectiveSourceProcessId, defaultArchProcessId, processes]);
+
+  // 按源进程所属标准架构蓝图 (arch_process_id) 过滤目标环境可执行重放进程
+  const targetProcessOptions = useMemo(() => {
+    return (processes ?? []).filter((p) => {
+      if (p.agent?.status === 'OFFLINE') return false;
+      if (activeSourceArchProcessId && p.arch_process_id != null && String(p.arch_process_id) !== '') {
+        return String(p.arch_process_id) === String(activeSourceArchProcessId);
+      }
+      if (defaultArchProcessId && p.arch_process_id != null) {
+        return String(p.arch_process_id) === String(defaultArchProcessId);
+      }
+      return true;
+    }).sort((a, b) => {
+      const matchAgentA = defaultAgentId && String(a.agent_id) === String(defaultAgentId) ? 100 : 0;
+      const matchAgentB = defaultAgentId && String(b.agent_id) === String(defaultAgentId) ? 100 : 0;
+      const readyA = a.probe_status === 'READY' ? 20 : 0;
+      const readyB = b.probe_status === 'READY' ? 20 : 0;
+      return matchAgentB + readyB - (matchAgentA + readyA);
+    });
+  }, [processes, activeSourceArchProcessId, defaultArchProcessId, defaultAgentId]);
+
+  const effectiveTargetProcessId = useMemo(() => {
+    if (selectedTargetProcessId && targetProcessOptions.some((p) => String(p.id) === String(selectedTargetProcessId))) {
+      return selectedTargetProcessId;
+    }
+    if (defaultTargetProcessId && targetProcessOptions.some((p) => String(p.id) === String(defaultTargetProcessId))) {
+      return defaultTargetProcessId;
+    }
+    return targetProcessOptions[0]?.id || '';
+  }, [selectedTargetProcessId, targetProcessOptions, defaultTargetProcessId]);
+
+  const activeTargetProc = useMemo(
+    () => targetProcessOptions.find((p) => String(p.id) === String(effectiveTargetProcessId)),
+    [targetProcessOptions, effectiveTargetProcessId]
+  );
+
+  const visibleIngressRecords = useMemo(() => {
+    if (!effectiveSourceProcessId) return ingressRecords;
+    const matched = ingressRecords.filter((r) => String(r.process_id) === String(effectiveSourceProcessId));
+    return matched.length > 0 ? matched : ingressRecords;
+  }, [ingressRecords, effectiveSourceProcessId]);
+
   useEffect(() => {
     if (defaultSessionId) {
       setSelectedSessionId(defaultSessionId);
     } else if (sessions.length > 0) {
       setSelectedSessionId((prev) => prev || sessions[0].id);
     }
-    if (processes.length > 0) {
-      setSelectedProcessId((prev) => prev || processes[0].id);
-    }
-  }, [sessions, processes, defaultSessionId]);
+  }, [sessions, defaultSessionId]);
 
-  // 当录制批次或目标进程变更时，加载其 INGRESS 且可重放的流量记录
   useEffect(() => {
-    if (!selectedSessionId || !open) return;
+    if (defaultStrategy) {
+      setCsgStrategy(defaultStrategy);
+    }
+  }, [defaultStrategy]);
+
+  useEffect(() => {
+    if (defaultTargetProcessId) {
+      setSelectedTargetProcessId(defaultTargetProcessId);
+    }
+  }, [defaultTargetProcessId]);
+
+  // 仅按录制批次加载可重放 INGRESS 记录（避免错误拿 target_process_id 去过滤 source 批次）
+  useEffect(() => {
+    if (!effectiveSessionId || !open) return;
     void (async () => {
       setLoadingRecords(true);
       try {
         const res = await trafficApi.listTrafficRecords({
-          session_id: selectedSessionId,
-          process_id: selectedProcessId || undefined,
+          session_id: effectiveSessionId,
           direction: 'INGRESS',
           is_replayable: true,
-          page_size: 50,
+          page_size: 100,
         });
         const items = res.items ?? [];
         setIngressRecords(items);
-        // 默认勾选前 5 条
         setSelectedRecordIds(items.slice(0, 5).map((r) => r.id));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : '加载批次可重放记录失败');
@@ -70,7 +198,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         setLoadingRecords(false);
       }
     })();
-  }, [selectedSessionId, selectedProcessId, open, toast]);
+  }, [effectiveSessionId, open, toast]);
 
   const toggleRecord = (recId: string) => {
     setSelectedRecordIds((prev) => {
@@ -82,10 +210,10 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   };
 
   const handleSelectAll = () => {
-    if (selectedRecordIds.length === (ingressRecords ?? []).length) {
+    if (selectedRecordIds.length === visibleIngressRecords.length) {
       setSelectedRecordIds([]);
     } else {
-      setSelectedRecordIds((ingressRecords ?? []).map((r) => r.id));
+      setSelectedRecordIds(visibleIngressRecords.map((r) => r.id));
     }
   };
 
@@ -94,11 +222,11 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       toast.error('请输入重放任务名称');
       return;
     }
-    if (!selectedSessionId) {
+    if (!effectiveSessionId) {
       toast.error('请选择来源录制素材');
       return;
     }
-    if (!selectedProcessId) {
+    if (!effectiveTargetProcessId) {
       toast.error('请选择同构目标业务进程');
       return;
     }
@@ -107,26 +235,25 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       return;
     }
 
-    const firstRec = ingressRecords.find((r) => r.id === selectedRecordIds[0]);
-    const sourceProcId = firstRec?.process_id || selectedProcessId;
+    const firstRec = visibleIngressRecords.find((r) => r.id === selectedRecordIds[0]);
+    const sourceProcId = effectiveSourceProcessId || firstRec?.process_id || effectiveTargetProcessId;
 
     const paths = extraIgnorePaths
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const targetProc = processes.find((p) => String(p.id) === String(selectedProcessId));
-    if (targetProc?.probe_status === 'WAITING_PROC' || targetProc?.probe_status === 'NEED_RECONNECT') {
-      toast.warning(`目标进程探针处于未就绪状态 (${targetProc.probe_status})，请先确保宿主机进程启动并建立网络监听`);
+    if (activeTargetProc?.probe_status && activeTargetProc.probe_status !== 'READY' && activeTargetProc.probe_status !== 'MONITORING') {
+      toast.warning(`目标进程探针处于未就绪状态 (${activeTargetProc.probe_status})，请先确保宿主机进程启动并就绪`);
     }
 
     setSubmitting(true);
     try {
       await replayApi.createReplayTask({
         name,
-        session_id: selectedSessionId,
+        session_id: effectiveSessionId,
         source_process_id: sourceProcId,
-        target_process_id: selectedProcessId,
+        target_process_id: effectiveTargetProcessId,
         selected_record_ids: selectedRecordIds,
         extra_ignore_paths: paths,
         timeout_ms: timeoutMs,
@@ -140,6 +267,8 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       const errMsg = err instanceof Error ? err.message : String(err);
       if (errMsg.includes('CSG_SERVICE_ALREADY_PUBLISHED')) {
         toast.error(`CSG PUB_STUB 预检冲突 (409): 现网 CSG 已存在目标服务实例 (${errMsg})`);
+      } else if (errMsg.includes('PROCESS_NOT_ARMED')) {
+        toast.error(`探针尚未布防待命 (409 PROCESS_NOT_ARMED): 请先在「Agent 与进程」为目标进程启用 ARMED 待命 (${errMsg})`);
       } else if (errMsg.includes('CSG_DATAPLANE_MESH_UNSUPPORTED') || errMsg.includes('422')) {
         toast.error(`CSG 数据面不兼容 (422): 纯 Mesh 服务请切换 PUB_STUB 或 MOCK_SERVER (${errMsg})`);
       } else if (errMsg.includes('409') || errMsg.includes('WAITING_PROC') || errMsg.includes('NEED_RECONNECT')) {
@@ -151,6 +280,12 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       setSubmitting(false);
     }
   };
+
+  const targetProbeStatus = activeTargetProc?.probe_status;
+  const targetUnready =
+    targetProbeStatus === 'WAITING_PROC' ||
+    targetProbeStatus === 'NEED_RECONNECT' ||
+    targetProbeStatus === 'DISARMED';
 
   return (
     <Modal
@@ -181,37 +316,85 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
           />
         </div>
 
+        <div className="code-form-item">
+          <label className="code-form-label">来源录制素材 (session_id):</label>
+          <select
+            className="code-select"
+            value={effectiveSessionId}
+            onChange={(e) => {
+              setSelectedSessionId(e.target.value);
+              setSelectedSourceProcessId('');
+            }}
+          >
+            {(sessions ?? []).map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.session_no}) [{s.scope}]
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div className="code-form-grid-2">
           <div className="code-form-item">
-            <label className="code-form-label">来源录制素材 (session_id):</label>
+            <label className="code-form-label">源录制进程 (source_process_id):</label>
             <select
               className="code-select"
-              value={selectedSessionId}
-              onChange={(e) => setSelectedSessionId(e.target.value)}
+              data-testid="select-source-process"
+              value={effectiveSourceProcessId}
+              onChange={(e) => {
+                setSelectedSourceProcessId(e.target.value);
+                setSelectedTargetProcessId('');
+              }}
             >
-              {(sessions ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.session_no}) [{s.scope}]
-                </option>
-              ))}
+              {sourceProcessOptions.length === 0 ? (
+                <option value="">全部入站录制进程 (按记录自动识别)</option>
+              ) : (
+                sourceProcessOptions.map((opt) => (
+                  <option key={opt.processId} value={opt.processId}>
+                    {opt.name} (#{opt.processId}{opt.archProcessId ? ` · 蓝图:${opt.archProcessId}` : ''})
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
           <div className="code-form-item">
-            <label className="code-form-label">重放同构目标业务进程 (target_process_id):</label>
+            <label className="code-form-label">重放同构目标运行进程 (target_process_id):</label>
             <select
               className="code-select"
-              value={selectedProcessId}
-              onChange={(e) => setSelectedProcessId(e.target.value)}
+              data-testid="select-target-process"
+              value={effectiveTargetProcessId}
+              onChange={(e) => setSelectedTargetProcessId(e.target.value)}
             >
-              {(processes ?? []).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} (Port: {p.listen_port})
-                </option>
-              ))}
+              {targetProcessOptions.map((p) => {
+                const portVal = Number(p.effective_listen_port ?? p.listen_port ?? 0);
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.name} (Port: {portVal})
+                    {p.agent?.name ? ` [${p.agent.name}]` : ''}
+                    {p.probe_status ? ` · ${p.probe_status}` : ''}
+                  </option>
+                );
+              })}
             </select>
           </div>
         </div>
+
+        {targetUnready && activeTargetProc && (
+          <div
+            className="code-alert-banner code-alert-banner--warning"
+            data-testid="probe-readiness-alert"
+            style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
+          >
+            <span>
+              目标进程 <strong>{activeTargetProc.name}</strong> 当前探针状态为{' '}
+              <strong>{targetProbeStatus}</strong>，直接发起可能返回 <code>409</code>。
+            </span>
+            <Link to={modulePath('/agents')} className="code-btn code-btn--secondary code-btn--xs" onClick={onClose}>
+              前往 Agent 与进程就绪检查
+            </Link>
+          </div>
+        )}
 
         {/* 勾选待重放的入站请求列表 */}
         <div className="code-form-item">
@@ -220,14 +403,14 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
               勾选待重放的 INGRESS 请求 (已过滤截断帧与非重放帧):
             </label>
             <button type="button" className="code-btn-text code-text-xs" onClick={handleSelectAll}>
-              {selectedRecordIds.length === ingressRecords.length ? '取消全选' : '全部全选'}
+              {selectedRecordIds.length === visibleIngressRecords.length ? '取消全选' : '全部全选'}
             </button>
           </div>
 
           {loadingRecords ? (
             <div className="code-tpl-loading-screen">正在加载入站请求...</div>
-          ) : ingressRecords.length === 0 ? (
-            <div className="code-empty-pane code-p-sm">当前批次无可用 INGRESS 请求</div>
+          ) : visibleIngressRecords.length === 0 ? (
+            <div className="code-empty-pane code-p-sm">当前批次/源进程无可用 INGRESS 请求</div>
           ) : (
             <div className="code-table-wrapper code-scroll-area-sm">
               <table className="code-table code-table--compact">
@@ -242,7 +425,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {(ingressRecords ?? []).map((r) => {
+                  {visibleIngressRecords.map((r) => {
                     const checked = selectedRecordIds.includes(r.id);
                     return (
                       <tr key={r.id}>

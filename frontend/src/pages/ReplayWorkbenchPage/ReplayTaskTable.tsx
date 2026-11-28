@@ -40,6 +40,7 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
             <th>通过 (PASS)</th>
             <th>突变 (FAILED)</th>
             <th>Mock未命中</th>
+            <th>超时 / 异常</th>
             <th>创建时间</th>
             <th>操作</th>
           </tr>
@@ -63,8 +64,11 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
                 </td>
                 <td className="code-font-mono">{t.total_requests}</td>
                 <td className="code-font-mono code-color-success">{t.passed_requests}</td>
-                <td className="code-font-mono code-color-danger">{t.failed_requests}</td>
-                <td className="code-font-mono code-color-danger">{t.mock_miss_requests}</td>
+                <td className="code-font-mono code-color-danger">{t.failed_requests ?? 0}</td>
+                <td className="code-font-mono code-color-danger">{t.mock_miss_requests ?? 0}</td>
+                <td className="code-font-mono code-color-warning">
+                  {`${t.timeout_requests ?? 0} / ${t.error_requests ?? 0}`}
+                </td>
                 <td className="code-font-mono code-text-xs code-color-muted">{t.created_at || '-'}</td>
                 <td>
                   <div className="code-table-actions">
@@ -91,7 +95,7 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
           })}
           {tasks.length === 0 && (
             <tr>
-              <td colSpan={10} className="code-table-empty">
+              <td colSpan={11} className="code-table-empty">
                 暂无重放任务记录
               </td>
             </tr>

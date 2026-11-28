@@ -36,6 +36,14 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   const candidateAgentIds = new Set(matchingProcesses.map((p) => String(p.agent_id)));
   const candidateAgents = allAgents.filter((a) => candidateAgentIds.has(String(a.id)));
   const defaultAgentId = candidateAgents[0]?.id;
+  const activeAgentId = selectedAgentId ?? defaultAgentId;
+  const activeTargetProc = matchingProcesses.find((p) => String(p.agent_id) === String(activeAgentId));
+  const activeProbeStatus = activeTargetProc?.probe_status;
+  const isProbeUnready =
+    activeProbeStatus === 'WAITING_PROC' ||
+    activeProbeStatus === 'NEED_RECONNECT' ||
+    activeProbeStatus === 'DISARMED' ||
+    activeProbeStatus === 'OFFLINE';
 
   useEffect(() => {
     if (open && defaultAgentId) {
@@ -47,7 +55,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAgentId) {
+    if (!activeAgentId) {
       toast.error('请选择执行回归的目标环境 Agent');
       return;
     }
@@ -55,7 +63,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
     setSubmitting(true);
     try {
       const task = await executeGoldenSuite(suite.id, {
-        env_agent_id: Number(selectedAgentId),
+        env_agent_id: Number(activeAgentId),
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,
         csg_addr: csgAddr.trim() || undefined,
@@ -85,7 +93,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
       bodyStyle={{ padding: '20px' }}
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Play size={18} color="var(--color-primary, #3b82f6)" />
+          <Play size={18} color="var(--color-primary)" />
           <span>发起黄金契约套件脱机回归</span>
         </div>
       }
@@ -94,16 +102,16 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
           <div
             style={{
               padding: '10px 14px',
-              backgroundColor: 'var(--color-bg-secondary, #f8fafc)',
+              backgroundColor: 'var(--color-bg-secondary)',
               borderRadius: '6px',
-              border: '1px solid var(--color-border, #e2e8f0)',
+              border: '1px solid var(--color-border)',
               marginBottom: '16px',
             }}
           >
             <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '4px' }}>
               [{suite.code}] {suite.name}
             </div>
-            <div style={{ fontSize: '12px', color: 'var(--color-text-secondary, #64748b)' }}>
+            <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
               守护标准进程: <strong>{suite.arch_process?.name || `ID:${suite.arch_process_id}`}</strong> | 基线用例数: <strong>{suite.item_count}</strong>
             </div>
           </div>
@@ -112,10 +120,10 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
             <div
               style={{
                 padding: '14px',
-                backgroundColor: 'var(--color-warning-bg, #fffbeb)',
-                border: '1px solid var(--color-warning-border, #fef3c7)',
+                backgroundColor: 'var(--color-warning-bg)',
+                border: '1px solid var(--color-warning-border)',
                 borderRadius: '6px',
-                color: 'var(--color-warning-text, #92400e)',
+                color: 'var(--color-warning-text, var(--color-warning))',
                 fontSize: '12px',
                 display: 'flex',
                 gap: '8px',
@@ -133,17 +141,19 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
-                  目标执行环境 Agent <span style={{ color: 'var(--color-danger, #ef4444)' }}>*</span>
+                  目标执行环境 Agent <span style={{ color: 'var(--color-danger)' }}>*</span>
                 </label>
                 <select
-                  value={selectedAgentId}
+                  value={activeAgentId}
                   onChange={(e) => setSelectedAgentId(Number(e.target.value))}
                   style={{
                     width: '100%',
                     padding: '8px 10px',
                     fontSize: '13px',
                     borderRadius: '4px',
-                    border: '1px solid var(--color-border, #cbd5e1)',
+                    border: '1px solid var(--color-border)',
+                    backgroundColor: 'var(--color-bg-primary)',
+                    color: 'var(--color-text-primary)',
                   }}
                   data-testid="select-execute-agent"
                 >
@@ -154,6 +164,17 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                   ))}
                 </select>
               </div>
+
+              {isProbeUnready && (
+                <div
+                  data-testid="suite-probe-readiness-alert"
+                  className="code-alert-banner code-alert-banner--warning"
+                  style={{ fontSize: '12px' }}
+                >
+                  目标进程 [{activeTargetProc?.name || suite.arch_process?.name}] 探针处于{' '}
+                  <strong>{activeProbeStatus}</strong> 状态，请在执行前确认宿主机进程已就绪或重启恢复待命。
+                </div>
+              )}
 
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
@@ -171,7 +192,9 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                     padding: '7px 10px',
                     fontSize: '13px',
                     borderRadius: '4px',
-                    border: '1px solid var(--color-border, #cbd5e1)',
+                    border: '1px solid var(--color-border)',
+                    backgroundColor: 'var(--color-bg-primary)',
+                    color: 'var(--color-text-primary)',
                   }}
                 />
               </div>
@@ -189,7 +212,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                     padding: '7px 10px',
                     fontSize: '13px',
                     borderRadius: '4px',
-                    border: '1px solid var(--color-border, #cbd5e1)',
+                    border: '1px solid var(--color-border)',
                     backgroundColor: 'var(--color-bg-primary)',
                     color: 'var(--color-text-primary)',
                   }}
@@ -216,7 +239,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                     padding: '7px 10px',
                     fontSize: '13px',
                     borderRadius: '4px',
-                    border: '1px solid var(--color-border, #cbd5e1)',
+                    border: '1px solid var(--color-border)',
                     backgroundColor: 'var(--color-bg-primary)',
                     color: 'var(--color-text-primary)',
                   }}
@@ -226,11 +249,11 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
               <div
                 style={{
                   padding: '8px 12px',
-                  backgroundColor: 'var(--color-info-bg, #eff6ff)',
-                  border: '1px solid var(--color-info-border, #bfdbfe)',
+                  backgroundColor: 'var(--color-info-bg)',
+                  border: '1px solid var(--color-info-border)',
                   borderRadius: '4px',
                   fontSize: '12px',
-                  color: 'var(--color-primary, #1e40af)',
+                  color: 'var(--color-primary)',
                 }}
               >
                 💡 <strong>排他租约保护预检</strong>：下发回归时主控将向该 Agent 申请 REPLAY 排他租约，若目标 Agent 当前被其他录制或重放会话占用，系统将自动拦截并返回冲突提示。

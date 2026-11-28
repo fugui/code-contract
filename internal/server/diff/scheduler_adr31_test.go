@@ -345,3 +345,88 @@ drainLoop:
 		}
 	}
 }
+
+func TestReplayScheduler_DerivedCountsAndItemHydration_ADR31(t *testing.T) {
+	db := setupIsolatedDiffDB(t)
+	userA := uint(101)
+
+	pgrp := models.ArchProcessGroup{Code: "PG_DERIVED", Name: "派生组"}
+	db.Create(&pgrp)
+	archProc := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_DERIVED", Name: "派生标准进程", DefaultListenPort: 19010}
+	db.Create(&archProc)
+	agt := models.Agent{Name: "agt-derived", Endpoint: "http://127.0.0.1:19991", Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: userA}
+	db.Create(&agt)
+	proc := models.Process{AgentID: agt.ID, ArchProcessID: archProc.ID, EffectiveListenPort: 19010, CreatedBy: userA}
+	db.Create(&proc)
+
+	now := time.Now().UTC()
+	_, _ = (&models.PartitionManager{}).EnsureDailyPartition(db, now)
+
+	sess := models.RecordingSession{
+		SessionNo: "SESS_DERIVED", Name: "派生统计录制", Scope: models.ScopeShared, OwnerID: userA,
+		Status: models.SessionStatusCompleted, TargetProcessIDs: datatypes.JSON([]byte("[]")),
+		LeasedAgentIDs: datatypes.JSON([]byte("[]")), ProcessSnapshots: datatypes.JSON([]byte("[]")),
+		EndpointSnapshots: datatypes.JSON([]byte("[]")), CSGSnapshots: datatypes.JSON([]byte("[]")),
+		ProcessDiagnostics: datatypes.JSON([]byte("[]")), NoiseExcludeRules: datatypes.JSON([]byte("[]")), CreatedBy: userA,
+	}
+	db.Create(&sess)
+
+	rec1 := models.TrafficRecord{
+		CreatedAt: now, SessionID: sess.ID, SeqNo: 1, AgentID: agt.ID, ProcessID: proc.ID,
+		Direction: models.TrafficDirIngress, ExchangeType: models.ExchangeUnary,
+		SNO: 77001, ServiceName: "order.Svc", Operation: "Op1", ReqCapturedAtNs: now.UnixNano(),
+		HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
+	}
+	db.Create(&rec1)
+
+	task := models.ReplayTask{
+		TaskNo: "REP_DERIVED_1", Name: "派生字段验证", TriggerSource: models.TriggerSourceManual,
+		OwnerID: userA, SessionID: &sess.ID, ArchProcessID: archProc.ID, AgentID: agt.ID,
+		LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultError, TotalRequests: 5, PassedRequests: 1,
+		SelectedRecordIDs: datatypes.JSON([]byte("[]")), ExtraIgnorePaths: datatypes.JSON([]byte("[]")),
+		ObservedEgressCalls: datatypes.JSON([]byte("[]")), MockEvents: datatypes.JSON([]byte("[]")),
+	}
+	db.Create(&task)
+
+	rID := rec1.ID
+	seedItems := []models.ReplayItem{
+		{TaskID: task.ID, RecordID: &rID, SeqNo: 1, ServiceName: "order.Svc", Operation: "Op1", ResultStatus: models.ReplayResultPass, LatencyUs: 100, ActualStatus: 0, BaselineStatus: 0, FailedLayer: 0},
+		{TaskID: task.ID, RecordID: &rID, SeqNo: 2, ServiceName: "order.Svc", Operation: "Op1", ResultStatus: models.ReplayResultFailed, LatencyUs: 120, ActualStatus: 500, BaselineStatus: 0, FailedLayer: 1},
+		{TaskID: task.ID, RecordID: &rID, SeqNo: 3, ServiceName: "order.Svc", Operation: "Op1", ResultStatus: models.ReplayResultMockMiss, LatencyUs: 200, ActualStatus: 0, BaselineStatus: 0, FailedLayer: 1},
+		{TaskID: task.ID, RecordID: &rID, SeqNo: 4, ServiceName: "order.Svc", Operation: "Op1", ResultStatus: models.ReplayResultTimeout, LatencyUs: 3000, ActualStatus: 0, BaselineStatus: 0, FailedLayer: 1},
+		{TaskID: task.ID, RecordID: &rID, SeqNo: 5, ServiceName: "order.Svc", Operation: "Op1", ResultStatus: models.ReplayResultError, LatencyUs: 10, ActualStatus: 0, BaselineStatus: 0, FailedLayer: 1},
+	}
+	for i := range seedItems {
+		db.Create(&seedItems[i])
+	}
+
+	sched := NewReplayScheduler(db, nil)
+	gotTask, err := sched.GetTask(context.Background(), task.ID, userA, false)
+	if err != nil {
+		t.Fatalf("GetTask failed: %v", err)
+	}
+	if gotTask.FailedRequests != 1 || gotTask.MockMissRequests != 1 || gotTask.TimeoutRequests != 1 || gotTask.ErrorRequests != 1 {
+		t.Fatalf("expected derived counts (1,1,1,1), got (%d,%d,%d,%d)", gotTask.FailedRequests, gotTask.MockMissRequests, gotTask.TimeoutRequests, gotTask.ErrorRequests)
+	}
+
+	gotTasks, _, err := sched.ListTasks(context.Background(), ReplayTaskListQuery{AgentID: agt.ID}, userA, false)
+	if err != nil || len(gotTasks) != 1 || gotTasks[0].TimeoutRequests != 1 || gotTasks[0].FailedRequests != 1 {
+		t.Fatalf("expected ListTasks derived counts hydrated, got err=%v tasks=%+v", err, gotTasks)
+	}
+
+	items, total, err := sched.ListItems(context.Background(), task.ID, ReplayItemListQuery{}, userA, false)
+	if err != nil || total != 5 || len(items) != 5 {
+		t.Fatalf("ListItems failed: err=%v total=%d", err, total)
+	}
+	if items[0].SNO != "77001" || !items[0].HeaderDiffPassed || items[0].ActualStatusCode != 0 {
+		t.Fatalf("expected item[0] hydrated SNO=77001 & HeaderDiffPassed=true, got %+v", items[0])
+	}
+	if items[1].HeaderDiffPassed || items[1].ActualStatusCode != 500 || items[1].BaselineStatusCode != 0 {
+		t.Fatalf("expected item[1] hydrated HeaderDiffPassed=false & ActualStatusCode=500, got %+v", items[1])
+	}
+
+	singleItem, err := sched.GetItem(context.Background(), task.ID, items[1].ID, userA, false)
+	if err != nil || singleItem.SNO != "77001" || singleItem.HeaderDiffPassed || singleItem.ActualStatusCode != 500 {
+		t.Fatalf("expected GetItem hydrated fields, got err=%v item=%+v", err, singleItem)
+	}
+}

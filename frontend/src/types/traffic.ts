@@ -312,6 +312,15 @@ export interface ProcessDiagnostic {
   reconnect_guide?: string;
 }
 
+export interface ProcessSnapshotItem {
+  process_id: number | string;
+  arch_process_id?: number | string;
+  code?: string;
+  name?: string;
+  listen_port?: number;
+  module_ids?: Array<number | string>;
+}
+
 export interface RecordingSession {
   id: string;
   session_no: string;
@@ -321,6 +330,7 @@ export interface RecordingSession {
   owner_name?: string;
   status: 'RECORDING' | 'STOPPING' | 'COMPLETED' | 'COMPLETED_BY_LIMIT' | 'FAILED' | 'ABORTED';
   target_process_ids: string[];
+  process_snapshots?: ProcessSnapshotItem[];
   leased_agent_ids?: string[];
   max_duration_sec: number;
   max_frames: number;
