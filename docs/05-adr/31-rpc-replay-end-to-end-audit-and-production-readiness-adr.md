@@ -1,7 +1,7 @@
 # ADR-31：RPC 离线自愈重放端到端代码审计、生产就绪修复决策与用户操作规范
 
 - **文档编号**：`31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md`
-- **状态**：Proposed（2026-11-28 初稿；同日 r2 经代码复核修订，待评审后分期实施）
+- **状态**：Implemented（2026-11-28 全量落地 M46 Phase 1~3 并通过端到端验收）
 - **日期**：`2026-11-28`
 - **关联与演进**：[`ADR-02`](./02-ebpf-hook-and-dual-subsystem-adr.md)、[`ADR-09`](./09-arch-process-ssot-and-ebpf-premount-standby-adr.md)、[`ADR-12`](./12-packet-causality-call-tree-and-sequence-ux-adr.md)、[`ADR-14`](./14-governance-dashboard-golden-suite-and-ci-gate-adr.md)、[`ADR-16`](./16-multi-implementation-service-contract-adr.md)、[`ADR-21`](./21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-22`](./22-pluggable-transport-driver-and-mesh-capture-adr.md)、[`ADR-23`](./23-dophi-mesh-uprobe-bypass-capture-adr.md)、[`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)、[`ADR-25`](./25-noise-service-filtering-and-traffic-denoising-adr.md)
 
@@ -287,3 +287,4 @@ flowchart LR
 | `r1` | `2026-11-28` | 初稿 |
 | `r2` | `2026-11-28` | 代码复核：链接改为仓库相对路径；补充会话路径 `ActualStatus` 变量遮蔽、取消态覆写、Rediff 异常态翻转（P1-4）、Mock 轨迹枚举/类型不一致、ONEWAY 空帧误报、异常批次漂移漏报；原纯 `dophi_mesh` 注入限制改为设计边界 B-1；修正 `LatencyUs` 硬编码位置、`is_replayable` 判定与命中策略枚举 |
 | `r3` | `2026-11-28` | 确认 D3 新增 `failed_layer` 列直接修改模型，系统未上线，不做存量迁移 |
+| `r4` | `2026-11-28` | 完成 M46 Phase 1~3 全链路生产就绪改造与 `demo/` 靶场 `SC-34` 端到端回归验收，状态更新为 `Implemented` |

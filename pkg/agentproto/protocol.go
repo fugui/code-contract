@@ -278,16 +278,17 @@ type MockTraceEvent struct {
 
 // ReplayItemDetail 单请求结构化执行结果明细 (D1 / ADR-31)
 type ReplayItemDetail struct {
-	RecordID     uint64           `json:"record_id"`
-	SeqNo        int64            `json:"seq_no"`
-	ServiceName  string           `json:"service_name,omitempty"`
-	Operation    string           `json:"operation,omitempty"`
-	SNO          string           `json:"sno,omitempty"`
-	Status       string           `json:"status,omitempty"` // PASS | FAILED | MOCK_MISS | TIMEOUT | ERROR
-	LatencyUs    int64            `json:"latency_us"`
-	ActualRspHex string           `json:"actual_rsp_hex,omitempty"`
-	MockTrace    []MockTraceEvent `json:"mock_trace,omitempty"`
-	ErrorMessage string           `json:"error_message,omitempty"`
+	RecordID         uint64           `json:"record_id"`
+	SeqNo            int64            `json:"seq_no"`
+	ServiceName      string           `json:"service_name,omitempty"`
+	Operation        string           `json:"operation,omitempty"`
+	SNO              string           `json:"sno,omitempty"`
+	Status           string           `json:"status,omitempty"` // PASS | FAILED | MOCK_MISS | TIMEOUT | ERROR
+	LatencyUs        int64            `json:"latency_us"`
+	ActualRspHex     string           `json:"actual_rsp_hex,omitempty"`
+	ActualRspSegsHex []string         `json:"actual_rsp_segs_hex,omitempty"`
+	MockTrace        []MockTraceEvent `json:"mock_trace,omitempty"`
+	ErrorMessage     string           `json:"error_message,omitempty"`
 }
 
 // ObservedEgressCall 重放期实测出站调用汇总 (ADR-14, M17)

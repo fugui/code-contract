@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os/exec"
@@ -783,5 +784,180 @@ func TestReplayExecutor_StructuredItemsAndMockEvents_ADR31(t *testing.T) {
 	}
 	if res.Items[1].RecordID != 102 || res.Items[1].SeqNo != 2 || res.Items[1].Status != "PASS" || res.Items[1].ActualRspHex != "" {
 		t.Fatalf("expected oneway item[1] PASS without rsp hex, got %+v", res.Items[1])
+	}
+}
+
+func TestReplayExecutor_MultiSegmentRspSegAggregation_ADR31(t *testing.T) {
+	sutLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen sut failed: %v", err)
+	}
+	defer sutLn.Close()
+	sutPort := uint16(sutLn.Addr().(*net.TCPAddr).Port)
+
+	go func() {
+		conn, aErr := sutLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		framer := crosrpc.NewStreamFramer(crosrpc.MaxPayloadLen)
+		buf := make([]byte, 8192)
+		for {
+			n, rErr := conn.Read(buf)
+			if rErr != nil {
+				return
+			}
+			frames, fErr := framer.Feed(buf[:n])
+			if fErr != nil {
+				continue
+			}
+			for _, f := range frames {
+				sno := binary.BigEndian.Uint64(f.Data[8:16])
+				seg1 := buildTestRspPacket(sno, crosrpc.MsgTypeRspSeg, 200, "com.demo.OrderService", "BatchQuery", 1, []byte("chunk-1-"))
+				seg2 := buildTestRspPacket(sno, crosrpc.MsgTypeRspSeg, 200, "com.demo.OrderService", "BatchQuery", 2, []byte("chunk-2-"))
+				seg3 := buildTestRspPacket(sno, crosrpc.MsgTypeRsp, 200, "com.demo.OrderService", "BatchQuery", 3, []byte("chunk-3"))
+				_, _ = conn.Write(seg1)
+				_, _ = conn.Write(seg2)
+				_, _ = conn.Write(seg3)
+			}
+		}
+	}()
+
+	req := buildTestReqPacket(6101, "com.demo.OrderService", "BatchQuery", crosrpc.ReqTypeSync, [16]byte{9, 8}, 1000, []byte("q"))
+	exec := NewReplayExecutor()
+	res, err := exec.Execute(context.Background(), agentproto.ExecuteReplayReq{
+		TaskID:      9101,
+		ProcessSpec: agentproto.ProcessMonitorSpec{ProcessID: 1, ListenPort: sutPort},
+		TimeoutMs:   2000,
+		IngressItems: []agentproto.ReplayIngressItem{
+			{RecordID: 301, RawReq: req},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if res.Status != "PASS" || res.PassedRequests != 1 || len(res.Items) != 1 {
+		t.Fatalf("expected PASS with 1 item, got %+v", res)
+	}
+	if len(res.Items[0].ActualRspSegsHex) != 3 {
+		t.Fatalf("expected 3 ActualRspSegsHex chunks, got %d (%+v)", len(res.Items[0].ActualRspSegsHex), res.Items[0].ActualRspSegsHex)
+	}
+	rawRsp, decErr := hex.DecodeString(res.Items[0].ActualRspHex)
+	if decErr != nil {
+		t.Fatalf("decode ActualRspHex failed: %v", decErr)
+	}
+	frames, splitErr := crosrpc.SplitFrames(rawRsp)
+	if splitErr != nil || len(frames) != 3 {
+		t.Fatalf("expected SplitFrames to yield 3 frames, got len=%d err=%v", len(frames), splitErr)
+	}
+}
+
+func TestReplayExecutor_TimeoutAndEOFPerItemIsolationWithReconnect_ADR31(t *testing.T) {
+	sutLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen sut failed: %v", err)
+	}
+	defer sutLn.Close()
+	sutPort := uint16(sutLn.Addr().(*net.TCPAddr).Port)
+
+	matcher := NewScopedMockMatcher()
+	exec := NewReplayExecutor()
+
+	egReq := buildTestReqPacket(7201, "com.demo.PayService", "Check", crosrpc.ReqTypeSync, [16]byte{}, 1000, []byte("check"))
+	egRsp := buildTestRspPacket(7201, crosrpc.MsgTypeRsp, 200, "com.demo.PayService", "Check", 1, []byte("ok"))
+	_ = matcher.RegisterScopedDownstreamRule(101, agentproto.MockRuleDownstream{
+		ReqPacket:  egReq,
+		RspPackets: [][]byte{egRsp},
+	})
+
+	req1 := buildTestReqPacket(7101, "com.demo.OrderService", "StepTimeout", crosrpc.ReqTypeSync, [16]byte{}, 1000, []byte("r1"))
+	req2 := buildTestReqPacket(7102, "com.demo.OrderService", "StepEOF", crosrpc.ReqTypeSync, [16]byte{}, 1000, []byte("r2"))
+	req3 := buildTestReqPacket(7103, "com.demo.OrderService", "StepPass", crosrpc.ReqTypeSync, [16]byte{}, 1000, []byte("r3"))
+
+	// SUT 按连接序号/请求操作依次表现：
+	// 第1条触发1次出站Mock调用后挂起不回包（触发150ms TIMEOUT）
+	// 重连后第2条收到立即 Close()（触发 io.EOF -> ERROR）
+	// 再重连后第3条正常返回 MsgTypeRsp（PASS）
+	go func() {
+		for {
+			conn, aErr := sutLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				framer := crosrpc.NewStreamFramer(crosrpc.MaxPayloadLen)
+				buf := make([]byte, 8192)
+				for {
+					n, rErr := c.Read(buf)
+					if rErr != nil {
+						return
+					}
+					frames, fErr := framer.Feed(buf[:n])
+					if fErr != nil {
+						continue
+					}
+					for _, f := range frames {
+						sno := binary.BigEndian.Uint64(f.Data[8:16])
+						switch sno {
+						case 7101:
+							if mPort := exec.MockPort(); mPort > 0 {
+								if mConn, dErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", mPort), time.Second); dErr == nil {
+									_, _ = mConn.Write(egReq)
+									mBuf := make([]byte, 4096)
+									_ = mConn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+									_, _ = mConn.Read(mBuf)
+									_ = mConn.Close()
+								}
+							}
+							time.Sleep(400 * time.Millisecond)
+							return
+						case 7102:
+							_ = c.Close()
+							return
+						case 7103:
+							rsp := buildTestRspPacket(sno, crosrpc.MsgTypeRsp, 200, "com.demo.OrderService", "StepPass", 1, []byte("ok_3"))
+							_, _ = c.Write(rsp)
+						}
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	res, err := exec.ExecuteWithMatcher(context.Background(), agentproto.ExecuteReplayReq{
+		TaskID:      9102,
+		ProcessSpec: agentproto.ProcessMonitorSpec{ProcessID: 1, ListenPort: sutPort},
+		TimeoutMs:   150,
+		IngressItems: []agentproto.ReplayIngressItem{
+			{RecordID: 101, RawReq: req1},
+			{RecordID: 102, RawReq: req2},
+			{RecordID: 103, RawReq: req3},
+		},
+	}, matcher)
+	if err != nil {
+		t.Fatalf("ExecuteWithMatcher failed: %v", err)
+	}
+	if res.Status != "ERROR" {
+		t.Fatalf("expected overall status ERROR (ERROR > TIMEOUT > PASS), got %s (%s)", res.Status, res.Details)
+	}
+	if len(res.Items) != 3 {
+		t.Fatalf("expected 3 per-item results without aborting batch, got %d: %+v", len(res.Items), res.Items)
+	}
+	if res.Items[0].Status != "TIMEOUT" {
+		t.Fatalf("expected item[0] TIMEOUT, got %+v", res.Items[0])
+	}
+	if res.Items[1].Status != "ERROR" || res.Items[1].ErrorMessage == "" {
+		t.Fatalf("expected item[1] ERROR with ErrorMessage, got %+v", res.Items[1])
+	}
+	if res.Items[2].Status != "PASS" || res.Items[2].ActualRspHex == "" {
+		t.Fatalf("expected item[2] PASS with ActualRspHex after reconnect, got %+v", res.Items[2])
+	}
+	if res.PassedRequests != 1 {
+		t.Fatalf("expected PassedRequests=1, got %d", res.PassedRequests)
+	}
+	if len(res.ObservedEgressCalls) == 0 {
+		t.Fatalf("expected ObservedEgressCalls preserved despite item[0] timeout & item[1] EOF")
 	}
 }

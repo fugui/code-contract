@@ -214,41 +214,7 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 		}
 	}()
 
-	// 3. 连接目标业务进程
-	targetAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(req.ProcessSpec.ListenPort)))
-	e.mu.Lock()
-	overrideAddr := e.dialAddr
-	e.mu.Unlock()
-	if overrideAddr != "" {
-		targetAddr = overrideAddr
-	}
-	dialer := net.Dialer{Timeout: 3 * time.Second}
-	targetConn, err := dialer.DialContext(taskCtx, "tcp", targetAddr)
-	if err != nil {
-		res := &agentproto.ReplayTaskResultResp{
-			TaskID:  req.TaskID,
-			Status:  "ERROR",
-			Details: fmt.Sprintf("连接目标进程端口 %d 失败: %v", req.ProcessSpec.ListenPort, err),
-		}
-		e.saveResult(req.TaskID, res)
-		return res, nil
-	}
-	defer targetConn.Close()
-
-	// 发送前置 MNG 消息
-	for _, mng := range req.MngMocks {
-		mngToSend := NormalizeFrameTransportForTCP(mng)
-		if _, err := targetConn.Write(mngToSend); err != nil {
-			res := &agentproto.ReplayTaskResultResp{
-				TaskID:  req.TaskID,
-				Status:  "ERROR",
-				Details: fmt.Sprintf("写入 MNG 消息失败: %v", err),
-			}
-			e.saveResult(req.TaskID, res)
-			return res, nil
-		}
-	}
-
+	// 3. 构造待执行请求序列并封装拨号/MNG建连复用逻辑
 	type reqItem struct {
 		recordID uint64
 		rawReq   []byte
@@ -266,10 +232,33 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 		}
 	}
 
+	targetAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(req.ProcessSpec.ListenPort)))
+	e.mu.Lock()
+	overrideAddr := e.dialAddr
+	e.mu.Unlock()
+	if overrideAddr != "" {
+		targetAddr = overrideAddr
+	}
+	dialer := net.Dialer{Timeout: 3 * time.Second}
+
+	dialAndSendMng := func() (net.Conn, *crosrpc.StreamFramer, error) {
+		conn, dErr := dialer.DialContext(taskCtx, "tcp", targetAddr)
+		if dErr != nil {
+			return nil, nil, fmt.Errorf("连接目标进程地址 %s 失败: %w", targetAddr, dErr)
+		}
+		for _, mng := range req.MngMocks {
+			mngToSend := NormalizeFrameTransportForTCP(mng)
+			if _, wErr := conn.Write(mngToSend); wErr != nil {
+				_ = conn.Close()
+				return nil, nil, fmt.Errorf("写入 MNG 消息失败: %w", wErr)
+			}
+		}
+		return conn, crosrpc.NewStreamFramer(crosrpc.MaxPayloadLen), nil
+	}
+
 	total := len(items)
 	passed := 0
 	itemDetails := make([]agentproto.ReplayItemDetail, 0, total)
-	framer := crosrpc.NewStreamFramer(crosrpc.MaxPayloadLen)
 
 	buildResult := func(status string) *agentproto.ReplayTaskResultResp {
 		detailsJSON, _ := json.Marshal(itemDetails)
@@ -287,7 +276,36 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 		}
 	}
 
-	// 4. 逐条注入入站请求并等待应答
+	var targetConn net.Conn
+	var framer *crosrpc.StreamFramer
+	defer func() {
+		if targetConn != nil {
+			_ = targetConn.Close()
+		}
+	}()
+
+	var initDialErr error
+	targetConn, framer, initDialErr = dialAndSendMng()
+	if initDialErr != nil {
+		for i, item := range items {
+			svcName, opName, snoStr := extractReqFrameMeta(item.rawReq)
+			itemDetails = append(itemDetails, agentproto.ReplayItemDetail{
+				RecordID:     item.recordID,
+				SeqNo:        int64(i + 1),
+				ServiceName:  svcName,
+				Operation:    opName,
+				SNO:          snoStr,
+				Status:       "ERROR",
+				ErrorMessage: initDialErr.Error(),
+			})
+		}
+		res := buildResult("ERROR")
+		res.Details = initDialErr.Error()
+		e.saveResult(req.TaskID, res)
+		return res, nil
+	}
+
+	// 4. 逐条注入入站请求并等待应答（支持 MsgTypeRspSeg 多分片聚合及单条异常断连重连隔离）
 	for i, item := range items {
 		select {
 		case <-taskCtx.Done():
@@ -309,16 +327,47 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 		}
 		itemStart := time.Now()
 
+		// 若前序请求因超时/EOF 关闭了连接，在本条请求前重连目标进程（单条故障隔离）
+		if targetConn == nil {
+			var reconnErr error
+			targetConn, framer, reconnErr = dialAndSendMng()
+			if reconnErr != nil {
+				itemDetail.LatencyUs = time.Since(itemStart).Microseconds()
+				itemDetail.ErrorMessage = fmt.Sprintf("请求 #%d 重连目标进程失败: %v", i+1, reconnErr)
+				traces, _ := matcher.MockEventsForRecord(item.recordID)
+				itemDetail.MockTrace = traces
+				itemDetails = append(itemDetails, itemDetail)
+				continue
+			}
+		}
+
 		reqToSend := NormalizeFrameTransportForTCP(item.rawReq)
 		if _, err := targetConn.Write(reqToSend); err != nil {
-			itemDetail.LatencyUs = time.Since(itemStart).Microseconds()
-			itemDetail.ErrorMessage = fmt.Sprintf("请求 #%d (RecordID=%d) 写入失败: %v", i+1, item.recordID, err)
-			traces, _ := matcher.MockEventsForRecord(item.recordID)
-			itemDetail.MockTrace = traces
-			itemDetails = append(itemDetails, itemDetail)
-			res := buildResult("ERROR")
-			e.saveResult(req.TaskID, res)
-			return res, nil
+			_ = targetConn.Close()
+			targetConn = nil
+			framer = nil
+			// 复建长连接并重试写入一次，避免前一次半关连接引发误判
+			reConn, reFramer, reconnErr := dialAndSendMng()
+			if reconnErr == nil {
+				if _, retryErr := reConn.Write(reqToSend); retryErr == nil {
+					targetConn = reConn
+					framer = reFramer
+					err = nil
+				} else {
+					_ = reConn.Close()
+					err = retryErr
+				}
+			} else {
+				err = reconnErr
+			}
+			if err != nil {
+				itemDetail.LatencyUs = time.Since(itemStart).Microseconds()
+				itemDetail.ErrorMessage = fmt.Sprintf("请求 #%d (RecordID=%d) 写入失败: %v", i+1, item.recordID, err)
+				traces, _ := matcher.MockEventsForRecord(item.recordID)
+				itemDetail.MockTrace = traces
+				itemDetails = append(itemDetails, itemDetail)
+				continue
+			}
 		}
 
 		// 检查是否为 Oneway 请求
@@ -345,6 +394,7 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 
 		var gotRsp bool
 		var actualRspBytes []byte
+		var actualRspSegsHex []string
 		var timedOut bool
 		var readErrMsg string
 		buf := make([]byte, 65536)
@@ -376,10 +426,12 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 						msgType := frameData[22]
 						if msgType == crosrpc.MsgTypeRspSeg {
 							actualRspBytes = append(actualRspBytes, frameData...)
+							actualRspSegsHex = append(actualRspSegsHex, hex.EncodeToString(frameData))
 							continue
 						}
 						if msgType == crosrpc.MsgTypeRsp {
 							actualRspBytes = append(actualRspBytes, frameData...)
+							actualRspSegsHex = append(actualRspSegsHex, hex.EncodeToString(frameData))
 							gotRsp = true
 							break
 						}
@@ -391,8 +443,13 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 		itemDetail.LatencyUs = time.Since(itemStart).Microseconds()
 		traces, hasMiss := matcher.MockEventsForRecord(item.recordID)
 		itemDetail.MockTrace = traces
+		itemDetail.ActualRspSegsHex = actualRspSegsHex
 
 		if timedOut {
+			// 关闭污染连接以免滞后回包或半残帧干扰下一条请求
+			_ = targetConn.Close()
+			targetConn = nil
+			framer = nil
 			if hasMiss {
 				itemDetail.Status = "MOCK_MISS"
 				itemDetail.ErrorMessage = "下游 Mock 未命中导致上游超时: " + readErrMsg
@@ -401,9 +458,7 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 				itemDetail.ErrorMessage = readErrMsg
 			}
 			itemDetails = append(itemDetails, itemDetail)
-			res := buildResult(itemDetail.Status)
-			e.saveResult(req.TaskID, res)
-			return res, nil
+			continue
 		}
 
 		if gotRsp && len(actualRspBytes) > 0 {
@@ -415,6 +470,9 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 				passed++
 			}
 		} else {
+			_ = targetConn.Close()
+			targetConn = nil
+			framer = nil
 			itemDetail.Status = "ERROR"
 			if hasMiss {
 				itemDetail.Status = "MOCK_MISS"

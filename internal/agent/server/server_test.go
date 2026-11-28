@@ -560,3 +560,82 @@ func TestAgentServer_PurgeAllClearsArmedDigestAndKeepsDriversReusable(t *testing
 		t.Fatalf("expected StartCapture to fail after Shutdown permanently closes driver")
 	}
 }
+
+func TestHandleExecuteReplay_ProcessNotArmedReturns409_ADR31(t *testing.T) {
+	procRoot := t.TempDir()
+	tcpContent := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 0100007F:46A0 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 40001", // 127.0.0.1:18080 LISTEN
+	}, "\n") + "\n"
+	_ = os.MkdirAll(filepath.Join(procRoot, "net"), 0755)
+	_ = os.WriteFile(filepath.Join(procRoot, "net", "tcp"), []byte(tcpContent), 0644)
+
+	pDir := filepath.Join(procRoot, "401")
+	_ = os.MkdirAll(filepath.Join(pDir, "fd"), 0755)
+	_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte("/opt/bin/order_svr\x00--port=18080"), 0644)
+	_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte("order_svr\n"), 0644)
+	_ = os.Symlink("socket:[40001]", filepath.Join(pDir, "fd", "3"))
+
+	srv, err := NewAgentServer(AgentServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		ProcRoot:   procRoot,
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer failed: %v", err)
+	}
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+
+	dummyFrame := make([]byte, 32)
+	copy(dummyFrame[0:7], []byte(crosrpc.MagicPrefix))
+	dummyFrame[7] = crosrpc.TransportTCP
+
+	// 1. PASSTHROUGH 且携带 ScopedEgressMocks，但未调用 ArmStandby -> 必须返回 409 PROCESS_NOT_ARMED 且不残留租约
+	reqBody, _ := json.Marshal(agentproto.ExecuteReplayReq{
+		TaskID: 9501,
+		ProcessSpec: agentproto.ProcessMonitorSpec{
+			ProcessID:  401,
+			ListenPort: 18080,
+			CmdPattern: "order_svr",
+		},
+		CSGStrategy: agentproto.CSGStrategyPassthrough,
+		ScopedEgressMocks: map[uint64][]agentproto.MockRuleDownstream{
+			1: {{ReqPacket: dummyFrame, RspPackets: [][]byte{dummyFrame}}},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/agent/v1/replays/execute", bytes.NewReader(reqBody))
+	req.RemoteAddr = "127.0.0.1:12345"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when process is not armed, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "PROCESS_NOT_ARMED") {
+		t.Fatalf("expected PROCESS_NOT_ARMED in 409 payload, got %s", rec.Body.String())
+	}
+	if lt, ref := srv.ActiveLease(); lt != "" || ref != 0 {
+		t.Fatalf("expected empty active lease after 409 PROCESS_NOT_ARMED, got (%q,%d)", lt, ref)
+	}
+
+	// 2. PUB_STUB 不依赖 eBPF 拦截（直接向 MockCSG 抢桩），不应被 PROCESS_NOT_ARMED 误拦
+	pubReqBody, _ := json.Marshal(agentproto.ExecuteReplayReq{
+		TaskID: 9502,
+		ProcessSpec: agentproto.ProcessMonitorSpec{
+			ProcessID:  401,
+			ListenPort: 18080,
+			CmdPattern: "order_svr",
+		},
+		CSGStrategy: agentproto.CSGStrategyPubStub,
+		ScopedEgressMocks: map[uint64][]agentproto.MockRuleDownstream{
+			1: {{ReqPacket: dummyFrame, RspPackets: [][]byte{dummyFrame}}},
+		},
+	})
+	pubReq := httptest.NewRequest(http.MethodPost, "/agent/v1/replays/execute", bytes.NewReader(pubReqBody))
+	pubReq.RemoteAddr = "127.0.0.1:12345"
+	pubRec := httptest.NewRecorder()
+	mux.ServeHTTP(pubRec, pubReq)
+	if strings.Contains(pubRec.Body.String(), "PROCESS_NOT_ARMED") {
+		t.Fatalf("expected PUB_STUB not blocked by PROCESS_NOT_ARMED, got %d: %s", pubRec.Code, pubRec.Body.String())
+	}
+}

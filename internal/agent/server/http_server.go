@@ -861,6 +861,25 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// 1.5 防呆守卫 (D5-2 / ADR-31): 当本次重放需要 eBPF 拦截出站依赖时，若目标进程尚未 ArmStandby，拒绝静默绕过拦截外泄真实下游
+	hasEgressMocks := len(req.ScopedEgressMocks) > 0 || len(req.GlobalFallbackMocks) > 0 || len(req.EgressMocks) > 0
+	requiresEBPFIntercept := req.CSGStrategy != agentproto.CSGStrategyPubStub &&
+		(hasEgressMocks || (s.ebpfMgr != nil && s.ebpfMgr.HasCapabilities()))
+	if requiresEBPFIntercept {
+		if s.ebpfMgr == nil || s.ebpfMgr.EgressProxy() == nil || !s.ebpfMgr.IsProcessArmed(req.ProcessSpec.ProcessID) {
+			s.finishCSGSim(simCtrl, 0)
+			s.replayExec.CloseMockListener()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"error":        "目标进程尚未完成 eBPF 预挂载 (PROCESS_NOT_ARMED)，禁止静默绕过出站拦截发起回放",
+				"status":       "PROCESS_NOT_ARMED",
+				"diag_message": fmt.Sprintf("请先在「Agent 与进程」对进程 #%d 执行 Arm 待命预挂，并重启目标业务进程使出站连接经 EgressProxy 接管", req.ProcessSpec.ProcessID),
+			})
+			return
+		}
+	}
+
 	var proxyPort uint16
 	if s.ebpfMgr != nil && s.ebpfMgr.EgressProxy() != nil {
 		proxyPort = s.ebpfMgr.EgressProxy().ProxyPort()

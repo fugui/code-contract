@@ -866,6 +866,29 @@ func (m *Manager) EgressProxy() *EgressProxy {
 	return m.egressProxy
 }
 
+// HasCapabilities 返回当前运行进程是否具备 eBPF 挂载所需内核能力
+func (m *Manager) HasCapabilities() bool {
+	if m == nil || m.capChecker == nil {
+		return false
+	}
+	ok, _, _ := m.capChecker.CheckCapabilities()
+	return ok
+}
+
+// IsProcessArmed 判断指定进程是否已完成 ArmStandby 预挂载且探针处于挂载状态 (D5-2)
+func (m *Manager) IsProcessArmed(processID uint64) bool {
+	if m == nil || processID == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.attached {
+		return false
+	}
+	_, ok := m.monitoredProcs[processID]
+	return ok
+}
+
 // MonitoredProcs 返回当前监控进程快照
 func (m *Manager) MonitoredProcs() map[uint64]*MonitoredProc {
 	m.mu.Lock()
