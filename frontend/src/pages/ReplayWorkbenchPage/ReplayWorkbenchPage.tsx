@@ -29,12 +29,15 @@ export const ReplayWorkbenchPage: React.FC = () => {
   });
 
   const urlStatus = searchParams.get('status') || '';
+  const urlTriggerSource = (searchParams.get('trigger_source') || '').toUpperCase();
   const urlSessionId = searchParams.get('session_id') || '';
   const urlAgentId = searchParams.get('agent_id') || '';
   const urlArchProcessId = searchParams.get('arch_process_id') || '';
   const urlTargetProcessId = searchParams.get('target_process_id') || '';
   const urlStrategyRaw = (searchParams.get('strategy') || '') as CSGReplayStrategy;
   const urlStrategy = VALID_CSG_STRATEGIES.has(urlStrategyRaw) ? urlStrategyRaw : undefined;
+  const isAutoCreateMode =
+    searchParams.get('auto_create') === '1' || Boolean(urlAgentId && urlArchProcessId && urlStrategy);
 
   const [tasks, setTasks] = useState<ReplayTask[]>([]);
   const [totalTasks, setTotalTasks] = useState(0);
@@ -59,6 +62,8 @@ export const ReplayWorkbenchPage: React.FC = () => {
     try {
       const res = await replayApi.listReplayTasks({
         session_id: urlSessionId || undefined,
+        trigger_source: urlTriggerSource || undefined,
+        arch_process_id: !isAutoCreateMode && urlArchProcessId ? urlArchProcessId : undefined,
         agent_id: urlAgentId || undefined,
         target_process_id: urlTargetProcessId || undefined,
         result_status: urlStatus || undefined,
@@ -72,7 +77,7 @@ export const ReplayWorkbenchPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [urlSessionId, urlAgentId, urlTargetProcessId, urlStatus, page, pageSize, toast]);
+  }, [urlSessionId, urlTriggerSource, urlArchProcessId, isAutoCreateMode, urlAgentId, urlTargetProcessId, urlStatus, page, pageSize, toast]);
 
   useEffect(() => {
     void loadTasks();
@@ -126,6 +131,16 @@ export const ReplayWorkbenchPage: React.FC = () => {
     });
   };
 
+  const handleTriggerSourceFilterChange = (triggerSource: string) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (triggerSource) next.set('trigger_source', triggerSource);
+      else next.delete('trigger_source');
+      next.set('page', '1');
+      return next;
+    });
+  };
+
   return (
     <div className="code-workbench-page code-replay-workbench" data-testid="replay-workbench">
       <div className="code-workbench-header">
@@ -150,6 +165,20 @@ export const ReplayWorkbenchPage: React.FC = () => {
       {/* 筛选过滤条 */}
       <div className="code-pane-header code-mt-sm">
         <div className="code-filter-row">
+          <label className="code-field-label">触发来源:</label>
+          <select
+            className="code-select code-select--compact"
+            data-testid="replay-trigger-source-filter"
+            value={urlTriggerSource}
+            onChange={(e) => handleTriggerSourceFilterChange(e.target.value)}
+          >
+            <option value="">全部来源 (ALL)</option>
+            <option value="CI_GATE">CI_GATE (CI 门禁)</option>
+            <option value="GOLDEN_SUITE">GOLDEN_SUITE (黄金套件)</option>
+            <option value="MANUAL">MANUAL (手动重放)</option>
+            <option value="SINGLE_DEBUG">SINGLE_DEBUG (单包调试)</option>
+          </select>
+
           <label className="code-field-label">全序裁决状态:</label>
           <select
             className="code-select code-select--compact"

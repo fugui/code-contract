@@ -33,18 +33,18 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
   expect(contractMenuConfig.groups[1].items[1].label).toBe('契约库');
 
   const group2Paths = contractMenuConfig.groups[2].items.map((i) => i.path);
-  expect(group2Paths).toEqual(['/proto-catalog', '/architecture', '/discovery', '/topology']);
-  expect(contractMenuConfig.groups[2].items[0].label).toBe('契约认领与雷达');
-  expect(contractMenuConfig.groups[2].items[1].label).toBe('架构元素');
-  expect(contractMenuConfig.groups[2].items[2].label).toBe('现网发现');
+  expect(group2Paths).toEqual(['/discovery', '/proto-catalog', '/architecture', '/topology']);
+  expect(contractMenuConfig.groups[2].items[0].label).toBe('现网发现');
+  expect(contractMenuConfig.groups[2].items[1].label).toBe('契约认领与雷达');
+  expect(contractMenuConfig.groups[2].items[2].label).toBe('架构元素');
   expect(contractMenuConfig.groups[2].items[3].label).toBe('架构拓扑');
 
   const group3Paths = contractMenuConfig.groups[3].items.map((i) => i.path);
-  expect(group3Paths).toEqual(['/record', '/debug', '/replay', '/golden-suites']);
+  expect(group3Paths).toEqual(['/record', '/debug', '/golden-suites', '/replay']);
   expect(contractMenuConfig.groups[3].items[0].label).toBe('流量采集');
   expect(contractMenuConfig.groups[3].items[1].label).toBe('事务分析');
-  expect(contractMenuConfig.groups[3].items[2].label).toBe('防劣化回归');
-  expect(contractMenuConfig.groups[3].items[3].label).toBe('黄金用例库');
+  expect(contractMenuConfig.groups[3].items[2].label).toBe('黄金用例库');
+  expect(contractMenuConfig.groups[3].items[3].label).toBe('防劣化回归');
 
   const group4Paths = contractMenuConfig.groups[4].items.map((i) => i.path);
   expect(group4Paths).toEqual(['/proto-governance']);

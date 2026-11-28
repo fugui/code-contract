@@ -501,3 +501,87 @@ func TestDeleteArchProcess_BlockedWhenGoldenSuiteExists409(t *testing.T) {
 		t.Fatalf("套件清理后删除 ArchProcess 期望 200 OK, 实际为: %d (body: %s)", wDel2.Code, wDel2.Body.String())
 	}
 }
+
+func TestListGoldenSuites_FilterByServiceName(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB 失败: %v", err)
+	}
+	r, _ := setupGoldenSuiteTestServer(t, db)
+	_, token := createTestUser(t, db, "dev_gs_filter", "developer")
+
+	grp := models.ArchProcessGroup{Code: "GRP_GS_FILTER", Name: "GS 筛选组"}
+	_ = db.Create(&grp).Error
+	ap := models.ArchProcess{GroupID: grp.ID, Code: "PROC_GS_FILTER", Name: "GS 筛选进程", DefaultListenPort: 19201}
+	_ = db.Create(&ap).Error
+
+	suiteA := models.GoldenSuite{Code: "GS_ORDER_ONLY", Name: "订单套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	suiteB := models.GoldenSuite{Code: "GS_PAY_ONLY", Name: "支付套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	if err := db.Create(&suiteA).Error; err != nil {
+		t.Fatalf("create suiteA: %v", err)
+	}
+	if err := db.Create(&suiteB).Error; err != nil {
+		t.Fatalf("create suiteB: %v", err)
+	}
+
+	itemA := models.GoldenSuiteItem{
+		SuiteID:      suiteA.ID,
+		OrderNo:      1,
+		Name:         "CreateOrder",
+		ServiceName:  "dophi.order.v1.OrderService",
+		Operation:    "CreateOrder",
+		RawReqPacket: []byte{0x01},
+		RawRspPacket: []byte{0x02},
+	}
+	itemB := models.GoldenSuiteItem{
+		SuiteID:      suiteB.ID,
+		OrderNo:      1,
+		Name:         "PayOrder",
+		ServiceName:  "dophi.pay.v1.PayService",
+		Operation:    "Pay",
+		RawReqPacket: []byte{0x01},
+		RawRspPacket: []byte{0x02},
+	}
+	if err := db.Create(&itemA).Error; err != nil {
+		t.Fatalf("create itemA: %v", err)
+	}
+	if err := db.Create(&itemB).Error; err != nil {
+		t.Fatalf("create itemB: %v", err)
+	}
+
+	// 1. service_name 精确命中 suiteA
+	req := httptest.NewRequest(http.MethodGet, "/api/golden-suites?service_name=dophi.order.v1.OrderService", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+	var res struct {
+		Items []models.GoldenSuite `json:"items"`
+		Total int64                `json:"total"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].Code != "GS_ORDER_ONLY" {
+		t.Fatalf("期望仅命中 GS_ORDER_ONLY，实际 %+v", res.Items)
+	}
+
+	// 2. search 原有语义（按 code/name/description 搜索）保持不变
+	req2 := httptest.NewRequest(http.MethodGet, "/api/golden-suites?search=GS_PAY", nil)
+	req2.Header.Set("Authorization", "Bearer "+token)
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", w2.Code)
+	}
+	var res2 struct {
+		Items []models.GoldenSuite `json:"items"`
+		Total int64                `json:"total"`
+	}
+	_ = json.Unmarshal(w2.Body.Bytes(), &res2)
+	if res2.Total != 1 || len(res2.Items) != 1 || res2.Items[0].Code != "GS_PAY_ONLY" {
+		t.Fatalf("search 原有按 code 检索期望命中 GS_PAY_ONLY，实际 %+v", res2.Items)
+	}
+}

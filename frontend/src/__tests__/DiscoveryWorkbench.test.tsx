@@ -389,6 +389,17 @@ export function testDiscoveryWorkbench_ProcessTree_PureClient_LDC_LiveGraph_AndS
     />
   );
   expect(nullGraphHtml).toContain('discovery-live-dep-graph');
+
+  // 8. Empty agents onboarding dual cards
+  const emptyAgentsHtml = wrap(
+    <DiscoveryWorkbenchPage
+      initialAgents={[]}
+      initialViewMode="tree"
+    />
+  );
+  expect(emptyAgentsHtml).toContain('discovery-empty-onboarding');
+  expect(emptyAgentsHtml).toContain('/agents');
+  expect(emptyAgentsHtml).toContain('/proto-catalog');
 }
 
 describe('DiscoveryWorkbench Test Suite', () => {

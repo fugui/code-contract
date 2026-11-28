@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ShieldCheck,
   AlertTriangle,
@@ -345,6 +345,7 @@ export interface RegressionDefenseCardProps {
 }
 
 export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ regressionDefense }) => {
+  const resolvePath = useModulePath();
   return (
     <section className="dashboard-card" data-testid="dashboard-regression-defense">
       <div className="dashboard-card__header">
@@ -352,9 +353,18 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
           <History size={18} />
           <span>防劣化回归防线</span>
         </h2>
-        <span className="dashboard-card__meta">
-          统计权威套件与 CI 门禁任务 (排除个人调试重放)
-        </span>
+        <div className="dashboard-workbench__controls">
+          <span className="dashboard-card__meta">
+            统计权威套件与 CI 门禁任务 (排除个人调试重放)
+          </span>
+          <Link
+            to={resolvePath('/replay?trigger_source=CI_GATE')}
+            className="code-btn code-btn--secondary code-btn--xs"
+            data-testid="dashboard-goto-ci-replays"
+          >
+            查看 CI 门禁与权威回归流水 <ArrowUpRight size={12} />
+          </Link>
+        </div>
       </div>
 
       <div className="dashboard-card__body">

@@ -52,6 +52,13 @@ func ListGoldenSuites(c *gin.Context) {
 		db = db.Where("status = ?", status)
 	}
 
+	if serviceName := strings.TrimSpace(c.Query("service_name")); serviceName != "" {
+		db = db.Where(
+			"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.service_name = ?)",
+			serviceName,
+		)
+	}
+
 	if search := strings.TrimSpace(c.Query("search")); search != "" {
 		pattern := "%" + search + "%"
 		db = db.Where("code ILIKE ? OR name ILIKE ? OR description ILIKE ?", pattern, pattern, pattern)

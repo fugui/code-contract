@@ -66,6 +66,10 @@ func ListReplayTasks(c *gin.Context) {
 
 	items, total, err := sched.ListTasks(c.Request.Context(), query, userID, isAdmin)
 	if err != nil {
+		if strings.Contains(err.Error(), "400") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询重放任务失败: " + err.Error()})
 		return
 	}

@@ -187,6 +187,17 @@ const mockDetail: ProtoServiceDocDetailDTO = {
           rsp_json: { tx_id: 'TX-GOLDEN-991' },
           remark: '人民币标准扣费',
         },
+        {
+          suite_id: 10,
+          suite_code: 'GS-BILLING-USD',
+          suite_name: '美元计费黄金集',
+          item_id: 34,
+          order_no: 2,
+          decode_status: 'DECODED_JSON',
+          req_json: { account_id: '88009999' },
+          rsp_json: { tx_id: 'TX-GOLDEN-USD' },
+          remark: '美元扣费样本',
+        },
       ],
     },
   ],
@@ -280,6 +291,9 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(cleanHtml).toContain('查看实测事务');
     expect(cleanHtml).toContain('发起流量采集');
     expect(cleanHtml).toContain('关联黄金用例');
+    expect(cleanHtml).toContain('/golden-suites?service_name=demo.billing.v1.BillingService');
+    expect(cleanHtml).toContain('GS-BILLING-USD');
+    expect(cleanHtml).toContain('/golden-suites?search=GS-BILLING-PROD');
     expect(cleanHtml).toContain('pgit-tree-panel');
     expect(cleanHtml).toContain('doc-tree-mode-subsystem');
     expect(cleanHtml).toContain('doc-tree-mode-package');

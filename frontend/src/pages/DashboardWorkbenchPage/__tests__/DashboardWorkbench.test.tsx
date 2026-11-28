@@ -100,6 +100,8 @@ export function testDashboard_RendersHealthSubScores_DriftRadar_AndOrphanDeepLin
   expect(html).toContain('破坏性阻断次数');
   expect(html).toContain('门禁通过率');
   expect(html).toContain('近 7 天亚健康进程');
+  expect(html).toContain('查看 CI 门禁与权威回归流水');
+  expect(html).toContain('/replay?trigger_source=CI_GATE');
 }
 
 export function testDashboard_F24_RendersStaticComplianceCardWithoutAlteringMainScore(): void {

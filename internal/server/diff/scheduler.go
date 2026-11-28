@@ -49,12 +49,34 @@ type CreateReplayTaskReq struct {
 type ReplayTaskListQuery struct {
 	SessionID       uint64 `form:"session_id"`
 	GoldenSuiteID   uint64 `form:"golden_suite_id"`
+	TriggerSource   string `form:"trigger_source"`
+	ArchProcessID   uint64 `form:"arch_process_id"`
 	TargetProcessID uint64 `form:"target_process_id"`
 	AgentID         uint64 `form:"agent_id"`
 	LifecycleState  string `form:"lifecycle_state"`
 	ResultStatus    string `form:"result_status"`
 	Page            int    `form:"page"`
 	PageSize        int    `form:"page_size"`
+}
+
+func canReadReplayTask(ownerID uint, triggerSource string, userID uint, isAdmin bool) bool {
+	return isAdmin || ownerID == userID || strings.EqualFold(strings.TrimSpace(triggerSource), models.TriggerSourceCIGate)
+}
+
+func normalizeReplayTriggerSource(raw string) (string, error) {
+	v := strings.ToUpper(strings.TrimSpace(raw))
+	if v == "" {
+		return "", nil
+	}
+	switch v {
+	case models.TriggerSourceManual,
+		models.TriggerSourceSingleDebug,
+		models.TriggerSourceGoldenSuite,
+		models.TriggerSourceCIGate:
+		return v, nil
+	default:
+		return "", fmt.Errorf("400 Bad Request: 无效的 trigger_source 参数 %q", raw)
+	}
 }
 
 // ReplayItemListQuery 单任务请求明细筛选
@@ -785,7 +807,7 @@ func (s *ReplayScheduler) GetTask(ctx context.Context, taskID uint64, userID uin
 	if err := s.db.WithContext(ctx).Preload("Session").Preload("GoldenSuite").Preload("TargetProcess").Where("id = ?", taskID).First(&task).Error; err != nil {
 		return nil, ErrTaskNotFound
 	}
-	if task.OwnerID != userID && !isAdmin {
+	if !canReadReplayTask(task.OwnerID, task.TriggerSource, userID, isAdmin) {
 		return nil, errors.New("403 Forbidden")
 	}
 	hydrated := []models.ReplayTask{task}
@@ -796,15 +818,26 @@ func (s *ReplayScheduler) GetTask(ctx context.Context, taskID uint64, userID uin
 
 // ListTasks 分页获取任务
 func (s *ReplayScheduler) ListTasks(ctx context.Context, query ReplayTaskListQuery, userID uint, isAdmin bool) ([]models.ReplayTask, int64, error) {
+	triggerSource, err := normalizeReplayTriggerSource(query.TriggerSource)
+	if err != nil {
+		return nil, 0, err
+	}
+
 	db := s.db.WithContext(ctx).Model(&models.ReplayTask{})
 	if !isAdmin {
-		db = db.Where("owner_id = ?", userID)
+		db = db.Where("(owner_id = ? OR trigger_source = ?)", userID, models.TriggerSourceCIGate)
 	}
 	if query.SessionID > 0 {
 		db = db.Where("session_id = ?", query.SessionID)
 	}
 	if query.GoldenSuiteID > 0 {
 		db = db.Where("golden_suite_id = ?", query.GoldenSuiteID)
+	}
+	if triggerSource != "" {
+		db = db.Where("trigger_source = ?", triggerSource)
+	}
+	if query.ArchProcessID > 0 {
+		db = db.Where("arch_process_id = ?", query.ArchProcessID)
 	}
 	if query.TargetProcessID > 0 {
 		db = db.Where("target_process_id = ?", query.TargetProcessID)
@@ -844,10 +877,10 @@ func (s *ReplayScheduler) ListTasks(ctx context.Context, query ReplayTaskListQue
 // ListItems 分页获取重放条目 (含任务归属 Anti-IDOR 校验与 record_id 筛选)
 func (s *ReplayScheduler) ListItems(ctx context.Context, taskID uint64, query ReplayItemListQuery, userID uint, isAdmin bool) ([]models.ReplayItem, int64, error) {
 	var task models.ReplayTask
-	if err := s.db.WithContext(ctx).Select("id", "owner_id").Where("id = ?", taskID).First(&task).Error; err != nil {
+	if err := s.db.WithContext(ctx).Select("id", "owner_id", "trigger_source").Where("id = ?", taskID).First(&task).Error; err != nil {
 		return nil, 0, ErrTaskNotFound
 	}
-	if task.OwnerID != userID && !isAdmin {
+	if !canReadReplayTask(task.OwnerID, task.TriggerSource, userID, isAdmin) {
 		return nil, 0, errors.New("403 Forbidden: 无权查看他人重放任务明细")
 	}
 
@@ -894,10 +927,10 @@ func (s *ReplayScheduler) GetItem(ctx context.Context, taskID, itemID uint64, us
 		return nil, errors.New("404 Not Found: 重放条目不存在")
 	}
 	var task models.ReplayTask
-	if err := s.db.WithContext(ctx).Select("owner_id").Where("id = ?", taskID).First(&task).Error; err != nil {
+	if err := s.db.WithContext(ctx).Select("owner_id", "trigger_source").Where("id = ?", taskID).First(&task).Error; err != nil {
 		return nil, ErrTaskNotFound
 	}
-	if task.OwnerID != userID && !isAdmin {
+	if !canReadReplayTask(task.OwnerID, task.TriggerSource, userID, isAdmin) {
 		return nil, errors.New("403 Forbidden")
 	}
 	hydrated := []models.ReplayItem{item}

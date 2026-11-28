@@ -34,6 +34,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
   const urlSearch = searchParams.get('search') || '';
   const urlArchProcessId = searchParams.get('arch_process_id') || '';
   const urlStatus = searchParams.get('status') || '';
+  const urlServiceName = searchParams.get('service_name') || '';
 
   const [suites, setSuites] = useState<GoldenSuite[]>([]);
   const [total, setTotal] = useState<number>(0);
@@ -82,6 +83,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
         search: urlSearch || undefined,
         arch_process_id: urlArchProcessId ? Number(urlArchProcessId) : undefined,
         status: urlStatus || undefined,
+        service_name: urlServiceName || undefined,
         page,
         page_size: pageSize,
       });
@@ -92,7 +94,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [urlSearch, urlArchProcessId, urlStatus, page, pageSize, toast]);
+  }, [urlSearch, urlArchProcessId, urlStatus, urlServiceName, page, pageSize, toast]);
 
   useEffect(() => {
     void loadSuites();
@@ -118,6 +120,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
       next.delete('search');
       next.delete('arch_process_id');
       next.delete('status');
+      next.delete('service_name');
       next.set('page', '1');
       return next;
     });
@@ -327,7 +330,25 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
             </select>
           </div>
 
-          {(urlSearch || urlArchProcessId || urlStatus) && (
+          {urlServiceName && (
+            <span
+              className="code-badge code-badge--info"
+              data-testid="golden-service-name-chip"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+            >
+              <span>服务过滤: {urlServiceName}</span>
+              <button
+                type="button"
+                className="code-btn code-btn--ghost code-btn--xs"
+                onClick={() => updateQueryParam('service_name', '')}
+                aria-label="清除服务过滤"
+              >
+                ×
+              </button>
+            </span>
+          )}
+
+          {(urlSearch || urlArchProcessId || urlStatus || urlServiceName) && (
             <button
               type="button"
               className="code-btn code-btn--secondary code-btn--sm"

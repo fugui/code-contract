@@ -185,7 +185,7 @@ export function testGoldenSuiteDetailDrawer_LedgerAndMasks(): void {
 
 export function testGoldenSuitesWorkbenchPage_Layout(): void {
   const html = renderToString(
-    <MemoryRouter initialEntries={['/golden-suites']}>
+    <MemoryRouter initialEntries={['/golden-suites?service_name=dophi.order.v1.OrderService']}>
       <GoldenSuitesWorkbenchPage />
     </MemoryRouter>
   );
@@ -195,6 +195,8 @@ export function testGoldenSuitesWorkbenchPage_Layout(): void {
   expect(html).toContain('新建黄金契约套件');
   expect(html).toContain('全部架构进程 (ALL)');
   expect(html).toContain('全部状态 (ALL)');
+  expect(html).toContain('golden-service-name-chip');
+  expect(html).toContain('dophi.order.v1.OrderService');
 }
 
 describe('GoldenSuiteWorkbench Test Suite (M15)', () => {

@@ -14,6 +14,7 @@ import type {
 export async function fetchGoldenSuites(params?: {
   arch_process_id?: number;
   status?: string;
+  service_name?: string;
   search?: string;
   page?: number;
   page_size?: number;
@@ -21,6 +22,7 @@ export async function fetchGoldenSuites(params?: {
   const q = new URLSearchParams();
   if (params?.arch_process_id) q.set('arch_process_id', String(params.arch_process_id));
   if (params?.status) q.set('status', params.status);
+  if (params?.service_name) q.set('service_name', params.service_name);
   if (params?.search) q.set('search', params.search);
   if (params?.page) q.set('page', String(params.page));
   if (params?.page_size) q.set('page_size', String(params.page_size));

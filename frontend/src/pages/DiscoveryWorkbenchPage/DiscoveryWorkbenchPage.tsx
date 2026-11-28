@@ -60,6 +60,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [agents, setAgents] = useState<Agent[]>(initialAgents ?? []);
+  const [loadingAgents, setLoadingAgents] = useState<boolean>(initialAgents === undefined);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => {
     const qAgent = searchParams.get('agent_id');
     if (qAgent) return qAgent;
@@ -174,6 +175,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
   useEffect(() => {
     if (initialAgents !== undefined) return;
     let active = true;
+    setLoadingAgents(true);
     void (async () => {
       try {
         const res = await agentApi.listAgents({ page: 1, page_size: 100 });
@@ -187,6 +189,10 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
       } catch (err) {
         if (active) {
           setErrorMsg(err instanceof Error ? err.message : '加载 Agent 列表失败');
+        }
+      } finally {
+        if (active) {
+          setLoadingAgents(false);
         }
       }
     })();
@@ -469,7 +475,32 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
         </div>
       )}
 
-      {viewMode === 'tree' ? (
+      {!loadingAgents && agents.length === 0 ? (
+        <div className="discovery-empty-onboarding" data-testid="discovery-empty-onboarding">
+          <div className="discovery-onboarding-header">
+            <h3>尚未接入现网环境 Agent</h3>
+            <p>
+              推荐先部署或注册一台测试环境 Agent 以自动发现运行态进程与 CSG 服务；若团队先推进静态契约梳理，也可直接前往目录雷达进行认领。
+            </p>
+          </div>
+          <div className="discovery-onboarding-grid">
+            <div className="discovery-onboarding-card">
+              <h4>① 接入现网节点（Discovery-First 推荐）</h4>
+              <p>注册测试环境 Agent 并探测运行中进程、CSG 端点与实际上下游依赖边，一键观测纳管。</p>
+              <Link to={resolvePath('/agents')} className="code-btn code-btn--primary code-btn--sm">
+                去「Agent 与进程」接入现网节点
+              </Link>
+            </div>
+            <div className="discovery-onboarding-card">
+              <h4>② 静态契约先行（无 Agent 兜底路径）</h4>
+              <p>跳过现网实例探测，直接前往契约认领与雷达浏览已入库的 .proto 服务并归属至逻辑模块。</p>
+              <Link to={resolvePath('/proto-catalog')} className="code-btn code-btn--secondary code-btn--sm">
+                前往「契约认领与雷达」静态认领
+              </Link>
+            </div>
+          </div>
+        </div>
+      ) : viewMode === 'tree' ? (
         <>
           {scopeTab === 'local' && (
             <DiscoveryBatchActionBar

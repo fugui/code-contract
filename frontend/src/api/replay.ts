@@ -3,6 +3,9 @@ import type { CSGReplayStrategy, ReplayTask, ReplayItem, ReplayItemDetailDTO, Pa
 
 export async function listReplayTasks(params?: {
   session_id?: string;
+  golden_suite_id?: string;
+  trigger_source?: string;
+  arch_process_id?: string;
   target_process_id?: string;
   agent_id?: string;
   lifecycle_state?: string;
@@ -12,6 +15,9 @@ export async function listReplayTasks(params?: {
 }) {
   const query = new URLSearchParams();
   if (params?.session_id) query.set('session_id', params.session_id);
+  if (params?.golden_suite_id) query.set('golden_suite_id', params.golden_suite_id);
+  if (params?.trigger_source) query.set('trigger_source', params.trigger_source);
+  if (params?.arch_process_id) query.set('arch_process_id', params.arch_process_id);
   if (params?.target_process_id) query.set('target_process_id', params.target_process_id);
   if (params?.agent_id) query.set('agent_id', params.agent_id);
   if (params?.lifecycle_state) query.set('lifecycle_state', params.lifecycle_state);

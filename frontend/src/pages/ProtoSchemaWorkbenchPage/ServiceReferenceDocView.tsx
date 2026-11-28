@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -159,9 +159,18 @@ const MethodReferenceCard: React.FC<{
   schemaId: number;
   onJumpToSource: (schemaId: number, filePath: string, line: number) => void;
 }> = ({ method, schemaId, onJumpToSource }) => {
-  const hasGolden = method.golden_samples && method.golden_samples.length > 0;
+  const goldenSamples = method.golden_samples || [];
+  const hasGolden = goldenSamples.length > 0;
   const [sampleMode, setSampleMode] = useState<'golden' | 'default'>(hasGolden ? 'golden' : 'default');
-  const activeGolden = hasGolden ? method.golden_samples[0] : undefined;
+  const [selectedGoldenIdx, setSelectedGoldenIdx] = useState<number>(0);
+
+  useEffect(() => {
+    setSelectedGoldenIdx(0);
+    setSampleMode(goldenSamples.length > 0 ? 'golden' : 'default');
+  }, [method.full_name, goldenSamples.length]);
+
+  const safeIdx = selectedGoldenIdx < goldenSamples.length ? selectedGoldenIdx : 0;
+  const activeGolden = hasGolden ? goldenSamples[safeIdx] : undefined;
 
   const lineSuffix = method.start_line > 0 ? `#L${method.start_line}` : '';
 
@@ -279,9 +288,35 @@ const MethodReferenceCard: React.FC<{
             </button>
           </div>
           {sampleMode === 'golden' && activeGolden && (
-            <span className="pdoc-pill">
-              套件：{activeGolden.suite_name} · 解码 {activeGolden.decode_status}
-            </span>
+            <div className="pdoc-meta-row">
+              {goldenSamples.length > 1 && (
+                <select
+                  aria-label="切换黄金样本"
+                  className="code-select code-select--compact"
+                  data-testid={`golden-sample-select-${method.operation}`}
+                  value={safeIdx}
+                  onChange={(e) => setSelectedGoldenIdx(Number(e.target.value))}
+                >
+                  {goldenSamples.map((gs, idx) => (
+                    <option key={`${gs.suite_id}:${gs.item_id}`} value={idx}>
+                      {gs.suite_code} #{gs.order_no}
+                      {gs.remark ? ` · ${gs.remark}` : ''} ({gs.decode_status})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <span className="pdoc-pill">
+                套件：{activeGolden.suite_name} · 解码 {activeGolden.decode_status}
+              </span>
+              <Link
+                to={resolvePortalAwarePath(
+                  `/golden-suites?search=${encodeURIComponent(activeGolden.suite_code)}`
+                )}
+                className="pdoc-deep-link"
+              >
+                直达套件 <ExternalLink size={12} />
+              </Link>
+            </div>
           )}
         </div>
 
@@ -443,7 +478,7 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
           </Link>
           <Link
             to={resolvePortalAwarePath(
-              `/golden-suites?search=${encodeURIComponent(detail.service_name)}`
+              `/golden-suites?service_name=${encodeURIComponent(detail.service_name)}`
             )}
             className="pdoc-deep-link"
           >

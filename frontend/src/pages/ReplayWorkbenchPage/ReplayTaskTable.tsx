@@ -27,6 +27,20 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
     }
   };
 
+  const getTriggerSourceBadge = (triggerSource?: string) => {
+    switch ((triggerSource || '').toUpperCase()) {
+      case 'CI_GATE':
+        return { label: 'CI 门禁', cls: 'code-badge--info' };
+      case 'GOLDEN_SUITE':
+        return { label: '黄金套件', cls: 'code-badge--success' };
+      case 'SINGLE_DEBUG':
+        return { label: '单包调试', cls: 'code-badge--warning' };
+      case 'MANUAL':
+      default:
+        return { label: '手动重放', cls: 'code-badge--neutral' };
+    }
+  };
+
   return (
     <div className="code-table-wrapper">
       <table className="code-table">
@@ -34,8 +48,10 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
           <tr>
             <th>任务编号 (task_no)</th>
             <th>任务名称</th>
+            <th>触发来源</th>
             <th>生命周期状态</th>
             <th>断言结果 (全序全集)</th>
+            <th>架构违规边</th>
             <th>请求总量</th>
             <th>通过 (PASS)</th>
             <th>突变 (FAILED)</th>
@@ -48,10 +64,17 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
         <tbody>
           {(tasks ?? []).map((t) => {
             const isRunning = t.lifecycle_state === 'ARMED' || t.lifecycle_state === 'INJECTING';
+            const triggerBadge = getTriggerSourceBadge(t.trigger_source);
+            const violationCount = t.violation_count ?? 0;
             return (
               <tr key={t.id}>
                 <td className="code-font-mono code-color-primary">{t.task_no}</td>
                 <td>{t.name}</td>
+                <td>
+                  <span className={`code-badge ${triggerBadge.cls}`}>
+                    {triggerBadge.label}
+                  </span>
+                </td>
                 <td>
                   <span className={`code-status-tag code-status-tag--${t.lifecycle_state.toLowerCase()}`}>
                     {t.lifecycle_state}
@@ -61,6 +84,9 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
                   <span className={`code-badge ${getStatusBadgeClass(t.result_status)}`}>
                     {t.result_status}
                   </span>
+                </td>
+                <td className={`code-font-mono ${violationCount > 0 ? 'code-color-danger' : 'code-color-muted'}`}>
+                  {violationCount}
                 </td>
                 <td className="code-font-mono">{t.total_requests}</td>
                 <td className="code-font-mono code-color-success">{t.passed_requests}</td>
@@ -95,7 +121,7 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
           })}
           {tasks.length === 0 && (
             <tr>
-              <td colSpan={11} className="code-table-empty">
+              <td colSpan={13} className="code-table-empty">
                 暂无重放任务记录
               </td>
             </tr>
