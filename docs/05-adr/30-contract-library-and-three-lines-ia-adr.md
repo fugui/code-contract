@@ -1,9 +1,9 @@
 # ADR-30：按「两条主线 + 独立开发 MR 合规线」重构契约菜单与四阶段流水线工作台
 
 - **文档编号**：`30-contract-library-and-three-lines-ia-adr.md`
-- **状态**：Implemented（2026-11-27）
+- **状态**：Implemented（2026-11-27，由 [`ADR-32`](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 演进校准）
 - **日期**：`2026-11-27`
-- **关联与演进**：演进 [`ADR-29`](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md) 与 [`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)
+- **关联与演进**：演进 [`ADR-29`](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md) 与 [`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)；由 [`ADR-32`](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 在 `M47` 校准「架构与契约对齐」「流量核验与回归」菜单顺序并在 `M49` 于「开发合规」增设 `CI 回归门禁 (/ci-gates)`（6 组 15 项）
 
 ---
 

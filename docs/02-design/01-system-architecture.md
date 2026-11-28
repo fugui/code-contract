@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 系统总体架构与主从协同设计
 
 - **文档编号**：`01-system-architecture.md`
-- **文档版本**：v1.13.0（M1~M45 全量交付及后 M45 演进同步：6 组 14 项主线菜单、`43` 张核心业务表 + `contract_settings` = `44` 表、共享 Git 缓存四阶段流水线、`DRT_WriteBulk + DRT_ReadNoCheckLen` 全双工 Mesh 采集、ADR-25 降噪与非阻断破坏性变更审计归口，严守 `cmd/agent` 九包零 DB / 零 `.pb` / 零 CGO / 零外部探针子进程物理防腐红线）
-- **更新日期**：2026-11-28
+- **文档版本**：v1.14.0（M1~M46 已交付，同步 `ADR-32` M47~M49 演进规划：6 组 15 项五线飞轮菜单、`44` 张核心业务表 + `contract_settings` = `45` 表、共享 Git 缓存破坏性变更七态异步 MR 溯源、双闸门控制台与黄金反向滋养，严守 `cmd/agent` 九包零 DB / 零 `.pb` / 零 CGO / 零外部探针子进程物理防腐红线）
+- **更新日期**：2026-11-29
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M45 已全量交付 (`✅ 已交付`)；同步 `ADR-25` ~ `ADR-30` 与系统五主线演进
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.30.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md)
+- **状态**：M1~M46 已交付 (`✅ 已交付`)；同步 `ADR-32` (`M47 ~ M49`) 架构演进设计
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.32.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.14.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）同步五线飞轮双向闭环与双闸门台账**：1. 菜单由 6 组 14 项校准因果链顺序并在 M49 扩展为 **6 组 15 项**（增设 `/ci-gates`）；2. 持久化扩展至 **`44` 张核心 `contract_*` 业务表 + `contract_settings` = `45` 张表**（新增表 #44 `contract_ci_gate_runs`，扩展表 #43 `contract_breaking_change_events` SHA 与 MR 溯源列）；3. 控制面 `decoder.Registry` 事务后钩子联动 `gitclient.BreakingAttributor` 异步完成七态 MR 归因（零阻塞激活事务），`protodoc`/`topology`/`dashboard` 打通黄金覆盖率 `O(1)` 反向滋养与零评估显性化 |
 | v1.5.0 | 2026-11-05 | 对齐 ADR-11 / ADR-12 双录、调用树与 `ScopedEgressMocks` 事务闭包重放设计 |
 | v1.6.0 | 2026-11-11 | 依据 ADR-16 (v1.0.0 / M20) 同步核心 `contract_*` 业务表总数（扩展至 19 张，新增 `contract_service_contracts`）、录制 `endpoint_snapshots` 固化及 `DownstreamEndpoint.DstTag` 多实现重放 Mock 隔离标签契约 |
 | v1.7.0 | 2026-11-13 | 依据 [`ADR-18`](../05-adr/18-proto-full-lifecycle-and-git-mr-governance-adr.md) (v1.1.0, `M22~M25`) 升级架构基线：增设纯 Go `protocompile`、`gitclient`、`protodoc`、`linter`、`notify` 与 `security` 模块，严格恪守 `cmd/agent` 与 `pkg/*` 零 `.pb`/零 DB/零 Git 防腐红线 |
@@ -85,7 +86,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **部署拓扑与规模** | 集中式无特权部署（对接 CodeBench 网关与共享 PostgreSQL） | 每台受控业务宿主机部署 1 个守护进程（`1 Agent : N 目标进程`） |
 | **操作系统特权** | 普通非特权用户运行，**零内核钩子、零业务宿主机 `/proc` 访问** | 需具备 `CAP_BPF` + `CAP_NET_ADMIN`（挂载 eBPF 与读取本机 `/proc`；纯 CSG 发现与 `CLIENT_INJECT`/`PUB_STUB` 仿真可按降级能力运行） |
-| **持久化与状态** | 有状态：唯一连接 PostgreSQL（读写 **43 张核心 `contract_*` 业务表**、`contract_settings` 及平台公共表，共 `44` 张模块表） | **完全无数据库**：不连任何 DB、不持有数据库凭据，仅维护运行期内存态 |
+| **持久化与状态** | 有状态：唯一连接 PostgreSQL（读写 **44 张核心 `contract_*` 业务表**、`contract_settings` 及平台公共表，共 `45` 张模块表） | **完全无数据库**：不连任何 DB、不持有数据库凭据，仅维护运行期内存态 |
 | **Protobuf 依赖** | 引入 `google.golang.org/protobuf/types/dynamicpb` 动态反序列化、`protocompile` 纯 Go 编译与 AST Diff | **零 `.pb` / `protoregistry` 依赖**：编译依赖图严禁出现 `dynamicpb` / `protoregistry` / `protocompile` / `gorm`（`pkg/rpcmon` 采用纯 Go 手写 Wire 编解码） |
 | **协议解析深度** | 调用 `pkg/crosrpc` 解析头（`ucProtocol ∈ [0..7]`）+ 调用 `internal/server/decoder` 解码 Payload；调用 CSG 发现/蓝图对账引擎与四阶段共享 Git 缓存流水线 | 调用 `pkg/crosrpc` 解析 `24 + usHeadLen` 之前的协议头（Payload 视为不透明字节切片）；通过 `pkg/csgdlink` / `pkg/rpcmon` / `pkg/csgmock` 处理 CSG `dlink` 控制面与 `RPCMonitorService` |
 | **录制与重放职责** | 批次协同编排（含 `csg_snapshots` & `ADR-25` 降噪配置）、落盘归档（`transport_proto = 1 \| 4`）、两阶段模块归因、架构一致性验证、双层回归 Diff 报告、黄金套件与 CI 门禁 | 基于 `pkg/transport.Driver`（`builtin-tcp` Socket eBPF + `EgressProxy`，及 `builtin-drt-uprobe` 锚定 `DRT_WriteBulk` + `DRT_ReadNoCheckLen` 全双工 uprobe）执行 TCP/Mesh 旁路采集与源头噪音丢弃、CSG 双层自动发现、重放注入与三模仿真测试（含 Mesh 录制帧 ➔ TCP 重放发送期 `ucProtocol: 4->1` 归一化）、二进制 Mock 匹配与头部偏移自愈 |
@@ -97,8 +98,8 @@ flowchart LR
 | **1. Git 仓 ➔ 契约库** | `gitclient` (Stage A~D / R0~R8 / 拓扑发布) · `decoder` · `protodoc` | 无（全编译/文档与 Agent 物理隔离） | `contract_git_repos` / `proto_files` / `proto_schemas` / `proto_doc_symbols` · `/proto-pipeline` & `/proto-docs` |
 | **2. 现网发现 ➔ 架构对齐** | `discovery` · `topology` (`ContractResolver` / 目录五态 / 收件箱) | `pkg/csgdlink` · `pkg/rpcmon` · `internal/agent/csg` | `contract_discovery_snapshots` / `arch_processes` / `service_placements` / `process_dependencies` / `modules` · `/discovery`, `/proto-catalog`, `/architecture`, `/topology` |
 | **3. 现网采集 ➔ 事务分析** | `hub` · `recorder` (`ExchangeAssembler`) · `callgraph` · `noise` | `pkg/transport` (`builtin-tcp` / `builtin-drt-uprobe`) · `pkg/ebpf` · `pkg/crosrpc` · `pkg/agentproto.NoiseMatcher` | `contract_recording_sessions` / `contract_traffic_records` (按日分区) · `/record` & `/debug` |
-| **4. 黄金用例 ➔ 重放验证** | `diff` (`ReplayScheduler` / `AssertionEngine`) · `handlers/golden_suite_handler.go` · `handlers/gate_handler.go` | `pkg/replay` (`ScopedMockMatcher` / 头部自愈) · `pkg/csgmock` · `internal/agent/csg` | `contract_golden_suites` / `golden_suite_items` / `replay_tasks` / `replay_items` · `/golden-suites`, `/replay`, `POST /api/gates/evaluate` |
-| **5. 开发审计 ➔ MR 门禁** | `linter` · `gitclient` (`mr_runner`) · `notify` · `dashboard` · `security` | 无（权威影响面只读采样 `SHARED` 放置） | `contract_check_rules` / `vocabulary_terms` / `mr_check_runs` / `breaking_change_events` / `notifications` · `/proto-governance` & `/dashboard` |
+| **4. 黄金用例 ➔ 重放验证** | `diff` (`ReplayScheduler` / `AssertionEngine`) · `handlers/golden_suite_handler.go` · `handlers/gate_handler.go` · `handlers/ci_gate_run_handler.go` | `pkg/replay` (`ScopedMockMatcher` / 头部自愈) · `pkg/csgmock` · `internal/agent/csg` | `contract_golden_suites` / `golden_suite_items` / `replay_tasks` / `replay_items` / `ci_gate_runs` · `/golden-suites`, `/replay`, `/ci-gates`, `POST /api/gates/evaluate` |
+| **5. 开发审计 ➔ MR 门禁** | `linter` · `gitclient` (`mr_runner` / `BreakingAttributor`) · `notify` · `dashboard` · `security` | 无（权威影响面只读采样 `SHARED` 放置） | `contract_check_rules` / `vocabulary_terms` / `mr_check_runs` / `breaking_change_events` / `ci_gate_runs` / `notifications` · `/proto-governance`, `/ci-gates` & `/dashboard` |
 
 ### 2.2 工程目录分层与包依赖拓扑
 
@@ -136,9 +137,9 @@ code-contract/
 │       ├── topology/                # 三级架构树、layer_level 正反向与成环守卫、静态拓扑推导、两阶段报文穿透定位、一致性八分类、统一契约目录(三级撮合)、架构收件箱与 CSG 对账引擎
 │       └── diff/                    # 协议头级 + Protobuf 语义字段级双层回归 Diff 断言与重放调度器
 ├── config/                          # Server 与 Agent 各自的配置结构体、storage/proto_collect/proto_pipeline/CONTRACT_CRYPTO_KEY 注入与安全默认值
-├── models/                          # 43 张核心 contract_* + contract_settings 共 44 张 GORM 实体模型、幂等迁移与级联校验辅助函数
-├── handlers/                        # Server HTTP/Webhook/SSE 控制器、破坏性变更审计、噪音规则、四阶段流水线、RBAC 守卫与 commonAudit 接入
-└── frontend/                        # React 18 + TypeScript + Vite 5 微前端控制台工程（6 组 14 项工作台）
+├── models/                          # 44 张核心 contract_* + contract_settings 共 45 张 GORM 实体模型、幂等迁移与级联校验辅助函数
+├── handlers/                        # Server HTTP/Webhook/SSE 控制器、破坏性变更审计、CI 门禁台账、噪音规则、四阶段流水线、RBAC 守卫与 commonAudit 接入
+└── frontend/                        # React 18 + TypeScript + Vite 5 微前端控制台工程（6 组 14 项 -> M49 扩展为 6 组 15 项工作台）
 ```
 
 > [!IMPORTANT]

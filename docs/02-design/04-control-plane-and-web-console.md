@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 管理面服务、微前端控制台与回归断言设计
 
 - **文档编号**：`04-control-plane-and-web-console.md`
-- **文档版本**：v1.17.0
-- **更新日期**：2026-11-28
+- **文档版本**：v1.18.0
+- **更新日期**：2026-11-29
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M45 全量交付 (`✅ 已交付`)；**M46 (`ADR-31`) 重放调度 Fail-Closed 与前端契约对齐设计已冻结**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.31.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.13.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.11.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.12.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)
+- **状态**：M1~M46 已交付 (`✅ 已交付`)；同步 `ADR-32` (`M47 ~ M49`) 五线飞轮、双闸门台账、七态异步 MR 归因与反向滋养设计
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.32.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.14.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.11.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.13.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.18.0`** | **`2026-11-29`** | **Architecture Team** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）更新管理面编排与控制台设计**：1. §4.1 校准「架构与契约对齐」和「流量核验与回归」菜单顺位，于 M49 将「开发合规」扩展为 6 组 15 项（新增 `/ci-gates`），并补充 `/discovery` 空态双引导、`/replay?trigger_source=&task_id=` 与 `/golden-suites?service_name=`；2. 新增 §4.20 详述 `CI_GATE` 只读可见性、`contract_ci_gate_runs` 全态落库与重启对账、`decoder.Registry` 事务后钩子 + `gitclient.BreakingAttributor`（`git log --first-parent -m` 兼容 Squash 与 Merge Commit）七态异步 MR 归因、`protodoc` 黄金覆盖率投影及大盘终态/零评估口径校准 |
 | **`v1.17.0`** | **`2026-11-28`** | **Architecture Team** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）完善控制面重放编排与前端工作台契约 (`D2`/`D3`/`D4`)**：1. §1.3 新增 Fail-Closed 回收红线（严禁回退 `rec.RawRspPacket`/`item.ExpectedRspPacket` 自比较）、共享 `evaluateReplayItem` 管线（`ONEWAY` 跳过 Layer 1）、`ActualPayload` `.pb` 解码落库、`CANCELLED` 防并发覆盖守卫、`RediffTask` 合并 `ExtraIgnorePaths`/`MaskRulesJSON` 且保留 `TIMEOUT`/`MOCK_MISS`/`ERROR` 异常并更新 `MockTrace`、`SSEBroker` 推送 `replay.item_done`/`replay.completed` 与 `csg_exec` `409 Conflict` 结构化错误包；2. §4.1/§4.5/§4.6 升级 `SinglePacketReplayDrawer` 迁移至 `arch_process_id` + `csg_strategy` + `/api/replay-tasks/:id` 轮询闭环，解耦 `ReplayTaskCreatorModal` 源/目标过程选择并联动 `/discovery` 就绪检查与 `ReplayTaskTable`/`ReplayReportDrawer`/`HeaderAssertionCard` 精确计数展示 |
 | `v1.8.0` | `2026-11-11` | Architecture Team | 同步 ADR-16 (`v1.0.0`) 多实现服务契约及契约实现覆盖率 |
 | `v1.9.0` | `2026-11-13` | Architecture Team | 同步 [`ADR-17`](../05-adr/17-topology-single-layer-drilldown-and-layout-ux-adr.md) (`v1.0.0` / `M21`) 单层平铺下钻、4 组工具栏与智能连线 |
@@ -444,24 +445,25 @@ type FieldDiff struct {
 
 ## 4. 微前端控制台架构与组件设计 (`frontend/src/`)
 
-### 4.1 模块联邦导出契约、六组十四项菜单与路由矩阵 (`ADR-24`, `ADR-29`, `ADR-30`)
+### 4.1 模块联邦导出契约、六组菜单与路由矩阵 (`ADR-24`, `ADR-29`, `ADR-30`, `ADR-32`)
 
-前端通过 `vite.config.ts` 固定 `base: '/contract/'`，向外暴露 `./App` 与 `./menu`（`contractMenuConfig`）。继 `ADR-19`、`ADR-24` 与 `ADR-29` 演进后，依据 [`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md) 按「两条主线 + 独立开发 MR 合规线」将菜单正式重构为 **6 组 14 项（`全局概览 ➔ 契约库与构建 ➔ 架构与契约对齐 ➔ 流量核验与回归 ➔ 开发合规 ➔ 系统与环境`）**；站内持久化通知挂载在页面右上角全局铃铛气泡与详情抽屉（`WorkspaceUtilityHeader` + `StandaloneShell`），`StandaloneShell` 直接消费 `contractMenuConfig` 保持单一真实源：
+前端通过 `vite.config.ts` 固定 `base: '/contract/'`，向外暴露 `./App` 与 `./menu`（`contractMenuConfig`）。继 `ADR-19`、`ADR-24`、`ADR-29` 与 `ADR-30` 演进后，依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 在 `M47` 将「架构与契约对齐」「流量核验与回归」顺位校准为严格因果链，并于 `M49` 在「开发合规」增设 `CI 回归门禁 (/ci-gates)` 形成 **6 组 15 项（`全局概览 ➔ 契约库与构建 ➔ 架构与契约对齐 ➔ 流量核验与回归 ➔ 开发合规 ➔ 系统与环境`）**；站内持久化通知挂载在页面右上角全局铃铛气泡与详情抽屉（`WorkspaceUtilityHeader` + `StandaloneShell`），`StandaloneShell` 直接消费 `contractMenuConfig` 保持单一真实源：
 
 | 菜单分组 | 菜单名称 | 子路由路径 (`MODULE_BASE_PATH = '/contract'`) | 页面组件 | 可见角色 | URL Search Params 状态同步项 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **全局概览** *(默认首页)* | **治理大盘** | `/dashboard` | `DashboardWorkbenchPage` | 全体登录用户 | `subsystem_id`（三维健康分 + **`F-24` 静态规范合标率卡片** + **`F-38` 五态服务雷达卡片**） |
+| **全局概览** *(默认首页)* | **治理大盘** | `/dashboard` | `DashboardWorkbenchPage` | 全体登录用户 | `subsystem_id`（三维健康分 + **`F-24` 静态规范合标率卡片** + **`F-38` 五态服务雷达卡片** + `has_evaluations_30d`/黄金覆盖率） |
 | **契约库与构建** | **契约入库流水线** | `/proto-pipeline` | `ProtoPipelineWorkbenchPage` | 全体登录用户（写操作限 `Admin`） | `stage` (`collect` \| `normalize` \| `reconcile` \| `publish`), `repo_id`, `run_id`, `search` |
 | **契约库与构建** | **契约库** | `/proto-docs` | `ProtoDocsWorkbenchPage` | 全体登录用户 | `docs_view` (`reference` \| `sources` \| `graph`), `service_name`, `schema_id`, `repo_id`, `file_id`, `search`, `#L<n>` |
-| **架构与契约对齐** | **契约认领与雷达** | `/proto-catalog` | `ProtoCatalogWorkbenchPage` | 全体登录用户 | `catalog_view` (`radar` \| `methods`), `state`, `service_name`, `schema_id`, `claimed_status`, `search`, `page`, `page_size` |
+| **架构与契约对齐** | **现网发现** | `/discovery` | `DiscoveryWorkbenchPage` | 全体登录用户（受 Agent 可见性守卫） | `agent_id`, `csg_addr`, `mode` (`tree` \| `graph`), `scope_tab` (`local` \| `ldc`), `search`, `diff_left`, `diff_right`（无 Agent 时展示 `/agents` + `/proto-catalog` 双引导卡片） |
+| **架构与契约对齐** | **契约认领与雷达** | `/proto-catalog` | `ProtoCatalogWorkbenchPage` | 全体登录用户 | `catalog_view` (`radar` \| `methods`), `state`, `service_name`, `golden_filter`, `schema_id`, `claimed_status`, `search`, `page`, `page_size` |
 | **架构与契约对齐** | **架构元素** | `/architecture` | `ArchitectureWorkbenchPage` | 全体登录用户 | `tree` (`logical` \| `physical` \| `inbox`), `subsystem_id`, `group_id`, `module_id`, `proc_group_id`, `arch_process_id` |
-| **架构与契约对齐** | **现网发现** | `/discovery` | `DiscoveryWorkbenchPage` | 全体登录用户（受 Agent 可见性守卫） | `agent_id`, `csg_addr`, `mode` (`tree` \| `graph`), `scope_tab` (`local` \| `ldc`), `search`, `diff_left`, `diff_right` |
 | **架构与契约对齐** | **架构拓扑** | `/topology` | `TopologyWorkbenchPage` | 全体登录用户 | `view` (`LOGICAL` \| `PHYSICAL`), `env_agent_id`, `session_id`, `focus` / `topo_focus`, `topo_ego`, `topo_ego_hops`, `topo_subsystems`, `topo_my`, `topo_status`, `topo_hide_isolated`, `topo_hub_fold`, `topo_contract_mode` (`AGG` \| `EXPAND`), `topo_realization` (`1` \| `0`), `topo_layout_id`（支持高清 `PNG/SVG` 导出） |
 | **流量核验与回归** | **流量采集** | `/record` | `RecordingWorkbenchPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `status`, `search`, `auto_start` (`1`), `agent_id`, `page`, `page_size` |
 | **流量核验与回归** | **事务分析** | `/debug` | `TrafficDebugWorkbenchPage` | 全体登录用户 | `session_id`, `view` (`tree` \| `flat`, 默认 `tree`), `live` (`1`), `hide_noise`, `direction`, `exchange_type`, `service_name`, `operation`, `sno`, `trace_id`, `entity_key`, `has_error` (`true`), `is_replayable`, `keyword`, `seq_root_id`, `page`, `page_size` |
-| **流量核验与回归** | **防劣化回归** | `/replay` | `ReplayWorkbenchPage` | 全体登录用户 | `session_id`, `auto_create` (`1`), `agent_id`, `arch_process_id`, `strategy`, `target_process_id`, `status`, `page`, `page_size` |
-| **流量核验与回归** | **黄金用例库** | `/golden-suites` | `GoldenSuitesWorkbenchPage` | 全体登录用户 | `arch_process_id`, `suite_id`, `search`, `page`, `page_size` |
+| **流量核验与回归** | **黄金用例库** | `/golden-suites` | `GoldenSuitesWorkbenchPage` | 全体登录用户 | `arch_process_id`, `service_name`, `status`, `suite_id`, `search`, `page`, `page_size` |
+| **流量核验与回归** | **防劣化回归** | `/replay` | `ReplayWorkbenchPage` | 全体登录用户 | `trigger_source`, `task_id`, `session_id`, `auto_create` (`1`), `agent_id`, `arch_process_id`, `strategy`, `target_process_id`, `status`, `page`, `page_size` |
 | **开发合规** | **规范与 MR 门禁** | `/proto-governance` | `ProtoGovernanceWorkbenchPage` | 全体登录用户 | `gov_tab` (`mr-gates` \| `breaking-audit` \| `rules` \| `vocab` \| `report`), `runId`, `mr_page`, `mr_page_size`, `repo` |
+| **开发合规** *(M49)* | **CI 回归门禁** | `/ci-gates` | `CIGatesWorkbenchPage` | 全体登录用户 | `gate_status`, `arch_process_id`, `env_agent_id`, `search`, `page`, `page_size` |
 | **系统与环境** *(沉底低频)* | **Agent 与进程** | `/agents` | `AgentManagementPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `agent_id`, `process_id`, `open_mount` (`1`), `lease_state`, `status`, `page`, `page_size` |
 | **系统与环境** | **模块参数配置** | `/admin/settings` | `AdminSettingsPage` | `contract_admin` (`adminOnly`) | -（含 CI Token、LLM 建议、`outbound_trusted_cidrs` 信任白名单、`noise_service_rules` 与跨机 `code-notifier`/SMTP 参数脱敏配置） |
 
@@ -1770,4 +1772,22 @@ export interface DiscoveryProcessGroupDTO {
 | 审计子模块 (`module`) | 动作标识 (`action`) | 风险等级 | `before` / `after` 快照策略 |
 | :--- | :--- | :---: | :--- |
 | `breaking_change_event` | `acknowledge` / `batch_acknowledge` | `P1` | 记录确认人、确认备注、单条或批量事件 ID 列表与状态变更快照 |
+| `breaking_change_event` | `reattribute` / `reattribute_batch` | `P2` | 记录触发异步/手动重新归因的事件 ID 列表与归因前后状态摘要 |
 | `module_settings` | `append_noise_rule` | `P1` | 记录追加前后 `EffectiveNoiseConfigDTO` 全局生效规则变更 |
+
+---
+
+### 4.20 五线飞轮双闸门台账、七态异步 MR 归因与黄金反向滋养 (`ADR-32` / `M47 ~ M49`)
+
+1. **`CI_GATE` 只读可见性与 `contract_ci_gate_runs` 台账（`M47` + `M49`）**：
+   - `ReplayScheduler` 支持 `trigger_source`（`MANUAL | SINGLE_DEBUG | GOLDEN_SUITE | CI_GATE`）与 `arch_process_id` 检索；`ListTasks`、`GetTask`、`ListItems`、`GetItem` 对非管理员放宽为 `owner_id = currentUser.ID OR trigger_source = 'CI_GATE'`，而 `/cancel` 与 `/rediff` 维持仅限 owner 或 `contract_admin`。
+   - `EvaluateGate` 在请求体 JSON 绑定及 `target_arch_process_id`/`env_agent_id` 必填校验通过后立即写入 `contract_ci_gate_runs`（`gate_status='RUNNING'`），通过 `defer` 回写 9 态终态（`PASSED | GATED_VIOLATION | GATED_BREAKING_DIFF | GATED_ENV_NOT_READY | GATED_ENV_BUSY | SUITE_NOT_FOUND | REJECTED + reject_code | ERROR`），保持既有一切 HTTP 状态码与响应体 100% 兼容；主控启动 `hub.Manager.ServerRecoveryPipeline` 对遗留 `RUNNING` 流水执行幂等对账置为 `ERROR`。
+   - `GET /api/ci-gate-runs` 与 `GET /api/ci-gate-runs/:id` 对 `SHARED` Agent 流水全员可见，对指向 `PRIVATE` Agent 的 `SCOPE_NOT_SHARED` 等拒绝流水实施 Anti-IDOR 仅允许该 Agent owner 与 `contract_admin` 查看；前端 `/ci-gates` 展示完整 `MarkdownReport` 并支持穿透 `/replay?trigger_source=CI_GATE&task_id=<id>` 自动加载并打开 `ReplayReportDrawer`。
+2. **破坏性变更七态异步 MR 归因溯源（`M48`）**：
+   - `decoder.persistBreakingChangeObservation` 在激活事务内仅零 I/O 抄录 `FromCommitSHA` / `ToCommitSHA`；`decoder.Registry` 在事务提交并 `Reload()` 后触发全局 `BreakingObservedHook`，由有界并发 worker 异步执行 `gitclient.BreakingAttributor.AttributeEvent`。
+   - `BreakingAttributor` 以 `gitsync.LockShared` 保护共享宿主机 `codes/` 缓存的只读 `git` 查询（完成后即释锁写库），先校验 `git cat-file` 存在性与 `merge-base --is-ancestor` 识别 `UNATTRIBUTED` / `PIPELINE_OR_DEP_CHANGE` / `MANUAL_ROLLBACK`，再执行 `git log --first-parent -m <from>..<to> -- <bundle proto pathspecs>` 提取触及本 Bundle `.proto` 的主干提交（空集合即判 `PIPELINE_OR_DEP_CHANGE`）。
+   - 对区间提交按 4 级优先级解析 MR IID（① `toSchema.SourceMRIID`；② `MAIN_MERGE` `head_commit_sha`；③ 提交信息 MR/PR 引用如 `See merge request <path>!<iid>`；④ Merge Commit 非首父 `P1..P2` 祖先链命中 `MR_GATE.head_commit_sha`），按 `MR_FAILED_MERGED > DIRECT_PUSH_SUSPECTED > MR_OVERRIDDEN > MR_PASSED_UNDETECTED` 裁决，并支持管理员调用 `/api/breaking-change-events/:id/reattribute` 重算。
+3. **契约文档/目录反向滋养与治理大盘校准（`M47` + `M48`）**：
+   - `GET /api/golden-suites` 新增 `service_name` `EXISTS` 精准过滤；`ServiceReferenceDocView` 支持切换方法级最多 5 条 `golden_samples` 并直达对应套件。
+   - `protodoc.GetServiceDocDetail` 与 `topology.ListUnifiedCatalogServices` 通过 `<= 2` 条零 `bytea` 聚合 SQL 填充 `golden_coverage` 与 `latest_regression_status`，目录支持 `golden_filter=UNPROTECTED_CLAIMED` 筛选无黄金保护的已认领服务。
+   - `dashboard.GetOverview` 在 `replayTasks30d` 追加终态过滤（排除 `result_status=''` 与 `CANCELLED`）并按 `created_at DESC, id DESC` 排序，严格保留 `HealthScore` `40+30+30` 权重及 `PassRate30d=1.0` 兼容性，新增 `has_evaluations_30d` 与黄金覆盖率指标，在零评估时于 `ActionHints` 末尾提示「未经验证的满分」，前端渲染「暂无评估」与「未验证」标记。

@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 数据库物理模型与 GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.12.1
-- **更新日期**：2026-11-28
+- **文档版本**：v1.13.0
+- **更新日期**：2026-11-29
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M45 全量交付 (`✅ 已交付`)；**M46 (`ADR-31`) 增量 `ReplayItem.FailedLayer` 与只读派生 JSON 契约已冻结**，累计 **`43` 张核心业务表 + `contract_settings` = `44` 张表**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.31.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.13.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)
+- **状态**：M1~M46 已交付 (`✅ 已交付`)；**同步 `ADR-32` (`M48 ~ M49`) 增量字段与表 #44 规格**，累计 **`44` 张核心业务表 + `contract_settings` = `45` 张表**
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.32.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.14.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.13.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 同步 `M48 ~ M49` 模型演进（扩展至 `44` 张核心业务表 + `contract_settings` = `45` 张表）**：1. `BreakingChangeEvent`（表 #43）在 `M48` 新增 `from_commit_sha`/`to_commit_sha`、七态 `attribution_status`（`CHECK chk_contract_bce_attr_status`）、`attribution_summary`、`attributed_at`、`primary_mr_run_id`（`ON DELETE SET NULL`）、`primary_mr_iid`、`related_mr_run_ids` 及存量 SHA 幂等回填；2. 新增表 #44 `contract_ci_gate_runs`（`models.CIGateRun`，`M49` 落地，9 态 `gate_status` CHECK + `reject_code` + `agent_scope`/`agent_owner_id` 快照 + `golden_suite_id`/`replay_task_id` `ON DELETE SET NULL`）；3. 补全 `models.BusinessTableNames()` 外键拓扑倒序清单（`contract_breaking_change_events` 位于 `contract_mr_check_runs` 之前，`contract_ci_gate_runs` 位于 `contract_golden_suites` 与 `contract_replay_tasks` 之前） |
 | **v1.12.1** | **2026-11-28** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）补齐重放诊断模型字段（零新增物理表，维持 `43+1` 表）**：`ReplayItem`（表 #16）新增持久化列 `failed_layer int NOT NULL DEFAULT 0` 与只读派生 JSON 字段 `header_diff_passed`/`sno`/`actual_status_code`/`baseline_status_code`；`ReplayTask`（表 #15）新增 API 只读派生汇总计数 `failed_requests`/`mock_miss_requests`/`timeout_requests`/`error_requests`（从 `contract_replay_items` 批量聚合填充） |
 | v1.5.1 | 2026-11-09 | 同步 ADR-15 (v1.1.0) 拓扑画布双层布局持久化表 `contract_topology_layouts`（18 张核心业务表） |
 | v1.6.0 | 2026-11-11 | 依据 ADR-16 (v1.0.0) 同步多实现服务契约与接口库建模（`F-02.1` / `F-04.4` / `F-05.1` / `SC-12` / `M20`，核心业务表扩充为 19 张）：1. 新增 `contract_service_contracts` 多实现服务契约表；2. `contract_modules` 新增 `module_kind` 与库模块禁绑进程 `CHECK`；3. `contract_module_services` 新增 `contract_id`、`impl_key`，将 `uk_contract_mod_svc_name` 平滑替换为部分唯一索引 `uk_contract_mod_svc_name_excl`、`uk_contract_mod_svc_contract_impl`、`uk_contract_mod_svc_contract_mod`（修订 `A-05`、守护 `A-09`）；4. `contract_module_dependencies` 新增 `contract_id` 分发依赖与三选一 `CHECK`；5. `contract_recording_sessions` 新增 `endpoint_snapshots`、`contract_traffic_records` 新增 `dst_contract_id` 及存量平滑迁移规范 |
@@ -27,7 +28,7 @@
 
 ## 1. 数据库共享隔离原则、分区规范与类型安全约定
 
-1. **共享库表名前缀强制隔离**：`code-contract-server` 与宿主门户 `code-bench` 共享同一 PostgreSQL 实例，直接复用 `code-common/backend/models` 中的 `users`、`departments`、`audit_logs`、`repositories` 公共表；本子系统全部 **43 张核心业务实体表**（M1~M26 落地 `30` 张；M30a~M32 增至 `36` 张；M35 新增 #37 `contract_proto_import_owners`；M37~M38 新增 #38~#39；M42 新增 #40；M43 新增 #41~#42；后 M45 新增 #43 `contract_breaking_change_events`；以及平台治理参数表 `contract_settings`，共 `44` 张模块表）必须显式实现 `TableName() string` 并冠以 `config.TablePrefix`（**`contract_`**）前缀。
+1. **共享库表名前缀强制隔离**：`code-contract-server` 与宿主门户 `code-bench` 共享同一 PostgreSQL 实例，直接复用 `code-common/backend/models` 中的 `users`、`departments`、`audit_logs`、`repositories` 公共表；本子系统全部 **44 张核心业务实体表**（M1~M26 落地 `30` 张；M30a~M32 增至 `36` 张；M35 新增 #37 `contract_proto_import_owners`；M37~M38 新增 #38~#39；M42 新增 #40；M43 新增 #41~#42；后 M45 新增 #43 `contract_breaking_change_events`；`ADR-32 / M49` 新增 #44 `contract_ci_gate_runs`；以及平台治理参数表 `contract_settings`，共 `45` 张模块表）必须显式实现 `TableName() string` 并冠以 `config.TablePrefix`（**`contract_`**）前缀。`models.BusinessTableNames()` 必须按外键依赖拓扑倒序包含全量核心业务表（`contract_breaking_change_events` 位于 `contract_mr_check_runs` 之前；`contract_ci_gate_runs` 位于 `contract_golden_suites` 与 `contract_replay_tasks` 之前）。
 2. **架构物理进程蓝图解耦与「单 Agent 单环境」关系规范化（[`ADR-09`](../05-adr/09-arch-process-ssot-and-ebpf-premount-standby-adr.md)）**：
    - 将全局架构物理进程蓝图独立建模为 **`contract_arch_process_groups`** 与 **`contract_arch_processes`**，通过 `contract_modules.arch_process_id` 唯一表达 `1 ArchProcess : N Module` 组装关系（守护 `A-03` 单模块单标准进程归属）；
    - **1 台 `Agent` 即代表 1 套独立运行环境**（支持多套 `SHARED` 公共测试环境与多套 `PRIVATE` 个人环境对等并存，不同 `SHARED` Agent 允许各自挂载同一 `ArchProcess`；`contract_agents.fallback_agent_id` 支持可选关联某套公共基准环境用于混合下游推导）；
@@ -1728,6 +1729,29 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
      - `breaking_count` (`int NOT NULL DEFAULT 0`)、`affected_count` (`int NOT NULL DEFAULT 0`)、`breaking_rules` (`jsonb NOT NULL DEFAULT '[]'`)、`affected_dependents` (`jsonb NOT NULL DEFAULT '[]'`)
      - `status` (`varchar(24) NOT NULL DEFAULT 'OPEN'`, 索引 `idx_contract_bce_status` & 复合索引 `idx_contract_bce_status_created (status, created_at DESC)`, CHECK `chk_contract_bce_status` 约束 `status IN ('OPEN', 'ACKNOWLEDGED')`)
      - `triggered_by` (`varchar(100) NOT NULL DEFAULT ''`)、`acknowledged_by` (`uint`)、`acknowledged_by_name` (`varchar(100) NOT NULL DEFAULT ''`)、`acknowledge_note` (`text NOT NULL DEFAULT ''`)、`acknowledged_at` (`timestamptz`)、`created_at`、`updated_at`。
+   - **`M48 (ADR-32)` 溯源扩展列与约束**：
+     - `from_commit_sha` (`varchar(64) NOT NULL DEFAULT ''`)、`to_commit_sha` (`varchar(64) NOT NULL DEFAULT ''`, 索引 `idx_contract_bce_to_sha`)
+     - `attribution_status` (`varchar(32) NOT NULL DEFAULT 'UNATTRIBUTED'`, 索引 `idx_contract_bce_attr_status`, CHECK `chk_contract_bce_attr_status` 约束 7 态枚举 `'UNATTRIBUTED' | 'PIPELINE_OR_DEP_CHANGE' | 'MANUAL_ROLLBACK' | 'MR_FAILED_MERGED' | 'DIRECT_PUSH_SUSPECTED' | 'MR_OVERRIDDEN' | 'MR_PASSED_UNDETECTED'`)
+     - `attribution_summary` (`text NOT NULL DEFAULT ''`)、`attributed_at` (`timestamptz`, `NULL` 表示尚未完成归因计算)
+     - `primary_mr_run_id` (`bigint`, 外键 `fk_contract_bce_primary_mr` `REFERENCES contract_mr_check_runs(id) ON DELETE SET NULL`)、`primary_mr_iid` (`int`)、`related_mr_run_ids` (`jsonb NOT NULL DEFAULT '[]'`)
+     - 幂等迁移按 `from_schema_id` / `to_schema_id` 从 `contract_proto_schemas.source_commit_sha` 回填存量空 SHA（保持 `attributed_at` 为 `NULL`）。
+
+---
+
+## 12. ADR-32 运行态 CI 门禁台账表 (#44)
+
+1. **新增表 #44：`contract_ci_gate_runs`（CI 回归门禁评估流水表，`models/ci_gate.go`，`M49`）**：
+   - 核心字段：
+     - `id` (`bigserial PK`)、`gate_run_no` (`varchar(64) NOT NULL`, 唯一索引 `uk_contract_cgr_run_no`)
+     - `arch_process_id` (`bigint NOT NULL`, 索引 `idx_contract_cgr_arch_proc`)、`env_agent_id` (`bigint NOT NULL`, 索引 `idx_contract_cgr_agent`)（保存请求值快照，不建外键以覆盖不存在目标的前置拒绝流水）
+     - `arch_process_name` (`varchar(160) NOT NULL DEFAULT ''`)、`agent_name` (`varchar(160) NOT NULL DEFAULT ''`)、`agent_scope` (`varchar(24) NOT NULL DEFAULT 'SHARED'`)、`agent_owner_id` (`bigint NOT NULL DEFAULT 0`)（供只读查询实施 `PRIVATE` 拒绝流水 Anti-IDOR 隔离）
+     - `golden_suite_id` (`bigint`, 外键 `ON DELETE SET NULL`)、`replay_task_id` (`bigint`, 外键 `ON DELETE SET NULL`, 索引 `idx_contract_cgr_replay_task`)
+     - `csg_strategy` (`varchar(24) NOT NULL DEFAULT 'PASSTHROUGH'`)、`csg_addr` (`varchar(255) NOT NULL DEFAULT ''`)
+     - `gate_status` (`varchar(32) NOT NULL DEFAULT 'RUNNING'`, 复合索引 `idx_contract_cgr_status_created (gate_status, created_at DESC)`, CHECK `chk_contract_cgr_status` 约束 9 态枚举 `'RUNNING' | 'PASSED' | 'GATED_VIOLATION' | 'GATED_BREAKING_DIFF' | 'GATED_ENV_NOT_READY' | 'GATED_ENV_BUSY' | 'SUITE_NOT_FOUND' | 'REJECTED' | 'ERROR'`)
+     - `reject_code` (`varchar(64) NOT NULL DEFAULT ''`, 覆盖 `ARCH_PROCESS_NOT_FOUND | AGENT_NOT_FOUND | SCOPE_NOT_SHARED | PROCESS_NOT_MOUNTED | SUITE_EMPTY | CSG_SERVICE_ALREADY_PUBLISHED | CSG_DATAPLANE_MESH_UNSUPPORTED | INVALID_CSG_STRATEGY`)
+     - `http_status` (`int NOT NULL DEFAULT 0`)、`error_message` (`text NOT NULL DEFAULT ''`)、`violation_count` (`int NOT NULL DEFAULT 0`)、`passed_requests` (`int NOT NULL DEFAULT 0`)、`total_requests` (`int NOT NULL DEFAULT 0`)、`duration_ms` (`bigint NOT NULL DEFAULT 0`)、`markdown_report` (`text NOT NULL DEFAULT ''`)
+     - 可选调用方上下文：`caller_repo` (`varchar(255) NOT NULL DEFAULT ''`)、`caller_commit_sha` (`varchar(64) NOT NULL DEFAULT ''`)、`caller_mr_iid` (`int`)、`pipeline_url` (`varchar(512) NOT NULL DEFAULT ''`)
+     - 触发主体与时间戳：`triggered_by` (`varchar(100) NOT NULL DEFAULT ''`)、`is_ci_token` (`boolean NOT NULL DEFAULT false`)、`started_at` (`timestamptz NOT NULL`)、`finished_at` (`timestamptz`)、`created_at`、`updated_at`。
 
 
 

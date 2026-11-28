@@ -18,19 +18,19 @@ docs/
 │   ├── 04-tdd-implementation-prompt.md            # 阶段四：TDD 红-绿-重构编码实施与全链路交付验证提示词
 │   └── 05-e2e-browser-test-and-ux-review-goal-prompt.md # 阶段四/验收：微前端全链路端到端黑盒测试与产品交互体验走查 Goal 提示词
 ├── 01-features/     # 特性与需求边界：特性清单矩阵 (Feature Matrix)、系统理念文章、P0~P2 优先级与 Non-Goals
-│   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-54) 与验收场景 (SC-01~SC-33) (v2.30.0)
+│   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-58) 与验收场景 (SC-01~SC-37) (v2.32.0)
 │   └── 02-living-contract-philosophy.md           # 系统理念：《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》
 ├── 02-design/       # 系统技术架构 (SDD)：双子系统边界、数据面引擎、业务拓扑与数据模型
-│   ├── 01-system-architecture.md                  # 【总览篇】系统总体架构、6 组 14 项双模拓扑、五线映射、Discovery-First 与共享 Git 四阶段流水线 (v1.13.0)
+│   ├── 01-system-architecture.md                  # 【总览篇】系统总体架构、6 组 15 项双模拓扑、五线映射、Discovery-First 与共享 Git 四阶段流水线 (v1.14.0)
 │   ├── 02-data-plane-and-cros-rpc-engine.md       # 【数据面篇】CROS RPC 协议栈、Agent eBPF 采集、结构化 ReplayResult/RspSeg 重放引擎与探针就绪守卫 (v1.11.0)
-│   ├── 03-architecture-elements-and-topology.md   # 【业务篇】架构元素建模 (SSOT)、L0/L1/L2 双态对齐、统一目录 (/proto-catalog) 五态雷达、架构收件箱与单层平铺拓扑 (v1.12.0)
-│   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、6 组 14 项主线菜单、四阶段流水线、Fail-Closed 重放编排与只读契约库 (v1.17.0)
-│   ├── 05-database-schema.md                      # 【数据模型篇】43 张核心 contract_* 业务表 + contract_settings 物理表 GORM 字典、分区并发索引与迁移顺序 (v1.12.1)
+│   ├── 03-architecture-elements-and-topology.md   # 【业务篇】架构元素建模 (SSOT)、L0/L1/L2 双态对齐、统一目录 (/proto-catalog) 五态雷达、黄金覆盖率与单层平铺拓扑 (v1.13.0)
+│   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、6 组 15 项主线菜单、双闸门台账、七态 MR 溯源、Fail-Closed 重放编排与只读契约库 (v1.18.0)
+│   ├── 05-database-schema.md                      # 【数据模型篇】44 张核心 contract_* 业务表 + contract_settings 物理表 GORM 字典、分区并发索引与迁移顺序 (v1.13.0)
 │   └── 06-agent-observability-and-self-healing-design.md # 【运维可观测与自愈篇】Agent 探针特权感知、体检诊断与全链路闭环自愈设计
 ├── 03-api/          # 接口与数据契约：RESTful / SSE API 签名、主从信道契约、RBAC 权限与审计规范
-│   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含重放诊断、现网发现、四阶段流水线与破坏性审计）、主从 HTTP/WS 与已下线路由清单 (v1.13.0)
-├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~46 依赖拓扑、任务作战卡与自动化验收标准 (AC)
-│   ├── 01-roadmap.md                              # 【工程路线图】M1~M46 全量已交付、DAG 拓扑、F-01~F-55 / SC-01~SC-34 覆盖矩阵与安全质量门禁 (v1.22.0)
+│   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含 CI 门禁台账、破坏性七态溯源、重放诊断、现网发现与四阶段流水线）、主从 HTTP/WS 与已下线路由清单 (v1.14.0)
+├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~49 依赖拓扑、任务作战卡与自动化验收标准 (AC)
+│   ├── 01-roadmap.md                              # 【工程路线图】M1~M46 已交付、M47~M49 待实施、DAG 拓扑、F-01~F-58 / SC-01~SC-37 覆盖矩阵与安全质量门禁 (v1.23.0)
 │   ├── 02-m1-crosrpc-and-domain-models.md         # 【M1 作战卡】协议栈 (pkg/crosrpc)、信封协议与 13 张表/分区管理器
 │   ├── 03-m2-arch-proto-and-agent-control.md      # 【M2 作战卡】三级架构元素、.pb 动态编解码与公私域 Agent 排他租约管控
 │   ├── 04-m3-agent-dataplane-ebpf-and-replay.md   # 【M3 作战卡】数据面 Agent 信道、cilium/ebpf 采集与零 .pb 二进制自愈重放
@@ -77,7 +77,10 @@ docs/
 │   ├── 45-m43-workspace-topology-publish-and-pipeline-closure.md      # 【M43 作战卡 | ✅ 已交付】阶段 ④ 单仓拓扑发布引擎、同源解析与一键流水线闭环 (ADR-29 r4)
 │   ├── 46-m44-proto-pipeline-four-stage-workbench.md                  # 【M44 作战卡 | ✅ 已交付】/proto-pipeline 四阶段可视化流水线工作台与完全自封闭改造 (ADR-29 r4)
 │   ├── 47-m45-four-menu-ia-consumer-consolidation-and-e2e.md          # 【M45 作战卡 | ✅ 已交付】四菜单 IA 切换、消费端聚合与全量旧深链无损重定向 (ADR-29 r4)
-│   └── 48-m46-rpc-replay-production-readiness.md                    # 【M46 作战卡 | ✅ 已交付】RPC 离线自愈重放端到端生产就绪修复 (ADR-31)
+│   ├── 48-m46-rpc-replay-production-readiness.md                    # 【M46 作战卡 | ✅ 已交付】RPC 离线自愈重放端到端生产就绪修复 (ADR-31)
+│   ├── 49-m47-flywheel-ux-and-golden-link-fixes.md                  # 【M47 作战卡 | ⏳ 待实施】五线飞轮动线校准、CI_GATE 可见性与黄金样本联动修复 (ADR-32 P0)
+│   ├── 50-m48-breaking-mr-attribution-and-golden-nourishment.md     # 【M48 作战卡 | ⏳ 待实施】破坏性变更七态异步 MR 溯源、黄金覆盖率反向滋养与大盘零评估校准 (ADR-32 P1)
+│   └── 51-m49-dual-gate-ci-console-and-e2e.md                       # 【M49 作战卡 | ⏳ 待实施】双闸门台账 (contract_ci_gate_runs)、/ci-gates 控制台与 ADR-32 归档 (ADR-32 P2)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦
@@ -110,7 +113,7 @@ docs/
 │   ├── 29-proto-contract-pipeline-closure-and-ia-redesign-adr.md           # ADR-29：[Implemented / r4]「Proto 契约治理」四阶段可视化流水线闭环与四菜单信息架构重构决策
 │   ├── 30-contract-library-and-three-lines-ia-adr.md                       # ADR-30：[Implemented] 按「两条主线 + 独立开发 MR 合规线」重构契约菜单（6 组 14 项）及四阶段流水线工作台
 │   ├── 31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md      # ADR-31：[Implemented] RPC 离线自愈重放端到端代码审计、生产就绪修复决策与用户操作规范
-│   └── 32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md  # ADR-32：[Proposed] 五线活体契约飞轮动线校准、双闸门可视拉通、破坏性变更 MR 溯源与黄金用例反向滋养架构决策
+│   └── 32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md  # ADR-32：[Accepted] 五线活体契约飞轮动线校准、双闸门可视拉通、破坏性变更 MR 溯源与黄金用例反向滋养架构决策
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
 │   └── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告

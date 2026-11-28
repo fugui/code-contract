@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) TDD 工程实施路线图与质量门禁
 
 - **文档编号**：`01-roadmap.md`
-- **文档版本**：v1.22.0
-- **更新日期**：2026-11-28
+- **文档版本**：v1.23.0
+- **更新日期**：2026-11-29
 - **归属阶段**：阶段三/四：TDD 实施路线图与全局门禁 (`04-tasks`)
-- **状态**：M1~M46 已全部交付 (`✅ 已交付`)
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.31.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.13.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.11.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.12.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.17.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.12.1)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.13.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)
+- **状态**：M1~M46 已全部交付 (`✅ 已交付`)；M47~M49 (`ADR-32`) 任务拆解完成 (`⏳ 待实施`)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.32.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.14.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.11.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.13.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.18.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.13.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.14.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.23.0`** | **`2026-11-29`** | **Engineering Team** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 拆解并规划 `M47 ~ M49`（`F-56`~`F-58`、`SC-35`~`SC-37`，状态 `⏳ 待实施`）**：`M47`（五线菜单校准 + `/discovery` 空态引导 + `CI_GATE` 可见性 + 黄金服务过滤/多样本切换）、`M48`（破坏性变更七态异步 MR 归因 + 契约库/目录 `O(1)` 黄金覆盖率 + 大盘终态与零评估显性化）、`M49`（表 #44 `contract_ci_gate_runs` + 重启对账 + `/ci-gates` 控制台 + `/replay?task_id=` 穿透），同步 §4.1 物理表总数规划至 `44` 张核心业务表 + `contract_settings` = `45` 张表 |
 | **`v1.22.0`** | **`2026-11-28`** | **Engineering Team** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 新增里程碑 `M46`（`F-55`、`SC-34`，状态 `✅ 已交付`）**：规划 Phase 1（P0 阻断：Agent `Items`/`MockEvents` 结构化结果 + Server Fail-Closed 无自降级 + `RediffTask` 异常保留与规则合并 + `SSEBroker` 推送 + 单包抽屉迁移 `arch_process_id` + 探针 `409` 包裹）、Phase 2（P1 契约/体验：`ReplayTask`/`ReplayItem` 派生字段 + 前端报告/断言/时间线/任务创建器解耦 + `/discovery` 跳链参数闭环）与 Phase 3（P2 健壮性与 `demo/` E2E：`MsgTypeRspSeg` 多分片 + 单条超时隔离重连 + `IsProcessArmed` `409 PROCESS_NOT_ARMED` 守卫 + 真实双向进程 E2E 闭环） |
 | `v1.8.0` | `2026-11-11` | Architecture Team | 同步 ADR-16 (`v1.0.0`)：新增里程碑 `M20` |
 | `v1.9.0` | `2026-11-13` | Architecture Team | 同步 [`ADR-17`](../05-adr/17-topology-single-layer-drilldown-and-layout-ux-adr.md) (`v1.0.0`)：新增里程碑 `M21` |
@@ -41,7 +42,7 @@
 
 ---
 
-## 2. M1 ~ M45 里程碑依赖拓扑 (DAG) 与职责边界
+## 2. M1 ~ M49 里程碑依赖拓扑 (DAG) 与职责边界
 
 ```mermaid
 flowchart LR
@@ -122,6 +123,12 @@ flowchart LR
     M43["M43~M45: 单仓拓扑发布、四阶段可视化流水线与 IA 收敛<br/>(R3同源解析 + input_fingerprint + 自封闭发布 + 消费端聚合)"]
     M43 ==> M46
     M46["M46 (ADR-31): RPC 离线自愈重放生产就绪修复<br/>(结构化 Items + Fail-Closed + 派生计数 + 探针守卫 + E2E)"]
+    M46 ==> M47
+    M47["M47 (ADR-32 P0): 五线飞轮动线校准与断链快修<br/>(菜单因果顺位 + 空态引导 + CI_GATE可见性 + 黄金service_name/多样本)"]
+    M47 ==> M48
+    M48["M48 (ADR-32 P1): MR 七态异步溯源与反向滋养<br/>(BreakingChangeEvent SHA+7态归因 + O(1)覆盖率 + 大盘零评估)"]
+    M48 ==> M49
+    M49["M49 (ADR-32 P2): CI 门禁台账与 /ci-gates 双闸门控制台<br/>(contract_ci_gate_runs + 重启对账 + /ci-gates + task_id穿透)"]
 ```
 
 | 里程碑 | 状态 | 作战卡文档 | 核心职责与交付边界 | 准出质量门禁 (Exit Gate) |
@@ -173,12 +180,15 @@ flowchart LR
 | **M44** | ✅ 已交付 | [`46-m44-proto-pipeline-four-stage-workbench.md`](./46-m44-proto-pipeline-four-stage-workbench.md) | **`/proto-pipeline` 四阶段可视化流水线工作台与完全自封闭改造**（`ADR-29 r4`, `F-51`, `SC-32`）：实现 `PipelineStepperHeader`（一键同步发布、4 阶段状态/Stale 卡片、SSE 实时进度与运行锁态）与阶段 ①~④ 专属工作区（极简 6 态采集、异常置顶清洗 + 严格冲突开关、内联 R3 `symbol_diff` 与权威仲裁合一/R7 固化/R8 源码抽屉/R4 清单、阶段 ④ 待发布队列/破坏性 P1 放行/等待上游/`PREVIEW` 确认/生效台账/归档对账）；下线 `SchemaUploadModal` 与全部外部上传/直编入口，完成界面文案业务化去黑话 | Stale 漂移提示与锁态禁用单测全绿 + 阶段 ③ 内联仲裁与阶段 ④ 放行/对账 Vitest 全绿 + 全站零 `.pb`/`.proto` 手工入口 + `make lint`、`make test`、`make build && make clean` 全绿 |
 | **M45** | ✅ 已交付 | [`47-m45-four-menu-ia-consumer-consolidation-and-e2e.md`](./47-m45-four-menu-ia-consumer-consolidation-and-e2e.md) | **四菜单 IA 切换、消费端聚合与全链路回归**（`ADR-29 r4`, `F-52`, `SC-33`）：切换 `menu.ts` 为「接口文档与目录 / Proto 源码库 / 契约同步与发布 / 规范与 MR 门禁」4 菜单并在嵌入/独立双模式注册新路由；`/proto-docs` 收拢 `reference \| catalog \| graph` 三视图与旧 `docs_view` 归一化；`/proto-sources` 剥离治理运维杂项；落地全量历史 URL 无损重定向及站内信/大盘链接更新；沙箱全链路 E2E 验证 | 嵌入与独立双模式全量历史 URL 100% 无损跳转保留 Query 与 `#L<n>` + 沙箱端到端「一键发布 → 文档/目录/依赖图 → 源码定位」通过 + 全量 `make test`、`go test -race`、`make lint`、`make build && make clean` 全绿 |
 | **M46** | ✅ 已交付 | [`48-m46-rpc-replay-production-readiness.md`](./48-m46-rpc-replay-production-readiness.md) | **RPC 离线自愈重放端到端生产就绪修复**（`ADR-31`, `F-55`, `SC-34`）：**Phase 1** 打通 Agent 结构化 `Items`/`MockEvents`、控制面 Fail-Closed 回收（零自比较降级、`evaluateReplayItem`、`ActualPayload` 落库、`FailedLayer`、`CANCELLED` 防并发覆盖、`RediffTask` 规则合并与异常保留、`hub.SSEBroker` 推送、`csg_exec` 409）及 `SinglePacketReplayDrawer`（`ArchProcessID`+轮询）；**Phase 2** 水合 `ReplayTask`/`ReplayItem` 派生字段、对齐报告/断言/Mock 时间线、`ReplayTaskCreatorModal` 源/目标过程解耦及 `/discovery` 深链闭环；**Phase 3** 补齐 `MsgTypeRspSeg` 多片聚合 + 单条 `TIMEOUT`/`EOF` 重连隔离、`ebpf.IsProcessArmed` `409 PROCESS_NOT_ARMED` 守卫及真实双向进程 `demo/` E2E | `TEST_DB_DSN=... make test`、`go test -race`、`cd demo && make test`、`make lint`、`make build && make clean` 全绿 + `AC-01`~`AC-07` (`SC-34`) 全通过 |
+| **M47** | ⏳ 待实施 | [`49-m47-flywheel-ux-and-golden-link-fixes.md`](./49-m47-flywheel-ux-and-golden-link-fixes.md) | **五线飞轮动线校准、`CI_GATE` 可见性与黄金断链快修**（`ADR-32 Phase 1`, `F-56`, `SC-35`）：校准「架构与契约对齐」「流量核验与回归」因果顺位、`/discovery` 空态双引导；`ReplayScheduler` 增加 `trigger_source`/`arch_process_id` 检索与普通用户 `CI_GATE` 只读权限、`/replay` URL 同步与大盘穿透；`GET /api/golden-suites?service_name=` 过滤与 `/proto-docs` 多样本切换 | `MenuAndLegacyRoutes`、`DiscoveryWorkbench`、`replay_visibility_test`、`golden_suite_handler_test`、`LivingProtoDocsPane`、`TEST_DB_DSN=... make test` & `make lint` 全绿 |
+| **M48** | ⏳ 待实施 | [`50-m48-breaking-mr-attribution-and-golden-nourishment.md`](./50-m48-breaking-mr-attribution-and-golden-nourishment.md) | **破坏性变更七态异步 MR 溯源、黄金覆盖率反向滋养与大盘零评估校准**（`ADR-32 Phase 2`, `F-57`, `SC-36`）：`BreakingChangeEvent` 事务内抄录 SHA + 事务后钩子异步驱动共享 Git 缓存七态归因（兼容 Squash 与 Merge Commit）+ `reattribute` API + `BusinessTableNames()` 补全；`/proto-docs` 与 `/proto-catalog` 常数 `<=2` SQL 零 `bytea` 覆盖率聚合与 `UNPROTECTED_CLAIMED` 筛选；大盘终态过滤与零评估显性化 | `breaking_attribution_test`（Squash/Merge/Rollback/多MR/容错）、`protodoc_test`/`catalog_test` `O(1)` 零 `bytea` 断言、`dashboard_handler_test` & `TEST_DB_DSN=... make test` + `make lint` 全绿 |
+| **M49** | ⏳ 待实施 | [`51-m49-dual-gate-ci-console-and-e2e.md`](./51-m49-dual-gate-ci-console-and-e2e.md) | **双闸门台账 `contract_ci_gate_runs`、`/ci-gates` 控制台与 ADR-32 归档**（`ADR-32 Phase 3`, `F-58`, `SC-37`）：新增表 #44 `CIGateRun`（9 态含 `RUNNING` 与全前置拦截态）、`EvaluateGate` 全出口落库（HTTP 响应零变更）与主控重启对账；`GET /api/ci-gate-runs*` Anti-IDOR；「开发合规」增设 `/ci-gates`（6 组 15 项）并穿透 `/replay?task_id=`；归档文档与全量构建 | `ci_gate_run_handler_test`、`gate_evaluate_test`、`MenuAndLegacyRoutes`、`CIGatesWorkbenchPage`、`TEST_DB_DSN=... make test`、`make lint`、`make build && make clean` 全绿 |
 
 ---
 
-## 3. 特性矩阵 (`F-01`~`F-55`) 与验收场景 (`SC-01`~`SC-34`) 落位映射表
+## 3. 特性矩阵 (`F-01`~`F-58`) 与验收场景 (`SC-01`~`SC-37`) 落位映射表
 
-### 3.1 核心特性 (`F-01` ~ `F-55`) TDD 落位追踪
+### 3.1 核心特性 (`F-01` ~ `F-58`) TDD 落位追踪
 
 | 特性编号 | 特性名称 | 落位里程碑 | 目标测试文件 | 关键先行测试函数 |
 | :--- | :--- | :---: | :--- | :--- |
@@ -251,8 +261,11 @@ flowchart LR
 | **F-53** | 低关注/噪音服务全链路降噪（双源 SSOT + Agent 源头丢弃 + 事务树先算账后折叠与异常破格） | ADR-25 | `pkg/agentproto/noise_filter_test.go`<br>`internal/server/noise/rules_test.go`<br>`handlers/noise_rules_handler_test.go` | `TestNoiseMatcher_WildcardsOpAndPIDNormalization`<br>`TestAppendGlobalNoiseRule_IdempotentAndDedup`<br>`TestNoiseRulesHandler_RBACAndAppendAudit` |
 | **F-54** | 六组十四项五主线 IA、`DRT_ReadNoCheckLen` 全双工 Mesh 采集与非阻断破坏性变更审计归口 | ADR-30 / 演进 | `pkg/transport/drt_uprobe_driver_test.go`<br>`handlers/breaking_audit_handler.go`<br>`frontend/src/pages/ProtoSchemaWorkbenchPage/__tests__/BreakingAuditWorkbenchPane.test.tsx`<br>`frontend/src/__tests__/MenuAndLegacyRoutes.test.tsx` | `TestDRTReadNoCheckLen_FullDuplexCapture`<br>`TestBreakingAuditWorkbenchPane_ListAcknowledgeAndBatchAck`<br>`TestMenuStructure_SixGroupsFourteenItems_ThreeLines` |
 | **F-55** | RPC 离线自愈重放端到端生产就绪、Fail-Closed 诊断与多段隔离闭环 (`ADR-31`) | M46 | `pkg/replay/replay_test.go`<br>`internal/server/diff/scheduler_adr31_test.go`<br>`internal/agent/server/server_test.go`<br>`demo/replay_readiness_e2e_test.go`<br>`frontend/src/__tests__/SinglePacketReplay.test.tsx`<br>`frontend/src/__tests__/ReplayWorkbenchADR31.test.tsx` | `TestReplayExecutor_StructuredItemsAndMockEvents_ADR31`<br>`TestReplayExecutor_MultiSegmentRspSegAggregation_ADR31`<br>`TestReplayExecutor_TimeoutAndEOFPerItemIsolationWithReconnect_ADR31`<br>`TestReplayScheduler_FailClosedAndErrorPreservation_ADR31`<br>`TestReplayScheduler_DerivedCountsAndItemHydration_ADR31`<br>`TestHandleExecuteReplay_ProcessNotArmedReturns409_ADR31`<br>`TestSC34_ReplayProductionReadinessEndToEnd_ADR31` |
+| **F-56** | 五线飞轮因果链菜单校准、`/discovery` 空态引导、`CI_GATE` 只读可见性与黄金样本联动 (`ADR-32`) | M47 | `handlers/replay_visibility_test.go`<br>`handlers/golden_suite_handler_test.go`<br>`frontend/src/__tests__/MenuAndLegacyRoutes.test.tsx`<br>`frontend/src/__tests__/DiscoveryWorkbench.test.tsx`<br>`frontend/src/pages/ProtoSchemaWorkbenchPage/__tests__/LivingProtoDocsPane.test.tsx` | `TestReplayVisibility_CIGateReadOnlyForNonAdmin_CancelRediff403`<br>`TestListGoldenSuites_FilterByServiceName`<br>`testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA`<br>`testDiscoveryEmptyOnboarding_DualCards` |
+| **F-57** | 破坏性变更七态异步 MR 溯源、契约库/目录 `O(1)` 黄金覆盖率与大盘零评估校准 (`ADR-32`) | M48 | `internal/server/gitclient/breaking_attribution_test.go`<br>`handlers/proto_breaking_test.go`<br>`internal/server/protodoc/protodoc_test.go`<br>`internal/server/topology/catalog_test.go`<br>`handlers/dashboard_handler_test.go` | `TestBreakingAttribution_SquashMergeAndMergeCommit`<br>`TestServiceDocGoldenCoverage_O1QueriesAndZeroBytea`<br>`TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea`<br>`TestGetDashboardOverview_InFlightTasksExcludedAndGoldenCoverageMetrics` |
+| **F-58** | 运行态 CI 门禁台账 (`contract_ci_gate_runs`)、重启对账与 `/ci-gates` 控制台 (`ADR-32`) | M49 | `handlers/ci_gate_run_handler_test.go`<br>`handlers/gate_evaluate_test.go`<br>`frontend/src/pages/CIGatesWorkbenchPage/__tests__/CIGatesWorkbenchPage.test.tsx`<br>`frontend/src/__tests__/ReplayWorkbenchADR31.test.tsx` | `TestEvaluateGate_PersistsPrecheckAndTerminalRuns_ZeroCompatBreak`<br>`TestCIGateRuns_PrivateRejectAntiIDOR_AndStartupReconcile`<br>`testCIGatesWorkbench_DrawerAndReplayDeepLink` |
 
-### 3.2 端到端业务验收场景 (`SC-01` ~ `SC-34`) 追踪矩阵
+### 3.2 端到端业务验收场景 (`SC-01` ~ `SC-37`) 追踪矩阵
 
 | 场景编号 | 场景名称 | 落位里程碑 | 自动化验收测试入口 |
 | :--- | :--- | :--- | :--- |
@@ -290,13 +303,16 @@ flowchart LR
 | **SC-32** | `/proto-pipeline` 四阶段可视化工作台、内联冲突仲裁与去黑话改造（`ADR-29 / M44`） | M44 | `frontend/src/pages/ProtoPipelineWorkbenchPage/__tests__/ProtoPipelineWorkbenchPage.test.tsx` |
 | **SC-33** | 四菜单 IA 切换、消费端三视图聚合与全量历史深链无损重定向（`ADR-29 / M45`） | M45 | `frontend/src/__tests__/MenuAndLegacyRoutes.test.tsx`；`handlers/proto_pipeline_v2_handler_test.go`: `TestSC33_EndToEnd_SandboxPublishToDocsAndSources` |
 | **SC-34** | RPC 离线自愈重放生产就绪全链路验收：Fail-Closed、异常保留、`RSP_SEG`、`PROCESS_NOT_ARMED` 与真实双向进程 E2E（`ADR-31 / M46`） | M46 | `pkg/replay/replay_test.go`；`internal/server/diff/scheduler_adr31_test.go`；`internal/agent/server/server_test.go`；`demo/replay_readiness_e2e_test.go`；`frontend/src/__tests__/{SinglePacketReplay,ReplayWorkbenchADR31}.test.tsx` |
+| **SC-35** | 五线飞轮动线校准、`CI_GATE` 只读可见性与黄金样本联动（`ADR-32 / M47`） | M47 | `handlers/replay_visibility_test.go`；`handlers/golden_suite_handler_test.go`；`frontend/src/__tests__/{MenuAndLegacyRoutes,DiscoveryWorkbench,ReplayWorkbenchADR31,GoldenSuiteWorkbench}.test.tsx`；`frontend/src/pages/ProtoSchemaWorkbenchPage/__tests__/LivingProtoDocsPane.test.tsx` |
+| **SC-36** | 破坏性变更七态异步 MR 溯源、黄金覆盖率 `O(1)` 反向滋养与大盘零评估校准（`ADR-32 / M48`） | M48 | `internal/server/gitclient/breaking_attribution_test.go`；`handlers/proto_breaking_test.go`；`internal/server/protodoc/protodoc_test.go`；`internal/server/topology/catalog_test.go`；`handlers/dashboard_handler_test.go`；前端 `BreakingAuditWorkbenchPane`/`DashboardWorkbench` 测试 |
+| **SC-37** | 运行态 CI 门禁台账 (`contract_ci_gate_runs`)、重启对账与双闸门穿透（`ADR-32 / M49`） | M49 | `handlers/ci_gate_run_handler_test.go`；`handlers/gate_evaluate_test.go`；`frontend/src/pages/CIGatesWorkbenchPage/__tests__/CIGatesWorkbenchPage.test.tsx`；`frontend/src/__tests__/{MenuAndLegacyRoutes,ReplayWorkbenchADR31}.test.tsx` |
 
 ---
 
 ## 4. 全局质量红线与安全验证计划 (Quality Gates & Security Verification Plan)
 
 ### 4.1 工程与架构门禁
-1. **表名前缀与隔离数据库铁律**：全部 **`43` 张核心业务表**（M1~M20 `19` 张 ➔ M23~M26 `30` 张 ➔ M30a~M32 `36` 张 ➔ M35 `37` 张 `contract_proto_import_owners` ➔ M37~M38 `39` 张 `contract_proto_sync_jobs` / `contract_proto_governance_configs` ➔ M42 `40` 张 `contract_proto_pool_reconcile_runs` ➔ M43 `42` 张 `contract_proto_publish_runs` / `contract_proto_pipeline_runs` ➔ 后 M45 `#43` `contract_breaking_change_events`）+ `contract_settings` 运行配置表（共 **`44` 张 `contract_*` 模型表**）必须以 `contract_` 开头；所有数据库单测强制调用 `testdb.SetupIsolatedDB(t)`，严禁将 `TEST_DB_DSN` 指向生产或团队共享库。
+1. **表名前缀与隔离数据库铁律**：全部 **`44` 张核心业务表**（M1~M20 `19` 张 ➔ M23~M26 `30` 张 ➔ M30a~M32 `36` 张 ➔ M35 `37` 张 `contract_proto_import_owners` ➔ M37~M38 `39` 张 `contract_proto_sync_jobs` / `contract_proto_governance_configs` ➔ M42 `40` 张 `contract_proto_pool_reconcile_runs` ➔ M43 `42` 张 `contract_proto_publish_runs` / `contract_proto_pipeline_runs` ➔ 后 M45 `#43` `contract_breaking_change_events` ➔ M49 `#44` `contract_ci_gate_runs`）+ `contract_settings` 运行配置表（共 **`45` 张 `contract_*` 模型表**）必须以 `contract_` 开头；所有数据库单测强制调用 `testdb.SetupIsolatedDB(t)`，严禁将 `TEST_DB_DSN` 指向生产或团队共享库。
 2. **主从与命令行隔离防腐门禁**：`go list -deps ./cmd/agent ./pkg/crosrpc ./pkg/agentproto ./pkg/csgdlink ./pkg/rpcmon ./pkg/csgmock ./pkg/ebpf ./pkg/transport ./pkg/replay`（`cmd/agent/deps_test.go`，九包守卫）输出中严禁出现 `gorm.io`、`code-common/backend/gormdb`、`code-contract/internal/server`、`code-contract/models`、`dynamicpb`、`protoregistry`、`github.com/bufbuild/protocompile`、`github.com/go-git/go-git` 或 `go-billy`（Agent 回传 `ObservedEgressCalls` 仅依赖 `pkg/crosrpc` 二进制头解析，**`pkg/rpcmon` 采用手写纯 Go Wire 编解码、纯 Go `CrosTCP` 与纯 Go `CrosMesh` 128B HELLO + 40B 数据头直连现网，严禁依赖 `google.golang.org/protobuf` 与外部 C++ 探针子进程**，**`pkg/transport` 采用 `CGO_ENABLED=0` 纯 Go `debug/elf` + `cilium/ebpf`，严禁引入 CGO、`.so` 插件或调用外部 `readelf`/`nm`**）；`go list -deps ./cmd/agent ./cmd/server` 亦严禁引入任何 `sqlite` 驱动，全仓严禁通过 `os/exec` 调用外部 `protoc` 或任何外部 C++ 探针子进程（共享宿主机 `codes/` Git 缓存已于 M33~M36 统一采用 `code-common/backend/gitsync` 两层锁保护的无工作树 `git` 对象直读，并已彻底下线 `go-git memfs`）。
 3. **eBPF 双层测试门禁**：内核探针挂载测试以 `//go:build linux && ebpf` 隔离（无 `CAP_BPF` 时自动 `t.Skip` 并输出原因）；分帧、Mock 匹配、头部自愈与 `/proc` 解析必须在普通非特权环境下 100% 单元测试覆盖。
 4. **前端产物体积增量与只读无锁红线**：严禁引入 `monaco-editor` 等 MB 级重型浏览器编辑引擎或在线悲观文件锁字段（`locked`/`locked_by`）；以 M21 交付态构建基线（`__federation_expose_App` ~2.83MB raw / `elk.bundled` ~1.47MB raw）为基准，**`M22~M26` 新增前端静态 JS 构建产物总增量必须严格控制在 `<= 150KB gzip`（`<= 500KB` 未压缩）以内**，所有样式 100% 使用 `--color-*` 语义 Token 兼顾亮暗主题且零 `any`。
