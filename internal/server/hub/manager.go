@@ -762,7 +762,25 @@ func (m *Manager) ServerRecoveryPipeline(ctx context.Context) error {
 
 	// 全量探活一次同步真实在线状态
 	_ = m.ProbeAllAgentsOnce(ctx)
+	_, _ = ReconcileStaleCIGateRuns(ctx, m.db)
 	return nil
+}
+
+// ReconcileStaleCIGateRuns 将主控重启前遗留处于 RUNNING 状态的 CI 门禁流水对账收敛为 ERROR (ADR-32 M49)。
+func ReconcileStaleCIGateRuns(ctx context.Context, db *gorm.DB) (int64, error) {
+	if db == nil {
+		return 0, nil
+	}
+	now := time.Now()
+	res := db.WithContext(ctx).Model(&models.CIGateRun{}).
+		Where("gate_status = ?", models.CIGateStatusRunning).
+		Updates(map[string]interface{}{
+			"gate_status":   models.CIGateStatusError,
+			"error_message": "主控服务重启，原运行中门禁评估中断",
+			"finished_at":   &now,
+			"updated_at":    now,
+		})
+	return res.RowsAffected, res.Error
 }
 
 // SubscribeEvents 订阅 Agent 状态 SSE 事件

@@ -1,9 +1,32 @@
-import { describe, expect, it } from 'vitest';
+import type { ReactNode } from 'react';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { ReplayTaskTable } from '../pages/ReplayWorkbenchPage/ReplayTaskTable';
 import { ReplayWorkbenchPage } from '../pages/ReplayWorkbenchPage/ReplayWorkbenchPage';
 import type { ReplayTask } from '../types';
+
+vi.mock('@code/common', async () => {
+  const actual = await vi.importActual<typeof import('@code/common')>('@code/common');
+  return {
+    ...actual,
+    Drawer: ({
+      open,
+      title,
+      children,
+    }: {
+      open?: boolean;
+      title?: ReactNode;
+      children?: ReactNode;
+    }) =>
+      open ? (
+        <div data-testid="mock-replay-drawer">
+          <h2>{title}</h2>
+          {children}
+        </div>
+      ) : null,
+  };
+});
 
 describe('ADR-32 ReplayWorkbench & ReplayTaskTable CI_GATE Visibility', () => {
   it('ReplayTaskTable renders trigger_source badge and violation_count column', () => {
@@ -49,5 +72,35 @@ describe('ADR-32 ReplayWorkbench & ReplayTaskTable CI_GATE Visibility', () => {
     );
     expect(html).toContain('replay-trigger-source-filter');
     expect(html).toContain('CI_GATE');
+  });
+
+  it('ReplayWorkbenchPage auto-opens ReplayReportDrawer when task_id URL param is present', () => {
+    const deepTask: ReplayTask = {
+      id: '42',
+      task_no: 'REP_CIG_42',
+      name: 'CI 门禁深度穿透任务 #42',
+      trigger_source: 'CI_GATE',
+      violation_count: 1,
+      session_id: '10',
+      source_process_id: '20',
+      target_process_id: '21',
+      agent_id: '30',
+      lifecycle_state: 'COMPLETED',
+      result_status: 'FAILED',
+      total_requests: 5,
+      passed_requests: 4,
+      failed_requests: 1,
+      mock_miss_requests: 0,
+      timeout_requests: 0,
+      error_requests: 0,
+    };
+
+    const html = renderToString(
+      <MemoryRouter initialEntries={['/replay?trigger_source=CI_GATE&task_id=42']}>
+        <ReplayWorkbenchPage initialTasks={[deepTask]} />
+      </MemoryRouter>
+    );
+    expect(html).toContain('mock-replay-drawer');
+    expect(html).toContain('REP_CIG_42');
   });
 });

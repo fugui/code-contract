@@ -18,7 +18,15 @@ const VALID_CSG_STRATEGIES: ReadonlySet<CSGReplayStrategy> = new Set([
   'MOCK_SERVER',
 ]);
 
-export const ReplayWorkbenchPage: React.FC = () => {
+export interface ReplayWorkbenchPageProps {
+  initialTasks?: ReplayTask[];
+  initialSelectedTask?: ReplayTask | null;
+}
+
+export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
+  initialTasks,
+  initialSelectedTask = null,
+}) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useModuleUser();
   const toast = useToast();
@@ -34,13 +42,18 @@ export const ReplayWorkbenchPage: React.FC = () => {
   const urlAgentId = searchParams.get('agent_id') || '';
   const urlArchProcessId = searchParams.get('arch_process_id') || '';
   const urlTargetProcessId = searchParams.get('target_process_id') || '';
+  const urlTaskId = (searchParams.get('task_id') || '').trim();
   const urlStrategyRaw = (searchParams.get('strategy') || '') as CSGReplayStrategy;
   const urlStrategy = VALID_CSG_STRATEGIES.has(urlStrategyRaw) ? urlStrategyRaw : undefined;
   const isAutoCreateMode =
     searchParams.get('auto_create') === '1' || Boolean(urlAgentId && urlArchProcessId && urlStrategy);
 
-  const [tasks, setTasks] = useState<ReplayTask[]>([]);
-  const [totalTasks, setTotalTasks] = useState(0);
+  const resolvedInitialTask =
+    initialSelectedTask ??
+    (urlTaskId ? (initialTasks?.find((t) => String(t.id) === urlTaskId) ?? null) : null);
+
+  const [tasks, setTasks] = useState<ReplayTask[]>(initialTasks ?? []);
+  const [totalTasks, setTotalTasks] = useState(initialTasks?.length ?? 0);
   const [loading, setLoading] = useState(false);
 
   const [sessions, setSessions] = useState<RecordingSession[]>([]);
@@ -48,8 +61,8 @@ export const ReplayWorkbenchPage: React.FC = () => {
 
   // 抽屉与弹窗状态
   const [creatorModalOpen, setCreatorModalOpen] = useState(false);
-  const [reportDrawerOpen, setReportDrawerOpen] = useState(false);
-  const [selectedTask, setSelectedTask] = useState<ReplayTask | null>(null);
+  const [reportDrawerOpen, setReportDrawerOpen] = useState(Boolean(resolvedInitialTask));
+  const [selectedTask, setSelectedTask] = useState<ReplayTask | null>(resolvedInitialTask);
 
   useEffect(() => {
     if (searchParams.get('auto_create') === '1' || (urlAgentId && urlArchProcessId && urlStrategy)) {
@@ -80,8 +93,36 @@ export const ReplayWorkbenchPage: React.FC = () => {
   }, [urlSessionId, urlTriggerSource, urlArchProcessId, isAutoCreateMode, urlAgentId, urlTargetProcessId, urlStatus, page, pageSize, toast]);
 
   useEffect(() => {
+    if (initialTasks !== undefined) return;
     void loadTasks();
-  }, [loadTasks]);
+  }, [loadTasks, initialTasks]);
+
+  useEffect(() => {
+    if (!urlTaskId || !/^\d+$/.test(urlTaskId)) return;
+    if (selectedTask && String(selectedTask.id) === urlTaskId && reportDrawerOpen) return;
+    const matched = tasks.find((t) => String(t.id) === urlTaskId);
+    if (matched) {
+      setSelectedTask(matched);
+      setReportDrawerOpen(true);
+      return;
+    }
+    if (initialTasks !== undefined) return;
+    let active = true;
+    void replayApi
+      .getReplayTask(urlTaskId)
+      .then((fetched) => {
+        if (!active || !fetched) return;
+        setSelectedTask(fetched);
+        setReportDrawerOpen(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        toast.error(err instanceof Error ? err.message : `加载重放任务 #${urlTaskId} 失败`);
+      });
+    return () => {
+      active = false;
+    };
+  }, [urlTaskId, tasks, selectedTask, reportDrawerOpen, initialTasks, toast]);
 
   // 当列表中存在进行中任务时按 3s 周期自动刷新
   useEffect(() => {
@@ -239,9 +280,29 @@ export const ReplayWorkbenchPage: React.FC = () => {
       {/* 双层 Diff 回归报告抽屉 */}
       <ReplayReportDrawer
         open={reportDrawerOpen}
-        onClose={() => setReportDrawerOpen(false)}
+        onClose={() => {
+          setReportDrawerOpen(false);
+          setSelectedTask(null);
+          if (urlTaskId) {
+            setSearchParams((prev) => {
+              const next = new URLSearchParams(prev);
+              next.delete('task_id');
+              return next;
+            });
+          }
+        }}
         task={selectedTask}
-        onRefreshTask={() => void loadTasks()}
+        onRefreshTask={() => {
+          void loadTasks();
+          if (selectedTask?.id) {
+            void replayApi
+              .getReplayTask(String(selectedTask.id))
+              .then((fresh) => {
+                if (fresh) setSelectedTask(fresh);
+              })
+              .catch(() => {});
+          }
+        }}
       />
     </div>
   );

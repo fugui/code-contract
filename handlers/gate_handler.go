@@ -1,13 +1,17 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	commonAudit "code-common/backend/audit"
+	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/internal/server/diff"
@@ -20,7 +24,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// GateEvaluateReq CI/CD 自动化门禁评估入参 (ADR-14, M17, F-27)
+var ciGateRunSeq atomic.Uint64
+
+// GateEvaluateReq CI/CD 自动化门禁评估入参 (ADR-14, M17, F-27, ADR-32 M49)
 type GateEvaluateReq struct {
 	TargetArchProcessID uint64  `json:"target_arch_process_id" binding:"required"`
 	EnvAgentID          uint64  `json:"env_agent_id" binding:"required"`
@@ -29,6 +35,10 @@ type GateEvaluateReq struct {
 	WaitLeaseSeconds    *int    `json:"wait_lease_seconds"`
 	CSGStrategy         string  `json:"csg_strategy"`
 	CSGAddr             string  `json:"csg_addr"`
+	CallerRepo          string  `json:"caller_repo,omitempty"`
+	CallerCommitSHA     string  `json:"caller_commit_sha,omitempty"`
+	CallerMRIID         *int    `json:"caller_mr_iid,omitempty"`
+	PipelineURL         string  `json:"pipeline_url,omitempty"`
 }
 
 // GateFailedItemDTO 黄金套件回归失败用例明细
@@ -56,6 +66,14 @@ type GateEvaluateResp struct {
 	MarkdownReport string                          `json:"markdown_report"`
 }
 
+func truncateGateField(val string, maxLen int) string {
+	val = strings.TrimSpace(val)
+	if len(val) <= maxLen {
+		return val
+	}
+	return val[:maxLen]
+}
+
 // EvaluateGate 同步阻塞式自动化强阻断门禁评估 POST /api/gates/evaluate (CIOrAdminGuard)
 func EvaluateGate(c *gin.Context) {
 	var req GateEvaluateReq
@@ -73,34 +91,167 @@ func EvaluateGate(c *gin.Context) {
 		return
 	}
 
+	startedAt := time.Now()
+	userID := uint(0)
+	if uidVal, exists := c.Get("user_id"); exists {
+		if uid, ok := uidVal.(uint); ok {
+			userID = uid
+		}
+	}
+	isCIToken := c.GetBool("is_ci_token")
+	triggeredBy := strings.TrimSpace(c.GetString("user_name"))
+	if triggeredBy == "" {
+		if uc := commonAuth.GetUserContext(c); uc != nil {
+			triggeredBy = strings.TrimSpace(uc.Username)
+		}
+	}
+	if triggeredBy == "" && isCIToken {
+		triggeredBy = "CI-Pipeline"
+	}
+
+	csgStrategy := strings.ToUpper(strings.TrimSpace(req.CSGStrategy))
+	if csgStrategy == "" {
+		csgStrategy = string(agentproto.CSGStrategyPassthrough)
+	}
+
+	// M49: 入参基本合法后立即持久化 RUNNING 流水记录，defer 确保全部前置拦截与终态必落库
+	gateRun := models.CIGateRun{
+		GateRunNo:       fmt.Sprintf("CGR-%d-%d", startedAt.UnixMilli(), ciGateRunSeq.Add(1)),
+		ArchProcessID:   req.TargetArchProcessID,
+		EnvAgentID:      req.EnvAgentID,
+		GoldenSuiteID:   req.GoldenSuiteID,
+		AgentScope:      models.ScopeShared,
+		CSGStrategy:     truncateGateField(csgStrategy, 24),
+		CSGAddr:         truncateGateField(req.CSGAddr, 255),
+		GateStatus:      models.CIGateStatusRunning,
+		CallerRepo:      truncateGateField(req.CallerRepo, 255),
+		CallerCommitSHA: truncateGateField(req.CallerCommitSHA, 64),
+		CallerMRIID:     req.CallerMRIID,
+		PipelineURL:     truncateGateField(req.PipelineURL, 512),
+		TriggeredBy:     truncateGateField(triggeredBy, 100),
+		IsCIToken:       isCIToken,
+		StartedAt:       startedAt,
+	}
+	gateRunCreated := false
+	if models.DB != nil {
+		if err := models.DB.WithContext(c.Request.Context()).Create(&gateRun).Error; err == nil {
+			gateRunCreated = true
+		}
+	}
+
+	type gateFinalState struct {
+		GateStatus      string
+		RejectCode      string
+		HTTPStatus      int
+		ErrorMessage    string
+		ArchProcessName string
+		AgentName       string
+		AgentScope      string
+		AgentOwnerID    uint
+		GoldenSuiteID   *uint64
+		ReplayTaskID    *uint64
+		ViolationCount  int
+		PassedRequests  int
+		TotalRequests   int
+		MarkdownReport  string
+	}
+	finalState := gateFinalState{
+		GateStatus:    models.CIGateStatusError,
+		HTTPStatus:    http.StatusInternalServerError,
+		AgentScope:    models.ScopeShared,
+		GoldenSuiteID: req.GoldenSuiteID,
+	}
+	defer func() {
+		if !gateRunCreated || models.DB == nil {
+			return
+		}
+		finishedAt := time.Now()
+		durationMs := finishedAt.Sub(startedAt).Milliseconds()
+		if durationMs < 0 {
+			durationMs = 0
+		}
+		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = models.DB.WithContext(saveCtx).Model(&models.CIGateRun{}).
+			Where("id = ?", gateRun.ID).
+			Updates(map[string]interface{}{
+				"gate_status":       finalState.GateStatus,
+				"reject_code":       finalState.RejectCode,
+				"http_status":       finalState.HTTPStatus,
+				"error_message":     finalState.ErrorMessage,
+				"arch_process_name": finalState.ArchProcessName,
+				"agent_name":        finalState.AgentName,
+				"agent_scope":       finalState.AgentScope,
+				"agent_owner_id":    finalState.AgentOwnerID,
+				"golden_suite_id":   finalState.GoldenSuiteID,
+				"replay_task_id":    finalState.ReplayTaskID,
+				"violation_count":   finalState.ViolationCount,
+				"passed_requests":   finalState.PassedRequests,
+				"total_requests":    finalState.TotalRequests,
+				"duration_ms":       durationMs,
+				"markdown_report":   finalState.MarkdownReport,
+				"finished_at":       &finishedAt,
+				"updated_at":        finishedAt,
+			}).Error
+	}()
+
 	// 1. 校验目标标准架构进程是否存在
 	var archProc models.ArchProcess
 	if err := models.DB.First(&archProc, req.TargetArchProcessID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			finalState.GateStatus = models.CIGateStatusRejected
+			finalState.RejectCode = models.CIGateRejectArchProcessNotFound
+			finalState.HTTPStatus = http.StatusNotFound
+			finalState.ErrorMessage = "标准架构进程不存在"
 			c.JSON(http.StatusNotFound, gin.H{"error": "标准架构进程不存在"})
 			return
 		}
+		finalState.GateStatus = models.CIGateStatusError
+		finalState.HTTPStatus = http.StatusInternalServerError
+		finalState.ErrorMessage = "查询架构进程失败"
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询架构进程失败"})
 		return
 	}
+	finalState.ArchProcessName = truncateGateField(archProc.Name, 160)
 
 	// 2. 校验测试环境 Agent
 	var agent models.Agent
 	if err := models.DB.First(&agent, req.EnvAgentID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			finalState.GateStatus = models.CIGateStatusRejected
+			finalState.RejectCode = models.CIGateRejectAgentNotFound
+			finalState.HTTPStatus = http.StatusNotFound
+			finalState.ErrorMessage = "测试环境 Agent 不存在"
 			c.JSON(http.StatusNotFound, gin.H{"error": "测试环境 Agent 不存在"})
 			return
 		}
+		finalState.GateStatus = models.CIGateStatusError
+		finalState.HTTPStatus = http.StatusInternalServerError
+		finalState.ErrorMessage = "查询 Agent 失败"
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询 Agent 失败"})
 		return
 	}
+	finalState.AgentName = truncateGateField(agent.Name, 160)
+	if strings.TrimSpace(agent.Scope) != "" {
+		finalState.AgentScope = agent.Scope
+	}
+	if agent.OwnerID != nil {
+		finalState.AgentOwnerID = *agent.OwnerID
+	}
 
 	if agent.Scope != models.ScopeShared {
+		finalState.GateStatus = models.CIGateStatusRejected
+		finalState.RejectCode = models.CIGateRejectScopeNotShared
+		finalState.HTTPStatus = http.StatusForbidden
+		finalState.ErrorMessage = "CI 门禁评估仅允许指定团队共享 (SHARED) 环境 Agent"
 		c.JSON(http.StatusForbidden, gin.H{"error": "CI 门禁评估仅允许指定团队共享 (SHARED) 环境 Agent"})
 		return
 	}
 
 	if agent.Status != models.AgentStatusOnline {
+		finalState.GateStatus = models.CIGateStatusGatedEnvNotReady
+		finalState.HTTPStatus = http.StatusServiceUnavailable
+		finalState.ErrorMessage = "测试环境 Agent 处于离线状态"
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"gate_status": "GATED_ENV_NOT_READY",
 			"error":       "测试环境 Agent 处于离线状态",
@@ -113,14 +264,24 @@ func EvaluateGate(c *gin.Context) {
 	var targetProc models.Process
 	if err := models.DB.Where("agent_id = ? AND arch_process_id = ?", req.EnvAgentID, req.TargetArchProcessID).First(&targetProc).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			finalState.GateStatus = models.CIGateStatusRejected
+			finalState.RejectCode = models.CIGateRejectProcessNotMounted
+			finalState.HTTPStatus = http.StatusBadRequest
+			finalState.ErrorMessage = "目标环境未挂载对应标准架构进程"
 			c.JSON(http.StatusBadRequest, gin.H{"error": "目标环境未挂载对应标准架构进程"})
 			return
 		}
+		finalState.GateStatus = models.CIGateStatusError
+		finalState.HTTPStatus = http.StatusInternalServerError
+		finalState.ErrorMessage = "查询目标进程挂载失败"
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询目标进程挂载失败"})
 		return
 	}
 
 	if targetProc.ProbeStatus == models.ProbeStatusWaitingProc || targetProc.ProbeStatus == models.ProbeStatusNeedReconnect || targetProc.NeedReconnect || targetProc.ProbeStatus == models.ProbeStatusDisarmed {
+		finalState.GateStatus = models.CIGateStatusGatedEnvNotReady
+		finalState.HTTPStatus = http.StatusServiceUnavailable
+		finalState.ErrorMessage = "目标进程未就绪 (WAITING_PROC 或 NEED_RECONNECT)"
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"gate_status": "GATED_ENV_NOT_READY",
 			"error":       "目标进程未就绪 (WAITING_PROC 或 NEED_RECONNECT)，请检查环境进程状态",
@@ -133,20 +294,32 @@ func EvaluateGate(c *gin.Context) {
 	var suite models.GoldenSuite
 	if req.GoldenSuiteID != nil && *req.GoldenSuiteID > 0 {
 		if err := models.DB.Where("id = ?", *req.GoldenSuiteID).First(&suite).Error; err != nil {
+			finalState.GateStatus = models.CIGateStatusSuiteNotFound
+			finalState.HTTPStatus = http.StatusNotFound
+			finalState.ErrorMessage = "指定的黄金契约套件不存在"
 			c.JSON(http.StatusNotFound, gin.H{"code": "SUITE_NOT_FOUND", "error": "指定的黄金契约套件不存在"})
 			return
 		}
 	} else {
 		if err := models.DB.Where("arch_process_id = ? AND status = 'ACTIVE'", req.TargetArchProcessID).
 			Order("id DESC").First(&suite).Error; err != nil {
+			finalState.GateStatus = models.CIGateStatusSuiteNotFound
+			finalState.HTTPStatus = http.StatusNotFound
+			finalState.ErrorMessage = "目标标准进程未配置生效中的黄金套件"
 			c.JSON(http.StatusNotFound, gin.H{"code": "SUITE_NOT_FOUND", "error": "目标标准进程未配置生效中的黄金套件"})
 			return
 		}
 	}
+	suiteIDCopy := suite.ID
+	finalState.GoldenSuiteID = &suiteIDCopy
 
 	var itemCount int64
 	models.DB.Model(&models.GoldenSuiteItem{}).Where("suite_id = ?", suite.ID).Count(&itemCount)
 	if itemCount == 0 {
+		finalState.GateStatus = models.CIGateStatusRejected
+		finalState.RejectCode = models.CIGateRejectSuiteEmpty
+		finalState.HTTPStatus = http.StatusBadRequest
+		finalState.ErrorMessage = "黄金套件中无可用用例"
 		c.JSON(http.StatusBadRequest, gin.H{"error": "黄金套件中无可用用例"})
 		return
 	}
@@ -174,15 +347,12 @@ func EvaluateGate(c *gin.Context) {
 		waitLeaseSec = 300
 	}
 
-	userID := uint(0)
-	if uidVal, exists := c.Get("user_id"); exists {
-		if uid, ok := uidVal.(uint); ok {
-			userID = uid
-		}
-	}
-
 	sched := GetGlobalReplayScheduler()
 	if sched == nil {
+		finalState.GateStatus = models.CIGateStatusError
+		finalState.RejectCode = models.CIGateRejectSchedulerNotReady
+		finalState.HTTPStatus = http.StatusServiceUnavailable
+		finalState.ErrorMessage = "重放调度器未就绪"
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return
 	}
@@ -200,18 +370,35 @@ func EvaluateGate(c *gin.Context) {
 		req.CSGStrategy,
 		req.CSGAddr,
 	)
+	if task != nil && task.ID > 0 {
+		taskIDCopy := task.ID
+		finalState.ReplayTaskID = &taskIDCopy
+		finalState.PassedRequests = task.PassedRequests
+		finalState.TotalRequests = task.TotalRequests
+	}
 	if err != nil {
 		var csgConflict *diff.CSGConflictError
 		if errors.As(err, &csgConflict) {
+			finalState.GateStatus = models.CIGateStatusRejected
+			finalState.RejectCode = models.CIGateRejectCSGServiceAlreadyPub
+			finalState.HTTPStatus = http.StatusConflict
+			finalState.ErrorMessage = csgConflict.Message
 			c.JSON(http.StatusConflict, gin.H{"code": csgConflict.Code, "error": csgConflict.Message})
 			return
 		}
 		var csgMesh *diff.CSGMeshUnsupportedError
 		if errors.As(err, &csgMesh) {
+			finalState.GateStatus = models.CIGateStatusRejected
+			finalState.RejectCode = models.CIGateRejectCSGDataplaneMeshUnsupp
+			finalState.HTTPStatus = http.StatusUnprocessableEntity
+			finalState.ErrorMessage = csgMesh.Message
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"code": csgMesh.Code, "error": csgMesh.Message})
 			return
 		}
 		if errors.Is(err, diff.ErrEnvBusy) {
+			finalState.GateStatus = models.CIGateStatusGatedEnvBusy
+			finalState.HTTPStatus = http.StatusServiceUnavailable
+			finalState.ErrorMessage = "测试环境 Agent 排他租约等待超时"
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"gate_status": "GATED_ENV_BUSY",
 				"error":       "测试环境 Agent 排他租约等待超时",
@@ -220,6 +407,9 @@ func EvaluateGate(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, diff.ErrAgentOffline) {
+			finalState.GateStatus = models.CIGateStatusGatedEnvNotReady
+			finalState.HTTPStatus = http.StatusServiceUnavailable
+			finalState.ErrorMessage = "测试环境 Agent 处于离线状态"
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"gate_status": "GATED_ENV_NOT_READY",
 				"error":       "测试环境 Agent 处于离线状态",
@@ -228,12 +418,18 @@ func EvaluateGate(c *gin.Context) {
 		}
 		var conflictErr *hub.LeaseConflictError
 		if errors.As(err, &conflictErr) {
+			finalState.GateStatus = models.CIGateStatusGatedEnvBusy
+			finalState.HTTPStatus = http.StatusServiceUnavailable
+			finalState.ErrorMessage = conflictErr.Error()
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"gate_status": "GATED_ENV_BUSY",
 				"error":       conflictErr.Error(),
 			})
 			return
 		}
+		finalState.GateStatus = models.CIGateStatusError
+		finalState.HTTPStatus = http.StatusInternalServerError
+		finalState.ErrorMessage = fmt.Sprintf("执行回归任务失败: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("执行回归任务失败: %v", err)})
 		return
 	}
@@ -260,6 +456,10 @@ func EvaluateGate(c *gin.Context) {
 
 	if len(violations) > 0 {
 		report := renderMarkdownReport("GATED_VIOLATION", &archProc, &agent, &suite, task, violations, nil, host)
+		finalState.GateStatus = models.CIGateStatusGatedViolation
+		finalState.HTTPStatus = http.StatusUnprocessableEntity
+		finalState.ViolationCount = len(violations)
+		finalState.MarkdownReport = report
 		commonAudit.SetAuditContext(
 			c,
 			"gate",
@@ -310,6 +510,9 @@ func EvaluateGate(c *gin.Context) {
 		}
 
 		report := renderMarkdownReport("GATED_BREAKING_DIFF", &archProc, &agent, &suite, task, nil, failedItems, host)
+		finalState.GateStatus = models.CIGateStatusGatedBreakingDiff
+		finalState.HTTPStatus = http.StatusUnprocessableEntity
+		finalState.MarkdownReport = report
 		commonAudit.SetAuditContext(
 			c,
 			"gate",
@@ -337,6 +540,9 @@ func EvaluateGate(c *gin.Context) {
 
 	// 准出通过 (200 PASSED)
 	report := renderMarkdownReport("PASSED", &archProc, &agent, &suite, task, nil, nil, host)
+	finalState.GateStatus = models.CIGateStatusPassed
+	finalState.HTTPStatus = http.StatusOK
+	finalState.MarkdownReport = report
 	commonAudit.SetAuditContext(
 		c,
 		"gate",

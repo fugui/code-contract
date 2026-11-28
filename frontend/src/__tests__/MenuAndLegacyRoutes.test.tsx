@@ -20,8 +20,8 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
   expect(contractMenuConfig.groups[5].title).toBe('系统与环境');
 
   const allItems = contractMenuConfig.groups.flatMap((g) => g.items);
-  // 严格共 14 个子项
-  expect(allItems.length).toBe(14);
+  // 严格共 15 个子项 (ADR-32 M49 新增 /ci-gates)
+  expect(allItems.length).toBe(15);
 
   const group0Paths = contractMenuConfig.groups[0].items.map((i) => i.path);
   expect(group0Paths).toEqual(['/dashboard']);
@@ -47,8 +47,9 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
   expect(contractMenuConfig.groups[3].items[3].label).toBe('防劣化回归');
 
   const group4Paths = contractMenuConfig.groups[4].items.map((i) => i.path);
-  expect(group4Paths).toEqual(['/proto-governance']);
+  expect(group4Paths).toEqual(['/proto-governance', '/ci-gates']);
   expect(contractMenuConfig.groups[4].items[0].label).toBe('规范与 MR 门禁');
+  expect(contractMenuConfig.groups[4].items[1].label).toBe('CI 回归门禁');
 
   const group5Paths = contractMenuConfig.groups[5].items.map((i) => i.path);
   expect(group5Paths).toEqual(['/agents', '/admin/settings']);

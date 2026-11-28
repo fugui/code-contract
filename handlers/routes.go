@@ -338,6 +338,10 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		protected.DELETE("/golden-suites/:id/items/:itemId", requireAdmin, DeleteGoldenSuiteItem)
 		protected.DELETE("/golden-suites/:id", requireAdmin, DeleteGoldenSuite)
 		protected.POST("/golden-suites/:id/execute", ExecuteGoldenSuite)
+
+		// 12.1 运行态 CI 门禁台账只读追溯 (ADR-32, M49)
+		protected.GET("/ci-gate-runs", ListCIGateRuns)
+		protected.GET("/ci-gate-runs/:id", GetCIGateRunDetail)
 	}
 
 	// 13. CI/CD 自动化强阻断质量门禁评估 (F-27, ADR-14, SC-10)

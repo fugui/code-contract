@@ -364,6 +364,10 @@ func RegisterRoutesForTest(r *gin.Engine) {
 
 		// 11. SSE 实时事件流 (GET /api/events)
 		protected.GET("/events", handlers.HandleEventsSSE)
+
+		// 12.1 运行态 CI 门禁台账只读追溯 (ADR-32, M49)
+		protected.GET("/ci-gate-runs", handlers.ListCIGateRuns)
+		protected.GET("/ci-gate-runs/:id", handlers.GetCIGateRunDetail)
 	}
 }
 

@@ -3,8 +3,8 @@
 - **文档编号**：`01-feature-matrix.md`
 - **文档版本**：v2.32.0
 - **更新日期**：2026-11-29
-- **当前阶段**：阶段一：特性清单与边界明确（M1~M46 已交付，规划 `ADR-32` M47~M49 五线飞轮与双闸门溯源闭环）
-- **状态**：M1~M46 已交付 (`✅ 已交付`)；M47~M49 规格已冻结 (`⏳ 待实施`)
+- **当前阶段**：阶段一：特性清单与边界明确（M1~M49 已全量交付，完成 `ADR-32` 五线飞轮与双闸门溯源闭环）
+- **状态**：M1~M49 已全量交付 (`✅ 已交付`)
 - **系统理念**：[《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》](./02-living-contract-philosophy.md)
 - **协议依据**：详见项目内置参考文档 [`docs/07-references/01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md)（v1.0.0）与 [`docs/07-references/02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)（`DRT_ReadLen / DRT_ReadNoCheckLen` 实证 ABI）、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)（v2.2.0）、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md)（v2.0.0）、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md)（v1.1.0，含读侧扩展）、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)（v1.1.0）、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-26`](../05-adr/26-shared-git-cache-and-subsystem-proto-tree-adr.md)（r4）、[`ADR-27`](../05-adr/27-proto-export-directory-and-normalization-governance-adr.md)、[`ADR-28`](../05-adr/28-uservice-normalization-pg-flattening-and-compile-closure-adr.md)、[`ADR-29`](../05-adr/29-proto-contract-pipeline-closure-and-ia-redesign-adr.md)（r4）、[`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 与 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 

@@ -58,6 +58,7 @@ import ProtoPipelineWorkbenchPage from './pages/ProtoPipelineWorkbenchPage';
 import AgentManagementPage from './pages/AgentManagementPage';
 import AdminSettingsPage from './pages/AdminSettingsPage';
 import { GoldenSuitesWorkbenchPage } from './pages/GoldenSuitesWorkbenchPage';
+import CIGatesWorkbenchPage from './pages/CIGatesWorkbenchPage';
 import DiscoveryWorkbenchPage from './pages/DiscoveryWorkbenchPage';
 import type { CurrentUserProfile } from './types';
 
@@ -283,6 +284,8 @@ const renderNavIcon = (path: string) => {
       return <FileCode size={16} />;
     case '/proto-governance':
       return <ShieldCheck size={16} />;
+    case '/ci-gates':
+      return <ShieldCheck size={16} />;
     case '/golden-suites':
       return <Sparkles size={16} />;
     case '/agents':
@@ -342,6 +345,8 @@ export const EmbeddedRoutes: React.FC = () => {
       <Route path={`${MODULE_BASE_PATH}/proto-pipeline`} element={<ProtoPipelineWorkbenchPage />} />
       <Route path="/proto-governance" element={<ProtoGovernanceWorkbenchPage />} />
       <Route path={`${MODULE_BASE_PATH}/proto-governance`} element={<ProtoGovernanceWorkbenchPage />} />
+      <Route path="/ci-gates" element={<CIGatesWorkbenchPage />} />
+      <Route path={`${MODULE_BASE_PATH}/ci-gates`} element={<CIGatesWorkbenchPage />} />
       <Route path="/schemas" element={<SchemasRouteWrapper isEmbedded />} />
       <Route path={`${MODULE_BASE_PATH}/schemas`} element={<SchemasRouteWrapper isEmbedded />} />
       <Route path="/agents" element={<AgentManagementPage />} />
@@ -488,6 +493,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             <Route path="/proto-sources" element={<ProtoSourcesRouteWrapper />} />
             <Route path="/proto-pipeline" element={<ProtoPipelineWorkbenchPage />} />
             <Route path="/proto-governance" element={<ProtoGovernanceWorkbenchPage />} />
+            <Route path="/ci-gates" element={<CIGatesWorkbenchPage />} />
             <Route path="/schemas" element={<SchemasRouteWrapper />} />
             <Route path="/agents" element={<AgentManagementPage />} />
             <Route path="/admin/settings" element={<AdminSettingsPage />} />

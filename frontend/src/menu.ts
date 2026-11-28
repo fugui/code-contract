@@ -11,7 +11,7 @@ export const DEFAULT_ENTRY_PATH = `${MODULE_BASE_PATH}/dashboard`;
 export const DEFAULT_STANDALONE_PATH = '/dashboard';
 
 // 标准侧边栏菜单契约（由 CodeBench 宿主在运行时通过 remoteEntry.js -> ./menu 动态拉取）
-// 按「两条主线（契约库与构建、契约使用：架构对齐/流量核验）+ 独立开发合规线」演进为 6 组 14 项结构
+// 按「两条主线（契约库与构建、契约使用：架构对齐/流量核验）+ 独立开发合规线」演进为 6 组 15 项结构
 export const contractMenuConfig: ContractMenuConfig = {
   moduleKey: MODULE_KEY,
   moduleName: MODULE_TITLE,
@@ -99,6 +99,11 @@ export const contractMenuConfig: ContractMenuConfig = {
           path: '/proto-governance',
           label: '规范与 MR 门禁',
           icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z',
+        },
+        {
+          path: '/ci-gates',
+          label: 'CI 回归门禁',
+          icon: 'M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
         },
       ],
     },

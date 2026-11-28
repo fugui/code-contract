@@ -43,6 +43,7 @@ func BusinessTableNames() []string {
 		ProtoFile{}.TableName(),
 		GitProtoBundle{}.TableName(),
 		GitRepo{}.TableName(),
+		CIGateRun{}.TableName(),
 		GoldenSuiteItem{}.TableName(),
 		GoldenSuite{}.TableName(),
 		TopologyLayout{}.TableName(),
@@ -120,6 +121,7 @@ func SetupWithDB(db *gorm.DB) error {
 		&ReplayItem{},
 		&GoldenSuite{},
 		&GoldenSuiteItem{},
+		&CIGateRun{},
 		&TopologyLayout{},
 		&ProtoDocSymbol{},
 		&CheckRule{},
@@ -545,6 +547,9 @@ END $$;
 	}
 	if err := ensureBreakingChangeEventConstraints(DB); err != nil {
 		return fmt.Errorf("初始化破坏性变更审计约束失败: %w", err)
+	}
+	if err := ensureCIGateRunConstraints(DB); err != nil {
+		return fmt.Errorf("初始化 CI 门禁流水约束失败: %w", err)
 	}
 	if err := ensureM30aDiscoveryConstraints(DB); err != nil {
 		return fmt.Errorf("初始化 M30a 现网发现快照约束失败: %w", err)

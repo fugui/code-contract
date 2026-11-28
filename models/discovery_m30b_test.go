@@ -22,10 +22,10 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		t.Fatalf("二次幂等 SetupWithDB 失败: %v", err)
 	}
 
-	// 2. 验证 43 张核心业务表 + contract_settings = 44 表全部注册且存在
+	// 2. 验证 44 张核心业务表 + contract_settings = 45 表全部注册且存在
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 43 {
-		t.Fatalf("BusinessTableNames 期望 43 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
+	if len(bizTables) != 44 {
+		t.Fatalf("BusinessTableNames 期望 44 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
 	}
 
 	allModels := []tabler{
@@ -33,7 +33,7 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		Module{}, ServiceContract{}, ModuleService{}, ModuleDependency{},
 		Agent{}, Process{}, ProtoSchema{}, ProtoOperation{},
 		RecordingSession{}, TrafficRecord{}, ReplayTask{}, ReplayItem{},
-		GoldenSuite{}, GoldenSuiteItem{}, TopologyLayout{},
+		GoldenSuite{}, GoldenSuiteItem{}, CIGateRun{}, TopologyLayout{},
 		GitRepo{}, GitProtoBundle{}, ProtoFile{}, ProtoFileVersion{}, ProtoDocSymbol{}, ProtoImportOwner{},
 		ProtoSyncJob{}, ProtoGovernanceConfig{}, ProtoPoolReconcileRun{},
 		ProtoPublishRun{}, ProtoPipelineRun{}, BreakingChangeEvent{},
