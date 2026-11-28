@@ -38,6 +38,7 @@ func ListCatalogServices(c *gin.Context) {
 	resp, err := topology.ListUnifiedCatalogServices(c.Request.Context(), models.DB, topology.CatalogServicesQuery{
 		State:         strings.TrimSpace(c.Query("state")),
 		ProtoStatus:   strings.TrimSpace(c.Query("proto_status")),
+		GoldenFilter:  strings.TrimSpace(c.Query("golden_filter")),
 		ArchProcessID: archProcessID,
 		Search:        strings.TrimSpace(c.Query("search")),
 		Page:          page,

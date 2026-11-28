@@ -63,10 +63,14 @@ type ContractAssetsDTO struct {
 
 // RegressionDefenseDTO 防劣化回归防线
 type RegressionDefenseDTO struct {
-	GateEvaluations30d        int     `json:"gate_evaluations_30d"`
-	BlockedCount30d           int     `json:"blocked_count_30d"`
-	PassRate30d               float64 `json:"pass_rate_30d"`
-	UnhealthySuiteProcesses7d int     `json:"unhealthy_suite_processes_7d"`
+	GateEvaluations30d         int     `json:"gate_evaluations_30d"`
+	BlockedCount30d            int     `json:"blocked_count_30d"`
+	PassRate30d                float64 `json:"pass_rate_30d"`
+	UnhealthySuiteProcesses7d  int     `json:"unhealthy_suite_processes_7d"`
+	HasEvaluations30d          bool    `json:"has_evaluations_30d"`
+	ActiveGoldenSuiteCount     int     `json:"active_golden_suite_count"`
+	GoldenCoveredServices      int     `json:"golden_covered_services"`
+	GoldenServiceCoverageRatio float64 `json:"golden_service_coverage_ratio"`
 }
 
 // StaticComplianceDTO F-24 静态合规与 MR 门禁独立聚合卡片 DTO（保持 40+30+30 HealthScore 绝对不变）
@@ -481,7 +485,12 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	}
 
 	var replayTasks30d []models.ReplayTask
-	if err := replayQuery.Where("created_at >= ?", since30d).Find(&replayTasks30d).Error; err != nil {
+	if err := replayQuery.
+		Where("created_at >= ?", since30d).
+		Where("result_status <> ''").
+		Where("lifecycle_state <> ?", "CANCELLED").
+		Order("created_at DESC, id DESC").
+		Find(&replayTasks30d).Error; err != nil {
 		return nil, fmt.Errorf("查询近 30 天回归任务失败: %w", err)
 	}
 
@@ -495,11 +504,44 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 
 	overview.RegressionDefense.GateEvaluations30d = evalCount
 	overview.RegressionDefense.BlockedCount30d = blockedCount
+	overview.RegressionDefense.HasEvaluations30d = evalCount > 0
 	if evalCount == 0 {
 		overview.RegressionDefense.PassRate30d = 1.0
 	} else {
 		passRate := float64(evalCount-blockedCount) / float64(evalCount)
 		overview.RegressionDefense.PassRate30d = math.Round(passRate*10000) / 10000
+	}
+
+	// 聚合生效黄金套件数与服务覆盖率（单次轻量查询，零 bytea 投影）
+	type goldenDashAgg struct {
+		ActiveSuites    int
+		CoveredServices int
+	}
+	var gdAgg goldenDashAgg
+	goldenSQL := db.WithContext(ctx).Table("contract_golden_suites AS s").
+		Select("COUNT(DISTINCT s.id) AS active_suites, COUNT(DISTINCT NULLIF(i.service_name, '')) AS covered_services").
+		Joins("LEFT JOIN contract_golden_suite_items AS i ON i.suite_id = s.id").
+		Where("s.status = ?", models.GoldenSuiteStatusActive)
+	if subsystemID != nil && *subsystemID > 0 {
+		archProcIDs := make([]uint64, 0, len(targetArchProcIDMap))
+		for pid := range targetArchProcIDMap {
+			archProcIDs = append(archProcIDs, pid)
+		}
+		if len(archProcIDs) == 0 {
+			archProcIDs = []uint64{0}
+		}
+		goldenSQL = goldenSQL.Where("s.arch_process_id IN ?", archProcIDs)
+	}
+	if err := goldenSQL.Scan(&gdAgg).Error; err == nil {
+		overview.RegressionDefense.ActiveGoldenSuiteCount = gdAgg.ActiveSuites
+		overview.RegressionDefense.GoldenCoveredServices = gdAgg.CoveredServices
+		if overview.ContractAssets.TotalActiveServices > 0 {
+			covRatio := float64(gdAgg.CoveredServices) / float64(overview.ContractAssets.TotalActiveServices)
+			if covRatio > 1.0 {
+				covRatio = 1.0
+			}
+			overview.RegressionDefense.GoldenServiceCoverageRatio = math.Round(covRatio*10000) / 10000
+		}
 	}
 
 	// 近 7 天各标准进程最新一次权威回归状态
@@ -577,9 +619,12 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 		return hints[i].lostScore > hints[j].lostScore
 	})
 
-	actionHints := make([]string, 0, len(hints))
+	actionHints := make([]string, 0, len(hints)+1)
 	for _, h := range hints {
 		actionHints = append(actionHints, h.hint)
+	}
+	if !overview.RegressionDefense.HasEvaluations30d {
+		actionHints = append(actionHints, "近 30 天无黄金套件/CI 门禁权威回归评估，回归子分为未经验证的满分")
 	}
 	overview.HealthScore.ActionHints = actionHints
 

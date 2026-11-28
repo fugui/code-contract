@@ -7,6 +7,7 @@ import { useModulePath } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
 import * as schemaApi from '../../api/schema';
 import type {
+  CatalogGoldenFilter,
   CatalogServicesResponseDTO,
   ProtoCategory,
   ProtoOperation,
@@ -47,6 +48,13 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
 
   const rawCatalogView = searchParams.get('catalog_view');
   const radarStateQuery = searchParams.get('state') || '';
+  const rawGoldenFilter = searchParams.get('golden_filter') || '';
+  const goldenFilterQuery: CatalogGoldenFilter =
+    rawGoldenFilter === 'UNPROTECTED_CLAIMED' ||
+    rawGoldenFilter === 'PROTECTED' ||
+    rawGoldenFilter === 'UNPROTECTED'
+      ? rawGoldenFilter
+      : '';
   const serviceNameQuery = searchParams.get('service_name') || '';
   const schemaIdQuery = searchParams.get('schema_id') || '';
   const claimedStatusQuery = searchParams.get('claimed_status');
@@ -226,6 +234,8 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
       {catalogView === 'radar' ? (
         <UnifiedCatalogPane
           initialState={radarStateQuery}
+          initialGoldenFilter={goldenFilterQuery}
+          initialSearch={serviceNameQuery || searchQueryParam}
           initialData={initialRadarData}
           isAdmin={isAdmin}
           onStateChange={(nextState) => {
@@ -234,6 +244,15 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
               next.set('catalog_view', 'radar');
               if (nextState) next.set('state', nextState);
               else next.delete('state');
+              return next;
+            });
+          }}
+          onGoldenFilterChange={(nextFilter) => {
+            setSearchParams((prev) => {
+              const next = new URLSearchParams(prev);
+              next.set('catalog_view', 'radar');
+              if (nextFilter) next.set('golden_filter', nextFilter);
+              else next.delete('golden_filter');
               return next;
             });
           }}

@@ -500,6 +500,94 @@ service TreeService {
 	}
 }
 
+func TestServiceDocGoldenCoverage_O1QueriesAndZeroBytea(t *testing.T) {
+	db := setupIsolatedProtoDocDB(t)
+
+	// 构造含 2 个方法的服务（Walk 已覆盖，List 未覆盖）
+	treeProto := `syntax = "proto3";
+package demo.cov.v1;
+message Req { string id = 1; }
+message Rsp { string ok = 1; }
+service CovService {
+  rpc Walk (Req) returns (Rsp);
+  rpc List (Req) returns (Rsp);
+}`
+	schema, _ := compileTestProtoSchema(t, "cov-proto", map[string]string{
+		"cov/v1/cov.proto": treeProto,
+	})
+	schema.ID = 0
+	if err := db.Create(schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+
+	grp := models.ArchProcessGroup{Code: "GRP_COV", Name: "Cov 组"}
+	_ = db.Create(&grp).Error
+	ap := models.ArchProcess{GroupID: grp.ID, Code: "PROC_COV", Name: "Cov 进程", DefaultListenPort: 19301}
+	_ = db.Create(&ap).Error
+	agt := models.Agent{Name: "Agt-Cov", Endpoint: "http://127.0.0.1:19302", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	_ = db.Create(&agt).Error
+
+	activeSuite := models.GoldenSuite{Code: "GS-COV-ACTIVE", Name: "生效套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	archivedSuite := models.GoldenSuite{Code: "GS-COV-ARCH", Name: "归档套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusArchived, ItemCount: 1}
+	_ = db.Create(&activeSuite).Error
+	_ = db.Create(&archivedSuite).Error
+
+	_ = db.Create(&models.GoldenSuiteItem{SuiteID: activeSuite.ID, OrderNo: 1, ServiceName: "demo.cov.v1.CovService", Operation: "Walk", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}}).Error
+	_ = db.Create(&models.GoldenSuiteItem{SuiteID: archivedSuite.ID, OrderNo: 1, ServiceName: "demo.cov.v1.CovService", Operation: "List", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}}).Error
+
+	// 权威终态任务 (GOLDEN_SUITE) + 在途任务 (result_status='') + SINGLE_DEBUG 噪音
+	authTask := models.ReplayTask{TaskNo: "T_COV_1", Name: "权威回归", TriggerSource: models.TriggerSourceGoldenSuite, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultPass}
+	_ = db.Create(&authTask).Error
+	_ = db.Create(&models.ReplayItem{TaskID: authTask.ID, SeqNo: 1, ServiceName: "demo.cov.v1.CovService", Operation: "Walk", ResultStatus: models.ReplayResultPass}).Error
+
+	debugTask := models.ReplayTask{TaskNo: "T_COV_DBG", Name: "单包噪音", TriggerSource: models.TriggerSourceSingleDebug, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultFailed}
+	_ = db.Create(&debugTask).Error
+	_ = db.Create(&models.ReplayItem{TaskID: debugTask.ID, SeqNo: 1, ServiceName: "demo.cov.v1.CovService", Operation: "List", ResultStatus: models.ReplayResultFailed}).Error
+
+	// 注册 GORM 查询回调验证 AggregateServiceGoldenCoverage SQL <= 2 条且零 bytea 列投影
+	var sqlCount int
+	var byteaHit bool
+	cbName := "test_protodoc_cov_counter"
+	_ = db.Callback().Query().After("gorm:query").Register(cbName, func(tx *gorm.DB) {
+		sqlCount++
+		sqlLower := strings.ToLower(tx.Statement.SQL.String())
+		if strings.Contains(sqlLower, "raw_req_packet") || strings.Contains(sqlLower, "raw_rsp_packet") || strings.Contains(sqlLower, "raw_actual_packet") {
+			byteaHit = true
+		}
+	})
+	defer func() {
+		_ = db.Callback().Query().Remove(cbName)
+	}()
+
+	cov, methodStatus, err := protodoc.AggregateServiceGoldenCoverage(db, "demo.cov.v1.CovService", 2)
+	if err != nil {
+		t.Fatalf("AggregateServiceGoldenCoverage failed: %v", err)
+	}
+	if sqlCount > 2 {
+		t.Fatalf("覆盖率聚合 SQL 次数必须为常数 <= 2，实际 %d", sqlCount)
+	}
+	if byteaHit {
+		t.Fatalf("覆盖率聚合严禁投影 raw_*_packet bytea 列")
+	}
+	if cov.CoveredMethodCount != 1 || cov.TotalMethodCount != 2 || cov.ActiveSuiteCount != 1 {
+		t.Fatalf("期望 1/2 方法覆盖且 1 个 ACTIVE 套件，实际 %+v", cov)
+	}
+	if cov.LatestRegressionStatus != models.ReplayResultPass {
+		t.Fatalf("期望服务最近权威回归态为 PASS，实际 %q", cov.LatestRegressionStatus)
+	}
+	if methodStatus["Walk"] != models.ReplayResultPass || methodStatus["List"] != "" {
+		t.Fatalf("期望 Walk=PASS, List='' (排除 SINGLE_DEBUG)，实际 %+v", methodStatus)
+	}
+
+	detail, err := protodoc.GetServiceDocDetail(db, "demo.cov.v1.CovService", &schema.ID)
+	if err != nil {
+		t.Fatalf("GetServiceDocDetail failed: %v", err)
+	}
+	if detail.GoldenCoverage == nil || detail.GoldenCoverage.CoveredMethodCount != 1 {
+		t.Fatalf("GetServiceDocDetail 未投射 GoldenCoverage: %+v", detail.GoldenCoverage)
+	}
+}
+
 func TestExportProtoDocsMarkdown_HeadersAndSections(t *testing.T) {
 	db := setupIsolatedProtoDocDB(t)
 

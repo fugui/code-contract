@@ -280,6 +280,8 @@ func RegisterRoutesForTest(r *gin.Engine) {
 		protected.GET("/breaking-change-events/:id", handlers.GetBreakingChangeEventDetailHandler)
 		protected.POST("/breaking-change-events/:id/acknowledge", requireAdmin, handlers.AcknowledgeBreakingChangeEventHandler)
 		protected.POST("/breaking-change-events/batch-acknowledge", requireAdmin, handlers.BatchAcknowledgeBreakingChangeEventsHandler)
+		protected.POST("/breaking-change-events/:id/reattribute", requireAdmin, handlers.ReattributeBreakingChangeEventHandler)
+		protected.POST("/breaking-change-events/reattribute-batch", requireAdmin, handlers.BatchReattributeBreakingChangeEventsHandler)
 		protected.GET("/proto-docs/tree", handlers.GetProtoDocsTree)
 		protected.GET("/proto-docs/services/:serviceName", handlers.GetProtoServiceDocDetail)
 		protected.GET("/proto-docs/export", handlers.ExportProtoDocs)

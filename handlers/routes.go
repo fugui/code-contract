@@ -253,6 +253,8 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		protected.GET("/breaking-change-events/:id", GetBreakingChangeEventDetailHandler)
 		protected.POST("/breaking-change-events/:id/acknowledge", requireAdmin, AcknowledgeBreakingChangeEventHandler)
 		protected.POST("/breaking-change-events/batch-acknowledge", requireAdmin, BatchAcknowledgeBreakingChangeEventsHandler)
+		protected.POST("/breaking-change-events/:id/reattribute", requireAdmin, ReattributeBreakingChangeEventHandler)
+		protected.POST("/breaking-change-events/reattribute-batch", requireAdmin, BatchReattributeBreakingChangeEventsHandler)
 
 		protected.GET("/notifications", ListNotifications)
 		protected.GET("/notifications/unread-count", GetUnreadNotificationCount)

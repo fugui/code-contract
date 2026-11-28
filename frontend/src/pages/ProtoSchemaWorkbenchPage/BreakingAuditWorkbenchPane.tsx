@@ -1,16 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Eye,
+  GitCommit,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
 } from 'lucide-react';
 import { Drawer, EmptyState, Modal, Pagination } from '@code/common';
 import * as schemaApi from '../../api/schema';
-import type { BreakingChangeEventDTO } from '../../types';
+import { useModulePath } from '../../hooks/useModulePath';
+import type { BreakingAttributionStatus, BreakingChangeEventDTO } from '../../types';
 import { useToast } from '../../utils/toast';
 
 export interface BreakingAuditWorkbenchPaneProps {
@@ -50,6 +54,47 @@ function getSourceLabel(source: string): string {
   }
 }
 
+function shortCommitSha(sha?: string | null): string {
+  const s = (sha || '').trim();
+  if (!s) return '';
+  return s.length > 8 ? s.slice(0, 8) : s;
+}
+
+function formatCommitRange(fromSha?: string | null, toSha?: string | null): string {
+  const from = shortCommitSha(fromSha);
+  const to = shortCommitSha(toSha);
+  if (from && to) return `${from}..${to}`;
+  if (to) return to;
+  if (from) return from;
+  return '';
+}
+
+function getAttributionMeta(
+  status?: BreakingAttributionStatus,
+  attributedAt?: string | null
+): { label: string; badgeClass: string } {
+  if (!attributedAt && (!status || status === 'UNATTRIBUTED')) {
+    return { label: '归因计算中', badgeClass: 'code-badge-neutral' };
+  }
+  switch (status) {
+    case 'MR_OVERRIDDEN':
+      return { label: '经 MR 豁免合入', badgeClass: 'code-badge-warning' };
+    case 'MR_FAILED_MERGED':
+      return { label: '违规 MR 强合', badgeClass: 'code-badge-danger' };
+    case 'MR_PASSED_UNDETECTED':
+      return { label: '规则漏检已合入', badgeClass: 'code-badge-warning' };
+    case 'DIRECT_PUSH_SUSPECTED':
+      return { label: '疑似直推合入', badgeClass: 'code-badge-danger' };
+    case 'MANUAL_ROLLBACK':
+      return { label: '手工回滚', badgeClass: 'code-badge-info' };
+    case 'PIPELINE_OR_DEP_CHANGE':
+      return { label: '流水线/依赖变更', badgeClass: 'code-badge-neutral' };
+    case 'UNATTRIBUTED':
+    default:
+      return { label: '待核查', badgeClass: 'code-badge-neutral' };
+  }
+}
+
 export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProps> = ({
   isAdmin,
   initialEvents,
@@ -58,6 +103,7 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
   initialDetail = null,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const resolvePath = useModulePath();
   const toast = useToast();
 
   const rawPage = Number(searchParams.get('ba_page') || '1');
@@ -67,6 +113,7 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
   const pageSize = VALID_PAGE_SIZES.has(rawPageSize) ? rawPageSize : 25;
 
   const filterStatus = searchParams.get('ba_status') || '';
+  const filterAttrStatus = searchParams.get('ba_attr_status') || '';
   const filterSource = searchParams.get('ba_source') || '';
   const filterKeyword = searchParams.get('ba_q') || '';
 
@@ -82,6 +129,8 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
       (initialEvents ? initialEvents.filter((e) => e.status === 'OPEN').length : 0)
   );
   const [loading, setLoading] = useState(false);
+  const [reattributingId, setReattributingId] = useState<number | null>(null);
+  const [batchReattributing, setBatchReattributing] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [detailOpen, setDetailOpen] = useState(Boolean(initialDetail));
@@ -116,6 +165,7 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
         page,
         page_size: pageSize,
         status: filterStatus || undefined,
+        attribution_status: filterAttrStatus || undefined,
         source: filterSource || undefined,
         q: filterKeyword || undefined,
       });
@@ -128,7 +178,7 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, filterStatus, filterSource, filterKeyword, toast]);
+  }, [page, pageSize, filterStatus, filterAttrStatus, filterSource, filterKeyword, toast]);
 
   useEffect(() => {
     if (initialEvents !== undefined) return;
@@ -190,6 +240,40 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
     }
   };
 
+  const handleReattributeOne = async (ev: BreakingChangeEventDTO) => {
+    if (!isAdmin) return;
+    setReattributingId(ev.id);
+    try {
+      const updated = await schemaApi.reattributeBreakingChangeEvent(ev.id);
+      toast.success(`已完成审计事件 #${ev.id} 的 MR 归因重算`);
+      if (selectedDetail?.id === ev.id) {
+        setSelectedDetail(updated);
+      }
+      await fetchEvents();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '重新归因计算失败');
+    } finally {
+      setReattributingId(null);
+    }
+  };
+
+  const handleBatchReattribute = async () => {
+    if (!isAdmin) return;
+    setBatchReattributing(true);
+    try {
+      const res = await schemaApi.batchReattributeBreakingChangeEvents({
+        only_unattributed: true,
+        limit: 50,
+      });
+      toast.success(`批量重算完成：处理 ${res.processed_count} 条，更新 ${res.updated_count} 条`);
+      await fetchEvents();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '批量重新归因失败');
+    } finally {
+      setBatchReattributing(false);
+    }
+  };
+
   const openRows = events.filter((e) => e.status === 'OPEN');
   const allOpenSelected =
     openRows.length > 0 && openRows.every((e) => selectedIds.includes(e.id));
@@ -218,6 +302,18 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
           </p>
         </div>
         <div className="pmrg-header__actions">
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              data-testid="batch-reattribute-breaking-btn"
+              disabled={batchReattributing}
+              onClick={() => void handleBatchReattribute()}
+            >
+              <RotateCcw size={15} className={batchReattributing ? 'pgit-spin' : ''} />
+              <span>{batchReattributing ? '重算归因中...' : '重算未归因'}</span>
+            </button>
+          )}
           {isAdmin && selectedIds.length > 0 && (
             <button
               type="button"
@@ -275,6 +371,23 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
 
         <select
           className="code-select"
+          aria-label="按 MR 归因状态筛选"
+          data-testid="breaking-audit-attr-filter"
+          value={filterAttrStatus}
+          onChange={(e) => updateUrlParams({ ba_attr_status: e.target.value || null }, true)}
+        >
+          <option value="">全部归因结论</option>
+          <option value="MR_OVERRIDDEN">经 MR 豁免合入</option>
+          <option value="MR_FAILED_MERGED">违规 MR 强合</option>
+          <option value="MR_PASSED_UNDETECTED">规则漏检已合入</option>
+          <option value="DIRECT_PUSH_SUSPECTED">疑似直推合入</option>
+          <option value="MANUAL_ROLLBACK">手工回滚</option>
+          <option value="PIPELINE_OR_DEP_CHANGE">流水线/依赖变更</option>
+          <option value="UNATTRIBUTED">待核查 (UNATTRIBUTED)</option>
+        </select>
+
+        <select
+          className="code-select"
           aria-label="按触发来源筛选"
           value={filterSource}
           onChange={(e) => updateUrlParams({ ba_source: e.target.value || null }, true)}
@@ -328,6 +441,7 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
                 )}
                 <th>描述集与版本演进</th>
                 <th>契约包与来源</th>
+                <th>MR 溯源结论</th>
                 <th>违规项 / 波及下游</th>
                 <th>触发人与时间</th>
                 <th>状态</th>
@@ -335,7 +449,10 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
               </tr>
             </thead>
             <tbody>
-              {events.map((ev) => (
+              {events.map((ev) => {
+                const attrMeta = getAttributionMeta(ev.attribution_status, ev.attributed_at);
+                const commitRange = formatCommitRange(ev.from_commit_sha, ev.to_commit_sha);
+                return (
                 <tr key={ev.id} data-testid={`breaking-audit-row-${ev.id}`}>
                   {isAdmin && (
                     <td>
@@ -374,6 +491,30 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
                     <div className="pmrg-mr-cell">
                       <div>{ev.bundle_name || '-'}</div>
                       <span className="code-badge code-badge-neutral">{getSourceLabel(ev.source)}</span>
+                    </div>
+                  </td>
+
+                  <td>
+                    <div className="pmrg-mr-cell">
+                      <div className="pmrg-mr-cell__top">
+                        <span className={`code-badge ${attrMeta.badgeClass}`}>
+                          {attrMeta.label}
+                        </span>
+                        {ev.primary_mr_run_id ? (
+                          <Link
+                            to={resolvePath(`/proto-governance?gov_tab=mr-gates&runId=${ev.primary_mr_run_id}`)}
+                            className="pdoc-deep-link"
+                          >
+                            {ev.primary_mr_iid ? `MR !${ev.primary_mr_iid}` : `门禁 #${ev.primary_mr_run_id}`}
+                            <ExternalLink size={11} />
+                          </Link>
+                        ) : null}
+                      </div>
+                      {commitRange ? (
+                        <div className="pmrg-mr-cell__meta">
+                          <code className="code-tpl-code-inline">{commitRange}</code>
+                        </div>
+                      ) : null}
                     </div>
                   </td>
 
@@ -438,7 +579,8 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -512,6 +654,74 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
                 </div>
               </div>
             )}
+
+            {(() => {
+              const detailAttrMeta = getAttributionMeta(
+                selectedDetail.attribution_status,
+                selectedDetail.attributed_at
+              );
+              const detailRange = formatCommitRange(
+                selectedDetail.from_commit_sha,
+                selectedDetail.to_commit_sha
+              );
+              const relatedIds = selectedDetail.related_mr_run_ids || [];
+              return (
+                <section className="pmrg-detail-section" data-testid="breaking-audit-attribution-card">
+                  <div className="pmrg-detail-summary__badges" style={{ justifyContent: 'space-between' }}>
+                    <h4 className="pmrg-detail-section__title" style={{ margin: 0 }}>
+                      <GitCommit size={14} /> MR 归因溯源
+                    </h4>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        data-testid={`reattribute-breaking-audit-${selectedDetail.id}`}
+                        disabled={reattributingId === selectedDetail.id}
+                        onClick={() => void handleReattributeOne(selectedDetail)}
+                      >
+                        <RotateCcw size={13} />
+                        <span>{reattributingId === selectedDetail.id ? '计算中...' : '重新归因'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="pmrg-detail-summary__badges" style={{ marginTop: '8px' }}>
+                    <span className={`code-badge ${detailAttrMeta.badgeClass}`}>
+                      {detailAttrMeta.label}
+                    </span>
+                    {detailRange && (
+                      <code className="code-tpl-code-inline">{detailRange}</code>
+                    )}
+                    {selectedDetail.primary_mr_run_id && (
+                      <Link
+                        to={resolvePath(
+                          `/proto-governance?gov_tab=mr-gates&runId=${selectedDetail.primary_mr_run_id}`
+                        )}
+                        className="pdoc-deep-link"
+                      >
+                        查看主关联门禁 {selectedDetail.primary_mr_iid ? `!${selectedDetail.primary_mr_iid}` : `#${selectedDetail.primary_mr_run_id}`}
+                        <ExternalLink size={12} />
+                      </Link>
+                    )}
+                    {relatedIds
+                      .filter((rid) => rid !== selectedDetail.primary_mr_run_id)
+                      .map((rid) => (
+                        <Link
+                          key={rid}
+                          to={resolvePath(`/proto-governance?gov_tab=mr-gates&runId=${rid}`)}
+                          className="pdoc-deep-link"
+                        >
+                          关联门禁 #{rid} <ExternalLink size={11} />
+                        </Link>
+                      ))}
+                  </div>
+                  {selectedDetail.attribution_summary && (
+                    <p style={{ margin: '8px 0 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                      {selectedDetail.attribution_summary}
+                    </p>
+                  )}
+                </section>
+              );
+            })()}
 
             <section className="pmrg-detail-section">
               <h4 className="pmrg-detail-section__title">

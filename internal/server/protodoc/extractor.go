@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"code-contract/models"
 
@@ -174,30 +175,40 @@ type ServiceContractLineageDTO struct {
 	Consumers       []ServiceConsumerDTO       `json:"consumers"`
 }
 
+// ServiceGoldenCoverageDTO 服务级黄金套件覆盖与最近权威回归健康摘要（M48 / ADR-32）
+type ServiceGoldenCoverageDTO struct {
+	CoveredMethodCount     int        `json:"covered_method_count"`
+	TotalMethodCount       int        `json:"total_method_count"`
+	ActiveSuiteCount       int        `json:"active_suite_count"`
+	LatestRegressionStatus string     `json:"latest_regression_status"`
+	LatestRegressionAt     *time.Time `json:"latest_regression_at,omitempty"`
+}
+
 // MethodDocDTO RPC 方法完整文档 DTO
 type MethodDocDTO struct {
-	Operation          string            `json:"operation"`
-	FullName           string            `json:"full_name"`
-	ProtoFile          string            `json:"proto_file"`
-	SourceFileID       *uint64           `json:"source_file_id,omitempty"`
-	StartLine          int               `json:"start_line"`
-	EndLine            int               `json:"end_line"`
-	Summary            string            `json:"summary"`
-	LeadingComments    string            `json:"leading_comments"`
-	TrailingComments   string            `json:"trailing_comments"`
-	IsDeprecated       bool              `json:"is_deprecated"`
-	DeprecationReason  string            `json:"deprecation_reason"`
-	OwnerTag           string            `json:"owner_tag"`
-	ErrorCodes         []ErrorCodeDoc    `json:"error_codes"`
-	ReqMessageFullName string            `json:"req_message_full_name"`
-	RspMessageFullName string            `json:"rsp_message_full_name"`
-	ClientStreaming    bool              `json:"client_streaming"`
-	ServerStreaming    bool              `json:"server_streaming"`
-	ReqFields          []FieldDocNode    `json:"req_fields"`
-	RspFields          []FieldDocNode    `json:"rsp_fields"`
-	DefaultReqJSON     json.RawMessage   `json:"default_req_json"`
-	DefaultRspJSON     json.RawMessage   `json:"default_rsp_json"`
-	GoldenSamples      []GoldenSampleDTO `json:"golden_samples"`
+	Operation              string            `json:"operation"`
+	FullName               string            `json:"full_name"`
+	ProtoFile              string            `json:"proto_file"`
+	SourceFileID           *uint64           `json:"source_file_id,omitempty"`
+	StartLine              int               `json:"start_line"`
+	EndLine                int               `json:"end_line"`
+	Summary                string            `json:"summary"`
+	LeadingComments        string            `json:"leading_comments"`
+	TrailingComments       string            `json:"trailing_comments"`
+	IsDeprecated           bool              `json:"is_deprecated"`
+	DeprecationReason      string            `json:"deprecation_reason"`
+	OwnerTag               string            `json:"owner_tag"`
+	ErrorCodes             []ErrorCodeDoc    `json:"error_codes"`
+	ReqMessageFullName     string            `json:"req_message_full_name"`
+	RspMessageFullName     string            `json:"rsp_message_full_name"`
+	ClientStreaming        bool              `json:"client_streaming"`
+	ServerStreaming        bool              `json:"server_streaming"`
+	ReqFields              []FieldDocNode    `json:"req_fields"`
+	RspFields              []FieldDocNode    `json:"rsp_fields"`
+	DefaultReqJSON         json.RawMessage   `json:"default_req_json"`
+	DefaultRspJSON         json.RawMessage   `json:"default_rsp_json"`
+	LatestRegressionStatus string            `json:"latest_regression_status,omitempty"`
+	GoldenSamples          []GoldenSampleDTO `json:"golden_samples"`
 }
 
 // ProtoDocTreeNodeDTO 活体文档导航树节点
@@ -253,6 +264,7 @@ type ProtoServiceDocDetailDTO struct {
 	Methods           []MethodDocDTO            `json:"methods"`
 	Enums             []EnumDocDTO              `json:"enums"`
 	ReferencedTypes   []MessageDocMeta          `json:"referenced_types"`
+	GoldenCoverage    *ServiceGoldenCoverageDTO `json:"golden_coverage,omitempty"`
 	Lineage           ServiceContractLineageDTO `json:"lineage"`
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"code-contract/internal/server/decoder"
 	"code-contract/models"
@@ -695,6 +696,8 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 		}
 	}
 
+	goldenCov, methodRegStatus, _ := AggregateServiceGoldenCoverage(db, svcSymbol.FullName, len(methodSyms))
+
 	methods := make([]MethodDocDTO, 0, len(methodSyms))
 	referencedEnums := make(map[string]EnumDocDTO)
 	referencedMsgs := make(map[string]MessageDocMeta)
@@ -739,28 +742,29 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 		goldenSamples := MatchGoldenSamples(db, svcSymbol.FullName, ms.ShortName, reqDesc, rspDesc)
 
 		methods = append(methods, MethodDocDTO{
-			Operation:          ms.ShortName,
-			FullName:           ms.FullName,
-			ProtoFile:          ms.ProtoFile,
-			SourceFileID:       resolveSourceFileID(ms.ProtoFile),
-			StartLine:          ms.StartLine,
-			EndLine:            ms.EndLine,
-			Summary:            ms.Summary,
-			LeadingComments:    ms.LeadingComments,
-			TrailingComments:   ms.TrailingComments,
-			IsDeprecated:       ms.IsDeprecated,
-			DeprecationReason:  ms.DeprecationReason,
-			OwnerTag:           ms.OwnerTag,
-			ErrorCodes:         mErrs,
-			ReqMessageFullName: mm.ReqMessageFullName,
-			RspMessageFullName: mm.RspMessageFullName,
-			ClientStreaming:    mm.ClientStreaming,
-			ServerStreaming:    mm.ServerStreaming,
-			ReqFields:          reqFields,
-			RspFields:          rspFields,
-			DefaultReqJSON:     defReq,
-			DefaultRspJSON:     defRsp,
-			GoldenSamples:      goldenSamples,
+			Operation:              ms.ShortName,
+			FullName:               ms.FullName,
+			ProtoFile:              ms.ProtoFile,
+			SourceFileID:           resolveSourceFileID(ms.ProtoFile),
+			StartLine:              ms.StartLine,
+			EndLine:                ms.EndLine,
+			Summary:                ms.Summary,
+			LeadingComments:        ms.LeadingComments,
+			TrailingComments:       ms.TrailingComments,
+			IsDeprecated:           ms.IsDeprecated,
+			DeprecationReason:      ms.DeprecationReason,
+			OwnerTag:               ms.OwnerTag,
+			ErrorCodes:             mErrs,
+			ReqMessageFullName:     mm.ReqMessageFullName,
+			RspMessageFullName:     mm.RspMessageFullName,
+			ClientStreaming:        mm.ClientStreaming,
+			ServerStreaming:        mm.ServerStreaming,
+			ReqFields:              reqFields,
+			RspFields:              rspFields,
+			DefaultReqJSON:         defReq,
+			DefaultRspJSON:         defRsp,
+			LatestRegressionStatus: methodRegStatus[ms.ShortName],
+			GoldenSamples:          goldenSamples,
 		})
 	}
 
@@ -816,8 +820,103 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 		Methods:           methods,
 		Enums:             enumsList,
 		ReferencedTypes:   refMsgsList,
+		GoldenCoverage:    goldenCov,
 		Lineage:           lineage,
 	}, nil
+}
+
+// AggregateServiceGoldenCoverage 以 O(1) 常数次（2 条）零 bytea 聚合查询计算服务黄金覆盖率与方法最近权威回归态。
+func AggregateServiceGoldenCoverage(
+	db *gorm.DB,
+	serviceName string,
+	totalMethods int,
+) (*ServiceGoldenCoverageDTO, map[string]string, error) {
+	methodStatus := make(map[string]string)
+	cov := &ServiceGoldenCoverageDTO{
+		TotalMethodCount: totalMethods,
+	}
+	if db == nil || strings.TrimSpace(serviceName) == "" {
+		return cov, methodStatus, nil
+	}
+
+	type suiteAggRow struct {
+		Operation string
+		SuiteID   uint64
+	}
+	var suiteRows []suiteAggRow
+	if err := db.Raw(`
+		SELECT i.operation AS operation, i.suite_id AS suite_id
+		FROM contract_golden_suite_items AS i
+		JOIN contract_golden_suites AS s ON s.id = i.suite_id
+		WHERE s.status = 'ACTIVE' AND i.service_name = ?
+		GROUP BY i.operation, i.suite_id
+	`, serviceName).Scan(&suiteRows).Error; err != nil {
+		return cov, methodStatus, err
+	}
+	coveredOps := make(map[string]struct{})
+	activeSuites := make(map[uint64]struct{})
+	for _, r := range suiteRows {
+		if r.Operation != "" {
+			coveredOps[r.Operation] = struct{}{}
+		}
+		if r.SuiteID > 0 {
+			activeSuites[r.SuiteID] = struct{}{}
+		}
+	}
+	cov.CoveredMethodCount = len(coveredOps)
+	cov.ActiveSuiteCount = len(activeSuites)
+
+	type replayAggRow struct {
+		Operation    string
+		TaskID       uint64
+		ResultStatus string
+		CreatedAt    time.Time
+	}
+	var replayRows []replayAggRow
+	if err := db.Raw(`
+		SELECT DISTINCT ON (ri.operation)
+		       ri.operation AS operation,
+		       t.id AS task_id,
+		       ri.result_status AS result_status,
+		       t.created_at AS created_at
+		FROM contract_replay_items AS ri
+		JOIN contract_replay_tasks AS t ON t.id = ri.task_id
+		WHERE ri.service_name = ?
+		  AND t.trigger_source IN ('GOLDEN_SUITE', 'CI_GATE')
+		  AND t.result_status <> ''
+		  AND t.lifecycle_state <> 'CANCELLED'
+		ORDER BY ri.operation, t.created_at DESC, t.id DESC, CASE WHEN ri.result_status <> 'PASS' THEN 0 ELSE 1 END, ri.id DESC
+	`, serviceName).Scan(&replayRows).Error; err != nil {
+		return cov, methodStatus, err
+	}
+
+	var latestAt *time.Time
+	var latestTaskID uint64
+	latestStatus := ""
+	for _, r := range replayRows {
+		if r.Operation != "" && r.ResultStatus != "" {
+			methodStatus[r.Operation] = r.ResultStatus
+		}
+		isNewer := latestAt == nil ||
+			r.CreatedAt.After(*latestAt) ||
+			(r.CreatedAt.Equal(*latestAt) && r.TaskID > latestTaskID)
+		if isNewer {
+			tCopy := r.CreatedAt
+			latestAt = &tCopy
+			latestTaskID = r.TaskID
+			latestStatus = r.ResultStatus
+			continue
+		}
+		// 同一最新任务若包含非 PASS 项，最坏状态优先覆盖 PASS，避免误报绿灯
+		if r.TaskID == latestTaskID && r.ResultStatus != "" && r.ResultStatus != models.ReplayResultPass {
+			if latestStatus == "" || latestStatus == models.ReplayResultPass {
+				latestStatus = r.ResultStatus
+			}
+		}
+	}
+	cov.LatestRegressionStatus = latestStatus
+	cov.LatestRegressionAt = latestAt
+	return cov, methodStatus, nil
 }
 
 func buildSourceFileIDResolver(db *gorm.DB, schema *models.ProtoSchema, syms []models.ProtoDocSymbol) func(string) *uint64 {

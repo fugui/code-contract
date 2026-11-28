@@ -131,6 +131,10 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
           transports: ['MESH'],
           recent_traffic_count: 12,
           radar_state: 'SHADOW_LIVE',
+          golden_suite_count: 2,
+          golden_item_count: 3,
+          golden_method_coverage: 0.67,
+          latest_regression_status: 'PASS',
         },
       ],
     };
@@ -165,5 +169,9 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
     expect(catalogHtml).not.toContain('>UNCLAIMED<');
     expect(catalogHtml).not.toContain('>SHADOW_LIVE<');
     expect(catalogHtml).not.toContain('(HEURISTIC)');
+    expect(catalogHtml).toContain('catalog-unprotected-claimed-toggle');
+    expect(catalogHtml).toContain('仅看无黄金保护的已认领服务');
+    expect(catalogHtml).toContain('2 套件 / 67%');
+    expect(catalogHtml).toContain('PASS');
   });
 });

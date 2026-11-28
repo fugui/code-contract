@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,10 +51,14 @@ type DashboardOverviewResponse struct {
 		} `json:"top_orphan_services"`
 	} `json:"contract_assets"`
 	RegressionDefense struct {
-		GateEvaluations30d        int     `json:"gate_evaluations_30d"`
-		BlockedCount30d           int     `json:"blocked_count_30d"`
-		PassRate30d               float64 `json:"pass_rate_30d"`
-		UnhealthySuiteProcesses7d int     `json:"unhealthy_suite_processes_7d"`
+		GateEvaluations30d         int     `json:"gate_evaluations_30d"`
+		BlockedCount30d            int     `json:"blocked_count_30d"`
+		PassRate30d                float64 `json:"pass_rate_30d"`
+		UnhealthySuiteProcesses7d  int     `json:"unhealthy_suite_processes_7d"`
+		HasEvaluations30d          bool    `json:"has_evaluations_30d"`
+		ActiveGoldenSuiteCount     int     `json:"active_golden_suite_count"`
+		GoldenCoveredServices      int     `json:"golden_covered_services"`
+		GoldenServiceCoverageRatio float64 `json:"golden_service_coverage_ratio"`
 	} `json:"regression_defense"`
 	StaticCompliance struct {
 		ComplianceScore      float64 `json:"compliance_score"`
@@ -104,8 +109,11 @@ func TestGetDashboardOverview_PerfectScore100_AndEmptyState(t *testing.T) {
 	if resp.HealthScore.RegressionSubScore != 30 {
 		t.Errorf("期望回归子分 30，实际: %d", resp.HealthScore.RegressionSubScore)
 	}
-	if len(resp.HealthScore.ActionHints) != 0 {
-		t.Errorf("期望满分时整改建议为空，实际: %+v", resp.HealthScore.ActionHints)
+	if resp.RegressionDefense.HasEvaluations30d {
+		t.Errorf("空态期望 HasEvaluations30d=false，实际 true")
+	}
+	if len(resp.HealthScore.ActionHints) == 0 || !strings.Contains(resp.HealthScore.ActionHints[len(resp.HealthScore.ActionHints)-1], "未经验证的满分") {
+		t.Errorf("零评估时 ActionHints 末尾应提示未经验证的满分，实际: %+v", resp.HealthScore.ActionHints)
 	}
 
 	// 漂移雷达空态
@@ -657,4 +665,88 @@ func TestGetDashboardOverview_M26_StaticComplianceAndUnchangedHealthScore(t *tes
 
 func TestGetDashboardOverview_StaticComplianceCard_UnchangedMainScoreFormula(t *testing.T) {
 	TestGetDashboardOverview_M26_StaticComplianceAndUnchangedHealthScore(t)
+}
+
+func TestGetDashboardOverview_InFlightTasksExcludedAndGoldenCoverageMetrics(t *testing.T) {
+	r, db := setupRouterAndDB(t)
+	admin := createTestUserInDB(t, db, "admin_inflight_dash", config.AdminRole)
+	adminToken := generateTestJWT(t, admin)
+
+	grp := models.ArchProcessGroup{Code: "GRP_DASH_INFLIGHT", Name: "大盘口径组"}
+	_ = db.Create(&grp).Error
+	ap := models.ArchProcess{GroupID: grp.ID, Code: "AP_DASH_INFLIGHT", Name: "大盘口径进程", DefaultListenPort: 19501}
+	_ = db.Create(&ap).Error
+	agt := models.Agent{Name: "Agt-Dash", Endpoint: "http://127.0.0.1:19502", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	_ = db.Create(&agt).Error
+
+	// 1. 构造在途 INJECTING (result_status='') 与 CANCELLED 任务 -> 绝不计入评估或阻断
+	inFlight := models.ReplayTask{
+		TaskNo: "T_INFLIGHT_1", Name: "在途 CI 任务", TriggerSource: models.TriggerSourceCIGate,
+		ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "INJECTING", ResultStatus: "",
+	}
+	cancelled := models.ReplayTask{
+		TaskNo: "T_CANCEL_1", Name: "取消套件任务", TriggerSource: models.TriggerSourceGoldenSuite,
+		ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "CANCELLED", ResultStatus: models.ReplayResultError,
+	}
+	_ = db.Create(&inFlight).Error
+	_ = db.Create(&cancelled).Error
+
+	req := httptest.NewRequest(http.MethodGet, "/api/dashboard/overview", nil)
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", w.Code)
+	}
+	var resp DashboardOverviewResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.RegressionDefense.GateEvaluations30d != 0 || resp.RegressionDefense.BlockedCount30d != 0 || resp.RegressionDefense.HasEvaluations30d {
+		t.Fatalf("在途与取消任务不应计入评估或阻断，实际 %+v", resp.RegressionDefense)
+	}
+	if resp.HealthScore.RegressionSubScore != 30 {
+		t.Fatalf("在途任务不应扣分，期望 RegressionSubScore=30，实际 %d", resp.HealthScore.RegressionSubScore)
+	}
+
+	// 2. 增加 2 个生效 Proto 服务与 1 个 ACTIVE 黄金套件（覆盖其中 1 个服务），再增加 1 个 PASS 与 1 个 FAILED 终态任务
+	sc := models.ProtoSchema{
+		Name:            "dash_cov",
+		Version:         1,
+		Category:        models.ProtoCategoryBusiness,
+		FileName:        "dash_cov.pb",
+		FileSHA256:      "dash_cov_sha",
+		FileSize:        2,
+		IsActive:        true,
+		DescriptorBytes: []byte{0x0a, 0x00},
+	}
+	if err := db.Create(&sc).Error; err != nil {
+		t.Fatalf("create sc: %v", err)
+	}
+	_ = db.Create(&models.ProtoOperation{SchemaID: sc.ID, ServiceName: "dash.v1.SvcA", ProtoPackage: "dash.v1", ProtoService: "SvcA", Operation: "OpA", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: sc.ID, ServiceName: "dash.v1.SvcB", ProtoPackage: "dash.v1", ProtoService: "SvcB", Operation: "OpB", IsActive: true}).Error
+
+	gs := models.GoldenSuite{Code: "GS-DASH-1", Name: "大盘黄金套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	_ = db.Create(&gs).Error
+	_ = db.Create(&models.GoldenSuiteItem{SuiteID: gs.ID, OrderNo: 1, ServiceName: "dash.v1.SvcA", Operation: "OpA", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}}).Error
+
+	_ = db.Create(&models.ReplayTask{
+		TaskNo: "T_TERM_PASS", Name: "终态通过", TriggerSource: models.TriggerSourceCIGate,
+		ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultPass,
+	}).Error
+	_ = db.Create(&models.ReplayTask{
+		TaskNo: "T_TERM_FAIL", Name: "终态失败", TriggerSource: models.TriggerSourceGoldenSuite,
+		ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultFailed,
+	}).Error
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/dashboard/overview", nil)
+	req2.Header.Set("Authorization", "Bearer "+adminToken)
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	var resp2 DashboardOverviewResponse
+	_ = json.Unmarshal(w2.Body.Bytes(), &resp2)
+	if !resp2.RegressionDefense.HasEvaluations30d || resp2.RegressionDefense.GateEvaluations30d != 2 || resp2.RegressionDefense.BlockedCount30d != 1 {
+		t.Fatalf("期望 2 条终态评估 (1 阻断) 且 HasEvaluations30d=true，实际 %+v", resp2.RegressionDefense)
+	}
+	if resp2.RegressionDefense.ActiveGoldenSuiteCount != 1 || resp2.RegressionDefense.GoldenCoveredServices != 1 || resp2.RegressionDefense.GoldenServiceCoverageRatio != 0.5 {
+		t.Fatalf("期望活跃套件=1 覆盖服务=1 比例=0.5，实际 %+v", resp2.RegressionDefense)
+	}
 }

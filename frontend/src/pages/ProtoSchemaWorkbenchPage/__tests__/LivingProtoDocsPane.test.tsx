@@ -175,6 +175,7 @@ const mockDetail: ProtoServiceDocDetailDTO = {
       ],
       default_req_json: { account_id: '0' },
       default_rsp_json: { tx_id: '' },
+      latest_regression_status: 'PASS',
       golden_samples: [
         {
           suite_id: 9,
@@ -216,6 +217,13 @@ const mockDetail: ProtoServiceDocDetailDTO = {
     },
   ],
   referenced_types: [],
+  golden_coverage: {
+    covered_method_count: 1,
+    total_method_count: 2,
+    active_suite_count: 2,
+    latest_regression_status: 'PASS',
+    latest_regression_at: '2026-11-28T06:30:00Z',
+  },
   lineage: {
     claim_status: 'CONTRACT',
     definer: {
@@ -294,6 +302,8 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(cleanHtml).toContain('/golden-suites?service_name=demo.billing.v1.BillingService');
     expect(cleanHtml).toContain('GS-BILLING-USD');
     expect(cleanHtml).toContain('/golden-suites?search=GS-BILLING-PROD');
+    expect(cleanHtml).toContain('黄金覆盖 1/2');
+    expect(cleanHtml).toContain('最近权威回归: PASS');
     expect(cleanHtml).toContain('pgit-tree-panel');
     expect(cleanHtml).toContain('doc-tree-mode-subsystem');
     expect(cleanHtml).toContain('doc-tree-mode-package');

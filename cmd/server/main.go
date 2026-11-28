@@ -102,6 +102,38 @@ func main() {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
+	if decoderReg != nil {
+		attrSem := make(chan struct{}, 4)
+		decoderReg.SetBreakingObservedHook(func(obs decoder.SchemaBreakingObservation) {
+			if obs.EventID == 0 {
+				return
+			}
+			go func(eventID uint64) {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("[%s] 破坏性变更异步 MR 溯源发生 panic: %v", config.ServiceName, r)
+					}
+				}()
+				select {
+				case attrSem <- struct{}{}:
+					defer func() { <-attrSem }()
+				case <-rootCtx.Done():
+					return
+				}
+				ctx, cancel := context.WithTimeout(rootCtx, 30*time.Second)
+				defer cancel()
+				attributor := gitclient.NewBreakingAttributor(
+					models.DB,
+					config.AppConfig.Storage.GetCodesDir(),
+					config.AppConfig.Storage.SharedWriteEnabled,
+				)
+				if attrErr := attributor.AttributeEvent(ctx, eventID); attrErr != nil {
+					log.Printf("[%s] 破坏性变更 #%d 异步 MR 溯源警告: %v", config.ServiceName, eventID, attrErr)
+				}
+			}(obs.EventID)
+		})
+	}
+
 	if recErr := hubMgr.ServerRecoveryPipeline(rootCtx); recErr != nil {
 		log.Printf("[%s] 主控恢复流水线执行警告: %v", config.ServiceName, recErr)
 	}

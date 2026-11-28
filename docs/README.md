@@ -79,7 +79,7 @@ docs/
 │   ├── 47-m45-four-menu-ia-consumer-consolidation-and-e2e.md          # 【M45 作战卡 | ✅ 已交付】四菜单 IA 切换、消费端聚合与全量旧深链无损重定向 (ADR-29 r4)
 │   ├── 48-m46-rpc-replay-production-readiness.md                    # 【M46 作战卡 | ✅ 已交付】RPC 离线自愈重放端到端生产就绪修复 (ADR-31)
 │   ├── 49-m47-flywheel-ux-and-golden-link-fixes.md                  # 【M47 作战卡 | ✅ 已交付】五线飞轮动线校准、CI_GATE 可见性与黄金样本联动修复 (ADR-32 P0)
-│   ├── 50-m48-breaking-mr-attribution-and-golden-nourishment.md     # 【M48 作战卡 | ⏳ 待实施】破坏性变更七态异步 MR 溯源、黄金覆盖率反向滋养与大盘零评估校准 (ADR-32 P1)
+│   ├── 50-m48-breaking-mr-attribution-and-golden-nourishment.md     # 【M48 作战卡 | ✅ 已交付】破坏性变更七态异步 MR 溯源、黄金覆盖率反向滋养与大盘零评估校准 (ADR-32 P1)
 │   └── 51-m49-dual-gate-ci-console-and-e2e.md                       # 【M49 作战卡 | ⏳ 待实施】双闸门台账 (contract_ci_gate_runs)、/ci-gates 控制台与 ADR-32 归档 (ADR-32 P2)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略

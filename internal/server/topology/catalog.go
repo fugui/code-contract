@@ -894,32 +894,37 @@ type FiveStateRadarDTO struct {
 
 // UnifiedServiceCatalogDTO 统一契约服务目录行项目（融合 L1 物理放置、L2 逻辑认领、.pb 撮合与五态健康标签）
 type UnifiedServiceCatalogDTO struct {
-	ID                   uint64   `json:"id"`
-	ServiceName          string   `json:"service_name"`
-	Source               string   `json:"source"`
-	ClaimStatus          string   `json:"claim_status"` // CLAIMED | UNCLAIMED | PHANTOM_ONLY
-	ModuleID             *uint64  `json:"module_id,omitempty"`
-	ModuleCode           string   `json:"module_code,omitempty"`
-	ModuleName           string   `json:"module_name,omitempty"`
-	ContractID           *uint64  `json:"contract_id,omitempty"`
-	ImplKey              string   `json:"impl_key,omitempty"`
-	ProtoServiceName     string   `json:"proto_service_name,omitempty"`
-	ProtoSuggestedName   string   `json:"proto_suggested_name,omitempty"`
-	ProtoMatchConfidence string   `json:"proto_match_confidence"`
-	ProtoStatus          string   `json:"proto_status"` // CONFIRMED | SUGGESTED | UNMATCHED
-	OperationCount       int      `json:"operation_count"`
-	SharedPlacementCount int      `json:"shared_placement_count"`
-	ActiveArchProcessIDs []uint64 `json:"active_arch_process_ids,omitempty"`
-	Transports           []string `json:"transports,omitempty"`
-	RecentTrafficCount   int64    `json:"recent_traffic_count"`
-	RadarState           string   `json:"radar_state"`
-	RadarStates          []string `json:"radar_states,omitempty"`
+	ID                     uint64   `json:"id"`
+	ServiceName            string   `json:"service_name"`
+	Source                 string   `json:"source"`
+	ClaimStatus            string   `json:"claim_status"` // CLAIMED | UNCLAIMED | PHANTOM_ONLY
+	ModuleID               *uint64  `json:"module_id,omitempty"`
+	ModuleCode             string   `json:"module_code,omitempty"`
+	ModuleName             string   `json:"module_name,omitempty"`
+	ContractID             *uint64  `json:"contract_id,omitempty"`
+	ImplKey                string   `json:"impl_key,omitempty"`
+	ProtoServiceName       string   `json:"proto_service_name,omitempty"`
+	ProtoSuggestedName     string   `json:"proto_suggested_name,omitempty"`
+	ProtoMatchConfidence   string   `json:"proto_match_confidence"`
+	ProtoStatus            string   `json:"proto_status"` // CONFIRMED | SUGGESTED | UNMATCHED
+	OperationCount         int      `json:"operation_count"`
+	SharedPlacementCount   int      `json:"shared_placement_count"`
+	ActiveArchProcessIDs   []uint64 `json:"active_arch_process_ids,omitempty"`
+	Transports             []string `json:"transports,omitempty"`
+	RecentTrafficCount     int64    `json:"recent_traffic_count"`
+	RadarState             string   `json:"radar_state"`
+	RadarStates            []string `json:"radar_states,omitempty"`
+	GoldenSuiteCount       int      `json:"golden_suite_count"`
+	GoldenItemCount        int      `json:"golden_item_count"`
+	GoldenMethodCoverage   float64  `json:"golden_method_coverage"`
+	LatestRegressionStatus string   `json:"latest_regression_status,omitempty"`
 }
 
 // CatalogServicesQuery 统一契约服务目录检索条件
 type CatalogServicesQuery struct {
 	State         string
 	ProtoStatus   string
+	GoldenFilter  string
 	ArchProcessID uint64
 	Search        string
 	Page          int
@@ -1230,10 +1235,123 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 	}
 
 	radar.TotalCatalogServices = len(items)
+	if covMap, covErr := aggregateCatalogGoldenCoverage(ctx, db); covErr == nil {
+		for idx := range items {
+			it := &items[idx]
+			cov, ok := lookupCatalogServiceCoverage(covMap, it.ProtoServiceName, it.ServiceName)
+			if !ok {
+				continue
+			}
+			it.GoldenSuiteCount = cov.suiteCount
+			it.GoldenItemCount = cov.itemCount
+			if it.OperationCount > 0 && cov.coveredMethods > 0 {
+				ratio := float64(cov.coveredMethods) / float64(it.OperationCount)
+				if ratio > 1.0 {
+					ratio = 1.0
+				}
+				it.GoldenMethodCoverage = float64(int(ratio*10000+0.5)) / 10000
+			}
+			it.LatestRegressionStatus = cov.latestRegressionStatus
+		}
+	}
 	return &catalogEvalSnapshot{
 		radar: &radar,
 		items: items,
 	}, nil
+}
+
+type catalogGoldenCoverage struct {
+	suiteCount             int
+	itemCount              int
+	coveredMethods         int
+	latestRegressionStatus string
+}
+
+func lookupCatalogServiceCoverage(
+	covMap map[string]*catalogGoldenCoverage,
+	protoServiceName string,
+	serviceName string,
+) (*catalogGoldenCoverage, bool) {
+	if protoServiceName != "" {
+		if cov, ok := covMap[protoServiceName]; ok {
+			return cov, true
+		}
+	}
+	if serviceName != "" {
+		if cov, ok := covMap[serviceName]; ok {
+			return cov, true
+		}
+	}
+	return nil, false
+}
+
+// aggregateCatalogGoldenCoverage 使用 O(1) 常数次（2 条）零 bytea 聚合查询批量计算全目录黄金覆盖率与最近权威回归态。
+func aggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB) (map[string]*catalogGoldenCoverage, error) {
+	result := make(map[string]*catalogGoldenCoverage)
+	if db == nil {
+		return result, nil
+	}
+
+	type suiteAgg struct {
+		ServiceName    string
+		SuiteCount     int
+		ItemCount      int
+		CoveredMethods int
+	}
+	var suiteRows []suiteAgg
+	if err := db.WithContext(ctx).Raw(`
+		SELECT i.service_name AS service_name,
+		       COUNT(DISTINCT i.suite_id) AS suite_count,
+		       COUNT(*) AS item_count,
+		       COUNT(DISTINCT i.operation) AS covered_methods
+		FROM contract_golden_suite_items AS i
+		JOIN contract_golden_suites AS s ON s.id = i.suite_id
+		WHERE s.status = 'ACTIVE' AND i.service_name <> ''
+		GROUP BY i.service_name
+	`).Scan(&suiteRows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range suiteRows {
+		result[r.ServiceName] = &catalogGoldenCoverage{
+			suiteCount:     r.SuiteCount,
+			itemCount:      r.ItemCount,
+			coveredMethods: r.CoveredMethods,
+		}
+	}
+
+	type regAgg struct {
+		ServiceName  string
+		ResultStatus string
+	}
+	var regRows []regAgg
+	if err := db.WithContext(ctx).Raw(`
+		SELECT DISTINCT ON (ri.service_name)
+		       ri.service_name AS service_name,
+		       CASE
+		         WHEN BOOL_OR(ri.result_status <> 'PASS') THEN
+		           COALESCE(MAX(CASE WHEN ri.result_status <> 'PASS' THEN ri.result_status END), 'FAILED')
+		         ELSE 'PASS'
+		       END AS result_status
+		FROM contract_replay_items AS ri
+		JOIN contract_replay_tasks AS t ON t.id = ri.task_id
+		WHERE ri.service_name <> ''
+		  AND t.trigger_source IN ('GOLDEN_SUITE', 'CI_GATE')
+		  AND t.result_status <> ''
+		  AND t.lifecycle_state <> 'CANCELLED'
+		GROUP BY ri.service_name, t.id, t.created_at
+		ORDER BY ri.service_name, t.created_at DESC, t.id DESC
+	`).Scan(&regRows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range regRows {
+		cov, ok := result[r.ServiceName]
+		if !ok {
+			cov = &catalogGoldenCoverage{}
+			result[r.ServiceName] = cov
+		}
+		cov.latestRegressionStatus = r.ResultStatus
+	}
+	return result, nil
 }
 
 // ComputeFiveStateRadar 计算权威 SHARED 环境五态契约健康雷达（严格排除 PRIVATE 与 PROVISIONAL）
@@ -1266,6 +1384,7 @@ func ListUnifiedCatalogServices(
 
 	stateFilter := strings.ToUpper(strings.TrimSpace(q.State))
 	protoFilter := strings.ToUpper(strings.TrimSpace(q.ProtoStatus))
+	goldenFilter := strings.ToUpper(strings.TrimSpace(q.GoldenFilter))
 	kw := strings.ToLower(strings.TrimSpace(q.Search))
 
 	filtered := make([]UnifiedServiceCatalogDTO, 0, len(snap.items))
@@ -1286,6 +1405,20 @@ func ListUnifiedCatalogServices(
 		}
 		if protoFilter != "" && protoFilter != "ALL" && it.ProtoStatus != protoFilter {
 			continue
+		}
+		switch goldenFilter {
+		case "UNPROTECTED_CLAIMED":
+			if it.ClaimStatus != "CLAIMED" || it.GoldenItemCount > 0 {
+				continue
+			}
+		case "PROTECTED":
+			if it.GoldenItemCount == 0 {
+				continue
+			}
+		case "UNPROTECTED":
+			if it.GoldenItemCount > 0 {
+				continue
+			}
 		}
 		if q.ArchProcessID > 0 {
 			hasArch := false

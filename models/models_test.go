@@ -423,14 +423,14 @@ WHERE p.relname = 'contract_traffic_records' AND c.relname = ?;
 func TestCleanRebuild15Tables_MultiSharedEnvAndPortPartialUnique(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 
-	// 1. 执行 SetupWithDB，验证 42 张核心业务表与 BusinessTableNames() 清单完整创建
+	// 1. 执行 SetupWithDB，验证 43 张核心业务表与 BusinessTableNames() 清单完整创建
 	if err := SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 42 {
-		t.Fatalf("BusinessTableNames() 期望返回 42 张业务表，实际为 %d", len(bizTables))
+	if len(bizTables) != 43 {
+		t.Fatalf("BusinessTableNames() 期望返回 43 张业务表，实际为 %d", len(bizTables))
 	}
 	for _, tbl := range bizTables {
 		if tbl == (ModuleSetting{}).TableName() {

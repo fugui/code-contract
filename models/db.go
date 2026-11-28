@@ -26,6 +26,7 @@ func BusinessTableNames() []string {
 		ServicePlacement{}.TableName(),
 		DiscoverySnapshot{}.TableName(),
 		Notification{}.TableName(),
+		BreakingChangeEvent{}.TableName(),
 		MRCheckRun{}.TableName(),
 		CheckViolation{}.TableName(),
 		CheckReport{}.TableName(),

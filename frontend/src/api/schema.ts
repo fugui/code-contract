@@ -967,6 +967,7 @@ export async function listBreakingChangeEvents(params?: {
   page?: number;
   page_size?: number;
   status?: string;
+  attribution_status?: string;
   source?: string;
   publish_run_id?: number;
   q?: string;
@@ -975,6 +976,7 @@ export async function listBreakingChangeEvents(params?: {
   if (params?.page) query.set('page', String(params.page));
   if (params?.page_size) query.set('page_size', String(params.page_size));
   if (params?.status) query.set('status', params.status);
+  if (params?.attribution_status) query.set('attribution_status', params.attribution_status);
   if (params?.source) query.set('source', params.source);
   if (params?.publish_run_id) query.set('publish_run_id', String(params.publish_run_id));
   if (params?.q) query.set('q', params.q);
@@ -1002,5 +1004,29 @@ export async function batchAcknowledgeBreakingChangeEvents(ids: number[], note?:
   return apiRequest<{ acknowledged_count: number }>(`/breaking-change-events/batch-acknowledge`, {
     method: 'POST',
     body: JSON.stringify({ ids, note: note || '' }),
+  });
+}
+
+export async function reattributeBreakingChangeEvent(id: number | string) {
+  return apiRequest<import('../types').BreakingChangeEventDTO>(
+    `/breaking-change-events/${id}/reattribute`,
+    {
+      method: 'POST',
+    }
+  );
+}
+
+export async function batchReattributeBreakingChangeEvents(payload?: {
+  event_ids?: number[];
+  only_unattributed?: boolean;
+  limit?: number;
+}) {
+  return apiRequest<{
+    processed_count: number;
+    updated_count: number;
+    failed_count?: number;
+  }>(`/breaking-change-events/reattribute-batch`, {
+    method: 'POST',
+    body: JSON.stringify(payload ?? { only_unattributed: true }),
   });
 }

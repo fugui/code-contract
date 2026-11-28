@@ -42,9 +42,13 @@ const GAUGE_CLASS_MAP: Record<HealthGrade, string> = {
 
 export interface HealthScoreCardProps {
   healthScore: HealthScoreDTO;
+  hasEvaluations?: boolean;
 }
 
-export const HealthScoreCard: React.FC<HealthScoreCardProps> = ({ healthScore }) => {
+export const HealthScoreCard: React.FC<HealthScoreCardProps> = ({
+  healthScore,
+  hasEvaluations = true,
+}) => {
   const gradeInfo = GRADE_MAP[healthScore.grade] || GRADE_MAP.EXCELLENT;
   const gaugeClass = GAUGE_CLASS_MAP[healthScore.grade] || GAUGE_CLASS_MAP.EXCELLENT;
 
@@ -100,7 +104,18 @@ export const HealthScoreCard: React.FC<HealthScoreCardProps> = ({ healthScore })
               {/* 防劣化回归子分 */}
               <div className="dashboard-subscore-item">
                 <div className="dashboard-subscore-header">
-                  <span>防劣化回归子分 (权重 30)</span>
+                  <span>
+                    防劣化回归子分 (权重 30)
+                    {!hasEvaluations && (
+                      <span
+                        className="dashboard-badge dashboard-badge--subhealth"
+                        style={{ marginLeft: '0.5rem' }}
+                        title="近 30 天暂无黄金套件或 CI 门禁终态评估，暂按兼容基线 30 分计入"
+                      >
+                        未验证
+                      </span>
+                    )}
+                  </span>
                   <strong>{`${healthScore.regression_sub_score} / 30`}</strong>
                 </div>
                 <div className="dashboard-progress-track">
@@ -346,6 +361,11 @@ export interface RegressionDefenseCardProps {
 
 export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ regressionDefense }) => {
   const resolvePath = useModulePath();
+  const hasEvaluations =
+    regressionDefense.has_evaluations_30d ?? regressionDefense.gate_evaluations_30d > 0;
+  const activeSuiteCount = regressionDefense.active_golden_suite_count ?? 0;
+  const coveredServices = regressionDefense.golden_covered_services ?? 0;
+  const coverageRatio = regressionDefense.golden_service_coverage_ratio ?? 0;
   return (
     <section className="dashboard-card" data-testid="dashboard-regression-defense">
       <div className="dashboard-card__header">
@@ -355,7 +375,7 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
         </h2>
         <div className="dashboard-workbench__controls">
           <span className="dashboard-card__meta">
-            统计权威套件与 CI 门禁任务 (排除个人调试重放)
+            统计权威回归（黄金套件 + CI 门禁）(排除个人调试重放)
           </span>
           <Link
             to={resolvePath('/replay?trigger_source=CI_GATE')}
@@ -384,8 +404,12 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
             <span className="dashboard-stat-tile__label">破坏性阻断次数</span>
           </div>
           <div className="dashboard-stat-tile">
-            <span className="dashboard-stat-tile__value dashboard-stat-tile__value--success">
-              {(regressionDefense.pass_rate_30d * 100).toFixed(1)}%
+            <span
+              className={`dashboard-stat-tile__value ${
+                hasEvaluations ? 'dashboard-stat-tile__value--success' : ''
+              }`}
+            >
+              {hasEvaluations ? `${(regressionDefense.pass_rate_30d * 100).toFixed(1)}%` : '暂无评估'}
             </span>
             <span className="dashboard-stat-tile__label">门禁通过率</span>
           </div>
@@ -396,6 +420,15 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
               {regressionDefense.unhealthy_suite_processes_7d}
             </span>
             <span className="dashboard-stat-tile__label">近 7 天亚健康进程</span>
+          </div>
+          <div className="dashboard-stat-tile" data-testid="dashboard-golden-coverage-tile">
+            <span className="dashboard-stat-tile__value">
+              {`${(coverageRatio * 100).toFixed(1)}%`}
+            </span>
+            <span className="dashboard-stat-tile__label">黄金套件服务覆盖率</span>
+            <span className="dashboard-card__meta">
+              {`${coveredServices} / ${activeSuiteCount} 套件`}
+            </span>
           </div>
         </div>
 
@@ -557,7 +590,13 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
       {data && (
         <div className="dashboard-workbench__grid">
           {/* 视窗一：健康指数与整改建议卡 */}
-          <HealthScoreCard healthScore={data.health_score} />
+          <HealthScoreCard
+            healthScore={data.health_score}
+            hasEvaluations={
+              data.regression_defense.has_evaluations_30d ??
+              data.regression_defense.gate_evaluations_30d > 0
+            }
+          />
 
           {/* 视窗二：架构漂移雷达 */}
           <DriftRadarCard

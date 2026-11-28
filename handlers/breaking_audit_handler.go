@@ -10,7 +10,9 @@ import (
 	"time"
 
 	commonModels "code-common/backend/models"
+	"code-contract/config"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/server/gitclient"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -30,6 +32,14 @@ type BreakingChangeEventDTO struct {
 	FromVersion        int                             `json:"from_version"`
 	ToSchemaID         uint64                          `json:"to_schema_id"`
 	ToVersion          int                             `json:"to_version"`
+	FromCommitSHA      string                          `json:"from_commit_sha"`
+	ToCommitSHA        string                          `json:"to_commit_sha"`
+	AttributionStatus  string                          `json:"attribution_status"`
+	AttributionSummary string                          `json:"attribution_summary"`
+	AttributedAt       *time.Time                      `json:"attributed_at,omitempty"`
+	PrimaryMRRunID     *uint64                         `json:"primary_mr_run_id,omitempty"`
+	PrimaryMRIID       *int                            `json:"primary_mr_iid,omitempty"`
+	RelatedMRRunIDs    []uint64                        `json:"related_mr_run_ids"`
 	BreakingCount      int                             `json:"breaking_count"`
 	AffectedCount      int                             `json:"affected_count"`
 	BreakingRules      []decoder.BreakingRuleViolation `json:"breaking_rules"`
@@ -57,6 +67,16 @@ func toBreakingChangeEventDTO(ev models.BreakingChangeEvent) BreakingChangeEvent
 			affected = make([]decoder.AffectedDependent, 0)
 		}
 	}
+	relatedMRIDs := make([]uint64, 0)
+	if len(ev.RelatedMRRunIDsJSON) > 0 {
+		if err := json.Unmarshal(ev.RelatedMRRunIDsJSON, &relatedMRIDs); err != nil {
+			relatedMRIDs = make([]uint64, 0)
+		}
+	}
+	attrStatus := strings.TrimSpace(ev.AttributionStatus)
+	if attrStatus == "" {
+		attrStatus = models.BreakingAttrUnattributed
+	}
 	return BreakingChangeEventDTO{
 		ID:                 ev.ID,
 		Source:             ev.Source,
@@ -69,6 +89,14 @@ func toBreakingChangeEventDTO(ev models.BreakingChangeEvent) BreakingChangeEvent
 		FromVersion:        ev.FromVersion,
 		ToSchemaID:         ev.ToSchemaID,
 		ToVersion:          ev.ToVersion,
+		FromCommitSHA:      ev.FromCommitSHA,
+		ToCommitSHA:        ev.ToCommitSHA,
+		AttributionStatus:  attrStatus,
+		AttributionSummary: ev.AttributionSummary,
+		AttributedAt:       ev.AttributedAt,
+		PrimaryMRRunID:     ev.PrimaryMRRunID,
+		PrimaryMRIID:       ev.PrimaryMRIID,
+		RelatedMRRunIDs:    relatedMRIDs,
 		BreakingCount:      ev.BreakingCount,
 		AffectedCount:      ev.AffectedCount,
 		BreakingRules:      rules,
@@ -88,6 +116,7 @@ func toBreakingChangeEventDTO(ev models.BreakingChangeEvent) BreakingChangeEvent
 func ListBreakingChangeEventsHandler(c *gin.Context) {
 	page, pageSize := parseMRPageParams(c)
 	status := strings.ToUpper(strings.TrimSpace(c.Query("status")))
+	attrStatus := strings.ToUpper(strings.TrimSpace(c.Query("attribution_status")))
 	source := strings.ToUpper(strings.TrimSpace(c.Query("source")))
 	publishRunIDStr := strings.TrimSpace(c.Query("publish_run_id"))
 	q := strings.TrimSpace(c.Query("q"))
@@ -96,6 +125,9 @@ func ListBreakingChangeEventsHandler(c *gin.Context) {
 	query := db.Model(&models.BreakingChangeEvent{})
 	if status == models.BreakingAuditStatusOpen || status == models.BreakingAuditStatusAcknowledged {
 		query = query.Where("status = ?", status)
+	}
+	if attrStatus != "" {
+		query = query.Where("attribution_status = ?", attrStatus)
 	}
 	if source != "" {
 		query = query.Where("source = ?", source)
@@ -252,5 +284,102 @@ func BatchAcknowledgeBreakingChangeEventsHandler(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"acknowledged_count": res.RowsAffected,
+	})
+}
+
+// ReattributeBreakingChangeEventHandler POST /api/breaking-change-events/:id/reattribute (AdminOnly)
+func ReattributeBreakingChangeEventHandler(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的审计事件 ID"})
+		return
+	}
+	var before models.BreakingChangeEvent
+	if err := models.DB.WithContext(c.Request.Context()).First(&before, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的破坏性变更审计事件"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	attributor := gitclient.NewBreakingAttributor(
+		models.DB,
+		config.AppConfig.Storage.GetCodesDir(),
+		config.AppConfig.Storage.SharedWriteEnabled,
+	)
+	if err := attributor.AttributeEvent(c.Request.Context(), id); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "重新归因计算失败: " + err.Error()})
+		return
+	}
+
+	var after models.BreakingChangeEvent
+	if err := models.DB.WithContext(c.Request.Context()).First(&after, id).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	_, opName := currentOperatorName(c)
+	recordAudit(c, "breaking_change_event:reattribute", commonModels.AuditLevelP2,
+		fmt.Sprintf("管理员 [%s] 重新计算破坏性变更事件 #%d MR 归因 (%s -> %s)", opName, after.ID, before.AttributionStatus, after.AttributionStatus),
+		"breaking_change_event", after.ID, after.SchemaName, before, after)
+
+	c.JSON(http.StatusOK, toBreakingChangeEventDTO(after))
+}
+
+// BatchReattributeBreakingChangeEventsHandler POST /api/breaking-change-events/reattribute-batch (AdminOnly)
+func BatchReattributeBreakingChangeEventsHandler(c *gin.Context) {
+	var req struct {
+		IDs              []uint64 `json:"ids"`
+		OnlyUnattributed bool     `json:"only_unattributed"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	db := models.DB.WithContext(c.Request.Context())
+	var targetIDs []uint64
+	if len(req.IDs) > 0 {
+		if len(req.IDs) > 100 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "单次批量重算不能超过 100 条"})
+			return
+		}
+		targetIDs = req.IDs
+	} else {
+		q := db.Model(&models.BreakingChangeEvent{})
+		if req.OnlyUnattributed {
+			q = q.Where("attributed_at IS NULL OR attribution_status = ?", models.BreakingAttrUnattributed)
+		} else {
+			q = q.Where("attributed_at IS NULL")
+		}
+		if err := q.Order("id DESC").Limit(100).Pluck("id", &targetIDs).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "筛选待归因事件失败: " + err.Error()})
+			return
+		}
+	}
+
+	attributor := gitclient.NewBreakingAttributor(
+		models.DB,
+		config.AppConfig.Storage.GetCodesDir(),
+		config.AppConfig.Storage.SharedWriteEnabled,
+	)
+	processedCount := 0
+	updatedCount := 0
+	for _, id := range targetIDs {
+		if id == 0 {
+			continue
+		}
+		processedCount++
+		if err := attributor.AttributeEvent(c.Request.Context(), id); err == nil {
+			updatedCount++
+		}
+	}
+
+	_, opName := currentOperatorName(c)
+	recordAudit(c, "breaking_change_event:reattribute_batch", commonModels.AuditLevelP2,
+		fmt.Sprintf("管理员 [%s] 批量重算破坏性变更 MR 归因 %d/%d 条", opName, updatedCount, processedCount),
+		"breaking_change_event", 0, "reattribute_batch", nil, gin.H{"ids": targetIDs, "updated": updatedCount})
+
+	c.JSON(http.StatusOK, gin.H{
+		"processed_count": processedCount,
+		"updated_count":   updatedCount,
 	})
 }

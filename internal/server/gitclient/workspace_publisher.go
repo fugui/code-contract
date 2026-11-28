@@ -649,10 +649,17 @@ func PublishWorkspaceBundles(
 				repoIDCopy := tk.repo.ID
 				bundleIDCopy := tk.bundle.ID
 				runIDCopy := run.ID
+				sourceCommit := strings.TrimSpace(tk.repo.LastSyncCommit)
+				if sourceCommit == "" {
+					sourceCommit = strings.TrimSpace(tk.repo.LastCollectedCommit)
+				}
+				if sourceCommit == "" {
+					sourceCommit = strings.TrimSpace(tk.bundle.LastSyncCommit)
+				}
 				schema, _, _, compErr := reg.CompileAndSaveSchema(ctx, decoder.CompileProtoBundleInput{
 					Name:               tk.bundle.TargetSchemaName,
 					Category:           tk.bundle.Category,
-					VersionTag:         shortCommitTag(tk.repo.LastSyncCommit),
+					VersionTag:         shortCommitTag(sourceCommit),
 					Description:        fmt.Sprintf("阶段 ④ 拓扑编译发布 #%d", run.ID),
 					Files:              tk.filesMap,
 					ProtoIncludeDirs:   tk.bundle.IncludeDirs(),
@@ -661,7 +668,7 @@ func PublishWorkspaceBundles(
 					SourceType:         models.ProtoSourceGitPipeline,
 					GitRepoID:          &repoIDCopy,
 					SourceBundleID:     &bundleIDCopy,
-					SourceCommitSHA:    tk.repo.LastSyncCommit,
+					SourceCommitSHA:    sourceCommit,
 					CompileInputSHA256: tk.inputSHA256,
 					PublishRunID:       &runIDCopy,
 					OperatorID:         opts.OperatorID,

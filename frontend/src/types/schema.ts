@@ -282,6 +282,7 @@ export interface MethodDocDTO {
   rsp_fields: FieldDocNodeDTO[];
   default_req_json: unknown;
   default_rsp_json: unknown;
+  latest_regression_status?: string;
   golden_samples: GoldenSampleDTO[];
 }
 
@@ -353,6 +354,14 @@ export interface ProtoDocTreeResponse {
   deprecated_count: number;
 }
 
+export interface ServiceGoldenCoverageDTO {
+  covered_method_count: number;
+  total_method_count: number;
+  active_suite_count: number;
+  latest_regression_status: string;
+  latest_regression_at?: string | null;
+}
+
 export interface ProtoServiceDocDetailDTO {
   schema_id: number;
   schema_name: string;
@@ -378,6 +387,7 @@ export interface ProtoServiceDocDetailDTO {
   methods: MethodDocDTO[];
   enums: EnumDocDTO[];
   referenced_types: MessageDocMetaDTO[];
+  golden_coverage?: ServiceGoldenCoverageDTO;
   lineage: ServiceContractLineageDTO;
 }
 
@@ -1787,6 +1797,16 @@ export type BreakingAuditSource =
 
 export type BreakingAuditStatus = 'OPEN' | 'ACKNOWLEDGED' | string;
 
+export type BreakingAttributionStatus =
+  | 'UNATTRIBUTED'
+  | 'MR_OVERRIDDEN'
+  | 'MR_FAILED_MERGED'
+  | 'MR_PASSED_UNDETECTED'
+  | 'DIRECT_PUSH_SUSPECTED'
+  | 'MANUAL_ROLLBACK'
+  | 'PIPELINE_OR_DEP_CHANGE'
+  | string;
+
 export interface BreakingChangeEventDTO {
   id: number;
   source: BreakingAuditSource;
@@ -1799,6 +1819,14 @@ export interface BreakingChangeEventDTO {
   from_version: number;
   to_schema_id: number;
   to_version: number;
+  from_commit_sha?: string;
+  to_commit_sha?: string;
+  attribution_status?: BreakingAttributionStatus;
+  attribution_summary?: string;
+  attributed_at?: string | null;
+  primary_mr_run_id?: number | null;
+  primary_mr_iid?: number | null;
+  related_mr_run_ids?: number[];
   breaking_count: number;
   affected_count: number;
   breaking_rules: BreakingRuleViolation[];

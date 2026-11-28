@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, HelpCircle, Info, RefreshCw, Sparkles, X } from 'lucide-react';
+import { Check, HelpCircle, Info, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { Pagination, usePaginationState } from '@code/common';
 import * as catalogApi from '../../api/catalog';
 import { useToast } from '../../utils/toast';
@@ -13,6 +13,7 @@ import {
   getRadarStateMeta,
 } from '../../utils/catalogTerms';
 import type {
+  CatalogGoldenFilter,
   CatalogServicesResponseDTO,
   FiveStateRadarDTO,
   RadarState,
@@ -21,9 +22,12 @@ import type {
 
 export interface UnifiedCatalogPaneProps {
   initialState?: string;
+  initialGoldenFilter?: CatalogGoldenFilter;
+  initialSearch?: string;
   initialData?: CatalogServicesResponseDTO | null;
   isAdmin?: boolean;
   onStateChange?: (nextState: string) => void;
+  onGoldenFilterChange?: (nextFilter: CatalogGoldenFilter) => void;
 }
 
 const STATE_FILTER_TABS: Array<{ key: '' | RadarState; label: string; title: string }> = [
@@ -57,15 +61,19 @@ function radarCountForKey(radar: FiveStateRadarDTO | undefined, key: '' | RadarS
 
 export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
   initialState = '',
+  initialGoldenFilter = '',
+  initialSearch = '',
   initialData = null,
   isAdmin = false,
   onStateChange,
+  onGoldenFilterChange,
 }) => {
   const toast = useToast();
   const { page, pageSize, setPage, setPageSize } = usePaginationState({ defaultPageSize: 25 });
 
   const [stateFilter, setStateFilter] = useState<string>(initialState);
-  const [searchKeyword, setSearchKeyword] = useState<string>('');
+  const [goldenFilter, setGoldenFilter] = useState<CatalogGoldenFilter>(initialGoldenFilter);
+  const [searchKeyword, setSearchKeyword] = useState<string>(initialSearch);
   const [loading, setLoading] = useState<boolean>(false);
   const [correlating, setCorrelating] = useState<boolean>(false);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
@@ -76,11 +84,20 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
     setStateFilter(initialState);
   }, [initialState]);
 
+  useEffect(() => {
+    setGoldenFilter(initialGoldenFilter);
+  }, [initialGoldenFilter]);
+
+  useEffect(() => {
+    setSearchKeyword(initialSearch);
+  }, [initialSearch]);
+
   const loadCatalog = useCallback(async () => {
     setLoading(true);
     try {
       const resp = await catalogApi.listCatalogServices({
         state: stateFilter || undefined,
+        golden_filter: goldenFilter || undefined,
         search: searchKeyword.trim() || undefined,
         page,
         page_size: pageSize,
@@ -91,14 +108,30 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [stateFilter, searchKeyword, page, pageSize, toast]);
+  }, [stateFilter, goldenFilter, searchKeyword, page, pageSize, toast]);
 
   useEffect(() => {
-    if (initialData !== null && stateFilter === initialState && !searchKeyword && page === 1) {
+    if (
+      initialData !== null &&
+      stateFilter === initialState &&
+      goldenFilter === initialGoldenFilter &&
+      searchKeyword === initialSearch &&
+      page === 1
+    ) {
       return;
     }
     void loadCatalog();
-  }, [initialData, stateFilter, initialState, searchKeyword, page, loadCatalog]);
+  }, [
+    initialData,
+    stateFilter,
+    initialState,
+    goldenFilter,
+    initialGoldenFilter,
+    searchKeyword,
+    initialSearch,
+    page,
+    loadCatalog,
+  ]);
 
   const handleCorrelate = async () => {
     setCorrelating(true);
@@ -161,6 +194,24 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
         </div>
 
         <div className="ucat-toolbar-right">
+          <button
+            type="button"
+            className={`code-btn code-btn--sm ${
+              goldenFilter === 'UNPROTECTED_CLAIMED' ? 'code-btn--primary' : 'code-btn--secondary'
+            }`}
+            data-testid="catalog-unprotected-claimed-toggle"
+            aria-pressed={goldenFilter === 'UNPROTECTED_CLAIMED'}
+            onClick={() => {
+              const next: CatalogGoldenFilter =
+                goldenFilter === 'UNPROTECTED_CLAIMED' ? '' : 'UNPROTECTED_CLAIMED';
+              setGoldenFilter(next);
+              setPage(1);
+              onGoldenFilterChange?.(next);
+            }}
+          >
+            <ShieldAlert size={13} />
+            <span>仅看无黄金保护的已认领服务</span>
+          </button>
           <input
             type="search"
             className="code-input ucat-search-input"
@@ -268,19 +319,21 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                 </span>
               </th>
               <th>健康状态</th>
+              <th>黄金用例覆盖</th>
+              <th>最近权威回归</th>
               <th style={{ textAlign: 'right' }}>操作</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={6} className="ucat-empty-cell">
+                <td colSpan={8} className="ucat-empty-cell">
                   正在加载统一契约服务目录...
                 </td>
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={6} className="ucat-empty-cell">
+                <td colSpan={8} className="ucat-empty-cell">
                   当前筛选条件下暂无契约服务记录
                 </td>
               </tr>
@@ -364,6 +417,29 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                           );
                         })}
                       </div>
+                    </td>
+                    <td>
+                      <span className="ucat-mono">
+                        {`${item.golden_suite_count ?? 0} 套件 / ${Math.round((item.golden_method_coverage ?? 0) * 100)}%`}
+                      </span>
+                      {(item.golden_item_count ?? 0) > 0 && (
+                        <div className="ucat-subtext">{item.golden_item_count} 条基准用例</div>
+                      )}
+                    </td>
+                    <td>
+                      {item.latest_regression_status ? (
+                        <span
+                          className={`ucat-badge ${
+                            item.latest_regression_status === 'PASS'
+                              ? 'ucat-badge--success'
+                              : 'ucat-badge--danger'
+                          }`}
+                        >
+                          {item.latest_regression_status}
+                        </span>
+                      ) : (
+                        <span className="ucat-subtext">暂无</span>
+                      )}
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       {canConfirm ? (

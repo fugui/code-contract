@@ -48,6 +48,10 @@ export interface RegressionDefenseDTO {
   blocked_count_30d: number;
   pass_rate_30d: number;
   unhealthy_suite_processes_7d: number;
+  has_evaluations_30d?: boolean;
+  active_golden_suite_count?: number;
+  golden_covered_services?: number;
+  golden_service_coverage_ratio?: number;
 }
 
 export interface StaticComplianceDTO {

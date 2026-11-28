@@ -2,6 +2,7 @@ package topology
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"code-contract/config"
 	"code-contract/models"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testing.T) {
@@ -243,5 +245,109 @@ func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
 		if it.ServiceName == "radar.v1.PrivOnlySubscribed" && it.ID == svcPrivNoise.ID {
 			t.Fatalf("pure PRIVATE service must not be visible to other users in catalog")
 		}
+	}
+}
+
+func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB failed: %v", err)
+	}
+
+	sub := models.Subsystem{Code: "SUB_CAT_GOLD", Name: "目录黄金子系统"}
+	_ = db.Create(&sub).Error
+	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_CAT_GOLD", Name: "分组", Level: 1, Path: "/1/"}
+	_ = db.Create(&fg).Error
+	grp := models.ArchProcessGroup{Code: "PGRP_CAT_GOLD", Name: "进程组"}
+	_ = db.Create(&grp).Error
+	ap := models.ArchProcess{GroupID: grp.ID, Code: "AP_CAT_GOLD", Name: "标准进程", DefaultListenPort: 19401}
+	_ = db.Create(&ap).Error
+	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ArchProcessID: &ap.ID, Code: "MOD_CAT_GOLD", Name: "核心模块"}
+	_ = db.Create(&mod).Error
+
+	schema := models.ProtoSchema{
+		Name:            "cat_gold_schema",
+		Version:         1,
+		Category:        models.ProtoCategoryBusiness,
+		FileName:        "cat_gold.pb",
+		FileSHA256:      "cat_gold_sha256",
+		FileSize:        2,
+		IsActive:        true,
+		DescriptorBytes: []byte{0x0a, 0x00},
+	}
+	if err := db.Create(&schema).Error; err != nil {
+		t.Fatalf("create schema failed: %v", err)
+	}
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Run", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Stop", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "cat.v1.UnprotectedSvc", ProtoPackage: "cat.v1", ProtoService: "UnprotectedSvc", Operation: "Ping", IsActive: true}).Error
+
+	modID := mod.ID
+	svcProtected := models.ModuleService{ModuleID: &modID, ServiceName: "cat.v1.ProtectedSvc", ProtoServiceName: "cat.v1.ProtectedSvc", Source: "MANUAL"}
+	svcUnprotected := models.ModuleService{ModuleID: &modID, ServiceName: "cat.v1.UnprotectedSvc", ProtoServiceName: "cat.v1.UnprotectedSvc", Source: "MANUAL"}
+	svcUnclaimed := models.ModuleService{ServiceName: "cat.v1.UnclaimedSvc", Source: "CSG_DISCOVERED"}
+	_ = db.Create(&svcProtected).Error
+	_ = db.Create(&svcUnprotected).Error
+	_ = db.Create(&svcUnclaimed).Error
+
+	agt := models.Agent{Name: "Agt-Cat-Gold", Endpoint: "http://127.0.0.1:19402", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	_ = db.Create(&agt).Error
+	suite := models.GoldenSuite{Code: "GS-CAT-01", Name: "目录黄金套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	_ = db.Create(&suite).Error
+	_ = db.Create(&models.GoldenSuiteItem{SuiteID: suite.ID, OrderNo: 1, ServiceName: "cat.v1.ProtectedSvc", Operation: "Run", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}}).Error
+
+	task := models.ReplayTask{TaskNo: "T_CAT_01", Name: "CI 回归", TriggerSource: models.TriggerSourceCIGate, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultFailed}
+	_ = db.Create(&task).Error
+	_ = db.Create(&models.ReplayItem{TaskID: task.ID, SeqNo: 1, ServiceName: "cat.v1.ProtectedSvc", Operation: "Run", ResultStatus: models.ReplayResultFailed}).Error
+
+	// 校验聚合 helper 常数 SQL <= 2 且零 bytea 投影
+	var sqlCount int
+	var byteaHit bool
+	cbName := "test_catalog_gold_counter"
+	_ = db.Callback().Query().After("gorm:query").Register(cbName, func(tx *gorm.DB) {
+		sqlCount++
+		sqlLower := strings.ToLower(tx.Statement.SQL.String())
+		if strings.Contains(sqlLower, "raw_req_packet") || strings.Contains(sqlLower, "raw_rsp_packet") || strings.Contains(sqlLower, "raw_actual_packet") {
+			byteaHit = true
+		}
+	})
+	_, err := aggregateCatalogGoldenCoverage(context.Background(), db)
+	_ = db.Callback().Query().Remove(cbName)
+	if err != nil {
+		t.Fatalf("aggregateCatalogGoldenCoverage failed: %v", err)
+	}
+	if sqlCount > 2 || byteaHit {
+		t.Fatalf("覆盖率聚合违反性能红线: sqlCount=%d byteaHit=%v", sqlCount, byteaHit)
+	}
+
+	// 验证 UNPROTECTED_CLAIMED 筛选仅返回已认领且无黄金用例保护的服务
+	res, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{
+		GoldenFilter: "UNPROTECTED_CLAIMED",
+		Page:         1,
+		PageSize:     25,
+	}, 1, true)
+	if err != nil {
+		t.Fatalf("ListUnifiedCatalogServices failed: %v", err)
+	}
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].ServiceName != "cat.v1.UnprotectedSvc" {
+		t.Fatalf("UNPROTECTED_CLAIMED 期望仅命中 cat.v1.UnprotectedSvc，实际 %+v", res.Items)
+	}
+
+	// 验证全部目录返回覆盖率与最近回归态
+	allRes, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{Page: 1, PageSize: 25}, 1, true)
+	if err != nil {
+		t.Fatalf("ListUnifiedCatalogServices all failed: %v", err)
+	}
+	var foundProtected bool
+	for _, it := range allRes.Items {
+		if it.ServiceName == "cat.v1.ProtectedSvc" {
+			foundProtected = true
+			if it.GoldenSuiteCount != 1 || it.GoldenItemCount != 1 || it.GoldenMethodCoverage != 0.5 || it.LatestRegressionStatus != models.ReplayResultFailed {
+				t.Fatalf("ProtectedSvc 黄金指标异常: %+v", it)
+			}
+		}
+	}
+	if !foundProtected {
+		t.Fatalf("未找到 cat.v1.ProtectedSvc")
 	}
 }

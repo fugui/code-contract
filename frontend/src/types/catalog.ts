@@ -42,7 +42,13 @@ export interface UnifiedServiceCatalogDTO {
   recent_traffic_count: number;
   radar_state: RadarState | string;
   radar_states?: string[];
+  golden_suite_count?: number;
+  golden_item_count?: number;
+  golden_method_coverage?: number;
+  latest_regression_status?: string;
 }
+
+export type CatalogGoldenFilter = 'UNPROTECTED_CLAIMED' | 'PROTECTED' | 'UNPROTECTED' | '';
 
 export interface CatalogServicesResponseDTO {
   radar: FiveStateRadarDTO;

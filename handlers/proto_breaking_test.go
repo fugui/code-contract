@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"code-contract/models"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"gorm.io/datatypes"
 )
 
 // buildAccountV1DescriptorBytes 构造 account v1 描述集 (AccountService.GetAccount)
@@ -337,6 +339,108 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 	r.ServeHTTP(resp, req)
 	if resp.Code != http.StatusOK || !bytes.Contains(resp.Body.Bytes(), []byte(`"acknowledged_count":1`)) {
 		t.Fatalf("batch-acknowledge 失败 (%d): %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestBreakingAudit_Reattribute_RBAC_AttributionFilter_AndBusinessTables(t *testing.T) {
+	tables := models.BusinessTableNames()
+	bceIdx, mrIdx := -1, -1
+	for i, name := range tables {
+		if name == (models.BreakingChangeEvent{}).TableName() {
+			bceIdx = i
+		}
+		if name == (models.MRCheckRun{}).TableName() {
+			mrIdx = i
+		}
+	}
+	if bceIdx == -1 || mrIdx == -1 || bceIdx >= mrIdx {
+		t.Fatalf("BusinessTableNames 必须包含 contract_breaking_change_events 且位于 contract_mr_check_runs 之前: bceIdx=%d mrIdx=%d", bceIdx, mrIdx)
+	}
+
+	r, db := setupRouterAndDB(t)
+	admin := createTestUserInDB(t, db, "admin_reattrib", config.AdminRole)
+	adminToken := generateTestJWT(t, admin)
+	viewer := createTestUserInDB(t, db, "viewer_reattrib", "viewer")
+	viewerToken := generateTestJWT(t, viewer)
+
+	s := models.ProtoSchema{
+		Name:            "reattrib_schema",
+		Version:         1,
+		Category:        models.ProtoCategoryBusiness,
+		SourceCommitSHA: "1234567890abcdef1234567890abcdef12345678",
+		FileName:        "reattrib.pb",
+		FileSHA256:      "1234567890abcdef1234567890abcdef12345678",
+		FileSize:        2,
+		DescriptorBytes: []byte{0x0a, 0x00},
+	}
+	if err := db.Create(&s).Error; err != nil {
+		t.Fatalf("create s: %v", err)
+	}
+	ev := models.BreakingChangeEvent{
+		Source:                 models.BreakingSourceManualActivate,
+		SchemaName:             "reattrib_schema",
+		ToSchemaID:             s.ID,
+		ToVersion:              1,
+		BreakingCount:          1,
+		BreakingRulesJSON:      datatypes.JSON(`[]`),
+		AffectedDependentsJSON: datatypes.JSON(`[]`),
+		Status:                 models.BreakingAuditStatusOpen,
+		FromCommitSHA:          "1234567890abcdef1234567890abcdef12345678",
+		ToCommitSHA:            "1234567890abcdef1234567890abcdef12345678",
+		AttributionStatus:      models.BreakingAttrUnattributed,
+	}
+	if err := db.Create(&ev).Error; err != nil {
+		t.Fatalf("create ev: %v", err)
+	}
+
+	// 普通用户调用 reattribute 返回 403
+	reqViewer := httptest.NewRequest(http.MethodPost, "/api/breaking-change-events/"+strconvFormat(ev.ID)+"/reattribute", nil)
+	reqViewer.Header.Set("Authorization", "Bearer "+viewerToken)
+	wViewer := httptest.NewRecorder()
+	r.ServeHTTP(wViewer, reqViewer)
+	if wViewer.Code != http.StatusForbidden {
+		t.Fatalf("普通用户 reattribute 期望 403，实际 %d", wViewer.Code)
+	}
+
+	// 管理员调用 reattribute 返回 200 且置 AttributedAt
+	reqAdmin := httptest.NewRequest(http.MethodPost, "/api/breaking-change-events/"+strconvFormat(ev.ID)+"/reattribute", nil)
+	reqAdmin.Header.Set("Authorization", "Bearer "+adminToken)
+	wAdmin := httptest.NewRecorder()
+	r.ServeHTTP(wAdmin, reqAdmin)
+	if wAdmin.Code != http.StatusOK {
+		t.Fatalf("管理员 reattribute 期望 200，实际 %d: %s", wAdmin.Code, wAdmin.Body.String())
+	}
+	var updated handlers.BreakingChangeEventDTO
+	_ = json.Unmarshal(wAdmin.Body.Bytes(), &updated)
+	if updated.AttributedAt == nil || updated.ToCommitSHA == "" {
+		t.Fatalf("期望更新 AttributedAt 与 ToCommitSHA，实际 %+v", updated)
+	}
+
+	// 按 attribution_status 过滤列表
+	reqList := httptest.NewRequest(http.MethodGet, "/api/breaking-change-events?attribution_status=UNATTRIBUTED", nil)
+	reqList.Header.Set("Authorization", "Bearer "+viewerToken)
+	wList := httptest.NewRecorder()
+	r.ServeHTTP(wList, reqList)
+	if wList.Code != http.StatusOK {
+		t.Fatalf("列表查询期望 200，实际 %d", wList.Code)
+	}
+	var listResp struct {
+		Items []handlers.BreakingChangeEventDTO `json:"items"`
+		Total int64                             `json:"total"`
+	}
+	_ = json.Unmarshal(wList.Body.Bytes(), &listResp)
+	if listResp.Total != 1 || len(listResp.Items) != 1 {
+		t.Fatalf("期望过滤命中 1 条 UNATTRIBUTED 事件，实际 %+v", listResp)
+	}
+
+	// 管理员批量 reattribute-batch
+	reqBatch := httptest.NewRequest(http.MethodPost, "/api/breaking-change-events/reattribute-batch", bytes.NewReader([]byte(fmt.Sprintf(`{"ids":[%d]}`, ev.ID))))
+	reqBatch.Header.Set("Content-Type", "application/json")
+	reqBatch.Header.Set("Authorization", "Bearer "+adminToken)
+	wBatch := httptest.NewRecorder()
+	r.ServeHTTP(wBatch, reqBatch)
+	if wBatch.Code != http.StatusOK {
+		t.Fatalf("reattribute-batch 期望 200，实际 %d: %s", wBatch.Code, wBatch.Body.String())
 	}
 }
 

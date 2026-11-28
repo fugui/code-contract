@@ -146,4 +146,40 @@ describe('DashboardWorkbenchPage Test Suite', () => {
   it('TC-DASH-02 (F-24): 静态治理合规卡片独立渲染且不改动 40+30+30 主健康分总分', () => {
     testDashboard_F24_RendersStaticComplianceCardWithoutAlteringMainScore();
   });
+
+  it('TC-DASH-03 (ADR-32): 零评估时显示暂无评估与未验证满分标记，并展示黄金套件服务覆盖率', () => {
+    const zeroEvalOverview: DashboardOverviewDTO = {
+      ...mockOverview,
+      health_score: {
+        ...mockOverview.health_score,
+        total: 100,
+        grade: 'EXCELLENT',
+        arch_sub_score: 40,
+        asset_sub_score: 30,
+        regression_sub_score: 30,
+        action_hints: ['近 30 天无黄金套件/CI 门禁权威回归评估，回归子分为未经验证的满分'],
+      },
+      regression_defense: {
+        gate_evaluations_30d: 0,
+        blocked_count_30d: 0,
+        pass_rate_30d: 1.0,
+        unhealthy_suite_processes_7d: 0,
+        has_evaluations_30d: false,
+        active_golden_suite_count: 2,
+        golden_covered_services: 3,
+        golden_service_coverage_ratio: 0.6,
+      },
+    };
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <DashboardWorkbenchPage initialData={zeroEvalOverview} initialSubsystems={[]} />
+      </MemoryRouter>
+    );
+    expect(html).toContain('暂无评估');
+    expect(html).toContain('未验证');
+    expect(html).toContain('黄金套件服务覆盖率');
+    expect(html).toContain('60.0%');
+    expect(html).toContain('3 / 2 套件');
+    expect(html).not.toContain('>100.0%<');
+  });
 });

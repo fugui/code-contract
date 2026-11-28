@@ -183,6 +183,18 @@ const MethodReferenceCard: React.FC<{
             {method.is_deprecated && (
               <span className="code-badge code-badge-danger">已废弃</span>
             )}
+            {method.latest_regression_status && (
+              <span
+                className={`code-badge ${
+                  method.latest_regression_status === 'PASS'
+                    ? 'code-badge-success'
+                    : 'code-badge-danger'
+                }`}
+                title="最近权威回归（黄金套件 / CI 门禁）执行态"
+              >
+                回归: {method.latest_regression_status}
+              </span>
+            )}
             {(method.client_streaming || method.server_streaming) && (
               <span className="code-badge code-badge-purple">
                 {formatStreamMode(method.client_streaming, method.server_streaming)}
@@ -443,6 +455,27 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
           )}
           <span className="pdoc-pill">来源：{detail.source_type || 'UPLOAD_PB'}</span>
           <span className="pdoc-pill">方法数：{detail.methods.length}</span>
+          {detail.golden_coverage && (
+            <>
+              <span className="pdoc-pill" data-testid="pdoc-golden-coverage-pill">
+                黄金覆盖 {detail.golden_coverage.covered_method_count}/{detail.golden_coverage.total_method_count}
+              </span>
+              <span className="pdoc-pill">
+                活跃套件 {detail.golden_coverage.active_suite_count}
+              </span>
+              <span
+                className={`code-badge ${
+                  detail.golden_coverage.latest_regression_status === 'PASS'
+                    ? 'code-badge-success'
+                    : detail.golden_coverage.latest_regression_status
+                      ? 'code-badge-danger'
+                      : 'code-badge-neutral'
+                }`}
+              >
+                最近权威回归: {detail.golden_coverage.latest_regression_status || '暂无'}
+              </span>
+            </>
+          )}
         </div>
 
         {/* 契约使用与生态联动栏（架构对齐 & 流量核验快捷入口） */}

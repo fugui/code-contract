@@ -188,9 +188,33 @@ type DecodedFrameResult struct {
 
 // Registry 线程安全无锁 Protobuf 描述集与动态解码中心
 type Registry struct {
-	db       *gorm.DB
-	compiled atomic.Pointer[CompiledRegistry]
-	reloadMu sync.Mutex
+	db                   *gorm.DB
+	compiled             atomic.Pointer[CompiledRegistry]
+	reloadMu             sync.Mutex
+	breakingHookMu       sync.RWMutex
+	breakingObservedHook func(SchemaBreakingObservation)
+}
+
+// SetBreakingObservedHook 注册破坏性变更事件事务提交后的异步回调钩子（用于触发 MR 溯源归因等后置处理）。
+func (r *Registry) SetBreakingObservedHook(fn func(SchemaBreakingObservation)) {
+	if r == nil {
+		return
+	}
+	r.breakingHookMu.Lock()
+	r.breakingObservedHook = fn
+	r.breakingHookMu.Unlock()
+}
+
+func (r *Registry) notifyBreakingObserved(obs SchemaBreakingObservation) {
+	if r == nil {
+		return
+	}
+	r.breakingHookMu.RLock()
+	fn := r.breakingObservedHook
+	r.breakingHookMu.RUnlock()
+	if fn != nil {
+		fn(obs)
+	}
 }
 
 // NewRegistry 构造解码器实例并预热编译所有处于激活态的 Schema
@@ -1116,8 +1140,11 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 
 	if in.AutoActivate {
 		_ = r.Reload()
-		if observedBreaking != nil && in.BreakingAudit != nil && in.BreakingAudit.OnObserved != nil {
-			in.BreakingAudit.OnObserved(*observedBreaking)
+		if observedBreaking != nil {
+			if in.BreakingAudit != nil && in.BreakingAudit.OnObserved != nil {
+				in.BreakingAudit.OnObserved(*observedBreaking)
+			}
+			r.notifyBreakingObserved(*observedBreaking)
 		}
 	}
 
@@ -1354,10 +1381,11 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 	if !skipReload {
 		_ = r.Reload()
 	}
-	if auditCtx != nil && auditCtx.OnObserved != nil {
-		for _, obs := range observations {
+	for _, obs := range observations {
+		if auditCtx != nil && auditCtx.OnObserved != nil {
 			auditCtx.OnObserved(obs)
 		}
+		r.notifyBreakingObserved(obs)
 	}
 	return activatedSchemas, totalActiveOps, nil
 }

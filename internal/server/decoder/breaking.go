@@ -1039,10 +1039,12 @@ func persistBreakingChangeObservation(
 
 	var fromID *uint64
 	var fromVer int
+	var fromCommitSHA string
 	if active != nil && active.ID > 0 {
 		idCopy := active.ID
 		fromID = &idCopy
 		fromVer = active.Version
+		fromCommitSHA = strings.TrimSpace(active.SourceCommitSHA)
 	}
 
 	ev := models.BreakingChangeEvent{
@@ -1056,6 +1058,9 @@ func persistBreakingChangeObservation(
 		FromVersion:            fromVer,
 		ToSchemaID:             target.ID,
 		ToVersion:              target.Version,
+		FromCommitSHA:          fromCommitSHA,
+		ToCommitSHA:            strings.TrimSpace(target.SourceCommitSHA),
+		AttributionStatus:      models.BreakingAttrUnattributed,
 		BreakingCount:          len(violations),
 		AffectedCount:          len(affected),
 		BreakingRulesJSON:      rulesBytes,

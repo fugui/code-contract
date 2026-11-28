@@ -56,6 +56,14 @@ const openEvent: BreakingChangeEventDTO = {
   to_version: 3,
   breaking_count: 1,
   affected_count: 1,
+  from_commit_sha: '11111111aaaaaaa',
+  to_commit_sha: '22222222bbbbbbb',
+  attribution_status: 'MR_OVERRIDDEN',
+  attribution_summary: 'Squash 提交引用 !77 对应 MR_GATE 经管理员豁免合入',
+  attributed_at: '2026-11-28T06:31:00Z',
+  primary_mr_run_id: 7701,
+  primary_mr_iid: 77,
+  related_mr_run_ids: [7701],
   breaking_rules: [
     {
       rule: 'TYPE_INCOMPATIBLE',
@@ -134,6 +142,10 @@ describe('BreakingAuditWorkbenchPane & ProtoGovernanceWorkbenchPage Suite', () =
     expect(html).toContain('sut-order');
     expect(html).toContain('ack-breaking-audit-11');
     expect(html).toContain('confirm-ack-breaking-audit-btn');
+    expect(html).toContain('经 MR 豁免合入');
+    expect(html).toContain('11111111..22222222');
+    expect(html).toContain('/proto-governance?gov_tab=mr-gates&amp;runId=7701');
+    expect(html).toContain('reattribute-breaking-audit-11');
   });
 
   it('hides admin acknowledge actions when rendered for non-admin users', () => {
