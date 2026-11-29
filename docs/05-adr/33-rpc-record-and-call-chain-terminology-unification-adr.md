@@ -1,9 +1,9 @@
 # ADR-33：业务术语正名——以「RPC 记录 (RpcRecord)」与「调用链」取代「流量」与「事务」的全仓统一决策
 
 - **文档编号**：`33-rpc-record-and-call-chain-terminology-unification-adr.md`
-- **文档版本**：v1.0.0
+- **文档版本**：v1.1.0
 - **日期**：`2026-11-29`
-- **状态**：✅ 已采纳（Accepted —— 方案定稿与影响面冻结，按 §6 在里程碑 `M50` 一次性实施）
+- **状态**：✅ 已实施（Implemented —— `M50` 全量交付，五道归零门禁与本地清库重建全部通过）
 - **关联与演进**：
   - 演进 [`ADR-04`](./04-traffic-storage-partitioning-and-relational-normalization.md)（`contract_traffic_records` 分区表命名）、[`ADR-07`](./07-console-ia-restructuring-and-workflow-workbench-adr.md) / [`ADR-30`](./30-contract-library-and-three-lines-ia-adr.md) / [`ADR-32`](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（菜单与五线主线命名）、[`ADR-12`](./12-packet-causality-call-tree-and-sequence-ux-adr.md) / [`ADR-13`](./13-traffic-debug-tree-metadata-hydration-and-ux-repair-adr.md)（事务调用树与时序泳道）、[`ADR-25`](./25-noise-service-filtering-and-traffic-denoising-adr.md)（「事务分析折叠」）；
   - 沿用 [`ADR-20`](./20-module-rebranding-code-traefik-to-code-contract-adr.md) 的「零现网包袱干净切换」与「历史文档冻结」原则；
@@ -287,4 +287,5 @@ make build && make clean
 ## 8. 变更记录 (Changelog)
 | 版本 | 日期 | 说明 |
 | :--- | :--- | :--- |
+| v1.1.0 | 2026-11-29 | **M50 实施归档**：全仓完成 `RpcRecord` / `CallChain` 术语正名、表/API/SSE/前端路由干净切换、本地库清库重建及 §6.3 五道验收门禁 |
 | v1.0.0 | 2026-11-29 | 初稿定稿：确立 L0/L1/L2/链路层四层术语模型、`RpcRecord` 与「调用链」命名、全维度映射、干净切换策略与 M50 残留归零门禁 |

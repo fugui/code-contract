@@ -3,8 +3,8 @@
 - **文档编号**：`01-feature-matrix.md`
 - **文档版本**：v2.33.0
 - **更新日期**：2026-11-29
-- **当前阶段**：阶段一：特性清单与边界明确（M1~M49 已全量交付，完成 `ADR-32` 五线飞轮与双闸门溯源闭环）
-- **状态**：M1~M49 已全量交付 (`✅ 已交付`)
+- **当前阶段**：阶段一：特性清单与边界明确（M1~M50 已全量交付，完成 `ADR-32` 五线飞轮与 `ADR-33` 业务术语正名）
+- **状态**：M1~M50 已全量交付 (`✅ 已交付`)
 - **系统理念**：[《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》](./02-living-contract-philosophy.md)
 - **协议依据**：详见项目内置参考文档 [`docs/07-references/01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md)（v1.0.0）与 [`docs/07-references/02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)（`DRT_ReadLen / DRT_ReadNoCheckLen` 实证 ABI）、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)（v2.2.0）、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md)（v2.0.0）、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md)（v1.1.0，含读侧扩展）、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)（v1.1.0）、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-26`](../05-adr/26-shared-git-cache-and-subsystem-proto-tree-adr.md)（r4）、[`ADR-27`](../05-adr/27-proto-export-directory-and-normalization-governance-adr.md)、[`ADR-28`](../05-adr/28-uservice-normalization-pg-flattening-and-compile-closure-adr.md)、[`ADR-29`](../05-adr/29-proto-contract-pipeline-closure-and-ia-redesign-adr.md)（r4）、[`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 与 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 
@@ -12,7 +12,7 @@
 
 | 版本 | 日期 | 修订要点 |
 | :--- | :--- | :--- |
-| v2.33.0 | 2026-11-29 | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md) 同步全仓业务术语正名（`M50` 规划）**：L1 及以上语境统一为「RPC 记录 (`RpcRecord` / `contract_rpc_records`)」与「调用链 (`CallChain` / `/call-chains`)」，并移除过时路由重定向 |
+| v2.33.0 | 2026-11-29 | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md) 全量交付全仓业务术语正名（`M50` 已交付）**：L1 及以上语境统一为「RPC 记录 (`RpcRecord` / `contract_rpc_records`)」与「调用链 (`CallChain` / `/call-chains`)」，并移除过时路由重定向 |
 | v2.32.0 | 2026-11-29 | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 规划并冻结 `M47 ~ M49` 五线飞轮闭环基线**：新增 `F-56`（M47：因果链菜单校准、`/discovery` 空态双引导、`CI_GATE` 只读可见性、黄金用例 `service_name` 筛选与文档多样本切换）、`F-57`（M48：破坏性变更 `from/to_commit_sha` 抄录 + 七态异步 MR 归因溯源、契约库/目录黄金覆盖率 `O(1)` 零 `bytea` 聚合、大盘终态校准与零评估显性化）与 `F-58`（M49：表 #44 `contract_ci_gate_runs` 含 `RUNNING` 与全前置拦截态、主控重启对账、`/ci-gates` 控制台与 `/replay?task_id=` 穿透）；同步新增验收场景 `SC-35 ~ SC-37` |
 | v2.31.0 | 2026-11-28 | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）补齐 RPC 离线自愈重放生产就绪基线 (`D1`~`D5`, `P2-1`)**：新增 `F-55`（Agent 结构化 `ReplayItemDetail`/`MockTraceEvent` 与逐条状态判定、控制面 Fail-Closed 回收及禁止自降级回包、多段 `MsgTypeRspSeg` 聚合与断连重建、重放期探针 `ARMED` 门禁 `409 PROCESS_NOT_ARMED`、`ReplayTask`/`ReplayItem` 派生汇总字段与 `RediffTask` 异常保留、单包调试抽屉迁移 `arch_process_id` + 源/目标过程解耦及 `/discovery` 深链闭环）及端到端验收场景 `SC-34` |
 | v2.0.0 | 2026-10-27 | 重构为主控 + Agent 分离、架构拓扑驱动模型 |

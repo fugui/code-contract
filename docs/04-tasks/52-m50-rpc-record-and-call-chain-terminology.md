@@ -3,7 +3,7 @@
 - **里程碑编号**：`M50`
 - **对应 ADR**：[`ADR-33`（业务术语正名——以「RPC 记录 (RpcRecord)」与「调用链」取代「流量」与「事务」的全仓统一决策）](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)
 - **对应特性**：全仓术语正名治理（无新增 `F-xx` 特性编号，对应 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md) §6.3 门禁 1~5）
-- **状态**：`📋 规划中`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M49`（`✅ 已交付`）
 
 ---
