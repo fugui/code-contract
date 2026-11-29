@@ -1,6 +1,6 @@
 # CROS RPC + CSG 微服务仿真测试集群 (CROS RPC Benchmark Cluster)
 
-> 本工程是基于 [`code-contract/docs/07-references/01-cros-rpc-protocol-spec.md`](../docs/07-references/01-cros-rpc-protocol-spec.md) 与 [`ADR-21`](../docs/05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) 规范构建的分布式电商交易微服务系统，内置标准 DOPRA `dlink` CSG 控制面仿真器 (`csgserver`) 与 `RPCMonitorService` 查询口，专门作为 `code-contract` 双层自动发现、旁路流量录制、架构拓扑校验及三模渐进式重放仿真（`CLIENT_INJECT` / `PUB_STUB` / `MOCK_SERVER`）的标准靶场应用。
+> 本工程是基于 [`code-contract/docs/07-references/01-cros-rpc-protocol-spec.md`](../docs/07-references/01-cros-rpc-protocol-spec.md) 与 [`ADR-21`](../docs/05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) 规范构建的分布式电商交易微服务系统，内置标准 DOPRA `dlink` CSG 控制面仿真器 (`csgserver`) 与 `RPCMonitorService` 查询口，专门作为 `code-contract` 双层自动发现、旁路调用录制、架构拓扑校验及三模渐进式重放仿真（`CLIENT_INJECT` / `PUB_STUB` / `MOCK_SERVER`）的标准靶场应用。
 
 ---
 
@@ -122,8 +122,8 @@ make stop
 
 1. **CSG 双层自动发现与一键导入蓝图**：
    Agent 启动后自动探测本机 `csgserver (:31806)` 与 `RPCMonitorService (:31901)`；在 `/agents` 页面点击 **探测 CSG 现网拓扑** 即可看到 5 个服务实例及纯客户端 `client (listen_port=0)`，`contract_admin` 可一键导入生成 SSOT 架构蓝图。
-2. **无侵入流量旁路录制与 `DLNK` 控制面快照**：
-   启动对 `sut-order` 的录制，TUI 按 `[2]` 或 `[8]` 注入流量；Agent 同时捕获 `INGRESS/EGRESS` 报文与 `0x08 EVENT_CSG_OBSERVATION` 控制面快照。
+2. **无侵入调用旁路录制与 `DLNK` 控制面快照**：
+   启动对 `sut-order` 的录制，TUI 按 `[2]` 或 `[8]` 注入调用；Agent 同时捕获 `INGRESS/EGRESS` 报文与 `0x08 EVENT_CSG_OBSERVATION` 控制面快照。
 3. **三模渐进式离线重放仿真**：
    - **`CLIENT_INJECT`**：经 CSG 动态解析 `sut-order` 在线端点注入重放，即使进程重启换端口亦无需修改 SSOT 静态端口。
    - **`PUB_STUB`**：当下游在线时触发前置 `409 CSG_SERVICE_ALREADY_PUBLISHED` 防抢占拦截；停止下游 (`kill -9 $(pgrep -f 'backend-')`) 后发起 `PUB_STUB` 重放，Agent 向 `csgserver` 注册本地 Mock Stub 端点并执行 `ullSNO` 自愈，`sut-order` 自动重解析完成全流程；重放结束后自动 `UNPUB` 零残留。
@@ -136,7 +136,7 @@ make stop
 在缺乏现网代码仓与真实 `.proto` 的开发环境下，可通过 `proto-sandbox` 一键在本地构建与 `ADR-26 / ADR-27 / ADR-28` 完全同构的多仓缓存与平台数据（复用本地 `config.yaml` 数据库与 `data/codes` 缓存，`CACHE_ONLY` 模式无远端网络依赖）。
 
 ### 5.1 沙箱仓库矩阵
-- **A 组（电商联动 6 仓）**：`sandbox-common-base` (`BASE_LIB`)、`sandbox-order-gateway` (`GATEWAY`)、`sandbox-account-svc`、`sandbox-inventory-svc`（`server/pg/proto/` + `strip_prefixes`）、`sandbox-payment-alipay`、`sandbox-payment-wechat`。编译激活后可直接替代静态 `demo.pb`，打通「Git 源码 → 活体文档 → 架构认领/多实现契约 → 实时流量解码」。
+- **A 组（电商联动 6 仓）**：`sandbox-common-base` (`BASE_LIB`)、`sandbox-order-gateway` (`GATEWAY`)、`sandbox-account-svc`、`sandbox-inventory-svc`（`server/pg/proto/` + `strip_prefixes`）、`sandbox-payment-alipay`、`sandbox-payment-wechat`。编译激活后可直接替代静态 `demo.pb`，打通「Git 源码 → 活体文档 → 架构认领/多实现契约 → 实时 RPC 解码」。
 - **B 组（现网病灶复刻 8 仓）**：`sandbox-fab-motion`（BOM/CRLF/C宏/缺 `syntax`/重复 `package`/`uService` DSL/块内裸 `import`/隐式 `VoidType`/`*TC` 非闭包）、`sandbox-fab-optics`（`extpg` & `pg.proto` 去 `/pg` 边界保护、`alpha/m1` 排除与 R3 主副本）、`sandbox-fab-sensor-copy`（等价与不等价 `symbol_diff` 冲突副本）、`sandbox-fab-broken`（Stage B `QUARANTINED`）、`sandbox-3m-legacy`（R0 `SBX-3M` 子系统排除）、`sandbox-no-proto-app`（大写 `PG/` 忽略、`NO_PROTO`）、`sandbox-unassigned-svc`（`_unassigned` 重定位）、`sandbox-missing-cache`（`NO_LOCAL_CACHE`）+ 共享基座 `sandbox-demo/shared-base/include`。
 
 ### 5.2 常用命令（在 `demo/` 目录执行）

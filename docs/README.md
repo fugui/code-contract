@@ -1,6 +1,6 @@
 # 架构与活体契约治理 (`code-contract`) 文档知识库 (Docs Hub)
 
-> **定位升级**：本项目已从纯技术视角的“业务流量录制工具”战略升维为**「基于真实流量的活体契约、架构一致性与防劣化自愈平台」**，围绕**「Git 仓 ➔ 契约库」、「现网发现 ➔ 架构对齐」、「现网采集 ➔ 事务分析」、「黄金用例 ➔ 回归重放」与「开发审计 ➔ MR 门禁」**五大能力主线构建完整闭环。  
+> **定位升级**：本项目已从纯技术视角的“业务调用录制工具”战略升维为**「基于真实 RPC 调用的活体契约、架构一致性与防劣化自愈平台」**，围绕**「Git 仓 ➔ 契约库」、「现网发现 ➔ 架构对齐」、「现网采集 ➔ 调用链分析」、「黄金用例 ➔ 回归重放」与「开发审计 ➔ MR 门禁」**五大能力主线构建完整闭环。  
 > **系统理念专文**：[《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》](./01-features/02-living-contract-philosophy.md)
 
 本项目严格采用 **SDD (Spec-Driven Development，规范驱动开发) + TDD (Test-Driven Development，测试驱动开发)** 模式，所有提示词资产、需求边界、系统架构、数据表模型、API 契约、TDD 任务拆解与运维验证手册均在此目录中进行统一版本化管理。
@@ -18,19 +18,19 @@ docs/
 │   ├── 04-tdd-implementation-prompt.md            # 阶段四：TDD 红-绿-重构编码实施与全链路交付验证提示词
 │   └── 05-e2e-browser-test-and-ux-review-goal-prompt.md # 阶段四/验收：微前端全链路端到端黑盒测试与产品交互体验走查 Goal 提示词
 ├── 01-features/     # 特性与需求边界：特性清单矩阵 (Feature Matrix)、系统理念文章、P0~P2 优先级与 Non-Goals
-│   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-58) 与验收场景 (SC-01~SC-37) (v2.32.0)
+│   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-58) 与验收场景 (SC-01~SC-37) (v2.33.0)
 │   └── 02-living-contract-philosophy.md           # 系统理念：《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》
 ├── 02-design/       # 系统技术架构 (SDD)：双子系统边界、数据面引擎、业务拓扑与数据模型
-│   ├── 01-system-architecture.md                  # 【总览篇】系统总体架构、6 组 15 项双模拓扑、五线映射、Discovery-First 与共享 Git 四阶段流水线 (v1.14.0)
-│   ├── 02-data-plane-and-cros-rpc-engine.md       # 【数据面篇】CROS RPC 协议栈、Agent eBPF 采集、结构化 ReplayResult/RspSeg 重放引擎与探针就绪守卫 (v1.11.0)
-│   ├── 03-architecture-elements-and-topology.md   # 【业务篇】架构元素建模 (SSOT)、L0/L1/L2 双态对齐、统一目录 (/proto-catalog) 五态雷达、黄金覆盖率与单层平铺拓扑 (v1.13.0)
-│   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、6 组 15 项主线菜单、双闸门台账、七态 MR 溯源、Fail-Closed 重放编排与只读契约库 (v1.18.0)
-│   ├── 05-database-schema.md                      # 【数据模型篇】44 张核心 contract_* 业务表 + contract_settings 物理表 GORM 字典、分区并发索引与迁移顺序 (v1.13.0)
+│   ├── 01-system-architecture.md                  # 【总览篇】系统总体架构、6 组 15 项双模拓扑、五线映射、Discovery-First 与共享 Git 四阶段流水线 (v1.15.0)
+│   ├── 02-data-plane-and-cros-rpc-engine.md       # 【数据面篇】CROS RPC 协议栈、Agent eBPF 采集、结构化 ReplayResult/RspSeg 重放引擎与探针就绪守卫 (v1.12.0)
+│   ├── 03-architecture-elements-and-topology.md   # 【业务篇】架构元素建模 (SSOT)、L0/L1/L2 双态对齐、统一目录 (/proto-catalog) 五态雷达、黄金覆盖率与单层平铺拓扑 (v1.14.0)
+│   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、6 组 15 项主线菜单、双闸门台账、七态 MR 溯源、Fail-Closed 重放编排与只读契约库 (v1.19.0)
+│   ├── 05-database-schema.md                      # 【数据模型篇】44 张核心 contract_* 业务表 + contract_settings 物理表 GORM 字典、分区并发索引与迁移顺序 (v1.14.0)
 │   └── 06-agent-observability-and-self-healing-design.md # 【运维可观测与自愈篇】Agent 探针特权感知、体检诊断与全链路闭环自愈设计
 ├── 03-api/          # 接口与数据契约：RESTful / SSE API 签名、主从信道契约、RBAC 权限与审计规范
-│   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含 CI 门禁台账、破坏性七态溯源、重放诊断、现网发现与四阶段流水线）、主从 HTTP/WS 与已下线路由清单 (v1.14.0)
-├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~49 依赖拓扑、任务作战卡与自动化验收标准 (AC)
-│   ├── 01-roadmap.md                              # 【工程路线图】M1~M49 全量交付、DAG 拓扑、F-01~F-58 / SC-01~SC-37 覆盖矩阵与安全质量门禁 (v1.23.0)
+│   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含 CI 门禁台账、破坏性七态溯源、重放诊断、现网发现与四阶段流水线）、主从 HTTP/WS 与已下线路由清单 (v1.15.0)
+├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~50 依赖拓扑、任务作战卡与自动化验收标准 (AC)
+│   ├── 01-roadmap.md                              # 【工程路线图】M1~M50 全量交付、DAG 拓扑、F-01~F-58 / SC-01~SC-37 覆盖矩阵与安全质量门禁 (v1.24.0)
 │   ├── 02-m1-crosrpc-and-domain-models.md         # 【M1 作战卡】协议栈 (pkg/crosrpc)、信封协议与 13 张表/分区管理器
 │   ├── 03-m2-arch-proto-and-agent-control.md      # 【M2 作战卡】三级架构元素、.pb 动态编解码与公私域 Agent 排他租约管控
 │   ├── 04-m3-agent-dataplane-ebpf-and-replay.md   # 【M3 作战卡】数据面 Agent 信道、cilium/ebpf 采集与零 .pb 二进制自愈重放
@@ -43,9 +43,9 @@ docs/
 │   ├── 11-m10-arch-process-blueprint-and-premount-workflow.md        # 【M10 作战卡】架构物理进程蓝图解耦、Agent 1:1 挂载覆盖与 eBPF 默认自动预挂待命工作流
 │   ├── 12-m11-enhanced-proto-schema-asset-management.md              # 【M11 作战卡】增强 Protobuf 描述集资产管理、跨集依赖闭包解析与双模契约工作台
 │   ├── 13-m12-bidirectional-capture-and-agent-recording-ux.md        # 【M12 作战卡】单进程开箱即用出入站双录、数据面链路修复与双工作台协同录制体验优化
-│   ├── 14-m13-packet-causality-call-tree-and-sequence-workbench.md   # 【M13 作战卡】报文时序因果树、内联甘特瀑布、全链路时序泳道与事务闭包重放
+│   ├── 14-m13-packet-causality-call-tree-and-sequence-workbench.md   # 【M13 作战卡】报文时序因果树、内联甘特瀑布、全链路时序泳道与调用链闭包重放
 │   ├── 15-m14-governance-dashboard-and-ia-restructuring.md           # 【M14 作战卡】平台级契约治理全景大盘、三维封顶健康指数与信息架构升维
-│   ├── 16-m15-golden-contract-suites-and-curation-workbench.md       # 【M15 作战卡】黄金契约套件自包含快照库、双源重放解耦与事务固化工作台
+│   ├── 16-m15-golden-contract-suites-and-curation-workbench.md       # 【M15 作战卡】黄金契约套件自包含快照库、双源重放解耦与调用链固化工作台
 │   ├── 17-m16-design-time-breaking-change-radar.md                   # 【M16 作战卡】设计态契约破坏性变更阻断雷达、下游血缘推导与回滚逃生舱
 │   ├── 18-m17-ci-cd-quality-gate-and-automated-enforcement.md        # 【M17 作战卡】CI/CD 自动化强阻断质量门禁、实测边回传与排他锁有界排队
 │   ├── 19-m18-business-centric-packet-inspector-redesign.md          # 【M18 作战卡】面向业务视角的 RPC 报文透视与双模解剖抽屉重构
@@ -80,12 +80,13 @@ docs/
 │   ├── 48-m46-rpc-replay-production-readiness.md                    # 【M46 作战卡 | ✅ 已交付】RPC 离线自愈重放端到端生产就绪修复 (ADR-31)
 │   ├── 49-m47-flywheel-ux-and-golden-link-fixes.md                  # 【M47 作战卡 | ✅ 已交付】五线飞轮动线校准、CI_GATE 可见性与黄金样本联动修复 (ADR-32 P0)
 │   ├── 50-m48-breaking-mr-attribution-and-golden-nourishment.md     # 【M48 作战卡 | ✅ 已交付】破坏性变更七态异步 MR 溯源、黄金覆盖率反向滋养与大盘零评估校准 (ADR-32 P1)
-│   └── 51-m49-dual-gate-ci-console-and-e2e.md                       # 【M49 作战卡 | ✅ 已交付】双闸门台账 (contract_ci_gate_runs)、/ci-gates 控制台与 ADR-32 归档 (ADR-32 P2)
+│   ├── 51-m49-dual-gate-ci-console-and-e2e.md                       # 【M49 作战卡 | ✅ 已交付】双闸门台账 (contract_ci_gate_runs)、/ci-gates 控制台与 ADR-32 归档 (ADR-32 P2)
+│   └── 52-m50-rpc-record-and-call-chain-terminology.md              # 【M50 作战卡 | 📋 规划中】全仓业务术语正名：统一为「RPC 记录 (RpcRecord)」与「调用链」(ADR-33)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦
 │   ├── 03-control-plane-state-recovery-and-lease-reconciliation.md     # ADR-03：控制面状态自愈恢复、Agent 双向租约对账与孤儿探针防御
-│   ├── 04-traffic-storage-partitioning-and-relational-normalization.md # ADR-04：海量流量物理分区归档与核心关系规范化解耦
+│   ├── 04-traffic-storage-partitioning-and-relational-normalization.md # ADR-04：海量 RPC 记录物理分区归档与核心关系规范化解耦
 │   ├── 05-hierarchical-topology-canvas-redesign.md                     # ADR-05：分层复合架构拓扑画布重设计、去 Agent 物理建模与一致性比对融合
 │   ├── 06-proto-schema-repository-and-field-inspection-adr.md          # ADR-06：Protobuf 契约资产化治理、嵌套服务表重构与消息体字段树 Diff 忽略设计
 │   ├── 07-console-ia-restructuring-and-workflow-workbench-adr.md       # ADR-07：微前端控制台信息架构重组、“录制-调试-重放”高频工作流闭环与物理进程收口
@@ -93,8 +94,8 @@ docs/
 │   ├── 09-arch-process-ssot-and-ebpf-premount-standby-adr.md          # ADR-09：架构物理进程蓝图 SSOT 解耦、Agent 1:1 挂载覆盖与 eBPF 默认自动预挂待命架构
 │   ├── 10-enhanced-proto-schema-file-management-adr.md                # ADR-10：增强 Protobuf 描述集管理：多 .pb 资产台账、跨集依赖闭包解析与全局单一生效池
 │   ├── 11-single-process-bidirectional-capture-and-recording-ux-adr.md # ADR-11：单进程开箱即用出入站双向采集、数据面链路修复与双工作台协同录制体验优化
-│   ├── 12-packet-causality-call-tree-and-sequence-ux-adr.md            # ADR-12：报文时序因果树、内联甘特瀑布、全链路时序泳道与事务闭包重放架构决策
-│   ├── 13-traffic-debug-tree-metadata-hydration-and-ux-repair-adr.md   # ADR-13：独立流量调试台因果树元数据水合缺陷与链路展示降级修复决策
+│   ├── 12-packet-causality-call-tree-and-sequence-ux-adr.md            # ADR-12：报文时序因果树、内联甘特瀑布、全链路时序泳道与调用链闭包重放架构决策
+│   ├── 13-traffic-debug-tree-metadata-hydration-and-ux-repair-adr.md   # ADR-13：独立调用链分析台因果树元数据水合缺陷与链路展示降级修复决策
 │   ├── 14-governance-dashboard-golden-suite-and-ci-gate-adr.md        # ADR-14：契约治理全景大盘、黄金用例套件与 CI/CD 发布强阻断门禁架构决策
 │   ├── 15-scalable-topology-focus-and-layout-persistence-adr.md       # ADR-15：大规模架构拓扑渐进式下钻聚焦、多维降噪与双层混合布局持久化架构决策
 │   ├── 16-multi-implementation-service-contract-adr.md               # ADR-16：多实现服务契约（接口库定义 + 多进程实现 + 调度中心分发）建模与表达架构决策
@@ -106,7 +107,7 @@ docs/
 │   ├── 22-pluggable-transport-driver-and-mesh-capture-adr.md           # ADR-22：[已采纳] Agent 纯 Go 可插拔传输层架构 (pkg/transport) 与 dophi_mesh 采集➔TCP 重放跨传输闭环设计 (v2.0.0)
 │   ├── 23-dophi-mesh-uprobe-bypass-capture-adr.md                      # ADR-23：[已采纳] 基于内核 uprobe 的 dophi_mesh 数据面旁路观测工程实证与纯 Go 采集通道裁决 (v1.1.0)
 │   ├── 24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md # ADR-24：[已实施] 以「现网发现」为中心的活体契约工作流水线与物理/逻辑双态架构决策 (v1.1.0)
-│   ├── 25-noise-service-filtering-and-traffic-denoising-adr.md               # ADR-25：[已实施] 低关注/噪音服务全链路降噪治理（双源 SSOT + Agent 源头丢弃 + 事务分析折叠）
+│   ├── 25-noise-service-filtering-and-traffic-denoising-adr.md               # ADR-25：[已实施] 低关注/噪音服务全链路降噪治理（双源 SSOT + Agent 源头丢弃 + 调用链分析折叠）
 │   ├── 26-shared-git-cache-and-subsystem-proto-tree-adr.md                 # ADR-26：[Implemented / r4] 复用平台代码仓与共享宿主机 Git 缓存，构建「采集 → 清理整顿 → 解析 → 分仓编译」四段式跨仓 Proto 流水线与按子系统组织的只读聚合目录树
 │   ├── 27-proto-export-directory-and-normalization-governance-adr.md       # ADR-27：[Implemented] 500+ 平台仓全量零勾选同步、方案 A 导出后目录治理与 Stage B 清理整顿架构决策
 │   ├── 28-uservice-normalization-pg-flattening-and-compile-closure-adr.md  # ADR-28：[Implemented] 现网 uService 清洗转换、clean 目录去 /pg 扁平化与全池编译收敛架构决策 (R0~R8)
@@ -114,7 +115,7 @@ docs/
 │   ├── 30-contract-library-and-three-lines-ia-adr.md                       # ADR-30：[Implemented] 按「两条主线 + 独立开发 MR 合规线」重构契约菜单（6 组 14 项）及四阶段流水线工作台
 │   ├── 31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md      # ADR-31：[Implemented] RPC 离线自愈重放端到端代码审计、生产就绪修复决策与用户操作规范
 │   ├── 32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md  # ADR-32：[Implemented] 五线活体契约飞轮动线校准、双闸门可视拉通、破坏性变更 MR 溯源与黄金用例反向滋养架构决策
-│   └── 33-rpc-record-and-call-chain-terminology-unification-adr.md  # ADR-33：[Accepted] 业务术语正名——以「RPC 记录 (RpcRecord)」与「调用链」取代「流量」与「事务」的全仓统一决策（待 M50 实施）
+│   └── 33-rpc-record-and-call-chain-terminology-unification-adr.md  # ADR-33：[Accepted] 业务术语正名——全仓统一为「RPC 记录 (RpcRecord)」与「调用链」的架构决策（待 M50 实施）
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
 │   └── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告

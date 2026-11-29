@@ -1,17 +1,18 @@
 # 架构与活体契约治理 (`code-contract`) 管理面服务、微前端控制台与回归断言设计
 
 - **文档编号**：`04-control-plane-and-web-console.md`
-- **文档版本**：v1.18.0
+- **文档版本**：v1.19.0
 - **更新日期**：2026-11-29
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M46 已交付 (`✅ 已交付`)；同步 `ADR-32` (`M47 ~ M49`) 五线飞轮、双闸门台账、七态异步 MR 归因与反向滋养设计
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.32.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.14.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.11.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.13.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.15.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.14.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
-| **`v1.18.0`** | **`2026-11-29`** | **Architecture Team** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）更新管理面编排与控制台设计**：1. §4.1 校准「架构与契约对齐」和「流量核验与回归」菜单顺位，于 M49 将「开发合规」扩展为 6 组 15 项（新增 `/ci-gates`），并补充 `/discovery` 空态双引导、`/replay?trigger_source=&task_id=` 与 `/golden-suites?service_name=`；2. 新增 §4.20 详述 `CI_GATE` 只读可见性、`contract_ci_gate_runs` 全态落库与重启对账、`decoder.Registry` 事务后钩子 + `gitclient.BreakingAttributor`（`git log --first-parent -m` 兼容 Squash 与 Merge Commit）七态异步 MR 归因、`protodoc` 黄金覆盖率投影及大盘终态/零评估口径校准 |
+| **`v1.19.0`** | **2026-11-29** | **Architecture Team** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步控制面与前端术语正名**：保留期配置键统一为 `rpc_record_retention_days`、移除旧深链重定向并统一前端工作台目录/组件/路由为 `CallChainWorkbenchPage` (`/call-chains`) 与 `RpcRecordTable`，精确区分调用链与数据库事务 |
+| **`v1.18.0`** | **`2026-11-29`** | **Architecture Team** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）更新管理面编排与控制台设计**：1. §4.1 校准「架构与契约对齐」和「调用核验与回归」菜单顺位，于 M49 将「开发合规」扩展为 6 组 15 项（新增 `/ci-gates`），并补充 `/discovery` 空态双引导、`/replay?trigger_source=&task_id=` 与 `/golden-suites?service_name=`；2. 新增 §4.20 详述 `CI_GATE` 只读可见性、`contract_ci_gate_runs` 全态落库与重启对账、`decoder.Registry` 事务后钩子 + `gitclient.BreakingAttributor`（`git log --first-parent -m` 兼容 Squash 与 Merge Commit）七态异步 MR 归因、`protodoc` 黄金覆盖率投影及大盘终态/零评估口径校准 |
 | **`v1.17.0`** | **`2026-11-28`** | **Architecture Team** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）完善控制面重放编排与前端工作台契约 (`D2`/`D3`/`D4`)**：1. §1.3 新增 Fail-Closed 回收红线（严禁回退 `rec.RawRspPacket`/`item.ExpectedRspPacket` 自比较）、共享 `evaluateReplayItem` 管线（`ONEWAY` 跳过 Layer 1）、`ActualPayload` `.pb` 解码落库、`CANCELLED` 防并发覆盖守卫、`RediffTask` 合并 `ExtraIgnorePaths`/`MaskRulesJSON` 且保留 `TIMEOUT`/`MOCK_MISS`/`ERROR` 异常并更新 `MockTrace`、`SSEBroker` 推送 `replay.item_done`/`replay.completed` 与 `csg_exec` `409 Conflict` 结构化错误包；2. §4.1/§4.5/§4.6 升级 `SinglePacketReplayDrawer` 迁移至 `arch_process_id` + `csg_strategy` + `/api/replay-tasks/:id` 轮询闭环，解耦 `ReplayTaskCreatorModal` 源/目标过程选择并联动 `/discovery` 就绪检查与 `ReplayTaskTable`/`ReplayReportDrawer`/`HeaderAssertionCard` 精确计数展示 |
 | `v1.8.0` | `2026-11-11` | Architecture Team | 同步 ADR-16 (`v1.0.0`) 多实现服务契约及契约实现覆盖率 |
 | `v1.9.0` | `2026-11-13` | Architecture Team | 同步 [`ADR-17`](../05-adr/17-topology-single-layer-drilldown-and-layout-ux-adr.md) (`v1.0.0` / `M21`) 单层平铺下钻、4 组工具栏与智能连线 |
@@ -22,7 +23,7 @@
 | `v1.13.0` | `2026-11-18` | Architecture Team | **依据 [`ADR-21` (`v2.1.0`)](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (`M28`) 增补 CSG 控制面协同编排与前端工作台设计**：1. 更新 §1.2 录制期 `csg_snapshots` 固化、`EVENT_CSG_OBSERVATION` 接收与 §1.3 重放调度器四档 `csg_strategy`（`PASSTHROUGH`/`CLIENT_INJECT`/`PUB_STUB`/`MOCK_SERVER`）及 `CSGSandboxReport` 门禁订阅核验；2. 更新 §2.1 `decoder.Registry` 加载 `ModuleService.proto_service_name` 至 `ServiceAliases` 及 PID 后缀归一化解码；3. 新增 §4.11 `/agents` CSG 现网拓扑透视与一键蓝图导入抽屉 & `/replay` 四档 CSG 仿真策略选择器完整 TypeScript 契约 |
 | `v1.14.0` | `2026-11-19` | Architecture Team | **依据 [`ADR-22` (`v2.0.0`)](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md) 与 [`ADR-23` (`v1.1.0`)](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md) (`M29`) 同步多传输协议解析与跨传输重放控制面设计**：1. 更新 §1.2 `ExchangeAssembler` 通过 `resolveTransportProto(env.TransportProto, comm.TransportProto)` 零 DDL 迁移落盘 `transport_proto = 1 \| 4`；2. 更新 §1.3 重放调度器对 Mesh 录制批次经 `MOCK_SERVER` / `PUB_STUB` 改道 TCP 无缝放行；3. 更新 §4.3 `CommHeadAnatomyDTO` 精确映射 `4 -> "RPC_TRANSPORT_MESH"` (`"CSE.TCP" + MESH(4)`) 与 §4.11 `HandshakeResp.transport_drivers` 驱动能力展示 |
 | **`v1.15.0`** | `2026-11-25` | Architecture Team | **依据 [`ADR-24` (`v1.1.0`)](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (`M30a ~ M32`) 增补现网发现引擎、控制台 IA 与渐进治理设计** |
-| **`v1.16.0`** | **`2026-11-28`** | **Architecture Team** | **同步 `M30a~M45` 全量交付及 [`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md) / [`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md) 演进**：1. 更新 §4.1 菜单矩阵为当前 **6 组 14 项**（`全局概览` · `契约库与构建` · `架构与契约对齐` · `流量核验与回归` · `开发合规` · `系统与环境`）；2. 新增 §4.19 阐述六组十四项主线 IA、契约库三视图与双视图目录树/图谱优化、`ADR-25` 降噪视图及 `/proto-governance?gov_tab=breaking-audit` 非阻断破坏性变更审计台 |
+| **`v1.16.0`** | **`2026-11-28`** | **Architecture Team** | **同步 `M30a~M45` 全量交付及 [`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md) / [`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md) 演进**：1. 更新 §4.1 菜单矩阵为当前 **6 组 14 项**（`全局概览` · `契约库与构建` · `架构与契约对齐` · `调用核验与回归` · `开发合规` · `系统与环境`）；2. 新增 §4.19 阐述六组十四项主线 IA、契约库三视图与双视图目录树/图谱优化、`ADR-25` 降噪视图及 `/proto-governance?gov_tab=breaking-audit` 非阻断破坏性变更审计台 |
 
 ---
 
@@ -35,7 +36,7 @@ flowchart TB
         H_Proto["Proto 编译 / 文档 / 源码 API"]
         H_Git["Git 同步 / MR Webhook / 规则 API"]
         H_Agent["Agent 纳管 API"]
-        H_Rec["录制与流量查询 API"]
+        H_Rec["录制与 RPC 记录查询 API"]
         H_Replay["重放与 Diff 报告 API"]
         H_Notif["持久化通知中心 API"]
         H_SSE["SSE 实时推送 (/api/events)"]
@@ -109,7 +110,7 @@ flowchart LR
         BatchDB["微批聚合器 (200 行 或 200ms CreateInBatches)"]
     end
 
-    PG[("PostgreSQL contract_traffic_records (raw_req_packet + raw_rsp_packet + payload_json)")]
+    PG[("PostgreSQL contract_rpc_records (raw_req_packet + raw_rsp_packet + payload_json)")]
     Browser["前端监控台 (/api/events SSE)"]
 
     Ag1 --> LeaseChk
@@ -117,7 +118,7 @@ flowchart LR
     LeaseChk --> FastHead
     FastHead -- "非阻塞扇出 (满载跳跃预览)" --> SSEBus --> Browser
     FastHead -- "有界队列投递" --> Shard --> PairWin --> Decode --> BatchDB --> PG
-    BatchDB -. "补推 traffic.persisted 绑定正式 record_id" .-> SSEBus
+    BatchDB -. "补推 rpc_record.persisted 绑定正式 record_id" .-> SSEBus
 ```
 
 1. **周期心跳、Single-Flight 自动预挂补齐 (`Auto-Rearm`)、离线熔断与悬空租约自愈**：
@@ -131,7 +132,7 @@ flowchart LR
 ### 1.2 预挂就绪零重启录制编排与无损+结构化双模落盘流水线 (`recorder.Orchestrator`)
 
 1. **多进程排他租约获取、有序采集闸门、CSG 控制面快照捕获与停录不断连**：
-   - 校验发起人对所选 `target_process_ids` 所属环境 Agent 的访问权（普通用户可组合本人 `PRIVATE` Agent 与当前空闲的任意 `SHARED` 环境 Agent），固化 `process_snapshots` 进程蓝图快照（解耦日后卸载挂载实例）与 `endpoint_snapshots` 下游端点映射快照（`[{endpoint, arch_process_id, source}]`，供多实现服务契约 `EGRESS` 流量历史幂等定位目的实现模块，[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md)），**并在启用 CSG 发现的环境中于开录前抓取首版 CSG 服务/实例快照初始化 `csg_snapshots`**；按 `agent_id` 升序调用 `AcquireAgentLeases` 原子加锁（冲突立即返回 `409 Conflict` 及持锁人信息）；
+   - 校验发起人对所选 `target_process_ids` 所属环境 Agent 的访问权（普通用户可组合本人 `PRIVATE` Agent 与当前空闲的任意 `SHARED` 环境 Agent），固化 `process_snapshots` 进程蓝图快照（解耦日后卸载挂载实例）与 `endpoint_snapshots` 下游端点映射快照（`[{endpoint, arch_process_id, source}]`，供多实现服务契约 `EGRESS` 调用历史幂等定位目的实现模块，[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md)），**并在启用 CSG 发现的环境中于开录前抓取首版 CSG 服务/实例快照初始化 `csg_snapshots`**；按 `agent_id` 升序调用 `AcquireAgentLeases` 原子加锁（冲突立即返回 `409 Conflict` 及持锁人信息）；
    - 并发调用各 Agent `PUT /agent/v1/monitors/sync` 下发 `[]ProcessMonitorSpec`（携带 `CSGServiceNames` 与 `CSGAddr`）：Agent 实时复检 `/proc/<pid>/fd` 后按序先注入 `activeSessionID` 并开启 `EgressProxy` `CAPTURING` 分帧（目标 PID 默认全出站透明代理；对首包匹配 `"DLNK"` 的连接旁路挂载 `csgdlink.Observer`，经 WebSocket 信封 `0x08 (EVENT_CSG_OBSERVATION)` 实时推送 `SUB`/`SUB_ACK`/`PUB`/`NOTIFY` 观测结果，由控制面幂等并入 `contract_recording_sessions.csg_snapshots`，**绝不干扰 `pkg/crosrpc.StreamFramer`**）、再预热存量已建立入站 FD 至 `ing_conn_map` 并动态挂载入站读写钩子（已 `ARMED` 进程 **0ms 零重启开录**，`DISARMED` 进程兜底临时挂载），将最新诊断写入 `contract_recording_sessions.process_diagnostics`；WebSocket 读取协程将真实采集 `agt.ID` 透传至 `ExchangeAssembler.Feed(agt.ID, env, payload)`（禁止硬编码 `agent_id = 1`）；
    - 录制正常结束或触发上限时，严格调用 **`POST /agent/v1/monitors/{sessionId}/stop`**（携带路径参数 `sessionId`）：Agent 先卸载入站读写钩子 -> `200ms` 在途应答排空 -> 卸载 `csgdlink.Observer` 并将 `EgressProxy` 拨回 `PASSTHROUGH` 并清零 `activeSessionID`（**不断开业务 TCP 长连接**） -> 发送 `EVENT_SESSION_DRAINED` 并释放本地 `RECORDING` 租约，主控在统一收尾函数中原子释放全部 DB 租约。
 2. **双阈值自动停录守卫**：
@@ -148,20 +149,20 @@ flowchart LR
        - 若收到 Agent 投递的 `EVENT_CONN_CLOSED` 连接关闭事件，立即刷空该连接的所有挂起请求，置为 `exchange_type = 'REQ_ONLY'` 落盘；
        - 连接中途切入捕获到的无头孤立应答以 `exchange_type = 'RSP_ORPHAN'` 落盘（`raw_req_packet = nil`）；连接管理帧以 `exchange_type = 'MNG'` 归档；
        - 每个 Worker 设立最大 `10000` 条挂起请求预算，防止慢连接恶意泄漏内存；
-   - **多传输底座协议解析与零 DDL 迁移归档（`ADR-22 v2.0 D3`）**：`ExchangeAssembler` 在 `processFrame` 与 `buildSingleRecord` 中执行 `resolveTransportProto(env.TransportProto, comm.TransportProto)`（优先取 56B 信封偏移 `26` 的 `TransportProto`，为 `0` 时回退 `comm.TransportProto`，仍为 `0` 缺省 `1 = TCP`），直接写入既有列 `contract_traffic_records.transport_proto`（`1 = TCP`、`4 = MESH`），全链路解码、因果树与拓扑一致性比对 100% 传输无关；
+   - **多传输底座协议解析与零 DDL 迁移归档（`ADR-22 v2.0 D3`）**：`ExchangeAssembler` 在 `processFrame` 与 `buildSingleRecord` 中执行 `resolveTransportProto(env.TransportProto, comm.TransportProto)`（优先取 56B 信封偏移 `26` 的 `TransportProto`，为 `0` 时回退 `comm.TransportProto`，仍为 `0` 缺省 `1 = TCP`），直接写入既有列 `contract_rpc_records.transport_proto`（`1 = TCP`、`4 = MESH`），全链路解码、因果树与拓扑一致性比对 100% 传输无关；
    - **微批写入**：每凑满 `200` 条往返记录或每 `200ms` 触发一次 GORM `CreateInBatches` 分区表写入。
 
 ### 1.3 跨 Agent 同构重放调度器、CSG 三模策略编排与多请求明细持久化 (`diff.ReplayScheduler`)
 
 1. **权限、快照解耦同构兼容性、就绪硬门禁、CSG 策略适配与排他租约校验**：
    - 校验选定的 `INGRESS` 往返记录均属于同一 `session_id` 与同一源进程 `source_process_id`，且 `is_replayable == true`（`raw_req_packet` 非空且未被 4MB 截断）；
-   - 调用基于 `session.ProcessSnapshots` 与统一 `ContractResolver` 解耦的 `topology.ValidateReplayProcessCompatibility`（即使源环境 Agent 日后已卸载原挂载实例亦不受阻碍；针对多实现服务契约的 `INGRESS` 流量，按录制时源进程快照 `sourceSnap` 中承载的具体实现模块 `M_impl` 核验目标进程同构性，[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md)），校验发起人对录制素材与目标进程 `target_process_id` 所属环境 Agent 的权限及模块同构性（**当 `csg_strategy == CLIENT_INJECT` 时允许目标 `listen_port == 0` 动态寻址；`PASSTHROUGH` 等静态端口模式仍要求 `listen_port > 0`**）；
+   - 调用基于 `session.ProcessSnapshots` 与统一 `ContractResolver` 解耦的 `topology.ValidateReplayProcessCompatibility`（即使源环境 Agent 日后已卸载原挂载实例亦不受阻碍；针对多实现服务契约的 `INGRESS` 调用，按录制时源进程快照 `sourceSnap` 中承载的具体实现模块 `M_impl` 核验目标进程同构性，[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md)），校验发起人对录制素材与目标进程 `target_process_id` 所属环境 Agent 的权限及模块同构性（**当 `csg_strategy == CLIENT_INJECT` 时允许目标 `listen_port == 0` 动态寻址；`PASSTHROUGH` 等静态端口模式仍要求 `listen_port > 0`**）；
    - **CSG 仿真策略校验与跨传输 (`Mesh ➔ TCP`) 快照装配（`ADR-21` / `ADR-22 v2.0 D5`）**：校验入参 `csg_strategy ∈ {PASSTHROUGH, CLIENT_INJECT, PUB_STUB, MOCK_SERVER}`（空值默认 `PASSTHROUGH`），持久写入 `contract_replay_tasks.csg_strategy`；从录制会话 `session.CSGSnapshots`（或黄金套件明细 `item.CSGSnapshots`）读取固化快照列表填入 `ExecuteReplayReq.CSGSnapshots` 与可选 `CSGAddr`；对于录制自 `dophi_mesh`（`transport_proto = 4`）的资产，主控原样下发二进制录制帧（不改动原始数据库记录），由 Agent 侧 `MockCSGServer` 改写 `dophi_mesh:// -> tcp://` 放行并在 `ReplayExecutor` / `HealResponseFrames` TCP 发送副本中原地将 `ucProtocol (4 -> 1)` 归一化，回收后 `DiffLayer1Header`（对 `ucProtocol` 传输层差异不判错，仅比对 `MsgType`、`StatusCode`、`RspMsgNo` 与 Payload）自动完成跨传输回归比对；若 Agent 预检返回 `CSG_SERVICE_ALREADY_PUBLISHED`，主控原子释放租约并映射为 **`409 Conflict`** 透传；仅当 `CLIENT_INJECT` 遇现网目标仅发布纯 `dophi_mesh://` 且无 TCP 监听返回 `CSG_DATAPLANE_MESH_UNSUPPORTED` 时，映射为 **`422 Unprocessable Entity`** 明确提示切换 `MOCK_SERVER`；
    - **重放零外泄前置硬门禁与历史 `EGRESS` 端点自动并集（[`ADR-11`](../05-adr/11-single-process-bidirectional-capture-and-recording-ux-adr.md) & [`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md)）**：主控自动取「`CompileProcessDownstreams(target)` 静态推导下游端点（含展开 `DISPATCH` 多实现契约的全部实现进程端点并标记 `dst_tag = ArchProcess.Code`）$\cup$ 源录制批次中该源进程实测捕获的全部 `EGRESS` 记录 `DstAddr (IP:Port)`」合并写入 `ExecuteReplayReq.ProcessSpec.Downstreams`（附带 `CSGServiceNames`）；实时核验目标进程就绪态（若处于 `WAITING_PROC` 或非豁免模式下持有指向 Mock 端点集的 `NEED_RECONNECT` 直连，**拒绝启动返 `409 Conflict`**）；
    - 对目标进程所属 Agent 获取 `REPLAY` 排他租约（冲突立即返回 `409 Conflict`）。
 2. **重放生命周期状态机、CSG 三模协同与 `CSGSandboxReport` 回收**：
    - **状态机流转**：`PENDING` -> `RUNNING`（Agent 根据 `CSGStrategy` 执行：`PASSTHROUGH` 直连 `ListenPort` + `REPLAY_MOCK`；`CLIENT_INJECT` 通过 `csgdlink.Sub` 解析最新 `tcp://ipv4` 注入；`PUB_STUB` 前置 `Sub==0` 后注册本地 TCP Mock 桩并禁止 `GET_BIND_ADDR`；`MOCK_SERVER` 在 `REPLAY_MOCK` 下分流 `"DLNK"` 至内置 `MockCSGServer`） -> `COMPLETED / CANCELLED / FAILED`；
-   - **按 `RecordID` 因果子树组装 `ScopedEgressMocks` 与 `dst_tag` 多实现隔离（[`ADR-12`](../05-adr/12-packet-causality-call-tree-and-sequence-ux-adr.md) & [`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md)）**：从 `contract_traffic_records` 按 `req_captured_at_ns ASC, seq_no ASC, id ASC` 提取选定 `INGRESS` 记录组装 `IngressItems: []ReplayIngressItem{RecordID, RawReq}`，并调用 `callgraph.BuildReplayClosure` 切分专属 `ScopedEgressMocks[recordID]` 与 `GlobalFallbackMocks`（填充 `DstTag`），纯二进制下发 Agent；
+   - **按 `RecordID` 因果子树组装 `ScopedEgressMocks` 与 `dst_tag` 多实现隔离（[`ADR-12`](../05-adr/12-packet-causality-call-tree-and-sequence-ux-adr.md) & [`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md)）**：从 `contract_rpc_records` 按 `req_captured_at_ns ASC, seq_no ASC, id ASC` 提取选定 `INGRESS` 记录组装 `IngressItems: []ReplayIngressItem{RecordID, RawReq}`，并调用 `callgraph.BuildReplayClosure` 切分专属 `ScopedEgressMocks[recordID]` 与 `GlobalFallbackMocks`（填充 `DstTag`），纯二进制下发 Agent；
    - **双轨可靠回收与 `CSGSandboxReport` 审计持久化**：
      - 重放执行进度与结果通过 WebSocket `EVENT_REPLAY_ITEM_DONE` / `hub.SSEBroker.BroadcastReplayItemDone` (`replay.item_done`) 与 `BroadcastReplayCompleted` (`replay.completed`) 实时推送至订阅 `/api/events` 的前端工作台（`hub.SSEBroker` 原生承载广播方法，严格遵守 `internal/server/diff` 不反向依赖 `handlers` 包的架构防腐边界），同时支持通过 `GET /agent/v1/replays/:taskId/result` 幂等拉取结构化 `Items` 与 `MockEvents`；
      - **Fail-Closed 回收与共享评估管线 (`D2` / `ADR-31`)**：主控优先读取 `ReplayTaskResultResp.Items`（向后兼容旧 `Details` JSON 数组）。**严禁在缺失 `actual_rsp_hex` 或响应切片为空时回退 `rec.RawRspPacket` / `item.ExpectedRspPacket` 执行“自比较伪绿”**——当目标 Agent 判定非 `ONEWAY` 入口条目的 `ActualRspHex` 缺失或分帧/解析失败时，强制 Fail-Closed 判定为 `ERROR`（`failed_layer = 1`）。录制批次重放、黄金套件重放与 `RediffTask` 统一收口于共享函数 `evaluateReplayItem`（`ONEWAY` 跳过 Layer 1，`ActualPayload` 解码持久化，`FailedLayer` 持久化，`lifecycle_state != 'CANCELLED'` 防并发覆写守卫，`csg_exec` `409 Conflict` 结构化错误包透传，`RediffTask` 合并 `ExtraIgnorePaths`/`MaskRulesJSON` 并保留 `TIMEOUT`/`MOCK_MISS`/`ERROR` 且刷新 `MockTrace`）；
@@ -172,13 +173,13 @@ flowchart LR
 
    $$\text{ERROR} \succ \text{TIMEOUT} \succ \text{MOCK\_MISS} \succ \text{FAILED} \succ \text{PASS}$$
 
-### 1.4 历史流量保留期自动清理器 (`recorder.RetentionCleaner`)
+### 1.4 历史RPC 记录保留期自动清理器 (`recorder.RetentionCleaner`)
 
-每 `6 小时` 巡检一次超过保留期（默认 `30 天`，配置项 `traffic.retention_days`）且非活跃状态的录制批次，按每批 `5000` 行分批删除关联流量记录与过期会话，避免长事务锁表，并通过 `commonAudit.Push` 写入一条系统级清理审计记录。
+每 `6 小时` 巡检一次超过保留期（默认 `30 天`，配置项 `rpc_record_retention_days`）且非活跃状态的录制批次，按每批 `5000` 行分批删除关联RPC 记录与过期会话，避免长事务锁表，并通过 `commonAudit.Push` 写入一条系统级清理审计记录。
 
 ### 1.5 DOTR 因果调用树、跨进程跳点缝合与数据流血缘引擎 (`internal/server/callgraph`, [`ADR-12`](../05-adr/12-packet-causality-call-tree-and-sequence-ux-adr.md))
 
-为支撑 `/debug` 默认「事务调用树 + 内联迷你甘特瀑布条」、交互式 UML 时序泳道图及有状态重放闭包预览，`internal/server/callgraph` 提供以下五大确定性纯算法能力：
+为支撑 `/call-chains` 默认「调用树 + 内联迷你甘特瀑布条」、交互式 UML 时序泳道图及有状态重放闭包预览，`internal/server/callgraph` 提供以下五大确定性纯算法能力：
 
 1. **批量架构水合与连接短编号消歧 (`HydrateRecordSummaries`)**：
    - 一次性批量加载批次涉及的 `Module` 字典与 `RecordingSession.ProcessSnapshots`（辅以存活 `Process` 表兜底），`O(1)` 回填每条记录的 `src_module_name`、`dst_module_name`、`process_name`、`arch_process_name` 及 `headers_json.meta.peer_proc_name`（来自同连接 `MNG.acProcName`）；
@@ -187,15 +188,15 @@ flowchart LR
    - 当同一录制批次纳管了上下游多个业务进程（$P_1 \rightarrow \text{EgressProxy} \rightarrow P_2$）时，`EgressProxy` 代拨会产生新客户端临时端口，导致 $P_1.\text{EGRESS}$ 与 $P_2.\text{INGRESS}$ 四元组不同；
    - **一级权威匹配 (`DOTR_EXACT`)**：在同一非空 `TraceID` 内，将满足 `i.Direction == INGRESS && i.ProcessID != e.ProcessID && (i.SpanID == e.SpanID || i.FatherSpanID == e.SpanID) && i.ServiceName == e.ServiceName && i.Operation == e.Operation` 且时间距离最近的单条未配对入站记录与出站记录 $e$ 双向缝合（记录 `linked_peer_record_id` 并估算单跳网络传输耗时 `net_hop_us = max(0, e.latency_us - i.latency_us)`）；
    - **二级指纹兜底 (`FINGERPRINT_INFERRED`)**：针对无 `TraceID` 报文，按 `(ServiceName, Operation, ReqPayloadSHA256, DstPort)` 相等且 `|i.ReqCapturedAtNs - e.ReqCapturedAtNs| <= 50ms` 缝合。
-3. **DOTR 主路径调用树构建、同层兄弟分类与甘特坐标归一化 (`BuildTransactionTrees`)**：
-   - **父子挂载与安全边界**：优先在同一 `TraceID` 内依据 `child.FatherSpanID == parent.SpanID`（兼容同进程内 `EGRESS` 继承入口 `INGRESS` 上下文）挂载子孙节点；无 `TraceID` 的孤儿 `EGRESS` 回退在同 `(session_id, process_id)` 内寻找满足 `[parent.ReqNs - 500μs, parent.RspNs + 500μs]` 的最内层入口 `INGRESS` 挂载（标记 `TEMPORAL_INFERRED`）；强制执行 `visited` 破环保护、最大树深 `max_depth = 16` 与单根事务返回子节点上限 `max_children = 200`；
-   - **兄弟时序关系与软错误标记**：同父节点下按发起序比较相邻子调用区间，自动标注 `PARALLEL`（重叠 `> 50μs`）、`COMPENSATION`（位于前序异常或 `biz_error` 之后且方法名匹配 `Cancel* / Release* / Rollback* / Refund* / Unlock* / Compensate* / Revert*`）与 `SEQUENTIAL`；以根事务 `[rootStartNs, rootEndNs]` 为基准计算每个节点的 `waterfall_offset_pct (0..100)`、`waterfall_width_pct (0.5..100)`、净自身执行耗时 `self_exec_us` 与 `is_critical_path`；
-   - **筛选保树语义**：当用户在 `/debug` 传入方法名、异常或关键字过滤命中深层子节点时，引擎自动保留其所属根事务及完整祖先链路（非命中兄弟可折叠或标记弱化），并严格以**根业务事务**为单位进行分页切片，确保同一事务绝不跨页割裂。
-4. **单事务参数数据流血缘提取 (`ExtractParameterLineage`)**：
-   - 面向单事务时序泳道接口按需触发（节点上限 `<= 200`，单 JSON 递归深度 `<= 6`、标量叶节点上限 `<= 500`）：遍历事务内按发起序排列的已解码 `payload_json.{req, rsp}`，当上游输入或前序子调用应答产出的非噪声标量值（关键标识字段 `*_id / *_no / *_code / *_key / *_token / sku*` 或长度 `>= 4` 的高熵字符串/业务长整型）在后续调用入参或最终入口出参中精确复现时，生成有向参数血缘边 `ParameterLineageEdgeDTO`。
-5. **跨事务有状态业务实体生命线与重放闭包诊断 (`BuildEntityChains` & `BuildReplayClosurePreview`)**：
-   - 基于批次各根事务 `headers_json.meta`（历史无 `meta` 小批次受控回退扫描顶层载荷）：当某根事务在 `rsp` 中首次产出某业务主键（`req` 未携带而 `rsp` 出现，如 `CreateOrder.rsp.order_id = "ORD_9981"`，角色 `PRODUCER`），后续根事务在 `req` 中携带同一键值（如 `GetOrderDetail / CancelOrder`，角色 `CONSUMER`），自动串联为跨事务实体生命线；
-   - 当用户对任一 `CONSUMER` 入口记录请求 `GET /api/traffic-records/:id/replay-closure` 时，除返回其专属 `ScopedEgressMocks` 预览清单外，自动附带前置 `PRODUCER`（及中间状态变更事务）有序依赖链与一键连带回放推荐 `recommended_record_ids`。
+3. **DOTR 主路径调用树构建、同层兄弟分类与甘特坐标归一化 (`BuildCallChains`)**：
+   - **父子挂载与安全边界**：优先在同一 `TraceID` 内依据 `child.FatherSpanID == parent.SpanID`（兼容同进程内 `EGRESS` 继承入口 `INGRESS` 上下文）挂载子孙节点；无 `TraceID` 的孤儿 `EGRESS` 回退在同 `(session_id, process_id)` 内寻找满足 `[parent.ReqNs - 500μs, parent.RspNs + 500μs]` 的最内层入口 `INGRESS` 挂载（标记 `TEMPORAL_INFERRED`）；强制执行 `visited` 破环保护、最大树深 `max_depth = 16` 与单根调用返回子节点上限 `max_children = 200`；
+   - **兄弟时序关系与软错误标记**：同父节点下按发起序比较相邻子调用区间，自动标注 `PARALLEL`（重叠 `> 50μs`）、`COMPENSATION`（位于前序异常或 `biz_error` 之后且方法名匹配 `Cancel* / Release* / Rollback* / Refund* / Unlock* / Compensate* / Revert*`）与 `SEQUENTIAL`；以根调用 `[rootStartNs, rootEndNs]` 为基准计算每个节点的 `waterfall_offset_pct (0..100)`、`waterfall_width_pct (0.5..100)`、净自身执行耗时 `self_exec_us` 与 `is_critical_path`；
+   - **筛选保树语义**：当用户在 `/call-chains` 传入方法名、异常或关键字过滤命中深层子节点时，引擎自动保留其所属根调用及完整祖先链路（非命中兄弟可折叠或标记弱化），并严格以**根调用**为单位进行分页切片，确保同一调用链绝不跨页割裂。
+4. **单条调用链参数数据流血缘提取 (`ExtractParameterLineage`)**：
+   - 面向单条调用链时序泳道接口按需触发（节点上限 `<= 200`，单 JSON 递归深度 `<= 6`、标量叶节点上限 `<= 500`）：遍历事务内按发起序排列的已解码 `payload_json.{req, rsp}`，当上游输入或前序子调用应答产出的非噪声标量值（关键标识字段 `*_id / *_no / *_code / *_key / *_token / sku*` 或长度 `>= 4` 的高熵字符串/业务长整型）在后续调用入参或最终入口出参中精确复现时，生成有向参数血缘边 `ParameterLineageEdgeDTO`。
+5. **跨调用链有状态业务实体生命线与重放闭包诊断 (`BuildEntityChains` & `BuildReplayClosurePreview`)**：
+   - 基于批次各根调用 `headers_json.meta`（历史无 `meta` 小批次受控回退扫描顶层载荷）：当某根调用在 `rsp` 中首次产出某业务主键（`req` 未携带而 `rsp` 出现，如 `CreateOrder.rsp.order_id = "ORD_9981"`，角色 `PRODUCER`），后续根调用在 `req` 中携带同一键值（如 `GetOrderDetail / CancelOrder`，角色 `CONSUMER`），自动串联为跨调用链实体生命线；
+   - 当用户对任一 `CONSUMER` 入口记录请求 `GET /api/rpc-records/:id/replay-closure` 时，除返回其专属 `ScopedEgressMocks` 预览清单外，自动附带前置 `PRODUCER`（及中间状态变更调用）有序依赖链与一键连带回放推荐 `recommended_record_ids`。
 
 ### 1.6 Git 无状态客户端、Monorepo `1:N` Bundle 对账与 MR 四合一虚拟目录树门禁 (`internal/server/gitclient`, `F-21` / `F-29` / `F-31` / M25~M26)
 
@@ -257,18 +258,18 @@ flowchart LR
 | `redactor.go` | M30a | `RedactionVersion = 1`：`cmdline` / 环境变量敏感参数规则（`password`, `passwd`, `token`, `secret`, `api_key`, `key=` 等）脱敏为 `***`，供快照落盘 `payload_json` 与前端展示共用 |
 | `snapshot_diff.go` | M30a | 计算规范化内容 SHA-256 `content_hash`（剔除 PID、动态端口数值、时间戳，对齐键为 `规范化进程键 + StripCSGPIDSuffix(service_name)`）；执行 `AUTO/SCHEDULED` 连续去重、每 `(agent_id, csg_addr)` FIFO 保留 `50` 条非置顶（`is_pinned` 上限 `20` 条）；提供同环境时间轴 Diff 与跨环境 Diff 引擎 |
 | `fingerprint.go` | M30b | 三阶进程身份解析（P1 `CmdPattern` ➔ P2 版本化 `identity_fingerprint` ➔ P3 低置信 `procName`）与版本滚动重算（算法细节见 [`03-architecture-elements-and-topology.md` §7.2](./03-architecture-elements-and-topology.md)） |
-| `enroll.go` | M30b | `POST /api/discovery/enroll` 单事务幂等观测纳管（`ScopeEnrollGuard`、`DISARMED` 缺省、`PROVISIONAL/CONFIRMED` 规则）与提交后 `.pb` 撮合 / `AUTO` 快照钩子 |
+| `enroll.go` | M30b | `POST /api/discovery/enroll` 单个数据库事务幂等观测纳管（`ScopeEnrollGuard`、`DISARMED` 缺省、`PROVISIONAL/CONFIRMED` 规则）与提交后 `.pb` 撮合 / `AUTO` 快照钩子 |
 | `reconciler.go` | M30b | `PhysicalReconciler` 周期巡检、共享 singleflight 探测、`ACTIVE ➔ STALE ➔ RETIRED` 状态衰减、Agent 离线冻结衰减与每日受限 GC |
 | `quick_record_saga.go` | M31 | 一键直录 4 步 Saga 状态机、按 `request_id` 幂等去重、租约期临时布防与失败逐级补偿 |
 | `sim_planner.go` | M31 | 基于目标进程 `ProcessDependency`（及实况订阅边）在线状态与传输制式自动推荐 `CLIENT_INJECT` / `PUB_STUB` / `MOCK_SERVER` 策略及预填 `ServiceNames` |
-| `migration.go` | M30b | 存量占位假模块识别、阻断检测、单事务备份至 `contract_mig_backups`、迁移转换、`MIGRATION` 流量改写作业与 dry-run/rollback 引擎 |
+| `migration.go` | M30b | 存量占位假模块识别、阻断检测、单个数据库事务备份至 `contract_mig_backups`、迁移转换、`MIGRATION` RPC 记录改写作业与 dry-run/rollback 引擎 |
 
 1. **一键直录 4 步 Saga 状态机与补偿表 (`quick_record_saga.go`, M31)**：
    - 携带幂等键 `request_id`（服务端在内存/表缓存同 `(user_id, request_id)` 映射，重复提交返回同一 `RecordingSession`）：
 
 | 步骤 | 执行动作 | 失败或异常补偿策略 |
 | :---: | :--- | :--- |
-| **Step 1** | 对尚未纳管的选中 `process_keys[]` 执行 `Enroll`（**独立事务先提交**） | 遇 `IDENTITY_AMBIGUOUS` / `LOW_CONFIDENCE_CONFIRM_REQUIRED` 返回 `422` 终止；已提交的 `DISARMED` 挂载保留（零网络副作用） |
+| **Step 1** | 对尚未纳管的选中 `process_keys[]` 执行 `Enroll`（**独立数据库事务先提交**） | 遇 `IDENTITY_AMBIGUOUS` / `LOW_CONFIDENCE_CONFIRM_REQUIRED` 返回 `422` 终止；已提交的 `DISARMED` 挂载保留（零网络副作用） |
 | **Step 2** | 调用 `AcquireAgentLeases` 抢占目标 Agent `RECORDING` 排他租约 | 冲突直接返回 `409 LEASE_CONFLICT`（附当前持锁人与过期时间） |
 | **Step 3** | 创建 `RecordingSession`（携带 `target_pids[] = Process.observed_pids`，按 `observed_transports` 选择 `builtin-tcp` / `builtin-drt-uprobe` 驱动并固化 `process_snapshots` / `endpoint_snapshots`） | 释放 Step 2 持有的 Agent 排他租约 |
 | **Step 4** | 下发 Agent `/agent/v1/monitors/sync`（租约期临时布防，注入 `target_pids[]` 开启采集闸门） | 将会话状态置 `FAILED` 并释放 Agent 排他租约 |
@@ -278,7 +279,7 @@ flowchart LR
 2. **存量占位假模块一次性迁移 (`MigrateCSGPlaceholderModules`, M30b)**：
    - **识别条件**：功能组 `code = 'CSG_DISCOVERED'`、模块 `code LIKE 'MOD\_%'`、`arch_process_id IS NOT NULL`，且未被人工改造（名称为导入生成值、`updated_by = created_by`、描述为空或默认导入文案）；
    - **5 类阻断条件（跳过并输出至 `blocked_items` 清单交人工处理）**：模块作为 `ModuleDependency` 消费方或提供方；名下服务被 `ModuleDependency.service_id` 引用；模块为 `ServiceContract` 定义方；名下服务 `contract_id IS NOT NULL`；模块包含 `source != 'CSG_DISCOVERED'` 的手工服务；
-   - **单事务迁移动作**：将模块/服务完整快照写入 `contract_mig_backups` ➔ 名下服务置 `module_id = NULL, source = 'MIGRATED'` ➔ 为挂载了 `module.arch_process_id` 的每个 `Process` 生成 `ServicePlacement (status = 'STALE')` 等待 `PhysicalReconciler` 复核 ➔ `ArchProcess.origin = 'MIGRATED', lifecycle = 'CONFIRMED'` ➔ 删除假模块（功能组变空后一并删除）➔ 创建 `job_type = 'MIGRATION'` 的 `contract_attribution_jobs` 分批改写 `contract_traffic_records` 中指向假模块的 `src/dst_module_id` 为 `src/dst_arch_process_id` 并清空模块 ID；
+   - **单个数据库事务迁移动作**：将模块/服务完整快照写入 `contract_mig_backups` ➔ 名下服务置 `module_id = NULL, source = 'MIGRATED'` ➔ 为挂载了 `module.arch_process_id` 的每个 `Process` 生成 `ServicePlacement (status = 'STALE')` 等待 `PhysicalReconciler` 复核 ➔ `ArchProcess.origin = 'MIGRATED', lifecycle = 'CONFIRMED'` ➔ 删除假模块（功能组变空后一并删除）➔ 创建 `job_type = 'MIGRATION'` 的 `contract_attribution_jobs` 分批改写 `contract_rpc_records` 中指向假模块的 `src/dst_module_id` 为 `src/dst_arch_process_id` 并清空模块 ID；
    - **Dry-Run 与回滚**：正式执行前必须运行 `dry_run = true` 审阅可迁移数量、影响会话数与阻断列表；以 `migration_key` 保证幂等；`rollback` 依据 `contract_mig_backups` 恢复原模块与未再认领服务的归属。
 
 3. **新增 10 项 `ModuleSetting` 治理参数字典 (`models/setting.go`)**：
@@ -326,7 +327,7 @@ flowchart LR
 
 - **动态解码 (`DecodePayloadToJSON`)**：按 `(serviceName, operation, msgType)` 查找生效的 `protoreflect.MessageDescriptor`，实例化 `dynamicpb.NewMessage(desc)` 执行 `proto.Unmarshal(payload)`，再以 `protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: false}` 序列化为标准 JSON（注：ProtoJSON 标准自动将 64 位整数编码为十进制字符串，天然杜绝前端 JS `Number.MAX_SAFE_INTEGER` 精度截断）。
 - **无映射优雅降级**：若未注册对应 `.pb` 或二进制反序列化失败，保留完整 CROS RPC 头解析结果，将 `decode_status` 置为 `NO_SCHEMA_RAW_HEX` 或 `DECODE_ERR_RAW_HEX`，前端自动切换纯 Hex 视图，绝不中断采集链路。
-- **历史不可变与按需重解码**：落盘时快照记录当时使用的 `(schema_id, schema_version)`；后续切换 `.pb` 生效版本不会隐式篡改历史记录，用户可在流量详情抽屉显式点击「使用当前生效版本重新解码」。
+- **历史不可变与按需重解码**：落盘时快照记录当时使用的 `(schema_id, schema_version)`；后续切换 `.pb` 生效版本不会隐式篡改历史记录，用户可在调用详情抽屉显式点击「使用当前生效版本重新解码」。
 
 ### 2.3 消息体参数定义字典树反射与源文件导出 (`F-03.2`, `F-03.4`)
 
@@ -350,7 +351,7 @@ flowchart LR
 
 ### 2.4 可视化 Diff 忽略字段规则与三级优先级继承模型 (`F-03.3`)
 
-在流量回归对比场景中，动态变化的时间戳、随机请求流水号与签名必须精准豁免比对，传统手工输入路径容易发生拼写与大小写错误：
+在调用回归对比场景中，动态变化的时间戳、随机请求流水号与签名必须精准豁免比对，传统手工输入路径容易发生拼写与大小写错误：
 
 1. **点分路径与通配符生成规则**：
    - 单层字段：`fieldName`（如 `server_time`）；
@@ -447,7 +448,7 @@ type FieldDiff struct {
 
 ### 4.1 模块联邦导出契约、六组菜单与路由矩阵 (`ADR-24`, `ADR-29`, `ADR-30`, `ADR-32`)
 
-前端通过 `vite.config.ts` 固定 `base: '/contract/'`，向外暴露 `./App` 与 `./menu`（`contractMenuConfig`）。继 `ADR-19`、`ADR-24`、`ADR-29` 与 `ADR-30` 演进后，依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 在 `M47` 将「架构与契约对齐」「流量核验与回归」顺位校准为严格因果链，并于 `M49` 在「开发合规」增设 `CI 回归门禁 (/ci-gates)` 形成 **6 组 15 项（`全局概览 ➔ 契约库与构建 ➔ 架构与契约对齐 ➔ 流量核验与回归 ➔ 开发合规 ➔ 系统与环境`）**；站内持久化通知挂载在页面右上角全局铃铛气泡与详情抽屉（`WorkspaceUtilityHeader` + `StandaloneShell`），`StandaloneShell` 直接消费 `contractMenuConfig` 保持单一真实源：
+前端通过 `vite.config.ts` 固定 `base: '/contract/'`，向外暴露 `./App` 与 `./menu`（`contractMenuConfig`）。继 `ADR-19`、`ADR-24`、`ADR-29` 与 `ADR-30` 演进后，依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 在 `M47` 将「架构与契约对齐」「调用核验与回归」顺位校准为严格因果链，并于 `M49` 在「开发合规」增设 `CI 回归门禁 (/ci-gates)` 形成 **6 组 15 项（`全局概览 ➔ 契约库与构建 ➔ 架构与契约对齐 ➔ 调用核验与回归 ➔ 开发合规 ➔ 系统与环境`）**；站内持久化通知挂载在页面右上角全局铃铛气泡与详情抽屉（`WorkspaceUtilityHeader` + `StandaloneShell`），`StandaloneShell` 直接消费 `contractMenuConfig` 保持单一真实源：
 
 | 菜单分组 | 菜单名称 | 子路由路径 (`MODULE_BASE_PATH = '/contract'`) | 页面组件 | 可见角色 | URL Search Params 状态同步项 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
@@ -458,17 +459,17 @@ type FieldDiff struct {
 | **架构与契约对齐** | **契约认领与雷达** | `/proto-catalog` | `ProtoCatalogWorkbenchPage` | 全体登录用户 | `catalog_view` (`radar` \| `methods`), `state`, `service_name`, `golden_filter`, `schema_id`, `claimed_status`, `search`, `page`, `page_size` |
 | **架构与契约对齐** | **架构元素** | `/architecture` | `ArchitectureWorkbenchPage` | 全体登录用户 | `tree` (`logical` \| `physical` \| `inbox`), `subsystem_id`, `group_id`, `module_id`, `proc_group_id`, `arch_process_id` |
 | **架构与契约对齐** | **架构拓扑** | `/topology` | `TopologyWorkbenchPage` | 全体登录用户 | `view` (`LOGICAL` \| `PHYSICAL`), `env_agent_id`, `session_id`, `focus` / `topo_focus`, `topo_ego`, `topo_ego_hops`, `topo_subsystems`, `topo_my`, `topo_status`, `topo_hide_isolated`, `topo_hub_fold`, `topo_contract_mode` (`AGG` \| `EXPAND`), `topo_realization` (`1` \| `0`), `topo_layout_id`（支持高清 `PNG/SVG` 导出） |
-| **流量核验与回归** | **流量采集** | `/record` | `RecordingWorkbenchPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `status`, `search`, `auto_start` (`1`), `agent_id`, `page`, `page_size` |
-| **流量核验与回归** | **事务分析** | `/debug` | `TrafficDebugWorkbenchPage` | 全体登录用户 | `session_id`, `view` (`tree` \| `flat`, 默认 `tree`), `live` (`1`), `hide_noise`, `direction`, `exchange_type`, `service_name`, `operation`, `sno`, `trace_id`, `entity_key`, `has_error` (`true`), `is_replayable`, `keyword`, `seq_root_id`, `page`, `page_size` |
-| **流量核验与回归** | **黄金用例库** | `/golden-suites` | `GoldenSuitesWorkbenchPage` | 全体登录用户 | `arch_process_id`, `service_name`, `status`, `suite_id`, `search`, `page`, `page_size` |
-| **流量核验与回归** | **防劣化回归** | `/replay` | `ReplayWorkbenchPage` | 全体登录用户 | `trigger_source`, `task_id`, `session_id`, `auto_create` (`1`), `agent_id`, `arch_process_id`, `strategy`, `target_process_id`, `status`, `page`, `page_size` |
+| **调用核验与回归** | **调用采集** | `/record` | `RecordingWorkbenchPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `status`, `search`, `auto_start` (`1`), `agent_id`, `page`, `page_size` |
+| **调用核验与回归** | **调用链分析** | `/call-chains` | `CallChainWorkbenchPage` | 全体登录用户 | `session_id`, `view` (`tree` \| `flat`, 默认 `tree`), `live` (`1`), `hide_noise`, `direction`, `exchange_type`, `service_name`, `operation`, `sno`, `trace_id`, `entity_key`, `has_error` (`true`), `is_replayable`, `keyword`, `seq_root_id`, `page`, `page_size` |
+| **调用核验与回归** | **黄金用例库** | `/golden-suites` | `GoldenSuitesWorkbenchPage` | 全体登录用户 | `arch_process_id`, `service_name`, `status`, `suite_id`, `search`, `page`, `page_size` |
+| **调用核验与回归** | **防劣化回归** | `/replay` | `ReplayWorkbenchPage` | 全体登录用户 | `trigger_source`, `task_id`, `session_id`, `auto_create` (`1`), `agent_id`, `arch_process_id`, `strategy`, `target_process_id`, `status`, `page`, `page_size` |
 | **开发合规** | **规范与 MR 门禁** | `/proto-governance` | `ProtoGovernanceWorkbenchPage` | 全体登录用户 | `gov_tab` (`mr-gates` \| `breaking-audit` \| `rules` \| `vocab` \| `report`), `runId`, `mr_page`, `mr_page_size`, `repo` |
 | **开发合规** *(M49)* | **CI 回归门禁** | `/ci-gates` | `CIGatesWorkbenchPage` | 全体登录用户 | `gate_status`, `arch_process_id`, `env_agent_id`, `search`, `page`, `page_size` |
 | **系统与环境** *(沉底低频)* | **Agent 与进程** | `/agents` | `AgentManagementPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `agent_id`, `process_id`, `open_mount` (`1`), `lease_state`, `status`, `page`, `page_size` |
 | **系统与环境** | **模块参数配置** | `/admin/settings` | `AdminSettingsPage` | `contract_admin` (`adminOnly`) | -（含 CI Token、LLM 建议、`outbound_trusted_cidrs` 信任白名单、`noise_service_rules` 与跨机 `code-notifier`/SMTP 参数脱敏配置） |
 
 * **历史深链与默认落地页平滑重定向契约（100% 无损保留 Query 参数与 `#hash`）**：
-  - `/`、`/contract`、`/contract/` $\rightarrow$ `replace` 重定向至 `/dashboard`；`/sessions` $\rightarrow$ `replace` 重定向至 `/record`；`/traffic?...` $\rightarrow$ `replace` 重定向至 `/debug?...`；
+  - `/`、`/contract`、`/contract/` $\rightarrow$ `replace` 重定向至 `/dashboard`；`/sessions` $\rightarrow$ `replace` 重定向至 `/record`；
   - `/architecture?tab=topology|verify|physical&...` $\rightarrow$ `replace` 重定向至 `/topology?...`；
   - `/proto-sources?view=governance&...` $\rightarrow$ `ProtoSourcesRouteWrapper` 重定向至 `/proto-pipeline?...`；其余 `/proto-sources?...` $\rightarrow$ `/proto-docs?docs_view=sources&...`（完整保留 `file_id`、`repo_id`、`bundle_id` 与 `#L<n>`）；
   - `/proto-docs?docs_view=catalog|catalog-ops|unified-catalog` 或未指定 `reference|sources|graph` 且携带 `?state=*`/`?claimed_status=UNCLAIMED` $\rightarrow$ `ProtoDocsRouteWrapper` 重定向至 `/proto-catalog?...`；
@@ -517,7 +518,7 @@ src/
 │   │       ├── ArchSummaryBar.tsx          # 一致性比对八分类摘要栏 (含第八类 IMPL_UNRESOLVED「实现待定」) 与待定归属待办入口
 │   │       ├── NodeInspectDrawer.tsx       # 选中节点属性画像、上下游关系与 PROVIDE/DEPEND/多实现契约快速跳转抽屉
 │   │       └── EdgeDetailDrawer.tsx        # 汇总边底层契约明细抽屉 (通过 nodeMap 解析展示节点中文名与类型徽章 + 跳转源/目标域)
-│   └── PacketAnatomyDrawer/                # 面向业务视角的报文调用透视与底层解剖抽屉 (供流量调试台与拓扑一致性边复用)
+│   └── PacketAnatomyDrawer/                # 面向业务视角的报文调用透视与底层解剖抽屉 (供调用链分析台与拓扑一致性边复用)
 │       ├── PacketAnatomyDrawer.tsx         # 抽屉外壳与无模态嵌入容器 (支持 [💼 业务视图 | 🔬 协议专家] 双模切换)
 │       ├── BusinessSummaryBar.tsx          # 顶部业务调用概览条 (服务/方法大标题、状态码徽章、TraceID 一键复制、往返耗时与链路)
 │       ├── BusinessPayloadCompareView.tsx  # 核心业务孪生视窗: 请求入参 vs 返回结果左右双栏并排 (Split View, 树状高亮/折叠/一键复制)
@@ -543,17 +544,17 @@ src/
 │   │   ├── ActiveRecordingBanner.tsx       # 活跃录制状态卡: 实时帧计数、A-01 存量长连接重连告警、一键停录与【实时跟流调试】
 │   │   ├── RecordingStartDrawer.tsx        # 发起协同录制抽屉(680px Drawer): 卡片式作用域、Agent 在线/租约防呆与预挂就绪分组进程树
 │   │   └── RecordingSessionTable.tsx       # 录制素材分页台账表: 展示进程/帧数/归属，内置 [去调试] [发起重放] [架构验证] [发布共享] [删除]
-│   ├── TrafficDebugWorkbenchPage/          # 2. [流量作业] 流量调试工作台 (/debug - 默认可折叠事务调用树 + 内联甘特瀑布)
-│   │   ├── DebugSessionContextBar.tsx      # 调试上下文顶栏: 录制批次切换、[🌳 事务调用树 | 📋 原始时序平铺] 视图切换与 SSE 实时跟流控制
-│   │   ├── LiveTrafficFilterForm.tsx       # 多维 URL 筛选器: Service/Operation/ullSNO/TraceID/方向/has_error(含软错误)/关键字
-│   │   ├── EntityLifecycleFilterStrip.tsx  # 跨事务有状态业务实体生命线快捷胶囊条 (如 order_id=ORD_9981 [创建➔详情➔取消])
-│   │   ├── TransactionCallTreeTable.tsx    # [默认主表 ?view=tree] 按根事务不割裂分页的多级可折叠因果调用树 (跨跳合并/并发/补偿徽章)
-│   │   ├── InlineWaterfallBar.tsx          # 行内迷你甘特瀑布条 (以根事务跨度为 100% 轨道，--color-* 语义着色与关键路径高亮)
-│   │   ├── TrafficRecordTable.tsx          # [平铺备选视图 ?view=flat] 按请求发起序排列的平铺报文表 (#Seq + Conn#k·SNO + 水合架构链路)
-│   │   ├── TransactionSequenceDrawer.tsx   # 全链路时序泳道 + 四段解剖双栏联动宽屏抽屉 (支持叠加重放 Diff / MOCK_MISS 图层)
+│   ├── CallChainWorkbenchPage/          # 2. [调用作业] 调用链分析工作台 (/call-chains - 默认可折叠调用树 + 内联甘特瀑布)
+│   │   ├── DebugSessionContextBar.tsx      # 调试上下文顶栏: 录制批次切换、[🌳 调用树 | 📋 原始时序平铺] 视图切换与 SSE 实时跟流控制
+│   │   ├── LiveRpcFilterForm.tsx       # 多维 URL 筛选器: Service/Operation/ullSNO/TraceID/方向/has_error(含软错误)/关键字
+│   │   ├── EntityLifecycleFilterStrip.tsx  # 跨调用链有状态业务实体生命线快捷胶囊条 (如 order_id=ORD_9981 [创建➔详情➔取消])
+│   │   ├── CallChainTreeTable.tsx    # [默认主表 ?view=tree] 按根调用不割裂分页的多级可折叠因果调用树 (跨跳合并/并发/补偿徽章)
+│   │   ├── InlineWaterfallBar.tsx          # 行内迷你甘特瀑布条 (以根调用跨度为 100% 轨道，--color-* 语义着色与关键路径高亮)
+│   │   ├── RpcRecordTable.tsx          # [平铺备选视图 ?view=flat] 按请求发起序排列的平铺报文表 (#Seq + Conn#k·SNO + 水合架构链路)
+│   │   ├── CallChainSequenceDrawer.tsx   # 全链路时序泳道 + 四段解剖双栏联动宽屏抽屉 (支持叠加重放 Diff / MOCK_MISS 图层)
 │   │   ├── SequenceSwimlaneCanvas.tsx      # 纯原生 React SVG 交互式 UML 时序泳道画布 (三段耗时柱 + 可开关参数传递血缘弧线)
-│   │   └── SinglePacketReplayDrawer.tsx    # 事务闭包快速重放抽屉: 专属下游 ScopedMock 闭包透明预览、前置状态依赖链勾选回放与原地 Diff
-│   ├── ReplayWorkbenchPage/                # 3. [流量作业] 流量重放工作台 (/replay)
+│   │   └── SinglePacketReplayDrawer.tsx    # 调用链闭包快速重放抽屉: 专属下游 ScopedMock 闭包透明预览、前置状态依赖链勾选回放与原地 Diff
+│   ├── ReplayWorkbenchPage/                # 3. [调用作业] 调用重放工作台 (/replay)
 │   │   ├── ReplayTaskCreatorModal.tsx      # 批量同构重放创建弹窗 (支持 URL ?session_id=X&auto_create=1 自动预选唤起)
 │   │   ├── ReplayTaskTable.tsx             # 重放任务台账表 (PASS/FAILED/MOCK_MISS/TIMEOUT/ERROR 全序裁决)
 │   │   └── ReplayReportDrawer/             # 双层回归 Diff 报告抽屉 (HeaderAssertionCard + ProtoFieldDiffTable + MockHitMissTimeline)
@@ -601,10 +602,10 @@ src/
 
 ### 4.3 四段报文解剖抽屉前后端 TypeScript DTO 契约 (`PacketAnatomyDTO`)
 
-由于单行 `TrafficRecord` 同时归档无损 `raw_req_packet`、`raw_rsp_packet` 与结构化 `payload_json: {req, rsp}`，解剖抽屉一次加载即可在请求侧（`reqSide`）与应答侧（`rspSide`）之间零延迟切换。所有 `uint64` 字段在 JSON 契约中统一采用 **`string`**，严禁使用 `any`：
+由于单行 `RpcRecord` 同时归档无损 `raw_req_packet`、`raw_rsp_packet` 与结构化 `payload_json: {req, rsp}`，解剖抽屉一次加载即可在请求侧（`reqSide`）与应答侧（`rspSide`）之间零延迟切换。所有 `uint64` 字段在 JSON 契约中统一采用 **`string`**，严禁使用 `any`：
 
 ```typescript
-// frontend/src/types/traffic.ts
+// frontend/src/types/recording.ts
 
 export interface ByteSliceSegment {
   offsetStart: number;       // 起始字节偏移，如 0, 8, 16, 20, 22, 23
@@ -906,36 +907,36 @@ export interface AgentProcessMountDTO {
   - 右栏副标题明确标注为 **「环境进程部署映射与常驻待命探针 (配置一次 · 零损耗待命)」**，展示七态探针就绪徽章、`[本地已覆盖]` 标记与按进程/组/整机 `暂停探针 / 恢复预挂`；
   - 点击 `[⚡ 批量挂载架构进程]`（或响应跨工作台深链 **`/agents?scope=<scope>&agent_id=<id>&open_mount=1`**，具备写权限时自动滑出）打开 **`AgentProcessMountDrawer` (`680px` Drawer)**：支持 `/proc` 自动匹配高亮、`expected_revision` 乐观并发保护，保存时在线空闲 Agent 自动触发 `/agent/v1/monitors/arm`；
   - 右栏顶栏提供 **`[🎬 发起录制]`** 按钮（当 Agent `ONLINE`、空闲且已挂载进程时启用），点击直达 `/record?auto_start=1&agent_id=<id>`；
-- **`流量录制` (`/record`) Day-2 任务级智能预选与开箱双录 (`RecordingStartDrawer`)**：
+- **`调用录制` (`/record`) Day-2 任务级智能预选与开箱双录 (`RecordingStartDrawer`)**：
   - `RecordingWorkbenchPage` 解析 URL `?auto_start=1&agent_id=<id>` 自动打开 `RecordingStartDrawer` 并预选指定环境 Agent（抽屉关闭时自动清理一次性 `auto_start` 参数避免刷新重弹）；若当前所选 Agent 尚未挂载任何进程，空状态卡片渲染 **`[前往挂载架构进程 →]`** 按钮一键跳回 `/agents?scope=<scope>&agent_id=<id>&open_mount=1`；
   - 进程选择器标题消歧为 **「本次采集目标进程（从已挂载进程中圈定范围 · 默认同时录制入口 INGRESS 与出口 EGRESS）」**；
   - **智能默认预勾选规则**：打开抽屉或切换环境 Agent 时，筛选 `probe_desired_state !== 'DISARMED'` 的可用进程——当可用数 `1 <= N <= 5` 时**默认自动全选**（单进程及常规联调 0 次手动勾选直接开录），当 `N > 5` 时默认仅自动勾选 `probe_status === 'READY'` 的进程；`DISARMED` 进程置灰禁用勾选；工具栏提供 `[全选可用]`、`[仅选就绪]`、`[🔗 勾选关联下游]`（根据当前已勾选进程承载模块的 `DEPEND` 契约自动补选同 Agent 下游挂载进程）与 `[清空]`。
 
 #### (3) 「录制 ➔ 调试 ➔ 重放 / 架构验证」高频作业闭环动线
-- **从 `流量录制` (`/record`) 出发**：
-  - 活跃录制进行中时，点击顶部状态卡【实时跟流调试】$\rightarrow$ 跳转 `/debug?session_id=<id>&live=1`，自动开启 SSE `traffic.persisted` 实时订阅；
-  - 在录制素材台账表任一行点击 `[去调试]` $\rightarrow$ 跳转 `/debug?session_id=<id>`；点击 `[发起重放]` $\rightarrow$ 跳转 `/replay?session_id=<id>&auto_create=1` 自动唤起 `ReplayTaskCreatorModal`；点击 `[架构验证]` $\rightarrow$ 跳转 `/topology?session_id=<id>` 自动叠加六分类架构一致性报告。
-- **在 `流量调试` (`/debug`) 执行事务因果检视、时序泳道联动与闭包重放调试 (`ADR-12`)**：
-  - **默认可折叠事务调用树与内联迷你甘特瀑布 (`?view=tree`)**：默认按根事务分页呈现入口请求及其多级子孙 `EGRESS` / 跨进程缝合跳 `[P1 ➔ P2]`，内联渲染归一化甘特瀑布条、兄弟 `串行/并发/补偿` 徽章与协议+业务双态状态码；支持一键切换 `?view=flat` 查看严格按发起时刻升序排列的平铺表，或点击顶部 `EntityLifecycleFilterStrip` 实体胶囊筛选某业务单据（如 `order_id=ORD_9981`）的完整增删查改生命线；
-  - **全链路时序泳道与四段解剖双栏联动 (`TransactionSequenceDrawer`)**：点击任意事务的 `[📊 时序泳道]` 滑出宽屏抽屉，左栏通过纯原生 React SVG 渲染 UML 参与者泳道、三段阶段耗时柱与可开关的参数传递血缘弧线（如 `rsp.lock_id ➔ req.lock_id`），点击任意一跳箭头即在右栏零延迟联动刷新四段报文解剖并高亮关联字段；
-  - **事务闭包重放与前置状态依赖链回放 (`SinglePacketReplayDrawer`, `ADR-31`)**：
-    - **触发条件**：当入口或已缝合入站记录 `direction === 'INGRESS'` 且 `is_replayable === true` 时，激活【事务重放】按钮；
-    - **下游闭包预览与前置实体防呆**：自动请求 `GET /api/traffic-records/:id/replay-closure`，透明列出本事务绑定的专属 `ScopedEgressMocks` 清单；若检出当前请求消费了同批次前序事务产出的业务实体主键（如直接重放 `CancelOrder` 依赖前序 `CreateOrder`），醒目提示前置依赖链并支持勾选 **`[☑ 按序连带回放前置依赖事务链]`**；
+- **从 `调用录制` (`/record`) 出发**：
+  - 活跃录制进行中时，点击顶部状态卡【实时跟流调试】$\rightarrow$ 跳转 `/call-chains?session_id=<id>&live=1`，自动开启 SSE `rpc_record.persisted` 实时订阅；
+  - 在录制素材台账表任一行点击 `[去调试]` $\rightarrow$ 跳转 `/call-chains?session_id=<id>`；点击 `[发起重放]` $\rightarrow$ 跳转 `/replay?session_id=<id>&auto_create=1` 自动唤起 `ReplayTaskCreatorModal`；点击 `[架构验证]` $\rightarrow$ 跳转 `/topology?session_id=<id>` 自动叠加六分类架构一致性报告。
+- **在 `调用链分析` (`/call-chains`) 执行调用链因果检视、时序泳道联动与闭包重放调试 (`ADR-12`)**：
+  - **默认可折叠调用树与内联迷你甘特瀑布 (`?view=tree`)**：默认按根调用分页呈现入口请求及其多级子孙 `EGRESS` / 跨进程缝合跳 `[P1 ➔ P2]`，内联渲染归一化甘特瀑布条、兄弟 `串行/并发/补偿` 徽章与协议+业务双态状态码；支持一键切换 `?view=flat` 查看严格按发起时刻升序排列的平铺表，或点击顶部 `EntityLifecycleFilterStrip` 实体胶囊筛选某业务单据（如 `order_id=ORD_9981`）的完整增删查改生命线；
+  - **全链路时序泳道与四段解剖双栏联动 (`CallChainSequenceDrawer`)**：点击任意调用链的 `[📊 时序泳道]` 滑出宽屏抽屉，左栏通过纯原生 React SVG 渲染 UML 参与者泳道、三段阶段耗时柱与可开关的参数传递血缘弧线（如 `rsp.lock_id ➔ req.lock_id`），点击任意一跳箭头即在右栏零延迟联动刷新四段报文解剖并高亮关联字段；
+  - **调用链闭包重放与前置状态依赖链回放 (`SinglePacketReplayDrawer`, `ADR-31`)**：
+    - **触发条件**：当入口或已缝合入站记录 `direction === 'INGRESS'` 且 `is_replayable === true` 时，激活【调用链重放】按钮；
+    - **下游闭包预览与前置实体防呆**：自动请求 `GET /api/rpc-records/:id/replay-closure`，透明列出本调用链绑定的专属 `ScopedEgressMocks` 清单；若检出当前请求消费了同批次前序调用链产出的业务实体主键（如直接重放 `CancelOrder` 依赖前序 `CreateOrder`），醒目提示前置依赖链并支持勾选 **`[☑ 按序连带回放前置依赖调用链]`**；
     - **同构 `arch_process_id` 匹配、四档仿真与轮询诊断**：优先按录制记录的 `arch_process_id`（兼容回退 `process_id`）匹配在线同构且就绪的 `READY` 目标进程（允许选择 `csg_strategy`，当 `CLIENT_INJECT` 时允许 `listen_port == 0`），提交 `POST /api/replay-tasks` 后轮询 `GET /api/replay-tasks/:id` 直至终态再拉取 `GET /api/replay-tasks/:id/items?record_id=`，原地渲染双层 Diff、`FailedLayer` 与 `MockTrace` 并将故障跳点叠加回传至时序泳道图。
   - **防劣化重放工作台与报告契约 (`ReplayWorkbenchPage` / `ReplayTaskCreatorModal` / `ReplayReportDrawer`, `ADR-31`)**：
     - `ReplayTaskCreatorModal` 强制解耦**「1. 选定源录制进程 (`source_process_id`) -> 2. 自动按 `arch_process_id` 筛选并选择可用目标运行进程 (`target_process_id`)」**（排除未就绪/不兼容实例）；对 `WAITING_PROC` / `NEED_RECONNECT` / `DISARMED` 显示探针就绪告警并提供前往 `/agents` / `/discovery` 引导（`GoldenSuiteExecuteModal` 同步对齐告警与 `--color-*` 语义 Token）；
     - `/replay` 解析并预填 `?session_id=&auto_create=&agent_id=&arch_process_id=&strategy=&target_process_id=` 参数，挂载 SSE (`replay.item_done`/`replay.completed`) 与有界自动刷新；`ReplayTaskTable`、`ReplayReportDrawer`、`HeaderAssertionCard` 与 `MockHitMissTimeline` 全面绑定后端派生的 5 态计数、`failed_layer`、`header_diff_passed`、`sno`、`actual_status_code`/`baseline_status_code` 及结构化 `mock_trace`。
 
-### 4.6 流量调试调用树、时序泳道、数据血缘与闭包重放 TypeScript DTO 契约（`ADR-12` / `ADR-31`，零 `any`）
+### 4.6 调用链分析调用树、时序泳道、数据血缘与闭包重放 TypeScript DTO 契约（`ADR-12` / `ADR-31`，零 `any`）
 
 ```typescript
-// frontend/src/types/traffic.ts
+// frontend/src/types/recording.ts
 
 export type CallLinkConfidence = 'DOTR_EXACT' | 'FINGERPRINT_INFERRED' | 'TEMPORAL_INFERRED' | 'ROOT';
 export type SiblingRelationKind = 'ROOT' | 'SEQUENTIAL' | 'PARALLEL' | 'COMPENSATION';
 
 /** 水合增强后的单条往返记录摘要（平铺列表与调用树节点共用基座） */
-export interface TrafficRecordSummary {
+export interface RpcRecordSummary {
   id: string;
   session_id: string;
   seq_no: number;                 // 请求到达瞬间原子分配的发起序号 (#1, #2, ...)
@@ -972,23 +973,23 @@ export interface TrafficRecordSummary {
   created_at: string;
 }
 
-/** 事务调用树递归节点（支持多进程 EGRESS ⇔ INGRESS 跨跳缝合与内联瀑布百分比） */
-export interface TransactionTreeNodeDTO {
-  record: TrafficRecordSummary;
-  stitched_ingress_record?: TrafficRecordSummary; // 多进程协同录制下缝合的下游对端 INGRESS 记录
+/** 调用树递归节点（支持多进程 EGRESS ⇔ INGRESS 跨跳缝合与内联瀑布百分比） */
+export interface CallChainNodeDTO {
+  record: RpcRecordSummary;
+  stitched_ingress_record?: RpcRecordSummary; // 多进程协同录制下缝合的下游对端 INGRESS 记录
   net_hop_us?: number;                            // 跨进程缝合估算的单跳网络开销
   depth: number;                                  // 0..16
   link_confidence: CallLinkConfidence;
   sibling_relation: SiblingRelationKind;
-  waterfall_offset_pct: number;                   // 相对根事务起点的百分比偏移 [0, 100]
-  waterfall_width_pct: number;                    // 相对根事务总耗时的百分比宽度 [0.5, 100]
+  waterfall_offset_pct: number;                   // 相对根调用起点的百分比偏移 [0, 100]
+  waterfall_width_pct: number;                    // 相对根调用总耗时的百分比宽度 [0.5, 100]
   self_exec_us?: number;                          // 扣除子调用并集耗时后的自身净耗时
   is_critical_path: boolean;
   matched_filter: boolean;                        // 搜索命中深层子节点时标记高亮
-  children: TransactionTreeNodeDTO[];
+  children: CallChainNodeDTO[];
 }
 
-/** 跨事务业务实体生命周期摘要项（如 order_id="ORD_9981"） */
+/** 跨调用链业务实体生命周期摘要项（如 order_id="ORD_9981"） */
 export interface EntityLifecycleChainDTO {
   entity_key: string;             // 如 "order_id:ORD_9981"
   field_name: string;             // "order_id"
@@ -1002,8 +1003,8 @@ export interface EntityLifecycleChainDTO {
   }>;
 }
 
-/** GET /api/recording-sessions/:id/transactions 单页根事务组 */
-export interface TransactionTreeGroupDTO {
+/** GET /api/recording-sessions/:id/call-chains 单页根调用组 */
+export interface CallChainGroupDTO {
   root_record_id: string;
   trace_id: string;
   total_node_count: number;
@@ -1013,10 +1014,10 @@ export interface TransactionTreeGroupDTO {
   has_biz_error: boolean;
   has_compensation: boolean;
   entity_tags: string[];            // 关联的业务实体键值标签
-  root: TransactionTreeNodeDTO;
+  root: CallChainNodeDTO;
 }
 
-/** 单事务内参数数据流传递血缘有向边 */
+/** 单条调用链内参数数据流传递血缘有向边 */
 export interface ParameterLineageEdgeDTO {
   from_record_id: string;
   from_side: 'REQ' | 'RSP';
@@ -1037,8 +1038,8 @@ export interface SequenceParticipantDTO {
 
 export interface SequenceStepDTO {
   step_index: number;
-  record: TrafficRecordSummary;
-  stitched_ingress_record?: TrafficRecordSummary;
+  record: RpcRecordSummary;
+  stitched_ingress_record?: RpcRecordSummary;
   from_participant: string;
   to_participant: string;
   sibling_relation: SiblingRelationKind;
@@ -1056,7 +1057,7 @@ export interface SequenceStepDTO {
   };
 }
 
-export interface TransactionSequenceDTO {
+export interface CallChainSequenceDTO {
   root_record_id: string;
   trace_id: string;
   total_duration_us: number;
@@ -1066,9 +1067,9 @@ export interface TransactionSequenceDTO {
   entity_chains: EntityLifecycleChainDTO[];
 }
 
-/** GET /api/traffic-records/:id/replay-closure 事务闭包重放预览与前置依赖诊断 */
+/** GET /api/rpc-records/:id/replay-closure 调用链闭包重放预览与前置依赖诊断 */
 export interface ReplayClosurePreviewDTO {
-  ingress_record: TrafficRecordSummary;
+  ingress_record: RpcRecordSummary;
   scoped_egress_mocks: Array<{
     record_id: string;
     seq_no: number;
@@ -1142,7 +1143,7 @@ export interface BusinessSummaryProps {
      - `接口契约库 (CONTRACT_LIB，仅定义 .pb 契约，不绑定特定进程)`：选中后自动隐藏并置空「所属标准架构进程」选择器（后端约束 `chk_contract_modules_lib_no_proc` 强制 `arch_process_id IS NULL`）；左侧架构树中该模块渲染专属 `«interface»` 徽标。
 2. **库模块详情「定义的接口」页签 (`ModuleContractDetailPane.tsx`)**：
    - 当左侧架构树选中 `module_kind === 'CONTRACT_LIB'` 的模块时，右侧详情面板不展示常规的「提供服务 / 消费依赖」双表，而是呈现专属的 **「定义的接口 (Service Contracts)」** 页签：
-     - **契约登记与存量独占升级**：点击 `[+ 登记多实现服务契约]`，从全局生效 `.pb` 服务池中选择 `service_name`，填写实现标识语义说明 `impl_key_label`（如 `"业务类型 biz_type"`、`"渠道编码 channel"`）与备注；若某服务此前已按独占模式（`EXCLUSIVE`）登记在某业务模块名下，提供 `[⚡ 从独占服务升级为多实现契约]` 向导（调用 `POST /api/arch/service-contracts/convert`，单事务内创建契约、将原独占行原地转为首个实现并保留历史 `service_id` 关联，可选将既有消费依赖切换为 `DISPATCH`）；
+     - **契约登记与存量独占升级**：点击 `[+ 登记多实现服务契约]`，从全局生效 `.pb` 服务池中选择 `service_name`，填写实现标识语义说明 `impl_key_label`（如 `"业务类型 biz_type"`、`"渠道编码 channel"`）与备注；若某服务此前已按独占模式（`EXCLUSIVE`）登记在某业务模块名下，提供 `[⚡ 从独占服务升级为多实现契约]` 向导（调用 `POST /api/arch/service-contracts/convert`，在单个数据库事务内创建契约、将原独占行原地转为首个实现并保留历史 `service_id` 关联，可选将既有消费依赖切换为 `DISPATCH`）；
      - **实现矩阵 (Implementation Matrix)**：在契约展开行或详情抽屉中以表格展示全部已登记实现：`[实现标识 impl_key | 实现模块 (跳模块详情) | 所属标准进程 (跳物理进程树) | 负责人 | 最近验证状态]`；
      - **分发调用方列表 (Dispatch Consumers)**：列出所有声明了 `contract_id`（`DISPATCH` 分发依赖）的上游消费模块及一键跳转链接。
 3. **`PROVIDE` 表单自动切换「实现契约」并要求必填 `impl_key`**：
@@ -1152,7 +1153,7 @@ export interface BusinessSummaryProps {
 4. **依赖（`DEPEND`）表单区分「依赖接口（分发）/ 依赖具体实现」**：
    - 在 `BUSINESS` 模块点击 `[+ 登记消费依赖]` 选择内部多实现契约服务时，提供单选模式切换：
      - **`⚡ 依赖接口（运行时分发到全部实现 DISPATCH）`**（默认推荐）：提交 `contract_id`（`service_id = null`），表示该调用方作为调度/分发中心，在静态拓扑与一致性验证中自动展开到该契约名下的全部实现模块；
-     - **`🎯 依赖具体实现`**：展开二级下拉框选择具体某一个实现分支 `[impl_key] 实现模块名 (所属标准进程)`，提交对应的 `service_id`（`contract_id = null`）；若实测流量调用了该契约的其他未声明实现分支，一致性引擎将精准判定为 `VIOLATION`。
+     - **`🎯 依赖具体实现`**：展开二级下拉框选择具体某一个实现分支 `[impl_key] 实现模块名 (所属标准进程)`，提交对应的 `service_id`（`contract_id = null`）；若实测调用调用了该契约的其他未声明实现分支，一致性引擎将精准判定为 `VIOLATION`。
 
 #### 4.8.2 架构拓扑画布 (`/topology`) 多实现契约表达与第八类一致性状态交互 (`F-04.4`, `F-05.1`)
 
@@ -1162,14 +1163,14 @@ export interface BusinessSummaryProps {
 2. **`REALIZATION` 图层开关与算法豁免 (`ArchCanvasToolbar.tsx`、`RollupEdge.tsx`、`metrics.ts`)**：
    - **视觉样式**：每个实现模块 `B` 指向接口契约库模块 `A` 的关系边标记为 `Kind = 'REALIZATION'`，采用 UML 标准浅灰虚线 + 空心三角箭头（`B ⇢ A`）；
    - **独立图层开关**：逻辑视图工具栏新增 **`[◁⋯ 实现关系]`** 显隐开关（同步 URL 参数 `topo_realization=1|0`，默认开启；物理视图自动隐藏该开关）；
-   - **图算法严格豁免**：`REALIZATION` 边仅表达静态编译期实现关系，**不参与** Tarjan 强连通分量（SCC）循环依赖检测（`metrics.ts`）、**不参与**调用边聚合（`rollup.ts`）、**不叠加**运行时流量一致性状态染色。
+   - **图算法严格豁免**：`REALIZATION` 边仅表达静态编译期实现关系，**不参与** Tarjan 强连通分量（SCC）循环依赖检测（`metrics.ts`）、**不参与**调用边聚合（`rollup.ts`）、**不叠加**运行时调用一致性状态染色。
 3. **契约调用显示模式 `topo_contract_mode=AGG|EXPAND`**：
    - **逻辑视图默认聚合 (`topo_contract_mode=AGG`)**：工具栏提供分段切换 **`契约调用: [聚合到接口 (AGG) | 展开到实现 (EXPAND)]`**（URL 参数 `topo_contract_mode`，逻辑视图默认 `AGG`）：
      - 在 `AGG` 模式下，分发调用方 `X` 对多实现契约 `A` 旗下各实现的调用收敛为一条指向接口库的汇总边 `X ➔ A`，边胶囊显示 `pkg.IfaceSvc ×3 实现`，边颜色取各实现分支的最差验证状态（点击边抽屉可查看 `B/C/D` 各分支独立状态明细）；
-     - 在 `EXPAND` 模式下，直接绘制 `X ➔ B`、`X ➔ C`、`X ➔ D` 三条具体模块调用边，边标签携带实现标识 `pkg.IfaceSvc [b]`；此时 `X ➔ A` 边自动隐藏（**唯一例外**：当存在未能解析具体实现的 `IMPL_UNRESOLVED` 流量时，保留一条琥珀色虚线 `X ➔ A` 承载该告警，避免告警丢失）。
+     - 在 `EXPAND` 模式下，直接绘制 `X ➔ B`、`X ➔ C`、`X ➔ D` 三条具体模块调用边，边标签携带实现标识 `pkg.IfaceSvc [b]`；此时 `X ➔ A` 边自动隐藏（**唯一例外**：当存在未能解析具体实现的 `IMPL_UNRESOLVED` 调用时，保留一条琥珀色虚线 `X ➔ A` 承载该告警，避免告警丢失）。
    - **物理视图恒展开 (`PHYSICAL`)**：物理视图下恒按 `EXPAND` 展开为真实的进程间调用边 `ProcX ➔ ProcB`、`ProcX ➔ ProcC`、`ProcX ➔ ProcD`。
 4. **一致性图例第八类 `IMPL_UNRESOLVED`（琥珀色虚线，复用 `--color-warning`）及「实现待定」虚拟节点**：
-   - **状态定义与优先级**：当实测 `EGRESS` 流量的 `service_name` 命中已登记的多实现契约（`dst_contract_id != null`），但对端 `dst_addr (IP:Port)` 无法匹配任何已登记实现模块所属进程（`dst_module_id == null`）时，归入第八类状态 **`IMPL_UNRESOLVED`（多实现契约已匹配但目的实现进程未定位）**，彻底避免误判为 `EXTERNAL_UNDECLARED` 或污染具体实现边的 `UNCOVERED` 分母；
+   - **状态定义与优先级**：当实测 `EGRESS` 调用的 `service_name` 命中已登记的多实现契约（`dst_contract_id != null`），但对端 `dst_addr (IP:Port)` 无法匹配任何已登记实现模块所属进程（`dst_module_id == null`）时，归入第八类状态 **`IMPL_UNRESOLVED`（多实现契约已匹配但目的实现进程未定位）**，彻底避免误判为 `EXTERNAL_UNDECLARED` 或污染具体实现边的 `UNCOVERED` 分母；
    - **最差状态收敛全序（8 级）**：
      $$\text{VIOLATION} \succ \text{EXTERNAL\_UNDECLARED} \succ \text{IMPL\_UNRESOLVED} \succ \text{UNATTRIBUTED} \succ \text{UNDEPLOYED} \succ \text{UNCOVERED} \succ \text{EXTERNAL\_VERIFIED} \succ \text{VERIFIED}$$
    - **视觉编码与「实现待定」虚拟节点**：
@@ -1527,7 +1528,7 @@ export interface StaticComplianceDTO {
    - 所有组件 100% 遵循 `theme.css` `--color-*` 语义 Token、禁止内联固定色值与 `any` 类型。
 3. **传输驱动能力透视与 `dophi_mesh` 解剖徽标 (`ADR-22 v2.0` & `ADR-23 v1.1` / M29)**：
    - `/agents` 右栏头部读取 `HandshakeResp.transport_drivers`（`TransportDriverCapabilityDTO[]`）展示当前宿主机传输驱动就绪胶囊（`builtin-tcp`、`builtin-drt-uprobe` 及不可用原因提示）；
-   - `/debug` 列表与报文解剖抽屉依据 `transport_proto === 4` 渲染 `MESH (dophi_mesh)` 语义徽标，`/replay` 报告抽屉在 `MOCK_SERVER` 模式下展示 `mesh_rewrites` 改写计数且不误标 `422` 失败。
+   - `/call-chains` 列表与报文解剖抽屉依据 `transport_proto === 4` 渲染 `MESH (dophi_mesh)` 语义徽标，`/replay` 报告抽屉在 `MOCK_SERVER` 模式下展示 `mesh_rewrites` 改写计数且不误标 `422` 失败。
 
 ```typescript
 export interface TransportDriverCapabilityDTO {
@@ -1680,7 +1681,7 @@ export interface DiscoveryProcessGroupDTO {
 | `contract_linter` | `create_rule` / `update_rule` / `delete_rule` / `upsert_vocab` / `delete_vocab` / `run_scan` | `P2` | 记录静态规则编码/正则/启用态、词根增删改或手动扫描范围 |
 | `contract_record` | `start_session` / `stop_session` / `publish_session` / `delete_session` | `P1` | 操作事件审计：记录操作人、`session_no`、`scope`（`SHARED`/`PRIVATE`）、加锁的 `agent_id` 与 `process_id` 列表、停止原因 |
 | `contract_replay` | `execute_replay` / `cancel_replay` | `P2` | 操作事件审计：记录操作人、`task_no`、来源 `(session_id, source_process_id)`、目标 `(agent_id, target_process_id)`、`csg_strategy` 与 `extra_ignore_paths` |
-| `contract_system` | `retention_cleanup` | `P2` | 后台定时任务直接调用 `commonAudit.Push` 记录清理过期批次数量与释放流量行数 |
+| `contract_system` | `retention_cleanup` | `P2` | 后台定时任务直接调用 `commonAudit.Push` 记录清理过期批次数量与释放 RPC 记录行数 |
 
 ---
 
@@ -1764,7 +1765,7 @@ export interface DiscoveryProcessGroupDTO {
    - **`/proto-docs`（契约库，纯只读消费）**：收拢 `reference`（可折叠双视图服务树，支持按子系统/包目录浏览与切服务自动回顶）、`sources`（左侧 `clean/` 懒加载目录树 + Raw/Clean 对照与 `line_map` 跳转）与 `graph`（全屏自适应跨包依赖图、点击节点弹出只读契约包详情抽屉 `ProtoGraphNodeInspectDrawer` 分流至文档或源码、SVG/PNG 导出）。
    - **`/proto-catalog`（契约认领与雷达）**：独立承载「五态健康雷达 / 服务方法认领目录」双正交视图，专注“契约库 ↔ 架构元素 ↔ 现网实例”三方对齐，彻底从只读文档中剥离认领操作与状态治理。
 2. **全链路噪音降噪视图 (`ADR-25`)**：
-   - 录制抽屉支持默认勾选 `DROP_AT_AGENT` 并透出生效双源噪音规则；`/debug` 默认 `hide_noise=true`，`callgraph` 先基于全量节点完成 `SelfExecUs` 与甘特瀑布计算后再折叠业务树内非异常噪音节点（`folded_noise_summary` 胶囊支持原地展开），异常报文严格破格显露；管理员页 `/admin/settings` 内置三组安全推荐模板一键追加。
+   - 录制抽屉支持默认勾选 `DROP_AT_AGENT` 并透出生效双源噪音规则；`/call-chains` 默认 `hide_noise=true`，`callgraph` 先基于全量节点完成 `SelfExecUs` 与甘特瀑布计算后再折叠业务树内非异常噪音节点（`folded_noise_summary` 胶囊支持原地展开），异常报文严格破格显露；管理员页 `/admin/settings` 内置三组安全推荐模板一键追加。
 3. **非阻断上线破坏性变更审计台 (`BreakingAuditWorkbenchPane`)**：
    - 取消入库发布与手动/批量激活阶段的破坏性变更硬阻断（使生效契约池真实反映代码仓主干最新状态）；
    - 将检出的不兼容变更自动沉淀为 `contract_breaking_change_events`（区分 `OPEN` 与 `ACKNOWLEDGED` 状态），在 `/proto-governance?gov_tab=breaking-audit` 提供筛选检索、影响下游明细透视及管理员单条/批量确认闭环（记 `P1` 审计）。

@@ -1,17 +1,18 @@
 # 架构与活体契约治理 (`code-contract`) 架构元素建模与拓扑一致性验证设计
 
 - **文档编号**：`03-architecture-elements-and-topology.md`
-- **文档版本**：v1.13.0
+- **文档版本**：v1.14.0
 - **更新日期**：2026-11-29
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M46 已交付 (`✅ 已交付`)；同步 `ADR-32` (`M48`) 统一契约目录黄金覆盖率与最近权威回归态投影
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.32.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.14.0)、[`ADR-09`](../05-adr/09-arch-process-ssot-and-ebpf-premount-standby-adr.md) (v1.1.0)、[`ADR-15`](../05-adr/15-scalable-topology-focus-and-layout-persistence-adr.md) (v1.3.0)、[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md) (v2.0.0)、[`ADR-17`](../05-adr/17-topology-single-layer-drilldown-and-layout-ux-adr.md) (v1.1.0)、[`ADR-18`](../05-adr/18-proto-full-lifecycle-and-git-mr-governance-adr.md) (v1.3.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md)、[`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.15.0)、[`ADR-09`](../05-adr/09-arch-process-ssot-and-ebpf-premount-standby-adr.md) (v1.1.0)、[`ADR-15`](../05-adr/15-scalable-topology-focus-and-layout-persistence-adr.md) (v1.3.0)、[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md) (v2.0.0)、[`ADR-17`](../05-adr/17-topology-single-layer-drilldown-and-layout-ux-adr.md) (v1.1.0)、[`ADR-18`](../05-adr/18-proto-full-lifecycle-and-git-mr-governance-adr.md) (v1.3.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md)、[`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 - **关联工程作战卡**：[`docs/04-tasks/21-m20-multi-implementation-service-contract.md`](../04-tasks/21-m20-multi-implementation-service-contract.md) (M20)、[`docs/04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md`](../04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md) (M21)、[`docs/04-tasks/23-m22-protocompile-layering-and-dependency-graph.md`](../04-tasks/23-m22-protocompile-layering-and-dependency-graph.md) (M22)、[`docs/04-tasks/29-m28-csg-service-discovery-and-multi-mode-simulation.md`](../04-tasks/29-m28-csg-service-discovery-and-multi-mode-simulation.md) (M28)、[`docs/04-tasks/31-m30a-discovery-workbench-and-snapshot-diff.md`](../04-tasks/31-m30a-discovery-workbench-and-snapshot-diff.md) (M30a)、[`docs/04-tasks/32-m30b-physical-logical-decoupling-and-migration.md`](../04-tasks/32-m30b-physical-logical-decoupling-and-migration.md) (M30b)、[`docs/04-tasks/33-m31-quick-record-two-stage-attribution-and-catalog-radar.md`](../04-tasks/33-m31-quick-record-two-stage-attribution-and-catalog-radar.md) (M31)、[`docs/04-tasks/34-m32-architecture-inbox-dependency-synthesis-and-mr-impact.md`](../04-tasks/34-m32-architecture-inbox-dependency-synthesis-and-mr-impact.md) (M32)、[`docs/04-tasks/50-m48-breaking-mr-attribution-and-golden-nourishment.md`](../04-tasks/50-m48-breaking-mr-attribution-and-golden-nourishment.md) (M48)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.14.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步术语正名**：L1 观测/检索语境统一改为「RPC 记录 / 调用」，DB 事务统一标注为「单个数据库事务」 |
 | **v1.13.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M48`）扩充 §7.7 统一契约目录反向滋养字段**：`UnifiedServiceCatalogDTO` 新增 `golden_suite_count`、`golden_item_count`、`golden_method_coverage`、`latest_regression_status`，支持 `golden_filter`（`UNPROTECTED_CLAIMED \| PROTECTED \| UNPROTECTED`）筛选，并约定常数 `O(1)` 零 `bytea` 批量聚合查询规范 |
 | v1.5.1 | 2026-11-09 | 依据 ADR-15 (v1.1.0) 增补 §6 大规模拓扑五段式渲染管线、作用域裁剪、有向 N-Hop 邻域、Hub 插头折叠与位置记忆双层持久化设计 |
 | v1.6.0 | 2026-11-11 | 依据 ADR-16 (v1.0.0 / M20) 同步多实现服务契约建模与拓扑验证设计：1. §1.1/§1.3 补充 `module_kind ∈ {BUSINESS, CONTRACT_LIB}` 与库模块/契约删除与改类型保护；2. §2 修订 `A-05` 为分模式唯一并新增 §2.2 多实现服务契约（`contract_service_contracts`、`impl_key`、`A-09` 进程互斥双入口守卫、分发依赖 `DISPATCH` 与存量迁移）；3. §3 补充 `A-03` 对 `CONTRACT_LIB` 的豁免、分发依赖下游推导、`endpoint_snapshots` 端点字典快照及重放兼容校验；4. §4 增补 `«interface»` 库卡、`REALIZATION` 边图层、逻辑视图默认按接口聚合 (`topo_contract_mode=AGG\|EXPAND`)、物理视图库模块豁免与 DTO 增量；5. §5 升级 `ResolveDestinationModule` v2 按目的进程消歧定位，将一致性比对从七分类扩展为八分类（新增第八类 `IMPL_UNRESOLVED` 实现待定），并补充双视图叠加挂载规则 |
@@ -44,7 +45,7 @@ Subsystem [ID=1, Code="TRADE_SYS"]
 * **设计选型（主键 ID 物化路径 `"/<id1>/<id2>/"` 与模块类型 `module_kind`）**：
   1. 首尾强制带斜杠 `/`，使得子树前缀查询 `WHERE subsystem_id = ? AND path LIKE '/10/12/%'` 绝对精确，彻底消除 `'/10/12'` 误匹配 `'/10/120/'` 的部分前缀越界缺陷；
   2. 修改功能组名称或业务编码 `code` 时无需重写子孙节点的 `path`；
-  3. 功能模块冗余维护 `subsystem_id`（始终强制等于其挂载功能组的 `subsystem_id`），使流量列表按子系统筛选无需多层 `JOIN`；
+  3. 功能模块冗余维护 `subsystem_id`（始终强制等于其挂载功能组的 `subsystem_id`），使 RPC 记录列表按子系统筛选无需多层 `JOIN`；
   4. **模块类型区分 (`module_kind ∈ {'BUSINESS', 'CONTRACT_LIB'}`，[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md))**：`contract_modules` 通过 `module_kind`（默认 `'BUSINESS'`）区分「运行期业务模块 (`BUSINESS`)」与「编译期接口库模块 (`CONTRACT_LIB`)」。`CONTRACT_LIB` 模块留在三级逻辑树中维护所属子系统/功能组与负责人，作为多实现服务契约（`contract_service_contracts`）的定义属主，**禁止绑定任何运行期 `ArchProcess`**（`CHECK (module_kind = 'BUSINESS' OR arch_process_id IS NULL)`），亦禁止直接创建运行期 `contract_module_services` 或 `contract_module_dependencies` 行（返回 `400 Bad Request`）。
 
 ### 1.2 功能组移动防成环校验与级联更新算法 (`MoveFunctionalGroup`)
@@ -56,7 +57,7 @@ package topology
 
 const MaxGroupTreeDepth = 8
 
-// MoveFunctionalGroup 在单事务内串行化防成环与最大深度约束，并单条 SQL 原子级联更新子树 path 与 level
+// MoveFunctionalGroup 在单个数据库事务内串行化防成环与最大深度约束，并单条 SQL 原子级联更新子树 path 与 level
 func MoveFunctionalGroup(tx *gorm.DB, groupID uint64, newParentID *uint64) error {
 	var group models.FunctionalGroup
 	if err := tx.First(&group, groupID).Error; err != nil {
@@ -270,7 +271,7 @@ flowchart TB
      $$\text{EffectiveIP} = \text{AdvertiseIP} \neq \text{""} \ ? \ \text{AdvertiseIP} : \text{HostIP(Agent.Endpoint)}$$
      $$\text{EffectiveExtraDownstreams} = \text{Dedupe}(\text{ArchProcess.DefaultExtraDownstreams} \cup \text{Process.ExtraDownstreams})$$
    - **`cmd_pattern` 匹配语法与防 ReDoS 校验**：长度强制 `<= 256` 字符；默认按**精确子串包含**（`strings.Contains(cmdline, pattern)`）匹配 `/proc/<pid>/cmdline`（`\0` 替换为空格后）；若以显式前缀 `re:` 开头，则按 **Go `regexp` (RE2 线性时间引擎)** 编译匹配，主控在保存 `ArchProcess` 或 `Process` 覆盖参数时强制预执行 `regexp.Compile` 语法校验（非法正则返回 `400 Bad Request`）；
-   - **同机非零端口互斥与蓝图变更自动固化**：同一 `agent_id` 下所有非零有效端口（`effective_listen_port > 0`）通过部分唯一索引 `uk_contract_proc_agent_port` 严格互斥（同时允许并存多个 `0` 端口纯客户端进程）。当管理员在 `/architecture` 修改 `ArchProcess.DefaultListenPort`（由 $P_{\text{old}} \to P_{\text{new}}$）时，主控在单事务内自动检测各已挂载该蓝图的 Agent：若某挂载实例未设置覆盖端口（`override_listen_port IS NULL`）且 $P_{\text{new}} > 0$ 与该 Agent 同机其他已挂载进程的有效端口冲突，**自动将该冲突实例的 `override_listen_port` 固化为原有效端口 $P_{\text{old}}$**（并在响应 `auto_pinned_overrides` 中返回提示），既绝对不破坏个人/特定环境既有挂载，又保证全局蓝图自由演进。
+   - **同机非零端口互斥与蓝图变更自动固化**：同一 `agent_id` 下所有非零有效端口（`effective_listen_port > 0`）通过部分唯一索引 `uk_contract_proc_agent_port` 严格互斥（同时允许并存多个 `0` 端口纯客户端进程）。当管理员在 `/architecture` 修改 `ArchProcess.DefaultListenPort`（由 $P_{\text{old}} \to P_{\text{new}}$）时，主控在单个数据库事务内自动检测各已挂载该蓝图的 Agent：若某挂载实例未设置覆盖端口（`override_listen_port IS NULL`）且 $P_{\text{new}} > 0$ 与该 Agent 同机其他已挂载进程的有效端口冲突，**自动将该冲突实例的 `override_listen_port` 固化为原有效端口 $P_{\text{old}}$**（并在响应 `auto_pinned_overrides` 中返回提示），既绝对不破坏个人/特定环境既有挂载，又保证全局蓝图自由演进。
 3. **模块单归属、接口库 `CONTRACT_LIB` 豁免与多环境公私双域并存 (A-03 & A-09)**：
    - **架构层（A-03 对 `CONTRACT_LIB` 的豁免与 A-09 进程互斥）**：
      - **业务模块 (`module_kind = 'BUSINESS'`)**：1 个 `ArchProcess` 可组装承载 $N \ge 0$ 个 `BUSINESS` 模块（记录于 `contract_modules.arch_process_id`），每个 `BUSINESS` 模块全局至多归属 **1 个** `ArchProcess`（尝试将已分配给进程 A 的模块重复绑给进程 B 时返回 `409 Conflict`）；且同一多实现契约的各个实现模块严禁绑定至同一 `ArchProcess`（遵循 `A-09`，见 §2.2）；
@@ -330,7 +331,7 @@ func ValidateReplayProcessCompatibility(
 	callerID uint,
 	isAdmin bool,
 	session *models.RecordingSession,
-	selectedRecords []models.TrafficRecord,
+	selectedRecords []models.RpcRecord,
 	sourceSnap *ProcessSnapshotItem, // 优先从 session.ProcessSnapshots 按 source_process_id 提取（兼容回退现存 sourceProc）
 	targetProc *models.Process,
 	targetAgent *models.Agent,
@@ -409,7 +410,7 @@ func ValidateReplayProcessCompatibility(
 
 ### 3.4 基于 CSG 双层自动发现的架构 SSOT 三态对账与一键蓝图导入 (`ADR-21` / M28)
 
-依托 Agent 上报的 `CSGTopologyReport` 与融合后的 `[]DiscoveredProcess`（含 `CSGServices` 与 `CSGSubscriptions`），控制面无需先执行流量录制即可在 `/agents` 与 `/architecture` 执行架构治理建模闭环：
+依托 Agent 上报的 `CSGTopologyReport` 与融合后的 `[]DiscoveredProcess`（含 `CSGServices` 与 `CSGSubscriptions`），控制面无需先执行调用录制即可在 `/agents` 与 `/architecture` 执行架构治理建模闭环：
 
 1. **三层实时对账引擎 (`ReconcileLiveCSGWithSSOT`)**：
    - **进程对账**：将本机非远端 LDC 的 CSG 进程 `(procName, cmdline, listenPort)` 与该环境已挂载的 `Process -> ArchProcess` 按监听端口/进程名模板匹配；
@@ -420,7 +421,7 @@ func ValidateReplayProcessCompatibility(
      - `MISSING_IN_LIVE`（SSOT 已声明但现网当前离线/未发布/未订阅）。
 2. **一键导入/同步架构蓝图闭环 (`POST /api/agents/:id/csg/import-blueprint`)**：
    - **权限守卫**：仅 `contract_admin` / `super_admin` 可执行全局 SSOT 写入（`RequireAdmin("contract_admin")` + `commonAudit`，遵循 [`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) §10 Non-Goal 5：绝不越过管理员审批自动覆写全局 SSOT）；
-   - **单事务幂等创建顺序**：接收管理员筛选的进程、发布服务与依赖边勾选清单，在 PostgreSQL 事务内按拓扑顺序执行（不覆写既有非空人工字段）：
+   - **单个数据库事务幂等创建顺序**：接收管理员筛选的进程、发布服务与依赖边勾选清单，在 PostgreSQL 事务内按拓扑顺序执行（不覆写既有非空人工字段）：
      1. 为尚未建档的本机 CSG 进程创建标准物理进程 `ArchProcess`（归入指定或默认 `ArchProcessGroup`，若已传 `listen_port == 0` 兼容纯客户端进程 `A-02`）并挂载/绑定至当前 `Agent` (`Process`)；
      2. 创建或关联归属 `Module`（绑定 `arch_process_id`，遵守 `A-03`）；
      3. 注册 `ModuleService`（写入 64B 运行期 `service_name`，若 `<ClassName>-<svrName>` 左段在生效 `.pb` 注册表中命中单一后缀如 `*.ClassName`，自动推荐填充 candidate `proto_service_name` 供解码衔接，遵守 `A-07` 与 `A-05`）；
@@ -597,7 +598,7 @@ type TopologyGraphDTO struct {
 
 ### 5.1 目的模块穿透定位 (`ResolveDestinationModule` v2 — 独占直查 + 多实现按目的进程消歧)
 
-依据分模式供给契约（修订后 `A-05` 与 `A-09`，[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md) §4），目的模块定位统一由 `ContractResolver.ResolveDestinationModule` 执行，同时回填 `contract_traffic_records.dst_module_id` 与 `dst_contract_id`（后台离线批量对账 `OfflineBatchAttribution` 一并计算）：
+依据分模式供给契约（修订后 `A-05` 与 `A-09`，[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md) §4），目的模块定位统一由 `ContractResolver.ResolveDestinationModule` 执行，同时回填 `contract_rpc_records.dst_module_id` 与 `dst_contract_id`（后台离线批量对账 `OfflineBatchAttribution` 一并计算）：
 
 ```mermaid
 flowchart TD
@@ -695,7 +696,7 @@ type ConsistencyEdgeResult struct {
 	Operation           string             `json:"operation"`
 	ObservedCallCount   int64              `json:"observed_call_count"`
 	AttributionMode     string             `json:"attribution_mode,omitempty"`
-	SampleTrafficRecID  *uint64            `json:"sample_traffic_record_id,omitempty"`
+	SampleRpcRecordID  *uint64            `json:"sample_rpc_record_id,omitempty"`
 }
 
 type ConsistencyReportDTO struct {
@@ -729,7 +730,7 @@ type ConsistencyReportDTO struct {
      $$\text{VIOLATION} \succ \text{UNATTRIBUTED} \succeq \text{IMPL\_UNRESOLVED} \succ \text{UNCOVERED} \succ \text{NOT\_MONITORED} \succ \text{NOT\_OBSERVABLE} \succ \text{OUTBOUND\_VERIFIED} \succ \text{VERIFIED}$$
    - 若某子系统间存在哪怕 1 条未声明的跨子系统调用，整条聚合连线即被渲染为 `--color-danger` 告警红实线并伴随脉冲动效；边标签同步展示实测调用总次数（如 `∑calls: 1,420`）；
 3. **闭环穿透至公共四段解剖抽屉**：
-   - 用户点击任何一条一致性边，右侧滑出 `EdgeDetailDrawer` 依赖明细抽屉（对 `IMPL_UNRESOLVED` 条目突出显示实测 `dst_addr` 与「为该环境的对应实现进程设置 `advertise_ip` / 挂载对应进程」修复指引）；点击任意包含 `SampleTrafficRecID` 的接口项，直接调用公共组件 `PacketAnatomyDrawer` 检视四段二进制报文（公共头位图、会话头拆解、DOTR Trace、Protobuf JSON 树与 Hex 字节），实现从“宏观架构违规”到“微观网络字节”的完整追溯闭环。
+   - 用户点击任何一条一致性边，右侧滑出 `EdgeDetailDrawer` 依赖明细抽屉（对 `IMPL_UNRESOLVED` 条目突出显示实测 `dst_addr` 与「为该环境的对应实现进程设置 `advertise_ip` / 挂载对应进程」修复指引）；点击任意包含 `SampleRpcRecordID` 的接口项，直接调用公共组件 `PacketAnatomyDrawer` 检视四段二进制报文（公共头位图、会话头拆解、DOTR Trace、Protobuf JSON 树与 Hex 字节），实现从“宏观架构违规”到“微观网络字节”的完整追溯闭环。
 
 ---
 
@@ -891,10 +892,10 @@ stateDiagram-v2
 | **I4** | **A-03 认领一致性**：认领进 `Module M` 时，该服务在权威 `SHARED` 环境的全部 `ACTIVE` 放置必须同属同一 `ArchProcess P`，且 `M.arch_process_id ∈ {NULL, P}`；为 `NULL` 时同事务回填 `P` | `ClaimServices` 事务校验（不满足返 `422 CLAIM_PLACEMENT_MISMATCH`） |
 | **I5** | **放置漂移仅告警不改写**：已认领服务出现 `ArchProcess ≠ Module.arch_process_id` 的 `ACTIVE` 放置时，五态雷达标为 `PLACEMENT_DRIFT` | 雷达聚合计算（禁止自动改写 `Module.arch_process_id`） |
 | **I6** | **依赖守卫**：Unclaim 或 `DeleteModule` 前，若服务被 `ModuleDependency.service_id` 引用，拒绝操作 | 服务层校验（返 `409 DEPENDENCY_REFERENCED` 并列出引用模块） |
-| **I7** | **回退合并**：服务回退为未认领时，若同名未认领身份已存在（`MULTI_IMPL` 场景），将放置合并至既有未认领行、并集合并 `diff_ignore_paths` 后删除回退行；否则原地清空 `module_id / contract_id / impl_key / is_custom_service_name` 并置 `source = 'MIGRATED'` | 服务层单事务迁移 |
+| **I7** | **回退合并**：服务回退为未认领时，若同名未认领身份已存在（`MULTI_IMPL` 场景），将放置合并至既有未认领行、并集合并 `diff_ignore_paths` 后删除回退行；否则原地清空 `module_id / contract_id / impl_key / is_custom_service_name` 并置 `source = 'MIGRATED'` | 服务层单个数据库事务迁移 |
 | **I8** | **放置与订阅边单一写路径**：`contract_service_placements` 与 `contract_process_dependencies` 仅允许 `Enroll`、`PhysicalReconciler` 与迁移任务写入 | 路由不暴露直接 CRUD + 单测断言 |
 
-3. **`DeleteModule` 单事务显式迁移伪代码（因 `module_services.module_id` FK 由 `CASCADE` 改为 `RESTRICT`）**：
+3. **`DeleteModule` 单个数据库事务显式迁移伪代码（因 `module_services.module_id` FK 由 `CASCADE` 改为 `RESTRICT`）**：
 ```go
 func DeleteModuleTx(tx *gorm.DB, moduleID uint64) error {
     // 1. 锁定 Module 行并校验无下属 Contract / Consumer / Active 进程占用约束
@@ -933,9 +934,9 @@ func ComputeIdentityFingerprint(cmdline, exeName string) (fp string, entryToken 
    - `0` 个候选 ➔ 新建 `ArchProcess`；`1` 个候选 ➔ 自动绑定；`>= 2` 个候选 ➔ 返回 `IDENTITY_AMBIGUOUS` 与候选列表，禁止自动绑定；
    - 同机多 PID 命中同一身份时折叠为单一一级行：`Process.observed_pids = [pid1, pid2, ...]`，服务放置 `ServicePlacement.instance_count` 与 `endpoints` 自动并集汇总。
 
-### 7.3 观测纳管事务引擎 (`internal/server/discovery/enroll.go`, M30b)
+### 7.3 观测纳管数据库事务引擎 (`internal/server/discovery/enroll.go`, M30b)
 
-`POST /api/discovery/enroll`（守卫 `ScopeEnrollGuard`）单事务幂等执行：
+`POST /api/discovery/enroll`（守卫 `ScopeEnrollGuard`）单个数据库事务幂等执行：
 1. **锁与串行化**：`SELECT * FROM contract_agents WHERE id = ? FOR UPDATE` 锁定 Agent 行（与 `PUT /api/agents/:id/process-mounts` 串行化）；
 2. **身份解析与守卫**：按 §7.2 解析待纳管进程；多候选且未传 `identity_overrides` ➔ 标记 `AMBIGUOUS` 跳过；仅 P3 命中且 `!confirm_low_confidence` ➔ 标记 `LOW_CONFIDENCE` 跳过；
 3. **`ArchProcess` 类型维护**：缺失则新建（`group_id` 默认 `PGRP_CSG_AUTO`；`origin = 'DISCOVERY'`、`origin_agent_id = agent.ID`、`declared_role = 'UNKNOWN'`；`PRIVATE` 环境创建 `lifecycle = 'PROVISIONAL'` 且 `code = prv<agent_id>-<norm>`，`SHARED` 环境创建 `lifecycle = 'CONFIRMED'`）；若已存在则**绝不覆盖** `Name / GroupID / DefaultCmdPattern / declared_role / Description`；若已有 `PROVISIONAL` 进程在 `SHARED` 环境被纳管则原地提升 `lifecycle = 'CONFIRMED'`（若规范化编码空闲则更新编码）；
@@ -969,7 +970,7 @@ func ComputeIdentityFingerprint(cmdline, exeName string) (fp string, entryToken 
 ### 7.6 两阶段渐进归因与可续跑回补任务 (`attribution.go` & `attribution_job.go`, M31~M32)
 
 1. **Stage 1 · 物理进程级归因与 `.pb` 解码（M31，录制实时/批次结算必跑）**：
-   - 写入 `TrafficRecord.SrcArchProcessID` / `DstArchProcessID`；本地端由 `TrafficRecord.ProcessID ➔ Process.ArchProcessID` 确定（`INGRESS` 写 `DstArchProcessID`，`EGRESS` 写 `SrcArchProcessID`）；
+   - 写入 `RpcRecord.SrcArchProcessID` / `DstArchProcessID`；本地端由 `RpcRecord.ProcessID ➔ Process.ArchProcessID` 确定（`INGRESS` 写 `DstArchProcessID`，`EGRESS` 写 `SrcArchProcessID`）；
    - 对端端按严格 4 级优先级解析：
      1. 本会话 `RecordingSession.CSGSnapshots` 中的端点匹配服务 ➔ 同环境 `ServicePlacement`；
      2. 报文对端 `IP:Port` 匹配同环境放置 `endpoints`（次选其他权威环境唯一端点）；
@@ -978,14 +979,14 @@ func ComputeIdentityFingerprint(cmdline, exeName string) (fp string, entryToken 
    - 同步通过已确认的 `proto_service_name`（或 `EXACT` 撮合结果）完成 `.pb` 解码写入 `payload_json`。
 2. **Stage 2 · 逻辑模块级归因与可续跑回补（M32）**：
    - 对已认领服务继续执行既有 4 级逻辑归因（`SINGLE_MODULE_PROC` / `TRACE_SPAN` / `UNIQUE_DEPEND` / `PROCESS_LEVEL`）；
-   - 在 `/architecture` 认领完成时，自动插入一条 `job_type = 'REATTRIBUTE'` 的 `contract_attribution_jobs` 任务（`scope_json = {"service_names": [...]}`），由后台限速 Worker 按 `RecordingSession` 主键递增游标 (`cursor_session_id`) 扫描命中 `idx_contract_tr_session_svc` 的历史会话并回补 `src_module_id / dst_module_id`，支持 `POST /api/attribution-jobs/:id/cancel` 取消、断点续跑及 SSE `attribution_job.updated` 推送。
+   - 在 `/architecture` 认领完成时，自动插入一条 `job_type = 'REATTRIBUTE'` 的 `contract_attribution_jobs` 任务（`scope_json = {"service_names": [...]}`），由后台限速 Worker 按 `RecordingSession` 主键递增游标 (`cursor_session_id`) 扫描命中 `idx_contract_rr_session_svc` 的历史会话并回补 `src_module_id / dst_module_id`，支持 `POST /api/attribution-jobs/:id/cancel` 取消、断点续跑及 SSE `attribution_job.updated` 推送。
 
 ### 7.7 统一契约服务目录、三级撮合、五态雷达与架构收件箱 (`M31 ~ M32`)
 
 1. **统一契约目录与三级 `.pb` 撮合（M31，合并 `claimable_service.go` 与 `csg_reconcile.go` 为 `catalog.go`）**：
    - **`EXACT`**（最高置信）：64B `service_name`（或 `StripCSGPIDSuffix`）完全匹配生效 `ProtoOperation.ServiceName` 或已有 `ModuleService.ProtoServiceName` ➔ **自动写入 `proto_service_name` 与 `proto_match_confidence = 'EXACT'`**；
    - **`HEURISTIC`**（中等置信）：拆解 `<Class[:31]>-<Svr[:31]>` 两段，与已激活 `ProtoOperation.ProtoService` / `ProtoPackage` 比对，若全局唯一命中 ➔ **仅写入 `proto_suggested_name` 与 `proto_match_confidence = 'HEURISTIC'`**（待人工确认，不自动生效）；
-   - **`FINGERPRINT`**（方法指纹）：存在录制流量且尚未映射时，统计该服务最近录制 `Operation` 集合与已激活 `ProtoOperation` 的方法覆盖率，若覆盖度 `>= 80%` 且唯一命中某个 `.pb` Service ➔ **仅写入 `proto_suggested_name` 与 `proto_match_confidence = 'FINGERPRINT'`**；
+   - **`FINGERPRINT`**（方法指纹）：存在录制 RPC 调用且尚未映射时，统计该服务最近录制 `Operation` 集合与已激活 `ProtoOperation` 的方法覆盖率，若覆盖度 `>= 80%` 且唯一命中某个 `.pb` Service ➔ **仅写入 `proto_suggested_name` 与 `proto_match_confidence = 'FINGERPRINT'`**；
    - 人工确认 `POST /api/catalog/services/:id/confirm-proto`：写入 `proto_service_name` 并置 `proto_match_confidence = 'MANUAL'`，重载 `decoder.Registry.ServiceAliases`；未认领服务允许任意可见用户确认（`P2` 审计），已认领服务仅限 `contract_admin` 或所属模块/子系统负责人确认（`P1` 审计）。
    - **黄金用例覆盖率与最近权威回归态反向滋养（`ADR-32 / M48`）**：`UnifiedServiceCatalogDTO` 增补 `golden_suite_count`、`golden_item_count`、`golden_method_coverage`（`covered_methods / operation_count`，以 `proto_service_name` 或 `service_name` 匹配 `ACTIVE` 套件）、`latest_regression_status`；`CatalogServicesQuery` 新增 `golden_filter`（`UNPROTECTED_CLAIMED` 筛选已认领且 `golden_item_count == 0` 的服务、`PROTECTED`、`UNPROTECTED`）。**性能红线**：覆盖率与回归态必须通过针对 `contract_golden_suite_items JOIN contract_golden_suites` 与 `contract_replay_items JOIN contract_replay_tasks`（仅 `GOLDEN_SUITE`/`CI_GATE` 终态任务）的常数次（`<= 2` 条）`GROUP BY` / `DISTINCT ON` SQL 完成，严禁投影 `raw_*_packet` 等 `bytea` 列或逐服务 N+1 查询。
 
@@ -1000,6 +1001,6 @@ func ComputeIdentityFingerprint(cmdline, exeName string) (fp string, entryToken 
    - **单宿主认领 (`POST /api/arch/services/claim`)**：支持按 `CONFIRMED` `ArchProcess` 批量勾选服务分别认领进不同的 `Module`（实现 `1 进程 : N 模块`）；事务内严格校验 I4（权威环境 `ACTIVE` 放置同属 `ArchProcess P`，且目标 `Module.arch_process_id ∈ {NULL, P}`，否则 `422 CLAIM_PLACEMENT_MISMATCH`）；权限允许 `Module.owner`、`Subsystem.owner` 或 `contract_admin`；
    - **多宿主裁决**：同一未认领身份在权威环境存在 `>= 2` 个不同 `ArchProcess` 的 `ACTIVE` 放置时：
      - ① 冗余部署误拆：引导管理员在物理进程页签合并 `ArchProcess` 后再单宿主认领；
-     - ② `MULTI_IMPL` 拆分（`POST /api/arch/services/split-multi-impl`，仅 `contract_admin`）：指定或新建 `ServiceContract`，为各 `ArchProcess` 指定目标 `Module` 与 `impl_key`，在单事务内生成各实现行（`is_custom_service_name = false`）、将各放置按 `arch_process_id` 迁移至对应实现行，校验不变量后删除原未认领身份行；
-   - **逻辑依赖反向合成 (`POST /api/arch/dependency-suggestions/decide`)**：对类型级聚合订阅边 `(consumer_arch_process_id, service_id)`，若目标服务已认领且消费方进程已承载业务模块、且尚无 `ModuleDependency` 或 `contract_dependency_decisions` 记录，生成建议；当消费方进程承载 `N > 1` 个模块时，优先使用 Stage 2 归因命中的源模块（无流量则列出全部候选模块供管理员选择）；批准时经 `ValidateDependencyGuard`（层级 + 环路校验）生成 `ModuleDependency`，标记 `IGNORED / VIOLATION` 则写入 `contract_dependency_decisions` 抑制重复提示；
+     - ② `MULTI_IMPL` 拆分（`POST /api/arch/services/split-multi-impl`，仅 `contract_admin`）：指定或新建 `ServiceContract`，为各 `ArchProcess` 指定目标 `Module` 与 `impl_key`，在单个数据库事务内生成各实现行（`is_custom_service_name = false`）、将各放置按 `arch_process_id` 迁移至对应实现行，校验不变量后删除原未认领身份行；
+   - **逻辑依赖反向合成 (`POST /api/arch/dependency-suggestions/decide`)**：对类型级聚合订阅边 `(consumer_arch_process_id, service_id)`，若目标服务已认领且消费方进程已承载业务模块、且尚无 `ModuleDependency` 或 `contract_dependency_decisions` 记录，生成建议；当消费方进程承载 `N > 1` 个模块时，优先使用 Stage 2 归因命中的源模块（无录制调用则列出全部候选模块供管理员选择）；批准时经 `ValidateDependencyGuard`（层级 + 环路校验）生成 `ModuleDependency`，标记 `IGNORED / VIOLATION` 则写入 `contract_dependency_decisions` 抑制重复提示；
    - **MR 门禁权威环境影响面（`ADR-18` `mr_runner.go`）**：Breaking Change 检查时查询目标服务在权威 `SHARED` 环境的 `ACTIVE` `ServicePlacement`（统计环境数、发布进程数）与 `ProcessDependency`（统计订阅进程数），向 Git MR 评审评论输出精确影响面摘要；`PRIVATE` 环境绝不计入、绝不披露。

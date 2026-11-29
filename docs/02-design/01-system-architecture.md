@@ -1,18 +1,19 @@
 # 架构与活体契约治理 (`code-contract`) 系统总体架构与主从协同设计
 
 - **文档编号**：`01-system-architecture.md`
-- **文档版本**：v1.14.0（M1~M46 已交付，同步 `ADR-32` M47~M49 演进规划：6 组 15 项五线飞轮菜单、`44` 张核心业务表 + `contract_settings` = `45` 表、共享 Git 缓存破坏性变更七态异步 MR 溯源、双闸门控制台与黄金反向滋养，严守 `cmd/agent` 九包零 DB / 零 `.pb` / 零 CGO / 零外部探针子进程物理防腐红线）
+- **文档版本**：v1.15.0（M1~M46 已交付，同步 `ADR-32` M47~M49 演进规划：6 组 15 项五线飞轮菜单、`44` 张核心业务表 + `contract_settings` = `45` 表、共享 Git 缓存破坏性变更七态异步 MR 溯源、双闸门控制台与黄金反向滋养，严守 `cmd/agent` 九包零 DB / 零 `.pb` / 零 CGO / 零外部探针子进程物理防腐红线）
 - **更新日期**：2026-11-29
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M46 已交付 (`✅ 已交付`)；同步 `ADR-32` (`M47 ~ M49`) 架构演进设计
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.32.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.15.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步术语正名**：采集事件统一为 `EVENT_CAPTURE_FRAME`，控制面/API/数据库语境统一为「RPC 记录 / 调用 / 采集帧」，DB 语义统一标注「单个数据库事务」 |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）同步五线飞轮双向闭环与双闸门台账**：1. 菜单由 6 组 14 项校准因果链顺序并在 M49 扩展为 **6 组 15 项**（增设 `/ci-gates`）；2. 持久化扩展至 **`44` 张核心 `contract_*` 业务表 + `contract_settings` = `45` 张表**（新增表 #44 `contract_ci_gate_runs`，扩展表 #43 `contract_breaking_change_events` SHA 与 MR 溯源列）；3. 控制面 `decoder.Registry` 事务后钩子联动 `gitclient.BreakingAttributor` 异步完成七态 MR 归因（零阻塞激活事务），`protodoc`/`topology`/`dashboard` 打通黄金覆盖率 `O(1)` 反向滋养与零评估显性化 |
-| v1.5.0 | 2026-11-05 | 对齐 ADR-11 / ADR-12 双录、调用树与 `ScopedEgressMocks` 事务闭包重放设计 |
+| v1.5.0 | 2026-11-05 | 对齐 ADR-11 / ADR-12 双录、调用树与 `ScopedEgressMocks` 调用链闭包重放设计 |
 | v1.6.0 | 2026-11-11 | 依据 ADR-16 (v1.0.0 / M20) 同步核心 `contract_*` 业务表总数（扩展至 19 张，新增 `contract_service_contracts`）、录制 `endpoint_snapshots` 固化及 `DownstreamEndpoint.DstTag` 多实现重放 Mock 隔离标签契约 |
 | v1.7.0 | 2026-11-13 | 依据 [`ADR-18`](../05-adr/18-proto-full-lifecycle-and-git-mr-governance-adr.md) (v1.1.0, `M22~M25`) 升级架构基线：增设纯 Go `protocompile`、`gitclient`、`protodoc`、`linter`、`notify` 与 `security` 模块，严格恪守 `cmd/agent` 与 `pkg/*` 零 `.pb`/零 DB/零 Git 防腐红线 |
 | v1.8.0 | 2026-11-13 | 依据 [`ADR-18`](../05-adr/18-proto-full-lifecycle-and-git-mr-governance-adr.md) (v1.2.0, `M22~M26`) 全面检视修订：1. 核心表收敛为 **`30` 张核心 `contract_*` 业务表 + `contract_settings`（共 `31` 张物理表）**，拆分 `GitRepo (1:N) GitProtoBundle` 支持 Monorepo 多目录包、MR 原位评论去重与 `COALESCE(bundle_id,0)` 防 Fast-Forward 同 SHA 误丢；2. 明确统一主密钥 env **`CONTRACT_CRYPTO_KEY`**；3. `SafeDialer` 在永久阻断云元数据/组播前提下支持 `outbound_trusted_cidrs` 白名单放行同内网 GitLab/LLM 与**跨机部署的 `code-notifier` 邮件服务**（调用 `POST /api/notify/email` 严格校验非空 `markdown_content` 并解析真实收件邮箱）；4. 明确 `handlers/settings.go` 敏感字段脱敏及审计掩码 `***REDACTED***`，并将前端预算精确校准为基于 M21 基线的 **`<= 150KB gzip`（`<= 500KB` 原始文本）增量上限** |
@@ -72,13 +73,13 @@ flowchart LR
 | **导航与布局** | 宿主通过 `./menu` 渲染左侧二级导航，子应用仅挂载 `EmbeddedRoutes` 内容区 | 挂载 `StandaloneShell`（内置独立侧边栏、亮/暗主题切换与 `UnifiedLogin` 登录页） |
 | **API 路径治理** | `setupFetchInterceptor({ appPrefix: '/contract' })` 自动重写 `/api/*` 为 `/contract/api/*` | 前端直接请求 `/api/*`，Vite Dev Server 代理至 `127.0.0.1:8091` 或由单二进制直接响应 |
 | **后端前缀剥离** | `commonServer.Run(Options{ Prefix: "contract" })` 自动剥离 `/contract`，内部统一匹配 `/api/*` | 无需剥离或兼容 `/contract` 访问，共享同一套 `RegisterAPIRoutes` 处理器 |
-| **实时推送通道** | 基于 `fetch` + `ReadableStream` 请求 `/contract/api/events`，通过 HTTP Header 携带 `Bearer JWT`（严禁 URL Query 传 Token） | 同样通过 Header 携带 `Bearer JWT` 订阅 `/api/events` SSE 实时流量与任务事件 |
+| **实时推送通道** | 基于 `fetch` + `ReadableStream` 请求 `/contract/api/events`，通过 HTTP Header 携带 `Bearer JWT`（严禁 URL Query 传 Token） | 同样通过 Header 携带 `Bearer JWT` 订阅 `/api/events` SSE 实时采集与任务事件 |
 
 ---
 
 ## 2. 主从双子系统物理架构与代码分层 (Dual-Subsystem Architecture)
 
-为彻底隔离「控制面元数据治理 / 动态解码」与「宿主机内核态流量采集 / 二进制重放」，系统在单仓库（Monorepo）下拆分为两个物理职责正交的可执行程序：**`code-contract-server`** 与 **`code-contract-agent`**。
+为彻底隔离「控制面元数据治理 / 动态解码」与「宿主机内核态调用采集 / 二进制重放」，系统在单仓库（Monorepo）下拆分为两个物理职责正交的可执行程序：**`code-contract-server`** 与 **`code-contract-agent`**。
 
 ### 2.1 双子系统物理职责与防腐边界
 
@@ -97,7 +98,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **1. Git 仓 ➔ 契约库** | `gitclient` (Stage A~D / R0~R8 / 拓扑发布) · `decoder` · `protodoc` | 无（全编译/文档与 Agent 物理隔离） | `contract_git_repos` / `proto_files` / `proto_schemas` / `proto_doc_symbols` · `/proto-pipeline` & `/proto-docs` |
 | **2. 现网发现 ➔ 架构对齐** | `discovery` · `topology` (`ContractResolver` / 目录五态 / 收件箱) | `pkg/csgdlink` · `pkg/rpcmon` · `internal/agent/csg` | `contract_discovery_snapshots` / `arch_processes` / `service_placements` / `process_dependencies` / `modules` · `/discovery`, `/proto-catalog`, `/architecture`, `/topology` |
-| **3. 现网采集 ➔ 事务分析** | `hub` · `recorder` (`ExchangeAssembler`) · `callgraph` · `noise` | `pkg/transport` (`builtin-tcp` / `builtin-drt-uprobe`) · `pkg/ebpf` · `pkg/crosrpc` · `pkg/agentproto.NoiseMatcher` | `contract_recording_sessions` / `contract_traffic_records` (按日分区) · `/record` & `/debug` |
+| **3. 现网采集 ➔ 调用链分析** | `hub` · `recorder` (`ExchangeAssembler`) · `callgraph` · `noise` | `pkg/transport` (`builtin-tcp` / `builtin-drt-uprobe`) · `pkg/ebpf` · `pkg/crosrpc` · `pkg/agentproto.NoiseMatcher` | `contract_recording_sessions` / `contract_rpc_records` (按日分区) · `/record` & `/call-chains` |
 | **4. 黄金用例 ➔ 重放验证** | `diff` (`ReplayScheduler` / `AssertionEngine`) · `handlers/golden_suite_handler.go` · `handlers/gate_handler.go` · `handlers/ci_gate_run_handler.go` | `pkg/replay` (`ScopedMockMatcher` / 头部自愈) · `pkg/csgmock` · `internal/agent/csg` | `contract_golden_suites` / `golden_suite_items` / `replay_tasks` / `replay_items` / `ci_gate_runs` · `/golden-suites`, `/replay`, `/ci-gates`, `POST /api/gates/evaluate` |
 | **5. 开发审计 ➔ MR 门禁** | `linter` · `gitclient` (`mr_runner` / `BreakingAttributor`) · `notify` · `dashboard` · `security` | 无（权威影响面只读采样 `SHARED` 放置） | `contract_check_rules` / `vocabulary_terms` / `mr_check_runs` / `breaking_change_events` / `ci_gate_runs` / `notifications` · `/proto-governance`, `/ci-gates` & `/dashboard` |
 
@@ -126,7 +127,7 @@ code-contract/
 │       ├── hub/                     # Agent 连接池、10s 心跳探活、WebSocket 接收器与按 userID 定向的 SSEBroker 中心
 │       ├── discovery/               # [ADR-24] 现网发现 singleflight 缓存与脱敏、时间轴/跨环境 Diff、P1~P3 身份指纹、Enroll 纳管、PhysicalReconciler、一键直录 Saga、仿真编排与存量迁移 (M30a~M32)
 │       ├── recorder/                # 多进程协同录制编排器、发起序 SeqNo + SNO 配对器与异步批量落盘流水线
-│       ├── callgraph/               # DOTR 事务调用树组装、跨进程 EGRESS⇔INGRESS 缝合、参数数据流血缘与跨事务实体链引擎
+│       ├── callgraph/               # DOTR 调用树组装、跨进程 EGRESS⇔INGRESS 缝合、参数数据流血缘与跨调用链实体链引擎
 │       ├── decoder/                 # .pb 注册校验、protocompile 纯 Go 编译与统一四级虚拟 Resolver、AST 破坏性变更分析 (含 BASE_LIB 传递) 与 dynamicpb 编解码中心 (M22)
 │       ├── protodoc/                # 活体接口参考文档中心：SourceCodeInfo 注释/标签萃取、Enum 字典、黄金/缺省 JSON 与 Markdown 导出 (M23)
 │       ├── linter/                  # 静态检查引擎：可配置正则规则、词根切分与缓存、3s 超时可选 LLM 客户端、Jaccard>=0.85 三护栏 AST 重复探测 (M24)
@@ -157,7 +158,7 @@ code-contract/
 | :--- | :--- | :--- | :--- |
 | **三级逻辑架构、多实现服务契约 (`ServiceContract`)、物理进程蓝图 (`ArchProcess`) 与 `.pb`** | **全局唯一公共 SSOT**（`contract_admin` 维护，全体只读） | *不设私有架构元素与野生进程* | `1 台 Agent = 1 套独立运行环境`：支持多套团队 `SHARED` 公共测试环境（如 SIT/UAT）与个人 `PRIVATE` 联调环境各自从 `ArchProcess` 树中 `1:1` 勾选挂载进程，继承 `FM` 模块组装并支持本地覆盖端口/启动特征及 `FallbackAgentID` 基线环境兜底 |
 | **数据面实例 (`Agent`) 与挂载实例 (`Process`)** | `contract_admin` 登记管理；全团队可见，空闲时（包括已处于 `ARMED` 预挂待命态）任意认证用户可申请排他租约进行录制或重放 | **普通用户可自建、编辑、删除本人的私有 Agent 及挂载配置**；**创建人本人及 `contract_admin` 可见**；普通用户之间严格防横向越权 | 他人普通用户尝试查看、修改、探针开关或租用某用户的 `PRIVATE` Agent 拦截返回 `403 Forbidden`；管理员 (`contract_admin`) 具备全团队可见、审计与故障解锁特权 |
-| **录制流量素材 (`RecordingSession`)** | 全团队可见并可作为重放输入资产（支持将合格个人素材发布为 `SHARED`） | **仅录制发起人本人及 `contract_admin` 可见**、管理与用于重放；普通用户之间严格隔离 | 只要用户对某录制素材有访问权（公共素材或本人素材），即可将其投递到任何有权限且**挂载同构架构进程/模块**的进程（含本人 `PRIVATE` Agent 进程，以及当前空闲的团队 `SHARED` 进程）上执行隔离重放 |
+| **录制素材 (`RecordingSession`)** | 全团队可见并可作为重放输入资产（支持将合格个人素材发布为 `SHARED`） | **仅录制发起人本人及 `contract_admin` 可见**、管理与用于重放；普通用户之间严格隔离 | 只要用户对某录制素材有访问权（公共素材或本人素材），即可将其投递到任何有权限且**挂载同构架构进程/模块**的进程（含本人 `PRIVATE` Agent 进程，以及当前空闲的团队 `SHARED` 进程）上执行隔离重放 |
 
 ### 3.2 Agent 动态排他租约状态机 (`Agent Mutex Lease`) 与 `ARMED` 预挂待命的正交性
 
@@ -210,7 +211,7 @@ stateDiagram-v2
 3. **PRIVATE Agent 认领防抢注机制 (`Claim Code Guard`)**：
    - 为防止普通用户在共享网络中恶意探测或将他人已启动的宿主机 Agent 抢注为个人的 `PRIVATE` 资产，Agent 在启动时通过 `crypto/rand` 自动生成一次性 16 字节十六进制安全认领码（`ClaimCode`，打印于 Agent 本地终端日志及受保护的本地文件 `/var/run/code-contract/claim.token`，仅宿主机拥有者可见）；
    - 普通用户在控制台纳管个人 `PRIVATE` Agent 时，除填写 `IP:Port` 外必须填写正确的 `ClaimCode`；主控在向 Agent 发送首次初始化校验时传递该认领码，Agent 内存比对一致后建立绑定关系，杜绝内网盲注与未授权窃听。
-4. **WebSocket 流量与帧安全边界**：
+4. **WebSocket 采集帧安全边界**：
    - 主控在升级接收 WebSocket 连接时，设置 `conn.SetReadLimit(int64(MaxFrameBytes) + 56 + 1024)`，防止畸形超大帧引起内存溢出；单 Agent 实例挂载滑动窗口速率限制器。
 
 ### 4.2 HTTP REST 控制下行接口契约 (`Server -> Agent`)
@@ -353,7 +354,7 @@ type ProcessDiagStatus struct {
 ```
 
 * **偏移 `26..27` 传输协议标记（`ADR-22 v2.0 D3`，56B 定长零破坏演进）**：
-  * 偏移 `26` **`TransportProto (uint8)`**：标明载荷所属底层传输协议编码（与 `crosrpc.CommHead.TransportProto` 同源：`0 = 未指定/兼容旧发送端`、`1 = TCP`、`4 = MESH (dophi_mesh)`）；主控 `ExchangeAssembler` 优先采用 `env.TransportProto`，为 `0` 时自动回退 `comm.TransportProto`（仍为 `0` 时缺省 `1`），直接写入既有数据库列 `contract_traffic_records.transport_proto`，**零 DDL 迁移**；
+  * 偏移 `26` **`TransportProto (uint8)`**：标明载荷所属底层传输协议编码（与 `crosrpc.CommHead.TransportProto` 同源：`0 = 未指定/兼容旧发送端`、`1 = TCP`、`4 = MESH (dophi_mesh)`）；主控 `ExchangeAssembler` 优先采用 `env.TransportProto`，为 `0` 时自动回退 `comm.TransportProto`（仍为 `0` 时缺省 `1`），直接写入既有数据库列 `contract_rpc_records.transport_proto`，**零 DDL 迁移**；
   * 偏移 `27` **`Reserved (uint8)`**：恒为 `0`。
 
 * **`Flags` 位掩码字段规范**：
@@ -364,7 +365,7 @@ type ProcessDiagStatus struct {
 
 * **`EventType` 枚举与租约校验守卫**：
   * 主控 `AgentHub` 收到任意 WebSocket 二进制帧后，核对信封偏移 `4..11` 的 `SessionOrTaskID` 及 `Flags.REF_KIND` 是否与该 Agent 当前持有的排他租约一致；过期或悬空会话的残帧直接丢弃；
-  * `0x01 (EVENT_TRAFFIC_FRAME)`：采集到的单条完整（或截断）CROS RPC 原始帧；`SessionOrTaskID` 必须等于当前活跃录制 `session_id`（严禁为 `0`）；**`Direction` 恒定表达相对于目标进程的业务调用方向（[`ADR-11`](../05-adr/11-single-process-bidirectional-capture-and-recording-ux-adr.md)）：`1 = INGRESS`（入站监听连接上的 `REQ` 与 `RSP/RSP_SEG` 均为 `1`）、`2 = EGRESS`（出站代理连接上的 `REQ` 与 `RSP/RSP_SEG` 均为 `2`）**，消息是请求或应答仅由载荷 24B 公共头 `ucMsgType` 判定；
+  * `0x01 (EVENT_CAPTURE_FRAME)`：采集到的单条完整（或截断）CROS RPC 原始帧；`SessionOrTaskID` 必须等于当前活跃录制 `session_id`（严禁为 `0`）；**`Direction` 恒定表达相对于目标进程的业务调用方向（[`ADR-11`](../05-adr/11-single-process-bidirectional-capture-and-recording-ux-adr.md)）：`1 = INGRESS`（入站监听连接上的 `REQ` 与 `RSP/RSP_SEG` 均为 `1`）、`2 = EGRESS`（出站代理连接上的 `REQ` 与 `RSP/RSP_SEG` 均为 `2`）**，消息是请求或应答仅由载荷 24B 公共头 `ucMsgType` 判定；
   * `0x02 (EVENT_PROCESS_LIFECYCLE)`：目标进程生命周期事件（如 `PROCESS_RESTARTED` 新旧 PID 切换、`PROCESS_EXITED`）；
   * `0x03 (EVENT_SESSION_STATS)`：每 2s 周期上报会话采集计数、当前缓冲水位与累计背压丢帧数 `dropped_frames`；
   * `0x04 (EVENT_REPLAY_ITEM_DONE)`：重放单条请求完成事件，携带实际捕获的 `RSP` / `RSP_SEG` 原始字节流或超时/连接错误状态；
@@ -437,7 +438,7 @@ sequenceDiagram
     Server-->>User: 201 Created (写入 commonAudit 审计日志)
 
     User->>Server: PUT /api/agents/:id/process-mounts (携带 expected_revision, 勾选 ArchProcess_A/B + 可选本地覆盖)
-    Server->>DB: 单事务 UPSERT contract_processes (UNIQUE(agent_id, arch_process_id), mounts_revision++, 计算 expected_armed_digest)
+    Server->>DB: 单个数据库事务 UPSERT contract_processes (UNIQUE(agent_id, arch_process_id), mounts_revision++, 计算 expected_armed_digest)
     Server->>Agent: Single-Flight PUT /agent/v1/monitors/arm (Revision=R, [Spec_A, Spec_B], 不占租约)
     Agent->>Kernel: 挂载低频建连钩子 (connect4/sock_ops/sched_*) + 启动 EgressProxy PASSTHROUGH 纯透传 + 扫描 /proc
     Agent-->>Server: 200 OK (Revision=R, ArmedDigest="sha256...", Diagnostics: READY / NEED_RECONNECT / WAITING_PROC)
@@ -501,7 +502,7 @@ sequenceDiagram
     Agent-->>Server: 推送各自 RSP 原始二进制信封帧
 
     Server->>Server: 双轨分发 Track A (快轨 SSE 预览) + Track B (慢轨 ullSNO 配对 + dynamicpb 解码 + 模块穿透)
-    Server->>Server: 双模批量落盘 contract_traffic_records (raw_req_packet + raw_rsp_packet + payload_json)
+    Server->>Server: 双模批量落盘 contract_rpc_records (raw_req_packet + raw_rsp_packet + payload_json)
 
     User->>Server: POST /api/recording-sessions/:id/stop (或触发上限自动停止)
     Server->>Agent: POST /agent/v1/monitors/:sessionId/stop
@@ -612,7 +613,7 @@ sequenceDiagram
     Srv-->>Admin: 输出三态对账 (MATCHED / UNDECLARED_IN_SSOT / MISSING_IN_LIVE)
 
     Admin->>Srv: 2. POST /api/agents/:id/csg/import-blueprint
-    Srv->>Srv: 单事务创建 ArchProcess / Module / ModuleService(64B + proto别名) / ModuleDependency + 审计
+    Srv->>Srv: 单个数据库事务创建 ArchProcess / Module / ModuleService(64B + proto别名) / ModuleDependency + 审计
 
     Admin->>Srv: 3. 发起重放 csg_strategy ∈ {CLIENT_INJECT | PUB_STUB | MOCK_SERVER}
     Srv->>Ag: POST /agent/v1/replays/execute (含 CSGStrategy + CSGSnapshots)
@@ -688,7 +689,7 @@ sequenceDiagram
 
     Dev->>UI: 2. 勾选本机进程点击 [纳管到物理蓝图]
     UI->>Srv: POST /api/discovery/enroll (ScopeEnrollGuard)
-    Srv->>DB: 单事务锁 Agent -> 指纹匹配/建 ArchProcess -> 建 DISARMED Process -> Upsert ServicePlacement & ProcessDependency
+    Srv->>DB: 单个数据库事务锁 Agent -> 指纹匹配/建 ArchProcess -> 建 DISARMED Process -> Upsert ServicePlacement & ProcessDependency
     Note over Srv,Ag: 纳管 ≠ 布防: 不改 ExpectedArmedDigest，不下发 /monitors/arm
 
     Dev->>UI: 3. 点击 [一键立即录制]
@@ -755,6 +756,6 @@ flowchart LR
      3. **Enroll 与 Arm 零旁路**：现网发现与 `Enroll` 流程严禁向 Agent 下发 `PUT /agent/v1/monitors/arm` 或触碰 `ExpectedArmedDigest`，防止未审查进程无意触发生产/共享测试机 eBPF 挂钩。
 3. **浏览器安全响应头与前端防 XSS**：
    - 保留并在 `cmd/server/main.go` 演进全局安全响应头：`Content-Security-Policy`（注：当前 `cmd/server/main.go` 已放行 `img-src`/`connect-src` 的 `blob:`，供 `/topology` 与 `/schemas?tab=graph` 纯客户端程序化矢量 SVG / 离屏 Canvas PNG 导出使用；Vite 微前端兼容期间保留 `style-src 'unsafe-inline'`，`script-src` 严禁启用 `unsafe-inline` 或 `unsafe-eval`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Permissions-Policy: camera=(), microphone=(), geolocation=()`，敏感 API 响应附加 `Cache-Control: no-store`；注：由于 `code-common/backend/server` 默认全局挂载 `Access-Control-Allow-Origin: *`，独立部署模式应通过 `commonServer.Options.CustomMiddlewares` 在门户路由前置覆盖严格受信任 CORS 域名白名单并挂载 API 速率限制器（`// TODO(security): 按生产门户域名收敛 CORS 白名单并收紧生产 CSP`）。
-   - 来自网络报文、`Git` 仓库提交信息或 `.proto` 源文件注释（`LeadingComments` / `@deprecated` / `@owner` / `Markdown` 预览）的全部外部文本均视为不可信外部输入，前端（含活体参考文档、只读代码浏览器、Commit Diff、SVG 时序泳道图与树形表格）100% 依赖 React JSX 原生文本转义，严禁使用 `dangerouslySetInnerHTML`、`innerHTML` 或原生 `alert()` / `confirm()`；控制面调用树组装与参数血缘扫描强制实施有界递归与节点上限（`max_depth <= 16`、单事务返回子节点 `<= 200`、JSON 血缘递归 `<= 6` 层且标量上限 `<= 500`；`.proto` 参考文档嵌套展开同样受 `max_depth <= 12` 环路防护），防止恶意循环 `FatherSpanID` 或自引用 Proto Message 引发 CPU/内存耗尽（DoS）。
+   - 来自网络报文、`Git` 仓库提交信息或 `.proto` 源文件注释（`LeadingComments` / `@deprecated` / `@owner` / `Markdown` 预览）的全部外部文本均视为不可信外部输入，前端（含活体参考文档、只读代码浏览器、Commit Diff、SVG 时序泳道图与树形表格）100% 依赖 React JSX 原生文本转义，严禁使用 `dangerouslySetInnerHTML`、`innerHTML` 或原生 `alert()` / `confirm()`；控制面调用树组装与参数血缘扫描强制实施有界递归与节点上限（`max_depth <= 16`、单条调用链返回子节点 `<= 200`、JSON 血缘递归 `<= 6` 层且标量上限 `<= 500`；`.proto` 参考文档嵌套展开同样受 `max_depth <= 12` 环路防护），防止恶意循环 `FatherSpanID` 或自引用 Proto Message 引发 CPU/内存耗尽（DoS）。
 4. **测试绑定红线**：
    - 所有单元与集成测试中拉起的临时 `Server`、Mock `Agent`、模拟业务 TCP 服务及测试数据库均**强制仅监听 `127.0.0.1`**，严禁绑定 `0.0.0.0`；测试结束在 `t.Cleanup` 中确保端口与 eBPF 探针 100% 释放。

@@ -6,6 +6,7 @@
 - **文档版本**：v1.1.0
 - **关联基线**：[`12-packet-causality-call-tree-and-sequence-ux-adr.md`](./12-packet-causality-call-tree-and-sequence-ux-adr.md) (ADR-12)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`14-m13-packet-causality-call-tree-and-sequence-workbench.md`](../04-tasks/14-m13-packet-causality-call-tree-and-sequence-workbench.md)
 
+> 术语演进：本文中的「流量记录 / contract_traffic_records / 事务」已由 ADR-33 统一更名为「RPC 记录 / contract_rpc_records / 调用链」。
 ---
 
 ## 1. 背景与问题陈述 (Context & Problem Statement)

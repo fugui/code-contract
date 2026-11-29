@@ -48,7 +48,7 @@ gateways:
     url: "http://127.0.0.1:8091"
     title: "架构与活体契约治理"
     icon: "Activity"
-    description: "基于真实流量的活体契约、架构一致性与防劣化自愈业务子系统"
+    description: "基于真实 RPC 调用的活体契约、架构一致性与防劣化自愈业务子系统"
 ```
 
 重启 `code-bench` 后，访问 `http://192.168.56.18:8000` 即可在工作台首页与左侧导航栏看到 **「架构与活体契约治理」** 模块。
@@ -146,8 +146,15 @@ BEGIN
         EXECUTE 'DROP TABLE IF EXISTS ' || quote_ident(r.tablename) || ' CASCADE';
     END LOOP;
 
-    -- 2. 删除旧流量分区自增序列
-    EXECUTE 'DROP SEQUENCE IF EXISTS ' || quote_ident(v_old_prefix || 'traffic_records_id_seq') || ' CASCADE';
+    -- 2. 删除旧前缀遗留序列
+    FOR r IN
+        SELECT sequencename
+        FROM pg_sequences
+        WHERE schemaname = 'public'
+          AND sequencename LIKE v_old_prefix || '%'
+    LOOP
+        EXECUTE 'DROP SEQUENCE IF EXISTS ' || quote_ident(r.sequencename) || ' CASCADE';
+    END LOOP;
 
     -- 3. 清理旧命名空间下的孤儿操作审计记录（归档环境如需保留只读历史可注释此句）
     DELETE FROM sys_audit_logs WHERE action LIKE v_old_prefix || 'git:%';
@@ -187,9 +194,29 @@ make build && make reset-db
 
 ---
 
-## 7. dophi_mesh 数据面 Uprobe 采集与 D7 偏移核验指南 (ADR-22 & ADR-23)
+## 7. ADR-33 术语正名一次性清库重建指南
 
-### 7.1 D7 首 24B `:x64` 现网核验配方与偏移固化
+在切换到 ADR-33（`M50`：`contract_rpc_records`、`RPC_OBSERVED`、`rpc_record_retention_days` 等）前，由于既有库中残留旧名称约束 `chk_contract_pdep_source` 与旧分区母表，本地开发库须先执行一次性清库脚本（不写入 `models.SetupWithDB`），再通过 `make reset-db` 从零建表并恢复内置规则（`TEST_DB_DSN` 测试框架采用 `SetupIsolatedDB` 每次新建隔离临时库，无需手动清库）：
+
+```sql
+-- ADR-33 一次性清库：删除全部 contract_* 物理表（含分区母表与子分区）及序列，保留平台共享表 users / departments / sys_audit_logs
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'contract\_%' LOOP
+    EXECUTE format('DROP TABLE IF EXISTS %I CASCADE', r.tablename);
+  END LOOP;
+  FOR r IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' AND sequencename LIKE 'contract\_%' LOOP
+    EXECUTE format('DROP SEQUENCE IF EXISTS %I CASCADE', r.sequencename);
+  END LOOP;
+END $$;
+```
+
+执行清库后立即运行 `make reset-db`（触发 `models.InitDB` ➔ `SetupWithDB` 从零重建全部 `contract_*` 表与 `contract_rpc_records` 分区母表，并恢复内置检查规则与词库）。
+
+---
+
+## 8. dophi_mesh 数据面 Uprobe 采集与 D7 偏移核验指南 (ADR-22 & ADR-23)
+
+### 8.1 D7 首 24B `:x64` 现网核验配方与偏移固化
 
 在具备 `dophi_mesh` 真实业务进程的宿主机上，通过纯只读 ftrace 或 bpftrace 对 `DRT_WriteBulk` 挂针，探查 `astMsg[0]` (40B 环头) 与 `astMsg[1]` 业务载荷前 24 字节：
 
@@ -212,7 +239,7 @@ echo 0 > events/uprobes/enable
 echo "" > uprobe_events
 ```
 
-### 7.2 默认配置与固化
+### 8.2 默认配置与固化
 
 - **Agent 默认策略**：`payload_offset = 0`（自适应模式，自动检测前 64 字节内的 `"CSE.TCP"` 魔术字并精准对齐，抗私有子头偏移漂移）；
 - **静态配置覆盖**：若特定环境带有固定长度私有报头 $N$（如 `16` 或 `24`），可通过 Agent 启动参数 `--drt-payload-offset=N` 显式固定；

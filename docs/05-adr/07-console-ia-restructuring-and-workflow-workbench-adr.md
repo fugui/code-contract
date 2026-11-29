@@ -8,6 +8,7 @@
 - **关联设计**：[`docs/02-design/04-control-plane-and-web-console.md` §4](../02-design/04-control-plane-and-web-console.md)、[`docs/03-api/01-http-api-contract.md` §2.4~§2.6](../03-api/01-http-api-contract.md)
 - **关联作战卡**：[`docs/04-tasks/09-m8-console-ia-restructuring-and-debug-workflow.md`](../04-tasks/09-m8-console-ia-restructuring-and-debug-workflow.md) (M8)
 
+> 术语演进：本文中的「流量记录 / contract_traffic_records / 事务」已由 ADR-33 统一更名为「RPC 记录 / contract_rpc_records / 调用链」。
 ---
 
 ## 1. 背景与问题陈述 (Context & Problem Statement)

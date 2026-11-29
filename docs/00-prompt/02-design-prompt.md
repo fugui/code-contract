@@ -80,8 +80,8 @@
    - 第二层 Protobuf 语义字段级 Diff 算法：服务端时间戳固定豁免规则、忽略字段配置解析、map/repeated 顺序语义处理；
 4. **微前端架构与组件树**：
    - 模块联邦路由表与导出契约（`./App`、`./menu`）；
-   - 四大核心工作台（架构拓扑台、接口文档台、流量解剖台、重放断言台）的 React 组件分层树；
-   - 流量解剖右侧抽屉 DTO：分段呈现 ① 24B公共头位图、② 会话头明细、③ 扩展头 Trace、④ Protobuf JSON 对比 Hex 的前后端数据契约；
+   - 四大核心工作台（架构拓扑台、接口文档台、报文解剖台、重放断言台）的 React 组件分层树；
+   - 报文解剖右侧抽屉 DTO：分段呈现 ① 24B公共头位图、② 会话头明细、③ 扩展头 Trace、④ Protobuf JSON 对比 Hex 的前后端数据契约；
 5. **权限与审计治理**：`commonAuth`（普通认证用户 vs `contract_admin` 管理员权限矩阵）与 `commonAudit` 字段级 Diff 审计接入点。
 
 ### 3.5 `05-database-schema.md`：数据库物理模型与 GORM 建模字典
@@ -91,7 +91,7 @@
    - 接口契约：`contract_module_interfaces`；
    - 实体部署：`contract_agents`、`contract_processes`；
    - IDL 描述：`contract_proto_schemas`、`contract_proto_operations`；
-   - 录制与流量：`contract_recording_sessions`（支持公私素材作用域）、`contract_traffic_records`（同时持久化无损 `raw_req_packet` / `raw_rsp_packet` `bytea` 与结构化 `payload_json` `jsonb`）；
+   - 录制与 RPC 记录：`contract_recording_sessions`（支持公私素材作用域）、`contract_rpc_records`（同时持久化无损 `raw_req_packet` / `raw_rsp_packet` `bytea` 与结构化 `payload_json` `jsonb`）；
    - 回放断言：`contract_replay_tasks`；
 3. **字段与索引规范**：提供包含完整 GORM Tag、字段注释、主键、联合唯一索引（如 `UK(agent_id, listen_port)`、`UK(service_name, operation)` 等）、外键或逻辑外键关联的 Go 结构体代码及安全级联保护逻辑。
 

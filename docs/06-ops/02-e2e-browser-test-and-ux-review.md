@@ -49,7 +49,7 @@ flowchart TD
         SUT["被测目标: sut-order (:9001)<br/>订单核心业务服务网关"]
         B1["下游微服务 1: backend-account (:9002)<br/>资产账户记账服务"]
         B2["下游微服务 2: backend-inventory (:9003)<br/>库存锁扣与补偿服务"]
-        Client["发压客户端: demo/bin/client<br/>4 种核心交易场景全流量注入"]
+        Client["发压客户端: demo/bin/client<br/>4 种核心交易场景全调用注入"]
     end
 
     Browser -->|"访问 http://192.168.56.18:8000"| PortalShell
@@ -77,7 +77,7 @@ flowchart TD
 | :---: | :--- | :--- | :---: | :--- |
 | **01** | **门户登录与鉴权** | 访问宿主门户 `http://192.168.56.18:8000`，填入管理员账号密码（`admin@code-shield.com` / `admin123`）登录 | **PASS** | `01_portal_login_page.png`<br/>`02_portal_dashboard_dark.png` |
 | **02** | **宿主主题切换** | 验证门户顶栏 Dark / Light 模式切换，检查全屏 Token 变化 | **PASS** | `03_portal_dashboard_light.png` |
-| **03** | **微前端挂载加载** | 点击门户侧边栏导航项“业务流量监控与重放”，通过 Module Federation 远程加载 `./App`，验证 JWT Token 无感透传 | **PASS** | `04_contract_microfrontend_entry.png` |
+| **03** | **微前端挂载加载** | 点击门户侧边栏导航项“RPC 调用录制与重放”，通过 Module Federation 远程加载 `./App`，验证 JWT Token 无感透传 | **PASS** | `04_contract_microfrontend_entry.png` |
 | **04** | **架构空白态视窗** | 导航至 `/contract/architecture`，验证无数据时的引导空白态 | **PASS** | `05_architecture_logical_empty.png` |
 | **05** | **创建子系统** | 打开抽屉录入子系统 `ECOMMERCE`（电商业务系统），成功提交 | **PASS** | `06_architecture_create_subsystem_drawer.png`<br/>`07_architecture_subsystem_created.png` |
 | **06** | **创建功能组** | 在子系统下创建根功能组 `TRADE_CORE`（交易核心功能组，排序 1） | **PASS** | `08_architecture_create_group_drawer.png`<br/>`09_architecture_group_created.png` |
@@ -90,9 +90,9 @@ flowchart TD
 | **13** | **自动扫描对齐蓝图** | 打开批量挂载抽屉，点击“自动扫描宿主机进程并对齐蓝图”，识别出 3 个物理进程 | **PASS** | `27_agents_process_mount_drawer.png`<br/>`28_agents_process_mount_scanned_matched.png` |
 | **14** | **批量挂载下发** | 勾选 3 个进程蓝图提交挂载，下发 eBPF 探针监控，状态流转为 `ARMED` | **PASS** | `29_agents_processes_mounted_success.png` |
 | **15** | **协同录制会话启动** | 导航至 `/contract/record`，创建并启动会话 `E2E-PORTAL-TEST`，原子获取排他录制租约 | **PASS** | `30_recording_page_initial.png`<br/>`31_recording_start_drawer.png`<br/>`32_recording_active_banner_dark.png`<br/>`33_recording_active_banner_light.png` |
-| **16** | **Demo 4 场景全流量压测** | 客户端注入 4 种业务交易（正常购买、库存不足拦截、余额不足自动补偿、10 笔并发下单），捕获到 63 条全链路报文 | **PASS** | `34_recording_with_captured_traffic.png` |
+| **16** | **Demo 4 场景全链路压测** | 客户端注入 4 种业务交易（正常购买、库存不足拦截、余额不足自动补偿、10 笔并发下单），捕获到 63 条全链路报文 | **PASS** | `34_recording_with_captured_calls.png` |
 | **17** | **停止录制与租约释放** | 停止录制，录制会话转为 `STOPPED`，释放排他租约并写入审计日志 | **PASS** | `35_recording_completed_table.png` |
-| **18** | **四段报文解剖验证** | 导航至 `/contract/debug`，展开首条入站报文，验证 Magic、CommHead、SessionHead、Protobuf JSON 视窗（Dark/Light 双模） | **PASS** | `36_traffic_debug_page.png`<br/>`37_traffic_packet_anatomy_drawer_dark.png`<br/>`38_traffic_packet_anatomy_drawer_light.png` |
+| **18** | **四段报文解剖验证** | 导航至 `/contract/call-chains`，展开首条入站报文，验证 Magic、CommHead、SessionHead、Protobuf JSON 视窗（Dark/Light 双模） | **PASS** | `36_call_chain_page.png`<br/>`37_packet_anatomy_drawer_dark.png`<br/>`38_packet_anatomy_drawer_light.png` |
 | **19** | **同构重放与 Diff 审计** | 导航至 `/contract/replay`，创建任务 `E2E-Portal-Diff-Audit`，针对 `sut-order` 发起同构重放；任务执行转为 `COMPLETED`，打开“双层 Diff 报告”抽屉验证断言 | **PASS** | `39_replay_page_initial.png`<br/>`40_replay_task_creator_modal.png`<br/>`41_replay_task_completed_table.png`<br/>`42_replay_diff_report_drawer_dark.png`<br/>`43_replay_diff_report_drawer_light.png` |
 
 ---
@@ -134,7 +134,7 @@ flowchart TD
   { "step": "Auto Match Processes", "status": "PASS", "details": "Scanned host processes and matched arch blueprints" },
   { "step": "Mount Processes", "status": "PASS", "details": "3 processes mounted and armed on Agent" },
   { "step": "Start Recording", "status": "PASS", "details": "Recording session E2E-PORTAL-TEST started (RECORDING)" },
-  { "step": "Trigger Demo Traffic", "status": "PASS", "details": "Executed 4 CROS RPC traffic scenarios (Happy Path, Stock Deficit, Balance Deficit, Burst)" },
+  { "step": "Trigger Demo RPC Calls", "status": "PASS", "details": "Executed 4 CROS RPC call scenarios (Happy Path, Stock Deficit, Balance Deficit, Burst)" },
   { "step": "Stop Recording", "status": "PASS", "details": "Recording session stopped, lease released" },
   { "step": "Packet Anatomy Dark", "status": "PASS", "details": "4-stage packet dissection drawer verified in Dark mode" },
   { "step": "Packet Anatomy Light", "status": "PASS", "details": "4-stage packet dissection drawer verified in Light mode" },
@@ -229,9 +229,9 @@ ss -tulpn | grep -E ':(9091|9001|9002|9003)\b'
 | :---: | :--- | :--- | :---: |
 | **P1** | **Diff 报告一键忽略字段与即时重算** | 在断言差异表格中提供一键将点分路径追加至 `diff_ignore_paths` 规则中，无需手动记忆敲写，大幅提升回归审计效率 | 1 人天 |
 | **P1** | **同构重放候选请求智能多维筛选** | 在重放创建模态框中，支持按“RPC 方法”、“状态码 != 0 (仅异常)”、“耗时 > 100ms (慢请求)”进行针对性快速勾选 | 1.5 人天 |
-| **P2** | **全链路业务拓扑交互动效 (Topology Flow)** | 基于逻辑架构与物理进程挂载数据，以动态力导向图呈现“网关 -> 业务中枢 -> 依赖服务”的实时流量调用拓扑，录制时流经节点发光脉冲 | 3 人天 |
+| **P2** | **全链路业务拓扑交互动效 (Topology Flow)** | 基于逻辑架构与物理进程挂载数据，以动态力导向图呈现“网关 -> 业务中枢 -> 依赖服务”的实时 RPC 调用拓扑，录制时流经节点发光脉冲 | 3 人天 |
 | **P2** | **跨进程 TraceID 瀑布流甘特图 (Waterfall)** | 结合 CROS RPC SessionHead 中的 SessionID / Sno，将单笔业务交易在上游网关、账户服务、库存服务的调用链组装为分布式甘特图 | 3 人天 |
-| **P3** | **录制规则过滤模板库 (Recording Rules)** | 允许测试团队将常用录制规则（如“仅录制 VIP 用户流量”、“忽略心跳探针流量”）沉淀为模板，一键复用下发至各 Agent | 2 人天 |
+| **P3** | **录制规则过滤模板库 (Recording Rules)** | 允许测试团队将常用录制规则（如“仅录制 VIP 用户调用”、“忽略心跳探针调用”）沉淀为模板，一键复用下发至各 Agent | 2 人天 |
 
 ---
 *报告生成完毕。全部测试记录与 43 张高保真截图归档于 `code-contract/e2e_browser_test/screenshots/`。*

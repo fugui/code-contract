@@ -13,15 +13,15 @@
 
 传统的接口与契约管理（Swagger、Postman、静态 Proto 仓库等）普遍局限于**“设计态的静态文档”**，存在“文档与实现两张皮”、“无法感知生产实际调用”、“架构偷偷腐化漂移”及“跨微服务联调严重依赖完整下游环境”等系统性痛点。
 
-`code-contract` 的业务本质是**「以契约治理为核心、以运行态真实流量为活水、以零侵入仿真为闭环的活体契约与微服务架构治理平台」**：
-* **“流量录制与重放”是底层数据面技术手段**：提供零代码侵入、零业务改造成本的高保真交互采集与本地脱机仿真。
-* **“契约炼金、架构对齐、事务洞察、防劣化回归与开发合规左移”五大主线构成完整的活体契约飞轮**：
+`code-contract` 的业务本质是**「以契约治理为核心、以运行态真实调用为活水、以零侵入仿真为闭环的活体契约与微服务架构治理平台」**：
+* **“调用录制与重放”是底层数据面技术手段**：提供零代码侵入、零业务改造成本的高保真交互采集与本地脱机仿真。
+* **“契约炼金、架构对齐、调用链洞察、防劣化回归与开发合规左移”五大主线构成完整的活体契约飞轮**：
 
 ```mermaid
 flowchart TB
     L1["<b>主线 1 · Git 仓到契约库</b><br/>共享 Git 缓存 · uService 清洗 · clean 去 /pg<br/>R0~R8 全池收敛 · 活体文档/源码/依赖图"]
     L2["<b>主线 2 · 现网发现与架构对齐</b><br/>CSG 自动发现 · L1 观测纳管 · 五态雷达<br/>架构收件箱认领/拆分 · 单层平铺拓扑"]
-    L3["<b>主线 3 · 现网 RPC 采集与事务分析</b><br/>TCP eBPF + Mesh 全双工 uprobe<br/>ADR-25 双源降噪 · DOTR 因果树/泳道"]
+    L3["<b>主线 3 · 现网 RPC 采集与调用链分析</b><br/>TCP eBPF + Mesh 全双工 uprobe<br/>ADR-25 双源降噪 · DOTR 因果树/泳道"]
     L4["<b>主线 4 · 黄金用例库与重放验证</b><br/>自包含黄金快照 · ScopedMock 零外泄<br/>Mesh➔TCP 自愈 · 双层 Diff · CI 门禁"]
     L5["<b>主线 5 · 契约开发审计与 MR 门禁</b><br/>MR 四合一预检 · 权威影响面 · 规则/词库/AST 查重<br/>非阻断破坏性变更审计台 · 定向通知"]
 
@@ -29,7 +29,7 @@ flowchart TB
     L1 -- "赋能报文反序列化与字段解析" --> L3
     L2 -- "确定物理进程、多实现与架构边界" --> L3
     L3 -- "回馈实测依赖与违规边 (Violation)" --> L2
-    L3 -- "一键固化高价值事务资产" --> L4
+    L3 -- "一键固化高价值调用链资产" --> L4
     L4 -- "提供黄金 JSON 样本与回归覆盖率" --> L1
     L2 -- "输出权威 SHARED 环境影响面" --> L5
     L5 -- "阻断违规 MR 并驱动合并重发布" --> L1
@@ -41,8 +41,8 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | **① Git/代码仓 ➔ 契约库**<br/>*(契约清洗、文档与依赖分析)* | Polyrepo 多仓 `.proto` 分散、存在私有 `uService` 语法与非标路径无法直接编译、跨仓副本冲突、接口文档与代码脱节 | 1. **复用平台 `code-bench` 真值源与共享 `codes/` 缓存**：两层并发锁（`RWMutex + flock`）与无工作树直读，500+ 仓毫秒级 `pg/` 白名单对齐（`CACHE_ONLY` / `FETCH_MISSING`）；<br/>2. **`rule-normalizer/v2` 与 `clean/` 去 `/pg` 扁平化**：注释感知 `uService` 转换、精确 `line_map` 溯源与 R0 分层排除；<br/>3. **Stage C+ 全池收敛与自封闭发布**：R4 双通道基座收割、R2 投票定标、R3 7 级仲裁、纯 Go `protocompile` R7 自愈与 R8 根因隔离，驱动阶段 ④ 拓扑层序单仓发布；<br/>4. **纯只读契约库**：全注释参考文档（`@deprecated/@owner/@error_code`、Enum 字典、黄金 JSON 与 Markdown 导出）、Raw/Clean 源码对照与跨包依赖关系图。 | **契约库与构建**<br/>`契约入库流水线` (`/proto-pipeline`)<br/>`契约库` (`/proto-docs`) |
 | **② 现网发现 ➔ 进程与架构对齐**<br/>*(物理与逻辑双态治理)* | 先静态建模再抓包冷启动门槛极高；纸面架构与现网进程、多 PID 实例、多实现契约严重脱节，私自跨层调用与僵尸接口难以发现 | 1. **CSG 双层自动发现（100% 纯 Go）**：`pkg/rpcmon`（`CrosTCP` + `CrosMesh` 128B HELLO）+ `pkg/csgdlink`，隔离跨板 LDC、覆盖纯客户端与 `dophi_mesh://` 进程；<br/>2. **Discovery-First 与 L1 双粒度解耦**：`/discovery` 进程主轴视图、快照去重/脱敏/Diff、`Enroll` 观测纳管（`DISARMED`，不造假模块）与 `PhysicalReconciler` 周期衰减；<br/>3. **统一契约目录与架构收件箱**：三级 `.pb` 撮合（`EXACT`/`HEURISTIC`/`FINGERPRINT`）、五态健康雷达、`1 进程 : N 模块` 认领、`MULTI_IMPL` 拆分与依赖反向合成；<br/>4. **单层平铺架构数字孪生**：无外层包裹框、ELK 110px 正交对齐、四向智能锚点、作用域位置记忆与纯矢量 SVG/PNG 导出。 | **架构与契约对齐**<br/>`契约认领与雷达` (`/proto-catalog`)<br/>`架构元素` (`/architecture`)<br/>`现网发现` (`/discovery`)<br/>`架构拓扑` (`/topology`) |
-| **③ 现网 RPC 采集 ➔ 事务分析**<br/>*(全双工无感观测与脉搏透视)* | 抓包需要改业务代码或重启进程；`dophi_mesh` 走共享内存旁路无 Socket 流量；基础设施日志刷爆录制并淹没业务主干 | 1. **纯 Go 可插拔传输驱动 (`pkg/transport`)**：`builtin-tcp`（全出站透明代理与按需入站钩子，支持 `setcap` 免 sudo 与 `ARMED` 零重启开录）+ `builtin-drt-uprobe`（`debug/elf` `.dynsym` 锚定 `DRT_WriteBulk` + `DRT_ReadNoCheckLen` 全双工采集 `dophi_mesh`）；<br/>2. **ADR-25 全链路降噪**：全局规则 + 服务标记双源合并、`Agent` 源头成对丢弃，事务树先完成耗时算账再折叠（异常破格绝不掩盖根因）；<br/>3. **业务视角事务剖析**：DOTR 因果调用树、多进程 `EGRESS ⇔ INGRESS` 跨跳缝合、微秒级阶段耗时甘特条、交互式 SVG 时序泳道、参数血缘与双栏入参/出参对比。 | **流量核验与回归**<br/>`流量采集` (`/record`)<br/>`事务分析` (`/debug`) |
-| **④ 黄金用例库 ➔ RPC 重放验证**<br/>*(脱机回归与质量门禁)* | 跨微服务回归严重依赖全套下游环境；测试造数失真；流量分区清理后高价值用例流失 | 1. **自包含黄金契约套件**：将高价值调用事务一键固化为完全自包含快照（二进制报文 + 闭包），支持动态掩码脱敏并永久免疫 30 天分区清理；<br/>2. **零外泄因果闭包重放**：`ScopedMock` 局部因果池接管出口请求（**真实下游 0 字节外泄**），自动自愈 `ullSNO`/`aucTraceBuff`/`ullClientSendTime`，支持 `Mesh ➔ tcp://`（`ucProtocol: 4->1`）跨传输归一化与 CSG 三模沙箱（`CLIENT_INJECT`/`PUB_STUB`/`MOCK_SERVER`）；<br/>3. **双层语义 Diff 与 CI 门禁**：协议头状态码 + Protobuf 字段级精准比对，支持 `/api/gates/evaluate`（`X-Contract-CI-Token` + 有界排队锁）流水线强阻断。 | **流量核验与回归**<br/>`防劣化回归` (`/replay`)<br/>`黄金用例库` (`/golden-suites`) |
+| **③ 现网 RPC 采集 ➔ 调用链分析**<br/>*(全双工无感观测与脉搏透视)* | 抓包需要改业务代码或重启进程；`dophi_mesh` 走共享内存旁路无 Socket 通道；基础设施日志刷爆录制并淹没业务主干 | 1. **纯 Go 可插拔传输驱动 (`pkg/transport`)**：`builtin-tcp`（全出站透明代理与按需入站钩子，支持 `setcap` 免 sudo 与 `ARMED` 零重启开录）+ `builtin-drt-uprobe`（`debug/elf` `.dynsym` 锚定 `DRT_WriteBulk` + `DRT_ReadNoCheckLen` 全双工采集 `dophi_mesh`）；<br/>2. **ADR-25 全链路降噪**：全局规则 + 服务标记双源合并、`Agent` 源头成对丢弃，调用树先完成耗时算账再折叠（异常破格绝不掩盖根因）；<br/>3. **业务视角调用链剖析**：DOTR 因果调用树、多进程 `EGRESS ⇔ INGRESS` 跨跳缝合、微秒级阶段耗时甘特条、交互式 SVG 时序泳道、参数血缘与双栏入参/出参对比。 | **调用核验与回归**<br/>`调用采集` (`/record`)<br/>`调用链分析` (`/call-chains`) |
+| **④ 黄金用例库 ➔ RPC 重放验证**<br/>*(脱机回归与质量门禁)* | 跨微服务回归严重依赖全套下游环境；测试造数失真；RPC 记录分区清理后高价值用例流失 | 1. **自包含黄金契约套件**：将高价值调用链一键固化为完全自包含快照（二进制报文 + 闭包），支持动态掩码脱敏并永久免疫 30 天分区清理；<br/>2. **零外泄因果闭包重放**：`ScopedMock` 局部因果池接管出口请求（**真实下游 0 字节外泄**），自动自愈 `ullSNO`/`aucTraceBuff`/`ullClientSendTime`，支持 `Mesh ➔ tcp://`（`ucProtocol: 4->1`）跨传输归一化与 CSG 三模沙箱（`CLIENT_INJECT`/`PUB_STUB`/`MOCK_SERVER`）；<br/>3. **双层语义 Diff 与 CI 门禁**：协议头状态码 + Protobuf 字段级精准比对，支持 `/api/gates/evaluate`（`X-Contract-CI-Token` + 有界排队锁）流水线强阻断。 | **调用核验与回归**<br/>`防劣化回归` (`/replay`)<br/>`黄金用例库` (`/golden-suites`) |
 | **⑤ 契约开发审计 ➔ MR 流水线**<br/>*(研发期规范守护与变更审计)* | 接口命名混乱、重复结构体泛滥、破坏性变更在合入前无预警；或因阻断策略导致主干契约库同步断链 | 1. **Git MR 四合一自动化门禁 (`/api/webhooks/git-mr`)**：基线+补丁虚拟树（支持增删改名与 Fast-Forward 去重）、静态规则/词库/3s 降级 LLM 检查、`Jaccard >= 0.85` 三护栏 AST 重复探测、含 `BASE_LIB` 传递扩散与权威 `SHARED` 现网影响面的破坏性检查，支持原位评论回写与管理员 `Override` 审计；<br/>2. **非阻断上线破坏性变更审计台 (`BreakingChangeEvent`)**：取消入库与激活阶段硬阻断，让契约库真实反映代码仓现状，同时自动生成 `OPEN -> ACKNOWLEDGED` 审计事件归口规范台集中处置；<br/>3. **全网健康与定向触达**：治理大盘（三维封顶健康分 + 合标卡 + 五态雷达）、`SSEBroker(userID)` 定向推送、站内收件箱与跨机 `code-notifier`/SMTP 通知。 | **开发合规**<br/>`规范与 MR 门禁` (`/proto-governance`)<br/><br/>**全局概览**<br/>`治理大盘` (`/dashboard`) |
 
 ---
@@ -57,7 +57,7 @@ flowchart TB
         UI_Dash["① 全局概览: 治理大盘 (/dashboard 默认落地 · 三维健康分 + 合标卡 + 五态雷达)"]
         UI_Lib["② 契约库与构建: 契约入库流水线 (/proto-pipeline) · 契约库 (/proto-docs)"]
         UI_Arch["③ 架构与契约对齐: 契约认领与雷达 (/proto-catalog) · 架构元素 (/architecture) · 现网发现 (/discovery) · 架构拓扑 (/topology)"]
-        UI_Flow["④ 流量核验与回归: 流量采集 (/record) · 事务分析 (/debug) · 防劣化回归 (/replay) · 黄金用例库 (/golden-suites)"]
+        UI_Flow["④ 调用核验与回归: 调用采集 (/record) · 调用链分析 (/call-chains) · 防劣化回归 (/replay) · 黄金用例库 (/golden-suites)"]
         UI_Gov["⑤ 开发合规: 规范与 MR 门禁 (/proto-governance · MR 门禁 / 破坏性审计 / 规则 / 词库 / 体检报告)"]
         UI_Env["⑥ 系统与环境: Agent 与进程 (/agents) · 模块参数配置 (/admin/settings)"]
     end
@@ -198,7 +198,7 @@ cd demo && make tmux-demo
 
 ### v0.5.0 (2026-11-28)
 * **🧭 按五大核心主线重塑信息架构与工作台体验 (M43~M45 + ADR-30)**：
-  - 将控制台菜单重构为 **6 组 14 项**（`全局概览`、`契约库与构建`、`架构与契约对齐`、`流量核验与回归`、`开发合规`、`系统与环境`），全面对齐「Git 仓 ➔ 契约库」、「现网发现 ➔ 架构对齐」、「现网采集 ➔ 事务分析」、「黄金用例 ➔ 回归重放」与「开发规范与 MR 门禁」五大能力主线；
+  - 将控制台菜单重构为 **6 组 14 项**（`全局概览`、`契约库与构建`、`架构与契约对齐`、`调用核验与回归`、`开发合规`、`系统与环境`），全面对齐「Git 仓 ➔ 契约库」、「现网发现 ➔ 架构对齐」、「现网采集 ➔ 调用链分析」、「黄金用例 ➔ 回归重放」与「开发规范与 MR 门禁」五大能力主线；
   - 新增系统理念专文 [《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》](./docs/01-features/02-living-contract-philosophy.md)。
 * **🏭 500+ 平台仓共享 Git 缓存、`uService` 清洗收敛与完全自封闭四阶段流水线 (M33~M45 · ADR-26~29)**：
   - 收口 `code-bench` `repositories` 为平台唯一真值源，基于 `code-common/backend/gitsync` 两层锁（`RWMutex + flock`）与无工作树直读下线 `go-git memfs` 与外部独立建仓；
@@ -206,7 +206,7 @@ cd demo && make tmux-demo
   - 下线历史外部 `.pb` 上传与在线 `.proto` 文本直编入口，确立纯只读契约库 `/proto-docs`（全注释双视图目录树、clean/ 懒加载源码对比、跨包依赖图全屏自适应与 SVG/PNG 导出）。
 * **🔍 以「现网发现」为中心的物理/逻辑双态解耦与全链路降噪 (M30a~M32 · ADR-24 / ADR-25)**：
   - 上线 `/discovery` 进程主轴发现工作台、持久化快照与双模 Diff、L1 观测纳管（`Enroll` `DISARMED`，不造假模块）、`PhysicalReconciler`、一键直录 Saga（`target_pids[]`）、两阶段归因、统一契约目录（`/proto-catalog` 五态雷达）与架构收件箱（`1:N` 认领、`MULTI_IMPL` 拆分、依赖反向合成与 MR 权威影响面）；
-  - 落地 `ADR-25` 双源噪音配置、Agent 源头零 `.pb` 成对丢弃（`DROP_AT_AGENT`）及事务树“先算账后折叠 + 异常破格”降噪。
+  - 落地 `ADR-25` 双源噪音配置、Agent 源头零 `.pb` 成对丢弃（`DROP_AT_AGENT`）及调用树“先算账后折叠 + 异常破格”降噪。
 * **⚡ `dophi_mesh` 全双工 uprobe 采集与非阻断破坏性变更审计归口**：
   - 在 `DRT_WriteBulk` 基础上新增 `DRT_ReadNoCheckLen` uprobe/uretprobe，实现 `dophi_mesh` 单进程全双工零侵入捕获（`docs/07-references/02-drt-uprobe-abi-reference.md`）；
   - 取消契约入库与激活阶段的破坏性变更硬阻断，新增 `contract_breaking_change_events`（43+1 表）并在 `/proto-governance` 新增「上线破坏性变更审计」页签实现 `OPEN -> ACKNOWLEDGED` 合规闭环。
@@ -248,9 +248,9 @@ cd demo && make tmux-demo
   - 控制台默认落地治理大盘 (`/dashboard`)，确立 4 组 10 项清晰现代信息架构；
   - 引入公私域隔离的三支柱子分封顶健康指数（规范性 40 分 + 一致性 30 分 + 回归保障率 30 分 = 100 分）；
   - 架构违规漂移 Top 榜、未覆盖僵尸接口告警与未认领孤儿契约实时透视。
-* **🏆 黄金契约套件与事务固化工作台 (M15)**：
+* **🏆 黄金契约套件与调用链固化工作台 (M15)**：
   - 支持将生产高价值真实调用流一键沉淀为自包含黄金用例快照（二进制 Raw Packet + 闭包数据）；
-  - 永久免疫 30 天流量物理分区清理，支持多用例集批量脱机回归演练、基线版本锁定与脱敏。
+  - 永久免疫 30 天 RPC 记录物理分区清理，支持多用例集批量脱机回归演练、基线版本锁定与脱敏。
 * **🚨 设计态契约破坏性变更阻断雷达 (M16)**：
   - 深度解析 Protobuf AST，精确识别删除字段、类型变更、wire type 漂移、tag 碰撞及保留编号冲突；
   - 自动化全网下游微服务消费血缘影响推导与风险评级；
@@ -276,7 +276,7 @@ cd demo && make tmux-demo
   - 全量 22 个前端测试套件 78 个用例 + 后端单元测试 100% 零警告全绿通过，零 TypeScript 与 ESLint 告警。
 
 ### v0.1.0 (2026-11-05)
-* **🌟 战略定位升维**：明确从纯技术视角的“业务流量录制工具”升维为“**基于真实流量的活体契约与微服务架构治理平台**”，确立“接口资产治理”、“架构漂移雷达”与“无依赖自愈防劣化”三大价值支柱。
+* **🌟 战略定位升维**：明确从纯技术视角的“业务调用录制工具”升维为“**基于真实 RPC 调用的活体契约与微服务架构治理平台**”，确立“接口资产治理”、“架构漂移雷达”与“无依赖自愈防劣化”三大价值支柱。
 * **🧩 核心架构与微前端集成**：
   - 基于 CodeBench 微前端模块联邦规范设计，支持主控控制面（`code-contract-server`）与数据面探针（`code-contract-agent`）物理防腐隔离。
   - 前端基于 React 18 + Vite 5 + Module Federation，暴露 `./App` 与 `./menu` 双模接入点。

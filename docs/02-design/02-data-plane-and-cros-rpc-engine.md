@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 数据面引擎与 CROS RPC 协议栈设计
 
 - **文档编号**：`02-data-plane-and-cros-rpc-engine.md`
-- **文档版本**：v1.11.0
+- **文档版本**：v1.12.0
 - **更新日期**：2026-11-28
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M45 全量交付 (`✅ 已交付`)；**M46 (`ADR-31`) 数据面重放生产就绪扩展设计已冻结**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.31.0)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.13.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md) (v2.0.0)、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md) (v1.1.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.15.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md) (v2.0.0)、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md) (v1.1.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.12.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）校准传输层与控制信封术语边界**：保留 L0 字节/带宽语义「流量」，将降噪章节中的帧级用词校准为「源头 RPC 帧降噪」与「非采集控制信封」 |
 | **v1.11.0** | **2026-11-28** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）补齐 Agent 数据面重放契约与探针守卫 (`D1` / `D5-2` / `P2-1`)**：1. §3.1/§3.2 正式定义结构化 `MockTraceEvent`、`ReplayItemDetail`（`RecordID`、`SeqNo`、`SNO`、`Status`、`LatencyUs`、`ActualRspHex`、`MockTrace`、`Error`）与 `ReplayTaskResultResp.Items`/`MockEvents`；2. §3.1 新增 `MsgTypeRspSeg` 多分片合并读取、单条 `TIMEOUT`/`EOF` 故障隔离与 TCP 注入连接重连重建，确保超时/取消/错误退出时仍完整返回已采集明细与 `ObservedEgressCalls`；3. 新增 `ebpf.Manager.IsProcessArmed` / `HasCapabilities` 探针就绪预检接口，缺口场景返回 `409 PROCESS_NOT_ARMED` 阻断无防护外泄重放 |
 | v1.5.0 | 2026-11-04 | 依据 ADR-11 / ADR-12 对齐全出站透明代理、`StreamFramer` SIMD 紧缩、首字节定戳与 `ScopedMockMatcher` 因果池设计 |
 | v1.6.0 | 2026-11-18 | **依据 ADR-21 (v2.1.0 / M28) 增补 CSG 控制面协议栈、双层自动发现与三模仿真测试引擎设计**：新增 §4（`pkg/csgdlink` 32B 帧头/248B 实例/`Observer` 与 `pkg/rpcmon` 基于 `pkg/crosrpc` 标准帧及零 `protoregistry` Wire 编解码）、§5（`internal/agent/csg/discoverer.go` 多租户定位、L1/L2/L3 融合与跨板 LDC 隔离）及 §6（`pkg/csgmock.MockCSGServer` 与 `SimulationController` `CLIENT_INJECT`/`PUB_STUB`/`MOCK_SERVER` 状态机及五出口清理） |
@@ -235,7 +236,7 @@ Agent 在进程内通过 `github.com/cilium/ebpf` 加载预编译的 CO-RE BPF �
 入站采集**完全不经过用户态代理**，对业务 TCP 链路零修改、零附加网络跳数，并严格遵循「按需动态挂载 + 监听端口 Socket FD 白名单」两道防线：
 
 1. **严禁任意 `fd > 2` 惰性污染，仅追踪 `listen_port` 入站 TCP 连接**：
-   - **架构铁律**：BPF `handle_rw_enter` **严禁**对未在 `ing_conn_map` 中登记的任意 `fd > 2` 惰性创建默认连接条目（否则会把目标进程的本地磁盘日志文件、配置文件、管道、`eventfd` 以及出站客户端 Socket 全部误当作入站流量打入 `ing_ringbuf` 造成严重污染与丢包）；
+   - **架构铁律**：BPF `handle_rw_enter` **严禁**对未在 `ing_conn_map` 中登记的任意 `fd > 2` 惰性创建默认连接条目（否则会把目标进程的本地磁盘日志文件、配置文件、管道、`eventfd` 以及出站客户端 Socket 全部误当作入站调用打入 `ing_ringbuf` 造成严重污染与丢包）；
    - **开录瞬间存量入站连接预热**：执行 `StartCapture`（`PUT /agent/v1/monitors/sync`）瞬间，Agent 在用户态扫描目标进程 `/proc/<pid>/fd` 与 `/proc/<pid>/net/tcp`，**仅将已处于 `TCP_ESTABLISHED` 且本地端口严格等于 `target_proc.listen_port`（`> 0`）的入站服务端 `(pid, fd) -> conn_tuple`** 预写入 `ing_conn_map`，确保既有上游长连接无需重连即可立即捕获；
    - **录制期增量入站连接与关闭清理**：在 `CAPTURING` 期间动态挂载 `tracepoint/syscalls/sys_exit_accept4`、`sys_exit_accept`（以及可选 `kretprobe/inet_csk_accept` 补齐四元组）与 `tracepoint/syscalls/sys_enter_close`；新 `accept` 返回的 `ret_fd >= 0` 写入 `ing_conn_map`，`close(fd)` 时精确从 `ing_conn_map` 移除 `(pid, fd)` 并上报 `EVENT_CONN_CLOSED`。
 2. **按需动态挂载读写钩子与精确旁路复制**：
@@ -402,7 +403,7 @@ type MockTraceEvent struct {
 
 // ReplayItemDetail 单条入站重放执行结构化明细（供主控 Fail-Closed 校验与双层 Diff）
 type ReplayItemDetail struct {
-	RecordID     uint64           `json:"record_id"`                // 对应主控 contract_traffic_records.id 或 golden_suite_items.id
+	RecordID     uint64           `json:"record_id"`                // 对应主控 contract_rpc_records.id 或 golden_suite_items.id
 	SeqNo        int64            `json:"seq_no"`                   // 在本批次中的执行序号
 	ServiceName  string           `json:"service_name"`             // 入口请求服务名
 	Operation    string           `json:"operation"`                // 入口请求方法名
@@ -422,7 +423,7 @@ package agentproto
 
 // ReplayIngressItem 单条待重放入站请求及其不透明记录标识（供 Agent 切换 ScopedMocks 作用域）
 type ReplayIngressItem struct {
-	RecordID uint64 `json:"record_id"` // 对应主控 contract_traffic_records.id
+	RecordID uint64 `json:"record_id"` // 对应主控 contract_rpc_records.id
 	RawReq   []byte `json:"raw_req"`   // 原始入站 CROS RPC 请求帧
 }
 
@@ -794,7 +795,7 @@ struct {
    - 支持显式配置 `--drt-payload-offset`（默认 `-1` 自动探测，或由现网 D7 `:x64` 门禁实测固化为固定常量 `0` 或 $N$）；
    - 消费 `drt_ringbuf` 事件时，在 `payload[0 : min(len, 64)]` 内按配置偏移或 `bytes.Index(..., "CSE.TCP")` 定位标准 CROS 帧起点并调用 `crosrpc.ParsePacket` 验证（合法 `ucProtocol == 4 (TransportMesh)` 或 `0`）；非 CROS 内部心跳/管理噪声帧静默丢弃。
 2. **双向交换相关性投影与 `ADR-11` 方向不变量（确保主控 `ExchangeAssembler` 100% 聚合单行往返）**：
-   - `ExchangeAssembler` 依据 `(SessionID, ProcessID, Direction, ConnKey, ullSNO)` 将一条 `REQ` 与对应 `RSP/RSP_SEG` 聚合成单行 `TrafficRecord`。而在 `dophi_mesh` 写侧单点捕获下，`REQ` 由调用方进程 $A$ 写入 `DRT_WriteBulk`，`RSP` 由应答方进程 $B$ 写入 `DRT_WriteBulk`；
+   - `ExchangeAssembler` 依据 `(SessionID, ProcessID, Direction, ConnKey, ullSNO)` 将一条 `REQ` 与对应 `RSP/RSP_SEG` 聚合成单行 `RpcRecord`。而在 `dophi_mesh` 写侧单点捕获下，`REQ` 由调用方进程 $A$ 写入 `DRT_WriteBulk`，`RSP` 由应答方进程 $B$ 写入 `DRT_WriteBulk`；
    - 因此 `DRTUprobeDriver` 维护一个有界内存关联表 `inflightReqs`（按 `(ullSNO, ServiceName)` 或环头通道字段索引，带 30s TTL 与 10,000 条容量上限），执行如下确定性投影：
      - **当监控进程 $A$ 写入 `ucMsgType == 2 (REQ)`**：
        1. 对调用方 $A$（`proc_A`）：封装并投递 **`Direction = DirectionEgress (2)`**、`(Src = Endpoint(A), Dst = Endpoint(B), ConnSeq = chanID, TransportProto = 4)` 的 `REQ` 信封，并在 `inflightReqs[(sno, svcName)]` 记下 `{CallerProc: proc_A, CallerPID: pid_A, ServerProc: proc_B, ConnTuple, ChanSeq}`；
@@ -839,13 +840,13 @@ struct {
 
 ## 8. Agent 侧零 `.pb` 低关注/噪音服务源头丢弃 (`ADR-25`)
 
-依据 [`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)，Agent 在保持九包零 `.pb` / 零 DB 红线的前提下提供源头流量降噪（`DROP_AT_AGENT`）：
+依据 [`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)，Agent 在保持九包零 `.pb` / 零 DB 红线的前提下提供源头 RPC 帧降噪（`DROP_AT_AGENT`）：
 
 1. **纯标准库匹配器 (`pkg/agentproto/noise_filter.go`)**：
    - `NoiseMatcher` 仅依赖 Go 标准库，支持精确服务名、`*` 通配符、`ServicePattern:OperationPattern` 粒度，且内置 `^(.+-\d+)-(\d+)$` PID 后缀归一化与规则数（`MaxNoiseRules = 200`）/长度（`MaxNoiseRuleLen = 160`）护栏。
 2. **成对丢弃与红线保护 (`internal/agent/server/http_server.go`)**：
    - `SyncMonitorReq` 下发 `ExcludeRules []string` 构建会话级 `sessionNoiseFilter`；
    - 在 TCP 与 Mesh 统一帧上报入口 `shouldDropNoiseFrame` 执行拦截：
-     - **永不拦截** `ucMsgType ∈ {5, 6, 7}` (`MNG` 管理帧，保留对端 `acProcName` 学习) 与非流量控制信封（`0x02..0x08`）；
+     - **永不拦截** `ucMsgType ∈ {5, 6, 7}` (`MNG` 管理帧，保留对端 `acProcName` 学习) 与非采集控制信封（`0x02..0x08`）；
      - 命中规则的 `REQ` 记录有界 `(connTuple, SNO)` 集合，使后续对应 `RSP / RSP_SEG`（含未填充 `ServiceName` 的分片应答）同步成对丢弃；
    - 被丢弃帧**不进入 `BoundedSessionBuffer`、不消耗 `MaxFrames` 配额**，停录时通过 `StopMonitorResp.FilteredNoiseFrames` 回传主控累计入库。

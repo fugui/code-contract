@@ -4,6 +4,7 @@
 - **日期**: 2026-11-26
 - **关联**: [ADR-12](12-packet-causality-call-tree-and-sequence-ux-adr.md) · [ADR-16](16-multi-implementation-service-contract-adr.md) · [ADR-21](21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) · [ADR-22](22-pluggable-transport-driver-and-mesh-capture-adr.md)
 
+> 术语演进：本文中的「流量记录 / contract_traffic_records / 事务」已由 ADR-33 统一更名为「RPC 记录 / contract_rpc_records / 调用链」。
 ---
 
 ## 1. 背景与痛点

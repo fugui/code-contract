@@ -12,10 +12,10 @@
 ## 1. 方案背景与目标 (Background & Objectives)
 
 ### 1.1 背景
-`code-contract` 是专为 DOPHI 平台 **CROS RPC** 协议（24 字节公共头 `RPC_COMM_HEAD_S` + 请求/应答/管理会话头 + 扩展头 + Protobuf Payload）量身打造的业务流量监控、架构拓扑还原、录制采集与离线 Mock 重放平台。
+`code-contract` 是专为 DOPHI 平台 **CROS RPC** 协议（24 字节公共头 `RPC_COMM_HEAD_S` + 请求/应答/管理会话头 + 扩展头 + Protobuf Payload）量身打造的 RPC 调用录制与监控、架构拓扑还原与离线 Mock 重放平台。
 
 为了全方位验证 `code-contract` 的以下核心能力：
-1. **eBPF 旁路无侵入入站/出站双向流量采集**（单 Agent 纳管目标进程，精准区分入站服务端口与出站重定向端口）；
+1. **eBPF 旁路无侵入入站/出站双向调用采集**（单 Agent 纳管目标进程，精准区分入站服务端口与出站重定向端口）；
 2. **三级架构元素（子系统 → 功能组 → 功能模块）与契约拓扑一致性自动推导**；
 3. **离线 Mock 重放与 `ullSNO` 自愈**（在下游依赖进程完全离线的情况下，SUT 进程依然能基于历史录制正常运行）；
 4. **双层回归 Diff 判定**（出站 Mock 匹配度断言 + 最终入站返回结果的字段级差异识别）；
@@ -480,7 +480,7 @@ sequenceDiagram
 
 ### 场景 4：余额不足触发补偿事务回滚 (Compensating Rollback Flow)
 - **触发**：Client TUI 按 `[4]` 使用穷困用户 Bob (余额 ￥50.00) 购买 1 件机械键盘 (￥299.00)
-- **特点**：预占库存成功，但扣款失败；SUT 必须发起 `ReleaseStock` 释放库存，完成最终一致性回滚。这是检验 `code-contract` 录制多分支流量与离线 Mock 的黄金用例！
+- **特点**：预占库存成功，但扣款失败；SUT 必须发起 `ReleaseStock` 释放库存，完成最终一致性回滚。这是检验 `code-contract` 录制多分支调用与离线 Mock 的黄金用例！
 
 ```mermaid
 sequenceDiagram
@@ -575,7 +575,7 @@ SUT 在测试体系中处于承上启下的**枢纽地位**，其架构需要兼
 ### 7.2 全链路 Trace 透传与可观测性
 - SUT 接收 Client 的请求时，读取扩展头中的 `RPC_DOTR_TRACE_HEAD_S`（或会话头中的 `aucTraceBuff`）；
 - 若 Client 携带了 `TraceID`，SUT 往下游发送 RPC 请求时，将该 `TraceID` 原样写入出站扩展头，并将 `FatherSpanID` 设置为当前 SUT 的 `SpanID`；
-- 使得 `code-contract` 的流量监控能够 100% 还原跨进程三级拓扑链路：`Client -> SUT -> Backend 1 / Backend 2`！
+- 使得 `code-contract` 的 RPC 调用观测能够 100% 还原跨进程三级拓扑链路：`Client -> SUT -> Backend 1 / Backend 2`！
 
 ---
 
@@ -592,7 +592,7 @@ flowchart LR
         SUT1 -- "Req :9003" --> B2["Backend 2 :9003"]
         Agent1["code-contract-agent<br/>(eBPF 旁路挂载 SUT PID)"]
         SUT1 -. "抓取 Ingress & Egress 原始帧" .-> Agent1
-        Agent1 --> DB[("contract_traffic_records<br/>(raw_packet + jsonb)")]
+        Agent1 --> DB[("contract_rpc_records<br/>(raw_packet + jsonb)")]
     end
 
     subgraph ReplayMode["阶段二：离线 Mock 重放模式 (Offline Replay)"]

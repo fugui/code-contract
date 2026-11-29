@@ -5,6 +5,7 @@
 - **日期**：`2026-11-27`
 - **关联与演进**：演进 [`ADR-29`](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md) 与 [`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)；由 [`ADR-32`](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 在 `M47` 校准「架构与契约对齐」「流量核验与回归」菜单顺序并在 `M49` 于「开发合规」增设 `CI 回归门禁 (/ci-gates)`（6 组 15 项）
 
+> 术语演进：本文中的「流量记录 / contract_traffic_records / 事务」已由 ADR-33 统一更名为「RPC 记录 / contract_rpc_records / 调用链」。
 ---
 
 ## 1. 背景与决策动因

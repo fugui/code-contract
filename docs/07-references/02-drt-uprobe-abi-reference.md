@@ -4,7 +4,7 @@
 > `drt_clientwrite.c`，`dopra/DOPRA DDM/.../platform/ssp/include/drt_client.h`，`mesh_drt.c`、
 > `mesh_ucm_rstream_recv.c`）+ 现网 ftrace uprobe 实测证据
 > （`drt-uprobe-lab/evidence/REPORT.md`、`trace_raw.txt`、`summary.json`）。
-> 实测环境：私有库副本 + 内核 6.4.0，200 条消息逐条与 trafficgen 真值对账 1:1。
+> 实测环境：私有库副本 + 内核 6.4.0，200 条消息逐条与压测发包器真值对账 1:1。
 
 ## 0. 符号偏移（实测，私有 libdopra.so）
 

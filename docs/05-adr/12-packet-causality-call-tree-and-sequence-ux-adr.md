@@ -6,6 +6,7 @@
 - **文档版本**：v1.0.0
 - **关联基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.10.0)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.5.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.7.0)、[`03-api/01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.3.0)、[`11-single-process-bidirectional-capture-and-recording-ux-adr.md`](./11-single-process-bidirectional-capture-and-recording-ux-adr.md) (ADR-11 v1.0.0)
 
+> 术语演进：本文中的「流量记录 / contract_traffic_records / 事务」已由 ADR-33 统一更名为「RPC 记录 / contract_rpc_records / 调用链」。
 ---
 
 ## 1. 背景与问题陈述 (Context & Problem Statement)
