@@ -100,7 +100,7 @@ export interface PacketAnatomyDrawerDTO {
 export type CallLinkConfidence = 'DOTR_EXACT' | 'FINGERPRINT_INFERRED' | 'TEMPORAL_INFERRED' | 'ROOT';
 export type SiblingRelationKind = 'ROOT' | 'SEQUENTIAL' | 'PARALLEL' | 'COMPENSATION';
 
-export interface TrafficRecordSummary {
+export interface RpcRecordSummary {
   id: string;
   session_id: string;
   seq_no?: number;
@@ -153,9 +153,9 @@ export interface FoldedNoiseSummaryDTO {
   breakdown: FoldedNoiseBreakdownItem[];
 }
 
-export interface TransactionTreeNodeDTO {
-  record: TrafficRecordSummary;
-  stitched_ingress_record?: TrafficRecordSummary;
+export interface CallChainNodeDTO {
+  record: RpcRecordSummary;
+  stitched_ingress_record?: RpcRecordSummary;
   net_hop_us?: number;
   depth: number;
   link_confidence: CallLinkConfidence;
@@ -165,8 +165,8 @@ export interface TransactionTreeNodeDTO {
   self_exec_us?: number;
   is_critical_path: boolean;
   matched_filter: boolean;
-  children: TransactionTreeNodeDTO[];
-  folded_noise_children?: TransactionTreeNodeDTO[];
+  children: CallChainNodeDTO[];
+  folded_noise_children?: CallChainNodeDTO[];
   folded_noise_summary?: FoldedNoiseSummaryDTO;
 }
 
@@ -185,7 +185,7 @@ export interface EntityLifecycleChainDTO {
   steps: EntityLifecycleStepDTO[];
 }
 
-export interface TransactionTreeGroupDTO {
+export interface CallChainGroupDTO {
   root_record_id: string;
   trace_id: string;
   total_node_count: number;
@@ -195,7 +195,7 @@ export interface TransactionTreeGroupDTO {
   has_biz_error: boolean;
   has_compensation: boolean;
   entity_tags?: string[] | null;
-  root: TransactionTreeNodeDTO;
+  root: CallChainNodeDTO;
 }
 
 export interface ParameterLineageEdgeDTO {
@@ -229,8 +229,8 @@ export interface SequenceReplayOverlayDTO {
 
 export interface SequenceStepDTO {
   step_index: number;
-  record: TrafficRecordSummary;
-  stitched_ingress_record?: TrafficRecordSummary;
+  record: RpcRecordSummary;
+  stitched_ingress_record?: RpcRecordSummary;
   from_participant: string;
   to_participant: string;
   sibling_relation: SiblingRelationKind;
@@ -240,7 +240,7 @@ export interface SequenceStepDTO {
   replay_overlay?: SequenceReplayOverlayDTO;
 }
 
-export interface TransactionSequenceDTO {
+export interface CallChainSequenceDTO {
   root_record_id: string;
   trace_id: string;
   total_duration_us: number;
@@ -295,7 +295,7 @@ export interface ReplayClosurePrerequisiteDTO {
 }
 
 export interface ReplayClosurePreviewDTO {
-  ingress_record: TrafficRecordSummary;
+  ingress_record: RpcRecordSummary;
   scoped_egress_mocks?: ReplayClosureMockItemDTO[] | null;
   prerequisite_chain?: ReplayClosurePrerequisiteDTO[] | null;
   recommended_record_ids?: string[] | null;
@@ -374,7 +374,7 @@ export interface ConsistencyEdge {
   status?: ConsistencyStatus;
   call_count: number;
   observed_call_count?: number;
-  sample_traffic_record_id?: string | number;
+  sample_rpc_record_id?: string | number;
   attribution_mode?: string;
   detail?: string;
 }

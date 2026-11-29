@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { CommHeadBitmapCard } from '../components/PacketAnatomyDrawer/CommHeadBitmapCard';
-import { TrafficRecordTable } from '../pages/TrafficDebugWorkbenchPage/TrafficRecordTable';
-import type { CommHeadAnatomyDTO, TrafficRecordSummary } from '../types/traffic';
+import { RpcRecordTable } from '../pages/CallChainWorkbenchPage/RpcRecordTable';
+import type { CommHeadAnatomyDTO, RpcRecordSummary } from '../types/recording';
 import type { Agent, TransportDriverCapability } from '../types/agent';
 
 describe('M29 Frontend Transport Drivers & Mesh Anatomy Tests', () => {
@@ -65,8 +65,8 @@ describe('M29 Frontend Transport Drivers & Mesh Anatomy Tests', () => {
     expect(html).toContain('dophi_mesh (uprobe) ✓');
   });
 
-  it('renders MESH badge in TrafficRecordTable when transport_proto === 4', () => {
-    const records: TrafficRecordSummary[] = [
+  it('renders MESH badge in RpcRecordTable when transport_proto === 4', () => {
+    const records: RpcRecordSummary[] = [
       {
         id: 'rec-1',
         session_id: '101',
@@ -87,7 +87,7 @@ describe('M29 Frontend Transport Drivers & Mesh Anatomy Tests', () => {
     const html = renderToString(
       <table>
         <tbody>
-          <TrafficRecordTable
+          <RpcRecordTable
             records={records}
             selectedRecordId={undefined}
             onSelectRecord={() => {}}

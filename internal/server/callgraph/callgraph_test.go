@@ -35,7 +35,7 @@ func TestCallGraph_DOTR_BuildTree_Parallel_Compensation_AndCycleProtection(t *te
 	rspT2 := tBase + 15_000_000 + lat2*1000
 	rspT3 := tBase + 35_000_000 + lat3*1000
 
-	records := []models.TrafficRecord{
+	records := []models.RpcRecord{
 		{
 			ID:              101,
 			SessionID:       1,
@@ -106,7 +106,7 @@ func TestCallGraph_DOTR_BuildTree_Parallel_Compensation_AndCycleProtection(t *te
 		},
 	}
 
-	trees := BuildTransactionTrees(nil, records, nil, nil)
+	trees := BuildCallChains(nil, records, nil, nil)
 	if len(trees) != 1 {
 		t.Fatalf("expected 1 tree group, got %d", len(trees))
 	}
@@ -143,7 +143,7 @@ func TestCallGraph_DOTR_BuildTree_Parallel_Compensation_AndCycleProtection(t *te
 	}
 
 	// 2. 构造恶意环路 SpanA <-> SpanB 与 30 层超深链
-	loopRecords := []models.TrafficRecord{
+	loopRecords := []models.RpcRecord{
 		{
 			ID:              201,
 			SessionID:       2,
@@ -192,7 +192,7 @@ func TestCallGraph_DOTR_BuildTree_Parallel_Compensation_AndCycleProtection(t *te
 	prevSpan := "span-root"
 	for depth := 1; depth <= 30; depth++ {
 		curSpan := fmt.Sprintf("deep-%d", depth)
-		loopRecords = append(loopRecords, models.TrafficRecord{
+		loopRecords = append(loopRecords, models.RpcRecord{
 			ID:              uint64(300 + depth),
 			SessionID:       2,
 			SeqNo:           int64(10 + depth),
@@ -211,7 +211,7 @@ func TestCallGraph_DOTR_BuildTree_Parallel_Compensation_AndCycleProtection(t *te
 
 	// 执行建树，必须在毫秒内返回且不崩溃、不无限递归
 	start := time.Now()
-	loopTrees := BuildTransactionTrees(nil, loopRecords, nil, nil)
+	loopTrees := BuildCallChains(nil, loopRecords, nil, nil)
 	duration := time.Since(start)
 
 	if duration > 1*time.Second {
@@ -220,8 +220,8 @@ func TestCallGraph_DOTR_BuildTree_Parallel_Compensation_AndCycleProtection(t *te
 
 	// 验证最大深度不超过 MaxTreeDepth (16)
 	var maxDepthFound int
-	var checkMaxDepth func(n *TransactionTreeNodeDTO)
-	checkMaxDepth = func(n *TransactionTreeNodeDTO) {
+	var checkMaxDepth func(n *CallChainNodeDTO)
+	checkMaxDepth = func(n *CallChainNodeDTO) {
 		if n.Depth > maxDepthFound {
 			maxDepthFound = n.Depth
 		}
@@ -249,7 +249,7 @@ func TestCallGraph_CrossProcessHopStitching(t *testing.T) {
 	rspEg := tBase + latEg*1000
 	rspIn := tBase + 300_000 + latIn*1000
 
-	dotrRecords := []models.TrafficRecord{
+	dotrRecords := []models.RpcRecord{
 		{
 			ID:              401,
 			SessionID:       10,
@@ -291,7 +291,7 @@ func TestCallGraph_CrossProcessHopStitching(t *testing.T) {
 	}
 
 	hydrated := HydrateRecords(nil, nil, dotrRecords)
-	hMap := make(map[uint64]*TrafficRecordSummary)
+	hMap := make(map[uint64]*RpcRecordSummary)
 	for i := range dotrRecords {
 		hMap[dotrRecords[i].ID] = &hydrated[i]
 	}
@@ -319,7 +319,7 @@ func TestCallGraph_CrossProcessHopStitching(t *testing.T) {
 	hash := sha256.Sum256(reqPayload)
 	hashHex := hex.EncodeToString(hash[:])
 
-	fpRecords := []models.TrafficRecord{
+	fpRecords := []models.RpcRecord{
 		{
 			ID:               501,
 			SessionID:        20,
@@ -359,7 +359,7 @@ func TestCallGraph_CrossProcessHopStitching(t *testing.T) {
 	}
 
 	fpHydrated := HydrateRecords(nil, nil, fpRecords)
-	fpHMap := make(map[uint64]*TrafficRecordSummary)
+	fpHMap := make(map[uint64]*RpcRecordSummary)
 	for i := range fpRecords {
 		fpHMap[fpRecords[i].ID] = &fpHydrated[i]
 	}
@@ -376,13 +376,13 @@ func TestCallGraph_CrossProcessHopStitching(t *testing.T) {
 	}
 }
 
-// T-M13-07: 参数血缘与跨事务实体链
+// T-M13-07: 参数血缘与跨调用链实体链
 func TestCallGraph_ParameterLineage_AndEntityLifecycleChains(t *testing.T) {
-	// 1. 单事务内参数传递血缘
+	// 1. 单条调用链内参数传递血缘
 	pldLock := []byte(`{"req":{"sku_id":"SKU-1001","qty":1},"rsp":{"code":0,"lock_id":"LK_778899","status":"LOCKED"}}`)
 	pldConfirm := []byte(`{"req":{"lock_id":"LK_778899","user_id":"U123","flag":true,"count":1},"rsp":{"code":0,"success":true}}`)
 
-	singleTxRecords := []models.TrafficRecord{
+	singleTxRecords := []models.RpcRecord{
 		{
 			ID:          601,
 			SeqNo:       1,
@@ -421,7 +421,7 @@ func TestCallGraph_ParameterLineage_AndEntityLifecycleChains(t *testing.T) {
 		t.Errorf("did not find expected lock_id lineage edge")
 	}
 
-	// 2. 跨事务实体链与噪声过滤:
+	// 2. 跨调用链实体链与噪声过滤:
 	// Tx 1: CreateOrder (rsp 产出 order_id="ORD_9981", user_id="U123") -> PRODUCER
 	// Tx 2: GetOrder (req 消费 order_id="ORD_9981", user_id="U123") -> CONSUMER
 	// Tx 3: CancelOrder (req 消费 order_id="ORD_9981", user_id="U123") -> CONSUMER
@@ -429,7 +429,7 @@ func TestCallGraph_ParameterLineage_AndEntityLifecycleChains(t *testing.T) {
 	pldGet := []byte(`{"req":{"order_id":"ORD_9981","user_id":"U123"},"rsp":{"status":"PENDING"}}`)
 	pldCancel := []byte(`{"req":{"order_id":"ORD_9981","user_id":"U123"},"rsp":{"status":"CANCELLED"}}`)
 
-	multiTxRecords := []models.TrafficRecord{
+	multiTxRecords := []models.RpcRecord{
 		{
 			ID:          701,
 			SeqNo:       1,
@@ -489,7 +489,7 @@ func TestCallGraph_ParameterLineage_AndEntityLifecycleChains(t *testing.T) {
 }
 
 // AC-01: 树构建水合透传真实 db 实例，断言 Record.SrcModuleName 与 DstModuleName 正确填充
-func TestBuildTransactionTrees_WithDBHydration(t *testing.T) {
+func TestBuildCallChains_WithDBHydration(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 	if err := models.SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB 失败: %v", err)
@@ -550,7 +550,7 @@ func TestBuildTransactionTrees_WithDBHydration(t *testing.T) {
 	// 5. 构造 records
 	lat := int64(15000)
 	rspT := int64(1700000000015000000)
-	records := []models.TrafficRecord{
+	records := []models.RpcRecord{
 		{
 			ID:              201,
 			SessionID:       session.ID,
@@ -588,7 +588,7 @@ func TestBuildTransactionTrees_WithDBHydration(t *testing.T) {
 		},
 	}
 
-	trees := BuildTransactionTrees(db, records, &session, nil)
+	trees := BuildCallChains(db, records, &session, nil)
 	if len(trees) != 1 {
 		t.Fatalf("expected 1 tree, got %d", len(trees))
 	}
@@ -726,7 +726,7 @@ func TestOrderSequenceParticipants_LeftToRightAndCycleHandling(t *testing.T) {
 	}
 
 	// 场景 6: 进程副标题地址解析（纯 EGRESS 取 SrcAddr；混合时优先保留 INGRESS 的 DstAddr）
-	sub1, fromIn1 := resolveMonitoredProcessSubtitle("", false, models.TrafficRecord{
+	sub1, fromIn1 := resolveMonitoredProcessSubtitle("", false, models.RpcRecord{
 		Direction: "EGRESS",
 		SrcAddr:   "127.0.0.1:9001",
 		DstAddr:   "127.0.0.1:9003",
@@ -735,7 +735,7 @@ func TestOrderSequenceParticipants_LeftToRightAndCycleHandling(t *testing.T) {
 		t.Errorf("纯 EGRESS 期望取 SrcAddr 127.0.0.1:9001 且 fromIngress=false，实际 %s %v", sub1, fromIn1)
 	}
 
-	sub2, fromIn2 := resolveMonitoredProcessSubtitle(sub1, fromIn1, models.TrafficRecord{
+	sub2, fromIn2 := resolveMonitoredProcessSubtitle(sub1, fromIn1, models.RpcRecord{
 		Direction: "INGRESS",
 		SrcAddr:   "127.0.0.1:55766",
 		DstAddr:   "127.0.0.1:9002",
@@ -744,7 +744,7 @@ func TestOrderSequenceParticipants_LeftToRightAndCycleHandling(t *testing.T) {
 		t.Errorf("INGRESS 应覆盖 EGRESS SrcAddr 为监听 DstAddr 127.0.0.1:9002，实际 %s %v", sub2, fromIn2)
 	}
 
-	sub3, fromIn3 := resolveMonitoredProcessSubtitle(sub2, fromIn2, models.TrafficRecord{
+	sub3, fromIn3 := resolveMonitoredProcessSubtitle(sub2, fromIn2, models.RpcRecord{
 		Direction: "EGRESS",
 		SrcAddr:   "127.0.0.1:51234",
 		DstAddr:   "127.0.0.1:9003",
@@ -762,8 +762,8 @@ func TestCallGraph_NoiseFiltering_Folding_SelfExec_AndExceptionOverride(t *testi
 	latLogErr := int64(500)
 	latNoiseRoot := int64(400)
 
-	records := []models.TrafficRecord{
-		// 1. 业务根事务
+	records := []models.RpcRecord{
+		// 1. 业务根调用
 		{
 			ID: 1, SessionID: 99, SeqNo: 1, ProcessID: 10, Direction: "INGRESS",
 			ExchangeType: "UNARY", ServiceName: "biz.OrderService", Operation: "CreateOrder",
@@ -794,7 +794,7 @@ func TestCallGraph_NoiseFiltering_Folding_SelfExec_AndExceptionOverride(t *testi
 			ReqCapturedAtNs: tBase + 6000, LatencyUs: &latLogErr, StatusCode: models.U64Numeric(500),
 			CreatedAt: time.Now(),
 		},
-		// 2. 纯噪音独立根事务（在独立时间窗外，应整棵隐藏）
+		// 2. 纯噪音独立根调用（在独立时间窗外，应整棵隐藏）
 		{
 			ID: 5, SessionID: 99, SeqNo: 5, ProcessID: 10, Direction: "EGRESS",
 			ExchangeType: "ONEWAY", ServiceName: "infra.MonitorService", Operation: "Beat",
@@ -805,7 +805,7 @@ func TestCallGraph_NoiseFiltering_Folding_SelfExec_AndExceptionOverride(t *testi
 	}
 
 	matcher := agentproto.NewNoiseMatcher([]string{"*LogService*", "*MonitorService*"})
-	res := BuildTransactionTreesWithStats(nil, records, nil, &TreeFilterOptions{
+	res := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
 		HideNoise:    true,
 		NoiseMatcher: matcher,
 	})
@@ -838,7 +838,7 @@ func TestCallGraph_NoiseFiltering_Folding_SelfExec_AndExceptionOverride(t *testi
 	}
 }
 
-func TestBuildTransactionSequenceWithOptions_HidesNoiseParticipants(t *testing.T) {
+func TestBuildCallChainSequenceWithOptions_HidesNoiseParticipants(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 	if err := models.SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB failed: %v", err)
@@ -847,7 +847,7 @@ func TestBuildTransactionSequenceWithOptions_HidesNoiseParticipants(t *testing.T
 	tBase := int64(1700000000000000000)
 	lat := int64(5000)
 	latLog := int64(1000)
-	recs := []models.TrafficRecord{
+	recs := []models.RpcRecord{
 		{
 			ID: 901, SessionID: 88, SeqNo: 1, ProcessID: 1, Direction: "INGRESS",
 			ExchangeType: "UNARY", ServiceName: "biz.PayService", Operation: "Pay",
@@ -870,12 +870,12 @@ func TestBuildTransactionSequenceWithOptions_HidesNoiseParticipants(t *testing.T
 	}
 
 	matcher := agentproto.NewNoiseMatcher([]string{"*LogService*"})
-	dto, err := BuildTransactionSequenceWithOptions(db, 88, 901, 0, SequenceOptions{
+	dto, err := BuildCallChainSequenceWithOptions(db, 88, 901, 0, SequenceOptions{
 		HideNoise:    true,
 		NoiseMatcher: matcher,
 	})
 	if err != nil {
-		t.Fatalf("BuildTransactionSequenceWithOptions failed: %v", err)
+		t.Fatalf("BuildCallChainSequenceWithOptions failed: %v", err)
 	}
 	if dto.HiddenNoiseStepCount != 1 {
 		t.Fatalf("expected HiddenNoiseStepCount=1, got %d", dto.HiddenNoiseStepCount)

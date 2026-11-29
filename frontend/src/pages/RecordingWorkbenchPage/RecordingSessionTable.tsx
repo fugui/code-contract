@@ -5,7 +5,7 @@ import { Modal, Pagination } from '@code/common';
 import { useModulePath } from '../../hooks/useModulePath';
 import type { RecordingSession } from '../../types';
 
-const debugPath = (sessionId: string) => `/debug?session_id=${encodeURIComponent(sessionId)}`;
+const callChainPath = (sessionId: string) => `/call-chains?session_id=${encodeURIComponent(sessionId)}`;
 
 interface SessionNavAction {
   key: string;
@@ -16,10 +16,10 @@ interface SessionNavAction {
 
 /** 快捷工作流跳转动作（图标 + Tips），路径为模块内相对路径，渲染时经 useModulePath 统一解析 */
 const navActions: SessionNavAction[] = [
-  { key: 'debug', label: '进入流量调试', Icon: Bug, buildPath: debugPath },
+  { key: 'call-chains', label: '进入调用链分析', Icon: Bug, buildPath: callChainPath },
   {
     key: 'replay',
-    label: '发起流量重放',
+    label: '发起调用重放',
     Icon: RotateCcw,
     buildPath: (id) => `/replay?session_id=${encodeURIComponent(id)}&auto_create=1`,
   },
@@ -160,7 +160,7 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                     <tr key={sess.id} data-testid={`session-row-${sess.id}`}>
                       <td>
                         <Link
-                          to={modulePath(debugPath(sess.id))}
+                          to={modulePath(callChainPath(sess.id))}
                           className="code-session-no-link"
                           title="进入该批次录制数据流"
                           data-testid={`session-no-link-${sess.id}`}
@@ -297,7 +297,7 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
               <code>{deleteModalSession.session_no}</code>) 吗？
             </p>
             <p className="code-color-danger code-text-sm code-mt-xs">
-              ⚠ 警告：此操作将级联清理该批次下的所有往返物理流量记录，且不可撤销！
+              ⚠ 警告：此操作将级联清理该批次下的所有往返物理RPC 记录，且不可撤销！
             </p>
           </div>
         </Modal>

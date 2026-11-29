@@ -565,7 +565,7 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 		t.Fatalf("expected LookupOperation to resolve 64B alias OrderServiceImpl-OrderService via order.v1.OrderService")
 	}
 
-	// Step D: Wire imported modules to ArchProcesses + Agent Processes + Session & TrafficRecords
+	// Step D: Wire imported modules to ArchProcesses + Agent Processes + Session & RpcRecords
 	var orderMod models.Module
 	db.First(&orderMod, orderSvc.ModuleID)
 	var meshMod models.Module
@@ -648,13 +648,13 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 
 	orderReqPkt := buildTestCrosReqFrame(7001, crosrpc.ReqTypeSync, "OrderServiceImpl-OrderService", "CreateOrder", reqPayload)
 	orderRspPkt := buildTestCrosRspFrame(7001, crosrpc.MsgTypeRsp, 1, 0, "OrderServiceImpl-OrderService", "CreateOrder", rspPayload)
-	orderRec := models.TrafficRecord{
+	orderRec := models.RpcRecord{
 		CreatedAt:       now,
 		SessionID:       recSess.ID,
 		SeqNo:           1,
 		AgentID:         agent.ID,
 		ProcessID:       orderAgentProc.ID,
-		Direction:       models.TrafficDirIngress,
+		Direction:       models.RpcDirIngress,
 		ExchangeType:    models.ExchangeUnary,
 		SrcAddr:         "127.0.0.1:41001",
 		DstAddr:         sutAddr,
@@ -670,13 +670,13 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 	}
 	meshReqPkt := buildTestCrosReqFrame(7002, crosrpc.ReqTypeSync, "MeshDownstream-MeshDownstream", "Check", reqPayload)
 	meshRspPkt := buildTestCrosRspFrame(7002, crosrpc.MsgTypeRsp, 1, 0, "MeshDownstream-MeshDownstream", "Check", rspPayload)
-	meshRec := models.TrafficRecord{
+	meshRec := models.RpcRecord{
 		CreatedAt:       now,
 		SessionID:       recSess.ID,
 		SeqNo:           2,
 		AgentID:         agent.ID,
 		ProcessID:       meshAgentProc.ID,
-		Direction:       models.TrafficDirIngress,
+		Direction:       models.RpcDirIngress,
 		ExchangeType:    models.ExchangeUnary,
 		SrcAddr:         "127.0.0.1:41002",
 		DstAddr:         "127.0.0.1:39099",

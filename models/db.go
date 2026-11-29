@@ -47,7 +47,7 @@ func BusinessTableNames() []string {
 		GoldenSuiteItem{}.TableName(),
 		GoldenSuite{}.TableName(),
 		TopologyLayout{}.TableName(),
-		TrafficRecord{}.TableName(),
+		RpcRecord{}.TableName(),
 		RecordingSession{}.TableName(),
 		ReplayItem{}.TableName(),
 		ReplayTask{}.TableName(),
@@ -140,14 +140,14 @@ func SetupWithDB(db *gorm.DB) error {
 		return fmt.Errorf("迁移数据表结构失败: %w", err)
 	}
 
-	// 2. 初始化 contract_traffic_records 物理分区母表与近期按日分区
+	// 2. 初始化 contract_rpc_records 物理分区母表与近期按日分区
 	pm := &PartitionManager{}
 	if err := pm.EnsureParentTable(DB); err != nil {
-		return fmt.Errorf("初始化流量分区母表失败: %w", err)
+		return fmt.Errorf("初始化 RPC 记录分区母表失败: %w", err)
 	}
 	now := time.Now()
 	if _, err := pm.EnsurePartitionsRange(DB, now.AddDate(0, 0, -1), now.AddDate(0, 0, 7)); err != nil {
-		return fmt.Errorf("预建日常流量分区子表失败: %w", err)
+		return fmt.Errorf("预建日常 RPC 记录分区子表失败: %w", err)
 	}
 
 	// 3. 显式幂等创建关键业务部分唯一索引与检查约束
@@ -370,9 +370,9 @@ WHERE contract_proto_schemas.id = sub.schema_id
 		return fmt.Errorf("回填描述集统计计数失败: %w", err)
 	}
 
-	// 幂等补齐复合索引 idx_contract_tr_session_req_ns (ADR-12, M13)
-	if err := DB.Exec(`CREATE INDEX IF NOT EXISTS idx_contract_tr_session_req_ns ON contract_traffic_records (session_id, req_captured_at_ns, id)`).Error; err != nil {
-		log.Printf("[models] 提示: 创建复合索引 idx_contract_tr_session_req_ns: %v", err)
+	// 幂等补齐复合索引 idx_contract_rr_session_req_ns (ADR-12, M13)
+	if err := DB.Exec(`CREATE INDEX IF NOT EXISTS idx_contract_rr_session_req_ns ON contract_rpc_records (session_id, req_captured_at_ns, id)`).Error; err != nil {
+		log.Printf("[models] 提示: 创建复合索引 idx_contract_rr_session_req_ns: %v", err)
 	}
 
 	// 4. 显式创建外键约束（由于工作区基础库默认配置 DisableForeignKeyConstraintWhenMigrating，此处补充权威外键以保障数据防腐）
@@ -561,7 +561,7 @@ END $$;
 		return fmt.Errorf("初始化 ADR-26 跨仓流水线约束与存量回填失败: %w", err)
 	}
 	if err := pm.EnsureArchProcessPartitionIndexes(DB); err != nil {
-		return fmt.Errorf("初始化 M30b 流量分区物理归因索引失败: %w", err)
+		return fmt.Errorf("初始化 M30b RPC 记录分区物理归因索引失败: %w", err)
 	}
 	if err := EnsureBuiltinCheckRules(DB); err != nil {
 		return fmt.Errorf("初始化内置静态检查规则失败: %w", err)
@@ -607,9 +607,9 @@ func seedDefaultSettings(db *gorm.DB) error {
 	if settingCount == 0 {
 		defaultSettings := []ModuleSetting{
 			{
-				SettingKey:  "traffic_retention_days",
+				SettingKey:  "rpc_record_retention_days",
 				SettingVal:  "30",
-				Description: "流量往返记录物理分区保留天数（超出自动执行 DROP TABLE 销毁）",
+				Description: "RPC 记录物理分区保留天数（超出自动执行 DROP TABLE 销毁）",
 				UpdatedBy:   "system",
 			},
 			{

@@ -366,7 +366,7 @@ func hydrateReplayItems(ctx context.Context, db *gorm.DB, items []models.ReplayI
 				SNO models.U64Numeric
 			}
 			var rRows []recRow
-			if err := db.WithContext(ctx).Model(&models.TrafficRecord{}).Select("id, sno").Where("id IN ?", recIDs).Scan(&rRows).Error; err == nil {
+			if err := db.WithContext(ctx).Model(&models.RpcRecord{}).Select("id, sno").Where("id IN ?", recIDs).Scan(&rRows).Error; err == nil {
 				for _, r := range rRows {
 					recSNO[r.ID] = r.SNO.String()
 				}

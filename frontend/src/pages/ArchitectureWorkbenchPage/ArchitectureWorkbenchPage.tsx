@@ -2056,7 +2056,7 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
               onChange={(e) =>
                 setArchProcessForm({ ...archProcessForm, default_cmd_pattern: e.target.value })
               }
-              placeholder="如 client-runner 或 re:.*traffic-gen.*"
+              placeholder="如 client-runner 或 re:.*load-gen.*"
             />
             {archProcessForm.default_listen_port === 0 ? (
               <div

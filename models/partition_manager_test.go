@@ -8,7 +8,7 @@ import (
 	"code-contract/config"
 )
 
-func TestTrafficRecord_ArchProcessPartitionIndexesAttachedConcurrently(t *testing.T) {
+func TestRpcRecord_ArchProcessPartitionIndexesAttachedConcurrently(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 	if err := SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB failed: %v", err)
@@ -35,7 +35,7 @@ func TestTrafficRecord_ArchProcessPartitionIndexesAttachedConcurrently(t *testin
 		t.Fatalf("second EnsureArchProcessPartitionIndexes failed: %v", err)
 	}
 
-	parentIndexes := []string{"idx_contract_tr_src_arch_proc", "idx_contract_tr_dst_arch_proc"}
+	parentIndexes := []string{"idx_contract_rr_src_arch_proc", "idx_contract_rr_dst_arch_proc"}
 	for _, parentIdx := range parentIndexes {
 		var parentExists int64
 		if err := db.Raw(`

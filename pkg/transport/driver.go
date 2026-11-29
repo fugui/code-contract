@@ -46,7 +46,7 @@ func (t TargetProcess) EffectivePIDs() []uint32 {
 	return out
 }
 
-// CaptureSpec 流量采集下发规格
+// CaptureSpec RPC 报文采集下发规格
 type CaptureSpec struct {
 	SessionOrTaskID uint64          `json:"session_or_task_id"`
 	RefKind         uint8           `json:"ref_kind"`
@@ -54,7 +54,7 @@ type CaptureSpec struct {
 	Sink            FrameSink       `json:"-"`
 }
 
-// FrameSink 采集到的二进制 CROS RPC 流量帧回调信宿
+// FrameSink 采集到的二进制 CROS RPC 帧回调信宿
 type FrameSink interface {
 	PushFrame(h agentproto.EnvelopeHeader, payload []byte) error
 }

@@ -58,7 +58,7 @@ func TestMigrateCSGPlaceholders_DryRun_BlockedList_Execute_Idempotent_AndRollbac
 		Description:      "人工依赖引用阻止删除",
 	}).Error
 
-	// 插入流量记录验证 MIGRATION AttributionJob 自动回填 src/dst_arch_process_id
+	// 插入RPC 记录验证 MIGRATION AttributionJob 自动回填 src/dst_arch_process_id
 	sess := models.RecordingSession{
 		SessionNo:        "REC-MIG-001",
 		Name:             "迁移回填测试",
@@ -69,7 +69,7 @@ func TestMigrateCSGPlaceholders_DryRun_BlockedList_Execute_Idempotent_AndRollbac
 	}
 	_ = db.Create(&sess).Error
 	now := time.Now().UTC()
-	tr := models.TrafficRecord{
+	tr := models.RpcRecord{
 		CreatedAt:    now,
 		SessionID:    sess.ID,
 		SeqNo:        1,
@@ -87,7 +87,7 @@ func TestMigrateCSGPlaceholders_DryRun_BlockedList_Execute_Idempotent_AndRollbac
 		DstModuleID:  &safeFakeMod.ID,
 	}
 	if err := db.Create(&tr).Error; err != nil {
-		t.Fatalf("insert traffic_record: %v", err)
+		t.Fatalf("insert rpc_record: %v", err)
 	}
 
 	// Step A: Dry-Run — 识别 blocked 与 safe，零写库零删除
@@ -106,7 +106,7 @@ func TestMigrateCSGPlaceholders_DryRun_BlockedList_Execute_Idempotent_AndRollbac
 		t.Fatalf("DryRun 严禁真实删除模块")
 	}
 
-	// Step B: Execute — 清理安全占位模块、回退服务为未认领 MIGRATED、生成 STALE 放置、写入备份、回填流量并标记 DONE
+	// Step B: Execute — 清理安全占位模块、回退服务为未认领 MIGRATED、生成 STALE 放置、写入备份、回填 RPC 记录并标记 DONE
 	execRes, err := MigrateCSGPlaceholderModules(context.Background(), db, MigratePlaceholdersInput{
 		DryRun: false, Action: "EXECUTE", OperatorID: 1,
 	})
@@ -139,7 +139,7 @@ func TestMigrateCSGPlaceholders_DryRun_BlockedList_Execute_Idempotent_AndRollbac
 		t.Fatalf("迁移补齐放置应为 STALE，实际: %s", stalePlc.Status)
 	}
 
-	var updatedTR models.TrafficRecord
+	var updatedTR models.RpcRecord
 	_ = db.Where("session_id = ? AND seq_no = 1", sess.ID).First(&updatedTR).Error
 	if updatedTR.SrcArchProcessID == nil || *updatedTR.SrcArchProcessID != apSafe.ID || updatedTR.DstArchProcessID == nil || *updatedTR.DstArchProcessID != apSafe.ID {
 		t.Fatalf("MIGRATION 任务应回填 src/dst_arch_process_id=%d，实际 src=%v dst=%v", apSafe.ID, updatedTR.SrcArchProcessID, updatedTR.DstArchProcessID)

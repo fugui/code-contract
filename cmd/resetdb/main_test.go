@@ -305,7 +305,7 @@ func TestResetLocalData_ResetSettingsFlag(t *testing.T) {
 	}
 
 	if err := db.Model(&models.ModuleSetting{}).
-		Where("setting_key = ?", "traffic_retention_days").
+		Where("setting_key = ?", "rpc_record_retention_days").
 		Update("setting_val", "999").Error; err != nil {
 		t.Fatalf("篡改默认配置失败: %v", err)
 	}
@@ -333,10 +333,10 @@ func TestResetLocalData_ResetSettingsFlag(t *testing.T) {
 	}
 
 	var retention models.ModuleSetting
-	if err := db.Where("setting_key = ?", "traffic_retention_days").First(&retention).Error; err != nil {
+	if err := db.Where("setting_key = ?", "rpc_record_retention_days").First(&retention).Error; err != nil {
 		t.Fatalf("查询恢复后的默认配置失败: %v", err)
 	}
 	if retention.SettingVal != "30" {
-		t.Fatalf("traffic_retention_days=%q，期望恢复为 \"30\"", retention.SettingVal)
+		t.Fatalf("rpc_record_retention_days=%q，期望恢复为 \"30\"", retention.SettingVal)
 	}
 }

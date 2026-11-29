@@ -246,7 +246,7 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
             type="button"
             className="code-btn code-btn--primary code-btn--sm"
             data-testid="catalog-correlate-btn"
-            title="按精确名称、命名规则、流量方法指纹三级自动匹配 .pb 契约"
+            title="按精确名称、命名规则、RPC 方法指纹三级自动匹配 .pb 契约"
             onClick={() => void handleCorrelate()}
             disabled={correlating}
           >
@@ -356,8 +356,8 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                   >
                     <td className="ucat-mono">
                       <div>{item.service_name}</div>
-                      {item.recent_traffic_count > 0 && (
-                        <div className="ucat-subtext">近期流量 {item.recent_traffic_count} 条</div>
+                      {item.recent_rpc_count > 0 && (
+                        <div className="ucat-subtext">近期调用 {item.recent_rpc_count} 条</div>
                       )}
                     </td>
                     <td>

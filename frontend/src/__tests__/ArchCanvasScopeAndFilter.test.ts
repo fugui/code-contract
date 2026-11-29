@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { GraphNode, GraphEdge, ExpandStateMap } from '../types/topology_graph';
-import type { ConsistencyReportDTO } from '../types/traffic';
+import type { ConsistencyReportDTO } from '../types/recording';
 import { synthesizeOverlay } from '../components/ArchCanvas/model/overlay';
 import {
   computeVisibleNodeIds,
@@ -396,7 +396,7 @@ describe('M19-P2 & M19-P3: ArchCanvasScopeAndFilter Suite', () => {
           status: 'VERIFIED',
           category: 'VERIFIED',
           call_count: 42,
-          sample_traffic_record_id: 777,
+          sample_rpc_record_id: 777,
         },
         {
           src_module_id: 101,
@@ -414,7 +414,7 @@ describe('M19-P2 & M19-P3: ArchCanvasScopeAndFilter Suite', () => {
           status: 'UNATTRIBUTED',
           category: 'UNATTRIBUTED',
           call_count: 5,
-          sample_traffic_record_id: 888,
+          sample_rpc_record_id: 888,
         },
         {
           candidate_module_ids: [101, 201],
@@ -452,7 +452,7 @@ describe('M19-P2 & M19-P3: ArchCanvasScopeAndFilter Suite', () => {
           status: 'VIOLATION',
           category: 'VIOLATION',
           call_count: 4,
-          sample_traffic_record_id: 901,
+          sample_rpc_record_id: 901,
         },
         {
           src_process_id: 5,
@@ -776,7 +776,7 @@ describe('M19-P2 & M19-P3: ArchCanvasScopeAndFilter Suite', () => {
           status: 'IMPL_UNRESOLVED',
           category: 'IMPL_UNRESOLVED',
           call_count: 15,
-          sample_traffic_record_id: 321,
+          sample_rpc_record_id: 321,
         },
         {
           src_module_id: 101,

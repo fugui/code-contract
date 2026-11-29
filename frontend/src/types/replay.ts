@@ -1,4 +1,4 @@
-import type { FrameSideAnatomyDTO } from './traffic';
+import type { FrameSideAnatomyDTO } from './recording';
 
 export interface FieldDiff {
   field_path: string;

@@ -28,12 +28,12 @@ const (
 	FlagRefKind     = uint8(0x02) // bit1: 关联资产类型 (0 = RECORDING_SESSION, 1 = REPLAY_TASK)
 	FlagHasGap      = uint8(0x04) // bit2: 内核丢包导致字节断流
 
-	// Direction 流量流向
+	// Direction 调用方向
 	DirectionIngress = uint8(1)
 	DirectionEgress  = uint8(2)
 
 	// EventType WebSocket 事件类型
-	EventTrafficFrame     = uint8(0x01) // 采集到的单条完整或截断 CROS RPC 原始帧
+	EventCaptureFrame     = uint8(0x01) // 采集到的单条完整或截断 CROS RPC 原始帧
 	EventProcessLifecycle = uint8(0x02) // 目标进程生命周期事件
 	EventSessionStats     = uint8(0x03) // 周期会话统计指标
 	EventReplayItemDone   = uint8(0x04) // 单条重放请求完成
@@ -53,8 +53,8 @@ const (
 
 	// 传输驱动能力位图 (ADR-22 v2.0)
 	CapDiscover = uint32(1 << 0) // 1: 发现/进程定位
-	CapCapture  = uint32(1 << 1) // 2: 流量采集
-	CapInject   = uint32(1 << 2) // 4: 流量注入
+	CapCapture  = uint32(1 << 1) // 2: 调用采集
+	CapInject   = uint32(1 << 2) // 4: RPC 报文注入
 	CapStub     = uint32(1 << 3) // 8: 仿真桩发布
 )
 

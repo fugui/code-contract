@@ -113,7 +113,7 @@ export const DebugSessionContextBar: React.FC<DebugSessionContextBarProps> = ({
                   boxShadow: viewMode === 'tree' ? '0 1px 2px rgba(0,0,0,0.05)' : 'none',
                 }}
               >
-                🌳 事务调用树
+                🌳 调用树
               </button>
               <button
                 type="button"

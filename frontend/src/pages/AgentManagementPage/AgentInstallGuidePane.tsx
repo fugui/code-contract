@@ -40,7 +40,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
         </div>
         <h3 className="code-guide-header__title">code-contract-agent 部署与快速接入</h3>
         <p className="code-guide-header__desc">
-          <code>code-contract-agent</code> 是部署在业务宿主机或测试虚机上的无状态常驻探针。基于 Linux 内核 eBPF 技术，实现免重启的进程流量捕获、精准套接字追踪与排他录制重放。
+          <code>code-contract-agent</code> 是部署在业务宿主机或测试虚机上的无状态常驻探针。基于 Linux 内核 eBPF 技术，实现免重启的进程RPC 报文捕获、精准套接字追踪与排他录制重放。
           只需完成以下 4 个步骤，即可将您的私有开发机或测试环境纳管至平台。
         </p>
       </div>
@@ -262,7 +262,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
             <span className="code-step-number">4</span>
             <div className="code-step-title-group">
               <h4 className="code-step-title">完成纳管登记并开始调试</h4>
-              <span className="code-step-subtitle">在控制台登记您的私有 Agent，即可独占挂载业务进程并录制流量</span>
+              <span className="code-step-subtitle">在控制台登记您的私有 Agent，即可独占挂载业务进程并录制调用</span>
             </div>
           </div>
 

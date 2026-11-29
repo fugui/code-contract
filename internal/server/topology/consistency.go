@@ -44,7 +44,7 @@ type ConsistencyEdgeResult struct {
 	ObservedCallCount   int64              `json:"observed_call_count"`
 	CallCount           int64              `json:"call_count"`
 	AttributionMode     string             `json:"attribution_mode,omitempty"`
-	SampleTrafficRecID  *uint64            `json:"sample_traffic_record_id,omitempty"`
+	SampleRpcRecordID   *uint64            `json:"sample_rpc_record_id,omitempty"`
 	Detail              string             `json:"detail,omitempty"`
 }
 
@@ -68,8 +68,8 @@ type ConsistencyReportDTO struct {
 func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, refresh bool) (*ConsistencyReportDTO, error) {
 	// 若存在尚未执行归属结算的出站报文，触发离线批量对账
 	var unattrCount int64
-	_ = db.WithContext(ctx).Model(&models.TrafficRecord{}).
-		Where("session_id = ? AND direction = ? AND (src_attribution_mode = '' OR src_attribution_mode IS NULL)", sessionID, models.TrafficDirEgress).
+	_ = db.WithContext(ctx).Model(&models.RpcRecord{}).
+		Where("session_id = ? AND direction = ? AND (src_attribution_mode = '' OR src_attribution_mode IS NULL)", sessionID, models.RpcDirEgress).
 		Count(&unattrCount).Error
 	if unattrCount > 0 {
 		_ = OfflineBatchAttribution(ctx, db, sessionID)
@@ -241,10 +241,10 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 		}
 	}
 
-	// 5. 查询本次 session 的出站流量记录 (EGRESS)
-	var egressRecords []models.TrafficRecord
+	// 5. 查询本次 session 的出站RPC 记录 (EGRESS)
+	var egressRecords []models.RpcRecord
 	if err := db.WithContext(ctx).
-		Where("session_id = ? AND direction = ?", sessionID, models.TrafficDirEgress).
+		Where("session_id = ? AND direction = ?", sessionID, models.RpcDirEgress).
 		Find(&egressRecords).Error; err != nil {
 		return nil, err
 	}
@@ -393,7 +393,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 				ServiceName:         svc,
 				Operation:           "",
 				ObservedCallCount:   obsCount,
-				SampleTrafficRecID:  sampleID,
+				SampleRpcRecordID:   sampleID,
 			}
 			edges = append(edges, edge)
 			continue
@@ -414,7 +414,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 				ServiceName:         svc,
 				Operation:           "",
 				ObservedCallCount:   obsCount,
-				SampleTrafficRecID:  sampleID,
+				SampleRpcRecordID:   sampleID,
 			}
 			edges = append(edges, edge)
 			continue
@@ -435,7 +435,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 					ServiceName:         svc,
 					Operation:           "",
 					ObservedCallCount:   obsCount,
-					SampleTrafficRecID:  sampleID,
+					SampleRpcRecordID:   sampleID,
 					AttributionMode:     AttributionUniqueDepend,
 				}
 				edges = append(edges, edge)
@@ -452,7 +452,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 					ServiceName:         svc,
 					Operation:           "",
 					ObservedCallCount:   0,
-					SampleTrafficRecID:  nil,
+					SampleRpcRecordID:   nil,
 				}
 				edges = append(edges, edge)
 			}
@@ -473,7 +473,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 				ServiceName:         svc,
 				Operation:           "",
 				ObservedCallCount:   obsCount,
-				SampleTrafficRecID:  sampleID,
+				SampleRpcRecordID:   sampleID,
 				AttributionMode:     AttributionUniqueDepend,
 			}
 			edges = append(edges, edge)
@@ -490,7 +490,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 				ServiceName:         svc,
 				Operation:           "",
 				ObservedCallCount:   0,
-				SampleTrafficRecID:  nil,
+				SampleRpcRecordID:   nil,
 			}
 			edges = append(edges, edge)
 		}
@@ -522,7 +522,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 				Operation:          groupKey.Op,
 				ObservedCallCount:  val.count,
 				AttributionMode:    groupKey.Mode,
-				SampleTrafficRecID: sampleIDPtr,
+				SampleRpcRecordID:  sampleIDPtr,
 			}
 			edges = append(edges, edge)
 			continue
@@ -556,15 +556,15 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 		}
 
 		edge := ConsistencyEdgeResult{
-			Status:             StatusViolation,
-			SrcModuleID:        &srcModID,
-			SrcProcessID:       &srcProcID,
-			DstModuleID:        dstModPtr,
-			ServiceName:        groupKey.Svc,
-			Operation:          groupKey.Op,
-			ObservedCallCount:  val.count,
-			AttributionMode:    groupKey.Mode,
-			SampleTrafficRecID: sampleIDPtr,
+			Status:            StatusViolation,
+			SrcModuleID:       &srcModID,
+			SrcProcessID:      &srcProcID,
+			DstModuleID:       dstModPtr,
+			ServiceName:       groupKey.Svc,
+			Operation:         groupKey.Op,
+			ObservedCallCount: val.count,
+			AttributionMode:   groupKey.Mode,
+			SampleRpcRecordID: sampleIDPtr,
 		}
 		edges = append(edges, edge)
 	}
@@ -591,18 +591,18 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 		cID := uKey.ContractID
 
 		edge := ConsistencyEdgeResult{
-			Status:             StatusImplUnresolved,
-			Category:           StatusImplUnresolved,
-			SrcModuleID:        srcModPtr,
-			SrcProcessID:       &procID,
-			DstModuleID:        definerModID,
-			ContractID:         &cID,
-			ServiceName:        uKey.Svc,
-			Operation:          uKey.Op,
-			ObservedCallCount:  uVal.count,
-			CallCount:          uVal.count,
-			SampleTrafficRecID: sampleIDPtr,
-			Detail:             "实测流量命中多实现服务契约，但三级降级后仍无法裁决真实提供服务的模块；建议将下游实现进程纳入录制批次或配置静态端点",
+			Status:            StatusImplUnresolved,
+			Category:          StatusImplUnresolved,
+			SrcModuleID:       srcModPtr,
+			SrcProcessID:      &procID,
+			DstModuleID:       definerModID,
+			ContractID:        &cID,
+			ServiceName:       uKey.Svc,
+			Operation:         uKey.Op,
+			ObservedCallCount: uVal.count,
+			CallCount:         uVal.count,
+			SampleRpcRecordID: sampleIDPtr,
+			Detail:            "实测调用命中多实现服务契约，但三级降级后仍无法裁决真实提供服务的模块；建议将下游实现进程纳入录制批次或配置静态端点",
 		}
 		edges = append(edges, edge)
 	}
@@ -642,7 +642,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 			case StatusUnattributed:
 				edges[i].Detail = "无法将源地址推导归属至具体单一业务模块"
 			case StatusImplUnresolved:
-				edges[i].Detail = "实测流量命中多实现服务契约，但三级降级后仍无法裁决真实提供服务的模块；建议将下游实现进程纳入录制批次或配置静态端点"
+				edges[i].Detail = "实测调用命中多实现服务契约，但三级降级后仍无法裁决真实提供服务的模块；建议将下游实现进程纳入录制批次或配置静态端点"
 			}
 		}
 	}

@@ -514,7 +514,7 @@ func (o *Orchestrator) StopSession(
 
 	// 5. 统计总帧数与丢包
 	var capturedCount int64
-	o.db.WithContext(ctx).Model(&models.TrafficRecord{}).Where("session_id = ?", session.ID).Count(&capturedCount)
+	o.db.WithContext(ctx).Model(&models.RpcRecord{}).Where("session_id = ?", session.ID).Count(&capturedCount)
 
 	finalStatus := models.SessionStatusCompleted
 	if reason == "COMPLETED_BY_LIMIT" {
@@ -678,8 +678,8 @@ func (o *Orchestrator) DeleteSession(
 		return errors.New("409 Conflict: 存在依赖该素材的重放任务，无法删除")
 	}
 
-	// 删除关联流量记录与会话
-	_ = o.db.WithContext(ctx).Where("session_id = ?", sessionID).Delete(&models.TrafficRecord{}).Error
+	// 删除关联RPC 记录与会话
+	_ = o.db.WithContext(ctx).Where("session_id = ?", sessionID).Delete(&models.RpcRecord{}).Error
 	if err := o.db.WithContext(ctx).Delete(&session).Error; err != nil {
 		return fmt.Errorf("删除录制会话失败: %w", err)
 	}
@@ -792,7 +792,7 @@ func (o *Orchestrator) hydrateLiveCapturedFrames(ctx context.Context, sessions [
 	}
 	var rows []sessionCountRow
 	if err := o.db.WithContext(ctx).
-		Model(&models.TrafficRecord{}).
+		Model(&models.RpcRecord{}).
 		Select("session_id, COUNT(*) AS cnt").
 		Where("session_id IN ?", recordingIDs).
 		Group("session_id").
@@ -958,7 +958,7 @@ func (o *Orchestrator) readAgentStream(ctx context.Context, sessionID uint64, ag
 		}
 
 		switch header.EventType {
-		case agentproto.EventTrafficFrame:
+		case agentproto.EventCaptureFrame:
 			if o.assembler != nil {
 				o.assembler.Feed(agentID, header, payload)
 			}

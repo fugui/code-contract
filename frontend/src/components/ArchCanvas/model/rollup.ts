@@ -6,7 +6,7 @@ import type {
   ConsistencyEdgeStatus,
   ContainerBadgeCounts,
 } from '../../../types/topology_graph';
-import type { ConsistencyReportDTO, ConsistencyEdge } from '../../../types/traffic';
+import type { ConsistencyReportDTO, ConsistencyEdge } from '../../../types/recording';
 import {
   synthesizeOverlay,
   mergeStatus,
@@ -150,15 +150,15 @@ export function aggregateRollup(
           rawEdges: [edge],
           status,
           totalCalls: calls,
-          sampleTrafficRecordId: sampleId,
+          sampleRpcRecordId: sampleId,
         });
       } else {
         existing.rawEdges.push(edge);
         if (!isRealization) {
           existing.status = mergeStatus(existing.status, status);
           existing.totalCalls = (existing.totalCalls || 0) + calls;
-          if (!existing.sampleTrafficRecordId && sampleId) {
-            existing.sampleTrafficRecordId = sampleId;
+          if (!existing.sampleRpcRecordId && sampleId) {
+            existing.sampleRpcRecordId = sampleId;
           }
         }
 

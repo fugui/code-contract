@@ -5,7 +5,7 @@ export * from './types/inbox';
 export * from './types/discovery';
 export * from './types/schema';
 export * from './types/schema_tree';
-export * from './types/traffic';
+export * from './types/recording';
 export * from './types/replay';
 export * from './types/golden_suite';
 export * from './types/ci_gate';

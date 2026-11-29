@@ -339,8 +339,11 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	if !strings.Contains(evalResp.MarkdownReport, "GATED_VIOLATION") || !strings.Contains(evalResp.MarkdownReport, "com.demo.UnknownUnregisteredService") {
 		t.Errorf("期望 Markdown 报告包含违规服务与状态，实际:\n%s", evalResp.MarkdownReport)
 	}
-	if !strings.Contains(evalResp.MarkdownReport, "/contract/debug?replay_task_id=") {
-		t.Errorf("期望 Markdown 报告包含 /contract/debug 快速排障深链，实际:\n%s", evalResp.MarkdownReport)
+	if !strings.Contains(evalResp.MarkdownReport, "/contract/call-chains?replay_task_id=") {
+		t.Errorf("期望 Markdown 报告包含 /contract/call-chains 快速排障深链，实际:\n%s", evalResp.MarkdownReport)
+	}
+	if !strings.Contains(evalResp.MarkdownReport, "调用链分析台") {
+		t.Errorf("期望 Markdown 报告包含 调用链分析台，实际:\n%s", evalResp.MarkdownReport)
 	}
 }
 
@@ -471,8 +474,11 @@ func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
 	if !strings.Contains(evalResp.MarkdownReport, "GATED_BREAKING_DIFF") {
 		t.Errorf("期望 Markdown 报告标明 GATED_BREAKING_DIFF，实际:\n%s", evalResp.MarkdownReport)
 	}
-	if !strings.Contains(evalResp.MarkdownReport, "/contract/debug?replay_task_id=") {
+	if !strings.Contains(evalResp.MarkdownReport, "/contract/call-chains?replay_task_id=") {
 		t.Errorf("期望 Markdown 报告包含排障直达链接，实际:\n%s", evalResp.MarkdownReport)
+	}
+	if !strings.Contains(evalResp.MarkdownReport, "次调用") || !strings.Contains(evalResp.MarkdownReport, "调用链分析台") {
+		t.Errorf("期望 Markdown 报告使用次调用与调用链分析台文案，实际:\n%s", evalResp.MarkdownReport)
 	}
 }
 
@@ -808,8 +814,11 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	if !strings.Contains(evalResp.MarkdownReport, "✅ 通过 (PASSED)") {
 		t.Errorf("期望 Markdown 报告包含 ✅ 通过 (PASSED)，实际:\n%s", evalResp.MarkdownReport)
 	}
-	if !strings.Contains(evalResp.MarkdownReport, "/contract/debug?replay_task_id=") {
+	if !strings.Contains(evalResp.MarkdownReport, "/contract/call-chains?replay_task_id=") {
 		t.Errorf("期望 Markdown 报告包含排障直达链接，实际:\n%s", evalResp.MarkdownReport)
+	}
+	if !strings.Contains(evalResp.MarkdownReport, "次调用") || !strings.Contains(evalResp.MarkdownReport, "调用链分析台") {
+		t.Errorf("期望 Markdown 报告使用次调用与调用链分析台文案，实际:\n%s", evalResp.MarkdownReport)
 	}
 
 	// 7. 验证并发安全：两路流水线并发请求该 Agent 时平稳通过

@@ -1,6 +1,6 @@
 import React from 'react';
 
-export interface TrafficFilterValues {
+export interface RpcFilterValues {
   direction?: 'INGRESS' | 'EGRESS';
   exchange_type?: string;
   service_name?: string;
@@ -12,19 +12,19 @@ export interface TrafficFilterValues {
   has_error?: boolean;
 }
 
-export interface LiveTrafficFilterFormProps {
-  filters: TrafficFilterValues;
-  onChange: (updates: Partial<TrafficFilterValues>) => void;
+export interface LiveRpcFilterFormProps {
+  filters: RpcFilterValues;
+  onChange: (updates: Partial<RpcFilterValues>) => void;
   onReset: () => void;
 }
 
-export const LiveTrafficFilterForm: React.FC<LiveTrafficFilterFormProps> = ({
+export const LiveRpcFilterForm: React.FC<LiveRpcFilterFormProps> = ({
   filters,
   onChange,
   onReset,
 }) => {
   return (
-    <div className="code-traffic-filter-bar" data-testid="live-traffic-filter-form">
+    <div className="code-rpc-filter-bar" data-testid="live-rpc-filter-form">
       <div className="code-filter-inputs">
         <select
           className="code-select code-select--compact"
@@ -124,5 +124,5 @@ export const LiveTrafficFilterForm: React.FC<LiveTrafficFilterFormProps> = ({
   );
 };
 
-export default LiveTrafficFilterForm;
+export default LiveRpcFilterForm;
 

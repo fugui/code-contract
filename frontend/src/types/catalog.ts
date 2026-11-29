@@ -39,7 +39,7 @@ export interface UnifiedServiceCatalogDTO {
   shared_placement_count: number;
   active_arch_process_ids?: number[];
   transports?: string[];
-  recent_traffic_count: number;
+  recent_rpc_count: number;
   radar_state: RadarState | string;
   radar_states?: string[];
   golden_suite_count?: number;

@@ -769,7 +769,7 @@ func UpdateArchProcess(c *gin.Context) {
 	uc := commonAuth.GetUserContext(c)
 	existing.UpdatedBy = uc.UserID
 
-	// 核心架构特性：默认端口冲突 auto_pinned 保护与单事务固化
+	// 核心架构特性：默认端口冲突 auto_pinned 保护与单个数据库事务固化
 	autoPinnedList := make([]AutoPinnedOverrideDTO, 0)
 
 	txErr := models.DB.Transaction(func(tx *gorm.DB) error {
@@ -796,7 +796,7 @@ func UpdateArchProcess(c *gin.Context) {
 					}
 
 					if conflictCount > 0 {
-						// 触发冲突！单事务自动将该冲突实例的 override_listen_port 固化为原有效端口 (oldDefaultPort)
+						// 触发冲突！单个数据库事务自动将该冲突实例的 override_listen_port 固化为原有效端口 (oldDefaultPort)
 						pinned := m.EffectiveListenPort
 						if pinned <= 0 {
 							pinned = oldDefaultPort

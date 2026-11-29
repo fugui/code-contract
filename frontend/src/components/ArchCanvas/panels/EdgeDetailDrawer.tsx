@@ -9,7 +9,7 @@ export interface EdgeDetailDrawerProps {
   edge: RollupEdgeModel | null;
   nodeMap?: ReadonlyMap<string, GraphNode> | Record<string, GraphNode>;
   onFocusScope?: (scopeId: string) => void;
-  onViewTrafficRecord?: (recordId: string) => void;
+  onViewRpcRecord?: (recordId: string) => void;
 }
 
 const NODE_TYPE_ZH_LABEL: Record<string, string> = {
@@ -105,7 +105,7 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
   edge,
   nodeMap,
   onFocusScope,
-  onViewTrafficRecord,
+  onViewRpcRecord,
 }) => {
   if (!edge) return null;
 
@@ -218,15 +218,15 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
             </div>
           )}
 
-          {edge.sampleTrafficRecordId && onViewTrafficRecord && (
+          {edge.sampleRpcRecordId && onViewRpcRecord && (
             <div className="code-edge-detail__row">
               <button
                 type="button"
                 className="code-btn code-btn--primary code-btn--sm"
-                onClick={() => onViewTrafficRecord(String(edge.sampleTrafficRecordId))}
+                onClick={() => onViewRpcRecord(String(edge.sampleRpcRecordId))}
               >
                 <FileText size={13} />
-                <span>穿透查看采样报文解剖 (Record #{edge.sampleTrafficRecordId})</span>
+                <span>穿透查看采样报文解剖 (Record #{edge.sampleRpcRecordId})</span>
               </button>
             </div>
           )}

@@ -566,7 +566,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                   <div className="code-agent-empty-guide-icon">🖥️</div>
                   <h4 className="code-agent-empty-guide-title">暂无已登记的私有 Agent</h4>
                   <p className="code-agent-empty-guide-desc">
-                    私有 Agent 运行在您的个人主机或本地开发机上，支持独占的单机 eBPF 流量录制、免重启套接字待命与排他联调。
+                    私有 Agent 运行在您的个人主机或本地开发机上，支持独占的单机 eBPF 调用录制、免重启套接字待命与排他联调。
                   </p>
                   <div className="code-agent-empty-guide-actions code-mt-md">
                     <button
@@ -811,7 +811,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                         ? `Agent 已被占用 (${selectedAgent.lease_type})`
                         : processes.length === 0
                         ? '未挂载任何业务进程，请先挂载进程'
-                        : '前往流量录制工作台快速发起录制'
+                        : '前往调用录制工作台快速发起录制'
                     }
                     onClick={() => {
                       if (selectedAgent.status === 'ONLINE' && !selectedAgent.lease_type && processes.length > 0) {

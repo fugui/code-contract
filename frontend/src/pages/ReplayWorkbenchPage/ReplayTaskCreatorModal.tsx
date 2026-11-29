@@ -4,8 +4,8 @@ import { Modal } from '@code/common';
 import { useModulePath } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
-import * as trafficApi from '../../api/traffic';
-import type { CSGReplayStrategy, RecordingSession, TrafficRecordSummary, Process } from '../../types';
+import * as recordingApi from '../../api/recording';
+import type { CSGReplayStrategy, RecordingSession, RpcRecordSummary, Process } from '../../types';
 
 export interface ReplayTaskCreatorModalProps {
   open: boolean;
@@ -50,7 +50,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>(defaultStrategy || 'PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState('');
 
-  const [ingressRecords, setIngressRecords] = useState<TrafficRecordSummary[]>([]);
+  const [ingressRecords, setIngressRecords] = useState<RpcRecordSummary[]>([]);
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -183,7 +183,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     void (async () => {
       setLoadingRecords(true);
       try {
-        const res = await trafficApi.listTrafficRecords({
+        const res = await recordingApi.listRpcRecords({
           session_id: effectiveSessionId,
           direction: 'INGRESS',
           is_replayable: true,

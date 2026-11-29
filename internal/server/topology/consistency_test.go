@@ -103,20 +103,20 @@ func TestResolveSourceModuleThreeTierPriority(t *testing.T) {
 	}
 
 	// 场景 1: 带 FatherSpanID 匹配同进程入站 Mod_A 的 SpanID -> 优先级 ① TRACE_SPAN
-	parentIngress := &models.TrafficRecord{
+	parentIngress := &models.RpcRecord{
 		ID:          101,
 		ProcessID:   procMulti.ID,
-		Direction:   models.TrafficDirIngress,
+		Direction:   models.RpcDirIngress,
 		SpanID:      "SPAN_ORDER_001",
 		DstModuleID: &modA.ID,
 	}
-	ingressMap := map[string]*models.TrafficRecord{
+	ingressMap := map[string]*models.RpcRecord{
 		"SPAN_ORDER_001": parentIngress,
 	}
 
-	egress1 := &models.TrafficRecord{
+	egress1 := &models.RpcRecord{
 		ProcessID:    procMulti.ID,
-		Direction:    models.TrafficDirEgress,
+		Direction:    models.RpcDirEgress,
 		TraceID:      "TRACE_001",
 		FatherSpanID: "SPAN_ORDER_001",
 		ServiceName:  "dophi.pay-PaymentService",
@@ -135,9 +135,9 @@ func TestResolveSourceModuleThreeTierPriority(t *testing.T) {
 	}
 
 	// 场景 2: 无 Trace 但仅 Mod_B 声明了该 DEPEND -> 优先级 ② UNIQUE_DEPEND
-	egress2 := &models.TrafficRecord{
+	egress2 := &models.RpcRecord{
 		ProcessID:   procMulti.ID,
-		Direction:   models.TrafficDirEgress,
+		Direction:   models.RpcDirEgress,
 		ServiceName: "dophi.stock-StockService",
 		Operation:   "DeductStock",
 	}
@@ -153,9 +153,9 @@ func TestResolveSourceModuleThreeTierPriority(t *testing.T) {
 	}
 
 	// 场景 3: 无 Trace 且两模块均未声明 (或均声明) 该 DEPEND -> 优先级 ③ PROCESS_LEVEL
-	egress3 := &models.TrafficRecord{
+	egress3 := &models.RpcRecord{
 		ProcessID:   procMulti.ID,
-		Direction:   models.TrafficDirEgress,
+		Direction:   models.RpcDirEgress,
 		ServiceName: "dophi.notify-NotifyService",
 		Operation:   "SendSMS",
 	}
@@ -280,14 +280,14 @@ func TestSC06_ArchitectureConsistencyVerification(t *testing.T) {
 	}
 
 	now := time.Now()
-	// 5. 插入实测流量记录：
+	// 5. 插入实测RPC 记录：
 	// 记录 1: 对应 ① VERIFIED 双端纳管 (mod1 -> mod3: dophi.b-ServiceB:MethodB)
-	rec1 := models.TrafficRecord{
+	rec1 := models.RpcRecord{
 		SessionID:          session.ID,
 		CreatedAt:          now,
 		AgentID:            agt.ID,
 		ProcessID:          procA.ID,
-		Direction:          models.TrafficDirEgress,
+		Direction:          models.RpcDirEgress,
 		ServiceName:        "dophi.b-ServiceB",
 		Operation:          "MethodB",
 		SrcModuleID:        &mod1.ID,
@@ -299,12 +299,12 @@ func TestSC06_ArchitectureConsistencyVerification(t *testing.T) {
 	db.Create(&rec1)
 
 	// 记录 1b: 对应 ② VERIFIED 外部服务实测出站 (mod1 -> pay.v1.ExternalGateway:PayMethod)
-	recExternal := models.TrafficRecord{
+	recExternal := models.RpcRecord{
 		SessionID:          session.ID,
 		CreatedAt:          now,
 		AgentID:            agt.ID,
 		ProcessID:          procA.ID,
-		Direction:          models.TrafficDirEgress,
+		Direction:          models.RpcDirEgress,
 		ServiceName:        "pay.v1.ExternalGateway",
 		Operation:          "PayMethod",
 		SrcModuleID:        &mod1.ID,
@@ -316,12 +316,12 @@ func TestSC06_ArchitectureConsistencyVerification(t *testing.T) {
 	db.Create(&recExternal)
 
 	// 记录 1c: 对应 ③ OUTBOUND_VERIFIED 单端已出站待闭环 (mod1 -> modUnmon: dophi.unmon-OutboundService:MethodOutbound)
-	recOutbound := models.TrafficRecord{
+	recOutbound := models.RpcRecord{
 		SessionID:          session.ID,
 		CreatedAt:          now,
 		AgentID:            agt.ID,
 		ProcessID:          procA.ID,
-		Direction:          models.TrafficDirEgress,
+		Direction:          models.RpcDirEgress,
 		ServiceName:        "dophi.unmon-OutboundService",
 		Operation:          "MethodOutbound",
 		SrcModuleID:        &mod1.ID,
@@ -333,12 +333,12 @@ func TestSC06_ArchitectureConsistencyVerification(t *testing.T) {
 	db.Create(&recOutbound)
 
 	// 记录 2: 对应 ⑦ VIOLATION (未声明的跨进程调用: mod1 私自调用 mod3 的未声明服务 dophi.v-ViolationService)
-	rec2 := models.TrafficRecord{
+	rec2 := models.RpcRecord{
 		SessionID:          session.ID,
 		CreatedAt:          now,
 		AgentID:            agt.ID,
 		ProcessID:          procA.ID,
-		Direction:          models.TrafficDirEgress,
+		Direction:          models.RpcDirEgress,
 		ServiceName:        "dophi.v-ViolationService",
 		Operation:          "UndeclaredMethod",
 		SrcModuleID:        &mod1.ID,
@@ -351,12 +351,12 @@ func TestSC06_ArchitectureConsistencyVerification(t *testing.T) {
 
 	// 记录 3: 对应 ⑧ UNATTRIBUTED (procA 发出，缺少 Trace 且 mod1/mod2 均未声明，降级为 PROCESS_LEVEL)
 	candBytes, _ := json.Marshal([]uint64{mod1.ID, mod2.ID})
-	rec3 := models.TrafficRecord{
+	rec3 := models.RpcRecord{
 		SessionID:             session.ID,
 		CreatedAt:             now,
 		AgentID:               agt.ID,
 		ProcessID:             procA.ID,
-		Direction:             models.TrafficDirEgress,
+		Direction:             models.RpcDirEgress,
 		ServiceName:           "dophi.x-AmbiguousService",
 		Operation:             "AmbiguousMethod",
 		SrcModuleID:           nil,
@@ -477,12 +477,12 @@ func TestVerifySessionTopology_DispatchAndImplUnresolved(t *testing.T) {
 
 	now := time.Now()
 	// 记录 1: X -> B (双端纳管 -> VERIFIED)
-	rec1 := models.TrafficRecord{
+	rec1 := models.RpcRecord{
 		SessionID:          session.ID,
 		CreatedAt:          now,
 		AgentID:            agt.ID,
 		ProcessID:          procX.ID,
-		Direction:          models.TrafficDirEgress,
+		Direction:          models.RpcDirEgress,
 		ServiceName:        contract.ServiceName,
 		Operation:          "Pay",
 		SrcModuleID:        &modX.ID,
@@ -491,12 +491,12 @@ func TestVerifySessionTopology_DispatchAndImplUnresolved(t *testing.T) {
 		SrcAttributionMode: AttributionUniqueDepend,
 	}
 	// 记录 2: X -> 未知实现 (IMPL_UNRESOLVED)
-	rec2 := models.TrafficRecord{
+	rec2 := models.RpcRecord{
 		SessionID:          session.ID,
 		CreatedAt:          now,
 		AgentID:            agt.ID,
 		ProcessID:          procX.ID,
-		Direction:          models.TrafficDirEgress,
+		Direction:          models.RpcDirEgress,
 		ServiceName:        contract.ServiceName,
 		Operation:          "Pay",
 		SrcModuleID:        &modX.ID,
@@ -616,12 +616,12 @@ func TestVerifySessionTopology_SpecificImplCrossCallViolation(t *testing.T) {
 
 	// 实测中 X 却调用了 C (越权调用)
 	now := time.Now()
-	recCallC := models.TrafficRecord{
+	recCallC := models.RpcRecord{
 		SessionID:          session.ID,
 		CreatedAt:          now,
 		AgentID:            agt.ID,
 		ProcessID:          procX.ID,
-		Direction:          models.TrafficDirEgress,
+		Direction:          models.RpcDirEgress,
 		ServiceName:        contract.ServiceName,
 		Operation:          "Pay",
 		SrcModuleID:        &modX.ID,

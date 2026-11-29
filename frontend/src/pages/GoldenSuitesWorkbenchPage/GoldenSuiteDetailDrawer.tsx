@@ -509,7 +509,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                       fontSize: '13px',
                     }}
                   >
-                    暂无固化用例。可在【流量全景与调用树】工作台右键或点击「🌟 沉淀为黄金契约」抽屉一键固化。
+                    暂无固化用例。可在【调用全景与调用树】工作台右键或点击「🌟 沉淀为黄金契约」抽屉一键固化。
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>

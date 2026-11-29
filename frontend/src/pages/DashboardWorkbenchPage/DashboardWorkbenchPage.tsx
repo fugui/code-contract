@@ -535,7 +535,7 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
         <div className="dashboard-workbench__title-group">
           <h1 className="dashboard-workbench__title">平台级契约治理全景大盘</h1>
           <p className="dashboard-workbench__subtitle">
-            基于活体真实流量、Protobuf AST 与黄金用例套件驱动的三维封顶微服务健康度治理工作台
+            基于真实 RPC 调用、Protobuf AST 与黄金用例套件驱动的三维封顶微服务健康度治理工作台
           </p>
         </div>
 

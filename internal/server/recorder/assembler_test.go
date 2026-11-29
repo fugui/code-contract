@@ -148,7 +148,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	mngEnv := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: sessionID,
 		ProcessID:       processID,
 		CapturedPID:     pid,
@@ -174,7 +174,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	parentEnvReq := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: sessionID,
 		ProcessID:       processID,
 		CapturedPID:     pid,
@@ -201,7 +201,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	childEnvReq := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: sessionID,
 		ProcessID:       processID,
 		CapturedPID:     pid,
@@ -217,7 +217,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	childEnvRsp := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: sessionID,
 		ProcessID:       processID,
 		CapturedPID:     pid,
@@ -238,7 +238,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	parentEnvRsp := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: sessionID,
 		ProcessID:       processID,
 		CapturedPID:     pid,
@@ -257,9 +257,9 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// 查询落盘数据
-	var records []models.TrafficRecord
+	var records []models.RpcRecord
 	if err := db.Where("session_id = ?", sessionID).Order("seq_no ASC").Find(&records).Error; err != nil {
-		t.Fatalf("查询 traffic_records 失败: %v", err)
+		t.Fatalf("查询 rpc_records 失败: %v", err)
 	}
 
 	// 应该有 MNG(1), 父(1), 子(1) 共 3 条记录
@@ -267,14 +267,14 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 		t.Fatalf("期望至少落盘 3 条记录，实际落盘 %d 条", len(records))
 	}
 
-	var mngRec, parentRec, childRec *models.TrafficRecord
+	var mngRec, parentRec, childRec *models.RpcRecord
 	for i := range records {
 		r := &records[i]
 		if r.ExchangeType == models.ExchangeMng {
 			mngRec = r
-		} else if r.Direction == models.TrafficDirIngress && r.ExchangeType == models.ExchangeUnary {
+		} else if r.Direction == models.RpcDirIngress && r.ExchangeType == models.ExchangeUnary {
 			parentRec = r
-		} else if r.Direction == models.TrafficDirEgress && r.ExchangeType == models.ExchangeUnary {
+		} else if r.Direction == models.RpcDirEgress && r.ExchangeType == models.ExchangeUnary {
 			childRec = r
 		}
 	}
@@ -363,7 +363,7 @@ func TestExchangeAssembler_PersistsTransportProto4Mesh_ZeroDDL(t *testing.T) {
 	reqEnv := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: sessionID,
 		ProcessID:       processID,
 		CapturedPID:     pid,
@@ -396,7 +396,7 @@ func TestExchangeAssembler_PersistsTransportProto4Mesh_ZeroDDL(t *testing.T) {
 	rspEnv := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: sessionID,
 		ProcessID:       processID,
 		CapturedPID:     pid,
@@ -415,9 +415,9 @@ func TestExchangeAssembler_PersistsTransportProto4Mesh_ZeroDDL(t *testing.T) {
 
 	assembler.Flush()
 
-	var record models.TrafficRecord
+	var record models.RpcRecord
 	if err := db.Where("session_id = ? AND sno = ?", sessionID, 889900).First(&record).Error; err != nil {
-		t.Fatalf("failed to find persisted traffic record: %v", err)
+		t.Fatalf("failed to find persisted rpc record: %v", err)
 	}
 
 	if record.TransportProto != 4 {

@@ -50,7 +50,7 @@ func collectReplayTargetServices(
 	strat agentproto.CSGReplayStrategy,
 	archProcID uint64,
 	ingressSvcNames []string,
-	egressRecords []models.TrafficRecord,
+	egressRecords []models.RpcRecord,
 	scopedMocks map[uint64][]agentproto.MockRuleDownstream,
 	snapshots []agentproto.CSGSnapshotRecord,
 ) []string {

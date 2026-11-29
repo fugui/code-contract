@@ -661,7 +661,7 @@ func (p *EgressProxy) relayBidirectional(
 							header := agentproto.EnvelopeHeader{
 								Magic:           agentproto.EnvelopeMagic,
 								ProtoVer:        agentproto.EnvelopeProtoVer,
-								EventType:       agentproto.EventTrafficFrame,
+								EventType:       agentproto.EventCaptureFrame,
 								SessionOrTaskID: sessID,
 								ProcessID:       processID,
 								CapturedPID:     pid,

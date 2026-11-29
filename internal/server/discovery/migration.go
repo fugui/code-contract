@@ -231,10 +231,10 @@ func MigrateCSGPlaceholderModules(ctx context.Context, db *gorm.DB, in MigratePl
 			}
 		}
 
-		// 回填已归因到占位假模块的历史流量物理进程列，并记 MIGRATION AttributionJob (DONE)
+		// 回填已归因到占位假模块的历史 RPC 记录物理进程列，并记 MIGRATION AttributionJob (DONE)
 		var totalRewritten int64
 		for modID, archID := range affectedModArch {
-			r1 := tx.Table("contract_traffic_records").
+			r1 := tx.Table("contract_rpc_records").
 				Where("src_module_id = ? AND src_arch_process_id IS NULL", modID).
 				Update("src_arch_process_id", archID)
 			if r1.Error != nil {
@@ -242,7 +242,7 @@ func MigrateCSGPlaceholderModules(ctx context.Context, db *gorm.DB, in MigratePl
 			}
 			totalRewritten += r1.RowsAffected
 
-			r2 := tx.Table("contract_traffic_records").
+			r2 := tx.Table("contract_rpc_records").
 				Where("dst_module_id = ? AND dst_arch_process_id IS NULL", modID).
 				Update("dst_arch_process_id", archID)
 			if r2.Error != nil {
@@ -251,10 +251,10 @@ func MigrateCSGPlaceholderModules(ctx context.Context, db *gorm.DB, in MigratePl
 			totalRewritten += r2.RowsAffected
 		}
 
-		// 对无 ArchProcessID 的占位模块流量记录通过 source Process.ArchProcessID 兜底回填
+		// 对无 ArchProcessID 的占位模块RPC 记录通过 source Process.ArchProcessID 兜底回填
 		if len(safeModIDs) > 0 {
 			r3 := tx.Exec(`
-UPDATE contract_traffic_records AS tr
+UPDATE contract_rpc_records AS tr
 SET src_arch_process_id = p.arch_process_id
 FROM contract_processes AS p
 WHERE tr.process_id = p.id

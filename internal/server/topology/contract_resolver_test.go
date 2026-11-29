@@ -106,13 +106,13 @@ func TestResolveDestinationModule_MultiImplThreeTierFallback(t *testing.T) {
 	}
 
 	// --- Tier 1 验证：独占服务直穿模块 B，ContractID 为 nil ---
-	mID, cID := resolver.ResolveDestinationFull("cros.trade.RefundService", models.TrafficDirEgress, 0, "127.0.0.1:8081", nil, nil, nil)
+	mID, cID := resolver.ResolveDestinationFull("cros.trade.RefundService", models.RpcDirEgress, 0, "127.0.0.1:8081", nil, nil, nil)
 	if mID == nil || *mID != modB.ID || cID != nil {
 		t.Fatalf("Tier 1 独占服务定位失败, got mod=%v, contract=%v", mID, cID)
 	}
 
-	// --- Tier 2a 验证：多实现契约 INGRESS 流量，通过 targetArchProcID 直穿模块 B ---
-	mID, cID = resolver.ResolveDestinationFull("cros.trade.PayService", models.TrafficDirIngress, apB.ID, "127.0.0.1:8081", nil, nil, nil)
+	// --- Tier 2a 验证：多实现契约 INGRESS 调用，通过 targetArchProcID 直穿模块 B ---
+	mID, cID = resolver.ResolveDestinationFull("cros.trade.PayService", models.RpcDirIngress, apB.ID, "127.0.0.1:8081", nil, nil, nil)
 	if mID == nil || *mID != modB.ID {
 		t.Fatalf("Tier 2a INGRESS 模块B判定失败, got mod=%v", mID)
 	}
@@ -120,7 +120,7 @@ func TestResolveDestinationModule_MultiImplThreeTierFallback(t *testing.T) {
 		t.Fatalf("Tier 2a 期望 contractID=%d, got %v", contract.ID, cID)
 	}
 
-	// --- Tier 2b 验证：多实现契约 EGRESS 流量，通过 endpoint_snapshots 匹配 port 8082 直穿模块 C ---
+	// --- Tier 2b 验证：多实现契约 EGRESS 调用，通过 endpoint_snapshots 匹配 port 8082 直穿模块 C ---
 	snapshots := []models.EndpointSnapshotItem{
 		{
 			IP:            "127.0.0.1",
@@ -129,7 +129,7 @@ func TestResolveDestinationModule_MultiImplThreeTierFallback(t *testing.T) {
 			ModuleIDs:     []uint64{modC.ID},
 		},
 	}
-	mID, cID = resolver.ResolveDestinationFull("cros.trade.PayService", models.TrafficDirEgress, 0, "127.0.0.1:8082", snapshots, nil, nil)
+	mID, cID = resolver.ResolveDestinationFull("cros.trade.PayService", models.RpcDirEgress, 0, "127.0.0.1:8082", snapshots, nil, nil)
 	if mID == nil || *mID != modC.ID {
 		t.Fatalf("Tier 2b 快照直穿模块C判定失败, got mod=%v", mID)
 	}
@@ -137,11 +137,11 @@ func TestResolveDestinationModule_MultiImplThreeTierFallback(t *testing.T) {
 		t.Fatalf("Tier 2b 期望 contractID=%d, got %v", contract.ID, cID)
 	}
 
-	// --- Tier 2c 验证：多实现契约 EGRESS 流量，通过 envProcesses 直穿模块 B ---
+	// --- Tier 2c 验证：多实现契约 EGRESS 调用，通过 envProcesses 直穿模块 B ---
 	envProcs := map[string]uint64{
 		"192.168.1.100:8081": apB.ID,
 	}
-	mID, cID = resolver.ResolveDestinationFull("cros.trade.PayService", models.TrafficDirEgress, 0, "192.168.1.100:8081", nil, envProcs, nil)
+	mID, cID = resolver.ResolveDestinationFull("cros.trade.PayService", models.RpcDirEgress, 0, "192.168.1.100:8081", nil, envProcs, nil)
 	if mID == nil || *mID != modB.ID {
 		t.Fatalf("Tier 2c envProcesses 直穿模块B判定失败, got mod=%v", mID)
 	}
@@ -150,7 +150,7 @@ func TestResolveDestinationModule_MultiImplThreeTierFallback(t *testing.T) {
 	}
 
 	// --- Tier 2e 验证：无法裁决实现时，返回 dstModuleID=nil, dstContractID=contract.ID (严禁盲分 FM A) ---
-	mID, cID = resolver.ResolveDestinationFull("cros.trade.PayService", models.TrafficDirEgress, 0, "10.0.0.99:9999", nil, nil, nil)
+	mID, cID = resolver.ResolveDestinationFull("cros.trade.PayService", models.RpcDirEgress, 0, "10.0.0.99:9999", nil, nil, nil)
 	if mID != nil {
 		t.Fatalf("Tier 2e 无法裁决时 dstModuleID 必须为 nil, got %v", *mID)
 	}
@@ -159,7 +159,7 @@ func TestResolveDestinationModule_MultiImplThreeTierFallback(t *testing.T) {
 	}
 
 	// --- Tier 3 验证：未登记服务，返回 nil, nil ---
-	mID, cID = resolver.ResolveDestinationFull("unknown.Service", models.TrafficDirEgress, 0, "127.0.0.1:8081", nil, nil, nil)
+	mID, cID = resolver.ResolveDestinationFull("unknown.Service", models.RpcDirEgress, 0, "127.0.0.1:8081", nil, nil, nil)
 	if mID != nil || cID != nil {
 		t.Fatalf("Tier 3 未知服务期望 nil, nil, got mod=%v, contract=%v", mID, cID)
 	}
@@ -361,29 +361,29 @@ func TestOfflineBatchAttribution_MultiImplThreeTier(t *testing.T) {
 	// rec2: EGRESS 到 127.0.0.1:8082 (匹配快照，应该归集到 modC, contract)
 	// rec3: EGRESS 到 10.10.10.10:9999 (未解析实现，归集到 nil, contract)
 	now := time.Now()
-	rec1 := models.TrafficRecord{
+	rec1 := models.RpcRecord{
 		CreatedAt:   now,
 		SessionID:   session.ID,
 		ProcessID:   pB.ID,
-		Direction:   models.TrafficDirIngress,
+		Direction:   models.RpcDirIngress,
 		ServiceName: "cros.attr.PaymentService",
 		Operation:   "Pay",
 		DstAddr:     "127.0.0.1:8081",
 	}
-	rec2 := models.TrafficRecord{
+	rec2 := models.RpcRecord{
 		CreatedAt:   now,
 		SessionID:   session.ID,
 		ProcessID:   pB.ID,
-		Direction:   models.TrafficDirEgress,
+		Direction:   models.RpcDirEgress,
 		ServiceName: "cros.attr.PaymentService",
 		Operation:   "Pay",
 		DstAddr:     "127.0.0.1:8082",
 	}
-	rec3 := models.TrafficRecord{
+	rec3 := models.RpcRecord{
 		CreatedAt:   now,
 		SessionID:   session.ID,
 		ProcessID:   pB.ID,
-		Direction:   models.TrafficDirEgress,
+		Direction:   models.RpcDirEgress,
 		ServiceName: "cros.attr.PaymentService",
 		Operation:   "Pay",
 		DstAddr:     "10.10.10.10:9999",
@@ -398,7 +398,7 @@ func TestOfflineBatchAttribution_MultiImplThreeTier(t *testing.T) {
 		t.Fatalf("OfflineBatchAttribution 失败: %v", err)
 	}
 
-	var res1, res2, res3 models.TrafficRecord
+	var res1, res2, res3 models.RpcRecord
 	db.First(&res1, rec1.ID)
 	db.First(&res2, rec2.ID)
 	db.First(&res3, rec3.ID)
@@ -487,11 +487,11 @@ func TestCustomServiceName_Tier1bAttributionAndConsistencyAndGraph(t *testing.T)
 	}
 	db.Create(&session)
 
-	rec := models.TrafficRecord{
+	rec := models.RpcRecord{
 		CreatedAt:   time.Now(),
 		SessionID:   session.ID,
 		ProcessID:   pCaller.ID,
-		Direction:   models.TrafficDirEgress,
+		Direction:   models.RpcDirEgress,
 		ServiceName: "DH_SyncService",
 		Operation:   "Sync",
 		DstAddr:     "10.99.99.99:9999",
@@ -502,7 +502,7 @@ func TestCustomServiceName_Tier1bAttributionAndConsistencyAndGraph(t *testing.T)
 		t.Fatalf("OfflineBatchAttribution 失败: %v", err)
 	}
 
-	var updatedRec models.TrafficRecord
+	var updatedRec models.RpcRecord
 	db.First(&updatedRec, rec.ID)
 	if updatedRec.SrcModuleID == nil || *updatedRec.SrcModuleID != modCaller.ID {
 		t.Fatalf("期望 SrcModuleID=%d, got %v", modCaller.ID, updatedRec.SrcModuleID)

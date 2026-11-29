@@ -4,7 +4,7 @@ import { Drawer } from '@code/common';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as archApi from '../../api/arch';
-import * as trafficApi from '../../api/traffic';
+import * as recordingApi from '../../api/recording';
 import * as agentApi from '../../api/agent';
 import type { Agent } from '../../types';
 import {
@@ -29,7 +29,7 @@ import type {
   RecordingSession,
   PacketAnatomyDrawerDTO,
   ConsistencyEdge,
-} from '../../types/traffic';
+} from '../../types/recording';
 import {
   estimateVisibleNodeCount,
   VISIBILITY_SOFT_THRESHOLD,
@@ -719,7 +719,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     let mounted = true;
     void (async () => {
       try {
-        const res = await trafficApi.listRecordingSessions({ page: 1, page_size: 100 });
+        const res = await recordingApi.listRecordingSessions({ page: 1, page_size: 100 });
         if (mounted) {
           setSessions(res.items ?? []);
         }
@@ -742,7 +742,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     setLoadingReport(true);
     void (async () => {
       try {
-        const res = await trafficApi.getConsistencyReport(selectedSessionId);
+        const res = await recordingApi.getConsistencyReport(selectedSessionId);
         if (mounted) {
           setConsistencyReport(res);
         }
@@ -1207,15 +1207,15 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     setIsPendingDrawerOpen(false);
   }, []);
 
-  const handleViewTrafficRecord = useCallback(
+  const handleViewRpcRecord = useCallback(
     async (recordId: string) => {
       setLoadingAnatomy(true);
       try {
-        const anatomy = await trafficApi.getTrafficRecordAnatomy(recordId);
+        const anatomy = await recordingApi.getRpcRecordAnatomy(recordId);
         setAnatomyData(anatomy);
         setIsAnatomyOpen(true);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '获取流量报文解剖失败');
+        toast.error(err instanceof Error ? err.message : '获取报文解剖失败');
       } finally {
         setLoadingAnatomy(false);
       }
@@ -1644,7 +1644,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           setIsEdgeDrawerOpen(false);
           handleFocusScopeChange(targetScope);
         }}
-        onViewTrafficRecord={handleViewTrafficRecord}
+        onViewRpcRecord={handleViewRpcRecord}
       />
 
       {/* 采样报文四段解剖抽屉 */}
@@ -1659,7 +1659,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
       <Drawer
         open={isPendingDrawerOpen}
         onClose={() => setIsPendingDrawerOpen(false)}
-        title={`待定归属流量待办清单 (${unattributedPendingList.length} 条)`}
+        title={`待定归属调用待办清单 (${unattributedPendingList.length} 条)`}
         width={560}
       >
         <div className="code-arch-pending-drawer">
@@ -1698,7 +1698,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
                     edge.target_module_name ||
                     edge.service_name ||
                     '未登记目标';
-                  const recId = edge.sample_traffic_record_id;
+                  const recId = edge.sample_rpc_record_id;
 
                   return (
                     <tr
@@ -1723,7 +1723,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
                             type="button"
                             className="code-btn code-btn--secondary code-btn--xs"
                             onClick={() => {
-                              void handleViewTrafficRecord(String(recId));
+                              void handleViewRpcRecord(String(recId));
                             }}
                           >
                             查看解剖

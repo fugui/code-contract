@@ -119,15 +119,15 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 		Status: models.PlacementStatusActive, FirstSeenAt: now, LastSeenAt: now,
 	}).Error
 
-	// 历史录制流量（用于验证认领后 REATTRIBUTE 归因回补）
+	// 历史录制调用（用于验证认领后 REATTRIBUTE 归因回补）
 	sess := models.RecordingSession{
 		SessionNo: "SC22_S1", Name: "SC22历史录制", Scope: models.ScopeShared, OwnerID: admin.ID,
 		Status: models.SessionStatusCompleted, LeasedAgentIDs: datatypes.JSON("[]"), TargetProcessIDs: datatypes.JSON("[]"),
 	}
 	_ = db.Create(&sess).Error
-	_ = db.Create(&models.TrafficRecord{
+	_ = db.Create(&models.RpcRecord{
 		CreatedAt: now, SessionID: sess.ID, SeqNo: 1, AgentID: sharedAgent.ID, ProcessID: p2.ID,
-		CapturedPID: 101, ConnKey: "c1", Direction: models.TrafficDirEgress, ExchangeType: models.ExchangeUnary,
+		CapturedPID: 101, ConnKey: "c1", Direction: models.RpcDirEgress, ExchangeType: models.ExchangeUnary,
 		SrcAddr: "10.70.1.1:40001", DstAddr: "10.70.1.1:33001", ReqCapturedAtNs: now.UnixNano(),
 		TransportProto: 1, SNO: 1, ServiceName: svc1.ServiceName, Operation: "Create", IsReplayable: true,
 	}).Error
@@ -186,7 +186,7 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 		t.Fatalf("认领响应不符: %+v", claimResp)
 	}
 
-	// Step C: 执行归因回补 Worker 并查询 GET /api/attribution-jobs/:id 验证历史流量回补完成
+	// Step C: 执行归因回补 Worker 并查询 GET /api/attribution-jobs/:id 验证历史 RPC 记录回补完成
 	worker := topology.NewAttributionJobWorker(db, nil, handlers.GetGlobalSSEBroker(), topology.AttributionWorkerOptions{BatchInterval: time.Millisecond})
 	if err := worker.RunJob(context.Background(), *claimResp.AttributionJobID); err != nil {
 		t.Fatalf("RunJob 失败: %v", err)
@@ -198,10 +198,10 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	if wJob.Code != http.StatusOK {
 		t.Fatalf("GET attribution-job 期望 200，实际 %d", wJob.Code)
 	}
-	var rec models.TrafficRecord
+	var rec models.RpcRecord
 	_ = db.Where("session_id = ? AND seq_no = 1", sess.ID).First(&rec).Error
 	if rec.SrcModuleID == nil || *rec.SrcModuleID != modCons.ID || rec.DstModuleID == nil || *rec.DstModuleID != mod1.ID {
-		t.Fatalf("历史流量应被回补 src=modCons dst=mod1，实际: %+v", rec)
+		t.Fatalf("历史 RPC 记录应被回补 src=modCons dst=mod1，实际: %+v", rec)
 	}
 
 	// Step D: 多宿主拆分（普通用户 403，管理员 200）

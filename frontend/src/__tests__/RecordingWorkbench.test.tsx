@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import type { RecordingSession } from '../types';
 import { ActiveRecordingBanner } from '../pages/RecordingWorkbenchPage/ActiveRecordingBanner';
 import { RecordingSessionTable } from '../pages/RecordingWorkbenchPage/RecordingSessionTable';
-import { DebugSessionContextBar } from '../pages/TrafficDebugWorkbenchPage/DebugSessionContextBar';
+import { DebugSessionContextBar } from '../pages/CallChainWorkbenchPage/DebugSessionContextBar';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import { resolveModulePath } from '../hooks/useModulePath';
 
@@ -79,14 +79,14 @@ export function testSessionLedger_ActionsAndCrossWorkbenchLinks(): void {
   const noop = () => {};
   const asyncNoop = async () => {};
 
-  // 1. 顶部 ActiveRecordingBanner 展示活跃批次帧数与【实时跟流调试】链接（指向 /debug?session_id=active&live=1）
+  // 1. 顶部 ActiveRecordingBanner 展示活跃批次帧数与【实时跟流调试】链接（指向 /call-chains?session_id=active&live=1）
   const bannerHtml = renderToString(
     <MemoryRouter>
       <ActiveRecordingBanner session={activeSession} onStop={asyncNoop} />
     </MemoryRouter>
   );
   expect(bannerHtml).toContain('8888 帧');
-  expect(bannerHtml).toContain('/debug?session_id=active-1&amp;live=1');
+  expect(bannerHtml).toContain('/call-chains?session_id=active-1&amp;live=1');
   expect(bannerHtml).toContain('实时跟流调试');
   expect(bannerHtml).toContain('停止录制');
   // A-01 存量长连接提示
@@ -116,7 +116,7 @@ export function testSessionLedger_ActionsAndCrossWorkbenchLinks(): void {
   );
 
   // 校验跨工作台跳转链接
-  expect(tableHtml).toContain('/debug?session_id=sess-shared');
+  expect(tableHtml).toContain('/call-chains?session_id=sess-shared');
   expect(tableHtml).toContain('/replay?session_id=sess-shared&amp;auto_create=1');
   expect(tableHtml).toContain('/topology?session_id=sess-shared');
 
@@ -176,16 +176,16 @@ export function testSessionLedger_EmbeddedModulePrefixLinks(): void {
   );
 
   // 嵌入宿主门户时，所有模块内跳转必须携带 /contract 前缀
-  expect(html).toContain('href="/contract/debug?session_id=sess-embed"');
+  expect(html).toContain('href="/contract/call-chains?session_id=sess-embed"');
   expect(html).toContain('href="/contract/replay?session_id=sess-embed&amp;auto_create=1"');
   expect(html).toContain('href="/contract/topology?session_id=sess-embed"');
-  expect(html).not.toContain('href="/debug');
+  expect(html).not.toContain('href="/call-chains');
 
   // 批次流水号可点击，直达该批次录制数据流
   expect(html).toContain('data-testid="session-no-link-sess-embed"');
 
   // 操作列统一为图标 + Tips 模式
-  expect(html).toContain('data-tip="进入流量调试"');
+  expect(html).toContain('data-tip="进入调用链分析"');
   expect(html).toContain('data-tip="发布为团队共享素材"');
   expect(html).toContain('data-tip="删除此录制批次"');
 }
@@ -200,8 +200,8 @@ describe('RecordingWorkbench Test Suite', () => {
   });
 
   it('TC-RECORD-03: resolveModulePath 按运行模式解析模块内路径', () => {
-    expect(resolveModulePath('/debug?session_id=s1', true)).toBe('/contract/debug?session_id=s1');
-    expect(resolveModulePath('/debug?session_id=s1', false)).toBe('/debug?session_id=s1');
+    expect(resolveModulePath('/call-chains?session_id=s1', true)).toBe('/contract/call-chains?session_id=s1');
+    expect(resolveModulePath('/call-chains?session_id=s1', false)).toBe('/call-chains?session_id=s1');
   });
 
   it('TC-RECORD-04: 进行中批次表格帧数与调试栏数值/字符串 ID 匹配渲染总帧数', () => {

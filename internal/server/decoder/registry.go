@@ -1183,7 +1183,7 @@ func (r *Registry) ActivateSchemaVersion(schemaID uint64, opts ...BatchActivateO
 	return nil, &schemas[0], count, nil
 }
 
-// BatchActivate 批量原子激活多个描述集 (单事务咨询锁 + CompileTrialPool 预编译仲裁；破坏性变更非阻断审计留痕)
+// BatchActivate 批量原子激活多个描述集 (单个数据库事务咨询锁 + CompileTrialPool 预编译仲裁；破坏性变更非阻断审计留痕)
 func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOptions) ([]models.ProtoSchema, int, error) {
 	if len(schemaIDs) == 0 {
 		return nil, 0, errors.New("待激活描述集列表不能为空")

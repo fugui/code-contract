@@ -64,12 +64,12 @@ func (f *sessionNoiseFilter) hasDroppedSNO(key string, remove bool) bool {
 	return ok
 }
 
-// ShouldDrop 判断单帧二进制流量信封是否命中源头丢弃规则；绝不拦截控制信封与 MNG 帧
+// ShouldDrop 判断单帧二进制采集帧信封是否命中源头丢弃规则；绝不拦截控制信封与 MNG 帧
 func (f *sessionNoiseFilter) ShouldDrop(h agentproto.EnvelopeHeader, payload []byte) bool {
 	if f == nil || f.matcher.Empty() {
 		return false
 	}
-	if h.EventType != agentproto.EventTrafficFrame {
+	if h.EventType != agentproto.EventCaptureFrame {
 		return false
 	}
 	comm, err := crosrpc.ParseCommHead(payload)

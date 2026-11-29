@@ -1,22 +1,22 @@
 import React, { useState, useEffect } from 'react';
-import type { TransactionTreeGroupDTO, TransactionTreeNodeDTO, TrafficRecordSummary } from '../../types';
+import type { CallChainGroupDTO, CallChainNodeDTO, RpcRecordSummary } from '../../types';
 import { InlineWaterfallBar } from './InlineWaterfallBar';
 import { resolveTopologyEndpoints } from './topologyUtils';
 
-interface TransactionCallTreeTableProps {
-  groups: TransactionTreeGroupDTO[];
+interface CallChainTreeTableProps {
+  groups: CallChainGroupDTO[];
   loading?: boolean;
-  onSelectRecordForAnatomy: (record: TrafficRecordSummary) => void;
+  onSelectRecordForAnatomy: (record: RpcRecordSummary) => void;
   onOpenSequenceDrawer: (rootRecordId: string) => void;
-  onSinglePacketReplay?: (record: TrafficRecordSummary) => void;
-  onCurateRecord?: (record: TrafficRecordSummary, relatedIds: number[]) => void;
+  onSinglePacketReplay?: (record: RpcRecordSummary) => void;
+  onCurateRecord?: (record: RpcRecordSummary, relatedIds: number[]) => void;
   forceExpandAll?: boolean;
   isAdmin?: boolean;
   onMuteServiceInView?: (serviceName: string) => void;
   onAddGlobalNoiseRule?: (serviceName: string) => void;
 }
 
-export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> = ({
+export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
   groups,
   loading,
   onSelectRecordForAnatomy,
@@ -42,7 +42,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
   };
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => {
     const allIds = new Set<string>();
-    const collect = (n: TransactionTreeNodeDTO) => {
+    const collect = (n: CallChainNodeDTO) => {
       allIds.add(n.record.id);
       n.children?.forEach(collect);
     };
@@ -56,7 +56,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
   useEffect(() => {
     if (forceExpandAll) {
       const allIds = new Set<string>();
-      const collect = (n: TransactionTreeNodeDTO) => {
+      const collect = (n: CallChainNodeDTO) => {
         allIds.add(n.record.id);
         n.children.forEach(collect);
       };
@@ -67,7 +67,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
     } else {
       // 默认展开全部节点方便排障
       const allIds = new Set<string>();
-      const collect = (n: TransactionTreeNodeDTO) => {
+      const collect = (n: CallChainNodeDTO) => {
         allIds.add(n.record.id);
         n.children.forEach(collect);
       };
@@ -88,7 +88,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
     });
   };
 
-  const renderStatus = (record: TrafficRecordSummary) => {
+  const renderStatus = (record: RpcRecordSummary) => {
     const isProtoSuccess = record.status_code === '0' || record.status_code === 0;
     return (
       <div style={{ display: 'inline-flex', flexDirection: 'column', gap: '2px' }}>
@@ -137,7 +137,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
             fontWeight: 600,
           }}
         >
-          根事务
+          根调用
         </span>
       );
     }
@@ -188,7 +188,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
     );
   };
 
-  const renderNodeRows = (node: TransactionTreeNodeDTO, rootRecordId: string): React.ReactNode => {
+  const renderNodeRows = (node: CallChainNodeDTO, rootRecordId: string): React.ReactNode => {
     const isExpanded = expandedNodes.has(node.record.id);
     const hasChildren = node.children && node.children.length > 0;
     const isRoot = node.depth === 0;
@@ -357,7 +357,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
                     color: 'var(--color-primary, #3b82f6)',
                     fontWeight: 500,
                   }}
-                  title="查看该事务的全链路时序泳道图"
+                  title="查看该调用链的全链路时序泳道图"
                 >
                   📊 时序泳道
                 </button>
@@ -393,7 +393,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
                     color: '#ffffff',
                   }}
                 >
-                  🔁 事务重放
+                  🔁 调用链重放
                 </button>
               )}
               {node.record.direction === 'INGRESS' && node.record.is_replayable && onCurateRecord && (
@@ -401,7 +401,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
                   type="button"
                   onClick={() => {
                     const ids: number[] = [];
-                    const collect = (curr: TransactionTreeNodeDTO) => {
+                    const collect = (curr: CallChainNodeDTO) => {
                       ids.push(Number(curr.record.id));
                       curr.children?.forEach(collect);
                     };
@@ -510,7 +510,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
   if (!groups || groups.length === 0) {
     return (
       <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-secondary, #64748b)' }}>
-        暂无符合筛选条件的事务树
+        暂无符合筛选条件的调用树
       </div>
     );
   }
@@ -541,7 +541,7 @@ export const TransactionCallTreeTable: React.FC<TransactionCallTreeTableProps> =
                 <span
                   role="img"
                   aria-label="图例指南"
-                  title={'• ▼ / ▶ / • : 事务调用层级展开、折叠与叶子节点\n• #seq_no   : 全局单调递增的物理捕获先后序号 (起因 ➔ 经过 ➔ 结果)\n• Conn#k    : TCP 连接短编号 (同号表示同一长连接多路复用)\n• sno       : CROS 协议请求序列号 (连接内自增流水号)'}
+                  title={'• ▼ / ▶ / • : 调用层级展开、折叠与叶子节点\n• #seq_no   : 全局单调递增的物理捕获先后序号 (起因 ➔ 经过 ➔ 结果)\n• Conn#k    : TCP 连接短编号 (同号表示同一长连接多路复用)\n• sno       : CROS 协议请求序列号 (连接内自增流水号)'}
                   style={{ cursor: 'help', fontSize: '12px' }}
                 >
                   ℹ️

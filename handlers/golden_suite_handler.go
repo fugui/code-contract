@@ -220,12 +220,12 @@ func CurateGoldenSuite(c *gin.Context) {
 		return
 	}
 
-	// 2. 加载选定流量记录并校验
-	var records []models.TrafficRecord
+	// 2. 加载选定RPC 记录并校验
+	var records []models.RpcRecord
 	if err := models.DB.WithContext(c.Request.Context()).
 		Where("id IN ? AND session_id = ?", req.RecordIDs, req.SessionID).
 		Find(&records).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询选定流量记录失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询选定RPC 记录失败: " + err.Error()})
 		return
 	}
 	if len(records) != len(req.RecordIDs) {
@@ -236,7 +236,7 @@ func CurateGoldenSuite(c *gin.Context) {
 	// 提取全部参与的 ProcessID 并校验同属单一标准架构进程
 	procIDMap := make(map[uint64]bool)
 	for _, r := range records {
-		if r.Direction != models.TrafficDirIngress {
+		if r.Direction != models.RpcDirIngress {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "仅支持将 INGRESS 入站事务沉淀为黄金契约用例"})
 			return
 		}
@@ -263,7 +263,7 @@ func CurateGoldenSuite(c *gin.Context) {
 		if i == 0 {
 			targetArchProcID = p.ArchProcessID
 		} else if p.ArchProcessID != targetArchProcID {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "选定流量记录属于不同的架构进程，单套件仅允许同属单一标准架构进程"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "选定RPC 记录属于不同的架构进程，单套件仅允许同属单一标准架构进程"})
 			return
 		}
 	}
@@ -280,7 +280,7 @@ func CurateGoldenSuite(c *gin.Context) {
 			return
 		}
 		if targetArchProcID > 0 && suite.ArchProcessID != targetArchProcID {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "选定流量记录所属架构进程与目标套件架构进程不一致"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "选定RPC 记录所属架构进程与目标套件架构进程不一致"})
 			return
 		}
 	} else if req.NewSuite != nil {
@@ -288,7 +288,7 @@ func CurateGoldenSuite(c *gin.Context) {
 			req.NewSuite.ArchProcessID = targetArchProcID
 		}
 		if targetArchProcID > 0 && req.NewSuite.ArchProcessID != targetArchProcID {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "选定流量记录所属架构进程与新建套件声明架构进程不一致"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "选定RPC 记录所属架构进程与新建套件声明架构进程不一致"})
 			return
 		}
 
@@ -332,7 +332,7 @@ func CurateGoldenSuite(c *gin.Context) {
 	}
 
 	// 4. 检索同批次属于该进程的 EGRESS 记录以提取 ScopedMocks 和历史下游端点
-	var egressRecords []models.TrafficRecord
+	var egressRecords []models.RpcRecord
 	_ = models.DB.WithContext(c.Request.Context()).
 		Where("session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", req.SessionID).
 		Limit(500).Find(&egressRecords).Error
@@ -365,8 +365,8 @@ func CurateGoldenSuite(c *gin.Context) {
 		maxOrder++
 		recID := rec.ID
 
-		// 匹配针对此请求的下游 EGRESS 流量闭包
-		var matchedEgress []models.TrafficRecord
+		// 匹配针对此请求的下游 EGRESS 调用闭包
+		var matchedEgress []models.RpcRecord
 		for _, eg := range egressRecords {
 			if rec.TraceID != "" && rec.TraceID != "0" && eg.TraceID == rec.TraceID {
 				matchedEgress = append(matchedEgress, eg)

@@ -262,7 +262,7 @@ func (r *GapAwareIngressReader) FeedChunk(chunk IngressChunk) (ProcessChunkResul
 		envHeader := agentproto.EnvelopeHeader{
 			Magic:           agentproto.EnvelopeMagic,
 			ProtoVer:        agentproto.EnvelopeProtoVer,
-			EventType:       agentproto.EventTrafficFrame,
+			EventType:       agentproto.EventCaptureFrame,
 			SessionOrTaskID: chunk.SessionID,
 			ProcessID:       chunk.ProcessID,
 			CapturedPID:     chunk.PID,

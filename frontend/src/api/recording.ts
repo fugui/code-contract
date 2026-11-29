@@ -2,12 +2,12 @@ import { apiRequest } from './client';
 import type {
   RecordingSession,
   ConsistencyReportDTO,
-  TrafficRecordSummary,
+  RpcRecordSummary,
   PacketAnatomyDrawerDTO,
   PaginatedResponse,
-  TransactionTreeGroupDTO,
+  CallChainGroupDTO,
   EntityLifecycleChainDTO,
-  TransactionSequenceDTO,
+  CallChainSequenceDTO,
   ReplayClosurePreviewDTO,
   NoiseRulesConfigDTO,
 } from '../types';
@@ -101,7 +101,7 @@ export async function getConsistencyReport(id: string, refresh?: boolean) {
   return apiRequest<ConsistencyReportDTO>(`/recording-sessions/${id}/consistency-report${qs ? `?${qs}` : ''}`);
 }
 
-export async function listTrafficRecords(params: {
+export async function listRpcRecords(params: {
   session_id?: string;
   scope?: 'SHARED' | 'PRIVATE';
   subsystem_id?: string;
@@ -145,26 +145,26 @@ export async function listTrafficRecords(params: {
   if (params.page) query.set('page', String(params.page));
   if (params.page_size) query.set('page_size', String(params.page_size));
   const qs = query.toString();
-  return apiRequest<PaginatedResponse<TrafficRecordSummary> & {
+  return apiRequest<PaginatedResponse<RpcRecordSummary> & {
     hidden_noise_count?: number;
     effective_noise_rules?: string[];
-  }>(`/traffic-records${qs ? `?${qs}` : ''}`);
+  }>(`/rpc-records${qs ? `?${qs}` : ''}`);
 }
 
-export async function getTrafficRecordAnatomy(recordId: string, sessionId?: string) {
+export async function getRpcRecordAnatomy(recordId: string, sessionId?: string) {
   const query = new URLSearchParams();
   if (sessionId) query.set('session_id', sessionId);
   const qs = query.toString();
-  return apiRequest<PacketAnatomyDrawerDTO>(`/traffic-records/${recordId}/anatomy${qs ? `?${qs}` : ''}`);
+  return apiRequest<PacketAnatomyDrawerDTO>(`/rpc-records/${recordId}/anatomy${qs ? `?${qs}` : ''}`);
 }
 
-export async function redecodeTrafficRecord(recordId: string) {
-  return apiRequest<PacketAnatomyDrawerDTO>(`/traffic-records/${recordId}/redecode`, {
+export async function redecodeRpcRecord(recordId: string) {
+  return apiRequest<PacketAnatomyDrawerDTO>(`/rpc-records/${recordId}/redecode`, {
     method: 'POST',
   });
 }
 
-export interface TransactionListParams {
+export interface CallChainListParams {
   process_id?: string;
   subsystem_id?: string;
   module_id?: string;
@@ -184,8 +184,8 @@ export interface TransactionListParams {
   page_size?: number;
 }
 
-export interface TransactionTreeListResponse {
-  items: TransactionTreeGroupDTO[];
+export interface CallChainListResponse {
+  items: CallChainGroupDTO[];
   total: number;
   page: number;
   page_size: number;
@@ -196,7 +196,7 @@ export interface TransactionTreeListResponse {
   effective_noise_rules?: string[];
 }
 
-export async function getTransactionTrees(sessionId: string, params: TransactionListParams = {}) {
+export async function listCallChains(sessionId: string, params: CallChainListParams = {}) {
   const query = new URLSearchParams();
   if (params.process_id) query.set('process_id', params.process_id);
   if (params.subsystem_id) query.set('subsystem_id', params.subsystem_id);
@@ -218,10 +218,10 @@ export async function getTransactionTrees(sessionId: string, params: Transaction
   if (params.page) query.set('page', String(params.page));
   if (params.page_size) query.set('page_size', String(params.page_size));
   const qs = query.toString();
-  return apiRequest<TransactionTreeListResponse>(`/recording-sessions/${sessionId}/transactions${qs ? `?${qs}` : ''}`);
+  return apiRequest<CallChainListResponse>(`/recording-sessions/${sessionId}/call-chains${qs ? `?${qs}` : ''}`);
 }
 
-export async function getTransactionSequence(
+export async function getCallChainSequence(
   sessionId: string,
   rootRecordId: string,
   replayTaskId?: string,
@@ -234,9 +234,9 @@ export async function getTransactionSequence(
     query.set('exclude_services', options.exclude_services.join(','));
   }
   const qs = query.toString();
-  return apiRequest<TransactionSequenceDTO>(`/recording-sessions/${sessionId}/transactions/${rootRecordId}/sequence${qs ? `?${qs}` : ''}`);
+  return apiRequest<CallChainSequenceDTO>(`/recording-sessions/${sessionId}/call-chains/${rootRecordId}/sequence${qs ? `?${qs}` : ''}`);
 }
 
 export async function getReplayClosure(recordId: string) {
-  return apiRequest<ReplayClosurePreviewDTO>(`/traffic-records/${recordId}/replay-closure`);
+  return apiRequest<ReplayClosurePreviewDTO>(`/rpc-records/${recordId}/replay-closure`);
 }

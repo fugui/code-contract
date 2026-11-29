@@ -37,7 +37,7 @@ import {
   type NeighborhoodDirection,
   type TopologyStatusFilter,
 } from '../../types/topology_graph';
-import type { ConsistencyReportDTO } from '../../types/traffic';
+import type { ConsistencyReportDTO } from '../../types/recording';
 import { useElkLayout } from './layout/useElkLayout';
 import type { ArchCanvasNode, ArchCanvasEdge, LodMode } from './layout/layoutProcessor';
 import {

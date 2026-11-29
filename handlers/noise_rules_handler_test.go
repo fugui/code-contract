@@ -18,7 +18,7 @@ import (
 	"gorm.io/datatypes"
 )
 
-func TestNoiseRulesEndpoints_AndTrafficFiltering(t *testing.T) {
+func TestNoiseRulesEndpoints_AndRpcRecordFiltering(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 	if err := models.SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB failed: %v", err)
@@ -64,7 +64,7 @@ func TestNoiseRulesEndpoints_AndTrafficFiltering(t *testing.T) {
 		t.Fatalf("unexpected effective rules: %v", cfg.EffectiveRules)
 	}
 
-	// 4. 构造测试会话和流量记录（含噪音 + 异常破格噪音 + 业务）
+	// 4. 构造测试会话和RPC 记录（含噪音 + 异常破格噪音 + 业务）
 	sess := models.RecordingSession{
 		SessionNo:          "REC_NOISE_TEST",
 		Name:               "Noise Filter Test",
@@ -85,7 +85,7 @@ func TestNoiseRulesEndpoints_AndTrafficFiltering(t *testing.T) {
 
 	tBase := int64(1700000000000000000)
 	lat := int64(1000)
-	recs := []models.TrafficRecord{
+	recs := []models.RpcRecord{
 		{
 			SessionID: sess.ID, SeqNo: 1, AgentID: 1, ProcessID: 1, ConnKey: "c1",
 			Direction: "INGRESS", ExchangeType: "UNARY", SrcAddr: "1.1.1.1:100", DstAddr: "1.1.1.2:8080",
@@ -113,12 +113,12 @@ func TestNoiseRulesEndpoints_AndTrafficFiltering(t *testing.T) {
 	}
 	for i := range recs {
 		if err := db.Create(&recs[i]).Error; err != nil {
-			t.Fatalf("create traffic record failed: %v", err)
+			t.Fatalf("create rpc record failed: %v", err)
 		}
 	}
 
-	// 5. 默认 hide_noise=true：事务树隐藏纯噪音根(sp3)、折叠子树(sp2)、破格展示错误噪音(sp4)
-	reqTx := httptest.NewRequest(http.MethodGet, "/api/recording-sessions/"+strconv.FormatUint(sess.ID, 10)+"/transactions", nil)
+	// 5. 默认 hide_noise=true：调用树隐藏纯噪音根(sp3)、折叠子树(sp2)、破格展示错误噪音(sp4)
+	reqTx := httptest.NewRequest(http.MethodGet, "/api/recording-sessions/"+strconv.FormatUint(sess.ID, 10)+"/call-chains", nil)
 	reqTx.Header.Set("Authorization", "Bearer "+userToken)
 	wTx := httptest.NewRecorder()
 	r.ServeHTTP(wTx, reqTx)
@@ -139,12 +139,12 @@ func TestNoiseRulesEndpoints_AndTrafficFiltering(t *testing.T) {
 	}
 
 	// 6. 平铺列表默认隐藏非异常噪音 (total=2: OrderSvc + LogService error)，并报告 hidden_noise_count=2
-	reqFlat := httptest.NewRequest(http.MethodGet, "/api/traffic-records?session_id="+strconv.FormatUint(sess.ID, 10), nil)
+	reqFlat := httptest.NewRequest(http.MethodGet, "/api/rpc-records?session_id="+strconv.FormatUint(sess.ID, 10), nil)
 	reqFlat.Header.Set("Authorization", "Bearer "+userToken)
 	wFlat := httptest.NewRecorder()
 	r.ServeHTTP(wFlat, reqFlat)
 	if wFlat.Code != http.StatusOK {
-		t.Fatalf("list traffic failed: %d body=%s", wFlat.Code, wFlat.Body.String())
+		t.Fatalf("list rpc records failed: %d body=%s", wFlat.Code, wFlat.Body.String())
 	}
 	var flatResp struct {
 		Total            int `json:"total"`
@@ -158,7 +158,7 @@ func TestNoiseRulesEndpoints_AndTrafficFiltering(t *testing.T) {
 	}
 
 	// 7. 关闭 hide_noise=false 时全部 4 条可见
-	reqFlatAll := httptest.NewRequest(http.MethodGet, "/api/traffic-records?session_id="+strconv.FormatUint(sess.ID, 10)+"&hide_noise=false", nil)
+	reqFlatAll := httptest.NewRequest(http.MethodGet, "/api/rpc-records?session_id="+strconv.FormatUint(sess.ID, 10)+"&hide_noise=false", nil)
 	reqFlatAll.Header.Set("Authorization", "Bearer "+userToken)
 	wFlatAll := httptest.NewRecorder()
 	r.ServeHTTP(wFlatAll, reqFlatAll)

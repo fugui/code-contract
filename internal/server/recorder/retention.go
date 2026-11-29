@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// RetentionCleaner 历史流量保留期自动清理器
+// RetentionCleaner 历史RPC 记录保留期自动清理器
 type RetentionCleaner struct {
 	db *gorm.DB
 	pm *models.PartitionManager
@@ -26,7 +26,7 @@ func NewRetentionCleaner(db *gorm.DB) *RetentionCleaner {
 	}
 }
 
-// CleanExpired 执行 30 天历史流量物理分区清理与会话清理
+// CleanExpired 执行 30 天历史 RPC 记录物理分区清理与会话清理
 func (c *RetentionCleaner) CleanExpired(ctx context.Context, retentionDays int) (int64, error) {
 	if retentionDays <= 0 {
 		retentionDays = 30
@@ -54,7 +54,7 @@ func (c *RetentionCleaner) CleanExpired(ctx context.Context, retentionDays int) 
 
 	if len(sessionIDs) > 0 {
 		// 删除关联未分区的辅助数据 (如有)
-		_ = c.db.WithContext(ctx).Where("session_id IN ?", sessionIDs).Delete(&models.TrafficRecord{}).Error
+		_ = c.db.WithContext(ctx).Where("session_id IN ?", sessionIDs).Delete(&models.RpcRecord{}).Error
 		res := c.db.WithContext(ctx).Where("id IN ?", sessionIDs).Delete(&models.RecordingSession{})
 		deletedSessionsCount = res.RowsAffected
 	}
@@ -66,7 +66,7 @@ func (c *RetentionCleaner) CleanExpired(ctx context.Context, retentionDays int) 
 		Module:     config.ModuleKey,
 		Action:     "purge_retention",
 		Level:      "P2",
-		Summary:    fmt.Sprintf("清理过期保留流量完成: droppedPartitions=%d, deletedSessions=%d, retentionDays=%d", len(droppedPartitions), deletedSessionsCount, retentionDays),
+		Summary:    fmt.Sprintf("清理过期保留 RPC 记录完成: droppedPartitions=%d, deletedSessions=%d, retentionDays=%d", len(droppedPartitions), deletedSessionsCount, retentionDays),
 		TargetType: "retention_cleaner",
 		TargetID:   "system",
 		Username:   "system_cron",

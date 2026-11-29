@@ -116,8 +116,8 @@ type headerWrapper struct {
 	Meta *headerMeta `json:"meta"`
 }
 
-// HydrateRecord 将单条 TrafficRecord 转换为水合摘要
-func (c *HydrationCache) HydrateRecord(r *models.TrafficRecord) TrafficRecordSummary {
+// HydrateRecord 将单条 RpcRecord 转换为水合摘要
+func (c *HydrationCache) HydrateRecord(r *models.RpcRecord) RpcRecordSummary {
 	var meta headerMeta
 	if len(r.HeadersJSON) > 0 {
 		var hw headerWrapper
@@ -140,9 +140,9 @@ func (c *HydrationCache) HydrateRecord(r *models.TrafficRecord) TrafficRecordSum
 		}
 	}
 	if archProcIDStr == "" {
-		if r.Direction == models.TrafficDirIngress && r.DstArchProcessID != nil && *r.DstArchProcessID > 0 {
+		if r.Direction == models.RpcDirIngress && r.DstArchProcessID != nil && *r.DstArchProcessID > 0 {
 			archProcIDStr = strconv.FormatUint(*r.DstArchProcessID, 10)
-		} else if r.Direction == models.TrafficDirEgress && r.SrcArchProcessID != nil && *r.SrcArchProcessID > 0 {
+		} else if r.Direction == models.RpcDirEgress && r.SrcArchProcessID != nil && *r.SrcArchProcessID > 0 {
 			archProcIDStr = strconv.FormatUint(*r.SrcArchProcessID, 10)
 		}
 	}
@@ -168,7 +168,7 @@ func (c *HydrationCache) HydrateRecord(r *models.TrafficRecord) TrafficRecordSum
 	snoStr := r.SNO.String()
 	statusCodeStr := r.StatusCode.String()
 
-	return TrafficRecordSummary{
+	return RpcRecordSummary{
 		ID:               strconv.FormatUint(r.ID, 10),
 		SessionID:        strconv.FormatUint(r.SessionID, 10),
 		SeqNo:            r.SeqNo,
@@ -207,7 +207,7 @@ func (c *HydrationCache) HydrateRecord(r *models.TrafficRecord) TrafficRecordSum
 }
 
 // HydrateRecords 批量水合
-func HydrateRecords(db *gorm.DB, session *models.RecordingSession, records []models.TrafficRecord) []TrafficRecordSummary {
+func HydrateRecords(db *gorm.DB, session *models.RecordingSession, records []models.RpcRecord) []RpcRecordSummary {
 	cache := NewHydrationCache()
 	if session != nil {
 		cache.LoadFromSession(session)
@@ -239,7 +239,7 @@ func HydrateRecords(db *gorm.DB, session *models.RecordingSession, records []mod
 		cache.LoadFromDB(db, missingProcIDs, modIDs)
 	}
 
-	res := make([]TrafficRecordSummary, len(records))
+	res := make([]RpcRecordSummary, len(records))
 	for i := range records {
 		res[i] = cache.HydrateRecord(&records[i])
 	}

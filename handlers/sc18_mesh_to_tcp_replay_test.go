@@ -240,9 +240,9 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// 3. 校验数据库落盘：transport_proto=4 + .pb 解码完整落盘
-	var rec models.TrafficRecord
+	var rec models.RpcRecord
 	if err := db.Where("session_id = ? AND sno = ?", session.ID, sno).First(&rec).Error; err != nil {
-		t.Fatalf("find recorded traffic record failed: %v", err)
+		t.Fatalf("find recorded rpc record failed: %v", err)
 	}
 
 	if rec.TransportProto != 4 {
@@ -261,8 +261,8 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 		t.Fatalf("expected PayloadJSON to contain true, got %s", string(rec.PayloadJSON))
 	}
 
-	// 4. 四段解剖 API 校验 (GET /api/traffic-records/:id/anatomy)
-	reqAnatomy := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records/%d/anatomy", rec.ID), nil)
+	// 4. 四段解剖 API 校验 (GET /api/rpc-records/:id/anatomy)
+	reqAnatomy := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records/%d/anatomy", rec.ID), nil)
 	reqAnatomy.Header.Set("Authorization", "Bearer "+adminToken)
 	wAnatomy := httptest.NewRecorder()
 	r.ServeHTTP(wAnatomy, reqAnatomy)

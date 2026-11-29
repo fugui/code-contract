@@ -55,7 +55,7 @@ export const ActiveRecordingBanner: React.FC<ActiveRecordingBannerProps> = ({
 
         <div className="code-recording-banner-actions">
           <Link
-            to={modulePath(`/debug?session_id=${encodeURIComponent(session.id)}&live=1`)}
+            to={modulePath(`/call-chains?session_id=${encodeURIComponent(session.id)}&live=1`)}
             className="code-btn code-btn--primary code-btn--sm"
             data-testid="btn-live-debug"
           >

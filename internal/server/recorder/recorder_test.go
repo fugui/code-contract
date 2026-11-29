@@ -204,7 +204,7 @@ func TestExchangeAssemblerDualModeAndLimitAutoStop(t *testing.T) {
 		return agentproto.EnvelopeHeader{
 			Magic:           agentproto.EnvelopeMagic,
 			ProtoVer:        1,
-			EventType:       agentproto.EventTrafficFrame,
+			EventType:       agentproto.EventCaptureFrame,
 			SessionOrTaskID: session.ID,
 			ProcessID:       1,
 			CapturedPID:     1234,
@@ -270,7 +270,7 @@ func TestExchangeAssemblerDualModeAndLimitAutoStop(t *testing.T) {
 
 	// 3. 严格断言落盘数据与字段
 	// (1) 验证 UNARY: 单行同行非空 raw_req_packet + raw_rsp_packet
-	var unaryRec models.TrafficRecord
+	var unaryRec models.RpcRecord
 	if err := db.Where("session_id = ? AND sno = ?", session.ID, models.U64Numeric(sno1)).First(&unaryRec).Error; err != nil {
 		t.Fatalf("未找到 UNARY 记录: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestExchangeAssemblerDualModeAndLimitAutoStop(t *testing.T) {
 	}
 
 	// (2) 验证 STREAM_RSP: 段数 RspSegCount=3 且经 SplitFrames 无损还原
-	var streamRec models.TrafficRecord
+	var streamRec models.RpcRecord
 	if err := db.Where("session_id = ? AND sno = ?", session.ID, models.U64Numeric(sno2)).First(&streamRec).Error; err != nil {
 		t.Fatalf("未找到 STREAM_RSP 记录: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestExchangeAssemblerDualModeAndLimitAutoStop(t *testing.T) {
 	}
 
 	// (3) 验证 ONEWAY: raw_req_packet 非空，raw_rsp_packet 为空
-	var onewayRec models.TrafficRecord
+	var onewayRec models.RpcRecord
 	if err := db.Where("session_id = ? AND sno = ?", session.ID, models.U64Numeric(sno3)).First(&onewayRec).Error; err != nil {
 		t.Fatalf("未找到 ONEWAY 记录: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestExchangeAssemblerDualModeAndLimitAutoStop(t *testing.T) {
 	}
 
 	// (4) 验证 REQ_ONLY 与截断帧标记 is_replayable = false
-	var reqOnlyRec models.TrafficRecord
+	var reqOnlyRec models.RpcRecord
 	if err := db.Where("session_id = ? AND sno = ?", session.ID, models.U64Numeric(sno4)).First(&reqOnlyRec).Error; err != nil {
 		t.Fatalf("未找到 REQ_ONLY 记录: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestExchangeAssemblerDualModeAndLimitAutoStop(t *testing.T) {
 		t.Errorf("REQ_ONLY 异常: type=%s, replayable=%v", reqOnlyRec.ExchangeType, reqOnlyRec.IsReplayable)
 	}
 
-	var truncRec models.TrafficRecord
+	var truncRec models.RpcRecord
 	if err := db.Where("session_id = ? AND sno = ?", session.ID, models.U64Numeric(sno6)).First(&truncRec).Error; err != nil {
 		t.Fatalf("未找到截断记录: %v", err)
 	}
@@ -359,7 +359,7 @@ func TestExchangeAssemblerDualModeAndLimitAutoStop(t *testing.T) {
 		assembler.Feed(1, agentproto.EnvelopeHeader{
 			Magic:           agentproto.EnvelopeMagic,
 			ProtoVer:        1,
-			EventType:       agentproto.EventTrafficFrame,
+			EventType:       agentproto.EventCaptureFrame,
 			SessionOrTaskID: session2.ID,
 			ProcessID:       1,
 			Direction:       1,
@@ -493,17 +493,17 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 		t.Fatalf("上传 V1 IDL 失败: %v", err)
 	}
 
-	// 2. 构造含 DOTR 扩展头的双模往返流量记录
+	// 2. 构造含 DOTR 扩展头的双模RPC 记录
 	sno := uint64(9999)
 	reqRaw := buildCrosReqFrameWithDOTR(sno, "dophi.order.v1.OrderService", "CreateOrder", 10001, 20002, 30003, []byte{0x08, 0x7b}) // order_id=123
 	rspRaw := buildCrosRspFrame(sno, crosrpc.MsgTypeRsp, 1, 0, "dophi.order.v1.OrderService", "CreateOrder", []byte{0x08, 0x00})    // status_code=0
 
-	rec := models.TrafficRecord{
+	rec := models.RpcRecord{
 		CreatedAt:     time.Now(),
 		SessionID:     1,
 		AgentID:       1,
 		ProcessID:     1,
-		Direction:     models.TrafficDirIngress,
+		Direction:     models.RpcDirIngress,
 		ExchangeType:  models.ExchangeUnary,
 		ServiceName:   "dophi.order.v1.OrderService",
 		Operation:     "CreateOrder",
@@ -516,7 +516,7 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 		IsReplayable:  true,
 	}
 	if err := db.Create(&rec).Error; err != nil {
-		t.Fatalf("插入流量记录失败: %v", err)
+		t.Fatalf("插入RPC 记录失败: %v", err)
 	}
 
 	// 3. 首次调用 BuildPacketAnatomy 构建四段解剖
@@ -568,16 +568,16 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 	}
 
 	// 断言未显式重解码前，数据库中历史记录的 SchemaVersion 仍保持为 1 (不可变性)
-	var recCheck models.TrafficRecord
+	var recCheck models.RpcRecord
 	db.Where("id = ?", rec.ID).First(&recCheck)
 	if recCheck.SchemaVersion == nil || *recCheck.SchemaVersion != 1 {
 		t.Errorf("未手动重解码前历史 SchemaVersion 应保持为 1，实际: %v", recCheck.SchemaVersion)
 	}
 
-	// 5. 显式调用 RedecodeTrafficRecord
-	redecodeDTO, err := RedecodeTrafficRecord(ctx, db, reg, rec.ID)
+	// 5. 显式调用 RedecodeRpcRecord
+	redecodeDTO, err := RedecodeRpcRecord(ctx, db, reg, rec.ID)
 	if err != nil {
-		t.Fatalf("RedecodeTrafficRecord 失败: %v", err)
+		t.Fatalf("RedecodeRpcRecord 失败: %v", err)
 	}
 
 	// 断言重解码后 SchemaVersion 已升级为 2
@@ -585,7 +585,7 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 		t.Errorf("显式重解码后预期 SchemaVersion=%d，实际: %v", s2.Version, redecodeDTO.ReqSide.Payload.SchemaVersion)
 	}
 
-	var recAfter models.TrafficRecord
+	var recAfter models.RpcRecord
 	db.Where("id = ?", rec.ID).First(&recAfter)
 	if recAfter.SchemaVersion == nil || *recAfter.SchemaVersion != s2.Version {
 		t.Errorf("数据库中更新后的 SchemaVersion 应为 %d，实际: %v", s2.Version, recAfter.SchemaVersion)
@@ -727,7 +727,7 @@ func TestAssembler_UpdatesSessionCapturedFramesOnFlush(t *testing.T) {
 		SrcPort:         50001,
 		DstPort:         9000,
 		CapturedAtNs:    1000000,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 	}
 	envRsp := envReq
 	envRsp.Direction = 2
@@ -775,7 +775,7 @@ func TestOrchestrator_LiveCapturedFrames_ListAndGet(t *testing.T) {
 	}
 
 	for i := 1; i <= 3; i++ {
-		tr := models.TrafficRecord{
+		tr := models.RpcRecord{
 			CreatedAt:       time.Now(),
 			SessionID:       recSess.ID,
 			SeqNo:           int64(i),
@@ -783,7 +783,7 @@ func TestOrchestrator_LiveCapturedFrames_ListAndGet(t *testing.T) {
 			ProcessID:       1,
 			CapturedPID:     1000,
 			ConnKey:         fmt.Sprintf("127.0.0.1:1000<->127.0.0.1:9000#%d", i),
-			Direction:       models.TrafficDirIngress,
+			Direction:       models.RpcDirIngress,
 			ExchangeType:    models.ExchangeUnary,
 			SrcAddr:         "127.0.0.1:1000",
 			DstAddr:         "127.0.0.1:9000",
@@ -791,7 +791,7 @@ func TestOrchestrator_LiveCapturedFrames_ListAndGet(t *testing.T) {
 			SNO:             models.U64Numeric(i),
 		}
 		if err := db.Create(&tr).Error; err != nil {
-			t.Fatalf("写入流量记录失败: %v", err)
+			t.Fatalf("写入RPC 记录失败: %v", err)
 		}
 	}
 
@@ -880,7 +880,7 @@ func TestOrchestrator_StopSessionDrainsTrailingFramesOverWebSocketBeforeClosing(
 				env := agentproto.EnvelopeHeader{
 					Magic:           agentproto.EnvelopeMagic,
 					ProtoVer:        agentproto.EnvelopeProtoVer,
-					EventType:       agentproto.EventTrafficFrame,
+					EventType:       agentproto.EventCaptureFrame,
 					SessionOrTaskID: session.ID,
 					ProcessID:       1,
 					CapturedPID:     999,
@@ -942,8 +942,8 @@ func TestOrchestrator_StopSessionDrainsTrailingFramesOverWebSocketBeforeClosing(
 	}
 
 	var dbCount int64
-	db.Model(&models.TrafficRecord{}).Where("session_id = ?", session.ID).Count(&dbCount)
+	db.Model(&models.RpcRecord{}).Where("session_id = ?", session.ID).Count(&dbCount)
 	if dbCount != 17 {
-		t.Fatalf("expected 17 TrafficRecord rows in DB, got %d", dbCount)
+		t.Fatalf("expected 17 RpcRecord rows in DB, got %d", dbCount)
 	}
 }

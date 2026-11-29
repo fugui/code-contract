@@ -3,7 +3,7 @@ import type {
   GraphEdge,
   ConsistencyEdgeStatus,
 } from '../../../types/topology_graph';
-import type { ConsistencyReportDTO, ConsistencyEdge } from '../../../types/traffic';
+import type { ConsistencyReportDTO, ConsistencyEdge } from '../../../types/recording';
 import { findLCA } from './hierarchy';
 
 export const STATUS_PRIORITY: Record<ConsistencyEdgeStatus, number> = {
@@ -127,7 +127,7 @@ export function synthesizeOverlay(
     for (const item of consistencyReport.edges) {
       const status = (item.status || item.category) as ConsistencyEdgeStatus;
       const callCount = Number(item.call_count || item.observed_call_count || 0);
-      const sampleId = item.sample_traffic_record_id ? Number(item.sample_traffic_record_id) : undefined;
+      const sampleId = item.sample_rpc_record_id ? Number(item.sample_rpc_record_id) : undefined;
 
       const srcModuleId = item.src_module_id ?? item.source_module_id;
       const dstModuleId = item.dst_module_id ?? item.target_module_id;

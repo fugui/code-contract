@@ -1,5 +1,5 @@
 import React from 'react';
-import type { ConsistencyReportDTO, ConsistencyEdge } from '../../../types/traffic';
+import type { ConsistencyReportDTO, ConsistencyEdge } from '../../../types/recording';
 import { CheckCircle2, Send, AlertOctagon, HelpCircle, EyeOff, MinusCircle, Radio } from 'lucide-react';
 
 export interface ArchSummaryBarProps {

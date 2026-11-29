@@ -192,23 +192,23 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 	baseRsp := buildRspPacketWithAllTiming(1001, 0, trace1, 1, 2, 3, 4, basePl)
 	mutRsp := buildRspPacketWithAllTiming(1001, 0, trace1, 1, 2, 3, 4, mutPl)
 
-	recPass := models.TrafficRecord{
+	recPass := models.RpcRecord{
 		CreatedAt: now, SessionID: sess.ID, SeqNo: 1, AgentID: agt.ID, ProcessID: proc.ID,
-		Direction: models.TrafficDirIngress, ExchangeType: models.ExchangeUnary,
+		Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary,
 		SNO: 1001, ServiceName: "dophi.order.OrderService", Operation: "CreateOrder",
 		ReqCapturedAtNs: now.UnixNano(), RawReqPacket: []byte("REQ1"), RawRspPacket: baseRsp,
 		IsReplayable: true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
 	}
-	recMissHex := models.TrafficRecord{
+	recMissHex := models.RpcRecord{
 		CreatedAt: now, SessionID: sess.ID, SeqNo: 2, AgentID: agt.ID, ProcessID: proc.ID,
-		Direction: models.TrafficDirIngress, ExchangeType: models.ExchangeUnary,
+		Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary,
 		SNO: 1002, ServiceName: "dophi.order.OrderService", Operation: "CreateOrder",
 		ReqCapturedAtNs: now.UnixNano() + 100, RawReqPacket: []byte("REQ2"), RawRspPacket: baseRsp,
 		IsReplayable: true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
 	}
-	recOneway := models.TrafficRecord{
+	recOneway := models.RpcRecord{
 		CreatedAt: now, SessionID: sess.ID, SeqNo: 3, AgentID: agt.ID, ProcessID: proc.ID,
-		Direction: models.TrafficDirIngress, ExchangeType: models.ExchangeOneway,
+		Direction: models.RpcDirIngress, ExchangeType: models.ExchangeOneway,
 		SNO: 1003, ServiceName: "dophi.order.OrderService", Operation: "CreateOrder",
 		ReqCapturedAtNs: now.UnixNano() + 200, RawReqPacket: []byte("REQ3"), RawRspPacket: nil,
 		IsReplayable: true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
@@ -371,9 +371,9 @@ func TestReplayScheduler_DerivedCountsAndItemHydration_ADR31(t *testing.T) {
 	}
 	db.Create(&sess)
 
-	rec1 := models.TrafficRecord{
+	rec1 := models.RpcRecord{
 		CreatedAt: now, SessionID: sess.ID, SeqNo: 1, AgentID: agt.ID, ProcessID: proc.ID,
-		Direction: models.TrafficDirIngress, ExchangeType: models.ExchangeUnary,
+		Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary,
 		SNO: 77001, ServiceName: "order.Svc", Operation: "Op1", ReqCapturedAtNs: now.UnixNano(),
 		HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
 	}

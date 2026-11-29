@@ -10,12 +10,12 @@ function getRedirectTarget(html: string): string | null {
 }
 
 export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
-  // 1. 严格包含 全局概览、契约库与构建、架构与契约对齐、流量核验与回归、开发合规、系统与环境 6 个分组
+  // 1. 严格包含 全局概览、契约库与构建、架构与契约对齐、调用核验与回归、开发合规、系统与环境 6 个分组
   expect(contractMenuConfig.groups.length).toBe(6);
   expect(contractMenuConfig.groups[0].title).toBe('全局概览');
   expect(contractMenuConfig.groups[1].title).toBe('契约库与构建');
   expect(contractMenuConfig.groups[2].title).toBe('架构与契约对齐');
-  expect(contractMenuConfig.groups[3].title).toBe('流量核验与回归');
+  expect(contractMenuConfig.groups[3].title).toBe('调用核验与回归');
   expect(contractMenuConfig.groups[4].title).toBe('开发合规');
   expect(contractMenuConfig.groups[5].title).toBe('系统与环境');
 
@@ -40,9 +40,9 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
   expect(contractMenuConfig.groups[2].items[3].label).toBe('架构拓扑');
 
   const group3Paths = contractMenuConfig.groups[3].items.map((i) => i.path);
-  expect(group3Paths).toEqual(['/record', '/debug', '/golden-suites', '/replay']);
-  expect(contractMenuConfig.groups[3].items[0].label).toBe('流量采集');
-  expect(contractMenuConfig.groups[3].items[1].label).toBe('事务分析');
+  expect(group3Paths).toEqual(['/record', '/call-chains', '/golden-suites', '/replay']);
+  expect(contractMenuConfig.groups[3].items[0].label).toBe('调用采集');
+  expect(contractMenuConfig.groups[3].items[1].label).toBe('调用链分析');
   expect(contractMenuConfig.groups[3].items[2].label).toBe('黄金用例库');
   expect(contractMenuConfig.groups[3].items[3].label).toBe('防劣化回归');
 
@@ -72,14 +72,14 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
 }
 
 export function testLegacyDeepLinks_LosslessRedirect(): void {
-  // 1. /traffic?session_id=s1&trace_id=t9 自动重定向至 /debug?session_id=s1&trace_id=t9（参数零丢失）
+  // 1. /call-chains?session_id=s1 直接渲染调用链分析工作台（无重定向垫片）
   {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/traffic?session_id=s1&trace_id=t9']}>
+      <MemoryRouter initialEntries={['/call-chains?session_id=s1']}>
         <EmbeddedRoutes />
       </MemoryRouter>
     );
-    expect(getRedirectTarget(html)).toBe('/contract/debug?session_id=s1&trace_id=t9');
+    expect(getRedirectTarget(html)).toBeNull();
   }
 
   // 2. /architecture?tab=physical&session_id=s1 重定向至 /topology?view=PHYSICAL&session_id=s1

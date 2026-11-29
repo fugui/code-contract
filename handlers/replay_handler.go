@@ -359,7 +359,7 @@ func GetReplayItemDetail(c *gin.Context) {
 		var isTruncated, isReplayable bool = false, true
 
 		if item.RecordID != nil {
-			var baseRec models.TrafficRecord
+			var baseRec models.RpcRecord
 			if err := db.WithContext(c.Request.Context()).Where("id = ?", *item.RecordID).First(&baseRec).Error; err == nil {
 				baseRsp = baseRec.RawRspPacket
 				segCount = baseRec.RspSegCount

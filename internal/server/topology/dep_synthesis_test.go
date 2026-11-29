@@ -21,11 +21,11 @@ func (e *inboxEnv) seedSession(t *testing.T, no, scope string) models.RecordingS
 	return s
 }
 
-// seedEgress 写入一条出站流量；src/dst 模块可空
-func (e *inboxEnv) seedTraffic(t *testing.T, sess models.RecordingSession, seq int64, procID uint64, dir, svcName string, src, dst *uint64) {
+// seedEgress 写入一条出站调用；src/dst 模块可空
+func (e *inboxEnv) seedRpcRecords(t *testing.T, sess models.RecordingSession, seq int64, procID uint64, dir, svcName string, src, dst *uint64) {
 	t.Helper()
 	now := time.Now().UTC()
-	rec := models.TrafficRecord{
+	rec := models.RpcRecord{
 		CreatedAt: now, SessionID: sess.ID, SeqNo: seq, AgentID: e.sharedAgent.ID, ProcessID: procID,
 		CapturedPID: uint32(2000 + seq), ConnKey: "conn-m32", Direction: dir, ExchangeType: models.ExchangeUnary,
 		SrcAddr: "10.50.1.1:50001", DstAddr: "10.50.1.1:31001", ReqCapturedAtNs: now.UnixNano() + seq,
@@ -52,15 +52,15 @@ func TestDepSynthesis_MultiModuleConsumerReturnsCandidates_AndStage2Prefill(t *t
 	mustCreate(t, e.db, &modC2)
 	e.subscribe(t, e.proc2.ID, svc.ID, svc.ServiceName, models.PlacementStatusActive)
 
-	// Stage 2 流量：modC2 4 条、modC 1 条（SHARED 会话）；modC 另有 10 条 PRIVATE 会话流量（不得影响推荐）
+	// Stage 2 调用：modC2 4 条、modC 1 条（SHARED 会话）；modC 另有 10 条 PRIVATE 会话调用（不得影响推荐）
 	shared := e.seedSession(t, "DS_SHARED", models.ScopeShared)
 	priv := e.seedSession(t, "DS_PRIV", models.ScopePrivate)
 	for i := int64(1); i <= 4; i++ {
-		e.seedTraffic(t, shared, i, e.proc2.ID, models.TrafficDirEgress, svc.ServiceName, &modC2.ID, &e.modA.ID)
+		e.seedRpcRecords(t, shared, i, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &modC2.ID, &e.modA.ID)
 	}
-	e.seedTraffic(t, shared, 5, e.proc2.ID, models.TrafficDirEgress, svc.ServiceName, &e.modC.ID, &e.modA.ID)
+	e.seedRpcRecords(t, shared, 5, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &e.modC.ID, &e.modA.ID)
 	for i := int64(1); i <= 10; i++ {
-		e.seedTraffic(t, priv, i, e.proc2.ID, models.TrafficDirEgress, svc.ServiceName, &e.modC.ID, &e.modA.ID)
+		e.seedRpcRecords(t, priv, i, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &e.modC.ID, &e.modA.ID)
 	}
 
 	// 噪声：PRIVATE agent 订阅边、RETIRED 订阅边、未认领服务订阅边 均不得产生建议
@@ -85,7 +85,7 @@ func TestDepSynthesis_MultiModuleConsumerReturnsCandidates_AndStage2Prefill(t *t
 	if len(s.CandidateConsumerModules) != 2 {
 		t.Fatalf("多模块消费方应列出全部候选 (2)，实际 %d", len(s.CandidateConsumerModules))
 	}
-	if s.RecommendedConsumerModuleID == nil || *s.RecommendedConsumerModuleID != modC2.ID || s.RecommendationSource != RecommendSourceStage2Traffic {
+	if s.RecommendedConsumerModuleID == nil || *s.RecommendedConsumerModuleID != modC2.ID || s.RecommendationSource != RecommendSourceStage2Rpc {
 		t.Fatalf("应按 SHARED Stage 2 归因推荐 modC2: %+v", s)
 	}
 

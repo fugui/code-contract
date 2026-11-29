@@ -299,8 +299,8 @@ export const InboxDepSuggestionCard: React.FC<InboxDepSuggestionCardProps> = ({
               </option>
             ))}
           </select>
-          {suggestion.recommendation_source === 'STAGE2_TRAFFIC' && (
-            <span className="code-inbox-proto-tag">Stage 2 流量推荐</span>
+          {suggestion.recommendation_source === 'STAGE2_RPC' && (
+            <span className="code-inbox-proto-tag">Stage 2 调用推荐</span>
           )}
           {suggestion.recommendation_source === 'SINGLE_MODULE' && (
             <span className="code-inbox-proto-tag">进程单模块</span>

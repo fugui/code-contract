@@ -14,7 +14,7 @@ var (
 	ErrForbiddenPrivateSession        = errors.New("403 Forbidden: 无权使用他人的私有录制素材")
 	ErrForbiddenPrivateAgent          = errors.New("403 Forbidden: 无权在他人私有 Agent 上执行重放")
 	ErrSourceProcessSnapshotNotFound  = errors.New("400 Bad Request: 录制会话中未找到源进程快照")
-	ErrClientOnlyReplayTarget         = errors.New("400 Bad Request: 目标进程为纯客户端无监听端口，无法接收重放流量注入")
+	ErrClientOnlyReplayTarget         = errors.New("400 Bad Request: 目标进程为纯客户端无监听端口，无法接收调用注入")
 	ErrIncompatibleReplayTargetModule = errors.New("400 Bad Request: 目标进程未承载请求所需的全部功能模块")
 )
 
@@ -23,7 +23,7 @@ func ValidateReplayProcessCompatibility(
 	callerID uint,
 	isAdmin bool,
 	session *models.RecordingSession,
-	selectedRecords []models.TrafficRecord,
+	selectedRecords []models.RpcRecord,
 	sourceSnap *models.ProcessSnapshotItem, // 优先从 session.ProcessSnapshots 提取
 	targetProc *models.Process,
 	targetAgent *models.Agent,
@@ -40,7 +40,7 @@ func ValidateReplayProcessCompatibilityWithStrategy(
 	callerID uint,
 	isAdmin bool,
 	session *models.RecordingSession,
-	selectedRecords []models.TrafficRecord,
+	selectedRecords []models.RpcRecord,
 	sourceSnap *models.ProcessSnapshotItem, // 优先从 session.ProcessSnapshots 提取
 	targetProc *models.Process,
 	targetAgent *models.Agent,

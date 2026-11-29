@@ -296,8 +296,8 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     const cleanHtml = html.replace(/<!-- -->/g, '');
     expect(cleanHtml).toContain('service-ecology-links');
     expect(cleanHtml).toContain('已认领实现 (1)');
-    expect(cleanHtml).toContain('查看实测事务');
-    expect(cleanHtml).toContain('发起流量采集');
+    expect(cleanHtml).toContain('查看实测调用链');
+    expect(cleanHtml).toContain('发起调用采集');
     expect(cleanHtml).toContain('关联黄金用例');
     expect(cleanHtml).toContain('/golden-suites?service_name=demo.billing.v1.BillingService');
     expect(cleanHtml).toContain('GS-BILLING-USD');

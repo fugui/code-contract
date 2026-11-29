@@ -43,7 +43,7 @@ func (GoldenSuite) TableName() string { return config.TablePrefix + "golden_suit
 
 // 17. GoldenSuiteItem 黄金契约套件完全自包含事务快照表 (contract_golden_suite_items, F-25, ADR-14)
 // 关键防腐设计：完整深拷贝固化入站请求帧、基线应答帧及下游成对 ScopedMocks 闭包，
-// 100% 免疫 contract_traffic_records 30 天按日分区 DROP TABLE 物理清理与源 RecordingSession 删除！
+// 100% 免疫 contract_rpc_records 30 天按日分区 DROP TABLE 物理清理与源 RecordingSession 删除！
 type GoldenSuiteItem struct {
 	ID              uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	SuiteID         uint64         `gorm:"not null;uniqueIndex:uk_contract_golden_item_order,priority:1;index:idx_contract_golden_item_suite" json:"suite_id"`
@@ -51,7 +51,7 @@ type GoldenSuiteItem struct {
 	OrderNo         int            `gorm:"not null;uniqueIndex:uk_contract_golden_item_order,priority:2" json:"order_no"` // 套件内严格串行执行序 (1, 2, 3...)
 	Name            string         `gorm:"size:128;not null" json:"name"`                                                 // 用例业务语义名称
 	SourceSessionID *uint64        `gorm:"index:idx_contract_golden_item_src_sess" json:"source_session_id,omitempty"`    // 可空溯源批次弱引用
-	SourceRecordID  *uint64        `gorm:"index:idx_contract_golden_item_src_rec" json:"source_record_id,omitempty"`      // 可空溯源流量行弱引用（绝不强依赖回查）
+	SourceRecordID  *uint64        `gorm:"index:idx_contract_golden_item_src_rec" json:"source_record_id,omitempty"`      // 可空溯源 RPC 记录弱引用（绝不强依赖回查）
 	ServiceName     string         `gorm:"size:128;not null;index:idx_contract_golden_item_svc,priority:1" json:"service_name"`
 	Operation       string         `gorm:"size:128;not null;index:idx_contract_golden_item_svc,priority:2" json:"operation"`
 	BaselineStatus  U64Numeric     `gorm:"type:numeric(20,0);not null;default:0" json:"baseline_status,string"`

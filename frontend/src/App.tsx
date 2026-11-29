@@ -45,7 +45,7 @@ import { WorkspaceUtilityHeader } from './components/WorkspaceUtilityHeader';
 import { contractMenuConfig } from './menu';
 import DashboardWorkbenchPage from './pages/DashboardWorkbenchPage';
 import RecordingWorkbenchPage from './pages/RecordingWorkbenchPage';
-import TrafficDebugWorkbenchPage from './pages/TrafficDebugWorkbenchPage';
+import CallChainWorkbenchPage from './pages/CallChainWorkbenchPage';
 import ReplayWorkbenchPage from './pages/ReplayWorkbenchPage';
 import TopologyWorkbenchPage from './pages/TopologyWorkbenchPage';
 import ArchitectureWorkbenchPage from './pages/ArchitectureWorkbenchPage';
@@ -264,7 +264,7 @@ const renderNavIcon = (path: string) => {
       return <LayoutDashboard size={16} />;
     case '/record':
       return <Radio size={16} />;
-    case '/debug':
+    case '/call-chains':
       return <Bug size={16} />;
     case '/replay':
       return <RotateCcw size={16} />;
@@ -317,14 +317,12 @@ export const EmbeddedRoutes: React.FC = () => {
       {/* 历史旧路由无损兼容重定向 */}
       <Route path="/sessions" element={<LegacyRouteRedirect to={`${MODULE_BASE_PATH}/record`} />} />
       <Route path={`${MODULE_BASE_PATH}/sessions`} element={<LegacyRouteRedirect to={`${MODULE_BASE_PATH}/record`} />} />
-      <Route path="/traffic" element={<LegacyRouteRedirect to={`${MODULE_BASE_PATH}/debug`} />} />
-      <Route path={`${MODULE_BASE_PATH}/traffic`} element={<LegacyRouteRedirect to={`${MODULE_BASE_PATH}/debug`} />} />
 
-      {/* 4 组 9 项业务路由 */}
+      {/* 业务工作台路由 */}
       <Route path="/record" element={<RecordingWorkbenchPage />} />
       <Route path={`${MODULE_BASE_PATH}/record`} element={<RecordingWorkbenchPage />} />
-      <Route path="/debug" element={<TrafficDebugWorkbenchPage />} />
-      <Route path={`${MODULE_BASE_PATH}/debug`} element={<TrafficDebugWorkbenchPage />} />
+      <Route path="/call-chains" element={<CallChainWorkbenchPage />} />
+      <Route path={`${MODULE_BASE_PATH}/call-chains`} element={<CallChainWorkbenchPage />} />
       <Route path="/replay" element={<ReplayWorkbenchPage />} />
       <Route path={`${MODULE_BASE_PATH}/replay`} element={<ReplayWorkbenchPage />} />
       <Route path="/golden-suites" element={<GoldenSuitesWorkbenchPage />} />
@@ -481,8 +479,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             <Route path="/dashboard" element={<DashboardWorkbenchPage />} />
             <Route path="/sessions" element={<LegacyRouteRedirect to="/record" />} />
             <Route path="/record" element={<RecordingWorkbenchPage />} />
-            <Route path="/traffic" element={<LegacyRouteRedirect to="/debug" />} />
-            <Route path="/debug" element={<TrafficDebugWorkbenchPage />} />
+            <Route path="/call-chains" element={<CallChainWorkbenchPage />} />
             <Route path="/replay" element={<ReplayWorkbenchPage />} />
             <Route path="/golden-suites" element={<GoldenSuitesWorkbenchPage />} />
             <Route path="/discovery" element={<DiscoveryWorkbenchPage />} />

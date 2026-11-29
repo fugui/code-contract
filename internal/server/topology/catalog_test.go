@@ -73,7 +73,7 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 		}
 	}
 
-	// 3. 为 PayRuntime64B 与 InvRuntime64B 注入录制流量操作集合
+	// 3. 为 PayRuntime64B 与 InvRuntime64B 注入录制调用操作集合
 	now := time.Now().UTC()
 	pm := &models.PartitionManager{}
 	if _, err := pm.EnsureDailyPartition(db, now); err != nil {
@@ -85,23 +85,23 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 	}
 	_ = db.Create(&sess).Error
 
-	insertTrafficOp := func(seq int64, svcName, opName string) {
-		tr := models.TrafficRecord{
+	insertRpcRecordOp := func(seq int64, svcName, opName string) {
+		tr := models.RpcRecord{
 			CreatedAt: now, SessionID: sess.ID, SeqNo: seq, AgentID: 1, ProcessID: 1, CapturedPID: 100,
-			ConnKey: "c1", Direction: models.TrafficDirIngress, ExchangeType: models.ExchangeUnary,
+			ConnKey: "c1", Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary,
 			SrcAddr: "127.0.0.1:1000", DstAddr: "127.0.0.1:2000", ReqCapturedAtNs: now.UnixNano() + seq,
 			ServiceName: svcName, Operation: opName, IsReplayable: true,
 		}
 		if err := db.Create(&tr).Error; err != nil {
-			t.Fatalf("insert traffic record: %v", err)
+			t.Fatalf("insert rpc record: %v", err)
 		}
 	}
-	insertTrafficOp(1, "PayRuntime64B", "Pay")
-	insertTrafficOp(2, "PayRuntime64B", "Refund")
-	insertTrafficOp(3, "PayRuntime64B", "Query")
-	insertTrafficOp(4, "PayRuntime64B", "Cancel") // 4/5 = 80% -> 命中 FINGERPRINT
-	insertTrafficOp(5, "InvRuntime64B", "Reserve")
-	insertTrafficOp(6, "InvRuntime64B", "Release") // 2/5 = 40% -> 不命中
+	insertRpcRecordOp(1, "PayRuntime64B", "Pay")
+	insertRpcRecordOp(2, "PayRuntime64B", "Refund")
+	insertRpcRecordOp(3, "PayRuntime64B", "Query")
+	insertRpcRecordOp(4, "PayRuntime64B", "Cancel") // 4/5 = 80% -> 命中 FINGERPRINT
+	insertRpcRecordOp(5, "InvRuntime64B", "Reserve")
+	insertRpcRecordOp(6, "InvRuntime64B", "Release") // 2/5 = 40% -> 不命中
 
 	// 4. 执行三级撮合
 	corrRes, err := CorrelateCatalogServices(context.Background(), db, nil)

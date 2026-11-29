@@ -478,7 +478,7 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
           )}
         </div>
 
-        {/* 契约使用与生态联动栏（架构对齐 & 流量核验快捷入口） */}
+        {/* 契约使用与生态联动栏（架构对齐 & 调用核验快捷入口） */}
         <div className="pdoc-ecology-bar" data-testid="service-ecology-links">
           <span className="pdoc-ecology-bar__label">契约联动：</span>
           {detail.lineage.implementations.length > 0 ? (
@@ -501,13 +501,13 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
             </Link>
           )}
           <Link
-            to={resolvePortalAwarePath(`/debug?search=${encodeURIComponent(detail.service_name)}`)}
+            to={resolvePortalAwarePath(`/call-chains?search=${encodeURIComponent(detail.service_name)}`)}
             className="pdoc-deep-link"
           >
-            查看实测事务 <ExternalLink size={12} />
+            查看实测调用链 <ExternalLink size={12} />
           </Link>
           <Link to={resolvePortalAwarePath('/record')} className="pdoc-deep-link">
-            发起流量采集 <ExternalLink size={12} />
+            发起调用采集 <ExternalLink size={12} />
           </Link>
           <Link
             to={resolvePortalAwarePath(

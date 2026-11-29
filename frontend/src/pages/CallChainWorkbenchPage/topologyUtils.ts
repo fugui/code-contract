@@ -1,4 +1,4 @@
-import { TrafficRecordSummary } from '../../types/traffic';
+import { RpcRecordSummary } from '../../types/recording';
 
 export interface TopologyEndpoints {
   srcName: string;
@@ -28,10 +28,10 @@ export function extractPureIP(addr?: string): string {
 }
 
 /**
- * 根据流量报文方向与可用元数据，执行自适应双向降级
+ * 根据 RPC 报文方向与可用元数据，执行自适应双向降级
  * 杜绝 `- ➔ -`，并保障出站 EGRESS 调用时主调方与被调方方向不颠倒
  */
-export function resolveTopologyEndpoints(record: Partial<TrafficRecordSummary>): TopologyEndpoints {
+export function resolveTopologyEndpoints(record: Partial<RpcRecordSummary>): TopologyEndpoints {
   const isIngress = record.direction === 'INGRESS';
   const pureSrcIP = extractPureIP(record.src_addr);
   const pureDstIP = extractPureIP(record.dst_addr);

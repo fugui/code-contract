@@ -42,8 +42,8 @@ func ResolveDestinationModule(provideMap map[string]uint64, serviceName string) 
 // 3. 歧义或未声明：返回 PROCESS_LEVEL，SrcModule=nil，candidates 为 M(P)
 func ResolveSourceModule(
 	processModules map[uint64][]uint64,
-	ingressReqsBySpanID map[string]*models.TrafficRecord,
-	egressRecord *models.TrafficRecord,
+	ingressReqsBySpanID map[string]*models.RpcRecord,
+	egressRecord *models.RpcRecord,
 	dependMap map[uint64]map[string]bool,
 ) (srcModuleID *uint64, mode string, candidates []uint64) {
 	if egressRecord == nil {
@@ -244,8 +244,8 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 		}
 	}
 
-	// 4. 查询该 session 的所有流量记录
-	var records []models.TrafficRecord
+	// 4. 查询该 session 的所有RPC 记录
+	var records []models.RpcRecord
 	if err := db.WithContext(ctx).Where("session_id = ?", sessionID).Order("id ASC").Find(&records).Error; err != nil {
 		return err
 	}
@@ -254,17 +254,17 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 	}
 
 	// 5. Stage 1 物理归因 + .pb 解码 + 构建入站 Span 索引
-	ingressMap := make(map[string]*models.TrafficRecord)
+	ingressMap := make(map[string]*models.RpcRecord)
 	for i := range records {
 		rec := &records[i]
 
 		// 5.1 Stage 1 本地端物理进程归因
 		localArchPID := procArchMap[rec.ProcessID]
 		if localArchPID > 0 {
-			if rec.Direction == models.TrafficDirEgress && rec.SrcArchProcessID == nil {
+			if rec.Direction == models.RpcDirEgress && rec.SrcArchProcessID == nil {
 				apID := localArchPID
 				rec.SrcArchProcessID = &apID
-			} else if rec.Direction == models.TrafficDirIngress && rec.DstArchProcessID == nil {
+			} else if rec.Direction == models.RpcDirIngress && rec.DstArchProcessID == nil {
 				apID := localArchPID
 				rec.DstArchProcessID = &apID
 			}
@@ -273,10 +273,10 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 		// 5.2 Stage 1 对端物理进程 4 级优先级解析（不强行猜绑）
 		var peerNeedResolve bool
 		var peerAddr string
-		if rec.Direction == models.TrafficDirEgress && rec.DstArchProcessID == nil {
+		if rec.Direction == models.RpcDirEgress && rec.DstArchProcessID == nil {
 			peerNeedResolve = true
 			peerAddr = rec.DstAddr
-		} else if rec.Direction == models.TrafficDirIngress && rec.SrcArchProcessID == nil {
+		} else if rec.Direction == models.RpcDirIngress && rec.SrcArchProcessID == nil {
 			peerNeedResolve = true
 			peerAddr = rec.SrcAddr
 		}
@@ -290,7 +290,7 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 				placementsByService,
 			)
 			if resolvedPeerArchID != nil {
-				if rec.Direction == models.TrafficDirEgress {
+				if rec.Direction == models.RpcDirEgress {
 					rec.DstArchProcessID = resolvedPeerArchID
 				} else {
 					rec.SrcArchProcessID = resolvedPeerArchID
@@ -346,7 +346,7 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 			rec.DstContractID = dstContractID
 		}
 
-		if rec.Direction == models.TrafficDirIngress && rec.SpanID != "" && rec.SpanID != "0" {
+		if rec.Direction == models.RpcDirIngress && rec.SpanID != "" && rec.SpanID != "0" {
 			ingressMap[rec.SpanID] = rec
 		}
 	}
@@ -354,7 +354,7 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 	// 6. 批量处理出站记录的来源模块归属并回写数据库
 	for i := range records {
 		rec := &records[i]
-		if rec.Direction == models.TrafficDirEgress {
+		if rec.Direction == models.RpcDirEgress {
 			// 如果记录已具备明确有效的来源模块归属（如仿真测试或前序结算），予以保留
 			if rec.SrcAttributionMode == "" || rec.SrcModuleID == nil {
 				srcID, mode, candidates := ResolveSourceModule(processModules, ingressMap, rec, dependMap)
@@ -383,7 +383,7 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 			"src_attribution_mode":     rec.SrcAttributionMode,
 			"src_candidate_module_ids": rec.SrcCandidateModuleIDs,
 		}
-		if err := db.WithContext(ctx).Model(&models.TrafficRecord{}).
+		if err := db.WithContext(ctx).Model(&models.RpcRecord{}).
 			Where("id = ? AND created_at = ?", rec.ID, rec.CreatedAt).
 			Updates(updates).Error; err != nil {
 			return err

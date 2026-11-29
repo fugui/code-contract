@@ -40,7 +40,7 @@ type DeleteModuleResult struct {
 	MergedServices   int           `json:"merged_services"`
 }
 
-// DeleteModuleTx 按 ADR-24 §5.1 不变量 I6/I7 在单事务内删除模块并显式处理旗下服务：
+// DeleteModuleTx 按 ADR-24 §5.1 不变量 I6/I7 在单个数据库事务内删除模块并显式处理旗下服务：
 // 1. 锁定 Module 行并校验无契约定义者/消费方依赖；
 // 2. I6 守卫：若旗下任一服务被 ModuleDependency.service_id 引用，返回 *DependencyReferencedError (409)；
 // 3. I7 迁移：有放置的服务原地回退为未认领 (source=MIGRATED) 或合并到既有同名未认领身份；无放置的手工服务物理删除；

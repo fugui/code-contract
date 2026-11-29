@@ -18,8 +18,8 @@ import (
 )
 
 func TestRecordingSession_CSGObserver0x08_NoStreamFramerFalseFrame(t *testing.T) {
-	// Part 1: Verify EgressProxy ModeCapturing passively observes "DLNK" traffic into 0x08
-	// without feeding bytes to crosrpc.StreamFramer or polluting 0x01 traffic frames.
+	// Part 1: Verify EgressProxy ModeCapturing passively observes "DLNK" frames into 0x08
+	// without feeding bytes to crosrpc.StreamFramer or polluting 0x01 capture frames.
 	mockCSG := csgmock.NewMockCSGServer("127.0.0.1:0")
 	if err := mockCSG.Start(); err != nil {
 		t.Fatalf("mockCSG.Start failed: %v", err)
@@ -97,8 +97,8 @@ func TestRecordingSession_CSGObserver0x08_NoStreamFramerFalseFrame(t *testing.T)
 			if uErr != nil {
 				continue
 			}
-			if hdr.EventType == agentproto.EventTrafficFrame {
-				t.Fatalf("unexpected 0x01 EventTrafficFrame emitted for DLNK stream!")
+			if hdr.EventType == agentproto.EventCaptureFrame {
+				t.Fatalf("unexpected 0x01 EventCaptureFrame emitted for DLNK stream!")
 			}
 			if hdr.EventType == agentproto.EventCSGObservation {
 				obsEnvs = append(obsEnvs, raw)

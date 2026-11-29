@@ -1,16 +1,16 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Drawer } from '@code/common';
 import type {
-  TransactionSequenceDTO,
+  CallChainSequenceDTO,
   SequenceStepDTO,
   PacketAnatomyDrawerDTO,
 } from '../../types';
-import { getTransactionSequence, getTrafficRecordAnatomy, redecodeTrafficRecord } from '../../api/traffic';
+import { getCallChainSequence, getRpcRecordAnatomy, redecodeRpcRecord } from '../../api/recording';
 import { SequenceSwimlaneCanvas } from './SequenceSwimlaneCanvas';
 import { PacketAnatomyContent } from '../../components/PacketAnatomyDrawer/PacketAnatomyDrawer';
-import './TrafficDebugWorkbenchPage.css';
+import './CallChainWorkbenchPage.css';
 
-export interface TransactionSequenceDrawerProps {
+export interface CallChainSequenceDrawerProps {
   open: boolean;
   onClose: () => void;
   sessionId: string;
@@ -20,7 +20,7 @@ export interface TransactionSequenceDrawerProps {
   excludeServices?: string[];
 }
 
-export const TransactionSequenceDrawer: React.FC<TransactionSequenceDrawerProps> = ({
+export const CallChainSequenceDrawer: React.FC<CallChainSequenceDrawerProps> = ({
   open,
   onClose,
   sessionId,
@@ -37,7 +37,7 @@ export const TransactionSequenceDrawer: React.FC<TransactionSequenceDrawerProps>
   }, [open, hideNoise]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sequence, setSequence] = useState<TransactionSequenceDTO | null>(null);
+  const [sequence, setSequence] = useState<CallChainSequenceDTO | null>(null);
   const [selectedStep, setSelectedStep] = useState<SequenceStepDTO | null>(null);
 
   // 下方报文解剖面板默认收起，按需展开且支持拖拽调整高度
@@ -68,7 +68,7 @@ export const TransactionSequenceDrawer: React.FC<TransactionSequenceDrawerProps>
     setLoading(true);
     setError(null);
 
-    getTransactionSequence(sessionId, rootRecordId, replayTaskId, {
+    getCallChainSequence(sessionId, rootRecordId, replayTaskId, {
       hide_noise: localHideNoise,
       exclude_services: excludeServices,
     })
@@ -105,7 +105,7 @@ export const TransactionSequenceDrawer: React.FC<TransactionSequenceDrawerProps>
     let isMounted = true;
     setAnatomyLoading(true);
 
-    getTrafficRecordAnatomy(targetRecordId, sessionId)
+    getRpcRecordAnatomy(targetRecordId, sessionId)
       .then((dto) => {
         if (!isMounted) return;
         setAnatomyData(dto);
@@ -167,7 +167,7 @@ export const TransactionSequenceDrawer: React.FC<TransactionSequenceDrawerProps>
   };
 
   const handleRedecode = async (recordId: string) => {
-    const updated = await redecodeTrafficRecord(recordId);
+    const updated = await redecodeRpcRecord(recordId);
     setAnatomyData(updated);
   };
 
@@ -175,7 +175,7 @@ export const TransactionSequenceDrawer: React.FC<TransactionSequenceDrawerProps>
     <Drawer
       open={open}
       onClose={onClose}
-      title={`全链路时序泳道与报文因果透视 (根事务 #${rootRecordId || ''})`}
+      title={`全链路时序泳道与报文因果透视 (根调用 #${rootRecordId || ''})`}
       width="min(1440px, 95vw)"
       bodyStyle={{ padding: 0, overflow: 'hidden' }}
       extra={

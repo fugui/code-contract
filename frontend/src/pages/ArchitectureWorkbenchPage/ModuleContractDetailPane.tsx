@@ -1226,7 +1226,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                             <span
                               className="code-badge code-badge--warning"
                               data-testid={`badge-service-noise-${svc.id}`}
-                              title="已标记为低关注/噪音服务：录制默认源头丢弃，事务分析默认隐藏"
+                              title="已标记为低关注/噪音服务：录制默认源头丢弃，调用链分析默认隐藏"
                             >
                               🔇 噪音/忽略
                             </span>
@@ -1372,7 +1372,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                                 title={
                                   svc.is_noise_service
                                     ? '取消低关注/噪音服务标记'
-                                    : '标记为低关注/噪音服务（录制默认源头丢弃，事务分析默认隐藏）'
+                                    : '标记为低关注/噪音服务（录制默认源头丢弃，调用链分析默认隐藏）'
                                 }
                                 onClick={() => void onToggleServiceNoise(svc)}
                               >
@@ -1499,7 +1499,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                               <span
                                 className="code-badge code-badge--primary"
                                 data-testid={`badge-dispatch-dep-${dep.id}`}
-                                title="泛化契约 DISPATCH 依赖：按运行期流量头动态路由至具体实现模块"
+                                title="泛化契约 DISPATCH 依赖：按运行期调用头动态路由至具体实现模块"
                               >
                                 DISPATCH
                               </span>
@@ -1820,7 +1820,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
               onChange={(e) => setProvideForm({ ...provideForm, diff_ignore_paths: e.target.value })}
               placeholder="逗号分隔，如 header.timestamp, trace_id, meta[*].token"
             />
-            <span className="code-form-help">在流量双跑一致性比对时，该服务将默认忽略比对上述字段路径</span>
+            <span className="code-form-help">在调用双跑一致性比对时，该服务将默认忽略比对上述字段路径</span>
           </div>
 
           <div className="code-form-item">
@@ -1831,7 +1831,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                 onChange={(e) => setProvideForm({ ...provideForm, is_noise_service: e.target.checked })}
                 data-testid="provide-is-noise-checkbox"
               />
-              <span>标记为低关注/噪音服务（录制默认源头丢弃，事务分析默认隐藏）</span>
+              <span>标记为低关注/噪音服务（录制默认源头丢弃，调用链分析默认隐藏）</span>
             </label>
           </div>
 

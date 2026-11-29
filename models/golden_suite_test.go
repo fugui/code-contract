@@ -69,7 +69,7 @@ func TestGoldenSuiteModelsSchemaConstraintsAndDecoupling(t *testing.T) {
 		t.Fatalf("期望重复 Code 创建失败，实际成功了")
 	}
 
-	// 4. 创建完全自包含用例快照 (不依赖外部 traffic_records)
+	// 4. 创建完全自包含用例快照 (不依赖外部 rpc_records)
 	item1 := models.GoldenSuiteItem{
 		SuiteID:         gs.ID,
 		OrderNo:         1,

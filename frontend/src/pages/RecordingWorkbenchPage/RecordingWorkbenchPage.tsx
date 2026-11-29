@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { usePaginationState } from '@code/common';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
-import * as trafficApi from '../../api/traffic';
+import * as recordingApi from '../../api/recording';
 import * as agentApi from '../../api/agent';
 import type { RecordingSession, Process, Agent } from '../../types';
 import { ActiveRecordingBanner } from './ActiveRecordingBanner';
@@ -54,7 +54,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
       setLoading(true);
     }
     try {
-      const res = await trafficApi.listRecordingSessions({
+      const res = await recordingApi.listRecordingSessions({
         scope: urlScope ? (urlScope as 'SHARED' | 'PRIVATE') : undefined,
         search: urlSearch || undefined,
         page,
@@ -70,7 +70,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
         setActiveSession(rec);
       } else {
         // 如果当前页或当前筛选条件下未命中，查一次全量 RECORDING 批次同步横幅状态与帧数
-        const activeRes = await trafficApi.listRecordingSessions({
+        const activeRes = await recordingApi.listRecordingSessions({
           status: 'RECORDING',
           page_size: 1,
         });
@@ -142,7 +142,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
   const handleStopSession = async (sessionId: string) => {
     setStopping(true);
     try {
-      await trafficApi.stopRecordingSession(sessionId);
+      await recordingApi.stopRecordingSession(sessionId);
       toast.success('协同录制已停止，正在排空聚合并释放排他租约');
       void loadSessions();
     } catch (err) {
@@ -154,7 +154,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
 
   const handlePublishSession = async (sessionId: string) => {
     try {
-      await trafficApi.publishRecordingSession(sessionId);
+      await recordingApi.publishRecordingSession(sessionId);
       toast.success('私有素材已成功晋升为团队公共素材');
       void loadSessions();
     } catch (err) {
@@ -164,7 +164,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
 
   const handleDeleteSession = async (sessionId: string) => {
     try {
-      await trafficApi.deleteRecordingSession(sessionId);
+      await recordingApi.deleteRecordingSession(sessionId);
       toast.success('录制批次已彻底删除');
       void loadSessions();
     } catch (err) {
@@ -196,9 +196,9 @@ export const RecordingWorkbenchPage: React.FC = () => {
     <div className="code-workbench-page code-recording-workbench" data-testid="recording-workbench-page">
       <div className="code-workbench-header">
         <div className="code-workbench-title-group">
-          <h2 className="code-workbench-title">流量录制素材工作台</h2>
+          <h2 className="code-workbench-title">调用录制素材工作台</h2>
           <span className="code-workbench-subtitle">
-            管理全生命周期协同录制批次，下发 Agent 排他租约并沉淀公共/私有流量素材资产
+            管理全生命周期协同录制批次，下发 Agent 排他租约并沉淀公共/私有录制素材资产
           </span>
         </div>
 

@@ -11,7 +11,7 @@ import {
   type NeighborhoodDirection,
   type TopologyStatusFilter,
 } from '../../../types/topology_graph';
-import type { ConsistencyReportDTO, ConsistencyEdge } from '../../../types/traffic';
+import type { ConsistencyReportDTO, ConsistencyEdge } from '../../../types/recording';
 import { synthesizeOverlay } from '../model/overlay';
 import { scopeAndFilter } from '../model/subgraph';
 import { aggregateRollup } from '../model/rollup';

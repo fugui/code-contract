@@ -3,29 +3,29 @@ import { useSearchParams } from 'react-router-dom';
 import { Pagination, usePaginationState } from '@code/common';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
-import * as trafficApi from '../../api/traffic';
+import * as recordingApi from '../../api/recording';
 import * as agentApi from '../../api/agent';
 import type {
-  TrafficRecordSummary,
+  RpcRecordSummary,
   RecordingSession,
   Process,
   Agent,
   PacketAnatomyDrawerDTO,
-  TransactionTreeGroupDTO,
+  CallChainGroupDTO,
   EntityLifecycleChainDTO,
 } from '../../types';
 import { DebugSessionContextBar } from './DebugSessionContextBar';
-import { LiveTrafficFilterForm, type TrafficFilterValues } from './LiveTrafficFilterForm';
-import { TrafficRecordTable } from './TrafficRecordTable';
-import { TransactionCallTreeTable } from './TransactionCallTreeTable';
+import { LiveRpcFilterForm, type RpcFilterValues } from './LiveRpcFilterForm';
+import { RpcRecordTable } from './RpcRecordTable';
+import { CallChainTreeTable } from './CallChainTreeTable';
 import { EntityLifecycleFilterStrip } from './EntityLifecycleFilterStrip';
-import { TransactionSequenceDrawer } from './TransactionSequenceDrawer';
+import { CallChainSequenceDrawer } from './CallChainSequenceDrawer';
 import { SinglePacketReplayDrawer } from './SinglePacketReplayDrawer';
 import { GoldenCurateDrawer } from './GoldenCurateDrawer';
 import { PacketAnatomyDrawer } from '../../components/PacketAnatomyDrawer';
-import './TrafficDebugWorkbenchPage.css';
+import './CallChainWorkbenchPage.css';
 
-export const TrafficDebugWorkbenchPage: React.FC = () => {
+export const CallChainWorkbenchPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useModuleUser();
   const toast = useToast();
@@ -56,9 +56,9 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
   const [isPaused, setIsPaused] = useState<boolean>(false);
 
   // 树表与平铺表数据
-  const [treeGroups, setTreeGroups] = useState<TransactionTreeGroupDTO[]>([]);
+  const [treeGroups, setTreeGroups] = useState<CallChainGroupDTO[]>([]);
   const [entityChains, setEntityChains] = useState<EntityLifecycleChainDTO[]>([]);
-  const [records, setRecords] = useState<TrafficRecordSummary[]>([]);
+  const [records, setRecords] = useState<RpcRecordSummary[]>([]);
   const [totalRecords, setTotalRecords] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
 
@@ -66,7 +66,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
   const [allAgents, setAllAgents] = useState<Agent[]>([]);
 
   // 筛选器状态
-  const [filters, setFilters] = useState<TrafficFilterValues>({
+  const [filters, setFilters] = useState<RpcFilterValues>({
     trace_id: urlTraceId || undefined,
   });
 
@@ -79,21 +79,21 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
   const [anatomyDrawerOpen, setAnatomyDrawerOpen] = useState(false);
   const [anatomyData, setAnatomyData] = useState<PacketAnatomyDrawerDTO | null>(null);
   const [loadingAnatomy, setLoadingAnatomy] = useState(false);
-  const [selectedRecordForAnatomy, setSelectedRecordForAnatomy] = useState<TrafficRecordSummary | null>(null);
+  const [selectedRecordForAnatomy, setSelectedRecordForAnatomy] = useState<RpcRecordSummary | null>(null);
 
   const [singleReplayDrawerOpen, setSingleReplayDrawerOpen] = useState(false);
-  const [recordForReplay, setRecordForReplay] = useState<TrafficRecordSummary | null>(null);
+  const [recordForReplay, setRecordForReplay] = useState<RpcRecordSummary | null>(null);
 
   // 黄金契约沉淀抽屉
   const [curateDrawerOpen, setCurateDrawerOpen] = useState(false);
-  const [recordForCurate, setRecordForCurate] = useState<TrafficRecordSummary | null>(null);
+  const [recordForCurate, setRecordForCurate] = useState<RpcRecordSummary | null>(null);
   const [curateRelatedIds, setCurateRelatedIds] = useState<number[]>([]);
 
   // 1. 初始化拉取录制批次
   useEffect(() => {
     void (async () => {
       try {
-        const res = await trafficApi.listRecordingSessions({ page_size: 100 });
+        const res = await recordingApi.listRecordingSessions({ page_size: 100 });
         const items = res.items ?? [];
         setSessions(items);
         if (items.length > 0 && !urlSessionId) {
@@ -128,7 +128,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
 
     try {
       if (viewMode === 'tree') {
-        const res = await trafficApi.getTransactionTrees(selectedSessionId, {
+        const res = await recordingApi.listCallChains(selectedSessionId, {
           direction: filters.direction,
           exchange_type: filters.exchange_type,
           service_name: filters.service_name,
@@ -149,7 +149,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
         setEntityChains(res.entity_chains ?? []);
         setHiddenNoiseCount(res.hidden_noise_count ?? 0);
       } else {
-        const res = await trafficApi.listTrafficRecords({
+        const res = await recordingApi.listRpcRecords({
           session_id: selectedSessionId,
           direction: filters.direction,
           exchange_type: filters.exchange_type,
@@ -171,7 +171,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
         setHiddenNoiseCount(res.hidden_noise_count ?? 0);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '检索流量数据失败');
+      toast.error(err instanceof Error ? err.message : '检索 RPC 记录数据失败');
     } finally {
       setLoading(false);
     }
@@ -190,7 +190,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
     if (!selectedSessionId || sessionRefreshInFlightRef.current) return;
     sessionRefreshInFlightRef.current = true;
     try {
-      const fresh = await trafficApi.getRecordingSession(selectedSessionId);
+      const fresh = await recordingApi.getRecordingSession(selectedSessionId);
       setSessions((prev) => {
         const idx = prev.findIndex((s) => String(s.id) === String(fresh.id));
         if (idx < 0) return prev;
@@ -259,7 +259,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
     });
   };
 
-  const handleFilterChange = (updates: Partial<TrafficFilterValues>) => {
+  const handleFilterChange = (updates: Partial<RpcFilterValues>) => {
     setFilters((prev) => ({ ...prev, ...updates }));
     setPage(1);
   };
@@ -305,7 +305,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
     const trimmed = serviceName.trim();
     if (!trimmed) return;
     try {
-      await trafficApi.appendGlobalNoiseRule(trimmed);
+      await recordingApi.appendGlobalNoiseRule(trimmed);
       setHideNoise(true);
       setPage(1);
       toast.success(`已将 [${trimmed}] 加入全局噪音名单`);
@@ -315,12 +315,12 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
     }
   };
 
-  const handleOpenAnatomy = async (record: TrafficRecordSummary) => {
+  const handleOpenAnatomy = async (record: RpcRecordSummary) => {
     setSelectedRecordForAnatomy(record);
     setAnatomyDrawerOpen(true);
     setLoadingAnatomy(true);
     try {
-      const data = await trafficApi.getTrafficRecordAnatomy(record.id, record.session_id);
+      const data = await recordingApi.getRpcRecordAnatomy(record.id, record.session_id);
       setAnatomyData(data);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '获取报文四段解剖失败');
@@ -329,12 +329,12 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
     }
   };
 
-  const handleOpenSingleReplay = (record: TrafficRecordSummary) => {
+  const handleOpenSingleReplay = (record: RpcRecordSummary) => {
     setRecordForReplay(record);
     setSingleReplayDrawerOpen(true);
   };
 
-  const handleOpenCurate = (record: TrafficRecordSummary, relatedIds: number[]) => {
+  const handleOpenCurate = (record: RpcRecordSummary, relatedIds: number[]) => {
     setRecordForCurate(record);
     setCurateRelatedIds(relatedIds);
     setCurateDrawerOpen(true);
@@ -353,12 +353,12 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
   };
 
   return (
-    <div className="code-workbench-page code-traffic-debug-workbench" data-testid="traffic-debug-workbench-page">
+    <div className="code-workbench-page code-call-chain-workbench" data-testid="call-chain-workbench-page">
       <div className="code-workbench-header">
         <div className="code-workbench-title-group">
-          <h2 className="code-workbench-title">独立流量调试工作台</h2>
+          <h2 className="code-workbench-title">调用链分析台</h2>
           <span className="code-workbench-subtitle">
-            基于 DOTR 权威因果构建报文时序树与甘特瀑布，贯通参数血缘与实体生命线，支持时序泳道透视与事务闭包重放
+            基于 DOTR 权威因果构建报文时序树与甘特瀑布，贯通参数血缘与实体生命线，支持时序泳道透视与调用链闭包重放
           </span>
         </div>
       </div>
@@ -391,7 +391,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
 
       {/* 报文检索多维过滤栏 (含 has_error) */}
       <div className="code-mt-sm">
-        <LiveTrafficFilterForm
+        <LiveRpcFilterForm
           filters={filters}
           onChange={handleFilterChange}
           onReset={handleFilterReset}
@@ -431,10 +431,10 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
         </div>
       )}
 
-      {/* 主表格：根据 viewMode 默认展示事务调用树或时序平铺 */}
+      {/* 主表格：根据 viewMode 默认展示调用树或时序平铺 */}
       <div className="code-mt-sm">
         {viewMode === 'tree' ? (
-          <TransactionCallTreeTable
+          <CallChainTreeTable
             groups={treeGroups}
             loading={loading}
             onSelectRecordForAnatomy={(r) => void handleOpenAnatomy(r)}
@@ -447,7 +447,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
             onAddGlobalNoiseRule={(svc) => void handleAddGlobalNoiseRule(svc)}
           />
         ) : (
-          <TrafficRecordTable
+          <RpcRecordTable
             records={records}
             onSelectRecord={(r) => void handleOpenAnatomy(r)}
             selectedRecordId={selectedRecordForAnatomy?.id}
@@ -471,7 +471,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
       </div>
 
       {/* 全链路交互式时序泳道抽屉 (双栏联动) */}
-      <TransactionSequenceDrawer
+      <CallChainSequenceDrawer
         open={sequenceDrawerOpen}
         onClose={() => setSequenceDrawerOpen(false)}
         sessionId={selectedSessionId}
@@ -489,7 +489,7 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
         loading={loadingAnatomy}
         onRedecode={async (recId) => {
           try {
-            const redecoded = await trafficApi.redecodeTrafficRecord(recId);
+            const redecoded = await recordingApi.redecodeRpcRecord(recId);
             setAnatomyData(redecoded);
             toast.success('报文已按最新生效 Proto 重新解码');
           } catch (err) {
@@ -513,13 +513,13 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
               }}
               data-testid="btn-drawer-single-replay"
             >
-              事务闭包重放 &rarr;
+              调用链闭包重放 &rarr;
             </button>
           ) : null
         }
       />
 
-      {/* 事务闭包重放调试抽屉 */}
+      {/* 调用链闭包重放调试抽屉 */}
       <SinglePacketReplayDrawer
         open={singleReplayDrawerOpen}
         onClose={() => setSingleReplayDrawerOpen(false)}
@@ -543,4 +543,4 @@ export const TrafficDebugWorkbenchPage: React.FC = () => {
   );
 };
 
-export default TrafficDebugWorkbenchPage;
+export default CallChainWorkbenchPage;

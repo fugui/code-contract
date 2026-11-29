@@ -519,7 +519,7 @@ func (d *DRTUprobeDriver) ProcessEvent(evt DRTUprobeEvent, sink FrameSink) error
 	env := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: evt.SessionID,
 		ProcessID:       evt.ProcessID,
 		CapturedPID:     evt.PID,

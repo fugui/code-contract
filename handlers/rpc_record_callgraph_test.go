@@ -13,8 +13,8 @@ import (
 	"gorm.io/datatypes"
 )
 
-// T-M13-08: 报文因果树、按根事务不割裂分页与时序泳道闭包 API 集成测试
-func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
+// T-M13-08: 报文因果树、按根调用不割裂分页与时序泳道闭包 API 集成测试
+func TestRpcRecordCallGraph_Endpoints_Integration(t *testing.T) {
 	r, db := setupRouterAndDB(t)
 
 	alice := createTestUserInDB(t, db, "alice_cg_int", "operator")
@@ -49,7 +49,7 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 	pldLock := []byte(`{"req":{"sku_id":"SKU_888"},"rsp":{"lock_id":"LK_77","code":0}}`)
 	pldRelease := []byte(`{"req":{"lock_id":"LK_77"},"rsp":{"code":0}}`)
 
-	recRoot := models.TrafficRecord{
+	recRoot := models.RpcRecord{
 		SessionID:       session.ID,
 		SeqNo:           1,
 		ProcessID:       10,
@@ -71,7 +71,7 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 		IsReplayable:    true,
 		CreatedAt:       time.Now(),
 	}
-	recChild1 := models.TrafficRecord{
+	recChild1 := models.RpcRecord{
 		SessionID:       session.ID,
 		SeqNo:           2,
 		ProcessID:       10,
@@ -94,7 +94,7 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 		IsReplayable:    false,
 		CreatedAt:       time.Now(),
 	}
-	recChild2 := models.TrafficRecord{
+	recChild2 := models.RpcRecord{
 		SessionID:       session.ID,
 		SeqNo:           3,
 		ProcessID:       10,
@@ -129,22 +129,22 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 	}
 
 	// -------------------------------------------------------------------------
-	// 1. GET /api/traffic-records 发起序与水合验证
+	// 1. GET /api/rpc-records 发起序与水合验证
 	// -------------------------------------------------------------------------
 	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records?session_id=%d&sort_dir=asc", session.ID), nil)
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records?session_id=%d&sort_dir=asc", session.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+aliceToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("GET /api/traffic-records failed: %d %s", w.Code, w.Body.String())
+		t.Fatalf("GET /api/rpc-records failed: %d %s", w.Code, w.Body.String())
 	}
 
 	var listResp struct {
-		Items []callgraph.TrafficRecordSummary `json:"items"`
-		Total int64                            `json:"total"`
+		Items []callgraph.RpcRecordSummary `json:"items"`
+		Total int64                        `json:"total"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
-		t.Fatalf("反序列化流量列表响应失败: %v", err)
+		t.Fatalf("反序列化 RPC 记录列表响应失败: %v", err)
 	}
 	if listResp.Total != 3 || len(listResp.Items) != 3 {
 		t.Fatalf("预期 3 条记录，实际返回 total=%d, items=%d", listResp.Total, len(listResp.Items))
@@ -162,26 +162,26 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 	}
 
 	// -------------------------------------------------------------------------
-	// 2. GET /api/recording-sessions/:id/transactions 按根事务分页与祖先链保留
+	// 2. GET /api/recording-sessions/:id/call-chains 按根调用分页与祖先链保留
 	// -------------------------------------------------------------------------
 	w = httptest.NewRecorder()
-	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/transactions?page=1&page_size=25", session.ID), nil)
+	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains?page=1&page_size=25", session.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+aliceToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("GET /transactions failed: %d %s", w.Code, w.Body.String())
+		t.Fatalf("GET /call-chains failed: %d %s", w.Code, w.Body.String())
 	}
 
 	var txResp struct {
-		Items        []callgraph.TransactionTreeGroupDTO `json:"items"`
+		Items        []callgraph.CallChainGroupDTO       `json:"items"`
 		Total        int                                 `json:"total"`
 		EntityChains []callgraph.EntityLifecycleChainDTO `json:"entity_chains"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &txResp); err != nil {
-		t.Fatalf("反序列化 /transactions 失败: %v", err)
+		t.Fatalf("反序列化 /call-chains 失败: %v", err)
 	}
 	if txResp.Total != 1 || len(txResp.Items) != 1 {
-		t.Fatalf("预期 1 组根事务，实际 total=%d, items=%d", txResp.Total, len(txResp.Items))
+		t.Fatalf("预期 1 组根调用，实际 total=%d, items=%d", txResp.Total, len(txResp.Items))
 	}
 	grp := txResp.Items[0]
 	if grp.RootRecordID != fmt.Sprintf("%d", recRoot.ID) {
@@ -193,15 +193,15 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 
 	// 过滤深层子方法 LockStock，断言保留父根行且子行 matched_filter=true
 	w = httptest.NewRecorder()
-	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/transactions?operation=LockStock", session.ID), nil)
+	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains?operation=LockStock", session.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+aliceToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("GET /transactions?operation=LockStock failed: %d %s", w.Code, w.Body.String())
+		t.Fatalf("GET /call-chains?operation=LockStock failed: %d %s", w.Code, w.Body.String())
 	}
 	var filterResp struct {
-		Items []callgraph.TransactionTreeGroupDTO `json:"items"`
-		Total int                                 `json:"total"`
+		Items []callgraph.CallChainGroupDTO `json:"items"`
+		Total int                           `json:"total"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &filterResp)
 	if filterResp.Total != 1 {
@@ -212,16 +212,16 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 	}
 
 	// -------------------------------------------------------------------------
-	// 3. GET /api/recording-sessions/:id/transactions/:rootRecordId/sequence 时序泳道
+	// 3. GET /api/recording-sessions/:id/call-chains/:rootRecordId/sequence 时序泳道
 	// -------------------------------------------------------------------------
 	w = httptest.NewRecorder()
-	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/transactions/%d/sequence", session.ID, recRoot.ID), nil)
+	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains/%d/sequence", session.ID, recRoot.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+aliceToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /sequence failed: %d %s", w.Code, w.Body.String())
 	}
-	var seqResp callgraph.TransactionSequenceDTO
+	var seqResp callgraph.CallChainSequenceDTO
 	if err := json.Unmarshal(w.Body.Bytes(), &seqResp); err != nil {
 		t.Fatalf("反序列化 /sequence 失败: %v", err)
 	}
@@ -237,10 +237,10 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 	}
 
 	// -------------------------------------------------------------------------
-	// 4. GET /api/traffic-records/:id/replay-closure 重放闭包预览
+	// 4. GET /api/rpc-records/:id/replay-closure 重放闭包预览
 	// -------------------------------------------------------------------------
 	w = httptest.NewRecorder()
-	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records/%d/replay-closure", recRoot.ID), nil)
+	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records/%d/replay-closure", recRoot.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+aliceToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -262,7 +262,7 @@ func TestTrafficCallGraph_Endpoints_Integration(t *testing.T) {
 }
 
 // T-M13-09: 公私域 Anti-IDOR 越权拦截安全测试
-func TestTrafficCallGraph_AntiIDOR_Security(t *testing.T) {
+func TestRpcRecordCallGraph_AntiIDOR_Security(t *testing.T) {
 	r, db := setupRouterAndDB(t)
 
 	alice := createTestUserInDB(t, db, "alice_idor", "operator")
@@ -287,7 +287,7 @@ func TestTrafficCallGraph_AntiIDOR_Security(t *testing.T) {
 		t.Fatalf("创建私有批次失败: %v", err)
 	}
 
-	recPriv := models.TrafficRecord{
+	recPriv := models.RpcRecord{
 		SessionID:       privSession.ID,
 		SeqNo:           1,
 		ProcessID:       10,
@@ -306,10 +306,10 @@ func TestTrafficCallGraph_AntiIDOR_Security(t *testing.T) {
 	}
 
 	// 2. Bob 尝试横向越权访问 Alice 的 PRIVATE 批次
-	// a. GET /api/recording-sessions/:id/transactions
+	// a. GET /api/recording-sessions/:id/call-chains
 	{
 		w := httptest.NewRecorder()
-		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/transactions", privSession.ID), nil)
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains", privSession.ID), nil)
 		req.Header.Set("Authorization", "Bearer "+bobToken)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -317,10 +317,10 @@ func TestTrafficCallGraph_AntiIDOR_Security(t *testing.T) {
 		}
 	}
 
-	// b. GET /api/recording-sessions/:id/transactions/:rootRecordId/sequence
+	// b. GET /api/recording-sessions/:id/call-chains/:rootRecordId/sequence
 	{
 		w := httptest.NewRecorder()
-		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/transactions/%d/sequence", privSession.ID, recPriv.ID), nil)
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains/%d/sequence", privSession.ID, recPriv.ID), nil)
 		req.Header.Set("Authorization", "Bearer "+bobToken)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -328,10 +328,10 @@ func TestTrafficCallGraph_AntiIDOR_Security(t *testing.T) {
 		}
 	}
 
-	// c. GET /api/traffic-records/:id/replay-closure
+	// c. GET /api/rpc-records/:id/replay-closure
 	{
 		w := httptest.NewRecorder()
-		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records/%d/replay-closure", recPriv.ID), nil)
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records/%d/replay-closure", recPriv.ID), nil)
 		req.Header.Set("Authorization", "Bearer "+bobToken)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -353,7 +353,7 @@ func TestTrafficCallGraph_AntiIDOR_Security(t *testing.T) {
 	if err := db.Create(&pubSession).Error; err != nil {
 		t.Fatalf("创建公开批次失败: %v", err)
 	}
-	recPub := models.TrafficRecord{
+	recPub := models.RpcRecord{
 		SessionID:       pubSession.ID,
 		SeqNo:           1,
 		ProcessID:       10,
@@ -401,7 +401,7 @@ func TestTrafficCallGraph_AntiIDOR_Security(t *testing.T) {
 	// Bob 访问公开批次 sequence，但附带 Alice 的私有 taskID
 	{
 		w := httptest.NewRecorder()
-		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/transactions/%d/sequence?replay_task_id=%d", pubSession.ID, recPub.ID, taskAlice.ID), nil)
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains/%d/sequence?replay_task_id=%d", pubSession.ID, recPub.ID, taskAlice.ID), nil)
 		req.Header.Set("Authorization", "Bearer "+bobToken)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {

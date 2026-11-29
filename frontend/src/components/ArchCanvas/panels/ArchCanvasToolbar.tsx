@@ -394,7 +394,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
               onChange={(e) => onSelectSession(e.target.value || null)}
               className="code-arch-toolbar__select code-arch-toolbar__select--compact"
               data-testid="session-overlay-select"
-              title="挂载流量比对录制批次"
+              title="挂载调用比对录制批次"
             >
               <option value="">纯设计态 (未挂录制)</option>
               {sessions.map((s) => (

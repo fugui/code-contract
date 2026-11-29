@@ -1,19 +1,19 @@
 import React from 'react';
-import type { TrafficRecordSummary } from '../../types';
+import type { RpcRecordSummary } from '../../types';
 import { resolveTopologyEndpoints } from './topologyUtils';
 
-export interface TrafficRecordTableProps {
-  records: TrafficRecordSummary[];
-  onSelectRecord: (record: TrafficRecordSummary) => void;
+export interface RpcRecordTableProps {
+  records: RpcRecordSummary[];
+  onSelectRecord: (record: RpcRecordSummary) => void;
   selectedRecordId?: string;
-  onSinglePacketReplay?: (record: TrafficRecordSummary) => void;
+  onSinglePacketReplay?: (record: RpcRecordSummary) => void;
   loading?: boolean;
   isAdmin?: boolean;
   onMuteServiceInView?: (serviceName: string) => void;
   onAddGlobalNoiseRule?: (serviceName: string) => void;
 }
 
-export const TrafficRecordTable: React.FC<TrafficRecordTableProps> = ({
+export const RpcRecordTable: React.FC<RpcRecordTableProps> = ({
   records,
   onSelectRecord,
   selectedRecordId,
@@ -24,7 +24,7 @@ export const TrafficRecordTable: React.FC<TrafficRecordTableProps> = ({
   onAddGlobalNoiseRule,
 }) => {
   return (
-    <div className="code-table-wrapper" data-testid="traffic-record-table">
+    <div className="code-table-wrapper" data-testid="rpc-record-table">
       {loading ? (
         <div className="code-tpl-loading-screen">正在检索报文流水记录...</div>
       ) : (
@@ -46,7 +46,7 @@ export const TrafficRecordTable: React.FC<TrafficRecordTableProps> = ({
             {records.length === 0 ? (
               <tr>
                 <td colSpan={9} className="code-table-empty">
-                  当前批次与筛选条件下暂无归档流量记录
+                  当前批次与筛选条件下暂无归档RPC 记录
                 </td>
               </tr>
             ) : (
@@ -61,7 +61,7 @@ export const TrafficRecordTable: React.FC<TrafficRecordTableProps> = ({
                     key={r.id}
                     className={`code-table-row-clickable ${isSelected ? 'code-table-row--selected' : ''}`}
                     onClick={() => onSelectRecord(r)}
-                    data-testid={`traffic-row-${r.id}`}
+                    data-testid={`rpc-row-${r.id}`}
                   >
                     <td className="code-font-mono" style={{ color: 'var(--color-text-secondary, #64748b)' }}>
                       {`#${r.seq_no ?? '-'}`}
@@ -178,7 +178,7 @@ export const TrafficRecordTable: React.FC<TrafficRecordTableProps> = ({
                             }}
                             data-testid={`btn-single-replay-${r.id}`}
                           >
-                            事务重放
+                            调用链重放
                           </button>
                         )}
                         {onMuteServiceInView && r.service_name && (
@@ -220,4 +220,4 @@ export const TrafficRecordTable: React.FC<TrafficRecordTableProps> = ({
   );
 };
 
-export default TrafficRecordTable;
+export default RpcRecordTable;

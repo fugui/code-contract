@@ -19,16 +19,16 @@ type StitchedHopResult struct {
 
 // StitchCrossHops 对会话内的一批记录进行跨进程跨跳缝合 (P1.EGRESS ⇔ P2.INGRESS)
 func StitchCrossHops(
-	records []models.TrafficRecord,
-	hydratedMap map[uint64]*TrafficRecordSummary,
-) (map[uint64]*TrafficRecordSummary, map[uint64]int64, map[uint64]string, map[uint64]bool) {
-	stitchedIngressMap := make(map[uint64]*TrafficRecordSummary) // egressID -> stitched Ingress summary
-	netHopMap := make(map[uint64]int64)                          // egressID -> net_hop_us
-	confidenceMap := make(map[uint64]string)                     // egressID -> confidence
-	consumedIngressIDs := make(map[uint64]bool)                  // ingressID -> true
+	records []models.RpcRecord,
+	hydratedMap map[uint64]*RpcRecordSummary,
+) (map[uint64]*RpcRecordSummary, map[uint64]int64, map[uint64]string, map[uint64]bool) {
+	stitchedIngressMap := make(map[uint64]*RpcRecordSummary) // egressID -> stitched Ingress summary
+	netHopMap := make(map[uint64]int64)                      // egressID -> net_hop_us
+	confidenceMap := make(map[uint64]string)                 // egressID -> confidence
+	consumedIngressIDs := make(map[uint64]bool)              // ingressID -> true
 
-	var egresses []models.TrafficRecord
-	var ingresses []models.TrafficRecord
+	var egresses []models.RpcRecord
+	var ingresses []models.RpcRecord
 
 	for _, r := range records {
 		if r.Direction == "EGRESS" {

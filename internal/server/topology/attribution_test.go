@@ -226,13 +226,13 @@ func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.
 		t.Fatalf("create session: %v", err)
 	}
 
-	// 创建流量分区并写入 5 条测试记录
+	// 创建 RPC 记录分区并写入 5 条测试记录
 	pm := &models.PartitionManager{}
 	if _, err := pm.EnsureDailyPartition(db, now); err != nil {
 		t.Fatalf("EnsureDailyPartition: %v", err)
 	}
-	recBase := func(seq int64, procID uint64, dir, svc, op, srcAddr, dstAddr string, raw []byte) models.TrafficRecord {
-		return models.TrafficRecord{
+	recBase := func(seq int64, procID uint64, dir, svc, op, srcAddr, dstAddr string, raw []byte) models.RpcRecord {
+		return models.RpcRecord{
 			CreatedAt:       now,
 			SessionID:       sess.ID,
 			SeqNo:           seq,
@@ -255,16 +255,16 @@ func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.
 		}
 	}
 
-	recs := []models.TrafficRecord{
-		recBase(1, procCaller.ID, models.TrafficDirEgress, "SnapSvc-SnapSvc", "CreateOrder", "10.1.0.1:50001", "10.1.0.1:21001", rawReq),
-		recBase(2, procCaller.ID, models.TrafficDirEgress, "stage1.v1.EndpointSvc", "Ping", "10.1.0.1:50002", "10.2.0.1:21002", nil),
-		recBase(3, procCaller.ID, models.TrafficDirEgress, "stage1.v1.SharedUniqueSvc", "Check", "10.1.0.1:50003", "10.88.88.88:9999", nil),
-		recBase(4, procCaller.ID, models.TrafficDirEgress, "stage1.v1.AmbiguousSvc", "Do", "10.1.0.1:50004", "10.99.99.99:9999", nil),
-		recBase(5, procTier1.ID, models.TrafficDirIngress, "SnapSvc-SnapSvc", "CreateOrder", "10.1.0.1:50001", "10.1.0.1:21001", nil),
+	recs := []models.RpcRecord{
+		recBase(1, procCaller.ID, models.RpcDirEgress, "SnapSvc-SnapSvc", "CreateOrder", "10.1.0.1:50001", "10.1.0.1:21001", rawReq),
+		recBase(2, procCaller.ID, models.RpcDirEgress, "stage1.v1.EndpointSvc", "Ping", "10.1.0.1:50002", "10.2.0.1:21002", nil),
+		recBase(3, procCaller.ID, models.RpcDirEgress, "stage1.v1.SharedUniqueSvc", "Check", "10.1.0.1:50003", "10.88.88.88:9999", nil),
+		recBase(4, procCaller.ID, models.RpcDirEgress, "stage1.v1.AmbiguousSvc", "Do", "10.1.0.1:50004", "10.99.99.99:9999", nil),
+		recBase(5, procTier1.ID, models.RpcDirIngress, "SnapSvc-SnapSvc", "CreateOrder", "10.1.0.1:50001", "10.1.0.1:21001", nil),
 	}
 	for i := range recs {
 		if err := db.Create(&recs[i]).Error; err != nil {
-			t.Fatalf("create traffic record %d: %v", i+1, err)
+			t.Fatalf("create rpc record %d: %v", i+1, err)
 		}
 	}
 
@@ -273,7 +273,7 @@ func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.
 		t.Fatalf("OfflineBatchAttributionWithDecoder failed: %v", err)
 	}
 
-	var out []models.TrafficRecord
+	var out []models.RpcRecord
 	if err := db.Where("session_id = ?", sess.ID).Order("seq_no ASC").Find(&out).Error; err != nil {
 		t.Fatalf("reload records failed: %v", err)
 	}

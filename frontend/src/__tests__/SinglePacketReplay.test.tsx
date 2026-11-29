@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import type { TrafficRecordSummary, Process, Agent, ReplayItem } from '../types';
-import { SinglePacketReplayContent } from '../pages/TrafficDebugWorkbenchPage/SinglePacketReplayDrawer';
+import type { RpcRecordSummary, Process, Agent, ReplayItem } from '../types';
+import { SinglePacketReplayContent } from '../pages/CallChainWorkbenchPage/SinglePacketReplayDrawer';
 import {
   HeaderAssertionCard,
   ProtoFieldDiffTable,
@@ -10,7 +10,7 @@ import {
 
 export function testSinglePacketReplay_IsomorphicFilterAndInlineDiff(): void {
   // 1. 构造报文数据：1 条可重放入站报文 (INGRESS) + 1 条出站报文 (EGRESS)
-  const ingressRecord: TrafficRecordSummary = {
+  const ingressRecord: RpcRecordSummary = {
     id: 'rec-ingress-01',
     session_id: 'sess-01',
     process_id: 'p-source-01',
@@ -29,7 +29,7 @@ export function testSinglePacketReplay_IsomorphicFilterAndInlineDiff(): void {
     captured_at: '2026-11-01T08:00:00Z',
   };
 
-  const egressRecord: TrafficRecordSummary = {
+  const egressRecord: RpcRecordSummary = {
     id: 'rec-egress-02',
     session_id: 'sess-01',
     process_id: 'p-source-01',
@@ -193,7 +193,7 @@ export function testSinglePacketReplay_IsomorphicFilterAndInlineDiff(): void {
 }
 
 export function testSinglePacketReplay_ArchProcessMatchingAndStrategy(): void {
-  const ingressRecord: TrafficRecordSummary = {
+  const ingressRecord: RpcRecordSummary = {
     id: 'rec-arch-01',
     session_id: 'sess-02',
     process_id: 'p-old-src',

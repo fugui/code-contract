@@ -577,15 +577,15 @@ func renderMarkdownReport(
 	host string,
 ) string {
 	var sb strings.Builder
-	debugURL := fmt.Sprintf("http://%s/contract/debug?replay_task_id=%d", host, task.ID)
+	callChainURL := fmt.Sprintf("http://%s/contract/call-chains?replay_task_id=%d", host, task.ID)
 
 	switch gateStatus {
 	case "PASSED":
 		sb.WriteString("### 🛡️ Code-Contract 契约门禁报告: ✅ 通过 (PASSED)\n")
 		sb.WriteString(fmt.Sprintf("- **被测标准进程**: `%s` (ID: %d) | **验证环境**: `%s` | **黄金套件**: `%s`\n", archProc.Code, archProc.ID, agent.Name, suite.Name))
 		sb.WriteString("- **架构一致性核验**: ✅ 0 Violation（实测出站依赖边全部合规报备）\n")
-		sb.WriteString(fmt.Sprintf("- **黄金契约回归**: ✅ 全部 %d 笔事务回归通过 (0 Breaking Diff)\n", task.TotalRequests))
-		sb.WriteString(fmt.Sprintf("> 🔗 [点击直达 Code-Contract 事务分析台查看详情](%s)\n", debugURL))
+		sb.WriteString(fmt.Sprintf("- **黄金契约回归**: ✅ 全部 %d 次调用回归通过 (0 Breaking Diff)\n", task.TotalRequests))
+		sb.WriteString(fmt.Sprintf("> 🔗 [点击直达 Code-Contract 调用链分析台查看详情](%s)\n", callChainURL))
 
 	case "GATED_VIOLATION":
 		sb.WriteString("### 🛡️ Code-Contract 契约门禁报告: ❌ 阻断 (GATED_VIOLATION)\n")
@@ -598,13 +598,13 @@ func renderMarkdownReport(
 				v.ServiceName, v.Operation, v.DstAddr, v.CallCount, v.MatchStatus, v.Reason))
 		}
 		sb.WriteString(fmt.Sprintf("- **黄金契约回归**: ⚠️ 因第一关架构漂移违规已被直接强阻断\n"))
-		sb.WriteString(fmt.Sprintf("> 🔗 [点击直达 Code-Contract 事务分析台排查根因](%s)\n", debugURL))
+		sb.WriteString(fmt.Sprintf("> 🔗 [点击直达 Code-Contract 调用链分析台排查根因](%s)\n", callChainURL))
 
 	case "GATED_BREAKING_DIFF":
 		sb.WriteString("### 🛡️ Code-Contract 契约门禁报告: ❌ 阻断 (GATED_BREAKING_DIFF)\n")
 		sb.WriteString(fmt.Sprintf("- **被测标准进程**: `%s` (ID: %d) | **验证环境**: `%s` | **黄金套件**: `%s`\n", archProc.Code, archProc.ID, agent.Name, suite.Name))
 		sb.WriteString("- **架构一致性核验**: ✅ 0 Violation（实测出站依赖边全部合规）\n")
-		sb.WriteString(fmt.Sprintf("- **黄金契约回归**: ❌ %d / %d 笔事务发生破坏性变更\n", len(failedItems), task.TotalRequests))
+		sb.WriteString(fmt.Sprintf("- **黄金契约回归**: ❌ %d / %d 次调用发生破坏性变更\n", len(failedItems), task.TotalRequests))
 		sb.WriteString("  | 接口契约 | 字段路径 | 基线期望值 | 实测返回值 |\n")
 		sb.WriteString("  | :--- | :--- | :--- | :--- |\n")
 		for _, item := range failedItems {
@@ -618,7 +618,7 @@ func renderMarkdownReport(
 					item.ServiceName, item.Operation, item.BaselineStatus, item.ActualStatus))
 			}
 		}
-		sb.WriteString(fmt.Sprintf("> 🔗 [点击直达 Code-Contract 事务分析台排查根因](%s)\n", debugURL))
+		sb.WriteString(fmt.Sprintf("> 🔗 [点击直达 Code-Contract 调用链分析台排查根因](%s)\n", callChainURL))
 	}
 
 	return sb.String()

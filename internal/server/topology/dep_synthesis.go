@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	RecommendSourceSingleModule  = "SINGLE_MODULE"
-	RecommendSourceStage2Traffic = "STAGE2_TRAFFIC"
+	RecommendSourceSingleModule = "SINGLE_MODULE"
+	RecommendSourceStage2Rpc    = "STAGE2_RPC"
 
 	DecisionApprove   = "APPROVE"
 	DecisionIgnore    = "IGNORE"
@@ -191,9 +191,9 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB) ([]DepSug
 			sug.RecommendedConsumerModuleID = &idCopy
 			sug.RecommendationSource = RecommendSourceSingleModule
 		} else {
-			if recID := findStage2TrafficRecommendedModule(ctx, db, pd.Service, candIDs); recID != nil {
+			if recID := findStage2RpcRecommendedModule(ctx, db, pd.Service, candIDs); recID != nil {
 				sug.RecommendedConsumerModuleID = recID
-				sug.RecommendationSource = RecommendSourceStage2Traffic
+				sug.RecommendationSource = RecommendSourceStage2Rpc
 			}
 		}
 
@@ -209,8 +209,8 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB) ([]DepSug
 	return out, nil
 }
 
-// findStage2TrafficRecommendedModule 从权威 SHARED 会话最近 Stage 2 EGRESS 归因流量中统计候选源模块频次最高者
-func findStage2TrafficRecommendedModule(ctx context.Context, db *gorm.DB, svc *models.ModuleService, candIDs []uint64) *uint64 {
+// findStage2RpcRecommendedModule 从权威 SHARED 会话最近 Stage 2 EGRESS 归因调用中统计候选源模块频次最高者
+func findStage2RpcRecommendedModule(ctx context.Context, db *gorm.DB, svc *models.ModuleService, candIDs []uint64) *uint64 {
 	if svc == nil || len(candIDs) == 0 {
 		return nil
 	}
@@ -237,11 +237,11 @@ func findStage2TrafficRecommendedModule(ctx context.Context, db *gorm.DB, svc *m
 	}
 	var hits []hitRow
 	err := db.WithContext(ctx).
-		Table("contract_traffic_records tr").
+		Table("contract_rpc_records tr").
 		Select("tr.src_module_id AS src_module_id, COUNT(*) AS hit_count").
 		Joins("JOIN contract_recording_sessions rs ON rs.id = tr.session_id").
 		Where("rs.scope = ? AND tr.direction = ? AND tr.service_name IN ? AND tr.src_module_id IN ?",
-			models.ScopeShared, models.TrafficDirEgress, svcNames, candIDs).
+			models.ScopeShared, models.RpcDirEgress, svcNames, candIDs).
 		Group("tr.src_module_id").
 		Order("hit_count DESC, tr.src_module_id ASC").
 		Limit(1).

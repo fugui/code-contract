@@ -27,7 +27,7 @@ export const RADAR_STATE_META: Record<RadarState, RadarStateMeta> = {
     label: '无契约在线',
     summary: '现网正在运行，但未匹配到已激活的 .pb 契约',
     detail:
-      '权威共享环境已观测到该服务运行，但尚未关联任何生效的 .pb 接口定义，无法自动解码流量或做契约校验。建议点击「一键匹配 .pb 契约」或补齐并发布对应 .proto 定义。',
+      '权威共享环境已观测到该服务运行，但尚未关联任何生效的 .pb 接口定义，无法自动解码 RPC 调用或做契约校验。建议点击「一键匹配 .pb 契约」或补齐并发布对应 .proto 定义。',
     badgeTone: 'warning',
     radarTileTone: 'warning',
   },

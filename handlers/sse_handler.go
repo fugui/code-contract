@@ -139,7 +139,7 @@ func (b *SSEBroker) BroadcastPreview(
 	capturedAtNs int64,
 ) {
 	b.BroadcastEvent(SSEEvent{
-		Event:     "traffic.preview",
+		Event:     "rpc_record.preview",
 		SessionID: sessionID,
 		Data: gin.H{
 			"session_id":     sessionID,
@@ -163,7 +163,7 @@ func (b *SSEBroker) BroadcastPersisted(
 	decodeStatus string,
 ) {
 	b.BroadcastEvent(SSEEvent{
-		Event:     "traffic.persisted",
+		Event:     "rpc_record.persisted",
 		SessionID: sessionID,
 		Data: gin.H{
 			"session_id":    sessionID,

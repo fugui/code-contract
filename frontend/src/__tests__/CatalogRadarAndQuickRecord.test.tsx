@@ -129,7 +129,7 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
           operation_count: 3,
           shared_placement_count: 1,
           transports: ['MESH'],
-          recent_traffic_count: 12,
+          recent_rpc_count: 12,
           radar_state: 'SHADOW_LIVE',
           golden_suite_count: 2,
           golden_item_count: 3,

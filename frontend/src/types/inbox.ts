@@ -49,7 +49,7 @@ export interface CandidateConsumerModuleDTO {
   module_name: string;
 }
 
-export type DepSuggestionRecommendationSource = '' | 'SINGLE_MODULE' | 'STAGE2_TRAFFIC';
+export type DepSuggestionRecommendationSource = '' | 'SINGLE_MODULE' | 'STAGE2_RPC';
 
 export interface DepSuggestionDTO {
   consumer_arch_process_id: number;

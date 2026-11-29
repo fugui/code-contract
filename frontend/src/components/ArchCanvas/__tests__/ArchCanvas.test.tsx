@@ -11,7 +11,7 @@ import { synthesizeOverlay } from '../model/overlay';
 import { ArchCanvasToolbar } from '../panels/ArchCanvasToolbar';
 import { ArchSummaryBar } from '../panels/ArchSummaryBar';
 import type { GraphNode, GraphEdge, RollupEdgeModel } from '../../../types/topology_graph';
-import type { ConsistencyReportDTO } from '../../../types/traffic';
+import type { ConsistencyReportDTO } from '../../../types/recording';
 
 describe('AC-M20-04 ArchCanvas Multi-Implementation Service Contract Tests', () => {
   it('renders CONTRACT_LIB node with «interface» badge, dashed style and contract/impl counters', () => {
@@ -294,7 +294,7 @@ describe('AC-M20-04 ArchCanvas Multi-Implementation Service Contract Tests', () 
           category: 'VERIFIED',
           status: 'VERIFIED',
           call_count: 42,
-          sample_traffic_record_id: 7,
+          sample_rpc_record_id: 7,
         },
       ],
     };

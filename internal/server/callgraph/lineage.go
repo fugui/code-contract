@@ -65,8 +65,8 @@ type scalarLeaf struct {
 	Value     string
 }
 
-// ExtractParameterLineage 提取单事务内参数流转血缘边
-func ExtractParameterLineage(records []models.TrafficRecord) []ParameterLineageEdgeDTO {
+// ExtractParameterLineage 提取单条调用链内参数流转血缘边
+func ExtractParameterLineage(records []models.RpcRecord) []ParameterLineageEdgeDTO {
 	if len(records) == 0 {
 		return nil
 	}
@@ -220,8 +220,8 @@ func isScalarEligible(s string) bool {
 	return true
 }
 
-// BuildEntityChains 构建跨事务业务实体生命周期链
-func BuildEntityChains(records []models.TrafficRecord) []EntityLifecycleChainDTO {
+// BuildEntityChains 构建跨调用链业务实体生命周期链
+func BuildEntityChains(records []models.RpcRecord) []EntityLifecycleChainDTO {
 	// 实体主键 -> chain
 	chainsMap := make(map[string]*EntityLifecycleChainDTO)
 

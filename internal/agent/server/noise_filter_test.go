@@ -74,7 +74,7 @@ func TestSessionNoiseFilter_PairedDropAndControlPassthrough(t *testing.T) {
 	envBase := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: 10,
 		ProcessID:       1,
 		Direction:       agentproto.DirectionEgress,
@@ -111,7 +111,7 @@ func TestSessionNoiseFilter_PairedDropAndControlPassthrough(t *testing.T) {
 		t.Fatalf("MNG frame must never be dropped")
 	}
 
-	// 5. EventSessionDrained 等非流量事件 -> 永不丢弃
+	// 5. EventSessionDrained 等非采集帧事件 -> 永不丢弃
 	drainedEnv := envBase
 	drainedEnv.EventType = agentproto.EventSessionDrained
 	if f.ShouldDrop(drainedEnv, nil) {
@@ -136,7 +136,7 @@ func TestAgentServer_NoiseFilterSyncAndStopStats(t *testing.T) {
 	envHeader := agentproto.EnvelopeHeader{
 		Magic:           agentproto.EnvelopeMagic,
 		ProtoVer:        agentproto.EnvelopeProtoVer,
-		EventType:       agentproto.EventTrafficFrame,
+		EventType:       agentproto.EventCaptureFrame,
 		SessionOrTaskID: 55,
 		ProcessID:       9,
 		Direction:       agentproto.DirectionEgress,

@@ -423,7 +423,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 		t.Fatalf("Agent 1 租约期望 RECORDING，实际为: %s", checkAgent1.LeaseType)
 	}
 
-	t.Log("===> Step 2: 投递 CROS RPC 往返流量帧至 ExchangeAssembler")
+	t.Log("===> Step 2: 投递 CROS RPC 往返帧至 ExchangeAssembler")
 	assembler := handlers.GetGlobalOrchestrator()
 	if assembler == nil {
 		t.Fatalf("Orchestrator 未注册")
@@ -444,7 +444,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 		return agentproto.EnvelopeHeader{
 			Magic:           agentproto.EnvelopeMagic,
 			ProtoVer:        1,
-			EventType:       agentproto.EventTrafficFrame,
+			EventType:       agentproto.EventCaptureFrame,
 			SessionOrTaskID: sessionResp.ID,
 			ProcessID:       proc1.ID,
 			CapturedPID:     10001,
@@ -465,13 +465,13 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	glbAssembler.Feed(agent1.ID, makeEnv(agentproto.DirectionIngress, len(rspPkt2)), rspPkt2)
 
 	// 强制落盘（轮询等待 Worker 完成 DB 解析与刷盘）
-	var savedRecords []models.TrafficRecord
+	var savedRecords []models.RpcRecord
 	saveDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(saveDeadline) {
 		glbAssembler.Flush()
 		savedRecords = nil
 		if err := db.Where("session_id = ?", sessionResp.ID).Order("sno ASC").Find(&savedRecords).Error; err != nil {
-			t.Fatalf("查询流量记录失败: %v", err)
+			t.Fatalf("查询RPC 记录失败: %v", err)
 		}
 		if len(savedRecords) >= 2 {
 			break
@@ -488,18 +488,18 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 			rec1.ExchangeType, rec1.IsReplayable, len(rec1.RawReqPacket), len(rec1.RawRspPacket))
 	}
 
-	t.Log("===> Step 3: 分页查询流量检索列表 (GET /api/traffic-records)")
+	t.Log("===> Step 3: 分页查询RPC 记录检索列表 (GET /api/rpc-records)")
 	w = httptest.NewRecorder()
-	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records?session_id=%d", sessionResp.ID), nil)
+	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records?session_id=%d", sessionResp.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+aliceToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("查询流量记录列表期望 200 OK，实际返回 %d: %s", w.Code, w.Body.String())
+		t.Fatalf("查询RPC 记录列表期望 200 OK，实际返回 %d: %s", w.Code, w.Body.String())
 	}
 
-	t.Log("===> Step 4: 查询单条报文四段解剖 DTO (GET /api/traffic-records/:id/anatomy)")
+	t.Log("===> Step 4: 查询单条报文四段解剖 DTO (GET /api/rpc-records/:id/anatomy)")
 	w = httptest.NewRecorder()
-	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records/%d/anatomy", rec1.ID), nil)
+	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records/%d/anatomy", rec1.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+aliceToken)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -725,7 +725,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	t.Logf("审计日志验证通过，共记录 %d 条审计事件", len(auditLogs))
 }
 
-func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
+func TestListRpcRecords_HasErrorFilter(t *testing.T) {
 	r, db := setupRouterAndDB(t)
 
 	admin := createTestUserInDB(t, db, "admin_m8_p1", "contract_admin")
@@ -745,7 +745,7 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 
 	now := time.Now()
 	// ① UNARY + status_code=0
-	rec1 := models.TrafficRecord{
+	rec1 := models.RpcRecord{
 		SessionID:       session.ID,
 		SeqNo:           1,
 		CreatedAt:       now,
@@ -753,7 +753,7 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 		ProcessID:       1,
 		CapturedPID:     1001,
 		ConnKey:         "127.0.0.1:1001->127.0.0.1:2001",
-		Direction:       models.TrafficDirIngress,
+		Direction:       models.RpcDirIngress,
 		ExchangeType:    models.ExchangeUnary,
 		SrcAddr:         "127.0.0.1:1001",
 		DstAddr:         "127.0.0.1:2001",
@@ -764,7 +764,7 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 		SNO:             models.U64Numeric(101),
 	}
 	// ② UNARY + status_code=5001
-	rec2 := models.TrafficRecord{
+	rec2 := models.RpcRecord{
 		SessionID:       session.ID,
 		SeqNo:           2,
 		CreatedAt:       now,
@@ -772,7 +772,7 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 		ProcessID:       1,
 		CapturedPID:     1001,
 		ConnKey:         "127.0.0.1:1002->127.0.0.1:2002",
-		Direction:       models.TrafficDirIngress,
+		Direction:       models.RpcDirIngress,
 		ExchangeType:    models.ExchangeUnary,
 		SrcAddr:         "127.0.0.1:1002",
 		DstAddr:         "127.0.0.1:2002",
@@ -783,7 +783,7 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 		SNO:             models.U64Numeric(102),
 	}
 	// ③ REQ_ONLY + status_code=0
-	rec3 := models.TrafficRecord{
+	rec3 := models.RpcRecord{
 		SessionID:       session.ID,
 		SeqNo:           3,
 		CreatedAt:       now,
@@ -791,7 +791,7 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 		ProcessID:       1,
 		CapturedPID:     1001,
 		ConnKey:         "127.0.0.1:1003->127.0.0.1:2003",
-		Direction:       models.TrafficDirIngress,
+		Direction:       models.RpcDirIngress,
 		ExchangeType:    models.ExchangeReqOnly,
 		SrcAddr:         "127.0.0.1:1003",
 		DstAddr:         "127.0.0.1:2003",
@@ -813,14 +813,14 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 	}
 
 	type listResp struct {
-		Items []callgraph.TrafficRecordSummary `json:"items"`
-		Total int64                            `json:"total"`
+		Items []callgraph.RpcRecordSummary `json:"items"`
+		Total int64                        `json:"total"`
 	}
 
 	// 1. 请求 ?session_id=S&has_error=true 精确返回记录 ② 与 ③（共 2 条）
 	{
 		w := httptest.NewRecorder()
-		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records?session_id=%d&has_error=true", session.ID), nil)
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records?session_id=%d&has_error=true", session.ID), nil)
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -847,7 +847,7 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 	// 2. 请求 ?session_id=S&has_error=false 仅返回记录 ①（1 条）
 	{
 		w := httptest.NewRecorder()
-		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records?session_id=%d&has_error=false", session.ID), nil)
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records?session_id=%d&has_error=false", session.ID), nil)
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -869,7 +869,7 @@ func TestListTrafficRecords_HasErrorFilter(t *testing.T) {
 	// 3. 非法参数 ?has_error=abc 返回 400 Bad Request 且不泄露 SQL 细节
 	{
 		w := httptest.NewRecorder()
-		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records?session_id=%d&has_error=abc", session.ID), nil)
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records?session_id=%d&has_error=abc", session.ID), nil)
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusBadRequest {
@@ -1020,7 +1020,7 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 	var sessionResp models.RecordingSession
 	_ = json.Unmarshal(w.Body.Bytes(), &sessionResp)
 
-	// 4. 模拟外部入站流量 (INGRESS: 外部 -> sut-order:9001) 与出站流量 (EGRESS: sut-order:9001 -> downstream:9002)
+	// 4. 模拟外部入站调用 (INGRESS: 外部 -> sut-order:9001) 与出站调用 (EGRESS: sut-order:9001 -> downstream:9002)
 	ingReq := buildTestCrosReqFrame(2001, crosrpc.ReqTypeSync, "OrderService", "PlaceOrder", []byte("ing_req_data"))
 	ingRsp := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "PlaceOrder", []byte("ing_rsp_data"))
 
@@ -1034,7 +1034,7 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 		var h agentproto.EnvelopeHeader
 		h.Magic = agentproto.EnvelopeMagic
 		h.ProtoVer = 1
-		h.EventType = agentproto.EventTrafficFrame
+		h.EventType = agentproto.EventCaptureFrame
 		h.SessionOrTaskID = sessionResp.ID
 		h.ProcessID = procSUT.ID
 		h.CapturedPID = 8888
@@ -1054,7 +1054,7 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 		var h agentproto.EnvelopeHeader
 		h.Magic = agentproto.EnvelopeMagic
 		h.ProtoVer = 1
-		h.EventType = agentproto.EventTrafficFrame
+		h.EventType = agentproto.EventCaptureFrame
 		h.SessionOrTaskID = sessionResp.ID
 		h.ProcessID = procSUT.ID
 		h.CapturedPID = 8888
@@ -1075,13 +1075,13 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 	glbAssembler.Feed(agent7.ID, egEnv(3001, len(egRsp)), egRsp)
 
 	// 等待异步 Worker 完成 ResolveDestination 并同步刷盘（-race 下 DB 查询可能超过 150ms）
-	var records []models.TrafficRecord
+	var records []models.RpcRecord
 	flushDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(flushDeadline) {
 		glbAssembler.Flush()
 		records = nil
 		if err := db.Where("session_id = ?", sessionResp.ID).Order("id ASC").Find(&records).Error; err != nil {
-			t.Fatalf("查询流量记录失败: %v", err)
+			t.Fatalf("查询RPC 记录失败: %v", err)
 		}
 		if len(records) == 2 {
 			break
@@ -1098,11 +1098,11 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 		if rec.AgentID != 7 {
 			t.Errorf("记录 AgentID 期望为 7 (真实 AgentID)，实际: %d", rec.AgentID)
 		}
-		if rec.Direction == models.TrafficDirIngress {
+		if rec.Direction == models.RpcDirIngress {
 			hasIngress = true
 			ingRecordID = rec.ID
 		}
-		if rec.Direction == models.TrafficDirEgress {
+		if rec.Direction == models.RpcDirEgress {
 			hasEgress = true
 			if rec.DstAddr != "127.0.0.1:9002" {
 				t.Errorf("EGRESS 记录 DstAddr 期望 '127.0.0.1:9002'，实际: '%s'", rec.DstAddr)
@@ -1293,7 +1293,7 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 		}
 	}
 
-	// 6. 构造录制会话与流量（含 endpoint_snapshots 快照）
+	// 6. 构造录制会话与 RPC 记录（含 endpoint_snapshots 快照）
 	endpointSnapshots := map[string]interface{}{
 		"10.0.0.2:9002": map[string]interface{}{
 			"module_id":         modB.ID,
@@ -1324,13 +1324,13 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 		t.Fatalf("创建录制会话失败: %v", err)
 	}
 
-	// 注入 3 条流量：
+	// 注入 3 条 RPC 记录：
 	// ① X -> B (10.0.0.2:9002): EGRESS，返回 from_B
 	reqPayload1 := []byte(`{"order_id":"ORD_001","type":"b"}`)
 	rspPayloadB := []byte(`{"code":0,"msg":"success_from_B"}`)
 	rawReq1 := buildTestCrosReqFrame(1001, crosrpc.ReqTypeSync, contract.ServiceName, "Process", reqPayload1)
 	rawRspB := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, contract.ServiceName, "Process", rspPayloadB)
-	rec1 := models.TrafficRecord{
+	rec1 := models.RpcRecord{
 		SessionID:       session.ID,
 		AgentID:         agent.ID,
 		ProcessID:       procX.ID,
@@ -1357,7 +1357,7 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 	rspPayloadC := []byte(`{"code":0,"msg":"success_from_C"}`)
 	rawReq2 := buildTestCrosReqFrame(1002, crosrpc.ReqTypeSync, contract.ServiceName, "Process", reqPayload2)
 	rawRspC := buildTestCrosRspFrame(1002, crosrpc.MsgTypeRsp, 1, 0, contract.ServiceName, "Process", rspPayloadC)
-	rec2 := models.TrafficRecord{
+	rec2 := models.RpcRecord{
 		SessionID:       session.ID,
 		AgentID:         agent.ID,
 		ProcessID:       procX.ID,
@@ -1384,7 +1384,7 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 	rspPayloadUnknown := []byte(`{"code":500,"msg":"unresolved"}`)
 	rawReq3 := buildTestCrosReqFrame(1003, crosrpc.ReqTypeSync, contract.ServiceName, "Process", reqPayload3)
 	rawRspUnknown := buildTestCrosRspFrame(1003, crosrpc.MsgTypeRsp, 1, 0, contract.ServiceName, "Process", rspPayloadUnknown)
-	rec3 := models.TrafficRecord{
+	rec3 := models.RpcRecord{
 		SessionID:       session.ID,
 		AgentID:         agent.ID,
 		ProcessID:       procX.ID,

@@ -32,7 +32,7 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		Subsystem{}, FunctionalGroup{}, ArchProcessGroup{}, ArchProcess{},
 		Module{}, ServiceContract{}, ModuleService{}, ModuleDependency{},
 		Agent{}, Process{}, ProtoSchema{}, ProtoOperation{},
-		RecordingSession{}, TrafficRecord{}, ReplayTask{}, ReplayItem{},
+		RecordingSession{}, RpcRecord{}, ReplayTask{}, ReplayItem{},
 		GoldenSuite{}, GoldenSuiteItem{}, CIGateRun{}, TopologyLayout{},
 		GitRepo{}, GitProtoBundle{}, ProtoFile{}, ProtoFileVersion{}, ProtoDocSymbol{}, ProtoImportOwner{},
 		ProtoSyncJob{}, ProtoGovernanceConfig{}, ProtoPoolReconcileRun{},
@@ -71,8 +71,8 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		}
 	}
 	for _, col := range []string{"src_arch_process_id", "dst_arch_process_id"} {
-		if !db.Migrator().HasColumn(&TrafficRecord{}, col) {
-			t.Fatalf("contract_traffic_records 缺少列 %s", col)
+		if !db.Migrator().HasColumn(&RpcRecord{}, col) {
+			t.Fatalf("contract_rpc_records 缺少列 %s", col)
 		}
 	}
 

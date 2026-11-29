@@ -37,7 +37,7 @@ func TestM26_All30CoreTablesPlusSettings_MRDedupAndNotifications(t *testing.T) {
 		ProtoSchema{},      // 11
 		ProtoOperation{},   // 12
 		RecordingSession{}, // 13
-		TrafficRecord{},    // 14
+		RpcRecord{},        // 14
 		ReplayTask{},       // 15
 		ReplayItem{},       // 16
 		GoldenSuite{},      // 17

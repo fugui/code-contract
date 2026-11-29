@@ -27,8 +27,8 @@ const (
 	AgentLeaseRecording = "RECORDING" // 录制会话排他占用中
 	AgentLeaseReplay    = "REPLAY"    // 重放任务排他占用中
 
-	TrafficDirIngress = "INGRESS"
-	TrafficDirEgress  = "EGRESS"
+	RpcDirIngress = "INGRESS"
+	RpcDirEgress  = "EGRESS"
 
 	ExchangeUnary     = "UNARY"      // 标准一问一答 (REQ + RSP)
 	ExchangeStreamRsp = "STREAM_RSP" // 流式分片应答 (REQ + N*RSP_SEG + RSP)

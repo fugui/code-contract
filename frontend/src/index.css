@@ -2894,8 +2894,8 @@ body {
   padding: 0;
 }
 
-/* 流量过滤栏 */
-.code-traffic-filter-bar {
+/* RPC 记录过滤栏 */
+.code-rpc-filter-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;

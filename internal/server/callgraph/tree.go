@@ -12,25 +12,25 @@ import (
 
 var compensationRegex = regexp.MustCompile(`(?i)^(Cancel|Release|Rollback|Refund|Unlock|Compensate|Revert)`)
 
-// BuildTransactionTrees 构建调用树全流程（向后兼容旧签名）
-func BuildTransactionTrees(
+// BuildCallChains 构建调用树全流程（向后兼容旧签名）
+func BuildCallChains(
 	db *gorm.DB,
-	records []models.TrafficRecord,
+	records []models.RpcRecord,
 	session *models.RecordingSession,
 	filter *TreeFilterOptions,
-) []TransactionTreeGroupDTO {
-	return BuildTransactionTreesWithStats(db, records, session, filter).Groups
+) []CallChainGroupDTO {
+	return BuildCallChainsWithStats(db, records, session, filter).Groups
 }
 
-// BuildTransactionTreesWithStats 构建调用树并执行噪音标记、先算账后折叠及统计
-func BuildTransactionTreesWithStats(
+// BuildCallChainsWithStats 构建调用树并执行噪音标记、先算账后折叠及统计
+func BuildCallChainsWithStats(
 	db *gorm.DB,
-	records []models.TrafficRecord,
+	records []models.RpcRecord,
 	session *models.RecordingSession,
 	filter *TreeFilterOptions,
-) TransactionTreesResult {
-	res := TransactionTreesResult{
-		Groups:           []TransactionTreeGroupDTO{},
+) CallChainsResult {
+	res := CallChainsResult{
+		Groups:           []CallChainGroupDTO{},
 		VisibleRecordIDs: make(map[uint64]bool),
 	}
 	if len(records) == 0 {
@@ -39,8 +39,8 @@ func BuildTransactionTreesWithStats(
 
 	// 1. 批量水合
 	hydratedList := HydrateRecords(db, session, records)
-	hydratedMap := make(map[uint64]*TrafficRecordSummary, len(records))
-	recByID := make(map[uint64]*models.TrafficRecord, len(records))
+	hydratedMap := make(map[uint64]*RpcRecordSummary, len(records))
+	recByID := make(map[uint64]*models.RpcRecord, len(records))
 	for i := range records {
 		recByID[records[i].ID] = &records[i]
 		s := hydratedList[i]
@@ -83,7 +83,7 @@ func BuildTransactionTreesWithStats(
 		}
 	}
 
-	isRoot := func(r *models.TrafficRecord) bool {
+	isRoot := func(r *models.RpcRecord) bool {
 		if consumedIngressIDs[r.ID] {
 			return false
 		}
@@ -118,7 +118,7 @@ func BuildTransactionTreesWithStats(
 		return !hasParentIngress
 	}
 
-	var rootRecords []*models.TrafficRecord
+	var rootRecords []*models.RpcRecord
 	for i := range records {
 		if isRoot(&records[i]) {
 			rootRecords = append(rootRecords, &records[i])
@@ -136,9 +136,9 @@ func BuildTransactionTreesWithStats(
 		return rootRecords[i].ID < rootRecords[j].ID
 	})
 
-	// 5. 递归组装每个根事务树
+	// 5. 递归组装每个根调用树
 	visitedGlobal := make(map[uint64]bool)
-	var groups []TransactionTreeGroupDTO
+	var groups []CallChainGroupDTO
 
 	for _, root := range rootRecords {
 		if visitedGlobal[root.ID] {
@@ -213,7 +213,7 @@ func BuildTransactionTreesWithStats(
 
 		collectVisibleNodeIDs(&rootNode, res.VisibleRecordIDs)
 
-		group := TransactionTreeGroupDTO{
+		group := CallChainGroupDTO{
 			RootRecordID:           rootNode.Record.ID,
 			TraceID:                rootNode.Record.TraceID,
 			TotalNodeCount:         nodeCount,
@@ -229,7 +229,7 @@ func BuildTransactionTreesWithStats(
 	}
 
 	if groups == nil {
-		groups = []TransactionTreeGroupDTO{}
+		groups = []CallChainGroupDTO{}
 	}
 	res.Groups = groups
 	return res
@@ -238,9 +238,9 @@ func BuildTransactionTreesWithStats(
 func buildSubtree(
 	recordID uint64,
 	depth int,
-	recByID map[uint64]*models.TrafficRecord,
-	hydratedMap map[uint64]*TrafficRecordSummary,
-	stitchedIngressMap map[uint64]*TrafficRecordSummary,
+	recByID map[uint64]*models.RpcRecord,
+	hydratedMap map[uint64]*RpcRecordSummary,
+	stitchedIngressMap map[uint64]*RpcRecordSummary,
 	netHopMap map[uint64]int64,
 	confidenceMap map[uint64]string,
 	traceChildren map[string]map[string][]uint64,
@@ -249,7 +249,7 @@ func buildSubtree(
 	visitedInTree map[uint64]bool,
 	visitedGlobal map[uint64]bool,
 	truncatedCount *int,
-) TransactionTreeNodeDTO {
+) CallChainNodeDTO {
 	visitedInTree[recordID] = true
 	visitedGlobal[recordID] = true
 
@@ -267,12 +267,12 @@ func buildSubtree(
 		}
 	}
 
-	node := TransactionTreeNodeDTO{
+	node := CallChainNodeDTO{
 		Record:          summary,
 		Depth:           depth,
 		LinkConfidence:  conf,
 		SiblingRelation: SiblingRoot,
-		Children:        make([]TransactionTreeNodeDTO, 0),
+		Children:        make([]CallChainNodeDTO, 0),
 	}
 
 	if stitched := stitchedIngressMap[recordID]; stitched != nil {
@@ -400,7 +400,7 @@ func buildSubtree(
 	return node
 }
 
-func computeTimeSpan(node *TransactionTreeNodeDTO, recByID map[uint64]*models.TrafficRecord) (int64, int64) {
+func computeTimeSpan(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord) (int64, int64) {
 	id, _ := strconv.ParseUint(node.Record.ID, 10, 64)
 	r := recByID[id]
 	startNs := r.ReqCapturedAtNs
@@ -425,7 +425,7 @@ func computeTimeSpan(node *TransactionTreeNodeDTO, recByID map[uint64]*models.Tr
 	return startNs, endNs
 }
 
-func normalizeWaterfall(node *TransactionTreeNodeDTO, recByID map[uint64]*models.TrafficRecord, rootStartNs, totalNs int64) {
+func normalizeWaterfall(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord, rootStartNs, totalNs int64) {
 	id, _ := strconv.ParseUint(node.Record.ID, 10, 64)
 	r := recByID[id]
 
@@ -469,7 +469,7 @@ func mathRound(v float64, decimals int) float64 {
 	return float64(int64(v*pow+0.5)) / pow
 }
 
-func computeSelfExecUs(node *TransactionTreeNodeDTO, recByID map[uint64]*models.TrafficRecord) {
+func computeSelfExecUs(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord) {
 	id, _ := strconv.ParseUint(node.Record.ID, 10, 64)
 	r := recByID[id]
 
@@ -495,7 +495,7 @@ func computeSelfExecUs(node *TransactionTreeNodeDTO, recByID map[uint64]*models.
 	node.SelfExecUs = &selfUs
 }
 
-func markCriticalPath(node *TransactionTreeNodeDTO) int64 {
+func markCriticalPath(node *CallChainNodeDTO) int64 {
 	node.IsCriticalPath = true
 	if len(node.Children) == 0 {
 		if node.Record.LatencyUs != nil {
@@ -529,14 +529,14 @@ func markCriticalPath(node *TransactionTreeNodeDTO) int64 {
 	return selfLat + maxChildPathLat
 }
 
-func clearCriticalPath(node *TransactionTreeNodeDTO) {
+func clearCriticalPath(node *CallChainNodeDTO) {
 	node.IsCriticalPath = false
 	for i := range node.Children {
 		clearCriticalPath(&node.Children[i])
 	}
 }
 
-func countNodes(node *TransactionTreeNodeDTO) int {
+func countNodes(node *CallChainNodeDTO) int {
 	cnt := 1
 	for i := range node.Children {
 		cnt += countNodes(&node.Children[i])
@@ -544,7 +544,7 @@ func countNodes(node *TransactionTreeNodeDTO) int {
 	return cnt
 }
 
-func checkTreeFlags(node *TransactionTreeNodeDTO, hasProtoErr, hasBizErr, hasComp *bool) {
+func checkTreeFlags(node *CallChainNodeDTO, hasProtoErr, hasBizErr, hasComp *bool) {
 	if node.Record.StatusCode != "0" || node.Record.ExchangeType == "REQ_ONLY" {
 		*hasProtoErr = true
 	}
@@ -559,7 +559,7 @@ func checkTreeFlags(node *TransactionTreeNodeDTO, hasProtoErr, hasBizErr, hasCom
 	}
 }
 
-func extractEntityTagsFromTree(node *TransactionTreeNodeDTO, recByID map[uint64]*models.TrafficRecord) []string {
+func extractEntityTagsFromTree(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord) []string {
 	tagSet := make(map[string]bool)
 	collectTags(node, recByID, tagSet)
 	tags := make([]string, 0, len(tagSet))
@@ -570,7 +570,7 @@ func extractEntityTagsFromTree(node *TransactionTreeNodeDTO, recByID map[uint64]
 	return tags
 }
 
-func collectTags(node *TransactionTreeNodeDTO, recByID map[uint64]*models.TrafficRecord, tagSet map[string]bool) {
+func collectTags(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord, tagSet map[string]bool) {
 	id, _ := strconv.ParseUint(node.Record.ID, 10, 64)
 	if r, ok := recByID[id]; ok {
 		produced, consumed := ExtractEntitiesFromMeta(r.HeadersJSON)
@@ -586,7 +586,7 @@ func collectTags(node *TransactionTreeNodeDTO, recByID map[uint64]*models.Traffi
 	}
 }
 
-func applyFilterAndHighlight(node *TransactionTreeNodeDTO, filter *TreeFilterOptions, entityTags []string) bool {
+func applyFilterAndHighlight(node *CallChainNodeDTO, filter *TreeFilterOptions, entityTags []string) bool {
 	matched := filter == nil || filter.Matches(&node.Record, entityTags)
 	node.MatchedFilter = matched
 
@@ -601,14 +601,14 @@ func applyFilterAndHighlight(node *TransactionTreeNodeDTO, filter *TreeFilterOpt
 	return matched || anyChildMatched
 }
 
-func isRecordAbnormal(r *TrafficRecordSummary) bool {
+func isRecordAbnormal(r *RpcRecordSummary) bool {
 	if r == nil {
 		return false
 	}
 	return (r.StatusCode != "" && r.StatusCode != "0") || r.ExchangeType == "REQ_ONLY" || r.BizError
 }
 
-func isNodeNoise(node *TransactionTreeNodeDTO) bool {
+func isNodeNoise(node *CallChainNodeDTO) bool {
 	if node == nil {
 		return false
 	}
@@ -618,7 +618,7 @@ func isNodeNoise(node *TransactionTreeNodeDTO) bool {
 	return node.StitchedIngressRecord != nil && node.StitchedIngressRecord.IsNoise
 }
 
-func isNodeAbnormal(node *TransactionTreeNodeDTO) bool {
+func isNodeAbnormal(node *CallChainNodeDTO) bool {
 	if node == nil {
 		return false
 	}
@@ -628,7 +628,7 @@ func isNodeAbnormal(node *TransactionTreeNodeDTO) bool {
 	return node.StitchedIngressRecord != nil && isRecordAbnormal(node.StitchedIngressRecord)
 }
 
-func annotateNoiseFlags(node *TransactionTreeNodeDTO, matcher *agentproto.NoiseMatcher) {
+func annotateNoiseFlags(node *CallChainNodeDTO, matcher *agentproto.NoiseMatcher) {
 	if node == nil || matcher == nil {
 		return
 	}
@@ -641,7 +641,7 @@ func annotateNoiseFlags(node *TransactionTreeNodeDTO, matcher *agentproto.NoiseM
 	}
 }
 
-func isPureHideableNoiseSubtree(node *TransactionTreeNodeDTO) bool {
+func isPureHideableNoiseSubtree(node *CallChainNodeDTO) bool {
 	if node == nil || !isNodeNoise(node) || isNodeAbnormal(node) {
 		return false
 	}
@@ -653,13 +653,13 @@ func isPureHideableNoiseSubtree(node *TransactionTreeNodeDTO) bool {
 	return true
 }
 
-func foldNoiseChildren(node *TransactionTreeNodeDTO) int {
+func foldNoiseChildren(node *CallChainNodeDTO) int {
 	if node == nil || len(node.Children) == 0 {
 		return 0
 	}
 	totalFolded := 0
-	kept := make([]TransactionTreeNodeDTO, 0, len(node.Children))
-	folded := make([]TransactionTreeNodeDTO, 0)
+	kept := make([]CallChainNodeDTO, 0, len(node.Children))
+	folded := make([]CallChainNodeDTO, 0)
 
 	for i := range node.Children {
 		child := &node.Children[i]
@@ -680,7 +680,7 @@ func foldNoiseChildren(node *TransactionTreeNodeDTO) int {
 	return totalFolded
 }
 
-func summarizeFoldedNoise(folded []TransactionTreeNodeDTO) *FoldedNoiseSummaryDTO {
+func summarizeFoldedNoise(folded []CallChainNodeDTO) *FoldedNoiseSummaryDTO {
 	type breakdownKey struct {
 		service string
 		op      string
@@ -689,8 +689,8 @@ func summarizeFoldedNoise(folded []TransactionTreeNodeDTO) *FoldedNoiseSummaryDT
 	totalCount := 0
 	var totalDurationUs int64
 
-	var walk func(n *TransactionTreeNodeDTO)
-	walk = func(n *TransactionTreeNodeDTO) {
+	var walk func(n *CallChainNodeDTO)
+	walk = func(n *CallChainNodeDTO) {
 		totalCount++
 		var dur int64
 		if n.Record.LatencyUs != nil {
@@ -737,7 +737,7 @@ func summarizeFoldedNoise(folded []TransactionTreeNodeDTO) *FoldedNoiseSummaryDT
 	}
 }
 
-func collectVisibleNodeIDs(node *TransactionTreeNodeDTO, out map[uint64]bool) {
+func collectVisibleNodeIDs(node *CallChainNodeDTO, out map[uint64]bool) {
 	if node == nil || out == nil {
 		return
 	}

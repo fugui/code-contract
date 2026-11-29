@@ -101,7 +101,7 @@ type ExchangeAssembler struct {
 	sessionCounts sync.Map // sessionID (uint64) -> *int64 (capturedCount)
 	sessionSeqs   sync.Map // sessionID (uint64) -> *atomic.Int64 (seq_no 单调自增)
 
-	flushQueue chan *models.TrafficRecord
+	flushQueue chan *models.RpcRecord
 	flushReq   chan chan struct{}
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -156,7 +156,7 @@ func NewExchangeAssembler(
 		onLimitReached: onLimitReached,
 		dec:            dec,
 		cfg:            *cfg,
-		flushQueue:     make(chan *models.TrafficRecord, cfg.BatchSize*20),
+		flushQueue:     make(chan *models.RpcRecord, cfg.BatchSize*20),
 		flushReq:       make(chan chan struct{}, 4),
 		ctx:            ctx,
 		cancel:         cancel,
@@ -383,9 +383,9 @@ func (w *assemblerWorker) run() {
 
 func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHeader, frame []byte) {
 	connKey := calcConnKey(env.SrcIP(), env.SrcPort, env.DstIP(), env.DstPort, env.ConnSeq)
-	dirStr := models.TrafficDirIngress
+	dirStr := models.RpcDirIngress
 	if env.Direction == 2 {
-		dirStr = models.TrafficDirEgress
+		dirStr = models.RpcDirEgress
 	}
 
 	// 1. 尝试解析 CROS RPC 报文
@@ -630,14 +630,14 @@ func (w *assemblerWorker) buildSingleRecord(
 	frame []byte,
 	isTruncated bool,
 	exType string,
-) *models.TrafficRecord {
-	dirStr := models.TrafficDirIngress
+) *models.RpcRecord {
+	dirStr := models.RpcDirIngress
 	if env.Direction == 2 {
-		dirStr = models.TrafficDirEgress
+		dirStr = models.RpcDirEgress
 	}
 	connKey := calcConnKey(env.SrcIP(), env.SrcPort, env.DstIP(), env.DstPort, env.ConnSeq)
 
-	rec := &models.TrafficRecord{
+	rec := &models.RpcRecord{
 		CreatedAt:       time.Now(),
 		SessionID:       env.SessionOrTaskID,
 		SeqNo:           w.parent.nextSeqNo(env.SessionOrTaskID),
@@ -752,8 +752,8 @@ func (w *assemblerWorker) buildSingleRecord(
 	return rec
 }
 
-func (w *assemblerWorker) pendingToRecord(item *pendingExchange, exType string) *models.TrafficRecord {
-	rec := &models.TrafficRecord{
+func (w *assemblerWorker) pendingToRecord(item *pendingExchange, exType string) *models.RpcRecord {
+	rec := &models.RpcRecord{
 		CreatedAt:        time.Now(),
 		SessionID:        item.sessionID,
 		SeqNo:            item.seqNo,
@@ -818,7 +818,7 @@ func (w *assemblerWorker) assembleMatchedRecord(
 	parsedRsp *crosrpc.ParsedPacket,
 	frame []byte,
 	isTruncated bool,
-) *models.TrafficRecord {
+) *models.RpcRecord {
 	exType := models.ExchangeUnary
 	rspSegCount := 1
 	var rawRsp []byte
@@ -838,7 +838,7 @@ func (w *assemblerWorker) assembleMatchedRecord(
 	}
 
 	hasTruncated := item.isTruncated || isTruncated
-	rec := &models.TrafficRecord{
+	rec := &models.RpcRecord{
 		CreatedAt:        time.Now(),
 		SessionID:        item.sessionID,
 		SeqNo:            item.seqNo,
@@ -951,14 +951,14 @@ func (a *ExchangeAssembler) checkFrameLimit(sessionID uint64) {
 	}
 }
 
-func (a *ExchangeAssembler) enqueueRecord(record *models.TrafficRecord) {
+func (a *ExchangeAssembler) enqueueRecord(record *models.RpcRecord) {
 	if record == nil {
 		return
 	}
 	select {
 	case a.flushQueue <- record:
 	default:
-		go func(r *models.TrafficRecord) {
+		go func(r *models.RpcRecord) {
 			a.flushQueue <- r
 		}(record)
 	}
@@ -968,7 +968,7 @@ func (a *ExchangeAssembler) batchWriterLoop() {
 	ticker := time.NewTicker(a.cfg.FlushInterval)
 	defer ticker.Stop()
 
-	var batch []*models.TrafficRecord
+	var batch []*models.RpcRecord
 
 	flush := func() {
 		if len(batch) == 0 {
@@ -979,7 +979,7 @@ func (a *ExchangeAssembler) batchWriterLoop() {
 
 		if a.db != nil {
 			if err := a.db.CreateInBatches(toWrite, len(toWrite)).Error; err != nil {
-				log.Printf("[ExchangeAssembler] 批量写入流量记录失败: %v", err)
+				log.Printf("[ExchangeAssembler] 批量写入RPC 记录失败: %v", err)
 			} else {
 				countsBySession := make(map[uint64]int64)
 				for _, rec := range toWrite {

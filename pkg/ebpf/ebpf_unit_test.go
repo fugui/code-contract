@@ -399,7 +399,7 @@ func TestEgressProxy_ThreeModes_NonDisruptiveStopAndReplayZeroLeakage(t *testing
 		t.Fatalf("expected mode PASSTHROUGH after drain, got %v", proxy.Mode())
 	}
 
-	// 核心断言：在完全不重连同一 clientConn 的情况下，连接依旧存活并能正常收发流量！
+	// 核心断言：在完全不重连同一 clientConn 的情况下，连接依旧存活并能正常收发字节流！
 	afterStopMsg := []byte("AFTER_STOP_NON_DISRUPTIVE_MSG")
 	if _, err := clientConn.Write(afterStopMsg); err != nil {
 		t.Fatalf("long connection broken after stop: %v", err)
@@ -414,7 +414,7 @@ func TestEgressProxy_ThreeModes_NonDisruptiveStopAndReplayZeroLeakage(t *testing
 	_ = clientConn.Close()
 
 	// 6. 阶段四：REPLAY_MOCK 模式与 0 字节外泄阻断验证
-	atomic.StoreInt64(&backendReceivedBytes, 0) // 重置真实后端流量计数器
+	atomic.StoreInt64(&backendReceivedBytes, 0) // 重置真实后端字节计数器
 
 	// 构造标准 V01 格式 (156B 会话头) Mock 匹配器与 Mock 响应帧
 	matcher := replay.NewScopedMockMatcher()
@@ -449,7 +449,7 @@ func TestEgressProxy_ThreeModes_NonDisruptiveStopAndReplayZeroLeakage(t *testing
 	})
 	proxy.SetMode(ModeReplayMock)
 
-	// 新客户端发起回放流量
+	// 新客户端发起调用重放
 	replayConn, err := net.Dial("tcp", proxyAddr)
 	if err != nil {
 		t.Fatalf("dial replay conn failed: %v", err)
@@ -858,7 +858,7 @@ func TestEgressProxy_ReplayMock_HistoricalEndpointsAndMagicWriteGuardZeroLeakage
 		}
 	}()
 
-	// 下游 B (:9003 未声明端点，测试常驻 DB 连接突变发 RPC 流量)
+	// 下游 B (:9003 未声明端点，测试常驻 DB 连接突变发 RPC 请求)
 	lnB, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen lnB failed: %v", err)

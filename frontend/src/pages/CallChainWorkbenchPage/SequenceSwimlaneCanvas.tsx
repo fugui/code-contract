@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import type {
-  TransactionSequenceDTO,
+  CallChainSequenceDTO,
   SequenceStepDTO,
 } from '../../types';
 
 interface SequenceSwimlaneCanvasProps {
-  sequence: TransactionSequenceDTO;
+  sequence: CallChainSequenceDTO;
   selectedStepIndex?: number;
   onSelectStep: (step: SequenceStepDTO) => void;
   toolbarExtra?: React.ReactNode;

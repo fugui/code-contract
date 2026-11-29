@@ -6,16 +6,16 @@ import type {
   ArchProcess,
   GoldenSuite,
   Process,
-  TrafficRecordSummary,
+  RpcRecordSummary,
 } from '../types';
-import { GoldenCurateDrawer } from '../pages/TrafficDebugWorkbenchPage/GoldenCurateDrawer';
+import { GoldenCurateDrawer } from '../pages/CallChainWorkbenchPage/GoldenCurateDrawer';
 import { GoldenSuiteCreateModal } from '../pages/GoldenSuitesWorkbenchPage/GoldenSuiteCreateModal';
 import { GoldenSuiteExecuteModal } from '../pages/GoldenSuitesWorkbenchPage/GoldenSuiteExecuteModal';
 import { GoldenSuiteDetailDrawer } from '../pages/GoldenSuitesWorkbenchPage/GoldenSuiteDetailDrawer';
 import { GoldenSuitesWorkbenchPage } from '../pages/GoldenSuitesWorkbenchPage/GoldenSuitesWorkbenchPage';
 
 export function testGoldenCurateDrawer_RenderingAndSelfContainedSnapshot(): void {
-  const dummyRecord: TrafficRecordSummary = {
+  const dummyRecord: RpcRecordSummary = {
     id: '101',
     session_id: '1',
     process_id: '10',
@@ -69,10 +69,10 @@ export function testGoldenCurateDrawer_RenderingAndSelfContainedSnapshot(): void
 
   // 2. 具备 ADR-14 完全自包含快照保障文案
   expect(html).toContain('完全自包含快照保障 (ADR-14)');
-  expect(html).toContain('即使底层流量分区超过 30 天被物理清理');
+  expect(html).toContain('即使底层 RPC 记录分区超过 30 天被物理清理');
 
-  // 3. 关联事务树联动勾选
-  expect(html).toContain('连带前置依赖事务链一并固化');
+  // 3. 关联调用树联动勾选
+  expect(html).toContain('连带前置依赖调用链一并固化');
 
   // 4. 服务方法与入站快照信息展示
   expect(html).toContain('order.OrderService');

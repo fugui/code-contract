@@ -33,8 +33,8 @@ const (
 	ProviderKindRemoteLDC       = "REMOTE_LDC"
 	ProviderKindOffline         = "OFFLINE"
 
-	ProcDepSourceCSGSub  = "CSG_SUB"
-	ProcDepSourceTraffic = "TRAFFIC_OBSERVED"
+	ProcDepSourceCSGSub = "CSG_SUB"
+	ProcDepSourceRpc    = "RPC_OBSERVED"
 
 	DepDecisionIgnored   = "IGNORED"
 	DepDecisionViolation = "VIOLATION"
@@ -52,7 +52,7 @@ const (
 	MigBackupStateRolledBack = "ROLLED_BACK"
 )
 
-// 31. DiscoverySnapshot 现网进程、CSG 与 L1 流量探测持久化快照表 (contract_discovery_snapshots, M30a ADR-24)
+// 31. DiscoverySnapshot 现网进程、CSG 与 L1 观测探测持久化快照表 (contract_discovery_snapshots, M30a ADR-24)
 // 自动按 (agent_id, csg_addr) 非置顶 FIFO 保留最近 discovery.snapshot_retention_count (默认 50) 份；置顶上限 discovery.snapshot_pin_limit (默认 20)
 type DiscoverySnapshot struct {
 	ID               uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
@@ -256,7 +256,7 @@ func (DependencyDecision) TableName() string {
 	return config.TablePrefix + "dependency_decisions"
 }
 
-// 35. AttributionJob 历史逻辑归因回补与迁移流量改写异步作业表 (contract_attribution_jobs, M30b~M32 ADR-24)
+// 35. AttributionJob 历史逻辑归因回补与迁移 RPC 记录改写异步作业表 (contract_attribution_jobs, M30b~M32 ADR-24)
 type AttributionJob struct {
 	ID              uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	JobType         string         `gorm:"size:24;not null;default:'REATTRIBUTE'" json:"job_type"` // REATTRIBUTE | MIGRATION
@@ -427,7 +427,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_pdep_source') THEN
         ALTER TABLE contract_process_dependencies
             ADD CONSTRAINT chk_contract_pdep_source
-            CHECK (source IN ('CSG_SUB','TRAFFIC_OBSERVED'));
+            CHECK (source IN ('CSG_SUB','RPC_OBSERVED'));
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_pdep_status') THEN
         ALTER TABLE contract_process_dependencies

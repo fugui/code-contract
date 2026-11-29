@@ -475,7 +475,7 @@ func TestSplitFramesMultiSegRsp(t *testing.T) {
 	}
 }
 
-func TestStreamFramer_NonCrosTrafficBoundedMemory_AndMidStreamResync(t *testing.T) {
+func TestStreamFramer_NonCrosBytesBoundedMemory_AndMidStreamResync(t *testing.T) {
 	framer := NewStreamFramer(DefaultMaxCaptureBytes)
 
 	// 1. 连续写入 4MB 模拟 PostgreSQL/HTTP 纯随机非 "CSE.TCP" 字节流 (1024 次 * 4096 字节)

@@ -24,8 +24,8 @@ const (
 	MaxScalarLeaves    = 500
 )
 
-// TrafficRecordSummary 水合增强后的单条往返记录摘要
-type TrafficRecordSummary struct {
+// RpcRecordSummary 水合增强后的单条往返记录摘要
+type RpcRecordSummary struct {
 	ID               string  `json:"id"`
 	SessionID        string  `json:"session_id"`
 	SeqNo            int64   `json:"seq_no"`
@@ -78,22 +78,22 @@ type FoldedNoiseSummaryDTO struct {
 	Breakdown       []FoldedNoiseBreakdownItem `json:"breakdown"`
 }
 
-// TransactionTreeNodeDTO 事务调用树递归节点
-type TransactionTreeNodeDTO struct {
-	Record                TrafficRecordSummary     `json:"record"`
-	StitchedIngressRecord *TrafficRecordSummary    `json:"stitched_ingress_record,omitempty"`
-	NetHopUs              *int64                   `json:"net_hop_us,omitempty"`
-	Depth                 int                      `json:"depth"`
-	LinkConfidence        string                   `json:"link_confidence"`
-	SiblingRelation       string                   `json:"sibling_relation"`
-	WaterfallOffsetPct    float64                  `json:"waterfall_offset_pct"`
-	WaterfallWidthPct     float64                  `json:"waterfall_width_pct"`
-	SelfExecUs            *int64                   `json:"self_exec_us,omitempty"`
-	IsCriticalPath        bool                     `json:"is_critical_path"`
-	MatchedFilter         bool                     `json:"matched_filter"`
-	Children              []TransactionTreeNodeDTO `json:"children"`
-	FoldedNoiseChildren   []TransactionTreeNodeDTO `json:"folded_noise_children,omitempty"`
-	FoldedNoiseSummary    *FoldedNoiseSummaryDTO   `json:"folded_noise_summary,omitempty"`
+// CallChainNodeDTO 调用树递归节点
+type CallChainNodeDTO struct {
+	Record                RpcRecordSummary       `json:"record"`
+	StitchedIngressRecord *RpcRecordSummary      `json:"stitched_ingress_record,omitempty"`
+	NetHopUs              *int64                 `json:"net_hop_us,omitempty"`
+	Depth                 int                    `json:"depth"`
+	LinkConfidence        string                 `json:"link_confidence"`
+	SiblingRelation       string                 `json:"sibling_relation"`
+	WaterfallOffsetPct    float64                `json:"waterfall_offset_pct"`
+	WaterfallWidthPct     float64                `json:"waterfall_width_pct"`
+	SelfExecUs            *int64                 `json:"self_exec_us,omitempty"`
+	IsCriticalPath        bool                   `json:"is_critical_path"`
+	MatchedFilter         bool                   `json:"matched_filter"`
+	Children              []CallChainNodeDTO     `json:"children"`
+	FoldedNoiseChildren   []CallChainNodeDTO     `json:"folded_noise_children,omitempty"`
+	FoldedNoiseSummary    *FoldedNoiseSummaryDTO `json:"folded_noise_summary,omitempty"`
 }
 
 // EntityLifecycleStepDTO 业务实体生命周期单步
@@ -104,7 +104,7 @@ type EntityLifecycleStepDTO struct {
 	Role         string `json:"role"` // PRODUCER | CONSUMER
 }
 
-// EntityLifecycleChainDTO 跨事务业务实体生命周期摘要项
+// EntityLifecycleChainDTO 跨调用链业务实体生命周期摘要项
 type EntityLifecycleChainDTO struct {
 	EntityKey            string                   `json:"entity_key"`
 	FieldName            string                   `json:"field_name"`
@@ -113,21 +113,21 @@ type EntityLifecycleChainDTO struct {
 	Steps                []EntityLifecycleStepDTO `json:"steps"`
 }
 
-// TransactionTreeGroupDTO 单页根事务组
-type TransactionTreeGroupDTO struct {
-	RootRecordID           string                 `json:"root_record_id"`
-	TraceID                string                 `json:"trace_id"`
-	TotalNodeCount         int                    `json:"total_node_count"`
-	TruncatedChildrenCount int                    `json:"truncated_children_count"`
-	TotalDurationUs        int64                  `json:"total_duration_us"`
-	HasProtocolError       bool                   `json:"has_protocol_error"`
-	HasBizError            bool                   `json:"has_biz_error"`
-	HasCompensation        bool                   `json:"has_compensation"`
-	EntityTags             []string               `json:"entity_tags"`
-	Root                   TransactionTreeNodeDTO `json:"root"`
+// CallChainGroupDTO 单页根调用组
+type CallChainGroupDTO struct {
+	RootRecordID           string           `json:"root_record_id"`
+	TraceID                string           `json:"trace_id"`
+	TotalNodeCount         int              `json:"total_node_count"`
+	TruncatedChildrenCount int              `json:"truncated_children_count"`
+	TotalDurationUs        int64            `json:"total_duration_us"`
+	HasProtocolError       bool             `json:"has_protocol_error"`
+	HasBizError            bool             `json:"has_biz_error"`
+	HasCompensation        bool             `json:"has_compensation"`
+	EntityTags             []string         `json:"entity_tags"`
+	Root                   CallChainNodeDTO `json:"root"`
 }
 
-// ParameterLineageEdgeDTO 单事务内参数数据流传递血缘有向边
+// ParameterLineageEdgeDTO 单条调用链内参数数据流传递血缘有向边
 type ParameterLineageEdgeDTO struct {
 	FromRecordID  string `json:"from_record_id"`
 	FromSide      string `json:"from_side"` // REQ | RSP
@@ -163,8 +163,8 @@ type SequenceReplayOverlayDTO struct {
 // SequenceStepDTO 交互步
 type SequenceStepDTO struct {
 	StepIndex             int                       `json:"step_index"`
-	Record                TrafficRecordSummary      `json:"record"`
-	StitchedIngressRecord *TrafficRecordSummary     `json:"stitched_ingress_record,omitempty"`
+	Record                RpcRecordSummary          `json:"record"`
+	StitchedIngressRecord *RpcRecordSummary         `json:"stitched_ingress_record,omitempty"`
 	FromParticipant       string                    `json:"from_participant"`
 	ToParticipant         string                    `json:"to_participant"`
 	SiblingRelation       string                    `json:"sibling_relation"`
@@ -174,8 +174,8 @@ type SequenceStepDTO struct {
 	ReplayOverlay         *SequenceReplayOverlayDTO `json:"replay_overlay,omitempty"`
 }
 
-// TransactionSequenceDTO 全链路时序泳道图响应 DTO
-type TransactionSequenceDTO struct {
+// CallChainSequenceDTO 全链路时序泳道图响应 DTO
+type CallChainSequenceDTO struct {
 	RootRecordID         string                    `json:"root_record_id"`
 	TraceID              string                    `json:"trace_id"`
 	TotalDurationUs      int64                     `json:"total_duration_us"`
@@ -211,7 +211,7 @@ type ReplayClosurePrerequisiteDTO struct {
 
 // ReplayClosurePreviewDTO 闭包预览响应 DTO
 type ReplayClosurePreviewDTO struct {
-	IngressRecord        TrafficRecordSummary           `json:"ingress_record"`
+	IngressRecord        RpcRecordSummary               `json:"ingress_record"`
 	ScopedEgressMocks    []ReplayClosureMockItemDTO     `json:"scoped_egress_mocks"`
 	PrerequisiteChain    []ReplayClosurePrerequisiteDTO `json:"prerequisite_chain"`
 	RecommendedRecordIDs []string                       `json:"recommended_record_ids"`
@@ -236,9 +236,9 @@ type TreeFilterOptions struct {
 	NoiseMatcher *agentproto.NoiseMatcher
 }
 
-// TransactionTreesResult 调用树构建与降噪统计结果
-type TransactionTreesResult struct {
-	Groups                []TransactionTreeGroupDTO
+// CallChainsResult 调用树构建与降噪统计结果
+type CallChainsResult struct {
+	Groups                []CallChainGroupDTO
 	HiddenNoiseRootCount  int
 	FoldedNoiseChildCount int
 	HiddenNoiseCount      int
@@ -246,7 +246,7 @@ type TransactionTreesResult struct {
 }
 
 // RecordFilterMatches 判断单条记录是否命中过滤条件
-func (f *TreeFilterOptions) Matches(r *TrafficRecordSummary, entityTags []string) bool {
+func (f *TreeFilterOptions) Matches(r *RpcRecordSummary, entityTags []string) bool {
 	if f == nil {
 		return true
 	}

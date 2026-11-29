@@ -11,7 +11,7 @@ export const DEFAULT_ENTRY_PATH = `${MODULE_BASE_PATH}/dashboard`;
 export const DEFAULT_STANDALONE_PATH = '/dashboard';
 
 // 标准侧边栏菜单契约（由 CodeBench 宿主在运行时通过 remoteEntry.js -> ./menu 动态拉取）
-// 按「两条主线（契约库与构建、契约使用：架构对齐/流量核验）+ 独立开发合规线」演进为 6 组 15 项结构
+// 按「两条主线（契约库与构建、契约使用：架构对齐/调用核验）+ 独立开发合规线」演进为 6 组 15 项结构
 export const contractMenuConfig: ContractMenuConfig = {
   moduleKey: MODULE_KEY,
   moduleName: MODULE_TITLE,
@@ -68,16 +68,16 @@ export const contractMenuConfig: ContractMenuConfig = {
       ],
     },
     {
-      title: '流量核验与回归',
+      title: '调用核验与回归',
       items: [
         {
           path: '/record',
-          label: '流量采集',
+          label: '调用采集',
           icon: 'M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z',
         },
         {
-          path: '/debug',
-          label: '事务分析',
+          path: '/call-chains',
+          label: '调用链分析',
           icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',
         },
         {

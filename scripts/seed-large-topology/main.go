@@ -77,7 +77,7 @@ func main() {
 		log.Fatalf("初始化表结构失败: %v", err)
 	}
 
-	// 清理目标测试/开发库既有架构与流量数据
+	// 清理目标测试/开发库既有架构与 RPC 记录数据
 	cleanupSQL := fmt.Sprintf("TRUNCATE TABLE %s RESTART IDENTITY CASCADE;", strings.Join(models.BusinessTableNames(), ", "))
 	if err := db.Exec(cleanupSQL).Error; err != nil {
 		log.Fatalf("清理既有数据失败: %v", err)
@@ -350,7 +350,7 @@ func main() {
 		subID := srcMod.SubsystemID
 		lat := int64(1250)
 
-		tr := models.TrafficRecord{
+		tr := models.RpcRecord{
 			CreatedAt:          now,
 			SessionID:          session.ID,
 			SeqNo:              1,
@@ -381,7 +381,7 @@ func main() {
 			IsReplayable:       true,
 		}
 		if err := db.Create(&tr).Error; err != nil {
-			log.Fatalf("写入验证流量记录失败: %v", err)
+			log.Fatalf("写入验证RPC 记录失败: %v", err)
 		}
 	}
 

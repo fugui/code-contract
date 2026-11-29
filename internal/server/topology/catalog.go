@@ -911,7 +911,7 @@ type UnifiedServiceCatalogDTO struct {
 	SharedPlacementCount   int      `json:"shared_placement_count"`
 	ActiveArchProcessIDs   []uint64 `json:"active_arch_process_ids,omitempty"`
 	Transports             []string `json:"transports,omitempty"`
-	RecentTrafficCount     int64    `json:"recent_traffic_count"`
+	RecentRpcCount         int64    `json:"recent_rpc_count"`
 	RadarState             string   `json:"radar_state"`
 	RadarStates            []string `json:"radar_states,omitempty"`
 	GoldenSuiteCount       int      `json:"golden_suite_count"`
@@ -988,24 +988,24 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 		activeProtoOpCount[op.ServiceName]++
 	}
 
-	// 5. 轻量化聚合近期待归因/已采集流量条数（按 service_name 分组，零 bytea 扫描）
-	type svcTrafficAgg struct {
+	// 5. 轻量化聚合近期待归因/已采集 RPC 记录条数（按 service_name 分组，零 bytea 扫描）
+	type svcRpcAgg struct {
 		ServiceName string
 		Cnt         int64
 	}
-	var trafficCounts []svcTrafficAgg
+	var rpcCounts []svcRpcAgg
 	_ = db.WithContext(ctx).
-		Model(&models.TrafficRecord{}).
+		Model(&models.RpcRecord{}).
 		Select("service_name, COUNT(*) AS cnt").
 		Where("service_name <> ''").
 		Group("service_name").
-		Scan(&trafficCounts).Error
-	trafficCountMap := make(map[string]int64, len(trafficCounts))
-	for _, tc := range trafficCounts {
-		trafficCountMap[tc.ServiceName] += tc.Cnt
+		Scan(&rpcCounts).Error
+	rpcCountMap := make(map[string]int64, len(rpcCounts))
+	for _, tc := range rpcCounts {
+		rpcCountMap[tc.ServiceName] += tc.Cnt
 		norm := StripCSGPIDSuffix(tc.ServiceName)
 		if norm != tc.ServiceName {
-			trafficCountMap[norm] += tc.Cnt
+			rpcCountMap[norm] += tc.Cnt
 		}
 	}
 
@@ -1186,7 +1186,7 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 			SharedPlacementCount: agg.sharedActiveCount,
 			ActiveArchProcessIDs: archIDs,
 			Transports:           transports,
-			RecentTrafficCount:   trafficCountMap[ms.ServiceName],
+			RecentRpcCount:       rpcCountMap[ms.ServiceName],
 			RadarState:           primaryState,
 			RadarStates:          states,
 		}
@@ -1218,7 +1218,7 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 				ProtoMatchConfidence: models.ProtoMatchConfExact,
 				ProtoStatus:          "CONFIRMED",
 				OperationCount:       activeProtoOpCount[pn],
-				RecentTrafficCount:   trafficCountMap[pn],
+				RecentRpcCount:       rpcCountMap[pn],
 				RadarState:           RadarStatePhantomProto,
 				RadarStates:          []string{RadarStatePhantomProto},
 			})
@@ -1517,14 +1517,14 @@ func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uin
 		return nil, err
 	}
 
-	// 预加载录制流量中观测到的方法集合（避免在循环内 N+1 查询）
+	// 预加载录制 RPC 记录中观测到的方法集合（避免在循环内 N+1 查询）
 	type recOpRow struct {
 		ServiceName string
 		Operation   string
 	}
 	var recOps []recOpRow
 	_ = db.WithContext(ctx).
-		Model(&models.TrafficRecord{}).
+		Model(&models.RpcRecord{}).
 		Select("DISTINCT service_name, operation").
 		Where("service_name <> '' AND operation <> ''").
 		Scan(&recOps).Error

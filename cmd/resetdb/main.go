@@ -74,7 +74,7 @@ func main() {
 	log.Println("==========================================================")
 }
 
-// resetLocalData 在单事务内原子清空全部业务表并恢复内置静态规则与基础词库，不预置任何 Agent 或子系统。
+// resetLocalData 在单个数据库事务内原子清空全部业务表并恢复内置静态规则与基础词库，不预置任何 Agent 或子系统。
 func resetLocalData(db *gorm.DB, opts ResetOptions) (*ResetResult, error) {
 	if db == nil {
 		return nil, errors.New("数据库连接为空")

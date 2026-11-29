@@ -4,7 +4,7 @@ import { Pagination, usePaginationState } from '@code/common';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as replayApi from '../../api/replay';
-import * as trafficApi from '../../api/traffic';
+import * as recordingApi from '../../api/recording';
 import * as agentApi from '../../api/agent';
 import type { CSGReplayStrategy, ReplayTask, RecordingSession, Process } from '../../types';
 import { ReplayTaskTable } from './ReplayTaskTable';
@@ -141,7 +141,7 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
     void (async () => {
       try {
         const [sessRes, procRes] = await Promise.all([
-          trafficApi.listRecordingSessions({ page_size: 100 }),
+          recordingApi.listRecordingSessions({ page_size: 100 }),
           agentApi.listProcesses({ page_size: 100 }),
         ]);
         setSessions(sessRes.items);
@@ -188,7 +188,7 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
         <div className="code-workbench-title-group">
           <h2 className="code-workbench-title">跨 Agent 重放与回归断言工作台</h2>
           <span className="code-workbench-subtitle">
-            选用公共或个人录制素材，向同构目标进程注入流量，依托 Agent 本地自愈与主控双层 Diff 检出业务突变与 Mock 漏网
+            选用公共或个人录制素材，向同构目标进程注入调用，依托 Agent 本地自愈与主控双层 Diff 检出业务突变与 Mock 漏网
           </span>
         </div>
 

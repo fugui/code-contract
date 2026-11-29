@@ -54,7 +54,7 @@ func TestDecoderRegistry_64BServiceAliasesAndPidSuffixNormalization(t *testing.T
 		ProtoServiceName: "order.v1.OrderService",
 		DiffIgnorePaths:  datatypes.JSON(`["$.trace_id"]`),
 	}
-	// Another service registered with "-0" instance index receives live traffic with PID suffix "-12345".
+	// Another service registered with "-0" instance index receives live RPC calls with PID suffix "-12345".
 	msPid := models.ModuleService{
 		ModuleID:         models.Uint64Ptr(mod.ID),
 		ServiceName:      "OrderService-0",

@@ -255,7 +255,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
             <h2 className="code-workbench-title">黄金契约套件与脱机回归工作台</h2>
           </div>
           <span className="code-workbench-subtitle">
-            将典型流量全景与调用树事务一键沉淀为自包含黄金用例快照，解耦原录制批次与物理分区，实现脱机全序回放与防劣化断言
+            将典型调用全景与调用链一键沉淀为自包含黄金用例快照，解耦原录制批次与物理分区，实现脱机全序回放与防劣化断言
           </span>
         </div>
 
@@ -388,7 +388,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
               暂无匹配的黄金契约套件
             </h4>
             <p style={{ margin: '0 0 16px', fontSize: '13px' }}>
-              您可以从顶部点击「新建黄金契约套件」，或者前往「流量全景与调用树」(/debug) 中点击「🌟 沉淀为黄金契约」抽屉一键固化。
+              您可以从顶部点击「新建黄金契约套件」，或者前往「调用全景与调用树」(/call-chains) 中点击「🌟 沉淀为黄金契约」抽屉一键固化。
             </p>
             <button
               type="button"

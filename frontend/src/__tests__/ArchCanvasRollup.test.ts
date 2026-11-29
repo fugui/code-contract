@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { GraphNode, GraphEdge, ExpandStateMap } from '../types/topology_graph';
-import type { ConsistencyReportDTO } from '../types/traffic';
+import type { ConsistencyReportDTO } from '../types/recording';
 import { buildTreeIndex, findLCA, getFullAncestry } from '../components/ArchCanvas/model/hierarchy';
 import { rep, rollupEdges, aggregateRollup, mergeStatus, STATUS_PRIORITY } from '../components/ArchCanvas/model/rollup';
 import { synthesizeOverlay } from '../components/ArchCanvas/model/overlay';
@@ -373,7 +373,7 @@ describe('ArchCanvasRollup Model Suite', () => {
           category: 'OUTBOUND_VERIFIED',
           status: 'OUTBOUND_VERIFIED',
           call_count: 8,
-          sample_traffic_record_id: 999,
+          sample_rpc_record_id: 999,
         },
       ],
     };
@@ -385,7 +385,7 @@ describe('ArchCanvasRollup Model Suite', () => {
     expect(targetEdge).toBeDefined();
     expect(targetEdge?.status).toBe('OUTBOUND_VERIFIED');
     expect(targetEdge?.totalCalls).toBe(8);
-    expect(targetEdge?.sampleTrafficRecordId).toBe(999);
+    expect(targetEdge?.sampleRpcRecordId).toBe(999);
   });
 
   // 7. AC-M6-01.5: Tarjan SCC 拓扑环路检测

@@ -141,7 +141,7 @@ func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, 
 // Tier 1b: 多实现契约自定义唯一运行期服务名 (如 DH_SyncService) -> 确定性 dstModuleID + dstContractID
 // Tier 2: 多实现契约共享名 (MULTI_IMPL, is_custom_service_name=false) -> dstContractID = contract.ID
 //
-//	Fallback 2a: INGRESS 流量若 targetArchProcID 属于某共享名实现模块 -> dstModuleID = impl.ModuleID
+//	Fallback 2a: INGRESS 调用若 targetArchProcID 属于某共享名实现模块 -> dstModuleID = impl.ModuleID
 //	Fallback 2b: dstAddr 匹配会话 endpoint_snapshots -> 穿透对应 ArchProcessID -> dstModuleID
 //	Fallback 2c: dstAddr 匹配宿主机环境进程表 envProcesses (IP:Port -> ArchProcessID) -> dstModuleID
 //	Fallback 2d: 对端进程映射 sessionPeerProc 匹配实现所属 ArchProcessID -> dstModuleID
@@ -208,8 +208,8 @@ func (r *ContractResolver) ResolveDestinationFull(
 		}
 	}
 
-	// 2a. INGRESS 流量且已知接收进程 ArchProcessID
-	if direction == models.TrafficDirIngress && targetArchProcID > 0 {
+	// 2a. INGRESS 调用且已知接收进程 ArchProcessID
+	if direction == models.RpcDirIngress && targetArchProcID > 0 {
 		for _, impl := range sharedImpls {
 			if impl.ArchProcessID != nil && *impl.ArchProcessID == targetArchProcID {
 				mID := impl.ModuleID

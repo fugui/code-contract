@@ -14,7 +14,7 @@ import { EmptyState, Modal, useConfirm } from '@code/common';
 import { useToast } from '../utils/toast';
 import { apiRequest } from '../api/client';
 import * as discoveryApi from '../api/discovery';
-import { getNoiseRulesConfig } from '../api/traffic';
+import { getNoiseRulesConfig } from '../api/recording';
 import { ADMIN_ROLE } from '../constants';
 import { useModuleUser } from '../context/ModuleUserContext';
 import type {
@@ -815,7 +815,7 @@ export const AdminSettingsPage: React.FC = () => {
           <div style={{ marginTop: 12, fontSize: 13 }} data-testid="admin-migration-result">
             <div>
               <strong>模式: {migrationResult.mode}</strong> · 清理模块 {migrationResult.cleared_modules} · 迁移服务{' '}
-              {migrationResult.migrated_services} · 回填流量行 {migrationResult.rewritten_records}
+              {migrationResult.migrated_services} · 回填 RPC 记录行 {migrationResult.rewritten_records}
               {migrationResult.backup_batch_id && ` · 备份批次 ${migrationResult.backup_batch_id}`}
             </div>
             {(migrationResult.blocked_items?.length ?? 0) > 0 && (

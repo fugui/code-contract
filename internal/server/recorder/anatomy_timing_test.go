@@ -63,10 +63,10 @@ func TestBuildPacketAnatomy_TimingBreakdownSafety(t *testing.T) {
 		serverSendNs := uint64(50_000_000_850_000)
 
 		rspRaw := buildTestV04RspPacket(101, clientUptimeNs, serverRecvNs, serverSendNs, nil, "demo.OrderSvc", "Create")
-		rec := &models.TrafficRecord{
+		rec := &models.RpcRecord{
 			ID:           1,
 			SessionID:    10,
-			Direction:    models.TrafficDirIngress,
+			Direction:    models.RpcDirIngress,
 			ExchangeType: models.ExchangeUnary,
 			LatencyUs:    &latUs,
 			RawRspPacket: rspRaw,
@@ -117,10 +117,10 @@ func TestBuildPacketAnatomy_TimingBreakdownSafety(t *testing.T) {
 		serverSend := uint64(10_000_900_000)
 
 		rspRaw := buildTestV04RspPacket(102, 1, serverRecv, serverSend, &serverEnq, "demo.OrderSvc", "Create")
-		rec := &models.TrafficRecord{
+		rec := &models.RpcRecord{
 			ID:           2,
 			SessionID:    10,
-			Direction:    models.TrafficDirIngress,
+			Direction:    models.RpcDirIngress,
 			ExchangeType: models.ExchangeUnary,
 			LatencyUs:    &latUs,
 			RawRspPacket: rspRaw,
@@ -155,10 +155,10 @@ func TestBuildPacketAnatomy_TimingBreakdownSafety(t *testing.T) {
 		badEnq := uint64(1_760_000_000_000_000_000) // Unix ns vs monotonic ns
 
 		rspRaw := buildTestV04RspPacket(103, 1, serverRecv, serverSend, &badEnq, "demo.OrderSvc", "Create")
-		rec := &models.TrafficRecord{
+		rec := &models.RpcRecord{
 			ID:           3,
 			SessionID:    10,
-			Direction:    models.TrafficDirIngress,
+			Direction:    models.RpcDirIngress,
 			ExchangeType: models.ExchangeUnary,
 			LatencyUs:    &latUs,
 			RawRspPacket: rspRaw,
@@ -186,10 +186,10 @@ func TestBuildPacketAnatomy_TimingBreakdownSafety(t *testing.T) {
 		serverSendUs := uint64(1_764_315_000_000_850)
 
 		rspRaw := buildTestV04RspPacket(104, 1, serverRecvUs, serverSendUs, nil, "demo.OrderSvc", "Create")
-		rec := &models.TrafficRecord{
+		rec := &models.RpcRecord{
 			ID:           4,
 			SessionID:    10,
-			Direction:    models.TrafficDirIngress,
+			Direction:    models.RpcDirIngress,
 			ExchangeType: models.ExchangeUnary,
 			LatencyUs:    &latUs,
 			RawRspPacket: rspRaw,
@@ -214,10 +214,10 @@ func TestBuildPacketAnatomy_TimingBreakdownSafety(t *testing.T) {
 	t.Run("only ClientSendTime or distorted server timestamps yield nil TimingBreakdownUs", func(t *testing.T) {
 		latUs := int64(1200)
 		rspOnlyClient := buildTestV04RspPacket(105, 36_000_000_000_000, 0, 0, nil, "demo.OrderSvc", "Create")
-		rec1 := &models.TrafficRecord{
+		rec1 := &models.RpcRecord{
 			ID:           5,
 			SessionID:    10,
-			Direction:    models.TrafficDirIngress,
+			Direction:    models.RpcDirIngress,
 			ExchangeType: models.ExchangeUnary,
 			LatencyUs:    &latUs,
 			RawRspPacket: rspOnlyClient,
@@ -232,10 +232,10 @@ func TestBuildPacketAnatomy_TimingBreakdownSafety(t *testing.T) {
 
 		// Distorted server timestamps: ServerSendTime - ServerRecvTime far exceeds LatencyUs
 		rspDistorted := buildTestV04RspPacket(106, 0, 10_000_000_000, 50_000_000_000, nil, "demo.OrderSvc", "Create")
-		rec2 := &models.TrafficRecord{
+		rec2 := &models.RpcRecord{
 			ID:           6,
 			SessionID:    10,
-			Direction:    models.TrafficDirIngress,
+			Direction:    models.RpcDirIngress,
 			ExchangeType: models.ExchangeUnary,
 			LatencyUs:    &latUs,
 			RawRspPacket: rspDistorted,
@@ -252,10 +252,10 @@ func TestBuildPacketAnatomy_TimingBreakdownSafety(t *testing.T) {
 	t.Run("V01 response frame yields nil TimingBreakdownUs", func(t *testing.T) {
 		latUs := int64(500)
 		rspV01 := buildCrosRspFrame(107, crosrpc.MsgTypeRsp, 1, 0, "demo.OrderSvc", "Create", []byte{0x08, 0x00})
-		rec := &models.TrafficRecord{
+		rec := &models.RpcRecord{
 			ID:           7,
 			SessionID:    10,
-			Direction:    models.TrafficDirIngress,
+			Direction:    models.RpcDirIngress,
 			ExchangeType: models.ExchangeUnary,
 			LatencyUs:    &latUs,
 			RawRspPacket: rspV01,

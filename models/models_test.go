@@ -37,7 +37,7 @@ func TestAll14ModelsTablePrefixAndMigration(t *testing.T) {
 		ProtoSchema{},
 		ProtoOperation{},
 		RecordingSession{},
-		TrafficRecord{},
+		RpcRecord{},
 		ReplayTask{},
 		ReplayItem{},
 		GoldenSuite{},
@@ -83,7 +83,7 @@ func TestU64NumericMaxUint64RoundTrip(t *testing.T) {
 
 	maxU64 := uint64(math.MaxUint64) // 18446744073709551615
 
-	record := TrafficRecord{
+	record := RpcRecord{
 		CreatedAt:        now,
 		SessionID:        1001,
 		SeqNo:            1,
@@ -91,7 +91,7 @@ func TestU64NumericMaxUint64RoundTrip(t *testing.T) {
 		ProcessID:        3001,
 		CapturedPID:      1234,
 		ConnKey:          "192.168.56.18:8091-192.168.56.19:9092",
-		Direction:        TrafficDirIngress,
+		Direction:        RpcDirIngress,
 		ExchangeType:     ExchangeUnary,
 		SrcAddr:          "192.168.56.18:8091",
 		DstAddr:          "192.168.56.19:9092",
@@ -108,12 +108,12 @@ func TestU64NumericMaxUint64RoundTrip(t *testing.T) {
 	}
 
 	if err := db.Create(&record).Error; err != nil {
-		t.Fatalf("插入包含 MaxUint64 的 TrafficRecord 失败: %v", err)
+		t.Fatalf("插入包含 MaxUint64 的 RpcRecord 失败: %v", err)
 	}
 
-	var fetched TrafficRecord
+	var fetched RpcRecord
 	if err := db.Where("id = ? AND created_at = ?", record.ID, now).First(&fetched).Error; err != nil {
-		t.Fatalf("查询已插入的 TrafficRecord 失败: %v", err)
+		t.Fatalf("查询已插入的 RpcRecord 失败: %v", err)
 	}
 
 	if fetched.SNO.Uint64() != maxU64 {
@@ -303,7 +303,7 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 	}
 }
 
-func TestTrafficRecordsRangePartitionAndDropPurge(t *testing.T) {
+func TestRpcRecordsRangePartitionAndDropPurge(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 	if err := SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB 失败: %v", err)
@@ -332,7 +332,7 @@ SELECT COUNT(*)
 FROM pg_inherits i
 JOIN pg_class c ON c.oid = i.inhrelid
 JOIN pg_class p ON p.oid = i.inhparent
-WHERE p.relname = 'contract_traffic_records' AND c.relname = ?;
+WHERE p.relname = 'contract_rpc_records' AND c.relname = ?;
 `
 	if err := db.Raw(checkInheritsSQL, oldTable).Scan(&count).Error; err != nil {
 		t.Fatalf("查询 pg_inherits 失败: %v", err)
@@ -343,7 +343,7 @@ WHERE p.relname = 'contract_traffic_records' AND c.relname = ?;
 
 	// 3. 往过期分区写入 10 条记录，往未来分区写入 10 条记录
 	for i := 0; i < 10; i++ {
-		recOld := TrafficRecord{
+		recOld := RpcRecord{
 			CreatedAt:    oldDate.Add(time.Duration(i) * time.Minute),
 			SessionID:    99,
 			SeqNo:        int64(i + 1),
@@ -351,7 +351,7 @@ WHERE p.relname = 'contract_traffic_records' AND c.relname = ?;
 			ProcessID:    1,
 			CapturedPID:  1000,
 			ConnKey:      "1.1.1.1:1-2.2.2.2:2",
-			Direction:    TrafficDirIngress,
+			Direction:    RpcDirIngress,
 			ExchangeType: ExchangeUnary,
 			SrcAddr:      "1.1.1.1:1",
 			DstAddr:      "2.2.2.2:2",
@@ -363,7 +363,7 @@ WHERE p.relname = 'contract_traffic_records' AND c.relname = ?;
 			t.Fatalf("写入过期分区数据失败: %v", err)
 		}
 
-		recFuture := TrafficRecord{
+		recFuture := RpcRecord{
 			CreatedAt:    futureDate.Add(time.Duration(i) * time.Minute),
 			SessionID:    100,
 			SeqNo:        int64(i + 1),
@@ -371,7 +371,7 @@ WHERE p.relname = 'contract_traffic_records' AND c.relname = ?;
 			ProcessID:    1,
 			CapturedPID:  1000,
 			ConnKey:      "1.1.1.1:1-2.2.2.2:2",
-			Direction:    TrafficDirIngress,
+			Direction:    RpcDirIngress,
 			ExchangeType: ExchangeUnary,
 			SrcAddr:      "1.1.1.1:1",
 			DstAddr:      "2.2.2.2:2",
@@ -412,7 +412,7 @@ WHERE p.relname = 'contract_traffic_records' AND c.relname = ?;
 		t.Fatalf("未来分区表 [%s] 被误删！", futureTable)
 	}
 	var futureCount int64
-	if err := db.Model(&TrafficRecord{}).Where("session_id = ?", 100).Count(&futureCount).Error; err != nil {
+	if err := db.Model(&RpcRecord{}).Where("session_id = ?", 100).Count(&futureCount).Error; err != nil {
 		t.Fatalf("查询未来分区记录失败: %v", err)
 	}
 	if futureCount != 10 {
@@ -454,7 +454,7 @@ func TestCleanRebuild15Tables_MultiSharedEnvAndPortPartialUnique(t *testing.T) {
 		"contract_proto_schemas",
 		"contract_proto_operations",
 		"contract_recording_sessions",
-		"contract_traffic_records",
+		"contract_rpc_records",
 		"contract_replay_tasks",
 		"contract_replay_items",
 	}

@@ -1,5 +1,5 @@
 import type { CSGEndpointInfo, CSGPortUsage } from './agent';
-import type { RecordingSession } from './traffic';
+import type { RecordingSession } from './recording';
 
 export type ObservedProcessRole = 'SERVER' | 'CLIENT_ONLY' | 'DUAL';
 export type EnrollStatus =

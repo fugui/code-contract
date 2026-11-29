@@ -71,7 +71,7 @@ type Agent struct {
 func (Agent) TableName() string { return config.TablePrefix + "agents" }
 
 // 9. Process 宿主机 Agent 架构进程 1:1 挂载实例、本地覆盖与预挂就绪表 (contract_processes)
-// 注：保持 process_id 主键与历史录制批次、流量分区表及重放任务的完全外键兼容
+// 注：保持 process_id 主键与历史录制批次、RPC 记录分区表及重放任务的完全外键兼容
 type Process struct {
 	ID                  uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	AgentID             uint64         `gorm:"not null;uniqueIndex:uk_contract_proc_agent_arch,priority:1;uniqueIndex:uk_contract_proc_agent_port,priority:1,where:effective_listen_port > 0;index:idx_contract_proc_agent" json:"agent_id"`

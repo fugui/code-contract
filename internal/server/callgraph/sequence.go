@@ -17,27 +17,27 @@ type SequenceOptions struct {
 	NoiseMatcher *agentproto.NoiseMatcher
 }
 
-// BuildTransactionSequence 构建单事务的时序泳道响应 DTO（向后兼容旧签名）
-func BuildTransactionSequence(
+// BuildCallChainSequence 构建单条调用链的时序泳道响应 DTO（向后兼容旧签名）
+func BuildCallChainSequence(
 	db *gorm.DB,
 	sessionID uint64,
 	rootRecordID uint64,
 	replayTaskID uint64,
-) (*TransactionSequenceDTO, error) {
-	return BuildTransactionSequenceWithOptions(db, sessionID, rootRecordID, replayTaskID, SequenceOptions{})
+) (*CallChainSequenceDTO, error) {
+	return BuildCallChainSequenceWithOptions(db, sessionID, rootRecordID, replayTaskID, SequenceOptions{})
 }
 
-// BuildTransactionSequenceWithOptions 构建单事务时序泳道 DTO（支持隐藏非异常噪音服务及泳道裁剪）
-func BuildTransactionSequenceWithOptions(
+// BuildCallChainSequenceWithOptions 构建单条调用链时序泳道 DTO（支持隐藏非异常噪音服务及泳道裁剪）
+func BuildCallChainSequenceWithOptions(
 	db *gorm.DB,
 	sessionID uint64,
 	rootRecordID uint64,
 	replayTaskID uint64,
 	opts SequenceOptions,
-) (*TransactionSequenceDTO, error) {
+) (*CallChainSequenceDTO, error) {
 	// 1. 加载批次全部记录
-	var records []models.TrafficRecord
-	query := db.Model(&models.TrafficRecord{}).Where("session_id = ?", sessionID).Order("req_captured_at_ns ASC, seq_no ASC, id ASC")
+	var records []models.RpcRecord
+	query := db.Model(&models.RpcRecord{}).Where("session_id = ?", sessionID).Order("req_captured_at_ns ASC, seq_no ASC, id ASC")
 	if err := query.Find(&records).Error; err != nil {
 		return nil, fmt.Errorf("查询会话记录失败: %w", err)
 	}
@@ -45,9 +45,9 @@ func BuildTransactionSequenceWithOptions(
 	var session models.RecordingSession
 	_ = db.Where("id = ?", sessionID).First(&session).Error
 
-	// 2. 建树并找到指定根事务
-	trees := BuildTransactionTrees(db, records, &session, nil)
-	var rootGroup *TransactionTreeGroupDTO
+	// 2. 建树并找到指定根调用
+	trees := BuildCallChains(db, records, &session, nil)
+	var rootGroup *CallChainGroupDTO
 	for i := range trees {
 		if trees[i].RootRecordID == strconv.FormatUint(rootRecordID, 10) {
 			rootGroup = &trees[i]
@@ -55,7 +55,7 @@ func BuildTransactionSequenceWithOptions(
 		}
 	}
 	if rootGroup == nil {
-		return nil, fmt.Errorf("未找到根记录 ID=%d 对应的事务树", rootRecordID)
+		return nil, fmt.Errorf("未找到根记录 ID=%d 对应的调用树", rootRecordID)
 	}
 
 	hiddenNoiseSteps := 0
@@ -66,15 +66,15 @@ func BuildTransactionSequenceWithOptions(
 		}
 	}
 
-	// 3. 收集该事务树中包含的全部记录
-	recMap := make(map[uint64]*models.TrafficRecord)
+	// 3. 收集该调用树中包含的全部记录
+	recMap := make(map[uint64]*models.RpcRecord)
 	for i := range records {
 		recMap[records[i].ID] = &records[i]
 	}
 
-	var treeRecords []models.TrafficRecord
-	var collectNodes func(n *TransactionTreeNodeDTO)
-	collectNodes = func(n *TransactionTreeNodeDTO) {
+	var treeRecords []models.RpcRecord
+	var collectNodes func(n *CallChainNodeDTO)
+	collectNodes = func(n *CallChainNodeDTO) {
 		id, _ := strconv.ParseUint(n.Record.ID, 10, 64)
 		if r, ok := recMap[id]; ok {
 			treeRecords = append(treeRecords, *r)
@@ -152,8 +152,8 @@ func BuildTransactionSequenceWithOptions(
 	stepIdx := 1
 	rootStartNs, _ := computeTimeSpan(&rootGroup.Root, recMap)
 
-	var walkTree func(n *TransactionTreeNodeDTO, parentParticipant string)
-	walkTree = func(n *TransactionTreeNodeDTO, parentParticipant string) {
+	var walkTree func(n *CallChainNodeDTO, parentParticipant string)
+	walkTree = func(n *CallChainNodeDTO, parentParticipant string) {
 		id, _ := strconv.ParseUint(n.Record.ID, 10, 64)
 		rec := recMap[id]
 
@@ -266,7 +266,7 @@ func BuildTransactionSequenceWithOptions(
 		steps = []SequenceStepDTO{}
 	}
 
-	return &TransactionSequenceDTO{
+	return &CallChainSequenceDTO{
 		RootRecordID:         rootGroup.RootRecordID,
 		TraceID:              rootGroup.TraceID,
 		TotalDurationUs:      rootGroup.TotalDurationUs,
@@ -278,8 +278,8 @@ func BuildTransactionSequenceWithOptions(
 	}, nil
 }
 
-// resolveMonitoredProcessSubtitle 根据流量方向解析被观测进程自身地址，优先保留 INGRESS 的 DstAddr（监听地址）
-func resolveMonitoredProcessSubtitle(existing string, existingFromIngress bool, rec models.TrafficRecord) (string, bool) {
+// resolveMonitoredProcessSubtitle 根据调用方向解析被观测进程自身地址，优先保留 INGRESS 的 DstAddr（监听地址）
+func resolveMonitoredProcessSubtitle(existing string, existingFromIngress bool, rec models.RpcRecord) (string, bool) {
 	if rec.Direction == "INGRESS" {
 		if rec.DstAddr != "" {
 			return rec.DstAddr, true

@@ -247,7 +247,7 @@ func TestGetDashboardOverview_SubScoreCaps_30OrphansOnlyCapsAssetSubScore(t *tes
 }
 
 // TestGetDashboardOverview_ExcludesPrivateSessionsAndSingleDebugReplays
-// 统计防污染铁律断言：验证研发个人 PRIVATE 录制素材产生的违规以及 /debug 单包调试 (SINGLE_DEBUG) 失败严禁混入全局扣分
+// 统计防污染铁律断言：验证研发个人 PRIVATE 录制素材产生的违规以及 /call-chains 单包调试 (SINGLE_DEBUG) 失败严禁混入全局扣分
 func TestGetDashboardOverview_ExcludesPrivateSessionsAndSingleDebugReplays(t *testing.T) {
 	r, db := setupRouterAndDB(t)
 

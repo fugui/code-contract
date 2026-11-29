@@ -457,7 +457,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 			t.Fatalf("SC-05 争用已被租用的 Agent 期望 409 Conflict, 实际 %d", w.Code)
 		}
 
-		// 3. 向 ExchangeAssembler 投递往返配对流量
+		// 3. 向 ExchangeAssembler 投递往返配对 RPC 调用
 		glbAssembler := handlers.GetGlobalOrchestrator().Assembler()
 		reqPacket := buildE2EReqPacket(1001, crosrpc.ReqTypeSync, "dophi.order.v1.OrderService", "CreateOrder", []byte("req_payload"))
 		rspPacket := buildE2ERspPacket(1001, crosrpc.MsgTypeRsp, 1, 0, "dophi.order.v1.OrderService", "CreateOrder", []byte("rsp_payload"))
@@ -466,7 +466,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 			return agentproto.EnvelopeHeader{
 				Magic:           agentproto.EnvelopeMagic,
 				ProtoVer:        1,
-				EventType:       agentproto.EventTrafficFrame,
+				EventType:       agentproto.EventCaptureFrame,
 				SessionOrTaskID: sessionID,
 				ProcessID:       processID,
 				CapturedPID:     10001,
@@ -488,18 +488,18 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		glbAssembler.Flush()
 		time.Sleep(100 * time.Millisecond)
 
-		// 4. 检索流量主表
-		req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/traffic-records?session_id=%d", sessionID), nil)
+		// 4. 检索 RPC 记录主表
+		req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records?session_id=%d", sessionID), nil)
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
-			t.Fatalf("SC-05 检索流量记录期望 200, 实际 %d", w.Code)
+			t.Fatalf("SC-05 检索RPC 记录期望 200, 实际 %d", w.Code)
 		}
 
 		var recordResp struct {
-			Items []models.TrafficRecord `json:"items"`
-			Total int                    `json:"total"`
+			Items []models.RpcRecord `json:"items"`
+			Total int                `json:"total"`
 		}
 		_ = json.Unmarshal(w.Body.Bytes(), &recordResp)
 		if recordResp.Total < 1 {

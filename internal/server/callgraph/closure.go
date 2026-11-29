@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// BuildReplayClosurePreview 构建单入口事务的重放闭包预览与前置依赖分析
+// BuildReplayClosurePreview 构建单根调用的重放闭包预览与前置依赖分析
 func BuildReplayClosurePreview(
 	db *gorm.DB,
 	sessionID uint64,
@@ -23,21 +23,21 @@ func BuildReplayClosurePreview(
 	}
 
 	// 1. 加载目标 INGRESS 记录
-	var inRec models.TrafficRecord
+	var inRec models.RpcRecord
 	if err := db.Where("id = ? AND session_id = ?", ingressRecordID, sessionID).First(&inRec).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("目标流量记录不存在")
+			return nil, errors.New("目标RPC 记录不存在")
 		}
-		return nil, fmt.Errorf("查询流量记录失败: %w", err)
+		return nil, fmt.Errorf("查询RPC 记录失败: %w", err)
 	}
 
 	if inRec.Direction != "INGRESS" {
-		return nil, errors.New("400 Bad Request: 仅 INGRESS 入口记录支持事务闭包重放")
+		return nil, errors.New("400 Bad Request: 仅 INGRESS 入口记录支持调用链闭包重放")
 	}
 
 	// 2. 加载同会话的全部记录 (轻量投影)
-	var sessionRecords []models.TrafficRecord
-	if err := db.Model(&models.TrafficRecord{}).
+	var sessionRecords []models.RpcRecord
+	if err := db.Model(&models.RpcRecord{}).
 		Omit("raw_req_packet", "raw_rsp_packet").
 		Where("session_id = ?", sessionID).
 		Order("req_captured_at_ns ASC, seq_no ASC, id ASC").
@@ -49,13 +49,13 @@ func BuildReplayClosurePreview(
 	var session models.RecordingSession
 	_ = db.Where("id = ?", sessionID).First(&session).Error
 
-	hydratedList := HydrateRecords(db, &session, []models.TrafficRecord{inRec})
+	hydratedList := HydrateRecords(db, &session, []models.RpcRecord{inRec})
 	ingressSummary := hydratedList[0]
 
 	// 3. 构建调用树以找出当前 INGRESS 节点的全部下游子孙 EGRESS 记录
-	trees := BuildTransactionTrees(db, sessionRecords, &session, nil)
+	trees := BuildCallChains(db, sessionRecords, &session, nil)
 
-	var targetNode *TransactionTreeNodeDTO
+	var targetNode *CallChainNodeDTO
 	for i := range trees {
 		if trees[i].RootRecordID == strconv.FormatUint(inRec.ID, 10) {
 			targetNode = &trees[i].Root
@@ -77,7 +77,7 @@ func BuildReplayClosurePreview(
 	// 查询子孙记录的完整字段（包括 raw_req_packet / raw_rsp_packet 状态）
 	var scopedMocks []ReplayClosureMockItemDTO
 	if len(descendantEgressIDs) > 0 {
-		var egressRecords []models.TrafficRecord
+		var egressRecords []models.RpcRecord
 		_ = db.Where("id IN (?)", descendantEgressIDs).Order("seq_no ASC, id ASC").Find(&egressRecords).Error
 		for _, eg := range egressRecords {
 			usable := eg.ExchangeType != "REQ_ONLY" && len(eg.RawRspPacket) > 0
@@ -188,7 +188,7 @@ func BuildReplayClosurePreview(
 	}, nil
 }
 
-func findNodeByID(node *TransactionTreeNodeDTO, id uint64) *TransactionTreeNodeDTO {
+func findNodeByID(node *CallChainNodeDTO, id uint64) *CallChainNodeDTO {
 	idStr := strconv.FormatUint(id, 10)
 	if node.Record.ID == idStr {
 		return node
@@ -201,7 +201,7 @@ func findNodeByID(node *TransactionTreeNodeDTO, id uint64) *TransactionTreeNodeD
 	return nil
 }
 
-func collectDescendantEgress(node *TransactionTreeNodeDTO, out *[]uint64) {
+func collectDescendantEgress(node *CallChainNodeDTO, out *[]uint64) {
 	for i := range node.Children {
 		child := &node.Children[i]
 		if child.Record.Direction == "EGRESS" {
@@ -215,12 +215,12 @@ func collectDescendantEgress(node *TransactionTreeNodeDTO, out *[]uint64) {
 }
 
 // BuildScopedMockRules 组装用于 Agent 下发的 MockRuleDownstream
-func BuildScopedMockRules(egressRecords []models.TrafficRecord) []agentproto.MockRuleDownstream {
+func BuildScopedMockRules(egressRecords []models.RpcRecord) []agentproto.MockRuleDownstream {
 	return BuildScopedMockRulesWithDstTags(egressRecords, nil)
 }
 
 // BuildScopedMockRulesWithDstTags 组装用于 Agent 下发的 MockRuleDownstream 并注入 DstTag 隔离标识
-func BuildScopedMockRulesWithDstTags(egressRecords []models.TrafficRecord, modArchCodes map[uint64]string) []agentproto.MockRuleDownstream {
+func BuildScopedMockRulesWithDstTags(egressRecords []models.RpcRecord, modArchCodes map[uint64]string) []agentproto.MockRuleDownstream {
 	var rules []agentproto.MockRuleDownstream
 	for _, eg := range egressRecords {
 		if len(eg.RawReqPacket) == 0 {

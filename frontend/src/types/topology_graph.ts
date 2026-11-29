@@ -125,7 +125,7 @@ export interface RollupEdgeModel {
   status?: ConsistencyEdgeStatus;
   isCycle?: boolean;
   totalCalls?: number;
-  sampleTrafficRecordId?: number;
+  sampleRpcRecordId?: number;
   bendPoints?: BendPoint[];
   isDraggedDegraded?: boolean;
   isHubSummary?: boolean;

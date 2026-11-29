@@ -143,7 +143,7 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 	}
 	db.Create(&targetProc)
 
-	// 4. 创建录制批次与流量记录
+	// 4. 创建录制批次与RPC 记录
 	now := time.Now().UTC()
 	pm := &models.PartitionManager{}
 	_, _ = pm.EnsureDailyPartition(db, now)
@@ -163,13 +163,13 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 	rspPkt := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, "order.v1.OrderService", "CreateOrder", []byte(`{"order_id":"ORD_001","status":"SUCCESS"}`))
 	mockActualRspPacket = rspPkt
 
-	ingressRec := models.TrafficRecord{
+	ingressRec := models.RpcRecord{
 		CreatedAt:       now,
 		SessionID:       recSess.ID,
 		SeqNo:           1,
 		AgentID:         agent.ID,
 		ProcessID:       targetProc.ID,
-		Direction:       models.TrafficDirIngress,
+		Direction:       models.RpcDirIngress,
 		ExchangeType:    models.ExchangeUnary,
 		SrcAddr:         "192.168.1.100:5000",
 		DstAddr:         "192.168.1.200:18090",
@@ -190,13 +190,13 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 	// 模拟一条 EGRESS 下游调用
 	egressReq := buildTestCrosReqFrame(2001, crosrpc.ReqTypeSync, "pay.v1.PayService", "Deduct", []byte(`{"amount":100}`))
 	egressRsp := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "pay.v1.PayService", "Deduct", []byte(`{"code":"OK"}`))
-	egressRec := models.TrafficRecord{
+	egressRec := models.RpcRecord{
 		CreatedAt:       now,
 		SessionID:       recSess.ID,
 		SeqNo:           2,
 		AgentID:         agent.ID,
 		ProcessID:       targetProc.ID,
-		Direction:       models.TrafficDirEgress,
+		Direction:       models.RpcDirEgress,
 		ExchangeType:    models.ExchangeUnary,
 		SrcAddr:         "192.168.1.200:5001",
 		DstAddr:         "192.168.1.250:18092",
@@ -263,18 +263,18 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 		t.Fatalf("自包含快照未正确固化 RawReqPacket / RawRspPacket")
 	}
 
-	// 7. 【关键验证】：物理销毁源 RecordingSession 与清空全部 TrafficRecord
-	if err := db.Exec("DELETE FROM contract_traffic_records").Error; err != nil {
-		t.Fatalf("清空流量分区表失败: %v", err)
+	// 7. 【关键验证】：物理销毁源 RecordingSession 与清空全部 RpcRecord
+	if err := db.Exec("DELETE FROM contract_rpc_records").Error; err != nil {
+		t.Fatalf("清空 RPC 记录分区表失败: %v", err)
 	}
 	if err := db.Delete(&recSess).Error; err != nil {
 		t.Fatalf("删除源 RecordingSession 失败: %v", err)
 	}
 
 	var trCount int64
-	db.Model(&models.TrafficRecord{}).Count(&trCount)
+	db.Model(&models.RpcRecord{}).Count(&trCount)
 	if trCount != 0 {
-		t.Fatalf("流量表未能完全清空: count=%d", trCount)
+		t.Fatalf("RPC 记录表未能完全清空: count=%d", trCount)
 	}
 
 	// 8. 触发脱机脱离执行 POST /api/golden-suites/:id/execute
@@ -316,7 +316,7 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 		t.Fatalf("查询重放任务失败: %v", err)
 	}
 	if finishedTask.ResultStatus != models.ReplayResultPass {
-		t.Fatalf("源流量清空后脱机回归期望 PASS, 实际为: %s (err: %s)", finishedTask.ResultStatus, finishedTask.ErrorMessage)
+		t.Fatalf("源 RPC 记录清空后脱机回归期望 PASS, 实际为: %s (err: %s)", finishedTask.ResultStatus, finishedTask.ErrorMessage)
 	}
 	if finishedTask.PassedRequests != 1 {
 		t.Fatalf("PassedRequests 期望 1, 实际为: %d", finishedTask.PassedRequests)
@@ -337,7 +337,7 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 }
 
 // 核心用例 2: Anti-IDOR 越权阻断、跨进程混入拦截与动态掩码忽略
-func TestCurateTransaction_AntiIDOR_AndMaskRulesDiffIgnore(t *testing.T) {
+func TestCurateCallChain_AntiIDOR_AndMaskRulesDiffIgnore(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 	if err := models.SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB 失败: %v", err)
@@ -378,13 +378,13 @@ func TestCurateTransaction_AntiIDOR_AndMaskRulesDiffIgnore(t *testing.T) {
 
 	reqPkt1 := buildTestCrosReqFrame(1001, crosrpc.ReqTypeSync, "svc1", "Op1", []byte(`{}`))
 	rspPkt1 := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, "svc1", "Op1", []byte(`{}`))
-	rec1 := models.TrafficRecord{
+	rec1 := models.RpcRecord{
 		CreatedAt:    now,
 		SessionID:    sessA.ID,
 		SeqNo:        1,
 		AgentID:      agentA.ID,
 		ProcessID:    proc1.ID,
-		Direction:    models.TrafficDirIngress,
+		Direction:    models.RpcDirIngress,
 		ServiceName:  "svc1",
 		Operation:    "Op1",
 		RawReqPacket: reqPkt1,
@@ -393,13 +393,13 @@ func TestCurateTransaction_AntiIDOR_AndMaskRulesDiffIgnore(t *testing.T) {
 		HeadersJSON:  datatypes.JSON([]byte(`{}`)),
 		PayloadJSON:  datatypes.JSON([]byte(`{}`)),
 	}
-	rec2 := models.TrafficRecord{
+	rec2 := models.RpcRecord{
 		CreatedAt:    now,
 		SessionID:    sessA.ID,
 		SeqNo:        2,
 		AgentID:      agentA.ID,
 		ProcessID:    proc2.ID, // 属于不同架构进程
-		Direction:    models.TrafficDirIngress,
+		Direction:    models.RpcDirIngress,
 		ServiceName:  "svc2",
 		Operation:    "Op2",
 		RawReqPacket: reqPkt1,
@@ -432,7 +432,7 @@ func TestCurateTransaction_AntiIDOR_AndMaskRulesDiffIgnore(t *testing.T) {
 		t.Fatalf("越权沉淀他人 PRIVATE 批次期望 403 Forbidden, 实际为: %d (body: %s)", w.Code, w.Body.String())
 	}
 
-	// Case 2: 用户 A 传入跨不同标准架构进程的流量记录 -> 必须返回 400 Bad Request
+	// Case 2: 用户 A 传入跨不同标准架构进程的RPC 记录 -> 必须返回 400 Bad Request
 	curateBodyCross := map[string]interface{}{
 		"new_suite": map[string]interface{}{
 			"code":            "GS_CROSS",

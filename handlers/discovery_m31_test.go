@@ -397,7 +397,7 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 		t.Fatalf("expected >=1 EXACT and >=1 SUGGESTED, got %+v", corrRes)
 	}
 
-	// 4. 注入流量并执行 Stage 1 归因（验证正常解析 + 多宿主 AMBIGUOUS + .pb 解码）
+	// 4. 注入 RPC 调用并执行 Stage 1 归因（验证正常解析 + 多宿主 AMBIGUOUS + .pb 解码）
 	now := time.Now().UTC()
 	pm := &models.PartitionManager{}
 	_, _ = pm.EnsureDailyPartition(db, now)
@@ -441,16 +441,16 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	copy(ch.Magic[:], []byte(crosrpc.MagicPrefix))
 	rawReq := append(append(ch.Marshal(), sh...), pbBytes...)
 
-	trDecoded := models.TrafficRecord{
+	trDecoded := models.RpcRecord{
 		CreatedAt: now, SessionID: qrResp.Session.ID, SeqNo: 1, AgentID: sharedAgent.ID, ProcessID: procBilling.ID,
-		CapturedPID: 5201, ConnKey: "c1", Direction: models.TrafficDirEgress, ExchangeType: models.ExchangeUnary,
+		CapturedPID: 5201, ConnKey: "c1", Direction: models.RpcDirEgress, ExchangeType: models.ExchangeUnary,
 		SrcAddr: "10.50.1.1:50001", DstAddr: "10.50.1.1:27001", ReqCapturedAtNs: now.UnixNano(),
 		ServiceName: "sc21.v1.OrderService", Operation: "Create", RawReqPacket: rawReq,
 		DecodeStatus: decoder.DecodeStatusNoSchemaRawHex, IsReplayable: true,
 	}
-	trAmbig := models.TrafficRecord{
+	trAmbig := models.RpcRecord{
 		CreatedAt: now, SessionID: qrResp.Session.ID, SeqNo: 2, AgentID: sharedAgent.ID, ProcessID: procOrder.ID,
-		CapturedPID: 5101, ConnKey: "c2", Direction: models.TrafficDirEgress, ExchangeType: models.ExchangeUnary,
+		CapturedPID: 5101, ConnKey: "c2", Direction: models.RpcDirEgress, ExchangeType: models.ExchangeUnary,
 		SrcAddr: "10.50.1.1:50002", DstAddr: "10.99.99.99:9999", ReqCapturedAtNs: now.UnixNano() + 1,
 		ServiceName: "sc21.v1.SharedHostSvc", Operation: "Ping", IsReplayable: true,
 	}
@@ -464,7 +464,7 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	if err := topology.OfflineBatchAttributionWithDecoder(context.Background(), db, qrResp.Session.ID, decReg); err != nil {
 		t.Fatalf("Stage 1 attribution failed: %v", err)
 	}
-	var gotDecoded, gotAmbig models.TrafficRecord
+	var gotDecoded, gotAmbig models.RpcRecord
 	_ = db.Where("session_id = ? AND seq_no = 1", qrResp.Session.ID).First(&gotDecoded).Error
 	_ = db.Where("session_id = ? AND seq_no = 2", qrResp.Session.ID).First(&gotAmbig).Error
 	if gotDecoded.DstArchProcessID == nil || *gotDecoded.DstArchProcessID != procOrder.ArchProcessID {

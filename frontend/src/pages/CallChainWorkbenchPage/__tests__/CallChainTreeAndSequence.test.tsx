@@ -1,24 +1,24 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import type {
-  TransactionTreeGroupDTO,
-  TransactionSequenceDTO,
-  TrafficRecordSummary,
+  CallChainGroupDTO,
+  CallChainSequenceDTO,
+  RpcRecordSummary,
   Process,
   Agent,
 } from '../../../types';
-import { TransactionCallTreeTable } from '../TransactionCallTreeTable';
+import { CallChainTreeTable } from '../CallChainTreeTable';
 import { InlineWaterfallBar } from '../InlineWaterfallBar';
 import { DebugSessionContextBar } from '../DebugSessionContextBar';
-import { TrafficRecordTable } from '../TrafficRecordTable';
+import { RpcRecordTable } from '../RpcRecordTable';
 import { EntityLifecycleFilterStrip } from '../EntityLifecycleFilterStrip';
 import { SequenceSwimlaneCanvas } from '../SequenceSwimlaneCanvas';
-import { TransactionSequenceDrawer } from '../TransactionSequenceDrawer';
+import { CallChainSequenceDrawer } from '../CallChainSequenceDrawer';
 import { SinglePacketReplayContent } from '../SinglePacketReplayDrawer';
 import { resolveTopologyEndpoints, extractPureIP } from '../topologyUtils';
 
 describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench', () => {
-  const mockRootSummary: TrafficRecordSummary = {
+  const mockRootSummary: RpcRecordSummary = {
     id: '101',
     session_id: '1',
     seq_no: 1,
@@ -42,7 +42,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     is_replayable: true,
   };
 
-  const mockChildLock: TrafficRecordSummary = {
+  const mockChildLock: RpcRecordSummary = {
     id: '102',
     session_id: '1',
     seq_no: 2,
@@ -66,7 +66,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     is_replayable: false,
   };
 
-  const mockChildComp: TrafficRecordSummary = {
+  const mockChildComp: RpcRecordSummary = {
     id: '103',
     session_id: '1',
     seq_no: 3,
@@ -89,7 +89,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     is_replayable: false,
   };
 
-  const mockStitchedIngress: TrafficRecordSummary = {
+  const mockStitchedIngress: RpcRecordSummary = {
     id: '104',
     session_id: '1',
     seq_no: 2,
@@ -112,7 +112,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     is_replayable: false,
   };
 
-  const mockTreeGroup: TransactionTreeGroupDTO = {
+  const mockTreeGroup: CallChainGroupDTO = {
     root_record_id: '101',
     trace_id: 'trace-m13-001',
     total_node_count: 3,
@@ -178,7 +178,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
 
     // 2. 渲染调用树表格
     const treeHtml = renderToString(
-      <TransactionCallTreeTable
+      <CallChainTreeTable
         groups={[mockTreeGroup]}
         onSelectRecordForAnatomy={() => {}}
         onOpenSequenceDrawer={() => {}}
@@ -186,7 +186,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
         forceExpandAll={true}
       />
     );
-    // 断言根事务与子调用发起序号
+    // 断言根调用与子调用发起序号
     expect(treeHtml).toContain('#1');
     expect(treeHtml).toContain('#2');
     expect(treeHtml).toContain('#3');
@@ -216,14 +216,14 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
         onChangeViewMode={() => {}}
       />
     );
-    expect(barHtml).toContain('🌳 事务调用树');
+    expect(barHtml).toContain('🌳 调用树');
     expect(barHtml).toContain('📋 原始时序平铺');
     expect(barHtml).toContain('switch-view-tree');
     expect(barHtml).toContain('switch-view-flat');
 
     // 4. 渲染平铺时序表
     const flatHtml = renderToString(
-      <TrafficRecordTable
+      <RpcRecordTable
         records={[mockRootSummary, mockChildLock]}
         onSelectRecord={() => {}}
       />
@@ -233,7 +233,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     expect(flatHtml).toContain('Conn#2 · 2001');
 
     // 5. 渲染纯原生 React SVG 时序泳道
-    const mockSequence: TransactionSequenceDTO = {
+    const mockSequence: CallChainSequenceDTO = {
       root_record_id: '101',
       trace_id: 'trace-m13-001',
       total_duration_us: 45000,
@@ -323,7 +323,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     expect(svgHtml).toContain('SKU_888');
 
     // 验证 parameter_lineages 为 null/undefined 时的稳健防御，防 TypeError: Cannot read properties of null (reading 'length')
-    const nullLineagesSequence: TransactionSequenceDTO = {
+    const nullLineagesSequence: CallChainSequenceDTO = {
       ...mockSequence,
       parameter_lineages: null,
       entity_chains: null,
@@ -339,7 +339,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     expect(nullLineageHtml).toContain('data-testid="sequence-svg-canvas"');
   });
 
-  // T-M13-12: 事务闭包重放抽屉、前置依赖链勾选回放与 XSS 安全防御
+  // T-M13-12: 调用链闭包重放抽屉、前置依赖链勾选回放与 XSS 安全防御
   it('T-M13-12: 闭包专属下游 Mock 展示、前置有状态依赖提示卡与 XSS 安全转义防护', () => {
     const mockProcs: Process[] = [
       {
@@ -363,7 +363,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     ];
 
     // 1. 注入包含恶意 XSS 脚本的方法名与实体键值
-    const maliciousRecord: TrafficRecordSummary = {
+    const maliciousRecord: RpcRecordSummary = {
       id: '105',
       session_id: '1',
       seq_no: 5,
@@ -455,7 +455,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     expect(egressEp.dstName).toBe('demo.inventory.InventoryService');
 
     // 4. 模拟无元数据的降级报文在树表和流水表中的真实渲染
-    const degradedRoot: TrafficRecordSummary = {
+    const degradedRoot: RpcRecordSummary = {
       id: '201',
       session_id: '1',
       seq_no: 1,
@@ -473,7 +473,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
       is_replayable: true,
     };
 
-    const degradedChild: TrafficRecordSummary = {
+    const degradedChild: RpcRecordSummary = {
       id: '202',
       session_id: '1',
       seq_no: 2,
@@ -492,7 +492,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     };
 
     const treeHtml = renderToString(
-      <TransactionCallTreeTable
+      <CallChainTreeTable
         groups={[
           {
             root_record_id: '201',
@@ -545,7 +545,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
 
     // 验证平铺表
     const flatHtml = renderToString(
-      <TrafficRecordTable
+      <RpcRecordTable
         records={[degradedRoot, degradedChild]}
         onSelectRecord={() => {}}
       />
@@ -556,7 +556,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
 
   it('T-M13-14: 泳道画布支持工具栏扩展、超长参与者截断提示与同进程自调用自环绘制', () => {
     const longTitle = 'very-long-service-participant-name-exceeds-20';
-    const selfCallSeq: TransactionSequenceDTO = {
+    const selfCallSeq: CallChainSequenceDTO = {
       root_record_id: '301',
       trace_id: 'trace-self-001',
       total_duration_us: 1200,
@@ -604,7 +604,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     expect(html).toContain('InternalSelfLoopOp');
 
     const closedDrawerHtml = renderToString(
-      <TransactionSequenceDrawer
+      <CallChainSequenceDrawer
         open={false}
         onClose={() => {}}
         sessionId="1"
@@ -615,7 +615,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
   });
 
   it('TC-NOISE-UI-01: 渲染折叠噪音聚合胶囊、破格噪音徽章与 DebugSessionContextBar 隐藏开关', () => {
-    const treeWithFoldedNoise: TransactionTreeGroupDTO[] = [
+    const treeWithFoldedNoise: CallChainGroupDTO[] = [
       {
         root_record_id: '101',
         trace_id: 'trace-noise-01',
@@ -668,7 +668,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     ];
 
     const treeHtml = renderToString(
-      <TransactionCallTreeTable
+      <CallChainTreeTable
         groups={treeWithFoldedNoise}
         onSelectRecordForAnatomy={() => {}}
         onOpenSequenceDrawer={() => {}}

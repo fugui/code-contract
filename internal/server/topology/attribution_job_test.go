@@ -48,18 +48,18 @@ func TestAttributionJob_BatchCursor_Cancel_ResumeAfterRestart_AndSSE(t *testing.
 	e.place(t, svcC.ID, e.proc2.ID, models.PlacementStatusActive)
 	svcOther := e.newClaimedSvc(t, "ajob.v1.UnrelatedService", e.modC.ID)
 
-	// 准备 4 个录制会话：S1/S2/S4 含目标服务待回补流量，S3 仅含无关服务（不计入目标会话）
+	// 准备 4 个录制会话：S1/S2/S4 含目标服务待回补 RPC 记录，S3 仅含无关服务（不计入目标会话）
 	s1 := e.seedSession(t, "AJOB_S1", models.ScopeShared)
 	s2 := e.seedSession(t, "AJOB_S2", models.ScopeShared)
 	s3 := e.seedSession(t, "AJOB_S3", models.ScopeShared)
 	s4 := e.seedSession(t, "AJOB_S4", models.ScopeShared)
 
 	// S1/S2/S4 各插入 1 条 EGRESS（proc1 -> ap1 仅 modA）和 1 条 INGRESS（proc2 -> svcC），初始 src/dst_module_id 为 NULL
-	e.seedTraffic(t, s1, 1, e.proc1.ID, models.TrafficDirEgress, svcC.ServiceName, nil, nil)
-	e.seedTraffic(t, s1, 2, e.proc2.ID, models.TrafficDirIngress, svcC.ServiceName, nil, nil)
-	e.seedTraffic(t, s2, 1, e.proc1.ID, models.TrafficDirEgress, svcC.ServiceName, nil, nil)
-	e.seedTraffic(t, s3, 1, e.proc1.ID, models.TrafficDirEgress, svcOther.ServiceName, nil, nil)
-	e.seedTraffic(t, s4, 1, e.proc1.ID, models.TrafficDirEgress, svcC.ServiceName, nil, nil)
+	e.seedRpcRecords(t, s1, 1, e.proc1.ID, models.RpcDirEgress, svcC.ServiceName, nil, nil)
+	e.seedRpcRecords(t, s1, 2, e.proc2.ID, models.RpcDirIngress, svcC.ServiceName, nil, nil)
+	e.seedRpcRecords(t, s2, 1, e.proc1.ID, models.RpcDirEgress, svcC.ServiceName, nil, nil)
+	e.seedRpcRecords(t, s3, 1, e.proc1.ID, models.RpcDirEgress, svcOther.ServiceName, nil, nil)
+	e.seedRpcRecords(t, s4, 1, e.proc1.ID, models.RpcDirEgress, svcC.ServiceName, nil, nil)
 
 	// 记录 SSE attribution_job.updated 广播事件
 	broker := &memAttributionBroadcaster{}
@@ -114,8 +114,8 @@ func TestAttributionJob_BatchCursor_Cancel_ResumeAfterRestart_AndSSE(t *testing.
 		t.Fatalf("终态取消期望 ErrAttributionJobTerminal，实际: %v", err)
 	}
 
-	// 验证 S1 流量已完成回补，而 S2/S4 仍未回补
-	var s1Egress, s2Egress models.TrafficRecord
+	// 验证 S1 RPC 记录已完成回补，而 S2/S4 仍未回补
+	var s1Egress, s2Egress models.RpcRecord
 	_ = e.db.Where("session_id = ? AND seq_no = 1", s1.ID).First(&s1Egress).Error
 	_ = e.db.Where("session_id = ? AND seq_no = 1", s2.ID).First(&s2Egress).Error
 	if s1Egress.SrcModuleID == nil || *s1Egress.SrcModuleID != e.modA.ID || s1Egress.DstModuleID == nil || *s1Egress.DstModuleID != e.modC.ID {
@@ -164,7 +164,7 @@ func TestAttributionJob_BatchCursor_Cancel_ResumeAfterRestart_AndSSE(t *testing.
 	}
 
 	// 验证 S2 和 S4 均完成回补，S3 未受影响
-	var s4Egress models.TrafficRecord
+	var s4Egress models.RpcRecord
 	_ = e.db.Where("session_id = ? AND seq_no = 1", s2.ID).First(&s2Egress).Error
 	_ = e.db.Where("session_id = ? AND seq_no = 1", s4.ID).First(&s4Egress).Error
 	if s2Egress.DstModuleID == nil || *s2Egress.DstModuleID != e.modC.ID || s4Egress.DstModuleID == nil || *s4Egress.DstModuleID != e.modC.ID {

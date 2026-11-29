@@ -570,7 +570,7 @@ func DeleteServiceContract(db *gorm.DB, id uint64) (*models.ServiceContract, err
 	return &contract, nil
 }
 
-// ConvertExclusiveToMultiImplContract 单事务将既有独占 ModuleService 升级为 ServiceContract + 首个实现 (ADR-16 §7.4)
+// ConvertExclusiveToMultiImplContract 在单个数据库事务内将既有独占 ModuleService 升级为 ServiceContract + 首个实现 (ADR-16 §7.4)
 func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContractInput) (*models.ServiceContract, *models.ModuleService, error) {
 	implKey := strings.TrimSpace(in.InitialImplKey)
 	if !implKeyRegex.MatchString(implKey) {

@@ -74,7 +74,7 @@ func ListAgents(c *gin.Context) {
 	} else if scope != "" {
 		query = query.Where("scope = ?", scope)
 	} else {
-		// 未指定 scope（如流量录制、调试下拉框）：默认仅返回公共 SHARED 与当前登录用户本人的 PRIVATE
+		// 未指定 scope（如调用录制、调试下拉框）：默认仅返回公共 SHARED 与当前登录用户本人的 PRIVATE
 		if !allOwners {
 			query = query.Where("scope = ? OR (scope = ? AND owner_id = ?)", models.ScopeShared, models.ScopePrivate, uc.UserID)
 		}

@@ -113,7 +113,7 @@ func (t *TUIClient) drawMenu() {
 	fmt.Printf("   %s[5]%s 查询上一笔订单履约状态      (Query Order Detail)\n", colorCyan, colorReset)
 	fmt.Printf("   %s[6]%s 取消上一笔订单并全额退款    (Cancel & Refund Order)\n", colorRed, colorReset)
 	fmt.Printf("   %s[7]%s 自定义参数提交订单          (Custom User, SKU, Qty & Payment Channel)\n", colorBlue, colorReset)
-	fmt.Printf("   %s[8]%s 并发压力录制流量注入 (Burst) (连续发送 10 笔 ALIPAY/WECHAT 混合订单)\n", colorYellow, colorReset)
+	fmt.Printf("   %s[8]%s 并发压力录制调用注入 (Burst) (连续发送 10 笔 ALIPAY/WECHAT 混合订单)\n", colorYellow, colorReset)
 	fmt.Printf("   %s[9]%s 双渠道支付分发验证 (LIB)    (依次走 ALIPAY 与 WECHAT 实例下单对比)\n", colorGreen, colorReset)
 	if t.csgAddr != "" {
 		fmt.Printf("   %s[s]%s 查询 CSG 实时拓扑目录       (RPCMonitorService: 服务实例与订阅明细)\n", colorCyan, colorReset)
@@ -408,7 +408,7 @@ func (t *TUIClient) Run() {
 			}
 
 		case "8":
-			// 并发流量压测 (交替注入 ALIPAY / WECHAT 覆盖双实例)
+			// 并发 RPC 压测 (交替注入 ALIPAY / WECHAT 覆盖双实例)
 			fmt.Println("\n  正在启动并发录制流（10 笔 ALIPAY/WECHAT 混合订单注入）...")
 			var wg sync.WaitGroup
 			var successCount, failCount int64

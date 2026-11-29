@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Drawer } from '@code/common';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
-import { getReplayClosure } from '../../api/traffic';
+import { getReplayClosure } from '../../api/recording';
 import type {
-  TrafficRecordSummary,
+  RpcRecordSummary,
   Process,
   Agent,
   ReplayTask,
@@ -19,7 +19,7 @@ import {
 } from '../ReplayWorkbenchPage/ReplayReportDrawer';
 
 export interface SinglePacketReplayContentProps {
-  record: TrafficRecordSummary;
+  record: RpcRecordSummary;
   allProcesses: Process[];
   allAgents: Agent[];
   currentUserId?: number;
@@ -186,7 +186,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
         </div>
       </div>
 
-      {/* 事务下游专属 ScopedMock 闭包预览 */}
+      {/* 调用链下游专属 ScopedMock 闭包预览 */}
       <div className="code-anatomy-card code-mt-md" data-testid="scoped-mocks-card">
         <div className="code-anatomy-card__header">
           <span className="code-anatomy-card__title">专属下游 ScopedMock 闭包预览 (RecordID 隔离)</span>
@@ -197,7 +197,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
         <div className="code-anatomy-card__body">
           {loadingClosure ? (
             <div style={{ padding: '12px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-              正在检索当前入口事务因果闭包...
+              正在检索当前根调用因果闭包...
             </div>
           ) : closure && (closure.scoped_egress_mocks || []).length > 0 ? (
             <div className="code-table-wrapper">
@@ -244,7 +244,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
             </div>
           ) : (
             <div style={{ color: 'var(--color-text-secondary, #64748b)', fontSize: '12px' }}>
-              本事务无直接下游出站调用，重放将作为纯独立计算执行。
+              本调用链无直接下游出站调用，重放将作为纯独立计算执行。
             </div>
           )}
         </div>
@@ -263,10 +263,10 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
           }}
         >
           <div style={{ fontWeight: 600, color: 'var(--color-warning, #d97706)', marginBottom: '6px' }}>
-            💡 检测到有状态业务实体依赖前置事务:
+            💡 检测到有状态业务实体依赖前置调用链:
           </div>
           <div style={{ fontSize: '12px', color: 'var(--color-text-primary, #334155)', marginBottom: '8px' }}>
-            本请求消费了同批次前序事务产出的实体主键。直接单独重放可能因目标库不存在对应数据引发业务失败。
+            本请求消费了同批次前序调用链产出的实体主键。直接单独重放可能因目标库不存在对应数据引发业务失败。
           </div>
           <ul style={{ margin: '0 0 10px 20px', padding: 0, fontSize: '12px' }}>
             {(closure.prerequisite_chain || []).map((prereq) => (
@@ -282,7 +282,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
               onChange={(e) => setIncludePrerequisites(e.target.checked)}
               data-testid="checkbox-include-prerequisites"
             />
-            <span>按序连带回放前置依赖事务链 (共 {(closure.recommended_record_ids || []).length} 笔)</span>
+            <span>按序连带回放前置依赖调用链 (共 {(closure.recommended_record_ids || []).length} 笔)</span>
           </label>
         </div>
       )}
@@ -420,7 +420,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
 export interface SinglePacketReplayDrawerProps {
   open: boolean;
   onClose: () => void;
-  record: TrafficRecordSummary | null;
+  record: RpcRecordSummary | null;
   allProcesses: Process[];
   allAgents: Agent[];
   currentUserId?: number;
@@ -482,11 +482,11 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
       }
 
       if (settledTask.lifecycle_state === 'FAILED') {
-        toast.error(settledTask.error_message || '事务闭包重放执行失败');
+        toast.error(settledTask.error_message || '调用链闭包重放执行失败');
       } else if (settledTask.lifecycle_state === 'CANCELLED') {
-        toast.info('事务闭包重放任务已取消');
+        toast.info('调用链闭包重放任务已取消');
       } else if (settledTask.lifecycle_state === 'COMPLETED') {
-        toast.success('事务闭包重放完成，已回收双层断言结果');
+        toast.success('调用链闭包重放完成，已回收双层断言结果');
       } else {
         toast.info('重放仍在后台执行中，可前往「防劣化回归」查看全量明细');
       }
@@ -511,7 +511,7 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
         setLoadingItem(false);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '执行事务重放失败');
+      toast.error(err instanceof Error ? err.message : '执行调用链重放失败');
     } finally {
       setExecuting(false);
     }
@@ -524,7 +524,7 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
       open={open}
       onClose={onClose}
       width="xl"
-      title="事务闭包重放与有状态前置链回放"
+      title="调用链闭包重放与有状态前置链回放"
       subtitle={`来源批次: ${record.session_id} | 报文流水号: ${record.sno} | 方法: ${record.service_name}/${record.operation}`}
     >
       <SinglePacketReplayContent

@@ -1,5 +1,5 @@
 import type { GraphNode, GraphEdge, TopologyGraphDTO } from '../../types/topology_graph';
-import type { ConsistencyReportDTO, ConsistencyEdge } from '../../types/traffic';
+import type { ConsistencyReportDTO, ConsistencyEdge } from '../../types/recording';
 
 export interface LargeTopologyOptions {
   subsystems?: number;

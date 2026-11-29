@@ -9,10 +9,13 @@ import (
 func TestEnvelopeHeaderMarshalUnmarshal(t *testing.T) {
 	rawPayload := []byte("CROS-RPC-RAW-PACKET-BYTES-PAYLOAD-FOR-TESTING")
 
+	if EventCaptureFrame != uint8(0x01) {
+		t.Fatalf("EventCaptureFrame 期望 0x01，实际: 0x%02x", EventCaptureFrame)
+	}
 	header := EnvelopeHeader{
 		Magic:           EnvelopeMagic,
 		ProtoVer:        EnvelopeProtoVer,
-		EventType:       EventTrafficFrame,
+		EventType:       EventCaptureFrame,
 		SessionOrTaskID: 998877665544,
 		ProcessID:       12345,
 		CapturedPID:     8899,
@@ -44,7 +47,7 @@ func TestEnvelopeHeaderMarshalUnmarshal(t *testing.T) {
 	if decodedHeader.ProtoVer != 1 {
 		t.Fatalf("ProtoVer 不匹配: %d", decodedHeader.ProtoVer)
 	}
-	if decodedHeader.EventType != EventTrafficFrame {
+	if decodedHeader.EventType != EventCaptureFrame {
 		t.Fatalf("EventType 不匹配: %d", decodedHeader.EventType)
 	}
 	if decodedHeader.SessionOrTaskID != 998877665544 {
@@ -114,13 +117,13 @@ func TestEnvelopeHeaderMarshalUnmarshal(t *testing.T) {
 }
 
 func TestEnvelopeHeader_Offset26TransportProto_56BytesBackwardCompat(t *testing.T) {
-	rawPayload := []byte("MESH-TRAFFIC-PAYLOAD")
+	rawPayload := []byte("MESH-RAW-PAYLOAD")
 
 	// 1. 验证 TransportProto=4 (Mesh) 序列化与反序列化
 	hMesh := EnvelopeHeader{
 		Magic:           EnvelopeMagic,
 		ProtoVer:        EnvelopeProtoVer,
-		EventType:       EventTrafficFrame,
+		EventType:       EventCaptureFrame,
 		SessionOrTaskID: 101,
 		ProcessID:       202,
 		CapturedPID:     303,

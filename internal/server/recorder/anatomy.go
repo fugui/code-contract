@@ -140,8 +140,8 @@ type PacketAnatomyDrawerDTO struct {
 	RspSide            *FrameSideAnatomyDTO `json:"rspSide,omitempty"`
 }
 
-// BuildPacketAnatomy 组装单条 TrafficRecord 的请求侧与应答侧四段解剖 DTO
-func BuildPacketAnatomy(record *models.TrafficRecord, dec *decoder.Registry) (*PacketAnatomyDrawerDTO, error) {
+// BuildPacketAnatomy 组装单条 RpcRecord 的请求侧与应答侧四段解剖 DTO
+func BuildPacketAnatomy(record *models.RpcRecord, dec *decoder.Registry) (*PacketAnatomyDrawerDTO, error) {
 	if record == nil {
 		return nil, fmt.Errorf("record cannot be nil")
 	}
@@ -520,8 +520,8 @@ func formatHex(b []byte) string {
 	return strings.Join(parts, " ")
 }
 
-// RedecodeTrafficRecord 按需使用当前生效的最新 Protobuf 版本对历史往返记录重新解码
-func RedecodeTrafficRecord(
+// RedecodeRpcRecord 按需使用当前生效的最新 Protobuf 版本对历史往返记录重新解码
+func RedecodeRpcRecord(
 	ctx context.Context,
 	db *gorm.DB,
 	dec *decoder.Registry,
@@ -531,9 +531,9 @@ func RedecodeTrafficRecord(
 		return nil, fmt.Errorf("db and dec are required")
 	}
 
-	var rec models.TrafficRecord
+	var rec models.RpcRecord
 	if err := db.WithContext(ctx).Where("id = ?", recordID).First(&rec).Error; err != nil {
-		return nil, fmt.Errorf("获取流量记录失败: %w", err)
+		return nil, fmt.Errorf("获取RPC 记录失败: %w", err)
 	}
 
 	payloadMap := make(map[string]interface{})
@@ -589,7 +589,7 @@ func RedecodeTrafficRecord(
 		"schema_version": rec.SchemaVersion,
 		"decode_status":  rec.DecodeStatus,
 	}
-	if err := db.WithContext(ctx).Model(&models.TrafficRecord{}).
+	if err := db.WithContext(ctx).Model(&models.RpcRecord{}).
 		Where("id = ? AND created_at = ?", rec.ID, rec.CreatedAt).
 		Updates(updates).Error; err != nil {
 		return nil, fmt.Errorf("更新重解码结果失败: %w", err)

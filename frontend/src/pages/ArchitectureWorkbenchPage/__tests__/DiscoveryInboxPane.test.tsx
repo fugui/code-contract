@@ -152,7 +152,7 @@ const depSuggestion: DepSuggestionDTO = {
     { module_id: 202, module_code: 'MATCH_RISK', module_name: '撮合风控' },
   ],
   recommended_consumer_module_id: 202,
-  recommendation_source: 'STAGE2_TRAFFIC',
+  recommendation_source: 'STAGE2_RPC',
 };
 
 const job = (over: Partial<AttributionJobDTO>): AttributionJobDTO => ({

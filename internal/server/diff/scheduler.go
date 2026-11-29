@@ -176,8 +176,8 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		return nil, errors.New("404 Not Found: 源进程不存在且未在录制快照中固化")
 	}
 
-	// 4. 加载选定流量记录并校验可重放性
-	var records []models.TrafficRecord
+	// 4. 加载选定RPC 记录并校验可重放性
+	var records []models.RpcRecord
 	if err := s.db.WithContext(ctx).Where("id IN ? AND session_id = ?", req.SelectedRecordIDs, req.SessionID).
 		Find(&records).Error; err != nil {
 		return nil, fmt.Errorf("查询选定记录失败: %w", err)
@@ -314,7 +314,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 func (s *ReplayScheduler) pollAndEvaluateSessionReplay(
 	task *models.ReplayTask,
 	targetProc *models.Process,
-	records []models.TrafficRecord,
+	records []models.RpcRecord,
 	extraIgnorePaths []string,
 	_ bool,
 ) {
@@ -326,7 +326,7 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplay(
 func (s *ReplayScheduler) buildSessionExecReq(
 	task *models.ReplayTask,
 	targetProc *models.Process,
-	records []models.TrafficRecord,
+	records []models.RpcRecord,
 	csgAddr string,
 ) agentproto.ExecuteReplayReq {
 	// 1. 组装输入帧与下游出站 Mocks
@@ -337,8 +337,8 @@ func (s *ReplayScheduler) buildSessionExecReq(
 		ingressSvcs = append(ingressSvcs, r.ServiceName)
 	}
 
-	// 检索同批次属于 source_process_id 的 Egress 流量用作 ScopedMock 与历史端点提取
-	var egressRecords []models.TrafficRecord
+	// 检索同批次属于 source_process_id 的 Egress 调用用作 ScopedMock 与历史端点提取
+	var egressRecords []models.RpcRecord
 	egressQuery := s.db.Where("session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", task.SessionID)
 	if task.SourceProcessID != nil && *task.SourceProcessID > 0 {
 		egressQuery = egressQuery.Where("process_id = ?", *task.SourceProcessID)
@@ -413,7 +413,7 @@ func (s *ReplayScheduler) buildSessionExecReq(
 			RawReq:   r.RawReqPacket,
 		})
 
-		var matchedEgress []models.TrafficRecord
+		var matchedEgress []models.RpcRecord
 		for _, eg := range egressRecords {
 			if r.TraceID != "" && r.TraceID != "0" && eg.TraceID == r.TraceID {
 				matchedEgress = append(matchedEgress, eg)
@@ -457,7 +457,7 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithCtx(
 	ctx context.Context,
 	task *models.ReplayTask,
 	targetProc *models.Process,
-	records []models.TrafficRecord,
+	records []models.RpcRecord,
 	extraIgnorePaths []string,
 ) {
 	defer func() {
@@ -709,7 +709,7 @@ func (s *ReplayScheduler) RediffTask(
 		itemIgnorePaths = append(itemIgnorePaths, baseIgnorePaths...)
 
 		if item.RecordID != nil {
-			var baseRec models.TrafficRecord
+			var baseRec models.RpcRecord
 			if err := s.db.WithContext(ctx).Where("id = ?", *item.RecordID).First(&baseRec).Error; err == nil {
 				baseReq = baseRec.RawReqPacket
 				baseRsp = baseRec.RawRspPacket

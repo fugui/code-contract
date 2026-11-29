@@ -210,10 +210,10 @@ func TestProtoSchemaActivateConflictAndHistoryImmutability(t *testing.T) {
 		t.Fatalf("期望 order.pb v1 处于激活态，实际 is_active=%v version=%d", orderV1.IsActive, orderV1.Version)
 	}
 
-	// 模拟已落盘一条历史 TrafficRecord，快照记录 schema_id=orderV1.ID, schema_version=1
+	// 模拟已落盘一条历史 RpcRecord，快照记录 schema_id=orderV1.ID, schema_version=1
 	now := time.Now().UTC()
 	v1Int := orderV1.Version
-	histRec := models.TrafficRecord{
+	histRec := models.RpcRecord{
 		CreatedAt:       now,
 		SessionID:       501,
 		SeqNo:           1,
@@ -221,7 +221,7 @@ func TestProtoSchemaActivateConflictAndHistoryImmutability(t *testing.T) {
 		ProcessID:       1,
 		CapturedPID:     2001,
 		ConnKey:         "127.0.0.1:50000-127.0.0.1:9001",
-		Direction:       models.TrafficDirIngress,
+		Direction:       models.RpcDirIngress,
 		ExchangeType:    models.ExchangeUnary,
 		SrcAddr:         "127.0.0.1:50000",
 		DstAddr:         "127.0.0.1:9001",
@@ -236,7 +236,7 @@ func TestProtoSchemaActivateConflictAndHistoryImmutability(t *testing.T) {
 		PayloadJSON:     datatypes.JSON([]byte(`{"req":{"buyer_name":"Alice"}}`)),
 	}
 	if err := db.Create(&histRec).Error; err != nil {
-		t.Fatalf("写入历史 TrafficRecord 失败: %v", err)
+		t.Fatalf("写入历史 RpcRecord 失败: %v", err)
 	}
 
 	// 上传另一名称 trade_dup.pb v1（含相同接口）并尝试激活 -> 409 Conflict + 冲突明细
@@ -262,7 +262,7 @@ func TestProtoSchemaActivateConflictAndHistoryImmutability(t *testing.T) {
 		t.Fatalf("冲突明细内容不准确: %+v", conflictErr.Conflicts[0])
 	}
 
-	// 2. 上传同名 order.pb v2 并切换激活 -> 成功，且历史 TrafficRecord.SchemaVersion 保持 1 不变
+	// 2. 上传同名 order.pb v2 并切换激活 -> 成功，且历史 RpcRecord.SchemaVersion 保持 1 不变
 	pbV2 := buildTestOrderDescriptorBytes(t, "dophi.order.v1", "TradeService", "CreateOrder", true)
 	orderV2, _, _, err := reg.UploadSchema(UploadSchemaInput{
 		Name:         "order.pb",
@@ -281,9 +281,9 @@ func TestProtoSchemaActivateConflictAndHistoryImmutability(t *testing.T) {
 		t.Fatalf("切换激活 order.pb v2 失败: err=%v active=%v count=%d", err, afterV2, count)
 	}
 
-	var verifyHist models.TrafficRecord
+	var verifyHist models.RpcRecord
 	if err := db.Where("id = ? AND created_at = ?", histRec.ID, now).First(&verifyHist).Error; err != nil {
-		t.Fatalf("查询历史 TrafficRecord 失败: %v", err)
+		t.Fatalf("查询历史 RpcRecord 失败: %v", err)
 	}
 	if verifyHist.SchemaVersion == nil || *verifyHist.SchemaVersion != 1 {
 		t.Fatalf("切换生效版本后历史记录 SchemaVersion 被篡改: 期望 1，实际为 %v", verifyHist.SchemaVersion)
@@ -1006,7 +1006,7 @@ func TestCompileTrialPool_BatchActivate_DeactivateReverseDep_AndUnifiedRuntimeDe
 		t.Fatalf("上传 trade-biz v1 失败: %v", err)
 	}
 
-	// 1. BatchActivate([trade-base v1, trade-biz v1]) 单事务原子激活两包
+	// 1. BatchActivate([trade-base v1, trade-biz v1]) 单个数据库事务原子激活两包
 	activated, count, err := reg.BatchActivate([]uint64{tradeBaseV1.ID, tradeBizV1.ID})
 	if err != nil {
 		t.Fatalf("批量原子激活失败: %v", err)

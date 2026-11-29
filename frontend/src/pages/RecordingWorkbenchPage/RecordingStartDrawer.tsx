@@ -4,7 +4,7 @@ import { Drawer } from '@code/common';
 import { Search, ChevronDown, ChevronRight, AlertCircle, Sparkles } from 'lucide-react';
 import { useToast } from '../../utils/toast';
 import { useModulePath } from '../../hooks/useModulePath';
-import * as trafficApi from '../../api/traffic';
+import * as recordingApi from '../../api/recording';
 import type { RecordingSession, Process, Agent, NoiseRulesConfigDTO } from '../../types';
 import { isMeshTransportProcess } from '../../types';
 import './recording_drawer.css';
@@ -149,7 +149,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
 
   useEffect(() => {
     let active = true;
-    trafficApi
+    recordingApi
       .getNoiseRulesConfig()
       .then((cfg) => {
         if (active) setNoiseConfig(cfg);
@@ -444,7 +444,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     const timeStr = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    const agentName = currentAgent ? currentAgent.name.replace(/[^a-zA-Z0-9_-]/g, '') : 'traffic';
+    const agentName = currentAgent ? currentAgent.name.replace(/[^a-zA-Z0-9_-]/g, '') : 'rpc';
     setName(`rec-${agentName}-${timeStr}`);
   };
 
@@ -596,7 +596,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
 
     setSubmitting(true);
     try {
-      const sess = await trafficApi.startRecordingSession({
+      const sess = await recordingApi.startRecordingSession({
         name: name.trim(),
         scope,
         target_process_ids: targetProcessIds,
@@ -660,7 +660,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
             <input
               type="text"
               className="code-input"
-              placeholder="例如：20261101-订单中心核心结算流量录制"
+              placeholder="例如：20261101-订单中心核心结算调用录制"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
@@ -1064,7 +1064,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
               }}
             >
               <AlertCircle size={15} style={{ color: 'var(--color-warning)', flexShrink: 0 }} />
-              <span>⚠️ 存在历史长连接警示：检测到勾选的进程中存在需重连状态 (NEED_RECONNECT)，可能存在未截获的历史长连接，建议重连客户端以实现完整流量捕获。</span>
+              <span>⚠️ 存在历史长连接警示：检测到勾选的进程中存在需重连状态 (NEED_RECONNECT)，可能存在未截获的历史长连接，建议重连客户端以实现完整RPC 报文捕获。</span>
             </div>
           )}
         </div>
@@ -1083,7 +1083,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
                 data-testid="toggle-recording-noise-filter"
               />
               <span>
-                在 Agent 源头丢弃低关注/噪音服务流量（如 Log / Monitor，不占最大帧数配额）
+                在 Agent 源头丢弃低关注/噪音服务调用（如 Log / Monitor，不占最大帧数配额）
               </span>
             </label>
             <button
@@ -1099,8 +1099,8 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
           </div>
           <div className="code-noise-filter-card__hint">
             {noiseFilterEnabled
-              ? '提示：命中规则的流量将在采集侧直接丢弃；若后续需要对同步回包的噪音服务做完整离线重放，可取消勾选切换为全量录制。'
-              : '当前已切换为「全量录制」模式，不会在 Agent 源头丢弃任何服务流量。'}
+              ? '提示：命中规则的调用将在采集侧直接丢弃；若后续需要对同步回包的噪音服务做完整离线重放，可取消勾选切换为全量录制。'
+              : '当前已切换为「全量录制」模式，不会在 Agent 源头丢弃任何服务调用。'}
           </div>
 
           {noisePanelExpanded && (
@@ -1276,7 +1276,7 @@ export const RecordingStartDrawer: React.FC<RecordingStartDrawerProps> = ({
       onClose={onClose}
       width={680}
       title="发起多进程协同录制"
-      subtitle="在指定 Agent 上下发 eBPF 探针租约，纳管微服务链路通信并聚合录制流量（默认同时录制入口 INGRESS 与出口 EGRESS）"
+      subtitle="在指定 Agent 上下发 eBPF 探针租约，纳管微服务链路通信并聚合录制调用（默认同时录制入口 INGRESS 与出口 EGRESS）"
     >
       <RecordingStartContent
         allProcesses={allProcesses}

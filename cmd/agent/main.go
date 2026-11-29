@@ -126,10 +126,10 @@ func runDoctorCheck(procRoot string) int {
 
 	fmt.Println("================================================================================")
 	if hasErrors {
-		fmt.Printf("体检结论: 存在阻塞性环境或特权问题，无法正常挂载 eBPF 探针进行流量拦截！\n")
+		fmt.Printf("体检结论: 存在阻塞性环境或特权问题，无法正常挂载 eBPF 探针进行 RPC 报文捕获！\n")
 		return 1
 	}
-	fmt.Printf("体检结论: 环境与内核特权完全就绪，可随时承接管控端预挂载与流量捕获！\n")
+	fmt.Printf("体检结论: 环境与内核特权完全就绪，可随时承接管控端预挂载与 RPC 报文捕获！\n")
 	return 0
 }
 
@@ -221,7 +221,7 @@ func main() {
 			log.Printf("[Agent] [⚠️  警告: 当前进程缺少 eBPF 内核特权]")
 			log.Printf("[Agent] 运行 UID: EUID=%d, 缺少 Capabilities: %s", os.Geteuid(), strings.Join(missing, ", "))
 			log.Printf("[Agent] 详情: %s", capDetail)
-			log.Printf("[Agent] 影响: Agent 将无法向内核挂载探针，后续预挂载与流量捕获请求将被拒绝 (HTTP 503)!")
+			log.Printf("[Agent] 影响: Agent 将无法向内核挂载探针，后续预挂载与 RPC 报文捕获请求将被拒绝 (HTTP 503)!")
 			log.Printf("[Agent] 建议: 请使用 sudo 权限运行 (sudo %s)，或通过 setcap 授权。", os.Args[0])
 			log.Printf("[Agent] ======================================================================")
 			if *requireCaps {

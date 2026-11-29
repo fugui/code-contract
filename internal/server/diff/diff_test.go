@@ -119,8 +119,8 @@ func TestValidateReplayProcessCompatibility(t *testing.T) {
 	db.Create(&sessPrivA)
 	db.Create(&sessShared)
 
-	// 选定流量记录（调用 OrderService:CreateOrder，由 modOrder 提供）
-	selectedRecords := []models.TrafficRecord{
+	// 选定RPC 记录（调用 OrderService:CreateOrder，由 modOrder 提供）
+	selectedRecords := []models.RpcRecord{
 		{
 			SessionID:   sessShared.ID,
 			ServiceName: "dophi.order.OrderService",
@@ -235,8 +235,8 @@ func TestValidateReplayProcessCompatibility_AfterProcessUnmount(t *testing.T) {
 		t.Fatalf("源进程期望已被删除")
 	}
 
-	// 选定流量记录
-	selectedRecords := []models.TrafficRecord{
+	// 选定RPC 记录
+	selectedRecords := []models.RpcRecord{
 		{
 			SessionID:   sess.ID,
 			ServiceName: "dophi.order.OrderService",
@@ -724,7 +724,7 @@ func TestValidateReplayProcessCompatibility_MultiImplIngress(t *testing.T) {
 	db.Create(&session)
 
 	// 选定报文：多实现契约，已结算 DstModuleID = modB.ID
-	selectedRecords := []models.TrafficRecord{
+	selectedRecords := []models.RpcRecord{
 		{
 			ServiceName: "cros.trade.PayService",
 			Operation:   "Pay",

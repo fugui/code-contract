@@ -6,7 +6,7 @@ import type {
   GoldenSuite,
   MaskRule,
   Process,
-  TrafficRecordSummary,
+  RpcRecordSummary,
 } from '../../types';
 import { curateGoldenSuite, fetchGoldenSuites } from '../../api/golden_suite';
 import { useToast } from '../../utils/toast';
@@ -14,7 +14,7 @@ import { useToast } from '../../utils/toast';
 interface GoldenCurateDrawerProps {
   open: boolean;
   onClose: () => void;
-  record: TrafficRecordSummary | null;
+  record: RpcRecordSummary | null;
   sessionId: number;
   allProcesses?: Process[];
   archProcesses?: ArchProcess[];
@@ -44,7 +44,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
   const [newDescription, setNewDescription] = useState<string>('');
   const [newExtraIgnorePaths, setNewExtraIgnorePaths] = useState<string>('rsp.timestamp');
 
-  // 依赖事务勾选与掩码规则
+  // 依赖调用链勾选与掩码规则
   const [includeChain, setIncludeChain] = useState<boolean>(false);
   const [maskRules, setMaskRules] = useState<MaskRule[]>([
     { path: 'rsp.token', strategy: 'IGNORE' },
@@ -238,10 +238,10 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
             }}
           >
             <strong>💡 完全自包含快照保障 (ADR-14)</strong>：系统将完整深拷贝入站请求帧、预期应答帧及下游专属
-            ScopedMocks 规则。即使底层流量分区超过 30 天被物理清理或源录制批次被删除，套件资产依然 100% 独立可回放。
+            ScopedMocks 规则。即使底层 RPC 记录分区超过 30 天被物理清理或源录制批次被删除，套件资产依然 100% 独立可回放。
           </div>
 
-          {/* 选定事务卡片 */}
+          {/* 选定调用链卡片 */}
           <div
             style={{
               padding: '14px',
@@ -266,7 +266,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
                   color: 'var(--color-text-secondary, #64748b)',
                 }}
               >
-                选定根入站事务 #seq_{record.seq_no}
+                选定根入站调用 #seq_{record.seq_no}
               </span>
               <span
                 style={{
@@ -505,7 +505,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
             </div>
           )}
 
-          {/* 连带事务链勾选项 */}
+          {/* 连带调用链勾选项 */}
           <div
             style={{
               padding: '12px',
@@ -529,7 +529,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
                 checked={includeChain}
                 onChange={(e) => setIncludeChain(e.target.checked)}
               />
-              <span>连带前置依赖事务链一并固化 (打包同 TraceID 下游调用)</span>
+              <span>连带前置依赖调用链一并固化 (打包同 TraceID 下游调用)</span>
             </label>
             <div
               style={{
@@ -539,7 +539,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
                 paddingLeft: '22px',
               }}
             >
-              当前共将固化 <strong>{targetRecordIds.length}</strong> 笔事务，并打包对应的 ScopedMocks 闭包。
+              当前共将固化 <strong>{targetRecordIds.length}</strong> 次调用，并打包对应的 ScopedMocks 闭包。
             </div>
           </div>
 

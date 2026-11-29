@@ -294,11 +294,11 @@ func (w *AttributionJobWorker) RunJob(ctx context.Context, jobID uint64) error {
 	scope := parseAttributionJobScope(job.ScopeJSON)
 	queryNames := expandAttributionServiceNames(scope.ServiceNames)
 
-	// 命中 idx_contract_tr_session_svc 查询含目标服务的所有有序 session_id
+	// 命中 idx_contract_rr_session_svc 查询含目标服务的所有有序 session_id
 	var allSessions []uint64
 	if len(queryNames) > 0 {
 		if err := w.db.WithContext(ctx).
-			Table("contract_traffic_records").
+			Table("contract_rpc_records").
 			Distinct("session_id").
 			Where("service_name IN ?", queryNames).
 			Order("session_id ASC").
@@ -444,7 +444,7 @@ func (w *AttributionJobWorker) countSessionAttributionStats(ctx context.Context,
 		SrcAttributionMode string
 	}
 	var rows []statRow
-	if err := w.db.WithContext(ctx).Model(&models.TrafficRecord{}).
+	if err := w.db.WithContext(ctx).Model(&models.RpcRecord{}).
 		Select("src_module_id, dst_module_id, src_attribution_mode").
 		Where("session_id = ? AND service_name IN ?", sessionID, queryNames).
 		Find(&rows).Error; err != nil {

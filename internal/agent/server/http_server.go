@@ -1104,7 +1104,7 @@ func (s *AgentServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
-	s.logf("[Agent] [HTTP] 管控端已建立流量数据流 WebSocket 传输信道 (RemoteAddr: %s)", r.RemoteAddr)
+	s.logf("[Agent] [HTTP] 管控端已建立采集帧数据流 WebSocket 传输信道 (RemoteAddr: %s)", r.RemoteAddr)
 
 	atomic.StoreInt32(&s.wsActive, 1)
 	defer atomic.StoreInt32(&s.wsActive, 0)
@@ -1115,7 +1115,7 @@ func (s *AgentServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	var connSent int64
 	var closeReason error
 	defer func() {
-		s.logf("[Agent] [HTTP] WebSocket 流量信道已断开 (RemoteAddr: %s, 本次推送=%d帧, 原因=%v)", r.RemoteAddr, connSent, closeReason)
+		s.logf("[Agent] [HTTP] WebSocket 采集帧信道已断开 (RemoteAddr: %s, 本次推送=%d帧, 原因=%v)", r.RemoteAddr, connSent, closeReason)
 	}()
 
 	// 异步读取客户端消息 (维持握手探活)

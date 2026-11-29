@@ -442,12 +442,12 @@ func TestAgentServer_StopRecordingLeaseRaceDoesNotPurgeOrBrickDrivers(t *testing
 		t.Fatalf("StartCapture 777 failed: %v", err)
 	}
 
-	// 模拟 2 帧在途流量先入缓冲
+	// 模拟 2 帧在途采集帧先入缓冲
 	for i := uint64(1); i <= 2; i++ {
 		env := agentproto.EnvelopeHeader{
 			Magic:           agentproto.EnvelopeMagic,
 			ProtoVer:        agentproto.EnvelopeProtoVer,
-			EventType:       agentproto.EventTrafficFrame,
+			EventType:       agentproto.EventCaptureFrame,
 			SessionOrTaskID: 777,
 			CapturedAtNs:    time.Now().UnixNano(),
 		}
@@ -466,10 +466,10 @@ func TestAgentServer_StopRecordingLeaseRaceDoesNotPurgeOrBrickDrivers(t *testing
 		t.Fatalf("expected 200 OK from /stop, got %d", stopRec.Code)
 	}
 
-	// 验证缓冲中 EventSessionDrained 严格排在 2 条流量帧之后
+	// 验证缓冲中 EventSessionDrained 严格排在 2 条采集帧之后
 	items := srv.buffer.Drain()
 	if len(items) != 3 {
-		t.Fatalf("expected 3 frames in buffer (2 traffic + 1 drained), got %d", len(items))
+		t.Fatalf("expected 3 frames in buffer (2 capture + 1 drained), got %d", len(items))
 	}
 	lastHdr, _, err := agentproto.UnmarshalEnvelope(items[2])
 	if err != nil || lastHdr.EventType != agentproto.EventSessionDrained {

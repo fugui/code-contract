@@ -18,8 +18,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// TrafficRecordListQuery 流量检索查询参数
-type TrafficRecordListQuery struct {
+// RpcRecordListQuery RPC 记录检索查询参数
+type RpcRecordListQuery struct {
 	SessionID       uint64 `form:"session_id"`
 	Scope           string `form:"scope"`
 	SubsystemID     uint64 `form:"subsystem_id"`
@@ -41,7 +41,7 @@ type TrafficRecordListQuery struct {
 	PageSize        int    `form:"page_size"`
 }
 
-func resolveTrafficNoiseConfig(
+func resolveRpcNoiseConfig(
 	ctx context.Context,
 	db *gorm.DB,
 	hideNoisePtr *bool,
@@ -62,15 +62,15 @@ func resolveTrafficNoiseConfig(
 	return hideNoise, agentproto.NewNoiseMatcher(effectiveRules), effectiveRules
 }
 
-// ListTrafficRecords 标准分页检索往返流量记录 (GET /api/traffic-records)
-func ListTrafficRecords(c *gin.Context) {
+// ListRpcRecords 标准分页检索RPC 记录 (GET /api/rpc-records)
+func ListRpcRecords(c *gin.Context) {
 	db := models.DB
 	if db == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
 		return
 	}
 
-	var query TrafficRecordListQuery
+	var query RpcRecordListQuery
 	if err := c.ShouldBindQuery(&query); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的查询参数: " + err.Error()})
 		return
@@ -95,17 +95,17 @@ func ListTrafficRecords(c *gin.Context) {
 			return
 		}
 		if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
-			c.JSON(http.StatusForbidden, gin.H{"error": "无权访问该私有录制批次的流量记录"})
+			c.JSON(http.StatusForbidden, gin.H{"error": "无权访问该私有录制批次的RPC 记录"})
 			return
 		}
 	}
 
-	tx := db.WithContext(c.Request.Context()).Model(&models.TrafficRecord{}).Omit("raw_req_packet", "raw_rsp_packet")
+	tx := db.WithContext(c.Request.Context()).Model(&models.RpcRecord{}).Omit("raw_req_packet", "raw_rsp_packet")
 
 	if query.SessionID > 0 {
 		tx = tx.Where("session_id = ?", query.SessionID)
 	} else if !isAdmin {
-		// 未指定 session_id 时，非管理员只能查看公开或本人的批次流量
+		// 未指定 session_id 时，非管理员只能查看公开或本人的批次记录
 		tx = tx.Where("session_id IN (?)",
 			db.Model(&models.RecordingSession{}).Select("id").Where("scope = ? OR owner_id = ?", models.ScopeShared, userID),
 		)
@@ -153,7 +153,7 @@ func ListTrafficRecords(c *gin.Context) {
 		}
 	}
 
-	hideNoise, noiseMatcher, effectiveRules := resolveTrafficNoiseConfig(c.Request.Context(), db, query.HideNoise, query.ExcludeServices)
+	hideNoise, noiseMatcher, effectiveRules := resolveRpcNoiseConfig(c.Request.Context(), db, query.HideNoise, query.ExcludeServices)
 	var hiddenNoiseCount int64
 	if hideNoise && !noiseMatcher.Empty() {
 		if noiseClause, noiseArgs := noise.BuildNoiseSQLFilter(effectiveRules); noiseClause != "" {
@@ -167,7 +167,7 @@ func ListTrafficRecords(c *gin.Context) {
 
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "统计流量总数失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "统计 RPC 记录总数失败: " + err.Error()})
 		return
 	}
 
@@ -189,9 +189,9 @@ func ListTrafficRecords(c *gin.Context) {
 		orderClause = "req_captured_at_ns DESC, seq_no DESC, id DESC"
 	}
 
-	items := make([]models.TrafficRecord, 0)
+	items := make([]models.RpcRecord, 0)
 	if err := tx.Order(orderClause).Offset((page - 1) * pageSize).Limit(pageSize).Find(&items).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询流量列表失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询 RPC 记录列表失败: " + err.Error()})
 		return
 	}
 
@@ -219,8 +219,8 @@ func ListTrafficRecords(c *gin.Context) {
 	})
 }
 
-// GetTrafficRecordAnatomy 查询单条往返记录的四段解剖 DTO (GET /api/traffic-records/:id/anatomy)
-func GetTrafficRecordAnatomy(c *gin.Context) {
+// GetRpcRecordAnatomy 查询单条往返记录的四段解剖 DTO (GET /api/rpc-records/:id/anatomy)
+func GetRpcRecordAnatomy(c *gin.Context) {
 	db := models.DB
 	if db == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
@@ -240,7 +240,7 @@ func GetTrafficRecordAnatomy(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	var record models.TrafficRecord
+	var record models.RpcRecord
 	q := db.WithContext(c.Request.Context()).Where("id = ?", id)
 	if sIDStr := c.Query("session_id"); sIDStr != "" {
 		if sID, sErr := strconv.ParseUint(sIDStr, 10, 64); sErr == nil && sID > 0 {
@@ -250,10 +250,10 @@ func GetTrafficRecordAnatomy(c *gin.Context) {
 
 	if err := q.First(&record).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "流量记录不存在"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "RPC 记录不存在"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询流量记录失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询RPC 记录失败: " + err.Error()})
 		return
 	}
 
@@ -276,8 +276,8 @@ func GetTrafficRecordAnatomy(c *gin.Context) {
 	c.JSON(http.StatusOK, dto)
 }
 
-// RedecodeTrafficRecord 按需重新解码单条往返记录 (POST /api/traffic-records/:id/redecode)
-func RedecodeTrafficRecord(c *gin.Context) {
+// RedecodeRpcRecord 按需重新解码单条往返记录 (POST /api/rpc-records/:id/redecode)
+func RedecodeRpcRecord(c *gin.Context) {
 	db := models.DB
 	if db == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
@@ -298,13 +298,13 @@ func RedecodeTrafficRecord(c *gin.Context) {
 	}
 
 	// 校验批次权限
-	var record models.TrafficRecord
+	var record models.RpcRecord
 	if err := db.WithContext(c.Request.Context()).Select("id", "session_id").Where("id = ?", id).First(&record).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "流量记录不存在"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "RPC 记录不存在"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询流量记录失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询RPC 记录失败: " + err.Error()})
 		return
 	}
 
@@ -317,7 +317,7 @@ func RedecodeTrafficRecord(c *gin.Context) {
 	}
 
 	dec := GlobalDecoderRegistry
-	dto, err := recorder.RedecodeTrafficRecord(c.Request.Context(), db, dec, id)
+	dto, err := recorder.RedecodeRpcRecord(c.Request.Context(), db, dec, id)
 	if err != nil {
 		if strings.Contains(err.Error(), "无匹配") || strings.Contains(err.Error(), "not found") {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -330,8 +330,8 @@ func RedecodeTrafficRecord(c *gin.Context) {
 	c.JSON(http.StatusOK, dto)
 }
 
-// TransactionListQuery 事务调用树查询参数
-type TransactionListQuery struct {
+// CallChainListQuery 调用树查询参数
+type CallChainListQuery struct {
 	ProcessID       uint64 `form:"process_id"`
 	SubsystemID     uint64 `form:"subsystem_id"`
 	ModuleID        uint64 `form:"module_id"`
@@ -351,8 +351,8 @@ type TransactionListQuery struct {
 	PageSize        int    `form:"page_size"`
 }
 
-// GetRecordingSessionTransactions 获取录制批次的事务调用树列表 (GET /api/recording-sessions/:id/transactions)
-func GetRecordingSessionTransactions(c *gin.Context) {
+// GetRecordingSessionCallChains 获取录制批次的调用树列表 (GET /api/recording-sessions/:id/call-chains)
+func GetRecordingSessionCallChains(c *gin.Context) {
 	db := models.DB
 	if db == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
@@ -387,25 +387,25 @@ func GetRecordingSessionTransactions(c *gin.Context) {
 		return
 	}
 
-	var query TransactionListQuery
+	var query CallChainListQuery
 	if err := c.ShouldBindQuery(&query); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的查询参数: " + err.Error()})
 		return
 	}
 
 	// 2. 加载该 session 的全量轻量记录
-	var records []models.TrafficRecord
-	if err := db.WithContext(c.Request.Context()).Model(&models.TrafficRecord{}).
+	var records []models.RpcRecord
+	if err := db.WithContext(c.Request.Context()).Model(&models.RpcRecord{}).
 		Omit("raw_req_packet", "raw_rsp_packet").
 		Where("session_id = ?", sessionID).
 		Order("req_captured_at_ns ASC, seq_no ASC, id ASC").
 		Find(&records).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询流量记录失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询RPC 记录失败: " + err.Error()})
 		return
 	}
 
 	// 3. 构建调用树与降噪折叠
-	hideNoise, noiseMatcher, effectiveRules := resolveTrafficNoiseConfig(c.Request.Context(), db, query.HideNoise, query.ExcludeServices)
+	hideNoise, noiseMatcher, effectiveRules := resolveRpcNoiseConfig(c.Request.Context(), db, query.HideNoise, query.ExcludeServices)
 	filter := &callgraph.TreeFilterOptions{
 		ProcessID:    query.ProcessID,
 		SubsystemID:  query.SubsystemID,
@@ -424,11 +424,11 @@ func GetRecordingSessionTransactions(c *gin.Context) {
 		NoiseMatcher: noiseMatcher,
 	}
 
-	treeRes := callgraph.BuildTransactionTreesWithStats(db.WithContext(c.Request.Context()), records, &session, filter)
+	treeRes := callgraph.BuildCallChainsWithStats(db.WithContext(c.Request.Context()), records, &session, filter)
 	trees := treeRes.Groups
 	chainSource := records
 	if hideNoise && !noiseMatcher.Empty() {
-		chainSource = make([]models.TrafficRecord, 0, len(treeRes.VisibleRecordIDs))
+		chainSource = make([]models.RpcRecord, 0, len(treeRes.VisibleRecordIDs))
 		for _, r := range records {
 			if treeRes.VisibleRecordIDs[r.ID] {
 				chainSource = append(chainSource, r)
@@ -440,7 +440,7 @@ func GetRecordingSessionTransactions(c *gin.Context) {
 		entityChains = []callgraph.EntityLifecycleChainDTO{}
 	}
 
-	// 4. 按根事务分页 (15/25/50/100, 默认 25)
+	// 4. 按根调用分页 (15/25/50/100, 默认 25)
 	page := query.Page
 	if page <= 0 {
 		page = 1
@@ -460,7 +460,7 @@ func GetRecordingSessionTransactions(c *gin.Context) {
 		end = total
 	}
 
-	pagedItems := make([]callgraph.TransactionTreeGroupDTO, 0)
+	pagedItems := make([]callgraph.CallChainGroupDTO, 0)
 	if start < end {
 		pagedItems = trees[start:end]
 	}
@@ -478,8 +478,8 @@ func GetRecordingSessionTransactions(c *gin.Context) {
 	})
 }
 
-// GetRecordingSessionTransactionSequence 获取单事务的时序泳道响应 (GET /api/recording-sessions/:id/transactions/:rootRecordId/sequence)
-func GetRecordingSessionTransactionSequence(c *gin.Context) {
+// GetRecordingSessionCallChainSequence 获取单条调用链的时序泳道响应 (GET /api/recording-sessions/:id/call-chains/:rootRecordId/sequence)
+func GetRecordingSessionCallChainSequence(c *gin.Context) {
 	db := models.DB
 	if db == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
@@ -549,9 +549,9 @@ func GetRecordingSessionTransactionSequence(c *gin.Context) {
 			hideNoisePtr = &parsed
 		}
 	}
-	hideNoise, noiseMatcher, _ := resolveTrafficNoiseConfig(c.Request.Context(), db, hideNoisePtr, c.Query("exclude_services"))
+	hideNoise, noiseMatcher, _ := resolveRpcNoiseConfig(c.Request.Context(), db, hideNoisePtr, c.Query("exclude_services"))
 
-	dto, err := callgraph.BuildTransactionSequenceWithOptions(
+	dto, err := callgraph.BuildCallChainSequenceWithOptions(
 		db.WithContext(c.Request.Context()),
 		sessionID,
 		rootRecordID,
@@ -569,8 +569,8 @@ func GetRecordingSessionTransactionSequence(c *gin.Context) {
 	c.JSON(http.StatusOK, dto)
 }
 
-// GetTrafficRecordReplayClosure 事务闭包重放预览 (GET /api/traffic-records/:id/replay-closure)
-func GetTrafficRecordReplayClosure(c *gin.Context) {
+// GetRpcRecordReplayClosure 调用链闭包重放预览 (GET /api/rpc-records/:id/replay-closure)
+func GetRpcRecordReplayClosure(c *gin.Context) {
 	db := models.DB
 	if db == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
@@ -579,17 +579,17 @@ func GetTrafficRecordReplayClosure(c *gin.Context) {
 
 	recordID, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || recordID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的流量记录 ID"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的RPC 记录 ID"})
 		return
 	}
 
-	var rec models.TrafficRecord
+	var rec models.RpcRecord
 	if err := db.WithContext(c.Request.Context()).Select("id", "session_id", "direction").Where("id = ?", recordID).First(&rec).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "流量记录不存在"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "RPC 记录不存在"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询流量记录失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询RPC 记录失败: " + err.Error()})
 		return
 	}
 
