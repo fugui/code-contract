@@ -377,7 +377,11 @@ func convertUServiceLines(
 	// 汇总待插入的 import（块内提升 + 隐式符号注入）
 	var toInsert []trackedLine
 	for _, hi := range hoistedImports {
-		normP := NormalizeLogicalPath(hi.path, stripPG)
+		impPath := hi.path
+		if wkt, ok := ResolveWellKnownBareProtoImport(impPath); ok {
+			impPath = wkt
+		}
+		normP := NormalizeLogicalPath(impPath, stripPG)
 		if normP == "" {
 			continue
 		}
@@ -390,7 +394,7 @@ func convertUServiceLines(
 			mod = hi.modifier + " "
 		}
 		toInsert = append(toInsert, trackedLine{
-			text:    fmt.Sprintf(`import %s"%s";`, mod, hi.path),
+			text:    fmt.Sprintf(`import %s"%s";`, mod, impPath),
 			rawLine: hi.rawLine,
 		})
 	}

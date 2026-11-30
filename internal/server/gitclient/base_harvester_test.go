@@ -138,3 +138,110 @@ func keysOfBaseMap(m map[string]SharedBaseSourceCandidate) []string {
 	}
 	return out
 }
+
+func TestPassiveRepoHarvester_SuffixMatchAndR0Exclusion(t *testing.T) {
+	ctx := context.Background()
+	tmpRoot := t.TempDir()
+	repoInc := filepath.Join(tmpRoot, "repo-mcomm")
+	repoTest := filepath.Join(tmpRoot, "repo-testonly")
+	repoConflict := filepath.Join(tmpRoot, "repo-conflict")
+
+	write := func(root, rel, body string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Non-pg include path in repo-mcomm: should be harvested passively!
+	write(repoInc, "src/include/mcomm/mdd/pg/GtCommon.proto", `syntax = "proto2";
+package mcomm.mdd;
+message GtCommonHdr { optional int32 seq = 1; }
+`)
+	// Excluded by R0 **/test/** and **/mock/** -> must NEVER be harvested!
+	write(repoTest, "test/mcomm/mdd/TestOnlyMsg.proto", `syntax = "proto2";
+package mcomm.mdd;
+message TestOnly { optional int32 seq = 1; }
+`)
+	// Conflicting versions across two repos for conflict/mdd/Diff.proto -> refuse blind harvest!
+	write(repoInc, "inc/conflict/mdd/Diff.proto", `syntax = "proto2";
+package conflict.mdd;
+message DiffMsg { optional int32 v1 = 1; }
+`)
+	write(repoConflict, "inc/conflict/mdd/Diff.proto", `syntax = "proto2";
+package conflict.mdd;
+message DiffMsg { optional string v2 = 1; }
+`)
+
+	gov := ProductionUServicePresetConfig()
+	harvester := NewPassiveRepoHarvesterFromDirs(map[string]string{
+		"repo-mcomm":    repoInc,
+		"repo-testonly": repoTest,
+		"repo-conflict": repoConflict,
+	}, &gov)
+
+	// 1. Direct suffix match harvest works and integrates with R7 fix(a)
+	cands := harvester.HarvestOnDemandByImport(ctx, "mcomm/mdd/GtCommon.proto", nil)
+	if len(cands) != 1 || cands[0].NormPath != "mcomm/mdd/GtCommon.proto" {
+		t.Fatalf("expected 1 harvested candidate for mcomm/mdd/GtCommon.proto, got %+v", cands)
+	}
+
+	// 2. Bare basename (no slash) is rejected
+	if bare := harvester.HarvestOnDemandByImport(ctx, "GtCommon.proto", nil); len(bare) != 0 {
+		t.Fatalf("expected bare basename rejected by passive harvester, got %+v", bare)
+	}
+
+	// 3. R0 excluded **/test/** is never harvested
+	if testCands := harvester.HarvestOnDemandByImport(ctx, "mcomm/mdd/TestOnlyMsg.proto", nil); len(testCands) != 0 {
+		t.Fatalf("expected R0 **/test/** file excluded from passive harvest, got %+v", testCands)
+	}
+
+	// 4. Conflicting multi-repo matches are rejected
+	if diffCands := harvester.HarvestOnDemandByImport(ctx, "conflict/mdd/Diff.proto", nil); len(diffCands) != 0 {
+		t.Fatalf("expected differing multi-repo match rejected by passive harvest, got %+v", diffCands)
+	}
+
+	// 5. End-to-end ReconcilePoolInMemory uses PassiveHarvester to resolve missing non-pg import cleanly
+	out, err := ReconcilePoolInMemory(ctx, []PoolFileInput{
+		{
+			ProtoFileID:        10,
+			GitRepoID:          10,
+			RepoName:           "app-svc",
+			SubsystemSlug:      "app",
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "pg/AppMcommSvc.proto",
+			CleanRelPath:       "app/AppMcommSvc.proto",
+			LogicalPath:        "app/AppMcommSvc.proto",
+			HasExplicitMapping: true,
+			IsUServiceSource:   true,
+			PackageName:        "app.svc",
+			Imports:            []string{"mcomm/mdd/GtCommon.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.svc.AppMcommSvc"}},
+			Content: `syntax = "proto2";
+package app.svc;
+import "mcomm/mdd/GtCommon.proto";
+service AppMcommSvc {
+  rpc Call(mcomm.mdd.GtCommonHdr) returns (mcomm.mdd.GtCommonHdr);
+}
+`,
+		},
+	}, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+		GovernanceConfig:   &gov,
+		PassiveHarvester:   harvester,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 || out.Report.Stats.HarvestedBaseCount != 1 {
+		t.Fatalf("expected passive harvest to compile with 0 errors and 1 harvested base, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+	}
+}

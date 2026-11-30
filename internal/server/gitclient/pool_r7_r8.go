@@ -45,6 +45,7 @@ var (
 	}
 	reAlreadyDefinedSymbol = regexp.MustCompile(`(?:symbol|type|extension|enum value)\s+"?([A-Za-z_][A-Za-z0-9_.]*)"?\s+(?:already defined|is already defined)`)
 	reImportPathLine       = regexp.MustCompile(`^\s*import\s+(?:(?:public|weak)\s+)?"([^"]+)"\s*;`)
+	reCascadeVictimReason  = regexp.MustCompile(`^cascade-victim\s*\(dep:\s*([^,]+),\s*root_reason:\s*(.+)\)$`)
 )
 
 // CompileClosureWithProtocompile 使用纯 Go bufbuild/protocompile 对活动逻辑文件映射执行批量编译并返回确定性错误列表。
@@ -295,6 +296,29 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 						continue
 					}
 
+					// 防自指护栏：若缺失路径归一化后恰好指向当前文件自身，注释清理之
+					if NormalizeLogicalPath(badImp, opts.StripPGSegment) == st.LogicalPath {
+						triedFixARewrites[lp][badImp] = struct{}{}
+						if newContent, ok := commentOutImportInSource(st.Content, badImp, "auto-removed self-import", opts.StripPGSegment); ok {
+							st.Content = newContent
+							refreshPoolStateAfterEdit(st)
+							st.Imports = normalizeImportList(st.Imports, opts.StripPGSegment)
+							activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
+							report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
+								FilePath:  st.LogicalPath,
+								RepoName:  st.RepoName,
+								FixKind:   "self_import_strip",
+								OldImport: badImp,
+								Round:     round,
+								RepoID:    st.GitRepoID,
+								BundleID:  st.BundleID,
+							})
+							editedInRound[lp] = true
+							madeProgress = true
+						}
+						continue
+					}
+
 					var cand *PoolFileState
 					base := path.Base(badImp)
 					var matching []*PoolFileState
@@ -308,30 +332,94 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 					} else if len(matching) > 1 {
 						// 优先同子系统或已有 active
 						cand = pickBestActiveOrSubsystemCandidate(st, matching, activeByLP)
-					} else if opts.BaseIndex != nil {
-						// 尝试 R4 通道 B 按 import 收割
-						harvested := opts.BaseIndex.HarvestOnDemandByImport(badImp, alreadyHarvested)
-						for _, h := range harvested {
-							if _, exists := poolByLP[h.NormPath]; !exists {
-								alreadyHarvested[h.NormPath] = true
-								hst := stateFromHarvestedCandidate(h, opts.StripPGSegment)
-								hst.InServiceClosure = true
-								states = append(states, hst)
-								report.Harvested = append(report.Harvested, PoolHarvestedEntry{
-									LogicalPath:    h.NormPath,
-									SourceAbsPath:  h.AbsPath,
-									SourcePriority: h.Priority,
-									TriggeredBy:    "IMPORT",
+					} else {
+						// 先检查是否为被错误展开的标准 WKT 路径（如 comf-hpmc/.../empty.proto -> google/protobuf/empty.proto）
+						if wkt, ok := ResolveWellKnownBareProtoImport(base); ok && wkt != badImp {
+							triedFixARewrites[lp][badImp] = struct{}{}
+							if newContent, replaced := replaceImportPathInSource(st.Content, badImp, wkt); replaced {
+								st.Content = newContent
+								refreshPoolStateAfterEdit(st)
+								st.Imports = normalizeImportList(st.Imports, opts.StripPGSegment)
+								activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
+								report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
+									FilePath:  st.LogicalPath,
+									RepoName:  st.RepoName,
+									FixKind:   "fix(a)",
+									OldImport: badImp,
+									NewImport: wkt,
+									Round:     round,
+									RepoID:    st.GitRepoID,
+									BundleID:  st.BundleID,
 								})
+								st.Diagnostics = append(st.Diagnostics, NormalizeDiagnostic{
+									RepoFilePath: st.RepoFilePath,
+									RuleID:       "AUTO_FIX_IMPORT_REWRITE",
+									Severity:     "INFO",
+									Line:         1,
+									Message:      fmt.Sprintf("R7 fix(a): %s -> %s", badImp, wkt),
+								})
+								editedInRound[lp] = true
+								madeProgress = true
+							}
+							continue
+						}
+						// 尝试 R4 通道 B 按 import 收割
+						if opts.BaseIndex != nil {
+							harvested := opts.BaseIndex.HarvestOnDemandByImport(badImp, alreadyHarvested)
+							for _, h := range harvested {
+								if _, exists := poolByLP[h.NormPath]; !exists {
+									alreadyHarvested[h.NormPath] = true
+									hst := stateFromHarvestedCandidate(h, opts.StripPGSegment)
+									hst.InServiceClosure = true
+									states = append(states, hst)
+									report.Harvested = append(report.Harvested, PoolHarvestedEntry{
+										LogicalPath:    h.NormPath,
+										SourceAbsPath:  h.AbsPath,
+										SourcePriority: h.Priority,
+										TriggeredBy:    "IMPORT",
+									})
+								}
+							}
+							activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
+							if after := poolByBase[base]; len(after) > 0 {
+								cand = after[0]
 							}
 						}
-						activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
-						if after := poolByBase[base]; len(after) > 0 {
-							cand = after[0]
+						// 仍未命中时，尝试轻量被动收割（受 R0 排除约束）
+						if cand == nil && opts.PassiveHarvester != nil {
+							passive := opts.PassiveHarvester.HarvestOnDemandByImport(ctx, badImp, alreadyHarvested)
+							for _, h := range passive {
+								if _, exists := poolByLP[h.NormPath]; !exists {
+									alreadyHarvested[h.NormPath] = true
+									hst := stateFromHarvestedCandidate(h, opts.StripPGSegment)
+									hst.InServiceClosure = true
+									states = append(states, hst)
+									report.Harvested = append(report.Harvested, PoolHarvestedEntry{
+										LogicalPath:    h.NormPath,
+										SourceAbsPath:  h.AbsPath,
+										SourcePriority: h.Priority,
+										TriggeredBy:    "PASSIVE_HARVEST",
+									})
+								}
+							}
+							if len(passive) > 0 {
+								activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
+								if after := poolByLP[NormalizeLogicalPath(badImp, opts.StripPGSegment)]; len(after) > 0 {
+									cand = after[0]
+								} else if after := poolByBase[base]; len(after) > 0 {
+									cand = after[0]
+								}
+								if cand != nil && cand.LogicalPath == badImp {
+									pullTransitiveIntoClosure(cand, poolByLP, poolByBase)
+									activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
+									editedInRound[lp] = true
+									madeProgress = true
+								}
+							}
 						}
 					}
 
-					if cand == nil || cand.LogicalPath == badImp {
+					if cand == nil || cand.LogicalPath == badImp || cand.LogicalPath == st.LogicalPath {
 						continue
 					}
 					triedFixARewrites[lp][badImp] = struct{}{}
@@ -624,13 +712,14 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 	activeByLP, _, _, _ := buildActiveAndIndexes()
 	lastErrors, errsByFile = compileCurrentActive(activeByLP)
 
-	// R8 根因优先固损隔离（确定性缺失直接依赖按波次批量隔离，消除冗余首轮编译）
+	// R8 根因优先固损隔离（确定性缺失直接依赖按波次批量隔离 + 传递受害子树同轮收口）
 	if opts.EnableR8Quarantine && len(lastErrors) > 0 {
 		for round := 1; round <= maxR8; round++ {
 			if len(lastErrors) == 0 {
 				break
 			}
 			report.Stats.R8Rounds = round
+			quarantinedByLP := buildQuarantineLookup(states, opts.StripPGSegment)
 
 			directMissingLPs := findDirectMissingImportLPs(activeByLP, errsByFile)
 			if len(directMissingLPs) > 0 {
@@ -639,8 +728,10 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 					if victim == nil {
 						continue
 					}
-					errCnt, reason, isRootCause := summarizeQuarantineReasonForState(victim, errsByFile[lp], activeByLP)
+					errCnt, reason, isRootCause := summarizeQuarantineReasonForState(victim, errsByFile[lp], activeByLP, quarantinedByLP)
 					quarantineStateR8(victim, reason, errCnt, isRootCause, report)
+					delete(activeByLP, lp)
+					quarantinedByLP[lp] = victim
 				}
 			} else {
 				victim, isRootCause, errCnt, reason := selectR8QuarantineTarget(activeByLP, lastErrors, errsByFile)
@@ -648,7 +739,12 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 					break
 				}
 				quarantineStateR8(victim, reason, errCnt, isRootCause, report)
+				delete(activeByLP, victim.LogicalPath)
+				quarantinedByLP[victim.LogicalPath] = victim
 			}
+
+			// 同轮传递波次收口：凡依赖刚隔离路径的下游文件立即批量标为 cascade-victim (IsRootCause=false)
+			propagateR8CascadeVictims(activeByLP, quarantinedByLP, report, opts.StripPGSegment)
 
 			activeByLP, _, _, _ = buildActiveAndIndexes()
 			lastErrors, errsByFile = compileCurrentActive(activeByLP)
@@ -661,12 +757,13 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 	// 事务性复活护栏 A：若仍有未收敛错误（如 R8 轮次打满），绝不让失败或受影响的历史复活文件泄漏回 NORMALIZED
 	rolledBackAny := false
 	if len(lastErrors) > 0 {
+		quarantinedByLP := buildQuarantineLookup(states, opts.StripPGSegment)
 		for _, st := range states {
 			if !st.WasR8Quarantined || st.PipelineStatus != models.ProtoPipelineNormalized {
 				continue
 			}
 			if fErrs := errsByFile[st.LogicalPath]; len(fErrs) > 0 {
-				errCnt, reason, isRootCause := summarizeQuarantineReasonForState(st, fErrs, activeByLP)
+				errCnt, reason, isRootCause := summarizeQuarantineReasonForState(st, fErrs, activeByLP, quarantinedByLP)
 				quarantineStateR8(st, reason, errCnt, isRootCause, report)
 				rolledBackAny = true
 			} else if report.Stats.R8BudgetExhausted && st.InServiceClosure && !st.IsExternalCopy {
@@ -822,26 +919,148 @@ func findDirectMissingImportLPs(activeByLP map[string]*PoolFileState, errsByFile
 	return out
 }
 
-func summarizeQuarantineReasonForState(st *PoolFileState, fileErrs []poolCompileError, activeByLP map[string]*PoolFileState) (errCnt int, reason string, isRootCause bool) {
-	errCnt = len(fileErrs)
-	if len(fileErrs) > 0 {
-		reason = formatCompileErrorReason(fileErrs[0])
-		for _, e := range fileErrs {
-			lower := strings.ToLower(e.Msg)
-			if strings.Contains(lower, "already defined") ||
-				strings.Contains(lower, "duplicate") ||
-				strings.Contains(lower, "syntax error") ||
-				strings.Contains(lower, "file does not exist") ||
-				(strings.Contains(lower, "import") && (strings.Contains(lower, "not found") || strings.Contains(lower, "could not resolve"))) {
-				isRootCause = true
+func buildQuarantineLookup(states []*PoolFileState, stripPG bool) map[string]*PoolFileState {
+	out := make(map[string]*PoolFileState)
+	for _, st := range states {
+		if st == nil || st.PipelineStatus != models.ProtoPipelineQuarantined {
+			continue
+		}
+		if st.LogicalPath != "" {
+			if _, exists := out[st.LogicalPath]; !exists {
+				out[st.LogicalPath] = st
+			}
+		}
+		if st.OriginalFilePath != "" {
+			normOrig := NormalizeLogicalPath(st.OriginalFilePath, stripPG)
+			if normOrig != "" {
+				if _, exists := out[normOrig]; !exists {
+					out[normOrig] = st
+				}
+			}
+		}
+		if st.CleanRelPath != "" {
+			normClean := NormalizeLogicalPath(st.CleanRelPath, stripPG)
+			if normClean != "" {
+				if _, exists := out[normClean]; !exists {
+					out[normClean] = st
+				}
+			}
+		}
+	}
+	return out
+}
+
+func traceMissingImportCause(missingImp string, quarantinedByLP map[string]*PoolFileState) (isCascade bool, rootDep string, rootReason string) {
+	if missingImp == "" || len(quarantinedByLP) == 0 {
+		return false, missingImp, ""
+	}
+	curLP := missingImp
+	curQ := quarantinedByLP[curLP]
+	if curQ == nil {
+		return false, missingImp, ""
+	}
+	visited := map[string]bool{curLP: true}
+	for {
+		reason := strings.TrimSpace(curQ.StatusReason)
+		if m := reCascadeVictimReason.FindStringSubmatch(reason); len(m) == 3 {
+			nextDep := strings.TrimSpace(m[1])
+			nextRootReason := strings.TrimSpace(m[2])
+			if nextDep != "" && !visited[nextDep] {
+				if nextQ := quarantinedByLP[nextDep]; nextQ != nil {
+					visited[nextDep] = true
+					curLP = nextDep
+					curQ = nextQ
+					continue
+				}
+			}
+			return true, nextDep, nextRootReason
+		}
+		if reason == "" {
+			reason = curQ.QuarantineStage
+		}
+		return true, curLP, reason
+	}
+}
+
+func propagateR8CascadeVictims(
+	activeByLP map[string]*PoolFileState,
+	quarantinedByLP map[string]*PoolFileState,
+	report *PoolReconcileReport,
+	stripPG bool,
+) int {
+	quarantinedCnt := 0
+	for {
+		changed := false
+		for _, lp := range sortedActiveLogicalPaths(activeByLP) {
+			st := activeByLP[lp]
+			if st == nil || st.PipelineStatus == models.ProtoPipelineQuarantined {
+				continue
+			}
+			sortedImps := append([]string(nil), st.Imports...)
+			sort.Strings(sortedImps)
+			for _, imp := range sortedImps {
+				if imp == "" || IsWellKnownProtoImport(imp) {
+					continue
+				}
+				normImp := NormalizeLogicalPath(imp, stripPG)
+				if activeByLP[normImp] != nil {
+					continue
+				}
+				if quarantinedByLP[normImp] == nil {
+					continue
+				}
+				_, rootDep, rootReason := traceMissingImportCause(normImp, quarantinedByLP)
+				reason := fmt.Sprintf("cascade-victim (dep: %s, root_reason: %s)", rootDep, rootReason)
+				quarantineStateR8(st, reason, 1, false, report)
+				delete(activeByLP, lp)
+				quarantinedByLP[lp] = st
+				quarantinedCnt++
+				changed = true
 				break
 			}
 		}
-		return errCnt, reason, isRootCause
+		if !changed {
+			break
+		}
 	}
-	missing := collectMissingImportsForState(st, nil, activeByLP)
+	return quarantinedCnt
+}
+
+func summarizeQuarantineReasonForState(
+	st *PoolFileState,
+	fileErrs []poolCompileError,
+	activeByLP map[string]*PoolFileState,
+	quarantinedByLP map[string]*PoolFileState,
+) (errCnt int, reason string, isRootCause bool) {
+	errCnt = len(fileErrs)
+	for _, e := range fileErrs {
+		lower := strings.ToLower(e.Msg)
+		if strings.Contains(lower, "already defined") ||
+			strings.Contains(lower, "duplicate") ||
+			strings.Contains(lower, "multiple package") ||
+			strings.Contains(lower, "syntax error") ||
+			strings.Contains(lower, "unexpected") ||
+			strings.Contains(lower, "invalid") ||
+			strings.Contains(lower, "parse failed") {
+			return errCnt, formatCompileErrorReason(e), true
+		}
+	}
+
+	missing := collectMissingImportsForState(st, fileErrs, activeByLP)
 	if len(missing) > 0 {
-		return len(missing), fmt.Sprintf("file does not exist: %s", missing[0]), true
+		if errCnt == 0 {
+			errCnt = len(missing)
+		}
+		for _, m := range missing {
+			if isCascade, rootDep, rootReason := traceMissingImportCause(m, quarantinedByLP); isCascade {
+				return errCnt, fmt.Sprintf("cascade-victim (dep: %s, root_reason: %s)", rootDep, rootReason), false
+			}
+		}
+		return errCnt, fmt.Sprintf("genuinely-missing (file does not exist in any repo): %s", missing[0]), true
+	}
+
+	if len(fileErrs) > 0 {
+		return errCnt, formatCompileErrorReason(fileErrs[0]), false
 	}
 	return 1, "编译失败", false
 }

@@ -264,3 +264,32 @@ func TestUServiceConverter_309SampleShapes_AndLineMap(t *testing.T) {
 		t.Fatalf("expected 309/309 syntax pass, got %d", passed)
 	}
 }
+
+func TestUServiceConverter_HoistBareWKTImportAndDedup(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultGovernanceConfig()
+	norm := NewRuleBasedNormalizer(&cfg)
+	repo := models.GitRepo{ID: 88, Name: "comf-hpmc", PlatformRepoID: 888, SourceMode: models.GitSourceModePlatformShared}
+	raw := `package comf.hpmc;
+message Req { optional string id = 1; }
+uService HpmcCtrl {
+  import "empty.proto";
+  interface Notify(Req);
+}
+`
+	out, err := norm.Normalize(ctx, NormalizeInput{
+		Repo:          repo,
+		Files:         map[string][]byte{"hpmc/src/cp/include/pg/HpmcCtrl.proto": []byte(raw)},
+		AuxConfigJSON: BuildEffectiveRepoAuxJSON(repo, &cfg),
+	})
+	if err != nil {
+		t.Fatalf("Normalize failed: %v", err)
+	}
+	clean := string(out.Files["hpmc/src/cp/include/pg/HpmcCtrl.proto"].CleanContent)
+	if strings.Contains(clean, `import "empty.proto";`) {
+		t.Fatalf("bare empty.proto must not remain un-canonicalized, got:\n%s", clean)
+	}
+	if strings.Count(clean, `import "google/protobuf/empty.proto";`) != 1 {
+		t.Fatalf("expected exactly 1 canonical google/protobuf/empty.proto import, got:\n%s", clean)
+	}
+}

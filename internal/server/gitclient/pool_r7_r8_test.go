@@ -1029,3 +1029,181 @@ service Svc%02d {
 		}
 	})
 }
+
+func TestPoolReconcile_R8_CascadeVictimStructuredReasonAndBatchWave(t *testing.T) {
+	ctx := context.Background()
+	// 1 missing root + 20 multi-hop downstream victims (hop1 -> root, hop2..20 -> hop1)
+	inputs := make([]PoolFileInput, 0, 21)
+	inputs = append(inputs, PoolFileInput{
+		ProtoFileID:        1,
+		GitRepoID:          1,
+		RepoName:           "root-miss",
+		SubsystemSlug:      "app",
+		Category:           models.ProtoCategoryBusiness,
+		RepoFilePath:       "pg/RootCaller.proto",
+		CleanRelPath:       "app/RootCaller.proto",
+		LogicalPath:        "app/RootCaller.proto",
+		HasExplicitMapping: true,
+		IsUServiceSource:   true,
+		PackageName:        "app.root",
+		Imports:            []string{"external/MissingForever.proto"},
+		Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "app.root.RootMsg"}, {Kind: "SERVICE", FullName: "app.root.RootSvc"}},
+		Content: `syntax = "proto2";
+package app.root;
+import "external/MissingForever.proto";
+message RootMsg { optional string id = 1; }
+service RootSvc { rpc Ping(RootMsg) returns (RootMsg); }
+`,
+	})
+
+	for i := 1; i <= 20; i++ {
+		depLP := "app/RootCaller.proto"
+		depType := "app.root.RootMsg"
+		if i > 1 {
+			depLP = fmt.Sprintf("app/Hop%02d.proto", i-1)
+			depType = fmt.Sprintf("app.hop%02d.HopMsg%02d", i-1, i-1)
+		}
+		lp := fmt.Sprintf("app/Hop%02d.proto", i)
+		inputs = append(inputs, PoolFileInput{
+			ProtoFileID:        uint64(i + 1),
+			GitRepoID:          uint64(i + 1),
+			RepoName:           fmt.Sprintf("hop-%02d", i),
+			SubsystemSlug:      "app",
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       fmt.Sprintf("pg/Hop%02d.proto", i),
+			CleanRelPath:       lp,
+			LogicalPath:        lp,
+			HasExplicitMapping: true,
+			IsUServiceSource:   true,
+			PackageName:        fmt.Sprintf("app.hop%02d", i),
+			Imports:            []string{depLP},
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: fmt.Sprintf("app.hop%02d.HopMsg%02d", i, i)}},
+			Content: fmt.Sprintf(`syntax = "proto2";
+package app.hop%02d;
+import "%s";
+message HopMsg%02d { optional %s d = 1; }
+`, i, depLP, i, depType),
+		})
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        3,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 21 {
+		t.Fatalf("expected all 21 files quarantined with 0 remaining errors, got stats=%+v", out.Report.Stats)
+	}
+	if out.Report.Stats.R8Rounds > 2 {
+		t.Fatalf("expected multi-hop cascade wave to finish in <= 2 rounds, got %d", out.Report.Stats.R8Rounds)
+	}
+
+	rootCount := 0
+	victimCount := 0
+	for _, q := range out.Report.Quarantined {
+		if q.LogicalPath == "app/RootCaller.proto" {
+			rootCount++
+			if !q.IsRootCause || !strings.HasPrefix(q.Reason, "genuinely-missing") {
+				t.Fatalf("expected RootCaller to be IsRootCause=true genuinely-missing, got %+v", q)
+			}
+		} else {
+			victimCount++
+			if q.IsRootCause || !strings.HasPrefix(q.Reason, "cascade-victim (dep: app/RootCaller.proto, root_reason: genuinely-missing") {
+				t.Fatalf("expected %s to be IsRootCause=false tracing back to app/RootCaller.proto, got %+v", q.LogicalPath, q)
+			}
+		}
+	}
+	if rootCount != 1 || victimCount != 20 {
+		t.Fatalf("expected 1 root and 20 victims, got root=%d victim=%d", rootCount, victimCount)
+	}
+
+	// Supply missing root dependency -> all 21 files must revive cleanly!
+	reviveInputs := make([]PoolFileInput, 0, len(out.Files)+1)
+	for _, st := range out.Files {
+		reviveInputs = append(reviveInputs, st.PoolFileInput)
+	}
+	reviveInputs = append(reviveInputs, PoolFileInput{
+		ProtoFileID:        999,
+		GitRepoID:          999,
+		RepoName:           "ext-provider",
+		SubsystemSlug:      "external",
+		Category:           models.ProtoCategoryBaseLib,
+		RepoFilePath:       "pg/MissingForever.proto",
+		CleanRelPath:       "external/MissingForever.proto",
+		LogicalPath:        "external/MissingForever.proto",
+		HasExplicitMapping: true,
+		PackageName:        "external",
+		Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "external.Placeholder"}},
+		Content:            "syntax = \"proto2\";\npackage external;\nmessage Placeholder { optional int32 v = 1; }\n",
+	})
+	out2, err := ReconcilePoolInMemory(ctx, reviveInputs, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        3,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out2.Report.Stats.CompileErrorCount != 0 || out2.Report.Stats.QuarantinedCount != 0 || out2.Report.Stats.RevivedCount != 21 {
+		t.Fatalf("expected all 21 files revived once dependency supplied, got stats=%+v", out2.Report.Stats)
+	}
+}
+
+func TestPoolReconcile_R7_GhostEmptyProtoFallback(t *testing.T) {
+	ctx := context.Background()
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID:        1,
+			GitRepoID:          1,
+			RepoName:           "comf-hpmc",
+			SubsystemSlug:      "comf-hpmc",
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "hpmc/src/cp/include/pg/LegacySvc.proto",
+			CleanRelPath:       "comf-hpmc/hpmc/src/cp/include/LegacySvc.proto",
+			LogicalPath:        "comf-hpmc/hpmc/src/cp/include/LegacySvc.proto",
+			HasExplicitMapping: true,
+			IsUServiceSource:   true,
+			PipelineStatus:     models.ProtoPipelineQuarantined,
+			QuarantineStage:    models.ProtoQuarantineStageReconcileR8,
+			StatusReason:       "file does not exist: comf-hpmc/hpmc/src/cp/include/empty.proto",
+			PackageName:        "comf.hpmc",
+			Imports:            []string{"comf-hpmc/hpmc/src/cp/include/empty.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "comf.hpmc.LegacySvc"}},
+			Content: `syntax = "proto2";
+package comf.hpmc;
+import "comf-hpmc/hpmc/src/cp/include/empty.proto";
+message PingReq { optional string id = 1; }
+service LegacySvc {
+  rpc Ping(PingReq) returns (google.protobuf.Empty);
+}
+`,
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 || out.Report.Stats.RevivedCount != 1 {
+		t.Fatalf("expected ghost empty.proto healed by R7 fix(a) and revived, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+	}
+	if !strings.Contains(out.Files[0].Content, `import "google/protobuf/empty.proto";`) {
+		t.Fatalf("expected import rewritten to google/protobuf/empty.proto, got:\n%s", out.Files[0].Content)
+	}
+}

@@ -656,6 +656,33 @@ func IsWellKnownProtoImport(relPath string) bool {
 	return strings.HasPrefix(cleaned, "google/protobuf/")
 }
 
+var wellKnownBareProtoNames = map[string]string{
+	"any.proto":            "google/protobuf/any.proto",
+	"api.proto":            "google/protobuf/api.proto",
+	"descriptor.proto":     "google/protobuf/descriptor.proto",
+	"duration.proto":       "google/protobuf/duration.proto",
+	"empty.proto":          "google/protobuf/empty.proto",
+	"field_mask.proto":     "google/protobuf/field_mask.proto",
+	"source_context.proto": "google/protobuf/source_context.proto",
+	"struct.proto":         "google/protobuf/struct.proto",
+	"timestamp.proto":      "google/protobuf/timestamp.proto",
+	"type.proto":           "google/protobuf/type.proto",
+	"wrappers.proto":       "google/protobuf/wrappers.proto",
+}
+
+// ResolveWellKnownBareProtoImport 将裸标准 Google WKT 文件名（如 empty.proto）规范为 google/protobuf/<name>。
+func ResolveWellKnownBareProtoImport(relPath string) (string, bool) {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/"))
+	for strings.HasPrefix(cleaned, "./") {
+		cleaned = strings.TrimPrefix(cleaned, "./")
+	}
+	if cleaned == "" || strings.Contains(cleaned, "/") {
+		return "", false
+	}
+	canonical, ok := wellKnownBareProtoNames[cleaned]
+	return canonical, ok
+}
+
 // StripPGPathSegment 按 POSIX '/' 切分路径段，仅移除严格等于 "pg" 且非最后一段文件名的独立目录段 (ADR-28 §2.1)。
 // 严禁使用子串替换，确保 extpg/intpg/pggen/pg_common/mypg 与文件名 pg.proto 绝对不被误伤。
 func StripPGPathSegment(relPath string) string {

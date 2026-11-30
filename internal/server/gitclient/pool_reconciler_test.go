@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	commonModels "code-common/backend/models"
+	"code-contract/config"
 	"code-contract/models"
 )
 
@@ -1372,5 +1374,542 @@ func TestRunPoolReconcile_IntraBundleCollisionWithStageBQuarantined(t *testing.T
 	}
 	if gotBad.FilePath == gotGood.FilePath {
 		t.Fatalf("expected distinct paths for good and bad files, both got %q", gotBad.FilePath)
+	}
+}
+
+func TestPoolReconcile_ContentAlias_CrossCoordAndNoConflict(t *testing.T) {
+	ctx := context.Background()
+	optContent := `syntax = "proto2";
+package sw.opt;
+import "google/protobuf/descriptor.proto";
+extend google.protobuf.FieldOptions {
+  optional string cmRange = 50001;
+}
+`
+	consumerContent := `syntax = "proto2";
+package app.svc;
+import "testbench/lt_include/sw/OptionsExtensions.proto";
+message AppReq {
+  optional string x = 1 [(sw.opt.cmRange) = "1..10"];
+}
+service AppOptSvc {
+  rpc Call(AppReq) returns (AppReq);
+}
+`
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID:        1,
+			GitRepoID:          10,
+			RepoName:           "sw-core",
+			SubsystemSlug:      "sw",
+			BundleID:           100,
+			Category:           models.ProtoCategoryBaseLib,
+			RepoFilePath:       "sw/pg/OptionsExtensions.proto",
+			CleanRelPath:       "sw/OptionsExtensions.proto",
+			LogicalPath:        "sw/OptionsExtensions.proto",
+			HasExplicitMapping: true,
+			PackageName:        "sw.opt",
+			Imports:            []string{"google/protobuf/descriptor.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "EXTENSION", FullName: "sw.opt.cmRange"}},
+			Content:            optContent,
+		},
+		{
+			ProtoFileID:        2,
+			GitRepoID:          20,
+			RepoName:           "tb-repo",
+			SubsystemSlug:      "testbench",
+			BundleID:           200,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "lt_include/sw/pg/OptionsExtensions.proto",
+			CleanRelPath:       "testbench/lt_include/sw/OptionsExtensions.proto",
+			LogicalPath:        "testbench/lt_include/sw/OptionsExtensions.proto",
+			HasExplicitMapping: true,
+			PackageName:        "sw.opt",
+			Imports:            []string{"google/protobuf/descriptor.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "EXTENSION", FullName: "sw.opt.cmRange"}},
+			Content:            optContent,
+		},
+		{
+			ProtoFileID:        3,
+			GitRepoID:          30,
+			RepoName:           "app-svc",
+			SubsystemSlug:      "app",
+			BundleID:           300,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "pg/AppOptSvc.proto",
+			CleanRelPath:       "app/AppOptSvc.proto",
+			LogicalPath:        "app/AppOptSvc.proto",
+			HasExplicitMapping: true,
+			IsUServiceSource:   true,
+			PackageName:        "app.svc",
+			Imports:            []string{"testbench/lt_include/sw/OptionsExtensions.proto"},
+			Symbols: []ParsedProtoSymbol{
+				{Kind: "MESSAGE", FullName: "app.svc.AppReq"},
+				{Kind: "SERVICE", FullName: "app.svc.AppOptSvc"},
+			},
+			Content: consumerContent,
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+	}
+	if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 {
+		t.Fatalf("expected 0 compile errors and 0 quarantined, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+	}
+	if len(out.Report.Conflicts) != 0 {
+		t.Fatalf("expected 0 conflicts for identical content copies, got %+v", out.Report.Conflicts)
+	}
+	if len(out.Report.Aliases) != 1 {
+		t.Fatalf("expected 1 alias group, got %+v", out.Report.Aliases)
+	}
+	al := out.Report.Aliases[0]
+	if al.CanonicalPath != "sw/OptionsExtensions.proto" || al.RewrittenCount != 1 {
+		t.Fatalf("unexpected alias entry: %+v", al)
+	}
+
+	byID := make(map[uint64]*PoolFileState)
+	for _, f := range out.Files {
+		byID[f.ProtoFileID] = f
+	}
+	if byID[2].AliasOf != "sw/OptionsExtensions.proto" || !byID[2].IsExternalCopy || byID[2].LogicalPath != "testbench/lt_include/sw/OptionsExtensions.proto" {
+		t.Fatalf("expected alias file 2 to keep own LogicalPath, AliasOf=sw/OptionsExtensions.proto, IsExternalCopy=true; got %+v", byID[2])
+	}
+	if !strings.Contains(byID[3].Content, `import "sw/OptionsExtensions.proto";`) {
+		t.Fatalf("expected consumer source import rewritten to canonical path, got:\n%s", byID[3].Content)
+	}
+
+	// Verify workspace export compiles cleanly
+	protosDir := t.TempDir()
+	_, linkPath, err := exportReconciledWorkspace(protosDir, 1001, out)
+	if err != nil {
+		t.Fatalf("exportReconciledWorkspace failed: %v", err)
+	}
+	diskFiles := make(map[string][]byte)
+	_ = filepath.WalkDir(linkPath, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".proto") {
+			return wErr
+		}
+		rel, _ := filepath.Rel(linkPath, p)
+		b, _ := os.ReadFile(p)
+		diskFiles[filepath.ToSlash(rel)] = b
+		return nil
+	})
+	if errs, _ := CompileClosureWithProtocompile(ctx, diskFiles); len(errs) != 0 {
+		t.Fatalf("expected 0 compile errors on exported workspace, got %+v", errs)
+	}
+}
+
+func TestPoolReconcile_ContentAlias_MutualImportCycleEliminated(t *testing.T) {
+	ctx := context.Background()
+	contentA := `syntax = "proto2";
+package sw.basic;
+import "testbench/lt_include/sw/BasicTypeMsg.proto";
+message VoidType { optional int32 id = 1; }
+`
+	contentB := `syntax = "proto2";
+package sw.basic;
+import "sw/BasicTypeMsg.proto";
+message VoidType { optional int32 id = 1; }
+`
+	svcContent := `syntax = "proto2";
+package app.v1;
+import "testbench/lt_include/sw/BasicTypeMsg.proto";
+service BasicConsumerSvc {
+  rpc Ping(sw.basic.VoidType) returns (sw.basic.VoidType);
+}
+`
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID:        11,
+			GitRepoID:          24,
+			RepoName:           "sw-repo",
+			SubsystemSlug:      "sw",
+			BundleID:           240,
+			Category:           models.ProtoCategoryBaseLib,
+			RepoFilePath:       "sw/pg/BasicTypeMsg.proto",
+			CleanRelPath:       "sw/BasicTypeMsg.proto",
+			LogicalPath:        "sw/BasicTypeMsg.proto",
+			HasExplicitMapping: true,
+			PackageName:        "sw.basic",
+			Imports:            []string{"testbench/lt_include/sw/BasicTypeMsg.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.basic.VoidType"}},
+			Content:            contentA,
+		},
+		{
+			ProtoFileID:        12,
+			GitRepoID:          344,
+			RepoName:           "tb-repo",
+			SubsystemSlug:      "testbench",
+			BundleID:           3440,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "lt_include/sw/pg/BasicTypeMsg.proto",
+			CleanRelPath:       "testbench/lt_include/sw/BasicTypeMsg.proto",
+			LogicalPath:        "testbench/lt_include/sw/BasicTypeMsg.proto",
+			HasExplicitMapping: true,
+			PackageName:        "sw.basic",
+			Imports:            []string{"sw/BasicTypeMsg.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.basic.VoidType"}},
+			Content:            contentB,
+		},
+		{
+			ProtoFileID:        13,
+			GitRepoID:          30,
+			RepoName:           "app-svc",
+			SubsystemSlug:      "app",
+			BundleID:           300,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "pg/BasicConsumerSvc.proto",
+			CleanRelPath:       "app/BasicConsumerSvc.proto",
+			LogicalPath:        "app/BasicConsumerSvc.proto",
+			HasExplicitMapping: true,
+			IsUServiceSource:   true,
+			PackageName:        "app.v1",
+			Imports:            []string{"testbench/lt_include/sw/BasicTypeMsg.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.v1.BasicConsumerSvc"}},
+			Content:            svcContent,
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+	}
+	if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 {
+		t.Fatalf("expected mutual import cycle resolved with 0 errors and 0 quarantined, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+	}
+	for _, f := range out.Files {
+		if f.ProtoFileID == 11 {
+			if len(f.Imports) != 0 {
+				t.Fatalf("expected canonical BasicTypeMsg to have self-import stripped, got imports=%v content:\n%s", f.Imports, f.Content)
+			}
+			if !strings.Contains(f.Content, "// import") {
+				t.Fatalf("expected self-import line commented out to preserve line_map, got:\n%s", f.Content)
+			}
+		}
+	}
+}
+
+func TestPoolReconcile_ContentAlias_BodyMatchWithDifferentImportCoords(t *testing.T) {
+	ctx := context.Background()
+	baseSrc := `syntax = "proto2";
+package sw.base;
+message BaseHdr { optional string trace = 1; }
+`
+	bodyCanon := `syntax = "proto2";
+package sw.msg;
+import "sw/BaseHdr.proto";
+message WrapperMsg { optional sw.base.BaseHdr hdr = 1; }
+`
+	bodyAlias := `syntax = "proto2";
+package sw.msg;
+import "testbench/lt_include/sw/BaseHdr.proto";
+message WrapperMsg { optional sw.base.BaseHdr hdr = 1; }
+`
+	// Guardrail: same body text but imports a DIFFERENT filename (OtherHdr.proto) -> must NOT merge!
+	v1Types := `syntax = "proto2";
+package sw.diff;
+message SharedHdr { optional int32 a = 1; }
+`
+	v2Types := `syntax = "proto2";
+package sw.diff;
+message SharedHdr { optional string a = 1; }
+`
+	diffBodyA := `syntax = "proto2";
+package sw.guard;
+import "sw/v1_types.proto";
+message Guarded { optional sw.diff.SharedHdr h = 1; }
+`
+	diffBodyB := `syntax = "proto2";
+package sw.guard;
+import "sw/v2_types.proto";
+message Guarded { optional sw.diff.SharedHdr h = 1; }
+`
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID: 1, GitRepoID: 1, RepoName: "sw", SubsystemSlug: "sw", BundleID: 10, Category: models.ProtoCategoryBaseLib,
+			RepoFilePath: "sw/pg/BaseHdr.proto", CleanRelPath: "sw/BaseHdr.proto", LogicalPath: "sw/BaseHdr.proto", HasExplicitMapping: true,
+			PackageName: "sw.base", Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.base.BaseHdr"}}, Content: baseSrc,
+		},
+		{
+			ProtoFileID: 2, GitRepoID: 2, RepoName: "tb", SubsystemSlug: "testbench", BundleID: 20, Category: models.ProtoCategoryBusiness,
+			RepoFilePath: "lt_include/sw/pg/BaseHdr.proto", CleanRelPath: "testbench/lt_include/sw/BaseHdr.proto", LogicalPath: "testbench/lt_include/sw/BaseHdr.proto", HasExplicitMapping: true,
+			PackageName: "sw.base", Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.base.BaseHdr"}}, Content: baseSrc,
+		},
+		{
+			ProtoFileID: 3, GitRepoID: 1, RepoName: "sw", SubsystemSlug: "sw", BundleID: 10, Category: models.ProtoCategoryBaseLib,
+			RepoFilePath: "sw/pg/WrapperMsg.proto", CleanRelPath: "sw/WrapperMsg.proto", LogicalPath: "sw/WrapperMsg.proto", HasExplicitMapping: true,
+			PackageName: "sw.msg", Imports: []string{"sw/BaseHdr.proto"}, Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.msg.WrapperMsg"}}, Content: bodyCanon,
+		},
+		{
+			ProtoFileID: 4, GitRepoID: 2, RepoName: "tb", SubsystemSlug: "testbench", BundleID: 20, Category: models.ProtoCategoryBusiness,
+			RepoFilePath: "lt_include/sw/pg/WrapperMsg.proto", CleanRelPath: "testbench/lt_include/sw/WrapperMsg.proto", LogicalPath: "testbench/lt_include/sw/WrapperMsg.proto", HasExplicitMapping: true,
+			PackageName: "sw.msg", Imports: []string{"testbench/lt_include/sw/BaseHdr.proto"}, Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.msg.WrapperMsg"}}, Content: bodyAlias,
+		},
+		{
+			ProtoFileID: 5, GitRepoID: 3, RepoName: "g1", SubsystemSlug: "sw", BundleID: 30, Category: models.ProtoCategoryBusiness,
+			RepoFilePath: "sw/pg/v1_types.proto", CleanRelPath: "sw/v1_types.proto", LogicalPath: "sw/v1_types.proto", HasExplicitMapping: true,
+			PackageName: "sw.diff", Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.diff.SharedHdr"}}, Content: v1Types,
+		},
+		{
+			ProtoFileID: 6, GitRepoID: 4, RepoName: "g2", SubsystemSlug: "sw", BundleID: 40, Category: models.ProtoCategoryBusiness,
+			RepoFilePath: "sw/pg/v2_types.proto", CleanRelPath: "sw/v2_types.proto", LogicalPath: "sw/v2_types.proto", HasExplicitMapping: true,
+			PackageName: "sw.diff", Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.diff.SharedHdr"}}, Content: v2Types,
+		},
+		{
+			ProtoFileID: 7, GitRepoID: 3, RepoName: "g1", SubsystemSlug: "sw", BundleID: 30, Category: models.ProtoCategoryBusiness,
+			RepoFilePath: "sw/pg/GuardedA.proto", CleanRelPath: "sw/GuardedA.proto", LogicalPath: "sw/GuardedA.proto", HasExplicitMapping: true,
+			PackageName: "sw.guard", Imports: []string{"sw/v1_types.proto"}, Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.guard.Guarded"}}, Content: diffBodyA,
+		},
+		{
+			ProtoFileID: 8, GitRepoID: 4, RepoName: "g2", SubsystemSlug: "sw", BundleID: 40, Category: models.ProtoCategoryBusiness,
+			RepoFilePath: "sw/pg/GuardedB.proto", CleanRelPath: "sw/GuardedB.proto", LogicalPath: "sw/GuardedB.proto", HasExplicitMapping: true,
+			PackageName: "sw.guard", Imports: []string{"sw/v2_types.proto"}, Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.guard.Guarded"}}, Content: diffBodyB,
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:        false,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    false,
+		EnableR8Quarantine: false,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+	}
+	byID := make(map[uint64]*PoolFileState)
+	for _, f := range out.Files {
+		byID[f.ProtoFileID] = f
+	}
+	if byID[4].AliasOf != "sw/WrapperMsg.proto" {
+		t.Fatalf("expected WrapperMsg alias merged via BODY_AND_IMPORTS, got AliasOf=%q", byID[4].AliasOf)
+	}
+	if byID[7].AliasOf != "" || byID[8].AliasOf != "" {
+		t.Fatalf("guardrail failed: files importing different dependency basenames must NOT merge! got 7=%q 8=%q", byID[7].AliasOf, byID[8].AliasOf)
+	}
+}
+
+func TestPoolReconcile_ContentAlias_DifferentContentFallsBackToR3(t *testing.T) {
+	ctx := context.Background()
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID: 1, GitRepoID: 1, RepoName: "repo-a", SubsystemSlug: "sw", BundleID: 10, Category: models.ProtoCategoryBaseLib,
+			RepoFilePath: "sw/pg/Conf.proto", CleanRelPath: "sw/Conf.proto", LogicalPath: "sw/Conf.proto", HasExplicitMapping: true,
+			PackageName: "sw.conf", Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.conf.C"}, {Kind: "MESSAGE", FullName: "sw.conf.OnlyA"}},
+			Content: "syntax = \"proto2\";\npackage sw.conf;\nmessage C { optional int32 x = 1; }\nmessage OnlyA { optional int32 a = 1; }\n",
+		},
+		{
+			ProtoFileID: 2, GitRepoID: 2, RepoName: "repo-b", SubsystemSlug: "sw", BundleID: 20, Category: models.ProtoCategoryBusiness,
+			RepoFilePath: "sw/pg/Conf.proto", CleanRelPath: "sw/Conf.proto", LogicalPath: "sw/Conf.proto", HasExplicitMapping: true,
+			PackageName: "sw.conf", Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.conf.C"}, {Kind: "MESSAGE", FullName: "sw.conf.OnlyB"}},
+			Content: "syntax = \"proto2\";\npackage sw.conf;\nmessage C { optional int32 x = 1; }\nmessage OnlyB { optional int32 b = 1; }\n",
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{ClosureOnly: false, StripPGSegment: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Report.Aliases) != 0 {
+		t.Fatalf("expected 0 aliases for differing content, got %+v", out.Report.Aliases)
+	}
+	if len(out.Report.Conflicts) != 1 || out.Report.Conflicts[0].ContentIdentical {
+		t.Fatalf("expected 1 non-identical R3 conflict, got %+v", out.Report.Conflicts)
+	}
+}
+
+func TestPoolReconcile_ContentAlias_SameBundleNo23505AndIdempotent(t *testing.T) {
+	db, reg := setupGitClientTestDB(t)
+	ctx := context.Background()
+	tmpRoot := t.TempDir()
+	govDoc := DefaultGovernanceConfig()
+
+	repo := models.GitRepo{
+		Name: "multi-copy-repo", PlatformRepoID: 5501, SourceMode: models.GitSourceModePlatformShared,
+		SyncStrategy: models.GitSyncStrategyLocalCacheOnly, Provider: models.GitProviderGitLab,
+		RepoURL: "http://mock/multi-copy.git", DefaultBranch: "main", SubsystemSlug: "sw", SyncEnabled: true, ProtoStatus: models.GitRepoProtoStatusHasProto,
+	}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	bundle := models.GitProtoBundle{
+		GitRepoID: repo.ID, BundleName: "sw-bundle", TargetSchemaName: "sw_bundle",
+		Category: models.ProtoCategoryBusiness, SubdirPath: ".", AutoCompile: true,
+	}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	sharedSrc := `syntax = "proto2";
+package sw.shared;
+message SharedType { optional string id = 1; }
+`
+	svcSrc := `syntax = "proto2";
+package sw.svc;
+import "sw/copy_b/SharedType.proto";
+service SwDemoSvc {
+  rpc Ping(sw.shared.SharedType) returns (sw.shared.SharedType);
+}
+`
+	insertPF := func(repoPath, cleanPath, content string, isSvc bool, imps []string, syms []ParsedProtoSymbol) models.ProtoFile {
+		impB, _ := json.Marshal(imps)
+		symB, _ := json.Marshal(syms)
+		pf := models.ProtoFile{
+			GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName, Category: bundle.Category,
+			FilePath: cleanPath, RepoFilePath: repoPath, CleanRelPath: cleanPath, PackageName: "sw",
+			NormalizerVersion: ruleNormalizerBaseVersion, PipelineStatus: models.ProtoPipelineNormalized,
+			IsUServiceSource: isSvc, ImportsJSON: impB, SymbolsJSON: symB, ContentSHA256: testSHA256Hex(content),
+			LineCount: 4, LatestVersionNum: 1, LatestCommitSHA: "c1",
+		}
+		if err := db.Create(&pf).Error; err != nil {
+			t.Fatal(err)
+		}
+		ver := models.ProtoFileVersion{
+			ProtoFileID: pf.ID, Version: 1, VersionTag: "v1", SourceType: models.ProtoSourceGitSync,
+			CommitSHA: "c1", RawContentText: content, ContentText: content, ContentSHA256: pf.ContentSHA256, LineCount: 4, CommittedAt: time.Now().UTC(),
+		}
+		if err := db.Create(&ver).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Model(&pf).Update("latest_version_id", ver.ID).Error
+		return pf
+	}
+
+	pfA := insertPF("copy_a/pg/SharedType.proto", "sw/copy_a/SharedType.proto", sharedSrc, false, nil, []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.shared.SharedType"}})
+	pfB := insertPF("copy_b/pg/SharedType.proto", "sw/copy_b/SharedType.proto", sharedSrc, false, nil, []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.shared.SharedType"}})
+	pfSvc := insertPF("svc/pg/SwDemoSvc.proto", "sw/svc/SwDemoSvc.proto", svcSrc, true, []string{"sw/copy_b/SharedType.proto"}, []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "sw.svc.SwDemoSvc"}})
+
+	opts := PoolReconcileOptions{
+		TriggeredBy: "test-admin", ClosureOnly: true, StripPGSegment: true,
+		EnableR7AutoFix: true, MaxR7Rounds: 5, EnableR8Quarantine: true, MaxR8Rounds: 10,
+		CodesDir: tmpRoot, ProtosDir: filepath.Join(tmpRoot, "protos"), GovernanceConfig: &govDoc,
+	}
+	run1, rep1, err := RunPoolReconcile(ctx, db, opts)
+	if err != nil {
+		t.Fatalf("RunPoolReconcile #1 failed: %v", err)
+	}
+	if run1.Status != models.PoolReconcileStatusCompleted || rep1.Stats.QuarantinedCount != 0 || rep1.Stats.CompileErrorCount != 0 {
+		t.Fatalf("unexpected run1 result: status=%s stats=%+v", run1.Status, rep1.Stats)
+	}
+
+	// Idempotent second run
+	run2, rep2, err := RunPoolReconcile(ctx, db, opts)
+	if err != nil {
+		t.Fatalf("RunPoolReconcile #2 failed: %v", err)
+	}
+	if run2.InputFingerprint != run1.InputFingerprint || rep2.Stats.QuarantinedCount != 0 || rep2.Stats.AutoFixCount != 0 {
+		t.Fatalf("expected run2 idempotent (same fingerprint, 0 autofixes, 0 quarantined), got fp1=%s fp2=%s stats2=%+v",
+			run1.InputFingerprint, run2.InputFingerprint, rep2.Stats)
+	}
+
+	// Verify Stage D PublishWorkspaceBundles compiles cleanly!
+	var dbA, dbB, dbSvc models.ProtoFile
+	_ = db.First(&dbA, pfA.ID).Error
+	_ = db.First(&dbB, pfB.ID).Error
+	_ = db.First(&dbSvc, pfSvc.ID).Error
+	if !(dbA.IsExternalCopy != dbB.IsExternalCopy) {
+		t.Fatalf("expected exactly one external copy between duplicate bundle files, got A=%v B=%v", dbA.IsExternalCopy, dbB.IsExternalCopy)
+	}
+
+	cfgCopy := config.AppConfig
+	cfgCopy.Storage.CodesDir = tmpRoot
+	cfgCopy.Storage.ProtosDir = filepath.Join(tmpRoot, "protos")
+	config.ApplyProtoPipelineDefaults(&cfgCopy.ProtoPipeline)
+	pubRun, details, err := PublishWorkspaceBundles(ctx, db, reg, &cfgCopy, PublishWorkspaceOptions{
+		BundleIDs: []uint64{bundle.ID}, PublishMode: models.PublishModeAuto, TriggeredBy: "test-admin",
+	})
+	if err != nil {
+		t.Fatalf("PublishWorkspaceBundles failed: %v", err)
+	}
+	if pubRun.Status != models.PublishRunStatusCompleted || details.BundleResults[0].Status != models.BundlePublishStatusPublished {
+		t.Fatalf("expected Stage D publish success, got run=%+v details=%+v", pubRun, details)
+	}
+}
+
+func TestPoolReconcile_BareImport_WKTAndSameDirAware(t *testing.T) {
+	ctx := context.Background()
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID:        1,
+			GitRepoID:          10,
+			RepoName:           "comf-hpmc",
+			SubsystemSlug:      "comf-hpmc",
+			BundleID:           100,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "hpmc/src/cp/include/pg/HpmcSvc.proto",
+			CleanRelPath:       "comf-hpmc/hpmc/src/cp/include/HpmcSvc.proto",
+			LogicalPath:        "comf-hpmc/hpmc/src/cp/include/HpmcSvc.proto",
+			HasExplicitMapping: true,
+			IsUServiceSource:   true,
+			PackageName:        "comf.hpmc",
+			Imports:            []string{"empty.proto", "LocalMsg.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "comf.hpmc.HpmcSvc"}},
+			Content: `syntax = "proto2";
+package comf.hpmc;
+import "empty.proto";
+import "LocalMsg.proto";
+service HpmcSvc {
+  rpc Call(LocalMsg) returns (google.protobuf.Empty);
+}
+`,
+		},
+		{
+			ProtoFileID:        2,
+			GitRepoID:          10,
+			RepoName:           "comf-hpmc",
+			SubsystemSlug:      "comf-hpmc",
+			BundleID:           100,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "hpmc/src/cp/include/pg/LocalMsg.proto",
+			CleanRelPath:       "comf-hpmc/hpmc/src/cp/include/LocalMsg.proto",
+			LogicalPath:        "comf-hpmc/hpmc/src/cp/include/LocalMsg.proto",
+			HasExplicitMapping: true,
+			PackageName:        "comf.hpmc",
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "comf.hpmc.LocalMsg"}},
+			Content: `syntax = "proto2";
+package comf.hpmc;
+message LocalMsg { optional string id = 1; }
+`,
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+	}
+	if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 {
+		t.Fatalf("expected 0 errors and 0 quarantined (no ghost empty.proto!), got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+	}
+	for _, f := range out.Files {
+		if f.ProtoFileID == 1 {
+			if !strings.Contains(f.Content, `import "google/protobuf/empty.proto";`) {
+				t.Fatalf("expected bare empty.proto expanded to google/protobuf/empty.proto, got:\n%s", f.Content)
+			}
+			if !strings.Contains(f.Content, `import "comf-hpmc/hpmc/src/cp/include/LocalMsg.proto";`) {
+				t.Fatalf("expected bare LocalMsg.proto expanded to same-dir logical path, got:\n%s", f.Content)
+			}
+		}
 	}
 }
