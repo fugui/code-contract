@@ -297,3 +297,52 @@ func PromotePoolAutoFixesHandler(c *gin.Context) {
 		"governance_revision":      rev,
 	})
 }
+
+type rollbackAutoFixesRequest struct {
+	FixKinds          []string `json:"fix_kinds,omitempty"`
+	NewImportPrefixes []string `json:"new_import_prefixes,omitempty"`
+	DryRun            bool     `json:"dry_run,omitempty"`
+}
+
+// RollbackPoolAutoFixesHandler POST /api/proto-governance/reconcile-runs/:id/rollback-auto-fixes
+func RollbackPoolAutoFixesHandler(c *gin.Context) {
+	runID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || runID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的协调运行记录 ID"})
+		return
+	}
+	var req rollbackAutoFixesRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法: " + err.Error()})
+		return
+	}
+
+	_, opName := currentOperatorName(c)
+	result, rErr := gitclient.RollbackPoolAutoFixes(c.Request.Context(), models.DB, gitclient.RollbackAutoFixesRequest{
+		RunID:             runID,
+		FixKinds:          req.FixKinds,
+		NewImportPrefixes: req.NewImportPrefixes,
+		DryRun:            req.DryRun,
+		TriggeredBy:       opName,
+	})
+	if rErr != nil {
+		if errors.Is(rErr, gitclient.ErrPoolReconcileRunNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": rErr.Error()})
+			return
+		}
+		if handlePipelineLockOrStaleError(c, rErr) {
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "批量回滚 auto_fixes 失败: " + rErr.Error()})
+		return
+	}
+
+	if !req.DryRun {
+		recordAudit(c, "contract_git:rollback_auto_fixes", commonModels.AuditLevelP1,
+			fmt.Sprintf("管理员 [%s] 回滚协调运行 #%d 的 auto_fixes（命中=%d，还原文件=%d/%d）",
+				opName, runID, result.MatchedEntryCount, result.RestoredFileCount, result.TargetedFileCount),
+			"proto_pool_reconcile", runID, "rollback-auto-fixes", req, result)
+	}
+
+	c.JSON(http.StatusOK, result)
+}

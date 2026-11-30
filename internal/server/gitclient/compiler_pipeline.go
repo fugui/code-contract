@@ -1180,19 +1180,20 @@ func executeStagesBToD(
 					return err
 				}
 				ver := models.ProtoFileVersion{
-					ProtoFileID:    newPF.ID,
-					Version:        1,
-					VersionTag:     versionTag,
-					SourceType:     models.ProtoSourceGitSync,
-					CommitSHA:      commitSHA,
-					CommitMessage:  commitMeta.CommitMessage,
-					AuthorName:     commitMeta.AuthorName,
-					AuthorEmail:    commitMeta.AuthorEmail,
-					RawContentText: string(pf.Content),
-					ContentText:    string(pf.CleanContent),
-					ContentSHA256:  pf.CleanSHA256,
-					LineCount:      pf.LineCount,
-					CommittedAt:    commitMeta.CommittedAt,
+					ProtoFileID:       newPF.ID,
+					Version:           1,
+					VersionTag:        versionTag,
+					SourceType:        models.ProtoSourceGitSync,
+					CommitSHA:         commitSHA,
+					CommitMessage:     commitMeta.CommitMessage,
+					AuthorName:        commitMeta.AuthorName,
+					AuthorEmail:       commitMeta.AuthorEmail,
+					RawContentText:    string(pf.Content),
+					StageBContentText: string(pf.CleanContent),
+					ContentText:       string(pf.CleanContent),
+					ContentSHA256:     pf.CleanSHA256,
+					LineCount:         pf.LineCount,
+					CommittedAt:       commitMeta.CommittedAt,
 				}
 				if err := tx.Create(&ver).Error; err != nil {
 					return err
@@ -1219,6 +1220,7 @@ func executeStagesBToD(
 					"quarantine_stage":   pf.QuarantineStage,
 					"status_reason":      pf.StatusReason,
 					"line_map_json":      pf.LineMapJSON,
+					"auto_fix_count":     0,
 					"imports_json":       datatypes.JSON(importsJSONBytes),
 					"symbols_json":       datatypes.JSON(symbolsJSONBytes),
 				}
@@ -1240,19 +1242,20 @@ func executeStagesBToD(
 			}
 			nextVer := maxVer + 1
 			ver := models.ProtoFileVersion{
-				ProtoFileID:    cur.ID,
-				Version:        nextVer,
-				VersionTag:     versionTag,
-				SourceType:     models.ProtoSourceGitSync,
-				CommitSHA:      commitSHA,
-				CommitMessage:  commitMeta.CommitMessage,
-				AuthorName:     commitMeta.AuthorName,
-				AuthorEmail:    commitMeta.AuthorEmail,
-				RawContentText: string(pf.Content),
-				ContentText:    string(pf.CleanContent),
-				ContentSHA256:  pf.CleanSHA256,
-				LineCount:      pf.LineCount,
-				CommittedAt:    commitMeta.CommittedAt,
+				ProtoFileID:       cur.ID,
+				Version:           nextVer,
+				VersionTag:        versionTag,
+				SourceType:        models.ProtoSourceGitSync,
+				CommitSHA:         commitSHA,
+				CommitMessage:     commitMeta.CommitMessage,
+				AuthorName:        commitMeta.AuthorName,
+				AuthorEmail:       commitMeta.AuthorEmail,
+				RawContentText:    string(pf.Content),
+				StageBContentText: string(pf.CleanContent),
+				ContentText:       string(pf.CleanContent),
+				ContentSHA256:     pf.CleanSHA256,
+				LineCount:         pf.LineCount,
+				CommittedAt:       commitMeta.CommittedAt,
 			}
 			if err := tx.Create(&ver).Error; err != nil {
 				return err
@@ -1272,6 +1275,7 @@ func executeStagesBToD(
 				"quarantine_stage":   pf.QuarantineStage,
 				"status_reason":      pf.StatusReason,
 				"line_map_json":      pf.LineMapJSON,
+				"auto_fix_count":     0,
 				"imports_json":       datatypes.JSON(importsJSONBytes),
 				"symbols_json":       datatypes.JSON(symbolsJSONBytes),
 				"content_sha256":     pf.CleanSHA256,

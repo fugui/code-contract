@@ -1207,3 +1207,326 @@ service LegacySvc {
 		t.Fatalf("expected import rewritten to google/protobuf/empty.proto, got:\n%s", out.Files[0].Content)
 	}
 }
+
+func TestPoolR7R8_ShadowCopyAuthorityGuards_AndGlobalSymbolCollision(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fix_a_prefers_canonical_over_active_shadow_copy", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        1,
+				GitRepoID:          1,
+				RepoName:           "app-svc",
+				SubsystemSlug:      "app",
+				BundleID:           10,
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "pg/AppSvc.proto",
+				CleanRelPath:       "app/AppSvc.proto",
+				LogicalPath:        "app/AppSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "app.v1",
+				Imports:            []string{"wrong/dir/BasicTypeMsg.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.v1.AppSvc"}},
+				Content: `syntax = "proto2";
+package app.v1;
+import "wrong/dir/BasicTypeMsg.proto";
+service AppSvc {
+  rpc Ping(VoidType) returns (VoidType);
+}
+`,
+			},
+			// Shadow copy already pulled into closure by another test file (activeByLP=true!)
+			{
+				ProtoFileID:        2,
+				GitRepoID:          2,
+				RepoName:           "SWI-simulator",
+				SubsystemSlug:      "testbench",
+				BundleID:           20,
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "lt_include/sw/pg/BasicTypeMsg.proto",
+				CleanRelPath:       "testbench/lt_include/sw/BasicTypeMsg.proto",
+				LogicalPath:        "testbench/lt_include/sw/BasicTypeMsg.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "VoidType"}},
+				Content: `syntax = "proto2";
+message VoidType { optional int32 shadow = 1; }
+`,
+			},
+			// Canonical copy in SW/SWP/swp (alphabetically after "app" or if shadow was active)
+			{
+				ProtoFileID:        3,
+				GitRepoID:          3,
+				RepoName:           "SW-SWP-swp",
+				SubsystemSlug:      "sw",
+				BundleID:           30,
+				Category:           models.ProtoCategoryBaseLib,
+				RepoFilePath:       "sw/pg/BasicTypeMsg.proto",
+				CleanRelPath:       "sw/BasicTypeMsg.proto",
+				LogicalPath:        "sw/BasicTypeMsg.proto",
+				HasExplicitMapping: true,
+				PackageName:        "",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "VoidType"}},
+				Content: `syntax = "proto2";
+message VoidType { optional int32 dummy = 1; }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.CompileErrorCount != 0 {
+			t.Fatalf("expected 0 compile errors, got %d (quarantined=%+v)", out.Report.Stats.CompileErrorCount, out.Report.Quarantined)
+		}
+		for _, f := range out.Files {
+			if f.ProtoFileID == 1 && !strings.Contains(f.Content, `import "sw/BasicTypeMsg.proto";`) {
+				t.Fatalf("expected fix(a) to pick canonical sw/BasicTypeMsg.proto, got:\n%s", f.Content)
+			}
+			if f.ProtoFileID == 2 && f.PipelineStatus != models.ProtoPipelineQuarantined {
+				t.Fatalf("expected shadow copy quarantined, got status=%s", f.PipelineStatus)
+			}
+		}
+	})
+
+	t.Run("fix_a_hard_guard_refuses_binding_formal_file_to_only_shadow_copy", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        11,
+				GitRepoID:          11,
+				RepoName:           "biz-svc",
+				SubsystemSlug:      "biz",
+				BundleID:           110,
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "pg/BizSvc.proto",
+				CleanRelPath:       "biz/BizSvc.proto",
+				LogicalPath:        "biz/BizSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "biz.v1",
+				Imports:            []string{"sw/BasicTypeMsg.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "biz.v1.BizSvc"}},
+				Content: `syntax = "proto2";
+package biz.v1;
+import "sw/BasicTypeMsg.proto";
+service BizSvc {
+  rpc Call(VoidType) returns (VoidType);
+}
+`,
+			},
+			// Canonical sw/BasicTypeMsg.proto is temporarily absent; ONLY shadow copy exists in pool!
+			{
+				ProtoFileID:        12,
+				GitRepoID:          12,
+				RepoName:           "devbench-hpmc-simulator",
+				SubsystemSlug:      "testbench",
+				BundleID:           120,
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "lt_include/sw/pg/BasicTypeMsg.proto",
+				CleanRelPath:       "testbench/lt_include/sw/BasicTypeMsg.proto",
+				LogicalPath:        "testbench/lt_include/sw/BasicTypeMsg.proto",
+				HasExplicitMapping: true,
+				PackageName:        "",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "VoidType"}},
+				Content: `syntax = "proto2";
+message VoidType { optional int32 shadow = 1; }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, af := range out.Report.AutoFixes {
+			if strings.Contains(af.NewImport, "testbench/") || strings.Contains(af.NewImport, "devbench") {
+				t.Fatalf("hard guard violated: formal file must NEVER rewrite import to shadow copy %+v", af)
+			}
+		}
+		for _, f := range out.Files {
+			if f.ProtoFileID == 11 {
+				if strings.Contains(f.Content, "testbench/lt_include/sw/BasicTypeMsg.proto") {
+					t.Fatalf("formal file content must remain clean (not rewritten to shadow copy):\n%s", f.Content)
+				}
+				if f.PipelineStatus != models.ProtoPipelineQuarantined || !strings.Contains(f.StatusReason, "genuinely-missing") {
+					t.Fatalf("expected BizSvc quarantined as genuinely-missing instead of polluted, got status=%s reason=%q", f.PipelineStatus, f.StatusReason)
+				}
+			}
+		}
+	})
+
+	t.Run("r8_select_quarantine_target_always_spares_canonical_over_shadow", func(t *testing.T) {
+		canon := &PoolFileState{
+			PoolFileInput: PoolFileInput{
+				ProtoFileID:   100,
+				GitRepoID:     100,
+				RepoName:      "SW-SWP-swp",
+				SubsystemSlug: "sw",
+				Category:      models.ProtoCategoryBaseLib,
+				LogicalPath:   "sw/OptionsExtensions.proto",
+				Symbols: []ParsedProtoSymbol{
+					{Kind: "EXTENSION", FullName: "range"},
+					{Kind: "EXTENSION", FullName: "displayName"},
+				},
+			},
+		}
+		shadow := &PoolFileState{
+			PoolFileInput: PoolFileInput{
+				ProtoFileID:   101,
+				GitRepoID:     101,
+				RepoName:      "SWI-simulator",
+				SubsystemSlug: "testbench",
+				Category:      models.ProtoCategoryBusiness,
+				LogicalPath:   "testbench/lt_include/sw/OptionsExtensions.proto",
+				Symbols: []ParsedProtoSymbol{
+					{Kind: "EXTENSION", FullName: "range"},
+				},
+			},
+		}
+		dep1 := &PoolFileState{PoolFileInput: PoolFileInput{LogicalPath: "app/Svc1.proto", Imports: []string{"sw/OptionsExtensions.proto"}}}
+		dep2 := &PoolFileState{PoolFileInput: PoolFileInput{LogicalPath: "app/Svc2.proto", Imports: []string{"sw/OptionsExtensions.proto"}}}
+		active := map[string]*PoolFileState{
+			canon.LogicalPath:  canon,
+			shadow.LogicalPath: shadow,
+			dep1.LogicalPath:   dep1,
+			dep2.LogicalPath:   dep2,
+		}
+		// Even when protocompile reports the error directly on canon (giving canon +100 and shadow +80)
+		// AND canon's path is alphabetically before shadow ('s' < 't'), R8 MUST quarantine shadow!
+		errMsg := `symbol "range" already defined at testbench/lt_include/sw/OptionsExtensions.proto:7:22`
+		errsByFile := map[string][]poolCompileError{
+			canon.LogicalPath: {{File: canon.LogicalPath, Line: 7, Col: 22, Msg: errMsg}},
+		}
+		victim, isRoot, _, _ := selectR8QuarantineTarget(active, errsByFile[canon.LogicalPath], errsByFile)
+		if victim != shadow || !isRoot {
+			t.Fatalf("expected shadow copy quarantined as root cause, got victim=%+v isRoot=%v", victim, isRoot)
+		}
+	})
+
+	t.Run("revival_and_cold_start_shadow_symbol_collision_quarantines_shadow", func(t *testing.T) {
+		// Case A: Canonical file revives from historical R8 quarantine while shadow copy (with fewer symbols + reverse import) is in pool.
+		// Case B: 446-style formal service depends on canonical; shadow copy has ~95% same no-package symbols and imports canonical.
+		canonSrc := `syntax = "proto2";
+import "google/protobuf/descriptor.proto";
+extend google.protobuf.FieldOptions {
+  optional string range = 50001;
+  optional string displayName = 50002;
+}
+`
+		shadowSrc := `syntax = "proto2";
+import "google/protobuf/descriptor.proto";
+import "sw/OptionsExtensions.proto";
+extend google.protobuf.FieldOptions {
+  optional string range = 50001;
+}
+`
+		svcSrc := `syntax = "proto2";
+package app.opt;
+import "sw/OptionsExtensions.proto";
+message OptReq { optional int32 x = 1 [(range) = "1..10"]; }
+service OptSvc { rpc Check(OptReq) returns (OptReq); }
+`
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        201,
+				GitRepoID:          1,
+				RepoName:           "app-opt",
+				SubsystemSlug:      "app",
+				BundleID:           10,
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "pg/OptSvc.proto",
+				CleanRelPath:       "app/OptSvc.proto",
+				LogicalPath:        "app/OptSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PipelineStatus:     models.ProtoPipelineNormalized,
+				PackageName:        "app.opt",
+				Imports:            []string{"sw/OptionsExtensions.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "app.opt.OptReq"}, {Kind: "SERVICE", FullName: "app.opt.OptSvc"}},
+				Content:            svcSrc,
+			},
+			{
+				ProtoFileID:        202,
+				GitRepoID:          2,
+				RepoName:           "SW-SWP-swp",
+				SubsystemSlug:      "sw",
+				BundleID:           20,
+				Category:           models.ProtoCategoryBaseLib,
+				RepoFilePath:       "sw/pg/OptionsExtensions.proto",
+				CleanRelPath:       "sw/OptionsExtensions.proto",
+				LogicalPath:        "sw/OptionsExtensions.proto",
+				HasExplicitMapping: true,
+				PipelineStatus:     models.ProtoPipelineQuarantined,
+				QuarantineStage:    models.ProtoQuarantineStageReconcileR8,
+				StatusReason:       "previous transient error",
+				PackageName:        "",
+				Imports:            []string{"google/protobuf/descriptor.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "EXTENSION", FullName: "range"}, {Kind: "EXTENSION", FullName: "displayName"}},
+				Content:            canonSrc,
+			},
+			{
+				ProtoFileID:        203,
+				GitRepoID:          3,
+				RepoName:           "SWI-XY-simulator",
+				SubsystemSlug:      "testbench",
+				BundleID:           30,
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "lt_include/sw/pg/OptionsExtensions.proto",
+				CleanRelPath:       "testbench/lt_include/sw/OptionsExtensions.proto",
+				LogicalPath:        "testbench/lt_include/sw/OptionsExtensions.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true, // even if marked as closure root, shadow must yield to canonical!
+				PipelineStatus:     models.ProtoPipelineNormalized,
+				PackageName:        "",
+				Imports:            []string{"google/protobuf/descriptor.proto", "sw/OptionsExtensions.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "EXTENSION", FullName: "range"}},
+				Content:            shadowSrc,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.RevivedCount != 1 {
+			t.Fatalf("expected 0 errors & canonical revived, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+		}
+		byID := make(map[uint64]*PoolFileState)
+		for _, f := range out.Files {
+			byID[f.ProtoFileID] = f
+		}
+		if byID[201].PipelineStatus != models.ProtoPipelineNormalized {
+			t.Fatalf("expected formal service OptSvc normalized, got %s (%s)", byID[201].PipelineStatus, byID[201].StatusReason)
+		}
+		if byID[202].PipelineStatus != models.ProtoPipelineNormalized {
+			t.Fatalf("expected canonical sw/OptionsExtensions.proto revived & normalized, got %s (%s)", byID[202].PipelineStatus, byID[202].StatusReason)
+		}
+		if byID[203].PipelineStatus != models.ProtoPipelineQuarantined {
+			t.Fatalf("expected shadow copy quarantined, got %s", byID[203].PipelineStatus)
+		}
+	})
+}

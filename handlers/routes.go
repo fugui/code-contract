@@ -216,6 +216,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		protected.POST("/proto-governance/reconcile-pool", requireAdmin, TriggerPoolReconcileHandler)
 		protected.GET("/proto-governance/reconcile-runs/latest", GetLatestPoolReconcileRunHandler)
 		protected.GET("/proto-governance/reconcile-runs/:id", GetPoolReconcileRunHandler)
+		protected.POST("/proto-governance/reconcile-runs/:id/rollback-auto-fixes", requireAdmin, RollbackPoolAutoFixesHandler)
 		protected.POST("/proto-governance/auto-fixes/promote", requireAdmin, PromotePoolAutoFixesHandler)
 		protected.POST("/git-repos/:id/bundles", requireAdmin, CreateGitRepoBundle)
 		protected.PUT("/git-repos/:id/bundles/:bundleId", requireAdmin, UpdateGitRepoBundle)

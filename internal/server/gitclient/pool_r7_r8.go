@@ -323,14 +323,14 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 					base := path.Base(badImp)
 					var matching []*PoolFileState
 					for _, c := range poolByBase[base] {
-						if c != st && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined {
+						if c != st && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined && isAllowedAutoFixTarget(st, c) {
 							matching = append(matching, c)
 						}
 					}
 					if len(matching) == 1 {
 						cand = matching[0]
 					} else if len(matching) > 1 {
-						// 优先同子系统或已有 active
+						// 优先来源权威度、同子系统、已有 active
 						cand = pickBestActiveOrSubsystemCandidate(st, matching, activeByLP)
 					} else {
 						// 先检查是否为被错误展开的标准 WKT 路径（如 comf-hpmc/.../empty.proto -> google/protobuf/empty.proto）
@@ -381,8 +381,14 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 								}
 							}
 							activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
-							if after := poolByBase[base]; len(after) > 0 {
-								cand = after[0]
+							var allowedAfter []*PoolFileState
+							for _, c := range poolByBase[base] {
+								if isAllowedAutoFixTarget(st, c) && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined {
+									allowedAfter = append(allowedAfter, c)
+								}
+							}
+							if len(allowedAfter) > 0 {
+								cand = pickBestActiveOrSubsystemCandidate(st, allowedAfter, activeByLP)
 							}
 						}
 						// 仍未命中时，尝试轻量被动收割（受 R0 排除约束）
@@ -404,10 +410,18 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 							}
 							if len(passive) > 0 {
 								activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
-								if after := poolByLP[NormalizeLogicalPath(badImp, opts.StripPGSegment)]; len(after) > 0 {
+								if after := poolByLP[NormalizeLogicalPath(badImp, opts.StripPGSegment)]; len(after) > 0 && isAllowedAutoFixTarget(st, after[0]) {
 									cand = after[0]
-								} else if after := poolByBase[base]; len(after) > 0 {
-									cand = after[0]
+								} else {
+									var allowedAfter []*PoolFileState
+									for _, c := range poolByBase[base] {
+										if isAllowedAutoFixTarget(st, c) && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined {
+											allowedAfter = append(allowedAfter, c)
+										}
+									}
+									if len(allowedAfter) > 0 {
+										cand = pickBestActiveOrSubsystemCandidate(st, allowedAfter, activeByLP)
+									}
 								}
 								if cand != nil && cand.LogicalPath == badImp {
 									pullTransitiveIntoClosure(cand, poolByLP, poolByBase)
@@ -419,7 +433,7 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 						}
 					}
 
-					if cand == nil || cand.LogicalPath == badImp || cand.LogicalPath == st.LogicalPath {
+					if cand == nil || !isAllowedAutoFixTarget(st, cand) || cand.LogicalPath == badImp || cand.LogicalPath == st.LogicalPath {
 						continue
 					}
 					triedFixARewrites[lp][badImp] = struct{}{}
@@ -477,7 +491,7 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 									SourcePriority: h.Priority,
 									TriggeredBy:    "SYMBOL",
 								})
-								if target == nil && stateDefinesSymbol(hst, missSym, st.PackageName) {
+								if target == nil && isAllowedAutoFixTarget(st, hst) && stateDefinesSymbol(hst, missSym, st.PackageName) {
 									target = hst
 								}
 							}
@@ -1180,15 +1194,22 @@ func stateAlreadyImports(st *PoolFileState, targetLP string) bool {
 func pickBestActiveOrSubsystemCandidate(caller *PoolFileState, cands []*PoolFileState, activeByLP map[string]*PoolFileState) *PoolFileState {
 	sorted := append([]*PoolFileState(nil), cands...)
 	sort.Slice(sorted, func(i, j int) bool {
-		_, ai := activeByLP[sorted[i].LogicalPath]
-		_, aj := activeByLP[sorted[j].LogicalPath]
-		if ai != aj {
-			return ai
+		ti, tj := fileAuthorityTier(sorted[i]), fileAuthorityTier(sorted[j])
+		if ti != tj {
+			return ti < tj
 		}
 		si := strings.EqualFold(sorted[i].SubsystemSlug, caller.SubsystemSlug)
 		sj := strings.EqualFold(sorted[j].SubsystemSlug, caller.SubsystemSlug)
 		if si != sj {
 			return si
+		}
+		_, ai := activeByLP[sorted[i].LogicalPath]
+		_, aj := activeByLP[sorted[j].LogicalPath]
+		if ai != aj {
+			return ai
+		}
+		if len(sorted[i].LogicalPath) != len(sorted[j].LogicalPath) {
+			return len(sorted[i].LogicalPath) < len(sorted[j].LogicalPath)
 		}
 		return sorted[i].LogicalPath < sorted[j].LogicalPath
 	})
@@ -1213,7 +1234,7 @@ func resolveMissingSymbolTarget(
 	var dirSiblings []*PoolFileState
 	for _, grp := range poolByLP {
 		for _, cand := range grp {
-			if cand == caller || cand.IsExternalCopy || cand.PipelineStatus == models.ProtoPipelineQuarantined {
+			if cand == caller || cand.IsExternalCopy || cand.PipelineStatus == models.ProtoPipelineQuarantined || !isAllowedAutoFixTarget(caller, cand) {
 				continue
 			}
 			cDir := path.Dir(cand.LogicalPath)
@@ -1241,7 +1262,7 @@ func resolveMissingSymbolTarget(
 		cands := symToStates[key]
 		var valid []*PoolFileState
 		for _, c := range cands {
-			if c != caller && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined {
+			if c != caller && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined && isAllowedAutoFixTarget(caller, c) {
 				valid = append(valid, c)
 			}
 		}
@@ -1267,6 +1288,7 @@ func resolveMissingSymbolTarget(
 }
 
 // hasDirectImportSymbolCollision 检测引入 candidate 是否与 caller 自身或其他直接依赖存在顶层非包符号重定义碰撞。
+// 当 candidate 无 package 声明（全局作用域）时，额外检查当前 active 编译集内是否已存在相同顶层全局符号，防止引爆跨文件双向冲突。
 func hasDirectImportSymbolCollision(
 	caller *PoolFileState,
 	replacingImp string,
@@ -1299,6 +1321,18 @@ func hasDirectImportSymbolCollision(
 		for _, s := range dep.Symbols {
 			if s.FullName != "" {
 				existingSyms[s.FullName] = struct{}{}
+			}
+		}
+	}
+	if strings.TrimSpace(candidate.PackageName) == "" {
+		for lp, other := range activeByLP {
+			if other == nil || lp == candidate.LogicalPath || lp == replacingImp {
+				continue
+			}
+			for _, s := range other.Symbols {
+				if s.FullName != "" {
+					existingSyms[s.FullName] = struct{}{}
+				}
 			}
 		}
 	}
@@ -1448,26 +1482,39 @@ func refreshPoolStateAfterEdit(st *PoolFileState) {
 }
 
 // selectR8QuarantineTarget R8 根因优先评分选中唯一最高危害文件：
-// 语法错误 / 符号重复定义 / 多包声明等根因错误权重大于下游 unknown/not defined 受害者错误。
+// 语法错误 / 符号重复定义 / 多包声明等根因错误权重大于下游 unknown/not defined 受害者错误；
+// 面对符号重定义冲突时，综合来源权威度、下游影响面（入度）与符号完整度裁决牺牲品，严防误杀规范公共文件。
 func selectR8QuarantineTarget(
 	activeByLP map[string]*PoolFileState,
 	allErrs []poolCompileError,
 	errsByFile map[string][]poolCompileError,
 ) (victim *PoolFileState, isRootCause bool, errCount int, reason string) {
 	type candidateScore struct {
-		st          *PoolFileState
-		score       int
-		errCount    int
-		isRootCause bool
-		firstReason string
+		st           *PoolFileState
+		score        int
+		errCount     int
+		isRootCause  bool
+		hasSyntaxErr bool
+		dupConflict  bool
+		firstReason  string
 	}
 
 	// 建立符号 -> 定义文件（用于将 duplicate/already defined 回溯追责给上游根因定义者）
 	dupSymbolFiles := make(map[string][]*PoolFileState)
+	// 建立反向依赖邻接表（计算每个 active 文件的直接与传递下游依赖者数量）
+	revAdj := make(map[string][]string, len(activeByLP))
 	for _, st := range activeByLP {
+		if st == nil {
+			continue
+		}
 		for _, s := range st.Symbols {
 			if s.FullName != "" {
 				dupSymbolFiles[s.FullName] = append(dupSymbolFiles[s.FullName], st)
+			}
+		}
+		for _, imp := range st.Imports {
+			if imp != "" && imp != st.LogicalPath && activeByLP[imp] != nil {
+				revAdj[imp] = append(revAdj[imp], st.LogicalPath)
 			}
 		}
 	}
@@ -1501,17 +1548,23 @@ func selectR8QuarantineTarget(
 				}
 			}
 			lower := strings.ToLower(e.Msg)
-			switch {
-			case strings.Contains(lower, "already defined") ||
-				strings.Contains(lower, "duplicate") ||
-				strings.Contains(lower, "multiple package") ||
+			isDupMsg := strings.Contains(lower, "already defined") || strings.Contains(lower, "duplicate")
+			isSynMsg := strings.Contains(lower, "multiple package") ||
 				strings.Contains(lower, "syntax error") ||
 				strings.Contains(lower, "unexpected") ||
 				strings.Contains(lower, "invalid") ||
 				strings.Contains(lower, "parse failed") ||
-				strings.Contains(lower, "option") && strings.Contains(lower, "unknown"):
+				(strings.Contains(lower, "option") && strings.Contains(lower, "unknown"))
+			switch {
+			case isDupMsg || isSynMsg:
 				sc.score += 100
 				sc.isRootCause = true
+				if isSynMsg {
+					sc.hasSyntaxErr = true
+				}
+				if isDupMsg {
+					sc.dupConflict = true
+				}
 			case (strings.Contains(lower, "import") && (strings.Contains(lower, "not found") || strings.Contains(lower, "could not resolve"))) ||
 				strings.Contains(lower, "file does not exist"):
 				sc.score += 20
@@ -1521,12 +1574,14 @@ func selectR8QuarantineTarget(
 			default:
 				sc.score += 15
 			}
-			// 若是符号重定义，提高参与冲突的所有上游文件根因权重
+			// 若是符号重定义，提高参与冲突的所有上游文件根因权重，并标记为符号冲突参与方
 			if m := reAlreadyDefinedSymbol.FindStringSubmatch(e.Msg); len(m) >= 2 {
+				sc.dupConflict = true
 				for _, owner := range dupSymbolFiles[strings.TrimPrefix(m[1], ".")] {
 					if osc := ensure(owner.LogicalPath); osc != nil {
 						osc.score += 80
 						osc.isRootCause = true
+						osc.dupConflict = true
 						if osc.firstReason == "" {
 							osc.firstReason = "符号冲突根因: " + e.Msg
 						}
@@ -1544,18 +1599,82 @@ func selectR8QuarantineTarget(
 		}
 	}
 
+	dependentCount := make(map[string]int, len(scores))
+	for lp := range scores {
+		seen := map[string]bool{lp: true}
+		q := []string{lp}
+		cnt := 0
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			for _, dep := range revAdj[cur] {
+				if !seen[dep] {
+					seen[dep] = true
+					cnt++
+					q = append(q, dep)
+				}
+			}
+		}
+		dependentCount[lp] = cnt
+	}
+
+	severityBucket := func(sc *candidateScore) int {
+		if sc.hasSyntaxErr || sc.score >= 80 {
+			return 3
+		}
+		if sc.score >= 20 {
+			return 2
+		}
+		if sc.score >= 15 {
+			return 1
+		}
+		return 0
+	}
+
 	var ordered []*candidateScore
 	for _, sc := range scores {
 		ordered = append(ordered, sc)
 	}
 	sort.Slice(ordered, func(i, j int) bool {
+		bi, bj := severityBucket(ordered[i]), severityBucket(ordered[j])
+		if bi != bj {
+			return bi > bj
+		}
+		if ordered[i].hasSyntaxErr != ordered[j].hasSyntaxErr {
+			return ordered[i].hasSyntaxErr
+		}
+		pureDupI := !ordered[i].hasSyntaxErr && ordered[i].dupConflict
+		pureDupJ := !ordered[j].hasSyntaxErr && ordered[j].dupConflict
+		if bi == 3 && pureDupI && pureDupJ {
+			// 符号重定义竞争组：先隔离低权威副本，再隔离下游影响面小者与残缺副本，避免误杀规范公共文件
+			ti, tj := fileAuthorityTier(ordered[i].st), fileAuthorityTier(ordered[j].st)
+			if ti != tj {
+				return ti > tj
+			}
+			di, dj := dependentCount[ordered[i].st.LogicalPath], dependentCount[ordered[j].st.LogicalPath]
+			if di != dj {
+				return di < dj
+			}
+			si, sj := len(ordered[i].st.Symbols), len(ordered[j].st.Symbols)
+			if si != sj {
+				return si < sj
+			}
+		}
 		if ordered[i].score != ordered[j].score {
 			return ordered[i].score > ordered[j].score
+		}
+		ti, tj := fileAuthorityTier(ordered[i].st), fileAuthorityTier(ordered[j].st)
+		if ti != tj {
+			return ti > tj
+		}
+		di, dj := dependentCount[ordered[i].st.LogicalPath], dependentCount[ordered[j].st.LogicalPath]
+		if di != dj {
+			return di < dj
 		}
 		if ordered[i].errCount != ordered[j].errCount {
 			return ordered[i].errCount > ordered[j].errCount
 		}
-		return ordered[i].st.LogicalPath < ordered[j].st.LogicalPath
+		return ordered[i].st.LogicalPath > ordered[j].st.LogicalPath
 	})
 	if len(ordered) == 0 {
 		return nil, false, 0, ""

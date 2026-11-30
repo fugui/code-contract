@@ -541,7 +541,7 @@ func ListProtoFileVersions(c *gin.Context) {
 
 	var vers []models.ProtoFileVersion
 	offset := (page - 1) * pageSize
-	if err := q.Omit("content_text").Order("version DESC").Offset(offset).Limit(pageSize).Find(&vers).Error; err != nil {
+	if err := q.Omit("content_text", "raw_content_text", "stage_b_content_text").Order("version DESC").Offset(offset).Limit(pageSize).Find(&vers).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -609,7 +609,7 @@ func GetProtoFileDiff(c *gin.Context) {
 	}
 
 	var metas []models.ProtoFileVersion
-	if err := models.DB.Omit("content_text").
+	if err := models.DB.Omit("content_text", "raw_content_text", "stage_b_content_text").
 		Where("proto_file_id = ?", pf.ID).
 		Order("version DESC").
 		Find(&metas).Error; err != nil {

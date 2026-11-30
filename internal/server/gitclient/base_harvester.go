@@ -178,8 +178,15 @@ func BuildSharedBaseMemoryIndex(
 				return nil
 			}
 			if d.IsDir() {
+				nameLower := strings.ToLower(d.Name())
 				if d.Name() == ".git" {
 					return filepath.SkipDir
+				}
+				if !root.isChannelA {
+					switch nameLower {
+					case "testbench", "lt_include", "testdata", "mock", "mocks":
+						return filepath.SkipDir
+					}
 				}
 				return nil
 			}
@@ -581,7 +588,12 @@ func (h *PassiveRepoHarvester) repoEntries(ctx context.Context, repo models.GitR
 				return nil
 			}
 			if d.IsDir() {
+				nameLower := strings.ToLower(d.Name())
 				if d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				switch nameLower {
+				case "testbench", "lt_include", "testdata", "mock", "mocks":
 					return filepath.SkipDir
 				}
 				return nil

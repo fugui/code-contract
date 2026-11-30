@@ -33,6 +33,7 @@ type PoolFileInput struct {
 	LogicalPath         string
 	HasExplicitMapping  bool
 	Content             string
+	StageBContent       string
 	RawContent          string
 	ContentSHA256       string
 	RawBlobSHA          string
@@ -71,6 +72,7 @@ type PoolReconcileOptions struct {
 	MaxR8Rounds        int
 	StripPGSegment     bool
 	GovernanceConfig   *GovernanceConfigDoc
+	ManualOwners       map[string]uint64
 	BaseIndex          *SharedBaseMemoryIndex
 	PassiveHarvester   *PassiveRepoHarvester
 	CodesDir           string
@@ -381,6 +383,9 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 			st.LogicalPath = NormalizeLogicalPath(base, stripPG)
 		} else {
 			st.LogicalPath = NormalizeLogicalPath(path.Join(pfx, base), stripPG)
+		}
+		if opts.ManualOwners != nil {
+			st.ManualOwnerBundleID = opts.ManualOwners[st.LogicalPath]
 		}
 	}
 
@@ -835,6 +840,11 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 	}
 	recomputeConflictsAndExternalCopies()
 
+	// 6.5 编译前顶层符号碰撞预仲裁（防止跨路径无 package 影子副本或复活文件引爆全局符号冲突）
+	if opts.EnableR8Quarantine {
+		reconcileGlobalSymbolCollisions(states, &report, opts.ClosureOnly, stripPG)
+	}
+
 	// 7. 预留 M42 R7/R8 编译自愈与根因隔离扩展钩子
 	if poolR7R8Hook != nil && (opts.EnableR7AutoFix || opts.EnableR8Quarantine) {
 		if err := poolR7R8Hook(ctx, &states, &report, opts); err != nil {
@@ -1259,6 +1269,10 @@ func selectR3Winner(
 		if c.ForcedVariantWinner {
 			return 1, repoFileCounts[c.GitRepoID]
 		}
+		// 测试/仿真/vendor 影子路径统一降至最低优先级（仅高于兜底序）
+		if isShadowOrTestState(c) {
+			return 8, repoFileCounts[c.GitRepoID]
+		}
 		// 2. BASE_LIB
 		if c.Category == models.ProtoCategoryBaseLib {
 			return 2, repoFileCounts[c.GitRepoID]
@@ -1614,8 +1628,9 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 	_ = db.WithContext(ctx).Where("source = ?", models.ImportOwnerSourceManual).Find(&owners).Error
 	manualOwnerByPath := make(map[string]uint64, len(owners))
 	for _, o := range owners {
-		manualOwnerByPath[o.LogicalPath] = o.OwnerBundleID
+		manualOwnerByPath[NormalizeLogicalPath(o.LogicalPath, stripPG)] = o.OwnerBundleID
 	}
+	opts.ManualOwners = manualOwnerByPath
 
 	var dbFiles []models.ProtoFile
 	if err := db.WithContext(ctx).Where("is_deleted = false").Order("id ASC").Find(&dbFiles).Error; err != nil {
@@ -1657,6 +1672,24 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 		if len(f.LineMapJSON) > 0 {
 			_ = json.Unmarshal(f.LineMapJSON, &lm)
 		}
+		baseContent := v.StageBContentText
+		stageBContent := v.StageBContentText
+		pkgName := f.PackageName
+		contentSHA := f.ContentSHA256
+		if baseContent != "" {
+			sum := sha256.Sum256([]byte(baseContent))
+			contentSHA = hex.EncodeToString(sum[:])
+			if gate := ParseProtoSyntaxOnly(f.FilePath, []byte(baseContent)); gate.Passed {
+				pkgName = gate.PackageName
+				imps = gate.Imports
+				syms = gate.Symbols
+			}
+		} else {
+			baseContent = v.ContentText
+			if f.AutoFixCount == 0 && baseContent != "" {
+				stageBContent = baseContent
+			}
+		}
 		inputs = append(inputs, PoolFileInput{
 			ProtoFileID:         f.ID,
 			GitRepoID:           f.GitRepoID,
@@ -1669,11 +1702,12 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 			OriginalFilePath:    f.FilePath,
 			LogicalPath:         f.FilePath,
 			HasExplicitMapping:  len(r.StripPrefixes()) > 0 || len(r.PathRewrites()) > 0,
-			Content:             v.ContentText,
+			Content:             baseContent,
+			StageBContent:       stageBContent,
 			RawContent:          v.RawContentText,
-			ContentSHA256:       f.ContentSHA256,
+			ContentSHA256:       contentSHA,
 			RawBlobSHA:          f.RawBlobSHA,
-			PackageName:         f.PackageName,
+			PackageName:         pkgName,
 			Imports:             imps,
 			Symbols:             syms,
 			LineMap:             lm,
@@ -2055,17 +2089,18 @@ func persistPoolReconcileOutputWithGov(ctx context.Context, db *gorm.DB, out *Po
 						return err
 					}
 					ver := models.ProtoFileVersion{
-						ProtoFileID:    pf.ID,
-						Version:        1,
-						VersionTag:     "r4-harvest",
-						SourceType:     models.ProtoSourceGitSync,
-						CommitSHA:      "r4-harvest",
-						CommitMessage:  "ADR-28 R4 共享基座自动收割",
-						RawContentText: st.RawContent,
-						ContentText:    st.Content,
-						ContentSHA256:  st.ContentSHA256,
-						LineCount:      pf.LineCount,
-						CommittedAt:    now,
+						ProtoFileID:       pf.ID,
+						Version:           1,
+						VersionTag:        "r4-harvest",
+						SourceType:        models.ProtoSourceGitSync,
+						CommitSHA:         "r4-harvest",
+						CommitMessage:     "ADR-28 R4 共享基座自动收割",
+						RawContentText:    st.RawContent,
+						StageBContentText: st.Content,
+						ContentText:       st.Content,
+						ContentSHA256:     st.ContentSHA256,
+						LineCount:         pf.LineCount,
+						CommittedAt:       now,
 					}
 					if err := tx.Create(&ver).Error; err != nil {
 						return err
@@ -2118,6 +2153,11 @@ func persistPoolReconcileOutputWithGov(ctx context.Context, db *gorm.DB, out *Po
 						"content_sha256": st.ContentSHA256,
 						"line_count":     countNormalizedLines(st.Content),
 					}).Error
+					if st.StageBContent != "" {
+						_ = tx.Model(&models.ProtoFileVersion{}).
+							Where("id = ? AND stage_b_content_text = ''", *curPF.LatestVersionID).
+							Update("stage_b_content_text", st.StageBContent).Error
+					}
 				}
 			}
 		}
@@ -2405,13 +2445,68 @@ func computeProtoContentFingerprints(content string, imports []string, stripPG b
 }
 
 func isTestOrVendorPath(lp string) bool {
-	for _, seg := range strings.Split(strings.ToLower(strings.Trim(lp, "/")), "/") {
+	for _, seg := range strings.Split(strings.ToLower(strings.Trim(strings.ReplaceAll(lp, "\\", "/"), "/")), "/") {
 		switch seg {
-		case "testbench", "test", "testdata", "tests", "mock", "mocks", "vendor", "third_party", "lt_include":
+		case "testbench", "devbench", "simulator", "simulators", "test", "testdata", "tests", "mock", "mocks", "vendor", "third_party", "lt_include":
+			return true
+		}
+		if strings.HasPrefix(seg, "devbench-") || strings.HasSuffix(seg, "-simulator") || strings.HasSuffix(seg, "_simulator") {
 			return true
 		}
 	}
 	return false
+}
+
+// isShadowOrTestState 判断文件是否来自测试/仿真/vendor 影子路径或仿真仓库（除非已被人工显式裁决为权威源）。
+func isShadowOrTestState(st *PoolFileState) bool {
+	if st == nil {
+		return false
+	}
+	if st.ManualOwnerBundleID > 0 && st.BundleID == st.ManualOwnerBundleID {
+		return false
+	}
+	if isTestOrVendorPath(st.LogicalPath) || isTestOrVendorPath(st.RepoFilePath) {
+		return true
+	}
+	if !st.IsHarvestedBase && st.Category != models.ProtoCategoryBaseLib {
+		repoL := strings.ToLower(strings.TrimSpace(st.RepoName))
+		subL := strings.ToLower(strings.TrimSpace(st.SubsystemSlug))
+		for _, kw := range []string{"testbench", "devbench", "simulator"} {
+			if strings.Contains(repoL, kw) || strings.Contains(subL, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// fileAuthorityTier 返回统一来源权威度分层（值越小越权威）：
+// 0=MANUAL 人工仲裁，1=正式 BASE_LIB/共享基座，2=正式业务仓，3=测试/仿真/vendor 影子副本。
+func fileAuthorityTier(st *PoolFileState) int {
+	if st == nil {
+		return 3
+	}
+	if st.ManualOwnerBundleID > 0 && st.BundleID == st.ManualOwnerBundleID {
+		return 0
+	}
+	if (st.Category == models.ProtoCategoryBaseLib || st.IsHarvestedBase) && !isShadowOrTestState(st) {
+		return 1
+	}
+	if !isShadowOrTestState(st) {
+		return 2
+	}
+	return 3
+}
+
+// isAllowedAutoFixTarget 为 R7 自动改写提供硬护栏：严禁将正式业务文件改写指向测试/仿真影子副本。
+func isAllowedAutoFixTarget(caller, cand *PoolFileState) bool {
+	if caller == nil || cand == nil || caller == cand {
+		return false
+	}
+	if !isShadowOrTestState(caller) && isShadowOrTestState(cand) {
+		return false
+	}
+	return true
 }
 
 func selectContentAliasCanonical(
@@ -2424,21 +2519,9 @@ func selectContentAliasCanonical(
 		return nil
 	}
 	sorted := append([]*PoolFileState(nil), grp...)
-	tierOf := func(c *PoolFileState) int {
-		if c.ManualOwnerBundleID > 0 && c.BundleID == c.ManualOwnerBundleID {
-			return 0
-		}
-		if c.Category == models.ProtoCategoryBaseLib || c.IsHarvestedBase {
-			return 1
-		}
-		if !isTestOrVendorPath(c.LogicalPath) {
-			return 2
-		}
-		return 3
-	}
 
 	sort.Slice(sorted, func(i, j int) bool {
-		ti, tj := tierOf(sorted[i]), tierOf(sorted[j])
+		ti, tj := fileAuthorityTier(sorted[i]), fileAuthorityTier(sorted[j])
 		if ti != tj {
 			return ti < tj
 		}
@@ -2806,4 +2889,204 @@ func reconcileContentAliases(
 	}
 
 	stripSelfImportsInPool(states, report, stripPG)
+}
+
+func compareSymbolCollisionWinner(a, b *PoolFileState, inDegree map[string]int) bool {
+	ta, tb := fileAuthorityTier(a), fileAuthorityTier(b)
+	if ta != tb {
+		return ta < tb
+	}
+	da, db := inDegree[a.LogicalPath], inDegree[b.LogicalPath]
+	if da != db {
+		return da > db
+	}
+	if len(a.Symbols) != len(b.Symbols) {
+		return len(a.Symbols) > len(b.Symbols)
+	}
+	if a.WasR8Quarantined != b.WasR8Quarantined {
+		return !a.WasR8Quarantined
+	}
+	if len(a.LogicalPath) != len(b.LogicalPath) {
+		return len(a.LogicalPath) < len(b.LogicalPath)
+	}
+	if a.LogicalPath != b.LogicalPath {
+		return a.LogicalPath < b.LogicalPath
+	}
+	return a.ProtoFileID < b.ProtoFileID
+}
+
+// reconcileGlobalSymbolCollisions 在进入 protocompile 编译前执行顶层符号碰撞预仲裁：
+// 1) 拦截跨路径无 package 的同源影子副本（含历史复活重新入池引发的双向碰撞）；
+// 2) 优先保留高权威度（MANUAL / BASE_LIB / 正式业务仓）及高入度文件，将低权威影子副本直接隔离。
+func reconcileGlobalSymbolCollisions(
+	states []*PoolFileState,
+	report *PoolReconcileReport,
+	closureOnly bool,
+	stripPG bool,
+) {
+	if len(states) == 0 {
+		return
+	}
+
+	inDegree := make(map[string]int, len(states))
+	eligible := make([]*PoolFileState, 0, len(states))
+	for _, st := range states {
+		if st == nil || st.PipelineStatus == models.ProtoPipelineQuarantined || st.IsExternalCopy || st.AliasOf != "" || st.LogicalPath == "" {
+			continue
+		}
+		eligible = append(eligible, st)
+		for _, imp := range st.Imports {
+			if imp == "" || IsWellKnownProtoImport(imp) {
+				continue
+			}
+			inDegree[NormalizeLogicalPath(imp, stripPG)]++
+		}
+	}
+	if len(eligible) < 2 {
+		return
+	}
+	sortPoolStates(eligible)
+
+	idxOf := make(map[*PoolFileState]int, len(eligible))
+	symToIdx := make(map[string][]int)
+	for i, st := range eligible {
+		idxOf[st] = i
+		seenSym := make(map[string]struct{}, len(st.Symbols))
+		for _, s := range st.Symbols {
+			fn := strings.TrimPrefix(strings.TrimSpace(s.FullName), ".")
+			if fn == "" {
+				continue
+			}
+			if _, ok := seenSym[fn]; ok {
+				continue
+			}
+			seenSym[fn] = struct{}{}
+			symToIdx[fn] = append(symToIdx[fn], i)
+		}
+	}
+
+	type pairKey struct {
+		i int
+		j int
+	}
+	pairCounts := make(map[pairKey]int)
+	pairSampleSym := make(map[pairKey]string)
+	symKeys := make([]string, 0, len(symToIdx))
+	for k, idxs := range symToIdx {
+		if len(idxs) >= 2 {
+			symKeys = append(symKeys, k)
+		}
+	}
+	sort.Strings(symKeys)
+
+	for _, sym := range symKeys {
+		idxs := symToIdx[sym]
+		for p := 0; p < len(idxs); p++ {
+			for q := p + 1; q < len(idxs); q++ {
+				a, b := eligible[idxs[p]], eligible[idxs[q]]
+				if a.LogicalPath == b.LogicalPath {
+					continue
+				}
+				pk := pairKey{i: idxs[p], j: idxs[q]}
+				pairCounts[pk]++
+				if pairSampleSym[pk] == "" {
+					pairSampleSym[pk] = sym
+				}
+			}
+		}
+	}
+	if len(pairCounts) == 0 {
+		return
+	}
+
+	pairs := make([]pairKey, 0, len(pairCounts))
+	for pk := range pairCounts {
+		pairs = append(pairs, pk)
+	}
+	sort.Slice(pairs, func(m, n int) bool {
+		if pairs[m].i != pairs[n].i {
+			return pairs[m].i < pairs[n].i
+		}
+		return pairs[m].j < pairs[n].j
+	})
+
+	byLP := make(map[string][]*PoolFileState, len(eligible))
+	for _, st := range eligible {
+		byLP[st.LogicalPath] = append(byLP[st.LogicalPath], st)
+	}
+
+	eliminated := make(map[int]bool)
+	for _, pk := range pairs {
+		if eliminated[pk.i] || eliminated[pk.j] {
+			continue
+		}
+		a, b := eligible[pk.i], eligible[pk.j]
+		shadowDiff := isShadowOrTestState(a) != isShadowOrTestState(b)
+		inSameCompileScope := !closureOnly || (a.InServiceClosure && b.InServiceClosure)
+		if !inSameCompileScope && !shadowDiff {
+			continue
+		}
+		if closureOnly && !a.InServiceClosure && !b.InServiceClosure && !a.WasR8Quarantined && !b.WasR8Quarantined {
+			continue
+		}
+
+		ta, tb := fileAuthorityTier(a), fileAuthorityTier(b)
+		bothNoPkg := strings.TrimSpace(a.PackageName) == "" && strings.TrimSpace(b.PackageName) == ""
+		minSyms := len(a.Symbols)
+		if len(b.Symbols) < minSyms {
+			minSyms = len(b.Symbols)
+		}
+		highConfidence := (ta != tb && (isShadowOrTestState(a) || isShadowOrTestState(b))) ||
+			a.WasR8Quarantined || b.WasR8Quarantined ||
+			(bothNoPkg && (path.Base(a.LogicalPath) == path.Base(b.LogicalPath) || (minSyms > 0 && pairCounts[pk]*2 >= minSyms)))
+		if !highConfidence {
+			continue
+		}
+
+		winner, loser := a, b
+		loserIdx := pk.j
+		if !compareSymbolCollisionWinner(a, b, inDegree) {
+			winner, loser = b, a
+			loserIdx = pk.i
+		}
+		eliminated[loserIdx] = true
+		loserWasInClosure := loser.InServiceClosure
+
+		loser.PipelineStatus = models.ProtoPipelineQuarantined
+		loser.QuarantineStage = models.ProtoQuarantineStageReconcileR8
+		loser.InServiceClosure = false
+		loser.IsExternalCopy = true
+		loser.StatusReason = fmt.Sprintf("shadow-symbol-collision (winner: %s, symbol: %s)", winner.LogicalPath, pairSampleSym[pk])
+		if report != nil {
+			report.Quarantined = append(report.Quarantined, PoolQuarantinedEntry{
+				LogicalPath:  loser.LogicalPath,
+				RepoName:     loser.RepoName,
+				RepoFilePath: loser.RepoFilePath,
+				Reason:       loser.StatusReason,
+				ErrorCount:   1,
+				IsRootCause:  true,
+			})
+		}
+
+		if loserWasInClosure && !winner.InServiceClosure && !isShadowOrTestState(winner) {
+			q := []*PoolFileState{winner}
+			seen := map[*PoolFileState]bool{winner: true}
+			for len(q) > 0 {
+				cur := q[0]
+				q = q[1:]
+				cur.InServiceClosure = true
+				for _, imp := range cur.Imports {
+					if imp == "" || IsWellKnownProtoImport(imp) {
+						continue
+					}
+					for _, dep := range byLP[NormalizeLogicalPath(imp, stripPG)] {
+						if dep != nil && dep.PipelineStatus != models.ProtoPipelineQuarantined && !dep.IsExternalCopy && !seen[dep] {
+							seen[dep] = true
+							q = append(q, dep)
+						}
+					}
+				}
+			}
+		}
+	}
 }

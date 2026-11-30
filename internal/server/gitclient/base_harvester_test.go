@@ -245,3 +245,47 @@ service AppMcommSvc {
 		t.Fatalf("expected passive harvest to compile with 0 errors and 1 harvested base, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
 	}
 }
+
+func TestBaseHarvester_ChannelB_SkipsShadowTestbenchAndLtInclude(t *testing.T) {
+	ctx := context.Background()
+	tmpRoot := t.TempDir()
+
+	simRoot := filepath.Join(tmpRoot, "SWI-hpmc-simulator")
+	write := func(rel, body string) {
+		p := filepath.Join(simRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Valid include base under simulator/include/
+	write("include/sw/pg/ValidBase.proto", `syntax = "proto2";
+package sw.valid;
+message ValidBase { optional int32 id = 1; }
+`)
+	// Shadow copies under testbench/ and lt_include/ inside simulator dir MUST be skipped by Channel B!
+	write("testbench/lt_include/sw/pg/BasicTypeMsg.proto", `syntax = "proto2";
+message VoidType { optional int32 shadow = 1; }
+`)
+	write("lt_include/sw/pg/OptionsExtensions.proto", `syntax = "proto2";
+message ShadowOpt { optional int32 x = 1; }
+`)
+
+	gov := DefaultGovernanceConfig()
+	idx, err := BuildSharedBaseMemoryIndex(ctx, nil, tmpRoot, &gov)
+	if err != nil {
+		t.Fatalf("BuildSharedBaseMemoryIndex failed: %v", err)
+	}
+
+	for _, c := range idx.Candidates {
+		if strings.Contains(c.RelPath, "testbench") || strings.Contains(c.RelPath, "lt_include") {
+			t.Fatalf("Channel B must skip testbench/lt_include shadow directories, harvested: %+v", c)
+		}
+	}
+	if len(idx.ByNormPath["sw/ValidBase.proto"]) == 0 {
+		t.Fatalf("expected legitimate simulator/include/sw/ValidBase.proto harvested, got candidates=%+v", idx.Candidates)
+	}
+}

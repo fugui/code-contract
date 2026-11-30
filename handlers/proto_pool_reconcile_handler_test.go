@@ -345,3 +345,250 @@ message HelperMsg { optional string ok = 1; }
 		}
 	}
 }
+
+func TestPoolReconcileAPI_RollbackAutoFixes_DryRun_PrefixFilter_AndStrategies(t *testing.T) {
+	t.Setenv("CONTRACT_CRYPTO_KEY", "test-contract-crypto-key-rollback-32!")
+	r, db := setupProtoDocRouterAndDB(t)
+
+	_ = commonAudit.Close(context.Background())
+	commonAudit.Init(db, commonAudit.InitOptions{
+		QueueCap:    1000,
+		BatchSize:   1,
+		FlushPeriod: 10 * time.Millisecond,
+	})
+	defer func() { _ = commonAudit.Close(context.Background()) }()
+
+	normalUser := createTestUserInDB(t, db, "rb_user", "member")
+	adminUser := createTestUserInDB(t, db, "rb_admin", config.AdminRole)
+	normalJWT := generateTestJWT(t, normalUser)
+	adminJWT := generateTestJWT(t, adminUser)
+
+	repo := models.GitRepo{
+		Name:           "rb-repo",
+		PlatformRepoID: 9501,
+		SourceMode:     models.GitSourceModePlatformShared,
+		SyncStrategy:   models.GitSyncStrategyLocalCacheOnly,
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "http://mock/rb-repo.git",
+		DefaultBranch:  "main",
+		SubsystemSlug:  "app",
+		ProtoStatus:    models.GitRepoProtoStatusHasProto,
+		SyncEnabled:    true,
+	}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	bundle := models.GitProtoBundle{
+		GitRepoID:        repo.ID,
+		BundleName:       "rb-bundle",
+		Category:         models.ProtoCategoryBusiness,
+		TargetSchemaName: "rb_bundle",
+		SubdirPath:       "pg",
+		AutoCompile:      true,
+	}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cleanA := "syntax = \"proto2\";\npackage app.rb;\nimport \"sw/BasicTypeMsg.proto\";\nmessage MsgA { optional string id = 1; }\n"
+	pollutedA := "syntax = \"proto2\";\npackage app.rb;\nimport \"testbench/lt_include/sw/BasicTypeMsg.proto\";\nmessage MsgA { optional string id = 1; }\n"
+
+	cleanB := "syntax = \"proto2\";\npackage app.rb;\nimport \"sw/CommonType.proto\";\nmessage MsgB { optional string id = 1; }\n"
+	pollutedB := "syntax = \"proto2\";\npackage app.rb;\nimport \"devbench/sw/CommonType.proto\";\nmessage MsgB { optional string id = 1; }\n"
+
+	cleanC := "syntax = \"proto2\";\npackage app.rb;\nimport \"sw/OptionsExtensions.proto\";\nmessage MsgC { optional string id = 1; }\n"
+	pollutedC := "syntax = \"proto2\";\npackage app.rb;\nimport \"other/OptionsExtensions.proto\";\nmessage MsgC { optional string id = 1; }\n"
+
+	seedPolluted := func(fp, rp, stageB, raw, current string) (models.ProtoFile, models.ProtoFileVersion) {
+		pf := models.ProtoFile{
+			GitRepoID:         repo.ID,
+			BundleID:          bundle.ID,
+			TargetSchemaName:  bundle.TargetSchemaName,
+			Category:          bundle.Category,
+			FilePath:          fp,
+			RepoFilePath:      rp,
+			CleanRelPath:      fp,
+			PackageName:       "app.rb",
+			NormalizerVersion: "rule-normalizer/v2",
+			PipelineStatus:    models.ProtoPipelineNormalized,
+			AutoFixCount:      1,
+			ImportsJSON:       []byte(`[]`),
+			SymbolsJSON:       []byte(`[]`),
+			ContentSHA256:     testHandlerSHA256Hex(current),
+			LineCount:         4,
+			LatestVersionNum:  1,
+			LatestCommitSHA:   "c1",
+		}
+		if err := db.Create(&pf).Error; err != nil {
+			t.Fatal(err)
+		}
+		ver := models.ProtoFileVersion{
+			ProtoFileID:       pf.ID,
+			Version:           1,
+			VersionTag:        "v1",
+			SourceType:        models.ProtoSourceGitSync,
+			CommitSHA:         "c1",
+			RawContentText:    raw,
+			StageBContentText: stageB,
+			ContentText:       current,
+			ContentSHA256:     testHandlerSHA256Hex(current),
+			LineCount:         4,
+			CommittedAt:       time.Now().UTC(),
+		}
+		if err := db.Create(&ver).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Model(&pf).Update("latest_version_id", ver.ID).Error
+		return pf, ver
+	}
+
+	// File A: STAGE_B_BASELINE
+	pfA, verA := seedPolluted("app/MsgA.proto", "pg/MsgA.proto", cleanA, cleanA, pollutedA)
+	// File B: RAW_RENORMALIZE (empty StageBContentText, non-empty RawContentText)
+	pfB, verB := seedPolluted("app/MsgB.proto", "pg/MsgB.proto", "", cleanB, pollutedB)
+	// File C: REVERSE_REPLAY (empty StageBContentText and RawContentText, filtered out by prefix first)
+	pfC, verC := seedPolluted("app/MsgC.proto", "pg/MsgC.proto", "", "", pollutedC)
+
+	reportJSON, _ := json.Marshal(map[string]any{
+		"auto_fixes": []map[string]any{
+			{
+				"file_path":  "app/MsgA.proto",
+				"repo_name":  repo.Name,
+				"fix_kind":   "fix(a)",
+				"old_import": "sw/BasicTypeMsg.proto",
+				"new_import": "testbench/lt_include/sw/BasicTypeMsg.proto",
+				"round":      1,
+				"repo_id":    repo.ID,
+				"bundle_id":  bundle.ID,
+			},
+			{
+				"file_path":  "app/MsgB.proto",
+				"repo_name":  repo.Name,
+				"fix_kind":   "fix(a)",
+				"old_import": "sw/CommonType.proto",
+				"new_import": "devbench/sw/CommonType.proto",
+				"round":      1,
+				"repo_id":    repo.ID,
+				"bundle_id":  bundle.ID,
+			},
+			{
+				"file_path":  "app/MsgC.proto",
+				"repo_name":  repo.Name,
+				"fix_kind":   "fix(a)",
+				"old_import": "sw/OptionsExtensions.proto",
+				"new_import": "other/OptionsExtensions.proto",
+				"round":      1,
+				"repo_id":    repo.ID,
+				"bundle_id":  bundle.ID,
+			},
+		},
+	})
+	run := models.ProtoPoolReconcileRun{
+		Status:     models.PoolReconcileStatusCompleted,
+		ReportJSON: reportJSON,
+		StartedAt:  time.Now().UTC(),
+	}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	url := "/api/proto-governance/reconcile-runs/" + strconvFormatUint(run.ID) + "/rollback-auto-fixes"
+
+	// 1. Non-admin RBAC -> 403
+	{
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"dry_run":true}`))
+		req.Header.Set("Authorization", "Bearer "+normalJWT)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for non-admin rollback, got %d", w.Code)
+		}
+	}
+
+	// 2. Dry-run with new_import_prefixes filter ("testbench/", "devbench/") -> matches 2 files, leaves DB untouched!
+	{
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"fix_kinds":["fix(a)"],"new_import_prefixes":["testbench/","devbench/"],"dry_run":true}`))
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 on dry_run rollback, got %d %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), `"matched_entry_count":2`) || !strings.Contains(w.Body.String(), `"restored_file_count":2`) {
+			t.Fatalf("unexpected dry_run response: %s", w.Body.String())
+		}
+		var checkVer models.ProtoFileVersion
+		_ = db.First(&checkVer, verA.ID).Error
+		if checkVer.ContentText != pollutedA {
+			t.Fatalf("dry_run must not modify DB content")
+		}
+	}
+
+	// 3. Execute rollback with prefix filter -> restores A (STAGE_B_BASELINE) & B (RAW_RENORMALIZE), keeps C untouched!
+	{
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"fix_kinds":["fix(a)"],"new_import_prefixes":["testbench/","devbench/"]}`))
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 on rollback, got %d %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), `"STAGE_B_BASELINE"`) || !strings.Contains(w.Body.String(), `"RAW_RENORMALIZE"`) {
+			t.Fatalf("expected STAGE_B_BASELINE and RAW_RENORMALIZE strategies, got: %s", w.Body.String())
+		}
+
+		var gotA, gotB, gotC models.ProtoFileVersion
+		_ = db.First(&gotA, verA.ID).Error
+		_ = db.First(&gotB, verB.ID).Error
+		_ = db.First(&gotC, verC.ID).Error
+		if gotA.ContentText != cleanA || gotB.ContentText != cleanB {
+			t.Fatalf("expected A and B restored, got A=%q B=%q", gotA.ContentText, gotB.ContentText)
+		}
+		if gotB.StageBContentText != cleanB {
+			t.Fatalf("expected StageBContentText backfilled on B, got %q", gotB.StageBContentText)
+		}
+		if gotC.ContentText != pollutedC {
+			t.Fatalf("expected C untouched when filtered by prefix, got %q", gotC.ContentText)
+		}
+		var pfAUpdated models.ProtoFile
+		_ = db.First(&pfAUpdated, pfA.ID).Error
+		if pfAUpdated.AutoFixCount != 0 {
+			t.Fatalf("expected AutoFixCount reset to 0 on A, got %d", pfAUpdated.AutoFixCount)
+		}
+		_ = pfB
+		_ = pfC
+	}
+
+	// 4. Execute rollback without prefix filter -> restores C via REVERSE_REPLAY + verify P1 audit log
+	{
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"fix_kinds":["fix(a)"]}`))
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"REVERSE_REPLAY"`) {
+			t.Fatalf("expected REVERSE_REPLAY for C, got %d %s", w.Code, w.Body.String())
+		}
+		var gotC models.ProtoFileVersion
+		_ = db.First(&gotC, verC.ID).Error
+		if gotC.ContentText != cleanC {
+			t.Fatalf("expected C restored via REVERSE_REPLAY, got:\n%s", gotC.ContentText)
+		}
+	}
+
+	var rbAuditCnt int64
+	rbDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(rbDeadline) {
+		_ = db.Model(&commonModels.SysAuditLog{}).Where("action = ?", "contract_git:rollback_auto_fixes").Count(&rbAuditCnt).Error
+		if rbAuditCnt >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if rbAuditCnt < 1 {
+		t.Fatalf("expected P1 audit log contract_git:rollback_auto_fixes")
+	}
+}

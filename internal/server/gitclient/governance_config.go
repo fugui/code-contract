@@ -343,7 +343,7 @@ func ProductionUServicePresetConfig() GovernanceConfigDoc {
 	doc.Global.ExcludeSubsystems = []string{"3M"}
 	doc.Global.ExcludeRepoPatterns = []string{}
 	doc.Global.ExcludeGlobs = []string{
-		"**/test/**", "**/testdata/**", "**/mock/**", "**/examples/**", "**/third_party/**", "**/vendor/**",
+		"**/test/**", "**/testdata/**", "**/testbench/**", "**/lt_include/**", "**/mock/**", "**/examples/**", "**/third_party/**", "**/vendor/**",
 		"**/alpha/**", "**/beta/**", "**/m1/**", "**/m2/**", "**/m3/**",
 		"**/m1_alpha/**", "**/m1_beta1/**", "**/fconst/**",
 	}

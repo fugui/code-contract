@@ -228,6 +228,8 @@ func DefaultExcludeGlobs() []string {
 	return []string{
 		"**/test/**",
 		"**/testdata/**",
+		"**/testbench/**",
+		"**/lt_include/**",
 		"**/mock/**",
 		"**/examples/**",
 		"**/third_party/**",

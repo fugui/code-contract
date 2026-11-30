@@ -480,22 +480,23 @@ func (ProtoFile) TableName() string {
 
 // ProtoFileVersion 实体 #23：只读 Proto 源文件的 Commit 不可变历史快照表
 type ProtoFileVersion struct {
-	ID             uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
-	ProtoFileID    uint64    `gorm:"not null;uniqueIndex:uk_contract_pfile_ver_num;index:idx_contract_pfv_file" json:"proto_file_id"`
-	Version        int       `gorm:"not null;uniqueIndex:uk_contract_pfile_ver_num" json:"version"`
-	VersionTag     string    `gorm:"size:128;not null;default:''" json:"version_tag"`
-	SourceType     string    `gorm:"size:32;not null;default:'GIT_SYNC'" json:"source_type"` // GIT_SYNC | GIT_MR_AUTO
-	CommitSHA      string    `gorm:"size:64;not null;default:'';index:idx_contract_pfv_commit" json:"commit_sha"`
-	CommitMessage  string    `gorm:"type:text;not null;default:''" json:"commit_message"`
-	AuthorName     string    `gorm:"size:128;not null;default:''" json:"author_name"`
-	AuthorEmail    string    `gorm:"size:128;not null;default:''" json:"author_email"`
-	RawContentText string    `gorm:"column:raw_content_text;type:text;not null;default:''" json:"-"` // Stage A 原始源码
-	ContentText    string    `gorm:"type:text;not null" json:"-"`                                    // 清理后只读源码全文
-	ContentSHA256  string    `gorm:"column:content_sha256;size:64;not null" json:"content_sha256"`
-	LineCount      int       `gorm:"not null;default:0" json:"line_count"`
-	SchemaID       *uint64   `gorm:"index:idx_contract_pfv_schema" json:"schema_id,omitempty"`
-	CommittedAt    time.Time `gorm:"not null" json:"committed_at"`
-	CreatedAt      time.Time `gorm:"autoCreateTime" json:"created_at"`
+	ID                uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProtoFileID       uint64    `gorm:"not null;uniqueIndex:uk_contract_pfile_ver_num;index:idx_contract_pfv_file" json:"proto_file_id"`
+	Version           int       `gorm:"not null;uniqueIndex:uk_contract_pfile_ver_num" json:"version"`
+	VersionTag        string    `gorm:"size:128;not null;default:''" json:"version_tag"`
+	SourceType        string    `gorm:"size:32;not null;default:'GIT_SYNC'" json:"source_type"` // GIT_SYNC | GIT_MR_AUTO
+	CommitSHA         string    `gorm:"size:64;not null;default:'';index:idx_contract_pfv_commit" json:"commit_sha"`
+	CommitMessage     string    `gorm:"type:text;not null;default:''" json:"commit_message"`
+	AuthorName        string    `gorm:"size:128;not null;default:''" json:"author_name"`
+	AuthorEmail       string    `gorm:"size:128;not null;default:''" json:"author_email"`
+	RawContentText    string    `gorm:"column:raw_content_text;type:text;not null;default:''" json:"-"`     // Stage A 原始源码
+	StageBContentText string    `gorm:"column:stage_b_content_text;type:text;not null;default:''" json:"-"` // Stage B 清洗基线（不被 Stage C+ 覆写，保障 Reconcile 幂等）
+	ContentText       string    `gorm:"type:text;not null" json:"-"`                                        // 清理/协调后源码全文
+	ContentSHA256     string    `gorm:"column:content_sha256;size:64;not null" json:"content_sha256"`
+	LineCount         int       `gorm:"not null;default:0" json:"line_count"`
+	SchemaID          *uint64   `gorm:"index:idx_contract_pfv_schema" json:"schema_id,omitempty"`
+	CommittedAt       time.Time `gorm:"not null" json:"committed_at"`
+	CreatedAt         time.Time `gorm:"autoCreateTime" json:"created_at"`
 }
 
 func (ProtoFileVersion) TableName() string {

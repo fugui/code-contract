@@ -1913,3 +1913,137 @@ message LocalMsg { optional string id = 1; }
 		}
 	}
 }
+
+func TestRunPoolReconcile_StageBBaselinePreservedAcrossIdempotentRuns(t *testing.T) {
+	ctx := context.Background()
+	db, _ := setupGitClientTestDB(t)
+	tmpRoot := t.TempDir()
+	protosDir := filepath.Join(tmpRoot, "protos")
+
+	repo := models.GitRepo{
+		Name:             "app-idempotent",
+		PlatformRepoID:   9201,
+		SourceMode:       models.GitSourceModePlatformShared,
+		SyncStrategy:     models.GitSyncStrategyLocalCacheOnly,
+		Provider:         models.GitProviderGitLab,
+		RepoURL:          "http://mock/app-idempotent.git",
+		DefaultBranch:    "main",
+		SubsystemSlug:    "app",
+		PathRewritesJSON: []byte(`{"pg/Svc.proto":"app/Svc.proto","pg/Helper.proto":"app/Helper.proto"}`),
+		ProtoStatus:      models.GitRepoProtoStatusHasProto,
+		SyncEnabled:      true,
+	}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	bundle := models.GitProtoBundle{
+		GitRepoID:        repo.ID,
+		BundleName:       "app-main",
+		Category:         models.ProtoCategoryBusiness,
+		TargetSchemaName: "app_idem",
+		SubdirPath:       "pg",
+		AutoCompile:      true,
+	}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Stage B baseline has broken import "missing/Helper.proto"
+	stageBSvc := `syntax = "proto2";
+package app.idem;
+import "missing/Helper.proto";
+service IdemSvc {
+  rpc Call(app.idem.HelperMsg) returns (app.idem.HelperMsg);
+}
+`
+	helperSrc := `syntax = "proto2";
+package app.idem;
+message HelperMsg { optional string ok = 1; }
+`
+	createVerFile := func(fp, rp, pkg, content, imps, syms string, isSvc bool) (models.ProtoFile, models.ProtoFileVersion) {
+		pf := models.ProtoFile{
+			GitRepoID:         repo.ID,
+			BundleID:          bundle.ID,
+			TargetSchemaName:  bundle.TargetSchemaName,
+			Category:          bundle.Category,
+			FilePath:          fp,
+			RepoFilePath:      rp,
+			CleanRelPath:      fp,
+			PackageName:       pkg,
+			NormalizerVersion: "rule-normalizer/v2",
+			PipelineStatus:    models.ProtoPipelineNormalized,
+			IsUServiceSource:  isSvc,
+			ImportsJSON:       []byte(imps),
+			SymbolsJSON:       []byte(syms),
+			ContentSHA256:     testSHA256Hex(content),
+			LineCount:         6,
+			LatestVersionNum:  1,
+			LatestCommitSHA:   "c1",
+		}
+		if err := db.Create(&pf).Error; err != nil {
+			t.Fatal(err)
+		}
+		ver := models.ProtoFileVersion{
+			ProtoFileID:       pf.ID,
+			Version:           1,
+			VersionTag:        "v1",
+			SourceType:        models.ProtoSourceGitSync,
+			CommitSHA:         "c1",
+			RawContentText:    content,
+			StageBContentText: content,
+			ContentText:       content,
+			ContentSHA256:     pf.ContentSHA256,
+			LineCount:         6,
+			CommittedAt:       time.Now().UTC(),
+		}
+		if err := db.Create(&ver).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Model(&pf).Update("latest_version_id", ver.ID).Error
+		return pf, ver
+	}
+
+	svcPF, svcVer := createVerFile("app/Svc.proto", "pg/Svc.proto", "app.idem", stageBSvc, `["missing/Helper.proto"]`, `[{"kind":"SERVICE","full_name":"app.idem.IdemSvc"}]`, true)
+	_, _ = createVerFile("app/Helper.proto", "pg/Helper.proto", "app.idem", helperSrc, `[]`, `[{"kind":"MESSAGE","full_name":"app.idem.HelperMsg"}]`, false)
+
+	opts := PoolReconcileOptions{
+		ClosureOnly:        true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+		ProtosDir:          protosDir,
+	}
+	run1, rep1, err := RunPoolReconcile(ctx, db, opts)
+	if err != nil {
+		t.Fatalf("run1 failed: %v", err)
+	}
+	if rep1.Stats.CompileErrorCount != 0 || rep1.Stats.AutoFixCount != 1 {
+		t.Fatalf("expected 1 auto_fix and 0 errors in run1, got stats=%+v", rep1.Stats)
+	}
+
+	// Verify StageBContentText was NOT overwritten by R7 fix(a), while ContentText has the reconciled path!
+	var afterVer models.ProtoFileVersion
+	if err := db.First(&afterVer, svcVer.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if afterVer.StageBContentText != stageBSvc {
+		t.Fatalf("StageBContentText must stay clean Stage B baseline, got:\n%s", afterVer.StageBContentText)
+	}
+	if !strings.Contains(afterVer.ContentText, `import "app/Helper.proto";`) {
+		t.Fatalf("expected ContentText to contain reconciled import, got:\n%s", afterVer.ContentText)
+	}
+
+	// Run 2: must re-derive the exact same output idempotently from StageBContentText!
+	run2, rep2, err := RunPoolReconcile(ctx, db, opts)
+	if err != nil {
+		t.Fatalf("run2 failed: %v", err)
+	}
+	if rep2.Stats.AutoFixCount != 1 || rep2.Stats.CompileErrorCount != 0 {
+		t.Fatalf("expected run2 to remain idempotent (auto_fix_count=1, errors=0), got %+v", rep2.Stats)
+	}
+	if run2.InputFingerprint != run1.InputFingerprint {
+		t.Fatalf("expected identical InputFingerprint across idempotent runs: %s vs %s", run1.InputFingerprint, run2.InputFingerprint)
+	}
+	_ = svcPF
+}
