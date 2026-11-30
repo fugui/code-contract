@@ -123,12 +123,21 @@ type SharedBaseSourceSpec struct {
 
 // PoolReconcileConfig 控制 Stage C+ 全池协调与 R7/R8 编译自愈开关及轮数上限。
 type PoolReconcileConfig struct {
-	ClosureOnly               *bool `json:"closure_only,omitempty"`
-	EnableR7AutoFix           *bool `json:"enable_r7_auto_fix,omitempty"`
-	MaxR7Rounds               int   `json:"max_r7_rounds,omitempty"`
-	EnableR8Quarantine        *bool `json:"enable_r8_quarantine,omitempty"`
-	MaxR8Rounds               int   `json:"max_r8_rounds,omitempty"`
-	BlockOnUnresolvedConflict *bool `json:"block_on_unresolved_conflict,omitempty"`
+	ClosureOnly                 *bool `json:"closure_only,omitempty"`
+	EnableR7AutoFix             *bool `json:"enable_r7_auto_fix,omitempty"`
+	MaxR7Rounds                 int   `json:"max_r7_rounds,omitempty"`
+	EnableR8Quarantine          *bool `json:"enable_r8_quarantine,omitempty"`
+	MaxR8Rounds                 int   `json:"max_r8_rounds,omitempty"`
+	BlockOnUnresolvedConflict   *bool `json:"block_on_unresolved_conflict,omitempty"`
+	EnableUniqueBasenameRewrite *bool `json:"enable_unique_basename_rewrite,omitempty"`
+}
+
+// EffectiveEnableUniqueBasenameRewrite 返回是否在 Stage ③ 对全池（含闭包外）缺失 import 启用受治理唯一 basename 坐标重写（默认 true）。
+func (p PoolReconcileConfig) EffectiveEnableUniqueBasenameRewrite() bool {
+	if p.EnableUniqueBasenameRewrite == nil {
+		return true
+	}
+	return *p.EnableUniqueBasenameRewrite
 }
 
 // EffectiveBlockOnUnresolvedConflict 返回存在未人工裁决的内容不等价冲突时是否阻塞对应 Bundle 发布（默认 false）。
@@ -300,6 +309,7 @@ func DefaultGovernanceConfig() GovernanceConfigDoc {
 	closureOnly := true
 	enableR7 := true
 	enableR8 := true
+	enableUniqueBase := true
 	return GovernanceConfigDoc{
 		SchemaVersion: GovernanceSchemaVersion,
 		Revision:      0,
@@ -323,11 +333,12 @@ func DefaultGovernanceConfig() GovernanceConfigDoc {
 			},
 			SharedBaseSources: []SharedBaseSourceSpec{},
 			PoolReconcile: &PoolReconcileConfig{
-				ClosureOnly:        &closureOnly,
-				EnableR7AutoFix:    &enableR7,
-				MaxR7Rounds:        12,
-				EnableR8Quarantine: &enableR8,
-				MaxR8Rounds:        150,
+				ClosureOnly:                 &closureOnly,
+				EnableR7AutoFix:             &enableR7,
+				MaxR7Rounds:                 12,
+				EnableR8Quarantine:          &enableR8,
+				MaxR8Rounds:                 150,
+				EnableUniqueBasenameRewrite: &enableUniqueBase,
 			},
 			ImportRewrites: map[string]string{},
 			RegexRewrites:  []RegexRewriteRule{},

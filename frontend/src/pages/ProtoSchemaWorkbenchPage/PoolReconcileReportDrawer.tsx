@@ -235,10 +235,13 @@ export const PoolReconcileReportDrawer: React.FC<PoolReconcileReportDrawerProps>
               <div className="pgit-stat-card">
                 <span className="pgit-stat-card__label">R8 根因隔离</span>
                 <strong className="pgit-stat-card__val is-danger">
-                  {stats?.quarantined_count ?? quarantined.length}
+                  {stats?.r8_quarantined_count ?? stats?.quarantined_count ?? quarantined.length}
                 </strong>
                 <span className="pdoc-card__subtitle">
                   剩余编译错 {stats?.compile_error_count ?? 0}
+                  {(stats?.stage_b_quarantined_count ?? 0) > 0
+                    ? ` · 清洗期隔离 ${stats?.stage_b_quarantined_count}`
+                    : ''}
                   {(stats?.revived_count ?? 0) > 0 ? ` · 本轮复活 ${stats?.revived_count}` : ''}
                 </span>
               </div>

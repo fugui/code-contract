@@ -31,6 +31,7 @@ export interface StageReconcilePaneProps {
   poolProgress: PoolReconcileProgressEventPayload | null;
   onRefresh: () => void;
   initialReconcileResp?: PoolReconcileResponse | null;
+  initialSubTab?: 'conflicts' | 'auto_fixes' | 'quarantined' | 'harvested';
 }
 
 export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
@@ -40,6 +41,7 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
   poolProgress,
   onRefresh,
   initialReconcileResp = null,
+  initialSubTab = 'conflicts',
 }) => {
   const toast = useToast();
   const sourceAnchorDrawer = useSourceAnchorDrawer();
@@ -47,7 +49,7 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
     initialReconcileResp
   );
   const [subTab, setSubTab] = useState<'conflicts' | 'auto_fixes' | 'quarantined' | 'harvested'>(
-    'conflicts'
+    initialSubTab
   );
   const [running, setRunning] = useState(false);
   const [reportDrawerOpen, setReportDrawerOpen] = useState(false);
@@ -283,7 +285,14 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
         </div>
         <div className="ppipe-kpi-item">
           <div className="ppipe-kpi-label">根因编译隔离文件</div>
-          <div className="ppipe-kpi-value">{stage3?.quarantined_count ?? 0}</div>
+          <div className="ppipe-kpi-value">
+            {stage3?.r8_quarantined_count ?? stage3?.quarantined_count ?? 0}
+          </div>
+          {(stage3?.stage_b_quarantined_count ?? 0) > 0 && (
+            <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginTop: 2 }}>
+              含清洗期隔离 {stage3?.stage_b_quarantined_count}
+            </div>
+          )}
         </div>
         <div className="ppipe-kpi-item">
           <div className="ppipe-kpi-label">公共基座自动收割</div>
@@ -552,6 +561,22 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
 
       {subTab === 'quarantined' && (
         <div className="ppipe-ledger-section">
+          {(overview?.reconcile_stale ||
+            (stage3?.live_r8_quarantined_count !== undefined &&
+              stage3.live_r8_quarantined_count !== quarantined.length)) && (
+            <div
+              className="ppipe-alert ppipe-alert--warning"
+              data-testid="stage-reconcile-quarantine-stale-hint"
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={15} />
+                <span>
+                  当前明细为历史收敛 #{reconcileResp?.run?.id ?? '-'} 快照（{quarantined.length} 条），库内实时 R8
+                  隔离数为 {stage3?.live_r8_quarantined_count ?? 0} 条，状态已变化，请重新执行阶段 ③ 全池收敛。
+                </span>
+              </div>
+            </div>
+          )}
           <TableToolbar
             search={quarantinedTable.search}
             onSearchChange={quarantinedTable.setSearch}

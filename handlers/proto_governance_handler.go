@@ -427,6 +427,7 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 		"failed_count":    len(errs),
 		"results":         results,
 		"errors":          errs,
+		"next_step_hint":  "已完成 Stage ② 重洗，请重新执行阶段 ③ 全池收敛以刷新依赖坐标与隔离状态",
 	})
 }
 

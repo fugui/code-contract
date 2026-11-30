@@ -280,3 +280,45 @@ func TestSchemeAExportRelocation_IntraRepoPathMapping_AndCollisions(t *testing.T
 		t.Fatalf("expected ErrIntraRepoPathConflict on common.proto, got err=%v cols=%+v", iErr, iCols)
 	}
 }
+
+func TestRuleNormalizer_DedupDuplicateImportsAndPreserveLineMap(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultGovernanceConfig()
+	norm := NewRuleBasedNormalizer(&cfg)
+	repo := models.GitRepo{ID: 109, Name: "dup-imp-repo", PlatformRepoID: 1090, SourceMode: models.GitSourceModePlatformShared}
+
+	raw := `syntax = "proto2";
+package dcsap;
+import "sw/pg/BasicTypeMsg.proto";
+import "sw/BasicTypeMsg.proto";
+import "sw/BasicTypeMsg.proto";
+message PingReq {
+  optional int32 id = 1;
+}
+`
+	out, err := norm.Normalize(ctx, NormalizeInput{
+		Repo: repo,
+		Files: map[string][]byte{
+			"pg/DCSAPServiceT.proto": []byte(raw),
+		},
+		AuxConfigJSON: BuildEffectiveRepoAuxJSON(repo, &cfg),
+	})
+	if err != nil {
+		t.Fatalf("Normalize failed: %v", err)
+	}
+	res := out.Files["pg/DCSAPServiceT.proto"]
+	clean := string(res.CleanContent)
+	gate := ParseProtoSyntaxOnly(res.CleanRelPath, res.CleanContent)
+	if !gate.Passed {
+		t.Fatalf("expected ParseProtoSyntaxOnly to pass after duplicate import dedup, got %s\nclean:\n%s", gate.ErrorSummary, clean)
+	}
+	if len(gate.Imports) != 1 || gate.Imports[0] != "sw/BasicTypeMsg.proto" {
+		t.Fatalf("expected 1 deduplicated import [sw/BasicTypeMsg.proto], got %v\nclean:\n%s", gate.Imports, clean)
+	}
+	if strings.Count(clean, "// dedup") != 2 {
+		t.Fatalf("expected 2 commented duplicate import lines with // dedup, got:\n%s", clean)
+	}
+	if !res.LinePreserving {
+		t.Fatalf("expected LinePreserving=true after commenting duplicate imports in-place, got false (lineMap=%v)", res.LineMap)
+	}
+}

@@ -420,6 +420,7 @@ func (n *RuleBasedNormalizer) normalizeSingleFile(rp string, raw []byte, rules e
 	// NORM-003, NORM-005 & NORM-007: 逐行规范 package (含去重)、重写 import (含单引号/漏分号) 与去 /pg 路径对齐
 	inBlockComment := false
 	seenPackage := false
+	seenImports := make(map[string]struct{})
 	for i := range lines {
 		code, nextInBlk := stripLineCommentsAndTrackBlock(lines[i].text, inBlockComment)
 		inBlockComment = nextInBlk
@@ -470,6 +471,20 @@ func (n *RuleBasedNormalizer) normalizeSingleFile(rp string, raw []byte, rules e
 				if rules.stripPGSegment && !IsWellKnownProtoImport(targetImp) {
 					targetImp = StripPGPathSegment(targetImp)
 				}
+				dedupKey := strings.TrimSpace(targetImp)
+				if _, dup := seenImports[dedupKey]; dup {
+					lines[i].text = "// " + lines[i].text + " // dedup"
+					diags = append(diags, NormalizeDiagnostic{
+						RepoFilePath: rp,
+						RuleID:       NormRuleImportRewrite,
+						Severity:     "INFO",
+						Line:         i + 1,
+						Column:       1,
+						Message:      fmt.Sprintf("检测到重复 import 声明，已自动注释去重: %s", targetImp),
+					})
+					continue
+				}
+				seenImports[dedupKey] = struct{}{}
 				suffix := m[3]
 				if !strings.Contains(suffix, ";") {
 					if commentIdx := strings.Index(suffix, "//"); commentIdx >= 0 {

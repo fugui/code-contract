@@ -403,4 +403,7 @@ service HarvestCheckService {
 	if ov.NormalizeStale {
 		t.Fatalf("expected NormalizeStale=false after RunPoolReconcile harvesting base file, got reasons=%v", ov.NormalizeStaleReasons)
 	}
+	if ov.Stage3.LiveR8QuarantinedCount != 0 || ov.Stage3.R8QuarantinedCount != report.Stats.R8QuarantinedCount || ov.Stage3.StageBQuarantinedCount != report.Stats.StageBQuarantinedCount {
+		t.Fatalf("unexpected Stage3 quarantine breakdown: %+v (report=%+v)", ov.Stage3, report.Stats)
+	}
 }

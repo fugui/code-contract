@@ -107,6 +107,9 @@ type PipelineStage3Summary struct {
 	UnresolvedConflictCount int                           `json:"unresolved_conflict_count"`
 	AutoFixCount            int                           `json:"auto_fix_count"`
 	QuarantinedCount        int                           `json:"quarantined_count"`
+	R8QuarantinedCount      int                           `json:"r8_quarantined_count"`
+	StageBQuarantinedCount  int                           `json:"stage_b_quarantined_count"`
+	LiveR8QuarantinedCount  int64                         `json:"live_r8_quarantined_count"`
 	HarvestedBaseCount      int                           `json:"harvested_base_count"`
 }
 
@@ -421,6 +424,15 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 	if latestReconcile.ID > 0 && len(latestReconcile.ReportJSON) > 0 {
 		var rep PoolReconcileReport
 		if err := jsonUnmarshalSafe(latestReconcile.ReportJSON, &rep); err == nil {
+			if rep.Stats.R8QuarantinedCount > 0 || rep.Stats.StageBQuarantinedCount > 0 || len(rep.Quarantined) == 0 {
+				out.Stage3.R8QuarantinedCount = rep.Stats.R8QuarantinedCount
+				out.Stage3.StageBQuarantinedCount = rep.Stats.StageBQuarantinedCount
+			} else {
+				out.Stage3.R8QuarantinedCount = len(rep.Quarantined)
+				if diff := latestReconcile.QuarantinedCount - len(rep.Quarantined); diff > 0 {
+					out.Stage3.StageBQuarantinedCount = diff
+				}
+			}
 			for _, c := range rep.Conflicts {
 				if c.ContentIdentical {
 					continue
@@ -431,6 +443,10 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 			}
 		}
 	}
+	_ = db.WithContext(ctx).Model(&models.ProtoFile{}).
+		Where("is_deleted = false AND pipeline_status = ? AND quarantine_stage = ?",
+			models.ProtoPipelineQuarantined, models.ProtoQuarantineStageReconcileR8).
+		Count(&out.Stage3.LiveR8QuarantinedCount).Error
 
 	// Stage 4 统计
 	var latestPub models.ProtoPublishRun

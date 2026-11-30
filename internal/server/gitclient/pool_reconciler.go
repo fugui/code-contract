@@ -65,21 +65,22 @@ type PoolFileState struct {
 
 // PoolReconcileOptions 控制 Stage C+ 全池协调运行参数。
 type PoolReconcileOptions struct {
-	ClosureOnly        bool
-	EnableR7AutoFix    bool
-	MaxR7Rounds        int
-	EnableR8Quarantine bool
-	MaxR8Rounds        int
-	StripPGSegment     bool
-	GovernanceConfig   *GovernanceConfigDoc
-	ManualOwners       map[string]uint64
-	BaseIndex          *SharedBaseMemoryIndex
-	PassiveHarvester   *PassiveRepoHarvester
-	CodesDir           string
-	ProtosDir          string
-	TriggeredBy        string
-	AlreadyLocked      bool
-	ProgressFn         func(PoolReconcileProgressEvent)
+	ClosureOnly                 bool
+	EnableR7AutoFix             bool
+	MaxR7Rounds                 int
+	EnableR8Quarantine          bool
+	MaxR8Rounds                 int
+	EnableUniqueBasenameRewrite *bool
+	StripPGSegment              bool
+	GovernanceConfig            *GovernanceConfigDoc
+	ManualOwners                map[string]uint64
+	BaseIndex                   *SharedBaseMemoryIndex
+	PassiveHarvester            *PassiveRepoHarvester
+	CodesDir                    string
+	ProtosDir                   string
+	TriggeredBy                 string
+	AlreadyLocked               bool
+	ProgressFn                  func(PoolReconcileProgressEvent)
 }
 
 // PoolReconcileProgressEvent 为 SSE 推送的 proto_pool_reconcile.progress 事件载荷。
@@ -146,6 +147,7 @@ type PoolAutoFixEntry struct {
 
 // PoolQuarantinedEntry 描述 R8 根因优先固损隔离的文件条目。
 type PoolQuarantinedEntry struct {
+	ProtoFileID  uint64 `json:"proto_file_id,omitempty"`
 	LogicalPath  string `json:"logical_path"`
 	RepoName     string `json:"repo_name"`
 	RepoFilePath string `json:"repo_file_path"`
@@ -182,6 +184,8 @@ type PoolReconcileStats struct {
 	ConflictCount            int  `json:"conflict_count"`
 	AutoFixCount             int  `json:"auto_fix_count"`
 	QuarantinedCount         int  `json:"quarantined_count"`
+	R8QuarantinedCount       int  `json:"r8_quarantined_count"`
+	StageBQuarantinedCount   int  `json:"stage_b_quarantined_count"`
 	RevivedCount             int  `json:"revived_count"`
 	BareImportExpandedCount  int  `json:"bare_import_expanded_count"`
 	PostStripCollisionCount  int  `json:"post_strip_collision_count"`
@@ -840,6 +844,16 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 	}
 	recomputeConflictsAndExternalCopies()
 
+	enableUniqueBase := true
+	if opts.EnableUniqueBasenameRewrite != nil {
+		enableUniqueBase = *opts.EnableUniqueBasenameRewrite
+	} else if opts.GovernanceConfig != nil && opts.GovernanceConfig.Global.PoolReconcile != nil && opts.GovernanceConfig.Global.PoolReconcile.EnableUniqueBasenameRewrite != nil {
+		enableUniqueBase = *opts.GovernanceConfig.Global.PoolReconcile.EnableUniqueBasenameRewrite
+	}
+
+	// 6.2 全池显式治理配置 Import 重写（global.import_rewrites 优先于 R7 启发式猜测）
+	reconcilePoolSafeImportCoordinates(states, &report, opts.GovernanceConfig, false, stripPG)
+
 	// 6.5 编译前顶层符号碰撞预仲裁（防止跨路径无 package 影子副本或复活文件引爆全局符号冲突）
 	if opts.EnableR8Quarantine {
 		reconcileGlobalSymbolCollisions(states, &report, opts.ClosureOnly, stripPG)
@@ -851,6 +865,11 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 			return nil, err
 		}
 		recomputeConflictsAndExternalCopies()
+	}
+
+	// 7.2 全池（含闭包外）受治理唯一 Basename 坐标对齐（不抢占 R7 闭包内 fix(a)，补齐闭包外与后收割基座坐标）
+	if enableUniqueBase || (opts.GovernanceConfig != nil && len(opts.GovernanceConfig.Global.ImportRewrites) > 0) {
+		reconcilePoolSafeImportCoordinates(states, &report, opts.GovernanceConfig, enableUniqueBase, stripPG)
 	}
 
 	// 7.5 同 Bundle 内唯一路径收口（对齐 uk_contract_pfile_bundle_path，防止同 Bundle 多目录坍缩导致 23505）
@@ -1094,6 +1113,7 @@ func resolveIntraBundleLogicalPathCollisions(
 						lp, winner.RepoFilePath, fallback,
 					)
 					report.Quarantined = append(report.Quarantined, PoolQuarantinedEntry{
+						ProtoFileID:  c.ProtoFileID,
 						LogicalPath:  fallback,
 						RepoName:     c.RepoName,
 						RepoFilePath: c.RepoFilePath,
@@ -1138,6 +1158,47 @@ func resolveIntraBundleLogicalPathCollisions(
 	})
 }
 
+func syncQuarantinedEntryPaths(states []*PoolFileState, report *PoolReconcileReport) {
+	if report == nil || len(report.Quarantined) == 0 || len(states) == 0 {
+		return
+	}
+	byID := make(map[uint64]*PoolFileState, len(states))
+	type repoFileKey struct {
+		RepoName     string
+		RepoFilePath string
+	}
+	byRepoFile := make(map[repoFileKey]*PoolFileState, len(states))
+	for _, st := range states {
+		if st == nil {
+			continue
+		}
+		if st.ProtoFileID > 0 {
+			byID[st.ProtoFileID] = st
+		}
+		if st.RepoName != "" || st.RepoFilePath != "" {
+			byRepoFile[repoFileKey{RepoName: st.RepoName, RepoFilePath: st.RepoFilePath}] = st
+		}
+	}
+	for i := range report.Quarantined {
+		e := &report.Quarantined[i]
+		var st *PoolFileState
+		if e.ProtoFileID > 0 {
+			st = byID[e.ProtoFileID]
+		}
+		if st == nil {
+			st = byRepoFile[repoFileKey{RepoName: e.RepoName, RepoFilePath: e.RepoFilePath}]
+		}
+		if st != nil {
+			if st.LogicalPath != "" {
+				e.LogicalPath = st.LogicalPath
+			}
+			if e.ProtoFileID == 0 && st.ProtoFileID > 0 {
+				e.ProtoFileID = st.ProtoFileID
+			}
+		}
+	}
+}
+
 func recomputeReportSummaryStats(states []*PoolFileState, report *PoolReconcileReport, bareExpandedCount int) {
 	if report == nil {
 		return
@@ -1148,10 +1209,14 @@ func recomputeReportSummaryStats(states []*PoolFileState, report *PoolReconcileR
 		clear(report.LogicalMap)
 	}
 
+	syncQuarantinedEntryPaths(states, report)
+
 	serviceCnt := 0
 	closureCnt := 0
 	harvestedCnt := 0
 	quarantinedCnt := 0
+	r8QuarantinedCnt := 0
+	stageBQuarantinedCnt := 0
 	logicalSet := make(map[string]struct{}, len(states))
 
 	sortPoolStates(states)
@@ -1165,6 +1230,11 @@ func recomputeReportSummaryStats(states []*PoolFileState, report *PoolReconcileR
 		}
 		if st.PipelineStatus == models.ProtoPipelineQuarantined {
 			quarantinedCnt++
+			if st.QuarantineStage == models.ProtoQuarantineStageReconcileR8 {
+				r8QuarantinedCnt++
+			} else {
+				stageBQuarantinedCnt++
+			}
 			continue
 		}
 		if !st.IsExternalCopy {
@@ -1189,6 +1259,8 @@ func recomputeReportSummaryStats(states []*PoolFileState, report *PoolReconcileR
 		ConflictCount:            len(report.Conflicts),
 		AutoFixCount:             len(report.AutoFixes),
 		QuarantinedCount:         quarantinedCnt,
+		R8QuarantinedCount:       r8QuarantinedCnt,
+		StageBQuarantinedCount:   stageBQuarantinedCnt,
 		RevivedCount:             len(report.Revived),
 		BareImportExpandedCount:  bareExpandedCount,
 		PostStripCollisionCount:  len(report.PostStripCollisions),
@@ -1556,6 +1628,10 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 		opts.MaxR7Rounds = prCfg.EffectiveMaxR7Rounds()
 		opts.EnableR8Quarantine = prCfg.EffectiveEnableR8()
 		opts.MaxR8Rounds = prCfg.EffectiveMaxR8Rounds()
+	}
+	if opts.EnableUniqueBasenameRewrite == nil {
+		v := prCfg.EffectiveEnableUniqueBasenameRewrite()
+		opts.EnableUniqueBasenameRewrite = &v
 	}
 	opts.StripPGSegment = stripPG
 	opts.GovernanceConfig = &govDoc
@@ -1951,6 +2027,7 @@ func persistPoolReconcileOutputWithGov(ctx context.Context, db *gorm.DB, out *Po
 							collidingLP, fallback,
 						)
 						out.Report.Quarantined = append(out.Report.Quarantined, PoolQuarantinedEntry{
+							ProtoFileID:  st.ProtoFileID,
 							LogicalPath:  fallback,
 							RepoName:     st.RepoName,
 							RepoFilePath: st.RepoFilePath,
@@ -2048,6 +2125,7 @@ func persistPoolReconcileOutputWithGov(ctx context.Context, db *gorm.DB, out *Po
 							collidingLP, fallback,
 						)
 						out.Report.Quarantined = append(out.Report.Quarantined, PoolQuarantinedEntry{
+							ProtoFileID:  st.ProtoFileID,
 							LogicalPath:  fallback,
 							RepoName:     st.RepoName,
 							RepoFilePath: st.RepoFilePath,
@@ -2346,16 +2424,56 @@ func commentOutImportInSource(content, targetImp, reasonTag string, stripPG bool
 }
 
 func stripSelfImportsInPool(states []*PoolFileState, report *PoolReconcileReport, stripPG bool) {
+	validByLP := make(map[string][]*PoolFileState, len(states))
+	validPrimaryByBase := make(map[string]map[string]struct{}, len(states))
 	for _, st := range states {
 		if st == nil || st.PipelineStatus == models.ProtoPipelineQuarantined || st.AliasOf != "" || st.LogicalPath == "" {
 			continue
 		}
+		validByLP[st.LogicalPath] = append(validByLP[st.LogicalPath], st)
+		if !st.IsExternalCopy {
+			b := path.Base(st.LogicalPath)
+			if validPrimaryByBase[b] == nil {
+				validPrimaryByBase[b] = make(map[string]struct{})
+			}
+			validPrimaryByBase[b][st.LogicalPath] = struct{}{}
+		}
+	}
+
+	hasOtherLPForBase := func(base, selfLP string) bool {
+		for lp := range validPrimaryByBase[base] {
+			if lp != selfLP {
+				return true
+			}
+		}
+		return false
+	}
+	hasOtherFileAtLP := func(lp string, self *PoolFileState) bool {
+		for _, c := range validByLP[lp] {
+			if c != self && c.LogicalPath != self.LogicalPath {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, st := range states {
+		if st == nil || st.PipelineStatus == models.ProtoPipelineQuarantined || st.AliasOf != "" || st.LogicalPath == "" {
+			continue
+		}
+		selfBase := path.Base(st.LogicalPath)
 		var selfImps []string
 		for _, imp := range st.Imports {
 			if imp == "" || IsWellKnownProtoImport(imp) {
 				continue
 			}
-			if NormalizeLogicalPath(imp, stripPG) == st.LogicalPath {
+			normImp := NormalizeLogicalPath(imp, stripPG)
+			isExactSelf := normImp == st.LogicalPath
+			isPseudoSelf := !isExactSelf &&
+				path.Base(normImp) == selfBase &&
+				!hasOtherFileAtLP(normImp, st) &&
+				!hasOtherLPForBase(selfBase, st.LogicalPath)
+			if isExactSelf || isPseudoSelf {
 				selfImps = append(selfImps, imp)
 			}
 		}
@@ -2891,6 +3009,248 @@ func reconcileContentAliases(
 	stripSelfImportsInPool(states, report, stripPG)
 }
 
+// reconcilePoolSafeImportCoordinates 对全池 NORMALIZED 文件（含闭包外）执行安全的缺失 import 坐标对齐：
+// 1) 优先匹配 global.import_rewrites 显式映射（最多 3 跳防环）；
+// 2) 若启用 enableUniqueBasename，则在全池去重规范文件中按唯一 basename（或唯一 BASE_LIB）安全重写；
+// 3) 多业务仓歧义绝不静默择一，且通过顶层符号碰撞护栏与行内去重保障安全，全部留痕至 report.AutoFixes。
+func reconcilePoolSafeImportCoordinates(
+	states []*PoolFileState,
+	report *PoolReconcileReport,
+	govDoc *GovernanceConfigDoc,
+	enableUniqueBasename bool,
+	stripPG bool,
+) {
+	if len(states) == 0 {
+		return
+	}
+
+	validByLP := make(map[string]*PoolFileState, len(states))
+	poolByLP := make(map[string][]*PoolFileState, len(states))
+	rawByBase := make(map[string][]*PoolFileState, len(states))
+	seenLPByBase := make(map[string]map[string]bool)
+
+	sortedProviders := append([]*PoolFileState(nil), states...)
+	sortPoolStates(sortedProviders)
+	for _, st := range sortedProviders {
+		if st == nil || st.PipelineStatus == models.ProtoPipelineQuarantined || st.AliasOf != "" || st.LogicalPath == "" {
+			continue
+		}
+		poolByLP[st.LogicalPath] = append(poolByLP[st.LogicalPath], st)
+		if st.IsExternalCopy {
+			continue
+		}
+		if _, exists := validByLP[st.LogicalPath]; !exists {
+			validByLP[st.LogicalPath] = st
+		}
+		b := path.Base(st.LogicalPath)
+		if seenLPByBase[b] == nil {
+			seenLPByBase[b] = make(map[string]bool)
+		}
+		if !seenLPByBase[b][st.LogicalPath] {
+			seenLPByBase[b][st.LogicalPath] = true
+			rawByBase[b] = append(rawByBase[b], st)
+		}
+	}
+
+	validByBase := rawByBase
+
+	explicitMap := make(map[string]string)
+	if govDoc != nil && len(govDoc.Global.ImportRewrites) > 0 {
+		for rawK, rawV := range govDoc.Global.ImportRewrites {
+			k := strings.TrimSpace(rawK)
+			v := strings.TrimSpace(rawV)
+			if k == "" || v == "" || strings.Contains(k, "+import:") {
+				continue
+			}
+			explicitMap[k] = v
+			if nk := NormalizeLogicalPath(k, stripPG); nk != "" {
+				if _, exists := explicitMap[nk]; !exists {
+					explicitMap[nk] = v
+				}
+			}
+		}
+	}
+
+	resolveExplicitRewrite := func(rawImp, normImp string) string {
+		if len(explicitMap) == 0 {
+			return ""
+		}
+		cur, ok := explicitMap[rawImp]
+		if !ok {
+			cur, ok = explicitMap[normImp]
+		}
+		if !ok || strings.TrimSpace(cur) == "" {
+			return ""
+		}
+		seen := map[string]bool{rawImp: true, normImp: true}
+		for hop := 0; hop < 3; hop++ {
+			normCur := NormalizeLogicalPath(cur, stripPG)
+			if seen[cur] || (normCur != "" && seen[normCur]) {
+				return ""
+			}
+			seen[cur] = true
+			if normCur != "" {
+				seen[normCur] = true
+			}
+			next, hasNext := explicitMap[cur]
+			if !hasNext && normCur != "" {
+				next, hasNext = explicitMap[normCur]
+			}
+			if !hasNext || strings.TrimSpace(next) == "" {
+				if normCur != "" {
+					return normCur
+				}
+				return strings.TrimSpace(cur)
+			}
+			cur = strings.TrimSpace(next)
+		}
+		normFinal := NormalizeLogicalPath(cur, stripPG)
+		if normFinal != "" {
+			return normFinal
+		}
+		return strings.TrimSpace(cur)
+	}
+
+	sortedStates := append([]*PoolFileState(nil), states...)
+	sortPoolStates(sortedStates)
+
+	for _, st := range sortedStates {
+		if st == nil || st.PipelineStatus == models.ProtoPipelineQuarantined || st.AliasOf != "" || st.LogicalPath == "" || strings.TrimSpace(st.Content) == "" {
+			continue
+		}
+
+		lines := strings.Split(st.Content, "\n")
+		presentTargets := make(map[string]bool)
+		inBlk := false
+		for _, ln := range lines {
+			code, nextBlk := stripLineCommentsAndTrackBlock(ln, inBlk)
+			inBlk = nextBlk
+			if strings.TrimSpace(code) == "" {
+				continue
+			}
+			if m := importStmtRegex.FindStringSubmatch(ln); len(m) == 4 {
+				norm := NormalizeLogicalPath(m[2], stripPG)
+				if norm != "" && validByLP[norm] != nil && norm != st.LogicalPath {
+					presentTargets[norm] = true
+				}
+			}
+		}
+
+		edited := false
+		inBlk = false
+		for i, ln := range lines {
+			code, nextBlk := stripLineCommentsAndTrackBlock(ln, inBlk)
+			inBlk = nextBlk
+			if strings.TrimSpace(code) == "" {
+				continue
+			}
+			m := importStmtRegex.FindStringSubmatch(ln)
+			if len(m) != 4 {
+				continue
+			}
+			origImp := strings.TrimSpace(m[2])
+			if origImp == "" || IsWellKnownProtoImport(origImp) {
+				continue
+			}
+			normImp := NormalizeLogicalPath(origImp, stripPG)
+			if normImp == "" || normImp == st.LogicalPath || validByLP[normImp] != nil {
+				continue
+			}
+
+			var target *PoolFileState
+			fixKind := ""
+
+			// A. 显式治理配置映射优先 (global.import_rewrites)
+			if mapped := resolveExplicitRewrite(origImp, normImp); mapped != "" {
+				if cand := validByLP[mapped]; cand != nil && cand != st && cand.LogicalPath != st.LogicalPath {
+					target = cand
+					fixKind = "import_rewrite"
+				}
+			}
+
+			// B. 唯一 basename 回退（严格遵守 isAllowedAutoFixTarget，仅当明确无歧义或存在唯一 BASE_LIB 提供方时采用）
+			if target == nil && enableUniqueBasename {
+				baseName := path.Base(normImp)
+				var cands []*PoolFileState
+				for _, c := range validByBase[baseName] {
+					if c != st && c.LogicalPath != st.LogicalPath && isAllowedAutoFixTarget(st, c) {
+						cands = append(cands, c)
+					}
+				}
+				if len(cands) > 1 {
+					var nonShadowCands []*PoolFileState
+					for _, c := range cands {
+						if !isShadowOrTestState(c) {
+							nonShadowCands = append(nonShadowCands, c)
+						}
+					}
+					if len(nonShadowCands) > 0 {
+						cands = nonShadowCands
+					}
+				}
+				if len(cands) == 1 {
+					target = cands[0]
+					fixKind = "unique_basename"
+				} else if len(cands) > 1 {
+					var baseCands []*PoolFileState
+					for _, c := range cands {
+						if c.Category == models.ProtoCategoryBaseLib || c.IsHarvestedBase {
+							baseCands = append(baseCands, c)
+						}
+					}
+					if len(baseCands) == 1 {
+						target = baseCands[0]
+						fixKind = "unique_basename"
+					}
+				}
+			}
+
+			if target == nil || target == st || target.LogicalPath == st.LogicalPath {
+				continue
+			}
+
+			// C. 顶层非包符号碰撞护栏
+			if hasDirectImportSymbolCollision(st, normImp, target, validByLP, poolByLP) {
+				continue
+			}
+
+			// D. 源码副本真实重写 & 审计留痕
+			if presentTargets[target.LogicalPath] {
+				lines[i] = fmt.Sprintf("// %s // auto-dedup %s -> %s", ln, fixKind, target.LogicalPath)
+			} else {
+				lines[i] = fmt.Sprintf(`%s"%s"%s`, m[1], target.LogicalPath, m[3])
+				presentTargets[target.LogicalPath] = true
+			}
+			edited = true
+
+			if report != nil {
+				report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
+					FilePath:  st.LogicalPath,
+					RepoName:  st.RepoName,
+					FixKind:   fixKind,
+					OldImport: normImp,
+					NewImport: target.LogicalPath,
+					RepoID:    st.GitRepoID,
+					BundleID:  st.BundleID,
+				})
+			}
+			st.Diagnostics = append(st.Diagnostics, NormalizeDiagnostic{
+				RepoFilePath: st.RepoFilePath,
+				RuleID:       "AUTO_FIX_IMPORT_REWRITE",
+				Severity:     "INFO",
+				Line:         i + 1,
+				Message:      fmt.Sprintf("Stage3 %s: %s -> %s", fixKind, normImp, target.LogicalPath),
+			})
+		}
+
+		if edited {
+			st.Content = strings.Join(lines, "\n")
+			refreshPoolStateAfterEdit(st)
+			st.Imports = normalizeImportList(st.Imports, stripPG)
+		}
+	}
+}
+
 func compareSymbolCollisionWinner(a, b *PoolFileState, inDegree map[string]int) bool {
 	ta, tb := fileAuthorityTier(a), fileAuthorityTier(b)
 	if ta != tb {
@@ -3059,6 +3419,7 @@ func reconcileGlobalSymbolCollisions(
 		loser.StatusReason = fmt.Sprintf("shadow-symbol-collision (winner: %s, symbol: %s)", winner.LogicalPath, pairSampleSym[pk])
 		if report != nil {
 			report.Quarantined = append(report.Quarantined, PoolQuarantinedEntry{
+				ProtoFileID:  loser.ProtoFileID,
 				LogicalPath:  loser.LogicalPath,
 				RepoName:     loser.RepoName,
 				RepoFilePath: loser.RepoFilePath,

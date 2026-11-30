@@ -293,3 +293,42 @@ uService HpmcCtrl {
 		t.Fatalf("expected exactly 1 canonical google/protobuf/empty.proto import, got:\n%s", clean)
 	}
 }
+
+func TestUServiceConverter_NoSelfImportWhenFileDefinesImplicitSymbol(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultGovernanceConfig()
+	norm := NewRuleBasedNormalizer(&cfg)
+	repo := models.GitRepo{ID: 77, Name: "swp-ltcommon", PlatformRepoID: 777, SourceMode: models.GitSourceModePlatformShared}
+
+	// BasicTypeMsg.proto 自身定义了 VoidType（即使仓内路径不同于 sw/BasicTypeMsg.proto），绝不能给自己注入 import "sw/BasicTypeMsg.proto";
+	basicRaw := `syntax = "proto2";
+package sw.basic;
+message VoidType {
+  optional int32 reserved = 1;
+}
+`
+	consumerRaw := `package swp.demo;
+uService DemoRpc {
+  interface Heartbeat(VoidType) return (VoidType);
+}
+`
+	out, err := norm.Normalize(ctx, NormalizeInput{
+		Repo: repo,
+		Files: map[string][]byte{
+			"platform/ltcommon/pg/BasicTypeMsg.proto": []byte(basicRaw),
+			"platform/demo/pg/DemoRpc.proto":          []byte(consumerRaw),
+		},
+		AuxConfigJSON: BuildEffectiveRepoAuxJSON(repo, &cfg),
+	})
+	if err != nil {
+		t.Fatalf("Normalize failed: %v", err)
+	}
+	basicClean := string(out.Files["platform/ltcommon/pg/BasicTypeMsg.proto"].CleanContent)
+	if strings.Contains(basicClean, "BasicTypeMsg.proto") {
+		t.Fatalf("BasicTypeMsg.proto defining VoidType must NOT self-import sw/BasicTypeMsg.proto, got:\n%s", basicClean)
+	}
+	consumerClean := string(out.Files["platform/demo/pg/DemoRpc.proto"].CleanContent)
+	if !strings.Contains(consumerClean, `import "sw/BasicTypeMsg.proto";`) {
+		t.Fatalf("consumer DemoRpc.proto must still inject sw/BasicTypeMsg.proto, got:\n%s", consumerClean)
+	}
+}

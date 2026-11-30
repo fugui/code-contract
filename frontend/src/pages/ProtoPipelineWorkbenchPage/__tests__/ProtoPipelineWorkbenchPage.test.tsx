@@ -563,6 +563,50 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
       </MemoryRouter>
     );
     expect(viewerHtml).not.toContain('设为权威提供方');
+
+    const staleOverview: PipelineOverviewDTO = {
+      ...sampleOverview,
+      reconcile_stale: true,
+      stage3: {
+        ...sampleOverview.stage3,
+        r8_quarantined_count: 1,
+        stage_b_quarantined_count: 4,
+        live_r8_quarantined_count: 0,
+      },
+    };
+    const staleQuarantinedResp: PoolReconcileResponse = {
+      ...reconcileResp,
+      report: {
+        ...reconcileResp.report!,
+        quarantined: [
+          {
+            proto_file_id: 99,
+            logical_path: 'swp/Bad.proto',
+            repo_name: 'repo-swp',
+            repo_file_path: 'pg/Bad.proto',
+            reason: 'cascade-victim',
+            error_count: 1,
+            is_root_cause: false,
+          },
+        ],
+      },
+    };
+    const staleQuarantinedHtml = renderToString(
+      <MemoryRouter>
+        <StageReconcilePane
+          overview={staleOverview}
+          isAdmin={true}
+          locked={false}
+          poolProgress={null}
+          onRefresh={vi.fn()}
+          initialReconcileResp={staleQuarantinedResp}
+          initialSubTab="quarantined"
+        />
+      </MemoryRouter>
+    ).replace(/<!-- -->/g, '');
+    expect(staleQuarantinedHtml).toContain('stage-reconcile-quarantine-stale-hint');
+    expect(staleQuarantinedHtml).toContain('库内实时 R8 隔离数为 0 条');
+    expect(staleQuarantinedHtml).toContain('含清洗期隔离 4');
   });
 
   it('renders StagePublishPane active contract ledger subtab without external upload', () => {

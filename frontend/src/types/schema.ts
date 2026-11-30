@@ -1432,6 +1432,7 @@ export interface PoolAutoFixEntryDTO {
 }
 
 export interface PoolQuarantinedEntryDTO {
+  proto_file_id?: number;
   logical_path: string;
   repo_name: string;
   repo_file_path: string;
@@ -1456,6 +1457,8 @@ export interface PoolReconcileStatsDTO {
   conflict_count: number;
   auto_fix_count: number;
   quarantined_count: number;
+  r8_quarantined_count?: number;
+  stage_b_quarantined_count?: number;
   revived_count?: number;
   bare_import_expanded_count: number;
   post_strip_collision_count: number;
@@ -1524,6 +1527,7 @@ export interface TriggerPoolReconcilePayload {
   max_r7_rounds?: number;
   enable_r8_quarantine?: boolean;
   max_r8_rounds?: number;
+  enable_unique_basename_rewrite?: boolean;
   codes_dir?: string;
   sync?: boolean;
 }
@@ -1688,6 +1692,9 @@ export interface PipelineStage3SummaryDTO {
   unresolved_conflict_count: number;
   auto_fix_count: number;
   quarantined_count: number;
+  r8_quarantined_count?: number;
+  stage_b_quarantined_count?: number;
+  live_r8_quarantined_count?: number;
   harvested_base_count: number;
 }
 

@@ -8,12 +8,42 @@ import (
 )
 
 var (
-	uServiceDeclRe    = regexp.MustCompile(`^\s*uService\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\{)?\s*$`)
-	uServiceBlockImp  = regexp.MustCompile(`^\s*import\s+(?:(public|weak)\s+)?["']([^"']+)["']\s*;?\s*$`)
-	uServiceIfaceRe   = regexp.MustCompile(`^interface\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*([^)]*?)\s*\)(?:\s*return\s*\(\s*([^)]*?)\s*\))?(?:\s*(.+?))?\s*;\s*$`)
-	uServiceMetaParen = regexp.MustCompile(`\(([^()]+)\)`)
-	fileImportLineRe  = regexp.MustCompile(`^\s*import\s+(?:(public|weak)\s+)?["']([^"']+)["']\s*;?\s*$`)
+	uServiceDeclRe     = regexp.MustCompile(`^\s*uService\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\{)?\s*$`)
+	uServiceBlockImp   = regexp.MustCompile(`^\s*import\s+(?:(public|weak)\s+)?["']([^"']+)["']\s*;?\s*$`)
+	uServiceIfaceRe    = regexp.MustCompile(`^interface\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*([^)]*?)\s*\)(?:\s*return\s*\(\s*([^)]*?)\s*\))?(?:\s*(.+?))?\s*;\s*$`)
+	uServiceMetaParen  = regexp.MustCompile(`\(([^()]+)\)`)
+	fileImportLineRe   = regexp.MustCompile(`^\s*import\s+(?:(public|weak)\s+)?["']([^"']+)["']\s*;?\s*$`)
+	protoPackageDeclRe = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;`)
 )
+
+// definesSymbolInProtoCode 判断非注释 Proto 代码是否自身定义了指定符号（message/enum/service），用于防止隐式依赖自注入。
+func definesSymbolInProtoCode(code string, sym string) bool {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(sym), ".")
+	if trimmed == "" || code == "" {
+		return false
+	}
+	pkgPrefix := ""
+	shortName := trimmed
+	if dot := strings.LastIndexByte(trimmed, '.'); dot >= 0 {
+		pkgPrefix = strings.TrimSpace(trimmed[:dot])
+		shortName = strings.TrimSpace(trimmed[dot+1:])
+	}
+	if shortName == "" {
+		return false
+	}
+	if pkgPrefix != "" {
+		m := protoPackageDeclRe.FindStringSubmatch(code)
+		if len(m) < 2 {
+			return false
+		}
+		declPkg := strings.TrimSpace(m[1])
+		if declPkg != pkgPrefix && !strings.HasSuffix(declPkg, "."+pkgPrefix) {
+			return false
+		}
+	}
+	declRe := regexp.MustCompile(`(?m)\b(?:message|enum|service)\s+` + regexp.QuoteMeta(shortName) + `\b`)
+	return declRe.MatchString(code)
+}
 
 type hoistedImportItem struct {
 	modifier string
@@ -438,6 +468,9 @@ func convertUServiceLines(
 				continue
 			}
 			if _, exists := existingImpNorm[normTarget]; exists {
+				continue
+			}
+			if definesSymbolInProtoCode(allCode, sym) {
 				continue
 			}
 			if containsSymbolOutsideStrings(allCode, sym) {

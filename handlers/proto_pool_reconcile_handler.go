@@ -21,13 +21,14 @@ import (
 )
 
 type triggerPoolReconcileRequest struct {
-	ClosureOnly        *bool  `json:"closure_only"`
-	EnableR7AutoFix    *bool  `json:"enable_r7_auto_fix"`
-	MaxR7Rounds        int    `json:"max_r7_rounds"`
-	EnableR8Quarantine *bool  `json:"enable_r8_quarantine"`
-	MaxR8Rounds        int    `json:"max_r8_rounds"`
-	CodesDir           string `json:"codes_dir"`
-	Sync               bool   `json:"sync"`
+	ClosureOnly                 *bool  `json:"closure_only"`
+	EnableR7AutoFix             *bool  `json:"enable_r7_auto_fix"`
+	MaxR7Rounds                 int    `json:"max_r7_rounds"`
+	EnableR8Quarantine          *bool  `json:"enable_r8_quarantine"`
+	MaxR8Rounds                 int    `json:"max_r8_rounds"`
+	EnableUniqueBasenameRewrite *bool  `json:"enable_unique_basename_rewrite"`
+	CodesDir                    string `json:"codes_dir"`
+	Sync                        bool   `json:"sync"`
 }
 
 // TriggerPoolReconcileHandler POST /api/proto-governance/reconcile-pool
@@ -67,6 +68,10 @@ func TriggerPoolReconcileHandler(c *gin.Context) {
 	if req.MaxR8Rounds > 0 {
 		maxR8 = req.MaxR8Rounds
 	}
+	enableUniqueBase := prCfg.EffectiveEnableUniqueBasenameRewrite()
+	if req.EnableUniqueBasenameRewrite != nil {
+		enableUniqueBase = *req.EnableUniqueBasenameRewrite
+	}
 	codesDir := strings.TrimSpace(req.CodesDir)
 	if codesDir == "" {
 		codesDir = config.AppConfig.Storage.GetCodesDir()
@@ -74,16 +79,17 @@ func TriggerPoolReconcileHandler(c *gin.Context) {
 
 	broker := GetGlobalSSEBroker()
 	opts := gitclient.PoolReconcileOptions{
-		ClosureOnly:        closureOnly,
-		EnableR7AutoFix:    enableR7,
-		MaxR7Rounds:        maxR7,
-		EnableR8Quarantine: enableR8,
-		MaxR8Rounds:        maxR8,
-		StripPGSegment:     govDoc.Global.EffectiveStripPGSegment(),
-		GovernanceConfig:   &govDoc,
-		CodesDir:           codesDir,
-		ProtosDir:          config.AppConfig.Storage.GetProtosDir(),
-		TriggeredBy:        opName,
+		ClosureOnly:                 closureOnly,
+		EnableR7AutoFix:             enableR7,
+		MaxR7Rounds:                 maxR7,
+		EnableR8Quarantine:          enableR8,
+		MaxR8Rounds:                 maxR8,
+		EnableUniqueBasenameRewrite: &enableUniqueBase,
+		StripPGSegment:              govDoc.Global.EffectiveStripPGSegment(),
+		GovernanceConfig:            &govDoc,
+		CodesDir:                    codesDir,
+		ProtosDir:                   config.AppConfig.Storage.GetProtosDir(),
+		TriggeredBy:                 opName,
 		ProgressFn: func(evt gitclient.PoolReconcileProgressEvent) {
 			if broker != nil {
 				broker.BroadcastProtoPoolReconcileProgress(evt)

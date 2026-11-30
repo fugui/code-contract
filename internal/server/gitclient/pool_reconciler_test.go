@@ -2047,3 +2047,292 @@ message HelperMsg { optional string ok = 1; }
 	}
 	_ = svcPF
 }
+
+func TestPoolReconciler_SafeImportCoordinates_OutOfClosureAndGuards(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultGovernanceConfig()
+	cfg.Global.ImportRewrites = map[string]string{
+		"sw/cm/CMExtensions.proto": "swp/platform/cm/cmutl/CMExtensions.proto",
+	}
+
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID:        1,
+			GitRepoID:          10,
+			RepoName:           "swp-repo",
+			BundleID:           100,
+			Category:           models.ProtoCategoryBaseLib,
+			RepoFilePath:       "platform/ltcommon/pg/OptionsExtensions.proto",
+			CleanRelPath:       "swp/platform/ltcommon/OptionsExtensions.proto",
+			LogicalPath:        "swp/platform/ltcommon/OptionsExtensions.proto",
+			HasExplicitMapping: true,
+			PackageName:        "swp.opt",
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "swp.opt.OptExt"}},
+			Content:            "syntax = \"proto2\";\npackage swp.opt;\nmessage OptExt { optional int32 v = 1; }\n",
+		},
+		{
+			ProtoFileID:        2,
+			GitRepoID:          10,
+			RepoName:           "swp-repo",
+			BundleID:           100,
+			Category:           models.ProtoCategoryBaseLib,
+			RepoFilePath:       "platform/cm/cmutl/pg/CMExtensions.proto",
+			CleanRelPath:       "swp/platform/cm/cmutl/CMExtensions.proto",
+			LogicalPath:        "swp/platform/cm/cmutl/CMExtensions.proto",
+			HasExplicitMapping: true,
+			PackageName:        "swp.cm",
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "swp.cm.CmExt"}},
+			Content:            "syntax = \"proto2\";\npackage swp.cm;\nmessage CmExt { optional int32 v = 1; }\n",
+		},
+		{
+			ProtoFileID:        3,
+			GitRepoID:          11,
+			RepoName:           "other-cm-repo",
+			BundleID:           101,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "other/pg/CMExtensions.proto",
+			CleanRelPath:       "other/CMExtensions.proto",
+			LogicalPath:        "other/CMExtensions.proto",
+			HasExplicitMapping: true,
+			PackageName:        "other.cm",
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "other.cm.CmExt"}},
+			Content:            "syntax = \"proto2\";\npackage other.cm;\nmessage CmExt { optional int32 v = 1; }\n",
+		},
+		{
+			ProtoFileID:        4,
+			GitRepoID:          12,
+			RepoName:           "ambig-a",
+			BundleID:           102,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "a/pg/AmbigTypes.proto",
+			CleanRelPath:       "a/AmbigTypes.proto",
+			LogicalPath:        "a/AmbigTypes.proto",
+			HasExplicitMapping: true,
+			PackageName:        "ambig.a",
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "ambig.a.Foo"}},
+			Content:            "syntax = \"proto2\";\npackage ambig.a;\nmessage Foo { optional int32 v = 1; }\n",
+		},
+		{
+			ProtoFileID:        5,
+			GitRepoID:          13,
+			RepoName:           "ambig-b",
+			BundleID:           103,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "b/pg/AmbigTypes.proto",
+			CleanRelPath:       "b/AmbigTypes.proto",
+			LogicalPath:        "b/AmbigTypes.proto",
+			HasExplicitMapping: true,
+			PackageName:        "ambig.b",
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "ambig.b.Foo"}},
+			Content:            "syntax = \"proto2\";\npackage ambig.b;\nmessage Foo { optional int32 v = 1; }\n",
+		},
+		{
+			// 闭包外文件（无 uService），同时命中显式重写 + 唯一 basename + 歧义 basename（不静默择一）
+			ProtoFileID:        6,
+			GitRepoID:          14,
+			RepoName:           "biz-out",
+			BundleID:           104,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "biz/pg/OutOfClosureMsg.proto",
+			CleanRelPath:       "biz/OutOfClosureMsg.proto",
+			LogicalPath:        "biz/OutOfClosureMsg.proto",
+			HasExplicitMapping: true,
+			PackageName:        "biz.out",
+			Imports:            []string{"sw/OptionsExtensions.proto", "sw/cm/CMExtensions.proto", "x/AmbigTypes.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "biz.out.Req"}},
+			IsUServiceSource:   false,
+			Content: `syntax = "proto2";
+package biz.out;
+import "sw/OptionsExtensions.proto";
+import "sw/cm/CMExtensions.proto";
+import "x/AmbigTypes.proto";
+message Req { optional int32 id = 1; }
+`,
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:      true,
+		StripPGSegment:   true,
+		GovernanceConfig: &cfg,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+	}
+
+	var outFile *PoolFileState
+	for _, st := range out.Files {
+		if st.ProtoFileID == 6 {
+			outFile = st
+			break
+		}
+	}
+	if outFile == nil {
+		t.Fatal("missing ProtoFileID=6")
+	}
+	if outFile.InServiceClosure {
+		t.Fatalf("expected ProtoFileID=6 to remain out of service closure")
+	}
+	if !strings.Contains(outFile.Content, `import "swp/platform/ltcommon/OptionsExtensions.proto";`) {
+		t.Fatalf("expected unique_basename rewrite for OptionsExtensions.proto, got:\n%s", outFile.Content)
+	}
+	if !strings.Contains(outFile.Content, `import "swp/platform/cm/cmutl/CMExtensions.proto";`) {
+		t.Fatalf("expected explicit import_rewrites for CMExtensions.proto, got:\n%s", outFile.Content)
+	}
+	if !strings.Contains(outFile.Content, `import "x/AmbigTypes.proto";`) {
+		t.Fatalf("expected ambiguous AmbigTypes.proto to stay untouched, got:\n%s", outFile.Content)
+	}
+
+	// 关闭 EnableUniqueBasenameRewrite=false 时，不应重写唯一 basename，但显式 import_rewrites 仍应生效
+	disabled := false
+	outDisabled, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:                 true,
+		StripPGSegment:              true,
+		EnableUniqueBasenameRewrite: &disabled,
+		GovernanceConfig:            &cfg,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory(disabled) failed: %v", err)
+	}
+	for _, st := range outDisabled.Files {
+		if st.ProtoFileID == 6 {
+			if !strings.Contains(st.Content, `import "sw/OptionsExtensions.proto";`) {
+				t.Fatalf("when EnableUniqueBasenameRewrite=false, OptionsExtensions.proto must stay unchanged:\n%s", st.Content)
+			}
+			if !strings.Contains(st.Content, `import "swp/platform/cm/cmutl/CMExtensions.proto";`) {
+				t.Fatalf("explicit import_rewrites must still apply when unique basename disabled:\n%s", st.Content)
+			}
+		}
+	}
+}
+
+func TestPoolReconciler_PseudoSelfImportBasicTypeMsgStripped(t *testing.T) {
+	ctx := context.Background()
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID:        1,
+			GitRepoID:          10,
+			RepoName:           "swp-repo",
+			BundleID:           100,
+			Category:           models.ProtoCategoryBaseLib,
+			RepoFilePath:       "platform/ltcommon/pg/BasicTypeMsg.proto",
+			LogicalPath:        "swp/platform/ltcommon/BasicTypeMsg.proto",
+			HasExplicitMapping: true,
+			PackageName:        "sw.basic",
+			Imports:            []string{"sw/BasicTypeMsg.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "sw.basic.VoidType"}},
+			Content: `syntax = "proto2";
+package sw.basic;
+import "sw/BasicTypeMsg.proto";
+message VoidType { optional int32 v = 1; }
+`,
+		},
+		{
+			ProtoFileID:        2,
+			GitRepoID:          11,
+			RepoName:           "app-repo",
+			BundleID:           101,
+			Category:           models.ProtoCategoryBusiness,
+			RepoFilePath:       "app/pg/AppSvc.proto",
+			LogicalPath:        "app/AppSvc.proto",
+			HasExplicitMapping: true,
+			PackageName:        "app.v1",
+			Imports:            []string{"sw/BasicTypeMsg.proto"},
+			Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.v1.AppSvc"}},
+			IsUServiceSource:   true,
+			Content: `syntax = "proto2";
+package app.v1;
+import "sw/BasicTypeMsg.proto";
+service AppSvc { rpc Ping(sw.basic.VoidType) returns (sw.basic.VoidType); }
+`,
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		EnableR8Quarantine: true,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+	}
+	if out.Report.Stats.CompileErrorCount != 0 || len(out.Report.Quarantined) != 0 {
+		t.Fatalf("expected 0 compile errors and 0 quarantined, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+	}
+	var basic *PoolFileState
+	for _, st := range out.Files {
+		if st.ProtoFileID == 1 {
+			basic = st
+		}
+	}
+	if basic == nil || !strings.Contains(basic.Content, "auto-removed self-import") {
+		t.Fatalf("expected BasicTypeMsg.proto pseudo self-import stripped, got:\n%v", basic)
+	}
+}
+
+func TestPoolReconciler_QuarantineStatsSplitAndIntraBundlePathSync(t *testing.T) {
+	ctx := context.Background()
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID:     1,
+			GitRepoID:       10,
+			RepoName:        "broken-stageb",
+			BundleID:        100,
+			RepoFilePath:    "pg/ParseErr.proto",
+			LogicalPath:     "broken/ParseErr.proto",
+			PipelineStatus:  models.ProtoPipelineQuarantined,
+			QuarantineStage: models.ProtoQuarantineStageNormalize,
+			StatusReason:    "PARSE_FAILED: syntax error",
+			Content:         "broken syntax",
+		},
+		{
+			ProtoFileID:        2,
+			GitRepoID:          11,
+			RepoName:           "app-repo",
+			BundleID:           101,
+			RepoFilePath:       "a/pg/Common.proto",
+			CleanRelPath:       "shared/Common.proto",
+			OriginalFilePath:   "shared/Common.proto",
+			LogicalPath:        "shared/Common.proto",
+			HasExplicitMapping: true,
+			PackageName:        "shared.a",
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "shared.a.A"}},
+			Content:            "syntax = \"proto2\";\npackage shared.a;\nmessage A { optional int32 a = 1; }\n",
+		},
+		{
+			ProtoFileID:        3,
+			GitRepoID:          11,
+			RepoName:           "app-repo",
+			BundleID:           101,
+			RepoFilePath:       "b/pg/Common.proto",
+			CleanRelPath:       "shared/Common.proto",
+			OriginalFilePath:   "b/Common.proto",
+			LogicalPath:        "shared/Common.proto",
+			HasExplicitMapping: true,
+			PackageName:        "shared.b",
+			Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "shared.b.B"}},
+			Content:            "syntax = \"proto2\";\npackage shared.b;\nmessage B { optional int32 b = 1; }\n",
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:    false,
+		StripPGSegment: true,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+	}
+	if out.Report.Stats.StageBQuarantinedCount != 1 {
+		t.Fatalf("expected StageBQuarantinedCount=1, got %+v", out.Report.Stats)
+	}
+	if out.Report.Stats.R8QuarantinedCount != len(out.Report.Quarantined) || out.Report.Stats.R8QuarantinedCount != 1 {
+		t.Fatalf("expected R8QuarantinedCount==len(Quarantined)==1, got stats=%+v len=%d", out.Report.Stats, len(out.Report.Quarantined))
+	}
+	if out.Report.Stats.QuarantinedCount != out.Report.Stats.R8QuarantinedCount+out.Report.Stats.StageBQuarantinedCount {
+		t.Fatalf("expected QuarantinedCount == R8 + StageB, got %+v", out.Report.Stats)
+	}
+	if out.Report.Quarantined[0].ProtoFileID != 3 || out.Report.Quarantined[0].LogicalPath != "b/Common.proto" {
+		t.Fatalf("expected quarantined entry synced with ProtoFileID=3 and fallback path b/Common.proto, got %+v", out.Report.Quarantined[0])
+	}
+}

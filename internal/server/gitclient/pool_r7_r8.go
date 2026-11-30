@@ -433,6 +433,46 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 						}
 					}
 
+					if cand == nil && path.Base(badImp) == path.Base(st.LogicalPath) {
+						hasOther := false
+						normBad := NormalizeLogicalPath(badImp, opts.StripPGSegment)
+						for _, c := range poolByLP[normBad] {
+							if c != st && c.LogicalPath != st.LogicalPath {
+								hasOther = true
+								break
+							}
+						}
+						if !hasOther {
+							for _, c := range poolByBase[path.Base(badImp)] {
+								if c != st && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined && c.LogicalPath != st.LogicalPath {
+									hasOther = true
+									break
+								}
+							}
+						}
+						if !hasOther {
+							triedFixARewrites[lp][badImp] = struct{}{}
+							if newContent, ok := commentOutImportInSource(st.Content, badImp, "auto-removed self-import", opts.StripPGSegment); ok {
+								st.Content = newContent
+								refreshPoolStateAfterEdit(st)
+								st.Imports = normalizeImportList(st.Imports, opts.StripPGSegment)
+								activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
+								report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
+									FilePath:  st.LogicalPath,
+									RepoName:  st.RepoName,
+									FixKind:   "self_import_strip",
+									OldImport: badImp,
+									Round:     round,
+									RepoID:    st.GitRepoID,
+									BundleID:  st.BundleID,
+								})
+								editedInRound[lp] = true
+								madeProgress = true
+							}
+							continue
+						}
+					}
+
 					if cand == nil || !isAllowedAutoFixTarget(st, cand) || cand.LogicalPath == badImp || cand.LogicalPath == st.LogicalPath {
 						continue
 					}
@@ -912,6 +952,7 @@ func quarantineStateR8(victim *PoolFileState, reason string, errCnt int, isRootC
 	}
 	if report != nil {
 		report.Quarantined = append(report.Quarantined, PoolQuarantinedEntry{
+			ProtoFileID:  victim.ProtoFileID,
 			LogicalPath:  victim.LogicalPath,
 			RepoName:     victim.RepoName,
 			RepoFilePath: victim.RepoFilePath,

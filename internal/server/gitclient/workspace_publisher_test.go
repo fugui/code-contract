@@ -523,3 +523,55 @@ func TestPipelineDebouncer_AndAdvisoryLockExclusion(t *testing.T) {
 		t.Fatalf("PipelineLockError 持锁摘要不准确: %+v", lockErr)
 	}
 }
+
+func TestPublishWorkspaceBundles_OutOfClosureUniqueBasename_AndGlobalReload(t *testing.T) {
+	db, reg := setupGitClientTestDB(t)
+	cfg := isolatedStorageConfig(t)
+	ctx := context.Background()
+
+	optProto := `syntax = "proto2";
+package swp.opt;
+message OptHeader {
+  optional string trace_id = 1;
+}
+`
+	// 闭包外业务消息包（无 service/uService），历史错误引用 sw/OptionsExtensions.proto
+	outMsgProto := `syntax = "proto2";
+package biz.msg;
+import "sw/OptionsExtensions.proto";
+message BizEnvelope {
+  optional swp.opt.OptHeader header = 1;
+}
+`
+
+	_, optBundle, _ := createPoolRepoBundleFile(t, db, "repo-swp", 401, "swp", "swp-bundle", "schema-swp", models.ProtoCategoryBaseLib, "swp/platform/ltcommon/OptionsExtensions.proto", optProto, nil)
+	_, bizBundle, _ := createPoolRepoBundleFile(t, db, "repo-biz-out", 402, "biz", "biz-out-bundle", "schema-biz-out", models.ProtoCategoryBusiness, "biz/BizEnvelope.proto", outMsgProto, []string{"sw/OptionsExtensions.proto"})
+
+	_, recRep, err := RunPoolReconcile(ctx, db, PoolReconcileOptions{
+		CodesDir:    cfg.Storage.CodesDir,
+		ProtosDir:   cfg.Storage.ProtosDir,
+		TriggeredBy: "admin",
+	})
+	if err != nil {
+		t.Fatalf("RunPoolReconcile failed: %v", err)
+	}
+	if recRep.Stats.AutoFixCount < 1 {
+		t.Fatalf("expected out-of-closure unique_basename auto-fix recorded, got stats=%+v", recRep.Stats)
+	}
+
+	pubRun, details, err := PublishWorkspaceBundles(ctx, db, reg, cfg, PublishWorkspaceOptions{
+		TriggeredBy: "admin",
+	})
+	if err != nil {
+		t.Fatalf("PublishWorkspaceBundles failed: %v", err)
+	}
+	if pubRun.Status != models.PublishRunStatusCompleted || pubRun.FailedCount != 0 {
+		t.Fatalf("expected all bundles published cleanly, got status=%s failed=%d details=%+v", pubRun.Status, pubRun.FailedCount, details)
+	}
+	if pubRun.PublishedCount != 2 {
+		t.Fatalf("expected 2 published bundles (swp + out-of-closure biz), got %d (opt=%d biz=%d)", pubRun.PublishedCount, optBundle.ID, bizBundle.ID)
+	}
+	if err := reg.Reload(); err != nil {
+		t.Fatalf("expected global registry Reload to succeed without missing imports or duplicate symbols, got: %v", err)
+	}
+}
