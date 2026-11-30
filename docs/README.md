@@ -29,8 +29,8 @@ docs/
 │   └── 06-agent-observability-and-self-healing-design.md # 【运维可观测与自愈篇】Agent 探针特权感知、体检诊断与全链路闭环自愈设计
 ├── 03-api/          # 接口与数据契约：RESTful / SSE API 签名、主从信道契约、RBAC 权限与审计规范
 │   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含 CI 门禁台账、破坏性七态溯源、重放诊断、现网发现与四阶段流水线）、主从 HTTP/WS 与已下线路由清单 (v1.15.0)
-├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~50 依赖拓扑、任务作战卡与自动化验收标准 (AC)
-│   ├── 01-roadmap.md                              # 【工程路线图】M1~M50 全量交付、DAG 拓扑、F-01~F-58 / SC-01~SC-37 覆盖矩阵与安全质量门禁 (v1.24.0)
+├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~51 依赖拓扑、任务作战卡与自动化验收标准 (AC)
+│   ├── 01-roadmap.md                              # 【工程路线图】M1~M51 全量交付、DAG 拓扑、F-01~F-58 / SC-01~SC-37 覆盖矩阵与安全质量门禁 (v1.25.0)
 │   ├── 02-m1-crosrpc-and-domain-models.md         # 【M1 作战卡】协议栈 (pkg/crosrpc)、信封协议与 13 张表/分区管理器
 │   ├── 03-m2-arch-proto-and-agent-control.md      # 【M2 作战卡】三级架构元素、.pb 动态编解码与公私域 Agent 排他租约管控
 │   ├── 04-m3-agent-dataplane-ebpf-and-replay.md   # 【M3 作战卡】数据面 Agent 信道、cilium/ebpf 采集与零 .pb 二进制自愈重放
@@ -81,7 +81,8 @@ docs/
 │   ├── 49-m47-flywheel-ux-and-golden-link-fixes.md                  # 【M47 作战卡 | ✅ 已交付】五线飞轮动线校准、CI_GATE 可见性与黄金样本联动修复 (ADR-32 P0)
 │   ├── 50-m48-breaking-mr-attribution-and-golden-nourishment.md     # 【M48 作战卡 | ✅ 已交付】破坏性变更七态异步 MR 溯源、黄金覆盖率反向滋养与大盘零评估校准 (ADR-32 P1)
 │   ├── 51-m49-dual-gate-ci-console-and-e2e.md                       # 【M49 作战卡 | ✅ 已交付】双闸门台账 (contract_ci_gate_runs)、/ci-gates 控制台与 ADR-32 归档 (ADR-32 P2)
-│   └── 52-m50-rpc-record-and-call-chain-terminology.md              # 【M50 作战卡 | ✅ 已交付】全仓业务术语正名：统一为「RPC 记录 (RpcRecord)」与「调用链」(ADR-33)
+│   ├── 52-m50-rpc-record-and-call-chain-terminology.md              # 【M50 作战卡 | ✅ 已交付】全仓业务术语正名：统一为「RPC 记录 (RpcRecord)」与「调用链」(ADR-33)
+│   └── 53-m51-csgmock-bind-addr-and-replay-closure.md               # 【M51 作战卡 | ✅ 已交付】MockCSGServer 端口分配 (GET/FREE_BIND_ADDR) 与 MOCK_SERVER 动态 PUB 回放闭环 (ADR-21 v2.3.0)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦
@@ -103,7 +104,7 @@ docs/
 │   ├── 18-proto-full-lifecycle-and-git-mr-governance-adr.md            # ADR-18：废弃未落地的 code-proto 与 protohub 后，Proto 全生命周期与 Git/MR 协同治理架构决策
 │   ├── 19-proto-contract-ia-unbundling-and-four-workbenches-adr.md     # ADR-19：Proto 契约控制台信息架构拆解与四工作台正交拆分架构决策 (5 组 13 项菜单 + 无损深链重定向)
 │   ├── 20-module-rebranding-*-to-code-contract-adr.md       # ADR-20：[已实施] 模块正式更名为 code-contract 的战略演进与全仓干净重构方案 (v1.2.0)
-│   ├── 21-csg-aware-agent-service-discovery-and-replay-mock-adr.md     # ADR-21：[已采纳] 基于 @csg-ver 现网实证与纯 Go CrosMeshBackend 的 CSG 服务/依赖自动发现及多模式仿真测试架构 (v2.2.0)
+│   ├── 21-csg-aware-agent-service-discovery-and-replay-mock-adr.md     # ADR-21：[已采纳] 基于 @csg-ver 与现网实测的 CSG 服务/依赖自动发现、端口绑定与多模式仿真测试架构 (v2.3.0)
 │   ├── 22-pluggable-transport-driver-and-mesh-capture-adr.md           # ADR-22：[已采纳] Agent 纯 Go 可插拔传输层架构 (pkg/transport) 与 dophi_mesh 采集➔TCP 重放跨传输闭环设计 (v2.0.0)
 │   ├── 23-dophi-mesh-uprobe-bypass-capture-adr.md                      # ADR-23：[已采纳] 基于内核 uprobe 的 dophi_mesh 数据面旁路观测工程实证与纯 Go 采集通道裁决 (v1.1.0)
 │   ├── 24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md # ADR-24：[已实施] 以「现网发现」为中心的活体契约工作流水线与物理/逻辑双态架构决策 (v1.1.0)
@@ -121,7 +122,8 @@ docs/
 │   └── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告
 └── 07-references/   # 外部参考与上位契约基准：协议包规范、字节字典与领域标准文档
     ├── 01-cros-rpc-protocol-spec.md               # DOPHI CROS RPC 协议二进制报文格式与字段级规范说明
-    └── 02-drt-uprobe-abi-reference.md             # DOPRA DRT_ReadLen / DRT_ReadNoCheckLen 读侧 uprobe ABI 实证参考
+    ├── 02-drt-uprobe-abi-reference.md             # DOPRA DRT_ReadLen / DRT_ReadNoCheckLen 读侧 uprobe ABI 实证参考
+    └── 03-csg-bind-addr-protocol-reference.md     # CSG 端口绑定协议 (GET/FREE_BIND_ADDR Format L/S) 实测、联测判别与源码索引参考
 ```
 
 ---
