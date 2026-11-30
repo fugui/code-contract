@@ -449,31 +449,59 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 		Count(&out.Stage4.ArchivedActiveCount).Error
 
 	// Stale 漂移判定（ADR-29 §2.2.1 5 条规则）
-	// 规则 1 & 2: 规则配置变更或存在采集后未按当前规则版本清洗的文件 -> normalize_stale
+	// 规则 1 & 2: 规则配置变更或存在采集后未按当前规则版本清洗的文件 -> normalize_stale / reconcile_stale
 	if out.GovernanceConfigSHA256 != "" {
 		if latestReconcile.ID > 0 && latestReconcile.ConfigSHA256 != "" && latestReconcile.ConfigSHA256 != out.GovernanceConfigSHA256 {
-			out.NormalizeStale = true
-			out.NormalizeStaleReasons = append(out.NormalizeStaleReasons, "全局清洗规则已变更，建议免网络重洗")
 			out.ReconcileStale = true
 			out.ReconcileStaleReasons = append(out.ReconcileStaleReasons, "规则配置已更新，待重新收敛")
 		}
+	}
+
+	var activeRepos []models.GitRepo
+	_ = db.WithContext(ctx).
+		Where("sync_enabled = true OR platform_repo_id = ?", SystemSharedBasePlatformRepoID).
+		Find(&activeRepos).Error
+	if len(activeRepos) > 0 {
+		activeRepoIDs := make([]uint64, 0, len(activeRepos))
+		for _, r := range activeRepos {
+			activeRepoIDs = append(activeRepoIDs, r.ID)
+		}
+
 		var unnormalizedCnt int64
 		_ = db.WithContext(ctx).Model(&models.ProtoFile{}).
-			Where("is_deleted = false AND pipeline_status = ?", models.ProtoPipelineCollected).
+			Where("is_deleted = false AND git_repo_id IN ? AND pipeline_status = ?", activeRepoIDs, models.ProtoPipelineCollected).
 			Count(&unnormalizedCnt).Error
 		if unnormalizedCnt > 0 {
 			out.NormalizeStale = true
 			out.NormalizeStaleReasons = append(out.NormalizeStaleReasons, fmt.Sprintf("存在 %d 个已采集待清洗文件", unnormalizedCnt))
 		}
-	}
-	if snap != nil && out.Stage2.TotalFiles > 0 {
-		var mismatchNormCnt int64
-		_ = db.WithContext(ctx).Model(&models.ProtoFile{}).
-			Where("is_deleted = false AND normalizer_version <> '' AND normalizer_version NOT LIKE ?", "%"+snap.ConfigSHA256[:minInt(12, len(snap.ConfigSHA256))]+"%").
-			Count(&mismatchNormCnt).Error
-		if mismatchNormCnt > 0 && !out.NormalizeStale {
-			out.NormalizeStale = true
-			out.NormalizeStaleReasons = append(out.NormalizeStaleReasons, "规则版本与部分文件清洗版本不一致，建议免网络重洗")
+
+		if snap != nil && out.Stage2.TotalFiles > 0 {
+			expectedByRepoID := make(map[uint64]string, len(activeRepos))
+			for _, r := range activeRepos {
+				expectedByRepoID[r.ID] = ExpectedRepoNormalizerVersion(r, &snap.Doc)
+			}
+			type repoNormCount struct {
+				GitRepoID         uint64
+				NormalizerVersion string
+				Cnt               int64
+			}
+			var normRows []repoNormCount
+			_ = db.WithContext(ctx).Model(&models.ProtoFile{}).
+				Select("git_repo_id, normalizer_version, COUNT(*) AS cnt").
+				Where("is_deleted = false AND git_repo_id IN ? AND pipeline_status <> ?", activeRepoIDs, models.ProtoPipelineCollected).
+				Group("git_repo_id, normalizer_version").
+				Scan(&normRows).Error
+			var mismatchNormCnt int64
+			for _, row := range normRows {
+				if row.NormalizerVersion != expectedByRepoID[row.GitRepoID] {
+					mismatchNormCnt += row.Cnt
+				}
+			}
+			if mismatchNormCnt > 0 {
+				out.NormalizeStale = true
+				out.NormalizeStaleReasons = append(out.NormalizeStaleReasons, fmt.Sprintf("规则版本与 %d 个文件的清洗版本不一致，建议免网络重洗", mismatchNormCnt))
+			}
 		}
 	}
 
@@ -595,11 +623,4 @@ func jsonUnmarshalSafe(raw []byte, dst any) error {
 		return nil
 	}
 	return jsonUnmarshal(raw, dst)
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

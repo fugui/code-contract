@@ -1558,7 +1558,7 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 	}
 
 	// 将协调结果、R4 新收割基座及 R7 修复写回 DB
-	if err := persistPoolReconcileOutput(ctx, db, out, opts.BaseIndex); err != nil {
+	if err := persistPoolReconcileOutputWithGov(ctx, db, out, opts.BaseIndex, opts.GovernanceConfig); err != nil {
 		return nil, nil, failPoolRun(ctx, db, &run, startedAt, err)
 	}
 
@@ -1619,12 +1619,17 @@ func failPoolRun(ctx context.Context, db *gorm.DB, run *models.ProtoPoolReconcil
 	return cause
 }
 
-func persistPoolReconcileOutput(ctx context.Context, db *gorm.DB, out *PoolReconcileOutput, _ *SharedBaseMemoryIndex) error {
+func persistPoolReconcileOutput(ctx context.Context, db *gorm.DB, out *PoolReconcileOutput, baseIdx *SharedBaseMemoryIndex) error {
+	return persistPoolReconcileOutputWithGov(ctx, db, out, baseIdx, nil)
+}
+
+func persistPoolReconcileOutputWithGov(ctx context.Context, db *gorm.DB, out *PoolReconcileOutput, _ *SharedBaseMemoryIndex, govDoc *GovernanceConfigDoc) error {
 	if out == nil {
 		return nil
 	}
 	var sysRepo *models.GitRepo
 	var sysBundle *models.GitProtoBundle
+	sysNormVer := ruleNormalizerBaseVersion
 	needSysRepo := false
 	for _, st := range out.Files {
 		if st.ProtoFileID == 0 && st.IsHarvestedBase {
@@ -1637,6 +1642,11 @@ func persistPoolReconcileOutput(ctx context.Context, db *gorm.DB, out *PoolRecon
 		sysRepo, sysBundle, err = EnsureSystemSharedBaseRepoAndBundle(ctx, db)
 		if err != nil {
 			return err
+		}
+		if sysRepo != nil {
+			if v := ExpectedRepoNormalizerVersion(*sysRepo, govDoc); v != "" {
+				sysNormVer = v
+			}
 		}
 	}
 
@@ -1884,7 +1894,7 @@ func persistPoolReconcileOutput(ctx context.Context, db *gorm.DB, out *PoolRecon
 						CleanRelPath:      st.CleanRelPath,
 						PackageName:       st.PackageName,
 						RawBlobSHA:        st.RawBlobSHA,
-						NormalizerVersion: ruleNormalizerBaseVersion,
+						NormalizerVersion: sysNormVer,
 						PipelineStatus:    st.PipelineStatus,
 						QuarantineStage:   st.QuarantineStage,
 						StatusReason:      st.StatusReason,

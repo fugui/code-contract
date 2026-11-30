@@ -368,13 +368,6 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 	}
 
 	targetIDs := append([]uint64(nil), req.RepoIDs...)
-	if len(targetIDs) == 0 && len(affectedRepos) > 0 {
-		for _, r := range affectedRepos {
-			if r.SyncEnabled {
-				targetIDs = append(targetIDs, r.ID)
-			}
-		}
-	}
 	if len(targetIDs) == 0 {
 		_ = models.DB.WithContext(c.Request.Context()).Model(&models.GitRepo{}).
 			Where("sync_enabled = true AND proto_status = ?", models.GitRepoProtoStatusHasProto).

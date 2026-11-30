@@ -1005,6 +1005,12 @@ func BuildEffectiveRepoAuxJSON(repo models.GitRepo, globalCfg *GovernanceConfigD
 	return raw
 }
 
+// ExpectedRepoNormalizerVersion 计算给定仓库在当前全局治理配置下的期望 normalizer_version，
+// 与 Stage B 采集及免网络重洗落库的 EffectiveNormalizerVersion 保持严格同源。
+func ExpectedRepoNormalizerVersion(repo models.GitRepo, globalCfg *GovernanceConfigDoc) string {
+	return EffectiveNormalizerVersion(NewRuleBasedNormalizer(globalCfg), BuildEffectiveRepoAuxJSON(repo, globalCfg))
+}
+
 // LoadActiveGovernanceConfig 读取当前生效的 proto-governance/v1 配置；若尚未保存过则返回内置默认配置。
 func LoadActiveGovernanceConfig(ctx context.Context, db *gorm.DB) (*GovernanceConfigSnapshot, error) {
 	doc := DefaultGovernanceConfig()
