@@ -19,6 +19,11 @@ import (
 // SSEEvent SSE 事件载荷（向后兼容别名）
 type SSEEvent = hub.UserSSEEvent
 
+var (
+	sseKeepAliveInterval = 15 * time.Second
+	sseWriteTimeout      = 15 * time.Second
+)
+
 // SSEBroker 负责管理 SSE 订阅客户端（绑定 userID）与事件广播
 type SSEBroker struct {
 	db   *gorm.DB
@@ -269,6 +274,52 @@ func (b *SSEBroker) BroadcastReplayCompleted(
 	b.ensureCore().BroadcastReplayCompleted(taskID, lifecycleState, resultStatus, totalRequests, passedRequests, mockHitCount, mockMissCount)
 }
 
+type sseFlushErrorer interface {
+	FlushError() error
+}
+
+type sseResponseUnwrapper interface {
+	Unwrap() http.ResponseWriter
+}
+
+// flushSSEWriter 沿 Unwrap 链查找实现 FlushError() 的底层 Writer，以检测客户端断连或写超时。
+// gin.responseWriter 自身实现了 http.Flusher，若直接调用 ResponseController.Flush() 会在碰到
+// Flusher 时提前返回而不继续 Unwrap，因此这里显式向下解包调用 FlushError()。
+func flushSSEWriter(w http.ResponseWriter) error {
+	cur := w
+	for cur != nil {
+		if fe, ok := cur.(sseFlushErrorer); ok {
+			return fe.FlushError()
+		}
+		u, ok := cur.(sseResponseUnwrapper)
+		if !ok {
+			break
+		}
+		cur = u.Unwrap()
+	}
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	return nil
+}
+
+// writeAndFlushSSE 为单次 SSE 帧写入设置短时写截止并在完成后清零，
+// 既避免 http.Server.WriteTimeout 在 120s 处强杀长连接，又可快速感知半开或阻塞连接。
+func writeAndFlushSSE(c *gin.Context, rc *http.ResponseController, payload string) error {
+	if sseWriteTimeout > 0 {
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+		defer func() {
+			_ = rc.SetWriteDeadline(time.Time{})
+		}()
+	}
+	if payload != "" {
+		if _, err := c.Writer.WriteString(payload); err != nil {
+			return err
+		}
+	}
+	return flushSSEWriter(c.Writer)
+}
+
 // HandleEventsSSE SSE 实时事件流入口 (GET /api/events)
 func HandleEventsSSE(c *gin.Context) {
 	broker := GetGlobalSSEBroker()
@@ -326,19 +377,26 @@ func HandleEventsSSE(c *gin.Context) {
 		}
 	}
 
+	rc := http.NewResponseController(c.Writer)
+	// 清除 http.Server.WriteTimeout（默认 120s）给连接设置的全局写截止时间
+	_ = rc.SetWriteDeadline(time.Time{})
+
 	// 开启 SSE 响应头
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.WriteHeader(http.StatusOK)
-	c.Writer.Flush()
+	c.Writer.WriteHeaderNow()
+	if err := writeAndFlushSSE(c, rc, ""); err != nil {
+		return
+	}
 
 	// 严格将当前连接绑定至认证用户 userID，保障 notification.created 仅定向投递本人
 	subID, eventCh := broker.SubscribeForUser(userID)
 	defer broker.Unsubscribe(subID)
 
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(sseKeepAliveInterval)
 	defer ticker.Stop()
 
 	for {
@@ -346,10 +404,9 @@ func HandleEventsSSE(c *gin.Context) {
 		case <-c.Request.Context().Done():
 			return
 		case <-ticker.C:
-			if _, keepAliveErr := fmt.Fprint(c.Writer, ": keep-alive\n\n"); keepAliveErr != nil {
+			if keepAliveErr := writeAndFlushSSE(c, rc, ": keep-alive\n\n"); keepAliveErr != nil {
 				return
 			}
-			c.Writer.Flush()
 		case evt, ok := <-eventCh:
 			if !ok {
 				return
@@ -365,11 +422,10 @@ func HandleEventsSSE(c *gin.Context) {
 			if err != nil {
 				continue
 			}
-			_, writeErr := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", evt.Event, string(dataBytes))
-			if writeErr != nil {
+			frame := fmt.Sprintf("event: %s\ndata: %s\n\n", evt.Event, string(dataBytes))
+			if writeErr := writeAndFlushSSE(c, rc, frame); writeErr != nil {
 				return
 			}
-			c.Writer.Flush()
 		}
 	}
 }
