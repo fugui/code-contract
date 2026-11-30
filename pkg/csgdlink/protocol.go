@@ -69,13 +69,25 @@ const (
 
 // CSG wire payload sizes.
 const (
-	ServiceName32Len = 32
-	ServiceNameLen   = 64
-	ServiceAddrLen   = 128
-	ServiceInstLen   = 248
-	PubPayloadLen    = 256
-	SubPayloadLen    = 80
-	UnsubPayloadLen  = 72
+	ServiceName32Len   = 32
+	ServiceNameLen     = 64
+	ServiceAddrLen     = 128
+	ServiceInstLen     = 248
+	PubPayloadLen      = 256
+	SubPayloadLen      = 80
+	UnsubPayloadLen    = 72
+	GetBindAddrReqLen  = 8  // CSG_GET_BIND_ADDR_MSG_S: aucReserved[8]
+	GetBindAddrAckLen  = 40 // CSG_GET_BIND_ADDR_ACK_MSG_S (format L): uiRst + reserved + CROS_BIND_ADDR_S
+	BindAckLenShort    = 8  // Deployed-generation (format S) GET_BIND_ADDR_ACK: usPort BE @0 + 6 zero bytes
+	FreeBindAddrReqLen = 8  // CSG_FREE_BIND_ADDR_MSG_S: usPort BE @0 + aucReserved[6]
+	FreeBindAddrAckLen = 8  // CSG_FREE_BIND_ADDR_ACK_MSG_S: uiRst BE @0 + aucReserved[4]
+)
+
+// CSG bind-addr protocol & socket family constants (cros_base.h:75,78; cros_typedef.h:340).
+const (
+	BindProtocolTCP  uint32 = 1
+	BindProtocolMesh uint32 = 4
+	SockFamilyAFNET  uint8  = 0
 )
 
 var (
@@ -224,6 +236,38 @@ func CString(b []byte) string {
 		return string(b[:idx])
 	}
 	return string(b)
+}
+
+// EncodeGetBindAddrAck builds the 40-byte (format L) GET_BIND_ADDR_ACK body.
+// Layout (4-byte aligned C struct CSG_GET_BIND_ADDR_ACK_MSG_S):
+//
+//	0..3: uiRst BE, 4..7: reserved, 8..11: enProtocol BE, 12..15: uiReserved,
+//	16..17: usSvrInstId BE (0), 18..19: usPort BE, 20: ucFamily,
+//	21..23: alignment padding, 24..27: unAddr.uiIpv4 (a.b.c.d), 28..39: union tail.
+func EncodeGetBindAddrAck(rst uint32, protocol uint32, port uint16, family uint8, ip [4]byte) []byte {
+	b := make([]byte, GetBindAddrAckLen)
+	binary.BigEndian.PutUint32(b[0:4], rst)
+	binary.BigEndian.PutUint32(b[8:12], protocol)
+	binary.BigEndian.PutUint16(b[18:20], port)
+	b[20] = family
+	copy(b[24:28], ip[:])
+	return b
+}
+
+// EncodeGetBindAddrAckShort builds the 8-byte (format S, deployed-generation)
+// GET_BIND_ADDR_ACK body: usPort big-endian @0, 6 zero bytes. Port 0 indicates failure.
+func EncodeGetBindAddrAckShort(port uint16) []byte {
+	b := make([]byte, BindAckLenShort)
+	binary.BigEndian.PutUint16(b[0:2], port)
+	return b
+}
+
+// DecodeFreeBindAddrReq extracts the host-order port from an 8-byte FREE_BIND_ADDR body.
+func DecodeFreeBindAddrReq(body []byte) (uint16, error) {
+	if len(body) != FreeBindAddrReqLen {
+		return 0, fmt.Errorf("csgdlink: invalid FREE_BIND_ADDR body len %d, want %d", len(body), FreeBindAddrReqLen)
+	}
+	return binary.BigEndian.Uint16(body[0:2]), nil
 }
 
 // SubTypeName returns a stable human-readable name for known dlink subtypes.

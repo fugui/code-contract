@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) TDD 工程实施路线图与质量门禁
 
 - **文档编号**：`01-roadmap.md`
-- **文档版本**：v1.24.0
-- **更新日期**：2026-11-29
+- **文档版本**：v1.25.0
+- **更新日期**：2026-11-30
 - **归属阶段**：阶段三/四：TDD 实施路线图与全局门禁 (`04-tasks`)
-- **状态**：M1~M50 已全部交付 (`✅ 已交付`，含 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md) `M50` 业务术语正名与全仓干净切换)
+- **状态**：M1~M51 已全部交付 (`✅ 已交付`，含 [`ADR-21` v2.3.0](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) `M51` `MockCSGServer` 端口分配与 `MOCK_SERVER` 服务发布回放闭环)
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.15.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.14.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.19.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.14.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.25.0`** | **2026-11-30** | **Engineering Team** | **新增里程碑 `M51`（[`53-m51-csgmock-bind-addr-and-replay-closure.md`](./53-m51-csgmock-bind-addr-and-replay-closure.md)）**：依据 [`ADR-21` v2.3.0](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) 补齐 `MockCSGServer` 的 `GET_BIND_ADDR` (40B Format L / 8B Format S) 与 `FREE_BIND_ADDR` 端口分配、断连回收，打通 `MOCK_SERVER` 模式下 SUT 动态 `PUB` 入站寻址回放闭环，并补齐 `demo/cmd/csgserver` 命令行参数 |
 | **`v1.24.0`** | **2026-11-29** | **Architecture Team** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md) 全量交付里程碑 `M50`（状态 `✅ 已交付`）**：全仓落地 `RpcRecord`（`contract_rpc_records`）、`CallChain`（`/call-chains`）、`RPC_OBSERVED`、`rpc_record.preview`/`persisted` 等业务术语正名与干净切换，完成本地库清库重建，新增作战卡 [`52-m50-rpc-record-and-call-chain-terminology.md`](./52-m50-rpc-record-and-call-chain-terminology.md) 并通过 §6.3 五道验收门禁 |
 | **`v1.23.0`** | **`2026-11-29`** | **Engineering Team** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 全量交付 `M47 ~ M49`（`F-56`~`F-58`、`SC-35`~`SC-37`，状态 `✅ 已交付`）**：`M47`（五线菜单校准 + `/discovery` 空态引导 + `CI_GATE` 可见性 + 黄金服务过滤/多样本切换）、`M48`（破坏性变更七态异步 MR 归因 + 契约库/目录 `O(1)` 黄金覆盖率 + 大盘终态与零评估显性化）、`M49`（表 #44 `contract_ci_gate_runs` + 重启对账 + `/ci-gates` 控制台 + `/replay?task_id=` 穿透），同步 §4.1 物理表总数至 `44` 张核心业务表 + `contract_settings` = `45` 张表 |
 | **`v1.22.0`** | **`2026-11-28`** | **Engineering Team** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 新增里程碑 `M46`（`F-55`、`SC-34`，状态 `✅ 已交付`）**：规划 Phase 1（P0 阻断：Agent `Items`/`MockEvents` 结构化结果 + Server Fail-Closed 无自降级 + `RediffTask` 异常保留与规则合并 + `SSEBroker` 推送 + 单包抽屉迁移 `arch_process_id` + 探针 `409` 包裹）、Phase 2（P1 契约/体验：`ReplayTask`/`ReplayItem` 派生字段 + 前端报告/断言/时间线/任务创建器解耦 + `/discovery` 跳链参数闭环）与 Phase 3（P2 健壮性与 `demo/` E2E：`MsgTypeRspSeg` 多分片 + 单条超时隔离重连 + `IsProcessArmed` `409 PROCESS_NOT_ARMED` 守卫 + 真实双向进程 E2E 闭环） |
@@ -132,6 +133,8 @@ flowchart LR
     M49["M49 (ADR-32 P2): CI 门禁台账与 /ci-gates 双闸门控制台<br/>(contract_ci_gate_runs + 重启对账 + /ci-gates + task_id穿透)"]
     M49 ==> M50
     M50["M50 (ADR-33): 业务术语正名与全仓干净切换<br/>(contract_rpc_records + CallChain + /call-chains + 五道归零门禁)"]
+    M50 ==> M51
+    M51["M51 (ADR-21 v2.3): MockCSGServer 端口分配与 MOCK_SERVER 回放闭环<br/>(GET/FREE_BIND_ADDR + Format L/S + 动态 PUB 寻址 + demo 参数)"]
 ```
 
 | 里程碑 | 状态 | 作战卡文档 | 核心职责与交付边界 | 准出质量门禁 (Exit Gate) |
@@ -187,6 +190,7 @@ flowchart LR
 | **M48** | ✅ 已交付 | [`50-m48-breaking-mr-attribution-and-golden-nourishment.md`](./50-m48-breaking-mr-attribution-and-golden-nourishment.md) | **破坏性变更七态异步 MR 溯源、黄金覆盖率反向滋养与大盘零评估校准**（`ADR-32 Phase 2`, `F-57`, `SC-36`）：`BreakingChangeEvent` 事务内抄录 SHA + 事务后钩子异步驱动共享 Git 缓存七态归因（兼容 Squash 与 Merge Commit）+ `reattribute` API + `BusinessTableNames()` 补全；`/proto-docs` 与 `/proto-catalog` 常数 `<=2` SQL 零 `bytea` 覆盖率聚合与 `UNPROTECTED_CLAIMED` 筛选；大盘终态过滤与零评估显性化 | `breaking_attribution_test`（Squash/Merge/Rollback/多MR/容错）、`protodoc_test`/`catalog_test` `O(1)` 零 `bytea` 断言、`dashboard_handler_test` & `TEST_DB_DSN=... make test` + `make lint` 全绿 |
 | **M49** | ✅ 已交付 | [`51-m49-dual-gate-ci-console-and-e2e.md`](./51-m49-dual-gate-ci-console-and-e2e.md) | **双闸门台账 `contract_ci_gate_runs`、`/ci-gates` 控制台与 ADR-32 归档**（`ADR-32 Phase 3`, `F-58`, `SC-37`）：新增表 #44 `CIGateRun`（9 态含 `RUNNING` 与全前置拦截态）、`EvaluateGate` 全出口落库（HTTP 响应零变更）与主控重启对账；`GET /api/ci-gate-runs*` Anti-IDOR；「开发合规」增设 `/ci-gates`（6 组 15 项）并穿透 `/replay?task_id=`；归档文档与全量构建 | `ci_gate_run_handler_test`、`gate_evaluate_test`、`MenuAndLegacyRoutes`、`CIGatesWorkbenchPage`、`TEST_DB_DSN=... make test`、`make lint`、`make build && make clean` 全绿 |
 | **M50** | ✅ 已交付 | [`52-m50-rpc-record-and-call-chain-terminology.md`](./52-m50-rpc-record-and-call-chain-terminology.md) | **业务术语正名与全仓干净切换**（`ADR-33`，不新增 `F-xx` 编号）：数据库/模型/API/SSE/前端路由与符号全量正名为 `RpcRecord`（`contract_rpc_records`）、`CallChain`（`/call-chains`）、`RPC_OBSERVED`、`rpc_record.preview`/`persisted`；移除过时路由重定向；同步活跃 SDD 文档、增补历史 ADR 提示并完成本地库清库重建 | `ADR-33 §6.3` 门禁 1~5（4 道残留归零检视 + `TEST_DB_DSN=... make test` + `make lint` + `make build && make clean` 全绿） |
+| **M51** | ✅ 已交付 | [`53-m51-csgmock-bind-addr-and-replay-closure.md`](./53-m51-csgmock-bind-addr-and-replay-closure.md) | **`MockCSGServer` 端口分配 (`GET_BIND_ADDR` / `FREE_BIND_ADDR`) 与 `MOCK_SERVER` 服务发布回放闭环**（`ADR-21 v2.3`, `F-34`）：补齐 40B Format L / 8B Format S 可选应答、优先录制端口 + `[10000, 29999]` 全局顺序游标分配与断连即时回收；全链路透传 `BindAddr*` 参数并打通 SUT `PUB` 动态入站寻址闭环；`demo/cmd/csgserver` 新增参数与 E2E 闭环 | `pkg/{csgdlink,csgmock}`、`internal/agent/{csg,server}`、`pkg/replay`、`cmd/agent`、`demo` `-race -count=1` + `make test` + `make lint` + `make build && make clean` 全绿 |
 
 ---
 

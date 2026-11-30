@@ -252,6 +252,10 @@ type ExecuteReplayReq struct {
 	CSGAddr             string                          `json:"csg_addr,omitempty"`
 	CSGSnapshots        []CSGSnapshotRecord             `json:"csg_snapshots,omitempty"`
 	TargetServices      []string                        `json:"target_services,omitempty"`
+	BindAddrBegin       uint16                          `json:"bind_addr_begin,omitempty"`
+	BindAddrEnd         uint16                          `json:"bind_addr_end,omitempty"`
+	BindAddrIP          string                          `json:"bind_addr_ip,omitempty"`
+	BindAckFormat       string                          `json:"bind_ack_format,omitempty"`
 	IngressItems        []ReplayIngressItem             `json:"ingress_items,omitempty"`
 	ScopedEgressMocks   map[uint64][]MockRuleDownstream `json:"scoped_egress_mocks,omitempty"`
 	GlobalFallbackMocks []MockRuleDownstream            `json:"global_fallback_mocks,omitempty"`

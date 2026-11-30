@@ -3,6 +3,7 @@ package csgdlink_test
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"os"
 	"testing"
@@ -210,5 +211,42 @@ func TestResolveServiceTCP_Validation(t *testing.T) {
 	}
 	if _, err := csgdlink.ResolveServiceTCP("127.0.0.1:31806", "", time.Second); err == nil {
 		t.Fatal("expected error for empty serviceName")
+	}
+}
+
+func TestBindAddrWireCodecs(t *testing.T) {
+	ackLong := csgdlink.EncodeGetBindAddrAck(0, csgdlink.BindProtocolTCP, 16000, csgdlink.SockFamilyAFNET, [4]byte{192, 4, 4, 48})
+	if len(ackLong) != csgdlink.GetBindAddrAckLen {
+		t.Fatalf("len(ackLong) = %d, want %d", len(ackLong), csgdlink.GetBindAddrAckLen)
+	}
+	wantLongHex := "0000000000000000000000010000000000003e8000000000c0040430000000000000000000000000"
+	if got := fmt.Sprintf("%x", ackLong); got != wantLongHex {
+		t.Fatalf("format L hex mismatch:\n got: %s\nwant: %s", got, wantLongHex)
+	}
+
+	ackFail := csgdlink.EncodeGetBindAddrAck(1, 0, 0, 0, [4]byte{})
+	if binary.BigEndian.Uint32(ackFail[0:4]) != 1 {
+		t.Fatalf("expected failure uiRst=1")
+	}
+	for i := 4; i < len(ackFail); i++ {
+		if ackFail[i] != 0 {
+			t.Fatalf("expected zero tail byte at offset %d, got %d", i, ackFail[i])
+		}
+	}
+
+	ackShort := csgdlink.EncodeGetBindAddrAckShort(16000)
+	if len(ackShort) != csgdlink.BindAckLenShort {
+		t.Fatalf("len(ackShort) = %d, want %d", len(ackShort), csgdlink.BindAckLenShort)
+	}
+	if got := fmt.Sprintf("%x", ackShort); got != "3e80000000000000" {
+		t.Fatalf("format S hex mismatch: got %s", got)
+	}
+
+	port, err := csgdlink.DecodeFreeBindAddrReq([]byte{0x3e, 0x80, 0, 0, 0, 0, 0, 0})
+	if err != nil || port != 16000 {
+		t.Fatalf("DecodeFreeBindAddrReq = (%d, %v), want (16000, nil)", port, err)
+	}
+	if _, err := csgdlink.DecodeFreeBindAddrReq([]byte{0x3e, 0x80}); err == nil {
+		t.Fatal("expected error for short FREE_BIND_ADDR body")
 	}
 }

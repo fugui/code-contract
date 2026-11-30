@@ -26,17 +26,24 @@ var (
 	ErrServiceAlreadyPublished = errors.New("目标 CSG 服务已在线注册，拒绝 PUB_STUB 抢占发布")
 	// ErrDataPlaneMeshUnsupported maps to HTTP 422 when data plane requires pure dophi_mesh.
 	ErrDataPlaneMeshUnsupported = errors.New("目标服务仅支持 dophi_mesh:// 传输协议，当前数据面重放仅支持 TCP")
+	// ErrInvalidBindConfig maps to HTTP 400 when MockCSGServer bind-addr options are invalid.
+	ErrInvalidBindConfig = errors.New("MockCSGServer 端口分配配置非法")
 )
 
 // SimPrepareInput configures CSG control-plane simulation for a replay execution.
 type SimPrepareInput struct {
-	Strategy       agentproto.CSGReplayStrategy
-	CSGAddr        string
-	MockDataPort   uint16
-	ListenPort     uint16
-	TargetServices []string
-	Snapshots      []agentproto.CSGSnapshotRecord
-	Timeout        time.Duration
+	Strategy        agentproto.CSGReplayStrategy
+	CSGAddr         string
+	MockDataPort    uint16
+	ListenPort      uint16
+	TargetServices  []string
+	IngressServices []string
+	Snapshots       []agentproto.CSGSnapshotRecord
+	BindAddrBegin   uint16
+	BindAddrEnd     uint16
+	BindAddrIP      string
+	BindAckFormat   string
+	Timeout         time.Duration
 }
 
 // SimPrepareOutput exposes side effects needed by ReplayExecutor and EgressProxy.
@@ -55,27 +62,30 @@ type publishedStub struct {
 // (PASSTHROUGH / CLIENT_INJECT / PUB_STUB / MOCK_SERVER) and guarantees idempotent
 // cleanup across all 5 Agent exit paths.
 type SimController struct {
-	mu           sync.Mutex
-	strategy     agentproto.CSGReplayStrategy
-	csgAddr      string
-	timeout      time.Duration
-	prepared     bool
-	cleaned      bool
-	stubClient   *csgdlink.Client
-	activeStubs  []publishedStub
-	mockCSG      *csgmock.MockCSGServer
-	subSet       map[string]struct{}
-	meshOnlySvcs []string
-	resolutions  []agentproto.CSGResolution
-	unpubSvcs    []string
-	errCode      string
-	errMsg       string
+	mu                  sync.Mutex
+	strategy            agentproto.CSGReplayStrategy
+	csgAddr             string
+	timeout             time.Duration
+	prepared            bool
+	cleaned             bool
+	stubClient          *csgdlink.Client
+	activeStubs         []publishedStub
+	mockCSG             *csgmock.MockCSGServer
+	subSet              map[string]struct{}
+	pubSet              map[string]struct{}
+	publishedTargetAddr string
+	meshOnlySvcs        []string
+	resolutions         []agentproto.CSGResolution
+	unpubSvcs           []string
+	errCode             string
+	errMsg              string
 }
 
 // NewSimController constructs a fresh simulation lifecycle controller.
 func NewSimController() *SimController {
 	return &SimController{
 		subSet: make(map[string]struct{}),
+		pubSet: make(map[string]struct{}),
 	}
 }
 
@@ -279,6 +289,33 @@ func (c *SimController) prepareMockServerLocked(_ context.Context, in SimPrepare
 	mock := csgmock.NewMockCSGServer("127.0.0.1:0")
 	mock.EnableMeshToTCPRewrite(true)
 
+	hasExplicitRange := in.BindAddrBegin > 0 || in.BindAddrEnd > 0
+	effBegin, effEnd := csgmock.DefaultBindAddrBegin, csgmock.DefaultBindAddrEnd
+	if hasExplicitRange {
+		if in.BindAddrBegin > 0 {
+			effBegin = in.BindAddrBegin
+		}
+		if in.BindAddrEnd > 0 {
+			effEnd = in.BindAddrEnd
+		}
+		if err := mock.SetBindAddrRange(effBegin, effEnd); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidBindConfig, err)
+		}
+	}
+	if strings.TrimSpace(in.BindAddrIP) != "" {
+		if err := mock.SetBindAddrIP(in.BindAddrIP); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidBindConfig, err)
+		}
+	}
+	if strings.TrimSpace(in.BindAckFormat) != "" {
+		if err := mock.SetBindAckFormat(in.BindAckFormat); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidBindConfig, err)
+		}
+	}
+	if in.ListenPort > 0 && (!hasExplicitRange || (in.ListenPort >= effBegin && in.ListenPort <= effEnd)) {
+		mock.SetPreferredBindPort(in.ListenPort)
+	}
+
 	mock.SetSubObservedHook(func(_ uint32, serviceName string) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -288,6 +325,42 @@ func (c *SimController) prepareMockServerLocked(_ context.Context, in SimPrepare
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.meshOnlySvcs = appendUniqueString(c.meshOnlySvcs, serviceName)
+	})
+	ingressSet := make(map[string]struct{}, len(in.IngressServices))
+	for _, svc := range in.IngressServices {
+		if t := strings.TrimSpace(svc); t != "" {
+			ingressSet[t] = struct{}{}
+			ingressSet[csgmock.NormalizeServiceName(t)] = struct{}{}
+		}
+	}
+	mock.SetPubObservedHook(func(inst csgdlink.Instance) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if inst.Name64 != "" {
+			c.pubSet[inst.Name64] = struct{}{}
+		}
+		effective := csgdlink.RewriteMeshAddrToTCP(inst.Addr)
+		hp, ok := csgdlink.ParseTCPTarget(effective)
+		if !ok || hp == "" {
+			return
+		}
+		matchesIngress := false
+		if len(ingressSet) > 0 {
+			_, exact := ingressSet[inst.Name64]
+			_, norm := ingressSet[csgmock.NormalizeServiceName(inst.Name64)]
+			matchesIngress = exact || norm
+		}
+		if matchesIngress || (len(ingressSet) == 0 && c.publishedTargetAddr == "") {
+			c.publishedTargetAddr = hp
+			c.upsertResolutionLocked(agentproto.CSGResolution{
+				ServiceName:   inst.Name64,
+				Strategy:      string(agentproto.CSGStrategyMockServer),
+				OriginalAddr:  inst.Addr,
+				EffectiveAddr: hp,
+				MeshRewritten: effective != inst.Addr,
+				Note:          "SUT 动态 PUB 更新入站重放目标",
+			})
+		}
 	})
 
 	seeded := make(map[string]struct{})
@@ -375,6 +448,23 @@ func (c *SimController) Cleanup() error {
 	return firstErr
 }
 
+// ResolveTargetDialAddr returns the latest SUT ingress ip:port observed via PUB in MOCK_SERVER mode.
+func (c *SimController) ResolveTargetDialAddr() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.publishedTargetAddr
+}
+
+func (c *SimController) upsertResolutionLocked(res agentproto.CSGResolution) {
+	for i := range c.resolutions {
+		if c.resolutions[i].ServiceName == res.ServiceName && c.resolutions[i].Note == res.Note {
+			c.resolutions[i] = res
+			return
+		}
+	}
+	c.resolutions = append(c.resolutions, res)
+}
+
 // Report returns the immutable CSGSandboxReport reflecting observed sandbox subscriptions and cleanup status.
 func (c *SimController) Report() *agentproto.CSGSandboxReport {
 	c.mu.Lock()
@@ -396,6 +486,7 @@ func (c *SimController) buildReportLocked() *agentproto.CSGSandboxReport {
 	if c.mockCSG != nil {
 		rep.MockCSGAddr = c.mockCSG.Addr()
 		rep.MeshRewrites = c.mockCSG.MeshRewriteCount()
+		rep.AllocatedBindPorts = c.mockCSG.AllocatedBindPorts()
 	}
 	if len(c.subSet) > 0 {
 		subs := make([]string, 0, len(c.subSet))
@@ -404,6 +495,14 @@ func (c *SimController) buildReportLocked() *agentproto.CSGSandboxReport {
 		}
 		sort.Strings(subs)
 		rep.SandboxSubscribedSvcs = subs
+	}
+	if len(c.pubSet) > 0 {
+		pubs := make([]string, 0, len(c.pubSet))
+		for s := range c.pubSet {
+			pubs = append(pubs, s)
+		}
+		sort.Strings(pubs)
+		rep.SandboxPublishedSvcs = pubs
 	}
 	return rep
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ type ReplayExecutor struct {
 	mockListener net.Listener
 	mockPort     uint16
 	dialAddr     string
+	dialResolver func() string
 }
 
 // NewReplayExecutor 创建重放执行器
@@ -47,6 +49,13 @@ func (e *ReplayExecutor) SetTargetDialOverride(addr string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.dialAddr = addr
+}
+
+// SetTargetDialResolver 设置动态入站重放目标地址解析器 (如 MOCK_SERVER 观测到 SUT PUB 后实时更新的 ip:port)
+func (e *ReplayExecutor) SetTargetDialResolver(fn func() string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dialResolver = fn
 }
 
 // EnsureMockListener 在重放启动前预绑定本地 MockServer 监听端口供 CSG PUB_STUB 注册使用
@@ -232,17 +241,71 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 		}
 	}
 
-	targetAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(req.ProcessSpec.ListenPort)))
 	e.mu.Lock()
 	overrideAddr := e.dialAddr
+	dialResolver := e.dialResolver
 	e.mu.Unlock()
-	if overrideAddr != "" {
-		targetAddr = overrideAddr
+
+	resolveTargetAddr := func() string {
+		if dialResolver != nil {
+			if addr := strings.TrimSpace(dialResolver()); addr != "" {
+				return addr
+			}
+		}
+		if overrideAddr != "" {
+			return overrideAddr
+		}
+		if req.ProcessSpec.ListenPort > 0 {
+			return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(req.ProcessSpec.ListenPort)))
+		}
+		return ""
+	}
+	waitResolvedAddr := func(budget time.Duration, exclude string) string {
+		if dialResolver == nil || budget <= 0 {
+			return ""
+		}
+		deadline := time.NewTimer(budget)
+		defer deadline.Stop()
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if addr := strings.TrimSpace(dialResolver()); addr != "" && addr != exclude {
+				return addr
+			}
+			select {
+			case <-taskCtx.Done():
+				return ""
+			case <-deadline.C:
+				return ""
+			case <-ticker.C:
+			}
+		}
 	}
 	dialer := net.Dialer{Timeout: 3 * time.Second}
 
 	dialAndSendMng := func() (net.Conn, *crosrpc.StreamFramer, error) {
+		targetAddr := resolveTargetAddr()
+		if targetAddr == "" && dialResolver != nil {
+			budget := timeout
+			if budget > 3*time.Second {
+				budget = 3 * time.Second
+			}
+			targetAddr = waitResolvedAddr(budget, "")
+		}
+		if targetAddr == "" {
+			return nil, nil, fmt.Errorf("连接目标进程地址失败: 未指定监听端口且 MOCK_SERVER 尚未观测到 SUT PUB 发布")
+		}
 		conn, dErr := dialer.DialContext(taskCtx, "tcp", targetAddr)
+		if dErr != nil && dialResolver != nil && strings.TrimSpace(dialResolver()) == "" {
+			budget := timeout
+			if budget > 1500*time.Millisecond {
+				budget = 1500 * time.Millisecond
+			}
+			if dynAddr := waitResolvedAddr(budget, targetAddr); dynAddr != "" {
+				targetAddr = dynAddr
+				conn, dErr = dialer.DialContext(taskCtx, "tcp", targetAddr)
+			}
+		}
 		if dErr != nil {
 			return nil, nil, fmt.Errorf("连接目标进程地址 %s 失败: %w", targetAddr, dErr)
 		}

@@ -1,13 +1,13 @@
 # ADR-21：基于 `@csg-ver` 现网实证的 CSG 服务与依赖拓扑自动发现及多模式仿真测试架构
 
 - **文档编号**：`21-csg-aware-agent-service-discovery-and-replay-mock-adr.md`
-- **文档版本**：v2.2.0（基于 [`csg-ver`](../../../csg-ver/) 现网真机验证重构，与 [`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) / `pkg/crosrpc` 100% 协议对齐，并落地纯 Go `CrosMeshBackend` 128B HELLO + 40B 数据头闭环，彻底移除外部 C++ 探针）
-- **日期**：2026-11-23
-- **状态**：✅ 已采纳并演进 (Accepted — v2.2.0；其中 D4 蓝图导入与 D5 认领目录由 [`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) 演进取代)
+- **文档版本**：v2.3.0（基于 [`csg-ver`](../../../csg-ver/) 现网真机验证及 2026-11-30 两台现网 `DophiServer` 抓包实测修订：`GET_BIND_ADDR` 40B Format L / 8B Format S 与 `FREE_BIND_ADDR` 端口池分配、断连回收及 `MOCK_SERVER` 动态 PUB 入站寻址闭环已在 `M51` 落地）
+- **日期**：2026-11-30
+- **状态**：✅ 已采纳并演进 (Accepted — v2.3.0；其中 D4 蓝图导入与 D5 认领目录由 [`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) 演进取代)
 - **验证基线**：[`csg-ver/`](../../../csg-ver/)（含 [`docs/protocol.md`](../../../csg-ver/docs/protocol.md)、[`docs/rpcmonitor.md`](../../../csg-ver/docs/rpcmonitor.md)、`internal/{csgdlink,rpcmon,csgmock,server}`、`cmd/{rpcmonitor,csgmockserver,csgserver,csgclient}`，已在本地 E2E 与现网 `10.29.92.80:31806` 实测闭环；原型期 C++ 探针已被纯 Go `pkg/rpcmon.CrosMeshBackend` 全面取代）
 - **关联特性**：`F-02`（物理进程蓝图与模块服务契约）、`F-05`（实测调用拓扑还原与一致性验证）、`F-08`（进程树选择与就绪诊断）、`F-09` / `F-11`（Agent 采集与出站透明代理）、`F-12`（同构重放编排）、`F-13`（Agent 零 `.pb` 二进制 Mock 匹配与自愈）、`F-23`（主动发包调试）、`F-33`（CSG 现网服务与依赖双层自动发现及蓝图导入）、`F-34`（CSG 三模渐进式仿真测试架构）、`F-35`（纯 Go 可插拔传输驱动与 `dophi_mesh` 采集 ➔ TCP 重放闭环）
 - **关联设计**：[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md)、[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)
-- **关联任务卡**：[`29-m28-csg-service-discovery-and-multi-mode-simulation.md`](../04-tasks/29-m28-csg-service-discovery-and-multi-mode-simulation.md)、[`30-m29-pluggable-transport-and-mesh-uprobe-capture.md`](../04-tasks/30-m29-pluggable-transport-and-mesh-uprobe-capture.md)
+- **关联任务卡**：[`29-m28-csg-service-discovery-and-multi-mode-simulation.md`](../04-tasks/29-m28-csg-service-discovery-and-multi-mode-simulation.md)、[`30-m29-pluggable-transport-and-mesh-uprobe-capture.md`](../04-tasks/30-m29-pluggable-transport-and-mesh-uprobe-capture.md)、[`53-m51-csgmock-bind-addr-and-replay-closure.md`](../04-tasks/53-m51-csgmock-bind-addr-and-replay-closure.md)
 - **关联 ADR**：[`ADR-02`](./02-ebpf-hook-and-dual-subsystem-adr.md)、[`ADR-09`](./09-arch-process-ssot-and-ebpf-premount-standby-adr.md)、[`ADR-11`](./11-single-process-bidirectional-capture-and-recording-ux-adr.md)、[`ADR-16`](./16-multi-implementation-service-contract-adr.md)、[`ADR-22`](./22-pluggable-transport-driver-and-mesh-capture-adr.md)、[`ADR-23`](./23-dophi-mesh-uprobe-bypass-capture-adr.md)、[`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)
 
 ### 修订记录
@@ -18,6 +18,7 @@
 | v2.0.0 | 2026-11-18 | **基于 `@csg-ver` 现网验证推倒重构**：回归「**现网服务自动发现**」与「**现网服务仿真测试**」两大原始诉求，确立「`RPCMonitorService` 全量拓扑枚举 + `csgdlink.Sub` 精确端点富化」双层自动发现引擎，以及「`CLIENT_INJECT` + `PUB_STUB` + `MOCK_SERVER`」三模渐进式仿真测试架构 |
 | v2.1.0 | 2026-11-18 | **与 `01-cros-rpc-protocol-spec.md` (`pkg/crosrpc`) 全面协议对齐核验**：1. 新增 §3.6「控制面 `dlink` 与数据面 `CROS RPC` 双平面协议关系及字段级对齐矩阵」；2. **彻底清除 `@csg-ver` 中的两处临时演示协议**（剔除 `internal/hello` 的 4B 长度前缀帧与 `internal/rpcmon/transport.go` 的 12B `"RMON"` `0x524D4F4E` 私有帧），将 `pkg/rpcmon` 的 TCP 服务端/客户端统一建立在 **`pkg/crosrpc` 标准帧（`24B RPC_COMM_HEAD_S "CSE.TCP"\x01` + `256B V05 RPC_REQ_HEAD_S` / `200B V04 RPC_RSP_HEAD_S` + Protobuf Payload，按 `ascServiceName = "RPCMonitorService-RPCMonitorService"` 与 `ascOperation = "GetRpc*"` 分发）** 之上；3. `MockCSGServer.StartMonitor` 自动将 `RPCMonitorService-RPCMonitorService` 注册进自身 CSG 实例表，实现「`csgdlink.Sub` 发现地址 ➔ `pkg/crosrpc` 标准报文调用」的 100% 真实协议闭环。 |
 | **v2.2.0** | **2026-11-23** | **纯 Go `CrosMeshBackend` 闭环落地与外部 C++ 探针彻底移除（协同 `ADR-22 v2.0` & `ADR-23 v1.1`）**：1. 在 `pkg/rpcmon`（`mesh_protocol.go` & `mesh_transport.go`）中实现纯 Go `CrosMeshBackend`（**4 次 128B `MESH_SEC_HELLO_MSG_INFO_S` 握手 + 40B `MESH_MSG_DATA_HEAD_S` (`0x2019AAAA`) + CROS `ucProtocol=4`**，单连接复用 5 个 `GetRpc*` 接口，显式拦截 `sec_opt != 0` 加密与 `0x2019BBBB` 批量帧），Agent 经 `csgdlink.ResolveServiceInstances` 自动分流 `CROSTCP_RPCMON` 与 `CROSMESH_RPCMON`（支持 TCP➔Mesh 自动回退）；2. **彻底删除 `pkg/rpcmon/native.go`、`scripts/csg/{rpcmon_probe.cpp,build-native-probe.sh}`、`NATIVE_PROBE` 及 `--csg-probe-bin`/`--csg-probe-allowed-dirs`**，全栈实现 100% 纯 Go 单二进制、零外部子进程；3. 对齐 `ADR-22 v2.0` & `ADR-23 v1.1` 更新 D8、§5.4 与 §10（`dophi_mesh` 采集由 `builtin-drt-uprobe` 完成，重放由 `MOCK_SERVER` 改写 `dophi_mesh:// -> tcp://` 并原地归一化 `ucProtocol: 4 -> 1` 放行，仅 `CLIENT_INJECT` 目标在线纯 Mesh 无 TCP 监听时返 `422`）。 |
+| **v2.3.0** | **2026-11-30** | **基于两台现网 `DophiServer` 实测修订 `GET_BIND_ADDR` 规范与 `MOCK_SERVER` 服务发布方向回放闭环（`M51`）**：1. 更正原 §3.2/§5.4 关于 `GET_BIND_ADDR_ACK` 128B 长度的源码误估：实测与 vendor drop 存在两代不兼容线缆格式——**Format L（40B，默认）**与 **Format S（8B，现网部署代次 `usPort BE @0 + 6B 0`）**，其中 Format L 按 C 结构体 4B 对齐，IPv4 位于 `24..27`（`21..23` 为 3B 保留对齐位）；2. `pkg/csgmock.MockCSGServer` 补齐 `GET_BIND_ADDR (7)` / `FREE_BIND_ADDR (8)`：默认端口池 `[10000, 29999]` 全局顺序游标分配（不回退、池空复位）、断连即时回收、`FREE` 不存在端口亦返 `0`，并支持优先分配 `ProcessSpec.ListenPort`（不冲突且在范围约束内时）及可配置 Format L/S；3. `SimController` + `ReplayExecutor` 打通 `MOCK_SERVER` 下 SUT 动态 `GET_BIND_ADDR` → 监听 → `PUB` 后自动更新入站拨号目标的端到端回放闭环。 |
 
 ---
 
@@ -143,8 +144,8 @@ flowchart LR
 | | `UNPUB_SERVICE` | `4` | `1004` | 248B | 8B (`CSG_COMM_ACK_MSG_S`) | 【真机已验证】 |
 | | `UNSUB_SERVICE` | `5` | `1005` | 72B | 8B (`CSG_COMM_ACK_MSG_S`) | 【真机已验证】 |
 | | `SESSION_ID_GET` | `6` | `1006` | 80B | 8B (`CSG_SESSION_ID_ACK_MSG_S`) | 【源码】 |
-| | `GET_BIND_ADDR` | `7` | `1007` | 8B | 128B (`CSG_GET_BIND_ADDR_ACK_MSG_S`) | 【源码】 |
-| | `FREE_BIND_ADDR` | `8` | `1008` | 8B | 8B (`CSG_FREE_BIND_ADDR_ACK_MSG_S`) | 【源码】 |
+| | `GET_BIND_ADDR` | `7` | `1007` | 8B | 40B (Format L) / 8B (Format S) | 【真机已验证 (M51)】 |
+| | `FREE_BIND_ADDR` | `8` | `1008` | 8B | 8B (`CSG_FREE_BIND_ADDR_ACK_MSG_S`) | 【真机已验证 (M51)】 |
 | **dlink NOTIFY (2)** | `PUB_UPDATE` | `1` | — | 224B (`CSG_SVC_CHANGE_MSG_S`) | — | 【源码】 |
 | | `SUBER_QUIT` | `2` | — | 8B (`CSG_SUBER_QUIT_MSG_S`) | — | 【源码】 |
 
@@ -178,10 +179,12 @@ flowchart LR
    - `SUB` 应答（`16B + N × 248B`，`CSG_SUB_SVC_ACK_MSG_S`）：
      - `0..3: uiSvcInstCount (N)`，`4..7: uiRst (0=OK)`，`8..11: uiSubLen (N × 248)`，`12..15: uiReserved`；后跟 `N` 个 `248B` 实例（未命中任何服务时返回 `uiSvcInstCount = 0, uiRst = 0` 的 16B 正常应答）。
    - `UNSUB` 请求（72B `CSG_UNSUB_SVC_MSG_S`）：`0..7: ullClientId`，`8..71: acSvcName[64]`（兼容 248B 实例格式提取 `184..248`）。
-5. **`SESSION_ID_GET` (`6` / `1006`)、`GET_BIND_ADDR` (`7` / `1007`)、`FREE_BIND_ADDR` (`8` / `1008`) 与 `NOTIFY`**【源码】：
-   - `SESSION_ID_GET`：请求 80B（同 `SUB`）；应答 8B `{uiSessionId(4B, 初始 100 自增，小端主机呈主机序), uiRst(4B, 0)}`。
-   - `GET_BIND_ADDR`：请求 8B 全零；应答 128B `CSG_GET_BIND_ADDR_ACK_MSG_S`（`0..3: uiRst BE`，`8..11: enProtocol BE`，`16..17: usPort BE`，`18: ucFamily=0`，`24..27: uiIpv4` 因源码 `inet_pton` 后再次 `VOS_HTONL` 在小端机呈小端字节序）。
-   - `FREE_BIND_ADDR`：请求 8B（`0..1: usPort BE`）；应答 8B（`0..3: uiRst=0`）。
+5. **`SESSION_ID_GET` (`6` / `1006`)、`GET_BIND_ADDR` (`7` / `1007`)、`FREE_BIND_ADDR` (`8` / `1008`) 与 `NOTIFY`**：
+   - `SESSION_ID_GET`【源码】：请求 80B（同 `SUB`）；应答 8B `{uiSessionId(4B, 初始 100 自增，小端主机呈主机序), uiRst(4B, 0)}`。
+   - `GET_BIND_ADDR`【真机已验证 (M51)】：请求 8B 全零；应答存在两代不兼容线缆格式：
+     - **Format L（40B，vendor drop，mock 默认）**：`0..3: uiRst BE`、`4..7: reserved`、`8..11: enProtocol BE (1=TCP/4=MESH)`、`12..15: uiReserved`、`16..17: usSvrInstId BE (0)`、`18..19: usPort BE`、`20: ucFamily (0=AFNET)`、`21..23: reserved (3B 对齐)`、`24..27: unAddr.uiIpv4`（按 `a.b.c.d` 原序写入 4B）、`28..39: 联合体剩余 12B 0`。
+     - **Format S（8B，现网部署代次 `146/80` 实测）**：`0..1: usPort BE`（0 表示失败）、`2..7: reserved (6B 0)`。
+   - `FREE_BIND_ADDR`【真机已验证 (M51)】：请求 8B（`0..1: usPort BE`，`2..7: 0`）；应答 8B（`0..3: uiRst=0`，`4..7: 0`，释放未分配端口亦返回 `0`）。
    - `NOTIFY PUB_UPDATE (usType=2, usSubType=1)`：224B `CSG_SVC_CHANGE_MSG_S`（`0..3: uiIsPub 1/0`，`8..15: ullClientId`，`16..23: ullVersion`，`24..27: uiOsNodeId`，`28..31: uiProcId`，`32..95: acServiceName[64]`，`96..223: acSvcInstAddr[128]`）。
    - `NOTIFY SUBER_QUIT (usType=2, usSubType=2)`：8B `CSG_SUBER_QUIT_MSG_S`（`0..7: ullClientId BE`）。
 
@@ -253,7 +256,7 @@ message GetRpcClientDetailInfoResponse {
 | 4 | `csgdlink.Client.roundTrip` 遇到异步 `NOTIFY` 帧会报 `unexpected subtype` | 在 `roundTrip` 循环中识别 `got.Type == MsgTypeNotify`，调用可选回调 `OnNotify` 后继续等待 `got.Type == MsgTypeReply && got.CorrID == corrID` |
 | 5 | `CString` 使用 `strings.TrimRight(string(b), "\x00")` | 改为在首个 `\x00` 处截断（`bytes.IndexByte(b, 0)`），防止 C 结构体 `\0` 之后未清零的栈内存残留污染字符串 |
 | 6 | `CLIENT_ID` 请求未填 `uiRealProcId`；通用 ACK 写 4B | `ClientID` 请求偏移 `0..3` 写入 `uint32(pid)`（使 `RPCMonitorService` 准确显示客户端 PID）；`PUB_ACK`/`UNPUB_ACK`/`UNSUB_ACK` 统一返回标准 8B `CSG_COMM_ACK_MSG_S` |
-| 7 | `MockCSGServer` 未处理 `0xFF02`、`6`、`7`、`8` 子类型，断链未清 `reg` | 补齐 `UNREGISTER (0xFF02)`、`SESSION_ID_GET (6)`、`GET_BIND_ADDR (7, 128B full)`、`FREE_BIND_ADDR (8)`；在 `ServeConn` 的 `defer` 中按断开会话的 `clientID` 自动清理其发布的 `reg` 条目（对齐真机 `csgServerLinkFaultProc`） |
+| 7 | `MockCSGServer` 未处理 `0xFF02`、`6`、`7`、`8` 子类型，断链未清 `reg` | 已在 `M51` 补齐 `GET_BIND_ADDR (7, 40B Format L / 8B Format S)`、`FREE_BIND_ADDR (8)` 及断连即时回收已分配端口；`ServeConn` 的 `defer` 按断开会话自动清理 `reg` 与 `allocated`（对齐真机 `csgServerLinkFaultProc`）；`UNREGISTER (0xFF02)` 与 `SESSION_ID_GET (6)` 按需留待后续 |
 | 8 | `internal/rpcmon/pb` 依赖 `google.golang.org/protobuf`（传递引入 `protoregistry`） | `pkg/rpcmon` 对 `RPCMonitorServiceMsg.proto` 的 3 个简单响应结构采用纯 Go 标准库实现 Protobuf Wire 编解码（见 §9.2），使 `cmd/agent` **零 `protoregistry` 依赖**，100% 通过 `cmd/agent/deps_test.go` |
 
 ### 3.6 控制面 `dlink` 与数据面 `CROS RPC` (`01-cros-rpc-protocol-spec.md`) 协议对齐矩阵
@@ -430,7 +433,7 @@ flowchart TB
      - 同时放行客户端 `req.Trans[1]==1 (TCP)` 与 `req.Trans[4]==1 (MESH)` 的订阅请求（不再对 `MOCK_SERVER` 下的 `meshOnlySub` 判 `422 CSG_DATAPLANE_MESH_UNSUPPORTED`，仅在 `CSGSandboxReport` 记录改写计数与观测列表；数据面由 `ReplayExecutor`/`HealResponseFrames` 在 TCP 发送副本中自动将 `ucProtocol: 4 -> 1` 归一化）；
      - 按「精确服务名匹配 $\rightarrow$ `^(.+-\d+)-(\d+)$` 尾部 PID 模板匹配（并将返回实例的 `Name64` 回显为请求的 `req.Name` 以通过客户端 `strcmp`）」查找实例；
    - 对 `PUB (2)` / `UNPUB (4)`：仅在 `MockCSGServer` 内存 `reg` 表中增删，**绝不转发至真实 CSG**（彻底消除被测进程重启后向生产/共享注册中心反向注册污染）；
-   - 对 `GET_BIND_ADDR (7)`：返回 128B full 应答，默认固定分配 `ProcessSpec.ListenPort`（若检测到端口已被其他非目标进程监听则返回 `uiRst != 0, usPort = 0` 报错，严禁静默换端口）。
+   - 对 `GET_BIND_ADDR (7)` / `FREE_BIND_ADDR (8)`：支持可配置的 **40B Format L（默认）** 与 **8B Format S（现网部署代次）** 应答格式，默认端口池 `[10000, 29999]`（可配置覆盖）；当 `ProcessSpec.ListenPort > 0` 且未占用并在显式端口池范围内时**优先分配录制端口**，冲突或后续申请则走全局顺序游标回绕分配（`FREE` 不回退游标、池空复位段首、释放未分配端口亦返 `0`、断连即时回收）；SUT 申请端口并 `PUB` 后，`SimController` 捕获发布地址动态更新 `ReplayExecutor` 入站拨号目标。
 2. **双接入通道（eBPF 透明分流 + 独立端口直连）**：
    - **通道 A（`EgressProxy` 透明分流）**：在 `REPLAY_MOCK` 态下，当 `EgressProxy` 发现被测进程新建连接的目的地址属于本机/配置 CSG 端口集合（`[31800, 31900]`）或首包匹配 `"DLNK"` 魔术字时，直接调用 `mockCSG.ServeConn(clientConn)` 进程内接管；
    - **通道 B（独立监听端口，同 `csgmockserver -addr -monitor`）**：支持显式监听本地端口（如 `127.0.0.1:32806` 及监控口 `127.0.0.1:32900`），供支持 `-csg` 参数的测试程序、无特权降级模式（`F-22`）或 CI 端到端测试脚本直接连接。

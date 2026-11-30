@@ -22,6 +22,10 @@ func main() {
 	queryMode := flag.Bool("query", false, "query running CSG via RPCMonitorService and print JSON report")
 	op := flag.String("op", "all", "query operation: port-info|server-num|server-detail|client-num|client-detail|all")
 	timeout := flag.Duration("timeout", 5*time.Second, "RPCMonitorService query timeout")
+	bindBegin := flag.Int("bind-begin", int(csgmock.DefaultBindAddrBegin), "GET_BIND_ADDR port pool start")
+	bindEnd := flag.Int("bind-end", int(csgmock.DefaultBindAddrEnd), "GET_BIND_ADDR port pool end")
+	bindIP := flag.String("bind-ip", "", "explicit IPv4 returned in GET_BIND_ADDR_ACK (empty uses connection local IP)")
+	bindAckFmt := flag.String("bind-ack-format", csgmock.BindAckFormatLong, "GET_BIND_ADDR_ACK wire format: long (40B) or short (8B)")
 	flag.Parse()
 
 	if *queryMode {
@@ -29,14 +33,30 @@ func main() {
 		return
 	}
 
+	if *bindBegin < 1 || *bindBegin > 65535 || *bindEnd < 1 || *bindEnd > 65535 || *bindBegin > *bindEnd {
+		log.Fatalf("[csgserver] invalid bind port range [%d, %d]", *bindBegin, *bindEnd)
+	}
+
 	srv := csgmock.NewMockCSGServer(*addr)
+	if err := srv.SetBindAddrRange(uint16(*bindBegin), uint16(*bindEnd)); err != nil {
+		log.Fatalf("[csgserver] SetBindAddrRange failed: %v", err)
+	}
+	if strings.TrimSpace(*bindIP) != "" {
+		if err := srv.SetBindAddrIP(*bindIP); err != nil {
+			log.Fatalf("[csgserver] SetBindAddrIP failed: %v", err)
+		}
+	}
+	if err := srv.SetBindAckFormat(*bindAckFmt); err != nil {
+		log.Fatalf("[csgserver] SetBindAckFormat failed: %v", err)
+	}
 	srv.SetEventHook(func(event, detail string) {
 		log.Printf("[csgserver] %-10s %s", event, detail)
 	})
 	if err := srv.Start(); err != nil {
 		log.Fatalf("[csgserver] Start dlink listener on %s failed: %v", *addr, err)
 	}
-	log.Printf("[csgserver] CSG dlink control plane listening on %s", srv.Addr())
+	log.Printf("[csgserver] CSG dlink control plane listening on %s (bind_pool=[%d,%d], bind_ip=%q, bind_ack_format=%s)",
+		srv.Addr(), *bindBegin, *bindEnd, strings.TrimSpace(*bindIP), strings.ToLower(strings.TrimSpace(*bindAckFmt)))
 
 	if strings.TrimSpace(*monitorAddr) != "" {
 		if err := srv.StartMonitor(*monitorAddr); err != nil {

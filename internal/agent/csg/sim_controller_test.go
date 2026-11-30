@@ -2,7 +2,9 @@ package csg_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -296,4 +298,84 @@ func TestSimController_MockServer_AllowsMeshToTCPRewriteWithout422(t *testing.T)
 	if rep.MeshRewrites != 1 {
 		t.Fatalf("expected MeshRewrites == 1, got %d", rep.MeshRewrites)
 	}
+}
+
+func TestSimController_MockServer_BindAddrConfigAndDynamicPubTarget(t *testing.T) {
+	t.Run("InvalidBindConfigReturnsErrInvalidBindConfig", func(t *testing.T) {
+		ctrl := csg.NewSimController()
+		_, err := ctrl.Prepare(context.Background(), csg.SimPrepareInput{
+			Strategy:      agentproto.CSGStrategyMockServer,
+			BindAckFormat: "invalid-format",
+		})
+		if !errors.Is(err, csg.ErrInvalidBindConfig) {
+			t.Fatalf("expected ErrInvalidBindConfig, got %v", err)
+		}
+		_ = ctrl.Cleanup()
+	})
+
+	t.Run("PreferredPortInRangeAndDynamicPubUpdatesTarget", func(t *testing.T) {
+		ctrl := csg.NewSimController()
+		out, err := ctrl.Prepare(context.Background(), csg.SimPrepareInput{
+			Strategy:        agentproto.CSGStrategyMockServer,
+			ListenPort:      22105,
+			IngressServices: []string{"OrderSvc-1"},
+			BindAddrBegin:   22100,
+			BindAddrEnd:     22110,
+			BindAddrIP:      "127.0.0.1",
+			BindAckFormat:   "short",
+			Timeout:         2 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Prepare MOCK_SERVER failed: %v", err)
+		}
+		defer ctrl.Cleanup()
+
+		conn, err := net.DialTimeout("tcp", out.MockCSGServer.Addr(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial mock failed: %v", err)
+		}
+		defer conn.Close()
+
+		regBody := make([]byte, 8)
+		binary.BigEndian.PutUint32(regBody[0:4], 0xFFFFFFFF)
+		binary.BigEndian.PutUint32(regBody[4:8], 9001)
+		if err := csgdlink.WriteFrame(conn, csgdlink.NewRequestFrame(csgdlink.SubTypeRegister, regBody, 1), regBody); err != nil {
+			t.Fatalf("write REGISTER failed: %v", err)
+		}
+		if _, _, err := csgdlink.ReadFrame(conn); err != nil {
+			t.Fatalf("read REGISTER_ACK failed: %v", err)
+		}
+
+		// GET_BIND_ADDR -> preferred port 22105 in 8B format S.
+		reqBody := make([]byte, csgdlink.GetBindAddrReqLen)
+		if err := csgdlink.WriteFrame(conn, csgdlink.NewRequestFrame(csgdlink.SubTypeGetBindAddr, reqBody, 2), reqBody); err != nil {
+			t.Fatalf("write GET_BIND_ADDR failed: %v", err)
+		}
+		ack, ackBody, err := csgdlink.ReadFrame(conn)
+		if err != nil || ack.SubType != csgdlink.SubTypeGetBindAddrAck || len(ackBody) != csgdlink.BindAckLenShort {
+			t.Fatalf("unexpected GET_BIND_ADDR_ACK: ack=%+v len=%d err=%v", ack, len(ackBody), err)
+		}
+		allocPort := binary.BigEndian.Uint16(ackBody[0:2])
+		if allocPort != 22105 {
+			t.Fatalf("expected preferred port 22105, got %d", allocPort)
+		}
+
+		// SUT publishes its newly bound ingress service -> ResolveTargetDialAddr updates dynamically.
+		pubClient := csgdlink.NewClient(conn)
+		_, _ = pubClient.ClientID(2 * time.Second)
+		if err := pubClient.Pub("OrderSvc-1-9001", fmt.Sprintf("tcp://ipv4:127.0.0.1:%d", allocPort), 2*time.Second); err != nil {
+			t.Fatalf("PUB failed: %v", err)
+		}
+		if got := ctrl.ResolveTargetDialAddr(); got != fmt.Sprintf("127.0.0.1:%d", allocPort) {
+			t.Fatalf("ResolveTargetDialAddr = %q, want 127.0.0.1:%d", got, allocPort)
+		}
+
+		rep := ctrl.Report()
+		if len(rep.SandboxPublishedSvcs) != 1 || rep.SandboxPublishedSvcs[0] != "OrderSvc-1-9001" {
+			t.Fatalf("unexpected SandboxPublishedSvcs: %+v", rep.SandboxPublishedSvcs)
+		}
+		if len(rep.AllocatedBindPorts) != 1 || rep.AllocatedBindPorts[0] != 22105 {
+			t.Fatalf("unexpected AllocatedBindPorts: %+v", rep.AllocatedBindPorts)
+		}
+	})
 }

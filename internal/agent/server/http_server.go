@@ -930,6 +930,11 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 	} else {
 		s.replayExec.SetTargetDialOverride("")
 	}
+	if simOut != nil && simOut.MockCSGServer != nil {
+		s.replayExec.SetTargetDialResolver(simCtrl.ResolveTargetDialAddr)
+	} else {
+		s.replayExec.SetTargetDialResolver(nil)
+	}
 	if simOut != nil && simOut.MockCSGServer != nil && s.ebpfMgr != nil && s.ebpfMgr.EgressProxy() != nil {
 		csgIPStr, csgPortU16, hasCSGAddr := csg.ParseCSGAddr(csgAddr)
 		mockCSG := simOut.MockCSGServer

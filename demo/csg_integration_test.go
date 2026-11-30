@@ -2,6 +2,7 @@ package demo_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"code-contract/internal/agent/csg"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
+	"code-contract/pkg/csgdlink"
 	"code-contract/pkg/csgmock"
 	"code-contract/pkg/ebpf"
 	"code-contract/pkg/replay"
@@ -563,5 +565,177 @@ func TestDemoCSG_LocateEndpointAndDiagnoseExcludesCSGDlinkPort(t *testing.T) {
 	}
 	if estConns != 0 || needRec {
 		t.Fatalf("expected CSG dlink port 31806 to be excluded from established downstream conns, got estConns=%d needRec=%v", estConns, needRec)
+	}
+}
+
+func TestDemoCSG_MockServer_GetBindAddrPubAndReplayClosure(t *testing.T) {
+	for _, ackFmt := range []string{csgmock.BindAckFormatLong, csgmock.BindAckFormatShort} {
+		t.Run("format="+ackFmt, func(t *testing.T) {
+			probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("reserve free port failed: %v", err)
+			}
+			basePort := uint16(probeLn.Addr().(*net.TCPAddr).Port)
+			_ = probeLn.Close()
+
+			ctrl := csg.NewSimController()
+			out, err := ctrl.Prepare(context.Background(), csg.SimPrepareInput{
+				Strategy:        agentproto.CSGStrategyMockServer,
+				IngressServices: []string{"demo.order.OrderService"},
+				BindAddrBegin:   basePort,
+				BindAddrEnd:     basePort + 3,
+				BindAddrIP:      "127.0.0.1",
+				BindAckFormat:   ackFmt,
+				Timeout:         3 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("Prepare MOCK_SERVER failed: %v", err)
+			}
+			defer func() { _ = ctrl.Cleanup() }()
+
+			// Build realistic inbound request frame.
+			reqBytes := rpcmon.BuildCrosReqFrame(7001, "demo.order.OrderService", "CreateOrder", []byte("order-req"))
+
+			exec := replay.NewReplayExecutor()
+			exec.SetTargetDialResolver(ctrl.ResolveTargetDialAddr)
+			defer exec.SetTargetDialResolver(nil)
+
+			// Launch simulated SUT asynchronously: REGISTER -> CLIENT_ID -> GET_BIND_ADDR -> Listen -> PUB.
+			sutErrCh := make(chan error, 1)
+			sutDoneCh := make(chan struct{})
+			go func() {
+				defer close(sutDoneCh)
+				conn, dErr := net.DialTimeout("tcp", out.MockCSGServer.Addr(), 2*time.Second)
+				if dErr != nil {
+					sutErrCh <- fmt.Errorf("dial MockCSGServer: %w", dErr)
+					return
+				}
+				defer conn.Close()
+
+				regBody := make([]byte, 8)
+				binary.BigEndian.PutUint32(regBody[0:4], 0xFFFFFFFF)
+				binary.BigEndian.PutUint32(regBody[4:8], 5555)
+				if wErr := csgdlink.WriteFrame(conn, csgdlink.NewRequestFrame(csgdlink.SubTypeRegister, regBody, 1), regBody); wErr != nil {
+					sutErrCh <- wErr
+					return
+				}
+				if _, _, rErr := csgdlink.ReadFrame(conn); rErr != nil {
+					sutErrCh <- rErr
+					return
+				}
+
+				dlinkCli := csgdlink.NewClient(conn)
+				if _, cErr := dlinkCli.ClientID(2 * time.Second); cErr != nil {
+					sutErrCh <- cErr
+					return
+				}
+
+				bindReq := make([]byte, csgdlink.GetBindAddrReqLen)
+				if wErr := csgdlink.WriteFrame(conn, csgdlink.NewRequestFrame(csgdlink.SubTypeGetBindAddr, bindReq, 10), bindReq); wErr != nil {
+					sutErrCh <- wErr
+					return
+				}
+				ackFrame, ackBody, rErr := csgdlink.ReadFrame(conn)
+				if rErr != nil || ackFrame.SubType != csgdlink.SubTypeGetBindAddrAck {
+					sutErrCh <- fmt.Errorf("unexpected GET_BIND_ADDR_ACK: frame=%+v err=%v", ackFrame, rErr)
+					return
+				}
+
+				var allocatedPort uint16
+				var bindHost string
+				if ackFmt == csgmock.BindAckFormatShort {
+					allocatedPort = binary.BigEndian.Uint16(ackBody[0:2])
+					bindHost = "127.0.0.1"
+				} else {
+					if rst := binary.BigEndian.Uint32(ackBody[0:4]); rst != 0 {
+						sutErrCh <- fmt.Errorf("GET_BIND_ADDR_ACK uiRst=%d", rst)
+						return
+					}
+					allocatedPort = binary.BigEndian.Uint16(ackBody[18:20])
+					bindHost = net.IP(ackBody[24:28]).String()
+				}
+				if allocatedPort != basePort {
+					sutErrCh <- fmt.Errorf("allocatedPort=%d, want %d", allocatedPort, basePort)
+					return
+				}
+
+				bizLn, lErr := net.Listen("tcp", fmt.Sprintf("%s:%d", bindHost, allocatedPort))
+				if lErr != nil {
+					sutErrCh <- fmt.Errorf("sut listen %s:%d: %w", bindHost, allocatedPort, lErr)
+					return
+				}
+				defer bizLn.Close()
+
+				srvDone := make(chan struct{})
+				go func() {
+					defer close(srvDone)
+					bizConn, aErr := bizLn.Accept()
+					if aErr != nil {
+						return
+					}
+					defer bizConn.Close()
+					buf := make([]byte, 4096)
+					n, rErr := bizConn.Read(buf)
+					if rErr != nil || n == 0 {
+						return
+					}
+					pkt, pErr := crosrpc.ParsePacket(buf[:n])
+					if pErr != nil || pkt.Req == nil {
+						return
+					}
+					rsp := rpcmon.BuildCrosRspFrame(pkt.Comm.SNO, pkt.Req.ServiceName, pkt.Req.Operation, 0, []byte("order-rsp"))
+					_, _ = bizConn.Write(rsp)
+				}()
+
+				pubURI := fmt.Sprintf("tcp://ipv4:%s:%d", bindHost, allocatedPort)
+				if pErr := dlinkCli.Pub("demo.order.OrderService", pubURI, 2*time.Second); pErr != nil {
+					sutErrCh <- fmt.Errorf("sut PUB: %w", pErr)
+					return
+				}
+
+				<-srvDone
+
+				_ = dlinkCli.Unpub("demo.order.OrderService", pubURI, 2*time.Second)
+				freeReq := make([]byte, csgdlink.FreeBindAddrReqLen)
+				binary.BigEndian.PutUint16(freeReq[0:2], allocatedPort)
+				if wErr := csgdlink.WriteFrame(conn, csgdlink.NewRequestFrame(csgdlink.SubTypeFreeBindAddr, freeReq, 11), freeReq); wErr != nil {
+					sutErrCh <- wErr
+					return
+				}
+				if _, _, rErr := csgdlink.ReadFrame(conn); rErr != nil {
+					sutErrCh <- rErr
+					return
+				}
+				sutErrCh <- nil
+			}()
+
+			// Execute replay with ListenPort=0; ReplayExecutor polls ResolveTargetDialAddr until SUT PUB arrives.
+			res, err := exec.Execute(context.Background(), agentproto.ExecuteReplayReq{
+				TaskID:    uint64(9100 + len(ackFmt)),
+				TimeoutMs: 5000,
+				IngressItems: []agentproto.ReplayIngressItem{
+					{
+						RecordID: 1,
+						RawReq:   reqBytes,
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("ReplayExecutor.Execute failed: %v", err)
+			}
+			if res.Status != "PASS" || res.PassedRequests != 1 {
+				t.Fatalf("expected replay PASS/1, got status=%s passed=%d details=%s", res.Status, res.PassedRequests, res.Details)
+			}
+			<-sutDoneCh
+			if sErr := <-sutErrCh; sErr != nil {
+				t.Fatalf("simulated SUT error: %v", sErr)
+			}
+			if ports := out.MockCSGServer.AllocatedBindPorts(); len(ports) != 0 {
+				t.Fatalf("expected 0 remaining allocated ports after FREE_BIND_ADDR, got %v", ports)
+			}
+			if err := ctrl.Cleanup(); err != nil {
+				t.Fatalf("Cleanup failed: %v", err)
+			}
+		})
 	}
 }

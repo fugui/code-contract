@@ -649,11 +649,11 @@ func HealSingleResponseFrame(liveReq []byte, mockRsp []byte) ([]byte, error) {
      - 凡快照地址为 `dophi_mesh://ipv4:IP:PORT` 时，自动重写为 `tcp://ipv4:IP:PORT`（**保留原 `IP:PORT` 对齐 `@dst_tag`**）并递增 `meshRewrites` 计数；
      - `transMatches` 在 `rewriteMeshTCP == true` 时同时放行客户端 `Trans[1]==1` 与 `Trans[4]==1`（包括纯 `dophi_mesh` 订阅命中已改写或本地桩 `tcp://` 地址）；
      - **`SimController` 取消 `MOCK_SERVER` 模式下 `meshOnlySubHook` 将 `errCode` 置为 `422 CSG_DATAPLANE_MESH_UNSUPPORTED` 的旧阻断限制**，改为仅在 `CSGSandboxReport` 中忠实记录 `MeshRewrites` 与观测到的纯 Mesh 订阅服务列表供审计追溯；
-   - `PUB`/`UNPUB` 仅在沙箱内存 `reg` 增删并累计 `pubSwallowed`（绝不外泄真实 CSG）；`GET_BIND_ADDR` 仅固定分配 `cfg.FixedBindPort`（若端口冲突返错）。
-3. **三模仿真测试数据面配合规则 (`CLIENT_INJECT` / `PUB_STUB` / `MOCK_SERVER`)**：
-   - **`CLIENT_INJECT`**：`ReplayExecutor` 注入前经只读 `csgdlink.Sub` 解析被测服务在线 `tcp://ipv4:ip:port` 后拨号发送经 `NormalizeFrameTransportForTCP` 归一化的 `MngMocks` 与 `IngressItems`（若现网目标仅发布纯 `dophi_mesh://` 且无 TCP 监听端口，仍返回 `422 CSG_DATAPLANE_MESH_UNSUPPORTED` 提示切至 `MOCK_SERVER`），无静态 `ListenPort` 依赖；
-   - **`PUB_STUB`**：Agent 逐一对下游服务执行前置 `Sub(svc)` 门禁（任意在线返回 `409 CSG_SERVICE_ALREADY_PUBLISHED`），全部缺席时启动本地 TCP `MockListener` 并执行 `Pub(svc, "tcp://ipv4:"+mockAddr)`，下游请求直达 `ScopedMockMatcher` 执行分层匹配、`ucProtocol (4->1)` 归一化与 `ullSNO` 自愈（严禁 `GET_BIND_ADDR`）；
-   - **`MOCK_SERVER`**：`EgressProxy` 分流 `"DLNK"` 控制面至 `MockCSGServer`（自动将 `dophi_mesh://` 改写为 `tcp://` 返回），数据面由 `ScopedMockMatcher` 拦截自愈（自动将 `ucProtocol: 4 -> 1` 归一化）；重放结束与异常取消/超时/进程退出时执行 **5 出口原子自洁**，将 `MockCSGServer.Snapshot()` 导出至 `ReplayTaskResultResp.CSGSandboxReport`。
+   - `PUB`/`UNPUB` 仅在沙箱内存 `reg` 增删并累计 `pubSwallowed`（绝不外泄真实 CSG）；`GET_BIND_ADDR (7)` / `FREE_BIND_ADDR (8)` 支持可配置 **40B Format L（默认）** 与 **8B Format S（现网部署代次）**，默认端口池 `[10000, 29999]`（可配置覆盖），优先分配录制 `ListenPort`（不冲突且在范围内时），否则按全局顺序游标分配（`FREE` 不回退游标、池空复位段首、释放未分配端口亦返 `0`、断连即时回收）。
+   - **三模仿真测试数据面配合规则 (`CLIENT_INJECT` / `PUB_STUB` / `MOCK_SERVER`)**：
+     - **`CLIENT_INJECT`**：`ReplayExecutor` 注入前经只读 `csgdlink.Sub` 解析被测服务在线 `tcp://ipv4:ip:port` 后拨号发送经 `NormalizeFrameTransportForTCP` 归一化的 `MngMocks` 与 `IngressItems`（若现网目标仅发布纯 `dophi_mesh://` 且无 TCP 监听端口，仍返回 `422 CSG_DATAPLANE_MESH_UNSUPPORTED` 提示切至 `MOCK_SERVER`），无静态 `ListenPort` 依赖；
+     - **`PUB_STUB`**：Agent 逐一对下游服务执行前置 `Sub(svc)` 门禁（任意在线返回 `409 CSG_SERVICE_ALREADY_PUBLISHED`），全部缺席时启动本地 TCP `MockListener` 并执行 `Pub(svc, "tcp://ipv4:"+mockAddr)`，下游请求直达 `ScopedMockMatcher` 执行分层匹配、`ucProtocol (4->1)` 归一化与 `ullSNO` 自愈（严禁 `GET_BIND_ADDR`）；
+     - **`MOCK_SERVER`**：`EgressProxy` 分流 `"DLNK"` 控制面至 `MockCSGServer`（自动将 `dophi_mesh://` 改写为 `tcp://` 返回，并承接 SUT 的 `GET_BIND_ADDR`/`FREE_BIND_ADDR`/`PUB`），SUT 发布入站服务后 `SimController` 捕获动态地址并驱动 `ReplayExecutor` 拨号该真实端口；出站数据面由 `ScopedMockMatcher` 拦截自愈（自动将 `ucProtocol: 4 -> 1` 归一化）；重放结束与异常取消/超时/进程退出时执行 **5 出口原子自洁**，将 `MockCSGServer.Snapshot()` 与已分配端口导出至 `ReplayTaskResultResp.CSGSandboxReport`。
 
 ---
 

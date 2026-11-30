@@ -162,6 +162,8 @@ type CSGSandboxReport struct {
 	MockCSGAddr           string            `json:"mock_csg_addr,omitempty"`
 	Resolutions           []CSGResolution   `json:"resolutions,omitempty"`
 	SandboxSubscribedSvcs []string          `json:"sandbox_subscribed_svcs,omitempty"`
+	SandboxPublishedSvcs  []string          `json:"sandbox_published_svcs,omitempty"`
+	AllocatedBindPorts    []uint16          `json:"allocated_bind_ports,omitempty"`
 	UnpublishedStubs      []string          `json:"unpublished_stubs,omitempty"`
 	MeshRewrites          int               `json:"mesh_rewrites,omitempty"`
 	RealCSGLeakCount      int               `json:"real_csg_leak_count"`

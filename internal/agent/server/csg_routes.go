@@ -11,6 +11,7 @@ import (
 
 	"code-contract/internal/agent/csg"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/crosrpc"
 )
 
 func (s *AgentServer) locateCSGEndpoints() []agentproto.CSGEndpointInfo {
@@ -105,13 +106,18 @@ func (s *AgentServer) prepareReplayCSG(ctx context.Context, w http.ResponseWrite
 
 	simCtrl := csg.NewSimController()
 	out, err := simCtrl.Prepare(ctx, csg.SimPrepareInput{
-		Strategy:       strat,
-		CSGAddr:        csgAddr,
-		MockDataPort:   mockPort,
-		ListenPort:     req.ProcessSpec.ListenPort,
-		TargetServices: req.TargetServices,
-		Snapshots:      req.CSGSnapshots,
-		Timeout:        3 * time.Second,
+		Strategy:        strat,
+		CSGAddr:         csgAddr,
+		MockDataPort:    mockPort,
+		ListenPort:      req.ProcessSpec.ListenPort,
+		TargetServices:  req.TargetServices,
+		IngressServices: extractIngressServices(req),
+		Snapshots:       req.CSGSnapshots,
+		BindAddrBegin:   req.BindAddrBegin,
+		BindAddrEnd:     req.BindAddrEnd,
+		BindAddrIP:      req.BindAddrIP,
+		BindAckFormat:   req.BindAckFormat,
+		Timeout:         3 * time.Second,
 	})
 	if err != nil {
 		_ = simCtrl.Cleanup()
@@ -120,6 +126,11 @@ func (s *AgentServer) prepareReplayCSG(ctx context.Context, w http.ResponseWrite
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case errors.Is(err, csg.ErrInvalidBindConfig):
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"error": err.Error(),
+			})
 		case errors.Is(err, csg.ErrServiceAlreadyPublished):
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -155,6 +166,7 @@ func (s *AgentServer) finishCSGSim(sim *csg.SimController, taskID uint64) {
 	}
 	if s.replayExec != nil {
 		s.replayExec.SetTargetDialOverride("")
+		s.replayExec.SetTargetDialResolver(nil)
 	}
 	if sim == nil {
 		return
@@ -171,4 +183,36 @@ func (s *AgentServer) finishCSGSim(sim *csg.SimController, taskID uint64) {
 		s.activeCSGSim = nil
 	}
 	s.mu.Unlock()
+}
+
+func extractIngressServices(req *agentproto.ExecuteReplayReq) []string {
+	if req == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	addPacket := func(raw []byte) {
+		if len(raw) < crosrpc.CommHeadLen {
+			return
+		}
+		pkt, err := crosrpc.ParsePacket(raw)
+		if err != nil || pkt.Req == nil {
+			return
+		}
+		name := strings.TrimSpace(pkt.Req.ServiceName)
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; !ok {
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	for _, it := range req.IngressItems {
+		addPacket(it.RawReq)
+	}
+	for _, raw := range req.IngressRequests {
+		addPacket(raw)
+	}
+	return out
 }

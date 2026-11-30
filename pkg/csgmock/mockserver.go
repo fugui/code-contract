@@ -19,8 +19,17 @@ import (
 	"code-contract/pkg/rpcmon"
 )
 
-// MockPortPoolTotal aligns with the CSG dynamic port pool range [32768, 49151].
-const MockPortPoolTotal = 49151 - 32768 + 1
+const (
+	// DefaultBindAddrBegin / DefaultBindAddrEnd define the default CSG RPC port pool [10000, 29999].
+	DefaultBindAddrBegin uint16 = 10000
+	DefaultBindAddrEnd   uint16 = 29999
+	// BindAckFormatLong / BindAckFormatShort select 40B format L (vendor drop) vs 8B format S (deployed DophiServer).
+	BindAckFormatLong  = "long"
+	BindAckFormatShort = "short"
+)
+
+// MockPortPoolTotal aligns with the default CSG RPC port pool [10000, 29999].
+const MockPortPoolTotal = int(DefaultBindAddrEnd) - int(DefaultBindAddrBegin) + 1
 
 var pidSuffixPattern = regexp.MustCompile(`^(.+-\d+)-(\d+)$`)
 
@@ -39,11 +48,27 @@ type MockCSGServer struct {
 	rewriteMeshTCP   bool
 	onMeshOnlySub    func(serviceName string)
 	onSubObserved    func(clientPID uint32, serviceName string)
+	onPubObserved    func(inst csgdlink.Instance)
 	eventHook        func(event, detail string)
+
+	bindLock      sync.Mutex // Never nest with regLock
+	bindBegin     uint16
+	bindEnd       uint16
+	bindNext      uint16
+	bindPreferred uint16
+	bindIP        string
+	bindProto     uint32
+	bindAckFmt    string
+	allocated     map[uint16]bindAlloc
 
 	ln     net.Listener
 	monLn  net.Listener
 	closed atomic.Bool
+}
+
+type bindAlloc struct {
+	connKey string
+	ip      string
 }
 
 type regEntry struct {
@@ -66,10 +91,16 @@ func NewMockCSGServer(addr string) *MockCSGServer {
 		addr = "127.0.0.1:0"
 	}
 	return &MockCSGServer{
-		addr:     addr,
-		reg:      make(map[string]regEntry),
-		sessions: make(map[string]*mockSession),
-		conns:    make(map[net.Conn]struct{}),
+		addr:       addr,
+		reg:        make(map[string]regEntry),
+		sessions:   make(map[string]*mockSession),
+		conns:      make(map[net.Conn]struct{}),
+		bindBegin:  DefaultBindAddrBegin,
+		bindEnd:    DefaultBindAddrEnd,
+		bindNext:   DefaultBindAddrBegin,
+		bindProto:  csgdlink.BindProtocolTCP,
+		bindAckFmt: BindAckFormatLong,
+		allocated:  make(map[uint16]bindAlloc),
 	}
 }
 
@@ -115,6 +146,98 @@ func (m *MockCSGServer) SetEventHook(fn func(event, detail string)) {
 	m.regLock.Lock()
 	defer m.regLock.Unlock()
 	m.eventHook = fn
+}
+
+// SetPubObservedHook registers a callback invoked whenever a PUB arrives.
+func (m *MockCSGServer) SetPubObservedHook(fn func(inst csgdlink.Instance)) {
+	m.regLock.Lock()
+	defer m.regLock.Unlock()
+	m.onPubObserved = fn
+}
+
+// SetBindAddrRange configures the sequential GET_BIND_ADDR port pool [begin, end] and resets allocations.
+func (m *MockCSGServer) SetBindAddrRange(begin, end uint16) error {
+	if begin == 0 || begin > end {
+		return fmt.Errorf("csgmock: invalid bind port range [%d, %d]", begin, end)
+	}
+	m.bindLock.Lock()
+	defer m.bindLock.Unlock()
+	m.bindBegin = begin
+	m.bindEnd = end
+	m.bindNext = begin
+	m.allocated = make(map[uint16]bindAlloc)
+	return nil
+}
+
+// SetBindAddrIP configures an explicit IPv4 returned in GET_BIND_ADDR_ACK (empty reverts to conn.LocalAddr).
+func (m *MockCSGServer) SetBindAddrIP(ip string) error {
+	trimmed := strings.TrimSpace(ip)
+	if trimmed == "" {
+		m.bindLock.Lock()
+		m.bindIP = ""
+		m.bindLock.Unlock()
+		return nil
+	}
+	parsed := net.ParseIP(trimmed)
+	v4 := parsed.To4()
+	if v4 == nil {
+		return fmt.Errorf("csgmock: invalid bind IPv4 %q", ip)
+	}
+	m.bindLock.Lock()
+	m.bindIP = v4.String()
+	m.bindLock.Unlock()
+	return nil
+}
+
+// SetBindProtocol configures enProtocol returned in format L GET_BIND_ADDR_ACK (1=TCP or 4=MESH).
+func (m *MockCSGServer) SetBindProtocol(proto uint32) error {
+	if proto != csgdlink.BindProtocolTCP && proto != csgdlink.BindProtocolMesh {
+		return fmt.Errorf("csgmock: unsupported bind protocol %d", proto)
+	}
+	m.bindLock.Lock()
+	m.bindProto = proto
+	m.bindLock.Unlock()
+	return nil
+}
+
+// SetBindAckFormat configures GET_BIND_ADDR_ACK wire format: "long" (40B, default) or "short" (8B).
+func (m *MockCSGServer) SetBindAckFormat(format string) error {
+	norm := strings.ToLower(strings.TrimSpace(format))
+	if norm != BindAckFormatLong && norm != BindAckFormatShort {
+		return fmt.Errorf("csgmock: invalid bind ack format %q (want long or short)", format)
+	}
+	m.bindLock.Lock()
+	m.bindAckFmt = norm
+	m.bindLock.Unlock()
+	return nil
+}
+
+// SetPreferredBindPort configures an optional preferred port (e.g. recorded ListenPort)
+// allocated first if unallocated; conflicts or subsequent requests fall back to the sequential cursor.
+func (m *MockCSGServer) SetPreferredBindPort(port uint16) {
+	m.bindLock.Lock()
+	m.bindPreferred = port
+	m.bindLock.Unlock()
+}
+
+// AllocatedBindPorts returns a sorted snapshot of currently allocated bind ports.
+func (m *MockCSGServer) AllocatedBindPorts() []uint16 {
+	m.bindLock.Lock()
+	defer m.bindLock.Unlock()
+	if len(m.allocated) == 0 {
+		return nil
+	}
+	ports := make([]uint16, 0, len(m.allocated))
+	for p := range m.allocated {
+		ports = append(ports, p)
+	}
+	sort.Slice(ports, func(i, j int) bool { return ports[i] < ports[j] })
+	return ports
+}
+
+// NormalizeServiceName strips trailing OS PID suffixes (-<pid>) from a CSG 64B service name.
+func NormalizeServiceName(name string) string {
+	return stripPIDSuffix(name)
 }
 
 func (m *MockCSGServer) emitEvent(event, detail string) {
@@ -183,6 +306,11 @@ func (m *MockCSGServer) Close() error {
 	}
 	m.conns = make(map[net.Conn]struct{})
 	m.regLock.Unlock()
+
+	m.bindLock.Lock()
+	m.allocated = make(map[uint16]bindAlloc)
+	m.bindNext = m.bindBegin
+	m.bindLock.Unlock()
 	return firstErr
 }
 
@@ -219,9 +347,23 @@ func (m *MockCSGServer) ServeConn(conn net.Conn) {
 			delete(m.sessions, key)
 		}
 		m.regLock.Unlock()
+
+		var removedPorts int
+		m.bindLock.Lock()
+		for p, alloc := range m.allocated {
+			if alloc.connKey == key {
+				delete(m.allocated, p)
+				removedPorts++
+			}
+		}
+		if len(m.allocated) == 0 {
+			m.bindNext = m.bindBegin
+		}
+		m.bindLock.Unlock()
+
 		_ = conn.Close()
-		if discPID > 0 || removedPubs > 0 {
-			m.emitEvent("DISCONNECT", fmt.Sprintf("pid=%d removed_pubs=%d remote=%s", discPID, removedPubs, key))
+		if discPID > 0 || removedPubs > 0 || removedPorts > 0 {
+			m.emitEvent("DISCONNECT", fmt.Sprintf("pid=%d removed_pubs=%d removed_ports=%d remote=%s", discPID, removedPubs, removedPorts, key))
 		}
 	}()
 
@@ -254,6 +396,10 @@ func (m *MockCSGServer) dispatch(conn net.Conn, f csgdlink.Frame, body []byte) e
 		return m.handleUnpub(conn, f, body)
 	case csgdlink.SubTypeUnsub:
 		return m.handleUnsub(conn, f, body)
+	case csgdlink.SubTypeGetBindAddr:
+		return m.handleGetBindAddr(conn, f, body)
+	case csgdlink.SubTypeFreeBindAddr:
+		return m.handleFreeBindAddr(conn, f, body)
 	default:
 		// Tolerate heartbeats/batch/unknown control frames without breaking connection.
 		return nil
@@ -336,8 +482,12 @@ func (m *MockCSGServer) handlePub(conn net.Conn, f csgdlink.Frame, body []byte) 
 		sess.pid = req.Instance.ProcID
 	}
 	sess.pubKeys[pk] = struct{}{}
+	pubHook := m.onPubObserved
 	m.regLock.Unlock()
 
+	if pubHook != nil {
+		pubHook(req.Instance)
+	}
 	m.emitEvent("PUB", fmt.Sprintf("service=%s addr=%s pid=%d client_id=%d", req.Instance.Name64, req.Instance.Addr, req.Instance.ProcID, req.Instance.ClientID))
 	return m.reply(conn, f, csgdlink.SubTypePubAck, make([]byte, 8))
 }
@@ -420,6 +570,115 @@ func (m *MockCSGServer) handleUnsub(conn net.Conn, f csgdlink.Frame, body []byte
 	m.regLock.Unlock()
 	m.emitEvent("UNSUB", fmt.Sprintf("service=%s pid=%d", name, clientPID))
 	return m.reply(conn, f, csgdlink.SubTypeUnsubAck, make([]byte, 8))
+}
+
+func (m *MockCSGServer) handleGetBindAddr(conn net.Conn, f csgdlink.Frame, body []byte) error {
+	if len(body) != csgdlink.GetBindAddrReqLen {
+		return fmt.Errorf("csgmock: invalid GET_BIND_ADDR body len %d, want %d", len(body), csgdlink.GetBindAddrReqLen)
+	}
+
+	key := connKey(conn)
+	m.bindLock.Lock()
+	ip4, ipStr := resolveBindIP(m.bindIP, conn)
+	port, ok := m.allocatePortLocked(key, ipStr)
+	proto := m.bindProto
+	ackFmt := m.bindAckFmt
+	m.bindLock.Unlock()
+
+	var payload []byte
+	if !ok {
+		if ackFmt == BindAckFormatShort {
+			payload = csgdlink.EncodeGetBindAddrAckShort(0)
+		} else {
+			payload = csgdlink.EncodeGetBindAddrAck(1, 0, 0, csgdlink.SockFamilyAFNET, [4]byte{})
+		}
+		m.emitEvent("GET_BIND_ADDR", fmt.Sprintf("exhausted fmt=%s", ackFmt))
+	} else {
+		if ackFmt == BindAckFormatShort {
+			payload = csgdlink.EncodeGetBindAddrAckShort(port)
+		} else {
+			payload = csgdlink.EncodeGetBindAddrAck(0, proto, port, csgdlink.SockFamilyAFNET, ip4)
+		}
+		m.emitEvent("GET_BIND_ADDR", fmt.Sprintf("port=%d ip=%s proto=%d fmt=%s", port, ipStr, proto, ackFmt))
+	}
+	return m.reply(conn, f, csgdlink.SubTypeGetBindAddrAck, payload)
+}
+
+func (m *MockCSGServer) handleFreeBindAddr(conn net.Conn, f csgdlink.Frame, body []byte) error {
+	port, err := csgdlink.DecodeFreeBindAddrReq(body)
+	if err != nil {
+		return err
+	}
+
+	m.bindLock.Lock()
+	delete(m.allocated, port)
+	if len(m.allocated) == 0 {
+		m.bindNext = m.bindBegin
+	}
+	m.bindLock.Unlock()
+
+	m.emitEvent("FREE_BIND_ADDR", fmt.Sprintf("port=%d", port))
+	return m.reply(conn, f, csgdlink.SubTypeFreeBindAddrAck, make([]byte, csgdlink.FreeBindAddrAckLen))
+}
+
+func (m *MockCSGServer) allocatePortLocked(key, ipStr string) (uint16, bool) {
+	if m.bindPreferred > 0 {
+		if _, used := m.allocated[m.bindPreferred]; !used {
+			p := m.bindPreferred
+			m.allocated[p] = bindAlloc{connKey: key, ip: ipStr}
+			if p == m.bindNext {
+				if m.bindNext == m.bindEnd {
+					m.bindNext = m.bindBegin
+				} else {
+					m.bindNext++
+				}
+			}
+			return p, true
+		}
+	}
+
+	if m.bindNext < m.bindBegin || m.bindNext > m.bindEnd {
+		m.bindNext = m.bindBegin
+	}
+	total := int(m.bindEnd) - int(m.bindBegin) + 1
+	cand := m.bindNext
+	for i := 0; i < total; i++ {
+		if _, used := m.allocated[cand]; !used {
+			m.allocated[cand] = bindAlloc{connKey: key, ip: ipStr}
+			if cand == m.bindEnd {
+				m.bindNext = m.bindBegin
+			} else {
+				m.bindNext = cand + 1
+			}
+			return cand, true
+		}
+		if cand == m.bindEnd {
+			cand = m.bindBegin
+		} else {
+			cand++
+		}
+	}
+	return 0, false
+}
+
+func resolveBindIP(explicit string, conn net.Conn) ([4]byte, string) {
+	if explicit != "" {
+		if ip4 := net.ParseIP(explicit).To4(); ip4 != nil {
+			var out [4]byte
+			copy(out[:], ip4)
+			return out, ip4.String()
+		}
+	}
+	if conn != nil && conn.LocalAddr() != nil {
+		if ta, ok := conn.LocalAddr().(*net.TCPAddr); ok && ta.IP != nil {
+			if ip4 := ta.IP.To4(); ip4 != nil && !ip4.IsUnspecified() {
+				var out [4]byte
+				copy(out[:], ip4)
+				return out, ip4.String()
+			}
+		}
+	}
+	return [4]byte{127, 0, 0, 1}, "127.0.0.1"
 }
 
 // ObservedControlSubtypes returns a copy of all control frame subtypes handled by this server.
@@ -548,12 +807,10 @@ func connKey(conn net.Conn) string {
 
 // Snapshot implements rpcmon.Provider with deterministically sorted entries.
 func (m *MockCSGServer) Snapshot() rpcmon.Snapshot {
-	m.regLock.RLock()
-	defer m.regLock.RUnlock()
-
 	snap := rpcmon.Snapshot{}
 	ports := make(map[string]map[uint16]struct{})
 
+	m.regLock.RLock()
 	regKeys := make([]string, 0, len(m.reg))
 	for k := range m.reg {
 		regKeys = append(regKeys, k)
@@ -578,19 +835,6 @@ func (m *MockCSGServer) Snapshot() rpcmon.Snapshot {
 			}
 			ports[host][port] = struct{}{}
 		}
-	}
-
-	hosts := make([]string, 0, len(ports))
-	for h := range ports {
-		hosts = append(hosts, h)
-	}
-	sort.Strings(hosts)
-	for _, h := range hosts {
-		snap.Ports = append(snap.Ports, rpcmon.PortUsage{
-			IPAddr: h,
-			Used:   uint32(len(ports[h])),
-			Total:  MockPortPoolTotal,
-		})
 	}
 
 	sessKeys := make([]string, 0, len(m.sessions))
@@ -620,6 +864,34 @@ func (m *MockCSGServer) Snapshot() rpcmon.Snapshot {
 				ServerName: name,
 			})
 		}
+	}
+	m.regLock.RUnlock()
+
+	m.bindLock.Lock()
+	for port, alloc := range m.allocated {
+		ip := alloc.ip
+		if ip == "" {
+			ip = "127.0.0.1"
+		}
+		if ports[ip] == nil {
+			ports[ip] = make(map[uint16]struct{})
+		}
+		ports[ip][port] = struct{}{}
+	}
+	poolTotal := uint32(m.bindEnd) - uint32(m.bindBegin) + 1
+	m.bindLock.Unlock()
+
+	hosts := make([]string, 0, len(ports))
+	for h := range ports {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		snap.Ports = append(snap.Ports, rpcmon.PortUsage{
+			IPAddr: h,
+			Used:   uint32(len(ports[h])),
+			Total:  poolTotal,
+		})
 	}
 
 	return snap
