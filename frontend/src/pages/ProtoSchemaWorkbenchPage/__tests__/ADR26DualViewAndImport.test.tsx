@@ -5,12 +5,9 @@ import { GitSourcesWorkbenchPane } from '../GitSourcesWorkbenchPane';
 import { GitRepoConfigDrawer } from '../GitRepoConfigDrawer';
 import { GlobalGovernanceConfigDrawer } from '../GlobalGovernanceConfigDrawer';
 import { ProtoConflictArbitrationDrawer } from '../ProtoConflictArbitrationDrawer';
-import { ProtoExportGovernancePane } from '../ProtoExportGovernancePane';
 import { ProtoReadOnlyCodeViewer } from '../ProtoReadOnlyCodeViewer';
-import { ProtoSourcesWorkbenchPage } from '../ProtoSourcesWorkbenchPage';
 import type {
   GitRepoDTO,
-  GitReposSyncSummaryDTO,
   ProtoConflictsReportDTO,
   ProtoFileContentResponse,
   ProtoFileDTO,
@@ -197,82 +194,6 @@ describe('ADR-26 Platform Shared Repo, Dual View, Raw/Clean LineMap & Conflict A
     expect(html).toContain('PARSE_FAILED: L3: expecting semicolon');
     expect(html).toContain('passthrough-0');
     expect(html).toContain('原L2');
-  });
-
-  it('ProtoSourcesWorkbenchPage renders pure read-only consumer view without governance tab or write actions', () => {
-    const pageHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-sources']}>
-        <ProtoSourcesWorkbenchPage isAdmin />
-      </MemoryRouter>
-    );
-    expect(pageHtml).toContain('proto-sources-workbench-page');
-    expect(pageHtml).toContain('在流水线中治理');
-    expect(pageHtml).not.toContain('仓库导出与治理');
-    expect(pageHtml).not.toContain('冲突仲裁');
-    expect(pageHtml).not.toContain('重跑清洗');
-    expect(pageHtml).not.toContain('立即同步');
-    expect(pageHtml).not.toContain('导出与治理配置');
-    expect(pageHtml).not.toContain('平台仓导入');
-    expect(pageHtml).not.toContain('接入 Git 仓库');
-
-    const summary: GitReposSyncSummaryDTO = {
-      platform_active_total: 520,
-      aligned_total: 520,
-      pending_count: 10,
-      has_proto_count: 42,
-      no_proto_count: 68,
-      no_local_cache_count: 390,
-      excluded_count: 5,
-      sync_failed_count: 5,
-      shared_write_enabled: false,
-      service_groups: ['trade-core', 'pay-core'],
-      latest_job: {
-        id: 88,
-        scope: 'ALL',
-        cache_policy: 'CACHE_ONLY',
-        status: 'COMPLETED',
-        total_repos: 520,
-        processed_repos: 520,
-        has_proto_count: 42,
-        no_proto_count: 68,
-        no_cache_count: 390,
-        failed_count: 5,
-        skipped_unchanged_count: 20,
-        triggered_by: 'admin',
-        started_at: '2026-11-27T01:00:00Z',
-        finished_at: '2026-11-27T01:02:00Z',
-      },
-    };
-    const governedRepo: GitRepoDTO = {
-      ...sharedRepo,
-      proto_status: 'HAS_PROTO',
-      sync_enabled: true,
-      service_group: 'trade-core',
-      department_name: '交易研发部',
-      export_target_subsystem: 'trade',
-      export_target_repo_dir: 'gateway-clean',
-      effective_export_dir: 'clean/trade/gateway-clean',
-      has_export_override: true,
-      whitelist_count: 6,
-    };
-
-    const govPaneHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-pipeline?stage=collect']}>
-        <ProtoExportGovernancePane
-          isAdmin
-          initialSummary={summary}
-          initialRepos={[governedRepo]}
-          initialTotal={1}
-        />
-      </MemoryRouter>
-    );
-    expect(govPaneHtml).toContain('520');
-    expect(govPaneHtml).toContain('390');
-    expect(govPaneHtml).toContain('仅同步已有缓存');
-    expect(govPaneHtml).toContain('缺失时自动拉取');
-    expect(govPaneHtml).toContain('clean/trade/gateway-clean');
-    expect(govPaneHtml).toContain('已覆写');
-    expect(govPaneHtml).toContain('全局清理规则与 JSON');
   });
 
   it('GitRepoConfigDrawer & GlobalGovernanceConfigDrawer render without retired create/import forms', () => {

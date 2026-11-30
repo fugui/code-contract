@@ -55,6 +55,7 @@ type ReplayTaskListQuery struct {
 	AgentID         uint64 `form:"agent_id"`
 	LifecycleState  string `form:"lifecycle_state"`
 	ResultStatus    string `form:"result_status"`
+	Search          string `form:"search"`
 	Page            int    `form:"page"`
 	PageSize        int    `form:"page_size"`
 }
@@ -85,6 +86,7 @@ type ReplayItemListQuery struct {
 	ResultStatus string `form:"result_status"`
 	ServiceName  string `form:"service_name"`
 	Operation    string `form:"operation"`
+	Search       string `form:"search"`
 	Page         int    `form:"page"`
 	PageSize     int    `form:"page_size"`
 }
@@ -851,6 +853,10 @@ func (s *ReplayScheduler) ListTasks(ctx context.Context, query ReplayTaskListQue
 	if query.ResultStatus != "" {
 		db = db.Where("result_status = ?", query.ResultStatus)
 	}
+	if search := strings.TrimSpace(query.Search); search != "" {
+		like := "%" + search + "%"
+		db = db.Where("(task_no ILIKE ? OR name ILIKE ?)", like, like)
+	}
 
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
@@ -896,6 +902,10 @@ func (s *ReplayScheduler) ListItems(ctx context.Context, taskID uint64, query Re
 	}
 	if query.Operation != "" {
 		db = db.Where("operation = ?", query.Operation)
+	}
+	if search := strings.TrimSpace(query.Search); search != "" {
+		like := "%" + search + "%"
+		db = db.Where("(service_name ILIKE ? OR operation ILIKE ?)", like, like)
 	}
 
 	var total int64

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { usePaginationState } from '@code/common';
+import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as recordingApi from '../../api/recording';
@@ -16,7 +16,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
   const toast = useToast();
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
 
-  const { page, pageSize, setPage, setPageSize } = usePaginationState({
+  const { page, pageSize, setPage, setPageSize } = useUrlPagination({
     defaultPageSize: 25,
   });
 

@@ -429,4 +429,23 @@ func TestReplayScheduler_DerivedCountsAndItemHydration_ADR31(t *testing.T) {
 	if err != nil || singleItem.SNO != "77001" || singleItem.HeaderDiffPassed || singleItem.ActualStatusCode != 500 {
 		t.Fatalf("expected GetItem hydrated fields, got err=%v item=%+v", err, singleItem)
 	}
+
+	// 验证 ListTasks 与 ListItems 的 search 模糊检索
+	hitTasks, hitTotal, err := sched.ListTasks(context.Background(), ReplayTaskListQuery{AgentID: agt.ID, Search: "rep_derived"}, userA, false)
+	if err != nil || hitTotal != 1 || len(hitTasks) != 1 {
+		t.Fatalf("ListTasks search 命中异常: err=%v total=%d", err, hitTotal)
+	}
+	missTasks, missTotal, err := sched.ListTasks(context.Background(), ReplayTaskListQuery{AgentID: agt.ID, Search: "non-existent-task"}, userA, false)
+	if err != nil || missTotal != 0 || len(missTasks) != 0 {
+		t.Fatalf("ListTasks search 未命中应返回 0: err=%v total=%d", err, missTotal)
+	}
+
+	hitItems, hitItemTotal, err := sched.ListItems(context.Background(), task.ID, ReplayItemListQuery{Search: "op1"}, userA, false)
+	if err != nil || hitItemTotal != 5 || len(hitItems) != 5 {
+		t.Fatalf("ListItems search 命中异常: err=%v total=%d", err, hitItemTotal)
+	}
+	missItems, missItemTotal, err := sched.ListItems(context.Background(), task.ID, ReplayItemListQuery{Search: "NoSuchOp"}, userA, false)
+	if err != nil || missItemTotal != 0 || len(missItems) != 0 {
+		t.Fatalf("ListItems search 未命中应返回 0: err=%v total=%d", err, missItemTotal)
+	}
 }

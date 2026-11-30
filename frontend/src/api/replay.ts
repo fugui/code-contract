@@ -10,6 +10,7 @@ export async function listReplayTasks(params?: {
   agent_id?: string;
   lifecycle_state?: string;
   result_status?: string;
+  search?: string;
   page?: number;
   page_size?: number;
 }) {
@@ -22,6 +23,7 @@ export async function listReplayTasks(params?: {
   if (params?.agent_id) query.set('agent_id', params.agent_id);
   if (params?.lifecycle_state) query.set('lifecycle_state', params.lifecycle_state);
   if (params?.result_status) query.set('result_status', params.result_status);
+  if (params?.search) query.set('search', params.search);
   if (params?.page) query.set('page', String(params.page));
   if (params?.page_size) query.set('page_size', String(params.page_size));
   const qs = query.toString();
@@ -71,6 +73,7 @@ export async function listReplayItems(taskId: string, params?: {
   result_status?: string;
   service_name?: string;
   operation?: string;
+  search?: string;
   page?: number;
   page_size?: number;
 }) {
@@ -79,6 +82,7 @@ export async function listReplayItems(taskId: string, params?: {
   if (params?.result_status) query.set('result_status', params.result_status);
   if (params?.service_name) query.set('service_name', params.service_name);
   if (params?.operation) query.set('operation', params.operation);
+  if (params?.search) query.set('search', params.search);
   if (params?.page) query.set('page', String(params.page));
   if (params?.page_size) query.set('page_size', String(params.page_size));
   const qs = query.toString();

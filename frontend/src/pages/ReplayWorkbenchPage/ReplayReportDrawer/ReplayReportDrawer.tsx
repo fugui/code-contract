@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Drawer } from '@code/common';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Drawer, Pagination, TableToolbar } from '@code/common';
 import { useToast } from '../../../utils/toast';
 import * as replayApi from '../../../api/replay';
 import type { ReplayTask, ReplayItem, ReplayItemDetailDTO } from '../../../types';
@@ -22,6 +22,11 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
 }) => {
   const toast = useToast();
   const [items, setItems] = useState<ReplayItem[]>([]);
+  const [itemsTotal, setItemsTotal] = useState<number>(0);
+  const [itemsPage, setItemsPage] = useState<number>(1);
+  const [itemsPageSize, setItemsPageSize] = useState<number>(15);
+  const [itemStatusFilter, setItemStatusFilter] = useState<string>('ALL');
+  const [itemSearch, setItemSearch] = useState<string>('');
   const [selectedItemId, setSelectedItemId] = useState<string>('');
   const [itemDetail, setItemDetail] = useState<ReplayItemDetailDTO | null>(null);
   const [loading, setLoading] = useState(false);
@@ -34,22 +39,40 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
   const taskId = task?.id;
 
   useEffect(() => {
+    setItemsPage(1);
+    setItemStatusFilter('ALL');
+    setItemSearch('');
+    setSelectedItemId('');
+    setItemDetail(null);
+  }, [taskId]);
+
+  const loadReplayItems = useCallback(async () => {
     if (!open || !taskId) return;
-    void (async () => {
-      setLoading(true);
-      try {
-        const res = await replayApi.listReplayItems(taskId, { page_size: 100 });
-        setItems(res.items);
-        if (res.items.length > 0) {
-          setSelectedItemId(res.items[0].id);
-        }
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : '加载重放明细条目失败');
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [open, taskId, toast]);
+    setLoading(true);
+    try {
+      const res = await replayApi.listReplayItems(taskId, {
+        result_status: itemStatusFilter !== 'ALL' ? itemStatusFilter : undefined,
+        search: itemSearch.trim() || undefined,
+        page: itemsPage,
+        page_size: itemsPageSize,
+      });
+      const fetched = res.items ?? [];
+      setItems(fetched);
+      setItemsTotal(res.total ?? fetched.length);
+      setSelectedItemId((prev) => {
+        if (prev && fetched.some((it) => it.id === prev)) return prev;
+        return fetched[0]?.id ?? '';
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '加载重放明细条目失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [open, taskId, itemStatusFilter, itemSearch, itemsPage, itemsPageSize, toast]);
+
+  useEffect(() => {
+    void loadReplayItems();
+  }, [loadReplayItems]);
 
   // 加载单条重放明细详情
   useEffect(() => {
@@ -76,8 +99,7 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
       toast.success('已基于保存的实际应答包离线重算双层 Diff');
       setRediffModalOpen(false);
       onRefreshTask?.();
-      const res = await replayApi.listReplayItems(task.id, { page_size: 100 });
-      setItems(res.items);
+      await loadReplayItems();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '离线重算 Diff 失败');
     } finally {
@@ -211,24 +233,85 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
             </div>
           )}
 
-          {/* 请求条目横向切换标签 */}
-          <div className="code-replay-item-tabs code-mt-sm">
-            {(items ?? []).map((it) => (
-              <button
-                key={it.id}
-                type="button"
-                className={`code-replay-tab-chip ${selectedItemId === it.id ? 'code-replay-tab-chip--active' : ''}`}
-                onClick={() => setSelectedItemId(it.id)}
-              >
-                <span className={`code-badge ${it.result_status === 'PASS' ? 'code-badge--success' : 'code-badge--danger'}`}>
-                  {it.result_status}
-                </span>
-                <span className="code-font-mono code-ml-xs">
-                  {it.service_name}.{it.operation}
-                </span>
-              </button>
-            ))}
-            {items.length === 0 && <div className="code-empty-pane code-p-xs">该任务暂无执行条目</div>}
+          {/* 请求条目过滤栏与列表 */}
+          <div className="code-mt-sm">
+            <TableToolbar
+              compact
+              search={itemSearch}
+              onSearchChange={(val) => {
+                setItemSearch(val);
+                setItemsPage(1);
+              }}
+              searchPlaceholder="搜索服务契约或调用方法..."
+              searchTestId="replay-report-items-search"
+              filters={[
+                {
+                  key: 'status',
+                  ariaLabel: '按明细判定状态筛选',
+                  value: itemStatusFilter,
+                  onChange: (val) => {
+                    setItemStatusFilter(val);
+                    setItemsPage(1);
+                  },
+                  options: [
+                    { value: 'ALL', label: '全部条目' },
+                    { value: 'FAILED', label: 'FAILED (突变)' },
+                    { value: 'MOCK_MISS', label: 'MOCK_MISS (漏网)' },
+                    { value: 'TIMEOUT', label: 'TIMEOUT (超时)' },
+                    { value: 'ERROR', label: 'ERROR (异常)' },
+                    { value: 'PASS', label: 'PASS (通过)' },
+                  ],
+                  testId: 'replay-report-items-status-filter',
+                },
+              ]}
+              totalCount={itemsTotal}
+              filteredCount={itemsTotal}
+              hasActiveFilter={Boolean(itemSearch.trim()) || itemStatusFilter !== 'ALL'}
+              onReset={() => {
+                setItemSearch('');
+                setItemStatusFilter('ALL');
+                setItemsPage(1);
+              }}
+            />
+
+            <div className="code-replay-item-tabs">
+              {(items ?? []).map((it) => (
+                <button
+                  key={it.id}
+                  type="button"
+                  className={`code-replay-tab-chip ${selectedItemId === it.id ? 'code-replay-tab-chip--active' : ''}`}
+                  onClick={() => setSelectedItemId(it.id)}
+                >
+                  <span className={`code-badge ${it.result_status === 'PASS' ? 'code-badge--success' : 'code-badge--danger'}`}>
+                    {it.result_status}
+                  </span>
+                  <span className="code-font-mono code-ml-xs">
+                    {it.service_name}.{it.operation}
+                  </span>
+                </button>
+              ))}
+              {items.length === 0 && (
+                <div className="code-empty-pane code-p-xs">
+                  {itemStatusFilter !== 'ALL' || itemSearch.trim()
+                    ? '当前筛选条件下无匹配重放条目'
+                    : '该任务暂无执行条目'}
+                </div>
+              )}
+            </div>
+
+            {itemsTotal > 0 && (
+              <Pagination
+                totalItems={itemsTotal}
+                page={itemsPage}
+                pageSize={itemsPageSize}
+                pageSizeOptions={[15, 25, 50, 100]}
+                onPageChange={setItemsPage}
+                onPageSizeChange={(ps) => {
+                  setItemsPageSize(ps);
+                  setItemsPage(1);
+                }}
+              />
+            )}
           </div>
 
           {/* 选定条目的双层 Diff 与 Mock 命中详情 */}

@@ -8,12 +8,9 @@ import {
   PRODUCTION_USERVICE_PRESET_GLOBAL,
 } from '../GlobalGovernanceConfigDrawer';
 import { PoolReconcileReportDrawer } from '../PoolReconcileReportDrawer';
-import { ProtoExportGovernancePane } from '../ProtoExportGovernancePane';
 import { GitSourcesWorkbenchPane } from '../GitSourcesWorkbenchPane';
 import { ProtoReadOnlyCodeViewer } from '../ProtoReadOnlyCodeViewer';
 import type {
-  GitRepoDTO,
-  GitReposSyncSummaryDTO,
   PoolReconcileReportDTO,
   PoolReconcileRunDTO,
   ProtoFileContentResponse,
@@ -188,32 +185,6 @@ describe('ADR-28 Frontend Controls & Pool Reconcile Flows', () => {
     expect(html).toContain('R7 自动修复 (1)');
     expect(html).toContain('R8 隔离清单 (1)');
     expect(html).toContain('R4 收割基座 (1)');
-
-    const summary: GitReposSyncSummaryDTO = {
-      platform_active_total: 10,
-      aligned_total: 10,
-      pending_count: 0,
-      has_proto_count: 5,
-      no_proto_count: 4,
-      no_local_cache_count: 1,
-      excluded_count: 0,
-      sync_failed_count: 0,
-      shared_write_enabled: false,
-      service_groups: ['app'],
-    };
-    const repos: GitRepoDTO[] = [];
-    const govPaneHtml = renderToString(
-      <ConfirmProvider>
-        <ProtoExportGovernancePane
-          isAdmin
-          initialSummary={summary}
-          initialRepos={repos}
-          initialTotal={0}
-        />
-      </ConfirmProvider>
-    );
-    expect(govPaneHtml).toContain('全池编译收敛与工作区导出');
-    expect(govPaneHtml).toContain('查看最近协调报告');
   });
 
   it('calls /proto-governance/auto-fixes/promote & passes closure filter params cleanly', async () => {

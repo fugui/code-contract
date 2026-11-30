@@ -1,13 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Drawer } from '@code/common';
+import { Drawer, Pagination } from '@code/common';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import { useModulePath } from '../../hooks/useModulePath';
 import {
   AlertTriangle,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   Compass,
   GitFork,
@@ -62,7 +60,7 @@ export interface CSGSubscriptionFilterState {
 
 const UNKNOWN_PROC_KEY = '__UNKNOWN__';
 const DEFAULT_PAGE_SIZE = 50;
-const PAGE_SIZE_OPTIONS = [50, 100, 200, 0] as const;
+const STANDARD_PAGE_SIZE_OPTIONS = [15, 25, 50, 100];
 
 const STATE_BADGE_MAP: Record<
   CSGReconcileState,
@@ -1017,60 +1015,18 @@ export const CSGBlueprintImportContent: React.FC<CSGBlueprintImportContentProps>
                 </div>
 
                 {/* 服务分页条 */}
-                <div data-testid="csg-services-pagination" className="csg-pagination-bar">
-                  <span>
-                    匹配 <strong>{filteredServices.length}</strong> / {services.length} 个服务
-                    {servicePageSize > 0 && filteredServices.length > 0 && (
-                      <>
-                        {' '}
-                        · 第 {(safeServicePage - 1) * servicePageSize + 1}-
-                        {Math.min(safeServicePage * servicePageSize, filteredServices.length)} 条
-                      </>
-                    )}
-                  </span>
-                  <div className="csg-pagination-controls">
-                    <select
-                      value={servicePageSize}
-                      onChange={(e) => {
-                        setServicePageSize(Number(e.target.value));
-                        setServicePage(1);
-                      }}
-                      className="csg-filter-select"
-                      style={{ height: '26px' }}
-                      aria-label="服务列表每页条数"
-                    >
-                      {PAGE_SIZE_OPTIONS.map((size) => (
-                        <option key={size} value={size}>
-                          {size === 0 ? '全部显示' : `${size} 条/页`}
-                        </option>
-                      ))}
-                    </select>
-                    {servicePageSize > 0 && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={safeServicePage <= 1}
-                          onClick={() => setServicePage((p) => Math.max(1, p - 1))}
-                          className="csg-page-btn"
-                          aria-label="上一页"
-                        >
-                          <ChevronLeft size={14} />
-                        </button>
-                        <span>
-                          {safeServicePage} / {serviceTotalPages}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={safeServicePage >= serviceTotalPages}
-                          onClick={() => setServicePage((p) => Math.min(serviceTotalPages, p + 1))}
-                          className="csg-page-btn"
-                          aria-label="下一页"
-                        >
-                          <ChevronRight size={14} />
-                        </button>
-                      </>
-                    )}
-                  </div>
+                <div data-testid="csg-services-pagination">
+                  <Pagination
+                    totalItems={filteredServices.length}
+                    page={safeServicePage}
+                    pageSize={servicePageSize}
+                    pageSizeOptions={STANDARD_PAGE_SIZE_OPTIONS}
+                    onPageChange={setServicePage}
+                    onPageSizeChange={(ps) => {
+                      setServicePageSize(ps);
+                      setServicePage(1);
+                    }}
+                  />
                 </div>
               </div>
             </>
@@ -1251,61 +1207,18 @@ export const CSGBlueprintImportContent: React.FC<CSGBlueprintImportContentProps>
                 </div>
 
                 {/* 订阅边分页条 */}
-                <div data-testid="csg-subscriptions-pagination" className="csg-pagination-bar">
-                  <span>
-                    匹配 <strong>{filteredSubscriptions.length}</strong> / {subscriptions.length}{' '}
-                    条订阅边
-                    {subPageSize > 0 && filteredSubscriptions.length > 0 && (
-                      <>
-                        {' '}
-                        · 第 {(safeSubPage - 1) * subPageSize + 1}-
-                        {Math.min(safeSubPage * subPageSize, filteredSubscriptions.length)} 条
-                      </>
-                    )}
-                  </span>
-                  <div className="csg-pagination-controls">
-                    <select
-                      value={subPageSize}
-                      onChange={(e) => {
-                        setSubPageSize(Number(e.target.value));
-                        setSubPage(1);
-                      }}
-                      className="csg-filter-select"
-                      style={{ height: '26px' }}
-                      aria-label="订阅边每页条数"
-                    >
-                      {PAGE_SIZE_OPTIONS.map((size) => (
-                        <option key={size} value={size}>
-                          {size === 0 ? '全部显示' : `${size} 条/页`}
-                        </option>
-                      ))}
-                    </select>
-                    {subPageSize > 0 && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={safeSubPage <= 1}
-                          onClick={() => setSubPage((p) => Math.max(1, p - 1))}
-                          className="csg-page-btn"
-                          aria-label="上一页"
-                        >
-                          <ChevronLeft size={14} />
-                        </button>
-                        <span>
-                          {safeSubPage} / {subTotalPages}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={safeSubPage >= subTotalPages}
-                          onClick={() => setSubPage((p) => Math.min(subTotalPages, p + 1))}
-                          className="csg-page-btn"
-                          aria-label="下一页"
-                        >
-                          <ChevronRight size={14} />
-                        </button>
-                      </>
-                    )}
-                  </div>
+                <div data-testid="csg-subscriptions-pagination">
+                  <Pagination
+                    totalItems={filteredSubscriptions.length}
+                    page={safeSubPage}
+                    pageSize={subPageSize}
+                    pageSizeOptions={STANDARD_PAGE_SIZE_OPTIONS}
+                    onPageChange={setSubPage}
+                    onPageSizeChange={(ps) => {
+                      setSubPageSize(ps);
+                      setSubPage(1);
+                    }}
+                  />
                 </div>
               </div>
             </>

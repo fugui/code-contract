@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Drawer, EmptyState, Pagination, usePaginationState } from '@code/common';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Drawer, EmptyState, Pagination, TableToolbar, useClientTable, usePaginationState } from '@code/common';
 import { BookCheck, CheckCircle2, FileSearch, Play, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import * as schemaApi from '../../api/schema';
 import type {
@@ -122,6 +122,23 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
 
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const reportViolations = useMemo(() => activeReport?.violations ?? [], [activeReport?.violations]);
+  const ruleCodeOptions = useMemo(() => {
+    const codes = Array.from(new Set(reportViolations.map((v) => v.rule_code).filter(Boolean))).sort();
+    return [{ value: 'ALL', label: '全部规则编码' }, ...codes.map((c) => ({ value: c, label: c }))];
+  }, [reportViolations]);
+
+  const violationsTable = useClientTable(reportViolations, {
+    defaultPageSize: 25,
+    resetKey: activeReport?.id ?? 0,
+    defaultFilters: { severity: 'ALL', ruleCode: 'ALL' },
+    searchFields: (v) => [v.rule_code, v.proto_file, v.symbol_path, v.message, v.suggestion],
+    filterPredicates: {
+      severity: (v, val) => v.severity === val,
+      ruleCode: (v, val) => v.rule_code === val,
+    },
+  });
 
   const loadRules = useCallback(async () => {
     setRulesLoading(true);
@@ -891,8 +908,43 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                   </div>
                 )}
 
+                <TableToolbar
+                  compact
+                  search={violationsTable.search}
+                  onSearchChange={violationsTable.setSearch}
+                  searchPlaceholder="搜索规则编码、文件、符号路径或修改建议..."
+                  searchTestId="lint-violations-search"
+                  filters={[
+                    {
+                      key: 'severity',
+                      ariaLabel: '按严重级别筛选',
+                      value: violationsTable.filters.severity,
+                      onChange: (val) => violationsTable.setFilter('severity', val),
+                      options: [
+                        { value: 'ALL', label: '全部级别' },
+                        { value: 'ERROR', label: 'ERROR' },
+                        { value: 'WARNING', label: 'WARNING' },
+                        { value: 'INFO', label: 'INFO' },
+                      ],
+                      testId: 'lint-violations-severity-filter',
+                    },
+                    {
+                      key: 'ruleCode',
+                      ariaLabel: '按规则编码筛选',
+                      value: violationsTable.filters.ruleCode,
+                      onChange: (val) => violationsTable.setFilter('ruleCode', val),
+                      options: ruleCodeOptions,
+                      testId: 'lint-violations-rule-filter',
+                    },
+                  ]}
+                  totalCount={violationsTable.totalItems}
+                  filteredCount={violationsTable.filteredTotal}
+                  hasActiveFilter={violationsTable.hasActiveFilter}
+                  onReset={violationsTable.resetFilters}
+                />
+
                 <div className="plint-table-wrap">
-                  <table className="plint-table">
+                  <table className="plint-table" data-testid="lint-violations-table">
                     <thead>
                       <tr>
                         <th>级别 / 规则</th>
@@ -901,13 +953,17 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {(activeReport.violations ?? []).length === 0 ? (
+                      {violationsTable.pageItems.length === 0 ? (
                         <tr>
-                          <td colSpan={3}>未发现静态规范违规或重复定义。</td>
+                          <td colSpan={3}>
+                            {reportViolations.length === 0
+                              ? '未发现静态规范违规或重复定义。'
+                              : '当前筛选条件下无匹配违规项。'}
+                          </td>
                         </tr>
                       ) : (
-                        (activeReport.violations ?? []).map((v) => (
-                          <tr key={`${v.rule_code}-${v.proto_file}-${v.symbol_path}-${v.file_line}`}>
+                        violationsTable.pageItems.map((v, idx) => (
+                          <tr key={`${v.rule_code}-${v.proto_file}-${v.symbol_path}-${v.file_line}-${idx}`}>
                             <td>
                               <span className={SEVERITY_BADGE[v.severity] ?? 'code-badge'}>{v.severity}</span>
                               <div>
@@ -935,6 +991,12 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                     </tbody>
                   </table>
                 </div>
+
+                {violationsTable.filteredTotal > 0 && (
+                  <div className="plint-pagination-wrap">
+                    <Pagination {...violationsTable.paginationProps} />
+                  </div>
+                )}
               </>
             )}
           </>

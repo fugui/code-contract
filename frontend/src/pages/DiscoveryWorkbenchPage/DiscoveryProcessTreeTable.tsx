@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Search, Server, Globe } from 'lucide-react';
+import { Pagination, useClientTable } from '@code/common';
 import type {
   DiscoveryProcessGroupDTO,
   EnrollStatus,
@@ -94,32 +95,58 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
   onToggleSelectAll,
   onOpenSimulationPlan,
 }) => {
-  const [roleFilter, setRoleFilter] = useState<'ALL' | ObservedProcessRole>('ALL');
-  const [transportFilter, setTransportFilter] = useState<'ALL' | 'TCP' | 'MESH'>('ALL');
   const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>({});
 
-  const safeLocalProcesses = localProcesses ?? [];
-  const safeRemoteLdcProcesses = remoteLdcProcesses ?? [];
+  const safeLocalProcesses = useMemo(() => localProcesses ?? [], [localProcesses]);
+  const safeRemoteLdcProcesses = useMemo(() => remoteLdcProcesses ?? [], [remoteLdcProcesses]);
   const activeList = scopeTab === 'ldc' ? safeRemoteLdcProcesses : safeLocalProcesses;
 
-  const filtered = useMemo(() => {
+  const matchedRows = useMemo(() => {
     const kw = searchQuery.trim();
-    const results: Array<{ group: DiscoveryProcessGroupDTO; childMatched: boolean }> = [];
-    for (const g of activeList) {
-      if (roleFilter !== 'ALL' && g.observed_role !== roleFilter) continue;
-      if (
-        transportFilter !== 'ALL' &&
-        !(g.observed_transports ?? []).includes(transportFilter)
-      ) {
-        continue;
-      }
-      const m = matchesProcessGroup(g, kw);
-      if (m.matched) {
-        results.push({ group: g, childMatched: m.childMatched });
-      }
-    }
-    return results;
-  }, [activeList, roleFilter, transportFilter, searchQuery]);
+    return activeList.map((g) => ({
+      group: g,
+      childMatched: kw ? matchesProcessGroup(g, kw).childMatched : false,
+    }));
+  }, [activeList, searchQuery]);
+
+  const table = useClientTable(matchedRows, {
+    defaultPageSize: 25,
+    externalSearch: searchQuery,
+    resetKey: scopeTab,
+    defaultFilters: {
+      role: 'ALL',
+      transport: 'ALL',
+      enroll: 'ALL',
+      identity: 'ALL',
+      unclaimed: 'ALL',
+    },
+    searchFields: ({ group }) => [
+      group.proc_name,
+      group.exe_name,
+      group.cmdline,
+      group.arch_process_code,
+      group.arch_process_name,
+      group.remote_node,
+      ...(group.pids ?? []),
+      ...(group.services ?? []).flatMap((s) => [
+        s.service_name,
+        s.raw_service_name,
+        s.proto_service_name,
+        s.ssot_module_name,
+      ]),
+      ...(group.subscriptions ?? []).flatMap((sub) => [sub.service_name, sub.provider_proc_name]),
+    ],
+    filterPredicates: {
+      role: ({ group }, val) => group.observed_role === val,
+      transport: ({ group }, val) => (group.observed_transports ?? []).includes(val),
+      enroll: ({ group }, val) => group.enroll_status === val,
+      identity: ({ group }, val) => group.identity_match === val,
+      unclaimed: ({ group }, val) => (val === 'UNCLAIMED' ? group.unclaimed_service_count > 0 : true),
+    },
+  });
+
+  const filtered = table.filteredItems;
+  const pageItems = table.pageItems;
 
   const toggleExpand = (key: string) => {
     setManualExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -172,9 +199,9 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
           <select
             aria-label="按观测角色过滤"
             className="discovery-select"
-            style={{ minWidth: 130 }}
-            value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value as 'ALL' | ObservedProcessRole)}
+            style={{ minWidth: 120 }}
+            value={table.filters.role}
+            onChange={(e) => table.setFilter('role', e.target.value)}
           >
             <option value="ALL">全部角色</option>
             <option value="SERVER">SERVER</option>
@@ -185,16 +212,123 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
           <select
             aria-label="按传输制式过滤"
             className="discovery-select"
-            style={{ minWidth: 120 }}
-            value={transportFilter}
-            onChange={(e) => setTransportFilter(e.target.value as 'ALL' | 'TCP' | 'MESH')}
+            style={{ minWidth: 110 }}
+            value={table.filters.transport}
+            onChange={(e) => table.setFilter('transport', e.target.value)}
           >
             <option value="ALL">全部制式</option>
             <option value="TCP">TCP</option>
             <option value="MESH">MESH</option>
           </select>
+
+          {scopeTab !== 'ldc' && (
+            <select
+              aria-label="按纳管状态过滤"
+              data-testid="discovery-enroll-filter"
+              className="discovery-select"
+              style={{ minWidth: 125 }}
+              value={table.filters.enroll}
+              onChange={(e) => table.setFilter('enroll', e.target.value)}
+            >
+              <option value="ALL">全部纳管态</option>
+              <option value="UNENROLLED">未纳管</option>
+              <option value="ENROLLED_DISARMED">已纳管·未布防</option>
+              <option value="ARMED_READY">已布防·就绪</option>
+              <option value="ARMED_NEED_RECONNECT">已布防·待重连</option>
+            </select>
+          )}
+
+          <select
+            aria-label="按身份匹配过滤"
+            data-testid="discovery-identity-filter"
+            className="discovery-select"
+            style={{ minWidth: 115 }}
+            value={table.filters.identity}
+            onChange={(e) => table.setFilter('identity', e.target.value)}
+          >
+            <option value="ALL">全部匹配度</option>
+            <option value="MATCHED">已匹配</option>
+            <option value="AMBIGUOUS">歧义待选</option>
+            <option value="LOW_CONFIDENCE">低置信</option>
+            <option value="NEW">新发现</option>
+          </select>
+
+          <select
+            aria-label="按待认领状态过滤"
+            data-testid="discovery-unclaimed-filter"
+            className="discovery-select"
+            style={{ minWidth: 115 }}
+            value={table.filters.unclaimed}
+            onChange={(e) => table.setFilter('unclaimed', e.target.value)}
+          >
+            <option value="ALL">全部服务态</option>
+            <option value="UNCLAIMED">含待认领服务</option>
+          </select>
+
+          {table.hasActiveFilter && (
+            <button
+              type="button"
+              className="code-btn code-btn--secondary code-btn--xs"
+              onClick={() => {
+                onChangeSearchQuery('');
+                table.resetFilters();
+              }}
+            >
+              重置筛选
+            </button>
+          )}
         </div>
       </div>
+
+      {scopeTab !== 'ldc' && filtered.length > pageItems.length && onToggleSelectAll && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '6px 12px',
+            marginBottom: 8,
+            borderRadius: 'var(--radius-sm, 6px)',
+            background: 'var(--color-bg-surface)',
+            border: '1px solid var(--color-border-subtle)',
+            fontSize: 12,
+            color: 'var(--color-text-secondary)',
+          }}
+        >
+          <span>
+            当前展示第 {table.page}/{table.totalPages} 页（共匹配 {filtered.length} 个进程，已勾选{' '}
+            {selectedKeys?.size ?? 0} 个）
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="code-btn code-btn--secondary code-btn--xs"
+              onClick={() =>
+                onToggleSelectAll(
+                  filtered.map(({ group }) => group.process_key),
+                  true
+                )
+              }
+            >
+              勾选全部筛选结果 ({filtered.length})
+            </button>
+            {(selectedKeys?.size ?? 0) > 0 && (
+              <button
+                type="button"
+                className="code-btn code-btn--secondary code-btn--xs"
+                onClick={() =>
+                  onToggleSelectAll(
+                    filtered.map(({ group }) => group.process_key),
+                    false
+                  )
+                }
+              >
+                清空勾选
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <div className="discovery-empty" data-testid="discovery-tree-empty">
@@ -209,15 +343,15 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                   <th style={{ width: 34 }}>
                     <input
                       type="checkbox"
-                      aria-label="全选当前本机进程"
+                      aria-label="全选当前页本机进程"
                       checked={
-                        filtered.length > 0 &&
-                        filtered.every(({ group }) => Boolean(selectedKeys?.has(group.process_key)))
+                        pageItems.length > 0 &&
+                        pageItems.every(({ group }) => Boolean(selectedKeys?.has(group.process_key)))
                       }
                       onChange={(e) => {
                         if (onToggleSelectAll) {
                           onToggleSelectAll(
-                            filtered.map(({ group }) => group.process_key),
+                            pageItems.map(({ group }) => group.process_key),
                             e.target.checked
                           );
                         }
@@ -236,7 +370,7 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
               </tr>
             </thead>
             <tbody>
-              {filtered.map(({ group, childMatched }) => {
+              {pageItems.map(({ group, childMatched }) => {
                 const pids = group.pids ?? [];
                 const transports = group.observed_transports ?? [];
                 const services = group.services ?? [];
@@ -511,6 +645,7 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
               })}
             </tbody>
           </table>
+          <Pagination {...table.paginationProps} />
         </div>
       )}
     </div>

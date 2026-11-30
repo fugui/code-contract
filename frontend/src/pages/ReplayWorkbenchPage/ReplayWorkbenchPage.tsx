@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Pagination, usePaginationState } from '@code/common';
+import { Pagination } from '@code/common';
+import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as replayApi from '../../api/replay';
@@ -32,12 +33,14 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
   const toast = useToast();
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
 
-  const { page, pageSize, setPage, setPageSize } = usePaginationState({
+  const { page, pageSize, setPage, setPageSize } = useUrlPagination({
     defaultPageSize: 25,
   });
 
   const urlStatus = searchParams.get('status') || '';
   const urlTriggerSource = (searchParams.get('trigger_source') || '').toUpperCase();
+  const urlSearch = searchParams.get('search') || '';
+  const [searchInput, setSearchInput] = useState(urlSearch);
   const urlSessionId = searchParams.get('session_id') || '';
   const urlAgentId = searchParams.get('agent_id') || '';
   const urlArchProcessId = searchParams.get('arch_process_id') || '';
@@ -80,6 +83,7 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
         agent_id: urlAgentId || undefined,
         target_process_id: urlTargetProcessId || undefined,
         result_status: urlStatus || undefined,
+        search: urlSearch || undefined,
         page,
         page_size: pageSize,
       });
@@ -90,7 +94,7 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [urlSessionId, urlTriggerSource, urlArchProcessId, isAutoCreateMode, urlAgentId, urlTargetProcessId, urlStatus, page, pageSize, toast]);
+  }, [urlSessionId, urlTriggerSource, urlArchProcessId, isAutoCreateMode, urlAgentId, urlTargetProcessId, urlStatus, urlSearch, page, pageSize, toast]);
 
   useEffect(() => {
     if (initialTasks !== undefined) return;
@@ -182,6 +186,28 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
     });
   };
 
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = searchInput.trim();
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (trimmed) next.set('search', trimmed);
+      else next.delete('search');
+      next.set('page', '1');
+      return next;
+    });
+  };
+
+  const handleResetSearch = () => {
+    setSearchInput('');
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('search');
+      next.set('page', '1');
+      return next;
+    });
+  };
+
   return (
     <div className="code-workbench-page code-replay-workbench" data-testid="replay-workbench">
       <div className="code-workbench-header">
@@ -205,7 +231,26 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
 
       {/* 筛选过滤条 */}
       <div className="code-pane-header code-mt-sm">
-        <div className="code-filter-row">
+        <div className="code-filter-row" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+          <form onSubmit={handleSearchSubmit} style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
+            <input
+              type="text"
+              className="code-input code-input--compact"
+              data-testid="replay-search-input"
+              placeholder="搜索任务编号 / 任务名称..."
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+            />
+            <button type="submit" className="code-btn code-btn--secondary code-btn--sm">
+              查询
+            </button>
+            {(urlSearch || searchInput) && (
+              <button type="button" className="code-btn code-btn--secondary code-btn--sm" onClick={handleResetSearch}>
+                清空
+              </button>
+            )}
+          </form>
+
           <label className="code-field-label">触发来源:</label>
           <select
             className="code-select code-select--compact"

@@ -627,3 +627,151 @@ service OrderService {
 		}
 	}
 }
+
+func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+
+	viewerUser := createTestUserInDB(t, db, "quarantine_viewer", "viewer")
+	viewerJWT := generateTestJWT(t, viewerUser)
+
+	dep := commonModels.Department{Name: "隔离测试部门"}
+	if err := db.Create(&dep).Error; err != nil {
+		t.Fatalf("创建部门失败: %v", err)
+	}
+	platQ := commonModels.Repository{
+		DepartmentID: dep.ID,
+		Name:         "repo-with-quarantine",
+		URL:          "http://127.0.0.1/repo-q.git",
+		OwnerID:      viewerUser.ID,
+		Branch:       "main",
+		IsActive:     true,
+	}
+	platClean := commonModels.Repository{
+		DepartmentID: dep.ID,
+		Name:         "repo-all-clean",
+		URL:          "http://127.0.0.1/repo-clean.git",
+		OwnerID:      viewerUser.ID,
+		Branch:       "main",
+		IsActive:     true,
+	}
+	if err := db.Create(&platQ).Error; err != nil {
+		t.Fatalf("创建 platQ 失败: %v", err)
+	}
+	if err := db.Create(&platClean).Error; err != nil {
+		t.Fatalf("创建 platClean 失败: %v", err)
+	}
+
+	repoWithQ := models.GitRepo{
+		PlatformRepoID: uint64(platQ.ID),
+		SourceMode:     models.GitSourceModePlatformShared,
+		ProtoStatus:    models.GitRepoProtoStatusHasProto,
+		SyncEnabled:    true,
+		Name:           "repo-with-quarantine",
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "http://127.0.0.1/repo-q.git",
+	}
+	repoClean := models.GitRepo{
+		PlatformRepoID: uint64(platClean.ID),
+		SourceMode:     models.GitSourceModePlatformShared,
+		ProtoStatus:    models.GitRepoProtoStatusHasProto,
+		SyncEnabled:    true,
+		Name:           "repo-all-clean",
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "http://127.0.0.1/repo-clean.git",
+	}
+	if err := db.Create(&repoWithQ).Error; err != nil {
+		t.Fatalf("创建 repoWithQ 失败: %v", err)
+	}
+	if err := db.Create(&repoClean).Error; err != nil {
+		t.Fatalf("创建 repoClean 失败: %v", err)
+	}
+
+	bundleQ := models.GitProtoBundle{
+		GitRepoID:        repoWithQ.ID,
+		BundleName:       "default",
+		SubdirPath:       ".",
+		TargetSchemaName: "repo-with-quarantine",
+		Category:         models.ProtoCategoryBusiness,
+	}
+	bundleClean := models.GitProtoBundle{
+		GitRepoID:        repoClean.ID,
+		BundleName:       "default",
+		SubdirPath:       ".",
+		TargetSchemaName: "repo-all-clean",
+		Category:         models.ProtoCategoryBusiness,
+	}
+	if err := db.Create(&bundleQ).Error; err != nil {
+		t.Fatalf("创建 bundleQ 失败: %v", err)
+	}
+	if err := db.Create(&bundleClean).Error; err != nil {
+		t.Fatalf("创建 bundleClean 失败: %v", err)
+	}
+
+	if err := db.Create(&models.ProtoFile{
+		GitRepoID:      repoWithQ.ID,
+		BundleID:       bundleQ.ID,
+		FilePath:       "broken.proto",
+		ContentSHA256:  "sha-q",
+		PipelineStatus: models.ProtoPipelineQuarantined,
+	}).Error; err != nil {
+		t.Fatalf("创建隔离 ProtoFile 失败: %v", err)
+	}
+	if err := db.Create(&models.ProtoFile{
+		GitRepoID:      repoClean.ID,
+		BundleID:       bundleClean.ID,
+		FilePath:       "ok.proto",
+		ContentSHA256:  "sha-ok",
+		PipelineStatus: models.ProtoPipelineNormalized,
+	}).Error; err != nil {
+		t.Fatalf("创建正常 ProtoFile 失败: %v", err)
+	}
+
+	// 1. has_quarantined=true 只返回含隔离文件仓库
+	{
+		req := httptest.NewRequest(http.MethodGet, "/api/git-repos?has_quarantined=true", nil)
+		req.Header.Set("Authorization", "Bearer "+viewerJWT)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET ?has_quarantined=true 期望 200，实际 %d: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Total int64                         `json:"total"`
+			Items []handlers.GitRepoResponseDTO `json:"items"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		if resp.Total != 1 || len(resp.Items) != 1 || resp.Items[0].Name != "repo-with-quarantine" {
+			t.Fatalf("has_quarantined=true 结果异常: %+v", resp)
+		}
+	}
+
+	// 2. has_quarantined=false 只返回无隔离文件仓库
+	{
+		req := httptest.NewRequest(http.MethodGet, "/api/git-repos?has_quarantined=false", nil)
+		req.Header.Set("Authorization", "Bearer "+viewerJWT)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET ?has_quarantined=false 期望 200，实际 %d: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Total int64                         `json:"total"`
+			Items []handlers.GitRepoResponseDTO `json:"items"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		if resp.Total != 1 || len(resp.Items) != 1 || resp.Items[0].Name != "repo-all-clean" {
+			t.Fatalf("has_quarantined=false 结果异常: %+v", resp)
+		}
+	}
+
+	// 3. 非法布尔参数返回 400
+	{
+		req := httptest.NewRequest(http.MethodGet, "/api/git-repos?has_quarantined=invalid", nil)
+		req.Header.Set("Authorization", "Bearer "+viewerJWT)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("GET ?has_quarantined=invalid 期望 400，实际 %d: %s", w.Code, w.Body.String())
+		}
+	}
+}

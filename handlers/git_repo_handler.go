@@ -552,6 +552,24 @@ func ListGitRepos(c *gin.Context) {
 			return
 		}
 	}
+	if rawQuarantined := strings.TrimSpace(c.Query("has_quarantined")); rawQuarantined != "" {
+		parsed, err := strconv.ParseBool(rawQuarantined)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 has_quarantined 参数"})
+			return
+		}
+		if parsed {
+			q = q.Where(
+				"EXISTS (SELECT 1 FROM contract_proto_files pf WHERE pf.git_repo_id = contract_git_repos.id AND pf.is_deleted = false AND pf.pipeline_status = ?)",
+				models.ProtoPipelineQuarantined,
+			)
+		} else {
+			q = q.Where(
+				"NOT EXISTS (SELECT 1 FROM contract_proto_files pf WHERE pf.git_repo_id = contract_git_repos.id AND pf.is_deleted = false AND pf.pipeline_status = ?)",
+				models.ProtoPipelineQuarantined,
+			)
+		}
+	}
 	if sg := strings.TrimSpace(c.Query("service_group")); sg != "" {
 		if sg == gitclient.UnassignedSubsystemSlug {
 			q = q.Where("EXISTS (SELECT 1 FROM repositories r WHERE r.id = contract_git_repos.platform_repo_id AND (r.service_group = '' OR r.service_group IS NULL))")

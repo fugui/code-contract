@@ -12,7 +12,8 @@ import {
   XCircle,
   AlertTriangle,
 } from 'lucide-react';
-import { Modal, Pagination, usePaginationState } from '@code/common';
+import { Modal, Pagination } from '@code/common';
+import { useUrlPagination } from '../../hooks/useUrlPagination';
 import type { Agent, ArchProcess, GoldenSuite, Process, ReplayTask } from '../../types';
 import { fetchGoldenSuites, deleteGoldenSuite } from '../../api/golden_suite';
 import { listArchProcesses } from '../../api/arch';
@@ -27,7 +28,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const { page, pageSize, setPage, setPageSize } = usePaginationState({
+  const { page, pageSize, setPage, setPageSize } = useUrlPagination({
     defaultPageSize: 25,
   });
 

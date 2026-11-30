@@ -22,7 +22,7 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import { Drawer } from '@code/common';
+import { Drawer, Pagination, TableToolbar, useClientTable } from '@code/common';
 import './ArchProcessBlueprint.css';
 import type {
   ArchProcess,
@@ -95,6 +95,61 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
   const [newGroupDesc, setNewGroupDesc] = useState('');
   const [createGroupError, setCreateGroupError] = useState('');
   const switcherRef = useRef<HTMLDivElement | null>(null);
+
+  const modulesTable = useClientTable(modules, {
+    defaultPageSize: 15,
+    resetKey: archProcess.id,
+    searchFields: (m) => [m.code, m.name, m.subsystem?.name, m.group?.name, m.owner_name],
+  });
+
+  const providedTable = useClientTable(providedServices, {
+    defaultPageSize: 15,
+    resetKey: archProcess.id,
+    searchFields: (svc) => [
+      svc.service_name,
+      svc.description,
+      modules.find((m) => String(m.id) === String(svc.module_id))?.name,
+      ...(svc.diff_ignore_paths ?? []),
+    ],
+  });
+
+  const dependenciesTable = useClientTable(dependencies, {
+    defaultPageSize: 15,
+    resetKey: archProcess.id,
+    defaultFilters: { kind: 'ALL' },
+    searchFields: (dep) => [
+      dep.is_external ? dep.external_service : dep.service?.service_name,
+      dep.is_external ? dep.external_system : dep.provider_module?.name,
+      dep.description,
+      modules.find((m) => String(m.id) === String(dep.consumer_module_id))?.name,
+    ],
+    filterPredicates: {
+      kind: (dep, val) => (val === 'EXTERNAL' ? Boolean(dep.is_external) : !dep.is_external),
+    },
+  });
+
+  const mountStatusOptions = useMemo(() => {
+    const statuses = Array.from(
+      new Set(agentMounts.map((m) => m.probe_status || '').filter(Boolean))
+    ).sort();
+    return [{ value: 'ALL', label: '全部探针状态' }, ...statuses.map((s) => ({ value: s, label: s }))];
+  }, [agentMounts]);
+
+  const mountsTable = useClientTable(agentMounts, {
+    defaultPageSize: 15,
+    resetKey: archProcess.id,
+    defaultFilters: { scope: 'ALL', probeStatus: 'ALL' },
+    searchFields: (m) => [
+      m.agent?.name,
+      m.agent?.endpoint,
+      m.advertise_ip,
+      m.effective_listen_port ?? m.listen_port,
+    ],
+    filterPredicates: {
+      scope: (m, val) => (m.agent?.scope || 'SHARED') === val,
+      probeStatus: (m, val) => (m.probe_status || '') === val,
+    },
+  });
 
   useEffect(() => {
     if (!groupMenuOpen) return;
@@ -822,45 +877,66 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
                 此标准物理进程尚未关联任何逻辑功能模块
               </div>
             ) : (
-              <div className="code-table-wrapper">
-                <table className="code-table">
-                  <thead>
-                    <tr>
-                      <th>模块编码</th>
-                      <th>模块名称</th>
-                      <th>所属子系统</th>
-                      <th>所属功能组</th>
-                      <th>负责人</th>
-                      {isAdmin && onUnbindModule && <th style={{ width: '80px' }}>操作</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {modules.map((m) => (
-                      <tr key={m.id} data-testid={`bound-module-row-${m.id}`}>
-                        <td className="code-font-mono code-color-primary">{m.code}</td>
-                        <td style={{ fontWeight: 600 }}>{m.name}</td>
-                        <td>{m.subsystem?.name || '-'}</td>
-                        <td>{m.group?.name || '-'}</td>
-                        <td>{m.owner_name || '平台管理员'}</td>
-                        {isAdmin && onUnbindModule && (
-                          <td>
-                            <button
-                              type="button"
-                              className="code-btn code-btn--secondary code-btn--xs"
-                              onClick={() => void onUnbindModule(String(m.id))}
-                              title="从物理进程中解除关联"
-                              data-testid={`unbind-module-btn-${m.id}`}
-                            >
-                              <Unlink size={12} />
-                              <span>解除</span>
-                            </button>
-                          </td>
-                        )}
+              <>
+                <TableToolbar
+                  compact
+                  search={modulesTable.search}
+                  onSearchChange={modulesTable.setSearch}
+                  searchPlaceholder="搜索模块编码、名称、子系统或负责人..."
+                  totalCount={modulesTable.totalItems}
+                  filteredCount={modulesTable.filteredTotal}
+                  hasActiveFilter={modulesTable.hasActiveFilter}
+                  onReset={modulesTable.resetFilters}
+                />
+                <div className="code-table-wrapper">
+                  <table className="code-table">
+                    <thead>
+                      <tr>
+                        <th>模块编码</th>
+                        <th>模块名称</th>
+                        <th>所属子系统</th>
+                        <th>所属功能组</th>
+                        <th>负责人</th>
+                        {isAdmin && onUnbindModule && <th style={{ width: '80px' }}>操作</th>}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {modulesTable.pageItems.length === 0 ? (
+                        <tr>
+                          <td colSpan={isAdmin && onUnbindModule ? 6 : 5} className="code-table-empty">
+                            当前筛选条件下无匹配的功能模块
+                          </td>
+                        </tr>
+                      ) : (
+                        modulesTable.pageItems.map((m) => (
+                          <tr key={m.id} data-testid={`bound-module-row-${m.id}`}>
+                            <td className="code-font-mono code-color-primary">{m.code}</td>
+                            <td style={{ fontWeight: 600 }}>{m.name}</td>
+                            <td>{m.subsystem?.name || '-'}</td>
+                            <td>{m.group?.name || '-'}</td>
+                            <td>{m.owner_name || '平台管理员'}</td>
+                            {isAdmin && onUnbindModule && (
+                              <td>
+                                <button
+                                  type="button"
+                                  className="code-btn code-btn--secondary code-btn--xs"
+                                  onClick={() => void onUnbindModule(String(m.id))}
+                                  title="从物理进程中解除关联"
+                                  data-testid={`unbind-module-btn-${m.id}`}
+                                >
+                                  <Unlink size={12} />
+                                  <span>解除</span>
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination {...modulesTable.paginationProps} />
+              </>
             )}
           </div>
         )}
@@ -887,38 +963,59 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
                   暂无对外声明的 RPC/HTTP 服务契约
                 </div>
               ) : (
-                <div className="code-table-wrapper">
-                  <table className="code-table">
-                    <thead>
-                      <tr>
-                        <th>接口契约服务名</th>
-                        <th>供给功能模块</th>
-                        <th>差异忽略字段</th>
-                        <th>描述</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {providedServices.map((svc) => (
-                        <tr key={svc.id}>
-                          <td className="code-font-mono code-color-primary" style={{ fontWeight: 600 }}>
-                            {svc.service_name}
-                          </td>
-                          <td>
-                            <span className="code-badge code-badge--secondary">
-                              {modules.find((m) => String(m.id) === String(svc.module_id))?.name || `模块 #${svc.module_id}`}
-                            </span>
-                          </td>
-                          <td className="code-font-mono code-text-xs code-color-muted">
-                            {svc.diff_ignore_paths && svc.diff_ignore_paths.length > 0
-                              ? svc.diff_ignore_paths.join(', ')
-                              : '-'}
-                          </td>
-                          <td>{svc.description || '-'}</td>
+                <>
+                  <TableToolbar
+                    compact
+                    search={providedTable.search}
+                    onSearchChange={providedTable.setSearch}
+                    searchPlaceholder="搜索对外供给服务名、模块或描述..."
+                    totalCount={providedTable.totalItems}
+                    filteredCount={providedTable.filteredTotal}
+                    hasActiveFilter={providedTable.hasActiveFilter}
+                    onReset={providedTable.resetFilters}
+                  />
+                  <div className="code-table-wrapper">
+                    <table className="code-table">
+                      <thead>
+                        <tr>
+                          <th>接口契约服务名</th>
+                          <th>供给功能模块</th>
+                          <th>差异忽略字段</th>
+                          <th>描述</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {providedTable.pageItems.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="code-table-empty">
+                              当前筛选条件下无匹配的供给服务
+                            </td>
+                          </tr>
+                        ) : (
+                          providedTable.pageItems.map((svc) => (
+                            <tr key={svc.id}>
+                              <td className="code-font-mono code-color-primary" style={{ fontWeight: 600 }}>
+                                {svc.service_name}
+                              </td>
+                              <td>
+                                <span className="code-badge code-badge--secondary">
+                                  {modules.find((m) => String(m.id) === String(svc.module_id))?.name || `模块 #${svc.module_id}`}
+                                </span>
+                              </td>
+                              <td className="code-font-mono code-text-xs code-color-muted">
+                                {svc.diff_ignore_paths && svc.diff_ignore_paths.length > 0
+                                  ? svc.diff_ignore_paths.join(', ')
+                                  : '-'}
+                              </td>
+                              <td>{svc.description || '-'}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination {...providedTable.paginationProps} />
+                </>
               )}
             </div>
 
@@ -941,61 +1038,95 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
                   此物理进程未声明任何对外部或其他进程的调用依赖
                 </div>
               ) : (
-                <div className="code-table-wrapper">
-                  <table className="code-table">
-                    <thead>
-                      <tr>
-                        <th>调用类型</th>
-                        <th>目标服务名</th>
-                        <th>目标提供方</th>
-                        <th>消费发起模块</th>
-                        <th>描述</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {dependencies.map((dep) => (
-                        <tr key={dep.id}>
-                          <td>
-                            {dep.is_external ? (
-                              <span
-                                className="code-badge"
-                                style={{
-                                  background: 'rgba(234, 179, 8, 0.15)',
-                                  color: 'var(--color-warning)',
-                                }}
-                              >
-                                <Globe size={11} /> 外部系统
-                              </span>
-                            ) : (
-                              <span
-                                className="code-badge"
-                                style={{
-                                  background: 'rgba(59, 130, 246, 0.15)',
-                                  color: 'var(--color-primary)',
-                                }}
-                              >
-                                内部服务
-                              </span>
-                            )}
-                          </td>
-                          <td className="code-font-mono" style={{ fontWeight: 600 }}>
-                            {dep.is_external ? dep.external_service : dep.service?.service_name || '-'}
-                          </td>
-                          <td>
-                            {dep.is_external
-                              ? dep.external_system
-                              : dep.provider_module?.name || '-'}
-                          </td>
-                          <td>
-                            {modules.find((m) => String(m.id) === String(dep.consumer_module_id))?.name ||
-                              `模块 #${dep.consumer_module_id}`}
-                          </td>
-                          <td>{dep.description || '-'}</td>
+                <>
+                  <TableToolbar
+                    compact
+                    search={dependenciesTable.search}
+                    onSearchChange={dependenciesTable.setSearch}
+                    searchPlaceholder="搜索目标服务、提供方或消费模块..."
+                    filters={[
+                      {
+                        key: 'kind',
+                        ariaLabel: '按调用类型过滤',
+                        value: dependenciesTable.filters.kind,
+                        onChange: (val) => dependenciesTable.setFilter('kind', val),
+                        options: [
+                          { value: 'ALL', label: '全部调用类型' },
+                          { value: 'INTERNAL', label: '内部服务' },
+                          { value: 'EXTERNAL', label: '外部系统' },
+                        ],
+                      },
+                    ]}
+                    totalCount={dependenciesTable.totalItems}
+                    filteredCount={dependenciesTable.filteredTotal}
+                    hasActiveFilter={dependenciesTable.hasActiveFilter}
+                    onReset={dependenciesTable.resetFilters}
+                  />
+                  <div className="code-table-wrapper">
+                    <table className="code-table">
+                      <thead>
+                        <tr>
+                          <th>调用类型</th>
+                          <th>目标服务名</th>
+                          <th>目标提供方</th>
+                          <th>消费发起模块</th>
+                          <th>描述</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {dependenciesTable.pageItems.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="code-table-empty">
+                              当前筛选条件下无匹配的依赖服务
+                            </td>
+                          </tr>
+                        ) : (
+                          dependenciesTable.pageItems.map((dep) => (
+                            <tr key={dep.id}>
+                              <td>
+                                {dep.is_external ? (
+                                  <span
+                                    className="code-badge"
+                                    style={{
+                                      background: 'rgba(234, 179, 8, 0.15)',
+                                      color: 'var(--color-warning)',
+                                    }}
+                                  >
+                                    <Globe size={11} /> 外部系统
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="code-badge"
+                                    style={{
+                                      background: 'rgba(59, 130, 246, 0.15)',
+                                      color: 'var(--color-primary)',
+                                    }}
+                                  >
+                                    内部服务
+                                  </span>
+                                )}
+                              </td>
+                              <td className="code-font-mono" style={{ fontWeight: 600 }}>
+                                {dep.is_external ? dep.external_service : dep.service?.service_name || '-'}
+                              </td>
+                              <td>
+                                {dep.is_external
+                                  ? dep.external_system
+                                  : dep.provider_module?.name || '-'}
+                              </td>
+                              <td>
+                                {modules.find((m) => String(m.id) === String(dep.consumer_module_id))?.name ||
+                                  `模块 #${dep.consumer_module_id}`}
+                              </td>
+                              <td>{dep.description || '-'}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination {...dependenciesTable.paginationProps} />
+                </>
               )}
             </div>
           </div>
@@ -1026,119 +1157,160 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
                 尚未在任何 Agent 宿主机上挂载此进程。可在「Agent 运维」中心批量挂载。
               </div>
             ) : (
-              <div className="code-table-wrapper">
-                <table className="code-table">
-                  <thead>
-                    <tr>
-                      <th>宿主机 Agent</th>
-                      <th>作用域</th>
-                      <th>生效端点 (Effective IP:Port)</th>
-                      <th>端口策略</th>
-                      <th>探针就绪状态</th>
-                      <th>期望状态</th>
-                      <th>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {agentMounts.map((m) => {
-                      const effPort = m.effective_listen_port ?? m.listen_port;
-                      const hasOverride =
-                        m.override_listen_port !== undefined && m.override_listen_port !== null;
-
-                      return (
-                        <tr key={m.id} data-testid={`agent-mount-row-${m.id}`}>
-                          <td>
-                            <div style={{ display: 'flex', flexDirection: 'column' }}>
-                              <strong style={{ color: 'var(--color-text-primary)' }}>
-                                {m.agent?.name || `Agent #${m.agent_id}`}
-                              </strong>
-                              <span className="code-font-mono code-text-xs code-color-muted">
-                                {m.agent?.endpoint || '-'}
-                              </span>
-                            </div>
-                          </td>
-                          <td>
-                            <span
-                              className={`code-badge ${
-                                m.agent?.scope === 'SHARED'
-                                  ? 'code-badge--primary'
-                                  : 'code-badge--secondary'
-                              }`}
-                            >
-                              {m.agent?.scope || 'SHARED'}
-                            </span>
-                          </td>
-                          <td className="code-font-mono" style={{ fontWeight: 600 }}>
-                            {effPort === 0
-                              ? isMeshTransportProcess(m)
-                                ? m.observed_role === 'CLIENT_ONLY'
-                                  ? 'dophi_mesh (客户端)'
-                                  : 'dophi_mesh (内存环)'
-                                : '0 (纯客户端)'
-                              : `${m.advertise_ip || '127.0.0.1'}:${effPort}`}
-                          </td>
-                          <td>
-                            {hasOverride ? (
-                              <span
-                                className="code-font-mono"
-                                style={{
-                                  fontSize: '0.75rem',
-                                  color: 'var(--color-warning)',
-                                  background: 'rgba(234, 179, 8, 0.1)',
-                                  padding: '1px 6px',
-                                  borderRadius: 'var(--radius-sm)',
-                                }}
-                              >
-                                覆盖为 :{m.override_listen_port}
-                              </span>
-                            ) : (
-                              <span className="code-color-muted code-text-xs">继承默认</span>
-                            )}
-                          </td>
-                          <td>{renderProbeStatusBadge(m.probe_status, m.diag_message || m.probe_status_reason)}</td>
-                          <td>
-                            <span
-                              className="code-badge"
-                              style={{
-                                background:
-                                  m.probe_desired_state === 'ARMED'
-                                    ? 'rgba(34, 197, 94, 0.12)'
-                                    : 'var(--color-bg-muted)',
-                                color:
-                                  m.probe_desired_state === 'ARMED'
-                                    ? 'var(--color-success)'
-                                    : 'var(--color-text-muted)',
-                              }}
-                            >
-                              {m.probe_desired_state || 'ARMED'}
-                            </span>
-                          </td>
-                          <td>
-                            <button
-                              type="button"
-                              className="code-btn code-btn--secondary code-btn--xs"
-                              onClick={() =>
-                                navigate(
-                                  modulePath(
-                                    `/agents?agent_id=${m.agent_id}&process_id=${m.id}&scope=${
-                                      m.agent?.scope || 'SHARED'
-                                    }`
-                                  )
-                                )
-                              }
-                              title="前往该 Agent 管理页查看探针并实施运维"
-                              data-testid={`goto-agent-${m.agent_id}`}
-                            >
-                              <ExternalLink size={12} />
-                              <span>Agent 运维</span>
-                            </button>
+              <>
+                <TableToolbar
+                  compact
+                  search={mountsTable.search}
+                  onSearchChange={mountsTable.setSearch}
+                  searchPlaceholder="搜索宿主机 Agent、端点或端口..."
+                  filters={[
+                    {
+                      key: 'scope',
+                      ariaLabel: '按作用域过滤',
+                      value: mountsTable.filters.scope,
+                      onChange: (val) => mountsTable.setFilter('scope', val),
+                      options: [
+                        { value: 'ALL', label: '全部作用域' },
+                        { value: 'SHARED', label: 'SHARED' },
+                        { value: 'PRIVATE', label: 'PRIVATE' },
+                      ],
+                    },
+                    {
+                      key: 'probeStatus',
+                      ariaLabel: '按探针状态过滤',
+                      value: mountsTable.filters.probeStatus,
+                      onChange: (val) => mountsTable.setFilter('probeStatus', val),
+                      options: mountStatusOptions,
+                    },
+                  ]}
+                  totalCount={mountsTable.totalItems}
+                  filteredCount={mountsTable.filteredTotal}
+                  hasActiveFilter={mountsTable.hasActiveFilter}
+                  onReset={mountsTable.resetFilters}
+                />
+                <div className="code-table-wrapper">
+                  <table className="code-table">
+                    <thead>
+                      <tr>
+                        <th>宿主机 Agent</th>
+                        <th>作用域</th>
+                        <th>生效端点 (Effective IP:Port)</th>
+                        <th>端口策略</th>
+                        <th>探针就绪状态</th>
+                        <th>期望状态</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {mountsTable.pageItems.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="code-table-empty">
+                            当前筛选条件下无匹配的 Agent 挂载记录
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                      ) : (
+                        mountsTable.pageItems.map((m) => {
+                          const effPort = m.effective_listen_port ?? m.listen_port;
+                          const hasOverride =
+                            m.override_listen_port !== undefined && m.override_listen_port !== null;
+
+                          return (
+                            <tr key={m.id} data-testid={`agent-mount-row-${m.id}`}>
+                              <td>
+                                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                  <strong style={{ color: 'var(--color-text-primary)' }}>
+                                    {m.agent?.name || `Agent #${m.agent_id}`}
+                                  </strong>
+                                  <span className="code-font-mono code-text-xs code-color-muted">
+                                    {m.agent?.endpoint || '-'}
+                                  </span>
+                                </div>
+                              </td>
+                              <td>
+                                <span
+                                  className={`code-badge ${
+                                    m.agent?.scope === 'SHARED'
+                                      ? 'code-badge--primary'
+                                      : 'code-badge--secondary'
+                                  }`}
+                                >
+                                  {m.agent?.scope || 'SHARED'}
+                                </span>
+                              </td>
+                              <td className="code-font-mono" style={{ fontWeight: 600 }}>
+                                {effPort === 0
+                                  ? isMeshTransportProcess(m)
+                                    ? m.observed_role === 'CLIENT_ONLY'
+                                      ? 'dophi_mesh (客户端)'
+                                      : 'dophi_mesh (内存环)'
+                                    : '0 (纯客户端)'
+                                  : `${m.advertise_ip || '127.0.0.1'}:${effPort}`}
+                              </td>
+                              <td>
+                                {hasOverride ? (
+                                  <span
+                                    className="code-font-mono"
+                                    style={{
+                                      fontSize: '0.75rem',
+                                      color: 'var(--color-warning)',
+                                      background: 'rgba(234, 179, 8, 0.1)',
+                                      padding: '1px 6px',
+                                      borderRadius: 'var(--radius-sm)',
+                                    }}
+                                  >
+                                    覆盖为 :{m.override_listen_port}
+                                  </span>
+                                ) : (
+                                  <span className="code-color-muted code-text-xs">继承默认</span>
+                                )}
+                              </td>
+                              <td>{renderProbeStatusBadge(m.probe_status, m.diag_message || m.probe_status_reason)}</td>
+                              <td>
+                                <span
+                                  className="code-badge"
+                                  style={{
+                                    background:
+                                      m.probe_desired_state === 'ARMED'
+                                        ? 'rgba(34, 197, 94, 0.12)'
+                                        : 'var(--color-bg-muted)',
+                                    color:
+                                      m.probe_desired_state === 'ARMED'
+                                        ? 'var(--color-success)'
+                                        : 'var(--color-text-muted)',
+                                  }}
+                                >
+                                  {m.probe_desired_state || 'ARMED'}
+                                </span>
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="code-btn code-btn--secondary code-btn--xs"
+                                  onClick={() =>
+                                    navigate(
+                                      modulePath(
+                                        `/agents?agent_id=${m.agent_id}&process_id=${m.id}&scope=${
+                                          m.agent?.scope || 'SHARED'
+                                        }`
+                                      )
+                                    )
+                                  }
+                                  title="前往该 Agent 管理页查看探针并实施运维"
+                                  data-testid={`goto-agent-${m.agent_id}`}
+                                >
+                                  <ExternalLink size={12} />
+                                  <span>Agent 运维</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination {...mountsTable.paginationProps} />
+              </>
             )}
           </div>
         )}

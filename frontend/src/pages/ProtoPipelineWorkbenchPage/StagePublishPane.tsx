@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { useConfirm, usePaginationState } from '@code/common';
+import { Pagination, TableToolbar, useClientTable, useConfirm, usePaginationState } from '@code/common';
 import * as schemaApi from '../../api/schema';
 import { useModulePath } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
@@ -349,7 +349,51 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
   const stage4 = overview?.stage4;
   const breakingItems = publishDetails?.breaking_items || [];
   const conflictRisks = publishDetails?.conflict_risks || [];
-  const bundleResults = publishDetails?.bundle_results || [];
+  const bundleResults = useMemo(() => publishDetails?.bundle_results || [], [publishDetails?.bundle_results]);
+
+  const layerOptions = useMemo(() => {
+    const layers = Array.from(new Set(bundleResults.map((b) => `L${b.layer}`))).sort();
+    return [{ value: 'ALL', label: '全部拓扑层' }, ...layers.map((l) => ({ value: l, label: l }))];
+  }, [bundleResults]);
+
+  const categoryOptions = useMemo(() => {
+    const cats = Array.from(new Set(bundleResults.map((b) => b.category).filter(Boolean))).sort();
+    return [{ value: 'ALL', label: '全部类别' }, ...cats.map((c) => ({ value: c, label: c }))];
+  }, [bundleResults]);
+
+  const resultsTable = useClientTable(bundleResults, {
+    defaultPageSize: 25,
+    resetKey: publishRun?.id ?? 0,
+    defaultFilters: { layer: 'ALL', category: 'ALL', status: 'ALL' },
+    searchFields: (br) => [
+      br.bundle_name,
+      br.repo_name,
+      br.target_schema_name,
+      br.reason,
+      ...(br.blocked_by_bundles ?? []),
+    ],
+    filterPredicates: {
+      layer: (br, val) => `L${br.layer}` === val,
+      category: (br, val) => br.category === val,
+      status: (br, val) =>
+        val === 'ABNORMAL'
+          ? br.status !== 'PUBLISHED' && br.status !== 'SKIPPED_UNCHANGED'
+          : br.status === val,
+    },
+  });
+
+  const archivedTable = useClientTable(archivedSchemas, {
+    defaultPageSize: 15,
+    defaultFilters: { status: 'ALL' },
+    searchFields: (arch) => [
+      arch.name,
+      arch.source_type,
+      ...(arch.uncovered_names ?? []),
+    ],
+    filterPredicates: {
+      status: (arch, val) => (val === 'ACTIVE' ? arch.is_active : !arch.is_active),
+    },
+  });
 
   return (
     <div className="ppipe-panel-card" data-testid="stage-publish-pane">
@@ -516,53 +560,107 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
       </div>
 
       {subTab === 'results' ? (
-        <div className="ppipe-table-wrap">
-          <table className="ppipe-table" data-testid="stage4-publish-results-table">
-            <thead>
-              <tr>
-                <th>拓扑层</th>
-                <th>契约包</th>
-                <th>目标描述集</th>
-                <th>类别</th>
-                <th>发布结论</th>
-                <th>说明 / 下游依赖阻断</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bundleResults.length === 0 ? (
+        <div className="ppipe-ledger-section">
+          <TableToolbar
+            search={resultsTable.search}
+            onSearchChange={resultsTable.setSearch}
+            searchPlaceholder="搜索契约包、代码仓、描述集或阻断原因..."
+            searchTestId="stage4-results-search"
+            filters={[
+              {
+                key: 'layer',
+                ariaLabel: '按拓扑层过滤',
+                value: resultsTable.filters.layer,
+                onChange: (val) => resultsTable.setFilter('layer', val),
+                options: layerOptions,
+                testId: 'stage4-results-layer-filter',
+              },
+              {
+                key: 'category',
+                ariaLabel: '按契约类别过滤',
+                value: resultsTable.filters.category,
+                onChange: (val) => resultsTable.setFilter('category', val),
+                options: categoryOptions,
+                testId: 'stage4-results-category-filter',
+              },
+              {
+                key: 'status',
+                ariaLabel: '按发布结论过滤',
+                value: resultsTable.filters.status,
+                onChange: (val) => resultsTable.setFilter('status', val),
+                options: [
+                  { value: 'ALL', label: '全部发布结论' },
+                  { value: 'ABNORMAL', label: '仅看异常 / 阻断项' },
+                  { value: 'PUBLISHED', label: '已发布生效' },
+                  { value: 'SKIPPED_UNCHANGED', label: '无变更跳过' },
+                  { value: 'BLOCKED_BREAKING', label: '待审破坏性变更' },
+                  { value: 'BLOCKED_CONFLICT', label: '未裁决冲突阻断' },
+                  { value: 'PENDING_UPSTREAM', label: '等待上游放行' },
+                  { value: 'PENDING', label: '待确认生效' },
+                ],
+                testId: 'stage4-results-status-filter',
+              },
+            ]}
+            totalCount={resultsTable.totalItems}
+            filteredCount={resultsTable.filteredTotal}
+            hasActiveFilter={resultsTable.hasActiveFilter}
+            onReset={resultsTable.resetFilters}
+          />
+          <div className="ppipe-table-wrap">
+            <table className="ppipe-table" data-testid="stage4-publish-results-table">
+              <thead>
                 <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                    暂无最近一次拓扑发布记录，可点击右上角「发布当前已收敛工作区」生成契约资产
-                  </td>
+                  <th>拓扑层</th>
+                  <th>契约包</th>
+                  <th>目标描述集</th>
+                  <th>类别</th>
+                  <th>发布结论</th>
+                  <th>说明 / 下游依赖阻断</th>
                 </tr>
-              ) : (
-                bundleResults.map((br) => (
-                  <tr key={br.bundle_id}>
-                    <td>L{br.layer}</td>
-                    <td>
-                      <strong>{br.bundle_name}</strong>
-                      <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                        {br.repo_name}
-                      </div>
-                    </td>
-                    <td>
-                      <code>{br.target_schema_name}</code>
-                    </td>
-                    <td>{br.category}</td>
-                    <td>{renderBundleStatusBadge(br.status)}</td>
-                    <td>
-                      {br.reason || '-'}
-                      {br.blocked_by_bundles && br.blocked_by_bundles.length > 0 && (
-                        <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                          阻塞上游：{br.blocked_by_bundles.join(', ')}
-                        </div>
-                      )}
+              </thead>
+              <tbody>
+                {resultsTable.pageItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                      {bundleResults.length === 0
+                        ? '暂无最近一次拓扑发布记录，可点击右上角「发布当前已收敛工作区」生成契约资产'
+                        : '当前筛选条件下无匹配的拓扑发布结果'}
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  resultsTable.pageItems.map((br) => (
+                    <tr key={br.bundle_id}>
+                      <td>L{br.layer}</td>
+                      <td>
+                        <strong>{br.bundle_name}</strong>
+                        <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                          {br.repo_name}
+                        </div>
+                      </td>
+                      <td>
+                        <code>{br.target_schema_name}</code>
+                      </td>
+                      <td>{br.category}</td>
+                      <td>{renderBundleStatusBadge(br.status)}</td>
+                      <td>
+                        {br.reason || '-'}
+                        {br.blocked_by_bundles && br.blocked_by_bundles.length > 0 && (
+                          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                            阻塞上游：{br.blocked_by_bundles.join(', ')}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          {resultsTable.filteredTotal > 0 && (
+            <div className="ppipe-pagination-wrap">
+              <Pagination {...resultsTable.paginationProps} />
+            </div>
+          )}
         </div>
       ) : (
         <div data-testid="stage4-schema-ledger-panel">
@@ -624,78 +722,110 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
         </button>
 
         {archiveOpen && (
-          <div className="ppipe-table-wrap" style={{ marginTop: '10px' }} data-testid="archived-migration-table">
-            <table className="ppipe-table">
-              <thead>
-                <tr>
-                  <th>历史描述集</th>
-                  <th>原始来源</th>
-                  <th>当前状态</th>
-                  <th>Git 覆盖进度</th>
-                  <th>未覆盖服务</th>
-                  <th>只读治理操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {archivedSchemas.length === 0 ? (
+          <div style={{ marginTop: '10px' }} data-testid="archived-migration-table">
+            <TableToolbar
+              compact
+              search={archivedTable.search}
+              onSearchChange={archivedTable.setSearch}
+              searchPlaceholder="搜索历史描述集、来源或未覆盖服务..."
+              filters={[
+                {
+                  key: 'status',
+                  ariaLabel: '按归档状态筛选',
+                  value: archivedTable.filters.status,
+                  onChange: (val) => archivedTable.setFilter('status', val),
+                  options: [
+                    { value: 'ALL', label: '全部状态' },
+                    { value: 'ACTIVE', label: '生效中（待迁出）' },
+                    { value: 'INACTIVE', label: '已停用' },
+                  ],
+                },
+              ]}
+              totalCount={archivedTable.totalItems}
+              filteredCount={archivedTable.filteredTotal}
+              hasActiveFilter={archivedTable.hasActiveFilter}
+              onReset={archivedTable.resetFilters}
+            />
+            <div className="ppipe-table-wrap">
+              <table className="ppipe-table">
+                <thead>
                   <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                      当前无历史遗留的 UPLOAD_PB / ONLINE_COMPILE 资产
-                    </td>
+                    <th>历史描述集</th>
+                    <th>原始来源</th>
+                    <th>当前状态</th>
+                    <th>Git 覆盖进度</th>
+                    <th>未覆盖服务</th>
+                    <th>只读治理操作</th>
                   </tr>
-                ) : (
-                  archivedSchemas.map((arch) => (
-                    <tr key={arch.schema_id}>
-                      <td>
-                        <strong>{arch.name}</strong> v{arch.version}
-                      </td>
-                      <td>
-                        <span className="code-badge code-badge-neutral">{arch.source_type}</span>
-                      </td>
-                      <td>
-                        {arch.is_active ? (
-                          <span className="code-badge code-badge-warning">生效中（待迁出）</span>
-                        ) : (
-                          <span className="code-badge code-badge-neutral">已停用</span>
-                        )}
-                      </td>
-                      <td>
-                        {arch.covered_services}/{arch.total_services} (
-                        {Math.round(arch.coverage_ratio * 100)}%)
-                      </td>
-                      <td>
-                        {arch.uncovered_names && arch.uncovered_names.length > 0
-                          ? arch.uncovered_names.join(', ')
-                          : '已全部覆盖'}
-                      </td>
-                      <td>
-                        {isAdmin ? (
-                          arch.is_active ? (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => void handleDeactivateArchived(arch)}
-                            >
-                              停用
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-sm"
-                              onClick={() => void handleDeleteArchived(arch)}
-                            >
-                              <Trash2 size={12} /> 删除
-                            </button>
-                          )
-                        ) : (
-                          '-'
-                        )}
+                </thead>
+                <tbody>
+                  {archivedTable.pageItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                        {archivedSchemas.length === 0
+                          ? '当前无历史遗留的 UPLOAD_PB / ONLINE_COMPILE 资产'
+                          : '当前筛选条件下无匹配归档资产'}
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    archivedTable.pageItems.map((arch) => (
+                      <tr key={arch.schema_id}>
+                        <td>
+                          <strong>{arch.name}</strong> v{arch.version}
+                        </td>
+                        <td>
+                          <span className="code-badge code-badge-neutral">{arch.source_type}</span>
+                        </td>
+                        <td>
+                          {arch.is_active ? (
+                            <span className="code-badge code-badge-warning">生效中（待迁出）</span>
+                          ) : (
+                            <span className="code-badge code-badge-neutral">已停用</span>
+                          )}
+                        </td>
+                        <td>
+                          {arch.covered_services}/{arch.total_services} (
+                          {Math.round(arch.coverage_ratio * 100)}%)
+                        </td>
+                        <td>
+                          {arch.uncovered_names && arch.uncovered_names.length > 0
+                            ? arch.uncovered_names.join(', ')
+                            : '已全部覆盖'}
+                        </td>
+                        <td>
+                          {isAdmin ? (
+                            arch.is_active ? (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => void handleDeactivateArchived(arch)}
+                              >
+                                停用
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => void handleDeleteArchived(arch)}
+                              >
+                                <Trash2 size={12} /> 删除
+                              </button>
+                            )
+                          ) : (
+                            '-'
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {archivedTable.filteredTotal > 0 && (
+              <div className="ppipe-pagination-wrap">
+                <Pagination {...archivedTable.paginationProps} />
+              </div>
+            )}
           </div>
         )}
       </div>

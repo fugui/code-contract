@@ -14,7 +14,7 @@ import {
   AlertTriangle,
   FileCode,
 } from 'lucide-react';
-import { Drawer, Modal } from '@code/common';
+import { Drawer, Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useToast } from '../../utils/toast';
 import { useModulePath } from '../../hooks/useModulePath';
 import * as archApi from '../../api/arch';
@@ -250,6 +250,64 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
       ? selectedContractDetail
       : selectedContract;
   const selectedAvailableService = availableServices.find((s) => String(s.service_id) === String(dependForm.service_id));
+
+  const contractsTable = useClientTable(contracts, {
+    defaultPageSize: 15,
+    resetKey: selectedModule?.id ?? '',
+    searchFields: (ct) => [ct.service_name, ct.impl_key_label, ct.description],
+  });
+
+  const provideTable = useClientTable(services, {
+    defaultPageSize: 15,
+    resetKey: selectedModule?.id ?? '',
+    defaultFilters: { kind: 'ALL' },
+    searchFields: (svc) => [
+      svc.service_name,
+      svc.contract_service_name,
+      svc.impl_key,
+      svc.description,
+      ...(svc.diff_ignore_paths ?? []),
+      ...(svc.downstream_modules ?? []),
+    ],
+    filterPredicates: {
+      kind: (svc, val) => {
+        if (val === 'NOISE') return Boolean(svc.is_noise_service);
+        if (val === 'MULTI_IMPL') return Boolean(svc.contract_id);
+        return true;
+      },
+    },
+  });
+
+  const dependTable = useClientTable(dependencies, {
+    defaultPageSize: 15,
+    resetKey: selectedModule?.id ?? '',
+    defaultFilters: { kind: 'ALL' },
+    searchFields: (dep) => {
+      const isContractDispatch = Boolean(dep.contract_id && (dep.contract || !dep.service_id));
+      const svcName = dep.is_external
+        ? dep.external_service
+        : isContractDispatch
+          ? dep.contract?.service_name || dep.contract_id
+          : dep.service?.service_name || dep.service_id;
+      const providerMod = isContractDispatch ? dep.contract?.definer_module : dep.provider_module;
+      return [
+        svcName,
+        dep.external_system,
+        providerMod?.name,
+        providerMod?.code,
+        providerMod?.subsystem?.name,
+        dep.description,
+      ];
+    },
+    filterPredicates: {
+      kind: (dep, val) => {
+        if (val === 'EXTERNAL') return Boolean(dep.is_external);
+        if (val === 'DISPATCH') return Boolean(dep.contract_id && (dep.contract || !dep.service_id));
+        if (val === 'INTERNAL') return !dep.is_external;
+        return true;
+      },
+    },
+  });
 
   const loadContractDetail = React.useCallback(async (contractId: string | number) => {
     try {
@@ -863,6 +921,17 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                 )}
               </div>
 
+              <TableToolbar
+                compact
+                search={contractsTable.search}
+                onSearchChange={contractsTable.setSearch}
+                searchPlaceholder="搜索契约服务名、分支标识或说明..."
+                totalCount={contractsTable.totalItems}
+                filteredCount={contractsTable.filteredTotal}
+                hasActiveFilter={contractsTable.hasActiveFilter}
+                onReset={contractsTable.resetFilters}
+              />
+
               {/* 服务契约列表 */}
               <div className="code-table-wrapper" style={{ marginBottom: '1.5rem' }}>
                 <table className="code-table" data-testid="service-contracts-table">
@@ -885,7 +954,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                       </tr>
                     ) : (
                       <>
-                        {contracts.map((ct) => {
+                        {contractsTable.pageItems.map((ct) => {
                       const isSelected = String(ct.id) === String(selectedContract?.id);
                       const implCount = ct.impl_count ?? ct.implementations?.length ?? 0;
                       const consumerCount = ct.dispatch_consumer_count ?? ct.consumer_dependencies?.length ?? 0;
@@ -940,10 +1009,12 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                         </tr>
                       );
                     })}
-                    {contracts.length === 0 && (
+                    {contractsTable.pageItems.length === 0 && (
                       <tr>
                         <td colSpan={isAdmin ? 6 : 5} className="code-table-empty">
-                          暂无登记的多实现服务契约，点击右上角【+ 登记多实现服务契约】添加
+                          {contracts.length === 0
+                            ? '暂无登记的多实现服务契约，点击右上角【+ 登记多实现服务契约】添加'
+                            : '当前筛选条件下无匹配的服务契约'}
                         </td>
                       </tr>
                     )}
@@ -951,6 +1022,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                     )}
                   </tbody>
                 </table>
+                <Pagination {...contractsTable.paginationProps} />
               </div>
 
               {/* 选中契约后的实现矩阵卡片 */}
@@ -1191,6 +1263,30 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
               )}
             </div>
 
+            <TableToolbar
+              compact
+              search={provideTable.search}
+              onSearchChange={provideTable.setSearch}
+              searchPlaceholder="搜索供给服务名、契约分支或消费方..."
+              filters={[
+                {
+                  key: 'kind',
+                  ariaLabel: '按服务类型筛选',
+                  value: provideTable.filters.kind,
+                  onChange: (val) => provideTable.setFilter('kind', val),
+                  options: [
+                    { value: 'ALL', label: '全部供给服务' },
+                    { value: 'MULTI_IMPL', label: '仅多实现契约' },
+                    { value: 'NOISE', label: '仅噪音忽略服务' },
+                  ],
+                },
+              ]}
+              totalCount={provideTable.totalItems}
+              filteredCount={provideTable.filteredTotal}
+              hasActiveFilter={provideTable.hasActiveFilter}
+              onReset={provideTable.resetFilters}
+            />
+
             <div className="code-table-wrapper">
               <table className="code-table">
                 <thead>
@@ -1203,7 +1299,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                   </tr>
                 </thead>
                 <tbody>
-                  {services.map((svc) => {
+                  {provideTable.pageItems.map((svc) => {
                     const schemaSearchName = svc.contract_service_name || svc.service_name;
                     const isContractImpl = Boolean(svc.contract_id);
                     const hasCustomAlias =
@@ -1405,15 +1501,18 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                     </tr>
                     );
                   })}
-                  {services.length === 0 && (
+                  {provideTable.pageItems.length === 0 && (
                     <tr>
                       <td colSpan={isAdmin ? 5 : 4} className="code-table-empty">
-                        暂无对外供给服务契约，点击右上角【+ 声明供给服务】添加
+                        {services.length === 0
+                          ? '暂无对外供给服务契约，点击右上角【+ 声明供给服务】添加'
+                          : '当前筛选条件下无匹配的供给服务'}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
+              <Pagination {...provideTable.paginationProps} />
             </div>
           </div>
 
@@ -1454,6 +1553,31 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
               )}
             </div>
 
+            <TableToolbar
+              compact
+              search={dependTable.search}
+              onSearchChange={dependTable.setSearch}
+              searchPlaceholder="搜索依赖服务、供给模块或子系统..."
+              filters={[
+                {
+                  key: 'kind',
+                  ariaLabel: '按依赖来源筛选',
+                  value: dependTable.filters.kind,
+                  onChange: (val) => dependTable.setFilter('kind', val),
+                  options: [
+                    { value: 'ALL', label: '全部依赖' },
+                    { value: 'INTERNAL', label: '内部模块供给' },
+                    { value: 'DISPATCH', label: 'DISPATCH 契约分发' },
+                    { value: 'EXTERNAL', label: '外部第三方系统' },
+                  ],
+                },
+              ]}
+              totalCount={dependTable.totalItems}
+              filteredCount={dependTable.filteredTotal}
+              hasActiveFilter={dependTable.hasActiveFilter}
+              onReset={dependTable.resetFilters}
+            />
+
             <div className="code-table-wrapper">
               <table className="code-table">
                 <thead>
@@ -1467,7 +1591,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                   </tr>
                 </thead>
                 <tbody>
-                  {dependencies.map((dep) => {
+                  {dependTable.pageItems.map((dep) => {
                     const isContractDispatch = Boolean(dep.contract_id && (dep.contract || !dep.service_id));
                     const svcName = dep.is_external
                       ? dep.external_service
@@ -1586,15 +1710,18 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                       </tr>
                     );
                   })}
-                  {dependencies.length === 0 && (
+                  {dependTable.pageItems.length === 0 && (
                     <tr>
                       <td colSpan={isAdmin ? 6 : 5} className="code-table-empty">
-                        当前模块暂未声明任何服务依赖，点击右上角【+ 添加服务依赖】声明链路
+                        {dependencies.length === 0
+                          ? '当前模块暂未声明任何服务依赖，点击右上角【+ 添加服务依赖】声明链路'
+                          : '当前筛选条件下无匹配的服务依赖'}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
+              <Pagination {...dependTable.paginationProps} />
             </div>
           </div>
           </>

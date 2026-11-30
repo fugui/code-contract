@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
-import { Drawer } from '@code/common';
+import { Drawer, Pagination, TableToolbar, useClientTable } from '@code/common';
 import * as schemaApi from '../../api/schema';
 import { useToast } from '../../utils/toast';
 import type { ProtoConflictsReportDTO, ProtoImportOwnerDTO } from '../../types';
@@ -91,6 +91,20 @@ export const ProtoConflictArbitrationDrawer: React.FC<ProtoConflictArbitrationDr
 
   const importAmbiguities = conflicts?.import_ambiguities ?? [];
   const symbolConflicts = conflicts?.symbol_conflicts ?? [];
+
+  const ownersTable = useClientTable(owners, {
+    defaultPageSize: 15,
+    defaultFilters: { source: 'ALL' },
+    searchFields: (ow) => [
+      ow.logical_path,
+      ow.updated_by,
+      ow.owner_git_repo_id,
+      ow.owner_bundle_id,
+    ],
+    filterPredicates: {
+      source: (ow, val) => ow.source === val,
+    },
+  });
 
   return (
     <Drawer
@@ -234,6 +248,29 @@ export const ProtoConflictArbitrationDrawer: React.FC<ProtoConflictArbitrationDr
 
         <div className="pdoc-card">
           <h4 className="pdoc-card__title">已落定权威归属清单 ({owners.length})</h4>
+          <TableToolbar
+            compact
+            search={ownersTable.search}
+            onSearchChange={ownersTable.setSearch}
+            searchPlaceholder="搜索逻辑导入路径、仓库或操作人..."
+            filters={[
+              {
+                key: 'source',
+                ariaLabel: '按来源筛选',
+                value: ownersTable.filters.source,
+                onChange: (val) => ownersTable.setFilter('source', val),
+                options: [
+                  { value: 'ALL', label: '全部来源' },
+                  { value: 'MANUAL', label: 'MANUAL (人工裁决)' },
+                  { value: 'AUTO', label: 'AUTO (自动兜底)' },
+                ],
+              },
+            ]}
+            totalCount={ownersTable.totalItems}
+            filteredCount={ownersTable.filteredTotal}
+            hasActiveFilter={ownersTable.hasActiveFilter}
+            onReset={ownersTable.resetFilters}
+          />
           <div className="plint-table-wrap">
             <table className="plint-table">
               <thead>
@@ -246,14 +283,14 @@ export const ProtoConflictArbitrationDrawer: React.FC<ProtoConflictArbitrationDr
                 </tr>
               </thead>
               <tbody>
-                {owners.length === 0 ? (
+                {ownersTable.pageItems.length === 0 ? (
                   <tr>
                     <td colSpan={isAdmin ? 5 : 4} className="ucat-empty-cell">
-                      暂无权威归属记录
+                      {owners.length === 0 ? '暂无权威归属记录' : '当前筛选条件下无匹配归属记录'}
                     </td>
                   </tr>
                 ) : (
-                  owners.map((ow) => (
+                  ownersTable.pageItems.map((ow) => (
                     <tr key={ow.id}>
                       <td>
                         <code>{ow.logical_path}</code>
@@ -289,6 +326,7 @@ export const ProtoConflictArbitrationDrawer: React.FC<ProtoConflictArbitrationDr
               </tbody>
             </table>
           </div>
+          <Pagination {...ownersTable.paginationProps} />
         </div>
       </div>
     </Drawer>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -9,6 +9,7 @@ import {
   ShieldAlert,
   Wrench,
 } from 'lucide-react';
+import { Pagination, TableToolbar, useClientTable } from '@code/common';
 import * as schemaApi from '../../api/schema';
 import { useToast } from '../../utils/toast';
 import { PoolReconcileReportDrawer } from '../ProtoSchemaWorkbenchPage/PoolReconcileReportDrawer';
@@ -152,10 +153,65 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
   };
 
   const stage3 = overview?.stage3;
-  const conflicts = reconcileResp?.report?.conflicts || [];
-  const autoFixes = reconcileResp?.report?.auto_fixes || [];
-  const quarantined = reconcileResp?.report?.quarantined || [];
-  const harvested = reconcileResp?.report?.harvested || [];
+  const conflicts = useMemo(() => reconcileResp?.report?.conflicts || [], [reconcileResp?.report?.conflicts]);
+  const autoFixes = useMemo(() => reconcileResp?.report?.auto_fixes || [], [reconcileResp?.report?.auto_fixes]);
+  const quarantined = useMemo(() => reconcileResp?.report?.quarantined || [], [reconcileResp?.report?.quarantined]);
+  const harvested = useMemo(() => reconcileResp?.report?.harvested || [], [reconcileResp?.report?.harvested]);
+
+  const conflictsTable = useClientTable(conflicts, {
+    defaultPageSize: 25,
+    resetKey: reconcileResp?.run?.id ?? 0,
+    defaultFilters: { consistency: 'ALL' },
+    searchFields: (c) => [
+      c.logical_path,
+      c.winner_repo_name,
+      c.reason,
+      ...(c.candidates ?? []).map((cand) => cand.repo_name),
+    ],
+    filterPredicates: {
+      consistency: (c, val) => (val === 'DIFF' ? !c.content_identical : c.content_identical),
+    },
+  });
+
+  const fixKindOptions = useMemo(() => {
+    const kinds = Array.from(new Set(autoFixes.map((a) => a.fix_kind).filter(Boolean))).sort();
+    return [{ value: 'ALL', label: '全部修复类型' }, ...kinds.map((k) => ({ value: k, label: k }))];
+  }, [autoFixes]);
+
+  const autoFixesTable = useClientTable(autoFixes, {
+    defaultPageSize: 25,
+    resetKey: reconcileResp?.run?.id ?? 0,
+    defaultFilters: { fixKind: 'ALL' },
+    searchFields: (af) => [af.repo_name, af.file_path, af.old_import, af.new_import],
+    filterPredicates: {
+      fixKind: (af, val) => af.fix_kind === val,
+    },
+  });
+
+  const quarantinedTable = useClientTable(quarantined, {
+    defaultPageSize: 25,
+    resetKey: reconcileResp?.run?.id ?? 0,
+    defaultFilters: { rootCause: 'ALL' },
+    searchFields: (q) => [q.repo_name, q.logical_path, q.repo_file_path, q.reason],
+    filterPredicates: {
+      rootCause: (q, val) => (val === 'ROOT' ? q.is_root_cause : !q.is_root_cause),
+    },
+  });
+
+  const triggerOptions = useMemo(() => {
+    const triggers = Array.from(new Set(harvested.map((h) => h.triggered_by).filter(Boolean))).sort();
+    return [{ value: 'ALL', label: '全部触发方式' }, ...triggers.map((t) => ({ value: t, label: t }))];
+  }, [harvested]);
+
+  const harvestedTable = useClientTable(harvested, {
+    defaultPageSize: 25,
+    resetKey: reconcileResp?.run?.id ?? 0,
+    defaultFilters: { triggeredBy: 'ALL' },
+    searchFields: (hb) => [hb.logical_path, hb.source_abs_path, hb.triggered_by],
+    filterPredicates: {
+      triggeredBy: (hb, val) => hb.triggered_by === val,
+    },
+  });
 
   return (
     <div className="ppipe-panel-card" data-testid="stage-reconcile-pane">
@@ -285,241 +341,354 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
       </div>
 
       {subTab === 'conflicts' && (
-        <div className="ppipe-table-wrap">
-          <table className="ppipe-table" data-testid="stage-reconcile-conflicts-table">
-            <thead>
-              <tr>
-                <th>标准逻辑路径</th>
-                <th>胜出仓库（自动兜底 / 人工裁决）</th>
-                <th>内容一致性</th>
-                <th>候选数</th>
-                <th>胜出依据与操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {conflicts.length === 0 ? (
+        <div className="ppipe-ledger-section">
+          <TableToolbar
+            search={conflictsTable.search}
+            onSearchChange={conflictsTable.setSearch}
+            searchPlaceholder="搜索逻辑路径、胜出仓库或候选仓库..."
+            searchTestId="stage-reconcile-conflicts-search"
+            filters={[
+              {
+                key: 'consistency',
+                ariaLabel: '按内容一致性过滤',
+                value: conflictsTable.filters.consistency,
+                onChange: (val) => conflictsTable.setFilter('consistency', val),
+                options: [
+                  { value: 'ALL', label: '全部冲突项' },
+                  { value: 'DIFF', label: '仅看存在差异' },
+                  { value: 'IDENTICAL', label: '内容等价' },
+                ],
+                testId: 'stage-reconcile-conflicts-filter',
+              },
+            ]}
+            totalCount={conflictsTable.totalItems}
+            filteredCount={conflictsTable.filteredTotal}
+            hasActiveFilter={conflictsTable.hasActiveFilter}
+            onReset={conflictsTable.resetFilters}
+          />
+          <div className="ppipe-table-wrap">
+            <table className="ppipe-table" data-testid="stage-reconcile-conflicts-table">
+              <thead>
                 <tr>
-                  <td colSpan={5} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                    当前无跨仓同名路径冲突
-                  </td>
+                  <th>标准逻辑路径</th>
+                  <th>胜出仓库（自动兜底 / 人工裁决）</th>
+                  <th>内容一致性</th>
+                  <th>候选数</th>
+                  <th>胜出依据与操作</th>
                 </tr>
-              ) : (
-                conflicts.slice(0, 50).map((c) => {
-                  const isExpanded = !collapsedConflicts.has(c.logical_path);
-                  return (
-                    <React.Fragment key={c.logical_path}>
-                      <tr>
-                        <td>
-                          <code>{c.logical_path}</code>
-                        </td>
-                        <td>{c.winner_repo_name}</td>
-                        <td>{c.content_identical ? '内容等价' : '存在符号/字段差异'}</td>
-                        <td>{c.candidates?.length || 0}</td>
-                        <td>
-                          <div className="ppipe-actions-row">
-                            <span>{c.reason}</span>
-                            {c.candidates && c.candidates.length > 0 && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-xs"
-                                onClick={() => toggleConflictExpand(c.logical_path)}
-                              >
-                                {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                                {isExpanded ? '收起候选' : '展开裁决'}
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                      {isExpanded && c.candidates && c.candidates.length > 0 && (
+              </thead>
+              <tbody>
+                {conflictsTable.pageItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                      {conflicts.length === 0 ? '当前无跨仓同名路径冲突' : '当前筛选条件下无匹配冲突'}
+                    </td>
+                  </tr>
+                ) : (
+                  conflictsTable.pageItems.map((c) => {
+                    const isExpanded = !collapsedConflicts.has(c.logical_path);
+                    return (
+                      <React.Fragment key={c.logical_path}>
                         <tr>
-                          <td colSpan={5}>
-                            <div className="ppipe-candidate-list">
-                              {c.candidates.map((cand) => {
-                                const rKey = `${c.logical_path}:${cand.git_repo_id}:${cand.bundle_id}`;
-                                const uniqueSyms =
-                                  cand.unique_symbols ||
-                                  c.symbol_diff?.[cand.repo_name] ||
-                                  [];
-                                return (
-                                  <div
-                                    key={`${cand.proto_file_id}-${cand.bundle_id}`}
-                                    className="ppipe-candidate-row"
-                                  >
-                                    <div className="ppipe-candidate-meta">
-                                      <div>
-                                        <strong>{cand.repo_name}</strong>{' '}
-                                        {cand.is_winner && (
-                                          <span className="code-badge code-badge-success">当前胜出</span>
-                                        )}
-                                      </div>
-                                      <div>
-                                        仓内路径：<code>{cand.repo_file_path}</code> · SHA256：
-                                        <code>{cand.content_sha256.slice(0, 8)}</code>
-                                      </div>
-                                      {uniqueSyms.length > 0 && (
-                                        <div>独有符号：{uniqueSyms.join(', ')}</div>
-                                      )}
-                                    </div>
-                                    {isAdmin && (
-                                      <button
-                                        type="button"
-                                        className={`btn btn-xs ${
-                                          cand.is_winner ? 'btn-secondary' : 'btn-primary'
-                                        }`}
-                                        data-testid={`inline-resolve-conflict-${cand.git_repo_id}-${cand.bundle_id}`}
-                                        disabled={locked || resolvingKey === rKey}
-                                        onClick={() =>
-                                          void handleResolveInlineConflict(
-                                            c.logical_path,
-                                            cand.git_repo_id,
-                                            cand.bundle_id
-                                          )
-                                        }
-                                      >
-                                        {resolvingKey === rKey ? '裁决中...' : '设为权威提供方'}
-                                      </button>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                          <td>
+                            <code>{c.logical_path}</code>
+                          </td>
+                          <td>{c.winner_repo_name}</td>
+                          <td>{c.content_identical ? '内容等价' : '存在符号/字段差异'}</td>
+                          <td>{c.candidates?.length || 0}</td>
+                          <td>
+                            <div className="ppipe-actions-row">
+                              <span>{c.reason}</span>
+                              {c.candidates && c.candidates.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  onClick={() => toggleConflictExpand(c.logical_path)}
+                                >
+                                  {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                  {isExpanded ? '收起候选' : '展开裁决'}
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        {isExpanded && c.candidates && c.candidates.length > 0 && (
+                          <tr>
+                            <td colSpan={5}>
+                              <div className="ppipe-candidate-list">
+                                {c.candidates.map((cand) => {
+                                  const rKey = `${c.logical_path}:${cand.git_repo_id}:${cand.bundle_id}`;
+                                  const uniqueSyms =
+                                    cand.unique_symbols ||
+                                    c.symbol_diff?.[cand.repo_name] ||
+                                    [];
+                                  return (
+                                    <div
+                                      key={`${cand.proto_file_id}-${cand.bundle_id}`}
+                                      className="ppipe-candidate-row"
+                                    >
+                                      <div className="ppipe-candidate-meta">
+                                        <div>
+                                          <strong>{cand.repo_name}</strong>{' '}
+                                          {cand.is_winner && (
+                                            <span className="code-badge code-badge-success">当前胜出</span>
+                                          )}
+                                        </div>
+                                        <div>
+                                          仓内路径：<code>{cand.repo_file_path}</code> · SHA256：
+                                          <code>{cand.content_sha256.slice(0, 8)}</code>
+                                        </div>
+                                        {uniqueSyms.length > 0 && (
+                                          <div>独有符号：{uniqueSyms.join(', ')}</div>
+                                        )}
+                                      </div>
+                                      {isAdmin && (
+                                        <button
+                                          type="button"
+                                          className={`btn btn-xs ${
+                                            cand.is_winner ? 'btn-secondary' : 'btn-primary'
+                                          }`}
+                                          data-testid={`inline-resolve-conflict-${cand.git_repo_id}-${cand.bundle_id}`}
+                                          disabled={locked || resolvingKey === rKey}
+                                          onClick={() =>
+                                            void handleResolveInlineConflict(
+                                              c.logical_path,
+                                              cand.git_repo_id,
+                                              cand.bundle_id
+                                            )
+                                          }
+                                        >
+                                          {resolvingKey === rKey ? '裁决中...' : '设为权威提供方'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+          {conflictsTable.filteredTotal > 0 && (
+            <div className="ppipe-pagination-wrap">
+              <Pagination {...conflictsTable.paginationProps} />
+            </div>
+          )}
         </div>
       )}
 
       {subTab === 'auto_fixes' && (
-        <div className="ppipe-table-wrap">
-          <table className="ppipe-table">
-            <thead>
-              <tr>
-                <th>所属仓库</th>
-                <th>源文件</th>
-                <th>修复类型</th>
-                <th>原 Import</th>
-                <th>修复后 Import</th>
-              </tr>
-            </thead>
-            <tbody>
-              {autoFixes.length === 0 ? (
+        <div className="ppipe-ledger-section">
+          <TableToolbar
+            search={autoFixesTable.search}
+            onSearchChange={autoFixesTable.setSearch}
+            searchPlaceholder="搜索仓库、源文件或 Import 路径..."
+            searchTestId="stage-reconcile-autofixes-search"
+            filters={[
+              {
+                key: 'fixKind',
+                ariaLabel: '按修复类型过滤',
+                value: autoFixesTable.filters.fixKind,
+                onChange: (val) => autoFixesTable.setFilter('fixKind', val),
+                options: fixKindOptions,
+              },
+            ]}
+            totalCount={autoFixesTable.totalItems}
+            filteredCount={autoFixesTable.filteredTotal}
+            hasActiveFilter={autoFixesTable.hasActiveFilter}
+            onReset={autoFixesTable.resetFilters}
+          />
+          <div className="ppipe-table-wrap">
+            <table className="ppipe-table">
+              <thead>
                 <tr>
-                  <td colSpan={5} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                    无自动修复项
-                  </td>
+                  <th>所属仓库</th>
+                  <th>源文件</th>
+                  <th>修复类型</th>
+                  <th>原 Import</th>
+                  <th>修复后 Import</th>
                 </tr>
-              ) : (
-                autoFixes.slice(0, 50).map((af, idx) => (
-                  <tr key={`${af.file_path}-${idx}`}>
-                    <td>{af.repo_name}</td>
-                    <td>
-                      <code>{af.file_path}</code>
-                    </td>
-                    <td>{af.fix_kind}</td>
-                    <td>
-                      <code>{af.old_import || '-'}</code>
-                    </td>
-                    <td>
-                      <code>{af.new_import}</code>
+              </thead>
+              <tbody>
+                {autoFixesTable.pageItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                      {autoFixes.length === 0 ? '无自动修复项' : '当前筛选条件下无匹配修复项'}
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  autoFixesTable.pageItems.map((af, idx) => (
+                    <tr key={`${af.file_path}-${idx}`}>
+                      <td>{af.repo_name}</td>
+                      <td>
+                        <code>{af.file_path}</code>
+                      </td>
+                      <td>{af.fix_kind}</td>
+                      <td>
+                        <code>{af.old_import || '-'}</code>
+                      </td>
+                      <td>
+                        <code>{af.new_import}</code>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          {autoFixesTable.filteredTotal > 0 && (
+            <div className="ppipe-pagination-wrap">
+              <Pagination {...autoFixesTable.paginationProps} />
+            </div>
+          )}
         </div>
       )}
 
       {subTab === 'quarantined' && (
-        <div className="ppipe-table-wrap">
-          <table className="ppipe-table">
-            <thead>
-              <tr>
-                <th>所属仓库</th>
-                <th>逻辑路径</th>
-                <th>根因隔离</th>
-                <th>错误数</th>
-                <th>原因摘要</th>
-                <th>源码定位</th>
-              </tr>
-            </thead>
-            <tbody>
-              {quarantined.length === 0 ? (
+        <div className="ppipe-ledger-section">
+          <TableToolbar
+            search={quarantinedTable.search}
+            onSearchChange={quarantinedTable.setSearch}
+            searchPlaceholder="搜索仓库、逻辑路径或隔离原因..."
+            searchTestId="stage-reconcile-quarantined-search"
+            filters={[
+              {
+                key: 'rootCause',
+                ariaLabel: '按隔离级别过滤',
+                value: quarantinedTable.filters.rootCause,
+                onChange: (val) => quarantinedTable.setFilter('rootCause', val),
+                options: [
+                  { value: 'ALL', label: '全部隔离文件' },
+                  { value: 'ROOT', label: '仅根因隔离' },
+                  { value: 'VICTIM', label: '受连带影响' },
+                ],
+              },
+            ]}
+            totalCount={quarantinedTable.totalItems}
+            filteredCount={quarantinedTable.filteredTotal}
+            hasActiveFilter={quarantinedTable.hasActiveFilter}
+            onReset={quarantinedTable.resetFilters}
+          />
+          <div className="ppipe-table-wrap">
+            <table className="ppipe-table">
+              <thead>
                 <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                    全池编译健康，无被隔离文件
-                  </td>
+                  <th>所属仓库</th>
+                  <th>逻辑路径</th>
+                  <th>根因隔离</th>
+                  <th>错误数</th>
+                  <th>原因摘要</th>
+                  <th>源码定位</th>
                 </tr>
-              ) : (
-                quarantined.slice(0, 50).map((q) => (
-                  <tr key={`${q.repo_name}-${q.logical_path}`}>
-                    <td>{q.repo_name}</td>
-                    <td>
-                      <code>{q.logical_path}</code>
-                    </td>
-                    <td>{q.is_root_cause ? '是（根因）' : '受连带影响'}</td>
-                    <td>{q.error_count}</td>
-                    <td>{q.reason}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-xs"
-                        onClick={() =>
-                          void sourceAnchorDrawer.openByFilePath(q.logical_path || q.repo_file_path, 1)
-                        }
-                      >
-                        <Code2 size={12} /> 定位源码
-                      </button>
+              </thead>
+              <tbody>
+                {quarantinedTable.pageItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                      {quarantined.length === 0 ? '全池编译健康，无被隔离文件' : '当前筛选条件下无匹配隔离文件'}
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  quarantinedTable.pageItems.map((q) => (
+                    <tr key={`${q.repo_name}-${q.logical_path}`}>
+                      <td>{q.repo_name}</td>
+                      <td>
+                        <code>{q.logical_path}</code>
+                      </td>
+                      <td>{q.is_root_cause ? '是（根因）' : '受连带影响'}</td>
+                      <td>{q.error_count}</td>
+                      <td>{q.reason}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-xs"
+                          onClick={() =>
+                            void sourceAnchorDrawer.openByFilePath(q.logical_path || q.repo_file_path, 1)
+                          }
+                        >
+                          <Code2 size={12} /> 定位源码
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          {quarantinedTable.filteredTotal > 0 && (
+            <div className="ppipe-pagination-wrap">
+              <Pagination {...quarantinedTable.paginationProps} />
+            </div>
+          )}
         </div>
       )}
 
       {subTab === 'harvested' && (
-        <div className="ppipe-table-wrap" data-testid="stage-reconcile-harvested-table">
-          <table className="ppipe-table">
-            <thead>
-              <tr>
-                <th>逻辑导入路径</th>
-                <th>基座源绝对路径</th>
-                <th>来源优先级</th>
-                <th>触发方式</th>
-              </tr>
-            </thead>
-            <tbody>
-              {harvested.length === 0 ? (
+        <div className="ppipe-ledger-section">
+          <TableToolbar
+            search={harvestedTable.search}
+            onSearchChange={harvestedTable.setSearch}
+            searchPlaceholder="搜索逻辑导入路径或基座源绝对路径..."
+            searchTestId="stage-reconcile-harvested-search"
+            filters={[
+              {
+                key: 'triggeredBy',
+                ariaLabel: '按触发方式过滤',
+                value: harvestedTable.filters.triggeredBy,
+                onChange: (val) => harvestedTable.setFilter('triggeredBy', val),
+                options: triggerOptions,
+              },
+            ]}
+            totalCount={harvestedTable.totalItems}
+            filteredCount={harvestedTable.filteredTotal}
+            hasActiveFilter={harvestedTable.hasActiveFilter}
+            onReset={harvestedTable.resetFilters}
+          />
+          <div className="ppipe-table-wrap" data-testid="stage-reconcile-harvested-table">
+            <table className="ppipe-table">
+              <thead>
                 <tr>
-                  <td colSpan={4} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                    本次收敛未触发额外共享基座收割
-                  </td>
+                  <th>逻辑导入路径</th>
+                  <th>基座源绝对路径</th>
+                  <th>来源优先级</th>
+                  <th>触发方式</th>
                 </tr>
-              ) : (
-                harvested.slice(0, 100).map((hb) => (
-                  <tr key={`${hb.logical_path}-${hb.source_abs_path}`}>
-                    <td>
-                      <code>{hb.logical_path}</code>
+              </thead>
+              <tbody>
+                {harvestedTable.pageItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                      {harvested.length === 0 ? '本次收敛未触发额外共享基座收割' : '当前筛选条件下无匹配收割项'}
                     </td>
-                    <td>
-                      <code>{hb.source_abs_path}</code>
-                    </td>
-                    <td>P{hb.source_priority}</td>
-                    <td>{hb.triggered_by}</td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  harvestedTable.pageItems.map((hb) => (
+                    <tr key={`${hb.logical_path}-${hb.source_abs_path}`}>
+                      <td>
+                        <code>{hb.logical_path}</code>
+                      </td>
+                      <td>
+                        <code>{hb.source_abs_path}</code>
+                      </td>
+                      <td>P{hb.source_priority}</td>
+                      <td>{hb.triggered_by}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          {harvestedTable.filteredTotal > 0 && (
+            <div className="ppipe-pagination-wrap">
+              <Pagination {...harvestedTable.paginationProps} />
+            </div>
+          )}
         </div>
       )}
 

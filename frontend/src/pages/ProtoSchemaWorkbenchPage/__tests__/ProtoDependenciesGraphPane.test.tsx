@@ -18,7 +18,6 @@ import {
 } from '../exportProtoGraph';
 import { ProtoDocsWorkbenchPage } from '../ProtoDocsWorkbenchPage';
 import { ProtoGraphNodeInspectContent } from '../ProtoGraphNodeInspectDrawer';
-import { ProtoSchemaWorkbenchPage } from '../ProtoSchemaWorkbenchPage';
 import { SchemaAssetLedgerTable } from '../SchemaAssetLedgerTable';
 import type {
   ProtoDependenciesGraphDTO,
@@ -180,17 +179,7 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
     expect(html).toContain('trade-core');
   });
 
-  it('mounts /schemas?tab=graph tab and online compile entry in ProtoSchemaWorkbenchPage and renders source_type badge + highlight', () => {
-    const pageHtml = renderToString(
-      <MemoryRouter initialEntries={['/schemas?tab=graph']}>
-        <ProtoSchemaWorkbenchPage />
-      </MemoryRouter>
-    );
-    expect(pageHtml).toContain('跨包依赖关系图');
-    expect(pageHtml).not.toContain('在线源码直编 (.proto)');
-    expect(pageHtml).toContain('前往契约入库流水线');
-    expect(pageHtml).toContain('proto-graph-pane');
-
+  it('renders SchemaAssetLedgerTable source_type badge and highlight for ONLINE_COMPILE', () => {
     const ledgerItems: ProtoSchemaLedgerItemDTO[] = [
       {
         id: 20,

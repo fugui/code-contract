@@ -64,9 +64,10 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
       const resp = await schemaApi.listGitRepos({
         proto_status: 'HAS_PROTO',
         service_group: filterMode === 'unassigned' ? '_unassigned' : undefined,
+        has_quarantined: filterMode === 'quarantined' ? true : undefined,
         search: searchText || undefined,
-        page: filterMode === 'quarantined' ? 1 : page,
-        page_size: filterMode === 'quarantined' ? 100 : pageSize,
+        page,
+        page_size: pageSize,
       });
       setRepos(resp.items ?? []);
       setTotal(resp.total ?? 0);
@@ -85,17 +86,13 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
 
   // 异常优先置顶：含隔离文件或未归属子系统的仓库排在前面
   const displayedRepos = useMemo(() => {
-    const filtered =
-      filterMode === 'quarantined'
-        ? repos.filter((r) => (r.quarantined_count ?? 0) > 0)
-        : repos;
-    return [...filtered].sort((a, b) => {
+    return [...repos].sort((a, b) => {
       const qa = (a.quarantined_count ?? 0) > 0 ? 2 : isUnassignedRepo(a) ? 1 : 0;
       const qb = (b.quarantined_count ?? 0) > 0 ? 2 : isUnassignedRepo(b) ? 1 : 0;
       if (qa !== qb) return qb - qa;
       return (b.quarantined_count ?? 0) - (a.quarantined_count ?? 0);
     });
-  }, [repos, filterMode]);
+  }, [repos]);
 
   const handleRenormalizeAll = async () => {
     if (!isAdmin || locked) return;
@@ -355,7 +352,7 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
           </table>
         </div>
 
-        {filterMode !== 'quarantined' && total > 0 && (
+        {total > 0 && (
           <div className="ppipe-pagination-wrap">
             <Pagination
               page={page}

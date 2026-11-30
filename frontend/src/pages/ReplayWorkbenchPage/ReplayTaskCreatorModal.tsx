@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Modal } from '@code/common';
+import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useModulePath } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
@@ -157,6 +157,16 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     return matched.length > 0 ? matched : ingressRecords;
   }, [ingressRecords, effectiveSourceProcessId]);
 
+  const recordsTable = useClientTable(visibleIngressRecords, {
+    defaultPageSize: 15,
+    resetKey: `${effectiveSessionId}-${effectiveSourceProcessId}`,
+    defaultFilters: { statusFilter: 'ALL' },
+    searchFields: (r) => [r.sno, r.service_name, r.operation],
+    filterPredicates: {
+      statusFilter: (r, val) => (val === 'OK' ? r.status_code === 0 : r.status_code !== 0),
+    },
+  });
+
   useEffect(() => {
     if (defaultSessionId) {
       setSelectedSessionId(defaultSessionId);
@@ -209,11 +219,20 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     });
   };
 
+  const allFilteredSelected =
+    recordsTable.filteredItems.length > 0 &&
+    recordsTable.filteredItems.every((r) => selectedRecordIds.includes(r.id));
+
   const handleSelectAll = () => {
-    if (selectedRecordIds.length === visibleIngressRecords.length) {
-      setSelectedRecordIds([]);
+    if (allFilteredSelected) {
+      const filteredSet = new Set(recordsTable.filteredItems.map((r) => r.id));
+      setSelectedRecordIds((prev) => prev.filter((id) => !filteredSet.has(id)));
     } else {
-      setSelectedRecordIds(visibleIngressRecords.map((r) => r.id));
+      const merged = new Set(selectedRecordIds);
+      for (const r of recordsTable.filteredItems) {
+        merged.add(r.id);
+      }
+      setSelectedRecordIds(Array.from(merged));
     }
   };
 
@@ -400,10 +419,10 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         <div className="code-form-item">
           <div className="code-form-label-row">
             <label className="code-form-label">
-              勾选待重放的 INGRESS 请求 (已过滤截断帧与非重放帧):
+              勾选待重放的 INGRESS 请求 (已选 {selectedRecordIds.length} 条，已过滤截断帧与非重放帧):
             </label>
             <button type="button" className="code-btn-text code-text-xs" onClick={handleSelectAll}>
-              {selectedRecordIds.length === visibleIngressRecords.length ? '取消全选' : '全部全选'}
+              {allFilteredSelected ? '取消全选当前筛选' : `全选当前筛选 (${recordsTable.filteredTotal})`}
             </button>
           </div>
 
@@ -412,45 +431,79 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
           ) : visibleIngressRecords.length === 0 ? (
             <div className="code-empty-pane code-p-sm">当前批次/源进程无可用 INGRESS 请求</div>
           ) : (
-            <div className="code-table-wrapper code-scroll-area-sm">
-              <table className="code-table code-table--compact">
-                <thead>
-                  <tr>
-                    <th style={{ width: 40 }}>勾选</th>
-                    <th>流水号 (SNO)</th>
-                    <th>服务契约</th>
-                    <th>调用方法</th>
-                    <th>原始耗时</th>
-                    <th>状态码</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleIngressRecords.map((r) => {
-                    const checked = selectedRecordIds.includes(r.id);
-                    return (
-                      <tr key={r.id}>
-                        <td>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleRecord(r.id)}
-                          />
-                        </td>
-                        <td className="code-font-mono">{r.sno}</td>
-                        <td className="code-font-mono code-color-primary">{r.service_name}</td>
-                        <td className="code-font-mono">{r.operation}</td>
-                        <td className="code-font-mono">{r.latency_us} μs</td>
-                        <td>
-                          <span className={`code-font-mono ${r.status_code === 0 ? 'code-color-success' : 'code-color-danger'}`}>
-                            {r.status_code}
-                          </span>
+            <>
+              <TableToolbar
+                compact
+                search={recordsTable.search}
+                onSearchChange={recordsTable.setSearch}
+                searchPlaceholder="搜索流水号 SNO、服务契约或调用方法..."
+                filters={[
+                  {
+                    key: 'statusFilter',
+                    ariaLabel: '按状态码过滤',
+                    value: recordsTable.filters.statusFilter,
+                    onChange: (val) => recordsTable.setFilter('statusFilter', val),
+                    options: [
+                      { value: 'ALL', label: '全部状态码' },
+                      { value: 'OK', label: '仅正常 (0)' },
+                      { value: 'ERR', label: '仅异常 (非0)' },
+                    ],
+                  },
+                ]}
+                totalCount={recordsTable.totalItems}
+                filteredCount={recordsTable.filteredTotal}
+                hasActiveFilter={recordsTable.hasActiveFilter}
+                onReset={recordsTable.resetFilters}
+              />
+              <div className="code-table-wrapper code-scroll-area-sm">
+                <table className="code-table code-table--compact">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 40 }}>勾选</th>
+                      <th>流水号 (SNO)</th>
+                      <th>服务契约</th>
+                      <th>调用方法</th>
+                      <th>原始耗时</th>
+                      <th>状态码</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recordsTable.pageItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="code-table-empty">
+                          当前筛选条件下无匹配的 INGRESS 请求
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ) : (
+                      recordsTable.pageItems.map((r) => {
+                        const checked = selectedRecordIds.includes(r.id);
+                        return (
+                          <tr key={r.id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleRecord(r.id)}
+                              />
+                            </td>
+                            <td className="code-font-mono">{r.sno}</td>
+                            <td className="code-font-mono code-color-primary">{r.service_name}</td>
+                            <td className="code-font-mono">{r.operation}</td>
+                            <td className="code-font-mono">{r.latency_us} μs</td>
+                            <td>
+                              <span className={`code-font-mono ${r.status_code === 0 ? 'code-color-success' : 'code-color-danger'}`}>
+                                {r.status_code}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination {...recordsTable.paginationProps} />
+            </>
           )}
         </div>
 

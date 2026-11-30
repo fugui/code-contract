@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Modal, Pagination, usePaginationState } from '@code/common';
+import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
+import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as agentApi from '../../api/agent';
@@ -37,7 +38,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   const allOwnersParam = searchParams.get('all_owners') === 'true';
   const isAllOwners = Boolean(isAdmin && scopeParam === 'PRIVATE' && allOwnersParam);
 
-  const { page, pageSize, setPage, setPageSize } = usePaginationState({
+  const { page, pageSize, setPage, setPageSize } = useUrlPagination({
     defaultPageSize: 25,
   });
 
@@ -48,6 +49,45 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   // 选中的 Agent 及其进程列表
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(initialAgent);
   const [processes, setProcesses] = useState<Process[]>(initialProcesses);
+
+  const probeStatusOptions = useMemo(() => {
+    const statuses = Array.from(
+      new Set((processes ?? []).map((p) => p.probe_status || '').filter(Boolean))
+    ).sort();
+    return [{ value: 'ALL', label: '全部探针状态' }, ...statuses.map((s) => ({ value: s, label: s }))];
+  }, [processes]);
+
+  const procTable = useClientTable(processes ?? [], {
+    defaultPageSize: 25,
+    resetKey: selectedAgent?.id ?? '',
+    defaultFilters: { probeStatus: 'ALL', desiredState: 'ALL' },
+    searchFields: (proc) => [
+      proc.arch_process?.name,
+      proc.name,
+      proc.arch_process?.code,
+      proc.group_name,
+      proc.advertise_ip,
+      proc.effective_listen_port ?? proc.listen_port,
+      proc.override_cmd_pattern,
+      proc.cmd_pattern,
+      proc.arch_process?.default_cmd_pattern,
+    ],
+    filterPredicates: {
+      probeStatus: (proc, val) => (proc.probe_status || '') === val,
+      desiredState: (proc, val) => (proc.probe_desired_state || 'ARMED') === val,
+    },
+  });
+
+  const { setPage: setProcPage, pageSize: procPageSize, filteredItems: filteredProcs } = procTable;
+
+  useEffect(() => {
+    if (!urlProcessId || filteredProcs.length === 0) return;
+    const idx = filteredProcs.findIndex((p) => String(p.id) === String(urlProcessId));
+    if (idx >= 0) {
+      const targetPage = Math.floor(idx / procPageSize) + 1;
+      setProcPage(targetPage);
+    }
+  }, [urlProcessId, filteredProcs, procPageSize, setProcPage]);
 
   // 弹窗状态
   const [registerModalOpen, setRegisterModalOpen] = useState(false);
@@ -886,8 +926,44 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                 </div>
               </div>
 
+              <div className="code-mt-sm">
+                <TableToolbar
+                  compact
+                  search={procTable.search}
+                  onSearchChange={procTable.setSearch}
+                  searchPlaceholder="搜索进程名、编码、端口或命令行特征..."
+                  searchTestId="agent-processes-search"
+                  filters={[
+                    {
+                      key: 'probeStatus',
+                      ariaLabel: '按探针状态过滤',
+                      value: procTable.filters.probeStatus,
+                      onChange: (val) => procTable.setFilter('probeStatus', val),
+                      options: probeStatusOptions,
+                      testId: 'agent-processes-probe-filter',
+                    },
+                    {
+                      key: 'desiredState',
+                      ariaLabel: '按期望状态过滤',
+                      value: procTable.filters.desiredState,
+                      onChange: (val) => procTable.setFilter('desiredState', val),
+                      options: [
+                        { value: 'ALL', label: '全部期望状态' },
+                        { value: 'ARMED', label: 'ARMED' },
+                        { value: 'DISARMED', label: 'DISARMED' },
+                      ],
+                      testId: 'agent-processes-desired-filter',
+                    },
+                  ]}
+                  totalCount={procTable.totalItems}
+                  filteredCount={procTable.filteredTotal}
+                  hasActiveFilter={procTable.hasActiveFilter}
+                  onReset={procTable.resetFilters}
+                />
+              </div>
+
               <div className="code-table-wrapper code-mt-sm">
-                <table className="code-table">
+                <table className="code-table" data-testid="agent-processes-table">
                   <thead>
                     <tr>
                       <th>架构物理进程</th>
@@ -900,7 +976,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {(processes ?? []).map((proc) => {
+                    {procTable.pageItems.map((proc) => {
                       const isHighlighted = urlProcessId === proc.id;
                       const effPort = proc.effective_listen_port ?? proc.listen_port;
                       const hasOverride =
@@ -1057,16 +1133,23 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                         </tr>
                       );
                     })}
-                    {processes.length === 0 && (
+                    {procTable.pageItems.length === 0 && (
                       <tr>
                         <td colSpan={7} className="code-table-empty">
-                          当前 Agent 尚未挂载任何业务进程，请点击上方「⚡ 批量挂载架构进程」
+                          {(processes ?? []).length === 0
+                            ? '当前 Agent 尚未挂载任何业务进程，请点击上方「⚡ 批量挂载架构进程」'
+                            : '当前筛选条件下无匹配的托管进程'}
                         </td>
                       </tr>
                     )}
                   </tbody>
                 </table>
               </div>
+              {procTable.filteredTotal > 0 && (
+                <div className="code-mt-sm">
+                  <Pagination {...procTable.paginationProps} />
+                </div>
+              )}
             </div>
           ) : (
             <div className="code-empty-pane code-p-xl">请在左侧选择一个 Agent 查看进程映射</div>

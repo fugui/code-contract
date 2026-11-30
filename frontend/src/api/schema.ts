@@ -541,6 +541,7 @@ export async function listGitRepos(params?: {
   proto_status?: string;
   service_group?: string;
   sync_enabled?: boolean;
+  has_quarantined?: boolean;
   last_sync_status?: string;
   search?: string;
   page?: number;
@@ -551,6 +552,7 @@ export async function listGitRepos(params?: {
   if (params?.proto_status) qs.set('proto_status', params.proto_status);
   if (params?.service_group) qs.set('service_group', params.service_group);
   if (params?.sync_enabled !== undefined) qs.set('sync_enabled', String(params.sync_enabled));
+  if (params?.has_quarantined !== undefined) qs.set('has_quarantined', String(params.has_quarantined));
   if (params?.last_sync_status) qs.set('last_sync_status', params.last_sync_status);
   if (params?.search) qs.set('search', params.search);
   if (params?.page) qs.set('page', String(params.page));

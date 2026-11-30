@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Pagination, usePaginationState } from '@code/common';
+import { Pagination } from '@code/common';
+import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as recordingApi from '../../api/recording';
@@ -30,7 +31,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
   const { user } = useModuleUser();
   const toast = useToast();
 
-  const { page, pageSize, setPage, setPageSize } = usePaginationState({
+  const { page, pageSize, setPage, setPageSize } = useUrlPagination({
     defaultPageSize: 25,
   });
 

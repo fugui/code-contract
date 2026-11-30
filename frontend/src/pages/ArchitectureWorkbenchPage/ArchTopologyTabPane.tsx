@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Drawer } from '@code/common';
+import { Drawer, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as archApi from '../../api/arch';
@@ -1268,6 +1268,18 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     );
   }, [consistencyReport]);
 
+  const pendingTable = useClientTable(unattributedPendingList, {
+    defaultPageSize: 15,
+    searchFields: (edge) => [
+      edge.src_module_name,
+      edge.source_module_name,
+      edge.dst_module_name,
+      edge.target_module_name,
+      edge.service_name,
+      edge.src_process_id,
+    ],
+  });
+
   const graphStats = useMemo(() => {
     if (!graphData || !graphData.nodes) return null;
     let subsystems = 0;
@@ -1670,6 +1682,17 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
             </span>
           </div>
 
+          <TableToolbar
+            compact
+            search={pendingTable.search}
+            onSearchChange={pendingTable.setSearch}
+            searchPlaceholder="搜索发起方、接收方或服务契约名..."
+            totalCount={pendingTable.totalItems}
+            filteredCount={pendingTable.filteredTotal}
+            hasActiveFilter={pendingTable.hasActiveFilter}
+            onReset={pendingTable.resetFilters}
+          />
+
           <table className="code-table">
             <thead>
               <tr>
@@ -1681,14 +1704,14 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
               </tr>
             </thead>
             <tbody>
-              {unattributedPendingList.length === 0 ? (
+              {pendingTable.pageItems.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="code-arch-pending-drawer__empty">
-                    无待定归属项
+                    {unattributedPendingList.length === 0 ? '无待定归属项' : '当前搜索条件下无匹配待办项'}
                   </td>
                 </tr>
               ) : (
-                unattributedPendingList.map((edge, idx) => {
+                pendingTable.pageItems.map((edge, idx) => {
                   const srcLabel =
                     edge.src_module_name ||
                     edge.source_module_name ||
@@ -1699,6 +1722,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
                     edge.service_name ||
                     '未登记目标';
                   const recId = edge.sample_rpc_record_id;
+                  const globalIdx = (pendingTable.page - 1) * pendingTable.pageSize + idx + 1;
 
                   return (
                     <tr
@@ -1706,7 +1730,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
                         edge.dst_module_id ?? edge.service_name
                       }-${idx}`}
                     >
-                      <td>{idx + 1}</td>
+                      <td>{globalIdx}</td>
                       <td>
                         <div className="code-arch-pending-drawer__chain">
                           <div>{srcLabel}</div>
@@ -1736,6 +1760,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
               )}
             </tbody>
           </table>
+          <Pagination {...pendingTable.paginationProps} />
         </div>
       </Drawer>
     </div>

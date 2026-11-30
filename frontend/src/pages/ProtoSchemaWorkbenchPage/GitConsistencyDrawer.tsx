@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, FileDiff, GitCommitHorizontal, RefreshCw, ShieldAlert } from 'lucide-react';
-import { Drawer } from '@code/common';
+import { Drawer, Pagination, TableToolbar, useClientTable } from '@code/common';
 import * as schemaApi from '../../api/schema';
 import { useToast } from '../../utils/toast';
 import type { GitConsistencyReportDTO, GitRepoDTO } from '../../types';
@@ -57,6 +57,23 @@ export const GitConsistencyDrawer: React.FC<GitConsistencyDrawerProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [report, setReport] = useState<GitConsistencyReportDTO | null>(initialReport ?? null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const reportItems = useMemo(() => report?.items ?? [], [report?.items]);
+  const consistencyTable = useClientTable(reportItems, {
+    defaultPageSize: 25,
+    resetKey: `${repo?.id ?? ''}-${branch}-${bundleId ?? ''}`,
+    defaultFilters: { status: 'ALL' },
+    searchFields: (item) => [
+      item.file_path,
+      item.bundle_name,
+      item.target_schema_name,
+      item.remote_sha256,
+      item.db_sha256,
+    ],
+    filterPredicates: {
+      status: (item, val) => (val === 'DIFF' ? item.status !== 'in_sync' : item.status === val),
+    },
+  });
 
   useEffect(() => {
     if (initialReport !== undefined) {
@@ -279,39 +296,76 @@ export const GitConsistencyDrawer: React.FC<GitConsistencyDrawerProps> = ({
             {report.items.length === 0 ? (
               <p className="pdoc-card__subtitle">当前筛选范围内无可比对的 .proto 文件。</p>
             ) : (
-              <table className="code-table">
-                <thead>
-                  <tr>
-                    <th>Bundle</th>
-                    <th>文件相对路径</th>
-                    <th>对账状态</th>
-                    <th>远端 SHA256</th>
-                    <th>DB 快照 SHA256</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.items.map((item) => (
-                    <tr key={`${item.bundle_id}:${item.file_path}`}>
-                      <td>
-                        <span className="pdoc-pill">{item.bundle_name || item.target_schema_name}</span>
-                      </td>
-                      <td>
-                        <code>{item.file_path}</code>
-                      </td>
-                      <td>{renderStatusBadge(item.status)}</td>
-                      <td>
-                        <code>{shortHash(item.remote_sha256)}</code>
-                      </td>
-                      <td>
-                        <code>{shortHash(item.db_sha256)}</code>
-                        {item.db_version ? (
-                          <span className="pgit-muted"> (v{item.db_version})</span>
-                        ) : null}
-                      </td>
+              <>
+                <TableToolbar
+                  compact
+                  search={consistencyTable.search}
+                  onSearchChange={consistencyTable.setSearch}
+                  searchPlaceholder="搜索文件路径、Bundle 或 SHA256..."
+                  filters={[
+                    {
+                      key: 'status',
+                      ariaLabel: '按对账状态筛选',
+                      value: consistencyTable.filters.status,
+                      onChange: (val) => consistencyTable.setFilter('status', val),
+                      options: [
+                        { value: 'ALL', label: '全部文件' },
+                        { value: 'DIFF', label: '仅看存在差异' },
+                        { value: 'modified', label: '内容差异 (modified)' },
+                        { value: 'remote_only', label: '仅远端新增 (remote_only)' },
+                        { value: 'db_only', label: '仅本地存在 (db_only)' },
+                        { value: 'in_sync', label: '一致 (in_sync)' },
+                      ],
+                    },
+                  ]}
+                  totalCount={consistencyTable.totalItems}
+                  filteredCount={consistencyTable.filteredTotal}
+                  hasActiveFilter={consistencyTable.hasActiveFilter}
+                  onReset={consistencyTable.resetFilters}
+                />
+                <table className="code-table">
+                  <thead>
+                    <tr>
+                      <th>Bundle</th>
+                      <th>文件相对路径</th>
+                      <th>对账状态</th>
+                      <th>远端 SHA256</th>
+                      <th>DB 快照 SHA256</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {consistencyTable.pageItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="code-table-empty">
+                          当前筛选条件下无匹配对账文件
+                        </td>
+                      </tr>
+                    ) : (
+                      consistencyTable.pageItems.map((item) => (
+                        <tr key={`${item.bundle_id}:${item.file_path}`}>
+                          <td>
+                            <span className="pdoc-pill">{item.bundle_name || item.target_schema_name}</span>
+                          </td>
+                          <td>
+                            <code>{item.file_path}</code>
+                          </td>
+                          <td>{renderStatusBadge(item.status)}</td>
+                          <td>
+                            <code>{shortHash(item.remote_sha256)}</code>
+                          </td>
+                          <td>
+                            <code>{shortHash(item.db_sha256)}</code>
+                            {item.db_version ? (
+                              <span className="pgit-muted"> (v{item.db_version})</span>
+                            ) : null}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+                <Pagination {...consistencyTable.paginationProps} />
+              </>
             )}
           </div>
         )}
