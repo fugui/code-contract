@@ -29,6 +29,7 @@ type PoolFileInput struct {
 	Category            string // BASE_LIB | BUSINESS | GATEWAY
 	RepoFilePath        string
 	CleanRelPath        string
+	OriginalFilePath    string
 	LogicalPath         string
 	HasExplicitMapping  bool
 	Content             string
@@ -250,6 +251,9 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 
 		rawDir := path.Dir(strings.TrimLeft(strings.ReplaceAll(in.RepoFilePath, "\\", "/"), "/"))
 		physKey := fmt.Sprintf("%d::%s", in.GitRepoID, rawDir)
+		if in.OriginalFilePath == "" {
+			in.OriginalFilePath = in.LogicalPath
+		}
 		st := &PoolFileState{
 			PoolFileInput: in,
 			PhysDirKey:    physKey,
@@ -343,8 +347,15 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 		physDirLogicalPrefix[st.PhysDirKey] = deriveNormalizedHeuristicDir(st.SubsystemSlug, st.RepoFilePath, st.LogicalPath, stripPG)
 	}
 
-	// 应用推导后的 LogicalPath 到全池文件
+	// 应用推导后的 LogicalPath 到全池文件（跳过不可复活的已隔离文件，避免污染其既有路径）
+	canReevaluateR8 := poolR7R8Hook != nil && (opts.EnableR7AutoFix || opts.EnableR8Quarantine)
 	for _, st := range states {
+		if st.PipelineStatus == models.ProtoPipelineQuarantined && (!canReevaluateR8 || !isRevivableR8Quarantine(st)) {
+			if st.LogicalPath == "" {
+				st.LogicalPath = fallbackNonEmptyPath(st.OriginalFilePath, st.CleanRelPath, NormalizeLogicalPath(st.RepoFilePath, stripPG), st.RepoFilePath)
+			}
+			continue
+		}
 		if st.IsHarvestedBase && st.LogicalPath != "" {
 			st.LogicalPath = NormalizeLogicalPath(st.LogicalPath, stripPG)
 			continue
@@ -359,7 +370,6 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 	}
 
 	// 2.5 R8 历史隔离文件不动点依赖预筛复活（严禁复活 Stage A/B 静态隔离文件）
-	canReevaluateR8 := poolR7R8Hook != nil && (opts.EnableR7AutoFix || opts.EnableR8Quarantine)
 	if canReevaluateR8 {
 		var revivableR8 []*PoolFileState
 		eligible := make(map[*PoolFileState]bool, len(states))
@@ -425,6 +435,9 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 						st.PipelineStatus = models.ProtoPipelineQuarantined
 						st.QuarantineStage = models.ProtoQuarantineStageReconcileR8
 						st.StatusReason = fmt.Sprintf("file does not exist: %s", missingImp)
+						if st.OriginalFilePath != "" {
+							st.LogicalPath = st.OriginalFilePath
+						}
 						changed = true
 					}
 				}
@@ -713,12 +726,296 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 		recomputeConflictsAndExternalCopies()
 	}
 
+	// 7.5 同 Bundle 内唯一路径收口（对齐 uk_contract_pfile_bundle_path，防止同 Bundle 多目录坍缩导致 23505）
+	resolveIntraBundleLogicalPathCollisions(states, &report, physDirVoteTotal, repoFileCounts, stripPG)
+
 	// 8. 汇总 LogicalMap 与 Stats
+	recomputeReportSummaryStats(states, &report, bareExpandedCount)
+
+	return &PoolReconcileOutput{
+		Files:  states,
+		Report: report,
+	}, nil
+}
+
+func fallbackNonEmptyPath(candidates ...string) string {
+	for _, c := range candidates {
+		cleaned := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(c), "\\", "/"), "/")
+		if cleaned != "" && cleaned != "." {
+			return cleaned
+		}
+	}
+	return ""
+}
+
+func truncateBundleFilePath(p string, maxLen int) string {
+	if maxLen <= 0 || len(p) <= maxLen {
+		return p
+	}
+	base := path.Base(p)
+	if len(base)+4 < maxLen {
+		prefixMax := maxLen - len(base) - 1
+		if prefixMax > 0 {
+			return strings.TrimRight(p[:prefixMax], "/") + "/" + base
+		}
+	}
+	return p[:maxLen]
+}
+
+func pickUniqueBundleFallbackPath(st *PoolFileState, collidingLP string, used map[string]bool, stripPG bool) string {
+	const maxFilePathLen = 512
+	rawClean := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(st.RepoFilePath), "\\", "/"), "/")
+	normRepo := ""
+	if rawClean != "" {
+		normRepo = NormalizeLogicalPath(rawClean, stripPG)
+	}
+	candidates := []string{
+		st.OriginalFilePath,
+		st.CleanRelPath,
+		normRepo,
+		rawClean,
+	}
+	for _, cand := range candidates {
+		c := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(cand), "\\", "/"), "/")
+		if c == "" || c == "." || c == collidingLP {
+			continue
+		}
+		c = truncateBundleFilePath(c, maxFilePathLen)
+		if !used[c] {
+			return c
+		}
+	}
+
+	dir := path.Dir(rawClean)
+	if dir == "." || dir == "" {
+		dir = path.Dir(collidingLP)
+	}
+	base := path.Base(rawClean)
+	if base == "" || base == "." {
+		base = path.Base(collidingLP)
+	}
+	idTag := st.ProtoFileID
+	for seq := 0; ; seq++ {
+		var suffix string
+		if seq == 0 {
+			suffix = fmt.Sprintf("__dup_%d_%s", idTag, base)
+		} else {
+			suffix = fmt.Sprintf("__dup_%d_%d_%s", idTag, seq, base)
+		}
+		cand := suffix
+		if dir != "" && dir != "." {
+			cand = path.Join(dir, suffix)
+		}
+		cand = truncateBundleFilePath(cand, maxFilePathLen)
+		if !used[cand] {
+			return cand
+		}
+	}
+}
+
+func selectIntraBundleWinner(
+	lp string,
+	grp []*PoolFileState,
+	physDirVotes map[string]int,
+	repoFileCounts map[uint64]int,
+) *PoolFileState {
+	impDir := path.Dir(lp)
+	if impDir == "." {
+		impDir = ""
+	}
+	var primary []*PoolFileState
+	var normalized []*PoolFileState
+	for _, st := range grp {
+		if st.PipelineStatus != models.ProtoPipelineQuarantined {
+			normalized = append(normalized, st)
+			if !st.IsExternalCopy {
+				primary = append(primary, st)
+			}
+		}
+	}
+	if len(primary) == 1 {
+		return primary[0]
+	}
+	if len(primary) > 1 {
+		return selectR3Winner(impDir, primary, nil, physDirVotes, repoFileCounts)
+	}
+	if len(normalized) == 1 {
+		return normalized[0]
+	}
+	if len(normalized) > 1 {
+		return selectR3Winner(impDir, normalized, nil, physDirVotes, repoFileCounts)
+	}
+	// 全员均已处于 QUARANTINED：优先保留原始占据该路径的记录，其次按最小 ProtoFileID / RepoFilePath 确定性择一
+	sorted := append([]*PoolFileState(nil), grp...)
+	sort.Slice(sorted, func(i, j int) bool {
+		iOrig := sorted[i].OriginalFilePath == lp
+		jOrig := sorted[j].OriginalFilePath == lp
+		if iOrig != jOrig {
+			return iOrig
+		}
+		if sorted[i].ProtoFileID != sorted[j].ProtoFileID {
+			return sorted[i].ProtoFileID < sorted[j].ProtoFileID
+		}
+		return sorted[i].RepoFilePath < sorted[j].RepoFilePath
+	})
+	return sorted[0]
+}
+
+// resolveIntraBundleLogicalPathCollisions 对同 Bundle 内同逻辑路径多文件冲突执行仲裁、隔离与唯一路径回退，
+// 确保所有同 Bundle 行在写入 contract_proto_files 前严格满足 uk_contract_pfile_bundle_path。
+func resolveIntraBundleLogicalPathCollisions(
+	states []*PoolFileState,
+	report *PoolReconcileReport,
+	physDirVotes map[string]int,
+	repoFileCounts map[uint64]int,
+	stripPG bool,
+) {
+	if len(states) == 0 || report == nil {
+		return
+	}
+
+	byBundle := make(map[uint64][]*PoolFileState)
+	for _, st := range states {
+		if st == nil || st.BundleID == 0 {
+			continue
+		}
+		byBundle[st.BundleID] = append(byBundle[st.BundleID], st)
+	}
+	if len(byBundle) == 0 {
+		return
+	}
+
+	bundleIDs := make([]uint64, 0, len(byBundle))
+	for bid := range byBundle {
+		bundleIDs = append(bundleIDs, bid)
+	}
+	sort.Slice(bundleIDs, func(i, j int) bool { return bundleIDs[i] < bundleIDs[j] })
+
+	conflictIdxByLP := make(map[string]int, len(report.Conflicts))
+	for idx, c := range report.Conflicts {
+		if _, exists := conflictIdxByLP[c.LogicalPath]; !exists {
+			conflictIdxByLP[c.LogicalPath] = idx
+		}
+	}
+
+	collisionQuarantined := make(map[*PoolFileState]bool)
+
+	for _, bid := range bundleIDs {
+		bStates := byBundle[bid]
+		if len(bStates) <= 1 {
+			continue
+		}
+
+		usedPaths := make(map[string]bool, len(bStates))
+		byLP := make(map[string][]*PoolFileState, len(bStates))
+		for _, st := range bStates {
+			if st.LogicalPath != "" {
+				usedPaths[st.LogicalPath] = true
+			}
+			byLP[st.LogicalPath] = append(byLP[st.LogicalPath], st)
+		}
+
+		lpKeys := make([]string, 0, len(byLP))
+		for lp, grp := range byLP {
+			if len(grp) > 1 {
+				lpKeys = append(lpKeys, lp)
+			}
+		}
+		sort.Strings(lpKeys)
+
+		for _, lp := range lpKeys {
+			grp := byLP[lp]
+			sort.Slice(grp, func(i, j int) bool {
+				if grp[i].RepoFilePath != grp[j].RepoFilePath {
+					return grp[i].RepoFilePath < grp[j].RepoFilePath
+				}
+				return grp[i].ProtoFileID < grp[j].ProtoFileID
+			})
+
+			winner := selectIntraBundleWinner(lp, grp, physDirVotes, repoFileCounts)
+			if _, hasConflict := conflictIdxByLP[lp]; !hasConflict {
+				entry := buildPoolConflictEntry(lp, grp, winner)
+				entry.Reason = "INTRA_BUNDLE_PATH_CONFLICT"
+				conflictIdxByLP[lp] = len(report.Conflicts)
+				report.Conflicts = append(report.Conflicts, entry)
+			}
+
+			for _, c := range grp {
+				if c == winner {
+					continue
+				}
+				fallback := pickUniqueBundleFallbackPath(c, lp, usedPaths, stripPG)
+				usedPaths[fallback] = true
+				c.LogicalPath = fallback
+				c.InServiceClosure = false
+
+				if c.PipelineStatus != models.ProtoPipelineQuarantined {
+					c.PipelineStatus = models.ProtoPipelineQuarantined
+					c.QuarantineStage = models.ProtoQuarantineStageReconcileR8
+					c.IsExternalCopy = true
+					c.StatusReason = fmt.Sprintf(
+						"INTRA_BUNDLE_PATH_CONFLICT: 同 Bundle 逻辑路径 %s 与 %s 冲突，已保留可区分坐标 %s",
+						lp, winner.RepoFilePath, fallback,
+					)
+					report.Quarantined = append(report.Quarantined, PoolQuarantinedEntry{
+						LogicalPath:  fallback,
+						RepoName:     c.RepoName,
+						RepoFilePath: c.RepoFilePath,
+						Reason:       c.StatusReason,
+						ErrorCount:   1,
+						IsRootCause:  true,
+					})
+					collisionQuarantined[c] = true
+				}
+			}
+		}
+	}
+
+	if len(collisionQuarantined) > 0 && len(report.Revived) > 0 {
+		revivedFiltered := make([]PoolRevivedEntry, 0, len(report.Revived))
+		for _, r := range report.Revived {
+			matched := false
+			for st := range collisionQuarantined {
+				if st.RepoName == r.RepoName && st.RepoFilePath == r.RepoFilePath {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				revivedFiltered = append(revivedFiltered, r)
+			}
+		}
+		report.Revived = revivedFiltered
+	}
+
+	sort.Slice(report.Conflicts, func(i, j int) bool {
+		return report.Conflicts[i].LogicalPath < report.Conflicts[j].LogicalPath
+	})
+	sort.Slice(report.Quarantined, func(i, j int) bool {
+		if report.Quarantined[i].LogicalPath != report.Quarantined[j].LogicalPath {
+			return report.Quarantined[i].LogicalPath < report.Quarantined[j].LogicalPath
+		}
+		if report.Quarantined[i].RepoName != report.Quarantined[j].RepoName {
+			return report.Quarantined[i].RepoName < report.Quarantined[j].RepoName
+		}
+		return report.Quarantined[i].RepoFilePath < report.Quarantined[j].RepoFilePath
+	})
+}
+
+func recomputeReportSummaryStats(states []*PoolFileState, report *PoolReconcileReport, bareExpandedCount int) {
+	if report == nil {
+		return
+	}
+	if report.LogicalMap == nil {
+		report.LogicalMap = make(map[string]string, len(states))
+	} else {
+		clear(report.LogicalMap)
+	}
+
 	serviceCnt := 0
 	closureCnt := 0
 	harvestedCnt := 0
 	quarantinedCnt := 0
-	totalAutoFixes := len(report.AutoFixes)
 	logicalSet := make(map[string]struct{}, len(states))
 
 	sortPoolStates(states)
@@ -749,7 +1046,7 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 		HarvestedBaseCount:      harvestedCnt,
 		LogicalPathCount:        len(logicalSet),
 		ConflictCount:           len(report.Conflicts),
-		AutoFixCount:            totalAutoFixes,
+		AutoFixCount:            len(report.AutoFixes),
 		QuarantinedCount:        quarantinedCnt,
 		RevivedCount:            len(report.Revived),
 		BareImportExpandedCount: bareExpandedCount,
@@ -759,11 +1056,6 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 		CompileErrorCount:       report.Stats.CompileErrorCount,
 		R8BudgetExhausted:       report.Stats.R8BudgetExhausted,
 	}
-
-	return &PoolReconcileOutput{
-		Files:  states,
-		Report: report,
-	}, nil
 }
 
 func isRevivableR8Quarantine(st *PoolFileState) bool {
@@ -1238,6 +1530,7 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 			Category:            f.Category,
 			RepoFilePath:        f.RepoFilePath,
 			CleanRelPath:        f.CleanRelPath,
+			OriginalFilePath:    f.FilePath,
 			LogicalPath:         f.FilePath,
 			HasExplicitMapping:  len(r.StripPrefixes()) > 0 || len(r.PathRewrites()) > 0,
 			Content:             v.ContentText,
@@ -1349,6 +1642,195 @@ func persistPoolReconcileOutput(ctx context.Context, db *gorm.DB, out *PoolRecon
 
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
+
+		batchByID := make(map[uint64]*PoolFileState, len(out.Files))
+		bundleSet := make(map[uint64]struct{})
+		missingBundleIDs := make([]uint64, 0)
+		for _, st := range out.Files {
+			if st == nil {
+				continue
+			}
+			if st.ProtoFileID > 0 {
+				batchByID[st.ProtoFileID] = st
+				if st.BundleID > 0 {
+					bundleSet[st.BundleID] = struct{}{}
+				} else {
+					missingBundleIDs = append(missingBundleIDs, st.ProtoFileID)
+				}
+			} else if st.BundleID > 0 {
+				bundleSet[st.BundleID] = struct{}{}
+			}
+		}
+		if sysBundle != nil && sysBundle.ID > 0 {
+			bundleSet[sysBundle.ID] = struct{}{}
+		}
+		if len(missingBundleIDs) > 0 {
+			sort.Slice(missingBundleIDs, func(i, j int) bool { return missingBundleIDs[i] < missingBundleIDs[j] })
+			type idBundleRow struct {
+				ID       uint64
+				BundleID uint64
+			}
+			var resolved []idBundleRow
+			if err := tx.Model(&models.ProtoFile{}).
+				Select("id, bundle_id").
+				Where("id IN ? AND is_deleted = false", missingBundleIDs).
+				Scan(&resolved).Error; err != nil {
+				return err
+			}
+			for _, r := range resolved {
+				if r.BundleID > 0 {
+					bundleSet[r.BundleID] = struct{}{}
+				}
+			}
+		}
+
+		dbCurPathByID := make(map[uint64]string)
+		dbCurBundleByID := make(map[uint64]uint64)
+		finalOccupiedByBundle := make(map[uint64]map[string]bool)
+		wantedTargetByBundle := make(map[uint64]map[string]uint64)
+
+		ensureBundleMap := func(bid uint64) {
+			if finalOccupiedByBundle[bid] == nil {
+				finalOccupiedByBundle[bid] = make(map[string]bool)
+			}
+			if wantedTargetByBundle[bid] == nil {
+				wantedTargetByBundle[bid] = make(map[string]uint64)
+			}
+		}
+
+		if len(bundleSet) > 0 {
+			bundleIDs := make([]uint64, 0, len(bundleSet))
+			for bid := range bundleSet {
+				bundleIDs = append(bundleIDs, bid)
+			}
+			sort.Slice(bundleIDs, func(i, j int) bool { return bundleIDs[i] < bundleIDs[j] })
+
+			type existingBundlePathRow struct {
+				ID       uint64
+				BundleID uint64
+				FilePath string
+			}
+			var existingRows []existingBundlePathRow
+			if err := tx.Model(&models.ProtoFile{}).
+				Select("id, bundle_id, file_path").
+				Where("bundle_id IN ? AND is_deleted = false", bundleIDs).
+				Order("id ASC").
+				Scan(&existingRows).Error; err != nil {
+				return err
+			}
+			for _, row := range existingRows {
+				dbCurPathByID[row.ID] = row.FilePath
+				dbCurBundleByID[row.ID] = row.BundleID
+				if batchByID[row.ID] == nil {
+					ensureBundleMap(row.BundleID)
+					finalOccupiedByBundle[row.BundleID][row.FilePath] = true
+				}
+			}
+		}
+
+		// DB 兜底碰撞预检（防止未在 out.Files 中加载的存量行或同 Bundle 遗漏冲突触发 23505）
+		dbAdjusted := false
+		conflictLPSet := make(map[string]struct{}, len(out.Report.Conflicts))
+		for _, c := range out.Report.Conflicts {
+			if c.LogicalPath != "" {
+				conflictLPSet[c.LogicalPath] = struct{}{}
+			}
+		}
+		for _, st := range out.Files {
+			if st == nil || st.ProtoFileID == 0 {
+				continue
+			}
+			bid := st.BundleID
+			if bid == 0 {
+				bid = dbCurBundleByID[st.ProtoFileID]
+			}
+			if bid == 0 {
+				continue
+			}
+			ensureBundleMap(bid)
+			used := finalOccupiedByBundle[bid]
+			if used[st.LogicalPath] {
+				collidingLP := st.LogicalPath
+				var fallback string
+				if curPath := dbCurPathByID[st.ProtoFileID]; curPath != "" && !used[curPath] {
+					fallback = curPath
+				} else {
+					fallback = pickUniqueBundleFallbackPath(st, collidingLP, used, true)
+				}
+				st.LogicalPath = fallback
+				st.InServiceClosure = false
+				if st.PipelineStatus != models.ProtoPipelineQuarantined {
+					st.PipelineStatus = models.ProtoPipelineQuarantined
+					st.QuarantineStage = models.ProtoQuarantineStageReconcileR8
+					st.IsExternalCopy = true
+					st.StatusReason = fmt.Sprintf(
+						"INTRA_BUNDLE_PATH_CONFLICT: 同 Bundle 逻辑路径 %s 与库内既有记录冲突，已保留可区分坐标 %s",
+						collidingLP, fallback,
+					)
+					out.Report.Quarantined = append(out.Report.Quarantined, PoolQuarantinedEntry{
+						LogicalPath:  fallback,
+						RepoName:     st.RepoName,
+						RepoFilePath: st.RepoFilePath,
+						Reason:       st.StatusReason,
+						ErrorCount:   1,
+						IsRootCause:  true,
+					})
+				}
+				if _, exists := conflictLPSet[collidingLP]; !exists {
+					conflictLPSet[collidingLP] = struct{}{}
+					out.Report.Conflicts = append(out.Report.Conflicts, PoolConflictEntry{
+						LogicalPath: collidingLP,
+						Reason:      "INTRA_BUNDLE_PATH_CONFLICT",
+						Candidates: []PoolConflictCandidate{
+							{
+								ProtoFileID:   st.ProtoFileID,
+								GitRepoID:     st.GitRepoID,
+								RepoName:      st.RepoName,
+								BundleID:      bid,
+								SubsystemSlug: st.SubsystemSlug,
+								RepoFilePath:  st.RepoFilePath,
+								CleanRelPath:  st.CleanRelPath,
+								ContentSHA256: st.ContentSHA256,
+								IsWinner:      false,
+							},
+						},
+					})
+				}
+				dbAdjusted = true
+			}
+			used[st.LogicalPath] = true
+			wantedTargetByBundle[bid][st.LogicalPath] = st.ProtoFileID
+		}
+
+		// Phase 1：消除同 Bundle 交换/链式改名导致的逐行 UPDATE 瞬态 23505
+		var needTempMove []*PoolFileState
+		for _, st := range out.Files {
+			if st == nil || st.ProtoFileID == 0 {
+				continue
+			}
+			bid := st.BundleID
+			if bid == 0 {
+				bid = dbCurBundleByID[st.ProtoFileID]
+			}
+			curPath := dbCurPathByID[st.ProtoFileID]
+			if bid == 0 || curPath == "" || curPath == st.LogicalPath {
+				continue
+			}
+			if holder := wantedTargetByBundle[bid][curPath]; holder > 0 && holder != st.ProtoFileID {
+				needTempMove = append(needTempMove, st)
+			}
+		}
+		sort.Slice(needTempMove, func(i, j int) bool {
+			return needTempMove[i].ProtoFileID < needTempMove[j].ProtoFileID
+		})
+		for _, st := range needTempMove {
+			tmpPath := fmt.Sprintf("__reconcile_tmp__/%d", st.ProtoFileID)
+			if err := tx.Model(&models.ProtoFile{}).Where("id = ?", st.ProtoFileID).Update("file_path", tmpPath).Error; err != nil {
+				return err
+			}
+		}
+
+		// Phase 2：写入最终逻辑路径、状态及版本内容
 		for _, st := range out.Files {
 			impsJSON, _ := json.Marshal(nonNilStringsSlice(st.Imports))
 			symsJSON, _ := json.Marshal(st.Symbols)
@@ -1368,6 +1850,30 @@ func persistPoolReconcileOutput(ctx context.Context, db *gorm.DB, out *PoolRecon
 					st.GitRepoID = existing.GitRepoID
 					st.BundleID = existing.BundleID
 				} else {
+					ensureBundleMap(sysBundle.ID)
+					if finalOccupiedByBundle[sysBundle.ID][st.LogicalPath] {
+						collidingLP := st.LogicalPath
+						fallback := pickUniqueBundleFallbackPath(st, collidingLP, finalOccupiedByBundle[sysBundle.ID], true)
+						st.LogicalPath = fallback
+						st.InServiceClosure = false
+						st.PipelineStatus = models.ProtoPipelineQuarantined
+						st.QuarantineStage = models.ProtoQuarantineStageReconcileR8
+						st.IsExternalCopy = true
+						st.StatusReason = fmt.Sprintf(
+							"INTRA_BUNDLE_PATH_CONFLICT: 共享基座逻辑路径 %s 与同 Bundle 既有文件冲突，已保留可区分坐标 %s",
+							collidingLP, fallback,
+						)
+						out.Report.Quarantined = append(out.Report.Quarantined, PoolQuarantinedEntry{
+							LogicalPath:  fallback,
+							RepoName:     st.RepoName,
+							RepoFilePath: st.RepoFilePath,
+							Reason:       st.StatusReason,
+							ErrorCount:   1,
+							IsRootCause:  true,
+						})
+						dbAdjusted = true
+					}
+					finalOccupiedByBundle[sysBundle.ID][st.LogicalPath] = true
 					pf := models.ProtoFile{
 						GitRepoID:         sysRepo.ID,
 						BundleID:          sysBundle.ID,
@@ -1464,6 +1970,21 @@ func persistPoolReconcileOutput(ctx context.Context, db *gorm.DB, out *PoolRecon
 					}).Error
 				}
 			}
+		}
+		if dbAdjusted {
+			sort.Slice(out.Report.Conflicts, func(i, j int) bool {
+				return out.Report.Conflicts[i].LogicalPath < out.Report.Conflicts[j].LogicalPath
+			})
+			sort.Slice(out.Report.Quarantined, func(i, j int) bool {
+				if out.Report.Quarantined[i].LogicalPath != out.Report.Quarantined[j].LogicalPath {
+					return out.Report.Quarantined[i].LogicalPath < out.Report.Quarantined[j].LogicalPath
+				}
+				if out.Report.Quarantined[i].RepoName != out.Report.Quarantined[j].RepoName {
+					return out.Report.Quarantined[i].RepoName < out.Report.Quarantined[j].RepoName
+				}
+				return out.Report.Quarantined[i].RepoFilePath < out.Report.Quarantined[j].RepoFilePath
+			})
+			recomputeReportSummaryStats(out.Files, &out.Report, out.Report.Stats.BareImportExpandedCount)
 		}
 		return syncR3WinnersToImportOwners(ctx, tx, out)
 	})

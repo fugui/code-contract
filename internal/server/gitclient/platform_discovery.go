@@ -196,6 +196,8 @@ func classifyPipelineError(reason string) string {
 		return "FILE_QUARANTINED"
 	case strings.Contains(upper, "INTRA_REPO_PATH_CONFLICT"):
 		return "INTRA_REPO_PATH_CONFLICT"
+	case strings.Contains(upper, "INTRA_BUNDLE_PATH_CONFLICT"):
+		return "INTRA_BUNDLE_PATH_CONFLICT"
 	case strings.Contains(upper, "SIZE") || strings.Contains(upper, "上限"):
 		return "FILE_TOO_LARGE"
 	case strings.Contains(upper, "FILE DOES NOT EXIST") || strings.Contains(upper, "NOT FOUND") || strings.Contains(upper, "COULD NOT RESOLVE"):

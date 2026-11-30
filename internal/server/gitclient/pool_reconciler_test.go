@@ -659,3 +659,718 @@ message CommonHeader { optional string trace_id = 1; }
 		t.Fatalf("expected DB row revived cleanly, got %+v", afterRun2)
 	}
 }
+
+func TestPoolReconcile_IntraBundleCollapse_InMemoryAndIdempotent(t *testing.T) {
+	ctx := context.Background()
+	// 复现同 Bundle 两物理目录 (intpg/m2 与 intpg/m3) 因外部扁平 import "mc/icc/..." 投票坍缩到同一 LogicalPath
+	inputs := []PoolFileInput{
+		{
+			ProtoFileID:   1935,
+			GitRepoID:     307,
+			RepoName:      "MC-mc",
+			SubsystemSlug: "mc",
+			BundleID:      560,
+			Category:      models.ProtoCategoryBusiness,
+			RepoFilePath:  "icc/icc/pg/intpg/m2/ICCLifeCycleMsg.proto",
+			CleanRelPath:  "icc/icc/intpg/m2/ICCLifeCycleMsg.proto",
+			LogicalPath:   "icc/icc/intpg/m2/ICCLifeCycleMsg.proto",
+			PackageName:   "mc.icc",
+			Content: `syntax = "proto2";
+package mc.icc;
+message ICCLifeCycleReq { optional int32 state = 1; }
+`,
+			Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "mc.icc.ICCLifeCycleReq"}},
+		},
+		{
+			ProtoFileID:   1936,
+			GitRepoID:     307,
+			RepoName:      "MC-mc",
+			SubsystemSlug: "mc",
+			BundleID:      560,
+			Category:      models.ProtoCategoryBusiness,
+			RepoFilePath:  "icc/icc/pg/intpg/m2/M2AnchorMsg.proto",
+			CleanRelPath:  "icc/icc/intpg/m2/M2AnchorMsg.proto",
+			LogicalPath:   "icc/icc/intpg/m2/M2AnchorMsg.proto",
+			PackageName:   "mc.icc",
+			Content: `syntax = "proto2";
+package mc.icc;
+message M2Anchor { optional string id = 1; }
+`,
+			Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "mc.icc.M2Anchor"}},
+		},
+		{
+			ProtoFileID:   1953,
+			GitRepoID:     307,
+			RepoName:      "MC-mc",
+			SubsystemSlug: "mc",
+			BundleID:      560,
+			Category:      models.ProtoCategoryBusiness,
+			RepoFilePath:  "icc/icc/pg/intpg/m3/ICCLifeCycleMsg.proto",
+			CleanRelPath:  "icc/icc/intpg/m3/ICCLifeCycleMsg.proto",
+			LogicalPath:   "icc/icc/intpg/m3/ICCLifeCycleMsg.proto",
+			PackageName:   "mc.icc",
+			Content: `syntax = "proto2";
+package mc.icc;
+message ICCLifeCycleReq { optional int32 state = 1; optional string v3 = 2; }
+`,
+			Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "mc.icc.ICCLifeCycleReq"}},
+		},
+		{
+			ProtoFileID:   1954,
+			GitRepoID:     307,
+			RepoName:      "MC-mc",
+			SubsystemSlug: "mc",
+			BundleID:      560,
+			Category:      models.ProtoCategoryBusiness,
+			RepoFilePath:  "icc/icc/pg/intpg/m3/M3AnchorMsg.proto",
+			CleanRelPath:  "icc/icc/intpg/m3/M3AnchorMsg.proto",
+			LogicalPath:   "icc/icc/intpg/m3/M3AnchorMsg.proto",
+			PackageName:   "mc.icc",
+			Content: `syntax = "proto2";
+package mc.icc;
+message M3Anchor { optional string id = 1; }
+`,
+			Symbols: []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "mc.icc.M3Anchor"}},
+		},
+		{
+			ProtoFileID:      2001,
+			GitRepoID:        401,
+			RepoName:         "MC-consumer",
+			SubsystemSlug:    "mc",
+			BundleID:         701,
+			Category:         models.ProtoCategoryBusiness,
+			RepoFilePath:     "svc/pg/MCConsumerService.proto",
+			CleanRelPath:     "svc/MCConsumerService.proto",
+			LogicalPath:      "mc/svc/MCConsumerService.proto",
+			IsUServiceSource: true,
+			PackageName:      "mc.svc",
+			Imports: []string{
+				"mc/icc/M2AnchorMsg.proto",
+				"mc/icc/M3AnchorMsg.proto",
+				"mc/icc/ICCLifeCycleMsg.proto",
+			},
+			Content: `syntax = "proto2";
+package mc.svc;
+import "mc/icc/M2AnchorMsg.proto";
+import "mc/icc/M3AnchorMsg.proto";
+import "mc/icc/ICCLifeCycleMsg.proto";
+service MCConsumerService {
+  rpc Sync(mc.icc.ICCLifeCycleReq) returns (mc.icc.M2Anchor);
+}
+`,
+			Symbols: []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "mc.svc.MCConsumerService"}},
+		},
+	}
+
+	out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+	})
+	if err != nil {
+		t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+	}
+
+	byID := make(map[uint64]*PoolFileState, len(out.Files))
+	seenPerBundle := make(map[uint64]map[string]uint64)
+	for _, st := range out.Files {
+		byID[st.ProtoFileID] = st
+		if seenPerBundle[st.BundleID] == nil {
+			seenPerBundle[st.BundleID] = make(map[string]uint64)
+		}
+		if prevID, dup := seenPerBundle[st.BundleID][st.LogicalPath]; dup {
+			t.Fatalf("duplicate (bundle_id=%d, logical_path=%q) for file %d and %d", st.BundleID, st.LogicalPath, prevID, st.ProtoFileID)
+		}
+		seenPerBundle[st.BundleID][st.LogicalPath] = st.ProtoFileID
+	}
+
+	winner := byID[1935]
+	loser := byID[1953]
+	if winner.LogicalPath != "mc/icc/ICCLifeCycleMsg.proto" || winner.PipelineStatus != models.ProtoPipelineNormalized {
+		t.Fatalf("expected 1935 to win mc/icc/ICCLifeCycleMsg.proto as NORMALIZED, got lp=%q status=%s", winner.LogicalPath, winner.PipelineStatus)
+	}
+	if loser.LogicalPath == "mc/icc/ICCLifeCycleMsg.proto" {
+		t.Fatalf("expected 1953 to keep distinguishable LogicalPath, got %q", loser.LogicalPath)
+	}
+	if loser.PipelineStatus != models.ProtoPipelineQuarantined || loser.QuarantineStage != models.ProtoQuarantineStageReconcileR8 {
+		t.Fatalf("expected 1953 QUARANTINED at RECONCILE_R8, got status=%s stage=%q", loser.PipelineStatus, loser.QuarantineStage)
+	}
+	if !strings.HasPrefix(loser.StatusReason, "INTRA_BUNDLE_PATH_CONFLICT:") {
+		t.Fatalf("expected INTRA_BUNDLE_PATH_CONFLICT status_reason, got %q", loser.StatusReason)
+	}
+	if len(out.Report.Conflicts) == 0 || len(out.Report.Quarantined) == 0 {
+		t.Fatalf("expected non-empty Conflicts and Quarantined in report, got conflicts=%d quarantined=%d", len(out.Report.Conflicts), len(out.Report.Quarantined))
+	}
+}
+
+func TestRunPoolReconcile_IntraBundle23505_IdempotencyAndAutoRevival(t *testing.T) {
+	db, _ := setupGitClientTestDB(t)
+	ctx := context.Background()
+	tmpRoot := t.TempDir()
+	govDoc := DefaultGovernanceConfig()
+
+	repoMC := models.GitRepo{
+		Name:           "MC-mc",
+		PlatformRepoID: 307,
+		SourceMode:     models.GitSourceModePlatformShared,
+		SyncStrategy:   models.GitSyncStrategyLocalCacheOnly,
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "http://mock/mc.git",
+		DefaultBranch:  "main",
+		SubsystemSlug:  "mc",
+		SyncEnabled:    true,
+	}
+	repoConsumer := models.GitRepo{
+		Name:           "MC-consumer",
+		PlatformRepoID: 401,
+		SourceMode:     models.GitSourceModePlatformShared,
+		SyncStrategy:   models.GitSyncStrategyLocalCacheOnly,
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "http://mock/mc-consumer.git",
+		DefaultBranch:  "main",
+		SubsystemSlug:  "mc",
+		SyncEnabled:    true,
+	}
+	if err := db.Create(&repoMC).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&repoConsumer).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	bundleMC := models.GitProtoBundle{
+		GitRepoID:        repoMC.ID,
+		BundleName:       "icc-icc-pg",
+		Category:         models.ProtoCategoryBusiness,
+		TargetSchemaName: "icc_icc_pg",
+		SubdirPath:       "icc/icc/pg",
+		AutoCompile:      true,
+	}
+	bundleConsumer := models.GitProtoBundle{
+		GitRepoID:        repoConsumer.ID,
+		BundleName:       "mc-consumer",
+		Category:         models.ProtoCategoryBusiness,
+		TargetSchemaName: "mc_consumer",
+		SubdirPath:       "svc/pg",
+		AutoCompile:      true,
+	}
+	if err := db.Create(&bundleMC).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&bundleConsumer).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	insertProto := func(repo models.GitRepo, bundle models.GitProtoBundle, filePath, repoPath, cleanRel, pkg string, isSvc bool, impsJSON, symsJSON, src string) models.ProtoFile {
+		pf := models.ProtoFile{
+			GitRepoID:         repo.ID,
+			BundleID:          bundle.ID,
+			TargetSchemaName:  bundle.TargetSchemaName,
+			Category:          models.ProtoCategoryBusiness,
+			FilePath:          filePath,
+			RepoFilePath:      repoPath,
+			CleanRelPath:      cleanRel,
+			PackageName:       pkg,
+			NormalizerVersion: ruleNormalizerBaseVersion,
+			PipelineStatus:    models.ProtoPipelineNormalized,
+			IsUServiceSource:  isSvc,
+			ImportsJSON:       []byte(impsJSON),
+			SymbolsJSON:       []byte(symsJSON),
+			ContentSHA256:     testSHA256Hex(src),
+			LineCount:         strings.Count(src, "\n") + 1,
+			LatestVersionNum:  1,
+			LatestCommitSHA:   "c1",
+		}
+		if err := db.Create(&pf).Error; err != nil {
+			t.Fatal(err)
+		}
+		ver := models.ProtoFileVersion{
+			ProtoFileID:    pf.ID,
+			Version:        1,
+			VersionTag:     "v1",
+			SourceType:     models.ProtoSourceGitSync,
+			CommitSHA:      "c1",
+			ContentText:    src,
+			RawContentText: src,
+			ContentSHA256:  pf.ContentSHA256,
+			LineCount:      pf.LineCount,
+			CommittedAt:    time.Now().UTC(),
+		}
+		if err := db.Create(&ver).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&pf).Update("latest_version_id", ver.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		return pf
+	}
+
+	pfM2 := insertProto(
+		repoMC, bundleMC,
+		"icc/icc/intpg/m2/ICCLifeCycleMsg.proto",
+		"icc/icc/pg/intpg/m2/ICCLifeCycleMsg.proto",
+		"icc/icc/intpg/m2/ICCLifeCycleMsg.proto",
+		"mc.icc", false, `[]`,
+		`[{"kind":"MESSAGE","full_name":"mc.icc.ICCLifeCycleReq"}]`,
+		"syntax = \"proto2\";\npackage mc.icc;\nmessage ICCLifeCycleReq { optional int32 state = 1; }\n",
+	)
+	insertProto(
+		repoMC, bundleMC,
+		"icc/icc/intpg/m2/M2AnchorMsg.proto",
+		"icc/icc/pg/intpg/m2/M2AnchorMsg.proto",
+		"icc/icc/intpg/m2/M2AnchorMsg.proto",
+		"mc.icc", false, `[]`,
+		`[{"kind":"MESSAGE","full_name":"mc.icc.M2Anchor"}]`,
+		"syntax = \"proto2\";\npackage mc.icc;\nmessage M2Anchor { optional string id = 1; }\n",
+	)
+	pfM3 := insertProto(
+		repoMC, bundleMC,
+		"icc/icc/intpg/m3/ICCLifeCycleMsg.proto",
+		"icc/icc/pg/intpg/m3/ICCLifeCycleMsg.proto",
+		"icc/icc/intpg/m3/ICCLifeCycleMsg.proto",
+		"mc.icc", false, `[]`,
+		`[{"kind":"MESSAGE","full_name":"mc.icc.ICCLifeCycleReq"}]`,
+		"syntax = \"proto2\";\npackage mc.icc;\nmessage ICCLifeCycleReq { optional int32 state = 1; optional string v3 = 2; }\n",
+	)
+	insertProto(
+		repoMC, bundleMC,
+		"icc/icc/intpg/m3/M3AnchorMsg.proto",
+		"icc/icc/pg/intpg/m3/M3AnchorMsg.proto",
+		"icc/icc/intpg/m3/M3AnchorMsg.proto",
+		"mc.icc", false, `[]`,
+		`[{"kind":"MESSAGE","full_name":"mc.icc.M3Anchor"}]`,
+		"syntax = \"proto2\";\npackage mc.icc;\nmessage M3Anchor { optional string id = 1; }\n",
+	)
+	insertProto(
+		repoConsumer, bundleConsumer,
+		"mc/svc/MCConsumerService.proto",
+		"svc/pg/MCConsumerService.proto",
+		"svc/MCConsumerService.proto",
+		"mc.svc", true,
+		`["mc/icc/M2AnchorMsg.proto","mc/icc/M3AnchorMsg.proto","mc/icc/ICCLifeCycleMsg.proto"]`,
+		`[{"kind":"SERVICE","full_name":"mc.svc.MCConsumerService"}]`,
+		"syntax = \"proto2\";\npackage mc.svc;\nimport \"mc/icc/M2AnchorMsg.proto\";\nimport \"mc/icc/M3AnchorMsg.proto\";\nimport \"mc/icc/ICCLifeCycleMsg.proto\";\nservice MCConsumerService { rpc Sync(mc.icc.ICCLifeCycleReq) returns (mc.icc.M2Anchor); }\n",
+	)
+
+	opts := PoolReconcileOptions{
+		TriggeredBy:        "test-admin",
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+		CodesDir:           tmpRoot,
+		ProtosDir:          filepath.Join(tmpRoot, "protos"),
+		GovernanceConfig:   &govDoc,
+	}
+
+	// Run 1: 不得触发 23505，Run COMPLETED，m2 与 m3 保留可区分路径，m3 被隔离
+	run1, rep1, err := RunPoolReconcile(ctx, db, opts)
+	if err != nil {
+		t.Fatalf("run1 RunPoolReconcile failed: %v", err)
+	}
+	if run1.Status != models.PoolReconcileStatusCompleted {
+		t.Fatalf("expected run1 COMPLETED, got %s (%s)", run1.Status, run1.ErrorMessage)
+	}
+	if rep1.Stats.QuarantinedCount != 1 || rep1.Stats.CompileErrorCount != 0 {
+		t.Fatalf("expected 1 quarantined and 0 compile errors, got %+v", rep1.Stats)
+	}
+
+	var dbM2, dbM3 models.ProtoFile
+	if err := db.First(&dbM2, pfM2.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&dbM3, pfM3.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if dbM2.FilePath != "mc/icc/ICCLifeCycleMsg.proto" || dbM2.PipelineStatus != models.ProtoPipelineNormalized {
+		t.Fatalf("expected m2 NORMALIZED at mc/icc/ICCLifeCycleMsg.proto, got path=%q status=%s", dbM2.FilePath, dbM2.PipelineStatus)
+	}
+	if dbM3.FilePath == dbM2.FilePath || dbM3.PipelineStatus != models.ProtoPipelineQuarantined || dbM3.QuarantineStage != models.ProtoQuarantineStageReconcileR8 {
+		t.Fatalf("expected m3 QUARANTINED with distinct path, got path=%q status=%s stage=%q", dbM3.FilePath, dbM3.PipelineStatus, dbM3.QuarantineStage)
+	}
+
+	// Run 2: 幂等连跑（不应出现既复活又隔离的 Revived 噪声）
+	run2, rep2, err := RunPoolReconcile(ctx, db, opts)
+	if err != nil {
+		t.Fatalf("run2 RunPoolReconcile failed: %v", err)
+	}
+	if run2.Status != models.PoolReconcileStatusCompleted {
+		t.Fatalf("expected run2 COMPLETED, got %s", run2.Status)
+	}
+	if rep2.Stats.RevivedCount != 0 || rep2.Stats.QuarantinedCount != 1 {
+		t.Fatalf("expected idempotent run2 with RevivedCount=0 QuarantinedCount=1, got %+v", rep2.Stats)
+	}
+
+	// Run 3: 软删冲突源 m2 后重跑，m3 自动复活并接管 mc/icc/ICCLifeCycleMsg.proto
+	if err := db.Model(&models.ProtoFile{}).Where("id = ?", pfM2.ID).Update("is_deleted", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	run3, rep3, err := RunPoolReconcile(ctx, db, opts)
+	if err != nil {
+		t.Fatalf("run3 RunPoolReconcile failed: %v", err)
+	}
+	if run3.Status != models.PoolReconcileStatusCompleted {
+		t.Fatalf("expected run3 COMPLETED, got %s", run3.Status)
+	}
+	if rep3.Stats.RevivedCount != 1 || rep3.Stats.QuarantinedCount != 0 {
+		t.Fatalf("expected m3 auto-revived in run3, got %+v", rep3.Stats)
+	}
+	var dbM3After models.ProtoFile
+	if err := db.First(&dbM3After, pfM3.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if dbM3After.PipelineStatus != models.ProtoPipelineNormalized ||
+		dbM3After.QuarantineStage != models.ProtoQuarantineStageNone ||
+		dbM3After.FilePath != "mc/icc/ICCLifeCycleMsg.proto" {
+		t.Fatalf("expected m3 revived cleanly at mc/icc/ICCLifeCycleMsg.proto, got %+v", dbM3After)
+	}
+}
+
+func TestRunPoolReconcile_IntraBundleSwapAndChainRename_NoFalseQuarantine(t *testing.T) {
+	db, _ := setupGitClientTestDB(t)
+	ctx := context.Background()
+
+	repo := models.GitRepo{
+		Name:           "Swap-repo",
+		PlatformRepoID: 501,
+		SourceMode:     models.GitSourceModePlatformShared,
+		SyncStrategy:   models.GitSyncStrategyLocalCacheOnly,
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "http://mock/swap.git",
+		DefaultBranch:  "main",
+		SubsystemSlug:  "swap",
+		SyncEnabled:    true,
+	}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	bundle := models.GitProtoBundle{
+		GitRepoID:        repo.ID,
+		BundleName:       "swap-bundle",
+		Category:         models.ProtoCategoryBusiness,
+		TargetSchemaName: "swap_bundle",
+		SubdirPath:       "pg",
+		AutoCompile:      true,
+	}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	makeRow := func(fp, rp string) models.ProtoFile {
+		src := "syntax = \"proto2\";\npackage swap;\nmessage M { optional int32 v = 1; }\n"
+		pf := models.ProtoFile{
+			GitRepoID:         repo.ID,
+			BundleID:          bundle.ID,
+			TargetSchemaName:  bundle.TargetSchemaName,
+			Category:          models.ProtoCategoryBusiness,
+			FilePath:          fp,
+			RepoFilePath:      rp,
+			CleanRelPath:      fp,
+			PackageName:       "swap",
+			NormalizerVersion: ruleNormalizerBaseVersion,
+			PipelineStatus:    models.ProtoPipelineNormalized,
+			ContentSHA256:     testSHA256Hex(src),
+			LineCount:         3,
+			LatestVersionNum:  1,
+			LatestCommitSHA:   "c1",
+		}
+		if err := db.Create(&pf).Error; err != nil {
+			t.Fatal(err)
+		}
+		return pf
+	}
+
+	// 构造链式 + 互换重命名场景：
+	// A: a/X.proto -> b/X.proto
+	// B: b/X.proto -> c/X.proto
+	// C: c/Y.proto -> d/Y.proto, D: d/Y.proto -> c/Y.proto
+	rowA := makeRow("a/X.proto", "dir1/pg/X.proto")
+	rowB := makeRow("b/X.proto", "dir2/pg/X.proto")
+	rowC := makeRow("c/Y.proto", "dir3/pg/Y.proto")
+	rowD := makeRow("d/Y.proto", "dir4/pg/Y.proto")
+
+	out := &PoolReconcileOutput{
+		Files: []*PoolFileState{
+			{
+				PoolFileInput: PoolFileInput{
+					ProtoFileID:      rowA.ID,
+					GitRepoID:        repo.ID,
+					RepoName:         repo.Name,
+					BundleID:         bundle.ID,
+					RepoFilePath:     rowA.RepoFilePath,
+					CleanRelPath:     "b/X.proto",
+					OriginalFilePath: rowA.FilePath,
+					LogicalPath:      "b/X.proto",
+					PipelineStatus:   models.ProtoPipelineNormalized,
+				},
+			},
+			{
+				PoolFileInput: PoolFileInput{
+					ProtoFileID:      rowB.ID,
+					GitRepoID:        repo.ID,
+					RepoName:         repo.Name,
+					BundleID:         bundle.ID,
+					RepoFilePath:     rowB.RepoFilePath,
+					CleanRelPath:     "c/X.proto",
+					OriginalFilePath: rowB.FilePath,
+					LogicalPath:      "c/X.proto",
+					PipelineStatus:   models.ProtoPipelineNormalized,
+				},
+			},
+			{
+				PoolFileInput: PoolFileInput{
+					ProtoFileID:      rowC.ID,
+					GitRepoID:        repo.ID,
+					RepoName:         repo.Name,
+					BundleID:         bundle.ID,
+					RepoFilePath:     rowC.RepoFilePath,
+					CleanRelPath:     "d/Y.proto",
+					OriginalFilePath: rowC.FilePath,
+					LogicalPath:      "d/Y.proto",
+					PipelineStatus:   models.ProtoPipelineNormalized,
+				},
+			},
+			{
+				PoolFileInput: PoolFileInput{
+					ProtoFileID:      rowD.ID,
+					GitRepoID:        repo.ID,
+					RepoName:         repo.Name,
+					BundleID:         bundle.ID,
+					RepoFilePath:     rowD.RepoFilePath,
+					CleanRelPath:     "c/Y.proto",
+					OriginalFilePath: rowD.FilePath,
+					LogicalPath:      "c/Y.proto",
+					PipelineStatus:   models.ProtoPipelineNormalized,
+				},
+			},
+		},
+		Report: PoolReconcileReport{LogicalMap: map[string]string{}},
+	}
+
+	if err := persistPoolReconcileOutput(ctx, db, out, nil); err != nil {
+		t.Fatalf("persistPoolReconcileOutput failed on swap/chain rename: %v", err)
+	}
+
+	expected := map[uint64]string{
+		rowA.ID: "b/X.proto",
+		rowB.ID: "c/X.proto",
+		rowC.ID: "d/Y.proto",
+		rowD.ID: "c/Y.proto",
+	}
+	for id, wantPath := range expected {
+		var got models.ProtoFile
+		if err := db.First(&got, id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got.FilePath != wantPath || got.PipelineStatus != models.ProtoPipelineNormalized {
+			t.Fatalf("row %d: expected path=%q status=NORMALIZED, got path=%q status=%s reason=%q",
+				id, wantPath, got.FilePath, got.PipelineStatus, got.StatusReason)
+		}
+	}
+}
+
+func TestRunPoolReconcile_IntraBundleCollisionWithStageBQuarantined(t *testing.T) {
+	db, _ := setupGitClientTestDB(t)
+	ctx := context.Background()
+	tmpRoot := t.TempDir()
+	govDoc := DefaultGovernanceConfig()
+
+	repo := models.GitRepo{
+		Name:           "MC-stageb",
+		PlatformRepoID: 601,
+		SourceMode:     models.GitSourceModePlatformShared,
+		SyncStrategy:   models.GitSyncStrategyLocalCacheOnly,
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "http://mock/mc-stageb.git",
+		DefaultBranch:  "main",
+		SubsystemSlug:  "mc",
+		SyncEnabled:    true,
+	}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	bundle := models.GitProtoBundle{
+		GitRepoID:        repo.ID,
+		BundleName:       "icc-pg",
+		Category:         models.ProtoCategoryBusiness,
+		TargetSchemaName: "icc_pg",
+		SubdirPath:       "icc/pg",
+		AutoCompile:      true,
+	}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	goodSrc := "syntax = \"proto2\";\npackage mc.icc;\nmessage GoodMsg { optional int32 id = 1; }\n"
+	pfGood := models.ProtoFile{
+		GitRepoID:         repo.ID,
+		BundleID:          bundle.ID,
+		TargetSchemaName:  bundle.TargetSchemaName,
+		Category:          models.ProtoCategoryBusiness,
+		FilePath:          "icc/v2/SharedMsg.proto",
+		RepoFilePath:      "icc/pg/v2/SharedMsg.proto",
+		CleanRelPath:      "icc/v2/SharedMsg.proto",
+		PackageName:       "mc.icc",
+		NormalizerVersion: ruleNormalizerBaseVersion,
+		PipelineStatus:    models.ProtoPipelineNormalized,
+		ContentSHA256:     testSHA256Hex(goodSrc),
+		LineCount:         3,
+		LatestVersionNum:  1,
+		LatestCommitSHA:   "c1",
+	}
+	if err := db.Create(&pfGood).Error; err != nil {
+		t.Fatal(err)
+	}
+	verGood := models.ProtoFileVersion{
+		ProtoFileID:    pfGood.ID,
+		Version:        1,
+		VersionTag:     "v1",
+		SourceType:     models.ProtoSourceGitSync,
+		CommitSHA:      "c1",
+		ContentText:    goodSrc,
+		RawContentText: goodSrc,
+		ContentSHA256:  pfGood.ContentSHA256,
+		LineCount:      3,
+		CommittedAt:    time.Now().UTC(),
+	}
+	if err := db.Create(&verGood).Error; err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Model(&pfGood).Update("latest_version_id", verGood.ID).Error
+
+	anchorSrc := "syntax = \"proto2\";\npackage mc.icc;\nmessage V2Anchor { optional int32 id = 1; }\n"
+	pfAnchor := models.ProtoFile{
+		GitRepoID:         repo.ID,
+		BundleID:          bundle.ID,
+		TargetSchemaName:  bundle.TargetSchemaName,
+		Category:          models.ProtoCategoryBusiness,
+		FilePath:          "icc/v2/V2AnchorMsg.proto",
+		RepoFilePath:      "icc/pg/v2/V2AnchorMsg.proto",
+		CleanRelPath:      "icc/v2/V2AnchorMsg.proto",
+		PackageName:       "mc.icc",
+		NormalizerVersion: ruleNormalizerBaseVersion,
+		PipelineStatus:    models.ProtoPipelineNormalized,
+		ContentSHA256:     testSHA256Hex(anchorSrc),
+		LineCount:         3,
+		LatestVersionNum:  1,
+		LatestCommitSHA:   "c1",
+	}
+	if err := db.Create(&pfAnchor).Error; err != nil {
+		t.Fatal(err)
+	}
+	verAnchor := models.ProtoFileVersion{
+		ProtoFileID:    pfAnchor.ID,
+		Version:        1,
+		VersionTag:     "v1",
+		SourceType:     models.ProtoSourceGitSync,
+		CommitSHA:      "c1",
+		ContentText:    anchorSrc,
+		RawContentText: anchorSrc,
+		ContentSHA256:  pfAnchor.ContentSHA256,
+		LineCount:      3,
+		CommittedAt:    time.Now().UTC(),
+	}
+	if err := db.Create(&verAnchor).Error; err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Model(&pfAnchor).Update("latest_version_id", verAnchor.ID).Error
+
+	svcSrc := "syntax = \"proto2\";\npackage mc.svc;\nimport \"mc/icc/V2AnchorMsg.proto\";\nimport \"mc/icc/SharedMsg.proto\";\nservice StageBSvc { rpc Ping(mc.icc.GoodMsg) returns (mc.icc.V2Anchor); }\n"
+	pfSvc := models.ProtoFile{
+		GitRepoID:         repo.ID,
+		BundleID:          bundle.ID,
+		TargetSchemaName:  bundle.TargetSchemaName,
+		Category:          models.ProtoCategoryBusiness,
+		FilePath:          "mc/svc/StageBSvc.proto",
+		RepoFilePath:      "svc/pg/StageBSvc.proto",
+		CleanRelPath:      "mc/svc/StageBSvc.proto",
+		PackageName:       "mc.svc",
+		NormalizerVersion: ruleNormalizerBaseVersion,
+		PipelineStatus:    models.ProtoPipelineNormalized,
+		IsUServiceSource:  true,
+		ImportsJSON:       []byte(`["mc/icc/V2AnchorMsg.proto","mc/icc/SharedMsg.proto"]`),
+		SymbolsJSON:       []byte(`[{"kind":"SERVICE","full_name":"mc.svc.StageBSvc"}]`),
+		ContentSHA256:     testSHA256Hex(svcSrc),
+		LineCount:         5,
+		LatestVersionNum:  1,
+		LatestCommitSHA:   "c1",
+	}
+	if err := db.Create(&pfSvc).Error; err != nil {
+		t.Fatal(err)
+	}
+	verSvc := models.ProtoFileVersion{
+		ProtoFileID:    pfSvc.ID,
+		Version:        1,
+		VersionTag:     "v1",
+		SourceType:     models.ProtoSourceGitSync,
+		CommitSHA:      "c1",
+		ContentText:    svcSrc,
+		RawContentText: svcSrc,
+		ContentSHA256:  pfSvc.ContentSHA256,
+		LineCount:      5,
+		CommittedAt:    time.Now().UTC(),
+	}
+	if err := db.Create(&verSvc).Error; err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Model(&pfSvc).Update("latest_version_id", verSvc.ID).Error
+
+	badSrc := "syntax = \"proto2\"; message Broken {\n"
+	pfBad := models.ProtoFile{
+		GitRepoID:         repo.ID,
+		BundleID:          bundle.ID,
+		TargetSchemaName:  bundle.TargetSchemaName,
+		Category:          models.ProtoCategoryBusiness,
+		FilePath:          "mc/icc/SharedMsg.proto",
+		RepoFilePath:      "icc/pg/v1/SharedMsg.proto",
+		CleanRelPath:      "icc/v1/SharedMsg.proto",
+		NormalizerVersion: ruleNormalizerBaseVersion,
+		PipelineStatus:    models.ProtoPipelineQuarantined,
+		QuarantineStage:   models.ProtoQuarantineStageNormalize,
+		StatusReason:      "PARSE_FAILED: unexpected EOF",
+		ContentSHA256:     testSHA256Hex(badSrc),
+		LineCount:         1,
+		LatestVersionNum:  1,
+		LatestCommitSHA:   "c1",
+	}
+	if err := db.Create(&pfBad).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	run, _, err := RunPoolReconcile(ctx, db, PoolReconcileOptions{
+		TriggeredBy:        "test-admin",
+		ClosureOnly:        true,
+		StripPGSegment:     true,
+		EnableR7AutoFix:    true,
+		MaxR7Rounds:        5,
+		EnableR8Quarantine: true,
+		MaxR8Rounds:        10,
+		CodesDir:           tmpRoot,
+		ProtosDir:          filepath.Join(tmpRoot, "protos"),
+		GovernanceConfig:   &govDoc,
+	})
+	if err != nil {
+		t.Fatalf("RunPoolReconcile failed: %v", err)
+	}
+	if run.Status != models.PoolReconcileStatusCompleted {
+		t.Fatalf("expected COMPLETED, got %s (%s)", run.Status, run.ErrorMessage)
+	}
+
+	var gotGood, gotBad models.ProtoFile
+	_ = db.First(&gotGood, pfGood.ID).Error
+	_ = db.First(&gotBad, pfBad.ID).Error
+	if gotGood.PipelineStatus != models.ProtoPipelineNormalized || gotGood.FilePath != "mc/icc/SharedMsg.proto" {
+		t.Fatalf("expected good file NORMALIZED at mc/icc/SharedMsg.proto, got %+v", gotGood)
+	}
+	if gotBad.QuarantineStage != models.ProtoQuarantineStageNormalize || gotBad.StatusReason != "PARSE_FAILED: unexpected EOF" {
+		t.Fatalf("expected bad file to preserve NORMALIZE stage & PARSE_FAILED reason, got stage=%q reason=%q", gotBad.QuarantineStage, gotBad.StatusReason)
+	}
+	if gotBad.FilePath == gotGood.FilePath {
+		t.Fatalf("expected distinct paths for good and bad files, both got %q", gotBad.FilePath)
+	}
+}
