@@ -194,7 +194,7 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
     defaultPageSize: 25,
     resetKey: reconcileResp?.run?.id ?? 0,
     defaultFilters: { rootCause: 'ALL' },
-    searchFields: (q) => [q.repo_name, q.logical_path, q.repo_file_path, q.reason],
+    searchFields: (q) => [q.repo_name, q.logical_path, q.repo_file_path, q.reason_zh || '', q.reason],
     filterPredicates: {
       rootCause: (q, val) => (val === 'ROOT' ? q.is_root_cause : !q.is_root_cause),
     },
@@ -628,7 +628,9 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
                       </td>
                       <td>{q.is_root_cause ? '是（根因）' : '受连带影响'}</td>
                       <td>{q.error_count}</td>
-                      <td>{q.reason}</td>
+                      <td title={q.reason_zh && q.reason_zh !== q.reason ? q.reason : undefined}>
+                        {q.reason_zh || q.reason}
+                      </td>
                       <td>
                         <button
                           type="button"

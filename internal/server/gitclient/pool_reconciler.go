@@ -174,6 +174,7 @@ type PoolQuarantinedEntry struct {
 	RepoName     string `json:"repo_name"`
 	RepoFilePath string `json:"repo_file_path"`
 	Reason       string `json:"reason"`
+	ReasonZH     string `json:"reason_zh,omitempty"`
 	ErrorCount   int    `json:"error_count"`
 	IsRootCause  bool   `json:"is_root_cause"`
 }
@@ -1233,6 +1234,7 @@ func recomputeReportSummaryStats(states []*PoolFileState, report *PoolReconcileR
 	}
 
 	syncQuarantinedEntryPaths(states, report)
+	PopulateQuarantinedReasonsZH(report)
 
 	serviceCnt := 0
 	closureCnt := 0

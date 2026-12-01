@@ -585,8 +585,18 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
             repo_name: 'repo-swp',
             repo_file_path: 'pg/Bad.proto',
             reason: 'cascade-victim',
+            reason_zh: '受上游依赖连带隔离',
             error_count: 1,
             is_root_cause: false,
+          },
+          {
+            proto_file_id: 100,
+            logical_path: 'swp/Legacy.proto',
+            repo_name: 'repo-swp',
+            repo_file_path: 'pg/Legacy.proto',
+            reason: 'legacy-raw-fallback-reason',
+            error_count: 1,
+            is_root_cause: true,
           },
         ],
       },
@@ -607,6 +617,9 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(staleQuarantinedHtml).toContain('stage-reconcile-quarantine-stale-hint');
     expect(staleQuarantinedHtml).toContain('库内实时 R8 隔离数为 0 条');
     expect(staleQuarantinedHtml).toContain('含清洗期隔离 4');
+    expect(staleQuarantinedHtml).toContain('受上游依赖连带隔离');
+    expect(staleQuarantinedHtml).toContain('title="cascade-victim"');
+    expect(staleQuarantinedHtml).toContain('legacy-raw-fallback-reason');
   });
 
   it('renders StagePublishPane active contract ledger subtab without external upload', () => {

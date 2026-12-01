@@ -592,3 +592,63 @@ func TestPoolReconcileAPI_RollbackAutoFixes_DryRun_PrefixFilter_AndStrategies(t 
 		t.Fatalf("expected P1 audit log contract_git:rollback_auto_fixes")
 	}
 }
+
+func TestPoolReconcileRunAPI_PopulatesReasonZHForLegacyReport(t *testing.T) {
+	t.Setenv("CONTRACT_CRYPTO_KEY", "test-contract-crypto-key-m42-32bytes!")
+	r, db := setupProtoDocRouterAndDB(t)
+
+	normalUser := createTestUserInDB(t, db, "legacy_zh_user", "member")
+	normalJWT := generateTestJWT(t, normalUser)
+
+	reportJSON, _ := json.Marshal(map[string]any{
+		"quarantined": []map[string]any{
+			{
+				"logical_path":   "app/LegacyVictim.proto",
+				"repo_name":      "app-repo",
+				"repo_file_path": "pg/LegacyVictim.proto",
+				"reason":         "cascade-victim (dep: sw/OptionsExtensions.proto, root_reason: genuinely-missing (file does not exist in any repo): sw/Missing.proto)",
+				"error_count":    1,
+				"is_root_cause":  false,
+			},
+		},
+	})
+	run := models.ProtoPoolReconcileRun{
+		Status:     models.PoolReconcileStatusCompleted,
+		ReportJSON: reportJSON,
+		StartedAt:  time.Now().UTC(),
+	}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/proto-governance/reconcile-runs/latest", nil)
+	req.Header.Set("Authorization", "Bearer "+normalJWT)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET latest run expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Report struct {
+			Quarantined []struct {
+				Reason   string `json:"reason"`
+				ReasonZH string `json:"reason_zh"`
+			} `json:"quarantined"`
+		} `json:"report"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Report.Quarantined) != 1 {
+		t.Fatalf("expected 1 quarantined entry, got %d", len(resp.Report.Quarantined))
+	}
+	entry := resp.Report.Quarantined[0]
+	if !strings.Contains(entry.ReasonZH, "受上游依赖连带隔离：依赖 sw/OptionsExtensions.proto 已隔离") ||
+		!strings.Contains(entry.ReasonZH, "依赖文件缺失：全平台所有仓库均未找到 sw/Missing.proto") {
+		t.Fatalf("expected chinese reason_zh backfilled on legacy report, got %q", entry.ReasonZH)
+	}
+	if !strings.HasPrefix(entry.Reason, "cascade-victim") {
+		t.Fatalf("expected raw reason preserved, got %q", entry.Reason)
+	}
+}

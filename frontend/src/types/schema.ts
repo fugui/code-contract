@@ -1437,6 +1437,7 @@ export interface PoolQuarantinedEntryDTO {
   repo_name: string;
   repo_file_path: string;
   reason: string;
+  reason_zh?: string;
   error_count: number;
   is_root_cause: boolean;
 }

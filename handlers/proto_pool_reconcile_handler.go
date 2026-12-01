@@ -138,6 +138,7 @@ func buildPoolRunPayload(run *models.ProtoPoolReconcileRun) gin.H {
 	var report gitclient.PoolReconcileReport
 	if len(run.ReportJSON) > 0 {
 		_ = json.Unmarshal(run.ReportJSON, &report)
+		gitclient.PopulateQuarantinedReasonsZH(&report)
 	}
 	return gin.H{
 		"run":    run,

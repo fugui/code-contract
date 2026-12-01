@@ -100,7 +100,7 @@ export const PoolReconcileReportDrawer: React.FC<PoolReconcileReportDrawerProps>
     defaultPageSize: 15,
     resetKey: run?.id ?? 0,
     defaultFilters: { rootCause: 'ALL' },
-    searchFields: (q) => [q.logical_path, q.repo_name, q.reason],
+    searchFields: (q) => [q.logical_path, q.repo_name, q.reason_zh || '', q.reason],
     filterPredicates: {
       rootCause: (q, val) => (val === 'ROOT' ? q.is_root_cause : !q.is_root_cause),
     },
@@ -500,7 +500,10 @@ export const PoolReconcileReportDrawer: React.FC<PoolReconcileReportDrawerProps>
                               ) : (
                                 <span className="code-badge code-badge-warning">下游受害者</span>
                               )}{' '}
-                              <code>{q.logical_path}</code> ({q.repo_name}) · {q.reason}
+                              <code>{q.logical_path}</code> ({q.repo_name}) ·{' '}
+                              <span title={q.reason_zh && q.reason_zh !== q.reason ? q.reason : undefined}>
+                                {q.reason_zh || q.reason}
+                              </span>
                             </span>
                             <span className="pdoc-pill">报错 {q.error_count}</span>
                           </div>
