@@ -2,10 +2,12 @@ package decoder
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -1273,5 +1275,173 @@ func TestArchivedSource_ActivateRejected_DeactivateAllowed(t *testing.T) {
 
 	if _, _, err := reg.DeactivateSchemaVersion(archActive.ID); err != nil {
 		t.Fatalf("DeactivateSchemaVersion(active UPLOAD_PB) 应允许停用清理, got %v", err)
+	}
+}
+
+func TestClosureIsolation_PureRegistryHelpers(t *testing.T) {
+	// 构造两个无包枚举冲突但互不依赖的文件描述符
+	out, err := CompileProtoBundle(context.Background(), nil, CompileProtoBundleInput{
+		Name:     "helper-test",
+		Category: models.ProtoCategoryBusiness,
+		Files: map[string]string{
+			"a/A.proto": `syntax = "proto2";
+enum ModeA { AUTO = 0; }
+message ReqA { optional ModeA m = 1; }
+`,
+			"b/B.proto": `syntax = "proto2";
+enum ModeB { AUTO = 0; }
+message ReqB { optional ModeB m = 1; }
+`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompileProtoBundle 失败: %v", err)
+	}
+	var fds descriptorpb.FileDescriptorSet
+	if err := proto.Unmarshal(out.DescriptorBytes, &fds); err != nil {
+		t.Fatal(err)
+	}
+	filesMap := make(map[string]*descriptorpb.FileDescriptorProto, len(fds.File))
+	for _, f := range fds.File {
+		filesMap[f.GetName()] = f
+	}
+
+	whole, perFile, miss, cErr := buildClosureRegistryForFiles([]string{"a/A.proto", "b/B.proto"}, filesMap)
+	if cErr != nil || len(miss) != 0 {
+		t.Fatalf("buildClosureRegistryForFiles 失败: err=%v miss=%v", cErr, miss)
+	}
+	if whole != nil || len(perFile) != 2 {
+		t.Fatalf("存在跨文件无包枚举冲突时应降级为 perFile=2, got whole=%v perFile=%d", whole, len(perFile))
+	}
+	if d, err := perFile["a/A.proto"].FindDescriptorByName("ReqA"); err != nil || d == nil {
+		t.Fatalf("perFile[a/A.proto] 应能解析 ReqA, err=%v", err)
+	}
+	if d, err := perFile["b/B.proto"].FindDescriptorByName("ReqB"); err != nil || d == nil {
+		t.Fatalf("perFile[b/B.proto] 应能解析 ReqB, err=%v", err)
+	}
+}
+
+func TestClosureIsolation_MultiSchemaNoPackageEnums_FullLifecycle(t *testing.T) {
+	db := setupIsolatedDecoderDB(t)
+	reg, err := NewRegistry(db)
+	if err != nil {
+		t.Fatalf("NewRegistry 失败: %v", err)
+	}
+
+	// Schema A: 无 package 枚举 AUTO=0 + 服务 SvcA
+	scA, _, _, err := reg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
+		Name:     "schema-no-pkg-a",
+		Category: models.ProtoCategoryBusiness,
+		Files: map[string]string{
+			"a/ModeA.proto": `syntax = "proto2";
+enum ModeA { AUTO = 0; MANUAL = 1; }
+message ReqA { optional ModeA mode = 1; }
+service SvcA { rpc DoA(ReqA) returns (ReqA); }
+`,
+		},
+		SourceType: models.ProtoSourceGitPipeline,
+		OperatorID: 1,
+	})
+	if err != nil {
+		t.Fatalf("CompileAndSaveSchema A 失败: %v", err)
+	}
+
+	// Schema B: 无 package 枚举同样包含 AUTO=0 + 服务 SvcB
+	scB, _, _, err := reg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
+		Name:     "schema-no-pkg-b",
+		Category: models.ProtoCategoryBusiness,
+		Files: map[string]string{
+			"b/ModeB.proto": `syntax = "proto2";
+enum ModeB { AUTO = 0; MANUAL = 1; }
+message ReqB { optional ModeB mode = 1; }
+service SvcB { rpc DoB(ReqB) returns (ReqB); }
+`,
+		},
+		SourceType: models.ProtoSourceGitPipeline,
+		OperatorID: 1,
+	})
+	if err != nil {
+		t.Fatalf("CompileAndSaveSchema B 失败: %v", err)
+	}
+
+	if _, _, err := reg.BatchActivate([]uint64{scA.ID, scB.ID}, BatchActivateOptions{}); err != nil {
+		t.Fatalf("BatchActivate 两个无包共享枚举 Schema 应成功, got %v", err)
+	}
+	if err := reg.Reload(); err != nil {
+		t.Fatalf("Reload 失败: %v", err)
+	}
+
+	opA := reg.LookupOperation("SvcA", "DoA")
+	opB := reg.LookupOperation("SvcB", "DoB")
+	if opA == nil || opA.ReqDesc == nil || opB == nil || opB.ReqDesc == nil {
+		t.Fatalf("分闭包 Reload 后操作描述符应完整就绪: opA=%+v opB=%+v", opA, opB)
+	}
+
+	msgA := dynamicpb.NewMessage(opA.ReqDesc)
+	msgA.Set(opA.ReqDesc.Fields().ByName("mode"), protoreflect.ValueOfEnum(1))
+	payloadA, _ := proto.Marshal(msgA)
+	decA := reg.DecodePayloadToJSON("SvcA", "DoA", crosrpc.MsgTypeReq, payloadA)
+	if decA.DecodeStatus != DecodeStatusDecodedJSON || !strings.Contains(string(decA.JSONBytes), "MANUAL") {
+		t.Fatalf("SvcA 解码失败: %+v", decA)
+	}
+
+	msgB := dynamicpb.NewMessage(opB.ReqDesc)
+	msgB.Set(opB.ReqDesc.Fields().ByName("mode"), protoreflect.ValueOfEnum(0))
+	payloadB, _ := proto.Marshal(msgB)
+	decB := reg.DecodePayloadToJSON("SvcB", "DoB", crosrpc.MsgTypeReq, payloadB)
+	if decB.DecodeStatus != DecodeStatusDecodedJSON || !strings.Contains(string(decB.JSONBytes), "AUTO") {
+		t.Fatalf("SvcB 解码失败: %+v", decB)
+	}
+
+	var dbOpA, dbOpB models.ProtoOperation
+	_ = db.Where("schema_id = ?", scA.ID).First(&dbOpA).Error
+	_ = db.Where("schema_id = ?", scB.ID).First(&dbOpB).Error
+	treeA, err := reg.GetOperationSchemaTree(dbOpA.ID)
+	if err != nil || treeA == nil || treeA.ReqMessage == nil {
+		t.Fatalf("GetOperationSchemaTree A 失败: err=%v tree=%+v", err, treeA)
+	}
+	treeB, err := reg.GetOperationSchemaTree(dbOpB.ID)
+	if err != nil || treeB == nil || treeB.ReqMessage == nil {
+		t.Fatalf("GetOperationSchemaTree B 失败: err=%v tree=%+v", err, treeB)
+	}
+
+	// 重复 Service:Operation 仍必须被严格拦截
+	dupB, _, _, err := reg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
+		Name:     "schema-dup-op",
+		Category: models.ProtoCategoryBusiness,
+		Files: map[string]string{
+			"dup/DupA.proto": `syntax = "proto2";
+message ReqDup { optional int32 id = 1; }
+service SvcA { rpc DoA(ReqDup) returns (ReqDup); }
+`,
+		},
+		SourceType: models.ProtoSourceGitPipeline,
+		OperatorID: 1,
+	})
+	if err != nil {
+		t.Fatalf("CompileAndSaveSchema dup 失败: %v", err)
+	}
+	if _, _, err := reg.BatchActivate([]uint64{dupB.ID}, BatchActivateOptions{}); err == nil {
+		t.Fatalf("重复 Service:Operation 必须返回冲突错误")
+	}
+
+	// 缺失外部 import 的 Schema 在激活校验时仍必须被拦截
+	brokenPB := buildTestOrderDescriptorBytes(t, "broken.v1", "BrokenSvc", "Run", false)
+	var brokenFDS descriptorpb.FileDescriptorSet
+	_ = proto.Unmarshal(brokenPB, &brokenFDS)
+	brokenFDS.File[0].Dependency = []string{"nonexistent/MissingDep.proto"}
+	brokenBytes, _ := proto.Marshal(&brokenFDS)
+	brokenSchema := models.ProtoSchema{
+		Name:            "broken-ext-schema",
+		Version:         1,
+		Category:        models.ProtoCategoryBusiness,
+		SourceType:      models.ProtoSourceGitPipeline,
+		DescriptorBytes: brokenBytes,
+		ProtoFiles:      datatypes.JSON(`["broken.proto"]`),
+		ExternalImports: datatypes.JSON(`["nonexistent/MissingDep.proto"]`),
+	}
+	_ = db.Create(&brokenSchema).Error
+	if err := reg.CompileTrialPool([]models.ProtoSchema{brokenSchema}, map[uint64][]models.ProtoOperation{}); err == nil {
+		t.Fatalf("缺失外部 import 时 CompileTrialPool 必须返回错误")
 	}
 }

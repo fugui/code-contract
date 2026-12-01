@@ -1,6 +1,7 @@
 package gitclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,8 @@ import (
 	"code-contract/models"
 
 	"github.com/bufbuild/protocompile"
+	"github.com/bufbuild/protocompile/ast"
+	"github.com/bufbuild/protocompile/parser"
 	"github.com/bufbuild/protocompile/reporter"
 )
 
@@ -127,6 +130,279 @@ func CompileClosureWithProtocompile(ctx context.Context, files map[string][]byte
 	return errs, nil
 }
 
+type astCacheStore struct {
+	mu    sync.Mutex
+	nodes map[string]*ast.FileNode
+}
+
+func newASTCacheStore() *astCacheStore {
+	return &astCacheStore{nodes: make(map[string]*ast.FileNode)}
+}
+
+type cachedASTResolver struct {
+	files     map[string][]byte
+	shaByPath map[string]string
+	cache     *astCacheStore
+}
+
+func (r *cachedASTResolver) FindFileByPath(filename string) (protocompile.SearchResult, error) {
+	cleaned := strings.TrimPrefix(path.Clean(strings.ReplaceAll(filename, "\\", "/")), "/")
+	b, ok := r.files[cleaned]
+	if !ok {
+		return protocompile.SearchResult{}, fmt.Errorf("file does not exist: %s", cleaned)
+	}
+	if r.cache != nil {
+		sha := r.shaByPath[cleaned]
+		if sha == "" {
+			sum := sha256.Sum256(b)
+			sha = hex.EncodeToString(sum[:])
+		}
+		key := cleaned + "\x00" + sha
+		r.cache.mu.Lock()
+		cachedNode, hit := r.cache.nodes[key]
+		r.cache.mu.Unlock()
+		if hit && cachedNode != nil {
+			return protocompile.SearchResult{AST: cachedNode}, nil
+		}
+		silentHandler := reporter.NewHandler(reporter.NewReporter(func(reporter.ErrorWithPos) error { return nil }, nil))
+		if node, parseErr := parser.Parse(cleaned, bytes.NewReader(b), silentHandler); parseErr == nil && node != nil {
+			r.cache.mu.Lock()
+			r.cache.nodes[key] = node
+			r.cache.mu.Unlock()
+			return protocompile.SearchResult{AST: node}, nil
+		}
+	}
+	return protocompile.SearchResult{Source: bytes.NewReader(b)}, nil
+}
+
+func compileFilesWithASTCache(
+	ctx context.Context,
+	files map[string][]byte,
+	shaByPath map[string]string,
+	cache *astCacheStore,
+) ([]poolCompileError, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+
+	targetPaths := make([]string, 0, len(files))
+	for p := range files {
+		targetPaths = append(targetPaths, p)
+	}
+	sort.Strings(targetPaths)
+
+	var (
+		mu   sync.Mutex
+		errs []poolCompileError
+	)
+
+	rep := reporter.NewReporter(func(err reporter.ErrorWithPos) error {
+		pos := err.GetPosition()
+		msg := strings.TrimSpace(err.Error())
+		if unwrapped := err.Unwrap(); unwrapped != nil {
+			msg = strings.TrimSpace(unwrapped.Error())
+		}
+		mu.Lock()
+		errs = append(errs, poolCompileError{
+			File: strings.TrimPrefix(path.Clean(strings.ReplaceAll(pos.Filename, "\\", "/")), "/"),
+			Line: pos.Line,
+			Col:  pos.Col,
+			Msg:  msg,
+		})
+		mu.Unlock()
+		return nil
+	}, nil)
+
+	resolver := protocompile.WithStandardImports(&cachedASTResolver{
+		files:     files,
+		shaByPath: shaByPath,
+		cache:     cache,
+	})
+
+	compiler := protocompile.Compiler{
+		Resolver:       resolver,
+		Reporter:       rep,
+		MaxParallelism: 1,
+	}
+
+	_, compileErr := compiler.Compile(ctx, targetPaths...)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if compileErr != nil && len(errs) == 0 {
+		errs = append(errs, poolCompileError{
+			Msg: compileErr.Error(),
+		})
+	}
+
+	sortCompileErrors(errs)
+	return errs, nil
+}
+
+func sortCompileErrors(errs []poolCompileError) {
+	sort.Slice(errs, func(i, j int) bool {
+		if errs[i].File != errs[j].File {
+			return errs[i].File < errs[j].File
+		}
+		if errs[i].Line != errs[j].Line {
+			return errs[i].Line < errs[j].Line
+		}
+		if errs[i].Col != errs[j].Col {
+			return errs[i].Col < errs[j].Col
+		}
+		return errs[i].Msg < errs[j].Msg
+	})
+}
+
+func dedupAndSortCompileErrors(errs []poolCompileError) []poolCompileError {
+	if len(errs) == 0 {
+		return nil
+	}
+	sortCompileErrors(errs)
+	out := make([]poolCompileError, 0, len(errs))
+	for i, e := range errs {
+		if i > 0 && e == errs[i-1] {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// computeDirectedClosures 沿精确匹配的 active 有向 import 边拆分服务根闭包，
+// 消除无 import 关系的无包文件间枚举/符号假冲突，且避免无向并查集因共享基础库退化为全池合并。
+func computeDirectedClosures(activeByLP map[string]*PoolFileState, stripPG bool) [][]string {
+	if len(activeByLP) == 0 {
+		return nil
+	}
+	keys := sortedActiveLogicalPaths(activeByLP)
+	adj := make(map[string][]string, len(keys))
+	inDegree := make(map[string]int, len(keys))
+	for _, lp := range keys {
+		inDegree[lp] = 0
+	}
+	for _, lp := range keys {
+		st := activeByLP[lp]
+		if st == nil {
+			continue
+		}
+		seenEdge := make(map[string]struct{}, len(st.Imports))
+		var edges []string
+		for _, imp := range st.Imports {
+			if imp == "" || IsWellKnownProtoImport(imp) {
+				continue
+			}
+			normImp := NormalizeLogicalPath(imp, stripPG)
+			if normImp == "" || normImp == lp || activeByLP[normImp] == nil {
+				continue
+			}
+			if _, ok := seenEdge[normImp]; !ok {
+				seenEdge[normImp] = struct{}{}
+				edges = append(edges, normImp)
+				inDegree[normImp]++
+			}
+		}
+		sort.Strings(edges)
+		adj[lp] = edges
+	}
+
+	covered := make(map[string]bool, len(keys))
+	seenSig := make(map[string]struct{})
+	var closures [][]string
+
+	bfsFrom := func(root string) {
+		q := []string{root}
+		visited := map[string]bool{root: true}
+		var comp []string
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			covered[cur] = true
+			comp = append(comp, cur)
+			for _, nxt := range adj[cur] {
+				if !visited[nxt] {
+					visited[nxt] = true
+					q = append(q, nxt)
+				}
+			}
+		}
+		sort.Strings(comp)
+		sig := strings.Join(comp, "\x00")
+		if _, dup := seenSig[sig]; !dup {
+			seenSig[sig] = struct{}{}
+			closures = append(closures, comp)
+		}
+	}
+
+	for _, lp := range keys {
+		if inDegree[lp] == 0 {
+			bfsFrom(lp)
+		}
+	}
+	// 兜底覆盖纯环连通子图
+	for _, lp := range keys {
+		if !covered[lp] {
+			bfsFrom(lp)
+		}
+	}
+	return closures
+}
+
+func buildOutgoingClosureFilesForState(
+	st *PoolFileState,
+	activeByLP map[string]*PoolFileState,
+	stripPG bool,
+) (map[string][]byte, map[string]string) {
+	files := make(map[string][]byte)
+	shas := make(map[string]string)
+	if st == nil || st.LogicalPath == "" {
+		return files, shas
+	}
+	q := []*PoolFileState{st}
+	seen := map[string]bool{st.LogicalPath: true}
+	for len(q) > 0 {
+		cur := q[0]
+		q = q[1:]
+		files[cur.LogicalPath] = []byte(cur.Content)
+		shas[cur.LogicalPath] = cur.ContentSHA256
+		for _, imp := range cur.Imports {
+			if imp == "" || IsWellKnownProtoImport(imp) {
+				continue
+			}
+			norm := NormalizeLogicalPath(imp, stripPG)
+			if dep := activeByLP[norm]; dep != nil && !seen[dep.LogicalPath] {
+				seen[dep.LogicalPath] = true
+				q = append(q, dep)
+			}
+		}
+	}
+	return files, shas
+}
+
+func isPublicImportInSource(content, targetImp string, stripPG bool) bool {
+	targetNorm := NormalizeLogicalPath(targetImp, stripPG)
+	inBlk := false
+	for _, ln := range strings.Split(content, "\n") {
+		code, nextBlk := stripLineCommentsAndTrackBlock(ln, inBlk)
+		inBlk = nextBlk
+		if strings.TrimSpace(code) == "" {
+			continue
+		}
+		if m := importStmtRegex.FindStringSubmatch(ln); len(m) == 4 {
+			origImp := strings.TrimSpace(m[2])
+			if origImp == targetImp || (targetNorm != "" && NormalizeLogicalPath(origImp, stripPG) == targetNorm) {
+				if strings.Contains(strings.ToLower(m[1]), "public") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // runR7R8Stage 执行纯 Go protocompile R7 四类联合自愈与 R8 根因优先固损隔离。
 func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *PoolReconcileReport, opts PoolReconcileOptions) error {
 	if statesPtr == nil || report == nil {
@@ -157,8 +433,14 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 	triedSwapTargets := make(map[string]map[string]struct{})
 	// fix(a) 防重复尝试集合
 	triedFixARewrites := make(map[string]map[string]struct{})
+	// unused_import_strip 防重复试探集合
+	triedUnusedStrip := make(map[string]map[string]struct{})
 	// variant swap 防重复切换：logical_path -> tried Candidate Key
 	triedVariants := make(map[string]map[string]struct{})
+
+	perClosureCompile := opts.effectivePerClosureCompile()
+	unusedStripEnabled := opts.effectiveEnableUnusedImportStrip()
+	astCache := newASTCacheStore()
 
 	buildActiveAndIndexes := func() (
 		activeByLP map[string]*PoolFileState,
@@ -215,18 +497,43 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 	}
 
 	compileCurrentActive := func(activeByLP map[string]*PoolFileState) ([]poolCompileError, map[string][]poolCompileError) {
-		fileBytes := make(map[string][]byte, len(activeByLP))
-		for lp, st := range activeByLP {
-			fileBytes[lp] = []byte(st.Content)
+		if !perClosureCompile {
+			fileBytes := make(map[string][]byte, len(activeByLP))
+			for lp, st := range activeByLP {
+				fileBytes[lp] = []byte(st.Content)
+			}
+			errs, _ := CompileClosureWithProtocompile(ctx, fileBytes)
+			byFile := make(map[string][]poolCompileError)
+			for _, e := range errs {
+				if e.File != "" {
+					byFile[e.File] = append(byFile[e.File], e)
+				}
+			}
+			return errs, byFile
 		}
-		errs, _ := CompileClosureWithProtocompile(ctx, fileBytes)
+
+		closures := computeDirectedClosures(activeByLP, opts.StripPGSegment)
+		var allErrs []poolCompileError
+		for _, comp := range closures {
+			fileBytes := make(map[string][]byte, len(comp))
+			shaByPath := make(map[string]string, len(comp))
+			for _, lp := range comp {
+				if st := activeByLP[lp]; st != nil {
+					fileBytes[lp] = []byte(st.Content)
+					shaByPath[lp] = st.ContentSHA256
+				}
+			}
+			cErrs, _ := compileFilesWithASTCache(ctx, fileBytes, shaByPath, astCache)
+			allErrs = append(allErrs, cErrs...)
+		}
+		allErrs = dedupAndSortCompileErrors(allErrs)
 		byFile := make(map[string][]poolCompileError)
-		for _, e := range errs {
+		for _, e := range allErrs {
 			if e.File != "" {
 				byFile[e.File] = append(byFile[e.File], e)
 			}
 		}
-		return errs, byFile
+		return allErrs, byFile
 	}
 
 	pullTransitiveIntoClosure := func(start *PoolFileState, poolByLP map[string][]*PoolFileState, poolByBase map[string][]*PoolFileState) {
@@ -473,41 +780,103 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 						}
 					}
 
-					if cand == nil || !isAllowedAutoFixTarget(st, cand) || cand.LogicalPath == badImp || cand.LogicalPath == st.LogicalPath {
-						continue
+					rewrote := false
+					if cand != nil && isAllowedAutoFixTarget(st, cand) && cand.LogicalPath != badImp && cand.LogicalPath != st.LogicalPath {
+						triedFixARewrites[lp][badImp] = struct{}{}
+						// 顶层非包符号碰撞护栏
+						if !hasDirectImportSymbolCollisionScoped(st, badImp, cand, activeByLP, poolByLP, perClosureCompile, opts.StripPGSegment) {
+							if newContent, ok := replaceImportPathInSource(st.Content, badImp, cand.LogicalPath); ok {
+								st.Content = newContent
+								refreshPoolStateAfterEdit(st)
+								pullTransitiveIntoClosure(cand, poolByLP, poolByBase)
+								activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
+
+								report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
+									FilePath:  st.LogicalPath,
+									RepoName:  st.RepoName,
+									FixKind:   "fix(a)",
+									OldImport: badImp,
+									NewImport: cand.LogicalPath,
+									Round:     round,
+									RepoID:    st.GitRepoID,
+									BundleID:  st.BundleID,
+								})
+								st.Diagnostics = append(st.Diagnostics, NormalizeDiagnostic{
+									RepoFilePath: st.RepoFilePath,
+									RuleID:       "AUTO_FIX_IMPORT_REWRITE",
+									Severity:     "INFO",
+									Line:         1,
+									Message:      fmt.Sprintf("R7 fix(a): %s -> %s", badImp, cand.LogicalPath),
+								})
+								editedInRound[lp] = true
+								madeProgress = true
+								rewrote = true
+							}
+						}
 					}
-					triedFixARewrites[lp][badImp] = struct{}{}
 
-					// 顶层非包符号碰撞护栏
-					if hasDirectImportSymbolCollision(st, badImp, cand, activeByLP, poolByLP) {
-						continue
-					}
-
-					if newContent, ok := replaceImportPathInSource(st.Content, badImp, cand.LogicalPath); ok {
-						st.Content = newContent
-						refreshPoolStateAfterEdit(st)
-						pullTransitiveIntoClosure(cand, poolByLP, poolByBase)
-						activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
-
-						report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
-							FilePath:  st.LogicalPath,
-							RepoName:  st.RepoName,
-							FixKind:   "fix(a)",
-							OldImport: badImp,
-							NewImport: cand.LogicalPath,
-							Round:     round,
-							RepoID:    st.GitRepoID,
-							BundleID:  st.BundleID,
-						})
-						st.Diagnostics = append(st.Diagnostics, NormalizeDiagnostic{
-							RepoFilePath: st.RepoFilePath,
-							RuleID:       "AUTO_FIX_IMPORT_REWRITE",
-							Severity:     "INFO",
-							Line:         1,
-							Message:      fmt.Sprintf("R7 fix(a): %s -> %s", badImp, cand.LogicalPath),
-						})
-						editedInRound[lp] = true
-						madeProgress = true
+					// 未使用缺失 import 安全剥离：仅当注释该缺失 import 后单闭包编译实现 0 错误（无任何新增 unknown type）时生效
+					if !rewrote && unusedStripEnabled && !(cand != nil && cand.LogicalPath == badImp) && !isPublicImportInSource(st.Content, badImp, opts.StripPGSegment) {
+						if triedUnusedStrip[lp] == nil {
+							triedUnusedStrip[lp] = make(map[string]struct{})
+						}
+						if _, strippedBefore := triedUnusedStrip[lp][badImp]; !strippedBefore {
+							triedUnusedStrip[lp][badImp] = struct{}{}
+							if trialContent, ok := commentOutImportInSource(st.Content, badImp, "auto-removed unused missing import", opts.StripPGSegment); ok {
+								trialFiles, trialSHAs := buildOutgoingClosureFilesForState(st, activeByLP, opts.StripPGSegment)
+								trialFiles[st.LogicalPath] = []byte(trialContent)
+								trialSHAs[st.LogicalPath] = ""
+								if len(missingImps) > 1 {
+									for _, otherImp := range missingImps {
+										if otherImp == "" || otherImp == badImp {
+											continue
+										}
+										normOther := NormalizeLogicalPath(otherImp, opts.StripPGSegment)
+										if activeByLP[otherImp] == nil && activeByLP[normOther] == nil {
+											if _, exists := trialFiles[otherImp]; !exists {
+												trialFiles[otherImp] = []byte("syntax = \"proto2\";\n")
+											}
+											if normOther != "" && normOther != otherImp {
+												if _, exists := trialFiles[normOther]; !exists {
+													trialFiles[normOther] = []byte("syntax = \"proto2\";\n")
+												}
+											}
+										}
+									}
+								}
+								trialErrs, _ := compileFilesWithASTCache(ctx, trialFiles, trialSHAs, astCache)
+								selfTrialErrs := 0
+								for _, te := range trialErrs {
+									if te.File == st.LogicalPath || te.File == "" {
+										selfTrialErrs++
+									}
+								}
+								if selfTrialErrs == 0 {
+									st.Content = trialContent
+									refreshPoolStateAfterEdit(st)
+									st.Imports = normalizeImportList(st.Imports, opts.StripPGSegment)
+									activeByLP, poolByLP, poolByBase, symToStates = buildActiveAndIndexes()
+									report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
+										FilePath:  st.LogicalPath,
+										RepoName:  st.RepoName,
+										FixKind:   "unused_import_strip",
+										OldImport: badImp,
+										Round:     round,
+										RepoID:    st.GitRepoID,
+										BundleID:  st.BundleID,
+									})
+									st.Diagnostics = append(st.Diagnostics, NormalizeDiagnostic{
+										RepoFilePath: st.RepoFilePath,
+										RuleID:       "AUTO_FIX_UNUSED_IMPORT_STRIP",
+										Severity:     "INFO",
+										Line:         1,
+										Message:      fmt.Sprintf("R7 unused_import_strip: 注释未引用缺失依赖 %s", badImp),
+									})
+									editedInRound[lp] = true
+									madeProgress = true
+								}
+							}
+						}
 					}
 				}
 			}
@@ -541,7 +910,7 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 					if target == nil || target == st || stateAlreadyImports(st, target.LogicalPath) {
 						continue
 					}
-					if hasDirectImportSymbolCollision(st, "", target, activeByLP, poolByLP) {
+					if hasDirectImportSymbolCollisionScoped(st, "", target, activeByLP, poolByLP, perClosureCompile, opts.StripPGSegment) {
 						continue
 					}
 
@@ -668,26 +1037,41 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 						if _, tried := triedVariants[lp][variantCandidateKey(alt)]; tried {
 							continue
 						}
-						if _, parseErr := CompileClosureWithProtocompile(ctx, map[string][]byte{alt.LogicalPath: []byte(alt.Content)}); parseErr == nil {
-							triedVariants[lp][variantCandidateKey(alt)] = struct{}{}
-							prevRepo := st.RepoName
-							st.ForcedVariantWinner = false
-							st.IsExternalCopy = true
-							alt.ForcedVariantWinner = true
-							alt.IsExternalCopy = false
-							alt.InServiceClosure = st.InServiceClosure
-							report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
-								FilePath:  lp,
-								RepoName:  alt.RepoName,
-								FixKind:   "variant_swap",
-								OldImport: prevRepo,
-								NewImport: alt.RepoName,
-								Round:     round,
-								RepoID:    alt.GitRepoID,
-								BundleID:  alt.BundleID,
-							})
-							madeProgress = true
-							break
+						if ParseProtoSyntaxOnly(alt.LogicalPath, []byte(alt.Content)).Passed {
+							trialActive := make(map[string]*PoolFileState, len(activeByLP))
+							for k, v := range activeByLP {
+								trialActive[k] = v
+							}
+							trialActive[lp] = alt
+							altFiles, altSHAs := buildOutgoingClosureFilesForState(alt, trialActive, opts.StripPGSegment)
+							altErrs, _ := compileFilesWithASTCache(ctx, altFiles, altSHAs, astCache)
+							selfAltErrs := 0
+							for _, e := range altErrs {
+								if e.File == alt.LogicalPath || e.File == "" {
+									selfAltErrs++
+								}
+							}
+							if selfAltErrs < len(fileErrs) {
+								triedVariants[lp][variantCandidateKey(alt)] = struct{}{}
+								prevRepo := st.RepoName
+								st.ForcedVariantWinner = false
+								st.IsExternalCopy = true
+								alt.ForcedVariantWinner = true
+								alt.IsExternalCopy = false
+								alt.InServiceClosure = st.InServiceClosure
+								report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
+									FilePath:  lp,
+									RepoName:  alt.RepoName,
+									FixKind:   "variant_swap",
+									OldImport: prevRepo,
+									NewImport: alt.RepoName,
+									Round:     round,
+									RepoID:    alt.GitRepoID,
+									BundleID:  alt.BundleID,
+								})
+								madeProgress = true
+								break
+							}
 						}
 					}
 				}
@@ -763,7 +1147,7 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 	}
 
 	// 在进 R8 前刷新一次编译结果
-	activeByLP, _, _, _ := buildActiveAndIndexes()
+	activeByLP, _, poolByBase, _ := buildActiveAndIndexes()
 	lastErrors, errsByFile = compileCurrentActive(activeByLP)
 
 	// R8 根因优先固损隔离（确定性缺失直接依赖按波次批量隔离 + 传递受害子树同轮收口）
@@ -782,7 +1166,7 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 					if victim == nil {
 						continue
 					}
-					errCnt, reason, isRootCause := summarizeQuarantineReasonForState(victim, errsByFile[lp], activeByLP, quarantinedByLP)
+					errCnt, reason, isRootCause := summarizeQuarantineReasonForState(victim, errsByFile[lp], activeByLP, quarantinedByLP, poolByBase)
 					quarantineStateR8(victim, reason, errCnt, isRootCause, report)
 					delete(activeByLP, lp)
 					quarantinedByLP[lp] = victim
@@ -800,7 +1184,7 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 			// 同轮传递波次收口：凡依赖刚隔离路径的下游文件立即批量标为 cascade-victim (IsRootCause=false)
 			propagateR8CascadeVictims(activeByLP, quarantinedByLP, report, opts.StripPGSegment)
 
-			activeByLP, _, _, _ = buildActiveAndIndexes()
+			activeByLP, _, poolByBase, _ = buildActiveAndIndexes()
 			lastErrors, errsByFile = compileCurrentActive(activeByLP)
 		}
 		if len(lastErrors) > 0 && report.Stats.R8Rounds >= maxR8 {
@@ -817,7 +1201,7 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 				continue
 			}
 			if fErrs := errsByFile[st.LogicalPath]; len(fErrs) > 0 {
-				errCnt, reason, isRootCause := summarizeQuarantineReasonForState(st, fErrs, activeByLP, quarantinedByLP)
+				errCnt, reason, isRootCause := summarizeQuarantineReasonForState(st, fErrs, activeByLP, quarantinedByLP, poolByBase)
 				quarantineStateR8(st, reason, errCnt, isRootCause, report)
 				rolledBackAny = true
 			} else if report.Stats.R8BudgetExhausted && st.InServiceClosure && !st.IsExternalCopy {
@@ -827,7 +1211,7 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 		}
 	}
 	if rolledBackAny {
-		activeByLP, _, _, _ = buildActiveAndIndexes()
+		activeByLP, _, poolByBase, _ = buildActiveAndIndexes()
 		lastErrors, errsByFile = compileCurrentActive(activeByLP)
 	}
 
@@ -863,7 +1247,8 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 					if imp == "" || IsWellKnownProtoImport(imp) {
 						continue
 					}
-					if dep := normByLP[imp]; dep != nil && !seen[dep] {
+					normImp := NormalizeLogicalPath(imp, opts.StripPGSegment)
+					if dep := normByLP[normImp]; dep != nil && !seen[dep] {
 						seen[dep] = true
 						q = append(q, dep)
 					}
@@ -871,27 +1256,54 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 			}
 			closures[root] = cls
 		}
-		vErrs, _ := CompileClosureWithProtocompile(ctx, verifyFiles)
-		vErrsByFile := make(map[string][]poolCompileError)
-		for _, e := range vErrs {
-			if e.File != "" {
-				vErrsByFile[e.File] = append(vErrsByFile[e.File], e)
-			}
-		}
-		for _, root := range outOfClosureRevivals {
-			var rootErrs []poolCompileError
-			if fe := vErrsByFile[root.LogicalPath]; len(fe) > 0 {
-				rootErrs = fe
-			} else {
-				for lp := range closures[root] {
-					if fe := vErrsByFile[lp]; len(fe) > 0 {
-						rootErrs = fe
-						break
+		if perClosureCompile {
+			for _, root := range outOfClosureRevivals {
+				cls := closures[root]
+				rootFiles := make(map[string][]byte, len(cls))
+				rootSHAs := make(map[string]string, len(cls))
+				for lp := range cls {
+					if st := normByLP[lp]; st != nil {
+						rootFiles[lp] = []byte(st.Content)
+						rootSHAs[lp] = st.ContentSHA256
 					}
 				}
+				rErrs, _ := compileFilesWithASTCache(ctx, rootFiles, rootSHAs, astCache)
+				if len(rErrs) > 0 {
+					var rootErrs []poolCompileError
+					for _, e := range rErrs {
+						if e.File == root.LogicalPath {
+							rootErrs = append(rootErrs, e)
+						}
+					}
+					if len(rootErrs) == 0 {
+						rootErrs = rErrs
+					}
+					quarantineStateR8(root, formatCompileErrorReason(rootErrs[0]), len(rootErrs), true, report)
+				}
 			}
-			if len(rootErrs) > 0 {
-				quarantineStateR8(root, formatCompileErrorReason(rootErrs[0]), len(rootErrs), true, report)
+		} else {
+			vErrs, _ := CompileClosureWithProtocompile(ctx, verifyFiles)
+			vErrsByFile := make(map[string][]poolCompileError)
+			for _, e := range vErrs {
+				if e.File != "" {
+					vErrsByFile[e.File] = append(vErrsByFile[e.File], e)
+				}
+			}
+			for _, root := range outOfClosureRevivals {
+				var rootErrs []poolCompileError
+				if fe := vErrsByFile[root.LogicalPath]; len(fe) > 0 {
+					rootErrs = fe
+				} else {
+					for lp := range closures[root] {
+						if fe := vErrsByFile[lp]; len(fe) > 0 {
+							rootErrs = fe
+							break
+						}
+					}
+				}
+				if len(rootErrs) > 0 {
+					quarantineStateR8(root, formatCompileErrorReason(rootErrs[0]), len(rootErrs), true, report)
+				}
 			}
 		}
 	}
@@ -1086,6 +1498,7 @@ func summarizeQuarantineReasonForState(
 	fileErrs []poolCompileError,
 	activeByLP map[string]*PoolFileState,
 	quarantinedByLP map[string]*PoolFileState,
+	poolByBase map[string][]*PoolFileState,
 ) (errCnt int, reason string, isRootCause bool) {
 	errCnt = len(fileErrs)
 	for _, e := range fileErrs {
@@ -1109,6 +1522,30 @@ func summarizeQuarantineReasonForState(
 		for _, m := range missing {
 			if isCascade, rootDep, rootReason := traceMissingImportCause(m, quarantinedByLP); isCascade {
 				return errCnt, fmt.Sprintf("cascade-victim (dep: %s, root_reason: %s)", rootDep, rootReason), false
+			}
+		}
+		if len(poolByBase) > 0 {
+			var aliasCands []string
+			seenCand := make(map[string]struct{})
+			for _, c := range poolByBase[path.Base(missing[0])] {
+				if c == nil || c == st || c.IsExternalCopy || c.PipelineStatus == models.ProtoPipelineQuarantined {
+					continue
+				}
+				if !isAllowedAutoFixTarget(st, c) {
+					continue
+				}
+				if _, ok := seenCand[c.LogicalPath]; !ok {
+					seenCand[c.LogicalPath] = struct{}{}
+					aliasCands = append(aliasCands, c.LogicalPath)
+				}
+			}
+			sort.Strings(aliasCands)
+			if len(aliasCands) > 0 {
+				shown := aliasCands
+				if len(shown) > 3 {
+					shown = append(append([]string(nil), aliasCands[:3]...), fmt.Sprintf("...(+%d)", len(aliasCands)-3))
+				}
+				return errCnt, fmt.Sprintf("unresolved-alias (import: %s, candidates: %s)", missing[0], strings.Join(shown, ", ")), true
 			}
 		}
 		return errCnt, fmt.Sprintf("genuinely-missing (file does not exist in any repo): %s", missing[0]), true
@@ -1329,13 +1766,27 @@ func resolveMissingSymbolTarget(
 }
 
 // hasDirectImportSymbolCollision 检测引入 candidate 是否与 caller 自身或其他直接依赖存在顶层非包符号重定义碰撞。
-// 当 candidate 无 package 声明（全局作用域）时，额外检查当前 active 编译集内是否已存在相同顶层全局符号，防止引爆跨文件双向冲突。
 func hasDirectImportSymbolCollision(
 	caller *PoolFileState,
 	replacingImp string,
 	candidate *PoolFileState,
 	activeByLP map[string]*PoolFileState,
 	poolByLP map[string][]*PoolFileState,
+) bool {
+	return hasDirectImportSymbolCollisionScoped(caller, replacingImp, candidate, activeByLP, poolByLP, false, true)
+}
+
+// hasDirectImportSymbolCollisionScoped 在全池或 caller 所属有向闭包内检测引入 candidate 的顶层符号重定义碰撞。
+// 当 candidate 无 package 声明（全局作用域）且 perClosureCompile=true 时，仅检查与 caller 共处同一编译闭包的文件，
+// 避免互不相关的服务闭包相互误拦截（如 intpg/MMSServiceMsg.proto vs intpg/MMSMsgA.proto）。
+func hasDirectImportSymbolCollisionScoped(
+	caller *PoolFileState,
+	replacingImp string,
+	candidate *PoolFileState,
+	activeByLP map[string]*PoolFileState,
+	poolByLP map[string][]*PoolFileState,
+	perClosureCompile bool,
+	stripPG bool,
 ) bool {
 	if candidate == nil || len(candidate.Symbols) == 0 {
 		return false
@@ -1366,13 +1817,88 @@ func hasDirectImportSymbolCollision(
 		}
 	}
 	if strings.TrimSpace(candidate.PackageName) == "" {
-		for lp, other := range activeByLP {
-			if other == nil || lp == candidate.LogicalPath || lp == replacingImp {
-				continue
+		if !perClosureCompile {
+			for lp, other := range activeByLP {
+				if other == nil || lp == candidate.LogicalPath || lp == replacingImp {
+					continue
+				}
+				for _, s := range other.Symbols {
+					if s.FullName != "" {
+						existingSyms[s.FullName] = struct{}{}
+					}
+				}
 			}
-			for _, s := range other.Symbols {
-				if s.FullName != "" {
-					existingSyms[s.FullName] = struct{}{}
+		} else {
+			// 仅收集与 caller 共处同一有向闭包的 active 节点：caller 的祖先 + 祖先/candidate 的传递依赖
+			revAdj := make(map[string][]string)
+			for lp, st := range activeByLP {
+				if st == nil {
+					continue
+				}
+				for _, imp := range st.Imports {
+					if imp == "" || IsWellKnownProtoImport(imp) {
+						continue
+					}
+					if st == caller && imp == replacingImp {
+						continue
+					}
+					norm := NormalizeLogicalPath(imp, stripPG)
+					if norm != "" && norm != lp && activeByLP[norm] != nil {
+						revAdj[norm] = append(revAdj[norm], lp)
+					}
+				}
+			}
+			ancestors := map[string]bool{caller.LogicalPath: true}
+			aq := []string{caller.LogicalPath}
+			for len(aq) > 0 {
+				cur := aq[0]
+				aq = aq[1:]
+				for _, parent := range revAdj[cur] {
+					if !ancestors[parent] {
+						ancestors[parent] = true
+						aq = append(aq, parent)
+					}
+				}
+			}
+			scope := make(map[string]bool)
+			var fq []*PoolFileState
+			for lp := range ancestors {
+				scope[lp] = true
+				if st := activeByLP[lp]; st != nil {
+					fq = append(fq, st)
+				}
+			}
+			fq = append(fq, candidate)
+			for len(fq) > 0 {
+				cur := fq[0]
+				fq = fq[1:]
+				for _, imp := range cur.Imports {
+					if imp == "" || IsWellKnownProtoImport(imp) {
+						continue
+					}
+					if cur == caller && imp == replacingImp {
+						continue
+					}
+					norm := NormalizeLogicalPath(imp, stripPG)
+					if norm == "" || norm == candidate.LogicalPath || scope[norm] {
+						continue
+					}
+					if dep := activeByLP[norm]; dep != nil {
+						scope[norm] = true
+						fq = append(fq, dep)
+					}
+				}
+			}
+			for lp := range scope {
+				if lp == candidate.LogicalPath || lp == replacingImp {
+					continue
+				}
+				if other := activeByLP[lp]; other != nil {
+					for _, s := range other.Symbols {
+						if s.FullName != "" {
+							existingSyms[s.FullName] = struct{}{}
+						}
+					}
 				}
 			}
 		}

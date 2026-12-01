@@ -71,6 +71,8 @@ type PoolReconcileOptions struct {
 	EnableR8Quarantine          bool
 	MaxR8Rounds                 int
 	EnableUniqueBasenameRewrite *bool
+	PerClosureCompile           *bool
+	EnableUnusedImportStrip     *bool
 	StripPGSegment              bool
 	GovernanceConfig            *GovernanceConfigDoc
 	ManualOwners                map[string]uint64
@@ -81,6 +83,26 @@ type PoolReconcileOptions struct {
 	TriggeredBy                 string
 	AlreadyLocked               bool
 	ProgressFn                  func(PoolReconcileProgressEvent)
+}
+
+func (o PoolReconcileOptions) effectivePerClosureCompile() bool {
+	if o.PerClosureCompile != nil {
+		return *o.PerClosureCompile
+	}
+	if o.GovernanceConfig != nil && o.GovernanceConfig.Global.PoolReconcile != nil {
+		return o.GovernanceConfig.Global.PoolReconcile.EffectivePerClosureCompile()
+	}
+	return true
+}
+
+func (o PoolReconcileOptions) effectiveEnableUnusedImportStrip() bool {
+	if o.EnableUnusedImportStrip != nil {
+		return *o.EnableUnusedImportStrip
+	}
+	if o.GovernanceConfig != nil && o.GovernanceConfig.Global.PoolReconcile != nil {
+		return o.GovernanceConfig.Global.PoolReconcile.EffectiveEnableUnusedImportStrip()
+	}
+	return true
 }
 
 // PoolReconcileProgressEvent 为 SSE 推送的 proto_pool_reconcile.progress 事件载荷。
@@ -856,7 +878,7 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 
 	// 6.5 编译前顶层符号碰撞预仲裁（防止跨路径无 package 影子副本或复活文件引爆全局符号冲突）
 	if opts.EnableR8Quarantine {
-		reconcileGlobalSymbolCollisions(states, &report, opts.ClosureOnly, stripPG)
+		reconcileGlobalSymbolCollisions(states, &report, opts.ClosureOnly, stripPG, opts.effectivePerClosureCompile())
 	}
 
 	// 7. 预留 M42 R7/R8 编译自愈与根因隔离扩展钩子
@@ -865,6 +887,7 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 			return nil, err
 		}
 		recomputeConflictsAndExternalCopies()
+		reconcileTwinQuarantineConsistency(states, &report)
 	}
 
 	// 7.2 全池（含闭包外）受治理唯一 Basename 坐标对齐（不抢占 R7 闭包内 fix(a)，补齐闭包外与后收割基座坐标）
@@ -1632,6 +1655,14 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 	if opts.EnableUniqueBasenameRewrite == nil {
 		v := prCfg.EffectiveEnableUniqueBasenameRewrite()
 		opts.EnableUniqueBasenameRewrite = &v
+	}
+	if opts.PerClosureCompile == nil {
+		v := prCfg.EffectivePerClosureCompile()
+		opts.PerClosureCompile = &v
+	}
+	if opts.EnableUnusedImportStrip == nil {
+		v := prCfg.EffectiveEnableUnusedImportStrip()
+		opts.EnableUnusedImportStrip = &v
 	}
 	opts.StripPGSegment = stripPG
 	opts.GovernanceConfig = &govDoc
@@ -3053,6 +3084,10 @@ func reconcilePoolSafeImportCoordinates(
 	}
 
 	validByBase := rawByBase
+	perClosureCompile := true
+	if govDoc != nil && govDoc.Global.PoolReconcile != nil {
+		perClosureCompile = govDoc.Global.PoolReconcile.EffectivePerClosureCompile()
+	}
 
 	explicitMap := make(map[string]string)
 	if govDoc != nil && len(govDoc.Global.ImportRewrites) > 0 {
@@ -3210,7 +3245,7 @@ func reconcilePoolSafeImportCoordinates(
 			}
 
 			// C. 顶层非包符号碰撞护栏
-			if hasDirectImportSymbolCollision(st, normImp, target, validByLP, poolByLP) {
+			if hasDirectImportSymbolCollisionScoped(st, normImp, target, validByLP, poolByLP, perClosureCompile, stripPG) {
 				continue
 			}
 
@@ -3275,14 +3310,172 @@ func compareSymbolCollisionWinner(a, b *PoolFileState, inDegree map[string]int) 
 	return a.ProtoFileID < b.ProtoFileID
 }
 
+func isSymbolSuperset(winner, loser *PoolFileState) bool {
+	if winner == nil || loser == nil || len(loser.Symbols) == 0 {
+		return false
+	}
+	winSyms := make(map[string]struct{}, len(winner.Symbols))
+	for _, s := range winner.Symbols {
+		fn := strings.TrimPrefix(strings.TrimSpace(s.FullName), ".")
+		if fn != "" {
+			winSyms[fn] = struct{}{}
+		}
+	}
+	hasAny := false
+	for _, s := range loser.Symbols {
+		fn := strings.TrimPrefix(strings.TrimSpace(s.FullName), ".")
+		if fn == "" {
+			continue
+		}
+		hasAny = true
+		if _, ok := winSyms[fn]; !ok {
+			return false
+		}
+	}
+	return hasAny
+}
+
+func rewriteConsumersFromLoserToWinner(
+	states []*PoolFileState,
+	winner, loser *PoolFileState,
+	report *PoolReconcileReport,
+	stripPG bool,
+) {
+	if winner == nil || loser == nil || winner.LogicalPath == "" || loser.LogicalPath == "" || winner.LogicalPath == loser.LogicalPath {
+		return
+	}
+	sorted := append([]*PoolFileState(nil), states...)
+	sortPoolStates(sorted)
+	for _, consumer := range sorted {
+		if consumer == nil || consumer == winner || consumer == loser ||
+			consumer.PipelineStatus == models.ProtoPipelineQuarantined ||
+			consumer.AliasOf != "" ||
+			strings.TrimSpace(consumer.Content) == "" {
+			continue
+		}
+		if !isAllowedAutoFixTarget(consumer, winner) {
+			continue
+		}
+		lines := strings.Split(consumer.Content, "\n")
+		hasWinner := false
+		inBlk := false
+		for _, ln := range lines {
+			code, nextBlk := stripLineCommentsAndTrackBlock(ln, inBlk)
+			inBlk = nextBlk
+			if strings.TrimSpace(code) == "" {
+				continue
+			}
+			if m := importStmtRegex.FindStringSubmatch(ln); len(m) == 4 {
+				if NormalizeLogicalPath(m[2], stripPG) == winner.LogicalPath {
+					hasWinner = true
+					break
+				}
+			}
+		}
+
+		edited := false
+		inBlk = false
+		for i, ln := range lines {
+			code, nextBlk := stripLineCommentsAndTrackBlock(ln, inBlk)
+			inBlk = nextBlk
+			if strings.TrimSpace(code) == "" {
+				continue
+			}
+			m := importStmtRegex.FindStringSubmatch(ln)
+			if len(m) != 4 {
+				continue
+			}
+			normImp := NormalizeLogicalPath(m[2], stripPG)
+			if normImp != loser.LogicalPath {
+				continue
+			}
+			if hasWinner {
+				lines[i] = fmt.Sprintf("// %s // auto-dedup symbol_collision_alias -> %s", ln, winner.LogicalPath)
+			} else {
+				lines[i] = fmt.Sprintf(`%s"%s"%s`, m[1], winner.LogicalPath, m[3])
+				hasWinner = true
+			}
+			edited = true
+			if report != nil {
+				report.AutoFixes = append(report.AutoFixes, PoolAutoFixEntry{
+					FilePath:  consumer.LogicalPath,
+					RepoName:  consumer.RepoName,
+					FixKind:   "symbol_collision_alias",
+					OldImport: loser.LogicalPath,
+					NewImport: winner.LogicalPath,
+					RepoID:    consumer.GitRepoID,
+					BundleID:  consumer.BundleID,
+				})
+			}
+			consumer.Diagnostics = append(consumer.Diagnostics, NormalizeDiagnostic{
+				RepoFilePath: consumer.RepoFilePath,
+				RuleID:       "AUTO_FIX_IMPORT_REWRITE",
+				Severity:     "INFO",
+				Line:         i + 1,
+				Message:      fmt.Sprintf("Stage6.5 symbol_collision_alias: %s -> %s", loser.LogicalPath, winner.LogicalPath),
+			})
+		}
+		if edited {
+			consumer.Content = strings.Join(lines, "\n")
+			refreshPoolStateAfterEdit(consumer)
+			consumer.Imports = normalizeImportList(consumer.Imports, stripPG)
+		}
+	}
+}
+
+func reconcileTwinQuarantineConsistency(states []*PoolFileState, report *PoolReconcileReport) {
+	if len(states) == 0 {
+		return
+	}
+	activeNormalByLP := make(map[string]*PoolFileState, len(states))
+	for _, st := range states {
+		if st == nil || st.PipelineStatus != models.ProtoPipelineNormalized || st.IsExternalCopy || st.AliasOf != "" || st.LogicalPath == "" {
+			continue
+		}
+		if _, exists := activeNormalByLP[st.LogicalPath]; !exists {
+			activeNormalByLP[st.LogicalPath] = st
+		}
+	}
+	if len(activeNormalByLP) == 0 {
+		return
+	}
+	for _, st := range states {
+		if st == nil || st.PipelineStatus != models.ProtoPipelineQuarantined || st.QuarantineStage != models.ProtoQuarantineStageReconcileR8 {
+			continue
+		}
+		win := activeNormalByLP[st.LogicalPath]
+		if win == nil || win == st {
+			continue
+		}
+		st.IsExternalCopy = true
+		if strings.HasPrefix(st.StatusReason, "superseded-by-active-copy") || strings.HasPrefix(st.StatusReason, "shadow-symbol-collision") {
+			continue
+		}
+		newReason := fmt.Sprintf("superseded-by-active-copy (active_repo: %s, prev_reason: %s)", win.RepoName, st.StatusReason)
+		st.StatusReason = newReason
+		if report != nil {
+			for i := range report.Quarantined {
+				q := &report.Quarantined[i]
+				if (st.ProtoFileID > 0 && q.ProtoFileID == st.ProtoFileID) ||
+					(q.LogicalPath == st.LogicalPath && q.RepoName == st.RepoName && q.RepoFilePath == st.RepoFilePath) {
+					q.Reason = newReason
+					q.IsRootCause = false
+				}
+			}
+		}
+	}
+}
+
 // reconcileGlobalSymbolCollisions 在进入 protocompile 编译前执行顶层符号碰撞预仲裁：
 // 1) 拦截跨路径无 package 的同源影子副本（含历史复活重新入池引发的双向碰撞）；
-// 2) 优先保留高权威度（MANUAL / BASE_LIB / 正式业务仓）及高入度文件，将低权威影子副本直接隔离。
+// 2) 优先保留高权威度（MANUAL / BASE_LIB / 正式业务仓）及高入度文件，将低权威影子副本直接隔离；
+// 3) 若开启分闭包编译，互不共处同一有向服务闭包的非影子文件可安全共存；发生仲裁且 winner 覆盖 loser 符号时自动重写消费者 import。
 func reconcileGlobalSymbolCollisions(
 	states []*PoolFileState,
 	report *PoolReconcileReport,
 	closureOnly bool,
 	stripPG bool,
+	perClosureCompile bool,
 ) {
 	if len(states) == 0 {
 		return
@@ -3306,6 +3499,37 @@ func reconcileGlobalSymbolCollisions(
 		return
 	}
 	sortPoolStates(eligible)
+
+	// 构建有向闭包归属集合，供分闭包编译模式判定两文件是否共处同一编译闭包
+	var sameDirectedClosure func(lpA, lpB string) bool
+	if perClosureCompile {
+		eligByLP := make(map[string]*PoolFileState, len(eligible))
+		for _, st := range eligible {
+			eligByLP[st.LogicalPath] = st
+		}
+		closures := computeDirectedClosures(eligByLP, stripPG)
+		lpClosures := make(map[string][]int, len(eligible))
+		for cid, comp := range closures {
+			for _, lp := range comp {
+				lpClosures[lp] = append(lpClosures[lp], cid)
+			}
+		}
+		sameDirectedClosure = func(lpA, lpB string) bool {
+			ca, cb := lpClosures[lpA], lpClosures[lpB]
+			i, j := 0, 0
+			for i < len(ca) && j < len(cb) {
+				if ca[i] == cb[j] {
+					return true
+				}
+				if ca[i] < cb[j] {
+					i++
+				} else {
+					j++
+				}
+			}
+			return false
+		}
+	}
 
 	idxOf := make(map[*PoolFileState]int, len(eligible))
 	symToIdx := make(map[string][]int)
@@ -3381,12 +3605,20 @@ func reconcileGlobalSymbolCollisions(
 			continue
 		}
 		a, b := eligible[pk.i], eligible[pk.j]
+		aManual := a.ManualOwnerBundleID > 0 && a.BundleID == a.ManualOwnerBundleID
+		bManual := b.ManualOwnerBundleID > 0 && b.BundleID == b.ManualOwnerBundleID
+		if aManual && bManual {
+			continue
+		}
 		shadowDiff := isShadowOrTestState(a) != isShadowOrTestState(b)
 		inSameCompileScope := !closureOnly || (a.InServiceClosure && b.InServiceClosure)
 		if !inSameCompileScope && !shadowDiff {
 			continue
 		}
 		if closureOnly && !a.InServiceClosure && !b.InServiceClosure && !a.WasR8Quarantined && !b.WasR8Quarantined {
+			continue
+		}
+		if perClosureCompile && !isShadowOrTestState(a) && !isShadowOrTestState(b) && !a.WasR8Quarantined && !b.WasR8Quarantined && sameDirectedClosure != nil && !sameDirectedClosure(a.LogicalPath, b.LogicalPath) {
 			continue
 		}
 
@@ -3448,6 +3680,10 @@ func reconcileGlobalSymbolCollisions(
 					}
 				}
 			}
+		}
+
+		if isSymbolSuperset(winner, loser) {
+			rewriteConsumersFromLoserToWinner(states, winner, loser, report, stripPG)
 		}
 	}
 }

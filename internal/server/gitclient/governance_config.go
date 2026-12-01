@@ -130,6 +130,24 @@ type PoolReconcileConfig struct {
 	MaxR8Rounds                 int   `json:"max_r8_rounds,omitempty"`
 	BlockOnUnresolvedConflict   *bool `json:"block_on_unresolved_conflict,omitempty"`
 	EnableUniqueBasenameRewrite *bool `json:"enable_unique_basename_rewrite,omitempty"`
+	PerClosureCompile           *bool `json:"per_closure_compile,omitempty"`
+	EnableUnusedImportStrip     *bool `json:"enable_unused_import_strip,omitempty"`
+}
+
+// EffectivePerClosureCompile 返回是否按有向根闭包分片编译（默认 true，消除互不相关无包文件的全局符号假冲突）。
+func (p PoolReconcileConfig) EffectivePerClosureCompile() bool {
+	if p.PerClosureCompile == nil {
+		return true
+	}
+	return *p.PerClosureCompile
+}
+
+// EffectiveEnableUnusedImportStrip 返回 R7 是否允许试探剥离未引用任何类型的缺失 import（默认 true）。
+func (p PoolReconcileConfig) EffectiveEnableUnusedImportStrip() bool {
+	if p.EnableUnusedImportStrip == nil {
+		return true
+	}
+	return *p.EnableUnusedImportStrip
 }
 
 // EffectiveEnableUniqueBasenameRewrite 返回是否在 Stage ③ 对全池（含闭包外）缺失 import 启用受治理唯一 basename 坐标重写（默认 true）。
@@ -310,6 +328,8 @@ func DefaultGovernanceConfig() GovernanceConfigDoc {
 	enableR7 := true
 	enableR8 := true
 	enableUniqueBase := true
+	perClosure := true
+	unusedStrip := true
 	return GovernanceConfigDoc{
 		SchemaVersion: GovernanceSchemaVersion,
 		Revision:      0,
@@ -339,6 +359,8 @@ func DefaultGovernanceConfig() GovernanceConfigDoc {
 				EnableR8Quarantine:          &enableR8,
 				MaxR8Rounds:                 150,
 				EnableUniqueBasenameRewrite: &enableUniqueBase,
+				PerClosureCompile:           &perClosure,
+				EnableUnusedImportStrip:     &unusedStrip,
 			},
 			ImportRewrites: map[string]string{},
 			RegexRewrites:  []RegexRewriteRule{},

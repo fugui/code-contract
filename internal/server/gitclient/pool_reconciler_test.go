@@ -2336,3 +2336,212 @@ func TestPoolReconciler_QuarantineStatsSplitAndIntraBundlePathSync(t *testing.T)
 		t.Fatalf("expected quarantined entry synced with ProtoFileID=3 and fallback path b/Common.proto, got %+v", out.Report.Quarantined[0])
 	}
 }
+
+func TestPoolReconciler_Stage65SubsetRewrite_AndTwinSupersededConsistency(t *testing.T) {
+	ctx := context.Background()
+	boolPtr := func(v bool) *bool { return &v }
+
+	t.Run("stage65_superset_winner_rewrites_consumer_import", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        1,
+				GitRepoID:          1,
+				RepoName:           "canon-repo",
+				SubsystemSlug:      "app",
+				Category:           models.ProtoCategoryBaseLib,
+				RepoFilePath:       "app/pg/CanonMsg.proto",
+				CleanRelPath:       "app/CanonMsg.proto",
+				LogicalPath:        "app/CanonMsg.proto",
+				HasExplicitMapping: true,
+				PackageName:        "",
+				Symbols: []ParsedProtoSymbol{
+					{Kind: "MESSAGE", FullName: "MsgOne"},
+					{Kind: "MESSAGE", FullName: "MsgTwo"},
+				},
+				Content: `syntax = "proto2";
+message MsgOne { optional int32 a = 1; }
+message MsgTwo { optional int32 b = 2; }
+`,
+			},
+			{
+				ProtoFileID:        2,
+				GitRepoID:          2,
+				RepoName:           "devbench-sim",
+				SubsystemSlug:      "testbench",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "testbench/pg/ShadowMsg.proto",
+				CleanRelPath:       "testbench/ShadowMsg.proto",
+				LogicalPath:        "testbench/ShadowMsg.proto",
+				HasExplicitMapping: true,
+				PackageName:        "",
+				Symbols: []ParsedProtoSymbol{
+					{Kind: "MESSAGE", FullName: "MsgOne"},
+				},
+				Content: `syntax = "proto2";
+message MsgOne { optional int32 a = 1; }
+`,
+			},
+			{
+				ProtoFileID:        3,
+				GitRepoID:          3,
+				RepoName:           "biz-repo",
+				SubsystemSlug:      "biz",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "biz/pg/BizSvc.proto",
+				CleanRelPath:       "biz/BizSvc.proto",
+				LogicalPath:        "biz/BizSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "biz.v1",
+				Imports:            []string{"testbench/ShadowMsg.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "biz.v1.BizSvc"}},
+				Content: `syntax = "proto2";
+package biz.v1;
+import "testbench/ShadowMsg.proto";
+service BizSvc { rpc Call(MsgOne) returns (MsgOne); }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+			PerClosureCompile:  boolPtr(true),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.CompileErrorCount != 0 {
+			t.Fatalf("expected 0 errors after Stage 6.5 superset rewrite, got stats=%+v", out.Report.Stats)
+		}
+		var sawAlias bool
+		for _, af := range out.Report.AutoFixes {
+			if af.FixKind == "symbol_collision_alias" && af.OldImport == "testbench/ShadowMsg.proto" && af.NewImport == "app/CanonMsg.proto" {
+				sawAlias = true
+			}
+		}
+		if !sawAlias {
+			t.Fatalf("expected symbol_collision_alias auto_fix, got %+v", out.Report.AutoFixes)
+		}
+	})
+
+	t.Run("stage65_non_shadow_separate_closures_coexist", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        10,
+				GitRepoID:          10,
+				RepoName:           "repo-a",
+				SubsystemSlug:      "mod_a",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "mod_a/pg/DumpA.proto",
+				CleanRelPath:       "mod_a/DumpA.proto",
+				LogicalPath:        "mod_a/DumpA.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "",
+				Symbols: []ParsedProtoSymbol{
+					{Kind: "MESSAGE", FullName: "CommonA"},
+					{Kind: "MESSAGE", FullName: "CommonB"},
+					{Kind: "SERVICE", FullName: "SvcA"},
+				},
+				Content: `syntax = "proto2";
+message CommonA { optional int32 a = 1; }
+message CommonB { optional int32 b = 2; }
+service SvcA { rpc Ping(CommonA) returns (CommonB); }
+`,
+			},
+			{
+				ProtoFileID:        11,
+				GitRepoID:          11,
+				RepoName:           "repo-b",
+				SubsystemSlug:      "mod_b",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "mod_b/pg/DumpB.proto",
+				CleanRelPath:       "mod_b/DumpB.proto",
+				LogicalPath:        "mod_b/DumpB.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "",
+				Symbols: []ParsedProtoSymbol{
+					{Kind: "MESSAGE", FullName: "CommonA"},
+					{Kind: "MESSAGE", FullName: "CommonB"},
+					{Kind: "SERVICE", FullName: "SvcB"},
+				},
+				Content: `syntax = "proto2";
+message CommonA { optional int32 a = 1; }
+message CommonB { optional int32 b = 2; }
+service SvcB { rpc Pong(CommonA) returns (CommonB); }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+			PerClosureCompile:  boolPtr(true),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.QuarantinedCount != 0 || out.Report.Stats.CompileErrorCount != 0 {
+			t.Fatalf("expected non-shadow files in separate closures to coexist, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+		}
+	})
+
+	t.Run("twin_quarantine_consistency_marks_superseded_without_touching_shadow", func(t *testing.T) {
+		states := []*PoolFileState{
+			{
+				PoolFileInput: PoolFileInput{
+					ProtoFileID:    1,
+					RepoName:       "winner-repo",
+					LogicalPath:    "app/Dup.proto",
+					PipelineStatus: models.ProtoPipelineNormalized,
+				},
+			},
+			{
+				PoolFileInput: PoolFileInput{
+					ProtoFileID:     2,
+					RepoName:        "loser-repo",
+					LogicalPath:     "app/Dup.proto",
+					PipelineStatus:  models.ProtoPipelineQuarantined,
+					QuarantineStage: models.ProtoQuarantineStageReconcileR8,
+					StatusReason:    "genuinely-missing (file does not exist in any repo): old/Missing.proto",
+				},
+			},
+			{
+				PoolFileInput: PoolFileInput{
+					ProtoFileID:     3,
+					RepoName:        "shadow-repo",
+					LogicalPath:     "app/Dup.proto",
+					PipelineStatus:  models.ProtoPipelineQuarantined,
+					QuarantineStage: models.ProtoQuarantineStageReconcileR8,
+					StatusReason:    "shadow-symbol-collision (winner: app/Dup.proto, symbol: X)",
+				},
+			},
+		}
+		rep := &PoolReconcileReport{
+			Quarantined: []PoolQuarantinedEntry{
+				{ProtoFileID: 2, LogicalPath: "app/Dup.proto", RepoName: "loser-repo", Reason: states[1].StatusReason, IsRootCause: true},
+				{ProtoFileID: 3, LogicalPath: "app/Dup.proto", RepoName: "shadow-repo", Reason: states[2].StatusReason, IsRootCause: true},
+			},
+		}
+		reconcileTwinQuarantineConsistency(states, rep)
+		if !strings.HasPrefix(states[1].StatusReason, "superseded-by-active-copy (active_repo: winner-repo") || !states[1].IsExternalCopy {
+			t.Fatalf("expected superseded-by-active-copy on twin loser, got reason=%q ext=%v", states[1].StatusReason, states[1].IsExternalCopy)
+		}
+		if rep.Quarantined[0].IsRootCause || !strings.HasPrefix(rep.Quarantined[0].Reason, "superseded-by-active-copy") {
+			t.Fatalf("expected report entry updated, got %+v", rep.Quarantined[0])
+		}
+		if !strings.HasPrefix(states[2].StatusReason, "shadow-symbol-collision") {
+			t.Fatalf("shadow-symbol-collision reason must stay intact, got %q", states[2].StatusReason)
+		}
+	})
+}

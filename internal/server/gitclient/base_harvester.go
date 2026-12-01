@@ -144,26 +144,58 @@ func BuildSharedBaseMemoryIndex(
 		addRoot(sp.PathHint, prio, true)
 	}
 
-	// 通道 B 兜底基座目录（include / ltcommon 等），仅在显式根目录外补充扫描
+	// 通道 B 兜底基座目录（include / ltcommon / simulator 等），支持单层与 <Group>/<Repo> 两层目录，仅在显式根目录外补充扫描
 	if strings.TrimSpace(fallbackCodesDir) != "" {
 		absCodes, err := filepath.Abs(fallbackCodesDir)
 		if err == nil {
 			if entries, rErr := os.ReadDir(absCodes); rErr == nil {
 				sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 				prio := 1000
+				isChannelBBaseDir := func(name string) bool {
+					nl := strings.ToLower(name)
+					return strings.Contains(nl, "include") || strings.Contains(nl, "ltcommon") || strings.Contains(nl, "simulator")
+				}
+				isSkippedSubDir := func(name string) bool {
+					if name == ".git" {
+						return true
+					}
+					switch strings.ToLower(name) {
+					case "testbench", "lt_include", "testdata", "mock", "mocks":
+						return true
+					}
+					return false
+				}
+				addChannelBCandidate := func(dirPath string) {
+					incSub := filepath.Join(dirPath, "include")
+					if st, sErr := os.Stat(incSub); sErr == nil && st.IsDir() {
+						addRoot(incSub, prio, false)
+						prio++
+					}
+					addRoot(dirPath, prio, false)
+					prio++
+				}
 				for _, ent := range entries {
-					if !ent.IsDir() {
+					if !ent.IsDir() || isSkippedSubDir(ent.Name()) {
 						continue
 					}
-					nameLower := strings.ToLower(ent.Name())
-					if strings.Contains(nameLower, "include") || strings.Contains(nameLower, "ltcommon") || strings.Contains(nameLower, "simulator") {
-						incSub := filepath.Join(absCodes, ent.Name(), "include")
-						if st, sErr := os.Stat(incSub); sErr == nil && st.IsDir() {
-							addRoot(incSub, prio, false)
-							prio++
+					firstDir := filepath.Join(absCodes, ent.Name())
+					if isChannelBBaseDir(ent.Name()) {
+						addChannelBCandidate(firstDir)
+						continue
+					}
+					// 兼容 <codesDir>/<Group>/<Repo> 两层仓库目录结构
+					subEntries, sErr := os.ReadDir(firstDir)
+					if sErr != nil {
+						continue
+					}
+					sort.Slice(subEntries, func(i, j int) bool { return subEntries[i].Name() < subEntries[j].Name() })
+					for _, sub := range subEntries {
+						if !sub.IsDir() || isSkippedSubDir(sub.Name()) {
+							continue
 						}
-						addRoot(filepath.Join(absCodes, ent.Name()), prio, false)
-						prio++
+						if isChannelBBaseDir(sub.Name()) {
+							addChannelBCandidate(filepath.Join(firstDir, sub.Name()))
+						}
 					}
 				}
 			}

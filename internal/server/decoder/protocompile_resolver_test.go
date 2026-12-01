@@ -687,3 +687,142 @@ func TestSuggestMissingImportCandidates_DeepPG(t *testing.T) {
 		t.Fatalf("expected PGDir=\"LTComm/ltdd/pg\", got %+v", suggestions)
 	}
 }
+
+func TestCompileProtoBundle_SameBundleNoPackageEnums_PureInMemory(t *testing.T) {
+	// 1. 同一 Bundle 内两个互不 import 的无包文件共享 AUTO -> 单目标回退编译应产出含 2 个 Operation 的完整描述集
+	out, err := CompileProtoBundle(context.Background(), nil, CompileProtoBundleInput{
+		Name:     "pure-bundle-multi-nopkg",
+		Category: models.ProtoCategoryBusiness,
+		Files: map[string]string{
+			"p1/First.proto": `syntax = "proto2";
+enum FirstMode { AUTO = 0; }
+message FirstReq { optional FirstMode m = 1; }
+service FirstSvc { rpc Go(FirstReq) returns (FirstReq); }
+`,
+			"p2/Second.proto": `syntax = "proto2";
+enum SecondMode { AUTO = 0; }
+message SecondReq { optional SecondMode m = 1; }
+service SecondSvc { rpc Go(SecondReq) returns (SecondReq); }
+`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("同一 Bundle 互不相关无包枚举应通过编译: %v", err)
+	}
+	if out == nil || len(out.DescriptorBytes) == 0 || len(out.Operations) != 2 {
+		t.Fatalf("期望产出 2 个 Operation，实际 out=%+v", out)
+	}
+
+	// 2. 验证 RegistryProtos Tier 3 原始描述符回退（当统一 protoregistry.Files 无法合并时仍能跨包引用）
+	var fds descriptorpb.FileDescriptorSet
+	if err := proto.Unmarshal(out.DescriptorBytes, &fds); err != nil {
+		t.Fatalf("Unmarshal FDS 失败: %v", err)
+	}
+	protoMap := make(map[string]*descriptorpb.FileDescriptorProto, len(fds.File))
+	for _, f := range fds.File {
+		protoMap[f.GetName()] = f
+	}
+	extOut, err := CompileProtoBundle(context.Background(), nil, CompileProtoBundleInput{
+		Name:           "pure-tier3-protos-consumer",
+		Category:       models.ProtoCategoryBusiness,
+		RegistryProtos: protoMap,
+		Files: map[string]string{
+			"c/Consumer.proto": `syntax = "proto2";
+import "p1/First.proto";
+message WrapReq { optional FirstReq req = 1; }
+service WrapSvc { rpc Call(WrapReq) returns (WrapReq); }
+`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegistryProtos Tier 3 回退编译失败: %v", err)
+	}
+	if len(extOut.ExternalImports) != 1 || extOut.ExternalImports[0] != "p1/First.proto" {
+		t.Fatalf("期望 ExternalImports=[p1/First.proto], 实际: %v", extOut.ExternalImports)
+	}
+
+	// 3. 同一闭包（A import B）共享无包 AUTO -> 必须依然编译失败
+	_, err = CompileProtoBundle(context.Background(), nil, CompileProtoBundleInput{
+		Name:     "bundle-same-closure-conflict",
+		Category: models.ProtoCategoryBusiness,
+		Files: map[string]string{
+			"c/A.proto": `syntax = "proto2";
+import "c/B.proto";
+enum ModeA { AUTO = 0; }
+message MsgA { optional ModeA a = 1; optional MsgB b = 2; }
+`,
+			"c/B.proto": `syntax = "proto2";
+enum ModeB { AUTO = 0; }
+message MsgB { optional ModeB b = 1; }
+`,
+		},
+	})
+	var ce *CompileError
+	if !errors.As(err, &ce) || ce.Code != "COMPILE_SYNTAX_ERROR" {
+		t.Fatalf("同闭包无包枚举冲突必须返回 COMPILE_SYNTAX_ERROR，实测: %v", err)
+	}
+}
+
+func TestCompileProtoBundle_SameBundleNoPackageEnums_AndSameClosureReject(t *testing.T) {
+	db := setupIsolatedDecoderDB(t)
+	reg, err := NewRegistry(db)
+	if err != nil {
+		t.Fatalf("NewRegistry 失败: %v", err)
+	}
+
+	// 1. 同一 Bundle 内两个互不 import 的无包文件共享 AUTO -> 单目标回退编译应成功并可激活解码
+	sc, ops, _, err := reg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
+		Name:     "bundle-multi-nopkg",
+		Category: models.ProtoCategoryBusiness,
+		Files: map[string]string{
+			"p1/First.proto": `syntax = "proto2";
+enum FirstMode { AUTO = 0; }
+message FirstReq { optional FirstMode m = 1; }
+service FirstSvc { rpc Go(FirstReq) returns (FirstReq); }
+`,
+			"p2/Second.proto": `syntax = "proto2";
+enum SecondMode { AUTO = 0; }
+message SecondReq { optional SecondMode m = 1; }
+service SecondSvc { rpc Go(SecondReq) returns (SecondReq); }
+`,
+		},
+		SourceType: models.ProtoSourceGitPipeline,
+		OperatorID: 1,
+	})
+	if err != nil {
+		t.Fatalf("同一 Bundle 互不相关无包枚举应通过编译: %v", err)
+	}
+	if sc == nil || len(ops) != 2 {
+		t.Fatalf("期望产出 2 个 Operation，实际 sc=%+v ops=%d", sc, len(ops))
+	}
+	if _, _, err := reg.BatchActivate([]uint64{sc.ID}, BatchActivateOptions{}); err != nil {
+		t.Fatalf("BatchActivate 失败: %v", err)
+	}
+	if err := reg.Reload(); err != nil {
+		t.Fatalf("Reload 失败: %v", err)
+	}
+	if reg.LookupOperation("FirstSvc", "Go") == nil || reg.LookupOperation("SecondSvc", "Go") == nil {
+		t.Fatalf("两个分闭包服务操作均应可查")
+	}
+
+	// 2. 同一闭包（A import B）共享无包 AUTO -> 必须依然编译失败
+	_, err = CompileProtoBundle(context.Background(), nil, CompileProtoBundleInput{
+		Name:     "bundle-same-closure-conflict",
+		Category: models.ProtoCategoryBusiness,
+		Files: map[string]string{
+			"c/A.proto": `syntax = "proto2";
+import "c/B.proto";
+enum ModeA { AUTO = 0; }
+message MsgA { optional ModeA a = 1; optional MsgB b = 2; }
+`,
+			"c/B.proto": `syntax = "proto2";
+enum ModeB { AUTO = 0; }
+message MsgB { optional ModeB b = 1; }
+`,
+		},
+	})
+	var ce *CompileError
+	if !errors.As(err, &ce) || ce.Code != "COMPILE_SYNTAX_ERROR" {
+		t.Fatalf("同闭包无包枚举冲突必须返回 COMPILE_SYNTAX_ERROR，实测: %v", err)
+	}
+}

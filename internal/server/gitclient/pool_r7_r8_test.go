@@ -1051,7 +1051,7 @@ func TestPoolReconcile_R8_CascadeVictimStructuredReasonAndBatchWave(t *testing.T
 		Content: `syntax = "proto2";
 package app.root;
 import "external/MissingForever.proto";
-message RootMsg { optional string id = 1; }
+message RootMsg { optional string id = 1; optional external.Placeholder meta = 2; }
 service RootSvc { rpc Ping(RootMsg) returns (RootMsg); }
 `,
 	})
@@ -1527,6 +1527,467 @@ service OptSvc { rpc Check(OptReq) returns (OptReq); }
 		}
 		if byID[203].PipelineStatus != models.ProtoPipelineQuarantined {
 			t.Fatalf("expected shadow copy quarantined, got %s", byID[203].PipelineStatus)
+		}
+	})
+}
+
+func TestPoolR7R8_DirectedClosureIsolation_SharedBaseAndSameClosureConflict(t *testing.T) {
+	ctx := context.Background()
+	boolPtr := func(v bool) *bool { return &v }
+
+	baseInputs := func() []PoolFileInput {
+		return []PoolFileInput{
+			{
+				ProtoFileID:        1,
+				GitRepoID:          1,
+				RepoName:           "sw-base",
+				SubsystemSlug:      "sw",
+				Category:           models.ProtoCategoryBaseLib,
+				RepoFilePath:       "sw/pg/BasicTypeMsg.proto",
+				CleanRelPath:       "sw/BasicTypeMsg.proto",
+				LogicalPath:        "sw/BasicTypeMsg.proto",
+				HasExplicitMapping: true,
+				PackageName:        "",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "VoidType"}},
+				Content: `syntax = "proto2";
+message VoidType { optional int32 v = 1; }
+`,
+			},
+			{
+				ProtoFileID:        2,
+				GitRepoID:          2,
+				RepoName:           "engvp-repo",
+				SubsystemSlug:      "en",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "en/engvp/pg/ENGVPServiceMsgCom.proto",
+				CleanRelPath:       "en/engvp/ENGVPServiceMsgCom.proto",
+				LogicalPath:        "en/engvp/ENGVPServiceMsgCom.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "",
+				Imports:            []string{"sw/BasicTypeMsg.proto"},
+				Symbols: []ParsedProtoSymbol{
+					{Kind: "ENUM", FullName: "EngvpMode"},
+					{Kind: "SERVICE", FullName: "EngvpSvc"},
+				},
+				Content: `syntax = "proto2";
+import "sw/BasicTypeMsg.proto";
+enum EngvpMode { AUTO = 0; MANUAL = 1; }
+message EngvpReq { optional EngvpMode m = 1; optional VoidType v = 2; }
+service EngvpSvc { rpc Do(EngvpReq) returns (VoidType); }
+`,
+			},
+			{
+				ProtoFileID:        3,
+				GitRepoID:          3,
+				RepoName:           "smc-repo",
+				SubsystemSlug:      "mc",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "mc/acm/pg/SMCMsg.proto",
+				CleanRelPath:       "mc/acm/SMCMsg.proto",
+				LogicalPath:        "mc/acm/SMCMsg.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "",
+				Imports:            []string{"sw/BasicTypeMsg.proto"},
+				Symbols: []ParsedProtoSymbol{
+					{Kind: "ENUM", FullName: "SmcMode"},
+					{Kind: "SERVICE", FullName: "SmcSvc"},
+				},
+				Content: `syntax = "proto2";
+import "sw/BasicTypeMsg.proto";
+enum SmcMode { AUTO = 0; MANUAL = 1; }
+message SmcReq { optional SmcMode m = 1; optional VoidType v = 2; }
+service SmcSvc { rpc Run(SmcReq) returns (VoidType); }
+`,
+			},
+		}
+	}
+
+	t.Run("directed_closure_isolates_unrelated_no_pkg_enums_even_sharing_base", func(t *testing.T) {
+		out, err := ReconcilePoolInMemory(ctx, baseInputs(), PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+			PerClosureCompile:  boolPtr(true),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 {
+			t.Fatalf("expected 0 errors and 0 quarantined under directed closure compile, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+		}
+	})
+
+	t.Run("per_closure_compile_false_reproduces_global_enum_collision", func(t *testing.T) {
+		out, err := ReconcilePoolInMemory(ctx, baseInputs(), PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+			PerClosureCompile:  boolPtr(false),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.QuarantinedCount == 0 {
+			t.Fatalf("expected global collision quarantine when PerClosureCompile=false, got stats=%+v", out.Report.Stats)
+		}
+	})
+
+	t.Run("same_directed_closure_true_enum_collision_still_quarantined", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        10,
+				GitRepoID:          10,
+				RepoName:           "app",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "app/pg/Svc.proto",
+				CleanRelPath:       "app/Svc.proto",
+				LogicalPath:        "app/Svc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "app.v1",
+				Imports:            []string{"app/DefA.proto", "app/DefB.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.v1.Svc"}},
+				Content: `syntax = "proto2";
+package app.v1;
+import "app/DefA.proto";
+import "app/DefB.proto";
+service Svc { rpc Call(MsgA) returns (MsgB); }
+`,
+			},
+			{
+				ProtoFileID:        11,
+				GitRepoID:          10,
+				RepoName:           "app",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "app/pg/DefA.proto",
+				CleanRelPath:       "app/DefA.proto",
+				LogicalPath:        "app/DefA.proto",
+				HasExplicitMapping: true,
+				PackageName:        "",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "MsgA"}, {Kind: "ENUM", FullName: "ModeA"}},
+				Content: `syntax = "proto2";
+enum ModeA { AUTO = 0; }
+message MsgA { optional ModeA m = 1; }
+`,
+			},
+			{
+				ProtoFileID:        12,
+				GitRepoID:          10,
+				RepoName:           "app",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "app/pg/DefB.proto",
+				CleanRelPath:       "app/DefB.proto",
+				LogicalPath:        "app/DefB.proto",
+				HasExplicitMapping: true,
+				PackageName:        "",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "MsgB"}, {Kind: "ENUM", FullName: "ModeB"}},
+				Content: `syntax = "proto2";
+enum ModeB { AUTO = 0; }
+message MsgB { optional ModeB m = 1; }
+`,
+			},
+		}
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+			PerClosureCompile:  boolPtr(true),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.QuarantinedCount == 0 {
+			t.Fatalf("expected same-closure enum collision still quarantined, got stats=%+v", out.Report.Stats)
+		}
+	})
+}
+
+func TestPoolR7R8_UnresolvedAliasReasonAndScopedCollision(t *testing.T) {
+	ctx := context.Background()
+	boolPtr := func(v bool) *bool { return &v }
+
+	t.Run("unresolved_alias_reason_distinguished_from_genuinely_missing", func(t *testing.T) {
+		st := &PoolFileState{
+			PoolFileInput: PoolFileInput{
+				ProtoFileID:   1,
+				SubsystemSlug: "app",
+				LogicalPath:   "app/Caller.proto",
+				Imports:       []string{"x/Foo.proto"},
+			},
+		}
+		active := map[string]*PoolFileState{st.LogicalPath: st}
+		poolByBase := map[string][]*PoolFileState{
+			"Foo.proto": {
+				{PoolFileInput: PoolFileInput{ProtoFileID: 2, SubsystemSlug: "a", LogicalPath: "a/Foo.proto", PipelineStatus: models.ProtoPipelineNormalized}},
+				{PoolFileInput: PoolFileInput{ProtoFileID: 3, SubsystemSlug: "b", LogicalPath: "b/Foo.proto", PipelineStatus: models.ProtoPipelineNormalized}},
+			},
+		}
+		_, reason, isRoot := summarizeQuarantineReasonForState(st, nil, active, nil, poolByBase)
+		if !isRoot || !strings.HasPrefix(reason, "unresolved-alias (import: x/Foo.proto, candidates: a/Foo.proto, b/Foo.proto)") {
+			t.Fatalf("expected unresolved-alias reason, got isRoot=%v reason=%q", isRoot, reason)
+		}
+
+		// Shadow-only candidate must still report genuinely-missing
+		shadowOnlyPool := map[string][]*PoolFileState{
+			"Foo.proto": {
+				{PoolFileInput: PoolFileInput{ProtoFileID: 4, SubsystemSlug: "testbench", RepoName: "devbench-sim", LogicalPath: "testbench/Foo.proto", PipelineStatus: models.ProtoPipelineNormalized}},
+			},
+		}
+		_, shadowReason, _ := summarizeQuarantineReasonForState(st, nil, active, nil, shadowOnlyPool)
+		if !strings.HasPrefix(shadowReason, "genuinely-missing") {
+			t.Fatalf("expected genuinely-missing when only shadow candidate exists, got %q", shadowReason)
+		}
+	})
+
+	t.Run("scoped_collision_guard_unlocks_cross_closure_no_pkg_fix_a", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        1,
+				GitRepoID:          1,
+				RepoName:           "mms-svc",
+				SubsystemSlug:      "intpg",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "intpg/pg/MMSService.proto",
+				CleanRelPath:       "intpg/MMSService.proto",
+				LogicalPath:        "intpg/MMSService.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "",
+				Imports:            []string{"mc/mms/MMSServiceMsg.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "MMSService"}},
+				Content: `syntax = "proto2";
+import "mc/mms/MMSServiceMsg.proto";
+service MMSService { rpc Init(IsQuickInitReq) returns (IsQuickInitReq); }
+`,
+			},
+			{
+				ProtoFileID:        2,
+				GitRepoID:          2,
+				RepoName:           "mms-msg",
+				SubsystemSlug:      "intpg",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "intpg/pg/MMSServiceMsg.proto",
+				CleanRelPath:       "intpg/MMSServiceMsg.proto",
+				LogicalPath:        "intpg/MMSServiceMsg.proto",
+				HasExplicitMapping: true,
+				PackageName:        "",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "IsQuickInitReq"}},
+				Content: `syntax = "proto2";
+message IsQuickInitReq { optional int32 id = 1; }
+`,
+			},
+			// Unrelated no-package closure also defines IsQuickInitReq -> must NOT block MMSService -> intpg/MMSServiceMsg.proto!
+			{
+				ProtoFileID:        3,
+				GitRepoID:          3,
+				RepoName:           "mms-dump-a",
+				SubsystemSlug:      "intpg",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "intpg/pg/MMSMsgA.proto",
+				CleanRelPath:       "intpg/MMSMsgA.proto",
+				LogicalPath:        "intpg/MMSMsgA.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "IsQuickInitReq"}, {Kind: "SERVICE", FullName: "DumpSvc"}},
+				Content: `syntax = "proto2";
+message IsQuickInitReq { optional int32 id = 1; }
+service DumpSvc { rpc Ping(IsQuickInitReq) returns (IsQuickInitReq); }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+			PerClosureCompile:  boolPtr(true),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 {
+			t.Fatalf("expected 0 errors and 0 quarantined with scoped collision guard, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+		}
+		var sawFixA bool
+		for _, af := range out.Report.AutoFixes {
+			if af.FixKind == "fix(a)" && af.OldImport == "mc/mms/MMSServiceMsg.proto" && af.NewImport == "intpg/MMSServiceMsg.proto" {
+				sawFixA = true
+			}
+		}
+		if !sawFixA {
+			t.Fatalf("expected fix(a) rewrite for MMSServiceMsg.proto, got %+v", out.Report.AutoFixes)
+		}
+	})
+}
+
+func TestPoolR7R8_UnusedMissingImportStrip_AndVariantSwapGuard(t *testing.T) {
+	ctx := context.Background()
+	boolPtr := func(v bool) *bool { return &v }
+
+	t.Run("strips_unused_missing_import_only_preserves_used_and_public", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			// Unused missing import -> stripped cleanly
+			{
+				ProtoFileID:        1,
+				GitRepoID:          1,
+				RepoName:           "unused-repo",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "app/pg/UnusedImpSvc.proto",
+				CleanRelPath:       "app/UnusedImpSvc.proto",
+				LogicalPath:        "app/UnusedImpSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "app.u",
+				Imports:            []string{"lsfacility/lscmsf/ConstConfigMsg.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.u.UnusedImpSvc"}},
+				Content: `syntax = "proto2";
+package app.u;
+import "lsfacility/lscmsf/ConstConfigMsg.proto";
+message LocalReq { optional int32 a = 1; }
+service UnusedImpSvc { rpc Ping(LocalReq) returns (LocalReq); }
+`,
+			},
+			// Used missing import -> MUST NOT be stripped
+			{
+				ProtoFileID:        2,
+				GitRepoID:          2,
+				RepoName:           "used-repo",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "app/pg/UsedImpSvc.proto",
+				CleanRelPath:       "app/UsedImpSvc.proto",
+				LogicalPath:        "app/UsedImpSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "app.used",
+				Imports:            []string{"lsfacility/lscmsf/ConstConfigMsg.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.used.UsedImpSvc"}},
+				Content: `syntax = "proto2";
+package app.used;
+import "lsfacility/lscmsf/ConstConfigMsg.proto";
+message NeedReq { optional ConstCfg cfg = 1; }
+service UsedImpSvc { rpc Ping(NeedReq) returns (NeedReq); }
+`,
+			},
+			// import public missing -> MUST NOT be stripped
+			{
+				ProtoFileID:        3,
+				GitRepoID:          3,
+				RepoName:           "pub-repo",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "app/pg/PubImpSvc.proto",
+				CleanRelPath:       "app/PubImpSvc.proto",
+				LogicalPath:        "app/PubImpSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "app.pub",
+				Imports:            []string{"lsfacility/lscmsf/ConstConfigMsg.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.pub.PubImpSvc"}},
+				Content: `syntax = "proto2";
+package app.pub;
+import public "lsfacility/lscmsf/ConstConfigMsg.proto";
+message PubReq { optional int32 a = 1; }
+service PubImpSvc { rpc Ping(PubReq) returns (PubReq); }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:             true,
+			StripPGSegment:          true,
+			EnableR7AutoFix:         true,
+			MaxR7Rounds:             5,
+			EnableR8Quarantine:      true,
+			MaxR8Rounds:             10,
+			EnableUnusedImportStrip: boolPtr(true),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID := make(map[uint64]*PoolFileState, len(out.Files))
+		for _, f := range out.Files {
+			byID[f.ProtoFileID] = f
+		}
+		if byID[1].PipelineStatus != models.ProtoPipelineNormalized {
+			t.Fatalf("expected UnusedImpSvc normalized after unused_import_strip, got %s (%s)", byID[1].PipelineStatus, byID[1].StatusReason)
+		}
+		if byID[2].PipelineStatus != models.ProtoPipelineQuarantined {
+			t.Fatalf("expected UsedImpSvc quarantined (must not strip used import), got %s", byID[2].PipelineStatus)
+		}
+		if byID[3].PipelineStatus != models.ProtoPipelineQuarantined {
+			t.Fatalf("expected PubImpSvc quarantined (must not strip import public), got %s", byID[3].PipelineStatus)
+		}
+	})
+
+	t.Run("variant_swap_refuses_broken_candidate", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        10,
+				GitRepoID:          1,
+				RepoName:           "a-winner",
+				Category:           models.ProtoCategoryBaseLib,
+				RepoFilePath:       "app/pg/Shared.proto",
+				CleanRelPath:       "app/Shared.proto",
+				LogicalPath:        "app/Shared.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "app.v1",
+				Imports:            []string{"missing/Dep.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "app.v1.Svc"}},
+				Content: `syntax = "proto2";
+package app.v1;
+import "missing/Dep.proto";
+message Req { optional MissingT x = 1; }
+service Svc { rpc Call(Req) returns (Req); }
+`,
+			},
+			{
+				ProtoFileID:        11,
+				GitRepoID:          2,
+				RepoName:           "z-broken-alt",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "app/pg/Shared.proto",
+				CleanRelPath:       "app/Shared.proto",
+				LogicalPath:        "app/Shared.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "app.v1",
+				Content: `syntax = "proto2";
+package app.v1;
+message Broken { invalid_field = ; }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        3,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, af := range out.Report.AutoFixes {
+			if af.FixKind == "variant_swap" && af.NewImport == "z-broken-alt" {
+				t.Fatalf("variant_swap must refuse syntax-broken candidate z-broken-alt, got %+v", af)
+			}
 		}
 	})
 }

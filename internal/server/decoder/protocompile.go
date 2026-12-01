@@ -388,6 +388,7 @@ type CompileProtoBundleInput struct {
 	PublishRunID       *uint64
 	OperatorID         uint
 	SourceProvider     ProtoSourceProvider
+	RegistryProtos     map[string]*descriptorpb.FileDescriptorProto
 	BreakingAudit      *BreakingAuditContext
 }
 
@@ -482,6 +483,7 @@ type virtualProtoResolver struct {
 	includeDirs    []string
 	provider       ProtoSourceProvider
 	registryFiles  *protoregistry.Files
+	registryProtos map[string]*descriptorpb.FileDescriptorProto
 	wktResolver    protocompile.Resolver
 
 	mu               sync.Mutex
@@ -541,13 +543,23 @@ func (r *virtualProtoResolver) FindFileByPath(importPath string) (protocompile.S
 		}
 	}
 
-	// Tier 3: 已激活 CompiledRegistry.Files (Descriptor 零重解析直接复用)
+	// Tier 3: 已激活 CompiledRegistry.Files (Descriptor 零重解析直接复用) 及分闭包原始描述符回退
 	if r.registryFiles != nil {
 		if desc, err := r.registryFiles.FindFileByPath(cleaned); err == nil && desc != nil {
 			r.mu.Lock()
 			r.resolvedExternal[cleaned] = struct{}{}
 			r.mu.Unlock()
 			return protocompile.SearchResult{Desc: desc}, nil
+		}
+	}
+	if r.registryProtos != nil {
+		if fdp, ok := r.registryProtos[cleaned]; ok && fdp != nil {
+			if cloned, okClone := proto.Clone(fdp).(*descriptorpb.FileDescriptorProto); okClone && cloned != nil {
+				r.mu.Lock()
+				r.resolvedExternal[cleaned] = struct{}{}
+				r.mu.Unlock()
+				return protocompile.SearchResult{Proto: cloned}, nil
+			}
 		}
 	}
 
@@ -702,17 +714,21 @@ func CompileProtoBundle(ctx context.Context, registryFiles *protoregistry.Files,
 		sort.Strings(compileTargets)
 	}
 
-	resolver := &virtualProtoResolver{
-		ctx:              ctx,
-		rawFiles:         rawFiles,
-		canonicalFiles:   canonicalFiles,
-		includeDirs:      includeDirs,
-		provider:         in.SourceProvider,
-		registryFiles:    registryFiles,
-		wktResolver:      protocompile.WithStandardImports(emptyResolver{}),
-		resolvedExternal: make(map[string]struct{}),
-		missingImports:   make(map[string]struct{}),
+	newResolver := func() *virtualProtoResolver {
+		return &virtualProtoResolver{
+			ctx:              ctx,
+			rawFiles:         rawFiles,
+			canonicalFiles:   canonicalFiles,
+			includeDirs:      includeDirs,
+			provider:         in.SourceProvider,
+			registryFiles:    registryFiles,
+			registryProtos:   in.RegistryProtos,
+			wktResolver:      protocompile.WithStandardImports(emptyResolver{}),
+			resolvedExternal: make(map[string]struct{}),
+			missingImports:   make(map[string]struct{}),
+		}
 	}
+	resolver := newResolver()
 
 	var diagMu sync.Mutex
 	var diagnostics []CompileDiagnosticDTO
@@ -739,6 +755,7 @@ func CompileProtoBundle(ctx context.Context, registryFiles *protoregistry.Files,
 		SourceInfoMode: protocompile.SourceInfoStandard,
 	}
 
+	var collectedLinked []protoreflect.FileDescriptor
 	linkedFiles, compileErr := compiler.Compile(ctx, compileTargets...)
 	if compileErr != nil {
 		resolver.mu.Lock()
@@ -751,66 +768,108 @@ func CompileProtoBundle(ctx context.Context, registryFiles *protoregistry.Files,
 		resolver.mu.Unlock()
 		sort.Strings(missing)
 
-		if tErr != nil {
+		// 若同一 Bundle 内存在多个互不相关的无包文件共享全局符号（如 AUTO）导致整包编译报 already defined，
+		// 回退为逐个 target 独立有向闭包编译；全部独立编译通过才合并产物，同闭包真冲突仍严格失败。
+		hasDupSymbolDiag := false
+		for _, d := range diagnostics {
+			low := strings.ToLower(d.Message)
+			if strings.Contains(low, "already defined") || strings.Contains(low, "duplicate") {
+				hasDupSymbolDiag = true
+				break
+			}
+		}
+		if tErr == nil && ambErr == nil && len(missing) == 0 && len(compileTargets) > 1 && hasDupSymbolDiag {
+			allTargetsOK := true
+			var perTargetLinked []protoreflect.FileDescriptor
+			silentRep := reporter.NewReporter(func(reporter.ErrorWithPos) error { return nil }, nil)
+			for _, tgt := range compileTargets {
+				subResolver := newResolver()
+				subCompiler := protocompile.Compiler{
+					Resolver:       subResolver,
+					Reporter:       silentRep,
+					SourceInfoMode: protocompile.SourceInfoStandard,
+				}
+				subLinked, subErr := subCompiler.Compile(ctx, tgt)
+				if subErr != nil {
+					allTargetsOK = false
+					break
+				}
+				for _, lf := range subLinked {
+					perTargetLinked = append(perTargetLinked, lf)
+				}
+			}
+			if allTargetsOK && len(perTargetLinked) > 0 {
+				collectedLinked = perTargetLinked
+				compileErr = nil
+			}
+		}
+
+		if compileErr != nil {
+			if tErr != nil {
+				return nil, &CompileError{
+					Code:        "PATH_TRAVERSAL_DENIED",
+					HTTPStatus:  400,
+					Message:     tErr.Error(),
+					Diagnostics: diagnostics,
+					Err:         tErr,
+				}
+			}
+			if ambErr != nil {
+				return nil, &CompileError{
+					Code:                "IMPORT_AMBIGUOUS",
+					HTTPStatus:          409,
+					Message:             ambErr.Error(),
+					Diagnostics:         diagnostics,
+					AmbiguousCandidates: ambErr.Candidates,
+					Err:                 ambErr,
+				}
+			}
+			if len(missing) > 0 {
+				var suggestions []MissingImportSuggestionDTO
+				if hintProv, ok := in.SourceProvider.(MissingImportHintProvider); ok {
+					for _, m := range missing {
+						if cands, sErr := hintProv.SuggestMissingImportCandidates(ctx, m); sErr == nil {
+							suggestions = append(suggestions, cands...)
+						}
+					}
+				}
+				msg := fmt.Sprintf("缺失外部依赖导入: %s", strings.Join(missing, ", "))
+				if len(suggestions) > 0 {
+					var hints []string
+					for _, sg := range suggestions {
+						stateHint := sg.Status
+						if sg.Status == models.ProtoPipelineQuarantined {
+							stateHint = "QUARANTINED(" + sg.StatusReason + ")"
+						}
+						hints = append(hints, fmt.Sprintf("%s -> %s/%s [%s]", sg.CandidatePath, sg.RepoName, sg.PGDir, stateHint))
+					}
+					msg = msg + "；近似候选: " + strings.Join(hints, "; ")
+				}
+				return nil, &CompileError{
+					Code:                     "MISSING_IMPORTS",
+					HTTPStatus:               400,
+					Message:                  msg,
+					Diagnostics:              diagnostics,
+					MissingImports:           missing,
+					MissingImportSuggestions: suggestions,
+					Err:                      fmt.Errorf("%w: %s", ErrMissingImports, strings.Join(missing, ", ")),
+				}
+			}
+			msg := compileErr.Error()
+			if len(diagnostics) > 0 && diagnostics[0].Message != "" {
+				msg = fmt.Sprintf("%s (%s:%d:%d)", diagnostics[0].Message, diagnostics[0].File, diagnostics[0].Line, diagnostics[0].Column)
+			}
 			return nil, &CompileError{
-				Code:        "PATH_TRAVERSAL_DENIED",
+				Code:        "COMPILE_SYNTAX_ERROR",
 				HTTPStatus:  400,
-				Message:     tErr.Error(),
+				Message:     msg,
 				Diagnostics: diagnostics,
-				Err:         tErr,
+				Err:         fmt.Errorf("%w: %s", ErrCompileSyntax, msg),
 			}
 		}
-		if ambErr != nil {
-			return nil, &CompileError{
-				Code:                "IMPORT_AMBIGUOUS",
-				HTTPStatus:          409,
-				Message:             ambErr.Error(),
-				Diagnostics:         diagnostics,
-				AmbiguousCandidates: ambErr.Candidates,
-				Err:                 ambErr,
-			}
-		}
-		if len(missing) > 0 {
-			var suggestions []MissingImportSuggestionDTO
-			if hintProv, ok := in.SourceProvider.(MissingImportHintProvider); ok {
-				for _, m := range missing {
-					if cands, sErr := hintProv.SuggestMissingImportCandidates(ctx, m); sErr == nil {
-						suggestions = append(suggestions, cands...)
-					}
-				}
-			}
-			msg := fmt.Sprintf("缺失外部依赖导入: %s", strings.Join(missing, ", "))
-			if len(suggestions) > 0 {
-				var hints []string
-				for _, sg := range suggestions {
-					stateHint := sg.Status
-					if sg.Status == models.ProtoPipelineQuarantined {
-						stateHint = "QUARANTINED(" + sg.StatusReason + ")"
-					}
-					hints = append(hints, fmt.Sprintf("%s -> %s/%s [%s]", sg.CandidatePath, sg.RepoName, sg.PGDir, stateHint))
-				}
-				msg = msg + "；近似候选: " + strings.Join(hints, "; ")
-			}
-			return nil, &CompileError{
-				Code:                     "MISSING_IMPORTS",
-				HTTPStatus:               400,
-				Message:                  msg,
-				Diagnostics:              diagnostics,
-				MissingImports:           missing,
-				MissingImportSuggestions: suggestions,
-				Err:                      fmt.Errorf("%w: %s", ErrMissingImports, strings.Join(missing, ", ")),
-			}
-		}
-		msg := compileErr.Error()
-		if len(diagnostics) > 0 && diagnostics[0].Message != "" {
-			msg = fmt.Sprintf("%s (%s:%d:%d)", diagnostics[0].Message, diagnostics[0].File, diagnostics[0].Line, diagnostics[0].Column)
-		}
-		return nil, &CompileError{
-			Code:        "COMPILE_SYNTAX_ERROR",
-			HTTPStatus:  400,
-			Message:     msg,
-			Diagnostics: diagnostics,
-			Err:         fmt.Errorf("%w: %s", ErrCompileSyntax, msg),
+	} else {
+		for _, lf := range linkedFiles {
+			collectedLinked = append(collectedLinked, lf)
 		}
 	}
 
@@ -854,7 +913,7 @@ func CompileProtoBundle(ctx context.Context, registryFiles *protoregistry.Files,
 		return nil
 	}
 
-	for _, lf := range linkedFiles {
+	for _, lf := range collectedLinked {
 		if err := collectDFS(lf); err != nil {
 			return nil, err
 		}
@@ -899,8 +958,8 @@ func CompileProtoBundle(ctx context.Context, registryFiles *protoregistry.Files,
 	}, nil
 }
 
-// buildActiveRegistryFilesFromDB 从活跃中的描述集构建 Tier 3 protoregistry.Files（BASE_LIB 优先）
-func buildActiveRegistryFilesFromDB(db *gorm.DB) *protoregistry.Files {
+// loadActiveFilesMapFromDB 从活跃中的描述集加载去重 FileDescriptorProto 映射（BASE_LIB 优先覆盖）
+func loadActiveFilesMapFromDB(db *gorm.DB) map[string]*descriptorpb.FileDescriptorProto {
 	if db == nil {
 		return nil
 	}
@@ -937,7 +996,15 @@ func buildActiveRegistryFilesFromDB(db *gorm.DB) *protoregistry.Files {
 			}
 		}
 	}
+	return filesMap
+}
 
+// buildActiveRegistryFilesFromDB 从活跃中的描述集构建 Tier 3 protoregistry.Files（BASE_LIB 优先）
+func buildActiveRegistryFilesFromDB(db *gorm.DB) *protoregistry.Files {
+	filesMap := loadActiveFilesMapFromDB(db)
+	if len(filesMap) == 0 {
+		return nil
+	}
 	sortedFiles, _, err := topologicalSortFiles(filesMap)
 	if err != nil {
 		return nil
@@ -975,10 +1042,17 @@ func (r *Registry) CompileAndSaveSchema(ctx context.Context, in CompileProtoBund
 	}
 
 	var regFiles *protoregistry.Files
-	if cr := r.compiled.Load(); cr != nil && cr.Files != nil {
+	var regProtos map[string]*descriptorpb.FileDescriptorProto
+	if cr := r.compiled.Load(); cr != nil {
 		regFiles = cr.Files
-	} else {
+		regProtos = cr.RawFileProtos
+	}
+	if regFiles == nil && len(regProtos) == 0 {
+		regProtos = loadActiveFilesMapFromDB(r.db)
 		regFiles = buildActiveRegistryFilesFromDB(r.db)
+	}
+	if len(in.RegistryProtos) == 0 && len(regProtos) > 0 {
+		in.RegistryProtos = regProtos
 	}
 
 	in.Category = category

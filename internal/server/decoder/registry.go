@@ -133,6 +133,9 @@ type CompiledOperation struct {
 // CompiledRegistry 不可变无锁内存注册表快照
 type CompiledRegistry struct {
 	Files          *protoregistry.Files
+	SchemaFiles    map[uint64]*protoregistry.Files
+	FileClosures   map[string]*protoregistry.Files
+	RawFileProtos  map[string]*descriptorpb.FileDescriptorProto
 	Operations     map[string]*CompiledOperation // key: serviceName + ":" + operation
 	ServiceAliases map[string]string             // publishedCustomServiceName -> contractServiceName (ADR-16 v2.0)
 	ServiceIgnores map[string][]string           // 运行期发布服务名 -> DiffIgnorePaths 列表
@@ -330,6 +333,124 @@ func topologicalSortFiles(filesMap map[string]*descriptorpb.FileDescriptorProto)
 	}
 
 	return result, nil, nil
+}
+
+// collectDirectedClosureProtos 从 rootNames 出发沿 Dependency 收集有向传递闭包并拓扑排序（用于分闭包隔离构建）。
+func collectDirectedClosureProtos(
+	rootNames []string,
+	globalFilesMap map[string]*descriptorpb.FileDescriptorProto,
+) ([]*descriptorpb.FileDescriptorProto, []string, error) {
+	subMap := make(map[string]*descriptorpb.FileDescriptorProto)
+	q := append([]string(nil), rootNames...)
+	seen := make(map[string]bool, len(rootNames))
+	var missing []string
+	for len(q) > 0 {
+		cur := q[0]
+		q = q[1:]
+		if cur == "" || seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		if strings.HasPrefix(cur, "google/protobuf/") {
+			if wkt := findWKTFileDescriptor(cur); wkt != nil {
+				subMap[cur] = wkt
+				for _, dep := range wkt.Dependency {
+					if !seen[dep] {
+						q = append(q, dep)
+					}
+				}
+			}
+			continue
+		}
+		f, ok := globalFilesMap[cur]
+		if !ok || f == nil {
+			missing = append(missing, cur)
+			continue
+		}
+		subMap[cur] = f
+		for _, dep := range f.Dependency {
+			if !seen[dep] {
+				q = append(q, dep)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, missing, fmt.Errorf("missing imports: %v", missing)
+	}
+	if len(subMap) == 0 {
+		return nil, nil, nil
+	}
+	return topologicalSortFiles(subMap)
+}
+
+// buildClosureRegistryForFiles 优先构建 rootNames 的联合反射库；若存在跨无包文件枚举冲突且含多文件，则按单文件有向闭包分别构建。
+func buildClosureRegistryForFiles(
+	rootNames []string,
+	globalFilesMap map[string]*descriptorpb.FileDescriptorProto,
+) (whole *protoregistry.Files, perFile map[string]*protoregistry.Files, missing []string, err error) {
+	if len(rootNames) == 0 {
+		return nil, nil, nil, nil
+	}
+	sorted, miss, sortErr := collectDirectedClosureProtos(rootNames, globalFilesMap)
+	if sortErr != nil {
+		return nil, nil, miss, sortErr
+	}
+	whole, err = protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sorted})
+	if err == nil {
+		return whole, nil, nil, nil
+	}
+	if len(rootNames) <= 1 {
+		return nil, nil, nil, err
+	}
+
+	perFile = make(map[string]*protoregistry.Files, len(rootNames))
+	for _, rn := range rootNames {
+		sSub, mSub, sErr := collectDirectedClosureProtos([]string{rn}, globalFilesMap)
+		if sErr != nil {
+			return nil, nil, mSub, sErr
+		}
+		regSub, rErr := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sSub})
+		if rErr != nil {
+			return nil, nil, nil, rErr
+		}
+		perFile[rn] = regSub
+	}
+	return nil, perFile, nil, nil
+}
+
+func buildBestEffortFiles(sortedFiles []*descriptorpb.FileDescriptorProto) *protoregistry.Files {
+	reg := &protoregistry.Files{}
+	for _, fp := range sortedFiles {
+		if fp == nil {
+			continue
+		}
+		if _, err := reg.FindFileByPath(fp.GetName()); err == nil {
+			continue
+		}
+		if fd, err := protodesc.NewFile(fp, reg); err == nil {
+			_ = reg.RegisterFile(fd)
+		}
+	}
+	return reg
+}
+
+func extractSchemaOwnFileNames(s models.ProtoSchema) []string {
+	var ownNames []string
+	if len(s.ProtoFiles) > 0 {
+		_ = json.Unmarshal(s.ProtoFiles, &ownNames)
+	}
+	if len(ownNames) == 0 && len(s.DescriptorBytes) > 0 {
+		var fds descriptorpb.FileDescriptorSet
+		if err := proto.Unmarshal(s.DescriptorBytes, &fds); err == nil {
+			for _, f := range fds.File {
+				if f.GetName() != "" {
+					ownNames = append(ownNames, f.GetName())
+				}
+			}
+		}
+	}
+	return ownNames
 }
 
 // extractOperationsFromDescriptor 解析 FileDescriptorSet 提取本包自有服务与方法映射及包含的源文件清单
@@ -574,10 +695,27 @@ func (r *Registry) Reload() error {
 		return err
 	}
 
+	schemaFiles := make(map[uint64]*protoregistry.Files, len(activeSchemas))
+	fileClosures := make(map[string]*protoregistry.Files)
 	unifiedFiles, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles})
 	if err != nil {
-		r.compiled.Store(&CompiledRegistry{Files: nil, Operations: opsMap})
-		return err
+		// 全池合并若因无包文件枚举/符号重定义冲突失败，降级为按 Schema / 单文件有向闭包独立构建反射注册表
+		for _, s := range activeSchemas {
+			ownNames := extractSchemaOwnFileNames(s)
+			whole, perFile, _, cErr := buildClosureRegistryForFiles(ownNames, filesMap)
+			if cErr != nil {
+				continue
+			}
+			if whole != nil {
+				schemaFiles[s.ID] = whole
+			}
+			for rn, pf := range perFile {
+				if pf != nil {
+					fileClosures[rn] = pf
+				}
+			}
+		}
+		unifiedFiles = buildBestEffortFiles(sortedFiles)
 	}
 
 	for _, s := range activeSchemas {
@@ -588,17 +726,26 @@ func (r *Registry) Reload() error {
 
 		for _, op := range ops {
 			key := op.ServiceName + ":" + op.Operation
+			lookupReg := unifiedFiles
+			if op.ProtoFile != "" {
+				if fc := fileClosures[op.ProtoFile]; fc != nil {
+					lookupReg = fc
+				}
+			}
+			if lookupReg == unifiedFiles && schemaFiles[s.ID] != nil {
+				lookupReg = schemaFiles[s.ID]
+			}
 
 			var reqDesc, rspDesc protoreflect.MessageDescriptor
-			if op.ReqMessageFullName != "" {
-				if d, err := unifiedFiles.FindDescriptorByName(protoreflect.FullName(op.ReqMessageFullName)); err == nil {
+			if lookupReg != nil && op.ReqMessageFullName != "" {
+				if d, err := lookupReg.FindDescriptorByName(protoreflect.FullName(op.ReqMessageFullName)); err == nil {
 					if md, ok := d.(protoreflect.MessageDescriptor); ok {
 						reqDesc = md
 					}
 				}
 			}
-			if op.RspMessageFullName != "" {
-				if d, err := unifiedFiles.FindDescriptorByName(protoreflect.FullName(op.RspMessageFullName)); err == nil {
+			if lookupReg != nil && op.RspMessageFullName != "" {
+				if d, err := lookupReg.FindDescriptorByName(protoreflect.FullName(op.RspMessageFullName)); err == nil {
 					if md, ok := d.(protoreflect.MessageDescriptor); ok {
 						rspDesc = md
 					}
@@ -626,6 +773,9 @@ func (r *Registry) Reload() error {
 
 	r.compiled.Store(&CompiledRegistry{
 		Files:          unifiedFiles,
+		SchemaFiles:    schemaFiles,
+		FileClosures:   fileClosures,
+		RawFileProtos:  filesMap,
 		Operations:     opsMap,
 		ServiceAliases: serviceAliases,
 		ServiceIgnores: svcIgnoresMap,
@@ -765,10 +915,33 @@ func (r *Registry) CompileTrialPool(sNext []models.ProtoSchema, sNextOps map[uin
 	}
 
 	files, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles})
+	var (
+		schemaWhole   map[uint64]*protoregistry.Files
+		schemaPerFile map[uint64]map[string]*protoregistry.Files
+	)
 	if err != nil {
-		return &SchemaBrokenDependentsError{BrokenDependents: []BrokenDependentItemDTO{{
-			Reason: fmt.Sprintf("联合编译失败: %v", err),
-		}}}
+		// 全池合并失败时，按每个候选 Schema 自有文件的有向传递闭包独立校验，兼容无包枚举隔离但严拦截同闭包真冲突
+		schemaWhole = make(map[uint64]*protoregistry.Files, len(sNext))
+		schemaPerFile = make(map[uint64]map[string]*protoregistry.Files, len(sNext))
+		for _, s := range sNext {
+			ownNames := extractSchemaOwnFileNames(s)
+			whole, perFile, miss, cErr := buildClosureRegistryForFiles(ownNames, filesMap)
+			if cErr != nil {
+				return &SchemaBrokenDependentsError{BrokenDependents: []BrokenDependentItemDTO{{
+					SchemaID:      s.ID,
+					SchemaName:    s.Name,
+					Version:       s.Version,
+					MissingProtos: miss,
+					Reason:        fmt.Sprintf("联合编译失败: %v", cErr),
+				}}}
+			}
+			if whole != nil {
+				schemaWhole[s.ID] = whole
+			}
+			if len(perFile) > 0 {
+				schemaPerFile[s.ID] = perFile
+			}
+		}
 	}
 
 	// 校验全部方法请求/应答 Message 可解析
@@ -782,8 +955,32 @@ func (r *Registry) CompileTrialPool(sNext []models.ProtoSchema, sNextOps map[uin
 		}
 
 		for _, op := range ops {
+			lookupFiles := files
+			if lookupFiles == nil {
+				if pfMap := schemaPerFile[s.ID]; pfMap != nil && op.ProtoFile != "" {
+					lookupFiles = pfMap[op.ProtoFile]
+				}
+				if lookupFiles == nil {
+					lookupFiles = schemaWhole[s.ID]
+				}
+				if lookupFiles == nil && len(schemaPerFile[s.ID]) > 0 {
+					for _, pf := range schemaPerFile[s.ID] {
+						lookupFiles = pf
+						break
+					}
+				}
+			}
+			if lookupFiles == nil {
+				brokenResolutions = append(brokenResolutions, BrokenDependentItemDTO{
+					SchemaID:   s.ID,
+					SchemaName: s.Name,
+					Version:    s.Version,
+					Reason:     "无法构建有效的类型反射闭包",
+				})
+				break
+			}
 			if op.ReqMessageFullName != "" {
-				if d, err := files.FindDescriptorByName(protoreflect.FullName(op.ReqMessageFullName)); err != nil || d == nil {
+				if d, err := lookupFiles.FindDescriptorByName(protoreflect.FullName(op.ReqMessageFullName)); err != nil || d == nil {
 					brokenResolutions = append(brokenResolutions, BrokenDependentItemDTO{
 						SchemaID:   s.ID,
 						SchemaName: s.Name,
@@ -794,7 +991,7 @@ func (r *Registry) CompileTrialPool(sNext []models.ProtoSchema, sNextOps map[uin
 				}
 			}
 			if op.RspMessageFullName != "" {
-				if d, err := files.FindDescriptorByName(protoreflect.FullName(op.RspMessageFullName)); err != nil || d == nil {
+				if d, err := lookupFiles.FindDescriptorByName(protoreflect.FullName(op.RspMessageFullName)); err != nil || d == nil {
 					brokenResolutions = append(brokenResolutions, BrokenDependentItemDTO{
 						SchemaID:   s.ID,
 						SchemaName: s.Name,
@@ -977,7 +1174,14 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 			}}}
 		}
 		if _, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles}); err != nil {
-			return fmt.Errorf("静态构建描述集类型库失败: %w", err)
+			if len(protoFiles) > 1 {
+				if _, _, _, cErr := buildClosureRegistryForFiles(protoFiles, filesMap); cErr == nil {
+					err = nil
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("静态构建描述集类型库失败: %w", err)
+			}
 		}
 
 		// 同名新版本 DiffIgnorePaths 前向自动继承
@@ -1710,11 +1914,20 @@ func (r *Registry) GetOperationSchemaTree(opID uint64) (*OperationSchemaTreeDTO,
 	var files *protoregistry.Files
 	compiled := r.compiled.Load()
 
-	// 若该描述集正处于生效态，且已编译注册表非空，直接复用 CompiledRegistry.Files
-	if schema.IsActive && compiled != nil && compiled.Files != nil {
-		files = compiled.Files
-	} else {
-		// 对未生效历史/草稿包，合并当前生效池（及最新 BASE_LIB）构建临时闭包
+	// 若该描述集正处于生效态，优先按文件/Schema 闭包复用已编译注册表
+	if schema.IsActive && compiled != nil {
+		if op.ProtoFile != "" && compiled.FileClosures != nil {
+			files = compiled.FileClosures[op.ProtoFile]
+		}
+		if files == nil && compiled.SchemaFiles != nil {
+			files = compiled.SchemaFiles[schema.ID]
+		}
+		if files == nil {
+			files = compiled.Files
+		}
+	}
+	if files == nil {
+		// 对未生效历史/草稿包或尚未命中闭包的生效包，按 op.ProtoFile 有向依赖闭包优先构建反射类型库
 		filesMap := make(map[string]*descriptorpb.FileDescriptorProto)
 
 		// 1. 载入当前所有生效包
@@ -1745,7 +1958,7 @@ func (r *Registry) GetOperationSchemaTree(opID uint64) (*OperationSchemaTreeDTO,
 			}
 		}
 
-		// 3. 载入目标未生效 Schema 自有文件（覆盖同名）
+		// 3. 载入目标 Schema 自有文件（覆盖同名）
 		var targetFds descriptorpb.FileDescriptorSet
 		if err := proto.Unmarshal(schema.DescriptorBytes, &targetFds); err != nil {
 			return nil, fmt.Errorf("解析描述集失败: %w", err)
@@ -1754,16 +1967,25 @@ func (r *Registry) GetOperationSchemaTree(opID uint64) (*OperationSchemaTreeDTO,
 			filesMap[f.GetName()] = f
 		}
 
-		sortedFiles, _, err := topologicalSortFiles(filesMap)
-		if err != nil {
-			return nil, fmt.Errorf("临时构建依赖闭包拓扑排序失败: %w", err)
+		if op.ProtoFile != "" && filesMap[op.ProtoFile] != nil {
+			if closureSorted, _, cErr := collectDirectedClosureProtos([]string{op.ProtoFile}, filesMap); cErr == nil && len(closureSorted) > 0 {
+				if closureReg, rErr := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: closureSorted}); rErr == nil {
+					files = closureReg
+				}
+			}
 		}
+		if files == nil {
+			sortedFiles, _, err := topologicalSortFiles(filesMap)
+			if err != nil {
+				return nil, fmt.Errorf("临时构建依赖闭包拓扑排序失败: %w", err)
+			}
 
-		tempFiles, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles})
-		if err != nil {
-			return nil, fmt.Errorf("构建反射类型库失败: %w", err)
+			tempFiles, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles})
+			if err != nil {
+				return nil, fmt.Errorf("构建反射类型库失败: %w", err)
+			}
+			files = tempFiles
 		}
-		files = tempFiles
 	}
 
 	var opIgnores []string

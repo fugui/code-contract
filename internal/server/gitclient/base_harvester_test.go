@@ -289,3 +289,42 @@ message ShadowOpt { optional int32 x = 1; }
 		t.Fatalf("expected legitimate simulator/include/sw/ValidBase.proto harvested, got candidates=%+v", idx.Candidates)
 	}
 }
+
+func TestBaseHarvester_ChannelB_TwoLevelGroupRepoLayout(t *testing.T) {
+	ctx := context.Background()
+	tmpRoot := t.TempDir()
+
+	write := func(rel, body string) {
+		p := filepath.Join(tmpRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("LT-XY/ltcommon/pg/SharedHeader.proto", `syntax = "proto2";
+package sw.common;
+message SharedHeader { optional int32 seq = 1; }
+`)
+	write("LT-XY/ltcommon/testbench/ShadowHeader.proto", `syntax = "proto2";
+package sw.common;
+message ShadowHeader { optional int32 bad = 1; }
+`)
+
+	gov := DefaultGovernanceConfig()
+	idx, err := BuildSharedBaseMemoryIndex(ctx, nil, tmpRoot, &gov)
+	if err != nil {
+		t.Fatalf("BuildSharedBaseMemoryIndex failed: %v", err)
+	}
+
+	if len(idx.ByNormPath["SharedHeader.proto"]) == 0 && len(idx.ByBasename["SharedHeader.proto"]) == 0 {
+		t.Fatalf("expected two-level LT-XY/ltcommon/pg/SharedHeader.proto discovered by Channel B, got candidates=%+v", idx.Candidates)
+	}
+	for _, c := range idx.Candidates {
+		if strings.Contains(c.RelPath, "testbench") {
+			t.Fatalf("Channel B two-level scan must skip testbench, got %+v", c)
+		}
+	}
+}
