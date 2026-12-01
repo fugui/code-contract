@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { buildCleanDirTree, buildCleanSubsystemTree } from '../cleanTreeBuilder';
-import { GitSourcesWorkbenchPane } from '../GitSourcesWorkbenchPane';
+import { GitSourcesWorkbenchPane, resolveAutoRevealTarget } from '../GitSourcesWorkbenchPane';
 import type {
   GitRepoDTO,
   ProtoFileContentResponse,
@@ -254,5 +254,83 @@ describe('cleanTreeBuilder & GitSourcesWorkbenchPane readOnlyConsumer layout', (
     expect(html).not.toContain('pg-flatten-path-banner');
     expect(html).not.toContain('25 条/页');
     expect(html).not.toContain('锚点 #L1');
+  });
+
+  it('resolveAutoRevealTarget reveals once per file+repo and allows user to collapse afterward', () => {
+    const subsystemTree: ProtoFilesTreeResponse = {
+      view: 'subsystem',
+      total: 2,
+      summary_only: true,
+      groups: [
+        {
+          subsystem_slug: 'SBX-ASSET',
+          export_target_repo_dir: 'sandbox-account-svc',
+          git_repo_id: 41,
+          git_repo_name: 'sandbox-account-svc',
+          source_mode: 'PLATFORM_SHARED',
+          sync_strategy: 'LOCAL_CACHE_ONLY',
+          is_stale: false,
+          total_count: 1,
+          files: [],
+        },
+        {
+          subsystem_slug: '',
+          export_target_repo_dir: 'unassigned-svc',
+          git_repo_id: 42,
+          git_repo_name: 'unassigned-svc',
+          source_mode: 'PLATFORM_SHARED',
+          sync_strategy: 'LOCAL_CACHE_ONLY',
+          is_stale: false,
+          total_count: 1,
+          files: [makeFile({ id: 702, git_repo_id: 42, file_path: 'other.proto' })],
+        },
+      ],
+    };
+
+    // 1. 首次打开源码文件，未懒加载时返回目标且 needsLazyLoad = true
+    const firstReveal = resolveAutoRevealTarget(701, 41, subsystemTree, null, null);
+    expect(firstReveal).toEqual({
+      revealKey: '701:41',
+      subsystemSlug: 'SBX-ASSET',
+      repoId: 41,
+      needsLazyLoad: true,
+    });
+
+    // 正在加载同一仓库时不重复触发懒加载
+    const loadingReveal = resolveAutoRevealTarget(701, 41, subsystemTree, null, 41);
+    expect(loadingReveal?.needsLazyLoad).toBe(false);
+
+    // 文件列表已加载时 needsLazyLoad = false，且空 subsystem_slug 归入 _unassigned
+    const loadedReveal = resolveAutoRevealTarget(702, 42, subsystemTree, null, null);
+    expect(loadedReveal).toEqual({
+      revealKey: '702:42',
+      subsystemSlug: '_unassigned',
+      repoId: 42,
+      needsLazyLoad: false,
+    });
+
+    // 2. 相同 fileId:repoId 已定位过后，即便树刷新或用户手动收起子系统/仓库，也不再强制重新展开
+    expect(resolveAutoRevealTarget(701, 41, subsystemTree, '701:41', null)).toBeNull();
+
+    // 3. 切换到另一文件时重新触发一次定位
+    expect(resolveAutoRevealTarget(702, 42, subsystemTree, '701:41', null)).toEqual({
+      revealKey: '702:42',
+      subsystemSlug: '_unassigned',
+      repoId: 42,
+      needsLazyLoad: false,
+    });
+
+    // 4. treeData 为空、非 subsystem 视图或目标仓库未在分组中时返回 null（不提前消耗定位机会）
+    expect(resolveAutoRevealTarget(701, 41, null, null, null)).toBeNull();
+    expect(
+      resolveAutoRevealTarget(
+        701,
+        41,
+        { view: 'package', total: 0, groups: [] },
+        null,
+        null
+      )
+    ).toBeNull();
+    expect(resolveAutoRevealTarget(999, 999, subsystemTree, null, null)).toBeNull();
   });
 });

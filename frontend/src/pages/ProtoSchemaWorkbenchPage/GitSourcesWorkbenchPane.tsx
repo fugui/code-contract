@@ -160,6 +160,40 @@ function mergeSubsystemGroupFiles(
   return next;
 }
 
+export interface AutoRevealTarget {
+  revealKey: string;
+  subsystemSlug: string;
+  repoId: number;
+  needsLazyLoad: boolean;
+}
+
+export function resolveAutoRevealTarget(
+  fileId: number | undefined,
+  repoId: number | undefined,
+  treeData: ProtoFilesTreeResponse | null,
+  lastRevealedKey: string | null,
+  loadingRepoId: number | null
+): AutoRevealTarget | null {
+  if (!fileId || !repoId || !treeData || treeData.view !== 'subsystem') {
+    return null;
+  }
+  const revealKey = `${fileId}:${repoId}`;
+  if (lastRevealedKey === revealKey) {
+    return null;
+  }
+  const grp = treeData.groups.find((g) => g.git_repo_id === repoId);
+  if (!grp) {
+    return null;
+  }
+  return {
+    revealKey,
+    subsystemSlug: (grp.subsystem_slug || '').trim() || '_unassigned',
+    repoId,
+    needsLazyLoad:
+      grp.files.length === 0 && (grp.total_count ?? 0) > 0 && loadingRepoId !== repoId,
+  };
+}
+
 export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = ({
   isAdmin = false,
   readOnlyConsumer = false,
@@ -312,6 +346,11 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
   expandedPackagesRef.current = expandedPackages;
   const contentFileRef = useRef<ProtoFileDTO | null>(contentData?.file ?? null);
   contentFileRef.current = contentData?.file ?? null;
+  const urlFileIdRef = useRef<number | null>(urlFileId);
+  urlFileIdRef.current = urlFileId;
+  const loadingRepoIdRef = useRef<number | null>(loadingRepoId);
+  loadingRepoIdRef.current = loadingRepoId;
+  const autoRevealedFileKeyRef = useRef<string | null>(null);
 
   const selectedRepo = useMemo(
     () => gitRepos.find((r) => r.id === selectedRepoId) ?? null,
@@ -371,7 +410,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
       });
       const items = resp.items ?? [];
       setGitRepos(items);
-      if (items.length > 0 && !readOnlyConsumer && selectedRepoId === null && !urlFileId) {
+      if (items.length > 0 && !readOnlyConsumer && selectedRepoId === null && !urlFileIdRef.current) {
         setSelectedRepoId(items[0].id);
       }
     } catch (err) {
@@ -379,7 +418,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     } finally {
       setReposLoading(false);
     }
-  }, [readOnlyConsumer, subsystemFilter, selectedRepoId, urlFileId, toast]);
+  }, [readOnlyConsumer, subsystemFilter, selectedRepoId, toast]);
 
   const buildTreeQueryBase = useCallback(
     (mode: TreeViewMode) => ({
@@ -405,7 +444,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
         setTreeData((prev) => mergeSubsystemGroupFiles(prev, resp, true));
         if (resp.view === 'subsystem') {
           const grp = resp.groups.find((g) => g.git_repo_id === repoId);
-          if (grp && grp.files.length > 0 && !selectedFileIdRef.current && !urlFileId) {
+          if (grp && grp.files.length > 0 && !selectedFileIdRef.current && !urlFileIdRef.current) {
             setSelectedFileId(grp.files[0].id);
           }
         }
@@ -415,7 +454,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
         setLoadingRepoId((prev) => (prev === repoId ? null : prev));
       }
     },
-    [buildTreeQueryBase, urlFileId, toast]
+    [buildTreeQueryBase, toast]
   );
 
   const expandPackageFiles = useCallback(
@@ -430,7 +469,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
         setTreeData((prev) => mergeSubsystemGroupFiles(prev, resp, true));
         if (resp.view === 'package') {
           const grp = resp.groups.find((g) => g.package_name === pkgName);
-          if (grp && grp.files.length > 0 && !selectedFileIdRef.current && !urlFileId) {
+          if (grp && grp.files.length > 0 && !selectedFileIdRef.current && !urlFileIdRef.current) {
             setSelectedFileId(grp.files[0].id);
           }
         }
@@ -440,7 +479,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
         setLoadingPackage((prev) => (prev === pkgName ? null : prev));
       }
     },
-    [buildTreeQueryBase, urlFileId, toast]
+    [buildTreeQueryBase, toast]
   );
 
   const loadTreeSummary = useCallback(
@@ -468,7 +507,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
             }
             setExpandedSubsystems(nextSubs);
             setExpandedRepoIds(nextRepos);
-            if (!selectedFileIdRef.current && !urlFileId && firstFile) {
+            if (!selectedFileIdRef.current && !urlFileIdRef.current && firstFile) {
               setSelectedFileId(firstFile.id);
             }
             return;
@@ -513,7 +552,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
               } else if (
                 targetGrp.files.length > 0 &&
                 !selectedFileIdRef.current &&
-                !urlFileId
+                !urlFileIdRef.current
               ) {
                 setSelectedFileId(targetGrp.files[0].id);
               }
@@ -533,7 +572,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
               }
             }
             setExpandedPackages(nextPkgs);
-            if (!selectedFileIdRef.current && !urlFileId && firstFile) {
+            if (!selectedFileIdRef.current && !urlFileIdRef.current && firstFile) {
               setSelectedFileId(firstFile.id);
             }
             return;
@@ -568,7 +607,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
               } else if (
                 targetPkg.files.length > 0 &&
                 !selectedFileIdRef.current &&
-                !urlFileId
+                !urlFileIdRef.current
               ) {
                 setSelectedFileId(targetPkg.files[0].id);
               }
@@ -584,7 +623,6 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     [
       searchText,
       buildTreeQueryBase,
-      urlFileId,
       urlRepoId,
       initialSelectedRepoId,
       expandRepoFiles,
@@ -648,30 +686,33 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     void loadFileDetail(selectedFileId, selectedVersion);
   }, [selectedFileId, selectedVersion, loadFileDetail]);
 
-  // 深链进入时，若选中文件所属仓库尚未在树中展开，自动定位展开并懒加载
+  // 深链进入或首次加载文件时，若选中文件所属仓库尚未定位过，自动定位展开并按需懒加载（仅定位一次，允许用户后续手动收起）
   useEffect(() => {
-    const repoId = contentData?.file?.git_repo_id;
-    if (!repoId || !treeData || treeData.view !== 'subsystem') return;
-    const grp = treeData.groups.find((g) => g.git_repo_id === repoId);
-    if (!grp) return;
-    const slug = (grp.subsystem_slug || '').trim() || '_unassigned';
-    if (!expandedSubsystems.has(slug)) {
-      setExpandedSubsystems((prev) => new Set(prev).add(slug));
+    const target = resolveAutoRevealTarget(
+      contentData?.file?.id,
+      contentData?.file?.git_repo_id,
+      treeData,
+      autoRevealedFileKeyRef.current,
+      loadingRepoIdRef.current
+    );
+    if (!target) return;
+    autoRevealedFileKeyRef.current = target.revealKey;
+    setExpandedSubsystems((prev) => {
+      if (prev.has(target.subsystemSlug)) return prev;
+      const next = new Set(prev);
+      next.add(target.subsystemSlug);
+      return next;
+    });
+    setExpandedRepoIds((prev) => {
+      if (prev.has(target.repoId)) return prev;
+      const next = new Set(prev);
+      next.add(target.repoId);
+      return next;
+    });
+    if (target.needsLazyLoad) {
+      void expandRepoFiles(target.repoId);
     }
-    if (!expandedRepoIds.has(repoId)) {
-      setExpandedRepoIds((prev) => new Set(prev).add(repoId));
-    }
-    if (grp.files.length === 0 && (grp.total_count ?? 0) > 0 && loadingRepoId !== repoId) {
-      void expandRepoFiles(repoId);
-    }
-  }, [
-    contentData?.file?.git_repo_id,
-    treeData,
-    expandedSubsystems,
-    expandedRepoIds,
-    loadingRepoId,
-    expandRepoFiles,
-  ]);
+  }, [contentData?.file?.id, contentData?.file?.git_repo_id, treeData, expandRepoFiles]);
 
   useEffect(() => {
     if (viewMode !== 'diff' || !selectedFileId || fromVersion <= 0 || toVersion <= 0) {
@@ -1278,9 +1319,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
 
                       {subOpen &&
                         sub.repos.map((repoNode) => {
-                          const repoOpen =
-                            expandedRepoIds.has(repoNode.repoId) ||
-                            (repoNode.filesLoaded && treeData?.summary_only === false);
+                          const repoOpen = expandedRepoIds.has(repoNode.repoId);
                           const isRepoLoading = loadingRepoId === repoNode.repoId;
                           return (
                             <div key={repoNode.key} className="pgit-tree-branch">
@@ -1326,9 +1365,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
               <div className="pdoc-empty">当前条件下暂无匹配的 Proto 包分组。</div>
             ) : (
               treeData.groups.map((grp) => {
-                const pkgOpen =
-                  expandedPackages.has(grp.package_name) ||
-                  (grp.files.length > 0 && !treeData.summary_only);
+                const pkgOpen = expandedPackages.has(grp.package_name);
                 const countBadge = grp.total_count ?? grp.files.length;
                 const isPkgLoading = loadingPackage === grp.package_name;
                 return (
