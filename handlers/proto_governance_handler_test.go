@@ -70,7 +70,7 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 	})
 
 	platAlpha := commonModels.Repository{
-		DepartmentID: dep.ID,
+		DepartmentID: &dep.ID,
 		Name:         "repo-alpha",
 		URL:          bareAlpha,
 		HTTPURL:      bareAlpha,
@@ -80,7 +80,7 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 		IsActive:     true,
 	}
 	platBeta := commonModels.Repository{
-		DepartmentID: dep.ID,
+		DepartmentID: &dep.ID,
 		Name:         "repo-beta",
 		URL:          bareBeta,
 		HTTPURL:      bareBeta,

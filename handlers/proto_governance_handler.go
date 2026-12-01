@@ -545,8 +545,12 @@ func UpdateGitRepoGovernanceHandler(c *gin.Context) {
 		var p models.Repository
 		if err := models.DB.Preload("Department").Preload("Owner").First(&p, repo.PlatformRepoID).Error; err == nil {
 			afterDTO.ServiceGroup = p.ServiceGroup
-			afterDTO.DepartmentID = p.DepartmentID
-			afterDTO.DepartmentName = p.Department.Name
+			if p.DepartmentID != nil {
+				afterDTO.DepartmentID = *p.DepartmentID
+			}
+			if p.Department != nil {
+				afterDTO.DepartmentName = p.Department.Name
+			}
 			afterDTO.OwnerID = p.OwnerID
 			afterDTO.OwnerName = p.Owner.Username
 			afterDTO.IsPlatformActive = p.IsActive

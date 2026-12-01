@@ -66,32 +66,9 @@ func BusinessTableNames() []string {
 	}
 }
 
-// InitDB 连接 PostgreSQL 数据库并执行表结构迁移与种子数据初始化
-func InitDB() error {
-	db, err := gormdb.Connect(config.AppConfig.Database, gormdb.Options{
-		ServiceName: config.ServiceName,
-	})
-	if err != nil {
-		return fmt.Errorf("连接数据库失败: %w", err)
-	}
-	return SetupWithDB(db)
-}
-
-// SetupWithDB 使用外部注入的 *gorm.DB 完成迁移与默认种子初始化（便于单元测试复用）
-func SetupWithDB(db *gorm.DB) error {
-	DB = db
-
-	// 0. ADR-26 (r4): AutoMigrate 收口 platform_repo_id NOT NULL 前先归并存量手工仓并归档孤儿记录
-	if err := PreMigrateADR26R4Orphans(DB); err != nil {
-		return fmt.Errorf("预迁移存量 Git 仓库失败: %w", err)
-	}
-
-	// 1. 自动迁移标准实体表（核心 contract_* 表 + 平台公共审计/用户表，ADR-14 ~ ADR-27）
-	if err := DB.AutoMigrate(
-		&Department{},
-		&User{},
-		&Repository{},
-		&SysAuditLog{},
+// OwnModels 返回 code-contract 自有业务模型（严禁在生产启动时迁移 Department/User/Repository/SysAuditLog 等共享表）。
+func OwnModels() []interface{} {
+	return []interface{}{
 		&ModuleSetting{},
 		&Subsystem{},
 		&FunctionalGroup{},
@@ -136,7 +113,49 @@ func SetupWithDB(db *gorm.DB) error {
 		&DependencyDecision{},
 		&AttributionJob{},
 		&MigBackup{},
-	); err != nil {
+	}
+}
+
+// SharedModels 返回平台共享模型（仅用于单测隔离库及独立 seed 工具，严禁用于生产启动 AutoMigrate）。
+func SharedModels() []interface{} {
+	return []interface{}{
+		&Department{},
+		&User{},
+		&Repository{},
+		&SysAuditLog{},
+	}
+}
+
+// InitDB 连接 PostgreSQL 数据库并执行自有表结构迁移与种子数据初始化
+func InitDB() error {
+	db, err := gormdb.Connect(config.AppConfig.Database, gormdb.Options{
+		ServiceName: config.ServiceName,
+	})
+	if err != nil {
+		return fmt.Errorf("连接数据库失败: %w", err)
+	}
+	return setupWithDB(db, false)
+}
+
+// SetupWithDB 使用外部注入的 *gorm.DB 完成全量表迁移与默认种子初始化（仅供单元测试与种子脚本复用）
+func SetupWithDB(db *gorm.DB) error {
+	return setupWithDB(db, true)
+}
+
+func setupWithDB(db *gorm.DB, migrateShared bool) error {
+	DB = db
+
+	// 0. ADR-26 (r4): AutoMigrate 收口 platform_repo_id NOT NULL 前先归并存量手工仓并归档孤儿记录
+	if err := PreMigrateADR26R4Orphans(DB); err != nil {
+		return fmt.Errorf("预迁移存量 Git 仓库失败: %w", err)
+	}
+
+	// 1. 自动迁移表结构（生产环境仅迁移自有 contract_* 表，共享表由 code-bench 唯一归口管理）
+	modelsToMigrate := OwnModels()
+	if migrateShared {
+		modelsToMigrate = append(SharedModels(), modelsToMigrate...)
+	}
+	if err := DB.AutoMigrate(modelsToMigrate...); err != nil {
 		return fmt.Errorf("迁移数据表结构失败: %w", err)
 	}
 
@@ -529,9 +548,11 @@ END $$;
 		return fmt.Errorf("创建外键完整性约束失败: %w", err)
 	}
 
-	// 5. 确保独立运行模式下至少存在一个默认管理员账号
-	if err := commonAuth.EnsureSeedAdmin(DB, config.AdminRole); err != nil {
-		log.Printf("[%s] 提示: 初始化默认管理员账号未完成: %v", config.ServiceName, err)
+	// 5. 确保独立运行模式下至少存在一个默认管理员账号（生产不迁移共享 users 表时若存在则检查）
+	if DB.Migrator().HasTable(&User{}) {
+		if err := commonAuth.EnsureSeedAdmin(DB, config.AdminRole); err != nil {
+			log.Printf("[%s] 提示: 初始化默认管理员账号未完成: %v", config.ServiceName, err)
+		}
 	}
 
 	// 6. 初始化治理参数种子数据

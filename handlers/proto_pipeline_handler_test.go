@@ -101,7 +101,7 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 	})
 
 	platRepo1 := commonModels.Repository{
-		DepartmentID: dep.ID,
+		DepartmentID: &dep.ID,
 		Name:         "order-core-svc",
 		URL:          barePlat,
 		HTTPURL:      barePlat,
@@ -111,7 +111,7 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 		IsActive:     true,
 	}
 	platRepo2 := commonModels.Repository{
-		DepartmentID: dep.ID,
+		DepartmentID: &dep.ID,
 		Name:         "legacy-common-copy",
 		URL:          bareConflict,
 		HTTPURL:      bareConflict,
@@ -498,9 +498,9 @@ func TestProtoFilesTree_LazySummaryAndExpand(t *testing.T) {
 		"pg/hidden/c.proto": "syntax = \"proto3\";\npackage acme.hidden.v1;\nmessage HiddenC { string id = 1; }\n",
 	})
 
-	p1 := commonModels.Repository{DepartmentID: dep.ID, Name: "lazy-order", URL: bare1, OwnerID: adminUser.ID, Branch: "main", ServiceGroup: "trade", IsActive: true}
-	p2 := commonModels.Repository{DepartmentID: dep.ID, Name: "lazy-pay", URL: bare2, OwnerID: adminUser.ID, Branch: "main", ServiceGroup: "finance", IsActive: true}
-	p3 := commonModels.Repository{DepartmentID: dep.ID, Name: "lazy-hidden", URL: bareExcluded, OwnerID: adminUser.ID, Branch: "main", ServiceGroup: "hidden-sub", IsActive: true}
+	p1 := commonModels.Repository{DepartmentID: &dep.ID, Name: "lazy-order", URL: bare1, OwnerID: adminUser.ID, Branch: "main", ServiceGroup: "trade", IsActive: true}
+	p2 := commonModels.Repository{DepartmentID: &dep.ID, Name: "lazy-pay", URL: bare2, OwnerID: adminUser.ID, Branch: "main", ServiceGroup: "finance", IsActive: true}
+	p3 := commonModels.Repository{DepartmentID: &dep.ID, Name: "lazy-hidden", URL: bareExcluded, OwnerID: adminUser.ID, Branch: "main", ServiceGroup: "hidden-sub", IsActive: true}
 	_ = db.Create(&p1).Error
 	_ = db.Create(&p2).Error
 	_ = db.Create(&p3).Error

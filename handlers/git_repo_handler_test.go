@@ -253,7 +253,7 @@ service OrderService {
 	}
 	repoURL := gitSrv.URL + "/dophi/contracts.git"
 	platRepo := commonModels.Repository{
-		DepartmentID: dep.ID,
+		DepartmentID: &dep.ID,
 		Name:         "dophi-monorepo",
 		URL:          repoURL,
 		HTTPURL:      repoURL,
@@ -639,7 +639,7 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 		t.Fatalf("创建部门失败: %v", err)
 	}
 	platQ := commonModels.Repository{
-		DepartmentID: dep.ID,
+		DepartmentID: &dep.ID,
 		Name:         "repo-with-quarantine",
 		URL:          "http://127.0.0.1/repo-q.git",
 		OwnerID:      viewerUser.ID,
@@ -647,7 +647,7 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 		IsActive:     true,
 	}
 	platClean := commonModels.Repository{
-		DepartmentID: dep.ID,
+		DepartmentID: &dep.ID,
 		Name:         "repo-all-clean",
 		URL:          "http://127.0.0.1/repo-clean.git",
 		OwnerID:      viewerUser.ID,

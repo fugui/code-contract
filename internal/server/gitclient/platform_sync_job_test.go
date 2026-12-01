@@ -114,7 +114,7 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 			group = "group-no-pg"
 		}
 		plats = append(plats, commonModels.Repository{
-			DepartmentID: dep.ID,
+			DepartmentID: &dep.ID,
 			Name:         fmt.Sprintf("scale-repo-%03d", i),
 			URL:          repoURL,
 			HTTPURL:      repoURL,

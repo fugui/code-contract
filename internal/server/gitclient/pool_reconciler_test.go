@@ -429,7 +429,7 @@ service TrackService {
 	}
 	platRepo := commonModels.Repository{
 		ID:           uint(repo.PlatformRepoID),
-		DepartmentID: dep.ID,
+		DepartmentID: &dep.ID,
 		Name:         repo.Name,
 		URL:          repo.RepoURL,
 		HTTPURL:      repo.RepoURL,

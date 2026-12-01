@@ -670,8 +670,12 @@ func ListGitRepos(c *gin.Context) {
 		dto := toGitRepoResponseDTO(repo, bundlesByRepo[repo.ID])
 		if p, ok := platByID[repo.PlatformRepoID]; ok {
 			dto.ServiceGroup = p.ServiceGroup
-			dto.DepartmentID = p.DepartmentID
-			dto.DepartmentName = p.Department.Name
+			if p.DepartmentID != nil {
+				dto.DepartmentID = *p.DepartmentID
+			}
+			if p.Department != nil {
+				dto.DepartmentName = p.Department.Name
+			}
 			dto.OwnerID = p.OwnerID
 			dto.OwnerName = p.Owner.Username
 			dto.IsPlatformActive = p.IsActive

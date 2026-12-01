@@ -66,7 +66,7 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, _ S
 		findErr := db.WithContext(ctx).Where("name = ?", fx.Name).First(&existing).Error
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			rec := models.Repository{
-				DepartmentID: dept.ID,
+				DepartmentID: &dept.ID,
 				Name:         fx.Name,
 				URL:          fx.RepoURL(),
 				HTTPURL:      fx.RepoURL(),
