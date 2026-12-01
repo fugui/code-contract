@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	depttree "code-common/backend/depttree"
 	"code-common/backend/gitsync"
 	"code-contract/config"
 	"code-contract/models"
@@ -276,7 +277,11 @@ func RunSyncAllJob(
 	switch scope {
 	case models.SyncJobScopeDepartment:
 		if req.DepartmentID > 0 {
-			q = q.Where("r.department_id = ?", req.DepartmentID)
+			if subtreeIDs, err := depttree.ResolveSubtreeIDs(db, uint(req.DepartmentID)); err == nil && len(subtreeIDs) > 0 {
+				q = q.Where("r.department_id IN ?", subtreeIDs)
+			} else {
+				q = q.Where("r.department_id = ?", req.DepartmentID)
+			}
 		}
 	case models.SyncJobScopeServiceGroup:
 		if sg := strings.TrimSpace(req.ServiceGroup); sg != "" {

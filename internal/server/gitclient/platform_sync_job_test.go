@@ -260,3 +260,67 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 		t.Fatalf("expected selected FETCH_MISSING job to recover 1 HAS_PROTO repo, got %+v", job3)
 	}
 }
+
+func TestRunSyncAllJob_DepartmentSubtreeExpansion(t *testing.T) {
+	db, reg := setupGitClientTestDB(t)
+	ctx := context.Background()
+
+	oldCfg := config.AppConfig
+	config.AppConfig.Storage.CodesDir = filepath.Join(t.TempDir(), "codes")
+	config.AppConfig.Storage.ProtosDir = filepath.Join(t.TempDir(), "protos")
+	config.AppConfig.Storage.SharedWriteEnabled = false
+	config.AppConfig.ProtoCollect.SyncConcurrency = 2
+	defer func() { config.AppConfig = oldCfg }()
+
+	root := commonModels.Department{Name: "平台部门", Level: 0}
+	if err := db.Create(&root).Error; err != nil {
+		t.Fatalf("create root dept: %v", err)
+	}
+	root.IDPath = fmt.Sprintf("/%d/", root.ID)
+	root.DeptPath = "平台部门"
+	_ = db.Save(&root).Error
+
+	child := commonModels.Department{Name: "架构子组", ParentID: &root.ID, Level: 1}
+	if err := db.Create(&child).Error; err != nil {
+		t.Fatalf("create child dept: %v", err)
+	}
+	child.IDPath = fmt.Sprintf("/%d/%d/", root.ID, child.ID)
+	child.DeptPath = "平台部门/架构子组"
+	_ = db.Save(&child).Error
+
+	other := commonModels.Department{Name: "业务部门", Level: 0}
+	if err := db.Create(&other).Error; err != nil {
+		t.Fatalf("create other dept: %v", err)
+	}
+	other.IDPath = fmt.Sprintf("/%d/", other.ID)
+	other.DeptPath = "业务部门"
+	_ = db.Save(&other).Error
+
+	owner := commonModels.User{Username: "sub_owner", Name: "sub_owner", Email: "sub_owner@example.com", Password: "x"}
+	if err := db.Create(&owner).Error; err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+
+	rChild := commonModels.Repository{DepartmentID: &child.ID, Name: "child-repo", URL: "http://127.0.0.1:1/child.git", HTTPURL: "http://127.0.0.1:1/child.git", OwnerID: owner.ID, Branch: "main", ServiceGroup: "g", IsActive: true}
+	rOther := commonModels.Repository{DepartmentID: &other.ID, Name: "other-repo", URL: "http://127.0.0.1:1/other.git", HTTPURL: "http://127.0.0.1:1/other.git", OwnerID: owner.ID, Branch: "main", ServiceGroup: "g", IsActive: true}
+	if err := db.Create(&rChild).Error; err != nil {
+		t.Fatalf("create child repo: %v", err)
+	}
+	if err := db.Create(&rOther).Error; err != nil {
+		t.Fatalf("create other repo: %v", err)
+	}
+
+	sched := NewSyncScheduler(db, reg, nil, &config.AppConfig)
+	job, err := RunSyncAllJob(ctx, db, sched, &config.AppConfig, SyncAllRequest{
+		Scope:        models.SyncJobScopeDepartment,
+		DepartmentID: uint64(root.ID),
+		CachePolicy:  models.SyncCachePolicyCacheOnly,
+		WaitSync:     true,
+	})
+	if err != nil {
+		t.Fatalf("RunSyncAllJob subtree failed: %v", err)
+	}
+	if job.TotalRepos != 1 {
+		t.Fatalf("expected 1 child-dept repo matched under root dept %d, got total_repos=%d", root.ID, job.TotalRepos)
+	}
+}

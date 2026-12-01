@@ -71,6 +71,7 @@ type GitRepoResponseDTO struct {
 	ServiceGroup          string              `json:"service_group"`
 	DepartmentID          uint                `json:"department_id"`
 	DepartmentName        string              `json:"department_name"`
+	DeptPath              string              `json:"dept_path,omitempty"`
 	OwnerID               uint                `json:"owner_id"`
 	OwnerName             string              `json:"owner_name"`
 	IsPlatformActive      bool                `json:"is_platform_active"`
@@ -675,6 +676,11 @@ func ListGitRepos(c *gin.Context) {
 			}
 			if p.Department != nil {
 				dto.DepartmentName = p.Department.Name
+				if p.Department.DeptPath != "" {
+					dto.DeptPath = p.Department.DeptPath
+				} else {
+					dto.DeptPath = p.Department.Name
+				}
 			}
 			dto.OwnerID = p.OwnerID
 			dto.OwnerName = p.Owner.Username
