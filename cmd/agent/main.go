@@ -12,15 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	commonVersion "code-common/backend/version"
 	"code-contract/internal/agent/server"
 	"code-contract/pkg/ebpf"
-	"code-contract/pkg/version"
-)
-
-var (
-	Version   = version.Version
-	CommitID  = version.CommitID
-	BuildTime = version.BuildTime
 )
 
 // DefaultAllowIPs 默认受信任主控 IP 白名单（支持环回联调及现网主控服务器 10.1.64.178 直连挂载）
@@ -62,7 +56,7 @@ func parseAllowIPs(raw string) []string {
 // runDoctorCheck 执行宿主机环境与 eBPF 内核特权就绪诊断
 func runDoctorCheck(procRoot string) int {
 	fmt.Println("================================================================================")
-	fmt.Printf("   code-contract-agent 运行环境与内核特权就绪诊断 (Doctor) - %s\n", version.Full())
+	fmt.Printf("   code-contract-agent 运行环境与内核特权就绪诊断 (Doctor) - %s\n", commonVersion.Full())
 	fmt.Println("================================================================================")
 
 	hasErrors := false
@@ -155,19 +149,8 @@ func main() {
 	)
 	flag.Parse()
 
-	// 保证向后兼容，双向同步版本元数据
-	if Version != "1.0.0" && Version != version.Version {
-		version.Version = Version
-	}
-	if CommitID != "unknown" && CommitID != version.CommitID {
-		version.CommitID = CommitID
-	}
-	if BuildTime != "unknown" && BuildTime != version.BuildTime {
-		version.BuildTime = BuildTime
-	}
-
 	if *showVersion {
-		fmt.Printf("code-contract-agent %s\n", version.Full())
+		commonVersion.PrintCLI("code-contract-agent")
 		os.Exit(0)
 	}
 
@@ -192,7 +175,7 @@ func main() {
 		ClaimCode:             *claimCode,
 		ClaimCodeFile:         *claimFile,
 		MaxSessionBufferBytes: *maxBufferMB * 1024 * 1024,
-		AgentVersion:          version.Short(),
+		AgentVersion:          commonVersion.Short(),
 		ProcRoot:              *procRoot,
 		CSGAddrs:              csgAddrs,
 		CSGMonitorAddr:        strings.TrimSpace(*csgMonitorAddr),
@@ -204,7 +187,7 @@ func main() {
 		log.Fatalf("初始化 code-contract-agent 失败: %v", err)
 	}
 
-	log.Printf("[Agent] 启动 code-contract-agent 版本: %s", version.Full())
+	log.Printf("[Agent] 启动 code-contract-agent 版本: %s", commonVersion.Full())
 	log.Printf("[Agent] 监听地址: %s, 白名单: %v", *listenAddr, allowIPs)
 	log.Printf("[Agent] 认领码 (ClaimCode): %s", srv.ClaimCode())
 	log.Printf("[Agent] 实例 BootID: %s", srv.BootID())

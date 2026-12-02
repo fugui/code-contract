@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
 	"log"
 	"os"
 	"time"
 
 	commonAudit "code-common/backend/audit"
 	commonServer "code-common/backend/server"
+	commonVersion "code-common/backend/version"
 	contract "code-contract"
 	"code-contract/config"
 	"code-contract/handlers"
@@ -19,15 +19,8 @@ import (
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/notify"
 	"code-contract/models"
-	"code-contract/pkg/version"
 
 	"github.com/gin-gonic/gin"
-)
-
-var (
-	Version   = version.Version
-	CommitID  = version.CommitID
-	BuildTime = version.BuildTime
 )
 
 // securityHeadersMiddleware 为响应统一补充浏览器安全防御头 (CSP, Nosniff, Frame-Options)
@@ -51,25 +44,13 @@ func main() {
 	showVersion := flag.Bool("version", false, "显示版本信息并退出")
 	flag.Parse()
 
-	// 保证向后兼容，双向同步版本元数据
-	if Version != "dev" && Version != version.Version {
-		version.Version = Version
-	}
-	if CommitID != "unknown" && CommitID != version.CommitID {
-		version.CommitID = CommitID
-	}
-	if BuildTime != "unknown" && BuildTime != version.BuildTime {
-		version.BuildTime = BuildTime
-	}
-
 	if *showVersion {
-		fmt.Printf("%s %s\n", config.ServiceName, version.Full())
+		commonVersion.PrintCLI(config.ServiceName)
 		os.Exit(0)
 	}
 
-	handlers.AppVersion = version.Short()
-	log.Printf("[%s] 启动微前端业务子服务 版本: %s",
-		config.ServiceName, version.Full())
+	handlers.AppVersion = commonVersion.Short()
+	commonVersion.LogStartup(config.ServiceName, "启动微前端业务子服务")
 
 	// 1. 加载配置
 	if err := config.LoadConfig(*configPath); err != nil {
