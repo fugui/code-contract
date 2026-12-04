@@ -10,6 +10,7 @@ import (
 	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
+	"code-contract/internal/server/protodoc"
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"github.com/gin-gonic/gin"
@@ -101,6 +102,7 @@ func ClaimArchServices(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	NotifyAttributionJobWorker()
 
 	commonAudit.SetAuditContext(
@@ -182,6 +184,7 @@ func SplitMultiImplServices(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	NotifyAttributionJobWorker()
 
 	contractID := uint64(0)
@@ -237,6 +240,7 @@ func UnclaimArchService(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 
 	commonAudit.SetAuditContext(
 		c,

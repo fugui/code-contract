@@ -17,6 +17,7 @@ import (
 	"code-contract/config"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/gitclient"
+	"code-contract/internal/server/protodoc"
 	"code-contract/internal/server/security"
 	"code-contract/models"
 
@@ -799,6 +800,7 @@ func UpdateGitRepo(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	protodoc.InvalidateDocCache(models.DB)
 
 	if !repo.SyncEnabled {
 		gitclient.NewProtoTreeManager(config.AppConfig.Storage.GetProtosDir()).RemoveRepoTree(gitclient.TreeKindClean, repo.ID)
@@ -984,6 +986,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	protodoc.InvalidateDocCache(models.DB)
 
 	afterDTO := toGitProtoBundleDTO(existing)
 	recordAudit(c, "contract_git:upsert_bundle", commonModels.AuditLevelP2,
@@ -1049,6 +1052,7 @@ func DeleteGitRepoBundle(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": txErr.Error()})
 		return
 	}
+	protodoc.InvalidateDocCache(models.DB)
 
 	recordAudit(c, "contract_git:upsert_bundle", commonModels.AuditLevelP2,
 		fmt.Sprintf("删除 Monorepo Bundle [%s -> %s]（已入池 Schema 已保留归档）", existing.BundleName, existing.TargetSchemaName),

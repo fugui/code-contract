@@ -274,6 +274,7 @@ type DocTreeQuery struct {
 	Category          string
 	SchemaID          *uint64
 	IncludeDeprecated bool
+	ExcludeMethods    bool
 	Search            string
 }
 

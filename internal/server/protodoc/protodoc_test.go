@@ -795,3 +795,166 @@ func TestBuildDocTree_GitRepoSubsystemFallbackAndOrdering(t *testing.T) {
 		t.Fatalf("按仓库子系统名搜索应命中 sandbox-domain，实际=%+v", searchTree.Items)
 	}
 }
+
+func TestBuildDocTree_ExcludeMethodsConsistency(t *testing.T) {
+	db := setupIsolatedProtoDocDB(t)
+
+	src := `syntax = "proto3";
+package demo.perf.v1;
+
+message PingReq { string msg = 1; }
+message PingRsp { string reply = 1; }
+
+service PerfService {
+  rpc Ping(PingReq) returns (PingRsp);
+  rpc LegacyPing(PingReq) returns (PingRsp) {
+    option deprecated = true;
+  }
+}
+`
+	sc, _ := compileTestProtoSchema(t, "perf-suite", map[string]string{"perf.proto": src})
+	sc.ID = 0
+	if err := db.Create(sc).Error; err != nil {
+		t.Fatalf("创建 Schema 失败: %v", err)
+	}
+	if _, err := protodoc.RebuildForSchema(db, sc); err != nil {
+		t.Fatalf("RebuildForSchema 失败: %v", err)
+	}
+
+	for _, incDep := range []bool{true, false} {
+		fullTree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{
+			IncludeDeprecated: incDep,
+			ExcludeMethods:    false,
+		})
+		if err != nil {
+			t.Fatalf("BuildDocTree(ExcludeMethods=false, incDep=%v) 失败: %v", incDep, err)
+		}
+		liteTree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{
+			IncludeDeprecated: incDep,
+			ExcludeMethods:    true,
+		})
+		if err != nil {
+			t.Fatalf("BuildDocTree(ExcludeMethods=true, incDep=%v) 失败: %v", incDep, err)
+		}
+
+		if liteTree.TotalServices != fullTree.TotalServices ||
+			liteTree.TotalMethods != fullTree.TotalMethods ||
+			liteTree.DeprecatedCount != fullTree.DeprecatedCount {
+			t.Fatalf("incDep=%v 聚合计数不一致: lite=%+v, full=%+v", incDep, liteTree, fullTree)
+		}
+		svcNode := liteTree.Items[0].Children[0].Children[0].Children[0]
+		if svcNode.NodeType != "SERVICE" || len(svcNode.Children) != 0 {
+			t.Fatalf("ExcludeMethods=true 时 SERVICE 节点不应包含 METHOD 子节点: %+v", svcNode)
+		}
+		fullSvcNode := fullTree.Items[0].Children[0].Children[0].Children[0]
+		if svcNode.MethodCount != fullSvcNode.MethodCount || svcNode.DeprecatedCount != fullSvcNode.DeprecatedCount {
+			t.Fatalf("incDep=%v SERVICE 节点计数不一致: lite=%+v, full=%+v", incDep, svcNode, fullSvcNode)
+		}
+	}
+}
+
+func TestDocTreeCache_HitInvalidationAndDBIsolation(t *testing.T) {
+	db1 := setupIsolatedProtoDocDB(t)
+	db2 := setupIsolatedProtoDocDB(t)
+
+	src1 := `syntax = "proto3";
+package demo.cache.v1;
+message Req { string id = 1; }
+message Rsp { bool ok = 1; }
+service CacheAlphaService { rpc Get(Req) returns (Rsp); }
+`
+	sc1, _ := compileTestProtoSchema(t, "cache-alpha", map[string]string{"alpha.proto": src1})
+	sc1.ID = 0
+	if err := db1.Create(sc1).Error; err != nil {
+		t.Fatalf("创建 sc1 失败: %v", err)
+	}
+	if _, err := protodoc.RebuildForSchema(db1, sc1); err != nil {
+		t.Fatalf("RebuildForSchema sc1 失败: %v", err)
+	}
+
+	q := protodoc.DocTreeQuery{IncludeDeprecated: true, ExcludeMethods: true}
+	entry1, err := protodoc.GetCachedDocTree(db1, q)
+	if err != nil {
+		t.Fatalf("首次 GetCachedDocTree 失败: %v", err)
+	}
+	entry2, err := protodoc.GetCachedDocTree(db1, q)
+	if err != nil {
+		t.Fatalf("二次 GetCachedDocTree 失败: %v", err)
+	}
+	if entry1 != entry2 || entry1.ETag == "" {
+		t.Fatalf("预期缓存命中返回同一快照指针与非空 ETag")
+	}
+
+	// 另一个隔离库应返回独立空树，不得串用 db1 缓存
+	otherEntry, err := protodoc.GetCachedDocTree(db2, q)
+	if err != nil {
+		t.Fatalf("db2 GetCachedDocTree 失败: %v", err)
+	}
+	if otherEntry.Response.TotalServices != 0 || otherEntry.ETag == entry1.ETag {
+		t.Fatalf("隔离库缓存发生串扰: other=%+v", otherEntry.Response)
+	}
+
+	// 修改 db1 数据并重建符号，应自动失效并刷新 ETag
+	src1Updated := `syntax = "proto3";
+package demo.cache.v1;
+message Req { string id = 1; }
+message Rsp { bool ok = 1; }
+service CacheAlphaService {
+  rpc Get(Req) returns (Rsp);
+  rpc List(Req) returns (Rsp);
+}
+`
+	scUpdated, _ := compileTestProtoSchema(t, "cache-alpha", map[string]string{"alpha.proto": src1Updated})
+	sc1.DescriptorBytes = scUpdated.DescriptorBytes
+	sc1.FileSHA256 = scUpdated.FileSHA256
+	if err := db1.Save(sc1).Error; err != nil {
+		t.Fatalf("更新 sc1 失败: %v", err)
+	}
+	if _, err := protodoc.RebuildForSchema(db1, sc1); err != nil {
+		t.Fatalf("重建 sc1 符号失败: %v", err)
+	}
+
+	entry3, err := protodoc.GetCachedDocTree(db1, q)
+	if err != nil {
+		t.Fatalf("重建后 GetCachedDocTree 失败: %v", err)
+	}
+	if entry3.ETag == entry1.ETag || entry3.Response.TotalMethods != 2 {
+		t.Fatalf("预期 RebuildForSchema 后缓存失效并刷新: oldETag=%s newETag=%s methods=%d", entry1.ETag, entry3.ETag, entry3.Response.TotalMethods)
+	}
+}
+
+func TestLoadExtraActiveFiles_CacheReuseAndRefresh(t *testing.T) {
+	db := setupIsolatedProtoDocDB(t)
+
+	srcA := `syntax = "proto3";
+package demo.pool.v1;
+message PoolReq { string k = 1; }
+message PoolRsp { string v = 1; }
+service PoolService { rpc Call(PoolReq) returns (PoolRsp); }
+`
+	scA, _ := compileTestProtoSchema(t, "pool-base", map[string]string{"pool.proto": srcA})
+	scA.ID = 0
+	if err := db.Create(scA).Error; err != nil {
+		t.Fatalf("创建 scA 失败: %v", err)
+	}
+
+	files1 := protodoc.LoadExtraActiveFiles(db, 0)
+	files2 := protodoc.LoadExtraActiveFiles(db, 0)
+	if len(files1) != 1 || len(files2) != 1 || files1[0] != files2[0] {
+		t.Fatalf("预期 LoadExtraActiveFiles 复用缓存中的 *protoregistry.Files 指针: len1=%d len2=%d", len(files1), len(files2))
+	}
+
+	// 更新 FileSHA256 后应自动刷新解析池
+	scB, _ := compileTestProtoSchema(t, "pool-base", map[string]string{"pool.proto": srcA + "\n// updated\n"})
+	if err := db.Model(scA).Updates(map[string]interface{}{
+		"descriptor_bytes": scB.DescriptorBytes,
+		"file_sha256":      "new-sha256-value",
+	}).Error; err != nil {
+		t.Fatalf("更新 scA 失败: %v", err)
+	}
+
+	files3 := protodoc.LoadExtraActiveFiles(db, 0)
+	if len(files3) != 1 || files3[0] == files1[0] {
+		t.Fatalf("预期 Schema 版本变化后 LoadExtraActiveFiles 刷新 *protoregistry.Files 实例")
+	}
+}

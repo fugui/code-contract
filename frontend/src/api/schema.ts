@@ -264,13 +264,17 @@ export async function downloadProtoSchema(id: string | number, fallbackFileName?
 // M23: 活体接口参考文档与过渡只读源码 API
 // ==========================================
 
-export async function getProtoDocsTree(params?: {
-  subsystem_id?: number;
-  category?: string;
-  schema_id?: number;
-  include_deprecated?: boolean;
-  search?: string;
-}) {
+export async function getProtoDocsTree(
+  params?: {
+    subsystem_id?: number;
+    category?: string;
+    schema_id?: number;
+    include_deprecated?: boolean;
+    include_methods?: boolean;
+    search?: string;
+  },
+  options?: { signal?: AbortSignal }
+) {
   const qs = new URLSearchParams();
   if (params?.subsystem_id) qs.set('subsystem_id', String(params.subsystem_id));
   if (params?.category) qs.set('category', params.category);
@@ -278,19 +282,31 @@ export async function getProtoDocsTree(params?: {
   if (params?.include_deprecated !== undefined) {
     qs.set('include_deprecated', String(params.include_deprecated));
   }
+  if (params?.include_methods !== undefined) {
+    qs.set('include_methods', String(params.include_methods));
+  }
   if (params?.search) qs.set('search', params.search);
   const query = qs.toString();
-  return apiRequest<ProtoDocTreeResponse>(`/proto-docs/tree${query ? `?${query}` : ''}`);
+  return apiRequest<ProtoDocTreeResponse>(`/proto-docs/tree${query ? `?${query}` : ''}`, {
+    signal: options?.signal,
+  });
 }
 
-export async function getProtoServiceDocDetail(serviceName: string, schemaId?: number | string) {
+export async function getProtoServiceDocDetail(
+  serviceName: string,
+  schemaId?: number | string,
+  options?: { signal?: AbortSignal }
+) {
   const qs = new URLSearchParams();
   if (schemaId !== undefined && schemaId !== '') {
     qs.set('schema_id', String(schemaId));
   }
   const query = qs.toString();
   return apiRequest<ProtoServiceDocDetailDTO>(
-    `/proto-docs/services/${encodeURIComponent(serviceName)}${query ? `?${query}` : ''}`
+    `/proto-docs/services/${encodeURIComponent(serviceName)}${query ? `?${query}` : ''}`,
+    {
+      signal: options?.signal,
+    }
   );
 }
 

@@ -1,10 +1,12 @@
 package handlers_test
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -528,5 +530,120 @@ service UserProfileService {
 	r.ServeHTTP(diffResp, diffReq)
 	if diffResp.Code != http.StatusOK || !strings.Contains(diffResp.Body.String(), "+") || !strings.Contains(diffResp.Body.String(), "avatar_url") {
 		t.Fatalf("GET /diff 失败 (%d): %s", diffResp.Code, diffResp.Body.String())
+	}
+}
+
+func TestGetProtoDocsTree_GzipETag304AndMutationInvalidation(t *testing.T) {
+	if os.Getenv("TEST_DB_DSN") == "" {
+		t.Skip("TEST_DB_DSN 未配置，跳过数据库隔离测试")
+	}
+
+	r, db := setupProtoDocRouterAndDB(t)
+	adminUser := createTestUserInDB(t, db, "admin_etag_tree", config.AdminRole)
+	adminToken := generateTestJWT(t, adminUser)
+
+	sub := models.Subsystem{Code: "SUB_ETAG_TREE", Name: "缓存初始子系统"}
+	if err := db.Create(&sub).Error; err != nil {
+		t.Fatalf("创建子系统失败: %v", err)
+	}
+	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_ETAG_TREE", Name: "缓存组", Path: "/FG_ETAG_TREE"}
+	if err := db.Create(&fg).Error; err != nil {
+		t.Fatalf("创建功能组失败: %v", err)
+	}
+	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ETAG_TREE", Name: "缓存模块", ModuleKind: models.ModuleKindBusiness}
+	if err := db.Create(&mod).Error; err != nil {
+		t.Fatalf("创建模块失败: %v", err)
+	}
+	if err := db.Create(&models.ModuleService{
+		ModuleID:    models.Uint64Ptr(mod.ID),
+		ServiceName: "demo.etag.v1.EtagService",
+	}).Error; err != nil {
+		t.Fatalf("创建 ModuleService 失败: %v", err)
+	}
+
+	src := `syntax = "proto3";
+package demo.etag.v1;
+message PingReq { string id = 1; }
+message PingRsp { bool ok = 1; }
+service EtagService { rpc Ping(PingReq) returns (PingRsp); }
+`
+	if _, _, _, err := compileTestProtoSchema(t, db, "etag-pb", models.ProtoCategoryBusiness, "v1.0.0", map[string]string{
+		"etag.proto": src,
+	}, true, false, ""); err != nil {
+		t.Fatalf("编译测试 Schema 失败: %v", err)
+	}
+
+	// 1. 首次请求携带 Accept-Encoding: gzip 与 include_methods=false
+	req1 := httptest.NewRequest(http.MethodGet, "/api/proto-docs/tree?include_methods=false", nil)
+	req1.Header.Set("Authorization", "Bearer "+adminToken)
+	req1.Header.Set("Accept-Encoding", "gzip")
+	w1 := httptest.NewRecorder()
+	r.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("期望 200 OK，实际 %d: %s", w1.Code, w1.Body.String())
+	}
+	if enc := w1.Header().Get("Content-Encoding"); enc != "gzip" {
+		t.Fatalf("期望 Content-Encoding: gzip，实际 %q", enc)
+	}
+	etag1 := w1.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatalf("期望返回非空 ETag")
+	}
+	if cc := w1.Header().Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("期望 Cache-Control=private, no-cache，实际 %q", cc)
+	}
+
+	zr, err := gzip.NewReader(w1.Body)
+	if err != nil {
+		t.Fatalf("创建 gzip.Reader 失败: %v", err)
+	}
+	bodyBytes, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil {
+		t.Fatalf("读取 gzip 响应失败: %v", err)
+	}
+	bodyStr := string(bodyBytes)
+	if strings.Contains(bodyStr, `"node_type":"METHOD"`) {
+		t.Fatalf("include_methods=false 不应返回 METHOD 节点: %s", bodyStr)
+	}
+	if !strings.Contains(bodyStr, "缓存初始子系统") || !strings.Contains(bodyStr, `"total_services":1`) || !strings.Contains(bodyStr, `"total_methods":1`) {
+		t.Fatalf("解压后树内容异常: %s", bodyStr)
+	}
+
+	// 2. 携带相同 ETag 再次请求 -> 304 Not Modified 且无 Content-Encoding: gzip
+	req2 := httptest.NewRequest(http.MethodGet, "/api/proto-docs/tree?include_methods=false", nil)
+	req2.Header.Set("Authorization", "Bearer "+adminToken)
+	req2.Header.Set("Accept-Encoding", "gzip")
+	req2.Header.Set("If-None-Match", etag1)
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusNotModified {
+		t.Fatalf("期望 304 Not Modified，实际 %d: %s", w2.Code, w2.Body.String())
+	}
+	if enc := w2.Header().Get("Content-Encoding"); enc != "" {
+		t.Fatalf("304 响应不应包含 Content-Encoding，实际 %q", enc)
+	}
+
+	// 3. 修改子系统名称后，旧 ETag 请求应失效并返回 200 与新 ETag
+	updBody := strings.NewReader(`{"code":"SUB_ETAG_TREE","name":"缓存已更新子系统"}`)
+	updReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/subsystems/%d", sub.ID), updBody)
+	updReq.Header.Set("Authorization", "Bearer "+adminToken)
+	updReq.Header.Set("Content-Type", "application/json")
+	updW := httptest.NewRecorder()
+	r.ServeHTTP(updW, updReq)
+	if updW.Code != http.StatusOK {
+		t.Fatalf("更新子系统失败 (%d): %s", updW.Code, updW.Body.String())
+	}
+
+	req3 := httptest.NewRequest(http.MethodGet, "/api/proto-docs/tree?include_methods=false", nil)
+	req3.Header.Set("Authorization", "Bearer "+adminToken)
+	req3.Header.Set("If-None-Match", etag1)
+	w3 := httptest.NewRecorder()
+	r.ServeHTTP(w3, req3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("写变更后携带旧 ETag 应返回 200 OK，实际 %d", w3.Code)
+	}
+	if w3.Header().Get("ETag") == etag1 || !strings.Contains(w3.Body.String(), "缓存已更新子系统") {
+		t.Fatalf("写变更后 ETag 与内容未刷新: newETag=%s, body=%s", w3.Header().Get("ETag"), w3.Body.String())
 	}
 }

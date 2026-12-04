@@ -187,6 +187,24 @@ func selectDisplaySchemas(db *gorm.DB, targetSchemaName string) ([]models.ProtoS
 	return out, nil
 }
 
+func matchesETagHeader(ifNoneMatch string, etagToken string) bool {
+	if strings.TrimSpace(ifNoneMatch) == "" || etagToken == "" {
+		return false
+	}
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" {
+			return true
+		}
+		cand = strings.TrimPrefix(cand, "W/")
+		cand = strings.Trim(cand, "\"")
+		if cand == etagToken {
+			return true
+		}
+	}
+	return false
+}
+
 // GetProtoDocsTree GET /api/proto-docs/tree
 // 按子系统 / 制品包 / Package / Service 聚合返回活体接口文档导航树
 func GetProtoDocsTree(c *gin.Context) {
@@ -211,18 +229,38 @@ func GetProtoDocsTree(c *gin.Context) {
 		includeDeprecated = parsed
 	}
 
-	tree, err := protodoc.BuildDocTree(models.DB, protodoc.DocTreeQuery{
+	includeMethods := true
+	if rawMethods := strings.TrimSpace(c.Query("include_methods")); rawMethods != "" {
+		parsed, err := strconv.ParseBool(rawMethods)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 include_methods 参数"})
+			return
+		}
+		includeMethods = parsed
+	}
+
+	cached, err := protodoc.GetCachedDocTree(models.DB, protodoc.DocTreeQuery{
 		SubsystemID:       subID,
 		Category:          strings.TrimSpace(c.Query("category")),
 		SchemaID:          schemaID,
 		IncludeDeprecated: includeDeprecated,
+		ExcludeMethods:    !includeMethods,
 		Search:            strings.TrimSpace(c.Query("search")),
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, tree)
+
+	c.Header("ETag", fmt.Sprintf("\"%s\"", cached.ETag))
+	c.Header("Cache-Control", "private, no-cache")
+
+	if matchesETagHeader(c.GetHeader("If-None-Match"), cached.ETag) {
+		c.Status(http.StatusNotModified)
+		return
+	}
+
+	c.Data(http.StatusOK, "application/json; charset=utf-8", cached.JSONBytes)
 }
 
 // GetProtoServiceDocDetail GET /api/proto-docs/services/:serviceName

@@ -25,11 +25,23 @@ import {
   buildDocPackageTree,
   buildDocSubsystemTree,
   findAncestorKeysForService,
+  type DocPackageBranch,
   type DocServiceLeaf,
+  type DocSubsystemBranch,
   type DocTreeViewMode,
 } from './docTreeBuilder';
+import {
+  buildDocTreeClientCacheKey,
+  buildServiceDetailClientCacheKey,
+  getCachedDocTree,
+  getCachedServiceDetail,
+  setCachedDocTree,
+  setCachedServiceDetail,
+} from './docClientCache';
 import { ServiceReferenceDocView } from './ServiceReferenceDocView';
 import './ProtoDocsAndCodeViewer.css';
+
+export const AUTO_COLLAPSE_SERVICE_THRESHOLD = 80;
 
 export interface LivingProtoDocsPaneProps {
   initialTree?: ProtoDocTreeResponse;
@@ -98,6 +110,71 @@ function normalizeInitialServiceQuery(rawSearch: string): string {
   return trimmed;
 }
 
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError');
+}
+
+function findPackageKeyForService(
+  packageBranches: DocPackageBranch[],
+  serviceName: string,
+  schemaId?: number | string
+): string | null {
+  const targetSvc = serviceName.trim();
+  if (!targetSvc) return null;
+  const targetSchemaId =
+    schemaId !== undefined && schemaId !== '' && Number.isFinite(Number(schemaId))
+      ? Number(schemaId)
+      : undefined;
+
+  for (const pkg of packageBranches) {
+    const hit = pkg.services.find(
+      (s) =>
+        s.serviceName === targetSvc &&
+        (targetSchemaId === undefined || s.schemaId === targetSchemaId)
+    );
+    if (hit) return pkg.key;
+  }
+  if (targetSchemaId !== undefined) {
+    return findPackageKeyForService(packageBranches, targetSvc, undefined);
+  }
+  return null;
+}
+
+export function computeDefaultExpandedKeys(params: {
+  viewMode: DocTreeViewMode;
+  subsystems: DocSubsystemBranch[];
+  packageBranches: DocPackageBranch[];
+  selectedService: string;
+  selectedSchemaId?: number | string;
+}): Set<string> {
+  const expanded = new Set<string>();
+  const { viewMode, subsystems, packageBranches, selectedService, selectedSchemaId } = params;
+
+  if (viewMode === 'subsystem') {
+    if (subsystems.length === 0) return expanded;
+    const ancestorKeys = findAncestorKeysForService(subsystems, selectedService, selectedSchemaId);
+    if (ancestorKeys.length > 0) {
+      for (const k of ancestorKeys) expanded.add(k);
+      return expanded;
+    }
+    const firstSub = subsystems[0];
+    expanded.add(firstSub.key);
+    const firstSchema = firstSub.schemas[0];
+    if (firstSchema) {
+      expanded.add(firstSchema.key);
+      if (firstSchema.directServices === null && firstSchema.packages[0]) {
+        expanded.add(firstSchema.packages[0].key);
+      }
+    }
+    return expanded;
+  }
+
+  if (packageBranches.length === 0) return expanded;
+  const matchedPkgKey = findPackageKeyForService(packageBranches, selectedService, selectedSchemaId);
+  expanded.add(matchedPkgKey || packageBranches[0].key);
+  return expanded;
+}
+
 export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
   initialTree,
   initialDetail,
@@ -108,13 +185,25 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
   onJumpToSource,
 }) => {
   const toast = useToast();
-  const [tree, setTree] = useState<ProtoDocTreeResponse | null>(initialTree ?? null);
-  const [loadingTree, setLoadingTree] = useState(false);
   const [searchInput, setSearchInput] = useState(() => normalizeInitialServiceQuery(initialSearch));
+  const [debouncedSearch, setDebouncedSearch] = useState(() =>
+    normalizeInitialServiceQuery(initialSearch)
+  );
   const [categoryFilter, setCategoryFilter] = useState('');
   const [includeDeprecated, setIncludeDeprecated] = useState(true);
   const [viewMode, setViewMode] = useState<DocTreeViewMode>(initialViewMode);
-  const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(() => new Set());
+  const [nodeToggleOverrides, setNodeToggleOverrides] = useState<Map<string, boolean>>(
+    () => new Map()
+  );
+
+  const [tree, setTree] = useState<ProtoDocTreeResponse | null>(() => {
+    if (initialTree) return initialTree;
+    if (normalizeInitialServiceQuery(initialSearch)) return null;
+    return getCachedDocTree(
+      buildDocTreeClientCacheKey({ category: '', includeDeprecated: true })
+    );
+  });
+  const [loadingTree, setLoadingTree] = useState(false);
 
   const [selectedService, setSelectedService] = useState<string>(
     initialServiceName || initialDetail?.service_name || ''
@@ -122,7 +211,12 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
   const [selectedSchemaId, setSelectedSchemaId] = useState<number | string>(
     initialSchemaId || initialDetail?.schema_id || ''
   );
-  const [detail, setDetail] = useState<ProtoServiceDocDetailDTO | null>(initialDetail ?? null);
+  const [detail, setDetail] = useState<ProtoServiceDocDetailDTO | null>(() => {
+    if (initialDetail) return initialDetail;
+    const svc = initialServiceName || '';
+    if (!svc) return null;
+    return getCachedServiceDetail(buildServiceDetailClientCacheKey(svc, initialSchemaId));
+  });
   const [loadingDetail, setLoadingDetail] = useState(false);
   const detailRef = useRef<HTMLElement | null>(null);
   const toastRef = useRef(toast);
@@ -132,20 +226,57 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
   const selectedSchemaIdRef = useRef<number | string>(selectedSchemaId);
   selectedSchemaIdRef.current = selectedSchemaId;
 
+  // 搜索防抖（清空立即生效，非空延迟 300ms）
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (!trimmed) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearch(trimmed);
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [searchInput]);
+
+  useEffect(() => {
+    setNodeToggleOverrides(new Map());
+  }, [debouncedSearch]);
+
   useEffect(() => {
     if (initialTree || typeof getProtoDocsTree !== 'function') return;
+    const controller = new AbortController();
     let cancelled = false;
-    setLoadingTree(true);
+
+    const cacheKey = buildDocTreeClientCacheKey({
+      category: categoryFilter || undefined,
+      includeDeprecated,
+    });
+    const cachedTree = !debouncedSearch ? getCachedDocTree(cacheKey) : null;
+    if (cachedTree) {
+      setTree(cachedTree);
+    } else {
+      setLoadingTree(true);
+    }
 
     const fetchTree = async () => {
       try {
-        const data = await getProtoDocsTree({
-          category: categoryFilter || undefined,
-          include_deprecated: includeDeprecated,
-          search: searchInput.trim() || undefined,
-        });
+        const data = await getProtoDocsTree(
+          {
+            category: categoryFilter || undefined,
+            include_deprecated: includeDeprecated,
+            include_methods: false,
+            search: debouncedSearch || undefined,
+          },
+          { signal: controller.signal }
+        );
         if (cancelled) return;
         setTree(data);
+        if (!debouncedSearch) {
+          setCachedDocTree(cacheKey, data);
+        }
 
         if (!selectedServiceRef.current) {
           const preferredSchemaId = selectedSchemaIdRef.current;
@@ -160,10 +291,14 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
             parsedPreferredId > 0 &&
             first?.schemaId !== parsedPreferredId
           ) {
-            const scopedData = await getProtoDocsTree({
-              schema_id: parsedPreferredId,
-              include_deprecated: includeDeprecated,
-            });
+            const scopedData = await getProtoDocsTree(
+              {
+                schema_id: parsedPreferredId,
+                include_deprecated: includeDeprecated,
+                include_methods: false,
+              },
+              { signal: controller.signal }
+            );
             if (cancelled) return;
             const scopedFirst = findFirstService(scopedData.items, parsedPreferredId);
             if (scopedFirst) {
@@ -179,9 +314,8 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
           }
         }
       } catch (err) {
-        if (!cancelled) {
-          toastRef.current.error(err instanceof Error ? err.message : '加载接口参考文档树失败');
-        }
+        if (cancelled || isAbortError(err)) return;
+        toastRef.current.error(err instanceof Error ? err.message : '加载接口参考文档树失败');
       } finally {
         if (!cancelled) setLoadingTree(false);
       }
@@ -190,8 +324,9 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
     void fetchTree();
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [initialTree, categoryFilter, includeDeprecated, searchInput]);
+  }, [initialTree, categoryFilter, includeDeprecated, debouncedSearch]);
 
   useEffect(() => {
     if (initialDetail && initialDetail.service_name === selectedService) {
@@ -200,16 +335,28 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
     if (!selectedService || typeof getProtoServiceDocDetail !== 'function') {
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
-    setLoadingDetail(true);
-    getProtoServiceDocDetail(selectedService, selectedSchemaId || undefined)
+    const cacheKey = buildServiceDetailClientCacheKey(selectedService, selectedSchemaId);
+    const cachedDetail = getCachedServiceDetail(cacheKey);
+    if (cachedDetail) {
+      setDetail(cachedDetail);
+      setLoadingDetail(false);
+    } else {
+      setLoadingDetail(true);
+    }
+
+    getProtoServiceDocDetail(selectedService, selectedSchemaId || undefined, {
+      signal: controller.signal,
+    })
       .then((res) => {
-        if (!cancelled) {
+        if (!cancelled && res) {
+          setCachedServiceDetail(cacheKey, res);
           setDetail(res);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && !isAbortError(err)) {
           toastRef.current.error(err instanceof Error ? err.message : '加载服务接口详情失败');
         }
       })
@@ -218,43 +365,65 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [initialDetail, selectedSchemaId, selectedService]);
 
   const subsystems = useMemo(
-    () => buildDocSubsystemTree(tree?.items ?? []),
-    [tree]
+    () => (viewMode === 'subsystem' ? buildDocSubsystemTree(tree?.items ?? []) : []),
+    [tree, viewMode]
   );
   const packageBranches = useMemo(
-    () => buildDocPackageTree(tree?.items ?? []),
-    [tree]
+    () => (viewMode === 'package' ? buildDocPackageTree(tree?.items ?? []) : []),
+    [tree, viewMode]
   );
 
-  // 选中服务或深链跳转时，自动展开所在分支
-  useEffect(() => {
-    if (!selectedService || subsystems.length === 0) return;
-    const ancestorKeys = findAncestorKeysForService(
+  const isLargeTree = (tree?.total_services ?? 0) > AUTO_COLLAPSE_SERVICE_THRESHOLD;
+  const defaultExpandedKeys = useMemo(() => {
+    if (!isLargeTree) return new Set<string>();
+    return computeDefaultExpandedKeys({
+      viewMode,
       subsystems,
+      packageBranches,
       selectedService,
-      selectedSchemaId
-    );
-    if (ancestorKeys.length === 0) return;
-    setCollapsedKeys((prev) => {
+      selectedSchemaId,
+    });
+  }, [isLargeTree, viewMode, subsystems, packageBranches, selectedService, selectedSchemaId]);
+
+  // 选中服务或深链跳转时，清除目标分支上的显式折叠覆盖，保证自动展开所在分支
+  useEffect(() => {
+    if (!selectedService) return;
+    const keysToEnsureOpen =
+      viewMode === 'subsystem'
+        ? findAncestorKeysForService(subsystems, selectedService, selectedSchemaId)
+        : (() => {
+            const pkgKey = findPackageKeyForService(
+              packageBranches,
+              selectedService,
+              selectedSchemaId
+            );
+            return pkgKey ? [pkgKey] : [];
+          })();
+    if (keysToEnsureOpen.length === 0) return;
+
+    setNodeToggleOverrides((prev) => {
       let changed = false;
-      for (const k of ancestorKeys) {
-        if (prev.has(k)) {
+      for (const k of keysToEnsureOpen) {
+        if (prev.get(k) === false) {
           changed = true;
           break;
         }
       }
       if (!changed) return prev;
-      const next = new Set(prev);
-      for (const k of ancestorKeys) {
-        next.delete(k);
+      const next = new Map(prev);
+      for (const k of keysToEnsureOpen) {
+        if (next.get(k) === false) {
+          next.delete(k);
+        }
       }
       return next;
     });
-  }, [subsystems, selectedService, selectedSchemaId]);
+  }, [viewMode, subsystems, packageBranches, selectedService, selectedSchemaId]);
 
   const handleSelectService = (svcName: string, schemaId?: number) => {
     const isChanged = svcName !== selectedService || (schemaId ?? '') !== selectedSchemaId;
@@ -265,16 +434,27 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
     }
   };
 
+  const hasSearch = debouncedSearch.length > 0;
+
+  const isNodeOpenWithOverrides = (key: string, overrides: Map<string, boolean>): boolean => {
+    if (overrides.has(key)) {
+      return Boolean(overrides.get(key));
+    }
+    if (hasSearch) return true;
+    if (!isLargeTree) return true;
+    return defaultExpandedKeys.has(key);
+  };
+
+  const isNodeOpen = (key: string): boolean => isNodeOpenWithOverrides(key, nodeToggleOverrides);
+
   const toggleNode = (key: string) => {
-    setCollapsedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+    setNodeToggleOverrides((prev) => {
+      const next = new Map(prev);
+      next.set(key, !isNodeOpenWithOverrides(key, prev));
       return next;
     });
   };
 
-  const hasSearch = searchInput.trim().length > 0;
   const activeFilterCount = (categoryFilter ? 1 : 0) + (!includeDeprecated ? 1 : 0);
 
   const isServiceActive = (leaf: DocServiceLeaf): boolean => {
@@ -333,7 +513,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
     }
 
     return subsystems.map((sub) => {
-      const subOpen = hasSearch || !collapsedKeys.has(sub.key);
+      const subOpen = isNodeOpen(sub.key);
       return (
         <div key={sub.key} className="pgit-tree-branch">
           <button
@@ -352,7 +532,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
 
           {subOpen &&
             sub.schemas.map((schema) => {
-              const schemaOpen = hasSearch || !collapsedKeys.has(schema.key);
+              const schemaOpen = isNodeOpen(schema.key);
               const schemaTitle = [
                 schema.category || 'PROTO',
                 schema.label,
@@ -382,7 +562,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
                     (schema.directServices !== null
                       ? schema.directServices.map((leaf) => renderServiceRow(leaf, 2))
                       : schema.packages.map((pkg) => {
-                          const pkgOpen = hasSearch || !collapsedKeys.has(pkg.key);
+                          const pkgOpen = isNodeOpen(pkg.key);
                           return (
                             <div key={pkg.key} className="pgit-tree-branch">
                               <button
@@ -429,7 +609,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
     }
 
     return packageBranches.map((pkg) => {
-      const pkgOpen = hasSearch || !collapsedKeys.has(pkg.key);
+      const pkgOpen = isNodeOpen(pkg.key);
       return (
         <div key={pkg.key} className="pgit-tree-branch">
           <button

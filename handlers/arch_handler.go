@@ -9,6 +9,7 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
+	"code-contract/internal/server/protodoc"
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 
@@ -270,6 +271,7 @@ func CreateSubsystem(c *gin.Context) {
 		return
 	}
 
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建子系统 [%s]", item.Name), "subsystem", item.ID, item.Name, nil, item)
 	c.JSON(http.StatusCreated, item)
 }
@@ -317,6 +319,7 @@ func UpdateSubsystem(c *gin.Context) {
 		return
 	}
 
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新子系统 [%s]", after.Name), "subsystem", after.ID, after.Name, before, after)
 	c.JSON(http.StatusOK, after)
 }
@@ -343,6 +346,7 @@ func DeleteSubsystem(c *gin.Context) {
 		return
 	}
 
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除子系统 [%s]", deleted.Name), "subsystem", deleted.ID, deleted.Name, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "子系统已删除"})
 }
@@ -674,6 +678,7 @@ func CreateModule(c *gin.Context) {
 		return
 	}
 
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建功能模块 [%s]", item.Name), "module", item.ID, item.Name, nil, item)
 	c.JSON(http.StatusCreated, item)
 }
@@ -734,6 +739,7 @@ func UpdateModule(c *gin.Context) {
 		return
 	}
 
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新功能模块 [%s]", after.Name), "module", after.ID, after.Name, before, after)
 	c.JSON(http.StatusOK, after)
 }
@@ -771,6 +777,7 @@ func DeleteModule(c *gin.Context) {
 	}
 
 	deleted := &res.Module
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "delete_module_migrate_services", commonModels.AuditLevelP1, fmt.Sprintf("删除功能模块 [%s]（删除手工服务 %d，回退未认领 %d，合并未认领 %d）", deleted.Name, res.DeletedServices, res.RevertedServices, res.MergedServices), "module", deleted.ID, deleted.Name, deleted, res)
 	c.JSON(http.StatusOK, gin.H{"message": "功能模块已删除", "result": res})
 }
@@ -933,6 +940,7 @@ func CreateModuleService(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建供给服务契约 [%s]", item.ServiceName), "module_service", item.ID, item.ServiceName, nil, item)
 	c.JSON(http.StatusCreated, item)
 }
@@ -992,6 +1000,7 @@ func UpdateModuleService(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新供给服务契约 [%s]", after.ServiceName), "module_service", after.ID, after.ServiceName, before, after)
 	c.JSON(http.StatusOK, after)
 }
@@ -1019,6 +1028,7 @@ func DeleteModuleService(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除供给服务契约 [%s]", deleted.ServiceName), "module_service", deleted.ID, deleted.ServiceName, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "供给服务契约已删除"})
 }
@@ -1218,6 +1228,7 @@ func CreateServiceContract(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建多实现服务契约 [%s]", contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, contract)
 	c.JSON(http.StatusCreated, contract)
 }
@@ -1252,6 +1263,7 @@ func UpdateServiceContract(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新多实现服务契约 [%s]", after.ServiceName), "service_contract", after.ID, after.ServiceName, before, after)
 	c.JSON(http.StatusOK, after)
 }
@@ -1279,6 +1291,7 @@ func DeleteServiceContract(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除多实现服务契约 [%s]", deleted.ServiceName), "service_contract", deleted.ID, deleted.ServiceName, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "服务契约已删除"})
 }
@@ -1335,6 +1348,7 @@ func ConvertExclusiveToMultiImplContract(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "create", commonModels.AuditLevelP1, fmt.Sprintf("独占服务升级为多实现契约 [%s]", contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, contract)
 	c.JSON(http.StatusOK, gin.H{
 		"contract": contract,
@@ -1386,6 +1400,7 @@ func AttachExclusiveToMultiImplContract(c *gin.Context) {
 	}
 
 	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "update", commonModels.AuditLevelP1, fmt.Sprintf("独占服务 [%s] 归入多实现契约 [%s]", svc.ServiceName, contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, svc)
 	c.JSON(http.StatusOK, gin.H{
 		"contract":               contract,

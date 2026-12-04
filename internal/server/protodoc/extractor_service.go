@@ -11,8 +11,6 @@ import (
 	"code-contract/internal/server/decoder"
 	"code-contract/models"
 
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -21,31 +19,7 @@ import (
 
 // LoadExtraActiveFiles 加载除指定 Schema 外的其余活跃 ProtoSchema 描述集以辅助跨文件类型解析
 func LoadExtraActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry.Files {
-	if db == nil {
-		return nil
-	}
-	var schemas []models.ProtoSchema
-	q := db.Where("is_active = ?", true)
-	if excludeSchemaID > 0 {
-		q = q.Where("id <> ?", excludeSchemaID)
-	}
-	if err := q.Order("CASE WHEN category = 'BASE_LIB' THEN 0 ELSE 1 END, id ASC").Find(&schemas).Error; err != nil {
-		return nil
-	}
-	var out []*protoregistry.Files
-	for _, sc := range schemas {
-		if len(sc.DescriptorBytes) == 0 {
-			continue
-		}
-		var fds descriptorpb.FileDescriptorSet
-		if err := proto.Unmarshal(sc.DescriptorBytes, &fds); err != nil {
-			continue
-		}
-		if files, err := protodesc.NewFiles(&fds); err == nil {
-			out = append(out, files)
-		}
-	}
-	return out
+	return loadCachedActiveFiles(db, excludeSchemaID)
 }
 
 // RebuildForSchema 抽取指定 ProtoSchema 的全部文档符号并原子重建 contract_proto_doc_symbols 索引
@@ -78,6 +52,7 @@ func RebuildForSchema(db *gorm.DB, schema *models.ProtoSchema, extraFiles ...*pr
 	if err != nil {
 		return 0, err
 	}
+	InvalidateDocCache(db)
 	return len(symbols), nil
 }
 
@@ -97,42 +72,61 @@ type serviceSubsystemInfo struct {
 	SubsystemName string
 }
 
-func resolveServiceSubsystemMap(db *gorm.DB, serviceNames []string) map[string]serviceSubsystemInfo {
+func resolveServiceSubsystemMap(db *gorm.DB, svcNamesSet map[string]struct{}) map[string]serviceSubsystemInfo {
 	out := make(map[string]serviceSubsystemInfo)
-	if db == nil || len(serviceNames) == 0 {
+	if db == nil || len(svcNamesSet) == 0 {
 		return out
 	}
 
-	// 1. 先按 ModuleService 认领记录解析子系统归属
-	var modServices []models.ModuleService
-	if err := db.Preload("Module.Subsystem").
-		Where("service_name IN ?", serviceNames).
-		Order("id ASC").
-		Find(&modServices).Error; err == nil {
-		for _, ms := range modServices {
-			if ms.Module != nil && ms.Module.Subsystem != nil {
-				if _, exists := out[ms.ServiceName]; !exists {
-					out[ms.ServiceName] = serviceSubsystemInfo{
-						SubsystemID:   ms.Module.Subsystem.ID,
-						SubsystemName: ms.Module.Subsystem.Name,
-					}
+	type svcSubRow struct {
+		ServiceName   string `gorm:"column:service_name"`
+		SubsystemID   uint64 `gorm:"column:subsystem_id"`
+		SubsystemName string `gorm:"column:subsystem_name"`
+	}
+
+	// 1. 先按 ModuleService 认领记录解析子系统归属（单条轻量 JOIN，避免大 IN 列表与全量 Preload）
+	var modRows []svcSubRow
+	if err := db.Raw(`
+		SELECT ms.service_name AS service_name,
+		       sub.id AS subsystem_id,
+		       sub.name AS subsystem_name
+		FROM contract_module_services AS ms
+		JOIN contract_modules AS m ON m.id = ms.module_id
+		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
+		ORDER BY ms.id ASC
+	`).Scan(&modRows).Error; err == nil {
+		for _, r := range modRows {
+			if _, needed := svcNamesSet[r.ServiceName]; !needed {
+				continue
+			}
+			if _, exists := out[r.ServiceName]; !exists {
+				out[r.ServiceName] = serviceSubsystemInfo{
+					SubsystemID:   r.SubsystemID,
+					SubsystemName: r.SubsystemName,
 				}
 			}
 		}
 	}
 
 	// 2. 再补充 ServiceContract 定义方的子系统归属
-	var contracts []models.ServiceContract
-	if err := db.Preload("DefinerModule.Subsystem").
-		Where("service_name IN ?", serviceNames).
-		Find(&contracts).Error; err == nil {
-		for _, ct := range contracts {
-			if ct.DefinerModule != nil && ct.DefinerModule.Subsystem != nil {
-				if _, exists := out[ct.ServiceName]; !exists {
-					out[ct.ServiceName] = serviceSubsystemInfo{
-						SubsystemID:   ct.DefinerModule.Subsystem.ID,
-						SubsystemName: ct.DefinerModule.Subsystem.Name,
-					}
+	var contractRows []svcSubRow
+	if err := db.Raw(`
+		SELECT sc.service_name AS service_name,
+		       sub.id AS subsystem_id,
+		       sub.name AS subsystem_name
+		FROM contract_service_contracts AS sc
+		JOIN contract_modules AS m ON m.id = sc.definer_module_id
+		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
+		ORDER BY sc.id ASC
+	`).Scan(&contractRows).Error; err == nil {
+		for _, r := range contractRows {
+			if _, needed := svcNamesSet[r.ServiceName]; !needed {
+				continue
+			}
+			if _, exists := out[r.ServiceName]; !exists {
+				out[r.ServiceName] = serviceSubsystemInfo{
+					SubsystemID:   r.SubsystemID,
+					SubsystemName: r.SubsystemName,
 				}
 			}
 		}
@@ -151,14 +145,47 @@ func resolveRepoSubsystemSlug(repo models.GitRepo) string {
 	return slug
 }
 
+type docTreeSchemaRow struct {
+	ID         uint64  `gorm:"column:id"`
+	Name       string  `gorm:"column:name"`
+	Version    int     `gorm:"column:version"`
+	Category   string  `gorm:"column:category"`
+	GitRepoID  *uint64 `gorm:"column:git_repo_id"`
+	FileSHA256 string  `gorm:"column:file_sha256"`
+}
+
+func (r docTreeSchemaRow) toLightSchema() models.ProtoSchema {
+	return models.ProtoSchema{
+		ID:         r.ID,
+		Name:       r.Name,
+		Version:    r.Version,
+		Category:   r.Category,
+		GitRepoID:  r.GitRepoID,
+		FileSHA256: r.FileSHA256,
+	}
+}
+
+type schemaHasSourceRow struct {
+	SchemaID  uint64 `gorm:"column:schema_id"`
+	HasSource bool   `gorm:"column:has_source"`
+}
+
+type methodAggRow struct {
+	SchemaID        uint64 `gorm:"column:schema_id"`
+	ServiceFullName string `gorm:"column:service_full_name"`
+	TotalCount      int    `gorm:"column:total_count"`
+	DeprecatedCount int    `gorm:"column:deprecated_count"`
+}
+
 // BuildDocTree 按子系统 -> 制品包 -> Package -> Service -> Method 聚合构造活体文档导航树
 func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
 
-	var schemas []models.ProtoSchema
-	schemaQ := db.Model(&models.ProtoSchema{})
+	var schemaRows []docTreeSchemaRow
+	schemaQ := db.Model(&models.ProtoSchema{}).
+		Select("id, name, version, category, git_repo_id, file_sha256")
 	if query.SchemaID != nil && *query.SchemaID > 0 {
 		schemaQ = schemaQ.Where("id = ?", *query.SchemaID)
 	} else {
@@ -167,30 +194,147 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 	if strings.TrimSpace(query.Category) != "" {
 		schemaQ = schemaQ.Where("category = ?", strings.TrimSpace(query.Category))
 	}
-	if err := schemaQ.Order("category ASC, name ASC, version DESC").Find(&schemas).Error; err != nil {
+	if err := schemaQ.Order("category ASC, name ASC, version DESC").Scan(&schemaRows).Error; err != nil {
 		return nil, err
 	}
 
 	resp := &ProtoDocTreeResponse{
 		Items: make([]ProtoDocTreeNodeDTO, 0),
 	}
-	if len(schemas) == 0 {
+	if len(schemaRows) == 0 {
 		return resp, nil
 	}
 
-	schemaByID := make(map[uint64]models.ProtoSchema, len(schemas))
-	schemaIDs := make([]uint64, 0, len(schemas))
-	for i := range schemas {
-		EnsureSymbolsForSchema(db, &schemas[i])
-		schemaByID[schemas[i].ID] = schemas[i]
-		schemaIDs = append(schemaIDs, schemas[i].ID)
+	schemas := make([]models.ProtoSchema, 0, len(schemaRows))
+	schemaIDs := make([]uint64, 0, len(schemaRows))
+	schemaSHAByID := make(map[uint64]string, len(schemaRows))
+	for _, sr := range schemaRows {
+		schemas = append(schemas, sr.toLightSchema())
+		schemaIDs = append(schemaIDs, sr.ID)
+		schemaSHAByID[sr.ID] = sr.FileSHA256
 	}
 
-	var allSymbols []models.ProtoDocSymbol
-	if err := db.Where("schema_id IN ?", schemaIDs).
-		Order("schema_id ASC, package_name ASC, proto_file ASC, start_line ASC, full_name ASC").
-		Find(&allSymbols).Error; err != nil {
+	// 单次聚合查询识别已有符号的 Schema 与 has_source 状态，彻底消除 N+1 COUNT(*)
+	hasSourceMap := make(map[uint64]bool, len(schemaIDs))
+	existingSymSchemas := make(map[uint64]bool, len(schemaIDs))
+	var hasSourceRows []schemaHasSourceRow
+	if err := db.Raw(`
+		SELECT schema_id,
+		       BOOL_OR(start_line > 0 OR leading_comments <> '') AS has_source
+		FROM contract_proto_doc_symbols
+		WHERE schema_id IN ?
+		GROUP BY schema_id
+	`, schemaIDs).Scan(&hasSourceRows).Error; err != nil {
 		return nil, err
+	}
+	for _, r := range hasSourceRows {
+		existingSymSchemas[r.SchemaID] = true
+		if r.HasSource {
+			hasSourceMap[r.SchemaID] = true
+		}
+	}
+
+	missingIDs := make([]uint64, 0)
+	for _, sid := range schemaIDs {
+		if existingSymSchemas[sid] {
+			continue
+		}
+		if isEmptySymbolChecked(db, sid, schemaSHAByID[sid]) {
+			continue
+		}
+		missingIDs = append(missingIDs, sid)
+	}
+	if len(missingIDs) > 0 {
+		var missingSchemas []models.ProtoSchema
+		if err := db.Where("id IN ?", missingIDs).Find(&missingSchemas).Error; err == nil && len(missingSchemas) > 0 {
+			extraFiles := LoadExtraActiveFiles(db, 0)
+			rebuiltIDs := make([]uint64, 0, len(missingSchemas))
+			for i := range missingSchemas {
+				if len(missingSchemas[i].DescriptorBytes) == 0 {
+					markEmptySymbolChecked(db, missingSchemas[i].ID, missingSchemas[i].FileSHA256)
+					continue
+				}
+				cnt, rebuildErr := RebuildForSchema(db, &missingSchemas[i], extraFiles...)
+				if rebuildErr == nil && cnt == 0 {
+					markEmptySymbolChecked(db, missingSchemas[i].ID, missingSchemas[i].FileSHA256)
+				} else if rebuildErr == nil && cnt > 0 {
+					rebuiltIDs = append(rebuiltIDs, missingSchemas[i].ID)
+				}
+			}
+			if len(rebuiltIDs) > 0 {
+				var rebuiltSourceRows []schemaHasSourceRow
+				if err := db.Raw(`
+					SELECT schema_id,
+					       BOOL_OR(start_line > 0 OR leading_comments <> '') AS has_source
+					FROM contract_proto_doc_symbols
+					WHERE schema_id IN ?
+					GROUP BY schema_id
+				`, rebuiltIDs).Scan(&rebuiltSourceRows).Error; err == nil {
+					for _, r := range rebuiltSourceRows {
+						if r.HasSource {
+							hasSourceMap[r.SchemaID] = true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	svcNamesSet := make(map[string]struct{})
+	servicesBySchema := make(map[uint64][]models.ProtoDocSymbol)
+	methodsBySvcKey := make(map[string][]models.ProtoDocSymbol)
+	methodAggBySvcKey := make(map[string]methodAggRow)
+
+	if query.ExcludeMethods {
+		var svcSyms []models.ProtoDocSymbol
+		if err := db.Model(&models.ProtoDocSymbol{}).
+			Select("schema_id, full_name, short_name, package_name, summary, is_deprecated, start_line").
+			Where("schema_id IN ? AND symbol_kind = ?", schemaIDs, models.DocSymbolService).
+			Order("schema_id ASC, package_name ASC, proto_file ASC, start_line ASC, full_name ASC").
+			Find(&svcSyms).Error; err != nil {
+			return nil, err
+		}
+		for _, sym := range svcSyms {
+			svcNamesSet[sym.FullName] = struct{}{}
+			servicesBySchema[sym.SchemaID] = append(servicesBySchema[sym.SchemaID], sym)
+		}
+
+		var aggRows []methodAggRow
+		if err := db.Raw(`
+			SELECT schema_id,
+			       left(full_name, length(full_name) - strpos(reverse(full_name), '.')) AS service_full_name,
+			       COUNT(*) AS total_count,
+			       COUNT(*) FILTER (WHERE is_deprecated) AS deprecated_count
+			FROM contract_proto_doc_symbols
+			WHERE schema_id IN ? AND symbol_kind = ? AND position('.' IN full_name) > 0 AND length(full_name) > strpos(reverse(full_name), '.')
+			GROUP BY schema_id, service_full_name
+		`, schemaIDs, models.DocSymbolMethod).Scan(&aggRows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range aggRows {
+			key := fmt.Sprintf("%d::%s", r.SchemaID, r.ServiceFullName)
+			methodAggBySvcKey[key] = r
+		}
+	} else {
+		var allSymbols []models.ProtoDocSymbol
+		if err := db.Model(&models.ProtoDocSymbol{}).
+			Select("schema_id, symbol_kind, full_name, short_name, package_name, summary, is_deprecated, proto_file, start_line").
+			Where("schema_id IN ? AND symbol_kind IN ?", schemaIDs, []string{models.DocSymbolService, models.DocSymbolMethod}).
+			Order("schema_id ASC, package_name ASC, proto_file ASC, start_line ASC, full_name ASC").
+			Find(&allSymbols).Error; err != nil {
+			return nil, err
+		}
+		for _, sym := range allSymbols {
+			switch sym.SymbolKind {
+			case models.DocSymbolService:
+				svcNamesSet[sym.FullName] = struct{}{}
+				servicesBySchema[sym.SchemaID] = append(servicesBySchema[sym.SchemaID], sym)
+			case models.DocSymbolMethod:
+				svcFull := parentServiceOfMethod(sym.FullName)
+				key := fmt.Sprintf("%d::%s", sym.SchemaID, svcFull)
+				methodsBySvcKey[key] = append(methodsBySvcKey[key], sym)
+			}
+		}
 	}
 
 	// 若指定了 search，则使用参数化 SQL 检索匹配任意层级的符号集合，定位命中的 Schema/Service
@@ -203,7 +347,9 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 		pattern := "%" + strings.ToLower(trimmedSearch) + "%"
 
 		var matchedSyms []models.ProtoDocSymbol
-		if err := db.Where("schema_id IN ?", schemaIDs).
+		if err := db.Model(&models.ProtoDocSymbol{}).
+			Select("schema_id, symbol_kind, full_name").
+			Where("schema_id IN ?", schemaIDs).
 			Where(
 				"LOWER(full_name) LIKE ? OR LOWER(short_name) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(leading_comments) LIKE ? OR LOWER(trailing_comments) LIKE ? OR LOWER(owner_tag) LIKE ? OR LOWER(error_codes_json::text) LIKE ? OR LOWER(fields_meta_json::text) LIKE ?",
 				pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
@@ -232,31 +378,7 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 		}
 	}
 
-	svcNamesSet := make(map[string]struct{})
-	hasSourceMap := make(map[uint64]bool)
-	servicesBySchema := make(map[uint64][]models.ProtoDocSymbol)
-	methodsBySvcKey := make(map[string][]models.ProtoDocSymbol)
-
-	for _, sym := range allSymbols {
-		if sym.StartLine > 0 || sym.LeadingComments != "" {
-			hasSourceMap[sym.SchemaID] = true
-		}
-		switch sym.SymbolKind {
-		case models.DocSymbolService:
-			svcNamesSet[sym.FullName] = struct{}{}
-			servicesBySchema[sym.SchemaID] = append(servicesBySchema[sym.SchemaID], sym)
-		case models.DocSymbolMethod:
-			svcFull := parentServiceOfMethod(sym.FullName)
-			key := fmt.Sprintf("%d::%s", sym.SchemaID, svcFull)
-			methodsBySvcKey[key] = append(methodsBySvcKey[key], sym)
-		}
-	}
-
-	svcNames := make([]string, 0, len(svcNamesSet))
-	for name := range svcNamesSet {
-		svcNames = append(svcNames, name)
-	}
-	subMap := resolveServiceSubsystemMap(db, svcNames)
+	subMap := resolveServiceSubsystemMap(db, svcNamesSet)
 
 	repoIDSet := make(map[uint64]struct{})
 	repoIDs := make([]uint64, 0)
@@ -365,6 +487,33 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 			sb := getOrCreateSub(subKey, subID, subName, isRepoSlug)
 			schBucket := getOrCreateSchemaBucket(sb.Schemas, sc, hasSourceMap[sc.ID])
 
+			pkgName := svc.PackageName
+			if pkgName == "" {
+				pkgName = "default"
+			}
+
+			if query.ExcludeMethods {
+				agg := methodAggBySvcKey[svcKey]
+				depMethodCnt := agg.DeprecatedCount
+				visibleMethodCnt := agg.TotalCount
+				nodeDepCnt := agg.DeprecatedCount
+				if !query.IncludeDeprecated {
+					visibleMethodCnt = agg.TotalCount - agg.DeprecatedCount
+					if visibleMethodCnt < 0 {
+						visibleMethodCnt = 0
+					}
+					nodeDepCnt = 0
+				}
+				resp.TotalServices++
+				resp.TotalMethods += visibleMethodCnt
+				if svc.IsDeprecated {
+					resp.DeprecatedCount++
+				}
+				resp.DeprecatedCount += depMethodCnt
+				schBucket.addServiceSummary(pkgName, svc, visibleMethodCnt, nodeDepCnt)
+				continue
+			}
+
 			methods := methodsBySvcKey[svcKey]
 			filteredMethods := make([]models.ProtoDocSymbol, 0, len(methods))
 			depMethodCnt := 0
@@ -385,10 +534,6 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 			}
 			resp.DeprecatedCount += depMethodCnt
 
-			pkgName := svc.PackageName
-			if pkgName == "" {
-				pkgName = "default"
-			}
 			schBucket.addService(pkgName, svc, filteredMethods)
 		}
 	}
@@ -474,6 +619,24 @@ func (b *schemaBucket) addEmptyPackageIfNeeded(pkg string) {
 	if _, ok := b.Packages[pkg]; !ok {
 		b.Packages[pkg] = []ProtoDocTreeNodeDTO{}
 	}
+}
+
+func (b *schemaBucket) addServiceSummary(pkg string, svc models.ProtoDocSymbol, methodCount int, depMethodCount int) {
+	scID := b.Schema.ID
+	b.Packages[pkg] = append(b.Packages[pkg], ProtoDocTreeNodeDTO{
+		NodeKey:         fmt.Sprintf("svc:%d:%s", scID, svc.FullName),
+		NodeType:        "SERVICE",
+		Label:           svc.ShortName,
+		SchemaID:        &scID,
+		SchemaName:      b.Schema.Name,
+		Category:        b.Schema.Category,
+		ServiceName:     svc.FullName,
+		Summary:         svc.Summary,
+		IsDeprecated:    svc.IsDeprecated,
+		MethodCount:     methodCount,
+		DeprecatedCount: depMethodCount,
+		HasSourceInfo:   b.HasSourceInfo,
+	})
 }
 
 func (b *schemaBucket) addService(pkg string, svc models.ProtoDocSymbol, methods []models.ProtoDocSymbol) {
@@ -642,8 +805,15 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 		return nil, err
 	}
 
-	extraFiles := LoadExtraActiveFiles(db, schema.ID)
-	reg, _, _ := buildRegistryFromSchema(&schema, extraFiles)
+	var reg *protoregistry.Files
+	hasExternalImports := hasSchemaExternalImports(&schema)
+	if !hasExternalImports {
+		reg, _, _ = buildRegistryFromSchema(&schema, nil)
+	}
+	if reg == nil {
+		extraFiles := LoadExtraActiveFiles(db, schema.ID)
+		reg, _, _ = buildRegistryFromSchema(&schema, extraFiles)
+	}
 	resolveSourceFileID := buildSourceFileIDResolver(db, &schema, allSchemaSyms)
 
 	var svcMeta serviceMetaStored
@@ -702,9 +872,30 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 	referencedEnums := make(map[string]EnumDocDTO)
 	referencedMsgs := make(map[string]MessageDocMeta)
 
-	for _, ms := range methodSyms {
-		var mm methodMetaStored
-		_ = json.Unmarshal(ms.FieldsMetaJSON, &mm)
+	// 预先解析方法签名，若自包含路径下发现缺失的跨包 Message 描述符则惰性补充全局活跃池（已走内存缓存）
+	methodMetas := make([]methodMetaStored, len(methodSyms))
+	needExtraPool := false
+	for i, ms := range methodSyms {
+		_ = json.Unmarshal(ms.FieldsMetaJSON, &methodMetas[i])
+		if !hasExternalImports && !needExtraPool {
+			if methodMetas[i].ReqMessageFullName != "" && findMsgDescriptor(reg, methodMetas[i].ReqMessageFullName) == nil {
+				needExtraPool = true
+			}
+			if !needExtraPool && methodMetas[i].RspMessageFullName != "" && findMsgDescriptor(reg, methodMetas[i].RspMessageFullName) == nil {
+				needExtraPool = true
+			}
+		}
+	}
+	if needExtraPool {
+		if extraFiles := LoadExtraActiveFiles(db, schema.ID); len(extraFiles) > 0 {
+			if enrichedReg, _, err := buildRegistryFromSchema(&schema, extraFiles); err == nil && enrichedReg != nil {
+				reg = enrichedReg
+			}
+		}
+	}
+
+	for i, ms := range methodSyms {
+		mm := methodMetas[i]
 		var mErrs []ErrorCodeDoc
 		_ = json.Unmarshal(ms.ErrorCodesJSON, &mErrs)
 		if mErrs == nil {
@@ -1540,4 +1731,12 @@ func splitNonEmpty(s string) []string {
 		}
 	}
 	return out
+}
+
+func hasSchemaExternalImports(schema *models.ProtoSchema) bool {
+	if schema == nil {
+		return false
+	}
+	raw := strings.TrimSpace(string(schema.ExternalImports))
+	return raw != "" && raw != "null" && raw != "[]"
 }

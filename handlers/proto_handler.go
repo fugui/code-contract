@@ -13,6 +13,7 @@ import (
 
 	commonModels "code-common/backend/models"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/server/protodoc"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -745,6 +746,7 @@ func UpdateProtoSchema(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "更新描述集元数据失败"})
 			return
 		}
+		protodoc.InvalidateDocCache(models.DB)
 	}
 
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("编辑描述集 [%s] 版本 %d 元数据", schema.Name, schema.Version), "proto_schema", schema.ID, schema.Name, before, schema)
@@ -791,6 +793,7 @@ func ActivateProtoSchema(c *gin.Context) {
 	}
 
 	docCount := rebuildProtoDocSymbolsForSchema(activatedSchema)
+	protodoc.InvalidateDocCache(models.DB)
 
 	var breakingWarnings []decoder.BreakingRuleViolation
 	for _, obs := range observations {
@@ -851,6 +854,7 @@ func DeactivateProtoSchema(c *gin.Context) {
 		return
 	}
 
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "deactivate", commonModels.AuditLevelP1, fmt.Sprintf("停用描述集 [%s] 版本 %d", deactivated.Name, deactivated.Version), "proto_schema", deactivated.ID, deactivated.Name, deactivated, nil)
 	c.JSON(http.StatusOK, gin.H{
 		"schema":                 deactivated,
@@ -911,6 +915,7 @@ func BatchActivateProtoSchemas(c *gin.Context) {
 	for i := range schemas {
 		totalDocSymbols += rebuildProtoDocSymbolsForSchema(&schemas[i])
 	}
+	protodoc.InvalidateDocCache(models.DB)
 
 	var breakingWarnings []decoder.BreakingRuleViolation
 	for _, obs := range observations {
@@ -1059,6 +1064,7 @@ func DeleteProtoSchema(c *gin.Context) {
 		return
 	}
 
+	protodoc.InvalidateDocCache(models.DB)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除描述集 [%s] 版本 %d", deleted.Name, deleted.Version), "proto_schema", deleted.ID, deleted.Name, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "描述集版本已删除"})
 }

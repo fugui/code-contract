@@ -3,9 +3,12 @@ import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import {
   LivingProtoDocsPane,
+  AUTO_COLLAPSE_SERVICE_THRESHOLD,
+  computeDefaultExpandedKeys,
   findFirstService,
   shouldShowTreeLoadingPlaceholder,
 } from '../LivingProtoDocsPane';
+import { buildDocPackageTree, buildDocSubsystemTree } from '../docTreeBuilder';
 import { ProtoDocsWorkbenchPage } from '../ProtoDocsWorkbenchPage';
 import { ProtoCatalogWorkbenchPage } from '../ProtoCatalogWorkbenchPage';
 import { ProtoDocsRouteWrapper, SchemasRouteWrapper } from '../../../App';
@@ -545,5 +548,98 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(shouldShowTreeLoadingPlaceholder(false, null)).toBe(false);
     expect(shouldShowTreeLoadingPlaceholder(true, mockTree)).toBe(false);
     expect(shouldShowTreeLoadingPlaceholder(false, mockTree)).toBe(false);
+  });
+
+  it('auto-collapses non-selected branches when service count exceeds threshold and computes default expanded keys', () => {
+    const subCount = 5;
+    const svcsPerSub = 20; // 100 services > AUTO_COLLAPSE_SERVICE_THRESHOLD (80)
+    const largeTree: ProtoDocTreeResponse = {
+      total_services: subCount * svcsPerSub,
+      total_methods: subCount * svcsPerSub * 2,
+      deprecated_count: 0,
+      items: Array.from({ length: subCount }, (_, subIdx) => {
+        const subId = subIdx + 1;
+        const schemaId = 500 + subId;
+        return {
+          node_key: `sub:${subId}`,
+          node_type: 'SUBSYSTEM',
+          label: `子系统-${subId}`,
+          subsystem_id: subId,
+          has_source_info: true,
+          method_count: svcsPerSub * 2,
+          children: [
+            {
+              node_key: `schema:${schemaId}`,
+              node_type: 'SCHEMA',
+              label: `schema-${subId} (v1)`,
+              schema_id: schemaId,
+              schema_name: `schema-${subId}`,
+              category: 'BUSINESS',
+              has_source_info: true,
+              method_count: svcsPerSub * 2,
+              children: [
+                {
+                  node_key: `pkg:${schemaId}:demo.sub${subId}`,
+                  node_type: 'PACKAGE',
+                  label: `demo.sub${subId}`,
+                  schema_id: schemaId,
+                  has_source_info: true,
+                  children: Array.from({ length: svcsPerSub }, (_, svcIdx) => {
+                    const svcName = `demo.sub${subId}.Svc${subId}_${svcIdx}`;
+                    return {
+                      node_key: `svc:${schemaId}:${svcName}`,
+                      node_type: 'SERVICE',
+                      label: `Svc${subId}_${svcIdx}`,
+                      schema_id: schemaId,
+                      service_name: svcName,
+                      method_count: 2,
+                      has_source_info: true,
+                    };
+                  }),
+                },
+              ],
+            },
+          ],
+        };
+      }),
+    };
+
+    expect(largeTree.total_services).toBeGreaterThan(AUTO_COLLAPSE_SERVICE_THRESHOLD);
+
+    const subsystems = buildDocSubsystemTree(largeTree.items);
+    const expandedSubKeys = computeDefaultExpandedKeys({
+      viewMode: 'subsystem',
+      subsystems,
+      packageBranches: [],
+      selectedService: 'demo.sub3.Svc3_5',
+      selectedSchemaId: 503,
+    });
+    expect(Array.from(expandedSubKeys)).toEqual(['sub:3', 'schema:503']);
+
+    const pkgBranches = buildDocPackageTree(largeTree.items);
+    const expandedPkgKeys = computeDefaultExpandedKeys({
+      viewMode: 'package',
+      subsystems: [],
+      packageBranches: pkgBranches,
+      selectedService: 'demo.sub4.Svc4_1',
+      selectedSchemaId: 504,
+    });
+    expect(Array.from(expandedPkgKeys)).toEqual(['doc-pkg:demo.sub4']);
+
+    const html = renderToString(
+      <MemoryRouter>
+        <LivingProtoDocsPane
+          initialTree={largeTree}
+          initialServiceName="demo.sub3.Svc3_5"
+          initialSchemaId={503}
+          onJumpToSource={vi.fn()}
+        />
+      </MemoryRouter>
+    );
+    expect(html).toContain('子系统-1');
+    expect(html).toContain('子系统-3');
+    expect(html).toContain('Svc3_5');
+    expect(html).not.toContain('Svc1_0');
+    expect(html).not.toContain('Svc5_0');
   });
 });

@@ -13,6 +13,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/internal/server/gitclient"
+	"code-contract/internal/server/protodoc"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -539,6 +540,7 @@ func UpdateGitRepoGovernanceHandler(c *gin.Context) {
 	}
 
 	relocateAffectedRepoTrees(config.AppConfig.Storage.GetProtosDir(), []models.GitRepo{*repo})
+	protodoc.InvalidateDocCache(models.DB)
 
 	afterDTO := toGitRepoResponseDTO(*repo, bundles)
 	if repo.PlatformRepoID > 0 {
