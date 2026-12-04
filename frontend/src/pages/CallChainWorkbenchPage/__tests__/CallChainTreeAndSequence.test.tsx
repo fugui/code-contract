@@ -3,6 +3,7 @@ import { renderToString } from 'react-dom/server';
 import type {
   CallChainGroupDTO,
   CallChainSequenceDTO,
+  EntityLifecycleChainDTO,
   RpcRecordSummary,
   Process,
   Agent,
@@ -11,7 +12,12 @@ import { CallChainTreeTable } from '../CallChainTreeTable';
 import { InlineWaterfallBar } from '../InlineWaterfallBar';
 import { DebugSessionContextBar } from '../DebugSessionContextBar';
 import { RpcRecordTable } from '../RpcRecordTable';
-import { EntityLifecycleFilterStrip } from '../EntityLifecycleFilterStrip';
+import {
+  EntityLifecycleFilterStrip,
+  groupEntityChainsByField,
+  filterEntityChains,
+  formatEntityLifecycleTooltip,
+} from '../EntityLifecycleFilterStrip';
 import { SequenceSwimlaneCanvas } from '../SequenceSwimlaneCanvas';
 import { CallChainSequenceDrawer } from '../CallChainSequenceDrawer';
 import { SinglePacketReplayContent } from '../SinglePacketReplayDrawer';
@@ -717,5 +723,114 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     expect(ctxHtml).toContain('源头已过滤 180 帧');
     expect(ctxHtml).toContain('btn-toggle-hide-noise');
     expect(ctxHtml).toContain('已隐 5');
+  });
+
+  it('TC-ENTITY-STRIP-01: 有状态业务实体按字段分组、生命线提示、跨字段搜索与大批量截断', () => {
+    const mkSteps = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        root_record_id: String(100 + idx),
+        seq_no: idx + 1,
+        operation: idx === 0 ? 'CreateOrder' : `StepOp${idx}`,
+        role: (idx === 0 ? 'PRODUCER' : 'CONSUMER') as 'PRODUCER' | 'CONSUMER',
+      }));
+
+    // 1. 构造 8 个字段维度，其中首维度 order_id 含 15 个实体值
+    const chains: EntityLifecycleChainDTO[] = [];
+    for (let i = 1; i <= 15; i += 1) {
+      chains.push({
+        entity_key: `order_id:ORD-${String(i).padStart(2, '0')}`,
+        field_name: 'order_id',
+        entity_value: `ORD-${String(i).padStart(2, '0')}`,
+        steps: mkSteps(i),
+      });
+    }
+    const extraFields = [
+      'sku_id',
+      'lock_id',
+      'biz_order_id',
+      'payment_tx_no',
+      'tx_serial_no',
+      'refund_serial_no',
+      'trace_token',
+    ];
+    extraFields.forEach((field, idx) => {
+      chains.push({
+        entity_key: `${field}:VAL-${idx + 1}`,
+        field_name: field,
+        entity_value: `VAL-${idx + 1}`,
+        steps: mkSteps(8 - idx),
+      });
+    });
+
+    // 断言分组聚合：组间按总笔数降序，组内按笔数降序
+    const groups = groupEntityChainsByField(chains);
+    expect(groups).toHaveLength(8);
+    expect(groups[0].fieldName).toBe('order_id');
+    expect(groups[0].items).toHaveLength(15);
+    expect(groups[0].items[0].entity_value).toBe('ORD-15');
+    expect(groups[0].items[14].entity_value).toBe('ORD-01');
+
+    // 断言跨字段大小写不敏感匹配与空查询处理
+    expect(filterEntityChains(chains, '')).toEqual([]);
+    expect(filterEntityChains(chains, '   ')).toEqual([]);
+    expect(filterEntityChains(chains, 'not-exist-xyz')).toEqual([]);
+    const matched = filterEntityChains(chains, 'ord-15');
+    expect(matched).toHaveLength(1);
+    expect(matched[0].entity_key).toBe('order_id:ORD-15');
+    const matchedByPair = filterEntityChains(chains, 'sku_id=val-1');
+    expect(matchedByPair).toHaveLength(1);
+    expect(matchedByPair[0].field_name).toBe('sku_id');
+
+    // 断言生命线 Tooltip 格式（含超过 4 步时的省略号）
+    const tooltipShort = formatEntityLifecycleTooltip({
+      entity_key: 'sku_id:SKU-1',
+      field_name: 'sku_id',
+      entity_value: 'SKU-1',
+      steps: mkSteps(2),
+    });
+    expect(tooltipShort).toBe('sku_id=SKU-1 · 2 笔 · CreateOrder(P) → StepOp1(C)');
+
+    const tooltipLong = formatEntityLifecycleTooltip({
+      entity_key: 'order_id:ORD-15',
+      field_name: 'order_id',
+      entity_value: 'ORD-15',
+      steps: mkSteps(6),
+    });
+    expect(tooltipLong).toContain('order_id=ORD-15 · 6 笔');
+    expect(tooltipLong).toContain('CreateOrder(P) → StepOp1(C) → StepOp2(C) → StepOp3(C)…');
+
+    // 2. 渲染完整组件：校验内联最多 6 个维度、+2 更多按钮、单维度默认截断 10 个与已选固定 Chip
+    const html = renderToString(
+      <EntityLifecycleFilterStrip
+        chains={chains}
+        selectedEntityKey="order_id:ORD-15"
+        onSelectEntityKey={() => {}}
+      />
+    );
+    expect(html).toContain('data-testid="entity-lifecycle-filter-strip"');
+    expect(html).toContain('data-testid="entity-selected-chip"');
+    expect(html).toContain('已选:');
+    expect(html).toContain('order_id=ORD-15');
+    expect(html).toContain('code-debug-entity-clear-btn');
+    expect(html).toContain('data-testid="btn-more-entity-fields"');
+    expect(html).toContain('+2 更多');
+    expect(html).toContain('data-testid="btn-toggle-entity-expand"');
+    expect(html).toContain('展开全部 15 个');
+    expect(html).toContain('data-testid="entity-search-input"');
+    expect(html).toContain('data-testid="btn-toggle-entity-strip"');
+    // 前 10 个高频值在默认展开列表内，第 15 个（笔数最少 ORD-01）被折叠
+    expect(html).toContain('ORD-15');
+    expect(html).toContain('ORD-06');
+    expect(html).not.toContain('ORD-01');
+
+    // 3. 空数组兜底不渲染
+    const emptyHtml = renderToString(
+      <EntityLifecycleFilterStrip
+        chains={[]}
+        selectedEntityKey={undefined}
+        onSelectEntityKey={() => {}}
+      />
+    );
+    expect(emptyHtml).toBe('');
   });
 });
