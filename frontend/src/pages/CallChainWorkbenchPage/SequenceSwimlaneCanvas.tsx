@@ -781,7 +781,7 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
             arcs.map((arc) => {
               const isHighlighted = highlightedKey === arc.group.groupKey;
               const isDimmed = Boolean(highlightedKey && !isHighlighted);
-              const pathD = `M ${arc.anchorX} ${arc.y1} C ${arc.ctrlX} ${arc.y1}, ${arc.ctrlX} ${arc.y2}, ${arc.anchorX} ${arc.y2}`;
+              const pathD = `M ${arc.anchorX - 10} ${arc.y1} C ${arc.ctrlX} ${arc.y1}, ${arc.ctrlX} ${arc.y2}, ${arc.anchorX - 11} ${arc.y2}`;
 
               return (
                 <g
