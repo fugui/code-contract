@@ -249,8 +249,9 @@ func BuildCallChainSequenceWithOptions(
 
 	walkTree(&rootGroup.Root, callerKey)
 
-	// 7. 计算血缘边与实体链
-	lineages := ExtractParameterLineage(treeRecords)
+	// 7. 构建每步唯一的规范记录列表并计算血缘边与实体链
+	stepRecords := extractSequenceStepRecords(steps, recMap)
+	lineages := ExtractParameterLineage(stepRecords)
 	entityChains := BuildEntityChains(treeRecords)
 
 	// 过滤幽灵参与者并按调用拓扑尽量从左到右排序
@@ -276,6 +277,32 @@ func BuildCallChainSequenceWithOptions(
 		ParameterLineages:    lineages,
 		EntityChains:         entityChains,
 	}, nil
+}
+
+// extractSequenceStepRecords 按泳道步骤提取每步唯一的规范记录（避免跨跳缝合 EGRESS+INGRESS 双记录导致自环或重复血缘边）
+func extractSequenceStepRecords(steps []SequenceStepDTO, recMap map[uint64]*models.RpcRecord) []models.RpcRecord {
+	stepRecords := make([]models.RpcRecord, 0, len(steps))
+	seenStepRecID := make(map[uint64]bool, len(steps))
+	for _, s := range steps {
+		var chosen *models.RpcRecord
+		if rid, err := strconv.ParseUint(s.Record.ID, 10, 64); err == nil {
+			if rec, ok := recMap[rid]; ok {
+				chosen = rec
+			}
+		}
+		if (chosen == nil || len(chosen.PayloadJSON) == 0) && s.StitchedIngressRecord != nil {
+			if sid, sErr := strconv.ParseUint(s.StitchedIngressRecord.ID, 10, 64); sErr == nil {
+				if sRec, ok := recMap[sid]; ok && len(sRec.PayloadJSON) > 0 {
+					chosen = sRec
+				}
+			}
+		}
+		if chosen != nil && !seenStepRecID[chosen.ID] {
+			seenStepRecID[chosen.ID] = true
+			stepRecords = append(stepRecords, *chosen)
+		}
+	}
+	return stepRecords
 }
 
 // resolveMonitoredProcessSubtitle 根据调用方向解析被观测进程自身地址，优先保留 INGRESS 的 DstAddr（监听地址）

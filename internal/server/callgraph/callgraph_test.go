@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -1082,4 +1083,197 @@ func TestCallGraph_TreeFilters_AllFields(t *testing.T) {
 	assertRoot("HasError_True", &TreeFilterOptions{HasError: &hasErrTrue}, "2")
 	replayTrue := true
 	assertRoot("IsReplayable_True", &TreeFilterOptions{IsReplayable: &replayTrue}, "1")
+}
+
+// 验证单链参数血缘去噪、禁止同记录自环与嵌套逆时序边、跨跳缝合不产生重复血缘
+func TestCallGraph_ParameterLineage_CausalityAndStitchedDedup(t *testing.T) {
+	// 1. 构造父调用包含两个子调用（GetItemStock, GetBalance）的真实时间戳场景
+	tBase := int64(1700000000000000000)
+	rootRspT := tBase + 76_725_000
+	rootLat := int64(76725)
+
+	c1RspT := tBase + 12_000_000
+	c1Lat := int64(11752)
+
+	c2RspT := tBase + 25_000_000
+	c2Lat := int64(10240)
+
+	rootRec := models.RpcRecord{
+		ID: 801, SeqNo: 1, Direction: "INGRESS",
+		ServiceName: "demo.order.OrderService", Operation: "GetCompositeQuote",
+		TraceID: "tr-quote-1", SpanID: "sp-root",
+		PayloadJSON:     datatypes.JSON(`{"req":{"user_id":"Alice","sku_id":"SKU-101"},"rsp":{"code":200,"status":"OK","user_id":"Alice","stock":88,"balance":9500}}`),
+		ReqCapturedAtNs: tBase, RspCapturedAtNs: &rootRspT, LatencyUs: &rootLat,
+	}
+	childStock := models.RpcRecord{
+		ID: 802, SeqNo: 2, Direction: "EGRESS",
+		ServiceName: "demo.inventory.InventoryService", Operation: "GetItemStock",
+		TraceID: "tr-quote-1", SpanID: "sp-stock", FatherSpanID: "sp-root",
+		PayloadJSON:     datatypes.JSON(`{"req":{"sku_id":"SKU-101"},"rsp":{"code":200,"status":"OK","stock":88}}`),
+		ReqCapturedAtNs: tBase + 200_000, RspCapturedAtNs: &c1RspT, LatencyUs: &c1Lat,
+	}
+	childBalance := models.RpcRecord{
+		ID: 803, SeqNo: 3, Direction: "EGRESS",
+		ServiceName: "demo.account.AccountService", Operation: "GetBalance",
+		TraceID: "tr-quote-1", SpanID: "sp-bal", FatherSpanID: "sp-root",
+		PayloadJSON:     datatypes.JSON(`{"req":{"user_id":"Alice"},"rsp":{"code":200,"status":"OK","balance":9500}}`),
+		ReqCapturedAtNs: tBase + 14_000_000, RspCapturedAtNs: &c2RspT, LatencyUs: &c2Lat,
+	}
+
+	edges := ExtractParameterLineage([]models.RpcRecord{rootRec, childStock, childBalance})
+
+	edgeSet := make(map[string]bool)
+	for _, e := range edges {
+		if e.FromRecordID == e.ToRecordID {
+			t.Fatalf("unexpected self-loop lineage edge: %+v", e)
+		}
+		if e.SampleValue == "200" || e.SampleValue == "OK" {
+			t.Fatalf("noise field leaked into lineage: %+v", e)
+		}
+		key := fmt.Sprintf("%s:%s->%s:%s(%s)", e.FromRecordID, e.FromFieldPath, e.ToRecordID, e.ToFieldPath, e.SampleValue)
+		edgeSet[key] = true
+	}
+
+	// 应包含:
+	// - 801.req.sku_id -> 802.req.sku_id (SKU-101)
+	// - 801.req.user_id -> 803.req.user_id (Alice)
+	// - 803.rsp.balance -> 801.rsp.balance (9500)
+	// 不应包含 801.rsp.user_id -> 803.req.user_id 逆时序边或 803.rsp -> 801.rsp 回显 user_id
+	wantEdges := []string{
+		"801:req.sku_id->802:req.sku_id(SKU-101)",
+		"801:req.user_id->803:req.user_id(Alice)",
+		"803:rsp.balance->801:rsp.balance(9500)",
+	}
+	for _, w := range wantEdges {
+		if !edgeSet[w] {
+			t.Errorf("missing expected lineage edge %s; got %+v", w, edges)
+		}
+	}
+	if len(edges) != len(wantEdges) {
+		t.Errorf("expected exactly %d clean lineage edges, got %d: %+v", len(wantEdges), len(edges), edges)
+	}
+
+	// 2. 纯内存验证跨跳缝合 (EGRESS + StitchedIngressRecord) 步骤去重提取，确保无自环与重复血缘边
+	stitchedIngMem := models.RpcRecord{
+		ID: 812, SeqNo: 2, Direction: "INGRESS",
+		ServiceName: "demo.inventory.InventoryService", Operation: "GetItemStock",
+		PayloadJSON:     datatypes.JSON(`{"req":{"sku_id":"SKU-101"},"rsp":{"code":200,"stock":88}}`),
+		ReqCapturedAtNs: tBase + 250_000, RspCapturedAtNs: &c1RspT, LatencyUs: &c1Lat,
+	}
+	recMapMem := map[uint64]*models.RpcRecord{
+		801: &rootRec,
+		802: &childStock,
+		812: &stitchedIngMem,
+	}
+	stepsMem := []SequenceStepDTO{
+		{
+			StepIndex: 1,
+			Record:    RpcRecordSummary{ID: "801"},
+		},
+		{
+			StepIndex:             2,
+			Record:                RpcRecordSummary{ID: "802"},
+			StitchedIngressRecord: &RpcRecordSummary{ID: "812"},
+		},
+	}
+	dedupStepRecs := extractSequenceStepRecords(stepsMem, recMapMem)
+	if len(dedupStepRecs) != 2 {
+		t.Fatalf("expected 2 deduplicated step records, got %d", len(dedupStepRecs))
+	}
+	stitchedEdges := ExtractParameterLineage(dedupStepRecs)
+	if len(stitchedEdges) != 1 {
+		t.Fatalf("expected exactly 1 lineage edge after stitched dedup, got %d: %+v", len(stitchedEdges), stitchedEdges)
+	}
+	if stitchedEdges[0].FromRecordID != "801" || stitchedEdges[0].ToRecordID != "802" || stitchedEdges[0].SampleValue != "SKU-101" {
+		t.Errorf("unexpected stitched lineage edge: %+v", stitchedEdges[0])
+	}
+}
+
+// 集成验证 BuildCallChainSequence 在存在跨跳缝合 (EGRESS + StitchedIngressRecord) 时不产生自环或重复边
+func TestBuildCallChainSequence_StitchedDedup(t *testing.T) {
+	tBase := int64(1700000000000000000)
+	rootRspT := tBase + 76_725_000
+	rootLat := int64(76725)
+	c1RspT := tBase + 12_000_000
+	c1Lat := int64(11752)
+
+	rootRec := models.RpcRecord{
+		SeqNo: 1, Direction: "INGRESS",
+		ServiceName: "demo.order.OrderService", Operation: "GetCompositeQuote",
+		TraceID: "tr-quote-1", SpanID: "sp-root",
+		PayloadJSON:     datatypes.JSON(`{"req":{"user_id":"Alice","sku_id":"SKU-101"},"rsp":{"code":200,"status":"OK","user_id":"Alice","stock":88}}`),
+		ReqCapturedAtNs: tBase, RspCapturedAtNs: &rootRspT, LatencyUs: &rootLat,
+	}
+	childStock := models.RpcRecord{
+		SeqNo: 2, Direction: "EGRESS",
+		ServiceName: "demo.inventory.InventoryService", Operation: "GetItemStock",
+		TraceID: "tr-quote-1", SpanID: "sp-stock", FatherSpanID: "sp-root",
+		PayloadJSON:     datatypes.JSON(`{"req":{"sku_id":"SKU-101"},"rsp":{"code":200,"status":"OK","stock":88}}`),
+		ReqCapturedAtNs: tBase + 200_000, RspCapturedAtNs: &c1RspT, LatencyUs: &c1Lat,
+	}
+
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB 失败: %v", err)
+	}
+	sess := models.RecordingSession{SessionNo: "S-LINEAGE-01", Name: "lineage-test", Scope: "PRIVATE", Status: "COMPLETED"}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatalf("创建会话失败: %v", err)
+	}
+
+	stitchedIng := models.RpcRecord{
+		SessionID: sess.ID, SeqNo: 2, ProcessID: 20, Direction: "INGRESS", ExchangeType: "UNARY",
+		ServiceName: "demo.inventory.InventoryService", Operation: "GetItemStock",
+		TraceID: "tr-quote-1", SpanID: "sp-stock", FatherSpanID: "sp-root",
+		ConnKey: "127.0.0.1:50001->127.0.0.1:9003", SrcAddr: "127.0.0.1:50001", DstAddr: "127.0.0.1:9003",
+		PayloadJSON:     datatypes.JSON(`{"req":{"sku_id":"SKU-101"},"rsp":{"code":200,"stock":88}}`),
+		ReqCapturedAtNs: tBase + 250_000, RspCapturedAtNs: &c1RspT, LatencyUs: &c1Lat,
+		StatusCode: models.U64Numeric(0), CreatedAt: time.Now(),
+	}
+	rootDB := rootRec
+	rootDB.ID = 0
+	rootDB.SessionID = sess.ID
+	rootDB.ProcessID = 10
+	rootDB.ExchangeType = "UNARY"
+	rootDB.ConnKey = "127.0.0.1:50332->127.0.0.1:9001"
+	rootDB.SrcAddr = "127.0.0.1:50332"
+	rootDB.DstAddr = "127.0.0.1:9001"
+	rootDB.StatusCode = models.U64Numeric(0)
+	rootDB.CreatedAt = time.Now()
+
+	childStockDB := childStock
+	childStockDB.ID = 0
+	childStockDB.SessionID = sess.ID
+	childStockDB.ProcessID = 10
+	childStockDB.ExchangeType = "UNARY"
+	childStockDB.ConnKey = "127.0.0.1:50001->127.0.0.1:9003"
+	childStockDB.SrcAddr = "127.0.0.1:50001"
+	childStockDB.DstAddr = "127.0.0.1:9003"
+	childStockDB.StatusCode = models.U64Numeric(0)
+	childStockDB.CreatedAt = time.Now()
+
+	if err := db.Create(&rootDB).Error; err != nil {
+		t.Fatalf("插入 rootDB 失败: %v", err)
+	}
+	if err := db.Create(&childStockDB).Error; err != nil {
+		t.Fatalf("插入 childStockDB 失败: %v", err)
+	}
+	if err := db.Create(&stitchedIng).Error; err != nil {
+		t.Fatalf("插入 stitchedIng 失败: %v", err)
+	}
+
+	seqDTO, err := BuildCallChainSequence(db, sess.ID, rootDB.ID, 0)
+	if err != nil {
+		t.Fatalf("BuildCallChainSequence 失败: %v", err)
+	}
+	if len(seqDTO.Steps) != 2 {
+		t.Fatalf("expected 2 stitched steps, got %d", len(seqDTO.Steps))
+	}
+	if len(seqDTO.ParameterLineages) != 1 {
+		t.Fatalf("expected exactly 1 deduplicated lineage edge after stitching, got %d: %+v", len(seqDTO.ParameterLineages), seqDTO.ParameterLineages)
+	}
+	onlyEdge := seqDTO.ParameterLineages[0]
+	if onlyEdge.FromRecordID != strconv.FormatUint(rootDB.ID, 10) || onlyEdge.ToRecordID != strconv.FormatUint(childStockDB.ID, 10) || onlyEdge.SampleValue != "SKU-101" {
+		t.Errorf("unexpected stitched lineage edge: %+v", onlyEdge)
+	}
 }

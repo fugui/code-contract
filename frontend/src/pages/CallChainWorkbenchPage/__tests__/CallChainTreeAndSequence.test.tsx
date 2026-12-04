@@ -4,6 +4,7 @@ import type {
   CallChainGroupDTO,
   CallChainSequenceDTO,
   EntityLifecycleChainDTO,
+  ParameterLineageEdgeDTO,
   RpcRecordSummary,
   Process,
   Agent,
@@ -18,7 +19,11 @@ import {
   filterEntityChains,
   formatEntityLifecycleTooltip,
 } from '../EntityLifecycleFilterStrip';
-import { SequenceSwimlaneCanvas } from '../SequenceSwimlaneCanvas';
+import {
+  SequenceSwimlaneCanvas,
+  buildLineageArcGroups,
+  layoutLineageGeometry,
+} from '../SequenceSwimlaneCanvas';
 import { CallChainSequenceDrawer } from '../CallChainSequenceDrawer';
 import { SinglePacketReplayContent } from '../SinglePacketReplayDrawer';
 import { resolveTopologyEndpoints, extractPureIP } from '../topologyUtils';
@@ -832,5 +837,190 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
       />
     );
     expect(emptyHtml).toBe('');
+  });
+
+  it('TC-SEQ-LINEAGE-01: 泳道参数血缘自环过滤、同步骤对聚合、双向轨道分流与零重叠防裁切几何布局', () => {
+    const step1: CallChainSequenceDTO['steps'][number] = {
+      step_index: 1,
+      record: { ...mockRootSummary, id: '501', operation: 'GetCompositeQuote' },
+      from_participant: 'caller:client',
+      to_participant: 'proc:10',
+      sibling_relation: 'ROOT',
+      offset_us: 0,
+      duration_us: 76725,
+    };
+    const step2: CallChainSequenceDTO['steps'][number] = {
+      step_index: 2,
+      record: { ...mockChildLock, id: '502', operation: 'GetItemStock' },
+      stitched_ingress_record: { ...mockStitchedIngress, id: '512', operation: 'GetItemStock' },
+      from_participant: 'proc:10',
+      to_participant: 'proc:12',
+      sibling_relation: 'SEQUENTIAL',
+      offset_us: 1000,
+      duration_us: 11752,
+    };
+    const step3: CallChainSequenceDTO['steps'][number] = {
+      step_index: 3,
+      record: { ...mockChildComp, id: '503', operation: 'GetBalance' },
+      from_participant: 'proc:10',
+      to_participant: 'proc:13',
+      sibling_relation: 'SEQUENTIAL',
+      offset_us: 15000,
+      duration_us: 10240,
+    };
+    const steps = [step1, step2, step3];
+
+    // 构造包含:
+    // - 自环噪音 (501->501, 502->512 跨跳同步骤伪自环)
+    // - 多条同步骤对重复/不同字段 (1->2 重复 2 次 + 另一字段)
+    // - 跨步向下 (1->3) 与结果回流向上 (3->1, 2->1)
+    const rawLineages: ParameterLineageEdgeDTO[] = [
+      {
+        from_record_id: '501',
+        from_side: 'RSP',
+        from_field_path: 'rsp.sku_id',
+        to_record_id: '501',
+        to_side: 'REQ',
+        to_field_path: 'req.sku_id',
+        sample_value: 'SELF_LOOP_DROP',
+      },
+      {
+        from_record_id: '502',
+        from_side: 'REQ',
+        from_field_path: 'req.sku_id',
+        to_record_id: '512',
+        to_side: 'REQ',
+        to_field_path: 'req.sku_id',
+        sample_value: 'STITCHED_SELF_DROP',
+      },
+      {
+        from_record_id: '501',
+        from_side: 'REQ',
+        from_field_path: 'req.sku_id',
+        to_record_id: '502',
+        to_side: 'REQ',
+        to_field_path: 'req.sku_id',
+        sample_value: 'SKU-101',
+      },
+      // 完全重复边应去重
+      {
+        from_record_id: '501',
+        from_side: 'REQ',
+        from_field_path: 'req.sku_id',
+        to_record_id: '502',
+        to_side: 'REQ',
+        to_field_path: 'req.sku_id',
+        sample_value: 'SKU-101',
+      },
+      {
+        from_record_id: '501',
+        from_side: 'REQ',
+        from_field_path: 'req.warehouse_id',
+        to_record_id: '502',
+        to_side: 'REQ',
+        to_field_path: 'req.warehouse_id',
+        sample_value: 'WH-01',
+      },
+      {
+        from_record_id: '501',
+        from_side: 'REQ',
+        from_field_path: 'req.user_id',
+        to_record_id: '503',
+        to_side: 'REQ',
+        to_field_path: 'req.user_id',
+        sample_value: 'Alice_VIP_001',
+      },
+      {
+        from_record_id: '503',
+        from_side: 'RSP',
+        from_field_path: 'rsp.balance',
+        to_record_id: '501',
+        to_side: 'RSP',
+        to_field_path: 'rsp.balance',
+        sample_value: '9500',
+      },
+      {
+        from_record_id: '502',
+        from_side: 'RSP',
+        from_field_path: 'rsp.stock_code',
+        to_record_id: '501',
+        to_side: 'RSP',
+        to_field_path: 'rsp.stock_code',
+        sample_value: 'STK_OK',
+      },
+    ];
+
+    const groups = buildLineageArcGroups(steps, rawLineages);
+    // 自环与同步骤缝合边必须被剔除，剩余 4 个步骤对: 1->2, 2->1, 1->3, 3->1
+    expect(groups).toHaveLength(4);
+    expect(groups.some((g) => g.pillText.includes('SELF_LOOP_DROP'))).toBe(false);
+    expect(groups.some((g) => g.pillText.includes('STITCHED_SELF_DROP'))).toBe(false);
+
+    const g12 = groups.find((g) => g.groupKey === '1->2');
+    expect(g12).toBeDefined();
+    expect(g12?.items).toHaveLength(2);
+    expect(g12?.direction).toBe('down');
+    expect(g12?.pillText).toBe('SKU-101 +1');
+
+    const g31 = groups.find((g) => g.groupKey === '3->1');
+    expect(g31).toBeDefined();
+    expect(g31?.direction).toBe('up');
+    expect(g31?.pillText).toBe('9500');
+
+    // 验证重叠区间的弧线轨道不会重合
+    const g21 = groups.find((g) => g.groupKey === '2->1');
+    const g13 = groups.find((g) => g.groupKey === '1->3');
+    expect(g12?.lane).not.toBe(g21?.lane);
+    expect(g13?.lane).not.toBe(g31?.lane);
+
+    // 验证几何布局：零左边界裁切 (pillX >= 16) 且任意两胶囊包围盒零重叠
+    const rowYList = [112.5, 197.5, 282.5];
+    const layout = layoutLineageGeometry(groups, rowYList, 385);
+    expect(layout.arcs).toHaveLength(4);
+    expect(layout.participantStartX).toBeGreaterThan(layout.anchorX);
+
+    layout.arcs.forEach((a) => {
+      expect(a.pillX).toBeGreaterThanOrEqual(16);
+      expect(a.apexX).toBeGreaterThanOrEqual(16);
+    });
+
+    for (let i = 0; i < layout.arcs.length; i += 1) {
+      for (let j = i + 1; j < layout.arcs.length; j += 1) {
+        const a = layout.arcs[i];
+        const b = layout.arcs[j];
+        const overlapX = a.pillX < b.pillX + b.pillWidth && a.pillX + a.pillWidth > b.pillX;
+        const overlapY = a.pillY < b.pillY + b.pillHeight && a.pillY + a.pillHeight > b.pillY;
+        expect(overlapX && overlapY).toBe(false);
+      }
+    }
+
+    // 验证组件渲染包含胶囊标签、图例、明细按钮与完整路径 tooltip
+    const html = renderToString(
+      <SequenceSwimlaneCanvas
+        sequence={{
+          root_record_id: '501',
+          trace_id: 'tr-seq-lineage-01',
+          total_duration_us: 76725,
+          participants: [
+            { participant_key: 'caller:client', title: 'client', subtitle: '127.0.0.1:50332', kind: 'EXTERNAL_CALLER' },
+            { participant_key: 'proc:10', title: 'sut-order', subtitle: '127.0.0.1:9001', kind: 'MONITORED_PROCESS' },
+            { participant_key: 'proc:12', title: 'backend-inventory', subtitle: '127.0.0.1:9003', kind: 'MONITORED_PROCESS' },
+            { participant_key: 'proc:13', title: 'backend-account', subtitle: '127.0.0.1:9002', kind: 'MONITORED_PROCESS' },
+          ],
+          steps,
+          parameter_lineages: rawLineages,
+        }}
+        onSelectStep={() => {}}
+      />
+    );
+    expect(html).toContain('显示参数传递血缘 (5 处)');
+    expect(html).toContain('SKU-101 +1');
+    expect(html).toContain('9500');
+    expect(html).toContain('data-testid="toggle-lineage-detail"');
+    expect(html).toContain('#1 req.sku_id ➔ #2 req.sku_id = SKU-101');
+    expect(html).toContain('↓ 向下传递');
+    expect(html).toContain('↑ 结果回流');
+    expect(html).not.toContain('SELF_LOOP_DROP');
+    expect(html).not.toContain('STITCHED_SELF_DROP');
   });
 });

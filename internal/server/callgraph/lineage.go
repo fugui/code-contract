@@ -27,6 +27,29 @@ var noiseEntityFields = map[string]bool{
 	"father_span_id": true,
 }
 
+// lineageNoiseFields 单链参数传递血缘专用噪音字段（排除协议追踪、分页与通用状态码回显，保留 user_id 等业务入参）
+var lineageNoiseFields = map[string]bool{
+	"trace_id":       true,
+	"span_id":        true,
+	"father_span_id": true,
+	"page":           true,
+	"page_size":      true,
+	"page_no":        true,
+	"limit":          true,
+	"offset":         true,
+	"version":        true,
+	"client_ip":      true,
+	"app_id":         true,
+	"ret":            true,
+	"code":           true,
+	"err_code":       true,
+	"error_code":     true,
+	"status":         true,
+	"status_code":    true,
+	"msg":            true,
+	"message":        true,
+}
+
 var lowEntropyValues = map[string]bool{
 	"":        true,
 	"0":       true,
@@ -263,54 +286,120 @@ func ExtractParameterLineage(records []models.RpcRecord) []ParameterLineageEdgeD
 	var edges []ParameterLineageEdgeDTO
 	seenEdge := make(map[string]bool)
 
-	// 双重循环寻找参数流转: 前序 RecordA (通常是 RSP) 传给 后序 RecordB (通常是 REQ)
+	appendLineageEdge := func(fromID uint64, fromSide, fromPath string, toID uint64, toSide, toPath, value string) {
+		edgeKey := fmt.Sprintf("%d:%s->%d:%s", fromID, fromPath, toID, toPath)
+		if seenEdge[edgeKey] {
+			return
+		}
+		seenEdge[edgeKey] = true
+		sampleVal := value
+		if len(sampleVal) > 64 {
+			sampleVal = sampleVal[:61] + "..."
+		}
+		edges = append(edges, ParameterLineageEdgeDTO{
+			FromRecordID:  strconv.FormatUint(fromID, 10),
+			FromSide:      fromSide,
+			FromFieldPath: fromPath,
+			ToRecordID:    strconv.FormatUint(toID, 10),
+			ToSide:        toSide,
+			ToFieldPath:   toPath,
+			SampleValue:   sampleVal,
+		})
+	}
+
+	// 双重循环寻找真实因果方向的参数流转（禁止同记录自环与未返回父调用 rsp->子 req 逆时序边）
 	for i := 0; i < len(subRecords); i++ {
 		rA := subRecords[i]
 		leavesA := leavesByRecord[rA.ID]
+		if len(leavesA) == 0 {
+			continue
+		}
 
-		for j := i; j < len(subRecords); j++ {
+		// 收集 rA 请求侧已有的标量值，过滤 child.rsp 与 parent.req 原样回显的噪音回流边
+		aReqValues := make(map[string]bool)
+		for _, l := range leavesA {
+			if l.Side == "REQ" {
+				aReqValues[l.Value] = true
+			}
+		}
+
+		for j := i + 1; j < len(subRecords); j++ {
 			rB := subRecords[j]
+			if rA.ID == rB.ID {
+				continue
+			}
 			leavesB := leavesByRecord[rB.ID]
+			if len(leavesB) == 0 {
+				continue
+			}
+
+			// 若 rA 结束时间晚于 rB 发起时间，说明 rA 是包含 rB 的外层父调用
+			aEnclosesB := rA.RspCapturedAtNs != nil && rB.ReqCapturedAtNs > 0 && *rA.RspCapturedAtNs > rB.ReqCapturedAtNs
+			bFinishedBeforeA := rB.RspCapturedAtNs == nil || (rA.RspCapturedAtNs != nil && *rA.RspCapturedAtNs >= *rB.RspCapturedAtNs)
 
 			for _, lA := range leavesA {
-				// 优先关注从前序的 RSP 产出到后序 REQ 消费，或同请求 REQ 到下级 REQ
-				if i == j && lA.Side == "REQ" {
-					continue // 同一请求的 REQ 到 REQ 不产生边
-				}
-
 				for _, lB := range leavesB {
-					if lB.Side != "REQ" && !(i != j && lB.Side == "RSP") {
-						continue // 目标侧主要是 REQ 消费入参
+					if lA.Value != lB.Value {
+						continue
 					}
-					if lA.Value == lB.Value {
-						// 相同标量值
-						edgeKey := fmt.Sprintf("%d:%s->%d:%s", rA.ID, lA.FieldPath, rB.ID, lB.FieldPath)
-						if !seenEdge[edgeKey] {
-							seenEdge[edgeKey] = true
-							sampleVal := lA.Value
-							if len(sampleVal) > 64 {
-								sampleVal = sampleVal[:61] + "..."
-							}
-							edges = append(edges, ParameterLineageEdgeDTO{
-								FromRecordID:  strconv.FormatUint(rA.ID, 10),
-								FromSide:      lA.Side,
-								FromFieldPath: lA.FieldPath,
-								ToRecordID:    strconv.FormatUint(rB.ID, 10),
-								ToSide:        lB.Side,
-								ToFieldPath:   lB.FieldPath,
-								SampleValue:   sampleVal,
-							})
-						}
+					switch {
+					case lA.Side == "REQ" && lB.Side == "REQ":
+						// 1. 上游请求参数向下透传给下游请求
+						appendLineageEdge(rA.ID, lA.Side, lA.FieldPath, rB.ID, lB.Side, lB.FieldPath, lA.Value)
+					case lA.Side == "RSP" && lB.Side == "REQ" && !aEnclosesB:
+						// 2. 已返回的前序兄弟调用应答产出传给后续调用入参
+						appendLineageEdge(rA.ID, lA.Side, lA.FieldPath, rB.ID, lB.Side, lB.FieldPath, lA.Value)
+					case lA.Side == "RSP" && lB.Side == "RSP" && aEnclosesB && bFinishedBeforeA && !aReqValues[lB.Value]:
+						// 3. 嵌套子调用应答结果回流聚合至外层父调用应答（排除父请求原样回显）
+						appendLineageEdge(rB.ID, lB.Side, lB.FieldPath, rA.ID, lA.Side, lA.FieldPath, lB.Value)
 					}
 				}
 			}
 		}
 	}
 
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].FromRecordID != edges[j].FromRecordID {
+			return edges[i].FromRecordID < edges[j].FromRecordID
+		}
+		if edges[i].ToRecordID != edges[j].ToRecordID {
+			return edges[i].ToRecordID < edges[j].ToRecordID
+		}
+		if edges[i].FromFieldPath != edges[j].FromFieldPath {
+			return edges[i].FromFieldPath < edges[j].FromFieldPath
+		}
+		return edges[i].ToFieldPath < edges[j].ToFieldPath
+	})
+
 	if edges == nil {
 		edges = []ParameterLineageEdgeDTO{}
 	}
 	return edges
+}
+
+func extractLeafFieldName(path string) string {
+	lastDot := strings.LastIndexByte(path, '.')
+	seg := path
+	if lastDot >= 0 {
+		seg = path[lastDot+1:]
+	}
+	if bracketIdx := strings.IndexByte(seg, '['); bracketIdx >= 0 {
+		seg = seg[:bracketIdx]
+	}
+	return strings.ToLower(strings.TrimSpace(seg))
+}
+
+func appendEligibleScalar(prefix, raw string, count *int, out *[]scalarLeaf) {
+	s := strings.TrimSpace(raw)
+	if !isScalarEligible(s) || lineageNoiseFields[extractLeafFieldName(prefix)] {
+		return
+	}
+	side := "REQ"
+	if strings.HasPrefix(prefix, "rsp") {
+		side = "RSP"
+	}
+	*out = append(*out, scalarLeaf{Side: side, FieldPath: prefix, Value: s})
+	*count++
 }
 
 func flattenScalars(prefix string, val interface{}, depth int, count *int, out *[]scalarLeaf) {
@@ -320,12 +409,17 @@ func flattenScalars(prefix string, val interface{}, depth int, count *int, out *
 
 	switch v := val.(type) {
 	case map[string]interface{}:
-		for k, child := range v {
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
 			field := k
 			if prefix != "" {
 				field = prefix + "." + k
 			}
-			flattenScalars(field, child, depth+1, count, out)
+			flattenScalars(field, v[k], depth+1, count, out)
 		}
 	case []interface{}:
 		for idx, item := range v {
@@ -336,15 +430,7 @@ func flattenScalars(prefix string, val interface{}, depth int, count *int, out *
 			flattenScalars(field, item, depth+1, count, out)
 		}
 	case string:
-		s := strings.TrimSpace(v)
-		if isScalarEligible(s) {
-			side := "REQ"
-			if strings.HasPrefix(prefix, "rsp") {
-				side = "RSP"
-			}
-			*out = append(*out, scalarLeaf{Side: side, FieldPath: prefix, Value: s})
-			*count++
-		}
+		appendEligibleScalar(prefix, v, count, out)
 	case float64:
 		// 数字转换为整型或浮点字符串
 		var s string
@@ -353,14 +439,7 @@ func flattenScalars(prefix string, val interface{}, depth int, count *int, out *
 		} else {
 			s = strconv.FormatFloat(v, 'f', -1, 64)
 		}
-		if isScalarEligible(s) {
-			side := "REQ"
-			if strings.HasPrefix(prefix, "rsp") {
-				side = "RSP"
-			}
-			*out = append(*out, scalarLeaf{Side: side, FieldPath: prefix, Value: s})
-			*count++
-		}
+		appendEligibleScalar(prefix, s, count, out)
 	case bool:
 		// 布尔值归为低熵忽略
 	}
