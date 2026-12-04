@@ -67,6 +67,8 @@ export interface DiscoveryProcessGroupDTO {
   process_key: string;
   proc_name: string;
   exe_name: string;
+  exe_path?: string;
+  work_dir?: string;
   cmdline: string;
   identity_fingerprint: string;
   pids: number[];

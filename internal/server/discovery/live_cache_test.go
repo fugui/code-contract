@@ -547,3 +547,49 @@ func containsAny(s string, sub string) bool {
 		return false
 	})()
 }
+
+func TestAggregateProcessCentric_MultiEnvRootPathIsolation(t *testing.T) {
+	discovered := []agentproto.DiscoveredProcess{
+		{PID: 1001, ListenPort: 21001, ExeName: "order_svr", ExePath: "/opt/env_a/bin/order_svr", WorkDir: "/opt/env_a/run", Cmdline: "./order_svr --mode=sync"},
+		{PID: 2001, ListenPort: 22001, ExeName: "order_svr", ExePath: "/opt/env_b/bin/order_svr", WorkDir: "/opt/env_b/run", Cmdline: "./order_svr --mode=sync"},
+	}
+
+	// 1. CROSTCP_RPCMON 模式下选定 env_a 的 CSG：env_b 的同服务 PID 2001 严禁混入 env_a 进程组
+	reportEnvA := &agentproto.CSGTopologyReport{
+		DiscoveryMode: "CROSTCP_RPCMON",
+		Services: []agentproto.CSGServiceInfo{
+			{ServiceName: "OrderSvc-OrderSvc", Addr: "tcp://ipv4:10.0.0.1:21001", Transport: "TCP", Port: 21001, ServerPID: 1001, ServerProc: "order_svr", IsLocal: true},
+		},
+	}
+	respEnvA, err := AggregateProcessCentric(nil, 1, reportEnvA, discovered)
+	if err != nil {
+		t.Fatalf("AggregateProcessCentric env_a failed: %v", err)
+	}
+	if len(respEnvA.Processes) != 1 {
+		t.Fatalf("expected 1 process group for env_a, got %d: %+v", len(respEnvA.Processes), respEnvA.Processes)
+	}
+	grpA := respEnvA.Processes[0]
+	if !reflect.DeepEqual(grpA.PIDs, []uint32{1001}) {
+		t.Fatalf("expected env_a PIDs=[1001] without env_b pid 2001, got %v", grpA.PIDs)
+	}
+	if grpA.ExePath != "/opt/env_a/bin/order_svr" || grpA.WorkDir != "/opt/env_a/run" {
+		t.Fatalf("expected env_a ExePath/WorkDir preserved, got exe=%q workdir=%q", grpA.ExePath, grpA.WorkDir)
+	}
+
+	// 2. PROC_ONLY 降级模式下同时存在两套 ROOT 路径的同名进程：必须按启动目录拆分为 2 行，且保留相同逻辑指纹
+	reportProcOnly := &agentproto.CSGTopologyReport{DiscoveryMode: "PROC_ONLY"}
+	respProcOnly, err := AggregateProcessCentric(nil, 1, reportProcOnly, discovered)
+	if err != nil {
+		t.Fatalf("AggregateProcessCentric PROC_ONLY failed: %v", err)
+	}
+	if len(respProcOnly.Processes) != 2 {
+		t.Fatalf("expected 2 isolated process groups in PROC_ONLY, got %d: %+v", len(respProcOnly.Processes), respProcOnly.Processes)
+	}
+	if respProcOnly.Processes[0].ProcessKey == respProcOnly.Processes[1].ProcessKey {
+		t.Fatalf("expected distinct ProcessKey for env_a vs env_b in PROC_ONLY, got %q", respProcOnly.Processes[0].ProcessKey)
+	}
+	if respProcOnly.Processes[0].IdentityFingerprint != respProcOnly.Processes[1].IdentityFingerprint {
+		t.Fatalf("expected same logical IdentityFingerprint across envs, got %q vs %q",
+			respProcOnly.Processes[0].IdentityFingerprint, respProcOnly.Processes[1].IdentityFingerprint)
+	}
+}

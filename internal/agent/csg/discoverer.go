@@ -12,6 +12,7 @@ import (
 
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/csgdlink"
+	"code-contract/pkg/ebpf"
 	"code-contract/pkg/rpcmon"
 )
 
@@ -136,6 +137,12 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 			if existing.ExeName == "" && cp.ExeName != "" {
 				existing.ExeName = cp.ExeName
 			}
+			if existing.ExePath == "" && cp.ExePath != "" {
+				existing.ExePath = cp.ExePath
+			}
+			if existing.WorkDir == "" && cp.WorkDir != "" {
+				existing.WorkDir = cp.WorkDir
+			}
 			if existing.ListenPort == 0 && cp.ListenPort > 0 {
 				existing.ListenPort = cp.ListenPort
 			}
@@ -224,23 +231,38 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 	if procRoot == "" {
 		procRoot = "/proc"
 	}
-	ensureProc := func(pid uint32, procName string) *agentproto.DiscoveredProcess {
+	rootPrefix := ebpf.NormalizePathPrefix(cfg.Locate.RootPath)
+	ensureProc := func(pid uint32, procName string) (*agentproto.DiscoveredProcess, bool) {
 		if existing, ok := procByPID[pid]; ok {
 			if existing.ExeName == "" && procName != "" {
 				existing.ExeName = procName
 			}
-			if existing.Cmdline == "" {
+			if existing.Cmdline == "" || existing.ExePath == "" || existing.WorkDir == "" {
 				meta := readProcMeta(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10)), pid)
-				if meta.cmdline != "" {
+				if existing.Cmdline == "" && meta.cmdline != "" {
 					existing.Cmdline = meta.cmdline
 				}
 				if existing.ExeName == "" && meta.exeName != "" {
 					existing.ExeName = meta.exeName
 				}
+				if existing.ExePath == "" && meta.exePath != "" {
+					existing.ExePath = meta.exePath
+				}
+				if existing.WorkDir == "" && meta.workDir != "" {
+					existing.WorkDir = meta.workDir
+				}
 			}
-			return existing
+			if rootPrefix != "" && (existing.ExePath != "" || existing.WorkDir != "" || existing.Cmdline != "") &&
+				!ebpf.MatchPathPrefix(rootPrefix, existing.ExePath, existing.WorkDir, existing.Cmdline) {
+				return nil, false
+			}
+			return existing, true
 		}
 		meta := readProcMeta(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10)), pid)
+		if rootPrefix != "" && (meta.exePath != "" || meta.workDir != "" || meta.cmdline != "") &&
+			!ebpf.MatchPathPrefix(rootPrefix, meta.exePath, meta.workDir, meta.cmdline) {
+			return nil, false
+		}
 		exeName := procName
 		if exeName == "" {
 			exeName = meta.exeName
@@ -248,19 +270,24 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 		np := &agentproto.DiscoveredProcess{
 			PID:         pid,
 			ExeName:     exeName,
+			ExePath:     meta.exePath,
+			WorkDir:     meta.workDir,
 			Cmdline:     meta.cmdline,
 			CSGEndpoint: csgAddr,
 		}
 		procByPID[pid] = np
 		procOrder = append(procOrder, pid)
-		return np
+		return np, true
 	}
 
 	for _, svc := range report.Services {
 		if svc.ServerPID == 0 {
 			continue
 		}
-		p := ensureProc(svc.ServerPID, svc.ServerProc)
+		p, allowed := ensureProc(svc.ServerPID, svc.ServerProc)
+		if !allowed || p == nil {
+			continue
+		}
 		if p.ListenPort == 0 && svc.Port > 0 && svc.Transport != "MESH" {
 			p.ListenPort = svc.Port
 		}
@@ -276,7 +303,10 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 		if sub.ClientPID == 0 {
 			continue
 		}
-		p := ensureProc(sub.ClientPID, sub.ClientProc)
+		p, allowed := ensureProc(sub.ClientPID, sub.ClientProc)
+		if !allowed || p == nil {
+			continue
+		}
 		if p.ListenPort == 0 && len(p.ServiceNames) == 0 {
 			p.IsPureClient = true
 		}

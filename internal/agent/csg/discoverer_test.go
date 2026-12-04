@@ -607,3 +607,50 @@ func TestDiscoverAndFuse_TCPMonitorFails_FallbacksToCrosMesh(t *testing.T) {
 		t.Fatalf("expected fallback diagnostic in report.Errors, got: %v", report.Errors)
 	}
 }
+
+func TestLocateCSGEndpoints_FiltersByRootPathAndPopulatesExePath(t *testing.T) {
+	procRoot := t.TempDir()
+	netDir := filepath.Join(procRoot, "net")
+	if err := os.MkdirAll(netDir, 0o755); err != nil {
+		t.Fatalf("mkdir proc/net failed: %v", err)
+	}
+
+	fakeTCP := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 00000000:7C3E 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 10001", // :31806 LISTEN (env_a)
+		"   1: 00000000:7C3F 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 10002", // :31807 LISTEN (env_b)
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(netDir, "tcp"), []byte(fakeTCP), 0o644); err != nil {
+		t.Fatalf("write fake /proc/net/tcp failed: %v", err)
+	}
+
+	mkCSGProc := func(pid, inode, exeTarget, cwdTarget, cmd string) {
+		pDir := filepath.Join(procRoot, pid)
+		fdDir := filepath.Join(pDir, "fd")
+		_ = os.MkdirAll(fdDir, 0o755)
+		_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte("csg_server\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte(cmd), 0o644)
+		_ = os.Symlink(exeTarget, filepath.Join(pDir, "exe"))
+		_ = os.Symlink(cwdTarget, filepath.Join(pDir, "cwd"))
+		_ = os.Symlink("socket:["+inode+"]", filepath.Join(fdDir, "4"))
+	}
+
+	mkCSGProc("4101", "10001", "/opt/env_a/bin/csg_server", "/opt/env_a", "./csg_server\x00--port=31806")
+	mkCSGProc("4102", "10002", "/opt/env_b/bin/csg_server", "/opt/env_b", "./csg_server\x00--port=31807")
+
+	epsAll, err := csg.LocateCSGEndpoints(csg.LocateOptions{ProcRoot: procRoot})
+	if err != nil || len(epsAll) != 2 {
+		t.Fatalf("expected 2 endpoints without RootPath, got %+v (err=%v)", epsAll, err)
+	}
+	if epsAll[0].ExePath != "/opt/env_a/bin/csg_server" || epsAll[0].WorkDir != "/opt/env_a" {
+		t.Fatalf("expected ExePath and WorkDir populated on CSGEndpointInfo, got %+v", epsAll[0])
+	}
+
+	epsEnvB, err := csg.LocateCSGEndpoints(csg.LocateOptions{ProcRoot: procRoot, RootPath: "/opt/env_b"})
+	if err != nil {
+		t.Fatalf("LocateCSGEndpoints with RootPath failed: %v", err)
+	}
+	if len(epsEnvB) != 1 || epsEnvB[0].ListenPort != 31807 || epsEnvB[0].PID != 4102 {
+		t.Fatalf("expected only env_b csg_server on :31807, got %+v", epsEnvB)
+	}
+}

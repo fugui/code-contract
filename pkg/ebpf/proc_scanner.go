@@ -21,7 +21,8 @@ const DefaultProcRoot = "/proc"
 
 // ProcScanner 负责以只读方式解析 /proc 文件系统 (零 os/exec 依赖)
 type ProcScanner struct {
-	root string
+	root     string
+	rootPath string
 }
 
 // NewProcScanner 创建 procfs 扫描器，支持自定义根目录便于单测
@@ -30,6 +31,193 @@ func NewProcScanner(procRoot string) *ProcScanner {
 		procRoot = DefaultProcRoot
 	}
 	return &ProcScanner{root: procRoot}
+}
+
+// NewProcScannerWithRootPath 创建带环境 ROOT 路径过滤边界的 procfs 扫描器
+func NewProcScannerWithRootPath(procRoot, rootPath string) *ProcScanner {
+	s := NewProcScanner(procRoot)
+	s.SetRootPath(rootPath)
+	return s
+}
+
+// SetRootPath 设置全局环境 ROOT 路径过滤前缀
+func (s *ProcScanner) SetRootPath(rootPath string) {
+	if s == nil {
+		return
+	}
+	s.rootPath = NormalizePathPrefix(rootPath)
+}
+
+// RootPath 返回当前生效的全局环境 ROOT 路径前缀
+func (s *ProcScanner) RootPath() string {
+	if s == nil {
+		return ""
+	}
+	return s.rootPath
+}
+
+// cleanProcPath 清洗 /proc/<pid>/exe 或 cwd 的路径字符串（去除 " (deleted)" 后缀并做 Clean）
+func cleanProcPath(raw string) string {
+	p := strings.TrimSpace(raw)
+	p = strings.TrimSuffix(p, " (deleted)")
+	p = strings.TrimSpace(p)
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return ""
+	}
+	return filepath.Clean(p)
+}
+
+// NormalizePathPrefix 规范化环境 ROOT 路径前缀（仅保留合法绝对路径）
+func NormalizePathPrefix(raw string) string {
+	return cleanProcPath(raw)
+}
+
+// PathWithinPrefix 判断候选绝对路径是否归属 prefix 目录或其本身（严格目录边界）
+func PathWithinPrefix(candidate, prefix string) bool {
+	normPrefix := NormalizePathPrefix(prefix)
+	if normPrefix == "" {
+		return true
+	}
+	normCand := cleanProcPath(candidate)
+	if normCand == "" {
+		return false
+	}
+	if normPrefix == "/" {
+		return true
+	}
+	return normCand == normPrefix || strings.HasPrefix(normCand, normPrefix+"/")
+}
+
+// MatchPathPrefix 判断进程路径元数据（exePath/workDir/cmdline）是否匹配指定 ROOT 路径前缀
+func MatchPathPrefix(prefix, exePath, workDir, cmdline string) bool {
+	normPrefix := NormalizePathPrefix(prefix)
+	if normPrefix == "" {
+		return true
+	}
+	if PathWithinPrefix(exePath, normPrefix) {
+		return true
+	}
+	if PathWithinPrefix(workDir, normPrefix) {
+		return true
+	}
+	for _, tok := range strings.Fields(cmdline) {
+		cand := tok
+		if eqIdx := strings.IndexByte(tok, '='); eqIdx >= 0 {
+			cand = tok[eqIdx+1:]
+		}
+		cand = strings.Trim(cand, `"'`)
+		if strings.HasPrefix(cand, "/") && PathWithinPrefix(cand, normPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCommonRuntimeExe(base string) bool {
+	lower := strings.ToLower(strings.TrimSpace(base))
+	if lower == "" {
+		return false
+	}
+	if strings.HasPrefix(lower, "python") {
+		return true
+	}
+	switch lower {
+	case "java", "javaw", "node", "nodejs", "sh", "bash", "dash", "zsh", "perl", "ruby", "env":
+		return true
+	default:
+		return false
+	}
+}
+
+// InferProcessLaunchPath 从 exePath / workDir / cmdline 中推导稳定的进程启动路径（用于单环境锚定）
+func InferProcessLaunchPath(exePath, workDir, cmdline string) string {
+	cleanExe := cleanProcPath(exePath)
+	if cleanExe != "" && !isCommonRuntimeExe(filepath.Base(cleanExe)) {
+		return cleanExe
+	}
+
+	fields := strings.Fields(cmdline)
+	for i := 1; i < len(fields); i++ {
+		tok := strings.Trim(fields[i], `"'`)
+		if tok == "" {
+			continue
+		}
+		if tok == "-jar" && i+1 < len(fields) {
+			if p := cleanProcPath(strings.Trim(fields[i+1], `"'`)); p != "" {
+				return p
+			}
+			continue
+		}
+		if !strings.HasPrefix(tok, "-") && strings.HasPrefix(tok, "/") {
+			if p := cleanProcPath(tok); p != "" {
+				return p
+			}
+		}
+	}
+
+	cleanWorkDir := cleanProcPath(workDir)
+	if cleanWorkDir != "" && cleanWorkDir != "/" {
+		return cleanWorkDir
+	}
+
+	if len(fields) > 0 {
+		if first := cleanProcPath(strings.Trim(fields[0], `"'`)); first != "" && !isCommonRuntimeExe(filepath.Base(first)) {
+			return first
+		}
+	}
+	return ""
+}
+
+// CommonPathPrefix 提取多实例路径的公共目录前缀（至少保留 2 级深度，避免退化为 "/" 或 "/opt" 等系统顶层目录）
+func CommonPathPrefix(paths []string) string {
+	cleaned := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		p := cleanProcPath(raw)
+		if p == "" || p == "/" {
+			continue
+		}
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			cleaned = append(cleaned, p)
+		}
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	if len(cleaned) == 1 {
+		return cleaned[0]
+	}
+
+	splitParts := make([][]string, len(cleaned))
+	minLen := -1
+	for i, p := range cleaned {
+		parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+		splitParts[i] = parts
+		if minLen < 0 || len(parts) < minLen {
+			minLen = len(parts)
+		}
+	}
+
+	commonCount := 0
+	for idx := 0; idx < minLen; idx++ {
+		seg := splitParts[0][idx]
+		allMatch := true
+		for i := 1; i < len(splitParts); i++ {
+			if splitParts[i][idx] != seg {
+				allMatch = false
+				break
+			}
+		}
+		if !allMatch {
+			break
+		}
+		commonCount++
+	}
+	if commonCount < 2 {
+		return ""
+	}
+	return "/" + strings.Join(splitParts[0][:commonCount], "/")
 }
 
 // PIDExists 检查目标 PID 在 procfs 下是否存活
@@ -125,12 +313,19 @@ func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, err
 
 					cmdline := s.readCmdline(pid)
 					exeName := s.readExeName(pid)
+					exePath := s.readExePath(pid, cmdline)
+					workDir := s.readWorkDir(pid)
+					if s.rootPath != "" && !MatchPathPrefix(s.rootPath, exePath, workDir, cmdline) {
+						continue
+					}
 
 					results = append(results, agentproto.DiscoveredProcess{
 						PID:        pid,
 						ListenPort: port,
 						Cmdline:    cmdline,
 						ExeName:    exeName,
+						ExePath:    exePath,
+						WorkDir:    workDir,
 					})
 				}
 			}
@@ -151,10 +346,16 @@ func (s *ProcScanner) FindPIDByCmd(cmdPattern string) (uint32, error) {
 
 // FindAllPIDsByCmd 按命令行/可执行名/comm 特征反查所有匹配的实时 PID（升序去重）
 func (s *ProcScanner) FindAllPIDsByCmd(cmdPattern string) ([]uint32, error) {
+	return s.FindAllPIDsByCmdInRoot(cmdPattern, "")
+}
+
+// FindAllPIDsByCmdInRoot 按命令行特征与环境 ROOT 路径边界反查所有匹配的实时 PID（升序去重）
+func (s *ProcScanner) FindAllPIDsByCmdInRoot(cmdPattern, rootPath string) ([]uint32, error) {
 	cmdPattern = strings.TrimSpace(cmdPattern)
 	if cmdPattern == "" {
 		return nil, nil
 	}
+	normRoot := NormalizePathPrefix(rootPath)
 	entries, err := os.ReadDir(s.root)
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s 目录失败: %w", s.root, err)
@@ -178,17 +379,26 @@ func (s *ProcScanner) FindAllPIDsByCmd(cmdPattern string) ([]uint32, error) {
 		if pid == 0 || (selfPID > 0 && pid == selfPID) {
 			continue
 		}
-		cmdlinePath := filepath.Join(s.root, entry.Name(), "cmdline")
-		cmdBytes, err := os.ReadFile(cmdlinePath)
-		if err != nil {
-			continue
-		}
-		cmdline := string(bytes.ReplaceAll(cmdBytes, []byte{0}, []byte{' '}))
-		exePath := filepath.Join(s.root, entry.Name(), "exe")
-		exeName, _ := os.Readlink(exePath)
+		cmdline := s.readCmdline(pid)
+		exePath := s.readExePath(pid, cmdline)
+		exeName := s.readExeName(pid)
+		workDir := s.readWorkDir(pid)
 		commBytes, _ := os.ReadFile(filepath.Join(s.root, entry.Name(), "comm"))
 		commName := strings.TrimSpace(string(commBytes))
-		if strings.Contains(cmdline, cmdPattern) || strings.Contains(exeName, cmdPattern) || (commName != "" && strings.Contains(commName, cmdPattern)) {
+		if cmdline == "" && exePath == "" && exeName == "" && commName == "" {
+			continue
+		}
+		if s.rootPath != "" && !MatchPathPrefix(s.rootPath, exePath, workDir, cmdline) {
+			continue
+		}
+		if normRoot != "" && !MatchPathPrefix(normRoot, exePath, workDir, cmdline) {
+			continue
+		}
+		if strings.Contains(cmdline, cmdPattern) ||
+			strings.Contains(exePath, cmdPattern) ||
+			strings.Contains(exeName, cmdPattern) ||
+			strings.Contains(workDir, cmdPattern) ||
+			(commName != "" && strings.Contains(commName, cmdPattern)) {
 			if _, ok := seen[pid]; !ok {
 				seen[pid] = struct{}{}
 				pids = append(pids, pid)
@@ -211,13 +421,19 @@ func (s *ProcScanner) FindPIDByPortAndCmd(listenPort uint16, cmdPattern string) 
 // FindAllPIDsByPortAndCmd 按监听端口与命令行特征查找全部匹配的实时 PID（升序去重）。
 // 当 fallbackCmd 为 true 且端口匹配结果为空时（如纯 dophi_mesh 进程使用动态端口），回退按 cmdPattern 反查全量 PID。
 func (s *ProcScanner) FindAllPIDsByPortAndCmd(listenPort uint16, cmdPattern string, fallbackCmd bool) ([]uint32, error) {
+	return s.FindAllPIDsByPortAndCmdInRoot(listenPort, cmdPattern, fallbackCmd, "")
+}
+
+// FindAllPIDsByPortAndCmdInRoot 按监听端口、命令行特征与环境 ROOT 路径边界查找全部匹配的实时 PID（升序去重）。
+func (s *ProcScanner) FindAllPIDsByPortAndCmdInRoot(listenPort uint16, cmdPattern string, fallbackCmd bool, rootPath string) ([]uint32, error) {
 	if listenPort == 0 {
-		return s.FindAllPIDsByCmd(cmdPattern)
+		return s.FindAllPIDsByCmdInRoot(cmdPattern, rootPath)
 	}
+	normRoot := NormalizePathPrefix(rootPath)
 	procs, err := s.ScanListenProcesses()
 	if err != nil {
 		if fallbackCmd && strings.TrimSpace(cmdPattern) != "" {
-			return s.FindAllPIDsByCmd(cmdPattern)
+			return s.FindAllPIDsByCmdInRoot(cmdPattern, rootPath)
 		}
 		return nil, err
 	}
@@ -226,7 +442,14 @@ func (s *ProcScanner) FindAllPIDsByPortAndCmd(listenPort uint16, cmdPattern stri
 	var pids []uint32
 	for _, p := range procs {
 		if p.ListenPort == listenPort {
-			if cmdPattern == "" || strings.Contains(p.Cmdline, cmdPattern) || strings.Contains(p.ExeName, cmdPattern) {
+			if normRoot != "" && !MatchPathPrefix(normRoot, p.ExePath, p.WorkDir, p.Cmdline) {
+				continue
+			}
+			if cmdPattern == "" ||
+				strings.Contains(p.Cmdline, cmdPattern) ||
+				strings.Contains(p.ExePath, cmdPattern) ||
+				strings.Contains(p.ExeName, cmdPattern) ||
+				strings.Contains(p.WorkDir, cmdPattern) {
 				if _, ok := seen[p.PID]; !ok {
 					seen[p.PID] = struct{}{}
 					pids = append(pids, p.PID)
@@ -236,9 +459,47 @@ func (s *ProcScanner) FindAllPIDsByPortAndCmd(listenPort uint16, cmdPattern stri
 	}
 	sort.Slice(pids, func(i, j int) bool { return pids[i] < pids[j] })
 	if len(pids) == 0 && fallbackCmd && strings.TrimSpace(cmdPattern) != "" {
-		return s.FindAllPIDsByCmd(cmdPattern)
+		return s.FindAllPIDsByCmdInRoot(cmdPattern, rootPath)
 	}
 	return pids, nil
+}
+
+// PIDMatchesRootPath 校验目标 PID 是否存活且满足 Agent 全局 RootPath 与进程级 rootPath 双重边界
+func (s *ProcScanner) PIDMatchesRootPath(pid uint32, rootPath string) bool {
+	if !s.PIDExists(pid) {
+		return false
+	}
+	normRoot := NormalizePathPrefix(rootPath)
+	if s.rootPath == "" && normRoot == "" {
+		return true
+	}
+	cmdline := s.readCmdline(pid)
+	exePath := s.readExePath(pid, cmdline)
+	workDir := s.readWorkDir(pid)
+	if s.rootPath != "" && !MatchPathPrefix(s.rootPath, exePath, workDir, cmdline) {
+		return false
+	}
+	if normRoot != "" && !MatchPathPrefix(normRoot, exePath, workDir, cmdline) {
+		return false
+	}
+	return true
+}
+
+// InferLaunchPathForPIDs 从一组已定位 PID 推导稳定的启动路径前缀，用于多环境隔离自动锚定
+func (s *ProcScanner) InferLaunchPathForPIDs(pids []uint32) string {
+	paths := make([]string, 0, len(pids))
+	for _, pid := range pids {
+		if !s.PIDExists(pid) {
+			continue
+		}
+		cmdline := s.readCmdline(pid)
+		exePath := s.readExePath(pid, cmdline)
+		workDir := s.readWorkDir(pid)
+		if p := InferProcessLaunchPath(exePath, workDir, cmdline); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return CommonPathPrefix(paths)
 }
 
 // EstablishedSocket 表示由目标进程自有 Socket Inode 关联的 TCP_ESTABLISHED 状态连接 (F-08, ADR-11)
@@ -478,13 +739,40 @@ func (s *ProcScanner) readExeName(pid uint32) string {
 	exePath := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "exe")
 	target, err := os.Readlink(exePath)
 	if err == nil && target != "" {
-		return filepath.Base(target)
+		cleaned := strings.TrimSpace(strings.TrimSuffix(target, " (deleted)"))
+		if cleaned != "" {
+			return filepath.Base(cleaned)
+		}
 	}
 
 	commPath := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "comm")
 	data, err := os.ReadFile(commPath)
 	if err == nil {
 		return strings.TrimSpace(string(data))
+	}
+	return ""
+}
+
+func (s *ProcScanner) readExePath(pid uint32, cmdline string) string {
+	exeLink := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "exe")
+	if target, err := os.Readlink(exeLink); err == nil {
+		if cleaned := cleanProcPath(target); cleaned != "" {
+			return cleaned
+		}
+	}
+	fields := strings.Fields(cmdline)
+	if len(fields) > 0 {
+		if first := cleanProcPath(strings.Trim(fields[0], `"'`)); first != "" {
+			return first
+		}
+	}
+	return ""
+}
+
+func (s *ProcScanner) readWorkDir(pid uint32) string {
+	cwdLink := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "cwd")
+	if target, err := os.Readlink(cwdLink); err == nil {
+		return cleanProcPath(target)
 	}
 	return ""
 }

@@ -16,6 +16,7 @@ import (
 
 	"code-contract/internal/server/topology"
 	"code-contract/models"
+	"code-contract/pkg/ebpf"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -902,6 +903,7 @@ func upsertEnrolledProcessTx(
 ) (models.Process, error) {
 	transportsJSON, _ := json.Marshal(lp.ObservedTransports)
 	pidsJSON, _ := json.Marshal(lp.PIDs)
+	obsExePath := ebpf.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline)
 	listenPort := 0
 	if len(lp.ListenPorts) > 0 {
 		listenPort = int(lp.ListenPorts[0])
@@ -915,6 +917,10 @@ func upsertEnrolledProcessTx(
 			"observed_pids":       datatypes.JSON(pidsJSON),
 			"last_observed_at":    &now,
 			"updated_by":          operatorID,
+		}
+		if obsExePath != "" {
+			updates["observed_exe_path"] = obsExePath
+			existing.ObservedExePath = obsExePath
 		}
 		if existing.EnrollSource == models.EnrollSourceDiscovery && existing.EffectiveListenPort == 0 && listenPort > 0 {
 			updates["effective_listen_port"] = listenPort
@@ -939,6 +945,7 @@ func upsertEnrolledProcessTx(
 		ObservedRole:        lp.ObservedRole,
 		ObservedTransports:  datatypes.JSON(transportsJSON),
 		ObservedPIDs:        datatypes.JSON(pidsJSON),
+		ObservedExePath:     obsExePath,
 		LastObservedAt:      &now,
 		ProbeDesiredState:   models.ProbeDesiredStateDisarmed,
 		ProbeStatus:         models.ProbeStatusDisarmed,

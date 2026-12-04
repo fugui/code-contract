@@ -1269,3 +1269,124 @@ func TestMeshMultiPIDScan_PureMeshSkipNeedReconnect_CSGPortExclusion_AndRestartS
 		t.Fatalf("expected updated PIDs [201 205], got %v", changedCalls[0].pids)
 	}
 }
+
+func TestRootPathIsolation_PathHelpers_MultiEnvMeshAndRestartWatcher(t *testing.T) {
+	// 1. 严格目录前缀边界校验（严防 /opt/env1 误命中 /opt/env10）
+	if !PathWithinPrefix("/opt/env1/bin/order_svr", "/opt/env1") {
+		t.Fatalf("expected /opt/env1/bin/order_svr within /opt/env1")
+	}
+	if PathWithinPrefix("/opt/env10/bin/order_svr", "/opt/env1") {
+		t.Fatalf("strict dir boundary failed: /opt/env10/bin/order_svr must NOT match /opt/env1")
+	}
+	if !MatchPathPrefix("/opt/env_a", "/opt/env_a/bin/order_svr (deleted)", "", "./order_svr") {
+		t.Fatalf("expected MatchPathPrefix to clean (deleted) suffix on exePath")
+	}
+	if !MatchPathPrefix("/opt/env_a", "/usr/bin/java", "/opt/env_a", "java -jar app.jar") {
+		t.Fatalf("expected MatchPathPrefix to match via cwd when exePath is /usr/bin/java")
+	}
+	if !MatchPathPrefix("/opt/env_a", "/usr/bin/python3", "/tmp", "python3 /opt/env_a/worker.py") {
+		t.Fatalf("expected MatchPathPrefix to match via cmdline script path")
+	}
+	if MatchPathPrefix("/opt/env_a", "/opt/env_b/bin/order_svr", "/opt/env_b", "./order_svr") {
+		t.Fatalf("expected MatchPathPrefix to reject /opt/env_b under /opt/env_a")
+	}
+
+	if got := InferProcessLaunchPath("/opt/env_a/bin/order_svr (deleted)", "/opt/env_a", "./order_svr"); got != "/opt/env_a/bin/order_svr" {
+		t.Fatalf("InferProcessLaunchPath native exe got %q", got)
+	}
+	if got := InferProcessLaunchPath("/usr/bin/java", "/opt/env_a", "java -Xmx512m -jar /opt/env_a/lib/order.jar"); got != "/opt/env_a/lib/order.jar" {
+		t.Fatalf("InferProcessLaunchPath java -jar got %q", got)
+	}
+	if got := CommonPathPrefix([]string{"/opt/env_a/bin/order_svr", "/opt/env_b/bin/order_svr"}); got != "" {
+		t.Fatalf("CommonPathPrefix across /opt/env_a and /opt/env_b must not collapse to /opt, got %q", got)
+	}
+
+	// 2. 构造同机双环境（环境 A /opt/env_a 与环境 B /opt/env_b，服务名与 CmdPattern 完全相同，无固定端口）
+	root := t.TempDir()
+	tcpContent := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 00000000:5209 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 30001", // :21001 LISTEN (env_a tcp_svr)
+		"   1: 00000000:520A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 30002", // :21002 LISTEN (env_b tcp_svr)
+	}, "\n") + "\n"
+	_ = os.MkdirAll(filepath.Join(root, "net"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "net", "tcp"), []byte(tcpContent), 0o644)
+
+	mkEnvProc := func(pid, exeTarget, cwdTarget, cmdline, comm string, fds map[string]string) {
+		pDir := filepath.Join(root, pid)
+		fdDir := filepath.Join(pDir, "fd")
+		_ = os.MkdirAll(fdDir, 0o755)
+		_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte(cmdline), 0o644)
+		_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte(comm+"\n"), 0o644)
+		_ = os.Symlink(exeTarget, filepath.Join(pDir, "exe"))
+		_ = os.Symlink(cwdTarget, filepath.Join(pDir, "cwd"))
+		for fd, target := range fds {
+			_ = os.Symlink(target, filepath.Join(fdDir, fd))
+		}
+	}
+
+	// 同名 mesh_svr 与 tcp_svr 各自在 env_a / env_b 运行，命令行都是相对路径 ./mesh_svr
+	mkEnvProc("301", "/opt/env_a/bin/mesh_svr", "/opt/env_a/run", "./mesh_svr\x00--role=worker", "mesh_svr", nil)
+	mkEnvProc("302", "/opt/env_b/bin/mesh_svr", "/opt/env_b/run", "./mesh_svr\x00--role=worker", "mesh_svr", nil)
+	mkEnvProc("303", "/opt/env_a/bin/tcp_svr", "/opt/env_a/run", "./tcp_svr\x00--port=21001", "tcp_svr", map[string]string{"3": "socket:[30001]"})
+	mkEnvProc("304", "/opt/env_b/bin/tcp_svr", "/opt/env_b/run", "./tcp_svr\x00--port=21002", "tcp_svr", map[string]string{"3": "socket:[30002]"})
+
+	// 2.1 全局 RootPath 过滤 ScanListenProcesses 与 FindAllPIDsByPortAndCmd
+	scopedScanner := NewProcScannerWithRootPath(root, "/opt/env_a")
+	listenProcs, err := scopedScanner.ScanListenProcesses()
+	if err != nil {
+		t.Fatalf("ScanListenProcesses failed: %v", err)
+	}
+	if len(listenProcs) != 1 || listenProcs[0].PID != 303 || listenProcs[0].ExePath != "/opt/env_a/bin/tcp_svr" || listenProcs[0].WorkDir != "/opt/env_a/run" {
+		t.Fatalf("expected only env_a pid 303 with ExePath/WorkDir, got %+v", listenProcs)
+	}
+	meshOnlyA, err := scopedScanner.FindAllPIDsByPortAndCmd(0, "mesh_svr", true)
+	if err != nil || len(meshOnlyA) != 1 || meshOnlyA[0] != 301 {
+		t.Fatalf("expected only env_a mesh pid [301], got %v (err=%v)", meshOnlyA, err)
+	}
+
+	// 2.2 未配置全局 RootPath 时，SyncMonitors 仅传入 TargetPIDs=[301]，Manager 自动锚定启动路径；
+	//     随后 env_a 的 301 重启为 305，同时 env_b 新增 306，2s 巡检绝不能将 env_b 的 302/306 混入！
+	var sinkMu sync.Mutex
+	var changedPIDs [][]uint32
+	mgr := NewManager(ManagerConfig{
+		ProcRoot:          root,
+		CapabilityChecker: &mockCapabilityChecker{hasCaps: true, detail: "mock"},
+		PIDsChangedSink: func(_ uint64, _ uint64, pids []uint32) {
+			sinkMu.Lock()
+			changedPIDs = append(changedPIDs, append([]uint32(nil), pids...))
+			sinkMu.Unlock()
+		},
+	})
+	mgr.mu.Lock()
+	mgr.attached = true
+	mgr.mu.Unlock()
+
+	diags, err := mgr.SyncMonitors(99, []agentproto.ProcessMonitorSpec{
+		{
+			ProcessID:  11,
+			ListenPort: 0,
+			CmdPattern: "mesh_svr",
+			TargetPIDs: []uint32{301},
+			Transports: []string{"MESH"},
+		},
+	})
+	if err != nil || len(diags) != 1 {
+		t.Fatalf("SyncMonitors failed: diags=%+v err=%v", diags, err)
+	}
+	if len(diags[0].ResolvedPIDs) != 1 || diags[0].ResolvedPIDs[0] != 301 {
+		t.Fatalf("expected initial ResolvedPIDs=[301], got %v", diags[0].ResolvedPIDs)
+	}
+
+	// 模拟 env_a 301 -> 305 重启，且 env_b 新增同程序 306
+	_ = os.RemoveAll(filepath.Join(root, "301"))
+	mkEnvProc("305", "/opt/env_a/bin/mesh_svr", "/opt/env_a/run", "./mesh_svr\x00--role=worker", "mesh_svr", nil)
+	mkEnvProc("306", "/opt/env_b/bin/mesh_svr", "/opt/env_b/run", "./mesh_svr\x00--role=worker", "mesh_svr", nil)
+
+	mgr.checkProcessesRestart()
+
+	sinkMu.Lock()
+	defer sinkMu.Unlock()
+	if len(changedPIDs) != 1 || len(changedPIDs[0]) != 1 || changedPIDs[0][0] != 305 {
+		t.Fatalf("expected 2s watcher to track ONLY env_a restarted pid [305], got %v", changedPIDs)
+	}
+}

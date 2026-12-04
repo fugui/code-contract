@@ -18,6 +18,7 @@ func (s *AgentServer) locateCSGEndpoints() []agentproto.CSGEndpointInfo {
 	eps, err := csg.LocateCSGEndpoints(csg.LocateOptions{
 		CLICSGAddrs: s.cfg.CSGAddrs,
 		ProcRoot:    s.cfg.ProcRoot,
+		RootPath:    s.cfg.RootPath,
 	})
 	if err != nil {
 		return nil
@@ -45,6 +46,7 @@ func (s *AgentServer) discoverCSGAndFuse(ctx context.Context, explicitCSGAddr st
 		Locate: csg.LocateOptions{
 			CLICSGAddrs: s.cfg.CSGAddrs,
 			ProcRoot:    s.cfg.ProcRoot,
+			RootPath:    s.cfg.RootPath,
 		},
 		MonitorAddr: s.cfg.CSGMonitorAddr,
 		CSGAddr:     csgAddr,

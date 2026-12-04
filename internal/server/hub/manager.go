@@ -857,6 +857,7 @@ func (m *Manager) AutoRearmAgent(ctx context.Context, agentID uint64) (*agentpro
 				ProcessID:   p.ID,
 				ListenPort:  uint16(p.EffectiveListenPort),
 				CmdPattern:  p.EffectiveCmdPattern(),
+				RootPath:    p.EffectiveRootPath(),
 				TargetPIDs:  obsPIDs,
 				Transports:  obsTransports,
 				Downstreams: downstreams,

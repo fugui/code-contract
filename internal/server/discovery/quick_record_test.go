@@ -356,3 +356,67 @@ func TestSimulationPlan_RecommendsStrategyBySubState(t *testing.T) {
 		t.Fatalf("expected ErrAgentForbidden for other user on PRIVATE agent, got %v", err)
 	}
 }
+
+func TestQuickRecordSaga_PersistsObservedExePathAndForwardsRootPath(t *testing.T) {
+	db := setupEnrollBaseDB(t)
+	ResetQuickRecordIdempotencyCache()
+	enableDiscoveryV2(t, db)
+
+	agent := models.Agent{Name: "qr-root-agent", Endpoint: "http://10.10.1.9:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	if err := db.Create(&agent).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	fetcher := &routeByAgentFetcher{
+		reports: map[uint64]*agentproto.CSGTopologyReport{
+			agent.ID: {
+				DiscoveryMode: "CROSMESH_RPCMON",
+				Services: []agentproto.CSGServiceInfo{
+					{ServiceName: "mesh.v1.OrderSvc", Addr: "dophi_mesh://ipv4:10.10.1.9:29001", Transport: "MESH", Port: 29001, ServerPID: 4001, ServerProc: "order_mesh", IsLocal: true},
+				},
+			},
+		},
+		procs: map[uint64][]agentproto.DiscoveredProcess{
+			agent.ID: {
+				{PID: 4001, ListenPort: 0, ExeName: "order_mesh", ExePath: "/opt/env_a/bin/order_mesh", WorkDir: "/opt/env_a/run", Cmdline: "./order_mesh --mesh"},
+				{PID: 4002, ListenPort: 0, ExeName: "order_mesh", ExePath: "/opt/env_b/bin/order_mesh", WorkDir: "/opt/env_b/run", Cmdline: "./order_mesh --mesh"},
+			},
+		},
+	}
+	liveSvc := NewLiveDiscoveryService(db, fetcher)
+	live, err := liveSvc.GetLiveDiscovery(context.Background(), agent.ID, "10.10.1.9:31806", false, 1, true)
+	if err != nil || len(live.Processes) != 1 {
+		t.Fatalf("expected 1 env_a process from GetLiveDiscovery, got err=%v procs=%+v", err, live)
+	}
+
+	syncer := &mockMonitorSyncer{}
+	res, err := ExecuteQuickRecordSaga(context.Background(), db, liveSvc, syncer, QuickRecordInput{
+		AgentID:     agent.ID,
+		ProcessKeys: []string{live.Processes[0].ProcessKey},
+		RequestID:   "req-root-path-1",
+		OperatorID:  1,
+		IsAdmin:     true,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteQuickRecordSaga failed: %v", err)
+	}
+	if len(syncer.lastReq.Processes) != 1 {
+		t.Fatalf("expected 1 ProcessMonitorSpec, got %d", len(syncer.lastReq.Processes))
+	}
+	spec := syncer.lastReq.Processes[0]
+	if spec.RootPath != "/opt/env_a/bin/order_mesh" {
+		t.Fatalf("expected ProcessMonitorSpec.RootPath=/opt/env_a/bin/order_mesh, got %q", spec.RootPath)
+	}
+	if len(spec.TargetPIDs) != 1 || spec.TargetPIDs[0] != 4001 {
+		t.Fatalf("expected TargetPIDs=[4001], got %v", spec.TargetPIDs)
+	}
+
+	var proc models.Process
+	if err := db.First(&proc, spec.ProcessID).Error; err != nil {
+		t.Fatalf("load enrolled process failed: %v", err)
+	}
+	if proc.ObservedExePath != "/opt/env_a/bin/order_mesh" {
+		t.Fatalf("expected persisted ObservedExePath=/opt/env_a/bin/order_mesh, got %q", proc.ObservedExePath)
+	}
+	_ = res
+}

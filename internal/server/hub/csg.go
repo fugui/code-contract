@@ -63,6 +63,11 @@ func (m *Manager) FetchAgentCSGTopology(ctx context.Context, agentID uint64, csg
 // FetchAgentDiscoveredProcesses queries GET /agent/v1/processes/discover on the target Agent
 // while enforcing ScopeReadGuard (SHARED readable by all authenticated users; PRIVATE by owner/admin).
 func (m *Manager) FetchAgentDiscoveredProcesses(ctx context.Context, agentID uint64, currentUserID uint, isAdmin bool) ([]agentproto.DiscoveredProcess, error) {
+	return m.FetchAgentDiscoveredProcessesWithCSG(ctx, agentID, "", currentUserID, isAdmin)
+}
+
+// FetchAgentDiscoveredProcessesWithCSG queries GET /agent/v1/processes/discover with optional csg_addr scoping.
+func (m *Manager) FetchAgentDiscoveredProcessesWithCSG(ctx context.Context, agentID uint64, csgAddr string, currentUserID uint, isAdmin bool) ([]agentproto.DiscoveredProcess, error) {
 	var agent models.Agent
 	if err := m.db.First(&agent, agentID).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
@@ -77,7 +82,11 @@ func (m *Manager) FetchAgentDiscoveredProcesses(ctx context.Context, agentID uin
 		return nil, fmt.Errorf("%w: Agent %d 离线，无法探测宿主机进程", ErrAgentOffline, agentID)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, agent.Endpoint+"/agent/v1/processes/discover", nil)
+	targetURL := agent.Endpoint + "/agent/v1/processes/discover"
+	if csgAddr != "" {
+		targetURL += "?csg_addr=" + url.QueryEscape(csgAddr)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}

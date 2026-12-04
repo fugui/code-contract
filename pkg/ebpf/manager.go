@@ -104,6 +104,7 @@ type ManagerConfig struct {
 	AgentPID           uint32
 	CgroupPath         string
 	ProcRoot           string
+	RootPath           string
 	MaxCaptureBytes    int
 	MaxFramerBudget    int
 	Verbose            bool
@@ -115,12 +116,13 @@ type ManagerConfig struct {
 
 // MonitoredProc 内部维护的目标进程状态
 type MonitoredProc struct {
-	Spec             agentproto.ProcessMonitorSpec
-	CurrentPID       uint32
-	CurrentPIDs      []uint32
-	DiagStatus       string
-	EstablishedConns int
-	NeedReconnect    bool
+	Spec              agentproto.ProcessMonitorSpec
+	CurrentPID        uint32
+	CurrentPIDs       []uint32
+	EffectiveRootPath string
+	DiagStatus        string
+	EstablishedConns  int
+	NeedReconnect     bool
 }
 
 func (p *MonitoredProc) effectivePIDs() []uint32 {
@@ -133,7 +135,8 @@ func (p *MonitoredProc) effectivePIDs() []uint32 {
 	return nil
 }
 
-func (m *Manager) resolveTargetPIDsLocked(spec agentproto.ProcessMonitorSpec) (uint32, []uint32, error) {
+func (m *Manager) resolveTargetPIDsLocked(spec agentproto.ProcessMonitorSpec) (uint32, []uint32, string, error) {
+	effectiveRoot := NormalizePathPrefix(spec.RootPath)
 	if len(spec.TargetPIDs) > 0 {
 		seen := make(map[uint32]struct{}, len(spec.TargetPIDs))
 		live := make([]uint32, 0, len(spec.TargetPIDs))
@@ -145,19 +148,22 @@ func (m *Manager) resolveTargetPIDsLocked(spec agentproto.ProcessMonitorSpec) (u
 				continue
 			}
 			seen[pid] = struct{}{}
-			if m.scanner.PIDExists(pid) {
+			if m.scanner.PIDMatchesRootPath(pid, effectiveRoot) {
 				live = append(live, pid)
 			}
 		}
 		if len(live) > 0 {
-			return live[0], live, nil
+			if effectiveRoot == "" {
+				effectiveRoot = m.scanner.InferLaunchPathForPIDs(live)
+			}
+			return live[0], live, effectiveRoot, nil
 		}
 	}
-	pids, err := m.scanner.FindAllPIDsByPortAndCmd(spec.ListenPort, spec.CmdPattern, spec.IsPureMesh())
+	pids, err := m.scanner.FindAllPIDsByPortAndCmdInRoot(spec.ListenPort, spec.CmdPattern, spec.IsPureMesh(), effectiveRoot)
 	if err != nil || len(pids) == 0 {
-		return 0, nil, err
+		return 0, nil, effectiveRoot, err
 	}
-	return pids[0], pids, nil
+	return pids[0], pids, effectiveRoot, nil
 }
 
 // parsePortFromAddr 从 "<ip>:<port>" 或 "tcp://ipv4:<ip>:<port>" / "dophi_mesh://..." 中提取端口号
@@ -378,7 +384,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	return &Manager{
 		cfg:                 cfg,
 		capChecker:          capChecker,
-		scanner:             NewProcScanner(cfg.ProcRoot),
+		scanner:             NewProcScannerWithRootPath(cfg.ProcRoot, cfg.RootPath),
 		ingressReader:       reader,
 		monitoredProcs:      make(map[uint64]*MonitoredProc),
 		effectiveCgroupPath: effectiveCgroup,
@@ -520,7 +526,7 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 	}
 
 	for _, spec := range specs {
-		pid, pids, err := m.resolveTargetPIDsLocked(spec)
+		pid, pids, effectiveRoot, err := m.resolveTargetPIDsLocked(spec)
 		status := "MONITORING"
 		msg := ""
 		estConns := 0
@@ -626,12 +632,13 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 		diags = append(diags, diag)
 
 		activeProcMap[spec.ProcessID] = &MonitoredProc{
-			Spec:             spec,
-			CurrentPID:       pid,
-			CurrentPIDs:      pids,
-			DiagStatus:       status,
-			EstablishedConns: estConns,
-			NeedReconnect:    needRec,
+			Spec:              spec,
+			CurrentPID:        pid,
+			CurrentPIDs:       pids,
+			EffectiveRootPath: effectiveRoot,
+			DiagStatus:        status,
+			EstablishedConns:  estConns,
+			NeedReconnect:     needRec,
 		}
 	}
 
@@ -678,7 +685,7 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 	}
 
 	for _, spec := range specs {
-		pid, pids, err := m.resolveTargetPIDsLocked(spec)
+		pid, pids, effectiveRoot, err := m.resolveTargetPIDsLocked(spec)
 		status := "MONITORING"
 		msg := ""
 		estConns := 0
@@ -758,12 +765,13 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 		diags = append(diags, diag)
 
 		activeProcMap[spec.ProcessID] = &MonitoredProc{
-			Spec:             spec,
-			CurrentPID:       pid,
-			CurrentPIDs:      pids,
-			DiagStatus:       status,
-			EstablishedConns: estConns,
-			NeedReconnect:    needRec,
+			Spec:              spec,
+			CurrentPID:        pid,
+			CurrentPIDs:       pids,
+			EffectiveRootPath: effectiveRoot,
+			DiagStatus:        status,
+			EstablishedConns:  estConns,
+			NeedReconnect:     needRec,
 		}
 	}
 
@@ -1344,7 +1352,7 @@ func (m *Manager) checkProcessesRestart() {
 	var changesToNotify []pidChange
 
 	for _, proc := range m.monitoredProcs {
-		newPIDs, err := m.scanner.FindAllPIDsByPortAndCmd(proc.Spec.ListenPort, proc.Spec.CmdPattern, proc.Spec.IsPureMesh())
+		newPIDs, err := m.scanner.FindAllPIDsByPortAndCmdInRoot(proc.Spec.ListenPort, proc.Spec.CmdPattern, proc.Spec.IsPureMesh(), proc.EffectiveRootPath)
 		if err != nil {
 			continue
 		}

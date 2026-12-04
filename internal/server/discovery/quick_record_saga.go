@@ -16,6 +16,7 @@ import (
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/ebpf"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -253,6 +254,15 @@ func ExecuteQuickRecordSaga(
 		return nil, err
 	}
 
+	rootPathByProcID := make(map[uint64]string, len(enrollRes.Enrolled))
+	for _, e := range enrollRes.Enrolled {
+		if lp, ok := liveByKey[e.ProcessKey]; ok {
+			if lpPath := ebpf.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline); lpPath != "" {
+				rootPathByProcID[e.ProcessID] = lpPath
+			}
+		}
+	}
+
 	enrolledProcIDs := make([]uint64, 0, len(enrollRes.Enrolled))
 	for _, e := range enrollRes.Enrolled {
 		enrolledProcIDs = append(enrolledProcIDs, e.ProcessID)
@@ -437,11 +447,16 @@ func ExecuteQuickRecordSaga(
 			driverSet["builtin-tcp"] = struct{}{}
 		}
 
+		rootPath := rootPathByProcID[p.ID]
+		if rootPath == "" {
+			rootPath = p.EffectiveRootPath()
+		}
 		downstreams, _ := topology.CompileProcessDownstreams(db, p.ID, enrolledProcIDs, nil)
 		specs = append(specs, agentproto.ProcessMonitorSpec{
 			ProcessID:   p.ID,
 			ListenPort:  uint16(p.EffectiveListenPort),
 			CmdPattern:  p.EffectiveCmdPattern(),
+			RootPath:    rootPath,
 			TargetPIDs:  obsPIDs,
 			Transports:  obsTransports,
 			Downstreams: downstreams,

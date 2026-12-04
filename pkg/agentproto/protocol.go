@@ -75,6 +75,8 @@ type DiscoveredProcess struct {
 	ListenPort   uint16   `json:"listen_port"`
 	Cmdline      string   `json:"cmdline"`
 	ExeName      string   `json:"exe_name"`
+	ExePath      string   `json:"exe_path,omitempty"`
+	WorkDir      string   `json:"work_dir,omitempty"`
 	ServiceNames []string `json:"service_names,omitempty"`
 	IsPureClient bool     `json:"is_pure_client,omitempty"`
 	Transports   []string `json:"transports,omitempty"`
@@ -101,6 +103,7 @@ type HandshakeResp struct {
 	UptimeSec         uint64                      `json:"uptime_sec"`        // 运行秒数
 	ArmedProcessCount int                         `json:"armed_process_count"`
 	ArmedDigest       string                      `json:"armed_digest"`
+	RootPath          string                      `json:"root_path,omitempty"`
 	CSGEndpoints      []CSGEndpointInfo           `json:"csg_endpoints,omitempty"`
 	TransportDrivers  []TransportDriverCapability `json:"transport_drivers,omitempty"`
 }
@@ -135,6 +138,9 @@ func ComputeArmedDigest(processes []ProcessMonitorSpec) string {
 			sb.WriteString(";")
 		}
 		sb.WriteString(fmt.Sprintf("%d:%d:%s", p.ProcessID, p.ListenPort, p.CmdPattern))
+		if rootPath := strings.TrimSpace(p.RootPath); rootPath != "" {
+			sb.WriteString(":root=" + rootPath)
+		}
 		if len(p.Downstreams) > 0 {
 			dsList := make([]DownstreamEndpoint, len(p.Downstreams))
 			copy(dsList, p.Downstreams)
@@ -173,6 +179,7 @@ type ProcessMonitorSpec struct {
 	ProcessID   uint64               `json:"process_id"`            // 主控 contract_processes.id
 	ListenPort  uint16               `json:"listen_port"`           // 唯一监听端口 (A-02)
 	CmdPattern  string               `json:"cmd_pattern"`           // /proc/<pid>/cmdline 匹配表达式
+	RootPath    string               `json:"root_path,omitempty"`   // 进程级启动路径 / 环境 ROOT 前缀约束
 	TargetPIDs  []uint32             `json:"target_pids,omitempty"` // M31 多实例目标 PID 集合（为空时退化为单 PID 解析）
 	Transports  []string             `json:"transports,omitempty"`  // 观测到的传输制式（如 ["MESH"] / ["TCP"] / ["TCP","MESH"]）
 	Downstreams []DownstreamEndpoint `json:"downstreams"`           // 下游端点清单

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"strings"
 	"time"
 
 	"code-contract/config"
@@ -90,6 +91,7 @@ type Process struct {
 	ObservedRole       string         `gorm:"size:16;not null;default:'UNKNOWN'" json:"observed_role"`
 	ObservedTransports datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"observed_transports"`
 	ObservedPIDs       datatypes.JSON `gorm:"column:observed_pids;type:jsonb;not null;default:'[]'" json:"observed_pids"`
+	ObservedExePath    string         `gorm:"column:observed_exe_path;size:512;not null;default:''" json:"observed_exe_path"`
 	LastObservedAt     *time.Time     `json:"last_observed_at,omitempty"`
 
 	ProbeDesiredState string     `gorm:"size:16;not null;default:'ARMED';check:chk_contract_proc_desired,probe_desired_state IN ('ARMED','DISARMED')" json:"probe_desired_state"`
@@ -152,4 +154,9 @@ func (p *Process) EffectiveCmdPattern() string {
 		return p.ArchProcess.DefaultCmdPattern
 	}
 	return p.CmdPattern
+}
+
+// EffectiveRootPath 返回进程生效的启动路径 / 环境 ROOT 约束
+func (p *Process) EffectiveRootPath() string {
+	return strings.TrimSpace(p.ObservedExePath)
 }

@@ -58,6 +58,8 @@ function matchesProcessGroup(group: DiscoveryProcessGroupDTO, kw: string): {
   const parentFields = [
     group.proc_name,
     group.exe_name,
+    group.exe_path,
+    group.work_dir,
     group.cmdline,
     group.arch_process_code,
     group.arch_process_name,
@@ -123,6 +125,8 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
     searchFields: ({ group }) => [
       group.proc_name,
       group.exe_name,
+      group.exe_path,
+      group.work_dir,
       group.cmdline,
       group.arch_process_code,
       group.arch_process_name,
@@ -437,6 +441,11 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                           {group.cmdline && (
                             <div className="discovery-cmdline" title={group.cmdline}>
                               {group.cmdline}
+                            </div>
+                          )}
+                          {group.exe_path && !group.cmdline?.includes(group.exe_path) && (
+                            <div className="discovery-cmdline" title={group.exe_path}>
+                              {`路径: ${group.exe_path}`}
                             </div>
                           )}
                         </div>

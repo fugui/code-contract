@@ -39,6 +39,7 @@ type AgentServerConfig struct {
 	ClaimCodeFile         string
 	AgentVersion          string
 	ProcRoot              string
+	RootPath              string
 	Verbose               bool
 	LogFunc               func(format string, args ...interface{})
 	CapabilityChecker     ebpf.CapabilityChecker
@@ -139,6 +140,7 @@ func NewAgentServer(cfg AgentServerConfig) (*AgentServer, error) {
 	}
 
 	buf := NewBoundedSessionBuffer(cfg.MaxSessionBufferBytes)
+	cfg.RootPath = ebpf.NormalizePathPrefix(cfg.RootPath)
 
 	s := &AgentServer{
 		cfg:           cfg,
@@ -147,7 +149,7 @@ func NewAgentServer(cfg AgentServerConfig) (*AgentServer, error) {
 		bootID:        bootID,
 		startedAt:     time.Now(),
 		buffer:        buf,
-		procScanner:   ebpf.NewProcScanner(cfg.ProcRoot),
+		procScanner:   ebpf.NewProcScannerWithRootPath(cfg.ProcRoot, cfg.RootPath),
 		replayExec:    replay.NewReplayExecutor(),
 		lastContactAt: time.Now(),
 		watchdogStop:  make(chan struct{}),
@@ -161,6 +163,7 @@ func NewAgentServer(cfg AgentServerConfig) (*AgentServer, error) {
 	// 创建 eBPF 管理器
 	ebpfConfig := ebpf.ManagerConfig{
 		ProcRoot:          cfg.ProcRoot,
+		RootPath:          cfg.RootPath,
 		MaxFramerBudget:   int(cfg.MaxSessionBufferBytes),
 		Verbose:           cfg.Verbose,
 		CapabilityChecker: cfg.CapabilityChecker,
@@ -526,6 +529,7 @@ func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
 		UptimeSec:         uptime,
 		ArmedProcessCount: armedCount,
 		ArmedDigest:       armedDigest,
+		RootPath:          s.cfg.RootPath,
 		CSGEndpoints:      csgEps,
 		TransportDrivers:  transDrivers,
 	}
@@ -838,13 +842,13 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 	// 1. 拦截检查：若目标进程处于 NEED_RECONNECT 或 WAITING_PROC / NOT_FOUND，直接以 HTTP 409 拦截并卸载本次 CSG 仿真资源
 	var pid uint32
 	for _, cand := range req.ProcessSpec.TargetPIDs {
-		if cand > 0 && s.procScanner.PIDExists(cand) {
+		if cand > 0 && s.procScanner.PIDMatchesRootPath(cand, req.ProcessSpec.RootPath) {
 			pid = cand
 			break
 		}
 	}
 	if pid == 0 {
-		if pids, findErr := s.procScanner.FindAllPIDsByPortAndCmd(effectivePort, req.ProcessSpec.CmdPattern, req.ProcessSpec.IsPureMesh()); findErr == nil && len(pids) > 0 {
+		if pids, findErr := s.procScanner.FindAllPIDsByPortAndCmdInRoot(effectivePort, req.ProcessSpec.CmdPattern, req.ProcessSpec.IsPureMesh(), req.ProcessSpec.RootPath); findErr == nil && len(pids) > 0 {
 			pid = pids[0]
 		}
 	}

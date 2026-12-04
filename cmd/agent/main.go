@@ -138,6 +138,7 @@ func main() {
 		claimFile      = flag.String("claim-code-file", "", "认领码保存路径 (如 /var/run/code-contract/claim.token)")
 		maxBufferMB    = flag.Int64("max-buffer-mb", 64, "单个活跃会话有界缓冲上限 (MB)")
 		procRoot       = flag.String("proc-root", "/proc", "宿主机 procfs 挂载路径")
+		rootPath       = flag.String("root-path", os.Getenv("CONTRACT_AGENT_ROOT_PATH"), "可选环境 ROOT 路径过滤前缀（用于同机多环境进程与 CSG 隔离）")
 		showVersion    = flag.Bool("version", false, "显示版本信息并退出")
 		doctor         = flag.Bool("doctor", false, "执行环境与内核特权就绪体检诊断并退出")
 		check          = flag.Bool("check", false, "执行环境与内核特权就绪体检诊断并退出 (等同于 --doctor)")
@@ -177,6 +178,7 @@ func main() {
 		MaxSessionBufferBytes: *maxBufferMB * 1024 * 1024,
 		AgentVersion:          commonVersion.Short(),
 		ProcRoot:              *procRoot,
+		RootPath:              strings.TrimSpace(*rootPath),
 		CSGAddrs:              csgAddrs,
 		CSGMonitorAddr:        strings.TrimSpace(*csgMonitorAddr),
 		Verbose:               effectiveVerbose,
@@ -191,7 +193,7 @@ func main() {
 	log.Printf("[Agent] 监听地址: %s, 白名单: %v", *listenAddr, allowIPs)
 	log.Printf("[Agent] 认领码 (ClaimCode): %s", srv.ClaimCode())
 	log.Printf("[Agent] 实例 BootID: %s", srv.BootID())
-	log.Printf("[Agent] CSG 发现配置: csg_addrs=%v, monitor_addr=%q (支持纯 Go dlink 自动发现 tcp:// 与 dophi_mesh://)", cfg.CSGAddrs, cfg.CSGMonitorAddr)
+	log.Printf("[Agent] CSG 发现配置: csg_addrs=%v, monitor_addr=%q, root_path=%q (支持纯 Go dlink 自动发现 tcp:// 与 dophi_mesh://)", cfg.CSGAddrs, cfg.CSGMonitorAddr, cfg.RootPath)
 	log.Printf("[Agent] 日志模式: verbose=%v (可通过 --verbose / -v 或 CONTRACT_AGENT_VERBOSE=1 开启)", cfg.Verbose)
 
 	// 启动特权自检与显式横幅输出

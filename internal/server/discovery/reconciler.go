@@ -13,6 +13,7 @@ import (
 	commonAudit "code-common/backend/audit"
 	commonModels "code-common/backend/models"
 	"code-contract/models"
+	"code-contract/pkg/ebpf"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -209,12 +210,16 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 
 			transportsJSON, _ := json.Marshal(lp.ObservedTransports)
 			pidsJSON, _ := json.Marshal(lp.PIDs)
-			if err := tx.Model(&models.Process{}).Where("id = ?", proc.ID).Updates(map[string]interface{}{
+			procUpdates := map[string]interface{}{
 				"observed_role":       lp.ObservedRole,
 				"observed_transports": datatypes.JSON(transportsJSON),
 				"observed_pids":       datatypes.JSON(pidsJSON),
 				"last_observed_at":    &now,
-			}).Error; err != nil {
+			}
+			if obsExePath := ebpf.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline); obsExePath != "" {
+				procUpdates["observed_exe_path"] = obsExePath
+			}
+			if err := tx.Model(&models.Process{}).Where("id = ?", proc.ID).Updates(procUpdates).Error; err != nil {
 				return err
 			}
 
@@ -558,6 +563,7 @@ type PhysicalProcessDTO struct {
 	ObservedRole        string   `json:"observed_role"`
 	ObservedTransports  []string `json:"observed_transports"`
 	ObservedPIDs        []uint32 `json:"observed_pids"`
+	ObservedExePath     string   `json:"observed_exe_path,omitempty"`
 	EffectiveListenPort int      `json:"effective_listen_port"`
 	ProbeDesiredState   string   `json:"probe_desired_state"`
 	ProbeStatus         string   `json:"probe_status"`
@@ -729,6 +735,7 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 			ObservedRole:        p.ObservedRole,
 			ObservedTransports:  trs,
 			ObservedPIDs:        pids,
+			ObservedExePath:     p.ObservedExePath,
 			EffectiveListenPort: p.EffectiveListenPort,
 			ProbeDesiredState:   p.ProbeDesiredState,
 			ProbeStatus:         p.ProbeStatus,

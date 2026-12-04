@@ -115,9 +115,12 @@ export const DiscoveryTopBar: React.FC<DiscoveryTopBarProps> = ({
             ) : (
               endpoints.map((ep, idx) => {
                 const addr = `${ep.listen_ip}:${ep.listen_port}`;
+                const dirHint =
+                  ep.work_dir || (ep.exe_path ? ep.exe_path.replace(/\/[^/]+$/, '') : '');
                 return (
                   <option key={`${addr}-${idx}`} value={addr}>
                     {addr} ({ep.exe_name ? `${ep.exe_name} · ` : ''}
+                    {dirHint ? `${dirHint} · ` : ''}
                     {ep.source})
                   </option>
                 );

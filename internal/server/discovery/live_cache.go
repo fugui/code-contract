@@ -2,6 +2,8 @@ package discovery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/ebpf"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
@@ -39,6 +42,10 @@ var (
 type AgentDiscoveryFetcher interface {
 	FetchAgentCSGTopology(ctx context.Context, agentID uint64, csgAddr string, currentUserID uint, isAdmin bool) (*agentproto.CSGTopologyReport, error)
 	FetchAgentDiscoveredProcesses(ctx context.Context, agentID uint64, currentUserID uint, isAdmin bool) ([]agentproto.DiscoveredProcess, error)
+}
+
+type csgScopedProcessFetcher interface {
+	FetchAgentDiscoveredProcessesWithCSG(ctx context.Context, agentID uint64, csgAddr string, currentUserID uint, isAdmin bool) ([]agentproto.DiscoveredProcess, error)
 }
 
 // DiscoveryLiveRespDTO is returned by GET /api/discovery/live and persisted inside snapshot payload_json.
@@ -78,6 +85,8 @@ type DiscoveryProcessGroupDTO struct {
 	ProcessKey            string                    `json:"process_key"`
 	ProcName              string                    `json:"proc_name"`
 	ExeName               string                    `json:"exe_name"`
+	ExePath               string                    `json:"exe_path,omitempty"`
+	WorkDir               string                    `json:"work_dir,omitempty"`
 	Cmdline               string                    `json:"cmdline"`
 	IdentityFingerprint   string                    `json:"identity_fingerprint"`
 	PIDs                  []uint32                  `json:"pids"`
@@ -239,6 +248,10 @@ func (s *LiveDiscoveryService) GetLiveDiscovery(ctx context.Context, agentID uin
 		}()
 		go func() {
 			defer wg.Done()
+			if scopedFetcher, ok := s.fetcher.(csgScopedProcessFetcher); ok {
+				discovered, procErr = scopedFetcher.FetchAgentDiscoveredProcessesWithCSG(ctx, agentID, normCSG, userID, isAdmin)
+				return
+			}
 			discovered, procErr = s.fetcher.FetchAgentDiscoveredProcesses(ctx, agentID, userID, isAdmin)
 		}()
 		wg.Wait()
@@ -399,6 +412,8 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 		processKey  string
 		procName    string
 		exeName     string
+		exePath     string
+		workDir     string
 		cmdline     string
 		fingerprint string
 		lowConf     bool
@@ -411,15 +426,119 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 		subs        map[string]*subAccum
 	}
 
+	discoveryMode := firstNonEmpty(cleanReport.DiscoveryMode, "PROC_ONLY")
+	isProcOnly := strings.EqualFold(discoveryMode, "PROC_ONLY")
+
+	// 收集当前目标 CSG 控制面明确关联的本机 PID，以及各个 PID 对应的启动目录（用于多 ROOT 环境隔离）
+	csgLocalPIDs := make(map[uint32]struct{})
+	for _, ls := range cleanReport.Services {
+		isRemote := ls.IsRemoteLDC || (!ls.IsLocal && ls.OsNodeID > 0)
+		if !isRemote && ls.ServerPID > 0 {
+			csgLocalPIDs[ls.ServerPID] = struct{}{}
+		}
+	}
+	for _, sub := range cleanReport.Subscriptions {
+		if sub.IsLocal && sub.ClientPID > 0 {
+			csgLocalPIDs[sub.ClientPID] = struct{}{}
+		}
+	}
+	for _, rc := range cleanReport.RawClients {
+		if !rc.IsRemoteLDC && rc.PID > 0 {
+			csgLocalPIDs[rc.PID] = struct{}{}
+		}
+	}
+
+	launchDirByPID := make(map[uint32]string, len(cleanDisc))
+	launchPathByPID := make(map[uint32]string, len(cleanDisc))
+	canonKeyByPID := make(map[uint32]string, len(cleanDisc))
+	csgLocalCanonKeys := make(map[string]struct{})
+	launchDirsByCanonKey := make(map[string]map[string]struct{})
+
+	recordPIDIdentity := func(pid uint32, procHint string) {
+		dp, hasDP := discByPID[pid]
+		exeName := ""
+		cmdline := ""
+		exePath := ""
+		workDir := ""
+		if hasDP {
+			exeName = dp.ExeName
+			cmdline = dp.Cmdline
+			exePath = dp.ExePath
+			workDir = dp.WorkDir
+		}
+		procName := StripProcPIDSuffix(firstNonEmpty(procHint, exeName))
+		if procName == "" && pid > 0 {
+			procName = fmt.Sprintf("pid-%d", pid)
+		}
+		_, canonKey, _ := ComputeIdentityFingerprint(exeName, cmdline, procName)
+		if pid > 0 {
+			canonKeyByPID[pid] = canonKey
+			launchPath := ebpf.InferProcessLaunchPath(exePath, workDir, cmdline)
+			launchPathByPID[pid] = launchPath
+			launchDir := launchDirFromPath(launchPath, workDir)
+			launchDirByPID[pid] = launchDir
+			if launchDir != "" {
+				if launchDirsByCanonKey[canonKey] == nil {
+					launchDirsByCanonKey[canonKey] = make(map[string]struct{})
+				}
+				launchDirsByCanonKey[canonKey][launchDir] = struct{}{}
+			}
+		}
+	}
+
+	for _, dp := range cleanDisc {
+		recordPIDIdentity(dp.PID, dp.ExeName)
+	}
+	for pid := range csgLocalPIDs {
+		if ck, ok := canonKeyByPID[pid]; ok {
+			csgLocalCanonKeys[ck] = struct{}{}
+		}
+	}
+	for _, ls := range cleanReport.Services {
+		isRemote := ls.IsRemoteLDC || (!ls.IsLocal && ls.OsNodeID > 0)
+		if !isRemote && ls.ServerPID > 0 {
+			if _, ok := canonKeyByPID[ls.ServerPID]; !ok {
+				recordPIDIdentity(ls.ServerPID, ls.ServerProc)
+			}
+			if ck := canonKeyByPID[ls.ServerPID]; ck != "" {
+				csgLocalCanonKeys[ck] = struct{}{}
+			}
+		}
+	}
+	for _, sub := range cleanReport.Subscriptions {
+		if sub.IsLocal && sub.ClientPID > 0 {
+			if _, ok := canonKeyByPID[sub.ClientPID]; !ok {
+				recordPIDIdentity(sub.ClientPID, sub.ClientProc)
+			}
+			if ck := canonKeyByPID[sub.ClientPID]; ck != "" {
+				csgLocalCanonKeys[ck] = struct{}{}
+			}
+		}
+	}
+	for _, rc := range cleanReport.RawClients {
+		if !rc.IsRemoteLDC && rc.PID > 0 {
+			if _, ok := canonKeyByPID[rc.PID]; !ok {
+				recordPIDIdentity(rc.PID, rc.ProcName)
+			}
+			if ck := canonKeyByPID[rc.PID]; ck != "" {
+				csgLocalCanonKeys[ck] = struct{}{}
+			}
+		}
+	}
+
 	groups := make(map[string]*procAccum)
 	pidToGroupKey := make(map[uint32]string)
 
 	ensureGroup := func(pid uint32, procHint string, isRemote bool, osNodeID uint32, hostIP string) *procAccum {
 		dp, hasDP := discByPID[pid]
 		exeName := ""
+		exePath := ""
+		workDir := ""
 		cmdline := ""
 		if hasDP && !isRemote {
 			exeName = dp.ExeName
+			exePath = dp.ExePath
+			workDir = dp.WorkDir
 			cmdline = dp.Cmdline
 		}
 		procName := StripProcPIDSuffix(firstNonEmpty(procHint, exeName))
@@ -429,6 +548,12 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 
 		fp, canonKey, lowConf := ComputeIdentityFingerprint(exeName, cmdline, procName)
 		groupKey := canonKey
+		if !isRemote && pid > 0 && len(launchDirsByCanonKey[canonKey]) > 1 {
+			if ld := launchDirByPID[pid]; ld != "" {
+				sum := sha256.Sum256([]byte(ld))
+				groupKey = canonKey + "@" + hex.EncodeToString(sum[:4])
+			}
+		}
 		remoteNode := ""
 		if isRemote {
 			if osNodeID > 0 {
@@ -447,6 +572,8 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 				processKey:  groupKey,
 				procName:    procName,
 				exeName:     firstNonEmpty(filepath.Base(exeName), procName),
+				exePath:     firstNonEmpty(launchPathByPID[pid], exePath),
+				workDir:     workDir,
 				cmdline:     cmdline,
 				fingerprint: fp,
 				lowConf:     lowConf,
@@ -466,6 +593,12 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 			}
 			if g.exeName == "" && exeName != "" {
 				g.exeName = filepath.Base(exeName)
+			}
+			if g.exePath == "" {
+				g.exePath = firstNonEmpty(launchPathByPID[pid], exePath)
+			}
+			if g.workDir == "" && workDir != "" {
+				g.workDir = workDir
 			}
 		}
 
@@ -489,7 +622,17 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 	}
 
 	// 1. Fold all /proc discovered local processes first (guarantees pure clients & mesh processes enter tree)
+	//    在非 PROC_ONLY 模式下，若同一逻辑进程已在当前 CSG 控制面关联到明确 PID，严禁将同机其它环境（未在该 CSG 注册）的同名 PID 混入同组。
 	for _, dp := range cleanDisc {
+		if !isProcOnly && len(csgLocalPIDs) > 0 {
+			if _, inCSG := csgLocalPIDs[dp.PID]; !inCSG {
+				if ck := canonKeyByPID[dp.PID]; ck != "" {
+					if _, sameCanonInCSG := csgLocalCanonKeys[ck]; sameCanonInCSG {
+						continue
+					}
+				}
+			}
+		}
 		ensureGroup(dp.PID, dp.ExeName, false, 0, "")
 	}
 
@@ -636,14 +779,16 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 
 	// Precompute SSOT match per process group once for O(1) reuse across process rows and subscriptions.
 	matchByGroupKey := make(map[string]procSSOTMatchResult, len(groups))
+	activeEnrolledProcIDs := make(map[uint64]struct{})
 	for k, g := range groups {
-		matchByGroupKey[k] = matchProcessSSOT(ssotMeta, g.exeName, g.cmdline, g.procName, g.lowConf)
+		mr := matchProcessSSOT(ssotMeta, g.exeName, g.cmdline, g.procName, g.lowConf)
+		matchByGroupKey[k] = mr
+		if !g.isRemoteLDC && (len(g.services) > 0 || len(g.subs) > 0) && mr.processID != nil {
+			activeEnrolledProcIDs[*mr.processID] = struct{}{}
+		}
 	}
 
 	// Build final DTO lists
-	discoveryMode := firstNonEmpty(cleanReport.DiscoveryMode, "PROC_ONLY")
-	isProcOnly := strings.EqualFold(discoveryMode, "PROC_ONLY")
-
 	localDTOs := make([]DiscoveryProcessGroupDTO, 0, len(groups))
 	remoteDTOs := make([]DiscoveryProcessGroupDTO, 0)
 	var summary DiscoverySummaryDTO
@@ -653,9 +798,15 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 		matchResult := matchByGroupKey[g.processKey]
 
 		// 在非 PROC_ONLY（已成功连通 CSG rpcmon）模式下，过滤掉既无发布服务、也无下游订阅、
-		// 且尚未在平台纳管的宿主机无关监听进程（如 systemd/sshd/postgres/agent 自身等）。
-		if !isProcOnly && !g.isRemoteLDC && len(g.services) == 0 && len(g.subs) == 0 && matchResult.processID == nil {
-			continue
+		// 且尚未在平台纳管的宿主机无关监听进程（如 systemd/sshd/postgres/agent 自身等）；
+		// 若同机另一环境实例已在当前 CSG 活跃，也排除未在该 CSG 注册的闲置同身份进程。
+		if !isProcOnly && !g.isRemoteLDC && len(g.services) == 0 && len(g.subs) == 0 {
+			if matchResult.processID == nil {
+				continue
+			}
+			if _, activeElsewhere := activeEnrolledProcIDs[*matchResult.processID]; activeElsewhere {
+				continue
+			}
 		}
 
 		pids := sortedUint32Set(g.pids)
@@ -811,6 +962,8 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 			ProcessKey:            g.processKey,
 			ProcName:              g.procName,
 			ExeName:               g.exeName,
+			ExePath:               g.exePath,
+			WorkDir:               g.workDir,
 			Cmdline:               g.cmdline,
 			IdentityFingerprint:   g.fingerprint,
 			PIDs:                  pids,
@@ -1109,4 +1262,23 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func launchDirFromPath(launchPath, workDir string) string {
+	normWorkDir := ebpf.NormalizePathPrefix(workDir)
+	normLaunch := ebpf.NormalizePathPrefix(launchPath)
+	if normLaunch == "" {
+		if normWorkDir != "" && normWorkDir != "/" {
+			return normWorkDir
+		}
+		return ""
+	}
+	if normWorkDir != "" && normLaunch == normWorkDir {
+		return normWorkDir
+	}
+	dir := filepath.Dir(normLaunch)
+	if dir == "" || dir == "." || dir == "/" {
+		return normLaunch
+	}
+	return dir
 }

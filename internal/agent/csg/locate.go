@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/ebpf"
 )
 
 const (
@@ -26,6 +27,7 @@ type LocateOptions struct {
 	CLICSGAddrs []string
 	EnvCSGAddr  string
 	ProcRoot    string
+	RootPath    string
 	PortMin     uint16
 	PortMax     uint16
 }
@@ -124,7 +126,21 @@ func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error
 		}
 		return estab[i].ListenIP < estab[j].ListenIP
 	})
+	rootPrefix := ebpf.NormalizePathPrefix(opts.RootPath)
+	matchesRoot := func(ep agentproto.CSGEndpointInfo) bool {
+		if rootPrefix == "" {
+			return true
+		}
+		if ep.ExePath == "" && ep.WorkDir == "" && ep.Cmdline == "" {
+			return true
+		}
+		return ebpf.MatchPathPrefix(rootPrefix, ep.ExePath, ep.WorkDir, ep.Cmdline)
+	}
+
 	for _, ep := range estab {
+		if !matchesRoot(ep) {
+			continue
+		}
 		addUnique(ep)
 	}
 
@@ -135,6 +151,9 @@ func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error
 		return listen[i].ListenIP < listen[j].ListenIP
 	})
 	for _, ep := range listen {
+		if !matchesRoot(ep) {
+			continue
+		}
 		addUnique(ep)
 	}
 
@@ -144,6 +163,8 @@ func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error
 type procMeta struct {
 	pid     uint32
 	exeName string
+	exePath string
+	workDir string
 	cmdline string
 }
 
@@ -224,6 +245,8 @@ func scanProcNetTCPForCSG(procRoot string, portMin, portMax uint16) ([]agentprot
 		if owner, ok := inodeOwners[item.inode]; ok {
 			ep.PID = owner.pid
 			ep.ExeName = owner.exeName
+			ep.ExePath = owner.exePath
+			ep.WorkDir = owner.workDir
 			ep.Cmdline = owner.cmdline
 		}
 		if item.listen {
@@ -290,6 +313,25 @@ func readProcMeta(pidDir string, pid uint32) procMeta {
 	if b, err := os.ReadFile(filepath.Join(pidDir, "cmdline")); err == nil {
 		parts := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
 		meta.cmdline = strings.TrimSpace(strings.Join(parts, " "))
+	}
+	if target, err := os.Readlink(filepath.Join(pidDir, "exe")); err == nil {
+		cleaned := ebpf.NormalizePathPrefix(strings.TrimSuffix(target, " (deleted)"))
+		if cleaned != "" {
+			meta.exePath = cleaned
+			if meta.exeName == "" {
+				meta.exeName = filepath.Base(cleaned)
+			}
+		}
+	}
+	if meta.exePath == "" && meta.cmdline != "" {
+		if fields := strings.Fields(meta.cmdline); len(fields) > 0 {
+			if cand := ebpf.NormalizePathPrefix(strings.Trim(fields[0], `"'`)); cand != "" {
+				meta.exePath = cand
+			}
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(pidDir, "cwd")); err == nil {
+		meta.workDir = ebpf.NormalizePathPrefix(target)
 	}
 	return meta
 }

@@ -84,6 +84,7 @@ export interface Process {
   observed_role?: string;
   observed_transports?: string[];
   observed_pids?: number[];
+  observed_exe_path?: string;
   established_conns?: number;
   need_reconnect?: boolean;
   module_ids?: string[];
@@ -123,6 +124,8 @@ export interface BatchProcessMountReq {
 export interface CSGEndpointInfo {
   pid: number;
   exe_name?: string;
+  exe_path?: string;
+  work_dir?: string;
   cmdline?: string;
   listen_ip: string;
   listen_port: number;
@@ -134,6 +137,8 @@ export interface DiscoveredProcess {
   listen_port: number;
   cmdline: string;
   exe_name: string;
+  exe_path?: string;
+  work_dir?: string;
   discovery_source?: string; // "PROC_ONLY" | "CSG_RPCMON" | "HYBRID"
   csg_service_names?: string[];
   csg_transports?: string[];
@@ -150,6 +155,7 @@ export interface HandshakeResp {
   active_lease_type: string;
   active_ref_id: number;
   uptime_sec: number;
+  root_path?: string;
   transport_drivers?: TransportDriverCapability[];
   csg_endpoints?: CSGEndpointInfo[];
 }

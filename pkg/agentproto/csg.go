@@ -32,6 +32,8 @@ func ParseCSGReplayStrategy(raw string) (CSGReplayStrategy, bool) {
 type CSGEndpointInfo struct {
 	PID        uint32 `json:"pid"`
 	ExeName    string `json:"exe_name,omitempty"`
+	ExePath    string `json:"exe_path,omitempty"`
+	WorkDir    string `json:"work_dir,omitempty"`
 	Cmdline    string `json:"cmdline,omitempty"`
 	ListenIP   string `json:"listen_ip"`
 	ListenPort uint16 `json:"listen_port"`

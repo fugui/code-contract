@@ -333,6 +333,7 @@ func (o *Orchestrator) StartSession(
 					ProcessID:   p.ID,
 					ListenPort:  uint16(p.EffectiveListenPort),
 					CmdPattern:  p.CmdPattern,
+					RootPath:    p.EffectiveRootPath(),
 					TargetPIDs:  targetPIDs,
 					Transports:  obsTransports,
 					Downstreams: downstreams,
