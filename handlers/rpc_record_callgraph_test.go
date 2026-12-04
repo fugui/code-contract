@@ -53,6 +53,7 @@ func TestRpcRecordCallGraph_Endpoints_Integration(t *testing.T) {
 		SessionID:       session.ID,
 		SeqNo:           1,
 		ProcessID:       10,
+		SNO:             models.U64Numeric(1001),
 		Direction:       "INGRESS",
 		ServiceName:     "TradeService",
 		Operation:       "CreateOrder",
@@ -75,6 +76,7 @@ func TestRpcRecordCallGraph_Endpoints_Integration(t *testing.T) {
 		SessionID:       session.ID,
 		SeqNo:           2,
 		ProcessID:       10,
+		SNO:             models.U64Numeric(1002),
 		Direction:       "EGRESS",
 		ServiceName:     "StockService",
 		Operation:       "LockStock",
@@ -98,6 +100,7 @@ func TestRpcRecordCallGraph_Endpoints_Integration(t *testing.T) {
 		SessionID:       session.ID,
 		SeqNo:           3,
 		ProcessID:       10,
+		SNO:             models.U64Numeric(1003),
 		Direction:       "EGRESS",
 		ServiceName:     "StockService",
 		Operation:       "ReleaseStock",
@@ -209,6 +212,69 @@ func TestRpcRecordCallGraph_Endpoints_Integration(t *testing.T) {
 	}
 	if !filterResp.Items[0].Root.Children[0].MatchedFilter {
 		t.Errorf("expected child LockStock to have matched_filter=true")
+	}
+
+	// 使用 entity_chains 中返回的 entity_key (meta 产出 order_id:ORD_1001 与 PayloadJSON 回退 lock_id:LK_77) 筛选
+	var orderEntityKey, lockEntityKey string
+	for _, ch := range txResp.EntityChains {
+		if ch.FieldName == "order_id" && ch.EntityValue == "ORD_1001" {
+			orderEntityKey = ch.EntityKey
+		}
+		if ch.FieldName == "lock_id" && ch.EntityValue == "LK_77" {
+			lockEntityKey = ch.EntityKey
+		}
+	}
+	if orderEntityKey == "" || lockEntityKey == "" {
+		t.Fatalf("expected order_id:ORD_1001 and lock_id:LK_77 in entity_chains, got %+v", txResp.EntityChains)
+	}
+	for _, ek := range []string{orderEntityKey, lockEntityKey} {
+		wEk := httptest.NewRecorder()
+		reqEk, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains?entity_key=%s", session.ID, ek), nil)
+		reqEk.Header.Set("Authorization", "Bearer "+aliceToken)
+		r.ServeHTTP(wEk, reqEk)
+		if wEk.Code != http.StatusOK {
+			t.Fatalf("GET /call-chains?entity_key=%s failed: %d %s", ek, wEk.Code, wEk.Body.String())
+		}
+		var ekResp struct {
+			Total int `json:"total"`
+		}
+		_ = json.Unmarshal(wEk.Body.Bytes(), &ekResp)
+		if ekResp.Total != 1 {
+			t.Fatalf("expected total=1 for entity_key=%s, got %d", ek, ekResp.Total)
+		}
+	}
+
+	// 校验 keyword=LK_77、operation=lock（子串模糊）、sno=1002 在调用树与平铺列表均命中
+	for _, qs := range []string{"keyword=LK_77", "operation=lock", "sno=1002"} {
+		wTree := httptest.NewRecorder()
+		reqTree, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains?%s", session.ID, qs), nil)
+		reqTree.Header.Set("Authorization", "Bearer "+aliceToken)
+		r.ServeHTTP(wTree, reqTree)
+		if wTree.Code != http.StatusOK {
+			t.Fatalf("GET /call-chains?%s failed: %d %s", qs, wTree.Code, wTree.Body.String())
+		}
+		var treeFilterResp struct {
+			Total int `json:"total"`
+		}
+		_ = json.Unmarshal(wTree.Body.Bytes(), &treeFilterResp)
+		if treeFilterResp.Total != 1 {
+			t.Fatalf("call-chains?%s expected total=1, got %d", qs, treeFilterResp.Total)
+		}
+
+		wFlat := httptest.NewRecorder()
+		reqFlat, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records?session_id=%d&%s", session.ID, qs), nil)
+		reqFlat.Header.Set("Authorization", "Bearer "+aliceToken)
+		r.ServeHTTP(wFlat, reqFlat)
+		if wFlat.Code != http.StatusOK {
+			t.Fatalf("GET /rpc-records?%s failed: %d %s", qs, wFlat.Code, wFlat.Body.String())
+		}
+		var flatFilterResp struct {
+			Total int64 `json:"total"`
+		}
+		_ = json.Unmarshal(wFlat.Body.Bytes(), &flatFilterResp)
+		if flatFilterResp.Total < 1 {
+			t.Fatalf("rpc-records?%s expected total>=1, got %d", qs, flatFilterResp.Total)
+		}
 	}
 
 	// -------------------------------------------------------------------------

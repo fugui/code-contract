@@ -1,8 +1,10 @@
 package callgraph
 
 import (
-	"time"
+	"strconv"
+	"strings"
 
+	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
 
@@ -245,44 +247,122 @@ type CallChainsResult struct {
 	VisibleRecordIDs      map[uint64]bool
 }
 
-// RecordFilterMatches 判断单条记录是否命中过滤条件
-func (f *TreeFilterOptions) Matches(r *RpcRecordSummary, entityTags []string) bool {
+// HasNonEntityCriteria 判断是否包含除 EntityKey/降噪开关以外的过滤条件
+func (f *TreeFilterOptions) HasNonEntityCriteria() bool {
+	if f == nil {
+		return false
+	}
+	return f.ProcessID > 0 ||
+		f.SubsystemID > 0 ||
+		f.ModuleID > 0 ||
+		strings.TrimSpace(f.Direction) != "" ||
+		strings.TrimSpace(f.ExchangeType) != "" ||
+		strings.TrimSpace(f.ServiceName) != "" ||
+		strings.TrimSpace(f.Operation) != "" ||
+		f.SNO > 0 ||
+		strings.TrimSpace(f.TraceID) != "" ||
+		f.HasError != nil ||
+		f.IsReplayable != nil ||
+		strings.TrimSpace(f.Keyword) != ""
+}
+
+// HasActiveCriteria 判断是否设置了任意有效筛选条件（不含降噪控制字段）
+func (f *TreeFilterOptions) HasActiveCriteria() bool {
+	if f == nil {
+		return false
+	}
+	return f.HasNonEntityCriteria() || strings.TrimSpace(f.EntityKey) != ""
+}
+
+func (f *TreeFilterOptions) matchesSummaryNonEntity(r *RpcRecordSummary, payloadText string) bool {
 	if f == nil {
 		return true
 	}
-	if f.ProcessID > 0 && r.ProcessID != "" && r.ProcessID != "0" {
-		if r.ProcessID != time.Duration(f.ProcessID).String() { // compare string
-			// handled outside or string match
+	if r == nil {
+		return false
+	}
+	if f.ProcessID > 0 && r.ProcessID != strconv.FormatUint(f.ProcessID, 10) {
+		return false
+	}
+	if f.ModuleID > 0 {
+		modStr := strconv.FormatUint(f.ModuleID, 10)
+		srcMatch := r.SrcModuleID != nil && *r.SrcModuleID == modStr
+		dstMatch := r.DstModuleID != nil && *r.DstModuleID == modStr
+		if !srcMatch && !dstMatch {
+			return false
 		}
 	}
-	if f.Direction != "" && r.Direction != f.Direction {
+	if dir := strings.TrimSpace(f.Direction); dir != "" && !strings.EqualFold(r.Direction, dir) {
 		return false
 	}
-	if f.ExchangeType != "" && r.ExchangeType != f.ExchangeType {
+	if ex := strings.TrimSpace(f.ExchangeType); ex != "" && !strings.EqualFold(r.ExchangeType, ex) {
 		return false
 	}
-	if f.ServiceName != "" && r.ServiceName != f.ServiceName {
+	if svc := strings.TrimSpace(f.ServiceName); svc != "" && !strings.Contains(strings.ToLower(r.ServiceName), strings.ToLower(svc)) {
 		return false
 	}
-	if f.Operation != "" && r.Operation != f.Operation {
+	if op := strings.TrimSpace(f.Operation); op != "" && !strings.Contains(strings.ToLower(r.Operation), strings.ToLower(op)) {
 		return false
 	}
-	if f.TraceID != "" && r.TraceID != f.TraceID {
+	if f.SNO > 0 && r.SNO != strconv.FormatUint(f.SNO, 10) {
+		return false
+	}
+	if tid := strings.TrimSpace(f.TraceID); tid != "" && !strings.Contains(strings.ToLower(r.TraceID), strings.ToLower(tid)) {
 		return false
 	}
 	if f.IsReplayable != nil && r.IsReplayable != *f.IsReplayable {
 		return false
 	}
-	if f.HasError != nil {
-		hasErr := r.StatusCode != "0" || r.ExchangeType == "REQ_ONLY" || r.BizError
-		if *f.HasError != hasErr {
+	if f.HasError != nil && *f.HasError != isRecordAbnormal(r) {
+		return false
+	}
+	if kw := strings.TrimSpace(f.Keyword); kw != "" {
+		lkw := strings.ToLower(kw)
+		hit := strings.Contains(strings.ToLower(r.ServiceName), lkw) ||
+			strings.Contains(strings.ToLower(r.Operation), lkw) ||
+			strings.Contains(strings.ToLower(r.TraceID), lkw) ||
+			strings.Contains(strings.ToLower(r.SNO), lkw) ||
+			strings.Contains(strings.ToLower(r.BizStatusSummary), lkw) ||
+			(payloadText != "" && strings.Contains(strings.ToLower(payloadText), lkw))
+		if !hit {
 			return false
 		}
 	}
-	if f.EntityKey != "" {
+	return true
+}
+
+func (f *TreeFilterOptions) matchesRecordNonEntity(r *RpcRecordSummary, rawRec *models.RpcRecord) bool {
+	if f == nil {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	if f.SubsystemID > 0 {
+		if rawRec == nil || rawRec.SubsystemID == nil || *rawRec.SubsystemID != f.SubsystemID {
+			return false
+		}
+	}
+	payloadText := ""
+	if rawRec != nil && len(rawRec.PayloadJSON) > 0 {
+		payloadText = string(rawRec.PayloadJSON)
+	}
+	return f.matchesSummaryNonEntity(r, payloadText)
+}
+
+// RecordFilterMatches 判断单条记录是否命中过滤条件
+func (f *TreeFilterOptions) Matches(r *RpcRecordSummary, entityTags []string) bool {
+	if f == nil {
+		return true
+	}
+	if !f.matchesSummaryNonEntity(r, "") {
+		return false
+	}
+	if ek := strings.TrimSpace(f.EntityKey); ek != "" {
+		target := NormalizeEntityKey(ek)
 		matched := false
 		for _, tag := range entityTags {
-			if tag == f.EntityKey {
+			if NormalizeEntityKey(tag) == target {
 				matched = true
 				break
 			}

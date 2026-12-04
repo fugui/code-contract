@@ -226,9 +226,11 @@ export const CallChainWorkbenchPage: React.FC = () => {
   // URL 参数同步
   const handleSelectSession = (id: string) => {
     setSelectedSessionId(id);
+    setSelectedEntityKey(undefined);
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
       next.set('session_id', id);
+      next.delete('entity_key');
       next.set('page', '1');
       return next;
     });
@@ -270,6 +272,13 @@ export const CallChainWorkbenchPage: React.FC = () => {
     setSelectedEntityKey(undefined);
     setTempMutedServices([]);
     setPage(1);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('entity_key');
+      next.delete('trace_id');
+      next.set('page', '1');
+      return next;
+    });
   };
 
   const handleToggleHideNoise = () => {

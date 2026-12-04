@@ -101,6 +101,13 @@ export async function getConsistencyReport(id: string, refresh?: boolean) {
   return apiRequest<ConsistencyReportDTO>(`/recording-sessions/${id}/consistency-report${qs ? `?${qs}` : ''}`);
 }
 
+function setTrimmedQueryParam(query: URLSearchParams, key: string, value?: string) {
+  const trimmed = value?.trim();
+  if (trimmed) {
+    query.set(key, trimmed);
+  }
+}
+
 export async function listRpcRecords(params: {
   session_id?: string;
   scope?: 'SHARED' | 'PRIVATE';
@@ -130,11 +137,11 @@ export async function listRpcRecords(params: {
   if (params.process_id) query.set('process_id', params.process_id);
   if (params.direction) query.set('direction', params.direction);
   if (params.exchange_type) query.set('exchange_type', params.exchange_type);
-  if (params.service_name) query.set('service_name', params.service_name);
-  if (params.operation) query.set('operation', params.operation);
-  if (params.sno) query.set('sno', params.sno);
-  if (params.trace_id) query.set('trace_id', params.trace_id);
-  if (params.keyword) query.set('keyword', params.keyword);
+  setTrimmedQueryParam(query, 'service_name', params.service_name);
+  setTrimmedQueryParam(query, 'operation', params.operation);
+  setTrimmedQueryParam(query, 'sno', params.sno);
+  setTrimmedQueryParam(query, 'trace_id', params.trace_id);
+  setTrimmedQueryParam(query, 'keyword', params.keyword);
   if (params.sort_dir) query.set('sort_dir', params.sort_dir);
   if (params.is_replayable !== undefined) query.set('is_replayable', String(params.is_replayable));
   if (params.has_error !== undefined) query.set('has_error', String(params.has_error));
@@ -203,12 +210,12 @@ export async function listCallChains(sessionId: string, params: CallChainListPar
   if (params.module_id) query.set('module_id', params.module_id);
   if (params.direction) query.set('direction', params.direction);
   if (params.exchange_type) query.set('exchange_type', params.exchange_type);
-  if (params.service_name) query.set('service_name', params.service_name);
-  if (params.operation) query.set('operation', params.operation);
-  if (params.sno) query.set('sno', params.sno);
-  if (params.trace_id) query.set('trace_id', params.trace_id);
-  if (params.entity_key) query.set('entity_key', params.entity_key);
-  if (params.keyword) query.set('keyword', params.keyword);
+  setTrimmedQueryParam(query, 'service_name', params.service_name);
+  setTrimmedQueryParam(query, 'operation', params.operation);
+  setTrimmedQueryParam(query, 'sno', params.sno);
+  setTrimmedQueryParam(query, 'trace_id', params.trace_id);
+  setTrimmedQueryParam(query, 'entity_key', params.entity_key);
+  setTrimmedQueryParam(query, 'keyword', params.keyword);
   if (params.is_replayable !== undefined) query.set('is_replayable', String(params.is_replayable));
   if (params.has_error !== undefined) query.set('has_error', String(params.has_error));
   if (params.hide_noise !== undefined) query.set('hide_noise', String(params.hide_noise));

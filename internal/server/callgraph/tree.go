@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
@@ -202,16 +203,17 @@ func BuildCallChainsWithStats(
 		hasComp := false
 		checkTreeFlags(&rootNode, &hasProtoErr, &hasBizErr, &hasComp)
 
+		// 收集所有非噪音可见树的记录 ID，确保筛选某实体/条件时不丢失其它实体的胶囊条
+		collectVisibleNodeIDs(&rootNode, res.VisibleRecordIDs)
+
 		// 提取实体标签（基于折叠后可见节点，避免噪音污染胶囊条）
 		entityTags := extractEntityTagsFromTree(&rootNode, recByID)
 
 		// 过滤高亮与保留祖先链
-		hasMatch := applyFilterAndHighlight(&rootNode, filter, entityTags)
+		hasMatch := applyFilterAndHighlight(&rootNode, filter, entityTags, recByID)
 		if filter != nil && !hasMatch {
 			continue
 		}
-
-		collectVisibleNodeIDs(&rootNode, res.VisibleRecordIDs)
 
 		group := CallChainGroupDTO{
 			RootRecordID:           rootNode.Record.ID,
@@ -570,15 +572,29 @@ func extractEntityTagsFromTree(node *CallChainNodeDTO, recByID map[uint64]*model
 	return tags
 }
 
+func collectRecordEntityTags(rec *models.RpcRecord, tagSet map[string]bool) {
+	if rec == nil || tagSet == nil {
+		return
+	}
+	produced, consumed := ExtractRecordEntities(rec)
+	for _, e := range produced {
+		tagSet[e] = true
+	}
+	for _, e := range consumed {
+		tagSet[e] = true
+	}
+}
+
 func collectTags(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord, tagSet map[string]bool) {
-	id, _ := strconv.ParseUint(node.Record.ID, 10, 64)
-	if r, ok := recByID[id]; ok {
-		produced, consumed := ExtractEntitiesFromMeta(r.HeadersJSON)
-		for _, e := range produced {
-			tagSet[e] = true
-		}
-		for _, e := range consumed {
-			tagSet[e] = true
+	if node == nil {
+		return
+	}
+	if id, err := strconv.ParseUint(node.Record.ID, 10, 64); err == nil {
+		collectRecordEntityTags(recByID[id], tagSet)
+	}
+	if node.StitchedIngressRecord != nil {
+		if sid, err := strconv.ParseUint(node.StitchedIngressRecord.ID, 10, 64); err == nil {
+			collectRecordEntityTags(recByID[sid], tagSet)
 		}
 	}
 	for i := range node.Children {
@@ -586,19 +602,106 @@ func collectTags(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord, t
 	}
 }
 
-func applyFilterAndHighlight(node *CallChainNodeDTO, filter *TreeFilterOptions, entityTags []string) bool {
-	matched := filter == nil || filter.Matches(&node.Record, entityTags)
+func clearMatchedFilter(node *CallChainNodeDTO) {
+	if node == nil {
+		return
+	}
+	node.MatchedFilter = false
+	for i := range node.Children {
+		clearMatchedFilter(&node.Children[i])
+	}
+	for i := range node.FoldedNoiseChildren {
+		clearMatchedFilter(&node.FoldedNoiseChildren[i])
+	}
+}
+
+func nodeMatchesEntityKey(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord, targetNorm string) bool {
+	if node == nil || targetNorm == "" {
+		return false
+	}
+	tagSet := make(map[string]bool)
+	if id, err := strconv.ParseUint(node.Record.ID, 10, 64); err == nil {
+		collectRecordEntityTags(recByID[id], tagSet)
+	}
+	if node.StitchedIngressRecord != nil {
+		if sid, err := strconv.ParseUint(node.StitchedIngressRecord.ID, 10, 64); err == nil {
+			collectRecordEntityTags(recByID[sid], tagSet)
+		}
+	}
+	for tag := range tagSet {
+		if NormalizeEntityKey(tag) == targetNorm {
+			return true
+		}
+	}
+	return false
+}
+
+func nodeMatchesNonEntity(node *CallChainNodeDTO, filter *TreeFilterOptions, recByID map[uint64]*models.RpcRecord) bool {
+	if node == nil || filter == nil {
+		return false
+	}
+	id, _ := strconv.ParseUint(node.Record.ID, 10, 64)
+	if filter.matchesRecordNonEntity(&node.Record, recByID[id]) {
+		return true
+	}
+	if node.StitchedIngressRecord != nil {
+		sid, _ := strconv.ParseUint(node.StitchedIngressRecord.ID, 10, 64)
+		if filter.matchesRecordNonEntity(node.StitchedIngressRecord, recByID[sid]) {
+			return true
+		}
+	}
+	return false
+}
+
+func applyFilterNode(
+	node *CallChainNodeDTO,
+	filter *TreeFilterOptions,
+	recByID map[uint64]*models.RpcRecord,
+	targetEntityNorm string,
+	hasNonEntity bool,
+) bool {
+	if node == nil {
+		return false
+	}
+	matched := false
+	if !hasNonEntity {
+		matched = nodeMatchesEntityKey(node, recByID, targetEntityNorm)
+	} else {
+		matched = nodeMatchesNonEntity(node, filter, recByID)
+	}
 	node.MatchedFilter = matched
 
 	anyChildMatched := false
 	for i := range node.Children {
-		childMatched := applyFilterAndHighlight(&node.Children[i], filter, entityTags)
-		if childMatched {
+		if applyFilterNode(&node.Children[i], filter, recByID, targetEntityNorm, hasNonEntity) {
 			anyChildMatched = true
 		}
 	}
-
 	return matched || anyChildMatched
+}
+
+func applyFilterAndHighlight(node *CallChainNodeDTO, filter *TreeFilterOptions, entityTags []string, recByID map[uint64]*models.RpcRecord) bool {
+	if filter == nil || !filter.HasActiveCriteria() {
+		clearMatchedFilter(node)
+		return true
+	}
+
+	targetNorm := ""
+	if ek := strings.TrimSpace(filter.EntityKey); ek != "" {
+		targetNorm = NormalizeEntityKey(ek)
+		treeHasEntity := false
+		for _, tag := range entityTags {
+			if NormalizeEntityKey(tag) == targetNorm {
+				treeHasEntity = true
+				break
+			}
+		}
+		if !treeHasEntity {
+			return false
+		}
+	}
+
+	return applyFilterNode(node, filter, recByID, targetNorm, filter.HasNonEntityCriteria())
 }
 
 func isRecordAbnormal(r *RpcRecordSummary) bool {

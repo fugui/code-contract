@@ -59,6 +59,163 @@ func ExtractEntitiesFromMeta(headersJSON []byte) ([]string, []string) {
 	return nil, nil
 }
 
+// splitEntityPair 解析 "field=value" 或 "field:value"（按最先出现的分隔符拆分）
+func splitEntityPair(raw string) (string, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	idxEq := strings.IndexByte(trimmed, '=')
+	idxColon := strings.IndexByte(trimmed, ':')
+	idx := -1
+	switch {
+	case idxEq >= 0 && idxColon >= 0:
+		if idxEq < idxColon {
+			idx = idxEq
+		} else {
+			idx = idxColon
+		}
+	case idxEq >= 0:
+		idx = idxEq
+	case idxColon >= 0:
+		idx = idxColon
+	}
+	if idx <= 0 {
+		return "", "", false
+	}
+	fn := strings.TrimSpace(trimmed[:idx])
+	ev := strings.TrimSpace(trimmed[idx+1:])
+	if fn == "" || ev == "" {
+		return "", "", false
+	}
+	return fn, ev, true
+}
+
+// NormalizeEntityKey 将实体键规范化为 "lower(field):value"，兼容 "field=value" 与 "field:value"
+func NormalizeEntityKey(raw string) string {
+	fn, ev, ok := splitEntityPair(raw)
+	if !ok {
+		return strings.TrimSpace(raw)
+	}
+	return strings.ToLower(fn) + ":" + ev
+}
+
+func formatScalarEntityValue(val interface{}) (string, bool) {
+	switch v := val.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if !isScalarEligible(s) {
+			return "", false
+		}
+		return s, true
+	case float64:
+		var s string
+		if v == float64(int64(v)) {
+			s = strconv.FormatInt(int64(v), 10)
+		} else {
+			s = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if !isScalarEligible(s) {
+			return "", false
+		}
+		return s, true
+	default:
+		return "", false
+	}
+}
+
+func extractEntitiesFromPayloadNode(val interface{}, depth int, seen map[string]bool, out *[]string) {
+	if val == nil || depth > 4 || len(*out) >= 50 {
+		return
+	}
+	switch m := val.(type) {
+	case map[string]interface{}:
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fv := m[k]
+			if isEntityKeyCandidate(k) && !noiseEntityFields[strings.ToLower(strings.TrimSpace(k))] {
+				if valStr, ok := formatScalarEntityValue(fv); ok {
+					tag := fmt.Sprintf("%s=%s", strings.TrimSpace(k), valStr)
+					norm := NormalizeEntityKey(tag)
+					if !seen[norm] {
+						seen[norm] = true
+						*out = append(*out, tag)
+					}
+				}
+			}
+			extractEntitiesFromPayloadNode(fv, depth+1, seen, out)
+		}
+	case []interface{}:
+		for idx, item := range m {
+			if idx >= 10 {
+				break
+			}
+			extractEntitiesFromPayloadNode(item, depth+1, seen, out)
+		}
+	}
+}
+
+func normalizeEntityList(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		fn, ev, ok := splitEntityPair(item)
+		if !ok {
+			continue
+		}
+		if noiseEntityFields[strings.ToLower(fn)] {
+			continue
+		}
+		norm := strings.ToLower(fn) + ":" + ev
+		if seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		out = append(out, fn+"="+ev)
+	}
+	return out
+}
+
+// ExtractRecordEntities 从单条 RpcRecord 提取产出/消费实体（优先 meta，缺失时回退 PayloadJSON，统一输出 field=value 并过滤噪音字段）
+func ExtractRecordEntities(r *models.RpcRecord) ([]string, []string) {
+	if r == nil {
+		return nil, nil
+	}
+	metaProduced, metaConsumed := ExtractEntitiesFromMeta(r.HeadersJSON)
+	if len(metaProduced) > 0 || len(metaConsumed) > 0 {
+		return normalizeEntityList(metaProduced), normalizeEntityList(metaConsumed)
+	}
+
+	if len(r.PayloadJSON) == 0 {
+		return nil, nil
+	}
+	var payload struct {
+		Req interface{} `json:"req"`
+		Rsp interface{} `json:"rsp"`
+	}
+	if err := json.Unmarshal(r.PayloadJSON, &payload); err != nil {
+		return nil, nil
+	}
+
+	var produced, consumed []string
+	if payload.Rsp != nil {
+		seenRsp := make(map[string]bool)
+		extractEntitiesFromPayloadNode(payload.Rsp, 1, seenRsp, &produced)
+	}
+	if payload.Req != nil {
+		seenReq := make(map[string]bool)
+		extractEntitiesFromPayloadNode(payload.Req, 1, seenReq, &consumed)
+	}
+	return produced, consumed
+}
+
 type scalarLeaf struct {
 	Side      string // REQ | RSP
 	FieldPath string // req.xxx or rsp.yyy
@@ -225,96 +382,42 @@ func BuildEntityChains(records []models.RpcRecord) []EntityLifecycleChainDTO {
 	// 实体主键 -> chain
 	chainsMap := make(map[string]*EntityLifecycleChainDTO)
 
-	for _, r := range records {
-		produced, consumed := ExtractEntitiesFromMeta(r.HeadersJSON)
-
-		// 如果 meta 中未预提取，尝试从 payload_json 提取常见实体键
-		if len(produced) == 0 && len(consumed) == 0 && len(r.PayloadJSON) > 0 {
-			var payload struct {
-				Req map[string]interface{} `json:"req"`
-				Rsp map[string]interface{} `json:"rsp"`
-			}
-			if err := json.Unmarshal(r.PayloadJSON, &payload); err == nil {
-				if payload.Rsp != nil {
-					for k, v := range payload.Rsp {
-						if isEntityKeyCandidate(k) {
-							valStr := fmt.Sprintf("%v", v)
-							if isScalarEligible(valStr) {
-								produced = append(produced, fmt.Sprintf("%s=%s", k, valStr))
-							}
-						}
-					}
-				}
-				if payload.Req != nil {
-					for k, v := range payload.Req {
-						if isEntityKeyCandidate(k) {
-							valStr := fmt.Sprintf("%v", v)
-							if isScalarEligible(valStr) {
-								consumed = append(consumed, fmt.Sprintf("%s=%s", k, valStr))
-							}
-						}
-					}
-				}
-			}
+	addStep := func(pair string, r *models.RpcRecord, role string) {
+		fn, ev, ok := splitEntityPair(pair)
+		if !ok || noiseEntityFields[strings.ToLower(fn)] {
+			return
 		}
-
+		ek := fmt.Sprintf("%s:%s", fn, ev)
 		rootIDStr := strconv.FormatUint(r.ID, 10)
-
-		for _, p := range produced {
-			parts := strings.SplitN(p, "=", 2)
-			if len(parts) != 2 {
-				continue
+		chain, exists := chainsMap[ek]
+		if !exists {
+			chain = &EntityLifecycleChainDTO{
+				EntityKey:   ek,
+				FieldName:   fn,
+				EntityValue: ev,
+				Steps:       make([]EntityLifecycleStepDTO, 0),
 			}
-			fn, ev := parts[0], parts[1]
-			if noiseEntityFields[strings.ToLower(fn)] {
-				continue
-			}
-			ek := fmt.Sprintf("%s:%s", fn, ev)
-			chain, exists := chainsMap[ek]
-			if !exists {
-				chain = &EntityLifecycleChainDTO{
-					EntityKey:            ek,
-					FieldName:            fn,
-					EntityValue:          ev,
-					ProducerRootRecordID: rootIDStr,
-					Steps:                make([]EntityLifecycleStepDTO, 0),
-				}
-				chainsMap[ek] = chain
-			}
-			chain.Steps = append(chain.Steps, EntityLifecycleStepDTO{
-				RootRecordID: rootIDStr,
-				SeqNo:        r.SeqNo,
-				Operation:    r.Operation,
-				Role:         "PRODUCER",
-			})
+			chainsMap[ek] = chain
 		}
+		if role == "PRODUCER" && chain.ProducerRootRecordID == "" {
+			chain.ProducerRootRecordID = rootIDStr
+		}
+		chain.Steps = append(chain.Steps, EntityLifecycleStepDTO{
+			RootRecordID: rootIDStr,
+			SeqNo:        r.SeqNo,
+			Operation:    r.Operation,
+			Role:         role,
+		})
+	}
 
+	for i := range records {
+		r := &records[i]
+		produced, consumed := ExtractRecordEntities(r)
+		for _, p := range produced {
+			addStep(p, r, "PRODUCER")
+		}
 		for _, c := range consumed {
-			parts := strings.SplitN(c, "=", 2)
-			if len(parts) != 2 {
-				continue
-			}
-			fn, ev := parts[0], parts[1]
-			if noiseEntityFields[strings.ToLower(fn)] {
-				continue
-			}
-			ek := fmt.Sprintf("%s:%s", fn, ev)
-			chain, exists := chainsMap[ek]
-			if !exists {
-				chain = &EntityLifecycleChainDTO{
-					EntityKey:   ek,
-					FieldName:   fn,
-					EntityValue: ev,
-					Steps:       make([]EntityLifecycleStepDTO, 0),
-				}
-				chainsMap[ek] = chain
-			}
-			chain.Steps = append(chain.Steps, EntityLifecycleStepDTO{
-				RootRecordID: rootIDStr,
-				SeqNo:        r.SeqNo,
-				Operation:    r.Operation,
-				Role:         "CONSUMER",
-			})
+			addStep(c, r, "CONSUMER")
 		}
 	}
 

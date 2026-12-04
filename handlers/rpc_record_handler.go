@@ -126,24 +126,24 @@ func ListRpcRecords(c *gin.Context) {
 	if query.ExchangeType != "" {
 		tx = tx.Where("exchange_type = ?", query.ExchangeType)
 	}
-	if query.ServiceName != "" {
-		tx = tx.Where("service_name = ?", query.ServiceName)
+	if svc := strings.TrimSpace(query.ServiceName); svc != "" {
+		tx = tx.Where("service_name ILIKE ?", "%"+svc+"%")
 	}
-	if query.Operation != "" {
-		tx = tx.Where("operation = ?", query.Operation)
+	if op := strings.TrimSpace(query.Operation); op != "" {
+		tx = tx.Where("operation ILIKE ?", "%"+op+"%")
 	}
 	if query.SNO > 0 {
 		tx = tx.Where("sno = ?", query.SNO)
 	}
-	if query.TraceID != "" {
-		tx = tx.Where("trace_id = ?", query.TraceID)
+	if tid := strings.TrimSpace(query.TraceID); tid != "" {
+		tx = tx.Where("trace_id ILIKE ?", "%"+tid+"%")
 	}
 	if query.IsReplayable != nil {
 		tx = tx.Where("is_replayable = ?", *query.IsReplayable)
 	}
-	if query.Keyword != "" {
-		kw := "%" + query.Keyword + "%"
-		tx = tx.Where("(service_name ILIKE ? OR operation ILIKE ? OR trace_id ILIKE ?)", kw, kw, kw)
+	if kwRaw := strings.TrimSpace(query.Keyword); kwRaw != "" {
+		kw := "%" + kwRaw + "%"
+		tx = tx.Where("(service_name ILIKE ? OR operation ILIKE ? OR trace_id ILIKE ? OR payload_json::text ILIKE ?)", kw, kw, kw, kw)
 	}
 	if query.HasError != nil {
 		if *query.HasError {

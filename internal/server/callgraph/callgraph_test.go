@@ -889,3 +889,197 @@ func TestBuildCallChainSequenceWithOptions_HidesNoiseParticipants(t *testing.T) 
 		}
 	}
 }
+
+func TestCallGraph_EntityKeyFilter_AndVisibleEntityChains(t *testing.T) {
+	tBase := int64(1700000000000000000)
+	lat := int64(5000)
+	rspT := tBase + lat*1000
+
+	records := []models.RpcRecord{
+		// 树 A: meta 中的 field=val (根) + 跨跳缝合节点携带 field:val + PayloadJSON 回退实体
+		{
+			ID: 1001, SessionID: 1, SeqNo: 1, ProcessID: 10, Direction: "INGRESS",
+			ExchangeType: "UNARY", ServiceName: "biz.OrderService", Operation: "CreateOrder",
+			TraceID: "tr-a", SpanID: "sp-a-1", FatherSpanID: "",
+			HeadersJSON:     datatypes.JSON(`{"meta":{"produced_entities":["biz_order_id=ORD-A-100"]}}`),
+			PayloadJSON:     datatypes.JSON(`{"req":{"sku_id":"SKU-101"},"rsp":{"biz_order_id":"ORD-A-100"}}`),
+			ReqCapturedAtNs: tBase, RspCapturedAtNs: &rspT, LatencyUs: &lat, StatusCode: models.U64Numeric(0),
+			CreatedAt: time.Now(),
+		},
+		{
+			ID: 1002, SessionID: 1, SeqNo: 2, ProcessID: 10, Direction: "EGRESS",
+			ExchangeType: "UNARY", ServiceName: "biz.StockService", Operation: "LockStock",
+			TraceID: "tr-a", SpanID: "sp-a-2", FatherSpanID: "sp-a-1",
+			PayloadJSON:     datatypes.JSON(`{"req":{"sku_id":"SKU-101"},"rsp":{"lock_id":"LCK-A-200"}}`),
+			ReqCapturedAtNs: tBase + 1_000_000, RspCapturedAtNs: &rspT, LatencyUs: &lat, StatusCode: models.U64Numeric(0),
+			CreatedAt: time.Now(),
+		},
+		// 被 1002 跨跳缝合的下游 INGRESS，携带冒号格式实体 lock_note_id:NOTE-A-300
+		{
+			ID: 1003, SessionID: 1, SeqNo: 3, ProcessID: 20, Direction: "INGRESS",
+			ExchangeType: "UNARY", ServiceName: "biz.StockService", Operation: "LockStock",
+			TraceID: "tr-a", SpanID: "sp-a-2", FatherSpanID: "sp-a-1",
+			HeadersJSON:     datatypes.JSON(`{"meta":{"produced_entities":["lock_note_id:NOTE-A-300"]}}`),
+			ReqCapturedAtNs: tBase + 1_100_000, RspCapturedAtNs: &rspT, LatencyUs: &lat, StatusCode: models.U64Numeric(0),
+			CreatedAt: time.Now(),
+		},
+		// 树 B: 独立业务链（用于验证降噪开启时筛选某实体不会导致其它实体从 VisibleRecordIDs 消失）
+		{
+			ID: 2001, SessionID: 1, SeqNo: 4, ProcessID: 10, Direction: "INGRESS",
+			ExchangeType: "UNARY", ServiceName: "biz.OrderService", Operation: "PayOrder",
+			TraceID: "tr-b", SpanID: "sp-b-1", FatherSpanID: "",
+			HeadersJSON:     datatypes.JSON(`{"meta":{"consumed_entities":["biz_order_id=ORD-B-999"]}}`),
+			PayloadJSON:     datatypes.JSON(`{"req":{"biz_order_id":"ORD-B-999"},"rsp":{"payment_tx_no":"PAY-B-1"}}`),
+			ReqCapturedAtNs: tBase + 10_000_000, RspCapturedAtNs: &rspT, LatencyUs: &lat, StatusCode: models.U64Numeric(0),
+			CreatedAt: time.Now(),
+		},
+		// 纯噪音根调用（开启 HideNoise 时应被隐藏且不进入 VisibleRecordIDs）
+		{
+			ID: 3001, SessionID: 1, SeqNo: 5, ProcessID: 10, Direction: "EGRESS",
+			ExchangeType: "ONEWAY", ServiceName: "infra.LogService", Operation: "Beat",
+			TraceID: "tr-noise", SpanID: "sp-n-1", FatherSpanID: "",
+			PayloadJSON:     datatypes.JSON(`{"req":{"trace_log_id":"LOG-999"}}`),
+			ReqCapturedAtNs: tBase + 20_000_000, LatencyUs: &lat, StatusCode: models.U64Numeric(0),
+			CreatedAt: time.Now(),
+		},
+	}
+
+	matcher := agentproto.NewNoiseMatcher([]string{"*LogService*"})
+
+	// 1. 无业务筛选条件（仅含 HideNoise）时：所有节点 MatchedFilter=false
+	noFilterRes := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
+		HideNoise:    true,
+		NoiseMatcher: matcher,
+	})
+	if len(noFilterRes.Groups) != 2 {
+		t.Fatalf("expected 2 non-noise groups, got %d", len(noFilterRes.Groups))
+	}
+	for _, g := range noFilterRes.Groups {
+		if g.Root.MatchedFilter {
+			t.Errorf("expected MatchedFilter=false when no filter criteria active, got true on root %s", g.RootRecordID)
+		}
+		for _, ch := range g.Root.Children {
+			if ch.MatchedFilter {
+				t.Errorf("expected MatchedFilter=false on child %s", ch.Record.ID)
+			}
+		}
+	}
+
+	// 2. 按 meta 中冒号实体键 biz_order_id:ORD-A-100 筛选 + 开启降噪
+	resOrderA := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
+		EntityKey:    "biz_order_id:ORD-A-100",
+		HideNoise:    true,
+		NoiseMatcher: matcher,
+	})
+	if len(resOrderA.Groups) != 1 || resOrderA.Groups[0].RootRecordID != "1001" {
+		t.Fatalf("expected only group 1001 matched for biz_order_id:ORD-A-100, got %+v", resOrderA.Groups)
+	}
+	// 仅携带该实体的根节点标亮，无关子节点不标亮
+	if !resOrderA.Groups[0].Root.MatchedFilter {
+		t.Errorf("expected root 1001 MatchedFilter=true")
+	}
+	if len(resOrderA.Groups[0].Root.Children) != 1 || resOrderA.Groups[0].Root.Children[0].MatchedFilter {
+		t.Errorf("expected child 1002 MatchedFilter=false when only root carries biz_order_id:ORD-A-100")
+	}
+	// VisibleRecordIDs 必须仍包含树 B (2001) 以便顶部实体胶囊条不消失，且排除噪音 3001
+	if !resOrderA.VisibleRecordIDs[2001] {
+		t.Errorf("expected VisibleRecordIDs to keep non-noise group 2001 even when filtered")
+	}
+	if resOrderA.VisibleRecordIDs[3001] {
+		t.Errorf("expected noise record 3001 excluded from VisibleRecordIDs")
+	}
+
+	// 3. 按 PayloadJSON 回退提取的实体 lock_id:LCK-A-200 筛选（同时验证 field=val 与 field:val 兼容）
+	for _, queryKey := range []string{"lock_id:LCK-A-200", "lock_id=LCK-A-200"} {
+		resLock := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
+			EntityKey: queryKey,
+		})
+		if len(resLock.Groups) != 1 || resLock.Groups[0].RootRecordID != "1001" {
+			t.Fatalf("query %s: expected group 1001, got %+v", queryKey, resLock.Groups)
+		}
+		if resLock.Groups[0].Root.MatchedFilter {
+			t.Errorf("query %s: root 1001 should not highlight", queryKey)
+		}
+		if !resLock.Groups[0].Root.Children[0].MatchedFilter {
+			t.Errorf("query %s: child 1002 should highlight", queryKey)
+		}
+	}
+
+	// 4. 按跨跳缝合节点携带的实体 lock_note_id=NOTE-A-300 筛选
+	resStitched := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
+		EntityKey: "lock_note_id=NOTE-A-300",
+	})
+	if len(resStitched.Groups) != 1 || !resStitched.Groups[0].Root.Children[0].MatchedFilter {
+		t.Fatalf("expected stitched child 1002 to match stitched entity lock_note_id=NOTE-A-300")
+	}
+
+	// 5. EntityKey + Operation 组合筛选
+	resCombo := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
+		EntityKey: "biz_order_id:ORD-A-100",
+		Operation: "lock",
+	})
+	if len(resCombo.Groups) != 1 {
+		t.Fatalf("expected combo filter to keep group 1001, got %d", len(resCombo.Groups))
+	}
+	if resCombo.Groups[0].Root.MatchedFilter || !resCombo.Groups[0].Root.Children[0].MatchedFilter {
+		t.Errorf("expected combo filter to highlight child LockStock only")
+	}
+}
+
+func TestCallGraph_TreeFilters_AllFields(t *testing.T) {
+	tBase := int64(1700000000000000000)
+	lat := int64(2000)
+	rspT := tBase + lat*1000
+	sub1 := uint64(11)
+	sub2 := uint64(22)
+	mod1 := uint64(101)
+	mod2 := uint64(202)
+
+	records := []models.RpcRecord{
+		{
+			ID: 1, SessionID: 1, SeqNo: 1, ProcessID: 10, SubsystemID: &sub1,
+			SrcModuleID: &mod1, SNO: models.U64Numeric(8001),
+			Direction: "INGRESS", ExchangeType: "UNARY",
+			ServiceName: "demo.OrderService", Operation: "CreateOrder",
+			TraceID: "Trace-Alpha-001", SpanID: "sp-1",
+			PayloadJSON:     datatypes.JSON(`{"req":{"voucher":"VOUCHER_XYZ"},"rsp":{"code":0}}`),
+			ReqCapturedAtNs: tBase, RspCapturedAtNs: &rspT, LatencyUs: &lat,
+			StatusCode: models.U64Numeric(0), IsReplayable: true, CreatedAt: time.Now(),
+		},
+		{
+			ID: 2, SessionID: 1, SeqNo: 2, ProcessID: 20, SubsystemID: &sub2,
+			DstModuleID: &mod2, SNO: models.U64Numeric(8002),
+			Direction: "EGRESS", ExchangeType: "ONEWAY",
+			ServiceName: "demo.PaymentService", Operation: "RefundPayment",
+			TraceID: "Trace-Beta-002", SpanID: "sp-2",
+			PayloadJSON:     datatypes.JSON(`{"req":{"channel":"ALIPAY_VIP"},"rsp":{}}`),
+			ReqCapturedAtNs: tBase + 5_000_000, LatencyUs: &lat,
+			StatusCode: models.U64Numeric(500), IsReplayable: false, CreatedAt: time.Now(),
+		},
+	}
+
+	assertRoot := func(name string, f *TreeFilterOptions, wantID string) {
+		t.Helper()
+		res := BuildCallChainsWithStats(nil, records, nil, f)
+		if len(res.Groups) != 1 || res.Groups[0].RootRecordID != wantID {
+			t.Fatalf("%s: want root %s, got %+v", name, wantID, res.Groups)
+		}
+	}
+
+	assertRoot("SNO", &TreeFilterOptions{SNO: 8002}, "2")
+	assertRoot("Keyword_Payload", &TreeFilterOptions{Keyword: "voucher_xyz"}, "1")
+	assertRoot("Keyword_Operation", &TreeFilterOptions{Keyword: "refund"}, "2")
+	assertRoot("ServiceName_Substring_CaseInsensitive", &TreeFilterOptions{ServiceName: "paymentservice"}, "2")
+	assertRoot("Operation_Substring_CaseInsensitive", &TreeFilterOptions{Operation: "create"}, "1")
+	assertRoot("TraceID_Substring_CaseInsensitive", &TreeFilterOptions{TraceID: "alpha-001"}, "1")
+	assertRoot("ProcessID", &TreeFilterOptions{ProcessID: 20}, "2")
+	assertRoot("ModuleID_Src", &TreeFilterOptions{ModuleID: 101}, "1")
+	assertRoot("ModuleID_Dst", &TreeFilterOptions{ModuleID: 202}, "2")
+	assertRoot("SubsystemID", &TreeFilterOptions{SubsystemID: 22}, "2")
+	assertRoot("Direction", &TreeFilterOptions{Direction: "EGRESS"}, "2")
+	assertRoot("ExchangeType", &TreeFilterOptions{ExchangeType: "ONEWAY"}, "2")
+	hasErrTrue := true
+	assertRoot("HasError_True", &TreeFilterOptions{HasError: &hasErrTrue}, "2")
+	replayTrue := true
+	assertRoot("IsReplayable_True", &TreeFilterOptions{IsReplayable: &replayTrue}, "1")
+}
