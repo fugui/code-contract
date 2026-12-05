@@ -117,7 +117,7 @@ docs/
 │   ├── 31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md      # ADR-31：[Implemented] RPC 离线自愈重放端到端代码审计、生产就绪修复决策与用户操作规范
 │   ├── 32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md  # ADR-32：[Implemented] 五线活体契约飞轮动线校准、双闸门可视拉通、破坏性变更 MR 溯源与黄金用例反向滋养架构决策
 │   ├── 33-rpc-record-and-call-chain-terminology-unification-adr.md  # ADR-33：[Implemented] 业务术语正名——全仓统一为「RPC 记录 (RpcRecord)」与「调用链」的架构决策（M50 已交付）
-│   └── 34-runtime-service-instance-naming-convention-adr.md          # ADR-34：[Accepted] 现网「服务名-实例名」命名规范、四级契约撮合、多实例治理与 Demo 重构架构决策 (v1.0.0，已定稿待排期实施)
+│   └── 34-runtime-service-instance-naming-convention-adr.md          # ADR-34：[Accepted] 现网「服务名-实例名」命名规范、四级契约撮合、多实例治理与 Demo 重构架构决策 (v1.1.0，已定稿待排期实施)
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
 │   └── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告

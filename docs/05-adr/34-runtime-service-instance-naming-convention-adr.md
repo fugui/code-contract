@@ -1,9 +1,9 @@
 # ADR-34：现网「服务名-实例名」命名规范、四级契约撮合、多实例治理与 Demo 重构架构决策
 
 - **文档编号**：`34-runtime-service-instance-naming-convention-adr.md`
-- **文档版本**：v1.0.0
+- **文档版本**：v1.1.0
 - **日期**：`2026-12-05`
-- **状态**：✅ 已定稿待实施（Accepted —— 已完成 3 项关键决策拍板与全链路架构检视修订，暂不实施、待排期启动）
+- **状态**：✅ 已定稿待实施（Accepted —— 已完成 3 项关键决策拍板、全仓 `ServiceName` 拉网审计与架构检视修订，暂不实施、待排期启动）
 - **关联特性**：`F-02`（物理进程蓝图与模块服务契约）、`F-05`（实测调用拓扑还原与一致性验证）、`F-12`（同构重放编排）、`F-14`（字段级 Diff 与忽略规则）、`F-18`（活体参考文档与契约认领）、`F-26`（MR 破坏性变更与影响面分析）、`F-27`（CI 门禁与合规审计）、`F-33`（CSG 现网服务自动发现）、`F-34`（CSG 三模仿真测试）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：
@@ -18,6 +18,7 @@
 | :--- | :--- | :--- |
 | v0.1.0 | 2026-12-05 | 初稿：完成 `<服务名>-<实例名>` 现网命名模式分析、10 项全链路代码缺陷审计及分期重构设计，提出 3 项待拍板开放问题。 |
 | **v1.0.0** | **2026-12-05** | **评审拍板定稿与全链路架构检视修订**：<br>1. **拍板无 package 短名直接 `EXACT` 自动确认**（Tier 1c）：确立现网主形态 `<ShortServiceName>-<InstanceName>`，当全库 `.pb` 短名唯一命中时直接自动确认写入 `proto_service_name`；同步增加多包同名短名冲突护栏与 `proto_conflict_candidates`；<br>2. **解码器同步补齐短名零配置回退**：`CompiledRegistry` 新增 `ShortOperations` 与 `AmbiguousShortOps` 隔离池，支持无 package 短名直录零配置 JSON 解码与四级 `ServiceIgnorePaths` 继承；<br>3. **拍板单模块单实例约束**：确认单一 `Module` 不会同时提供同一服务的多个实例，严格维持 `ADR-16` 的 `UNIQUE(contract_id, module_id)`；<br>4. **拍板零历史包袱干净切换**：系统尚未正式上线、发版前执行 `make reset-db`，明确不做存量兼容垫片与数据迁移，彻底清除下划线前缀与倒序启发逻辑；<br>5. **补全 `Enroll` 纳管同步撮合**（消除 `G-11` 瞬态无契约空窗）；<br>6. **补全 `NoiseMatcher` 裸名对 `<服务名>-<实例名>` 的规则匹配**（修复 `G-12`）；<br>7. **补全 `ContractResolver` 短名契约回退索引**（确保新上线短名多实例可落入 `IMPL_UNRESOLVED`）；<br>8. **补充 `claim-multi-instance` 错误码矩阵与拓扑图短名实例标签表达**；<br>9. **Demo 默认全量切换为现网短名主形态**（`OrderService-OrderService` / `PaymentService-Alipay` 等，保留 `--service-name` 覆写支持）。 |
+| **v1.1.0** | **2026-12-05** | **全仓 `ServiceName` 逐文件拉网审计补遗**：<br>基于对全仓全部 Go 后端与前端 TS/TSX 文件的逐一排查，补齐新发现的 5 项遗漏（`G-13` ~ `G-17`）：治理大盘资产健康分（`overview.go`）、描述集台账池统计与 `/api/proto-services` 目录（`proto_handler.go`）、控制面噪音 SQL 过滤（`BuildNoiseSQLFilter`）、跨工作台 3 处深链断链（`ServiceReferenceDocView.tsx` ➔ `golden_suite_handler.go`/`rpc_record_handler.go`、`ModuleContractDetailPane.tsx` ➔ `/schemas`），以及跨进程重放兼容校验与重放明细检索（`compatibility.go` / `scheduler.go`），并增补 §6.4 全仓已核验安全链路清单。 |
 
 ---
 
@@ -57,7 +58,7 @@
 
 ## 2. 全链路现状代码缺陷审计矩阵
 
-针对 `<服务名>-<实例名>` 模式对现有代码库执行端到端排查后，已确认 **12 处核心缺陷**（`G-01` ~ `G-12`，若直接接入现网命名而不修复，将出现撮合失败、解码失效、误报越权、MR 漏报、噪音漏滤与文档血缘断裂）：
+针对 `<服务名>-<实例名>` 模式对现有代码库执行端到端逐文件排查后，已确认 **17 处核心缺陷**（`G-01` ~ `G-17`，若直接接入现网命名而不修复，将出现撮合失败、解码失效、大盘健康分归零、误报越权、MR 漏报、噪音漏滤、深链断链与文档血缘断裂）：
 
 | 编号 | 模块 / 链路 | 代码位置 | 现状缺陷 | 对 `<服务名>-<实例名>` 的直接影响 |
 | :---: | :--- | :--- | :--- | :--- |
@@ -73,6 +74,11 @@
 | **G-10** | **可认领目录、覆盖率与前端公式** | [`catalog.go`](../../internal/server/topology/catalog.go#L84-L89)<br>[`catalog.go`](../../internal/server/topology/catalog.go#L1270-L1285)<br>[`ModuleContractDetailPane.tsx`](../../frontend/src/pages/ArchitectureWorkbenchPage/ModuleContractDetailPane.tsx#L329-L338) | `ListClaimableProtoServices` 未汇总 `ProtoServiceName` 映射服务；`lookupCatalogServiceCoverage` 先查 `ProtoServiceName` 后查 `ServiceName`；前端默认公式为 `${implKey}_${Service}` | 可认领目录状态失真；多实例下单个实例的黄金覆盖率可能串扰给同契约其他实例；前端继续引导用户生成下划线前缀名 |
 | **G-11** | **`Enroll` 纳管同步撮合空窗** | [`internal/server/discovery/enroll.go`](../../internal/server/discovery/enroll.go#L502-L520) | `Enroll` 仅比对 `contractByName[cleanSvc]`，对无 package 短名（如 `PaymentService-WeChat`）未在纳管时同步触发 `.pb` 撮合 | 纳管完成瞬间跳转目录/收件箱仍短暂显示「未匹配 .pb」，需额外等待或手动触发全量撮合 |
 | **G-12** | **噪音规则裸名未命中实例后缀** | [`pkg/agentproto/noise_filter.go`](../../pkg/agentproto/noise_filter.go#L131-L162) | `NoiseMatcher.Match` 仅做整串大小写通配与 `-<instIdx>-<pid>` 剥离，当用户配置裸规则 `LogService` 时无法命中 `LogService-Local` | 现网配置噪音服务短名规则后仍漏过带 `-<实例名>` 的噪音调用 |
+| **G-13** | **治理大盘契约认领率与健康分** | [`internal/server/dashboard/overview.go`](../../internal/server/dashboard/overview.go#L382-L425) | `activeServicesMap` 键为 `.pb` 全限定名，而 `claimedServicesMap` 仅写入 `ms.ServiceName`，漏写 `ms.ProtoServiceName` 与 `ServiceContract.ServiceName` | 切换短名后，大盘 `ClaimedRatio` 跌至 **`0%`**、`AssetSubScore` 归 **`0/30`**，全部已认领服务误报进 `TopOrphanServices` |
+| **G-14** | **描述集台账池概览与 `/api/proto-services` 目录** | [`handlers/proto_handler.go`](../../handlers/proto_handler.go#L168-L177)<br>[`proto_handler.go`](../../handlers/proto_handler.go#L427-L436)<br>[`proto_handler.go`](../../handlers/proto_handler.go#L1164-L1168)<br>[`proto_handler.go`](../../handlers/proto_handler.go#L1232-L1247) | 4 处统计与认领查询仅按 `ms.service_name IN ?` 关联 `ProtoOperation.ServiceName`（且 `#L1165/#L1167` 漏了 `module_id IS NOT NULL`） | `/schemas` 顶部池概览与单 Schema 认领率全为 **`0%`**；`/api/proto-services` 列表 `is_claimed` 全为 `false`、`claimed_status` 筛选失效 |
+| **G-15** | **控制面噪音 SQL 过滤口径撕裂** | [`internal/server/noise/rules.go`](../../internal/server/noise/rules.go#L185-L221) | `BuildNoiseSQLFilter` 未对无 `-` 无 `*` 裸服务名规则匹配 `split_part(service_name, '-', 1)` | 配置裸名规则 `LogService` 时，Agent `NoiseMatcher` 会丢弃 `LogService-Local`，但调用链分析列表 `HideNoise=true` 过滤不命中 |
+| **G-16** | **跨工作台深链联动断链（3 处）** | [`ServiceReferenceDocView.tsx`](../../frontend/src/pages/ProtoSchemaWorkbenchPage/ServiceReferenceDocView.tsx#L504-L519)<br>[`golden_suite_handler.go`](../../handlers/golden_suite_handler.go#L55-L60)<br>[`rpc_record_handler.go`](../../handlers/rpc_record_handler.go#L129-L146)<br>[`ModuleContractDetailPane.tsx`](../../frontend/src/pages/ArchitectureWorkbenchPage/ModuleContractDetailPane.tsx#L1303) | 1. 活体文档跳 `/golden-suites?service_name=<.pb全名>`，后端按 `i.service_name = ?` 精确查，查不到短名条目；<br>2. 活体文档跳 `/call-chains?search=<.pb全名>`，后端按 `.pb` 全名 `ILIKE`，查不到无包名短名记录；<br>3. 架构元素点击独占服务跳 `/schemas?search=...` 时 `schemaSearchName` 漏掉 `svc.proto_service_name` | 三个高频生态联动入口跳转后均为空列表（0 条结果） |
+| **G-17** | **跨进程重放兼容校验与重放明细检索** | [`internal/server/diff/compatibility.go`](../../internal/server/diff/compatibility.go#L101-L106)<br>[`internal/server/diff/scheduler.go`](../../internal/server/diff/scheduler.go#L901-L903) | `compatibility.go` 查 `provideMap[svc]` 未做 `StripCSGPIDSuffix` 回退；`ListReplayItems` 的 `service_name` 筛选仅精确等值 | 带 PID 后缀的旧录制跨进程重放可能误判未登记接口；按 `.pb` 全名筛选短名重放明细返回空 |
 
 ---
 
@@ -255,6 +261,23 @@ type ParsedServiceName struct {
 7. **修复 `NoiseMatcher` 裸名匹配与拓扑实例表达（[`noise_filter.go`](../../pkg/agentproto/noise_filter.go#L131-L162), [`graph_topology.go`](../../internal/server/topology/graph_topology.go#L488-L495)）**：
    - `NoiseMatcher.Match` 新增精确基名匹配分支：当规则不含 `-` 且不含 `*` 时，若 `parsed := ParseRuntimeServiceName(svc)` 含 `-<实例名>` 且 `strings.EqualFold(parsed.BaseServiceName, entry.svcPattern)`，直接判定命中，使裸规则 `LogService` 精确拦截 `LogService-Local` 且不误伤 `MyLogService-Local`；
    - 拓扑图实现标签与边明细同步透出 `InstanceName` 徽章，清晰区分 `PaymentService-Alipay` 与 `PaymentService-WeChat`。
+8. **修复治理大盘资产健康分与孤儿统计（[`overview.go`](../../internal/server/dashboard/overview.go#L382-L425)）**：
+   - `claimedServicesMap` 在写入 `ms.ServiceName` 的同时，必须同步收录非空的 `ms.ProtoServiceName` 以及所属 `ServiceContract.ServiceName`，确保大盘 `ClaimedRatio`、`AssetSubScore` 与 `TopOrphanServices` 准确反映 `.pb` 契约认领实况。
+9. **修复描述集台账池统计与 `/api/proto-services` 目录（[`proto_handler.go`](../../handlers/proto_handler.go#L168-L177), [`#L427-L436`](../../handlers/proto_handler.go#L427-L436), [`#L1164-L1168`](../../handlers/proto_handler.go#L1164-L1168), [`#L1232-L1247`](../../handlers/proto_handler.go#L1232-L1247)）**：
+   - 上述 4 处统一改为以 `(service_name IN ? OR proto_service_name IN ?) AND module_id IS NOT NULL` 查询已认领服务，并在构建 `claimedSvcSet` / `claimedMap` 时按 `ms.ServiceName` 与 `ms.ProtoServiceName` 双键回填，同步修复 `ListProtoServices` 漏判 `module_id IS NOT NULL` 的问题。
+10. **对齐控制面噪音 SQL 过滤口径（[`rules.go`](../../internal/server/noise/rules.go#L185-L221)）**：
+    - `BuildNoiseSQLFilter` 对不含 `-` 且不含 `*` 的裸服务名规则，追加精确基名比对条件 `split_part(service_name, '-', 1) ILIKE ? ESCAPE '\'`（需先剥离末尾 PID 后缀或同时覆盖），与 Agent 端 `NoiseMatcher.Match` 保持 100% 一致。
+11. **修复跨工作台深链检索与重放兼容/明细检索（[`golden_suite_handler.go`](../../handlers/golden_suite_handler.go#L55-L60), [`rpc_record_handler.go`](../../handlers/rpc_record_handler.go#L129-L146), [`compatibility.go`](../../internal/server/diff/compatibility.go#L101-L106), [`scheduler.go`](../../internal/server/diff/scheduler.go#L901-L903)）**：
+    - `golden_suite_handler`、`rpc_record_handler` 与 `scheduler.ListReplayItems` 接收 `service_name` 参数（或活体文档按 `.pb` 全名深链 `search`）时，自动联查 `contract_module_services` 中 `proto_service_name = ?` 关联的运行期 `service_name` 集合（以及 `ServiceContract` 下属实现名），展开为 `IN (...)` 过滤条件；
+    - `compatibility.go` 查 `provideMap[svc]` 未命中时追加 `StripCSGPIDSuffix(svc)` 回退查找。
+
+### 6.4 全仓拉网核验安全链路清单
+
+经逐文件核查全仓非测试 Go 与前端代码，以下链路均原生基于线网运行期 `ServiceName` 闭环工作，无需额外改写结构：
+- **Agent 与数据面协议栈**：[`pkg/crosrpc`](../../pkg/crosrpc/)、[`pkg/csgdlink`](../../pkg/csgdlink/)、[`pkg/csgmock`](../../pkg/csgmock/)、[`pkg/rpcmon`](../../pkg/rpcmon/)、[`pkg/replay`](../../pkg/replay/)、[`internal/agent/csg`](../../internal/agent/csg/)、[`internal/server/recorder`](../../internal/server/recorder/)；
+- **物理对账与快照 Diff**：[`internal/server/discovery/reconciler.go`](../../internal/server/discovery/reconciler.go)、[`snapshot_diff.go`](../../internal/server/discovery/snapshot_diff.go)、[`sim_planner.go`](../../internal/server/discovery/sim_planner.go)；
+- **归因 `dependMap` 与拓扑一致性**：[`attribution.go`](../../internal/server/topology/attribution.go#L124-L153)（已展开契约实现的运行期名）、[`consistency.go`](../../internal/server/topology/consistency.go#L134-L155)（`VerifySessionTopology` 已展开 `contractImplsMap`）；
+- **MR 现网影响面查询**：[`mr_runner.go`](../../internal/server/gitclient/mr_runner.go#L1379)（`QueryAuthoritativeLiveImpact` 已同时匹配 `proto_service_name = ? OR service_name = ? OR contract_id IN ?`）。
 
 ---
 
@@ -272,6 +295,9 @@ type ParsedServiceName struct {
    - 新增/编辑独占服务时，提供快捷生成 `${shortProto}-${shortProto}` 默认实例名辅助按钮。
 4. **架构收件箱（[`DiscoveryInboxPane.tsx`](../../frontend/src/pages/ArchitectureWorkbenchPage/DiscoveryInboxPane.tsx)）**：
    - 新增「同契约多实例」页签/筛选胶囊，集中展示 `contract_instance_groups`，支持在组内勾选多个实例并弹窗一键关联 `CONTRACT_LIB`、配置各模块与 `impl_key`（自动预填 `InstanceName`），或一键增量并入既有 `ServiceContract`。
+5. **跨工作台深链联动修复（[`ModuleContractDetailPane.tsx`](../../frontend/src/pages/ArchitectureWorkbenchPage/ModuleContractDetailPane.tsx#L1303), [`ServiceReferenceDocView.tsx`](../../frontend/src/pages/ProtoSchemaWorkbenchPage/ServiceReferenceDocView.tsx#L504-L519)）**：
+   - `ModuleContractDetailPane` 跳转 `/schemas` 时将 `schemaSearchName` 改为优先取 `svc.proto_service_name || svc.contract_service_name || svc.service_name`，确保独占短名服务（如 `AccountService-AccountService`）也能直达对应描述集；
+   - `ServiceReferenceDocView` 跳转 `/golden-suites` 与 `/call-chains` 配合后端 `.pb` 全名展开（`G-16`），打通活体文档到实测调用链及黄金用例的联动跳转。
 
 ---
 
@@ -318,8 +344,8 @@ Demo 与平台代码按本 ADR 落地后，在 `/proto-catalog` 页面中的呈�
 | 阶段 | 范围 | 核心交付物与 TDD 必测基线 |
 | :---: | :--- | :--- |
 | **Phase 1** | **基础解析原语与单元测试** | 在 `pkg/agentproto` 实现 `ParseRuntimeServiceName`（及前端 TS 对等实现）；单测覆盖无 package 短名、带包名全格式、默认实例、多 `-` 实例名、31B 截断、PID 后缀、空串与异常边界；同步更新 `NoiseMatcher` 裸名匹配单测 |
-| **Phase 2** | **撮合、解码与全链路修复** | 升级 `catalog.go` 四级撮合（含 Tier 1c 短名直认与多包同名冲突护栏）、`enroll.go` 同步撮合、`live_cache.go`、`decoder.Registry` (`ShortOperations`/`AmbiguousShortOps` 零配置解码与四级 `ServiceIgnores` 继承)；修复 `ContractResolver`（含短名契约 `IMPL_UNRESOLVED`）、`consistency.go`、`csg_exec.go`、`breaking.go`、`extractor_service.go`；重写 `csg_alias_test.go` 并补齐全部隔离 DB 单测 |
-| **Phase 3** | **多实例治理闭环与前端升级** | 实现 `inbox.go` `contract_instance_groups`、`claim-multi-instance` 原子事务接口（严格校验单模块单实例与完整错误码）、`dep_synthesis.go` `DISPATCH` 建议；落地 `/proto-catalog`、`/discovery`、`/architecture` 前端分层展示、多包冲突候选确认与契约分组视图 |
+| **Phase 2** | **撮合、解码与全链路修复** | 升级 `catalog.go` 四级撮合（含 Tier 1c 短名直认与多包同名冲突护栏）、`enroll.go` 同步撮合、`live_cache.go`、`decoder.Registry` (`ShortOperations`/`AmbiguousShortOps` 零配置解码与四级 `ServiceIgnores` 继承)；修复 `ContractResolver`（含短名契约 `IMPL_UNRESOLVED`）、`consistency.go`、`csg_exec.go`、`breaking.go`、`extractor_service.go`、`overview.go`、`proto_handler.go`、`rules.go` (`BuildNoiseSQLFilter` 与 `NoiseMatcher` 等价)、`compatibility.go`；重写 `csg_alias_test.go` 并补齐全部隔离 DB 单测 |
+| **Phase 3** | **多实例治理闭环与前端升级** | 实现 `inbox.go` `contract_instance_groups`、`claim-multi-instance` 原子事务接口（严格校验单模块单实例与完整错误码）、`dep_synthesis.go` `DISPATCH` 建议；修复 `golden_suite_handler.go`、`rpc_record_handler.go`、`scheduler.go` (`ListReplayItems`) 按 `.pb` 全名展开关联实例过滤；落地 `/proto-catalog`、`/discovery`、`/architecture` 前端分层展示、多包冲突候选确认、契约分组视图与深链修复 |
 | **Phase 4** | **Demo 与沙箱切换、文档校准与全量验证** | 升级 `demo/` 微服务、`proto-sandbox` 种子、脚本与集成测试；同步更新 [`01-http-api-contract.md`](../03-api/01-http-api-contract.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) 与 [`AGENTS.md`](../../AGENTS.md) 规范条款；跑通 `make reset-db`、`make test`、`make lint`、`make build` 与 Demo 集群全链路 E2E 验证 |
 
 ---
@@ -334,7 +360,7 @@ Demo 与平台代码按本 ADR 落地后，在 `/proto-catalog` 页面中的呈�
 | **Q2** | 同一个业务模块 (`Module`) 是否会同时提供同一服务的多个实例？ | **不会**：维持 `ADR-16` 的 `UNIQUE(contract_id, module_id)` 不变，并在多实例归并接口中显式校验入参 `module_id` 两两互异 | D5、§6.1、§6.2 (`claim-multi-instance`) |
 | **Q3** | 历史数据与旧命名兼容边界 | **零历史包袱干净切换**：系统尚未正式上线、发版前执行 `make reset-db` 清零，不做存量兼容与迁移代码，彻底清理旧前缀公式与倒序猜测，直接更新单测与 Demo | D9、§1.3、§8.2 |
 
-### 10.2 v1.0.0 架构检视修订问题闭环表
+### 10.2 架构检视与全仓审计修订闭环表
 
 | 编号 | 检视发现问题 | 修订措施与落点 |
 | :---: | :--- | :--- |
@@ -347,3 +373,8 @@ Demo 与平台代码按本 ADR 落地后，在 `/proto-catalog` 页面中的呈�
 | **7** | `claim-multi-instance` 缺少显式错误码矩阵 | §6.2 第 2 条补充 `403` / `409` / `422` 完整错误码契约 |
 | **8** | `ServiceIgnorePaths` 回退链路在短名场景下未覆盖到 `.pb` 全限定名规则 | §5.2 补齐四级继承顺序（实例名 ➔ 归一化名 ➔ `BaseServiceName` ➔ `.pb` 全限定名） |
 | **9** | 拓扑图实现标签与前端公式未显式对齐短名主形态 | §6.3 第 7 条、§7 第 3 条明确短名默认公式 `${shortServiceName}-${cleanKey}` 与实例徽章透出 |
+| **10** | 治理大盘 `overview.go` `claimedServicesMap` 漏写 `ProtoServiceName` 导致认领率与健康分归零（`G-13`） | §2 (`G-13`) & §6.3 第 8 条要求同步收录 `ProtoServiceName` 与 `ServiceContract.ServiceName` |
+| **11** | `proto_handler.go` 描述集台账池概览与 `/api/proto-services` 仅查 `ms.service_name`（`G-14`） | §2 (`G-14`) & §6.3 第 9 条补齐双列匹配与 `module_id IS NOT NULL` 校验 |
+| **12** | 控制面 `BuildNoiseSQLFilter` 未与 `NoiseMatcher` 同步支持裸名基串过滤（`G-15`） | §2 (`G-15`) & §6.3 第 10 条增补 `split_part(service_name, '-', 1)` 精确匹配 |
+| **13** | 活体文档 ➔ 黄金用例/调用链、架构元素 ➔ 描述集 3 处跨工作台深链断链（`G-16`） | §2 (`G-16`)、§6.3 第 11 条与 §7 第 5 条补齐后端 `.pb` 展开及前端 `proto_service_name` 优先传参 |
+| **14** | 跨进程重放兼容校验缺 PID 回退、`ListReplayItems` 缺 `.pb` 展开过滤（`G-17`） | §2 (`G-17`) & §6.3 第 11 条补齐 `StripCSGPIDSuffix` 回退与契约名展开过滤 |
