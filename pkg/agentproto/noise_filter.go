@@ -2,7 +2,6 @@ package agentproto
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,12 +14,11 @@ const (
 	MaxNoiseRuleLen = 160
 )
 
-var noiseServicePIDPattern = regexp.MustCompile(`^(.+-\d+)-(\d+)$`)
-
 type parsedNoiseRule struct {
-	raw        string
-	svcPattern string
-	opPattern  string
+	raw            string
+	svcPattern     string
+	opPattern      string
+	isBareBaseName bool
 }
 
 // NormalizeNoiseRules 清洗、去注释、大小写去重并保序返回噪音规则列表
@@ -101,10 +99,12 @@ func NewNoiseMatcher(rules []string) *NoiseMatcher {
 		if svcPat == "" {
 			continue
 		}
+		svcPatLower := strings.ToLower(svcPat)
 		entries = append(entries, parsedNoiseRule{
-			raw:        rule,
-			svcPattern: strings.ToLower(svcPat),
-			opPattern:  strings.ToLower(opPat),
+			raw:            rule,
+			svcPattern:     svcPatLower,
+			opPattern:      strings.ToLower(opPat),
+			isBareBaseName: !strings.Contains(svcPatLower, "-") && !strings.Contains(svcPatLower, "*"),
 		})
 	}
 	return &NoiseMatcher{
@@ -128,7 +128,7 @@ func (m *NoiseMatcher) Rules() []string {
 	return out
 }
 
-// Match 判断给定服务名与方法名是否命中噪音规则（支持 * 通配与 <Class>-<svrName>-<pid> 归一化）
+// Match 判断给定服务名与方法名是否命中噪音规则（支持 * 通配、-<instIdx>-<pid> 归一化与裸服务名匹配 <服务名>-<实例名>）
 func (m *NoiseMatcher) Match(serviceName, operation string) bool {
 	if m == nil || len(m.entries) == 0 {
 		return false
@@ -142,10 +142,8 @@ func (m *NoiseMatcher) Match(serviceName, operation string) bool {
 	svcLower := strings.ToLower(svc)
 	opLower := strings.ToLower(op)
 
-	var baseSvcLower string
-	if sub := noiseServicePIDPattern.FindStringSubmatch(svc); len(sub) == 3 {
-		baseSvcLower = strings.ToLower(sub[1])
-	}
+	parsed := ParseRuntimeServiceName(svc)
+	normLower := strings.ToLower(parsed.Normalized)
 
 	for _, entry := range m.entries {
 		if entry.opPattern != "" && !matchGlobLower(entry.opPattern, opLower) {
@@ -154,7 +152,10 @@ func (m *NoiseMatcher) Match(serviceName, operation string) bool {
 		if matchGlobLower(entry.svcPattern, svcLower) {
 			return true
 		}
-		if baseSvcLower != "" && matchGlobLower(entry.svcPattern, baseSvcLower) {
+		if normLower != "" && normLower != svcLower && matchGlobLower(entry.svcPattern, normLower) {
+			return true
+		}
+		if entry.isBareBaseName && parsed.HasInstanceSuffix && strings.EqualFold(parsed.BaseServiceName, entry.svcPattern) {
 			return true
 		}
 	}
