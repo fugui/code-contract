@@ -59,7 +59,7 @@ PID_PAY_WX=$!
 
 sleep 0.5
 
-# 5. 拉起被测核心服务 SUT (自动 PUB OrderService 并通过 CSG SUB 解析下游)
+# 5. 拉起被测核心服务 SUT (自动 PUB OrderService-OrderService 并通过 CSG SUB 解析下游)
 echo "[7/7] Starting SUT: Order Gateway (:9001)..."
 setsid nohup "${BIN_DIR}/sut-order" \
     --addr="127.0.0.1:9001" \

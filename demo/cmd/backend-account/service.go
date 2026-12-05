@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,9 +43,16 @@ func NewAccountStore() *AccountStore {
 	return store
 }
 
-// RegisterHandlers 注册账户业务 CROS RPC 服务
+// RegisterHandlers 注册默认运行期短名 AccountService-AccountService
 func (s *AccountStore) RegisterHandlers(server *crosframe.Server) {
-	serviceName := "demo.account.AccountService"
+	s.RegisterHandlersForService(server, "AccountService-AccountService")
+}
+
+// RegisterHandlersForService 使用指定运行期服务名注册账户业务 CROS RPC 处理器
+func (s *AccountStore) RegisterHandlersForService(server *crosframe.Server, serviceName string) {
+	if strings.TrimSpace(serviceName) == "" {
+		serviceName = "AccountService-AccountService"
+	}
 
 	server.Register(serviceName, "GetBalance", s.handleGetBalance)
 	server.Register(serviceName, "DeductBalance", s.handleDeductBalance)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,9 +58,16 @@ func NewInventoryStore() *InventoryStore {
 	return store
 }
 
-// RegisterHandlers 注册库存履约 CROS RPC 服务
+// RegisterHandlers 注册默认运行期短名 InventoryService-InventoryService
 func (s *InventoryStore) RegisterHandlers(server *crosframe.Server) {
-	serviceName := "demo.inventory.InventoryService"
+	s.RegisterHandlersForService(server, "InventoryService-InventoryService")
+}
+
+// RegisterHandlersForService 使用指定运行期服务名注册库存履约 CROS RPC 处理器
+func (s *InventoryStore) RegisterHandlersForService(server *crosframe.Server, serviceName string) {
+	if strings.TrimSpace(serviceName) == "" {
+		serviceName = "InventoryService-InventoryService"
+	}
 
 	server.Register(serviceName, "GetItemStock", s.handleGetItemStock)
 	server.Register(serviceName, "LockStock", s.handleLockStock)

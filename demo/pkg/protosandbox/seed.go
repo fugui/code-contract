@@ -297,11 +297,11 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 	}{
 		{"SBX_COMMON_LIB", "电商公共基础类型库", "SBX_PLATFORM", models.ModuleKindContractLib, "", "提供 OrderStatusEnum 与 TraceAuditMeta"},
 		{"SBX_PAYMENT_LIB", "统一支付多实现契约库", "SBX_PLATFORM", models.ModuleKindContractLib, "", "定义 demo.payment.PaymentService 接口契约"},
-		{"SBX_ORDER_CORE", "订单聚合编排模块", "SBX_TRADE", models.ModuleKindBusiness, "sbx-sut-order", "对外提供 demo.order.OrderService"},
-		{"SBX_ACCOUNT_CORE", "账户资产核心模块", "SBX_ASSET", models.ModuleKindBusiness, "sbx-backend-account", "对外提供 demo.account.AccountService"},
-		{"SBX_INVENTORY_CORE", "库存履约核心模块", "SBX_FULFILL", models.ModuleKindBusiness, "sbx-backend-inventory", "对外提供 demo.inventory.InventoryService"},
-		{"SBX_PAYMENT_ALIPAY", "支付宝实现模块", "SBX_PAYMENT", models.ModuleKindBusiness, "sbx-payment-alipay", "PaymentService ALIPAY 实现"},
-		{"SBX_PAYMENT_WECHAT", "微信实现模块", "SBX_PAYMENT", models.ModuleKindBusiness, "sbx-payment-wechat", "PaymentService WECHAT 实现"},
+		{"SBX_ORDER_CORE", "订单聚合编排模块", "SBX_TRADE", models.ModuleKindBusiness, "sbx-sut-order", "对外提供 OrderService-OrderService (demo.order.OrderService)"},
+		{"SBX_ACCOUNT_CORE", "账户资产核心模块", "SBX_ASSET", models.ModuleKindBusiness, "sbx-backend-account", "对外提供 AccountService-AccountService (demo.account.AccountService)"},
+		{"SBX_INVENTORY_CORE", "库存履约核心模块", "SBX_FULFILL", models.ModuleKindBusiness, "sbx-backend-inventory", "对外提供 InventoryService-InventoryService (demo.inventory.InventoryService)"},
+		{"SBX_PAYMENT_ALIPAY", "支付宝实现模块", "SBX_PAYMENT", models.ModuleKindBusiness, "sbx-payment-alipay", "PaymentService-Alipay (Alipay) 实现"},
+		{"SBX_PAYMENT_WECHAT", "微信实现模块", "SBX_PAYMENT", models.ModuleKindBusiness, "sbx-payment-wechat", "PaymentService-WeChat (WeChat) 实现"},
 		{"SBX_MOTION_CORE", "晶圆运动控制模块", "SBX_FABCTRL", models.ModuleKindBusiness, "sbx-motion-ctrl", "预留模块，用于体验认领 StageMotionService"},
 	}
 	modByCode := make(map[string]models.Module, len(modSpecs))
@@ -402,23 +402,23 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		return &ms, nil
 	}
 
-	_, err := ensureSvc("SBX_ORDER_CORE", "demo.order.OrderService", "demo.order.OrderService", "", nil, false)
+	_, err := ensureSvc("SBX_ORDER_CORE", "OrderService-OrderService", "demo.order.OrderService", "", nil, false)
 	if err != nil {
 		return err
 	}
-	accSvc, err := ensureSvc("SBX_ACCOUNT_CORE", "demo.account.AccountService", "demo.account.AccountService", "", nil, false)
+	accSvc, err := ensureSvc("SBX_ACCOUNT_CORE", "AccountService-AccountService", "demo.account.AccountService", "", nil, false)
 	if err != nil {
 		return err
 	}
-	invSvc, err := ensureSvc("SBX_INVENTORY_CORE", "demo.inventory.InventoryService", "demo.inventory.InventoryService", "", nil, false)
+	invSvc, err := ensureSvc("SBX_INVENTORY_CORE", "InventoryService-InventoryService", "demo.inventory.InventoryService", "", nil, false)
 	if err != nil {
 		return err
 	}
 	if payContract.ID > 0 {
-		if _, err := ensureSvc("SBX_PAYMENT_ALIPAY", "demo.payment.ALIPAY_PaymentService", "demo.payment.PaymentService", "ALIPAY", &payContract.ID, true); err != nil {
+		if _, err := ensureSvc("SBX_PAYMENT_ALIPAY", "PaymentService-Alipay", "demo.payment.PaymentService", "Alipay", &payContract.ID, true); err != nil {
 			return err
 		}
-		if _, err := ensureSvc("SBX_PAYMENT_WECHAT", "demo.payment.WECHAT_PaymentService", "demo.payment.PaymentService", "WECHAT", &payContract.ID, true); err != nil {
+		if _, err := ensureSvc("SBX_PAYMENT_WECHAT", "PaymentService-WeChat", "demo.payment.PaymentService", "WeChat", &payContract.ID, true); err != nil {
 			return err
 		}
 	}

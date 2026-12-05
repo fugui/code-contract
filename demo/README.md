@@ -10,12 +10,12 @@
 flowchart LR
     CSG["进程 0: csgserver<br/>dlink (:31806) & RPCMonitorService (:31901)"]
     Client["进程 1: client (TUI 交互终端)<br/>纯客户端 (listen_port=0)"]
-    SUT["进程 2: sut-order (:9001)<br/>PUB demo.order.OrderService"]
-    B1["进程 3: backend-account (:9002)<br/>PUB demo.account.AccountService"]
-    B2["进程 4: backend-inventory (:9003)<br/>PUB demo.inventory.InventoryService"]
+    SUT["进程 2: sut-order (:9001)<br/>PUB OrderService-OrderService"]
+    B1["进程 3: backend-account (:9002)<br/>PUB AccountService-AccountService"]
+    B2["进程 4: backend-inventory (:9003)<br/>PUB InventoryService-InventoryService"]
     LIB["<<interface>> LIB 契约库<br/>demo.payment.PaymentService"]
-    P1["进程 5: backend-payment ALIPAY (:9004)<br/>PUB demo.payment.ALIPAY_PaymentService"]
-    P2["进程 6: backend-payment WECHAT (:9005)<br/>PUB demo.payment.WECHAT_PaymentService"]
+    P1["进程 5: backend-payment ALIPAY (:9004)<br/>PUB PaymentService-Alipay"]
+    P2["进程 6: backend-payment WECHAT (:9005)<br/>PUB PaymentService-WeChat"]
 
     B1 -. "dlink PUB" .-> CSG
     B2 -. "dlink PUB" .-> CSG
@@ -35,11 +35,11 @@ flowchart LR
 ```
 
 - **CSG 控制面 (`cmd/csgserver`)**：基于 `pkg/csgmock` 与 `pkg/rpcmon` 构建的本地 DOPRA `dlink` 服务注册中心与 `RPCMonitorService`（`--addr=127.0.0.1:31806`，`--monitor=127.0.0.1:31901`）。支持 `--query` 模式直接查询服务实例与客户端订阅快照。
-- **Client (`cmd/client`)**：交互式 TUI 控制台，默认经 CSG `SUB` 发现 `demo.order.OrderService`（无监听端口纯客户端），支持 `[1]`~`[9]` 业务指令及 `[s]` 实时查看 CSG 服务目录。
-- **SUT 订单网关 (`cmd/sut-order`)**：被测核心服务（监听 `:9001`）。启动时自动向 CSG `PUB` 自身服务并 `SUB` 下游账户、库存与双渠道支付服务，支持断开重连时的动态 CSG 重新解析。
-- **Backend 1 账户资产服务 (`cmd/backend-account`)**：提供用户资金账本查询与扣款（监听 `:9002`，向 CSG `PUB` `demo.account.AccountService`）。
-- **Backend 2 仓储库存履约服务 (`cmd/backend-inventory`)**：提供商品行情查询、库存预占锁定、实扣确认与回滚释放（监听 `:9003`，向 CSG `PUB` `demo.inventory.InventoryService`）。
-- **Payment LIB 双实例 (`cmd/backend-payment`)**：基于统一接口契约 `demo/proto/payment.proto` (`demo.payment.PaymentService`) 实现的双渠道实例（ALIPAY `:9004` / WECHAT `:9005`），启动时向 CSG `PUB` 各自运行期服务名。
+- **Client (`cmd/client`)**：交互式 TUI 控制台，默认经 CSG `SUB` 发现 `OrderService-OrderService`（无监听端口纯客户端），支持 `[1]`~`[9]` 业务指令及 `[s]` 实时查看 CSG 服务目录。
+- **SUT 订单网关 (`cmd/sut-order`)**：被测核心服务（监听 `:9001`）。启动时自动向 CSG `PUB` `OrderService-OrderService` 并 `SUB` 下游 `AccountService-AccountService`、`InventoryService-InventoryService` 与双渠道支付实例 `PaymentService-Alipay` / `PaymentService-WeChat`（均支持 CLI `--*-service` 覆写），支持断开重连时的动态 CSG 重新解析。
+- **Backend 1 账户资产服务 (`cmd/backend-account`)**：提供用户资金账本查询与扣款（监听 `:9002`，默认向 CSG `PUB` `AccountService-AccountService`；支持 `--instance=LocalAccountService` 切换为 `AccountService-LocalAccountService` 或 `--service-name` 覆写）。
+- **Backend 2 仓储库存履约服务 (`cmd/backend-inventory`)**：提供商品行情查询、库存预占锁定、实扣确认与回滚释放（监听 `:9003`，默认向 CSG `PUB` `InventoryService-InventoryService`；支持 `--instance` 与 `--service-name` 覆写）。
+- **Payment LIB 双实例 (`cmd/backend-payment`)**：基于统一接口契约 `demo/proto/payment.proto` (`demo.payment.PaymentService`) 实现的双渠道实例（ALIPAY `:9004` ➔ `PaymentService-Alipay` / WECHAT `:9005` ➔ `PaymentService-WeChat`，支持 `--service-name` 切换为共享契约名模式），启动时向 CSG `PUB` 各自运行期服务名。
 
 > 提示：所有业务进程均支持传入 `--csg=""`（或 `./start.sh --no-csg`）一键退化为静态端口直连模式。
 

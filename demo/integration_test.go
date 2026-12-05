@@ -108,7 +108,7 @@ func TestDemoFourProcessClusterEndToEnd(t *testing.T) {
 			UserId: "Alice",
 			SkuId:  "SKU-101",
 		})
-		pkt, rspBytes, err := client.Invoke(ctx, "demo.order.OrderService", "GetCompositeQuote", trace, reqBytes)
+		pkt, rspBytes, err := client.Invoke(ctx, "OrderService-OrderService", "GetCompositeQuote", trace, reqBytes)
 		if err != nil {
 			t.Fatalf("GetCompositeQuote failed: %v", err)
 		}
@@ -132,7 +132,7 @@ func TestDemoFourProcessClusterEndToEnd(t *testing.T) {
 			SkuId:    "SKU-101",
 			Quantity: 1,
 		})
-		pkt, rspBytes, err := client.Invoke(ctx, "demo.order.OrderService", "CreateOrder", trace, reqBytes)
+		pkt, rspBytes, err := client.Invoke(ctx, "OrderService-OrderService", "CreateOrder", trace, reqBytes)
 		if err != nil {
 			t.Fatalf("CreateOrder failed: %v", err)
 		}
@@ -165,7 +165,7 @@ func TestDemoFourProcessClusterEndToEnd(t *testing.T) {
 			SkuId:    "SKU-102",
 			Quantity: 99, // 只有 2 件
 		})
-		_, rspBytes, err := client.Invoke(ctx, "demo.order.OrderService", "CreateOrder", trace, reqBytes)
+		_, rspBytes, err := client.Invoke(ctx, "OrderService-OrderService", "CreateOrder", trace, reqBytes)
 		if err != nil {
 			t.Fatalf("CreateOrder failed: %v", err)
 		}
@@ -189,7 +189,7 @@ func TestDemoFourProcessClusterEndToEnd(t *testing.T) {
 			SkuId:    "SKU-101",
 			Quantity: 1,
 		})
-		_, rspBytes, err := client.Invoke(ctx, "demo.order.OrderService", "CreateOrder", trace, reqBytes)
+		_, rspBytes, err := client.Invoke(ctx, "OrderService-OrderService", "CreateOrder", trace, reqBytes)
 		if err != nil {
 			t.Fatalf("CreateOrder failed: %v", err)
 		}
@@ -213,7 +213,7 @@ func TestDemoFourProcessClusterEndToEnd(t *testing.T) {
 	t.Run("Scenario5_CancelAndRefund", func(t *testing.T) {
 		// 5.1 查订单
 		getReq, _ := proto.Marshal(&orderpb.OrderDetailReq{OrderId: createdOrderID})
-		_, getRspBytes, err := client.Invoke(ctx, "demo.order.OrderService", "GetOrderDetail", trace, getReq)
+		_, getRspBytes, err := client.Invoke(ctx, "OrderService-OrderService", "GetOrderDetail", trace, getReq)
 		if err != nil {
 			t.Fatalf("GetOrderDetail failed: %v", err)
 		}
@@ -225,7 +225,7 @@ func TestDemoFourProcessClusterEndToEnd(t *testing.T) {
 
 		// 5.2 取消退款
 		cancelReq, _ := proto.Marshal(&orderpb.CancelOrderReq{OrderId: createdOrderID, Reason: "买多了"})
-		_, cancelRspBytes, err := client.Invoke(ctx, "demo.order.OrderService", "CancelOrder", trace, cancelReq)
+		_, cancelRspBytes, err := client.Invoke(ctx, "OrderService-OrderService", "CancelOrder", trace, cancelReq)
 		if err != nil {
 			t.Fatalf("CancelOrder failed: %v", err)
 		}
@@ -251,14 +251,14 @@ func TestDemoFourProcessClusterEndToEnd(t *testing.T) {
 	t.Run("Scenario6_PaymentLibTwoInstances_CustomServiceNames", func(t *testing.T) {
 		var wechatOrderID string
 
-		// 6.1 显式选择 WECHAT 渠道下单 -> 命中 demo.payment.WECHAT_PaymentService
+		// 6.1 显式选择 WECHAT 渠道下单 -> 命中 PaymentService-WeChat
 		wxReqBytes, _ := proto.Marshal(&orderpb.CreateOrderReq{
 			UserId:         "Alice",
 			SkuId:          "SKU-101",
 			Quantity:       1,
 			PaymentChannel: "WECHAT",
 		})
-		_, wxRspBytes, err := client.Invoke(ctx, "demo.order.OrderService", "CreateOrder", trace, wxReqBytes)
+		_, wxRspBytes, err := client.Invoke(ctx, "OrderService-OrderService", "CreateOrder", trace, wxReqBytes)
 		if err != nil {
 			t.Fatalf("CreateOrder (WECHAT) failed: %v", err)
 		}
@@ -281,7 +281,7 @@ func TestDemoFourProcessClusterEndToEnd(t *testing.T) {
 
 		// 6.3 取消 WECHAT 订单 -> 退款精确路由到 WECHAT 实例
 		cancelReq, _ := proto.Marshal(&orderpb.CancelOrderReq{OrderId: wechatOrderID, Reason: "渠道路由退款验证"})
-		_, cancelRspB, err := client.Invoke(ctx, "demo.order.OrderService", "CancelOrder", trace, cancelReq)
+		_, cancelRspB, err := client.Invoke(ctx, "OrderService-OrderService", "CancelOrder", trace, cancelReq)
 		if err != nil {
 			t.Fatalf("CancelOrder (WECHAT) failed: %v", err)
 		}
@@ -381,7 +381,7 @@ func newAccountTestStore() *accountTestStore {
 }
 
 func (s *accountTestStore) Register(server *crosframe.Server) {
-	serviceName := "demo.account.AccountService"
+	serviceName := "AccountService-AccountService"
 	server.Register(serviceName, "GetBalance", func(ctx context.Context, pkt *crosrpc.ParsedPacket, payload []byte) (uint32, []byte, error) {
 		var req accountpb.GetBalanceReq
 		_ = proto.Unmarshal(payload, &req)
@@ -447,7 +447,7 @@ func newInventoryTestStore() *inventoryTestStore {
 }
 
 func (s *inventoryTestStore) Register(server *crosframe.Server) {
-	serviceName := "demo.inventory.InventoryService"
+	serviceName := "InventoryService-InventoryService"
 	server.Register(serviceName, "GetItemStock", func(ctx context.Context, pkt *crosrpc.ParsedPacket, payload []byte) (uint32, []byte, error) {
 		var req inventorypb.GetItemStockReq
 		_ = proto.Unmarshal(payload, &req)
@@ -552,18 +552,18 @@ func newOrderTestOrchestrator(accAddr, invAddr string, payRoutes map[string]paym
 }
 
 func (o *orderTestOrchestrator) Register(server *crosframe.Server) {
-	serviceName := "demo.order.OrderService"
+	serviceName := "OrderService-OrderService"
 	server.Register(serviceName, "GetCompositeQuote", func(ctx context.Context, pkt *crosrpc.ParsedPacket, payload []byte) (uint32, []byte, error) {
 		var req orderpb.CompositeQuoteReq
 		_ = proto.Unmarshal(payload, &req)
 
 		invReq, _ := proto.Marshal(&inventorypb.GetItemStockReq{SkuId: req.SkuId})
-		_, invRspB, _ := o.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "GetItemStock", pkt.Trace, invReq)
+		_, invRspB, _ := o.inventoryCli.Invoke(ctx, "InventoryService-InventoryService", "GetItemStock", pkt.Trace, invReq)
 		var invRsp inventorypb.GetItemStockRsp
 		_ = proto.Unmarshal(invRspB, &invRsp)
 
 		accReq, _ := proto.Marshal(&accountpb.GetBalanceReq{UserId: req.UserId})
-		_, accRspB, _ := o.accountCli.Invoke(ctx, "demo.account.AccountService", "GetBalance", pkt.Trace, accReq)
+		_, accRspB, _ := o.accountCli.Invoke(ctx, "AccountService-AccountService", "GetBalance", pkt.Trace, accReq)
 		var accRsp accountpb.GetBalanceRsp
 		_ = proto.Unmarshal(accRspB, &accRsp)
 
@@ -593,7 +593,7 @@ func (o *orderTestOrchestrator) Register(server *crosframe.Server) {
 
 		// 查价
 		invReq, _ := proto.Marshal(&inventorypb.GetItemStockReq{SkuId: req.SkuId})
-		_, invRspB, _ := o.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "GetItemStock", pkt.Trace, invReq)
+		_, invRspB, _ := o.inventoryCli.Invoke(ctx, "InventoryService-InventoryService", "GetItemStock", pkt.Trace, invReq)
 		var invRsp inventorypb.GetItemStockRsp
 		_ = proto.Unmarshal(invRspB, &invRsp)
 
@@ -602,7 +602,7 @@ func (o *orderTestOrchestrator) Register(server *crosframe.Server) {
 
 		// 1. 锁库存
 		lockReq, _ := proto.Marshal(&inventorypb.LockStockReq{SkuId: req.SkuId, Quantity: req.Quantity, BizOrderId: orderID})
-		_, lockRspB, _ := o.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "LockStock", pkt.Trace, lockReq)
+		_, lockRspB, _ := o.inventoryCli.Invoke(ctx, "InventoryService-InventoryService", "LockStock", pkt.Trace, lockReq)
 		var lockRsp inventorypb.LockStockRsp
 		_ = proto.Unmarshal(lockRspB, &lockRsp)
 		if lockRsp.Code != 0 {
@@ -612,13 +612,13 @@ func (o *orderTestOrchestrator) Register(server *crosframe.Server) {
 
 		// 2. 扣款
 		deductReq, _ := proto.Marshal(&accountpb.DeductBalanceReq{UserId: req.UserId, AmountCents: total, BizOrderId: orderID})
-		_, deductRspB, _ := o.accountCli.Invoke(ctx, "demo.account.AccountService", "DeductBalance", pkt.Trace, deductReq)
+		_, deductRspB, _ := o.accountCli.Invoke(ctx, "AccountService-AccountService", "DeductBalance", pkt.Trace, deductReq)
 		var deductRsp accountpb.DeductBalanceRsp
 		_ = proto.Unmarshal(deductRspB, &deductRsp)
 		if deductRsp.Code != 0 {
 			// 补偿释放库存
 			relReq, _ := proto.Marshal(&inventorypb.ReleaseStockReq{LockId: lockRsp.LockId, Reason: "BALANCE_INSUFFICIENT"})
-			_, _, _ = o.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "ReleaseStock", pkt.Trace, relReq)
+			_, _, _ = o.inventoryCli.Invoke(ctx, "InventoryService-InventoryService", "ReleaseStock", pkt.Trace, relReq)
 			out, _ := proto.Marshal(&orderpb.CreateOrderRsp{Code: deductRsp.Code, Status: "FAILED_BALANCE", Message: deductRsp.Message})
 			return 0, out, nil
 		}
@@ -629,16 +629,16 @@ func (o *orderTestOrchestrator) Register(server *crosframe.Server) {
 		var payRsp paymentpb.AuthorizePayRsp
 		if payErr != nil || proto.Unmarshal(payRspB, &payRsp) != nil || payRsp.Code != 0 {
 			refReq, _ := proto.Marshal(&accountpb.RefundBalanceReq{UserId: req.UserId, AmountCents: total, BizOrderId: orderID, Reason: "PAY_FAIL"})
-			_, _, _ = o.accountCli.Invoke(ctx, "demo.account.AccountService", "RefundBalance", pkt.Trace, refReq)
+			_, _, _ = o.accountCli.Invoke(ctx, "AccountService-AccountService", "RefundBalance", pkt.Trace, refReq)
 			relReq, _ := proto.Marshal(&inventorypb.ReleaseStockReq{LockId: lockRsp.LockId, Reason: "PAY_FAIL"})
-			_, _, _ = o.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "ReleaseStock", pkt.Trace, relReq)
+			_, _, _ = o.inventoryCli.Invoke(ctx, "InventoryService-InventoryService", "ReleaseStock", pkt.Trace, relReq)
 			out, _ := proto.Marshal(&orderpb.CreateOrderRsp{Code: 5003, Status: "FAILED_PAYMENT", Message: payRsp.Message})
 			return 0, out, nil
 		}
 
 		// 3. 确认库存
 		confReq, _ := proto.Marshal(&inventorypb.ConfirmStockReq{LockId: lockRsp.LockId, BizOrderId: orderID})
-		_, _, _ = o.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "ConfirmStock", pkt.Trace, confReq)
+		_, _, _ = o.inventoryCli.Invoke(ctx, "InventoryService-InventoryService", "ConfirmStock", pkt.Trace, confReq)
 
 		// 4. 落单
 		o.orders[orderID] = &orderTestRecord{
@@ -689,7 +689,7 @@ func (o *orderTestOrchestrator) Register(server *crosframe.Server) {
 		}
 		ord.detail.Status = "CANCELLED"
 		refReq, _ := proto.Marshal(&accountpb.RefundBalanceReq{UserId: ord.detail.UserId, AmountCents: ord.detail.TotalAmountCents, BizOrderId: req.OrderId})
-		_, _, _ = o.accountCli.Invoke(ctx, "demo.account.AccountService", "RefundBalance", pkt.Trace, refReq)
+		_, _, _ = o.accountCli.Invoke(ctx, "AccountService-AccountService", "RefundBalance", pkt.Trace, refReq)
 
 		if pCli, ok := o.paymentClis[ord.paymentChannel]; ok && ord.paymentTxNo != "" {
 			payRefReq, _ := proto.Marshal(&paymentpb.RefundPayReq{OrderId: req.OrderId, ChannelTxNo: ord.paymentTxNo, AmountCents: ord.detail.TotalAmountCents, Reason: req.Reason})

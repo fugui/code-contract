@@ -60,15 +60,15 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 	}()
 
 	sutOrd := newOrderCSGTestOrchestrator(mockCSG.Addr(), map[string]string{
-		"ALIPAY": "demo.payment.PaymentService.Alipay",
+		"ALIPAY": "PaymentService-Alipay",
 	})
 	sutSrv := crosframe.NewServer("127.0.0.1:0", "SC34-SUT")
 	sutSrv.SetCSGAddr(mockCSG.Addr())
 	sutOrd.Register(sutSrv)
-	sutSrv.Register("demo.order.OrderService", "AuditPing", func(_ context.Context, _ *crosrpc.ParsedPacket, _ []byte) (uint32, []byte, error) {
+	sutSrv.Register("OrderService-OrderService", "AuditPing", func(_ context.Context, _ *crosrpc.ParsedPacket, _ []byte) (uint32, []byte, error) {
 		return 0, nil, nil
 	})
-	sutSrv.Register("demo.order.OrderService", "CreateOrderMutant", func(c context.Context, pkt *crosrpc.ParsedPacket, payload []byte) (uint32, []byte, error) {
+	sutSrv.Register("OrderService-OrderService", "CreateOrderMutant", func(c context.Context, pkt *crosrpc.ParsedPacket, payload []byte) (uint32, []byte, error) {
 		switch mutateMode.Load() {
 		case 1:
 			// 返回与基线不同的 StatusCode 与业务字段值
@@ -122,9 +122,9 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 	sutPort := uint16(sutSrv.Addr().(*net.TCPAddr).Port)
 
 	downstreamSvcs := []string{
-		"demo.inventory.InventoryService",
-		"demo.account.AccountService",
-		"demo.payment.PaymentService.Alipay",
+		"InventoryService-InventoryService",
+		"AccountService-AccountService",
+		"PaymentService-Alipay",
 		"demo.unrecorded.ShadowService",
 	}
 
@@ -159,9 +159,9 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 		for _, cli := range sutOrd.paymentClis {
 			_ = cli.Close()
 		}
-		sutOrd.accountCli = crosframe.NewCSGClient(mockCSG.Addr(), "demo.account.AccountService", "", 2*time.Second)
-		sutOrd.inventoryCli = crosframe.NewCSGClient(mockCSG.Addr(), "demo.inventory.InventoryService", "", 2*time.Second)
-		sutOrd.paymentClis["ALIPAY"] = crosframe.NewCSGClient(mockCSG.Addr(), "demo.payment.PaymentService.Alipay", "", 2*time.Second)
+		sutOrd.accountCli = crosframe.NewCSGClient(mockCSG.Addr(), "AccountService-AccountService", "", 2*time.Second)
+		sutOrd.inventoryCli = crosframe.NewCSGClient(mockCSG.Addr(), "InventoryService-InventoryService", "", 2*time.Second)
+		sutOrd.paymentClis["ALIPAY"] = crosframe.NewCSGClient(mockCSG.Addr(), "PaymentService-Alipay", "", 2*time.Second)
 	}
 
 	createOrdPayload, _ := proto.Marshal(&orderpb.CreateOrderReq{
@@ -183,11 +183,11 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 	invConfRsp, _ := proto.Marshal(&inventorypb.ConfirmStockRsp{Code: 0, RemainingStock: 9})
 
 	scopedRules := []agentproto.MockRuleDownstream{
-		{DstTag: "backend-inventory", ReqPacket: crosframe.BuildReqPacket(9101, "demo.inventory.InventoryService", "GetItemStock", trace, invStockReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9101, "demo.inventory.InventoryService", "GetItemStock", 0, trace, invStockRsp)}},
-		{DstTag: "backend-inventory", ReqPacket: crosframe.BuildReqPacket(9102, "demo.inventory.InventoryService", "LockStock", trace, invLockReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9102, "demo.inventory.InventoryService", "LockStock", 0, trace, invLockRsp)}},
-		{DstTag: "backend-account", ReqPacket: crosframe.BuildReqPacket(9103, "demo.account.AccountService", "DeductBalance", trace, accDeductReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9103, "demo.account.AccountService", "DeductBalance", 0, trace, accDeductRsp)}},
-		{DstTag: "backend-payment-alipay", ReqPacket: crosframe.BuildReqPacket(9104, "demo.payment.PaymentService.Alipay", "AuthorizePay", trace, payAuthReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9104, "demo.payment.PaymentService.Alipay", "AuthorizePay", 0, trace, payAuthRsp)}},
-		{DstTag: "backend-inventory", ReqPacket: crosframe.BuildReqPacket(9105, "demo.inventory.InventoryService", "ConfirmStock", trace, invConfReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9105, "demo.inventory.InventoryService", "ConfirmStock", 0, trace, invConfRsp)}},
+		{DstTag: "backend-inventory", ReqPacket: crosframe.BuildReqPacket(9101, "InventoryService-InventoryService", "GetItemStock", trace, invStockReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9101, "InventoryService-InventoryService", "GetItemStock", 0, trace, invStockRsp)}},
+		{DstTag: "backend-inventory", ReqPacket: crosframe.BuildReqPacket(9102, "InventoryService-InventoryService", "LockStock", trace, invLockReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9102, "InventoryService-InventoryService", "LockStock", 0, trace, invLockRsp)}},
+		{DstTag: "backend-account", ReqPacket: crosframe.BuildReqPacket(9103, "AccountService-AccountService", "DeductBalance", trace, accDeductReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9103, "AccountService-AccountService", "DeductBalance", 0, trace, accDeductRsp)}},
+		{DstTag: "backend-payment-alipay", ReqPacket: crosframe.BuildReqPacket(9104, "PaymentService-Alipay", "AuthorizePay", trace, payAuthReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9104, "PaymentService-Alipay", "AuthorizePay", 0, trace, payAuthRsp)}},
+		{DstTag: "backend-inventory", ReqPacket: crosframe.BuildReqPacket(9105, "InventoryService-InventoryService", "ConfirmStock", trace, invConfReq), RspPackets: [][]byte{crosframe.BuildRspPacket(9105, "InventoryService-InventoryService", "ConfirmStock", 0, trace, invConfRsp)}},
 	}
 
 	// Scenario A: 正常下单 5 跳自愈 -> 结构化 Items + 真实耗时 + MockTrace
@@ -196,7 +196,7 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 		ex, cleanup := preparePubStub(t)
 		defer cleanup()
 
-		reqCreate := crosframe.BuildReqPacket(34001, "demo.order.OrderService", "CreateOrder", trace, createOrdPayload)
+		reqCreate := crosframe.BuildReqPacket(34001, "OrderService-OrderService", "CreateOrder", trace, createOrdPayload)
 		res, execErr := ex.Execute(ctx, agentproto.ExecuteReplayReq{
 			TaskID:      3401,
 			ProcessSpec: agentproto.ProcessMonitorSpec{ProcessID: 1, ListenPort: sutPort},
@@ -240,11 +240,11 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 			PaymentChannel:   "ALIPAY",
 			Message:          "baseline ok",
 		})
-		baseRspFrame := crosframe.BuildRspPacket(34002, "demo.order.OrderService", "CreateOrderMutant", 0, trace, baseRspPayload)
+		baseRspFrame := crosframe.BuildRspPacket(34002, "OrderService-OrderService", "CreateOrderMutant", 0, trace, baseRspPayload)
 
 		mutateMode.Store(1)
 		defer mutateMode.Store(0)
-		reqMut := crosframe.BuildReqPacket(34003, "demo.order.OrderService", "CreateOrderMutant", trace, createOrdPayload)
+		reqMut := crosframe.BuildReqPacket(34003, "OrderService-OrderService", "CreateOrderMutant", trace, createOrdPayload)
 		res, execErr := ex.Execute(ctx, agentproto.ExecuteReplayReq{
 			TaskID:       3402,
 			ProcessSpec:  agentproto.ProcessMonitorSpec{ProcessID: 1, ListenPort: sutPort},
@@ -288,7 +288,7 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 
 		mutateMode.Store(2)
 		defer mutateMode.Store(0)
-		reqMiss := crosframe.BuildReqPacket(34004, "demo.order.OrderService", "CreateOrderMutant", trace, createOrdPayload)
+		reqMiss := crosframe.BuildReqPacket(34004, "OrderService-OrderService", "CreateOrderMutant", trace, createOrdPayload)
 		res, execErr := ex.Execute(ctx, agentproto.ExecuteReplayReq{
 			TaskID:       3403,
 			ProcessSpec:  agentproto.ProcessMonitorSpec{ProcessID: 1, ListenPort: sutPort},
@@ -314,10 +314,10 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 		defer cleanup()
 
 		mutateMode.Store(3)
-		reqTimeout := crosframe.BuildReqPacket(34005, "demo.order.OrderService", "CreateOrderMutant", trace, createOrdPayload)
+		reqTimeout := crosframe.BuildReqPacket(34005, "OrderService-OrderService", "CreateOrderMutant", trace, createOrdPayload)
 
 		// Oneway 请求
-		reqOneway := crosframe.BuildReqPacket(34006, "demo.order.OrderService", "AuditPing", trace, []byte("ping"))
+		reqOneway := crosframe.BuildReqPacket(34006, "OrderService-OrderService", "AuditPing", trace, []byte("ping"))
 		if len(reqOneway) > 24+136 {
 			reqOneway[24+136] = crosrpc.ReqTypeOneway
 		}
@@ -330,7 +330,7 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 			IngressItems: []agentproto.ReplayIngressItem{
 				{RecordID: 10, RawReq: reqTimeout},
 				{RecordID: 11, RawReq: reqOneway},
-				{RecordID: 12, RawReq: crosframe.BuildReqPacket(34007, "demo.order.OrderService", "CreateOrder", trace, createOrdPayload)},
+				{RecordID: 12, RawReq: crosframe.BuildReqPacket(34007, "OrderService-OrderService", "CreateOrder", trace, createOrdPayload)},
 			},
 			ScopedEgressMocks: map[uint64][]agentproto.MockRuleDownstream{12: scopedRules},
 		})
@@ -356,7 +356,7 @@ func TestSC34_ReplayProductionReadinessEndToEnd_ADR31(t *testing.T) {
 	})
 
 	for _, s := range mockCSG.Snapshot().Servers {
-		if !strings.HasPrefix(s.ServerName, "demo.order.OrderService") {
+		if !strings.HasPrefix(s.ServerName, "OrderService-OrderService") {
 			t.Fatalf("expected zero lingering PUB_STUB downstream entries in mockCSG, found: %+v", s)
 		}
 	}

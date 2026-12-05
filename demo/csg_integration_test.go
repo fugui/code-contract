@@ -38,8 +38,8 @@ func newOrderCSGTestOrchestrator(csgAddr string, paySvcNames map[string]string) 
 		pSvcs[ch] = svc
 	}
 	return &orderTestOrchestrator{
-		accountCli:     crosframe.NewCSGClient(csgAddr, "demo.account.AccountService", "", 2*time.Second),
-		inventoryCli:   crosframe.NewCSGClient(csgAddr, "demo.inventory.InventoryService", "", 2*time.Second),
+		accountCli:     crosframe.NewCSGClient(csgAddr, "AccountService-AccountService", "", 2*time.Second),
+		inventoryCli:   crosframe.NewCSGClient(csgAddr, "InventoryService-InventoryService", "", 2*time.Second),
 		paymentClis:    pClis,
 		paymentSvcName: pSvcs,
 		orders:         make(map[string]*orderTestRecord),
@@ -114,7 +114,7 @@ func TestDemoCSGCluster_PubSubRpcmonAndDiscoverAndFuse(t *testing.T) {
 	}()
 
 	// 3. 启动纯客户端 Client 并经 CSG SUB 发现 OrderService
-	client := crosframe.NewCSGClient(mockCSG.Addr(), "demo.order.OrderService", "", 3*time.Second)
+	client := crosframe.NewCSGClient(mockCSG.Addr(), "OrderService-OrderService", "", 3*time.Second)
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
@@ -138,7 +138,7 @@ func TestDemoCSGCluster_PubSubRpcmonAndDiscoverAndFuse(t *testing.T) {
 
 	// 执行正向下单与补偿流，验证全链路通过 CSG 动态服务发现完成
 	quoteReq, _ := proto.Marshal(&orderpb.CompositeQuoteReq{UserId: "Alice", SkuId: "SKU-101"})
-	_, quoteRspB, err := client.Invoke(ctx, "demo.order.OrderService", "GetCompositeQuote", trace, quoteReq)
+	_, quoteRspB, err := client.Invoke(ctx, "OrderService-OrderService", "GetCompositeQuote", trace, quoteReq)
 	if err != nil {
 		t.Fatalf("GetCompositeQuote over CSG failed: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestDemoCSGCluster_PubSubRpcmonAndDiscoverAndFuse(t *testing.T) {
 	}
 
 	ordReq, _ := proto.Marshal(&orderpb.CreateOrderReq{UserId: "Alice", SkuId: "SKU-101", Quantity: 1, PaymentChannel: "WECHAT"})
-	_, ordRspB, err := client.Invoke(ctx, "demo.order.OrderService", "CreateOrder", trace, ordReq)
+	_, ordRspB, err := client.Invoke(ctx, "OrderService-OrderService", "CreateOrder", trace, ordReq)
 	if err != nil {
 		t.Fatalf("CreateOrder (WECHAT) over CSG failed: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 		Quantity:       1,
 		PaymentChannel: "ALIPAY",
 	})
-	ingressCreateOrder := crosframe.BuildReqPacket(5001, "demo.order.OrderService", "CreateOrder", trace, createOrdPayload)
+	ingressCreateOrder := crosframe.BuildReqPacket(5001, "OrderService-OrderService", "CreateOrder", trace, createOrdPayload)
 
 	// === 模式 1: CLIENT_INJECT（ProcessSpec.ListenPort 故意为过期端口 19999，依靠 CSG 动态解析 SUT 实际端口） ===
 	t.Run("Mode1_CLIENT_INJECT_DynamicPortResolution", func(t *testing.T) {
@@ -273,7 +273,7 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 			Strategy:       agentproto.CSGStrategyClientInject,
 			CSGAddr:        mockCSG.Addr(),
 			ListenPort:     19999,
-			TargetServices: []string{"demo.order.OrderService"},
+			TargetServices: []string{"OrderService-OrderService"},
 			Timeout:        2 * time.Second,
 		})
 		if err != nil {
@@ -315,8 +315,8 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 		}
 
 		downstreamSvcs := []string{
-			"demo.inventory.InventoryService",
-			"demo.account.AccountService",
+			"InventoryService-InventoryService",
+			"AccountService-AccountService",
 			payAlipayGW.ServiceName(),
 		}
 
@@ -371,18 +371,18 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 		scopedRules := []agentproto.MockRuleDownstream{
 			{
 				DstTag:     "backend-inventory",
-				ReqPacket:  crosframe.BuildReqPacket(9101, "demo.inventory.InventoryService", "GetItemStock", trace, invStockReq),
-				RspPackets: [][]byte{crosframe.BuildRspPacket(9101, "demo.inventory.InventoryService", "GetItemStock", 0, trace, invStockRsp)},
+				ReqPacket:  crosframe.BuildReqPacket(9101, "InventoryService-InventoryService", "GetItemStock", trace, invStockReq),
+				RspPackets: [][]byte{crosframe.BuildRspPacket(9101, "InventoryService-InventoryService", "GetItemStock", 0, trace, invStockRsp)},
 			},
 			{
 				DstTag:     "backend-inventory",
-				ReqPacket:  crosframe.BuildReqPacket(9102, "demo.inventory.InventoryService", "LockStock", trace, invLockReq),
-				RspPackets: [][]byte{crosframe.BuildRspPacket(9102, "demo.inventory.InventoryService", "LockStock", 0, trace, invLockRsp)},
+				ReqPacket:  crosframe.BuildReqPacket(9102, "InventoryService-InventoryService", "LockStock", trace, invLockReq),
+				RspPackets: [][]byte{crosframe.BuildRspPacket(9102, "InventoryService-InventoryService", "LockStock", 0, trace, invLockRsp)},
 			},
 			{
 				DstTag:     "backend-account",
-				ReqPacket:  crosframe.BuildReqPacket(9103, "demo.account.AccountService", "DeductBalance", trace, accDeductReq),
-				RspPackets: [][]byte{crosframe.BuildRspPacket(9103, "demo.account.AccountService", "DeductBalance", 0, trace, accDeductRsp)},
+				ReqPacket:  crosframe.BuildReqPacket(9103, "AccountService-AccountService", "DeductBalance", trace, accDeductReq),
+				RspPackets: [][]byte{crosframe.BuildRspPacket(9103, "AccountService-AccountService", "DeductBalance", 0, trace, accDeductRsp)},
 			},
 			{
 				DstTag:     "backend-payment-alipay",
@@ -391,13 +391,13 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 			},
 			{
 				DstTag:     "backend-inventory",
-				ReqPacket:  crosframe.BuildReqPacket(9105, "demo.inventory.InventoryService", "ConfirmStock", trace, invConfReq),
-				RspPackets: [][]byte{crosframe.BuildRspPacket(9105, "demo.inventory.InventoryService", "ConfirmStock", 0, trace, invConfRsp)},
+				ReqPacket:  crosframe.BuildReqPacket(9105, "InventoryService-InventoryService", "ConfirmStock", trace, invConfReq),
+				RspPackets: [][]byte{crosframe.BuildRspPacket(9105, "InventoryService-InventoryService", "ConfirmStock", 0, trace, invConfRsp)},
 			},
 		}
 
 		// 以全新 SNO 注入 CreateOrder 重放，迫使 SUT 断线重连至 CSG PUB_STUB MockPort
-		freshReq := crosframe.BuildReqPacket(88888, "demo.order.OrderService", "CreateOrder", trace, createOrdPayload)
+		freshReq := crosframe.BuildReqPacket(88888, "OrderService-OrderService", "CreateOrder", trace, createOrdPayload)
 		sutPort := uint16(sutSrv.Addr().(*net.TCPAddr).Port)
 		res, err := exec.Execute(ctx, agentproto.ExecuteReplayReq{
 			TaskID: 2002,
@@ -423,7 +423,7 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 		}
 		// 校验退出清理后 CSG 无任何 Stub 残留
 		for _, s := range mockCSG.Snapshot().Servers {
-			if s.ServerName != "demo.order.OrderService" {
+			if s.ServerName != "OrderService-OrderService" {
 				t.Fatalf("expected 0 leftover downstream stubs in CSG after cleanup, found: %+v", s)
 			}
 		}
@@ -455,7 +455,7 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 			CSGAddr:  sentinelRealCSG.Addr().String(),
 			Snapshots: []agentproto.CSGSnapshotRecord{
 				{
-					ServiceName: "demo.account.AccountService",
+					ServiceName: "AccountService-AccountService",
 					Addr:        "dophi_mesh://ipv4:127.0.0.1:39202",
 					Transport:   "MESH",
 					HostIP:      "127.0.0.1",
@@ -473,8 +473,8 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 		matcher := replay.NewScopedMockMatcher()
 		accBalReq, _ := proto.Marshal(&accountpb.GetBalanceReq{UserId: "Alice"})
 		accBalRsp, _ := proto.Marshal(&accountpb.GetBalanceRsp{Code: 0, UserId: "Alice", UserName: "Alice", BalanceCents: 99900})
-		matcher.AddGlobalFallback("demo.account.AccountService", "GetBalance", accBalReq, [][]byte{
-			crosframe.BuildRspPacket(777, "demo.account.AccountService", "GetBalance", 0, trace, accBalRsp),
+		matcher.AddGlobalFallback("AccountService-AccountService", "GetBalance", accBalReq, [][]byte{
+			crosframe.BuildRspPacket(777, "AccountService-AccountService", "GetBalance", 0, trace, accBalRsp),
 		})
 
 		var useDataPlane atomic.Bool
@@ -502,7 +502,7 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 		proxyAddr := fmt.Sprintf("127.0.0.1:%d", proxy.ProxyPort())
 
 		// 1) 通过代理发起 CSG 服务发现（模拟 SUT 发起 dlink SUB）-> 命中沙箱 MockCSGServer 并改写 dophi_mesh -> tcp://
-		cli := crosframe.NewCSGClient(proxyAddr, "demo.account.AccountService", "", 2*time.Second)
+		cli := crosframe.NewCSGClient(proxyAddr, "AccountService-AccountService", "", 2*time.Second)
 		if !strings.HasPrefix(cli.ResolvedAddr(), "127.0.0.1:39202") {
 			_ = cli.Close()
 			t.Fatalf("expected Mesh->TCP rewritten addr 127.0.0.1:39202 from sandbox MockCSGServer, got %q", cli.ResolvedAddr())
@@ -513,7 +513,7 @@ func TestDemoCSG_ThreeModeSimulation_ClientInject_PubStub_MockServer(t *testing.
 		useDataPlane.Store(true)
 		dataCli := crosframe.NewClient(proxyAddr, 2*time.Second)
 		defer func() { _ = dataCli.Close() }()
-		pkt, rspBytes, err := dataCli.Invoke(ctx, "demo.account.AccountService", "GetBalance", trace, accBalReq)
+		pkt, rspBytes, err := dataCli.Invoke(ctx, "AccountService-AccountService", "GetBalance", trace, accBalReq)
 		if err != nil {
 			t.Fatalf("MOCK_SERVER data-plane Invoke failed: %v", err)
 		}
@@ -581,7 +581,7 @@ func TestDemoCSG_MockServer_GetBindAddrPubAndReplayClosure(t *testing.T) {
 			ctrl := csg.NewSimController()
 			out, err := ctrl.Prepare(context.Background(), csg.SimPrepareInput{
 				Strategy:        agentproto.CSGStrategyMockServer,
-				IngressServices: []string{"demo.order.OrderService"},
+				IngressServices: []string{"OrderService-OrderService"},
 				BindAddrBegin:   basePort,
 				BindAddrEnd:     basePort + 3,
 				BindAddrIP:      "127.0.0.1",
@@ -594,7 +594,7 @@ func TestDemoCSG_MockServer_GetBindAddrPubAndReplayClosure(t *testing.T) {
 			defer func() { _ = ctrl.Cleanup() }()
 
 			// Build realistic inbound request frame.
-			reqBytes := rpcmon.BuildCrosReqFrame(7001, "demo.order.OrderService", "CreateOrder", []byte("order-req"))
+			reqBytes := rpcmon.BuildCrosReqFrame(7001, "OrderService-OrderService", "CreateOrder", []byte("order-req"))
 
 			exec := replay.NewReplayExecutor()
 			exec.SetTargetDialResolver(ctrl.ResolveTargetDialAddr)
@@ -688,14 +688,14 @@ func TestDemoCSG_MockServer_GetBindAddrPubAndReplayClosure(t *testing.T) {
 				}()
 
 				pubURI := fmt.Sprintf("tcp://ipv4:%s:%d", bindHost, allocatedPort)
-				if pErr := dlinkCli.Pub("demo.order.OrderService", pubURI, 2*time.Second); pErr != nil {
+				if pErr := dlinkCli.Pub("OrderService-OrderService", pubURI, 2*time.Second); pErr != nil {
 					sutErrCh <- fmt.Errorf("sut PUB: %w", pErr)
 					return
 				}
 
 				<-srvDone
 
-				_ = dlinkCli.Unpub("demo.order.OrderService", pubURI, 2*time.Second)
+				_ = dlinkCli.Unpub("OrderService-OrderService", pubURI, 2*time.Second)
 				freeReq := make([]byte, csgdlink.FreeBindAddrReqLen)
 				binary.BigEndian.PutUint16(freeReq[0:2], allocatedPort)
 				if wErr := csgdlink.WriteFrame(conn, csgdlink.NewRequestFrame(csgdlink.SubTypeFreeBindAddr, freeReq, 11), freeReq); wErr != nil {

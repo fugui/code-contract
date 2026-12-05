@@ -41,11 +41,13 @@ type OrderRecord struct {
 }
 
 type OrderOrchestrator struct {
-	mu             sync.RWMutex
-	orders         map[string]*OrderRecord
-	accountCli     *crosframe.Client
-	inventoryCli   *crosframe.Client
-	paymentTargets map[string]*paymentTarget
+	mu                   sync.RWMutex
+	orders               map[string]*OrderRecord
+	accountCli           *crosframe.Client
+	inventoryCli         *crosframe.Client
+	accountServiceName   string
+	inventoryServiceName string
+	paymentTargets       map[string]*paymentTarget
 }
 
 func newDownstreamClient(csgAddr, serviceName, fallbackAddr string, timeout time.Duration) *crosframe.Client {
@@ -60,6 +62,19 @@ func NewOrderOrchestrator(accountAddr, inventoryAddr string, paymentRoutes map[s
 }
 
 func NewOrderOrchestratorWithCSG(csgAddr, accountAddr, inventoryAddr string, paymentRoutes map[string]PaymentRoute) *OrderOrchestrator {
+	return NewOrderOrchestratorFull(csgAddr, accountAddr, "AccountService-AccountService", inventoryAddr, "InventoryService-InventoryService", paymentRoutes)
+}
+
+// NewOrderOrchestratorFull 支持显式指定下游 Account/Inventory 运行期服务名
+func NewOrderOrchestratorFull(csgAddr, accountAddr, accountSvc, inventoryAddr, inventorySvc string, paymentRoutes map[string]PaymentRoute) *OrderOrchestrator {
+	cleanAccSvc := strings.TrimSpace(accountSvc)
+	if cleanAccSvc == "" {
+		cleanAccSvc = "AccountService-AccountService"
+	}
+	cleanInvSvc := strings.TrimSpace(inventorySvc)
+	if cleanInvSvc == "" {
+		cleanInvSvc = "InventoryService-InventoryService"
+	}
 	targets := make(map[string]*paymentTarget, len(paymentRoutes))
 	for ch, route := range paymentRoutes {
 		normCh := payment.NormalizeChannel(ch)
@@ -77,10 +92,12 @@ func NewOrderOrchestratorWithCSG(csgAddr, accountAddr, inventoryAddr string, pay
 		}
 	}
 	return &OrderOrchestrator{
-		orders:         make(map[string]*OrderRecord),
-		accountCli:     newDownstreamClient(csgAddr, "demo.account.AccountService", accountAddr, 3*time.Second),
-		inventoryCli:   newDownstreamClient(csgAddr, "demo.inventory.InventoryService", inventoryAddr, 3*time.Second),
-		paymentTargets: targets,
+		orders:               make(map[string]*OrderRecord),
+		accountCli:           newDownstreamClient(csgAddr, cleanAccSvc, accountAddr, 3*time.Second),
+		inventoryCli:         newDownstreamClient(csgAddr, cleanInvSvc, inventoryAddr, 3*time.Second),
+		accountServiceName:   cleanAccSvc,
+		inventoryServiceName: cleanInvSvc,
+		paymentTargets:       targets,
 	}
 }
 
@@ -99,12 +116,12 @@ func (s *OrderOrchestrator) Close() {
 }
 
 func (s *OrderOrchestrator) RegisterHandlers(server *crosframe.Server) {
-	s.RegisterHandlersForService(server, "demo.order.OrderService")
+	s.RegisterHandlersForService(server, "OrderService-OrderService")
 }
 
 func (s *OrderOrchestrator) RegisterHandlersForService(server *crosframe.Server, serviceName string) {
 	if strings.TrimSpace(serviceName) == "" {
-		serviceName = "demo.order.OrderService"
+		serviceName = "OrderService-OrderService"
 	}
 
 	server.Register(serviceName, "GetCompositeQuote", s.handleGetCompositeQuote)
@@ -144,7 +161,7 @@ func (s *OrderOrchestrator) handleGetCompositeQuote(ctx context.Context, pkt *cr
 
 	// 1. 调用 Backend 2 查询商品与可用库存
 	invReqBytes, _ := proto.Marshal(&inventorypb.GetItemStockReq{SkuId: req.SkuId})
-	invPkt, invRspBytes, err := s.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "GetItemStock", subTrace(pkt.Trace, 0x101), invReqBytes)
+	invPkt, invRspBytes, err := s.inventoryCli.Invoke(ctx, s.inventoryServiceName, "GetItemStock", subTrace(pkt.Trace, 0x101), invReqBytes)
 	if err != nil {
 		rsp.Code = 5002
 		rsp.Message = fmt.Sprintf("调用库存服务失败: %v", err)
@@ -165,7 +182,7 @@ func (s *OrderOrchestrator) handleGetCompositeQuote(ctx context.Context, pkt *cr
 
 	// 2. 调用 Backend 1 查询买家账户可用余额
 	accReqBytes, _ := proto.Marshal(&accountpb.GetBalanceReq{UserId: req.UserId})
-	accPkt, accRspBytes, err := s.accountCli.Invoke(ctx, "demo.account.AccountService", "GetBalance", subTrace(pkt.Trace, 0x102), accReqBytes)
+	accPkt, accRspBytes, err := s.accountCli.Invoke(ctx, s.accountServiceName, "GetBalance", subTrace(pkt.Trace, 0x102), accReqBytes)
 	if err != nil {
 		rsp.Code = 5001
 		rsp.Message = fmt.Sprintf("调用账户服务失败: %v", err)
@@ -217,7 +234,7 @@ func (s *OrderOrchestrator) handleCreateOrder(ctx context.Context, pkt *crosrpc.
 
 	// 0. 查验商品行情单价
 	invReqBytes, _ := proto.Marshal(&inventorypb.GetItemStockReq{SkuId: req.SkuId})
-	_, invRspBytes, err := s.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "GetItemStock", subTrace(pkt.Trace, 0x201), invReqBytes)
+	_, invRspBytes, err := s.inventoryCli.Invoke(ctx, s.inventoryServiceName, "GetItemStock", subTrace(pkt.Trace, 0x201), invReqBytes)
 	if err != nil {
 		rsp.Code = 5002
 		rsp.Status = "ERROR_INVENTORY_UNAVAILABLE"
@@ -243,7 +260,7 @@ func (s *OrderOrchestrator) handleCreateOrder(ctx context.Context, pkt *crosrpc.
 		Quantity:   req.Quantity,
 		BizOrderId: orderID,
 	})
-	_, lockRspBytes, err := s.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "LockStock", subTrace(pkt.Trace, 0x202), lockReqBytes)
+	_, lockRspBytes, err := s.inventoryCli.Invoke(ctx, s.inventoryServiceName, "LockStock", subTrace(pkt.Trace, 0x202), lockReqBytes)
 	if err != nil {
 		rsp.Code = 5002
 		rsp.Status = "ERROR_INVENTORY_LOCK"
@@ -268,7 +285,7 @@ func (s *OrderOrchestrator) handleCreateOrder(ctx context.Context, pkt *crosrpc.
 		AmountCents: totalAmount,
 		BizOrderId:  orderID,
 	})
-	_, deductRspBytes, err := s.accountCli.Invoke(ctx, "demo.account.AccountService", "DeductBalance", subTrace(pkt.Trace, 0x203), deductReqBytes)
+	_, deductRspBytes, err := s.accountCli.Invoke(ctx, s.accountServiceName, "DeductBalance", subTrace(pkt.Trace, 0x203), deductReqBytes)
 	if err != nil {
 		// 扣款超时触发补偿释放
 		s.compensateRelease(ctx, pkt.Trace, lockID, "DEDUCT_TIMEOUT")
@@ -330,7 +347,7 @@ func (s *OrderOrchestrator) handleCreateOrder(ctx context.Context, pkt *crosrpc.
 		LockId:     lockID,
 		BizOrderId: orderID,
 	})
-	_, _, _ = s.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "ConfirmStock", subTrace(pkt.Trace, 0x205), confirmReqBytes)
+	_, _, _ = s.inventoryCli.Invoke(ctx, s.inventoryServiceName, "ConfirmStock", subTrace(pkt.Trace, 0x205), confirmReqBytes)
 
 	// 5. 落单成功
 	s.mu.Lock()
@@ -362,7 +379,7 @@ func (s *OrderOrchestrator) compensatePaymentFailure(ctx context.Context, parent
 		BizOrderId:  orderID,
 		Reason:      reason,
 	})
-	_, _, _ = s.accountCli.Invoke(ctx, "demo.account.AccountService", "RefundBalance", subTrace(parentTrace, 0x298), refReqBytes)
+	_, _, _ = s.accountCli.Invoke(ctx, s.accountServiceName, "RefundBalance", subTrace(parentTrace, 0x298), refReqBytes)
 	s.compensateRelease(ctx, parentTrace, lockID, reason)
 }
 
@@ -371,7 +388,7 @@ func (s *OrderOrchestrator) compensateRelease(ctx context.Context, parentTrace *
 		LockId: lockID,
 		Reason: reason,
 	})
-	_, _, _ = s.inventoryCli.Invoke(ctx, "demo.inventory.InventoryService", "ReleaseStock", subTrace(parentTrace, 0x299), relReqBytes)
+	_, _, _ = s.inventoryCli.Invoke(ctx, s.inventoryServiceName, "ReleaseStock", subTrace(parentTrace, 0x299), relReqBytes)
 }
 
 func (s *OrderOrchestrator) handleGetOrderDetail(ctx context.Context, pkt *crosrpc.ParsedPacket, reqPayload []byte) (uint32, []byte, error) {
@@ -450,7 +467,7 @@ func (s *OrderOrchestrator) handleCancelOrder(ctx context.Context, pkt *crosrpc.
 		BizOrderId:  req.OrderId,
 		Reason:      req.Reason,
 	})
-	_, _, _ = s.accountCli.Invoke(ctx, "demo.account.AccountService", "RefundBalance", subTrace(pkt.Trace, 0x301), refReqBytes)
+	_, _, _ = s.accountCli.Invoke(ctx, s.accountServiceName, "RefundBalance", subTrace(pkt.Trace, 0x301), refReqBytes)
 
 	// 2. 路由调用原支付渠道实例原路退款
 	if tgt, ok := s.paymentTargets[payChannel]; ok && tgt != nil && payTxNo != "" {

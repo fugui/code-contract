@@ -8,7 +8,7 @@ option go_package = "code-contract/demo/pkg/proto/paymentpb";
 import "demo/proto/common.proto";
 
 // 统一支付通道接口契约 (LIB 多实现契约名: demo.payment.PaymentService)
-// 各业务实例可发布自定义运行期服务名（如 demo.payment.ALIPAY_PaymentService / demo.payment.WECHAT_PaymentService），
+// 各业务实例可发布现网标准运行期服务名（如 PaymentService-Alipay / PaymentService-WeChat），
 // 或通过共享同名模式运行，并共用同一份契约解码定义。
 // @owner: payment-team
 service PaymentService {

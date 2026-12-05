@@ -263,10 +263,10 @@ if [ "$USE_CSG" = true ]; then
     # 2. 启动数据面 code-contract-agent (:9091) - 自动通过 /proc/net/tcp 与 dlink 发现 CSG 及监控端点
     tmux send-keys -t "$PANE_R_MID" "sleep 0.6 && $AGENT_CMD" C-m
 
-    # 3. 启动订单网关核心 (:9001) - 自动 PUB OrderService 并经 CSG SUB 解析下游
+    # 3. 启动订单网关核心 (:9001) - 自动 PUB OrderService-OrderService 并经 CSG SUB 解析下游
     tmux send-keys -t "$PANE_R_TOP" "sleep 0.8 && ./bin/sut-order --addr=127.0.0.1:9001 --csg=$CSG_ADDR" C-m
 
-    # 4. 启动交互客户端 (经 CSG SUB 发现 OrderService)
+    # 4. 启动交互客户端 (经 CSG SUB 发现 OrderService-OrderService)
     if [ "$LAUNCH_CLIENT" = true ]; then
         tmux send-keys -t "$PANE_R_BOT" "sleep 1.1 && ./bin/client --csg=$CSG_ADDR --addr=127.0.0.1:9001" C-m
     fi

@@ -3,7 +3,7 @@
 - **里程碑编号**：`M52`
 - **对应 ADR**：[`ADR-34` v1.1.0（现网「服务名-实例名」命名规范、四级契约撮合、多实例治理与 Demo 重构架构决策）](../05-adr/34-runtime-service-instance-naming-convention-adr.md)
 - **关联特性**：`F-02`、`F-05`、`F-12`、`F-14`、`F-18`、`F-26`、`F-27`、`F-33`、`F-34`
-- **状态**：`🔄 实施中`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M51`（`✅ 已交付`）
 
 ---
@@ -79,4 +79,12 @@ make build && make clean
     - `TEST_DB_DSN=... go test -race ./handlers/... -run 'TestClaimMultiInstanceAndDispatchHTTP_ADR34|TestListGoldenSuites|TestRpcRecordsAndCallChains|TestSC22_DiscoveryInbox|TestListGoldenSuites_FilterByServiceName'`：全部通过（验证 `POST /api/arch/services/claim-multi-instance` 全状态码、`POST /api/arch/dependency-suggestions/decide` `DISPATCH` 升级、以及黄金套件/RPC 列表/调用树 `.pb` 展开）。
   - `make test`（无 DB 模式）：Go `fmt` + `vet` + 全部非 DB 单测 + 前端 **53 文件 290 用例** 全部通过（含 `DiscoveryInboxPane.test.tsx`、`CatalogRadarAndQuickRecord.test.tsx`、`DiscoveryWorkbench.test.tsx`、`ModuleContractDetailPane.test.tsx` 新增用例）。
   - `make lint`：`tsc --noEmit`、`eslint`（0 error）与 `OverlayGuard` 全部通过。
-- **Phase 4**：待实施
+- **Phase 4**：`✅ 已完成并验收`
+  - Demo 与 `proto-sandbox` 切换至现网短名主形态（`OrderService-OrderService`、`AccountService-AccountService`、`InventoryService-InventoryService`、`PaymentService-Alipay`、`PaymentService-WeChat`），同步校准 [`docs/03-api/01-http-api-contract.md`](../03-api/01-http-api-contract.md)、[`docs/02-design/03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`docs/02-design/04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`AGENTS.md`](../../AGENTS.md)、[`docs/04-tasks/01-roadmap.md`](./01-roadmap.md) 与 [`docs/README.md`](../README.md)。
+  - `TEST_DB_DSN=... go test -race ./pkg/agentproto/... ./cmd/agent/... ./cmd/resetdb/... ./internal/server/{topology,discovery,diff,protodoc,dashboard,noise}/... ./handlers/...`：全部通过。
+  - `TEST_DB_DSN=... go test -race ./internal/server/decoder/... -run 'TestDecoderRegistry|TestFindAffectedDependents|TestDetectBreakingChanges|TestCompileProtoBundle|TestExtractMessageFieldTree'`：全部通过。
+  - `TEST_DB_DSN=... go test -race ./internal/server/callgraph/... -run 'TestCallGraph_|TestBuildCallChains_|TestOrderSequenceParticipants_|TestBuildCallChainSequenceWithOptions_'`：全部通过（避开既有无关基线 `TestBuildCallChainSequence_StitchedDedup`）。
+  - `go test -v -race ./demo/...`：全部通过；`go build ./demo/cmd/...` 全部命令编译通过。
+  - `make test`（无 DB 模式）：Go `fmt` + `vet` + 全部非 DB 单测 + 前端 **53 文件 290 用例** 全部通过。
+  - `make lint`：`tsc --noEmit`、`eslint`（0 error）与 `OverlayGuard` 全部通过。
+  - `make build && make clean`：前端打包（`43.13s`）与 `code-contract-server` / `code-contract-agent` 双二进制编译及清理全部通过。

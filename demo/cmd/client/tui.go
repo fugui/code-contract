@@ -43,12 +43,12 @@ type TUIClient struct {
 }
 
 func NewTUIClient(targetAddr string) *TUIClient {
-	return NewTUIClientWithCSG("", "demo.order.OrderService", targetAddr)
+	return NewTUIClientWithCSG("", "OrderService-OrderService", targetAddr)
 }
 
 func NewTUIClientWithCSG(csgAddr, serviceName, fallbackAddr string) *TUIClient {
 	if strings.TrimSpace(serviceName) == "" {
-		serviceName = "demo.order.OrderService"
+		serviceName = "OrderService-OrderService"
 	}
 	var cli *crosframe.Client
 	if strings.TrimSpace(csgAddr) != "" {

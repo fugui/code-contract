@@ -319,9 +319,9 @@ flowchart LR
    - **门禁 ①（跨集方法全局唯一）**：校验 $S_{\text{next}}$ 导出的全部 `(service_name, operation)` 两两无交集（重叠立即回滚返 `409 Conflict` 及 `conflicts` 明细）；
    - **门禁 ②（`CompileTrialPool(S_next)` 联合预编译与反向依赖保护）**：仅使用 $S_{\text{next}}$ 内部成员（加内置 WKT）执行去重拓扑联合 `protodesc.NewFiles`，并逐一核验 $S_{\text{next}}$ 全部 `ProtoOperation` 的 `ReqMessageFullName / RspMessageFullName` 均可解析为 `MessageDescriptor`。若待激活业务包依赖的 `BASE_LIB` 未激活，或停用/升级某基础库破坏了下游已生效业务包的依赖闭包，立即回滚并返回 **`409 Conflict`**（携带 `broken_dependents: [{schema_id, schema_name, version, reason}]`）；
    - 校验通过后提交事务，并在 `reloadMu` 保护下执行 `Reload()` 将联合编译出的统一 `CompiledRegistry{Files, Operations, ServiceAliases}` 原子写入 `atomic.Pointer[CompiledRegistry]`。
-3. **CSG 64B 运行期服务名映射与 PID 后缀归一化 (`ServiceAliases`, `ADR-21` / M28)**：
-   - 复用 [`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md) 引入的 `CompiledRegistry.ServiceAliases`（`map[string]string`），`Reload()` 在构建映射时扫描全库 `contract_module_services`：凡 `proto_service_name != "" && proto_service_name != service_name`（如 `service_name = "RPCMonitorService-RPCMonitorService"`，`proto_service_name = "swp.rpc.RPCMonitorService"`），直接注入 `ServiceAliases[service_name] = proto_service_name`；
-   - 对带实例号与运行期 PID 后缀的服务名（如 `SSPMonitorService-SSPMonitorService-1-52341`），当 `ServiceAliases` 与 `Operations` 直接查找未命中时，按正则 `^(.+-\d+)-(\d+)$` 剥离尾部 `-{pid}` 回退匹配登记基名后再查 `ServiceAliases`，确保线上采集、字典树展示与双层 Diff 100% 透明解码。
+3. **CSG 64B 运行期服务名映射、`ShortOperations` 零配置短名解码与 PID 后缀归一化 (`ServiceAliases`, `ADR-21` / `ADR-34`)**：
+   - 复用 [`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md) 引入的 `CompiledRegistry.ServiceAliases`（`map[string]string`），`Reload()` 在构建映射时扫描全库 `contract_module_services`：凡 `proto_service_name != "" && proto_service_name != service_name`（如 `service_name = "AccountService-AccountService"`，`proto_service_name = "demo.account.AccountService"`），直接注入 `ServiceAliases[service_name] = proto_service_name`；同时仅按 `.pb` 服务短名建立全库唯一短名池 `ShortOperations` 与多包同名歧义隔离池 `AmbiguousShortOps`（禁止任何按实例后缀倒序猜测，未配置 `ServiceAliases` 时，若运行期 `<ShortServiceName>-<InstanceName>` 的 `BaseServiceName` 在 `ShortOperations` 中唯一命中则零配置完成解码，命中 `AmbiguousShortOps` 则拒绝误解码）；
+   - 对带实例号与运行期 PID 后缀的服务名（如 `SSPMonitorService-SSPMonitorService-1-52341`），当 `ServiceAliases` 与 `Operations` 直接查找未命中时，按正则 `^(.+-\d+)-(\d+)$` 剥离尾部 `-{pid}` 回退匹配登记基名后再查 `ServiceAliases` 与 `ShortOperations`；同时 `ServiceIgnorePaths` 按「精确服务名 ➔ 剥离 PID 名 ➔ 解析 `.pb` 契约名 ➔ 逻辑契约名」四级继承加载默认 Diff 忽略规则，确保线上采集、字典树展示与双层 Diff 100% 透明一致。
 
 ### 2.2 动态编解码与历史版本不可变契约
 
@@ -1149,7 +1149,7 @@ export interface BusinessSummaryProps {
 3. **`PROVIDE` 表单自动切换「实现契约」并要求必填 `impl_key`**：
    - 在普通 `BUSINESS` 模块点击 `[+ 登记提供服务]` 时：
      - 若所选 `service_name` 未在任何 `CONTRACT_LIB` 登记为多实现契约 $\rightarrow$ 维持原有「独占服务 (`EXCLUSIVE`)」极简表单（无需填写 `impl_key`）；
-     - 若所选 `service_name` 已在某 `CONTRACT_LIB` 模块 `A` 登记为多实现契约 $\rightarrow$ 表单顶部自动切换为提示横幅 **`「实现多实现契约（定义于：<库模块 A 名称>）」`**，并动态展开必填输入框 **`实现分支标识 (impl_key)`**（Placeholder 显示该契约的 `impl_key_label`，校验正则 `^[A-Za-z0-9._-]{1,64}$`）；若检测到目标模块所属 `arch_process_id` 已被同契约的另一实现模块占用（违反假设 `A-09`），立即内联阻断并提示冲突进程与模块。
+     - 若所选 `service_name` 已在某 `CONTRACT_LIB` 模块 `A` 登记为多实现契约 $\rightarrow$ 表单顶部自动切换为提示横幅 **`「实现多实现契约（定义于：<库模块 A 名称>）」`**，并动态展开必填输入框 **`实现分支标识 (impl_key)`**（Placeholder 显示该契约的 `impl_key_label`，校验正则 `^[A-Za-z0-9._-]{1,64}$`）；默认推荐按 `ADR-34` 短名公式 `${shortServiceName}-${implKey}` 生成运行期发布名（支持勾选是否含 package 前缀与 `63B` UTF-8 字节实时计数校验）；若检测到目标模块所属 `arch_process_id` 已被同契约的另一实现模块占用（违反假设 `A-09`），立即内联阻断并提示冲突进程与模块。
 4. **依赖（`DEPEND`）表单区分「依赖接口（分发）/ 依赖具体实现」**：
    - 在 `BUSINESS` 模块点击 `[+ 登记消费依赖]` 选择内部多实现契约服务时，提供单选模式切换：
      - **`⚡ 依赖接口（运行时分发到全部实现 DISPATCH）`**（默认推荐）：提交 `contract_id`（`service_id = null`），表示该调用方作为调度/分发中心，在静态拓扑与一致性验证中自动展开到该契约名下的全部实现模块；

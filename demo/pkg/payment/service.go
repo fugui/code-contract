@@ -55,12 +55,29 @@ func NormalizeChannel(channel string) string {
 	return ch
 }
 
-// DefaultPublishedServiceName 按 ADR-16 v2.0 派生规范生成渠道自定义发布服务名
-func DefaultPublishedServiceName(channel string) string {
-	return fmt.Sprintf("demo.payment.%s_PaymentService", NormalizeChannel(channel))
+// InstanceNameForChannel 将支付渠道映射为现网标准驼峰实例后缀 (ALIPAY -> Alipay, WECHAT -> WeChat)
+func InstanceNameForChannel(channel string) string {
+	norm := NormalizeChannel(channel)
+	switch norm {
+	case ChannelAlipay:
+		return "Alipay"
+	case ChannelWechat:
+		return "WeChat"
+	default:
+		trimmed := strings.TrimSpace(channel)
+		if trimmed == "" {
+			return "Alipay"
+		}
+		return trimmed
+	}
 }
 
-// NewPaymentGateway 创建指定渠道与发布服务名的支付实例（serviceName 留空时默认派生 {channel}_PaymentService）
+// DefaultPublishedServiceName 按 ADR-34 现网短名主形态生成发布服务名 (PaymentService-<Instance>)
+func DefaultPublishedServiceName(channel string) string {
+	return fmt.Sprintf("PaymentService-%s", InstanceNameForChannel(channel))
+}
+
+// NewPaymentGateway 创建指定渠道与发布服务名的支付实例（serviceName 留空时默认 PaymentService-<Instance>）
 func NewPaymentGateway(channel, serviceName string) *PaymentGateway {
 	ch := NormalizeChannel(channel)
 	svcName := strings.TrimSpace(serviceName)
