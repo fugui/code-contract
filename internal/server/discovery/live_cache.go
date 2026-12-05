@@ -17,7 +17,6 @@ import (
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
-	"code-contract/pkg/ebpf"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
@@ -478,7 +477,7 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 		_, canonKey, _ := ComputeIdentityFingerprint(exeName, cmdline, procName)
 		if pid > 0 {
 			canonKeyByPID[pid] = canonKey
-			launchPath := ebpf.InferProcessLaunchPath(exePath, workDir, cmdline)
+			launchPath := agentproto.InferProcessLaunchPath(exePath, workDir, cmdline)
 			launchPathByPID[pid] = launchPath
 			launchDir := launchDirFromPath(launchPath, workDir)
 			launchDirByPID[pid] = launchDir
@@ -1283,8 +1282,8 @@ func maxInt(a, b int) int {
 }
 
 func launchDirFromPath(launchPath, workDir string) string {
-	normWorkDir := ebpf.NormalizePathPrefix(workDir)
-	normLaunch := ebpf.NormalizePathPrefix(launchPath)
+	normWorkDir := agentproto.NormalizePathPrefix(workDir)
+	normLaunch := agentproto.NormalizePathPrefix(launchPath)
 	if normLaunch == "" {
 		if normWorkDir != "" && normWorkDir != "/" {
 			return normWorkDir

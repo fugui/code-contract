@@ -16,7 +16,7 @@ import (
 
 	"code-contract/internal/server/topology"
 	"code-contract/models"
-	"code-contract/pkg/ebpf"
+	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -928,7 +928,7 @@ func upsertEnrolledProcessTx(
 ) (models.Process, error) {
 	transportsJSON, _ := json.Marshal(lp.ObservedTransports)
 	pidsJSON, _ := json.Marshal(lp.PIDs)
-	obsExePath := ebpf.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline)
+	obsExePath := agentproto.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline)
 	listenPort := 0
 	if len(lp.ListenPorts) > 0 {
 		listenPort = int(lp.ListenPorts[0])

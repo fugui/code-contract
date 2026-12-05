@@ -1,10 +1,48 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+
+	"code-contract/config"
 )
+
+func walkNonTestGoFiles(t *testing.T, root string, fn func(path string, fset *token.FileSet, file *ast.File, raw string)) {
+	t.Helper()
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		src, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		parsed, parseErr := parser.ParseFile(fset, path, src, 0)
+		if parseErr != nil {
+			return parseErr
+		}
+		fn(path, fset, parsed, string(src))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s failed: %v", root, err)
+	}
+}
 
 // T-M13-10: 数据面 Agent 物理防腐红线依赖核验
 // 断言 cmd/agent, pkg/crosrpc, pkg/agentproto, pkg/ebpf, pkg/replay 零 gorm、零 pgx、零 dynamicpb、零 internal/server 依赖
@@ -57,6 +95,181 @@ func TestAgentDependencies_NoGormNoDynamicPBNoServer(t *testing.T) {
 		}
 		if trimmed := strings.TrimSpace(string(out)); trimmed != "[]" && trimmed != "" {
 			t.Fatalf("FORBIDDEN CGO detected in pkg/transport: %s", trimmed)
+		}
+	})
+
+	t.Run("Agent_AllPackages_NoCGO_NoPlugin_NoSQL", func(t *testing.T) {
+		c := exec.Command("go", "list", "-f", "{{.ImportPath}} CgoFiles={{.CgoFiles}}", "./cmd/agent", "./internal/agent/...", "./pkg/...")
+		c.Dir = "../.."
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list CGO check failed: %v\n%s", err, string(out))
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if !strings.HasSuffix(line, "CgoFiles=[]") {
+				t.Fatalf("FORBIDDEN CGO file in agent package: %s", line)
+			}
+		}
+
+		depsCmd := exec.Command("go", "list", "-deps", "./cmd/agent", "./internal/agent/...", "./pkg/...")
+		depsCmd.Dir = "../.."
+		depsOut, err := depsCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list -deps agent packages failed: %v\n%s", err, string(depsOut))
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(depsOut)), "\n") {
+			pkg := strings.TrimSpace(line)
+			if pkg == "database/sql" || pkg == "plugin" {
+				t.Fatalf("FORBIDDEN stdlib dependency %q in agent packages", pkg)
+			}
+		}
+	})
+
+	t.Run("Agent_NoForbiddenSubprocessExec", func(t *testing.T) {
+		dirs := []string{
+			"../../cmd/agent",
+			"../../internal/agent",
+			"../../pkg/transport",
+			"../../pkg/rpcmon",
+			"../../pkg/csgdlink",
+			"../../pkg/csgmock",
+			"../../pkg/crosrpc",
+			"../../pkg/replay",
+		}
+		for _, dir := range dirs {
+			walkNonTestGoFiles(t, dir, func(path string, fset *token.FileSet, file *ast.File, raw string) {
+				for _, imp := range file.Imports {
+					if strings.Trim(imp.Path.Value, `"`) == "os/exec" {
+						t.Fatalf("FORBIDDEN os/exec import in agent/data-plane file %s", path)
+					}
+				}
+				ast.Inspect(file, func(n ast.Node) bool {
+					lit, ok := n.(*ast.BasicLit)
+					if ok && lit.Kind == token.STRING {
+						val := strings.Trim(lit.Value, `"`)
+						if val == "readelf" || val == "nm" {
+							t.Fatalf("FORBIDDEN external ELF tool reference %q in %s", val, path)
+						}
+					}
+					return true
+				})
+			})
+		}
+	})
+
+	t.Run("Server_NoEBPF_NoReplay", func(t *testing.T) {
+		c := exec.Command("go", "list", "-deps", "./handlers", "./internal/server/...")
+		c.Dir = "../.."
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list -deps server packages failed: %v\n%s", err, string(out))
+		}
+		forbiddenServerDeps := []string{
+			"code-contract/pkg/ebpf",
+			"github.com/cilium/ebpf",
+			"code-contract/pkg/replay",
+			"code-contract/internal/agent",
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			pkg := strings.TrimSpace(line)
+			for _, bad := range forbiddenServerDeps {
+				if pkg == bad || strings.HasPrefix(pkg, bad+"/") {
+					t.Fatalf("FORBIDDEN server dependency %q (matched %q)", pkg, bad)
+				}
+			}
+		}
+		walkNonTestGoFiles(t, "../../cmd/server", func(path string, _ *token.FileSet, file *ast.File, _ string) {
+			for _, imp := range file.Imports {
+				pkg := strings.Trim(imp.Path.Value, `"`)
+				for _, bad := range forbiddenServerDeps {
+					if pkg == bad || strings.HasPrefix(pkg, bad+"/") {
+						t.Fatalf("FORBIDDEN import %q in %s", pkg, path)
+					}
+				}
+			}
+		})
+	})
+
+	t.Run("RealCSG_NeverSendsBindAddrCommands", func(t *testing.T) {
+		targets := []string{
+			"../../pkg/csgdlink/client.go",
+			"../../pkg/csgdlink/observer.go",
+			"../../pkg/csgdlink/instance.go",
+		}
+		fset := token.NewFileSet()
+		for _, path := range targets {
+			parsed, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s failed: %v", path, err)
+			}
+			ast.Inspect(parsed, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok {
+					if id.Name == "SubTypeGetBindAddr" || id.Name == "SubTypeFreeBindAddr" {
+						t.Fatalf("FORBIDDEN bind-addr command %s referenced in %s", id.Name, path)
+					}
+				}
+				return true
+			})
+		}
+		walkNonTestGoFiles(t, "../../internal/agent", func(path string, _ *token.FileSet, file *ast.File, _ string) {
+			ast.Inspect(file, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok {
+					if id.Name == "SubTypeGetBindAddr" || id.Name == "SubTypeFreeBindAddr" {
+						t.Fatalf("FORBIDDEN bind-addr command %s referenced in %s", id.Name, path)
+					}
+				}
+				return true
+			})
+		})
+	})
+
+	t.Run("ModuleContract_CrossConfigAlignment", func(t *testing.T) {
+		if config.ModuleKey != "contract" {
+			t.Fatalf("config.ModuleKey = %q, want contract", config.ModuleKey)
+		}
+		if config.ServiceName != "Code-Contract" {
+			t.Fatalf("config.ServiceName = %q, want Code-Contract", config.ServiceName)
+		}
+		if config.AdminRole != "contract_admin" {
+			t.Fatalf("config.AdminRole = %q, want contract_admin", config.AdminRole)
+		}
+		if config.TablePrefix != "contract_" {
+			t.Fatalf("config.TablePrefix = %q, want contract_", config.TablePrefix)
+		}
+		if config.DefaultPort != ":8091" {
+			t.Fatalf("config.DefaultPort = %q, want :8091", config.DefaultPort)
+		}
+
+		makefileBytes, err := os.ReadFile("../../Makefile")
+		if err != nil {
+			t.Fatalf("read Makefile failed: %v", err)
+		}
+		makefile := string(makefileBytes)
+		if !regexp.MustCompile(`(?m)^BINARY\s*:=\s*code-contract-server\s*$`).MatchString(makefile) {
+			t.Fatalf("Makefile must define BINARY := code-contract-server")
+		}
+		if !regexp.MustCompile(`(?m)^AGENT_BINARY\s*:=\s*code-contract-agent\s*$`).MatchString(makefile) {
+			t.Fatalf("Makefile must define AGENT_BINARY := code-contract-agent")
+		}
+
+		viteBytes, err := os.ReadFile("../../frontend/vite.config.ts")
+		if err != nil {
+			t.Fatalf("read frontend/vite.config.ts failed: %v", err)
+		}
+		vite := string(viteBytes)
+		for _, want := range []string{
+			"name: 'contract'",
+			"'./App': './src/App.tsx'",
+			"'./menu': './src/menu.ts'",
+			"'/contract/'",
+			"port: 5181",
+		} {
+			if !strings.Contains(vite, want) {
+				t.Fatalf("frontend/vite.config.ts missing required contract %q", want)
+			}
 		}
 	})
 

@@ -13,7 +13,7 @@ import (
 	commonAudit "code-common/backend/audit"
 	commonModels "code-common/backend/models"
 	"code-contract/models"
-	"code-contract/pkg/ebpf"
+	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -216,7 +216,7 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 				"observed_pids":       datatypes.JSON(pidsJSON),
 				"last_observed_at":    &now,
 			}
-			if obsExePath := ebpf.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline); obsExePath != "" {
+			if obsExePath := agentproto.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline); obsExePath != "" {
 				procUpdates["observed_exe_path"] = obsExePath
 			}
 			if err := tx.Model(&models.Process{}).Where("id = ?", proc.ID).Updates(procUpdates).Error; err != nil {

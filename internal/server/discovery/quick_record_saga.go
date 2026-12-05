@@ -16,7 +16,6 @@ import (
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
-	"code-contract/pkg/ebpf"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -257,7 +256,7 @@ func ExecuteQuickRecordSaga(
 	rootPathByProcID := make(map[uint64]string, len(enrollRes.Enrolled))
 	for _, e := range enrollRes.Enrolled {
 		if lp, ok := liveByKey[e.ProcessKey]; ok {
-			if lpPath := ebpf.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline); lpPath != "" {
+			if lpPath := agentproto.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline); lpPath != "" {
 				rootPathByProcID[e.ProcessID] = lpPath
 			}
 		}
