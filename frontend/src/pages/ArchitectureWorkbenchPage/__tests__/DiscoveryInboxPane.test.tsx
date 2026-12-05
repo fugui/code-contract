@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
+import { ConfirmProvider, ToastProvider } from '@code/common';
 import type {
   ArchInboxResponseDTO,
   AttributionJobDTO,
@@ -24,11 +26,13 @@ import {
   buildClaimItems,
   defaultConsumerModuleId,
   mergeAttributionEvent,
+  parseInboxQueryParams,
   submitDependencyDecision,
   submitInboxClaim,
   submitInboxSplit,
   trackAttributionJob,
 } from '../inboxLogic';
+import { DiscoveryInboxPane } from '../DiscoveryInboxPane';
 import {
   AttributionProgressBar,
   InboxCountBadge,
@@ -361,5 +365,44 @@ describe('testDiscoveryInboxPane_ClaimSplitDecideAndProgress', () => {
     });
     expect(merged.status).toBe('DONE');
     expect(attributionPercent(merged)).toBe(100);
+  });
+
+  it('parses URL query params (kind, arch_process_id, search) and renders initial filter state', () => {
+    expect(
+      parseInboxQueryParams(
+        new URLSearchParams('tree=inbox&kind=UNCLAIMED&arch_process_id=11&search=%20OrderService%20')
+      )
+    ).toEqual({
+      kind: 'UNCLAIMED',
+      archProcessId: 11,
+      search: 'OrderService',
+    });
+
+    expect(
+      parseInboxQueryParams(new URLSearchParams('kind=INVALID&arch_process_id=-3'))
+    ).toEqual({
+      kind: 'ALL',
+      archProcessId: undefined,
+      search: '',
+    });
+
+    const html = renderToString(
+      <MemoryRouter
+        initialEntries={[
+          '/architecture?tree=inbox&kind=UNCLAIMED&arch_process_id=11&search=OrderService',
+        ]}
+      >
+        <ToastProvider>
+          <ConfirmProvider>
+            <DiscoveryInboxPane isAdmin modules={bizModules} />
+          </ConfirmProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    expect(html).toContain('data-testid="inbox-process-filter-chip"');
+    expect(html).toContain('进程 #11');
+    expect(html).toContain('data-testid="inbox-clear-process-filter"');
+    expect(html).toContain('value="OrderService"');
+    expect(html).toContain('data-testid="inbox-kind-UNCLAIMED"');
   });
 });

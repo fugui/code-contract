@@ -10,9 +10,9 @@ import type {
   InboxServiceItemDTO,
   Module,
 } from '../../types';
-import { attributionPercent } from './inboxLogic';
+import { attributionPercent, type InboxFilterKind } from './inboxLogic';
 
-export type InboxFilterKind = 'ALL' | InboxItemKind | 'DEP_SUGGESTION';
+export type { InboxFilterKind };
 
 export const InboxCountBadge: React.FC<{ count: number }> = ({ count }) => (
   <span className="code-inbox-badge" data-testid="inbox-unread-badge">

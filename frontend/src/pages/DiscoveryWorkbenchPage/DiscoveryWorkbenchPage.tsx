@@ -590,6 +590,9 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
               });
             }}
             onOpenSimulationPlan={(grp) => void handleOpenSimulationPlan(grp)}
+            agentId={liveData?.agent_id ?? selectedAgentId}
+            agentScope={liveData?.agent_scope ?? selectedAgent?.scope}
+            resolvePath={resolvePath}
           />
         </>
       ) : (

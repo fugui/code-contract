@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Search, Server, Globe } from 'lucide-react';
+import { Link, useInRouterContext } from 'react-router-dom';
+import { ArrowUpRight, ChevronDown, ChevronRight, Search, Server, Globe } from 'lucide-react';
 import { Pagination, useClientTable } from '@code/common';
 import type {
   DiscoveryProcessGroupDTO,
@@ -20,6 +21,53 @@ export interface DiscoveryProcessTreeTableProps {
   onToggleSelectKey?: (processKey: string) => void;
   onToggleSelectAll?: (keys: string[], checked: boolean) => void;
   onOpenSimulationPlan?: (group: DiscoveryProcessGroupDTO) => void;
+  agentId?: number | string;
+  agentScope?: 'SHARED' | 'PRIVATE' | string;
+  resolvePath?: (path: string) => string;
+}
+
+/** 构造跳往「架构收件箱」认领待认领服务的路由地址 */
+export function buildClaimInboxPath(archProcessId: number, serviceName?: string): string {
+  const params = new URLSearchParams({
+    tree: 'inbox',
+    kind: 'UNCLAIMED',
+    arch_process_id: String(archProcessId),
+  });
+  const trimmed = serviceName?.trim();
+  if (trimmed) {
+    params.set('search', trimmed);
+  }
+  return `/architecture?${params.toString()}`;
+}
+
+/** 构造跳往「Agent 与进程」为进程开启 ARMED 布防的路由地址 */
+export function buildAgentArmPath(
+  agentId: number | string,
+  agentScope?: string,
+  processId?: number
+): string {
+  const scope = agentScope === 'PRIVATE' ? 'PRIVATE' : 'SHARED';
+  const params = new URLSearchParams({
+    scope,
+    agent_id: String(agentId),
+  });
+  if (processId && processId > 0) {
+    params.set('process_id', String(processId));
+  }
+  return `/agents?${params.toString()}`;
+}
+
+function getUnclaimDisabledHint(group: DiscoveryProcessGroupDTO, agentScope?: string): string {
+  if (group.is_remote_ldc) {
+    return '跨板 LDC 远端节点仅供只读参考，请在所属环境纳管后认领';
+  }
+  if (group.enroll_status === 'UNENROLLED' || !group.arch_process_id) {
+    return '请先将该进程「纳管到物理蓝图」后，再前往架构收件箱认领';
+  }
+  if (agentScope !== 'SHARED') {
+    return '仅权威 SHARED 环境的已纳管进程进入架构收件箱认领';
+  }
+  return '暂不可直接跳转认领';
 }
 
 const ROLE_META: Record<ObservedProcessRole, { label: string; cls: string }> = {
@@ -96,8 +144,30 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
   onToggleSelectKey,
   onToggleSelectAll,
   onOpenSimulationPlan,
+  agentId,
+  agentScope,
+  resolvePath,
 }) => {
   const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>({});
+  const inRouter = useInRouterContext();
+  const resolve = resolvePath ?? ((p: string) => p);
+
+  const renderNavLink = (
+    to: string,
+    className: string,
+    title: string,
+    testId: string,
+    content: React.ReactNode
+  ) =>
+    inRouter ? (
+      <Link to={to} className={className} title={title} data-testid={testId}>
+        {content}
+      </Link>
+    ) : (
+      <a href={to} className={className} title={title} data-testid={testId}>
+        {content}
+      </a>
+    );
 
   const safeLocalProcesses = useMemo(() => localProcesses ?? [], [localProcesses]);
   const safeRemoteLdcProcesses = useMemo(() => remoteLdcProcesses ?? [], [remoteLdcProcesses]);
@@ -391,6 +461,19 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                     : pids.length === 1
                     ? `PID ${pids[0]}`
                     : 'PID -';
+                const canLinkClaim =
+                  !group.is_remote_ldc &&
+                  agentScope === 'SHARED' &&
+                  group.enroll_status !== 'UNENROLLED' &&
+                  Boolean(group.arch_process_id);
+                const claimDisabledHint = canLinkClaim
+                  ? ''
+                  : getUnclaimDisabledHint(group, agentScope);
+                const canLinkArm =
+                  !group.is_remote_ldc &&
+                  group.enroll_status === 'ENROLLED_DISARMED' &&
+                  agentId !== undefined &&
+                  agentId !== '';
 
                 return (
                   <React.Fragment key={group.process_key}>
@@ -456,6 +539,17 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                       <td>
                         {group.is_remote_ldc ? (
                           <span className="discovery-pill discovery-pill--neutral">远端只读</span>
+                        ) : canLinkArm ? (
+                          renderNavLink(
+                            resolve(buildAgentArmPath(agentId, agentScope, group.process_id)),
+                            `discovery-pill ${enrollInfo.cls} discovery-pill--link`,
+                            '前往「Agent 与进程」为该进程启用 ARMED 布防待命',
+                            `discovery-arm-link-${group.process_key}`,
+                            <>
+                              <span>{enrollInfo.label}</span>
+                              <ArrowUpRight size={11} />
+                            </>
+                          )
                         ) : (
                           <span className={`discovery-pill ${enrollInfo.cls}`}>
                             {enrollInfo.label}
@@ -491,8 +585,27 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                       <td>
                         <span className="discovery-mono">
                           {services.length}
-                          {group.unclaimed_service_count > 0 &&
-                            ` · ${group.unclaimed_service_count} 待认领`}
+                          {group.unclaimed_service_count > 0 && (
+                            <>
+                              {' · '}
+                              {canLinkClaim && group.arch_process_id ? (
+                                renderNavLink(
+                                  resolve(buildClaimInboxPath(group.arch_process_id)),
+                                  'discovery-inline-link',
+                                  '前往「架构收件箱」认领该进程的待认领服务',
+                                  `discovery-claim-link-${group.process_key}`,
+                                  <>
+                                    <span>{`${group.unclaimed_service_count} 待认领`}</span>
+                                    <ArrowUpRight size={12} />
+                                  </>
+                                )
+                              ) : (
+                                <span title={claimDisabledHint}>
+                                  {`${group.unclaimed_service_count} 待认领`}
+                                </span>
+                              )}
+                            </>
+                          )}
                         </span>
                       </td>
                       <td>
@@ -563,17 +676,34 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                                           </span>
                                         </td>
                                         <td>
-                                          <span
-                                            className={`discovery-pill ${
-                                              svc.claim_status === 'CLAIMED'
-                                                ? 'discovery-pill--success'
-                                                : 'discovery-pill--neutral'
-                                            }`}
-                                          >
-                                            {svc.claim_status === 'CLAIMED'
-                                              ? `已认领 (${svc.ssot_module_name || svc.ssot_module_code || '模块'})`
-                                              : '待认领'}
-                                          </span>
+                                          {svc.claim_status === 'CLAIMED' ? (
+                                            <span className="discovery-pill discovery-pill--success">
+                                              {`已认领 (${svc.ssot_module_name || svc.ssot_module_code || '模块'})`}
+                                            </span>
+                                          ) : canLinkClaim && group.arch_process_id ? (
+                                            renderNavLink(
+                                              resolve(
+                                                buildClaimInboxPath(
+                                                  group.arch_process_id,
+                                                  svc.service_name
+                                                )
+                                              ),
+                                              'discovery-pill discovery-pill--neutral discovery-pill--link',
+                                              '前往「架构收件箱」认领此服务',
+                                              `discovery-service-claim-link-${svc.service_name}`,
+                                              <>
+                                                <span>待认领</span>
+                                                <ArrowUpRight size={11} />
+                                              </>
+                                            )
+                                          ) : (
+                                            <span
+                                              className="discovery-pill discovery-pill--neutral"
+                                              title={claimDisabledHint}
+                                            >
+                                              待认领
+                                            </span>
+                                          )}
                                         </td>
                                         <td>
                                           {svc.is_multi_host ? (

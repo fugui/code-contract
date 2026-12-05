@@ -8,7 +8,45 @@ import type {
   DecideDependencySuggestionResp,
   DependencyDecision,
   DepSuggestionDTO,
+  InboxItemKind,
 } from '../../types';
+
+export type InboxFilterKind = 'ALL' | InboxItemKind | 'DEP_SUGGESTION';
+
+export interface ParsedInboxQueryParams {
+  kind: InboxFilterKind;
+  archProcessId?: number;
+  search: string;
+}
+
+const VALID_INBOX_KINDS = new Set<InboxFilterKind>([
+  'ALL',
+  'UNCLAIMED',
+  'MULTI_HOST',
+  'PLACEMENT_DRIFT',
+  'DEP_SUGGESTION',
+]);
+
+/** 解析架构收件箱 URL 查询参数（kind / arch_process_id / search） */
+export function parseInboxQueryParams(searchParams: URLSearchParams): ParsedInboxQueryParams {
+  const rawKind = searchParams.get('kind');
+  const kind: InboxFilterKind =
+    rawKind && VALID_INBOX_KINDS.has(rawKind as InboxFilterKind)
+      ? (rawKind as InboxFilterKind)
+      : 'ALL';
+
+  const rawProcId = searchParams.get('arch_process_id');
+  let archProcessId: number | undefined;
+  if (rawProcId) {
+    const parsed = Number(rawProcId.trim());
+    if (Number.isInteger(parsed) && parsed > 0) {
+      archProcessId = parsed;
+    }
+  }
+
+  const search = (searchParams.get('search') ?? '').trim();
+  return { kind, archProcessId, search };
+}
 
 export interface SplitFormRow {
   arch_process_id: number;

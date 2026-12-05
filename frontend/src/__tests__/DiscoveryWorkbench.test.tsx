@@ -406,4 +406,140 @@ describe('DiscoveryWorkbench Test Suite', () => {
   it('renders process-centric tree, pure client, remote LDC, live dep graph, snapshot diff drawer & deep-link', () => {
     testDiscoveryWorkbench_ProcessTree_PureClient_LDC_LiveGraph_AndSnapshotDiffDrawer();
   });
+
+  it('renders clickable claim and arm links for SHARED enrolled processes, and hints for PRIVATE/UNENROLLED', () => {
+    const user: CurrentUserProfile = {
+      id: 1,
+      username: 'alice',
+      name: 'Alice',
+      roles: ['developer'],
+      is_super_admin: false,
+      is_module_admin: false,
+      required_ad_role: 'contract_admin',
+    };
+    const sharedAgent: Agent = {
+      id: '88',
+      name: 'sit-shared-node',
+      endpoint: 'http://10.0.0.88:9091',
+      scope: 'SHARED',
+      status: 'ONLINE',
+      lease_type: '',
+    };
+    const privateAgent: Agent = {
+      ...sharedAgent,
+      id: '89',
+      name: 'alice-private-node',
+      scope: 'PRIVATE',
+    };
+
+    const enrolledLive: DiscoveryLiveRespDTO = {
+      agent_id: 88,
+      agent_name: 'sit-shared-node',
+      agent_scope: 'SHARED',
+      csg_addr: '127.0.0.1:31806',
+      csg_endpoints: [],
+      stale: false,
+      captured_at: '2026-12-05T08:37:00Z',
+      discovery_mode: 'CROSTCP_RPCMON',
+      ports: [],
+      summary: {
+        process_count: 1,
+        client_only_count: 0,
+        remote_ldc_count: 0,
+        total_services: 1,
+        total_subscriptions: 0,
+        tcp_count: 1,
+        mesh_count: 0,
+        matched_services: 0,
+        undeclared_services: 1,
+      },
+      processes: [
+        {
+          process_key: 'fp:backend-account',
+          proc_name: 'backend-account',
+          exe_name: 'backend-account',
+          cmdline: './bin/backend-account --addr=127.0.0.1:9002',
+          identity_fingerprint: 'fp-acc',
+          pids: [185787],
+          listen_ports: [9002],
+          observed_role: 'SERVER',
+          observed_transports: ['TCP'],
+          enroll_status: 'ENROLLED_DISARMED',
+          identity_match: 'MATCHED',
+          arch_process_id: 301,
+          arch_process_code: 'backend-account',
+          arch_process_name: '账户服务',
+          process_id: 401,
+          is_remote_ldc: false,
+          claimed_service_count: 0,
+          unclaimed_service_count: 1,
+          services: [
+            {
+              service_name: 'AccountSvc',
+              raw_service_name: 'AccountSvc',
+              endpoints: ['tcp://127.0.0.1:9002'],
+              transport: 'TCP',
+              server_pids: [185787],
+              instance_count: 1,
+              is_multi_host: false,
+              subscriber_count: 0,
+              proto_match_status: 'UNMATCHED',
+              claim_status: 'UNCLAIMED',
+            },
+          ],
+          subscriptions: [],
+        },
+      ],
+      remote_ldc_processes: [],
+    };
+
+    const renderPage = (agent: Agent, resp: DiscoveryLiveRespDTO) =>
+      renderToString(
+        <MemoryRouter>
+          <ModuleUserProvider
+            value={{
+              user,
+              loadingUser: false,
+              isEmbedded: false,
+              reloadUser: async () => {},
+            }}
+          >
+            <ToastProvider>
+              <ConfirmProvider>
+                <DiscoveryWorkbenchPage
+                  initialAgents={[agent]}
+                  initialLiveData={resp}
+                  initialViewMode="tree"
+                  initialScopeTab="local"
+                  initialSearch="AccountSvc"
+                />
+              </ConfirmProvider>
+            </ToastProvider>
+          </ModuleUserProvider>
+        </MemoryRouter>
+      );
+
+    const sharedHtml = renderPage(sharedAgent, enrolledLive);
+    expect(sharedHtml).toContain('data-testid="discovery-claim-link-fp:backend-account"');
+    expect(sharedHtml).toContain(
+      'href="/architecture?tree=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=301"'
+    );
+    expect(sharedHtml).toContain('data-testid="discovery-service-claim-link-AccountSvc"');
+    expect(sharedHtml).toContain(
+      'href="/architecture?tree=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=301&amp;search=AccountSvc"'
+    );
+    expect(sharedHtml).toContain('data-testid="discovery-arm-link-fp:backend-account"');
+    expect(sharedHtml).toContain('href="/agents?scope=SHARED&amp;agent_id=88&amp;process_id=401"');
+
+    const privateHtml = renderPage(privateAgent, {
+      ...enrolledLive,
+      agent_id: 89,
+      agent_name: 'alice-private-node',
+      agent_scope: 'PRIVATE',
+    });
+    expect(privateHtml).not.toContain('data-testid="discovery-claim-link-fp:backend-account"');
+    expect(privateHtml).not.toContain('data-testid="discovery-service-claim-link-AccountSvc"');
+    expect(privateHtml).toContain('仅权威 SHARED 环境的已纳管进程进入架构收件箱认领');
+    expect(privateHtml).toContain('href="/agents?scope=PRIVATE&amp;agent_id=89&amp;process_id=401"');
+  });
 });

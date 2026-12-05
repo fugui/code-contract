@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckSquare, RefreshCw } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { CheckSquare, RefreshCw, X } from 'lucide-react';
 import { Modal, Pagination, useConfirm, usePaginationState } from '@code/common';
 import * as archApi from '../../api/arch';
 import { subscribeServerEvents } from '../../api/sse';
@@ -23,6 +24,7 @@ import {
 import {
   defaultConsumerModuleId,
   mergeAttributionEvent,
+  parseInboxQueryParams,
   SplitFormRow,
   submitDependencyDecision,
   submitInboxClaim,
@@ -46,13 +48,23 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
 }) => {
   const toast = useToast();
   const confirmDialog = useConfirm();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { page, pageSize, setPage, setPageSize, resetPage } = usePaginationState({
     defaultPageSize: 25,
   });
 
-  const [kindFilter, setKindFilter] = useState<InboxFilterKind>('ALL');
-  const [searchInput, setSearchInput] = useState('');
-  const [searchTerm, setSearchTerm] = useState('');
+  const [kindFilter, setKindFilter] = useState<InboxFilterKind>(
+    () => parseInboxQueryParams(searchParams).kind
+  );
+  const [archProcessIdFilter, setArchProcessIdFilter] = useState<number | undefined>(
+    () => parseInboxQueryParams(searchParams).archProcessId
+  );
+  const [searchInput, setSearchInput] = useState<string>(
+    () => parseInboxQueryParams(searchParams).search
+  );
+  const [searchTerm, setSearchTerm] = useState<string>(
+    () => parseInboxQueryParams(searchParams).search
+  );
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<ArchInboxResponseDTO>({
@@ -95,11 +107,69 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     [modules]
   );
 
+  const syncInboxUrlParams = useCallback(
+    (patch: {
+      kind?: InboxFilterKind;
+      archProcessId?: number | null;
+      search?: string | null;
+    }) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          let changed = false;
+
+          const apply = (key: string, val: string | null) => {
+            const existing = next.get(key);
+            if (val === null || val === '') {
+              if (existing !== null) {
+                next.delete(key);
+                changed = true;
+              }
+            } else if (existing !== val) {
+              next.set(key, val);
+              changed = true;
+            }
+          };
+
+          if (patch.kind !== undefined) {
+            apply('kind', patch.kind === 'ALL' ? null : patch.kind);
+          }
+          if (patch.archProcessId !== undefined) {
+            apply(
+              'arch_process_id',
+              patch.archProcessId && patch.archProcessId > 0
+                ? String(patch.archProcessId)
+                : null
+            );
+          }
+          if (patch.search !== undefined) {
+            apply('search', patch.search ? patch.search.trim() : null);
+          }
+
+          return changed ? next : prev;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
+  useEffect(() => {
+    const parsed = parseInboxQueryParams(searchParams);
+    setKindFilter((prev) => (prev === parsed.kind ? prev : parsed.kind));
+    setArchProcessIdFilter((prev) =>
+      prev === parsed.archProcessId ? prev : parsed.archProcessId
+    );
+    setSearchInput((prev) => (prev === parsed.search ? prev : parsed.search));
+    setSearchTerm((prev) => (prev === parsed.search ? prev : parsed.search));
+  }, [searchParams]);
+
   const loadInbox = useCallback(async () => {
     setLoading(true);
     try {
       const res = await archApi.getArchInbox({
         kind: kindFilter === 'ALL' ? undefined : kindFilter,
+        arch_process_id: archProcessIdFilter,
         search: searchTerm || undefined,
         page,
         page_size: pageSize,
@@ -121,7 +191,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [kindFilter, onPendingCountChange, page, pageSize, searchTerm, toast]);
+  }, [archProcessIdFilter, kindFilter, onPendingCountChange, page, pageSize, searchTerm, toast]);
 
   useEffect(() => {
     void loadInbox();
@@ -274,6 +344,14 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     }
   };
 
+  const activeProcessGroup = useMemo(
+    () =>
+      archProcessIdFilter !== undefined
+        ? data.process_groups.find((g) => g.arch_process_id === archProcessIdFilter)
+        : undefined,
+    [archProcessIdFilter, data.process_groups]
+  );
+
   return (
     <div className="code-inbox-pane" data-testid="discovery-inbox-pane">
       <div className="code-inbox-toolbar">
@@ -282,6 +360,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
           activeKind={kindFilter}
           onChange={(k) => {
             setKindFilter(k);
+            syncInboxUrlParams({ kind: k });
             resetPage();
           }}
         />
@@ -295,7 +374,9 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
             onChange={(e) => setSearchInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
-                setSearchTerm(searchInput.trim());
+                const nextSearch = searchInput.trim();
+                setSearchTerm(nextSearch);
+                syncInboxUrlParams({ search: nextSearch || null });
                 resetPage();
               }
             }}
@@ -306,8 +387,14 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
             className="btn btn-secondary btn-sm"
             disabled={loading}
             onClick={() => {
-              setSearchTerm(searchInput.trim());
-              void loadInbox();
+              const nextSearch = searchInput.trim();
+              setSearchTerm(nextSearch);
+              syncInboxUrlParams({ search: nextSearch || null });
+              if (nextSearch !== searchTerm) {
+                resetPage();
+              } else {
+                void loadInbox();
+              }
             }}
             data-testid="inbox-refresh-btn"
           >
@@ -326,6 +413,32 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
           </button>
         </div>
       </div>
+
+      {archProcessIdFilter !== undefined && (
+        <div className="code-inbox-active-filter" data-testid="inbox-process-filter-chip">
+          <span className="code-inbox-active-filter__label">
+            已按物理进程筛选：
+            <strong>
+              {activeProcessGroup
+                ? `${activeProcessGroup.arch_process_name || activeProcessGroup.arch_process_code} (${activeProcessGroup.arch_process_code})`
+                : `进程 #${archProcessIdFilter}`}
+            </strong>
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            data-testid="inbox-clear-process-filter"
+            onClick={() => {
+              setArchProcessIdFilter(undefined);
+              syncInboxUrlParams({ archProcessId: null });
+              resetPage();
+            }}
+          >
+            <X size={12} />
+            <span>清除进程筛选</span>
+          </button>
+        </div>
+      )}
 
       {activeJob && <AttributionProgressBar job={activeJob} onCancel={(id) => void handleCancelJob(id)} />}
 
