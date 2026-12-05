@@ -1,11 +1,13 @@
 package topology
 
 import (
+	"context"
 	"sort"
 	"strings"
 
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"gorm.io/gorm"
 )
 
 // ProtoMatchResult 描述统一四级 .pb 契约撮合的单次判定结果
@@ -201,4 +203,67 @@ func matchFingerprintProtoService(recOps map[string]bool, protoOpSets map[string
 		return hits[0]
 	}
 	return ""
+}
+
+// ExpandProtoToRuntimeServiceNames 将输入的 .pb 全限定契约名或服务名展开为关联的运行期实例服务名集合 (ADR-34 G-16/G-17)
+func ExpandProtoToRuntimeServiceNames(ctx context.Context, db *gorm.DB, rawName string) ([]string, error) {
+	trimmed := strings.TrimSpace(rawName)
+	if trimmed == "" {
+		return nil, nil
+	}
+
+	nameSet := map[string]struct{}{
+		trimmed: {},
+	}
+	baseKeys := []string{trimmed}
+	if norm := StripCSGPIDSuffix(trimmed); norm != "" && norm != trimmed {
+		nameSet[norm] = struct{}{}
+		baseKeys = append(baseKeys, norm)
+	}
+	if db == nil {
+		out := make([]string, 0, len(nameSet))
+		for k := range nameSet {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+
+	var contractIDs []uint64
+	if err := db.WithContext(ctx).
+		Model(&models.ServiceContract{}).
+		Where("service_name IN ?", baseKeys).
+		Pluck("id", &contractIDs).Error; err != nil {
+		return nil, err
+	}
+
+	q := db.WithContext(ctx).Model(&models.ModuleService{})
+	if len(contractIDs) > 0 {
+		q = q.Where("proto_service_name IN ? OR service_name IN ? OR contract_id IN ?", baseKeys, baseKeys, contractIDs)
+	} else {
+		q = q.Where("proto_service_name IN ? OR service_name IN ?", baseKeys, baseKeys)
+	}
+
+	var svcs []models.ModuleService
+	if err := q.Select("service_name, proto_service_name").Find(&svcs).Error; err != nil {
+		return nil, err
+	}
+	for _, s := range svcs {
+		if n := strings.TrimSpace(s.ServiceName); n != "" {
+			nameSet[n] = struct{}{}
+			if stripped := StripCSGPIDSuffix(n); stripped != "" {
+				nameSet[stripped] = struct{}{}
+			}
+		}
+		if p := strings.TrimSpace(s.ProtoServiceName); p != "" {
+			nameSet[p] = struct{}{}
+		}
+	}
+
+	out := make([]string, 0, len(nameSet))
+	for k := range nameSet {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out, nil
 }

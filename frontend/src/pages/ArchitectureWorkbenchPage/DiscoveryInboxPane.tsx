@@ -9,23 +9,28 @@ import type {
   ArchInboxResponseDTO,
   AttributionJobDTO,
   AttributionJobEventDTO,
+  ContractInstanceGroupDTO,
   DependencyDecision,
+  DependencyDecisionScope,
   DepSuggestionDTO,
   InboxServiceItemDTO,
   Module,
 } from '../../types';
 import {
   AttributionProgressBar,
+  InboxContractInstanceGroupList,
   InboxDepSuggestionCard,
   InboxFilterKind,
   InboxProcessGroupList,
   InboxSummaryBar,
 } from './DiscoveryInboxParts';
 import {
+  ClaimMultiInstanceFormRow,
   defaultConsumerModuleId,
   mergeAttributionEvent,
   parseInboxQueryParams,
   SplitFormRow,
+  submitClaimMultiInstance,
   submitDependencyDecision,
   submitInboxClaim,
   submitInboxSplit,
@@ -73,10 +78,12 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
       multi_host_count: 0,
       placement_drift_count: 0,
       dep_suggestion_count: 0,
+      multi_instance_count: 0,
       total_pending: 0,
     },
     process_groups: [],
     dep_suggestions: [],
+    contract_instance_groups: [],
     total: 0,
     page: 1,
     page_size: 25,
@@ -86,13 +93,20 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [claimTargets, setClaimTargets] = useState<Record<number, string>>({});
 
-  // 依赖建议消费方模块下拉状态: key = `${service_id}-${consumer_arch_process_id}`
+  // 依赖建议消费方模块与裁决范围下拉状态: key = `${service_id}-${consumer_arch_process_id}`
   const [depConsumerTargets, setDepConsumerTargets] = useState<Record<string, number | undefined>>({});
+  const [depScopes, setDepScopes] = useState<Record<string, DependencyDecisionScope>>({});
 
   // 多宿主拆分 Modal 状态
   const [splitTarget, setSplitTarget] = useState<InboxServiceItemDTO | null>(null);
   const [splitDefinerId, setSplitDefinerId] = useState<string>('');
   const [splitRows, setSplitRows] = useState<SplitFormRow[]>([]);
+
+  // 同 .pb 契约多实例批量归并 Modal 状态
+  const [claimMultiTarget, setClaimMultiTarget] = useState<ContractInstanceGroupDTO | null>(null);
+  const [claimMultiDefinerId, setClaimMultiDefinerId] = useState<string>('');
+  const [claimMultiConvertDispatch, setClaimMultiConvertDispatch] = useState<boolean>(true);
+  const [claimMultiRows, setClaimMultiRows] = useState<ClaimMultiInstanceFormRow[]>([]);
 
   // 后台归因回补进度
   const [activeJob, setActiveJob] = useState<AttributionJobDTO | null>(null);
@@ -317,11 +331,59 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     }
   };
 
-  const handleDecideDep = async (sug: DepSuggestionDTO, decision: DependencyDecision) => {
-    const key = `${sug.service_id}-${sug.consumer_arch_process_id}`;
+  const handleOpenClaimMulti = (group: ContractInstanceGroupDTO) => {
+    const defaultDefiner = group.existing_definer_module_id
+      ? String(group.existing_definer_module_id)
+      : contractLibModules[0]
+      ? String(contractLibModules[0].id)
+      : '';
+    const unbound = group.instances.filter((inst) => !inst.contract_id);
+    setClaimMultiTarget(group);
+    setClaimMultiDefinerId(defaultDefiner);
+    setClaimMultiConvertDispatch(true);
+    setClaimMultiRows(
+      unbound.map((inst) => ({
+        service_id: inst.service_id,
+        service_name: inst.service_name,
+        arch_process_ids: inst.arch_process_ids,
+        module_id: inst.module_id ? String(inst.module_id) : '',
+        impl_key: inst.suggested_impl_key || inst.instance_name || '',
+      }))
+    );
+  };
+
+  const handleConfirmClaimMulti = async () => {
+    if (!claimMultiTarget) return;
     setBusy(true);
     try {
-      await submitDependencyDecision(sug, decision, depConsumerTargets[key]);
+      const res = await submitClaimMultiInstance({
+        protoServiceName: claimMultiTarget.proto_service_name,
+        definerModuleId: claimMultiDefinerId,
+        convertDependentsToDispatch: claimMultiConvertDispatch,
+        rows: claimMultiRows,
+      });
+      toast.success(
+        `已归并 ${res.bound_services.length} 个实例到契约 ${claimMultiTarget.proto_service_name}`
+      );
+      setClaimMultiTarget(null);
+      startTrackingJob(res.attribution_job_id);
+      await loadInbox();
+      onGovernanceChanged?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '多实例契约归并失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecideDep = async (sug: DepSuggestionDTO, decision: DependencyDecision) => {
+    const key = `${sug.service_id}-${sug.consumer_arch_process_id}`;
+    const scope: DependencyDecisionScope | undefined = sug.contract_id
+      ? depScopes[key] ?? 'DISPATCH'
+      : undefined;
+    setBusy(true);
+    try {
+      await submitDependencyDecision(sug, decision, depConsumerTargets[key], undefined, scope);
       toast.success(`已提交依赖裁决: ${decision}`);
       await loadInbox();
       onGovernanceChanged?.();
@@ -462,6 +524,17 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
         />
       )}
 
+      {(kindFilter === 'ALL' || kindFilter === 'MULTI_INSTANCE_CONTRACT') &&
+        ((data.contract_instance_groups ?? []).length > 0 ||
+          kindFilter === 'MULTI_INSTANCE_CONTRACT') && (
+          <InboxContractInstanceGroupList
+            groups={data.contract_instance_groups ?? []}
+            isAdmin={isAdmin}
+            busy={busy}
+            onOpenClaimMulti={handleOpenClaimMulti}
+          />
+        )}
+
       {(kindFilter === 'ALL' || kindFilter === 'DEP_SUGGESTION') &&
         data.dep_suggestions.length > 0 && (
           <section className="code-inbox-dep-section" data-testid="inbox-dep-suggestions">
@@ -475,10 +548,14 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
                   key={key}
                   suggestion={sug}
                   selectedModuleId={depConsumerTargets[key]}
+                  decisionScope={sug.contract_id ? depScopes[key] ?? 'DISPATCH' : 'INSTANCE'}
                   isAdmin={isAdmin}
                   busy={busy}
                   onSelectModule={(modId) =>
                     setDepConsumerTargets((prev) => ({ ...prev, [key]: modId }))
+                  }
+                  onChangeScope={(sc) =>
+                    setDepScopes((prev) => ({ ...prev, [key]: sc }))
                   }
                   onDecide={(dec) => void handleDecideDep(sug, dec)}
                 />
@@ -585,6 +662,111 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
               />
             </div>
           ))}
+        </div>
+      </Modal>
+
+      <Modal
+        open={claimMultiTarget !== null}
+        onClose={() => setClaimMultiTarget(null)}
+        title={`多实例契约归并认领 — ${claimMultiTarget?.proto_service_name ?? ''}`}
+        width="lg"
+        footer={
+          <div className="code-inbox-modal-footer">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setClaimMultiTarget(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => void handleConfirmClaimMulti()}
+              data-testid="inbox-claim-multi-confirm-btn"
+            >
+              确认归并认领
+            </button>
+          </div>
+        }
+      >
+        <div className="code-inbox-split-form">
+          <div>
+            <label className="code-form-label">契约定义接口库 (CONTRACT_LIB)</label>
+            <select
+              className="code-input"
+              value={claimMultiDefinerId}
+              disabled={Boolean(claimMultiTarget?.existing_definer_module_id)}
+              onChange={(e) => setClaimMultiDefinerId(e.target.value)}
+              data-testid="inbox-claim-multi-definer-select"
+            >
+              <option value="">请选择接口库模块...</option>
+              {contractLibModules.map((m) => (
+                <option key={String(m.id)} value={String(m.id)}>
+                  {m.name} ({m.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.85rem' }}>
+            <input
+              type="checkbox"
+              checked={claimMultiConvertDispatch}
+              onChange={(e) => setClaimMultiConvertDispatch(e.target.checked)}
+              data-testid="inbox-claim-multi-convert-dispatch"
+            />
+            <span>同步将历史实例直连依赖去重升级为契约分发依赖 (DISPATCH)</span>
+          </label>
+
+          {claimMultiRows.map((row, idx) => {
+            const candidateMods = bizModules.filter(
+              (m) =>
+                row.arch_process_ids.length === 0 ||
+                !m.arch_process_id ||
+                row.arch_process_ids.includes(Number(m.arch_process_id))
+            );
+            const modOptions = candidateMods.length > 0 ? candidateMods : bizModules;
+            return (
+              <div key={row.service_id} className="code-inbox-split-row">
+                <span className="code-inbox-code" title={row.service_name}>
+                  {row.service_name}
+                </span>
+                <select
+                  className="code-input"
+                  value={row.module_id}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setClaimMultiRows((prev) =>
+                      prev.map((r, i) => (i === idx ? { ...r, module_id: val } : r))
+                    );
+                  }}
+                  data-testid={`inbox-claim-multi-mod-${row.service_id}`}
+                >
+                  <option value="">选择承载业务模块...</option>
+                  {modOptions.map((m) => (
+                    <option key={String(m.id)} value={String(m.id)}>
+                      {m.name} ({m.code})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  className="code-input"
+                  placeholder="impl_key"
+                  value={row.impl_key}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setClaimMultiRows((prev) =>
+                      prev.map((r, i) => (i === idx ? { ...r, impl_key: val } : r))
+                    );
+                  }}
+                  data-testid={`inbox-claim-multi-key-${row.service_id}`}
+                />
+              </div>
+            );
+          })}
         </div>
       </Modal>
     </div>

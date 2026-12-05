@@ -454,3 +454,236 @@ func TestClaimServices_InboxGroupsUnclaimedMultiHostDrift_OnlySharedAuthority(t 
 		t.Fatalf("分页不符: %+v err=%v", page2, err)
 	}
 }
+
+func TestBuildArchInbox_ContractInstanceGroups_AndPrivateIsolation(t *testing.T) {
+	e := newInboxEnv(t)
+	ctx := context.Background()
+
+	mkProtoSvc := func(name, protoName string, procID uint64) models.ModuleService {
+		svc := models.ModuleService{
+			ServiceName:      name,
+			ProtoServiceName: protoName,
+			Source:           models.ServiceSourceCSGDiscovered,
+			DiffIgnorePaths:  []byte("[]"),
+		}
+		mustCreate(t, e.db, &svc)
+		e.place(t, svc.ID, procID, models.PlacementStatusActive)
+		return svc
+	}
+
+	s1 := mkProtoSvc("demo.account.AccountService-LocalAccountService", "demo.account.AccountService", e.proc1.ID)
+	s2 := mkProtoSvc("demo.account.AccountService-RemoteAccountService", "demo.account.AccountService", e.proc2.ID)
+	// 仅私有环境放置的同契约多实例不得出现在收件箱聚合卡片中
+	_ = mkProtoSvc("demo.priv.SecretService-A", "demo.priv.SecretService", e.procPriv.ID)
+	_ = mkProtoSvc("demo.priv.SecretService-B", "demo.priv.SecretService", e.procPriv.ID)
+
+	resp, err := BuildArchInbox(ctx, e.db, InboxQuery{Page: 1, PageSize: 25})
+	if err != nil {
+		t.Fatalf("BuildArchInbox 失败: %v", err)
+	}
+	if resp.Summary.MultiInstanceCount != 1 {
+		t.Fatalf("MultiInstanceCount 期望 1，实际 %d", resp.Summary.MultiInstanceCount)
+	}
+	expectedTotal := resp.Summary.UnclaimedCount + resp.Summary.MultiHostCount + resp.Summary.PlacementDriftCount + resp.Summary.DepSuggestionCount + resp.Summary.MultiInstanceCount
+	if resp.Summary.TotalPending != expectedTotal {
+		t.Fatalf("TotalPending 期望包含 MultiInstanceCount (%d)，实际 %d", expectedTotal, resp.Summary.TotalPending)
+	}
+	if len(resp.ContractInstanceGroups) != 1 {
+		t.Fatalf("ContractInstanceGroups 期望 1，实际 %+v", resp.ContractInstanceGroups)
+	}
+	cg := resp.ContractInstanceGroups[0]
+	if cg.ProtoServiceName != "demo.account.AccountService" || cg.UnboundCount != 2 || len(cg.Instances) != 2 {
+		t.Fatalf("聚合卡片不符: %+v", cg)
+	}
+	if cg.Instances[0].ServiceID != s1.ID || cg.Instances[0].InstanceName != "LocalAccountService" || cg.Instances[0].SuggestedImplKey != "LocalAccountService" {
+		t.Fatalf("实例 0 拆解不符: %+v", cg.Instances[0])
+	}
+	if cg.Instances[1].ServiceID != s2.ID || cg.Instances[1].InstanceName != "RemoteAccountService" {
+		t.Fatalf("实例 1 拆解不符: %+v", cg.Instances[1])
+	}
+
+	// 验证 InboxServiceItemDTO 也携带结构化分层字段
+	foundLayered := false
+	for _, g := range resp.ProcessGroups {
+		for _, it := range g.Items {
+			if it.ServiceID == s1.ID {
+				foundLayered = true
+				if it.BaseServiceName != "demo.account.AccountService" || it.InstanceName != "LocalAccountService" || it.IsDefaultInstance {
+					t.Fatalf("InboxServiceItemDTO 分层字段不符: %+v", it)
+				}
+			}
+		}
+	}
+	if !foundLayered {
+		t.Fatalf("未在 ProcessGroups 中找到 s1")
+	}
+
+	// 按 Kind 与 Search 过滤
+	filtered, err := BuildArchInbox(ctx, e.db, InboxQuery{Kind: InboxKindMultiInstanceContract, Search: "remote", Page: 1, PageSize: 25})
+	if err != nil || len(filtered.ContractInstanceGroups) != 1 {
+		t.Fatalf("MULTI_INSTANCE_CONTRACT + search 过滤失败: err=%v groups=%+v", err, filtered.ContractInstanceGroups)
+	}
+	miss, err := BuildArchInbox(ctx, e.db, InboxQuery{Kind: InboxKindMultiInstanceContract, ArchProcessID: 999999, Page: 1, PageSize: 25})
+	if err != nil || len(miss.ContractInstanceGroups) != 0 {
+		t.Fatalf("arch_process_id 不匹配时应为空: err=%v groups=%+v", err, miss.ContractInstanceGroups)
+	}
+}
+
+func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
+	e := newInboxEnv(t)
+	ctx := context.Background()
+	admin := e.op(e.adminUser, true)
+	nonAdmin := e.op(e.modOwner, false)
+
+	mkProtoSvc := func(name, protoName string, procID uint64) models.ModuleService {
+		svc := models.ModuleService{
+			ServiceName:      name,
+			ProtoServiceName: protoName,
+			Source:           models.ServiceSourceCSGDiscovered,
+			DiffIgnorePaths:  []byte("[]"),
+		}
+		mustCreate(t, e.db, &svc)
+		e.place(t, svc.ID, procID, models.PlacementStatusActive)
+		return svc
+	}
+
+	// s1 在 ap1（未来由 modA 认领），s2 在 ap2（modC 已绑 ap2）
+	s1 := mkProtoSvc("demo.pay.PayService-WeChat", "demo.pay.PayService", e.proc1.ID)
+	s2 := mkProtoSvc("demo.pay.PayService-Alipay", "demo.pay.PayService", e.proc2.ID)
+	// 模拟消费方模块 consumerMod 已绑定到单独物理进程 apExtra，避免自依赖/层冲突，且预先存在对 s1、s2 的两条直连依赖（用于验证转 DISPATCH 去重）
+	apExtra := models.ArchProcess{GroupID: e.pgrp.ID, Code: "ap-m32-extra", Name: "消费进程"}
+	mustCreate(t, e.db, &apExtra)
+	consumerMod := models.Module{SubsystemID: e.sub.ID, GroupID: e.fg.ID, ArchProcessID: &apExtra.ID, ModuleKind: models.ModuleKindBusiness, Code: "mod-cons-mi", Name: "多实例消费模块"}
+	mustCreate(t, e.db, &consumerMod)
+	mustCreate(t, e.db, &models.ModuleDependency{ConsumerModuleID: consumerMod.ID, ServiceID: &s1.ID, ProviderModuleID: models.Uint64Ptr(e.modA.ID)})
+	mustCreate(t, e.db, &models.ModuleDependency{ConsumerModuleID: consumerMod.ID, ServiceID: &s2.ID, ProviderModuleID: models.Uint64Ptr(e.modC.ID)})
+
+	// 1. 非管理员 -> 403 ErrClaimForbidden
+	if _, err := ClaimMultiInstance(ctx, e.db, nonAdmin, ClaimMultiInstanceInput{
+		ProtoServiceName: "demo.pay.PayService",
+		DefinerModuleID:  e.libMod.ID,
+		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: e.modA.ID, ImplKey: "wechat"}},
+	}); !errors.Is(err, ErrClaimForbidden) {
+		t.Fatalf("非管理员期望 ErrClaimForbidden，实际: %v", err)
+	}
+
+	// 2. Definer 非 CONTRACT_LIB -> ErrDefinerNotContractLib
+	if _, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
+		ProtoServiceName: "demo.pay.PayService",
+		DefinerModuleID:  e.modB.ID,
+		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: e.modA.ID, ImplKey: "wechat"}},
+	}); !errors.Is(err, ErrDefinerNotContractLib) {
+		t.Fatalf("非 LIB 定义方期望 ErrDefinerNotContractLib，实际: %v", err)
+	}
+
+	// 3. impl_key 重复 -> ErrDuplicateImplKey
+	if _, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
+		ProtoServiceName: "demo.pay.PayService",
+		DefinerModuleID:  e.libMod.ID,
+		Items: []ClaimMultiInstanceItem{
+			{ServiceID: s1.ID, ModuleID: e.modA.ID, ImplKey: "same"},
+			{ServiceID: s2.ID, ModuleID: e.modC.ID, ImplKey: "same"},
+		},
+	}); !errors.Is(err, ErrDuplicateImplKey) {
+		t.Fatalf("重复 impl_key 期望 ErrDuplicateImplKey，实际: %v", err)
+	}
+
+	// 4. I4 进程不一致（s1 在 ap1，尝试认领到绑 ap2 的 modC）-> ClaimPlacementMismatchError
+	if _, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
+		ProtoServiceName: "demo.pay.PayService",
+		DefinerModuleID:  e.libMod.ID,
+		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: e.modC.ID, ImplKey: "wechat"}},
+	}); err == nil {
+		t.Fatalf("I4 错配期望错误")
+	} else {
+		var mismatch *ClaimPlacementMismatchError
+		if !errors.As(err, &mismatch) || mismatch.Code != "CLAIM_PLACEMENT_MISMATCH" {
+			t.Fatalf("期望 ClaimPlacementMismatchError，实际: %T %v", err, err)
+		}
+	}
+
+	// 5. 正常原位归并认领 + 历史直连依赖去重升级为 DISPATCH
+	res, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
+		ProtoServiceName:            "demo.pay.PayService",
+		DefinerModuleID:             e.libMod.ID,
+		ConvertDependentsToDispatch: true,
+		Items: []ClaimMultiInstanceItem{
+			{ServiceID: s1.ID, ModuleID: e.modA.ID, ImplKey: "wechat"},
+			{ServiceID: s2.ID, ModuleID: e.modC.ID, ImplKey: "alipay"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ClaimMultiInstance 失败: %v", err)
+	}
+	if res.Contract == nil || res.Contract.ServiceName != "demo.pay.PayService" || len(res.BoundServices) != 2 {
+		t.Fatalf("返回结果不符: %+v", res)
+	}
+	if res.ConvertedDispatchDepCount != 1 {
+		t.Fatalf("两条旧直连依赖应合并为 1 条 DISPATCH（ConvertedDispatchDepCount=1），实际: %d", res.ConvertedDispatchDepCount)
+	}
+	if res.AttributionJobID == nil || *res.AttributionJobID == 0 {
+		t.Fatalf("应入队异步重归因任务")
+	}
+
+	// 原有 service_id 必须原位保留且 is_custom_service_name=true
+	var dbS1, dbS2 models.ModuleService
+	_ = e.db.First(&dbS1, s1.ID).Error
+	_ = e.db.First(&dbS2, s2.ID).Error
+	if dbS1.ID != s1.ID || dbS1.ContractID == nil || *dbS1.ContractID != res.Contract.ID || dbS1.ImplKey != "wechat" || !dbS1.IsCustomServiceName {
+		t.Fatalf("s1 原位绑定字段异常: %+v", dbS1)
+	}
+	if dbS2.ID != s2.ID || dbS2.ContractID == nil || *dbS2.ContractID != res.Contract.ID || dbS2.ImplKey != "alipay" || !dbS2.IsCustomServiceName {
+		t.Fatalf("s2 原位绑定字段异常: %+v", dbS2)
+	}
+	// consumerMod 应只剩 1 条 DISPATCH 依赖
+	var deps []models.ModuleDependency
+	_ = e.db.Where("consumer_module_id = ?", consumerMod.ID).Find(&deps).Error
+	if len(deps) != 1 || deps[0].ContractID == nil || *deps[0].ContractID != res.Contract.ID || deps[0].ServiceID != nil {
+		t.Fatalf("消费方依赖应升级为单条 DISPATCH: %+v", deps)
+	}
+
+	// 6. 第 3 个新实例上线时，收件箱仍因存在未绑定实例+已存在契约而出现聚合卡片，且可增量归并
+	s3 := mkProtoSvc("demo.pay.PayService-UnionPay", "demo.pay.PayService", e.proc1.ID)
+	inboxAfter, err := BuildArchInbox(ctx, e.db, InboxQuery{Kind: InboxKindMultiInstanceContract, Page: 1, PageSize: 25})
+	if err != nil || len(inboxAfter.ContractInstanceGroups) != 1 || inboxAfter.ContractInstanceGroups[0].ExistingContractID == nil || inboxAfter.ContractInstanceGroups[0].UnboundCount != 1 || inboxAfter.ContractInstanceGroups[0].BoundCount != 2 {
+		t.Fatalf("增量新实例后聚合卡片不符: err=%v groups=%+v", err, inboxAfter.ContractInstanceGroups)
+	}
+	// 同一进程 ap1 上的另一模块 modB 也能归入 s3，因为 s3 使用独立运行期名 (is_custom_service_name=true) 豁免 A-09
+	res3, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
+		ProtoServiceName: "demo.pay.PayService",
+		DefinerModuleID:  e.libMod.ID,
+		Items:            []ClaimMultiInstanceItem{{ServiceID: s3.ID, ModuleID: e.modB.ID, ImplKey: "unionpay"}},
+	})
+	if err != nil || res3.Contract.ID != res.Contract.ID {
+		t.Fatalf("增量第 3 实例归并失败: %v %+v", err, res3)
+	}
+}
+
+func TestExpandProtoToRuntimeServiceNames_ADR34(t *testing.T) {
+	e := newInboxEnv(t)
+	ctx := context.Background()
+
+	s1 := models.ModuleService{ServiceName: "demo.account.AccountService-Local", ProtoServiceName: "demo.account.AccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: []byte("[]")}
+	s2 := models.ModuleService{ServiceName: "demo.account.AccountService-Remote", ProtoServiceName: "demo.account.AccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: []byte("[]")}
+	mustCreate(t, e.db, &s1)
+	mustCreate(t, e.db, &s2)
+
+	expanded, err := ExpandProtoToRuntimeServiceNames(ctx, e.db, "demo.account.AccountService")
+	if err != nil {
+		t.Fatalf("ExpandProtoToRuntimeServiceNames 失败: %v", err)
+	}
+	if len(expanded) != 3 {
+		t.Fatalf("期望展开为 3 项，实际: %+v", expanded)
+	}
+
+	// 按单实例精确名查询不应反向拉出兄弟实例
+	single, err := ExpandProtoToRuntimeServiceNames(ctx, e.db, "demo.account.AccountService-Local")
+	if err != nil {
+		t.Fatalf("单实例展开失败: %v", err)
+	}
+	for _, n := range single {
+		if n == "demo.account.AccountService-Remote" {
+			t.Fatalf("单实例过滤不应拉入兄弟实例: %+v", single)
+		}
+	}
+}

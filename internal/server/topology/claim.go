@@ -84,6 +84,29 @@ type UnclaimResult struct {
 	ServiceID uint64 `json:"service_id"`
 }
 
+// ClaimMultiInstanceItem 多实例契约批量认领条目
+type ClaimMultiInstanceItem struct {
+	ServiceID uint64 `json:"service_id"`
+	ModuleID  uint64 `json:"module_id"`
+	ImplKey   string `json:"impl_key"`
+}
+
+// ClaimMultiInstanceInput 多实例归并认领到同一 ServiceContract 的入参
+type ClaimMultiInstanceInput struct {
+	ProtoServiceName            string                   `json:"proto_service_name"`
+	DefinerModuleID             uint64                   `json:"definer_module_id"`
+	ConvertDependentsToDispatch bool                     `json:"convert_dependents_to_dispatch"`
+	Items                       []ClaimMultiInstanceItem `json:"items"`
+}
+
+// ClaimMultiInstanceResult 多实例归并认领结果
+type ClaimMultiInstanceResult struct {
+	Contract                  *models.ServiceContract `json:"contract"`
+	BoundServices             []models.ModuleService  `json:"bound_services"`
+	ConvertedDispatchDepCount int                     `json:"converted_dispatch_dep_count"`
+	AttributionJobID          *uint64                 `json:"attribution_job_id,omitempty"`
+}
+
 func canOperateModule(op Operator, mod *models.Module) bool {
 	if op.IsAdmin {
 		return true
@@ -604,4 +627,307 @@ func UnclaimService(ctx context.Context, db *gorm.DB, op Operator, serviceID uin
 		return nil, err
 	}
 	return &res, nil
+}
+
+// ClaimMultiInstance 管理员将同一 .pb 契约下的多个运行期实例原位认领并归并至同一 ServiceContract（保留各 service_id，ADR-34）
+func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimMultiInstanceInput) (*ClaimMultiInstanceResult, error) {
+	if !op.IsAdmin {
+		return nil, ErrClaimForbidden
+	}
+	if len(in.Items) == 0 {
+		return nil, ErrClaimEmptyItems
+	}
+	protoName := strings.TrimSpace(in.ProtoServiceName)
+	if protoName == "" || !contractServiceNameRegex.MatchString(protoName) {
+		return nil, ErrInvalidContractServiceName
+	}
+
+	seenSvc := make(map[uint64]struct{}, len(in.Items))
+	seenMod := make(map[uint64]struct{}, len(in.Items))
+	seenKey := make(map[string]struct{}, len(in.Items))
+	itemSvcIDs := make([]uint64, 0, len(in.Items))
+	cleanItems := make([]ClaimMultiInstanceItem, 0, len(in.Items))
+	for _, it := range in.Items {
+		key := strings.TrimSpace(it.ImplKey)
+		if it.ServiceID == 0 || it.ModuleID == 0 {
+			return nil, ErrSplitInvalidInput
+		}
+		if !implKeyRegex.MatchString(key) {
+			return nil, ErrInvalidImplKey
+		}
+		if _, dup := seenSvc[it.ServiceID]; dup {
+			return nil, ErrSplitInvalidInput
+		}
+		if _, dup := seenMod[it.ModuleID]; dup {
+			return nil, ErrModuleAlreadyImplementsContract
+		}
+		if _, dup := seenKey[key]; dup {
+			return nil, ErrDuplicateImplKey
+		}
+		seenSvc[it.ServiceID] = struct{}{}
+		seenMod[it.ModuleID] = struct{}{}
+		seenKey[key] = struct{}{}
+		itemSvcIDs = append(itemSvcIDs, it.ServiceID)
+		cleanItems = append(cleanItems, ClaimMultiInstanceItem{
+			ServiceID: it.ServiceID,
+			ModuleID:  it.ModuleID,
+			ImplKey:   key,
+		})
+	}
+
+	var result ClaimMultiInstanceResult
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 先锁定相关服务记录（按 ID 升序防死锁），再加锁服务名锁
+		sortedIDs := append([]uint64(nil), itemSvcIDs...)
+		sort.Slice(sortedIDs, func(i, j int) bool { return sortedIDs[i] < sortedIDs[j] })
+
+		svcMap := make(map[uint64]*models.ModuleService, len(sortedIDs))
+		lockNames := make([]string, 0, len(sortedIDs)+1)
+		lockNames = append(lockNames, protoName)
+		for _, sid := range sortedIDs {
+			var svc models.ModuleService
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&svc, sid).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrModuleServiceNotFound
+				}
+				return err
+			}
+			svcMap[sid] = &svc
+			lockNames = append(lockNames, svc.ServiceName)
+		}
+		if err := lockServiceNamesSorted(tx, lockNames...); err != nil {
+			return err
+		}
+
+		// 查找或新建多实现 ServiceContract
+		var contract models.ServiceContract
+		findErr := tx.Where("service_name = ?", protoName).First(&contract).Error
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			if in.DefinerModuleID == 0 {
+				return ErrSplitInvalidInput
+			}
+			var definer models.Module
+			if err := tx.First(&definer, in.DefinerModuleID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrModuleNotFound
+				}
+				return err
+			}
+			if definer.ModuleKind != models.ModuleKindContractLib {
+				return ErrDefinerNotContractLib
+			}
+			var exclCount int64
+			if err := tx.Model(&models.ModuleService{}).
+				Where("service_name = ? AND contract_id IS NULL AND module_id IS NOT NULL AND id NOT IN ?", protoName, sortedIDs).
+				Count(&exclCount).Error; err != nil {
+				return err
+			}
+			if exclCount > 0 {
+				return ErrServiceNameOccupiedByExclusive
+			}
+			contract = models.ServiceContract{
+				ServiceName:     protoName,
+				DefinerModuleID: definer.ID,
+				ProvideMode:     models.ContractProvideModeMultiImpl,
+				CreatedBy:       op.UserID,
+				UpdatedBy:       op.UserID,
+			}
+			if err := tx.Create(&contract).Error; err != nil {
+				return err
+			}
+		} else if findErr != nil {
+			return findErr
+		} else if in.DefinerModuleID > 0 {
+			var definer models.Module
+			if err := tx.First(&definer, in.DefinerModuleID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrModuleNotFound
+				}
+				return err
+			}
+			if definer.ModuleKind != models.ModuleKindContractLib {
+				return ErrDefinerNotContractLib
+			}
+			if contract.DefinerModuleID != in.DefinerModuleID {
+				return ErrServiceNameOccupiedByContract
+			}
+		}
+
+		// 按模块 ID 升序锁定目标模块
+		modIDs := make([]uint64, 0, len(cleanItems))
+		for _, it := range cleanItems {
+			modIDs = append(modIDs, it.ModuleID)
+		}
+		sort.Slice(modIDs, func(i, j int) bool { return modIDs[i] < modIDs[j] })
+		modMap := make(map[uint64]*models.Module, len(modIDs))
+		for _, mid := range modIDs {
+			var mod models.Module
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&mod, mid).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrModuleNotFound
+				}
+				return err
+			}
+			if mod.ModuleKind == models.ModuleKindContractLib {
+				return ErrContractLibNoProvide
+			}
+			modMap[mid] = &mod
+		}
+
+		now := time.Now().UTC()
+		bound := make([]models.ModuleService, 0, len(cleanItems))
+		svcNames := make([]string, 0, len(cleanItems))
+		convertedDeps := 0
+
+		for _, it := range cleanItems {
+			svc := svcMap[it.ServiceID]
+			mod := modMap[it.ModuleID]
+
+			if svc.ContractID != nil {
+				return ErrClaimAlreadyClaimed
+			}
+			if svc.ModuleID != nil && *svc.ModuleID != mod.ID {
+				return ErrClaimAlreadyClaimed
+			}
+
+			apIDs, err := queryAuthorityActiveArchProcessIDs(tx, svc.ID)
+			if err != nil {
+				return err
+			}
+			if len(apIDs) > 1 {
+				return &ClaimPlacementMismatchError{
+					Code:                  "CLAIM_PLACEMENT_MISMATCH",
+					Message:               fmt.Sprintf("服务 [%s] 在权威环境存在 %d 个活跃物理进程，不满足单实例归并条件", svc.ServiceName, len(apIDs)),
+					ServiceID:             svc.ID,
+					ServiceName:           svc.ServiceName,
+					ExpectedArchProcessID: mod.ArchProcessID,
+					ActualArchProcessIDs:  apIDs,
+				}
+			}
+			if len(apIDs) == 1 {
+				procP := apIDs[0]
+				if mod.ArchProcessID != nil && *mod.ArchProcessID != procP {
+					return &ClaimPlacementMismatchError{
+						Code:                  "CLAIM_PLACEMENT_MISMATCH",
+						Message:               fmt.Sprintf("服务 [%s] 位于进程 #%d，与目标模块 [%s] 绑定的进程 #%d 不一致", svc.ServiceName, procP, mod.Name, *mod.ArchProcessID),
+						ServiceID:             svc.ID,
+						ServiceName:           svc.ServiceName,
+						ExpectedArchProcessID: mod.ArchProcessID,
+						ActualArchProcessIDs:  apIDs,
+					}
+				}
+				if mod.ArchProcessID == nil {
+					if err := tx.Model(&models.Module{}).Where("id = ?", mod.ID).Update("arch_process_id", procP).Error; err != nil {
+						return err
+					}
+					pCopy := procP
+					mod.ArchProcessID = &pCopy
+				}
+			}
+
+			var dupKeyCount int64
+			if err := tx.Model(&models.ModuleService{}).
+				Where("contract_id = ? AND impl_key = ? AND id <> ?", contract.ID, it.ImplKey, svc.ID).
+				Count(&dupKeyCount).Error; err != nil {
+				return err
+			}
+			if dupKeyCount > 0 {
+				return ErrDuplicateImplKey
+			}
+
+			var dupModCount int64
+			if err := tx.Model(&models.ModuleService{}).
+				Where("contract_id = ? AND module_id = ? AND id <> ?", contract.ID, mod.ID, svc.ID).
+				Count(&dupModCount).Error; err != nil {
+				return err
+			}
+			if dupModCount > 0 {
+				return ErrModuleAlreadyImplementsContract
+			}
+
+			isCustom := strings.TrimSpace(svc.ServiceName) != protoName
+			if !isCustom {
+				if err := AssertContractImplProcessDisjoint(tx, mod.ID, &contract.ID, mod.ArchProcessID); err != nil {
+					return err
+				}
+			}
+
+			updates := map[string]interface{}{
+				"module_id":              mod.ID,
+				"contract_id":            contract.ID,
+				"impl_key":               it.ImplKey,
+				"is_custom_service_name": isCustom,
+				"proto_service_name":     protoName,
+			}
+			if svc.ClaimedAt == nil {
+				updates["claimed_at"] = &now
+				updates["claimed_by"] = op.UserID
+			}
+			if err := tx.Model(&models.ModuleService{}).Where("id = ?", svc.ID).Updates(updates).Error; err != nil {
+				return err
+			}
+
+			if err := ValidateContractRealizationGuard(tx, contract.ID, mod.ID); err != nil {
+				return err
+			}
+
+			if in.ConvertDependentsToDispatch {
+				var directDeps []models.ModuleDependency
+				if err := tx.Where("service_id = ?", svc.ID).Order("id ASC").Find(&directDeps).Error; err != nil {
+					return err
+				}
+				for _, dep := range directDeps {
+					var existingDispatchCount int64
+					if err := tx.Model(&models.ModuleDependency{}).
+						Where("consumer_module_id = ? AND contract_id = ?", dep.ConsumerModuleID, contract.ID).
+						Count(&existingDispatchCount).Error; err != nil {
+						return err
+					}
+					if existingDispatchCount > 0 {
+						if err := tx.Delete(&models.ModuleDependency{}, dep.ID).Error; err != nil {
+							return err
+						}
+						continue
+					}
+					if err := tx.Model(&models.ModuleDependency{}).Where("id = ?", dep.ID).Updates(map[string]interface{}{
+						"service_id":  nil,
+						"contract_id": contract.ID,
+					}).Error; err != nil {
+						return err
+					}
+					convertedDeps++
+				}
+			}
+
+			svc.ModuleID = models.Uint64Ptr(mod.ID)
+			svc.ContractID = &contract.ID
+			svc.ImplKey = it.ImplKey
+			svc.IsCustomServiceName = isCustom
+			svc.ProtoServiceName = protoName
+			svc.ContractServiceName = contract.ServiceName
+			bound = append(bound, *svc)
+			svcNames = append(svcNames, svc.ServiceName)
+		}
+
+		if err := ValidateAllTopologyLayerAndCycleConstraints(tx); err != nil {
+			return err
+		}
+
+		jobID, err := enqueueReattributeJobTx(tx, svcNames, "MULTI_INSTANCE_CLAIM", contract.ID, op.UserID)
+		if err != nil {
+			return err
+		}
+
+		result = ClaimMultiInstanceResult{
+			Contract:                  &contract,
+			BoundServices:             bound,
+			ConvertedDispatchDepCount: convertedDeps,
+			AttributionJobID:          jobID,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
 }

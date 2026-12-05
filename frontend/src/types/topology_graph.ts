@@ -58,6 +58,7 @@ export interface GraphNode {
 export interface EdgeServiceItem {
   service_id?: number;
   service_name: string;
+  instance_name?: string;
   contract_id?: number;
   impl_key?: string;
   dependency_id?: number;

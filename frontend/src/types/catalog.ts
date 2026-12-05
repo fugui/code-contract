@@ -24,6 +24,9 @@ export interface FiveStateRadarDTO {
 export interface UnifiedServiceCatalogDTO {
   id: number;
   service_name: string;
+  base_service_name?: string;
+  instance_name?: string;
+  is_default_instance?: boolean;
   source: string;
   claim_status: 'CLAIMED' | 'UNCLAIMED' | 'PHANTOM_ONLY' | string;
   module_id?: number;
@@ -33,6 +36,7 @@ export interface UnifiedServiceCatalogDTO {
   impl_key?: string;
   proto_service_name?: string;
   proto_suggested_name?: string;
+  proto_conflict_candidates?: string[];
   proto_match_confidence: string;
   proto_status: 'CONFIRMED' | 'SUGGESTED' | 'UNMATCHED' | string;
   operation_count: number;

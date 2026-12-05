@@ -29,6 +29,9 @@ export interface DiscoverySummaryDTO {
 export interface DiscoveryLiveServiceDTO {
   service_name: string;
   raw_service_name: string;
+  base_service_name?: string;
+  instance_name?: string;
+  is_default_instance?: boolean;
   endpoints: string[];
   transport: string; // 'TCP' | 'MESH' | 'MIXED'
   server_pids: number[];
@@ -36,7 +39,10 @@ export interface DiscoveryLiveServiceDTO {
   is_multi_host: boolean;
   subscriber_count: number;
   proto_match_status: 'EXACT' | 'UNMATCHED';
+  proto_match_confidence?: string;
   proto_service_name?: string;
+  proto_suggested_name?: string;
+  proto_conflict_candidates?: string[];
   claim_status: 'CLAIMED' | 'UNCLAIMED';
   ssot_service_id?: number;
   ssot_module_id?: number;

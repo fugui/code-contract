@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link, useInRouterContext } from 'react-router-dom';
 import { ArrowUpRight, ChevronDown, ChevronRight, Search, Server, Globe } from 'lucide-react';
 import { Pagination, useClientTable } from '@code/common';
+import { parseRuntimeServiceName } from '../../utils/serviceName';
 import type {
   DiscoveryProcessGroupDTO,
   EnrollStatus,
@@ -653,9 +654,42 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                                   <tbody>
                                     {services.map((svc) => {
                                       const endpoints = svc.endpoints ?? [];
+                                      const parsedSvc = parseRuntimeServiceName(svc.service_name);
+                                      const baseName =
+                                        svc.base_service_name ||
+                                        parsedSvc.baseServiceName ||
+                                        svc.service_name;
+                                      const instanceName =
+                                        svc.instance_name ?? parsedSvc.instanceName;
+                                      const isDefaultInst =
+                                        svc.is_default_instance ?? parsedSvc.isDefaultInstance;
+                                      const conflictCandidates = svc.proto_conflict_candidates ?? [];
                                       return (
                                         <tr key={svc.service_name}>
-                                          <td className="discovery-mono">{svc.service_name}</td>
+                                          <td className="discovery-mono">
+                                            <div
+                                              style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
+                                              title={svc.raw_service_name || svc.service_name}
+                                            >
+                                              <span>{baseName}</span>
+                                              {instanceName && (
+                                                <span
+                                                  className={`discovery-pill ${
+                                                    isDefaultInst
+                                                      ? 'discovery-pill--neutral'
+                                                      : 'discovery-pill--info'
+                                                  }`}
+                                                  title={
+                                                    isDefaultInst
+                                                      ? '默认同构实例'
+                                                      : `运行期实例: ${instanceName}`
+                                                  }
+                                                >
+                                                  {instanceName}
+                                                </span>
+                                              )}
+                                            </div>
+                                          </td>
                                           <td className="discovery-mono">
                                             {svc.transport}{' '}
                                             {endpoints.length > 0
@@ -663,17 +697,29 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                                               : ''}
                                           </td>
                                         <td>
-                                          <span
-                                            className={`discovery-pill ${
-                                              svc.proto_match_status === 'EXACT'
-                                                ? 'discovery-pill--success'
-                                                : 'discovery-pill--warning'
-                                            }`}
-                                          >
-                                            {svc.proto_match_status === 'EXACT'
-                                              ? `已匹配 (${svc.proto_service_name})`
-                                              : '裸奔 / 未匹配'}
-                                          </span>
+                                          {svc.proto_match_status === 'EXACT' || svc.proto_service_name ? (
+                                            <span className="discovery-pill discovery-pill--success">
+                                              {`已匹配 (${svc.proto_service_name})`}
+                                            </span>
+                                          ) : conflictCandidates.length > 1 ? (
+                                            <span
+                                              className="discovery-pill discovery-pill--warning"
+                                              title={`同名冲突候选: ${conflictCandidates.join(', ')}`}
+                                            >
+                                              {`同名冲突 (${conflictCandidates.length} 候选)`}
+                                            </span>
+                                          ) : svc.proto_suggested_name ? (
+                                            <span
+                                              className="discovery-pill discovery-pill--info"
+                                              title={`置信度: ${svc.proto_match_confidence || 'HEURISTIC'}`}
+                                            >
+                                              {`建议: ${svc.proto_suggested_name}`}
+                                            </span>
+                                          ) : (
+                                            <span className="discovery-pill discovery-pill--neutral">
+                                              未匹配 .pb
+                                            </span>
+                                          )}
                                         </td>
                                         <td>
                                           {svc.claim_status === 'CLAIMED' ? (

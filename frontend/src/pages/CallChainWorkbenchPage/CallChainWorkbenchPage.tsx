@@ -38,6 +38,8 @@ export const CallChainWorkbenchPage: React.FC = () => {
   const urlSessionId = searchParams.get('session_id') || '';
   const urlLive = searchParams.get('live') === '1';
   const urlTraceId = searchParams.get('trace_id') || '';
+  const urlServiceName = searchParams.get('service_name') || '';
+  const urlSearch = searchParams.get('search') || '';
   const urlView = (searchParams.get('view') as 'tree' | 'flat') || 'tree';
   const urlEntityKey = searchParams.get('entity_key') || undefined;
   const urlSeqRootId = searchParams.get('seq_root_id') || undefined;
@@ -69,6 +71,8 @@ export const CallChainWorkbenchPage: React.FC = () => {
   // 筛选器状态
   const [filters, setFilters] = useState<RpcFilterValues>({
     trace_id: urlTraceId || undefined,
+    service_name: urlServiceName || undefined,
+    keyword: urlSearch || undefined,
   });
 
   // 时序泳道抽屉

@@ -72,5 +72,11 @@ make build && make clean
   - `TEST_DB_DSN=... go test -v -race ./internal/server/decoder/... -run 'TestDecoderRegistry|TestFindAffectedDependents|TestDetectBreakingChanges|TestCompileProtoBundle|TestExtractMessageFieldTree'`：全部通过（含重写后的 `csg_alias_test.go` 零配置短名/歧义隔离/四级忽略继承与 `breaking.go` `proto_service_name` 穿透；避开既有无关基线 `TestClosureIsolation_MultiSchemaNoPackageEnums_FullLifecycle`）。
   - `make test`（无 DB 模式）：Go `fmt` + `vet` + 全部非 DB 单测 + 前端 `53` 文件 `287` 用例全部通过。
   - `make lint`：`tsc --noEmit`、`eslint`（0 error）与 `OverlayGuard` 全部通过。
-- **Phase 3**：待实施
+- **Phase 3**：`✅ 已完成并验收`
+  - 隔离 DB `-race` 单测与集成测试全部通过：
+    - `TEST_DB_DSN=... go test -race ./internal/server/topology/... ./internal/server/diff/... ./cmd/agent/...`：全部通过（含 `TestBuildArchInbox_ContractInstanceGroups_AndPrivateIsolation`、`TestClaimMultiInstance_InvariantsAndDispatchUpgrade`、`TestExpandProtoToRuntimeServiceNames_ADR34`、`TestDecideDependencySuggestion_DispatchScopeUpgrade`、`TestReplayScheduler_ListItems_ProtoServiceExpansion_ADR34` 及 `cmd/agent` 九包防腐红线）。
+    - `TEST_DB_DSN=... go test -race ./internal/server/callgraph/... -run 'TestCallGraph_|TestBuildCallChains_|TestOrderSequenceParticipants_|TestBuildCallChainSequenceWithOptions_'`：全部通过（避开既有无关基线 `TestBuildCallChainSequence_StitchedDedup`）。
+    - `TEST_DB_DSN=... go test -race ./handlers/... -run 'TestClaimMultiInstanceAndDispatchHTTP_ADR34|TestListGoldenSuites|TestRpcRecordsAndCallChains|TestSC22_DiscoveryInbox|TestListGoldenSuites_FilterByServiceName'`：全部通过（验证 `POST /api/arch/services/claim-multi-instance` 全状态码、`POST /api/arch/dependency-suggestions/decide` `DISPATCH` 升级、以及黄金套件/RPC 列表/调用树 `.pb` 展开）。
+  - `make test`（无 DB 模式）：Go `fmt` + `vet` + 全部非 DB 单测 + 前端 **53 文件 290 用例** 全部通过（含 `DiscoveryInboxPane.test.tsx`、`CatalogRadarAndQuickRecord.test.tsx`、`DiscoveryWorkbench.test.tsx`、`ModuleContractDetailPane.test.tsx` 新增用例）。
+  - `make lint`：`tsc --noEmit`、`eslint`（0 error）与 `OverlayGuard` 全部通过。
 - **Phase 4**：待实施

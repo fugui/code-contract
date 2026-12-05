@@ -221,21 +221,22 @@ type ReplayClosurePreviewDTO struct {
 
 // TreeFilterOptions 树过滤条件
 type TreeFilterOptions struct {
-	ProcessID    uint64
-	SubsystemID  uint64
-	ModuleID     uint64
-	Direction    string
-	ExchangeType string
-	ServiceName  string
-	Operation    string
-	SNO          uint64
-	TraceID      string
-	EntityKey    string
-	HasError     *bool
-	IsReplayable *bool
-	Keyword      string
-	HideNoise    bool
-	NoiseMatcher *agentproto.NoiseMatcher
+	ProcessID            uint64
+	SubsystemID          uint64
+	ModuleID             uint64
+	Direction            string
+	ExchangeType         string
+	ServiceName          string
+	ExpandedServiceNames []string
+	Operation            string
+	SNO                  uint64
+	TraceID              string
+	EntityKey            string
+	HasError             *bool
+	IsReplayable         *bool
+	Keyword              string
+	HideNoise            bool
+	NoiseMatcher         *agentproto.NoiseMatcher
 }
 
 // CallChainsResult 调用树构建与降噪统计结果
@@ -258,6 +259,7 @@ func (f *TreeFilterOptions) HasNonEntityCriteria() bool {
 		strings.TrimSpace(f.Direction) != "" ||
 		strings.TrimSpace(f.ExchangeType) != "" ||
 		strings.TrimSpace(f.ServiceName) != "" ||
+		len(f.ExpandedServiceNames) > 0 ||
 		strings.TrimSpace(f.Operation) != "" ||
 		f.SNO > 0 ||
 		strings.TrimSpace(f.TraceID) != "" ||
@@ -298,8 +300,20 @@ func (f *TreeFilterOptions) matchesSummaryNonEntity(r *RpcRecordSummary, payload
 	if ex := strings.TrimSpace(f.ExchangeType); ex != "" && !strings.EqualFold(r.ExchangeType, ex) {
 		return false
 	}
-	if svc := strings.TrimSpace(f.ServiceName); svc != "" && !strings.Contains(strings.ToLower(r.ServiceName), strings.ToLower(svc)) {
-		return false
+	if svc := strings.TrimSpace(f.ServiceName); svc != "" || len(f.ExpandedServiceNames) > 0 {
+		matched := svc != "" && strings.Contains(strings.ToLower(r.ServiceName), strings.ToLower(svc))
+		if !matched && len(f.ExpandedServiceNames) > 0 {
+			normRec := agentproto.StripRuntimePIDSuffix(strings.TrimSpace(r.ServiceName))
+			for _, cand := range f.ExpandedServiceNames {
+				if strings.EqualFold(r.ServiceName, cand) || (normRec != "" && strings.EqualFold(normRec, cand)) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
 	}
 	if op := strings.TrimSpace(f.Operation); op != "" && !strings.Contains(strings.ToLower(r.Operation), strings.ToLower(op)) {
 		return false

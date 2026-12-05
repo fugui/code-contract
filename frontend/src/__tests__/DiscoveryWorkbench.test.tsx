@@ -542,4 +542,159 @@ describe('DiscoveryWorkbench Test Suite', () => {
     expect(privateHtml).toContain('仅权威 SHARED 环境的已纳管进程进入架构收件箱认领');
     expect(privateHtml).toContain('href="/agents?scope=PRIVATE&amp;agent_id=89&amp;process_id=401"');
   });
+
+  it('renders layered instance badges and 4-state proto match pills on process tree rows (ADR-34)', () => {
+    const user: CurrentUserProfile = {
+      id: 1,
+      username: 'alice',
+      name: 'Alice',
+      roles: ['contract_admin'],
+      is_super_admin: true,
+      is_module_admin: true,
+      required_ad_role: 'contract_admin',
+    };
+    const sharedAgent: Agent = {
+      id: '90',
+      name: 'shared-adr34-host',
+      endpoint: 'http://127.0.0.1:9090',
+      scope: 'SHARED',
+      owner_id: '1',
+      status: 'ONLINE',
+      lease_type: '',
+    };
+    const fourStateLive: DiscoveryLiveRespDTO = {
+      agent_id: 90,
+      agent_name: 'shared-adr34-host',
+      agent_scope: 'SHARED',
+      csg_addr: '127.0.0.1:31806',
+      csg_endpoints: [],
+      stale: false,
+      captured_at: '2026-12-05T10:00:00Z',
+      discovery_mode: 'FULL',
+      ports: [],
+      errors: [],
+      summary: {
+        process_count: 1,
+        client_only_count: 0,
+        remote_ldc_count: 0,
+        total_services: 4,
+        total_subscriptions: 0,
+        tcp_count: 4,
+        mesh_count: 0,
+        matched_services: 1,
+        undeclared_services: 3,
+      },
+      processes: [
+        {
+          process_key: 'fp:adr34-four',
+          proc_name: 'account_svr',
+          exe_name: '/opt/account_svr',
+          cmdline: '/opt/account_svr',
+          identity_fingerprint: 'fp:adr34-four',
+          pids: [1001],
+          listen_ports: [9101],
+          observed_role: 'SERVER',
+          observed_transports: ['TCP'],
+          enroll_status: 'ARMED_READY',
+          identity_match: 'MATCHED',
+          arch_process_id: 302,
+          arch_process_code: 'backend-adr34',
+          arch_process_name: 'ADR34进程',
+          process_id: 402,
+          is_remote_ldc: false,
+          claimed_service_count: 0,
+          unclaimed_service_count: 4,
+          services: [
+            {
+              service_name: 'demo.AccountService-Local',
+              raw_service_name: 'demo.AccountService-Local',
+              base_service_name: 'demo.AccountService',
+              instance_name: 'Local',
+              is_default_instance: false,
+              endpoints: [],
+              transport: 'TCP',
+              server_pids: [1001],
+              instance_count: 1,
+              is_multi_host: false,
+              subscriber_count: 0,
+              proto_match_status: 'EXACT',
+              proto_service_name: 'demo.AccountService',
+              claim_status: 'UNCLAIMED',
+            },
+            {
+              service_name: 'OrderService-OrderService',
+              raw_service_name: 'OrderService-OrderService',
+              endpoints: [],
+              transport: 'TCP',
+              server_pids: [1001],
+              instance_count: 1,
+              is_multi_host: false,
+              subscriber_count: 0,
+              proto_match_status: 'UNMATCHED',
+              proto_conflict_candidates: ['v1.OrderService', 'v2.OrderService'],
+              claim_status: 'UNCLAIMED',
+            },
+            {
+              service_name: 'TruncatedVeryLongServicePrefix1-InstA',
+              raw_service_name: 'TruncatedVeryLongServicePrefix1-InstA',
+              endpoints: [],
+              transport: 'TCP',
+              server_pids: [1001],
+              instance_count: 1,
+              is_multi_host: false,
+              subscriber_count: 0,
+              proto_match_status: 'UNMATCHED',
+              proto_match_confidence: 'HEURISTIC',
+              proto_suggested_name: 'pkg.TruncatedVeryLongServicePrefixFull',
+              claim_status: 'UNCLAIMED',
+            },
+            {
+              service_name: 'BareService-0',
+              raw_service_name: 'BareService-0-1234',
+              endpoints: [],
+              transport: 'TCP',
+              server_pids: [1001],
+              instance_count: 1,
+              is_multi_host: false,
+              subscriber_count: 0,
+              proto_match_status: 'UNMATCHED',
+              claim_status: 'UNCLAIMED',
+            },
+          ],
+          subscriptions: [],
+        },
+      ],
+      remote_ldc_processes: [],
+    };
+
+    const html = renderToString(
+      <MemoryRouter>
+        <ModuleUserProvider
+          value={{
+            user,
+            loadingUser: false,
+            isEmbedded: false,
+            reloadUser: async () => {},
+          }}
+        >
+          <ToastProvider>
+            <ConfirmProvider>
+              <DiscoveryWorkbenchPage
+                initialAgents={[sharedAgent]}
+                initialLiveData={fourStateLive}
+                initialViewMode="tree"
+                initialScopeTab="local"
+                initialSearch="Service"
+              />
+            </ConfirmProvider>
+          </ToastProvider>
+        </ModuleUserProvider>
+      </MemoryRouter>
+    );
+    expect(html).toContain('已匹配 (demo.AccountService)');
+    expect(html).toContain('同名冲突 (2 候选)');
+    expect(html).toContain('建议: pkg.TruncatedVeryLongServicePrefixFull');
+    expect(html).toContain('未匹配 .pb');
+    expect(html).toContain('Local');
+  });
 });

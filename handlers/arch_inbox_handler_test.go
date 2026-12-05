@@ -310,3 +310,126 @@ message Rsp { bool ok = 1; }`
 		t.Fatalf("SC-22 MR 影响面应排除 PRIVATE 为 1/1/1，实际: %v", mrNotes)
 	}
 }
+
+func TestClaimMultiInstanceAndDispatchHTTP_ADR34(t *testing.T) {
+	if os.Getenv("TEST_DB_DSN") == "" {
+		t.Skip("TEST_DB_DSN 未配置，跳过隔离集成测试")
+	}
+
+	r, db := setupRouterAndDB(t)
+	admin := createTestUserInDB(t, db, "adr34_admin", config.AdminRole)
+	normal := createTestUserInDB(t, db, "adr34_dev", "developer")
+	adminTok := generateTestJWT(t, admin)
+	normalTok := generateTestJWT(t, normal)
+
+	sub := models.Subsystem{Code: "ADR34_SUB", Name: "ADR34子系统"}
+	_ = db.Create(&sub).Error
+	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "ADR34_FG", Name: "ADR34分组", Level: 1, Path: "/1/"}
+	_ = db.Create(&fg).Error
+	pg := models.ArchProcessGroup{Code: "ADR34_PG", Name: "ADR34进程组"}
+	_ = db.Create(&pg).Error
+	ap1 := models.ArchProcess{GroupID: pg.ID, Code: "ap-adr34-1", Name: "进程1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{GroupID: pg.ID, Code: "ap-adr34-2", Name: "进程2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apCons := models.ArchProcess{GroupID: pg.ID, Code: "ap-adr34-cons", Name: "消费进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	_ = db.Create(&ap1).Error
+	_ = db.Create(&ap2).Error
+	_ = db.Create(&apCons).Error
+
+	libMod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ModuleKind: models.ModuleKindContractLib, Code: "adr34-lib", Name: "ADR34契约库"}
+	mod1 := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ArchProcessID: &ap1.ID, ModuleKind: models.ModuleKindBusiness, Code: "adr34-m1", Name: "实现模块1"}
+	mod2 := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ArchProcessID: &ap2.ID, ModuleKind: models.ModuleKindBusiness, Code: "adr34-m2", Name: "实现模块2"}
+	modCons := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ArchProcessID: &apCons.ID, ModuleKind: models.ModuleKindBusiness, Code: "adr34-cons", Name: "消费模块"}
+	_ = db.Create(&libMod).Error
+	_ = db.Create(&mod1).Error
+	_ = db.Create(&mod2).Error
+	_ = db.Create(&modCons).Error
+
+	agt := models.Agent{Name: "agt-adr34", Endpoint: "http://127.0.0.1:19191", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	_ = db.Create(&agt).Error
+	proc1 := models.Process{AgentID: agt.ID, ArchProcessID: ap1.ID, EffectiveListenPort: 19101}
+	proc2 := models.Process{AgentID: agt.ID, ArchProcessID: ap2.ID, EffectiveListenPort: 19102}
+	procCons := models.Process{AgentID: agt.ID, ArchProcessID: apCons.ID, EffectiveListenPort: 19103}
+	_ = db.Create(&proc1).Error
+	_ = db.Create(&proc2).Error
+	_ = db.Create(&procCons).Error
+
+	svc1 := models.ModuleService{ServiceName: "adr34.v1.PaySvc-WeChat", ProtoServiceName: "adr34.v1.PaySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svc2 := models.ModuleService{ServiceName: "adr34.v1.PaySvc-Alipay", ProtoServiceName: "adr34.v1.PaySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	if err := db.Create(&svc1).Error; err != nil {
+		t.Fatalf("create svc1: %v", err)
+	}
+	if err := db.Create(&svc2).Error; err != nil {
+		t.Fatalf("create svc2: %v", err)
+	}
+	_ = db.Create(&models.ServicePlacement{AgentID: agt.ID, ProcessID: proc1.ID, ArchProcessID: ap1.ID, ModuleServiceID: svc1.ID, Status: models.PlacementStatusActive}).Error
+	_ = db.Create(&models.ServicePlacement{AgentID: agt.ID, ProcessID: proc2.ID, ArchProcessID: ap2.ID, ModuleServiceID: svc2.ID, Status: models.PlacementStatusActive}).Error
+	_ = db.Create(&models.ProcessDependency{AgentID: agt.ID, ConsumerProcessID: procCons.ID, ConsumerArchProcessID: apCons.ID, ServiceName: svc1.ServiceName, ServiceID: &svc1.ID, Status: models.PlacementStatusActive}).Error
+
+	postJSON := func(path, tok string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. 查询收件箱应存在 1 张 MULTI_INSTANCE_CONTRACT 聚合卡片
+	reqInbox := httptest.NewRequest(http.MethodGet, "/api/arch/inbox?kind=MULTI_INSTANCE_CONTRACT", nil)
+	reqInbox.Header.Set("Authorization", "Bearer "+adminTok)
+	wInbox := httptest.NewRecorder()
+	r.ServeHTTP(wInbox, reqInbox)
+	if wInbox.Code != http.StatusOK || !strings.Contains(wInbox.Body.String(), "adr34.v1.PaySvc") {
+		t.Fatalf("收件箱应包含聚合卡片: code=%d body=%s", wInbox.Code, wInbox.Body.String())
+	}
+
+	// 2. 非管理员返回 403
+	if w := postJSON("/api/arch/services/claim-multi-instance", normalTok, map[string]any{
+		"proto_service_name": "adr34.v1.PaySvc",
+		"definer_module_id":  libMod.ID,
+		"items":              []map[string]any{{"service_id": svc1.ID, "module_id": mod1.ID, "impl_key": "wechat"}},
+	}); w.Code != http.StatusForbidden {
+		t.Fatalf("非管理员期望 403，实际 %d", w.Code)
+	}
+
+	// 3. I4 放置错配返回 422 CLAIM_PLACEMENT_MISMATCH
+	if w := postJSON("/api/arch/services/claim-multi-instance", adminTok, map[string]any{
+		"proto_service_name": "adr34.v1.PaySvc",
+		"definer_module_id":  libMod.ID,
+		"items":              []map[string]any{{"service_id": svc1.ID, "module_id": mod2.ID, "impl_key": "wechat"}},
+	}); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "CLAIM_PLACEMENT_MISMATCH") {
+		t.Fatalf("I4 错配期望 422 CLAIM_PLACEMENT_MISMATCH，实际 %d body=%s", w.Code, w.Body.String())
+	}
+
+	// 4. 合法批量归并认领 -> 200
+	wOK := postJSON("/api/arch/services/claim-multi-instance", adminTok, map[string]any{
+		"proto_service_name":             "adr34.v1.PaySvc",
+		"definer_module_id":              libMod.ID,
+		"convert_dependents_to_dispatch": true,
+		"items": []map[string]any{
+			{"service_id": svc1.ID, "module_id": mod1.ID, "impl_key": "wechat"},
+			{"service_id": svc2.ID, "module_id": mod2.ID, "impl_key": "alipay"},
+		},
+	})
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("claim-multi-instance 期望 200，实际 %d body=%s", wOK.Code, wOK.Body.String())
+	}
+
+	// 5. 对已归并契约上的建议执行 DISPATCH 裁决 -> 200
+	wDec := postJSON("/api/arch/dependency-suggestions/decide", adminTok, map[string]any{
+		"consumer_arch_process_id": apCons.ID,
+		"service_id":               svc1.ID,
+		"decision":                 "APPROVE",
+		"decision_scope":           "DISPATCH",
+		"consumer_module_id":       modCons.ID,
+	})
+	if wDec.Code != http.StatusOK || !strings.Contains(wDec.Body.String(), "APPROVED") {
+		t.Fatalf("DISPATCH 裁决期望 200，实际 %d body=%s", wDec.Code, wDec.Body.String())
+	}
+	var cnt int64
+	db.Model(&models.ModuleDependency{}).Where("consumer_module_id = ? AND contract_id IS NOT NULL", modCons.ID).Count(&cnt)
+	if cnt != 1 {
+		t.Fatalf("消费模块应建立 1 条 DISPATCH 依赖，实际 %d", cnt)
+	}
+}

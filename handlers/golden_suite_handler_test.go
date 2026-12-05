@@ -585,3 +585,58 @@ func TestListGoldenSuites_FilterByServiceName(t *testing.T) {
 		t.Fatalf("search 原有按 code 检索期望命中 GS_PAY_ONLY，实际 %+v", res2.Items)
 	}
 }
+
+func TestListGoldenSuites_ProtoServiceExpansion_ADR34(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB 失败: %v", err)
+	}
+	r, _ := setupGoldenSuiteTestServer(t, db)
+	_, token := createTestUser(t, db, "dev_gs_expand", "developer")
+
+	grp := models.ArchProcessGroup{Code: "GRP_GS_EXP", Name: "GS 展开组"}
+	_ = db.Create(&grp).Error
+	ap := models.ArchProcess{GroupID: grp.ID, Code: "PROC_GS_EXP", Name: "GS 展开进程", DefaultListenPort: 19211}
+	_ = db.Create(&ap).Error
+
+	if err := db.Create(&models.ModuleService{
+		ServiceName:      "OrderService-Primary",
+		ProtoServiceName: "dophi.order.v1.OrderService",
+		Source:           models.ServiceSourceCSGDiscovered,
+		DiffIgnorePaths:  datatypes.JSON("[]"),
+	}).Error; err != nil {
+		t.Fatalf("create module service: %v", err)
+	}
+
+	suite := models.GoldenSuite{Code: "GS_INST_ONLY", Name: "实例名套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	if err := db.Create(&suite).Error; err != nil {
+		t.Fatalf("create suite: %v", err)
+	}
+	_ = db.Create(&models.GoldenSuiteItem{
+		SuiteID:      suite.ID,
+		OrderNo:      1,
+		Name:         "CreateOrder",
+		ServiceName:  "OrderService-Primary",
+		Operation:    "CreateOrder",
+		RawReqPacket: []byte{0x01},
+		RawRspPacket: []byte{0x02},
+	}).Error
+
+	req := httptest.NewRequest(http.MethodGet, "/api/golden-suites?service_name=dophi.order.v1.OrderService", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+	var res struct {
+		Items []models.GoldenSuite `json:"items"`
+		Total int64                `json:"total"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].Code != "GS_INST_ONLY" {
+		t.Fatalf("按 .pb 名筛选期望展开命中 OrderService-Primary 对应套件，实际 %+v", res)
+	}
+}

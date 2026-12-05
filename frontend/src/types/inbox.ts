@@ -7,6 +7,7 @@ export interface InboxCountsDTO {
   multi_host_count: number;
   placement_drift_count: number;
   dep_suggestion_count: number;
+  multi_instance_count: number;
   total_pending: number;
 }
 
@@ -26,6 +27,9 @@ export interface InboxPlacementDTO {
 export interface InboxServiceItemDTO {
   service_id: number;
   service_name: string;
+  base_service_name?: string;
+  instance_name?: string;
+  is_default_instance?: boolean;
   proto_service_name: string;
   proto_suggested_name: string;
   kind: InboxItemKind;
@@ -33,6 +37,32 @@ export interface InboxServiceItemDTO {
   module_name?: string;
   placements: InboxPlacementDTO[];
   candidate_arch_process_ids: number[];
+}
+
+export interface ContractInstanceItemDTO {
+  service_id: number;
+  service_name: string;
+  base_service_name?: string;
+  instance_name?: string;
+  is_default_instance?: boolean;
+  claimed: boolean;
+  module_id?: number;
+  module_name?: string;
+  contract_id?: number;
+  impl_key?: string;
+  suggested_impl_key?: string;
+  placements: InboxPlacementDTO[];
+  arch_process_ids: number[];
+}
+
+export interface ContractInstanceGroupDTO {
+  proto_service_name: string;
+  existing_contract_id?: number;
+  existing_definer_module_id?: number;
+  existing_definer_module_name?: string;
+  unbound_count: number;
+  bound_count: number;
+  instances: ContractInstanceItemDTO[];
 }
 
 export interface InboxProcessGroupDTO {
@@ -62,12 +92,15 @@ export interface DepSuggestionDTO {
   candidate_consumer_modules: CandidateConsumerModuleDTO[];
   recommended_consumer_module_id?: number;
   recommendation_source: DepSuggestionRecommendationSource;
+  contract_id?: number;
+  contract_service_name?: string;
 }
 
 export interface ArchInboxResponseDTO {
   summary: InboxCountsDTO;
   process_groups: InboxProcessGroupDTO[];
   dep_suggestions: DepSuggestionDTO[];
+  contract_instance_groups?: ContractInstanceGroupDTO[];
   /** process_groups 总数（分页按进程分组） */
   total: number;
   page: number;
@@ -75,7 +108,7 @@ export interface ArchInboxResponseDTO {
 }
 
 export interface ArchInboxQuery {
-  kind?: InboxItemKind | 'DEP_SUGGESTION';
+  kind?: InboxItemKind | 'DEP_SUGGESTION' | 'MULTI_INSTANCE_CONTRACT';
   arch_process_id?: number;
   search?: string;
   page?: number;
@@ -105,6 +138,19 @@ export interface SplitMultiImplReq {
   implementations: SplitMultiImplImplementationInput[];
 }
 
+export interface ClaimMultiInstanceItemReq {
+  service_id: number;
+  module_id: number;
+  impl_key: string;
+}
+
+export interface ClaimMultiInstanceReq {
+  proto_service_name: string;
+  definer_module_id: number;
+  convert_dependents_to_dispatch?: boolean;
+  items: ClaimMultiInstanceItemReq[];
+}
+
 export type UnclaimAction = 'UNCLAIMED' | 'MERGED' | 'DELETED';
 
 export interface UnclaimArchServiceResp {
@@ -113,11 +159,13 @@ export interface UnclaimArchServiceResp {
 }
 
 export type DependencyDecision = 'APPROVE' | 'IGNORE' | 'VIOLATION';
+export type DependencyDecisionScope = 'INSTANCE' | 'DISPATCH';
 
 export interface DecideDependencySuggestionReq {
   consumer_arch_process_id: number;
   service_id: number;
   decision: DependencyDecision;
+  decision_scope?: DependencyDecisionScope;
   consumer_module_id?: number;
   rationale?: string;
 }

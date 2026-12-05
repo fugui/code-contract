@@ -46,6 +46,8 @@ type DepSuggestionDTO struct {
 	CandidateConsumerModules    []CandidateConsumerModuleDTO `json:"candidate_consumer_modules"`
 	RecommendedConsumerModuleID *uint64                      `json:"recommended_consumer_module_id,omitempty"`
 	RecommendationSource        string                       `json:"recommendation_source"`
+	ContractID                  *uint64                      `json:"contract_id,omitempty"`
+	ContractServiceName         string                       `json:"contract_service_name,omitempty"`
 }
 
 // DecideInput 依赖反向审批裁决入参
@@ -53,6 +55,7 @@ type DecideInput struct {
 	ConsumerArchProcessID uint64 `json:"consumer_arch_process_id"`
 	ServiceID             uint64 `json:"service_id"`
 	Decision              string `json:"decision"`
+	DecisionScope         string `json:"decision_scope,omitempty"`
 	ConsumerModuleID      uint64 `json:"consumer_module_id,omitempty"`
 	Rationale             string `json:"rationale,omitempty"`
 }
@@ -70,6 +73,7 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB) ([]DepSug
 		Preload("Agent").
 		Preload("ConsumerArchProcess").
 		Preload("Service.Module").
+		Preload("Service.Contract").
 		Where("status <> ? AND service_id IS NOT NULL", models.PlacementStatusRetired).
 		Order("consumer_arch_process_id ASC, service_id ASC").
 		Find(&procDeps).Error; err != nil {
@@ -184,6 +188,10 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB) ([]DepSug
 			ProviderModuleID:         provModID,
 			ProviderModuleName:       provModName,
 			CandidateConsumerModules: candidates,
+			ContractID:               pd.Service.ContractID,
+		}
+		if pd.Service.Contract != nil {
+			sug.ContractServiceName = pd.Service.Contract.ServiceName
 		}
 
 		if len(apMods) == 1 {
@@ -265,6 +273,13 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 	if rawDec != DecisionApprove && rawDec != DecisionIgnore && rawDec != DecisionViolation {
 		return nil, ErrDecideInvalidInput
 	}
+	scope := strings.ToUpper(strings.TrimSpace(in.DecisionScope))
+	if scope == "" {
+		scope = "INSTANCE"
+	}
+	if scope != "INSTANCE" && scope != "DISPATCH" {
+		return nil, ErrDecideInvalidInput
+	}
 
 	var ap models.ArchProcess
 	if err := db.WithContext(ctx).First(&ap, in.ConsumerArchProcessID).Error; err != nil {
@@ -314,6 +329,53 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 
 		if consumerModID == svc.ModuleIDVal() {
 			return nil, ErrSelfDependency
+		}
+
+		if scope == "DISPATCH" {
+			if svc.ContractID == nil || *svc.ContractID == 0 {
+				return nil, ErrDecideInvalidInput
+			}
+			var existingDispatch models.ModuleDependency
+			if findErr := db.WithContext(ctx).
+				Where("consumer_module_id = ? AND contract_id = ?", consumerModID, *svc.ContractID).
+				First(&existingDispatch).Error; findErr == nil {
+				depID := existingDispatch.ID
+				return &DecideResult{Decision: "APPROVED", ModuleDependencyID: &depID}, nil
+			}
+
+			var createdDepID uint64
+			err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				var implSvcIDs []uint64
+				if err := tx.Model(&models.ModuleService{}).
+					Where("contract_id = ?", *svc.ContractID).
+					Pluck("id", &implSvcIDs).Error; err != nil {
+					return err
+				}
+				if len(implSvcIDs) > 0 {
+					if err := tx.Where("consumer_module_id = ? AND service_id IN ?", consumerModID, implSvcIDs).
+						Delete(&models.ModuleDependency{}).Error; err != nil {
+						return err
+					}
+				}
+				dep := &models.ModuleDependency{
+					ConsumerModuleID: consumerModID,
+					ContractID:       svc.ContractID,
+					Description:      strings.TrimSpace(in.Rationale),
+					CreatedBy:        op.UserID,
+				}
+				if err := tx.Create(dep).Error; err != nil {
+					return err
+				}
+				if err := ValidateDependencyGuard(tx, dep); err != nil {
+					return err
+				}
+				createdDepID = dep.ID
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			return &DecideResult{Decision: "APPROVED", ModuleDependencyID: &createdDepID}, nil
 		}
 
 		// 若已存在同 (consumer_module_id, service_id) 依赖，幂等返回

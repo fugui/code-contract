@@ -731,6 +731,18 @@ export async function splitMultiImpl(body: SplitMultiImplReq) {
   });
 }
 
+export async function claimMultiInstance(body: import('../types').ClaimMultiInstanceReq) {
+  return apiRequest<{
+    contract: ServiceContract;
+    bound_services: ModuleService[];
+    converted_dispatch_dep_count: number;
+    attribution_job_id?: number;
+  }>('/arch/services/claim-multi-instance', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
 export async function unclaimArchService(serviceId: number) {
   return apiRequest<UnclaimArchServiceResp>('/arch/services/unclaim', {
     method: 'POST',

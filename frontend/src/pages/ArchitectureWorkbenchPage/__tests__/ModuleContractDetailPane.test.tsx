@@ -14,6 +14,11 @@ import type {
 import { ModuleContractDetailPane } from '../ModuleContractDetailPane';
 import { ProtoServiceSelectorField } from '../ProtoServiceSelectorField';
 import * as archApi from '../../../api/arch';
+import {
+  buildSuggestedPublishedName,
+  getUtf8ByteLength,
+  MAX_RUNTIME_SERVICE_NAME_BYTES,
+} from '../../../utils/serviceName';
 
 describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => {
   const dummySubsystem: Subsystem = {
@@ -400,5 +405,61 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
     expect(manualHtml).toContain('data-testid="contract-service-name-input"');
     expect(manualHtml).toContain('com.fugui.FutureService');
     expect(manualHtml).toContain('支持未上传 .pb 前预先登记');
+  });
+
+  it('prefers proto_service_name for schema search link and builds ADR-34 published names under 63B', () => {
+    const bizModule: Module = {
+      id: 'mod-acc-1',
+      subsystem_id: 'sub-1',
+      group_id: 'grp-1',
+      code: 'MOD_ACC_LOCAL',
+      name: '本地账户实现',
+      module_kind: 'BUSINESS',
+      process_id: 'proc-1',
+      process: dummyProcesses[0],
+    };
+    const svcWithProto: ModuleService = {
+      id: 'svc-acc-1',
+      module_id: 'mod-acc-1',
+      service_name: 'AccountService-LocalAccountService',
+      proto_service_name: 'demo.account.v1.AccountService',
+      diff_ignore_paths: [],
+      description: '运行期实例名与 .pb 名解耦',
+    };
+
+    const html = renderToString(
+      <MemoryRouter>
+        <ModuleContractDetailPane
+          modules={[bizModule]}
+          selectedModule={bizModule}
+          onSelectModule={noop}
+          services={[svcWithProto]}
+          dependencies={[]}
+          allProcesses={dummyProcesses}
+          isAdmin={true}
+          currentSubsystem={dummySubsystem}
+          currentGroup={dummyGroup}
+          onCreateModule={noop}
+          onEditModule={noop}
+          onDeleteModule={noop}
+          onCreateService={noopAsync}
+          onUpdateServiceIgnorePaths={noopAsync}
+          onDeleteService={noopAsync}
+          onCreateDependency={noopAsync}
+          onDeleteDependency={noopAsync}
+          onBindProcess={noopAsync}
+        />
+      </MemoryRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(html).toContain('AccountService-LocalAccountService');
+    expect(html).toContain('/schemas?active_only=true&amp;search=demo.account.v1.AccountService');
+    expect(buildSuggestedPublishedName('demo.account.v1.AccountService', 'Local', false)).toBe(
+      'AccountService-Local'
+    );
+    expect(buildSuggestedPublishedName('demo.account.v1.AccountService', 'Local', true)).toBe(
+      'demo.account.v1.AccountService-Local'
+    );
+    expect(getUtf8ByteLength('x'.repeat(64))).toBeGreaterThan(MAX_RUNTIME_SERVICE_NAME_BYTES);
   });
 });

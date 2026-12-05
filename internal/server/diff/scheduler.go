@@ -898,8 +898,13 @@ func (s *ReplayScheduler) ListItems(ctx context.Context, taskID uint64, query Re
 	if query.ResultStatus != "" {
 		db = db.Where("result_status = ?", query.ResultStatus)
 	}
-	if query.ServiceName != "" {
-		db = db.Where("service_name = ?", query.ServiceName)
+	if svc := strings.TrimSpace(query.ServiceName); svc != "" {
+		expanded, expErr := topology.ExpandProtoToRuntimeServiceNames(ctx, s.db, svc)
+		if expErr == nil && len(expanded) > 0 {
+			db = db.Where("service_name IN ?", expanded)
+		} else {
+			db = db.Where("service_name = ?", svc)
+		}
 	}
 	if query.Operation != "" {
 		db = db.Where("operation = ?", query.Operation)

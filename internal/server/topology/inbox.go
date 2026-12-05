@@ -7,14 +7,16 @@ import (
 	"strings"
 
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 	"gorm.io/gorm"
 )
 
 const (
-	InboxKindUnclaimed      = "UNCLAIMED"
-	InboxKindMultiHost      = "MULTI_HOST"
-	InboxKindPlacementDrift = "PLACEMENT_DRIFT"
-	InboxKindDepSuggestion  = "DEP_SUGGESTION"
+	InboxKindUnclaimed             = "UNCLAIMED"
+	InboxKindMultiHost             = "MULTI_HOST"
+	InboxKindPlacementDrift        = "PLACEMENT_DRIFT"
+	InboxKindDepSuggestion         = "DEP_SUGGESTION"
+	InboxKindMultiInstanceContract = "MULTI_INSTANCE_CONTRACT"
 )
 
 // Operator 表示发起收件箱治理动作的当前用户上下文
@@ -38,6 +40,7 @@ type InboxCountsDTO struct {
 	MultiHostCount      int `json:"multi_host_count"`
 	PlacementDriftCount int `json:"placement_drift_count"`
 	DepSuggestionCount  int `json:"dep_suggestion_count"`
+	MultiInstanceCount  int `json:"multi_instance_count"`
 	TotalPending        int `json:"total_pending"`
 }
 
@@ -59,6 +62,9 @@ type InboxPlacementDTO struct {
 type InboxServiceItemDTO struct {
 	ServiceID               uint64              `json:"service_id"`
 	ServiceName             string              `json:"service_name"`
+	BaseServiceName         string              `json:"base_service_name"`
+	InstanceName            string              `json:"instance_name"`
+	IsDefaultInstance       bool                `json:"is_default_instance"`
 	ProtoServiceName        string              `json:"proto_service_name"`
 	ProtoSuggestedName      string              `json:"proto_suggested_name"`
 	Kind                    string              `json:"kind"`
@@ -66,6 +72,34 @@ type InboxServiceItemDTO struct {
 	ModuleName              string              `json:"module_name,omitempty"`
 	Placements              []InboxPlacementDTO `json:"placements"`
 	CandidateArchProcessIDs []uint64            `json:"candidate_arch_process_ids"`
+}
+
+// ContractInstanceItemDTO 同 .pb 契约多实例聚合卡片下的运行期实例明细
+type ContractInstanceItemDTO struct {
+	ServiceID         uint64              `json:"service_id"`
+	ServiceName       string              `json:"service_name"`
+	BaseServiceName   string              `json:"base_service_name"`
+	InstanceName      string              `json:"instance_name"`
+	IsDefaultInstance bool                `json:"is_default_instance"`
+	Claimed           bool                `json:"claimed"`
+	ModuleID          *uint64             `json:"module_id,omitempty"`
+	ModuleName        string              `json:"module_name,omitempty"`
+	ContractID        *uint64             `json:"contract_id,omitempty"`
+	ImplKey           string              `json:"impl_key,omitempty"`
+	SuggestedImplKey  string              `json:"suggested_impl_key,omitempty"`
+	Placements        []InboxPlacementDTO `json:"placements"`
+	ArchProcessIDs    []uint64            `json:"arch_process_ids"`
+}
+
+// ContractInstanceGroupDTO 按同一 .pb 契约聚合的多实例认领治理卡片
+type ContractInstanceGroupDTO struct {
+	ProtoServiceName     string                    `json:"proto_service_name"`
+	ExistingContractID   *uint64                   `json:"existing_contract_id,omitempty"`
+	ExistingDefinerModID *uint64                   `json:"existing_definer_module_id,omitempty"`
+	ExistingDefinerName  string                    `json:"existing_definer_module_name,omitempty"`
+	UnboundCount         int                       `json:"unbound_count"`
+	BoundCount           int                       `json:"bound_count"`
+	Instances            []ContractInstanceItemDTO `json:"instances"`
 }
 
 // InboxProcessGroupDTO 按 CONFIRMED 标准物理进程分组的收件箱聚合视图
@@ -79,12 +113,13 @@ type InboxProcessGroupDTO struct {
 
 // ArchInboxResponseDTO GET /api/arch/inbox 响应结构
 type ArchInboxResponseDTO struct {
-	Summary        InboxCountsDTO         `json:"summary"`
-	ProcessGroups  []InboxProcessGroupDTO `json:"process_groups"`
-	DepSuggestions []DepSuggestionDTO     `json:"dep_suggestions"`
-	Total          int                    `json:"total"`
-	Page           int                    `json:"page"`
-	PageSize       int                    `json:"page_size"`
+	Summary                InboxCountsDTO             `json:"summary"`
+	ProcessGroups          []InboxProcessGroupDTO     `json:"process_groups"`
+	DepSuggestions         []DepSuggestionDTO         `json:"dep_suggestions"`
+	ContractInstanceGroups []ContractInstanceGroupDTO `json:"contract_instance_groups"`
+	Total                  int                        `json:"total"`
+	Page                   int                        `json:"page"`
+	PageSize               int                        `json:"page_size"`
 }
 
 // BuildArchInbox 聚合权威 SHARED 环境 + CONFIRMED 进程的未认领、多宿主、放置漂移与反向依赖建议
@@ -99,9 +134,25 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 	var allSvcs []models.ModuleService
 	if err := db.WithContext(ctx).
 		Preload("Module").
+		Preload("Contract.DefinerModule").
 		Order("id ASC").
 		Find(&allSvcs).Error; err != nil {
 		return nil, err
+	}
+
+	var allContracts []models.ServiceContract
+	if err := db.WithContext(ctx).
+		Preload("DefinerModule").
+		Order("id ASC").
+		Find(&allContracts).Error; err != nil {
+		return nil, err
+	}
+	contractByName := make(map[string]*models.ServiceContract, len(allContracts))
+	for i := range allContracts {
+		c := &allContracts[i]
+		if key := strings.TrimSpace(c.ServiceName); key != "" {
+			contractByName[key] = c
+		}
 	}
 
 	// 仅查询权威 SHARED + CONFIRMED + ACTIVE 放置，绝不泄露 PRIVATE / PROVISIONAL / STALE / RETIRED
@@ -140,6 +191,7 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 	searchFilter := strings.ToLower(strings.TrimSpace(q.Search))
 
 	groupMap := make(map[uint64]*InboxProcessGroupDTO)
+	contractGroupMap := make(map[string]*ContractInstanceGroupDTO)
 	ensureGroup := func(ap *models.ArchProcess) *InboxProcessGroupDTO {
 		if g, ok := groupMap[ap.ID]; ok {
 			return g
@@ -161,9 +213,7 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 
 	for _, svc := range allSvcs {
 		svcPls := plsBySvc[svc.ID]
-		if len(svcPls) == 0 {
-			continue
-		}
+		parsedSvc := agentproto.ParseRuntimeServiceName(svc.ServiceName)
 
 		// 收集唯一权威 ArchProcess IDs 与 DTO 列表
 		seenAP := make(map[uint64]struct{})
@@ -195,6 +245,64 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 			})
 		}
 		sort.Slice(candidateAPIDs, func(i, j int) bool { return candidateAPIDs[i] < candidateAPIDs[j] })
+
+		modName := ""
+		if svc.Module != nil {
+			modName = svc.Module.Name
+		}
+
+		// 同步收集同 .pb 契约名下的运行期实例（未绑定实例必须具有权威 SHARED+CONFIRMED+ACTIVE 放置）
+		protoKey := strings.TrimSpace(svc.ProtoServiceName)
+		if protoKey == "" && svc.Contract != nil {
+			protoKey = strings.TrimSpace(svc.Contract.ServiceName)
+		}
+		if protoKey != "" && (len(svcPls) > 0 || svc.ContractID != nil) {
+			cg, ok := contractGroupMap[protoKey]
+			if !ok {
+				cg = &ContractInstanceGroupDTO{
+					ProtoServiceName: protoKey,
+					Instances:        make([]ContractInstanceItemDTO, 0),
+				}
+				if existingContract := contractByName[protoKey]; existingContract != nil {
+					cid := existingContract.ID
+					did := existingContract.DefinerModuleID
+					cg.ExistingContractID = &cid
+					cg.ExistingDefinerModID = &did
+					if existingContract.DefinerModule != nil {
+						cg.ExistingDefinerName = existingContract.DefinerModule.Name
+					}
+				}
+				contractGroupMap[protoKey] = cg
+			}
+			suggestedKey := strings.TrimSpace(parsedSvc.InstanceName)
+			if suggestedKey == "" {
+				suggestedKey = strings.TrimSpace(parsedSvc.ShortServiceName)
+			}
+			if svc.ContractID == nil {
+				cg.UnboundCount++
+			} else {
+				cg.BoundCount++
+			}
+			cg.Instances = append(cg.Instances, ContractInstanceItemDTO{
+				ServiceID:         svc.ID,
+				ServiceName:       svc.ServiceName,
+				BaseServiceName:   parsedSvc.BaseServiceName,
+				InstanceName:      parsedSvc.InstanceName,
+				IsDefaultInstance: parsedSvc.IsDefaultInstance,
+				Claimed:           svc.IsClaimed(),
+				ModuleID:          svc.ModuleID,
+				ModuleName:        modName,
+				ContractID:        svc.ContractID,
+				ImplKey:           svc.ImplKey,
+				SuggestedImplKey:  suggestedKey,
+				Placements:        plDTOs,
+				ArchProcessIDs:    candidateAPIDs,
+			})
+		}
+
+		if len(svcPls) == 0 {
+			continue
+		}
 
 		var itemKind string
 		var targetGroupAPs []uint64
@@ -228,14 +336,12 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 			continue
 		}
 
-		modName := ""
-		if svc.Module != nil {
-			modName = svc.Module.Name
-		}
-
 		item := InboxServiceItemDTO{
 			ServiceID:               svc.ID,
 			ServiceName:             svc.ServiceName,
+			BaseServiceName:         parsedSvc.BaseServiceName,
+			InstanceName:            parsedSvc.InstanceName,
+			IsDefaultInstance:       parsedSvc.IsDefaultInstance,
 			ProtoServiceName:        svc.ProtoServiceName,
 			ProtoSuggestedName:      svc.ProtoSuggestedName,
 			Kind:                    itemKind,
@@ -261,7 +367,36 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 		}
 	}
 
-	summary.TotalPending = summary.UnclaimedCount + summary.MultiHostCount + summary.PlacementDriftCount + summary.DepSuggestionCount
+	qualifyingContractGroups := make([]*ContractInstanceGroupDTO, 0, len(contractGroupMap))
+	for _, cg := range contractGroupMap {
+		if cg.UnboundCount == 0 {
+			continue
+		}
+		if len(cg.Instances) < 2 && cg.ExistingContractID == nil {
+			continue
+		}
+		sort.Slice(cg.Instances, func(i, j int) bool { return cg.Instances[i].ServiceID < cg.Instances[j].ServiceID })
+		qualifyingContractGroups = append(qualifyingContractGroups, cg)
+	}
+	sort.Slice(qualifyingContractGroups, func(i, j int) bool {
+		return qualifyingContractGroups[i].ProtoServiceName < qualifyingContractGroups[j].ProtoServiceName
+	})
+	summary.MultiInstanceCount = len(qualifyingContractGroups)
+
+	summary.TotalPending = summary.UnclaimedCount + summary.MultiHostCount + summary.PlacementDriftCount + summary.DepSuggestionCount + summary.MultiInstanceCount
+
+	filteredContractGroups := make([]ContractInstanceGroupDTO, 0, len(qualifyingContractGroups))
+	if kindFilter == "" || kindFilter == "ALL" || kindFilter == InboxKindMultiInstanceContract {
+		for _, cg := range qualifyingContractGroups {
+			if q.ArchProcessID > 0 && !contractGroupHasArchProcess(cg, q.ArchProcessID) {
+				continue
+			}
+			if searchFilter != "" && !matchesContractGroupSearch(searchFilter, cg) {
+				continue
+			}
+			filteredContractGroups = append(filteredContractGroups, *cg)
+		}
+	}
 
 	groups := make([]InboxProcessGroupDTO, 0, len(groupMap))
 	for _, g := range groupMap {
@@ -301,18 +436,47 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 	}
 
 	return &ArchInboxResponseDTO{
-		Summary:        summary,
-		ProcessGroups:  pagedGroups,
-		DepSuggestions: filteredDeps,
-		Total:          totalGroups,
-		Page:           q.Page,
-		PageSize:       q.PageSize,
+		Summary:                summary,
+		ProcessGroups:          pagedGroups,
+		DepSuggestions:         filteredDeps,
+		ContractInstanceGroups: filteredContractGroups,
+		Total:                  totalGroups,
+		Page:                   q.Page,
+		PageSize:               q.PageSize,
 	}, nil
+}
+
+func contractGroupHasArchProcess(cg *ContractInstanceGroupDTO, archProcID uint64) bool {
+	for _, inst := range cg.Instances {
+		for _, apID := range inst.ArchProcessIDs {
+			if apID == archProcID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchesContractGroupSearch(needle string, cg *ContractInstanceGroupDTO) bool {
+	if strings.Contains(strings.ToLower(cg.ProtoServiceName), needle) ||
+		strings.Contains(strings.ToLower(cg.ExistingDefinerName), needle) {
+		return true
+	}
+	for _, inst := range cg.Instances {
+		for _, f := range []string{inst.ServiceName, inst.BaseServiceName, inst.InstanceName, inst.ModuleName, inst.ImplKey} {
+			if f != "" && strings.Contains(strings.ToLower(f), needle) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func matchesInboxSearch(needle string, item *InboxServiceItemDTO, ap *models.ArchProcess) bool {
 	fields := []string{
 		item.ServiceName,
+		item.BaseServiceName,
+		item.InstanceName,
 		item.ProtoServiceName,
 		item.ProtoSuggestedName,
 		item.ModuleName,

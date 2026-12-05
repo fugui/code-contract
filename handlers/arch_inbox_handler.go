@@ -120,6 +120,99 @@ func ClaimArchServices(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
+type claimMultiInstanceItemReq struct {
+	ServiceID FlexUint64 `json:"service_id"`
+	ModuleID  FlexUint64 `json:"module_id"`
+	ImplKey   string     `json:"impl_key"`
+}
+
+type claimMultiInstanceReq struct {
+	ProtoServiceName            string                      `json:"proto_service_name"`
+	DefinerModuleID             FlexUint64                  `json:"definer_module_id"`
+	ConvertDependentsToDispatch bool                        `json:"convert_dependents_to_dispatch"`
+	Items                       []claimMultiInstanceItemReq `json:"items"`
+}
+
+// ClaimMultiInstanceServices handles POST /api/arch/services/claim-multi-instance (AdminOnly, ADR-34).
+func ClaimMultiInstanceServices(c *gin.Context) {
+	var req claimMultiInstanceReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
+		return
+	}
+	items := make([]topology.ClaimMultiInstanceItem, 0, len(req.Items))
+	for _, it := range req.Items {
+		items = append(items, topology.ClaimMultiInstanceItem{
+			ServiceID: it.ServiceID.Uint64(),
+			ModuleID:  it.ModuleID.Uint64(),
+			ImplKey:   it.ImplKey,
+		})
+	}
+
+	op, operatorName := currentTopologyOperator(c)
+	res, err := topology.ClaimMultiInstance(c.Request.Context(), models.DB, op, topology.ClaimMultiInstanceInput{
+		ProtoServiceName:            req.ProtoServiceName,
+		DefinerModuleID:             req.DefinerModuleID.Uint64(),
+		ConvertDependentsToDispatch: req.ConvertDependentsToDispatch,
+		Items:                       items,
+	})
+	if err != nil {
+		if writeArchLayerOrCycleError(c, err) {
+			return
+		}
+		var mismatch *topology.ClaimPlacementMismatchError
+		switch {
+		case errors.As(err, &mismatch):
+			c.JSON(http.StatusUnprocessableEntity, mismatch)
+		case errors.Is(err, topology.ErrClaimForbidden):
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		case errors.Is(err, topology.ErrModuleServiceNotFound), errors.Is(err, topology.ErrModuleNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		case errors.Is(err, topology.ErrClaimAlreadyClaimed),
+			errors.Is(err, topology.ErrDefinerNotContractLib),
+			errors.Is(err, topology.ErrContractImplProcessConflict),
+			errors.Is(err, topology.ErrServiceNameOccupiedByContract),
+			errors.Is(err, topology.ErrServiceNameOccupiedByExclusive),
+			errors.Is(err, topology.ErrDuplicateImplKey),
+			errors.Is(err, topology.ErrModuleAlreadyImplementsContract):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case errors.Is(err, topology.ErrClaimEmptyItems),
+			errors.Is(err, topology.ErrSplitInvalidInput),
+			errors.Is(err, topology.ErrInvalidImplKey),
+			errors.Is(err, topology.ErrContractLibNoProvide),
+			errors.Is(err, topology.ErrInvalidContractServiceName):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		}
+		return
+	}
+
+	reloadDecoderRegistryQuietly()
+	protodoc.InvalidateDocCache(models.DB)
+	NotifyAttributionJobWorker()
+
+	contractID := uint64(0)
+	contractName := strings.TrimSpace(req.ProtoServiceName)
+	if res.Contract != nil {
+		contractID = res.Contract.ID
+		contractName = res.Contract.ServiceName
+	}
+	commonAudit.SetAuditContext(
+		c,
+		"contract_arch",
+		"claim_multi_instance",
+		commonModels.AuditLevelP1,
+		fmt.Sprintf("管理员 [%s] 将 %d 项多实例运行期服务归并认领至契约 [%s]", operatorName, len(res.BoundServices), contractName),
+		"service_contract",
+		strconv.FormatUint(contractID, 10),
+		contractName,
+		req,
+		res,
+	)
+	c.JSON(http.StatusOK, res)
+}
+
 type splitImplItemReq struct {
 	ArchProcessID FlexUint64 `json:"arch_process_id"`
 	ModuleID      FlexUint64 `json:"module_id"`
@@ -261,6 +354,7 @@ type decideDepSuggestionReq struct {
 	ConsumerArchProcessID FlexUint64  `json:"consumer_arch_process_id"`
 	ServiceID             FlexUint64  `json:"service_id"`
 	Decision              string      `json:"decision"`
+	DecisionScope         string      `json:"decision_scope"`
 	ConsumerModuleID      *FlexUint64 `json:"consumer_module_id"`
 	Rationale             string      `json:"rationale"`
 }
@@ -278,6 +372,7 @@ func DecideArchDependencySuggestion(c *gin.Context) {
 		ConsumerArchProcessID: req.ConsumerArchProcessID.Uint64(),
 		ServiceID:             req.ServiceID.Uint64(),
 		Decision:              req.Decision,
+		DecisionScope:         req.DecisionScope,
 		ConsumerModuleID:      req.ConsumerModuleID.Uint64(),
 		Rationale:             req.Rationale,
 	})

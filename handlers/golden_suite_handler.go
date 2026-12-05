@@ -14,6 +14,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/internal/server/callgraph"
 	"code-contract/internal/server/diff"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 
@@ -53,10 +54,18 @@ func ListGoldenSuites(c *gin.Context) {
 	}
 
 	if serviceName := strings.TrimSpace(c.Query("service_name")); serviceName != "" {
-		db = db.Where(
-			"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.service_name = ?)",
-			serviceName,
-		)
+		expanded, expErr := topology.ExpandProtoToRuntimeServiceNames(c.Request.Context(), models.DB, serviceName)
+		if expErr == nil && len(expanded) > 0 {
+			db = db.Where(
+				"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.service_name IN ?)",
+				expanded,
+			)
+		} else {
+			db = db.Where(
+				"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.service_name = ?)",
+				serviceName,
+			)
+		}
 	}
 
 	if search := strings.TrimSpace(c.Query("search")); search != "" {

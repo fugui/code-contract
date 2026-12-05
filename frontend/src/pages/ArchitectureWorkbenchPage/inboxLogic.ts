@@ -7,11 +7,16 @@ import type {
   ClaimServiceItemInput,
   DecideDependencySuggestionResp,
   DependencyDecision,
+  DependencyDecisionScope,
   DepSuggestionDTO,
   InboxItemKind,
 } from '../../types';
 
-export type InboxFilterKind = 'ALL' | InboxItemKind | 'DEP_SUGGESTION';
+export type InboxFilterKind =
+  | 'ALL'
+  | InboxItemKind
+  | 'DEP_SUGGESTION'
+  | 'MULTI_INSTANCE_CONTRACT';
 
 export interface ParsedInboxQueryParams {
   kind: InboxFilterKind;
@@ -25,6 +30,7 @@ const VALID_INBOX_KINDS = new Set<InboxFilterKind>([
   'MULTI_HOST',
   'PLACEMENT_DRIFT',
   'DEP_SUGGESTION',
+  'MULTI_INSTANCE_CONTRACT',
 ]);
 
 /** 解析架构收件箱 URL 查询参数（kind / arch_process_id / search） */
@@ -161,7 +167,8 @@ export async function submitDependencyDecision(
   suggestion: DepSuggestionDTO,
   decision: DependencyDecision,
   consumerModuleId?: number,
-  rationale?: string
+  rationale?: string,
+  decisionScope?: DependencyDecisionScope
 ): Promise<DecideDependencySuggestionResp> {
   if (decision === 'APPROVE' && (!consumerModuleId || consumerModuleId <= 0)) {
     throw new Error('批准依赖前请先选择消费方业务模块');
@@ -170,8 +177,64 @@ export async function submitDependencyDecision(
     consumer_arch_process_id: suggestion.consumer_arch_process_id,
     service_id: suggestion.service_id,
     decision,
+    decision_scope: decision === 'APPROVE' ? decisionScope : undefined,
     consumer_module_id: consumerModuleId,
     rationale,
+  });
+}
+
+export interface ClaimMultiInstanceFormRow {
+  service_id: number;
+  service_name: string;
+  arch_process_ids: number[];
+  module_id: string;
+  impl_key: string;
+}
+
+/** 校验并提交多实例契约批量归并认领 */
+export async function submitClaimMultiInstance(params: {
+  protoServiceName: string;
+  definerModuleId: string;
+  convertDependentsToDispatch: boolean;
+  rows: ClaimMultiInstanceFormRow[];
+}) {
+  const definerId = Number(params.definerModuleId);
+  if (!Number.isFinite(definerId) || definerId <= 0) {
+    throw new Error('请选择有效的接口契约库模块 (CONTRACT_LIB)');
+  }
+  if (params.rows.length === 0) {
+    throw new Error('请至少保留一项待归并认领的运行期实例');
+  }
+  const seenKeys = new Set<string>();
+  const seenMods = new Set<number>();
+  const items = params.rows.map((r) => {
+    const modId = Number(r.module_id);
+    const implKey = r.impl_key.trim();
+    if (!Number.isFinite(modId) || modId <= 0) {
+      throw new Error(`请为实例 [${r.service_name}] 选择承载业务模块`);
+    }
+    if (!implKey) {
+      throw new Error(`请为实例 [${r.service_name}] 填写非空实现标识 (impl_key)`);
+    }
+    if (seenKeys.has(implKey)) {
+      throw new Error(`实现标识 "${implKey}" 重复，请确保每项实例唯一`);
+    }
+    if (seenMods.has(modId)) {
+      throw new Error('同一业务模块只能承载契约中的一个实例');
+    }
+    seenKeys.add(implKey);
+    seenMods.add(modId);
+    return {
+      service_id: r.service_id,
+      module_id: modId,
+      impl_key: implKey,
+    };
+  });
+  return archApi.claimMultiInstance({
+    proto_service_name: params.protoServiceName,
+    definer_module_id: definerId,
+    convert_dependents_to_dispatch: params.convertDependentsToDispatch,
+    items,
   });
 }
 

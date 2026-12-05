@@ -475,3 +475,85 @@ func TestRpcRecordCallGraph_AntiIDOR_Security(t *testing.T) {
 		}
 	}
 }
+
+func TestRpcRecordsAndCallChains_ProtoServiceExpansion_ADR34(t *testing.T) {
+	r, db := setupRouterAndDB(t)
+	alice := createTestUserInDB(t, db, "alice_adr34_exp", "operator")
+	aliceToken := generateTestJWT(t, alice)
+
+	if err := db.Create(&models.ModuleService{
+		ServiceName:      "OrderSvc-NodeA",
+		ProtoServiceName: "demo.order.v1.OrderService",
+		Source:           models.ServiceSourceCSGDiscovered,
+		DiffIgnorePaths:  datatypes.JSON("[]"),
+	}).Error; err != nil {
+		t.Fatalf("create module service: %v", err)
+	}
+
+	session := models.RecordingSession{
+		SessionNo:        "REC_ADR34_EXP_01",
+		Name:             "ADR34 .pb 展开查询批次",
+		Scope:            models.ScopeShared,
+		OwnerID:          alice.ID,
+		Status:           "STOPPED",
+		TargetProcessIDs: datatypes.JSON([]byte(`[10]`)),
+		CreatedAt:        time.Now(),
+		UpdatedAt:        time.Now(),
+	}
+	if err := db.Create(&session).Error; err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	now := time.Now().UTC()
+	rec := models.RpcRecord{
+		SessionID:       session.ID,
+		SeqNo:           1,
+		ProcessID:       10,
+		Direction:       "INGRESS",
+		ExchangeType:    models.ExchangeUnary,
+		ServiceName:     "OrderSvc-NodeA",
+		Operation:       "CreateOrder",
+		TraceID:         "trace-exp-01",
+		SpanID:          "span-exp-01",
+		ReqCapturedAtNs: now.UnixNano(),
+		StatusCode:      models.U64Numeric(0),
+		IsReplayable:    true,
+		CreatedAt:       now,
+	}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatalf("create record: %v", err)
+	}
+
+	// 1. /api/rpc-records?service_name=<.pb全限定名>
+	wList := httptest.NewRecorder()
+	reqList, _ := http.NewRequest(http.MethodGet, "/api/rpc-records?service_name=demo.order.v1.OrderService", nil)
+	reqList.Header.Set("Authorization", "Bearer "+aliceToken)
+	r.ServeHTTP(wList, reqList)
+	if wList.Code != http.StatusOK {
+		t.Fatalf("ListRpcRecords 期望 200，实际 %d: %s", wList.Code, wList.Body.String())
+	}
+	var listRes struct {
+		Total int64              `json:"total"`
+		Items []models.RpcRecord `json:"items"`
+	}
+	_ = json.Unmarshal(wList.Body.Bytes(), &listRes)
+	if listRes.Total != 1 || len(listRes.Items) != 1 || listRes.Items[0].ServiceName != "OrderSvc-NodeA" {
+		t.Fatalf("ListRpcRecords 按 .pb 展开期望命中 OrderSvc-NodeA，实际 %+v", listRes)
+	}
+
+	// 2. /api/recording-sessions/:id/call-chains?service_name=<.pb全限定名>
+	wCG := httptest.NewRecorder()
+	reqCG, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/call-chains?service_name=demo.order.v1.OrderService", session.ID), nil)
+	reqCG.Header.Set("Authorization", "Bearer "+aliceToken)
+	r.ServeHTTP(wCG, reqCG)
+	if wCG.Code != http.StatusOK {
+		t.Fatalf("GetRecordingSessionCallChains 期望 200，实际 %d: %s", wCG.Code, wCG.Body.String())
+	}
+	var cgRes struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(wCG.Body.Bytes(), &cgRes)
+	if cgRes.Total != 1 {
+		t.Fatalf("GetRecordingSessionCallChains 按 .pb 展开期望命中 1 条根调用，实际 %+v body=%s", cgRes, wCG.Body.String())
+	}
+}

@@ -2,7 +2,9 @@ import React from 'react';
 import { AlertTriangle, Check, GitBranch, Layers, Server, Split, Undo2, XCircle } from 'lucide-react';
 import type {
   AttributionJobDTO,
+  ContractInstanceGroupDTO,
   DependencyDecision,
+  DependencyDecisionScope,
   DepSuggestionDTO,
   InboxCountsDTO,
   InboxItemKind,
@@ -10,6 +12,7 @@ import type {
   InboxServiceItemDTO,
   Module,
 } from '../../types';
+import { parseRuntimeServiceName } from '../../utils/serviceName';
 import { attributionPercent, type InboxFilterKind } from './inboxLogic';
 
 export type { InboxFilterKind };
@@ -36,6 +39,7 @@ export const InboxSummaryBar: React.FC<InboxSummaryBarProps> = ({
     { key: 'UNCLAIMED', label: '待认领单宿主', count: summary.unclaimed_count },
     { key: 'MULTI_HOST', label: '多宿主待裁决', count: summary.multi_host_count },
     { key: 'PLACEMENT_DRIFT', label: '放置漂移', count: summary.placement_drift_count },
+    { key: 'MULTI_INSTANCE_CONTRACT', label: '多实例契约归并', count: summary.multi_instance_count },
     { key: 'DEP_SUGGESTION', label: '反向依赖建议', count: summary.dep_suggestion_count },
   ];
 
@@ -151,7 +155,27 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
 
                     <div className="code-inbox-item-row__info">
                       <div className="code-inbox-item-row__top">
-                        <span className="code-inbox-svc-name">{item.service_name}</span>
+                        {(() => {
+                          const parsed = parseRuntimeServiceName(item.service_name);
+                          const base = item.base_service_name || parsed.baseServiceName || item.service_name;
+                          const inst = item.instance_name ?? parsed.instanceName;
+                          const isDefaultInst = item.is_default_instance ?? parsed.isDefaultInstance;
+                          return (
+                            <>
+                              <span className="code-inbox-svc-name" title={item.service_name}>
+                                {base}
+                              </span>
+                              {inst && (
+                                <span
+                                  className="code-inbox-proto-tag"
+                                  title={isDefaultInst ? '默认同构实例' : `运行期实例: ${inst}`}
+                                >
+                                  {inst}
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                         <span
                           className={`code-inbox-kind-tag code-inbox-kind-tag--${item.kind.toLowerCase()}`}
                         >
@@ -246,21 +270,135 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
   );
 };
 
+export interface InboxContractInstanceGroupListProps {
+  groups: ContractInstanceGroupDTO[];
+  isAdmin: boolean;
+  busy: boolean;
+  onOpenClaimMulti: (group: ContractInstanceGroupDTO) => void;
+}
+
+export const InboxContractInstanceGroupList: React.FC<InboxContractInstanceGroupListProps> = ({
+  groups,
+  isAdmin,
+  busy,
+  onOpenClaimMulti,
+}) => {
+  if (groups.length === 0) {
+    return (
+      <div className="code-inbox-empty" data-testid="inbox-contract-groups-empty">
+        暂无待归并的多实例 .pb 契约卡片
+      </div>
+    );
+  }
+
+  return (
+    <section className="code-inbox-groups" data-testid="inbox-contract-groups">
+      <h4 className="code-inbox-section-title">
+        同 .pb 契约多实例聚合治理 ({groups.length})
+      </h4>
+      {groups.map((grp) => (
+        <div
+          key={grp.proto_service_name}
+          className="code-inbox-group-card"
+          data-testid={`inbox-contract-group-${grp.proto_service_name}`}
+        >
+          <header className="code-inbox-group-card__header">
+            <div className="code-inbox-group-card__title">
+              <Layers size={15} />
+              <strong>{grp.proto_service_name}</strong>
+              {grp.existing_contract_id ? (
+                <span className="code-inbox-proto-tag">
+                  已有契约 #{grp.existing_contract_id}
+                  {grp.existing_definer_module_name ? ` (${grp.existing_definer_module_name})` : ''}
+                </span>
+              ) : (
+                <span className="code-inbox-proto-tag code-inbox-proto-tag--suggested">
+                  待新建 MULTI_IMPL 契约
+                </span>
+              )}
+              <span className="code-inbox-muted">
+                待归并 {grp.unbound_count} 项 · 已绑 {grp.bound_count} 项
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy || !isAdmin}
+              title={isAdmin ? '将未绑定实例批量原位认领并归并到同一 ServiceContract' : '仅管理员可执行多实例契约归并'}
+              onClick={() => onOpenClaimMulti(grp)}
+              data-testid={`inbox-claim-multi-${grp.proto_service_name}`}
+            >
+              <Split size={13} />
+              <span>归并认领到多实现契约</span>
+            </button>
+          </header>
+
+          <div className="code-inbox-group-card__body">
+            {grp.instances.map((inst) => (
+              <div
+                key={inst.service_id}
+                className="code-inbox-item-row"
+                data-testid={`inbox-contract-inst-${inst.service_id}`}
+              >
+                <div className="code-inbox-item-row__info">
+                  <div className="code-inbox-item-row__top">
+                    <span className="code-inbox-svc-name" title={inst.service_name}>
+                      {inst.base_service_name || inst.service_name}
+                    </span>
+                    {inst.instance_name && (
+                      <span className="code-inbox-proto-tag">{inst.instance_name}</span>
+                    )}
+                    {inst.contract_id ? (
+                      <span className="code-inbox-proto-tag">
+                        已归入 impl_key: {inst.impl_key || '-'}
+                      </span>
+                    ) : (
+                      <span className="code-inbox-proto-tag code-inbox-proto-tag--suggested">
+                        建议 impl_key: {inst.suggested_impl_key || '-'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="code-inbox-item-row__meta">
+                    {inst.module_name && (
+                      <span>
+                        当前模块: <strong>{inst.module_name}</strong>
+                      </span>
+                    )}
+                    {inst.placements.map((pl) => (
+                      <span key={pl.placement_id} className="code-inbox-placement-chip">
+                        {pl.arch_process_name} ({pl.arch_process_code}) · {pl.observed_transport}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+};
+
 export interface InboxDepSuggestionCardProps {
   suggestion: DepSuggestionDTO;
   selectedModuleId?: number;
+  decisionScope?: DependencyDecisionScope;
   isAdmin: boolean;
   busy: boolean;
   onSelectModule: (moduleId: number | undefined) => void;
+  onChangeScope?: (scope: DependencyDecisionScope) => void;
   onDecide: (decision: DependencyDecision) => void;
 }
 
 export const InboxDepSuggestionCard: React.FC<InboxDepSuggestionCardProps> = ({
   suggestion,
   selectedModuleId,
+  decisionScope = 'INSTANCE',
   isAdmin,
   busy,
   onSelectModule,
+  onChangeScope,
   onDecide,
 }) => {
   const selectVal = selectedModuleId !== undefined ? String(selectedModuleId) : '';
@@ -304,6 +442,26 @@ export const InboxDepSuggestionCard: React.FC<InboxDepSuggestionCardProps> = ({
           )}
           {suggestion.recommendation_source === 'SINGLE_MODULE' && (
             <span className="code-inbox-proto-tag">进程单模块</span>
+          )}
+          {suggestion.contract_id && (
+            <>
+              <span className="code-inbox-proto-tag">
+                关联契约: {suggestion.contract_service_name || `#${suggestion.contract_id}`}
+              </span>
+              {onChangeScope && (
+                <select
+                  className="code-input code-inbox-select"
+                  value={decisionScope}
+                  disabled={busy}
+                  onChange={(e) => onChangeScope(e.target.value as DependencyDecisionScope)}
+                  data-testid={`inbox-dep-scope-${suffix}`}
+                  aria-label="选择批准依赖层级"
+                >
+                  <option value="DISPATCH">升级为契约分发依赖 (DISPATCH)</option>
+                  <option value="INSTANCE">仅依赖当前运行期实例 (INSTANCE)</option>
+                </select>
+              )}
+            </>
           )}
         </div>
       </div>

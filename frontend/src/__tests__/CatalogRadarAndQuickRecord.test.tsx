@@ -173,5 +173,70 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
     expect(catalogHtml).toContain('仅看无黄金保护的已认领服务');
     expect(catalogHtml).toContain('2 套件 / 67%');
     expect(catalogHtml).toContain('PASS');
+    expect(catalogHtml).toContain('catalog-view-grouped');
+
+    // 5. ADR-34 运行期分层展示与多包同名冲突选择框
+    const conflictCatalogData: CatalogServicesResponseDTO = {
+      radar: radarData,
+      total: 2,
+      page: 1,
+      page_size: 25,
+      items: [
+        {
+          id: 902,
+          service_name: 'demo.account.AccountService-LocalAccountService',
+          base_service_name: 'demo.account.AccountService',
+          instance_name: 'LocalAccountService',
+          is_default_instance: false,
+          source: 'CSG_DISCOVERED',
+          claim_status: 'UNCLAIMED',
+          proto_service_name: 'demo.account.AccountService',
+          proto_match_confidence: 'EXACT',
+          proto_status: 'CONFIRMED',
+          operation_count: 2,
+          shared_placement_count: 1,
+          transports: ['TCP'],
+          recent_rpc_count: 0,
+          radar_state: 'UNCLAIMED_ORPHAN',
+        },
+        {
+          id: 903,
+          service_name: 'OrderService-OrderService',
+          base_service_name: 'OrderService',
+          instance_name: 'OrderService',
+          is_default_instance: true,
+          source: 'CSG_DISCOVERED',
+          claim_status: 'UNCLAIMED',
+          proto_conflict_candidates: ['v1.OrderService', 'v2.OrderService'],
+          proto_match_confidence: 'NONE',
+          proto_status: 'UNMATCHED',
+          operation_count: 0,
+          shared_placement_count: 1,
+          transports: ['TCP'],
+          recent_rpc_count: 0,
+          radar_state: 'SHADOW_LIVE',
+        },
+      ],
+    };
+    const conflictHtml = renderToString(
+      <MemoryRouter>
+        <ModuleUserProvider
+          value={{
+            user: adminUser,
+            loadingUser: false,
+            isEmbedded: false,
+            reloadUser: async () => {},
+          }}
+        >
+          <UnifiedCatalogPane initialData={conflictCatalogData} isAdmin={true} />
+        </ModuleUserProvider>
+      </MemoryRouter>
+    ).replace(/<!-- -->/g, '');
+    expect(conflictHtml).toContain('LocalAccountService');
+    expect(conflictHtml).toContain('同名冲突 (2 候选)');
+    expect(conflictHtml).toContain('data-testid="catalog-conflict-select-903"');
+    expect(conflictHtml).toContain('data-testid="catalog-conflict-confirm-903"');
+    expect(conflictHtml).toContain('v1.OrderService');
+    expect(conflictHtml).toContain('v2.OrderService');
   });
 });

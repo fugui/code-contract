@@ -1,7 +1,20 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Check, HelpCircle, Info, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  HelpCircle,
+  Info,
+  Layers,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { Pagination, usePaginationState } from '@code/common';
 import * as catalogApi from '../../api/catalog';
+import { parseRuntimeServiceName } from '../../utils/serviceName';
 import { useToast } from '../../utils/toast';
 import {
   RADAR_ALL_ORDER,
@@ -78,6 +91,9 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
   const [correlating, setCorrelating] = useState<boolean>(false);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
   const [showGlossary, setShowGlossary] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'FLAT' | 'BY_CONTRACT'>('FLAT');
+  const [collapsedContracts, setCollapsedContracts] = useState<Set<string>>(() => new Set());
+  const [conflictSelections, setConflictSelections] = useState<Record<number, string>>({});
   const [data, setData] = useState<CatalogServicesResponseDTO | null>(initialData);
 
   useEffect(() => {
@@ -146,22 +162,49 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
     }
   };
 
-  const handleConfirmProto = async (item: UnifiedServiceCatalogDTO) => {
-    const suggested = item.proto_suggested_name?.trim();
-    if (!suggested) return;
+  const handleConfirmProto = async (item: UnifiedServiceCatalogDTO, explicitProtoName?: string) => {
+    const targetProto = (explicitProtoName ?? item.proto_suggested_name)?.trim();
+    if (!targetProto) return;
     setConfirmingId(item.id);
     try {
-      await catalogApi.confirmCatalogServiceProto(item.id, suggested);
-      toast.success(`已确认采纳建议 ${suggested}（如需重建索引将自动生效）`);
+      await catalogApi.confirmCatalogServiceProto(item.id, targetProto);
+      toast.success(`已确认绑定 .pb 契约 ${targetProto}（索引将自动生效）`);
       await loadCatalog();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '确认建议失败');
+      toast.error(err instanceof Error ? err.message : '绑定 .pb 契约失败');
     } finally {
       setConfirmingId(null);
     }
   };
 
-  const items = data?.items ?? [];
+  const handleCopyServiceName = async (rawName: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(rawName);
+      }
+      toast.success(`已复制运行期服务名: ${rawName}`);
+    } catch {
+      toast.info(rawName);
+    }
+  };
+
+  const items = useMemo(() => data?.items ?? [], [data]);
+  const groupedContracts = useMemo(() => {
+    const map = new Map<string, UnifiedServiceCatalogDTO[]>();
+    for (const item of items) {
+      const key =
+        item.proto_service_name?.trim() ||
+        item.proto_suggested_name?.trim() ||
+        '(未匹配 .pb 契约)';
+      const list = map.get(key) ?? [];
+      list.push(item);
+      map.set(key, list);
+    }
+    return Array.from(map.entries()).map(([contractName, list]) => ({
+      contractName,
+      items: list,
+    }));
+  }, [items]);
   const total = data?.total ?? 0;
   const radar = data?.radar;
   const activeStateMeta = stateFilter ? getRadarStateMeta(stateFilter) : null;
@@ -222,6 +265,17 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
             }}
             placeholder="搜索现网服务名 / Proto / 模块..."
           />
+          <button
+            type="button"
+            className={`code-btn code-btn--sm ${viewMode === 'BY_CONTRACT' ? 'code-btn--primary' : 'code-btn--secondary'}`}
+            data-testid="catalog-view-grouped"
+            aria-pressed={viewMode === 'BY_CONTRACT'}
+            onClick={() => setViewMode((prev) => (prev === 'FLAT' ? 'BY_CONTRACT' : 'FLAT'))}
+            title="切换平铺视图与按 .pb 契约分组视图"
+          >
+            <Layers size={13} />
+            <span>{viewMode === 'BY_CONTRACT' ? '按 .pb 契约分组' : '平铺列表'}</span>
+          </button>
           <button
             type="button"
             className={`code-btn code-btn--sm ${showGlossary ? 'code-btn--primary' : 'code-btn--secondary'}`}
@@ -337,8 +391,247 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                   当前筛选条件下暂无契约服务记录
                 </td>
               </tr>
+            ) : viewMode === 'BY_CONTRACT' ? (
+              groupedContracts.map((grp) => {
+                const isCollapsed = collapsedContracts.has(grp.contractName);
+                return (
+                  <React.Fragment key={grp.contractName}>
+                    <tr
+                      className="ucat-contract-group-row"
+                      data-testid={`catalog-contract-group-${grp.contractName}`}
+                    >
+                      <td colSpan={8}>
+                        <button
+                          type="button"
+                          className="code-btn code-btn--ghost code-btn--xs"
+                          onClick={() =>
+                            setCollapsedContracts((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(grp.contractName)) {
+                                next.delete(grp.contractName);
+                              } else {
+                                next.add(grp.contractName);
+                              }
+                              return next;
+                            })
+                          }
+                        >
+                          {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                          <span className="ucat-mono" style={{ fontWeight: 600 }}>
+                            {grp.contractName}
+                          </span>
+                          <span className="ucat-badge ucat-badge--neutral">
+                            {grp.items.length} 个实例
+                          </span>
+                        </button>
+                      </td>
+                    </tr>
+                    {!isCollapsed &&
+                      grp.items.map((item) => {
+                        const parsed = parseRuntimeServiceName(item.service_name);
+                        const baseName = item.base_service_name || parsed.baseServiceName || item.service_name;
+                        const instanceName = item.instance_name ?? parsed.instanceName;
+                        const isDefaultInst = item.is_default_instance ?? parsed.isDefaultInstance;
+                        const conflicts = item.proto_conflict_candidates ?? [];
+                        const hasConflict = conflicts.length > 1;
+                        const selectedConflict = conflictSelections[item.id] ?? conflicts[0] ?? '';
+                        const canConfirm =
+                          item.proto_status === 'SUGGESTED' &&
+                          Boolean(item.proto_suggested_name) &&
+                          (item.claim_status !== 'CLAIMED' || isAdmin);
+                        const claimMeta = getClaimStatusMeta(item.claim_status);
+                        const protoMeta = getProtoStatusMeta(item.proto_status);
+                        const radarMeta = getRadarStateMeta(item.radar_state);
+                        const extraStates = (item.radar_states ?? []).filter(
+                          (st, idx, arr) => Boolean(st) && st !== item.radar_state && arr.indexOf(st) === idx
+                        );
+                        return (
+                          <tr
+                            key={`${grp.contractName}-${item.id}-${item.service_name}`}
+                            data-testid={`catalog-row-${item.id}`}
+                          >
+                            <td className="ucat-mono">
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span title={item.service_name}>{baseName}</span>
+                                {instanceName && (
+                                  <span
+                                    className={`ucat-badge ${
+                                      isDefaultInst ? 'ucat-badge--neutral' : 'ucat-badge--info'
+                                    }`}
+                                    title={isDefaultInst ? '默认同构实例' : `运行期实例: ${instanceName}`}
+                                  >
+                                    {instanceName}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="code-btn code-btn--ghost code-btn--xs"
+                                  title={`复制完整服务名: ${item.service_name}`}
+                                  aria-label={`复制服务名 ${item.service_name}`}
+                                  onClick={() => void handleCopyServiceName(item.service_name)}
+                                >
+                                  <Copy size={11} />
+                                </button>
+                              </div>
+                              {item.recent_rpc_count > 0 && (
+                                <div className="ucat-subtext">近期调用 {item.recent_rpc_count} 条</div>
+                              )}
+                            </td>
+                            <td>
+                              <span
+                                className={`ucat-badge ucat-badge--${claimMeta.tone}`}
+                                title={claimMeta.desc}
+                              >
+                                {claimMeta.label}
+                              </span>
+                              {item.module_name && (
+                                <div className="ucat-subtext">
+                                  {item.module_name}
+                                  {item.module_code ? ` (${item.module_code})` : ''}
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              {hasConflict ? (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                  <span className="ucat-badge ucat-badge--warning">
+                                    同名冲突 ({conflicts.length} 候选)
+                                  </span>
+                                  <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                    <select
+                                      className="code-input"
+                                      style={{ maxWidth: '200px', fontSize: '0.75rem', padding: '2px 6px' }}
+                                      value={selectedConflict}
+                                      data-testid={`catalog-conflict-select-${item.id}`}
+                                      onChange={(e) =>
+                                        setConflictSelections((prev) => ({
+                                          ...prev,
+                                          [item.id]: e.target.value,
+                                        }))
+                                      }
+                                    >
+                                      {conflicts.map((cand) => (
+                                        <option key={cand} value={cand}>
+                                          {cand}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      className="code-btn code-btn--primary code-btn--xs"
+                                      data-testid={`catalog-conflict-confirm-${item.id}`}
+                                      disabled={!selectedConflict || confirmingId === item.id}
+                                      onClick={() => void handleConfirmProto(item, selectedConflict)}
+                                    >
+                                      绑定
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <span className={`ucat-badge ucat-badge--${protoMeta.tone}`}>
+                                    {protoMeta.label}
+                                  </span>
+                                  {item.proto_service_name && (
+                                    <div className="ucat-mono ucat-subtext">{item.proto_service_name}</div>
+                                  )}
+                                  {item.proto_suggested_name && (
+                                    <div className="ucat-mono ucat-subtext">
+                                      建议（{formatMatchConfidence(item.proto_match_confidence)}）：
+                                      {item.proto_suggested_name}
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </td>
+                            <td>
+                              <span className="ucat-mono">{`${item.shared_placement_count} 个实例`}</span>
+                              {item.transports && item.transports.length > 0 && (
+                                <div className="ucat-subtext">
+                                  {item.transports.map(formatTransport).join(' / ')}
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <div className="ucat-badge-group">
+                                <span
+                                  className={`ucat-badge ucat-badge--${radarMeta.badgeTone}`}
+                                  title={radarMeta.summary}
+                                >
+                                  {radarMeta.label}
+                                </span>
+                                {extraStates.map((st) => {
+                                  const extraMeta = getRadarStateMeta(st);
+                                  return (
+                                    <span
+                                      key={st}
+                                      className={`ucat-badge ucat-badge--${extraMeta.badgeTone}`}
+                                      title={extraMeta.summary}
+                                    >
+                                      {extraMeta.label}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </td>
+                            <td>
+                              <span className="ucat-mono">
+                                {`${item.golden_suite_count ?? 0} 套件 / ${Math.round((item.golden_method_coverage ?? 0) * 100)}%`}
+                              </span>
+                              {(item.golden_item_count ?? 0) > 0 && (
+                                <div className="ucat-subtext">{item.golden_item_count} 条基准用例</div>
+                              )}
+                            </td>
+                            <td>
+                              {item.latest_regression_status ? (
+                                <span
+                                  className={`ucat-badge ${
+                                    item.latest_regression_status === 'PASS'
+                                      ? 'ucat-badge--success'
+                                      : 'ucat-badge--danger'
+                                  }`}
+                                >
+                                  {item.latest_regression_status}
+                                </span>
+                              ) : (
+                                <span className="ucat-subtext">暂无</span>
+                              )}
+                            </td>
+                            <td style={{ textAlign: 'right' }}>
+                              {canConfirm ? (
+                                <button
+                                  type="button"
+                                  className="code-btn code-btn--primary code-btn--xs"
+                                  data-testid={`confirm-proto-btn-${item.id}`}
+                                  disabled={confirmingId === item.id}
+                                  onClick={() => void handleConfirmProto(item)}
+                                >
+                                  <Check size={12} />
+                                  <span>
+                                    {confirmingId === item.id ? '确认中...' : '确认采用建议'}
+                                  </span>
+                                </button>
+                              ) : item.proto_status === 'SUGGESTED' ? (
+                                <span className="ucat-subtext">需模块主管/管理员确认</span>
+                              ) : (
+                                <span className="ucat-subtext">-</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </React.Fragment>
+                );
+              })
             ) : (
               items.map((item) => {
+                const parsed = parseRuntimeServiceName(item.service_name);
+                const baseName = item.base_service_name || parsed.baseServiceName || item.service_name;
+                const instanceName = item.instance_name ?? parsed.instanceName;
+                const isDefaultInst = item.is_default_instance ?? parsed.isDefaultInstance;
+                const conflicts = item.proto_conflict_candidates ?? [];
+                const hasConflict = conflicts.length > 1;
+                const selectedConflict = conflictSelections[item.id] ?? conflicts[0] ?? '';
                 const canConfirm =
                   item.proto_status === 'SUGGESTED' &&
                   Boolean(item.proto_suggested_name) &&
@@ -355,7 +648,28 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                     data-testid={`catalog-row-${item.id}`}
                   >
                     <td className="ucat-mono">
-                      <div>{item.service_name}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span title={item.service_name}>{baseName}</span>
+                        {instanceName && (
+                          <span
+                            className={`ucat-badge ${
+                              isDefaultInst ? 'ucat-badge--neutral' : 'ucat-badge--info'
+                            }`}
+                            title={isDefaultInst ? '默认同构实例' : `运行期实例: ${instanceName}`}
+                          >
+                            {instanceName}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="code-btn code-btn--ghost code-btn--xs"
+                          title={`复制完整服务名: ${item.service_name}`}
+                          aria-label={`复制服务名 ${item.service_name}`}
+                          onClick={() => void handleCopyServiceName(item.service_name)}
+                        >
+                          <Copy size={11} />
+                        </button>
+                      </div>
                       {item.recent_rpc_count > 0 && (
                         <div className="ucat-subtext">近期调用 {item.recent_rpc_count} 条</div>
                       )}
@@ -375,17 +689,56 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                       )}
                     </td>
                     <td>
-                      <span className={`ucat-badge ucat-badge--${protoMeta.tone}`}>
-                        {protoMeta.label}
-                      </span>
-                      {item.proto_service_name && (
-                        <div className="ucat-mono ucat-subtext">{item.proto_service_name}</div>
-                      )}
-                      {item.proto_suggested_name && (
-                        <div className="ucat-mono ucat-subtext">
-                          建议（{formatMatchConfidence(item.proto_match_confidence)}）：
-                          {item.proto_suggested_name}
+                      {hasConflict ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          <span className="ucat-badge ucat-badge--warning">
+                            同名冲突 ({conflicts.length} 候选)
+                          </span>
+                          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                            <select
+                              className="code-input"
+                              style={{ maxWidth: '200px', fontSize: '0.75rem', padding: '2px 6px' }}
+                              value={selectedConflict}
+                              data-testid={`catalog-conflict-select-${item.id}`}
+                              onChange={(e) =>
+                                setConflictSelections((prev) => ({
+                                  ...prev,
+                                  [item.id]: e.target.value,
+                                }))
+                              }
+                            >
+                              {conflicts.map((cand) => (
+                                <option key={cand} value={cand}>
+                                  {cand}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="code-btn code-btn--primary code-btn--xs"
+                              data-testid={`catalog-conflict-confirm-${item.id}`}
+                              disabled={!selectedConflict || confirmingId === item.id}
+                              onClick={() => void handleConfirmProto(item, selectedConflict)}
+                            >
+                              绑定
+                            </button>
+                          </div>
                         </div>
+                      ) : (
+                        <>
+                          <span className={`ucat-badge ucat-badge--${protoMeta.tone}`}>
+                            {protoMeta.label}
+                          </span>
+                          {item.proto_service_name && (
+                            <div className="ucat-mono ucat-subtext">{item.proto_service_name}</div>
+                          )}
+                          {item.proto_suggested_name && (
+                            <div className="ucat-mono ucat-subtext">
+                              建议（{formatMatchConfidence(item.proto_match_confidence)}）：
+                              {item.proto_suggested_name}
+                            </div>
+                          )}
+                        </>
                       )}
                     </td>
                     <td>

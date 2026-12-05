@@ -11,6 +11,7 @@ import (
 	"code-contract/internal/server/callgraph"
 	"code-contract/internal/server/noise"
 	"code-contract/internal/server/recorder"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 
@@ -127,7 +128,12 @@ func ListRpcRecords(c *gin.Context) {
 		tx = tx.Where("exchange_type = ?", query.ExchangeType)
 	}
 	if svc := strings.TrimSpace(query.ServiceName); svc != "" {
-		tx = tx.Where("service_name ILIKE ?", "%"+svc+"%")
+		expanded, expErr := topology.ExpandProtoToRuntimeServiceNames(c.Request.Context(), db, svc)
+		if expErr == nil && len(expanded) > 0 {
+			tx = tx.Where("(service_name ILIKE ? OR service_name IN ?)", "%"+svc+"%", expanded)
+		} else {
+			tx = tx.Where("service_name ILIKE ?", "%"+svc+"%")
+		}
 	}
 	if op := strings.TrimSpace(query.Operation); op != "" {
 		tx = tx.Where("operation ILIKE ?", "%"+op+"%")
@@ -405,23 +411,30 @@ func GetRecordingSessionCallChains(c *gin.Context) {
 	}
 
 	// 3. 构建调用树与降噪折叠
+	var expandedSvcs []string
+	if svc := strings.TrimSpace(query.ServiceName); svc != "" {
+		if expanded, expErr := topology.ExpandProtoToRuntimeServiceNames(c.Request.Context(), db, svc); expErr == nil {
+			expandedSvcs = expanded
+		}
+	}
 	hideNoise, noiseMatcher, effectiveRules := resolveRpcNoiseConfig(c.Request.Context(), db, query.HideNoise, query.ExcludeServices)
 	filter := &callgraph.TreeFilterOptions{
-		ProcessID:    query.ProcessID,
-		SubsystemID:  query.SubsystemID,
-		ModuleID:     query.ModuleID,
-		Direction:    query.Direction,
-		ExchangeType: query.ExchangeType,
-		ServiceName:  query.ServiceName,
-		Operation:    query.Operation,
-		SNO:          query.SNO,
-		TraceID:      query.TraceID,
-		EntityKey:    query.EntityKey,
-		HasError:     query.HasError,
-		IsReplayable: query.IsReplayable,
-		Keyword:      query.Keyword,
-		HideNoise:    hideNoise,
-		NoiseMatcher: noiseMatcher,
+		ProcessID:            query.ProcessID,
+		SubsystemID:          query.SubsystemID,
+		ModuleID:             query.ModuleID,
+		Direction:            query.Direction,
+		ExchangeType:         query.ExchangeType,
+		ServiceName:          query.ServiceName,
+		ExpandedServiceNames: expandedSvcs,
+		Operation:            query.Operation,
+		SNO:                  query.SNO,
+		TraceID:              query.TraceID,
+		EntityKey:            query.EntityKey,
+		HasError:             query.HasError,
+		IsReplayable:         query.IsReplayable,
+		Keyword:              query.Keyword,
+		HideNoise:            hideNoise,
+		NoiseMatcher:         noiseMatcher,
 	}
 
 	treeRes := callgraph.BuildCallChainsWithStats(db.WithContext(c.Request.Context()), records, &session, filter)

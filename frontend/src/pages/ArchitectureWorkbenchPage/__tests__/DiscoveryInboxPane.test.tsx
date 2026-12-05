@@ -13,6 +13,7 @@ vi.mock('../../../api/arch', () => ({
   getArchInbox: vi.fn(),
   claimArchServices: vi.fn(),
   splitMultiImpl: vi.fn(),
+  claimMultiInstance: vi.fn(),
   unclaimArchService: vi.fn(),
   decideDependencySuggestion: vi.fn(),
   getAttributionJob: vi.fn(),
@@ -27,6 +28,7 @@ import {
   defaultConsumerModuleId,
   mergeAttributionEvent,
   parseInboxQueryParams,
+  submitClaimMultiInstance,
   submitDependencyDecision,
   submitInboxClaim,
   submitInboxSplit,
@@ -35,6 +37,7 @@ import {
 import { DiscoveryInboxPane } from '../DiscoveryInboxPane';
 import {
   AttributionProgressBar,
+  InboxContractInstanceGroupList,
   InboxCountBadge,
   InboxDepSuggestionCard,
   InboxProcessGroupList,
@@ -49,6 +52,7 @@ const inbox: ArchInboxResponseDTO = {
     multi_host_count: 1,
     placement_drift_count: 1,
     dep_suggestion_count: 1,
+    multi_instance_count: 0,
     total_pending: 5,
   },
   process_groups: [
@@ -138,6 +142,7 @@ const inbox: ArchInboxResponseDTO = {
     },
   ],
   dep_suggestions: [],
+  contract_instance_groups: [],
   total: 1,
   page: 1,
   page_size: 25,
@@ -404,5 +409,123 @@ describe('testDiscoveryInboxPane_ClaimSplitDecideAndProgress', () => {
     expect(html).toContain('data-testid="inbox-clear-process-filter"');
     expect(html).toContain('value="OrderService"');
     expect(html).toContain('data-testid="inbox-kind-UNCLAIMED"');
+  });
+
+  it('supports MULTI_INSTANCE_CONTRACT cards, claimMultiInstance validation and DISPATCH dep decision scope (ADR-34)', async () => {
+    expect(
+      parseInboxQueryParams(new URLSearchParams('kind=MULTI_INSTANCE_CONTRACT'))
+    ).toEqual({
+      kind: 'MULTI_INSTANCE_CONTRACT',
+      archProcessId: undefined,
+      search: '',
+    });
+
+    const contractGroupSummary = {
+      ...inbox.summary,
+      multi_instance_count: 1,
+      total_pending: 6,
+    };
+    const barHtml = renderToString(
+      <InboxSummaryBar
+        summary={contractGroupSummary}
+        activeKind="MULTI_INSTANCE_CONTRACT"
+        onChange={() => {}}
+      />
+    );
+    expect(barHtml).toContain('data-testid="inbox-kind-MULTI_INSTANCE_CONTRACT"');
+    expect(barHtml).toContain('多实例契约归并');
+
+    const groupHtml = renderToString(
+      <InboxContractInstanceGroupList
+        groups={[
+          {
+            proto_service_name: 'demo.account.AccountService',
+            unbound_count: 2,
+            bound_count: 0,
+            instances: [
+              {
+                service_id: 201,
+                service_name: 'demo.account.AccountService-Local',
+                base_service_name: 'demo.account.AccountService',
+                instance_name: 'Local',
+                is_default_instance: false,
+                claimed: false,
+                suggested_impl_key: 'Local',
+                placements: [],
+                arch_process_ids: [11],
+              },
+              {
+                service_id: 202,
+                service_name: 'demo.account.AccountService-Remote',
+                base_service_name: 'demo.account.AccountService',
+                instance_name: 'Remote',
+                is_default_instance: false,
+                claimed: false,
+                suggested_impl_key: 'Remote',
+                placements: [],
+                arch_process_ids: [12],
+              },
+            ],
+          },
+        ]}
+        isAdmin
+        busy={false}
+        onOpenClaimMulti={() => {}}
+      />
+    ).replace(/<!-- -->/g, '');
+    expect(groupHtml).toContain('data-testid="inbox-contract-group-demo.account.AccountService"');
+    expect(groupHtml).toContain('data-testid="inbox-claim-multi-demo.account.AccountService"');
+    expect(groupHtml).toContain('建议 impl_key: Local');
+
+    mocked.claimMultiInstance.mockResolvedValueOnce({
+      contract: { id: '1', definer_module_id: '9', service_name: 'demo.account.AccountService', provide_mode: 'MULTI_IMPL' },
+      bound_services: [],
+      converted_dispatch_dep_count: 1,
+      attribution_job_id: 901,
+    });
+    await submitClaimMultiInstance({
+      protoServiceName: 'demo.account.AccountService',
+      definerModuleId: '9',
+      convertDependentsToDispatch: true,
+      rows: [
+        { service_id: 201, service_name: 'demo.account.AccountService-Local', arch_process_ids: [11], module_id: '1', impl_key: 'Local' },
+        { service_id: 202, service_name: 'demo.account.AccountService-Remote', arch_process_ids: [12], module_id: '2', impl_key: 'Remote' },
+      ],
+    });
+    expect(mocked.claimMultiInstance).toHaveBeenCalledWith({
+      proto_service_name: 'demo.account.AccountService',
+      definer_module_id: 9,
+      convert_dependents_to_dispatch: true,
+      items: [
+        { service_id: 201, module_id: 1, impl_key: 'Local' },
+        { service_id: 202, module_id: 2, impl_key: 'Remote' },
+      ],
+    });
+
+    const dispatchSug: DepSuggestionDTO = {
+      ...depSuggestion,
+      contract_id: 88,
+      contract_service_name: 'trade.OrderContract',
+    };
+    const depCardHtml = renderToString(
+      <InboxDepSuggestionCard
+        suggestion={dispatchSug}
+        selectedModuleId={202}
+        decisionScope="DISPATCH"
+        isAdmin
+        busy={false}
+        onSelectModule={() => {}}
+        onChangeScope={() => {}}
+        onDecide={() => {}}
+      />
+    );
+    expect(depCardHtml).toContain('data-testid="inbox-dep-scope-101-12"');
+    expect(depCardHtml).toContain('trade.OrderContract');
+
+    mocked.decideDependencySuggestion.mockResolvedValueOnce({ decision: 'APPROVED', module_dependency_id: 777 });
+    await submitDependencyDecision(dispatchSug, 'APPROVE', 202, undefined, 'DISPATCH');
+    expect(mocked.decideDependencySuggestion).toHaveBeenLastCalledWith(
+      expect.objectContaining({ decision: 'APPROVE', decision_scope: 'DISPATCH', consumer_module_id: 202 })
+    );
   });
 });

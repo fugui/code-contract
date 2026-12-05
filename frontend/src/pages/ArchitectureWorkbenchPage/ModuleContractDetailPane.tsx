@@ -16,6 +16,12 @@ import {
 } from 'lucide-react';
 import { Drawer, Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useToast } from '../../utils/toast';
+import {
+  buildSuggestedPublishedName,
+  getUtf8ByteLength,
+  MAX_RUNTIME_SERVICE_NAME_BYTES,
+  parseRuntimeServiceName,
+} from '../../utils/serviceName';
 import { useModulePath } from '../../hooks/useModulePath';
 import * as archApi from '../../api/arch';
 import { ProtoServiceSelectorField, type ProtoServiceInputMode } from './ProtoServiceSelectorField';
@@ -127,6 +133,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
     is_noise_service: false,
     description: '',
   });
+  const [includeProtoPackage, setIncludeProtoPackage] = useState(false);
 
   // M20 接口契约库 (CONTRACT_LIB) 相关状态
   const isContractLib = selectedModule?.module_kind === 'CONTRACT_LIB';
@@ -228,6 +235,11 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
   const matchedContract = allContracts.find(
     (c) => c.service_name === provideForm.service_name
   );
+  const effectiveProvideServiceName = matchedContract
+    ? (provideForm.published_service_name.trim() || matchedContract.service_name)
+    : provideForm.service_name.trim();
+  const provideServiceNameBytes = getUtf8ByteLength(effectiveProvideServiceName);
+  const provideServiceNameTooLong = provideServiceNameBytes > MAX_RUNTIME_SERVICE_NAME_BYTES;
 
   // 2. 添加服务依赖 Drawer
   const [isDependDrawerOpen, setIsDependDrawerOpen] = useState(false);
@@ -326,16 +338,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
     }
   }, [isContractLib, selectedContract?.id, loadContractDetail]);
 
-  // 辅助生成自定义运行期服务名，如 SyncService + DH -> DH_SyncService 或 pkg.SyncService -> pkg.DH_SyncService
-  const buildSuggestedPublishedName = (contractSvcName: string, implKey: string) => {
-    const cleanKey = implKey.trim();
-    if (!cleanKey) return contractSvcName;
-    const dotIdx = contractSvcName.lastIndexOf('.');
-    if (dotIdx >= 0) {
-      return `${contractSvcName.slice(0, dotIdx + 1)}${cleanKey}_${contractSvcName.slice(dotIdx + 1)}`;
-    }
-    return `${cleanKey}_${contractSvcName}`;
-  };
+  // 辅助生成自定义运行期服务名见 utils/serviceName.ts (buildSuggestedPublishedName)
 
   // 打开“归入存量独占服务”弹窗
   const handleOpenAttachModal = (presetContractId?: string | number, presetServiceId?: string) => {
@@ -433,6 +436,10 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
   // 提交供给服务
   const handleSubmitProvide = async () => {
     if (!provideForm.service_name.trim()) return;
+    if (provideServiceNameTooLong) {
+      toast.error(`运行期服务名 UTF-8 字节长度为 ${provideServiceNameBytes}B，超过 CROS 63B 上限`);
+      return;
+    }
     if (matchedContract && !provideForm.impl_key.trim()) {
       toast.error('实现多实现契约时，分支标识 (impl_key) 为必填项');
       return;
@@ -1300,7 +1307,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                 </thead>
                 <tbody>
                   {provideTable.pageItems.map((svc) => {
-                    const schemaSearchName = svc.contract_service_name || svc.service_name;
+                    const schemaSearchName = svc.proto_service_name || svc.contract_service_name || svc.service_name;
                     const isContractImpl = Boolean(svc.contract_id);
                     const hasCustomAlias =
                       Boolean(svc.is_custom_service_name) ||
@@ -1810,6 +1817,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
               disabled={
                 provideSubmitting ||
                 !provideForm.service_name.trim() ||
+                provideServiceNameTooLong ||
                 (Boolean(matchedContract) && !provideForm.impl_key.trim()) ||
                 (provideMode === 'CLAIM' && selectedClaimableItem?.is_claimed && !matchedContract)
               }
@@ -1833,6 +1841,47 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
             allContracts={allContracts}
             testIdPrefix="provide"
           />
+
+          {!matchedContract && (
+            <div className="code-form-item" data-testid="exclusive-service-name-helper">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span
+                  className={`code-text-xs code-font-mono ${
+                    provideServiceNameTooLong ? 'code-color-danger' : 'code-color-muted'
+                  }`}
+                  data-testid="provide-service-name-bytes"
+                >
+                  运行期服务名长度: {provideServiceNameBytes} / {MAX_RUNTIME_SERVICE_NAME_BYTES} B
+                </span>
+                {provideForm.service_name.trim() && (
+                  <button
+                    type="button"
+                    className="code-btn code-btn--secondary code-btn--xs"
+                    data-testid="btn-default-exclusive-instance-name"
+                    onClick={() => {
+                      const parsed = parseRuntimeServiceName(provideForm.service_name);
+                      const shortName = parsed.shortServiceName || provideForm.service_name.trim();
+                      setProvideForm({
+                        ...provideForm,
+                        service_name: `${shortName}-${shortName}`,
+                      });
+                    }}
+                  >
+                    生成默认实例名 ({(() => {
+                      const parsed = parseRuntimeServiceName(provideForm.service_name);
+                      const shortName = parsed.shortServiceName || provideForm.service_name.trim();
+                      return `${shortName}-${shortName}`;
+                    })()})
+                  </button>
+                )}
+              </div>
+              {provideServiceNameTooLong && (
+                <span className="code-form-help code-color-danger" data-testid="provide-service-name-byte-error">
+                  运行期服务名超出 CROS/CSG 63 字节上限，请缩短实例名或省略包前缀。
+                </span>
+              )}
+            </div>
+          )}
 
           {matchedContract && (
             <div
@@ -1888,7 +1937,16 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                 <label className="code-form-label" style={{ marginBottom: 0 }}>
                   运行期发布服务名 (service_name，可选):
                 </label>
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={includeProtoPackage}
+                      data-testid="provide-include-package-checkbox"
+                      onChange={(e) => setIncludeProtoPackage(e.target.checked)}
+                    />
+                    <span>包含 package 前缀</span>
+                  </label>
                   <button
                     type="button"
                     className="code-btn code-btn--secondary code-btn--xs"
@@ -1909,13 +1967,14 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                           ...provideForm,
                           published_service_name: buildSuggestedPublishedName(
                             matchedContract.service_name,
-                            provideForm.impl_key
+                            provideForm.impl_key,
+                            includeProtoPackage
                           ),
                         })
                       }
                     >
                       生成建议名 (
-                      {buildSuggestedPublishedName(matchedContract.service_name, provideForm.impl_key)})
+                      {buildSuggestedPublishedName(matchedContract.service_name, provideForm.impl_key, includeProtoPackage)})
                     </button>
                   )}
                 </div>
@@ -1928,13 +1987,29 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                 onChange={(e) => setProvideForm({ ...provideForm, published_service_name: e.target.value })}
                 placeholder={`留空则共享契约名 (${matchedContract.service_name})；或填如 ${buildSuggestedPublishedName(
                   matchedContract.service_name,
-                  provideForm.impl_key.trim() || 'DH'
+                  provideForm.impl_key.trim() || 'DH',
+                  includeProtoPackage
                 )}`}
               />
-              <span className="code-form-help">
-                若业务进程发布的是独立派生服务名（如 <code>DH_SyncService</code>），请填写实际服务名：平台将复用 LIB 契约{' '}
-                <code>{matchedContract.service_name}</code> 的解码模型，并豁免同进程互斥校验 (ADR-16 v2.0)；若多进程共用同一契约名，留空即可（受 A-09 进程互斥约束）。
-              </span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span className="code-form-help">
+                  默认推荐短名 <code>&lt;ServiceName&gt;-&lt;ImplKey&gt;</code> 以满足 CSG 63B 限制（ADR-34）。若填写独立发布名，平台将复用 LIB 契约{' '}
+                  <code>{matchedContract.service_name}</code> 的解码模型，并豁免同进程 A-09 互斥校验；若留空则沿用契约名（受 A-09 约束）。
+                </span>
+                <span
+                  className={`code-text-xs code-font-mono ${
+                    provideServiceNameTooLong ? 'code-color-danger' : 'code-color-muted'
+                  }`}
+                  data-testid="provide-service-name-bytes"
+                >
+                  {provideServiceNameBytes} / {MAX_RUNTIME_SERVICE_NAME_BYTES} B
+                </span>
+              </div>
+              {provideServiceNameTooLong && (
+                <span className="code-form-help code-color-danger" data-testid="provide-service-name-byte-error">
+                  运行期发布服务名超出 63 字节上限，请取消 package 前缀或缩短实现标识。
+                </span>
+              )}
             </div>
           )}
 

@@ -218,6 +218,7 @@ func RegisterRoutesForTest(r *gin.Engine) {
 		// M32 架构收件箱、认领/拆分/取消认领、逻辑依赖反向审批与归因回补作业
 		protected.GET("/arch/inbox", handlers.GetArchInbox)
 		protected.POST("/arch/services/claim", handlers.ClaimArchServices)
+		protected.POST("/arch/services/claim-multi-instance", requireAdmin, handlers.ClaimMultiInstanceServices)
 		protected.POST("/arch/services/split-multi-impl", requireAdmin, handlers.SplitMultiImplServices)
 		protected.POST("/arch/services/unclaim", handlers.UnclaimArchService)
 		protected.POST("/arch/dependency-suggestions/decide", requireAdmin, handlers.DecideArchDependencySuggestion)

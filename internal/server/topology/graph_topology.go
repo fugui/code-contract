@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 	"gorm.io/gorm"
 )
 
@@ -56,6 +57,7 @@ type EdgeServiceItem struct {
 	ContractID   *uint64 `json:"contract_id,omitempty"`
 	ImplKey      string  `json:"impl_key,omitempty"`
 	ServiceName  string  `json:"service_name"`
+	InstanceName string  `json:"instance_name,omitempty"`
 	DependencyID uint64  `json:"dependency_id,omitempty"`
 	Description  string  `json:"description,omitempty"`
 }
@@ -580,6 +582,7 @@ func buildLogicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO) error {
 					ContractID:   dep.ContractID,
 					ImplKey:      impl.ImplKey,
 					ServiceName:  impl.ServiceName,
+					InstanceName: agentproto.ParseRuntimeServiceName(impl.ServiceName).InstanceName,
 					DependencyID: dep.ID,
 					Description:  dep.Description,
 				})
@@ -658,11 +661,16 @@ func buildLogicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO) error {
 			edgeMap[key] = edge
 		}
 
+		edgeInstName := ""
+		if dep.ContractID == nil && svcName != "" {
+			edgeInstName = agentproto.ParseRuntimeServiceName(svcName).InstanceName
+		}
 		edge.Services = append(edge.Services, EdgeServiceItem{
 			ServiceID:    dep.ServiceID,
 			ContractID:   depContractID,
 			ImplKey:      depImplKey,
 			ServiceName:  svcName,
+			InstanceName: edgeInstName,
 			DependencyID: dep.ID,
 			Description:  dep.Description,
 		})
@@ -1265,11 +1273,16 @@ func buildPhysicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO, envAgentID u
 			edgeMap[key] = edge
 		}
 
+		edgeInstName := ""
+		if dep.ContractID == nil && svcName != "" {
+			edgeInstName = agentproto.ParseRuntimeServiceName(svcName).InstanceName
+		}
 		edge.Services = append(edge.Services, EdgeServiceItem{
 			ServiceID:    dep.ServiceID,
 			ContractID:   depContractID,
 			ImplKey:      depImplKey,
 			ServiceName:  svcName,
+			InstanceName: edgeInstName,
 			DependencyID: dep.ID,
 			Description:  dep.Description,
 		})

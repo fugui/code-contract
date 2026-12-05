@@ -236,3 +236,85 @@ func TestDepSynthesis_DecideApproveRunsLayerAndCycleGuard_IgnoreSuppressesNextQu
 		t.Fatalf("进程级 IGNORE 后不应再推荐: %+v", sugs)
 	}
 }
+
+func TestDecideDependencySuggestion_DispatchScopeUpgrade(t *testing.T) {
+	e := newInboxEnv(t)
+	ctx := context.Background()
+	admin := e.op(e.adminUser, true)
+
+	contract := models.ServiceContract{
+		ServiceName:     "dec.v1.PaymentContract",
+		DefinerModuleID: e.libMod.ID,
+		ProvideMode:     models.ContractProvideModeMultiImpl,
+	}
+	mustCreate(t, e.db, &contract)
+
+	impl1 := models.ModuleService{
+		ModuleID:            models.Uint64Ptr(e.modA.ID),
+		ContractID:          &contract.ID,
+		ImplKey:             "wechat",
+		ServiceName:         "dec.v1.PaymentContract-WeChat",
+		ProtoServiceName:    contract.ServiceName,
+		IsCustomServiceName: true,
+		DiffIgnorePaths:     []byte("[]"),
+	}
+	impl2 := models.ModuleService{
+		ModuleID:            models.Uint64Ptr(e.modB.ID),
+		ContractID:          &contract.ID,
+		ImplKey:             "alipay",
+		ServiceName:         "dec.v1.PaymentContract-Alipay",
+		ProtoServiceName:    contract.ServiceName,
+		IsCustomServiceName: true,
+		DiffIgnorePaths:     []byte("[]"),
+	}
+	mustCreate(t, e.db, &impl1)
+	mustCreate(t, e.db, &impl2)
+	e.place(t, impl1.ID, e.proc1.ID, models.PlacementStatusActive)
+	e.place(t, impl2.ID, e.proc1.ID, models.PlacementStatusActive)
+	e.subscribe(t, e.proc2.ID, impl1.ID, impl1.ServiceName, models.PlacementStatusActive)
+
+	// 预先插入一条 modC -> impl2 的旧实例级依赖，验证 DISPATCH 批准会自动清理冗余直连
+	mustCreate(t, e.db, &models.ModuleDependency{
+		ConsumerModuleID: e.modC.ID,
+		ServiceID:        &impl2.ID,
+		ProviderModuleID: models.Uint64Ptr(e.modB.ID),
+	})
+
+	sugs, err := SynthesizeDependencySuggestions(ctx, e.db)
+	if err != nil || len(sugs) != 1 {
+		t.Fatalf("期望 1 条带契约信息的建议，实际 err=%v sugs=%+v", err, sugs)
+	}
+	if sugs[0].ContractID == nil || *sugs[0].ContractID != contract.ID || sugs[0].ContractServiceName != contract.ServiceName {
+		t.Fatalf("建议 DTO 应透传 ContractID 与 ContractServiceName: %+v", sugs[0])
+	}
+
+	res, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{
+		ConsumerArchProcessID: e.ap2.ID,
+		ServiceID:             impl1.ID,
+		Decision:              DecisionApprove,
+		DecisionScope:         "DISPATCH",
+		ConsumerModuleID:      e.modC.ID,
+		Rationale:             "统一契约分发",
+	})
+	if err != nil || res.ModuleDependencyID == nil || res.Decision != "APPROVED" {
+		t.Fatalf("DISPATCH 批准失败: err=%v res=%+v", err, res)
+	}
+
+	var deps []models.ModuleDependency
+	_ = e.db.Where("consumer_module_id = ?", e.modC.ID).Find(&deps).Error
+	if len(deps) != 1 || deps[0].ContractID == nil || *deps[0].ContractID != contract.ID || deps[0].ServiceID != nil {
+		t.Fatalf("应仅剩 1 条 DISPATCH 依赖并清理旧实例依赖，实际: %+v", deps)
+	}
+
+	// DISPATCH 重复提交应幂等
+	res2, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{
+		ConsumerArchProcessID: e.ap2.ID,
+		ServiceID:             impl1.ID,
+		Decision:              DecisionApprove,
+		DecisionScope:         "DISPATCH",
+		ConsumerModuleID:      e.modC.ID,
+	})
+	if err != nil || res2.ModuleDependencyID == nil || *res2.ModuleDependencyID != *res.ModuleDependencyID {
+		t.Fatalf("DISPATCH 重复批准应幂等: err=%v res2=%+v", err, res2)
+	}
+}

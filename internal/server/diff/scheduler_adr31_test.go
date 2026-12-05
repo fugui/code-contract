@@ -449,3 +449,42 @@ func TestReplayScheduler_DerivedCountsAndItemHydration_ADR31(t *testing.T) {
 		t.Fatalf("ListItems search 未命中应返回 0: err=%v total=%d", err, missItemTotal)
 	}
 }
+
+func TestReplayScheduler_ListItems_ProtoServiceExpansion_ADR34(t *testing.T) {
+	db := setupIsolatedDiffDB(t)
+	userA := uint(201)
+
+	if err := db.Create(&models.ModuleService{
+		ServiceName:      "PaySvc-WeChat",
+		ProtoServiceName: "demo.pay.v1.PayService",
+		Source:           models.ServiceSourceCSGDiscovered,
+		DiffIgnorePaths:  datatypes.JSON("[]"),
+	}).Error; err != nil {
+		t.Fatalf("create module service: %v", err)
+	}
+
+	pgrp := models.ArchProcessGroup{Code: "PG_DIFF_EXP", Name: "重放展开组"}
+	_ = db.Create(&pgrp).Error
+	archProc := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_DIFF_EXP", Name: "重放展开进程", DefaultListenPort: 19019}
+	_ = db.Create(&archProc).Error
+	agt := models.Agent{Name: "agt-diff-exp", Endpoint: "http://127.0.0.1:19999", Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: userA}
+	_ = db.Create(&agt).Error
+
+	task := models.ReplayTask{
+		TaskNo: "REP_EXP_01", Name: "ADR34 展开过滤验证", TriggerSource: models.TriggerSourceManual,
+		OwnerID: userA, ArchProcessID: archProc.ID, AgentID: agt.ID,
+		LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultPass, TotalRequests: 1, PassedRequests: 1,
+		SelectedRecordIDs: datatypes.JSON("[]"), ExtraIgnorePaths: datatypes.JSON("[]"),
+		ObservedEgressCalls: datatypes.JSON("[]"), MockEvents: datatypes.JSON("[]"),
+	}
+	_ = db.Create(&task).Error
+	_ = db.Create(&models.ReplayItem{
+		TaskID: task.ID, SeqNo: 1, ServiceName: "PaySvc-WeChat", Operation: "Pay", ResultStatus: models.ReplayResultPass,
+	}).Error
+
+	sched := NewReplayScheduler(db, nil)
+	items, total, err := sched.ListItems(context.Background(), task.ID, ReplayItemListQuery{ServiceName: "demo.pay.v1.PayService"}, userA, false)
+	if err != nil || total != 1 || len(items) != 1 || items[0].ServiceName != "PaySvc-WeChat" {
+		t.Fatalf("ListItems 按 .pb 服务名展开期望命中 PaySvc-WeChat，实际 err=%v total=%d items=%+v", err, total, items)
+	}
+}
