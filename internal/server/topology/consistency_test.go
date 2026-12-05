@@ -9,6 +9,7 @@ import (
 	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -653,5 +654,61 @@ func TestVerifySessionTopology_SpecificImplCrossCallViolation(t *testing.T) {
 	}
 	if !foundUncoveredB {
 		t.Errorf("已声明但未调用的实现 B 必须判定为 UNCOVERED，实际未检出")
+	}
+}
+
+func TestVerifyProcessObservedCalls_ExpandsDispatchContractInstances_G06(t *testing.T) {
+	db := setupIsolatedConsistencyDB(t)
+	ctx := context.Background()
+
+	sub := models.Subsystem{Code: "SUB_F27_EXP", Name: "F27展开子系统", CreatedBy: 1}
+	_ = db.Create(&sub).Error
+	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_F27_EXP", Name: "功能组", Level: 1, CreatedBy: 1}
+	_ = db.Create(&grp).Error
+	pgrp := models.ArchProcessGroup{Code: "PGRP_F27_EXP", Name: "进程组"}
+	_ = db.Create(&pgrp).Error
+	apOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-order-f27", Name: "订单进程"}
+	_ = db.Create(&apOrder).Error
+
+	modLib := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_LIB_F27", Name: "契约库", ModuleKind: models.ModuleKindContractLib}
+	modOrder := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_ORDER_F27", Name: "订单模块", ArchProcessID: &apOrder.ID}
+	modWechat := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_WECHAT_F27", Name: "微信支付模块"}
+	modAlipay := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_ALIPAY_F27", Name: "支付宝模块"}
+	_ = db.Create(&modLib).Error
+	_ = db.Create(&modOrder).Error
+	_ = db.Create(&modWechat).Error
+	_ = db.Create(&modAlipay).Error
+
+	contract := models.ServiceContract{ServiceName: "demo.payment.PaymentService", DefinerModuleID: modLib.ID, ProvideMode: models.ContractProvideModeMultiImpl}
+	_ = db.Create(&contract).Error
+	_ = db.Create(&models.ModuleService{ModuleID: models.Uint64Ptr(modWechat.ID), ContractID: &contract.ID, ServiceName: "PaymentService-WeChat", ProtoServiceName: "demo.payment.PaymentService", ImplKey: "WeChat", IsCustomServiceName: true}).Error
+	_ = db.Create(&models.ModuleService{ModuleID: models.Uint64Ptr(modAlipay.ID), ContractID: &contract.ID, ServiceName: "PaymentService-Alipay", ProtoServiceName: "demo.payment.PaymentService", ImplKey: "Alipay", IsCustomServiceName: true}).Error
+
+	_ = db.Create(&models.ModuleDependency{
+		ConsumerModuleID: modOrder.ID,
+		ContractID:       &contract.ID,
+	}).Error
+
+	observed := []agentproto.ObservedEgressCall{
+		{ServiceName: "PaymentService-WeChat", Operation: "Pay", CallCount: 1},
+		{ServiceName: "PaymentService-Alipay", Operation: "Pay", CallCount: 1},
+	}
+	violations, err := VerifyProcessObservedCalls(ctx, db, apOrder.ID, observed)
+	if err != nil {
+		t.Fatalf("VerifyProcessObservedCalls failed: %v", err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("DISPATCH 依赖应自动放行全部契约实现实例，实际误报违规: %+v", violations)
+	}
+
+	// 未报备的第三方服务仍必须触发 VIOLATION
+	violations2, err := VerifyProcessObservedCalls(ctx, db, apOrder.ID, append(observed, agentproto.ObservedEgressCall{
+		ServiceName: "UnknownService-X", Operation: "Ping", CallCount: 1,
+	}))
+	if err != nil {
+		t.Fatalf("VerifyProcessObservedCalls 2 failed: %v", err)
+	}
+	if len(violations2) != 1 || violations2[0].ServiceName != "UnknownService-X" {
+		t.Fatalf("expected 1 violation for UnknownService-X, got %+v", violations2)
 	}
 }

@@ -92,11 +92,13 @@ type EnrolledProcessDTO struct {
 
 // EnrollResult 批量物理纳管响应载体
 type EnrollResult struct {
-	AgentID           uint64               `json:"agent_id"`
-	Enrolled          []EnrolledProcessDTO `json:"enrolled"`
-	PlacementsCount   int                  `json:"placements_count"`
-	DependenciesCount int                  `json:"dependencies_count"`
-	SnapshotID        *uint64              `json:"snapshot_id,omitempty"`
+	AgentID              uint64               `json:"agent_id"`
+	Enrolled             []EnrolledProcessDTO `json:"enrolled"`
+	PlacementsCount      int                  `json:"placements_count"`
+	DependenciesCount    int                  `json:"dependencies_count"`
+	CorrelatedExactCount int                  `json:"correlated_exact_count,omitempty"`
+	DecoderReloaded      bool                 `json:"-"`
+	SnapshotID           *uint64              `json:"snapshot_id,omitempty"`
 }
 
 type enrollRateKey struct {
@@ -235,6 +237,17 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 	res := &EnrollResult{
 		AgentID:  in.AgentID,
 		Enrolled: make([]EnrolledProcessDTO, 0, len(in.Items)),
+	}
+	correlateIDSet := make(map[uint64]struct{})
+	correlateIDs := make([]uint64, 0)
+	addCorrelateID := func(id uint64) {
+		if id == 0 {
+			return
+		}
+		if _, ok := correlateIDSet[id]; !ok {
+			correlateIDSet[id] = struct{}{}
+			correlateIDs = append(correlateIDs, id)
+		}
 	}
 
 	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -541,12 +554,16 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 			}
 			for i := range newServicesToCreate {
 				existingSvcsByName[newServicesToCreate[i].ServiceName] = append(existingSvcsByName[newServicesToCreate[i].ServiceName], newServicesToCreate[i])
+				addCorrelateID(newServicesToCreate[i].ID)
 			}
 		}
 
 		var newPlcsToCreate []models.ServicePlacement
 		for _, pp := range pendingPlacements {
 			ms, _ := pickModuleServiceFromCache(existingSvcsByName[pp.svcName], pp.archID, modArchMap)
+			if ms.ID > 0 && strings.TrimSpace(ms.ProtoServiceName) == "" {
+				addCorrelateID(ms.ID)
+			}
 			endpointsJSON, _ := json.Marshal(pp.svcDTO.Endpoints)
 			transport := strings.TrimSpace(pp.svcDTO.Transport)
 			if transport == "" {
@@ -712,6 +729,14 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+
+	// 事务提交成功后、刷新缓存与保存 AUTO 快照前同步执行四级 .pb 轻撮合，消除纳管瞬态无契约空窗 (G-11)
+	if len(correlateIDs) > 0 {
+		if corrRes, corrErr := topology.CorrelateCatalogServices(ctx, db, correlateIDs); corrErr == nil && corrRes != nil {
+			res.CorrelatedExactCount = corrRes.ExactMatched
+			res.DecoderReloaded = corrRes.Reloaded
+		}
 	}
 
 	// 事务提交成功后立即失效缓存并刷新 AUTO 快照（同步执行，避免并发读脏与单测删库竞争）

@@ -152,6 +152,7 @@ type ServiceImplementationDTO struct {
 	ArchProcessCode     string `json:"arch_process_code"`
 	OwnerName           string `json:"owner_name"`
 	ImplKey             string `json:"impl_key"`
+	InstanceName        string `json:"instance_name,omitempty"`
 	IsCustomServiceName bool   `json:"is_custom_service_name"`
 	ServiceName         string `json:"service_name"`
 }

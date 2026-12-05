@@ -186,7 +186,7 @@ func buildSC21Descriptor(t *testing.T) []byte {
 				},
 			},
 			{
-				Name: proto.String("BillingService"),
+				Name: proto.String("BillingSettlementTrafficServiceV2"),
 				Method: []*descriptorpb.MethodDescriptorProto{
 					{Name: proto.String("Charge"), InputType: proto.String(".sc21.v1.OrderReq"), OutputType: proto.String(".sc21.v1.OrderRsp")},
 				},
@@ -232,12 +232,12 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 		Services: []agentproto.CSGServiceInfo{
 			{ServiceName: "sc21.v1.OrderService", Addr: "tcp://ipv4:10.50.1.1:27001", Transport: "TCP", HostIP: "10.50.1.1", Port: 27001, ServerPID: 5101, ServerProc: "order_svr", IsLocal: true},
 			{ServiceName: "sc21.v1.OrderService", Addr: "tcp://ipv4:10.50.1.1:27002", Transport: "TCP", HostIP: "10.50.1.1", Port: 27002, ServerPID: 5102, ServerProc: "order_svr", IsLocal: true},
-			{ServiceName: "BillingImpl-BillingService", Addr: "dophi_mesh://ipv4:10.50.1.1:27003", Transport: "MESH", HostIP: "10.50.1.1", Port: 27003, ServerPID: 5201, ServerProc: "billing_svr", IsLocal: true},
+			{ServiceName: "BillingSettlementTrafficService-Local", Addr: "dophi_mesh://ipv4:10.50.1.1:27003", Transport: "MESH", HostIP: "10.50.1.1", Port: 27003, ServerPID: 5201, ServerProc: "billing_svr", IsLocal: true},
 			{ServiceName: "sc21.v1.SharedHostSvc", Addr: "tcp://ipv4:10.50.1.1:27001", Transport: "TCP", HostIP: "10.50.1.1", Port: 27001, ServerPID: 5101, ServerProc: "order_svr", IsLocal: true},
 			{ServiceName: "sc21.v1.SharedHostSvc", Addr: "dophi_mesh://ipv4:10.50.1.1:27003", Transport: "MESH", HostIP: "10.50.1.1", Port: 27003, ServerPID: 5201, ServerProc: "billing_svr", IsLocal: true},
 		},
 		Subscriptions: []agentproto.CSGSubscription{
-			{ClientPID: 5101, ClientProc: "order_svr", ServiceName: "BillingImpl-BillingService", IsLocal: true},
+			{ClientPID: 5101, ClientProc: "order_svr", ServiceName: "BillingSettlementTrafficService-Local", IsLocal: true},
 		},
 	}
 	discProcs := []agentproto.DiscoveredProcess{

@@ -83,8 +83,16 @@ func ListClaimableProtoServices(db *gorm.DB) ([]ClaimableProtoServiceDTO, error)
 
 	claimedMap := make(map[string]*models.Module)
 	for _, ms := range modSvcs {
-		if ms.ContractID == nil || ms.IsCustomServiceName {
+		if !ms.IsClaimed() || ms.Module == nil {
+			continue
+		}
+		if _, exists := claimedMap[ms.ServiceName]; !exists {
 			claimedMap[ms.ServiceName] = ms.Module
+		}
+		if protoSvc := strings.TrimSpace(ms.ProtoServiceName); protoSvc != "" {
+			if _, exists := claimedMap[protoSvc]; !exists {
+				claimedMap[protoSvc] = ms.Module
+			}
 		}
 	}
 
@@ -182,8 +190,7 @@ var (
 	// ErrCatalogForbidden indicates user lacks RBAC permissions to confirm or inspect a catalog service.
 	ErrCatalogForbidden = errors.New("无权操作该服务契约的 Proto 映射")
 
-	pidSuffixNormPattern = regexp.MustCompile(`^(.+-\d+)-(\d+)$`)
-	nonCodeCharsPattern  = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+	nonCodeCharsPattern = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 )
 
 // ReconciledCSGService merges a live CSG service instance (or SSOT-declared service missing in live)
@@ -248,11 +255,7 @@ type CSGTopologyReconcileResp struct {
 
 // StripCSGPIDSuffix normalizes runtime CSG names such as Svc-0-12345 to Svc-0.
 func StripCSGPIDSuffix(name string) string {
-	trimmed := strings.TrimSpace(name)
-	if m := pidSuffixNormPattern.FindStringSubmatch(trimmed); len(m) == 3 {
-		return m[1]
-	}
-	return trimmed
+	return agentproto.StripRuntimePIDSuffix(name)
 }
 
 // ReconcileLiveCSGWithSSOT compares live Agent CSG discovery output against SSOT definitions
@@ -894,30 +897,34 @@ type FiveStateRadarDTO struct {
 
 // UnifiedServiceCatalogDTO 统一契约服务目录行项目（融合 L1 物理放置、L2 逻辑认领、.pb 撮合与五态健康标签）
 type UnifiedServiceCatalogDTO struct {
-	ID                     uint64   `json:"id"`
-	ServiceName            string   `json:"service_name"`
-	Source                 string   `json:"source"`
-	ClaimStatus            string   `json:"claim_status"` // CLAIMED | UNCLAIMED | PHANTOM_ONLY
-	ModuleID               *uint64  `json:"module_id,omitempty"`
-	ModuleCode             string   `json:"module_code,omitempty"`
-	ModuleName             string   `json:"module_name,omitempty"`
-	ContractID             *uint64  `json:"contract_id,omitempty"`
-	ImplKey                string   `json:"impl_key,omitempty"`
-	ProtoServiceName       string   `json:"proto_service_name,omitempty"`
-	ProtoSuggestedName     string   `json:"proto_suggested_name,omitempty"`
-	ProtoMatchConfidence   string   `json:"proto_match_confidence"`
-	ProtoStatus            string   `json:"proto_status"` // CONFIRMED | SUGGESTED | UNMATCHED
-	OperationCount         int      `json:"operation_count"`
-	SharedPlacementCount   int      `json:"shared_placement_count"`
-	ActiveArchProcessIDs   []uint64 `json:"active_arch_process_ids,omitempty"`
-	Transports             []string `json:"transports,omitempty"`
-	RecentRpcCount         int64    `json:"recent_rpc_count"`
-	RadarState             string   `json:"radar_state"`
-	RadarStates            []string `json:"radar_states,omitempty"`
-	GoldenSuiteCount       int      `json:"golden_suite_count"`
-	GoldenItemCount        int      `json:"golden_item_count"`
-	GoldenMethodCoverage   float64  `json:"golden_method_coverage"`
-	LatestRegressionStatus string   `json:"latest_regression_status,omitempty"`
+	ID                      uint64   `json:"id"`
+	ServiceName             string   `json:"service_name"`
+	BaseServiceName         string   `json:"base_service_name,omitempty"`
+	InstanceName            string   `json:"instance_name,omitempty"`
+	IsDefaultInstance       bool     `json:"is_default_instance,omitempty"`
+	Source                  string   `json:"source"`
+	ClaimStatus             string   `json:"claim_status"` // CLAIMED | UNCLAIMED | PHANTOM_ONLY
+	ModuleID                *uint64  `json:"module_id,omitempty"`
+	ModuleCode              string   `json:"module_code,omitempty"`
+	ModuleName              string   `json:"module_name,omitempty"`
+	ContractID              *uint64  `json:"contract_id,omitempty"`
+	ImplKey                 string   `json:"impl_key,omitempty"`
+	ProtoServiceName        string   `json:"proto_service_name,omitempty"`
+	ProtoSuggestedName      string   `json:"proto_suggested_name,omitempty"`
+	ProtoMatchConfidence    string   `json:"proto_match_confidence"`
+	ProtoConflictCandidates []string `json:"proto_conflict_candidates,omitempty"`
+	ProtoStatus             string   `json:"proto_status"` // CONFIRMED | SUGGESTED | UNMATCHED
+	OperationCount          int      `json:"operation_count"`
+	SharedPlacementCount    int      `json:"shared_placement_count"`
+	ActiveArchProcessIDs    []uint64 `json:"active_arch_process_ids,omitempty"`
+	Transports              []string `json:"transports,omitempty"`
+	RecentRpcCount          int64    `json:"recent_rpc_count"`
+	RadarState              string   `json:"radar_state"`
+	RadarStates             []string `json:"radar_states,omitempty"`
+	GoldenSuiteCount        int      `json:"golden_suite_count"`
+	GoldenItemCount         int      `json:"golden_item_count"`
+	GoldenMethodCoverage    float64  `json:"golden_method_coverage"`
+	LatestRegressionStatus  string   `json:"latest_regression_status,omitempty"`
 }
 
 // CatalogServicesQuery 统一契约服务目录检索条件
@@ -987,6 +994,7 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 	for _, op := range activeOps {
 		activeProtoOpCount[op.ServiceName]++
 	}
+	matchIdx := BuildProtoMatchIndex(activeOps)
 
 	// 5. 轻量化聚合近期待归因/已采集 RPC 记录条数（按 service_name 分组，零 bytea 扫描）
 	type svcRpcAgg struct {
@@ -1170,25 +1178,38 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 		}
 		sort.Strings(transports)
 
+		parsedSvc := agentproto.ParseRuntimeServiceName(ms.ServiceName)
+		var conflictCandidates []string
+		if protoStatus != "CONFIRMED" {
+			m := matchIdx.Match(ms.ServiceName, nil)
+			if len(m.ConflictCandidates) > 1 {
+				conflictCandidates = m.ConflictCandidates
+			}
+		}
+
 		dto := UnifiedServiceCatalogDTO{
-			ID:                   ms.ID,
-			ServiceName:          ms.ServiceName,
-			Source:               ms.Source,
-			ClaimStatus:          claimStatus,
-			ModuleID:             ms.ModuleID,
-			ContractID:           ms.ContractID,
-			ImplKey:              ms.ImplKey,
-			ProtoServiceName:     ms.ProtoServiceName,
-			ProtoSuggestedName:   ms.ProtoSuggestedName,
-			ProtoMatchConfidence: ms.ProtoMatchConfidence,
-			ProtoStatus:          protoStatus,
-			OperationCount:       opCount,
-			SharedPlacementCount: agg.sharedActiveCount,
-			ActiveArchProcessIDs: archIDs,
-			Transports:           transports,
-			RecentRpcCount:       rpcCountMap[ms.ServiceName],
-			RadarState:           primaryState,
-			RadarStates:          states,
+			ID:                      ms.ID,
+			ServiceName:             ms.ServiceName,
+			BaseServiceName:         parsedSvc.BaseServiceName,
+			InstanceName:            parsedSvc.InstanceName,
+			IsDefaultInstance:       parsedSvc.IsDefaultInstance,
+			Source:                  ms.Source,
+			ClaimStatus:             claimStatus,
+			ModuleID:                ms.ModuleID,
+			ContractID:              ms.ContractID,
+			ImplKey:                 ms.ImplKey,
+			ProtoServiceName:        ms.ProtoServiceName,
+			ProtoSuggestedName:      ms.ProtoSuggestedName,
+			ProtoMatchConfidence:    ms.ProtoMatchConfidence,
+			ProtoConflictCandidates: conflictCandidates,
+			ProtoStatus:             protoStatus,
+			OperationCount:          opCount,
+			SharedPlacementCount:    agg.sharedActiveCount,
+			ActiveArchProcessIDs:    archIDs,
+			Transports:              transports,
+			RecentRpcCount:          rpcCountMap[ms.ServiceName],
+			RadarState:              primaryState,
+			RadarStates:             states,
 		}
 		if ms.Module != nil {
 			dto.ModuleCode = ms.Module.Code
@@ -1209,9 +1230,11 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 		radar.PhantomProtoCount++
 		radar.PhantomProtos = append(radar.PhantomProtos, pn)
 		if !svcByProtoName[pn] {
+			parsedPhantom := agentproto.ParseRuntimeServiceName(pn)
 			items = append(items, UnifiedServiceCatalogDTO{
 				ID:                   0,
 				ServiceName:          pn,
+				BaseServiceName:      parsedPhantom.BaseServiceName,
 				Source:               models.ServiceSourceManual,
 				ClaimStatus:          "PHANTOM_ONLY",
 				ProtoServiceName:     pn,
@@ -1272,13 +1295,13 @@ func lookupCatalogServiceCoverage(
 	protoServiceName string,
 	serviceName string,
 ) (*catalogGoldenCoverage, bool) {
-	if protoServiceName != "" {
-		if cov, ok := covMap[protoServiceName]; ok {
+	if serviceName != "" {
+		if cov, ok := covMap[serviceName]; ok {
 			return cov, true
 		}
 	}
-	if serviceName != "" {
-		if cov, ok := covMap[serviceName]; ok {
+	if protoServiceName != "" {
+		if cov, ok := covMap[protoServiceName]; ok {
 			return cov, true
 		}
 	}
@@ -1471,9 +1494,11 @@ func ListUnifiedCatalogServices(
 	}, nil
 }
 
-// CorrelateCatalogServices 执行三级 .pb 自动撮合：
-// 1. EXACT: 精确命中 ProtoOperation.ServiceName -> 自动写入 proto_service_name 并触发解码器重载
-// 2. HEURISTIC: 拆解 <Class>-<Svr> 唯一命中 ProtoOperation.ProtoService -> 仅写 proto_suggested_name
+// CorrelateCatalogServices 执行四级 .pb 自动撮合：
+// 1a. EXACT: 全名精确命中 ProtoOperation.ServiceName -> 自动写入 proto_service_name 并触发解码器重载
+// 1b. EXACT: 带 package 全限定前缀命中 ProtoOperation.ServiceName -> 自动写入 proto_service_name 并触发解码器重载
+// 1c. EXACT: 无 package 短名全局唯一命中 ProtoOperation.ProtoService -> 自动写入 proto_service_name（多包同名冲突拦截）
+// 2. HEURISTIC: DOPRA 31B 截断前缀唯一命中 -> 仅写 proto_suggested_name
 // 3. FINGERPRINT: 录制操作集合覆盖激活 .pb 方法数 >= 80% 且唯一命中 -> 仅写 proto_suggested_name
 func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uint64) (*CatalogCorrelateResult, error) {
 	if db == nil {
@@ -1488,25 +1513,7 @@ func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uin
 		return &CatalogCorrelateResult{}, nil
 	}
 
-	exactSet := make(map[string]bool)
-	shortToServices := make(map[string]map[string]bool)
-	protoOpSets := make(map[string]map[string]bool)
-
-	for _, op := range activeOps {
-		exactSet[op.ServiceName] = true
-		if op.ProtoService != "" {
-			if shortToServices[op.ProtoService] == nil {
-				shortToServices[op.ProtoService] = make(map[string]bool)
-			}
-			shortToServices[op.ProtoService][op.ServiceName] = true
-		}
-		if protoOpSets[op.ServiceName] == nil {
-			protoOpSets[op.ServiceName] = make(map[string]bool)
-		}
-		if op.Operation != "" {
-			protoOpSets[op.ServiceName][op.Operation] = true
-		}
-	}
+	matchIdx := BuildProtoMatchIndex(activeOps)
 
 	var svcs []models.ModuleService
 	q := db.WithContext(ctx).Order("id ASC")
@@ -1548,17 +1555,16 @@ func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uin
 			continue
 		}
 		norm := StripCSGPIDSuffix(ms.ServiceName)
-
-		// Tier 1: EXACT
-		exactName := ""
-		if exactSet[ms.ServiceName] {
-			exactName = ms.ServiceName
-		} else if exactSet[norm] {
-			exactName = norm
+		recSet := recordedOpsBySvc[ms.ServiceName]
+		if len(recSet) == 0 {
+			recSet = recordedOpsBySvc[norm]
 		}
-		if exactName != "" {
+
+		match := matchIdx.Match(ms.ServiceName, recSet)
+		switch {
+		case match.Confidence == models.ProtoMatchConfExact && match.MatchedName != "":
 			if err := db.WithContext(ctx).Model(&models.ModuleService{}).Where("id = ?", ms.ID).Updates(map[string]interface{}{
-				"proto_service_name":     exactName,
+				"proto_service_name":     match.MatchedName,
 				"proto_suggested_name":   "",
 				"proto_match_confidence": models.ProtoMatchConfExact,
 			}).Error; err != nil {
@@ -1566,88 +1572,18 @@ func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uin
 			}
 			res.ExactMatched++
 			res.Reloaded = true
-			continue
-		}
-
-		// Tier 2: HEURISTIC (<Class>-<Svr> 拆分唯一命中)
-		if sug := matchHeuristicProtoService(norm, shortToServices); sug != "" {
+		case match.SuggestedName != "":
 			if err := db.WithContext(ctx).Model(&models.ModuleService{}).Where("id = ?", ms.ID).Updates(map[string]interface{}{
-				"proto_suggested_name":   sug,
-				"proto_match_confidence": models.ProtoMatchConfHeuristic,
+				"proto_suggested_name":   match.SuggestedName,
+				"proto_match_confidence": match.Confidence,
 			}).Error; err != nil {
 				return nil, err
 			}
 			res.SuggestedCount++
-			continue
-		}
-
-		// Tier 3: FINGERPRINT（录制方法集合覆盖 >= 80% 且全局唯一）
-		recSet := recordedOpsBySvc[ms.ServiceName]
-		if len(recSet) == 0 {
-			recSet = recordedOpsBySvc[norm]
-		}
-		if len(recSet) > 0 {
-			if sug := matchFingerprintProtoService(recSet, protoOpSets); sug != "" {
-				if err := db.WithContext(ctx).Model(&models.ModuleService{}).Where("id = ?", ms.ID).Updates(map[string]interface{}{
-					"proto_suggested_name":   sug,
-					"proto_match_confidence": models.ProtoMatchConfFingerprint,
-				}).Error; err != nil {
-					return nil, err
-				}
-				res.SuggestedCount++
-			}
 		}
 	}
 
 	return res, nil
-}
-
-func matchHeuristicProtoService(normName string, shortToServices map[string]map[string]bool) string {
-	tokens := strings.Split(normName, "-")
-	candidates := make([]string, 0, len(tokens)+1)
-	if len(tokens) >= 2 {
-		candidates = append(candidates, tokens[len(tokens)-1], tokens[0])
-	}
-	if dotIdx := strings.LastIndex(normName, "."); dotIdx >= 0 && dotIdx+1 < len(normName) {
-		candidates = append(candidates, normName[dotIdx+1:])
-	}
-
-	for _, tok := range candidates {
-		tok = strings.TrimSpace(tok)
-		if tok == "" {
-			continue
-		}
-		matches := shortToServices[tok]
-		if len(matches) == 1 {
-			for full := range matches {
-				return full
-			}
-		}
-	}
-	return ""
-}
-
-func matchFingerprintProtoService(recOps map[string]bool, protoOpSets map[string]map[string]bool) string {
-	var hits []string
-	for protoSvc, opSet := range protoOpSets {
-		if len(opSet) == 0 {
-			continue
-		}
-		matched := 0
-		for op := range opSet {
-			if recOps[op] {
-				matched++
-			}
-		}
-		coverage := float64(matched) / float64(len(opSet))
-		if coverage >= 0.80 {
-			hits = append(hits, protoSvc)
-		}
-	}
-	if len(hits) == 1 {
-		return hits[0]
-	}
-	return ""
 }
 
 // ConfirmCatalogServiceProto 确认采纳推荐或人工绑定的 .pb 服务全名并校验层级权限：

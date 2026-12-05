@@ -67,6 +67,10 @@ make build && make clean
   - `cd frontend && npx vitest run src/__tests__/serviceName.test.ts`：`31/31` 用例全部通过。
   - `make lint`：`tsc --noEmit`、`eslint`（0 error）与 `OverlayGuard` 全部通过。
   - `make test`（无 DB 模式）：Go 非 DB 单测 + 前端 53 个测试文件 287 条用例全部通过；隔离 DB 全量 `TEST_DB_DSN=... make test` 中 Phase 1 相关包全绿（另有 3 处与 Phase 1 无关的既有基线测试失败：`callgraph_test.go:1220`、`decoder_test.go:1443`、`workspace_publisher_test.go:559`）。
-- **Phase 2**：待实施
+- **Phase 2**：`✅ 已完成并验收`
+  - `TEST_DB_DSN=... go test -race ./internal/server/{topology,discovery,diff,protodoc,dashboard,noise}/... ./handlers/... ./cmd/agent/...`：全部通过（含 `topology` 四级撮合/五态雷达/可认领目录/覆盖率优先/ContractResolver/F-27、`discovery` live 四级匹配与 `Enroll` 同步撮合、`diff` `csg_exec` 展开与 PID 兼容、`protodoc` 子系统与血缘、`dashboard` 全局与子系统去重、`noise` SQL 与 `NoiseMatcher` 100% 一致、`handlers` `proto_handler` 四处统计目录与 `TestSC21` 及 `cmd/agent` 九包防腐红线）。
+  - `TEST_DB_DSN=... go test -v -race ./internal/server/decoder/... -run 'TestDecoderRegistry|TestFindAffectedDependents|TestDetectBreakingChanges|TestCompileProtoBundle|TestExtractMessageFieldTree'`：全部通过（含重写后的 `csg_alias_test.go` 零配置短名/歧义隔离/四级忽略继承与 `breaking.go` `proto_service_name` 穿透；避开既有无关基线 `TestClosureIsolation_MultiSchemaNoPackageEnums_FullLifecycle`）。
+  - `make test`（无 DB 模式）：Go `fmt` + `vet` + 全部非 DB 单测 + 前端 `53` 文件 `287` 用例全部通过。
+  - `make lint`：`tsc --noEmit`、`eslint`（0 error）与 `OverlayGuard` 全部通过。
 - **Phase 3**：待实施
 - **Phase 4**：待实施

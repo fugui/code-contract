@@ -28,27 +28,31 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 		FileSize:        128,
 		DescriptorBytes: []byte{0x0a, 0x00},
 		IsActive:        true,
-		ServiceCount:    5,
+		ServiceCount:    7,
 	}
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
 
 	ops := []models.ProtoOperation{
-		// EXACT 命中
+		// Tier 1a: 全名直中
 		{SchemaID: schema.ID, ServiceName: "com.acme.ExactSvc", ProtoPackage: "com.acme", ProtoService: "ExactSvc", Operation: "Get", IsActive: true},
-		// HEURISTIC 唯一命中: <Class>-<Svr> => OrderServiceImpl-OrderService -> com.acme.OrderService
+		// Tier 1b: 带 package 全限定前缀直中 (com.acme.AccountService-LocalAccountService)
+		{SchemaID: schema.ID, ServiceName: "com.acme.AccountService", ProtoPackage: "com.acme", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true},
+		// Tier 1c: 无 package 短名全库唯一命中 (OrderService-OrderService -> com.acme.OrderService)
 		{SchemaID: schema.ID, ServiceName: "com.acme.OrderService", ProtoPackage: "com.acme", ProtoService: "OrderService", Operation: "Create", IsActive: true},
-		// HEURISTIC 歧义: 两个包都有 DupSvc
+		// 多包同名短名冲突: com.a.DupSvc 与 com.b.DupSvc
 		{SchemaID: schema.ID, ServiceName: "com.a.DupSvc", ProtoPackage: "com.a", ProtoService: "DupSvc", Operation: "CallA", IsActive: true},
 		{SchemaID: schema.ID, ServiceName: "com.b.DupSvc", ProtoPackage: "com.b", ProtoService: "DupSvc", Operation: "CallB", IsActive: true},
-		// FINGERPRINT 命中 (5 个方法，录制命中 >= 4 个即 >= 80%)
+		// Tier 2: DOPRA 31B 截断前缀启发 (len("EquipmentDataCollectTrafficServ") == 31)
+		{SchemaID: schema.ID, ServiceName: "pkg.EquipmentDataCollectTrafficService", ProtoPackage: "pkg", ProtoService: "EquipmentDataCollectTrafficService", Operation: "Collect", IsActive: true},
+		// Tier 3 FINGERPRINT 命中 (5 个方法，录制命中 >= 4 个即 >= 80%)
 		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Pay", IsActive: true},
 		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Refund", IsActive: true},
 		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Query", IsActive: true},
 		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Cancel", IsActive: true},
 		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Settle", IsActive: true},
-		// FINGERPRINT 不足 80% (5 个方法，仅录制 2 个 = 40%)
+		// Tier 3 FINGERPRINT 不足 80% (5 个方法，仅录制 2 个 = 40%)
 		{SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Reserve", IsActive: true},
 		{SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Release", IsActive: true},
 		{SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Commit", IsActive: true},
@@ -61,19 +65,28 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 		}
 	}
 
-	// 2. 创建 5 个待撮合的未认领 ModuleService
-	svcExact := models.ModuleService{ServiceName: "com.acme.ExactSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcHeur := models.ModuleService{ServiceName: "OrderServiceImpl-OrderService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcAmb := models.ModuleService{ServiceName: "DupImpl-DupSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	// 2. 创建 9 个待撮合的未认领 ModuleService
+	svcTier1a := models.ModuleService{ServiceName: "com.acme.ExactSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier1b := models.ModuleService{ServiceName: "com.acme.AccountService-LocalAccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier1c := models.ModuleService{ServiceName: "OrderService-OrderService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcConflictNoFP := models.ModuleService{ServiceName: "DupSvc-Alpha", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcConflictWithFP := models.ModuleService{ServiceName: "DupSvc-Beta", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcDopra31 := models.ModuleService{ServiceName: "EquipmentDataCollectTrafficServ-EquipmentDataCollectTrafficServ", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcLegacyReverse := models.ModuleService{ServiceName: "OrderServiceImpl-OrderService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 	svcFPPass := models.ModuleService{ServiceName: "PayRuntime64B", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 	svcFPFail := models.ModuleService{ServiceName: "InvRuntime64B", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	for _, s := range []*models.ModuleService{&svcExact, &svcHeur, &svcAmb, &svcFPPass, &svcFPFail} {
+	for _, s := range []*models.ModuleService{
+		&svcTier1a, &svcTier1b, &svcTier1c,
+		&svcConflictNoFP, &svcConflictWithFP,
+		&svcDopra31, &svcLegacyReverse,
+		&svcFPPass, &svcFPFail,
+	} {
 		if err := db.Create(s).Error; err != nil {
 			t.Fatalf("create module service %s: %v", s.ServiceName, err)
 		}
 	}
 
-	// 3. 为 PayRuntime64B 与 InvRuntime64B 注入录制调用操作集合
+	// 3. 注入录制调用操作集合
 	now := time.Now().UTC()
 	pm := &models.PartitionManager{}
 	if _, err := pm.EnsureDailyPartition(db, now); err != nil {
@@ -83,7 +96,9 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 		SessionNo: "CORR_01", Name: "CorrelateTest", Scope: models.ScopeShared, OwnerID: 1,
 		Status: models.SessionStatusCompleted, LeasedAgentIDs: datatypes.JSON("[]"), TargetProcessIDs: datatypes.JSON("[]"),
 	}
-	_ = db.Create(&sess).Error
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatalf("create recording session: %v", err)
+	}
 
 	insertRpcRecordOp := func(seq int64, svcName, opName string) {
 		tr := models.RpcRecord{
@@ -99,49 +114,72 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 	insertRpcRecordOp(1, "PayRuntime64B", "Pay")
 	insertRpcRecordOp(2, "PayRuntime64B", "Refund")
 	insertRpcRecordOp(3, "PayRuntime64B", "Query")
-	insertRpcRecordOp(4, "PayRuntime64B", "Cancel") // 4/5 = 80% -> 命中 FINGERPRINT
+	insertRpcRecordOp(4, "PayRuntime64B", "Cancel") // 4/5 = 80% -> 命中 Tier 3 FINGERPRINT
 	insertRpcRecordOp(5, "InvRuntime64B", "Reserve")
 	insertRpcRecordOp(6, "InvRuntime64B", "Release") // 2/5 = 40% -> 不命中
+	insertRpcRecordOp(7, "DupSvc-Beta", "CallB")     // 1/1 = 100% -> 冲突子集指纹收敛为建议
 
-	// 4. 执行三级撮合
+	// 4. 执行四级撮合
 	corrRes, err := CorrelateCatalogServices(context.Background(), db, nil)
 	if err != nil {
 		t.Fatalf("CorrelateCatalogServices failed: %v", err)
 	}
-	if corrRes.ExactMatched != 1 || corrRes.SuggestedCount != 2 {
+	// EXACT: Tier1a + Tier1b + Tier1c = 3
+	// SUGGESTED: DupSvc-Beta (FINGERPRINT) + Dopra31 (HEURISTIC) + PayRuntime64B (FINGERPRINT) = 3
+	if corrRes.ExactMatched != 3 || corrRes.SuggestedCount != 3 || !corrRes.Reloaded {
 		t.Fatalf("unexpected correlate counts: %+v", corrRes)
 	}
 
-	// 验证落库策略：仅 EXACT 自动写 proto_service_name，HEURISTIC/FINGERPRINT 仅写 proto_suggested_name
 	reload := func(id uint64) models.ModuleService {
 		var m models.ModuleService
-		_ = db.First(&m, id).Error
+		if err := db.First(&m, id).Error; err != nil {
+			t.Fatalf("reload ModuleService %d: %v", id, err)
+		}
 		return m
 	}
 
-	gotExact := reload(svcExact.ID)
-	if gotExact.ProtoServiceName != "com.acme.ExactSvc" || gotExact.ProtoMatchConfidence != models.ProtoMatchConfExact {
-		t.Fatalf("EXACT mismatch: %+v", gotExact)
+	if got := reload(svcTier1a.ID); got.ProtoServiceName != "com.acme.ExactSvc" || got.ProtoMatchConfidence != models.ProtoMatchConfExact {
+		t.Fatalf("Tier 1a EXACT mismatch: %+v", got)
+	}
+	if got := reload(svcTier1b.ID); got.ProtoServiceName != "com.acme.AccountService" || got.ProtoMatchConfidence != models.ProtoMatchConfExact {
+		t.Fatalf("Tier 1b EXACT mismatch: %+v", got)
+	}
+	if got := reload(svcTier1c.ID); got.ProtoServiceName != "com.acme.OrderService" || got.ProtoMatchConfidence != models.ProtoMatchConfExact {
+		t.Fatalf("Tier 1c short name EXACT mismatch: %+v", got)
+	}
+	if got := reload(svcConflictNoFP.ID); got.ProtoServiceName != "" || got.ProtoSuggestedName != "" {
+		t.Fatalf("conflict without fingerprint must stay unmatched, got: %+v", got)
+	}
+	if got := reload(svcConflictWithFP.ID); got.ProtoServiceName != "" || got.ProtoSuggestedName != "com.b.DupSvc" || got.ProtoMatchConfidence != models.ProtoMatchConfFingerprint {
+		t.Fatalf("conflict with fingerprint must suggest com.b.DupSvc only, got: %+v", got)
+	}
+	if got := reload(svcDopra31.ID); got.ProtoServiceName != "" || got.ProtoSuggestedName != "pkg.EquipmentDataCollectTrafficService" || got.ProtoMatchConfidence != models.ProtoMatchConfHeuristic {
+		t.Fatalf("Tier 2 31B DOPRA heuristic mismatch: %+v", got)
+	}
+	if got := reload(svcLegacyReverse.ID); got.ProtoServiceName != "" || got.ProtoSuggestedName != "" {
+		t.Fatalf("legacy reverse OrderServiceImpl-OrderService must be abolished and stay unmatched, got: %+v", got)
+	}
+	if got := reload(svcFPPass.ID); got.ProtoServiceName != "" || got.ProtoSuggestedName != "com.acme.PaymentService" || got.ProtoMatchConfidence != models.ProtoMatchConfFingerprint {
+		t.Fatalf("Tier 3 FINGERPRINT >= 80%% mismatch: %+v", got)
+	}
+	if got := reload(svcFPFail.ID); got.ProtoServiceName != "" || got.ProtoSuggestedName != "" {
+		t.Fatalf("Tier 3 FINGERPRINT < 80%% must stay unmatched: %+v", got)
 	}
 
-	gotHeur := reload(svcHeur.ID)
-	if gotHeur.ProtoServiceName != "" || gotHeur.ProtoSuggestedName != "com.acme.OrderService" || gotHeur.ProtoMatchConfidence != models.ProtoMatchConfHeuristic {
-		t.Fatalf("HEURISTIC must only write proto_suggested_name, got: %+v", gotHeur)
+	// 5. 验证目录列表透出派生字段与冲突候选列表
+	listRes, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{Page: 1, PageSize: 50}, 1, true)
+	if err != nil {
+		t.Fatalf("ListUnifiedCatalogServices failed: %v", err)
 	}
-
-	gotAmb := reload(svcAmb.ID)
-	if gotAmb.ProtoServiceName != "" || gotAmb.ProtoSuggestedName != "" {
-		t.Fatalf("ambiguous heuristic must not suggest, got: %+v", gotAmb)
+	byName := make(map[string]UnifiedServiceCatalogDTO, len(listRes.Items))
+	for _, it := range listRes.Items {
+		byName[it.ServiceName] = it
 	}
-
-	gotFPPass := reload(svcFPPass.ID)
-	if gotFPPass.ProtoServiceName != "" || gotFPPass.ProtoSuggestedName != "com.acme.PaymentService" || gotFPPass.ProtoMatchConfidence != models.ProtoMatchConfFingerprint {
-		t.Fatalf("FINGERPRINT >= 80%% must only write proto_suggested_name, got: %+v", gotFPPass)
+	if dto := byName["OrderService-OrderService"]; dto.BaseServiceName != "OrderService" || dto.InstanceName != "OrderService" || !dto.IsDefaultInstance {
+		t.Fatalf("OrderService-OrderService parsed DTO fields mismatch: %+v", dto)
 	}
-
-	gotFPFail := reload(svcFPFail.ID)
-	if gotFPFail.ProtoServiceName != "" || gotFPFail.ProtoSuggestedName != "" {
-		t.Fatalf("FINGERPRINT < 80%% must stay unmatched, got: %+v", gotFPFail)
+	if dto := byName["DupSvc-Alpha"]; len(dto.ProtoConflictCandidates) != 2 || dto.ProtoConflictCandidates[0] != "com.a.DupSvc" || dto.ProtoConflictCandidates[1] != "com.b.DupSvc" {
+		t.Fatalf("DupSvc-Alpha expected conflict candidates [com.a.DupSvc, com.b.DupSvc], got: %+v", dto)
 	}
 }
 
@@ -349,5 +387,58 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 	}
 	if !foundProtected {
 		t.Fatalf("未找到 cat.v1.ProtectedSvc")
+	}
+}
+
+func TestCatalogCoverage_InstancePriorityAndRadarShortNameExactConvergence(t *testing.T) {
+	// 1. 验证 lookupCatalogServiceCoverage 优先匹配实例 serviceName，防止单实例黄金用例串扰至同契约其他实例
+	covMap := map[string]*catalogGoldenCoverage{
+		"demo.payment.PaymentService": {suiteCount: 1, itemCount: 5, coveredMethods: 5, latestRegressionStatus: models.ReplayResultPass},
+		"PaymentService-Alipay":       {suiteCount: 1, itemCount: 2, coveredMethods: 2, latestRegressionStatus: models.ReplayResultFailed},
+	}
+	alipayCov, ok := lookupCatalogServiceCoverage(covMap, "demo.payment.PaymentService", "PaymentService-Alipay")
+	if !ok || alipayCov.coveredMethods != 2 || alipayCov.latestRegressionStatus != models.ReplayResultFailed {
+		t.Fatalf("Alipay 实例应优先命中实例专属覆盖率，实际: %+v (ok=%v)", alipayCov, ok)
+	}
+	wechatCov, ok := lookupCatalogServiceCoverage(covMap, "demo.payment.PaymentService", "PaymentService-WeChat")
+	if !ok || wechatCov.coveredMethods != 5 {
+		t.Fatalf("无实例专属覆盖时应回退至契约名，实际: %+v (ok=%v)", wechatCov, ok)
+	}
+
+	// 2. 验证短名自动 EXACT 确认后，五态雷达同时消除 SHADOW_LIVE 与 PHANTOM_PROTO
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB failed: %v", err)
+	}
+	agent := models.Agent{Name: "radar-short-shared", Endpoint: "http://127.0.0.1:19411", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	_ = db.Create(&agent).Error
+	grp := models.ArchProcessGroup{Code: "PGRP_SHORT", Name: "短名组"}
+	_ = db.Create(&grp).Error
+	ap := models.ArchProcess{GroupID: grp.ID, Code: "AP_SHORT", Name: "支付进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	_ = db.Create(&ap).Error
+	proc := models.Process{AgentID: agent.ID, ArchProcessID: ap.ID, EffectiveListenPort: 24100, ExtraDownstreams: datatypes.JSON("[]")}
+	_ = db.Create(&proc).Error
+
+	schema := models.ProtoSchema{Name: "pay_short_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "pay.pb", FileSize: 64, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	_ = db.Create(&schema).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
+
+	svcAlipay := models.ModuleService{ServiceName: "PaymentService-Alipay", Source: models.ServiceSourceCSGDiscovered}
+	svcWechat := models.ModuleService{ServiceName: "PaymentService-WeChat", Source: models.ServiceSourceCSGDiscovered}
+	_ = db.Create(&svcAlipay).Error
+	_ = db.Create(&svcWechat).Error
+	now := time.Now().UTC()
+	_ = db.Create(&models.ServicePlacement{ModuleServiceID: svcAlipay.ID, ProcessID: proc.ID, AgentID: agent.ID, ArchProcessID: ap.ID, Status: models.PlacementStatusActive, FirstSeenAt: now, LastSeenAt: now}).Error
+	_ = db.Create(&models.ServicePlacement{ModuleServiceID: svcWechat.ID, ProcessID: proc.ID, AgentID: agent.ID, ArchProcessID: ap.ID, Status: models.PlacementStatusActive, FirstSeenAt: now, LastSeenAt: now}).Error
+
+	if _, err := CorrelateCatalogServices(context.Background(), db, nil); err != nil {
+		t.Fatalf("CorrelateCatalogServices failed: %v", err)
+	}
+	radar, err := ComputeFiveStateRadar(context.Background(), db)
+	if err != nil {
+		t.Fatalf("ComputeFiveStateRadar failed: %v", err)
+	}
+	if radar.ShadowLiveCount != 0 || radar.PhantomProtoCount != 0 || radar.UnclaimedOrphanCount != 2 {
+		t.Fatalf("短名 EXACT 撮合后应消除 ShadowLive/PhantomProto，实际 radar=%+v", radar)
 	}
 }

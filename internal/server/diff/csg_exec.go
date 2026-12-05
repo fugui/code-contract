@@ -108,12 +108,28 @@ func collectReplayTargetServices(
 			}
 			var deps []models.ModuleDependency
 			if err := db.Preload("Service").Preload("Contract").Where("consumer_module_id IN ?", modIDs).Find(&deps).Error; err == nil {
+				contractIDs := make([]uint64, 0)
+				contractIDSeen := make(map[uint64]struct{})
 				for _, d := range deps {
 					if d.Service != nil {
 						add(d.Service.ServiceName)
 					}
 					if d.Contract != nil {
 						add(d.Contract.ServiceName)
+					}
+					if d.ContractID != nil && *d.ContractID > 0 {
+						if _, ok := contractIDSeen[*d.ContractID]; !ok {
+							contractIDSeen[*d.ContractID] = struct{}{}
+							contractIDs = append(contractIDs, *d.ContractID)
+						}
+					}
+				}
+				if len(contractIDs) > 0 {
+					var impls []models.ModuleService
+					if err := db.Where("contract_id IN ?", contractIDs).Find(&impls).Error; err == nil {
+						for _, impl := range impls {
+							add(impl.ServiceName)
+						}
 					}
 				}
 			}

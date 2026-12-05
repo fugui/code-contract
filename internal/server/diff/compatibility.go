@@ -99,11 +99,22 @@ func ValidateReplayProcessCompatibilityWithStrategy(
 			continue
 		}
 		svc := strings.TrimSpace(rec.ServiceName)
-		keyOp := svc + ":" + strings.TrimSpace(rec.Operation)
+		normSvc := agentproto.StripRuntimePIDSuffix(svc)
+		opName := strings.TrimSpace(rec.Operation)
+		keyOp := svc + ":" + opName
+		normKeyOp := normSvc + ":" + opName
 		if dstModID, ok := provideMap[svc]; ok {
 			requiredMods[dstModID] = struct{}{}
 		} else if dstModID, ok := provideMap[keyOp]; ok {
 			requiredMods[dstModID] = struct{}{}
+		} else if normSvc != "" && normSvc != svc {
+			if dstModID, ok := provideMap[normSvc]; ok {
+				requiredMods[dstModID] = struct{}{}
+			} else if dstModID, ok := provideMap[normKeyOp]; ok {
+				requiredMods[dstModID] = struct{}{}
+			} else {
+				hasUnregisteredIface = true
+			}
 		} else {
 			hasUnregisteredIface = true
 		}

@@ -754,6 +754,8 @@ func VerifyProcessObservedCallsWithSandbox(
 		if err := db.WithContext(ctx).Preload("Service").Preload("Contract").Where("consumer_module_id IN ?", modIDs).Find(&deps).Error; err != nil {
 			return nil, fmt.Errorf("查询模块依赖关系失败: %w", err)
 		}
+		contractIDs := make([]uint64, 0)
+		contractIDSeen := make(map[uint64]struct{})
 		for _, dep := range deps {
 			if dep.Service != nil {
 				addAllowed(dep.Service.ServiceName)
@@ -762,8 +764,24 @@ func VerifyProcessObservedCallsWithSandbox(
 			if dep.Contract != nil {
 				addAllowed(dep.Contract.ServiceName)
 			}
+			if dep.ContractID != nil && *dep.ContractID > 0 {
+				if _, ok := contractIDSeen[*dep.ContractID]; !ok {
+					contractIDSeen[*dep.ContractID] = struct{}{}
+					contractIDs = append(contractIDs, *dep.ContractID)
+				}
+			}
 			if dep.IsExternal && dep.ExternalService != "" {
 				addAllowed(dep.ExternalService)
+			}
+		}
+		if len(contractIDs) > 0 {
+			var contractImpls []models.ModuleService
+			if err := db.WithContext(ctx).Where("contract_id IN ?", contractIDs).Find(&contractImpls).Error; err != nil {
+				return nil, fmt.Errorf("查询多实现契约服务实例失败: %w", err)
+			}
+			for _, impl := range contractImpls {
+				addAllowed(impl.ServiceName)
+				addAllowed(impl.ProtoServiceName)
 			}
 		}
 

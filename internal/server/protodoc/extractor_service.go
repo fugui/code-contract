@@ -10,6 +10,7 @@ import (
 
 	"code-contract/internal/server/decoder"
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
@@ -84,7 +85,7 @@ func resolveServiceSubsystemMap(db *gorm.DB, svcNamesSet map[string]struct{}) ma
 		SubsystemName string `gorm:"column:subsystem_name"`
 	}
 
-	// 1. 先按 ModuleService 认领记录解析子系统归属（单条轻量 JOIN，避免大 IN 列表与全量 Preload）
+	// 1. 先按 ModuleService.service_name 认领记录解析子系统归属（单条轻量 JOIN，避免大 IN 列表与全量 Preload）
 	var modRows []svcSubRow
 	if err := db.Raw(`
 		SELECT ms.service_name AS service_name,
@@ -96,6 +97,31 @@ func resolveServiceSubsystemMap(db *gorm.DB, svcNamesSet map[string]struct{}) ma
 		ORDER BY ms.id ASC
 	`).Scan(&modRows).Error; err == nil {
 		for _, r := range modRows {
+			if _, needed := svcNamesSet[r.ServiceName]; !needed {
+				continue
+			}
+			if _, exists := out[r.ServiceName]; !exists {
+				out[r.ServiceName] = serviceSubsystemInfo{
+					SubsystemID:   r.SubsystemID,
+					SubsystemName: r.SubsystemName,
+				}
+			}
+		}
+	}
+
+	// 1b. 再按 ModuleService.proto_service_name 映射补充子系统归属（覆盖 <服务名>-<实例名> 短名认领场景）
+	var protoModRows []svcSubRow
+	if err := db.Raw(`
+		SELECT ms.proto_service_name AS service_name,
+		       sub.id AS subsystem_id,
+		       sub.name AS subsystem_name
+		FROM contract_module_services AS ms
+		JOIN contract_modules AS m ON m.id = ms.module_id
+		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
+		WHERE ms.proto_service_name <> ''
+		ORDER BY ms.id ASC
+	`).Scan(&protoModRows).Error; err == nil {
+		for _, r := range protoModRows {
 			if _, needed := svcNamesSet[r.ServiceName]; !needed {
 				continue
 			}
@@ -1265,14 +1291,11 @@ func ResolveServiceLineage(db *gorm.DB, serviceName string) ServiceContractLinea
 	var impls []models.ModuleService
 	q := db.Preload("Module.Subsystem").Preload("Module.ArchProcess").Preload("Module.Owner")
 	if hasContract {
-		q = q.Where("contract_id = ? OR service_name = ?", contract.ID, serviceName)
+		q = q.Where("contract_id = ? OR service_name = ? OR proto_service_name = ?", contract.ID, serviceName, serviceName)
 	} else {
-		q = q.Where("service_name = ?", serviceName)
+		q = q.Where("service_name = ? OR proto_service_name = ?", serviceName, serviceName)
 	}
 	if err := q.Order("impl_key ASC, id ASC").Find(&impls).Error; err == nil && len(impls) > 0 {
-		if !hasContract {
-			lineage.ClaimStatus = "SINGLE_IMPL"
-		}
 		for _, im := range impls {
 			if im.ModuleID == nil || *im.ModuleID == 0 {
 				continue
@@ -1281,6 +1304,7 @@ func ResolveServiceLineage(db *gorm.DB, serviceName string) ServiceContractLinea
 				ServiceID:           im.ID,
 				ModuleID:            *im.ModuleID,
 				ImplKey:             im.ImplKey,
+				InstanceName:        agentproto.ParseRuntimeServiceName(im.ServiceName).InstanceName,
 				IsCustomServiceName: im.IsCustomServiceName,
 				ServiceName:         im.ServiceName,
 			}
@@ -1303,6 +1327,9 @@ func ResolveServiceLineage(db *gorm.DB, serviceName string) ServiceContractLinea
 				}
 			}
 			lineage.Implementations = append(lineage.Implementations, dto)
+		}
+		if !hasContract && len(lineage.Implementations) > 0 {
+			lineage.ClaimStatus = "SINGLE_IMPL"
 		}
 	}
 

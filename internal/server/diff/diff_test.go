@@ -10,6 +10,7 @@ import (
 	"code-contract/config"
 	"code-contract/internal/server/decoder"
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -777,5 +778,56 @@ func TestDiffEngine_CrossTransportMeshExpectedVsTCPActual_Pass(t *testing.T) {
 	}
 	if !payloadIdentical {
 		t.Errorf("expected payloadIdentical == true for matching payload bytes")
+	}
+}
+
+func TestCollectReplayTargetServices_ExpandsDispatchAndCompatPIDSuffixFallback(t *testing.T) {
+	db := setupIsolatedDiffDB(t)
+
+	sub := models.Subsystem{Code: "SUB_DIFF_EXP", Name: "重放展开子系统"}
+	_ = db.Create(&sub).Error
+	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_DIFF_EXP", Name: "功能组", Level: 1, Path: "/1/"}
+	_ = db.Create(&fg).Error
+	pgrp := models.ArchProcessGroup{Code: "PGRP_DIFF_EXP", Name: "进程组"}
+	_ = db.Create(&pgrp).Error
+	apOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-order-diff", Name: "订单进程"}
+	_ = db.Create(&apOrder).Error
+
+	modLib := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_LIB_DIFF", Name: "契约库", ModuleKind: models.ModuleKindContractLib}
+	modOrder := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ORDER_DIFF", Name: "订单模块", ArchProcessID: &apOrder.ID}
+	modWechat := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_WECHAT_DIFF", Name: "微信模块"}
+	modAlipay := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ALIPAY_DIFF", Name: "支付宝模块"}
+	_ = db.Create(&modLib).Error
+	_ = db.Create(&modOrder).Error
+	_ = db.Create(&modWechat).Error
+	_ = db.Create(&modAlipay).Error
+
+	contract := models.ServiceContract{ServiceName: "demo.payment.PaymentService", DefinerModuleID: modLib.ID, ProvideMode: models.ContractProvideModeMultiImpl}
+	_ = db.Create(&contract).Error
+	_ = db.Create(&models.ModuleService{ModuleID: models.Uint64Ptr(modWechat.ID), ContractID: &contract.ID, ServiceName: "PaymentService-WeChat", ProtoServiceName: "demo.payment.PaymentService", ImplKey: "WeChat", IsCustomServiceName: true}).Error
+	_ = db.Create(&models.ModuleService{ModuleID: models.Uint64Ptr(modAlipay.ID), ContractID: &contract.ID, ServiceName: "PaymentService-Alipay", ProtoServiceName: "demo.payment.PaymentService", ImplKey: "Alipay", IsCustomServiceName: true}).Error
+	_ = db.Create(&models.ModuleDependency{ConsumerModuleID: modOrder.ID, ContractID: &contract.ID}).Error
+
+	// 1. 验证 collectReplayTargetServices 展开 DISPATCH 契约的全部运行期实例名 (G-07)
+	targets := collectReplayTargetServices(db, agentproto.CSGStrategyPubStub, apOrder.ID, nil, nil, nil, nil)
+	targetSet := make(map[string]bool, len(targets))
+	for _, ts := range targets {
+		targetSet[ts] = true
+	}
+	if !targetSet["demo.payment.PaymentService"] || !targetSet["PaymentService-WeChat"] || !targetSet["PaymentService-Alipay"] {
+		t.Fatalf("expected DISPATCH contract and all runtime instances in targets, got %v", targets)
+	}
+
+	// 2. 验证 ValidateReplayProcessCompatibility 支持 PID 后缀剥离回退 (G-17)
+	session := &models.RecordingSession{Scope: models.ScopeShared, OwnerID: 1}
+	sourceSnap := &models.ProcessSnapshotItem{ProcessID: 10, ArchProcessID: 100}
+	targetProc := &models.Process{ID: 20, ArchProcessID: 200, EffectiveListenPort: 19001}
+	targetAgent := &models.Agent{Scope: models.ScopeShared}
+	archProcModules := map[uint64][]uint64{200: {modWechat.ID}}
+	provideMap := map[string]uint64{"PaymentService-0": modWechat.ID}
+	selected := []models.RpcRecord{{ServiceName: "PaymentService-0-52341", Operation: "Pay"}}
+
+	if err := ValidateReplayProcessCompatibility(1, false, session, selected, sourceSnap, targetProc, targetAgent, archProcModules, provideMap); err != nil {
+		t.Fatalf("expected PID-stripped compatibility match to pass, got: %v", err)
 	}
 }

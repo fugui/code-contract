@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"code-contract/internal/server/topology"
@@ -375,11 +376,12 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 
 	// 查询已被 FM 认领的 ModuleService
 	var modServices []models.ModuleService
-	if err := db.WithContext(ctx).Find(&modServices).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("Contract").Find(&modServices).Error; err != nil {
 		return nil, fmt.Errorf("查询模块服务失败: %w", err)
 	}
 
 	claimedServicesMap := make(map[string]bool)
+	subsystemClaimedCanonical := make(map[string]bool)
 	for _, ms := range modServices {
 		if ms.ModuleID == nil || *ms.ModuleID == 0 {
 			continue
@@ -387,17 +389,36 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 		if mod, ok := moduleMap[*ms.ModuleID]; ok {
 			if subsystemID != nil && *subsystemID > 0 {
 				if mod.SubsystemID == *subsystemID {
-					claimedServicesMap[ms.ServiceName] = true
+					canonical := strings.TrimSpace(ms.ProtoServiceName)
+					if canonical == "" && ms.Contract != nil {
+						canonical = strings.TrimSpace(ms.Contract.ServiceName)
+					}
+					if canonical == "" {
+						canonical = strings.TrimSpace(ms.ServiceName)
+					}
+					if canonical != "" {
+						subsystemClaimedCanonical[canonical] = true
+					}
 				}
 			} else {
-				claimedServicesMap[ms.ServiceName] = true
+				if s := strings.TrimSpace(ms.ServiceName); s != "" {
+					claimedServicesMap[s] = true
+				}
+				if p := strings.TrimSpace(ms.ProtoServiceName); p != "" {
+					claimedServicesMap[p] = true
+				}
+				if ms.Contract != nil {
+					if cs := strings.TrimSpace(ms.Contract.ServiceName); cs != "" {
+						claimedServicesMap[cs] = true
+					}
+				}
 			}
 		}
 	}
 
 	if subsystemID != nil && *subsystemID > 0 {
-		// 子系统视角：仅计算本子系统提供的服务
-		claimedCount := len(claimedServicesMap)
+		// 子系统视角：仅计算本子系统提供的服务（按规范服务名去重，防止 ServiceName 与 ProtoServiceName 双计）
+		claimedCount := len(subsystemClaimedCanonical)
 		overview.ContractAssets.TotalActiveServices = claimedCount
 		overview.ContractAssets.ClaimedServices = claimedCount
 		overview.ContractAssets.OrphanServices = 0

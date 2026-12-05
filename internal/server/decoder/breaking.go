@@ -863,14 +863,16 @@ func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, reg
 		}
 	}
 
-	// 1. 查找服务列表对应的 ModuleService 与 ServiceContract
+	// 1. 查找服务列表对应的 ModuleService 与 ServiceContract（同时覆盖运行期 service_name 与 .pb proto_service_name）
 	var modSvcs []models.ModuleService
 	_ = db.Preload("Module.ArchProcess").Preload("Module.Owner").
-		Where("service_name IN ?", services).Find(&modSvcs).Error
+		Where("service_name IN ? OR proto_service_name IN ?", services, services).Find(&modSvcs).Error
 
 	// 若由 0-Service (如 BASE_LIB) 反向 import 闭包穿透而来，其服务提供方模块亦直接受影响
 	for _, ms := range modSvcs {
-		if _, fromClosure := closureSvcSet[ms.ServiceName]; fromClosure && ms.Module != nil {
+		_, fromClosureSvc := closureSvcSet[ms.ServiceName]
+		_, fromClosureProto := closureSvcSet[ms.ProtoServiceName]
+		if (fromClosureSvc || fromClosureProto) && ms.Module != nil {
 			addModuleToDedup(ms.Module)
 		}
 	}

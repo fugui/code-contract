@@ -192,6 +192,7 @@ func BuildNoiseSQLFilter(rules []string) (string, []interface{}) {
 	args := make([]interface{}, 0, len(normalized)*3)
 
 	const svcNormExpr = `(service_name ~ '^.+-[0-9]+-[0-9]+$' AND regexp_replace(service_name, '-[0-9]+$', '') ILIKE ? ESCAPE '\')`
+	const svcBaseExpr = `(position('-' in service_name) > 1 AND position('-' in service_name) < length(service_name) AND split_part(service_name, '-', 1) ILIKE ? ESCAPE '\')`
 
 	for _, rule := range normalized {
 		svcPat := rule
@@ -204,14 +205,21 @@ func BuildNoiseSQLFilter(rules []string) (string, []interface{}) {
 			continue
 		}
 		svcLike := globToSQLLike(svcPat)
-		svcClause := `(service_name ILIKE ? ESCAPE '\' OR ` + svcNormExpr + `)`
+		isBareBase := !strings.Contains(svcPat, "-") && !strings.Contains(svcPat, "*")
+		var svcClause string
+		if isBareBase {
+			svcClause = `(service_name ILIKE ? ESCAPE '\' OR ` + svcNormExpr + ` OR ` + svcBaseExpr + `)`
+			args = append(args, svcLike, svcLike, svcLike)
+		} else {
+			svcClause = `(service_name ILIKE ? ESCAPE '\' OR ` + svcNormExpr + `)`
+			args = append(args, svcLike, svcLike)
+		}
 		if opPat != "" {
 			opLike := globToSQLLike(opPat)
 			clauses = append(clauses, `(`+svcClause+` AND operation ILIKE ? ESCAPE '\')`)
-			args = append(args, svcLike, svcLike, opLike)
+			args = append(args, opLike)
 		} else {
 			clauses = append(clauses, svcClause)
-			args = append(args, svcLike, svcLike)
 		}
 	}
 

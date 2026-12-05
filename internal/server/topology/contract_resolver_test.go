@@ -580,3 +580,112 @@ func stringUint(v uint64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestContractResolver_ShortNameContractFallback_AndNoAliasOverwrite(t *testing.T) {
+	db := setupIsolatedTopologyDB(t)
+	ctx := context.Background()
+
+	sub, _ := CreateSubsystem(db, SubsystemInput{Code: "SUB_RES_SHORT", Name: "短名解析测试子系统"})
+	grp, _ := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_RES_SHORT", Name: "短名解析功能组"})
+	libMod, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_LIB_SHORT", Name: "短名契约库", ModuleKind: models.ModuleKindContractLib})
+	if err != nil {
+		t.Fatalf("CreateModule libMod: %v", err)
+	}
+	modAlipay, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_ALIPAY", Name: "支付宝模块"})
+	modWechat, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_WECHAT", Name: "微信模块"})
+	modAcc1, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_ACC1", Name: "账户1模块"})
+	modAcc2, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_ACC2", Name: "账户2模块"})
+	modSingleExcl, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_SINGLE_EXCL", Name: "单独占模块"})
+
+	// 1. 多实现契约 demo.payment.PaymentService，旗下 2 个短名自定义实例共享同一个 ProtoServiceName
+	contract := models.ServiceContract{
+		ServiceName:     "demo.payment.PaymentService",
+		DefinerModuleID: libMod.ID,
+		ProvideMode:     models.ContractProvideModeMultiImpl,
+	}
+	if err := db.Create(&contract).Error; err != nil {
+		t.Fatalf("create contract: %v", err)
+	}
+	_ = db.Create(&models.ModuleService{
+		ModuleID:            models.Uint64Ptr(modAlipay.ID),
+		ContractID:          &contract.ID,
+		ServiceName:         "PaymentService-Alipay",
+		ProtoServiceName:    "demo.payment.PaymentService",
+		ImplKey:             "Alipay",
+		IsCustomServiceName: true,
+	}).Error
+	_ = db.Create(&models.ModuleService{
+		ModuleID:            models.Uint64Ptr(modWechat.ID),
+		ContractID:          &contract.ID,
+		ServiceName:         "PaymentService-WeChat",
+		ProtoServiceName:    "demo.payment.PaymentService",
+		ImplKey:             "WeChat",
+		IsCustomServiceName: true,
+	}).Error
+
+	// 2. 多包同名短名冲突契约：v1.DupContract 与 v2.DupContract
+	cDup1 := models.ServiceContract{ServiceName: "v1.DupContract", DefinerModuleID: libMod.ID, ProvideMode: models.ContractProvideModeMultiImpl}
+	cDup2 := models.ServiceContract{ServiceName: "v2.DupContract", DefinerModuleID: libMod.ID, ProvideMode: models.ContractProvideModeMultiImpl}
+	_ = db.Create(&cDup1).Error
+	_ = db.Create(&cDup2).Error
+
+	// 3. 独占单条 ProtoServiceName（允许回退）vs 独占双条相同 ProtoServiceName（禁止覆盖盲选）
+	_ = db.Create(&models.ModuleService{
+		ModuleID:         models.Uint64Ptr(modSingleExcl.ID),
+		ServiceName:      "OrderService-OrderService",
+		ProtoServiceName: "demo.order.OrderService",
+	}).Error
+	_ = db.Create(&models.ModuleService{
+		ModuleID:         models.Uint64Ptr(modAcc1.ID),
+		ServiceName:      "AccountService-A",
+		ProtoServiceName: "demo.account.AccountService",
+	}).Error
+	_ = db.Create(&models.ModuleService{
+		ModuleID:         models.Uint64Ptr(modAcc2.ID),
+		ServiceName:      "AccountService-B",
+		ProtoServiceName: "demo.account.AccountService",
+	}).Error
+
+	resolver, err := LoadContractResolver(ctx, db)
+	if err != nil {
+		t.Fatalf("LoadContractResolver failed: %v", err)
+	}
+
+	// (a) 已登记实例精准路由到各自模块与契约
+	mAlipay, cAlipay := resolver.ResolveDestinationFull("PaymentService-Alipay", models.RpcDirEgress, 0, "", nil, nil, nil)
+	if mAlipay == nil || *mAlipay != modAlipay.ID || cAlipay == nil || *cAlipay != contract.ID {
+		t.Fatalf("PaymentService-Alipay expected mod=%d contract=%d, got mod=%v contract=%v", modAlipay.ID, contract.ID, mAlipay, cAlipay)
+	}
+	mWechat, cWechat := resolver.ResolveDestinationFull("PaymentService-WeChat", models.RpcDirEgress, 0, "", nil, nil, nil)
+	if mWechat == nil || *mWechat != modWechat.ID || cWechat == nil || *cWechat != contract.ID {
+		t.Fatalf("PaymentService-WeChat expected mod=%d contract=%d, got mod=%v contract=%v", modWechat.ID, contract.ID, mWechat, cWechat)
+	}
+
+	// (b) 契约全名调用严禁被 aliasedImplMap 盲配到某个固定实现，应返回 (nil, &contract.ID)
+	mContract, cContract := resolver.ResolveDestinationFull("demo.payment.PaymentService", models.RpcDirEgress, 0, "", nil, nil, nil)
+	if mContract != nil || cContract == nil || *cContract != contract.ID {
+		t.Fatalf("demo.payment.PaymentService expected (nil, contract=%d), got mod=%v contract=%v", contract.ID, mContract, cContract)
+	}
+
+	// (c) 新上线未登记短名实例 PaymentService-UnionPay 应通过短名契约回退索引落入 (nil, &contract.ID) 即 IMPL_UNRESOLVED
+	mUnion, cUnion := resolver.ResolveDestinationFull("PaymentService-UnionPay", models.RpcDirEgress, 0, "", nil, nil, nil)
+	if mUnion != nil || cUnion == nil || *cUnion != contract.ID {
+		t.Fatalf("PaymentService-UnionPay expected IMPL_UNRESOLVED (nil, contract=%d), got mod=%v contract=%v", contract.ID, mUnion, cUnion)
+	}
+
+	// (d) 多包同名短名契约冲突（v1/v2.DupContract）不盲选
+	mDup, cDup := resolver.ResolveDestinationFull("DupContract-X", models.RpcDirEgress, 0, "", nil, nil, nil)
+	if mDup != nil || cDup != nil {
+		t.Fatalf("ambiguous short contract DupContract-X expected (nil, nil), got mod=%v contract=%v", mDup, cDup)
+	}
+
+	// (e) 唯一独占 ProtoServiceName 回退命中，双独占不覆盖盲选
+	mSingle, cSingle := resolver.ResolveDestinationFull("demo.order.OrderService", models.RpcDirEgress, 0, "", nil, nil, nil)
+	if mSingle == nil || *mSingle != modSingleExcl.ID || cSingle != nil {
+		t.Fatalf("unique exclusive ProtoServiceName expected mod=%d, got mod=%v contract=%v", modSingleExcl.ID, mSingle, cSingle)
+	}
+	mDualExcl, cDualExcl := resolver.ResolveDestinationFull("demo.account.AccountService", models.RpcDirEgress, 0, "", nil, nil, nil)
+	if mDualExcl != nil || cDualExcl != nil {
+		t.Fatalf("duplicate exclusive ProtoServiceName must not pick blindly, got mod=%v contract=%v", mDualExcl, cDualExcl)
+	}
+}

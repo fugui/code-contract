@@ -925,6 +925,27 @@ func TestListClaimableProtoServices(t *testing.T) {
 	if !foundTrade || !foundUser {
 		t.Fatalf("期望找到 TradeService 和 UserService，实际 foundTrade=%v, foundUser=%v", foundTrade, foundUser)
 	}
+
+	// 6. 验证短名实例通过 ProtoServiceName 映射到 dophi.user.v1.UserService 后也被识别为已认领 (G-10)
+	_, err = CreateModuleService(db, ModuleServiceInput{
+		ModuleID:         mod.ID,
+		ServiceName:      "UserService-LocalUser",
+		ProtoServiceName: "dophi.user.v1.UserService",
+	})
+	if err != nil {
+		t.Fatalf("CreateModuleService 短名认领失败: %v", err)
+	}
+	itemsFinal, err := ListClaimableProtoServices(db)
+	if err != nil {
+		t.Fatalf("ListClaimableProtoServices 最终查询失败: %v", err)
+	}
+	for _, item := range itemsFinal {
+		if item.ServiceName == "dophi.user.v1.UserService" {
+			if !item.IsClaimed || item.ClaimedByModule == nil || item.ClaimedByModule.Code != "MOD_ORDER_CORE" {
+				t.Fatalf("UserService 应通过 ProtoServiceName 识别为已认领，实际为: %+v", item)
+			}
+		}
+	}
 }
 
 func TestClientOnlyProcessWithZeroPort(t *testing.T) {

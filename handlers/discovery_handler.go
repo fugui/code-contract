@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/internal/server/discovery"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/server/protodoc"
 	"code-contract/internal/server/recorder"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
@@ -438,6 +440,15 @@ func EnrollDiscoveryProcesses(c *gin.Context) {
 		}
 		respondDiscoveryError(c, err)
 		return
+	}
+
+	if res.DecoderReloaded {
+		if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
+			if reloadErr := reg.Reload(); reloadErr != nil {
+				log.Printf("[Discovery] 纳管同步撮合后重载解码器失败: %v", reloadErr)
+			}
+		}
+		protodoc.InvalidateDocCache(models.DB)
 	}
 
 	commonAudit.SetAuditContext(

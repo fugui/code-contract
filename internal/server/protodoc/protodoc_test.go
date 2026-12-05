@@ -958,3 +958,63 @@ service PoolService { rpc Call(PoolReq) returns (PoolRsp); }
 		t.Fatalf("预期 Schema 版本变化后 LoadExtraActiveFiles 刷新 *protoregistry.Files 实例")
 	}
 }
+
+func TestProtoDoc_ShortNameClaim_SubsystemAndLineage_G09(t *testing.T) {
+	db := setupIsolatedProtoDocDB(t)
+
+	src := `syntax = "proto3";
+package demo.account;
+message GetReq { uint64 id = 1; }
+message GetRsp { string name = 1; }
+service AccountService { rpc GetAccount(GetReq) returns (GetRsp); }
+`
+	sc, out := compileTestProtoSchema(t, "acc-doc-g09", map[string]string{"account.proto": src})
+	sc.ID = 0
+	if err := db.Create(sc).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	for i := range out.Operations {
+		op := out.Operations[i]
+		op.SchemaID = sc.ID
+		_ = db.Create(&op).Error
+	}
+	if _, err := protodoc.RebuildForSchema(db, sc); err != nil {
+		t.Fatalf("RebuildForSchema: %v", err)
+	}
+
+	sub := models.Subsystem{Code: "SUB_ACC_DOC", Name: "账户域子系统"}
+	_ = db.Create(&sub).Error
+	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_ACC_DOC", Name: "账户组", Level: 1, Path: "/1/"}
+	_ = db.Create(&fg).Error
+	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ACC_DOC", Name: "账户核心模块"}
+	_ = db.Create(&mod).Error
+
+	// 以短名运行期实例认领，通过 ProtoServiceName 映射 demo.account.AccountService
+	_ = db.Create(&models.ModuleService{
+		ModuleID:         models.Uint64Ptr(mod.ID),
+		ServiceName:      "AccountService-LocalAccountService",
+		ProtoServiceName: "demo.account.AccountService",
+	}).Error
+
+	tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{})
+	if err != nil {
+		t.Fatalf("BuildDocTree: %v", err)
+	}
+	foundSub := false
+	for _, node := range tree.Items {
+		if node.NodeType == "SUBSYSTEM" && node.Label == "账户域子系统" {
+			foundSub = true
+		}
+	}
+	if !foundSub {
+		t.Fatalf("expected subsystem '账户域子系统' in doc tree via proto_service_name, got %+v", tree.Items)
+	}
+
+	lineage := protodoc.ResolveServiceLineage(db, "demo.account.AccountService")
+	if lineage.ClaimStatus != "SINGLE_IMPL" || len(lineage.Implementations) != 1 {
+		t.Fatalf("expected SINGLE_IMPL with 1 implementation, got %+v", lineage)
+	}
+	if lineage.Implementations[0].InstanceName != "LocalAccountService" || lineage.Implementations[0].ServiceName != "AccountService-LocalAccountService" {
+		t.Fatalf("expected InstanceName=LocalAccountService, got %+v", lineage.Implementations[0])
+	}
+}

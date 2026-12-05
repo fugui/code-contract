@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -132,13 +132,15 @@ type CompiledOperation struct {
 
 // CompiledRegistry 不可变无锁内存注册表快照
 type CompiledRegistry struct {
-	Files          *protoregistry.Files
-	SchemaFiles    map[uint64]*protoregistry.Files
-	FileClosures   map[string]*protoregistry.Files
-	RawFileProtos  map[string]*descriptorpb.FileDescriptorProto
-	Operations     map[string]*CompiledOperation // key: serviceName + ":" + operation
-	ServiceAliases map[string]string             // publishedCustomServiceName -> contractServiceName (ADR-16 v2.0)
-	ServiceIgnores map[string][]string           // 运行期发布服务名 -> DiffIgnorePaths 列表
+	Files             *protoregistry.Files
+	SchemaFiles       map[uint64]*protoregistry.Files
+	FileClosures      map[string]*protoregistry.Files
+	RawFileProtos     map[string]*descriptorpb.FileDescriptorProto
+	Operations        map[string]*CompiledOperation // key: serviceName + ":" + operation
+	ShortOperations   map[string]*CompiledOperation // key: protoService + ":" + operation（全局唯一短名零配置索引）
+	AmbiguousShortOps map[string]bool               // key: protoService + ":" + operation（多包同名短名歧义屏蔽集合）
+	ServiceAliases    map[string]string             // publishedCustomServiceName -> contractServiceName
+	ServiceIgnores    map[string][]string           // 运行期发布服务名 -> DiffIgnorePaths 列表
 }
 
 // UploadSchemaInput 上传或在线直编 .pb 描述集参数
@@ -591,6 +593,8 @@ func (r *Registry) Reload() error {
 	}
 
 	opsMap := make(map[string]*CompiledOperation)
+	shortOpsMap := make(map[string]*CompiledOperation)
+	ambiguousShortOps := make(map[string]bool)
 
 	// 1. 加载多实现服务契约映射，用于构建自定义运行期服务名到 LIB 契约名的别名字典 (ADR-16 v2.0)
 	var serviceContracts []models.ServiceContract
@@ -628,10 +632,12 @@ func (r *Registry) Reload() error {
 
 	if len(activeSchemas) == 0 {
 		r.compiled.Store(&CompiledRegistry{
-			Files:          nil,
-			Operations:     opsMap,
-			ServiceAliases: serviceAliases,
-			ServiceIgnores: svcIgnoresMap,
+			Files:             nil,
+			Operations:        opsMap,
+			ShortOperations:   shortOpsMap,
+			AmbiguousShortOps: ambiguousShortOps,
+			ServiceAliases:    serviceAliases,
+			ServiceIgnores:    svcIgnoresMap,
 		})
 		return nil
 	}
@@ -691,7 +697,14 @@ func (r *Registry) Reload() error {
 	sortedFiles, _, err := topologicalSortFiles(filesMap)
 	if err != nil {
 		// 若拓扑排序失败，存储空或部分快照
-		r.compiled.Store(&CompiledRegistry{Files: nil, Operations: opsMap})
+		r.compiled.Store(&CompiledRegistry{
+			Files:             nil,
+			Operations:        opsMap,
+			ShortOperations:   shortOpsMap,
+			AmbiguousShortOps: ambiguousShortOps,
+			ServiceAliases:    serviceAliases,
+			ServiceIgnores:    svcIgnoresMap,
+		})
 		return err
 	}
 
@@ -757,7 +770,7 @@ func (r *Registry) Reload() error {
 				_ = json.Unmarshal(op.DiffIgnorePaths, &ignorePaths)
 			}
 
-			opsMap[key] = &CompiledOperation{
+			compiledOp := &CompiledOperation{
 				SchemaID:           s.ID,
 				SchemaName:         s.Name,
 				SchemaVersion:      s.Version,
@@ -768,17 +781,40 @@ func (r *Registry) Reload() error {
 				DiffIgnorePaths:    ignorePaths,
 				ServiceIgnorePaths: svcIgnoresMap[op.ServiceName],
 			}
+			opsMap[key] = compiledOp
+
+			shortSvc := strings.TrimSpace(op.ProtoService)
+			if shortSvc == "" {
+				if dotIdx := strings.LastIndexByte(op.ServiceName, '.'); dotIdx >= 0 && dotIdx+1 < len(op.ServiceName) {
+					shortSvc = op.ServiceName[dotIdx+1:]
+				} else {
+					shortSvc = op.ServiceName
+				}
+			}
+			if shortSvc != "" && op.Operation != "" {
+				shortKey := shortSvc + ":" + op.Operation
+				if !ambiguousShortOps[shortKey] {
+					if existing, exists := shortOpsMap[shortKey]; exists && existing.ServiceName != op.ServiceName {
+						ambiguousShortOps[shortKey] = true
+						delete(shortOpsMap, shortKey)
+					} else {
+						shortOpsMap[shortKey] = compiledOp
+					}
+				}
+			}
 		}
 	}
 
 	r.compiled.Store(&CompiledRegistry{
-		Files:          unifiedFiles,
-		SchemaFiles:    schemaFiles,
-		FileClosures:   fileClosures,
-		RawFileProtos:  filesMap,
-		Operations:     opsMap,
-		ServiceAliases: serviceAliases,
-		ServiceIgnores: svcIgnoresMap,
+		Files:             unifiedFiles,
+		SchemaFiles:       schemaFiles,
+		FileClosures:      fileClosures,
+		RawFileProtos:     filesMap,
+		Operations:        opsMap,
+		ShortOperations:   shortOpsMap,
+		AmbiguousShortOps: ambiguousShortOps,
+		ServiceAliases:    serviceAliases,
+		ServiceIgnores:    svcIgnoresMap,
 	})
 	return nil
 }
@@ -1711,57 +1747,77 @@ func (r *Registry) DetectBreakingChangesAgainstActive(name string, candidateByte
 	return DetectBreakingChanges(activeOwn, candidateOwn), nil
 }
 
-var pidSuffixNormRegex = regexp.MustCompile(`^(.+-\d+)-(\d+)$`)
-
 func stripDecoderPIDSuffix(serviceName string) string {
-	trimmed := strings.TrimSpace(serviceName)
-	if m := pidSuffixNormRegex.FindStringSubmatch(trimmed); len(m) == 3 {
-		return m[1]
-	}
-	return trimmed
+	return agentproto.StripRuntimePIDSuffix(serviceName)
 }
 
-// LookupOperation 检索已编译生效的接口元数据（支持自定义运行期服务名、ProtoServiceName 别名及 PID 后缀归一化映射）
+// LookupOperation 检索已编译生效的接口元数据（支持精确直查、DB ServiceAliases、PID 归一化与结构化全限定/短名零配置回退）
 func (r *Registry) LookupOperation(serviceName, operation string) *CompiledOperation {
 	compiled := r.compiled.Load()
 	if compiled == nil {
 		return nil
 	}
 
+	cloneWithIgnorePaths := func(op *CompiledOperation, ignoreKeys ...string) *CompiledOperation {
+		cloned := *op
+		cloned.ServiceName = serviceName
+		for _, k := range ignoreKeys {
+			if k == "" {
+				continue
+			}
+			if paths, ok := compiled.ServiceIgnores[k]; ok && len(paths) > 0 {
+				cloned.ServiceIgnorePaths = paths
+				return &cloned
+			}
+		}
+		return &cloned
+	}
+
 	lookupByName := func(candidate string) *CompiledOperation {
 		if op, ok := compiled.Operations[candidate+":"+operation]; ok {
-			cloned := *op
-			cloned.ServiceName = serviceName
-			if paths, ok2 := compiled.ServiceIgnores[serviceName]; ok2 && len(paths) > 0 {
-				cloned.ServiceIgnorePaths = paths
-			} else if paths, ok2 := compiled.ServiceIgnores[candidate]; ok2 && len(paths) > 0 {
-				cloned.ServiceIgnorePaths = paths
-			}
-			return &cloned
+			return cloneWithIgnorePaths(op, serviceName, candidate, op.ServiceName)
 		}
 		if aliasTarget, ok := compiled.ServiceAliases[candidate]; ok {
 			if op, ok2 := compiled.Operations[aliasTarget+":"+operation]; ok2 {
-				// 返回克隆副本以绑定当前运行期服务名专属的 DiffIgnorePaths，不污染契约模板快照
-				cloned := *op
-				cloned.ServiceName = serviceName
-				if paths, ok3 := compiled.ServiceIgnores[serviceName]; ok3 && len(paths) > 0 {
-					cloned.ServiceIgnorePaths = paths
-				} else if paths, ok3 := compiled.ServiceIgnores[candidate]; ok3 && len(paths) > 0 {
-					cloned.ServiceIgnorePaths = paths
-				} else if paths, ok3 := compiled.ServiceIgnores[aliasTarget]; ok3 && len(paths) > 0 {
-					cloned.ServiceIgnorePaths = paths
-				}
-				return &cloned
+				return cloneWithIgnorePaths(op, serviceName, candidate, aliasTarget, op.ServiceName)
 			}
 		}
 		return nil
 	}
 
+	// 1 & 2. 精确直查与 DB 显式 ServiceAliases 映射
 	if op := lookupByName(serviceName); op != nil {
 		return op
 	}
+	// 3. PID 后缀归一化重试
 	if norm := stripDecoderPIDSuffix(serviceName); norm != "" && norm != serviceName {
-		return lookupByName(norm)
+		if op := lookupByName(norm); op != nil {
+			return op
+		}
+	}
+
+	// 4. 结构化前缀零配置回退（支持带 package 全限定与非歧义短名双分支 + 四级 ServiceIgnorePaths 继承）
+	parsed := agentproto.ParseRuntimeServiceName(serviceName)
+	if parsed.BaseServiceName == "" {
+		return nil
+	}
+	if parsed.IsFullProtoFormat {
+		if op, ok := compiled.Operations[parsed.BaseServiceName+":"+operation]; ok {
+			return cloneWithIgnorePaths(op, serviceName, parsed.Normalized, parsed.BaseServiceName, op.ServiceName)
+		}
+		if aliasTarget, ok := compiled.ServiceAliases[parsed.BaseServiceName]; ok {
+			if op, ok2 := compiled.Operations[aliasTarget+":"+operation]; ok2 {
+				return cloneWithIgnorePaths(op, serviceName, parsed.Normalized, parsed.BaseServiceName, aliasTarget, op.ServiceName)
+			}
+		}
+		return nil
+	}
+
+	shortKey := parsed.BaseServiceName + ":" + operation
+	if !compiled.AmbiguousShortOps[shortKey] {
+		if op, ok := compiled.ShortOperations[shortKey]; ok {
+			return cloneWithIgnorePaths(op, serviceName, parsed.Normalized, parsed.BaseServiceName, op.ServiceName)
+		}
 	}
 	return nil
 }

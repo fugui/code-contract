@@ -165,13 +165,28 @@ func buildPoolSummary(db *gorm.DB) ProtoPoolSummaryDTO {
 		for name := range svcMap {
 			activeSvcNames = append(activeSvcNames, name)
 		}
-		var claimedCount int64
+		var claimedRows []struct {
+			ServiceName      string
+			ProtoServiceName string
+		}
 		_ = db.Model(&models.ModuleService{}).
-			Where("service_name IN ? AND module_id IS NOT NULL", activeSvcNames).
-			Distinct("service_name").
-			Count(&claimedCount).Error
+			Select("service_name, proto_service_name").
+			Where("(service_name IN ? OR proto_service_name IN ?) AND module_id IS NOT NULL", activeSvcNames, activeSvcNames).
+			Scan(&claimedRows).Error
 
-		summary.ClaimedServiceCount = int(claimedCount)
+		claimedSet := make(map[string]struct{}, len(claimedRows))
+		for _, cr := range claimedRows {
+			if _, ok := svcMap[cr.ServiceName]; ok {
+				claimedSet[cr.ServiceName] = struct{}{}
+			}
+			if cr.ProtoServiceName != "" {
+				if _, ok := svcMap[cr.ProtoServiceName]; ok {
+					claimedSet[cr.ProtoServiceName] = struct{}{}
+				}
+			}
+		}
+
+		summary.ClaimedServiceCount = len(claimedSet)
 		summary.OrphanServiceCount = summary.ActiveServiceCount - summary.ClaimedServiceCount
 		summary.ClaimedRatio = float64(summary.ClaimedServiceCount) / float64(summary.ActiveServiceCount)
 	}
@@ -426,12 +441,21 @@ func ListProtoSchemas(c *gin.Context) {
 
 		claimedSvcSet := make(map[string]struct{})
 		if len(allSvcNames) > 0 {
-			var claimedSvcs []string
+			var claimedRows []struct {
+				ServiceName      string
+				ProtoServiceName string
+			}
 			_ = models.DB.Model(&models.ModuleService{}).
-				Where("service_name IN ? AND module_id IS NOT NULL", allSvcNames).
-				Pluck("service_name", &claimedSvcs).Error
-			for _, cs := range claimedSvcs {
-				claimedSvcSet[cs] = struct{}{}
+				Select("service_name, proto_service_name").
+				Where("(service_name IN ? OR proto_service_name IN ?) AND module_id IS NOT NULL", allSvcNames, allSvcNames).
+				Scan(&claimedRows).Error
+			for _, cr := range claimedRows {
+				if cr.ServiceName != "" {
+					claimedSvcSet[cr.ServiceName] = struct{}{}
+				}
+				if cr.ProtoServiceName != "" {
+					claimedSvcSet[cr.ProtoServiceName] = struct{}{}
+				}
 			}
 		}
 
@@ -1162,9 +1186,9 @@ func ListProtoServices(c *gin.Context) {
 	}
 
 	if claimedStatus == "CLAIMED" {
-		baseQuery = baseQuery.Where("po.service_name IN (SELECT service_name FROM contract_module_services)")
+		baseQuery = baseQuery.Where("EXISTS (SELECT 1 FROM contract_module_services ms WHERE ms.module_id IS NOT NULL AND (ms.service_name = po.service_name OR ms.proto_service_name = po.service_name))")
 	} else if claimedStatus == "UNCLAIMED" {
-		baseQuery = baseQuery.Where("po.service_name NOT IN (SELECT service_name FROM contract_module_services)")
+		baseQuery = baseQuery.Where("NOT EXISTS (SELECT 1 FROM contract_module_services ms WHERE ms.module_id IS NOT NULL AND (ms.service_name = po.service_name OR ms.proto_service_name = po.service_name))")
 	}
 
 	// 统计不同 service_name 的总数
@@ -1228,9 +1252,12 @@ func ListProtoServices(c *gin.Context) {
 		return
 	}
 
-	// 批量查询架构认领情况
+	// 批量查询架构认领情况（同时匹配 service_name 与 proto_service_name）
 	var moduleSvcs []models.ModuleService
-	_ = models.DB.Preload("Module.Subsystem").Where("service_name IN ? AND module_id IS NOT NULL", pageServices).Find(&moduleSvcs).Error
+	_ = models.DB.Preload("Module.Subsystem").
+		Where("(service_name IN ? OR proto_service_name IN ?) AND module_id IS NOT NULL", pageServices, pageServices).
+		Order("id ASC").
+		Find(&moduleSvcs).Error
 	claimedMap := make(map[string]*ClaimedModuleDTO)
 	for _, ms := range moduleSvcs {
 		if ms.Module != nil && ms.ModuleID != nil {
@@ -1242,7 +1269,16 @@ func ListProtoServices(c *gin.Context) {
 				dto.SubsystemID = ms.Module.Subsystem.ID
 				dto.SubsystemName = ms.Module.Subsystem.Name
 			}
-			claimedMap[ms.ServiceName] = dto
+			if ms.ServiceName != "" {
+				if _, exists := claimedMap[ms.ServiceName]; !exists {
+					claimedMap[ms.ServiceName] = dto
+				}
+			}
+			if protoSvc := strings.TrimSpace(ms.ProtoServiceName); protoSvc != "" {
+				if _, exists := claimedMap[protoSvc]; !exists {
+					claimedMap[protoSvc] = dto
+				}
+			}
 		}
 	}
 

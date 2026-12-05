@@ -593,3 +593,67 @@ func TestAggregateProcessCentric_MultiEnvRootPathIsolation(t *testing.T) {
 			respProcOnly.Processes[0].IdentityFingerprint, respProcOnly.Processes[1].IdentityFingerprint)
 	}
 }
+
+func TestAggregateProcessCentric_FourTierProtoMatchAndConflictCandidates(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB failed: %v", err)
+	}
+
+	schema := models.ProtoSchema{
+		Name:            "live_four_tier",
+		Version:         1,
+		Category:        models.ProtoCategoryBusiness,
+		FileName:        "live.pb",
+		FileSize:        64,
+		DescriptorBytes: []byte{0x0a, 0x00},
+		IsActive:        true,
+	}
+	if err := db.Create(&schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.account.AccountService", ProtoPackage: "demo.account", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "com.a.DupSvc", ProtoPackage: "com.a", ProtoService: "DupSvc", Operation: "CallA", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "com.b.DupSvc", ProtoPackage: "com.b", ProtoService: "DupSvc", Operation: "CallB", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "pkg.EquipmentDataCollectTrafficService", ProtoPackage: "pkg", ProtoService: "EquipmentDataCollectTrafficService", Operation: "Collect", IsActive: true}).Error
+
+	report := &agentproto.CSGTopologyReport{
+		DiscoveryMode: "CROSTCP_RPCMON",
+		Services: []agentproto.CSGServiceInfo{
+			{ServiceName: "PaymentService-WeChat", Addr: "tcp://ipv4:127.0.0.1:29005", Transport: "TCP", ServerPID: 401, ServerProc: "biz_svr", IsLocal: true},
+			{ServiceName: "AccountService-AccountService", Addr: "tcp://ipv4:127.0.0.1:29002", Transport: "TCP", ServerPID: 401, ServerProc: "biz_svr", IsLocal: true},
+			{ServiceName: "DupSvc-Alpha", Addr: "tcp://ipv4:127.0.0.1:29003", Transport: "TCP", ServerPID: 401, ServerProc: "biz_svr", IsLocal: true},
+			{ServiceName: "EquipmentDataCollectTrafficServ-EquipmentDataCollectTrafficServ", Addr: "tcp://ipv4:127.0.0.1:29004", Transport: "TCP", ServerPID: 401, ServerProc: "biz_svr", IsLocal: true},
+		},
+	}
+	discovered := []agentproto.DiscoveredProcess{
+		{PID: 401, ListenPort: 29005, ExeName: "/opt/bin/biz_svr", Cmdline: "/opt/bin/biz_svr", Transports: []string{"TCP"}},
+	}
+
+	resp, err := AggregateProcessCentric(db, 1, report, discovered)
+	if err != nil {
+		t.Fatalf("AggregateProcessCentric failed: %v", err)
+	}
+	if len(resp.Processes) != 1 {
+		t.Fatalf("expected 1 process group, got %d", len(resp.Processes))
+	}
+
+	byName := make(map[string]DiscoveryLiveServiceDTO)
+	for _, s := range resp.Processes[0].Services {
+		byName[s.ServiceName] = s
+	}
+
+	if pay := byName["PaymentService-WeChat"]; pay.ProtoMatchStatus != "EXACT" || pay.ProtoServiceName != "demo.payment.PaymentService" || pay.BaseServiceName != "PaymentService" || pay.InstanceName != "WeChat" || pay.IsDefaultInstance {
+		t.Fatalf("PaymentService-WeChat live match mismatch: %+v", pay)
+	}
+	if acc := byName["AccountService-AccountService"]; acc.ProtoMatchStatus != "EXACT" || acc.ProtoServiceName != "demo.account.AccountService" || !acc.IsDefaultInstance {
+		t.Fatalf("AccountService-AccountService live match mismatch: %+v", acc)
+	}
+	if dup := byName["DupSvc-Alpha"]; dup.ProtoMatchStatus != "CONFLICT" || len(dup.ProtoConflictCandidates) != 2 || dup.ProtoConflictCandidates[0] != "com.a.DupSvc" {
+		t.Fatalf("DupSvc-Alpha expected CONFLICT with 2 candidates, got %+v", dup)
+	}
+	if dopra := byName["EquipmentDataCollectTrafficServ-EquipmentDataCollectTrafficServ"]; dopra.ProtoMatchStatus != "SUGGESTED" || dopra.ProtoSuggestedName != "pkg.EquipmentDataCollectTrafficService" {
+		t.Fatalf("31B DOPRA expected SUGGESTED, got %+v", dopra)
+	}
+}

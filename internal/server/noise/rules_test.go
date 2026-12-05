@@ -4,9 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"code-common/backend/testdb"
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -85,13 +87,85 @@ func TestBuildNoiseSQLFilter_EscapesWildcards(t *testing.T) {
 	if clause == "" {
 		t.Fatalf("expected non-empty SQL clause")
 	}
-	if len(args) != 5 {
-		t.Fatalf("expected 5 args, got %d (%v)", len(args), args)
+	if len(args) != 6 {
+		t.Fatalf("expected 6 args, got %d (%v)", len(args), args)
 	}
 	if !strings.Contains(clause, `ESCAPE '\'`) {
 		t.Fatalf("expected ESCAPE clause, got %s", clause)
 	}
 	if args[0] != `DH\_Log%` {
 		t.Fatalf("expected escaped underscore and wildcard, got %v", args[0])
+	}
+}
+
+func TestBuildNoiseSQLFilter_MatchesNoiseMatcherParity(t *testing.T) {
+	db := setupNoiseTestDB(t)
+
+	now := time.Now().UTC()
+	pm := &models.PartitionManager{}
+	if _, err := pm.EnsureDailyPartition(db, now); err != nil {
+		t.Fatalf("EnsureDailyPartition failed: %v", err)
+	}
+
+	rules := []string{"LogService", "AuditService:Ping"}
+	matcher := agentproto.NewNoiseMatcher(rules)
+
+	samples := []struct {
+		svc string
+		op  string
+	}{
+		{"LogService", "WriteLog"},
+		{"LogService-Local", "WriteLog"},
+		{"LogService-0-52341", "WriteLog"},
+		{"MyLogService-Local", "WriteLog"},
+		{"demo.log.LogService-Local", "WriteLog"},
+		{"AuditService-Local", "Ping"},
+		{"AuditService-Local", "Query"},
+		{"OrderService-OrderService", "CreateOrder"},
+	}
+
+	for i, s := range samples {
+		rec := models.RpcRecord{
+			CreatedAt:       now,
+			SessionID:       1,
+			SeqNo:           int64(i + 1),
+			AgentID:         1,
+			ProcessID:       1,
+			CapturedPID:     100,
+			ConnKey:         "c1",
+			Direction:       models.RpcDirIngress,
+			ExchangeType:    models.ExchangeUnary,
+			SrcAddr:         "127.0.0.1:1000",
+			DstAddr:         "127.0.0.1:2000",
+			ReqCapturedAtNs: now.UnixNano() + int64(i+1),
+			ServiceName:     s.svc,
+			Operation:       s.op,
+		}
+		if err := db.Create(&rec).Error; err != nil {
+			t.Fatalf("create RpcRecord %v: %v", s, err)
+		}
+	}
+
+	clause, args := BuildNoiseSQLFilter(rules)
+	if clause == "" {
+		t.Fatalf("expected non-empty SQL clause")
+	}
+
+	var matched []models.RpcRecord
+	if err := db.Where(clause, args...).Order("seq_no ASC").Find(&matched).Error; err != nil {
+		t.Fatalf("query with BuildNoiseSQLFilter failed: %v", err)
+	}
+
+	gotMatched := make(map[string]bool, len(matched))
+	for _, r := range matched {
+		gotMatched[r.ServiceName+":"+r.Operation] = true
+	}
+
+	for _, s := range samples {
+		key := s.svc + ":" + s.op
+		want := matcher.Match(s.svc, s.op)
+		if gotMatched[key] != want {
+			t.Errorf("parity mismatch for %s: SQL=%v, NoiseMatcher=%v", key, gotMatched[key], want)
+		}
 	}
 }

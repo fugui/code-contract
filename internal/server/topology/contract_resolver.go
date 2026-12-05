@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 	"gorm.io/gorm"
 )
 
@@ -39,19 +40,21 @@ type MultiImplContractInfo struct {
 
 // ContractResolver 契约与目标模块多级解析器
 type ContractResolver struct {
-	exclusiveMap   map[string]ExclusiveServiceInfo  // serviceName -> ExclusiveServiceInfo
-	aliasedImplMap map[string]ContractImplInfo      // publishedCustomServiceName -> ContractImplInfo (ADR-16 v2.0 Tier 1b)
-	contracts      map[string]MultiImplContractInfo // contractServiceName -> MultiImplContractInfo
-	contractsByID  map[uint64]MultiImplContractInfo // contractID -> MultiImplContractInfo
+	exclusiveMap         map[string]ExclusiveServiceInfo    // serviceName -> ExclusiveServiceInfo
+	aliasedImplMap       map[string]ContractImplInfo        // publishedCustomServiceName -> ContractImplInfo (ADR-16 v2.0 Tier 1b)
+	contracts            map[string]MultiImplContractInfo   // contractServiceName -> MultiImplContractInfo
+	contractsByShortName map[string][]MultiImplContractInfo // shortServiceName -> MultiImplContractInfo 列表
+	contractsByID        map[uint64]MultiImplContractInfo   // contractID -> MultiImplContractInfo
 }
 
 // LoadContractResolver 从数据库加载全部独占服务与多实现契约映射
 func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, error) {
 	resolver := &ContractResolver{
-		exclusiveMap:   make(map[string]ExclusiveServiceInfo),
-		aliasedImplMap: make(map[string]ContractImplInfo),
-		contracts:      make(map[string]MultiImplContractInfo),
-		contractsByID:  make(map[uint64]MultiImplContractInfo),
+		exclusiveMap:         make(map[string]ExclusiveServiceInfo),
+		aliasedImplMap:       make(map[string]ContractImplInfo),
+		contracts:            make(map[string]MultiImplContractInfo),
+		contractsByShortName: make(map[string][]MultiImplContractInfo),
+		contractsByID:        make(map[uint64]MultiImplContractInfo),
 	}
 
 	// 1. 加载所有契约
@@ -79,6 +82,7 @@ func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, 
 		return nil, fmt.Errorf("load module services failed: %w", err)
 	}
 
+	exclusiveByProto := make(map[string][]ExclusiveServiceInfo)
 	for _, svc := range services {
 		if svc.ModuleID == nil || *svc.ModuleID == 0 {
 			continue
@@ -99,12 +103,10 @@ func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, 
 			}
 			resolver.exclusiveMap[svcName] = info
 			if protoName := strings.TrimSpace(svc.ProtoServiceName); protoName != "" && protoName != svcName {
-				if _, exists := resolver.exclusiveMap[protoName]; !exists {
-					resolver.exclusiveMap[protoName] = info
-				}
+				exclusiveByProto[protoName] = append(exclusiveByProto[protoName], info)
 			}
 		} else {
-			// 多实现契约下的服务实现
+			// 多实现契约下的服务实现（严禁将 ProtoServiceName 写入 aliasedImplMap 以防互相覆盖）
 			cID := *svc.ContractID
 			cInfo, ok := resolver.contractsByID[cID]
 			isCustom := svc.IsCustomServiceName || (ok && svcName != "" && svcName != cInfo.ServiceName)
@@ -125,11 +127,28 @@ func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, 
 			if isCustom && svcName != "" {
 				resolver.aliasedImplMap[svcName] = impl
 			}
-			if protoName := strings.TrimSpace(svc.ProtoServiceName); protoName != "" && protoName != svcName {
-				if _, exists := resolver.aliasedImplMap[protoName]; !exists {
-					resolver.aliasedImplMap[protoName] = impl
-				}
-			}
+		}
+	}
+
+	// 仅当某 ProtoServiceName 在全库唯一对应 1 条独占服务且未归属多实现契约时，才注册独占回退键
+	for protoName, infos := range exclusiveByProto {
+		if len(infos) != 1 {
+			continue
+		}
+		if _, exists := resolver.exclusiveMap[protoName]; exists {
+			continue
+		}
+		if _, isContract := resolver.contracts[protoName]; isContract {
+			continue
+		}
+		resolver.exclusiveMap[protoName] = infos[0]
+	}
+
+	// 构建多实现契约短名回退索引（确保新上线短名实例可归属至唯一对应契约 IMPL_UNRESOLVED）
+	for _, cInfo := range resolver.contracts {
+		shortName := agentproto.ParseRuntimeServiceName(cInfo.ServiceName).ShortServiceName
+		if shortName != "" {
+			resolver.contractsByShortName[shortName] = append(resolver.contractsByShortName[shortName], cInfo)
 		}
 	}
 
@@ -189,10 +208,24 @@ func (r *ContractResolver) ResolveDestinationFull(
 		}
 	}
 
-	// 2. Tier 2: 多实现契约共享服务名（仅匹配未重命名共享契约名的实现 impl）
+	// 2. Tier 2: 多实现契约共享服务名与短名契约回退（仅匹配未重命名共享契约名或落入 IMPL_UNRESOLVED）
 	contract, ok := r.contracts[key]
 	if !ok && normKey != key {
 		contract, ok = r.contracts[normKey]
+	}
+	if !ok {
+		parsed := agentproto.ParseRuntimeServiceName(normKey)
+		if parsed.BaseServiceName != "" {
+			if c, exists := r.contracts[parsed.BaseServiceName]; exists {
+				contract = c
+				ok = true
+			} else if !parsed.IsFullProtoFormat {
+				if list := r.contractsByShortName[parsed.BaseServiceName]; len(list) == 1 {
+					contract = list[0]
+					ok = true
+				}
+			}
+		}
 	}
 	if !ok {
 		return nil, nil

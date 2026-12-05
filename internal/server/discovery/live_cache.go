@@ -111,21 +111,26 @@ type DiscoveryProcessGroupDTO struct {
 
 // DiscoveryLiveServiceDTO represents a normalized service published by a process group.
 type DiscoveryLiveServiceDTO struct {
-	ServiceName      string   `json:"service_name"`
-	RawServiceName   string   `json:"raw_service_name"`
-	Endpoints        []string `json:"endpoints"`
-	Transport        string   `json:"transport"` // TCP | MESH | MIXED
-	ServerPIDs       []uint32 `json:"server_pids"`
-	InstanceCount    int      `json:"instance_count"`
-	IsMultiHost      bool     `json:"is_multi_host"`
-	SubscriberCount  int      `json:"subscriber_count"`
-	ProtoMatchStatus string   `json:"proto_match_status"` // EXACT | UNMATCHED
-	ProtoServiceName string   `json:"proto_service_name,omitempty"`
-	ClaimStatus      string   `json:"claim_status"` // CLAIMED | UNCLAIMED
-	SSOTServiceID    *uint64  `json:"ssot_service_id,omitempty"`
-	SSOTModuleID     *uint64  `json:"ssot_module_id,omitempty"`
-	SSOTModuleCode   string   `json:"ssot_module_code,omitempty"`
-	SSOTModuleName   string   `json:"ssot_module_name,omitempty"`
+	ServiceName             string   `json:"service_name"`
+	BaseServiceName         string   `json:"base_service_name,omitempty"`
+	InstanceName            string   `json:"instance_name,omitempty"`
+	IsDefaultInstance       bool     `json:"is_default_instance,omitempty"`
+	RawServiceName          string   `json:"raw_service_name"`
+	Endpoints               []string `json:"endpoints"`
+	Transport               string   `json:"transport"` // TCP | MESH | MIXED
+	ServerPIDs              []uint32 `json:"server_pids"`
+	InstanceCount           int      `json:"instance_count"`
+	IsMultiHost             bool     `json:"is_multi_host"`
+	SubscriberCount         int      `json:"subscriber_count"`
+	ProtoMatchStatus        string   `json:"proto_match_status"` // EXACT | CONFLICT | SUGGESTED | UNMATCHED
+	ProtoServiceName        string   `json:"proto_service_name,omitempty"`
+	ProtoSuggestedName      string   `json:"proto_suggested_name,omitempty"`
+	ProtoConflictCandidates []string `json:"proto_conflict_candidates,omitempty"`
+	ClaimStatus             string   `json:"claim_status"` // CLAIMED | UNCLAIMED
+	SSOTServiceID           *uint64  `json:"ssot_service_id,omitempty"`
+	SSOTModuleID            *uint64  `json:"ssot_module_id,omitempty"`
+	SSOTModuleCode          string   `json:"ssot_module_code,omitempty"`
+	SSOTModuleName          string   `json:"ssot_module_name,omitempty"`
 }
 
 // DiscoveryLiveSubDTO represents a process subscription edge and its resolved provider kind.
@@ -848,19 +853,24 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 				}
 			}
 
+			parsedSvc := agentproto.ParseRuntimeServiceName(sa.serviceName)
 			svcDTO := DiscoveryLiveServiceDTO{
-				ServiceName:      sa.serviceName,
-				RawServiceName:   rawName,
-				Endpoints:        endpoints,
-				Transport:        tr,
-				ServerPIDs:       sortedUint32Set(sa.pids),
-				InstanceCount:    maxInt(len(sa.pids), 1),
-				IsMultiHost:      len(localHostGroupsBySvc[sa.serviceName]) > 1,
-				SubscriberCount:  serviceSubscriberCount[sa.serviceName],
-				ProtoMatchStatus: "UNMATCHED",
-				ClaimStatus:      "UNCLAIMED",
+				ServiceName:       sa.serviceName,
+				BaseServiceName:   parsedSvc.BaseServiceName,
+				InstanceName:      parsedSvc.InstanceName,
+				IsDefaultInstance: parsedSvc.IsDefaultInstance,
+				RawServiceName:    rawName,
+				Endpoints:         endpoints,
+				Transport:         tr,
+				ServerPIDs:        sortedUint32Set(sa.pids),
+				InstanceCount:     maxInt(len(sa.pids), 1),
+				IsMultiHost:       len(localHostGroupsBySvc[sa.serviceName]) > 1,
+				SubscriberCount:   serviceSubscriberCount[sa.serviceName],
+				ProtoMatchStatus:  "UNMATCHED",
+				ClaimStatus:       "UNCLAIMED",
 			}
 
+			var ssotSuggested string
 			if ms, ok := ssotMeta.svcByName[sa.serviceName]; ok {
 				sid := ms.ID
 				svcDTO.SSOTServiceID = &sid
@@ -879,6 +889,8 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 				if protoSvc := strings.TrimSpace(ms.ProtoServiceName); protoSvc != "" {
 					svcDTO.ProtoServiceName = protoSvc
 					svcDTO.ProtoMatchStatus = "EXACT"
+				} else {
+					ssotSuggested = strings.TrimSpace(ms.ProtoSuggestedName)
 				}
 				if !g.isRemoteLDC {
 					summary.MatchedServices++
@@ -890,11 +902,24 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 				}
 			}
 
-			if svcDTO.ProtoMatchStatus == "UNMATCHED" {
-				if protoOpSvc, ok := ssotMeta.protoOpsByName[sa.serviceName]; ok {
+			if svcDTO.ProtoMatchStatus == "UNMATCHED" && ssotMeta.protoMatchIdx != nil {
+				m := ssotMeta.protoMatchIdx.Match(sa.serviceName, nil)
+				switch {
+				case m.Confidence == models.ProtoMatchConfExact && m.MatchedName != "":
 					svcDTO.ProtoMatchStatus = "EXACT"
-					svcDTO.ProtoServiceName = protoOpSvc
+					svcDTO.ProtoServiceName = m.MatchedName
+				case len(m.ConflictCandidates) > 1:
+					svcDTO.ProtoMatchStatus = "CONFLICT"
+					svcDTO.ProtoConflictCandidates = m.ConflictCandidates
+					svcDTO.ProtoSuggestedName = m.SuggestedName
+				case m.SuggestedName != "":
+					svcDTO.ProtoMatchStatus = "SUGGESTED"
+					svcDTO.ProtoSuggestedName = m.SuggestedName
 				}
+			}
+			if svcDTO.ProtoMatchStatus == "UNMATCHED" && ssotSuggested != "" {
+				svcDTO.ProtoMatchStatus = "SUGGESTED"
+				svcDTO.ProtoSuggestedName = ssotSuggested
 			}
 			svcDTOs = append(svcDTOs, svcDTO)
 		}
@@ -1051,14 +1076,13 @@ type ssotReadOnlyMeta struct {
 	mountedByArchID map[uint64]models.Process
 	archProcesses   []models.ArchProcess
 	svcByName       map[string]models.ModuleService
-	protoOpsByName  map[string]string
+	protoMatchIdx   *topology.ProtoMatchIndex
 }
 
 func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool) ssotReadOnlyMeta {
 	meta := ssotReadOnlyMeta{
 		mountedByArchID: make(map[uint64]models.Process),
 		svcByName:       make(map[string]models.ModuleService),
-		protoOpsByName:  make(map[string]string),
 	}
 	if db == nil {
 		return meta
@@ -1106,15 +1130,9 @@ func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool
 		}
 	}
 
-	var protoNames []string
-	if err := db.Model(&models.ProtoOperation{}).Where("is_active = ?", true).Distinct("service_name").Pluck("service_name", &protoNames).Error; err == nil {
-		for _, pn := range protoNames {
-			meta.protoOpsByName[pn] = pn
-			norm := topology.StripCSGPIDSuffix(pn)
-			if _, exists := meta.protoOpsByName[norm]; !exists {
-				meta.protoOpsByName[norm] = pn
-			}
-		}
+	var activeOps []models.ProtoOperation
+	if err := db.Select("service_name, proto_service, operation").Where("is_active = ?", true).Find(&activeOps).Error; err == nil && len(activeOps) > 0 {
+		meta.protoMatchIdx = topology.BuildProtoMatchIndex(activeOps)
 	}
 
 	return meta

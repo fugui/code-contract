@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"context"
 	"testing"
 
 	"code-contract/models"
@@ -772,5 +773,78 @@ func TestFindAffectedDependents_MultiImplContract(t *testing.T) {
 	}
 	if len(affected) != 5 {
 		t.Fatalf("预期恰好 5 个受影响模块，实际得到 %d: %+v", len(affected), affected)
+	}
+}
+
+func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
+	db := setupIsolatedDecoderDB(t)
+
+	sub := models.Subsystem{Code: "SUB_BRK_G08", Name: "G08子系统", CreatedBy: 1}
+	_ = db.Create(&sub).Error
+	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_BRK_G08", Name: "功能组", Level: 1, CreatedBy: 1}
+	_ = db.Create(&grp).Error
+
+	modAccount := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_ACC_G08", Name: "账户模块", CreatedBy: 1}
+	modOrder := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_ORD_G08", Name: "订单模块", CreatedBy: 1}
+	_ = db.Create(&modAccount).Error
+	_ = db.Create(&modOrder).Error
+
+	// 独占服务按短名 AccountService-AccountService 登记，ProtoServiceName 指向 demo.account.AccountService
+	msAcc := models.ModuleService{
+		ModuleID:         models.Uint64Ptr(modAccount.ID),
+		ServiceName:      "AccountService-AccountService",
+		ProtoServiceName: "demo.account.AccountService",
+		CreatedBy:        1,
+	}
+	_ = db.Create(&msAcc).Error
+	_ = db.Create(&models.ModuleDependency{
+		ConsumerModuleID: modOrder.ID,
+		ServiceID:        &msAcc.ID,
+	}).Error
+
+	violations := []BreakingRuleViolation{{
+		Rule:        RuleServiceOrMethodRemoved,
+		ServiceName: "demo.account.AccountService",
+	}}
+	affected := FindAffectedDependents(db, violations)
+	if len(affected) != 1 || affected[0].ModuleID != modOrder.ID {
+		t.Fatalf("修改 account.proto 应通过 proto_service_name 命中消费方 MOD_ORD_G08，实际: %+v", affected)
+	}
+
+	// 验证 BASE_LIB 闭包穿透也能通过 proto_service_name 命中提供方 MOD_ACC_G08
+	reg, err := NewRegistry(db)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	baseProto := `syntax = "proto3"; package demo.common; message PageReq { int32 page = 1; }`
+	accProto := `syntax = "proto3"; package demo.account; import "common.proto"; message AccReq { demo.common.PageReq page = 1; } message AccRsp { bool ok = 1; } service AccountService { rpc Get(AccReq) returns (AccRsp); }`
+	if _, _, _, err := reg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
+		Name:         "base_g08",
+		Category:     models.ProtoCategoryBaseLib,
+		Files:        map[string]string{"common.proto": baseProto},
+		AutoActivate: true,
+	}); err != nil {
+		t.Fatalf("CompileAndSaveSchema base: %v", err)
+	}
+	if _, _, _, err := reg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
+		Name:         "acc_g08",
+		Category:     models.ProtoCategoryBusiness,
+		Files:        map[string]string{"account.proto": accProto},
+		AutoActivate: true,
+	}); err != nil {
+		t.Fatalf("CompileAndSaveSchema acc: %v", err)
+	}
+	cr := reg.compiled.Load()
+	affectedClosure := FindAffectedDependents(db, []BreakingRuleViolation{{
+		Rule:      RuleTypeIncompatible,
+		Symbol:    "demo.common.PageReq.page",
+		ProtoFile: "common.proto",
+	}}, cr.Files)
+	foundMod := map[uint64]bool{}
+	for _, a := range affectedClosure {
+		foundMod[a.ModuleID] = true
+	}
+	if !foundMod[modAccount.ID] || !foundMod[modOrder.ID] {
+		t.Fatalf("BASE_LIB 闭包应穿透 proto_service_name 命中提供方与消费方，实际: %+v", affectedClosure)
 	}
 }

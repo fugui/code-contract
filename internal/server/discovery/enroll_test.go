@@ -525,6 +525,77 @@ func TestVisibility_PrivateProvisionalHiddenFromOthersAndGlobal_SharedAutoPromot
 	}
 }
 
+func TestEnroll_SyncCorrelatesShortNameExactAndPopulatesProtoServiceName(t *testing.T) {
+	db := setupEnrollBaseDB(t)
+
+	agent := models.Agent{Name: "env-corr-sync", Endpoint: "127.0.0.1:18090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	if err := db.Create(&agent).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	schema := models.ProtoSchema{
+		Name:            "enroll_sync_pb",
+		Version:         1,
+		Category:        models.ProtoCategoryBusiness,
+		FileName:        "enroll_sync.pb",
+		FileSize:        64,
+		DescriptorBytes: []byte{0x0a, 0x00},
+		IsActive:        true,
+	}
+	if err := db.Create(&schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.account.AccountService", ProtoPackage: "demo.account", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true}).Error
+
+	report := &agentproto.CSGTopologyReport{
+		DiscoveryMode: "CROSTCP_RPCMON",
+		Services: []agentproto.CSGServiceInfo{
+			{ServiceName: "PaymentService-WeChat", Addr: "tcp://ipv4:127.0.0.1:29005", Transport: "TCP", ServerPID: 301, ServerProc: "pay_svr", IsLocal: true},
+			{ServiceName: "AccountService-LocalAccountService", Addr: "tcp://ipv4:127.0.0.1:29002", Transport: "TCP", ServerPID: 301, ServerProc: "pay_svr", IsLocal: true},
+		},
+	}
+	disc := []agentproto.DiscoveredProcess{
+		{PID: 301, ListenPort: 29005, ExeName: "/opt/bin/pay_svr", Cmdline: "/opt/bin/pay_svr --port=29005", Transports: []string{"TCP"}},
+	}
+	fetcher := &routeByAgentFetcher{
+		reports: map[uint64]*agentproto.CSGTopologyReport{agent.ID: report},
+		procs:   map[uint64][]agentproto.DiscoveredProcess{agent.ID: disc},
+	}
+	liveSvc := NewLiveDiscoveryService(db, fetcher)
+	live, err := liveSvc.GetLiveDiscovery(context.Background(), agent.ID, "", false, 1, true)
+	if err != nil {
+		t.Fatalf("GetLiveDiscovery failed: %v", err)
+	}
+
+	res, err := Enroll(context.Background(), db, liveSvc, EnrollInput{
+		AgentID:    agent.ID,
+		Items:      []EnrollItemInput{{ProcessKey: live.Processes[0].ProcessKey}},
+		OperatorID: 1,
+		IsAdmin:    true,
+	})
+	if err != nil {
+		t.Fatalf("Enroll failed: %v", err)
+	}
+	if res.CorrelatedExactCount != 2 || !res.DecoderReloaded {
+		t.Fatalf("expected CorrelatedExactCount=2 and DecoderReloaded=true, got %+v", res)
+	}
+
+	var paySvc, accSvc models.ModuleService
+	if err := db.Where("service_name = ?", "PaymentService-WeChat").First(&paySvc).Error; err != nil {
+		t.Fatalf("find PaymentService-WeChat: %v", err)
+	}
+	if paySvc.ProtoServiceName != "demo.payment.PaymentService" || paySvc.ProtoMatchConfidence != models.ProtoMatchConfExact {
+		t.Fatalf("expected PaymentService-WeChat synced to demo.payment.PaymentService, got %+v", paySvc)
+	}
+	if err := db.Where("service_name = ?", "AccountService-LocalAccountService").First(&accSvc).Error; err != nil {
+		t.Fatalf("find AccountService-LocalAccountService: %v", err)
+	}
+	if accSvc.ProtoServiceName != "demo.account.AccountService" || accSvc.ProtoMatchConfidence != models.ProtoMatchConfExact {
+		t.Fatalf("expected AccountService-LocalAccountService synced to demo.account.AccountService, got %+v", accSvc)
+	}
+}
+
 type routeByAgentFetcher struct {
 	reports map[uint64]*agentproto.CSGTopologyReport
 	procs   map[uint64][]agentproto.DiscoveredProcess
