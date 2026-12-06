@@ -1,16 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
   Code2,
+  ExternalLink,
   FileCheck2,
   Play,
   ShieldAlert,
   Wrench,
 } from 'lucide-react';
 import { Pagination, TableToolbar, useClientTable } from '@code/common';
+import * as remediationApi from '../../api/remediation';
 import * as schemaApi from '../../api/schema';
+import { useModulePath } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
 import { PoolReconcileReportDrawer } from '../ProtoSchemaWorkbenchPage/PoolReconcileReportDrawer';
 import { ProtoConflictArbitrationDrawer } from '../ProtoSchemaWorkbenchPage/ProtoConflictArbitrationDrawer';
@@ -43,8 +47,10 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
   initialReconcileResp = null,
   initialSubTab = 'conflicts',
 }) => {
+  const resolvePath = useModulePath();
   const toast = useToast();
   const sourceAnchorDrawer = useSourceAnchorDrawer();
+  const [generatingRemediation, setGeneratingRemediation] = useState(false);
   const [reconcileResp, setReconcileResp] = useState<PoolReconcileResponse | null>(
     initialReconcileResp
   );
@@ -236,15 +242,38 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
           >
             <FileCheck2 size={14} /> 完整收敛报告
           </button>
+          <Link to={resolvePath('/proto-remediation')} className="btn btn-secondary btn-sm">
+            <ExternalLink size={14} /> 源码整改工作台
+          </Link>
           {isAdmin && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => void handleRunReconcile()}
-              disabled={running || locked}
-            >
-              <Play size={14} /> {running ? '正在收敛...' : '立即执行全池收敛'}
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={async () => {
+                  setGeneratingRemediation(true);
+                  try {
+                    const res = await remediationApi.generateRemediationPlans({ wave: 'WAVE_1' });
+                    toast.success(`已生成或刷新 ${res.plans?.length ?? 0} 份源码整改计划`);
+                  } catch (err) {
+                    toast.error((err as Error).message || '生成源码整改计划失败');
+                  } finally {
+                    setGeneratingRemediation(false);
+                  }
+                }}
+                disabled={generatingRemediation || locked}
+              >
+                {generatingRemediation ? '分析中...' : '生成/刷新整改建议'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleRunReconcile()}
+                disabled={running || locked}
+              >
+                <Play size={14} /> {running ? '正在收敛...' : '立即执行全池收敛'}
+              </button>
+            </>
           )}
         </div>
       </div>

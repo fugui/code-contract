@@ -14,6 +14,7 @@ import { EmptyState, Modal } from '@code/common';
 import { useToast } from '../utils/toast';
 import { apiRequest } from '../api/client';
 import { getNoiseRulesConfig } from '../api/recording';
+import { revokeRemediationToken, rotateRemediationToken } from '../api/remediation';
 import { ADMIN_ROLE } from '../constants';
 import { useModuleUser } from '../context/ModuleUserContext';
 import { useProductContext } from '../context/ProductContext';
@@ -51,6 +52,8 @@ export const AdminSettingsPage: React.FC = () => {
 
   const [settings, setSettings] = useState<ModuleSettingItem[]>([]);
   const [ciTokenConfigured, setCiTokenConfigured] = useState<boolean>(false);
+  const [remTokenConfigured, setRemTokenConfigured] = useState<boolean>(false);
+  const [remTokenHint, setRemTokenHint] = useState<string>('');
   const [llmKeyConfigured, setLlmKeyConfigured] = useState<boolean>(false);
   const [codeNotifierTokenConfigured, setCodeNotifierTokenConfigured] = useState<boolean>(false);
   const [smtpPasswordConfigured, setSmtpPasswordConfigured] = useState<boolean>(false);
@@ -67,6 +70,14 @@ export const AdminSettingsPage: React.FC = () => {
   const [revoking, setRevoking] = useState<boolean>(false);
   const [newlyGeneratedToken, setNewlyGeneratedToken] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+
+  // ADR-35 源码整改执行器 Token 对话框与动作状态
+  const [showRemRotateModal, setShowRemRotateModal] = useState<boolean>(false);
+  const [showRemRevokeModal, setShowRemRevokeModal] = useState<boolean>(false);
+  const [remRotating, setRemRotating] = useState<boolean>(false);
+  const [remRevoking, setRemRevoking] = useState<boolean>(false);
+  const [newlyGeneratedRemToken, setNewlyGeneratedRemToken] = useState<string | null>(null);
+  const [remCopied, setRemCopied] = useState<boolean>(false);
 
   const [noiseConfig, setNoiseConfig] = useState<NoiseRulesConfigDTO | null>(null);
 
@@ -106,6 +117,8 @@ export const AdminSettingsPage: React.FC = () => {
     const raw = Array.isArray(data.settings) ? data.settings : [];
     setSettings(raw.filter((item) => !isInternalSecretKey(item.setting_key)));
     setCiTokenConfigured(Boolean(data.ci_token_configured));
+    setRemTokenConfigured(Boolean(data.remediation_token_configured));
+    setRemTokenHint(data.remediation_token_hint || '');
     setLlmKeyConfigured(Boolean(data.llm_key_configured));
     setCodeNotifierTokenConfigured(Boolean(data.code_notifier_token_configured));
     setSmtpPasswordConfigured(Boolean(data.smtp_password_configured));
@@ -263,6 +276,51 @@ export const AdminSettingsPage: React.FC = () => {
     }
   };
 
+  const handleRotateRemToken = async () => {
+    setRemRotating(true);
+    try {
+      const resp = await rotateRemediationToken('Proto Source Remediation Executor Token');
+      setNewlyGeneratedRemToken(resp.remediation_token);
+      setRemTokenConfigured(true);
+      setRemTokenHint(resp.token_hint || '');
+      setShowRemRotateModal(true);
+      showToast('源码整改执行器凭据已生成，请立即妥善保存', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '生成源码整改执行器凭据失败';
+      showToast(msg, 'error');
+    } finally {
+      setRemRotating(false);
+    }
+  };
+
+  const handleRevokeRemToken = async () => {
+    setRemRevoking(true);
+    try {
+      await revokeRemediationToken();
+      setRemTokenConfigured(false);
+      setRemTokenHint('');
+      setShowRemRevokeModal(false);
+      showToast('源码整改执行器凭据已成功吊销', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '吊销源码整改执行器凭据失败';
+      showToast(msg, 'error');
+    } finally {
+      setRemRevoking(false);
+    }
+  };
+
+  const handleCopyRemToken = async () => {
+    if (!newlyGeneratedRemToken) return;
+    try {
+      await navigator.clipboard.writeText(newlyGeneratedRemToken);
+      setRemCopied(true);
+      showToast('源码整改执行器 Token 已复制到剪贴板', 'success');
+      setTimeout(() => setRemCopied(false), 2000);
+    } catch {
+      showToast('复制失败，请手动选取复制', 'error');
+    }
+  };
+
   if (!loadingUser && !isAdmin) {
     return (
       <div className="code-tpl-workspace">
@@ -347,6 +405,69 @@ export const AdminSettingsPage: React.FC = () => {
             >
               <Trash2 size={14} />
               <span>吊销凭据</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 卡片 1.5: ADR-35 源码整改自动化执行器凭据 (X-Remediation-Token) */}
+      <div className="code-card code-tpl-panel" style={{ marginBottom: 20 }}>
+        <div className="flex-between">
+          <h2 className="code-tpl-panel-title">
+            <KeyRound size={18} />
+            <span>
+              源码整改执行器凭据 (X-Remediation-Token)
+              {activeProduct ? `（作用于产品: ${activeProduct.name}）` : ''}
+            </span>
+          </h2>
+          <div>
+            {remTokenConfigured ? (
+              <span
+                className="code-badge code-badge--success"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                <CheckCircle2 size={12} />
+                <span>已配置 {remTokenHint ? `(${remTokenHint})` : '(ACTIVE)'}</span>
+              </span>
+            ) : (
+              <span
+                className="code-badge code-badge--secondary"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                <AlertTriangle size={12} />
+                <span>未配置</span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        <p className="text-secondary" style={{ marginTop: 8, fontSize: '0.875rem', lineHeight: 1.6 }}>
+          用于自动化修复执行器通过请求头 <code className="code-tpl-code-inline">X-Remediation-Token</code> 拉取已冻结确认单与回传执行报告的按产品隔离机器凭据，严禁在 URL Query 中传递。
+        </p>
+
+        <div style={{ display: 'flex', gap: 12, marginTop: 16 }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void handleRotateRemToken()}
+            disabled={loading || remRotating}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
+            <RefreshCw size={14} className={remRotating ? 'spin' : ''} />
+            <span>
+              {remRotating ? '生成中...' : remTokenConfigured ? '轮换执行器 Token' : '生成执行器 Token'}
+            </span>
+          </button>
+          {remTokenConfigured && (
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => setShowRemRevokeModal(true)}
+              disabled={loading || remRevoking}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <Trash2 size={14} />
+              <span>吊销执行器凭据</span>
             </button>
           )}
         </div>
@@ -858,6 +979,83 @@ export const AdminSettingsPage: React.FC = () => {
               disabled={revoking}
             >
               {revoking ? '吊销中...' : '确认吊销'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 对话框 3: 一次性展示新生成的源码整改执行器 Token */}
+      <Modal
+        open={showRemRotateModal}
+        onClose={() => {
+          setShowRemRotateModal(false);
+          setNewlyGeneratedRemToken(null);
+        }}
+        title="源码整改执行器 Token 已生成（仅展示一次）"
+        width="md"
+        footer={null}
+      >
+        <div style={{ padding: '8px 0' }}>
+          <p style={{ marginBottom: 12, lineHeight: 1.6 }}>
+            请立即复制以下高熵凭据并通过 <code className="code-tpl-code-inline">X-Remediation-Token</code>{' '}
+            请求头传入自动化修复脚本，关闭弹窗后服务端不再展示明文：
+          </p>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 16 }}>
+            <code
+              className="code-tpl-code-inline"
+              style={{ flex: 1, padding: '8px 10px', wordBreak: 'break-all' }}
+            >
+              {newlyGeneratedRemToken}
+            </code>
+            <button type="button" className="btn btn-secondary" onClick={() => void handleCopyRemToken()}>
+              {remCopied ? <Check size={14} /> : <Copy size={14} />}
+              <span>{remCopied ? '已复制' : '复制'}</span>
+            </button>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setShowRemRotateModal(false);
+                setNewlyGeneratedRemToken(null);
+              }}
+            >
+              我已保存
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 对话框 4: 吊销源码整改执行器 Token 确认 */}
+      <Modal
+        open={showRemRevokeModal}
+        onClose={() => setShowRemRevokeModal(false)}
+        title="确认吊销源码整改执行器凭据"
+        width="md"
+        footer={null}
+      >
+        <div style={{ padding: '8px 0' }}>
+          <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginBottom: 20 }}>
+            吊销后，当前产品依赖 <code className="code-tpl-code-inline">X-Remediation-Token</code>{' '}
+            的自动化修复执行脚本将立即被 401 阻断，直到重新轮换新 Token。是否确认吊销？
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setShowRemRevokeModal(false)}
+              disabled={remRevoking}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void handleRevokeRemToken()}
+              disabled={remRevoking}
+            >
+              {remRevoking ? '吊销中...' : '确认吊销'}
             </button>
           </div>
         </div>

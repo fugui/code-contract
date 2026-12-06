@@ -20,8 +20,8 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
   expect(contractMenuConfig.groups[5].title).toBe('系统与环境');
 
   const allItems = contractMenuConfig.groups.flatMap((g) => g.items);
-  // 严格共 15 个子项 (ADR-32 M49 新增 /ci-gates)
-  expect(allItems.length).toBe(15);
+  // 严格共 16 个子项 (ADR-32 M49 新增 /ci-gates，ADR-35 M59 新增 /proto-remediation)
+  expect(allItems.length).toBe(16);
 
   const group0Paths = contractMenuConfig.groups[0].items.map((i) => i.path);
   expect(group0Paths).toEqual(['/dashboard']);
@@ -47,9 +47,10 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
   expect(contractMenuConfig.groups[3].items[3].label).toBe('防劣化回归');
 
   const group4Paths = contractMenuConfig.groups[4].items.map((i) => i.path);
-  expect(group4Paths).toEqual(['/proto-governance', '/ci-gates']);
+  expect(group4Paths).toEqual(['/proto-governance', '/proto-remediation', '/ci-gates']);
   expect(contractMenuConfig.groups[4].items[0].label).toBe('规范与 MR 门禁');
-  expect(contractMenuConfig.groups[4].items[1].label).toBe('CI 回归门禁');
+  expect(contractMenuConfig.groups[4].items[1].label).toBe('源码整改建议');
+  expect(contractMenuConfig.groups[4].items[2].label).toBe('CI 回归门禁');
 
   const group5Paths = contractMenuConfig.groups[5].items.map((i) => i.path);
   expect(group5Paths).toEqual(['/agents', '/admin/settings']);
@@ -255,6 +256,14 @@ export function testLegacyDeepLinks_LosslessRedirect(): void {
     expect(getRedirectTarget(govHtml)).toBeNull();
     expect(govHtml).toContain('proto-governance-workbench-page');
     expect(govHtml).not.toContain('上传描述集 (.pb)');
+
+    const remHtml = renderToString(
+      <MemoryRouter initialEntries={['/proto-remediation']}>
+        <EmbeddedRoutes />
+      </MemoryRouter>
+    );
+    expect(getRedirectTarget(remHtml)).toBeNull();
+    expect(remHtml).toContain('proto-remediation-workbench-page');
 
     const discHtml = renderToString(
       <MemoryRouter initialEntries={['/discovery']}>

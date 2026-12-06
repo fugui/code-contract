@@ -9,6 +9,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { Pagination, usePaginationState } from '@code/common';
+import * as remediationApi from '../../api/remediation';
 import * as schemaApi from '../../api/schema';
 import { useModulePath } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
@@ -55,6 +56,7 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
   const [loadingRepos, setLoadingRepos] = useState<boolean>(initialRepos === undefined);
   const [editingRepo, setEditingRepo] = useState<GitRepoDTO | null>(null);
   const [renormalizingRepoId, setRenormalizingRepoId] = useState<number | null>(null);
+  const [generatingRemediation, setGeneratingRemediation] = useState(false);
 
   const stage2 = overview?.stage2;
 
@@ -150,15 +152,38 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
           >
             <Settings2 size={14} /> 清洗与导出规则配置
           </button>
+          <Link to={resolvePath('/proto-remediation')} className="btn btn-secondary btn-sm">
+            <ExternalLink size={14} /> 查看源码整改建议
+          </Link>
           {isAdmin && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => void handleRenormalizeAll()}
-              disabled={running || locked}
-            >
-              <Play size={14} /> {running ? '正在重洗...' : '按当前规则免网络重洗'}
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={async () => {
+                  setGeneratingRemediation(true);
+                  try {
+                    const res = await remediationApi.generateRemediationPlans({ wave: 'WAVE_1' });
+                    toast.success(`已生成或刷新 ${res.plans?.length ?? 0} 份源码整改计划`);
+                  } catch (err) {
+                    toast.error((err as Error).message || '生成源码整改计划失败');
+                  } finally {
+                    setGeneratingRemediation(false);
+                  }
+                }}
+                disabled={generatingRemediation || locked}
+              >
+                {generatingRemediation ? '分析中...' : '生成/刷新整改建议'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleRenormalizeAll()}
+                disabled={running || locked}
+              >
+                <Play size={14} /> {running ? '正在重洗...' : '按当前规则免网络重洗'}
+              </button>
+            </>
           )}
         </div>
       </div>

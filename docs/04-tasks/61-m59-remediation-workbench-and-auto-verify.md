@@ -3,7 +3,7 @@
 - **里程碑编号**：`M59`
 - **对应 ADR**：[`ADR-35` v1.1.0（业务仓 Proto 源码源头整改 Plan → Approve → Apply 与跨团队接口契约架构决策）](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)
 - **关联特性**：`F-59`
-- **状态**：`⏳ 待启动`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M58`（Phase 1 数据模型、L1 引擎与控制面 API 已交付）
 
 ---
@@ -33,4 +33,4 @@ make clean
 
 ## 3. 阶段验收结论记录
 
-- **M59 Phase 2 交付**：`⏳ 待启动`
+- **M59 Phase 2 交付**：`✅ 已交付`（同步后自动核销闭环 `VerifyPlansForRepo` 与 `compiler_pipeline.go` 钩子、`/proto-remediation` 源码整改工作台、流水线与系统设置 `X-Remediation-Token` 联动全部通过 `make build && make lint && TEST_DB_DSN=... make test` 全量验收）

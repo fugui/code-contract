@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Compass,
   ListChecks,
+  Wrench,
 } from 'lucide-react';
 import {
   AUTH_TOKEN_KEY,
@@ -61,6 +62,7 @@ import AgentManagementPage from './pages/AgentManagementPage';
 import AdminSettingsPage from './pages/AdminSettingsPage';
 import { GoldenSuitesWorkbenchPage } from './pages/GoldenSuitesWorkbenchPage';
 import CIGatesWorkbenchPage from './pages/CIGatesWorkbenchPage';
+import ProtoRemediationWorkbenchPage from './pages/ProtoRemediationWorkbenchPage';
 import DiscoveryWorkbenchPage from './pages/DiscoveryWorkbenchPage';
 import type { CurrentUserProfile } from './types';
 
@@ -286,6 +288,8 @@ const renderNavIcon = (path: string) => {
       return <FileCode size={16} />;
     case '/proto-governance':
       return <ShieldCheck size={16} />;
+    case '/proto-remediation':
+      return <Wrench size={16} />;
     case '/ci-gates':
       return <ShieldCheck size={16} />;
     case '/golden-suites':
@@ -347,6 +351,8 @@ export const EmbeddedRoutes: React.FC = () => {
       <Route path={`${MODULE_BASE_PATH}/proto-pipeline`} element={<ProtoPipelineWorkbenchPage />} />
       <Route path="/proto-governance" element={<ProtoGovernanceWorkbenchPage />} />
       <Route path={`${MODULE_BASE_PATH}/proto-governance`} element={<ProtoGovernanceWorkbenchPage />} />
+      <Route path="/proto-remediation" element={<ProtoRemediationWorkbenchPage />} />
+      <Route path={`${MODULE_BASE_PATH}/proto-remediation`} element={<ProtoRemediationWorkbenchPage />} />
       <Route path="/ci-gates" element={<CIGatesWorkbenchPage />} />
       <Route path={`${MODULE_BASE_PATH}/ci-gates`} element={<CIGatesWorkbenchPage />} />
       <Route path="/schemas" element={<SchemasRouteWrapper isEmbedded />} />
@@ -498,6 +504,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             <Route path="/proto-sources" element={<ProtoSourcesRouteWrapper />} />
             <Route path="/proto-pipeline" element={<ProtoPipelineWorkbenchPage />} />
             <Route path="/proto-governance" element={<ProtoGovernanceWorkbenchPage />} />
+            <Route path="/proto-remediation" element={<ProtoRemediationWorkbenchPage />} />
             <Route path="/ci-gates" element={<CIGatesWorkbenchPage />} />
             <Route path="/schemas" element={<SchemasRouteWrapper />} />
             <Route path="/agents" element={<AgentManagementPage />} />

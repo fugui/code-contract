@@ -42,6 +42,8 @@ export interface ModuleSettingItem {
 export interface ModuleSettingsResponse {
   settings: ModuleSettingItem[];
   ci_token_configured?: boolean;
+  remediation_token_configured?: boolean;
+  remediation_token_hint?: string;
   llm_key_configured?: boolean;
   code_notifier_token_configured?: boolean;
   smtp_password_configured?: boolean;
@@ -49,6 +51,14 @@ export interface ModuleSettingsResponse {
 
 export interface CITokenRotateResponse {
   ci_token: string;
+  rotated_at: string;
+  message?: string;
+}
+
+export interface RemediationTokenRotateResponse {
+  product_id: number;
+  remediation_token: string;
+  token_hint: string;
   rotated_at: string;
   message?: string;
 }

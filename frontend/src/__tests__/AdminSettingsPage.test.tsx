@@ -62,10 +62,12 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
       </MemoryRouter>
     );
 
-    // 必须包含 CI/CD 自动化门禁凭据治理卡片与安全出向/LLM 治理表单
+    // 必须包含 CI/CD 自动化门禁凭据 + ADR-35 源码整改执行器凭据卡片与安全出向/LLM 治理表单
     expect(html).toContain('CI/CD 自动化门禁凭据');
     expect(html).toContain('POST /api/gates/evaluate');
     expect(html).toContain('生成 CI Token');
+    expect(html).toContain('源码整改执行器凭据 (X-Remediation-Token)');
+    expect(html).toContain('生成执行器 Token');
     expect(html).toContain('运行时动态配置项');
     expect(html).toContain('outbound_trusted_cidrs');
     expect(html).toContain('llm_enabled');

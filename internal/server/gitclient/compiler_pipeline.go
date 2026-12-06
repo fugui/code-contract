@@ -20,6 +20,7 @@ import (
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/linter"
 	"code-contract/internal/server/protodoc"
+	"code-contract/internal/server/remediation"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -257,21 +258,22 @@ type PipelineOptions struct {
 
 // PipelineRunResult 为四段式流水线的完整产出摘要。
 type PipelineRunResult struct {
-	RepoID               uint64             `json:"repo_id"`
-	RepoName             string             `json:"repo_name"`
-	Branch               string             `json:"branch"`
-	CommitSHA            string             `json:"commit_sha"`
-	ProtoStatus          string             `json:"proto_status"`
-	SkippedUnchanged     bool               `json:"skipped_unchanged"`
-	NormalizerVersion    string             `json:"normalizer_version"`
-	CollectedCount       int                `json:"collected_count"`
-	NormalizedCount      int                `json:"normalized_count"`
-	QuarantinedCount     int                `json:"quarantined_count"`
-	ExternalCopyCount    int                `json:"external_copy_count"`
-	OutsideWhitelist     int                `json:"outside_whitelist_count"`
-	BundleResults        []SyncBundleResult `json:"bundle_results"`
-	BlastRadiusBundleIDs []uint64           `json:"blast_radius_bundle_ids,omitempty"`
-	BreakingAlertCount   int                `json:"breaking_alert_count"`
+	RepoID                     uint64             `json:"repo_id"`
+	RepoName                   string             `json:"repo_name"`
+	Branch                     string             `json:"branch"`
+	CommitSHA                  string             `json:"commit_sha"`
+	ProtoStatus                string             `json:"proto_status"`
+	SkippedUnchanged           bool               `json:"skipped_unchanged"`
+	NormalizerVersion          string             `json:"normalizer_version"`
+	CollectedCount             int                `json:"collected_count"`
+	NormalizedCount            int                `json:"normalized_count"`
+	QuarantinedCount           int                `json:"quarantined_count"`
+	ExternalCopyCount          int                `json:"external_copy_count"`
+	OutsideWhitelist           int                `json:"outside_whitelist_count"`
+	BundleResults              []SyncBundleResult `json:"bundle_results"`
+	BlastRadiusBundleIDs       []uint64           `json:"blast_radius_bundle_ids,omitempty"`
+	BreakingAlertCount         int                `json:"breaking_alert_count"`
+	VerifiedRemediationPlanIDs []string           `json:"verified_remediation_plan_ids,omitempty"`
 }
 
 // RunFourStagePipeline 执行 ADR-26 「Stage A 采集 -> Stage B 清理整顿 -> Stage C 解析 -> Stage D 分仓编译」四段式流水线。
@@ -1676,6 +1678,17 @@ func executeStagesBToD(
 			out.BlastRadiusBundleIDs = blastIDs
 			out.BreakingAlertCount = recompileBlastRadiusBundlesForProduct(ctx, db, reg, blastIDs, opts.OperatorID, pid)
 		}
+	}
+
+	// ADR-35 Phase 2：单仓同步入库后以 best-effort 方式自动复检核销已冻结源码整改计划（失败不阻断流水线）
+	if verRes, verErr := remediation.VerifyPlansForRepo(ctx, db, pid, repo.ID, commitSHA, rawFilesMap); verErr != nil {
+		log.Printf("[Remediation] 同步后自动复检核销失败 repo_id=%d err=%v", repo.ID, verErr)
+	} else if verRes != nil && len(verRes.VerifiedPlans) > 0 {
+		verifiedIDs := make([]string, 0, len(verRes.VerifiedPlans))
+		for _, vp := range verRes.VerifiedPlans {
+			verifiedIDs = append(verifiedIDs, vp.PlanID)
+		}
+		out.VerifiedRemediationPlanIDs = verifiedIDs
 	}
 
 	return out, nil
