@@ -967,7 +967,9 @@ export type NotificationCategory =
   | 'MR_GATE_PASSED'
   | 'DUPLICATE_WARN'
   | 'BASE_LIB_IMPACT'
-  | 'SCHEMA_PUBLISHED';
+  | 'SCHEMA_PUBLISHED'
+  | 'REMEDIATION_PLAN_GENERATED'
+  | 'REMEDIATION_PLAN_VERIFIED';
 
 export type NotificationSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
 

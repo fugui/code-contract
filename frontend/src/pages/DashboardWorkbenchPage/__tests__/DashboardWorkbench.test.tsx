@@ -115,6 +115,15 @@ export function testDashboard_F24_RendersStaticComplianceCardWithoutAlteringMain
       pending_vocab_terms: 4,
       recent_mr_blocked_count: 1,
       total_proto_files: 19,
+      remediation_convergence: {
+        total_repos_with_plans: 4,
+        pending_review_count: 1,
+        ready_or_in_progress: 1,
+        verified_plan_count: 2,
+        total_auto_fix_items: 10,
+        verified_auto_fix_items: 8,
+        convergence_rate: 80.0,
+      },
     },
   };
 
@@ -128,13 +137,16 @@ export function testDashboard_F24_RendersStaticComplianceCardWithoutAlteringMain
   expect(html).toContain('微服务契约健康指数');
   expect(html).toContain('70');
 
-  // F-24 独立静态合规卡片指标正确渲染
+  // F-24 & ADR-35 独立静态合规与存量整改收敛指标正确渲染
   expect(html).toContain('static-compliance-card');
   expect(html).toContain('视窗五 · .proto 静态治理合规大盘');
   expect(html).toContain('88');
   expect(html).toContain('76.5%');
   expect(html).toContain('94.0%');
   expect(html).toContain('前往 Git MR 四合一门禁');
+  expect(html).toContain('前往源码整改工作台');
+  expect(html).toContain('80.0%');
+  expect(html).toContain('存量源码整改收敛率 (2/4 仓已核销)');
   expect(html).toContain('纳入治理源文件：19 份');
 }
 

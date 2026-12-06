@@ -54,6 +54,16 @@ export interface RegressionDefenseDTO {
   golden_service_coverage_ratio?: number;
 }
 
+export interface RemediationConvergenceDTO {
+  total_repos_with_plans: number;
+  pending_review_count: number;
+  ready_or_in_progress: number;
+  verified_plan_count: number;
+  total_auto_fix_items: number;
+  verified_auto_fix_items: number;
+  convergence_rate: number;
+}
+
 export interface StaticComplianceDTO {
   compliance_score: number;
   comment_coverage_rate: number;
@@ -62,6 +72,7 @@ export interface StaticComplianceDTO {
   pending_vocab_terms: number;
   recent_mr_blocked_count: number;
   total_proto_files: number;
+  remediation_convergence?: RemediationConvergenceDTO;
 }
 
 export interface DashboardOverviewDTO {

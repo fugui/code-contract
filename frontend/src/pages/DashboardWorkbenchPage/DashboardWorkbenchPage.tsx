@@ -625,6 +625,7 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
               staticCompliance={data.static_compliance}
               onNavigateMrGates={handleNavigateMrGates}
               onNavigateProtoSources={handleNavigateProtoSources}
+              onNavigateRemediation={() => navigate(resolvePath('/proto-remediation'))}
             />
           )}
 

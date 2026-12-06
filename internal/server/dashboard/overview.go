@@ -74,15 +74,27 @@ type RegressionDefenseDTO struct {
 	GoldenServiceCoverageRatio float64 `json:"golden_service_coverage_ratio"`
 }
 
+// RemediationConvergenceDTO ADR-35 Phase 3 存量源码整改收敛率聚合指标（独立归口 StaticComplianceDTO，严禁改动 40+30+30 HealthScore）
+type RemediationConvergenceDTO struct {
+	TotalReposWithPlans  int     `json:"total_repos_with_plans"`
+	PendingReviewCount   int     `json:"pending_review_count"`    // DRAFT + IN_REVIEW
+	ReadyOrInProgress    int     `json:"ready_or_in_progress"`    // APPROVED + PARTIALLY_APPROVED
+	VerifiedPlanCount    int     `json:"verified_plan_count"`     // VERIFIED
+	TotalAutoFixItems    int     `json:"total_auto_fix_items"`    // 有效自动修复建议总条数（优先取 ApprovedAutoFixCount，未审批取 L1Count）
+	VerifiedAutoFixItems int     `json:"verified_auto_fix_items"` // 已核销条数
+	ConvergenceRate      float64 `json:"convergence_rate"`        // 0.0 ~ 100.0（零整改项时为 100.0）
+}
+
 // StaticComplianceDTO F-24 静态合规与 MR 门禁独立聚合卡片 DTO（保持 40+30+30 HealthScore 绝对不变）
 type StaticComplianceDTO struct {
-	ComplianceScore      float64 `json:"compliance_score"`        // 0.0 ~ 100.0
-	CommentCoverageRate  float64 `json:"comment_coverage_rate"`   // 0.0 ~ 100.0
-	NamingPassRate       float64 `json:"naming_pass_rate"`        // 0.0 ~ 100.0
-	DuplicateGroupCount  int     `json:"duplicate_group_count"`   // AST 结构体重复簇数
-	PendingVocabTerms    int     `json:"pending_vocab_terms"`     // 待审批 LLM/手工词条数
-	RecentMRBlockedCount int     `json:"recent_mr_blocked_count"` // 近 7 天 MR 门禁阻断次数
-	TotalProtoFiles      int     `json:"total_proto_files"`       // 纳入统计的活跃 .proto 文件数
+	ComplianceScore        float64                    `json:"compliance_score"`        // 0.0 ~ 100.0
+	CommentCoverageRate    float64                    `json:"comment_coverage_rate"`   // 0.0 ~ 100.0
+	NamingPassRate         float64                    `json:"naming_pass_rate"`        // 0.0 ~ 100.0
+	DuplicateGroupCount    int                        `json:"duplicate_group_count"`   // AST 结构体重复簇数
+	PendingVocabTerms      int                        `json:"pending_vocab_terms"`     // 待审批 LLM/手工词条数
+	RecentMRBlockedCount   int                        `json:"recent_mr_blocked_count"` // 近 7 天 MR 门禁阻断次数
+	TotalProtoFiles        int                        `json:"total_proto_files"`       // 纳入统计的活跃 .proto 文件数
+	RemediationConvergence *RemediationConvergenceDTO `json:"remediation_convergence,omitempty"`
 }
 
 // DashboardOverviewDTO 全景治理大盘响应 DTO
@@ -667,7 +679,7 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 	overview.HealthScore.ActionHints = actionHints
 
 	// 7. F-24 静态合规与 MR 质量门禁指标聚合（独立卡片展示，不改动上方 40+30+30 HealthScore）
-	overview.StaticCompliance = computeStaticCompliance(ctx, db, productID, since7d)
+	overview.StaticCompliance = computeStaticCompliance(ctx, db, productID, subsystemID, since7d)
 
 	// 8. M31 权威 SHARED 环境五态契约健康雷达（独立卡片展示，不改动 40+30+30 HealthScore）
 	if radar, rErr := topology.ComputeFiveStateRadarForProduct(ctx, db, productID); rErr == nil {
@@ -677,7 +689,7 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 	return overview, nil
 }
 
-func computeStaticCompliance(ctx context.Context, db *gorm.DB, productID uint, since7d time.Time) StaticComplianceDTO {
+func computeStaticCompliance(ctx context.Context, db *gorm.DB, productID uint, subsystemID *uint64, since7d time.Time) StaticComplianceDTO {
 	out := StaticComplianceDTO{
 		ComplianceScore:     100.0,
 		CommentCoverageRate: 100.0,
@@ -768,6 +780,62 @@ func computeStaticCompliance(ctx context.Context, db *gorm.DB, productID uint, s
 	dupScore := math.Max(0, 100.0-float64(out.DuplicateGroupCount)*10.0)
 	score := 0.4*out.CommentCoverageRate + 0.4*out.NamingPassRate + 0.2*dupScore
 	out.ComplianceScore = roundOneDecimal(math.Max(0, math.Min(100.0, score)))
+	out.RemediationConvergence = computeRemediationConvergence(ctx, db, productID, subsystemID)
+	return out
+}
+
+func computeRemediationConvergence(ctx context.Context, db *gorm.DB, productID uint, subsystemID *uint64) *RemediationConvergenceDTO {
+	out := &RemediationConvergenceDTO{
+		ConvergenceRate: 100.0,
+	}
+	if db == nil {
+		return out
+	}
+
+	q := db.WithContext(ctx).Model(&models.RemediationPlan{}).
+		Where("product_id = ? AND status <> ?", productID, models.RemediationStatusSuperseded)
+	if subsystemID != nil && *subsystemID > 0 {
+		q = q.Where("subsystem_element_id = ?", *subsystemID)
+	}
+	var plans []models.RemediationPlan
+	if err := q.Order("plan_version DESC, id DESC").Find(&plans).Error; err != nil || len(plans) == 0 {
+		return out
+	}
+
+	// 按 git_repo_id 取每个仓库最新有效计划
+	latestByRepo := make(map[uint64]models.RemediationPlan, len(plans))
+	for _, p := range plans {
+		if _, seen := latestByRepo[p.GitRepoID]; !seen {
+			latestByRepo[p.GitRepoID] = p
+		}
+	}
+
+	out.TotalReposWithPlans = len(latestByRepo)
+	for _, p := range latestByRepo {
+		switch p.Status {
+		case models.RemediationStatusDraft, models.RemediationStatusInReview:
+			out.PendingReviewCount++
+		case models.RemediationStatusApproved, models.RemediationStatusPartiallyApproved:
+			out.ReadyOrInProgress++
+		case models.RemediationStatusVerified:
+			out.VerifiedPlanCount++
+		}
+
+		targetItems := p.ApprovedAutoFixCount
+		if p.Status == models.RemediationStatusDraft || p.Status == models.RemediationStatusInReview {
+			targetItems = p.L1Count
+		}
+		out.TotalAutoFixItems += targetItems
+		out.VerifiedAutoFixItems += p.VerifiedCount
+	}
+
+	if out.TotalAutoFixItems > 0 {
+		ratio := float64(out.VerifiedAutoFixItems) * 100.0 / float64(out.TotalAutoFixItems)
+		if ratio > 100.0 {
+			ratio = 100.0
+		}
+		out.ConvergenceRate = roundOneDecimal(ratio)
+	}
 	return out
 }
 

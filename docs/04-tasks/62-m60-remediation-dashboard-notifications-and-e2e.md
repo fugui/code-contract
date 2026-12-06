@@ -3,7 +3,7 @@
 - **里程碑编号**：`M60`
 - **对应 ADR**：[`ADR-35` v1.1.0（业务仓 Proto 源码源头整改 Plan → Approve → Apply 与跨团队接口契约架构决策）](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)
 - **关联特性**：`F-59`
-- **状态**：`⏳ 待启动`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M59`（Phase 2 `/proto-remediation` 工作台与自动核销闭环已交付）
 
 ---
@@ -33,4 +33,4 @@ make clean
 
 ## 3. 阶段验收结论记录
 
-- **M60 Phase 3 交付**：`⏳ 待启动`
+- **M60 Phase 3 交付**：`✅ 已交付`（大盘 `StaticComplianceCard` 存量整改收敛率与 `40+30+30` 健康分零侵入、祖先链 `owner_id` 生成/核销通知及 `product_id` 深链切换、`e2e_remediation_test.go` `SC-38` 与文档收口全部通过 `make build && make lint && TEST_DB_DSN=... make test` 全量验收）

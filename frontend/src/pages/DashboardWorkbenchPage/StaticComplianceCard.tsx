@@ -6,6 +6,7 @@ export interface StaticComplianceCardProps {
   staticCompliance: StaticComplianceDTO;
   onNavigateMrGates: () => void;
   onNavigateProtoSources: () => void;
+  onNavigateRemediation?: () => void;
 }
 
 /**
@@ -16,10 +17,12 @@ export const StaticComplianceCard: React.FC<StaticComplianceCardProps> = ({
   staticCompliance,
   onNavigateMrGates,
   onNavigateProtoSources,
+  onNavigateRemediation,
 }) => {
   const complianceScore = staticCompliance.compliance_score ?? 100;
   const commentRate = staticCompliance.comment_coverage_rate ?? 0;
   const namingRate = staticCompliance.naming_pass_rate ?? 100;
+  const remConv = staticCompliance.remediation_convergence;
 
   return (
     <section
@@ -50,6 +53,15 @@ export const StaticComplianceCard: React.FC<StaticComplianceCardProps> = ({
           >
             前往契约源码体检台 <ArrowUpRight size={13} />
           </button>
+          {onNavigateRemediation && (
+            <button
+              type="button"
+              className="dashboard-link-btn"
+              onClick={onNavigateRemediation}
+            >
+              前往源码整改工作台 <ArrowUpRight size={13} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -113,6 +125,23 @@ export const StaticComplianceCard: React.FC<StaticComplianceCardProps> = ({
           </span>
           <span className="dashboard-stat-tile__label">近期 MR 门禁阻断次数</span>
         </div>
+
+        {remConv && (
+          <div className="dashboard-stat-tile" data-testid="remediation-convergence-tile">
+            <span
+              className={`dashboard-stat-tile__value ${
+                remConv.convergence_rate >= 80
+                  ? 'dashboard-stat-tile__value--success'
+                  : 'dashboard-stat-tile__value--warning'
+              }`}
+            >
+              {remConv.convergence_rate.toFixed(1)}%
+            </span>
+            <span className="dashboard-stat-tile__label">
+              存量源码整改收敛率 ({remConv.verified_plan_count}/{remConv.total_repos_with_plans} 仓已核销)
+            </span>
+          </div>
+        )}
       </div>
     </section>
   );

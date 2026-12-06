@@ -83,9 +83,9 @@ docs/
 │   ├── 57-m55-nm-process-binding-and-discovery-v2.md                # 【M55 作战卡 | ✅ 已交付】N:M 物理绑定 & Discovery v2 默认转正 (ADR-36)
 │   ├── 58-m56-smart-binding-recommendations-and-demo.md             # 【M56 作战卡 | ✅ 已交付】三通道智能推荐绑定引擎 & Demo/沙箱/压测工具升级 (ADR-36)
 │   ├── 59-m57-frontend-product-switcher-and-binding-workbench.md    # 【M57 作战卡 | ✅ 已交付】前端全局产品切换器、绑定工作台重塑与全链路验收 (ADR-36)
-│   ├── 60-m58-remediation-models-engine-and-api.md                  # 【M58 作战卡 | 🔄 实施中】业务仓源码整改 C/D 模型、Wave 1 L1 引擎与控制面 API (ADR-35)
-│   ├── 61-m59-remediation-workbench-and-auto-verify.md              # 【M59 作战卡 | ⏳ 待启动】/proto-remediation 工作台、合入自动核销与流水线联动 (ADR-35)
-│   └── 62-m60-remediation-dashboard-notifications-and-e2e.md        # 【M60 作战卡 | ⏳ 待启动】大盘收敛率卡片、站内通知联动与全链路验收 (ADR-35)
+│   ├── 60-m58-remediation-models-engine-and-api.md                  # 【M58 作战卡 | ✅ 已交付】业务仓源码整改 C/D 模型、Wave 1 L1 引擎与控制面 API (ADR-35)
+│   ├── 61-m59-remediation-workbench-and-auto-verify.md              # 【M59 作战卡 | ✅ 已交付】/proto-remediation 工作台、合入自动核销与流水线联动 (ADR-35)
+│   └── 62-m60-remediation-dashboard-notifications-and-e2e.md        # 【M60 作战卡 | ✅ 已交付】大盘收敛率卡片、站内通知联动与全链路验收 (ADR-35)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦
@@ -121,7 +121,7 @@ docs/
 │   ├── 32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md  # ADR-32：[Implemented] 五线活体契约飞轮动线校准、双闸门可视拉通、破坏性变更 MR 溯源与黄金用例反向滋养架构决策
 │   ├── 33-rpc-record-and-call-chain-terminology-unification-adr.md  # ADR-33：[Implemented] 业务术语正名——全仓统一为「RPC 记录 (RpcRecord)」与「调用链」的架构决策（M50 已交付）
 │   ├── 34-runtime-service-instance-naming-convention-adr.md          # ADR-34：[Implemented] 现网「服务名-实例名」命名规范、四级契约撮合、多实例治理与 Demo 重构架构决策 (v1.1.0，M52 已交付)
-│   ├── 35-proto-source-remediation-and-plan-apply-governance-adr.md  # ADR-35：[实施中] 业务仓 Proto 源码源头整改（Plan → Approve → Apply）、界面/协作边界与 RemediationPlan/ExecutionReport 契约 (v1.1.0，M58~M60 落地)
+│   ├── 35-proto-source-remediation-and-plan-apply-governance-adr.md  # ADR-35：[已实施] 业务仓 Proto 源码源头整改（Plan → Approve → Apply）、界面/协作边界与 RemediationPlan/ExecutionReport 契约 (v1.1.0，M58~M60 已交付)
 │   └── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[已实施] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.2.0，M53~M57 已交付)
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南

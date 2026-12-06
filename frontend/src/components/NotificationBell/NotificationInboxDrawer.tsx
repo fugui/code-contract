@@ -189,6 +189,8 @@ export const NotificationInboxDrawer: React.FC<NotificationInboxDrawerProps> = (
               <option value="DUPLICATE_WARN">AST 重复结构体警告</option>
               <option value="BASE_LIB_IMPACT">公共基础库变更波及</option>
               <option value="SCHEMA_PUBLISHED">主干自动入池发布</option>
+              <option value="REMEDIATION_PLAN_GENERATED">源码整改待审阅</option>
+              <option value="REMEDIATION_PLAN_VERIFIED">源码整改已核销</option>
             </select>
 
             <select

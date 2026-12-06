@@ -68,6 +68,12 @@ func GenerateRemediationPlansHandler(c *gin.Context) {
 		},
 	)
 
+	for _, p := range res.Plans {
+		if p.Status == models.RemediationStatusDraft {
+			_ = remediation.NotifyPlanGenerated(c.Request.Context(), models.DB, nil, p)
+		}
+	}
+
 	c.JSON(http.StatusOK, res)
 }
 
@@ -517,6 +523,10 @@ func ReportRemediationExecutionHandler(c *gin.Context) {
 			"idempotent":   res.Idempotent,
 		},
 	)
+
+	if res.AutoVerified && res.Plan != nil {
+		_ = remediation.NotifyPlanVerified(c.Request.Context(), models.DB, nil, *res.Plan)
+	}
 
 	c.JSON(http.StatusOK, res)
 }

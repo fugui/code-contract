@@ -1687,6 +1687,9 @@ func executeStagesBToD(
 		verifiedIDs := make([]string, 0, len(verRes.VerifiedPlans))
 		for _, vp := range verRes.VerifiedPlans {
 			verifiedIDs = append(verifiedIDs, vp.PlanID)
+			if nErr := remediation.NotifyPlanVerified(ctx, db, nil, vp); nErr != nil {
+				log.Printf("[Remediation] 推送核销完成通知失败 plan_id=%s err=%v", vp.PlanID, nErr)
+			}
 		}
 		out.VerifiedRemediationPlanIDs = verifiedIDs
 	}

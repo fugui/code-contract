@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"testing"
+	"time"
 
 	"code-common/backend/testdb"
 	"code-contract/config"
@@ -112,5 +113,91 @@ func TestGetOverview_ShortNameClaimRatioAndSubsystemNoDoubleCount_G13(t *testing
 	}
 	if subOV.ContractAssets.ClaimedServices != 2 {
 		t.Fatalf("subsystem ClaimedServices expected 2 (deduped by canonical proto/contract name), got %d", subOV.ContractAssets.ClaimedServices)
+	}
+}
+
+func TestGetOverview_RemediationConvergence_ProductIsolation_AndUnchangedHealthScore(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB 失败: %v", err)
+	}
+	treeA, err := models.SeedTestProductTree(db, "DASH_REM_A", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree A 失败: %v", err)
+	}
+	treeB, err := models.SeedTestProductTree(db, "DASH_REM_B", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree B 失败: %v", err)
+	}
+	pidA, subA := treeA.Product.ID, treeA.Subsystem.ID
+	pidB, subB := treeB.Product.ID, treeB.Subsystem.ID
+
+	repoA1 := models.GitRepo{
+		ProductID: &pidA, SubsystemElementID: &subA, PlatformRepoID: 8001,
+		Name: "rem-svc-a1", RepoURL: "https://git.example.internal/a/1.git",
+	}
+	repoA2 := models.GitRepo{
+		ProductID: &pidA, SubsystemElementID: &subA, PlatformRepoID: 8002,
+		Name: "rem-svc-a2", RepoURL: "https://git.example.internal/a/2.git",
+	}
+	repoB1 := models.GitRepo{
+		ProductID: &pidB, SubsystemElementID: &subB, PlatformRepoID: 8003,
+		Name: "rem-svc-b1", RepoURL: "https://git.example.internal/b/1.git",
+	}
+	db.Create(&repoA1)
+	db.Create(&repoA2)
+	db.Create(&repoB1)
+
+	now := time.Now().UTC()
+	exp := now.Add(14 * 24 * time.Hour)
+
+	// repoA1: 已被替代 v1 + 已核销 v2 (2/2 核销)
+	db.Create(&models.RemediationPlan{
+		ProductID: pidA, SubsystemElementID: &subA, PlanID: "remp_dash_a1_v1", GitRepoID: repoA1.ID,
+		RepoName: "rem-svc-a1", PlanVersion: 1, Wave: "WAVE_1", Status: models.RemediationStatusSuperseded,
+		L1Count: 5, ApprovedAutoFixCount: 5, VerifiedCount: 0, GeneratedAt: now, ExpiresAt: exp,
+	})
+	db.Create(&models.RemediationPlan{
+		ProductID: pidA, SubsystemElementID: &subA, PlanID: "remp_dash_a1_v2", GitRepoID: repoA1.ID,
+		RepoName: "rem-svc-a1", PlanVersion: 2, Wave: "WAVE_1", Status: models.RemediationStatusVerified,
+		L1Count: 2, ApprovedAutoFixCount: 2, VerifiedCount: 2, GeneratedAt: now, ExpiresAt: exp,
+	})
+	// repoA2: 已批准待合入 (2 项待核销)
+	db.Create(&models.RemediationPlan{
+		ProductID: pidA, SubsystemElementID: &subA, PlanID: "remp_dash_a2_v1", GitRepoID: repoA2.ID,
+		RepoName: "rem-svc-a2", PlanVersion: 1, Wave: "WAVE_1", Status: models.RemediationStatusApproved,
+		L1Count: 2, ApprovedAutoFixCount: 2, VerifiedCount: 0, GeneratedAt: now, ExpiresAt: exp,
+	})
+	// repoB1: 另一产品待审阅（不得混入产品 A）
+	db.Create(&models.RemediationPlan{
+		ProductID: pidB, SubsystemElementID: &subB, PlanID: "remp_dash_b1_v1", GitRepoID: repoB1.ID,
+		RepoName: "rem-svc-b1", PlanVersion: 1, Wave: "WAVE_1", Status: models.RemediationStatusDraft,
+		L1Count: 4, ApprovedAutoFixCount: 0, VerifiedCount: 0, GeneratedAt: now, ExpiresAt: exp,
+	})
+
+	ovA, err := GetOverviewForProduct(context.Background(), db, pidA, nil)
+	if err != nil {
+		t.Fatalf("GetOverviewForProduct A 失败: %v", err)
+	}
+	rcA := ovA.StaticCompliance.RemediationConvergence
+	if rcA == nil {
+		t.Fatalf("预期 StaticCompliance.RemediationConvergence 非空")
+	}
+	if rcA.TotalReposWithPlans != 2 || rcA.VerifiedPlanCount != 1 || rcA.ReadyOrInProgress != 1 ||
+		rcA.TotalAutoFixItems != 4 || rcA.VerifiedAutoFixItems != 2 || rcA.ConvergenceRate != 50.0 {
+		t.Fatalf("产品 A 收敛率统计异常: %+v", rcA)
+	}
+	// 主健康分公式 40+30+30 绝不受整改数据干扰
+	if ovA.HealthScore.Total != ovA.HealthScore.ArchSubScore+ovA.HealthScore.AssetSubScore+ovA.HealthScore.RegressionSubScore {
+		t.Fatalf("主健康分 40+30+30 公式被破坏: %+v", ovA.HealthScore)
+	}
+
+	ovB, err := GetOverviewForProduct(context.Background(), db, pidB, nil)
+	if err != nil {
+		t.Fatalf("GetOverviewForProduct B 失败: %v", err)
+	}
+	rcB := ovB.StaticCompliance.RemediationConvergence
+	if rcB == nil || rcB.TotalReposWithPlans != 1 || rcB.PendingReviewCount != 1 || rcB.ConvergenceRate != 0.0 {
+		t.Fatalf("产品 B 收敛率统计异常: %+v", rcB)
 	}
 }
