@@ -1,7 +1,7 @@
 # ADR-36：逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策
 
 - **文档编号**：`36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md`
-- **文档版本**：v1.0.0
+- **文档版本**：v1.1.0
 - **日期**：`2026-12-06`
 - **状态**：📝 架构决策草案（Proposed —— 待架构师审核，暂未实施）
 - **关联特性**：`F-01`~`F-05`、`F-08`、`F-14`、`F-15`、`F-18`、`F-24`~`F-34`、`F-39`、`F-44`~`F-49`
@@ -21,6 +21,7 @@
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
 | v1.0.0 | 2026-12-06 | 初稿：确立逻辑架构归口 `code-bench` 只读 SSOT、彻底下线旧三表、全系统按 `product_id` 强隔离、现网发现驱动物理架构、`Module ↔ ArchProcess` N:M 绑定、三通道智能推荐绑定与 M53~M57 分期落地路线。 |
+| **v1.1.0** | **2026-12-06** | **全仓检视与零包袱修订**：<br>1. 明确项目尚未现网部署、每次部署前先执行 `make reset-db`，**彻底移除存量数据迁移脚本 (`cmd/migrate-adr36`)**，同步清理历史迁移表 `contract_mig_backups` 与 `MigrateCSGPlaceholderModules` 债务，确立 `make reset-db` 洁净重建契约（§8）；<br>2. 新增 **§9 `demo` 靶场、Proto 沙箱与大规模拓扑压测工具改造设计**（`SANDBOX_DEMO` 独立产品、直挂子系统样本、`artifacts` 对齐与测试夹具）；<br>3. 补齐全仓产品域隔离遗漏的 8 项运行时/安全/缓存组件：**分产品 `contract_product_ci_tokens`**、`SSEBroker` 按产品过滤、`protodoc` 缓存键、AST 重复结构体分产品隔离、Pipeline 分产品互斥锁与去抖、噪音规则分产品隔离、跨实体同产品一致性不变量，以及 `dashboard/overview` 与 `callgraph/hydrate` 适配。 |
 
 ---
 
@@ -136,12 +137,13 @@ func (PlatformArchElement) TableName() string { return "architecture_elements" }
 
 ### 3.2 废弃表清单
 
-随着逻辑架构主数据完全归口 `code-bench`，以下 3 张自建逻辑表彻底下线并移除对应 `OwnModels()` / `BusinessTableNames()` 条目与 CRUD 代码：
+因逻辑架构主数据完全归口 `code-bench` 且零存量部署无需保留历史过渡回滚快照，以下 **4 张**历史表彻底下线并移除对应 `OwnModels()` / `BusinessTableNames()` 条目、路由与源码：
 - `contract_subsystems`（原 `models.Subsystem`）
 - `contract_functional_groups`（原 `models.FunctionalGroup`）
 - `contract_modules`（原 `models.Module`）
+- `contract_mig_backups`（原 `models.MigBackup`，连同 `internal/server/discovery/migration.go` 及 `POST /api/admin/migrations/csg-placeholder-modules` 一并下线）
 
-### 3.3 新增 2 张契约领域核心表
+### 3.3 新增 3 张契约领域核心表
 
 #### 表 1：`contract_arch_profiles`（平台逻辑元素契约治理扩展表，按需懒创建）
 
@@ -177,6 +179,20 @@ func (PlatformArchElement) TableName() string { return "architecture_elements" }
 | `created_by` | `BIGINT NOT NULL DEFAULT 0` | 确认绑定操作人 |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | 时间戳 |
 
+#### 表 3：`contract_product_ci_tokens`（分产品 CI/CD 机器门禁凭据表）
+
+> 原先将唯一 `ci_gate_token_sha256` 存放在全局 `contract_settings` 中，多产品场景下会导致产品 A 的流水线凭据越权触发或查询产品 B 门禁。本表实现「1 产品 1 专属 CI Token」强隔离。
+
+| 列名 | 类型与约束 | 说明 |
+| :--- | :--- | :--- |
+| `id` | `BIGSERIAL PRIMARY KEY` | 主键 |
+| `product_id` | `BIGINT NOT NULL` (`UNIQUE uk_contract_prod_ci_tok_prod`) | 归属产品 `architecture_elements.id`（`type='product'`） |
+| `token_sha256` | `VARCHAR(64) NOT NULL` (`UNIQUE uk_contract_prod_ci_tok_hash`) | SHA-256 摘要（常量时间比对，严禁明文落盘） |
+| `token_hint` | `VARCHAR(32) NOT NULL DEFAULT ''` | 脱敏尾部提示（如 `cigt_****9f1a`） |
+| `rotated_by` | `BIGINT NOT NULL DEFAULT 0` | 轮换操作人 |
+| `rotated_at` | `TIMESTAMPTZ` | 最近轮换时间 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 时间戳 |
+
 ### 3.4 既有核心表字段演进与唯一索引改造清单
 
 所有跨表外键从旧 `contract_modules(id)` / `contract_subsystems(id)` 迁移为对 `architecture_elements(id)` 的软引用列（统一命名 `*_element_id`，移除指向旧表的物理外键），并全面升级全局唯一索引为产品域内唯一：
@@ -202,17 +218,17 @@ func (PlatformArchElement) TableName() string { return "architecture_elements" }
 
 ### 3.5 全库表结构产品域分类全景矩阵
 
-为确保 `models/db.go`（44 个自有模型 + 1 个分区表 = 45 张既有物理表）零遗漏改造，按改造策略归为 5 类（改造后合计 44 张业务与配置表）：
+为确保 `models/db.go`（44 个自有模型 + 1 个分区表 = 45 张既有物理表）零遗漏改造，按改造策略归为 5 类（删除 4 张、新增 3 张，改造后合计 44 张自有业务与配置表）：
 
 | 分类 | 数量 | 涉及物理表清单 | 说明 |
 | :--- | :---: | :--- | :--- |
-| **A. 彻底删除** | 3 | `contract_subsystems`、`contract_functional_groups`、`contract_modules` | 由共享只读表 `architecture_elements` 取代 |
-| **B. 新增表** | 2 | `contract_arch_profiles`、`contract_module_process_bindings` | 契约领域扩展与 N:M 物理绑定关系 |
+| **A. 彻底删除** | 4 | `contract_subsystems`、`contract_functional_groups`、`contract_modules`、`contract_mig_backups` | 由共享只读表 `architecture_elements` 取代逻辑三表；零存量环境下移除历史迁徙备份表 |
+| **B. 新增表** | 3 | `contract_arch_profiles`、`contract_module_process_bindings`、`contract_product_ci_tokens` | 契约领域扩展、N:M 物理绑定与分产品 CI 机器门禁凭据 |
 | **C. 显式增加 `product_id`** | 28 | `contract_agents`、`contract_arch_process_groups`、`contract_arch_processes`、`contract_service_contracts`、`contract_module_services`、`contract_module_dependencies`、`contract_dependency_decisions`、`contract_topology_layouts`、`contract_git_repos`（`*uint`）、`contract_git_proto_bundles`、`contract_proto_import_owners`、`contract_proto_sync_jobs`、`contract_proto_governance_configs`、`contract_proto_pool_reconcile_runs`、`contract_proto_publish_runs`、`contract_proto_pipeline_runs`、`contract_proto_schemas`、`contract_proto_operations`、`contract_breaking_change_events`、`contract_recording_sessions`、`contract_rpc_records`、`contract_replay_tasks`、`contract_golden_suites`、`contract_ci_gate_runs`、`contract_check_reports`、`contract_mr_check_runs`、`contract_notifications`、`contract_attribution_jobs` | 作为产品一级隔离边界直接承担查询与唯一约束 |
 | **D. 外键隐式继承产品域** | 10 | `contract_processes`（via `agent_id`）、`contract_discovery_snapshots`（via `agent_id`）、`contract_service_placements`（via `agent_id`/`module_service_id`）、`contract_process_dependencies`（via `agent_id`）、`contract_proto_files`（via `git_repo_id`/`bundle_id`）、`contract_proto_file_versions`（via `proto_file_id`）、`contract_proto_doc_symbols`（via `schema_id`）、`contract_golden_suite_items`（via `suite_id`）、`contract_replay_items`（via `task_id`）、`contract_check_violations`（via `report_id`） | 严格受所属父表 `product_id` 约束，跨表校验防止跨产品关联 |
-| **E. 平台全局共享配置与备份** | 4 | `contract_settings`、`contract_check_rules`、`contract_vocabulary_terms`、`contract_mig_backups` | 系统级规则、词库、运行参数与迁移回滚快照，保持全局共享 |
+| **E. 平台全局共享配置** | 3 | `contract_settings`、`contract_check_rules`、`contract_vocabulary_terms` | 系统级默认治理参数、检查规则与基础标准词库，保持平台共享 |
 
-### 3.6 磁盘目录与内存解码池的产品域隔离
+### 3.6 磁盘目录、内存缓存、实时推送与并发锁的产品域隔离
 
 1. **聚合 Proto 目录树按产品隔离**：[`StorageSection.GetProtosDir()`](../../config/config.go) 下的只读聚合产物调整为：
    ```text
@@ -225,6 +241,16 @@ func (PlatformArchElement) TableName() string { return "architecture_elements" }
    ```
    - 宿主机共享 Git 裸仓缓存 `data/codes/` 仍按仓库唯一存储复用（不因产品重复克隆），仅在 Stage A 导出及后续 Stage B/C/D 编译发布时隔离进入对应 `<product_id>` 子目录。
 2. **动态解码池按产品隔离**：`internal/server/decoder/registry.go` 中的 `DecoderRegistry` 从单一全局描述池重构为 `map[uint]*ProductDecoderPool`（按 `product_id` 索引），仅加载 `WHERE product_id = ? AND is_active = true` 的描述集；不同产品下同名同包名但字段结构不同的 Proto 服务不再互相污染或阻塞激活。
+3. **活体文档内存缓存隔离 (`internal/server/protodoc/cache.go`)**：
+   - `docTreeCacheKey` 增加 `productID uint`；`activeFilesCache`、`emptySymCache` 与 `BuildDocTree` 查询均强制绑定 `product_id`；
+   - 描述集激活/发布触发的缓存失效仅清理目标 `product_id` 对应切片，避免产品 B 发版导致产品 A 活体文档 ETag 抖动或串树。
+4. **SSE 实时推送分产品定域 (`internal/server/hub/sse_broker.go`)**：
+   - `UserSSEEvent` 新增 `ProductID uint`；客户端连接 `/api/events` 时通过 Query/上下文绑定 `sseClient.productID`（前端切换产品时重连 SSE）；
+   - `Dispatch` 除现有的 `RecipientUserIDs` 白名单过滤外，额外校验 `evt.ProductID == 0 || cli.productID == evt.ProductID`，防止产品 B 的同步进度/录制完成/门禁通知事件触发产品 A 界面误刷新。
+5. **AST 重复结构体检测分产品隔离 (`internal/server/linter/duplicate_ast.go`)**：
+   - `DetectDuplicateMessages` 与 MR 门禁静态检查必须限定在同一 `product_id` 活跃 Proto 池内扫描与建桶比对，禁止不同产品之间相互报出「AST 重复结构体」。
+6. **Proto 流水线锁与去抖队列分片 (`internal/server/gitclient/pipeline_lock.go` & `pipeline_debouncer.go`)**：
+   - 将原全系统全局互斥锁与去抖器升级为按 `product_id` 维度分片的 `map[uint]*sync.Mutex` 与分产品去抖队列，确保产品 A 执行全量四阶段编译时不会阻塞产品 B 的 MR 增量合入同步。
 
 ---
 
@@ -310,6 +336,7 @@ erDiagram
 | **逻辑拓扑边进程内外判定 (`BuildTopologyGraph`)** | 单值 `consumer.ArchProcessID == provider.ArchProcessID` | 令 $B(C)$ 为消费方模块绑定进程集，$B(P)$ 为提供方模块绑定进程集：<br>- $B(C) = \emptyset$ 或 $B(P) = \emptyset$ ➔ **`UNDEPLOYED`**；<br>- $B(C) \cap B(P) = \emptyset$ ➔ **`CROSS_PROCESS`**；<br>- $B(C) = B(P)$（同宿完全重合）➔ **`INTRA_PROCESS`**；<br>- $B(C) \cap B(P) \neq \emptyset$ 且 $B(C) \neq B(P)$ ➔ **`HYBRID_PROCESS`**（局部同进程、局部跨进程，边元数据附带 `shared_process_ids`） |
 | **分层合规校验 (`LayerGuard`)** | 查询 `contract_modules` + `contract_subsystems` | 沿 `architecture_elements` 树将 `module` 向上回溯至所属 `subsystem`（兼容中间跳过 `group`），结合 `contract_arch_profiles` 计算 `EffectiveLayerLevel(subLayer, modLayer)`，在当前 `product_id` 内校验正向依赖与防环 |
 | **录制 Stage 2 逻辑归因** | 依据 `ArchProcess.Modules` 填充 `ModuleIDs` | 1. 录制会话快照 `ProcessSnapshotItem.ModuleIDs` / `EndpointSnapshotItem.ModuleIDs` 改由 `contract_module_process_bindings` 填充；<br>2. 被调方归因 `DstModuleElementID` 优先按 `(product_id, service_name)` 精确命中 `ModuleService.ModuleElementID`；遇 `MULTI_IMPL` 时结合 `DstArchProcessID` 与该模块的绑定进程求交集消歧；<br>3. 主调方归因 `SrcModuleElementID` 从主调进程绑定模块集 $M_{\text{src}}$ 查找：$|M_{\text{src}}| = 1$ 直接归因；$|M_{\text{src}}| > 1$ 时结合 `ModuleDependency` 中实际声明消费了目标服务/契约的模块收口，仍多候选时写入 `SrcAttributionMode = 'AMBIGUOUS_MULTI_MODULE'` 与 `SrcCandidateModuleIDs` |
+| **调用链水合 (`callgraph/hydrate.go`)** | 查 `contract_modules` 补全 `ModuleNames` | `HydrationCache.LoadFromDB` 改为批量查询 `PlatformArchElement`（`NameCn` 优先，空则回退 `NameEn` / `Identifier`）；若平台节点已删除或 `DETACHED`，回退读取 `contract_arch_profiles.cached_name` 并追加 `(已移除)` 标记，保证历史调用链树与泳道图完整展示 |
 
 ---
 
@@ -399,24 +426,32 @@ flowchart LR
      - 优先级：**HTTP Header `X-Product-Id` > URL Query `?product_id=`**；
      - 校验 `product_id` 必须在 `architecture_elements` 中存在且 `type = 'product'`；
      - **单产品部署兜底开关**：若配置项 `arch.auto_select_single_product = true`（默认 `true`），且库中恰好仅有 1 个 `product` 节点而调用方未显式传参时，自动兜底选中该唯一产品；若存在多个产品且未传参，统一返回 `400 Bad Request`（错误码 `PRODUCT_CONTEXT_REQUIRED`）。
-2. **跨产品 IDOR 强熔断**：
-   - 所有按主键或编号读取/修改单个资源的接口（`Agent` / `Process` / `ArchProcess` / `ModuleService` / `ServiceContract` / `ProtoSchema` / `RecordingSession` / `GoldenSuite` / `ReplayTask` / `CIGateRun`），**必须追加 `WHERE product_id = ctx.ProductID` 校验**，跨产品越权访问一律返回 `404` 或 `403`。
-3. **非前端入口定域协议**：
+2. **跨产品 IDOR 强熔断与跨实体同产品一致性不变量**：
+   - 所有按主键或编号读取/修改单个资源的接口（`Agent` / `Process` / `ArchProcess` / `ModuleService` / `ServiceContract` / `ProtoSchema` / `RecordingSession` / `GoldenSuite` / `ReplayTask` / `CIGateRun`），**必须追加 `WHERE product_id = ctx.ProductID` 校验**，跨产品越权访问一律返回 `404` 或 `403`；
+   - **跨实体同产品强校验矩阵**（写入/更新时强制拦截跨产品关联）：
+     1. `Agent.FallbackAgentID` 必须指向同 `product_id` 且 `scope = 'SHARED'` 的 Agent；
+     2. `RecordingSession` 协同录制的全部 `TargetProcessIDs` / `LeasedAgentIDs` 必须同属同一 `product_id`；
+     3. `ReplayTask` 的 `ArchProcessID`、`SessionID`、`GoldenSuiteID`、`SourceProcessID`、`TargetProcessID` 必须同属同一 `product_id`；
+     4. `GoldenSuite` 的 `ArchProcessID` 与来源 `RecordingSession` 必须同属同一 `product_id`；
+     5. `ModuleDependency` / `DependencyDecision` 的消费方、目标服务/契约与提供方必须同属同一 `product_id`；
+     6. `Notification` 必须携带 `product_id`，前端通知铃铛展示所属产品标签并在点击跳转深链时同步切换目标 `product_id`。
+3. **非前端入口定域、分产品 CI Token 与噪音规则隔离**：
    - **Git Push / MR Webhook**：通过 `platform_repo_id -> repositories.subsystem_id -> architecture_elements(parent_id=product_id)` 自动定域所属产品；未绑 `subsystem_id` 的仓库记录日志并跳过契约流水线；
-   - **CI Gate Token**：CI 门禁请求需在 Token 元数据绑定 `product_id`（或在请求中显式传 `product_id` 并与目标 `ArchProcess.ProductID` 一致性比对），禁止跨产品门禁伪造；
+   - **CI Gate Token (`handlers/ci_auth.go`)**：`CIOrAdminGuard` 校验 `X-Contract-CI-Token` 时查询 `contract_product_ci_tokens`（保持常量时间比对与滑动窗口限流），认证通过后直接由 Token 记录派生可信 `product_id` 注入上下文（不信任调用方伪造的 `X-Product-Id`）；
+   - **噪音服务规则 (`internal/server/noise/rules.go`)**：`LoadEffectiveNoiseConfig(ctx, db, productID)` 必须按 `product_id` 过滤 `contract_module_services.is_noise_service = true`，防止产品 A 标记的噪音服务误丢弃产品 B 同名业务服务的录制 RPC 记录；全局通配规则按「平台基线 + 分产品覆写（`product.<id>.noise_service_rules`）」生效；
    - **Agent 管控与注册**：Agent 注册或下载安装命令生成时强制关联选定产品的 `product_id`（Agent 心跳/上报按自身已绑 `agent.product_id` 归档，不依赖 HTTP Header）。
 
 ### 6.3 核心 API 路由重构清单
 
 | 变更动作 | 路由 | 说明 |
 | :--- | :--- | :--- |
-| **下线废止** | `POST/PUT/DELETE /api/arch/subsystems*`<br>`POST/PUT/DELETE /api/arch/functional-groups*`<br>`POST/PUT/DELETE /api/arch/modules`（含原 `PUT`/`DELETE` 主数据接口）<br>`POST /api/arch/modules/:id/process-binding`（旧单值接口）<br>`POST /api/agents/:id/csg-discovery/import-blueprint` | 彻底移除逻辑架构主数据写入口、旧单进程绑定与 v1 造假模块导入 |
+| **下线废止** | `POST/PUT/DELETE /api/arch/subsystems*`<br>`POST/PUT/DELETE /api/arch/functional-groups*`<br>`POST/PUT/DELETE /api/arch/modules`（含原 `PUT`/`DELETE` 主数据接口）<br>`POST /api/arch/modules/:id/process-binding`（旧单值接口）<br>`POST /api/agents/:id/csg-discovery/import-blueprint`<br>`POST /api/admin/migrations/csg-placeholder-modules` | 彻底移除逻辑架构主数据写入口、旧单进程绑定、v1 造假模块导入及历史过渡迁移入口 |
 | **新增接口** | `GET /api/arch/products` | 返回 `code-bench` 所有 `product` 节点列表及各产品关联统计摘要（供顶栏选择器使用） |
 | **新增接口** | `GET /api/arch/elements/tree` | 按当前 `product_id` 实时组装 `code-bench` 四级树，叠加 `contract_arch_profiles`（`layer_level`/`module_kind`/`status`）、已绑进程数、已认领服务数与待确认推荐数 |
 | **新增接口** | `PUT /api/arch/profiles/:elementId` | 维护子系统/模块的契约领域扩展属性（`layer_level`、`module_kind`） |
 | **新增接口** | `GET /api/arch/bindings`<br>`POST /api/arch/bindings`<br>`POST /api/arch/bindings/batch`<br>`DELETE /api/arch/bindings/:id` | 管理「逻辑模块 ↔ 标准物理进程」N:M 绑定关系（支持单条与一键批量确认） |
 | **新增接口** | `GET /api/arch/binding-recommendations`<br>`POST /api/arch/binding-recommendations/confirm`<br>`POST /api/arch/binding-recommendations/ignore` | 获取三通道智能推荐绑定清单（支持按 `only_mine=true` 过滤本人负责模块），支持一键批量确认或忽略 |
-| **改造接口** | `GET /api/arch/inbox`、`POST /api/arch/services/claim`、`GET /api/arch/topology/graph`、`GET/PUT /api/arch/topology/layouts*`、`/api/discovery/*`、`/api/agents*`、`/api/proto-*`、`/api/recording-sessions*`、`/api/replay-tasks*`、`/api/golden-suites*`、`/api/ci-gates*`、`/api/dashboard/overview` | 全面接入 `ProductContextMiddleware` 强隔离，`module_id` 参数语义统一为 `module_element_id` |
+| **改造接口** | `GET /api/arch/inbox`、`POST /api/arch/services/claim`、`GET /api/arch/topology/graph`、`GET/PUT /api/arch/topology/layouts*`、`/api/discovery/*`、`/api/agents*`、`/api/proto-*`、`/api/recording-sessions*`、`/api/replay-tasks*`、`/api/golden-suites*`、`/api/ci-gates*`、`GET /api/dashboard/overview`（`GetOverview(ctx, db, productID, subsystemElementID)`）、`POST/DELETE /api/admin/ci-token`（按产品轮换/吊销）、`GET /api/events`（SSE 绑定 `product_id`） | 全面接入 `ProductContextMiddleware` 强隔离，`module_id` 参数语义统一为 `module_element_id`；大盘、CI Token 与实时推送严格分产品运行 |
 
 ### 6.4 跨系统权限协同（RBAC）
 
@@ -463,59 +498,115 @@ flowchart LR
 | **`/topology`（架构拓扑）** | 1. `LOGICAL` 视图：兼容 `subsystem -> module` 无功能组路径，支持 `HYBRID_PROCESS` 混合边样式；<br>2. `PHYSICAL` 视图：**默认按所绑逻辑模块所属 `subsystem` 动态聚类展示**（未绑定进程归入「待绑定进程」组，多子系统共宿进程标注多归属徽章）；<br>3. 布局持久化：加载/保存当前 `product_id` 专属的团队基准布局与个人书签 |
 | **`/proto-pipeline`（契约入库流水线）** | 基于 `repositories.subsystem_id -> product_id` 展示当前产品纳管仓；若检测到存在 `subsystem_id IS NULL` 的平台未归类仓，在页面顶部显示提示条（**「发现 N 个未绑定子系统的代码仓，请前往 CodeBench 完善归属后纳入本产品流水线」**） |
 | **`/proto-catalog` / `/proto-docs`** | 严格按当前 `product_id` 的 `ProductDecoderPool` 与 `ProtoSchema` 展示五态健康雷达与契约文档 |
-| **`/agents`、`AdminSettingsPage`** | 新增 Agent 时绑定当前 `product_id`（支持迁移切换归属产品）；移除 `discovery.v2_enabled` 灰度隐藏开关相关旧入口 |
+| **`/agents`、`AdminSettingsPage`** | 新增 Agent 时绑定当前 `product_id`（支持迁移切换归属产品）；移除 `discovery.v2_enabled` 灰度隐藏开关与旧迁移面板入口；CI Token 轮换与噪音规则按当前产品管理 |
+| **`/dashboard`、`NotificationBell`、SSE** | 1. `/dashboard` 独立按当前 `product_id` 聚合三维健康分、漂移雷达、五态雷达与静态合规；<br>2. `NotificationBell` 展示消息所属产品并在点击跳转时切换上下文；<br>3. `frontend/src/api/sse.ts` 随顶栏产品切换自动重连并携带 `product_id` |
 
 ---
 
-## 8. 存量数据迁移、回滚方案与自动化门禁
+## 8. 零存量包袱、`make reset-db` 洁净重建契约与自动化门禁
 
-### 8.1 存量切换双模式策略
+> **核心前提**：系统当前尚未现网部署，且每次上线/迭代均先执行 `make reset-db` 重置业务库再启动服务。因此 **不引入一次性存量数据迁移脚本（`cmd/migrate-adr36`）**，所有改造均保持零历史包袱的洁净设计与一次性清理。
 
-鉴于系统仍在演进期，提供两种切换模式供架构师与运维按环境数据价值二选一：
+### 8.1 `make reset-db`（`cmd/resetdb/main.go`）洁净重建规范
 
-1. **模式 A：洁净重建模式（推荐用于研发/测试/可再生环境）**
-   - 直接运行迁移前清表脚本重置 `contract_*` 业务表（保留 `contract_settings`、`contract_check_rules`、`contract_vocabulary_terms`）；
-   - 由 `code-bench` 作为逻辑架构唯一事实源，`ProtoPipeline` 自动按 `repositories.subsystem_id -> product_id` 重建分产品描述集，`Agent` 重新注册并运行一次「现网发现 + `Enroll`」，再通过智能推荐引擎一键确认绑定。
-   - **优势**：100% 干净零包袱，无历史脏编码残留。
-2. **模式 B：平滑数据迁移脚本（`cmd/migrate-adr36`，用于需保留历史录制/黄金用例/规则的环境）**
-   - **Step 1（`--dry-run` 预检）**：读取 `code-bench` 的默认产品（`PRODUCT_A` 或指定 `--default-product-id`）与全部 `architecture_elements`；按 `UPPER(code)` / `Name` 尝试映射旧 `contract_modules`、`contract_subsystems` 到 `architecture_elements.id`，输出精确的《未匹配/冲突元素阻断清单》（需人工在 `code-bench` 补齐或确认映射表 JSON 后再执行）；
-   - **Step 2（备份留痕）**：将旧 `contract_subsystems`、`contract_functional_groups`、`contract_modules`、旧外键映射关系与全库主 ID 映射写入 `contract_mig_backups`（`migration_key = 'ADR-36'`）；
-   - **Step 3（单事务回填与转换）**：
-     1. 回填全库 28 张 C 类业务表的 `product_id` 至目标产品；
-     2. 为所有存在非零 `layer_level`、`module_kind='CONTRACT_LIB'` 或绑定关系的元素生成 `contract_arch_profiles`；
-     3. 将旧 `contract_modules.arch_process_id` 转为 `contract_module_process_bindings`（`binding_source = 'MANUAL'`）；
-     4. 替换 `ModuleService` / `ServiceContract` / `ModuleDependency` / `DependencyDecision` / `RpcRecord` 的 `*_module_id` 为对应 `architecture_elements.id`；
-     5. 重组 `data/protos/` 至 `data/protos/products/<product_id>/`；
-   - **Step 4（延迟删表 & 可回滚窗口）**：先保持旧三表只读停写观察 1 个发布周期，确认所有接口、回归测试与页面零异常后，执行 `--drop-legacy-tables` 完成最终清理。
+1. **严守平台共享表零触碰边界**：
+   - `resetLocalData` 仅 `TRUNCATE` `models.BusinessTableNames()`（即全部自有 `contract_*` 业务表，排除 `contract_settings` 全局配置）；
+   - **严禁触碰或清空** 5 张平台共享表：`users`、`departments`、`repositories`、`architecture_elements`、`sys_audit_logs`（同步更新命令行输出日志，明确提示保留这 5 张平台共享表）。
+2. **幂等清理已废止历史残留表**：
+   - 在 `models/db.go` 的 `setupWithDB` 与 `cmd/resetdb` 中执行幂等清理：
+     ```sql
+     DROP TABLE IF EXISTS
+       contract_modules,
+       contract_functional_groups,
+       contract_subsystems,
+       contract_mig_backups CASCADE;
+     ```
+   - 确保研发/测试环境从旧分支切入后首次建库或 reset 时，本地数据库中不残留已废止的旧表与旧外键约束。
+3. **联动清理磁盘旧聚合 Proto 目录**：
+   - `cmd/resetdb` 同步递归清理 `config.AppConfig.Storage.GetProtosDir()`（`./data/protos/`）下的历史导出产物，避免残留旧结构目录污染分产品新目录树；
+   - **保留** `GetCodesDir()`（`./data/codes/`）下的共享 Git 裸仓缓存，避免重建后重新拉取 500+ 业务代码仓耗时。
+4. **更新冷启动引导文案**：
+   - 将 `cmd/resetdb` 结束提示更新为新流水线引导：「① 确认 `code-bench` 中产品四级逻辑架构已就绪 → ② 在顶栏选择目标产品 → ③ 注册 Agent 并在 `/discovery` 通过现网发现自动构建物理架构 → ④ 在收件箱一键确认智能推荐绑定」。
 
-### 8.2 自动化架构与质量门禁升级
+### 8.2 历史迁移债务一并清零
+
+随本次重构一并下线已无业务价值的存量过渡代码：
+- 移除 `internal/server/discovery/migration.go`（`MigrateCSGPlaceholderModules` 存量 CSG 假模块迁移逻辑）；
+- 移除 `models.MigBackup`（`contract_mig_backups`）及 `POST /api/admin/migrations/csg-placeholder-modules` 接口；
+- 简化 `models/db.go` 中不再需要的早期兼容回填逻辑（新库从 `AutoMigrate` 起步即满足最终约束）。
+
+### 8.3 自动化架构与质量门禁升级
 
 1. **`models/architecture_guard_test.go` 扩展**：
    - 校验 `OwnModels()` 严禁出现 `PlatformArchElement`、`Department`、`User`、`Repository`、`SysAuditLog`；
-   - 校验 C 类 28 张业务表结构体必须声明 `ProductID` 字段（防止后续开发遗漏 `product_id` 隔离）。
+   - 校验 C 类 28 张业务表结构体必须声明 `ProductID` 字段（防止后续开发遗漏 `product_id` 隔离）；
+   - 校验 `BusinessTableNames()` 不再包含已下线表，且严格覆盖新增表（`contract_arch_profiles`、`contract_module_process_bindings`、`contract_product_ci_tokens`）。
 2. **`handlers/architecture_guard_test.go` 扩展**：
    - 校验新增产品域接口路由必须挂载 `ProductContextMiddleware`；
-   - 校验不存在已废弃的 `/api/arch/subsystems` / `/api/arch/functional-groups` / `/api/arch/modules` CRUD 路由。
+   - 校验不存在已废弃的 `/api/arch/subsystems` / `/api/arch/functional-groups` / `/api/arch/modules` CRUD 路由及 `/api/admin/migrations/csg-placeholder-modules`。
 3. **跨产品隔离与 N:M 专项测试集**：
    - 编写跨产品同名子系统、同名模块、同名 `ArchProcess.Code`、同名 `ModuleService`、同名 `ProtoSchema` 并行运行的隔离回归测试；
-   - 编写跨产品 IDOR 越权拦截测试（携带产品 A 上下文访问产品 B 的 Agent/录制/契约资源必返 `404/403`）；
-   - 编写公共模块绑定 2 个进程时的 `ClaimServices (I4')`、`HYBRID_PROCESS` 拓扑边与 Stage 2 多模块归因测试。
+   - 编写跨产品 IDOR、分产品 CI Token、`SSEBroker` 事件过滤、`protodoc` 缓存键、AST 重复检测隔离拦截测试；
+   - 编写公共模块绑定 2 个以上进程时的 `ClaimServices (I4')`、`HYBRID_PROCESS` 拓扑边与 Stage 2 多模块归因测试。
 
 ---
 
-## 9. 分期里程碑规划 (M53 ~ M57)
+## 9. Demo 靶场工程、Proto 沙箱与压测播种工具改造设计
+
+彻底废除旧三表后，仓库内所有自动造数、靶场演练与大规模压测工具必须同步演进，否则将编译报错或无法与 `code-bench` 体系打通。
+
+### 9.1 Proto 沙箱（`demo/cmd/proto-sandbox` & `demo/pkg/protosandbox/`）——核心改造
+
+现状 [`demo/pkg/protosandbox/seed.go`](../../demo/pkg/protosandbox/seed.go) 直接向 `contract_subsystems`、`contract_functional_groups`、`contract_modules` 写入 `SBX_*`，且播种 `repositories` 时未回填 `SubsystemID`。改造方案如下：
+
+1. **创建独立沙箱产品 `SANDBOX_DEMO`**：
+   - `SeedSandboxDB` 在共享表 `architecture_elements` 中幂等创建顶层节点：`Identifier = "SANDBOX_DEMO"`, `NameCn = "沙箱演练产品"`, `Type = "product"`；
+   - **天然实现双产品并行演练**：真实产品 `PRODUCT_A` 与沙箱产品 `SANDBOX_DEMO` 互不污染，正好用于直接验证顶栏产品切换器与全系统产品域隔离。
+2. **播种符合真实特征的四级逻辑树与元数据**：
+   - 在 `SANDBOX_DEMO` 下创建 6 个子系统（`SBX_PLATFORM`、`SBX_ASSET`、`SBX_FULFILL`、`SBX_PAYMENT`、`SBX_TRADE`、`SBX_FABCTRL`）与对应模块，覆盖三大关键场景：
+     - **直挂模块样本**：至少 1 个模块直接挂载到 `subsystem`（跳过 `group`），验证无功能组场景；
+     - **公共 N:M 模块样本**：至少 1 个公共基础模块（如 `MOD_COMMON_AUTH` / `MOD_COMMON_BASE`）供多个进程复用绑定；
+     - **`CONTRACT_LIB` 样本**：将支付契约定义模块在 `contract_arch_profiles` 标记为 `module_kind = 'CONTRACT_LIB'`。
+   - 精准填充工程元数据：写入真实 `RepoID`、`Subdirectory`、`OwnerID`、`RelatedDevelopers`，并在对应业务模块的 `Artifacts` 字段写入与靶场进程名对齐的产物名（如 `sut-order:SCH`、`backend-account:SCH`、`backend-inventory:SCH`、`backend-payment:SCH`）。
+3. **回填平台仓库外键**：
+   - 播种 `repositories` 表中的 `sandbox-*` 仓库时，同步写入 `SubsystemID` 指向 `SANDBOX_DEMO` 下对应子系统的 `architecture_elements.id`。
+4. **物理侧默认留白、支持发现演练（可选 `--seed-bindings`）**：
+   - 在 `contract_*` 表仅播种 `SANDBOX_DEMO` 的 `contract_arch_profiles`（`layer_level`、`module_kind`）、词库与治理配置；默认不再手工硬造 `ArchProcess` 和进程组，以便演练「现网发现 → 自动建物理进程 → 智能推荐绑定 → 一键确认」完整动线（同时保留 `--seed-bindings` 可选开关供自动化回归脚本快速建置全量基线）。
+5. **洁净清理 (`CleanSandboxDB`)**：
+   - 按 `SANDBOX_DEMO` 的 `product_id` 精准清理对应的 `contract_*` 数据、`sandbox-*` 仓及 `SANDBOX_DEMO` 在 `architecture_elements` 中的整棵子树，零误伤其他产品。
+
+### 9.2 CROS RPC + CSG 微服务靶场集群（`demo/cmd/*` & `demo/*_test.go`）
+
+- **进程与协议层零破坏性改动**：`demo/cmd/` 下的 `csgserver`、`sut-order`、`backend-account`、`backend-inventory`、`backend-payment` 双实例及 `client` 的运行期 CROS RPC / CSG 行为保持不变；
+- **现网发现即推荐闭环**：结合 §9.1 在 `architecture_elements.artifacts` 中对这 4 个可执行产物名的精确对齐，本地运行 `./demo/start.sh` 拉起集群及本地 Agent 后，在 `/discovery` 执行现网发现即可开箱触发 `ARTIFACT_MATCH` + `PROTO_INFERRED` 双通道高置信度推荐绑定；
+- **集成测试适配**：同步更新 `demo/csg_integration_test.go`、`demo/replay_readiness_e2e_test.go`、`demo/integration_test.go` 与 `e2e_scenarios_test.go`，改用 `PlatformArchElement` + `ProductID` + `ModuleProcessBinding` 构建测试夹具。
+
+### 9.3 大规模拓扑压测播种工具（`scripts/seed-large-topology/main.go`）
+
+- 重构为在测试/开发库 `architecture_elements` 中创建独立压测产品 `PERF_BENCH_PRODUCT` 及 2500+ 级四级节点（含部分直挂 `subsystem` 的模块）；
+- 在 `contract_arch_profiles`、`contract_arch_processes` 与 `contract_module_process_bindings` 中写入 N:M 绑定关系（让公共底座模块同时绑定多个业务进程，用于压测 `HYBRID_PROCESS` 边与大规模动态聚类渲染）。
+
+### 9.4 `StandaloneMode` 独立开发与单测夹具契约
+
+- **生产 / 联调环境**：依赖同一 PostgreSQL 实例中由 `code-bench` 初始化并维护的共享表 `architecture_elements`；
+- **单元测试（隔离库）**：通过 `models.SetupWithDB(db)` 自动迁移 `SharedModels()`（含 `PlatformArchElement`），并在测试公共助手中提供 `SeedTestProductTree(db)` 快速构造四级测试树；
+- **独立本地开发 (`StandaloneMode`)**：执行 `go run ./demo/cmd/proto-sandbox seed` 即可在空白库自动生成可用产品（`SANDBOX_DEMO`）及四级架构树，无需手工操作数据库。
+
+---
+
+## 10. 分期里程碑规划 (M53 ~ M57)
 
 | 里程碑 | 主题 | 前置依赖 | 核心交付物 | 关键验收标准 (AC) |
 | :--- | :--- | :--- | :--- | :--- |
-| **M53** | **产品域隔离底座 & Proto 流水线分产品改造** | 无 | 1. 全库 28 张 C 类表补齐 `product_id` 及复合唯一索引；<br>2. `ProductContextMiddleware` 与防 IDOR 守卫；<br>3. `GitRepo` 按 `repositories.subsystem_id -> product_id` 对齐、`data/protos/products/<product_id>/` 与分产品 `ProductDecoderPool` | 多产品同名子系统、同名仓库、同名 Proto 可并行独立入库编译解码且零串流；跨产品访问单资源 100% 拦截；`make test` + `make lint-arch` 全绿 |
-| **M54** | **逻辑架构归口 `code-bench` & 软引用防断链** | M53 | 1. 新增只读 `PlatformArchElement` 与 `contract_arch_profiles`；<br>2. 彻底移除旧三表及对应逻辑 CRUD；<br>3. 实现 `ArchElementSyncReconciler` 断链巡检；<br>4. 交付迁移工具 `cmd/migrate-adr36`（含 `--dry-run` 与回滚） | `code-bench` 修改模块名称/层级/负责人后 `code-contract` 实时反映；删除平台节点后系统标为 `DETACHED` 且历史记录不报错；守卫测试拦截 `OwnModels` 越界 |
+| **M53** | **产品域隔离底座 & Proto 流水线分产品改造** | 无 | 1. 全库 28 张 C 类表及 `contract_product_ci_tokens` 补齐 `product_id` 与复合唯一索引；<br>2. `ProductContextMiddleware`、跨实体同产品校验与防 IDOR 守卫；<br>3. `GitRepo` 按 `repositories.subsystem_id -> product_id` 对齐、`data/protos/products/<product_id>/`、分产品 `ProductDecoderPool`、Pipeline 分产品锁/去抖、`protodoc/cache`、`DuplicateAST`、`Noise`、`SSEBroker` 与 `Dashboard` 隔离 | 多产品同名子系统、同名仓库、同名 Proto 可并行独立入库编译解码且零串流；CI Token、SSE 事件、缓存、噪音与大盘 100% 隔离；`make test` + `make lint-arch` 全绿 |
+| **M54** | **逻辑架构归口 `code-bench`、软引用防断链 & `reset-db` 重构** | M53 | 1. 新增只读 `PlatformArchElement` 与 `contract_arch_profiles`；<br>2. 彻底移除旧三表、`contract_mig_backups`、`MigrateCSGPlaceholderModules` 及旧逻辑 CRUD；<br>3. 实现 `ArchElementSyncReconciler` 断链巡检与 `callgraph/hydrate` 快照回退；<br>4. 改造 `cmd/resetdb`（保留 5 张共享表 + 幂等清理废止表 + 清 `data/protos/`） | `code-bench` 修改模块名称/层级/负责人后 `code-contract` 实时反映；删除平台节点后系统标为 `DETACHED` 且历史记录不报错；`make reset-db` 干净可用；守卫测试拦截 `OwnModels` 越界 |
 | **M55** | **N:M 物理绑定 & Discovery v2 转正** | M54 | 1. 新增 `contract_module_process_bindings`；<br>2. 升级 `I4'`、多宿主/漂移、拓扑边 (`HYBRID_PROCESS`)、`ADR-16` 与 Stage 2 归因；<br>3. 默认启用 Discovery v2 并下线 v1 `import-blueprint`；`ArchProcess.GroupID` 可空化 | 单公共模块成功绑定 3 个不同进程且拓扑、录制归因与多宿主均准确；认领 `auto_bind_process` 自动补绑正常；无需预建 `ArchProcessGroup` 即可完成发现纳管 |
-| **M56** | **三通道智能推荐绑定引擎** | M55 | 1. 实现 `BindingRecommendationService`（通道 1 `ARTIFACT_MATCH` + 通道 3 `PROTO_INFERRED`）；<br>2. 可选扩展 Agent `/proc/<pid>/maps` 采集中 `.so` 列表支持通道 2 `SO_MAP_MATCH`；<br>3. 架构收件箱按 `owner_id` / `related_developers` 分发与一键确认 API | 对齐 `code-bench` 示例数据时，构建产物与 Proto 路径溯源准确率可自动命中并推送至对应负责人，一键批量确认即可完成绑定与认领 |
-| **M57** | **前端全局产品切换器 & 绑定工作台重塑** | M53~M56 | 1. 顶栏全局「产品/系统」切换器与请求头自动注入；<br>2. `/architecture` 重塑为只读树（兼容无 `group`）+ N:M 绑定/推荐确认台；<br>3. `/topology` 物理视图按逻辑 `subsystem` 动态聚类；<br>4. `/discovery` / `/proto-pipeline` 适配与全链路 E2E 验收 | 全链路无需手工建任何逻辑模块或进程蓝图，从 `code-bench` 配好树与仓库 + Agent 现网发现，即可一键确认绑定并跑通拓扑/录制/回放/CI 门禁 |
+| **M56** | **三通道智能推荐绑定引擎 & Demo/压测工具升级** | M55 | 1. 实现 `BindingRecommendationService`（通道 1 `ARTIFACT_MATCH` + 通道 3 `PROTO_INFERRED`）；<br>2. 可选扩展 Agent `/proc/<pid>/maps` `.so` 采样支持通道 2 `SO_MAP_MATCH`；<br>3. 架构收件箱按 `owner_id` / `related_developers` 分发与一键确认 API；<br>4. 完成 `demo/pkg/protosandbox`（`SANDBOX_DEMO`）、`demo/*_test.go` 与 `scripts/seed-large-topology` 适配 | `demo/start.sh` + `proto-sandbox seed` 跑通「现网发现 → 双通道推荐 → 一键确认绑定」闭环；压测脚本支持 2500+ 节点 N:M 造数 |
+| **M57** | **前端全局产品切换器 & 绑定工作台重塑** | M53~M56 | 1. 顶栏全局「产品/系统」切换器、Header 注入与 SSE 重连；<br>2. `/architecture` 重塑为只读树（兼容无 `group`）+ N:M 绑定/推荐确认台；<br>3. `/topology` 物理视图按逻辑 `subsystem` 动态聚类；<br>4. `/discovery` / `/proto-pipeline` / `/dashboard` / `NotificationBell` 适配与全链路 E2E 验收 | 全链路无需手工建任何逻辑模块或进程蓝图，从 `code-bench` 配好树与仓库 + Agent 现网发现，即可一键确认绑定并跑通拓扑/录制/回放/CI 门禁 |
 
 ---
 
-## 10. 架构师评审重点议题清单 (Open Questions for Architect Review)
+## 11. 架构师评审重点议题清单 (Open Questions for Architect Review)
 
 请架构师在批准本 ADR 转为 `Accepted` 前，重点确认以下 6 项边界决策：
 
@@ -524,6 +615,6 @@ flowchart LR
 | **Q1** | **未在 `code-bench` 绑定 `subsystem_id` 的平台代码仓如何处理？** | **选项 A**：`contract_git_repos.product_id = NULL`，归入 `UNASSIGNED` 隔离池并在 `/proto-pipeline` 顶部警示，待在 `code-bench` 补充归属后再纳入产品编译；<br>**选项 B**：强行兜底挂入默认产品（`PRODUCT_A`），多产品环境下极易导致污染 | **建议选项 A**：严守产品隔离红线，不在多产品下猜测归属，用明显提示引导去 `code-bench` 补齐 `subsystem_id` |
 | **Q2** | **若未来真出现“跨多个产品复用”的超公共基础库/中间件，如何处置？** | **选项 A**：严格遵循本 ADR 全产品强隔离，各产品在 `code-bench` 各自声明/同步自身逻辑模块与契约视图，零跨产品共享；<br>**选项 B**：未来按需增加系统级只读「平台共享基础产品」供跨产品引用 | **建议选项 A**：当前所有工作聚焦单一产品，优先保证模型纯粹、安全边界简单清晰；待未来确有强诉求再单独评估选项 B |
 | **Q3** | **是否同期实施 Agent 侧 `/proc/<pid>/maps` 业务 `.so` 轻量采样（通道 2）？** | **选项 A**：M56 同步在 Agent L0 发现周期采集非系统路径 `.so` 文件名列表（仅字符串 basename，零敏感数据、无内核探针）；<br>**选项 B**：首期仅做通道 1（`artifacts` 可执行名）与通道 3（`repo + subdir + proto`），暂不改 Agent | **建议选项 A（若业务存在多 `.so` 同进程加载）**：如果现网大量存在「1 宿主进程 `dlopen`/链接 N 个业务模块 `.so`」，仅靠进程名无法推导出 N 个模块，`.so` 采样能直接把手工绑定降至接近零 |
-| **Q4** | **现有测试/部署环境的存量数据切换采用哪种模式？** | **模式 A**：清库重建（`code-bench` 逻辑树 + 现网发现自动重建 + 一键确认）；<br>**模式 B**：开发并执行 `cmd/migrate-adr36` 平滑迁移脚本 | **建议模式 A**（若当前仅 Demo/测试数据且历史录制可再生）；若已有不可丢弃的黄金用例库或历史基线，则启用 **模式 B** |
+| **Q4** | **噪音服务通配规则（`noise_service_rules`）是否按产品隔离？** | **选项 A**：采用「平台默认基线 + 分产品覆写（`product.<id>.noise_service_rules`）」，且 `ModuleService.IsNoiseService` 严格按 `product_id` 隔离；<br>**选项 B**：全局通配规则跨产品共享，仅台账标记按产品隔离 | **建议选项 A**：避免产品 A 配置的通配规则误过滤产品 B 的真实业务服务 |
 | **Q5** | **单产品部署下，API 未显式携带 `X-Product-Id` / `?product_id=` 是否允许兜底？** | **选项 A**：开启 `arch.auto_select_single_product = true`，库中仅 1 个产品时自动选中，多产品时严格报错 `400 PRODUCT_CONTEXT_REQUIRED`；<br>**选项 B**：无论多少产品均强制要求显式传参 | **建议选项 A**：兼顾已有 CI 脚本、OpenAPI 调用向后兼容与多产品严格防误操作 |
 | **Q6** | **`CONTRACT_LIB`（多实现纯契约库，ADR-16）若在 `code-bench` 中无对应模块如何处理？** | **选项 A**：坚持逻辑模块唯一源在 `code-bench`，若存在纯契约接口模块（如公共标准协议模块），在 `code-bench` 建好对应 `module` 后在 `code-contract` 标记为 `CONTRACT_LIB`；<br>**选项 B**：允许 `ServiceContract` 直接挂载到 `subsystem` 而无需归属 `module` | **建议选项 A**：架构上公共契约库本来也是代码与架构模块，在 `code-bench` 建模块能复用 `repo_id`、`owner_id` 与 `code-archdoc` 文档能力，避免再制造孤立概念 |
