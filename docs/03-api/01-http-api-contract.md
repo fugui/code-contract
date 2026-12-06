@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) HTTP / SSE 与主从通信接口契约规范
 
 - **文档编号**：`01-http-api-contract.md`
-- **文档版本**：v1.15.0
-- **更新日期**：2026-11-29
+- **文档版本**：v1.16.0
+- **更新日期**：2026-12-06
 - **归属阶段**：阶段三：接口与数据契约冻结 (`03-api`)
-- **状态**：M1~M46 接口全量交付 (`✅ 已交付`)；**M47~M49 (`ADR-32`) 五线飞轮、双闸门台账与 MR 溯源增量契约已冻结**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0, `F-01`~`F-58`、`SC-01`~`SC-37`)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.15.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.14.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.19.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.14.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
+- **状态**：M1~M52 接口全量交付 (`✅ 已交付`)；**同步 `ADR-36` (`M53 ~ M57`) 产品上下文协议、N:M 绑定/推荐接口与废弃路由清单**
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.16.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.20.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.16.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §17 全产品域上下文协议、逻辑归口/N:M 绑定/智能推荐接口与下线路由清单**：确立 `X-Product-Id` / `?product_id=` 解析与防 IDOR 协议、`contract_product_ci_tokens` 分产品 Token 派生、5 组新增路由、大盘/SSE/噪音接口分产品改造及下线旧三表 CRUD 与占位迁移路由 |
 | **v1.15.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）切换控制面 API 与 SSE 契约命名**：统一切换至 `/api/rpc-records*`、`/api/recording-sessions/:id/call-chains*`、SSE `rpc_record.preview`/`rpc_record.persisted` 及 `sample_rpc_record_id`/`recent_rpc_count` |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）冻结五线飞轮与双闸门溯源 API 增量契约**：1. §2.6 扩展 `GET /api/replay-tasks`（`trigger_source`/`arch_process_id` 过滤，非法枚举返 `400`）并放宽非管理员对 `CI_GATE` 任务的只读可见性；2. §2.8 扩展 `GET /api/golden-suites`（`service_name` `EXISTS` 过滤）、`GET /api/dashboard/overview`（`has_evaluations_30d`/`active_golden_suite_count`/`golden_covered_services`/`golden_service_coverage_ratio`）、`POST /api/gates/evaluate`（可选调用上下文，原响应零变更），并新增 `GET /api/ci-gate-runs` 与 `GET /api/ci-gate-runs/:id`；3. §2.9/§2.10 扩展 `/api/proto-docs/services/:serviceName` 与 `/api/catalog/services` 黄金覆盖率字段及 `golden_filter`；4. §16.2 扩展 `/api/breaking-change-events`（`attribution_status` 筛选与溯源 DTO）并新增 `POST /api/breaking-change-events/:id/reattribute` 与 `/reattribute-batch` |
 | **v1.13.0** | **2026-11-28** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）冻结重放生产就绪 API 增量契约**：1. §2.4/§2.5 明确 `GET /api/processes` 输出 `module_ids`、`GET /api/rpc-records` 输出 `arch_process_id`；2. §2.6 补充 `GET /api/replay-tasks`（`agent_id` 过滤与派生汇总计数 `failed_requests`/`mock_miss_requests`/`timeout_requests`/`error_requests`）、`GET /api/replay-tasks/:id/items`（`record_id?` 查询、Anti-IDOR 及 `failed_layer`/`header_diff_passed`/`sno`/`actual_status_code`/`baseline_status_code`）；3. §3 补充 `POST /agent/v1/replays/execute` `409 PROCESS_NOT_ARMED` 与 `GET /agent/v1/replays/:taskId/result` 结构化 `items` + `mock_events` 契约 |
@@ -545,3 +546,38 @@
 - **外部入池下线（`ADR-29` 完全自封闭）**：~~`POST /api/proto-schemas`~~、~~`POST /api/proto-schemas/compile`~~（历史 `UPLOAD_PB`/`ONLINE_COMPILE` 激活返 `422 SCHEMA_SOURCE_ARCHIVED`）。
 - **独立 Git 仓下线（`ADR-26 r4 / ADR-27`）**：~~`POST /api/git-repos`~~、~~`DELETE /api/git-repos/:id`~~、~~`POST /api/git-repos/:id/link-platform`~~、~~`GET /api/git-repos/platform-discover`~~、~~`POST /api/git-repos/platform-import`~~。
 - **假模块导入下线（`ADR-24 / M31`）**：~~`POST /api/agents/:id/csg/import-blueprint`~~（已由 `POST /api/discovery/enroll` 与 `/architecture` 收件箱认领替代）。
+
+---
+
+## 17. 全产品域上下文、逻辑只读树、N:M 绑定与智能推荐接口契约 (`ADR-36` / `M53 ~ M57`)
+
+### 17.1 统一产品上下文协议 (`ProductContextMiddleware`) & 分产品 CI Token
+
+1. **解析优先级**：`HTTP Header X-Product-Id` > `URL Query ?product_id=`；校验 `architecture_elements` 中存在且 `type = 'product'`。
+2. **单产品兜底**：配置 `arch.auto_select_single_product = true`（默认 `true`）且库中恰有 1 个 `product` 节点时自动回退选中；多产品未传参返 `400 PRODUCT_CONTEXT_REQUIRED`；非法或不存在返 `400`/`404`；跨产品按 ID 访问单资源返 `403`/`404`（IDOR 熔断）。
+3. **免产品全局接口**：`/api/health`、`/api/auth/*`、`/api/me`、`/api/password`、`/api/users`、`/api/arch/products`、`/api/admin/settings`、`/api/check-rules*`、`/api/vocabulary-terms*`、`/api/webhooks/*`（由 `platform_repo_id` 自动定域 `product_id`）。
+4. **`CIOrAdminGuard` 升级**：携带 `X-Contract-CI-Token` 时查询 `contract_product_ci_tokens`（SHA-256 常量时间比对 + 限流），认证通过后直接由 Token 归属派生可信 `product_id` 注入上下文（不信任调用方传入的 `X-Product-Id`）；`POST /api/admin/ci-token/rotate` 与 `DELETE /api/admin/ci-token` 按当前产品上下文轮换/吊销。
+
+### 17.2 新增与改造核心控制面路由
+
+| 方法 | 路径 | 权限 | 请求参数 / 载荷 | 响应与错误码 |
+| :--- | :--- | :---: | :--- | :--- |
+| `GET` | `/api/arch/products` | `JWT` | 无 | `200`: 返回平台所有 `product` 节点及关联子系统/模块/Agent/Schema 统计摘要 |
+| `GET` | `/api/arch/elements/tree` | `JWT` + `ProductCtx` | 可选 `search` | `200`: 实时组装当前产品 `code-bench` 四级树（兼容 `module` 直挂 `subsystem`），叠加 `ArchProfile`、已绑进程数、已认领服务数、推荐气泡数及 `DETACHED` 孤儿清单 |
+| `PUT` | `/api/arch/profiles/:elementId` | `AdminOnly` + `ProductCtx` | Body: `{ layer_level?: int, module_kind?: "BUSINESS"\|"CONTRACT_LIB" }` | `200`: 校验同产品与 `ACTIVE` 状态（切为 `CONTRACT_LIB` 前校验无绑定进程），幂等 Upsert `contract_arch_profiles` |
+| `GET` | `/api/arch/bindings` | `JWT` + `ProductCtx` | Query: `module_element_id?`, `arch_process_id?`, `binding_source?` | `200`: 返回当前产品 `Module ↔ ArchProcess` N:M 绑定列表（含模块名与进程名/状态） |
+| `POST` | `/api/arch/bindings` | `ElementOwnerOrAdmin` + `ProductCtx` | Body: `{ module_element_id, arch_process_id, binding_source?, confidence?, artifact_hint? }` | `201`/`200`: 校验同产品、`ACTIVE` 且非 `CONTRACT_LIB`，幂等写入绑定 |
+| `POST` | `/api/arch/bindings/batch` | `ElementOwnerOrAdmin` + `ProductCtx` | Body: `{ items: [{ module_element_id, arch_process_id, ... }] }` | `200`: 批量事务写入并返回创建/幂等跳过统计 |
+| `DELETE` | `/api/arch/bindings/:id` | `ElementOwnerOrAdmin` + `ProductCtx` | Path: `id` | `200`: 校验同产品与权限后删除绑定；不存在或跨产品返 `404`/`403` |
+| `GET` | `/api/arch/binding-recommendations` | `JWT` + `ProductCtx` | Query: `only_mine?`, `arch_process_id?`, `module_element_id?` | `200`: 返回三通道推荐清单（`process_module_recs[]` 与 `service_claim_recs[]`，只计算不写库） |
+| `POST` | `/api/arch/binding-recommendations/confirm` | `ElementOwnerOrAdmin` + `ProductCtx` | Body: `{ items: [{ kind, module_element_id, arch_process_id?, service_id?, binding_source?, confidence?, artifact_hint? }] }` | `200`: 一键批量确认进程绑定与/或服务认领 |
+| `POST` | `/api/arch/binding-recommendations/ignore` | `JWT` + `ProductCtx` | Body: `{ keys: string[] }` | `200`: 将忽略键持久化至 `product.<id>.ignored_binding_recs` |
+| `GET` | `/api/arch/inbox` | `JWT` + `ProductCtx` | Query: `only_mine?` | `200`: 扩展返回 `detached_profiles[]` 与智能推荐绑定摘要 |
+| `POST` | `/api/arch/services/claim` | `ElementOwnerOrAdmin` + `ProductCtx` | Body 新增 `auto_bind_process?: bool` | `200` / `422 CLAIM_PLACEMENT_MISMATCH`: 执行 `I4'` 集合校验，支持自动补绑宿主差集 |
+| `GET` | `/api/arch/topology/graph` | `JWT` + `ProductCtx` | Query: `view=LOGICAL\|PHYSICAL`, `env_agent_id?`, `group_mode=SUBSYSTEM\|PROCESS_GROUP` | `200`: 逻辑视图输出 `HYBRID_PROCESS`（附 `shared_process_ids`）且兼容无 `group`；物理视图默认按所绑逻辑 `subsystem` 动态聚类 |
+| `GET` | `/api/events` | `JWT` + `ProductCtx` | Query: `product_id?`, `session_id?`, `task_id?` | `200 SSE`: 按 `(userID, productID)` 过滤实时推送事件 |
+
+### 17.3 ADR-36 新增正式下线路由（`M54` / `M55` 起统一返 `404`）
+
+- **逻辑架构自建写入口与旧单进程绑定**：~~`POST/PUT/DELETE /api/arch/subsystems*`~~、~~`POST/PUT/PATCH/DELETE /api/arch/functional-groups*`~~、~~`POST/PUT/DELETE /api/arch/modules*`~~、~~`POST /api/arch/modules/:id/process-binding`~~（已统一由 `code-bench` 与 `/api/arch/bindings*` 替代）。
+- **历史过渡迁移入口**：~~`POST /api/admin/migrations/csg-placeholder-modules`~~（零存量部署下随 `contract_mig_backups` 一并移除）。

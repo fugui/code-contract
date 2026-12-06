@@ -1,17 +1,18 @@
 # 架构与活体契约治理 (`code-contract`) 架构元素建模与拓扑一致性验证设计
 
 - **文档编号**：`03-architecture-elements-and-topology.md`
-- **文档版本**：v1.14.0
-- **更新日期**：2026-11-29
+- **文档版本**：v1.15.0
+- **更新日期**：2026-12-06
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M46 已交付 (`✅ 已交付`)；同步 `ADR-32` (`M48`) 统一契约目录黄金覆盖率与最近权威回归态投影
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.15.0)、[`ADR-09`](../05-adr/09-arch-process-ssot-and-ebpf-premount-standby-adr.md) (v1.1.0)、[`ADR-15`](../05-adr/15-scalable-topology-focus-and-layout-persistence-adr.md) (v1.3.0)、[`ADR-16`](../05-adr/16-multi-implementation-service-contract-adr.md) (v2.0.0)、[`ADR-17`](../05-adr/17-topology-single-layer-drilldown-and-layout-ux-adr.md) (v1.1.0)、[`ADR-18`](../05-adr/18-proto-full-lifecycle-and-git-mr-governance-adr.md) (v1.3.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md)、[`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
-- **关联工程作战卡**：[`docs/04-tasks/21-m20-multi-implementation-service-contract.md`](../04-tasks/21-m20-multi-implementation-service-contract.md) (M20)、[`docs/04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md`](../04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md) (M21)、[`docs/04-tasks/23-m22-protocompile-layering-and-dependency-graph.md`](../04-tasks/23-m22-protocompile-layering-and-dependency-graph.md) (M22)、[`docs/04-tasks/29-m28-csg-service-discovery-and-multi-mode-simulation.md`](../04-tasks/29-m28-csg-service-discovery-and-multi-mode-simulation.md) (M28)、[`docs/04-tasks/31-m30a-discovery-workbench-and-snapshot-diff.md`](../04-tasks/31-m30a-discovery-workbench-and-snapshot-diff.md) (M30a)、[`docs/04-tasks/32-m30b-physical-logical-decoupling-and-migration.md`](../04-tasks/32-m30b-physical-logical-decoupling-and-migration.md) (M30b)、[`docs/04-tasks/33-m31-quick-record-two-stage-attribution-and-catalog-radar.md`](../04-tasks/33-m31-quick-record-two-stage-attribution-and-catalog-radar.md) (M31)、[`docs/04-tasks/34-m32-architecture-inbox-dependency-synthesis-and-mr-impact.md`](../04-tasks/34-m32-architecture-inbox-dependency-synthesis-and-mr-impact.md) (M32)、[`docs/04-tasks/50-m48-breaking-mr-attribution-and-golden-nourishment.md`](../04-tasks/50-m48-breaking-mr-attribution-and-golden-nourishment.md) (M48)
+- **状态**：M1~M52 已交付 (`✅ 已交付`)；依据 `ADR-36` 演进逻辑架构归口 `code-bench`、N:M 绑定与三通道智能推荐 (`M53 ~ M57`)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.16.0)、[`ADR-09`](../05-adr/09-arch-process-ssot-and-ebpf-premount-standby-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
+- **关联工程作战卡**：[`55-m53` ~ `59-m57`](../04-tasks/55-m53-product-isolation-and-proto-pipeline.md)（M53~M57）及既往 [`21-m20`](../04-tasks/21-m20-multi-implementation-service-contract.md)、[`31-m30a` ~ `34-m32`](../04-tasks/31-m30a-discovery-workbench-and-snapshot-diff.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.15.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §8 逻辑架构归口 `code-bench`、N:M 物理绑定与三通道推荐设计**：废除自建三表、接入 `PlatformArchElement` 只读四级树（兼容 `module` 直挂 `subsystem`）与 `contract_arch_profiles`（含 `DETACHED` 防断链自愈）、升级 `Module ↔ ArchProcess` N:M 绑定与 `I4'`/`HYBRID_PROCESS`/物理按逻辑 `subsystem` 动态聚类及 `ARTIFACT_MATCH`/`SO_MAP_MATCH`/`PROTO_INFERRED` 三通道智能推荐引擎 |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步术语正名**：L1 观测/检索语境统一改为「RPC 记录 / 调用」，DB 事务统一标注为「单个数据库事务」 |
 | **v1.13.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M48`）扩充 §7.7 统一契约目录反向滋养字段**：`UnifiedServiceCatalogDTO` 新增 `golden_suite_count`、`golden_item_count`、`golden_method_coverage`、`latest_regression_status`，支持 `golden_filter`（`UNPROTECTED_CLAIMED \| PROTECTED \| UNPROTECTED`）筛选，并约定常数 `O(1)` 零 `bytea` 批量聚合查询规范 |
 | v1.5.1 | 2026-11-09 | 依据 ADR-15 (v1.1.0) 增补 §6 大规模拓扑五段式渲染管线、作用域裁剪、有向 N-Hop 邻域、Hub 插头折叠与位置记忆双层持久化设计 |
@@ -1005,3 +1006,22 @@ func ComputeIdentityFingerprint(cmdline, exeName string) (fp string, entryToken 
    - **逻辑依赖反向合成 (`POST /api/arch/dependency-suggestions/decide`)**：对类型级聚合订阅边 `(consumer_arch_process_id, service_id)`，若目标服务已认领且消费方进程已承载业务模块、且尚无 `ModuleDependency` 或 `contract_dependency_decisions` 记录，生成建议；当消费方进程承载 `N > 1` 个模块时，优先使用 Stage 2 归因命中的源模块（无录制调用则列出全部候选模块供管理员选择）；批准时经 `ValidateDependencyGuard`（层级 + 环路校验）生成 `ModuleDependency`（当服务属于某 `ServiceContract` 时支持 `decision_scope = "DISPATCH"` 升级为契约分发依赖并自动清理冗余实例直连），标记 `IGNORED / VIOLATION` 则写入 `contract_dependency_decisions` 抑制重复提示；
    - **MR 门禁权威环境影响面（`ADR-18` `mr_runner.go`）**：Breaking Change 检查时查询目标服务在权威 `SHARED` 环境的 `ACTIVE` `ServicePlacement`（统计环境数、发布进程数）与 `ProcessDependency`（统计订阅进程数），向 Git MR 评审评论输出精确影响面摘要；`PRIVATE` 环境绝不计入、绝不披露。
    - **现网 `<ShortServiceName>-<InstanceName>` 命名规范与同契约多实例聚合归并（`M52 / ADR-34`）**：运行期 CSG/CROS 服务名由 `ParseRuntimeServiceName` 拆解为基名与实例名（线网预算 `<= 63B`），与 `.pb` 契约名（`ProtoServiceName`）及逻辑实现分支标识（`ImplKey`）保持正交；统一契约目录与现网发现复用 `BuildProtoMatchIndex` 四级撮合（全库短名唯一命中直接 `EXACT` 绑定，多包同名冲突输出候选护栏 `proto_conflict_candidates`）；架构收件箱按同一 `.pb` 契约聚合 `contract_instance_groups`（`MULTI_INSTANCE_CONTRACT`），管理员通过 `POST /api/arch/services/claim-multi-instance` 在原位保留 `service_id` 的前提下原子归并多实例至 `ServiceContract` 并可选将消费依赖去重升级为 `DISPATCH`；跨工作台检索（黄金套件 / RPC 台账 / 调用链 / 重放明细）通过 `ExpandProtoToRuntimeServiceNames` 将 `.pb` 契约名展开至全部关联运行期实例。
+
+---
+
+## 8. 逻辑架构归口 `code-bench`、N:M 物理绑定与三通道智能推荐 (`ADR-36` / `M53 ~ M57`)
+
+1. **四级只读逻辑树与契约扩展 (`PlatformArchElement` + `contract_arch_profiles`)**：
+   - `code-contract` 彻底下线自建逻辑架构三表与对应 CRUD，直接只读查询 `code-bench` `architecture_elements`（`product → subsystem → group(可嵌套/可省略) → module`），所有元素标识统一通过 `*_element_id` 软引用，**严禁跨系统物理外键**。
+   - 契约专有属性（`layer_level`、`module_kind ∈ {'BUSINESS', 'CONTRACT_LIB'}`）及节点快照（`cached_identifier`、`cached_name`、`cached_parent_id`、`status ∈ {'ACTIVE', 'DETACHED'}`）按需懒创建存储于 `contract_arch_profiles`；`ArchElementSyncReconciler` 周期核验并与平台同步，`DETACHED` 节点阻断新绑定但保障历史调用链（`callgraph/hydrate`）与记录无损回溯。
+   - 权限沿 `architecture_elements.parent_id` 祖先链实时取用 `owner_id`（模块 / 子系统 / 产品负责人或 `related_developers`），允许负责人自助完成本人模块的物理绑定确认与服务认领。
+2. **`Module ↔ ArchProcess` N:M 绑定与核心算法演进**：
+   - 新增 `contract_module_process_bindings`（`module_element_id`, `arch_process_id`, `binding_source`, `confidence`, `artifact_hint`），强校验同 `product_id` 与 `CONTRACT_LIB` 禁绑。
+   - **`I4'` 认领校验**：服务活跃进程集 $P_{\text{act}}(S) \subseteq B(M)$ 直接通过；存在差集 $\Delta = P_{\text{act}}(S) \setminus B(M) \neq \emptyset$ 时，若 `auto_bind_process = true` 则同事务写入 `CLAIM_AUTO` 绑定，否则返 `422 CLAIM_PLACEMENT_MISMATCH`。
+   - **多宿主与漂移**：合法多进程公共模块（$P_{\text{act}}(S) \subseteq B(M)$）不误报 `PLACEMENT_DRIFT`；收件箱多宿主裁决新增「归属单一多进程公共模块」动作。
+   - **`ADR-16` 多实现互斥**：同一 `ServiceContract` 下各实现模块通过绑定表映射出的 `ArchProcess` 集合若存在交集且未配置自定义运行期短名，阻断提示配置差异化 `ServiceName`。
+   - **拓扑图引擎 (`BuildTopologyGraph`)**：`LOGICAL` 视图原生兼容 `subsystem -> module` 直挂路径，边进程关系扩展为 `UNDEPLOYED` / `CROSS_PROCESS` / `INTRA_PROCESS` / `HYBRID_PROCESS`（附 `shared_process_ids`）；`PHYSICAL` 视图在默认 `groupMode=SUBSYSTEM` 下按所绑模块所属逻辑 `subsystem` 动态聚类，跨子系统共宿进程归入「跨子系统共享进程」并带多归属徽章，未绑进程归入「待绑定现网进程」。
+   - **Stage 2 归因**：录制快照 `ModuleIDs` 从绑定表填充；主被调逻辑模块消歧联合 `DstArchProcessID`、`ModuleDependency` 与绑定表交集收口。
+3. **Discovery v2 默认转正与三通道智能推荐引擎**：
+   - `discovery.v2_enabled` 默认置为 `true`，下线 v1 `import-blueprint`，`ArchProcess.GroupID` 改为可空 (`*uint64`)。
+   - `BindingRecommendationService` 综合 `ARTIFACT_MATCH`（`artifacts` vs `ObservedExePath`/`ArchProcess.Code`）、`SO_MAP_MATCH`（Agent `/proc/<pid>/maps` 非系统 `.so` basename vs `artifacts`）与 `PROTO_INFERRED`（64B 服务 ➔ 四级撮合 ➔ `ProtoFile` ➔ `(repo_id, subdirectory)` 最长前缀）推送推荐绑定与服务认领建议；**严格只推荐、不静默落库**，支持 `only_mine` 过滤与一键批量确认/忽略。

@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 数据库物理模型与 GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.14.0
-- **更新日期**：2026-11-29
+- **文档版本**：v1.15.0
+- **更新日期**：2026-12-06
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M46 已交付 (`✅ 已交付`)；**同步 `ADR-32` (`M48 ~ M49`) 增量字段与表 #44 规格**，累计 **`44` 张核心业务表 + `contract_settings` = `45` 张表**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
+- **状态**：M1~M52 已交付 (`✅ 已交付`)；依据 `ADR-36` (`M53 ~ M57`) 演进至 **`44` 张 `contract_*` 自有表**（废旧 4 表、新增 3 表、C 类 28 表补齐 `product_id` 与软引用 `*_element_id`）
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.15.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §13 全产品域隔离、逻辑架构归口与 N:M 物理绑定模型演进**：1. 新增只读共享模型 `PlatformArchElement`（`architecture_elements`，仅入 `SharedModels()`，严禁入 `OwnModels()`）；2. 彻底废除 `contract_subsystems`、`contract_functional_groups`、`contract_modules`、`contract_mig_backups` 4 张旧表；3. 新增 `contract_arch_profiles`、`contract_module_process_bindings` 与 `contract_product_ci_tokens` 3 张表（全库保持 **`44` 张 `contract_*` 自有表**）；4. 28 张 C 类表补齐 `product_id` 与 `(product_id, ...)` 复合唯一索引，跨系统关联统一切换为 `*_element_id` 软引用，废止跨库物理外键并放开 `contract_arch_processes.group_id` 可空 |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步物理模型命名**：统一表与模型标识为 `contract_rpc_records` / `RpcRecord` / `RPC_OBSERVED` / `rpc_record_retention_days` / `idx_contract_rr_*` / `chk_contract_rr_*`，并校准 `ProcessDependency` 字段与实际 `models/discovery.go` 对齐 |
 | **v1.13.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 同步 `M48 ~ M49` 模型演进（扩展至 `44` 张核心业务表 + `contract_settings` = `45` 张表）**：1. `BreakingChangeEvent`（表 #43）在 `M48` 新增 `from_commit_sha`/`to_commit_sha`、七态 `attribution_status`（`CHECK chk_contract_bce_attr_status`）、`attribution_summary`、`attributed_at`、`primary_mr_run_id`（`ON DELETE SET NULL`）、`primary_mr_iid`、`related_mr_run_ids` 及存量 SHA 幂等回填；2. 新增表 #44 `contract_ci_gate_runs`（`models.CIGateRun`，`M49` 落地，9 态 `gate_status` CHECK + `reject_code` + `agent_scope`/`agent_owner_id` 快照 + `golden_suite_id`/`replay_task_id` `ON DELETE SET NULL`）；3. 补全 `models.BusinessTableNames()` 外键拓扑倒序清单（`contract_breaking_change_events` 位于 `contract_mr_check_runs` 之前，`contract_ci_gate_runs` 位于 `contract_golden_suites` 与 `contract_replay_tasks` 之前） |
 | **v1.12.1** | **2026-11-28** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）补齐重放诊断模型字段（零新增物理表，维持 `43+1` 表）**：`ReplayItem`（表 #16）新增持久化列 `failed_layer int NOT NULL DEFAULT 0` 与只读派生 JSON 字段 `header_diff_passed`/`sno`/`actual_status_code`/`baseline_status_code`；`ReplayTask`（表 #15）新增 API 只读派生汇总计数 `failed_requests`/`mock_miss_requests`/`timeout_requests`/`error_requests`（从 `contract_replay_items` 批量聚合填充） |
@@ -1753,6 +1754,22 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
      - `http_status` (`int NOT NULL DEFAULT 0`)、`error_message` (`text NOT NULL DEFAULT ''`)、`violation_count` (`int NOT NULL DEFAULT 0`)、`passed_requests` (`int NOT NULL DEFAULT 0`)、`total_requests` (`int NOT NULL DEFAULT 0`)、`duration_ms` (`bigint NOT NULL DEFAULT 0`)、`markdown_report` (`text NOT NULL DEFAULT ''`)
      - 可选调用方上下文：`caller_repo` (`varchar(255) NOT NULL DEFAULT ''`)、`caller_commit_sha` (`varchar(64) NOT NULL DEFAULT ''`)、`caller_mr_iid` (`int`)、`pipeline_url` (`varchar(512) NOT NULL DEFAULT ''`)
      - 触发主体与时间戳：`triggered_by` (`varchar(100) NOT NULL DEFAULT ''`)、`is_ci_token` (`boolean NOT NULL DEFAULT false`)、`started_at` (`timestamptz NOT NULL`)、`finished_at` (`timestamptz`)、`created_at`、`updated_at`。
+
+---
+
+## 13. ADR-36 逻辑架构归口、全产品域隔离与 N:M 物理绑定模型演进 (`M53 ~ M57`)
+
+1. **只读共享模型与废弃表清零**：
+   - 新增只读共享模型 `PlatformArchElement`（`TableName() = "architecture_elements"`），仅注册于 `SharedModels()` 供隔离库单测使用，**严禁注册于 `OwnModels()`**（由 `models/architecture_guard_test.go` 自动化守卫）。
+   - 自 `M54` 起彻底删除 `contract_subsystems`、`contract_functional_groups`、`contract_modules`、`contract_mig_backups` 4 张表，并在 `setupWithDB` 与 `cmd/resetdb` 中幂等执行 `DROP TABLE IF EXISTS ... CASCADE`。
+2. **新增 3 张核心表（全库维持 `44` 张 `contract_*` 自有表）**：
+   - **`contract_arch_profiles` (`models.ArchProfile`)**：`product_id`、`arch_element_id`（`UNIQUE uk_contract_arch_prof_elem`，无物理外键）、`element_type`（`subsystem | module`）、`layer_level`（`0..99`）、`module_kind`（`BUSINESS | CONTRACT_LIB`）、`status`（`ACTIVE | DETACHED`）、`detached_reason`、`cached_identifier`、`cached_name`、`cached_parent_id`。
+   - **`contract_module_process_bindings` (`models.ModuleProcessBinding`)**：`product_id`、`module_element_id`、`arch_process_id`（FK `ON DELETE CASCADE`）、复合唯一 `uk_contract_mod_proc_bind (module_element_id, arch_process_id)`、`binding_source`（`MANUAL | ARTIFACT_MATCH | SO_MAP_MATCH | PROTO_INFERRED | CLAIM_AUTO`）、`confidence`、`artifact_hint`。
+   - **`contract_product_ci_tokens` (`models.ProductCIToken`)**：`product_id`（`UNIQUE uk_contract_prod_ci_tok_prod`）、`token_sha256`（`UNIQUE uk_contract_prod_ci_tok_hash`）、`token_hint`、`rotated_by`、`rotated_at`。
+3. **全库产品域分类与软引用升级**：
+   - **28 张 C 类表**全部补齐 `product_id`（`contract_git_repos.product_id` 为 `*uint` 可空，未绑 `subsystem_id` 归 `UNASSIGNED`），全部全局唯一索引升级为 `(product_id, ...)`；**10 张 D 类表**经父表外键隐式继承并执行跨实体同产品一致性校验；**3 张 E 类表**（`contract_settings`、`contract_check_rules`、`contract_vocabulary_terms`）保持平台共享。
+   - `ServiceContract.DefinerElementID`、`ModuleService.ModuleElementID`、`ModuleDependency.{ConsumerElementID,ProviderElementID}`、`DependencyDecision.ConsumerElementID`、`RpcRecord.{SubsystemID,SrcModuleID,DstModuleID}` 统一存储 `architecture_elements.id` 软引用，废止指向旧三表的物理外键；`ArchProcess.GroupID` 改为可空 `*uint64`（`ON DELETE SET NULL`）；`Process` 新增 `ObservedLoadedLibs`（JSONB）存储非系统 `.so` 采样列表。
+   - 后续所有新增业务表（含 `ADR-35`）均须直接按 C 类或 D 类归类并纳入 `models/architecture_guard_test.go` 与 `BusinessTableNames()` 校验。
 
 
 

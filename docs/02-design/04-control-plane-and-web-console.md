@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 管理面服务、微前端控制台与回归断言设计
 
 - **文档编号**：`04-control-plane-and-web-console.md`
-- **文档版本**：v1.19.0
-- **更新日期**：2026-11-29
+- **文档版本**：v1.20.0
+- **更新日期**：2026-12-06
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M46 已交付 (`✅ 已交付`)；同步 `ADR-32` (`M47 ~ M49`) 五线飞轮、双闸门台账、七态异步 MR 归因与反向滋养设计
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.15.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.14.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
+- **状态**：M1~M52 已交付 (`✅ 已交付`)；依据 `ADR-36` 演进产品域强隔离控制面、前端产品切换器与绑定工作台 (`M53 ~ M57`)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.16.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.20.0`** | **2026-12-06** | **Architecture Team** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §4.21 全产品域强隔离运行底座、前端顶栏产品切换器与绑定工作台重塑设计**：补齐 `ProductContextMiddleware`、分产品 `ProductDecoderPool`/`protodoc` 缓存/`SSEBroker`/AST 查重/Pipeline 锁与去抖/`contract_product_ci_tokens`/分产品噪音规则/`Dashboard`、顶栏全局产品切换器与 `/architecture` 绑定治理台、及 `cmd/resetdb` 保留 5 张共享表与清理 `data/protos/` 洁净重建契约 |
 | **`v1.19.0`** | **2026-11-29** | **Architecture Team** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步控制面与前端术语正名**：保留期配置键统一为 `rpc_record_retention_days`、移除旧深链重定向并统一前端工作台目录/组件/路由为 `CallChainWorkbenchPage` (`/call-chains`) 与 `RpcRecordTable`，精确区分调用链与数据库事务 |
 | **`v1.18.0`** | **`2026-11-29`** | **Architecture Team** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）更新管理面编排与控制台设计**：1. §4.1 校准「架构与契约对齐」和「调用核验与回归」菜单顺位，于 M49 将「开发合规」扩展为 6 组 15 项（新增 `/ci-gates`），并补充 `/discovery` 空态双引导、`/replay?trigger_source=&task_id=` 与 `/golden-suites?service_name=`；2. 新增 §4.20 详述 `CI_GATE` 只读可见性、`contract_ci_gate_runs` 全态落库与重启对账、`decoder.Registry` 事务后钩子 + `gitclient.BreakingAttributor`（`git log --first-parent -m` 兼容 Squash 与 Merge Commit）七态异步 MR 归因、`protodoc` 黄金覆盖率投影及大盘终态/零评估口径校准 |
 | **`v1.17.0`** | **`2026-11-28`** | **Architecture Team** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）完善控制面重放编排与前端工作台契约 (`D2`/`D3`/`D4`)**：1. §1.3 新增 Fail-Closed 回收红线（严禁回退 `rec.RawRspPacket`/`item.ExpectedRspPacket` 自比较）、共享 `evaluateReplayItem` 管线（`ONEWAY` 跳过 Layer 1）、`ActualPayload` `.pb` 解码落库、`CANCELLED` 防并发覆盖守卫、`RediffTask` 合并 `ExtraIgnorePaths`/`MaskRulesJSON` 且保留 `TIMEOUT`/`MOCK_MISS`/`ERROR` 异常并更新 `MockTrace`、`SSEBroker` 推送 `replay.item_done`/`replay.completed` 与 `csg_exec` `409 Conflict` 结构化错误包；2. §4.1/§4.5/§4.6 升级 `SinglePacketReplayDrawer` 迁移至 `arch_process_id` + `csg_strategy` + `/api/replay-tasks/:id` 轮询闭环，解耦 `ReplayTaskCreatorModal` 源/目标过程选择并联动 `/discovery` 就绪检查与 `ReplayTaskTable`/`ReplayReportDrawer`/`HeaderAssertionCard` 精确计数展示 |
@@ -1792,3 +1793,18 @@ export interface DiscoveryProcessGroupDTO {
    - `GET /api/golden-suites` 新增 `service_name` `EXISTS` 精准过滤；`ServiceReferenceDocView` 支持切换方法级最多 5 条 `golden_samples` 并直达对应套件。
    - `protodoc.GetServiceDocDetail` 与 `topology.ListUnifiedCatalogServices` 通过 `<= 2` 条零 `bytea` 聚合 SQL 填充 `golden_coverage` 与 `latest_regression_status`，目录支持 `golden_filter=UNPROTECTED_CLAIMED` 筛选无黄金保护的已认领服务。
    - `dashboard.GetOverview` 在 `replayTasks30d` 追加终态过滤（排除 `result_status=''` 与 `CANCELLED`）并按 `created_at DESC, id DESC` 排序，严格保留 `HealthScore` `40+30+30` 权重及 `PassRate30d=1.0` 兼容性，新增 `has_evaluations_30d` 与黄金覆盖率指标，在零评估时于 `ActionHints` 末尾提示「未经验证的满分」，前端渲染「暂无评估」与「未验证」标记。
+
+---
+
+### 4.21 全产品域隔离运行底座、顶栏产品切换器与绑定工作台重塑 (`ADR-36` / `M53 ~ M57`)
+
+1. **控制面产品上下文与 8 项运行时隔离**：
+   - `ProductContextMiddleware` 按 `X-Product-Id > ?product_id=` 解析并验证 `architecture_elements(type='product')`；`arch.auto_select_single_product = true` 时单产品自动回退选中，多产品未传参返 `400 PRODUCT_CONTEXT_REQUIRED`；路由注册保证 `requireAdmin` 先于 `ProductContextMiddleware` 执行。
+   - **分产品 CI 机器凭据**：`CIOrAdminGuard` 查询 `contract_product_ci_tokens`（SHA-256 常量时间比对 + 限流），校验通过后直接从 Token 派生可信 `product_id` 注入上下文。
+   - **8 项核心隔离组件**：`GitRepo` 对齐优先读取 `repositories.subsystem_id -> product_id`（无绑定归入 `UNASSIGNED`）；聚合目录树切分至 `data/protos/products/<product_id>/`；`decoder.Registry` 拆分为按 `product_id` 索引的 `ProductDecoderPool`；`protodoc/cache` 缓存键增 `productID` 并按产品失效；`SSEBroker` 客户端订阅与 `UserSSEEvent` 携带 `ProductID` 并过滤投递；`linter` AST 查重限定同 `product_id`；`pipeline_lock` 与 `pipeline_debouncer` 按 `product_id` 分片互斥与去抖；`noise.LoadEffectiveNoiseConfig` 合并平台基线与 `product.<id>.noise_service_rules` 及同产品台账噪音；`dashboard.GetOverview` 与 `callgraph/hydrate` 全面按产品与 `PlatformArchElement` 快照回退运作。
+2. **前端全局产品切换器与工作台重塑**：
+   - `ProductContext` 在嵌入模式 (`WorkspaceUtilityHeader`) 与独立模式 (`StandaloneShell` 顶栏) 均挂载 `.code-select` 产品切换器，同步 URL `?product_id=` 与 `localStorage`，并通过 `api/client.ts` 及全部直连 `fetch()`（`getTopologyGraph`、`downloadProtoSchema`、`exportProtoDocsMarkdown`、`sse.ts`）注入 `X-Product-Id`，切换时自动清理拓扑/文档客户端缓存并重连 SSE。
+   - `/architecture` 彻底转为「逻辑-物理绑定与治理台」：左树只读加载 `GET /api/arch/elements/tree`（支持无 `group` 直挂与外链 CodeBench），模块详情收拢为「物理绑定 (N:M) / 智能推荐确认 / 供给服务与依赖 / 关联代码与文档」4 页签；收件箱支持 `only_mine`、认领默认 `auto_bind_process`、多宿主「归属多进程公共模块」及 `DETACHED` 重绑。
+   - `/discovery`（默认转正并展示推荐气泡，移除 `/agents` 旧 `CSGBlueprintImportDrawer`）、`/topology`（`HYBRID_PROCESS` 与物理按 `subsystem` 动态聚类）、`/proto-pipeline`（`UNASSIGNED` 仓提示条）、`/admin/settings`（移除 `discovery.v2_enabled` 开关与旧迁移入口，按产品轮换 CI Token 与噪音规则）、`/dashboard` 与 `NotificationBell`（带产品徽章并支持跳链切换产品）全部适配完成。
+3. **`cmd/resetdb` 洁净重建契约**：
+   - 仅 `TRUNCATE` `models.BusinessTableNames()`，**严禁触碰 5 张平台共享表**（`users`、`departments`、`repositories`、`architecture_elements`、`sys_audit_logs`）；幂等 `DROP TABLE IF EXISTS` 废止四表并递归清理 `data/protos/`（严格保留 `data/codes/` 裸仓缓存）。

@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) TDD 工程实施路线图与质量门禁
 
 - **文档编号**：`01-roadmap.md`
-- **文档版本**：v1.25.0
-- **更新日期**：2026-11-30
+- **文档版本**：v1.26.0
+- **更新日期**：2026-12-06
 - **归属阶段**：阶段三/四：TDD 实施路线图与全局门禁 (`04-tasks`)
-- **状态**：M1~M51 已全部交付 (`✅ 已交付`，含 [`ADR-21` v2.3.0](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) `M51` `MockCSGServer` 端口分配与 `MOCK_SERVER` 服务发布回放闭环)
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.15.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.14.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.19.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.14.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)
+- **状态**：M1~M52 已交付 (`✅ 已交付`)；**规划并启动 `ADR-36` (`M53 ~ M57`：`🔄 实施中`，优先于 `ADR-35` 全量实施)**
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.16.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.20.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.15.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.26.0`** | **2026-12-06** | **Architecture Team** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) 新增里程碑 `M53 ~ M57`（`55-m53` ~ `59-m57`，先于 `ADR-35` 全量实施）**：涵盖全产品域 `product_id` 强隔离底座、逻辑架构归口 `code-bench` 只读共享表 `architecture_elements`、彻底废除旧三表与历史迁移债务（改造后维持 `44` 张自有表）、`Module ↔ ArchProcess` N:M 物理绑定、Discovery v2 默认转正、三通道智能推荐绑定引擎、Demo/沙箱改造及前端顶栏产品切换器/绑定工作台重塑 |
 | **`v1.25.0`** | **2026-11-30** | **Engineering Team** | **新增里程碑 `M51`（[`53-m51-csgmock-bind-addr-and-replay-closure.md`](./53-m51-csgmock-bind-addr-and-replay-closure.md)）**：依据 [`ADR-21` v2.3.0](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) 补齐 `MockCSGServer` 的 `GET_BIND_ADDR` (40B Format L / 8B Format S) 与 `FREE_BIND_ADDR` 端口分配、断连回收，打通 `MOCK_SERVER` 模式下 SUT 动态 `PUB` 入站寻址回放闭环，并补齐 `demo/cmd/csgserver` 命令行参数 |
 | **`v1.24.0`** | **2026-11-29** | **Architecture Team** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md) 全量交付里程碑 `M50`（状态 `✅ 已交付`）**：全仓落地 `RpcRecord`（`contract_rpc_records`）、`CallChain`（`/call-chains`）、`RPC_OBSERVED`、`rpc_record.preview`/`persisted` 等业务术语正名与干净切换，完成本地库清库重建，新增作战卡 [`52-m50-rpc-record-and-call-chain-terminology.md`](./52-m50-rpc-record-and-call-chain-terminology.md) 并通过 §6.3 五道验收门禁 |
 | **`v1.23.0`** | **`2026-11-29`** | **Engineering Team** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 全量交付 `M47 ~ M49`（`F-56`~`F-58`、`SC-35`~`SC-37`，状态 `✅ 已交付`）**：`M47`（五线菜单校准 + `/discovery` 空态引导 + `CI_GATE` 可见性 + 黄金服务过滤/多样本切换）、`M48`（破坏性变更七态异步 MR 归因 + 契约库/目录 `O(1)` 黄金覆盖率 + 大盘终态与零评估显性化）、`M49`（表 #44 `contract_ci_gate_runs` + 重启对账 + `/ci-gates` 控制台 + `/replay?task_id=` 穿透），同步 §4.1 物理表总数至 `44` 张核心业务表 + `contract_settings` = `45` 张表 |
@@ -137,6 +138,16 @@ flowchart LR
     M51["M51 (ADR-21 v2.3): MockCSGServer 端口分配与 MOCK_SERVER 回放闭环<br/>(GET/FREE_BIND_ADDR + Format L/S + 动态 PUB 寻址 + demo 参数)"]
     M51 ==> M52
     M52["M52 (ADR-34): 现网服务名-实例名规范、四级撮合与多实例治理<br/>(ParseRuntimeServiceName + Tier 1c 短名直认 + 多实例归并 + Demo 重构)"]
+    M52 ==> M53
+    M53["M53 (ADR-36): 全产品域隔离底座 & Proto 流水线分产品改造<br/>(28表 product_id + ProductContextMiddleware + 分产品解码/缓存/SSE/锁/CI Token)"]
+    M53 ==> M54
+    M54["M54 (ADR-36): 逻辑架构归口 code-bench、软引用防断链与 reset-db<br/>(PlatformArchElement + ArchProfile + 删4表 + Reconciler + 祖先链 RBAC)"]
+    M54 ==> M55
+    M55["M55 (ADR-36): N:M 物理绑定 & Discovery v2 默认转正<br/>(ModuleProcessBinding + I4' + HYBRID_PROCESS + 物理按子系统聚类 + GroupID可空)"]
+    M55 ==> M56
+    M56["M56 (ADR-36): 三通道智能推荐绑定引擎 & Demo/沙箱/压测工具升级<br/>(ARTIFACT/SO_MAP/PROTO_INFERRED + /proc/maps .so + SANDBOX_DEMO)"]
+    M56 ==> M57
+    M57["M57 (ADR-36): 前端全局产品切换器、绑定工作台重塑与全链路验收<br/>(顶栏切换器 + X-Product-Id + /architecture 绑定台 + 物理聚类)"]
 ```
 
 | 里程碑 | 状态 | 作战卡文档 | 核心职责与交付边界 | 准出质量门禁 (Exit Gate) |
@@ -194,6 +205,11 @@ flowchart LR
 | **M50** | ✅ 已交付 | [`52-m50-rpc-record-and-call-chain-terminology.md`](./52-m50-rpc-record-and-call-chain-terminology.md) | **业务术语正名与全仓干净切换**（`ADR-33`，不新增 `F-xx` 编号）：数据库/模型/API/SSE/前端路由与符号全量正名为 `RpcRecord`（`contract_rpc_records`）、`CallChain`（`/call-chains`）、`RPC_OBSERVED`、`rpc_record.preview`/`persisted`；移除过时路由重定向；同步活跃 SDD 文档、增补历史 ADR 提示并完成本地库清库重建 | `ADR-33 §6.3` 门禁 1~5（4 道残留归零检视 + `TEST_DB_DSN=... make test` + `make lint` + `make build && make clean` 全绿） |
 | **M51** | ✅ 已交付 | [`53-m51-csgmock-bind-addr-and-replay-closure.md`](./53-m51-csgmock-bind-addr-and-replay-closure.md) | **`MockCSGServer` 端口分配 (`GET_BIND_ADDR` / `FREE_BIND_ADDR`) 与 `MOCK_SERVER` 服务发布回放闭环**（`ADR-21 v2.3`, `F-34`）：补齐 40B Format L / 8B Format S 可选应答、优先录制端口 + `[10000, 29999]` 全局顺序游标分配与断连即时回收；全链路透传 `BindAddr*` 参数并打通 SUT `PUB` 动态入站寻址闭环；`demo/cmd/csgserver` 新增参数与 E2E 闭环 | `pkg/{csgdlink,csgmock}`、`internal/agent/{csg,server}`、`pkg/replay`、`cmd/agent`、`demo` `-race -count=1` + `make test` + `make lint` + `make build && make clean` 全绿 |
 | **M52** | ✅ 已交付 | [`54-m52-runtime-service-instance-naming-convention.md`](./54-m52-runtime-service-instance-naming-convention.md) | **现网「服务名-实例名」命名规范、四级契约撮合、多实例治理与 Demo 重构**（`ADR-34 v1.1.0`）：**P1** `ParseRuntimeServiceName`（Go/TS）与 `NoiseMatcher` 裸名匹配；**P2** 四级 `.pb` 撮合（Tier 1c 短名直认 + 冲突护栏 + `Enroll` 同步撮合）、解码器 `ShortOperations`/`AmbiguousShortOps` 零配置回退与 `G-01`~`G-15`/`G-17` 修复；**P3** 收件箱同契约多实例聚合、`claim-multi-instance`、`DISPATCH` 反向合成、深链展开与前端工作台升级；**P4** Demo 与沙箱切至现网短名主形态、SDD 文档校准与 `make reset-db` 全量验收 | `pkg/agentproto` & `cmd/agent` 防腐通过 + `serviceName.test.ts` + 隔离 DB `TEST_DB_DSN=... make test` + `make lint` + `make build && make clean` 全绿 |
+| **M53** | 🔄 实施中 | [`55-m53-product-isolation-and-proto-pipeline.md`](./55-m53-product-isolation-and-proto-pipeline.md) | **产品域隔离底座 & Proto 流水线分产品改造**（`ADR-36 v1.2.0`）：28 张 C 类表补齐 `product_id` 与复合唯一索引、新增 `contract_product_ci_tokens`、`ProductContextMiddleware` 与跨实体同产品守卫、`GitRepo` 按 `repositories.subsystem_id -> product_id` 对齐、`data/protos/products/<product_id>/`、分产品 `ProductDecoderPool`/活体文档缓存/`SSEBroker`/AST 查重/Pipeline 锁与去抖/噪音规则/治理大盘 | 多产品同名子系统/仓库/Proto 并行编译零串流 + IDOR 与分产品 CI Token 拦截 + `make test && make lint && make build` 全绿 |
+| **M54** | ⏳ 待启动 | [`56-m54-code-bench-arch-ssot-and-resetdb.md`](./56-m54-code-bench-arch-ssot-and-resetdb.md) | **逻辑架构归口 `code-bench`、软引用防断链与 `reset-db` 重构**（`ADR-36 v1.2.0`）：新增只读 `PlatformArchElement`（`SharedModels`）与 `contract_arch_profiles`、彻底删除旧三表与 `contract_mig_backups`（维持 `44` 张自有表）、`GET /api/arch/elements/tree`、`PUT /api/arch/profiles/:elementId`、`ArchElementSyncReconciler` 断链巡检、祖先链 `owner_id` 鉴权、`callgraph/hydrate` 快照回退与 `cmd/resetdb` 保留 5 张共享表及清理 `data/protos/` | `OwnModels` 严禁含共享表 + 节点删除标 `DETACHED` 且历史调用链可读 + `make reset-db` 洁净可用 + `make test && make lint` 全绿 |
+| **M55** | ⏳ 待启动 | [`57-m55-nm-process-binding-and-discovery-v2.md`](./57-m55-nm-process-binding-and-discovery-v2.md) | **N:M 物理绑定 & Discovery v2 默认转正**（`ADR-36 v1.2.0`）：启用 `contract_module_process_bindings` 替代单值绑定、升级 `ADR-16`/`I4'`（`auto_bind_process`）/多宿主漂移/`HYBRID_PROCESS` 拓扑边/物理按逻辑 `subsystem` 动态聚类/Stage 2 多模块归因、`discovery.v2_enabled=true` 默认转正、`ArchProcess.GroupID` 可空化与下线 v1 `import-blueprint` | 单公共模块绑定 3 进程、认领自动补绑、`HYBRID_PROCESS`、物理聚类与无进程组纳管单测全绿 |
+| **M56** | ⏳ 待启动 | [`58-m56-smart-binding-recommendations-and-demo.md`](./58-m56-smart-binding-recommendations-and-demo.md) | **三通道智能推荐绑定引擎 & Demo/沙箱/压测工具升级**（`ADR-36 v1.2.0`）：实现 `ARTIFACT_MATCH` / `SO_MAP_MATCH`（Agent `/proc/<pid>/maps` `.so` 采样）/ `PROTO_INFERRED` 推荐引擎、只推荐不静默落库、`only_mine` 收件箱过滤与批量确认/忽略 API、`SANDBOX_DEMO` 沙箱与 `seed-large-topology` 2500+ N:M 压测工具改造 | 三通道置信度分级与零静默落库全绿 + `cmd/agent` 九包防腐通过 + `demo` E2E 全绿 |
+| **M57** | ⏳ 待启动 | [`59-m57-frontend-product-switcher-and-binding-workbench.md`](./59-m57-frontend-product-switcher-and-binding-workbench.md) | **前端全局产品切换器、绑定工作台重塑与全链路验收**（`ADR-36 v1.2.0`）：顶栏双模全局产品切换器与全量 `X-Product-Id` 注入/缓存/SSE 隔离、`/architecture` 只读树（支持无 `group`）+ N:M 绑定与推荐确认台、`/topology` 物理聚类、`/discovery`/`/proto-pipeline`/`/agents`/`/admin/settings`/`/dashboard`/`NotificationBell` 全量适配与 E2E 终验 | Vitest + `make lint` + `TEST_DB_DSN=... make test` + `make build && make clean` 全绿 |
 
 ---
 
@@ -324,7 +340,7 @@ flowchart LR
 ## 4. 全局质量红线与安全验证计划 (Quality Gates & Security Verification Plan)
 
 ### 4.1 工程与架构门禁
-1. **表名前缀与隔离数据库铁律**：全部 **`44` 张核心业务表**（M1~M20 `19` 张 ➔ M23~M26 `30` 张 ➔ M30a~M32 `36` 张 ➔ M35 `37` 张 `contract_proto_import_owners` ➔ M37~M38 `39` 张 `contract_proto_sync_jobs` / `contract_proto_governance_configs` ➔ M42 `40` 张 `contract_proto_pool_reconcile_runs` ➔ M43 `42` 张 `contract_proto_publish_runs` / `contract_proto_pipeline_runs` ➔ 后 M45 `#43` `contract_breaking_change_events` ➔ M49 `#44` `contract_ci_gate_runs`）+ `contract_settings` 运行配置表（共 **`45` 张 `contract_*` 模型表**）必须以 `contract_` 开头；所有数据库单测强制调用 `testdb.SetupIsolatedDB(t)`，严禁将 `TEST_DB_DSN` 指向生产或团队共享库。
+1. **表名前缀与隔离数据库铁律**：自 `M54` 起彻底废除 `contract_subsystems`、`contract_functional_groups`、`contract_modules`、`contract_mig_backups`（逻辑架构归口共享只读表 `architecture_elements`，`PlatformArchElement` 严禁加入 `OwnModels()`），并新增 `contract_arch_profiles`、`contract_module_process_bindings`、`contract_product_ci_tokens`，改造后全系统严格维持 **`44` 张 `contract_*` 自有表**（含 `contract_settings` 及分区表 `contract_rpc_records`），全部业务表均归类为显式 `product_id NOT NULL`（C 类）或外键隐式继承（D 类）；所有数据库单测强制调用 `testdb.SetupIsolatedDB(t)`，严禁将 `TEST_DB_DSN` 指向生产或团队共享库。
 2. **主从与命令行隔离防腐门禁**：`go list -deps ./cmd/agent ./pkg/crosrpc ./pkg/agentproto ./pkg/csgdlink ./pkg/rpcmon ./pkg/csgmock ./pkg/ebpf ./pkg/transport ./pkg/replay`（`cmd/agent/deps_test.go`，九包守卫）输出中严禁出现 `gorm.io`、`code-common/backend/gormdb`、`code-contract/internal/server`、`code-contract/models`、`dynamicpb`、`protoregistry`、`github.com/bufbuild/protocompile`、`github.com/go-git/go-git` 或 `go-billy`（Agent 回传 `ObservedEgressCalls` 仅依赖 `pkg/crosrpc` 二进制头解析，**`pkg/rpcmon` 采用手写纯 Go Wire 编解码、纯 Go `CrosTCP` 与纯 Go `CrosMesh` 128B HELLO + 40B 数据头直连现网，严禁依赖 `google.golang.org/protobuf` 与外部 C++ 探针子进程**，**`pkg/transport` 采用 `CGO_ENABLED=0` 纯 Go `debug/elf` + `cilium/ebpf`，严禁引入 CGO、`.so` 插件或调用外部 `readelf`/`nm`**）；`go list -deps ./cmd/agent ./cmd/server` 亦严禁引入任何 `sqlite` 驱动，全仓严禁通过 `os/exec` 调用外部 `protoc` 或任何外部 C++ 探针子进程（共享宿主机 `codes/` Git 缓存已于 M33~M36 统一采用 `code-common/backend/gitsync` 两层锁保护的无工作树 `git` 对象直读，并已彻底下线 `go-git memfs`）。
 3. **eBPF 双层测试门禁**：内核探针挂载测试以 `//go:build linux && ebpf` 隔离（无 `CAP_BPF` 时自动 `t.Skip` 并输出原因）；分帧、Mock 匹配、头部自愈与 `/proc` 解析必须在普通非特权环境下 100% 单元测试覆盖。
 4. **前端产物体积增量与只读无锁红线**：严禁引入 `monaco-editor` 等 MB 级重型浏览器编辑引擎或在线悲观文件锁字段（`locked`/`locked_by`）；以 M21 交付态构建基线（`__federation_expose_App` ~2.83MB raw / `elk.bundled` ~1.47MB raw）为基准，**`M22~M26` 新增前端静态 JS 构建产物总增量必须严格控制在 `<= 150KB gzip`（`<= 500KB` 未压缩）以内**，所有样式 100% 使用 `--color-*` 语义 Token 兼顾亮暗主题且零 `any`。

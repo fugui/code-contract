@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 系统总体架构与主从协同设计
 
 - **文档编号**：`01-system-architecture.md`
-- **文档版本**：v1.15.0（M1~M46 已交付，同步 `ADR-32` M47~M49 演进规划：6 组 15 项五线飞轮菜单、`44` 张核心业务表 + `contract_settings` = `45` 表、共享 Git 缓存破坏性变更七态异步 MR 溯源、双闸门控制台与黄金反向滋养，严守 `cmd/agent` 九包零 DB / 零 `.pb` / 零 CGO / 零外部探针子进程物理防腐红线）
-- **更新日期**：2026-11-29
+- **文档版本**：v1.16.0（M1~M52 已交付，依据 `ADR-36` 规划 `M53 ~ M57`：全产品域 `product_id` 强隔离、逻辑架构归口 `code-bench` 只读共享表 `architecture_elements`、废旧 4 表增 3 表维持 `44` 张自有表、`data/protos/products/<product_id>/` 隔离、N:M 物理绑定，严守 `cmd/agent` 九包防腐红线）
+- **更新日期**：2026-12-06
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M46 已交付 (`✅ 已交付`)；同步 `ADR-32` (`M47 ~ M49`) 架构演进设计
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
+- **状态**：M1~M52 已交付 (`✅ 已交付`)；启动 `ADR-36` (`M53 ~ M57`) 架构演进设计
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.16.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）演进系统总体架构**：1. 接入 `code-bench` 共享只读表 `architecture_elements`（`PlatformArchElement` 严禁入 `OwnModels()`）与 `repositories.subsystem_id -> product_id` 归属；2. 废旧 4 表（`contract_subsystems/functional_groups/modules/mig_backups`）并新增 3 表（`contract_arch_profiles` / `contract_module_process_bindings` / `contract_product_ci_tokens`），全库收敛为 `44` 张 `contract_*` 自有表；3. 建立全系统 `product_id` 强隔离与 `data/protos/products/<product_id>/` 分产品存储目录树；4. 保持 `cmd/agent` 九包零 DB / 零 `.pb` / 零 CGO 防腐红线不变，仅在 `M56` 增补纯标准库 `/proc/<pid>/maps` `.so` basename 轻量采样 |
 | **v1.15.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步术语正名**：采集事件统一为 `EVENT_CAPTURE_FRAME`，控制面/API/数据库语境统一为「RPC 记录 / 调用 / 采集帧」，DB 语义统一标注「单个数据库事务」 |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）同步五线飞轮双向闭环与双闸门台账**：1. 菜单由 6 组 14 项校准因果链顺序并在 M49 扩展为 **6 组 15 项**（增设 `/ci-gates`）；2. 持久化扩展至 **`44` 张核心 `contract_*` 业务表 + `contract_settings` = `45` 张表**（新增表 #44 `contract_ci_gate_runs`，扩展表 #43 `contract_breaking_change_events` SHA 与 MR 溯源列）；3. 控制面 `decoder.Registry` 事务后钩子联动 `gitclient.BreakingAttributor` 异步完成七态 MR 归因（零阻塞激活事务），`protodoc`/`topology`/`dashboard` 打通黄金覆盖率 `O(1)` 反向滋养与零评估显性化 |
 | v1.5.0 | 2026-11-05 | 对齐 ADR-11 / ADR-12 双录、调用树与 `ScopedEgressMocks` 调用链闭包重放设计 |
@@ -87,7 +88,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **部署拓扑与规模** | 集中式无特权部署（对接 CodeBench 网关与共享 PostgreSQL） | 每台受控业务宿主机部署 1 个守护进程（`1 Agent : N 目标进程`） |
 | **操作系统特权** | 普通非特权用户运行，**零内核钩子、零业务宿主机 `/proc` 访问** | 需具备 `CAP_BPF` + `CAP_NET_ADMIN`（挂载 eBPF 与读取本机 `/proc`；纯 CSG 发现与 `CLIENT_INJECT`/`PUB_STUB` 仿真可按降级能力运行） |
-| **持久化与状态** | 有状态：唯一连接 PostgreSQL（读写 **44 张核心 `contract_*` 业务表**、`contract_settings` 及平台公共表，共 `45` 张模块表） | **完全无数据库**：不连任何 DB、不持有数据库凭据，仅维护运行期内存态 |
+| **持久化与状态** | 有状态：唯一连接 PostgreSQL（读写 **44 张自有 `contract_*` 表**及只读平台共享表 `users`/`departments`/`repositories`/`architecture_elements`/`sys_audit_logs`，生产 `OwnModels()` 严禁迁移共享表）；聚合 Proto 产物目录按 `data/protos/products/<product_id>/` 分产品隔离 | **完全无数据库**：不连任何 DB、不持有数据库凭据，仅维护运行期内存态 |
 | **Protobuf 依赖** | 引入 `google.golang.org/protobuf/types/dynamicpb` 动态反序列化、`protocompile` 纯 Go 编译与 AST Diff | **零 `.pb` / `protoregistry` 依赖**：编译依赖图严禁出现 `dynamicpb` / `protoregistry` / `protocompile` / `gorm`（`pkg/rpcmon` 采用纯 Go 手写 Wire 编解码） |
 | **协议解析深度** | 调用 `pkg/crosrpc` 解析头（`ucProtocol ∈ [0..7]`）+ 调用 `internal/server/decoder` 解码 Payload；调用 CSG 发现/蓝图对账引擎与四阶段共享 Git 缓存流水线 | 调用 `pkg/crosrpc` 解析 `24 + usHeadLen` 之前的协议头（Payload 视为不透明字节切片）；通过 `pkg/csgdlink` / `pkg/rpcmon` / `pkg/csgmock` 处理 CSG `dlink` 控制面与 `RPCMonitorService` |
 | **录制与重放职责** | 批次协同编排（含 `csg_snapshots` & `ADR-25` 降噪配置）、落盘归档（`transport_proto = 1 \| 4`）、两阶段模块归因、架构一致性验证、双层回归 Diff 报告、黄金套件与 CI 门禁 | 基于 `pkg/transport.Driver`（`builtin-tcp` Socket eBPF + `EgressProxy`，及 `builtin-drt-uprobe` 锚定 `DRT_WriteBulk` + `DRT_ReadNoCheckLen` 全双工 uprobe）执行 TCP/Mesh 旁路采集与源头噪音丢弃、CSG 双层自动发现、重放注入与三模仿真测试（含 Mesh 录制帧 ➔ TCP 重放发送期 `ucProtocol: 4->1` 归一化）、二进制 Mock 匹配与头部偏移自愈 |

@@ -1,9 +1,9 @@
 # 架构与活体契约治理 (`code-contract`) 特性清单与需求范围界定规范 (Feature Matrix & Scope)
 
 - **文档编号**：`01-feature-matrix.md`
-- **文档版本**：v2.33.0
-- **更新日期**：2026-11-29
-- **当前阶段**：阶段一：特性清单与边界明确（M1~M50 已全量交付，完成 `ADR-32` 五线飞轮与 `ADR-33` 业务术语正名）
+- **文档版本**：v2.34.0
+- **更新日期**：2026-12-06
+- **当前阶段**：阶段一：特性清单与边界明确（M1~M52 已交付，启动 [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) `M53 ~ M57` 演进）
 - **状态**：M1~M50 已全量交付 (`✅ 已交付`)
 - **系统理念**：[《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》](./02-living-contract-philosophy.md)
 - **协议依据**：详见项目内置参考文档 [`docs/07-references/01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md)（v1.0.0）与 [`docs/07-references/02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)（`DRT_ReadLen / DRT_ReadNoCheckLen` 实证 ABI）、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)（v2.2.0）、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md)（v2.0.0）、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md)（v1.1.0，含读侧扩展）、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)（v1.1.0）、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-26`](../05-adr/26-shared-git-cache-and-subsystem-proto-tree-adr.md)（r4）、[`ADR-27`](../05-adr/27-proto-export-directory-and-normalization-governance-adr.md)、[`ADR-28`](../05-adr/28-uservice-normalization-pg-flattening-and-compile-closure-adr.md)、[`ADR-29`](../05-adr/29-proto-contract-pipeline-closure-and-ia-redesign-adr.md)（r4）、[`ADR-30`](../05-adr/30-contract-library-and-three-lines-ia-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 与 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)
@@ -12,6 +12,7 @@
 
 | 版本 | 日期 | 修订要点 |
 | :--- | :--- | :--- |
+| v2.34.0 | 2026-12-06 | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）升级架构与需求边界**：1. 终止自建逻辑架构主数据，将 `code-bench` 四级表 `architecture_elements` 确立为逻辑 SSOT（`PlatformArchElement` 只读不写），废止 `A-03` 单进程约束，演进为 `Module ↔ ArchProcess` N:M 物理绑定（`A-03'`）与 `I4'`；2. 全系统引入 `product_id` 一级强隔离域（含 28 张 C 类表、分产品 CI Token、解码池、文档缓存、SSE、AST 查重、流水线锁、噪音规则与治理大盘）；3. 默认转正 Discovery v2 并下线旧逻辑 CRUD 与 v1 `import-blueprint`，新增三通道智能推荐绑定引擎与软引用断链自愈机制 |
 | v2.33.0 | 2026-11-29 | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md) 全量交付全仓业务术语正名（`M50` 已交付）**：L1 及以上语境统一为「RPC 记录 (`RpcRecord` / `contract_rpc_records`)」与「调用链 (`CallChain` / `/call-chains`)」，并移除过时路由重定向 |
 | v2.32.0 | 2026-11-29 | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 规划并冻结 `M47 ~ M49` 五线飞轮闭环基线**：新增 `F-56`（M47：因果链菜单校准、`/discovery` 空态双引导、`CI_GATE` 只读可见性、黄金用例 `service_name` 筛选与文档多样本切换）、`F-57`（M48：破坏性变更 `from/to_commit_sha` 抄录 + 七态异步 MR 归因溯源、契约库/目录黄金覆盖率 `O(1)` 零 `bytea` 聚合、大盘终态校准与零评估显性化）与 `F-58`（M49：表 #44 `contract_ci_gate_runs` 含 `RUNNING` 与全前置拦截态、主控重启对账、`/ci-gates` 控制台与 `/replay?task_id=` 穿透）；同步新增验收场景 `SC-35 ~ SC-37` |
 | v2.31.0 | 2026-11-28 | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）补齐 RPC 离线自愈重放生产就绪基线 (`D1`~`D5`, `P2-1`)**：新增 `F-55`（Agent 结构化 `ReplayItemDetail`/`MockTraceEvent` 与逐条状态判定、控制面 Fail-Closed 回收及禁止自降级回包、多段 `MsgTypeRspSeg` 聚合与断连重建、重放期探针 `ARMED` 门禁 `409 PROCESS_NOT_ARMED`、`ReplayTask`/`ReplayItem` 派生汇总字段与 `RediffTask` 异常保留、单包调试抽屉迁移 `arch_process_id` + 源/目标过程解耦及 `/discovery` 深链闭环）及端到端验收场景 `SC-34` |
@@ -100,7 +101,7 @@
 | :--- | :--- | :--- |
 | **A-01** | 业务进程之间普遍使用 **CROS RPC 长连接**；录制 / 重放前**可以接受重启目标进程或触发重连** | F-08、F-09、F-11、F-12 |
 | **A-02** | 每个操作系统进程**至多监听 1 个** CROS RPC TCP 端口（兼容 CSG `GET_BIND_ADDR` 动态端口分配及单端口发布多个 64B 运行期服务；纯客户端进程或仅发布 `dophi_mesh://` 的进程 TCP 监听端口为 `0`）。**依据 `ADR-24`，进程通信角色由 `ArchProcess.declared_role`（人工声明，缺省 `UNKNOWN`）与 `Process.observed_role`（实例观测：`SERVER / CLIENT_ONLY / DUAL`）显式表达，`DefaultListenPort` 仅作静态端口提示，不再以 `0` 隐式推断角色** | F-02、F-08、F-33、F-34、F-36、F-37 |
-| **A-03** | 每个业务功能模块（`module_kind = 'BUSINESS'`）全局只归属 **1 个标准架构进程 (`ArchProcess`)**（接口库模块 `module_kind = 'CONTRACT_LIB'` 为纯编译期契约定义属主，不绑定任何运行期 `ArchProcess`）；**1 台 Agent 即代表 1 套独立运行环境**（支持多套 `SHARED` 公共测试环境与多套 `PRIVATE` 个人环境），单套环境（单个 Agent）内同一标准进程只部署 **1 份**（`1:1` 挂载，不存在单环境内多副本负载均衡；多 PID 同类进程在实例层折叠为 `Process.observed_pids`）。**依据 `ADR-24` L1 双粒度建模，服务认领进 `Module M` 时要求权威环境 `ACTIVE` 放置同属 `ArchProcess P` 且 `M.arch_process_id ∈ {NULL, P}`（不变量 I4）；运行期出现跨进程放置时标记 `PLACEMENT_DRIFT` 告警（I5）** | F-02、F-02.1、F-05、F-12、F-37、F-39 |
+| **A-03'** | **全产品域强隔离与 `Module ↔ ArchProcess` N:M 物理绑定（由 [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) 演进，废止旧单进程限制）**：系统以 `code-bench` `architecture_elements` 中的 `product` 节点（`product_id`）作为一级强隔离域，各产品之间逻辑树、物理资产、契约、Proto 流水线/解码池/缓存/CI Token/大盘完全隔离、零跨产品共享。同产品内允许 1 个业务模块（`module_kind = 'BUSINESS'`）通过 `contract_module_process_bindings` 绑定 `0..N` 个 `ArchProcess`，也允许 1 个 `ArchProcess` 承载 `0..N` 个模块（接口库 `CONTRACT_LIB` 禁止绑定任何进程）；**1 台 Agent 即代表 1 套独立运行环境**，单环境内同一标准进程只部署 `1` 份。服务认领进 `Module M` 时执行 `I4'` 校验（支持 `auto_bind_process` 自动补绑宿主进程差集 $\Delta = P_{\text{act}}(S) \setminus B(M)$），仅当出现未绑定宿主差集时才触发 `PLACEMENT_DRIFT` | F-02、F-02.1、F-05、F-12、F-37、F-39 |
 | **A-04** | 同一进程内的功能模块之间走**进程内函数调用**，不经过网络 | F-02、F-05 |
 | **A-05** | **分模式唯一供给（由 ADR-16 / ADR-24 演进）**：对于默认**独占契约 (`EXCLUSIVE`)** 及**未认领服务身份（`module_id IS NULL`）**，同一 `ascServiceName` 在 `uk_contract_mod_svc_name_excl` 作用域内**至多存在 1 行身份记录**（同名服务被多个进程发布时不复制身份行，而是在 `contract_service_placements` 挂多条放置记录，并在 L2 架构收件箱中裁决为冗余部署合并或 **`MULTI_IMPL` 拆分**）；对于登记在接口库模块下的**多实现契约 (`MULTI_IMPL`)**，允许多个业务模块各自以唯一业务身份 `impl_key` 实现同一 `ascServiceName`（按 `(contract_id, impl_key)` 与 `(contract_id, module_id)` 唯一），且同一 `service_name` 不得同时存在独占供给与多实现契约；模块间依赖支持显式绑定「具体服务实现 (`service_id`)」、「多实现契约分发 (`contract_id`)」或声明依赖外部系统 | F-02、F-02.1、F-03、F-05、F-05.1、F-37、F-39 |
 | **A-06** | 重放**只在测试环境**执行；目标进程对 DB / MQ 等非 CROS RPC 依赖的副作用首期不处理（DB 中主要是很少变化的元数据） | F-12、Non-Goal 8 |
@@ -483,7 +484,7 @@ erDiagram
 - **Non-Goal 4（不引入 Keploy，但收口 `.proto` 与 MR 治理）**：不依赖外部 Keploy 工具链；原计划由 `code-proto` 承担的 `.proto` 源码管理与 Git/MR 门禁因外部系统废弃，正式由 [`ADR-18`](../05-adr/18-proto-full-lifecycle-and-git-mr-governance-adr.md) 纳入 `code-contract` M22~M26 规划，不再作为平台永久非目标。
 - **Non-Goal 5（Agent 无状态、无 Schema）**：Agent 不连数据库、不持有数据库凭据、不接收或解析 `.pb`；主控所有业务表冠以 `contract_` 前缀。
 - **Non-Goal 6（不污染宿主机全局网络）**：eBPF 只作用于主控下发的目标 PID 集合、监听端口与下游 `IP:Port`，其余连接原样放行。
-- **Non-Goal 7（不依赖外部系统同步架构元数据）**：`code-contract` 是架构元素与拓扑的 SSOT，不与 `code-bench` 等外部系统建立架构元数据轮询或强同步（Git 仓库仅作为 `.proto` 契约源码同步与 MR 门禁集成源）。
+- **Non-Goal 7（不自行双写或接管平台逻辑架构主数据，修订自 ADR-36）**：逻辑架构四级树（`product → subsystem → group → module`）与代码仓子系统归属（`repositories.subsystem_id`）的唯一真实源（SSOT）归口于 `code-bench`（`architecture_elements` / `repositories`）；`code-contract` 通过只读共享模型 `PlatformArchElement` 直读平台主数据，不提供逻辑架构增删改入口，不建立跨系统 DB 物理外键，也不通过定时拷贝维护影子三表。
 - **Non-Goal 8（不隔离非 CROS RPC 依赖的副作用）**：重放只在测试环境执行 (A-06)；目标进程对 DB、缓存、MQ 等的访问不做 Mock 或回滚。
 - **Non-Goal 9（不做 MNG 握手语义仿真）**：MNG 管理消息只解析展示并原样回放 (A-08)；含挑战—应答或一次性随机数的握手不保证重放成功。
 - **Non-Goal 10（不支持容器 PID 命名空间与多副本模块）**：首期只支持宿主机 PID 命名空间内的进程；不支持同一功能模块多副本部署 (A-03)。
@@ -536,7 +537,7 @@ erDiagram
 
 | 术语 | 说明 |
 | :--- | :--- |
-| **SSOT** | Single Source of Truth，单一真实源；本模块是架构元素的唯一权威来源 |
+| **SSOT** | Single Source of Truth，单一真实源；逻辑架构（`product → subsystem → group → module`）与仓归属以 `code-bench` 为 SSOT，物理进程与契约治理属性（`ArchProcess` / `ArchProfile` / `ModuleProcessBinding` / `ModuleService`）以 `code-contract` 为 SSOT |
 | **`RPC_COMM_HEAD_S`** | 24B 公共消息头，含魔术字 `unMagicInfo`、`ullSNO`、`uiLength`、`usHeadLen`、`ucMsgType`、`isPacked` |
 | **`unMagicInfo`** | 8B 魔术字：7B `"CSE.TCP"` + 1B `ucProtocol` |
 | **`ullSNO`** | 公共头偏移 `8..15` 的 8B 大端消息序号，用于同一连接内 REQ / RSP 配对 |
