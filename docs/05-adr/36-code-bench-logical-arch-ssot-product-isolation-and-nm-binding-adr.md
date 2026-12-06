@@ -1,9 +1,9 @@
 # ADR-36：逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策
 
 - **文档编号**：`36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md`
-- **文档版本**：v1.1.0
+- **文档版本**：v1.2.0
 - **日期**：`2026-12-06`
-- **状态**：📝 架构决策草案（Proposed —— 待架构师审核，暂未实施）
+- **状态**：📝 架构决策草案（Proposed —— 待架构师审核，**优先于 ADR-35 全量实施**）
 - **关联特性**：`F-01`~`F-05`、`F-08`、`F-14`、`F-15`、`F-18`、`F-24`~`F-34`、`F-39`、`F-44`~`F-49`
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **关联外部基线**：[`code-bench ADR-01：架构元素四级层级演进（引入产品/系统层）与工程构建/职能域元数据扩展`](../../../code-bench/docs/05-adr/01-arch-element-product-tier-and-metadata-extension.md)
@@ -14,14 +14,16 @@
   - **演进 [`ADR-16`](./16-multi-implementation-service-contract-adr.md)**：多实现契约（`ServiceContract` / `CONTRACT_LIB` / `MULTI_IMPL`）适配 `PlatformArchElement` 软引用与 `N:M` 绑定校验；
   - **演进 [`ADR-17`](./17-topology-single-layer-drilldown-and-layout-ux-adr.md)**：逻辑拓扑兼容 `module` 直挂 `subsystem`（无 `group` 节点），物理拓扑默认按逻辑 `subsystem` 动态聚类展示；
   - **演进 [`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)**：默认转正 `discovery.v2_enabled` 并移除 v1 `import-blueprint` 遗留路径；升级 `I4` 认领一致性、`MULTI_HOST` 多宿主与 `PLACEMENT_DRIFT` 放置漂移语义以原生支持公共模块多进程部署；
-  - **演进 [`ADR-26`](./26-shared-git-cache-and-subsystem-proto-tree-adr.md) 与 [`ADR-29`](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md)**：共享 Git 同步优先读取 `repositories.subsystem_id -> product_id`，聚合 Proto 目录树（`data/protos/products/<product_id>/`）与动态解码池（`DecoderRegistry`）全面按 `product_id` 隔离。
+  - **演进 [`ADR-26`](./26-shared-git-cache-and-subsystem-proto-tree-adr.md) 与 [`ADR-29`](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md)**：共享 Git 同步优先读取 `repositories.subsystem_id -> product_id`，聚合 Proto 目录树（`data/protos/products/<product_id>/`）与动态解码池（`DecoderRegistry`）全面按 `product_id` 隔离；
+  - **作为 [`ADR-35`](./35-proto-source-remediation-and-plan-apply-governance-adr.md) 的前置实施底座（先全量交付本 ADR，再实施 ADR-35）**：本 ADR（M53~M57）优先落地全系统 `product_id` 强隔离、`code-bench` 逻辑架构与仓库归属 SSOT（`repositories.subsystem_id -> product_id`）、分产品聚合 Proto 目录树与祖先链 `owner_id` 鉴权体系，为 ADR-35 源码整改工作台、分仓 `RemediationPlan v1` 契约及分产品外部执行凭据提供稳定地基，避免跨团队契约与数据模型二次返工。
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
 | v1.0.0 | 2026-12-06 | 初稿：确立逻辑架构归口 `code-bench` 只读 SSOT、彻底下线旧三表、全系统按 `product_id` 强隔离、现网发现驱动物理架构、`Module ↔ ArchProcess` N:M 绑定、三通道智能推荐绑定与 M53~M57 分期落地路线。 |
-| **v1.1.0** | **2026-12-06** | **全仓检视与零包袱修订**：<br>1. 明确项目尚未现网部署、每次部署前先执行 `make reset-db`，**彻底移除存量数据迁移脚本 (`cmd/migrate-adr36`)**，同步清理历史迁移表 `contract_mig_backups` 与 `MigrateCSGPlaceholderModules` 债务，确立 `make reset-db` 洁净重建契约（§8）；<br>2. 新增 **§9 `demo` 靶场、Proto 沙箱与大规模拓扑压测工具改造设计**（`SANDBOX_DEMO` 独立产品、直挂子系统样本、`artifacts` 对齐与测试夹具）；<br>3. 补齐全仓产品域隔离遗漏的 8 项运行时/安全/缓存组件：**分产品 `contract_product_ci_tokens`**、`SSEBroker` 按产品过滤、`protodoc` 缓存键、AST 重复结构体分产品隔离、Pipeline 分产品互斥锁与去抖、噪音规则分产品隔离、跨实体同产品一致性不变量，以及 `dashboard/overview` 与 `callgraph/hydrate` 适配。 |
+| v1.1.0 | 2026-12-06 | 全仓检视与零包袱修订：<br>1. 明确项目尚未现网部署、每次部署前先执行 `make reset-db`，**彻底移除存量数据迁移脚本 (`cmd/migrate-adr36`)**，同步清理历史迁移表 `contract_mig_backups` 与 `MigrateCSGPlaceholderModules` 债务，确立 `make reset-db` 洁净重建契约（§8）；<br>2. 新增 **§9 `demo` 靶场、Proto 沙箱与大规模拓扑压测工具改造设计**（`SANDBOX_DEMO` 独立产品、直挂子系统样本、`artifacts` 对齐与测试夹具）；<br>3. 补齐全仓产品域隔离遗漏的 8 项运行时/安全/缓存组件：**分产品 `contract_product_ci_tokens`**、`SSEBroker` 按产品过滤、`protodoc` 缓存键、AST 重复结构体分产品隔离、Pipeline 分产品互斥锁与去抖、噪音规则分产品隔离、跨实体同产品一致性不变量，以及 `dashboard/overview` 与 `callgraph/hydrate` 适配。 |
+| **v1.2.0** | **2026-12-06** | **演进顺序与后续准入规范明确**：确立**先全量实施本 ADR（M53~M57）、再实施 `ADR-35`** 的演进顺序；明确后续新增业务表产品域分类准入约束（§3.5）、分产品机器 Token 标准隔离范式（§6.2）以及 M53~M57 与 `ADR-35` 的衔接约定（§10）。 |
 
 ---
 
@@ -227,6 +229,8 @@ func (PlatformArchElement) TableName() string { return "architecture_elements" }
 | **C. 显式增加 `product_id`** | 28 | `contract_agents`、`contract_arch_process_groups`、`contract_arch_processes`、`contract_service_contracts`、`contract_module_services`、`contract_module_dependencies`、`contract_dependency_decisions`、`contract_topology_layouts`、`contract_git_repos`（`*uint`）、`contract_git_proto_bundles`、`contract_proto_import_owners`、`contract_proto_sync_jobs`、`contract_proto_governance_configs`、`contract_proto_pool_reconcile_runs`、`contract_proto_publish_runs`、`contract_proto_pipeline_runs`、`contract_proto_schemas`、`contract_proto_operations`、`contract_breaking_change_events`、`contract_recording_sessions`、`contract_rpc_records`、`contract_replay_tasks`、`contract_golden_suites`、`contract_ci_gate_runs`、`contract_check_reports`、`contract_mr_check_runs`、`contract_notifications`、`contract_attribution_jobs` | 作为产品一级隔离边界直接承担查询与唯一约束 |
 | **D. 外键隐式继承产品域** | 10 | `contract_processes`（via `agent_id`）、`contract_discovery_snapshots`（via `agent_id`）、`contract_service_placements`（via `agent_id`/`module_service_id`）、`contract_process_dependencies`（via `agent_id`）、`contract_proto_files`（via `git_repo_id`/`bundle_id`）、`contract_proto_file_versions`（via `proto_file_id`）、`contract_proto_doc_symbols`（via `schema_id`）、`contract_golden_suite_items`（via `suite_id`）、`contract_replay_items`（via `task_id`）、`contract_check_violations`（via `report_id`） | 严格受所属父表 `product_id` 约束，跨表校验防止跨产品关联 |
 | **E. 平台全局共享配置** | 3 | `contract_settings`、`contract_check_rules`、`contract_vocabulary_terms` | 系统级默认治理参数、检查规则与基础标准词库，保持平台共享 |
+
+> **后续新增业务表准入约定**：自本 ADR 落地起，所有后续特性新增业务表（含 [`ADR-35`](./35-proto-source-remediation-and-plan-apply-governance-adr.md) 预留的 `contract_remediation_*` 等表）均须直接按上述 **C 类**（显式 `product_id NOT NULL`）或 **D 类**（经父表外键隐式继承 `product_id`）归类并纳入 `models/architecture_guard_test.go` 与 `BusinessTableNames()`，严禁再引入无产品域隔离的新业务表。
 
 ### 3.6 磁盘目录、内存缓存、实时推送与并发锁的产品域隔离
 
@@ -437,7 +441,7 @@ flowchart LR
      6. `Notification` 必须携带 `product_id`，前端通知铃铛展示所属产品标签并在点击跳转深链时同步切换目标 `product_id`。
 3. **非前端入口定域、分产品 CI Token 与噪音规则隔离**：
    - **Git Push / MR Webhook**：通过 `platform_repo_id -> repositories.subsystem_id -> architecture_elements(parent_id=product_id)` 自动定域所属产品；未绑 `subsystem_id` 的仓库记录日志并跳过契约流水线；
-   - **CI Gate Token (`handlers/ci_auth.go`)**：`CIOrAdminGuard` 校验 `X-Contract-CI-Token` 时查询 `contract_product_ci_tokens`（保持常量时间比对与滑动窗口限流），认证通过后直接由 Token 记录派生可信 `product_id` 注入上下文（不信任调用方伪造的 `X-Product-Id`）；
+   - **CI Gate Token (`handlers/ci_auth.go`)**：`CIOrAdminGuard` 校验 `X-Contract-CI-Token` 时查询 `contract_product_ci_tokens`（保持常量时间比对与滑动窗口限流），认证通过后直接由 Token 记录派生可信 `product_id` 注入上下文（不信任调用方伪造的 `X-Product-Id`）；该「1 产品 1 专属机器 Token → 服务端派生可信 `product_id`」模式确立为本系统面向外部自动化调用的标准隔离范式，供后续特性（如 [`ADR-35`](./35-proto-source-remediation-and-plan-apply-governance-adr.md) `remediation_executor`）直接复用；
    - **噪音服务规则 (`internal/server/noise/rules.go`)**：`LoadEffectiveNoiseConfig(ctx, db, productID)` 必须按 `product_id` 过滤 `contract_module_services.is_noise_service = true`，防止产品 A 标记的噪音服务误丢弃产品 B 同名业务服务的录制 RPC 记录；全局通配规则按「平台基线 + 分产品覆写（`product.<id>.noise_service_rules`）」生效；
    - **Agent 管控与注册**：Agent 注册或下载安装命令生成时强制关联选定产品的 `product_id`（Agent 心跳/上报按自身已绑 `agent.product_id` 归档，不依赖 HTTP Header）。
 
@@ -603,6 +607,8 @@ flowchart LR
 | **M55** | **N:M 物理绑定 & Discovery v2 转正** | M54 | 1. 新增 `contract_module_process_bindings`；<br>2. 升级 `I4'`、多宿主/漂移、拓扑边 (`HYBRID_PROCESS`)、`ADR-16` 与 Stage 2 归因；<br>3. 默认启用 Discovery v2 并下线 v1 `import-blueprint`；`ArchProcess.GroupID` 可空化 | 单公共模块成功绑定 3 个不同进程且拓扑、录制归因与多宿主均准确；认领 `auto_bind_process` 自动补绑正常；无需预建 `ArchProcessGroup` 即可完成发现纳管 |
 | **M56** | **三通道智能推荐绑定引擎 & Demo/压测工具升级** | M55 | 1. 实现 `BindingRecommendationService`（通道 1 `ARTIFACT_MATCH` + 通道 3 `PROTO_INFERRED`）；<br>2. 可选扩展 Agent `/proc/<pid>/maps` `.so` 采样支持通道 2 `SO_MAP_MATCH`；<br>3. 架构收件箱按 `owner_id` / `related_developers` 分发与一键确认 API；<br>4. 完成 `demo/pkg/protosandbox`（`SANDBOX_DEMO`）、`demo/*_test.go` 与 `scripts/seed-large-topology` 适配 | `demo/start.sh` + `proto-sandbox seed` 跑通「现网发现 → 双通道推荐 → 一键确认绑定」闭环；压测脚本支持 2500+ 节点 N:M 造数 |
 | **M57** | **前端全局产品切换器 & 绑定工作台重塑** | M53~M56 | 1. 顶栏全局「产品/系统」切换器、Header 注入与 SSE 重连；<br>2. `/architecture` 重塑为只读树（兼容无 `group`）+ N:M 绑定/推荐确认台；<br>3. `/topology` 物理视图按逻辑 `subsystem` 动态聚类；<br>4. `/discovery` / `/proto-pipeline` / `/dashboard` / `NotificationBell` 适配与全链路 E2E 验收 | 全链路无需手工建任何逻辑模块或进程蓝图，从 `code-bench` 配好树与仓库 + Agent 现网发现，即可一键确认绑定并跑通拓扑/录制/回放/CI 门禁 |
+
+> **与 [`ADR-35`](./35-proto-source-remediation-and-plan-apply-governance-adr.md) 的实施顺序约定**：待本 ADR 的 **M53 ~ M57 全量实施并验收通过后，再启动 `ADR-35` 的后端与前端编码实施**；M53 ~ M57 推进期间，仅并行完成 `ADR-35` 的三方方案评审与外部自动化脚本离线 Mock 准备。
 
 ---
 

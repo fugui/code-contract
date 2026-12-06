@@ -113,8 +113,8 @@ docs/
 │   ├── 32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md  # ADR-32：[Implemented] 五线活体契约飞轮动线校准、双闸门可视拉通、破坏性变更 MR 溯源与黄金用例反向滋养架构决策
 │   ├── 33-rpc-record-and-call-chain-terminology-unification-adr.md  # ADR-33：[Implemented] 业务术语正名——全仓统一为「RPC 记录 (RpcRecord)」与「调用链」的架构决策（M50 已交付）
 │   ├── 34-runtime-service-instance-naming-convention-adr.md          # ADR-34：[Implemented] 现网「服务名-实例名」命名规范、四级契约撮合、多实例治理与 Demo 重构架构决策 (v1.1.0，M52 已交付)
-│   ├── 35-proto-source-remediation-and-plan-apply-governance-adr.md  # ADR-35：[Proposed] 业务仓 Proto 源码源头整改（Plan → Approve → Apply）、界面/协作边界与 RemediationPlan/ExecutionReport 契约 (v1.0.0)
-│   └── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[Proposed] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.1.0)
+│   ├── 35-proto-source-remediation-and-plan-apply-governance-adr.md  # ADR-35：[Proposed] 业务仓 Proto 源码源头整改（Plan → Approve → Apply）、界面/协作边界与 RemediationPlan/ExecutionReport 契约 (v1.1.0，后置于 ADR-36 实施)
+│   └── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[Proposed] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.2.0，优先于 ADR-35 全量实施)
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
 │   └── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告

@@ -1,12 +1,13 @@
 # ADR-35：业务仓 Proto 源码源头整改（Plan → Approve → Apply）与跨团队接口契约架构决策
 
 - **文档编号**：`35-proto-source-remediation-and-plan-apply-governance-adr.md`
-- **文档版本**：v1.0.0
+- **文档版本**：v1.1.0
 - **日期**：`2026-12-06`
-- **状态**：📝 架构决策草案（Proposed —— 供平台团队、自动化修复团队与试点业务团队联合评审，暂未实施）
+- **状态**：📝 架构决策草案（Proposed —— 供平台团队、自动化修复团队与试点业务团队联合评审，**严格后置于 ADR-36 实施**）
 - **关联特性**：`F-24`（开发静态规范检查与合标率）、`F-26`（MR 破坏性变更与影响面分析）、`F-32`（分层编译与依赖图）、`F-44`~`F-49`（共享 Git 缓存、Stage B 清理整顿、全池协调与四阶段契约流水线）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：
+  - **前置硬依赖——严格后置于 [`ADR-36`](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（先全量实施 ADR-36 M53~M57，再启动本 ADR 实施）**：本 ADR 的全部数据模型、API、前端工作台、负责人权限判定与跨团队执行契约均直接构建在 ADR-36 的底座之上（全系统 `product_id` 强隔离、`code-bench` 只读 SSOT `architecture_elements` 与 `repositories.subsystem_id -> product_id`、分产品聚合目录树 `data/protos/products/<product_id>/` 及祖先链 `owner_id` 授权）。
   - **承接并延展 [`ADR-26`](./26-shared-git-cache-and-subsystem-proto-tree-adr.md)、[`ADR-27`](./27-proto-export-directory-and-normalization-governance-adr.md) 与 [`ADR-28`](./28-uservice-normalization-pg-flattening-and-compile-closure-adr.md)**：延续 `code-contract` 对 `code-bench` 业务代码仓“仅只读采集、严禁持有写凭据”的唯读边界；同时将 Stage B (`rule-normalizer/v2`) 与 Stage C+ (R7 自愈 / R8 隔离) 暴露出的存量源码问题，从“平台侧兜底清洗”前移为“分仓建议 → 业务确认 → 独立脚本源头整改”的治本闭环；
   - **扩展 [`ADR-29`](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md)、[`ADR-30`](./30-contract-library-and-three-lines-ia-adr.md) 与 [`ADR-32`](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)**：在「开发合规」分组补齐与「增量 MR/CI 门禁」对称的「存量源码整改」工作台，并在 `/proto-pipeline` 与 `/dashboard` 增加轻量联动入口。
 
@@ -15,6 +16,7 @@
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
 | v1.0.0 | 2026-12-06 | 初稿：确立 Plan → Approve → Apply → Verify 治本架构、L1/L2/L3 可回写分级策略、控制台菜单与功能设计、三方团队 RACI 边界，以及《RemediationPlan & ExecutionReport 接口契约草案》（含第一批 L1 规则清单与防漂移硬规则）。 |
+| **v1.1.0** | **2026-12-06** | **与 ADR-36 对齐修订**：<br>1. 正式确立**先全量实施 `ADR-36`（M53~M57）、再实施本 ADR** 的前置硬依赖顺序；<br>2. 全面接入 `product_id` 强隔离与 `code-bench` 只读 SSOT（以 `product_id` + `subsystem_element_id` / `subsystem_code` 替代旧 `service_group` 归属，`UNASSIGNED` 隔离仓不参与计划生成）；<br>3. 修订 `RemediationPlan v1` 契约、分产品 `remediation_executor` Token 鉴权、C/D 类数据模型归类与 `owner_id` 祖先链 RBAC 判定规则。 |
 
 ---
 
@@ -73,17 +75,18 @@
      - **正式目标路由**：新增菜单项 **`源码整改建议`（`/proto-remediation`）**。
      - **轻量过渡可选方案**：若首期暂不改动宿主机 `remoteEntry.js` 侧边栏菜单项数，可先作为 [`ProtoGovernanceWorkbenchPage`](../../frontend/src/pages/ProtoSchemaWorkbenchPage/ProtoGovernanceWorkbenchPage.tsx) 下的新增子页签（`gov_tab=remediation`）灰度上线，流程验证成熟后再升格为独立菜单。
 
-2. **三处轻量联动入口（避免能力重复建设）**：
-   - **契约入库流水线（`/proto-pipeline`）**：在 `清理整顿 (normalize)` 与 `全池协调 (reconcile)` 阶段结果区提供 **「生成/刷新本批次整改建议」** 触发入口，将平台发现的清洗与隔离问题直接转成仓级整改报告。
-   - **治理大盘（`/dashboard`）**：在 [`StaticComplianceCard`](../../frontend/src/pages/DashboardWorkbenchPage/StaticComplianceCard.tsx) 中增补 **「存量源码整改收敛率」** 指标卡（展示待确认、已批准待修复、MR 进行中、已合入核销占比）。
-   - **站内通知（[`NotificationBellPopover`](../../frontend/src/components/NotificationBell/NotificationBellPopover.tsx)）**：新整改报告生成时向对应业务仓负责人发送通知；MR 合入且平台完成自动核销后推送闭环通知。
+2. **三处轻量联动入口（均运行在 ADR-36 顶栏全局「产品/系统（`product_id`）」上下文中，避免能力重复建设）**：
+   - **契约入库流水线（`/proto-pipeline`）**：在 `清理整顿 (normalize)` 与 `全池协调 (reconcile)` 阶段结果区提供 **「生成/刷新本批次整改建议」** 触发入口，将当前选定产品（`product_id`）下发现的清洗与隔离问题直接转成仓级整改报告。
+   - **治理大盘（`/dashboard`）**：在 [`StaticComplianceCard`](../../frontend/src/pages/DashboardWorkbenchPage/StaticComplianceCard.tsx) 中增补 **「存量源码整改收敛率」** 指标卡（按当前 `product_id` 聚合展示待确认、已批准待修复、MR 进行中、已合入核销占比）。
+   - **站内通知（[`NotificationBellPopover`](../../frontend/src/components/NotificationBell/NotificationBellPopover.tsx)）**：新整改报告生成时向对应业务仓负责人发送携带 `product_id` 的通知；MR 合入且平台完成自动核销后推送闭环通知；用户点击深链跳转时同步切换目标产品上下文。
 
 ### 3.2 工作台四大核心功能模块
 
-1. **仓级整改总览列表（管理员 & 业务 Owner 共享视图）**
-   - 支持按子系统（`service_group`）、业务代码仓、负责人、波次（`WAVE_1`/`WAVE_2`/`WAVE_3`）、风险分级（`L1`/`L2`/`L3`）与生命周期状态筛选；
+1. **仓级整改总览列表（管理员 & 业务 Owner 共享视图，运行于当前选定 `product_id` 上下文）**
+   - 在当前选定产品（`product_id`）域内，支持按 `code-bench` 逻辑子系统（`subsystem_element_id`）、业务代码仓、负责人、波次（`WAVE_1`/`WAVE_2`/`WAVE_3`）、风险分级（`L1`/`L2`/`L3`）与生命周期状态筛选；
+   - **未归属仓过滤规则（对齐 `ADR-36` Q1）**：处于 `ADR-36` `UNASSIGNED` 隔离池（`repositories.subsystem_id IS NULL`）的代码仓不纳入产品整改计划生成，待在 `code-bench` 补齐子系统归属并纳入产品流水线后再生成建议；
    - 每行清晰展示：基线 `base_commit_sha`（若平台已拉取到更新的仓 HEAD，高亮提示 **「源码已演进，建议刷新基线」**）、各等级问题计数（`L1` 可自动修正数 / `L2` 构建相关数 / `L3` 人工待办数）、审批进度（待审阅 / 部分批准 / 已冻结）以及修复执行状态（未派发 / MR 进行中 + MR 链接 / 已核销 `VERIFIED` / 已过期）。
-   - 管理员支持按仓或按子系统批量发起波次报告生成。
+   - 管理员支持在当前产品域内按仓或按子系统批量发起波次报告生成。
 
 2. **单仓整改审阅与确认工作区（面向业务团队）**
    - **按规则聚合审阅**：默认先按规则分组折叠（例如 `REM-L1-001 剥离 UTF-8 BOM (42 处)`、`REM-L1-003 显式补齐 proto2 语法头 (18 处)`），允许业务负责人对 L1 零风险规则**按组一键全选批准**，也支持展开到具体文件逐条审阅。
@@ -103,9 +106,9 @@
 
 | 角色 | 权限范围 | 明确禁止事项 |
 | :--- | :--- | :--- |
-| **平台管理员 (`contract_admin`)** | 配置可回写白名单与波次策略、发起全仓/分批建议生成、查看全平台收敛率、管理自动化服务账号 Token | 不越权替代业务 Owner 点击批准高风险（L2）修改 |
-| **业务仓 / 子系统负责人** | 审阅归属仓库的建议报告、执行 `Approve / Reject / Defer`、提交豁免配置、冻结 `Confirmed Plan` | 无权修改平台全局规则分级策略 |
-| **自动化修复服务账号 (`remediation_executor`)** | 仅允许只读拉取已冻结（`APPROVED`）的 `RemediationPlan` JSON，并调用回执接口上报 `ExecutionReport` | **无审批/冻结权**、无权写入治理配置与豁免列表 |
+| **平台管理员 (`contract_admin`)** | 配置可回写白名单与波次策略、在当前产品域内发起全仓/分批建议生成、查看产品收敛率、管理分产品自动化服务账号 Token | 不越权替代业务 Owner 点击批准高风险（L2）修改 |
+| **业务仓 / 子系统负责人** | 审阅归属仓库的建议报告、执行 `Approve / Reject / Defer`、提交豁免配置、冻结 `Confirmed Plan`（授权依据遵循 `ADR-36` §6.4，沿 `code-bench` `architecture_elements` 祖先链实时判定 `owner_id == currentUser.ID`） | 无权修改平台全局规则分级策略；无权跨产品访问或审批 |
+| **自动化修复服务账号 (`remediation_executor`)** | 采用分产品隔离凭据（参照 `ADR-36` `contract_product_ci_tokens` 模式，由服务 Token 派生可信 `product_id` 定域，详见 §5.5），仅允许只读拉取本产品已冻结（`APPROVED` / `PARTIALLY_APPROVED`）的 `RemediationPlan` JSON，并上报 `ExecutionReport` | **无审批/冻结权**、无权写入治理配置与豁免列表、严禁跨产品拉取或回传 |
 
 ---
 
@@ -129,10 +132,10 @@ sequenceDiagram
     participant E as "自动化修复团队 (独立脚本)"
     participant G as "业务 Git 仓 & CI"
 
-    P->>P: "1. 流水线只读扫描生成 Wave 建议 (含 Diff 与 L1/L2/L3 分级)"
-    P-->>B: "站内通知：新整改报告待审阅"
+    P->>P: "1. 按 product_id 隔离扫描已绑 subsystem_id 仓，生成 Wave 建议 (含 Diff 与 L1/L2/L3 分级)"
+    P-->>B: "站内通知 (带 product_id)：新整改报告待审阅"
     B->>P: "2. 审阅 Diff，批准/拒绝/豁免，冻结生成 Confirmed Plan"
-    E->>P: "3. 拉取已确认 Plan JSON (GET /api/remediation/plans)"
+    E->>P: "3. 持产品 Token 拉取本产品已确认 Plan JSON (GET /api/remediation/plans)"
     E->>G: "校验目标文件 blob_sha，切分支应用 APPROVED 项并跑语法检查"
     E->>G: "创建治理分支与 MR/PR (指派业务 Owner)"
     E->>P: "回传 ExecutionReport (MR 链接、已应用与漂移跳过清单)"
@@ -190,6 +193,7 @@ Wave 1 仅开放以下 **7 条确定性 L1 规则**，所有规则均源自现�
 | 字段路径 | 类型 | 必填 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `schema_version` | string | 是 | 固定值 `"proto-remediation-plan/v1"` |
+| `product_id` | uint64 | 是 | 归属产品 `architecture_elements.id`（`type='product'`，与 `repo.product_id` 一致） |
 | `plan_id` | string | 是 | 全局唯一确认单 ID（如 `"remp_01JEX9K2..."`） |
 | `plan_version` | integer | 是 | 同仓同波次递增版本号（从 `1` 开始） |
 | `wave` | string | 是 | 波次枚举：`WAVE_1` \| `WAVE_2` \| `WAVE_3` |
@@ -211,7 +215,10 @@ Wave 1 仅开放以下 **7 条确定性 L1 规则**，所有规则均源自现�
 | :--- | :--- | :---: | :--- |
 | `repo.platform_repo_id` | uint64 | 是 | `code-bench` 仓库唯一 ID |
 | `repo.name` | string | 是 | 仓库名称（如 `"order-service"`） |
-| `repo.service_group` | string | 是 | 所属子系统 Slug |
+| `repo.product_id` | uint64 | 是 | 所属产品 ID（`architecture_elements.id`，`type='product'`） |
+| `repo.product_code` | string | 是 | 所属产品编码（`architecture_elements.identifier`，如 `"TRADE_PLATFORM"`） |
+| `repo.subsystem_element_id` | uint64 | 是 | 所属子系统元素 ID（`repositories.subsystem_id`） |
+| `repo.subsystem_code` | string | 是 | 所属子系统编码（`architecture_elements.identifier`，取代原 `service_group`，如 `"trade-core"`） |
 | `repo.git_url` | string | 是 | 仓库克隆地址（HTTPS/SSH 规范 URL，不含凭据） |
 | `repo.target_branch` | string | 是 | 目标主干/基准分支（如 `"main"` 或 `"master"`） |
 | `repo.base_commit_sha` | string (40位hex) | 是 | 生成本计划时扫描的 Git Commit SHA |
@@ -219,6 +226,8 @@ Wave 1 仅开放以下 **7 条确定性 L1 规则**，所有规则均源自现�
 | `policy.drift_abort_ratio` | number | 是 | 单仓漂移跳过熔断阈值（如 `0.30`，超过 30% 文件发生漂移则中止提 MR 并上报重算） |
 | `policy.require_syntax_check` | boolean | 是 | 默认 `true`；修改后必须在本地运行 Proto 语法预检 |
 | `policy.commit_message_template` | string | 否 | 建议的 Git Commit 标题模板 |
+
+> **归属与隔离约束（对齐 `ADR-36`）**：仅在 `code-bench` 中已绑定 `repositories.subsystem_id` 且成功派生有效 `product_id` 的仓库才允许生成 `RemediationPlan`（`UNASSIGNED` 隔离池仓库直接跳过）；Plan 中的清洗输入与 Diff 基线取自 `ADR-36` 分产品聚合目录 `data/protos/products/<product_id>/`。
 
 #### 5.2.3 `ChangeItem`（`items[]` 元素）字段定义
 
@@ -246,6 +255,7 @@ Wave 1 仅开放以下 **7 条确定性 L1 规则**，所有规则均源自现�
 ```json
 {
   "schema_version": "proto-remediation-plan/v1",
+  "product_id": 1001,
   "plan_id": "remp_01JEX9K2M4P8Q7R6S5T4V3W2X1",
   "plan_version": 1,
   "wave": "WAVE_1",
@@ -257,7 +267,10 @@ Wave 1 仅开放以下 **7 条确定性 L1 规则**，所有规则均源自现�
   "repo": {
     "platform_repo_id": 1042,
     "name": "order-service",
-    "service_group": "trade-core",
+    "product_id": 1001,
+    "product_code": "TRADE_PLATFORM",
+    "subsystem_element_id": 1012,
+    "subsystem_code": "trade-core",
     "git_url": "https://git.example.internal/trade-core/order-service.git",
     "target_branch": "main",
     "base_commit_sha": "8f3c2a1b9d4e5f60718293a4b5c6d7e8f9012345"
@@ -373,7 +386,7 @@ Wave 1 仅开放以下 **7 条确定性 L1 规则**，所有规则均源自现�
 ### 5.4 `ExecutionReport v1` JSON 契约（自动化修复团队 → 平台）
 
 - **Schema 标识**：`proto-remediation-execution/v1`
-- **幂等性要求**：每次执行生成唯一 `execution_id`，平台接口按 `(plan_id, execution_id)` 做幂等落库，允许网络超时重试回传。
+- **幂等性要求**：每次执行生成唯一 `execution_id`，平台接口按 `(plan_id, execution_id)` 做幂等落库，允许网络超时重试回传；同时控制面强制校验 `plan.product_id == ctx.ProductID`，跨产品越权上报直接熔断返回 `404`/`403`。
 
 #### 5.4.1 顶层与明细字段定义
 
@@ -446,29 +459,39 @@ Wave 1 仅开放以下 **7 条确定性 L1 规则**，所有规则均源自现�
 
 ### 5.5 配套控制面 HTTP API 契约草案（预留）
 
+#### 产品上下文与 `remediation_executor` 鉴权隔离规则（对齐 `ADR-36` §6.2）
+
+1. **全路由强制产品域隔离**：全部 `/api/remediation/*` 路由均挂载 `ProductContextMiddleware`；所有按 `:plan_id` 读写资源的接口强制追加 `WHERE product_id = ctx.ProductID` 跨产品 IDOR 守卫。
+2. **分产品机器凭据定域（`remediation_executor`）**：自动化修复脚本通过分产品专属机器凭据（Header `X-Remediation-Token`，参照 `ADR-36` `contract_product_ci_tokens`「1 产品 1 Token + SHA-256 摘要常量时间比对」模式）认证；认证通过后由服务端直接从 Token 记录派生可信 `product_id` 注入上下文（不信任调用方伪造 `X-Product-Id`）。若单一修复 Worker 需服务多产品，只需配置各产品 Token 列表逐产品轮询拉取与回传即可，确保零跨产品串流。
+
 | 方法与路径 | 调用方角色 | 核心职责 |
 | :--- | :--- | :--- |
-| `POST /api/remediation/plans/generate` | `contract_admin` | 按仓库范围（单仓/子系统/全量）与 `wave` 生成或刷新 `DRAFT` 整改计划 |
-| `GET /api/remediation/plans` | 全角色（按权限过滤） | 分页查询确认单列表；支持 `?status=APPROVED,PARTIALLY_APPROVED&wave=WAVE_1` 供自动化脚本轮询待执行任务 |
-| `GET /api/remediation/plans/:plan_id` | 管理员 / 仓 Owner / `remediation_executor` | 返回完整的 `RemediationPlan v1` JSON；支持 `?format=markdown` 导出人类可读评审报告 |
-| `POST /api/remediation/plans/:plan_id/decisions` | 业务仓 Owner | 批量或逐条更新 `items[].decision`（`APPROVED` / `REJECTED` / `DEFERRED`），支持附带 `add_repo_exempt: true` 沉淀豁免 |
-| `POST /api/remediation/plans/:plan_id/confirm` | 业务仓 Owner | 校验审批状态、重算各文件 `expected_final_blob_sha` 并冻结为不可变 `APPROVED` / `PARTIALLY_APPROVED` 确认单 |
-| `POST /api/remediation/plans/:plan_id/executions` | `remediation_executor` / 管理员 | 幂等接收 `ExecutionReport v1`（按 `execution_id` 去重），更新确认单修复进度并保存 MR 链接 |
+| `POST /api/remediation/plans/generate` | `contract_admin` | 在当前 `product_id` 产品域内，按仓库范围（单仓/子系统/全产品已归属仓）与 `wave` 生成或刷新 `DRAFT` 整改计划 |
+| `GET /api/remediation/plans` | 全角色（按产品上下文与权限过滤） | 在当前 `product_id` 产品域内分页查询确认单列表；支持 `?status=APPROVED,PARTIALLY_APPROVED&wave=WAVE_1` 供自动化脚本按产品 Token 定域轮询待执行任务 |
+| `GET /api/remediation/plans/:plan_id` | 管理员 / 仓 Owner / `remediation_executor` | 校验 `product_id` 归属后返回完整的 `RemediationPlan v1` JSON；支持 `?format=markdown` 导出人类可读评审报告 |
+| `POST /api/remediation/plans/:plan_id/decisions` | 业务仓 Owner（祖先链 `owner_id` 鉴权） | 在当前 `product_id` 域内批量或逐条更新 `items[].decision`（`APPROVED` / `REJECTED` / `DEFERRED`），支持附带 `add_repo_exempt: true` 沉淀豁免 |
+| `POST /api/remediation/plans/:plan_id/confirm` | 业务仓 Owner（祖先链 `owner_id` 鉴权） | 在当前 `product_id` 域内校验审批状态、重算各文件 `expected_final_blob_sha` 并冻结为不可变 `APPROVED` / `PARTIALLY_APPROVED` 确认单 |
+| `POST /api/remediation/plans/:plan_id/executions` | `remediation_executor`（产品 Token 定域） / 管理员 | 校验 `plan.product_id == ctx.ProductID` 后幂等接收 `ExecutionReport v1`（按 `execution_id` 去重），更新确认单修复进度并保存 MR 链接 |
 
 ---
 
 ## 6. 预留数据模型边界与分期演进路线
 
-### 6.1 数据模型（严格遵守 `ADR-01` `contract_` 表前缀隔离）
+### 6.1 数据模型（严格遵守 `ADR-01` `contract_` 表前缀与 `ADR-36` §3.5 产品域隔离规范）
 
-后续实施时新增以下 3 张控制面表（不涉及数据面 Agent，严禁跨库写 `code-bench` 共享表）：
+后续实施时严格按 [`ADR-36`](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) §3.5 分类体系新增以下控制面表（严禁向 `code-bench` 共享表 `architecture_elements` 建物理外键，且全部纳入 `BusinessTableNames()` 与 `models/architecture_guard_test.go` 守卫）：
 
-- `contract_remediation_plans`：记录 `plan_id`、`git_repo_id`、`plan_version`、`wave`、`status`、`base_commit_sha`、`confirmed_by`、`confirmed_at`、`expires_at`、`plan_snapshot_json`（冻结后的完整 JSON 归档，保证读回 100% 一致）；
-- `contract_remediation_items`：拆解单仓条目（`plan_id`、`item_id`、`rule_id`、`risk_level`、`file_path`、`file_blob_sha`、`apply_order`、`decision`、`verify_status`），支持按规则聚合查询、拒签豁免联动与合入后自动核销；
-- `contract_remediation_executions`：记录外部自动化脚本上报的 `ExecutionReport v1`（`execution_id` 唯一索引防重、`status`、`git_branch`、`mr_url`、`report_json`）。
+- **C 类（显式 `product_id NOT NULL` 产品域隔离表）**：
+  - `contract_remediation_plans`：记录 `product_id`（`NOT NULL`）、`subsystem_element_id`（软引用 `architecture_elements.id`）、`plan_id`、`git_repo_id`、`plan_version`、`wave`、`status`、`base_commit_sha`、`confirmed_by`、`confirmed_at`、`expires_at`、`plan_snapshot_json`（冻结后的完整 JSON 归档，保证读回 100% 一致），并建立 `(product_id, git_repo_id, wave, plan_version)` 唯一约束；
+  - `contract_product_remediation_tokens`：分产品自动化修复机器凭据表（与 `contract_product_ci_tokens` 对称，存储 `product_id`、`token_sha256`、`token_hint`、`rotated_by`、`rotated_at`；实施期亦可评估统一为泛化的分产品机器凭据模型）。
+- **D 类（经 `plan_id` 外键隐式继承产品域表）**：
+  - `contract_remediation_items`：拆解单仓条目（`plan_id`、`item_id`、`rule_id`、`risk_level`、`file_path`、`file_blob_sha`、`apply_order`、`decision`、`verify_status`），支持按规则聚合查询、拒签豁免联动与合入后自动核销；
+  - `contract_remediation_executions`：记录外部自动化脚本上报的 `ExecutionReport v1`（`plan_id`、`execution_id` 唯一索引防重、`status`、`git_branch`、`mr_url`、`report_json`）。
 
 ### 6.2 分期实施路线
 
-1. **Phase 1（契约冻结与 Wave 1 引擎）**：三方评审定稿本 ADR 契约；后端实现基于 `RuleBasedNormalizer` + L1 Writeback Policy 的计划生成器与 `RemediationPlan v1` / `ExecutionReport v1` 落库与 API。
-2. **Phase 2（审阅确认工作台与试点联调）**：前端交付 `/proto-remediation` 工作台与豁免沉淀联动；与自动化修复团队在 2~3 个试点仓完成 `MR_CREATED` → 合入 → 自动 `VERIFIED` 全链路联调。
-3. **Phase 3（波次扩展与大盘收敛）**：接入治理大盘收敛率卡片与通知提醒，并按实际业务反馈审慎评估 Wave 2（无害清理）与 Wave 3（L2 构建协同治理）推进节奏。
+> **前置实施顺序硬门禁**：**须等待 [`ADR-36`](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) 全部里程碑（M53 ~ M57）实施并验收完成后，再启动本 ADR 的编码落地**。在 ADR-36 实施期间，仅可并行完成本 ADR 的三方联合评审，以及自动化修复团队基于 `RemediationPlan v1` / `ExecutionReport v1` Mock JSON 的离线脚本开发准备。
+
+1. **Phase 1（ADR-36 验收后启动：契约冻结与 Wave 1 引擎）**：三方评审定稿本 ADR 契约；在 ADR-36 产品隔离底座与 `data/protos/products/<product_id>/` 目录树上，实现基于 `RuleBasedNormalizer` + L1 Writeback Policy 的计划生成器、C/D 类数据模型、分产品 `remediation_executor` Token 鉴权及 `/api/remediation/*` 控制面接口。
+2. **Phase 2（审阅确认工作台与试点联调）**：前端直接挂接 ADR-36 顶栏全局「产品/系统」切换器，交付 `/proto-remediation` 工作台、祖先链 `owner_id` 审批鉴权与豁免沉淀联动；与自动化修复团队在 2~3 个已归属试点仓完成 `MR_CREATED` → 合入 → 自动 `VERIFIED` 全链路联调。
+3. **Phase 3（波次扩展与大盘收敛）**：接入分产品治理大盘 `StaticComplianceCard` 收敛率卡片与带 `product_id` 深链的通知提醒，并按实际业务反馈审慎评估 Wave 2（无害清理）与 Wave 3（L2 构建协同治理）推进节奏。
