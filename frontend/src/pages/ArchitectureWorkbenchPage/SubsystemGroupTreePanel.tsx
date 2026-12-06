@@ -625,14 +625,14 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
           gap: '0.4rem',
         }}
       >
-        <span>逻辑架构（产品/子系统/模块）由 CodeBench 统一维护，此处聚焦层级、N:M 物理绑定与契约治理。</span>
+        <span>逻辑架构（产品/子系统/模块）由 CodeBench 统一维护（请管理员调整），此处聚焦层级、N:M 物理绑定与契约治理。</span>
         <a
-          href="/architecture"
+          href="/admin/teams/architecture"
           target="_blank"
           rel="noreferrer"
           className="code-btn-text"
           style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}
-          title="前往 CodeBench 平台架构管理"
+          title="前往 CodeBench 平台架构管理（请管理员调整）"
         >
           <span>去平台</span>
           <ExternalLink size={11} />

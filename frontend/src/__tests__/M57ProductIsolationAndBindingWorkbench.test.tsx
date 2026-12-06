@@ -325,6 +325,8 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
     expect(html).toContain('交易核心子系统');
     expect(html).toContain('SUB_TRADE');
     expect(html).toContain('CodeBench 只读真值');
+    expect(html).toContain('href="/admin/teams/architecture"');
+    expect(html).toContain('请管理员调整');
     expect(html).toContain('L<!-- -->20');
     expect(html).toContain('edit-profile-btn-1001');
     expect(html).toContain('data-testid="detached-profiles-panel"');
