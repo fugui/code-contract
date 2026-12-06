@@ -97,7 +97,7 @@ func TestImportBlueprint_DelegatesToEnroll_NoFakeModule(t *testing.T) {
 	// 4. arm-all 缺省跳过 DISCOVERY 挂载，仅布防 MANUAL 挂载
 	pgrp := models.ArchProcessGroup{Code: "PGRP_ARM_SKIP", Name: "布防跳过组"}
 	_ = db.Create(&pgrp).Error
-	apMan := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-manual-arm", Name: "人工进程", DefaultCmdPattern: "manual_bin"}
+	apMan := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-manual-arm", Name: "人工进程", DefaultCmdPattern: "manual_bin"}
 	_ = db.Create(&apMan).Error
 	procMan := models.Process{
 		AgentID: agent.ID, ArchProcessID: apMan.ID, EffectiveListenPort: 29999,
@@ -291,8 +291,8 @@ func TestDiscoveryPhysical_FilterScopeAndPagination(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{Code: "PGRP_PHYS_Q", Name: "物理查询组"}
 	_ = db.Create(&pgrp).Error
-	apShared := models.ArchProcess{GroupID: pgrp.ID, Code: "shared-svc-proc", Name: "公共进程", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{GroupID: pgrp.ID, Code: fmt.Sprintf("prv%d-priv-worker", alicePrivAgent.ID), Name: "私有试用进程", Lifecycle: models.ArchProcLifecycleProvisional, Origin: models.ArchProcOriginDiscovery, OriginAgentID: &alicePrivAgent.ID}
+	apShared := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "shared-svc-proc", Name: "公共进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: fmt.Sprintf("prv%d-priv-worker", alicePrivAgent.ID), Name: "私有试用进程", Lifecycle: models.ArchProcLifecycleProvisional, Origin: models.ArchProcOriginDiscovery, OriginAgentID: &alicePrivAgent.ID}
 	_ = db.Create(&apShared).Error
 	_ = db.Create(&apPriv).Error
 

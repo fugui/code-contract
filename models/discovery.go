@@ -468,8 +468,8 @@ func ensureM30bDefaultSettings(db *gorm.DB) error {
 	defaults := []ModuleSetting{
 		{
 			SettingKey:  "discovery.v2_enabled",
-			SettingVal:  "false",
-			Description: "现网发现双态解耦 v2 灰度开关（控制 Enroll、物理拓扑放置数据源与 import-blueprint 委托）",
+			SettingVal:  "true",
+			Description: "现网发现双态解耦 v2 开关（ADR-36 M55 起默认开启）",
 			UpdatedBy:   "system",
 		},
 		{

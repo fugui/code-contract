@@ -33,7 +33,7 @@ func TestGoldenSuiteModelsSchemaConstraintsAndDecoupling(t *testing.T) {
 	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("创建 ArchProcessGroup 失败: %v", err)
 	}
-	archProc := models.ArchProcess{Code: "PROC_GS", Name: "GS Process", GroupID: grp.ID, DefaultListenPort: 9001}
+	archProc := models.ArchProcess{Code: "PROC_GS", Name: "GS Process", GroupID: models.Uint64Ptr(grp.ID), DefaultListenPort: 9001}
 	if err := db.Create(&archProc).Error; err != nil {
 		t.Fatalf("创建 ArchProcess 失败: %v", err)
 	}

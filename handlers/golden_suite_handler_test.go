@@ -95,7 +95,7 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 	archProc := models.ArchProcess{
 		Code:              "sut-order",
 		Name:              "订单标准进程",
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		DefaultListenPort: 18090,
 	}
 	db.Create(&archProc)
@@ -351,8 +351,8 @@ func TestCurateCallChain_AntiIDOR_AndMaskRulesDiffIgnore(t *testing.T) {
 	// 2. 初始化两个不同的架构进程
 	grp := models.ArchProcessGroup{Code: "GRP_CROSS", Name: "Cross Group"}
 	db.Create(&grp)
-	archProc1 := models.ArchProcess{Code: "proc-1", Name: "进程 1", GroupID: grp.ID, DefaultListenPort: 19001}
-	archProc2 := models.ArchProcess{Code: "proc-2", Name: "进程 2", GroupID: grp.ID, DefaultListenPort: 19002}
+	archProc1 := models.ArchProcess{Code: "proc-1", Name: "进程 1", GroupID: models.Uint64Ptr(grp.ID), DefaultListenPort: 19001}
+	archProc2 := models.ArchProcess{Code: "proc-2", Name: "进程 2", GroupID: models.Uint64Ptr(grp.ID), DefaultListenPort: 19002}
 	db.Create(&archProc1)
 	db.Create(&archProc2)
 
@@ -466,7 +466,7 @@ func TestDeleteArchProcess_BlockedWhenGoldenSuiteExists409(t *testing.T) {
 
 	grp := models.ArchProcessGroup{Code: "GRP_DEL", Name: "Delete Guard Group"}
 	db.Create(&grp)
-	archProc := models.ArchProcess{Code: "proc-protected", Name: "被黄金套件守护的进程", GroupID: grp.ID, DefaultListenPort: 19003}
+	archProc := models.ArchProcess{Code: "proc-protected", Name: "被黄金套件守护的进程", GroupID: models.Uint64Ptr(grp.ID), DefaultListenPort: 19003}
 	db.Create(&archProc)
 
 	// 创建关联的黄金套件
@@ -512,7 +512,7 @@ func TestListGoldenSuites_FilterByServiceName(t *testing.T) {
 
 	grp := models.ArchProcessGroup{Code: "GRP_GS_FILTER", Name: "GS 筛选组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: grp.ID, Code: "PROC_GS_FILTER", Name: "GS 筛选进程", DefaultListenPort: 19201}
+	ap := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_GS_FILTER", Name: "GS 筛选进程", DefaultListenPort: 19201}
 	_ = db.Create(&ap).Error
 
 	suiteA := models.GoldenSuite{Code: "GS_ORDER_ONLY", Name: "订单套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
@@ -596,7 +596,7 @@ func TestListGoldenSuites_ProtoServiceExpansion_ADR34(t *testing.T) {
 
 	grp := models.ArchProcessGroup{Code: "GRP_GS_EXP", Name: "GS 展开组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: grp.ID, Code: "PROC_GS_EXP", Name: "GS 展开进程", DefaultListenPort: 19211}
+	ap := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_GS_EXP", Name: "GS 展开进程", DefaultListenPort: 19211}
 	_ = db.Create(&ap).Error
 
 	if err := db.Create(&models.ModuleService{

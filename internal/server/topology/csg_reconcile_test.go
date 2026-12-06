@@ -53,7 +53,7 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 
 	apOrder := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           pgrp.ID,
+		GroupID:           models.Uint64Ptr(pgrp.ID),
 		Code:              "order_svr",
 		Name:              "OrderSvr",
 		DefaultListenPort: 20001,
@@ -61,7 +61,7 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 	}
 	apGhost := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           pgrp.ID,
+		GroupID:           models.Uint64Ptr(pgrp.ID),
 		Code:              "ghost_svr",
 		Name:              "GhostSvr",
 		DefaultListenPort: 20002,
@@ -249,7 +249,7 @@ func TestReconcileLiveCSGWithSSOT_MeshServiceZeroTCPListenPort(t *testing.T) {
 	}
 	apMesh := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           pgrp.ID,
+		GroupID:           models.Uint64Ptr(pgrp.ID),
 		Code:              "mesh_only_svr",
 		Name:              "MeshOnlySvr",
 		DefaultListenPort: 0,
@@ -257,7 +257,7 @@ func TestReconcileLiveCSGWithSSOT_MeshServiceZeroTCPListenPort(t *testing.T) {
 	}
 	apTCP := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           pgrp.ID,
+		GroupID:           models.Uint64Ptr(pgrp.ID),
 		Code:              "tcp_svr",
 		Name:              "TcpSvr",
 		DefaultListenPort: 18080,

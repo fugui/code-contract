@@ -23,10 +23,9 @@ import (
 )
 
 const (
-	defaultEnrollRateLimit       = 5 * time.Second
-	defaultSharedBatchLimit      = 50
-	defaultProvisionalPfxFmt     = "prv%d-%s"
-	defaultCSGAutoProcessGrpCode = "PGRP_CSG_AUTO"
+	defaultEnrollRateLimit   = 5 * time.Second
+	defaultSharedBatchLimit  = 50
+	defaultProvisionalPfxFmt = "prv%d-%s"
 )
 
 var (
@@ -78,16 +77,16 @@ type EnrollInput struct {
 
 // EnrolledProcessDTO 单条纳管结果明细
 type EnrolledProcessDTO struct {
-	ProcessKey        string `json:"process_key"`
-	ArchProcessID     uint64 `json:"arch_process_id"`
-	ArchProcessCode   string `json:"arch_process_code"`
-	ArchProcessName   string `json:"arch_process_name"`
-	GroupID           uint64 `json:"group_id,omitempty"`
-	Lifecycle         string `json:"lifecycle"`
-	ProcessID         uint64 `json:"process_id"`
-	Result            string `json:"result"` // MATCHED | CREATED_PROVISIONAL | CREATED_CONFIRMED
-	ServicesCreated   int    `json:"services_created"`
-	PlacementsUpdated int    `json:"placements_updated"`
+	ProcessKey        string  `json:"process_key"`
+	ArchProcessID     uint64  `json:"arch_process_id"`
+	ArchProcessCode   string  `json:"arch_process_code"`
+	ArchProcessName   string  `json:"arch_process_name"`
+	GroupID           *uint64 `json:"group_id,omitempty"`
+	Lifecycle         string  `json:"lifecycle"`
+	ProcessID         uint64  `json:"process_id"`
+	Result            string  `json:"result"` // MATCHED | CREATED_PROVISIONAL | CREATED_CONFIRMED
+	ServicesCreated   int     `json:"services_created"`
+	PlacementsUpdated int     `json:"placements_updated"`
 }
 
 // EnrollResult 批量物理纳管响应载体
@@ -118,9 +117,9 @@ func ResetEnrollRateLimiter() {
 	enrollRateMu.Unlock()
 }
 
-// IsV2Enabled 读取 contract_settings 中的 discovery.v2_enabled 开关
+// IsV2Enabled 读取 contract_settings 中的 discovery.v2_enabled 开关（ADR-36 M55 默认开启）
 func IsV2Enabled(db *gorm.DB) bool {
-	return ReadBoolSetting(db, "discovery.v2_enabled", false)
+	return ReadBoolSetting(db, "discovery.v2_enabled", true)
 }
 
 // ReadBoolSetting 读取布尔类型系统配置
@@ -257,19 +256,17 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 		}
 
 		pid := lockedAgent.ProductID
-		var targetGroup models.ArchProcessGroup
+		var targetGroupIDPtr *uint64
 		if in.TargetGroupID != nil && *in.TargetGroupID > 0 {
+			var targetGroup models.ArchProcessGroup
 			if err := tx.Where("id = ? AND product_id = ?", *in.TargetGroupID, pid).First(&targetGroup).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrTargetGroupNotFound
 				}
 				return err
 			}
-		} else {
-			targetGroup, err = ensureCSGAutoProcessGroupTx(tx, pid)
-			if err != nil {
-				return err
-			}
+			gid := targetGroup.ID
+			targetGroupIDPtr = &gid
 		}
 
 		// 载入同产品 Agent 作用域索引与所有标准架构进程
@@ -369,7 +366,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 
 			if targetAP.ID == 0 {
 				var created bool
-				targetAP, err = createDiscoveredArchProcessTx(tx, &lockedAgent, targetGroup.ID, lp, identity, it.DisplayName, in.OperatorID, usedCodes)
+				targetAP, err = createDiscoveredArchProcessTx(tx, &lockedAgent, targetGroupIDPtr, lp, identity, it.DisplayName, in.OperatorID, usedCodes)
 				if err != nil {
 					return err
 				}
@@ -761,33 +758,10 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 	return res, nil
 }
 
-func ensureCSGAutoProcessGroupTx(tx *gorm.DB, productID uint) (models.ArchProcessGroup, error) {
-	var grp models.ArchProcessGroup
-	if err := tx.Where("product_id = ? AND code = ?", productID, defaultCSGAutoProcessGrpCode).First(&grp).Error; err == nil {
-		return grp, nil
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return grp, err
-	}
-	grp = models.ArchProcessGroup{
-		ProductID:   productID,
-		Code:        defaultCSGAutoProcessGrpCode,
-		Name:        "现网发现自动纳管进程组",
-		Description: "CSG 零侵扰物理发现自动建档的默认进程归属组",
-		SortOrder:   999,
-	}
-	if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "product_id"}, {Name: "code"}}, DoNothing: true}).Create(&grp).Error; err != nil {
-		return grp, err
-	}
-	if err := tx.Where("product_id = ? AND code = ?", productID, defaultCSGAutoProcessGrpCode).First(&grp).Error; err != nil {
-		return grp, err
-	}
-	return grp, nil
-}
-
 func createDiscoveredArchProcessTx(
 	tx *gorm.DB,
 	agent *models.Agent,
-	groupID uint64,
+	groupID *uint64,
 	lp DiscoveryProcessGroupDTO,
 	idRes IdentityResolution,
 	displayName string,

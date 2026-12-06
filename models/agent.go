@@ -123,7 +123,7 @@ func (Process) TableName() string { return config.TablePrefix + "processes" }
 // FillFromArchProcess 填充 Process 的 DTO 便捷展示字段
 func (p *Process) FillFromArchProcess() {
 	if p.ArchProcess != nil {
-		p.GroupID = p.ArchProcess.GroupID
+		p.GroupID = p.ArchProcess.GroupIDVal()
 		if p.ArchProcess.Group != nil {
 			p.GroupName = p.ArchProcess.Group.Name
 		}

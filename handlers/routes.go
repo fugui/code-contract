@@ -110,7 +110,12 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/arch/functional-groups/tree", GetFunctionalGroupTree)
 			prod.GET("/arch/modules", ListModules)
 			prod.GET("/arch/modules/:id", GetModule)
-			prodAdmin.POST("/arch/modules/:id/process-binding", BindModuleProcess)
+
+			// 4.0b M55 Module <-> ArchProcess N:M 物理绑定域 (ADR-36 §4 & §6.3)
+			prod.GET("/arch/bindings", ListArchBindings)
+			prod.POST("/arch/bindings", CreateArchBinding)
+			prod.POST("/arch/bindings/batch", BatchCreateArchBindings)
+			prod.DELETE("/arch/bindings/:id", DeleteArchBinding)
 
 			prod.GET("/arch/modules/:id/services", ListModuleServices)
 			prodAdmin.POST("/arch/modules/:id/services", CreateModuleService)

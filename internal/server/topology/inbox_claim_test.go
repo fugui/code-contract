@@ -558,7 +558,7 @@ func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
 	s1 := mkProtoSvc("demo.pay.PayService-WeChat", "demo.pay.PayService", e.proc1.ID)
 	s2 := mkProtoSvc("demo.pay.PayService-Alipay", "demo.pay.PayService", e.proc2.ID)
 	// 模拟消费方模块 consumerMod 已绑定到单独物理进程 apExtra，避免自依赖/层冲突，且预先存在对 s1、s2 的两条直连依赖（用于验证转 DISPATCH 去重）
-	apExtra := models.ArchProcess{ProductID: e.product.ID, GroupID: e.pgrp.ID, Code: "ap-m32-extra", Name: "消费进程"}
+	apExtra := models.ArchProcess{ProductID: e.product.ID, GroupID: models.Uint64Ptr(e.pgrp.ID), Code: "ap-m32-extra", Name: "消费进程"}
 	mustCreate(t, e.db, &apExtra)
 	consumerMod := models.PlatformArchElement{Identifier: "mod-cons-mi", NameCn: "多实例消费模块", NameEn: "mod-cons-mi", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID)}
 	mustCreate(t, e.db, &consumerMod)

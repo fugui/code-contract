@@ -25,6 +25,7 @@ const (
 
 	EdgeKindCrossProcess         = "CROSS_PROCESS"
 	EdgeKindIntraProcess         = "INTRA_PROCESS"
+	EdgeKindHybridProcess        = "HYBRID_PROCESS"
 	EdgeKindExternalUnregistered = "EXTERNAL_UNREGISTERED"
 
 	VirtualExternalNodeID = "VIRTUAL_EXTERNAL_SYSTEM"
@@ -980,7 +981,7 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 			}
 			archProc = models.ArchProcess{
 				ProductID:         agent.ProductID,
-				GroupID:           pgrp.ID,
+				GroupID:           &pgrp.ID,
 				Code:              fmt.Sprintf("PROC_%s", strings.ToUpper(strings.ReplaceAll(name, " ", "_"))),
 				Name:              name,
 				DefaultListenPort: in.ListenPort,

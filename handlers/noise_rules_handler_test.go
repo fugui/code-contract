@@ -222,7 +222,7 @@ func TestRecordingSession_SyncExcludeRulesAndFilteredCount(t *testing.T) {
 		t.Fatalf("create arch process group failed: %v", err)
 	}
 	ap := models.ArchProcess{
-		GroupID: apGrp.ID, Code: "noise-proc-1", Name: "noise-proc-1",
+		GroupID: models.Uint64Ptr(apGrp.ID), Code: "noise-proc-1", Name: "noise-proc-1",
 		DefaultListenPort: 9001, DefaultCmdPattern: "noise-proc-1",
 	}
 	if err := db.Create(&ap).Error; err != nil {

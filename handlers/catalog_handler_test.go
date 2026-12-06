@@ -48,8 +48,8 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 	_ = db.Create(&fg).Error
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CAT", Name: "目录进程组"}
 	_ = db.Create(&pgrp).Error
-	apShared := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-cat-s", Name: "CatShared", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "prv-cat", Name: "CatPriv", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
+	apShared := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-cat-s", Name: "CatShared", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "prv-cat", Name: "CatPriv", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
 	_ = db.Create(&apShared).Error
 	_ = db.Create(&apPriv).Error
 

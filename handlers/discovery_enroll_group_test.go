@@ -79,7 +79,7 @@ func TestDiscoveryEnroll_TargetGroupSelection(t *testing.T) {
 
 	existingFP, _, _ := discovery.ComputeIdentityFingerprint("/opt/bin/legacy_svr", "/opt/bin/legacy_svr --port=24002", "legacy_svr")
 	existingAP := models.ArchProcess{
-		GroupID:             grpLegacy.ID,
+		GroupID:             models.Uint64Ptr(grpLegacy.ID),
 		Code:                "legacy-svr",
 		Name:                "存量服务进程",
 		DefaultListenPort:   24002,
@@ -176,7 +176,7 @@ func TestDiscoveryEnroll_TargetGroupSelection(t *testing.T) {
 
 	discovery.ResetEnrollRateLimiter()
 
-	// 3. 不传 target_group_id：新建 auto_svr 落入默认 PGRP_CSG_AUTO
+	// 3. 不传 target_group_id：新建 auto_svr 的 GroupID 保持 NULL（未分组），不强建 PGRP_CSG_AUTO
 	defPayload, _ := json.Marshal(map[string]interface{}{
 		"agent_id": agent.ID,
 		"items":    []map[string]interface{}{{"process_key": keyByName["auto_svr"]}},
@@ -189,17 +189,21 @@ func TestDiscoveryEnroll_TargetGroupSelection(t *testing.T) {
 	if defW.Code != http.StatusOK {
 		t.Fatalf("默认纳管失败: %d %s", defW.Code, defW.Body.String())
 	}
-	var autoGrp models.ArchProcessGroup
-	if err := db.Where("code = ?", "PGRP_CSG_AUTO").First(&autoGrp).Error; err != nil {
-		t.Fatalf("未找到默认 PGRP_CSG_AUTO 组: %v", err)
-	}
 	var defResp struct {
 		Enrolled []struct {
-			GroupID uint64 `json:"group_id"`
+			ArchProcessID uint64  `json:"arch_process_id"`
+			GroupID       *uint64 `json:"group_id"`
 		} `json:"enrolled"`
 	}
 	_ = json.Unmarshal(defW.Body.Bytes(), &defResp)
-	if len(defResp.Enrolled) != 1 || defResp.Enrolled[0].GroupID != autoGrp.ID {
-		t.Fatalf("默认纳管应落入 PGRP_CSG_AUTO(%d)，实际: %+v", autoGrp.ID, defResp)
+	if len(defResp.Enrolled) != 1 || defResp.Enrolled[0].GroupID != nil {
+		t.Fatalf("默认纳管应返回 GroupID == nil（未分组），实际: %+v", defResp)
+	}
+	var dbAuto models.ArchProcess
+	if err := db.First(&dbAuto, defResp.Enrolled[0].ArchProcessID).Error; err != nil {
+		t.Fatalf("查询新建 ArchProcess 失败: %v", err)
+	}
+	if dbAuto.GroupID != nil {
+		t.Fatalf("未指定 target_group_id 期望落库 GroupID=NULL，实际: %v", *dbAuto.GroupID)
 	}
 }

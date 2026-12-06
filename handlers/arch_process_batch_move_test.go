@@ -40,7 +40,7 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 
 	proc1 := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           grpAuto.ID,
+		GroupID:           models.Uint64Ptr(grpAuto.ID),
 		Code:              "bm-proc-1",
 		Name:              "待归类进程1",
 		DefaultListenPort: 9001,
@@ -48,7 +48,7 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 	}
 	proc2 := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           grpAuto.ID,
+		GroupID:           models.Uint64Ptr(grpAuto.ID),
 		Code:              "bm-proc-2",
 		Name:              "待归类进程2",
 		DefaultListenPort: 9002,
@@ -56,7 +56,7 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 	}
 	proc3 := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           grpPay.ID,
+		GroupID:           models.Uint64Ptr(grpPay.ID),
 		Code:              "bm-proc-3",
 		Name:              "已在目标组进程3",
 		DefaultListenPort: 9003,
@@ -124,8 +124,8 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 	}
 	var checkProc1 models.ArchProcess
 	_ = db.First(&checkProc1, proc1.ID).Error
-	if checkProc1.GroupID != grpAuto.ID {
-		t.Fatalf("事务应回滚，proc1 不应被移动，当前 GroupID=%d", checkProc1.GroupID)
+	if checkProc1.GroupIDVal() != grpAuto.ID {
+		t.Fatalf("事务应回滚，proc1 不应被移动，当前 GroupID=%d", checkProc1.GroupIDVal())
 	}
 
 	// 5. 正常批量移动（含 1 个已在目标组的跳过项与重复 ID 去重）-> 200
@@ -156,8 +156,8 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 		if err := db.First(&p, pid).Error; err != nil {
 			t.Fatalf("查询进程 %d 失败: %v", pid, err)
 		}
-		if p.GroupID != grpPay.ID {
-			t.Fatalf("进程 %d 期望已归入组 %d，实际 %d", pid, grpPay.ID, p.GroupID)
+		if p.GroupIDVal() != grpPay.ID {
+			t.Fatalf("进程 %d 期望已归入组 %d，实际 %d", pid, grpPay.ID, p.GroupIDVal())
 		}
 	}
 }
@@ -195,7 +195,7 @@ func TestUpdateArchProcess_ChangeGroupID(t *testing.T) {
 
 	proc := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           grpAuto.ID,
+		GroupID:           models.Uint64Ptr(grpAuto.ID),
 		Code:              "backend-account",
 		Name:              "backend-account",
 		DefaultListenPort: 0,
@@ -253,8 +253,8 @@ func TestUpdateArchProcess_ChangeGroupID(t *testing.T) {
 	if err := json.Unmarshal(wOK.Body.Bytes(), &putResp); err != nil {
 		t.Fatalf("解析 PUT 响应失败: %v", err)
 	}
-	if putResp.ArchProcess.GroupID != grpBackend.ID {
-		t.Fatalf("PUT 响应 group_id 期望 %d，实际 %d", grpBackend.ID, putResp.ArchProcess.GroupID)
+	if putResp.ArchProcess.GroupIDVal() != grpBackend.ID {
+		t.Fatalf("PUT 响应 group_id 期望 %d，实际 %d", grpBackend.ID, putResp.ArchProcess.GroupIDVal())
 	}
 	if putResp.ArchProcess.Group == nil || putResp.ArchProcess.Group.ID != grpBackend.ID || putResp.ArchProcess.Group.Name != grpBackend.Name {
 		t.Fatalf("PUT 响应 group 关联未同步更新: %+v", putResp.ArchProcess.Group)
@@ -267,8 +267,8 @@ func TestUpdateArchProcess_ChangeGroupID(t *testing.T) {
 	if err := db.First(&dbProc, proc.ID).Error; err != nil {
 		t.Fatalf("查询数据库失败: %v", err)
 	}
-	if dbProc.GroupID != grpBackend.ID {
-		t.Fatalf("数据库 group_id 期望 %d，实际 %d", grpBackend.ID, dbProc.GroupID)
+	if dbProc.GroupIDVal() != grpBackend.ID {
+		t.Fatalf("数据库 group_id 期望 %d，实际 %d", grpBackend.ID, dbProc.GroupIDVal())
 	}
 
 	// 3. 查询物理进程树，确认旧组清空、目标组包含该进程
@@ -304,7 +304,7 @@ func TestUpdateArchProcess_ChangeGroupID(t *testing.T) {
 	}
 	var dbProcUndo models.ArchProcess
 	_ = db.First(&dbProcUndo, proc.ID).Error
-	if dbProcUndo.GroupID != grpAuto.ID {
-		t.Fatalf("撤销后数据库 group_id 期望 %d，实际 %d", grpAuto.ID, dbProcUndo.GroupID)
+	if dbProcUndo.GroupIDVal() != grpAuto.ID {
+		t.Fatalf("撤销后数据库 group_id 期望 %d，实际 %d", grpAuto.ID, dbProcUndo.GroupIDVal())
 	}
 }

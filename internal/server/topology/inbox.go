@@ -73,6 +73,8 @@ type InboxServiceItemDTO struct {
 	ModuleName              string              `json:"module_name,omitempty"`
 	Placements              []InboxPlacementDTO `json:"placements"`
 	CandidateArchProcessIDs []uint64            `json:"candidate_arch_process_ids"`
+	BoundArchProcessIDs     []uint64            `json:"bound_arch_process_ids,omitempty"`
+	MissingArchProcessIDs   []uint64            `json:"missing_arch_process_ids,omitempty"`
 }
 
 // ContractInstanceItemDTO 同 .pb 契约多实例聚合卡片下的运行期实例明细
@@ -327,6 +329,8 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 
 		var itemKind string
 		var targetGroupAPs []uint64
+		var boundAPIDs []uint64
+		var missingAPIDs []uint64
 		if !svc.IsClaimed() {
 			if len(candidateAPIDs) == 1 {
 				itemKind = InboxKindUnclaimed
@@ -348,6 +352,8 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 				if len(targetGroupAPs) > 0 {
 					itemKind = InboxKindPlacementDrift
 					summary.PlacementDriftCount++
+					boundAPIDs = append([]uint64(nil), boundAPs...)
+					missingAPIDs = append([]uint64(nil), targetGroupAPs...)
 				}
 			}
 		}
@@ -372,6 +378,8 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 			ModuleName:              modName,
 			Placements:              plDTOs,
 			CandidateArchProcessIDs: candidateAPIDs,
+			BoundArchProcessIDs:     boundAPIDs,
+			MissingArchProcessIDs:   missingAPIDs,
 		}
 
 		for _, apID := range targetGroupAPs {

@@ -44,7 +44,7 @@ func TestResolveSourceModuleThreeTierPriority(t *testing.T) {
 	db.Create(&pgrp)
 	archMulti := models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           pgrp.ID,
+		GroupID:           models.Uint64Ptr(pgrp.ID),
 		Code:              "PROC_MULTI",
 		Name:              "proc-multi-service",
 		DefaultListenPort: 18001,
@@ -183,10 +183,10 @@ func TestSC06_ArchitectureConsistencyVerification(t *testing.T) {
 	pgrpSc := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_SC", Name: "SC进程组"}
 	db.Create(&pgrpSc)
 
-	archA := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpSc.ID, Code: "PROC_A", Name: "proc-A", DefaultListenPort: 19001, DefaultCmdPattern: "proc-a"}
-	archB := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpSc.ID, Code: "PROC_B", Name: "proc-B", DefaultListenPort: 19002, DefaultCmdPattern: "proc-b"}
-	archC := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpSc.ID, Code: "PROC_C", Name: "proc-C", DefaultListenPort: 19003, DefaultCmdPattern: "proc-c"}
-	archUnmon := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpSc.ID, Code: "PROC_UNMON", Name: "proc-unmon", DefaultListenPort: 19004, DefaultCmdPattern: "proc-unmon"}
+	archA := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrpSc.ID), Code: "PROC_A", Name: "proc-A", DefaultListenPort: 19001, DefaultCmdPattern: "proc-a"}
+	archB := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrpSc.ID), Code: "PROC_B", Name: "proc-B", DefaultListenPort: 19002, DefaultCmdPattern: "proc-b"}
+	archC := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrpSc.ID), Code: "PROC_C", Name: "proc-C", DefaultListenPort: 19003, DefaultCmdPattern: "proc-c"}
+	archUnmon := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrpSc.ID), Code: "PROC_UNMON", Name: "proc-unmon", DefaultListenPort: 19004, DefaultCmdPattern: "proc-unmon"}
 	db.Create(&archA)
 	db.Create(&archB)
 	db.Create(&archC)
@@ -332,9 +332,9 @@ func TestVerifySessionTopology_DispatchAndImplUnresolved(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_DISP", Name: "进程组"}
 	db.Create(&pgrp)
-	apX := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_X", Name: "网关进程X", DefaultListenPort: 18020}
-	apB := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_B", Name: "实现进程B", DefaultListenPort: 18021}
-	apC := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_C", Name: "实现进程C", DefaultListenPort: 18022}
+	apX := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_X", Name: "网关进程X", DefaultListenPort: 18020}
+	apB := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_B", Name: "实现进程B", DefaultListenPort: 18021}
+	apC := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_C", Name: "实现进程C", DefaultListenPort: 18022}
 	db.Create(&apX)
 	db.Create(&apB)
 	db.Create(&apC)
@@ -450,9 +450,9 @@ func TestVerifySessionTopology_SpecificImplCrossCallViolation(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CROSS", Name: "进程组"}
 	db.Create(&pgrp)
-	apX := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_X2", Name: "网关进程X2", DefaultListenPort: 18030}
-	apB := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_B2", Name: "实现进程B2", DefaultListenPort: 18031}
-	apC := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_C2", Name: "实现进程C2", DefaultListenPort: 18032}
+	apX := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_X2", Name: "网关进程X2", DefaultListenPort: 18030}
+	apB := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_B2", Name: "实现进程B2", DefaultListenPort: 18031}
+	apC := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_C2", Name: "实现进程C2", DefaultListenPort: 18032}
 	db.Create(&apX)
 	db.Create(&apB)
 	db.Create(&apC)
@@ -546,7 +546,7 @@ func TestVerifyProcessObservedCalls_ExpandsDispatchContractInstances_G06(t *test
 	grp := seedTestGroup(t, db, sub.ID, "GRP_F27_EXP", "功能组", nil)
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_F27_EXP", Name: "进程组"}
 	_ = db.Create(&pgrp).Error
-	apOrder := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-order-f27", Name: "订单进程"}
+	apOrder := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-order-f27", Name: "订单进程"}
 	_ = db.Create(&apOrder).Error
 
 	modLib := seedTestModule(t, db, prod.ID, grp.ID, "MOD_LIB_F27", "契约库", testModuleOpts{ModuleKind: models.ModuleKindContractLib})

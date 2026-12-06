@@ -114,13 +114,13 @@ func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.
 
 	pgrp := models.ArchProcessGroup{Code: "PGRP_S1", Name: "Stage1组"}
 	_ = db.Create(&pgrp).Error
-	apCaller := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-caller", Name: "Caller", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apTier1 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-tier1", Name: "Tier1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apTier2 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-tier2", Name: "Tier2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apTier3 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-tier3", Name: "Tier3", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apMulti1 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-multi1", Name: "Multi1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apMulti2 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-multi2", Name: "Multi2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-priv", Name: "Priv", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &agentPriv.ID}
+	apCaller := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-caller", Name: "Caller", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apTier1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier1", Name: "Tier1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apTier2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier2", Name: "Tier2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apTier3 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier3", Name: "Tier3", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apMulti1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-multi1", Name: "Multi1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apMulti2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-multi2", Name: "Multi2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-priv", Name: "Priv", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &agentPriv.ID}
 	for _, ap := range []*models.ArchProcess{&apCaller, &apTier1, &apTier2, &apTier3, &apMulti1, &apMulti2, &apPriv} {
 		if err := db.Create(ap).Error; err != nil {
 			t.Fatalf("create arch process %s: %v", ap.Code, err)

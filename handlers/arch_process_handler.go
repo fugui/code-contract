@@ -52,7 +52,7 @@ type ArchProcessGroupReq struct {
 
 // ArchProcessReq 标准架构业务进程创建请求体
 type ArchProcessReq struct {
-	GroupID                 FlexUint64      `json:"group_id"`
+	GroupID                 *FlexUint64     `json:"group_id"`
 	Code                    string          `json:"code"`
 	Name                    string          `json:"name"`
 	DefaultListenPort       int             `json:"default_listen_port"`
@@ -100,14 +100,20 @@ func ListArchProcessGroups(c *gin.Context) {
 
 	// 统计各组下标准进程数量
 	type countResult struct {
-		GroupID uint64 `gorm:"column:group_id"`
-		Count   int    `gorm:"column:count"`
+		GroupID *uint64 `gorm:"column:group_id"`
+		Count   int     `gorm:"column:count"`
 	}
 	var counts []countResult
-	_ = applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Select("group_id, count(*) as count").Group("group_id").Scan(&counts).Error
+	_ = applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).
+		Select("group_id, count(*) as count").
+		Where("group_id IS NOT NULL").
+		Group("group_id").
+		Scan(&counts).Error
 	countMap := make(map[uint64]int)
 	for _, cr := range counts {
-		countMap[cr.GroupID] = cr.Count
+		if cr.GroupID != nil {
+			countMap[*cr.GroupID] = cr.Count
+		}
 	}
 
 	type ArchProcessGroupDTO struct {
@@ -363,6 +369,7 @@ func GetArchProcessTree(c *gin.Context) {
 	agentMap := loadAgentScopeMapForVisibility(productID)
 
 	groupProcMap := make(map[uint64][]ArchProcessTreeNode)
+	ungroupedProcs := make([]ArchProcessTreeNode, 0)
 	for _, p := range processes {
 		if !discovery.IsArchProcessVisibleToUser(p, agentMap, userID, isAdmin) {
 			continue
@@ -371,10 +378,14 @@ func GetArchProcessTree(c *gin.Context) {
 			ArchProcess: p,
 			MountCount:  mountMap[p.ID],
 		}
-		groupProcMap[p.GroupID] = append(groupProcMap[p.GroupID], node)
+		if p.GroupID != nil && *p.GroupID > 0 {
+			groupProcMap[*p.GroupID] = append(groupProcMap[*p.GroupID], node)
+		} else {
+			ungroupedProcs = append(ungroupedProcs, node)
+		}
 	}
 
-	res := make([]ArchProcessGroupTreeNode, 0, len(groups))
+	res := make([]ArchProcessGroupTreeNode, 0, len(groups)+1)
 	for _, g := range groups {
 		procs := groupProcMap[g.ID]
 		if procs == nil {
@@ -383,6 +394,18 @@ func GetArchProcessTree(c *gin.Context) {
 		res = append(res, ArchProcessGroupTreeNode{
 			ArchProcessGroup: g,
 			Processes:        procs,
+		})
+	}
+	if len(ungroupedProcs) > 0 {
+		res = append(res, ArchProcessGroupTreeNode{
+			ArchProcessGroup: models.ArchProcessGroup{
+				ID:        0,
+				ProductID: productID,
+				Code:      "UNGROUPED",
+				Name:      "未分组现网进程",
+				SortOrder: 9999,
+			},
+			Processes: ungroupedProcs,
 		})
 	}
 
@@ -405,6 +428,7 @@ func GetArchProcessTree(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"tree":                    res,
 		"items":                   res,
+		"ungrouped_processes":     ungroupedProcs,
 		"unassigned_module_count": unassignedModuleCount,
 	})
 }
@@ -414,14 +438,21 @@ func ListArchProcesses(c *gin.Context) {
 	productID := GetProductID(c)
 	page, pageSize := parsePagination(c)
 	groupIDStr := c.Query("group_id")
+	ungroupedOnly := strings.EqualFold(strings.TrimSpace(c.Query("ungrouped")), "true")
 	moduleIDStr := c.Query("module_id")
 	search := strings.TrimSpace(c.Query("search"))
 
 	query := models.DB.Model(&models.ArchProcess{}).Preload("Group").Preload("Bindings").
 		Where("contract_arch_processes.product_id = ?", productID)
-	if groupIDStr != "" {
+	if ungroupedOnly {
+		query = query.Where("contract_arch_processes.group_id IS NULL")
+	} else if groupIDStr != "" {
 		if gid, err := strconv.ParseUint(groupIDStr, 10, 64); err == nil {
-			query = query.Where("group_id = ?", gid)
+			if gid == 0 {
+				query = query.Where("contract_arch_processes.group_id IS NULL")
+			} else {
+				query = query.Where("group_id = ?", gid)
+			}
 		}
 	}
 	if moduleIDStr != "" {
@@ -604,15 +635,15 @@ func CreateArchProcess(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	groupID := req.GroupID.Uint64()
-	if groupID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "必须选择所属架构物理进程组"})
-		return
-	}
-	var grp models.ArchProcessGroup
-	if err := applyProductScope(models.DB, productID).First(&grp, groupID).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "所属物理进程组不存在"})
-		return
+	var groupIDPtr *uint64
+	if req.GroupID != nil && req.GroupID.Uint64() > 0 {
+		gid := req.GroupID.Uint64()
+		var grp models.ArchProcessGroup
+		if err := applyProductScope(models.DB, productID).First(&grp, gid).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "所属物理进程组不存在"})
+			return
+		}
+		groupIDPtr = &gid
 	}
 
 	code := strings.TrimSpace(req.Code)
@@ -666,7 +697,7 @@ func CreateArchProcess(c *gin.Context) {
 	uc := commonAuth.GetUserContext(c)
 	archProc := models.ArchProcess{
 		ProductID:               productID,
-		GroupID:                 groupID,
+		GroupID:                 groupIDPtr,
 		Code:                    code,
 		Name:                    name,
 		DefaultListenPort:       req.DefaultListenPort,
@@ -741,13 +772,15 @@ func UpdateArchProcess(c *gin.Context) {
 
 	if req.GroupID != nil {
 		groupID := req.GroupID.Uint64()
-		if groupID > 0 && groupID != existing.GroupID {
+		if groupID == 0 {
+			existing.GroupID = nil
+		} else if existing.GroupIDVal() != groupID {
 			var grp models.ArchProcessGroup
 			if err := applyProductScope(models.DB, productID).First(&grp, groupID).Error; err != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": "目标物理进程组不存在"})
 				return
 			}
-			existing.GroupID = groupID
+			existing.GroupID = &groupID
 		}
 	}
 
@@ -1022,11 +1055,11 @@ func BatchMoveArchProcesses(c *gin.Context) {
 
 		toMoveIDs := make([]uint64, 0, len(procs))
 		for _, p := range procs {
-			if p.GroupID == targetGroupID {
+			if p.GroupIDVal() == targetGroupID {
 				skippedCount++
 				continue
 			}
-			beforeGroups[p.ID] = p.GroupID
+			beforeGroups[p.ID] = p.GroupIDVal()
 			toMoveIDs = append(toMoveIDs, p.ID)
 		}
 

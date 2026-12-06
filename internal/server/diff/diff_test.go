@@ -37,8 +37,8 @@ func TestValidateReplayProcessCompatibility(t *testing.T) {
 	// 1. 架构元素与标准进程蓝图
 	pgrp := models.ArchProcessGroup{Code: "PGRP_REP", Name: "重放组"}
 	db.Create(&pgrp)
-	archOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_ORDER", Name: "订单标准进程", DefaultListenPort: 18001}
-	archStock := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_STOCK", Name: "库存标准进程", DefaultListenPort: 18002}
+	archOrder := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ORDER", Name: "订单标准进程", DefaultListenPort: 18001}
+	archStock := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_STOCK", Name: "库存标准进程", DefaultListenPort: 18002}
 	db.Create(&archOrder)
 	db.Create(&archStock)
 
@@ -183,7 +183,7 @@ func TestValidateReplayProcessCompatibility_AfterProcessUnmount(t *testing.T) {
 	// 1. 构造架构进程蓝图与模块
 	pgrp := models.ArchProcessGroup{Code: "PGRP_UNM", Name: "解耦测试组"}
 	db.Create(&pgrp)
-	archOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_ORDER_UNM", Name: "订单解耦进程", DefaultListenPort: 18001}
+	archOrder := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ORDER_UNM", Name: "订单解耦进程", DefaultListenPort: 18001}
 	db.Create(&archOrder)
 
 	prod := models.PlatformArchElement{Identifier: "PROD_UNM", NameCn: "解耦产品", NameEn: "PROD_UNM", Type: models.ArchElemTypeProduct}
@@ -681,8 +681,8 @@ func TestValidateReplayProcessCompatibility_MultiImplIngress(t *testing.T) {
 	// 架构蓝图
 	pgrp := models.ArchProcessGroup{Code: "PGRP_MULTI", Name: "多实现重放组"}
 	db.Create(&pgrp)
-	archB := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_B", Name: "实现进程B", DefaultListenPort: 18011}
-	archC := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_C", Name: "实现进程C", DefaultListenPort: 18012}
+	archB := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_B", Name: "实现进程B", DefaultListenPort: 18011}
+	archC := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_C", Name: "实现进程C", DefaultListenPort: 18012}
 	db.Create(&archB)
 	db.Create(&archC)
 
@@ -809,7 +809,7 @@ func TestCollectReplayTargetServices_ExpandsDispatchAndCompatPIDSuffixFallback(t
 	_ = db.Create(&fg).Error
 	pgrp := models.ArchProcessGroup{Code: "PGRP_DIFF_EXP", Name: "进程组"}
 	_ = db.Create(&pgrp).Error
-	apOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-order-diff", Name: "订单进程"}
+	apOrder := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-order-diff", Name: "订单进程"}
 	_ = db.Create(&apOrder).Error
 
 	modLib := models.PlatformArchElement{Identifier: "MOD_LIB_DIFF", NameCn: "契约库", NameEn: "MOD_LIB_DIFF", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}

@@ -292,7 +292,7 @@ func TestGetDashboardOverview_ExcludesPrivateSessionsAndSingleDebugReplays(t *te
 	// 2. 创建一个标准进程与一个 SINGLE_DEBUG 调试重放失败任务
 	group := &models.ArchProcessGroup{Code: "GRP_DEBUG_TEST", Name: "调试测试组"}
 	_ = db.Create(group).Error
-	archProc := &models.ArchProcess{GroupID: group.ID, Code: "PROC_DEBUG_TEST", Name: "调试进程"}
+	archProc := &models.ArchProcess{GroupID: models.Uint64Ptr(group.ID), Code: "PROC_DEBUG_TEST", Name: "调试进程"}
 	_ = db.Create(archProc).Error
 
 	agent := &models.Agent{
@@ -387,8 +387,8 @@ func TestGetDashboardOverview_DeduplicatesViolationEdges_AndSubsystemFilter(t *t
 	pGrp := models.ArchProcessGroup{ProductID: pid, Code: "PGRP_MAIN", Name: "主分组"}
 	_ = db.Create(&pGrp).Error
 
-	procA := models.ArchProcess{ProductID: pid, GroupID: pGrp.ID, Code: "PROC_A", Name: "订单核心标准进程"}
-	procB := models.ArchProcess{ProductID: pid, GroupID: pGrp.ID, Code: "PROC_B", Name: "库存核心标准进程"}
+	procA := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pGrp.ID), Code: "PROC_A", Name: "订单核心标准进程"}
+	procB := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pGrp.ID), Code: "PROC_B", Name: "库存核心标准进程"}
 	_ = db.Create(&procA).Error
 	_ = db.Create(&procB).Error
 
@@ -686,7 +686,7 @@ func TestGetDashboardOverview_InFlightTasksExcludedAndGoldenCoverageMetrics(t *t
 
 	grp := models.ArchProcessGroup{Code: "GRP_DASH_INFLIGHT", Name: "大盘口径组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: grp.ID, Code: "AP_DASH_INFLIGHT", Name: "大盘口径进程", DefaultListenPort: 19501}
+	ap := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "AP_DASH_INFLIGHT", Name: "大盘口径进程", DefaultListenPort: 19501}
 	_ = db.Create(&ap).Error
 	agt := models.Agent{Name: "Agt-Dash", Endpoint: "http://127.0.0.1:19502", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agt).Error

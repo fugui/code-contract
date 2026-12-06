@@ -1795,8 +1795,8 @@ func TestBatchProcessMounts_OptimisticLock_AndDisarm(t *testing.T) {
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_MOUNT", Name: "挂载测试组"}
 	_ = db.Create(&pgrp).Error
 
-	p1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_P1", Name: "标准进程1", DefaultListenPort: 18001}
-	p2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_P2", Name: "标准进程2", DefaultListenPort: 18002}
+	p1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_P1", Name: "标准进程1", DefaultListenPort: 18001}
+	p2 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_P2", Name: "标准进程2", DefaultListenPort: 18002}
 	_ = db.Create(&p1).Error
 	_ = db.Create(&p2).Error
 
@@ -2598,7 +2598,7 @@ func TestGetAgent_ReturnsPreloadedMountedProcesses_AndAntiIDOR(t *testing.T) {
 
 	archProc := &models.ArchProcess{
 		ProductID:         prod.ID,
-		GroupID:           group.ID,
+		GroupID:           models.Uint64Ptr(group.ID),
 		Code:              "order_core",
 		Name:              "订单核心服务",
 		DefaultListenPort: 9001,

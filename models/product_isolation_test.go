@@ -115,10 +115,10 @@ func TestProductIsolation_MultiProductSameNamesAndUniqueIndexes(t *testing.T) {
 	if err := db.Create(&pgB).Error; err != nil {
 		t.Fatalf("跨产品创建同名进程组失败: %v", err)
 	}
-	if err := db.Create(&models.ArchProcess{ProductID: pA, GroupID: pgA.ID, Code: "sut-order", Name: "订单进程"}).Error; err != nil {
+	if err := db.Create(&models.ArchProcess{ProductID: pA, GroupID: models.Uint64Ptr(pgA.ID), Code: "sut-order", Name: "订单进程"}).Error; err != nil {
 		t.Fatalf("创建产品 A ArchProcess 失败: %v", err)
 	}
-	if err := db.Create(&models.ArchProcess{ProductID: pB, GroupID: pgB.ID, Code: "sut-order", Name: "订单进程"}).Error; err != nil {
+	if err := db.Create(&models.ArchProcess{ProductID: pB, GroupID: models.Uint64Ptr(pgB.ID), Code: "sut-order", Name: "订单进程"}).Error; err != nil {
 		t.Fatalf("跨产品创建同名 ArchProcess 失败: %v", err)
 	}
 

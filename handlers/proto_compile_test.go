@@ -40,7 +40,7 @@ func TestProtoCompile_LinksDirectlyIntoBreakingChangeRadar(t *testing.T) {
 	db.Create(&grp)
 	procGrp := models.ArchProcessGroup{Code: "PG_COMPILE", Name: "编译雷达进程组", CreatedBy: adminUser.ID}
 	db.Create(&procGrp)
-	archProc := models.ArchProcess{GroupID: procGrp.ID, Code: "sut-gateway", Name: "网关标准进程", CreatedBy: adminUser.ID}
+	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(procGrp.ID), Code: "sut-gateway", Name: "网关标准进程", CreatedBy: adminUser.ID}
 	db.Create(&archProc)
 
 	modProv := models.PlatformArchElement{
@@ -282,9 +282,9 @@ func TestSC13_ProtoCompileClosureLayerGuardAndGraphExport(t *testing.T) {
 	if err := db.Create(&pg).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	procInfra := models.ArchProcess{GroupID: pg.ID, Code: "proc-sc13-infra", Name: "SC13基础进程", CreatedBy: admin.ID}
-	procBiz := models.ArchProcess{GroupID: pg.ID, Code: "proc-sc13-biz", Name: "SC13业务进程", CreatedBy: admin.ID}
-	procGw := models.ArchProcess{GroupID: pg.ID, Code: "proc-sc13-gw", Name: "SC13网关进程", CreatedBy: admin.ID}
+	procInfra := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-infra", Name: "SC13基础进程", CreatedBy: admin.ID}
+	procBiz := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-biz", Name: "SC13业务进程", CreatedBy: admin.ID}
+	procGw := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-gw", Name: "SC13网关进程", CreatedBy: admin.ID}
 	for _, p := range []*models.ArchProcess{&procInfra, &procBiz, &procGw} {
 		if err := db.Create(p).Error; err != nil {
 			t.Fatalf("创建进程失败: %v", err)
@@ -337,9 +337,10 @@ func TestSC13_ProtoCompileClosureLayerGuardAndGraphExport(t *testing.T) {
 			t.Fatalf("设置模块 %s module_kind 失败: %d %s", modCode, mpr.Code, mpr.Body.String())
 		}
 		if procID != nil {
-			if br := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(uint64(modEl.ID), 10)+"/process-binding", map[string]any{
-				"arch_process_id": *procID,
-			}); br.Code != http.StatusOK {
+			if br := doJSON(http.MethodPost, "/api/arch/bindings", map[string]any{
+				"module_element_id": modEl.ID,
+				"arch_process_id":   *procID,
+			}); br.Code != http.StatusCreated && br.Code != http.StatusOK {
 				t.Fatalf("绑定模块 %s 架构进程失败: %d %s", modCode, br.Code, br.Body.String())
 			}
 		}

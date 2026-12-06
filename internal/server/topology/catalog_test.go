@@ -201,9 +201,9 @@ func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_R", Name: "雷达进程组"}
 	_ = db.Create(&pgrp).Error
 
-	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-r1", Name: "R1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-r2", Name: "R2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apProv := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "prv-r", Name: "PrivR", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-r1", Name: "R1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-r2", Name: "R2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apProv := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "prv-r", Name: "PrivR", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 	_ = db.Create(&apProv).Error
@@ -295,7 +295,7 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 	fg := seedTestGroup(t, db, sub.ID, "FG_CAT_GOLD", "分组", nil)
 	grp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CAT_GOLD", Name: "进程组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{ProductID: prod.ID, GroupID: grp.ID, Code: "AP_CAT_GOLD", Name: "标准进程", DefaultListenPort: 19401}
+	ap := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(grp.ID), Code: "AP_CAT_GOLD", Name: "标准进程", DefaultListenPort: 19401}
 	_ = db.Create(&ap).Error
 	mod := seedTestModule(t, db, prod.ID, fg.ID, "MOD_CAT_GOLD", "核心模块", testModuleOpts{ArchProcessID: &ap.ID})
 
@@ -412,7 +412,7 @@ func TestCatalogCoverage_InstancePriorityAndRadarShortNameExactConvergence(t *te
 	_ = db.Create(&agent).Error
 	grp := models.ArchProcessGroup{Code: "PGRP_SHORT", Name: "短名组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: grp.ID, Code: "AP_SHORT", Name: "支付进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "AP_SHORT", Name: "支付进程", Lifecycle: models.ArchProcLifecycleConfirmed}
 	_ = db.Create(&ap).Error
 	proc := models.Process{AgentID: agent.ID, ArchProcessID: ap.ID, EffectiveListenPort: 24100, ExtraDownstreams: datatypes.JSON("[]")}
 	_ = db.Create(&proc).Error

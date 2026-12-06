@@ -166,9 +166,9 @@ func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams
 	}
 
 	extraDownstreams, _ := json.Marshal([]string{"10.0.0.8:3306"})
-	p1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpCore.ID, Code: "PROC_ORDER", Name: "order-process", DefaultListenPort: 9001, DefaultCmdPattern: "./order-server"}
-	p2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpGW.ID, Code: "PROC_GW", Name: "gateway-process", DefaultListenPort: 8080, DefaultCmdPattern: "./gateway", DefaultExtraDownstreams: datatypes.JSON(extraDownstreams)}
-	p3 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpCore.ID, Code: "PROC_STOCK", Name: "stock-process", DefaultListenPort: 9003, DefaultCmdPattern: "./stock-server"}
+	p1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrpCore.ID), Code: "PROC_ORDER", Name: "order-process", DefaultListenPort: 9001, DefaultCmdPattern: "./order-server"}
+	p2 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrpGW.ID), Code: "PROC_GW", Name: "gateway-process", DefaultListenPort: 8080, DefaultCmdPattern: "./gateway", DefaultExtraDownstreams: datatypes.JSON(extraDownstreams)}
+	p3 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrpCore.ID), Code: "PROC_STOCK", Name: "stock-process", DefaultListenPort: 9003, DefaultCmdPattern: "./stock-server"}
 	db.Create(&p1)
 	db.Create(&p2)
 	db.Create(&p3)
@@ -308,7 +308,7 @@ func TestBuildTopologyGraph_StructureVersion_IgnoresEdgesMetaAndEnv(t *testing.T
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建 pgrp 失败: %v", err)
 	}
-	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "PROC_SV1", Name: "proc-sv1", DefaultListenPort: 9101}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "PROC_SV1", Name: "proc-sv1", DefaultListenPort: 9101}
 	if err := db.Create(&ap1).Error; err != nil {
 		t.Fatalf("创建 ap1 失败: %v", err)
 	}
@@ -425,7 +425,7 @@ func TestBuildTopologyGraph_ModuleOwnerIDInMeta_LogicalAndPhysical(t *testing.T)
 	grp := seedTestGroup(t, db, sub.ID, "GRP_OWN", "归属功能组", nil)
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_OWN", Name: "物理归属组", SortOrder: 1}
 	_ = db.Create(&pgrp).Error
-	ap := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "PROC_OWN", Name: "proc-own", DefaultListenPort: 9201}
+	ap := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "PROC_OWN", Name: "proc-own", DefaultListenPort: 9201}
 	_ = db.Create(&ap).Error
 
 	modWithOwner := seedTestModule(t, db, prod.ID, grp.ID, "MOD_WITH_OWNER", "有负责人模块", testModuleOpts{
@@ -477,8 +477,8 @@ func TestBuildTopologyGraph_LogicalAndPhysicalContractLib(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_GRAPH", Name: "物理组"}
 	db.Create(&pgrp)
-	apB := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_B_GRAPH", Name: "实现进程B", DefaultListenPort: 19101}
-	apX := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_X_GRAPH", Name: "网关进程X", DefaultListenPort: 19102}
+	apB := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_B_GRAPH", Name: "实现进程B", DefaultListenPort: 19101}
+	apX := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_X_GRAPH", Name: "网关进程X", DefaultListenPort: 19102}
 	db.Create(&apB)
 	db.Create(&apX)
 
@@ -590,9 +590,9 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 
 	pgrp := models.ArchProcessGroup{Code: "PGRP_CSG_AUTO", Name: "自动纳管组"}
 	_ = db.Create(&pgrp).Error
-	apA := models.ArchProcess{GroupID: pgrp.ID, Code: "gw-proc", Name: "网关进程", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apB := models.ArchProcess{GroupID: pgrp.ID, Code: "pay-proc", Name: "支付进程", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{GroupID: pgrp.ID, Code: fmt.Sprintf("prv%d-secret", privAgent.ID), Name: "私有进程", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
+	apA := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "gw-proc", Name: "网关进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apB := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "pay-proc", Name: "支付进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: fmt.Sprintf("prv%d-secret", privAgent.ID), Name: "私有进程", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
 	_ = db.Create(&apA).Error
 	_ = db.Create(&apB).Error
 	_ = db.Create(&apPriv).Error
@@ -669,7 +669,7 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 	bulkProcs := make([]models.ArchProcess, 0, 165)
 	for i := 0; i < 165; i++ {
 		bulkProcs = append(bulkProcs, models.ArchProcess{
-			GroupID: pgrp.ID, Code: fmt.Sprintf("scale-a-%03d", i), Name: fmt.Sprintf("规模A-%d", i), Lifecycle: models.ArchProcLifecycleConfirmed,
+			GroupID: models.Uint64Ptr(pgrp.ID), Code: fmt.Sprintf("scale-a-%03d", i), Name: fmt.Sprintf("规模A-%d", i), Lifecycle: models.ArchProcLifecycleConfirmed,
 		})
 	}
 	if err := db.CreateInBatches(&bulkProcs, 100).Error; err != nil {
@@ -686,7 +686,7 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 	bulk510 := make([]models.ArchProcess, 0, 360)
 	for i := 0; i < 360; i++ {
 		bulk510 = append(bulk510, models.ArchProcess{
-			GroupID: pgrp.ID, Code: fmt.Sprintf("scale-b-%03d", i), Name: fmt.Sprintf("规模B-%d", i), Lifecycle: models.ArchProcLifecycleConfirmed,
+			GroupID: models.Uint64Ptr(pgrp.ID), Code: fmt.Sprintf("scale-b-%03d", i), Name: fmt.Sprintf("规模B-%d", i), Lifecycle: models.ArchProcLifecycleConfirmed,
 		})
 	}
 	if err := db.CreateInBatches(&bulk510, 100).Error; err != nil {

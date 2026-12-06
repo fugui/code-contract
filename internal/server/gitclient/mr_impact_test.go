@@ -62,11 +62,11 @@ func TestMRGate_LiveImpactExcludesPrivateEnvironments(t *testing.T) {
 	// 1. 构造架构、2 个 SHARED 环境 + 1 个 PRIVATE 环境放置与订阅边
 	pgrp := models.ArchProcessGroup{Code: "PGRP_MR", Name: "MR 进程组"}
 	_ = db.Create(&pgrp).Error
-	apProv1 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-mr-prov1", Name: "MR发布1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apProv2 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-mr-prov2", Name: "MR发布2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apCons1 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-mr-cons1", Name: "MR消费1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apCons2 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-mr-cons2", Name: "MR消费2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{GroupID: pgrp.ID, Code: "prv-mr-secret", Name: "MR私有发布", Lifecycle: models.ArchProcLifecycleProvisional}
+	apProv1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-mr-prov1", Name: "MR发布1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apProv2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-mr-prov2", Name: "MR发布2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apCons1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-mr-cons1", Name: "MR消费1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apCons2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-mr-cons2", Name: "MR消费2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "prv-mr-secret", Name: "MR私有发布", Lifecycle: models.ArchProcLifecycleProvisional}
 	_ = db.Create(&apProv1).Error
 	_ = db.Create(&apProv2).Error
 	_ = db.Create(&apCons1).Error

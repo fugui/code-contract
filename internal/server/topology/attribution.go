@@ -345,7 +345,12 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 		}
 
 		// 5.4 Stage 2 目标逻辑模块与契约解析
-		targetArchPID := procArchMap[rec.ProcessID]
+		var targetArchPID uint64
+		if rec.Direction == models.RpcDirIngress {
+			targetArchPID = procArchMap[rec.ProcessID]
+		} else if rec.DstArchProcessID != nil && *rec.DstArchProcessID > 0 {
+			targetArchPID = *rec.DstArchProcessID
+		}
 		dstID, dstContractID := resolver.ResolveDestinationFull(
 			rec.ServiceName,
 			rec.Direction,

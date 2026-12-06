@@ -99,7 +99,7 @@ func TestDepSynthesis_MultiModuleConsumerReturnsCandidates_AndStage2Prefill(t *t
 	}
 
 	// 单模块消费方 (构造 ap3 单模块) -> SINGLE_MODULE 推荐
-	ap3 := models.ArchProcess{ProductID: e.product.ID, GroupID: e.pgrp.ID, Code: "ap-m32-3", Name: "M32 进程3", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap3 := models.ArchProcess{ProductID: e.product.ID, GroupID: models.Uint64Ptr(e.pgrp.ID), Code: "ap-m32-3", Name: "M32 进程3", Lifecycle: models.ArchProcLifecycleConfirmed}
 	mustCreate(t, e.db, &ap3)
 	proc3 := models.Process{AgentID: e.sharedAgent.ID, ArchProcessID: ap3.ID, EffectiveListenPort: 31009, ExtraDownstreams: datatypes.JSON("[]"),
 		EnrollSource: models.EnrollSourceDiscovery, ProbeDesiredState: models.ProbeDesiredStateDisarmed, ProbeStatus: models.ProbeStatusDisarmed}

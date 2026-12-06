@@ -327,8 +327,8 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	// 注册架构进程蓝图与挂载实例
 	pgrp := models.ArchProcessGroup{Code: "PGRP_REC", Name: "录制组"}
 	db.Create(&pgrp)
-	archOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_ORDER", Name: "order_service", DefaultListenPort: 8081}
-	archStock := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_STOCK", Name: "stock_service", DefaultListenPort: 8082}
+	archOrder := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ORDER", Name: "order_service", DefaultListenPort: 8081}
+	archStock := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_STOCK", Name: "stock_service", DefaultListenPort: 8082}
 	db.Create(&archOrder)
 	db.Create(&archStock)
 
@@ -981,7 +981,7 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 	}
 
 	archProc := &models.ArchProcess{
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		Code:              "sut_order",
 		Name:              "订单服务SUT",
 		DefaultListenPort: 9001,
@@ -1249,10 +1249,10 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 		t.Fatalf("创建进程组失败: %v", err)
 	}
 
-	archProcB := models.ArchProcess{GroupID: archGroup.ID, Code: "PROC_B", Name: "proc_b", DefaultListenPort: 9002}
-	archProcC := models.ArchProcess{GroupID: archGroup.ID, Code: "PROC_C", Name: "proc_c", DefaultListenPort: 9003}
-	archProcD := models.ArchProcess{GroupID: archGroup.ID, Code: "PROC_D", Name: "proc_d", DefaultListenPort: 9004}
-	archProcX := models.ArchProcess{GroupID: archGroup.ID, Code: "PROC_X", Name: "proc_x", DefaultListenPort: 9001}
+	archProcB := models.ArchProcess{GroupID: models.Uint64Ptr(archGroup.ID), Code: "PROC_B", Name: "proc_b", DefaultListenPort: 9002}
+	archProcC := models.ArchProcess{GroupID: models.Uint64Ptr(archGroup.ID), Code: "PROC_C", Name: "proc_c", DefaultListenPort: 9003}
+	archProcD := models.ArchProcess{GroupID: models.Uint64Ptr(archGroup.ID), Code: "PROC_D", Name: "proc_d", DefaultListenPort: 9004}
+	archProcX := models.ArchProcess{GroupID: models.Uint64Ptr(archGroup.ID), Code: "PROC_X", Name: "proc_x", DefaultListenPort: 9001}
 	db.Create(&archProcB)
 	db.Create(&archProcC)
 	db.Create(&archProcD)

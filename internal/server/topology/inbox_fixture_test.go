@@ -82,9 +82,9 @@ func newInboxEnv(t *testing.T) *inboxEnv {
 	e.pgrp = models.ArchProcessGroup{ProductID: pid, Code: "PGRP_M32", Name: "M32 进程组"}
 	mustCreate(t, db, &e.pgrp)
 
-	e.ap1 = models.ArchProcess{ProductID: pid, GroupID: e.pgrp.ID, Code: "ap-m32-1", Name: "M32 进程1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	e.ap2 = models.ArchProcess{ProductID: pid, GroupID: e.pgrp.ID, Code: "ap-m32-2", Name: "M32 进程2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	e.apPriv = models.ArchProcess{ProductID: pid, GroupID: e.pgrp.ID, Code: "prv-m32", Name: "M32 私有进程", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &e.privAgent.ID}
+	e.ap1 = models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(e.pgrp.ID), Code: "ap-m32-1", Name: "M32 进程1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	e.ap2 = models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(e.pgrp.ID), Code: "ap-m32-2", Name: "M32 进程2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	e.apPriv = models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(e.pgrp.ID), Code: "prv-m32", Name: "M32 私有进程", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &e.privAgent.ID}
 	mustCreate(t, db, &e.ap1)
 	mustCreate(t, db, &e.ap2)
 	mustCreate(t, db, &e.apPriv)

@@ -3,8 +3,8 @@
 - **里程碑编号**：`M55`
 - **对应 ADR**：[`ADR-36` v1.2.0（逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策）](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 - **关联特性**：`F-02`、`F-02.1`、`F-04`、`F-05`、`F-11`、`F-36`~`F-39`
-- **状态**：`⏳ 待启动`
-- **前置依赖**：`M54`（`⏳ 待启动`）
+- **状态**：`✅ 已交付`
+- **前置依赖**：`M54`（`✅ 已交付`）
 
 ---
 
@@ -33,4 +33,4 @@ make clean
 
 ## 3. 阶段验收结论记录
 
-- **M55 全栈交付**：`⏳ 待验收`
+- **M55 全栈交付**：`✅ 已交付`（`make build && make lint && TEST_DB_DSN=... make test && make clean` 全量门禁通过）

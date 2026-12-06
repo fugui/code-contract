@@ -104,8 +104,8 @@ func TestQuickRecordSaga_StepFailureCompensation_IdempotencyKey_AndNeedReconnect
 	pgrp := models.ArchProcessGroup{Code: "PGRP_QR", Name: "直录组"}
 	_ = db.Create(&pgrp).Error
 	fp, _, _ := ComputeIdentityFingerprint("/opt/bin/order_svr", "/opt/bin/order_svr --port=21001", "order_svr")
-	ap1 := models.ArchProcess{GroupID: pgrp.ID, Code: "order-amb-1", Name: "Order 1", IdentityFingerprint: fp, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{GroupID: pgrp.ID, Code: "order-amb-2", Name: "Order 2", IdentityFingerprint: fp, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "order-amb-1", Name: "Order 1", IdentityFingerprint: fp, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "order-amb-2", Name: "Order 2", IdentityFingerprint: fp, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 	liveSvc.ResetCache()
@@ -262,10 +262,10 @@ func TestSimulationPlan_RecommendsStrategyBySubState(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{Code: "PGRP_SIM", Name: "仿真推荐组"}
 	_ = db.Create(&pgrp).Error
-	apMesh := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-mesh-cli", Name: "Mesh消费者"}
-	apOffline := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-off-cli", Name: "离线下游消费者"}
-	apTCP := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-tcp-cli", Name: "在线TCP消费者"}
-	apPriv := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-priv", Name: "私有进程"}
+	apMesh := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-mesh-cli", Name: "Mesh消费者"}
+	apOffline := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-off-cli", Name: "离线下游消费者"}
+	apTCP := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tcp-cli", Name: "在线TCP消费者"}
+	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-priv", Name: "私有进程"}
 	_ = db.Create(&apMesh).Error
 	_ = db.Create(&apOffline).Error
 	_ = db.Create(&apTCP).Error

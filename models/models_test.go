@@ -471,20 +471,20 @@ func TestCleanRebuild15Tables_MultiSharedEnvAndPortPartialUnique(t *testing.T) {
 	}
 
 	p1 := ArchProcess{
-		GroupID:           grp.ID,
+		GroupID:           Uint64Ptr(grp.ID),
 		Code:              "order-srv",
 		Name:              "订单服务",
 		DefaultListenPort: 18080,
 	}
 	p2 := ArchProcess{
-		GroupID:           grp.ID,
+		GroupID:           Uint64Ptr(grp.ID),
 		Code:              "client-a",
 		Name:              "纯客户端A",
 		DefaultListenPort: 0,
 		DefaultCmdPattern: "./bin/client-a",
 	}
 	p3 := ArchProcess{
-		GroupID:           grp.ID,
+		GroupID:           Uint64Ptr(grp.ID),
 		Code:              "client-b",
 		Name:              "纯客户端B",
 		DefaultListenPort: 0,

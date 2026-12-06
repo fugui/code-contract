@@ -342,7 +342,7 @@ func TestPerProductCIToken_Isolation_Rotate_And_Revoke(t *testing.T) {
 	// 仅在 Product B 下创建 ArchProcess + Agent；使用 Product A 的 CI Token 调用 /api/gates/evaluate 必须被隔离拒止 (404)
 	grpB := models.ArchProcessGroup{ProductID: prodB.ID, Code: "GRP_B", Name: "B组"}
 	_ = db.Create(&grpB).Error
-	apB := models.ArchProcess{ProductID: prodB.ID, GroupID: grpB.ID, Code: "PROC_B", Name: "B进程", DefaultListenPort: 9001}
+	apB := models.ArchProcess{ProductID: prodB.ID, GroupID: models.Uint64Ptr(grpB.ID), Code: "PROC_B", Name: "B进程", DefaultListenPort: 9001}
 	_ = db.Create(&apB).Error
 	agentB := models.Agent{ProductID: prodB.ID, Name: "agent-b", Scope: models.ScopeShared, Endpoint: "http://10.9.0.2:9090", Status: models.AgentStatusOnline}
 	_ = db.Create(&agentB).Error

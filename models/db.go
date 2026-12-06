@@ -419,11 +419,17 @@ BEGIN
         FOREIGN KEY (service_id) REFERENCES contract_module_services(id)
         ON UPDATE CASCADE ON DELETE RESTRICT;
     END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'fk_contract_arch_proc_group' AND confdeltype <> 'n'
+    ) THEN
+        ALTER TABLE contract_arch_processes DROP CONSTRAINT fk_contract_arch_proc_group;
+    END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_arch_proc_group') THEN
         ALTER TABLE contract_arch_processes
         ADD CONSTRAINT fk_contract_arch_proc_group
         FOREIGN KEY (group_id) REFERENCES contract_arch_process_groups(id)
-        ON UPDATE CASCADE ON DELETE RESTRICT;
+        ON UPDATE CASCADE ON DELETE SET NULL;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_proc_agent') THEN
         ALTER TABLE contract_processes

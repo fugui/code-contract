@@ -276,9 +276,10 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		var ap models.ArchProcess
 		err := db.WithContext(ctx).Where("product_id = ? AND code = ?", productID, sp.Code).First(&ap).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			grpID := pgrpByCode[sp.GroupCode].ID
 			ap = models.ArchProcess{
 				ProductID:         productID,
-				GroupID:           pgrpByCode[sp.GroupCode].ID,
+				GroupID:           &grpID,
 				Code:              sp.Code,
 				Name:              sp.Name,
 				DefaultListenPort: sp.Port,

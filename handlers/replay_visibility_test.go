@@ -30,8 +30,8 @@ func TestReplayVisibility_CIGateReadOnlyForNonAdmin_CancelRediff403(t *testing.T
 	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	archA := models.ArchProcess{GroupID: grp.ID, Code: "PROC_M47_A", Name: "进程 A", DefaultListenPort: 19101}
-	archB := models.ArchProcess{GroupID: grp.ID, Code: "PROC_M47_B", Name: "进程 B", DefaultListenPort: 19102}
+	archA := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_M47_A", Name: "进程 A", DefaultListenPort: 19101}
+	archB := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_M47_B", Name: "进程 B", DefaultListenPort: 19102}
 	if err := db.Create(&archA).Error; err != nil {
 		t.Fatalf("创建进程 A 失败: %v", err)
 	}

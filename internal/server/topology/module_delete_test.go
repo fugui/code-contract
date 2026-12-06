@@ -27,8 +27,8 @@ func TestCleanupModuleContractRefsTx_DepReferenced409_RollbackUnclaimed_AndMerge
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建 ArchProcessGroup 失败: %v", err)
 	}
-	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-del-1", Name: "ap-del-1"}
-	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-del-2", Name: "ap-del-2"}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-del-1", Name: "ap-del-1"}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-del-2", Name: "ap-del-2"}
 	if err := db.Create(&ap1).Error; err != nil {
 		t.Fatalf("创建 ap1 失败: %v", err)
 	}

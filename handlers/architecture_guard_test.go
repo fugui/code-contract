@@ -140,7 +140,6 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/admin/arch-processes/1/promote"},
 			{http.MethodPost, "/api/admin/noise-rules/append"},
 			{http.MethodPut, "/api/arch/profiles/1"},
-			{http.MethodPost, "/api/arch/modules/1/process-binding"},
 			{http.MethodPost, "/api/arch/modules/1/services"},
 			{http.MethodPut, "/api/arch/module-services/1"},
 			{http.MethodDelete, "/api/arch/module-services/1"},
@@ -194,6 +193,7 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/arch/modules", "/api/arch/modules"},
 			{http.MethodPut, "/api/arch/modules/:id", "/api/arch/modules/1"},
 			{http.MethodDelete, "/api/arch/modules/:id", "/api/arch/modules/1"},
+			{http.MethodPost, "/api/arch/modules/:id/process-binding", "/api/arch/modules/1/process-binding"},
 			{http.MethodPost, "/api/admin/migrations/csg-placeholder-modules", "/api/admin/migrations/csg-placeholder-modules"},
 		}
 		for _, dep := range deprecatedM54Routes {
@@ -209,16 +209,27 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			}
 		}
 
-		// 1c. ADR-36 M54: New routes GET /api/arch/elements/tree and PUT /api/arch/profiles/:elementId must be registered with auth + product middleware
-		for _, want := range []string{"GET /api/arch/elements/tree", "PUT /api/arch/profiles/:elementId"} {
+		// 1c. ADR-36 M54 & M55: New routes must be registered with auth + product middleware
+		for _, want := range []string{
+			"GET /api/arch/elements/tree",
+			"PUT /api/arch/profiles/:elementId",
+			"GET /api/arch/bindings",
+			"POST /api/arch/bindings",
+			"POST /api/arch/bindings/batch",
+			"DELETE /api/arch/bindings/:id",
+		} {
 			if !registered[want] {
-				t.Errorf("expected M54 route %s to be registered", want)
+				t.Errorf("expected ADR-36 route %s to be registered", want)
 			}
 		}
 		// Unauthenticated -> 401
 		for _, tc := range []struct{ method, path string }{
 			{http.MethodGet, "/api/arch/elements/tree"},
 			{http.MethodPut, "/api/arch/profiles/1"},
+			{http.MethodGet, "/api/arch/bindings"},
+			{http.MethodPost, "/api/arch/bindings"},
+			{http.MethodPost, "/api/arch/bindings/batch"},
+			{http.MethodDelete, "/api/arch/bindings/1"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

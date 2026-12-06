@@ -51,9 +51,9 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_SC22", Name: "SC22进程组"}
 	_ = db.Create(&pgrp).Error
 
-	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-sc22-core", Name: "核心复合进程", Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-sc22-edge", Name: "边缘网关进程", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "prv-sc22", Name: "私有实验进程", Lifecycle: models.ArchProcLifecycleProvisional}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-sc22-core", Name: "核心复合进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-sc22-edge", Name: "边缘网关进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "prv-sc22", Name: "私有实验进程", Lifecycle: models.ArchProcLifecycleProvisional}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 	_ = db.Create(&apPriv).Error
@@ -346,9 +346,9 @@ func TestClaimMultiInstanceAndDispatchHTTP_ADR34(t *testing.T) {
 	_ = db.Create(&fg).Error
 	pg := models.ArchProcessGroup{ProductID: prod.ID, Code: "ADR34_PG", Name: "ADR34进程组"}
 	_ = db.Create(&pg).Error
-	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pg.ID, Code: "ap-adr34-1", Name: "进程1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: pg.ID, Code: "ap-adr34-2", Name: "进程2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apCons := models.ArchProcess{ProductID: prod.ID, GroupID: pg.ID, Code: "ap-adr34-cons", Name: "消费进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pg.ID), Code: "ap-adr34-1", Name: "进程1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pg.ID), Code: "ap-adr34-2", Name: "进程2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apCons := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pg.ID), Code: "ap-adr34-cons", Name: "消费进程", Lifecycle: models.ArchProcLifecycleConfirmed}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 	_ = db.Create(&apCons).Error

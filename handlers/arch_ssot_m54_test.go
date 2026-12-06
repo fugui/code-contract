@@ -241,7 +241,7 @@ func TestArchSSOT_UpsertArchProfile_RBAC_Validation_LayerGuard_And_CrossProduct(
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("create pgrp failed: %v", err)
 	}
-	ap := models.ArchProcess{ProductID: prodA.ID, GroupID: pgrp.ID, Code: "m54-proc", Name: "M54进程", CreatedBy: adminUser.ID}
+	ap := models.ArchProcess{ProductID: prodA.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "m54-proc", Name: "M54进程", CreatedBy: adminUser.ID}
 	if err := db.Create(&ap).Error; err != nil {
 		t.Fatalf("create ap failed: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestArchSSOT_ServiceClaim_AncestorChainOwnerRBAC(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "M54_RBAC_PG", Name: "RBAC进程组"}
 	_ = db.Create(&pgrp).Error
-	ap := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "m54-rbac-proc", Name: "RBAC进程"}
+	ap := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "m54-rbac-proc", Name: "RBAC进程"}
 	_ = db.Create(&ap).Error
 	_ = db.Create(&models.ModuleProcessBinding{
 		ProductID:       prod.ID,

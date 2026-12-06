@@ -284,8 +284,8 @@ func (r *ContractResolver) ResolveDestinationFull(
 		}
 	}
 
-	// 2a. INGRESS 调用且已知接收进程 ArchProcessID
-	if direction == models.RpcDirIngress && targetArchProcID > 0 {
+	// 2a. INGRESS 或 Stage 1 已解析对端接收进程 DstArchProcessID 时按 ArchProcessID 精准消歧
+	if targetArchProcID > 0 && (direction == models.RpcDirIngress || direction == models.RpcDirEgress) {
 		for _, impl := range sharedImpls {
 			if impl.hasArchProcess(targetArchProcID) {
 				mID := impl.ModuleID

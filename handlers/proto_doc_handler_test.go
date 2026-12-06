@@ -168,9 +168,9 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 	db.Create(&grp)
 	pg := models.ArchProcessGroup{Code: "PG_FIN", Name: "计费进程组", CreatedBy: adminUser.ID}
 	db.Create(&pg)
-	procA := models.ArchProcess{GroupID: pg.ID, Code: "billing-core-a", Name: "计费实例 A", CreatedBy: adminUser.ID}
-	procB := models.ArchProcess{GroupID: pg.ID, Code: "billing-core-b", Name: "计费实例 B", CreatedBy: adminUser.ID}
-	procCons := models.ArchProcess{GroupID: pg.ID, Code: "order-gateway", Name: "订单网关", CreatedBy: adminUser.ID}
+	procA := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "billing-core-a", Name: "计费实例 A", CreatedBy: adminUser.ID}
+	procB := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "billing-core-b", Name: "计费实例 B", CreatedBy: adminUser.ID}
+	procCons := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "order-gateway", Name: "订单网关", CreatedBy: adminUser.ID}
 	db.Create(&procA)
 	db.Create(&procB)
 	db.Create(&procCons)

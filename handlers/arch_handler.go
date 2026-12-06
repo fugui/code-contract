@@ -15,7 +15,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ArchProfileUpsertReq PUT /api/arch/profiles/:elementId 请求体 (ADR-36 §6.2)
@@ -102,12 +101,6 @@ func reloadDecoderRegistryForProductQuietly(productID uint) {
 		return
 	}
 	_ = GlobalDecoderRegistry.ReloadProduct(productID)
-}
-
-// ProcessBindingReq 模块进程装载/绑定请求体
-type ProcessBindingReq struct {
-	ArchProcessID *FlexUint64 `json:"arch_process_id"`
-	ProcessID     *FlexUint64 `json:"process_id"`
 }
 
 // writeArchLayerOrCycleError 统一映射架构层级校验、越权 409 与内部防环 409 响应
@@ -670,103 +663,6 @@ func GetModule(c *gin.Context) {
 		"services":     services,
 		"dependencies": dependencies,
 	})
-}
-
-// --- Module Process Binding Handlers ---
-
-// BindModuleProcess POST /api/arch/modules/:id/process-binding (AdminOnly, M55 将迁移至 /api/arch/bindings)
-func BindModuleProcess(c *gin.Context) {
-	uc := commonAuth.GetUserContext(c)
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的模块 ID"})
-		return
-	}
-
-	var req ProcessBindingReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法: " + err.Error()})
-		return
-	}
-
-	productID := GetProductID(c)
-	elem, prof, vErr := validateModuleElementInProduct(models.DB, productID, id)
-	if vErr != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "功能模块不存在"})
-		return
-	}
-
-	var targetArchProcID *uint64
-	if req.ArchProcessID != nil && req.ArchProcessID.Uint64() > 0 {
-		pid := req.ArchProcessID.Uint64()
-		targetArchProcID = &pid
-	} else if req.ProcessID != nil && req.ProcessID.Uint64() > 0 {
-		pid := req.ProcessID.Uint64()
-		targetArchProcID = &pid
-	}
-
-	if prof != nil && prof.ModuleKind == models.ModuleKindContractLib && targetArchProcID != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "接口契约库模块 (CONTRACT_LIB) 禁止绑定架构进程"})
-		return
-	}
-
-	if targetArchProcID != nil {
-		var ap models.ArchProcess
-		if err := applyProductScope(models.DB, productID).First(&ap, *targetArchProcID).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "目标标准架构进程不存在"})
-			return
-		}
-
-		// A-09 跨实现进程不相交校验
-		if err := topology.AssertContractImplProcessDisjoint(models.DB, id, nil, targetArchProcID); err != nil {
-			if errors.Is(err, topology.ErrContractImplProcessConflict) {
-				c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-				return
-			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-	}
-
-	err = models.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("module_element_id = ?", elem.ID).Delete(&models.ModuleProcessBinding{}).Error; err != nil {
-			return err
-		}
-		if targetArchProcID != nil {
-			b := models.ModuleProcessBinding{
-				ProductID:       productID,
-				ModuleElementID: elem.ID,
-				ArchProcessID:   *targetArchProcID,
-				BindingSource:   models.BindingSourceManual,
-				CreatedBy:       uc.UserID,
-			}
-			return tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
-				DoNothing: true,
-			}).Create(&b).Error
-		}
-		return nil
-	})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存模块架构进程绑定失败: " + err.Error()})
-		return
-	}
-
-	snap, _ := topology.LoadProductArchSnapshot(models.DB, productID)
-	apMap := make(map[uint64]*models.ArchProcess)
-	if targetArchProcID != nil {
-		var ap models.ArchProcess
-		if err := models.DB.Preload("Group").First(&ap, *targetArchProcID).Error; err == nil {
-			apMap[ap.ID] = &ap
-		}
-	}
-	var ownerIDs []uint
-	if elem.OwnerID != nil && *elem.OwnerID > 0 {
-		ownerIDs = append(ownerIDs, *elem.OwnerID)
-	}
-	modDTO := buildCompatModuleDTO(snap, *elem, loadSanitizedUsersMap(ownerIDs), apMap)
-	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("变更模块 [%s] 标准架构进程绑定", elem.DisplayName()), "module", uint64(elem.ID), elem.DisplayName(), nil, modDTO)
-	c.JSON(http.StatusOK, modDTO)
 }
 
 // --- Module Service & Dependency Handlers ---
@@ -1464,9 +1360,18 @@ func GetTopologyGraph(c *gin.Context) {
 		envAgentID = parsed
 	}
 
-	res, err := topology.BuildTopologyGraphForProduct(models.DB, productID, view, envAgentID)
+	groupMode := strings.ToUpper(strings.TrimSpace(c.Query("group_mode")))
+	if groupMode != "" && groupMode != topology.TopologyPhysicalGroupModeSubsystem && groupMode != topology.TopologyPhysicalGroupModeProcessGroup {
+		c.JSON(http.StatusBadRequest, gin.H{"error": topology.ErrInvalidTopologyGroupMode.Error()})
+		return
+	}
+
+	res, err := topology.BuildTopologyGraphForProductWithOptions(models.DB, productID, view, topology.TopologyGraphOptions{
+		EnvAgentID: envAgentID,
+		GroupMode:  groupMode,
+	})
 	if err != nil {
-		if errors.Is(err, topology.ErrInvalidTopologyView) {
+		if errors.Is(err, topology.ErrInvalidTopologyView) || errors.Is(err, topology.ErrInvalidTopologyGroupMode) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}

@@ -56,13 +56,15 @@ func GetArchInbox(c *gin.Context) {
 }
 
 type claimArchServiceItemReq struct {
-	ServiceID FlexUint64 `json:"service_id"`
-	ModuleID  FlexUint64 `json:"module_id"`
-	ImplKey   string     `json:"impl_key"`
+	ServiceID       FlexUint64 `json:"service_id"`
+	ModuleID        FlexUint64 `json:"module_id"`
+	ImplKey         string     `json:"impl_key"`
+	AutoBindProcess *bool      `json:"auto_bind_process"`
 }
 
 type claimArchServicesReq struct {
-	Items []claimArchServiceItemReq `json:"items"`
+	AutoBindProcess *bool                     `json:"auto_bind_process"`
+	Items           []claimArchServiceItemReq `json:"items"`
 }
 
 // ClaimArchServices handles POST /api/arch/services/claim (ModuleOwnerOrAdminGuard + I4).
@@ -90,10 +92,15 @@ func ClaimArchServices(c *gin.Context) {
 				return
 			}
 		}
+		autoBind := req.AutoBindProcess
+		if it.AutoBindProcess != nil {
+			autoBind = it.AutoBindProcess
+		}
 		items = append(items, topology.ClaimItem{
-			ServiceID: sid,
-			ModuleID:  mid,
-			ImplKey:   it.ImplKey,
+			ServiceID:       sid,
+			ModuleID:        mid,
+			ImplKey:         it.ImplKey,
+			AutoBindProcess: autoBind,
 		})
 	}
 
@@ -108,7 +115,7 @@ func ClaimArchServices(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 		case errors.Is(err, topology.ErrModuleServiceNotFound), errors.Is(err, topology.ErrModuleNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		case errors.Is(err, topology.ErrClaimAlreadyClaimed):
+		case errors.Is(err, topology.ErrClaimAlreadyClaimed), errors.Is(err, topology.ErrContractImplProcessConflict):
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		case errors.Is(err, topology.ErrClaimEmptyItems), errors.Is(err, topology.ErrSplitInvalidInput), errors.Is(err, topology.ErrContractLibNoProvide):
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

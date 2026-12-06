@@ -696,7 +696,7 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 			continue
 		}
 		ap := *p.ArchProcess
-		if query.GroupID > 0 && ap.GroupID != query.GroupID {
+		if query.GroupID > 0 && ap.GroupIDVal() != query.GroupID {
 			continue
 		}
 		if ap.Lifecycle == models.ArchProcLifecycleProvisional {
@@ -735,7 +735,7 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 			ArchProcessID:       ap.ID,
 			ArchProcessCode:     ap.Code,
 			ArchProcessName:     ap.Name,
-			GroupID:             ap.GroupID,
+			GroupID:             ap.GroupIDVal(),
 			Lifecycle:           ap.Lifecycle,
 			Origin:              ap.Origin,
 			EnrollSource:        p.EnrollSource,

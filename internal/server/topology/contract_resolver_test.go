@@ -26,8 +26,8 @@ func TestResolveDestinationModule_MultiImplThreeTierFallback(t *testing.T) {
 	// 架构进程 B 与 C
 	apg := models.ArchProcessGroup{ProductID: prod.ID, Code: "APG_RES", Name: "进程组"}
 	db.Create(&apg)
-	apB := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_B", Name: "进程B", DefaultListenPort: 8081}
-	apC := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_C", Name: "进程C", DefaultListenPort: 8082}
+	apB := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_B", Name: "进程B", DefaultListenPort: 8081}
+	apC := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_C", Name: "进程C", DefaultListenPort: 8082}
 	db.Create(&apB)
 	db.Create(&apC)
 
@@ -155,9 +155,9 @@ func TestCompileProcessDownstreams_ExpandDispatchContract(t *testing.T) {
 
 	apg := models.ArchProcessGroup{ProductID: prod.ID, Code: "APG_DS", Name: "进程组"}
 	db.Create(&apg)
-	apX := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_X", Name: "分发网关进程X", DefaultListenPort: 8080}
-	apB := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_B", Name: "实现进程B", DefaultListenPort: 8081}
-	apC := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_C", Name: "实现进程C", DefaultListenPort: 8082}
+	apX := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_X", Name: "分发网关进程X", DefaultListenPort: 8080}
+	apB := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_B", Name: "实现进程B", DefaultListenPort: 8081}
+	apC := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_C", Name: "实现进程C", DefaultListenPort: 8082}
 	db.Create(&apX)
 	db.Create(&apB)
 	db.Create(&apC)
@@ -237,8 +237,8 @@ func TestOfflineBatchAttribution_MultiImplThreeTier(t *testing.T) {
 
 	apg := models.ArchProcessGroup{ProductID: prod.ID, Code: "APG_ATTR", Name: "归集进程组"}
 	db.Create(&apg)
-	apB := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_ATTR_B", Name: "进程B", DefaultListenPort: 8081}
-	apC := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_ATTR_C", Name: "进程C", DefaultListenPort: 8082}
+	apB := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_ATTR_B", Name: "进程B", DefaultListenPort: 8081}
+	apC := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_ATTR_C", Name: "进程C", DefaultListenPort: 8082}
 	db.Create(&apB)
 	db.Create(&apC)
 
@@ -359,8 +359,8 @@ func TestCustomServiceName_Tier1bAttributionAndConsistencyAndGraph(t *testing.T)
 
 	apg := models.ArchProcessGroup{ProductID: prod.ID, Code: "APG_ALIAS", Name: "Alias进程组"}
 	db.Create(&apg)
-	apCaller := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_CALLER", Name: "调度进程", DefaultListenPort: 19100}
-	apShared := models.ArchProcess{ProductID: prod.ID, GroupID: apg.ID, Code: "PROC_WORKERS", Name: "共署实现进程", DefaultListenPort: 19101}
+	apCaller := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_CALLER", Name: "调度进程", DefaultListenPort: 19100}
+	apShared := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(apg.ID), Code: "PROC_WORKERS", Name: "共署实现进程", DefaultListenPort: 19101}
 	db.Create(&apCaller)
 	db.Create(&apShared)
 

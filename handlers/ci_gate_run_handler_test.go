@@ -82,7 +82,7 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 		ProductID:         pid,
 		Code:              "sut-cgr-order",
 		Name:              "订单门禁进程",
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		DefaultListenPort: 19601,
 	}
 	db.Create(&archProc)

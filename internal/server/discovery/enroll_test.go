@@ -58,7 +58,7 @@ func TestEnroll_Idempotent_MultiHost1Identity2Placements_CrossEnvIsolated_AndMul
 
 	fpHostA, _, _ := ComputeIdentityFingerprint("/opt/bin/host_a", "/opt/bin/host_a --role=primary", "host_a")
 	apHostA := models.ArchProcess{
-		GroupID:             pgrp.ID,
+		GroupID:             models.Uint64Ptr(pgrp.ID),
 		Code:                "host-a",
 		Name:                "Host A",
 		DefaultCmdPattern:   "host_a --role=primary",
@@ -248,7 +248,7 @@ func TestEnroll_NeverOverwritesManualFields_DisarmedNoDigestChange_AndArmAllSkip
 
 	fpMan, _, _ := ComputeIdentityFingerprint("/opt/manual/srv", "/opt/manual/srv --cfg=prod", "manual_srv")
 	apMan := models.ArchProcess{
-		GroupID:             pgrp.ID,
+		GroupID:             models.Uint64Ptr(pgrp.ID),
 		Code:                "manual-core",
 		Name:                "人工核心名称",
 		DefaultCmdPattern:   "manual_srv --cfg=prod",
@@ -320,7 +320,7 @@ func TestEnroll_NeverOverwritesManualFields_DisarmedNoDigestChange_AndArmAllSkip
 	// 1. 验证人工 ArchProcess 字段零覆盖
 	var apCheck models.ArchProcess
 	_ = db.First(&apCheck, apMan.ID).Error
-	if apCheck.Name != "人工核心名称" || apCheck.GroupID != pgrp.ID || apCheck.DeclaredRole != models.ArchProcRoleServer || apCheck.Description != "不可被覆盖的人工说明" {
+	if apCheck.Name != "人工核心名称" || apCheck.GroupIDVal() != pgrp.ID || apCheck.DeclaredRole != models.ArchProcRoleServer || apCheck.Description != "不可被覆盖的人工说明" {
 		t.Fatalf("人工 ArchProcess 字段被意外覆盖: %+v", apCheck)
 	}
 
@@ -376,8 +376,8 @@ func TestEnroll_SharedBatchLimit422_Ambiguous422_LowConfidence422(t *testing.T) 
 	pgrp := models.ArchProcessGroup{Code: "PGRP_AMB", Name: "歧义测试组"}
 	_ = db.Create(&pgrp).Error
 	fpAmb, _, _ := ComputeIdentityFingerprint("/opt/bin/amb", "/opt/bin/amb --x=1", "amb")
-	ap1 := models.ArchProcess{GroupID: pgrp.ID, Code: "amb-1", Name: "歧义1", IdentityFingerprint: fpAmb, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{GroupID: pgrp.ID, Code: "amb-2", Name: "歧义2", IdentityFingerprint: fpAmb, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "amb-1", Name: "歧义1", IdentityFingerprint: fpAmb, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "amb-2", Name: "歧义2", IdentityFingerprint: fpAmb, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 

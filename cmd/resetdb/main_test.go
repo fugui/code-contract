@@ -157,7 +157,7 @@ func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t 
 
 	ap := models.ArchProcess{
 		ProductID:               prodTree.Product.ID,
-		GroupID:                 pgrp.ID,
+		GroupID:                 models.Uint64Ptr(pgrp.ID),
 		Code:                    "TEMP_AP",
 		Name:                    "临时架构进程",
 		DefaultListenPort:       19001,

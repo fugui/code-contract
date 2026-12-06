@@ -3,6 +3,7 @@ package topology
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -31,11 +32,21 @@ const (
 	NodeTypeOfflineProvider       GraphNodeType = "OFFLINE_PROVIDER"
 	NodeTypeUnregisteredInterface GraphNodeType = "UNREGISTERED_INTERFACE" // 前端一致性叠加态按需动态注入
 
-	EdgeKindRealization           = "REALIZATION"
-	physicalMaxProcessNodes       = 500
-	physicalDefaultCollapseThresh = 150
-	physicalMaxEdges              = 2000
+	EdgeKindRealization                   = "REALIZATION"
+	TopologyPhysicalGroupModeSubsystem    = "SUBSYSTEM"
+	TopologyPhysicalGroupModeProcessGroup = "PROCESS_GROUP"
+	physicalMaxProcessNodes               = 500
+	physicalDefaultCollapseThresh         = 150
+	physicalMaxEdges                      = 2000
 )
+
+var ErrInvalidTopologyGroupMode = errors.New("物理拓扑聚类模式参数非法，仅允许 SUBSYSTEM 或 PROCESS_GROUP")
+
+// TopologyGraphOptions 构建全系统拓扑图的可选参数
+type TopologyGraphOptions struct {
+	EnvAgentID uint64
+	GroupMode  string
+}
 
 // GraphNode 复合图节点传输对象
 type GraphNode struct {
@@ -64,26 +75,28 @@ type EdgeServiceItem struct {
 
 // GraphEdge 原子叶子依赖边传输对象
 type GraphEdge struct {
-	ID              string            `json:"id"`                      // 如 "edge_mod_101_mod_102" 或 "edge_mod_101_ext_sys_WeChatPay"
-	Kind            string            `json:"kind"`                    // CROSS_PROCESS | INTRA_PROCESS | EXTERNAL_UNREGISTERED | UNDEPLOYED | REALIZATION
-	SourceNodeID    string            `json:"source_node_id"`          // 源叶子节点 ID ("mod_101" 或 "proc_7")
-	TargetNodeID    string            `json:"target_node_id"`          // 目标叶子节点 ID ("mod_102" / "ext_sys_WeChatPay" / "ext_ep_10.0.0.8:3306")
-	SrcModuleID     uint64            `json:"src_module_id,omitempty"` // 关联源功能模块 ID
-	DstModuleID     *uint64           `json:"dst_module_id,omitempty"` // 关联目标功能模块 ID (外部为 nil)
-	SrcProcessID    *uint64           `json:"src_process_id,omitempty"`
-	DstProcessID    *uint64           `json:"dst_process_id,omitempty"`
-	ContractID      *uint64           `json:"contract_id,omitempty"`
-	ImplKey         string            `json:"impl_key,omitempty"`
-	DefinerModuleID *uint64           `json:"definer_module_id,omitempty"`
-	Services        []EdgeServiceItem `json:"services"` // 聚合的底层服务调用清单
-	ExternalSystem  string            `json:"external_system,omitempty"`
+	ID               string            `json:"id"`                      // 如 "edge_mod_101_mod_102" 或 "edge_mod_101_ext_sys_WeChatPay"
+	Kind             string            `json:"kind"`                    // CROSS_PROCESS | INTRA_PROCESS | EXTERNAL_UNREGISTERED | UNDEPLOYED | REALIZATION
+	SourceNodeID     string            `json:"source_node_id"`          // 源叶子节点 ID ("mod_101" 或 "proc_7")
+	TargetNodeID     string            `json:"target_node_id"`          // 目标叶子节点 ID ("mod_102" / "ext_sys_WeChatPay" / "ext_ep_10.0.0.8:3306")
+	SrcModuleID      uint64            `json:"src_module_id,omitempty"` // 关联源功能模块 ID
+	DstModuleID      *uint64           `json:"dst_module_id,omitempty"` // 关联目标功能模块 ID (外部为 nil)
+	SrcProcessID     *uint64           `json:"src_process_id,omitempty"`
+	DstProcessID     *uint64           `json:"dst_process_id,omitempty"`
+	SharedProcessIDs []uint64          `json:"shared_process_ids,omitempty"`
+	ContractID       *uint64           `json:"contract_id,omitempty"`
+	ImplKey          string            `json:"impl_key,omitempty"`
+	DefinerModuleID  *uint64           `json:"definer_module_id,omitempty"`
+	Services         []EdgeServiceItem `json:"services"` // 聚合的底层服务调用清单
+	ExternalSystem   string            `json:"external_system,omitempty"`
 }
 
 // TopologyGraphDTO 全量架构拓扑图响应载荷
 type TopologyGraphDTO struct {
-	View             string      `json:"view"`              // LOGICAL | PHYSICAL
-	ModelVersion     string      `json:"model_version"`     // 基于规范化 nodes+edges 计算的 SHA-256 内容指纹 (如 "v1-LOGICAL-9f86d081884c7d65")
-	StructureVersion string      `json:"structure_version"` // 仅基于排序后的 (id, parent_id) 树结构计算的 SHA-256 指纹 (如 "s1-LOGICAL-a1b2c3d4e5f60718")
+	View             string      `json:"view"`                 // LOGICAL | PHYSICAL
+	GroupMode        string      `json:"group_mode,omitempty"` // SUBSYSTEM | PROCESS_GROUP (仅 PHYSICAL 视角)
+	ModelVersion     string      `json:"model_version"`        // 基于规范化 nodes+edges 计算的 SHA-256 内容指纹 (如 "v1-LOGICAL-9f86d081884c7d65")
+	StructureVersion string      `json:"structure_version"`    // 仅基于排序后的 (id, parent_id) 树结构计算的 SHA-256 指纹 (如 "s1-LOGICAL-a1b2c3d4e5f60718")
 	Nodes            []GraphNode `json:"nodes"`
 	Edges            []GraphEdge `json:"edges"`
 	Truncated        bool        `json:"truncated,omitempty"`
@@ -94,14 +107,14 @@ type TopologyGraphDTO struct {
 
 func isDiscoveryV2Enabled(db *gorm.DB) bool {
 	if db == nil {
-		return false
+		return true
 	}
 	var setting models.ModuleSetting
 	if err := db.Select("setting_val").Where("setting_key = ?", "discovery.v2_enabled").First(&setting).Error; err != nil {
-		return false
+		return true
 	}
 	v := strings.TrimSpace(strings.ToLower(setting.SettingVal))
-	return v == "true" || v == "1"
+	return v != "false" && v != "0"
 }
 
 func sanitizeVirtualNodeSuffix(raw string) string {
@@ -135,6 +148,35 @@ func extractHostFromEndpoint(ep string) string {
 	return ep
 }
 
+func classifyModuleEdgeProcessKind(srcAPs, dstAPs []uint64) (string, []uint64) {
+	if len(srcAPs) == 0 || len(dstAPs) == 0 {
+		return "UNDEPLOYED", nil
+	}
+	dstSet := make(map[uint64]bool, len(dstAPs))
+	for _, id := range dstAPs {
+		dstSet[id] = true
+	}
+	srcUnique := make(map[uint64]bool, len(srcAPs))
+	var shared []uint64
+	for _, id := range srcAPs {
+		if srcUnique[id] {
+			continue
+		}
+		srcUnique[id] = true
+		if dstSet[id] {
+			shared = append(shared, id)
+		}
+	}
+	sort.Slice(shared, func(i, j int) bool { return shared[i] < shared[j] })
+	if len(shared) == 0 {
+		return EdgeKindCrossProcess, nil
+	}
+	if len(shared) == len(srcUnique) && len(shared) == len(dstSet) {
+		return EdgeKindIntraProcess, shared
+	}
+	return EdgeKindHybridProcess, shared
+}
+
 // BuildTopologyGraph 构建全系统分层复合架构拓扑图 (默认 product_id=0)
 func BuildTopologyGraph(db *gorm.DB, view string, envAgentIDs ...uint64) (*TopologyGraphDTO, error) {
 	return BuildTopologyGraphForProduct(db, 0, view, envAgentIDs...)
@@ -142,19 +184,37 @@ func BuildTopologyGraph(db *gorm.DB, view string, envAgentIDs ...uint64) (*Topol
 
 // BuildTopologyGraphForProduct 按 product_id 隔离构建分层复合架构拓扑图 (支持 LOGICAL / PHYSICAL 视角)。
 func BuildTopologyGraphForProduct(db *gorm.DB, productID uint, view string, envAgentIDs ...uint64) (*TopologyGraphDTO, error) {
-	if view != TopologyViewLogical && view != TopologyViewPhysical {
-		return nil, ErrInvalidTopologyView
-	}
-
 	var envAgentID uint64
 	if len(envAgentIDs) > 0 {
 		envAgentID = envAgentIDs[0]
 	}
+	return BuildTopologyGraphForProductWithOptions(db, productID, view, TopologyGraphOptions{
+		EnvAgentID: envAgentID,
+	})
+}
+
+// BuildTopologyGraphForProductWithOptions 按 product_id 与聚类选项构建分层复合架构拓扑图 (ADR-36 M55)。
+func BuildTopologyGraphForProductWithOptions(db *gorm.DB, productID uint, view string, opts TopologyGraphOptions) (*TopologyGraphDTO, error) {
+	if view != TopologyViewLogical && view != TopologyViewPhysical {
+		return nil, ErrInvalidTopologyView
+	}
+
+	groupMode := strings.ToUpper(strings.TrimSpace(opts.GroupMode))
+	if view == TopologyViewPhysical {
+		if groupMode == "" {
+			groupMode = TopologyPhysicalGroupModeSubsystem
+		} else if groupMode != TopologyPhysicalGroupModeSubsystem && groupMode != TopologyPhysicalGroupModeProcessGroup {
+			return nil, ErrInvalidTopologyGroupMode
+		}
+	} else {
+		groupMode = ""
+	}
 
 	dto := &TopologyGraphDTO{
-		View:  view,
-		Nodes: make([]GraphNode, 0),
-		Edges: make([]GraphEdge, 0),
+		View:      view,
+		GroupMode: groupMode,
+		Nodes:     make([]GraphNode, 0),
+		Edges:     make([]GraphEdge, 0),
 	}
 
 	if view == TopologyViewLogical {
@@ -162,7 +222,7 @@ func BuildTopologyGraphForProduct(db *gorm.DB, productID uint, view string, envA
 			return nil, err
 		}
 	} else {
-		if err := buildPhysicalTopologyGraph(db, productID, dto, envAgentID); err != nil {
+		if err := buildPhysicalTopologyGraph(db, productID, dto, opts.EnvAgentID, groupMode); err != nil {
 			return nil, err
 		}
 	}
@@ -538,7 +598,9 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 		if _, ok := modElems[srcModID]; !ok {
 			continue
 		}
+		srcAPs := snap.BoundArchProcessIDs(dep.ConsumerElementID)
 		srcProcID = snap.PrimaryArchProcessID(dep.ConsumerElementID)
+		var sharedProcIDs []uint64
 
 		if dep.IsExternal {
 			sysName := strings.TrimSpace(dep.ExternalSystem)
@@ -568,27 +630,26 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 				}
 				implModID := uint64(*impl.ModuleElementID)
 				implDstNodeID := fmt.Sprintf("mod_%d", implModID)
+				implAPs := snap.BoundArchProcessIDs(*impl.ModuleElementID)
 				implProcID := snap.PrimaryArchProcessID(*impl.ModuleElementID)
-				implKind := EdgeKindCrossProcess
-				if srcProcID != nil && implProcID != nil && *srcProcID == *implProcID {
-					implKind = EdgeKindIntraProcess
-				}
+				implKind, implShared := classifyModuleEdgeProcessKind(srcAPs, implAPs)
 				expKey := edgeKey{src: srcNodeID, dst: implDstNodeID, kind: implKind}
 				expEdge, expExists := edgeMap[expKey]
 				if !expExists {
 					expEdge = &GraphEdge{
-						ID:              fmt.Sprintf("edge_%s_%s", srcNodeID, implDstNodeID),
-						Kind:            implKind,
-						SourceNodeID:    srcNodeID,
-						TargetNodeID:    implDstNodeID,
-						SrcModuleID:     srcModID,
-						DstModuleID:     &implModID,
-						SrcProcessID:    srcProcID,
-						DstProcessID:    implProcID,
-						ContractID:      dep.ContractID,
-						ImplKey:         impl.ImplKey,
-						DefinerModuleID: definerModID,
-						Services:        make([]EdgeServiceItem, 0),
+						ID:               fmt.Sprintf("edge_%s_%s", srcNodeID, implDstNodeID),
+						Kind:             implKind,
+						SourceNodeID:     srcNodeID,
+						TargetNodeID:     implDstNodeID,
+						SrcModuleID:      srcModID,
+						DstModuleID:      &implModID,
+						SrcProcessID:     srcProcID,
+						DstProcessID:     implProcID,
+						SharedProcessIDs: implShared,
+						ContractID:       dep.ContractID,
+						ImplKey:          impl.ImplKey,
+						DefinerModuleID:  definerModID,
+						Services:         make([]EdgeServiceItem, 0),
 					}
 					edgeMap[expKey] = expEdge
 				}
@@ -618,6 +679,7 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 			}
 			dstNodeID = fmt.Sprintf("mod_%d", providerID)
 			dstModID = &providerID
+			dstAPs := snap.BoundArchProcessIDs(uint(providerID))
 			dstProcID = snap.PrimaryArchProcessID(uint(providerID))
 
 			if dep.Service != nil && dep.Service.ContractID != nil {
@@ -629,11 +691,7 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 				}
 			}
 
-			if srcProcID != nil && dstProcID != nil && *srcProcID == *dstProcID {
-				kind = EdgeKindIntraProcess
-			} else {
-				kind = EdgeKindCrossProcess
-			}
+			kind, sharedProcIDs = classifyModuleEdgeProcessKind(srcAPs, dstAPs)
 		}
 
 		svcName := ""
@@ -657,19 +715,20 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 		edge, exists := edgeMap[key]
 		if !exists {
 			edge = &GraphEdge{
-				ID:              fmt.Sprintf("edge_%s_%s", srcNodeID, dstNodeID),
-				Kind:            kind,
-				SourceNodeID:    srcNodeID,
-				TargetNodeID:    dstNodeID,
-				SrcModuleID:     srcModID,
-				DstModuleID:     dstModID,
-				SrcProcessID:    srcProcID,
-				DstProcessID:    dstProcID,
-				ContractID:      depContractID,
-				ImplKey:         depImplKey,
-				DefinerModuleID: definerModID,
-				Services:        make([]EdgeServiceItem, 0),
-				ExternalSystem:  extSys,
+				ID:               fmt.Sprintf("edge_%s_%s", srcNodeID, dstNodeID),
+				Kind:             kind,
+				SourceNodeID:     srcNodeID,
+				TargetNodeID:     dstNodeID,
+				SrcModuleID:      srcModID,
+				DstModuleID:      dstModID,
+				SrcProcessID:     srcProcID,
+				DstProcessID:     dstProcID,
+				SharedProcessIDs: sharedProcIDs,
+				ContractID:       depContractID,
+				ImplKey:          depImplKey,
+				DefinerModuleID:  definerModID,
+				Services:         make([]EdgeServiceItem, 0),
+				ExternalSystem:   extSys,
 			}
 			edgeMap[key] = edge
 		}
@@ -696,8 +755,8 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 	return nil
 }
 
-// buildPhysicalTopologyGraph 物理进程架构蓝图去 Agent 拓扑与可选环境端点叠加 (F-04, ADR-09, ADR-24 M30b V2)
-func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDTO, envAgentID uint64) error {
+// buildPhysicalTopologyGraph 物理进程架构蓝图去 Agent 拓扑与可选环境端点叠加 (F-04, ADR-09, ADR-24 M30b V2, ADR-36 M55)
+func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDTO, envAgentID uint64, groupMode string) error {
 	v2Enabled := isDiscoveryV2Enabled(db)
 
 	// 1. 查询当前产品架构进程组与架构进程蓝图
@@ -859,10 +918,140 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 		return err
 	}
 
-	// 6. 按组组织架构进程
-	groupArchProcMap := make(map[uint64][]models.ArchProcess)
-	for _, ap := range archProcs {
-		groupArchProcMap[ap.GroupID] = append(groupArchProcMap[ap.GroupID], ap)
+	// 6. 按聚类模式组装物理外层容器（SUBSYSTEM 默认按绑定模块所属逻辑子系统；PROCESS_GROUP 按显式进程组 + 未分组容器）
+	type physicalContainerSpec struct {
+		nodeID    string
+		entityID  uint64
+		code      string
+		name      string
+		sortOrder int
+		meta      map[string]any
+		procs     []models.ArchProcess
+	}
+	containers := make([]physicalContainerSpec, 0)
+	procSubsystemsMap := make(map[uint64][]models.PlatformArchElement)
+
+	if groupMode == TopologyPhysicalGroupModeProcessGroup {
+		groupArchProcMap := make(map[uint64][]models.ArchProcess)
+		knownGroupIDs := make(map[uint64]bool, len(pgrps))
+		for _, g := range pgrps {
+			knownGroupIDs[g.ID] = true
+		}
+		var ungroupedProcs []models.ArchProcess
+		for _, ap := range archProcs {
+			gid := ap.GroupIDVal()
+			if gid > 0 && knownGroupIDs[gid] {
+				groupArchProcMap[gid] = append(groupArchProcMap[gid], ap)
+			} else {
+				ungroupedProcs = append(ungroupedProcs, ap)
+			}
+		}
+		for gIdx, pgrp := range pgrps {
+			containers = append(containers, physicalContainerSpec{
+				nodeID:    fmt.Sprintf("pgrp_%d", pgrp.ID),
+				entityID:  pgrp.ID,
+				code:      pgrp.Code,
+				name:      pgrp.Name,
+				sortOrder: gIdx + 1,
+				meta: map[string]any{
+					"group_code":  pgrp.Code,
+					"description": pgrp.Description,
+					"group_mode":  TopologyPhysicalGroupModeProcessGroup,
+				},
+				procs: groupArchProcMap[pgrp.ID],
+			})
+		}
+		if len(ungroupedProcs) > 0 {
+			containers = append(containers, physicalContainerSpec{
+				nodeID:    "pgrp_ungrouped",
+				code:      "UNGROUPED",
+				name:      "未分组进程",
+				sortOrder: 7778,
+				meta: map[string]any{
+					"cluster_kind": "UNGROUPED",
+					"group_mode":   TopologyPhysicalGroupModeProcessGroup,
+				},
+				procs: ungroupedProcs,
+			})
+		}
+	} else {
+		subProcsMap := make(map[uint][]models.ArchProcess)
+		subElemMap := make(map[uint]models.PlatformArchElement)
+		var crossProcs []models.ArchProcess
+		var unboundProcs []models.ArchProcess
+
+		for _, ap := range archProcs {
+			mountedMods := archModMap[ap.ID]
+			seenSubs := make(map[uint]bool)
+			var subs []models.PlatformArchElement
+			for _, m := range mountedMods {
+				if sub := snap.SubsystemOf(m.ID); sub != nil && !seenSubs[sub.ID] {
+					seenSubs[sub.ID] = true
+					subs = append(subs, *sub)
+					subElemMap[sub.ID] = *sub
+				}
+			}
+			sort.Slice(subs, func(i, j int) bool { return subs[i].ID < subs[j].ID })
+			if len(subs) > 0 {
+				procSubsystemsMap[ap.ID] = subs
+			}
+			switch len(subs) {
+			case 0:
+				unboundProcs = append(unboundProcs, ap)
+			case 1:
+				subProcsMap[subs[0].ID] = append(subProcsMap[subs[0].ID], ap)
+			default:
+				crossProcs = append(crossProcs, ap)
+			}
+		}
+
+		subIDs := make([]uint, 0, len(subProcsMap))
+		for sid := range subProcsMap {
+			subIDs = append(subIDs, sid)
+		}
+		sort.Slice(subIDs, func(i, j int) bool { return subIDs[i] < subIDs[j] })
+		for idx, sid := range subIDs {
+			sub := subElemMap[sid]
+			containers = append(containers, physicalContainerSpec{
+				nodeID:    fmt.Sprintf("pgrp_sub_%d", sub.ID),
+				entityID:  uint64(sub.ID),
+				code:      sub.Identifier,
+				name:      sub.DisplayName(),
+				sortOrder: idx + 1,
+				meta: map[string]any{
+					"cluster_kind": "SUBSYSTEM",
+					"subsystem_id": sub.ID,
+					"group_mode":   TopologyPhysicalGroupModeSubsystem,
+				},
+				procs: subProcsMap[sid],
+			})
+		}
+		if len(crossProcs) > 0 {
+			containers = append(containers, physicalContainerSpec{
+				nodeID:    "pgrp_cross_subsystem",
+				code:      "CROSS_SUBSYSTEM",
+				name:      "跨子系统共享进程",
+				sortOrder: 7776,
+				meta: map[string]any{
+					"cluster_kind": "CROSS_SUBSYSTEM",
+					"group_mode":   TopologyPhysicalGroupModeSubsystem,
+				},
+				procs: crossProcs,
+			})
+		}
+		if len(unboundProcs) > 0 {
+			containers = append(containers, physicalContainerSpec{
+				nodeID:    "pgrp_unbound_live",
+				code:      "UNBOUND_LIVE",
+				name:      "待绑定现网进程",
+				sortOrder: 7777,
+				meta: map[string]any{
+					"cluster_kind": "UNBOUND_LIVE",
+					"group_mode":   TopologyPhysicalGroupModeSubsystem,
+				},
+				procs: unboundProcs,
+			})
+		}
 	}
 
 	deployedModuleIDs := make(map[uint64]bool)
@@ -875,26 +1064,22 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 	externalEndpoints := make(map[string]bool)
 
 	// 7. 生成 PROCESS_GROUP (depth=0) -> PROCESS (depth=1) -> MODULE (depth=2)
-	for gIdx, pgrp := range pgrps {
-		pgrpID := fmt.Sprintf("pgrp_%d", pgrp.ID)
+	for _, cont := range containers {
+		pgrpID := cont.nodeID
 		dto.Nodes = append(dto.Nodes, GraphNode{
 			ID:        pgrpID,
 			Type:      NodeTypeProcessGroup,
 			ParentID:  "",
 			Ancestors: []string{},
 			Depth:     0,
-			EntityID:  pgrp.ID,
-			Code:      pgrp.Code,
-			Name:      pgrp.Name,
-			SortOrder: gIdx + 1,
-			Meta: map[string]any{
-				"group_code":  pgrp.Code,
-				"description": pgrp.Description,
-			},
+			EntityID:  cont.entityID,
+			Code:      cont.code,
+			Name:      cont.name,
+			SortOrder: cont.sortOrder,
+			Meta:      cont.meta,
 		})
 
-		apList := groupArchProcMap[pgrp.ID]
-		for _, ap := range apList {
+		for _, ap := range cont.procs {
 			procNodeID := fmt.Sprintf("proc_%d", ap.ID)
 			mountedSharedCount := sharedCountMap[ap.ID]
 
@@ -949,7 +1134,7 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 						"need_reconnect":           procInst.NeedReconnect,
 						"cmd_pattern":              cmdPattern,
 						"description":              ap.Description,
-						"group_name":               pgrp.Name,
+						"group_name":               cont.name,
 						"mounted_shared_env_count": mountedSharedCount,
 					}
 				} else {
@@ -969,7 +1154,7 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 						"probe_status":             models.ProbeStatusOffline,
 						"cmd_pattern":              ap.DefaultCmdPattern,
 						"description":              ap.Description,
-						"group_name":               pgrp.Name,
+						"group_name":               cont.name,
 						"mounted_shared_env_count": mountedSharedCount,
 					}
 				}
@@ -989,9 +1174,21 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 					"default_listen_port":      ap.DefaultListenPort,
 					"cmd_pattern":              ap.DefaultCmdPattern,
 					"description":              ap.Description,
-					"group_name":               pgrp.Name,
+					"group_name":               cont.name,
 					"mounted_shared_env_count": mountedSharedCount,
 				}
+			}
+
+			if subs := procSubsystemsMap[ap.ID]; len(subs) > 0 {
+				badges := make([]map[string]any, 0, len(subs))
+				for _, s := range subs {
+					badges = append(badges, map[string]any{
+						"id":   s.ID,
+						"code": s.Identifier,
+						"name": s.DisplayName(),
+					})
+				}
+				procMeta["subsystems"] = badges
 			}
 
 			dto.Nodes = append(dto.Nodes, GraphNode{
@@ -1190,7 +1387,9 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 		var extSys string
 		var srcProcID, dstProcID *uint64
 
+		srcAPs := snap.BoundArchProcessIDs(dep.ConsumerElementID)
 		srcProcID = snap.PrimaryArchProcessID(dep.ConsumerElementID)
+		var sharedProcIDs []uint64
 
 		if dep.IsExternal {
 			sysName := strings.TrimSpace(dep.ExternalSystem)
@@ -1201,7 +1400,7 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 			kind = EdgeKindExternalUnregistered
 			extSys = sysName
 		} else if dep.ContractID != nil {
-			// 物理视角：DISPATCH 契约依赖恒展开为消费者到各部署实现模块的真实进程间/内连线 (ADR-16)
+			// 物理视角：DISPATCH 契约依赖恒展开为消费者到各部署实现模块的真实进程间/内/混合连线 (ADR-16, ADR-36)
 			var definerID *uint64
 			if c, ok := contractMap[*dep.ContractID]; ok {
 				dID := uint64(c.DefinerElementID)
@@ -1213,31 +1412,26 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 				}
 				implModID := uint64(*impl.ModuleElementID)
 				implDstNodeID := fmt.Sprintf("mod_%d", implModID)
+				implAPs := snap.BoundArchProcessIDs(*impl.ModuleElementID)
 				implDstProcID := snap.PrimaryArchProcessID(*impl.ModuleElementID)
-				var implKind string
-				if srcProcID == nil || implDstProcID == nil {
-					implKind = "UNDEPLOYED"
-				} else if *srcProcID == *implDstProcID {
-					implKind = EdgeKindIntraProcess
-				} else {
-					implKind = EdgeKindCrossProcess
-				}
+				implKind, implShared := classifyModuleEdgeProcessKind(srcAPs, implAPs)
 				key := edgeKey{src: srcNodeID, dst: implDstNodeID}
 				edge, exists := edgeMap[key]
 				if !exists {
 					edge = &GraphEdge{
-						ID:              fmt.Sprintf("edge_%s_%s", srcNodeID, implDstNodeID),
-						Kind:            implKind,
-						SourceNodeID:    srcNodeID,
-						TargetNodeID:    implDstNodeID,
-						SrcModuleID:     srcModID,
-						DstModuleID:     &implModID,
-						SrcProcessID:    srcProcID,
-						DstProcessID:    implDstProcID,
-						ContractID:      dep.ContractID,
-						ImplKey:         impl.ImplKey,
-						DefinerModuleID: definerID,
-						Services:        make([]EdgeServiceItem, 0),
+						ID:               fmt.Sprintf("edge_%s_%s", srcNodeID, implDstNodeID),
+						Kind:             implKind,
+						SourceNodeID:     srcNodeID,
+						TargetNodeID:     implDstNodeID,
+						SrcModuleID:      srcModID,
+						DstModuleID:      &implModID,
+						SrcProcessID:     srcProcID,
+						DstProcessID:     implDstProcID,
+						SharedProcessIDs: implShared,
+						ContractID:       dep.ContractID,
+						ImplKey:          impl.ImplKey,
+						DefinerModuleID:  definerID,
+						Services:         make([]EdgeServiceItem, 0),
 					}
 					edgeMap[key] = edge
 				}
@@ -1267,15 +1461,10 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 			}
 			dstNodeID = fmt.Sprintf("mod_%d", providerID)
 			dstModID = &providerID
+			dstAPs := snap.BoundArchProcessIDs(uint(providerID))
 			dstProcID = snap.PrimaryArchProcessID(uint(providerID))
 
-			if srcProcID == nil || dstProcID == nil {
-				kind = "UNDEPLOYED"
-			} else if *srcProcID == *dstProcID {
-				kind = EdgeKindIntraProcess
-			} else {
-				kind = EdgeKindCrossProcess
-			}
+			kind, sharedProcIDs = classifyModuleEdgeProcessKind(srcAPs, dstAPs)
 		}
 
 		var depContractID *uint64
@@ -1307,19 +1496,20 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 		edge, exists := edgeMap[key]
 		if !exists {
 			edge = &GraphEdge{
-				ID:              fmt.Sprintf("edge_%s_%s", srcNodeID, dstNodeID),
-				Kind:            kind,
-				SourceNodeID:    srcNodeID,
-				TargetNodeID:    dstNodeID,
-				SrcModuleID:     srcModID,
-				DstModuleID:     dstModID,
-				SrcProcessID:    srcProcID,
-				DstProcessID:    dstProcID,
-				ContractID:      depContractID,
-				ImplKey:         depImplKey,
-				DefinerModuleID: definerModID,
-				Services:        make([]EdgeServiceItem, 0),
-				ExternalSystem:  extSys,
+				ID:               fmt.Sprintf("edge_%s_%s", srcNodeID, dstNodeID),
+				Kind:             kind,
+				SourceNodeID:     srcNodeID,
+				TargetNodeID:     dstNodeID,
+				SrcModuleID:      srcModID,
+				DstModuleID:      dstModID,
+				SrcProcessID:     srcProcID,
+				DstProcessID:     dstProcID,
+				SharedProcessIDs: sharedProcIDs,
+				ContractID:       depContractID,
+				ImplKey:          depImplKey,
+				DefinerModuleID:  definerModID,
+				Services:         make([]EdgeServiceItem, 0),
+				ExternalSystem:   extSys,
 			}
 			edgeMap[key] = edge
 		}

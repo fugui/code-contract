@@ -183,6 +183,7 @@ BEGIN
             FOREIGN KEY (arch_process_id) REFERENCES contract_arch_processes(id)
             ON UPDATE CASCADE ON DELETE CASCADE;
     END IF;
+    ALTER TABLE contract_arch_processes ALTER COLUMN group_id DROP NOT NULL;
 END $$;`
 	return db.Exec(sql).Error
 }

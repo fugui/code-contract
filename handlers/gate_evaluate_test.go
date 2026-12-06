@@ -194,7 +194,7 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	archProc := models.ArchProcess{
 		Code:              "sut-order-viol",
 		Name:              "订单服务进程-架构漂移",
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		DefaultListenPort: 18091,
 	}
 	db.Create(&archProc)
@@ -379,7 +379,7 @@ func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
 	archProc := models.ArchProcess{
 		Code:              "sut-order-diff",
 		Name:              "订单服务进程-回归劣化",
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		DefaultListenPort: 18092,
 	}
 	db.Create(&archProc)
@@ -514,7 +514,7 @@ func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *t
 	archProc := models.ArchProcess{
 		Code:              "sut-order-queue",
 		Name:              "订单服务进程-排队测试",
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		DefaultListenPort: 18093,
 	}
 	db.Create(&archProc)
@@ -684,7 +684,7 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	archProc := models.ArchProcess{
 		Code:              "sut-order-sc10",
 		Name:              "订单服务进程-SC10",
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		DefaultListenPort: 18095,
 	}
 	db.Create(&archProc)

@@ -515,7 +515,7 @@ func TestBuildCallChains_WithDBHydration(t *testing.T) {
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	archOrder := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "order-svc", Name: "订单交易服务"}
+	archOrder := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "order-svc", Name: "订单交易服务"}
 	if err := db.Create(&archOrder).Error; err != nil {
 		t.Fatalf("创建架构进程失败: %v", err)
 	}

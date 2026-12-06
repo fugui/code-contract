@@ -157,16 +157,35 @@ type ServiceContractDetailDTO struct {
 // AssertContractImplProcessDisjoint A-09 校验：同一契约下共享契约名 (is_custom_service_name=false) 的多实现模块所属标准架构进程必须两两不相交
 // moduleID: 待校验的模块 ID
 // contractID: 契约 ID（若非空则针对该契约校验；若为空则自动查询 moduleID 下所有共享契约名的多实现契约）
-// targetArchProcID: 目标绑定的标准进程 ID（若为 nil 则取 moduleID 当前绑定的进程）
+// targetArchProcID: 目标绑定的标准进程 ID（若为 nil 则取 moduleID 当前绑定的进程及权威活跃放置进程并集）
 func AssertContractImplProcessDisjoint(db *gorm.DB, moduleID uint64, contractID *uint64, targetArchProcID *uint64) error {
 	var procIDs []uint64
 	if targetArchProcID != nil && *targetArchProcID > 0 {
 		procIDs = []uint64{*targetArchProcID}
 	} else {
+		var boundIDs []uint64
 		if err := db.Model(&models.ModuleProcessBinding{}).
 			Where("module_element_id = ?", uint(moduleID)).
-			Pluck("arch_process_id", &procIDs).Error; err != nil {
+			Pluck("arch_process_id", &boundIDs).Error; err != nil {
 			return err
+		}
+		var activeIDs []uint64
+		if err := db.Table("contract_service_placements sp").
+			Joins("JOIN contract_module_services ms ON ms.id = sp.module_service_id").
+			Joins("JOIN contract_agents a ON a.id = sp.agent_id").
+			Joins("JOIN contract_arch_processes ap ON ap.id = sp.arch_process_id").
+			Where("ms.module_element_id = ? AND sp.status = ? AND a.scope = ? AND ap.lifecycle = ?",
+				uint(moduleID), models.PlacementStatusActive, models.ScopeShared, models.ArchProcLifecycleConfirmed).
+			Distinct("sp.arch_process_id").
+			Pluck("sp.arch_process_id", &activeIDs).Error; err != nil {
+			return err
+		}
+		seen := make(map[uint64]bool, len(boundIDs)+len(activeIDs))
+		for _, id := range append(boundIDs, activeIDs...) {
+			if id > 0 && !seen[id] {
+				seen[id] = true
+				procIDs = append(procIDs, id)
+			}
 		}
 		if len(procIDs) == 0 {
 			return nil
@@ -189,16 +208,29 @@ func AssertContractImplProcessDisjoint(db *gorm.DB, moduleID uint64, contractID 
 		return nil
 	}
 
-	// 检查同一进程集合下是否已有其他模块以共享契约名实现了其中任意一个契约
-	var conflictCount int64
-	err := db.Table("contract_module_services ms").
+	// 检查同一进程集合下是否已有其他模块通过绑定表或权威活跃放置以共享契约名实现了其中任意一个契约
+	var bindConflict int64
+	if err := db.Table("contract_module_services ms").
 		Joins("JOIN contract_module_process_bindings mpb ON mpb.module_element_id = ms.module_element_id").
 		Where("ms.contract_id IN ? AND ms.module_element_id != ? AND ms.is_custom_service_name = false AND mpb.arch_process_id IN ?", contractIDs, uint(moduleID), procIDs).
-		Count(&conflictCount).Error
-	if err != nil {
+		Count(&bindConflict).Error; err != nil {
 		return err
 	}
-	if conflictCount > 0 {
+	if bindConflict > 0 {
+		return ErrContractImplProcessConflict
+	}
+
+	var placementConflict int64
+	if err := db.Table("contract_module_services ms").
+		Joins("JOIN contract_service_placements sp ON sp.module_service_id = ms.id").
+		Joins("JOIN contract_agents a ON a.id = sp.agent_id").
+		Joins("JOIN contract_arch_processes ap ON ap.id = sp.arch_process_id").
+		Where("ms.contract_id IN ? AND ms.module_element_id != ? AND ms.is_custom_service_name = false AND sp.status = ? AND a.scope = ? AND ap.lifecycle = ? AND sp.arch_process_id IN ?",
+			contractIDs, uint(moduleID), models.PlacementStatusActive, models.ScopeShared, models.ArchProcLifecycleConfirmed, procIDs).
+		Count(&placementConflict).Error; err != nil {
+		return err
+	}
+	if placementConflict > 0 {
 		return ErrContractImplProcessConflict
 	}
 	return nil

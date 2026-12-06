@@ -132,7 +132,7 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 	// 基础建模数据
 	pgrp := models.ArchProcessGroup{Code: "PG_ADR31", Name: "ADR31组"}
 	db.Create(&pgrp)
-	archProc := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_ADR31", Name: "订单进程", DefaultListenPort: 19001}
+	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ADR31", Name: "订单进程", DefaultListenPort: 19001}
 	db.Create(&archProc)
 	prod := models.PlatformArchElement{Identifier: "PROD_ADR31", NameCn: "ADR31产品", NameEn: "PROD_ADR31", Type: models.ArchElemTypeProduct}
 	db.Create(&prod)
@@ -356,7 +356,7 @@ func TestReplayScheduler_DerivedCountsAndItemHydration_ADR31(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{Code: "PG_DERIVED", Name: "派生组"}
 	db.Create(&pgrp)
-	archProc := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_DERIVED", Name: "派生标准进程", DefaultListenPort: 19010}
+	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_DERIVED", Name: "派生标准进程", DefaultListenPort: 19010}
 	db.Create(&archProc)
 	agt := models.Agent{Name: "agt-derived", Endpoint: "http://127.0.0.1:19991", Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: userA}
 	db.Create(&agt)
@@ -469,7 +469,7 @@ func TestReplayScheduler_ListItems_ProtoServiceExpansion_ADR34(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{Code: "PG_DIFF_EXP", Name: "重放展开组"}
 	_ = db.Create(&pgrp).Error
-	archProc := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_DIFF_EXP", Name: "重放展开进程", DefaultListenPort: 19019}
+	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_DIFF_EXP", Name: "重放展开进程", DefaultListenPort: 19019}
 	_ = db.Create(&archProc).Error
 	agt := models.Agent{Name: "agt-diff-exp", Endpoint: "http://127.0.0.1:19999", Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: userA}
 	_ = db.Create(&agt).Error

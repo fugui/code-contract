@@ -198,7 +198,7 @@ func TestPhysicalReconciler_DecayStaleRetired_OfflineFreeze_AndGCNeverDeletesCla
 	pgrp := models.ArchProcessGroup{Code: "PGRP_GC", Name: "GC测试组"}
 	_ = db.Create(&pgrp).Error
 	orphanProv := models.ArchProcess{
-		GroupID: pgrp.ID, Code: "prv99-orphan", Name: "孤立试用", Lifecycle: models.ArchProcLifecycleProvisional, Origin: models.ArchProcOriginDiscovery,
+		GroupID: models.Uint64Ptr(pgrp.ID), Code: "prv99-orphan", Name: "孤立试用", Lifecycle: models.ArchProcLifecycleProvisional, Origin: models.ArchProcOriginDiscovery,
 	}
 	_ = db.Create(&orphanProv).Error
 	_ = db.Model(&models.ArchProcess{}).Where("id = ?", orphanProv.ID).Update("updated_at", thirtyFiveDaysAgo).Error

@@ -68,7 +68,7 @@ WHERE tablename = 'contract_rpc_records' AND indexname = 'idx_contract_rr_sessio
 		if err := db.Create(&pgrp).Error; err != nil {
 			t.Fatalf("create ArchProcessGroup failed: %v", err)
 		}
-		ap := ArchProcess{GroupID: pgrp.ID, Code: "AP_ADR33", Name: "ADR33进程", DefaultListenPort: 9101}
+		ap := ArchProcess{GroupID: Uint64Ptr(pgrp.ID), Code: "AP_ADR33", Name: "ADR33进程", DefaultListenPort: 9101}
 		if err := db.Create(&ap).Error; err != nil {
 			t.Fatalf("create ArchProcess failed: %v", err)
 		}

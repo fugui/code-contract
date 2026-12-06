@@ -123,7 +123,7 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 	archProc := models.ArchProcess{
 		Code:              "order-service-proc",
 		Name:              "OrderServiceImpl-OrderService",
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		DefaultListenPort: 8099,
 	}
 	db.Create(&archProc)

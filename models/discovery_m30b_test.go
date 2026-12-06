@@ -100,9 +100,32 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建 ArchProcessGroup 失败: %v", err)
 	}
-	ap := ArchProcess{ProductID: tree.Product.ID, GroupID: pgrp.ID, Code: "ap-m30b", Name: "ap-m30b"}
+	ap := ArchProcess{ProductID: tree.Product.ID, GroupID: Uint64Ptr(pgrp.ID), Code: "ap-m30b", Name: "ap-m30b"}
 	if err := db.Create(&ap).Error; err != nil {
 		t.Fatalf("创建 ArchProcess 失败: %v", err)
+	}
+	// ADR-36 M55: ArchProcess.GroupID 可空且支持 ON DELETE SET NULL
+	apUngrouped := ArchProcess{ProductID: tree.Product.ID, GroupID: nil, Code: "ap-m55-ungrouped", Name: "ap-m55-ungrouped"}
+	if err := db.Create(&apUngrouped).Error; err != nil {
+		t.Fatalf("创建 GroupID=nil 的 ArchProcess 失败: %v", err)
+	}
+	pgrpDel := ArchProcessGroup{ProductID: tree.Product.ID, Code: "PGRP_DEL_SET_NULL", Name: "待删分组"}
+	if err := db.Create(&pgrpDel).Error; err != nil {
+		t.Fatalf("创建待删分组失败: %v", err)
+	}
+	apSetNull := ArchProcess{ProductID: tree.Product.ID, GroupID: Uint64Ptr(pgrpDel.ID), Code: "ap-m55-setnull", Name: "ap-m55-setnull"}
+	if err := db.Create(&apSetNull).Error; err != nil {
+		t.Fatalf("创建待验证 SET NULL 的 ArchProcess 失败: %v", err)
+	}
+	if err := db.Delete(&pgrpDel).Error; err != nil {
+		t.Fatalf("删除无子节点/被引用分组失败: %v", err)
+	}
+	var reloadedSetNull ArchProcess
+	if err := db.First(&reloadedSetNull, apSetNull.ID).Error; err != nil {
+		t.Fatalf("回查 ArchProcess 失败: %v", err)
+	}
+	if reloadedSetNull.GroupID != nil {
+		t.Fatalf("删除分组后 ArchProcess.GroupID 期望置空 (ON DELETE SET NULL)，实际: %v", *reloadedSetNull.GroupID)
 	}
 	sc := ServiceContract{ProductID: tree.Product.ID, ServiceName: "m30b.v1.MultiSvc", DefinerElementID: defMod.ID, ProvideMode: ContractProvideModeMultiImpl}
 	if err := db.Create(&sc).Error; err != nil {
@@ -189,9 +212,9 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 			reloadedSP.AgentID, reloadedSP.ArchProcessID, agent.ID, ap.ID)
 	}
 
-	// 5. 验证 10 项 discovery.* 默认配置全部落库且 discovery.v2_enabled = "false"
+	// 5. 验证 10 项 discovery.* 默认配置全部落库且 discovery.v2_enabled = "true" (ADR-36 M55)
 	expectedSettings := map[string]string{
-		"discovery.v2_enabled":                "false",
+		"discovery.v2_enabled":                "true",
 		"discovery.enroll_batch_limit_shared": "50",
 		"discovery.reconcile_interval_sec":    "600",
 		"discovery.stale_miss_threshold":      "3",

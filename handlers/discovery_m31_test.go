@@ -65,8 +65,8 @@ func TestAutoDownstreams_MergesActiveTCPEdges_SkipsMesh(t *testing.T) {
 	_ = db.Create(&agent).Error
 	pgrp := models.ArchProcessGroup{Code: "PGRP_ADS", Name: "AutoDS组"}
 	_ = db.Create(&pgrp).Error
-	apArmed := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-armed", Name: "ArmedProc"}
-	apDisarmed := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-disarmed", Name: "DisarmedProc"}
+	apArmed := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-armed", Name: "ArmedProc"}
+	apDisarmed := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-disarmed", Name: "DisarmedProc"}
 	_ = db.Create(&apArmed).Error
 	_ = db.Create(&apDisarmed).Error
 
@@ -501,7 +501,7 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	if err := db.Create(&pgrpPriv).Error; err != nil {
 		t.Fatalf("create pgrpPriv: %v", err)
 	}
-	apPriv := models.ArchProcess{GroupID: pgrpPriv.ID, Code: "prv-sc21", Name: "PrivProc", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
+	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrpPriv.ID), Code: "prv-sc21", Name: "PrivProc", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
 	if err := db.Create(&apPriv).Error; err != nil {
 		t.Fatalf("create apPriv: %v", err)
 	}

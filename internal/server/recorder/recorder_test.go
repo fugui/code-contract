@@ -605,7 +605,7 @@ func TestOrchestrator_ProcessSnapshotHydration(t *testing.T) {
 	db.Create(&fnGroup)
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_SNAP", Name: "快照测试组"}
 	db.Create(&pgrp)
-	archProc := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "order-srv", Name: "订单交易服务", DefaultListenPort: 9001}
+	archProc := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "order-srv", Name: "订单交易服务", DefaultListenPort: 9001}
 	db.Create(&archProc)
 	mod := models.PlatformArchElement{Identifier: "MOD_ORDER", NameCn: "订单模块", NameEn: "MOD_ORDER", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fnGroup.ID)}
 	db.Create(&mod)

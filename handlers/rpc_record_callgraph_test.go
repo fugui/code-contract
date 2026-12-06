@@ -440,7 +440,7 @@ func TestRpcRecordCallGraph_AntiIDOR_Security(t *testing.T) {
 	// 插入关联架构对象以满足外键约束
 	grp := models.ArchProcessGroup{Code: "ORDER_GRP_SEC", Name: "Order Group Sec"}
 	_ = db.Create(&grp).Error
-	archProc := models.ArchProcess{GroupID: grp.ID, Code: "order_proc_sec", Name: "Order Process Sec"}
+	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "order_proc_sec", Name: "Order Process Sec"}
 	_ = db.Create(&archProc).Error
 
 	agent := models.Agent{Name: "agent-sec", Endpoint: "http://127.0.0.1:9999", ClaimCode: "claim-1", Status: models.AgentStatusOnline}

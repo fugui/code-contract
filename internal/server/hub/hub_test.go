@@ -430,7 +430,7 @@ func TestAcquireAgentLeasesMutexAndHeartbeatReconcile(t *testing.T) {
 		}
 		_ = db.Create(archGroup).Error
 		archProc := &models.ArchProcess{
-			GroupID:           archGroup.ID,
+			GroupID:           models.Uint64Ptr(archGroup.ID),
 			Code:              "proc-test-hub",
 			Name:              "测试进程",
 			DefaultListenPort: 8080,
@@ -498,7 +498,7 @@ func TestAgentHub_SingleFlightRearm_BackoffAndOptimisticLock(t *testing.T) {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
 	archProc := models.ArchProcess{
-		GroupID:           pgrp.ID,
+		GroupID:           models.Uint64Ptr(pgrp.ID),
 		Code:              "ARCH_PROC_ORDER",
 		Name:              "订单服务进程",
 		DefaultListenPort: 18080,
@@ -737,7 +737,7 @@ func TestAutoRearmAgent_PureMeshProcessNormalizesNeedReconnectToReady(t *testing
 		t.Fatalf("创建进程组失败: %v", err)
 	}
 	archProc := models.ArchProcess{
-		GroupID:           group.ID,
+		GroupID:           models.Uint64Ptr(group.ID),
 		Code:              "mesh-worker",
 		Name:              "Mesh业务进程",
 		DefaultListenPort: 0,

@@ -419,7 +419,7 @@ func TestAggregateProcessCentric_RetainsEnrolledProcessWithoutCSGActivity(t *tes
 
 	fpEnrolled, _, _ := ComputeIdentityFingerprint("/opt/bin/enrolled_idle", "/opt/bin/enrolled_idle --daemon", "enrolled_idle")
 	apEnrolled := models.ArchProcess{
-		GroupID:             pgrp.ID,
+		GroupID:             models.Uint64Ptr(pgrp.ID),
 		Code:                "enrolled-idle",
 		Name:                "已纳管无CSG进程",
 		DefaultCmdPattern:   "enrolled_idle --daemon",

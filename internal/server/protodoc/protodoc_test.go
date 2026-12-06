@@ -432,7 +432,7 @@ service TreeService {
 	if err := db.Create(&pg).Error; err != nil {
 		t.Fatalf("创建 ArchProcessGroup 失败: %v", err)
 	}
-	archProc := models.ArchProcess{GroupID: pg.ID, Code: "sut-doc-proc", Name: "文档测试进程"}
+	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "sut-doc-proc", Name: "文档测试进程"}
 	if err := db.Create(&archProc).Error; err != nil {
 		t.Fatalf("创建 ArchProcess 失败: %v", err)
 	}
@@ -522,7 +522,7 @@ service CovService {
 
 	grp := models.ArchProcessGroup{Code: "GRP_COV", Name: "Cov 组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: grp.ID, Code: "PROC_COV", Name: "Cov 进程", DefaultListenPort: 19301}
+	ap := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_COV", Name: "Cov 进程", DefaultListenPort: 19301}
 	_ = db.Create(&ap).Error
 	agt := models.Agent{Name: "Agt-Cov", Endpoint: "http://127.0.0.1:19302", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agt).Error

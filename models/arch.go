@@ -15,7 +15,7 @@ type ArchProcessGroup struct {
 	Name        string        `gorm:"size:128;not null;uniqueIndex:uk_contract_arch_pgrp_name,priority:2" json:"name"`
 	SortOrder   int           `gorm:"not null;default:0" json:"sort_order"`
 	Description string        `gorm:"type:text" json:"description"`
-	Processes   []ArchProcess `gorm:"foreignKey:GroupID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"processes,omitempty"`
+	Processes   []ArchProcess `gorm:"foreignKey:GroupID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL" json:"processes,omitempty"`
 	CreatedBy   uint          `gorm:"not null;default:0" json:"created_by"`
 	UpdatedBy   uint          `gorm:"not null;default:0" json:"updated_by"`
 	CreatedAt   time.Time     `json:"created_at"`
@@ -43,8 +43,8 @@ const (
 type ArchProcess struct {
 	ID                      uint64                 `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID               uint                   `gorm:"not null;default:0;uniqueIndex:uk_contract_arch_proc_code,priority:1;index:idx_contract_arch_proc_fp,priority:1;index:idx_contract_arch_proc_product" json:"product_id"`
-	GroupID                 uint64                 `gorm:"not null;index:idx_contract_arch_proc_group" json:"group_id"`
-	Group                   *ArchProcessGroup      `gorm:"foreignKey:GroupID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"group,omitempty"`
+	GroupID                 *uint64                `gorm:"index:idx_contract_arch_proc_group" json:"group_id,omitempty"`
+	Group                   *ArchProcessGroup      `gorm:"foreignKey:GroupID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL" json:"group,omitempty"`
 	Code                    string                 `gorm:"size:64;not null;uniqueIndex:uk_contract_arch_proc_code,priority:2" json:"code"` // 产品域内唯一标准进程编码，如 "sut-order"
 	Name                    string                 `gorm:"size:128;not null;index:idx_contract_arch_proc_name" json:"name"`
 	DefaultListenPort       int                    `gorm:"not null;default:0;check:chk_contract_arch_proc_port,default_listen_port >= 0 AND default_listen_port <= 65535" json:"default_listen_port"` // 0 表示纯客户端进程；1..65535 为默认监听端口
@@ -67,6 +67,14 @@ type ArchProcess struct {
 }
 
 func (ArchProcess) TableName() string { return config.TablePrefix + "arch_processes" }
+
+// GroupIDVal 安全读取可选 GroupID 值（未分组返回 0）。
+func (p ArchProcess) GroupIDVal() uint64 {
+	if p.GroupID == nil {
+		return 0
+	}
+	return *p.GroupID
+}
 
 // Module 模块类型常量 (ADR-16, ADR-36 驻留 contract_arch_profiles.module_kind)
 const (

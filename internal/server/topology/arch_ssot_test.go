@@ -202,7 +202,7 @@ func TestUpsertArchProfile_LayerAndContractLibGuards(t *testing.T) {
 
 	pgrp := models.ArchProcessGroup{ProductID: tree.Product.ID, Code: "PG_G", Name: "PG"}
 	_ = db.Create(&pgrp).Error
-	ap := models.ArchProcess{ProductID: tree.Product.ID, GroupID: pgrp.ID, Code: "proc-g", Name: "ProcG"}
+	ap := models.ArchProcess{ProductID: tree.Product.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "proc-g", Name: "ProcG"}
 	_ = db.Create(&ap).Error
 	_ = db.Create(&models.ModuleProcessBinding{
 		ProductID:       tree.Product.ID,

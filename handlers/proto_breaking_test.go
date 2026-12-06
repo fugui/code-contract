@@ -161,7 +161,7 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 	_ = db.Create(&group).Error
 	procGroup := models.ArchProcessGroup{Code: "PG_APP", Name: "应用分组", CreatedBy: adminUser.ID}
 	_ = db.Create(&procGroup).Error
-	archProc := models.ArchProcess{GroupID: procGroup.ID, Code: "sut-order", Name: "订单标准进程", CreatedBy: adminUser.ID}
+	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(procGroup.ID), Code: "sut-order", Name: "订单标准进程", CreatedBy: adminUser.ID}
 	_ = db.Create(&archProc).Error
 
 	provMod := models.PlatformArchElement{Identifier: "ACCOUNT_CORE", NameCn: "账户服务模块", NameEn: "ACCOUNT_CORE", Type: models.ArchElemTypeModule, ParentID: &group.ID}

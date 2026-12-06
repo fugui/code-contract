@@ -153,8 +153,8 @@ func TestCSGImportBlueprint_IdempotentAdminOnlyLayerGuardAndAudit(t *testing.T) 
 
 	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PG_CSG_DISC", Name: "CSG发现进程组"}
 	_ = db.Create(&pgrp).Error
-	apBilling := models.ArchProcess{ProductID: pid, GroupID: pgrp.ID, Code: "billing_svr", Name: "BillingSvr", DefaultListenPort: 21001}
-	apLedger := models.ArchProcess{ProductID: pid, GroupID: pgrp.ID, Code: "ledger_svr", Name: "LedgerSvr", DefaultListenPort: 21002}
+	apBilling := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "billing_svr", Name: "BillingSvr", DefaultListenPort: 21001}
+	apLedger := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ledger_svr", Name: "LedgerSvr", DefaultListenPort: 21002}
 	_ = db.Create(&apBilling).Error
 	_ = db.Create(&apLedger).Error
 	_ = db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: modBilling.ID, ArchProcessID: apBilling.ID, BindingSource: models.BindingSourceManual}).Error

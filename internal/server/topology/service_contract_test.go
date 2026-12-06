@@ -116,9 +116,9 @@ func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	procB := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-b", Name: "进程B", DefaultListenPort: 9001}
-	procC := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-c", Name: "进程C", DefaultListenPort: 9002}
-	procD := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-d", Name: "进程D", DefaultListenPort: 9003}
+	procB := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "proc-b", Name: "进程B", DefaultListenPort: 9001}
+	procC := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "proc-c", Name: "进程C", DefaultListenPort: 9002}
+	procD := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "proc-d", Name: "进程D", DefaultListenPort: 9003}
 	db.Create(&procB)
 	db.Create(&procC)
 	db.Create(&procD)
@@ -229,8 +229,8 @@ func TestServiceContract_AssertImplProcessDisjoint_A09(t *testing.T) {
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	proc1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-1", Name: "进程1", DefaultListenPort: 9101}
-	proc2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-2", Name: "进程2", DefaultListenPort: 9102}
+	proc1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "proc-1", Name: "进程1", DefaultListenPort: 9101}
+	proc2 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "proc-2", Name: "进程2", DefaultListenPort: 9102}
 	db.Create(&proc1)
 	db.Create(&proc2)
 
@@ -374,7 +374,7 @@ func TestServiceContract_CustomPublishedNames_A09ExemptionAndAttach(t *testing.T
 
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "APG_V2", Name: "V2进程组"}
 	db.Create(&pgrp)
-	sharedProc := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "PROC_SHARED_SYNC", Name: "共享宿主进程", DefaultListenPort: 19001}
+	sharedProc := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "PROC_SHARED_SYNC", Name: "共享宿主进程", DefaultListenPort: 19001}
 	db.Create(&sharedProc)
 
 	modDH := seedTestModule(t, db, prod.ID, grp.ID, "MOD_DH", "DH实现", testModuleOpts{ArchProcessID: &sharedProc.ID})

@@ -134,9 +134,10 @@ func main() {
 	procs := make([]models.ArchProcess, 0, *subsystemsCount)
 	for s := 1; s <= *subsystemsCount; s++ {
 		pgrp := pgrps[(s-1)%len(pgrps)]
+		grpID := pgrp.ID
 		procs = append(procs, models.ArchProcess{
 			ProductID:               productID,
-			GroupID:                 pgrp.ID,
+			GroupID:                 &grpID,
 			Code:                    fmt.Sprintf("sut-sub-%02d", s),
 			Name:                    fmt.Sprintf("标准服务进程-%02d", s),
 			DefaultListenPort:       18000 + s,

@@ -183,7 +183,7 @@ func TestGateEvaluate_MockServerSandbox_SubAuditAndZeroLeak(t *testing.T) {
 		ProductID:         pid,
 		Code:              "sut-sb-gate",
 		Name:              "沙箱审计被测进程",
-		GroupID:           grp.ID,
+		GroupID:           models.Uint64Ptr(grp.ID),
 		DefaultListenPort: 18195,
 	}
 	db.Create(&archProc)
@@ -531,8 +531,8 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 
 	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PGRP_SC17", Name: "SC17ProcessGroup"}
 	db.Create(&pgrp)
-	orderArchProc := models.ArchProcess{ProductID: pid, GroupID: pgrp.ID, Code: "order_svr", Name: "OrderServer", DefaultListenPort: int(sutPort), DefaultCmdPattern: "order_svr"}
-	meshArchProc := models.ArchProcess{ProductID: pid, GroupID: pgrp.ID, Code: "mesh_svr", Name: "MeshServer", DefaultListenPort: 39099, DefaultCmdPattern: "mesh_svr"}
+	orderArchProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "order_svr", Name: "OrderServer", DefaultListenPort: int(sutPort), DefaultCmdPattern: "order_svr"}
+	meshArchProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "mesh_svr", Name: "MeshServer", DefaultListenPort: 39099, DefaultCmdPattern: "mesh_svr"}
 	db.Create(&orderArchProc)
 	db.Create(&meshArchProc)
 	db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: orderMod.ID, ArchProcessID: orderArchProc.ID, BindingSource: models.BindingSourceManual})

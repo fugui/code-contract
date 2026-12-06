@@ -32,23 +32,26 @@ const (
 
 // ClaimPlacementMismatchError 不变量 I4 阻断错误（HTTP 422 CLAIM_PLACEMENT_MISMATCH）
 type ClaimPlacementMismatchError struct {
-	Code                  string   `json:"code"`
-	Message               string   `json:"error"`
-	ServiceID             uint64   `json:"service_id"`
-	ServiceName           string   `json:"service_name"`
-	ExpectedArchProcessID *uint64  `json:"expected_arch_process_id,omitempty"`
-	ActualArchProcessIDs  []uint64 `json:"actual_arch_process_ids,omitempty"`
+	Code                   string   `json:"code"`
+	Message                string   `json:"error"`
+	ServiceID              uint64   `json:"service_id"`
+	ServiceName            string   `json:"service_name"`
+	ExpectedArchProcessID  *uint64  `json:"expected_arch_process_id,omitempty"`
+	ExpectedArchProcessIDs []uint64 `json:"expected_arch_process_ids,omitempty"`
+	ActualArchProcessIDs   []uint64 `json:"actual_arch_process_ids,omitempty"`
+	MissingArchProcessIDs  []uint64 `json:"missing_arch_process_ids,omitempty"`
 }
 
 func (e *ClaimPlacementMismatchError) Error() string {
 	return e.Message
 }
 
-// ClaimItem 单宿主认领条目
+// ClaimItem 单宿主/多宿主认领条目
 type ClaimItem struct {
-	ServiceID uint64 `json:"service_id"`
-	ModuleID  uint64 `json:"module_id"`
-	ImplKey   string `json:"impl_key,omitempty"`
+	ServiceID       uint64 `json:"service_id"`
+	ModuleID        uint64 `json:"module_id"`
+	ImplKey         string `json:"impl_key,omitempty"`
+	AutoBindProcess *bool  `json:"auto_bind_process,omitempty"`
 }
 
 // ClaimResult 单宿主批量认领结果
@@ -295,32 +298,47 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 				v := mi.boundAPs[0]
 				firstExpected = &v
 			}
-			if len(apIDs) != 1 {
-				return &ClaimPlacementMismatchError{
-					Code:                  "CLAIM_PLACEMENT_MISMATCH",
-					Message:               fmt.Sprintf("服务 [%s] 在权威环境存在 %d 个活跃物理进程，不满足单宿主认领条件", svc.ServiceName, len(apIDs)),
-					ServiceID:             svc.ID,
-					ServiceName:           svc.ServiceName,
-					ExpectedArchProcessID: firstExpected,
-					ActualArchProcessIDs:  apIDs,
+			missingAPs := make([]uint64, 0, len(apIDs))
+			for _, apID := range apIDs {
+				if !containsUint64(mi.boundAPs, apID) {
+					missingAPs = append(missingAPs, apID)
 				}
 			}
-			procP := apIDs[0]
-			if len(mi.boundAPs) > 0 && !containsUint64(mi.boundAPs, procP) {
-				return &ClaimPlacementMismatchError{
-					Code:                  "CLAIM_PLACEMENT_MISMATCH",
-					Message:               fmt.Sprintf("服务 [%s] 位于进程 #%d，与目标模块 [%s] 绑定的进程 #%d 不一致", svc.ServiceName, procP, mi.elem.DisplayName(), *firstExpected),
-					ServiceID:             svc.ID,
-					ServiceName:           svc.ServiceName,
-					ExpectedArchProcessID: firstExpected,
-					ActualArchProcessIDs:  apIDs,
+			if len(missingAPs) > 0 {
+				allowAutoBind := false
+				if it.AutoBindProcess != nil {
+					allowAutoBind = *it.AutoBindProcess
+				} else if len(apIDs) == 1 && len(mi.boundAPs) == 0 {
+					allowAutoBind = true
 				}
-			}
-			if len(mi.boundAPs) == 0 {
-				if err := ensureAutoBindingTx(tx, svc.ProductID, mi.elem.ID, procP, op.UserID); err != nil {
-					return err
+				if !allowAutoBind {
+					var msg string
+					if len(mi.boundAPs) > 0 {
+						msg = fmt.Sprintf("服务 [%s] 活跃宿主进程 %v 存在未绑定到目标模块 [%s] (已绑 %v) 的差集 %v", svc.ServiceName, apIDs, mi.elem.DisplayName(), mi.boundAPs, missingAPs)
+					} else {
+						msg = fmt.Sprintf("服务 [%s] 在权威环境存在 %d 个活跃物理进程 %v，且尚未启用 auto_bind_process 自动补绑", svc.ServiceName, len(apIDs), apIDs)
+					}
+					return &ClaimPlacementMismatchError{
+						Code:                   "CLAIM_PLACEMENT_MISMATCH",
+						Message:                msg,
+						ServiceID:              svc.ID,
+						ServiceName:            svc.ServiceName,
+						ExpectedArchProcessID:  firstExpected,
+						ExpectedArchProcessIDs: append([]uint64(nil), mi.boundAPs...),
+						ActualArchProcessIDs:   apIDs,
+						MissingArchProcessIDs:  missingAPs,
+					}
 				}
-				mi.boundAPs = append(mi.boundAPs, procP)
+				for _, procP := range missingAPs {
+					pCopy := procP
+					if err := AssertContractImplProcessDisjoint(tx, uint64(mi.elem.ID), nil, &pCopy); err != nil {
+						return err
+					}
+					if err := ensureAutoBindingTx(tx, svc.ProductID, mi.elem.ID, pCopy, op.UserID); err != nil {
+						return err
+					}
+					mi.boundAPs = append(mi.boundAPs, pCopy)
+				}
 			}
 
 			if err := tx.Model(&models.ModuleService{}).Where("id = ?", svc.ID).Updates(map[string]interface{}{
