@@ -176,10 +176,20 @@ func GetModuleSettings(c *gin.Context) {
 		tokenHint = prodTok.TokenHint
 	}
 
+	remTokConfigured := false
+	remTokHint := ""
+	var remTok models.ProductRemediationToken
+	if err := models.DB.Where("product_id = ?", pid).First(&remTok).Error; err == nil && strings.TrimSpace(remTok.TokenSHA256) != "" {
+		remTokConfigured = true
+		remTokHint = remTok.TokenHint
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"settings":                       visibleSettings,
 		"ci_token_configured":            flags.CITokenConfigured,
 		"ci_token_hint":                  tokenHint,
+		"remediation_token_configured":   remTokConfigured,
+		"remediation_token_hint":         remTokHint,
 		"llm_key_configured":             flags.LLMKeyConfigured,
 		"code_notifier_token_configured": flags.CodeNotifierTokenConfigured,
 		"smtp_password_configured":       flags.SMTPPasswordConfigured,
@@ -489,5 +499,128 @@ func RevokeCIToken(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"product_id": productID,
 		"message":    "CI 门禁凭据已吊销",
+	})
+}
+
+// RotateRemediationToken 轮换或首次生成当前产品的源码整改执行器 Token POST /api/admin/remediation-token/rotate (AdminOnly + ProductCtx)
+func RotateRemediationToken(c *gin.Context) {
+	uc := commonAuth.GetUserContext(c)
+	operator := "admin"
+	var operatorID uint
+	if uc != nil {
+		operatorID = uc.UserID
+		if uc.Name != "" {
+			operator = uc.Name
+		} else if uc.Username != "" {
+			operator = uc.Username
+		}
+	}
+
+	productID := GetProductID(c)
+
+	var req struct {
+		Description string `json:"description"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	rawBytes := make([]byte, 32)
+	if _, err := rand.Read(rawBytes); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成随机凭据失败"})
+		return
+	}
+	rawToken := "rem_" + hex.EncodeToString(rawBytes)
+	tokenHint := rawToken[:8] + "..." + rawToken[len(rawToken)-4:]
+
+	sum := sha256.Sum256([]byte(rawToken))
+	sha256Hex := hex.EncodeToString(sum[:])
+
+	desc := "Proto 源码整改自动化执行器机器 Token (SHA-256)"
+	if strings.TrimSpace(req.Description) != "" {
+		desc = strings.TrimSpace(req.Description)
+	}
+
+	now := time.Now()
+	var tok models.ProductRemediationToken
+	err := models.DB.Where("product_id = ?", productID).First(&tok).Error
+	if err != nil {
+		tok = models.ProductRemediationToken{
+			ProductID:   productID,
+			TokenSHA256: sha256Hex,
+			TokenHint:   tokenHint,
+			Description: desc,
+			RotatedBy:   operatorID,
+			RotatedAt:   &now,
+		}
+		if cErr := models.DB.Create(&tok).Error; cErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存整改执行器凭据失败"})
+			return
+		}
+	} else {
+		tok.TokenSHA256 = sha256Hex
+		tok.TokenHint = tokenHint
+		tok.Description = desc
+		tok.RotatedBy = operatorID
+		tok.RotatedAt = &now
+		if sErr := models.DB.Save(&tok).Error; sErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "更新整改执行器凭据失败"})
+			return
+		}
+	}
+
+	commonAudit.SetAuditContext(
+		c,
+		"settings",
+		"rotate_remediation_token",
+		commonModels.AuditLevelP1,
+		fmt.Sprintf("管理员 [%s] 轮换了产品 #%d 的源码整改执行器 Token", operator, productID),
+		"remediation_token",
+		config.ModuleKey,
+		config.ServiceName,
+		nil,
+		map[string]interface{}{"product_id": productID, "token_hint": tokenHint, "status": "rotated"},
+	)
+
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"product_id":        productID,
+		"remediation_token": rawToken,
+		"token_hint":        tokenHint,
+		"rotated_at":        now.Format(time.RFC3339),
+	})
+}
+
+// RevokeRemediationToken 吊销当前产品的源码整改执行器 Token DELETE /api/admin/remediation-token (AdminOnly + ProductCtx)
+func RevokeRemediationToken(c *gin.Context) {
+	uc := commonAuth.GetUserContext(c)
+	operator := "admin"
+	if uc != nil && uc.Name != "" {
+		operator = uc.Name
+	} else if uc != nil && uc.Username != "" {
+		operator = uc.Username
+	}
+
+	productID := GetProductID(c)
+	if delErr := models.DB.Where("product_id = ?", productID).Delete(&models.ProductRemediationToken{}).Error; delErr != nil {
+		log.Printf("[%s] 吊销产品 #%d 源码整改执行器 Token 失败: %v", config.ServiceName, productID, delErr)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "吊销源码整改执行器凭据失败"})
+		return
+	}
+
+	commonAudit.SetAuditContext(
+		c,
+		"settings",
+		"revoke_remediation_token",
+		commonModels.AuditLevelP1,
+		fmt.Sprintf("管理员 [%s] 吊销了产品 #%d 的源码整改执行器 Token", operator, productID),
+		"remediation_token",
+		config.ModuleKey,
+		config.ServiceName,
+		nil,
+		map[string]interface{}{"product_id": productID, "status": "revoked"},
+	)
+
+	c.JSON(http.StatusOK, gin.H{
+		"product_id": productID,
+		"message":    "源码整改执行器凭据已吊销",
 	})
 }

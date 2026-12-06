@@ -3,7 +3,7 @@
 - **里程碑编号**：`M58`
 - **对应 ADR**：[`ADR-35` v1.1.0（业务仓 Proto 源码源头整改 Plan → Approve → Apply 与跨团队接口契约架构决策）](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)
 - **关联特性**：`F-59`
-- **状态**：`🔄 实施中`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M53` ~ `M57`（`ADR-36` 全产品域隔离与 `code-bench` 只读 SSOT 已交付）
 
 ---
@@ -33,4 +33,4 @@ make clean
 
 ## 3. 阶段验收结论记录
 
-- **M58 Phase 1 交付**：`🔄 实施中`
+- **M58 Phase 1 交付**：`✅ 已交付`（4 表模型与架构守卫、Wave 1 L1 引擎与 `protocompile/parser` 单文件语法门禁、分产品 `X-Remediation-Token` 与祖先链 `owner_id` RBAC 全部通过 `make build && make lint && TEST_DB_DSN=... make test` 全量验收）

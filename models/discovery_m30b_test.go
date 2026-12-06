@@ -22,10 +22,10 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		t.Fatalf("二次幂等 SetupWithDB 失败: %v", err)
 	}
 
-	// 2. 验证核心业务表（ADR-36 §3.5: 43 张业务表 + contract_settings = 44 张自有表）全部注册且存在
+	// 2. 验证核心业务表（ADR-35 M58: 47 张业务表 + contract_settings = 48 张自有表）全部注册且存在
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 43 {
-		t.Fatalf("BusinessTableNames 期望 43 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
+	if len(bizTables) != 47 {
+		t.Fatalf("BusinessTableNames 期望 47 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
 	}
 
 	allModels := []tabler{
@@ -40,6 +40,7 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		CheckRule{}, VocabularyTerm{}, CheckReport{}, CheckViolation{}, MRCheckRun{}, Notification{},
 		DiscoverySnapshot{}, ServicePlacement{}, ProcessDependency{}, DependencyDecision{}, AttributionJob{},
 		ProductCIToken{},
+		RemediationPlan{}, RemediationItem{}, RemediationExecution{}, ProductRemediationToken{},
 		ModuleSetting{},
 	}
 	for _, m := range allModels {

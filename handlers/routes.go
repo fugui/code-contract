@@ -75,6 +75,8 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			{
 				adminProd.POST("/ci-token/rotate", RotateCIToken)
 				adminProd.DELETE("/ci-token", RevokeCIToken)
+				adminProd.POST("/remediation-token/rotate", RotateRemediationToken)
+				adminProd.DELETE("/remediation-token", RevokeRemediationToken)
 				adminProd.POST("/arch-processes/:id/promote", PromoteArchProcess)
 				adminProd.POST("/noise-rules/append", AppendGlobalNoiseRuleHandler)
 			}
@@ -358,6 +360,11 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			// 12.1 运行态 CI 门禁台账只读追溯 (ADR-32, M49)
 			prod.GET("/ci-gate-runs", ListCIGateRuns)
 			prod.GET("/ci-gate-runs/:id", GetCIGateRunDetail)
+
+			// 12.2 ADR-35 业务仓 Proto 源码整改控制面写入口 (生成限管理员，审阅/冻结限业务负责人或管理员)
+			prodAdmin.POST("/remediation/plans/generate", GenerateRemediationPlansHandler)
+			prod.POST("/remediation/plans/:plan_id/decisions", UpdateRemediationDecisionsHandler)
+			prod.POST("/remediation/plans/:plan_id/confirm", ConfirmRemediationPlanHandler)
 		}
 	}
 
@@ -367,5 +374,17 @@ func RegisterAPIRoutes(r *gin.Engine) {
 	gates.Use(commonAudit.Middleware(config.ServiceName))
 	{
 		gates.POST("/evaluate", EvaluateGate)
+	}
+
+	// 14. ADR-35 业务仓 Proto 源码整改双模鉴权读/回执路由 (支持分产品 X-Remediation-Token 与平台 JWT)
+	remediationGroup := r.Group("/api/remediation")
+	remediationGroup.Use(RejectQueryTokenMiddleware())
+	remediationGroup.Use(RemediationAuthGuard())
+	remediationGroup.Use(RemediationProductContextMiddleware())
+	remediationGroup.Use(commonAudit.Middleware(config.ServiceName))
+	{
+		remediationGroup.GET("/plans", ListRemediationPlansHandler)
+		remediationGroup.GET("/plans/:plan_id", GetRemediationPlanHandler)
+		remediationGroup.POST("/plans/:plan_id/executions", ReportRemediationExecutionHandler)
 	}
 }

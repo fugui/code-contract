@@ -8,22 +8,25 @@ import (
 )
 
 const (
-	NotifCategoryMRGateBlocked   = "MR_GATE_BLOCKED"
-	NotifCategoryMRGatePassed    = "MR_GATE_PASSED"
-	NotifCategoryBreakingAlert   = "BREAKING_CHANGE_ALERT"
-	NotifCategoryBaseLibImpact   = "BASE_LIB_IMPACT_ALERT"
-	NotifCategoryDuplicateWarn   = "DUPLICATE_STRUCT_WARN"
-	NotifCategorySchemaPublished = "SCHEMA_PUBLISHED"
-	NotifCategoryArchiveReminder = "ARCHIVE_SCHEMA_REMINDER"
-	NotifCategoryArchDetached    = "ARCH_ELEMENT_DETACHED"
+	NotifCategoryMRGateBlocked       = "MR_GATE_BLOCKED"
+	NotifCategoryMRGatePassed        = "MR_GATE_PASSED"
+	NotifCategoryBreakingAlert       = "BREAKING_CHANGE_ALERT"
+	NotifCategoryBaseLibImpact       = "BASE_LIB_IMPACT_ALERT"
+	NotifCategoryDuplicateWarn       = "DUPLICATE_STRUCT_WARN"
+	NotifCategorySchemaPublished     = "SCHEMA_PUBLISHED"
+	NotifCategoryArchiveReminder     = "ARCHIVE_SCHEMA_REMINDER"
+	NotifCategoryArchDetached        = "ARCH_ELEMENT_DETACHED"
+	NotifCategoryRemediationGen      = "REMEDIATION_PLAN_GENERATED"
+	NotifCategoryRemediationVerified = "REMEDIATION_PLAN_VERIFIED"
 
 	NotifSeverityInfo     = "INFO"
 	NotifSeverityWarning  = "WARNING"
 	NotifSeverityCritical = "CRITICAL"
 
-	NotifSourceMRCheckRun  = "MR_CHECK_RUN"
-	NotifSourceProtoSchema = "PROTO_SCHEMA"
-	NotifSourceCheckReport = "CHECK_REPORT"
+	NotifSourceMRCheckRun      = "MR_CHECK_RUN"
+	NotifSourceProtoSchema     = "PROTO_SCHEMA"
+	NotifSourceCheckReport     = "CHECK_REPORT"
+	NotifSourceRemediationPlan = "REMEDIATION_PLAN"
 
 	ExternalChannelNone         = "NONE"
 	ExternalChannelCodeNotifier = "CODE_NOTIFIER"

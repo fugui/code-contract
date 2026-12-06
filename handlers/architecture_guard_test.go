@@ -137,8 +137,11 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPut, "/api/admin/settings"},
 			{http.MethodPost, "/api/admin/ci-token/rotate"},
 			{http.MethodDelete, "/api/admin/ci-token"},
+			{http.MethodPost, "/api/admin/remediation-token/rotate"},
+			{http.MethodDelete, "/api/admin/remediation-token"},
 			{http.MethodPost, "/api/admin/arch-processes/1/promote"},
 			{http.MethodPost, "/api/admin/noise-rules/append"},
+			{http.MethodPost, "/api/remediation/plans/generate"},
 			{http.MethodPut, "/api/arch/profiles/1"},
 			{http.MethodPost, "/api/arch/modules/1/services"},
 			{http.MethodPut, "/api/arch/module-services/1"},
@@ -296,8 +299,12 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			t.Errorf("POST /api/discovery/enroll must be open to authenticated users, got %d", enrollW.Code)
 		}
 
-		// 3. Protected routes and CI gate routes must reject ?token= in URL query with 401
-		for _, urlPath := range []string{"/api/me?token=" + nonAdminJWT, "/api/gates/evaluate?token=" + nonAdminJWT} {
+		// 3. Protected routes, CI gate routes and remediation routes must reject ?token= in URL query with 401
+		for _, urlPath := range []string{
+			"/api/me?token=" + nonAdminJWT,
+			"/api/gates/evaluate?token=" + nonAdminJWT,
+			"/api/remediation/plans?token=" + nonAdminJWT,
+		} {
 			method := http.MethodGet
 			if strings.HasPrefix(urlPath, "/api/gates/") {
 				method = http.MethodPost

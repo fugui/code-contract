@@ -404,14 +404,14 @@ WHERE p.relname = 'contract_rpc_records' AND c.relname = ?;
 func TestCleanRebuild15Tables_MultiSharedEnvAndPortPartialUnique(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 
-	// 1. 执行 SetupWithDB，验证核心业务表（M53 暂为 45 张）与 BusinessTableNames() 清单完整创建
+	// 1. 执行 SetupWithDB，验证核心业务表（ADR-35 M58 为 47 张）与 BusinessTableNames() 清单完整创建
 	if err := SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 43 {
-		t.Fatalf("BusinessTableNames() 期望返回 43 张业务表，实际为 %d", len(bizTables))
+	if len(bizTables) != 47 {
+		t.Fatalf("BusinessTableNames() 期望返回 47 张业务表，实际为 %d", len(bizTables))
 	}
 	for _, tbl := range bizTables {
 		if tbl == (ModuleSetting{}).TableName() {

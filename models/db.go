@@ -19,6 +19,10 @@ var DB *gorm.DB
 // 供 cmd/resetdb 与 scripts/seed-large-topology 等清表工具共用，作为单一真实源。
 func BusinessTableNames() []string {
 	return []string{
+		ProductRemediationToken{}.TableName(),
+		RemediationExecution{}.TableName(),
+		RemediationItem{}.TableName(),
+		RemediationPlan{}.TableName(),
 		ProductCIToken{}.TableName(),
 		ModuleProcessBinding{}.TableName(),
 		ArchProfile{}.TableName(),
@@ -111,6 +115,10 @@ func OwnModels() []interface{} {
 		&DependencyDecision{},
 		&AttributionJob{},
 		&ProductCIToken{},
+		&RemediationPlan{},
+		&ProductRemediationToken{},
+		&RemediationItem{},
+		&RemediationExecution{},
 	}
 }
 
@@ -553,6 +561,9 @@ END $$;
 	}
 	if err := ensureADR36ArchProfileConstraints(DB); err != nil {
 		return fmt.Errorf("初始化 ADR-36 架构扩展与 N:M 绑定约束失败: %w", err)
+	}
+	if err := ensureADR35RemediationConstraints(DB); err != nil {
+		return fmt.Errorf("初始化 ADR-35 业务仓源码整改控制面约束失败: %w", err)
 	}
 	if err := ensureADR26SchemaAndBackfill(DB); err != nil {
 		return fmt.Errorf("初始化 ADR-26 跨仓流水线约束与存量回填失败: %w", err)
