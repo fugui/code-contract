@@ -60,42 +60,55 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 	r, _ := setupGoldenSuiteTestServer(t, db)
-	_, adminToken := createTestUser(t, db, "cgr_admin", config.AdminRole)
+	adminUser, adminToken := createTestUser(t, db, "cgr_admin", config.AdminRole)
 	ownerUser, ownerToken := createTestUser(t, db, "cgr_owner", "developer")
 	_, otherToken := createTestUser(t, db, "cgr_other", "developer")
+
+	// 基础架构与黄金套件（先创建产品域确保 CI Token 与后续请求处于同一产品上下文）
+	prodTree, err := models.SeedTestProductTree(db, "CGR_PROD", &adminUser.ID)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree 失败: %v", err)
+	}
+	pid := prodTree.Product.ID
 	ciToken := rotateTestCIToken(t, r, adminToken)
 
-	// 基础架构与黄金套件
-	subsys := models.Subsystem{Code: "SUB_CGR", Name: "门禁台账子系统"}
-	db.Create(&subsys)
-	fg := models.FunctionalGroup{SubsystemID: subsys.ID, Code: "FG_CGR", Name: "门禁组"}
-	db.Create(&fg)
-	grp := models.ArchProcessGroup{Code: "GRP_CGR", Name: "门禁进程组"}
+	mod := prodTree.Module
+	if _, err := models.EnsureArchProfile(db, pid, mod, adminUser.ID); err != nil {
+		t.Fatalf("EnsureArchProfile(mod) 失败: %v", err)
+	}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_CGR", Name: "门禁进程组"}
 	db.Create(&grp)
 	archProc := models.ArchProcess{
+		ProductID:         pid,
 		Code:              "sut-cgr-order",
 		Name:              "订单门禁进程",
 		GroupID:           grp.ID,
 		DefaultListenPort: 19601,
 	}
 	db.Create(&archProc)
-	mod := models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       fg.ID,
-		Code:          "MOD_CGR",
-		Name:          "订单门禁模块",
-		ArchProcessID: &archProc.ID,
-	}
-	db.Create(&mod)
+	db.Create(&models.ModuleProcessBinding{
+		ProductID:       pid,
+		ModuleElementID: mod.ID,
+		ArchProcessID:   archProc.ID,
+		BindingSource:   models.BindingSourceManual,
+	})
 
-	invMod := models.Module{SubsystemID: subsys.ID, GroupID: fg.ID, Code: "MOD_CGR_INV", Name: "库存模块"}
+	invMod := models.PlatformArchElement{
+		Identifier: "MOD_CGR_INV",
+		NameCn:     "库存模块",
+		NameEn:     "MOD_CGR_INV",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   models.UintPtr(prodTree.Group.ID),
+	}
 	db.Create(&invMod)
-	invSvc := models.ModuleService{ModuleID: models.Uint64Ptr(invMod.ID), ServiceName: "com.demo.CgrInventoryService"}
+	_, _ = models.EnsureArchProfile(db, pid, invMod, adminUser.ID)
+	invSvc := models.ModuleService{ProductID: pid, ModuleElementID: models.UintPtr(invMod.ID), ServiceName: "com.demo.CgrInventoryService"}
 	db.Create(&invSvc)
 	db.Create(&models.ModuleDependency{
-		ConsumerModuleID: mod.ID,
-		ServiceID:        &invSvc.ID,
-		ProviderModuleID: &invMod.ID,
+		ProductID:         pid,
+		ConsumerElementID: mod.ID,
+		ServiceID:         &invSvc.ID,
+		ProviderElementID: models.UintPtr(invMod.ID),
 	})
 
 	// 2. 非法 JSON 400 -> 不产生 contract_ci_gate_runs 记录
@@ -137,11 +150,12 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 
 	// 5. PRIVATE Agent -> 403 REJECTED / SCOPE_NOT_SHARED (记录 owner 快照用于 Anti-IDOR)
 	privAgent := models.Agent{
-		Name:     "AGENT_PRIV_CGR",
-		Endpoint: "http://127.0.0.1:19699",
-		Scope:    models.ScopePrivate,
-		OwnerID:  &ownerUser.ID,
-		Status:   models.AgentStatusOnline,
+		ProductID: pid,
+		Name:      "AGENT_PRIV_CGR",
+		Endpoint:  "http://127.0.0.1:19699",
+		Scope:     models.ScopePrivate,
+		OwnerID:   &ownerUser.ID,
+		Status:    models.AgentStatusOnline,
 	}
 	db.Create(&privAgent)
 	wPriv := callEvaluate(handlers.GateEvaluateReq{TargetArchProcessID: archProc.ID, EnvAgentID: privAgent.ID})
@@ -151,10 +165,11 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 
 	// 6. Offline SHARED Agent -> 503 GATED_ENV_NOT_READY
 	offAgent := models.Agent{
-		Name:     "AGENT_OFF_CGR",
-		Endpoint: "http://127.0.0.1:19698",
-		Scope:    models.ScopeShared,
-		Status:   models.AgentStatusOffline,
+		ProductID: pid,
+		Name:      "AGENT_OFF_CGR",
+		Endpoint:  "http://127.0.0.1:19698",
+		Scope:     models.ScopeShared,
+		Status:    models.AgentStatusOffline,
 	}
 	db.Create(&offAgent)
 	wOff := callEvaluate(handlers.GateEvaluateReq{TargetArchProcessID: archProc.ID, EnvAgentID: offAgent.ID})
@@ -214,6 +229,7 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 	defer agentSrv.Close()
 
 	sharedAgent := models.Agent{
+		ProductID: pid,
 		Name:      "AGENT_SHARED_CGR",
 		Endpoint:  agentSrv.URL,
 		Scope:     models.ScopeShared,
@@ -250,7 +266,7 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 
 	// 11. SUITE_EMPTY (400)
 	emptySuite := models.GoldenSuite{
-		Code: "SUITE_CGR_EMPTY", Name: "空套件", ArchProcessID: archProc.ID, Status: "ACTIVE",
+		ProductID: pid, Code: "SUITE_CGR_EMPTY", Name: "空套件", ArchProcessID: archProc.ID, Status: "ACTIVE",
 	}
 	db.Create(&emptySuite)
 	wEmpty := callEvaluate(handlers.GateEvaluateReq{
@@ -262,7 +278,7 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 
 	// 准备非空活跃套件
 	validSuite := models.GoldenSuite{
-		Code: "SUITE_CGR_VALID", Name: "有效套件", ArchProcessID: archProc.ID, Status: "ACTIVE",
+		ProductID: pid, Code: "SUITE_CGR_VALID", Name: "有效套件", ArchProcessID: archProc.ID, Status: "ACTIVE",
 	}
 	db.Create(&validSuite)
 	db.Create(&models.GoldenSuiteItem{
@@ -377,6 +393,7 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 
 	// 14. 主控重启遗留 RUNNING 对账为 ERROR
 	staleRun := models.CIGateRun{
+		ProductID:       pid,
 		GateRunNo:       "CGR_STALE_RUNNING",
 		ArchProcessID:   archProc.ID,
 		EnvAgentID:      sharedAgent.ID,

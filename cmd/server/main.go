@@ -18,6 +18,7 @@ import (
 	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/notify"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -120,6 +121,7 @@ func main() {
 	}
 	hubMgr.StartHeartbeatLoop(rootCtx)
 	discovery.NewPhysicalReconciler(models.DB, handlers.GetDiscoveryService()).Start(rootCtx)
+	topology.NewArchElementSyncReconciler(models.DB, nil).StartPeriodicReconciler(rootCtx, 5*time.Minute)
 	attrWorker := handlers.InitGlobalAttributionJobWorker(models.DB, decoderReg, handlers.GetGlobalSSEBroker())
 	attrWorker.Start(rootCtx)
 	syncSched := gitclient.NewSyncScheduler(

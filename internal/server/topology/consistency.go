@@ -99,20 +99,27 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 	if err := procQ.Find(&allProcs).Error; err != nil {
 		return nil, err
 	}
-	var allModules []models.Module
-	modQ := db.WithContext(ctx).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id")
-	if session.ProductID > 0 {
-		modQ = modQ.Where("s.product_id = ?", session.ProductID)
-	}
-	if err := modQ.Find(&allModules).Error; err != nil {
+	snap, err := LoadProductArchSnapshot(db.WithContext(ctx), session.ProductID)
+	if err != nil {
 		return nil, err
 	}
-	archModulesMap := make(map[uint64][]uint64)
-	moduleNameMap := make(map[uint64]string, len(allModules))
-	for _, m := range allModules {
-		moduleNameMap[m.ID] = m.Name
-		if m.ArchProcessID != nil {
-			archModulesMap[*m.ArchProcessID] = append(archModulesMap[*m.ArchProcessID], m.ID)
+	archModulesMap := make(map[uint64][]uint64, len(snap.BindingsByProcID))
+	for procID, bindings := range snap.BindingsByProcID {
+		for _, b := range bindings {
+			archModulesMap[procID] = append(archModulesMap[procID], uint64(b.ModuleElementID))
+		}
+	}
+	moduleNameMap := make(map[uint64]string, len(snap.Elements)+len(snap.ProfilesByElemID))
+	for id := range snap.ElementsByID {
+		if summary := snap.ModuleSummary(id); summary != nil {
+			moduleNameMap[uint64(id)] = summary.Name
+		}
+	}
+	for id := range snap.ProfilesByElemID {
+		if _, exists := moduleNameMap[uint64(id)]; !exists {
+			if summary := snap.ModuleSummary(id); summary != nil {
+				moduleNameMap[uint64(id)] = summary.Name
+			}
 		}
 	}
 	moduleProcessMap := make(map[uint64]uint64)
@@ -151,8 +158,8 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 	contractImplsMap := make(map[uint64][]models.ModuleService)
 	for _, svc := range provideServices {
 		key := strings.TrimSpace(svc.ServiceName)
-		if svc.ModuleID != nil && *svc.ModuleID > 0 {
-			provideMap[key] = *svc.ModuleID
+		if svc.ModuleElementID != nil && *svc.ModuleElementID > 0 {
+			provideMap[key] = uint64(*svc.ModuleElementID)
 		}
 		if svc.ContractID != nil && *svc.ContractID > 0 {
 			contractImplsMap[*svc.ContractID] = append(contractImplsMap[*svc.ContractID], svc)
@@ -172,14 +179,14 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 
 	// 4. 加载本次纳管模块声明的所有依赖 (并展开 DISPATCH 契约依赖)
 	var declaredDependencies []models.ModuleDependency
-	var monitoredModIDList []uint64
+	var monitoredModIDList []uint
 	for mid := range monitoredModuleIDs {
-		monitoredModIDList = append(monitoredModIDList, mid)
+		monitoredModIDList = append(monitoredModIDList, uint(mid))
 	}
 
 	if len(monitoredModIDList) > 0 {
 		if err := db.WithContext(ctx).Preload("Service").Preload("Contract").
-			Where("consumer_module_id IN ?", monitoredModIDList).
+			Where("consumer_element_id IN ?", monitoredModIDList).
 			Find(&declaredDependencies).Error; err != nil {
 			return nil, err
 		}
@@ -196,22 +203,23 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 	}
 	var expandedDeps []expandedDep
 	for _, dep := range declaredDependencies {
+		consumerID := uint64(dep.ConsumerElementID)
 		if dep.ContractID != nil {
 			// DISPATCH 依赖：对该契约下的每一个实现模块分别生成期望依赖（匹配运行期实际服务名 impl.ServiceName）
 			impls := contractImplsMap[*dep.ContractID]
 			c := contractMap[*dep.ContractID]
 			for _, impl := range impls {
-				if impl.ModuleID == nil || *impl.ModuleID == 0 {
+				if impl.ModuleElementID == nil || *impl.ModuleElementID == 0 {
 					continue
 				}
-				mID := *impl.ModuleID
+				mID := uint64(*impl.ModuleElementID)
 				cID := *dep.ContractID
 				svcName := strings.TrimSpace(impl.ServiceName)
 				if svcName == "" {
 					svcName = c.ServiceName
 				}
 				expandedDeps = append(expandedDeps, expandedDep{
-					ConsumerModuleID:    dep.ConsumerModuleID,
+					ConsumerModuleID:    consumerID,
 					ProviderModuleID:    &mID,
 					ContractID:          &cID,
 					ContractServiceName: c.ServiceName,
@@ -222,8 +230,8 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 			}
 		} else if dep.Service != nil {
 			var provPtr *uint64
-			if dep.Service.ModuleID != nil && *dep.Service.ModuleID > 0 {
-				mID := *dep.Service.ModuleID
+			if dep.Service.ModuleElementID != nil && *dep.Service.ModuleElementID > 0 {
+				mID := uint64(*dep.Service.ModuleElementID)
 				provPtr = &mID
 			}
 			var cID *uint64
@@ -237,7 +245,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 				}
 			}
 			expandedDeps = append(expandedDeps, expandedDep{
-				ConsumerModuleID:    dep.ConsumerModuleID,
+				ConsumerModuleID:    consumerID,
 				ProviderModuleID:    provPtr,
 				ContractID:          cID,
 				ContractServiceName: contractSvcName,
@@ -247,7 +255,7 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 			})
 		} else if dep.IsExternal {
 			expandedDeps = append(expandedDeps, expandedDep{
-				ConsumerModuleID: dep.ConsumerModuleID,
+				ConsumerModuleID: consumerID,
 				ProviderModuleID: nil,
 				ContractID:       nil,
 				ImplKey:          "",
@@ -589,8 +597,8 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 	for uKey, uVal := range unresolvedCalls {
 		contract, hasContract := contractMap[uKey.ContractID]
 		var definerModID *uint64
-		if hasContract && contract.DefinerModuleID > 0 {
-			dID := contract.DefinerModuleID
+		if hasContract && contract.DefinerElementID > 0 {
+			dID := uint64(contract.DefinerElementID)
 			definerModID = &dID
 		}
 		srcModID := uKey.SrcModID
@@ -745,15 +753,15 @@ func VerifyProcessObservedCallsWithSandbox(
 		return nil, nil
 	}
 
-	// 1. 加载目标标准架构进程所属全部功能模块
-	var modules []models.Module
-	if err := db.WithContext(ctx).Where("arch_process_id = ?", archProcessID).Find(&modules).Error; err != nil {
+	// 1. 加载目标标准架构进程所属全部功能模块（通过 N:M 绑定关系）
+	var bindings []models.ModuleProcessBinding
+	if err := db.WithContext(ctx).Where("arch_process_id = ?", archProcessID).Find(&bindings).Error; err != nil {
 		return nil, fmt.Errorf("查询架构进程所属模块失败: %w", err)
 	}
 
-	modIDs := make([]uint64, 0, len(modules))
-	for _, m := range modules {
-		modIDs = append(modIDs, m.ID)
+	modIDs := make([]uint, 0, len(bindings))
+	for _, b := range bindings {
+		modIDs = append(modIDs, b.ModuleElementID)
 	}
 
 	allowedServices := make(map[string]bool)
@@ -767,7 +775,7 @@ func VerifyProcessObservedCallsWithSandbox(
 	if len(modIDs) > 0 {
 		// 2. 加载模块所声明的静态依赖服务 (DEPEND / DISPATCH)
 		var deps []models.ModuleDependency
-		if err := db.WithContext(ctx).Preload("Service").Preload("Contract").Where("consumer_module_id IN ?", modIDs).Find(&deps).Error; err != nil {
+		if err := db.WithContext(ctx).Preload("Service").Preload("Contract").Where("consumer_element_id IN ?", modIDs).Find(&deps).Error; err != nil {
 			return nil, fmt.Errorf("查询模块依赖关系失败: %w", err)
 		}
 		contractIDs := make([]uint64, 0)
@@ -803,7 +811,7 @@ func VerifyProcessObservedCallsWithSandbox(
 
 		// 3. 同时也允许本进程所属模块自身对外供给的服务 (PROVIDE，进程内自我调用)
 		var provs []models.ModuleService
-		if err := db.WithContext(ctx).Where("module_id IN ?", modIDs).Find(&provs).Error; err != nil {
+		if err := db.WithContext(ctx).Where("module_element_id IN ?", modIDs).Find(&provs).Error; err != nil {
 			return nil, fmt.Errorf("查询模块供给服务失败: %w", err)
 		}
 		for _, p := range provs {

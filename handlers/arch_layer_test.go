@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"code-contract/config"
+	"code-contract/models"
 )
 
 func TestArchLayerGuardAndCycleHTTP409(t *testing.T) {
@@ -21,6 +22,29 @@ func TestArchLayerGuardAndCycleHTTP409(t *testing.T) {
 	admin := createTestUserInDB(t, db, "arch_layer_admin", config.AdminRole)
 	token := generateTestJWT(t, admin)
 
+	// 0. 预置平台逻辑架构树 (product -> subsystem -> group -> modules)
+	prod := models.PlatformArchElement{Identifier: "PROD_HTTP_LAYER", NameCn: "层级测试产品", NameEn: "PROD_HTTP_LAYER", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("创建产品失败: %v", err)
+	}
+	sub := models.PlatformArchElement{Identifier: "SUB_HTTP_L2", NameCn: "HTTP二层子系统", NameEn: "SUB_HTTP_L2", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
+	if err := db.Create(&sub).Error; err != nil {
+		t.Fatalf("创建子系统失败: %v", err)
+	}
+	grp := models.PlatformArchElement{Identifier: "GRP_HTTP", NameCn: "HTTP组", NameEn: "GRP_HTTP", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
+	if err := db.Create(&grp).Error; err != nil {
+		t.Fatalf("创建功能组失败: %v", err)
+	}
+	modA := models.PlatformArchElement{Identifier: "MOD_HTTP_L2", NameCn: "L2继承模块", NameEn: "MOD_HTTP_L2", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	modB := models.PlatformArchElement{Identifier: "MOD_HTTP_L3", NameCn: "L3高层模块", NameEn: "MOD_HTTP_L3", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	libMod := models.PlatformArchElement{Identifier: "LIB_HTTP_L3", NameCn: "L3契约库", NameEn: "LIB_HTTP_L3", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	for _, m := range []*models.PlatformArchElement{&modA, &modB, &libMod} {
+		if err := db.Create(m).Error; err != nil {
+			t.Fatalf("创建模块 %s 失败: %v", m.Identifier, err)
+		}
+	}
+
+	prodHeader := strconv.FormatUint(uint64(prod.ID), 10)
 	doJSON := func(method, path string, payload any) *httptest.ResponseRecorder {
 		var bodyBytes []byte
 		if payload != nil {
@@ -29,87 +53,65 @@ func TestArchLayerGuardAndCycleHTTP409(t *testing.T) {
 		req := httptest.NewRequest(method, path, bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Product-Id", prodHeader)
 		resp := httptest.NewRecorder()
 		r.ServeHTTP(resp, req)
 		return resp
 	}
 
 	// 1. 非法 layer_level (-1 / 100) 返回 400
-	if resp := doJSON(http.MethodPost, "/api/arch/subsystems", map[string]any{
-		"code": "SUB_BAD_LAYER", "name": "越界子系统", "layer_level": 100,
+	if resp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(sub.ID), 10), map[string]any{
+		"layer_level": 100,
 	}); resp.Code != http.StatusBadRequest {
 		t.Fatalf("layer_level=100 应返回 400，实测 %d: %s", resp.Code, resp.Body.String())
 	}
-
-	// 2. 创建 Sub(L2)、Group、ModA(继承=L2)、ModB(L3)、ContractLib(L3)
-	subResp := doJSON(http.MethodPost, "/api/arch/subsystems", map[string]any{
-		"code": "SUB_HTTP_L2", "name": "HTTP二层子系统", "layer_level": 2,
-	})
-	if subResp.Code != http.StatusCreated {
-		t.Fatalf("创建子系统失败: %d %s", subResp.Code, subResp.Body.String())
-	}
-	var subObj struct {
-		ID         uint64 `json:"id"`
-		LayerLevel int    `json:"layer_level"`
-	}
-	_ = json.Unmarshal(subResp.Body.Bytes(), &subObj)
-	if subObj.LayerLevel != 2 {
-		t.Fatalf("期望子系统 layer_level=2，实测 %d", subObj.LayerLevel)
+	if resp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(sub.ID), 10), map[string]any{
+		"layer_level": -1,
+	}); resp.Code != http.StatusBadRequest {
+		t.Fatalf("layer_level=-1 应返回 400，实测 %d: %s", resp.Code, resp.Body.String())
 	}
 
-	grpResp := doJSON(http.MethodPost, "/api/arch/functional-groups", map[string]any{
-		"subsystem_id": subObj.ID, "code": "GRP_HTTP", "name": "HTTP组",
+	// 2. 通过 PUT /api/arch/profiles/:elementId 设置 Sub(L2)、ModB(L3)、ContractLib(L3)，ModA 默认继承子系统 L2
+	subProfResp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(sub.ID), 10), map[string]any{
+		"layer_level": 2,
 	})
-	if grpResp.Code != http.StatusCreated {
-		t.Fatalf("创建功能组失败: %d %s", grpResp.Code, grpResp.Body.String())
+	if subProfResp.Code != http.StatusOK {
+		t.Fatalf("设置子系统层级失败: %d %s", subProfResp.Code, subProfResp.Body.String())
 	}
-	var grpObj struct {
-		ID uint64 `json:"id"`
+	var profObj models.ArchProfile
+	_ = json.Unmarshal(subProfResp.Body.Bytes(), &profObj)
+	if profObj.LayerLevel != 2 {
+		t.Fatalf("期望子系统 layer_level=2，实测 %d", profObj.LayerLevel)
 	}
-	_ = json.Unmarshal(grpResp.Body.Bytes(), &grpObj)
 
-	modAResp := doJSON(http.MethodPost, "/api/arch/modules", map[string]any{
-		"group_id": grpObj.ID, "code": "MOD_HTTP_L2", "name": "L2继承模块",
+	modBProfResp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(modB.ID), 10), map[string]any{
+		"layer_level": 3,
 	})
-	if modAResp.Code != http.StatusCreated {
-		t.Fatalf("创建 ModA 失败: %d %s", modAResp.Code, modAResp.Body.String())
+	if modBProfResp.Code != http.StatusOK {
+		t.Fatalf("设置 ModB 层级失败: %d %s", modBProfResp.Code, modBProfResp.Body.String())
 	}
-	var modA, modB, libMod struct {
-		ID         uint64 `json:"id"`
-		LayerLevel int    `json:"layer_level"`
-	}
-	_ = json.Unmarshal(modAResp.Body.Bytes(), &modA)
 
-	modBResp := doJSON(http.MethodPost, "/api/arch/modules", map[string]any{
-		"group_id": grpObj.ID, "code": "MOD_HTTP_L3", "name": "L3高层模块", "layer_level": 3,
+	libProfResp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(libMod.ID), 10), map[string]any{
+		"module_kind": "CONTRACT_LIB",
+		"layer_level": 3,
 	})
-	if modBResp.Code != http.StatusCreated {
-		t.Fatalf("创建 ModB 失败: %d %s", modBResp.Code, modBResp.Body.String())
+	if libProfResp.Code != http.StatusOK {
+		t.Fatalf("设置 Lib 属性失败: %d %s", libProfResp.Code, libProfResp.Body.String())
 	}
-	_ = json.Unmarshal(modBResp.Body.Bytes(), &modB)
 
-	libResp := doJSON(http.MethodPost, "/api/arch/modules", map[string]any{
-		"group_id": grpObj.ID, "code": "LIB_HTTP_L3", "name": "L3契约库", "module_kind": "CONTRACT_LIB", "layer_level": 3,
-	})
-	if libResp.Code != http.StatusCreated {
-		t.Fatalf("创建 Lib 失败: %d %s", libResp.Code, libResp.Body.String())
-	}
-	_ = json.Unmarshal(libResp.Body.Bytes(), &libMod)
-
-	// PUT /api/arch/modules/:id 未传 layer_level 保留原值 3；显式传 0 则重置为 0
-	keepResp := doJSON(http.MethodPut, "/api/arch/modules/"+strconv.FormatUint(modB.ID, 10), map[string]any{
-		"group_id": grpObj.ID, "code": "MOD_HTTP_L3", "name": "L3高层模块-改名",
-	})
+	// PUT /api/arch/profiles/:elementId 未传 layer_level 保留原值 3；显式传 0 则重置为 0
+	keepResp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(modB.ID), 10), map[string]any{})
 	if keepResp.Code != http.StatusOK {
 		t.Fatalf("PUT retain 失败: %d %s", keepResp.Code, keepResp.Body.String())
 	}
-	_ = json.Unmarshal(keepResp.Body.Bytes(), &modB)
-	if modB.LayerLevel != 3 {
-		t.Fatalf("未传 layer_level 应保留 3，实测 %d", modB.LayerLevel)
+	var keptProf models.ArchProfile
+	_ = json.Unmarshal(keepResp.Body.Bytes(), &keptProf)
+	if keptProf.LayerLevel != 3 {
+		t.Fatalf("未传 layer_level 应保留 3，实测 %d", keptProf.LayerLevel)
 	}
 
 	// 3. ModB(L3) 提供服务 -> ModA(eff=2) 反向依赖 -> 409 ERR_LAYER_VIOLATION
-	svcBResp := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(modB.ID, 10)+"/services", map[string]any{
+	svcBResp := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(uint64(modB.ID), 10)+"/services", map[string]any{
 		"service_name": "http.v1.HighSvc",
 	})
 	if svcBResp.Code != http.StatusCreated {
@@ -120,7 +122,7 @@ func TestArchLayerGuardAndCycleHTTP409(t *testing.T) {
 	}
 	_ = json.Unmarshal(svcBResp.Body.Bytes(), &svcB)
 
-	depUpResp := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(modA.ID, 10)+"/dependencies", map[string]any{
+	depUpResp := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(uint64(modA.ID), 10)+"/dependencies", map[string]any{
 		"service_id": svcB.ID,
 	})
 	if depUpResp.Code != http.StatusConflict {
@@ -149,7 +151,7 @@ func TestArchLayerGuardAndCycleHTTP409(t *testing.T) {
 		t.Fatalf("解析 contractResp 失败: %v", err)
 	}
 
-	realizeResp := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(modA.ID, 10)+"/services", map[string]any{
+	realizeResp := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(uint64(modA.ID), 10)+"/services", map[string]any{
 		"contract_id": contractObj.ID,
 		"impl_key":    "bad_impl",
 	})
@@ -164,23 +166,27 @@ func TestArchLayerGuardAndCycleHTTP409(t *testing.T) {
 		t.Fatalf("期望 code=ERR_REALIZATION_LAYER_INVERSION，实测: %+v", errPayload)
 	}
 
-	// 5. 同层闭环检测：ModA 提供 SvcA，将 ModB 显式重置为 layer_level=0 (继承子系统L2)，先 ModA->ModB 还是先同层 A<->B
-	resetResp := doJSON(http.MethodPut, "/api/arch/modules/"+strconv.FormatUint(modB.ID, 10), map[string]any{
-		"group_id": grpObj.ID, "code": "MOD_HTTP_L3", "name": "重置为继承L2", "layer_level": 0,
+	// 5. 同层闭环检测：ModA 提供 SvcA，将 ModB 显式重置为 layer_level=0 (继承子系统L2)，先 ModA->ModB 后同层 ModB->ModA 触发闭环 409
+	resetResp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(modB.ID), 10), map[string]any{
+		"layer_level": 0,
 	})
 	if resetResp.Code != http.StatusOK {
 		t.Fatalf("PUT reset=0 失败: %d %s", resetResp.Code, resetResp.Body.String())
 	}
-	if err := json.Unmarshal(resetResp.Body.Bytes(), &modB); err != nil {
+	var resetProf models.ArchProfile
+	if err := json.Unmarshal(resetResp.Body.Bytes(), &resetProf); err != nil {
 		t.Fatalf("解析 resetResp 失败: %v", err)
 	}
-	if modB.LayerLevel != 0 {
-		t.Fatalf("显式传 0 应重置为 0，实测 %d", modB.LayerLevel)
+	if resetProf.LayerLevel != 0 {
+		t.Fatalf("显式传 0 应重置为 0，实测 %d", resetProf.LayerLevel)
 	}
 
-	svcAResp := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(modA.ID, 10)+"/services", map[string]any{
+	svcAResp := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(uint64(modA.ID), 10)+"/services", map[string]any{
 		"service_name": "http.v1.SvcA",
 	})
+	if svcAResp.Code != http.StatusCreated {
+		t.Fatalf("创建 SvcA 失败: %d %s", svcAResp.Code, svcAResp.Body.String())
+	}
 	var svcA struct {
 		ID uint64 `json:"id"`
 	}
@@ -188,12 +194,12 @@ func TestArchLayerGuardAndCycleHTTP409(t *testing.T) {
 		t.Fatalf("解析 svcAResp 失败: %v", err)
 	}
 
-	if okDep := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(modA.ID, 10)+"/dependencies", map[string]any{
+	if okDep := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(uint64(modA.ID), 10)+"/dependencies", map[string]any{
 		"service_id": svcB.ID,
 	}); okDep.Code != http.StatusCreated {
 		t.Fatalf("同层 ModA->ModB 应成功，实测 %d: %s", okDep.Code, okDep.Body.String())
 	}
-	cycDep := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(modB.ID, 10)+"/dependencies", map[string]any{
+	cycDep := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(uint64(modB.ID), 10)+"/dependencies", map[string]any{
 		"service_id": svcA.ID,
 	})
 	if cycDep.Code != http.StatusConflict {
@@ -222,7 +228,7 @@ func TestArchLayerGuardAndCycleHTTP409(t *testing.T) {
 	_ = json.Unmarshal(graphResp.Body.Bytes(), &graphDTO)
 	foundModA := false
 	for _, n := range graphDTO.Nodes {
-		if n.ID == "mod_"+strconv.FormatUint(modA.ID, 10) {
+		if n.ID == "mod_"+strconv.FormatUint(uint64(modA.ID), 10) {
 			foundModA = true
 			if n.Meta["effective_layer_level"] != float64(2) {
 				t.Fatalf("期望 ModA effective_layer_level=2，实测: %+v", n.Meta)

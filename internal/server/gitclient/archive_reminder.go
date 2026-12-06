@@ -70,9 +70,9 @@ func RunArchivedSchemaReminderCheck(
 		var modIDs []uint64
 		if len(item.UncoveredNames) > 0 {
 			_ = db.WithContext(ctx).Model(&models.ModuleService{}).
-				Where("service_name IN ? AND module_id IS NOT NULL", item.UncoveredNames).
-				Distinct("module_id").
-				Pluck("module_id", &modIDs).Error
+				Where("service_name IN ? AND module_element_id IS NOT NULL", item.UncoveredNames).
+				Distinct("module_element_id").
+				Pluck("module_element_id", &modIDs).Error
 		}
 		rcpts := notify.ResolveRecipientUserIDsForModules(db, modIDs, "", "", true)
 		if len(rcpts) == 0 {

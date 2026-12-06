@@ -107,20 +107,45 @@ type ClaimMultiInstanceResult struct {
 	AttributionJobID          *uint64                 `json:"attribution_job_id,omitempty"`
 }
 
-func canOperateModule(op Operator, mod *models.Module) bool {
+func canOperateModuleElement(db *gorm.DB, op Operator, moduleElemID uint) bool {
 	if op.IsAdmin {
 		return true
 	}
-	if op.UserID == 0 || mod == nil {
-		return false
+	return IsUserElementStakeholder(db, moduleElemID, op.UserID, true)
+}
+
+func queryBoundProcessIDsTx(tx *gorm.DB, moduleElemID uint) ([]uint64, error) {
+	var ids []uint64
+	if err := tx.Model(&models.ModuleProcessBinding{}).
+		Where("module_element_id = ?", moduleElemID).
+		Order("id ASC").
+		Pluck("arch_process_id", &ids).Error; err != nil {
+		return nil, err
 	}
-	if mod.OwnerID != nil && *mod.OwnerID == op.UserID {
-		return true
-	}
-	if mod.Subsystem != nil && mod.Subsystem.OwnerID != nil && *mod.Subsystem.OwnerID == op.UserID {
-		return true
+	return ids, nil
+}
+
+func containsUint64(slice []uint64, target uint64) bool {
+	for _, v := range slice {
+		if v == target {
+			return true
+		}
 	}
 	return false
+}
+
+func ensureAutoBindingTx(tx *gorm.DB, productID uint, moduleElemID uint, archProcessID uint64, operatorID uint) error {
+	row := models.ModuleProcessBinding{
+		ProductID:       productID,
+		ModuleElementID: moduleElemID,
+		ArchProcessID:   archProcessID,
+		BindingSource:   models.BindingSourceClaimAuto,
+		CreatedBy:       operatorID,
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
+		DoNothing: true,
+	}).Create(&row).Error
 }
 
 // queryAuthorityActiveArchProcessIDs 查询服务在权威 SHARED + CONFIRMED 环境的 ACTIVE 放置唯一 ArchProcessID 集合
@@ -205,8 +230,12 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 
 	var result ClaimResult
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		modCache := make(map[uint64]*models.Module)
-		modProcCache := make(map[uint64]*uint64)
+		type claimModInfo struct {
+			elem     *models.PlatformArchElement
+			prof     *models.ArchProfile
+			boundAPs []uint64
+		}
+		modCache := make(map[uint64]*claimModInfo)
 		svcList := make([]*models.ModuleService, 0, len(items))
 
 		// 1. 预加载并严格检验存在性与 RBAC（任意一项越权则整批 403 零写入）
@@ -220,32 +249,37 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 			}
 			svcList = append(svcList, &svc)
 
-			mod, ok := modCache[it.ModuleID]
-			if !ok {
-				var loaded models.Module
-				if err := tx.Preload("Subsystem").Clauses(clause.Locking{Strength: "UPDATE"}).First(&loaded, it.ModuleID).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
+			if _, ok := modCache[it.ModuleID]; !ok {
+				elem, prof, vErr := ResolveAndValidateModuleElement(tx, svc.ProductID, uint(it.ModuleID))
+				if vErr != nil {
+					if errors.Is(vErr, ErrElementNotFound) || errors.Is(vErr, ErrElementTypeInvalid) {
 						return ErrModuleNotFound
 					}
-					return err
+					return vErr
 				}
-				mod = &loaded
-				modCache[it.ModuleID] = mod
-				modProcCache[it.ModuleID] = mod.ArchProcessID
+				boundAPs, bErr := queryBoundProcessIDsTx(tx, elem.ID)
+				if bErr != nil {
+					return bErr
+				}
+				modCache[it.ModuleID] = &claimModInfo{
+					elem:     elem,
+					prof:     prof,
+					boundAPs: boundAPs,
+				}
 			}
-			if !canOperateModule(op, mod) {
+			if !canOperateModuleElement(tx, op, uint(it.ModuleID)) {
 				return ErrClaimForbidden
 			}
 		}
 
-		// 2. 逐项校验业务约束、I4 放置一致性并执行认领与 ArchProcessID 回填
+		// 2. 逐项校验业务约束、I4 放置一致性并执行认领与 ModuleProcessBinding 回填
 		now := time.Now().UTC()
 		svcNames := make([]string, 0, len(items))
 
 		for idx, it := range items {
 			svc := svcList[idx]
-			mod := modCache[it.ModuleID]
-			if mod.ModuleKind == models.ModuleKindContractLib {
+			mi := modCache[it.ModuleID]
+			if mi.prof != nil && mi.prof.ModuleKind == models.ModuleKindContractLib {
 				return ErrContractLibNoProvide
 			}
 			if svc.IsClaimed() {
@@ -256,44 +290,43 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 			if err != nil {
 				return err
 			}
+			var firstExpected *uint64
+			if len(mi.boundAPs) > 0 {
+				v := mi.boundAPs[0]
+				firstExpected = &v
+			}
 			if len(apIDs) != 1 {
 				return &ClaimPlacementMismatchError{
 					Code:                  "CLAIM_PLACEMENT_MISMATCH",
 					Message:               fmt.Sprintf("服务 [%s] 在权威环境存在 %d 个活跃物理进程，不满足单宿主认领条件", svc.ServiceName, len(apIDs)),
 					ServiceID:             svc.ID,
 					ServiceName:           svc.ServiceName,
-					ExpectedArchProcessID: modProcCache[mod.ID],
+					ExpectedArchProcessID: firstExpected,
 					ActualArchProcessIDs:  apIDs,
 				}
 			}
 			procP := apIDs[0]
-			expectedP := modProcCache[mod.ID]
-			if expectedP != nil && *expectedP != procP {
+			if len(mi.boundAPs) > 0 && !containsUint64(mi.boundAPs, procP) {
 				return &ClaimPlacementMismatchError{
 					Code:                  "CLAIM_PLACEMENT_MISMATCH",
-					Message:               fmt.Sprintf("服务 [%s] 位于进程 #%d，与目标模块 [%s] 绑定的进程 #%d 不一致", svc.ServiceName, procP, mod.Name, *expectedP),
+					Message:               fmt.Sprintf("服务 [%s] 位于进程 #%d，与目标模块 [%s] 绑定的进程 #%d 不一致", svc.ServiceName, procP, mi.elem.DisplayName(), *firstExpected),
 					ServiceID:             svc.ID,
 					ServiceName:           svc.ServiceName,
-					ExpectedArchProcessID: expectedP,
+					ExpectedArchProcessID: firstExpected,
 					ActualArchProcessIDs:  apIDs,
 				}
 			}
-			if expectedP == nil {
-				if err := tx.Model(&models.Module{}).Where("id = ?", mod.ID).Update("arch_process_id", procP).Error; err != nil {
+			if len(mi.boundAPs) == 0 {
+				if err := ensureAutoBindingTx(tx, svc.ProductID, mi.elem.ID, procP, op.UserID); err != nil {
 					return err
 				}
-				pCopy := procP
-				modProcCache[mod.ID] = &pCopy
-				mod.ArchProcessID = &pCopy
+				mi.boundAPs = append(mi.boundAPs, procP)
 			}
 
-			if mod.Subsystem != nil && mod.Subsystem.ProductID != svc.ProductID {
-				return ErrModuleNotFound
-			}
 			if err := tx.Model(&models.ModuleService{}).Where("id = ?", svc.ID).Updates(map[string]interface{}{
-				"module_id":  mod.ID,
-				"claimed_at": &now,
-				"claimed_by": op.UserID,
+				"module_element_id": mi.elem.ID,
+				"claimed_at":        &now,
+				"claimed_by":        op.UserID,
 			}).Error; err != nil {
 				return err
 			}
@@ -364,14 +397,14 @@ func SplitMultiImpl(ctx context.Context, db *gorm.DB, op Operator, in SplitMulti
 			return ErrClaimAlreadyClaimed
 		}
 
-		var definer models.Module
-		if err := tx.First(&definer, in.DefinerModuleID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+		_, defProf, vErr := ResolveAndValidateModuleElement(tx, src.ProductID, uint(in.DefinerModuleID))
+		if vErr != nil {
+			if errors.Is(vErr, ErrElementNotFound) || errors.Is(vErr, ErrElementTypeInvalid) {
 				return ErrModuleNotFound
 			}
-			return err
+			return vErr
 		}
-		if definer.ModuleKind != models.ModuleKindContractLib {
+		if defProf == nil || defProf.ModuleKind != models.ModuleKindContractLib {
 			return ErrDefinerNotContractLib
 		}
 
@@ -391,36 +424,45 @@ func SplitMultiImpl(ctx context.Context, db *gorm.DB, op Operator, in SplitMulti
 		}
 
 		// 校验每个目标 ArchProcess 与目标 Module 的存在性及 I4 一致性
-		targetMods := make(map[uint64]*models.Module, len(in.Implementations))
+		type splitModInfo struct {
+			elem     *models.PlatformArchElement
+			boundAPs []uint64
+		}
+		targetMods := make(map[uint64]*splitModInfo, len(in.Implementations))
 		for _, impl := range in.Implementations {
 			var ap models.ArchProcess
-			if err := tx.Select("id").First(&ap, impl.ArchProcessID).Error; err != nil {
+			if err := tx.Select("id").Where("id = ? AND product_id = ?", impl.ArchProcessID, src.ProductID).First(&ap).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrSplitInvalidInput
 				}
 				return err
 			}
-			var m models.Module
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&m, impl.ModuleID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
+			elem, prof, mErr := ResolveAndValidateModuleElement(tx, src.ProductID, uint(impl.ModuleID))
+			if mErr != nil {
+				if errors.Is(mErr, ErrElementNotFound) || errors.Is(mErr, ErrElementTypeInvalid) {
 					return ErrModuleNotFound
 				}
-				return err
+				return mErr
 			}
-			if m.ModuleKind == models.ModuleKindContractLib {
+			if prof != nil && prof.ModuleKind == models.ModuleKindContractLib {
 				return ErrContractLibNoProvide
 			}
-			if m.ArchProcessID != nil && *m.ArchProcessID != impl.ArchProcessID {
+			boundAPs, bErr := queryBoundProcessIDsTx(tx, elem.ID)
+			if bErr != nil {
+				return bErr
+			}
+			if len(boundAPs) > 0 && !containsUint64(boundAPs, impl.ArchProcessID) {
+				exp := boundAPs[0]
 				return &ClaimPlacementMismatchError{
 					Code:                  "CLAIM_PLACEMENT_MISMATCH",
-					Message:               fmt.Sprintf("模块 [%s] 已绑定进程 #%d，与拆分配对进程 #%d 不一致", m.Name, *m.ArchProcessID, impl.ArchProcessID),
+					Message:               fmt.Sprintf("模块 [%s] 已绑定进程 #%d，与拆分配对进程 #%d 不一致", elem.DisplayName(), exp, impl.ArchProcessID),
 					ServiceID:             src.ID,
 					ServiceName:           src.ServiceName,
-					ExpectedArchProcessID: m.ArchProcessID,
+					ExpectedArchProcessID: &exp,
 					ActualArchProcessIDs:  []uint64{impl.ArchProcessID},
 				}
 			}
-			targetMods[impl.ModuleID] = &m
+			targetMods[impl.ModuleID] = &splitModInfo{elem: elem, boundAPs: boundAPs}
 		}
 
 		// 新建或复用 ServiceContract
@@ -428,19 +470,19 @@ func SplitMultiImpl(ctx context.Context, db *gorm.DB, op Operator, in SplitMulti
 		findErr := tx.Where("product_id = ? AND service_name = ?", src.ProductID, src.ServiceName).First(&contract).Error
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			contract = models.ServiceContract{
-				ProductID:       src.ProductID,
-				ServiceName:     src.ServiceName,
-				DefinerModuleID: in.DefinerModuleID,
-				ProvideMode:     models.ContractProvideModeMultiImpl,
-				CreatedBy:       op.UserID,
-				UpdatedBy:       op.UserID,
+				ProductID:        src.ProductID,
+				ServiceName:      src.ServiceName,
+				DefinerElementID: uint(in.DefinerModuleID),
+				ProvideMode:      models.ContractProvideModeMultiImpl,
+				CreatedBy:        op.UserID,
+				UpdatedBy:        op.UserID,
 			}
 			if err := tx.Create(&contract).Error; err != nil {
 				return err
 			}
 		} else if findErr != nil {
 			return findErr
-		} else if contract.DefinerModuleID != in.DefinerModuleID {
+		} else if uint64(contract.DefinerElementID) != in.DefinerModuleID {
 			return ErrServiceNameOccupiedByContract
 		}
 
@@ -449,19 +491,19 @@ func SplitMultiImpl(ctx context.Context, db *gorm.DB, op Operator, in SplitMulti
 		implByAP := make(map[uint64]uint64, len(in.Implementations))
 
 		for _, item := range in.Implementations {
-			m := targetMods[item.ModuleID]
-			if m.ArchProcessID == nil {
-				if err := tx.Model(&models.Module{}).Where("id = ?", m.ID).Update("arch_process_id", item.ArchProcessID).Error; err != nil {
+			mi := targetMods[item.ModuleID]
+			if len(mi.boundAPs) == 0 {
+				if err := ensureAutoBindingTx(tx, src.ProductID, mi.elem.ID, item.ArchProcessID, op.UserID); err != nil {
 					return err
 				}
-				apCopy := item.ArchProcessID
-				m.ArchProcessID = &apCopy
+				mi.boundAPs = append(mi.boundAPs, item.ArchProcessID)
 			}
 
-			if err := AssertContractImplProcessDisjoint(tx, m.ID, &contract.ID, m.ArchProcessID); err != nil {
+			apCopy := item.ArchProcessID
+			if err := AssertContractImplProcessDisjoint(tx, uint64(mi.elem.ID), &contract.ID, &apCopy); err != nil {
 				return err
 			}
-			if err := ValidateContractRealizationGuard(tx, contract.ID, m.ID); err != nil {
+			if err := ValidateContractRealizationGuard(tx, contract.ID, mi.elem.ID); err != nil {
 				return err
 			}
 
@@ -471,7 +513,7 @@ func SplitMultiImpl(ctx context.Context, db *gorm.DB, op Operator, in SplitMulti
 			}
 			newImpl := models.ModuleService{
 				ProductID:            src.ProductID,
-				ModuleID:             models.Uint64Ptr(m.ID),
+				ModuleElementID:      models.UintPtr(mi.elem.ID),
 				ContractID:           &contract.ID,
 				ServiceName:          src.ServiceName,
 				ProtoServiceName:     src.ProtoServiceName,
@@ -555,7 +597,7 @@ func UnclaimService(ctx context.Context, db *gorm.DB, op Operator, serviceID uin
 	var res UnclaimResult
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var svc models.ModuleService
-		if err := tx.Preload("Module.Subsystem").Clauses(clause.Locking{Strength: "UPDATE"}).First(&svc, serviceID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&svc, serviceID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrModuleServiceNotFound
 			}
@@ -564,26 +606,29 @@ func UnclaimService(ctx context.Context, db *gorm.DB, op Operator, serviceID uin
 		if !svc.IsClaimed() {
 			return ErrUnclaimNotClaimed
 		}
-		if !canOperateModule(op, svc.Module) {
+		if !canOperateModuleElement(tx, op, *svc.ModuleElementID) {
 			return ErrClaimForbidden
 		}
 
 		// I6 依赖守卫：被 ModuleDependency.service_id 引用则返回 409 DEPENDENCY_REFERENCED
 		var refDeps []models.ModuleDependency
-		if err := tx.Preload("ConsumerModule").Where("service_id = ?", svc.ID).Order("id ASC").Find(&refDeps).Error; err != nil {
+		if err := tx.Where("service_id = ?", svc.ID).Order("id ASC").Find(&refDeps).Error; err != nil {
 			return err
 		}
 		if len(refDeps) > 0 {
+			snap, _ := LoadProductArchSnapshot(tx, svc.ProductID)
 			refs := make([]ReferencingModuleDTO, 0, len(refDeps))
 			for _, d := range refDeps {
 				ref := ReferencingModuleDTO{
-					ModuleID:    d.ConsumerModuleID,
+					ModuleID:    uint64(d.ConsumerElementID),
 					ServiceID:   svc.ID,
 					ServiceName: svc.ServiceName,
 				}
-				if d.ConsumerModule != nil {
-					ref.ModuleCode = d.ConsumerModule.Code
-					ref.ModuleName = d.ConsumerModule.Name
+				if snap != nil {
+					if summary := snap.ModuleSummary(d.ConsumerElementID); summary != nil {
+						ref.ModuleCode = summary.Code
+						ref.ModuleName = summary.Name
+					}
 				}
 				refs = append(refs, ref)
 			}
@@ -608,7 +653,7 @@ func UnclaimService(ctx context.Context, db *gorm.DB, op Operator, serviceID uin
 		}
 
 		var existingUnclaimed models.ModuleService
-		findErr := tx.Where("product_id = ? AND service_name = ? AND module_id IS NULL AND id <> ?", svc.ProductID, svc.ServiceName, svc.ID).First(&existingUnclaimed).Error
+		findErr := tx.Where("product_id = ? AND service_name = ? AND module_element_id IS NULL AND id <> ?", svc.ProductID, svc.ServiceName, svc.ID).First(&existingUnclaimed).Error
 		if findErr == nil {
 			if err := mergeServiceIntoUnclaimedTx(tx, &svc, &existingUnclaimed); err != nil {
 				return err
@@ -620,7 +665,7 @@ func UnclaimService(ctx context.Context, db *gorm.DB, op Operator, serviceID uin
 		}
 
 		if err := tx.Model(&models.ModuleService{}).Where("id = ?", svc.ID).Updates(map[string]interface{}{
-			"module_id":              nil,
+			"module_element_id":      nil,
 			"contract_id":            nil,
 			"impl_key":               "",
 			"is_custom_service_name": false,
@@ -721,19 +766,19 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 			if in.DefinerModuleID == 0 {
 				return ErrSplitInvalidInput
 			}
-			var definer models.Module
-			if err := tx.First(&definer, in.DefinerModuleID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
+			defElem, defProf, dErr := ResolveAndValidateModuleElement(tx, svcPID, uint(in.DefinerModuleID))
+			if dErr != nil {
+				if errors.Is(dErr, ErrElementNotFound) || errors.Is(dErr, ErrElementTypeInvalid) {
 					return ErrModuleNotFound
 				}
-				return err
+				return dErr
 			}
-			if definer.ModuleKind != models.ModuleKindContractLib {
+			if defProf == nil || defProf.ModuleKind != models.ModuleKindContractLib {
 				return ErrDefinerNotContractLib
 			}
 			var exclCount int64
 			if err := tx.Model(&models.ModuleService{}).
-				Where("product_id = ? AND service_name = ? AND contract_id IS NULL AND module_id IS NOT NULL AND id NOT IN ?", svcPID, protoName, sortedIDs).
+				Where("product_id = ? AND service_name = ? AND contract_id IS NULL AND module_element_id IS NOT NULL AND id NOT IN ?", svcPID, protoName, sortedIDs).
 				Count(&exclCount).Error; err != nil {
 				return err
 			}
@@ -741,12 +786,12 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 				return ErrServiceNameOccupiedByExclusive
 			}
 			contract = models.ServiceContract{
-				ProductID:       svcPID,
-				ServiceName:     protoName,
-				DefinerModuleID: definer.ID,
-				ProvideMode:     models.ContractProvideModeMultiImpl,
-				CreatedBy:       op.UserID,
-				UpdatedBy:       op.UserID,
+				ProductID:        svcPID,
+				ServiceName:      protoName,
+				DefinerElementID: defElem.ID,
+				ProvideMode:      models.ContractProvideModeMultiImpl,
+				CreatedBy:        op.UserID,
+				UpdatedBy:        op.UserID,
 			}
 			if err := tx.Create(&contract).Error; err != nil {
 				return err
@@ -754,40 +799,48 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 		} else if findErr != nil {
 			return findErr
 		} else if in.DefinerModuleID > 0 {
-			var definer models.Module
-			if err := tx.First(&definer, in.DefinerModuleID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
+			_, defProf, dErr := ResolveAndValidateModuleElement(tx, svcPID, uint(in.DefinerModuleID))
+			if dErr != nil {
+				if errors.Is(dErr, ErrElementNotFound) || errors.Is(dErr, ErrElementTypeInvalid) {
 					return ErrModuleNotFound
 				}
-				return err
+				return dErr
 			}
-			if definer.ModuleKind != models.ModuleKindContractLib {
+			if defProf == nil || defProf.ModuleKind != models.ModuleKindContractLib {
 				return ErrDefinerNotContractLib
 			}
-			if contract.DefinerModuleID != in.DefinerModuleID {
+			if uint64(contract.DefinerElementID) != in.DefinerModuleID {
 				return ErrServiceNameOccupiedByContract
 			}
 		}
 
-		// 按模块 ID 升序锁定目标模块
+		// 按模块 ID 升序校验目标模块
 		modIDs := make([]uint64, 0, len(cleanItems))
 		for _, it := range cleanItems {
 			modIDs = append(modIDs, it.ModuleID)
 		}
 		sort.Slice(modIDs, func(i, j int) bool { return modIDs[i] < modIDs[j] })
-		modMap := make(map[uint64]*models.Module, len(modIDs))
+		type multiModInfo struct {
+			elem     *models.PlatformArchElement
+			boundAPs []uint64
+		}
+		modMap := make(map[uint64]*multiModInfo, len(modIDs))
 		for _, mid := range modIDs {
-			var mod models.Module
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&mod, mid).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
+			elem, prof, mErr := ResolveAndValidateModuleElement(tx, svcPID, uint(mid))
+			if mErr != nil {
+				if errors.Is(mErr, ErrElementNotFound) || errors.Is(mErr, ErrElementTypeInvalid) {
 					return ErrModuleNotFound
 				}
-				return err
+				return mErr
 			}
-			if mod.ModuleKind == models.ModuleKindContractLib {
+			if prof != nil && prof.ModuleKind == models.ModuleKindContractLib {
 				return ErrContractLibNoProvide
 			}
-			modMap[mid] = &mod
+			boundAPs, bErr := queryBoundProcessIDsTx(tx, elem.ID)
+			if bErr != nil {
+				return bErr
+			}
+			modMap[mid] = &multiModInfo{elem: elem, boundAPs: boundAPs}
 		}
 
 		now := time.Now().UTC()
@@ -797,12 +850,12 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 
 		for _, it := range cleanItems {
 			svc := svcMap[it.ServiceID]
-			mod := modMap[it.ModuleID]
+			mi := modMap[it.ModuleID]
 
 			if svc.ContractID != nil {
 				return ErrClaimAlreadyClaimed
 			}
-			if svc.ModuleID != nil && *svc.ModuleID != mod.ID {
+			if svc.ModuleElementID != nil && *svc.ModuleElementID != mi.elem.ID {
 				return ErrClaimAlreadyClaimed
 			}
 
@@ -810,34 +863,38 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 			if err != nil {
 				return err
 			}
+			var firstExpected *uint64
+			if len(mi.boundAPs) > 0 {
+				v := mi.boundAPs[0]
+				firstExpected = &v
+			}
 			if len(apIDs) > 1 {
 				return &ClaimPlacementMismatchError{
 					Code:                  "CLAIM_PLACEMENT_MISMATCH",
 					Message:               fmt.Sprintf("服务 [%s] 在权威环境存在 %d 个活跃物理进程，不满足单实例归并条件", svc.ServiceName, len(apIDs)),
 					ServiceID:             svc.ID,
 					ServiceName:           svc.ServiceName,
-					ExpectedArchProcessID: mod.ArchProcessID,
+					ExpectedArchProcessID: firstExpected,
 					ActualArchProcessIDs:  apIDs,
 				}
 			}
 			if len(apIDs) == 1 {
 				procP := apIDs[0]
-				if mod.ArchProcessID != nil && *mod.ArchProcessID != procP {
+				if len(mi.boundAPs) > 0 && !containsUint64(mi.boundAPs, procP) {
 					return &ClaimPlacementMismatchError{
 						Code:                  "CLAIM_PLACEMENT_MISMATCH",
-						Message:               fmt.Sprintf("服务 [%s] 位于进程 #%d，与目标模块 [%s] 绑定的进程 #%d 不一致", svc.ServiceName, procP, mod.Name, *mod.ArchProcessID),
+						Message:               fmt.Sprintf("服务 [%s] 位于进程 #%d，与目标模块 [%s] 绑定的进程 #%d 不一致", svc.ServiceName, procP, mi.elem.DisplayName(), *firstExpected),
 						ServiceID:             svc.ID,
 						ServiceName:           svc.ServiceName,
-						ExpectedArchProcessID: mod.ArchProcessID,
+						ExpectedArchProcessID: firstExpected,
 						ActualArchProcessIDs:  apIDs,
 					}
 				}
-				if mod.ArchProcessID == nil {
-					if err := tx.Model(&models.Module{}).Where("id = ?", mod.ID).Update("arch_process_id", procP).Error; err != nil {
+				if len(mi.boundAPs) == 0 {
+					if err := ensureAutoBindingTx(tx, svcPID, mi.elem.ID, procP, op.UserID); err != nil {
 						return err
 					}
-					pCopy := procP
-					mod.ArchProcessID = &pCopy
+					mi.boundAPs = append(mi.boundAPs, procP)
 				}
 			}
 
@@ -853,7 +910,7 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 
 			var dupModCount int64
 			if err := tx.Model(&models.ModuleService{}).
-				Where("contract_id = ? AND module_id = ? AND id <> ?", contract.ID, mod.ID, svc.ID).
+				Where("contract_id = ? AND module_element_id = ? AND id <> ?", contract.ID, mi.elem.ID, svc.ID).
 				Count(&dupModCount).Error; err != nil {
 				return err
 			}
@@ -863,13 +920,13 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 
 			isCustom := strings.TrimSpace(svc.ServiceName) != protoName
 			if !isCustom {
-				if err := AssertContractImplProcessDisjoint(tx, mod.ID, &contract.ID, mod.ArchProcessID); err != nil {
+				if err := AssertContractImplProcessDisjoint(tx, uint64(mi.elem.ID), &contract.ID, nil); err != nil {
 					return err
 				}
 			}
 
 			updates := map[string]interface{}{
-				"module_id":              mod.ID,
+				"module_element_id":      mi.elem.ID,
 				"contract_id":            contract.ID,
 				"impl_key":               it.ImplKey,
 				"is_custom_service_name": isCustom,
@@ -883,7 +940,7 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 				return err
 			}
 
-			if err := ValidateContractRealizationGuard(tx, contract.ID, mod.ID); err != nil {
+			if err := ValidateContractRealizationGuard(tx, contract.ID, mi.elem.ID); err != nil {
 				return err
 			}
 
@@ -895,7 +952,7 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 				for _, dep := range directDeps {
 					var existingDispatchCount int64
 					if err := tx.Model(&models.ModuleDependency{}).
-						Where("consumer_module_id = ? AND contract_id = ?", dep.ConsumerModuleID, contract.ID).
+						Where("consumer_element_id = ? AND contract_id = ?", dep.ConsumerElementID, contract.ID).
 						Count(&existingDispatchCount).Error; err != nil {
 						return err
 					}
@@ -915,7 +972,7 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 				}
 			}
 
-			svc.ModuleID = models.Uint64Ptr(mod.ID)
+			svc.ModuleElementID = models.UintPtr(mi.elem.ID)
 			svc.ContractID = &contract.ID
 			svc.ImplKey = it.ImplKey
 			svc.IsCustomServiceName = isCustom
@@ -925,7 +982,7 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 			svcNames = append(svcNames, svc.ServiceName)
 		}
 
-		if err := ValidateAllTopologyLayerAndCycleConstraints(tx); err != nil {
+		if err := ValidateAllTopologyLayerAndCycleConstraintsForProduct(tx, contract.ProductID); err != nil {
 			return err
 		}
 

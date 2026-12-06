@@ -183,10 +183,10 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	_ = json.Unmarshal(wRotate.Body.Bytes(), &rot)
 	ciToken := rot.CIToken
 
-	// 2. 初始化标准架构进程与功能模块
-	subsys := models.Subsystem{Code: "SUB_ORDER_1", Name: "Order Subsys"}
+	// 2. 初始化标准架构进程与功能模块 (ADR-36: PlatformArchElement + ModuleProcessBinding)
+	subsys := models.PlatformArchElement{Identifier: "SUB_ORDER_1", NameCn: "Order Subsys", NameEn: "SUB_ORDER_1", Type: models.ArchElemTypeSubsystem}
 	db.Create(&subsys)
-	fg := models.FunctionalGroup{SubsystemID: subsys.ID, Code: "FG_ORDER_1", Name: "Order FG"}
+	fg := models.PlatformArchElement{Identifier: "FG_ORDER_1", NameCn: "Order FG", NameEn: "FG_ORDER_1", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	db.Create(&fg)
 
 	grp := models.ArchProcessGroup{Code: "GRP_ORDER_1", Name: "Order Group"}
@@ -199,32 +199,38 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	}
 	db.Create(&archProc)
 
-	mod := models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       fg.ID,
-		Code:          "MOD_ORDER_CORE",
-		Name:          "订单核心模块",
-		ArchProcessID: &archProc.ID,
+	mod := models.PlatformArchElement{
+		Identifier: "MOD_ORDER_CORE",
+		NameCn:     "订单核心模块",
+		NameEn:     "MOD_ORDER_CORE",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fg.ID,
 	}
 	db.Create(&mod)
+	db.Create(&models.ModuleProcessBinding{
+		ModuleElementID: mod.ID,
+		ArchProcessID:   archProc.ID,
+		BindingSource:   models.BindingSourceManual,
+	})
 
 	// 仅声明依赖了 com.demo.PaymentService
-	targetMod := models.Module{
-		SubsystemID: subsys.ID,
-		GroupID:     fg.ID,
-		Code:        "MOD_PAYMENT",
-		Name:        "支付模块",
+	targetMod := models.PlatformArchElement{
+		Identifier: "MOD_PAYMENT",
+		NameCn:     "支付模块",
+		NameEn:     "MOD_PAYMENT",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fg.ID,
 	}
 	db.Create(&targetMod)
 	paySvc := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(targetMod.ID),
-		ServiceName: "com.demo.PaymentService",
+		ModuleElementID: models.UintPtr(targetMod.ID),
+		ServiceName:     "com.demo.PaymentService",
 	}
 	db.Create(&paySvc)
 	dep := models.ModuleDependency{
-		ConsumerModuleID: mod.ID,
-		ServiceID:        &paySvc.ID,
-		ProviderModuleID: &targetMod.ID,
+		ConsumerElementID: mod.ID,
+		ServiceID:         &paySvc.ID,
+		ProviderElementID: models.UintPtr(targetMod.ID),
 	}
 	db.Create(&dep)
 
@@ -667,10 +673,10 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	_ = json.Unmarshal(wRotate.Body.Bytes(), &rot)
 	ciToken := rot.CIToken
 
-	// 2. 初始化标准架构进程与模块
-	subsys := models.Subsystem{Code: "SUB_SC10", Name: "SC10 Subsys"}
+	// 2. 初始化标准架构进程与模块 (ADR-36: PlatformArchElement + ModuleProcessBinding)
+	subsys := models.PlatformArchElement{Identifier: "SUB_SC10", NameCn: "SC10 Subsys", NameEn: "SUB_SC10", Type: models.ArchElemTypeSubsystem}
 	db.Create(&subsys)
-	fg := models.FunctionalGroup{SubsystemID: subsys.ID, Code: "FG_SC10", Name: "SC10 FG"}
+	fg := models.PlatformArchElement{Identifier: "FG_SC10", NameCn: "SC10 FG", NameEn: "FG_SC10", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	db.Create(&fg)
 
 	grp := models.ArchProcessGroup{Code: "GRP_SC10", Name: "SC10 Group"}
@@ -683,32 +689,38 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	}
 	db.Create(&archProc)
 
-	mod := models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       fg.ID,
-		Code:          "MOD_SC10_ORDER",
-		Name:          "SC10 订单模块",
-		ArchProcessID: &archProc.ID,
+	mod := models.PlatformArchElement{
+		Identifier: "MOD_SC10_ORDER",
+		NameCn:     "SC10 订单模块",
+		NameEn:     "MOD_SC10_ORDER",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fg.ID,
 	}
 	db.Create(&mod)
+	db.Create(&models.ModuleProcessBinding{
+		ModuleElementID: mod.ID,
+		ArchProcessID:   archProc.ID,
+		BindingSource:   models.BindingSourceManual,
+	})
 
 	// 声明依赖下游服务 com.demo.InventoryService
-	invMod := models.Module{
-		SubsystemID: subsys.ID,
-		GroupID:     fg.ID,
-		Code:        "MOD_SC10_INV",
-		Name:        "库存模块",
+	invMod := models.PlatformArchElement{
+		Identifier: "MOD_SC10_INV",
+		NameCn:     "库存模块",
+		NameEn:     "MOD_SC10_INV",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fg.ID,
 	}
 	db.Create(&invMod)
 	invSvc := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(invMod.ID),
-		ServiceName: "com.demo.InventoryService",
+		ModuleElementID: models.UintPtr(invMod.ID),
+		ServiceName:     "com.demo.InventoryService",
 	}
 	db.Create(&invSvc)
 	db.Create(&models.ModuleDependency{
-		ConsumerModuleID: mod.ID,
-		ServiceID:        &invSvc.ID,
-		ProviderModuleID: &invMod.ID,
+		ConsumerElementID: mod.ID,
+		ServiceID:         &invSvc.ID,
+		ProviderElementID: models.UintPtr(invMod.ID),
 	})
 
 	// 3. 创建黄金套件 (不传 golden_suite_id 时自动选取该 ArchProcess 最新的 ACTIVE 套件)

@@ -95,10 +95,30 @@ func main() {
 	}
 	ownerID := adminUser.ID
 
+	// 0. 准备基准压测产品节点 (architecture_elements)
+	var benchProduct models.PlatformArchElement
+	if err := db.Where("type = ? AND identifier = ?", models.ArchElemTypeProduct, "PERF_BENCH_PRODUCT").First(&benchProduct).Error; err != nil {
+		benchProduct = models.PlatformArchElement{
+			Type:        models.ArchElemTypeProduct,
+			Identifier:  "PERF_BENCH_PRODUCT",
+			NameCn:      "SC-11 压测基准产品",
+			NameEn:      "PERF_BENCH_PRODUCT",
+			OwnerID:     &ownerID,
+			Description: "SC-11 大规模拓扑基准产品域",
+		}
+		if err := db.Create(&benchProduct).Error; err != nil {
+			log.Fatalf("创建压测产品失败: %v", err)
+		}
+	}
+	productID := benchProduct.ID
+	// 清理该压测产品下已有架构子节点以便重入
+	_ = db.Where("parent_id = ? OR identifier LIKE ? OR identifier LIKE ? OR identifier LIKE ?", productID, "SUB_%", "GRP_%", "MOD_%").Delete(&models.PlatformArchElement{}).Error
+
 	// 1. 创建物理进程组与标准进程蓝图（便于物理视图同样可测）
 	pgrps := make([]models.ArchProcessGroup, 0, 5)
 	for i := 1; i <= 5; i++ {
 		pgrps = append(pgrps, models.ArchProcessGroup{
+			ProductID:   productID,
 			Code:        fmt.Sprintf("PGRP_%02d", i),
 			Name:        fmt.Sprintf("核心集群进程域-%02d", i),
 			SortOrder:   i,
@@ -115,6 +135,7 @@ func main() {
 	for s := 1; s <= *subsystemsCount; s++ {
 		pgrp := pgrps[(s-1)%len(pgrps)]
 		procs = append(procs, models.ArchProcess{
+			ProductID:               productID,
 			GroupID:                 pgrp.ID,
 			Code:                    fmt.Sprintf("sut-sub-%02d", s),
 			Name:                    fmt.Sprintf("标准服务进程-%02d", s),
@@ -131,87 +152,124 @@ func main() {
 	}
 
 	// 2. 创建子系统（公共底座 sub_1 设为 L1，业务子系统设为 L2，遵循 L2 >= L1 单向依赖层级规范）
-	subsystems := make([]models.Subsystem, 0, *subsystemsCount)
+	subsystems := make([]models.PlatformArchElement, 0, *subsystemsCount)
 	for s := 1; s <= *subsystemsCount; s++ {
 		name := fmt.Sprintf("核心业务子系统-%02d", s)
-		layerLevel := 2
 		if s == 1 {
 			name = "公共底座子系统-01"
-			layerLevel = 1
 		}
 		uid := ownerID
-		subsystems = append(subsystems, models.Subsystem{
-			Code:        fmt.Sprintf("SUB_%02d", s),
-			Name:        name,
-			LayerLevel:  layerLevel,
+		pid := productID
+		subsystems = append(subsystems, models.PlatformArchElement{
+			Type:        models.ArchElemTypeSubsystem,
+			Identifier:  fmt.Sprintf("SUB_%02d", s),
+			NameCn:      name,
+			NameEn:      fmt.Sprintf("SUB_%02d", s),
+			ParentID:    &pid,
 			OwnerID:     &uid,
 			Description: "SC-11 大规模拓扑测试子系统",
-			CreatedBy:   ownerID,
-			UpdatedBy:   ownerID,
 		})
 	}
 	if err := db.CreateInBatches(&subsystems, 100).Error; err != nil {
 		log.Fatalf("写入子系统失败: %v", err)
 	}
+	subProfiles := make([]models.ArchProfile, 0, len(subsystems))
+	for idx, sub := range subsystems {
+		layer := 2
+		if idx == 0 {
+			layer = 1
+		}
+		subProfiles = append(subProfiles, models.ArchProfile{
+			ProductID:        productID,
+			ArchElementID:    sub.ID,
+			ElementType:      models.ArchElemTypeSubsystem,
+			LayerLevel:       layer,
+			ModuleKind:       models.ModuleKindBusiness,
+			Status:           models.ArchProfileStatusActive,
+			CachedIdentifier: sub.Identifier,
+			CachedName:       sub.DisplayName(),
+			CachedParentID:   sub.ParentID,
+			CreatedBy:        ownerID,
+			UpdatedBy:        ownerID,
+		})
+	}
+	if err := db.CreateInBatches(&subProfiles, 100).Error; err != nil {
+		log.Fatalf("写入子系统 Profile 失败: %v", err)
+	}
 
 	// 3. 创建功能组
 	totalGroups := (*subsystemsCount) * (*groupsPerSub)
-	groups := make([]models.FunctionalGroup, 0, totalGroups)
-	grpSeq := 0
+	groups := make([]models.PlatformArchElement, 0, totalGroups)
+	groupSubIDs := make([]uint, 0, totalGroups)
 	for sIdx, sub := range subsystems {
 		for g := 1; g <= *groupsPerSub; g++ {
-			grpSeq++
-			groups = append(groups, models.FunctionalGroup{
-				SubsystemID: sub.ID,
-				Code:        fmt.Sprintf("GRP_%02d_%02d", sIdx+1, g),
-				Name:        fmt.Sprintf("功能组-%02d-%02d", sIdx+1, g),
-				Level:       1,
-				Path:        fmt.Sprintf("/%d/", grpSeq),
-				SortOrder:   g,
-				CreatedBy:   ownerID,
-				UpdatedBy:   ownerID,
+			sid := sub.ID
+			groups = append(groups, models.PlatformArchElement{
+				Type:       models.ArchElemTypeGroup,
+				Identifier: fmt.Sprintf("GRP_%02d_%02d", sIdx+1, g),
+				NameCn:     fmt.Sprintf("功能组-%02d-%02d", sIdx+1, g),
+				NameEn:     fmt.Sprintf("GRP_%02d_%02d", sIdx+1, g),
+				ParentID:   &sid,
 			})
+			groupSubIDs = append(groupSubIDs, sub.ID)
 		}
 	}
 	if err := db.CreateInBatches(&groups, 200).Error; err != nil {
 		log.Fatalf("写入功能组失败: %v", err)
 	}
 
-	// 4. 创建功能模块与模块服务
+	// 4. 创建功能模块、模块绑定与模块服务
 	totalModules := totalGroups * (*modulesPerGrp)
-	modulesList := make([]models.Module, 0, totalModules)
+	modulesList := make([]models.PlatformArchElement, 0, totalModules)
+	modSubIDs := make([]uint, 0, totalModules)
+	modProcIDs := make([]uint64, 0, totalModules)
 	modSeq := 0
 	for gIdx, grp := range groups {
 		subIdx := gIdx / (*groupsPerSub)
 		procID := procs[subIdx%len(procs)].ID
 		uid := ownerID
+		gid := grp.ID
 		for m := 1; m <= *modulesPerGrp; m++ {
 			modSeq++
-			pID := procID
-			modulesList = append(modulesList, models.Module{
-				SubsystemID:   grp.SubsystemID,
-				GroupID:       grp.ID,
-				ArchProcessID: &pID,
-				Code:          fmt.Sprintf("MOD_%04d", modSeq),
-				Name:          fmt.Sprintf("微服务模块-%04d", modSeq),
-				OwnerID:       &uid,
-				Description:   "SC-11 种子模块",
-				CreatedBy:     ownerID,
-				UpdatedBy:     ownerID,
+			modulesList = append(modulesList, models.PlatformArchElement{
+				Type:        models.ArchElemTypeModule,
+				Identifier:  fmt.Sprintf("MOD_%04d", modSeq),
+				NameCn:      fmt.Sprintf("微服务模块-%04d", modSeq),
+				NameEn:      fmt.Sprintf("MOD_%04d", modSeq),
+				ParentID:    &gid,
+				OwnerID:     &uid,
+				Description: "SC-11 种子模块",
 			})
+			modSubIDs = append(modSubIDs, groupSubIDs[gIdx])
+			modProcIDs = append(modProcIDs, procID)
 		}
 	}
 	if err := db.CreateInBatches(&modulesList, 500).Error; err != nil {
 		log.Fatalf("写入功能模块失败: %v", err)
 	}
 
+	bindingsList := make([]models.ModuleProcessBinding, 0, totalModules)
+	for idx, mod := range modulesList {
+		bindingsList = append(bindingsList, models.ModuleProcessBinding{
+			ProductID:       productID,
+			ModuleElementID: mod.ID,
+			ArchProcessID:   modProcIDs[idx],
+			BindingSource:   models.BindingSourceManual,
+			CreatedBy:       ownerID,
+		})
+	}
+	if err := db.CreateInBatches(&bindingsList, 500).Error; err != nil {
+		log.Fatalf("写入模块-进程绑定失败: %v", err)
+	}
+
 	servicesList := make([]models.ModuleService, 0, totalModules)
 	for idx, mod := range modulesList {
 		servicesList = append(servicesList, models.ModuleService{
-			ModuleID:        models.Uint64Ptr(mod.ID),
+			ProductID:       productID,
+			ModuleElementID: models.UintPtr(mod.ID),
 			ServiceName:     fmt.Sprintf("svc.v1.Mod%04dService", idx+1),
 			DiffIgnorePaths: datatypes.JSON([]byte("[]")),
-			Description:     fmt.Sprintf("模块 %s 标准对外服务", mod.Code),
+			Description:     fmt.Sprintf("模块 %s 标准对外服务", mod.Identifier),
 			CreatedBy:       ownerID,
 		})
 	}
@@ -244,12 +302,13 @@ func main() {
 			svcID := baseSvc.ID
 			provID := baseMod.ID
 			deps = append(deps, models.ModuleDependency{
-				ConsumerModuleID: callerMod.ID,
-				IsExternal:       false,
-				ServiceID:        &svcID,
-				ProviderModuleID: &provID,
-				Description:      "调用公共底座子系统核心服务",
-				CreatedBy:        ownerID,
+				ProductID:         productID,
+				ConsumerElementID: callerMod.ID,
+				IsExternal:        false,
+				ServiceID:         &svcID,
+				ProviderElementID: &provID,
+				Description:       "调用公共底座子系统核心服务",
+				CreatedBy:         ownerID,
 			})
 		}
 	}
@@ -266,12 +325,13 @@ func main() {
 	for i, ext := range extSystems {
 		if i < len(modulesList) {
 			deps = append(deps, models.ModuleDependency{
-				ConsumerModuleID: modulesList[i].ID,
-				IsExternal:       true,
-				ExternalSystem:   ext.sys,
-				ExternalService:  ext.svc,
-				Description:      "外部系统依赖",
-				CreatedBy:        ownerID,
+				ProductID:         productID,
+				ConsumerElementID: modulesList[i].ID,
+				IsExternal:        true,
+				ExternalSystem:    ext.sys,
+				ExternalService:   ext.svc,
+				Description:       "外部系统依赖",
+				CreatedBy:         ownerID,
 			})
 		}
 	}
@@ -302,12 +362,13 @@ func main() {
 			svcID := dstSvc.ID
 			provID := dstMod.ID
 			deps = append(deps, models.ModuleDependency{
-				ConsumerModuleID: srcMod.ID,
-				IsExternal:       false,
-				ServiceID:        &svcID,
-				ProviderModuleID: &provID,
-				Description:      "模块间契约调用",
-				CreatedBy:        ownerID,
+				ProductID:         productID,
+				ConsumerElementID: srcMod.ID,
+				IsExternal:        false,
+				ServiceID:         &svcID,
+				ProviderElementID: &provID,
+				Description:       "模块间契约调用",
+				CreatedBy:         ownerID,
 			})
 		}
 		stride++
@@ -321,6 +382,7 @@ func main() {
 	if *withViolationSession && len(modulesList) > modsPerSub+2 {
 		now := time.Now()
 		session := models.RecordingSession{
+			ProductID:             productID,
 			SessionNo:             fmt.Sprintf("REC-SC11-%d", now.Unix()),
 			Name:                  "SC-11 大规模架构一致性验证批次",
 			Scope:                 "SHARED",
@@ -345,12 +407,13 @@ func main() {
 		srcMod := modulesList[0]
 		violTargetMod := modulesList[modsPerSub+1]
 		violTargetSvc := servicesList[modsPerSub+1]
-		srcModID := srcMod.ID
-		dstModID := violTargetMod.ID
-		subID := srcMod.SubsystemID
+		srcModID := uint64(srcMod.ID)
+		dstModID := uint64(violTargetMod.ID)
+		subID := uint64(modSubIDs[0])
 		lat := int64(1250)
 
 		tr := models.RpcRecord{
+			ProductID:          productID,
 			CreatedAt:          now,
 			SessionID:          session.ID,
 			SeqNo:              1,
@@ -386,7 +449,7 @@ func main() {
 	}
 
 	totalNodes := len(subsystems) + len(groups) + len(modulesList) + len(extSystems) + 1
-	graphDTO, err := topology.BuildTopologyGraph(db, "LOGICAL", 0)
+	graphDTO, err := topology.BuildTopologyGraphForProduct(db, productID, "LOGICAL", 0)
 	rawBytes := 0
 	gzipBytes := 0
 	if err == nil {

@@ -19,8 +19,9 @@ var DB *gorm.DB
 // 供 cmd/resetdb 与 scripts/seed-large-topology 等清表工具共用，作为单一真实源。
 func BusinessTableNames() []string {
 	return []string{
-		MigBackup{}.TableName(),
 		ProductCIToken{}.TableName(),
+		ModuleProcessBinding{}.TableName(),
+		ArchProfile{}.TableName(),
 		AttributionJob{}.TableName(),
 		DependencyDecision{}.TableName(),
 		ProcessDependency{}.TableName(),
@@ -56,9 +57,6 @@ func BusinessTableNames() []string {
 		ModuleDependency{}.TableName(),
 		ModuleService{}.TableName(),
 		ServiceContract{}.TableName(),
-		Module{}.TableName(),
-		FunctionalGroup{}.TableName(),
-		Subsystem{}.TableName(),
 		ArchProcess{}.TableName(),
 		ArchProcessGroup{}.TableName(),
 		ProtoOperation{}.TableName(),
@@ -67,15 +65,14 @@ func BusinessTableNames() []string {
 	}
 }
 
-// OwnModels 返回 code-contract 自有业务模型（严禁在生产启动时迁移 Department/User/Repository/SysAuditLog 等共享表）。
+// OwnModels 返回 code-contract 自有业务模型（严禁在生产启动时迁移 Department/User/Repository/SysAuditLog/PlatformArchElement 等共享表）。
 func OwnModels() []interface{} {
 	return []interface{}{
 		&ModuleSetting{},
-		&Subsystem{},
-		&FunctionalGroup{},
+		&ArchProfile{},
 		&ArchProcessGroup{},
 		&ArchProcess{},
-		&Module{},
+		&ModuleProcessBinding{},
 		&ServiceContract{},
 		&ModuleService{},
 		&ModuleDependency{},
@@ -113,7 +110,6 @@ func OwnModels() []interface{} {
 		&ProcessDependency{},
 		&DependencyDecision{},
 		&AttributionJob{},
-		&MigBackup{},
 		&ProductCIToken{},
 	}
 }
@@ -148,7 +144,12 @@ func SetupWithDB(db *gorm.DB) error {
 func setupWithDB(db *gorm.DB, migrateShared bool) error {
 	DB = db
 
-	// 0. ADR-26 (r4): AutoMigrate 收口 platform_repo_id NOT NULL 前先归并存量手工仓并归档孤儿记录
+	// 0. ADR-36 §8.1: 幂等清理已废止的 4 张历史旧表（逻辑架构已归口 code-bench architecture_elements）
+	if err := DB.Exec(`DROP TABLE IF EXISTS contract_modules, contract_functional_groups, contract_subsystems, contract_mig_backups CASCADE;`).Error; err != nil {
+		return fmt.Errorf("清理已废止历史表失败: %w", err)
+	}
+
+	// 0.1 ADR-26 (r4): AutoMigrate 收口 platform_repo_id NOT NULL 前先归并存量手工仓并归档孤儿记录
 	if err := PreMigrateADR26R4Orphans(DB); err != nil {
 		return fmt.Errorf("预迁移存量 Git 仓库失败: %w", err)
 	}
@@ -217,15 +218,6 @@ BEGIN
     ALTER TABLE contract_proto_schemas DROP CONSTRAINT IF EXISTS chk_contract_proto_source_type;
     ALTER TABLE contract_proto_schemas ADD CONSTRAINT chk_contract_proto_source_type CHECK (source_type IN ('UPLOAD_PB', 'ONLINE_COMPILE', 'GIT_SYNC', 'GIT_MR_AUTO', 'GIT_PIPELINE'));
 
-    -- contract_subsystems / contract_modules 架构分层约束 (M22 ADR-18)
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_subsystems_layer') THEN
-        ALTER TABLE contract_subsystems ADD CONSTRAINT chk_contract_subsystems_layer CHECK (layer_level >= 0 AND layer_level <= 99);
-    END IF;
-
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_modules_layer') THEN
-        ALTER TABLE contract_modules ADD CONSTRAINT chk_contract_modules_layer CHECK (layer_level >= 0 AND layer_level <= 99);
-    END IF;
-
     -- contract_golden_suites 状态检查约束 (F-25, ADR-14)
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_golden_suite_status') THEN
         ALTER TABLE contract_golden_suites ADD CONSTRAINT chk_contract_golden_suite_status CHECK (status IN ('ACTIVE', 'ARCHIVED'));
@@ -259,21 +251,12 @@ END $$;`
 	contractConstraintSQL := `
 DO $$
 BEGIN
-    -- 1. contract_modules 类型与进程绑定检查约束 (ADR-16 §3.1)
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_modules_kind') THEN
-        ALTER TABLE contract_modules ADD CONSTRAINT chk_contract_modules_kind CHECK (module_kind IN ('BUSINESS', 'CONTRACT_LIB'));
-    END IF;
-
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_modules_lib_no_proc') THEN
-        ALTER TABLE contract_modules ADD CONSTRAINT chk_contract_modules_lib_no_proc CHECK (module_kind = 'BUSINESS' OR arch_process_id IS NULL);
-    END IF;
-
-    -- 2. contract_service_contracts 提供模式检查约束 (ADR-16 §3.2)
+    -- 1. contract_service_contracts 提供模式检查约束 (ADR-16 §3.2)
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_svc_contract_mode') THEN
         ALTER TABLE contract_service_contracts ADD CONSTRAINT chk_contract_svc_contract_mode CHECK (provide_mode IN ('MULTI_IMPL'));
     END IF;
 
-    -- 3. contract_module_services 契约实现与自定义运行期服务名约束 (ADR-16 v2.0)
+    -- 2. contract_module_services 契约实现与自定义运行期服务名约束 (ADR-16 v2.0)
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_mod_svc_contract_impl') THEN
         ALTER TABLE contract_module_services ADD CONSTRAINT chk_contract_mod_svc_contract_impl CHECK ((contract_id IS NULL AND impl_key = '') OR (contract_id IS NOT NULL AND impl_key <> ''));
     END IF;
@@ -282,12 +265,12 @@ BEGIN
         ALTER TABLE contract_module_services ADD CONSTRAINT chk_contract_mod_svc_custom_name CHECK (contract_id IS NOT NULL OR is_custom_service_name = false);
     END IF;
 
-    -- 4. contract_module_dependencies 内部实现/分发契约/外部三选一检查约束 (ADR-16 §3.5)
+    -- 3. contract_module_dependencies 内部实现/分发契约/外部三选一检查约束 (ADR-16 §3.5)
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_dep_target_xor') THEN
         ALTER TABLE contract_module_dependencies ADD CONSTRAINT chk_contract_dep_target_xor CHECK (num_nonnulls(service_id, contract_id) + (CASE WHEN is_external THEN 1 ELSE 0 END) = 1);
     END IF;
 
-    -- 5. 数据一致性校准：依据与关联契约服务名是否一致修正 is_custom_service_name 标记
+    -- 4. 数据一致性校准：依据与关联契约服务名是否一致修正 is_custom_service_name 标记
     UPDATE contract_module_services ms
     SET is_custom_service_name = (ms.service_name <> sc.service_name)
     FROM contract_service_contracts sc
@@ -341,8 +324,8 @@ END $$;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_topo_layout_private_default ON contract_topology_layouts (product_id, owner_id, view, focus_scope) WHERE scope = 'PRIVATE' AND is_default;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_name_excl ON contract_module_services (product_id, service_name) WHERE contract_id IS NULL OR is_custom_service_name = true;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_impl ON contract_module_services (contract_id, impl_key) WHERE contract_id IS NOT NULL;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_mod ON contract_module_services (contract_id, module_id) WHERE contract_id IS NOT NULL;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_dep_consumer_contract ON contract_module_dependencies (consumer_module_id, contract_id) WHERE contract_id IS NOT NULL;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_mod ON contract_module_services (contract_id, module_element_id) WHERE contract_id IS NOT NULL;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_dep_consumer_contract ON contract_module_dependencies (consumer_element_id, contract_id) WHERE contract_id IS NOT NULL;`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_schema_kind ON contract_proto_doc_symbols (schema_id, symbol_kind);`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_fts ON contract_proto_doc_symbols USING gin (to_tsvector('simple', coalesce(full_name,'') || ' ' || coalesce(summary,'') || ' ' || coalesce(leading_comments,'') || ' ' || coalesce(trailing_comments,'') || ' ' || coalesce(owner_tag,'')));`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_fields_gin ON contract_proto_doc_symbols USING gin (fields_meta_json);`,
@@ -426,63 +409,15 @@ WHERE contract_proto_schemas.id = sub.schema_id
 		log.Printf("[models] 提示: 创建复合索引 idx_contract_rr_session_req_ns: %v", err)
 	}
 
-	// 4. 显式创建外键约束（由于工作区基础库默认配置 DisableForeignKeyConstraintWhenMigrating，此处补充权威外键以保障数据防腐）
+	// 4. 显式创建外键约束（由于工作区基础库默认配置 DisableForeignKeyConstraintWhenMigrating，此处补充自有表内部权威外键；严禁向 architecture_elements 建跨库物理外键）
 	fkSQL := `
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_fg_subsystem') THEN
-        ALTER TABLE contract_functional_groups
-        ADD CONSTRAINT fk_contract_fg_subsystem
-        FOREIGN KEY (subsystem_id) REFERENCES contract_subsystems(id)
-        ON UPDATE CASCADE ON DELETE RESTRICT;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_fg_parent') THEN
-        ALTER TABLE contract_functional_groups
-        ADD CONSTRAINT fk_contract_fg_parent
-        FOREIGN KEY (parent_id) REFERENCES contract_functional_groups(id)
-        ON UPDATE CASCADE ON DELETE RESTRICT;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_modules_subsystem') THEN
-        ALTER TABLE contract_modules
-        ADD CONSTRAINT fk_contract_modules_subsystem
-        FOREIGN KEY (subsystem_id) REFERENCES contract_subsystems(id)
-        ON UPDATE CASCADE ON DELETE RESTRICT;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_modules_group') THEN
-        ALTER TABLE contract_modules
-        ADD CONSTRAINT fk_contract_modules_group
-        FOREIGN KEY (group_id) REFERENCES contract_functional_groups(id)
-        ON UPDATE CASCADE ON DELETE RESTRICT;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_modules_arch_proc') THEN
-        ALTER TABLE contract_modules
-        ADD CONSTRAINT fk_contract_modules_arch_proc
-        FOREIGN KEY (arch_process_id) REFERENCES contract_arch_processes(id)
-        ON UPDATE CASCADE ON DELETE SET NULL;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_mod_svc_module') THEN
-        ALTER TABLE contract_module_services
-        ADD CONSTRAINT fk_contract_mod_svc_module
-        FOREIGN KEY (module_id) REFERENCES contract_modules(id)
-        ON UPDATE CASCADE ON DELETE RESTRICT;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_dep_consumer') THEN
-        ALTER TABLE contract_module_dependencies
-        ADD CONSTRAINT fk_contract_dep_consumer
-        FOREIGN KEY (consumer_module_id) REFERENCES contract_modules(id)
-        ON UPDATE CASCADE ON DELETE CASCADE;
-    END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_dep_service') THEN
         ALTER TABLE contract_module_dependencies
         ADD CONSTRAINT fk_contract_dep_service
         FOREIGN KEY (service_id) REFERENCES contract_module_services(id)
         ON UPDATE CASCADE ON DELETE RESTRICT;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_dep_provider') THEN
-        ALTER TABLE contract_module_dependencies
-        ADD CONSTRAINT fk_contract_dep_provider
-        FOREIGN KEY (provider_module_id) REFERENCES contract_modules(id)
-        ON UPDATE CASCADE ON DELETE SET NULL;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_arch_proc_group') THEN
         ALTER TABLE contract_arch_processes
@@ -609,6 +544,9 @@ END $$;
 	}
 	if err := ensureM30bSchemaAndConstraints(DB); err != nil {
 		return fmt.Errorf("初始化 M30b 物理/逻辑双态约束失败: %w", err)
+	}
+	if err := ensureADR36ArchProfileConstraints(DB); err != nil {
+		return fmt.Errorf("初始化 ADR-36 架构扩展与 N:M 绑定约束失败: %w", err)
 	}
 	if err := ensureADR26SchemaAndBackfill(DB); err != nil {
 		return fmt.Errorf("初始化 ADR-26 跨仓流水线约束与存量回填失败: %w", err)

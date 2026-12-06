@@ -198,4 +198,42 @@ func TestProductIsolation_MultiProductSameNamesAndUniqueIndexes(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("写入带 ProductID 的 RpcRecord 失败: %v", err)
 	}
+
+	// 8. ADR-36 ArchProfile 懒创建与 ModuleProcessBinding N:M 唯一约束 + 废止旧表清理
+	prof, err := models.EnsureArchProfile(db, pA, treeA.Module, 1)
+	if err != nil {
+		t.Fatalf("EnsureArchProfile 失败: %v", err)
+	}
+	if prof.ProductID != pA || prof.ArchElementID != treeA.Module.ID || prof.Status != models.ArchProfileStatusActive {
+		t.Fatalf("unexpected ArchProfile: %+v", prof)
+	}
+	var apA models.ArchProcess
+	if err := db.Where("product_id = ? AND code = ?", pA, "sut-order").First(&apA).Error; err != nil {
+		t.Fatalf("查询 apA 失败: %v", err)
+	}
+	b1 := models.ModuleProcessBinding{
+		ProductID:       pA,
+		ModuleElementID: treeA.Module.ID,
+		ArchProcessID:   apA.ID,
+		BindingSource:   models.BindingSourceManual,
+		Confidence:      models.BindingConfidenceHigh,
+	}
+	if err := db.Create(&b1).Error; err != nil {
+		t.Fatalf("创建 ModuleProcessBinding 失败: %v", err)
+	}
+	bDup := models.ModuleProcessBinding{
+		ProductID:       pA,
+		ModuleElementID: treeA.Module.ID,
+		ArchProcessID:   apA.ID,
+		BindingSource:   models.BindingSourceArtifactMatch,
+		Confidence:      models.BindingConfidenceHigh,
+	}
+	if err := db.Create(&bDup).Error; err == nil {
+		t.Fatal("重复 (module_element_id, arch_process_id) 绑定应当被唯一索引拦截")
+	}
+	for _, oldTbl := range []string{"contract_subsystems", "contract_functional_groups", "contract_modules", "contract_mig_backups"} {
+		if db.Migrator().HasTable(oldTbl) {
+			t.Fatalf("已废止历史表 %s 不应存在", oldTbl)
+		}
+	}
 }

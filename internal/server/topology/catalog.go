@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -85,22 +83,28 @@ func ListClaimableProtoServices(db *gorm.DB, productID ...uint) ([]ClaimableProt
 		}
 	}
 
+	snap, _ := LoadProductArchSnapshot(db, pid)
+
 	var modSvcs []models.ModuleService
-	if err := db.Preload("Module").Where("product_id = ?", pid).Find(&modSvcs).Error; err != nil {
+	if err := db.Where("product_id = ?", pid).Find(&modSvcs).Error; err != nil {
 		return nil, err
 	}
 
-	claimedMap := make(map[string]*models.Module)
+	claimedMap := make(map[string]*models.ArchElementSummary)
 	for _, ms := range modSvcs {
-		if !ms.IsClaimed() || ms.Module == nil {
+		if !ms.IsClaimed() || ms.ModuleElementID == nil || snap == nil {
+			continue
+		}
+		summary := snap.ModuleSummary(*ms.ModuleElementID)
+		if summary == nil {
 			continue
 		}
 		if _, exists := claimedMap[ms.ServiceName]; !exists {
-			claimedMap[ms.ServiceName] = ms.Module
+			claimedMap[ms.ServiceName] = summary
 		}
 		if protoSvc := strings.TrimSpace(ms.ProtoServiceName); protoSvc != "" {
 			if _, exists := claimedMap[protoSvc]; !exists {
-				claimedMap[protoSvc] = ms.Module
+				claimedMap[protoSvc] = summary
 			}
 		}
 	}
@@ -274,6 +278,10 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 		live = &agentproto.CSGTopologyReport{}
 	}
 
+	var agent models.Agent
+	_ = db.First(&agent, agentID).Error
+	pid := agent.ProductID
+
 	var procs []models.Process
 	if err := db.Where("agent_id = ?", agentID).Find(&procs).Error; err != nil {
 		return nil, err
@@ -287,8 +295,25 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 		}
 	}
 
+	snap, _ := LoadProductArchSnapshot(db, pid)
+
+	var archProcs []models.ArchProcess
+	apQ := db.Model(&models.ArchProcess{})
+	if pid > 0 {
+		apQ = apQ.Where("product_id = ?", pid)
+	}
+	_ = apQ.Find(&archProcs).Error
+	archProcByID := make(map[uint64]models.ArchProcess, len(archProcs))
+	for _, ap := range archProcs {
+		archProcByID[ap.ID] = ap
+	}
+
 	var allSvcs []models.ModuleService
-	if err := db.Preload("Module").Preload("Module.ArchProcess").Order("id ASC").Find(&allSvcs).Error; err != nil {
+	svcQ := db.Model(&models.ModuleService{})
+	if pid > 0 {
+		svcQ = svcQ.Where("product_id = ?", pid)
+	}
+	if err := svcQ.Order("id ASC").Find(&allSvcs).Error; err != nil {
 		return nil, err
 	}
 
@@ -307,9 +332,12 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 				byNormName[normProto] = s
 			}
 		}
-		if s.Module != nil && s.Module.ArchProcessID != nil {
-			if _, ok := mountedArchProcIDs[*s.Module.ArchProcessID]; ok {
-				mountedServices = append(mountedServices, s)
+		if s.ModuleElementID != nil && snap != nil {
+			for _, apID := range snap.BoundArchProcessIDs(*s.ModuleElementID) {
+				if _, ok := mountedArchProcIDs[apID]; ok {
+					mountedServices = append(mountedServices, s)
+					break
+				}
 			}
 		}
 	}
@@ -336,20 +364,24 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 	populateSSOTServiceMeta := func(item *ReconciledCSGService, svc models.ModuleService, includeExpectedPort bool) {
 		sid := svc.ID
 		item.SSOTServiceID = &sid
-		if svc.ModuleID != nil && *svc.ModuleID > 0 {
-			mid := *svc.ModuleID
-			item.SSOTModuleID = &mid
-		}
 		item.SSOTProtoSvc = strings.TrimSpace(svc.ProtoServiceName)
-		if svc.Module != nil {
-			item.SSOTModuleCode = svc.Module.Code
-			item.SSOTModuleName = svc.Module.Name
-			item.SSOTArchProcessID = svc.Module.ArchProcessID
-			if includeExpectedPort && svc.Module.ArchProcessID != nil {
-				if p := mountedPortByArchProcID[*svc.Module.ArchProcessID]; p > 0 {
-					item.ExpectedPort = p
-				} else if svc.Module.ArchProcess != nil && svc.Module.ArchProcess.DefaultListenPort > 0 {
-					item.ExpectedPort = svc.Module.ArchProcess.DefaultListenPort
+		if svc.ModuleElementID != nil && *svc.ModuleElementID > 0 {
+			mid := uint64(*svc.ModuleElementID)
+			item.SSOTModuleID = &mid
+			if snap != nil {
+				if summary := snap.ModuleSummary(*svc.ModuleElementID); summary != nil {
+					item.SSOTModuleCode = summary.Code
+					item.SSOTModuleName = summary.Name
+				}
+				if primaryAP := snap.PrimaryArchProcessID(*svc.ModuleElementID); primaryAP != nil {
+					item.SSOTArchProcessID = primaryAP
+					if includeExpectedPort {
+						if p := mountedPortByArchProcID[*primaryAP]; p > 0 {
+							item.ExpectedPort = p
+						} else if ap, ok := archProcByID[*primaryAP]; ok && ap.DefaultListenPort > 0 {
+							item.ExpectedPort = ap.DefaultListenPort
+						}
+					}
 				}
 			}
 		}
@@ -400,13 +432,13 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 	}
 
 	var deps []models.ModuleDependency
-	if err := db.Preload("ConsumerModule").
-		Preload("ConsumerModule.ArchProcess").
-		Preload("Service").
+	depQ := db.Preload("Service").
 		Preload("Contract").
-		Where("is_external = ?", false).
-		Order("id ASC").
-		Find(&deps).Error; err != nil {
+		Where("is_external = ?", false)
+	if pid > 0 {
+		depQ = depQ.Where("product_id = ?", pid)
+	}
+	if err := depQ.Order("id ASC").Find(&deps).Error; err != nil {
 		return nil, err
 	}
 
@@ -417,7 +449,7 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 	depByKey := make(map[depKey]models.ModuleDependency)
 	mountedDeps := make([]models.ModuleDependency, 0)
 	for _, d := range deps {
-		if d.ConsumerModule == nil {
+		if d.ConsumerElementID == 0 {
 			continue
 		}
 		var targetName string
@@ -430,17 +462,24 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 			continue
 		}
 		normTarget := StripCSGPIDSuffix(targetName)
-		if d.ConsumerModule.ArchProcess != nil {
-			ap := d.ConsumerModule.ArchProcess
-			for _, h := range []string{ap.Code, ap.Name, ap.DefaultCmdPattern} {
-				if hn := strings.ToLower(strings.TrimSpace(h)); hn != "" {
-					depByKey[depKey{procHint: hn, svcNorm: normTarget}] = d
+		if snap != nil {
+			if summary := snap.ModuleSummary(d.ConsumerElementID); summary != nil {
+				depByKey[depKey{procHint: strings.ToLower(summary.Code), svcNorm: normTarget}] = d
+			}
+			isMounted := false
+			for _, apID := range snap.BoundArchProcessIDs(d.ConsumerElementID) {
+				if ap, ok := archProcByID[apID]; ok {
+					for _, h := range []string{ap.Code, ap.Name, ap.DefaultCmdPattern} {
+						if hn := strings.ToLower(strings.TrimSpace(h)); hn != "" {
+							depByKey[depKey{procHint: hn, svcNorm: normTarget}] = d
+						}
+					}
+				}
+				if _, ok := mountedArchProcIDs[apID]; ok {
+					isMounted = true
 				}
 			}
-		}
-		depByKey[depKey{procHint: strings.ToLower(d.ConsumerModule.Code), svcNorm: normTarget}] = d
-		if d.ConsumerModule.ArchProcessID != nil {
-			if _, ok := mountedArchProcIDs[*d.ConsumerModule.ArchProcessID]; ok {
+			if isMounted {
 				mountedDeps = append(mountedDeps, d)
 			}
 		}
@@ -481,10 +520,14 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 			svcName = d.Contract.ServiceName
 		}
 		procName := ""
-		if d.ConsumerModule != nil {
-			procName = d.ConsumerModule.Code
-			if d.ConsumerModule.ArchProcess != nil {
-				procName = d.ConsumerModule.ArchProcess.Code
+		if snap != nil {
+			if summary := snap.ModuleSummary(d.ConsumerElementID); summary != nil {
+				procName = summary.Code
+			}
+			if primaryAP := snap.PrimaryArchProcessID(d.ConsumerElementID); primaryAP != nil {
+				if ap, ok := archProcByID[*primaryAP]; ok {
+					procName = ap.Code
+				}
 			}
 		}
 		resp.Summary.SubMissingCount++
@@ -497,382 +540,6 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 	}
 
 	return resp, nil
-}
-
-// CSGBlueprintImportInput controls idempotent blueprint import from live CSG discoveries.
-type CSGBlueprintImportInput struct {
-	AgentID            uint64
-	SubsystemID        uint64
-	GroupID            *uint64
-	ProcessGroupID     *uint64
-	ServiceNames       []string
-	ImportDependencies bool
-	OperatorID         uint
-	Live               *agentproto.CSGTopologyReport
-}
-
-// CSGBlueprintImportResult reports created/skipped counts for idempotent audit feedback.
-type CSGBlueprintImportResult struct {
-	CreatedProcesses    int    `json:"created_processes"`
-	SkippedProcesses    int    `json:"skipped_processes"`
-	CreatedModules      int    `json:"created_modules"`
-	CreatedServices     int    `json:"created_services"`
-	SkippedServices     int    `json:"skipped_services"`
-	CreatedDependencies int    `json:"created_dependencies"`
-	SkippedDependencies int    `json:"skipped_dependencies"`
-	FunctionalGroupID   uint64 `json:"functional_group_id"`
-	ProcessGroupID      uint64 `json:"process_group_id"`
-}
-
-// ImportCSGBlueprint idempotently persists live CSG processes, modules, services,
-// and optional subscription dependencies within a single ACID transaction guarded
-// by ValidateDependencyGuard.
-func ImportCSGBlueprint(db *gorm.DB, in CSGBlueprintImportInput) (*CSGBlueprintImportResult, error) {
-	if in.Live == nil {
-		return &CSGBlueprintImportResult{}, nil
-	}
-
-	result := &CSGBlueprintImportResult{}
-
-	err := db.Transaction(func(tx *gorm.DB) error {
-		var agent models.Agent
-		if err := tx.First(&agent, in.AgentID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrAgentNotFound
-			}
-			return err
-		}
-
-		var subsys models.Subsystem
-		if err := tx.First(&subsys, in.SubsystemID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrSubsystemNotFound
-			}
-			return err
-		}
-
-		group, err := ensureBlueprintFunctionalGroup(tx, in.SubsystemID, in.GroupID, in.OperatorID)
-		if err != nil {
-			return err
-		}
-		result.FunctionalGroupID = group.ID
-
-		pgrp, err := ensureBlueprintProcessGroup(tx, in.ProcessGroupID, in.OperatorID)
-		if err != nil {
-			return err
-		}
-		result.ProcessGroupID = pgrp.ID
-
-		allowSvc := make(map[string]struct{}, len(in.ServiceNames))
-		for _, n := range in.ServiceNames {
-			if t := strings.TrimSpace(n); t != "" {
-				allowSvc[t] = struct{}{}
-				allowSvc[StripCSGPIDSuffix(t)] = struct{}{}
-			}
-		}
-
-		type modEntity struct {
-			mod *models.Module
-			ap  *models.ArchProcess
-		}
-		procModulesByKey := make(map[string]modEntity)
-
-		ensureProcessAndModule := func(rawProc string, listenPort uint16) (*models.ArchProcess, *models.Module, error) {
-			procKey := sanitizeBlueprintCode(rawProc, "csg_proc")
-			if cached, ok := procModulesByKey[procKey]; ok {
-				return cached.ap, cached.mod, nil
-			}
-
-			apCode := truncateMax(procKey, 64)
-			var ap models.ArchProcess
-			err := tx.Where("code = ?", apCode).First(&ap).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				ap = models.ArchProcess{
-					GroupID:           pgrp.ID,
-					Code:              apCode,
-					Name:              firstNonEmpty(rawProc, apCode),
-					DefaultListenPort: int(listenPort),
-					DefaultCmdPattern: firstNonEmpty(rawProc, apCode),
-					CreatedBy:         in.OperatorID,
-					UpdatedBy:         in.OperatorID,
-				}
-				if err := tx.Create(&ap).Error; err != nil {
-					return nil, nil, err
-				}
-				result.CreatedProcesses++
-			} else if err != nil {
-				return nil, nil, err
-			} else {
-				result.SkippedProcesses++
-			}
-
-			var mount models.Process
-			err = tx.Where("agent_id = ? AND arch_process_id = ?", in.AgentID, ap.ID).First(&mount).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				effPort := ap.DefaultListenPort
-				if effPort == 0 && listenPort > 0 {
-					effPort = int(listenPort)
-				}
-				mount = models.Process{
-					AgentID:             in.AgentID,
-					ArchProcessID:       ap.ID,
-					EffectiveListenPort: effPort,
-					ExtraDownstreams:    datatypes.JSON("[]"),
-					ProbeDesiredState:   models.ProbeDesiredStateArmed,
-					ProbeStatus:         models.ProbeStatusDisarmed,
-					CreatedBy:           in.OperatorID,
-					UpdatedBy:           in.OperatorID,
-				}
-				if err := tx.Create(&mount).Error; err != nil {
-					return nil, nil, err
-				}
-			} else if err != nil {
-				return nil, nil, err
-			}
-
-			modCode := truncateMax("MOD_"+apCode, 64)
-			var mod models.Module
-			err = tx.Where("code = ?", modCode).First(&mod).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				apID := ap.ID
-				mod = models.Module{
-					SubsystemID:   in.SubsystemID,
-					GroupID:       group.ID,
-					Code:          modCode,
-					Name:          firstNonEmpty(rawProc, modCode),
-					ArchProcessID: &apID,
-					ModuleKind:    models.ModuleKindBusiness,
-					CreatedBy:     in.OperatorID,
-					UpdatedBy:     in.OperatorID,
-				}
-				if err := tx.Create(&mod).Error; err != nil {
-					return nil, nil, err
-				}
-				result.CreatedModules++
-			} else if err != nil {
-				return nil, nil, err
-			}
-
-			procModulesByKey[procKey] = modEntity{mod: &mod, ap: &ap}
-			return &ap, &mod, nil
-		}
-
-		var selectedSvcs []agentproto.CSGServiceInfo
-		for _, ls := range in.Live.Services {
-			if len(allowSvc) > 0 {
-				if _, ok := allowSvc[ls.ServiceName]; !ok {
-					if _, okNorm := allowSvc[StripCSGPIDSuffix(ls.ServiceName)]; !okNorm {
-						continue
-					}
-				}
-			}
-			selectedSvcs = append(selectedSvcs, ls)
-		}
-		sort.Slice(selectedSvcs, func(i, j int) bool {
-			return selectedSvcs[i].ServiceName < selectedSvcs[j].ServiceName
-		})
-
-		svcNamesToLock := make([]string, 0, len(selectedSvcs))
-		for _, s := range selectedSvcs {
-			svcNamesToLock = append(svcNamesToLock, StripCSGPIDSuffix(s.ServiceName))
-		}
-		if len(svcNamesToLock) > 0 {
-			if err := lockServiceNamesSorted(tx, svcNamesToLock...); err != nil {
-				return err
-			}
-		}
-
-		for _, ls := range selectedSvcs {
-			procHint := firstNonEmpty(ls.ServerProc, "csg_svc_"+strconv.FormatUint(uint64(ls.ServerPID), 10))
-			listenPort := ls.Port
-			if strings.EqualFold(strings.TrimSpace(ls.Transport), "MESH") {
-				listenPort = 0
-			}
-			_, mod, err := ensureProcessAndModule(procHint, listenPort)
-			if err != nil {
-				return err
-			}
-
-			svcName := truncateMax(StripCSGPIDSuffix(ls.ServiceName), 128)
-			var existing models.ModuleService
-			err = tx.Where("service_name = ?", svcName).First(&existing).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				ms := models.ModuleService{
-					ModuleID:        models.Uint64Ptr(mod.ID),
-					ServiceName:     svcName,
-					DiffIgnorePaths: datatypes.JSON("[]"),
-					Description:     fmt.Sprintf("Imported from CSG (%s %s)", ls.Transport, ls.Addr),
-					CreatedBy:       in.OperatorID,
-				}
-				if err := tx.Create(&ms).Error; err != nil {
-					return err
-				}
-				result.CreatedServices++
-			} else if err != nil {
-				return err
-			} else {
-				result.SkippedServices++
-			}
-		}
-
-		if in.ImportDependencies {
-			for _, sub := range in.Live.Subscriptions {
-				if len(allowSvc) > 0 {
-					if _, ok := allowSvc[sub.ServiceName]; !ok {
-						if _, okNorm := allowSvc[StripCSGPIDSuffix(sub.ServiceName)]; !okNorm {
-							continue
-						}
-					}
-				}
-
-				targetSvcName := StripCSGPIDSuffix(sub.ServiceName)
-				var providerSvc models.ModuleService
-				if err := tx.Where("service_name = ?", targetSvcName).First(&providerSvc).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						continue
-					}
-					return err
-				}
-
-				consumerProc := firstNonEmpty(sub.ClientProc, "csg_cli_"+strconv.FormatUint(uint64(sub.ClientPID), 10))
-				_, consumerMod, err := ensureProcessAndModule(consumerProc, 0)
-				if err != nil {
-					return err
-				}
-				if providerSvc.ModuleID != nil && consumerMod.ID == *providerSvc.ModuleID {
-					continue
-				}
-
-				var existingDep models.ModuleDependency
-				err = tx.Where("consumer_module_id = ? AND service_id = ?", consumerMod.ID, providerSvc.ID).First(&existingDep).Error
-				if err == nil {
-					result.SkippedDependencies++
-					continue
-				}
-				if !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
-
-				svcID := providerSvc.ID
-				dep := models.ModuleDependency{
-					ConsumerModuleID: consumerMod.ID,
-					IsExternal:       false,
-					ServiceID:        &svcID,
-					Description:      "Imported from CSG live subscription",
-					CreatedBy:        in.OperatorID,
-				}
-				if err := tx.Create(&dep).Error; err != nil {
-					return err
-				}
-				if err := ValidateDependencyGuard(tx, &dep); err != nil {
-					return err
-				}
-				result.CreatedDependencies++
-			}
-		}
-
-		if result.CreatedProcesses > 0 {
-			if err := tx.Model(&models.Agent{}).Where("id = ?", in.AgentID).
-				Update("mounts_revision", gorm.Expr("mounts_revision + 1")).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
-func ensureBlueprintFunctionalGroup(tx *gorm.DB, subsystemID uint64, groupID *uint64, operatorID uint) (*models.FunctionalGroup, error) {
-	var grp models.FunctionalGroup
-	if groupID != nil && *groupID > 0 {
-		if err := tx.First(&grp, *groupID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, ErrInvalidGroupTarget
-			}
-			return nil, err
-		}
-		if grp.SubsystemID != subsystemID {
-			return nil, ErrInvalidGroupTarget
-		}
-		return &grp, nil
-	}
-
-	const defaultCode = "CSG_DISCOVERED"
-	err := tx.Where("subsystem_id = ? AND code = ?", subsystemID, defaultCode).First(&grp).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		grp = models.FunctionalGroup{
-			SubsystemID: subsystemID,
-			Code:        defaultCode,
-			Name:        "CSG 自动发现组",
-			Level:       1,
-			CreatedBy:   operatorID,
-			UpdatedBy:   operatorID,
-		}
-		if err := tx.Create(&grp).Error; err != nil {
-			return nil, err
-		}
-		return &grp, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &grp, nil
-}
-
-func ensureBlueprintProcessGroup(tx *gorm.DB, pgrpID *uint64, operatorID uint) (*models.ArchProcessGroup, error) {
-	var pgrp models.ArchProcessGroup
-	if pgrpID != nil && *pgrpID > 0 {
-		if err := tx.First(&pgrp, *pgrpID).Error; err != nil {
-			return nil, err
-		}
-		return &pgrp, nil
-	}
-	const defaultCode = "PGRP_CSG_AUTO"
-	err := tx.Where("code = ?", defaultCode).First(&pgrp).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		pgrp = models.ArchProcessGroup{
-			Code:        defaultCode,
-			Name:        "CSG 自动发现进程组",
-			Description: "由 Agent 现网 CSG 拓扑一键导入创建",
-			CreatedBy:   operatorID,
-			UpdatedBy:   operatorID,
-		}
-		if err := tx.Create(&pgrp).Error; err != nil {
-			return nil, err
-		}
-		return &pgrp, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &pgrp, nil
-}
-
-func sanitizeBlueprintCode(raw, fallback string) string {
-	cleaned := strings.Trim(nonCodeCharsPattern.ReplaceAllString(strings.TrimSpace(raw), "_"), "_-")
-	if cleaned == "" {
-		return fallback
-	}
-	return cleaned
-}
-
-func truncateMax(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if t := strings.TrimSpace(v); t != "" {
-			return t
-		}
-	}
-	return ""
 }
 
 // ============================================================================
@@ -970,9 +637,11 @@ type catalogEvalSnapshot struct {
 }
 
 func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, userID uint, isAdmin bool, filterVisibility bool) (*catalogEvalSnapshot, error) {
+	snap, _ := LoadProductArchSnapshot(db.WithContext(ctx), productID)
+
 	// 1. 查询当前产品全部 ModuleService
 	var allSvcs []models.ModuleService
-	if err := db.WithContext(ctx).Preload("Module").Preload("Contract").Where("product_id = ?", productID).Order("id ASC").Find(&allSvcs).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("Contract").Where("product_id = ?", productID).Order("id ASC").Find(&allSvcs).Error; err != nil {
 		return nil, err
 	}
 
@@ -1132,19 +801,21 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, u
 			radar.VanishedClaimedCount++
 			radar.VanishedClaimed = append(radar.VanishedClaimed, ms.ServiceName)
 		}
-		if ms.IsClaimed() && ms.Module != nil && ms.Module.ArchProcessID != nil {
-			expectedArch := *ms.Module.ArchProcessID
-			drifted := false
-			for apID := range agg.sharedActiveArchIDs {
-				if apID != expectedArch {
-					drifted = true
-					break
+		if ms.IsClaimed() && ms.ModuleElementID != nil && snap != nil {
+			boundAPs := snap.BoundArchProcessIDs(*ms.ModuleElementID)
+			if len(boundAPs) > 0 {
+				drifted := false
+				for apID := range agg.sharedActiveArchIDs {
+					if !containsUint64(boundAPs, apID) {
+						drifted = true
+						break
+					}
 				}
-			}
-			if drifted {
-				states = append(states, RadarStatePlacementDrift)
-				radar.PlacementDriftCount++
-				radar.PlacementDrifts = append(radar.PlacementDrifts, ms.ServiceName)
+				if drifted {
+					states = append(states, RadarStatePlacementDrift)
+					radar.PlacementDriftCount++
+					radar.PlacementDrifts = append(radar.PlacementDrifts, ms.ServiceName)
+				}
 			}
 		}
 
@@ -1200,6 +871,11 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, u
 			}
 		}
 
+		var modIDPtr *uint64
+		if ms.ModuleElementID != nil && *ms.ModuleElementID > 0 {
+			v := uint64(*ms.ModuleElementID)
+			modIDPtr = &v
+		}
 		dto := UnifiedServiceCatalogDTO{
 			ID:                      ms.ID,
 			ServiceName:             ms.ServiceName,
@@ -1208,7 +884,7 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, u
 			IsDefaultInstance:       parsedSvc.IsDefaultInstance,
 			Source:                  ms.Source,
 			ClaimStatus:             claimStatus,
-			ModuleID:                ms.ModuleID,
+			ModuleID:                modIDPtr,
 			ContractID:              ms.ContractID,
 			ImplKey:                 ms.ImplKey,
 			ProtoServiceName:        ms.ProtoServiceName,
@@ -1224,9 +900,11 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, u
 			RadarState:              primaryState,
 			RadarStates:             states,
 		}
-		if ms.Module != nil {
-			dto.ModuleCode = ms.Module.Code
-			dto.ModuleName = ms.Module.Name
+		if ms.ModuleElementID != nil && snap != nil {
+			if summary := snap.ModuleSummary(*ms.ModuleElementID); summary != nil {
+				dto.ModuleCode = summary.Code
+				dto.ModuleName = summary.Name
+			}
 		}
 		items = append(items, dto)
 	}
@@ -1646,7 +1324,7 @@ func ConfirmCatalogServiceProtoForProduct(
 	}
 
 	var ms models.ModuleService
-	if err := db.WithContext(ctx).Preload("Module.Subsystem").Where("product_id = ?", productID).First(&ms, serviceID).Error; err != nil {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).First(&ms, serviceID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, "", ErrModuleServiceNotFound
 		}
@@ -1656,15 +1334,7 @@ func ConfirmCatalogServiceProtoForProduct(
 	auditLevel := "P2"
 	if ms.IsClaimed() {
 		auditLevel = "P1"
-		allowed := isAdmin
-		if !allowed && ms.Module != nil {
-			if ms.Module.OwnerID != nil && *ms.Module.OwnerID == userID {
-				allowed = true
-			} else if ms.Module.Subsystem != nil && ms.Module.Subsystem.OwnerID != nil && *ms.Module.Subsystem.OwnerID == userID {
-				allowed = true
-			}
-		}
-		if !allowed {
+		if !isAdmin && !IsUserElementStakeholder(db.WithContext(ctx), *ms.ModuleElementID, userID, true) {
 			return nil, "", ErrCatalogForbidden
 		}
 	} else if !isAdmin {
@@ -1698,8 +1368,13 @@ func ConfirmCatalogServiceProtoForProduct(
 		return nil, "", err
 	}
 
-	if err := db.WithContext(ctx).Preload("Module").First(&ms, ms.ID).Error; err != nil {
+	if err := db.WithContext(ctx).First(&ms, ms.ID).Error; err != nil {
 		return nil, "", err
+	}
+	if ms.ModuleElementID != nil {
+		if snap, sErr := LoadProductArchSnapshot(db.WithContext(ctx), ms.ProductID); sErr == nil && snap != nil {
+			ms.Module = snap.ModuleSummary(*ms.ModuleElementID)
+		}
 	}
 	return &ms, auditLevel, nil
 }

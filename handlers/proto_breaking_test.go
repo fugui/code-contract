@@ -149,45 +149,50 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 	adminUser := createTestUserInDB(t, db, "admin_breaking", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
-	// 1. 初始化下游消费者血缘架构数据：
-	//    - Provider Module: "ACCOUNT_SERVICE"
+	// 1. 初始化下游消费者血缘架构数据 (ADR-36: PlatformArchElement + ModuleProcessBinding)：
+	//    - Provider Module: "ACCOUNT_CORE"
 	//    - ModuleService: "account.v1.AccountService"
 	//    - ArchProcess: "sut-order"
 	//    - Consumer Module: "ORDER_CORE" (Owner: adminUser)
 	//    - ModuleDependency: ORDER_CORE 依赖 account.v1.AccountService
-	subsys := models.Subsystem{Code: "SUB_BIZ", Name: "业务子系统", CreatedBy: adminUser.ID}
+	subsys := models.PlatformArchElement{Identifier: "SUB_BIZ", NameCn: "业务子系统", NameEn: "SUB_BIZ", Type: models.ArchElemTypeSubsystem}
 	_ = db.Create(&subsys).Error
-	group := models.FunctionalGroup{SubsystemID: subsys.ID, Code: "GRP_CORE", Name: "核心组", CreatedBy: adminUser.ID}
+	group := models.PlatformArchElement{Identifier: "GRP_CORE", NameCn: "核心组", NameEn: "GRP_CORE", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	_ = db.Create(&group).Error
 	procGroup := models.ArchProcessGroup{Code: "PG_APP", Name: "应用分组", CreatedBy: adminUser.ID}
 	_ = db.Create(&procGroup).Error
 	archProc := models.ArchProcess{GroupID: procGroup.ID, Code: "sut-order", Name: "订单标准进程", CreatedBy: adminUser.ID}
 	_ = db.Create(&archProc).Error
 
-	provMod := models.Module{SubsystemID: subsys.ID, GroupID: group.ID, Code: "ACCOUNT_CORE", Name: "账户服务模块", CreatedBy: adminUser.ID}
+	provMod := models.PlatformArchElement{Identifier: "ACCOUNT_CORE", NameCn: "账户服务模块", NameEn: "ACCOUNT_CORE", Type: models.ArchElemTypeModule, ParentID: &group.ID}
 	_ = db.Create(&provMod).Error
-	consumerMod := models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       group.ID,
-		ArchProcessID: &archProc.ID,
-		Code:          "ORDER_CORE",
-		Name:          "订单核心模块",
-		OwnerID:       &adminUser.ID,
-		CreatedBy:     adminUser.ID,
+	consumerMod := models.PlatformArchElement{
+		Identifier: "ORDER_CORE",
+		NameCn:     "订单核心模块",
+		NameEn:     "ORDER_CORE",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &group.ID,
+		OwnerID:    &adminUser.ID,
 	}
 	_ = db.Create(&consumerMod).Error
+	_ = db.Create(&models.ModuleProcessBinding{
+		ModuleElementID: consumerMod.ID,
+		ArchProcessID:   archProc.ID,
+		BindingSource:   models.BindingSourceManual,
+		CreatedBy:       adminUser.ID,
+	}).Error
 
 	modSvc := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(provMod.ID),
-		ServiceName: "account.v1.AccountService",
-		CreatedBy:   adminUser.ID,
+		ModuleElementID: models.UintPtr(provMod.ID),
+		ServiceName:     "account.v1.AccountService",
+		CreatedBy:       adminUser.ID,
 	}
 	_ = db.Create(&modSvc).Error
 
 	dep := models.ModuleDependency{
-		ConsumerModuleID: consumerMod.ID,
-		ServiceID:        &modSvc.ID,
-		CreatedBy:        adminUser.ID,
+		ConsumerElementID: consumerMod.ID,
+		ServiceID:         &modSvc.ID,
+		CreatedBy:         adminUser.ID,
 	}
 	_ = db.Create(&dep).Error
 

@@ -286,11 +286,15 @@ func ResolveRecipientUserIDsForModules(db *gorm.DB, moduleIDs []uint64, authorUs
 	}
 
 	if len(moduleIDs) > 0 {
-		var mods []models.Module
-		if err := db.Select("id", "owner_id").Where("id IN ?", moduleIDs).Find(&mods).Error; err == nil {
-			for _, m := range mods {
-				if m.OwnerID != nil && *m.OwnerID > 0 {
-					addUID(*m.OwnerID)
+		elemIDs := make([]uint, 0, len(moduleIDs))
+		for _, id := range moduleIDs {
+			elemIDs = append(elemIDs, uint(id))
+		}
+		var elems []models.PlatformArchElement
+		if err := db.Select("id", "owner_id", "parent_id").Where("id IN ?", elemIDs).Find(&elems).Error; err == nil {
+			for _, el := range elems {
+				if el.OwnerID != nil && *el.OwnerID > 0 {
+					addUID(*el.OwnerID)
 				}
 			}
 		}

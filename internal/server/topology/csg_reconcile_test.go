@@ -22,30 +22,37 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 		t.Fatalf("SetupWithDB failed: %v", err)
 	}
 
+	prod := models.PlatformArchElement{Identifier: "CSG_PROD", NameCn: "CSG产品", NameEn: "CSG_PROD", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create product failed: %v", err)
+	}
+
 	agent := models.Agent{
-		Name:     "csg-test-agent",
-		Endpoint: "http://127.0.0.1:9991",
-		Status:   models.AgentStatusOnline,
-		Scope:    models.ScopeShared,
+		ProductID: prod.ID,
+		Name:      "csg-test-agent",
+		Endpoint:  "http://127.0.0.1:9991",
+		Status:    models.AgentStatusOnline,
+		Scope:     models.ScopeShared,
 	}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("create agent failed: %v", err)
 	}
 
-	subsys := models.Subsystem{Code: "core", Name: "Core"}
+	subsys := models.PlatformArchElement{Identifier: "CORE", NameCn: "Core", NameEn: "CORE", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	if err := db.Create(&subsys).Error; err != nil {
 		t.Fatalf("create subsystem failed: %v", err)
 	}
-	group := models.FunctionalGroup{SubsystemID: subsys.ID, Code: "g1", Name: "G1"}
+	group := models.PlatformArchElement{Identifier: "G1", NameCn: "G1", NameEn: "G1", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(subsys.ID)}
 	if err := db.Create(&group).Error; err != nil {
 		t.Fatalf("create group failed: %v", err)
 	}
-	pgrp := models.ArchProcessGroup{Code: "PGRP_CSG", Name: "CSG进程组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CSG", Name: "CSG进程组"}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("create process group failed: %v", err)
 	}
 
 	apOrder := models.ArchProcess{
+		ProductID:         prod.ID,
 		GroupID:           pgrp.ID,
 		Code:              "order_svr",
 		Name:              "OrderSvr",
@@ -53,6 +60,7 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 		DefaultCmdPattern: "order_svr",
 	}
 	apGhost := models.ArchProcess{
+		ProductID:         prod.ID,
 		GroupID:           pgrp.ID,
 		Code:              "ghost_svr",
 		Name:              "GhostSvr",
@@ -83,23 +91,38 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 		t.Fatalf("create proc ghost failed: %v", err)
 	}
 
-	modOrder := models.Module{SubsystemID: subsys.ID, GroupID: group.ID, Code: "m_order", Name: "OrderMod", ArchProcessID: &apOrder.ID}
-	modGhost := models.Module{SubsystemID: subsys.ID, GroupID: group.ID, Code: "m_ghost", Name: "GhostMod", ArchProcessID: &apGhost.ID}
+	modOrder := models.PlatformArchElement{Identifier: "M_ORDER", NameCn: "OrderMod", NameEn: "OrderMod", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(group.ID)}
+	modGhost := models.PlatformArchElement{Identifier: "M_GHOST", NameCn: "GhostMod", NameEn: "GhostMod", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(group.ID)}
 	if err := db.Create(&modOrder).Error; err != nil {
 		t.Fatalf("create modOrder failed: %v", err)
 	}
 	if err := db.Create(&modGhost).Error; err != nil {
 		t.Fatalf("create modGhost failed: %v", err)
 	}
+	if _, err := models.EnsureArchProfile(db, prod.ID, modOrder, 0); err != nil {
+		t.Fatalf("EnsureArchProfile modOrder failed: %v", err)
+	}
+	if _, err := models.EnsureArchProfile(db, prod.ID, modGhost, 0); err != nil {
+		t.Fatalf("EnsureArchProfile modGhost failed: %v", err)
+	}
+
+	if err := db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: modOrder.ID, ArchProcessID: apOrder.ID, BindingSource: models.BindingSourceManual}).Error; err != nil {
+		t.Fatalf("bind modOrder failed: %v", err)
+	}
+	if err := db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: modGhost.ID, ArchProcessID: apGhost.ID, BindingSource: models.BindingSourceManual}).Error; err != nil {
+		t.Fatalf("bind modGhost failed: %v", err)
+	}
 
 	svcOrder := models.ModuleService{
-		ModuleID:         models.Uint64Ptr(modOrder.ID),
+		ProductID:        prod.ID,
+		ModuleElementID:  models.UintPtr(modOrder.ID),
 		ServiceName:      "OrderService-0",
 		ProtoServiceName: "order.v1.OrderService",
 		DiffIgnorePaths:  datatypes.JSON("[]"),
 	}
 	svcGhost := models.ModuleService{
-		ModuleID:        models.Uint64Ptr(modGhost.ID),
+		ProductID:       prod.ID,
+		ModuleElementID: models.UintPtr(modGhost.ID),
 		ServiceName:     "GhostService-GhostService",
 		DiffIgnorePaths: datatypes.JSON("[]"),
 	}
@@ -111,8 +134,9 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 	}
 
 	if err := db.Create(&models.ModuleDependency{
-		ConsumerModuleID: modGhost.ID,
-		ServiceID:        &svcOrder.ID,
+		ProductID:         prod.ID,
+		ConsumerElementID: modGhost.ID,
+		ServiceID:         &svcOrder.ID,
 	}).Error; err != nil {
 		t.Fatalf("create declared dep failed: %v", err)
 	}
@@ -180,7 +204,7 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 	}
 }
 
-func TestImportCSGBlueprint_MeshServiceKeepsZeroTCPListenPort(t *testing.T) {
+func TestReconcileLiveCSGWithSSOT_MeshServiceZeroTCPListenPort(t *testing.T) {
 	if os.Getenv("TEST_DB_DSN") == "" {
 		t.Skip("TEST_DB_DSN 未配置，跳过隔离数据库测试")
 	}
@@ -190,77 +214,134 @@ func TestImportCSGBlueprint_MeshServiceKeepsZeroTCPListenPort(t *testing.T) {
 		t.Fatalf("SetupWithDB failed: %v", err)
 	}
 
+	prod := models.PlatformArchElement{Identifier: "MESH_PROD", NameCn: "Mesh产品", NameEn: "MESH_PROD", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create product failed: %v", err)
+	}
 	agent := models.Agent{
-		Name:     "csg-mesh-agent",
-		Endpoint: "http://127.0.0.1:9992",
-		Status:   models.AgentStatusOnline,
-		Scope:    models.ScopeShared,
+		ProductID: prod.ID,
+		Name:      "csg-mesh-agent",
+		Endpoint:  "http://127.0.0.1:9992",
+		Status:    models.AgentStatusOnline,
+		Scope:     models.ScopeShared,
 	}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("create agent failed: %v", err)
 	}
-	subsys := models.Subsystem{Code: "mesh_sub", Name: "MeshSub"}
+	subsys := models.PlatformArchElement{Identifier: "MESH_SUB", NameCn: "MeshSub", NameEn: "MESH_SUB", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	if err := db.Create(&subsys).Error; err != nil {
 		t.Fatalf("create subsystem failed: %v", err)
 	}
+	modMesh := models.PlatformArchElement{Identifier: "MOD_MESH", NameCn: "MeshMod", NameEn: "MOD_MESH", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(subsys.ID)}
+	modTCP := models.PlatformArchElement{Identifier: "MOD_TCP", NameCn: "TcpMod", NameEn: "MOD_TCP", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(subsys.ID)}
+	if err := db.Create(&modMesh).Error; err != nil {
+		t.Fatalf("create modMesh failed: %v", err)
+	}
+	if err := db.Create(&modTCP).Error; err != nil {
+		t.Fatalf("create modTCP failed: %v", err)
+	}
+	_, _ = models.EnsureArchProfile(db, prod.ID, modMesh, 0)
+	_, _ = models.EnsureArchProfile(db, prod.ID, modTCP, 0)
 
-	res, err := topology.ImportCSGBlueprint(db, topology.CSGBlueprintImportInput{
-		AgentID:            agent.ID,
-		SubsystemID:        subsys.ID,
-		ImportDependencies: true,
-		OperatorID:         1,
-		Live: &agentproto.CSGTopologyReport{
-			DiscoveryMode: "CROSMESH_RPCMON",
-			Services: []agentproto.CSGServiceInfo{
-				{
-					ServiceName: "MeshOnlySvc-MeshOnlySvc",
-					Addr:        "dophi_mesh://ipv4:10.29.92.80:16000",
-					Transport:   "MESH",
-					HostIP:      "10.29.92.80",
-					Port:        16000,
-					ServerPID:   7701,
-					ServerProc:  "mesh_only_svr",
-					IsLocal:     true,
-				},
-				{
-					ServiceName: "TcpSvc-TcpSvc",
-					Addr:        "tcp://ipv4:10.29.92.80:18080",
-					Transport:   "TCP",
-					HostIP:      "10.29.92.80",
-					Port:        18080,
-					ServerPID:   7702,
-					ServerProc:  "tcp_svr",
-					IsLocal:     true,
-				},
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_MESH", Name: "Mesh进程组"}
+	if err := db.Create(&pgrp).Error; err != nil {
+		t.Fatalf("create pgrp failed: %v", err)
+	}
+	apMesh := models.ArchProcess{
+		ProductID:         prod.ID,
+		GroupID:           pgrp.ID,
+		Code:              "mesh_only_svr",
+		Name:              "MeshOnlySvr",
+		DefaultListenPort: 0,
+		DefaultCmdPattern: "mesh_only_svr",
+	}
+	apTCP := models.ArchProcess{
+		ProductID:         prod.ID,
+		GroupID:           pgrp.ID,
+		Code:              "tcp_svr",
+		Name:              "TcpSvr",
+		DefaultListenPort: 18080,
+		DefaultCmdPattern: "tcp_svr",
+	}
+	if err := db.Create(&apMesh).Error; err != nil {
+		t.Fatalf("create apMesh failed: %v", err)
+	}
+	if err := db.Create(&apTCP).Error; err != nil {
+		t.Fatalf("create apTCP failed: %v", err)
+	}
+	if err := db.Create(&models.Process{
+		AgentID:             agent.ID,
+		ArchProcessID:       apMesh.ID,
+		EffectiveListenPort: 0,
+		ExtraDownstreams:    datatypes.JSON("[]"),
+	}).Error; err != nil {
+		t.Fatalf("create mountMesh failed: %v", err)
+	}
+	if err := db.Create(&models.Process{
+		AgentID:             agent.ID,
+		ArchProcessID:       apTCP.ID,
+		EffectiveListenPort: 18080,
+		ExtraDownstreams:    datatypes.JSON("[]"),
+	}).Error; err != nil {
+		t.Fatalf("create mountTCP failed: %v", err)
+	}
+
+	if err := db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: modMesh.ID, ArchProcessID: apMesh.ID, BindingSource: models.BindingSourceManual}).Error; err != nil {
+		t.Fatalf("bind modMesh failed: %v", err)
+	}
+	if err := db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: modTCP.ID, ArchProcessID: apTCP.ID, BindingSource: models.BindingSourceManual}).Error; err != nil {
+		t.Fatalf("bind modTCP failed: %v", err)
+	}
+
+	svcMesh := models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(modMesh.ID), ServiceName: "MeshOnlySvc-MeshOnlySvc", DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTCP := models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(modTCP.ID), ServiceName: "TcpSvc-TcpSvc", DiffIgnorePaths: datatypes.JSON("[]")}
+	if err := db.Create(&svcMesh).Error; err != nil {
+		t.Fatalf("create svcMesh failed: %v", err)
+	}
+	if err := db.Create(&svcTCP).Error; err != nil {
+		t.Fatalf("create svcTCP failed: %v", err)
+	}
+
+	reconciled, err := topology.ReconcileLiveCSGWithSSOT(db, agent.ID, &agentproto.CSGTopologyReport{
+		DiscoveryMode: "CROSMESH_RPCMON",
+		Services: []agentproto.CSGServiceInfo{
+			{
+				ServiceName: "MeshOnlySvc-MeshOnlySvc",
+				Addr:        "dophi_mesh://ipv4:10.29.92.80:16000",
+				Transport:   "MESH",
+				HostIP:      "10.29.92.80",
+				Port:        16000,
+				ServerPID:   7701,
+				ServerProc:  "mesh_only_svr",
+				IsLocal:     true,
+			},
+			{
+				ServiceName: "TcpSvc-TcpSvc",
+				Addr:        "tcp://ipv4:10.29.92.80:18080",
+				Transport:   "TCP",
+				HostIP:      "10.29.92.80",
+				Port:        18080,
+				ServerPID:   7702,
+				ServerProc:  "tcp_svr",
+				IsLocal:     true,
 			},
 		},
 	})
 	if err != nil {
-		t.Fatalf("ImportCSGBlueprint failed: %v", err)
+		t.Fatalf("ReconcileLiveCSGWithSSOT failed: %v", err)
 	}
-	if res.CreatedServices != 2 || res.CreatedProcesses != 2 {
-		t.Fatalf("unexpected import result: %+v", res)
-	}
-
-	var apMesh, apTCP models.ArchProcess
-	if err := db.Where("code = ?", "mesh_only_svr").First(&apMesh).Error; err != nil {
-		t.Fatalf("find apMesh failed: %v", err)
-	}
-	if err := db.Where("code = ?", "tcp_svr").First(&apTCP).Error; err != nil {
-		t.Fatalf("find apTCP failed: %v", err)
-	}
-	if apMesh.DefaultListenPort != 0 {
-		t.Fatalf("expected MESH ArchProcess DefaultListenPort=0, got %d", apMesh.DefaultListenPort)
-	}
-	if apTCP.DefaultListenPort != 18080 {
-		t.Fatalf("expected TCP ArchProcess DefaultListenPort=18080, got %d", apTCP.DefaultListenPort)
+	if reconciled.Summary.MatchedCount != 2 || reconciled.Summary.UndeclaredCount != 0 || reconciled.Summary.MissingInLiveCount != 0 {
+		t.Fatalf("expected 2 MATCHED services (MESH + TCP), got summary=%+v", reconciled.Summary)
 	}
 
 	var mountMesh models.Process
 	if err := db.Where("agent_id = ? AND arch_process_id = ?", agent.ID, apMesh.ID).First(&mountMesh).Error; err != nil {
 		t.Fatalf("find mountMesh failed: %v", err)
 	}
-	if mountMesh.EffectiveListenPort != 0 {
-		t.Fatalf("expected MESH Process EffectiveListenPort=0, got %d", mountMesh.EffectiveListenPort)
+	if apMesh.DefaultListenPort != 0 || mountMesh.EffectiveListenPort != 0 {
+		t.Fatalf("expected MESH listen port 0, got ap=%d mount=%d", apMesh.DefaultListenPort, mountMesh.EffectiveListenPort)
+	}
+	if apTCP.DefaultListenPort != 18080 {
+		t.Fatalf("expected TCP ArchProcess DefaultListenPort=18080, got %d", apTCP.DefaultListenPort)
 	}
 }

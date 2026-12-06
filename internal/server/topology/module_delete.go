@@ -9,7 +9,6 @@ import (
 	"code-contract/models"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ReferencingModuleDTO 依赖引用阻断时的消费方模块摘要
@@ -32,40 +31,37 @@ func (e *DependencyReferencedError) Error() string {
 	return e.Message
 }
 
-// DeleteModuleResult 记录 DeleteModuleTx 原子迁移与删除结果，供 P1 审计快照使用
-type DeleteModuleResult struct {
-	Module           models.Module `json:"module"`
-	DeletedServices  int           `json:"deleted_services"`
-	RevertedServices int           `json:"reverted_services"`
-	MergedServices   int           `json:"merged_services"`
+// CleanupModuleResult 记录清理模块在 code-contract 侧契约关联的原子结果
+type CleanupModuleResult struct {
+	ModuleElementID  uint `json:"module_element_id"`
+	DeletedServices  int  `json:"deleted_services"`
+	RevertedServices int  `json:"reverted_services"`
+	MergedServices   int  `json:"merged_services"`
+	DeletedBindings  int  `json:"deleted_bindings"`
 }
 
-// DeleteModuleTx 按 ADR-24 §5.1 不变量 I6/I7 在单个数据库事务内删除模块并显式处理旗下服务：
-// 1. 锁定 Module 行并校验无契约定义者/消费方依赖；
-// 2. I6 守卫：若旗下任一服务被 ModuleDependency.service_id 引用，返回 *DependencyReferencedError (409)；
-// 3. I7 迁移：有放置的服务原地回退为未认领 (source=MIGRATED) 或合并到既有同名未认领身份；无放置的手工服务物理删除；
-// 4. 删除 Module 行。
-func DeleteModuleTx(tx *gorm.DB, moduleID uint64) (*DeleteModuleResult, error) {
-	var mod models.Module
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&mod, moduleID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrModuleNotFound
-		}
+// CleanupModuleContractRefsTx 在单事务内清理某逻辑模块在 code-contract 中的契约引用（服务回退未认领/合并、删除无放置手工服务与 N:M 进程绑定），
+// 供 DETACHED 孤儿清理或迁移场景使用（严禁修改共享表 architecture_elements）。
+func CleanupModuleContractRefsTx(tx *gorm.DB, productID uint, moduleElementID uint) (*CleanupModuleResult, error) {
+	archSnap, err := LoadProductArchSnapshot(tx, productID)
+	if err != nil {
 		return nil, err
 	}
+	modName := fmt.Sprintf("MOD_%d", moduleElementID)
+	if sum := archSnap.ModuleSummary(moduleElementID); sum != nil {
+		modName = sum.Name
+	}
 
-	if mod.ModuleKind == models.ModuleKindContractLib {
-		var contractCount int64
-		if err := tx.Model(&models.ServiceContract{}).Where("definer_module_id = ?", moduleID).Count(&contractCount).Error; err != nil {
-			return nil, err
-		}
-		if contractCount > 0 {
-			return nil, ErrContractLibHasContractsCannotDelete
-		}
+	var contractCount int64
+	if err := tx.Model(&models.ServiceContract{}).Where("definer_element_id = ?", moduleElementID).Count(&contractCount).Error; err != nil {
+		return nil, err
+	}
+	if contractCount > 0 {
+		return nil, ErrContractLibHasContractsCannotDelete
 	}
 
 	var consumerDepCount int64
-	if err := tx.Model(&models.ModuleDependency{}).Where("consumer_module_id = ?", moduleID).Count(&consumerDepCount).Error; err != nil {
+	if err := tx.Model(&models.ModuleDependency{}).Where("consumer_element_id = ?", moduleElementID).Count(&consumerDepCount).Error; err != nil {
 		return nil, err
 	}
 	if consumerDepCount > 0 {
@@ -73,7 +69,7 @@ func DeleteModuleTx(tx *gorm.DB, moduleID uint64) (*DeleteModuleResult, error) {
 	}
 
 	var svcs []models.ModuleService
-	if err := tx.Where("module_id = ?", moduleID).Order("id ASC").Find(&svcs).Error; err != nil {
+	if err := tx.Where("module_element_id = ?", moduleElementID).Order("id ASC").Find(&svcs).Error; err != nil {
 		return nil, err
 	}
 
@@ -85,38 +81,36 @@ func DeleteModuleTx(tx *gorm.DB, moduleID uint64) (*DeleteModuleResult, error) {
 			svcNameByID[s.ID] = s.ServiceName
 		}
 
-		// I6 依赖守卫：检查服务是否被下游 ModuleDependency.service_id 引用
 		var refDeps []models.ModuleDependency
-		if err := tx.Preload("ConsumerModule").Where("service_id IN ?", svcIDs).Order("id ASC").Find(&refDeps).Error; err != nil {
+		if err := tx.Where("service_id IN ?", svcIDs).Order("id ASC").Find(&refDeps).Error; err != nil {
 			return nil, err
 		}
 		if len(refDeps) > 0 {
 			refs := make([]ReferencingModuleDTO, 0, len(refDeps))
 			for _, d := range refDeps {
 				ref := ReferencingModuleDTO{
-					ModuleID: d.ConsumerModuleID,
+					ModuleID: uint64(d.ConsumerElementID),
 				}
 				if d.ServiceID != nil {
 					ref.ServiceID = *d.ServiceID
 					ref.ServiceName = svcNameByID[*d.ServiceID]
 				}
-				if d.ConsumerModule != nil {
-					ref.ModuleCode = d.ConsumerModule.Code
-					ref.ModuleName = d.ConsumerModule.Name
+				if cSum := archSnap.ModuleSummary(d.ConsumerElementID); cSum != nil {
+					ref.ModuleCode = cSum.Code
+					ref.ModuleName = cSum.Name
 				}
 				refs = append(refs, ref)
 			}
 			return nil, &DependencyReferencedError{
 				Code:               "DEPENDENCY_REFERENCED",
-				Message:            fmt.Sprintf("模块 [%s] 下存在被 %d 项下游逻辑依赖引用的服务，请先解除相关依赖", mod.Name, len(refs)),
+				Message:            fmt.Sprintf("模块 [%s] 下存在被 %d 项下游逻辑依赖引用的服务，请先解除相关依赖", modName, len(refs)),
 				ReferencingModules: refs,
 			}
 		}
 	}
 
-	res := &DeleteModuleResult{Module: mod}
+	res := &CleanupModuleResult{ModuleElementID: moduleElementID}
 
-	// I7 逐个处理服务：有放置回退或合并，无放置纯手工直接删除
 	for _, svc := range svcs {
 		var plcCount int64
 		if err := tx.Model(&models.ServicePlacement{}).Where("module_service_id = ?", svc.ID).Count(&plcCount).Error; err != nil {
@@ -124,7 +118,6 @@ func DeleteModuleTx(tx *gorm.DB, moduleID uint64) (*DeleteModuleResult, error) {
 		}
 
 		if plcCount == 0 && svc.Source == models.ServiceSourceManual {
-			// 纯手工无放置服务直接物理删除（先清理可能残留的 DependencyDecision，实际外键也是 CASCADE）
 			if err := tx.Delete(&models.ModuleService{}, svc.ID).Error; err != nil {
 				return nil, err
 			}
@@ -132,9 +125,8 @@ func DeleteModuleTx(tx *gorm.DB, moduleID uint64) (*DeleteModuleResult, error) {
 			continue
 		}
 
-		// 检查是否已存在同名未认领身份 (MULTI_IMPL 场景)
 		var existingUnclaimed models.ModuleService
-		findErr := tx.Where("service_name = ? AND module_id IS NULL", svc.ServiceName).First(&existingUnclaimed).Error
+		findErr := tx.Where("product_id = ? AND service_name = ? AND module_element_id IS NULL", svc.ProductID, svc.ServiceName).First(&existingUnclaimed).Error
 		if findErr == nil {
 			if err := mergeServiceIntoUnclaimedTx(tx, &svc, &existingUnclaimed); err != nil {
 				return nil, err
@@ -145,9 +137,8 @@ func DeleteModuleTx(tx *gorm.DB, moduleID uint64) (*DeleteModuleResult, error) {
 			return nil, findErr
 		}
 
-		// 若无同名未认领身份，且有放置（或来源为 CSG_DISCOVERED/MIGRATED），原地清空认领归属并置 MIGRATED
 		if err := tx.Model(&models.ModuleService{}).Where("id = ?", svc.ID).Updates(map[string]interface{}{
-			"module_id":              nil,
+			"module_element_id":      nil,
 			"contract_id":            nil,
 			"impl_key":               "",
 			"is_custom_service_name": false,
@@ -160,19 +151,20 @@ func DeleteModuleTx(tx *gorm.DB, moduleID uint64) (*DeleteModuleResult, error) {
 		res.RevertedServices++
 	}
 
-	// 清理以该模块作为冗余 provider_module_id 的历史残留引用（如有）
-	if err := tx.Model(&models.ModuleDependency{}).Where("provider_module_id = ?", moduleID).Update("provider_module_id", nil).Error; err != nil {
+	if err := tx.Model(&models.ModuleDependency{}).Where("provider_element_id = ?", moduleElementID).Update("provider_element_id", nil).Error; err != nil {
 		return nil, err
 	}
 
-	if err := tx.Delete(&mod).Error; err != nil {
-		return nil, err
+	bindRes := tx.Where("module_element_id = ?", moduleElementID).Delete(&models.ModuleProcessBinding{})
+	if bindRes.Error != nil {
+		return nil, bindRes.Error
 	}
+	res.DeletedBindings = int(bindRes.RowsAffected)
+
 	return res, nil
 }
 
 func mergeServiceIntoUnclaimedTx(tx *gorm.DB, sourceSvc, targetUnclaimed *models.ModuleService) error {
-	// 1. 合并 ServicePlacement（按 process_id 去重，保留 last_seen_at 最新一条）
 	var srcPlacements []models.ServicePlacement
 	if err := tx.Where("module_service_id = ?", sourceSvc.ID).Order("id ASC").Find(&srcPlacements).Error; err != nil {
 		return err
@@ -191,7 +183,6 @@ func mergeServiceIntoUnclaimedTx(tx *gorm.DB, sourceSvc, targetUnclaimed *models
 			return err
 		}
 
-		// 目标已存在同一 process_id 放置：若源更新，则将源关键观测字段覆盖到目标，随后删除重复源放置
 		if sp.LastSeenAt.After(dstSP.LastSeenAt) {
 			if err := tx.Model(&models.ServicePlacement{}).Where("id = ?", dstSP.ID).Updates(map[string]interface{}{
 				"raw_service_name":   sp.RawServiceName,
@@ -211,7 +202,6 @@ func mergeServiceIntoUnclaimedTx(tx *gorm.DB, sourceSvc, targetUnclaimed *models
 		}
 	}
 
-	// 2. 并集合并 diff_ignore_paths
 	mergedPaths := mergeJSONStringLists(targetUnclaimed.DiffIgnorePaths, sourceSvc.DiffIgnorePaths)
 	mergedJSON, _ := json.Marshal(mergedPaths)
 	if err := tx.Model(&models.ModuleService{}).Where("id = ?", targetUnclaimed.ID).
@@ -219,7 +209,6 @@ func mergeServiceIntoUnclaimedTx(tx *gorm.DB, sourceSvc, targetUnclaimed *models
 		return err
 	}
 
-	// 3. 将 ProcessDependency.service_id 及 DependencyDecision 重指向既有未认领身份
 	if err := tx.Model(&models.ProcessDependency{}).Where("service_id = ?", sourceSvc.ID).
 		Update("service_id", targetUnclaimed.ID).Error; err != nil {
 		return err
@@ -228,7 +217,6 @@ func mergeServiceIntoUnclaimedTx(tx *gorm.DB, sourceSvc, targetUnclaimed *models
 		return err
 	}
 
-	// 4. 删除回退源行
 	return tx.Delete(&models.ModuleService{}, sourceSvc.ID).Error
 }
 

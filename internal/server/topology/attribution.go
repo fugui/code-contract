@@ -146,31 +146,32 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 	}
 	dependMap := make(map[uint64]map[string]bool)
 	for _, dep := range deps {
-		if dependMap[dep.ConsumerModuleID] == nil {
-			dependMap[dep.ConsumerModuleID] = make(map[string]bool)
+		consumerID := uint64(dep.ConsumerElementID)
+		if dependMap[consumerID] == nil {
+			dependMap[consumerID] = make(map[string]bool)
 		}
 		if dep.Service != nil {
 			key := strings.TrimSpace(dep.Service.ServiceName)
-			dependMap[dep.ConsumerModuleID][key] = true
+			dependMap[consumerID][key] = true
 		} else if dep.Contract != nil {
 			key := strings.TrimSpace(dep.Contract.ServiceName)
-			dependMap[dep.ConsumerModuleID][key] = true
+			dependMap[consumerID][key] = true
 			// 若各实现模块使用了自定义运行期服务名（如 DH_SyncService），同步展开至源模块归因匹配集合
 			if dep.ContractID != nil {
 				if cInfo, ok := resolver.contractsByID[*dep.ContractID]; ok {
 					for _, impl := range cInfo.Implementations {
 						if impl.ServiceName != "" {
-							dependMap[dep.ConsumerModuleID][impl.ServiceName] = true
+							dependMap[consumerID][impl.ServiceName] = true
 						}
 					}
 				}
 			}
 		} else if dep.IsExternal && dep.ExternalService != "" {
-			dependMap[dep.ConsumerModuleID][strings.TrimSpace(dep.ExternalService)] = true
+			dependMap[consumerID][strings.TrimSpace(dep.ExternalService)] = true
 		}
 	}
 
-	// 3. 加载同产品进程承载模块映射 (通过 ArchProcessID 映射) 与 Stage 1 物理放置索引
+	// 3. 加载同产品进程承载模块映射 (通过 ModuleProcessBinding 映射) 与 Stage 1 物理放置索引
 	var allProcs []models.Process
 	procQ := db.WithContext(ctx).Joins("JOIN contract_agents a ON a.id = contract_processes.agent_id")
 	if pid > 0 {
@@ -179,19 +180,17 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 	if err := procQ.Find(&allProcs).Error; err != nil {
 		return err
 	}
-	var allModules []models.Module
-	modQ := db.WithContext(ctx).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id").Where("contract_modules.arch_process_id IS NOT NULL")
+	var allBindings []models.ModuleProcessBinding
+	bindQ := db.WithContext(ctx)
 	if pid > 0 {
-		modQ = modQ.Where("s.product_id = ?", pid)
+		bindQ = bindQ.Where("product_id = ?", pid)
 	}
-	if err := modQ.Find(&allModules).Error; err != nil {
+	if err := bindQ.Order("id ASC").Find(&allBindings).Error; err != nil {
 		return err
 	}
 	archModules := make(map[uint64][]uint64)
-	for _, m := range allModules {
-		if m.ArchProcessID != nil {
-			archModules[*m.ArchProcessID] = append(archModules[*m.ArchProcessID], m.ID)
-		}
+	for _, b := range allBindings {
+		archModules[b.ArchProcessID] = append(archModules[b.ArchProcessID], uint64(b.ModuleElementID))
 	}
 	processModules := make(map[uint64][]uint64)
 	procArchMap := make(map[uint64]uint64)

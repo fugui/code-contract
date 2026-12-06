@@ -843,43 +843,89 @@ func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []
 	}
 
 	dedup := make(map[uint64]AffectedDependent)
-	addModuleToDedup := func(cm *models.Module) {
-		if cm == nil {
-			return
+	elemByID := make(map[uint]models.PlatformArchElement)
+	var allElems []models.PlatformArchElement
+	if productID > 0 {
+		allElems, _ = models.LoadProductArchElements(db, productID)
+	} else {
+		_ = db.Order("id ASC").Find(&allElems).Error
+	}
+	for _, el := range allElems {
+		elemByID[el.ID] = el
+	}
+	profByElemID := make(map[uint]models.ArchProfile)
+	var profs []models.ArchProfile
+	_ = db.Where("product_id = ?", productID).Find(&profs).Error
+	for _, p := range profs {
+		profByElemID[p.ArchElementID] = p
+	}
+	procCodeByModID := make(map[uint]string)
+	var bindings []models.ModuleProcessBinding
+	_ = db.Preload("ArchProcess").Where("product_id = ?", productID).Order("id ASC").Find(&bindings).Error
+	for _, b := range bindings {
+		if _, exists := procCodeByModID[b.ModuleElementID]; !exists && b.ArchProcess != nil {
+			procCodeByModID[b.ModuleElementID] = b.ArchProcess.Code
 		}
-		archCode := ""
-		if cm.ArchProcess != nil {
-			archCode = cm.ArchProcess.Code
+	}
+	ownerNames := make(map[uint]string)
+	var ownerIDs []uint
+	for _, el := range allElems {
+		if el.OwnerID != nil && *el.OwnerID > 0 {
+			ownerIDs = append(ownerIDs, *el.OwnerID)
 		}
-		ownerName := ""
-		if cm.Owner != nil {
-			if cm.Owner.Name != "" {
-				ownerName = cm.Owner.Name
-			} else {
-				ownerName = cm.Owner.Username
+	}
+	if len(ownerIDs) > 0 {
+		var users []models.User
+		if err := db.Select("id, name, username").Where("id IN ?", ownerIDs).Find(&users).Error; err == nil {
+			for _, u := range users {
+				if u.Name != "" {
+					ownerNames[u.ID] = u.Name
+				} else {
+					ownerNames[u.ID] = u.Username
+				}
 			}
 		}
+	}
 
-		dedup[cm.ID] = AffectedDependent{
-			ModuleID:        cm.ID,
-			ModuleCode:      cm.Code,
-			ModuleName:      cm.Name,
-			ArchProcessCode: archCode,
+	addModuleIDToDedup := func(modElemID uint) {
+		if modElemID == 0 {
+			return
+		}
+		code := ""
+		name := ""
+		ownerName := ""
+		if el, ok := elemByID[modElemID]; ok {
+			code = el.Identifier
+			name = el.DisplayName()
+			if el.OwnerID != nil {
+				ownerName = ownerNames[*el.OwnerID]
+			}
+		} else if p, ok := profByElemID[modElemID]; ok {
+			code = p.CachedIdentifier
+			name = p.CachedName
+		} else {
+			code = fmt.Sprintf("MOD_%d", modElemID)
+			name = code
+		}
+		dedup[uint64(modElemID)] = AffectedDependent{
+			ModuleID:        uint64(modElemID),
+			ModuleCode:      code,
+			ModuleName:      name,
+			ArchProcessCode: procCodeByModID[modElemID],
 			OwnerName:       ownerName,
 		}
 	}
 
 	// 1. 查找服务列表对应的 ModuleService 与 ServiceContract（同时覆盖运行期 service_name 与 .pb proto_service_name）
 	var modSvcs []models.ModuleService
-	_ = db.Preload("Module.ArchProcess").Preload("Module.Owner").
-		Where("product_id = ? AND (service_name IN ? OR proto_service_name IN ?)", productID, services, services).Find(&modSvcs).Error
+	_ = db.Where("product_id = ? AND (service_name IN ? OR proto_service_name IN ?)", productID, services, services).Find(&modSvcs).Error
 
 	// 若由 0-Service (如 BASE_LIB) 反向 import 闭包穿透而来，其服务提供方模块亦直接受影响
 	for _, ms := range modSvcs {
 		_, fromClosureSvc := closureSvcSet[ms.ServiceName]
 		_, fromClosureProto := closureSvcSet[ms.ProtoServiceName]
-		if (fromClosureSvc || fromClosureProto) && ms.Module != nil {
-			addModuleToDedup(ms.Module)
+		if (fromClosureSvc || fromClosureProto) && ms.ModuleElementID != nil {
+			addModuleIDToDedup(*ms.ModuleElementID)
 		}
 	}
 
@@ -904,36 +950,28 @@ func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []
 		}
 
 		var fullContracts []models.ServiceContract
-		_ = db.Preload("DefinerModule.ArchProcess").Preload("DefinerModule.Owner").
-			Where("product_id = ? AND id IN ?", productID, cIDs).Find(&fullContracts).Error
+		_ = db.Where("product_id = ? AND id IN ?", productID, cIDs).Find(&fullContracts).Error
 
 		// (a) 定义模块 (Definer Module, 即 FM A 本身)
 		for _, fc := range fullContracts {
-			if fc.DefinerModule != nil {
-				addModuleToDedup(fc.DefinerModule)
-			}
+			addModuleIDToDedup(fc.DefinerElementID)
 		}
 
 		// (b) 全部实现模块 (Implementation Modules, FM B/C/D)
 		var implSvcs []models.ModuleService
-		_ = db.Preload("Module.ArchProcess").Preload("Module.Owner").
-			Where("product_id = ? AND contract_id IN ?", productID, cIDs).Find(&implSvcs).Error
+		_ = db.Where("product_id = ? AND contract_id IN ?", productID, cIDs).Find(&implSvcs).Error
 		for _, is := range implSvcs {
-			if is.Module != nil {
-				addModuleToDedup(is.Module)
+			if is.ModuleElementID != nil {
+				addModuleIDToDedup(*is.ModuleElementID)
 			}
-			// 也把实现服务的 ID 归入待查依赖
 			modSvcs = append(modSvcs, is)
 		}
 
 		// (c) 声明了 DISPATCH 契约依赖的消费模块 (FM X)
 		var dispatchDeps []models.ModuleDependency
-		_ = db.Preload("ConsumerModule.ArchProcess").Preload("ConsumerModule.Owner").
-			Where("product_id = ? AND contract_id IN ?", productID, cIDs).Find(&dispatchDeps).Error
+		_ = db.Where("product_id = ? AND contract_id IN ?", productID, cIDs).Find(&dispatchDeps).Error
 		for _, dep := range dispatchDeps {
-			if dep.ConsumerModule != nil {
-				addModuleToDedup(dep.ConsumerModule)
-			}
+			addModuleIDToDedup(dep.ConsumerElementID)
 		}
 	}
 
@@ -945,12 +983,9 @@ func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []
 		}
 
 		var deps []models.ModuleDependency
-		if err := db.Preload("ConsumerModule.ArchProcess").Preload("ConsumerModule.Owner").
-			Where("product_id = ? AND service_id IN ?", productID, svcIDs).Find(&deps).Error; err == nil {
+		if err := db.Where("product_id = ? AND service_id IN ?", productID, svcIDs).Find(&deps).Error; err == nil {
 			for _, dep := range deps {
-				if dep.ConsumerModule != nil {
-					addModuleToDedup(dep.ConsumerModule)
-				}
+				addModuleIDToDedup(dep.ConsumerElementID)
 			}
 		}
 	}

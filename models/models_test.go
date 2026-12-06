@@ -25,11 +25,10 @@ func TestAll14ModelsTablePrefixAndMigration(t *testing.T) {
 	}
 
 	modelsList := []tabler{
-		Subsystem{},
-		FunctionalGroup{},
+		ArchProfile{},
 		ArchProcessGroup{},
 		ArchProcess{},
-		Module{},
+		ModuleProcessBinding{},
 		ModuleService{},
 		ModuleDependency{},
 		Agent{},
@@ -46,8 +45,8 @@ func TestAll14ModelsTablePrefixAndMigration(t *testing.T) {
 		ModuleSetting{},
 	}
 
-	if len(modelsList) != 19 {
-		t.Fatalf("模型清单数量期望为 19 (18 张业务模型 + ModuleSetting)，实际为: %d", len(modelsList))
+	if len(modelsList) != 18 {
+		t.Fatalf("模型清单数量期望为 18 (17 张核心业务模型 + ModuleSetting)，实际为: %d", len(modelsList))
 	}
 
 	for _, m := range modelsList {
@@ -149,69 +148,50 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 
-	// 准备三级架构基线数据
-	sub := Subsystem{
-		Code: "SUB_TEST",
-		Name: "测试子系统",
+	// 准备平台逻辑架构树基线数据 (ADR-36)
+	tree, err := SeedTestProductTree(db, "PARTIAL_IDX", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree 失败: %v", err)
 	}
-	if err := db.Create(&sub).Error; err != nil {
-		t.Fatalf("创建 Subsystem 失败: %v", err)
-	}
-
-	fg := FunctionalGroup{
-		SubsystemID: sub.ID,
-		Code:        "FG_TEST",
-		Name:        "测试功能组",
-		Level:       1,
-		Path:        "/1/",
-	}
-	if err := db.Create(&fg).Error; err != nil {
-		t.Fatalf("创建 FunctionalGroup 失败: %v", err)
-	}
-
-	mod1 := Module{
-		SubsystemID: sub.ID,
-		GroupID:     fg.ID,
-		Code:        "MOD_TEST_1",
-		Name:        "测试模块1",
-	}
-	if err := db.Create(&mod1).Error; err != nil {
-		t.Fatalf("创建 Module1 失败: %v", err)
-	}
-
-	mod2 := Module{
-		SubsystemID: sub.ID,
-		GroupID:     fg.ID,
-		Code:        "MOD_TEST_2",
-		Name:        "测试模块2",
+	mod1 := tree.Module
+	grpID := tree.Group.ID
+	mod2 := PlatformArchElement{
+		Identifier: "MOD_TEST_2",
+		NameCn:     "测试模块2",
+		NameEn:     "MOD_TEST_2",
+		Type:       ArchElemTypeModule,
+		ParentID:   &grpID,
 	}
 	if err := db.Create(&mod2).Error; err != nil {
 		t.Fatalf("创建 Module2 失败: %v", err)
 	}
 
-	// 1. 验证 ModuleService PROVIDE 相同 Service 全局唯一性拦截，以及 ModuleDependency 内部/外部依赖与唯一约束
+	// 1. 验证 ModuleService PROVIDE 相同 Service 产品域内唯一性拦截，以及 ModuleDependency 内部/外部依赖与唯一约束
 	prov1 := ModuleService{
-		ModuleID:    Uint64Ptr(mod1.ID),
-		ServiceName: "pkg.order.OrderService",
+		ProductID:       tree.Product.ID,
+		ModuleElementID: UintPtr(mod1.ID),
+		ServiceName:     "pkg.order.OrderService",
 	}
 	if err := db.Create(&prov1).Error; err != nil {
 		t.Fatalf("Module1 声明 PROVIDE Service 失败: %v", err)
 	}
 
 	prov2 := ModuleService{
-		ModuleID:    Uint64Ptr(mod2.ID),
-		ServiceName: "pkg.order.OrderService",
+		ProductID:       tree.Product.ID,
+		ModuleElementID: UintPtr(mod2.ID),
+		ServiceName:     "pkg.order.OrderService",
 	}
-	// 期望被 uk_contract_mod_svc_name 唯一索引拦截
+	// 期望被 uk_contract_mod_svc_name_excl 唯一索引拦截
 	errProv2 := db.Create(&prov2).Error
 	if errProv2 == nil {
-		t.Fatalf("期望不同模块声明相同 PROVIDE Service 被 uk_contract_mod_svc_name 拦截，但成功插入了！")
+		t.Fatalf("期望不同模块声明相同 PROVIDE Service 被 uk_contract_mod_svc_name_excl 拦截，但成功插入了！")
 	}
 
 	depInternal := ModuleDependency{
-		ConsumerModuleID: mod2.ID,
-		ServiceID:        &prov1.ID,
-		ProviderModuleID: &mod1.ID,
+		ProductID:         tree.Product.ID,
+		ConsumerElementID: mod2.ID,
+		ServiceID:         &prov1.ID,
+		ProviderElementID: UintPtr(mod1.ID),
 	}
 	if err := db.Create(&depInternal).Error; err != nil {
 		t.Fatalf("Module2 声明依赖 Module1 的 Service 失败: %v", err)
@@ -219,9 +199,10 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 
 	// 尝试重复依赖相同 service 期望拦截
 	depInternalDup := ModuleDependency{
-		ConsumerModuleID: mod2.ID,
-		ServiceID:        &prov1.ID,
-		ProviderModuleID: &mod1.ID,
+		ProductID:         tree.Product.ID,
+		ConsumerElementID: mod2.ID,
+		ServiceID:         &prov1.ID,
+		ProviderElementID: UintPtr(mod1.ID),
 	}
 	if err := db.Create(&depInternalDup).Error; err == nil {
 		t.Fatalf("期望重复依赖相同 Service 被 uk_contract_dep_tuple 拦截，但成功插入了！")
@@ -229,10 +210,11 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 
 	// 验证外部系统依赖支持
 	depExternal := ModuleDependency{
-		ConsumerModuleID: mod1.ID,
-		IsExternal:       true,
-		ExternalSystem:   "WeChatPay",
-		ExternalService:  "UnifiedOrder",
+		ProductID:         tree.Product.ID,
+		ConsumerElementID: mod1.ID,
+		IsExternal:        true,
+		ExternalSystem:    "WeChatPay",
+		ExternalService:   "UnifiedOrder",
 	}
 	if err := db.Create(&depExternal).Error; err != nil {
 		t.Fatalf("Module1 声明依赖外部三方系统失败: %v", err)
@@ -296,10 +278,9 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 		t.Fatalf("期望两个生效 Schema 激活相同接口被 uk_contract_active_proto_op 拦截，但成功插入了！")
 	}
 
-	// 3. 验证删除仍挂载 FunctionalGroup 的 Subsystem 被 ON DELETE RESTRICT 拦截
-	errDelSub := db.Delete(&sub).Error
-	if errDelSub == nil {
-		t.Fatalf("期望删除仍挂载 FunctionalGroup 的 Subsystem 被 ON DELETE RESTRICT 拦截，但成功删除了！")
+	// 3. 验证删除仍被引用的 ModuleService 被 ON DELETE RESTRICT 拦截
+	if err := db.Delete(&prov1).Error; err == nil {
+		t.Fatalf("期望删除仍被 ModuleDependency 引用的 ModuleService 被 ON DELETE RESTRICT 拦截，但成功删除了！")
 	}
 }
 
@@ -429,8 +410,8 @@ func TestCleanRebuild15Tables_MultiSharedEnvAndPortPartialUnique(t *testing.T) {
 	}
 
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 45 {
-		t.Fatalf("BusinessTableNames() 期望返回 45 张业务表，实际为 %d", len(bizTables))
+	if len(bizTables) != 43 {
+		t.Fatalf("BusinessTableNames() 期望返回 43 张业务表，实际为 %d", len(bizTables))
 	}
 	for _, tbl := range bizTables {
 		if tbl == (ModuleSetting{}).TableName() {
@@ -442,11 +423,11 @@ func TestCleanRebuild15Tables_MultiSharedEnvAndPortPartialUnique(t *testing.T) {
 	}
 
 	coreTables := []string{
-		"contract_subsystems",
-		"contract_functional_groups",
+		"contract_arch_profiles",
+		"contract_module_process_bindings",
+		"contract_product_ci_tokens",
 		"contract_arch_process_groups",
 		"contract_arch_processes",
-		"contract_modules",
 		"contract_module_services",
 		"contract_module_dependencies",
 		"contract_agents",

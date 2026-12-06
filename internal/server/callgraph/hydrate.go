@@ -3,6 +3,7 @@ package callgraph
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"code-contract/models"
@@ -86,10 +87,38 @@ func (c *HydrationCache) LoadFromDB(db *gorm.DB, procIDs []uint64, modIDs []uint
 	}
 
 	if len(modIDs) > 0 {
-		var mods []models.Module
-		if err := db.Select("id", "name").Where("id IN (?)", modIDs).Find(&mods).Error; err == nil {
-			for _, m := range mods {
-				c.ModuleNames[m.ID] = m.Name
+		elemIDs := make([]uint, 0, len(modIDs))
+		for _, id := range modIDs {
+			elemIDs = append(elemIDs, uint(id))
+		}
+		var elems []models.PlatformArchElement
+		if err := db.Select("id", "identifier", "name_cn", "name_en").Where("id IN (?)", elemIDs).Find(&elems).Error; err == nil {
+			for _, el := range elems {
+				c.ModuleNames[uint64(el.ID)] = el.DisplayName()
+			}
+		}
+		missing := make([]uint, 0)
+		for _, eid := range elemIDs {
+			if _, ok := c.ModuleNames[uint64(eid)]; !ok {
+				missing = append(missing, eid)
+			}
+		}
+		if len(missing) > 0 {
+			var profs []models.ArchProfile
+			if err := db.Select("arch_element_id", "cached_identifier", "cached_name").Where("arch_element_id IN (?)", missing).Find(&profs).Error; err == nil {
+				for _, p := range profs {
+					name := strings.TrimSpace(p.CachedName)
+					if name == "" {
+						name = strings.TrimSpace(p.CachedIdentifier)
+					}
+					if name == "" {
+						name = "未知模块"
+					}
+					if !strings.HasSuffix(name, "(已移除)") {
+						name += " (已移除)"
+					}
+					c.ModuleNames[uint64(p.ArchElementID)] = name
+				}
 			}
 		}
 	}

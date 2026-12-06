@@ -12,96 +12,27 @@ import (
 func TestBuildTopologyGraph_Logical(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
+	prod := seedTestProduct(t, db, "GRAPH_LOG_PROD")
+
 	// 1. 构造 2 个子系统
-	sub1, err := CreateSubsystem(db, SubsystemInput{Code: "SUB_TRADE", Name: "交易子系统"})
-	if err != nil {
-		t.Fatalf("创建子系统 sub1 失败: %v", err)
-	}
-	sub2, err := CreateSubsystem(db, SubsystemInput{Code: "SUB_RISK", Name: "风控子系统"})
-	if err != nil {
-		t.Fatalf("创建子系统 sub2 失败: %v", err)
-	}
+	sub1 := seedTestSubsystem(t, db, prod.ID, "SUB_TRADE", "交易子系统", nil, nil)
+	sub2 := seedTestSubsystem(t, db, prod.ID, "SUB_RISK", "风控子系统", nil, nil)
 
 	// 2. 构造 3 层自嵌套功能组: G1(L1) -> G2(L2) -> G3(L3)
-	g1, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub1.ID,
-		Code:        "G1",
-		Name:        "一级交易组",
-	})
-	if err != nil {
-		t.Fatalf("创建 G1 失败: %v", err)
-	}
-
-	g2, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub1.ID,
-		ParentID:    &g1.ID,
-		Code:        "G2",
-		Name:        "二级清算组",
-	})
-	if err != nil {
-		t.Fatalf("创建 G2 失败: %v", err)
-	}
-
-	g3, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub1.ID,
-		ParentID:    &g2.ID,
-		Code:        "G3",
-		Name:        "三级对账组",
-	})
-	if err != nil {
-		t.Fatalf("创建 G3 失败: %v", err)
-	}
-
-	// SUB2 的功能组
-	gSub2, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub2.ID,
-		Code:        "GRISK",
-		Name:        "风控规则组",
-	})
-	if err != nil {
-		t.Fatalf("创建 gSub2 失败: %v", err)
-	}
+	g1 := seedTestGroup(t, db, sub1.ID, "G1", "一级交易组", nil)
+	g2 := seedTestGroup(t, db, g1.ID, "G2", "二级清算组", nil)
+	g3 := seedTestGroup(t, db, g2.ID, "G3", "三级对账组", nil)
+	gSub2 := seedTestGroup(t, db, sub2.ID, "GRISK", "风控规则组", nil)
 
 	// 3. 构造 4 个功能模块
-	m1, err := CreateModule(db, ModuleInput{
-		GroupID: g1.ID,
-		Code:    "MOD_ORDER",
-		Name:    "订单模块",
-	})
-	if err != nil {
-		t.Fatalf("创建 m1 失败: %v", err)
-	}
-
-	m2, err := CreateModule(db, ModuleInput{
-		GroupID: g3.ID,
-		Code:    "MOD_RECONCILE",
-		Name:    "对账模块",
-	})
-	if err != nil {
-		t.Fatalf("创建 m2 失败: %v", err)
-	}
-
-	m3, err := CreateModule(db, ModuleInput{
-		GroupID: gSub2.ID,
-		Code:    "MOD_RULE",
-		Name:    "风控规则引擎",
-	})
-	if err != nil {
-		t.Fatalf("创建 m3 失败: %v", err)
-	}
-
-	m4, err := CreateModule(db, ModuleInput{
-		GroupID: gSub2.ID,
-		Code:    "MOD_AUDIT",
-		Name:    "审计归档模块",
-	})
-	if err != nil {
-		t.Fatalf("创建 m4 失败: %v", err)
-	}
+	m1 := seedTestModule(t, db, prod.ID, g1.ID, "MOD_ORDER", "订单模块")
+	m2 := seedTestModule(t, db, prod.ID, g3.ID, "MOD_RECONCILE", "对账模块")
+	m3 := seedTestModule(t, db, prod.ID, gSub2.ID, "MOD_RULE", "风控规则引擎")
+	m4 := seedTestModule(t, db, prod.ID, gSub2.ID, "MOD_AUDIT", "审计归档模块")
 
 	// 4. 提供服务
 	sReconcile, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    m2.ID,
+		ModuleID:    uint64(m2.ID),
 		ServiceName: "reconcile.v1.ReconcileService",
 	})
 	if err != nil {
@@ -109,7 +40,7 @@ func TestBuildTopologyGraph_Logical(t *testing.T) {
 	}
 
 	sRule, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    m3.ID,
+		ModuleID:    uint64(m3.ID),
 		ServiceName: "risk.v1.RuleEngineService",
 	})
 	if err != nil {
@@ -117,46 +48,37 @@ func TestBuildTopologyGraph_Logical(t *testing.T) {
 	}
 
 	// 5. 依赖边
-	// 5.1 跨子系统依赖: m1 -> m3 (MOD_ORDER -> MOD_RULE)
-	_, err = CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: m1.ID,
+	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
+		ConsumerModuleID: uint64(m1.ID),
 		ServiceID:        &sRule.ID,
 		IsExternal:       false,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("创建跨子系统依赖失败: %v", err)
 	}
-
-	// 5.2 子系统内跨组依赖: m1 -> m2 (MOD_ORDER -> MOD_RECONCILE)
-	_, err = CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: m1.ID,
+	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
+		ConsumerModuleID: uint64(m1.ID),
 		ServiceID:        &sReconcile.ID,
 		IsExternal:       false,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("创建同子系统跨组依赖失败: %v", err)
 	}
-
-	// 5.3 外部系统依赖: m1 -> WeChatPay
-	_, err = CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: m1.ID,
+	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
+		ConsumerModuleID: uint64(m1.ID),
 		IsExternal:       true,
 		ExternalSystem:   "WeChatPay",
 		ExternalService:  "UnifiedOrder",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("创建外部依赖失败: %v", err)
 	}
 
-	_ = m4 // 保留未依赖模块
+	_ = m4
 
-	// 执行 BuildTopologyGraph
-	graph, err := BuildTopologyGraph(db, TopologyViewLogical)
+	graph, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewLogical)
 	if err != nil {
-		t.Fatalf("BuildTopologyGraph 失败: %v", err)
+		t.Fatalf("BuildTopologyGraphForProduct 失败: %v", err)
 	}
 
-	// 断言 1: 顶层节点 depth == 0 直接为 SUBSYSTEM 与 EXTERNAL_CONTAINER（无冗余外层 SYSTEM 框）
+	// 断言 1: 顶层节点 depth == 0 直接为 SUBSYSTEM 与 EXTERNAL_CONTAINER
 	depth0Nodes := make([]GraphNode, 0)
 	for _, n := range graph.Nodes {
 		if n.Depth == 0 {
@@ -181,7 +103,6 @@ func TestBuildTopologyGraph_Logical(t *testing.T) {
 		nodeMap[n.ID] = n
 	}
 
-	// G3 的 parent 必须是 G2，ancestors 必须是 [sub_1, grp_1, grp_2]
 	g3Node, ok := nodeMap[fmt.Sprintf("grp_%d", g3.ID)]
 	if !ok {
 		t.Fatalf("找不到 G3 节点")
@@ -204,7 +125,6 @@ func TestBuildTopologyGraph_Logical(t *testing.T) {
 		}
 	}
 
-	// M2 的 parent 必须是 G3，ancestors 包含 G3
 	m2Node, ok := nodeMap[fmt.Sprintf("mod_%d", m2.ID)]
 	if !ok {
 		t.Fatalf("找不到 M2 节点")
@@ -234,9 +154,10 @@ func TestBuildTopologyGraph_Logical(t *testing.T) {
 func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	// 1. 构造架构进程蓝图与模块
-	pgrpCore := models.ArchProcessGroup{Code: "PGRP_CORE", Name: "交易核心组", SortOrder: 1}
-	pgrpGW := models.ArchProcessGroup{Code: "PGRP_GW", Name: "接入网关组", SortOrder: 2}
+	prod := seedTestProduct(t, db, "PHYS_PROD")
+
+	pgrpCore := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CORE", Name: "交易核心组", SortOrder: 1}
+	pgrpGW := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_GW", Name: "接入网关组", SortOrder: 2}
 	if err := db.Create(&pgrpCore).Error; err != nil {
 		t.Fatalf("创建核心组失败: %v", err)
 	}
@@ -245,47 +166,26 @@ func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams
 	}
 
 	extraDownstreams, _ := json.Marshal([]string{"10.0.0.8:3306"})
-	p1 := models.ArchProcess{
-		GroupID:           pgrpCore.ID,
-		Code:              "PROC_ORDER",
-		Name:              "order-process",
-		DefaultListenPort: 9001,
-		DefaultCmdPattern: "./order-server",
-	}
-	p2 := models.ArchProcess{
-		GroupID:                 pgrpGW.ID,
-		Code:                    "PROC_GW",
-		Name:                    "gateway-process",
-		DefaultListenPort:       8080,
-		DefaultCmdPattern:       "./gateway",
-		DefaultExtraDownstreams: datatypes.JSON(extraDownstreams),
-	}
-	p3 := models.ArchProcess{
-		GroupID:           pgrpCore.ID,
-		Code:              "PROC_STOCK",
-		Name:              "stock-process",
-		DefaultListenPort: 9003,
-		DefaultCmdPattern: "./stock-server",
-	}
+	p1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpCore.ID, Code: "PROC_ORDER", Name: "order-process", DefaultListenPort: 9001, DefaultCmdPattern: "./order-server"}
+	p2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpGW.ID, Code: "PROC_GW", Name: "gateway-process", DefaultListenPort: 8080, DefaultCmdPattern: "./gateway", DefaultExtraDownstreams: datatypes.JSON(extraDownstreams)}
+	p3 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrpCore.ID, Code: "PROC_STOCK", Name: "stock-process", DefaultListenPort: 9003, DefaultCmdPattern: "./stock-server"}
 	db.Create(&p1)
 	db.Create(&p2)
 	db.Create(&p3)
 
-	// 构造功能组与模块
-	sub, _ := CreateSubsystem(db, SubsystemInput{Code: "SUB_DEMO", Name: "演示系统"})
-	grp, _ := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_DEMO", Name: "演示组"})
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_DEMO", "演示系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_DEMO", "演示组", nil)
 
-	m1, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_P1", Name: "订单服务", ArchProcessID: &p1.ID})
-	m2, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_P2", Name: "网关服务", ArchProcessID: &p2.ID})
-	m3, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_P3", Name: "库存服务", ArchProcessID: &p3.ID})
-	mIso, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_ISO", Name: "未部署孤立服务"})
+	m1 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_P1", "订单服务", testModuleOpts{ArchProcessID: &p1.ID})
+	m2 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_P2", "网关服务", testModuleOpts{ArchProcessID: &p2.ID})
+	m3 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_P3", "库存服务", testModuleOpts{ArchProcessID: &p3.ID})
+	mIso := seedTestModule(t, db, prod.ID, grp.ID, "MOD_ISO", "未部署孤立服务")
 
-	// 服务契约与依赖: m3 提供 stock-service, m1 依赖 stock-service
-	svcStock, _ := CreateModuleService(db, ModuleServiceInput{ModuleID: m3.ID, ServiceName: "stock-service"})
-	_, _ = CreateModuleDependency(db, ModuleDependencyInput{ConsumerModuleID: m1.ID, ServiceID: &svcStock.ID})
+	svcStock, _ := CreateModuleService(db, ModuleServiceInput{ModuleID: uint64(m3.ID), ServiceName: "stock-service"})
+	_, _ = CreateModuleDependency(db, ModuleDependencyInput{ConsumerModuleID: uint64(m1.ID), ServiceID: &svcStock.ID})
 
-	// === 测试 1: 0 台 Agent 时 PHYSICAL 拓扑完整出图 (零 Agent 依赖) ===
-	graphZero, err := BuildTopologyGraph(db, TopologyViewPhysical)
+	// === 测试 1: 0 台 Agent 时 PHYSICAL 拓扑完整出图 ===
+	graphZero, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewPhysical)
 	if err != nil {
 		t.Fatalf("0 台 Agent 时 BuildTopologyGraph 失败: %v", err)
 	}
@@ -308,19 +208,17 @@ func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams
 		t.Fatalf("0 台 Agent 期望 is_mounted 为 false")
 	}
 
-	// 孤立模块进入 undeployed_container
 	isoNode, ok := zeroNodeMap[fmt.Sprintf("mod_%d", mIso.ID)]
 	if !ok || isoNode.ParentID != "undeployed_container" {
 		t.Fatalf("孤立模块期望归入 undeployed_container")
 	}
 
 	// === 测试 2: 创建 SIT 和 UAT 两台 SHARED Agent 并 1:1 挂载 ===
-	agentSIT := models.Agent{Name: "agent-sit", Endpoint: "http://192.168.56.20:8090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	agentUAT := models.Agent{Name: "agent-uat", Endpoint: "http://192.168.56.30:8090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agentSIT := models.Agent{ProductID: prod.ID, Name: "agent-sit", Endpoint: "http://192.168.56.20:8090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agentUAT := models.Agent{ProductID: prod.ID, Name: "agent-uat", Endpoint: "http://192.168.56.30:8090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	db.Create(&agentSIT)
 	db.Create(&agentUAT)
 
-	// SIT 挂载 P1, P2(显式 IP), P3
 	procSIT1 := models.Process{AgentID: agentSIT.ID, ArchProcessID: p1.ID, EffectiveListenPort: 9001, ProbeStatus: models.ProbeStatusReady}
 	procSIT2 := models.Process{AgentID: agentSIT.ID, ArchProcessID: p2.ID, EffectiveListenPort: 8080, AdvertiseIP: "10.0.0.1", ProbeStatus: models.ProbeStatusReady}
 	procSIT3 := models.Process{AgentID: agentSIT.ID, ArchProcessID: p3.ID, EffectiveListenPort: 9003, ProbeStatus: models.ProbeStatusReady}
@@ -328,15 +226,13 @@ func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams
 	db.Create(&procSIT2)
 	db.Create(&procSIT3)
 
-	// UAT 挂载 P1 (本地覆盖 19001), P3
 	ovPort := 19001
 	procUAT1 := models.Process{AgentID: agentUAT.ID, ArchProcessID: p1.ID, OverrideListenPort: &ovPort, EffectiveListenPort: 19001, ProbeStatus: models.ProbeStatusReady}
 	procUAT3 := models.Process{AgentID: agentUAT.ID, ArchProcessID: p3.ID, EffectiveListenPort: 9003, ProbeStatus: models.ProbeStatusReady}
 	db.Create(&procUAT1)
 	db.Create(&procUAT3)
 
-	// 再次查纯蓝图 (未传 env_agent_id): p1.mounted_shared_env_count 应为 2
-	graphShared, _ := BuildTopologyGraph(db, TopologyViewPhysical)
+	graphShared, _ := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewPhysical)
 	for _, n := range graphShared.Nodes {
 		if n.ID == fmt.Sprintf("proc_%d", p1.ID) {
 			if cnt := n.Meta["mounted_shared_env_count"].(int); cnt != 2 {
@@ -345,8 +241,7 @@ func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams
 		}
 	}
 
-	// 叠加 SIT 环境 (env_agent_id = agentSIT.ID)
-	graphOverlaySIT, err := BuildTopologyGraph(db, TopologyViewPhysical, agentSIT.ID)
+	graphOverlaySIT, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewPhysical, agentSIT.ID)
 	if err != nil {
 		t.Fatalf("叠加 SIT 环境拓扑构建失败: %v", err)
 	}
@@ -365,6 +260,7 @@ func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams
 
 	// === 测试 3: 创建 PRIVATE Agent 并绑定 FallbackAgentID = agentSIT.ID ===
 	agentPriv := models.Agent{
+		ProductID:       prod.ID,
 		Name:            "agent-priv-alice",
 		Endpoint:        "http://192.168.56.99:8090",
 		Scope:           models.ScopePrivate,
@@ -373,13 +269,9 @@ func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams
 	}
 	db.Create(&agentPriv)
 
-	// 私有 Agent 仅挂载 P1 (不挂载 P3)
 	procPriv1 := models.Process{AgentID: agentPriv.ID, ArchProcessID: p1.ID, EffectiveListenPort: 9001, ProbeStatus: models.ProbeStatusReady}
 	db.Create(&procPriv1)
 
-	// 编译 procPriv1 下游:
-	// m1 依赖 stock-service (P3 提供)；由于同机未挂载 P3，自动通过 FallbackAgentID (SIT) 兜底解析为 192.168.56.20:9003
-	// 严格排除 UAT 端点 (192.168.56.30:9003)
 	downstreams, err := CompileProcessDownstreams(db, procPriv1.ID, nil, nil)
 	if err != nil {
 		t.Fatalf("CompileProcessDownstreams 失败: %v", err)
@@ -407,38 +299,24 @@ func TestBuildTopologyGraph_Physical_ZeroAgents_EnvOverlayAndFallbackDownstreams
 func TestBuildTopologyGraph_StructureVersion_IgnoresEdgesMetaAndEnv(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub1, err := CreateSubsystem(db, SubsystemInput{Code: "SUB_SV1", Name: "子系统1"})
-	if err != nil {
-		t.Fatalf("创建 sub1 失败: %v", err)
-	}
-	grp1, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub1.ID, Code: "GRP_SV1", Name: "组1"})
-	if err != nil {
-		t.Fatalf("创建 grp1 失败: %v", err)
-	}
-	grp2, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub1.ID, Code: "GRP_SV2", Name: "组2"})
-	if err != nil {
-		t.Fatalf("创建 grp2 失败: %v", err)
-	}
+	prod := seedTestProduct(t, db, "SV_PROD")
+	sub1 := seedTestSubsystem(t, db, prod.ID, "SUB_SV1", "子系统1", nil, nil)
+	grp1 := seedTestGroup(t, db, sub1.ID, "GRP_SV1", "组1", nil)
+	grp2 := seedTestGroup(t, db, sub1.ID, "GRP_SV2", "组2", nil)
 
-	pgrp := models.ArchProcessGroup{Code: "PGRP_SV", Name: "物理组1", SortOrder: 1}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_SV", Name: "物理组1", SortOrder: 1}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建 pgrp 失败: %v", err)
 	}
-	ap1 := models.ArchProcess{GroupID: pgrp.ID, Code: "PROC_SV1", Name: "proc-sv1", DefaultListenPort: 9101}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "PROC_SV1", Name: "proc-sv1", DefaultListenPort: 9101}
 	if err := db.Create(&ap1).Error; err != nil {
 		t.Fatalf("创建 ap1 失败: %v", err)
 	}
 
-	m1, err := CreateModule(db, ModuleInput{GroupID: grp1.ID, Code: "MOD_SV1", Name: "模块1", ArchProcessID: &ap1.ID})
-	if err != nil {
-		t.Fatalf("创建 m1 失败: %v", err)
-	}
-	m2, err := CreateModule(db, ModuleInput{GroupID: grp1.ID, Code: "MOD_SV2", Name: "模块2", ArchProcessID: &ap1.ID})
-	if err != nil {
-		t.Fatalf("创建 m2 失败: %v", err)
-	}
+	m1 := seedTestModule(t, db, prod.ID, grp1.ID, "MOD_SV1", "模块1", testModuleOpts{ArchProcessID: &ap1.ID})
+	m2 := seedTestModule(t, db, prod.ID, grp1.ID, "MOD_SV2", "模块2", testModuleOpts{ArchProcessID: &ap1.ID})
 
-	gBaseLog, err := BuildTopologyGraph(db, TopologyViewLogical)
+	gBaseLog, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewLogical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph Logical 失败: %v", err)
 	}
@@ -447,21 +325,21 @@ func TestBuildTopologyGraph_StructureVersion_IgnoresEdgesMetaAndEnv(t *testing.T
 	}
 
 	// 1. 新增内部依赖边 + 修改模块名称/描述 -> structure_version 不变，model_version 改变
-	svc2, err := CreateModuleService(db, ModuleServiceInput{ModuleID: m2.ID, ServiceName: "sv.v1.Svc2"})
+	svc2, err := CreateModuleService(db, ModuleServiceInput{ModuleID: uint64(m2.ID), ServiceName: "sv.v1.Svc2"})
 	if err != nil {
 		t.Fatalf("创建 svc2 失败: %v", err)
 	}
-	if _, err := CreateModuleDependency(db, ModuleDependencyInput{ConsumerModuleID: m1.ID, ServiceID: &svc2.ID}); err != nil {
+	if _, err := CreateModuleDependency(db, ModuleDependencyInput{ConsumerModuleID: uint64(m1.ID), ServiceID: &svc2.ID}); err != nil {
 		t.Fatalf("创建依赖失败: %v", err)
 	}
-	if err := db.Model(&models.Module{}).Where("id = ?", m1.ID).Updates(map[string]any{
-		"name":        "模块1-改名后",
+	if err := db.Model(&models.PlatformArchElement{}).Where("id = ?", m1.ID).Updates(map[string]any{
+		"name_cn":     "模块1-改名后",
 		"description": "新的描述信息",
 	}).Error; err != nil {
 		t.Fatalf("更新模块名称描述失败: %v", err)
 	}
 
-	gAfterEdgeMeta, err := BuildTopologyGraph(db, TopologyViewLogical)
+	gAfterEdgeMeta, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewLogical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph Logical 失败: %v", err)
 	}
@@ -473,11 +351,11 @@ func TestBuildTopologyGraph_StructureVersion_IgnoresEdgesMetaAndEnv(t *testing.T
 	}
 
 	// 2. PHYSICAL 叠加不同 env_agent_id -> structure_version 不变，model_version 改变
-	gPhysBase, err := BuildTopologyGraph(db, TopologyViewPhysical)
+	gPhysBase, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewPhysical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph Physical 失败: %v", err)
 	}
-	agentEnv := models.Agent{Name: "agent-sv-env", Endpoint: "http://192.168.56.55:8090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agentEnv := models.Agent{ProductID: prod.ID, Name: "agent-sv-env", Endpoint: "http://192.168.56.55:8090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	if err := db.Create(&agentEnv).Error; err != nil {
 		t.Fatalf("创建 agentEnv 失败: %v", err)
 	}
@@ -485,7 +363,7 @@ func TestBuildTopologyGraph_StructureVersion_IgnoresEdgesMetaAndEnv(t *testing.T
 	if err := db.Create(&procInst).Error; err != nil {
 		t.Fatalf("创建 procInst 失败: %v", err)
 	}
-	gPhysEnv, err := BuildTopologyGraph(db, TopologyViewPhysical, agentEnv.ID)
+	gPhysEnv, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewPhysical, agentEnv.ID)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph Physical env 失败: %v", err)
 	}
@@ -497,10 +375,10 @@ func TestBuildTopologyGraph_StructureVersion_IgnoresEdgesMetaAndEnv(t *testing.T
 	}
 
 	// 3. 移动模块 m2 至 grp2 -> structure_version 改变
-	if err := db.Model(&models.Module{}).Where("id = ?", m2.ID).Update("group_id", grp2.ID).Error; err != nil {
+	if err := db.Model(&models.PlatformArchElement{}).Where("id = ?", m2.ID).Update("parent_id", grp2.ID).Error; err != nil {
 		t.Fatalf("移动模块失败: %v", err)
 	}
-	gAfterMove, err := BuildTopologyGraph(db, TopologyViewLogical)
+	gAfterMove, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewLogical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph AfterMove 失败: %v", err)
 	}
@@ -509,11 +387,8 @@ func TestBuildTopologyGraph_StructureVersion_IgnoresEdgesMetaAndEnv(t *testing.T
 	}
 
 	// 4. 新增模块 m3 -> structure_version 改变
-	m3, err := CreateModule(db, ModuleInput{GroupID: grp2.ID, Code: "MOD_SV3", Name: "模块3"})
-	if err != nil {
-		t.Fatalf("创建 m3 失败: %v", err)
-	}
-	gAfterAdd, err := BuildTopologyGraph(db, TopologyViewLogical)
+	m3 := seedTestModule(t, db, prod.ID, grp2.ID, "MOD_SV3", "模块3")
+	gAfterAdd, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewLogical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph AfterAdd 失败: %v", err)
 	}
@@ -522,10 +397,10 @@ func TestBuildTopologyGraph_StructureVersion_IgnoresEdgesMetaAndEnv(t *testing.T
 	}
 
 	// 5. 删除模块 m3 -> structure_version 恢复为 gAfterMove.StructureVersion
-	if err := db.Delete(&models.Module{}, m3.ID).Error; err != nil {
+	if err := db.Delete(&models.PlatformArchElement{}, m3.ID).Error; err != nil {
 		t.Fatalf("删除 m3 失败: %v", err)
 	}
-	gAfterDel, err := BuildTopologyGraph(db, TopologyViewLogical)
+	gAfterDel, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewLogical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph AfterDel 失败: %v", err)
 	}
@@ -545,42 +420,24 @@ func TestBuildTopologyGraph_ModuleOwnerIDInMeta_LogicalAndPhysical(t *testing.T)
 	}
 	_ = db.Create(&user).Error
 
-	sub, err := CreateSubsystem(db, SubsystemInput{Code: "SUB_OWN", Name: "归属子系统", OwnerID: &ownerID})
-	if err != nil {
-		t.Fatalf("创建子系统失败: %v", err)
-	}
-	grp, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_OWN", Name: "归属功能组"})
-	if err != nil {
-		t.Fatalf("创建功能组失败: %v", err)
-	}
-	pgrp := models.ArchProcessGroup{Code: "PGRP_OWN", Name: "物理归属组", SortOrder: 1}
+	prod := seedTestProduct(t, db, "OWN_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_OWN", "归属子系统", &ownerID, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_OWN", "归属功能组", nil)
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_OWN", Name: "物理归属组", SortOrder: 1}
 	_ = db.Create(&pgrp).Error
-	ap := models.ArchProcess{GroupID: pgrp.ID, Code: "PROC_OWN", Name: "proc-own", DefaultListenPort: 9201}
+	ap := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "PROC_OWN", Name: "proc-own", DefaultListenPort: 9201}
 	_ = db.Create(&ap).Error
 
-	modWithOwner, err := CreateModule(db, ModuleInput{
-		GroupID:       grp.ID,
-		Code:          "MOD_WITH_OWNER",
-		Name:          "有负责人模块",
+	modWithOwner := seedTestModule(t, db, prod.ID, grp.ID, "MOD_WITH_OWNER", "有负责人模块", testModuleOpts{
 		OwnerID:       &ownerID,
 		ArchProcessID: &ap.ID,
 	})
-	if err != nil {
-		t.Fatalf("创建有负责人模块失败: %v", err)
-	}
-	modNoOwnerUndeployed, err := CreateModule(db, ModuleInput{
-		GroupID: grp.ID,
-		Code:    "MOD_NO_OWNER",
-		Name:    "无负责人模块",
-	})
-	if err != nil {
-		t.Fatalf("创建无负责人模块失败: %v", err)
-	}
+	modNoOwnerUndeployed := seedTestModule(t, db, prod.ID, grp.ID, "MOD_NO_OWNER", "无负责人模块")
 
 	for _, view := range []string{TopologyViewLogical, TopologyViewPhysical} {
-		g, err := BuildTopologyGraph(db, view)
+		g, err := BuildTopologyGraphForProduct(db, prod.ID, view)
 		if err != nil {
-			t.Fatalf("BuildTopologyGraph(%s) 失败: %v", view, err)
+			t.Fatalf("BuildTopologyGraphForProduct(%s) 失败: %v", view, err)
 		}
 		nodeMap := make(map[string]GraphNode)
 		for _, n := range g.Nodes {
@@ -609,81 +466,52 @@ func TestBuildTopologyGraph_ModuleOwnerIDInMeta_LogicalAndPhysical(t *testing.T)
 func TestBuildTopologyGraph_LogicalAndPhysicalContractLib(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub, _ := CreateSubsystem(db, SubsystemInput{Code: "SUB_GRAPH_LIB", Name: "拓扑图接口库测试子系统"})
-	grp, _ := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_GRAPH_LIB", Name: "功能组"})
+	prod := seedTestProduct(t, db, "GRAPH_LIB_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_GRAPH_LIB", "拓扑图接口库测试子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_GRAPH_LIB", "功能组", nil)
 
 	// FM A: CONTRACT_LIB
-	modA, err := CreateModule(db, ModuleInput{
-		GroupID:    grp.ID,
-		Code:       "MOD_LIB_A_GRAPH",
-		Name:       "接口定义库A",
+	modA := seedTestModule(t, db, prod.ID, grp.ID, "MOD_LIB_A_GRAPH", "接口定义库A", testModuleOpts{
 		ModuleKind: models.ModuleKindContractLib,
 	})
-	if err != nil {
-		t.Fatalf("创建接口库失败: %v", err)
-	}
 
-	// FM B & FM X: BUSINESS
-	pgrp := models.ArchProcessGroup{Code: "PGRP_GRAPH", Name: "物理组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_GRAPH", Name: "物理组"}
 	db.Create(&pgrp)
-	apB := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_B_GRAPH", Name: "实现进程B", DefaultListenPort: 19101}
-	apX := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_X_GRAPH", Name: "网关进程X", DefaultListenPort: 19102}
+	apB := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_B_GRAPH", Name: "实现进程B", DefaultListenPort: 19101}
+	apX := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_X_GRAPH", Name: "网关进程X", DefaultListenPort: 19102}
 	db.Create(&apB)
 	db.Create(&apX)
 
-	modB, err := CreateModule(db, ModuleInput{
-		GroupID:       grp.ID,
-		Code:          "MOD_IMPL_B_GRAPH",
-		Name:          "实现模块B",
-		ModuleKind:    models.ModuleKindBusiness,
-		ArchProcessID: &apB.ID,
-	})
-	if err != nil {
-		t.Fatalf("创建模块B失败: %v", err)
-	}
+	modB := seedTestModule(t, db, prod.ID, grp.ID, "MOD_IMPL_B_GRAPH", "实现模块B", testModuleOpts{ArchProcessID: &apB.ID})
+	modX := seedTestModule(t, db, prod.ID, grp.ID, "MOD_CONS_X_GRAPH", "调用方X", testModuleOpts{ArchProcessID: &apX.ID})
 
-	modX, err := CreateModule(db, ModuleInput{
-		GroupID:       grp.ID,
-		Code:          "MOD_CONS_X_GRAPH",
-		Name:          "调用方X",
-		ModuleKind:    models.ModuleKindBusiness,
-		ArchProcessID: &apX.ID,
-	})
-	if err != nil {
-		t.Fatalf("创建模块X失败: %v", err)
-	}
-
-	// 注册多实现契约
 	contract, err := CreateServiceContract(db, ServiceContractInput{
+		ProductID:       prod.ID,
 		ServiceName:     "cros.demo.ContractGraphService",
-		DefinerModuleID: modA.ID,
+		DefinerModuleID: uint64(modA.ID),
 	})
 	if err != nil {
 		t.Fatalf("创建契约失败: %v", err)
 	}
 
-	// 模块 B 登记实现
-	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modB.ID,
+	if _, err := CreateModuleService(db, ModuleServiceInput{
+		ModuleID:    uint64(modB.ID),
 		ServiceName: "cros.demo.ContractGraphService",
 		ContractID:  &contract.ID,
 		ImplKey:     "impl_b",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("登记实现失败: %v", err)
 	}
 
-	// 模块 X 声明 DISPATCH 契约依赖
-	_, err = CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: modX.ID,
+	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
+		ConsumerModuleID: uint64(modX.ID),
 		ContractID:       &contract.ID,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("登记契约依赖失败: %v", err)
 	}
 
 	// 1. 验证 LOGICAL 逻辑视图
-	gLog, err := BuildTopologyGraph(db, TopologyViewLogical)
+	gLog, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewLogical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph(LOGICAL) 失败: %v", err)
 	}
@@ -693,7 +521,6 @@ func TestBuildTopologyGraph_LogicalAndPhysicalContractLib(t *testing.T) {
 		nodeMapLog[n.ID] = n
 	}
 
-	// FM A 节点属性检查
 	nodeA, ok := nodeMapLog[fmt.Sprintf("mod_%d", modA.ID)]
 	if !ok {
 		t.Fatalf("逻辑视图中未找到接口库节点 mod_%d", modA.ID)
@@ -708,7 +535,6 @@ func TestBuildTopologyGraph_LogicalAndPhysicalContractLib(t *testing.T) {
 		t.Errorf("接口库 meta.impl_count 期望 1, got %v", nodeA.Meta["impl_count"])
 	}
 
-	// REALIZATION 边与 DISPATCH 边检查
 	foundRealization := false
 	foundDispatch := false
 	for _, edge := range gLog.Edges {
@@ -737,7 +563,7 @@ func TestBuildTopologyGraph_LogicalAndPhysicalContractLib(t *testing.T) {
 	}
 
 	// 2. 验证 PHYSICAL 物理视图
-	gPhys, err := BuildTopologyGraph(db, TopologyViewPhysical)
+	gPhys, err := BuildTopologyGraphForProduct(db, prod.ID, TopologyViewPhysical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph(PHYSICAL) 失败: %v", err)
 	}
@@ -778,8 +604,8 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 	_ = db.Create(&procB).Error
 	_ = db.Create(&procPriv).Error
 
-	svcPay := models.ModuleService{ModuleID: nil, ServiceName: "pay.v1.Charge", Source: models.ServiceSourceCSGDiscovered}
-	svcPriv := models.ModuleService{ModuleID: nil, ServiceName: "priv.v1.Hide", Source: models.ServiceSourceCSGDiscovered}
+	svcPay := models.ModuleService{ModuleElementID: nil, ServiceName: "pay.v1.Charge", Source: models.ServiceSourceCSGDiscovered}
+	svcPriv := models.ModuleService{ModuleElementID: nil, ServiceName: "priv.v1.Hide", Source: models.ServiceSourceCSGDiscovered}
 	_ = db.Create(&svcPay).Error
 	_ = db.Create(&svcPriv).Error
 	_ = db.Create(&models.ServicePlacement{ModuleServiceID: svcPay.ID, ProcessID: procB.ID, ObservedTransport: models.ObservedTransportTCP, Status: models.PlacementStatusActive}).Error
@@ -798,7 +624,7 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 		ProviderKind: models.ProviderKindOffline, Status: models.PlacementStatusActive,
 	}).Error
 
-	// 1. 全局并集 (envAgentID=0)：0 模块照常画出 PROCESS->PROCESS、REMOTE_LDC、OFFLINE_PROVIDER，并剔除 PRIVATE PROVISIONAL
+	// 1. 全局并集 (envAgentID=0)
 	gUnion, err := BuildTopologyGraph(db, TopologyViewPhysical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph V2 failed: %v", err)
@@ -839,7 +665,7 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 		t.Fatalf("指定私有 env_agent_id=%d 应包含该环境 PROVISIONAL 节点", privAgent.ID)
 	}
 
-	// 3. 规模护栏：创建 160 个 -> default_collapsed=true；再加至 510 个 -> truncated=true 且 process_node_count<=500
+	// 3. 规模护栏
 	bulkProcs := make([]models.ArchProcess, 0, 165)
 	for i := 0; i < 165; i++ {
 		bulkProcs = append(bulkProcs, models.ArchProcess{

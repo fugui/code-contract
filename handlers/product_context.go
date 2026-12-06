@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"code-contract/config"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -275,9 +276,19 @@ func applyProcessProductScope(db *gorm.DB, productID uint) *gorm.DB {
 	return db.Where("EXISTS (SELECT 1 FROM contract_agents a WHERE a.id = contract_processes.agent_id AND a.product_id = ?)", productID)
 }
 
-// applyModuleProductScope 为 contract_modules 通过所属 contract_subsystems 附加产品域过滤。
-func applyModuleProductScope(db *gorm.DB, productID uint) *gorm.DB {
-	return db.Where("EXISTS (SELECT 1 FROM contract_subsystems s WHERE s.id = contract_modules.subsystem_id AND s.product_id = ?)", productID)
+// validateModuleElementInProduct 校验指定模块元素存在于当前产品且未处于 DETACHED 状态。
+func validateModuleElementInProduct(db *gorm.DB, productID uint, moduleID uint64) (*models.PlatformArchElement, *models.ArchProfile, error) {
+	return topology.ResolveAndValidateModuleElement(db, productID, uint(moduleID))
+}
+
+// validateModuleElementsInProduct 批量校验一组模块元素全部属于当前产品且有效。
+func validateModuleElementsInProduct(db *gorm.DB, productID uint, moduleIDs []uint64) error {
+	for _, mid := range moduleIDs {
+		if _, _, err := topology.ResolveAndValidateModuleElement(db, productID, uint(mid)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyGitRepoProductScope 为 GitRepo 查询附加分产品过滤（product_id=0 时兼容 NULL 兜底供旧测试使用）。

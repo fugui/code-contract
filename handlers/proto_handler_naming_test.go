@@ -40,22 +40,22 @@ func TestProtoLedgerPoolSummaryAndServices_ShortNameViaProtoServiceName_G14(t *t
 		}
 	}
 
-	sub := models.Subsystem{Code: "SUB_G14", Name: "G14子系统"}
+	sub := models.PlatformArchElement{Identifier: "SUB_G14", NameCn: "G14子系统", NameEn: "SUB_G14", Type: models.ArchElemTypeSubsystem}
 	_ = db.Create(&sub).Error
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_G14", Name: "G14组"}
+	grp := models.PlatformArchElement{Identifier: "GRP_G14", NameCn: "G14组", NameEn: "GRP_G14", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&grp).Error
-	modAcc := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_ACC_G14", Name: "账户模块"}
+	modAcc := models.PlatformArchElement{Identifier: "MOD_ACC_G14", NameCn: "账户模块", NameEn: "MOD_ACC_G14", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	_ = db.Create(&modAcc).Error
 
-	// AccountService-LocalAccountService 已认领 (module_id != nil) 且映射到 demo.account.AccountService
+	// AccountService-LocalAccountService 已认领 (module_element_id != nil) 且映射到 demo.account.AccountService
 	_ = db.Create(&models.ModuleService{
-		ModuleID:         models.Uint64Ptr(modAcc.ID),
+		ModuleElementID:  models.UintPtr(modAcc.ID),
 		ServiceName:      "AccountService-LocalAccountService",
 		ProtoServiceName: "demo.account.AccountService",
 	}).Error
-	// PaymentService-WeChat 仅物理发现未认领 (module_id == nil)，绝不能计入已认领！
+	// PaymentService-WeChat 仅物理发现未认领 (module_element_id == nil)，绝不能计入已认领！
 	_ = db.Create(&models.ModuleService{
-		ModuleID:         nil,
+		ModuleElementID:  nil,
 		ServiceName:      "PaymentService-WeChat",
 		ProtoServiceName: "demo.payment.PaymentService",
 	}).Error

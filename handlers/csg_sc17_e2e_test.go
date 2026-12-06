@@ -154,9 +154,16 @@ func TestGateEvaluate_MockServerSandbox_SubAuditAndZeroLeak(t *testing.T) {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 	r, _ := setupGoldenSuiteTestServer(t, db)
-	_, adminToken := createTestUser(t, db, "admin_mock_gate", config.AdminRole)
+	adminUser, adminToken := createTestUser(t, db, "admin_mock_gate", config.AdminRole)
 
-	// 1. Rotate CI token
+	// 1. Seed product first so CI token binds to same product context
+	prodTree, err := models.SeedTestProductTree(db, "SB_GATE", &adminUser.ID)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree 失败: %v", err)
+	}
+	pid := prodTree.Product.ID
+
+	// 2. Rotate CI token
 	reqRotate := httptest.NewRequest(http.MethodPost, "/api/admin/ci-token/rotate", bytes.NewReader([]byte("{}")))
 	reqRotate.Header.Set("Authorization", "Bearer "+adminToken)
 	wRotate := httptest.NewRecorder()
@@ -167,30 +174,28 @@ func TestGateEvaluate_MockServerSandbox_SubAuditAndZeroLeak(t *testing.T) {
 	_ = json.Unmarshal(wRotate.Body.Bytes(), &rot)
 	ciToken := rot.CIToken
 
-	// 2. Architecture fixture (Order process + module, initially zero downstream deps declared)
-	subsys := models.Subsystem{Code: "SUB_SB_GATE", Name: "SandboxGateSubsys"}
-	db.Create(&subsys)
-	fg := models.FunctionalGroup{SubsystemID: subsys.ID, Code: "FG_SB_GATE", Name: "SandboxGateFG"}
-	db.Create(&fg)
-	grp := models.ArchProcessGroup{Code: "GRP_SB_GATE", Name: "SandboxGateGrp"}
+	// 3. Architecture fixture (Order process + module, initially zero downstream deps declared)
+	mod := prodTree.Module
+	_, _ = models.EnsureArchProfile(db, pid, mod, adminUser.ID)
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_SB_GATE", Name: "SandboxGateGrp"}
 	db.Create(&grp)
 	archProc := models.ArchProcess{
+		ProductID:         pid,
 		Code:              "sut-sb-gate",
 		Name:              "沙箱审计被测进程",
 		GroupID:           grp.ID,
 		DefaultListenPort: 18195,
 	}
 	db.Create(&archProc)
-	mod := models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       fg.ID,
-		Code:          "MOD_SB_ORDER",
-		Name:          "沙箱订单模块",
-		ArchProcessID: &archProc.ID,
-	}
-	db.Create(&mod)
+	db.Create(&models.ModuleProcessBinding{
+		ProductID:       pid,
+		ModuleElementID: mod.ID,
+		ArchProcessID:   archProc.ID,
+		BindingSource:   models.BindingSourceManual,
+	})
 
 	suite := models.GoldenSuite{
+		ProductID:     pid,
 		Code:          "SUITE_SB_GATE",
 		Name:          "沙箱门禁套件",
 		ArchProcessID: archProc.ID,
@@ -263,6 +268,7 @@ func TestGateEvaluate_MockServerSandbox_SubAuditAndZeroLeak(t *testing.T) {
 	defer agentServer.Close()
 
 	agent := models.Agent{
+		ProductID: pid,
 		Name:      "AGENT_SB_MOCK",
 		Endpoint:  agentServer.URL,
 		Scope:     models.ScopeShared,
@@ -309,22 +315,26 @@ func TestGateEvaluate_MockServerSandbox_SubAuditAndZeroLeak(t *testing.T) {
 	}
 
 	// 5. Declare UndeclaredSvc-0 in SSOT ModuleDependency -> second evaluate returns 200 PASSED
-	depMod := models.Module{
-		SubsystemID: subsys.ID,
-		GroupID:     fg.ID,
-		Code:        "MOD_SB_UNDECLARED",
-		Name:        "沙箱补录下游模块",
+	depMod := models.PlatformArchElement{
+		Identifier: "MOD_SB_UNDECLARED",
+		NameCn:     "沙箱补录下游模块",
+		NameEn:     "MOD_SB_UNDECLARED",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   models.UintPtr(prodTree.Group.ID),
 	}
 	db.Create(&depMod)
+	_, _ = models.EnsureArchProfile(db, pid, depMod, adminUser.ID)
 	depSvc := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(depMod.ID),
-		ServiceName: "UndeclaredSvc-0",
+		ProductID:       pid,
+		ModuleElementID: models.UintPtr(depMod.ID),
+		ServiceName:     "UndeclaredSvc-0",
 	}
 	db.Create(&depSvc)
 	db.Create(&models.ModuleDependency{
-		ConsumerModuleID: mod.ID,
-		ServiceID:        &depSvc.ID,
-		ProviderModuleID: &depMod.ID,
+		ProductID:         pid,
+		ConsumerElementID: mod.ID,
+		ServiceID:         &depSvc.ID,
+		ProviderElementID: models.UintPtr(depMod.ID),
 	})
 
 	req2 := httptest.NewRequest(http.MethodPost, "/api/gates/evaluate", bytes.NewReader(evalBody1))
@@ -453,7 +463,19 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 	adminUser, adminToken := createTestUser(t, db, "sc17_admin", config.AdminRole)
 	normalUser, normalToken := createTestUser(t, db, "sc17_op", "operator")
 
+	prodTree, err := models.SeedTestProductTree(db, "SC17_PROD", &adminUser.ID)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree failed: %v", err)
+	}
+	pid := prodTree.Product.ID
+	layer20 := 20
+	_, _ = topology.UpsertArchProfile(db, pid, prodTree.Subsystem.ID, topology.UpsertArchProfileInput{
+		LayerLevel: &layer20,
+		OperatorID: adminUser.ID,
+	})
+
 	agent := models.Agent{
+		ProductID: pid,
 		Name:      "SC17_REAL_AGENT",
 		Endpoint:  "http://" + agSrv.Addr().String(),
 		ClaimCode: agSrv.ClaimCode(),
@@ -481,11 +503,9 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 		t.Fatalf("expected >= 2 UNDECLARED_IN_SSOT services, got %+v", topo1.Summary)
 	}
 
-	// Step B: POST /api/agents/:id/csg/import-blueprint 已于 M31 下线 (404)，改为调用领域函数 ImportCSGBlueprint Seed SSOT -> MATCHED
-	subsys := models.Subsystem{Code: "SUB_SC17", Name: "SC17Subsys", LayerLevel: 20}
-	db.Create(&subsys)
+	// Step B: POST /api/agents/:id/csg/import-blueprint 已于 M31 下线 (404)，改为直接创建 PlatformArchElement + ArchProfile + ArchProcess + ModuleProcessBinding + ModuleService/Dep Seed SSOT -> MATCHED
 	importJSON, _ := json.Marshal(map[string]interface{}{
-		"subsystem_id":        subsys.ID,
+		"subsystem_id":        prodTree.Subsystem.ID,
 		"import_dependencies": true,
 	})
 	reqDeadImp := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/agents/%d/csg/import-blueprint", agent.ID), bytes.NewReader(importJSON))
@@ -496,18 +516,49 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 	if wDeadImp.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for decommissioned import-blueprint, got %d", wDeadImp.Code)
 	}
-	liveSnapshot, err := handlers.GetHubManager().FetchAgentCSGTopology(context.Background(), agent.ID, "", adminUser.ID, true)
-	if err != nil {
-		t.Fatalf("FetchAgentCSGTopology failed: %v", err)
+
+	orderMod := prodTree.Module
+	_, _ = models.EnsureArchProfile(db, pid, orderMod, adminUser.ID)
+	meshMod := models.PlatformArchElement{
+		Identifier: "MOD_SC17_MESH",
+		NameCn:     "SC17MeshMod",
+		NameEn:     "MOD_SC17_MESH",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   models.UintPtr(prodTree.Group.ID),
 	}
-	if _, err := topology.ImportCSGBlueprint(db, topology.CSGBlueprintImportInput{
-		AgentID:            agent.ID,
-		SubsystemID:        subsys.ID,
-		ImportDependencies: true,
-		OperatorID:         adminUser.ID,
-		Live:               liveSnapshot,
+	db.Create(&meshMod)
+	_, _ = models.EnsureArchProfile(db, pid, meshMod, adminUser.ID)
+
+	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PGRP_SC17", Name: "SC17ProcessGroup"}
+	db.Create(&pgrp)
+	orderArchProc := models.ArchProcess{ProductID: pid, GroupID: pgrp.ID, Code: "order_svr", Name: "OrderServer", DefaultListenPort: int(sutPort), DefaultCmdPattern: "order_svr"}
+	meshArchProc := models.ArchProcess{ProductID: pid, GroupID: pgrp.ID, Code: "mesh_svr", Name: "MeshServer", DefaultListenPort: 39099, DefaultCmdPattern: "mesh_svr"}
+	db.Create(&orderArchProc)
+	db.Create(&meshArchProc)
+	db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: orderMod.ID, ArchProcessID: orderArchProc.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: meshMod.ID, ArchProcessID: meshArchProc.ID, BindingSource: models.BindingSourceManual})
+
+	if _, err := topology.CreateModuleService(db, topology.ModuleServiceInput{
+		ModuleID:    uint64(orderMod.ID),
+		ServiceName: "OrderServiceImpl-OrderService",
+		OperatorID:  adminUser.ID,
 	}); err != nil {
-		t.Fatalf("topology.ImportCSGBlueprint failed: %v", err)
+		t.Fatalf("CreateModuleService order failed: %v", err)
+	}
+	createdMeshSvc, err := topology.CreateModuleService(db, topology.ModuleServiceInput{
+		ModuleID:    uint64(meshMod.ID),
+		ServiceName: "MeshDownstream-MeshDownstream",
+		OperatorID:  adminUser.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateModuleService mesh failed: %v", err)
+	}
+	if _, err := topology.CreateModuleDependency(db, topology.ModuleDependencyInput{
+		ConsumerModuleID: uint64(orderMod.ID),
+		ServiceID:        &createdMeshSvc.ID,
+		OperatorID:       adminUser.ID,
+	}); err != nil {
+		t.Fatalf("CreateModuleDependency order->mesh failed: %v", err)
 	}
 
 	reqTopo2 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/agents/%d/csg/topology", agent.ID), nil)
@@ -539,6 +590,7 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 		t.Fatalf("GetDecoderRegistry failed: %v", regErr)
 	}
 	if _, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
+		ProductID:    pid,
 		Name:         "order_sc17",
 		VersionTag:   "v1.0.0",
 		FileName:     "order_v1.pb",
@@ -561,60 +613,56 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 	if wUpdSvc.Code != http.StatusOK {
 		t.Fatalf("PUT /api/arch/module-services failed %d: %s", wUpdSvc.Code, wUpdSvc.Body.String())
 	}
-	if op := reg.LookupOperation("OrderServiceImpl-OrderService", "CreateOrder"); op == nil {
+	if op := reg.LookupOperationForProduct(pid, "OrderServiceImpl-OrderService", "CreateOrder"); op == nil {
 		t.Fatalf("expected LookupOperation to resolve 64B alias OrderServiceImpl-OrderService via order.v1.OrderService")
 	}
 
 	// Step D: Wire imported modules to ArchProcesses + Agent Processes + Session & RpcRecords
-	var orderMod models.Module
-	db.First(&orderMod, orderSvc.ModuleID)
-	var meshMod models.Module
-	db.First(&meshMod, meshSvc.ModuleID)
-	if orderMod.ArchProcessID == nil || meshMod.ArchProcessID == nil {
-		t.Fatalf("expected imported modules to have ArchProcessID, got order=%v mesh=%v", orderMod.ArchProcessID, meshMod.ArchProcessID)
-	}
-
 	// Add second dep StubDownstream-StubDownstream (NOT published in mockCSG) or toggle ConflictSvc via dlink Pub/Unpub
-	stubDepMod := models.Module{
-		SubsystemID: subsys.ID,
-		GroupID:     orderMod.GroupID,
-		Code:        "MOD_SC17_CONFLICT",
-		Name:        "SC17PubConflictMod",
+	stubDepMod := models.PlatformArchElement{
+		Identifier: "MOD_SC17_CONFLICT",
+		NameCn:     "SC17PubConflictMod",
+		NameEn:     "MOD_SC17_CONFLICT",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   models.UintPtr(prodTree.Group.ID),
 	}
 	db.Create(&stubDepMod)
+	_, _ = models.EnsureArchProfile(db, pid, stubDepMod, adminUser.ID)
 	stubDepSvc := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(stubDepMod.ID),
-		ServiceName: "ConflictDownstream-ConflictDownstream",
+		ProductID:       pid,
+		ModuleElementID: models.UintPtr(stubDepMod.ID),
+		ServiceName:     "ConflictDownstream-ConflictDownstream",
 	}
 	db.Create(&stubDepSvc)
 	db.Create(&models.ModuleDependency{
-		ConsumerModuleID: orderMod.ID,
-		ServiceID:        &stubDepSvc.ID,
-		ProviderModuleID: &stubDepMod.ID,
+		ProductID:         pid,
+		ConsumerElementID: orderMod.ID,
+		ServiceID:         &stubDepSvc.ID,
+		ProviderElementID: models.UintPtr(stubDepMod.ID),
 	})
 
-	// ImportCSGBlueprint already auto-mounted Process rows for (agent.ID, ArchProcessID);
-	// reuse them and intentionally set stale listen port (19999) on orderAgentProc so CLIENT_INJECT proves live CSG resolution!
-	var orderAgentProc models.Process
-	if err := db.Where("agent_id = ? AND arch_process_id = ?", agent.ID, *orderMod.ArchProcessID).First(&orderAgentProc).Error; err != nil {
-		t.Fatalf("find imported orderAgentProc failed: %v", err)
+	// Create Process rows for (agent.ID, ArchProcessID);
+	// intentionally set stale listen port (19999) on orderAgentProc so CLIENT_INJECT proves live CSG resolution!
+	orderAgentProc := models.Process{
+		AgentID:             agent.ID,
+		ArchProcessID:       orderArchProc.ID,
+		OverrideCmdPattern:  "order_svr",
+		EffectiveListenPort: 19999,
+		ProbeStatus:         models.ProbeStatusArmed,
+		ExtraDownstreams:    datatypes.JSON("[]"),
 	}
-	if err := db.Model(&orderAgentProc).Updates(map[string]interface{}{
-		"override_cmd_pattern":  "order_svr",
-		"effective_listen_port": 19999,
-		"probe_status":          models.ProbeStatusArmed,
-	}).Error; err != nil {
-		t.Fatalf("update orderAgentProc failed: %v", err)
+	if err := db.Create(&orderAgentProc).Error; err != nil {
+		t.Fatalf("create orderAgentProc failed: %v", err)
 	}
-	var meshAgentProc models.Process
-	if err := db.Where("agent_id = ? AND arch_process_id = ?", agent.ID, *meshMod.ArchProcessID).First(&meshAgentProc).Error; err != nil {
-		t.Fatalf("find imported meshAgentProc failed: %v", err)
+	meshAgentProc := models.Process{
+		AgentID:            agent.ID,
+		ArchProcessID:      meshArchProc.ID,
+		OverrideCmdPattern: "mesh_svr",
+		ProbeStatus:        models.ProbeStatusArmed,
+		ExtraDownstreams:   datatypes.JSON("[]"),
 	}
-	if err := db.Model(&meshAgentProc).Updates(map[string]interface{}{
-		"override_cmd_pattern": "mesh_svr",
-		"probe_status":         models.ProbeStatusArmed,
-	}).Error; err != nil {
-		t.Fatalf("update meshAgentProc failed: %v", err)
+	if err := db.Create(&meshAgentProc).Error; err != nil {
+		t.Fatalf("create meshAgentProc failed: %v", err)
 	}
 
 	now := time.Now()
@@ -629,6 +677,7 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 		},
 	})
 	recSess := models.RecordingSession{
+		ProductID:          pid,
 		SessionNo:          "REC_SC17_E2E",
 		Name:               "SC17 全链路录制",
 		Scope:              models.ScopeShared,
@@ -649,6 +698,7 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 	orderReqPkt := buildTestCrosReqFrame(7001, crosrpc.ReqTypeSync, "OrderServiceImpl-OrderService", "CreateOrder", reqPayload)
 	orderRspPkt := buildTestCrosRspFrame(7001, crosrpc.MsgTypeRsp, 1, 0, "OrderServiceImpl-OrderService", "CreateOrder", rspPayload)
 	orderRec := models.RpcRecord{
+		ProductID:       pid,
 		CreatedAt:       now,
 		SessionID:       recSess.ID,
 		SeqNo:           1,
@@ -671,6 +721,7 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 	meshReqPkt := buildTestCrosReqFrame(7002, crosrpc.ReqTypeSync, "MeshDownstream-MeshDownstream", "Check", reqPayload)
 	meshRspPkt := buildTestCrosRspFrame(7002, crosrpc.MsgTypeRsp, 1, 0, "MeshDownstream-MeshDownstream", "Check", rspPayload)
 	meshRec := models.RpcRecord{
+		ProductID:       pid,
 		CreatedAt:       now,
 		SessionID:       recSess.ID,
 		SeqNo:           2,
@@ -776,7 +827,7 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 	_ = pubCli.Close()
 	// Remove MeshDownstream-MeshDownstream from seeded instances by resetting via Unpub? No, wait: target deps of orderMod are MeshDownstream-MeshDownstream AND ConflictDownstream-ConflictDownstream;
 	// remove MeshDownstream dependency so PUB_STUB targets solely ConflictDownstream-ConflictDownstream (now absent in mockCSG!).
-	_ = db.Where("consumer_module_id = ? AND service_id = ?", orderMod.ID, meshSvc.ID).Delete(&models.ModuleDependency{}).Error
+	_ = db.Where("consumer_element_id = ? AND service_id = ?", orderMod.ID, meshSvc.ID).Delete(&models.ModuleDependency{}).Error
 	_ = db.Model(&orderAgentProc).Update("effective_listen_port", sutPort).Error
 
 	// D.4a: Clean PUB_STUB (absent service -> Pub mock listener -> Unpub on cleanup)

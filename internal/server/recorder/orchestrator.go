@@ -177,7 +177,7 @@ func (o *Orchestrator) StartSession(
 
 	// 1. 查询目标进程及其所属 Agent
 	var procs []models.Process
-	if err := o.db.WithContext(ctx).Preload("Agent").Preload("ArchProcess.Modules").
+	if err := o.db.WithContext(ctx).Preload("Agent").Preload("ArchProcess.Bindings").
 		Where("id IN ?", req.TargetProcessIDs).Find(&procs).Error; err != nil {
 		return nil, fmt.Errorf("查询目标进程失败: %w", err)
 	}
@@ -260,8 +260,8 @@ func (o *Orchestrator) StartSession(
 	for _, p := range procs {
 		var modIDs []uint64
 		if p.ArchProcess != nil {
-			for _, m := range p.ArchProcess.Modules {
-				modIDs = append(modIDs, m.ID)
+			for _, b := range p.ArchProcess.Bindings {
+				modIDs = append(modIDs, uint64(b.ModuleElementID))
 			}
 		}
 		snapshots = append(snapshots, models.ProcessSnapshotItem{

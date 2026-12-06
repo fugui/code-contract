@@ -147,17 +147,21 @@ service GwService { rpc Dispatch(GwReq) returns (GwRsp); }
 	_, gwBundle, _ := createPoolRepoBundleFile(t, db, "repo-gw", 103, "gw", "gw-bundle", "schema-gw", models.ProtoCategoryGateway, "gw/gw.proto", gwProtoV1, []string{"order/order.proto"})
 
 	// 写入依赖模块血缘供破坏性变更受影响检测
-	sub := models.Subsystem{Code: "SUB_PUB", Name: "发布测试子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_PUB", NameCn: "发布测试产品", NameEn: "PROD_PUB", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	sub := models.PlatformArchElement{Identifier: "SUB_PUB", NameCn: "发布测试子系统", NameEn: "SUB_PUB", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_PUB", Name: "发布测试组"}
+	grp := models.PlatformArchElement{Identifier: "GRP_PUB", NameCn: "发布测试组", NameEn: "GRP_PUB", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	db.Create(&grp)
-	modOrder := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_PUB_ORDER", Name: "订单模块"}
+	modOrder := models.PlatformArchElement{Identifier: "MOD_PUB_ORDER", NameCn: "订单模块", NameEn: "MOD_PUB_ORDER", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	db.Create(&modOrder)
-	svcOrder := models.ModuleService{ModuleID: models.Uint64Ptr(modOrder.ID), ServiceName: "order.v1.OrderService"}
+	_, _ = models.EnsureArchProfile(db, 0, modOrder, 1)
+	svcOrder := models.ModuleService{ProductID: 0, ModuleElementID: models.UintPtr(modOrder.ID), ServiceName: "order.v1.OrderService"}
 	db.Create(&svcOrder)
-	modGw := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_PUB_GW", Name: "网关模块"}
+	modGw := models.PlatformArchElement{Identifier: "MOD_PUB_GW", NameCn: "网关模块", NameEn: "MOD_PUB_GW", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	db.Create(&modGw)
-	db.Create(&models.ModuleDependency{ConsumerModuleID: modGw.ID, ServiceID: &svcOrder.ID})
+	_, _ = models.EnsureArchProfile(db, 0, modGw, 1)
+	db.Create(&models.ModuleDependency{ProductID: 0, ConsumerElementID: modGw.ID, ServiceID: &svcOrder.ID})
 
 	// 2. 先直接发布未协调状态 -> 必须返回 ErrReconcileStale
 	if _, _, err := PublishWorkspaceBundles(ctx, db, reg, cfg, PublishWorkspaceOptions{TriggeredBy: "admin"}); !errors.Is(err, ErrReconcileStale) {

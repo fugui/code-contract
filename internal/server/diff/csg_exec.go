@@ -73,8 +73,8 @@ func collectReplayTargetServices(
 		}
 		if archProcID > 0 && db != nil {
 			var svcs []models.ModuleService
-			_ = db.Joins("JOIN contract_modules ON contract_modules.id = contract_module_services.module_id").
-				Where("contract_modules.arch_process_id = ?", archProcID).
+			_ = db.Joins("JOIN contract_module_process_bindings mpb ON mpb.module_element_id = contract_module_services.module_element_id").
+				Where("mpb.arch_process_id = ?", archProcID).
 				Find(&svcs).Error
 			for _, s := range svcs {
 				add(s.ServiceName)
@@ -100,14 +100,14 @@ func collectReplayTargetServices(
 		add(snap.ServiceName)
 	}
 	if archProcID > 0 && db != nil {
-		var mods []models.Module
-		if err := db.Where("arch_process_id = ?", archProcID).Find(&mods).Error; err == nil && len(mods) > 0 {
-			modIDs := make([]uint64, 0, len(mods))
-			for _, m := range mods {
-				modIDs = append(modIDs, m.ID)
+		var bindings []models.ModuleProcessBinding
+		if err := db.Where("arch_process_id = ?", archProcID).Find(&bindings).Error; err == nil && len(bindings) > 0 {
+			modIDs := make([]uint, 0, len(bindings))
+			for _, b := range bindings {
+				modIDs = append(modIDs, b.ModuleElementID)
 			}
 			var deps []models.ModuleDependency
-			if err := db.Preload("Service").Preload("Contract").Where("consumer_module_id IN ?", modIDs).Find(&deps).Error; err == nil {
+			if err := db.Preload("Service").Preload("Contract").Where("consumer_element_id IN ?", modIDs).Find(&deps).Error; err == nil {
 				contractIDs := make([]uint64, 0)
 				contractIDSeen := make(map[uint64]struct{})
 				for _, d := range deps {

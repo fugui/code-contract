@@ -10,42 +10,24 @@ import (
 func TestServiceContract_CRUDAndExclusiveMutex(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	// 1. 创建子系统、功能组与模块
-	sub, err := CreateSubsystem(db, SubsystemInput{Code: "SUB_M20", Name: "M20测试子系统"})
-	if err != nil {
-		t.Fatalf("CreateSubsystem 失败: %v", err)
-	}
-	grp, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_M20", Name: "M20功能组"})
-	if err != nil {
-		t.Fatalf("CreateFunctionalGroup 失败: %v", err)
-	}
+	prod := seedTestProduct(t, db, "M20_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_M20", "M20测试子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_M20", "M20功能组", nil)
 
 	// 接口库模块 A
-	libMod, err := CreateModule(db, ModuleInput{
-		GroupID:    grp.ID,
-		Code:       "MOD_LIB_A",
-		Name:       "接口定义库A",
+	libMod := seedTestModule(t, db, prod.ID, grp.ID, "MOD_LIB_A", "接口定义库A", testModuleOpts{
 		ModuleKind: models.ModuleKindContractLib,
 	})
-	if err != nil {
-		t.Fatalf("创建 CONTRACT_LIB 模块失败: %v", err)
-	}
-
 	// 业务模块 B
-	bizMod, err := CreateModule(db, ModuleInput{
-		GroupID:    grp.ID,
-		Code:       "MOD_BIZ_B",
-		Name:       "业务模块B",
+	bizMod := seedTestModule(t, db, prod.ID, grp.ID, "MOD_BIZ_B", "业务模块B", testModuleOpts{
 		ModuleKind: models.ModuleKindBusiness,
 	})
-	if err != nil {
-		t.Fatalf("创建 BUSINESS 模块失败: %v", err)
-	}
 
 	// 2. 非 CONTRACT_LIB 模块登记契约应被拒绝 (400)
-	_, err = CreateServiceContract(db, ServiceContractInput{
+	_, err := CreateServiceContract(db, ServiceContractInput{
+		ProductID:       prod.ID,
 		ServiceName:     "demo.v1.OrderService",
-		DefinerModuleID: bizMod.ID,
+		DefinerModuleID: uint64(bizMod.ID),
 	})
 	if !errors.Is(err, ErrDefinerNotContractLib) {
 		t.Fatalf("非 CONTRACT_LIB 登记契约期望 ErrDefinerNotContractLib，实际: %v", err)
@@ -53,8 +35,9 @@ func TestServiceContract_CRUDAndExclusiveMutex(t *testing.T) {
 
 	// 3. 在 CONTRACT_LIB 下登记契约成功
 	contract, err := CreateServiceContract(db, ServiceContractInput{
+		ProductID:       prod.ID,
 		ServiceName:     "demo.v1.OrderService",
-		DefinerModuleID: libMod.ID,
+		DefinerModuleID: uint64(libMod.ID),
 		ImplKeyLabel:    "业务类型",
 		Description:     "多实现订单服务契约",
 	})
@@ -74,14 +57,14 @@ func TestServiceContract_CRUDAndExclusiveMutex(t *testing.T) {
 		t.Fatalf("契约详情字段不正确: %+v", detail)
 	}
 
-	list, total, err := ListServiceContracts(db, ServiceContractFilter{Page: 1, PageSize: 10})
+	list, total, err := ListServiceContracts(db, ServiceContractFilter{ProductID: prod.ID, Page: 1, PageSize: 10})
 	if err != nil || total != 1 || len(list) != 1 {
 		t.Fatalf("ListServiceContracts 期望 1 条，实际 total=%d len=%d err=%v", total, len(list), err)
 	}
 
 	// 5. 创建独占服务 "demo.v1.ExclusiveSvc"
 	exclSvc, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    bizMod.ID,
+		ModuleID:    uint64(bizMod.ID),
 		ServiceName: "demo.v1.ExclusiveSvc",
 	})
 	if err != nil {
@@ -90,8 +73,9 @@ func TestServiceContract_CRUDAndExclusiveMutex(t *testing.T) {
 
 	// 6. 用已被独占服务占用的 service_name 登记契约，应返回 409
 	_, err = CreateServiceContract(db, ServiceContractInput{
+		ProductID:       prod.ID,
 		ServiceName:     exclSvc.ServiceName,
-		DefinerModuleID: libMod.ID,
+		DefinerModuleID: uint64(libMod.ID),
 	})
 	if !errors.Is(err, ErrServiceNameOccupiedByExclusive) {
 		t.Fatalf("已被独占占用的名称登记契约期望 ErrServiceNameOccupiedByExclusive，实际: %v", err)
@@ -99,7 +83,7 @@ func TestServiceContract_CRUDAndExclusiveMutex(t *testing.T) {
 
 	// 7. 用已被契约占用的 service_name 创建独占服务，应返回 409
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    bizMod.ID,
+		ModuleID:    uint64(bizMod.ID),
 		ServiceName: "demo.v1.OrderService",
 	})
 	if !errors.Is(err, ErrServiceNameOccupiedByContract) {
@@ -124,26 +108,27 @@ func TestServiceContract_CRUDAndExclusiveMutex(t *testing.T) {
 func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub, _ := CreateSubsystem(db, SubsystemInput{Code: "SUB_M20_2", Name: "M20约束测试子系统"})
-	grp, _ := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_M20_2", Name: "M20功能组2"})
+	prod := seedTestProduct(t, db, "M20_2_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_M20_2", "M20约束测试子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_M20_2", "M20功能组2", nil)
 
-	// 创建进程组与 3 个不同的标准架构进程
-	pgrp := models.ArchProcessGroup{Code: "PGRP_TEST", Name: "进程组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_TEST", Name: "进程组"}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	procB := models.ArchProcess{GroupID: pgrp.ID, Code: "proc-b", Name: "进程B", DefaultListenPort: 9001}
-	procC := models.ArchProcess{GroupID: pgrp.ID, Code: "proc-c", Name: "进程C", DefaultListenPort: 9002}
-	procD := models.ArchProcess{GroupID: pgrp.ID, Code: "proc-d", Name: "进程D", DefaultListenPort: 9003}
+	procB := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-b", Name: "进程B", DefaultListenPort: 9001}
+	procC := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-c", Name: "进程C", DefaultListenPort: 9002}
+	procD := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-d", Name: "进程D", DefaultListenPort: 9003}
 	db.Create(&procB)
 	db.Create(&procC)
 	db.Create(&procD)
 
 	// 接口库 A
-	libA, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_LIB_A2", Name: "库A", ModuleKind: models.ModuleKindContractLib})
+	libA := seedTestModule(t, db, prod.ID, grp.ID, "MOD_LIB_A2", "库A", testModuleOpts{ModuleKind: models.ModuleKindContractLib})
 	contract, err := CreateServiceContract(db, ServiceContractInput{
+		ProductID:       prod.ID,
 		ServiceName:     "demo.v1.OrderProcessor",
-		DefinerModuleID: libA.ID,
+		DefinerModuleID: uint64(libA.ID),
 		ImplKeyLabel:    "业务分支",
 	})
 	if err != nil {
@@ -151,13 +136,13 @@ func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 	}
 
 	// 业务模块 B/C/D 分别挂载在不同进程
-	modB, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_B", Name: "模块B", ArchProcessID: &procB.ID})
-	modC, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_C", Name: "模块C", ArchProcessID: &procC.ID})
-	modD, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_D", Name: "模块D", ArchProcessID: &procD.ID})
+	modB := seedTestModule(t, db, prod.ID, grp.ID, "MOD_B", "模块B", testModuleOpts{ArchProcessID: &procB.ID})
+	modC := seedTestModule(t, db, prod.ID, grp.ID, "MOD_C", "模块C", testModuleOpts{ArchProcessID: &procC.ID})
+	modD := seedTestModule(t, db, prod.ID, grp.ID, "MOD_D", "模块D", testModuleOpts{ArchProcessID: &procD.ID})
 
 	// 1. B, C 分别登记实现成功
 	svcB, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modB.ID,
+		ModuleID:   uint64(modB.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "b",
 	})
@@ -169,7 +154,7 @@ func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 	}
 
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modC.ID,
+		ModuleID:   uint64(modC.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "c",
 	})
@@ -179,7 +164,7 @@ func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 
 	// 2. D 重复使用 impl_key = "b" 期望 409 (ErrDuplicateImplKey)
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modD.ID,
+		ModuleID:   uint64(modD.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "b",
 	})
@@ -189,7 +174,7 @@ func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 
 	// 3. 同一模块 B 对同一契约重复登记期望 409 (ErrModuleAlreadyImplementsContract)
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modB.ID,
+		ModuleID:   uint64(modB.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "b_another",
 	})
@@ -198,19 +183,20 @@ func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 	}
 
 	// 4. CONTRACT_LIB 模块约束：禁止绑定进程、禁止 PROVIDE、禁止 DEPEND
-	_, _, err = UpdateModule(db, libA.ID, ModuleInput{
-		GroupID:          grp.ID,
-		Code:             libA.Code,
-		Name:             libA.Name,
-		ArchProcessID:    &procB.ID,
-		HasArchProcessID: true,
+	agent := models.Agent{ProductID: prod.ID, Name: "agt-lib-guard", Endpoint: "127.0.0.1:9911", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	db.Create(&agent)
+	_, err = CreateProcess(db, ProcessInput{
+		AgentID:       agent.ID,
+		ArchProcessID: procB.ID,
+		ListenPort:    9001,
+		ModuleIDs:     []uint64{uint64(libA.ID)},
 	})
 	if !errors.Is(err, ErrContractLibNoProcess) {
 		t.Fatalf("CONTRACT_LIB 绑定进程期望 ErrContractLibNoProcess，实际: %v", err)
 	}
 
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    libA.ID,
+		ModuleID:    uint64(libA.ID),
 		ServiceName: "demo.v1.LibForbiddenSvc",
 	})
 	if !errors.Is(err, ErrContractLibNoProvide) {
@@ -218,7 +204,7 @@ func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 	}
 
 	_, err = CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: libA.ID,
+		ConsumerModuleID: uint64(libA.ID),
 		ServiceID:        &svcB.ID,
 	})
 	if !errors.Is(err, ErrContractLibNoDepend) {
@@ -235,28 +221,30 @@ func TestServiceContract_MultiImplRegistrationAndConstraints(t *testing.T) {
 func TestServiceContract_AssertImplProcessDisjoint_A09(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub, _ := CreateSubsystem(db, SubsystemInput{Code: "SUB_A09", Name: "A-09测试子系统"})
-	grp, _ := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_A09", Name: "A-09功能组"})
+	prod := seedTestProduct(t, db, "A09_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_A09", "A-09测试子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_A09", "A-09功能组", nil)
 
-	pgrp := models.ArchProcessGroup{Code: "PGRP_A09", Name: "A-09进程组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_A09", Name: "A-09进程组"}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	proc1 := models.ArchProcess{GroupID: pgrp.ID, Code: "proc-1", Name: "进程1", DefaultListenPort: 9101}
-	proc2 := models.ArchProcess{GroupID: pgrp.ID, Code: "proc-2", Name: "进程2", DefaultListenPort: 9102}
+	proc1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-1", Name: "进程1", DefaultListenPort: 9101}
+	proc2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "proc-2", Name: "进程2", DefaultListenPort: 9102}
 	db.Create(&proc1)
 	db.Create(&proc2)
 
-	lib, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "LIB_A09", Name: "契约库", ModuleKind: models.ModuleKindContractLib})
+	lib := seedTestModule(t, db, prod.ID, grp.ID, "LIB_A09", "契约库", testModuleOpts{ModuleKind: models.ModuleKindContractLib})
 	contract, _ := CreateServiceContract(db, ServiceContractInput{
+		ProductID:       prod.ID,
 		ServiceName:     "demo.v1.DisjointService",
-		DefinerModuleID: lib.ID,
+		DefinerModuleID: uint64(lib.ID),
 	})
 
 	// 模块 B 绑定 proc-1 并实现契约
-	modB, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_B_A09", Name: "模块B", ArchProcessID: &proc1.ID})
+	modB := seedTestModule(t, db, prod.ID, grp.ID, "MOD_B_A09", "模块B", testModuleOpts{ArchProcessID: &proc1.ID})
 	_, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modB.ID,
+		ModuleID:   uint64(modB.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "b",
 	})
@@ -265,9 +253,9 @@ func TestServiceContract_AssertImplProcessDisjoint_A09(t *testing.T) {
 	}
 
 	// 模块 C 已绑定同进程 proc-1，此时尝试实现同一契约应被 A-09 拦截 (409)
-	modC, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_C_A09", Name: "模块C", ArchProcessID: &proc1.ID})
+	modC := seedTestModule(t, db, prod.ID, grp.ID, "MOD_C_A09", "模块C", testModuleOpts{ArchProcessID: &proc1.ID})
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modC.ID,
+		ModuleID:   uint64(modC.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "c",
 	})
@@ -276,9 +264,9 @@ func TestServiceContract_AssertImplProcessDisjoint_A09(t *testing.T) {
 	}
 
 	// 模块 D 初始未绑定进程，成功实现契约
-	modD, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_D_A09", Name: "模块D"})
+	modD := seedTestModule(t, db, prod.ID, grp.ID, "MOD_D_A09", "模块D")
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modD.ID,
+		ModuleID:   uint64(modD.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "d",
 	})
@@ -286,41 +274,29 @@ func TestServiceContract_AssertImplProcessDisjoint_A09(t *testing.T) {
 		t.Fatalf("模块D未绑定进程时实现契约期望成功，实际: %v", err)
 	}
 
-	// 尝试将模块 D 改绑至已包含实现 B 的 proc-1 -> 应被 A-09 拦截
-	_, _, err = UpdateModule(db, modD.ID, ModuleInput{
-		GroupID:          grp.ID,
-		Code:             modD.Code,
-		Name:             modD.Name,
-		ArchProcessID:    &proc1.ID,
-		HasArchProcessID: true,
-	})
-	if !errors.Is(err, ErrContractImplProcessConflict) {
+	// 尝试校验将模块 D 改绑至已包含实现 B 的 proc-1 -> 应被 A-09 拦截
+	if err := AssertContractImplProcessDisjoint(db, uint64(modD.ID), nil, &proc1.ID); !errors.Is(err, ErrContractImplProcessConflict) {
 		t.Fatalf("改绑至已有同契约实现的进程期望 ErrContractImplProcessConflict，实际: %v", err)
 	}
 
-	// 改绑至空闲进程 proc-2 -> 成功
-	_, _, err = UpdateModule(db, modD.ID, ModuleInput{
-		GroupID:          grp.ID,
-		Code:             modD.Code,
-		Name:             modD.Name,
-		ArchProcessID:    &proc2.ID,
-		HasArchProcessID: true,
-	})
-	if err != nil {
-		t.Fatalf("改绑至独立进程期望成功，实际: %v", err)
+	// 改绑至空闲进程 proc-2 -> 通过 A-09 并绑定成功
+	if err := AssertContractImplProcessDisjoint(db, uint64(modD.ID), nil, &proc2.ID); err != nil {
+		t.Fatalf("改绑至独立进程期望通过 A-09，实际: %v", err)
 	}
+	seedTestBinding(t, db, prod.ID, modD.ID, proc2.ID)
 }
 
 func TestServiceContract_ConvertFromExclusive(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub, _ := CreateSubsystem(db, SubsystemInput{Code: "SUB_CONV", Name: "转换子系统"})
-	grp, _ := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_CONV", Name: "转换功能组"})
+	prod := seedTestProduct(t, db, "CONV_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_CONV", "转换子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_CONV", "转换功能组", nil)
 
 	// 存量业务模块 B，提供独占服务
-	modB, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_B_CONV", Name: "供给模块B"})
+	modB := seedTestModule(t, db, prod.ID, grp.ID, "MOD_B_CONV", "供给模块B")
 	legacySvc, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modB.ID,
+		ModuleID:    uint64(modB.ID),
 		ServiceName: "demo.v1.LegacyPayment",
 		Description: "存量独占支付服务",
 	})
@@ -329,9 +305,9 @@ func TestServiceContract_ConvertFromExclusive(t *testing.T) {
 	}
 
 	// 消费模块 X，依赖 legacySvc
-	modX, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_X_CONV", Name: "消费模块X"})
+	modX := seedTestModule(t, db, prod.ID, grp.ID, "MOD_X_CONV", "消费模块X")
 	depX, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: modX.ID,
+		ConsumerModuleID: uint64(modX.ID),
 		ServiceID:        &legacySvc.ID,
 	})
 	if err != nil {
@@ -339,12 +315,12 @@ func TestServiceContract_ConvertFromExclusive(t *testing.T) {
 	}
 
 	// 新建契约定义库模块 A
-	libA, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "LIB_A_CONV", Name: "契约定义库A", ModuleKind: models.ModuleKindContractLib})
+	libA := seedTestModule(t, db, prod.ID, grp.ID, "LIB_A_CONV", "契约定义库A", testModuleOpts{ModuleKind: models.ModuleKindContractLib})
 
 	// 执行一键转换 (ADR-16 §7.4)
 	contract, updatedSvc, err := ConvertExclusiveToMultiImplContract(db, ConvertExclusiveContractInput{
 		ServiceID:                   legacySvc.ID,
-		DefinerModuleID:             libA.ID,
+		DefinerModuleID:             uint64(libA.ID),
 		ImplKeyLabel:                "支付渠道",
 		InitialImplKey:              "alipay",
 		ConvertDependentsToDispatch: true,
@@ -354,7 +330,7 @@ func TestServiceContract_ConvertFromExclusive(t *testing.T) {
 		t.Fatalf("ConvertExclusiveToMultiImplContract 失败: %v", err)
 	}
 
-	if contract.ServiceName != "demo.v1.LegacyPayment" || contract.DefinerModuleID != libA.ID {
+	if contract.ServiceName != "demo.v1.LegacyPayment" || contract.DefinerElementID != libA.ID {
 		t.Fatalf("生成的契约属性不符: %+v", contract)
 	}
 
@@ -378,41 +354,37 @@ func TestServiceContract_ConvertFromExclusive(t *testing.T) {
 func TestServiceContract_CustomPublishedNames_A09ExemptionAndAttach(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub, _ := CreateSubsystem(db, SubsystemInput{Code: "SUB_V2", Name: "ADR16-V2子系统"})
-	grp, _ := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_V2", Name: "ADR16-V2功能组"})
+	prod := seedTestProduct(t, db, "V2_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_V2", "ADR16-V2子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_V2", "ADR16-V2功能组", nil)
 
-	libMod, err := CreateModule(db, ModuleInput{
-		GroupID:    grp.ID,
-		Code:       "LIB_SYNC",
-		Name:       "SyncService 接口库",
+	libMod := seedTestModule(t, db, prod.ID, grp.ID, "LIB_SYNC", "SyncService 接口库", testModuleOpts{
 		ModuleKind: models.ModuleKindContractLib,
 	})
-	if err != nil {
-		t.Fatalf("创建接口库失败: %v", err)
-	}
 
 	contract, err := CreateServiceContract(db, ServiceContractInput{
+		ProductID:       prod.ID,
 		ServiceName:     "SyncService",
-		DefinerModuleID: libMod.ID,
+		DefinerModuleID: uint64(libMod.ID),
 		ImplKeyLabel:    "业务线",
 	})
 	if err != nil {
 		t.Fatalf("CreateServiceContract 失败: %v", err)
 	}
 
-	pgrp := models.ArchProcessGroup{Code: "APG_V2", Name: "V2进程组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "APG_V2", Name: "V2进程组"}
 	db.Create(&pgrp)
-	sharedProc := models.ArchProcess{GroupID: pgrp.ID, Code: "PROC_SHARED_SYNC", Name: "共享宿主进程", DefaultListenPort: 19001}
+	sharedProc := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "PROC_SHARED_SYNC", Name: "共享宿主进程", DefaultListenPort: 19001}
 	db.Create(&sharedProc)
 
-	modDH, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_DH", Name: "DH实现", ArchProcessID: &sharedProc.ID})
-	modKH, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_KH", Name: "KH实现", ArchProcessID: &sharedProc.ID})
-	modLegacy, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_LEGACY", Name: "存量实现", ArchProcessID: &sharedProc.ID})
-	modConsumer, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_CONS", Name: "调用方"})
+	modDH := seedTestModule(t, db, prod.ID, grp.ID, "MOD_DH", "DH实现", testModuleOpts{ArchProcessID: &sharedProc.ID})
+	modKH := seedTestModule(t, db, prod.ID, grp.ID, "MOD_KH", "KH实现", testModuleOpts{ArchProcessID: &sharedProc.ID})
+	modLegacy := seedTestModule(t, db, prod.ID, grp.ID, "MOD_LEGACY", "存量实现", testModuleOpts{ArchProcessID: &sharedProc.ID})
+	modConsumer := seedTestModule(t, db, prod.ID, grp.ID, "MOD_CONS", "调用方")
 
 	// 1. 同一 ArchProcess 下允许同一契约的两个自定义唯一服务名实现共存（豁免 A-09）
 	svcDH, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modDH.ID,
+		ModuleID:    uint64(modDH.ID),
 		ContractID:  &contract.ID,
 		ImplKey:     "DH",
 		ServiceName: "DH_SyncService",
@@ -425,7 +397,7 @@ func TestServiceContract_CustomPublishedNames_A09ExemptionAndAttach(t *testing.T
 	}
 
 	svcKH, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modKH.ID,
+		ModuleID:    uint64(modKH.ID),
 		ContractID:  &contract.ID,
 		ImplKey:     "KH",
 		ServiceName: "KH_SyncService",
@@ -439,7 +411,7 @@ func TestServiceContract_CustomPublishedNames_A09ExemptionAndAttach(t *testing.T
 
 	// 2. 自定义服务名全局互斥：禁止其他模块以独占或自定义名重复声明 DH_SyncService
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modConsumer.ID,
+		ModuleID:    uint64(modConsumer.ID),
 		ServiceName: "DH_SyncService",
 	})
 	var conflictErr *ProvideConflictError
@@ -448,17 +420,17 @@ func TestServiceContract_CustomPublishedNames_A09ExemptionAndAttach(t *testing.T
 	}
 
 	// 3. 共享契约名实现仍严格遵循 A-09
-	modShared1, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_SH1", Name: "共享实现1", ArchProcessID: &sharedProc.ID})
-	modShared2, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_SH2", Name: "共享实现2", ArchProcessID: &sharedProc.ID})
+	modShared1 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_SH1", "共享实现1", testModuleOpts{ArchProcessID: &sharedProc.ID})
+	modShared2 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_SH2", "共享实现2", testModuleOpts{ArchProcessID: &sharedProc.ID})
 	if _, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modShared1.ID,
+		ModuleID:   uint64(modShared1.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "SH1",
 	}); err != nil {
 		t.Fatalf("首个共享名实现期望成功，实际: %v", err)
 	}
 	if _, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:   modShared2.ID,
+		ModuleID:   uint64(modShared2.ID),
 		ContractID: &contract.ID,
 		ImplKey:    "SH2",
 	}); !errors.Is(err, ErrContractImplProcessConflict) {
@@ -494,14 +466,14 @@ func TestServiceContract_CustomPublishedNames_A09ExemptionAndAttach(t *testing.T
 
 	// 5. AttachExclusiveToMultiImplContract：将存量独占服务 LEGACY_SyncService 无损归入 SyncService 契约
 	legacyExcl, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modLegacy.ID,
+		ModuleID:    uint64(modLegacy.ID),
 		ServiceName: "LEGACY_SyncService",
 	})
 	if err != nil {
 		t.Fatalf("创建存量独占服务失败: %v", err)
 	}
 	dep, _ := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: modConsumer.ID,
+		ConsumerModuleID: uint64(modConsumer.ID),
 		ServiceID:        &legacyExcl.ID,
 	})
 

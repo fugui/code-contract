@@ -41,7 +41,6 @@ type LayerViolationError struct {
 	ProviderLayer int    `json:"provider_layer,omitempty"`
 }
 
-// Error 实现 error 接口
 func (e *LayerViolationError) Error() string {
 	return e.Message
 }
@@ -53,7 +52,6 @@ type CyclicDependencyError struct {
 	CyclePath []string `json:"cycle_path"`
 }
 
-// Error 实现 error 接口
 func (e *CyclicDependencyError) Error() string {
 	return e.Message
 }
@@ -88,33 +86,58 @@ func ValidateLayerLevelPtr(level *int) error {
 	return nil
 }
 
-func loadModuleLayerSnapshot(tx *gorm.DB) (map[uint64]moduleLayerInfo, error) {
-	var subs []models.Subsystem
-	if err := tx.Select("id, layer_level").Find(&subs).Error; err != nil {
+func loadModuleLayerSnapshotForProduct(tx *gorm.DB, productID uint) (map[uint64]moduleLayerInfo, error) {
+	archSnap, err := LoadProductArchSnapshot(tx, productID)
+	if err != nil {
 		return nil, err
 	}
-	subLayerMap := make(map[uint64]int, len(subs))
-	for _, s := range subs {
-		subLayerMap[s.ID] = s.LayerLevel
-	}
-
-	var mods []models.Module
-	if err := tx.Select("id, subsystem_id, code, name, module_kind, layer_level").Find(&mods).Error; err != nil {
-		return nil, err
-	}
-
-	snap := make(map[uint64]moduleLayerInfo, len(mods))
-	for _, m := range mods {
-		subLayer := subLayerMap[m.SubsystemID]
-		snap[m.ID] = moduleLayerInfo{
-			ID:             m.ID,
-			Code:           m.Code,
-			Name:           m.Name,
-			ModuleKind:     m.ModuleKind,
-			SubsystemID:    m.SubsystemID,
-			ModuleLayer:    m.LayerLevel,
+	snap := make(map[uint64]moduleLayerInfo)
+	for _, el := range archSnap.Elements {
+		if el.Type != models.ArchElemTypeModule {
+			continue
+		}
+		var subID uint64
+		subLayer := 0
+		if sub := archSnap.SubsystemOf(el.ID); sub != nil {
+			subID = uint64(sub.ID)
+			if sp, ok := archSnap.ProfilesByElemID[sub.ID]; ok {
+				subLayer = sp.LayerLevel
+			}
+		}
+		modLayer := 0
+		modKind := models.ModuleKindBusiness
+		if mp, ok := archSnap.ProfilesByElemID[el.ID]; ok {
+			modLayer = mp.LayerLevel
+			if mp.ModuleKind != "" {
+				modKind = mp.ModuleKind
+			}
+		}
+		snap[uint64(el.ID)] = moduleLayerInfo{
+			ID:             uint64(el.ID),
+			Code:           el.Identifier,
+			Name:           el.DisplayName(),
+			ModuleKind:     modKind,
+			SubsystemID:    subID,
+			ModuleLayer:    modLayer,
 			SubsystemLayer: subLayer,
-			EffectiveLayer: EffectiveLayerLevel(subLayer, m.LayerLevel),
+			EffectiveLayer: EffectiveLayerLevel(subLayer, modLayer),
+		}
+	}
+	// 补齐已断链但仍有历史依赖记录的模块缓存
+	for elemID, prof := range archSnap.ProfilesByElemID {
+		if prof.ElementType != models.ArchElemTypeModule {
+			continue
+		}
+		if _, exists := snap[uint64(elemID)]; exists {
+			continue
+		}
+		snap[uint64(elemID)] = moduleLayerInfo{
+			ID:             uint64(elemID),
+			Code:           prof.CachedIdentifier,
+			Name:           prof.CachedName,
+			ModuleKind:     prof.ModuleKind,
+			ModuleLayer:    prof.LayerLevel,
+			EffectiveLayer: prof.LayerLevel,
 		}
 	}
 	return snap, nil
@@ -142,18 +165,22 @@ func checkLayerOrder(code string, lowerAllowedConsumer, higherForbiddenProvider 
 	return nil
 }
 
-func buildInternalDependencyGraph(tx *gorm.DB) (map[uint64][]uint64, error) {
+func buildInternalDependencyGraphForProduct(tx *gorm.DB, productID uint) (map[uint64][]uint64, error) {
 	var svcs []models.ModuleService
-	if err := tx.Select("id, module_id, contract_id").Find(&svcs).Error; err != nil {
+	sq := tx.Select("id, module_element_id, contract_id")
+	if productID > 0 {
+		sq = sq.Where("product_id = ?", productID)
+	}
+	if err := sq.Find(&svcs).Error; err != nil {
 		return nil, err
 	}
 	svcModule := make(map[uint64]uint64, len(svcs))
 	contractImplModules := make(map[uint64][]uint64)
 	for _, s := range svcs {
-		if s.ModuleID == nil || *s.ModuleID == 0 {
+		if s.ModuleElementID == nil || *s.ModuleElementID == 0 {
 			continue
 		}
-		modID := *s.ModuleID
+		modID := uint64(*s.ModuleElementID)
 		svcModule[s.ID] = modID
 		if s.ContractID != nil && *s.ContractID > 0 {
 			contractImplModules[*s.ContractID] = append(contractImplModules[*s.ContractID], modID)
@@ -161,9 +188,12 @@ func buildInternalDependencyGraph(tx *gorm.DB) (map[uint64][]uint64, error) {
 	}
 
 	var deps []models.ModuleDependency
-	if err := tx.Select("id, consumer_module_id, is_external, service_id, contract_id").
-		Where("is_external = ?", false).
-		Find(&deps).Error; err != nil {
+	dq := tx.Select("id, consumer_element_id, is_external, service_id, contract_id").
+		Where("is_external = ?", false)
+	if productID > 0 {
+		dq = dq.Where("product_id = ?", productID)
+	}
+	if err := dq.Find(&deps).Error; err != nil {
 		return nil, err
 	}
 
@@ -179,14 +209,15 @@ func buildInternalDependencyGraph(tx *gorm.DB) (map[uint64][]uint64, error) {
 	}
 
 	for _, d := range deps {
+		cid := uint64(d.ConsumerElementID)
 		if d.ServiceID != nil && *d.ServiceID > 0 {
 			if provMod, ok := svcModule[*d.ServiceID]; ok {
-				addEdge(d.ConsumerModuleID, provMod)
+				addEdge(cid, provMod)
 			}
 		}
 		if d.ContractID != nil && *d.ContractID > 0 {
 			for _, implMod := range contractImplModules[*d.ContractID] {
-				addEdge(d.ConsumerModuleID, implMod)
+				addEdge(cid, implMod)
 			}
 		}
 	}
@@ -221,7 +252,6 @@ func detectDirectedCycle(adj map[uint64][]uint64, snap map[uint64]moduleLayerInf
 	sort.Slice(remaining, func(i, j int) bool { return remaining[i] < remaining[j] })
 	keys = append(keys, remaining...)
 
-	// 0: 未访问, 1: 当前 DFS 栈内, 2: 已完成且无环
 	state := make(map[uint64]int, len(snap))
 	var stack []uint64
 
@@ -282,22 +312,23 @@ func ValidateDependencyGuard(tx *gorm.DB, dep *models.ModuleDependency) error {
 		return nil
 	}
 
-	snap, err := loadModuleLayerSnapshot(tx)
+	snap, err := loadModuleLayerSnapshotForProduct(tx, dep.ProductID)
 	if err != nil {
 		return err
 	}
-	consumer, ok := snap[dep.ConsumerModuleID]
+	consumerID := uint64(dep.ConsumerElementID)
+	consumer, ok := snap[consumerID]
 	if !ok {
 		return ErrModuleNotFound
 	}
 
 	if dep.ServiceID != nil && *dep.ServiceID > 0 {
 		var svc models.ModuleService
-		if err := tx.Select("id, module_id").First(&svc, *dep.ServiceID).Error; err != nil {
+		if err := tx.Select("id, module_element_id").First(&svc, *dep.ServiceID).Error; err != nil {
 			return err
 		}
-		if svc.ModuleID != nil {
-			if provider, ok := snap[*svc.ModuleID]; ok {
+		if svc.ModuleElementID != nil {
+			if provider, ok := snap[uint64(*svc.ModuleElementID)]; ok {
 				if err := checkLayerOrder(ErrCodeLayerViolation, consumer, provider, "服务依赖 (DEPEND)"); err != nil {
 					return err
 				}
@@ -307,21 +338,21 @@ func ValidateDependencyGuard(tx *gorm.DB, dep *models.ModuleDependency) error {
 
 	if dep.ContractID != nil && *dep.ContractID > 0 {
 		var contract models.ServiceContract
-		if err := tx.Select("id, definer_module_id").First(&contract, *dep.ContractID).Error; err != nil {
+		if err := tx.Select("id, definer_element_id").First(&contract, *dep.ContractID).Error; err != nil {
 			return err
 		}
-		if definer, ok := snap[contract.DefinerModuleID]; ok {
+		if definer, ok := snap[uint64(contract.DefinerElementID)]; ok {
 			if err := checkLayerOrder(ErrCodeLayerViolation, consumer, definer, "契约分发依赖 (DISPATCH)"); err != nil {
 				return err
 			}
 		}
 		var impls []models.ModuleService
-		if err := tx.Select("id, module_id").Where("contract_id = ?", *dep.ContractID).Find(&impls).Error; err != nil {
+		if err := tx.Select("id, module_element_id").Where("contract_id = ?", *dep.ContractID).Find(&impls).Error; err != nil {
 			return err
 		}
 		for _, impl := range impls {
-			if impl.ModuleID != nil {
-				if provider, ok := snap[*impl.ModuleID]; ok {
+			if impl.ModuleElementID != nil {
+				if provider, ok := snap[uint64(*impl.ModuleElementID)]; ok {
 					if err := checkLayerOrder(ErrCodeLayerViolation, consumer, provider, "契约分发依赖 (DISPATCH)"); err != nil {
 						return err
 					}
@@ -330,37 +361,37 @@ func ValidateDependencyGuard(tx *gorm.DB, dep *models.ModuleDependency) error {
 		}
 	}
 
-	adj, err := buildInternalDependencyGraph(tx)
+	adj, err := buildInternalDependencyGraphForProduct(tx, dep.ProductID)
 	if err != nil {
 		return err
 	}
-	return detectDirectedCycle(adj, snap, dep.ConsumerModuleID)
+	return detectDirectedCycle(adj, snap, consumerID)
 }
 
 // ValidateContractRealizationGuard 在事务内校验契约实现 (REALIZATION) 层级、既有 DISPATCH 消费方反向校核与有向防环
-func ValidateContractRealizationGuard(tx *gorm.DB, contractID, implModuleID uint64) error {
-	snap, err := loadModuleLayerSnapshot(tx)
+func ValidateContractRealizationGuard(tx *gorm.DB, contractID uint64, implModuleID uint) error {
+	var contract models.ServiceContract
+	if err := tx.Select("id, product_id, definer_element_id").First(&contract, contractID).Error; err != nil {
+		return err
+	}
+
+	snap, err := loadModuleLayerSnapshotForProduct(tx, contract.ProductID)
 	if err != nil {
 		return err
 	}
-	implInfo, ok := snap[implModuleID]
+	implInfo, ok := snap[uint64(implModuleID)]
 	if !ok {
 		return ErrModuleNotFound
 	}
 
-	var contract models.ServiceContract
-	if err := tx.Select("id, definer_module_id").First(&contract, contractID).Error; err != nil {
-		return err
-	}
-	if definerInfo, ok := snap[contract.DefinerModuleID]; ok {
+	if definerInfo, ok := snap[uint64(contract.DefinerElementID)]; ok {
 		if err := checkLayerOrder(ErrCodeRealizationLayerInversion, implInfo, definerInfo, "契约实现 (REALIZATION)"); err != nil {
 			return err
 		}
 	}
 
-	// 反向校核该契约全部存量 DISPATCH 消费方：必须满足 consumer_eff >= impl_eff
 	var dispatchDeps []models.ModuleDependency
-	if err := tx.Select("id, consumer_module_id, is_external").
+	if err := tx.Select("id, consumer_element_id, is_external").
 		Where("contract_id = ? AND is_external = ?", contractID, false).
 		Order("id ASC").
 		Find(&dispatchDeps).Error; err != nil {
@@ -368,49 +399,63 @@ func ValidateContractRealizationGuard(tx *gorm.DB, contractID, implModuleID uint
 	}
 	seeds := make([]uint64, 0, len(dispatchDeps)+1)
 	for _, dep := range dispatchDeps {
-		seeds = append(seeds, dep.ConsumerModuleID)
-		if consumerInfo, ok := snap[dep.ConsumerModuleID]; ok {
+		cid := uint64(dep.ConsumerElementID)
+		seeds = append(seeds, cid)
+		if consumerInfo, ok := snap[cid]; ok {
 			if err := checkLayerOrder(ErrCodeLayerViolation, consumerInfo, implInfo, "契约分发依赖反向校核 (DISPATCH)"); err != nil {
 				return err
 			}
 		}
 	}
-	seeds = append(seeds, implModuleID)
+	seeds = append(seeds, uint64(implModuleID))
 
-	adj, err := buildInternalDependencyGraph(tx)
+	adj, err := buildInternalDependencyGraphForProduct(tx, contract.ProductID)
 	if err != nil {
 		return err
 	}
 	return detectDirectedCycle(adj, snap, seeds...)
 }
 
-// ValidateAllTopologyLayerAndCycleConstraints 全量校验事务内所有内部 DEPEND、REALIZATION、DISPATCH 层级及有向环不变式
+// ValidateAllTopologyLayerAndCycleConstraints 兼容入口（校验全部产品或默认产品 0）。
 func ValidateAllTopologyLayerAndCycleConstraints(tx *gorm.DB) error {
-	snap, err := loadModuleLayerSnapshot(tx)
+	return ValidateAllTopologyLayerAndCycleConstraintsForProduct(tx, 0)
+}
+
+// ValidateAllTopologyLayerAndCycleConstraintsForProduct 全量校验指定产品事务内所有内部 DEPEND、REALIZATION、DISPATCH 层级及有向环不变式。
+func ValidateAllTopologyLayerAndCycleConstraintsForProduct(tx *gorm.DB, productID uint) error {
+	snap, err := loadModuleLayerSnapshotForProduct(tx, productID)
 	if err != nil {
 		return err
 	}
 
 	var contracts []models.ServiceContract
-	if err := tx.Select("id, definer_module_id").Find(&contracts).Error; err != nil {
+	cq := tx.Select("id, definer_element_id")
+	if productID > 0 {
+		cq = cq.Where("product_id = ?", productID)
+	}
+	if err := cq.Find(&contracts).Error; err != nil {
 		return err
 	}
 	contractDefiner := make(map[uint64]uint64, len(contracts))
 	for _, c := range contracts {
-		contractDefiner[c.ID] = c.DefinerModuleID
+		contractDefiner[c.ID] = uint64(c.DefinerElementID)
 	}
 
 	var svcs []models.ModuleService
-	if err := tx.Select("id, module_id, contract_id").Find(&svcs).Error; err != nil {
+	sq := tx.Select("id, module_element_id, contract_id")
+	if productID > 0 {
+		sq = sq.Where("product_id = ?", productID)
+	}
+	if err := sq.Find(&svcs).Error; err != nil {
 		return err
 	}
 	svcModule := make(map[uint64]uint64, len(svcs))
 	contractImpls := make(map[uint64][]uint64)
 	for _, s := range svcs {
-		if s.ModuleID == nil || *s.ModuleID == 0 {
+		if s.ModuleElementID == nil || *s.ModuleElementID == 0 {
 			continue
 		}
-		modID := *s.ModuleID
+		modID := uint64(*s.ModuleElementID)
 		svcModule[s.ID] = modID
 		if s.ContractID != nil && *s.ContractID > 0 {
 			contractImpls[*s.ContractID] = append(contractImpls[*s.ContractID], modID)
@@ -423,14 +468,16 @@ func ValidateAllTopologyLayerAndCycleConstraints(tx *gorm.DB) error {
 	}
 
 	var deps []models.ModuleDependency
-	if err := tx.Select("id, consumer_module_id, is_external, service_id, contract_id").
-		Where("is_external = ?", false).
-		Order("id ASC").
-		Find(&deps).Error; err != nil {
+	dq := tx.Select("id, consumer_element_id, is_external, service_id, contract_id").
+		Where("is_external = ?", false)
+	if productID > 0 {
+		dq = dq.Where("product_id = ?", productID)
+	}
+	if err := dq.Order("id ASC").Find(&deps).Error; err != nil {
 		return err
 	}
 	for _, d := range deps {
-		consumer := snap[d.ConsumerModuleID]
+		consumer := snap[uint64(d.ConsumerElementID)]
 		if d.ServiceID != nil && *d.ServiceID > 0 {
 			if provID, ok := svcModule[*d.ServiceID]; ok {
 				if err := checkLayerOrder(ErrCodeLayerViolation, consumer, snap[provID], "服务依赖 (DEPEND)"); err != nil {
@@ -452,7 +499,7 @@ func ValidateAllTopologyLayerAndCycleConstraints(tx *gorm.DB) error {
 		}
 	}
 
-	adj, err := buildInternalDependencyGraph(tx)
+	adj, err := buildInternalDependencyGraphForProduct(tx, productID)
 	if err != nil {
 		return err
 	}

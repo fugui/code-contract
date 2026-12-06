@@ -112,11 +112,50 @@ func LoadEffectiveNoiseConfigForProduct(ctx context.Context, db *gorm.DB, produc
 
 	var markedRows []models.ModuleService
 	if err := db.WithContext(ctx).
-		Preload("Module").
 		Where("product_id = ? AND is_noise_service = ?", productID, true).
 		Order("id ASC").
 		Find(&markedRows).Error; err != nil {
 		return nil, fmt.Errorf("读取台账噪音服务标记失败: %w", err)
+	}
+
+	elemIDs := make([]uint, 0, len(markedRows))
+	seenElem := make(map[uint]struct{}, len(markedRows))
+	for _, svc := range markedRows {
+		if svc.ModuleElementID != nil && *svc.ModuleElementID > 0 {
+			if _, ok := seenElem[*svc.ModuleElementID]; !ok {
+				seenElem[*svc.ModuleElementID] = struct{}{}
+				elemIDs = append(elemIDs, *svc.ModuleElementID)
+			}
+		}
+	}
+	modNames := make(map[uint]string, len(elemIDs))
+	if len(elemIDs) > 0 {
+		var elems []models.PlatformArchElement
+		if err := db.WithContext(ctx).Select("id", "identifier", "name_cn", "name_en").Where("id IN ?", elemIDs).Find(&elems).Error; err == nil {
+			for _, el := range elems {
+				modNames[el.ID] = el.DisplayName()
+			}
+		}
+		var missing []uint
+		for _, eid := range elemIDs {
+			if _, ok := modNames[eid]; !ok {
+				missing = append(missing, eid)
+			}
+		}
+		if len(missing) > 0 {
+			var profs []models.ArchProfile
+			if err := db.WithContext(ctx).Select("arch_element_id", "cached_identifier", "cached_name").Where("arch_element_id IN ?", missing).Find(&profs).Error; err == nil {
+				for _, p := range profs {
+					n := strings.TrimSpace(p.CachedName)
+					if n == "" {
+						n = strings.TrimSpace(p.CachedIdentifier)
+					}
+					if n != "" {
+						modNames[p.ArchElementID] = n + " (已移除)"
+					}
+				}
+			}
+		}
 	}
 
 	combined := make([]string, 0, len(dto.GlobalRules)+len(dto.ProductRules)+len(markedRows)*2)
@@ -125,14 +164,17 @@ func LoadEffectiveNoiseConfigForProduct(ctx context.Context, db *gorm.DB, produc
 
 	for _, svc := range markedRows {
 		modName := ""
-		if svc.Module != nil {
-			modName = svc.Module.Name
+		var modIDPtr *uint64
+		if svc.ModuleElementID != nil && *svc.ModuleElementID > 0 {
+			id64 := uint64(*svc.ModuleElementID)
+			modIDPtr = &id64
+			modName = modNames[*svc.ModuleElementID]
 		}
 		dto.MarkedServices = append(dto.MarkedServices, MarkedNoiseServiceDTO{
 			ID:               svc.ID,
 			ServiceName:      svc.ServiceName,
 			ProtoServiceName: svc.ProtoServiceName,
-			ModuleID:         svc.ModuleID,
+			ModuleID:         modIDPtr,
 			ModuleName:       modName,
 		})
 		if strings.TrimSpace(svc.ServiceName) != "" {

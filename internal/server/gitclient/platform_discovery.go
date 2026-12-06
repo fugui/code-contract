@@ -255,15 +255,23 @@ func SuggestArchAssignmentsForProduct(ctx context.Context, db *gorm.DB, productI
 	}
 	platMap := loadPlatformRepoMetaMap(db, repos)
 
-	var subsystems []models.Subsystem
-	_ = db.WithContext(ctx).Where("product_id = ?", productID).Find(&subsystems).Error
-	subIDs := make([]uint64, 0, len(subsystems))
-	for _, s := range subsystems {
-		subIDs = append(subIDs, s.ID)
+	var subsystems []models.PlatformArchElement
+	var modules []models.PlatformArchElement
+	var allElems []models.PlatformArchElement
+	if productID > 0 {
+		if loaded, err := models.LoadProductArchElements(db.WithContext(ctx), productID); err == nil {
+			allElems = loaded
+		}
+	} else {
+		_ = db.WithContext(ctx).Order("id ASC").Find(&allElems).Error
 	}
-	var modules []models.Module
-	if len(subIDs) > 0 {
-		_ = db.WithContext(ctx).Where("subsystem_id IN ?", subIDs).Find(&modules).Error
+	for _, el := range allElems {
+		switch el.Type {
+		case models.ArchElemTypeSubsystem:
+			subsystems = append(subsystems, el)
+		case models.ArchElemTypeModule:
+			modules = append(modules, el)
+		}
 	}
 
 	out := make([]ArchAssignmentSuggestionDTO, 0, len(repos))
@@ -287,28 +295,30 @@ func SuggestArchAssignmentsForProduct(ctx context.Context, db *gorm.DB, productI
 		sgLower := strings.ToLower(strings.TrimSpace(plat.ServiceGroup))
 		repoLower := strings.ToLower(strings.TrimSpace(plat.Name))
 		for _, sub := range subsystems {
-			if sgLower != "" && (strings.ToLower(sub.Name) == sgLower || strings.ToLower(sub.Code) == sgLower) {
-				sid := sub.ID
+			subName := sub.DisplayName()
+			if sgLower != "" && (strings.ToLower(subName) == sgLower || strings.ToLower(sub.Identifier) == sgLower) {
+				sid := uint64(sub.ID)
 				item.RecommendedSubsystemID = &sid
-				item.RecommendedSubsystem = sub.Name
+				item.RecommendedSubsystem = subName
 				item.Confidence = "HIGH"
 				item.Reason = fmt.Sprintf("子系统名/编码匹配 service_group=%q", plat.ServiceGroup)
 				break
 			}
 		}
 		for _, mod := range modules {
-			if strings.ToLower(mod.Code) == repoLower || strings.ToLower(mod.Name) == repoLower {
-				mid := mod.ID
+			modName := mod.DisplayName()
+			if strings.ToLower(mod.Identifier) == repoLower || strings.ToLower(modName) == repoLower {
+				mid := uint64(mod.ID)
 				item.RecommendedModuleID = &mid
-				item.RecommendedModule = mod.Name
+				item.RecommendedModule = modName
 				item.Confidence = "HIGH"
 				item.Reason = fmt.Sprintf("模块编码/名称精确匹配仓库 %q", plat.Name)
 				break
 			}
 			if item.RecommendedModuleID == nil && plat.OwnerID > 0 && mod.OwnerID != nil && *mod.OwnerID == plat.OwnerID {
-				mid := mod.ID
+				mid := uint64(mod.ID)
 				item.RecommendedModuleID = &mid
-				item.RecommendedModule = mod.Name
+				item.RecommendedModule = modName
 				if item.Confidence != "HIGH" {
 					item.Confidence = "MEDIUM"
 					item.Reason = fmt.Sprintf("模块负责人匹配仓库 owner_id=%d", plat.OwnerID)

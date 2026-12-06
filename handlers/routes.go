@@ -76,7 +76,6 @@ func RegisterAPIRoutes(r *gin.Engine) {
 				adminProd.POST("/ci-token/rotate", RotateCIToken)
 				adminProd.DELETE("/ci-token", RevokeCIToken)
 				adminProd.POST("/arch-processes/:id/promote", PromoteArchProcess)
-				adminProd.POST("/migrations/csg-placeholder-modules", MigrateCSGPlaceholderModulesHandler)
 				adminProd.POST("/noise-rules/append", AppendGlobalNoiseRuleHandler)
 			}
 		}
@@ -102,23 +101,15 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			// 2.1 产品级契约治理全景大盘 (F-24, ADR-14)
 			prod.GET("/dashboard/overview", GetDashboardOverview)
 
-			// 4. 三级架构元素与静态拓扑域 (F-01, F-02, F-04)
+			// 4. code-bench 逻辑架构只读树、契约领域扩展与静态拓扑域 (ADR-36 M54, F-01, F-02, F-04)
+			prod.GET("/arch/elements/tree", GetArchElementsTree)
+			prodAdmin.PUT("/arch/profiles/:elementId", UpsertArchProfileHandler)
+
+			// 兼容期只读查询入口（写接口 POST/PUT/PATCH/DELETE 已按 ADR-36 下线返 404）
 			prod.GET("/arch/subsystems", ListSubsystems)
-			prodAdmin.POST("/arch/subsystems", CreateSubsystem)
-			prodAdmin.PUT("/arch/subsystems/:id", UpdateSubsystem)
-			prodAdmin.DELETE("/arch/subsystems/:id", DeleteSubsystem)
-
 			prod.GET("/arch/functional-groups/tree", GetFunctionalGroupTree)
-			prodAdmin.POST("/arch/functional-groups", CreateFunctionalGroup)
-			prodAdmin.PUT("/arch/functional-groups/:id", UpdateFunctionalGroup)
-			prodAdmin.PATCH("/arch/functional-groups/:id/move", MoveFunctionalGroup)
-			prodAdmin.DELETE("/arch/functional-groups/:id", DeleteFunctionalGroup)
-
 			prod.GET("/arch/modules", ListModules)
 			prod.GET("/arch/modules/:id", GetModule)
-			prodAdmin.POST("/arch/modules", CreateModule)
-			prodAdmin.PUT("/arch/modules/:id", UpdateModule)
-			prodAdmin.DELETE("/arch/modules/:id", DeleteModule)
 			prodAdmin.POST("/arch/modules/:id/process-binding", BindModuleProcess)
 
 			prod.GET("/arch/modules/:id/services", ListModuleServices)

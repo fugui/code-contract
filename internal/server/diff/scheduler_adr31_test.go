@@ -134,13 +134,17 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 	db.Create(&pgrp)
 	archProc := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_ADR31", Name: "订单进程", DefaultListenPort: 19001}
 	db.Create(&archProc)
-	sub := models.Subsystem{Code: "SUB_ADR31", Name: "ADR31子系统", CreatedBy: 100}
+	prod := models.PlatformArchElement{Identifier: "PROD_ADR31", NameCn: "ADR31产品", NameEn: "PROD_ADR31", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	sub := models.PlatformArchElement{Identifier: "SUB_ADR31", NameCn: "ADR31子系统", NameEn: "SUB_ADR31", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_ADR31", Name: "ADR31功能组", Level: 1, CreatedBy: 100}
+	grp := models.PlatformArchElement{Identifier: "GRP_ADR31", NameCn: "ADR31功能组", NameEn: "GRP_ADR31", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	db.Create(&grp)
-	mod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, ArchProcessID: &archProc.ID, Code: "MOD_ADR31", Name: "订单模块", CreatedBy: 100}
+	mod := models.PlatformArchElement{Identifier: "MOD_ADR31", NameCn: "订单模块", NameEn: "MOD_ADR31", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	db.Create(&mod)
-	db.Create(&models.ModuleService{ModuleID: &mod.ID, ServiceName: "dophi.order.OrderService"})
+	_, _ = models.EnsureArchProfile(db, 0, mod, 100)
+	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: mod.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleService{ProductID: 0, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "dophi.order.OrderService"})
 
 	userA := uint(100)
 	agt := models.Agent{
@@ -162,7 +166,7 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 	db.Create(&proc)
 
 	snapBytes, _ := json.Marshal([]models.ProcessSnapshotItem{{
-		ProcessID: proc.ID, ArchProcessID: archProc.ID, Code: archProc.Code, Name: archProc.Name, ModuleIDs: []uint64{mod.ID}, ListenPort: 19001,
+		ProcessID: proc.ID, ArchProcessID: archProc.ID, Code: archProc.Code, Name: archProc.Name, ModuleIDs: []uint64{uint64(mod.ID)}, ListenPort: 19001,
 	}})
 	sess := models.RecordingSession{
 		SessionNo:          "SESS_ADR31",

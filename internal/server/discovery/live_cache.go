@@ -873,8 +873,8 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 			if ms, ok := ssotMeta.svcByName[sa.serviceName]; ok {
 				sid := ms.ID
 				svcDTO.SSOTServiceID = &sid
-				if ms.ModuleID != nil && *ms.ModuleID > 0 {
-					mid := *ms.ModuleID
+				if ms.ModuleElementID != nil && *ms.ModuleElementID > 0 {
+					mid := uint64(*ms.ModuleElementID)
 					svcDTO.SSOTModuleID = &mid
 					svcDTO.ClaimStatus = "CLAIMED"
 					claimedCnt++
@@ -1115,9 +1115,13 @@ func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool
 		}
 	}
 
+	archSnap, _ := topology.LoadProductArchSnapshot(db, pid)
 	var svcs []models.ModuleService
-	if err := db.Preload("Module").Where("product_id = ?", pid).Order("id ASC").Find(&svcs).Error; err == nil {
+	if err := db.Where("product_id = ?", pid).Order("id ASC").Find(&svcs).Error; err == nil {
 		for _, s := range svcs {
+			if s.ModuleElementID != nil && archSnap != nil {
+				s.Module = archSnap.ModuleSummary(*s.ModuleElementID)
+			}
 			norm := topology.StripCSGPIDSuffix(s.ServiceName)
 			if _, exists := meta.svcByName[s.ServiceName]; !exists {
 				meta.svcByName[s.ServiceName] = s

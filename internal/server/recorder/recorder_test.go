@@ -596,17 +596,26 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 func TestOrchestrator_ProcessSnapshotHydration(t *testing.T) {
 	db := setupIsolatedRecorderDB(t)
 
-	// 1. 创建三级架构及架构进程
-	subsystem := models.Subsystem{Code: "TEST_SUB", Name: "测试子系统"}
+	// 1. 创建平台四级架构树、架构进程及 N:M 绑定
+	prod := models.PlatformArchElement{Identifier: "TEST_PROD", NameCn: "测试产品", NameEn: "TEST_PROD", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	subsystem := models.PlatformArchElement{Identifier: "TEST_SUB", NameCn: "测试子系统", NameEn: "TEST_SUB", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&subsystem)
-	fnGroup := models.FunctionalGroup{SubsystemID: subsystem.ID, Code: "TEST_GRP", Name: "测试功能组"}
+	fnGroup := models.PlatformArchElement{Identifier: "TEST_GRP", NameCn: "测试功能组", NameEn: "TEST_GRP", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(subsystem.ID)}
 	db.Create(&fnGroup)
-	pgrp := models.ArchProcessGroup{Code: "PGRP_SNAP", Name: "快照测试组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_SNAP", Name: "快照测试组"}
 	db.Create(&pgrp)
-	archProc := models.ArchProcess{GroupID: pgrp.ID, Code: "order-srv", Name: "订单交易服务", DefaultListenPort: 9001}
+	archProc := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "order-srv", Name: "订单交易服务", DefaultListenPort: 9001}
 	db.Create(&archProc)
-	mod := models.Module{SubsystemID: subsystem.ID, GroupID: fnGroup.ID, Code: "MOD_ORDER", Name: "订单模块", ArchProcessID: &archProc.ID}
+	mod := models.PlatformArchElement{Identifier: "MOD_ORDER", NameCn: "订单模块", NameEn: "MOD_ORDER", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fnGroup.ID)}
 	db.Create(&mod)
+	_, _ = models.EnsureArchProfile(db, prod.ID, mod, 1)
+	db.Create(&models.ModuleProcessBinding{
+		ProductID:       prod.ID,
+		ModuleElementID: mod.ID,
+		ArchProcessID:   archProc.ID,
+		BindingSource:   models.BindingSourceManual,
+	})
 
 	// 2. Mock Agent 服务器
 	agentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -620,10 +629,11 @@ func TestOrchestrator_ProcessSnapshotHydration(t *testing.T) {
 	defer agentServer.Close()
 
 	agent := models.Agent{
-		Name:     "agent-snap-test",
-		Endpoint: agentServer.URL,
-		Scope:    models.ScopeShared,
-		Status:   models.AgentStatusOnline,
+		ProductID: prod.ID,
+		Name:      "agent-snap-test",
+		Endpoint:  agentServer.URL,
+		Scope:     models.ScopeShared,
+		Status:    models.AgentStatusOnline,
 	}
 	db.Create(&agent)
 

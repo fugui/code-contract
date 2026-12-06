@@ -1143,27 +1143,36 @@ func TestCompiledRegistry_CustomServiceNameAliasAndPerImplIgnores(t *testing.T) 
 	}
 
 	// 搭建 CONTRACT_LIB 契约 trade.biz.TradePayService 以及自定义运行期服务名 DH_TradePayService
-	sub := models.Subsystem{Code: "SUB_DEC_ALIAS", Name: "解码别名子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_DEC_ALIAS", NameCn: "解码别名产品", NameEn: "PROD_DEC_ALIAS", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	sub := models.PlatformArchElement{Identifier: "SUB_DEC_ALIAS", NameCn: "解码别名子系统", NameEn: "SUB_DEC_ALIAS", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_DEC_ALIAS", Name: "解码别名组", Path: "/1/", Level: 1}
+	grp := models.PlatformArchElement{Identifier: "GRP_DEC_ALIAS", NameCn: "解码别名组", NameEn: "GRP_DEC_ALIAS", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	db.Create(&grp)
-	libMod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "LIB_DEC", Name: "接口库", ModuleKind: models.ModuleKindContractLib}
-	bizModDH := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "BIZ_DH", Name: "DH实现", ModuleKind: models.ModuleKindBusiness}
-	bizModKH := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "BIZ_KH", Name: "KH实现", ModuleKind: models.ModuleKindBusiness}
+	libMod := models.PlatformArchElement{Identifier: "LIB_DEC", NameCn: "接口库", NameEn: "LIB_DEC", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
+	bizModDH := models.PlatformArchElement{Identifier: "BIZ_DH", NameCn: "DH实现", NameEn: "BIZ_DH", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
+	bizModKH := models.PlatformArchElement{Identifier: "BIZ_KH", NameCn: "KH实现", NameEn: "BIZ_KH", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	db.Create(&libMod)
 	db.Create(&bizModDH)
 	db.Create(&bizModKH)
+	if profLib, err := models.EnsureArchProfile(db, 0, libMod, 1); err == nil {
+		_ = db.Model(profLib).Update("module_kind", models.ModuleKindContractLib).Error
+	}
+	_, _ = models.EnsureArchProfile(db, 0, bizModDH, 1)
+	_, _ = models.EnsureArchProfile(db, 0, bizModKH, 1)
 
 	contract := models.ServiceContract{
-		ServiceName:     "trade.biz.TradePayService",
-		DefinerModuleID: libMod.ID,
-		ProvideMode:     models.ContractProvideModeMultiImpl,
+		ProductID:        0,
+		ServiceName:      "trade.biz.TradePayService",
+		DefinerElementID: libMod.ID,
+		ProvideMode:      models.ContractProvideModeMultiImpl,
 	}
 	db.Create(&contract)
 
 	dhIgnores, _ := json.Marshal([]string{"trace_id"})
 	db.Create(&models.ModuleService{
-		ModuleID:            models.Uint64Ptr(bizModDH.ID),
+		ProductID:           0,
+		ModuleElementID:     models.UintPtr(bizModDH.ID),
 		ContractID:          &contract.ID,
 		ServiceName:         "DH_TradePayService",
 		ImplKey:             "DH",
@@ -1171,7 +1180,8 @@ func TestCompiledRegistry_CustomServiceNameAliasAndPerImplIgnores(t *testing.T) 
 		DiffIgnorePaths:     dhIgnores,
 	})
 	db.Create(&models.ModuleService{
-		ModuleID:            models.Uint64Ptr(bizModKH.ID),
+		ProductID:           0,
+		ModuleElementID:     models.UintPtr(bizModKH.ID),
 		ContractID:          &contract.ID,
 		ServiceName:         "KH_TradePayService",
 		ImplKey:             "KH",

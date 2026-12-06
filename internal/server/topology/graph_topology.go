@@ -226,32 +226,10 @@ func BuildTopologyGraphForProduct(db *gorm.DB, productID uint, view string, envA
 	return dto, nil
 }
 
-// buildLogicalTopologyGraph 逻辑架构视角分层树与叶子依赖边构建
+// buildLogicalTopologyGraph 逻辑架构视角分层树与叶子依赖边构建（基于 code-bench architecture_elements，兼容 module 直挂 subsystem）
 func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDTO) error {
-	var subsystems []models.Subsystem
-	subQ := db.Model(&models.Subsystem{})
-	if productID > 0 {
-		subQ = subQ.Where("product_id = ?", productID)
-	}
-	if err := subQ.Order("id ASC").Find(&subsystems).Error; err != nil {
-		return err
-	}
-
-	var groups []models.FunctionalGroup
-	grpQ := db.Model(&models.FunctionalGroup{}).Joins("JOIN contract_subsystems s ON s.id = contract_functional_groups.subsystem_id")
-	if productID > 0 {
-		grpQ = grpQ.Where("s.product_id = ?", productID)
-	}
-	if err := grpQ.Order("contract_functional_groups.level ASC, contract_functional_groups.sort_order ASC, contract_functional_groups.id ASC").Find(&groups).Error; err != nil {
-		return err
-	}
-
-	var modules []models.Module
-	modQ := db.Model(&models.Module{}).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id")
-	if productID > 0 {
-		modQ = modQ.Where("s.product_id = ?", productID)
-	}
-	if err := modQ.Order("contract_modules.id ASC").Find(&modules).Error; err != nil {
+	snap, err := LoadProductArchSnapshot(db, productID)
+	if err != nil {
 		return err
 	}
 
@@ -275,7 +253,7 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 	implCountMap := make(map[uint64]int)
 	for _, c := range contracts {
 		contractMap[c.ID] = c
-		contractCountMap[c.DefinerModuleID]++
+		contractCountMap[uint64(c.DefinerElementID)]++
 	}
 
 	svcProvideMap := make(map[uint64]uint64)                    // serviceID -> moduleID
@@ -283,17 +261,17 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 	provideCountMap := make(map[uint64]int)                     // moduleID -> count
 	contractImplsMap := make(map[uint64][]models.ModuleService) // contractID -> impl services
 	for _, svc := range services {
-		if svc.ModuleID == nil || *svc.ModuleID == 0 {
+		if svc.ModuleElementID == nil || *svc.ModuleElementID == 0 {
 			continue
 		}
-		modID := *svc.ModuleID
+		modID := uint64(*svc.ModuleElementID)
 		svcProvideMap[svc.ID] = modID
 		svcNameMap[svc.ID] = svc.ServiceName
 		provideCountMap[modID]++
 		if svc.ContractID != nil && *svc.ContractID > 0 {
 			contractImplsMap[*svc.ContractID] = append(contractImplsMap[*svc.ContractID], svc)
 			if c, ok := contractMap[*svc.ContractID]; ok {
-				implCountMap[c.DefinerModuleID]++
+				implCountMap[uint64(c.DefinerElementID)]++
 			}
 		}
 	}
@@ -307,138 +285,152 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 		return err
 	}
 
-	// 1. 构建顶层 Subsystem 节点 (depth=0)
-	subLayerMap := make(map[uint64]int, len(subsystems))
-	for idx, sub := range subsystems {
-		subLayerMap[sub.ID] = sub.LayerLevel
-		dto.Nodes = append(dto.Nodes, GraphNode{
-			ID:        fmt.Sprintf("sub_%d", sub.ID),
-			Type:      NodeTypeSubsystem,
-			ParentID:  "",
-			Ancestors: []string{},
-			Depth:     0,
-			EntityID:  sub.ID,
-			Code:      sub.Code,
-			Name:      sub.Name,
-			SortOrder: idx + 1,
-			Meta: map[string]any{
-				"description":           sub.Description,
-				"owner_id":              sub.OwnerID,
-				"layer_level":           sub.LayerLevel,
-				"effective_layer_level": sub.LayerLevel,
-			},
-		})
+	// 计算每个平台元素的层级深度与祖先链（忽略最外层 product 根）
+	elemNodeID := func(el models.PlatformArchElement) string {
+		switch el.Type {
+		case models.ArchElemTypeSubsystem:
+			return fmt.Sprintf("sub_%d", el.ID)
+		case models.ArchElemTypeGroup:
+			return fmt.Sprintf("grp_%d", el.ID)
+		case models.ArchElemTypeModule:
+			return fmt.Sprintf("mod_%d", el.ID)
+		default:
+			return ""
+		}
 	}
 
-	// 2. 构建 FunctionalGroup 节点树
-	groupMap := make(map[uint64]models.FunctionalGroup)
-	groupDepthMap := make(map[uint64]int)
-	groupAncestorsMap := make(map[uint64][]string)
-	for _, g := range groups {
-		groupMap[g.ID] = g
-	}
-
-	for _, g := range groups {
-		var parentID string
-		var depth int
-		var ancestors []string
-
-		if g.ParentID == nil || *g.ParentID == 0 {
-			parentID = fmt.Sprintf("sub_%d", g.SubsystemID)
-			depth = 1
-			ancestors = []string{parentID}
-		} else {
-			parentGroupID := *g.ParentID
-			parentID = fmt.Sprintf("grp_%d", parentGroupID)
-			pDepth := groupDepthMap[parentGroupID]
-			if pDepth == 0 {
-				pDepth = 1
+	computeAncestors := func(el models.PlatformArchElement) (parentID string, ancestors []string) {
+		chain := make([]string, 0, 4)
+		cur := el.ParentID
+		visited := map[uint]bool{el.ID: true}
+		for cur != nil && *cur > 0 {
+			if visited[*cur] {
+				break
 			}
-			depth = pDepth + 1
-			pAncestors := groupAncestorsMap[parentGroupID]
-			ancestors = make([]string, 0, len(pAncestors)+1)
-			ancestors = append(ancestors, pAncestors...)
-			ancestors = append(ancestors, parentID)
+			visited[*cur] = true
+			p, ok := snap.ElementsByID[*cur]
+			if !ok || p.Type == models.ArchElemTypeProduct {
+				break
+			}
+			if nid := elemNodeID(p); nid != "" {
+				chain = append(chain, nid)
+			}
+			cur = p.ParentID
 		}
-
-		groupDepthMap[g.ID] = depth
-		groupAncestorsMap[g.ID] = ancestors
-
-		dto.Nodes = append(dto.Nodes, GraphNode{
-			ID:        fmt.Sprintf("grp_%d", g.ID),
-			Type:      NodeTypeFunctionalGroup,
-			ParentID:  parentID,
-			Ancestors: ancestors,
-			Depth:     depth,
-			EntityID:  g.ID,
-			Code:      g.Code,
-			Name:      g.Name,
-			SortOrder: g.SortOrder,
-			Meta: map[string]any{
-				"level":        g.Level,
-				"description":  g.Description,
-				"subsystem_id": g.SubsystemID,
-			},
-		})
+		// reverse chain so top-most ancestor comes first
+		for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
+			chain[i], chain[j] = chain[j], chain[i]
+		}
+		if len(chain) > 0 {
+			parentID = chain[len(chain)-1]
+		}
+		return parentID, chain
 	}
 
-	// 3. 构建 Module 叶子节点
-	modMap := make(map[uint64]models.Module)
-	for idx, m := range modules {
-		modMap[m.ID] = m
+	subIdx := 0
+	grpIdx := 0
+	modIdx := 0
+	modElems := make(map[uint64]models.PlatformArchElement)
 
-		var parentID string
-		var depth int
-		var ancestors []string
-
-		if g, exists := groupMap[m.GroupID]; exists {
-			parentID = fmt.Sprintf("grp_%d", g.ID)
-			depth = groupDepthMap[g.ID] + 1
-			ancestors = make([]string, 0, len(groupAncestorsMap[g.ID])+1)
-			ancestors = append(ancestors, groupAncestorsMap[g.ID]...)
-			ancestors = append(ancestors, parentID)
-		} else {
-			// 防御性回退至所属子系统
-			parentID = fmt.Sprintf("sub_%d", m.SubsystemID)
-			depth = 1
-			ancestors = []string{parentID}
+	for _, el := range snap.Elements {
+		if el.Type == models.ArchElemTypeProduct {
+			continue
 		}
-
-		isDeployed := m.ArchProcessID != nil && *m.ArchProcessID > 0
-		effLayer := EffectiveLayerLevel(subLayerMap[m.SubsystemID], m.LayerLevel)
-		meta := map[string]any{
-			"is_deployed":           isDeployed,
-			"module_kind":           m.ModuleKind,
-			"layer_level":           m.LayerLevel,
-			"effective_layer_level": effLayer,
-			"provide_count":         provideCountMap[m.ID],
-			"description":           m.Description,
-			"subsystem_id":          m.SubsystemID,
-			"group_id":              m.GroupID,
+		parentID, ancestors := computeAncestors(el)
+		depth := len(ancestors)
+		ownLayer := 0
+		if prof, hasProf := snap.ProfilesByElemID[el.ID]; hasProf {
+			ownLayer = prof.LayerLevel
 		}
-		if m.ModuleKind == models.ModuleKindContractLib {
-			meta["contract_count"] = contractCountMap[m.ID]
-			meta["impl_count"] = implCountMap[m.ID]
-		}
-		if isDeployed {
-			meta["arch_process_id"] = *m.ArchProcessID
-		}
-		if m.OwnerID != nil {
-			meta["owner_id"] = *m.OwnerID
+		effLayer := snap.EffectiveLayer(el.ID)
+		subID := uint(0)
+		if sub := snap.SubsystemOf(el.ID); sub != nil {
+			subID = sub.ID
 		}
 
-		dto.Nodes = append(dto.Nodes, GraphNode{
-			ID:        fmt.Sprintf("mod_%d", m.ID),
-			Type:      NodeTypeModule,
-			ParentID:  parentID,
-			Ancestors: ancestors,
-			Depth:     depth,
-			EntityID:  m.ID,
-			Code:      m.Code,
-			Name:      m.Name,
-			SortOrder: idx + 1,
-			Meta:      meta,
-		})
+		switch el.Type {
+		case models.ArchElemTypeSubsystem:
+			subIdx++
+			dto.Nodes = append(dto.Nodes, GraphNode{
+				ID:        fmt.Sprintf("sub_%d", el.ID),
+				Type:      NodeTypeSubsystem,
+				ParentID:  "",
+				Ancestors: []string{},
+				Depth:     0,
+				EntityID:  uint64(el.ID),
+				Code:      el.Identifier,
+				Name:      el.DisplayName(),
+				SortOrder: subIdx,
+				Meta: map[string]any{
+					"description":           el.Description,
+					"owner_id":              el.OwnerID,
+					"layer_level":           ownLayer,
+					"effective_layer_level": effLayer,
+				},
+			})
+		case models.ArchElemTypeGroup:
+			grpIdx++
+			dto.Nodes = append(dto.Nodes, GraphNode{
+				ID:        fmt.Sprintf("grp_%d", el.ID),
+				Type:      NodeTypeFunctionalGroup,
+				ParentID:  parentID,
+				Ancestors: ancestors,
+				Depth:     depth,
+				EntityID:  uint64(el.ID),
+				Code:      el.Identifier,
+				Name:      el.DisplayName(),
+				SortOrder: grpIdx,
+				Meta: map[string]any{
+					"level":        depth,
+					"description":  el.Description,
+					"subsystem_id": subID,
+				},
+			})
+		case models.ArchElemTypeModule:
+			modIdx++
+			modID := uint64(el.ID)
+			modElems[modID] = el
+			boundAPs := snap.BoundArchProcessIDs(el.ID)
+			isDeployed := len(boundAPs) > 0
+			modKind := snap.ModuleKind(el.ID)
+			meta := map[string]any{
+				"is_deployed":           isDeployed,
+				"module_kind":           modKind,
+				"layer_level":           ownLayer,
+				"effective_layer_level": effLayer,
+				"provide_count":         provideCountMap[modID],
+				"description":           el.Description,
+				"subsystem_id":          subID,
+			}
+			if el.ParentID != nil {
+				if p, ok := snap.ElementsByID[*el.ParentID]; ok && p.Type == models.ArchElemTypeGroup {
+					meta["group_id"] = p.ID
+				}
+			}
+			if modKind == models.ModuleKindContractLib {
+				meta["contract_count"] = contractCountMap[modID]
+				meta["impl_count"] = implCountMap[modID]
+			}
+			if isDeployed {
+				meta["arch_process_id"] = boundAPs[0]
+				meta["arch_process_ids"] = boundAPs
+			}
+			if el.OwnerID != nil {
+				meta["owner_id"] = *el.OwnerID
+			}
+			dto.Nodes = append(dto.Nodes, GraphNode{
+				ID:        fmt.Sprintf("mod_%d", el.ID),
+				Type:      NodeTypeModule,
+				ParentID:  parentID,
+				Ancestors: ancestors,
+				Depth:     depth,
+				EntityID:  modID,
+				Code:      el.Identifier,
+				Name:      el.DisplayName(),
+				SortOrder: modIdx,
+				Meta:      meta,
+			})
+		}
 	}
 
 	// 4. 收集外部依赖节点 (EXTERNAL_CONTAINER + EXTERNAL_SYSTEM)
@@ -489,21 +481,21 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 
 	// 5.1 生成实现边 REALIZATION (实现模块 -> 契约定义库)
 	for _, svc := range services {
-		if svc.ModuleID == nil || *svc.ModuleID == 0 {
+		if svc.ModuleElementID == nil || *svc.ModuleElementID == 0 {
 			continue
 		}
-		modID := *svc.ModuleID
+		modID := uint64(*svc.ModuleElementID)
 		if svc.ContractID != nil && *svc.ContractID > 0 {
 			if c, ok := contractMap[*svc.ContractID]; ok {
 				srcNodeID := fmt.Sprintf("mod_%d", modID)
-				dstNodeID := fmt.Sprintf("mod_%d", c.DefinerModuleID)
+				definerID := uint64(c.DefinerElementID)
+				dstNodeID := fmt.Sprintf("mod_%d", definerID)
 				key := edgeKey{src: srcNodeID, dst: dstNodeID, kind: EdgeKindRealization}
 				edge, exists := edgeMap[key]
 				cID := c.ID
-				definerID := c.DefinerModuleID
 				if !exists {
 					edge = &GraphEdge{
-						ID:              fmt.Sprintf("edge_realization_%d_%d", modID, c.DefinerModuleID),
+						ID:              fmt.Sprintf("edge_realization_%d_%d", modID, definerID),
 						Kind:            EdgeKindRealization,
 						SourceNodeID:    srcNodeID,
 						TargetNodeID:    dstNodeID,
@@ -532,7 +524,8 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 	}
 
 	for _, dep := range dependencies {
-		srcNodeID := fmt.Sprintf("mod_%d", dep.ConsumerModuleID)
+		srcModID := uint64(dep.ConsumerElementID)
+		srcNodeID := fmt.Sprintf("mod_%d", srcModID)
 		var dstNodeID string
 		var kind string
 		var dstModID *uint64
@@ -542,13 +535,10 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 		var depImplKey string
 		var definerModID *uint64
 
-		srcMod, ok := modMap[dep.ConsumerModuleID]
-		if !ok {
+		if _, ok := modElems[srcModID]; !ok {
 			continue
 		}
-		if srcMod.ArchProcessID != nil && *srcMod.ArchProcessID > 0 {
-			srcProcID = srcMod.ArchProcessID
-		}
+		srcProcID = snap.PrimaryArchProcessID(dep.ConsumerElementID)
 
 		if dep.IsExternal {
 			sysName := strings.TrimSpace(dep.ExternalSystem)
@@ -564,8 +554,8 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 			if !ok {
 				continue
 			}
-			dstNodeID = fmt.Sprintf("mod_%d", c.DefinerModuleID)
-			dID := c.DefinerModuleID
+			dID := uint64(c.DefinerElementID)
+			dstNodeID = fmt.Sprintf("mod_%d", dID)
 			dstModID = &dID
 			definerModID = &dID
 			depContractID = dep.ContractID
@@ -573,15 +563,12 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 
 			// 2) 同步发射展开边 (X -> 各实际实现模块 B/C，携带 ImplKey 与运行期服务名，供 EXPAND 模式切换)
 			for _, impl := range contractImplsMap[*dep.ContractID] {
-				if impl.ModuleID == nil || *impl.ModuleID == 0 {
+				if impl.ModuleElementID == nil || *impl.ModuleElementID == 0 {
 					continue
 				}
-				implModID := *impl.ModuleID
+				implModID := uint64(*impl.ModuleElementID)
 				implDstNodeID := fmt.Sprintf("mod_%d", implModID)
-				var implProcID *uint64
-				if implMod, ok2 := modMap[implModID]; ok2 && implMod.ArchProcessID != nil && *implMod.ArchProcessID > 0 {
-					implProcID = implMod.ArchProcessID
-				}
+				implProcID := snap.PrimaryArchProcessID(*impl.ModuleElementID)
 				implKind := EdgeKindCrossProcess
 				if srcProcID != nil && implProcID != nil && *srcProcID == *implProcID {
 					implKind = EdgeKindIntraProcess
@@ -594,7 +581,7 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 						Kind:            implKind,
 						SourceNodeID:    srcNodeID,
 						TargetNodeID:    implDstNodeID,
-						SrcModuleID:     dep.ConsumerModuleID,
+						SrcModuleID:     srcModID,
 						DstModuleID:     &implModID,
 						SrcProcessID:    srcProcID,
 						DstProcessID:    implProcID,
@@ -623,24 +610,21 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 			svcIDVal := *dep.ServiceID
 			providerID, ok := svcProvideMap[svcIDVal]
 			if !ok {
-				if dep.ProviderModuleID != nil {
-					providerID = *dep.ProviderModuleID
+				if dep.ProviderElementID != nil {
+					providerID = uint64(*dep.ProviderElementID)
 				} else {
 					continue
 				}
 			}
 			dstNodeID = fmt.Sprintf("mod_%d", providerID)
 			dstModID = &providerID
-			dstMod, ok2 := modMap[providerID]
-			if ok2 && dstMod.ArchProcessID != nil && *dstMod.ArchProcessID > 0 {
-				dstProcID = dstMod.ArchProcessID
-			}
+			dstProcID = snap.PrimaryArchProcessID(uint(providerID))
 
 			if dep.Service != nil && dep.Service.ContractID != nil {
 				depContractID = dep.Service.ContractID
 				depImplKey = dep.Service.ImplKey
 				if c, ok := contractMap[*dep.Service.ContractID]; ok {
-					dID := c.DefinerModuleID
+					dID := uint64(c.DefinerElementID)
 					definerModID = &dID
 				}
 			}
@@ -677,7 +661,7 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 				Kind:            kind,
 				SourceNodeID:    srcNodeID,
 				TargetNodeID:    dstNodeID,
-				SrcModuleID:     dep.ConsumerModuleID,
+				SrcModuleID:     srcModID,
 				DstModuleID:     dstModID,
 				SrcProcessID:    srcProcID,
 				DstProcessID:    dstProcID,
@@ -735,35 +719,25 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 		return err
 	}
 
-	// 2. 查询当前产品功能模块及所属子系统层级
-	var physSubsystems []models.Subsystem
-	psQ := db.Select("id, layer_level")
-	if productID > 0 {
-		psQ = psQ.Where("product_id = ?", productID)
-	}
-	if err := psQ.Find(&physSubsystems).Error; err != nil {
+	// 2. 加载平台逻辑架构快照（功能模块、Profile 层级与 N:M 进程绑定）
+	snap, err := LoadProductArchSnapshot(db, productID)
+	if err != nil {
 		return err
 	}
-	physSubLayerMap := make(map[uint64]int, len(physSubsystems))
-	for _, s := range physSubsystems {
-		physSubLayerMap[s.ID] = s.LayerLevel
-	}
-
-	var allModules []models.Module
-	amQ := db.Model(&models.Module{}).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id")
-	if productID > 0 {
-		amQ = amQ.Where("s.product_id = ?", productID)
-	}
-	if err := amQ.Order("contract_modules.id ASC").Find(&allModules).Error; err != nil {
-		return err
-	}
-	moduleMap := make(map[uint64]models.Module)
-	archModMap := make(map[uint64][]models.Module)
-	for _, m := range allModules {
-		moduleMap[m.ID] = m
-		if m.ArchProcessID != nil && *m.ArchProcessID > 0 {
-			archModMap[*m.ArchProcessID] = append(archModMap[*m.ArchProcessID], m)
+	moduleMap := make(map[uint64]models.PlatformArchElement)
+	for _, el := range snap.Elements {
+		if el.Type == models.ArchElemTypeModule {
+			moduleMap[uint64(el.ID)] = el
 		}
+	}
+	archModMap := make(map[uint64][]models.PlatformArchElement)
+	for apID, bindings := range snap.BindingsByProcID {
+		for _, b := range bindings {
+			if el, ok := snap.ElementsByID[b.ModuleElementID]; ok && el.Type == models.ArchElemTypeModule {
+				archModMap[apID] = append(archModMap[apID], el)
+			}
+		}
+		sort.Slice(archModMap[apID], func(i, j int) bool { return archModMap[apID][i].ID < archModMap[apID][j].ID })
 	}
 
 	// 3. 统计各标准进程被多少套 SHARED 环境挂载
@@ -864,10 +838,10 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 	provideCountMap := make(map[uint64]int)
 	contractImplsMap := make(map[uint64][]models.ModuleService)
 	for _, svc := range services {
-		if svc.ModuleID == nil || *svc.ModuleID == 0 {
+		if svc.ModuleElementID == nil || *svc.ModuleElementID == 0 {
 			continue
 		}
-		modID := *svc.ModuleID
+		modID := uint64(*svc.ModuleElementID)
 		svcProvideMap[svc.ID] = modID
 		svcNameMap[svc.ID] = svc.ServiceName
 		provideCountMap[modID]++
@@ -1044,27 +1018,36 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 			// 挂载的模块 (depth=2)
 			mountedMods := archModMap[ap.ID]
 			for idx, mod := range mountedMods {
-				deployedModuleIDs[mod.ID] = true
+				modID := uint64(mod.ID)
+				nodeID := fmt.Sprintf("mod_%d", modID)
+				if deployedModuleIDs[modID] {
+					nodeID = fmt.Sprintf("mod_%d_p_%d", modID, ap.ID)
+				}
+				deployedModuleIDs[modID] = true
+				ownLayer := 0
+				if prof, hasProf := snap.ProfilesByElemID[mod.ID]; hasProf {
+					ownLayer = prof.LayerLevel
+				}
 				modMeta := map[string]any{
 					"is_deployed":           true,
 					"arch_process_id":       ap.ID,
-					"layer_level":           mod.LayerLevel,
-					"effective_layer_level": EffectiveLayerLevel(physSubLayerMap[mod.SubsystemID], mod.LayerLevel),
-					"provide_count":         provideCountMap[mod.ID],
+					"layer_level":           ownLayer,
+					"effective_layer_level": snap.EffectiveLayer(mod.ID),
+					"provide_count":         provideCountMap[modID],
 					"description":           mod.Description,
 				}
 				if mod.OwnerID != nil {
 					modMeta["owner_id"] = *mod.OwnerID
 				}
 				dto.Nodes = append(dto.Nodes, GraphNode{
-					ID:        fmt.Sprintf("mod_%d", mod.ID),
+					ID:        nodeID,
 					Type:      NodeTypeModule,
 					ParentID:  procNodeID,
 					Ancestors: []string{pgrpID, procNodeID},
 					Depth:     2,
-					EntityID:  mod.ID,
-					Code:      mod.Code,
-					Name:      mod.Name,
+					EntityID:  modID,
+					Code:      mod.Identifier,
+					Name:      mod.DisplayName(),
 					SortOrder: idx + 1,
 					Meta:      modMeta,
 				})
@@ -1073,13 +1056,16 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 	}
 
 	// 8. 收集未在任何架构进程中装载的孤立模块 -> UNDEPLOYED_CONTAINER
-	var undeployedMods []models.Module
-	for _, m := range allModules {
-		if m.ModuleKind == models.ModuleKindContractLib {
+	var undeployedMods []models.PlatformArchElement
+	for _, el := range snap.Elements {
+		if el.Type != models.ArchElemTypeModule {
+			continue
+		}
+		if snap.ModuleKind(el.ID) == models.ModuleKindContractLib {
 			continue // 纯接口库模块不参与物理部署，严禁进入 undeployed_container！
 		}
-		if !deployedModuleIDs[m.ID] {
-			undeployedMods = append(undeployedMods, m)
+		if !deployedModuleIDs[uint64(el.ID)] {
+			undeployedMods = append(undeployedMods, el)
 		}
 	}
 
@@ -1098,25 +1084,30 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 		})
 
 		for idx, m := range undeployedMods {
+			modID := uint64(m.ID)
+			ownLayer := 0
+			if prof, hasProf := snap.ProfilesByElemID[m.ID]; hasProf {
+				ownLayer = prof.LayerLevel
+			}
 			modMeta := map[string]any{
 				"is_deployed":           false,
-				"layer_level":           m.LayerLevel,
-				"effective_layer_level": EffectiveLayerLevel(physSubLayerMap[m.SubsystemID], m.LayerLevel),
-				"provide_count":         provideCountMap[m.ID],
+				"layer_level":           ownLayer,
+				"effective_layer_level": snap.EffectiveLayer(m.ID),
+				"provide_count":         provideCountMap[modID],
 				"description":           m.Description,
 			}
 			if m.OwnerID != nil {
 				modMeta["owner_id"] = *m.OwnerID
 			}
 			dto.Nodes = append(dto.Nodes, GraphNode{
-				ID:        fmt.Sprintf("mod_%d", m.ID),
+				ID:        fmt.Sprintf("mod_%d", modID),
 				Type:      NodeTypeModule,
 				ParentID:  "undeployed_container",
 				Ancestors: []string{"undeployed_container"},
 				Depth:     1,
-				EntityID:  m.ID,
-				Code:      m.Code,
-				Name:      m.Name,
+				EntityID:  modID,
+				Code:      m.Identifier,
+				Name:      m.DisplayName(),
 				SortOrder: idx + 1,
 				Meta:      modMeta,
 			})
@@ -1188,20 +1179,18 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 	edgeMap := make(map[edgeKey]*GraphEdge)
 
 	for _, dep := range dependencies {
-		srcMod, ok := moduleMap[dep.ConsumerModuleID]
-		if !ok {
+		srcModID := uint64(dep.ConsumerElementID)
+		if _, ok := moduleMap[srcModID]; !ok {
 			continue
 		}
-		srcNodeID := fmt.Sprintf("mod_%d", dep.ConsumerModuleID)
+		srcNodeID := fmt.Sprintf("mod_%d", srcModID)
 		var dstNodeID string
 		var kind string
 		var dstModID *uint64
 		var extSys string
 		var srcProcID, dstProcID *uint64
 
-		if srcMod.ArchProcessID != nil && *srcMod.ArchProcessID > 0 {
-			srcProcID = srcMod.ArchProcessID
-		}
+		srcProcID = snap.PrimaryArchProcessID(dep.ConsumerElementID)
 
 		if dep.IsExternal {
 			sysName := strings.TrimSpace(dep.ExternalSystem)
@@ -1215,19 +1204,16 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 			// 物理视角：DISPATCH 契约依赖恒展开为消费者到各部署实现模块的真实进程间/内连线 (ADR-16)
 			var definerID *uint64
 			if c, ok := contractMap[*dep.ContractID]; ok {
-				dID := c.DefinerModuleID
+				dID := uint64(c.DefinerElementID)
 				definerID = &dID
 			}
 			for _, impl := range contractImplsMap[*dep.ContractID] {
-				if impl.ModuleID == nil || *impl.ModuleID == 0 {
+				if impl.ModuleElementID == nil || *impl.ModuleElementID == 0 {
 					continue
 				}
-				implModID := *impl.ModuleID
+				implModID := uint64(*impl.ModuleElementID)
 				implDstNodeID := fmt.Sprintf("mod_%d", implModID)
-				var implDstProcID *uint64
-				if dstMod, ok2 := moduleMap[implModID]; ok2 && dstMod.ArchProcessID != nil && *dstMod.ArchProcessID > 0 {
-					implDstProcID = dstMod.ArchProcessID
-				}
+				implDstProcID := snap.PrimaryArchProcessID(*impl.ModuleElementID)
 				var implKind string
 				if srcProcID == nil || implDstProcID == nil {
 					implKind = "UNDEPLOYED"
@@ -1244,7 +1230,7 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 						Kind:            implKind,
 						SourceNodeID:    srcNodeID,
 						TargetNodeID:    implDstNodeID,
-						SrcModuleID:     dep.ConsumerModuleID,
+						SrcModuleID:     srcModID,
 						DstModuleID:     &implModID,
 						SrcProcessID:    srcProcID,
 						DstProcessID:    implDstProcID,
@@ -1273,18 +1259,15 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 			svcIDVal := *dep.ServiceID
 			providerID, ok := svcProvideMap[svcIDVal]
 			if !ok {
-				if dep.ProviderModuleID != nil {
-					providerID = *dep.ProviderModuleID
+				if dep.ProviderElementID != nil {
+					providerID = uint64(*dep.ProviderElementID)
 				} else {
 					continue
 				}
 			}
 			dstNodeID = fmt.Sprintf("mod_%d", providerID)
 			dstModID = &providerID
-
-			if dstMod, ok2 := moduleMap[providerID]; ok2 && dstMod.ArchProcessID != nil && *dstMod.ArchProcessID > 0 {
-				dstProcID = dstMod.ArchProcessID
-			}
+			dstProcID = snap.PrimaryArchProcessID(uint(providerID))
 
 			if srcProcID == nil || dstProcID == nil {
 				kind = "UNDEPLOYED"
@@ -1302,7 +1285,7 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 			depContractID = dep.Service.ContractID
 			depImplKey = dep.Service.ImplKey
 			if c, ok := contractMap[*dep.Service.ContractID]; ok {
-				dID := c.DefinerModuleID
+				dID := uint64(c.DefinerElementID)
 				definerModID = &dID
 			}
 		}
@@ -1328,7 +1311,7 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 				Kind:            kind,
 				SourceNodeID:    srcNodeID,
 				TargetNodeID:    dstNodeID,
-				SrcModuleID:     dep.ConsumerModuleID,
+				SrcModuleID:     srcModID,
 				DstModuleID:     dstModID,
 				SrcProcessID:    srcProcID,
 				DstProcessID:    dstProcID,

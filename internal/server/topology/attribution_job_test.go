@@ -43,7 +43,7 @@ func TestAttributionJob_BatchCursor_Cancel_ResumeAfterRestart_AndSSE(t *testing.
 	ctx := context.Background()
 
 	// ap1 承载 modA，ap2 承载 modC；modA 依赖 svcC(ap2/modC)
-	e.db.Model(&models.Module{}).Where("id = ?", e.modA.ID).Update("arch_process_id", e.ap1.ID)
+	e.bindMod(t, e.modA.ID, e.ap1.ID)
 	svcC := e.newClaimedSvc(t, "ajob.v1.TargetService", e.modC.ID)
 	e.place(t, svcC.ID, e.proc2.ID, models.PlacementStatusActive)
 	svcOther := e.newClaimedSvc(t, "ajob.v1.UnrelatedService", e.modC.ID)
@@ -71,6 +71,7 @@ func TestAttributionJob_BatchCursor_Cancel_ResumeAfterRestart_AndSSE(t *testing.
 		"target_id":     svcC.ID,
 	})
 	job1 := models.AttributionJob{
+		ProductID: e.product.ID,
 		JobType:   models.AttrJobTypeReattribute,
 		ScopeJSON: datatypes.JSON(scopeBytes),
 		Status:    models.AttrJobStatusPending,
@@ -118,7 +119,7 @@ func TestAttributionJob_BatchCursor_Cancel_ResumeAfterRestart_AndSSE(t *testing.
 	var s1Egress, s2Egress models.RpcRecord
 	_ = e.db.Where("session_id = ? AND seq_no = 1", s1.ID).First(&s1Egress).Error
 	_ = e.db.Where("session_id = ? AND seq_no = 1", s2.ID).First(&s2Egress).Error
-	if s1Egress.SrcModuleID == nil || *s1Egress.SrcModuleID != e.modA.ID || s1Egress.DstModuleID == nil || *s1Egress.DstModuleID != e.modC.ID {
+	if s1Egress.SrcModuleID == nil || *s1Egress.SrcModuleID != uint64(e.modA.ID) || s1Egress.DstModuleID == nil || *s1Egress.DstModuleID != uint64(e.modC.ID) {
 		t.Fatalf("S1 EGRESS 应已回补 src=modA dst=modC，实际: %+v", s1Egress)
 	}
 	if s2Egress.SrcModuleID != nil || s2Egress.DstModuleID != nil {
@@ -167,7 +168,7 @@ func TestAttributionJob_BatchCursor_Cancel_ResumeAfterRestart_AndSSE(t *testing.
 	var s4Egress models.RpcRecord
 	_ = e.db.Where("session_id = ? AND seq_no = 1", s2.ID).First(&s2Egress).Error
 	_ = e.db.Where("session_id = ? AND seq_no = 1", s4.ID).First(&s4Egress).Error
-	if s2Egress.DstModuleID == nil || *s2Egress.DstModuleID != e.modC.ID || s4Egress.DstModuleID == nil || *s4Egress.DstModuleID != e.modC.ID {
+	if s2Egress.DstModuleID == nil || *s2Egress.DstModuleID != uint64(e.modC.ID) || s4Egress.DstModuleID == nil || *s4Egress.DstModuleID != uint64(e.modC.ID) {
 		t.Fatalf("续跑后 S2/S4 应均已回补: s2=%+v s4=%+v", s2Egress, s4Egress)
 	}
 

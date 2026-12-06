@@ -47,9 +47,11 @@ func TestEnroll_Idempotent_MultiHost1Identity2Placements_CrossEnvIsolated_AndMul
 		t.Fatalf("create agent2: %v", err)
 	}
 
-	sub := models.Subsystem{Code: "SUB_E", Name: "E子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_E", NameCn: "E产品", NameEn: "PROD_E", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "SUB_E", NameCn: "E子系统", NameEn: "SUB_E", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_E", Name: "E功能组", Level: 1, Path: "/1/"}
+	fg := models.PlatformArchElement{Identifier: "FG_E", NameCn: "E功能组", NameEn: "FG_E", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	_ = db.Create(&fg).Error
 	pgrp := models.ArchProcessGroup{Code: "PGRP_E", Name: "E进程组"}
 	_ = db.Create(&pgrp).Error
@@ -66,26 +68,38 @@ func TestEnroll_Idempotent_MultiHost1Identity2Placements_CrossEnvIsolated_AndMul
 	}
 	_ = db.Create(&apHostA).Error
 
-	libMod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "LIB_E", Name: "契约库", ModuleKind: models.ModuleKindContractLib}
+	libMod := models.PlatformArchElement{Identifier: "LIB_E", NameCn: "契约库", NameEn: "LIB_E", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
 	_ = db.Create(&libMod).Error
-	modA := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_A", Name: "模块A", ArchProcessID: &apHostA.ID, ModuleKind: models.ModuleKindBusiness}
+	if profLib, err := models.EnsureArchProfile(db, 0, libMod, 1); err == nil {
+		_ = db.Model(profLib).Update("module_kind", models.ModuleKindContractLib).Error
+	}
+	modA := models.PlatformArchElement{Identifier: "MOD_A", NameCn: "模块A", NameEn: "MOD_A", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
 	_ = db.Create(&modA).Error
-	sc := models.ServiceContract{ServiceName: "trade.v1.SharedPay", DefinerModuleID: libMod.ID, ProvideMode: models.ContractProvideModeMultiImpl}
+	_, _ = models.EnsureArchProfile(db, 0, modA, 1)
+	_ = db.Create(&models.ModuleProcessBinding{
+		ProductID:       0,
+		ModuleElementID: modA.ID,
+		ArchProcessID:   apHostA.ID,
+		BindingSource:   models.BindingSourceManual,
+	}).Error
+	sc := models.ServiceContract{ProductID: 0, ServiceName: "trade.v1.SharedPay", DefinerElementID: libMod.ID, ProvideMode: models.ContractProvideModeMultiImpl}
 	_ = db.Create(&sc).Error
 	msMultiA := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(modA.ID),
-		ContractID:  &sc.ID,
-		ServiceName: "trade.v1.SharedPay",
-		ImplKey:     "impl_a",
-		Source:      models.ServiceSourceManual,
+		ProductID:       0,
+		ModuleElementID: models.UintPtr(modA.ID),
+		ContractID:      &sc.ID,
+		ServiceName:     "trade.v1.SharedPay",
+		ImplKey:         "impl_a",
+		Source:          models.ServiceSourceManual,
 	}
 	_ = db.Create(&msMultiA).Error
 
 	// 独占已认领服务
 	msExcl := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(modA.ID),
-		ServiceName: "trade.v1.ClaimedExcl",
-		Source:      models.ServiceSourceManual,
+		ProductID:       0,
+		ModuleElementID: models.UintPtr(modA.ID),
+		ServiceName:     "trade.v1.ClaimedExcl",
+		Source:          models.ServiceSourceManual,
 	}
 	_ = db.Create(&msExcl).Error
 
@@ -162,7 +176,7 @@ func TestEnroll_Idempotent_MultiHost1Identity2Placements_CrossEnvIsolated_AndMul
 	if err := db.Where("service_name = ?", "common.v1.DualHostSvc").Find(&dualSvcs).Error; err != nil {
 		t.Fatalf("查询 DualHostSvc 失败: %v", err)
 	}
-	if len(dualSvcs) != 1 || dualSvcs[0].ModuleID != nil || dualSvcs[0].Source != models.ServiceSourceCSGDiscovered {
+	if len(dualSvcs) != 1 || dualSvcs[0].ModuleElementID != nil || dualSvcs[0].Source != models.ServiceSourceCSGDiscovered {
 		t.Fatalf("同环境双宿主同名服务应仅建 1 条未认领身份，实际: %+v", dualSvcs)
 	}
 	var dualPlacements []models.ServicePlacement

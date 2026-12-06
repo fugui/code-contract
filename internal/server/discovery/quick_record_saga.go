@@ -271,7 +271,7 @@ func ExecuteQuickRecordSaga(
 		enrolledProcIDs = append(enrolledProcIDs, e.ProcessID)
 	}
 	var procs []models.Process
-	if err := db.WithContext(ctx).Preload("ArchProcess.Modules").Where("id IN ?", enrolledProcIDs).Find(&procs).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("ArchProcess.Bindings").Where("id IN ?", enrolledProcIDs).Find(&procs).Error; err != nil {
 		return nil, fmt.Errorf("查询已纳管进程失败: %w", err)
 	}
 	if len(procs) == 0 {
@@ -329,8 +329,8 @@ func ExecuteQuickRecordSaga(
 		procs[i].FillFromArchProcess()
 		var modIDs []uint64
 		if procs[i].ArchProcess != nil {
-			for _, m := range procs[i].ArchProcess.Modules {
-				modIDs = append(modIDs, m.ID)
+			for _, b := range procs[i].ArchProcess.Bindings {
+				modIDs = append(modIDs, uint64(b.ModuleElementID))
 			}
 		}
 		procSnapshots = append(procSnapshots, models.ProcessSnapshotItem{

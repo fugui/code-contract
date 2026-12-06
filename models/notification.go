@@ -15,6 +15,7 @@ const (
 	NotifCategoryDuplicateWarn   = "DUPLICATE_STRUCT_WARN"
 	NotifCategorySchemaPublished = "SCHEMA_PUBLISHED"
 	NotifCategoryArchiveReminder = "ARCHIVE_SCHEMA_REMINDER"
+	NotifCategoryArchDetached    = "ARCH_ELEMENT_DETACHED"
 
 	NotifSeverityInfo     = "INFO"
 	NotifSeverityWarning  = "WARNING"

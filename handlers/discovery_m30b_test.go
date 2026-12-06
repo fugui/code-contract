@@ -86,12 +86,12 @@ func TestImportBlueprint_DelegatesToEnroll_NoFakeModule(t *testing.T) {
 		}
 	}
 
-	// 2. Enroll v2 绝不生成任何 CSG_DISCOVERED 功能组或 MOD_* 假模块
-	var fakeFGCount, fakeModCount int64
-	_ = db.Model(&models.FunctionalGroup{}).Where("code = ?", "CSG_DISCOVERED").Count(&fakeFGCount).Error
-	_ = db.Model(&models.Module{}).Where("code LIKE 'MOD\\_%'").Count(&fakeModCount).Error
-	if fakeFGCount != 0 || fakeModCount != 0 {
-		t.Fatalf("v2 绝不创建假模块，实际 fakeFG=%d fakeMod=%d", fakeFGCount, fakeModCount)
+	// 2. Enroll v2 绝不生成任何逻辑架构节点或 Profile 假模块
+	var fakeElemCount, fakeProfCount int64
+	_ = db.Model(&models.PlatformArchElement{}).Where("type = ? AND identifier LIKE 'MOD\\_%'", models.ArchElemTypeModule).Count(&fakeElemCount).Error
+	_ = db.Model(&models.ArchProfile{}).Count(&fakeProfCount).Error
+	if fakeElemCount != 0 || fakeProfCount != 0 {
+		t.Fatalf("v2 绝不创建假模块，实际 fakeElem=%d fakeProf=%d", fakeElemCount, fakeProfCount)
 	}
 
 	// 4. arm-all 缺省跳过 DISCOVERY 挂载，仅布防 MANUAL 挂载
@@ -301,8 +301,8 @@ func TestDiscoveryPhysical_FilterScopeAndPagination(t *testing.T) {
 	_ = db.Create(&procShared).Error
 	_ = db.Create(&procPriv).Error
 
-	svcShared := models.ModuleService{ModuleID: nil, ServiceName: "shared.v1.AlphaSvc", Source: models.ServiceSourceCSGDiscovered}
-	svcPriv := models.ModuleService{ModuleID: nil, ServiceName: "priv.v1.SecretSvc", Source: models.ServiceSourceCSGDiscovered}
+	svcShared := models.ModuleService{ModuleElementID: nil, ServiceName: "shared.v1.AlphaSvc", Source: models.ServiceSourceCSGDiscovered}
+	svcPriv := models.ModuleService{ModuleElementID: nil, ServiceName: "priv.v1.SecretSvc", Source: models.ServiceSourceCSGDiscovered}
 	_ = db.Create(&svcShared).Error
 	_ = db.Create(&svcPriv).Error
 
@@ -447,7 +447,7 @@ func TestSC20_PhysicalLogicalDecoupling_ZeroFakeModules_ZeroModuleTopology(t *te
 	}
 
 	var modCount int64
-	_ = db.Model(&models.Module{}).Count(&modCount).Error
+	_ = db.Model(&models.PlatformArchElement{}).Where("type = ?", models.ArchElemTypeModule).Count(&modCount).Error
 	if modCount != 0 {
 		t.Fatalf("SC20 要求逻辑模块数为 0，实际: %d", modCount)
 	}
@@ -479,54 +479,15 @@ func TestSC20_PhysicalLogicalDecoupling_ZeroFakeModules_ZeroModuleTopology(t *te
 		t.Fatalf("0 模块下物理拓扑至少应渲染 %d 条进程边，实际 %d", procCount-1, len(topoBody.Edges))
 	}
 
-	// 3. 存量 CSG 占位模块迁移 API (Dry-Run -> Execute -> Rollback；非管理员返回 403)
-	sub := models.Subsystem{Code: "SUB_SC20", Name: "SC20"}
-	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "CSG_DISCOVERED", Name: "占位组", Level: 1, Path: "/1/"}
-	_ = db.Create(&fg).Error
-	fakeMod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_legacy_sc20", Name: "历史占位", ModuleKind: models.ModuleKindBusiness}
-	_ = db.Create(&fakeMod).Error
-
-	devMigReq := httptest.NewRequest(http.MethodPost, "/api/admin/migrations/csg-placeholder-modules", bytes.NewReader([]byte(`{"dry_run":true}`)))
-	devMigReq.Header.Set("Authorization", "Bearer "+devToken)
-	devMigW := httptest.NewRecorder()
-	r.ServeHTTP(devMigW, devMigReq)
-	if devMigW.Code != http.StatusForbidden {
-		t.Fatalf("非管理员调用迁移期望 403，实际 %d", devMigW.Code)
-	}
-
-	execMigReq := httptest.NewRequest(http.MethodPost, "/api/admin/migrations/csg-placeholder-modules", bytes.NewReader([]byte(`{"dry_run":false,"action":"EXECUTE"}`)))
-	execMigReq.Header.Set("Authorization", "Bearer "+adminToken)
-	execMigReq.Header.Set("Content-Type", "application/json")
-	execMigW := httptest.NewRecorder()
-	r.ServeHTTP(execMigW, execMigReq)
-	if execMigW.Code != http.StatusOK {
-		t.Fatalf("管理员执行迁移失败: %d %s", execMigW.Code, execMigW.Body.String())
-	}
-	var migResp struct {
-		ClearedModules int    `json:"cleared_modules"`
-		BackupBatchID  string `json:"backup_batch_id"`
-	}
-	_ = json.Unmarshal(execMigW.Body.Bytes(), &migResp)
-	if migResp.ClearedModules != 1 || migResp.BackupBatchID == "" {
-		t.Fatalf("期望清理 1 个历史占位模块，实际: %+v", migResp)
-	}
-	var remainingFake int64
-	_ = db.Model(&models.Module{}).Where("id = ?", fakeMod.ID).Count(&remainingFake).Error
-	if remainingFake != 0 {
-		t.Fatalf("执行迁移后假模块应为 0")
-	}
-
-	rbReq := httptest.NewRequest(http.MethodPost, "/api/admin/migrations/csg-placeholder-modules", bytes.NewReader([]byte(fmt.Sprintf(`{"dry_run":false,"action":"ROLLBACK","batch_id":%q}`, migResp.BackupBatchID))))
-	rbReq.Header.Set("Authorization", "Bearer "+adminToken)
-	rbReq.Header.Set("Content-Type", "application/json")
-	rbW := httptest.NewRecorder()
-	r.ServeHTTP(rbW, rbReq)
-	if rbW.Code != http.StatusOK {
-		t.Fatalf("回滚失败: %d %s", rbW.Code, rbW.Body.String())
-	}
-	_ = db.Model(&models.Module{}).Where("id = ?", fakeMod.ID).Count(&remainingFake).Error
-	if remainingFake != 1 {
-		t.Fatalf("回滚后假模块应恢复")
+	// 3. ADR-36 M54: 已废除的 CSG 占位模块迁移 API (POST /api/admin/migrations/csg-placeholder-modules) 返回 404
+	for _, tok := range []string{devToken, adminToken} {
+		migReq := httptest.NewRequest(http.MethodPost, "/api/admin/migrations/csg-placeholder-modules", bytes.NewReader([]byte(`{"dry_run":true}`)))
+		migReq.Header.Set("Authorization", "Bearer "+tok)
+		migReq.Header.Set("Content-Type", "application/json")
+		migW := httptest.NewRecorder()
+		r.ServeHTTP(migW, migReq)
+		if migW.Code != http.StatusNotFound {
+			t.Fatalf("M54 已下线 csg-placeholder-modules 期望返回 404，实际 %d", migW.Code)
+		}
 	}
 }

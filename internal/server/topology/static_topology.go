@@ -16,6 +16,7 @@ import (
 	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -194,23 +195,35 @@ type StaticTopologyDTO struct {
 	Edges []StaticTopologyEdge `json:"edges"`
 }
 
+func lookupElementHolder(tx *gorm.DB, elemID *uint) (uint64, string, string) {
+	if elemID == nil || *elemID == 0 {
+		return 0, "", ""
+	}
+	var el models.PlatformArchElement
+	if err := tx.First(&el, *elemID).Error; err == nil {
+		return uint64(el.ID), el.Identifier, el.DisplayName()
+	}
+	var prof models.ArchProfile
+	if err := tx.Where("arch_element_id = ?", *elemID).First(&prof).Error; err == nil {
+		return uint64(*elemID), prof.CachedIdentifier, prof.CachedName + " (已移除)"
+	}
+	return uint64(*elemID), "", ""
+}
+
 // CreateModuleService 创建对外供给服务契约并执行唯一性校验 (独占 A-05 或多实现 A-09, ADR-16)
 func CreateModuleService(db *gorm.DB, in ModuleServiceInput) (*models.ModuleService, error) {
-	var mod models.Module
-	if err := db.Preload("Subsystem").First(&mod, in.ModuleID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	elem, prof, vErr := ResolveAndValidateModuleElement(db, 0, uint(in.ModuleID))
+	if vErr != nil {
+		if errors.Is(vErr, ErrElementNotFound) || errors.Is(vErr, ErrElementTypeInvalid) {
 			return nil, ErrModuleNotFound
 		}
-		return nil, err
+		return nil, vErr
 	}
 
-	if mod.ModuleKind == models.ModuleKindContractLib {
+	if prof != nil && prof.ModuleKind == models.ModuleKindContractLib {
 		return nil, ErrContractLibNoProvide
 	}
-	pid := uint(0)
-	if mod.Subsystem != nil {
-		pid = mod.Subsystem.ProductID
-	}
+	pid, _ := models.ResolveElementProductID(db, elem.ID)
 
 	diffPathsJSON, _ := json.Marshal(in.DiffIgnorePaths)
 	if in.DiffIgnorePaths == nil {
@@ -264,15 +277,12 @@ func CreateModuleService(db *gorm.DB, in ModuleServiceInput) (*models.ModuleServ
 				var existing models.ModuleService
 				findErr := tx.Where("product_id = ? AND service_name = ? AND (contract_id IS NULL OR is_custom_service_name = true)", pid, publishedName).First(&existing).Error
 				if findErr == nil {
-					var holder models.Module
-					if existing.ModuleID != nil {
-						_ = tx.First(&holder, *existing.ModuleID).Error
-					}
+					hID, hCode, hName := lookupElementHolder(tx, existing.ModuleElementID)
 					return &ProvideConflictError{
 						ServiceName:      publishedName,
-						HolderModuleID:   holder.ID,
-						HolderModuleCode: holder.Code,
-						HolderModuleName: holder.Name,
+						HolderModuleID:   hID,
+						HolderModuleCode: hCode,
+						HolderModuleName: hName,
 					}
 				} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
 					return findErr
@@ -293,7 +303,7 @@ func CreateModuleService(db *gorm.DB, in ModuleServiceInput) (*models.ModuleServ
 			// 校验同一模块对同一契约至多一条实现
 			var modImplCount int64
 			if err := tx.Model(&models.ModuleService{}).
-				Where("contract_id = ? AND module_id = ?", *in.ContractID, in.ModuleID).
+				Where("contract_id = ? AND module_element_id = ?", *in.ContractID, uint(in.ModuleID)).
 				Count(&modImplCount).Error; err != nil {
 				return err
 			}
@@ -304,7 +314,7 @@ func CreateModuleService(db *gorm.DB, in ModuleServiceInput) (*models.ModuleServ
 			// 校验 A-09：仅当多个实现共享同一契约名 (is_custom_service_name = false) 时限制不能部署在同一进程；
 			// 自定义唯一运行期服务名（如 DH_SyncService）豁免 A-09
 			if !isCustom {
-				if err := AssertContractImplProcessDisjoint(tx, in.ModuleID, in.ContractID, mod.ArchProcessID); err != nil {
+				if err := AssertContractImplProcessDisjoint(tx, in.ModuleID, in.ContractID, nil); err != nil {
 					return err
 				}
 			}
@@ -316,7 +326,7 @@ func CreateModuleService(db *gorm.DB, in ModuleServiceInput) (*models.ModuleServ
 
 			svc := &models.ModuleService{
 				ProductID:           pid,
-				ModuleID:            models.Uint64Ptr(in.ModuleID),
+				ModuleElementID:     models.UintPtr(uint(in.ModuleID)),
 				ContractID:          in.ContractID,
 				ServiceName:         publishedName,
 				ProtoServiceName:    protoSvcName,
@@ -334,7 +344,7 @@ func CreateModuleService(db *gorm.DB, in ModuleServiceInput) (*models.ModuleServ
 				}
 				return err
 			}
-			if err := ValidateContractRealizationGuard(tx, *in.ContractID, in.ModuleID); err != nil {
+			if err := ValidateContractRealizationGuard(tx, *in.ContractID, uint(in.ModuleID)); err != nil {
 				return err
 			}
 			created = svc
@@ -380,15 +390,12 @@ func CreateModuleService(db *gorm.DB, in ModuleServiceInput) (*models.ModuleServ
 		var existing models.ModuleService
 		err := tx.Where("product_id = ? AND service_name = ? AND (contract_id IS NULL OR is_custom_service_name = true)", pid, serviceName).First(&existing).Error
 		if err == nil {
-			var holder models.Module
-			if existing.ModuleID != nil {
-				_ = tx.First(&holder, *existing.ModuleID).Error
-			}
+			hID, hCode, hName := lookupElementHolder(tx, existing.ModuleElementID)
 			return &ProvideConflictError{
 				ServiceName:      serviceName,
-				HolderModuleID:   holder.ID,
-				HolderModuleCode: holder.Code,
-				HolderModuleName: holder.Name,
+				HolderModuleID:   hID,
+				HolderModuleCode: hCode,
+				HolderModuleName: hName,
 			}
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
@@ -396,7 +403,7 @@ func CreateModuleService(db *gorm.DB, in ModuleServiceInput) (*models.ModuleServ
 
 		svc := &models.ModuleService{
 			ProductID:        pid,
-			ModuleID:         models.Uint64Ptr(in.ModuleID),
+			ModuleElementID:  models.UintPtr(uint(in.ModuleID)),
 			ServiceName:      serviceName,
 			ProtoServiceName: protoSvcName,
 			DiffIgnorePaths:  datatypes.JSON(diffPathsJSON),
@@ -536,7 +543,7 @@ func UpdateModuleServiceWithOptions(db *gorm.DB, in UpdateModuleServiceInput) (*
 
 		if newIsCustom && newServiceName != before.ServiceName {
 			var contractCount int64
-			if err := tx.Model(&models.ServiceContract{}).Where("service_name = ?", newServiceName).Count(&contractCount).Error; err != nil {
+			if err := tx.Model(&models.ServiceContract{}).Where("product_id = ? AND service_name = ?", before.ProductID, newServiceName).Count(&contractCount).Error; err != nil {
 				return err
 			}
 			if contractCount > 0 {
@@ -544,17 +551,14 @@ func UpdateModuleServiceWithOptions(db *gorm.DB, in UpdateModuleServiceInput) (*
 			}
 
 			var existing models.ModuleService
-			findErr := tx.Where("service_name = ? AND (contract_id IS NULL OR is_custom_service_name = true) AND id != ?", newServiceName, before.ID).First(&existing).Error
+			findErr := tx.Where("product_id = ? AND service_name = ? AND (contract_id IS NULL OR is_custom_service_name = true) AND id != ?", before.ProductID, newServiceName, before.ID).First(&existing).Error
 			if findErr == nil {
-				var holder models.Module
-				if existing.ModuleID != nil {
-					_ = tx.First(&holder, *existing.ModuleID).Error
-				}
+				hID, hCode, hName := lookupElementHolder(tx, existing.ModuleElementID)
 				return &ProvideConflictError{
 					ServiceName:      newServiceName,
-					HolderModuleID:   holder.ID,
-					HolderModuleCode: holder.Code,
-					HolderModuleName: holder.Name,
+					HolderModuleID:   hID,
+					HolderModuleCode: hCode,
+					HolderModuleName: hName,
 				}
 			} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
 				return findErr
@@ -562,8 +566,8 @@ func UpdateModuleServiceWithOptions(db *gorm.DB, in UpdateModuleServiceInput) (*
 		}
 
 		// 从自定义名切换回共享契约名时，须校验 A-09 进程互斥
-		if !newIsCustom && (before.IsCustomServiceName || newServiceName != before.ServiceName) && before.ModuleID != nil {
-			if err := AssertContractImplProcessDisjoint(tx, *before.ModuleID, before.ContractID, nil); err != nil {
+		if !newIsCustom && (before.IsCustomServiceName || newServiceName != before.ServiceName) && before.ModuleElementID != nil {
+			if err := AssertContractImplProcessDisjoint(tx, uint64(*before.ModuleElementID), before.ContractID, nil); err != nil {
 				return err
 			}
 		}
@@ -622,37 +626,58 @@ func DeleteModuleService(db *gorm.DB, serviceID uint64) (*models.ModuleService, 
 // ListModuleServices 获取模块提供的服务，并统计被依赖数量
 func ListModuleServices(db *gorm.DB, moduleID uint64) ([]models.ModuleService, error) {
 	var services []models.ModuleService
-	if err := db.Preload("Contract.DefinerModule").Where("module_id = ?", moduleID).Order("id ASC").Find(&services).Error; err != nil {
+	if err := db.Preload("Contract").Where("module_element_id = ?", uint(moduleID)).Order("id ASC").Find(&services).Error; err != nil {
 		return nil, err
 	}
+
+	pid := uint(0)
+	if len(services) > 0 {
+		pid = services[0].ProductID
+	} else {
+		pid, _ = models.ResolveElementProductID(db, uint(moduleID))
+	}
+	snap, _ := LoadProductArchSnapshot(db, pid)
 
 	for i := range services {
 		if services[i].Contract != nil {
 			services[i].ContractServiceName = services[i].Contract.ServiceName
+			if snap != nil {
+				services[i].Contract.DefinerModule = snap.ModuleSummary(services[i].Contract.DefinerElementID)
+			}
 		}
 		var deps []models.ModuleDependency
-		_ = db.Preload("ConsumerModule.Subsystem").Where("service_id = ?", services[i].ID).Find(&deps).Error
+		_ = db.Where("service_id = ?", services[i].ID).Find(&deps).Error
 		services[i].DownstreamCount = len(deps)
 		modNames := make([]string, 0, len(deps))
 		consumers := make([]models.DownstreamConsumer, 0, len(deps))
 		for _, d := range deps {
-			if d.ConsumerModule != nil {
-				subName := ""
-				if d.ConsumerModule.Subsystem != nil {
-					subName = d.ConsumerModule.Subsystem.Name
-				}
-				name := d.ConsumerModule.Name
-				if subName != "" {
-					name = fmt.Sprintf("%s (%s)", d.ConsumerModule.Name, subName)
-				}
-				modNames = append(modNames, name)
-				consumers = append(consumers, models.DownstreamConsumer{
-					ModuleID:      d.ConsumerModule.ID,
-					ModuleName:    d.ConsumerModule.Name,
-					ModuleCode:    d.ConsumerModule.Code,
-					SubsystemName: subName,
-				})
+			if d.ConsumerElementID == 0 {
+				continue
 			}
+			var mCode, mName, subName string
+			if snap != nil {
+				if summary := snap.ModuleSummary(d.ConsumerElementID); summary != nil {
+					mCode = summary.Code
+					mName = summary.Name
+				}
+				if sub := snap.SubsystemOf(d.ConsumerElementID); sub != nil {
+					subName = sub.DisplayName()
+				}
+			}
+			if mName == "" {
+				mName = fmt.Sprintf("module#%d", d.ConsumerElementID)
+			}
+			name := mName
+			if subName != "" {
+				name = fmt.Sprintf("%s (%s)", mName, subName)
+			}
+			modNames = append(modNames, name)
+			consumers = append(consumers, models.DownstreamConsumer{
+				ModuleID:      uint64(d.ConsumerElementID),
+				ModuleName:    mName,
+				ModuleCode:    mCode,
+				SubsystemName: subName,
+			})
 		}
 		services[i].DownstreamModules = modNames
 		services[i].DownstreamConsumers = consumers
@@ -662,28 +687,25 @@ func ListModuleServices(db *gorm.DB, moduleID uint64) ([]models.ModuleService, e
 
 // CreateModuleDependency 创建模块对下游服务的依赖 (支持内部具体服务、多实现契约分发或外部三方系统)
 func CreateModuleDependency(db *gorm.DB, in ModuleDependencyInput) (*models.ModuleDependency, error) {
-	var consumer models.Module
-	if err := db.Preload("Subsystem").First(&consumer, in.ConsumerModuleID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	elem, prof, vErr := ResolveAndValidateModuleElement(db, 0, uint(in.ConsumerModuleID))
+	if vErr != nil {
+		if errors.Is(vErr, ErrElementNotFound) || errors.Is(vErr, ErrElementTypeInvalid) {
 			return nil, ErrModuleNotFound
 		}
-		return nil, err
+		return nil, vErr
 	}
 
-	if consumer.ModuleKind == models.ModuleKindContractLib {
+	if prof != nil && prof.ModuleKind == models.ModuleKindContractLib {
 		return nil, ErrContractLibNoDepend
 	}
-	pid := uint(0)
-	if consumer.Subsystem != nil {
-		pid = consumer.Subsystem.ProductID
-	}
+	pid, _ := models.ResolveElementProductID(db, elem.ID)
 
 	dep := &models.ModuleDependency{
-		ProductID:        pid,
-		ConsumerModuleID: in.ConsumerModuleID,
-		IsExternal:       in.IsExternal,
-		Description:      in.Description,
-		CreatedBy:        in.OperatorID,
+		ProductID:         pid,
+		ConsumerElementID: uint(in.ConsumerModuleID),
+		IsExternal:        in.IsExternal,
+		Description:       in.Description,
+		CreatedBy:         in.OperatorID,
 	}
 
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -712,7 +734,7 @@ func CreateModuleDependency(db *gorm.DB, in ModuleDependencyInput) (*models.Modu
 			var conflictCount int64
 			if err := tx.Table("contract_module_dependencies d").
 				Joins("JOIN contract_module_services s ON s.id = d.service_id").
-				Where("d.consumer_module_id = ? AND s.contract_id = ?", in.ConsumerModuleID, *in.ContractID).
+				Where("d.consumer_element_id = ? AND s.contract_id = ?", uint(in.ConsumerModuleID), *in.ContractID).
 				Count(&conflictCount).Error; err != nil {
 				return err
 			}
@@ -733,10 +755,10 @@ func CreateModuleDependency(db *gorm.DB, in ModuleDependencyInput) (*models.Modu
 				return err
 			}
 
-			if targetSvc.ModuleID == nil || *targetSvc.ModuleID == 0 || targetSvc.ProductID != pid {
+			if targetSvc.ModuleElementID == nil || *targetSvc.ModuleElementID == 0 || targetSvc.ProductID != pid {
 				return ErrModuleServiceNotFound
 			}
-			if *targetSvc.ModuleID == in.ConsumerModuleID {
+			if uint64(*targetSvc.ModuleElementID) == in.ConsumerModuleID {
 				return ErrSelfDependency
 			}
 
@@ -744,7 +766,7 @@ func CreateModuleDependency(db *gorm.DB, in ModuleDependencyInput) (*models.Modu
 			if targetSvc.ContractID != nil {
 				var dispatchCount int64
 				if err := tx.Model(&models.ModuleDependency{}).
-					Where("consumer_module_id = ? AND contract_id = ?", in.ConsumerModuleID, *targetSvc.ContractID).
+					Where("consumer_element_id = ? AND contract_id = ?", uint(in.ConsumerModuleID), *targetSvc.ContractID).
 					Count(&dispatchCount).Error; err != nil {
 					return err
 				}
@@ -754,8 +776,8 @@ func CreateModuleDependency(db *gorm.DB, in ModuleDependencyInput) (*models.Modu
 			}
 
 			dep.ServiceID = in.ServiceID
-			provModID := *targetSvc.ModuleID
-			dep.ProviderModuleID = &provModID
+			provModID := *targetSvc.ModuleElementID
+			dep.ProviderElementID = &provModID
 		}
 
 		if err := tx.Create(dep).Error; err != nil {
@@ -797,31 +819,42 @@ func DeleteModuleDependency(db *gorm.DB, depID uint64) (*models.ModuleDependency
 func ListModuleDependencies(db *gorm.DB, moduleID uint64) ([]models.ModuleDependency, error) {
 	var deps []models.ModuleDependency
 	if err := db.Preload("Service.Contract").
-		Preload("Contract.DefinerModule").
-		Preload("ProviderModule").
-		Preload("ProviderModule.Subsystem").
-		Preload("ProviderModule.ArchProcess").
-		Where("consumer_module_id = ?", moduleID).
+		Preload("Contract").
+		Where("consumer_element_id = ?", uint(moduleID)).
 		Order("id ASC").Find(&deps).Error; err != nil {
 		return nil, err
+	}
+	if len(deps) > 0 {
+		if snap, err := LoadProductArchSnapshot(db, deps[0].ProductID); err == nil && snap != nil {
+			for i := range deps {
+				if deps[i].ProviderElementID != nil {
+					deps[i].ProviderModule = snap.ModuleSummary(*deps[i].ProviderElementID)
+				}
+				if deps[i].Contract != nil {
+					deps[i].Contract.DefinerModule = snap.ModuleSummary(deps[i].Contract.DefinerElementID)
+				}
+			}
+		}
 	}
 	return deps, nil
 }
 
 // ListAvailableServices 查询系统中所有可供依赖的内部服务清单 (排除自身)
 func ListAvailableServices(db *gorm.DB, excludeModuleID uint64, productID ...uint) ([]AvailableServiceDTO, error) {
+	pid := resolveOptionalProductID(productID...)
 	var services []models.ModuleService
-	query := db.Preload("Contract").Preload("Module").Preload("Module.Subsystem").Where("module_id IS NOT NULL")
-	if len(productID) > 0 && productID[0] > 0 {
-		query = query.Where("product_id = ?", productID[0])
+	query := db.Preload("Contract").Where("module_element_id IS NOT NULL")
+	if pid > 0 {
+		query = query.Where("product_id = ?", pid)
 	}
 	if excludeModuleID > 0 {
-		query = query.Where("module_id != ?", excludeModuleID)
+		query = query.Where("module_element_id != ?", uint(excludeModuleID))
 	}
 	if err := query.Order("id ASC").Find(&services).Error; err != nil {
 		return nil, err
 	}
 
+	snap, _ := LoadProductArchSnapshot(db, pid)
 	result := make([]AvailableServiceDTO, 0, len(services))
 	for _, s := range services {
 		item := AvailableServiceDTO{
@@ -837,12 +870,14 @@ func ListAvailableServices(db *gorm.DB, excludeModuleID uint64, productID ...uin
 		if s.Contract != nil {
 			item.ContractServiceName = s.Contract.ServiceName
 		}
-		if s.Module != nil {
-			item.ModuleCode = s.Module.Code
-			item.ModuleName = s.Module.Name
-			item.SubsystemID = s.Module.SubsystemID
-			if s.Module.Subsystem != nil {
-				item.SubsystemName = s.Module.Subsystem.Name
+		if s.ModuleElementID != nil && snap != nil {
+			if summary := snap.ModuleSummary(*s.ModuleElementID); summary != nil {
+				item.ModuleCode = summary.Code
+				item.ModuleName = summary.Name
+			}
+			if sub := snap.SubsystemOf(*s.ModuleElementID); sub != nil {
+				item.SubsystemID = uint64(sub.ID)
+				item.SubsystemName = sub.DisplayName()
 			}
 		}
 		result = append(result, item)
@@ -958,16 +993,16 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 		in.ArchProcessID = archProc.ID
 	}
 
-	// 2. 检查同一部署域内模块是否重复挂载 (A-03)
+	// 2. N:M 绑定模型下，校验传入的模块元素属于当前产品且非 CONTRACT_LIB
 	if agent.Scope == models.ScopeShared && len(in.ModuleIDs) > 0 {
-		var conflictModCount int64
-		if err := db.Model(&models.Module{}).
-			Where("id IN ? AND arch_process_id IS NOT NULL AND arch_process_id != ?", in.ModuleIDs, archProc.ID).
-			Count(&conflictModCount).Error; err != nil {
-			return nil, err
-		}
-		if conflictModCount > 0 {
-			return nil, ErrDuplicateModuleBinding
+		for _, mid := range in.ModuleIDs {
+			_, prof, mErr := ResolveAndValidateModuleElement(db, agent.ProductID, uint(mid))
+			if mErr != nil {
+				return nil, ErrModuleNotFound
+			}
+			if prof != nil && prof.ModuleKind == models.ModuleKindContractLib {
+				return nil, ErrContractLibNoProcess
+			}
 		}
 	}
 
@@ -1039,8 +1074,20 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 		}
 
 		if agent.Scope == models.ScopeShared && len(in.ModuleIDs) > 0 {
-			if err := tx.Model(&models.Module{}).Where("id IN ?", in.ModuleIDs).Update("arch_process_id", archProc.ID).Error; err != nil {
-				return err
+			for _, mid := range in.ModuleIDs {
+				b := models.ModuleProcessBinding{
+					ProductID:       agent.ProductID,
+					ModuleElementID: uint(mid),
+					ArchProcessID:   archProc.ID,
+					BindingSource:   models.BindingSourceManual,
+					CreatedBy:       in.OperatorID,
+				}
+				if err := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
+					DoNothing: true,
+				}).Create(&b).Error; err != nil {
+					return err
+				}
 			}
 		}
 
@@ -1141,8 +1188,24 @@ func UpdateProcess(db *gorm.DB, procID uint64, in ProcessInput) (*models.Process
 		}
 
 		if len(in.ModuleIDs) > 0 && before.ArchProcessID > 0 {
-			if err := tx.Model(&models.Module{}).Where("id IN ?", in.ModuleIDs).Update("arch_process_id", before.ArchProcessID).Error; err != nil {
-				return err
+			pid := uint(0)
+			if before.Agent != nil {
+				pid = before.Agent.ProductID
+			}
+			for _, mid := range in.ModuleIDs {
+				b := models.ModuleProcessBinding{
+					ProductID:       pid,
+					ModuleElementID: uint(mid),
+					ArchProcessID:   before.ArchProcessID,
+					BindingSource:   models.BindingSourceManual,
+					CreatedBy:       in.OperatorID,
+				}
+				if err := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
+					DoNothing: true,
+				}).Create(&b).Error; err != nil {
+					return err
+				}
 			}
 		}
 
@@ -1205,39 +1268,8 @@ func BuildStaticTopology(db *gorm.DB, view string, subsystemID *uint64, productI
 		pid = productID[0]
 	}
 
-	var subsystems []models.Subsystem
-	subQuery := db.Model(&models.Subsystem{})
-	if pid > 0 {
-		subQuery = subQuery.Where("product_id = ?", pid)
-	}
-	if subsystemID != nil {
-		subQuery = subQuery.Where("id = ?", *subsystemID)
-	}
-	if err := subQuery.Order("id ASC").Find(&subsystems).Error; err != nil {
-		return nil, err
-	}
-
-	var groups []models.FunctionalGroup
-	grpQuery := db.Model(&models.FunctionalGroup{}).Joins("JOIN contract_subsystems s ON s.id = contract_functional_groups.subsystem_id")
-	if pid > 0 {
-		grpQuery = grpQuery.Where("s.product_id = ?", pid)
-	}
-	if subsystemID != nil {
-		grpQuery = grpQuery.Where("contract_functional_groups.subsystem_id = ?", *subsystemID)
-	}
-	if err := grpQuery.Order("contract_functional_groups.level ASC, contract_functional_groups.sort_order ASC, contract_functional_groups.id ASC").Find(&groups).Error; err != nil {
-		return nil, err
-	}
-
-	var modules []models.Module
-	modQuery := db.Model(&models.Module{}).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id")
-	if pid > 0 {
-		modQuery = modQuery.Where("s.product_id = ?", pid)
-	}
-	if subsystemID != nil {
-		modQuery = modQuery.Where("contract_modules.subsystem_id = ?", *subsystemID)
-	}
-	if err := modQuery.Order("contract_modules.id ASC").Find(&modules).Error; err != nil {
+	snap, err := LoadProductArchSnapshot(db, pid)
+	if err != nil {
 		return nil, err
 	}
 
@@ -1252,7 +1284,7 @@ func BuildStaticTopology(db *gorm.DB, view string, subsystemID *uint64, productI
 	}
 
 	var processes []models.Process
-	procQuery := db.Preload("ArchProcess").Joins("JOIN contract_agents ON contract_agents.id = contract_processes.agent_id").
+	procQuery := db.Preload("ArchProcess.Bindings").Joins("JOIN contract_agents ON contract_agents.id = contract_processes.agent_id").
 		Where("contract_agents.scope = ?", models.ScopeShared)
 	if pid > 0 {
 		procQuery = procQuery.Where("contract_agents.product_id = ?", pid)
@@ -1264,16 +1296,10 @@ func BuildStaticTopology(db *gorm.DB, view string, subsystemID *uint64, productI
 		processes[i].FillFromArchProcess()
 	}
 
-	var allModulesList []models.Module
-	allModQ := db.Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id").Where("contract_modules.arch_process_id IS NOT NULL")
-	if pid > 0 {
-		allModQ = allModQ.Where("s.product_id = ?", pid)
-	}
-	_ = allModQ.Find(&allModulesList).Error
-	archModMap := make(map[uint64][]uint64)
-	for _, m := range allModulesList {
-		if m.ArchProcessID != nil {
-			archModMap[*m.ArchProcessID] = append(archModMap[*m.ArchProcessID], m.ID)
+	archModMap := make(map[uint64][]uint64, len(snap.BindingsByProcID))
+	for apID, bindings := range snap.BindingsByProcID {
+		for _, b := range bindings {
+			archModMap[apID] = append(archModMap[apID], uint64(b.ModuleElementID))
 		}
 	}
 	procModulesMap := make(map[uint64][]uint64) // processID -> []moduleID
@@ -1288,7 +1314,7 @@ func BuildStaticTopology(db *gorm.DB, view string, subsystemID *uint64, productI
 	}
 
 	var dependencies []models.ModuleDependency
-	depQ := db.Preload("Service").Preload("ProviderModule")
+	depQ := db.Preload("Service")
 	if pid > 0 {
 		depQ = depQ.Where("product_id = ?", pid)
 	}
@@ -1300,43 +1326,67 @@ func BuildStaticTopology(db *gorm.DB, view string, subsystemID *uint64, productI
 	edges := make([]StaticTopologyEdge, 0)
 	hasExternalNode := false
 
-	// 构建节点
-	for _, sub := range subsystems {
-		nodes = append(nodes, StaticTopologyNode{
-			ID:       fmt.Sprintf("sub_%d", sub.ID),
-			NodeType: "SUBSYSTEM",
-			EntityID: sub.ID,
-			Code:     sub.Code,
-			Name:     sub.Name,
-		})
-	}
-
-	for _, g := range groups {
-		parentNodeID := fmt.Sprintf("sub_%d", g.SubsystemID)
-		if g.ParentID != nil {
-			parentNodeID = fmt.Sprintf("grp_%d", *g.ParentID)
+	// 构建节点（从平台 architecture_elements 读取，支持 module 直挂 subsystem）
+	for _, el := range snap.Elements {
+		if el.Type == models.ArchElemTypeProduct {
+			continue
 		}
-		nodes = append(nodes, StaticTopologyNode{
-			ID:           fmt.Sprintf("grp_%d", g.ID),
-			NodeType:     "FUNCTIONAL_GROUP",
-			EntityID:     g.ID,
-			ParentNodeID: parentNodeID,
-			Code:         g.Code,
-			Name:         g.Name,
-			Level:        g.Level,
-		})
-	}
-
-	for _, m := range modules {
-		nodes = append(nodes, StaticTopologyNode{
-			ID:           fmt.Sprintf("mod_%d", m.ID),
-			NodeType:     "MODULE",
-			EntityID:     m.ID,
-			ParentNodeID: fmt.Sprintf("grp_%d", m.GroupID),
-			Code:         m.Code,
-			Name:         m.Name,
-			ProcessID:    m.ArchProcessID,
-		})
+		if subsystemID != nil {
+			sub := snap.SubsystemOf(el.ID)
+			if sub == nil || uint64(sub.ID) != *subsystemID {
+				continue
+			}
+		}
+		switch el.Type {
+		case models.ArchElemTypeSubsystem:
+			nodes = append(nodes, StaticTopologyNode{
+				ID:       fmt.Sprintf("sub_%d", el.ID),
+				NodeType: "SUBSYSTEM",
+				EntityID: uint64(el.ID),
+				Code:     el.Identifier,
+				Name:     el.DisplayName(),
+			})
+		case models.ArchElemTypeGroup:
+			parentNodeID := ""
+			if el.ParentID != nil {
+				if p, ok := snap.ElementsByID[*el.ParentID]; ok {
+					if p.Type == models.ArchElemTypeSubsystem {
+						parentNodeID = fmt.Sprintf("sub_%d", p.ID)
+					} else if p.Type == models.ArchElemTypeGroup {
+						parentNodeID = fmt.Sprintf("grp_%d", p.ID)
+					}
+				}
+			}
+			nodes = append(nodes, StaticTopologyNode{
+				ID:           fmt.Sprintf("grp_%d", el.ID),
+				NodeType:     "FUNCTIONAL_GROUP",
+				EntityID:     uint64(el.ID),
+				ParentNodeID: parentNodeID,
+				Code:         el.Identifier,
+				Name:         el.DisplayName(),
+				Level:        1,
+			})
+		case models.ArchElemTypeModule:
+			parentNodeID := ""
+			if el.ParentID != nil {
+				if p, ok := snap.ElementsByID[*el.ParentID]; ok {
+					if p.Type == models.ArchElemTypeGroup {
+						parentNodeID = fmt.Sprintf("grp_%d", p.ID)
+					} else if p.Type == models.ArchElemTypeSubsystem {
+						parentNodeID = fmt.Sprintf("sub_%d", p.ID)
+					}
+				}
+			}
+			nodes = append(nodes, StaticTopologyNode{
+				ID:           fmt.Sprintf("mod_%d", el.ID),
+				NodeType:     "MODULE",
+				EntityID:     uint64(el.ID),
+				ParentNodeID: parentNodeID,
+				Code:         el.Identifier,
+				Name:         el.DisplayName(),
+				ProcessID:    snap.PrimaryArchProcessID(el.ID),
+			})
+		}
 	}
 
 	if view == TopologyViewPhysical {
@@ -1366,7 +1416,7 @@ func BuildStaticTopology(db *gorm.DB, view string, subsystemID *uint64, productI
 	edgeSet := make(map[string]bool)
 
 	for _, dep := range dependencies {
-		srcModID := dep.ConsumerModuleID
+		srcModID := uint64(dep.ConsumerElementID)
 		srcProcIDVal, hasSrcProc := moduleProcMap[srcModID]
 		var srcProcID *uint64
 		if hasSrcProc {
@@ -1410,10 +1460,10 @@ func BuildStaticTopology(db *gorm.DB, view string, subsystemID *uint64, productI
 			continue
 		}
 
-		if dep.Service == nil || dep.Service.ModuleID == nil {
+		if dep.Service == nil || dep.Service.ModuleElementID == nil {
 			continue
 		}
-		dstModID := *dep.Service.ModuleID
+		dstModID := uint64(*dep.Service.ModuleElementID)
 		dstProcIDVal, hasDstProc := moduleProcMap[dstModID]
 		var dstProcID *uint64
 		if hasDstProc {
@@ -1488,25 +1538,50 @@ func CompileProcessDownstreams(db *gorm.DB, procID uint64, batchProcessIDs []uin
 	}
 	proc.FillFromArchProcess()
 
-	// 1. 契约声明下游：从所承载模块的 DEPEND 依赖反查提供该服务的 PROVIDE 模块及对应架构进程
+	// 1. 契约声明下游：从所承载模块的 DEPEND 依赖反查提供该服务的 PROVIDE 模块及对应架构进程（支持 N:M 绑定）
 	var declaredEndpoints []agentproto.DownstreamEndpoint
 
-	var modules []models.Module
-	_ = db.Where("arch_process_id = ?", proc.ArchProcessID).Find(&modules).Error
-	moduleIDs := make([]uint64, 0, len(modules))
-	for _, m := range modules {
-		moduleIDs = append(moduleIDs, m.ID)
+	var procBindings []models.ModuleProcessBinding
+	_ = db.Where("arch_process_id = ?", proc.ArchProcessID).Find(&procBindings).Error
+	moduleIDs := make([]uint, 0, len(procBindings))
+	for _, b := range procBindings {
+		moduleIDs = append(moduleIDs, b.ModuleElementID)
 	}
 
 	if len(moduleIDs) > 0 {
 		var deps []models.ModuleDependency
-		_ = db.Preload("ProviderModule.ArchProcess").Where("consumer_module_id IN ? AND is_external = false", moduleIDs).Find(&deps).Error
+		_ = db.Where("consumer_element_id IN ? AND is_external = false", moduleIDs).Find(&deps).Error
+
+		pid := uint(0)
+		if proc.Agent != nil {
+			pid = proc.Agent.ProductID
+		}
+		var allBindings []models.ModuleProcessBinding
+		abQ := db.Model(&models.ModuleProcessBinding{})
+		if pid > 0 {
+			abQ = abQ.Where("product_id = ?", pid)
+		}
+		_ = abQ.Find(&allBindings).Error
+		modToArchProcs := make(map[uint][]uint64)
+		for _, b := range allBindings {
+			modToArchProcs[b.ModuleElementID] = append(modToArchProcs[b.ModuleElementID], b.ArchProcessID)
+		}
+		var allArchProcs []models.ArchProcess
+		apQ := db.Model(&models.ArchProcess{})
+		if pid > 0 {
+			apQ = apQ.Where("product_id = ?", pid)
+		}
+		_ = apQ.Find(&allArchProcs).Error
+		archCodeByID := make(map[uint64]string, len(allArchProcs))
+		for _, ap := range allArchProcs {
+			archCodeByID[ap.ID] = ap.Code
+		}
 
 		// 检查同产品 SHARED Agent 数量
 		var sharedAgents []models.Agent
 		saQ := db.Where("scope = ?", models.ScopeShared)
-		if proc.Agent != nil && proc.Agent.ProductID > 0 {
-			saQ = saQ.Where("product_id = ?", proc.Agent.ProductID)
+		if pid > 0 {
+			saQ = saQ.Where("product_id = ?", pid)
 		}
 		_ = saQ.Find(&sharedAgents).Error
 
@@ -1566,51 +1641,33 @@ func CompileProcessDownstreams(db *gorm.DB, procID uint64, batchProcessIDs []uin
 			}
 		}
 
+		addEndpointsForModuleElem := func(modElemID uint) {
+			for _, apID := range modToArchProcs[modElemID] {
+				addEndpointsForTargetArchPID(apID, archCodeByID[apID])
+			}
+		}
+
 		for _, dep := range deps {
 			if dep.ContractID != nil {
 				// DISPATCH 契约依赖：查找实现该契约的所有实现模块及所属 ArchProcess
 				var implSvcs []models.ModuleService
-				_ = db.Preload("Module.ArchProcess").Where("contract_id = ?", *dep.ContractID).Find(&implSvcs).Error
+				_ = db.Where("contract_id = ?", *dep.ContractID).Find(&implSvcs).Error
 				for _, isvc := range implSvcs {
-					if isvc.Module != nil && isvc.Module.ArchProcessID != nil && *isvc.Module.ArchProcessID > 0 {
-						code := ""
-						if isvc.Module.ArchProcess != nil {
-							code = isvc.Module.ArchProcess.Code
-						}
-						addEndpointsForTargetArchPID(*isvc.Module.ArchProcessID, code)
+					if isvc.ModuleElementID != nil && *isvc.ModuleElementID > 0 {
+						addEndpointsForModuleElem(*isvc.ModuleElementID)
 					}
 				}
 				continue
 			}
 
-			var targetArchPID uint64
-			var archCode string
-			if dep.ProviderModule != nil && dep.ProviderModule.ArchProcessID != nil {
-				targetArchPID = *dep.ProviderModule.ArchProcessID
-				if dep.ProviderModule.ArchProcess != nil {
-					archCode = dep.ProviderModule.ArchProcess.Code
-				}
-			} else if dep.ProviderModuleID != nil {
-				var pm models.Module
-				if err := db.Preload("ArchProcess").First(&pm, *dep.ProviderModuleID).Error; err == nil && pm.ArchProcessID != nil {
-					targetArchPID = *pm.ArchProcessID
-					if pm.ArchProcess != nil {
-						archCode = pm.ArchProcess.Code
-					}
-				}
+			if dep.ProviderElementID != nil && *dep.ProviderElementID > 0 {
+				addEndpointsForModuleElem(*dep.ProviderElementID)
 			} else if dep.ServiceID != nil {
 				var svc models.ModuleService
-				if err := db.First(&svc, *dep.ServiceID).Error; err == nil && svc.ModuleID != nil {
-					var pm models.Module
-					if err := db.Preload("ArchProcess").First(&pm, *svc.ModuleID).Error; err == nil && pm.ArchProcessID != nil {
-						targetArchPID = *pm.ArchProcessID
-						if pm.ArchProcess != nil {
-							archCode = pm.ArchProcess.Code
-						}
-					}
+				if err := db.First(&svc, *dep.ServiceID).Error; err == nil && svc.ModuleElementID != nil {
+					addEndpointsForModuleElem(*svc.ModuleElementID)
 				}
 			}
-			addEndpointsForTargetArchPID(targetArchPID, archCode)
 		}
 	}
 
@@ -1782,7 +1839,7 @@ func CompileProcessEndpointSnapshots(
 		return []models.EndpointSnapshotItem{}, nil
 	}
 
-	query := db.WithContext(ctx).Preload("Agent").Preload("ArchProcess.Modules")
+	query := db.WithContext(ctx).Preload("Agent").Preload("ArchProcess.Bindings")
 	if len(agentIDs) > 0 && len(targetProcessIDs) > 0 {
 		query = query.Where("agent_id IN ? OR id IN ?", agentIDs, targetProcessIDs)
 	} else if len(agentIDs) > 0 {
@@ -1807,17 +1864,19 @@ func CompileProcessEndpointSnapshots(
 		}
 
 		var modIDs []uint64
+		var modElemIDs []uint
 		if p.ArchProcess != nil {
-			for _, m := range p.ArchProcess.Modules {
-				modIDs = append(modIDs, m.ID)
+			for _, b := range p.ArchProcess.Bindings {
+				modIDs = append(modIDs, uint64(b.ModuleElementID))
+				modElemIDs = append(modElemIDs, b.ModuleElementID)
 			}
 		}
 
 		var svcNames []string
 		var contractIDs []uint64
-		if len(modIDs) > 0 {
+		if len(modElemIDs) > 0 {
 			var svcs []models.ModuleService
-			if err := db.WithContext(ctx).Where("module_id IN ?", modIDs).Find(&svcs).Error; err == nil {
+			if err := db.WithContext(ctx).Where("module_element_id IN ?", modElemIDs).Find(&svcs).Error; err == nil {
 				svcNameSet := make(map[string]bool)
 				contractSet := make(map[uint64]bool)
 				for _, s := range svcs {

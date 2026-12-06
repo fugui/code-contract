@@ -190,20 +190,18 @@ func TestCrossProduct_SameNameCreation_And_AntiIDOR(t *testing.T) {
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "idor_admin", config.AdminRole)
 
-	prodA, _, _ := seedPlatformProductTree(t, db, "iso-a", "隔离产品A")
-	prodB, _, _ := seedPlatformProductTree(t, db, "iso-b", "隔离产品B")
+	prodA, subA, modA := seedPlatformProductTree(t, db, "iso-a", "隔离产品A")
+	prodB, subB, _ := seedPlatformProductTree(t, db, "iso-b", "隔离产品B")
 
-	// 1. 跨产品同名 Subsystem & ArchProcessGroup & ArchProcess 创建互不冲突
-	wSubA := doProdReq(r, http.MethodPost, "/api/arch/subsystems", adminToken, prodA.ID, map[string]any{"code": "SYS_CORE", "name": "核心子系统"})
-	if wSubA.Code != http.StatusCreated {
-		t.Fatalf("create subsystem A failed: %d %s", wSubA.Code, wSubA.Body.String())
+	// 1. 跨产品 ArchProfile 扩展配置 + 同名 ArchProcessGroup & ArchProcess 创建互不冲突
+	wProfA := doProdReq(r, http.MethodPut, fmt.Sprintf("/api/arch/profiles/%d", subA.ID), adminToken, prodA.ID, map[string]any{"layer_level": 10})
+	if wProfA.Code != http.StatusOK {
+		t.Fatalf("upsert arch profile A failed: %d %s", wProfA.Code, wProfA.Body.String())
 	}
-	wSubB := doProdReq(r, http.MethodPost, "/api/arch/subsystems", adminToken, prodB.ID, map[string]any{"code": "SYS_CORE", "name": "核心子系统"})
-	if wSubB.Code != http.StatusCreated {
-		t.Fatalf("create same-code subsystem B failed: %d %s", wSubB.Code, wSubB.Body.String())
+	wProfB := doProdReq(r, http.MethodPut, fmt.Sprintf("/api/arch/profiles/%d", subB.ID), adminToken, prodB.ID, map[string]any{"layer_level": 10})
+	if wProfB.Code != http.StatusOK {
+		t.Fatalf("upsert arch profile B failed: %d %s", wProfB.Code, wProfB.Body.String())
 	}
-	var subA models.Subsystem
-	_ = json.Unmarshal(wSubA.Body.Bytes(), &subA)
 
 	wGrpA := doProdReq(r, http.MethodPost, "/api/arch/process-groups", adminToken, prodA.ID, map[string]any{"code": "GRP_PAY", "name": "支付进程组"})
 	if wGrpA.Code != http.StatusCreated {
@@ -285,7 +283,8 @@ func TestCrossProduct_SameNameCreation_And_AntiIDOR(t *testing.T) {
 		{"GetAgent", http.MethodGet, fmt.Sprintf("/api/agents/%d", agentA.ID), nil},
 		{"GetProcess", http.MethodGet, fmt.Sprintf("/api/processes/%d", procA.ID), nil},
 		{"GetArchProcess", http.MethodGet, fmt.Sprintf("/api/arch/processes/%d", apA.ID), nil},
-		{"UpdateSubsystem", http.MethodPut, fmt.Sprintf("/api/arch/subsystems/%d", subA.ID), map[string]any{"name": "hack"}},
+		{"UpsertArchProfile", http.MethodPut, fmt.Sprintf("/api/arch/profiles/%d", subA.ID), map[string]any{"layer_level": 20}},
+		{"GetModule", http.MethodGet, fmt.Sprintf("/api/arch/modules/%d", modA.ID), nil},
 		{"GetRecordingSession", http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d", sessA.ID), nil},
 		{"GetGoldenSuite", http.MethodGet, fmt.Sprintf("/api/golden-suites/%d", suiteA.ID), nil},
 		{"GetReplayTask", http.MethodGet, fmt.Sprintf("/api/replay-tasks/%d", taskA.ID), nil},

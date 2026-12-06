@@ -14,6 +14,7 @@ import (
 
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // SeedOptions 控制沙箱数据库播种行为。
@@ -153,7 +154,37 @@ func ensureSandboxDeptAndUser(ctx context.Context, db *gorm.DB) (models.Departme
 	return dept, user, nil
 }
 
+func ensureSandboxArchElement(ctx context.Context, db *gorm.DB, elemType, identifier, nameCn string, parentID *uint, ownerID uint, desc string) (models.PlatformArchElement, error) {
+	var el models.PlatformArchElement
+	err := db.WithContext(ctx).Where("type = ? AND identifier = ?", elemType, identifier).First(&el).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		el = models.PlatformArchElement{
+			Type:        elemType,
+			Identifier:  identifier,
+			NameCn:      nameCn,
+			NameEn:      identifier,
+			ParentID:    parentID,
+			OwnerID:     &ownerID,
+			Description: desc,
+		}
+		if cErr := db.WithContext(ctx).Create(&el).Error; cErr != nil {
+			return el, fmt.Errorf("创建平台架构节点 %s/%s 失败: %w", elemType, identifier, cErr)
+		}
+		return el, nil
+	}
+	if err != nil {
+		return el, err
+	}
+	return el, nil
+}
+
 func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary *SeedSummary) error {
+	productEl, err := ensureSandboxArchElement(ctx, db, models.ArchElemTypeProduct, "SANDBOX_DEMO", "沙箱演示产品", nil, uid, "code-contract 本地沙箱数字孪生产品域")
+	if err != nil {
+		return err
+	}
+	productID := productEl.ID
+
 	subSpecs := []struct {
 		Code  string
 		Name  string
@@ -168,50 +199,29 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		{"SBX_FABCTRL", "沙箱设备控制域", 2, "脱敏 uService 晶圆运动与光学控制"},
 	}
 
-	subByCode := make(map[string]models.Subsystem, len(subSpecs))
-	fgBySubCode := make(map[string]models.FunctionalGroup, len(subSpecs))
+	subByCode := make(map[string]models.PlatformArchElement, len(subSpecs))
+	fgBySubCode := make(map[string]models.PlatformArchElement, len(subSpecs))
 	for _, sp := range subSpecs {
-		var sub models.Subsystem
-		err := db.WithContext(ctx).Where("code = ?", sp.Code).First(&sub).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			sub = models.Subsystem{
-				Code:        sp.Code,
-				Name:        sp.Name,
-				OwnerID:     &uid,
-				LayerLevel:  sp.Layer,
-				Description: sp.Desc,
-				CreatedBy:   uid,
-				UpdatedBy:   uid,
+		sub, sErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeSubsystem, sp.Code, sp.Name, &productEl.ID, uid, sp.Desc)
+		if sErr != nil {
+			return sErr
+		}
+		prof, pErr := models.EnsureArchProfile(db.WithContext(ctx), productID, sub, uid)
+		if pErr != nil {
+			return pErr
+		}
+		if prof.LayerLevel != sp.Layer {
+			if uErr := db.WithContext(ctx).Model(&prof).Update("layer_level", sp.Layer).Error; uErr != nil {
+				return uErr
 			}
-			if cErr := db.WithContext(ctx).Create(&sub).Error; cErr != nil {
-				return fmt.Errorf("创建子系统 %s 失败: %w", sp.Code, cErr)
-			}
-		} else if err != nil {
-			return err
 		}
 		subByCode[sp.Code] = sub
 		summary.SubsystemsUpserted++
 
 		fgCode := sp.Code + "_ROOT"
-		var fg models.FunctionalGroup
-		fgErr := db.WithContext(ctx).Where("subsystem_id = ? AND code = ?", sub.ID, fgCode).First(&fg).Error
-		if errors.Is(fgErr, gorm.ErrRecordNotFound) {
-			fg = models.FunctionalGroup{
-				SubsystemID: sub.ID,
-				Code:        fgCode,
-				Name:        sp.Name + "核心组",
-				Level:       1,
-				Path:        "/",
-				SortOrder:   1,
-				CreatedBy:   uid,
-				UpdatedBy:   uid,
-			}
-			if cErr := db.WithContext(ctx).Create(&fg).Error; cErr != nil {
-				return fmt.Errorf("创建功能组 %s 失败: %w", fgCode, cErr)
-			}
-			_ = db.WithContext(ctx).Model(&fg).Update("path", fmt.Sprintf("/%d/", fg.ID)).Error
-		} else if fgErr != nil {
-			return fgErr
+		fg, fErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeGroup, fgCode, sp.Name+"核心组", &sub.ID, uid, sp.Desc)
+		if fErr != nil {
+			return fErr
 		}
 		fgBySubCode[sp.Code] = fg
 	}
@@ -226,9 +236,10 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 	pgrpByCode := make(map[string]models.ArchProcessGroup, len(pgrpSpecs))
 	for i, sp := range pgrpSpecs {
 		var pg models.ArchProcessGroup
-		err := db.WithContext(ctx).Where("code = ?", sp.Code).First(&pg).Error
+		err := db.WithContext(ctx).Where("product_id = ? AND code = ?", productID, sp.Code).First(&pg).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			pg = models.ArchProcessGroup{
+				ProductID: productID,
 				Code:      sp.Code,
 				Name:      sp.Name,
 				SortOrder: i + 1,
@@ -263,9 +274,10 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 	procByCode := make(map[string]models.ArchProcess, len(procSpecs))
 	for i, sp := range procSpecs {
 		var ap models.ArchProcess
-		err := db.WithContext(ctx).Where("code = ?", sp.Code).First(&ap).Error
+		err := db.WithContext(ctx).Where("product_id = ? AND code = ?", productID, sp.Code).First(&ap).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			ap = models.ArchProcess{
+				ProductID:         productID,
 				GroupID:           pgrpByCode[sp.GroupCode].ID,
 				Code:              sp.Code,
 				Name:              sp.Name,
@@ -304,33 +316,34 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		{"SBX_PAYMENT_WECHAT", "微信实现模块", "SBX_PAYMENT", models.ModuleKindBusiness, "sbx-payment-wechat", "PaymentService-WeChat (WeChat) 实现"},
 		{"SBX_MOTION_CORE", "晶圆运动控制模块", "SBX_FABCTRL", models.ModuleKindBusiness, "sbx-motion-ctrl", "预留模块，用于体验认领 StageMotionService"},
 	}
-	modByCode := make(map[string]models.Module, len(modSpecs))
+	modByCode := make(map[string]models.PlatformArchElement, len(modSpecs))
 	for _, sp := range modSpecs {
-		var m models.Module
-		err := db.WithContext(ctx).Where("code = ?", sp.Code).First(&m).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			var procID *uint64
-			if sp.Kind == models.ModuleKindBusiness && sp.ProcCode != "" {
-				id := procByCode[sp.ProcCode].ID
-				procID = &id
+		parent := fgBySubCode[sp.SubCode]
+		m, mErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeModule, sp.Code, sp.Name, &parent.ID, uid, sp.Desc)
+		if mErr != nil {
+			return mErr
+		}
+		mProf, pErr := models.EnsureArchProfile(db.WithContext(ctx), productID, m, uid)
+		if pErr != nil {
+			return pErr
+		}
+		if mProf.ModuleKind != sp.Kind {
+			if uErr := db.WithContext(ctx).Model(&mProf).Update("module_kind", sp.Kind).Error; uErr != nil {
+				return uErr
 			}
-			m = models.Module{
-				SubsystemID:   subByCode[sp.SubCode].ID,
-				GroupID:       fgBySubCode[sp.SubCode].ID,
-				ArchProcessID: procID,
-				ModuleKind:    sp.Kind,
-				Code:          sp.Code,
-				Name:          sp.Name,
-				OwnerID:       &uid,
-				Description:   sp.Desc,
-				CreatedBy:     uid,
-				UpdatedBy:     uid,
+		}
+		if sp.Kind == models.ModuleKindBusiness && sp.ProcCode != "" {
+			b := models.ModuleProcessBinding{
+				ProductID:       productID,
+				ModuleElementID: m.ID,
+				ArchProcessID:   procByCode[sp.ProcCode].ID,
+				BindingSource:   models.BindingSourceManual,
+				CreatedBy:       uid,
 			}
-			if cErr := db.WithContext(ctx).Create(&m).Error; cErr != nil {
-				return fmt.Errorf("创建模块 %s 失败: %w", sp.Code, cErr)
-			}
-		} else if err != nil {
-			return err
+			_ = db.WithContext(ctx).Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
+				DoNothing: true,
+			}).Create(&b).Error
 		}
 		modByCode[sp.Code] = m
 		summary.ModulesUpserted++
@@ -339,16 +352,17 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 	// 多实现服务契约: demo.payment.PaymentService
 	payLib := modByCode["SBX_PAYMENT_LIB"]
 	var payContract models.ServiceContract
-	scErr := db.WithContext(ctx).Where("service_name = ?", "demo.payment.PaymentService").First(&payContract).Error
+	scErr := db.WithContext(ctx).Where("product_id = ? AND service_name = ?", productID, "demo.payment.PaymentService").First(&payContract).Error
 	if errors.Is(scErr, gorm.ErrRecordNotFound) {
 		payContract = models.ServiceContract{
-			ServiceName:     "demo.payment.PaymentService",
-			DefinerModuleID: payLib.ID,
-			ProvideMode:     models.ContractProvideModeMultiImpl,
-			ImplKeyLabel:    "支付渠道",
-			Description:     "沙箱多实现支付契约：ALIPAY 与 WECHAT 双实现共享一份 .proto 定义",
-			CreatedBy:       uid,
-			UpdatedBy:       uid,
+			ProductID:        productID,
+			ServiceName:      "demo.payment.PaymentService",
+			DefinerElementID: payLib.ID,
+			ProvideMode:      models.ContractProvideModeMultiImpl,
+			ImplKeyLabel:     "支付渠道",
+			Description:      "沙箱多实现支付契约：ALIPAY 与 WECHAT 双实现共享一份 .proto 定义",
+			CreatedBy:        uid,
+			UpdatedBy:        uid,
 		}
 		if cErr := db.WithContext(ctx).Create(&payContract).Error; cErr != nil {
 			return fmt.Errorf("创建多实现服务契约失败: %w", cErr)
@@ -357,7 +371,7 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		return scErr
 	}
 
-	isSandboxMod := func(modID *uint64) bool {
+	isSandboxMod := func(modID *uint) bool {
 		if modID == nil {
 			return false
 		}
@@ -372,10 +386,10 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 	ensureSvc := func(modCode, svcName, protoSvcName, implKey string, contractID *uint64, customName bool) (*models.ModuleService, error) {
 		mod := modByCode[modCode]
 		var existing models.ModuleService
-		err := db.WithContext(ctx).Where("service_name = ?", svcName).First(&existing).Error
+		err := db.WithContext(ctx).Where("product_id = ? AND service_name = ?", productID, svcName).First(&existing).Error
 		if err == nil {
-			if !isSandboxMod(existing.ModuleID) {
-				summary.Warnings = append(summary.Warnings, fmt.Sprintf("服务 %s 已被现有非沙箱模块 (id=%v) 认领，保留原归属", svcName, existing.ModuleID))
+			if !isSandboxMod(existing.ModuleElementID) {
+				summary.Warnings = append(summary.Warnings, fmt.Sprintf("服务 %s 已被现有非沙箱模块 (id=%v) 认领，保留原归属", svcName, existing.ModuleElementID))
 				return nil, nil
 			}
 			return &existing, nil
@@ -385,7 +399,8 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		}
 		modID := mod.ID
 		ms := models.ModuleService{
-			ModuleID:             &modID,
+			ProductID:            productID,
+			ModuleElementID:      &modID,
 			ContractID:           contractID,
 			ServiceName:          svcName,
 			ProtoServiceName:     protoSvcName,
@@ -402,7 +417,7 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		return &ms, nil
 	}
 
-	_, err := ensureSvc("SBX_ORDER_CORE", "OrderService-OrderService", "demo.order.OrderService", "", nil, false)
+	_, err = ensureSvc("SBX_ORDER_CORE", "OrderService-OrderService", "demo.order.OrderService", "", nil, false)
 	if err != nil {
 		return err
 	}
@@ -429,14 +444,15 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		accModID := modByCode["SBX_ACCOUNT_CORE"].ID
 		var cnt int64
 		_ = db.WithContext(ctx).Model(&models.ModuleDependency{}).
-			Where("consumer_module_id = ? AND service_id = ?", orderMod.ID, accSvc.ID).Count(&cnt).Error
+			Where("consumer_element_id = ? AND service_id = ?", orderMod.ID, accSvc.ID).Count(&cnt).Error
 		if cnt == 0 {
 			_ = db.WithContext(ctx).Create(&models.ModuleDependency{
-				ConsumerModuleID: orderMod.ID,
-				ServiceID:        &accSvc.ID,
-				ProviderModuleID: &accModID,
-				Description:      "下单扣减与余额查询",
-				CreatedBy:        uid,
+				ProductID:         productID,
+				ConsumerElementID: orderMod.ID,
+				ServiceID:         &accSvc.ID,
+				ProviderElementID: &accModID,
+				Description:       "下单扣减与余额查询",
+				CreatedBy:         uid,
 			}).Error
 		}
 	}
@@ -444,27 +460,29 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		invModID := modByCode["SBX_INVENTORY_CORE"].ID
 		var cnt int64
 		_ = db.WithContext(ctx).Model(&models.ModuleDependency{}).
-			Where("consumer_module_id = ? AND service_id = ?", orderMod.ID, invSvc.ID).Count(&cnt).Error
+			Where("consumer_element_id = ? AND service_id = ?", orderMod.ID, invSvc.ID).Count(&cnt).Error
 		if cnt == 0 {
 			_ = db.WithContext(ctx).Create(&models.ModuleDependency{
-				ConsumerModuleID: orderMod.ID,
-				ServiceID:        &invSvc.ID,
-				ProviderModuleID: &invModID,
-				Description:      "TCC 库存锁扣与补偿释放",
-				CreatedBy:        uid,
+				ProductID:         productID,
+				ConsumerElementID: orderMod.ID,
+				ServiceID:         &invSvc.ID,
+				ProviderElementID: &invModID,
+				Description:       "TCC 库存锁扣与补偿释放",
+				CreatedBy:         uid,
 			}).Error
 		}
 	}
-	if payContract.ID > 0 && isSandboxMod(&payContract.DefinerModuleID) {
+	if payContract.ID > 0 && isSandboxMod(&payContract.DefinerElementID) {
 		var cnt int64
 		_ = db.WithContext(ctx).Model(&models.ModuleDependency{}).
-			Where("consumer_module_id = ? AND contract_id = ?", orderMod.ID, payContract.ID).Count(&cnt).Error
+			Where("consumer_element_id = ? AND contract_id = ?", orderMod.ID, payContract.ID).Count(&cnt).Error
 		if cnt == 0 {
 			_ = db.WithContext(ctx).Create(&models.ModuleDependency{
-				ConsumerModuleID: orderMod.ID,
-				ContractID:       &payContract.ID,
-				Description:      "按支付渠道路由至 ALIPAY / WECHAT 多实现",
-				CreatedBy:        uid,
+				ProductID:         productID,
+				ConsumerElementID: orderMod.ID,
+				ContractID:        &payContract.ID,
+				Description:       "按支付渠道路由至 ALIPAY / WECHAT 多实现",
+				CreatedBy:         uid,
 			}).Error
 		}
 	}
@@ -778,18 +796,21 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 			summary.RepositoriesDeleted = res.RowsAffected
 		}
 
-		// 清理沙箱架构实体 (SBX_* / sbx-*)
-		var sbxModIDs []uint64
-		_ = tx.Model(&models.Module{}).Where("code LIKE ?", "SBX_%").Pluck("id", &sbxModIDs).Error
+		// 清理沙箱架构实体 (SANDBOX_DEMO / SBX_* / sbx-*)
+		var sbxModIDs []uint
+		_ = tx.Model(&models.PlatformArchElement{}).Where("type = ? AND identifier LIKE ?", models.ArchElemTypeModule, "SBX_%").Pluck("id", &sbxModIDs).Error
 		if len(sbxModIDs) > 0 {
-			if err := tx.Where("consumer_module_id IN ? OR provider_module_id IN ?", sbxModIDs, sbxModIDs).Delete(&models.ModuleDependency{}).Error; err != nil {
+			if err := tx.Where("consumer_element_id IN ? OR provider_element_id IN ?", sbxModIDs, sbxModIDs).Delete(&models.ModuleDependency{}).Error; err != nil {
 				return err
 			}
-			if err := tx.Where("module_id IN ?", sbxModIDs).Delete(&models.ModuleService{}).Error; err != nil {
+			if err := tx.Where("module_element_id IN ?", sbxModIDs).Delete(&models.ModuleProcessBinding{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("module_element_id IN ?", sbxModIDs).Delete(&models.ModuleService{}).Error; err != nil {
 				return err
 			}
 			var contractIDs []uint64
-			_ = tx.Model(&models.ServiceContract{}).Where("definer_module_id IN ?", sbxModIDs).Pluck("id", &contractIDs).Error
+			_ = tx.Model(&models.ServiceContract{}).Where("definer_element_id IN ?", sbxModIDs).Pluck("id", &contractIDs).Error
 			if len(contractIDs) > 0 {
 				if err := tx.Where("contract_id IN ?", contractIDs).Delete(&models.ModuleDependency{}).Error; err != nil {
 					return err
@@ -801,17 +822,22 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 					return err
 				}
 			}
-			res := tx.Where("id IN ?", sbxModIDs).Delete(&models.Module{})
+			_ = tx.Where("arch_element_id IN ?", sbxModIDs).Delete(&models.ArchProfile{}).Error
+			res := tx.Where("id IN ?", sbxModIDs).Delete(&models.PlatformArchElement{})
 			if res.Error != nil {
 				return res.Error
 			}
 			summary.ArchModulesDeleted = res.RowsAffected
 		}
-		if err := tx.Where("code LIKE ?", "SBX_%").Delete(&models.FunctionalGroup{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("code LIKE ?", "SBX_%").Delete(&models.Subsystem{}).Error; err != nil {
-			return err
+		var sbxOtherElemIDs []uint
+		_ = tx.Model(&models.PlatformArchElement{}).
+			Where("identifier LIKE ? OR (type = ? AND identifier = ?)", "SBX_%", models.ArchElemTypeProduct, "SANDBOX_DEMO").
+			Pluck("id", &sbxOtherElemIDs).Error
+		if len(sbxOtherElemIDs) > 0 {
+			_ = tx.Where("arch_element_id IN ?", sbxOtherElemIDs).Delete(&models.ArchProfile{}).Error
+			_ = tx.Where("type = ? AND id IN ?", models.ArchElemTypeGroup, sbxOtherElemIDs).Delete(&models.PlatformArchElement{}).Error
+			_ = tx.Where("type = ? AND id IN ?", models.ArchElemTypeSubsystem, sbxOtherElemIDs).Delete(&models.PlatformArchElement{}).Error
+			_ = tx.Where("type = ? AND id IN ?", models.ArchElemTypeProduct, sbxOtherElemIDs).Delete(&models.PlatformArchElement{}).Error
 		}
 		if err := tx.Where("code LIKE ?", "sbx-%").Delete(&models.ArchProcess{}).Error; err != nil {
 			return err

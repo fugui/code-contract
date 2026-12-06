@@ -22,39 +22,39 @@ func TestM26_All30CoreTablesPlusSettings_MRDedupAndNotifications(t *testing.T) {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 
-	// 1. 验证 30 张核心业务表 + 1 张 contract_settings (共 31 张表) 全部带 contract_ 前缀且已迁移
+	// 1. 验证核心业务表 + contract_settings 全部带 contract_ 前缀且已迁移 (ADR-36 取代旧三表)
 	allModels := []tabler{
-		Subsystem{},        // 1
-		FunctionalGroup{},  // 2
-		ArchProcessGroup{}, // 3
-		ArchProcess{},      // 4
-		Module{},           // 5
-		ServiceContract{},  // 6
-		ModuleService{},    // 7
-		ModuleDependency{}, // 8
-		Agent{},            // 9
-		Process{},          // 10
-		ProtoSchema{},      // 11
-		ProtoOperation{},   // 12
-		RecordingSession{}, // 13
-		RpcRecord{},        // 14
-		ReplayTask{},       // 15
-		ReplayItem{},       // 16
-		GoldenSuite{},      // 17
-		GoldenSuiteItem{},  // 18
-		TopologyLayout{},   // 19
-		ProtoDocSymbol{},   // 20
-		CheckRule{},        // 21
-		VocabularyTerm{},   // 22
-		CheckReport{},      // 23
-		CheckViolation{},   // 24
-		GitRepo{},          // 25
-		GitProtoBundle{},   // 26
-		ProtoFile{},        // 27
-		ProtoFileVersion{}, // 28
-		MRCheckRun{},       // 29 (M26 #29)
-		Notification{},     // 30 (M26 #30)
-		ModuleSetting{},    // +1 配置表 (31)
+		ArchProfile{},          // 1
+		ModuleProcessBinding{}, // 2
+		ArchProcessGroup{},     // 3
+		ArchProcess{},          // 4
+		ProductCIToken{},       // 5
+		ServiceContract{},      // 6
+		ModuleService{},        // 7
+		ModuleDependency{},     // 8
+		Agent{},                // 9
+		Process{},              // 10
+		ProtoSchema{},          // 11
+		ProtoOperation{},       // 12
+		RecordingSession{},     // 13
+		RpcRecord{},            // 14
+		ReplayTask{},           // 15
+		ReplayItem{},           // 16
+		GoldenSuite{},          // 17
+		GoldenSuiteItem{},      // 18
+		TopologyLayout{},       // 19
+		ProtoDocSymbol{},       // 20
+		CheckRule{},            // 21
+		VocabularyTerm{},       // 22
+		CheckReport{},          // 23
+		CheckViolation{},       // 24
+		GitRepo{},              // 25
+		GitProtoBundle{},       // 26
+		ProtoFile{},            // 27
+		ProtoFileVersion{},     // 28
+		MRCheckRun{},           // 29 (M26 #29)
+		Notification{},         // 30 (M26 #30)
+		ModuleSetting{},        // +1 配置表 (31)
 	}
 	if len(allModels) != 31 {
 		t.Fatalf("期望 30 张核心业务表 + 1 张 ModuleSetting (共 31 张表)，实际定义 %d", len(allModels))

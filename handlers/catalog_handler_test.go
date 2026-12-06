@@ -33,25 +33,29 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 	modOwnerToken := generateTestJWT(t, modOwner)
 	otherToken := generateTestJWT(t, otherUser)
 
-	// 创建权威 SHARED 环境与私有 PRIVATE 环境
-	sharedAgent := models.Agent{Name: "cat-shared", Endpoint: "http://10.40.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	privAgent := models.Agent{Name: "cat-priv", Endpoint: "http://10.40.2.1:19001", Scope: models.ScopePrivate, OwnerID: &modOwner.ID, Status: models.AgentStatusOnline}
+	// 创建产品与权威 SHARED 环境、私有 PRIVATE 环境
+	prod := models.PlatformArchElement{Identifier: "PROD_CAT", NameCn: "目录产品", NameEn: "PROD_CAT", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
+	sharedAgent := models.Agent{ProductID: prod.ID, Name: "cat-shared", Endpoint: "http://10.40.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	privAgent := models.Agent{ProductID: prod.ID, Name: "cat-priv", Endpoint: "http://10.40.2.1:19001", Scope: models.ScopePrivate, OwnerID: &modOwner.ID, Status: models.AgentStatusOnline}
 	_ = db.Create(&sharedAgent).Error
 	_ = db.Create(&privAgent).Error
 
-	sub := models.Subsystem{Code: "SUB_CAT", Name: "目录子系统", OwnerID: &subOwner.ID}
+	sub := models.PlatformArchElement{Identifier: "SUB_CAT", NameCn: "目录子系统", NameEn: "SUB_CAT", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID, OwnerID: &subOwner.ID}
 	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_CAT", Name: "目录组", Level: 1, Path: "/1/"}
+	fg := models.PlatformArchElement{Identifier: "FG_CAT", NameCn: "目录组", NameEn: "FG_CAT", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&fg).Error
-	pgrp := models.ArchProcessGroup{Code: "PGRP_CAT", Name: "目录进程组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CAT", Name: "目录进程组"}
 	_ = db.Create(&pgrp).Error
-	apShared := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-cat-s", Name: "CatShared", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{GroupID: pgrp.ID, Code: "prv-cat", Name: "CatPriv", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
+	apShared := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-cat-s", Name: "CatShared", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "prv-cat", Name: "CatPriv", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
 	_ = db.Create(&apShared).Error
 	_ = db.Create(&apPriv).Error
 
-	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_CAT", Name: "目录模块", ArchProcessID: &apShared.ID, OwnerID: &modOwner.ID}
+	mod := models.PlatformArchElement{Identifier: "MOD_CAT", NameCn: "目录模块", NameEn: "MOD_CAT", Type: models.ArchElemTypeModule, ParentID: &fg.ID, OwnerID: &modOwner.ID}
 	_ = db.Create(&mod).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: mod.ID, ArchProcessID: apShared.ID, BindingSource: models.BindingSourceManual, Confidence: models.BindingConfidenceHigh}).Error
 
 	procShared := models.Process{AgentID: sharedAgent.ID, ArchProcessID: apShared.ID, EffectiveListenPort: 25001, ExtraDownstreams: datatypes.JSON("[]")}
 	procPriv := models.Process{AgentID: privAgent.ID, ArchProcessID: apPriv.ID, EffectiveListenPort: 25002, ExtraDownstreams: datatypes.JSON("[]")}
@@ -59,16 +63,17 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 	_ = db.Create(&procPriv).Error
 
 	// 激活 .pb 操作用于启发式撮合
-	schema := models.ProtoSchema{Name: "cat_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "cat.pb", FileSize: 128, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true, ServiceCount: 2}
+	schema := models.ProtoSchema{ProductID: prod.ID, Name: "cat_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "cat.pb", FileSize: 128, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true, ServiceCount: 2}
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create cat schema: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "cat.v1.BillingService", ProtoPackage: "cat.v1", ProtoService: "BillingService", Operation: "Pay", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "cat.v1.ClaimedService", ProtoPackage: "cat.v1", ProtoService: "ClaimedService", Operation: "Get", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.BillingService", ProtoPackage: "cat.v1", ProtoService: "BillingService", Operation: "Pay", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ClaimedService", ProtoPackage: "cat.v1", ProtoService: "ClaimedService", Operation: "Get", IsActive: true}).Error
 
 	now := time.Now().UTC()
 	// 1. 未认领 SHARED 服务
 	svcUnclaimedShared := models.ModuleService{
+		ProductID:            prod.ID,
 		ServiceName:          "BillingImpl-BillingService",
 		ProtoSuggestedName:   "cat.v1.BillingService",
 		ProtoMatchConfidence: models.ProtoMatchConfHeuristic,
@@ -77,13 +82,15 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 	}
 	// 2. 未认领纯 PRIVATE 服务
 	svcUnclaimedPriv := models.ModuleService{
+		ProductID:       prod.ID,
 		ServiceName:     "PrivOnlySvc",
 		Source:          models.ServiceSourceCSGDiscovered,
 		DiffIgnorePaths: datatypes.JSON("[]"),
 	}
 	// 3. 已认领服务
 	svcClaimed := models.ModuleService{
-		ModuleID:        models.Uint64Ptr(mod.ID),
+		ProductID:       prod.ID,
+		ModuleElementID: models.UintPtr(mod.ID),
 		ServiceName:     "ClaimedImpl-ClaimedService",
 		Source:          models.ServiceSourceManual,
 		DiffIgnorePaths: datatypes.JSON("[]"),
@@ -96,10 +103,12 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 	_ = db.Create(&models.ServicePlacement{ModuleServiceID: svcUnclaimedPriv.ID, ProcessID: procPriv.ID, Status: models.PlacementStatusActive, FirstSeenAt: now, LastSeenAt: now}).Error
 	_ = db.Create(&models.ServicePlacement{ModuleServiceID: svcClaimed.ID, ProcessID: procShared.ID, Status: models.PlacementStatusActive, FirstSeenAt: now, LastSeenAt: now}).Error
 
+	prodHeader := fmt.Sprintf("%d", prod.ID)
 	postConfirm := func(token string, svcID uint64, protoName string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]string{"proto_service_name": protoName})
 		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/catalog/services/%d/confirm-proto", svcID), bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Product-Id", prodHeader)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
@@ -136,6 +145,7 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 	// D. 验证 POST /api/catalog/correlate 与 GET /api/catalog/services 与 GET /api/dashboard/overview
 	reqCorr := httptest.NewRequest(http.MethodPost, "/api/catalog/correlate", bytes.NewReader([]byte(`{}`)))
 	reqCorr.Header.Set("Authorization", "Bearer "+otherToken)
+	reqCorr.Header.Set("X-Product-Id", prodHeader)
 	reqCorr.Header.Set("Content-Type", "application/json")
 	wCorr := httptest.NewRecorder()
 	r.ServeHTTP(wCorr, reqCorr)
@@ -145,6 +155,7 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 
 	reqList := httptest.NewRequest(http.MethodGet, "/api/catalog/services", nil)
 	reqList.Header.Set("Authorization", "Bearer "+otherToken)
+	reqList.Header.Set("X-Product-Id", prodHeader)
 	wList := httptest.NewRecorder()
 	r.ServeHTTP(wList, reqList)
 	if wList.Code != http.StatusOK {
@@ -153,6 +164,7 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 
 	reqDash := httptest.NewRequest(http.MethodGet, "/api/dashboard/overview", nil)
 	reqDash.Header.Set("Authorization", "Bearer "+otherToken)
+	reqDash.Header.Set("X-Product-Id", prodHeader)
 	wDash := httptest.NewRecorder()
 	r.ServeHTTP(wDash, reqDash)
 	if wDash.Code != http.StatusOK {

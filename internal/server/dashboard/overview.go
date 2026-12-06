@@ -141,43 +141,53 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 		},
 	}
 
-	// 1. 查询子系统、功能模块与标准架构进程映射
-	var subsystems []models.Subsystem
-	if err := db.WithContext(ctx).Where("product_id = ?", productID).Find(&subsystems).Error; err != nil {
-		return nil, fmt.Errorf("查询子系统失败: %w", err)
+	// 1. 查询平台子系统、功能模块与 N:M 标准架构进程映射
+	archSnap, err := topology.LoadProductArchSnapshot(db.WithContext(ctx), productID)
+	if err != nil {
+		return nil, fmt.Errorf("加载平台架构快照失败: %w", err)
 	}
-	subsystemMap := make(map[uint64]models.Subsystem, len(subsystems))
-	for _, s := range subsystems {
-		subsystemMap[s.ID] = s
-	}
-
-	var modules []models.Module
-	subIDs := make([]uint64, 0, len(subsystems))
-	for _, s := range subsystems {
-		subIDs = append(subIDs, s.ID)
-	}
-	if len(subIDs) > 0 {
-		if err := db.WithContext(ctx).Where("subsystem_id IN ?", subIDs).Find(&modules).Error; err != nil {
-			return nil, fmt.Errorf("查询模块失败: %w", err)
-		}
-	}
-	moduleMap := make(map[uint64]models.Module, len(modules))
+	subsystemNameMap := make(map[uint64]string)
+	modSubsystemMap := make(map[uint64]uint64)
+	modArchProcsMap := make(map[uint64]map[uint64]bool)
+	procModulesMap := make(map[uint64][]uint64)
 	subsystemModuleIDs := make(map[uint64]bool)
 	targetArchProcIDMap := make(map[uint64]bool)
 
-	for _, m := range modules {
-		moduleMap[m.ID] = m
+	for _, el := range archSnap.Elements {
+		if el.Type == models.ArchElemTypeSubsystem {
+			subsystemNameMap[uint64(el.ID)] = el.DisplayName()
+		}
+	}
+	for _, el := range archSnap.Elements {
+		if el.Type != models.ArchElemTypeModule {
+			continue
+		}
+		mID := uint64(el.ID)
+		var subID uint64
+		if sub := archSnap.SubsystemOf(el.ID); sub != nil {
+			subID = uint64(sub.ID)
+		}
+		modSubsystemMap[mID] = subID
+		boundAPs := archSnap.BoundArchProcessIDs(el.ID)
+		if len(boundAPs) > 0 {
+			procSet := make(map[uint64]bool, len(boundAPs))
+			for _, apID := range boundAPs {
+				procSet[apID] = true
+				procModulesMap[apID] = append(procModulesMap[apID], mID)
+			}
+			modArchProcsMap[mID] = procSet
+		}
 		if subsystemID != nil && *subsystemID > 0 {
-			if m.SubsystemID == *subsystemID {
-				subsystemModuleIDs[m.ID] = true
-				if m.ArchProcessID != nil {
-					targetArchProcIDMap[*m.ArchProcessID] = true
+			if subID == *subsystemID {
+				subsystemModuleIDs[mID] = true
+				for _, apID := range boundAPs {
+					targetArchProcIDMap[apID] = true
 				}
 			}
 		} else {
-			subsystemModuleIDs[m.ID] = true
-			if m.ArchProcessID != nil {
-				targetArchProcIDMap[*m.ArchProcessID] = true
+			subsystemModuleIDs[mID] = true
+			for _, apID := range boundAPs {
+				targetArchProcIDMap[apID] = true
 			}
 		}
 	}
@@ -243,10 +253,8 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 
 			// 如果快照中没有，检查该进程名下的模块
 			if !hasProc {
-				for _, m := range modules {
-					if m.ArchProcessID != nil && *m.ArchProcessID == procID {
-						procSnapshotModuleIDs[m.ID] = true
-					}
+				for _, mid := range procModulesMap[procID] {
+					procSnapshotModuleIDs[mid] = true
 				}
 			}
 
@@ -263,7 +271,7 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 				if edge.SrcModuleID != nil {
 					if procSnapshotModuleIDs[*edge.SrcModuleID] {
 						edgeBelongsToProc = true
-					} else if mod, ok := moduleMap[*edge.SrcModuleID]; ok && mod.ArchProcessID != nil && *mod.ArchProcessID == procID {
+					} else if apSet, ok := modArchProcsMap[*edge.SrcModuleID]; ok && apSet[procID] {
 						edgeBelongsToProc = true
 					}
 				}
@@ -313,12 +321,10 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 			ViolationCount:  vCount,
 		}
 		// 寻找所属子系统
-		for _, m := range modules {
-			if m.ArchProcessID != nil && *m.ArchProcessID == procID {
-				stat.SubsystemID = m.SubsystemID
-				if sub, ok := subsystemMap[m.SubsystemID]; ok {
-					stat.SubsystemName = sub.Name
-				}
+		for _, mid := range procModulesMap[procID] {
+			if subID, ok := modSubsystemMap[mid]; ok && subID > 0 {
+				stat.SubsystemID = subID
+				stat.SubsystemName = subsystemNameMap[subID]
 				break
 			}
 		}
@@ -394,12 +400,12 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 	claimedServicesMap := make(map[string]bool)
 	subsystemClaimedCanonical := make(map[string]bool)
 	for _, ms := range modServices {
-		if ms.ModuleID == nil || *ms.ModuleID == 0 {
+		if ms.ModuleElementID == nil || *ms.ModuleElementID == 0 {
 			continue
 		}
-		if mod, ok := moduleMap[*ms.ModuleID]; ok {
+		if subID, ok := modSubsystemMap[uint64(*ms.ModuleElementID)]; ok {
 			if subsystemID != nil && *subsystemID > 0 {
-				if mod.SubsystemID == *subsystemID {
+				if subID == *subsystemID {
 					canonical := strings.TrimSpace(ms.ProtoServiceName)
 					if canonical == "" && ms.Contract != nil {
 						canonical = strings.TrimSpace(ms.Contract.ServiceName)

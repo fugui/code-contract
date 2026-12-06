@@ -14,18 +14,19 @@ import (
 func (e *inboxEnv) seedSession(t *testing.T, no, scope string) models.RecordingSession {
 	t.Helper()
 	s := models.RecordingSession{
-		SessionNo: no, Name: no, Scope: scope, OwnerID: e.modOwner.ID, Status: models.SessionStatusCompleted,
+		ProductID: e.product.ID, SessionNo: no, Name: no, Scope: scope, OwnerID: e.modOwner.ID, Status: models.SessionStatusCompleted,
 		LeasedAgentIDs: datatypes.JSON("[]"), TargetProcessIDs: datatypes.JSON("[]"),
 	}
 	mustCreate(t, e.db, &s)
 	return s
 }
 
-// seedEgress 写入一条出站调用；src/dst 模块可空
+// seedRpcRecords 写入一条出站调用；src/dst 模块可空
 func (e *inboxEnv) seedRpcRecords(t *testing.T, sess models.RecordingSession, seq int64, procID uint64, dir, svcName string, src, dst *uint64) {
 	t.Helper()
 	now := time.Now().UTC()
 	rec := models.RpcRecord{
+		ProductID: e.product.ID,
 		CreatedAt: now, SessionID: sess.ID, SeqNo: seq, AgentID: e.sharedAgent.ID, ProcessID: procID,
 		CapturedPID: uint32(2000 + seq), ConnKey: "conn-m32", Direction: dir, ExchangeType: models.ExchangeUnary,
 		SrcAddr: "10.50.1.1:50001", DstAddr: "10.50.1.1:31001", ReqCapturedAtNs: now.UnixNano() + seq,
@@ -43,24 +44,32 @@ func TestDepSynthesis_MultiModuleConsumerReturnsCandidates_AndStage2Prefill(t *t
 	ctx := context.Background()
 
 	// 提供方：modA 认领服务 S（ap1 放置）；同时 modA 绑定 ap1
-	e.db.Model(&models.Module{}).Where("id = ?", e.modA.ID).Update("arch_process_id", e.ap1.ID)
+	e.bindMod(t, e.modA.ID, e.ap1.ID)
 	svc := e.newClaimedSvc(t, "dep.v1.Provider", e.modA.ID)
 	e.place(t, svc.ID, e.proc1.ID, models.PlacementStatusActive)
 
 	// 消费方进程 ap2 承载 modC + modC2（多模块）
-	modC2 := models.Module{SubsystemID: e.sub.ID, GroupID: e.fg.ID, Code: "M32_MOD_C2", Name: "模块C2", ArchProcessID: &e.ap2.ID}
+	modC2 := models.PlatformArchElement{
+		Identifier: "M32_MOD_C2", NameCn: "模块C2", NameEn: "M32_MOD_C2",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID),
+	}
 	mustCreate(t, e.db, &modC2)
+	e.bindMod(t, modC2.ID, e.ap2.ID)
 	e.subscribe(t, e.proc2.ID, svc.ID, svc.ServiceName, models.PlacementStatusActive)
+
+	modAID := uint64(e.modA.ID)
+	modCID := uint64(e.modC.ID)
+	modC2ID := uint64(modC2.ID)
 
 	// Stage 2 调用：modC2 4 条、modC 1 条（SHARED 会话）；modC 另有 10 条 PRIVATE 会话调用（不得影响推荐）
 	shared := e.seedSession(t, "DS_SHARED", models.ScopeShared)
 	priv := e.seedSession(t, "DS_PRIV", models.ScopePrivate)
 	for i := int64(1); i <= 4; i++ {
-		e.seedRpcRecords(t, shared, i, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &modC2.ID, &e.modA.ID)
+		e.seedRpcRecords(t, shared, i, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &modC2ID, &modAID)
 	}
-	e.seedRpcRecords(t, shared, 5, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &e.modC.ID, &e.modA.ID)
+	e.seedRpcRecords(t, shared, 5, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &modCID, &modAID)
 	for i := int64(1); i <= 10; i++ {
-		e.seedRpcRecords(t, priv, i, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &e.modC.ID, &e.modA.ID)
+		e.seedRpcRecords(t, priv, i, e.proc2.ID, models.RpcDirEgress, svc.ServiceName, &modCID, &modAID)
 	}
 
 	// 噪声：PRIVATE agent 订阅边、RETIRED 订阅边、未认领服务订阅边 均不得产生建议
@@ -71,7 +80,7 @@ func TestDepSynthesis_MultiModuleConsumerReturnsCandidates_AndStage2Prefill(t *t
 	unclSvc := e.newUnclaimedSvc(t, "dep.v1.Unclaimed")
 	e.subscribe(t, e.proc2.ID, unclSvc.ID, unclSvc.ServiceName, models.PlacementStatusActive)
 
-	sugs, err := SynthesizeDependencySuggestions(ctx, e.db)
+	sugs, err := SynthesizeDependencySuggestions(ctx, e.db, e.product.ID)
 	if err != nil {
 		t.Fatalf("SynthesizeDependencySuggestions 失败: %v", err)
 	}
@@ -79,27 +88,31 @@ func TestDepSynthesis_MultiModuleConsumerReturnsCandidates_AndStage2Prefill(t *t
 		t.Fatalf("应仅有 1 条建议（PRIVATE/RETIRED/未认领均排除），实际 %d: %+v", len(sugs), sugs)
 	}
 	s := sugs[0]
-	if s.ConsumerArchProcessID != e.ap2.ID || s.ServiceID != svc.ID || s.ProviderModuleID != e.modA.ID {
+	if s.ConsumerArchProcessID != e.ap2.ID || s.ServiceID != svc.ID || s.ProviderModuleID != modAID {
 		t.Fatalf("建议主键不符: %+v", s)
 	}
 	if len(s.CandidateConsumerModules) != 2 {
 		t.Fatalf("多模块消费方应列出全部候选 (2)，实际 %d", len(s.CandidateConsumerModules))
 	}
-	if s.RecommendedConsumerModuleID == nil || *s.RecommendedConsumerModuleID != modC2.ID || s.RecommendationSource != RecommendSourceStage2Rpc {
+	if s.RecommendedConsumerModuleID == nil || *s.RecommendedConsumerModuleID != modC2ID || s.RecommendationSource != RecommendSourceStage2Rpc {
 		t.Fatalf("应按 SHARED Stage 2 归因推荐 modC2: %+v", s)
 	}
 
-	// 单模块消费方 (ap1 仅 modA... 构造 ap3 单模块) -> SINGLE_MODULE 推荐
-	ap3 := models.ArchProcess{GroupID: e.pgrp.ID, Code: "ap-m32-3", Name: "M32 进程3", Lifecycle: models.ArchProcLifecycleConfirmed}
+	// 单模块消费方 (构造 ap3 单模块) -> SINGLE_MODULE 推荐
+	ap3 := models.ArchProcess{ProductID: e.product.ID, GroupID: e.pgrp.ID, Code: "ap-m32-3", Name: "M32 进程3", Lifecycle: models.ArchProcLifecycleConfirmed}
 	mustCreate(t, e.db, &ap3)
 	proc3 := models.Process{AgentID: e.sharedAgent.ID, ArchProcessID: ap3.ID, EffectiveListenPort: 31009, ExtraDownstreams: datatypes.JSON("[]"),
 		EnrollSource: models.EnrollSourceDiscovery, ProbeDesiredState: models.ProbeDesiredStateDisarmed, ProbeStatus: models.ProbeStatusDisarmed}
 	mustCreate(t, e.db, &proc3)
-	modSolo := models.Module{SubsystemID: e.sub.ID, GroupID: e.fg.ID, Code: "M32_SOLO", Name: "独占模块", ArchProcessID: &ap3.ID}
+	modSolo := models.PlatformArchElement{
+		Identifier: "M32_SOLO", NameCn: "独占模块", NameEn: "M32_SOLO",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID),
+	}
 	mustCreate(t, e.db, &modSolo)
+	e.bindMod(t, modSolo.ID, ap3.ID)
 	e.subscribe(t, proc3.ID, svc.ID, svc.ServiceName, models.PlacementStatusActive)
 
-	sugs, err = SynthesizeDependencySuggestions(ctx, e.db)
+	sugs, err = SynthesizeDependencySuggestions(ctx, e.db, e.product.ID)
 	if err != nil || len(sugs) != 2 {
 		t.Fatalf("应有 2 条建议: %d err=%v", len(sugs), err)
 	}
@@ -109,13 +122,13 @@ func TestDepSynthesis_MultiModuleConsumerReturnsCandidates_AndStage2Prefill(t *t
 			solo = &sugs[i]
 		}
 	}
-	if solo == nil || solo.RecommendedConsumerModuleID == nil || *solo.RecommendedConsumerModuleID != modSolo.ID || solo.RecommendationSource != RecommendSourceSingleModule {
+	if solo == nil || solo.RecommendedConsumerModuleID == nil || *solo.RecommendedConsumerModuleID != uint64(modSolo.ID) || solo.RecommendationSource != RecommendSourceSingleModule {
 		t.Fatalf("单模块消费方应推荐唯一模块: %+v", solo)
 	}
 
 	// 无业务模块的消费进程不产生建议：删除 modSolo 的进程绑定
-	e.db.Model(&models.Module{}).Where("id = ?", modSolo.ID).Update("arch_process_id", nil)
-	sugs, _ = SynthesizeDependencySuggestions(ctx, e.db)
+	e.db.Where("module_element_id = ? AND arch_process_id = ?", modSolo.ID, ap3.ID).Delete(&models.ModuleProcessBinding{})
+	sugs, _ = SynthesizeDependencySuggestions(ctx, e.db, e.product.ID)
 	if len(sugs) != 1 {
 		t.Fatalf("消费进程无承载模块时不应产生建议，实际 %d", len(sugs))
 	}
@@ -126,11 +139,15 @@ func TestDepSynthesis_DecideApproveRunsLayerAndCycleGuard_IgnoreSuppressesNextQu
 	ctx := context.Background()
 	admin := e.op(e.adminUser, true)
 
-	e.db.Model(&models.Module{}).Where("id = ?", e.modA.ID).Update("arch_process_id", e.ap1.ID)
+	e.bindMod(t, e.modA.ID, e.ap1.ID)
 	svc := e.newClaimedSvc(t, "dec.v1.Provider", e.modA.ID)
 	e.place(t, svc.ID, e.proc1.ID, models.PlacementStatusActive)
-	modC2 := models.Module{SubsystemID: e.sub.ID, GroupID: e.fg.ID, Code: "M32_DEC_C2", Name: "模块C2", ArchProcessID: &e.ap2.ID}
+	modC2 := models.PlatformArchElement{
+		Identifier: "M32_DEC_C2", NameCn: "模块C2", NameEn: "M32_DEC_C2",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID),
+	}
 	mustCreate(t, e.db, &modC2)
+	e.bindMod(t, modC2.ID, e.ap2.ID)
 	e.subscribe(t, e.proc2.ID, svc.ID, svc.ServiceName, models.PlacementStatusActive)
 
 	// 参数校验
@@ -142,7 +159,7 @@ func TestDepSynthesis_DecideApproveRunsLayerAndCycleGuard_IgnoreSuppressesNextQu
 		t.Fatalf("多模块 APPROVE 缺 consumer_module_id 期望 ErrDecideConsumerModuleRequired，实际: %v", err)
 	}
 	// consumer_module_id 不属于消费进程 -> 400
-	if _, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: e.modB.ID}); !errors.Is(err, ErrDecideConsumerModuleNotInProcess) {
+	if _, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: uint64(e.modB.ID)}); !errors.Is(err, ErrDecideConsumerModuleNotInProcess) {
 		t.Fatalf("越进程 consumer_module_id 期望 ErrDecideConsumerModuleNotInProcess，实际: %v", err)
 	}
 	if _, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: 987654, ServiceID: svc.ID, Decision: DecisionIgnore}); !errors.Is(err, ErrArchProcessNotFound) {
@@ -150,9 +167,13 @@ func TestDepSynthesis_DecideApproveRunsLayerAndCycleGuard_IgnoreSuppressesNextQu
 	}
 
 	// 越层 409：consumer(modC 层级 1) < provider(modA 层级 5)
-	e.db.Model(&models.Module{}).Where("id = ?", e.modC.ID).Update("layer_level", 1)
-	e.db.Model(&models.Module{}).Where("id = ?", e.modA.ID).Update("layer_level", 5)
-	_, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: e.modC.ID})
+	if _, err := UpsertArchProfile(e.db, e.product.ID, e.modC.ID, UpsertArchProfileInput{LayerLevel: intPtr(1)}); err != nil {
+		t.Fatalf("UpsertArchProfile modC L1 失败: %v", err)
+	}
+	if _, err := UpsertArchProfile(e.db, e.product.ID, e.modA.ID, UpsertArchProfileInput{LayerLevel: intPtr(5)}); err != nil {
+		t.Fatalf("UpsertArchProfile modA L5 失败: %v", err)
+	}
+	_, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: uint64(e.modC.ID)})
 	var layerErr *LayerViolationError
 	if !errors.As(err, &layerErr) || layerErr.Code != ErrCodeLayerViolation {
 		t.Fatalf("越层批准期望 ERR_LAYER_VIOLATION，实际: %v", err)
@@ -162,56 +183,61 @@ func TestDepSynthesis_DecideApproveRunsLayerAndCycleGuard_IgnoreSuppressesNextQu
 	if depCnt != 0 {
 		t.Fatalf("越层批准失败不得落库 ModuleDependency，实际 %d", depCnt)
 	}
-	e.db.Model(&models.Module{}).Where("id IN ?", []uint64{e.modC.ID, e.modA.ID}).Update("layer_level", 0)
+	if _, err := UpsertArchProfile(e.db, e.product.ID, e.modC.ID, UpsertArchProfileInput{LayerLevel: intPtr(0)}); err != nil {
+		t.Fatalf("重置 modC L0 失败: %v", err)
+	}
+	if _, err := UpsertArchProfile(e.db, e.product.ID, e.modA.ID, UpsertArchProfileInput{LayerLevel: intPtr(0)}); err != nil {
+		t.Fatalf("重置 modA L0 失败: %v", err)
+	}
 
 	// 成环 409：modA 已依赖 modC2 的服务，批准 modC2 -> modA 的服务 将成环
 	c2Svc := e.newClaimedSvc(t, "dec.v1.C2Provider", modC2.ID)
-	mustCreate(t, e.db, &models.ModuleDependency{ConsumerModuleID: e.modA.ID, ServiceID: &c2Svc.ID, ProviderModuleID: models.Uint64Ptr(modC2.ID)})
-	_, err = DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: modC2.ID})
+	mustCreate(t, e.db, &models.ModuleDependency{ProductID: e.product.ID, ConsumerElementID: e.modA.ID, ServiceID: &c2Svc.ID, ProviderElementID: models.UintPtr(modC2.ID)})
+	_, err = DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: uint64(modC2.ID)})
 	var cycErr *CyclicDependencyError
 	if !errors.As(err, &cycErr) || cycErr.Code != ErrCodeCyclicDependency {
 		t.Fatalf("成环批准期望 ERR_CYCLIC_DEPENDENCY，实际: %v", err)
 	}
 
 	// 合法批准 modC -> svc：创建 ModuleDependency，建议仅剩 modC2 候选
-	res, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: e.modC.ID})
+	res, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: uint64(e.modC.ID)})
 	if err != nil || res.ModuleDependencyID == nil || res.Decision != "APPROVED" {
 		t.Fatalf("合法批准失败: %+v err=%v", res, err)
 	}
 	var md models.ModuleDependency
-	if err := e.db.First(&md, *res.ModuleDependencyID).Error; err != nil || md.ConsumerModuleID != e.modC.ID || md.ServiceID == nil || *md.ServiceID != svc.ID || md.ProviderModuleID == nil || *md.ProviderModuleID != e.modA.ID {
+	if err := e.db.First(&md, *res.ModuleDependencyID).Error; err != nil || md.ConsumerElementID != e.modC.ID || md.ServiceID == nil || *md.ServiceID != svc.ID || md.ProviderElementID == nil || *md.ProviderElementID != e.modA.ID {
 		t.Fatalf("ModuleDependency 不符: %+v err=%v", md, err)
 	}
-	sugs, _ := SynthesizeDependencySuggestions(ctx, e.db)
-	if len(sugs) != 1 || len(sugs[0].CandidateConsumerModules) != 1 || sugs[0].CandidateConsumerModules[0].ModuleID != modC2.ID {
+	sugs, _ := SynthesizeDependencySuggestions(ctx, e.db, e.product.ID)
+	if len(sugs) != 1 || len(sugs[0].CandidateConsumerModules) != 1 || sugs[0].CandidateConsumerModules[0].ModuleID != uint64(modC2.ID) {
 		t.Fatalf("批准后候选应剩 modC2: %+v", sugs)
 	}
 	// 批准幂等：重复批准返回既有依赖
-	res2, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: e.modC.ID})
+	res2, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionApprove, ConsumerModuleID: uint64(e.modC.ID)})
 	if err != nil || res2.ModuleDependencyID == nil || *res2.ModuleDependencyID != *res.ModuleDependencyID {
 		t.Fatalf("重复批准应幂等: %+v err=%v", res2, err)
 	}
 
 	// IGNORE modC2 -> 落表 #34 且不再复现
-	ign, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionIgnore, ConsumerModuleID: modC2.ID, Rationale: "测试用途"})
+	ign, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionIgnore, ConsumerModuleID: uint64(modC2.ID), Rationale: "测试用途"})
 	if err != nil || ign.Decision != models.DepDecisionIgnored {
 		t.Fatalf("IGNORE 失败: %+v err=%v", ign, err)
 	}
 	var dd models.DependencyDecision
-	if err := e.db.Where("consumer_module_id = ? AND service_id = ?", modC2.ID, svc.ID).First(&dd).Error; err != nil || dd.Decision != models.DepDecisionIgnored || dd.Reason != "测试用途" || dd.DecidedBy != e.adminUser.ID {
+	if err := e.db.Where("consumer_element_id = ? AND service_id = ?", modC2.ID, svc.ID).First(&dd).Error; err != nil || dd.Decision != models.DepDecisionIgnored || dd.Reason != "测试用途" || dd.DecidedBy != e.adminUser.ID {
 		t.Fatalf("DependencyDecision 不符: %+v err=%v", dd, err)
 	}
-	sugs, _ = SynthesizeDependencySuggestions(ctx, e.db)
+	sugs, _ = SynthesizeDependencySuggestions(ctx, e.db, e.product.ID)
 	if len(sugs) != 0 {
 		t.Fatalf("IGNORE 后不应再推荐: %+v", sugs)
 	}
 	// Upsert：改标 VIOLATION，仍唯一一行
-	if _, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionViolation, ConsumerModuleID: modC2.ID}); err != nil {
+	if _, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{ConsumerArchProcessID: e.ap2.ID, ServiceID: svc.ID, Decision: DecisionViolation, ConsumerModuleID: uint64(modC2.ID)}); err != nil {
 		t.Fatalf("VIOLATION 失败: %v", err)
 	}
 	var ddCnt int64
 	e.db.Model(&models.DependencyDecision{}).Where("service_id = ?", svc.ID).Count(&ddCnt)
-	_ = e.db.Where("consumer_module_id = ? AND service_id = ?", modC2.ID, svc.ID).First(&dd).Error
+	_ = e.db.Where("consumer_element_id = ? AND service_id = ?", modC2.ID, svc.ID).First(&dd).Error
 	if ddCnt != 1 || dd.Decision != models.DepDecisionViolation {
 		t.Fatalf("应 Upsert 为 VIOLATION 且唯一: cnt=%d %+v", ddCnt, dd)
 	}
@@ -220,7 +246,7 @@ func TestDepSynthesis_DecideApproveRunsLayerAndCycleGuard_IgnoreSuppressesNextQu
 	svcB := e.newClaimedSvc(t, "dec.v1.ProviderB", e.modA.ID)
 	e.place(t, svcB.ID, e.proc1.ID, models.PlacementStatusActive)
 	e.subscribe(t, e.proc2.ID, svcB.ID, svcB.ServiceName, models.PlacementStatusActive)
-	sugs, _ = SynthesizeDependencySuggestions(ctx, e.db)
+	sugs, _ = SynthesizeDependencySuggestions(ctx, e.db, e.product.ID)
 	if len(sugs) != 1 || sugs[0].ServiceID != svcB.ID {
 		t.Fatalf("应出现 svcB 新建议: %+v", sugs)
 	}
@@ -231,7 +257,7 @@ func TestDepSynthesis_DecideApproveRunsLayerAndCycleGuard_IgnoreSuppressesNextQu
 	if ddCnt != 2 {
 		t.Fatalf("进程级 IGNORE 应覆盖 ap2 全部 2 个模块，实际 %d 行", ddCnt)
 	}
-	sugs, _ = SynthesizeDependencySuggestions(ctx, e.db)
+	sugs, _ = SynthesizeDependencySuggestions(ctx, e.db, e.product.ID)
 	if len(sugs) != 0 {
 		t.Fatalf("进程级 IGNORE 后不应再推荐: %+v", sugs)
 	}
@@ -243,14 +269,16 @@ func TestDecideDependencySuggestion_DispatchScopeUpgrade(t *testing.T) {
 	admin := e.op(e.adminUser, true)
 
 	contract := models.ServiceContract{
-		ServiceName:     "dec.v1.PaymentContract",
-		DefinerModuleID: e.libMod.ID,
-		ProvideMode:     models.ContractProvideModeMultiImpl,
+		ProductID:        e.product.ID,
+		ServiceName:      "dec.v1.PaymentContract",
+		DefinerElementID: e.libMod.ID,
+		ProvideMode:      models.ContractProvideModeMultiImpl,
 	}
 	mustCreate(t, e.db, &contract)
 
 	impl1 := models.ModuleService{
-		ModuleID:            models.Uint64Ptr(e.modA.ID),
+		ProductID:           e.product.ID,
+		ModuleElementID:     models.UintPtr(e.modA.ID),
 		ContractID:          &contract.ID,
 		ImplKey:             "wechat",
 		ServiceName:         "dec.v1.PaymentContract-WeChat",
@@ -259,7 +287,8 @@ func TestDecideDependencySuggestion_DispatchScopeUpgrade(t *testing.T) {
 		DiffIgnorePaths:     []byte("[]"),
 	}
 	impl2 := models.ModuleService{
-		ModuleID:            models.Uint64Ptr(e.modB.ID),
+		ProductID:           e.product.ID,
+		ModuleElementID:     models.UintPtr(e.modB.ID),
 		ContractID:          &contract.ID,
 		ImplKey:             "alipay",
 		ServiceName:         "dec.v1.PaymentContract-Alipay",
@@ -275,12 +304,13 @@ func TestDecideDependencySuggestion_DispatchScopeUpgrade(t *testing.T) {
 
 	// 预先插入一条 modC -> impl2 的旧实例级依赖，验证 DISPATCH 批准会自动清理冗余直连
 	mustCreate(t, e.db, &models.ModuleDependency{
-		ConsumerModuleID: e.modC.ID,
-		ServiceID:        &impl2.ID,
-		ProviderModuleID: models.Uint64Ptr(e.modB.ID),
+		ProductID:         e.product.ID,
+		ConsumerElementID: e.modC.ID,
+		ServiceID:         &impl2.ID,
+		ProviderElementID: models.UintPtr(e.modB.ID),
 	})
 
-	sugs, err := SynthesizeDependencySuggestions(ctx, e.db)
+	sugs, err := SynthesizeDependencySuggestions(ctx, e.db, e.product.ID)
 	if err != nil || len(sugs) != 1 {
 		t.Fatalf("期望 1 条带契约信息的建议，实际 err=%v sugs=%+v", err, sugs)
 	}
@@ -293,7 +323,7 @@ func TestDecideDependencySuggestion_DispatchScopeUpgrade(t *testing.T) {
 		ServiceID:             impl1.ID,
 		Decision:              DecisionApprove,
 		DecisionScope:         "DISPATCH",
-		ConsumerModuleID:      e.modC.ID,
+		ConsumerModuleID:      uint64(e.modC.ID),
 		Rationale:             "统一契约分发",
 	})
 	if err != nil || res.ModuleDependencyID == nil || res.Decision != "APPROVED" {
@@ -301,7 +331,7 @@ func TestDecideDependencySuggestion_DispatchScopeUpgrade(t *testing.T) {
 	}
 
 	var deps []models.ModuleDependency
-	_ = e.db.Where("consumer_module_id = ?", e.modC.ID).Find(&deps).Error
+	_ = e.db.Where("consumer_element_id = ?", e.modC.ID).Find(&deps).Error
 	if len(deps) != 1 || deps[0].ContractID == nil || *deps[0].ContractID != contract.ID || deps[0].ServiceID != nil {
 		t.Fatalf("应仅剩 1 条 DISPATCH 依赖并清理旧实例依赖，实际: %+v", deps)
 	}
@@ -312,7 +342,7 @@ func TestDecideDependencySuggestion_DispatchScopeUpgrade(t *testing.T) {
 		ServiceID:             impl1.ID,
 		Decision:              DecisionApprove,
 		DecisionScope:         "DISPATCH",
-		ConsumerModuleID:      e.modC.ID,
+		ConsumerModuleID:      uint64(e.modC.ID),
 	})
 	if err != nil || res2.ModuleDependencyID == nil || *res2.ModuleDependencyID != *res.ModuleDependencyID {
 		t.Fatalf("DISPATCH 重复批准应幂等: err=%v res2=%+v", err, res2)

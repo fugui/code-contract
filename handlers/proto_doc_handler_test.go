@@ -161,10 +161,10 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 		}
 	}
 
-	// 2. 预置 ADR-16 契约定义方 + 多实现模块 + 下游消费方
-	sub := models.Subsystem{Code: "SUB_FIN", Name: "计费结算子系统", CreatedBy: adminUser.ID}
+	// 2. 预置 ADR-16 契约定义方 + 多实现模块 + 下游消费方 (ADR-36: PlatformArchElement + ArchProfile + ModuleProcessBinding)
+	sub := models.PlatformArchElement{Identifier: "SUB_FIN", NameCn: "计费结算子系统", NameEn: "SUB_FIN", Type: models.ArchElemTypeSubsystem}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_FIN", Name: "账单组", Path: "/GRP_FIN", CreatedBy: adminUser.ID}
+	grp := models.PlatformArchElement{Identifier: "GRP_FIN", NameCn: "账单组", NameEn: "GRP_FIN", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	db.Create(&grp)
 	pg := models.ArchProcessGroup{Code: "PG_FIN", Name: "计费进程组", CreatedBy: adminUser.ID}
 	db.Create(&pg)
@@ -175,74 +175,81 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 	db.Create(&procB)
 	db.Create(&procCons)
 
-	modContract := models.Module{
-		SubsystemID: sub.ID,
-		GroupID:     grp.ID,
-		Code:        "LIB_BILLING_CONTRACT",
-		Name:        "计费公共契约库",
-		ModuleKind:  models.ModuleKindContractLib,
-		CreatedBy:   adminUser.ID,
+	modContract := models.PlatformArchElement{
+		Identifier: "LIB_BILLING_CONTRACT",
+		NameCn:     "计费公共契约库",
+		NameEn:     "LIB_BILLING_CONTRACT",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &grp.ID,
 	}
-	modImplA := models.Module{
-		SubsystemID:   sub.ID,
-		GroupID:       grp.ID,
-		ArchProcessID: &procA.ID,
-		Code:          "MOD_BILLING_DOMESTIC",
-		Name:          "国内计费实现模块",
-		ModuleKind:    models.ModuleKindBusiness,
-		OwnerID:       &adminUser.ID,
-		CreatedBy:     adminUser.ID,
+	modImplA := models.PlatformArchElement{
+		Identifier: "MOD_BILLING_DOMESTIC",
+		NameCn:     "国内计费实现模块",
+		NameEn:     "MOD_BILLING_DOMESTIC",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &grp.ID,
+		OwnerID:    &adminUser.ID,
 	}
-	modImplB := models.Module{
-		SubsystemID:   sub.ID,
-		GroupID:       grp.ID,
-		ArchProcessID: &procB.ID,
-		Code:          "MOD_BILLING_INTL",
-		Name:          "国际计费实现模块",
-		ModuleKind:    models.ModuleKindBusiness,
-		OwnerID:       &normalUser.ID,
-		CreatedBy:     adminUser.ID,
+	modImplB := models.PlatformArchElement{
+		Identifier: "MOD_BILLING_INTL",
+		NameCn:     "国际计费实现模块",
+		NameEn:     "MOD_BILLING_INTL",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &grp.ID,
+		OwnerID:    &normalUser.ID,
 	}
-	modCons := models.Module{
-		SubsystemID:   sub.ID,
-		GroupID:       grp.ID,
-		ArchProcessID: &procCons.ID,
-		Code:          "MOD_ORDER_GW",
-		Name:          "订单调用网关",
-		ModuleKind:    models.ModuleKindBusiness,
-		CreatedBy:     adminUser.ID,
+	modCons := models.PlatformArchElement{
+		Identifier: "MOD_ORDER_GW",
+		NameCn:     "订单调用网关",
+		NameEn:     "MOD_ORDER_GW",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &grp.ID,
 	}
 	db.Create(&modContract)
 	db.Create(&modImplA)
 	db.Create(&modImplB)
 	db.Create(&modCons)
+	db.Create(&models.ArchProfile{
+		ArchElementID:    modContract.ID,
+		ElementType:      models.ArchElemTypeModule,
+		ModuleKind:       models.ModuleKindContractLib,
+		Status:           models.ArchProfileStatusActive,
+		CachedIdentifier: modContract.Identifier,
+		CachedName:       modContract.NameCn,
+		CachedParentID:   modContract.ParentID,
+		CreatedBy:        adminUser.ID,
+		UpdatedBy:        adminUser.ID,
+	})
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modImplA.ID, ArchProcessID: procA.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modImplB.ID, ArchProcessID: procB.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modCons.ID, ArchProcessID: procCons.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
 
 	contract := models.ServiceContract{
-		ServiceName:     "demo.billing.v1.BillingService",
-		DefinerModuleID: modContract.ID,
-		ProvideMode:     models.ContractProvideModeMultiImpl,
-		ImplKeyLabel:    "地域分区",
-		CreatedBy:       adminUser.ID,
+		ServiceName:      "demo.billing.v1.BillingService",
+		DefinerElementID: modContract.ID,
+		ProvideMode:      models.ContractProvideModeMultiImpl,
+		ImplKeyLabel:     "地域分区",
+		CreatedBy:        adminUser.ID,
 	}
 	db.Create(&contract)
 	db.Create(&models.ModuleService{
-		ModuleID:    models.Uint64Ptr(modImplA.ID),
-		ContractID:  &contract.ID,
-		ServiceName: "demo.billing.v1.BillingService",
-		ImplKey:     "cn-east",
-		CreatedBy:   adminUser.ID,
+		ModuleElementID: models.UintPtr(modImplA.ID),
+		ContractID:      &contract.ID,
+		ServiceName:     "demo.billing.v1.BillingService",
+		ImplKey:         "cn-east",
+		CreatedBy:       adminUser.ID,
 	})
 	db.Create(&models.ModuleService{
-		ModuleID:    models.Uint64Ptr(modImplB.ID),
-		ContractID:  &contract.ID,
-		ServiceName: "demo.billing.v1.BillingService",
-		ImplKey:     "us-west",
-		CreatedBy:   adminUser.ID,
+		ModuleElementID: models.UintPtr(modImplB.ID),
+		ContractID:      &contract.ID,
+		ServiceName:     "demo.billing.v1.BillingService",
+		ImplKey:         "us-west",
+		CreatedBy:       adminUser.ID,
 	})
 	db.Create(&models.ModuleDependency{
-		ConsumerModuleID: modCons.ID,
-		ContractID:       &contract.ID,
-		CreatedBy:        adminUser.ID,
+		ConsumerElementID: modCons.ID,
+		ContractID:        &contract.ID,
+		CreatedBy:         adminUser.ID,
 	})
 
 	// 3. 在线编译 .proto 并自动激活，断言返回非零 doc_symbol_count
@@ -542,21 +549,21 @@ func TestGetProtoDocsTree_GzipETag304AndMutationInvalidation(t *testing.T) {
 	adminUser := createTestUserInDB(t, db, "admin_etag_tree", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
-	sub := models.Subsystem{Code: "SUB_ETAG_TREE", Name: "缓存初始子系统"}
+	sub := models.PlatformArchElement{Identifier: "SUB_ETAG_TREE", NameCn: "缓存初始子系统", NameEn: "SUB_ETAG_TREE", Type: models.ArchElemTypeSubsystem}
 	if err := db.Create(&sub).Error; err != nil {
 		t.Fatalf("创建子系统失败: %v", err)
 	}
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_ETAG_TREE", Name: "缓存组", Path: "/FG_ETAG_TREE"}
+	fg := models.PlatformArchElement{Identifier: "FG_ETAG_TREE", NameCn: "缓存组", NameEn: "FG_ETAG_TREE", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	if err := db.Create(&fg).Error; err != nil {
 		t.Fatalf("创建功能组失败: %v", err)
 	}
-	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ETAG_TREE", Name: "缓存模块", ModuleKind: models.ModuleKindBusiness}
+	mod := models.PlatformArchElement{Identifier: "MOD_ETAG_TREE", NameCn: "缓存模块", NameEn: "MOD_ETAG_TREE", Type: models.ArchElemTypeModule, ParentID: &fg.ID}
 	if err := db.Create(&mod).Error; err != nil {
 		t.Fatalf("创建模块失败: %v", err)
 	}
 	if err := db.Create(&models.ModuleService{
-		ModuleID:    models.Uint64Ptr(mod.ID),
-		ServiceName: "demo.etag.v1.EtagService",
+		ModuleElementID: models.UintPtr(mod.ID),
+		ServiceName:     "demo.etag.v1.EtagService",
 	}).Error; err != nil {
 		t.Fatalf("创建 ModuleService 失败: %v", err)
 	}
@@ -624,15 +631,18 @@ service EtagService { rpc Ping(PingReq) returns (PingRsp); }
 		t.Fatalf("304 响应不应包含 Content-Encoding，实际 %q", enc)
 	}
 
-	// 3. 修改子系统名称后，旧 ETag 请求应失效并返回 200 与新 ETag
-	updBody := strings.NewReader(`{"code":"SUB_ETAG_TREE","name":"缓存已更新子系统"}`)
-	updReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/subsystems/%d", sub.ID), updBody)
+	// 3. 平台侧子系统重命名并通过 PUT /api/arch/profiles/:elementId 触发缓存失效，旧 ETag 请求应失效并返回 200 与新 ETag
+	if err := db.Model(&models.PlatformArchElement{}).Where("id = ?", sub.ID).Update("name_cn", "缓存已更新子系统").Error; err != nil {
+		t.Fatalf("更新平台子系统名称失败: %v", err)
+	}
+	updBody := strings.NewReader(`{"layer_level":10}`)
+	updReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/profiles/%d", sub.ID), updBody)
 	updReq.Header.Set("Authorization", "Bearer "+adminToken)
 	updReq.Header.Set("Content-Type", "application/json")
 	updW := httptest.NewRecorder()
 	r.ServeHTTP(updW, updReq)
 	if updW.Code != http.StatusOK {
-		t.Fatalf("更新子系统失败 (%d): %s", updW.Code, updW.Body.String())
+		t.Fatalf("更新子系统扩展属性失败 (%d): %s", updW.Code, updW.Body.String())
 	}
 
 	req3 := httptest.NewRequest(http.MethodGet, "/api/proto-docs/tree?include_methods=false", nil)

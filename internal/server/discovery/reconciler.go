@@ -426,7 +426,7 @@ func (r *PhysicalReconciler) RunGCOnce(ctx context.Context) (GCResult, error) {
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 1. 候选未认领且未配置 diff_ignore_paths 的老化服务
 		var candidates []models.ModuleService
-		if err := tx.Where("module_id IS NULL AND source IN ? AND updated_at < ?",
+		if err := tx.Where("module_element_id IS NULL AND source IN ? AND updated_at < ?",
 			[]string{models.ServiceSourceCSGDiscovered, models.ServiceSourceMigrated}, cutoff).
 			Order("updated_at ASC, id ASC").
 			Limit(capLimit * 2).
@@ -439,7 +439,7 @@ func (r *PhysicalReconciler) RunGCOnce(ctx context.Context) (GCResult, error) {
 				break
 			}
 			// 再次校验未认领与 ignore_paths 为空
-			if ms.ModuleID != nil || !isEmptyIgnorePaths(ms.DiffIgnorePaths) {
+			if ms.ModuleElementID != nil || !isEmptyIgnorePaths(ms.DiffIgnorePaths) {
 				continue
 			}
 
@@ -502,7 +502,7 @@ func (r *PhysicalReconciler) RunGCOnce(ctx context.Context) (GCResult, error) {
 			}
 			for _, ap := range orphanProcs {
 				var modCnt int64
-				if err := tx.Model(&models.Module{}).Where("arch_process_id = ?", ap.ID).Count(&modCnt).Error; err != nil || modCnt > 0 {
+				if err := tx.Model(&models.ModuleProcessBinding{}).Where("arch_process_id = ?", ap.ID).Count(&modCnt).Error; err != nil || modCnt > 0 {
 					continue
 				}
 				if err := tx.Delete(&models.ArchProcess{}, ap.ID).Error; err != nil {
@@ -789,8 +789,11 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 			continue
 		}
 		cs := "UNCLAIMED"
-		if plc.ModuleService.ModuleID != nil && *plc.ModuleService.ModuleID > 0 {
+		var modIDPtr *uint64
+		if plc.ModuleService.ModuleElementID != nil && *plc.ModuleService.ModuleElementID > 0 {
 			cs = "CLAIMED"
+			v := uint64(*plc.ModuleService.ModuleElementID)
+			modIDPtr = &v
 		}
 		if claimFilter != "" && claimFilter != "ALL" && cs != claimFilter {
 			continue
@@ -813,7 +816,7 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 			Status:            plc.Status,
 			MissCount:         plc.MissCount,
 			ClaimStatus:       cs,
-			ModuleID:          plc.ModuleService.ModuleID,
+			ModuleID:          modIDPtr,
 			LastSeenAt:        plc.LastSeenAt.Format(time.RFC3339),
 		})
 	}

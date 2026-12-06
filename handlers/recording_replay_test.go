@@ -157,41 +157,46 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	alice := createTestUserInDB(t, db, "alice_m4", "operator")
 	aliceToken := generateTestJWT(t, alice)
 
-	// 2. 构造三级架构模型 (Order 与 Stock 模块)
-	subsystem := models.Subsystem{
-		Code:        "COMMERCE",
-		Name:        "电商交易核心子系统",
+	// 2. 构造三级架构模型 (Order 与 Stock 模块, ADR-36 PlatformArchElement)
+	subsystem := models.PlatformArchElement{
+		Identifier:  "COMMERCE",
+		NameCn:      "电商交易核心子系统",
+		NameEn:      "COMMERCE",
+		Type:        models.ArchElemTypeSubsystem,
 		Description: "测试子系统",
 	}
 	if err := db.Create(&subsystem).Error; err != nil {
 		t.Fatalf("创建子系统失败: %v", err)
 	}
 
-	fnGroup := models.FunctionalGroup{
-		SubsystemID: subsystem.ID,
-		Code:        "ORDER_GRP",
-		Name:        "订单与履约功能组",
-		SortOrder:   1,
+	fnGroup := models.PlatformArchElement{
+		Identifier: "ORDER_GRP",
+		NameCn:     "订单与履约功能组",
+		NameEn:     "ORDER_GRP",
+		Type:       models.ArchElemTypeGroup,
+		ParentID:   &subsystem.ID,
 	}
 	if err := db.Create(&fnGroup).Error; err != nil {
 		t.Fatalf("创建功能组失败: %v", err)
 	}
 
-	modOrder := models.Module{
-		SubsystemID: subsystem.ID,
-		GroupID:     fnGroup.ID,
-		Code:        "Mod_Order",
-		Name:        "订单处理模块",
+	modOrder := models.PlatformArchElement{
+		Identifier: "Mod_Order",
+		NameCn:     "订单处理模块",
+		NameEn:     "Mod_Order",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fnGroup.ID,
 	}
 	if err := db.Create(&modOrder).Error; err != nil {
 		t.Fatalf("创建 Mod_Order 失败: %v", err)
 	}
 
-	modStock := models.Module{
-		SubsystemID: subsystem.ID,
-		GroupID:     fnGroup.ID,
-		Code:        "Mod_Stock",
-		Name:        "库存扣减模块",
+	modStock := models.PlatformArchElement{
+		Identifier: "Mod_Stock",
+		NameCn:     "库存扣减模块",
+		NameEn:     "Mod_Stock",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fnGroup.ID,
 	}
 	if err := db.Create(&modStock).Error; err != nil {
 		t.Fatalf("创建 Mod_Stock 失败: %v", err)
@@ -199,17 +204,17 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 
 	// 接口契约：Mod_Order PROVIDE OrderService, DEPEND StockService
 	svcProvide := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(modOrder.ID),
-		ServiceName: "OrderService",
+		ModuleElementID: models.UintPtr(modOrder.ID),
+		ServiceName:     "OrderService",
 	}
 	if err := db.Create(&svcProvide).Error; err != nil {
 		t.Fatalf("创建 OrderService 契约失败: %v", err)
 	}
 
 	depStock := models.ModuleDependency{
-		ConsumerModuleID: modOrder.ID,
-		IsExternal:       true,
-		ExternalService:  "StockService",
+		ConsumerElementID: modOrder.ID,
+		IsExternal:        true,
+		ExternalService:   "StockService",
 	}
 	if err := db.Create(&depStock).Error; err != nil {
 		t.Fatalf("创建 StockService 依赖失败: %v", err)
@@ -327,8 +332,8 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	db.Create(&archOrder)
 	db.Create(&archStock)
 
-	db.Model(&modOrder).Update("arch_process_id", archOrder.ID)
-	db.Model(&modStock).Update("arch_process_id", archStock.ID)
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modOrder.ID, ArchProcessID: archOrder.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modStock.ID, ArchProcessID: archStock.ID, BindingSource: models.BindingSourceManual})
 
 	// proc1 (Order, Agent 1), proc2 (Stock, Agent 1), proc3 (Order, Agent 2)
 	proc1 := models.Process{
@@ -1182,35 +1187,46 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 	admin := createTestUserInDB(t, db, "admin_sc12", "contract_admin")
 	adminToken := generateTestJWT(t, admin)
 
-	// 1. 搭建三级架构：子系统 + 功能组
-	subsys := models.Subsystem{Code: "PAY_SYS", Name: "支付子系统"}
+	// 1. 搭建三级架构：子系统 + 功能组 (ADR-36 PlatformArchElement)
+	subsys := models.PlatformArchElement{Identifier: "PAY_SYS", NameCn: "支付子系统", NameEn: "PAY_SYS", Type: models.ArchElemTypeSubsystem}
 	if err := db.Create(&subsys).Error; err != nil {
 		t.Fatalf("创建子系统失败: %v", err)
 	}
-	grp := models.FunctionalGroup{SubsystemID: subsys.ID, Code: "PAY_CORE", Name: "支付中枢", SortOrder: 1}
+	grp := models.PlatformArchElement{Identifier: "PAY_CORE", NameCn: "支付中枢", NameEn: "PAY_CORE", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("创建功能组失败: %v", err)
 	}
 
 	// 2. 接口契约库模块 A (CONTRACT_LIB)
-	modA := models.Module{
-		SubsystemID: subsys.ID,
-		GroupID:     grp.ID,
-		Code:        "LIB_ORDER_CONTRACT",
-		Name:        "订单接口契约库",
-		ModuleKind:  models.ModuleKindContractLib,
+	modA := models.PlatformArchElement{
+		Identifier: "LIB_ORDER_CONTRACT",
+		NameCn:     "订单接口契约库",
+		NameEn:     "LIB_ORDER_CONTRACT",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &grp.ID,
 	}
 	if err := db.Create(&modA).Error; err != nil {
 		t.Fatalf("创建模块 A 失败: %v", err)
 	}
+	if err := db.Create(&models.ArchProfile{
+		ArchElementID:    modA.ID,
+		ElementType:      models.ArchElemTypeModule,
+		ModuleKind:       models.ModuleKindContractLib,
+		Status:           models.ArchProfileStatusActive,
+		CachedIdentifier: modA.Identifier,
+		CachedName:       modA.NameCn,
+		CachedParentID:   modA.ParentID,
+	}).Error; err != nil {
+		t.Fatalf("创建模块 A Profile 失败: %v", err)
+	}
 
 	// 登记多实现服务契约 OrderProcessor (MULTI_IMPL)
 	contract := models.ServiceContract{
-		ServiceName:     "dophi.order.v1.OrderProcessor",
-		DefinerModuleID: modA.ID,
-		ProvideMode:     models.ContractProvideModeMultiImpl,
-		ImplKeyLabel:    "order_type",
-		Description:     "多实现订单处理器通用契约",
+		ServiceName:      "dophi.order.v1.OrderProcessor",
+		DefinerElementID: modA.ID,
+		ProvideMode:      models.ContractProvideModeMultiImpl,
+		ImplKeyLabel:     "order_type",
+		Description:      "多实现订单处理器通用契约",
 	}
 	if err := db.Create(&contract).Error; err != nil {
 		t.Fatalf("创建服务契约失败: %v", err)
@@ -1252,29 +1268,33 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 	db.Create(&procX)
 
 	// 4. 实现模块 B, C, D 与调度模块 X
-	modB := models.Module{SubsystemID: subsys.ID, GroupID: grp.ID, Code: "MOD_B", Name: "模块B", ArchProcessID: &archProcB.ID, ModuleKind: models.ModuleKindBusiness}
-	modC := models.Module{SubsystemID: subsys.ID, GroupID: grp.ID, Code: "MOD_C", Name: "模块C", ArchProcessID: &archProcC.ID, ModuleKind: models.ModuleKindBusiness}
-	modD := models.Module{SubsystemID: subsys.ID, GroupID: grp.ID, Code: "MOD_D", Name: "模块D", ArchProcessID: &archProcD.ID, ModuleKind: models.ModuleKindBusiness}
-	modX := models.Module{SubsystemID: subsys.ID, GroupID: grp.ID, Code: "MOD_X", Name: "调度模块X", ArchProcessID: &archProcX.ID, ModuleKind: models.ModuleKindBusiness}
+	modB := models.PlatformArchElement{Identifier: "MOD_B", NameCn: "模块B", NameEn: "MOD_B", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	modC := models.PlatformArchElement{Identifier: "MOD_C", NameCn: "模块C", NameEn: "MOD_C", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	modD := models.PlatformArchElement{Identifier: "MOD_D", NameCn: "模块D", NameEn: "MOD_D", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	modX := models.PlatformArchElement{Identifier: "MOD_X", NameCn: "调度模块X", NameEn: "MOD_X", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	db.Create(&modB)
 	db.Create(&modC)
 	db.Create(&modD)
 	db.Create(&modX)
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modB.ID, ArchProcessID: archProcB.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modC.ID, ArchProcessID: archProcC.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modD.ID, ArchProcessID: archProcD.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleProcessBinding{ModuleElementID: modX.ID, ArchProcessID: archProcX.ID, BindingSource: models.BindingSourceManual})
 
 	// B, C, D 声明 PROVIDE 实现同一契约，分支各不相同
-	svcB := models.ModuleService{ModuleID: models.Uint64Ptr(modB.ID), ServiceName: contract.ServiceName, ContractID: &contract.ID, ImplKey: "b"}
-	svcC := models.ModuleService{ModuleID: models.Uint64Ptr(modC.ID), ServiceName: contract.ServiceName, ContractID: &contract.ID, ImplKey: "c"}
-	svcD := models.ModuleService{ModuleID: models.Uint64Ptr(modD.ID), ServiceName: contract.ServiceName, ContractID: &contract.ID, ImplKey: "d"}
+	svcB := models.ModuleService{ModuleElementID: models.UintPtr(modB.ID), ServiceName: contract.ServiceName, ContractID: &contract.ID, ImplKey: "b"}
+	svcC := models.ModuleService{ModuleElementID: models.UintPtr(modC.ID), ServiceName: contract.ServiceName, ContractID: &contract.ID, ImplKey: "c"}
+	svcD := models.ModuleService{ModuleElementID: models.UintPtr(modD.ID), ServiceName: contract.ServiceName, ContractID: &contract.ID, ImplKey: "d"}
 	db.Create(&svcB)
 	db.Create(&svcC)
 	db.Create(&svcD)
 
 	// X 声明对 contract 的 DISPATCH 依赖
 	depX := models.ModuleDependency{
-		ConsumerModuleID: modX.ID,
-		ContractID:       &contract.ID,
-		IsExternal:       false,
-		Description:      "动态分发订单处理",
+		ConsumerElementID: modX.ID,
+		ContractID:        &contract.ID,
+		IsExternal:        false,
+		Description:       "动态分发订单处理",
 	}
 	db.Create(&depX)
 
@@ -1339,8 +1359,8 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 		DstAddr:         "10.0.0.2:9002",
 		ConnKey:         "10.0.0.1:45000-10.0.0.2:9002",
 		ReqCapturedAtNs: time.Now().UnixNano(),
-		SrcModuleID:     &modX.ID,
-		DstModuleID:     &modB.ID,
+		SrcModuleID:     models.Uint64Ptr(uint64(modX.ID)),
+		DstModuleID:     models.Uint64Ptr(uint64(modB.ID)),
 		DstContractID:   &contract.ID,
 		ServiceName:     contract.ServiceName,
 		Operation:       "Process",
@@ -1366,8 +1386,8 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 		DstAddr:         "10.0.0.3:9003",
 		ConnKey:         "10.0.0.1:45001-10.0.0.3:9003",
 		ReqCapturedAtNs: time.Now().UnixNano(),
-		SrcModuleID:     &modX.ID,
-		DstModuleID:     &modC.ID,
+		SrcModuleID:     models.Uint64Ptr(uint64(modX.ID)),
+		DstModuleID:     models.Uint64Ptr(uint64(modC.ID)),
 		DstContractID:   &contract.ID,
 		ServiceName:     contract.ServiceName,
 		Operation:       "Process",
@@ -1393,7 +1413,7 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 		DstAddr:         "10.0.0.99:9099",
 		ConnKey:         "10.0.0.1:45002-10.0.0.99:9099",
 		ReqCapturedAtNs: time.Now().UnixNano(),
-		SrcModuleID:     &modX.ID,
+		SrcModuleID:     models.Uint64Ptr(uint64(modX.ID)),
 		DstContractID:   &contract.ID,
 		ServiceName:     contract.ServiceName,
 		Operation:       "Process",
@@ -1435,13 +1455,13 @@ func TestSC12_MultiImplContractDispatchVerifyAndIsolatedMockReplay(t *testing.T)
 		if st == "" {
 			st = edge.Category
 		}
-		if edge.DstModuleID != nil && *edge.DstModuleID == modB.ID && st == topology.StatusVerified {
+		if edge.DstModuleID != nil && *edge.DstModuleID == uint64(modB.ID) && st == topology.StatusVerified {
 			verifiedB = true
 		}
-		if edge.DstModuleID != nil && *edge.DstModuleID == modC.ID && st == topology.StatusVerified {
+		if edge.DstModuleID != nil && *edge.DstModuleID == uint64(modC.ID) && st == topology.StatusVerified {
 			verifiedC = true
 		}
-		if edge.DstModuleID != nil && *edge.DstModuleID == modD.ID && st == topology.StatusUncovered {
+		if edge.DstModuleID != nil && *edge.DstModuleID == uint64(modD.ID) && st == topology.StatusUncovered {
 			uncoveredD = true
 		}
 		if st == topology.StatusImplUnresolved {

@@ -141,239 +141,16 @@ func createTestUserInDB(t *testing.T, db *gorm.DB, username, role string) *commo
 	return user
 }
 
-// RegisterRoutesForTest 在测试中直接映射 main.go 中的 RegisterAPIRoutes
+// RegisterRoutesForTest 在测试中直接复用生产级 RegisterAPIRoutes
 func RegisterRoutesForTest(r *gin.Engine) {
-	openAPI := r.Group("/api")
-	{
-		openAPI.GET("/health", handlers.HealthCheck)
-		openAPI.GET("/auth/config", handlers.GetAuthConfig)
-		openAPI.POST("/login", handlers.Login)
-	}
-
-	rejectQueryToken := func(c *gin.Context) {
-		if c.Query("token") != "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "严禁在 URL Query 参数中传递 Token"})
-			return
-		}
-		c.Next()
-	}
-
-	buildAuth := func(c *gin.Context) {
-		commonAuth.AuthMiddleware(commonAuth.AuthConfig{
-			JWTSecretGetter: func() string { return config.AppConfig.Auth.JWTSecret },
-			DB:              models.DB,
-			PreloadAssocs:   []string{"Department"},
-		})(c)
-	}
-
-	protected := r.Group("/api")
-	protected.Use(rejectQueryToken)
-	protected.Use(buildAuth)
-	protected.Use(commonAudit.Middleware(config.ServiceName))
-	{
-		protected.GET("/me", handlers.GetMe)
-		protected.GET("/users", handlers.SearchUsers)
-		protected.GET("/dashboard/overview", handlers.GetDashboardOverview)
-
-		requireAdmin := commonAuth.RequireAdmin(config.AdminRole)
-
-		admin := protected.Group("/admin")
-		admin.Use(requireAdmin)
-		{
-			admin.GET("/settings", handlers.GetModuleSettings)
-			admin.PUT("/settings", handlers.UpdateModuleSettings)
-			admin.POST("/arch-processes/:id/promote", handlers.PromoteArchProcess)
-			admin.POST("/migrations/csg-placeholder-modules", handlers.MigrateCSGPlaceholderModulesHandler)
-		}
-
-		// 架构元素
-		protected.GET("/arch/subsystems", handlers.ListSubsystems)
-		protected.POST("/arch/subsystems", requireAdmin, handlers.CreateSubsystem)
-		protected.PUT("/arch/subsystems/:id", requireAdmin, handlers.UpdateSubsystem)
-		protected.DELETE("/arch/subsystems/:id", requireAdmin, handlers.DeleteSubsystem)
-
-		protected.GET("/arch/functional-groups/tree", handlers.GetFunctionalGroupTree)
-		protected.POST("/arch/functional-groups", requireAdmin, handlers.CreateFunctionalGroup)
-		protected.PUT("/arch/functional-groups/:id", requireAdmin, handlers.UpdateFunctionalGroup)
-		protected.PATCH("/arch/functional-groups/:id/move", requireAdmin, handlers.MoveFunctionalGroup)
-		protected.DELETE("/arch/functional-groups/:id", requireAdmin, handlers.DeleteFunctionalGroup)
-
-		protected.GET("/arch/modules", handlers.ListModules)
-		protected.GET("/arch/modules/:id", handlers.GetModule)
-		protected.POST("/arch/modules", requireAdmin, handlers.CreateModule)
-		protected.PUT("/arch/modules/:id", requireAdmin, handlers.UpdateModule)
-		protected.DELETE("/arch/modules/:id", requireAdmin, handlers.DeleteModule)
-
-		protected.POST("/arch/modules/:id/process-binding", requireAdmin, handlers.BindModuleProcess)
-		protected.GET("/arch/modules/:id/services", handlers.ListModuleServices)
-		protected.POST("/arch/modules/:id/services", requireAdmin, handlers.CreateModuleService)
-		protected.PUT("/arch/module-services/:serviceId", requireAdmin, handlers.UpdateModuleService)
-		protected.DELETE("/arch/module-services/:serviceId", requireAdmin, handlers.DeleteModuleService)
-		protected.GET("/arch/modules/:id/dependencies", handlers.ListModuleDependencies)
-		protected.POST("/arch/modules/:id/dependencies", requireAdmin, handlers.CreateModuleDependency)
-		protected.DELETE("/arch/module-dependencies/:depId", requireAdmin, handlers.DeleteModuleDependency)
-		protected.GET("/arch/services/available", handlers.ListAvailableServices)
-		protected.GET("/arch/proto-services/claimable", handlers.ListClaimableProtoServices)
-
-		// M32 架构收件箱、认领/拆分/取消认领、逻辑依赖反向审批与归因回补作业
-		protected.GET("/arch/inbox", handlers.GetArchInbox)
-		protected.POST("/arch/services/claim", handlers.ClaimArchServices)
-		protected.POST("/arch/services/claim-multi-instance", requireAdmin, handlers.ClaimMultiInstanceServices)
-		protected.POST("/arch/services/split-multi-impl", requireAdmin, handlers.SplitMultiImplServices)
-		protected.POST("/arch/services/unclaim", handlers.UnclaimArchService)
-		protected.POST("/arch/dependency-suggestions/decide", requireAdmin, handlers.DecideArchDependencySuggestion)
-		protected.GET("/attribution-jobs/:id", handlers.GetAttributionJobHandler)
-		protected.POST("/attribution-jobs/:id/cancel", handlers.CancelAttributionJobHandler)
-
-		// 4.0 多实现服务契约域 (ADR-16, M20)
-		protected.GET("/arch/service-contracts", handlers.ListServiceContracts)
-		protected.GET("/arch/service-contracts/:id", handlers.GetServiceContract)
-		protected.POST("/arch/service-contracts", requireAdmin, handlers.CreateServiceContract)
-		protected.PUT("/arch/service-contracts/:id", requireAdmin, handlers.UpdateServiceContract)
-		protected.DELETE("/arch/service-contracts/:id", requireAdmin, handlers.DeleteServiceContract)
-		protected.POST("/arch/service-contracts/convert", requireAdmin, handlers.ConvertExclusiveToMultiImplContract)
-		protected.POST("/arch/service-contracts/:id/attach", requireAdmin, handlers.AttachExclusiveToMultiImplContract)
-
-		// 4.1 物理进程蓝图域 (ADR-09, M10)
-		protected.GET("/arch/process-groups", handlers.ListArchProcessGroups)
-		protected.POST("/arch/process-groups", requireAdmin, handlers.CreateArchProcessGroup)
-		protected.PUT("/arch/process-groups/:id", requireAdmin, handlers.UpdateArchProcessGroup)
-		protected.DELETE("/arch/process-groups/:id", requireAdmin, handlers.DeleteArchProcessGroup)
-
-		protected.GET("/arch/processes/tree", handlers.GetArchProcessTree)
-		protected.POST("/arch/processes/batch-move", requireAdmin, handlers.BatchMoveArchProcesses)
-		protected.GET("/arch/processes", handlers.ListArchProcesses)
-		protected.GET("/arch/processes/:id", handlers.GetArchProcess)
-		protected.POST("/arch/processes", requireAdmin, handlers.CreateArchProcess)
-		protected.PUT("/arch/processes/:id", requireAdmin, handlers.UpdateArchProcess)
-		protected.DELETE("/arch/processes/:id", requireAdmin, handlers.DeleteArchProcess)
-
-		protected.GET("/arch/topology/graph", handlers.GzipMiddleware(), handlers.GetTopologyGraph)
-		protected.GET("/arch/topology/static", handlers.GetStaticTopology)
-		protected.GET("/arch/topology/layouts", handlers.ListTopologyLayouts)
-		protected.GET("/arch/topology/layouts/personal/:id", handlers.GetPersonalTopologyLayout)
-		protected.PUT("/arch/topology/layouts/canonical", requireAdmin, handlers.UpsertCanonicalTopologyLayout)
-		protected.DELETE("/arch/topology/layouts/canonical", requireAdmin, handlers.ResetCanonicalTopologyLayout)
-		protected.POST("/arch/topology/layouts/personal", handlers.CreatePersonalTopologyLayout)
-		protected.PUT("/arch/topology/layouts/personal/:id", handlers.UpdatePersonalTopologyLayout)
-		protected.DELETE("/arch/topology/layouts/personal/:id", handlers.DeletePersonalTopologyLayout)
-
-		// 描述集
-		protected.GET("/proto-schemas", handlers.ListProtoSchemas)
-		protected.GET("/proto-schemas/dependencies-graph", handlers.GetProtoDependenciesGraph)
-		protected.POST("/proto-schemas/batch-activate", requireAdmin, handlers.BatchActivateProtoSchemas)
-		protected.GET("/proto-schemas/:id/download", handlers.DownloadProtoSchema)
-		protected.GET("/proto-schemas/:id/summary", handlers.GetProtoSchemaSummary)
-		protected.PATCH("/proto-schemas/:id", requireAdmin, handlers.UpdateProtoSchema)
-		protected.POST("/proto-schemas/:id/activate", requireAdmin, handlers.ActivateProtoSchema)
-		protected.POST("/proto-schemas/:id/deactivate", requireAdmin, handlers.DeactivateProtoSchema)
-		protected.DELETE("/proto-schemas/:id", requireAdmin, handlers.DeleteProtoSchema)
-		protected.GET("/proto-pipeline/overview", handlers.GetProtoPipelineOverviewHandler)
-		protected.POST("/proto-pipeline/run", requireAdmin, handlers.RunProtoPipelineHandler)
-		protected.GET("/proto-pipeline/runs/:runId", handlers.GetProtoPipelineRunHandler)
-		protected.POST("/proto-pipeline/publish", requireAdmin, handlers.PublishProtoPipelineHandler)
-		protected.GET("/proto-pipeline/publish-runs/latest", handlers.GetLatestProtoPublishRunHandler)
-		protected.GET("/proto-pipeline/publish-runs/:runId", handlers.GetProtoPublishRunHandler)
-		protected.POST("/proto-pipeline/publish-runs/:runId/approve-breaking", requireAdmin, handlers.ApproveBreakingPublishRunHandler)
-		protected.POST("/proto-pipeline/publish-runs/:runId/confirm", requireAdmin, handlers.ConfirmPreviewPublishRunHandler)
-		protected.GET("/proto-pipeline/archived-external-schemas", handlers.ListArchivedExternalSchemasHandler)
-		protected.GET("/breaking-change-events", handlers.ListBreakingChangeEventsHandler)
-		protected.GET("/breaking-change-events/:id", handlers.GetBreakingChangeEventDetailHandler)
-		protected.POST("/breaking-change-events/:id/acknowledge", requireAdmin, handlers.AcknowledgeBreakingChangeEventHandler)
-		protected.POST("/breaking-change-events/batch-acknowledge", requireAdmin, handlers.BatchAcknowledgeBreakingChangeEventsHandler)
-		protected.POST("/breaking-change-events/:id/reattribute", requireAdmin, handlers.ReattributeBreakingChangeEventHandler)
-		protected.POST("/breaking-change-events/reattribute-batch", requireAdmin, handlers.BatchReattributeBreakingChangeEventsHandler)
-		protected.GET("/proto-docs/tree", handlers.GetProtoDocsTree)
-		protected.GET("/proto-docs/services/:serviceName", handlers.GetProtoServiceDocDetail)
-		protected.GET("/proto-docs/export", handlers.ExportProtoDocs)
-		protected.GET("/proto-files", handlers.ListProtoFiles)
-		protected.GET("/proto-files/tree", handlers.GetProtoFilesTreeHandler)
-		protected.GET("/proto-files/:id/content", handlers.GetProtoFileContent)
-		protected.GET("/proto-files/:id/versions", handlers.ListProtoFileVersions)
-		protected.GET("/proto-files/:id/diff", handlers.GetProtoFileDiff)
-		protected.GET("/proto-services", handlers.ListProtoServices)
-		protected.GET("/catalog/services", handlers.ListCatalogServices)
-		protected.POST("/catalog/correlate", handlers.CorrelateCatalogServicesHandler)
-		protected.POST("/catalog/services/:id/confirm-proto", handlers.ConfirmCatalogServiceProtoHandler)
-		protected.GET("/proto-operations", handlers.ListProtoOperations)
-		protected.GET("/proto-operations/:id/schema-tree", handlers.GetOperationSchemaTree)
-		protected.PUT("/proto-operations/:id/ignore-paths", requireAdmin, handlers.UpdateOperationIgnorePaths)
-
-		// Agent
-		protected.GET("/agents", handlers.ListAgents)
-		protected.GET("/agents/:id", handlers.GetAgent)
-		protected.POST("/agents", handlers.RegisterAgent)
-		protected.PUT("/agents/:id", handlers.UpdateAgent)
-		protected.DELETE("/agents/:id", handlers.DeleteAgent)
-		protected.POST("/agents/:id/handshake", handlers.HandshakeAgent)
-		protected.GET("/agents/:id/discover-processes", handlers.DiscoverAgentProcesses)
-		protected.GET("/agents/:id/csg/topology", handlers.GetAgentCSGTopology)
-
-		// 6.1 现网发现工作台、持久化快照与双模 Diff 域 (M30a, M30b, M31)
-		protected.GET("/discovery/live", handlers.GetDiscoveryLive)
-		protected.POST("/discovery/enroll", handlers.EnrollDiscoveryProcesses)
-		protected.POST("/discovery/quick-record", handlers.QuickRecordDiscovery)
-		protected.POST("/discovery/simulation-plan", handlers.BuildDiscoverySimulationPlan)
-		protected.GET("/discovery/physical", handlers.GetDiscoveryPhysical)
-		protected.GET("/discovery/snapshots", handlers.ListDiscoverySnapshots)
-		protected.POST("/discovery/snapshots", handlers.CreateDiscoverySnapshot)
-		protected.GET("/discovery/snapshots/diff", handlers.DiffDiscoverySnapshots)
-		protected.PATCH("/discovery/snapshots/:id", handlers.UpdateDiscoverySnapshot)
-		protected.DELETE("/discovery/snapshots/:id", handlers.DeleteDiscoverySnapshot)
-		protected.POST("/agents/:id/lease/force-unlock", requireAdmin, handlers.ForceUnlockAgentLease)
-		protected.PUT("/agents/:id/process-mounts", handlers.BatchUpdateProcessMounts)
-		protected.POST("/agents/:id/probes/disarm-all", handlers.DisarmAllProbes)
-		protected.POST("/agents/:id/probes/arm-all", handlers.ArmAllProbes)
-		protected.POST("/agents/:id/probes/rearm", handlers.RearmAgentProbes)
-
-		// 进程
-		protected.GET("/processes", handlers.ListProcesses)
-		protected.GET("/processes/:id", handlers.GetProcess)
-		protected.POST("/processes", handlers.CreateProcess)
-		protected.PUT("/processes/:id", handlers.UpdateProcess)
-		protected.DELETE("/processes/:id", handlers.DeleteProcess)
-		protected.GET("/processes/:id/downstreams", handlers.GetProcessDownstreams)
-		protected.POST("/processes/:id/disarm", handlers.DisarmProcessProbe)
-		protected.POST("/processes/:id/arm", handlers.ArmProcessProbe)
-
-		// 8. 协同录制与架构拓扑域 (F-05, F-11, F-16)
-		protected.GET("/recording-sessions", handlers.ListRecordingSessions)
-		protected.GET("/recording-sessions/:id", handlers.GetRecordingSession)
-		protected.POST("/recording-sessions", handlers.StartRecordingSession)
-		protected.POST("/recording-sessions/:id/stop", handlers.StopRecordingSession)
-		protected.DELETE("/recording-sessions/:id/processes/:processId", handlers.RemoveProcessFromSession)
-		protected.PATCH("/recording-sessions/:id/publish", handlers.PublishRecordingSession)
-		protected.DELETE("/recording-sessions/:id", handlers.DeleteRecordingSession)
-		protected.GET("/recording-sessions/:id/consistency-report", handlers.GetConsistencyReport)
-		protected.GET("/recording-sessions/:id/call-chains", handlers.GetRecordingSessionCallChains)
-		protected.GET("/recording-sessions/:id/call-chains/:rootRecordId/sequence", handlers.GetRecordingSessionCallChainSequence)
-
-		// 9. RPC 记录检索与解剖域 (F-03, F-11)
-		protected.GET("/rpc-records", handlers.ListRpcRecords)
-		protected.GET("/rpc-records/:id/anatomy", handlers.GetRpcRecordAnatomy)
-		protected.GET("/rpc-records/:id/replay-closure", handlers.GetRpcRecordReplayClosure)
-		protected.POST("/rpc-records/:id/redecode", handlers.RedecodeRpcRecord)
-
-		// 10. 跨 Agent 同构离线重放与双层回归 Diff 域 (F-12, F-14)
-		protected.GET("/replay-tasks", handlers.ListReplayTasks)
-		protected.GET("/replay-tasks/:id", handlers.GetReplayTask)
-		protected.POST("/replay-tasks", handlers.CreateReplayTask)
-		protected.POST("/replay-tasks/:id/cancel", handlers.CancelReplayTask)
-		protected.GET("/replay-tasks/:id/items", handlers.ListReplayItems)
-		protected.GET("/replay-tasks/:id/items/:itemId", handlers.GetReplayItemDetail)
-		protected.POST("/replay-tasks/:id/rediff", handlers.RediffReplayTask)
-
-		// 11. SSE 实时事件流 (GET /api/events)
-		protected.GET("/events", handlers.HandleEventsSSE)
-
-		// 12.1 运行态 CI 门禁台账只读追溯 (ADR-32, M49)
-		protected.GET("/ci-gate-runs", handlers.ListCIGateRuns)
-		protected.GET("/ci-gate-runs/:id", handlers.GetCIGateRunDetail)
-	}
+	handlers.RegisterAPIRoutes(r)
 }
 
 func TestSC01_HealthAuthAndPublicPrivateRBAC(t *testing.T) {
 	r, db := setupRouterAndDB(t)
+
+	prod := models.PlatformArchElement{Identifier: "SC01_PROD", NameCn: "SC01产品", NameEn: "SC01_PROD", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
 
 	admin := createTestUserInDB(t, db, "admin_user", "contract_admin")
 	adminToken := generateTestJWT(t, admin)
@@ -430,15 +207,26 @@ func TestSC01_HealthAuthAndPublicPrivateRBAC(t *testing.T) {
 
 	// 3. 普通用户越权创建受保护资源被拦截 (403)
 	t.Run("OrdinaryUserPrivilegeGuard", func(t *testing.T) {
-		// 普通用户创建子系统 -> 403
-		body, _ := json.Marshal(map[string]string{"code": "SUB_DEMO", "name": "演示子系统"})
-		req := httptest.NewRequest(http.MethodPost, "/api/arch/subsystems", bytes.NewReader(body))
+		// 普通用户修改架构扩展属性 -> 403
+		body, _ := json.Marshal(map[string]interface{}{"layer_level": 2})
+		req := httptest.NewRequest(http.MethodPut, "/api/arch/profiles/1", bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+userAToken)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
-			t.Fatalf("期望普通用户创建子系统返回 403，实际: %d", w.Code)
+			t.Fatalf("期望普通用户修改架构扩展属性返回 403，实际: %d", w.Code)
+		}
+
+		// ADR-36 M54: 已下线写接口 POST /api/arch/subsystems 返回 404
+		deadBody, _ := json.Marshal(map[string]string{"code": "SUB_DEMO", "name": "演示子系统"})
+		reqDead := httptest.NewRequest(http.MethodPost, "/api/arch/subsystems", bytes.NewReader(deadBody))
+		reqDead.Header.Set("Authorization", "Bearer "+adminToken)
+		reqDead.Header.Set("Content-Type", "application/json")
+		wDead := httptest.NewRecorder()
+		r.ServeHTTP(wDead, reqDead)
+		if wDead.Code != http.StatusNotFound {
+			t.Fatalf("期望已下线写接口 POST /api/arch/subsystems 返回 404，实际: %d", wDead.Code)
 		}
 
 		// 普通用户创建 SHARED Agent -> 403
@@ -859,108 +647,59 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 	admin := createTestUserInDB(t, db, "sc02_admin", "contract_admin")
 	adminToken := generateTestJWT(t, admin)
 
-	// 1. 创建子系统 SUB_TRADE
-	subBody, _ := json.Marshal(map[string]interface{}{
-		"code": "SUB_TRADE",
-		"name": "交易子系统",
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/arch/subsystems", bytes.NewReader(subBody))
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	req.Header.Set("Content-Type", "application/json")
+	// 1-3. 预置平台共享逻辑架构树 (product -> SUB_TRADE -> GRP_PAY(G1) -> GRP_CARD(G2) -> MOD_PAY_CORE(mod1), G1 -> MOD_RISK_CHECK(mod2))
+	prod := models.PlatformArchElement{Identifier: "SC02_PROD", NameCn: "交易产品", NameEn: "SC02_PROD", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "SUB_TRADE", NameCn: "交易子系统", NameEn: "SUB_TRADE", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
+	_ = db.Create(&sub).Error
+	g1 := models.PlatformArchElement{Identifier: "GRP_PAY", NameCn: "支付组", NameEn: "GRP_PAY", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
+	_ = db.Create(&g1).Error
+	g2 := models.PlatformArchElement{Identifier: "GRP_CARD", NameCn: "银行卡组", NameEn: "GRP_CARD", Type: models.ArchElemTypeGroup, ParentID: &g1.ID}
+	_ = db.Create(&g2).Error
+	mod1 := models.PlatformArchElement{Identifier: "MOD_PAY_CORE", NameCn: "核心支付模块", NameEn: "MOD_PAY_CORE", Type: models.ArchElemTypeModule, ParentID: &g2.ID}
+	_ = db.Create(&mod1).Error
+	mod2 := models.PlatformArchElement{Identifier: "MOD_RISK_CHECK", NameCn: "风控校验模块", NameEn: "MOD_RISK_CHECK", Type: models.ArchElemTypeModule, ParentID: &g1.ID}
+	_ = db.Create(&mod2).Error
+
+	prodHeader := fmt.Sprintf("%d", prod.ID)
+
+	// 查询只读架构树 GET /api/arch/elements/tree
+	reqElemTree := httptest.NewRequest(http.MethodGet, "/api/arch/elements/tree", nil)
+	reqElemTree.Header.Set("Authorization", "Bearer "+adminToken)
+	reqElemTree.Header.Set("X-Product-Id", prodHeader)
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("创建子系统失败: %d (body: %s)", w.Code, w.Body.String())
+	r.ServeHTTP(w, reqElemTree)
+	if w.Code != http.StatusOK {
+		t.Fatalf("查询只读架构元素树失败: %d (body: %s)", w.Code, w.Body.String())
 	}
-	var sub models.Subsystem
-	_ = json.Unmarshal(w.Body.Bytes(), &sub)
 
-	// 2. 创建功能组 G1 (根组) 与 G2 (子组)
-	g1Body, _ := json.Marshal(map[string]interface{}{
-		"subsystem_id": sub.ID,
-		"code":         "GRP_PAY",
-		"name":         "支付组",
-	})
-	req = httptest.NewRequest(http.MethodPost, "/api/arch/functional-groups", bytes.NewReader(g1Body))
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("创建功能组 G1 失败: %d", w.Code)
-	}
-	var g1 models.FunctionalGroup
-	_ = json.Unmarshal(w.Body.Bytes(), &g1)
-
-	g2Body, _ := json.Marshal(map[string]interface{}{
-		"subsystem_id": sub.ID,
-		"parent_id":    g1.ID,
-		"code":         "GRP_CARD",
-		"name":         "银行卡组",
-	})
-	req = httptest.NewRequest(http.MethodPost, "/api/arch/functional-groups", bytes.NewReader(g2Body))
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("创建功能组 G2 失败: %d", w.Code)
-	}
-	var g2 models.FunctionalGroup
-	_ = json.Unmarshal(w.Body.Bytes(), &g2)
-
-	// 查询树
+	// 查询兼容功能组树
 	reqTree := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/arch/functional-groups/tree?subsystem_id=%d", sub.ID), nil)
 	reqTree.Header.Set("Authorization", "Bearer "+adminToken)
+	reqTree.Header.Set("X-Product-Id", prodHeader)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, reqTree)
 	if w.Code != http.StatusOK {
 		t.Fatalf("查询功能组树失败: %d", w.Code)
 	}
 
-	// 3. 创建模块 MOD_PAY (在 G2 下) 与 MOD_RISK (在 G1 下)
-	m1Body, _ := json.Marshal(map[string]interface{}{
-		"group_id": g2.ID,
-		"code":     "MOD_PAY_CORE",
-		"name":     "核心支付模块",
-	})
-	req = httptest.NewRequest(http.MethodPost, "/api/arch/modules", bytes.NewReader(m1Body))
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("创建模块 M1 失败: %d", w.Code)
-	}
-	var mod1 models.Module
-	_ = json.Unmarshal(w.Body.Bytes(), &mod1)
-
-	m2Body, _ := json.Marshal(map[string]interface{}{
-		"group_id": g1.ID,
-		"code":     "MOD_RISK_CHECK",
-		"name":     "风控校验模块",
-	})
-	req = httptest.NewRequest(http.MethodPost, "/api/arch/modules", bytes.NewReader(m2Body))
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("创建模块 M2 失败: %d", w.Code)
-	}
-	var mod2 models.Module
-	_ = json.Unmarshal(w.Body.Bytes(), &mod2)
-
 	// 3.1 验证 GET /api/arch/modules 列表查询 (防 500 回归及 page_size=1000 支持)
-	req = httptest.NewRequest(http.MethodGet, "/api/arch/modules?page_size=1000", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/arch/modules?page_size=1000", nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("X-Product-Id", prodHeader)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("查询全量模块列表失败: %d (body: %s)", w.Code, w.Body.String())
 	}
+	type compatModItem struct {
+		ID      uint   `json:"id"`
+		GroupID *uint  `json:"group_id"`
+		Code    string `json:"code"`
+		Name    string `json:"name"`
+	}
 	var allModsResp struct {
-		Items    []models.Module `json:"items"`
+		Items    []compatModItem `json:"items"`
 		Total    int64           `json:"total"`
 		PageSize int             `json:"page_size"`
 	}
@@ -972,21 +711,22 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 	// 3.2 验证按 group_id 过滤模块列表
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/arch/modules?group_id=%d&page_size=100", g1.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("X-Product-Id", prodHeader)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("按 group_id 查询模块列表失败: %d (body: %s)", w.Code, w.Body.String())
 	}
 	var groupModsResp struct {
-		Items []models.Module `json:"items"`
+		Items []compatModItem `json:"items"`
 		Total int64           `json:"total"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &groupModsResp)
 	if groupModsResp.Total != 1 || len(groupModsResp.Items) != 1 || groupModsResp.Items[0].ID != mod2.ID {
 		t.Fatalf("预期 group_id=%d 下仅有 1 个模块 (mod2)，实际: total=%d, len=%d", g1.ID, groupModsResp.Total, len(groupModsResp.Items))
 	}
-	if groupModsResp.Items[0].Group == nil || groupModsResp.Items[0].Group.ID != g1.ID {
-		t.Fatalf("预期 Group 正确预加载，实际: %+v", groupModsResp.Items[0].Group)
+	if groupModsResp.Items[0].GroupID == nil || *groupModsResp.Items[0].GroupID != g1.ID {
+		t.Fatalf("预期 GroupID 正确返回，实际: %+v", groupModsResp.Items[0])
 	}
 
 	// 4. 为 MOD_RISK 声明对外供给服务 PROVIDE dophi.risk.v1.RiskService
@@ -995,11 +735,12 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/arch/modules/%d/services", mod2.ID), bytes.NewReader(svcBody))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("X-Product-Id", prodHeader)
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {
-		t.Fatalf("声明 PROVIDE 服务契约失败: %d", w.Code)
+		t.Fatalf("声明 PROVIDE 服务契约失败: %d (body: %s)", w.Code, w.Body.String())
 	}
 	var svcRisk models.ModuleService
 	_ = json.Unmarshal(w.Body.Bytes(), &svcRisk)
@@ -1007,6 +748,7 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 	// 5. 尝试在 MOD_PAY 上声明相同的 PROVIDE 服务 -> 409 Conflict (A-05 供给全局唯一)
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/arch/modules/%d/services", mod1.ID), bytes.NewReader(svcBody))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("X-Product-Id", prodHeader)
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -1020,6 +762,7 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/arch/modules/%d/dependencies", mod1.ID), bytes.NewReader(depBody))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("X-Product-Id", prodHeader)
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -1035,6 +778,7 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/arch/modules/%d/dependencies", mod1.ID), bytes.NewReader(extDepBody))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("X-Product-Id", prodHeader)
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -1045,6 +789,7 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 	// 5.3 查询 MOD_PAY 的所有下游依赖清单 (防 Process: unsupported relations for schema Module 回归)
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/arch/modules/%d/dependencies", mod1.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("X-Product-Id", prodHeader)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -1058,15 +803,29 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 		t.Fatalf("预期返回 2 条依赖，实际返回: %d", len(depsResp.Items))
 	}
 
-	// 6. 通过 Git 来源注册描述集 (ADR-29 废止手动 POST /api/proto-schemas 上传，改由测试助手工装并断言原入口 404)
+	// 6. 通过 Git 来源注册描述集 (ADR-29 废止手动 POST /api/proto-schemas 上传，改由测试助手工装并绑定至当前产品)
 	pbBytes := buildTestFDS("dophi.risk.v1", "RiskService", "VerifyRisk")
-	if _, _, _, uErr := uploadTestProtoBytes(t, db, "risk_v1.pb", "risk_v1.pb", models.ProtoCategoryBusiness, pbBytes, true, false, ""); uErr != nil {
+	decReg, regErr := handlers.GetDecoderRegistry()
+	if regErr != nil {
+		t.Fatalf("获取 DecoderRegistry 失败: %v", regErr)
+	}
+	if _, _, _, uErr := decReg.UploadSchema(decoder.UploadSchemaInput{
+		ProductID:    prod.ID,
+		Name:         "risk_v1.pb",
+		FileName:     "risk_v1.pb",
+		Category:     models.ProtoCategoryBusiness,
+		RawBytes:     pbBytes,
+		AutoActivate: true,
+		SourceType:   models.ProtoSourceGitSync,
+		OperatorID:   admin.ID,
+	}); uErr != nil {
 		t.Fatalf("上传并激活描述集失败: %v", uErr)
 	}
 
 	// 6.1 验证 GET /api/arch/proto-services/claimable 能够查到已激活且已被认领的 dophi.risk.v1.RiskService
 	reqClaim := httptest.NewRequest(http.MethodGet, "/api/arch/proto-services/claimable", nil)
 	reqClaim.Header.Set("Authorization", "Bearer "+adminToken)
+	reqClaim.Header.Set("X-Product-Id", prodHeader)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, reqClaim)
 	if w.Code != http.StatusOK {
@@ -1106,6 +865,7 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 	// 7. 查询静态拓扑
 	reqTopo := httptest.NewRequest(http.MethodGet, "/api/arch/topology/static?view=LOGICAL", nil)
 	reqTopo.Header.Set("Authorization", "Bearer "+adminToken)
+	reqTopo.Header.Set("X-Product-Id", prodHeader)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, reqTopo)
 	if w.Code != http.StatusOK {
@@ -1119,12 +879,14 @@ func TestSC03_ProcessBindingAndLeaseGuards(t *testing.T) {
 	admin := createTestUserInDB(t, db, "sc03_admin", "contract_admin")
 	adminToken := generateTestJWT(t, admin)
 
-	sub := models.Subsystem{Code: "SUB_PROC", Name: "进程测试子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_PROC", NameCn: "进程测试产品", NameEn: "PROD_PROC", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "SUB_PROC", NameCn: "进程测试子系统", NameEn: "SUB_PROC", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	_ = db.Create(&sub).Error
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_P", Name: "进程组", Level: 1, Path: fmt.Sprintf("/%d/", sub.ID)}
+	grp := models.PlatformArchElement{Identifier: "GRP_P", NameCn: "进程组", NameEn: "GRP_P", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&grp).Error
-	modA := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_A", Name: "模块A"}
-	modB := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_B", Name: "模块B"}
+	modA := models.PlatformArchElement{Identifier: "MOD_A", NameCn: "模块A", NameEn: "MOD_A", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	modB := models.PlatformArchElement{Identifier: "MOD_B", NameCn: "模块B", NameEn: "MOD_B", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	_ = db.Create(&modA).Error
 	_ = db.Create(&modB).Error
 
@@ -1142,7 +904,7 @@ func TestSC03_ProcessBindingAndLeaseGuards(t *testing.T) {
 	defer mockAgent.Close()
 
 	// 注册 SHARED Agent
-	sharedAgt := models.Agent{Name: "Shared-Agent-P", Scope: models.ScopeShared, Endpoint: mockAgent.URL, Status: models.AgentStatusOnline}
+	sharedAgt := models.Agent{ProductID: prod.ID, Name: "Shared-Agent-P", Scope: models.ScopeShared, Endpoint: mockAgent.URL, Status: models.AgentStatusOnline}
 	_ = db.Create(&sharedAgt).Error
 
 	// 1. 创建进程 Proc_1 挂载 [modA]
@@ -1151,7 +913,7 @@ func TestSC03_ProcessBindingAndLeaseGuards(t *testing.T) {
 		"name":        "Proc_1",
 		"listen_port": 8801,
 		"cmd_pattern": "./proc1",
-		"module_ids":  []uint64{modA.ID},
+		"module_ids":  []uint{modA.ID},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/processes", bytes.NewReader(p1Body))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
@@ -1164,11 +926,11 @@ func TestSC03_ProcessBindingAndLeaseGuards(t *testing.T) {
 	var proc1 models.Process
 	_ = json.Unmarshal(w.Body.Bytes(), &proc1)
 
-	// 验证 SHARED 进程同步回写 Module.ArchProcessID
-	var refModA models.Module
-	_ = db.First(&refModA, modA.ID).Error
-	if refModA.ArchProcessID == nil || *refModA.ArchProcessID != proc1.ArchProcessID {
-		t.Fatalf("模块 A 的 ArchProcessID 未同步为 Proc_1.ArchProcessID: %+v", refModA)
+	// 验证 SHARED 进程同步写入 ModuleProcessBinding
+	var bindingCnt int64
+	_ = db.Model(&models.ModuleProcessBinding{}).Where("module_element_id = ? AND arch_process_id = ?", modA.ID, proc1.ArchProcessID).Count(&bindingCnt).Error
+	if bindingCnt != 1 {
+		t.Fatalf("模块 A 未同步写入 ModuleProcessBinding (arch_process_id=%d), cnt=%d", proc1.ArchProcessID, bindingCnt)
 	}
 
 	// 2. 尝试创建同端口进程 -> 409 Conflict
@@ -1177,7 +939,7 @@ func TestSC03_ProcessBindingAndLeaseGuards(t *testing.T) {
 		"name":        "Proc_DupPort",
 		"listen_port": 8801,
 		"cmd_pattern": "./dup",
-		"module_ids":  []uint64{modB.ID},
+		"module_ids":  []uint{modB.ID},
 	})
 	req = httptest.NewRequest(http.MethodPost, "/api/processes", bytes.NewReader(pConflictPort))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
@@ -1188,21 +950,43 @@ func TestSC03_ProcessBindingAndLeaseGuards(t *testing.T) {
 		t.Fatalf("期望同端口创建进程返回 409，实际: %d", w.Code)
 	}
 
-	// 3. 尝试创建 Proc_2 再次绑定已挂载的 modA -> 409 Conflict (A-03 单域单进程)
-	pConflictMod, _ := json.Marshal(map[string]interface{}{
+	// 3. ADR-36 N:M 物理绑定：创建 Proc_2 再次绑定 modA 应成功并写入第二条 ModuleProcessBinding (201)
+	pNMMod, _ := json.Marshal(map[string]interface{}{
 		"agent_id":    sharedAgt.ID,
-		"name":        "Proc_DupMod",
+		"name":        "Proc_NMMod",
 		"listen_port": 8802,
-		"cmd_pattern": "./dup_mod",
-		"module_ids":  []uint64{modA.ID},
+		"cmd_pattern": "./nm_mod",
+		"module_ids":  []uint{modA.ID},
 	})
-	req = httptest.NewRequest(http.MethodPost, "/api/processes", bytes.NewReader(pConflictMod))
+	req = httptest.NewRequest(http.MethodPost, "/api/processes", bytes.NewReader(pNMMod))
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("期望 N:M 第二进程绑定模块返回 201，实际: %d (%s)", w.Code, w.Body.String())
+	}
+	var nmBindingCnt int64
+	_ = db.Model(&models.ModuleProcessBinding{}).Where("module_element_id = ?", modA.ID).Count(&nmBindingCnt).Error
+	if nmBindingCnt != 2 {
+		t.Fatalf("期望 modA 拥有 2 条 N:M 进程绑定，实际: %d", nmBindingCnt)
+	}
+
+	// 3b. 同 Agent 重复挂载同一 ArchProcess -> 409 Conflict
+	pDupArch, _ := json.Marshal(map[string]interface{}{
+		"agent_id":        sharedAgt.ID,
+		"arch_process_id": proc1.ArchProcessID,
+		"listen_port":     8803,
+		"cmd_pattern":     "./dup_arch",
+		"module_ids":      []uint{modB.ID},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/processes", bytes.NewReader(pDupArch))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusConflict {
-		t.Fatalf("期望重复绑定模块返回 409，实际: %d", w.Code)
+		t.Fatalf("期望同 Agent 重复挂载同一 ArchProcess 返回 409，实际: %d", w.Code)
 	}
 
 	// 4. 查询编译后的下游端点
@@ -1231,44 +1015,36 @@ func TestGetTopologyGraph_ETag304AndHardDeleteInvalidation(t *testing.T) {
 	admin := createTestUserInDB(t, db, "topo_admin", config.AdminRole)
 	adminToken := generateTestJWT(t, admin)
 
-	// 1. 构造基础架构: 1 个子系统，1 个功能组，2 个模块，1 条依赖
-	sub, err := topology.CreateSubsystem(db, topology.SubsystemInput{Code: "SUB_ETAG", Name: "ETag测试子系统"})
-	if err != nil {
+	// 1. 构造基础架构: 1 个产品，1 个子系统，1 个功能组，2 个模块，1 条依赖
+	prod := models.PlatformArchElement{Identifier: "PROD_ETAG", NameCn: "ETag产品", NameEn: "PROD_ETAG", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("创建产品失败: %v", err)
+	}
+	sub := models.PlatformArchElement{Identifier: "SUB_ETAG", NameCn: "ETag测试子系统", NameEn: "SUB_ETAG", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
+	if err := db.Create(&sub).Error; err != nil {
 		t.Fatalf("创建子系统失败: %v", err)
 	}
-	grp, err := topology.CreateFunctionalGroup(db, topology.FunctionalGroupInput{
-		SubsystemID: sub.ID,
-		Code:        "GRP_ETAG",
-		Name:        "ETag功能组",
-	})
-	if err != nil {
+	grp := models.PlatformArchElement{Identifier: "GRP_ETAG", NameCn: "ETag功能组", NameEn: "GRP_ETAG", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
+	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("创建功能组失败: %v", err)
 	}
-	m1, err := topology.CreateModule(db, topology.ModuleInput{
-		GroupID: grp.ID,
-		Code:    "MOD_SRC",
-		Name:    "源模块",
-	})
-	if err != nil {
+	m1 := models.PlatformArchElement{Identifier: "MOD_SRC", NameCn: "源模块", NameEn: "MOD_SRC", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	if err := db.Create(&m1).Error; err != nil {
 		t.Fatalf("创建 m1 失败: %v", err)
 	}
-	m2, err := topology.CreateModule(db, topology.ModuleInput{
-		GroupID: grp.ID,
-		Code:    "MOD_DST",
-		Name:    "目标模块",
-	})
-	if err != nil {
+	m2 := models.PlatformArchElement{Identifier: "MOD_DST", NameCn: "目标模块", NameEn: "MOD_DST", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
+	if err := db.Create(&m2).Error; err != nil {
 		t.Fatalf("创建 m2 失败: %v", err)
 	}
 	svc, err := topology.CreateModuleService(db, topology.ModuleServiceInput{
-		ModuleID:    m2.ID,
+		ModuleID:    uint64(m2.ID),
 		ServiceName: "etag.v1.Service",
 	})
 	if err != nil {
 		t.Fatalf("创建服务契约失败: %v", err)
 	}
 	dep, err := topology.CreateModuleDependency(db, topology.ModuleDependencyInput{
-		ConsumerModuleID: m1.ID,
+		ConsumerModuleID: uint64(m1.ID),
 		ServiceID:        &svc.ID,
 	})
 	if err != nil {
@@ -1345,11 +1121,15 @@ func TestDownloadProtoSchemaBinary_Integrity(t *testing.T) {
 	adminUser := createTestUserInDB(t, db, "admin_download", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
+	prod := models.PlatformArchElement{Identifier: "PROD_DL", NameCn: "下载产品", NameEn: "PROD_DL", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
 	rawBytes := []byte{0x0a, 0x05, 0x74, 0x65, 0x73, 0x74, 0x2e, 0x70, 0x62, 0x12, 0x34}
 	shaBytes := sha256.Sum256(rawBytes)
 	fileSHA := hex.EncodeToString(shaBytes[:])
 
 	schema := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "demo_download_schema",
 		Version:         1,
 		FileName:        "demo_download.pb",
@@ -1396,7 +1176,11 @@ func TestUpdateOperationIgnorePaths_ValidationAndAudit(t *testing.T) {
 	normalUser := createTestUserInDB(t, db, "user_ignore", "developer")
 	normalToken := generateTestJWT(t, normalUser)
 
+	prod := models.PlatformArchElement{Identifier: "PROD_IGN", NameCn: "忽略路径产品", NameEn: "PROD_IGN", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
 	schema := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "test_ignore_schema",
 		Version:         1,
 		FileName:        "test.pb",
@@ -1409,6 +1193,7 @@ func TestUpdateOperationIgnorePaths_ValidationAndAudit(t *testing.T) {
 	}
 
 	op := models.ProtoOperation{
+		ProductID:       prod.ID,
 		SchemaID:        schema.ID,
 		ProtoFile:       "order.proto",
 		ProtoPackage:    "dophi.order",
@@ -1534,7 +1319,11 @@ func TestGetOperationSchemaTree_SuccessAndNotFound(t *testing.T) {
 	fds := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{fileProto}}
 	rawBytes, _ := proto.Marshal(fds)
 
+	prod := models.PlatformArchElement{Identifier: "PROD_TREE", NameCn: "字典树产品", NameEn: "PROD_TREE", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
 	schema := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "demo_tree_schema",
 		Version:         1,
 		FileName:        "demo_tree.pb",
@@ -1548,6 +1337,7 @@ func TestGetOperationSchemaTree_SuccessAndNotFound(t *testing.T) {
 	}
 
 	op := models.ProtoOperation{
+		ProductID:          prod.ID,
 		SchemaID:           schema.ID,
 		ProtoFile:          "demo/order.proto",
 		ProtoPackage:       "demo.order",
@@ -1600,7 +1390,11 @@ func TestProtoSchemaSummary_BloodlineAndOrphanServices(t *testing.T) {
 	adminUser := createTestUserInDB(t, db, "admin_summary", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
+	prod := models.PlatformArchElement{Identifier: "PROD_SUM", NameCn: "摘要产品", NameEn: "PROD_SUM", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
 	schema := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "summary_schema",
 		Version:         1,
 		FileName:        "summary.pb",
@@ -1615,6 +1409,7 @@ func TestProtoSchemaSummary_BloodlineAndOrphanServices(t *testing.T) {
 
 	// 创建 2 个不同服务的 Operation
 	op1 := models.ProtoOperation{
+		ProductID:    prod.ID,
 		SchemaID:     schema.ID,
 		ProtoFile:    "s1.proto",
 		ProtoPackage: "demo",
@@ -1623,6 +1418,7 @@ func TestProtoSchemaSummary_BloodlineAndOrphanServices(t *testing.T) {
 		Operation:    "Method1",
 	}
 	op2 := models.ProtoOperation{
+		ProductID:    prod.ID,
 		SchemaID:     schema.ID,
 		ProtoFile:    "s2.proto",
 		ProtoPackage: "demo",
@@ -1634,13 +1430,13 @@ func TestProtoSchemaSummary_BloodlineAndOrphanServices(t *testing.T) {
 	_ = db.Create(&op2).Error
 
 	// 建立一个 Subsystem + Module + ModuleService 认领 demo.ClaimedService
-	sub := models.Subsystem{Code: "SUM_SUB", Name: "SummarySub"}
+	sub := models.PlatformArchElement{Identifier: "SUM_SUB", NameCn: "SummarySub", NameEn: "SUM_SUB", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	_ = db.Create(&sub).Error
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "SUM_GRP", Name: "SummaryGrp"}
+	grp := models.PlatformArchElement{Identifier: "SUM_GRP", NameCn: "SummaryGrp", NameEn: "SUM_GRP", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&grp).Error
-	mod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "SUM_MOD", Name: "SummaryModule"}
+	mod := models.PlatformArchElement{Identifier: "SUM_MOD", NameCn: "SummaryModule", NameEn: "SUM_MOD", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	_ = db.Create(&mod).Error
-	ms := models.ModuleService{ModuleID: models.Uint64Ptr(mod.ID), ServiceName: "demo.ClaimedService"}
+	ms := models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "demo.ClaimedService"}
 	_ = db.Create(&ms).Error
 
 	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/proto-schemas/%d/summary", schema.ID), nil)
@@ -1690,7 +1486,10 @@ func TestProtoSchemaSummary_BloodlineAndOrphanServices(t *testing.T) {
 func TestArchProcessCRUD_AutoPinPortConflict_RegexValidateAndAntiIDOR(t *testing.T) {
 	r, db := setupRouterAndDB(t)
 
-	// 1. 初始化测试用户
+	// 1. 初始化测试用户与产品域
+	prod := models.PlatformArchElement{Identifier: "PROD_ARCH_CRUD", NameCn: "进程蓝图产品", NameEn: "PROD_ARCH_CRUD", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
 	admin := createTestUserInDB(t, db, "admin_arch", "contract_admin")
 	userA := createTestUserInDB(t, db, "user_a", "operator")
 	userB := createTestUserInDB(t, db, "user_b", "operator")
@@ -1756,6 +1555,7 @@ func TestArchProcessCRUD_AutoPinPortConflict_RegexValidateAndAntiIDOR(t *testing
 
 	// 4. 用户 A 创建私有 Agent (Agent-Dev)，并挂载 P1 (继承 :9001) 与 P2 (覆盖为 :19001)
 	agentDev := models.Agent{
+		ProductID: prod.ID,
 		Name:      "agent-dev-a",
 		Endpoint:  "http://192.168.56.99:8090",
 		Scope:     models.ScopePrivate,
@@ -1869,18 +1669,18 @@ func TestArchProcessCRUD_AutoPinPortConflict_RegexValidateAndAntiIDOR(t *testing
 	}
 
 	// 8. 局部更新测试：仅提交 {"module_ids": [...]} 关联/解绑模块，以及仅编辑基础信息时不丢失已关联模块
-	sub := models.Subsystem{Code: "SUB_BIND_TEST", Name: "模块关联测试子系统", CreatedBy: admin.ID}
+	sub := models.PlatformArchElement{Identifier: "SUB_BIND_TEST", NameCn: "模块关联测试子系统", NameEn: "SUB_BIND_TEST", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	db.Create(&sub)
-	fgrp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_BIND_TEST", Name: "模块关联测试功能组", Level: 1, Path: "/1/", CreatedBy: admin.ID}
+	fgrp := models.PlatformArchElement{Identifier: "FG_BIND_TEST", NameCn: "模块关联测试功能组", NameEn: "FG_BIND_TEST", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	db.Create(&fgrp)
-	mod1 := models.Module{SubsystemID: sub.ID, GroupID: fgrp.ID, Code: "MOD_BIND_1", Name: "待关联模块1", CreatedBy: admin.ID}
-	mod2 := models.Module{SubsystemID: sub.ID, GroupID: fgrp.ID, Code: "MOD_BIND_2", Name: "待关联模块2", CreatedBy: admin.ID}
+	mod1 := models.PlatformArchElement{Identifier: "MOD_BIND_1", NameCn: "待关联模块1", NameEn: "MOD_BIND_1", Type: models.ArchElemTypeModule, ParentID: &fgrp.ID}
+	mod2 := models.PlatformArchElement{Identifier: "MOD_BIND_2", NameCn: "待关联模块2", NameEn: "MOD_BIND_2", Type: models.ArchElemTypeModule, ParentID: &fgrp.ID}
 	db.Create(&mod1)
 	db.Create(&mod2)
 
 	// 8a. 仅传 module_ids 关联至服务端进程 P1 (原端口 19001)，不应误触发端口 0 校验报错，且保持原端口与命令行特征不变
 	bindModPayload, _ := json.Marshal(map[string]interface{}{
-		"module_ids": []uint64{mod1.ID},
+		"module_ids": []uint{mod1.ID},
 	})
 	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/processes/%d", p1.ID), bytes.NewReader(bindModPayload))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
@@ -1891,12 +1691,12 @@ func TestArchProcessCRUD_AutoPinPortConflict_RegexValidateAndAntiIDOR(t *testing
 		t.Fatalf("仅传 module_ids 关联至 P1 期望返回 200，实际: %d (body: %s)", w.Code, w.Body.String())
 	}
 	var dbP1AfterBind models.ArchProcess
-	_ = db.Preload("Modules").First(&dbP1AfterBind, p1.ID)
+	_ = db.Preload("Bindings").First(&dbP1AfterBind, p1.ID)
 	if dbP1AfterBind.DefaultListenPort != 19001 || dbP1AfterBind.DefaultCmdPattern != "./bin/p1" {
 		t.Fatalf("关联模块后 P1 原有端口或命令行特征被意外篡改: %+v", dbP1AfterBind)
 	}
-	if len(dbP1AfterBind.Modules) != 1 || dbP1AfterBind.Modules[0].ID != mod1.ID {
-		t.Fatalf("期望 P1 已关联模块 mod1，实际: %+v", dbP1AfterBind.Modules)
+	if len(dbP1AfterBind.Bindings) != 1 || dbP1AfterBind.Bindings[0].ModuleElementID != mod1.ID {
+		t.Fatalf("期望 P1 已关联模块 mod1，实际: %+v", dbP1AfterBind.Bindings)
 	}
 
 	// 8b. 仅编辑 P1 基础信息（不传 module_ids），不应清空已绑定的 mod1
@@ -1918,12 +1718,12 @@ func TestArchProcessCRUD_AutoPinPortConflict_RegexValidateAndAntiIDOR(t *testing
 		t.Fatalf("编辑 P1 基础信息期望返回 200，实际: %d (body: %s)", w.Code, w.Body.String())
 	}
 	var dbP1AfterEdit models.ArchProcess
-	_ = db.Preload("Modules").First(&dbP1AfterEdit, p1.ID)
+	_ = db.Preload("Bindings").First(&dbP1AfterEdit, p1.ID)
 	if dbP1AfterEdit.Name != "进程P1-重命名" || dbP1AfterEdit.DefaultCmdPattern != "./bin/p1-v2" {
 		t.Fatalf("P1 基础信息未生效: %+v", dbP1AfterEdit)
 	}
-	if len(dbP1AfterEdit.Modules) != 1 || dbP1AfterEdit.Modules[0].ID != mod1.ID {
-		t.Fatalf("编辑 P1 基础信息后已绑定模块不应丢失，实际: %+v", dbP1AfterEdit.Modules)
+	if len(dbP1AfterEdit.Bindings) != 1 || dbP1AfterEdit.Bindings[0].ModuleElementID != mod1.ID {
+		t.Fatalf("编辑 P1 基础信息后已绑定模块不应丢失，实际: %+v", dbP1AfterEdit.Bindings)
 	}
 
 	// 8c. 创建纯客户端进程 P3 (端口 0)，并仅传 module_ids 关联 mod2，同样应成功
@@ -1946,7 +1746,7 @@ func TestArchProcessCRUD_AutoPinPortConflict_RegexValidateAndAntiIDOR(t *testing
 	_ = json.Unmarshal(w.Body.Bytes(), &p3)
 
 	bindClientModPayload, _ := json.Marshal(map[string]interface{}{
-		"module_ids": []uint64{mod2.ID},
+		"module_ids": []uint{mod2.ID},
 	})
 	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/processes/%d", p3.ID), bytes.NewReader(bindClientModPayload))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
@@ -1957,14 +1757,14 @@ func TestArchProcessCRUD_AutoPinPortConflict_RegexValidateAndAntiIDOR(t *testing
 		t.Fatalf("纯客户端进程 P3 仅传 module_ids 关联模块期望返回 200，实际: %d (body: %s)", w.Code, w.Body.String())
 	}
 	var dbP3AfterBind models.ArchProcess
-	_ = db.Preload("Modules").First(&dbP3AfterBind, p3.ID)
-	if dbP3AfterBind.DefaultCmdPattern != "re:.*client-p3.*" || len(dbP3AfterBind.Modules) != 1 {
+	_ = db.Preload("Bindings").First(&dbP3AfterBind, p3.ID)
+	if dbP3AfterBind.DefaultCmdPattern != "re:.*client-p3.*" || len(dbP3AfterBind.Bindings) != 1 {
 		t.Fatalf("纯客户端进程 P3 关联模块后状态异常: %+v", dbP3AfterBind)
 	}
 
 	// 8d. 传空数组 {"module_ids": []} 解除 P1 的模块关联
 	unbindModPayload, _ := json.Marshal(map[string]interface{}{
-		"module_ids": []uint64{},
+		"module_ids": []uint{},
 	})
 	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/processes/%d", p1.ID), bytes.NewReader(unbindModPayload))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
@@ -1975,8 +1775,8 @@ func TestArchProcessCRUD_AutoPinPortConflict_RegexValidateAndAntiIDOR(t *testing
 		t.Fatalf("解除 P1 模块关联期望返回 200，实际: %d (body: %s)", w.Code, w.Body.String())
 	}
 	var dbP1AfterUnbind models.ArchProcess
-	_ = db.Preload("Modules").First(&dbP1AfterUnbind, p1.ID)
-	if len(dbP1AfterUnbind.Modules) != 0 || dbP1AfterUnbind.DefaultListenPort != 19001 {
+	_ = db.Preload("Bindings").First(&dbP1AfterUnbind, p1.ID)
+	if len(dbP1AfterUnbind.Bindings) != 0 || dbP1AfterUnbind.DefaultListenPort != 19001 {
 		t.Fatalf("解除模块关联后 P1 状态异常: %+v", dbP1AfterUnbind)
 	}
 }
@@ -1988,17 +1788,21 @@ func TestBatchProcessMounts_OptimisticLock_AndDisarm(t *testing.T) {
 	admin := createTestUserInDB(t, db, "admin_mount", "contract_admin")
 	adminToken := generateTestJWT(t, admin)
 
-	// 1. 创建架构进程
-	pgrp := models.ArchProcessGroup{Code: "PGRP_MOUNT", Name: "挂载测试组"}
+	// 1. 创建产品与架构进程
+	prod := models.PlatformArchElement{Identifier: "PROD_MOUNT", NameCn: "挂载产品", NameEn: "PROD_MOUNT", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_MOUNT", Name: "挂载测试组"}
 	_ = db.Create(&pgrp).Error
 
-	p1 := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_P1", Name: "标准进程1", DefaultListenPort: 18001}
-	p2 := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_P2", Name: "标准进程2", DefaultListenPort: 18002}
+	p1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_P1", Name: "标准进程1", DefaultListenPort: 18001}
+	p2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ARCH_P2", Name: "标准进程2", DefaultListenPort: 18002}
 	_ = db.Create(&p1).Error
 	_ = db.Create(&p2).Error
 
 	// 2. 创建 Agent
 	agent := models.Agent{
+		ProductID:      prod.ID,
 		Name:           "Agent-Mount-Test",
 		Endpoint:       "http://127.0.0.1:28099",
 		Scope:          models.ScopeShared,
@@ -2078,6 +1882,7 @@ func TestBatchProcessMounts_OptimisticLock_AndDisarm(t *testing.T) {
 	// 6. 测试单进程卸载探针 POST /api/processes/:id/disarm
 	// 构造活跃录制会话占用该进程
 	sess := models.RecordingSession{
+		ProductID:        prod.ID,
 		SessionNo:        "REC_MOUNT_BUSY",
 		Name:             "录制会话进行中",
 		Scope:            models.ScopeShared,
@@ -2368,8 +2173,12 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	orderV1Bytes := buildTestOrderWithBaseDescriptorBytes(t, false)
 	orderV2Bytes := buildTestOrderWithBaseDescriptorBytes(t, true)
 
-	// 1. 构造 base v1 (未生效), base v2 (生效), order v1 (生效), order v2 (草稿)
+	// 1. 构造产品与 base v1 (未生效), base v2 (生效), order v1 (生效), order v2 (草稿)
+	prod := models.PlatformArchElement{Identifier: "PROD_LEDGER", NameCn: "台账产品", NameEn: "PROD_LEDGER", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
 	baseV1 := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "base",
 		Version:         1,
 		Category:        models.ProtoCategoryBaseLib,
@@ -2383,6 +2192,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		ProtoFileCount:  1,
 	}
 	baseV2 := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "base",
 		Version:         2,
 		Category:        models.ProtoCategoryBaseLib,
@@ -2396,6 +2206,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		ProtoFileCount:  1,
 	}
 	orderV1 := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "order",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -2412,6 +2223,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		OperationCount:  1,
 	}
 	orderV2 := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "order",
 		Version:         2,
 		Category:        models.ProtoCategoryBusiness,
@@ -2433,6 +2245,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	_ = db.Create(&orderV2).Error
 
 	opOrder := models.ProtoOperation{
+		ProductID:          prod.ID,
 		SchemaID:           orderV1.ID,
 		ProtoFile:          "order/order.proto",
 		ProtoPackage:       "order",
@@ -2446,6 +2259,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	_ = db.Create(&opOrder).Error
 
 	opOrder2 := models.ProtoOperation{
+		ProductID:          prod.ID,
 		SchemaID:           orderV2.ID,
 		ProtoFile:          "order/order.proto",
 		ProtoPackage:       "order",
@@ -2466,13 +2280,13 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	handlers.ResetGlobalDecoderRegistry(reg)
 
 	// 认领 order.OrderService
-	sub := models.Subsystem{Code: "SUB_LEDGER", Name: "LedgerSub"}
+	sub := models.PlatformArchElement{Identifier: "SUB_LEDGER", NameCn: "LedgerSub", NameEn: "SUB_LEDGER", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	_ = db.Create(&sub).Error
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_LEDGER", Name: "LedgerGrp"}
+	grp := models.PlatformArchElement{Identifier: "GRP_LEDGER", NameCn: "LedgerGrp", NameEn: "GRP_LEDGER", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&grp).Error
-	mod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_LEDGER", Name: "OrderModule"}
+	mod := models.PlatformArchElement{Identifier: "MOD_LEDGER", NameCn: "OrderModule", NameEn: "MOD_LEDGER", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	_ = db.Create(&mod).Error
-	ms := models.ModuleService{ModuleID: models.Uint64Ptr(mod.ID), ServiceName: "order.OrderService"}
+	ms := models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "order.OrderService"}
 	_ = db.Create(&ms).Error
 
 	// (A) 测试 GET /api/proto-schemas (默认 latest_only=true)
@@ -2644,7 +2458,11 @@ func TestListProtoServices_ServiceLevelPagination_SourceSchemaBadge_AndUnclaimed
 	adminUser := createTestUserInDB(t, db, "admin_services", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
+	prod := models.PlatformArchElement{Identifier: "PROD_SVC_LIST", NameCn: "服务目录产品", NameEn: "PROD_SVC_LIST", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
 	schema := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "svc_schema",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -2663,6 +2481,7 @@ func TestListProtoServices_ServiceLevelPagination_SourceSchemaBadge_AndUnclaimed
 	for _, sn := range svcNames {
 		for i := 1; i <= 3; i++ {
 			op := models.ProtoOperation{
+				ProductID:          prod.ID,
 				SchemaID:           schema.ID,
 				ProtoFile:          "test/service.proto",
 				ProtoPackage:       "test",
@@ -2678,14 +2497,14 @@ func TestListProtoServices_ServiceLevelPagination_SourceSchemaBadge_AndUnclaimed
 	}
 
 	// 认领其中 2 个服务 (test.SvcA 与 test.SvcB)
-	sub := models.Subsystem{Code: "SUB_SVC", Name: "SvcSub"}
+	sub := models.PlatformArchElement{Identifier: "SUB_SVC", NameCn: "SvcSub", NameEn: "SUB_SVC", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	_ = db.Create(&sub).Error
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_SVC", Name: "SvcGrp"}
+	grp := models.PlatformArchElement{Identifier: "GRP_SVC", NameCn: "SvcGrp", NameEn: "GRP_SVC", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&grp).Error
-	mod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_SVC", Name: "ServiceModule"}
+	mod := models.PlatformArchElement{Identifier: "MOD_SVC", NameCn: "ServiceModule", NameEn: "MOD_SVC", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	_ = db.Create(&mod).Error
-	_ = db.Create(&models.ModuleService{ModuleID: models.Uint64Ptr(mod.ID), ServiceName: "test.SvcA"}).Error
-	_ = db.Create(&models.ModuleService{ModuleID: models.Uint64Ptr(mod.ID), ServiceName: "test.SvcB"}).Error
+	_ = db.Create(&models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "test.SvcA"}).Error
+	_ = db.Create(&models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "test.SvcB"}).Error
 
 	// 1. 请求 GET /api/proto-services?page=1&page_size=2
 	req := httptest.NewRequest(http.MethodGet, "/api/proto-services?page=1&page_size=2", nil)
@@ -2762,8 +2581,12 @@ func TestGetAgent_ReturnsPreloadedMountedProcesses_AndAntiIDOR(t *testing.T) {
 	userB := createTestUserInDB(t, db, "user_b", "developer")
 	tokenB := generateTestJWT(t, userB)
 
-	// 1. 创建 Group, ArchProcess, 以及 2 个关联 Module
+	// 1. 创建产品、Group, ArchProcess, 以及 2 个关联 Module
+	prod := models.PlatformArchElement{Identifier: "PROD_M12", NameCn: "M12产品", NameEn: "PROD_M12", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+
 	group := &models.ArchProcessGroup{
+		ProductID: prod.ID,
 		Code:      "trade_group",
 		Name:      "交易核心分组",
 		CreatedBy: adminUser.ID,
@@ -2774,6 +2597,7 @@ func TestGetAgent_ReturnsPreloadedMountedProcesses_AndAntiIDOR(t *testing.T) {
 	}
 
 	archProc := &models.ArchProcess{
+		ProductID:         prod.ID,
 		GroupID:           group.ID,
 		Code:              "order_core",
 		Name:              "订单核心服务",
@@ -2786,37 +2610,33 @@ func TestGetAgent_ReturnsPreloadedMountedProcesses_AndAntiIDOR(t *testing.T) {
 		t.Fatalf("创建 ArchProcess 失败: %v", err)
 	}
 
-	subsys := &models.Subsystem{Name: "订单子系统", Code: "order_subsys", CreatedBy: adminUser.ID, UpdatedBy: adminUser.ID}
+	subsys := &models.PlatformArchElement{Identifier: "order_subsys", NameCn: "订单子系统", NameEn: "order_subsys", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	_ = db.Create(subsys).Error
 
-	fg := &models.FunctionalGroup{
-		SubsystemID: subsys.ID,
-		Code:        "order_fg",
-		Name:        "订单功能组",
-		CreatedBy:   adminUser.ID,
-		UpdatedBy:   adminUser.ID,
+	fg := &models.PlatformArchElement{
+		Identifier: "order_fg",
+		NameCn:     "订单功能组",
+		NameEn:     "order_fg",
+		Type:       models.ArchElemTypeGroup,
+		ParentID:   &subsys.ID,
 	}
 	if err := db.Create(fg).Error; err != nil {
 		t.Fatalf("创建 FunctionalGroup 失败: %v", err)
 	}
 
-	mod1 := &models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       fg.ID,
-		ArchProcessID: &archProc.ID,
-		Code:          "order_api",
-		Name:          "订单API模块",
-		CreatedBy:     adminUser.ID,
-		UpdatedBy:     adminUser.ID,
+	mod1 := &models.PlatformArchElement{
+		Identifier: "order_api",
+		NameCn:     "订单API模块",
+		NameEn:     "order_api",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fg.ID,
 	}
-	mod2 := &models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       fg.ID,
-		ArchProcessID: &archProc.ID,
-		Code:          "order_worker",
-		Name:          "订单后台处理模块",
-		CreatedBy:     adminUser.ID,
-		UpdatedBy:     adminUser.ID,
+	mod2 := &models.PlatformArchElement{
+		Identifier: "order_worker",
+		NameCn:     "订单后台处理模块",
+		NameEn:     "order_worker",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fg.ID,
 	}
 	if err := db.Create(mod1).Error; err != nil {
 		t.Fatalf("创建 Module1 失败: %v", err)
@@ -2824,9 +2644,12 @@ func TestGetAgent_ReturnsPreloadedMountedProcesses_AndAntiIDOR(t *testing.T) {
 	if err := db.Create(mod2).Error; err != nil {
 		t.Fatalf("创建 Module2 失败: %v", err)
 	}
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: mod1.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual, Confidence: models.BindingConfidenceHigh}).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: mod2.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual, Confidence: models.BindingConfidenceHigh}).Error
 
 	// 2. 管理员创建 SHARED Agent 并挂载该 ArchProcess (带覆盖端口 19001)
 	sharedAgent := &models.Agent{
+		ProductID:      prod.ID,
 		Name:           "shared_agent_m12",
 		Endpoint:       "http://127.0.0.1:8092",
 		Scope:          models.ScopeShared,
@@ -2862,6 +2685,7 @@ func TestGetAgent_ReturnsPreloadedMountedProcesses_AndAntiIDOR(t *testing.T) {
 
 	// 3. 用户 A 创建 PRIVATE Agent
 	privAgentA := &models.Agent{
+		ProductID: prod.ID,
 		Name:      "private_agent_user_a",
 		Endpoint:  "http://127.0.0.1:8093",
 		Scope:     models.ScopePrivate,
@@ -2904,8 +2728,8 @@ func TestGetAgent_ReturnsPreloadedMountedProcesses_AndAntiIDOR(t *testing.T) {
 	if !procItem.HasOverride {
 		t.Errorf("期望 HasOverride=true，实际为 false")
 	}
-	if procItem.ArchProcess == nil || len(procItem.ArchProcess.Modules) != 2 {
-		t.Errorf("期望 Preload ArchProcess.Modules 为 2 个，实际: %+v", procItem.ArchProcess)
+	if procItem.ArchProcess == nil || len(procItem.ArchProcess.Bindings) != 2 || len(procItem.ModuleIDs) != 2 {
+		t.Errorf("期望 Preload ArchProcess.Bindings/ModuleIDs 为 2 个，实际: proc.ModuleIDs=%v, ap=%+v", procItem.ModuleIDs, procItem.ArchProcess)
 	}
 
 	// 5. 断言 Anti-IDOR: 用户 B 访问用户 A 的 PRIVATE Agent 返回 403 Forbidden
@@ -2923,15 +2747,19 @@ func TestGetTopologyGraph_GzipNegotiation(t *testing.T) {
 	user := createTestUserInDB(t, db, "gzip_tester", "user")
 	token := generateTestJWT(t, user)
 
-	sub := models.Subsystem{Code: "SUB_GZIP", Name: "Gzip测试子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_GZIP", NameCn: "Gzip产品", NameEn: "PROD_GZIP", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("创建产品失败: %v", err)
+	}
+	sub := models.PlatformArchElement{Identifier: "SUB_GZIP", NameCn: "Gzip测试子系统", NameEn: "SUB_GZIP", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	if err := db.Create(&sub).Error; err != nil {
 		t.Fatalf("创建子系统失败: %v", err)
 	}
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_GZIP", Name: "Gzip功能组", Level: 1, Path: "/1/"}
+	grp := models.PlatformArchElement{Identifier: "GRP_GZIP", NameCn: "Gzip功能组", NameEn: "GRP_GZIP", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("创建功能组失败: %v", err)
 	}
-	mod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_GZIP", Name: "Gzip模块", OwnerID: &user.ID}
+	mod := models.PlatformArchElement{Identifier: "MOD_GZIP", NameCn: "Gzip模块", NameEn: "MOD_GZIP", Type: models.ArchElemTypeModule, ParentID: &grp.ID, OwnerID: &user.ID}
 	if err := db.Create(&mod).Error; err != nil {
 		t.Fatalf("创建模块失败: %v", err)
 	}

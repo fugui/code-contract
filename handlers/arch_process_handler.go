@@ -13,6 +13,7 @@ import (
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
 	"code-contract/internal/server/discovery"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -287,6 +288,19 @@ func DeleteArchProcessGroup(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "物理进程组已删除"})
 }
 
+func hydrateArchProcessModules(snap *topology.ProductArchSnapshot, ap *models.ArchProcess) {
+	if ap == nil || snap == nil {
+		return
+	}
+	mods := make([]models.ArchElementSummary, 0, len(ap.Bindings))
+	for _, b := range ap.Bindings {
+		if summary := snap.ModuleSummary(b.ModuleElementID); summary != nil {
+			mods = append(mods, *summary)
+		}
+	}
+	ap.Modules = mods
+}
+
 // GetArchProcessTree GET /api/arch/processes/tree
 func GetArchProcessTree(c *gin.Context) {
 	productID := GetProductID(c)
@@ -304,7 +318,7 @@ func GetArchProcessTree(c *gin.Context) {
 	}
 
 	var processes []models.ArchProcess
-	pQuery := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Preload("Modules")
+	pQuery := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Preload("Bindings")
 	if search != "" {
 		s := "%" + search + "%"
 		pQuery = pQuery.Where("code ILIKE ? OR name ILIKE ?", s, s)
@@ -320,10 +334,14 @@ func GetArchProcessTree(c *gin.Context) {
 		Count         int    `gorm:"column:count"`
 	}
 	var mountCounts []mountCountResult
-	_ = applyProductScope(models.DB.Model(&models.Process{}), productID).Select("arch_process_id, count(*) as count").Group("arch_process_id").Scan(&mountCounts).Error
+	_ = applyProcessProductScope(models.DB.Model(&models.Process{}), productID).Select("arch_process_id, count(*) as count").Group("arch_process_id").Scan(&mountCounts).Error
 	mountMap := make(map[uint64]int)
 	for _, mc := range mountCounts {
 		mountMap[mc.ArchProcessID] = mc.Count
+	}
+	archSnap, _ := topology.LoadProductArchSnapshot(models.DB, productID)
+	for i := range processes {
+		hydrateArchProcessModules(archSnap, &processes[i])
 	}
 
 	// 组织二级树
@@ -368,9 +386,21 @@ func GetArchProcessTree(c *gin.Context) {
 		})
 	}
 
-	// 统计孤立未分配至任何架构进程的模块
+	// 统计孤立未分配至任何架构进程的业务模块
 	var unassignedModuleCount int64
-	_ = applyProductScope(models.DB.Model(&models.Module{}), productID).Where("arch_process_id IS NULL").Count(&unassignedModuleCount).Error
+	if archSnap != nil {
+		for _, el := range archSnap.Elements {
+			if el.Type != models.ArchElemTypeModule {
+				continue
+			}
+			if archSnap.ModuleKind(el.ID) == models.ModuleKindContractLib {
+				continue
+			}
+			if len(archSnap.BoundArchProcessIDs(el.ID)) == 0 {
+				unassignedModuleCount++
+			}
+		}
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"tree":                    res,
@@ -387,7 +417,7 @@ func ListArchProcesses(c *gin.Context) {
 	moduleIDStr := c.Query("module_id")
 	search := strings.TrimSpace(c.Query("search"))
 
-	query := models.DB.Model(&models.ArchProcess{}).Preload("Group").Preload("Modules").
+	query := models.DB.Model(&models.ArchProcess{}).Preload("Group").Preload("Bindings").
 		Where("contract_arch_processes.product_id = ?", productID)
 	if groupIDStr != "" {
 		if gid, err := strconv.ParseUint(groupIDStr, 10, 64); err == nil {
@@ -396,8 +426,8 @@ func ListArchProcesses(c *gin.Context) {
 	}
 	if moduleIDStr != "" {
 		if mid, err := strconv.ParseUint(moduleIDStr, 10, 64); err == nil {
-			query = query.Joins("JOIN contract_modules ON contract_modules.arch_process_id = contract_arch_processes.id").
-				Where("contract_modules.id = ?", mid)
+			query = query.Joins("JOIN contract_module_process_bindings mpb ON mpb.arch_process_id = contract_arch_processes.id").
+				Where("mpb.module_element_id = ?", uint(mid))
 		}
 	}
 	if search != "" {
@@ -436,6 +466,11 @@ func ListArchProcesses(c *gin.Context) {
 		}
 		items = visible[offset:end]
 	}
+	if archSnap, sErr := topology.LoadProductArchSnapshot(models.DB, productID); sErr == nil && archSnap != nil {
+		for i := range items {
+			hydrateArchProcessModules(archSnap, &items[i])
+		}
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"items":     items,
@@ -447,11 +482,11 @@ func ListArchProcesses(c *gin.Context) {
 
 // ArchProcessDetailDTO 标准架构进程详情及挂载血缘 DTO
 type ArchProcessDetailDTO struct {
-	ArchProcess      models.ArchProcess        `json:"arch_process"`
-	Modules          []models.Module           `json:"modules"`
-	ProvidedServices []models.ModuleService    `json:"provided_services"`
-	Dependencies     []models.ModuleDependency `json:"dependencies"`
-	AgentMounts      []models.Process          `json:"agent_mounts"`
+	ArchProcess      models.ArchProcess          `json:"arch_process"`
+	Modules          []models.ArchElementSummary `json:"modules"`
+	ProvidedServices []models.ModuleService      `json:"provided_services"`
+	Dependencies     []models.ModuleDependency   `json:"dependencies"`
+	AgentMounts      []models.Process            `json:"agent_mounts"`
 }
 
 // GetArchProcess GET /api/arch/processes/:id
@@ -464,7 +499,7 @@ func GetArchProcess(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var archProc models.ArchProcess
-	if err := applyProductScope(models.DB.Preload("Group").Preload("Modules"), productID).First(&archProc, id).Error; err != nil {
+	if err := applyProductScope(models.DB.Preload("Group").Preload("Bindings"), productID).First(&archProc, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "标准架构进程不存在"})
 			return
@@ -484,22 +519,33 @@ func GetArchProcess(c *gin.Context) {
 		return
 	}
 
+	archSnap, _ := topology.LoadProductArchSnapshot(models.DB, productID)
+	hydrateArchProcessModules(archSnap, &archProc)
+
 	// 查询该进程承载的功能模块所对外提供的服务与外部依赖
-	moduleIDs := make([]uint64, 0, len(archProc.Modules))
-	for _, m := range archProc.Modules {
-		moduleIDs = append(moduleIDs, m.ID)
+	moduleElemIDs := make([]uint, 0, len(archProc.Bindings))
+	for _, b := range archProc.Bindings {
+		moduleElemIDs = append(moduleElemIDs, b.ModuleElementID)
 	}
 
 	providedServices := make([]models.ModuleService, 0)
 	dependencies := make([]models.ModuleDependency, 0)
-	if len(moduleIDs) > 0 {
-		_ = models.DB.Preload("Module").Where("module_id IN ?", moduleIDs).Find(&providedServices).Error
-		_ = models.DB.Preload("ConsumerModule").
-			Preload("Service").
-			Preload("ProviderModule").
-			Preload("ProviderModule.Subsystem").
-			Preload("ProviderModule.ArchProcess").
-			Where("consumer_module_id IN ?", moduleIDs).Find(&dependencies).Error
+	if len(moduleElemIDs) > 0 {
+		_ = models.DB.Where("module_element_id IN ?", moduleElemIDs).Find(&providedServices).Error
+		_ = models.DB.Preload("Service").Where("consumer_element_id IN ?", moduleElemIDs).Find(&dependencies).Error
+		if archSnap != nil {
+			for i := range providedServices {
+				if providedServices[i].ModuleElementID != nil {
+					providedServices[i].Module = archSnap.ModuleSummary(*providedServices[i].ModuleElementID)
+				}
+			}
+			for i := range dependencies {
+				dependencies[i].ConsumerModule = archSnap.ModuleSummary(dependencies[i].ConsumerElementID)
+				if dependencies[i].ProviderElementID != nil {
+					dependencies[i].ProviderModule = archSnap.ModuleSummary(*dependencies[i].ProviderElementID)
+				}
+			}
+		}
 	}
 
 	// 查询多环境 Agent 挂载血缘，严格经 ScopeReadGuard 过滤！
@@ -598,18 +644,16 @@ func CreateArchProcess(c *gin.Context) {
 		return
 	}
 
-	// A-03: 检查装载的 FM 功能模块是否已被其他标准进程分配（且同产品归属校验）
+	// 校验装载的平台模块属于当前产品且非 CONTRACT_LIB
 	moduleIDs := []uint64(req.ModuleIDs)
-	if len(moduleIDs) > 0 {
-		var ownedModCount int64
-		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id IN ?", moduleIDs).Count(&ownedModCount).Error; err != nil || int(ownedModCount) != len(moduleIDs) {
+	for _, mid := range moduleIDs {
+		_, prof, mErr := validateModuleElementInProduct(models.DB, productID, mid)
+		if mErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "部分功能模块不存在或不属于当前产品"})
 			return
 		}
-		var conflictMods []models.Module
-		applyModuleProductScope(models.DB, productID).Where("id IN ? AND arch_process_id IS NOT NULL", moduleIDs).Find(&conflictMods)
-		if len(conflictMods) > 0 {
-			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("功能模块 [%s] 已被分配给其他标准架构进程 (A-03)", conflictMods[0].Name)})
+		if prof != nil && prof.ModuleKind == models.ModuleKindContractLib {
+			c.JSON(http.StatusBadRequest, gin.H{"error": topology.ErrContractLibNoProcess.Error()})
 			return
 		}
 	}
@@ -638,8 +682,18 @@ func CreateArchProcess(c *gin.Context) {
 		if err := tx.Create(&archProc).Error; err != nil {
 			return err
 		}
-		if len(moduleIDs) > 0 {
-			if err := tx.Model(&models.Module{}).Where("id IN ?", moduleIDs).Update("arch_process_id", archProc.ID).Error; err != nil {
+		for _, mid := range moduleIDs {
+			b := models.ModuleProcessBinding{
+				ProductID:       productID,
+				ModuleElementID: uint(mid),
+				ArchProcessID:   archProc.ID,
+				BindingSource:   models.BindingSourceManual,
+				CreatedBy:       uc.UserID,
+			}
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
+				DoNothing: true,
+			}).Create(&b).Error; err != nil {
 				return err
 			}
 		}
@@ -650,7 +704,10 @@ func CreateArchProcess(c *gin.Context) {
 		return
 	}
 
-	_ = models.DB.Preload("Group").Preload("Modules").First(&archProc, archProc.ID)
+	_ = models.DB.Preload("Group").Preload("Bindings").First(&archProc, archProc.ID)
+	if archSnap, sErr := topology.LoadProductArchSnapshot(models.DB, productID); sErr == nil && archSnap != nil {
+		hydrateArchProcessModules(archSnap, &archProc)
+	}
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建标准架构进程 [%s]", archProc.Name), "arch_process", archProc.ID, archProc.Name, nil, archProc)
 	c.JSON(http.StatusCreated, archProc)
 }
@@ -671,7 +728,7 @@ func UpdateArchProcess(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var existing models.ArchProcess
-	if err := applyProductScope(models.DB.Preload("Group").Preload("Modules"), productID).First(&existing, id).Error; err != nil {
+	if err := applyProductScope(models.DB.Preload("Group").Preload("Bindings"), productID).First(&existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "标准架构进程不存在"})
 			return
@@ -747,23 +804,18 @@ func UpdateArchProcess(c *gin.Context) {
 	existing.DefaultCmdPattern = cmdPattern
 	existing.DefaultListenPort = newDefaultPort
 
-	// A-03 校验新模块分配是否已被其他进程占用
+	// 校验新模块分配全部属于当前产品且非 CONTRACT_LIB
 	var moduleIDs []uint64
 	if req.ModuleIDs != nil {
 		moduleIDs = []uint64(*req.ModuleIDs)
-		if len(moduleIDs) > 0 {
-			var ownedModCount int64
-			if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id IN ?", moduleIDs).Count(&ownedModCount).Error; err != nil || int(ownedModCount) != len(moduleIDs) {
+		for _, mid := range moduleIDs {
+			_, prof, mErr := validateModuleElementInProduct(models.DB, productID, mid)
+			if mErr != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": "部分功能模块不存在或不属于当前产品"})
 				return
 			}
-			var conflictMods []models.Module
-			if err := applyModuleProductScope(models.DB, productID).Where("id IN ? AND arch_process_id IS NOT NULL AND arch_process_id != ?", moduleIDs, id).Find(&conflictMods).Error; err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "校验模块占用状态失败"})
-				return
-			}
-			if len(conflictMods) > 0 {
-				c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("功能模块 [%s] 已被分配给其他标准架构进程 (A-03)", conflictMods[0].Name)})
+			if prof != nil && prof.ModuleKind == models.ModuleKindContractLib {
+				c.JSON(http.StatusBadRequest, gin.H{"error": topology.ErrContractLibNoProcess.Error()})
 				return
 			}
 		}
@@ -856,13 +908,27 @@ func UpdateArchProcess(c *gin.Context) {
 
 		// 3. 仅当请求显式携带 module_ids 时才更新模块装配关系，避免仅修改进程基本信息时误清空已绑定模块
 		if req.ModuleIDs != nil {
-			if err := tx.Model(&models.Module{}).Where("arch_process_id = ? AND id NOT IN ?", existing.ID, append(moduleIDs, 0)).
-				Update("arch_process_id", nil).Error; err != nil {
+			elemIDs := make([]uint, 0, len(moduleIDs)+1)
+			elemIDs = append(elemIDs, 0)
+			for _, mid := range moduleIDs {
+				elemIDs = append(elemIDs, uint(mid))
+			}
+			if err := tx.Where("arch_process_id = ? AND module_element_id NOT IN ?", existing.ID, elemIDs).
+				Delete(&models.ModuleProcessBinding{}).Error; err != nil {
 				return err
 			}
-			if len(moduleIDs) > 0 {
-				if err := tx.Model(&models.Module{}).Where("id IN ?", moduleIDs).
-					Update("arch_process_id", existing.ID).Error; err != nil {
+			for _, mid := range moduleIDs {
+				b := models.ModuleProcessBinding{
+					ProductID:       productID,
+					ModuleElementID: uint(mid),
+					ArchProcessID:   existing.ID,
+					BindingSource:   models.BindingSourceManual,
+					CreatedBy:       uc.UserID,
+				}
+				if err := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
+					DoNothing: true,
+				}).Create(&b).Error; err != nil {
 					return err
 				}
 			}
@@ -877,9 +943,12 @@ func UpdateArchProcess(c *gin.Context) {
 	}
 
 	var updated models.ArchProcess
-	if err := models.DB.Preload("Group").Preload("Modules").First(&updated, existing.ID).Error; err != nil {
+	if err := models.DB.Preload("Group").Preload("Bindings").First(&updated, existing.ID).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "重新加载标准架构进程失败"})
 		return
+	}
+	if archSnap, sErr := topology.LoadProductArchSnapshot(models.DB, productID); sErr == nil && archSnap != nil {
+		hydrateArchProcessModules(archSnap, &updated)
 	}
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新标准架构进程 [%s]", updated.Name), "arch_process", updated.ID, updated.Name, before, updated)
 
@@ -1061,8 +1130,8 @@ func DeleteArchProcess(c *gin.Context) {
 		return
 	}
 
-	// 级联解绑已装载模块
-	_ = models.DB.Model(&models.Module{}).Where("arch_process_id = ?", id).Update("arch_process_id", nil).Error
+	// 级联清理该进程的 N:M 模块绑定
+	_ = models.DB.Where("arch_process_id = ?", id).Delete(&models.ModuleProcessBinding{}).Error
 
 	if err := models.DB.Delete(&existing).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除标准架构进程失败: " + err.Error()})

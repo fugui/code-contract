@@ -21,13 +21,26 @@ type ExclusiveServiceInfo struct {
 
 // ContractImplInfo 多实现契约的单模块实现元信息
 type ContractImplInfo struct {
-	ServiceID           uint64  `json:"service_id"`
-	ContractID          uint64  `json:"contract_id"`
-	ModuleID            uint64  `json:"module_id"`
-	ArchProcessID       *uint64 `json:"arch_process_id"`
-	ImplKey             string  `json:"impl_key"`
-	ServiceName         string  `json:"service_name"`
-	IsCustomServiceName bool    `json:"is_custom_service_name"`
+	ServiceID           uint64   `json:"service_id"`
+	ContractID          uint64   `json:"contract_id"`
+	ModuleID            uint64   `json:"module_id"`
+	ArchProcessID       *uint64  `json:"arch_process_id"`
+	ArchProcessIDs      []uint64 `json:"arch_process_ids,omitempty"`
+	ImplKey             string   `json:"impl_key"`
+	ServiceName         string   `json:"service_name"`
+	IsCustomServiceName bool     `json:"is_custom_service_name"`
+}
+
+func (c ContractImplInfo) hasArchProcess(pid uint64) bool {
+	if pid == 0 {
+		return false
+	}
+	for _, id := range c.ArchProcessIDs {
+		if id == pid {
+			return true
+		}
+	}
+	return c.ArchProcessID != nil && *c.ArchProcessID == pid
 }
 
 // MultiImplContractInfo 多实现契约元信息
@@ -77,7 +90,7 @@ func LoadContractResolverForProduct(ctx context.Context, db *gorm.DB, productID 
 			info := MultiImplContractInfo{
 				ContractID:      c.ID,
 				ServiceName:     cKey,
-				DefinerModuleID: c.DefinerModuleID,
+				DefinerModuleID: uint64(c.DefinerElementID),
 				Implementations: make([]ContractImplInfo, 0),
 			}
 			resolver.contracts[cKey] = info
@@ -85,9 +98,22 @@ func LoadContractResolverForProduct(ctx context.Context, db *gorm.DB, productID 
 		}
 	}
 
-	// 2. 加载当前产品所有服务 (包含所挂载模块的 ArchProcessID)
+	// 2. 加载当前产品模块-进程 N:M 绑定关系与服务列表
+	var bindings []models.ModuleProcessBinding
+	bQ := db.WithContext(ctx)
+	if productID > 0 {
+		bQ = bQ.Where("product_id = ?", productID)
+	}
+	if err := bQ.Order("id ASC").Find(&bindings).Error; err != nil {
+		return nil, fmt.Errorf("load module process bindings failed: %w", err)
+	}
+	modProcIDs := make(map[uint][]uint64)
+	for _, b := range bindings {
+		modProcIDs[b.ModuleElementID] = append(modProcIDs[b.ModuleElementID], b.ArchProcessID)
+	}
+
 	var services []models.ModuleService
-	sQ := db.WithContext(ctx).Preload("Module")
+	sQ := db.WithContext(ctx)
 	if productID > 0 {
 		sQ = sQ.Where("product_id = ?", productID)
 	}
@@ -97,14 +123,17 @@ func LoadContractResolverForProduct(ctx context.Context, db *gorm.DB, productID 
 
 	exclusiveByProto := make(map[string][]ExclusiveServiceInfo)
 	for _, svc := range services {
-		if svc.ModuleID == nil || *svc.ModuleID == 0 {
+		if svc.ModuleElementID == nil || *svc.ModuleElementID == 0 {
 			continue
 		}
-		modID := *svc.ModuleID
+		modElemID := *svc.ModuleElementID
+		modID := uint64(modElemID)
 		svcName := strings.TrimSpace(svc.ServiceName)
+		procIDs := modProcIDs[modElemID]
 		var archProcID *uint64
-		if svc.Module != nil && svc.Module.ArchProcessID != nil {
-			archProcID = svc.Module.ArchProcessID
+		if len(procIDs) > 0 {
+			first := procIDs[0]
+			archProcID = &first
 		}
 
 		if svc.ContractID == nil {
@@ -128,6 +157,7 @@ func LoadContractResolverForProduct(ctx context.Context, db *gorm.DB, productID 
 				ContractID:          cID,
 				ModuleID:            modID,
 				ArchProcessID:       archProcID,
+				ArchProcessIDs:      procIDs,
 				ImplKey:             svc.ImplKey,
 				ServiceName:         svcName,
 				IsCustomServiceName: isCustom,
@@ -257,7 +287,7 @@ func (r *ContractResolver) ResolveDestinationFull(
 	// 2a. INGRESS 调用且已知接收进程 ArchProcessID
 	if direction == models.RpcDirIngress && targetArchProcID > 0 {
 		for _, impl := range sharedImpls {
-			if impl.ArchProcessID != nil && *impl.ArchProcessID == targetArchProcID {
+			if impl.hasArchProcess(targetArchProcID) {
 				mID := impl.ModuleID
 				return &mID, dstContractID
 			}
@@ -273,7 +303,7 @@ func (r *ContractResolver) ResolveDestinationFull(
 			if matchSnapshot(snap, cleanDst, dstHost, dstPort) {
 				if snap.ArchProcessID > 0 {
 					for _, impl := range sharedImpls {
-						if impl.ArchProcessID != nil && *impl.ArchProcessID == snap.ArchProcessID {
+						if impl.hasArchProcess(snap.ArchProcessID) {
 							mID := impl.ModuleID
 							return &mID, dstContractID
 						}
@@ -295,7 +325,7 @@ func (r *ContractResolver) ResolveDestinationFull(
 	if len(envProcesses) > 0 && cleanDst != "" {
 		if archPID, ok := envProcesses[cleanDst]; ok && archPID > 0 {
 			for _, impl := range sharedImpls {
-				if impl.ArchProcessID != nil && *impl.ArchProcessID == archPID {
+				if impl.hasArchProcess(archPID) {
 					mID := impl.ModuleID
 					return &mID, dstContractID
 				}
@@ -307,7 +337,7 @@ func (r *ContractResolver) ResolveDestinationFull(
 				_, epPort := parseHostAndPort(ep)
 				if epPort == dstPort && archPID > 0 {
 					for _, impl := range sharedImpls {
-						if impl.ArchProcessID != nil && *impl.ArchProcessID == archPID {
+						if impl.hasArchProcess(archPID) {
 							mID := impl.ModuleID
 							return &mID, dstContractID
 						}
@@ -322,7 +352,7 @@ func (r *ContractResolver) ResolveDestinationFull(
 		for _, archPID := range sessionPeerProc {
 			if archPID > 0 {
 				for _, impl := range sharedImpls {
-					if impl.ArchProcessID != nil && *impl.ArchProcessID == archPID {
+					if impl.hasArchProcess(archPID) {
 						mID := impl.ModuleID
 						return &mID, dstContractID
 					}

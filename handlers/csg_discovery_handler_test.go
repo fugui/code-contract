@@ -92,9 +92,13 @@ func TestCSGImportBlueprint_IdempotentAdminOnlyLayerGuardAndAudit(t *testing.T) 
 		t.Fatalf("create agent failed: %v", err)
 	}
 
-	subsys := models.Subsystem{Code: "finance", Name: "Finance", LayerLevel: 20}
-	if err := db.Create(&subsys).Error; err != nil {
-		t.Fatalf("create subsystem failed: %v", err)
+	tree, err := models.SeedTestProductTree(db, "FINANCE", &adminUser.ID)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree failed: %v", err)
+	}
+	pid := tree.Product.ID
+	if err := db.Model(&agent).Update("product_id", pid).Error; err != nil {
+		t.Fatalf("update agent product_id failed: %v", err)
 	}
 
 	// 1. Non-admin can query GET /api/agents/:id/csg/topology on SHARED agent
@@ -106,9 +110,9 @@ func TestCSGImportBlueprint_IdempotentAdminOnlyLayerGuardAndAudit(t *testing.T) 
 		t.Fatalf("GET csg topology status = %d body=%s", wGet.Code, wGet.Body.String())
 	}
 
-	// 2. M31: POST /api/agents/:id/csg/import-blueprint 路由已下线，返回 404 Not Found
+	// 2. M31/M54: POST /api/agents/:id/csg/import-blueprint 路由已下线，返回 404 Not Found
 	importBody := map[string]interface{}{
-		"subsystem_id":        subsys.ID,
+		"subsystem_id":        tree.Subsystem.ID,
 		"import_dependencies": true,
 	}
 	rawBody, _ := json.Marshal(importBody)
@@ -123,81 +127,110 @@ func TestCSGImportBlueprint_IdempotentAdminOnlyLayerGuardAndAudit(t *testing.T) 
 		}
 	}
 
-	// 3. 保留核心领域函数 topology.ImportCSGBlueprint 幂等性与跨层守卫回归验证
+	// 3. M54: 直接构造 PlatformArchElement + ArchProfile + ArchProcess + ModuleProcessBinding + ModuleService，
+	//    验证 ReconcileLiveCSGWithSSOT 对账命中 (MATCHED) 与 CreateModuleDependency 跨层守卫 (ERR_LAYER_VIOLATION)
+	layer20 := 20
+	if _, err := topology.UpsertArchProfile(db, pid, tree.Subsystem.ID, topology.UpsertArchProfileInput{
+		LayerLevel: &layer20,
+		OperatorID: adminUser.ID,
+	}); err != nil {
+		t.Fatalf("UpsertArchProfile(sub) failed: %v", err)
+	}
+
+	modBilling := tree.Module
+	modLedger := models.PlatformArchElement{
+		Identifier: "MOD_LEDGER",
+		NameCn:     "LedgerModule",
+		NameEn:     "MOD_LEDGER",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   models.UintPtr(tree.Group.ID),
+	}
+	if err := db.Create(&modLedger).Error; err != nil {
+		t.Fatalf("create modLedger failed: %v", err)
+	}
+	_, _ = models.EnsureArchProfile(db, pid, modBilling, adminUser.ID)
+	_, _ = models.EnsureArchProfile(db, pid, modLedger, adminUser.ID)
+
+	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PG_CSG_DISC", Name: "CSG发现进程组"}
+	_ = db.Create(&pgrp).Error
+	apBilling := models.ArchProcess{ProductID: pid, GroupID: pgrp.ID, Code: "billing_svr", Name: "BillingSvr", DefaultListenPort: 21001}
+	apLedger := models.ArchProcess{ProductID: pid, GroupID: pgrp.ID, Code: "ledger_svr", Name: "LedgerSvr", DefaultListenPort: 21002}
+	_ = db.Create(&apBilling).Error
+	_ = db.Create(&apLedger).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: modBilling.ID, ArchProcessID: apBilling.ID, BindingSource: models.BindingSourceManual}).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: modLedger.ID, ArchProcessID: apLedger.ID, BindingSource: models.BindingSourceManual}).Error
+
+	billingSvc, err := topology.CreateModuleService(db, topology.ModuleServiceInput{
+		ModuleID:    uint64(modBilling.ID),
+		ServiceName: "BillingService-BillingService",
+		OperatorID:  adminUser.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateModuleService billing failed: %v", err)
+	}
+	ledgerSvc, err := topology.CreateModuleService(db, topology.ModuleServiceInput{
+		ModuleID:    uint64(modLedger.ID),
+		ServiceName: "LedgerService-LedgerService",
+		OperatorID:  adminUser.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateModuleService ledger failed: %v", err)
+	}
+	if _, err := topology.CreateModuleDependency(db, topology.ModuleDependencyInput{
+		ConsumerModuleID: uint64(modBilling.ID),
+		ServiceID:        &ledgerSvc.ID,
+		OperatorID:       adminUser.ID,
+	}); err != nil {
+		t.Fatalf("CreateModuleDependency billing->ledger failed: %v", err)
+	}
+
 	topoMu.RLock()
 	liveCopy1 := liveTopo
 	topoMu.RUnlock()
-	resp1, err := topology.ImportCSGBlueprint(db, topology.CSGBlueprintImportInput{
-		AgentID:            agent.ID,
-		SubsystemID:        subsys.ID,
-		ImportDependencies: true,
-		OperatorID:         adminUser.ID,
-		Live:               &liveCopy1,
-	})
+	recResp, err := topology.ReconcileLiveCSGWithSSOT(db, agent.ID, &liveCopy1)
 	if err != nil {
-		t.Fatalf("first topology.ImportCSGBlueprint failed: %v", err)
+		t.Fatalf("ReconcileLiveCSGWithSSOT failed: %v", err)
 	}
-	if resp1.CreatedServices != 2 || resp1.CreatedDependencies != 1 {
-		t.Fatalf("unexpected import resp1: %+v", resp1)
+	if recResp.Summary.MatchedCount < 2 || recResp.Summary.UndeclaredCount != 0 {
+		t.Fatalf("expected 2 MATCHED services and 0 undeclared, got %+v", recResp.Summary)
 	}
 
-	resp2, err := topology.ImportCSGBlueprint(db, topology.CSGBlueprintImportInput{
-		AgentID:            agent.ID,
-		SubsystemID:        subsys.ID,
-		ImportDependencies: true,
-		OperatorID:         adminUser.ID,
-		Live:               &liveCopy1,
-	})
-	if err != nil {
-		t.Fatalf("repeat topology.ImportCSGBlueprint failed: %v", err)
+	// 4. Layer violation guard (ErrLayerViolation) rejects when lower-layer module tries to depend on higher-layer provider
+	lowSub := models.PlatformArchElement{
+		Identifier: "low_infra",
+		NameCn:     "LowInfra",
+		NameEn:     "low_infra",
+		Type:       models.ArchElemTypeSubsystem,
+		ParentID:   models.UintPtr(pid),
 	}
-	if resp2.CreatedServices != 0 || resp2.SkippedServices != 2 {
-		t.Fatalf("expected repeat import idempotent skip, got %+v", resp2)
-	}
-
-	// 4. Layer violation guard (ErrLayerViolation) rolls back when lower-layer module tries to depend on higher-layer provider
-	lowSub := models.Subsystem{Code: "low_infra", Name: "LowInfra", LayerLevel: 10}
 	if err := db.Create(&lowSub).Error; err != nil {
 		t.Fatalf("create lowSub failed: %v", err)
 	}
-	topoMu.Lock()
-	liveTopo.Services = []agentproto.CSGServiceInfo{
-		{
-			ServiceName: "LowInfraSvc-LowInfraSvc",
-			Addr:        "tcp://ipv4:127.0.0.1:21099",
-			Transport:   "TCP",
-			HostIP:      "127.0.0.1",
-			Port:        21099,
-			ServerPID:   4099,
-			ServerProc:  "low_infra_svr",
-			IsLocal:     true,
-		},
+	layer10 := 10
+	if _, err := topology.UpsertArchProfile(db, pid, lowSub.ID, topology.UpsertArchProfileInput{
+		LayerLevel: &layer10,
+		OperatorID: adminUser.ID,
+	}); err != nil {
+		t.Fatalf("UpsertArchProfile(lowSub) failed: %v", err)
 	}
-	liveTopo.Subscriptions = []agentproto.CSGSubscription{
-		{
-			ClientPID:   4099,
-			ClientProc:  "low_infra_svr",
-			ClientAddr:  "127.0.0.1",
-			ServiceName: "BillingService-BillingService", // L10 -> L20 violates layer guard!
-			IsLocal:     true,
-		},
+	lowMod := models.PlatformArchElement{
+		Identifier: "MOD_LOW_INFRA",
+		NameCn:     "LowInfraMod",
+		NameEn:     "MOD_LOW_INFRA",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   models.UintPtr(lowSub.ID),
 	}
-	liveCopyLow := liveTopo
-	topoMu.Unlock()
+	if err := db.Create(&lowMod).Error; err != nil {
+		t.Fatalf("create lowMod failed: %v", err)
+	}
+	_, _ = models.EnsureArchProfile(db, pid, lowMod, adminUser.ID)
 
 	var layerErr *topology.LayerViolationError
-	if _, err := topology.ImportCSGBlueprint(db, topology.CSGBlueprintImportInput{
-		AgentID:            agent.ID,
-		SubsystemID:        lowSub.ID,
-		ImportDependencies: true,
-		OperatorID:         adminUser.ID,
-		Live:               &liveCopyLow,
+	if _, err := topology.CreateModuleDependency(db, topology.ModuleDependencyInput{
+		ConsumerModuleID: uint64(lowMod.ID),
+		ServiceID:        &billingSvc.ID, // L10 -> L20 violates layer guard!
+		OperatorID:       adminUser.ID,
 	}); !errors.As(err, &layerErr) || layerErr.Code != topology.ErrCodeLayerViolation {
-		t.Fatalf("expected ErrCodeLayerViolation on L10->L20 import, got %v", err)
-	}
-	var leakedCount int64
-	db.Model(&models.ModuleService{}).Where("service_name = ?", "LowInfraSvc-LowInfraSvc").Count(&leakedCount)
-	if leakedCount != 0 {
-		t.Fatalf("expected rollback on layer guard, found %d leaked services", leakedCount)
+		t.Fatalf("expected ErrCodeLayerViolation on L10->L20 dependency, got %v", err)
 	}
 }

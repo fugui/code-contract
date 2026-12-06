@@ -383,21 +383,26 @@ service OrderService {
 	}
 
 	// 4. 搭建架构元素：MOD_ORDER (PROVIDE order.v1.OrderService) <- MOD_GATEWAY (DEPEND) + MOD_UNRELATED
-	sub := models.Subsystem{Code: "SUB_CORE", Name: "核心子系统", CreatedBy: 1}
+	prod := models.PlatformArchElement{Identifier: "PROD_CORE", NameCn: "核心产品", NameEn: "PROD_CORE", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	sub := models.PlatformArchElement{Identifier: "SUB_CORE", NameCn: "核心子系统", NameEn: "SUB_CORE", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_CORE", Name: "核心组", Path: "/GRP_CORE", CreatedBy: 1}
+	grp := models.PlatformArchElement{Identifier: "GRP_CORE", NameCn: "核心组", NameEn: "GRP_CORE", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	db.Create(&grp)
 
-	modOrder := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_ORDER", Name: "订单模块", ModuleKind: models.ModuleKindBusiness, CreatedBy: 1}
-	modGw := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_GATEWAY", Name: "网关模块", ModuleKind: models.ModuleKindBusiness, CreatedBy: 1}
-	modUnrel := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_UNRELATED", Name: "无关模块", ModuleKind: models.ModuleKindBusiness, CreatedBy: 1}
+	modOrder := models.PlatformArchElement{Identifier: "MOD_ORDER", NameCn: "订单模块", NameEn: "MOD_ORDER", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
+	modGw := models.PlatformArchElement{Identifier: "MOD_GATEWAY", NameCn: "网关模块", NameEn: "MOD_GATEWAY", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
+	modUnrel := models.PlatformArchElement{Identifier: "MOD_UNRELATED", NameCn: "无关模块", NameEn: "MOD_UNRELATED", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	db.Create(&modOrder)
 	db.Create(&modGw)
 	db.Create(&modUnrel)
+	for _, m := range []models.PlatformArchElement{modOrder, modGw, modUnrel} {
+		_, _ = models.EnsureArchProfile(db, 0, m, 1)
+	}
 
-	svcOrder := models.ModuleService{ModuleID: models.Uint64Ptr(modOrder.ID), ServiceName: "order.v1.OrderService", CreatedBy: 1}
+	svcOrder := models.ModuleService{ProductID: 0, ModuleElementID: models.UintPtr(modOrder.ID), ServiceName: "order.v1.OrderService", CreatedBy: 1}
 	db.Create(&svcOrder)
-	depGw := models.ModuleDependency{ConsumerModuleID: modGw.ID, ServiceID: &svcOrder.ID, CreatedBy: 1}
+	depGw := models.ModuleDependency{ProductID: 0, ConsumerElementID: modGw.ID, ServiceID: &svcOrder.ID, CreatedBy: 1}
 	db.Create(&depGw)
 
 	// 5. 变更 common/base.proto 字段类型 (string -> int64) 并 auto_activate -> 不阻断，直接激活并在审计表中记录 0-Service 闭包穿透受影响模块

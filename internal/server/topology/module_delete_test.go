@@ -10,28 +10,25 @@ import (
 	"code-contract/config"
 	"code-contract/models"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
-func TestDeleteModuleTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *testing.T) {
+func TestCleanupModuleContractRefsTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 	if err := models.SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 
-	sub, err := CreateSubsystem(db, SubsystemInput{Code: "DEL_SUB", Name: "删除测试子系统"})
-	if err != nil {
-		t.Fatalf("CreateSubsystem 失败: %v", err)
-	}
-	fg, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "DEL_FG", Name: "删除测试功能组"})
-	if err != nil {
-		t.Fatalf("CreateFunctionalGroup 失败: %v", err)
-	}
-	pgrp := models.ArchProcessGroup{Code: "PGRP_DEL", Name: "删除测试进程组"}
+	prod := seedTestProduct(t, db, "DEL_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "DEL_SUB", "删除测试子系统", nil, nil)
+	fg := seedTestGroup(t, db, sub.ID, "DEL_FG", "删除测试功能组", nil)
+
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_DEL", Name: "删除测试进程组"}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建 ArchProcessGroup 失败: %v", err)
 	}
-	ap1 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-del-1", Name: "ap-del-1"}
-	ap2 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-del-2", Name: "ap-del-2"}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-del-1", Name: "ap-del-1"}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-del-2", Name: "ap-del-2"}
 	if err := db.Create(&ap1).Error; err != nil {
 		t.Fatalf("创建 ap1 失败: %v", err)
 	}
@@ -39,7 +36,7 @@ func TestDeleteModuleTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *
 		t.Fatalf("创建 ap2 失败: %v", err)
 	}
 
-	agent := models.Agent{Name: "agent-del-tx", Endpoint: "192.168.56.102:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agent := models.Agent{ProductID: prod.ID, Name: "agent-del-tx", Endpoint: "192.168.56.102:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -59,39 +56,36 @@ func TestDeleteModuleTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *
 	}
 
 	// 路径 1: I6 依赖守卫 -> 返回 409 DEPENDENCY_REFERENCED
-	modProvider, err := CreateModule(db, ModuleInput{GroupID: fg.ID, Code: "MOD_PROV", Name: "被依赖模块", ArchProcessID: &ap1.ID})
-	if err != nil {
-		t.Fatalf("CreateModule modProvider 失败: %v", err)
-	}
-	modConsumer, err := CreateModule(db, ModuleInput{GroupID: fg.ID, Code: "MOD_CONS", Name: "消费模块", ArchProcessID: &ap2.ID})
-	if err != nil {
-		t.Fatalf("CreateModule modConsumer 失败: %v", err)
-	}
-	svcRef, err := CreateModuleService(db, ModuleServiceInput{ModuleID: modProvider.ID, ServiceName: "del.v1.RefService"})
+	modProvider := seedTestModule(t, db, prod.ID, fg.ID, "MOD_PROV", "被依赖模块", testModuleOpts{ArchProcessID: &ap1.ID})
+	modConsumer := seedTestModule(t, db, prod.ID, fg.ID, "MOD_CONS", "消费模块", testModuleOpts{ArchProcessID: &ap2.ID})
+	svcRef, err := CreateModuleService(db, ModuleServiceInput{ModuleID: uint64(modProvider.ID), ServiceName: "del.v1.RefService"})
 	if err != nil {
 		t.Fatalf("CreateModuleService svcRef 失败: %v", err)
 	}
-	depRef, err := CreateModuleDependency(db, ModuleDependencyInput{ConsumerModuleID: modConsumer.ID, ServiceID: &svcRef.ID})
+	depRef, err := CreateModuleDependency(db, ModuleDependencyInput{ConsumerModuleID: uint64(modConsumer.ID), ServiceID: &svcRef.ID})
 	if err != nil {
 		t.Fatalf("CreateModuleDependency 失败: %v", err)
 	}
 
-	_, err = DeleteModule(db, modProvider.ID)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		_, cErr := CleanupModuleContractRefsTx(tx, prod.ID, modProvider.ID)
+		return cErr
+	})
 	var depErr *DependencyReferencedError
 	if !errors.As(err, &depErr) {
 		t.Fatalf("I6 期望返回 *DependencyReferencedError，实际: %v", err)
 	}
-	if len(depErr.ReferencingModules) == 0 || depErr.ReferencingModules[0].ModuleID != modConsumer.ID {
+	if len(depErr.ReferencingModules) == 0 || depErr.ReferencingModules[0].ModuleID != uint64(modConsumer.ID) {
 		t.Fatalf("DependencyReferencedError 应列出消费模块 %d，实际: %+v", modConsumer.ID, depErr.ReferencingModules)
 	}
 
-	// 移除依赖引用后继续测试路径 2（I7 回退未认领 + 删纯手工服务）
+	// 移除依赖引用后继续测试路径 2（I7 回退未认领 + 删纯手工服务 + 清理进程绑定）
 	if _, err := DeleteModuleDependency(db, depRef.ID); err != nil {
 		t.Fatalf("DeleteModuleDependency 失败: %v", err)
 	}
 
 	now := time.Now().UTC()
-	// svcRef 绑定 1 条放置 -> 应原地回退为未认领 (source=MIGRATED, module_id=NULL)
+	// svcRef 绑定 1 条放置 -> 应原地回退为未认领 (source=MIGRATED, module_element_id=NULL)
 	spRef := models.ServicePlacement{
 		ModuleServiceID: svcRef.ID, ProcessID: proc1.ID, RawServiceName: "del.v1.RefService",
 		Endpoints: datatypes.JSON(`["tcp://192.168.56.102:21001"]`), ObservedTransport: models.ObservedTransportTCP,
@@ -101,18 +95,32 @@ func TestDeleteModuleTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *
 		t.Fatalf("创建 spRef 失败: %v", err)
 	}
 	// 无放置的纯手工服务 -> 应被物理删除
-	svcManualOnly, err := CreateModuleService(db, ModuleServiceInput{ModuleID: modProvider.ID, ServiceName: "del.v1.ManualOnly"})
+	svcManualOnly, err := CreateModuleService(db, ModuleServiceInput{ModuleID: uint64(modProvider.ID), ServiceName: "del.v1.ManualOnly"})
 	if err != nil {
 		t.Fatalf("CreateModuleService svcManualOnly 失败: %v", err)
 	}
 
-	if _, err := DeleteModule(db, modProvider.ID); err != nil {
-		t.Fatalf("路径 2 DeleteModule 失败: %v", err)
+	var res2 *CleanupModuleResult
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var cErr error
+		res2, cErr = CleanupModuleContractRefsTx(tx, prod.ID, modProvider.ID)
+		return cErr
+	}); err != nil {
+		t.Fatalf("路径 2 CleanupModuleContractRefsTx 失败: %v", err)
+	}
+	if res2.DeletedServices != 1 || res2.RevertedServices != 1 || res2.DeletedBindings != 1 {
+		t.Fatalf("路径 2 清理计数不符: %+v", res2)
 	}
 
-	var modCheck models.Module
-	if err := db.First(&modCheck, modProvider.ID).Error; err == nil {
-		t.Fatalf("模块 %d 应当已被删除", modProvider.ID)
+	// 平台只读表 architecture_elements 绝不可被删除
+	var elemCheck models.PlatformArchElement
+	if err := db.First(&elemCheck, modProvider.ID).Error; err != nil {
+		t.Fatalf("平台架构元素 %d 不应被删除: %v", modProvider.ID, err)
+	}
+	var bindCnt int64
+	db.Model(&models.ModuleProcessBinding{}).Where("module_element_id = ?", modProvider.ID).Count(&bindCnt)
+	if bindCnt != 0 {
+		t.Fatalf("模块 %d 进程绑定应全部清理，实际剩余 %d", modProvider.ID, bindCnt)
 	}
 	var manualCheck models.ModuleService
 	if err := db.First(&manualCheck, svcManualOnly.ID).Error; err == nil {
@@ -122,7 +130,7 @@ func TestDeleteModuleTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *
 	if err := db.First(&rolledBackSvc, svcRef.ID).Error; err != nil {
 		t.Fatalf("有放置的服务 %d 应当回退为未认领保留: %v", svcRef.ID, err)
 	}
-	if rolledBackSvc.ModuleID != nil || rolledBackSvc.Source != models.ServiceSourceMigrated || rolledBackSvc.ClaimedAt != nil || rolledBackSvc.ClaimedBy != 0 {
+	if rolledBackSvc.ModuleElementID != nil || rolledBackSvc.Source != models.ServiceSourceMigrated || rolledBackSvc.ClaimedAt != nil || rolledBackSvc.ClaimedBy != 0 {
 		t.Fatalf("服务回退字段不正确: %+v", rolledBackSvc)
 	}
 	var spCount int64
@@ -132,22 +140,17 @@ func TestDeleteModuleTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *
 	}
 
 	// 路径 3: I7 MULTI_IMPL 合并到既有同名未认领身份
-	libMod, err := CreateModule(db, ModuleInput{GroupID: fg.ID, Code: "LIB_MERGE", Name: "合并契约库", ModuleKind: models.ModuleKindContractLib})
-	if err != nil {
-		t.Fatalf("CreateModule libMod 失败: %v", err)
-	}
-	contract, err := CreateServiceContract(db, ServiceContractInput{DefinerModuleID: libMod.ID, ServiceName: "del.v1.MultiMerge"})
+	libMod := seedTestModule(t, db, prod.ID, fg.ID, "LIB_MERGE", "合并契约库", testModuleOpts{ModuleKind: models.ModuleKindContractLib})
+	contract, err := CreateServiceContract(db, ServiceContractInput{ProductID: prod.ID, DefinerModuleID: uint64(libMod.ID), ServiceName: "del.v1.MultiMerge"})
 	if err != nil {
 		t.Fatalf("CreateServiceContract 失败: %v", err)
 	}
-	modImpl, err := CreateModule(db, ModuleInput{GroupID: fg.ID, Code: "MOD_IMPL", Name: "实现模块", ArchProcessID: &ap2.ID})
-	if err != nil {
-		t.Fatalf("CreateModule modImpl 失败: %v", err)
-	}
+	modImpl := seedTestModule(t, db, prod.ID, fg.ID, "MOD_IMPL", "实现模块", testModuleOpts{ArchProcessID: &ap2.ID})
 
 	// 既有未认领身份（在 proc1 有放置 + ignore_paths=["$.ts"]）
 	existingUnclaimed := models.ModuleService{
-		ModuleID:        nil,
+		ProductID:       prod.ID,
+		ModuleElementID: nil,
 		ServiceName:     "del.v1.MultiMerge",
 		Source:          models.ServiceSourceCSGDiscovered,
 		DiffIgnorePaths: datatypes.JSON(`["$.ts"]`),
@@ -165,7 +168,7 @@ func TestDeleteModuleTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *
 
 	// modImpl 下的多实现行（在 proc2 有放置 + ignore_paths=["$.trace_id"]，且被 ProcessDependency 引用）
 	implSvc, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:        modImpl.ID,
+		ModuleID:        uint64(modImpl.ID),
 		ContractID:      &contract.ID,
 		ImplKey:         "impl_b",
 		ServiceName:     "del.v1.MultiMerge",
@@ -195,8 +198,16 @@ func TestDeleteModuleTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *
 		t.Fatalf("创建 ProcessDependency 失败: %v", err)
 	}
 
-	if _, err := DeleteModule(db, modImpl.ID); err != nil {
-		t.Fatalf("路径 3 DeleteModule 合并失败: %v", err)
+	var res3 *CleanupModuleResult
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var cErr error
+		res3, cErr = CleanupModuleContractRefsTx(tx, prod.ID, modImpl.ID)
+		return cErr
+	}); err != nil {
+		t.Fatalf("路径 3 CleanupModuleContractRefsTx 合并失败: %v", err)
+	}
+	if res3.MergedServices != 1 {
+		t.Fatalf("路径 3 期望 MergedServices=1，实际: %+v", res3)
 	}
 
 	// implSvc 应当已被合并删除，放置合并至 existingUnclaimed (共 2 条)

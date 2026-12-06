@@ -12,7 +12,6 @@ import (
 
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -693,13 +692,6 @@ func migrateLegacyGitReposToPlatformShared(db *gorm.DB) error {
 	}
 
 	if len(legacyRows) > 0 {
-		// 确保备份表存在以归档无法匹配的孤儿仓摘要
-		if !db.Migrator().HasTable(&MigBackup{}) {
-			if err := db.AutoMigrate(&MigBackup{}); err != nil {
-				return err
-			}
-		}
-
 		var plats []Repository
 		if db.Migrator().HasTable(&Repository{}) {
 			_ = db.Order("id ASC").Find(&plats).Error
@@ -753,24 +745,7 @@ func migrateLegacyGitReposToPlatformShared(db *gorm.DB) error {
 				}
 			}
 
-			// 无法匹配或已被占用：备份摘要至 contract_mig_backups 并安全清理孤儿手工仓（保全历史 ProtoSchema）
-			backupBytes, _ := json.Marshal(map[string]any{
-				"legacy_repo_id": lr.ID,
-				"name":           lr.Name,
-				"repo_url":       lr.RepoURL,
-				"default_branch": lr.DefaultBranch,
-				"source_mode":    lr.SourceMode,
-				"reason":         "unmatched_or_duplicate_legacy_standalone_repo",
-			})
-			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&MigBackup{
-				MigrationKey:  "ADR26_R4_ORPHAN_GIT_REPO",
-				Entity:        "contract_git_repos",
-				EntityID:      lr.ID,
-				Payload:       datatypes.JSON(backupBytes),
-				MigratedState: "APPLIED",
-			}).Error; err != nil {
-				return err
-			}
+			// 无法匹配或已被占用：安全清理孤儿手工仓（保全历史 ProtoSchema，ADR-36 §8.2 零迁移债务）
 			if err := db.Transaction(func(tx *gorm.DB) error {
 				if tx.Migrator().HasTable(&ProtoSchema{}) {
 					if err := tx.Exec(`UPDATE contract_proto_schemas SET git_repo_id = NULL, source_bundle_id = NULL WHERE git_repo_id = ?`, lr.ID).Error; err != nil {

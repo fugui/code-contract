@@ -21,203 +21,190 @@ func setupIsolatedTopologyDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func TestArchHierarchyCRUDAndMoveValidation(t *testing.T) {
+type testModuleOpts struct {
+	OwnerID       *uint
+	LayerLevel    *int
+	ModuleKind    string
+	ArchProcessID *uint64
+}
+
+func seedTestProduct(t *testing.T, db *gorm.DB, code string, ownerID ...*uint) models.PlatformArchElement {
+	t.Helper()
+	var oid *uint
+	if len(ownerID) > 0 {
+		oid = ownerID[0]
+	}
+	ident := strings.ToUpper(strings.TrimSpace(code))
+	prod := models.PlatformArchElement{
+		Identifier: ident,
+		NameCn:     ident + " 产品",
+		NameEn:     ident,
+		Type:       models.ArchElemTypeProduct,
+		OwnerID:    oid,
+	}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("创建测试产品 %s 失败: %v", ident, err)
+	}
+	return prod
+}
+
+func seedTestSubsystem(t *testing.T, db *gorm.DB, productID uint, code, name string, ownerID *uint, layerLevel *int) models.PlatformArchElement {
+	t.Helper()
+	ident := strings.ToUpper(strings.TrimSpace(code))
+	sub := models.PlatformArchElement{
+		Identifier: ident,
+		NameCn:     name,
+		NameEn:     ident,
+		Type:       models.ArchElemTypeSubsystem,
+		ParentID:   models.UintPtr(productID),
+		OwnerID:    ownerID,
+	}
+	if err := db.Create(&sub).Error; err != nil {
+		t.Fatalf("创建测试子系统 %s 失败: %v", ident, err)
+	}
+	if layerLevel != nil {
+		if _, err := UpsertArchProfile(db, productID, sub.ID, UpsertArchProfileInput{LayerLevel: layerLevel}); err != nil {
+			t.Fatalf("设置子系统 %s ArchProfile 失败: %v", ident, err)
+		}
+	}
+	return sub
+}
+
+func seedTestGroup(t *testing.T, db *gorm.DB, parentID uint, code, name string, ownerID *uint) models.PlatformArchElement {
+	t.Helper()
+	ident := strings.ToUpper(strings.TrimSpace(code))
+	grp := models.PlatformArchElement{
+		Identifier: ident,
+		NameCn:     name,
+		NameEn:     ident,
+		Type:       models.ArchElemTypeGroup,
+		ParentID:   models.UintPtr(parentID),
+		OwnerID:    ownerID,
+	}
+	if err := db.Create(&grp).Error; err != nil {
+		t.Fatalf("创建测试功能组 %s 失败: %v", ident, err)
+	}
+	return grp
+}
+
+func seedTestBinding(t *testing.T, db *gorm.DB, productID, modElemID uint, archProcID uint64) models.ModuleProcessBinding {
+	t.Helper()
+	b := models.ModuleProcessBinding{
+		ProductID:       productID,
+		ModuleElementID: modElemID,
+		ArchProcessID:   archProcID,
+		BindingSource:   models.BindingSourceManual,
+		Confidence:      models.BindingConfidenceHigh,
+	}
+	if err := db.Create(&b).Error; err != nil {
+		t.Fatalf("创建 ModuleProcessBinding(mod=%d, proc=%d) 失败: %v", modElemID, archProcID, err)
+	}
+	return b
+}
+
+func seedTestModule(t *testing.T, db *gorm.DB, productID, parentID uint, code, name string, opts ...testModuleOpts) models.PlatformArchElement {
+	t.Helper()
+	var opt testModuleOpts
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	ident := strings.ToUpper(strings.TrimSpace(code))
+	mod := models.PlatformArchElement{
+		Identifier: ident,
+		NameCn:     name,
+		NameEn:     ident,
+		Type:       models.ArchElemTypeModule,
+		ParentID:   models.UintPtr(parentID),
+		OwnerID:    opt.OwnerID,
+	}
+	if err := db.Create(&mod).Error; err != nil {
+		t.Fatalf("创建测试模块 %s 失败: %v", ident, err)
+	}
+	if opt.LayerLevel != nil || opt.ModuleKind != "" {
+		in := UpsertArchProfileInput{LayerLevel: opt.LayerLevel}
+		if opt.ModuleKind != "" {
+			k := opt.ModuleKind
+			in.ModuleKind = &k
+		}
+		if _, err := UpsertArchProfile(db, productID, mod.ID, in); err != nil {
+			t.Fatalf("设置模块 %s ArchProfile 失败: %v", ident, err)
+		}
+	}
+	if opt.ArchProcessID != nil {
+		seedTestBinding(t, db, productID, mod.ID, *opt.ArchProcessID)
+	}
+	return mod
+}
+
+func TestArchHierarchyReadOnlyTreeAndProfileGovernance(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	// 1. 创建子系统、3 级功能组树与功能模块
-	sub1, err := CreateSubsystem(db, SubsystemInput{
-		Code:        "trade_sys",
-		Name:        "交易核心子系统",
-		Description: "处理订单与结算",
-	})
+	prod := seedTestProduct(t, db, "TRADE_PROD")
+	sub1 := seedTestSubsystem(t, db, prod.ID, "TRADE_SYS", "交易核心子系统", nil, intPtr(2))
+	g1 := seedTestGroup(t, db, sub1.ID, "G1", "一级订单组", nil)
+	g2 := seedTestGroup(t, db, g1.ID, "G2", "二级支付组", nil)
+	g3 := seedTestGroup(t, db, g2.ID, "G3", "三级清分功能组", nil)
+	modNested := seedTestModule(t, db, prod.ID, g3.ID, "MOD_SETTLE", "清分结算模块")
+	modDirect := seedTestModule(t, db, prod.ID, sub1.ID, "MOD_DIRECT", "直挂子系统模块")
+
+	tree, err := BuildProductElementsTree(db, prod.ID, "")
 	if err != nil {
-		t.Fatalf("创建子系统 sub1 失败: %v", err)
+		t.Fatalf("BuildProductElementsTree 失败: %v", err)
 	}
-	if sub1.Code != "TRADE_SYS" {
-		t.Fatalf("期望子系统编码自动转大写 TRADE_SYS，实际为 %q", sub1.Code)
+	if tree.SubsystemCount != 1 || tree.ModuleCount != 2 || len(tree.Items) != 1 {
+		t.Fatalf("树统计异常: sub=%d mod=%d items=%d", tree.SubsystemCount, tree.ModuleCount, len(tree.Items))
+	}
+	subNode := tree.Items[0]
+	if subNode.ID != sub1.ID || subNode.EffectiveLayer != 2 || len(subNode.Children) != 2 {
+		t.Fatalf("子系统节点属性或子节点数异常: %+v", subNode)
 	}
 
-	g1, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub1.ID,
-		Code:        "G1",
-		Name:        "一级订单组",
-	})
-	if err != nil {
-		t.Fatalf("创建 G1 失败: %v", err)
-	}
-	expectedG1Path := fmt.Sprintf("/%d/", g1.ID)
-	if g1.Level != 1 || g1.Path != expectedG1Path {
-		t.Fatalf("G1 初始 level/path 错误: level=%d path=%q, 期望 level=1 path=%q", g1.Level, g1.Path, expectedG1Path)
-	}
-
-	g2, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub1.ID,
-		ParentID:    &g1.ID,
-		Code:        "G2",
-		Name:        "二级支付组",
-	})
-	if err != nil {
-		t.Fatalf("创建 G2 失败: %v", err)
-	}
-	expectedG2Path := fmt.Sprintf("/%d/%d/", g1.ID, g2.ID)
-	if g2.Level != 2 || g2.Path != expectedG2Path {
-		t.Fatalf("G2 初始 level/path 错误: level=%d path=%q, 期望 level=2 path=%q", g2.Level, g2.Path, expectedG2Path)
-	}
-
-	g3, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub1.ID,
-		ParentID:    &g2.ID,
-		Code:        "G3",
-		Name:        "三级清分功能组",
-	})
-	if err != nil {
-		t.Fatalf("创建 G3 失败: %v", err)
-	}
-	expectedG3Path := fmt.Sprintf("/%d/%d/%d/", g1.ID, g2.ID, g3.ID)
-	if g3.Level != 3 || g3.Path != expectedG3Path {
-		t.Fatalf("G3 初始 level/path 错误: level=%d path=%q, 期望 level=3 path=%q", g3.Level, g3.Path, expectedG3Path)
-	}
-
-	mod, err := CreateModule(db, ModuleInput{
-		GroupID: g3.ID,
-		Code:    "mod_settle",
-		Name:    "清分结算模块",
-	})
-	if err != nil {
-		t.Fatalf("创建模块失败: %v", err)
-	}
-	if mod.SubsystemID != sub1.ID || mod.Code != "MOD_SETTLE" {
-		t.Fatalf("模块冗余子系统或编码不匹配: subsystem_id=%d code=%q", mod.SubsystemID, mod.Code)
-	}
-
-	// 2. 将功能组 G1 移动到自身或其子孙 G3 下 -> 成环拦截
-	if err := MoveFunctionalGroup(db, g1.ID, &g1.ID); !errors.Is(err, ErrCycleMoveToSelf) {
-		t.Fatalf("移动到自身期望返回 ErrCycleMoveToSelf，实际为: %v", err)
-	}
-	if err := MoveFunctionalGroup(db, g1.ID, &g3.ID); !errors.Is(err, ErrCycleMoveToDescendant) {
-		t.Fatalf("移动 G1 到其子孙 G3 下期望返回 ErrCycleMoveToDescendant，实际为: %v", err)
-	}
-
-	// 3. 将 G1 移动到跨子系统功能组下 -> ErrCrossSubsystemMove
-	sub2, err := CreateSubsystem(db, SubsystemInput{
-		Code: "RISK_SYS",
-		Name: "风控子系统",
-	})
-	if err != nil {
-		t.Fatalf("创建 sub2 失败: %v", err)
-	}
-	otherGroup, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub2.ID,
-		Code:        "RISK_G1",
-		Name:        "风控一级组",
-	})
-	if err != nil {
-		t.Fatalf("创建跨子系统功能组失败: %v", err)
-	}
-	if err := MoveFunctionalGroup(db, g1.ID, &otherGroup.ID); !errors.Is(err, ErrCrossSubsystemMove) {
-		t.Fatalf("跨子系统移动期望返回 ErrCrossSubsystemMove，实际为: %v", err)
-	}
-
-	// 4. 构造 8 级树后尝试将含 2 级子树的功能组移至第 7 级节点下 -> ErrExceedMaxTreeDepth
-	chain := make([]*models.FunctionalGroup, 8)
-	var prevID *uint64
-	for lvl := 1; lvl <= 8; lvl++ {
-		node, createErr := CreateFunctionalGroup(db, FunctionalGroupInput{
-			SubsystemID: sub1.ID,
-			ParentID:    prevID,
-			Code:        fmt.Sprintf("DEPTH_L%d", lvl),
-			Name:        fmt.Sprintf("深度节点L%d", lvl),
-		})
-		if createErr != nil {
-			t.Fatalf("创建第 %d 级节点失败: %v", lvl, createErr)
+	// 验证嵌套模块与直挂模块均继承子系统层 L2
+	var foundNested, foundDirect bool
+	var walk func(nodes []*ArchElementTreeNode)
+	walk = func(nodes []*ArchElementTreeNode) {
+		for _, n := range nodes {
+			if n.ID == modNested.ID {
+				foundNested = true
+				if n.EffectiveLayer != 2 || n.SubsystemID != sub1.ID {
+					t.Fatalf("嵌套模块有效层或子系统归属异常: %+v", n)
+				}
+			}
+			if n.ID == modDirect.ID {
+				foundDirect = true
+				if n.EffectiveLayer != 2 || n.SubsystemID != sub1.ID {
+					t.Fatalf("直挂模块有效层或子系统归属异常: %+v", n)
+				}
+			}
+			walk(n.Children)
 		}
-		chain[lvl-1] = node
-		prevID = &node.ID
 	}
-	// 直接在第 8 级节点下新建第 9 级节点应被拦截
-	if _, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub1.ID,
-		ParentID:    &chain[7].ID,
-		Code:        "DEPTH_L9",
-		Name:        "超限节点L9",
-	}); !errors.Is(err, ErrExceedMaxTreeDepth) {
-		t.Fatalf("创建第 9 级功能组期望返回 ErrExceedMaxTreeDepth，实际为: %v", err)
-	}
-	// G2 含子节点 G3（共 2 级子树），移动到第 7 级节点 chain[6] 下将产生第 8、9 级 -> 必须拦截
-	if err := MoveFunctionalGroup(db, g2.ID, &chain[6].ID); !errors.Is(err, ErrExceedMaxTreeDepth) {
-		t.Fatalf("将 2 级子树移至第 7 级节点下期望返回 ErrExceedMaxTreeDepth，实际为: %v", err)
+	walk(tree.Items)
+	if !foundNested || !foundDirect {
+		t.Fatalf("期望在树中同时找到嵌套模块(%v)和直挂模块(%v)", foundNested, foundDirect)
 	}
 
-	// 5. 合法移动 G2 至新父节点 (chain[1], level=2)，期望 G2 变为 level=3，G3 级联更新为 level=4
-	targetParent := chain[1] // level = 2
-	_, afterG2, updatedDesc, err := MoveFunctionalGroupWithResult(db, g2.ID, &targetParent.ID, nil, 1)
+	// 验证关键字搜索保留命中节点及其祖先链路
+	filtered, err := BuildProductElementsTree(db, prod.ID, "清分")
 	if err != nil {
-		t.Fatalf("合法移动 G2 至新父节点失败: %v", err)
+		t.Fatalf("BuildProductElementsTree search 失败: %v", err)
 	}
-	if updatedDesc != 1 {
-		t.Fatalf("期望级联更新子孙数量为 1，实际为 %d", updatedDesc)
-	}
-	wantG2Path := fmt.Sprintf("%s%d/", targetParent.Path, g2.ID)
-	if afterG2.Level != 3 || afterG2.Path != wantG2Path {
-		t.Fatalf("移动后 G2 level/path 不匹配: level=%d path=%q, 期望 level=3 path=%q", afterG2.Level, afterG2.Path, wantG2Path)
-	}
-
-	var refreshedG3 models.FunctionalGroup
-	if err := db.First(&refreshedG3, g3.ID).Error; err != nil {
-		t.Fatalf("查询移动后的 G3 失败: %v", err)
-	}
-	wantG3Path := fmt.Sprintf("%s%d/", wantG2Path, g3.ID)
-	if refreshedG3.Level != 4 || refreshedG3.Path != wantG3Path {
-		t.Fatalf("移动后子孙 G3 level/path 未正确级联更新: level=%d path=%q, 期望 level=4 path=%q",
-			refreshedG3.Level, refreshedG3.Path, wantG3Path)
-	}
-
-	// 验证树查询接口结构完整
-	tree, err := GetFunctionalGroupTree(db, sub1.ID)
-	if err != nil {
-		t.Fatalf("GetFunctionalGroupTree 失败: %v", err)
-	}
-	if len(tree) != 2 {
-		t.Fatalf("期望 sub1 下有 2 棵根功能组树 (G1 与 DEPTH_L1)，实际为 %d", len(tree))
+	if len(filtered.Items) != 1 || len(filtered.Items[0].Children) != 1 {
+		t.Fatalf("关键字搜索应仅保留命中分支: %+v", filtered.Items)
 	}
 }
 
-func TestDeleteNonEmptyArchElementsConflict(t *testing.T) {
+func TestCleanupModuleContractRefsAndProcessDelete(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub, err := CreateSubsystem(db, SubsystemInput{Code: "DEL_SUB", Name: "删除守卫测试子系统"})
-	if err != nil {
-		t.Fatalf("CreateSubsystem 失败: %v", err)
-	}
-	parentGrp, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub.ID,
-		Code:        "PARENT_GRP",
-		Name:        "父功能组",
-	})
-	if err != nil {
-		t.Fatalf("CreateFunctionalGroup parent 失败: %v", err)
-	}
-	childGrp, err := CreateFunctionalGroup(db, FunctionalGroupInput{
-		SubsystemID: sub.ID,
-		ParentID:    &parentGrp.ID,
-		Code:        "CHILD_GRP",
-		Name:        "子功能组",
-	})
-	if err != nil {
-		t.Fatalf("CreateFunctionalGroup child 失败: %v", err)
-	}
-	mod, err := CreateModule(db, ModuleInput{
-		GroupID: childGrp.ID,
-		Code:    "DEL_MOD",
-		Name:    "删除守卫测试模块",
-	})
-	if err != nil {
-		t.Fatalf("CreateModule 失败: %v", err)
-	}
+	prod := seedTestProduct(t, db, "DEL_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "DEL_SUB", "删除守卫测试子系统", nil, nil)
+	parentGrp := seedTestGroup(t, db, sub.ID, "PARENT_GRP", "父功能组", nil)
+	childGrp := seedTestGroup(t, db, parentGrp.ID, "CHILD_GRP", "子功能组", nil)
+	mod := seedTestModule(t, db, prod.ID, childGrp.ID, "DEL_MOD", "删除守卫测试模块")
 
-	// 模块声明供给服务 + 挂载进程
 	svc, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    mod.ID,
+		ModuleID:    uint64(mod.ID),
 		ServiceName: "dophi.del.v1.DelService",
 	})
 	if err != nil {
@@ -225,10 +212,11 @@ func TestDeleteNonEmptyArchElementsConflict(t *testing.T) {
 	}
 
 	agent := models.Agent{
-		Name:     "del-test-agent",
-		Endpoint: "192.168.56.101:9091",
-		Scope:    models.ScopeShared,
-		Status:   models.AgentStatusOnline,
+		ProductID: prod.ID,
+		Name:      "del-test-agent",
+		Endpoint:  "192.168.56.101:9091",
+		Scope:     models.ScopeShared,
+		Status:    models.AgentStatusOnline,
 	}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("创建测试 Agent 失败: %v", err)
@@ -238,71 +226,47 @@ func TestDeleteNonEmptyArchElementsConflict(t *testing.T) {
 		Name:       "del-proc",
 		ListenPort: 19001,
 		CmdPattern: "del-proc-bin",
-		ModuleIDs:  []uint64{mod.ID},
+		ModuleIDs:  []uint64{uint64(mod.ID)},
 	})
 	if err != nil {
 		t.Fatalf("CreateProcess 失败: %v", err)
 	}
 
-	// 1. 删除非空子系统 -> 409
-	if _, err := DeleteSubsystem(db, sub.ID); !errors.Is(err, ErrSubsystemNotEmpty) {
-		t.Fatalf("删除含功能组的子系统期望 ErrSubsystemNotEmpty，实际为: %v", err)
+	// 清理模块在 code-contract 侧的契约关联（删除无放置纯手工服务 + N:M 进程绑定，不修改 architecture_elements）
+	var cleanRes *CleanupModuleResult
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var cErr error
+		cleanRes, cErr = CleanupModuleContractRefsTx(tx, prod.ID, mod.ID)
+		return cErr
+	}); err != nil {
+		t.Fatalf("CleanupModuleContractRefsTx 失败: %v", err)
 	}
-	// 2. 删除含子功能组的父组 -> 409
-	if _, err := DeleteFunctionalGroup(db, parentGrp.ID); !errors.Is(err, ErrGroupNotEmpty) {
-		t.Fatalf("删除含子组的功能组期望 ErrGroupNotEmpty，实际为: %v", err)
+	if cleanRes.DeletedServices != 1 || cleanRes.DeletedBindings != 1 {
+		t.Fatalf("清理汇总异常: %+v", cleanRes)
 	}
-	// 3. 删除含模块的子组 -> 409
-	if _, err := DeleteFunctionalGroup(db, childGrp.ID); !errors.Is(err, ErrGroupNotEmpty) {
-		t.Fatalf("删除含模块的功能组期望 ErrGroupNotEmpty，实际为: %v", err)
-	}
-	// 4. 删除模块走 DeleteModuleTx（解耦物理进程，若无下游引用则自动清理无放置手工服务；若有服务被消费则 409）
-	if _, err := DeleteModule(db, mod.ID); err != nil {
-		t.Fatalf("ADR-24 解耦后删除无依赖引用的模块应成功，实际报错: %v", err)
+	var svcCheck models.ModuleService
+	if err := db.First(&svcCheck, svc.ID).Error; err == nil {
+		t.Fatalf("无放置手工服务应已被删除")
 	}
 	if _, err := DeleteProcess(db, proc.ID); err != nil {
 		t.Fatalf("DeleteProcess 失败: %v", err)
-	}
-	_ = svc // svc 随无放置手工服务清理
-	if _, err := DeleteFunctionalGroup(db, childGrp.ID); err != nil {
-		t.Fatalf("清空模块后删除子功能组应成功，实际报错: %v", err)
-	}
-	if _, err := DeleteFunctionalGroup(db, parentGrp.ID); err != nil {
-		t.Fatalf("清空子组后删除父功能组应成功，实际报错: %v", err)
-	}
-	if _, err := DeleteSubsystem(db, sub.ID); err != nil {
-		t.Fatalf("清空全部子项后删除子系统应成功，实际报错: %v", err)
 	}
 }
 
 func TestModuleServiceProvideGlobalUnique(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub, err := CreateSubsystem(db, SubsystemInput{Code: "ORDER_SYS", Name: "订单子系统"})
-	if err != nil {
-		t.Fatalf("CreateSubsystem 失败: %v", err)
-	}
-	grp, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "ORD_GRP", Name: "订单组"})
-	if err != nil {
-		t.Fatalf("CreateFunctionalGroup 失败: %v", err)
-	}
+	prod := seedTestProduct(t, db, "ORDER_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "ORDER_SYS", "订单子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "ORD_GRP", "订单组", nil)
 
-	modA, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_A", Name: "订单交易模块A"})
-	if err != nil {
-		t.Fatalf("CreateModule A 失败: %v", err)
-	}
-	modB, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_B", Name: "网关聚合模块B"})
-	if err != nil {
-		t.Fatalf("CreateModule B 失败: %v", err)
-	}
-	modC, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_C", Name: "结算对账模块C"})
-	if err != nil {
-		t.Fatalf("CreateModule C 失败: %v", err)
-	}
+	modA := seedTestModule(t, db, prod.ID, grp.ID, "MOD_A", "订单交易模块A")
+	modB := seedTestModule(t, db, prod.ID, grp.ID, "MOD_B", "网关聚合模块B")
+	modC := seedTestModule(t, db, prod.ID, grp.ID, "MOD_C", "结算对账模块C")
 
 	// 校验非法服务名（含空格或非法特殊字符）拦截为 400 ErrInvalidServiceNameFormat
 	if _, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modA.ID,
+		ModuleID:    uint64(modA.ID),
 		ServiceName: "invalid service with spaces!",
 	}); !errors.Is(err, ErrInvalidServiceNameFormat) {
 		t.Fatalf("非法字符的服务名期望返回 ErrInvalidServiceNameFormat，实际为: %v", err)
@@ -310,7 +274,7 @@ func TestModuleServiceProvideGlobalUnique(t *testing.T) {
 
 	// 1. 模块 A 声明 PROVIDE dophi.order.v1.TradeService
 	svcA, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modA.ID,
+		ModuleID:    uint64(modA.ID),
 		ServiceName: "dophi.order.v1.TradeService",
 	})
 	if err != nil {
@@ -319,13 +283,13 @@ func TestModuleServiceProvideGlobalUnique(t *testing.T) {
 
 	// 2. 模块 B 与模块 C 声明依赖模块 A 的服务 -> 均成功
 	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: modB.ID,
+		ConsumerModuleID: uint64(modB.ID),
 		ServiceID:        &svcA.ID,
 	}); err != nil {
 		t.Fatalf("模块 B 声明依赖模块 A 失败: %v", err)
 	}
 	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: modC.ID,
+		ConsumerModuleID: uint64(modC.ID),
 		ServiceID:        &svcA.ID,
 	}); err != nil {
 		t.Fatalf("模块 C 声明依赖模块 A 失败: %v", err)
@@ -333,7 +297,7 @@ func TestModuleServiceProvideGlobalUnique(t *testing.T) {
 
 	// 3. 模块 B 尝试声明相同 PROVIDE -> 409 Conflict 并指出已被模块 A 占用
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    modB.ID,
+		ModuleID:    uint64(modB.ID),
 		ServiceName: "dophi.order.v1.TradeService",
 	})
 	if !errors.Is(err, ErrDuplicateModuleService) {
@@ -343,7 +307,7 @@ func TestModuleServiceProvideGlobalUnique(t *testing.T) {
 	if !errors.As(err, &conflictErr) {
 		t.Fatalf("期望错误类型为 *ProvideConflictError，实际为: %T (%v)", err, err)
 	}
-	if conflictErr.HolderModuleID != modA.ID || conflictErr.HolderModuleCode != "MOD_A" || !strings.Contains(conflictErr.Error(), "MOD_A") {
+	if conflictErr.HolderModuleID != uint64(modA.ID) || conflictErr.HolderModuleCode != "MOD_A" || !strings.Contains(conflictErr.Error(), "MOD_A") {
 		t.Fatalf("冲突详情未准确指出占用方模块 A: %+v", conflictErr)
 	}
 }
@@ -351,25 +315,14 @@ func TestModuleServiceProvideGlobalUnique(t *testing.T) {
 func TestModuleDependenciesAndExternalSystem(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	sub, err := CreateSubsystem(db, SubsystemInput{Code: "EXT_SYS", Name: "外部测试子系统"})
-	if err != nil {
-		t.Fatalf("CreateSubsystem 失败: %v", err)
-	}
-	grp, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "EXT_GRP", Name: "功能组"})
-	if err != nil {
-		t.Fatalf("CreateFunctionalGroup 失败: %v", err)
-	}
-	mod1, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_1", Name: "模块1"})
-	if err != nil {
-		t.Fatalf("CreateModule 1 失败: %v", err)
-	}
-	mod2, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_2", Name: "模块2"})
-	if err != nil {
-		t.Fatalf("CreateModule 2 失败: %v", err)
-	}
+	prod := seedTestProduct(t, db, "EXT_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "EXT_SYS", "外部测试子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "EXT_GRP", "功能组", nil)
+	mod1 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_1", "模块1")
+	mod2 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_2", "模块2")
 
 	svc1, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    mod1.ID,
+		ModuleID:    uint64(mod1.ID),
 		ServiceName: "dophi.pay.v1.PayService",
 	})
 	if err != nil {
@@ -378,7 +331,7 @@ func TestModuleDependenciesAndExternalSystem(t *testing.T) {
 
 	// 1. 自依赖校验拦截 (模块不能依赖自身)
 	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: mod1.ID,
+		ConsumerModuleID: uint64(mod1.ID),
 		ServiceID:        &svc1.ID,
 	}); !errors.Is(err, ErrSelfDependency) {
 		t.Fatalf("自循环依赖期望返回 ErrSelfDependency，实际为: %v", err)
@@ -386,7 +339,7 @@ func TestModuleDependenciesAndExternalSystem(t *testing.T) {
 
 	// 2. 正常内部依赖
 	dep, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: mod2.ID,
+		ConsumerModuleID: uint64(mod2.ID),
 		ServiceID:        &svc1.ID,
 		Description:      "调用结算服务",
 	})
@@ -394,8 +347,8 @@ func TestModuleDependenciesAndExternalSystem(t *testing.T) {
 		t.Fatalf("内部依赖创建失败: %v", err)
 	}
 
-	// 2.1 查询下游依赖清单验证 (包括 ProviderModule, ArchProcess 与 Subsystem 预加载，防 Process 关联报错回归)
-	deps, err := ListModuleDependencies(db, mod2.ID)
+	// 2.1 查询下游依赖清单验证 (ProviderModule 摘要携带 SubsystemID/SubsystemName)
+	deps, err := ListModuleDependencies(db, uint64(mod2.ID))
 	if err != nil {
 		t.Fatalf("ListModuleDependencies 失败: %v", err)
 	}
@@ -403,14 +356,14 @@ func TestModuleDependenciesAndExternalSystem(t *testing.T) {
 		t.Fatalf("预期 1 条依赖，实际: %d", len(deps))
 	}
 	if deps[0].ProviderModule == nil || deps[0].ProviderModule.ID != mod1.ID {
-		t.Fatalf("预期 ProviderModule 正确预加载，实际: %+v", deps[0].ProviderModule)
+		t.Fatalf("预期 ProviderModule 正确填充，实际: %+v", deps[0].ProviderModule)
 	}
-	if deps[0].ProviderModule.Subsystem == nil || deps[0].ProviderModule.Subsystem.ID != sub.ID {
-		t.Fatalf("预期 ProviderModule.Subsystem 正确预加载，实际: %+v", deps[0].ProviderModule.Subsystem)
+	if deps[0].ProviderModule.SubsystemID != sub.ID {
+		t.Fatalf("预期 ProviderModule.SubsystemID=%d，实际: %+v", sub.ID, deps[0].ProviderModule)
 	}
 
-	// 2.2 验证供给方查询时下游依赖详情丰富性 (DownstreamModules 与 DownstreamConsumers 包含子系统名称)
-	svcs, err := ListModuleServices(db, mod1.ID)
+	// 2.2 验证供给方查询时下游依赖详情丰富性
+	svcs, err := ListModuleServices(db, uint64(mod1.ID))
 	if err != nil {
 		t.Fatalf("ListModuleServices 失败: %v", err)
 	}
@@ -420,13 +373,13 @@ func TestModuleDependenciesAndExternalSystem(t *testing.T) {
 	if len(svcs[0].DownstreamModules) != 1 || len(svcs[0].DownstreamConsumers) != 1 {
 		t.Fatalf("预期 downstream_modules 和 downstream_consumers 长度为 1，实际: %+v", svcs[0])
 	}
-	if svcs[0].DownstreamConsumers[0].ModuleID != mod2.ID || svcs[0].DownstreamConsumers[0].ModuleName != mod2.Name {
+	if svcs[0].DownstreamConsumers[0].ModuleID != uint64(mod2.ID) || svcs[0].DownstreamConsumers[0].ModuleName != mod2.DisplayName() {
 		t.Fatalf("预期下游消费者包含 mod2，实际: %+v", svcs[0].DownstreamConsumers[0])
 	}
 
 	// 3. 重复依赖拦截
 	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: mod2.ID,
+		ConsumerModuleID: uint64(mod2.ID),
 		ServiceID:        &svc1.ID,
 	}); !errors.Is(err, ErrDuplicateDependency) {
 		t.Fatalf("重复依赖期望返回 ErrDuplicateDependency，实际为: %v", err)
@@ -447,7 +400,7 @@ func TestModuleDependenciesAndExternalSystem(t *testing.T) {
 
 	// 6. 外部第三方系统依赖支持
 	extDep, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: mod1.ID,
+		ConsumerModuleID: uint64(mod1.ID),
 		IsExternal:       true,
 		ExternalSystem:   "WeChatPay",
 		ExternalService:  "UnifiedOrderService",
@@ -464,7 +417,6 @@ func TestModuleDependenciesAndExternalSystem(t *testing.T) {
 func TestProcessModuleBindingPublicVsPrivate(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
-	// 创建普通测试用户
 	alice := models.User{
 		Username: "alice",
 		Email:    "alice@example.com",
@@ -476,26 +428,15 @@ func TestProcessModuleBindingPublicVsPrivate(t *testing.T) {
 		t.Fatalf("创建用户 Alice 失败: %v", err)
 	}
 
-	sub, err := CreateSubsystem(db, SubsystemInput{Code: "PAY_SYS", Name: "支付子系统"})
-	if err != nil {
-		t.Fatalf("CreateSubsystem 失败: %v", err)
-	}
-	grp, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "PAY_GRP", Name: "支付组"})
-	if err != nil {
-		t.Fatalf("CreateFunctionalGroup 失败: %v", err)
-	}
-	mod1, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_1", Name: "核心支付模块1"})
-	if err != nil {
-		t.Fatalf("CreateModule 1 失败: %v", err)
-	}
-	mod2, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_2", Name: "辅助风控模块2"})
-	if err != nil {
-		t.Fatalf("CreateModule 2 失败: %v", err)
-	}
+	prod := seedTestProduct(t, db, "PAY_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "PAY_SYS", "支付子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "PAY_GRP", "支付组", nil)
+	mod1 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_1", "核心支付模块1")
+	mod2 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_2", "辅助风控模块2")
 
-	sharedAgent1 := models.Agent{Name: "shared-agent-1", Endpoint: "192.168.56.21:9091", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	sharedAgent2 := models.Agent{Name: "shared-agent-2", Endpoint: "192.168.56.22:9091", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	privAgent := models.Agent{Name: "alice-priv-agent", Endpoint: "192.168.56.99:9091", Scope: models.ScopePrivate, OwnerID: &alice.ID, Status: models.AgentStatusOnline}
+	sharedAgent1 := models.Agent{ProductID: prod.ID, Name: "shared-agent-1", Endpoint: "192.168.56.21:9091", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	sharedAgent2 := models.Agent{ProductID: prod.ID, Name: "shared-agent-2", Endpoint: "192.168.56.22:9091", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	privAgent := models.Agent{ProductID: prod.ID, Name: "alice-priv-agent", Endpoint: "192.168.56.99:9091", Scope: models.ScopePrivate, OwnerID: &alice.ID, Status: models.AgentStatusOnline}
 	if err := db.Create(&sharedAgent1).Error; err != nil {
 		t.Fatalf("创建 sharedAgent1 失败: %v", err)
 	}
@@ -512,7 +453,7 @@ func TestProcessModuleBindingPublicVsPrivate(t *testing.T) {
 		Name:       "Proc_A",
 		ListenPort: 9101,
 		CmdPattern: "./bin/proc_a",
-		ModuleIDs:  []uint64{mod1.ID},
+		ModuleIDs:  []uint64{uint64(mod1.ID)},
 	})
 	if err != nil {
 		t.Fatalf("创建 SHARED Proc_A 失败: %v", err)
@@ -524,21 +465,21 @@ func TestProcessModuleBindingPublicVsPrivate(t *testing.T) {
 		Name:       "Proc_DupPort",
 		ListenPort: 9101,
 		CmdPattern: "./bin/proc_dup",
-		ModuleIDs:  []uint64{mod2.ID},
+		ModuleIDs:  []uint64{uint64(mod2.ID)},
 	}); !errors.Is(err, ErrDuplicateProcessPort) {
 		t.Fatalf("同 Agent 端口重复期望返回 ErrDuplicateProcessPort，实际为: %v", err)
 	}
 
-	// 检查全局 Mod_1.ArchProcessID == Proc_A.ArchProcessID
-	var loadedMod1 models.Module
-	if err := db.First(&loadedMod1, mod1.ID).Error; err != nil {
-		t.Fatalf("查询 Mod_1 失败: %v", err)
+	// 检查全局 ModuleProcessBinding 指向 Proc_A.ArchProcessID
+	var binds []models.ModuleProcessBinding
+	if err := db.Where("module_element_id = ?", mod1.ID).Find(&binds).Error; err != nil {
+		t.Fatalf("查询 Mod_1 绑定失败: %v", err)
 	}
-	if loadedMod1.ArchProcessID == nil || *loadedMod1.ArchProcessID != procA.ArchProcessID {
-		t.Fatalf("期望 Mod_1.ArchProcessID == %d，实际为 %v", procA.ArchProcessID, loadedMod1.ArchProcessID)
+	if len(binds) != 1 || binds[0].ArchProcessID != procA.ArchProcessID {
+		t.Fatalf("期望 Mod_1 绑定 ArchProcessID == %d，实际为 %+v", procA.ArchProcessID, binds)
 	}
 
-	// 2. 另一套公共环境 sharedAgent2 同样 1:1 挂载 Proc_A -> 允许并存 (多 SHARED 环境 1:1 挂载模型)
+	// 2. 另一套公共环境 sharedAgent2 同样 1:1 挂载 Proc_A -> 允许并存
 	procA2, err := CreateProcess(db, ProcessInput{
 		AgentID:       sharedAgent2.ID,
 		ArchProcessID: procA.ArchProcessID,
@@ -552,7 +493,7 @@ func TestProcessModuleBindingPublicVsPrivate(t *testing.T) {
 		t.Fatalf("期望两套环境指向同一架构进程蓝图")
 	}
 
-	// 3. 普通用户 Alice 在本人 PRIVATE Agent 下同样挂载同一架构进程 -> 成功
+	// 3. 普通用户 Alice 在本人 PRIVATE Agent 下同样挂载同一架构进程 -> 成功且不污染全局绑定
 	privProcA, err := CreateProcess(db, ProcessInput{
 		AgentID:       privAgent.ID,
 		ArchProcessID: procA.ArchProcessID,
@@ -565,12 +506,12 @@ func TestProcessModuleBindingPublicVsPrivate(t *testing.T) {
 		t.Fatalf("创建 PRIVATE PrivProc_A 失败: %v", err)
 	}
 
-	var loadedMod1After models.Module
-	if err := db.First(&loadedMod1After, mod1.ID).Error; err != nil {
-		t.Fatalf("重新查询 Mod_1 失败: %v", err)
+	var bindsAfter []models.ModuleProcessBinding
+	if err := db.Where("module_element_id = ?", mod1.ID).Find(&bindsAfter).Error; err != nil {
+		t.Fatalf("重新查询 Mod_1 绑定失败: %v", err)
 	}
-	if loadedMod1After.ArchProcessID == nil || *loadedMod1After.ArchProcessID != procA.ArchProcessID {
-		t.Fatalf("全局 Mod_1.ArchProcessID 被污染: 期望保持 %d，实际变为 %v", procA.ArchProcessID, loadedMod1After.ArchProcessID)
+	if len(bindsAfter) != 1 || bindsAfter[0].ArchProcessID != procA.ArchProcessID {
+		t.Fatalf("全局 Mod_1 绑定被污染: 期望保持 %d，实际变为 %+v", procA.ArchProcessID, bindsAfter)
 	}
 
 	// 同一 PRIVATE Agent 内重复挂载同一架构进程 -> 触发单机 1:1 唯一约束
@@ -599,65 +540,45 @@ func TestBuildStaticTopologyLogicalAndPhysical(t *testing.T) {
 		t.Fatalf("创建用户 Bob 失败: %v", err)
 	}
 
-	sub, err := CreateSubsystem(db, SubsystemInput{Code: "TOPO_SYS", Name: "拓扑测试子系统"})
-	if err != nil {
-		t.Fatalf("CreateSubsystem 失败: %v", err)
-	}
-	grp, err := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "TOPO_GRP", Name: "拓扑组"})
-	if err != nil {
-		t.Fatalf("CreateFunctionalGroup 失败: %v", err)
-	}
+	prod := seedTestProduct(t, db, "TOPO_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "TOPO_SYS", "拓扑测试子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "TOPO_GRP", "拓扑组", nil)
 
-	mod1, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_1", Name: "入口模块1"})
-	if err != nil {
-		t.Fatalf("CreateModule 1 失败: %v", err)
-	}
-	mod2, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_2", Name: "同进程风控模块2"})
-	if err != nil {
-		t.Fatalf("CreateModule 2 失败: %v", err)
-	}
-	mod3, err := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_3", Name: "跨进程库存模块3"})
-	if err != nil {
-		t.Fatalf("CreateModule 3 失败: %v", err)
-	}
+	mod1 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_1", "入口模块1")
+	mod2 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_2", "同进程风控模块2")
+	mod3 := seedTestModule(t, db, prod.ID, grp.ID, "MOD_3", "跨进程库存模块3")
 
-	// 接口契约：
-	// Mod_2 PROVIDE dophi.risk.RiskSvc
-	// Mod_3 PROVIDE dophi.stock.StockSvc
-	// Mod_1 DEPEND Mod_2 (同进程 INTRA_PROCESS) 与 Mod_3 (跨进程 CROSS_PROCESS)
-	// Mod_3 DEPEND 外部三方服务 (EXTERNAL_UNREGISTERED)
 	svc2, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID: mod2.ID, ServiceName: "dophi.risk.RiskSvc",
+		ModuleID: uint64(mod2.ID), ServiceName: "dophi.risk.RiskSvc",
 	})
 	if err != nil {
 		t.Fatalf("Mod_2 PROVIDE 失败: %v", err)
 	}
 	svc3, err := CreateModuleService(db, ModuleServiceInput{
-		ModuleID: mod3.ID, ServiceName: "dophi.stock.StockSvc",
+		ModuleID: uint64(mod3.ID), ServiceName: "dophi.stock.StockSvc",
 	})
 	if err != nil {
 		t.Fatalf("Mod_3 PROVIDE 失败: %v", err)
 	}
 	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: mod1.ID, ServiceID: &svc2.ID,
+		ConsumerModuleID: uint64(mod1.ID), ServiceID: &svc2.ID,
 	}); err != nil {
 		t.Fatalf("Mod_1 DEPEND Mod_2 失败: %v", err)
 	}
 	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: mod1.ID, ServiceID: &svc3.ID,
+		ConsumerModuleID: uint64(mod1.ID), ServiceID: &svc3.ID,
 	}); err != nil {
 		t.Fatalf("Mod_1 DEPEND Mod_3 失败: %v", err)
 	}
 	if _, err := CreateModuleDependency(db, ModuleDependencyInput{
-		ConsumerModuleID: mod3.ID, IsExternal: true,
+		ConsumerModuleID: uint64(mod3.ID), IsExternal: true,
 		ExternalSystem: "BankGateway", ExternalService: "ext.bank-UnknownSvc",
 	}); err != nil {
 		t.Fatalf("Mod_3 DEPEND UnknownSvc 失败: %v", err)
 	}
 
-	// 部署映射：SHARED Agent 上 Proc_1 承载 [Mod_1, Mod_2]，Proc_2 承载 [Mod_3]
-	sharedAgent := models.Agent{Name: "topo-shared-agent", Endpoint: "192.168.56.31:9091", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	privAgent := models.Agent{Name: "topo-bob-priv-agent", Endpoint: "192.168.56.88:9091", Scope: models.ScopePrivate, OwnerID: &bob.ID, Status: models.AgentStatusOnline}
+	sharedAgent := models.Agent{ProductID: prod.ID, Name: "topo-shared-agent", Endpoint: "192.168.56.31:9091", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	privAgent := models.Agent{ProductID: prod.ID, Name: "topo-bob-priv-agent", Endpoint: "192.168.56.88:9091", Scope: models.ScopePrivate, OwnerID: &bob.ID, Status: models.AgentStatusOnline}
 	if err := db.Create(&sharedAgent).Error; err != nil {
 		t.Fatalf("创建 sharedAgent 失败: %v", err)
 	}
@@ -670,7 +591,7 @@ func TestBuildStaticTopologyLogicalAndPhysical(t *testing.T) {
 		Name:             "SharedProc_1",
 		ListenPort:       9201,
 		CmdPattern:       "./bin/proc1",
-		ModuleIDs:        []uint64{mod1.ID, mod2.ID},
+		ModuleIDs:        []uint64{uint64(mod1.ID), uint64(mod2.ID)},
 		ExtraDownstreams: []string{"10.10.0.5:8800"},
 	})
 	if err != nil {
@@ -681,7 +602,7 @@ func TestBuildStaticTopologyLogicalAndPhysical(t *testing.T) {
 		Name:       "SharedProc_2",
 		ListenPort: 9202,
 		CmdPattern: "./bin/proc2",
-		ModuleIDs:  []uint64{mod3.ID},
+		ModuleIDs:  []uint64{uint64(mod3.ID)},
 	})
 	if err != nil {
 		t.Fatalf("创建 SharedProc_2 失败: %v", err)
@@ -693,19 +614,19 @@ func TestBuildStaticTopologyLogicalAndPhysical(t *testing.T) {
 		Name:       "BobPrivProc",
 		ListenPort: 19201,
 		CmdPattern: "./bin/bob_proc",
-		ModuleIDs:  []uint64{mod1.ID, mod3.ID}, // 即使私有进程把 Mod_1 与 Mod_3 放在同进程，公共拓扑仍必须是 CROSS_PROCESS！
+		ModuleIDs:  []uint64{uint64(mod1.ID), uint64(mod3.ID)},
 	})
 	if err != nil {
 		t.Fatalf("创建 BobPrivProc 失败: %v", err)
 	}
 
 	// 1. 校验非法视角参数
-	if _, err := BuildStaticTopology(db, "INVALID_VIEW", nil); !errors.Is(err, ErrInvalidTopologyView) {
+	if _, err := BuildStaticTopology(db, "INVALID_VIEW", nil, prod.ID); !errors.Is(err, ErrInvalidTopologyView) {
 		t.Fatalf("非法视角参数期望返回 ErrInvalidTopologyView，实际为: %v", err)
 	}
 
 	// 2. 校验 LOGICAL 逻辑拓扑
-	logical, err := BuildStaticTopology(db, TopologyViewLogical, &sub.ID)
+	logical, err := BuildStaticTopology(db, TopologyViewLogical, models.Uint64Ptr(uint64(sub.ID)), prod.ID)
 	if err != nil {
 		t.Fatalf("BuildStaticTopology LOGICAL 失败: %v", err)
 	}
@@ -718,20 +639,20 @@ func TestBuildStaticTopologyLogicalAndPhysical(t *testing.T) {
 		edgeKinds[e.Kind] = e
 	}
 	intra, ok := edgeKinds[EdgeKindIntraProcess]
-	if !ok || intra.SrcModuleID != mod1.ID || intra.DstModuleID == nil || *intra.DstModuleID != mod2.ID {
+	if !ok || intra.SrcModuleID != uint64(mod1.ID) || intra.DstModuleID == nil || *intra.DstModuleID != uint64(mod2.ID) {
 		t.Fatalf("INTRA_PROCESS 边推导错误: %+v", intra)
 	}
 	cross, ok := edgeKinds[EdgeKindCrossProcess]
-	if !ok || cross.SrcModuleID != mod1.ID || cross.DstModuleID == nil || *cross.DstModuleID != mod3.ID {
+	if !ok || cross.SrcModuleID != uint64(mod1.ID) || cross.DstModuleID == nil || *cross.DstModuleID != uint64(mod3.ID) {
 		t.Fatalf("CROSS_PROCESS 边推导错误: %+v", cross)
 	}
 	ext, ok := edgeKinds[EdgeKindExternalUnregistered]
-	if !ok || ext.SrcModuleID != mod3.ID || ext.TargetNodeID != VirtualExternalNodeID || ext.DstModuleID != nil {
+	if !ok || ext.SrcModuleID != uint64(mod3.ID) || ext.TargetNodeID != VirtualExternalNodeID || ext.DstModuleID != nil {
 		t.Fatalf("EXTERNAL_UNREGISTERED 边推导错误: %+v", ext)
 	}
 
 	// 3. 校验 PHYSICAL 物理拓扑：仅含 SHARED Agent 与 SHARED 进程，严禁混入私有 Agent/进程
-	physical, err := BuildStaticTopology(db, TopologyViewPhysical, nil)
+	physical, err := BuildStaticTopology(db, TopologyViewPhysical, nil, prod.ID)
 	if err != nil {
 		t.Fatalf("BuildStaticTopology PHYSICAL 失败: %v", err)
 	}
@@ -777,8 +698,10 @@ func TestBuildStaticTopologyLogicalAndPhysical(t *testing.T) {
 func TestListClaimableProtoServices(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
 
+	prod := seedTestProduct(t, db, "CLAIMABLE_PROD")
+
 	// 1. 无已激活 Schema 时，返回空切片
-	emptyItems, err := ListClaimableProtoServices(db)
+	emptyItems, err := ListClaimableProtoServices(db, prod.ID)
 	if err != nil {
 		t.Fatalf("ListClaimableProtoServices 失败: %v", err)
 	}
@@ -788,6 +711,7 @@ func TestListClaimableProtoServices(t *testing.T) {
 
 	// 2. 插入测试数据：1 个已激活 Schema + 1 个未激活 Schema
 	activeSchema := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "order_trade",
 		Version:         1,
 		FileName:        "order.pb",
@@ -801,6 +725,7 @@ func TestListClaimableProtoServices(t *testing.T) {
 	}
 
 	inactiveSchema := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "legacy_service",
 		Version:         1,
 		FileName:        "legacy.pb",
@@ -813,7 +738,6 @@ func TestListClaimableProtoServices(t *testing.T) {
 		t.Fatalf("创建 inactiveSchema 失败: %v", err)
 	}
 
-	// 为 activeSchema 添加 3 个操作（包含 2 个服务）
 	ops := []models.ProtoOperation{
 		{
 			SchemaID:           activeSchema.ID,
@@ -848,7 +772,6 @@ func TestListClaimableProtoServices(t *testing.T) {
 			RspMessageFullName: "dophi.user.v1.GetUserRsp",
 			IsActive:           true,
 		},
-		// 未激活操作（不应被聚合出来）
 		{
 			SchemaID:           inactiveSchema.ID,
 			ProtoFile:          "legacy.proto",
@@ -866,7 +789,7 @@ func TestListClaimableProtoServices(t *testing.T) {
 	}
 
 	// 3. 查询可认领服务列表（此时均未被认领）
-	items, err := ListClaimableProtoServices(db)
+	items, err := ListClaimableProtoServices(db, prod.ID)
 	if err != nil {
 		t.Fatalf("ListClaimableProtoServices 失败: %v", err)
 	}
@@ -886,12 +809,12 @@ func TestListClaimableProtoServices(t *testing.T) {
 	}
 
 	// 4. 创建子系统、功能组与模块，认领 dophi.order.v1.TradeService
-	sub, _ := CreateSubsystem(db, SubsystemInput{Code: "SUB_ORDER", Name: "订单子系统"})
-	grp, _ := CreateFunctionalGroup(db, FunctionalGroupInput{SubsystemID: sub.ID, Code: "GRP_CORE", Name: "核心组"})
-	mod, _ := CreateModule(db, ModuleInput{GroupID: grp.ID, Code: "MOD_ORDER_CORE", Name: "订单核心模块"})
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_ORDER", "订单子系统", nil, nil)
+	grp := seedTestGroup(t, db, sub.ID, "GRP_CORE", "核心组", nil)
+	mod := seedTestModule(t, db, prod.ID, grp.ID, "MOD_ORDER_CORE", "订单核心模块")
 
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:    mod.ID,
+		ModuleID:    uint64(mod.ID),
 		ServiceName: "dophi.order.v1.TradeService",
 	})
 	if err != nil {
@@ -899,7 +822,7 @@ func TestListClaimableProtoServices(t *testing.T) {
 	}
 
 	// 5. 再次查询，验证 dophi.order.v1.TradeService 已被认领
-	itemsAfter, err := ListClaimableProtoServices(db)
+	itemsAfter, err := ListClaimableProtoServices(db, prod.ID)
 	if err != nil {
 		t.Fatalf("ListClaimableProtoServices 再次查询失败: %v", err)
 	}
@@ -928,14 +851,14 @@ func TestListClaimableProtoServices(t *testing.T) {
 
 	// 6. 验证短名实例通过 ProtoServiceName 映射到 dophi.user.v1.UserService 后也被识别为已认领 (G-10)
 	_, err = CreateModuleService(db, ModuleServiceInput{
-		ModuleID:         mod.ID,
+		ModuleID:         uint64(mod.ID),
 		ServiceName:      "UserService-LocalUser",
 		ProtoServiceName: "dophi.user.v1.UserService",
 	})
 	if err != nil {
 		t.Fatalf("CreateModuleService 短名认领失败: %v", err)
 	}
-	itemsFinal, err := ListClaimableProtoServices(db)
+	itemsFinal, err := ListClaimableProtoServices(db, prod.ID)
 	if err != nil {
 		t.Fatalf("ListClaimableProtoServices 最终查询失败: %v", err)
 	}

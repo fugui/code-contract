@@ -192,14 +192,60 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 	router, db := setupE2EEnvironment(t)
 
 	// 创建测试身份：管理员与普通成员
-	_, adminToken := createE2EUser(t, db, "sc_admin_runner", true)
+	adminUser, adminToken := createE2EUser(t, db, "sc_admin_runner", true)
 	_, devToken := createE2EUser(t, db, "sc_dev_runner", false)
 	otherUser, _ := createE2EUser(t, db, "sc_other_runner", false)
 
+	// 预置 code-bench 平台共享四级逻辑架构树 (ADR-36: PlatformArchElement + ArchProfile)
+	prodElem := models.PlatformArchElement{
+		Identifier: "E2E_PROD",
+		NameCn:     "E2E产品",
+		NameEn:     "E2E_PROD",
+		Type:       models.ArchElemTypeProduct,
+		OwnerID:    &adminUser.ID,
+	}
+	if err := db.Create(&prodElem).Error; err != nil {
+		t.Fatalf("预置平台产品节点失败: %v", err)
+	}
+	subElem := models.PlatformArchElement{
+		Identifier: "SC01_SUB",
+		NameCn:     "SC01子系统",
+		NameEn:     "SC01_SUB",
+		Type:       models.ArchElemTypeSubsystem,
+		ParentID:   &prodElem.ID,
+		OwnerID:    &adminUser.ID,
+	}
+	if err := db.Create(&subElem).Error; err != nil {
+		t.Fatalf("预置平台子系统节点失败: %v", err)
+	}
+	grpElem := models.PlatformArchElement{
+		Identifier: "G_ORDER",
+		NameCn:     "订单组",
+		NameEn:     "G_ORDER",
+		Type:       models.ArchElemTypeGroup,
+		ParentID:   &subElem.ID,
+	}
+	if err := db.Create(&grpElem).Error; err != nil {
+		t.Fatalf("预置平台功能组节点失败: %v", err)
+	}
+	modElem := models.PlatformArchElement{
+		Identifier: "MOD_ORDER_SUT",
+		NameCn:     "订单中枢SUT",
+		NameEn:     "MOD_ORDER_SUT",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &grpElem.ID,
+		OwnerID:    &adminUser.ID,
+	}
+	if err := db.Create(&modElem).Error; err != nil {
+		t.Fatalf("预置平台模块节点失败: %v", err)
+	}
+	if _, err := models.EnsureArchProfile(db, prodElem.ID, subElem, adminUser.ID); err != nil {
+		t.Fatalf("预置子系统 ArchProfile 失败: %v", err)
+	}
+
 	var (
-		subsystemID uint64
-		groupID     uint64
-		moduleID    uint64
+		subsystemID = uint64(subElem.ID)
+		moduleID    = uint64(modElem.ID)
 		agentID     uint64
 		processID   uint64
 		sessionID   uint64
@@ -279,61 +325,62 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		}
 
 		// 4. 普通成员访问受限管理接口拦截 (403)
-		body := `{"code":"SC01_SUB","name":"SC01子系统"}`
-		req = httptest.NewRequest(http.MethodPost, "/api/arch/subsystems", bytes.NewBufferString(body))
+		profileBody := `{"layer_level":20}`
+		req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/profiles/%d", subsystemID), bytes.NewBufferString(profileBody))
 		req.Header.Set("Authorization", "Bearer "+devToken)
 		req.Header.Set("Content-Type", "application/json")
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
-			t.Fatalf("SC-01 普通成员创建公共子系统期望 403, 实际 %d", w.Code)
+			t.Fatalf("SC-01 普通成员维护契约架构扩展属性期望 403, 实际 %d", w.Code)
 		}
 
-		// 5. 管理员创建公共子系统成功 (201)
-		req = httptest.NewRequest(http.MethodPost, "/api/arch/subsystems", bytes.NewBufferString(body))
+		// 5. 管理员维护子系统契约扩展属性成功 (200)
+		req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/profiles/%d", subsystemID), bytes.NewBufferString(profileBody))
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		req.Header.Set("Content-Type", "application/json")
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("SC-01 管理员创建公共子系统期望 201, 实际 %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("SC-01 管理员维护子系统扩展属性期望 200, 实际 %d: %s", w.Code, w.Body.String())
 		}
-		var sub models.Subsystem
-		_ = json.Unmarshal(w.Body.Bytes(), &sub)
-		subsystemID = uint64(sub.ID)
+		var subProf models.ArchProfile
+		_ = json.Unmarshal(w.Body.Bytes(), &subProf)
+		if subProf.ArchElementID != subElem.ID || subProf.LayerLevel != 20 {
+			t.Fatalf("SC-01 子系统扩展属性返回异常: %+v", subProf)
+		}
 	})
 
 	// -------------------------------------------------------------------------
 	// SC-02: 架构建模约束与静态拓扑推导
 	// -------------------------------------------------------------------------
 	t.Run("SC-02: Architecture Modeling Constraints and Static Topology", func(t *testing.T) {
-		// 1. 创建功能组
-		groupBody := fmt.Sprintf(`{"subsystem_id":%d,"code":"G_ORDER","name":"订单组"}`, subsystemID)
-		req := httptest.NewRequest(http.MethodPost, "/api/arch/functional-groups", bytes.NewBufferString(groupBody))
-		req.Header.Set("Authorization", "Bearer "+adminToken)
-		req.Header.Set("Content-Type", "application/json")
+		// 1. 查询平台只读逻辑架构树 (GET /api/arch/elements/tree)
+		req := httptest.NewRequest(http.MethodGet, "/api/arch/elements/tree", nil)
+		req.Header.Set("Authorization", "Bearer "+devToken)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("SC-02 创建功能组期望 201, 实际 %d", w.Code)
+		if w.Code != http.StatusOK {
+			t.Fatalf("SC-02 查询只读架构树期望 200, 实际 %d: %s", w.Code, w.Body.String())
 		}
-		var grp models.FunctionalGroup
-		_ = json.Unmarshal(w.Body.Bytes(), &grp)
-		groupID = uint64(grp.ID)
+		var treeResp topology.ProductElementsTreeResp
+		if err := json.Unmarshal(w.Body.Bytes(), &treeResp); err != nil {
+			t.Fatalf("SC-02 解析只读架构树失败: %v", err)
+		}
+		if treeResp.SubsystemCount != 1 || treeResp.ModuleCount != 1 || len(treeResp.Items) != 1 {
+			t.Fatalf("SC-02 只读架构树统计异常: %+v", treeResp)
+		}
 
-		// 2. 创建功能模块
-		modBody := fmt.Sprintf(`{"group_id":%d,"code":"MOD_ORDER_SUT","name":"订单中枢SUT"}`, groupID)
-		req = httptest.NewRequest(http.MethodPost, "/api/arch/modules", bytes.NewBufferString(modBody))
+		// 2. 管理员为功能模块设置契约扩展属性 (PUT /api/arch/profiles/:elementId)
+		modProfBody := `{"layer_level":20,"module_kind":"BUSINESS"}`
+		req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/profiles/%d", moduleID), bytes.NewBufferString(modProfBody))
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		req.Header.Set("Content-Type", "application/json")
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("SC-02 创建功能模块期望 201, 实际 %d", w.Code)
+		if w.Code != http.StatusOK {
+			t.Fatalf("SC-02 设置模块契约扩展属性期望 200, 实际 %d: %s", w.Code, w.Body.String())
 		}
-		var mod models.Module
-		_ = json.Unmarshal(w.Body.Bytes(), &mod)
-		moduleID = uint64(mod.ID)
 
 		// 3. 声明 PROVIDE 服务契约
 		ifaceBody := `{"service_name":"dophi.order.v1.OrderService","diff_ignore_paths":["header.server_time"]}`

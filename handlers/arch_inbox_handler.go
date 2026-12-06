@@ -85,8 +85,7 @@ func ClaimArchServices(c *gin.Context) {
 			}
 		}
 		if mid > 0 {
-			var modCnt int64
-			if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", mid).Count(&modCnt).Error; err != nil || modCnt == 0 {
+			if _, _, mErr := validateModuleElementInProduct(models.DB, productID, mid); mErr != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
 				return
 			}
@@ -160,8 +159,7 @@ func ClaimMultiInstanceServices(c *gin.Context) {
 	}
 	productID := GetProductID(c)
 	if defID := req.DefinerModuleID.Uint64(); defID > 0 {
-		var modCnt int64
-		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", defID).Count(&modCnt).Error; err != nil || modCnt == 0 {
+		if _, _, mErr := validateModuleElementInProduct(models.DB, productID, defID); mErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
 			return
 		}
@@ -178,8 +176,7 @@ func ClaimMultiInstanceServices(c *gin.Context) {
 			}
 		}
 		if mid > 0 {
-			var modCnt int64
-			if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", mid).Count(&modCnt).Error; err != nil || modCnt == 0 {
+			if _, _, mErr := validateModuleElementInProduct(models.DB, productID, mid); mErr != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
 				return
 			}
@@ -284,8 +281,7 @@ func SplitMultiImplServices(c *gin.Context) {
 		}
 	}
 	if defID := req.DefinerModuleID.Uint64(); defID > 0 {
-		var modCnt int64
-		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", defID).Count(&modCnt).Error; err != nil || modCnt == 0 {
+		if _, _, mErr := validateModuleElementInProduct(models.DB, productID, defID); mErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
 			return
 		}
@@ -303,8 +299,7 @@ func SplitMultiImplServices(c *gin.Context) {
 			}
 		}
 		if mid > 0 {
-			var modCnt int64
-			if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", mid).Count(&modCnt).Error; err != nil || modCnt == 0 {
+			if _, _, mErr := validateModuleElementInProduct(models.DB, productID, mid); mErr != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
 				return
 			}
@@ -466,8 +461,7 @@ func DecideArchDependencySuggestion(c *gin.Context) {
 		}
 	}
 	if mid := req.ConsumerModuleID.Uint64(); mid > 0 {
-		var modCnt int64
-		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", mid).Count(&modCnt).Error; err != nil || modCnt == 0 {
+		if _, _, mErr := validateModuleElementInProduct(models.DB, productID, mid); mErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
 			return
 		}

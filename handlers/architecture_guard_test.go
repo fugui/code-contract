@@ -114,6 +114,20 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			t.Fatalf("GenerateToken failed: %v", err)
 		}
 
+		adminJWT, err := commonAuth.GenerateToken(
+			100,
+			"admin_user",
+			"admin@example.com",
+			"Admin User",
+			true,
+			[]string{config.AdminRole},
+			config.AppConfig.Auth.JWTSecret,
+			time.Hour,
+		)
+		if err != nil {
+			t.Fatalf("GenerateToken (admin) failed: %v", err)
+		}
+
 		// 1. All /api/admin/* and L2 structural mutation endpoints must reject non-admin JWT with 403
 		adminProtectedRoutes := []struct {
 			method string
@@ -124,18 +138,8 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/admin/ci-token/rotate"},
 			{http.MethodDelete, "/api/admin/ci-token"},
 			{http.MethodPost, "/api/admin/arch-processes/1/promote"},
-			{http.MethodPost, "/api/admin/migrations/csg-placeholder-modules"},
 			{http.MethodPost, "/api/admin/noise-rules/append"},
-			{http.MethodPost, "/api/arch/subsystems"},
-			{http.MethodPut, "/api/arch/subsystems/1"},
-			{http.MethodDelete, "/api/arch/subsystems/1"},
-			{http.MethodPost, "/api/arch/functional-groups"},
-			{http.MethodPut, "/api/arch/functional-groups/1"},
-			{http.MethodPatch, "/api/arch/functional-groups/1/move"},
-			{http.MethodDelete, "/api/arch/functional-groups/1"},
-			{http.MethodPost, "/api/arch/modules"},
-			{http.MethodPut, "/api/arch/modules/1"},
-			{http.MethodDelete, "/api/arch/modules/1"},
+			{http.MethodPut, "/api/arch/profiles/1"},
 			{http.MethodPost, "/api/arch/modules/1/process-binding"},
 			{http.MethodPost, "/api/arch/modules/1/services"},
 			{http.MethodPut, "/api/arch/module-services/1"},
@@ -167,6 +171,81 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			r.ServeHTTP(w, req)
 			if w.Code != http.StatusForbidden {
 				t.Errorf("%s %s with non-admin JWT returned %d, want 403 (body=%s)", tc.method, tc.path, w.Code, w.Body.String())
+			}
+		}
+
+		// 1b. ADR-36 M54: Deprecated write routes must NOT be registered on the router
+		registered := make(map[string]bool)
+		for _, rt := range r.Routes() {
+			registered[rt.Method+" "+rt.Path] = true
+		}
+		deprecatedM54Routes := []struct {
+			method     string
+			routePath  string
+			samplePath string
+		}{
+			{http.MethodPost, "/api/arch/subsystems", "/api/arch/subsystems"},
+			{http.MethodPut, "/api/arch/subsystems/:id", "/api/arch/subsystems/1"},
+			{http.MethodDelete, "/api/arch/subsystems/:id", "/api/arch/subsystems/1"},
+			{http.MethodPost, "/api/arch/functional-groups", "/api/arch/functional-groups"},
+			{http.MethodPut, "/api/arch/functional-groups/:id", "/api/arch/functional-groups/1"},
+			{http.MethodPatch, "/api/arch/functional-groups/:id/move", "/api/arch/functional-groups/1/move"},
+			{http.MethodDelete, "/api/arch/functional-groups/:id", "/api/arch/functional-groups/1"},
+			{http.MethodPost, "/api/arch/modules", "/api/arch/modules"},
+			{http.MethodPut, "/api/arch/modules/:id", "/api/arch/modules/1"},
+			{http.MethodDelete, "/api/arch/modules/:id", "/api/arch/modules/1"},
+			{http.MethodPost, "/api/admin/migrations/csg-placeholder-modules", "/api/admin/migrations/csg-placeholder-modules"},
+		}
+		for _, dep := range deprecatedM54Routes {
+			if registered[dep.method+" "+dep.routePath] {
+				t.Errorf("deprecated M54 route %s %s must NOT be registered", dep.method, dep.routePath)
+			}
+			req := httptest.NewRequest(dep.method, dep.samplePath, nil)
+			req.Header.Set("Authorization", "Bearer "+adminJWT)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("deprecated M54 route %s %s returned %d, want 404", dep.method, dep.samplePath, w.Code)
+			}
+		}
+
+		// 1c. ADR-36 M54: New routes GET /api/arch/elements/tree and PUT /api/arch/profiles/:elementId must be registered with auth + product middleware
+		for _, want := range []string{"GET /api/arch/elements/tree", "PUT /api/arch/profiles/:elementId"} {
+			if !registered[want] {
+				t.Errorf("expected M54 route %s to be registered", want)
+			}
+		}
+		// Unauthenticated -> 401
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodGet, "/api/arch/elements/tree"},
+			{http.MethodPut, "/api/arch/profiles/1"},
+		} {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized {
+				t.Errorf("unauthenticated %s %s returned %d, want 401", tc.method, tc.path, w.Code)
+			}
+		}
+		// GET /api/arch/elements/tree open to authenticated non-admin, passes auth into ProductContextMiddleware (503 when DB is nil)
+		{
+			req := httptest.NewRequest(http.MethodGet, "/api/arch/elements/tree", nil)
+			req.Header.Set("Authorization", "Bearer "+nonAdminJWT)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("GET /api/arch/elements/tree with non-admin JWT & nil DB returned %d, want 503 (proving auth passed & ProductContextMiddleware ran)", w.Code)
+			}
+		}
+		// PUT /api/arch/profiles/1 with admin JWT passes auth & requireAdmin into ProductContextMiddleware (503 when DB is nil)
+		{
+			req := httptest.NewRequest(http.MethodPut, "/api/arch/profiles/1", strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer "+adminJWT)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("PUT /api/arch/profiles/1 with admin JWT & nil DB returned %d, want 503 (proving requireAdmin passed & ProductContextMiddleware ran)", w.Code)
 			}
 		}
 

@@ -239,25 +239,24 @@ func (pd *ProcessDependency) BeforeUpdate(tx *gorm.DB) error {
 	return nil
 }
 
-// 34. DependencyDecision 逻辑依赖反向合成裁决记录表 (contract_dependency_decisions, M30b/M32 ADR-24)
+// 34. DependencyDecision 逻辑依赖反向合成裁决记录表 (contract_dependency_decisions, M30b/M32 ADR-24, ADR-36 软引用)
 type DependencyDecision struct {
-	ID               uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
-	ProductID        uint           `gorm:"not null;default:0;index:idx_contract_ddec_product" json:"product_id"`
-	ConsumerModuleID uint64         `gorm:"not null;uniqueIndex:uk_contract_ddec_mod_svc,priority:1;index:idx_contract_ddec_mod" json:"consumer_module_id"`
-	ConsumerModule   *Module        `gorm:"foreignKey:ConsumerModuleID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
-	ServiceID        uint64         `gorm:"not null;uniqueIndex:uk_contract_ddec_mod_svc,priority:2;index:idx_contract_ddec_svc" json:"service_id"`
-	Service          *ModuleService `gorm:"foreignKey:ServiceID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
-	Decision         string         `gorm:"size:16;not null" json:"decision"` // IGNORED | VIOLATION
-	Reason           string         `gorm:"size:512;not null;default:''" json:"reason"`
-	DecidedBy        uint           `gorm:"not null;default:0" json:"decided_by"`
-	DecidedAt        time.Time      `gorm:"not null;default:now()" json:"decided_at"`
+	ID                uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID         uint           `gorm:"not null;default:0;index:idx_contract_ddec_product" json:"product_id"`
+	ConsumerElementID uint           `gorm:"column:consumer_element_id;not null;uniqueIndex:uk_contract_ddec_mod_svc,priority:1;index:idx_contract_ddec_mod" json:"consumer_module_id"`
+	ServiceID         uint64         `gorm:"not null;uniqueIndex:uk_contract_ddec_mod_svc,priority:2;index:idx_contract_ddec_svc" json:"service_id"`
+	Service           *ModuleService `gorm:"foreignKey:ServiceID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
+	Decision          string         `gorm:"size:16;not null" json:"decision"` // IGNORED | VIOLATION
+	Reason            string         `gorm:"size:512;not null;default:''" json:"reason"`
+	DecidedBy         uint           `gorm:"not null;default:0" json:"decided_by"`
+	DecidedAt         time.Time      `gorm:"not null;default:now()" json:"decided_at"`
 }
 
 func (DependencyDecision) TableName() string {
 	return config.TablePrefix + "dependency_decisions"
 }
 
-// 35. AttributionJob 历史逻辑归因回补与迁移 RPC 记录改写异步作业表 (contract_attribution_jobs, M30b~M32 ADR-24)
+// 35. AttributionJob 历史逻辑归因回补异步作业表 (contract_attribution_jobs, M30b~M32 ADR-24)
 type AttributionJob struct {
 	ID              uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID       uint           `gorm:"not null;default:0;index:idx_contract_ajob_product" json:"product_id"`
@@ -275,22 +274,6 @@ type AttributionJob struct {
 
 func (AttributionJob) TableName() string {
 	return config.TablePrefix + "attribution_jobs"
-}
-
-// 36. MigBackup 存量 CSG 假模块迁移备份与回滚快照表 (contract_mig_backups, M30b ADR-24)
-type MigBackup struct {
-	ID            uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
-	MigrationKey  string         `gorm:"size:64;not null;uniqueIndex:uk_contract_mig_key_entity,priority:1;index:idx_contract_mig_key" json:"migration_key"`
-	Entity        string         `gorm:"size:48;not null;uniqueIndex:uk_contract_mig_key_entity,priority:2" json:"entity"`
-	EntityID      uint64         `gorm:"not null;uniqueIndex:uk_contract_mig_key_entity,priority:3" json:"entity_id"`
-	Payload       datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"payload"`
-	MigratedState string         `gorm:"size:24;not null;default:'APPLIED'" json:"migrated_state"` // APPLIED | ROLLED_BACK
-	CreatedAt     time.Time      `json:"created_at"`
-	RolledBackAt  *time.Time     `json:"rolled_back_at,omitempty"`
-}
-
-func (MigBackup) TableName() string {
-	return config.TablePrefix + "mig_backups"
 }
 
 func ensureM30bSchemaAndConstraints(db *gorm.DB) error {
@@ -336,31 +319,8 @@ BEGIN
             CHECK (observed_role IN ('UNKNOWN','SERVER','CLIENT_ONLY','DUAL'));
     END IF;
 
-    -- 3. contract_module_services module_id 可空化、FK 改 RESTRICT 与 I1 不变量约束
-    ALTER TABLE contract_module_services ALTER COLUMN module_id DROP NOT NULL;
-
-    -- 清理旧 CASCADE 外键（兼容不同命名版本）并重建 RESTRICT
-    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_module_services_module') THEN
-        ALTER TABLE contract_module_services DROP CONSTRAINT fk_contract_module_services_module;
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_modules_services') THEN
-        ALTER TABLE contract_module_services DROP CONSTRAINT fk_contract_modules_services;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_constraint c
-        JOIN pg_class t ON t.oid = c.conrelid
-        WHERE t.relname = 'contract_module_services'
-          AND c.conname = 'fk_contract_mod_svc_module'
-          AND c.confdeltype <> 'r'
-    ) THEN
-        ALTER TABLE contract_module_services DROP CONSTRAINT fk_contract_mod_svc_module;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_mod_svc_module') THEN
-        ALTER TABLE contract_module_services
-            ADD CONSTRAINT fk_contract_mod_svc_module
-            FOREIGN KEY (module_id) REFERENCES contract_modules(id)
-            ON UPDATE CASCADE ON DELETE RESTRICT;
-    END IF;
+    -- 3. contract_module_services module_element_id 可空化与 I1 不变量约束 (ADR-36 软引用，无跨库物理外键)
+    ALTER TABLE contract_module_services ALTER COLUMN module_element_id DROP NOT NULL;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_mod_svc_source') THEN
         ALTER TABLE contract_module_services
@@ -372,11 +332,10 @@ BEGIN
             ADD CONSTRAINT chk_contract_mod_svc_proto_conf
             CHECK (proto_match_confidence IN ('NONE', 'FINGERPRINT', 'HEURISTIC', 'EXACT', 'MANUAL'));
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_mod_svc_unclaimed') THEN
-        ALTER TABLE contract_module_services
-            ADD CONSTRAINT chk_contract_mod_svc_unclaimed
-            CHECK (module_id IS NOT NULL OR (contract_id IS NULL AND impl_key = '' AND source IN ('CSG_DISCOVERED', 'MIGRATED')));
-    END IF;
+    ALTER TABLE contract_module_services DROP CONSTRAINT IF EXISTS chk_contract_mod_svc_unclaimed;
+    ALTER TABLE contract_module_services
+        ADD CONSTRAINT chk_contract_mod_svc_unclaimed
+        CHECK (module_element_id IS NOT NULL OR (contract_id IS NULL AND impl_key = '' AND source IN ('CSG_DISCOVERED', 'MIGRATED')));
 
     -- 4. contract_service_placements 约束与外键
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_sp_transport') THEN
@@ -473,17 +432,11 @@ BEGIN
             ON UPDATE CASCADE ON DELETE SET NULL;
     END IF;
 
-    -- 6. contract_dependency_decisions 约束与外键
+    -- 6. contract_dependency_decisions 约束与外键 (ADR-36 consumer_element_id 软引用无物理 FK)
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_ddec_decision') THEN
         ALTER TABLE contract_dependency_decisions
             ADD CONSTRAINT chk_contract_ddec_decision
             CHECK (decision IN ('IGNORED','VIOLATION'));
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_ddec_consumer_mod') THEN
-        ALTER TABLE contract_dependency_decisions
-            ADD CONSTRAINT fk_contract_ddec_consumer_mod
-            FOREIGN KEY (consumer_module_id) REFERENCES contract_modules(id)
-            ON UPDATE CASCADE ON DELETE CASCADE;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_ddec_service') THEN
         ALTER TABLE contract_dependency_decisions
@@ -503,17 +456,10 @@ BEGIN
             ADD CONSTRAINT chk_contract_ajob_status
             CHECK (status IN ('PENDING','RUNNING','DONE','FAILED','CANCELLED'));
     END IF;
-
-    -- 8. contract_mig_backups 约束
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_mig_state') THEN
-        ALTER TABLE contract_mig_backups
-            ADD CONSTRAINT chk_contract_mig_state
-            CHECK (migrated_state IN ('APPLIED','ROLLED_BACK'));
-    END IF;
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_contract_arch_proc_fp ON contract_arch_processes (product_id, fingerprint_version, identity_fingerprint);
-CREATE INDEX IF NOT EXISTS idx_contract_mod_svc_unclaimed ON contract_module_services (product_id, service_name) WHERE module_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_contract_mod_svc_unclaimed ON contract_module_services (product_id, service_name) WHERE module_element_id IS NULL;
 `
 	return db.Exec(sql).Error
 }

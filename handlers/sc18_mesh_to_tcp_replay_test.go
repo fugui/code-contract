@@ -113,10 +113,10 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "admin_sc18_user", config.AdminRole)
 
-	// 1. 基础拓扑与 Schema 资产准备
-	subsys := models.Subsystem{Code: "SUB_SC18", Name: "SC18Subsys"}
+	// 1. 基础拓扑与 Schema 资产准备 (ADR-36: PlatformArchElement + ModuleProcessBinding)
+	subsys := models.PlatformArchElement{Identifier: "SUB_SC18", NameCn: "SC18Subsys", NameEn: "SUB_SC18", Type: models.ArchElemTypeSubsystem}
 	db.Create(&subsys)
-	fg := models.FunctionalGroup{SubsystemID: subsys.ID, Code: "FG_SC18", Name: "SC18FG"}
+	fg := models.PlatformArchElement{Identifier: "FG_SC18", NameCn: "SC18FG", NameEn: "FG_SC18", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	db.Create(&fg)
 	grp := models.ArchProcessGroup{Code: "GRP_SC18", Name: "SC18Grp"}
 	db.Create(&grp)
@@ -127,14 +127,19 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 		DefaultListenPort: 8099,
 	}
 	db.Create(&archProc)
-	mod := models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       fg.ID,
-		Code:          "MOD_ORDER_SUT",
-		Name:          "订单核心服务",
-		ArchProcessID: &archProc.ID,
+	mod := models.PlatformArchElement{
+		Identifier: "MOD_ORDER_SUT",
+		NameCn:     "订单核心服务",
+		NameEn:     "MOD_ORDER_SUT",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fg.ID,
 	}
 	db.Create(&mod)
+	db.Create(&models.ModuleProcessBinding{
+		ModuleElementID: mod.ID,
+		ArchProcessID:   archProc.ID,
+		BindingSource:   models.BindingSourceManual,
+	})
 
 	reg, regErr := handlers.GetDecoderRegistry()
 	if regErr != nil {

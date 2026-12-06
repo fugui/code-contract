@@ -496,38 +496,56 @@ func TestBuildCallChains_WithDBHydration(t *testing.T) {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 
-	// 1. 创建子系统与功能组
-	subsystem := models.Subsystem{Code: "COMMERCE", Name: "电商交易子系统"}
+	// 1. 创建平台产品树（产品 -> 子系统 -> 功能组 -> 模块）
+	prod := models.PlatformArchElement{Identifier: "PROD_HYDRATE", NameCn: "水合产品", NameEn: "PROD_HYDRATE", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("创建产品失败: %v", err)
+	}
+	subsystem := models.PlatformArchElement{Identifier: "COMMERCE", NameCn: "电商交易子系统", NameEn: "COMMERCE", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	if err := db.Create(&subsystem).Error; err != nil {
 		t.Fatalf("创建子系统失败: %v", err)
 	}
-	fnGroup := models.FunctionalGroup{SubsystemID: subsystem.ID, Code: "COMM_FN", Name: "电商功能组"}
+	fnGroup := models.PlatformArchElement{Identifier: "COMM_FN", NameCn: "电商功能组", NameEn: "COMM_FN", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(subsystem.ID)}
 	if err := db.Create(&fnGroup).Error; err != nil {
 		t.Fatalf("创建功能组失败: %v", err)
 	}
 
 	// 2. 创建进程组与架构进程蓝图
-	pgrp := models.ArchProcessGroup{Code: "PGRP_TEST", Name: "测试进程组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_TEST", Name: "测试进程组"}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	archOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "order-svc", Name: "订单交易服务"}
+	archOrder := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "order-svc", Name: "订单交易服务"}
 	if err := db.Create(&archOrder).Error; err != nil {
 		t.Fatalf("创建架构进程失败: %v", err)
 	}
 
-	// 3. 创建测试模块
-	modOrder := models.Module{SubsystemID: subsystem.ID, GroupID: fnGroup.ID, Code: "MOD_ORDER", Name: "订单交易核心模块", ArchProcessID: &archOrder.ID}
-	modStock := models.Module{SubsystemID: subsystem.ID, GroupID: fnGroup.ID, Code: "MOD_STOCK", Name: "仓储库存履约模块"}
+	// 3. 创建测试模块及 N:M 进程绑定
+	modOrder := models.PlatformArchElement{Identifier: "MOD_ORDER", NameCn: "订单交易核心模块", NameEn: "MOD_ORDER", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fnGroup.ID)}
+	modStock := models.PlatformArchElement{Identifier: "MOD_STOCK", NameCn: "仓储库存履约模块", NameEn: "MOD_STOCK", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fnGroup.ID)}
 	if err := db.Create(&modOrder).Error; err != nil {
 		t.Fatalf("创建模块 modOrder 失败: %v", err)
 	}
 	if err := db.Create(&modStock).Error; err != nil {
 		t.Fatalf("创建模块 modStock 失败: %v", err)
 	}
+	if _, err := models.EnsureArchProfile(db, prod.ID, modOrder, 1); err != nil {
+		t.Fatalf("创建 modOrder ArchProfile 失败: %v", err)
+	}
+	if _, err := models.EnsureArchProfile(db, prod.ID, modStock, 1); err != nil {
+		t.Fatalf("创建 modStock ArchProfile 失败: %v", err)
+	}
+	if err := db.Create(&models.ModuleProcessBinding{
+		ProductID:       prod.ID,
+		ModuleElementID: modOrder.ID,
+		ArchProcessID:   archOrder.ID,
+		BindingSource:   models.BindingSourceManual,
+	}).Error; err != nil {
+		t.Fatalf("创建 ModuleProcessBinding 失败: %v", err)
+	}
 
 	// 4. 创建物理 Agent 与 Process 实例
-	agent := models.Agent{Name: "agt-test", Endpoint: "127.0.0.1:8090", Status: models.AgentStatusOnline, Scope: models.ScopeShared}
+	agent := models.Agent{ProductID: prod.ID, Name: "agt-test", Endpoint: "127.0.0.1:8090", Status: models.AgentStatusOnline, Scope: models.ScopeShared}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -538,6 +556,7 @@ func TestBuildCallChains_WithDBHydration(t *testing.T) {
 
 	targetProcIDs, _ := json.Marshal([]uint64{procOrder.ID})
 	session := models.RecordingSession{
+		ProductID:        prod.ID,
 		SessionNo:        "REC_TEST_HYDRATE",
 		Name:             "水合测试会话",
 		Scope:            models.ScopeShared,
@@ -549,11 +568,14 @@ func TestBuildCallChains_WithDBHydration(t *testing.T) {
 	}
 
 	// 5. 构造 records
+	modOrderID := uint64(modOrder.ID)
+	modStockID := uint64(modStock.ID)
 	lat := int64(15000)
 	rspT := int64(1700000000015000000)
 	records := []models.RpcRecord{
 		{
 			ID:              201,
+			ProductID:       prod.ID,
 			SessionID:       session.ID,
 			ProcessID:       procOrder.ID,
 			TraceID:         "trace-hydrate-01",
@@ -562,7 +584,7 @@ func TestBuildCallChains_WithDBHydration(t *testing.T) {
 			ServiceName:     "demo.order.OrderService",
 			Operation:       "CreateOrder",
 			SrcModuleID:     nil, // 外部请求
-			DstModuleID:     &modOrder.ID,
+			DstModuleID:     &modOrderID,
 			ReqCapturedAtNs: 1700000000000000000,
 			RspCapturedAtNs: &rspT,
 			LatencyUs:       &lat,
@@ -571,6 +593,7 @@ func TestBuildCallChains_WithDBHydration(t *testing.T) {
 		},
 		{
 			ID:              202,
+			ProductID:       prod.ID,
 			SessionID:       session.ID,
 			ProcessID:       procOrder.ID,
 			TraceID:         "trace-hydrate-01",
@@ -579,8 +602,8 @@ func TestBuildCallChains_WithDBHydration(t *testing.T) {
 			Direction:       "EGRESS",
 			ServiceName:     "demo.inventory.InventoryService",
 			Operation:       "LockStock",
-			SrcModuleID:     &modOrder.ID,
-			DstModuleID:     &modStock.ID,
+			SrcModuleID:     &modOrderID,
+			DstModuleID:     &modStockID,
 			ReqCapturedAtNs: 1700000000005000000,
 			RspCapturedAtNs: &rspT,
 			LatencyUs:       &lat,
@@ -1275,5 +1298,75 @@ func TestBuildCallChainSequence_StitchedDedup(t *testing.T) {
 	onlyEdge := seqDTO.ParameterLineages[0]
 	if onlyEdge.FromRecordID != strconv.FormatUint(rootDB.ID, 10) || onlyEdge.ToRecordID != strconv.FormatUint(childStockDB.ID, 10) || onlyEdge.SampleValue != "SKU-101" {
 		t.Errorf("unexpected stitched lineage edge: %+v", onlyEdge)
+	}
+}
+
+// ADR-36: 当平台 architecture_elements 中某模块被删除而 contract_arch_profiles 仍保留快照时，
+// callgraph/hydrate 应回退渲染 "<CachedName> (已移除)"。
+func TestHydrateRecords_DeletedPlatformArchElementRendersRemovedSuffix(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB 失败: %v", err)
+	}
+
+	tree, err := models.SeedTestProductTree(db, "HYDRATE_DETACHED", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree 失败: %v", err)
+	}
+
+	deletedMod := models.PlatformArchElement{
+		Identifier: "MOD_LEGACY_SETTLE",
+		NameCn:     "历史结算模块",
+		NameEn:     "MOD_LEGACY_SETTLE",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   models.UintPtr(tree.Group.ID),
+	}
+	if err := db.Create(&deletedMod).Error; err != nil {
+		t.Fatalf("创建测试模块失败: %v", err)
+	}
+	if _, err := models.EnsureArchProfile(db, tree.Product.ID, deletedMod, 1); err != nil {
+		t.Fatalf("EnsureArchProfile 失败: %v", err)
+	}
+	if _, err := models.EnsureArchProfile(db, tree.Product.ID, tree.Module, 1); err != nil {
+		t.Fatalf("EnsureArchProfile(tree.Module) 失败: %v", err)
+	}
+
+	// 从平台共享表 architecture_elements 物理删除 deletedMod，保留 ArchProfile 快照
+	if err := db.Delete(&deletedMod).Error; err != nil {
+		t.Fatalf("删除 PlatformArchElement 失败: %v", err)
+	}
+
+	activeModID := uint64(tree.Module.ID)
+	deletedModID := uint64(deletedMod.ID)
+	lat := int64(5000)
+	rspT := int64(1700000000005000000)
+	records := []models.RpcRecord{
+		{
+			ID:              301,
+			ProductID:       tree.Product.ID,
+			SessionID:       1,
+			Direction:       "EGRESS",
+			ServiceName:     "demo.settle.SettleService",
+			Operation:       "CloseLedger",
+			SrcModuleID:     &activeModID,
+			DstModuleID:     &deletedModID,
+			ReqCapturedAtNs: 1700000000000000000,
+			RspCapturedAtNs: &rspT,
+			LatencyUs:       &lat,
+			StatusCode:      models.U64Numeric(0),
+			CreatedAt:       time.Now(),
+		},
+	}
+
+	hydrated := HydrateRecords(db, nil, records)
+	if len(hydrated) != 1 {
+		t.Fatalf("expected 1 hydrated record, got %d", len(hydrated))
+	}
+	if hydrated[0].SrcModuleName != tree.Module.DisplayName() {
+		t.Errorf("expected active SrcModuleName %q, got %q", tree.Module.DisplayName(), hydrated[0].SrcModuleName)
+	}
+	wantRemoved := "历史结算模块 (已移除)"
+	if hydrated[0].DstModuleName != wantRemoved {
+		t.Errorf("expected deleted DstModuleName %q, got %q", wantRemoved, hydrated[0].DstModuleName)
 	}
 }

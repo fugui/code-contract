@@ -710,21 +710,27 @@ func TestResolveRepoSubsystemSlug_FallbackRules(t *testing.T) {
 func TestBuildDocTree_GitRepoSubsystemFallbackAndOrdering(t *testing.T) {
 	db := setupIsolatedProtoDocDB(t)
 
-	sub := models.Subsystem{Code: "SUB_CORE", Name: "核心交易子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_CORE", NameCn: "核心交易产品", NameEn: "PROD_CORE", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("创建 Product 失败: %v", err)
+	}
+	sub := models.PlatformArchElement{Identifier: "SUB_CORE", NameCn: "核心交易子系统", NameEn: "SUB_CORE", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	if err := db.Create(&sub).Error; err != nil {
 		t.Fatalf("创建 Subsystem 失败: %v", err)
 	}
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_CORE", Name: "交易组", Path: "/FG_CORE"}
+	fg := models.PlatformArchElement{Identifier: "FG_CORE", NameCn: "交易组", NameEn: "FG_CORE", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	if err := db.Create(&fg).Error; err != nil {
 		t.Fatalf("创建 FunctionalGroup 失败: %v", err)
 	}
-	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ORDER", Name: "订单模块", ModuleKind: models.ModuleKindBusiness}
+	mod := models.PlatformArchElement{Identifier: "MOD_ORDER", NameCn: "订单模块", NameEn: "MOD_ORDER", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
 	if err := db.Create(&mod).Error; err != nil {
 		t.Fatalf("创建 Module 失败: %v", err)
 	}
+	_, _ = models.EnsureArchProfile(db, 0, mod, 1)
 	if err := db.Create(&models.ModuleService{
-		ModuleID:    models.Uint64Ptr(mod.ID),
-		ServiceName: "demo.order.v1.OrderCoreService",
+		ProductID:       0,
+		ModuleElementID: models.UintPtr(mod.ID),
+		ServiceName:     "demo.order.v1.OrderCoreService",
 	}).Error; err != nil {
 		t.Fatalf("创建 ModuleService 失败: %v", err)
 	}
@@ -982,16 +988,20 @@ service AccountService { rpc GetAccount(GetReq) returns (GetRsp); }
 		t.Fatalf("RebuildForSchema: %v", err)
 	}
 
-	sub := models.Subsystem{Code: "SUB_ACC_DOC", Name: "账户域子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_ACC_DOC", NameCn: "账户域产品", NameEn: "PROD_ACC_DOC", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "SUB_ACC_DOC", NameCn: "账户域子系统", NameEn: "SUB_ACC_DOC", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_ACC_DOC", Name: "账户组", Level: 1, Path: "/1/"}
+	fg := models.PlatformArchElement{Identifier: "FG_ACC_DOC", NameCn: "账户组", NameEn: "FG_ACC_DOC", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	_ = db.Create(&fg).Error
-	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ACC_DOC", Name: "账户核心模块"}
+	mod := models.PlatformArchElement{Identifier: "MOD_ACC_DOC", NameCn: "账户核心模块", NameEn: "MOD_ACC_DOC", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
 	_ = db.Create(&mod).Error
+	_, _ = models.EnsureArchProfile(db, 0, mod, 1)
 
 	// 以短名运行期实例认领，通过 ProtoServiceName 映射 demo.account.AccountService
 	_ = db.Create(&models.ModuleService{
-		ModuleID:         models.Uint64Ptr(mod.ID),
+		ProductID:        0,
+		ModuleElementID:  models.UintPtr(mod.ID),
 		ServiceName:      "AccountService-LocalAccountService",
 		ProtoServiceName: "demo.account.AccountService",
 	}).Error

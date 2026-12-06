@@ -39,20 +39,26 @@ func TestLoadAndAppendNoiseConfig_DualSource(t *testing.T) {
 	}
 
 	// 2. 创建一条标记为噪音的 ModuleService（带 ProtoServiceName 别名）
-	sub := models.Subsystem{Code: "INFRA", Name: "基础设施"}
+	prod := models.PlatformArchElement{Identifier: "PROD_INFRA", NameCn: "基础设施产品", NameEn: "PROD_INFRA", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create product failed: %v", err)
+	}
+	sub := models.PlatformArchElement{Identifier: "INFRA", NameCn: "基础设施", NameEn: "INFRA", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	if err := db.Create(&sub).Error; err != nil {
 		t.Fatalf("create subsystem failed: %v", err)
 	}
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "LOG_GRP", Name: "日志组", Level: 1, Path: "/1/"}
+	fg := models.PlatformArchElement{Identifier: "LOG_GRP", NameCn: "日志组", NameEn: "LOG_GRP", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	if err := db.Create(&fg).Error; err != nil {
 		t.Fatalf("create functional group failed: %v", err)
 	}
-	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "LOG_MOD", Name: "日志模块"}
+	mod := models.PlatformArchElement{Identifier: "LOG_MOD", NameCn: "日志模块", NameEn: "LOG_MOD", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
 	if err := db.Create(&mod).Error; err != nil {
 		t.Fatalf("create module failed: %v", err)
 	}
+	_, _ = models.EnsureArchProfile(db, 0, mod, 1)
 	svc := models.ModuleService{
-		ModuleID:         models.Uint64Ptr(mod.ID),
+		ProductID:        0,
+		ModuleElementID:  models.UintPtr(mod.ID),
 		ServiceName:      "CLS_Log-1",
 		ProtoServiceName: "dophi.v1.LogService",
 		IsNoiseService:   true,

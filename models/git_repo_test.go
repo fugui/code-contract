@@ -409,12 +409,7 @@ func TestADR26R4_MigrationAndUniquePlatformRepoID(t *testing.T) {
 	var orphanCnt int64
 	_ = db.Table("contract_git_repos").Where("id = ?", orphanID).Count(&orphanCnt).Error
 	if orphanCnt != 0 {
-		t.Fatalf("expected unmatched orphan repo deleted after backup, got count=%d", orphanCnt)
-	}
-
-	var backup MigBackup
-	if err := db.Where("migration_key = ? AND entity_id = ?", "ADR26_R4_ORPHAN_GIT_REPO", orphanID).First(&backup).Error; err != nil {
-		t.Fatalf("expected orphan backup in contract_mig_backups: %v", err)
+		t.Fatalf("expected unmatched orphan repo deleted, got count=%d", orphanCnt)
 	}
 
 	var preservedSchema ProtoSchema

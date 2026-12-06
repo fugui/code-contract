@@ -44,7 +44,7 @@ func ListProcesses(c *gin.Context) {
 	search := strings.TrimSpace(c.Query("search"))
 	productID := GetProductID(c)
 
-	query := applyProcessProductScope(models.DB.Model(&models.Process{}), productID).Preload("Agent.Owner").Preload("ArchProcess.Group").Preload("ArchProcess.Modules")
+	query := applyProcessProductScope(models.DB.Model(&models.Process{}), productID).Preload("Agent.Owner").Preload("ArchProcess.Group").Preload("ArchProcess.Bindings")
 
 	// ScopeReadGuard: 普通用户仅能看到挂载在 SHARED Agent 或本人 PRIVATE Agent 下的进程
 	if !isAdmin {
@@ -60,9 +60,16 @@ func ListProcesses(c *gin.Context) {
 	}
 	if moduleIDStr != "" {
 		if mid, err := strconv.ParseUint(moduleIDStr, 10, 64); err == nil {
-			var mod models.Module
-			if err := applyModuleProductScope(models.DB, productID).First(&mod, mid).Error; err == nil && mod.ArchProcessID != nil {
-				query = query.Where("contract_processes.arch_process_id = ?", *mod.ArchProcessID)
+			if _, _, mErr := validateModuleElementInProduct(models.DB, productID, mid); mErr == nil {
+				var apIDs []uint64
+				_ = models.DB.Model(&models.ModuleProcessBinding{}).
+					Where("product_id = ? AND module_element_id = ?", productID, uint(mid)).
+					Pluck("arch_process_id", &apIDs).Error
+				if len(apIDs) > 0 {
+					query = query.Where("contract_processes.arch_process_id IN ?", apIDs)
+				} else {
+					query = query.Where("1 = 0")
+				}
 			} else {
 				query = query.Where("1 = 0")
 			}
@@ -113,7 +120,7 @@ func GetProcess(c *gin.Context) {
 	}
 
 	var proc models.Process
-	if err := applyProcessProductScope(models.DB.Preload("Agent.Owner").Preload("ArchProcess.Group").Preload("ArchProcess.Modules"), GetProductID(c)).First(&proc, id).Error; err != nil {
+	if err := applyProcessProductScope(models.DB.Preload("Agent.Owner").Preload("ArchProcess.Group").Preload("ArchProcess.Bindings"), GetProductID(c)).First(&proc, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "进程映射不存在"})
 		return
 	}
@@ -168,8 +175,7 @@ func CreateProcess(c *gin.Context) {
 		}
 	}
 	if len(req.ModuleIDs) > 0 {
-		var matchedMods int64
-		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id IN ?", []uint64(req.ModuleIDs)).Count(&matchedMods).Error; err != nil || int(matchedMods) != len(req.ModuleIDs) {
+		if err := validateModuleElementsInProduct(models.DB, productID, []uint64(req.ModuleIDs)); err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "关联模块不存在或不属于当前产品"})
 			return
 		}
@@ -257,8 +263,7 @@ func UpdateProcess(c *gin.Context) {
 		}
 	}
 	if len(req.ModuleIDs) > 0 {
-		var matchedMods int64
-		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id IN ?", []uint64(req.ModuleIDs)).Count(&matchedMods).Error; err != nil || int(matchedMods) != len(req.ModuleIDs) {
+		if err := validateModuleElementsInProduct(models.DB, productID, []uint64(req.ModuleIDs)); err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "关联模块不存在或不属于当前产品"})
 			return
 		}

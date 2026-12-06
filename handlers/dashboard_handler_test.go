@@ -368,43 +368,53 @@ func TestGetDashboardOverview_DeduplicatesViolationEdges_AndSubsystemFilter(t *t
 
 	now := time.Now()
 
-	// 1. 创建两个子系统 SUB_A 与 SUB_B
-	subA := models.Subsystem{Code: "SUB_A", Name: "订单交易子系统"}
-	subB := models.Subsystem{Code: "SUB_B", Name: "仓储物流子系统"}
+	// 1. 创建同一产品下的两个子系统 SUB_A 与 SUB_B
+	prod := models.PlatformArchElement{Identifier: "DASH_PROD", NameCn: "大盘测试产品", NameEn: "DASH_PROD", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	pid := prod.ID
+
+	subA := models.PlatformArchElement{Identifier: "SUB_A", NameCn: "订单交易子系统", NameEn: "SUB_A", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
+	subB := models.PlatformArchElement{Identifier: "SUB_B", NameCn: "仓储物流子系统", NameEn: "SUB_B", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	_ = db.Create(&subA).Error
 	_ = db.Create(&subB).Error
 
-	grpA := models.FunctionalGroup{SubsystemID: subA.ID, Code: "GRP_A", Name: "交易组", Level: 1, Path: fmt.Sprintf("/%d/", subA.ID)}
-	grpB := models.FunctionalGroup{SubsystemID: subB.ID, Code: "GRP_B", Name: "仓储组", Level: 1, Path: fmt.Sprintf("/%d/", subB.ID)}
+	grpA := models.PlatformArchElement{Identifier: "GRP_A", NameCn: "交易组", NameEn: "GRP_A", Type: models.ArchElemTypeGroup, ParentID: &subA.ID}
+	grpB := models.PlatformArchElement{Identifier: "GRP_B", NameCn: "仓储组", NameEn: "GRP_B", Type: models.ArchElemTypeGroup, ParentID: &subB.ID}
 	_ = db.Create(&grpA).Error
 	_ = db.Create(&grpB).Error
 
 	// 2. 创建标准架构进程 PROC_A 与 PROC_B
-	pGrp := models.ArchProcessGroup{Code: "PGRP_MAIN", Name: "主分组"}
+	pGrp := models.ArchProcessGroup{ProductID: pid, Code: "PGRP_MAIN", Name: "主分组"}
 	_ = db.Create(&pGrp).Error
 
-	procA := models.ArchProcess{GroupID: pGrp.ID, Code: "PROC_A", Name: "订单核心标准进程"}
-	procB := models.ArchProcess{GroupID: pGrp.ID, Code: "PROC_B", Name: "库存核心标准进程"}
+	procA := models.ArchProcess{ProductID: pid, GroupID: pGrp.ID, Code: "PROC_A", Name: "订单核心标准进程"}
+	procB := models.ArchProcess{ProductID: pid, GroupID: pGrp.ID, Code: "PROC_B", Name: "库存核心标准进程"}
 	_ = db.Create(&procA).Error
 	_ = db.Create(&procB).Error
 
-	// 3. 将模块分别绑定到对应的子系统和标准进程
-	modA := models.Module{SubsystemID: subA.ID, GroupID: grpA.ID, ArchProcessID: &procA.ID, Code: "MOD_ORDER", Name: "订单模块"}
-	modB := models.Module{SubsystemID: subB.ID, GroupID: grpB.ID, ArchProcessID: &procB.ID, Code: "MOD_STOCK", Name: "库存模块"}
+	// 3. 将模块分别挂入对应子系统并与标准进程建立 N:M 绑定
+	modA := models.PlatformArchElement{Identifier: "MOD_ORDER", NameCn: "订单模块", NameEn: "MOD_ORDER", Type: models.ArchElemTypeModule, ParentID: &grpA.ID}
+	modB := models.PlatformArchElement{Identifier: "MOD_STOCK", NameCn: "库存模块", NameEn: "MOD_STOCK", Type: models.ArchElemTypeModule, ParentID: &grpB.ID}
 	_ = db.Create(&modA).Error
 	_ = db.Create(&modB).Error
+	_, _ = models.EnsureArchProfile(db, pid, modA, admin.ID)
+	_, _ = models.EnsureArchProfile(db, pid, modB, admin.ID)
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: modA.ID, ArchProcessID: procA.ID, BindingSource: models.BindingSourceManual}).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: modB.ID, ArchProcessID: procB.ID, BindingSource: models.BindingSourceManual}).Error
 
 	// 4. 创建两个 SHARED 批次：
 	// 批次 1 (较早)：PROC_A 产生违规边 (MOD_ORDER, "dophi.pay.PayService")
 	// 批次 2 (较晚)：PROC_A 再次产生相同违规边 (MOD_ORDER, "dophi.pay.PayService")；同时 PROC_B 产生违规边 (MOD_STOCK, "dophi.wms.WmsService")
 	earlier := now.Add(-2 * time.Hour)
+	modAID64 := uint64(modA.ID)
+	modBID64 := uint64(modB.ID)
 	report1 := topology.ConsistencyReportDTO{
 		SessionID:      201,
 		ViolationCount: 1,
 		Edges: []topology.ConsistencyEdgeResult{
 			{
 				Status:      topology.StatusViolation,
-				SrcModuleID: &modA.ID,
+				SrcModuleID: &modAID64,
 				ServiceName: "dophi.pay.PayService",
 				CallCount:   10,
 			},
@@ -412,6 +422,7 @@ func TestGetDashboardOverview_DeduplicatesViolationEdges_AndSubsystemFilter(t *t
 	}
 	r1JSON, _ := json.Marshal(report1)
 	session1 := models.RecordingSession{
+		ProductID:             pid,
 		SessionNo:             "REC_SHARED_01",
 		Name:                  "公共录制批次 1",
 		Scope:                 models.ScopeShared,
@@ -432,13 +443,13 @@ func TestGetDashboardOverview_DeduplicatesViolationEdges_AndSubsystemFilter(t *t
 		Edges: []topology.ConsistencyEdgeResult{
 			{
 				Status:      topology.StatusViolation,
-				SrcModuleID: &modA.ID,
+				SrcModuleID: &modAID64,
 				ServiceName: "dophi.pay.PayService", // 与批次 1 相同违规边
 				CallCount:   20,
 			},
 			{
 				Status:      topology.StatusViolation,
-				SrcModuleID: &modB.ID,
+				SrcModuleID: &modBID64,
 				ServiceName: "dophi.wms.WmsService", // PROC_B 的违规边
 				CallCount:   15,
 			},
@@ -446,6 +457,7 @@ func TestGetDashboardOverview_DeduplicatesViolationEdges_AndSubsystemFilter(t *t
 	}
 	r2JSON, _ := json.Marshal(report2)
 	session2 := models.RecordingSession{
+		ProductID:             pid,
 		SessionNo:             "REC_SHARED_02",
 		Name:                  "公共录制批次 2",
 		Scope:                 models.ScopeShared,

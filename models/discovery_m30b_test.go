@@ -22,15 +22,15 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		t.Fatalf("二次幂等 SetupWithDB 失败: %v", err)
 	}
 
-	// 2. 验证核心业务表（M53 暂为 45 张，M54 移除 4 张旧拓扑表并新增 2 张 profile/binding 表后将调整）+ contract_settings 全部注册且存在
+	// 2. 验证核心业务表（ADR-36 §3.5: 43 张业务表 + contract_settings = 44 张自有表）全部注册且存在
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 45 {
-		t.Fatalf("BusinessTableNames 期望 45 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
+	if len(bizTables) != 43 {
+		t.Fatalf("BusinessTableNames 期望 43 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
 	}
 
 	allModels := []tabler{
-		Subsystem{}, FunctionalGroup{}, ArchProcessGroup{}, ArchProcess{},
-		Module{}, ServiceContract{}, ModuleService{}, ModuleDependency{},
+		ArchProfile{}, ArchProcessGroup{}, ArchProcess{}, ModuleProcessBinding{},
+		ServiceContract{}, ModuleService{}, ModuleDependency{},
 		Agent{}, Process{}, ProtoSchema{}, ProtoOperation{},
 		RecordingSession{}, RpcRecord{}, ReplayTask{}, ReplayItem{},
 		GoldenSuite{}, GoldenSuiteItem{}, CIGateRun{}, TopologyLayout{},
@@ -38,7 +38,7 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		ProtoSyncJob{}, ProtoGovernanceConfig{}, ProtoPoolReconcileRun{},
 		ProtoPublishRun{}, ProtoPipelineRun{}, BreakingChangeEvent{},
 		CheckRule{}, VocabularyTerm{}, CheckReport{}, CheckViolation{}, MRCheckRun{}, Notification{},
-		DiscoverySnapshot{}, ServicePlacement{}, ProcessDependency{}, DependencyDecision{}, AttributionJob{}, MigBackup{},
+		DiscoverySnapshot{}, ServicePlacement{}, ProcessDependency{}, DependencyDecision{}, AttributionJob{},
 		ProductCIToken{},
 		ModuleSetting{},
 	}
@@ -86,36 +86,29 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		t.Fatalf("期望保留 uk_contract_mod_svc_name_excl，实际 count=%d", idxCnt)
 	}
 
-	// 4. 构造基础实体以校验 CHECK I1、FK RESTRICT 与 ServicePlacement 派生一致性
-	sub := Subsystem{Code: "SUB_M30B", Name: "M30b子系统"}
-	if err := db.Create(&sub).Error; err != nil {
-		t.Fatalf("创建 Subsystem 失败: %v", err)
+	// 4. 构造基础实体以校验 CHECK I1 与 ServicePlacement 派生一致性
+	tree, err := SeedTestProductTree(db, "M30B_PROD", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree 失败: %v", err)
 	}
-	fg := FunctionalGroup{SubsystemID: sub.ID, Code: "FG_M30B", Name: "M30b功能组", Level: 1, Path: "/1/"}
-	if err := db.Create(&fg).Error; err != nil {
-		t.Fatalf("创建 FunctionalGroup 失败: %v", err)
+	subID := tree.Subsystem.ID
+	defMod := PlatformArchElement{Identifier: "LIB_M30B", NameCn: "M30b契约库", NameEn: "LIB_M30B", Type: ArchElemTypeModule, ParentID: &subID}
+	if err := db.Create(&defMod).Error; err != nil {
+		t.Fatalf("创建契约库 PlatformArchElement 失败: %v", err)
 	}
-	pgrp := ArchProcessGroup{Code: "PGRP_M30B", Name: "M30b进程组"}
+	pgrp := ArchProcessGroup{ProductID: tree.Product.ID, Code: "PGRP_M30B", Name: "M30b进程组"}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建 ArchProcessGroup 失败: %v", err)
 	}
-	ap := ArchProcess{GroupID: pgrp.ID, Code: "ap-m30b", Name: "ap-m30b"}
+	ap := ArchProcess{ProductID: tree.Product.ID, GroupID: pgrp.ID, Code: "ap-m30b", Name: "ap-m30b"}
 	if err := db.Create(&ap).Error; err != nil {
 		t.Fatalf("创建 ArchProcess 失败: %v", err)
 	}
-	mod := Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_M30B", Name: "M30b模块", ModuleKind: ModuleKindBusiness}
-	if err := db.Create(&mod).Error; err != nil {
-		t.Fatalf("创建 Module 失败: %v", err)
-	}
-	defMod := Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "LIB_M30B", Name: "M30b契约库", ModuleKind: ModuleKindContractLib}
-	if err := db.Create(&defMod).Error; err != nil {
-		t.Fatalf("创建契约库 Module 失败: %v", err)
-	}
-	sc := ServiceContract{ServiceName: "m30b.v1.MultiSvc", DefinerModuleID: defMod.ID, ProvideMode: ContractProvideModeMultiImpl}
+	sc := ServiceContract{ProductID: tree.Product.ID, ServiceName: "m30b.v1.MultiSvc", DefinerElementID: defMod.ID, ProvideMode: ContractProvideModeMultiImpl}
 	if err := db.Create(&sc).Error; err != nil {
 		t.Fatalf("创建 ServiceContract 失败: %v", err)
 	}
-	agent := Agent{Name: "agent-m30b", Endpoint: "192.168.56.101:19001", Scope: ScopeShared, Status: AgentStatusOnline}
+	agent := Agent{ProductID: tree.Product.ID, Name: "agent-m30b", Endpoint: "192.168.56.101:19001", Scope: ScopeShared, Status: AgentStatusOnline}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -132,22 +125,23 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		t.Fatalf("创建 Process 失败: %v", err)
 	}
 
-	// 4a. CHECK I1: 未认领 (module_id IS NULL) + source='MANUAL' 必须被 DB 拒绝
-	if err := db.Exec(`INSERT INTO contract_module_services (module_id, service_name, source, diff_ignore_paths, created_by, created_at, updated_at) VALUES (NULL, 'svc.bad.manual', 'MANUAL', '[]', 0, now(), now())`).Error; err == nil {
+	// 4a. CHECK I1: 未认领 (module_element_id IS NULL) + source='MANUAL' 必须被 DB 拒绝
+	if err := db.Exec(`INSERT INTO contract_module_services (product_id, module_element_id, service_name, source, diff_ignore_paths, created_by, created_at, updated_at) VALUES (?, NULL, 'svc.bad.manual', 'MANUAL', '[]', 0, now(), now())`, tree.Product.ID).Error; err == nil {
 		t.Fatalf("未认领服务 source=MANUAL 应当触发 CHECK I1 违例报错")
 	}
 	// 4b. CHECK I1: 未认领 + contract_id IS NOT NULL 必须被 DB 拒绝
-	if err := db.Exec(`INSERT INTO contract_module_services (module_id, contract_id, impl_key, service_name, source, diff_ignore_paths, created_by, created_at, updated_at) VALUES (NULL, ?, 'k1', 'svc.bad.contract', 'CSG_DISCOVERED', '[]', 0, now(), now())`, sc.ID).Error; err == nil {
+	if err := db.Exec(`INSERT INTO contract_module_services (product_id, module_element_id, contract_id, impl_key, service_name, source, diff_ignore_paths, created_by, created_at, updated_at) VALUES (?, NULL, ?, 'k1', 'svc.bad.contract', 'CSG_DISCOVERED', '[]', 0, now(), now())`, tree.Product.ID, sc.ID).Error; err == nil {
 		t.Fatalf("未认领服务携带 contract_id 应当触发 CHECK I1 违例报错")
 	}
 	// 4c. CHECK I1: 未认领 + impl_key <> '' 必须被 DB 拒绝
-	if err := db.Exec(`INSERT INTO contract_module_services (module_id, impl_key, service_name, source, diff_ignore_paths, created_by, created_at, updated_at) VALUES (NULL, 'k1', 'svc.bad.impl', 'CSG_DISCOVERED', '[]', 0, now(), now())`).Error; err == nil {
+	if err := db.Exec(`INSERT INTO contract_module_services (product_id, module_element_id, impl_key, service_name, source, diff_ignore_paths, created_by, created_at, updated_at) VALUES (?, NULL, 'k1', 'svc.bad.impl', 'CSG_DISCOVERED', '[]', 0, now(), now())`, tree.Product.ID).Error; err == nil {
 		t.Fatalf("未认领服务携带 impl_key 应当触发 CHECK I1 违例报错")
 	}
 
 	// 4d. 合法未认领服务写入成功
 	unclaimed := ModuleService{
-		ModuleID:        nil,
+		ProductID:       tree.Product.ID,
+		ModuleElementID: nil,
 		ServiceName:     "svc.good.discovered",
 		Source:          ServiceSourceCSGDiscovered,
 		DiffIgnorePaths: datatypes.JSON("[]"),
@@ -156,18 +150,16 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		t.Fatalf("合法未认领服务写入失败: %v", err)
 	}
 
-	// 4e. FK RESTRICT 阻断裸删 Module
+	// 4e. 软引用已认领服务写入成功（无跨库物理 FK 阻断 architecture_elements）
 	claimed := ModuleService{
-		ModuleID:        Uint64Ptr(mod.ID),
+		ProductID:       tree.Product.ID,
+		ModuleElementID: UintPtr(tree.Module.ID),
 		ServiceName:     "svc.claimed.test",
 		Source:          ServiceSourceManual,
 		DiffIgnorePaths: datatypes.JSON("[]"),
 	}
 	if err := db.Create(&claimed).Error; err != nil {
 		t.Fatalf("创建已认领服务失败: %v", err)
-	}
-	if err := db.Exec(`DELETE FROM contract_modules WHERE id = ?`, mod.ID).Error; err == nil {
-		t.Fatalf("存在关联 ModuleService 时裸删 contract_modules 应当被 FK RESTRICT 阻断")
 	}
 
 	// 4f. ServicePlacement 冗余列强制派生一致性校验

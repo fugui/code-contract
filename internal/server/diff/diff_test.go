@@ -42,25 +42,31 @@ func TestValidateReplayProcessCompatibility(t *testing.T) {
 	db.Create(&archOrder)
 	db.Create(&archStock)
 
-	sub := models.Subsystem{Code: "SUB_M4", Name: "重放子系统", CreatedBy: 1}
+	prod := models.PlatformArchElement{Identifier: "PROD_M4", NameCn: "重放产品", NameEn: "PROD_M4", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	sub := models.PlatformArchElement{Identifier: "SUB_M4", NameCn: "重放子系统", NameEn: "SUB_M4", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_M4", Name: "重放功能组", Level: 1, CreatedBy: 1}
+	grp := models.PlatformArchElement{Identifier: "GRP_M4", NameCn: "重放功能组", NameEn: "GRP_M4", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	db.Create(&grp)
 
-	modOrder := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, ArchProcessID: &archOrder.ID, Code: "MOD_ORDER", Name: "订单模块", CreatedBy: 1}
-	modStock := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, ArchProcessID: &archStock.ID, Code: "MOD_STOCK", Name: "库存模块", CreatedBy: 1}
+	modOrder := models.PlatformArchElement{Identifier: "MOD_ORDER", NameCn: "订单模块", NameEn: "MOD_ORDER", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
+	modStock := models.PlatformArchElement{Identifier: "MOD_STOCK", NameCn: "库存模块", NameEn: "MOD_STOCK", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	db.Create(&modOrder)
 	db.Create(&modStock)
+	_, _ = models.EnsureArchProfile(db, 0, modOrder, 1)
+	_, _ = models.EnsureArchProfile(db, 0, modStock, 1)
+	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: modOrder.ID, ArchProcessID: archOrder.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: modStock.ID, ArchProcessID: archStock.ID, BindingSource: models.BindingSourceManual})
 
 	archProcModules := map[uint64][]uint64{
-		archOrder.ID: {modOrder.ID},
-		archStock.ID: {modStock.ID},
+		archOrder.ID: {uint64(modOrder.ID)},
+		archStock.ID: {uint64(modStock.ID)},
 	}
 
 	// 提供接口
 	provideMap := map[string]uint64{
-		"dophi.order.OrderService:CreateOrder": modOrder.ID,
-		"dophi.stock.StockService:DeductStock": modStock.ID,
+		"dophi.order.OrderService:CreateOrder": uint64(modOrder.ID),
+		"dophi.stock.StockService:DeductStock": uint64(modStock.ID),
 	}
 
 	// 2. 模拟用户 A 与用户 B 的 Agent 与进程
@@ -180,18 +186,22 @@ func TestValidateReplayProcessCompatibility_AfterProcessUnmount(t *testing.T) {
 	archOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "ARCH_ORDER_UNM", Name: "订单解耦进程", DefaultListenPort: 18001}
 	db.Create(&archOrder)
 
-	sub := models.Subsystem{Code: "SUB_UNM", Name: "解耦子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_UNM", NameCn: "解耦产品", NameEn: "PROD_UNM", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	sub := models.PlatformArchElement{Identifier: "SUB_UNM", NameCn: "解耦子系统", NameEn: "SUB_UNM", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_UNM", Name: "解耦功能组", Level: 1}
+	grp := models.PlatformArchElement{Identifier: "GRP_UNM", NameCn: "解耦功能组", NameEn: "GRP_UNM", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	db.Create(&grp)
-	modOrder := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, ArchProcessID: &archOrder.ID, Code: "MOD_ORDER_UNM", Name: "订单模块"}
+	modOrder := models.PlatformArchElement{Identifier: "MOD_ORDER_UNM", NameCn: "订单模块", NameEn: "MOD_ORDER_UNM", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	db.Create(&modOrder)
+	_, _ = models.EnsureArchProfile(db, 0, modOrder, 1)
+	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: modOrder.ID, ArchProcessID: archOrder.ID, BindingSource: models.BindingSourceManual})
 
 	archProcModules := map[uint64][]uint64{
-		archOrder.ID: {modOrder.ID},
+		archOrder.ID: {uint64(modOrder.ID)},
 	}
 	provideMap := map[string]uint64{
-		"dophi.order.OrderService:CreateOrder": modOrder.ID,
+		"dophi.order.OrderService:CreateOrder": uint64(modOrder.ID),
 	}
 
 	agtShared := models.Agent{Name: "agt-unm-shared", Endpoint: "http://127.0.0.1:19811", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
@@ -676,19 +686,26 @@ func TestValidateReplayProcessCompatibility_MultiImplIngress(t *testing.T) {
 	db.Create(&archB)
 	db.Create(&archC)
 
-	sub := models.Subsystem{Code: "SUB_MULTI", Name: "多实现子系统", CreatedBy: 1}
+	prod := models.PlatformArchElement{Identifier: "PROD_MULTI", NameCn: "多实现产品", NameEn: "PROD_MULTI", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	sub := models.PlatformArchElement{Identifier: "SUB_MULTI", NameCn: "多实现子系统", NameEn: "SUB_MULTI", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_MULTI", Name: "功能组", Level: 1, CreatedBy: 1}
+	grp := models.PlatformArchElement{Identifier: "GRP_MULTI", NameCn: "功能组", NameEn: "GRP_MULTI", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	db.Create(&grp)
 
-	modB := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, ArchProcessID: &archB.ID, Code: "MOD_IMPL_B", Name: "模块B", CreatedBy: 1}
-	modC := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, ArchProcessID: &archC.ID, Code: "MOD_IMPL_C", Name: "模块C", CreatedBy: 1}
+	modB := models.PlatformArchElement{Identifier: "MOD_IMPL_B", NameCn: "模块B", NameEn: "MOD_IMPL_B", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
+	modC := models.PlatformArchElement{Identifier: "MOD_IMPL_C", NameCn: "模块C", NameEn: "MOD_IMPL_C", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	db.Create(&modB)
 	db.Create(&modC)
+	_, _ = models.EnsureArchProfile(db, 0, modB, 1)
+	_, _ = models.EnsureArchProfile(db, 0, modC, 1)
+	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: modB.ID, ArchProcessID: archB.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: modC.ID, ArchProcessID: archC.ID, BindingSource: models.BindingSourceManual})
 
+	modBID := uint64(modB.ID)
 	archProcModules := map[uint64][]uint64{
-		archB.ID: {modB.ID},
-		archC.ID: {modC.ID},
+		archB.ID: {modBID},
+		archC.ID: {uint64(modC.ID)},
 	}
 
 	agt := models.Agent{Name: "agt-test", Endpoint: "http://127.0.0.1:18090", Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: 1}
@@ -705,7 +722,7 @@ func TestValidateReplayProcessCompatibility_MultiImplIngress(t *testing.T) {
 		ArchProcessID: archB.ID,
 		Code:          "ARCH_B",
 		Name:          "实现进程B",
-		ModuleIDs:     []uint64{modB.ID},
+		ModuleIDs:     []uint64{modBID},
 		ListenPort:    18011,
 	}
 	snapsBytes, _ := json.Marshal([]models.ProcessSnapshotItem{*sourceSnap})
@@ -729,7 +746,7 @@ func TestValidateReplayProcessCompatibility_MultiImplIngress(t *testing.T) {
 		{
 			ServiceName: "cros.trade.PayService",
 			Operation:   "Pay",
-			DstModuleID: &modB.ID,
+			DstModuleID: &modBID,
 		},
 	}
 
@@ -784,29 +801,38 @@ func TestDiffEngine_CrossTransportMeshExpectedVsTCPActual_Pass(t *testing.T) {
 func TestCollectReplayTargetServices_ExpandsDispatchAndCompatPIDSuffixFallback(t *testing.T) {
 	db := setupIsolatedDiffDB(t)
 
-	sub := models.Subsystem{Code: "SUB_DIFF_EXP", Name: "重放展开子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_DIFF_EXP", NameCn: "重放展开产品", NameEn: "PROD_DIFF_EXP", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "SUB_DIFF_EXP", NameCn: "重放展开子系统", NameEn: "SUB_DIFF_EXP", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_DIFF_EXP", Name: "功能组", Level: 1, Path: "/1/"}
+	fg := models.PlatformArchElement{Identifier: "FG_DIFF_EXP", NameCn: "功能组", NameEn: "FG_DIFF_EXP", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	_ = db.Create(&fg).Error
 	pgrp := models.ArchProcessGroup{Code: "PGRP_DIFF_EXP", Name: "进程组"}
 	_ = db.Create(&pgrp).Error
 	apOrder := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-order-diff", Name: "订单进程"}
 	_ = db.Create(&apOrder).Error
 
-	modLib := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_LIB_DIFF", Name: "契约库", ModuleKind: models.ModuleKindContractLib}
-	modOrder := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ORDER_DIFF", Name: "订单模块", ArchProcessID: &apOrder.ID}
-	modWechat := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_WECHAT_DIFF", Name: "微信模块"}
-	modAlipay := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_ALIPAY_DIFF", Name: "支付宝模块"}
+	modLib := models.PlatformArchElement{Identifier: "MOD_LIB_DIFF", NameCn: "契约库", NameEn: "MOD_LIB_DIFF", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
+	modOrder := models.PlatformArchElement{Identifier: "MOD_ORDER_DIFF", NameCn: "订单模块", NameEn: "MOD_ORDER_DIFF", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
+	modWechat := models.PlatformArchElement{Identifier: "MOD_WECHAT_DIFF", NameCn: "微信模块", NameEn: "MOD_WECHAT_DIFF", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
+	modAlipay := models.PlatformArchElement{Identifier: "MOD_ALIPAY_DIFF", NameCn: "支付宝模块", NameEn: "MOD_ALIPAY_DIFF", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
 	_ = db.Create(&modLib).Error
 	_ = db.Create(&modOrder).Error
 	_ = db.Create(&modWechat).Error
 	_ = db.Create(&modAlipay).Error
+	if profLib, err := models.EnsureArchProfile(db, 0, modLib, 1); err == nil {
+		_ = db.Model(profLib).Update("module_kind", models.ModuleKindContractLib).Error
+	}
+	for _, m := range []models.PlatformArchElement{modOrder, modWechat, modAlipay} {
+		_, _ = models.EnsureArchProfile(db, 0, m, 1)
+	}
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: modOrder.ID, ArchProcessID: apOrder.ID, BindingSource: models.BindingSourceManual}).Error
 
-	contract := models.ServiceContract{ServiceName: "demo.payment.PaymentService", DefinerModuleID: modLib.ID, ProvideMode: models.ContractProvideModeMultiImpl}
+	contract := models.ServiceContract{ProductID: 0, ServiceName: "demo.payment.PaymentService", DefinerElementID: modLib.ID, ProvideMode: models.ContractProvideModeMultiImpl}
 	_ = db.Create(&contract).Error
-	_ = db.Create(&models.ModuleService{ModuleID: models.Uint64Ptr(modWechat.ID), ContractID: &contract.ID, ServiceName: "PaymentService-WeChat", ProtoServiceName: "demo.payment.PaymentService", ImplKey: "WeChat", IsCustomServiceName: true}).Error
-	_ = db.Create(&models.ModuleService{ModuleID: models.Uint64Ptr(modAlipay.ID), ContractID: &contract.ID, ServiceName: "PaymentService-Alipay", ProtoServiceName: "demo.payment.PaymentService", ImplKey: "Alipay", IsCustomServiceName: true}).Error
-	_ = db.Create(&models.ModuleDependency{ConsumerModuleID: modOrder.ID, ContractID: &contract.ID}).Error
+	_ = db.Create(&models.ModuleService{ProductID: 0, ModuleElementID: models.UintPtr(modWechat.ID), ContractID: &contract.ID, ServiceName: "PaymentService-WeChat", ProtoServiceName: "demo.payment.PaymentService", ImplKey: "WeChat", IsCustomServiceName: true}).Error
+	_ = db.Create(&models.ModuleService{ProductID: 0, ModuleElementID: models.UintPtr(modAlipay.ID), ContractID: &contract.ID, ServiceName: "PaymentService-Alipay", ProtoServiceName: "demo.payment.PaymentService", ImplKey: "Alipay", IsCustomServiceName: true}).Error
+	_ = db.Create(&models.ModuleDependency{ProductID: 0, ConsumerElementID: modOrder.ID, ContractID: &contract.ID}).Error
 
 	// 1. 验证 collectReplayTargetServices 展开 DISPATCH 契约的全部运行期实例名 (G-07)
 	targets := collectReplayTargetServices(db, agentproto.CSGStrategyPubStub, apOrder.ID, nil, nil, nil, nil)
@@ -823,8 +849,8 @@ func TestCollectReplayTargetServices_ExpandsDispatchAndCompatPIDSuffixFallback(t
 	sourceSnap := &models.ProcessSnapshotItem{ProcessID: 10, ArchProcessID: 100}
 	targetProc := &models.Process{ID: 20, ArchProcessID: 200, EffectiveListenPort: 19001}
 	targetAgent := &models.Agent{Scope: models.ScopeShared}
-	archProcModules := map[uint64][]uint64{200: {modWechat.ID}}
-	provideMap := map[string]uint64{"PaymentService-0": modWechat.ID}
+	archProcModules := map[uint64][]uint64{200: {uint64(modWechat.ID)}}
+	provideMap := map[string]uint64{"PaymentService-0": uint64(modWechat.ID)}
 	selected := []models.RpcRecord{{ServiceName: "PaymentService-0-52341", Operation: "Pay"}}
 
 	if err := ValidateReplayProcessCompatibility(1, false, session, selected, sourceSnap, targetProc, targetAgent, archProcModules, provideMap); err != nil {

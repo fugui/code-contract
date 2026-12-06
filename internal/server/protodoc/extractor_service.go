@@ -78,88 +78,207 @@ type serviceSubsystemInfo struct {
 	SubsystemName string
 }
 
+type protodocArchIndex struct {
+	elemByID     map[uint]models.PlatformArchElement
+	profByElemID map[uint]models.ArchProfile
+	procCodeByEl map[uint]string
+	ownerNameByU map[uint]string
+}
+
+func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) *protodocArchIndex {
+	idx := &protodocArchIndex{
+		elemByID:     make(map[uint]models.PlatformArchElement),
+		profByElemID: make(map[uint]models.ArchProfile),
+		procCodeByEl: make(map[uint]string),
+		ownerNameByU: make(map[uint]string),
+	}
+	if db == nil {
+		return idx
+	}
+	var elems []models.PlatformArchElement
+	if productID > 0 {
+		if loaded, err := models.LoadProductArchElements(db, productID); err == nil {
+			elems = loaded
+		}
+	} else {
+		_ = db.Order("id ASC").Find(&elems).Error
+	}
+	ownerIDSet := make(map[uint]struct{})
+	for _, el := range elems {
+		idx.elemByID[el.ID] = el
+		if loadProcAndOwner && el.OwnerID != nil && *el.OwnerID > 0 {
+			ownerIDSet[*el.OwnerID] = struct{}{}
+		}
+	}
+	var profs []models.ArchProfile
+	pq := db.Model(&models.ArchProfile{})
+	if productID > 0 {
+		pq = pq.Where("product_id = ?", productID)
+	}
+	if err := pq.Find(&profs).Error; err == nil {
+		for _, p := range profs {
+			idx.profByElemID[p.ArchElementID] = p
+		}
+	}
+	if !loadProcAndOwner {
+		return idx
+	}
+
+	var bindings []models.ModuleProcessBinding
+	bq := db.Model(&models.ModuleProcessBinding{})
+	if productID > 0 {
+		bq = bq.Where("product_id = ?", productID)
+	}
+	if err := bq.Order("id ASC").Find(&bindings).Error; err == nil && len(bindings) > 0 {
+		apIDs := make([]uint64, 0, len(bindings))
+		seenAP := make(map[uint64]struct{})
+		for _, b := range bindings {
+			if _, ok := seenAP[b.ArchProcessID]; !ok {
+				seenAP[b.ArchProcessID] = struct{}{}
+				apIDs = append(apIDs, b.ArchProcessID)
+			}
+		}
+		var aps []models.ArchProcess
+		if err := db.Select("id", "code").Where("id IN ?", apIDs).Find(&aps).Error; err == nil {
+			apCode := make(map[uint64]string, len(aps))
+			for _, ap := range aps {
+				apCode[ap.ID] = ap.Code
+			}
+			for _, b := range bindings {
+				if _, exists := idx.procCodeByEl[b.ModuleElementID]; !exists {
+					idx.procCodeByEl[b.ModuleElementID] = apCode[b.ArchProcessID]
+				}
+			}
+		}
+	}
+	if len(ownerIDSet) > 0 {
+		uIDs := make([]uint, 0, len(ownerIDSet))
+		for id := range ownerIDSet {
+			uIDs = append(uIDs, id)
+		}
+		var users []models.User
+		if err := db.Select("id", "name", "username").Where("id IN ?", uIDs).Find(&users).Error; err == nil {
+			for _, u := range users {
+				if u.Name != "" {
+					idx.ownerNameByU[u.ID] = u.Name
+				} else {
+					idx.ownerNameByU[u.ID] = u.Username
+				}
+			}
+		}
+	}
+	return idx
+}
+
+func (idx *protodocArchIndex) subsystemOf(elemID uint) (uint64, string) {
+	curID := elemID
+	visited := make(map[uint]struct{}, 16)
+	for depth := 0; depth < 32; depth++ {
+		el, ok := idx.elemByID[curID]
+		if !ok {
+			return 0, ""
+		}
+		if el.Type == models.ArchElemTypeSubsystem {
+			return uint64(el.ID), el.DisplayName()
+		}
+		if el.ParentID == nil || *el.ParentID == 0 {
+			return 0, ""
+		}
+		if _, seen := visited[curID]; seen {
+			return 0, ""
+		}
+		visited[curID] = struct{}{}
+		curID = *el.ParentID
+	}
+	return 0, ""
+}
+
+func (idx *protodocArchIndex) moduleMeta(elemID uint) (code, name string, subID uint64, subName, procCode, ownerName string) {
+	if el, ok := idx.elemByID[elemID]; ok {
+		code = el.Identifier
+		name = el.DisplayName()
+		subID, subName = idx.subsystemOf(elemID)
+		procCode = idx.procCodeByEl[elemID]
+		if el.OwnerID != nil {
+			ownerName = idx.ownerNameByU[*el.OwnerID]
+		}
+		return
+	}
+	if prof, ok := idx.profByElemID[elemID]; ok {
+		code = prof.CachedIdentifier
+		name = strings.TrimSpace(prof.CachedName)
+		if name == "" {
+			name = code
+		}
+		if name != "" && !strings.HasSuffix(name, "(已移除)") {
+			name += " (已移除)"
+		}
+		procCode = idx.procCodeByEl[elemID]
+	}
+	return
+}
+
 func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[string]struct{}) map[string]serviceSubsystemInfo {
 	out := make(map[string]serviceSubsystemInfo)
 	if db == nil || len(svcNamesSet) == 0 {
 		return out
 	}
 
-	type svcSubRow struct {
-		ServiceName   string `gorm:"column:service_name"`
-		SubsystemID   uint64 `gorm:"column:subsystem_id"`
-		SubsystemName string `gorm:"column:subsystem_name"`
-	}
+	idx := loadProtodocArchIndex(db, productID, false)
 
-	// 1. 先按 ModuleService.service_name 认领记录解析子系统归属（单条轻量 JOIN，避免大 IN 列表与全量 Preload）
-	var modRows []svcSubRow
-	if err := db.Raw(`
-		SELECT ms.service_name AS service_name,
-		       sub.id AS subsystem_id,
-		       sub.name AS subsystem_name
-		FROM contract_module_services AS ms
-		JOIN contract_modules AS m ON m.id = ms.module_id
-		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
-		WHERE ms.product_id = ?
-		ORDER BY ms.id ASC
-	`, productID).Scan(&modRows).Error; err == nil {
-		for _, r := range modRows {
-			if _, needed := svcNamesSet[r.ServiceName]; !needed {
+	// 1. 先按 ModuleService.service_name 与 proto_service_name 认领记录解析子系统归属
+	var modSvcs []models.ModuleService
+	msQ := db.Select("id, service_name, proto_service_name, module_element_id").
+		Where("product_id = ? AND module_element_id IS NOT NULL", productID).
+		Order("id ASC")
+	if err := msQ.Find(&modSvcs).Error; err == nil {
+		for _, ms := range modSvcs {
+			if ms.ModuleElementID == nil || *ms.ModuleElementID == 0 {
 				continue
 			}
-			if _, exists := out[r.ServiceName]; !exists {
-				out[r.ServiceName] = serviceSubsystemInfo{
-					SubsystemID:   r.SubsystemID,
-					SubsystemName: r.SubsystemName,
+			subID, subName := idx.subsystemOf(*ms.ModuleElementID)
+			if subID == 0 {
+				continue
+			}
+			if _, needed := svcNamesSet[ms.ServiceName]; needed {
+				if _, exists := out[ms.ServiceName]; !exists {
+					out[ms.ServiceName] = serviceSubsystemInfo{
+						SubsystemID:   subID,
+						SubsystemName: subName,
+					}
 				}
 			}
-		}
-	}
-
-	// 1b. 再按 ModuleService.proto_service_name 映射补充子系统归属（覆盖 <服务名>-<实例名> 短名认领场景）
-	var protoModRows []svcSubRow
-	if err := db.Raw(`
-		SELECT ms.proto_service_name AS service_name,
-		       sub.id AS subsystem_id,
-		       sub.name AS subsystem_name
-		FROM contract_module_services AS ms
-		JOIN contract_modules AS m ON m.id = ms.module_id
-		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
-		WHERE ms.product_id = ? AND ms.proto_service_name <> ''
-		ORDER BY ms.id ASC
-	`, productID).Scan(&protoModRows).Error; err == nil {
-		for _, r := range protoModRows {
-			if _, needed := svcNamesSet[r.ServiceName]; !needed {
-				continue
-			}
-			if _, exists := out[r.ServiceName]; !exists {
-				out[r.ServiceName] = serviceSubsystemInfo{
-					SubsystemID:   r.SubsystemID,
-					SubsystemName: r.SubsystemName,
+			if protoSvc := strings.TrimSpace(ms.ProtoServiceName); protoSvc != "" {
+				if _, needed := svcNamesSet[protoSvc]; needed {
+					if _, exists := out[protoSvc]; !exists {
+						out[protoSvc] = serviceSubsystemInfo{
+							SubsystemID:   subID,
+							SubsystemName: subName,
+						}
+					}
 				}
 			}
 		}
 	}
 
 	// 2. 再补充 ServiceContract 定义方的子系统归属
-	var contractRows []svcSubRow
-	if err := db.Raw(`
-		SELECT sc.service_name AS service_name,
-		       sub.id AS subsystem_id,
-		       sub.name AS subsystem_name
-		FROM contract_service_contracts AS sc
-		JOIN contract_modules AS m ON m.id = sc.definer_module_id
-		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
-		WHERE sc.product_id = ?
-		ORDER BY sc.id ASC
-	`, productID).Scan(&contractRows).Error; err == nil {
-		for _, r := range contractRows {
-			if _, needed := svcNamesSet[r.ServiceName]; !needed {
+	var contracts []models.ServiceContract
+	if err := db.Select("id, service_name, definer_element_id").
+		Where("product_id = ?", productID).
+		Order("id ASC").
+		Find(&contracts).Error; err == nil {
+		for _, sc := range contracts {
+			if _, needed := svcNamesSet[sc.ServiceName]; !needed {
 				continue
 			}
-			if _, exists := out[r.ServiceName]; !exists {
-				out[r.ServiceName] = serviceSubsystemInfo{
-					SubsystemID:   r.SubsystemID,
-					SubsystemName: r.SubsystemName,
+			if _, exists := out[sc.ServiceName]; exists {
+				continue
+			}
+			subID, subName := idx.subsystemOf(sc.DefinerElementID)
+			if subID > 0 {
+				out[sc.ServiceName] = serviceSubsystemInfo{
+					SubsystemID:   subID,
+					SubsystemName: subName,
 				}
 			}
 		}
@@ -1292,34 +1411,31 @@ func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName st
 		return lineage
 	}
 
+	archIdx := loadProtodocArchIndex(db, productID, true)
+
 	var contract models.ServiceContract
 	hasContract := false
-	if err := db.Preload("DefinerModule.Subsystem").
-		Where("product_id = ? AND service_name = ?", productID, serviceName).
+	if err := db.Where("product_id = ? AND service_name = ?", productID, serviceName).
 		First(&contract).Error; err == nil {
 		hasContract = true
 		lineage.ClaimStatus = "CONTRACT"
+		mCode, mName, subID, subName, _, _ := archIdx.moduleMeta(contract.DefinerElementID)
 		def := &ContractDefinerDTO{
 			ContractID:      contract.ID,
 			ServiceName:     contract.ServiceName,
-			DefinerModuleID: contract.DefinerModuleID,
+			DefinerModuleID: uint64(contract.DefinerElementID),
+			ModuleCode:      mCode,
+			ModuleName:      mName,
+			SubsystemID:     subID,
+			SubsystemName:   subName,
 			ProvideMode:     contract.ProvideMode,
 			ImplKeyLabel:    contract.ImplKeyLabel,
-		}
-		if contract.DefinerModule != nil {
-			def.ModuleCode = contract.DefinerModule.Code
-			def.ModuleName = contract.DefinerModule.Name
-			if contract.DefinerModule.Subsystem != nil {
-				def.SubsystemID = contract.DefinerModule.Subsystem.ID
-				def.SubsystemName = contract.DefinerModule.Subsystem.Name
-			}
 		}
 		lineage.Definer = def
 	}
 
 	var impls []models.ModuleService
-	q := db.Preload("Module.Subsystem").Preload("Module.ArchProcess").Preload("Module.Owner").
-		Where("product_id = ?", productID)
+	q := db.Where("product_id = ?", productID)
 	if hasContract {
 		q = q.Where("contract_id = ? OR service_name = ? OR proto_service_name = ?", contract.ID, serviceName, serviceName)
 	} else {
@@ -1327,34 +1443,23 @@ func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName st
 	}
 	if err := q.Order("impl_key ASC, id ASC").Find(&impls).Error; err == nil && len(impls) > 0 {
 		for _, im := range impls {
-			if im.ModuleID == nil || *im.ModuleID == 0 {
+			if im.ModuleElementID == nil || *im.ModuleElementID == 0 {
 				continue
 			}
+			mCode, mName, subID, subName, procCode, ownerName := archIdx.moduleMeta(*im.ModuleElementID)
 			dto := ServiceImplementationDTO{
 				ServiceID:           im.ID,
-				ModuleID:            *im.ModuleID,
+				ModuleID:            uint64(*im.ModuleElementID),
+				ModuleCode:          mCode,
+				ModuleName:          mName,
+				SubsystemID:         subID,
+				SubsystemName:       subName,
+				ArchProcessCode:     procCode,
+				OwnerName:           ownerName,
 				ImplKey:             im.ImplKey,
 				InstanceName:        agentproto.ParseRuntimeServiceName(im.ServiceName).InstanceName,
 				IsCustomServiceName: im.IsCustomServiceName,
 				ServiceName:         im.ServiceName,
-			}
-			if im.Module != nil {
-				dto.ModuleCode = im.Module.Code
-				dto.ModuleName = im.Module.Name
-				if im.Module.Subsystem != nil {
-					dto.SubsystemID = im.Module.Subsystem.ID
-					dto.SubsystemName = im.Module.Subsystem.Name
-				}
-				if im.Module.ArchProcess != nil {
-					dto.ArchProcessCode = im.Module.ArchProcess.Code
-				}
-				if im.Module.Owner != nil {
-					if im.Module.Owner.Name != "" {
-						dto.OwnerName = im.Module.Owner.Name
-					} else {
-						dto.OwnerName = im.Module.Owner.Username
-					}
-				}
 			}
 			lineage.Implementations = append(lineage.Implementations, dto)
 		}
@@ -1370,7 +1475,7 @@ func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName st
 
 	if hasContract || len(serviceIDs) > 0 {
 		var deps []models.ModuleDependency
-		depQ := db.Preload("ConsumerModule.Subsystem").Preload("ConsumerModule.ArchProcess")
+		depQ := db.Model(&models.ModuleDependency{})
 		switch {
 		case hasContract && len(serviceIDs) > 0:
 			depQ = depQ.Where("contract_id = ? OR service_id IN ?", contract.ID, serviceIDs)
@@ -1382,29 +1487,27 @@ func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName st
 		if err := depQ.Order("id ASC").Find(&deps).Error; err == nil {
 			seenMod := make(map[uint64]struct{})
 			for _, dep := range deps {
-				if dep.ConsumerModule == nil {
+				if dep.ConsumerElementID == 0 {
 					continue
 				}
-				if _, ok := seenMod[dep.ConsumerModule.ID]; ok {
+				cModID := uint64(dep.ConsumerElementID)
+				if _, ok := seenMod[cModID]; ok {
 					continue
 				}
-				seenMod[dep.ConsumerModule.ID] = struct{}{}
+				seenMod[cModID] = struct{}{}
 				depType := "DEPEND"
 				if dep.ContractID != nil {
 					depType = "DISPATCH"
 				}
+				mCode, mName, subID, subName, procCode, _ := archIdx.moduleMeta(dep.ConsumerElementID)
 				dto := ServiceConsumerDTO{
-					ModuleID:   dep.ConsumerModule.ID,
-					ModuleCode: dep.ConsumerModule.Code,
-					ModuleName: dep.ConsumerModule.Name,
-					DepType:    depType,
-				}
-				if dep.ConsumerModule.Subsystem != nil {
-					dto.SubsystemID = dep.ConsumerModule.Subsystem.ID
-					dto.SubsystemName = dep.ConsumerModule.Subsystem.Name
-				}
-				if dep.ConsumerModule.ArchProcess != nil {
-					dto.ArchProcessCode = dep.ConsumerModule.ArchProcess.Code
+					ModuleID:        cModID,
+					ModuleCode:      mCode,
+					ModuleName:      mName,
+					SubsystemID:     subID,
+					SubsystemName:   subName,
+					ArchProcessCode: procCode,
+					DepType:         depType,
 				}
 				lineage.Consumers = append(lineage.Consumers, dto)
 			}

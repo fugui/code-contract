@@ -132,10 +132,13 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 		q.PageSize = 25
 	}
 
+	snap, err := LoadProductArchSnapshot(db.WithContext(ctx), q.ProductID)
+	if err != nil {
+		return nil, err
+	}
+
 	var allSvcs []models.ModuleService
-	svcQ := db.WithContext(ctx).
-		Preload("Module").
-		Preload("Contract.DefinerModule")
+	svcQ := db.WithContext(ctx).Preload("Contract")
 	if q.ProductID > 0 {
 		svcQ = svcQ.Where("product_id = ?", q.ProductID)
 	}
@@ -146,7 +149,7 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 	}
 
 	var allContracts []models.ServiceContract
-	cQ := db.WithContext(ctx).Preload("DefinerModule")
+	cQ := db.WithContext(ctx)
 	if q.ProductID > 0 {
 		cQ = cQ.Where("product_id = ?", q.ProductID)
 	}
@@ -260,8 +263,13 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 		sort.Slice(candidateAPIDs, func(i, j int) bool { return candidateAPIDs[i] < candidateAPIDs[j] })
 
 		modName := ""
-		if svc.Module != nil {
-			modName = svc.Module.Name
+		var modIDPtr *uint64
+		if svc.ModuleElementID != nil && *svc.ModuleElementID > 0 {
+			mID := uint64(*svc.ModuleElementID)
+			modIDPtr = &mID
+			if summary := snap.ModuleSummary(*svc.ModuleElementID); summary != nil {
+				modName = summary.Name
+			}
 		}
 
 		// 同步收集同 .pb 契约名下的运行期实例（未绑定实例必须具有权威 SHARED+CONFIRMED+ACTIVE 放置）
@@ -278,11 +286,11 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 				}
 				if existingContract := contractByName[protoKey]; existingContract != nil {
 					cid := existingContract.ID
-					did := existingContract.DefinerModuleID
+					did := uint64(existingContract.DefinerElementID)
 					cg.ExistingContractID = &cid
 					cg.ExistingDefinerModID = &did
-					if existingContract.DefinerModule != nil {
-						cg.ExistingDefinerName = existingContract.DefinerModule.Name
+					if summary := snap.ModuleSummary(existingContract.DefinerElementID); summary != nil {
+						cg.ExistingDefinerName = summary.Name
 					}
 				}
 				contractGroupMap[protoKey] = cg
@@ -303,7 +311,7 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 				InstanceName:      parsedSvc.InstanceName,
 				IsDefaultInstance: parsedSvc.IsDefaultInstance,
 				Claimed:           svc.IsClaimed(),
-				ModuleID:          svc.ModuleID,
+				ModuleID:          modIDPtr,
 				ModuleName:        modName,
 				ContractID:        svc.ContractID,
 				ImplKey:           svc.ImplKey,
@@ -329,16 +337,18 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 				summary.MultiHostCount++
 				targetGroupAPs = candidateAPIDs
 			}
-		} else if svc.Module != nil && svc.Module.ArchProcessID != nil {
-			expectedAP := *svc.Module.ArchProcessID
-			for _, apID := range candidateAPIDs {
-				if apID != expectedAP {
-					targetGroupAPs = append(targetGroupAPs, apID)
+		} else if svc.ModuleElementID != nil {
+			boundAPs := snap.BoundArchProcessIDs(*svc.ModuleElementID)
+			if len(boundAPs) > 0 {
+				for _, apID := range candidateAPIDs {
+					if !containsUint64(boundAPs, apID) {
+						targetGroupAPs = append(targetGroupAPs, apID)
+					}
 				}
-			}
-			if len(targetGroupAPs) > 0 {
-				itemKind = InboxKindPlacementDrift
-				summary.PlacementDriftCount++
+				if len(targetGroupAPs) > 0 {
+					itemKind = InboxKindPlacementDrift
+					summary.PlacementDriftCount++
+				}
 			}
 		}
 
@@ -358,7 +368,7 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 			ProtoServiceName:        svc.ProtoServiceName,
 			ProtoSuggestedName:      svc.ProtoSuggestedName,
 			Kind:                    itemKind,
-			ModuleID:                svc.ModuleID,
+			ModuleID:                modIDPtr,
 			ModuleName:              modName,
 			Placements:              plDTOs,
 			CandidateArchProcessIDs: candidateAPIDs,

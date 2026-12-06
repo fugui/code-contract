@@ -42,31 +42,38 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	otherTok := generateTestJWT(t, otherUser)
 
 	// 1. 构造架构：1 个核心进程 ap1 未来将承载 2 个模块 mod1/mod2；ap2 承载消费方模块 modCons；ap3 承载多宿主另一方
-	sub := models.Subsystem{Code: "SC22_SUB", Name: "SC22子系统"}
+	prod := models.PlatformArchElement{Identifier: "SC22_PROD", NameCn: "SC22产品", NameEn: "SC22_PROD", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "SC22_SUB", NameCn: "SC22子系统", NameEn: "SC22_SUB", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "SC22_FG", Name: "SC22功能组", Level: 1, Path: "/1/"}
+	fg := models.PlatformArchElement{Identifier: "SC22_FG", NameCn: "SC22功能组", NameEn: "SC22_FG", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&fg).Error
-	pgrp := models.ArchProcessGroup{Code: "PGRP_SC22", Name: "SC22进程组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_SC22", Name: "SC22进程组"}
 	_ = db.Create(&pgrp).Error
 
-	ap1 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-sc22-core", Name: "核心复合进程", Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-sc22-edge", Name: "边缘网关进程", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{GroupID: pgrp.ID, Code: "prv-sc22", Name: "私有实验进程", Lifecycle: models.ArchProcLifecycleProvisional}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-sc22-core", Name: "核心复合进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-sc22-edge", Name: "边缘网关进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "prv-sc22", Name: "私有实验进程", Lifecycle: models.ArchProcLifecycleProvisional}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 	_ = db.Create(&apPriv).Error
 
-	mod1 := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "SC22_M1", Name: "订单模块", OwnerID: &modOwner.ID, LayerLevel: 2}
-	mod2 := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "SC22_M2", Name: "支付模块", OwnerID: &modOwner.ID, LayerLevel: 2}
-	modCons := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "SC22_CONS", Name: "网关模块", ArchProcessID: &ap2.ID, OwnerID: &modOwner.ID, LayerLevel: 5}
-	libMod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "SC22_LIB", Name: "共享接口库", ModuleKind: models.ModuleKindContractLib}
+	mod1 := models.PlatformArchElement{Identifier: "SC22_M1", NameCn: "订单模块", NameEn: "SC22_M1", Type: models.ArchElemTypeModule, ParentID: &fg.ID, OwnerID: &modOwner.ID}
+	mod2 := models.PlatformArchElement{Identifier: "SC22_M2", NameCn: "支付模块", NameEn: "SC22_M2", Type: models.ArchElemTypeModule, ParentID: &fg.ID, OwnerID: &modOwner.ID}
+	modCons := models.PlatformArchElement{Identifier: "SC22_CONS", NameCn: "网关模块", NameEn: "SC22_CONS", Type: models.ArchElemTypeModule, ParentID: &fg.ID, OwnerID: &modOwner.ID}
+	libMod := models.PlatformArchElement{Identifier: "SC22_LIB", NameCn: "共享接口库", NameEn: "SC22_LIB", Type: models.ArchElemTypeModule, ParentID: &fg.ID}
 	_ = db.Create(&mod1).Error
 	_ = db.Create(&mod2).Error
 	_ = db.Create(&modCons).Error
 	_ = db.Create(&libMod).Error
+	_ = db.Create(&models.ArchProfile{ProductID: prod.ID, ArchElementID: mod1.ID, ElementType: models.ArchElemTypeModule, LayerLevel: 2, ModuleKind: models.ModuleKindBusiness, Status: models.ArchProfileStatusActive, CachedIdentifier: mod1.Identifier, CachedName: mod1.NameCn}).Error
+	_ = db.Create(&models.ArchProfile{ProductID: prod.ID, ArchElementID: mod2.ID, ElementType: models.ArchElemTypeModule, LayerLevel: 2, ModuleKind: models.ModuleKindBusiness, Status: models.ArchProfileStatusActive, CachedIdentifier: mod2.Identifier, CachedName: mod2.NameCn}).Error
+	_ = db.Create(&models.ArchProfile{ProductID: prod.ID, ArchElementID: modCons.ID, ElementType: models.ArchElemTypeModule, LayerLevel: 5, ModuleKind: models.ModuleKindBusiness, Status: models.ArchProfileStatusActive, CachedIdentifier: modCons.Identifier, CachedName: modCons.NameCn}).Error
+	_ = db.Create(&models.ArchProfile{ProductID: prod.ID, ArchElementID: libMod.ID, ElementType: models.ArchElemTypeModule, LayerLevel: 0, ModuleKind: models.ModuleKindContractLib, Status: models.ArchProfileStatusActive, CachedIdentifier: libMod.Identifier, CachedName: libMod.NameCn}).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: modCons.ID, ArchProcessID: ap2.ID, BindingSource: models.BindingSourceManual, Confidence: models.BindingConfidenceHigh}).Error
 
-	sharedAgent := models.Agent{Name: "sc22-shared", Endpoint: "http://10.70.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	privAgent := models.Agent{Name: "sc22-private", Endpoint: "http://10.70.9.1:19001", Scope: models.ScopePrivate, OwnerID: &otherUser.ID, Status: models.AgentStatusOnline}
+	sharedAgent := models.Agent{ProductID: prod.ID, Name: "sc22-shared", Endpoint: "http://10.70.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	privAgent := models.Agent{ProductID: prod.ID, Name: "sc22-private", Endpoint: "http://10.70.9.1:19001", Scope: models.ScopePrivate, OwnerID: &otherUser.ID, Status: models.AgentStatusOnline}
 	_ = db.Create(&sharedAgent).Error
 	_ = db.Create(&privAgent).Error
 
@@ -84,10 +91,10 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	pPriv := mkProc(privAgent.ID, apPriv.ID, 33009)
 
 	// 2. 创建未认领服务：svc1/svc2 同属 ap1（验证 1 进程 : N 模块），svcMulti 横跨 ap1+ap2（验证 MULTI_HOST 拆分），svcPriv 仅私有环境
-	svc1 := models.ModuleService{ServiceName: "sc22.v1.OrderSvc", ProtoServiceName: "sc22.v1.OrderSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svc2 := models.ModuleService{ServiceName: "sc22.v1.PaySvc", ProtoServiceName: "sc22.v1.PaySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcMulti := models.ModuleService{ServiceName: "sc22.v1.NotifySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcPriv := models.ModuleService{ServiceName: "sc22.v1.PrivateOnlySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svc1 := models.ModuleService{ProductID: prod.ID, ServiceName: "sc22.v1.OrderSvc", ProtoServiceName: "sc22.v1.OrderSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svc2 := models.ModuleService{ProductID: prod.ID, ServiceName: "sc22.v1.PaySvc", ProtoServiceName: "sc22.v1.PaySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcMulti := models.ModuleService{ProductID: prod.ID, ServiceName: "sc22.v1.NotifySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcPriv := models.ModuleService{ProductID: prod.ID, ServiceName: "sc22.v1.PrivateOnlySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 	_ = db.Create(&svc1).Error
 	_ = db.Create(&svc2).Error
 	_ = db.Create(&svcMulti).Error
@@ -121,21 +128,25 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 
 	// 历史录制调用（用于验证认领后 REATTRIBUTE 归因回补）
 	sess := models.RecordingSession{
+		ProductID: prod.ID,
 		SessionNo: "SC22_S1", Name: "SC22历史录制", Scope: models.ScopeShared, OwnerID: admin.ID,
 		Status: models.SessionStatusCompleted, LeasedAgentIDs: datatypes.JSON("[]"), TargetProcessIDs: datatypes.JSON("[]"),
 	}
 	_ = db.Create(&sess).Error
 	_ = db.Create(&models.RpcRecord{
+		ProductID: prod.ID,
 		CreatedAt: now, SessionID: sess.ID, SeqNo: 1, AgentID: sharedAgent.ID, ProcessID: p2.ID,
 		CapturedPID: 101, ConnKey: "c1", Direction: models.RpcDirEgress, ExchangeType: models.ExchangeUnary,
 		SrcAddr: "10.70.1.1:40001", DstAddr: "10.70.1.1:33001", ReqCapturedAtNs: now.UnixNano(),
 		TransportProto: 1, SNO: 1, ServiceName: svc1.ServiceName, Operation: "Create", IsReplayable: true,
 	}).Error
 
+	prodHeader := fmt.Sprintf("%d", prod.ID)
 	postJSON := func(path, token string, body any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Product-Id", prodHeader)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
@@ -145,6 +156,7 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	// Step A: GET /api/arch/inbox 仅返回 SHARED 权威环境分组，不含 PrivateOnlySvc
 	reqInbox := httptest.NewRequest(http.MethodGet, "/api/arch/inbox", nil)
 	reqInbox.Header.Set("Authorization", "Bearer "+otherTok)
+	reqInbox.Header.Set("X-Product-Id", prodHeader)
 	wInbox := httptest.NewRecorder()
 	r.ServeHTTP(wInbox, reqInbox)
 	if wInbox.Code != http.StatusOK {
@@ -193,6 +205,7 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	}
 	reqJob := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/attribution-jobs/%d", *claimResp.AttributionJobID), nil)
 	reqJob.Header.Set("Authorization", "Bearer "+ownerTok)
+	reqJob.Header.Set("X-Product-Id", prodHeader)
 	wJob := httptest.NewRecorder()
 	r.ServeHTTP(wJob, reqJob)
 	if wJob.Code != http.StatusOK {
@@ -200,7 +213,7 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	}
 	var rec models.RpcRecord
 	_ = db.Where("session_id = ? AND seq_no = 1", sess.ID).First(&rec).Error
-	if rec.SrcModuleID == nil || *rec.SrcModuleID != modCons.ID || rec.DstModuleID == nil || *rec.DstModuleID != mod1.ID {
+	if rec.SrcModuleID == nil || *rec.SrcModuleID != uint64(modCons.ID) || rec.DstModuleID == nil || *rec.DstModuleID != uint64(mod1.ID) {
 		t.Fatalf("历史 RPC 记录应被回补 src=modCons dst=mod1，实际: %+v", rec)
 	}
 
@@ -264,7 +277,8 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	defer mockGit.Close()
 
 	repo := models.GitRepo{
-		Name: "sc22-repo", Provider: models.GitProviderGitLab,
+		ProductID: models.UintPtr(prod.ID),
+		Name:      "sc22-repo", Provider: models.GitProviderGitLab,
 		RepoURL: mockGit.URL + "/sc22/repo.git", APIBaseURL: mockGit.URL + "/api/v4",
 		DefaultBranch: "main", AuthType: models.GitAuthToken, SyncMode: models.GitSyncWebhook,
 		PlatformRepoID: 1, SourceMode: models.GitSourceModePlatformShared,
@@ -272,6 +286,7 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	_ = repo.SetCredentials("tok")
 	_ = db.Create(&repo).Error
 	bundle := models.GitProtoBundle{
+		ProductID: prod.ID,
 		GitRepoID: repo.ID, BundleName: "sc22", TargetSchemaName: "sc22-schema",
 		Category: models.ProtoCategoryBusiness, SubdirPath: "proto", IncludeDirsJSON: datatypes.JSON(`["."]`),
 	}
@@ -287,7 +302,8 @@ service OrderSvc { rpc Create (Req) returns (Rsp); }
 message Req { string id = 1; }
 message Rsp { bool ok = 1; }`
 	sc, _, _, err := reg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
-		Name: bundle.TargetSchemaName, Category: bundle.Category, VersionTag: "v1",
+		ProductID: prod.ID,
+		Name:      bundle.TargetSchemaName, Category: bundle.Category, VersionTag: "v1",
 		Files: map[string]string{"order.proto": v1}, ProtoIncludeDirs: []string{"."}, AutoActivate: true,
 	})
 	if err != nil {
@@ -322,29 +338,35 @@ func TestClaimMultiInstanceAndDispatchHTTP_ADR34(t *testing.T) {
 	adminTok := generateTestJWT(t, admin)
 	normalTok := generateTestJWT(t, normal)
 
-	sub := models.Subsystem{Code: "ADR34_SUB", Name: "ADR34子系统"}
+	prod := models.PlatformArchElement{Identifier: "ADR34_PROD", NameCn: "ADR34产品", NameEn: "ADR34_PROD", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "ADR34_SUB", NameCn: "ADR34子系统", NameEn: "ADR34_SUB", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "ADR34_FG", Name: "ADR34分组", Level: 1, Path: "/1/"}
+	fg := models.PlatformArchElement{Identifier: "ADR34_FG", NameCn: "ADR34分组", NameEn: "ADR34_FG", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&fg).Error
-	pg := models.ArchProcessGroup{Code: "ADR34_PG", Name: "ADR34进程组"}
+	pg := models.ArchProcessGroup{ProductID: prod.ID, Code: "ADR34_PG", Name: "ADR34进程组"}
 	_ = db.Create(&pg).Error
-	ap1 := models.ArchProcess{GroupID: pg.ID, Code: "ap-adr34-1", Name: "进程1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{GroupID: pg.ID, Code: "ap-adr34-2", Name: "进程2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apCons := models.ArchProcess{GroupID: pg.ID, Code: "ap-adr34-cons", Name: "消费进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pg.ID, Code: "ap-adr34-1", Name: "进程1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: pg.ID, Code: "ap-adr34-2", Name: "进程2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apCons := models.ArchProcess{ProductID: prod.ID, GroupID: pg.ID, Code: "ap-adr34-cons", Name: "消费进程", Lifecycle: models.ArchProcLifecycleConfirmed}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 	_ = db.Create(&apCons).Error
 
-	libMod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ModuleKind: models.ModuleKindContractLib, Code: "adr34-lib", Name: "ADR34契约库"}
-	mod1 := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ArchProcessID: &ap1.ID, ModuleKind: models.ModuleKindBusiness, Code: "adr34-m1", Name: "实现模块1"}
-	mod2 := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ArchProcessID: &ap2.ID, ModuleKind: models.ModuleKindBusiness, Code: "adr34-m2", Name: "实现模块2"}
-	modCons := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ArchProcessID: &apCons.ID, ModuleKind: models.ModuleKindBusiness, Code: "adr34-cons", Name: "消费模块"}
+	libMod := models.PlatformArchElement{Identifier: "adr34-lib", NameCn: "ADR34契约库", NameEn: "adr34-lib", Type: models.ArchElemTypeModule, ParentID: &fg.ID}
+	mod1 := models.PlatformArchElement{Identifier: "adr34-m1", NameCn: "实现模块1", NameEn: "adr34-m1", Type: models.ArchElemTypeModule, ParentID: &fg.ID}
+	mod2 := models.PlatformArchElement{Identifier: "adr34-m2", NameCn: "实现模块2", NameEn: "adr34-m2", Type: models.ArchElemTypeModule, ParentID: &fg.ID}
+	modCons := models.PlatformArchElement{Identifier: "adr34-cons", NameCn: "消费模块", NameEn: "adr34-cons", Type: models.ArchElemTypeModule, ParentID: &fg.ID}
 	_ = db.Create(&libMod).Error
 	_ = db.Create(&mod1).Error
 	_ = db.Create(&mod2).Error
 	_ = db.Create(&modCons).Error
+	_ = db.Create(&models.ArchProfile{ProductID: prod.ID, ArchElementID: libMod.ID, ElementType: models.ArchElemTypeModule, ModuleKind: models.ModuleKindContractLib, Status: models.ArchProfileStatusActive, CachedIdentifier: libMod.Identifier, CachedName: libMod.NameCn}).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: mod1.ID, ArchProcessID: ap1.ID, BindingSource: models.BindingSourceManual, Confidence: models.BindingConfidenceHigh}).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: mod2.ID, ArchProcessID: ap2.ID, BindingSource: models.BindingSourceManual, Confidence: models.BindingConfidenceHigh}).Error
+	_ = db.Create(&models.ModuleProcessBinding{ProductID: prod.ID, ModuleElementID: modCons.ID, ArchProcessID: apCons.ID, BindingSource: models.BindingSourceManual, Confidence: models.BindingConfidenceHigh}).Error
 
-	agt := models.Agent{Name: "agt-adr34", Endpoint: "http://127.0.0.1:19191", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agt := models.Agent{ProductID: prod.ID, Name: "agt-adr34", Endpoint: "http://127.0.0.1:19191", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agt).Error
 	proc1 := models.Process{AgentID: agt.ID, ArchProcessID: ap1.ID, EffectiveListenPort: 19101}
 	proc2 := models.Process{AgentID: agt.ID, ArchProcessID: ap2.ID, EffectiveListenPort: 19102}
@@ -353,8 +375,8 @@ func TestClaimMultiInstanceAndDispatchHTTP_ADR34(t *testing.T) {
 	_ = db.Create(&proc2).Error
 	_ = db.Create(&procCons).Error
 
-	svc1 := models.ModuleService{ServiceName: "adr34.v1.PaySvc-WeChat", ProtoServiceName: "adr34.v1.PaySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svc2 := models.ModuleService{ServiceName: "adr34.v1.PaySvc-Alipay", ProtoServiceName: "adr34.v1.PaySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svc1 := models.ModuleService{ProductID: prod.ID, ServiceName: "adr34.v1.PaySvc-WeChat", ProtoServiceName: "adr34.v1.PaySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svc2 := models.ModuleService{ProductID: prod.ID, ServiceName: "adr34.v1.PaySvc-Alipay", ProtoServiceName: "adr34.v1.PaySvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 	if err := db.Create(&svc1).Error; err != nil {
 		t.Fatalf("create svc1: %v", err)
 	}
@@ -365,10 +387,12 @@ func TestClaimMultiInstanceAndDispatchHTTP_ADR34(t *testing.T) {
 	_ = db.Create(&models.ServicePlacement{AgentID: agt.ID, ProcessID: proc2.ID, ArchProcessID: ap2.ID, ModuleServiceID: svc2.ID, Status: models.PlacementStatusActive}).Error
 	_ = db.Create(&models.ProcessDependency{AgentID: agt.ID, ConsumerProcessID: procCons.ID, ConsumerArchProcessID: apCons.ID, ServiceName: svc1.ServiceName, ServiceID: &svc1.ID, Status: models.PlacementStatusActive}).Error
 
+	prodHeader := fmt.Sprintf("%d", prod.ID)
 	postJSON := func(path, tok string, body any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("X-Product-Id", prodHeader)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
@@ -378,6 +402,7 @@ func TestClaimMultiInstanceAndDispatchHTTP_ADR34(t *testing.T) {
 	// 1. 查询收件箱应存在 1 张 MULTI_INSTANCE_CONTRACT 聚合卡片
 	reqInbox := httptest.NewRequest(http.MethodGet, "/api/arch/inbox?kind=MULTI_INSTANCE_CONTRACT", nil)
 	reqInbox.Header.Set("Authorization", "Bearer "+adminTok)
+	reqInbox.Header.Set("X-Product-Id", prodHeader)
 	wInbox := httptest.NewRecorder()
 	r.ServeHTTP(wInbox, reqInbox)
 	if wInbox.Code != http.StatusOK || !strings.Contains(wInbox.Body.String(), "adr34.v1.PaySvc") {
@@ -428,7 +453,7 @@ func TestClaimMultiInstanceAndDispatchHTTP_ADR34(t *testing.T) {
 		t.Fatalf("DISPATCH 裁决期望 200，实际 %d body=%s", wDec.Code, wDec.Body.String())
 	}
 	var cnt int64
-	db.Model(&models.ModuleDependency{}).Where("consumer_module_id = ? AND contract_id IS NOT NULL", modCons.ID).Count(&cnt)
+	db.Model(&models.ModuleDependency{}).Where("consumer_element_id = ? AND contract_id IS NOT NULL", modCons.ID).Count(&cnt)
 	if cnt != 1 {
 		t.Fatalf("消费模块应建立 1 条 DISPATCH 依赖，实际 %d", cnt)
 	}

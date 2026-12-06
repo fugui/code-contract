@@ -14,6 +14,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/protodoc"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -177,7 +178,7 @@ func buildPoolSummary(db *gorm.DB, productID uint) ProtoPoolSummaryDTO {
 		}
 		_ = applyProductScope(db.Model(&models.ModuleService{}), productID).
 			Select("service_name, proto_service_name").
-			Where("(service_name IN ? OR proto_service_name IN ?) AND module_id IS NOT NULL", activeSvcNames, activeSvcNames).
+			Where("(service_name IN ? OR proto_service_name IN ?) AND module_element_id IS NOT NULL", activeSvcNames, activeSvcNames).
 			Scan(&claimedRows).Error
 
 		claimedSet := make(map[string]struct{}, len(claimedRows))
@@ -455,7 +456,7 @@ func ListProtoSchemas(c *gin.Context) {
 			}
 			_ = applyProductScope(models.DB.Model(&models.ModuleService{}), productID).
 				Select("service_name, proto_service_name").
-				Where("(service_name IN ? OR proto_service_name IN ?) AND module_id IS NOT NULL", allSvcNames, allSvcNames).
+				Where("(service_name IN ? OR proto_service_name IN ?) AND module_element_id IS NOT NULL", allSvcNames, allSvcNames).
 				Scan(&claimedRows).Error
 			for _, cr := range claimedRows {
 				if cr.ServiceName != "" {
@@ -1248,9 +1249,9 @@ func ListProtoServices(c *gin.Context) {
 	}
 
 	if claimedStatus == "CLAIMED" {
-		baseQuery = baseQuery.Where("EXISTS (SELECT 1 FROM contract_module_services ms WHERE ms.product_id = ? AND ms.module_id IS NOT NULL AND (ms.service_name = po.service_name OR ms.proto_service_name = po.service_name))", productID)
+		baseQuery = baseQuery.Where("EXISTS (SELECT 1 FROM contract_module_services ms WHERE ms.product_id = ? AND ms.module_element_id IS NOT NULL AND (ms.service_name = po.service_name OR ms.proto_service_name = po.service_name))", productID)
 	} else if claimedStatus == "UNCLAIMED" {
-		baseQuery = baseQuery.Where("NOT EXISTS (SELECT 1 FROM contract_module_services ms WHERE ms.product_id = ? AND ms.module_id IS NOT NULL AND (ms.service_name = po.service_name OR ms.proto_service_name = po.service_name))", productID)
+		baseQuery = baseQuery.Where("NOT EXISTS (SELECT 1 FROM contract_module_services ms WHERE ms.product_id = ? AND ms.module_element_id IS NOT NULL AND (ms.service_name = po.service_name OR ms.proto_service_name = po.service_name))", productID)
 	}
 
 	// 统计不同 service_name 的总数
@@ -1316,20 +1317,23 @@ func ListProtoServices(c *gin.Context) {
 
 	// 批量查询架构认领情况（同时匹配 service_name 与 proto_service_name）
 	var moduleSvcs []models.ModuleService
-	_ = applyProductScope(models.DB.Preload("Module.Subsystem"), productID).
-		Where("(service_name IN ? OR proto_service_name IN ?) AND module_id IS NOT NULL", pageServices, pageServices).
+	_ = applyProductScope(models.DB, productID).
+		Where("(service_name IN ? OR proto_service_name IN ?) AND module_element_id IS NOT NULL", pageServices, pageServices).
 		Order("id ASC").
 		Find(&moduleSvcs).Error
+	archSnap, _ := topology.LoadProductArchSnapshot(models.DB, productID)
 	claimedMap := make(map[string]*ClaimedModuleDTO)
 	for _, ms := range moduleSvcs {
-		if ms.Module != nil && ms.ModuleID != nil {
+		if ms.ModuleElementID != nil && *ms.ModuleElementID > 0 {
 			dto := &ClaimedModuleDTO{
-				ModuleID:   *ms.ModuleID,
-				ModuleName: ms.Module.Name,
+				ModuleID: uint64(*ms.ModuleElementID),
 			}
-			if ms.Module.Subsystem != nil {
-				dto.SubsystemID = ms.Module.Subsystem.ID
-				dto.SubsystemName = ms.Module.Subsystem.Name
+			if archSnap != nil {
+				if summary := archSnap.ModuleSummary(*ms.ModuleElementID); summary != nil {
+					dto.ModuleName = summary.Name
+					dto.SubsystemID = uint64(summary.SubsystemID)
+					dto.SubsystemName = summary.SubsystemName
+				}
 			}
 			if ms.ServiceName != "" {
 				if _, exists := claimedMap[ms.ServiceName]; !exists {
@@ -1606,13 +1610,14 @@ func GetProtoSchemaSummary(c *gin.Context) {
 
 	var moduleSvcs []models.ModuleService
 	if len(orderedSvcNames) > 0 {
-		_ = applyProductScope(models.DB.Preload("Module.Subsystem"), productID).Where("service_name IN ? AND module_id IS NOT NULL", orderedSvcNames).Find(&moduleSvcs).Error
+		_ = applyProductScope(models.DB, productID).Where("service_name IN ? AND module_element_id IS NOT NULL", orderedSvcNames).Find(&moduleSvcs).Error
 	}
+	archSnap, _ := topology.LoadProductArchSnapshot(models.DB, productID)
 
 	claimedCount := 0
 	claimedModMap := make(map[string]*models.ModuleService)
 	for i := range moduleSvcs {
-		if moduleSvcs[i].ModuleID != nil {
+		if moduleSvcs[i].ModuleElementID != nil {
 			claimedModMap[moduleSvcs[i].ServiceName] = &moduleSvcs[i]
 		}
 	}
@@ -1620,13 +1625,14 @@ func GetProtoSchemaSummary(c *gin.Context) {
 	servicesSummary := make([]ServiceSummaryItem, 0, len(orderedSvcNames))
 	for _, name := range orderedSvcNames {
 		item := svcMap[name]
-		if ms, ok := claimedModMap[name]; ok {
+		if ms, ok := claimedModMap[name]; ok && ms.ModuleElementID != nil {
 			item.IsClaimed = true
-			item.ClaimedModuleID = ms.ModuleID
-			if ms.Module != nil {
-				item.ClaimedModuleName = ms.Module.Name
-				if ms.Module.Subsystem != nil {
-					item.ClaimedSubsystemName = ms.Module.Subsystem.Name
+			id64 := uint64(*ms.ModuleElementID)
+			item.ClaimedModuleID = &id64
+			if archSnap != nil {
+				if summary := archSnap.ModuleSummary(*ms.ModuleElementID); summary != nil {
+					item.ClaimedModuleName = summary.Name
+					item.ClaimedSubsystemName = summary.SubsystemName
 				}
 			}
 			claimedCount++

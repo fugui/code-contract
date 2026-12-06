@@ -176,7 +176,7 @@ func GetAgent(c *gin.Context) {
 	}
 
 	procs := make([]models.Process, 0)
-	if err := models.DB.Preload("ArchProcess.Group").Preload("ArchProcess.Modules").
+	if err := models.DB.Preload("ArchProcess.Group").Preload("ArchProcess.Bindings").
 		Where("agent_id = ?", agent.ID).
 		Order("effective_listen_port ASC, id ASC").
 		Find(&procs).Error; err != nil {
@@ -655,7 +655,7 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 	}(id)
 
 	var updatedProcs []models.Process
-	if err := models.DB.Preload("ArchProcess.Group").Preload("ArchProcess.Modules").
+	if err := models.DB.Preload("ArchProcess.Group").Preload("ArchProcess.Bindings").
 		Where("agent_id = ?", id).
 		Order("effective_listen_port ASC, id ASC").
 		Find(&updatedProcs).Error; err != nil {
@@ -869,7 +869,7 @@ func RearmAgentProbes(c *gin.Context) {
 
 	// 刷新查询最新进程列表
 	procs := make([]models.Process, 0)
-	_ = models.DB.Preload("ArchProcess.Group").Preload("ArchProcess.Modules").
+	_ = models.DB.Preload("ArchProcess.Group").Preload("ArchProcess.Bindings").
 		Where("agent_id = ?", agent.ID).
 		Order("effective_listen_port ASC, id ASC").
 		Find(&procs).Error

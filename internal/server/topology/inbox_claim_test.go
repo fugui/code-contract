@@ -25,7 +25,7 @@ func TestClaimServices_RBAC_ModuleOwnerSucceeds_OtherOwner403_NormalUser403(t *t
 	sOwner, sSub, sAdmin, sOther := mk("rbac.v1.OwnerSvc"), mk("rbac.v1.SubSvc"), mk("rbac.v1.AdminSvc"), mk("rbac.v1.OtherSvc")
 
 	// 普通用户（非 Module/Subsystem 负责人）403
-	if _, err := ClaimServices(ctx, e.db, e.op(e.otherUser, false), []ClaimItem{{ServiceID: sOther.ID, ModuleID: e.modA.ID}}); !errors.Is(err, ErrClaimForbidden) {
+	if _, err := ClaimServices(ctx, e.db, e.op(e.otherUser, false), []ClaimItem{{ServiceID: sOther.ID, ModuleID: uint64(e.modA.ID)}}); !errors.Is(err, ErrClaimForbidden) {
 		t.Fatalf("普通用户认领期望 ErrClaimForbidden，实际: %v", err)
 	}
 	var reloaded models.ModuleService
@@ -34,7 +34,7 @@ func TestClaimServices_RBAC_ModuleOwnerSucceeds_OtherOwner403_NormalUser403(t *t
 	}
 
 	// Module 负责人认领本人模块 -> 成功，并回填 claimed_by/claimed_at
-	res, err := ClaimServices(ctx, e.db, e.op(e.modOwner, false), []ClaimItem{{ServiceID: sOwner.ID, ModuleID: e.modA.ID}})
+	res, err := ClaimServices(ctx, e.db, e.op(e.modOwner, false), []ClaimItem{{ServiceID: sOwner.ID, ModuleID: uint64(e.modA.ID)}})
 	if err != nil {
 		t.Fatalf("模块负责人认领失败: %v", err)
 	}
@@ -43,20 +43,19 @@ func TestClaimServices_RBAC_ModuleOwnerSucceeds_OtherOwner403_NormalUser403(t *t
 	}
 	reloaded = models.ModuleService{}
 	_ = e.db.First(&reloaded, sOwner.ID).Error
-	if !reloaded.IsClaimed() || reloaded.ModuleIDVal() != e.modA.ID || reloaded.ClaimedBy != e.modOwner.ID || reloaded.ClaimedAt == nil {
+	if !reloaded.IsClaimed() || reloaded.ModuleIDVal() != uint64(e.modA.ID) || reloaded.ClaimedBy != e.modOwner.ID || reloaded.ClaimedAt == nil {
 		t.Fatalf("认领结果不符: %+v", reloaded)
 	}
 
-	// 他人模块：模块负责人认领非本人负责（subOwner 负责子系统而 libMod 无负责人 -> 子系统负责人可）
-	// modOwner 尝试认领进 libMod（无 owner，属 subOwner 子系统）-> 403
-	if _, err := ClaimServices(ctx, e.db, e.op(e.modOwner, false), []ClaimItem{{ServiceID: sSub.ID, ModuleID: e.libMod.ID}}); !errors.Is(err, ErrClaimForbidden) {
+	// 他人模块：modOwner 尝试认领进 libMod（无 owner，属 subOwner 子系统）-> 403
+	if _, err := ClaimServices(ctx, e.db, e.op(e.modOwner, false), []ClaimItem{{ServiceID: sSub.ID, ModuleID: uint64(e.libMod.ID)}}); !errors.Is(err, ErrClaimForbidden) {
 		t.Fatalf("他人负责模块认领期望 ErrClaimForbidden，实际: %v", err)
 	}
 
 	// 混合批次：任一目标模块越权则整批 403 且零写入
 	if _, err := ClaimServices(ctx, e.db, e.op(e.modOwner, false), []ClaimItem{
-		{ServiceID: sSub.ID, ModuleID: e.modB.ID},
-		{ServiceID: sOther.ID, ModuleID: e.libMod.ID},
+		{ServiceID: sSub.ID, ModuleID: uint64(e.modB.ID)},
+		{ServiceID: sOther.ID, ModuleID: uint64(e.libMod.ID)},
 	}); !errors.Is(err, ErrClaimForbidden) {
 		t.Fatalf("混合批次期望 ErrClaimForbidden，实际: %v", err)
 	}
@@ -67,23 +66,23 @@ func TestClaimServices_RBAC_ModuleOwnerSucceeds_OtherOwner403_NormalUser403(t *t
 	}
 
 	// Subsystem 负责人认领子系统下任意模块 -> 成功
-	if _, err := ClaimServices(ctx, e.db, e.op(e.subOwner, false), []ClaimItem{{ServiceID: sSub.ID, ModuleID: e.modB.ID}}); err != nil {
+	if _, err := ClaimServices(ctx, e.db, e.op(e.subOwner, false), []ClaimItem{{ServiceID: sSub.ID, ModuleID: uint64(e.modB.ID)}}); err != nil {
 		t.Fatalf("子系统负责人认领失败: %v", err)
 	}
 	// 管理员 -> 成功
-	if _, err := ClaimServices(ctx, e.db, e.op(e.adminUser, true), []ClaimItem{{ServiceID: sAdmin.ID, ModuleID: e.modA.ID}}); err != nil {
+	if _, err := ClaimServices(ctx, e.db, e.op(e.adminUser, true), []ClaimItem{{ServiceID: sAdmin.ID, ModuleID: uint64(e.modA.ID)}}); err != nil {
 		t.Fatalf("管理员认领失败: %v", err)
 	}
 
 	// 已认领服务再次认领 -> 冲突
-	if _, err := ClaimServices(ctx, e.db, e.op(e.adminUser, true), []ClaimItem{{ServiceID: sAdmin.ID, ModuleID: e.modB.ID}}); !errors.Is(err, ErrClaimAlreadyClaimed) {
+	if _, err := ClaimServices(ctx, e.db, e.op(e.adminUser, true), []ClaimItem{{ServiceID: sAdmin.ID, ModuleID: uint64(e.modB.ID)}}); !errors.Is(err, ErrClaimAlreadyClaimed) {
 		t.Fatalf("重复认领期望 ErrClaimAlreadyClaimed，实际: %v", err)
 	}
 	// 空批次 / 不存在
 	if _, err := ClaimServices(ctx, e.db, e.op(e.adminUser, true), nil); !errors.Is(err, ErrClaimEmptyItems) {
 		t.Fatalf("空批次期望 ErrClaimEmptyItems，实际: %v", err)
 	}
-	if _, err := ClaimServices(ctx, e.db, e.op(e.adminUser, true), []ClaimItem{{ServiceID: 99999999, ModuleID: e.modA.ID}}); !errors.Is(err, ErrModuleServiceNotFound) {
+	if _, err := ClaimServices(ctx, e.db, e.op(e.adminUser, true), []ClaimItem{{ServiceID: 99999999, ModuleID: uint64(e.modA.ID)}}); !errors.Is(err, ErrModuleServiceNotFound) {
 		t.Fatalf("不存在服务期望 ErrModuleServiceNotFound，实际: %v", err)
 	}
 	if _, err := ClaimServices(ctx, e.db, e.op(e.adminUser, true), []ClaimItem{{ServiceID: sOther.ID, ModuleID: 99999999}}); !errors.Is(err, ErrModuleNotFound) {
@@ -100,26 +99,26 @@ func TestClaimServices_InvariantI4_PlacementMismatch422_BackfillsModuleProc(t *t
 	multi := e.newUnclaimedSvc(t, "i4.v1.MultiHost")
 	e.place(t, multi.ID, e.proc1.ID, models.PlacementStatusActive)
 	e.place(t, multi.ID, e.proc2.ID, models.PlacementStatusActive)
-	_, err := ClaimServices(ctx, e.db, admin, []ClaimItem{{ServiceID: multi.ID, ModuleID: e.modA.ID}})
+	_, err := ClaimServices(ctx, e.db, admin, []ClaimItem{{ServiceID: multi.ID, ModuleID: uint64(e.modA.ID)}})
 	var mismatch *ClaimPlacementMismatchError
 	if !errors.As(err, &mismatch) || mismatch.Code != "CLAIM_PLACEMENT_MISMATCH" {
 		t.Fatalf("多宿主认领期望 CLAIM_PLACEMENT_MISMATCH，实际: %v", err)
 	}
-	var modA models.Module
-	_ = e.db.First(&modA, e.modA.ID).Error
-	if modA.ArchProcessID != nil {
-		t.Fatalf("422 失败不得回填 Module.arch_process_id，实际: %v", *modA.ArchProcessID)
+	var bindCnt int64
+	e.db.Model(&models.ModuleProcessBinding{}).Where("module_element_id = ?", e.modA.ID).Count(&bindCnt)
+	if bindCnt != 0 {
+		t.Fatalf("422 失败不得回填 ModuleProcessBinding，实际: %d", bindCnt)
 	}
 
 	// 2. 单宿主 ap1，但目标模块 modC 已绑 ap2 -> 422
 	s1 := e.newUnclaimedSvc(t, "i4.v1.SingleAp1")
 	e.place(t, s1.ID, e.proc1.ID, models.PlacementStatusActive)
-	if _, err := ClaimServices(ctx, e.db, admin, []ClaimItem{{ServiceID: s1.ID, ModuleID: e.modC.ID}}); !errors.As(err, &mismatch) {
+	if _, err := ClaimServices(ctx, e.db, admin, []ClaimItem{{ServiceID: s1.ID, ModuleID: uint64(e.modC.ID)}}); !errors.As(err, &mismatch) {
 		t.Fatalf("模块已绑他进程期望 422，实际: %v", err)
 	}
 
-	// 3. 单宿主 ap1 + modB 未绑 -> 成功并回填 modB.arch_process_id = ap1
-	res, err := ClaimServices(ctx, e.db, admin, []ClaimItem{{ServiceID: s1.ID, ModuleID: e.modB.ID}})
+	// 3. 单宿主 ap1 + modB 未绑 -> 成功并回填 modB -> ap1 的 ModuleProcessBinding
+	res, err := ClaimServices(ctx, e.db, admin, []ClaimItem{{ServiceID: s1.ID, ModuleID: uint64(e.modB.ID)}})
 	if err != nil {
 		t.Fatalf("单宿主认领失败: %v", err)
 	}
@@ -140,22 +139,22 @@ func TestClaimServices_InvariantI4_PlacementMismatch422_BackfillsModuleProc(t *t
 	if len(scope.ServiceNames) != 1 || scope.ServiceNames[0] != "i4.v1.SingleAp1" {
 		t.Fatalf("作业 scope_json.service_names 不符: %s", string(job.ScopeJSON))
 	}
-	var modB models.Module
-	_ = e.db.First(&modB, e.modB.ID).Error
-	if modB.ArchProcessID == nil || *modB.ArchProcessID != e.ap1.ID {
-		t.Fatalf("认领应同事务回填 modB.arch_process_id=ap1，实际: %v", modB.ArchProcessID)
+	var modBBindings []models.ModuleProcessBinding
+	_ = e.db.Where("module_element_id = ?", e.modB.ID).Find(&modBBindings).Error
+	if len(modBBindings) != 1 || modBBindings[0].ArchProcessID != e.ap1.ID {
+		t.Fatalf("认领应同事务回填 modB -> ap1 绑定，实际: %+v", modBBindings)
 	}
 
 	// 4. 1 进程 : N 模块：同进程 ap1 的另一个服务认领进另一个模块 modA（均无返工）
 	s2 := e.newUnclaimedSvc(t, "i4.v1.SingleAp1Other")
 	e.place(t, s2.ID, e.proc1.ID, models.PlacementStatusActive)
 	if _, err := ClaimServices(ctx, e.db, admin, []ClaimItem{
-		{ServiceID: s2.ID, ModuleID: e.modA.ID},
+		{ServiceID: s2.ID, ModuleID: uint64(e.modA.ID)},
 	}); err != nil {
 		t.Fatalf("同进程服务认领进另一模块失败: %v", err)
 	}
 	var apMods int64
-	e.db.Model(&models.Module{}).Where("arch_process_id = ?", e.ap1.ID).Count(&apMods)
+	e.db.Model(&models.ModuleProcessBinding{}).Where("arch_process_id = ?", e.ap1.ID).Count(&apMods)
 	if apMods != 2 {
 		t.Fatalf("ap1 应承载 2 个业务模块，实际 %d", apMods)
 	}
@@ -166,8 +165,8 @@ func TestClaimServices_InvariantI4_PlacementMismatch422_BackfillsModuleProc(t *t
 	s4 := e.newUnclaimedSvc(t, "i4.v1.BatchAp2")
 	e.place(t, s4.ID, e.proc2.ID, models.PlacementStatusActive)
 	if _, err := ClaimServices(ctx, e.db, admin, []ClaimItem{
-		{ServiceID: s3.ID, ModuleID: e.modB.ID},
-		{ServiceID: s4.ID, ModuleID: e.modB.ID},
+		{ServiceID: s3.ID, ModuleID: uint64(e.modB.ID)},
+		{ServiceID: s4.ID, ModuleID: uint64(e.modB.ID)},
 	}); !errors.As(err, &mismatch) {
 		t.Fatalf("同模块跨进程批次期望 422，实际: %v", err)
 	}
@@ -182,7 +181,7 @@ func TestClaimServices_InvariantI4_PlacementMismatch422_BackfillsModuleProc(t *t
 	e.place(t, s5.ID, e.proc1.ID, models.PlacementStatusActive)
 	e.place(t, s5.ID, e.procPriv.ID, models.PlacementStatusActive)
 	e.place(t, s5.ID, e.proc2.ID, models.PlacementStatusStale)
-	if _, err := ClaimServices(ctx, e.db, admin, []ClaimItem{{ServiceID: s5.ID, ModuleID: e.modB.ID}}); err != nil {
+	if _, err := ClaimServices(ctx, e.db, admin, []ClaimItem{{ServiceID: s5.ID, ModuleID: uint64(e.modB.ID)}}); err != nil {
 		t.Fatalf("PRIVATE/STALE 放置不应阻断认领: %v", err)
 	}
 }
@@ -198,29 +197,29 @@ func TestSplitMultiImpl_MigratesPlacementsAndDeletesUnclaimedIdentity(t *testing
 
 	// 非 CONTRACT_LIB 定义方 -> 409
 	if _, err := SplitMultiImpl(ctx, e.db, admin, SplitMultiImplInput{
-		SourceServiceID: svc.ID, DefinerModuleID: e.modA.ID,
-		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: e.modA.ID, ImplKey: "a"}, {ArchProcessID: e.ap2.ID, ModuleID: e.modC.ID, ImplKey: "c"}},
+		SourceServiceID: svc.ID, DefinerModuleID: uint64(e.modA.ID),
+		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: uint64(e.modA.ID), ImplKey: "a"}, {ArchProcessID: e.ap2.ID, ModuleID: uint64(e.modC.ID), ImplKey: "c"}},
 	}); !errors.Is(err, ErrDefinerNotContractLib) {
 		t.Fatalf("非接口库定义方期望 ErrDefinerNotContractLib，实际: %v", err)
 	}
 	// 实现少于 2 个 / 进程重复 / 未覆盖权威进程 -> 400 类错误
 	if _, err := SplitMultiImpl(ctx, e.db, admin, SplitMultiImplInput{
-		SourceServiceID: svc.ID, DefinerModuleID: e.libMod.ID,
-		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: e.modA.ID, ImplKey: "a"}},
+		SourceServiceID: svc.ID, DefinerModuleID: uint64(e.libMod.ID),
+		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: uint64(e.modA.ID), ImplKey: "a"}},
 	}); !errors.Is(err, ErrSplitInvalidInput) {
 		t.Fatalf("单实现期望 ErrSplitInvalidInput，实际: %v", err)
 	}
 	if _, err := SplitMultiImpl(ctx, e.db, admin, SplitMultiImplInput{
-		SourceServiceID: svc.ID, DefinerModuleID: e.libMod.ID,
-		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: e.modA.ID, ImplKey: "a"}, {ArchProcessID: e.ap1.ID, ModuleID: e.modB.ID, ImplKey: "b"}},
+		SourceServiceID: svc.ID, DefinerModuleID: uint64(e.libMod.ID),
+		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: uint64(e.modA.ID), ImplKey: "a"}, {ArchProcessID: e.ap1.ID, ModuleID: uint64(e.modB.ID), ImplKey: "b"}},
 	}); !errors.Is(err, ErrSplitInvalidInput) {
 		t.Fatalf("同进程重复实现期望 ErrSplitInvalidInput，实际: %v", err)
 	}
 	// 目标模块已绑他进程 -> 422 CLAIM_PLACEMENT_MISMATCH（modC 绑 ap2，却分配给 ap1）
 	var mismatch *ClaimPlacementMismatchError
 	if _, err := SplitMultiImpl(ctx, e.db, admin, SplitMultiImplInput{
-		SourceServiceID: svc.ID, DefinerModuleID: e.libMod.ID,
-		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: e.modC.ID, ImplKey: "c"}, {ArchProcessID: e.ap2.ID, ModuleID: e.modA.ID, ImplKey: "a"}},
+		SourceServiceID: svc.ID, DefinerModuleID: uint64(e.libMod.ID),
+		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: uint64(e.modC.ID), ImplKey: "c"}, {ArchProcessID: e.ap2.ID, ModuleID: uint64(e.modA.ID), ImplKey: "a"}},
 	}); !errors.As(err, &mismatch) {
 		t.Fatalf("模块进程不一致期望 422，实际: %v", err)
 	}
@@ -233,13 +232,13 @@ func TestSplitMultiImpl_MigratesPlacementsAndDeletesUnclaimedIdentity(t *testing
 
 	// 成功拆分：ap1 -> modA(impl a)，ap2 -> modC(impl c)
 	res, err := SplitMultiImpl(ctx, e.db, admin, SplitMultiImplInput{
-		SourceServiceID: svc.ID, DefinerModuleID: e.libMod.ID,
-		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: e.modA.ID, ImplKey: "a"}, {ArchProcessID: e.ap2.ID, ModuleID: e.modC.ID, ImplKey: "c"}},
+		SourceServiceID: svc.ID, DefinerModuleID: uint64(e.libMod.ID),
+		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: uint64(e.modA.ID), ImplKey: "a"}, {ArchProcessID: e.ap2.ID, ModuleID: uint64(e.modC.ID), ImplKey: "c"}},
 	})
 	if err != nil {
 		t.Fatalf("SplitMultiImpl 失败: %v", err)
 	}
-	if res.Contract == nil || res.Contract.ServiceName != "split.v1.SyncService" || res.Contract.DefinerModuleID != e.libMod.ID {
+	if res.Contract == nil || res.Contract.ServiceName != "split.v1.SyncService" || res.Contract.DefinerElementID != e.libMod.ID {
 		t.Fatalf("契约不符: %+v", res.Contract)
 	}
 	if len(res.Implementations) != 2 || res.AttributionJobID == nil {
@@ -254,10 +253,16 @@ func TestSplitMultiImpl_MigratesPlacementsAndDeletesUnclaimedIdentity(t *testing
 		if len(pls) != 1 {
 			t.Fatalf("每个实现应迁入 1 条放置，实际 %d", len(pls))
 		}
-		var m models.Module
-		_ = e.db.First(&m, impl.ModuleIDVal()).Error
-		if m.ArchProcessID == nil || pls[0].ArchProcessID != *m.ArchProcessID {
-			t.Fatalf("放置进程应与实现模块进程一致: pl=%d mod=%v", pls[0].ArchProcessID, m.ArchProcessID)
+		var binds []models.ModuleProcessBinding
+		_ = e.db.Where("module_element_id = ?", impl.ModuleElementIDVal()).Find(&binds).Error
+		matchedBind := false
+		for _, b := range binds {
+			if b.ArchProcessID == pls[0].ArchProcessID {
+				matchedBind = true
+			}
+		}
+		if !matchedBind {
+			t.Fatalf("放置进程应与实现模块进程绑定一致: pl=%d binds=%+v", pls[0].ArchProcessID, binds)
 		}
 	}
 	// 原未认领身份行已删除，且无放置丢失
@@ -270,10 +275,10 @@ func TestSplitMultiImpl_MigratesPlacementsAndDeletesUnclaimedIdentity(t *testing
 	if remain != 2 {
 		t.Fatalf("放置总数应保持 2（零丢失），实际 %d", remain)
 	}
-	var modA models.Module
-	_ = e.db.First(&modA, e.modA.ID).Error
-	if modA.ArchProcessID == nil || *modA.ArchProcessID != e.ap1.ID {
-		t.Fatalf("modA 应被回填 ap1")
+	var modABinds []models.ModuleProcessBinding
+	_ = e.db.Where("module_element_id = ?", e.modA.ID).Find(&modABinds).Error
+	if len(modABinds) != 1 || modABinds[0].ArchProcessID != e.ap1.ID {
+		t.Fatalf("modA 应被回填 ap1 绑定，实际: %+v", modABinds)
 	}
 
 	// 残留非权威放置（PRIVATE）时保留未认领身份
@@ -281,13 +286,13 @@ func TestSplitMultiImpl_MigratesPlacementsAndDeletesUnclaimedIdentity(t *testing
 	e.place(t, svc2.ID, e.proc1.ID, models.PlacementStatusActive)
 	e.place(t, svc2.ID, e.proc2.ID, models.PlacementStatusActive)
 	e.place(t, svc2.ID, e.procPriv.ID, models.PlacementStatusActive)
-	modD := models.Module{SubsystemID: e.sub.ID, GroupID: e.fg.ID, Code: "M32_MOD_D", Name: "模块D"}
-	modE := models.Module{SubsystemID: e.sub.ID, GroupID: e.fg.ID, Code: "M32_MOD_E", Name: "模块E"}
+	modD := models.PlatformArchElement{Identifier: "M32_MOD_D", NameCn: "模块D", NameEn: "M32_MOD_D", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID)}
+	modE := models.PlatformArchElement{Identifier: "M32_MOD_E", NameCn: "模块E", NameEn: "M32_MOD_E", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID)}
 	mustCreate(t, e.db, &modD)
 	mustCreate(t, e.db, &modE)
 	if _, err := SplitMultiImpl(ctx, e.db, admin, SplitMultiImplInput{
-		SourceServiceID: svc2.ID, DefinerModuleID: e.libMod.ID,
-		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: modD.ID, ImplKey: "d"}, {ArchProcessID: e.ap2.ID, ModuleID: modE.ID, ImplKey: "e"}},
+		SourceServiceID: svc2.ID, DefinerModuleID: uint64(e.libMod.ID),
+		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: uint64(modD.ID), ImplKey: "d"}, {ArchProcessID: e.ap2.ID, ModuleID: uint64(modE.ID), ImplKey: "e"}},
 	}); err != nil {
 		t.Fatalf("存在残留私有放置的拆分失败: %v", err)
 	}
@@ -301,8 +306,8 @@ func TestSplitMultiImpl_MigratesPlacementsAndDeletesUnclaimedIdentity(t *testing
 	e.place(t, svc3.ID, e.proc1.ID, models.PlacementStatusActive)
 	e.place(t, svc3.ID, e.proc2.ID, models.PlacementStatusActive)
 	if _, err := SplitMultiImpl(ctx, e.db, admin, SplitMultiImplInput{
-		SourceServiceID: svc3.ID, DefinerModuleID: e.libMod.ID,
-		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: modD.ID, ImplKey: "d"}, {ArchProcessID: 987654, ModuleID: modE.ID, ImplKey: "e"}},
+		SourceServiceID: svc3.ID, DefinerModuleID: uint64(e.libMod.ID),
+		Implementations: []SplitImplInput{{ArchProcessID: e.ap1.ID, ModuleID: uint64(modD.ID), ImplKey: "d"}, {ArchProcessID: 987654, ModuleID: uint64(modE.ID), ImplKey: "e"}},
 	}); !errors.Is(err, ErrSplitInvalidInput) {
 		t.Fatalf("未覆盖权威进程期望 ErrSplitInvalidInput，实际: %v", err)
 	}
@@ -316,12 +321,12 @@ func TestUnclaim_InvariantI6_DepReferenced409_AndI7Merge(t *testing.T) {
 	// I6：被 ModuleDependency 引用 -> 409
 	provSvc := e.newClaimedSvc(t, "unc.v1.Referenced", e.modA.ID)
 	e.place(t, provSvc.ID, e.proc1.ID, models.PlacementStatusActive)
-	dep := models.ModuleDependency{ConsumerModuleID: e.modC.ID, ServiceID: &provSvc.ID, ProviderModuleID: models.Uint64Ptr(e.modA.ID)}
+	dep := models.ModuleDependency{ProductID: e.product.ID, ConsumerElementID: e.modC.ID, ServiceID: &provSvc.ID, ProviderElementID: models.UintPtr(e.modA.ID)}
 	mustCreate(t, e.db, &dep)
 
 	_, err := UnclaimService(ctx, e.db, admin, provSvc.ID)
 	var depErr *DependencyReferencedError
-	if !errors.As(err, &depErr) || depErr.Code != "DEPENDENCY_REFERENCED" || len(depErr.ReferencingModules) != 1 || depErr.ReferencingModules[0].ModuleID != e.modC.ID {
+	if !errors.As(err, &depErr) || depErr.Code != "DEPENDENCY_REFERENCED" || len(depErr.ReferencingModules) != 1 || depErr.ReferencingModules[0].ModuleID != uint64(e.modC.ID) {
 		t.Fatalf("I6 期望 DependencyReferencedError 列出消费模块，实际: %v", err)
 	}
 
@@ -348,9 +353,9 @@ func TestUnclaim_InvariantI6_DepReferenced409_AndI7Merge(t *testing.T) {
 	}
 
 	// I7 合并：MULTI_IMPL 实现行回退时，已存在同名未认领身份 -> 放置并入既有行，回退行删除
-	contract := models.ServiceContract{ServiceName: "unc.v1.MultiSvc", DefinerModuleID: e.libMod.ID, ProvideMode: models.ContractProvideModeMultiImpl}
+	contract := models.ServiceContract{ProductID: e.product.ID, ServiceName: "unc.v1.MultiSvc", DefinerElementID: e.libMod.ID, ProvideMode: models.ContractProvideModeMultiImpl}
 	mustCreate(t, e.db, &contract)
-	impl := models.ModuleService{ModuleID: models.Uint64Ptr(e.modB.ID), ContractID: &contract.ID, ImplKey: "b", ServiceName: "unc.v1.MultiSvc", Source: models.ServiceSourceCSGDiscovered}
+	impl := models.ModuleService{ProductID: e.product.ID, ModuleElementID: models.UintPtr(e.modB.ID), ContractID: &contract.ID, ImplKey: "b", ServiceName: "unc.v1.MultiSvc", Source: models.ServiceSourceCSGDiscovered}
 	mustCreate(t, e.db, &impl)
 	e.place(t, impl.ID, e.proc1.ID, models.PlacementStatusActive)
 	existing := e.newUnclaimedSvc(t, "unc.v1.MultiSvc")
@@ -406,7 +411,7 @@ func TestClaimServices_InboxGroupsUnclaimedMultiHostDrift_OnlySharedAuthority(t 
 	dr := e.newClaimedSvc(t, "inbox.v1.Drift", e.modC.ID)
 	e.place(t, dr.ID, e.proc1.ID, models.PlacementStatusActive)
 
-	resp, err := BuildArchInbox(ctx, e.db, InboxQuery{Page: 1, PageSize: 50})
+	resp, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, Page: 1, PageSize: 50})
 	if err != nil {
 		t.Fatalf("BuildArchInbox 失败: %v", err)
 	}
@@ -436,20 +441,20 @@ func TestClaimServices_InboxGroupsUnclaimedMultiHostDrift_OnlySharedAuthority(t 
 	}
 
 	// kind 过滤 + arch_process_id 过滤 + search
-	multiOnly, err := BuildArchInbox(ctx, e.db, InboxQuery{Kind: InboxKindMultiHost, Page: 1, PageSize: 50})
+	multiOnly, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, Kind: InboxKindMultiHost, Page: 1, PageSize: 50})
 	if err != nil || len(multiOnly.ProcessGroups) != 2 {
 		t.Fatalf("MULTI_HOST 过滤应覆盖 2 个进程分组: %+v err=%v", multiOnly, err)
 	}
-	ap2Only, err := BuildArchInbox(ctx, e.db, InboxQuery{ArchProcessID: e.ap2.ID, Page: 1, PageSize: 50})
+	ap2Only, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, ArchProcessID: e.ap2.ID, Page: 1, PageSize: 50})
 	if err != nil || len(ap2Only.ProcessGroups) != 1 || ap2Only.ProcessGroups[0].ArchProcessCode != "ap-m32-2" {
 		t.Fatalf("arch_process_id 过滤不符: %+v err=%v", ap2Only, err)
 	}
-	searched, err := BuildArchInbox(ctx, e.db, InboxQuery{Search: "single", Page: 1, PageSize: 50})
+	searched, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, Search: "single", Page: 1, PageSize: 50})
 	if err != nil || len(searched.ProcessGroups) != 1 || len(searched.ProcessGroups[0].Items) != 1 {
 		t.Fatalf("search 过滤不符: %+v err=%v", searched, err)
 	}
 	// 分页：按进程分组分页
-	page2, err := BuildArchInbox(ctx, e.db, InboxQuery{Page: 2, PageSize: 1})
+	page2, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, Page: 2, PageSize: 1})
 	if err != nil || page2.Total != 2 || len(page2.ProcessGroups) != 1 || page2.ProcessGroups[0].ArchProcessCode != "ap-m32-2" {
 		t.Fatalf("分页不符: %+v err=%v", page2, err)
 	}
@@ -461,6 +466,7 @@ func TestBuildArchInbox_ContractInstanceGroups_AndPrivateIsolation(t *testing.T)
 
 	mkProtoSvc := func(name, protoName string, procID uint64) models.ModuleService {
 		svc := models.ModuleService{
+			ProductID:        e.product.ID,
 			ServiceName:      name,
 			ProtoServiceName: protoName,
 			Source:           models.ServiceSourceCSGDiscovered,
@@ -477,7 +483,7 @@ func TestBuildArchInbox_ContractInstanceGroups_AndPrivateIsolation(t *testing.T)
 	_ = mkProtoSvc("demo.priv.SecretService-A", "demo.priv.SecretService", e.procPriv.ID)
 	_ = mkProtoSvc("demo.priv.SecretService-B", "demo.priv.SecretService", e.procPriv.ID)
 
-	resp, err := BuildArchInbox(ctx, e.db, InboxQuery{Page: 1, PageSize: 25})
+	resp, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, Page: 1, PageSize: 25})
 	if err != nil {
 		t.Fatalf("BuildArchInbox 失败: %v", err)
 	}
@@ -519,11 +525,11 @@ func TestBuildArchInbox_ContractInstanceGroups_AndPrivateIsolation(t *testing.T)
 	}
 
 	// 按 Kind 与 Search 过滤
-	filtered, err := BuildArchInbox(ctx, e.db, InboxQuery{Kind: InboxKindMultiInstanceContract, Search: "remote", Page: 1, PageSize: 25})
+	filtered, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, Kind: InboxKindMultiInstanceContract, Search: "remote", Page: 1, PageSize: 25})
 	if err != nil || len(filtered.ContractInstanceGroups) != 1 {
 		t.Fatalf("MULTI_INSTANCE_CONTRACT + search 过滤失败: err=%v groups=%+v", err, filtered.ContractInstanceGroups)
 	}
-	miss, err := BuildArchInbox(ctx, e.db, InboxQuery{Kind: InboxKindMultiInstanceContract, ArchProcessID: 999999, Page: 1, PageSize: 25})
+	miss, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, Kind: InboxKindMultiInstanceContract, ArchProcessID: 999999, Page: 1, PageSize: 25})
 	if err != nil || len(miss.ContractInstanceGroups) != 0 {
 		t.Fatalf("arch_process_id 不匹配时应为空: err=%v groups=%+v", err, miss.ContractInstanceGroups)
 	}
@@ -537,6 +543,7 @@ func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
 
 	mkProtoSvc := func(name, protoName string, procID uint64) models.ModuleService {
 		svc := models.ModuleService{
+			ProductID:        e.product.ID,
 			ServiceName:      name,
 			ProtoServiceName: protoName,
 			Source:           models.ServiceSourceCSGDiscovered,
@@ -551,18 +558,19 @@ func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
 	s1 := mkProtoSvc("demo.pay.PayService-WeChat", "demo.pay.PayService", e.proc1.ID)
 	s2 := mkProtoSvc("demo.pay.PayService-Alipay", "demo.pay.PayService", e.proc2.ID)
 	// 模拟消费方模块 consumerMod 已绑定到单独物理进程 apExtra，避免自依赖/层冲突，且预先存在对 s1、s2 的两条直连依赖（用于验证转 DISPATCH 去重）
-	apExtra := models.ArchProcess{GroupID: e.pgrp.ID, Code: "ap-m32-extra", Name: "消费进程"}
+	apExtra := models.ArchProcess{ProductID: e.product.ID, GroupID: e.pgrp.ID, Code: "ap-m32-extra", Name: "消费进程"}
 	mustCreate(t, e.db, &apExtra)
-	consumerMod := models.Module{SubsystemID: e.sub.ID, GroupID: e.fg.ID, ArchProcessID: &apExtra.ID, ModuleKind: models.ModuleKindBusiness, Code: "mod-cons-mi", Name: "多实例消费模块"}
+	consumerMod := models.PlatformArchElement{Identifier: "mod-cons-mi", NameCn: "多实例消费模块", NameEn: "mod-cons-mi", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID)}
 	mustCreate(t, e.db, &consumerMod)
-	mustCreate(t, e.db, &models.ModuleDependency{ConsumerModuleID: consumerMod.ID, ServiceID: &s1.ID, ProviderModuleID: models.Uint64Ptr(e.modA.ID)})
-	mustCreate(t, e.db, &models.ModuleDependency{ConsumerModuleID: consumerMod.ID, ServiceID: &s2.ID, ProviderModuleID: models.Uint64Ptr(e.modC.ID)})
+	e.bindMod(t, consumerMod.ID, apExtra.ID)
+	mustCreate(t, e.db, &models.ModuleDependency{ProductID: e.product.ID, ConsumerElementID: consumerMod.ID, ServiceID: &s1.ID, ProviderElementID: models.UintPtr(e.modA.ID)})
+	mustCreate(t, e.db, &models.ModuleDependency{ProductID: e.product.ID, ConsumerElementID: consumerMod.ID, ServiceID: &s2.ID, ProviderElementID: models.UintPtr(e.modC.ID)})
 
 	// 1. 非管理员 -> 403 ErrClaimForbidden
 	if _, err := ClaimMultiInstance(ctx, e.db, nonAdmin, ClaimMultiInstanceInput{
 		ProtoServiceName: "demo.pay.PayService",
-		DefinerModuleID:  e.libMod.ID,
-		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: e.modA.ID, ImplKey: "wechat"}},
+		DefinerModuleID:  uint64(e.libMod.ID),
+		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: uint64(e.modA.ID), ImplKey: "wechat"}},
 	}); !errors.Is(err, ErrClaimForbidden) {
 		t.Fatalf("非管理员期望 ErrClaimForbidden，实际: %v", err)
 	}
@@ -570,8 +578,8 @@ func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
 	// 2. Definer 非 CONTRACT_LIB -> ErrDefinerNotContractLib
 	if _, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
 		ProtoServiceName: "demo.pay.PayService",
-		DefinerModuleID:  e.modB.ID,
-		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: e.modA.ID, ImplKey: "wechat"}},
+		DefinerModuleID:  uint64(e.modB.ID),
+		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: uint64(e.modA.ID), ImplKey: "wechat"}},
 	}); !errors.Is(err, ErrDefinerNotContractLib) {
 		t.Fatalf("非 LIB 定义方期望 ErrDefinerNotContractLib，实际: %v", err)
 	}
@@ -579,10 +587,10 @@ func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
 	// 3. impl_key 重复 -> ErrDuplicateImplKey
 	if _, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
 		ProtoServiceName: "demo.pay.PayService",
-		DefinerModuleID:  e.libMod.ID,
+		DefinerModuleID:  uint64(e.libMod.ID),
 		Items: []ClaimMultiInstanceItem{
-			{ServiceID: s1.ID, ModuleID: e.modA.ID, ImplKey: "same"},
-			{ServiceID: s2.ID, ModuleID: e.modC.ID, ImplKey: "same"},
+			{ServiceID: s1.ID, ModuleID: uint64(e.modA.ID), ImplKey: "same"},
+			{ServiceID: s2.ID, ModuleID: uint64(e.modC.ID), ImplKey: "same"},
 		},
 	}); !errors.Is(err, ErrDuplicateImplKey) {
 		t.Fatalf("重复 impl_key 期望 ErrDuplicateImplKey，实际: %v", err)
@@ -591,8 +599,8 @@ func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
 	// 4. I4 进程不一致（s1 在 ap1，尝试认领到绑 ap2 的 modC）-> ClaimPlacementMismatchError
 	if _, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
 		ProtoServiceName: "demo.pay.PayService",
-		DefinerModuleID:  e.libMod.ID,
-		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: e.modC.ID, ImplKey: "wechat"}},
+		DefinerModuleID:  uint64(e.libMod.ID),
+		Items:            []ClaimMultiInstanceItem{{ServiceID: s1.ID, ModuleID: uint64(e.modC.ID), ImplKey: "wechat"}},
 	}); err == nil {
 		t.Fatalf("I4 错配期望错误")
 	} else {
@@ -605,11 +613,11 @@ func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
 	// 5. 正常原位归并认领 + 历史直连依赖去重升级为 DISPATCH
 	res, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
 		ProtoServiceName:            "demo.pay.PayService",
-		DefinerModuleID:             e.libMod.ID,
+		DefinerModuleID:             uint64(e.libMod.ID),
 		ConvertDependentsToDispatch: true,
 		Items: []ClaimMultiInstanceItem{
-			{ServiceID: s1.ID, ModuleID: e.modA.ID, ImplKey: "wechat"},
-			{ServiceID: s2.ID, ModuleID: e.modC.ID, ImplKey: "alipay"},
+			{ServiceID: s1.ID, ModuleID: uint64(e.modA.ID), ImplKey: "wechat"},
+			{ServiceID: s2.ID, ModuleID: uint64(e.modC.ID), ImplKey: "alipay"},
 		},
 	})
 	if err != nil {
@@ -637,22 +645,22 @@ func TestClaimMultiInstance_InvariantsAndDispatchUpgrade(t *testing.T) {
 	}
 	// consumerMod 应只剩 1 条 DISPATCH 依赖
 	var deps []models.ModuleDependency
-	_ = e.db.Where("consumer_module_id = ?", consumerMod.ID).Find(&deps).Error
+	_ = e.db.Where("consumer_element_id = ?", consumerMod.ID).Find(&deps).Error
 	if len(deps) != 1 || deps[0].ContractID == nil || *deps[0].ContractID != res.Contract.ID || deps[0].ServiceID != nil {
 		t.Fatalf("消费方依赖应升级为单条 DISPATCH: %+v", deps)
 	}
 
 	// 6. 第 3 个新实例上线时，收件箱仍因存在未绑定实例+已存在契约而出现聚合卡片，且可增量归并
 	s3 := mkProtoSvc("demo.pay.PayService-UnionPay", "demo.pay.PayService", e.proc1.ID)
-	inboxAfter, err := BuildArchInbox(ctx, e.db, InboxQuery{Kind: InboxKindMultiInstanceContract, Page: 1, PageSize: 25})
+	inboxAfter, err := BuildArchInbox(ctx, e.db, InboxQuery{ProductID: e.product.ID, Kind: InboxKindMultiInstanceContract, Page: 1, PageSize: 25})
 	if err != nil || len(inboxAfter.ContractInstanceGroups) != 1 || inboxAfter.ContractInstanceGroups[0].ExistingContractID == nil || inboxAfter.ContractInstanceGroups[0].UnboundCount != 1 || inboxAfter.ContractInstanceGroups[0].BoundCount != 2 {
 		t.Fatalf("增量新实例后聚合卡片不符: err=%v groups=%+v", err, inboxAfter.ContractInstanceGroups)
 	}
 	// 同一进程 ap1 上的另一模块 modB 也能归入 s3，因为 s3 使用独立运行期名 (is_custom_service_name=true) 豁免 A-09
 	res3, err := ClaimMultiInstance(ctx, e.db, admin, ClaimMultiInstanceInput{
 		ProtoServiceName: "demo.pay.PayService",
-		DefinerModuleID:  e.libMod.ID,
-		Items:            []ClaimMultiInstanceItem{{ServiceID: s3.ID, ModuleID: e.modB.ID, ImplKey: "unionpay"}},
+		DefinerModuleID:  uint64(e.libMod.ID),
+		Items:            []ClaimMultiInstanceItem{{ServiceID: s3.ID, ModuleID: uint64(e.modB.ID), ImplKey: "unionpay"}},
 	})
 	if err != nil || res3.Contract.ID != res.Contract.ID {
 		t.Fatalf("增量第 3 实例归并失败: %v %+v", err, res3)
@@ -663,8 +671,8 @@ func TestExpandProtoToRuntimeServiceNames_ADR34(t *testing.T) {
 	e := newInboxEnv(t)
 	ctx := context.Background()
 
-	s1 := models.ModuleService{ServiceName: "demo.account.AccountService-Local", ProtoServiceName: "demo.account.AccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: []byte("[]")}
-	s2 := models.ModuleService{ServiceName: "demo.account.AccountService-Remote", ProtoServiceName: "demo.account.AccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: []byte("[]")}
+	s1 := models.ModuleService{ProductID: e.product.ID, ServiceName: "demo.account.AccountService-Local", ProtoServiceName: "demo.account.AccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: []byte("[]")}
+	s2 := models.ModuleService{ProductID: e.product.ID, ServiceName: "demo.account.AccountService-Remote", ProtoServiceName: "demo.account.AccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: []byte("[]")}
 	mustCreate(t, e.db, &s1)
 	mustCreate(t, e.db, &s2)
 

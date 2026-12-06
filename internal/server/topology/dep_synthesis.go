@@ -76,7 +76,6 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB, productID
 	pdQ := db.WithContext(ctx).
 		Preload("Agent").
 		Preload("ConsumerArchProcess").
-		Preload("Service.Module").
 		Preload("Service.Contract").
 		Joins("JOIN contract_agents a ON a.id = contract_process_dependencies.agent_id").
 		Where("contract_process_dependencies.status <> ? AND contract_process_dependencies.service_id IS NOT NULL", models.PlacementStatusRetired)
@@ -89,22 +88,22 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB, productID
 		return nil, err
 	}
 
-	// 加载所有绑定进程的 BUSINESS 模块
-	var mods []models.Module
-	modQ := db.WithContext(ctx).
-		Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id").
-		Where("contract_modules.arch_process_id IS NOT NULL AND contract_modules.module_kind = ?", models.ModuleKindBusiness)
-	if pid > 0 {
-		modQ = modQ.Where("s.product_id = ?", pid)
-	}
-	if err := modQ.Order("contract_modules.id ASC").Find(&mods).Error; err != nil {
+	// 加载平台架构树、Profile 与模块-进程绑定关系
+	snap, err := LoadProductArchSnapshot(db.WithContext(ctx), pid)
+	if err != nil {
 		return nil, err
 	}
-	modsByAP := make(map[uint64][]models.Module)
-	for _, m := range mods {
-		if m.ArchProcessID != nil {
-			modsByAP[*m.ArchProcessID] = append(modsByAP[*m.ArchProcessID], m)
+	modsByAP := make(map[uint64][]*models.ArchElementSummary)
+	for apID, bindings := range snap.BindingsByProcID {
+		for _, b := range bindings {
+			if snap.ModuleKind(b.ModuleElementID) != models.ModuleKindBusiness {
+				continue
+			}
+			if summary := snap.ModuleSummary(b.ModuleElementID); summary != nil {
+				modsByAP[apID] = append(modsByAP[apID], summary)
+			}
 		}
+		sort.Slice(modsByAP[apID], func(i, j int) bool { return modsByAP[apID][i].ID < modsByAP[apID][j].ID })
 	}
 
 	// 加载已有逻辑依赖与已有裁决用于去重过滤
@@ -119,11 +118,12 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB, productID
 	depByModSvc := make(map[[2]uint64]bool, len(existingDeps))
 	depByModContract := make(map[[2]uint64]bool)
 	for _, d := range existingDeps {
+		consumerID := uint64(d.ConsumerElementID)
 		if d.ServiceID != nil {
-			depByModSvc[[2]uint64{d.ConsumerModuleID, *d.ServiceID}] = true
+			depByModSvc[[2]uint64{consumerID, *d.ServiceID}] = true
 		}
 		if d.ContractID != nil {
-			depByModContract[[2]uint64{d.ConsumerModuleID, *d.ContractID}] = true
+			depByModContract[[2]uint64{consumerID, *d.ContractID}] = true
 		}
 	}
 
@@ -137,7 +137,7 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB, productID
 	}
 	decidedByModSvc := make(map[[2]uint64]bool, len(decisions))
 	for _, dd := range decisions {
-		decidedByModSvc[[2]uint64{dd.ConsumerModuleID, dd.ServiceID}] = true
+		decidedByModSvc[[2]uint64{uint64(dd.ConsumerElementID), dd.ServiceID}] = true
 	}
 
 	type edgeKey struct {
@@ -173,30 +173,33 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB, productID
 		candidates := make([]CandidateConsumerModuleDTO, 0, len(apMods))
 		candIDs := make([]uint64, 0, len(apMods))
 		for _, m := range apMods {
-			if m.ID == provModID {
+			modID := uint64(m.ID)
+			if modID == provModID {
 				continue
 			}
-			keyPair := [2]uint64{m.ID, pd.Service.ID}
+			keyPair := [2]uint64{modID, pd.Service.ID}
 			if depByModSvc[keyPair] || decidedByModSvc[keyPair] {
 				continue
 			}
-			if pd.Service.ContractID != nil && depByModContract[[2]uint64{m.ID, *pd.Service.ContractID}] {
+			if pd.Service.ContractID != nil && depByModContract[[2]uint64{modID, *pd.Service.ContractID}] {
 				continue
 			}
 			candidates = append(candidates, CandidateConsumerModuleDTO{
-				ModuleID:   m.ID,
+				ModuleID:   modID,
 				ModuleCode: m.Code,
 				ModuleName: m.Name,
 			})
-			candIDs = append(candIDs, m.ID)
+			candIDs = append(candIDs, modID)
 		}
 		if len(candidates) == 0 {
 			continue
 		}
 
 		provModName := ""
-		if pd.Service.Module != nil {
-			provModName = pd.Service.Module.Name
+		if pd.Service.ModuleElementID != nil {
+			if ps := snap.ModuleSummary(*pd.Service.ModuleElementID); ps != nil {
+				provModName = ps.Name
+			}
 		}
 
 		sug := DepSuggestionDTO{
@@ -323,26 +326,32 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 		return nil, ErrArchProcessNotFound
 	}
 
-	var apMods []models.Module
-	if err := db.WithContext(ctx).
-		Where("arch_process_id = ? AND module_kind = ?", in.ConsumerArchProcessID, models.ModuleKindBusiness).
-		Order("id ASC").
-		Find(&apMods).Error; err != nil {
+	snap, err := LoadProductArchSnapshot(db.WithContext(ctx), ap.ProductID)
+	if err != nil {
 		return nil, err
 	}
-	if len(apMods) == 0 {
-		return nil, ErrModuleNotFound
+	apModIDs := make([]uint64, 0)
+	apModSet := make(map[uint64]bool)
+	for _, b := range snap.BindingsByProcID[in.ConsumerArchProcessID] {
+		if snap.ModuleKind(b.ModuleElementID) != models.ModuleKindBusiness {
+			continue
+		}
+		mID := uint64(b.ModuleElementID)
+		if !apModSet[mID] {
+			apModSet[mID] = true
+			apModIDs = append(apModIDs, mID)
+		}
 	}
-	apModSet := make(map[uint64]bool, len(apMods))
-	for _, m := range apMods {
-		apModSet[m.ID] = true
+	sort.Slice(apModIDs, func(i, j int) bool { return apModIDs[i] < apModIDs[j] })
+	if len(apModIDs) == 0 {
+		return nil, ErrModuleNotFound
 	}
 
 	if rawDec == DecisionApprove {
 		consumerModID := in.ConsumerModuleID
 		if consumerModID == 0 {
-			if len(apMods) == 1 {
-				consumerModID = apMods[0].ID
+			if len(apModIDs) == 1 {
+				consumerModID = apModIDs[0]
 			} else {
 				return nil, ErrDecideConsumerModuleRequired
 			}
@@ -360,7 +369,7 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 			}
 			var existingDispatch models.ModuleDependency
 			if findErr := db.WithContext(ctx).
-				Where("consumer_module_id = ? AND contract_id = ?", consumerModID, *svc.ContractID).
+				Where("consumer_element_id = ? AND contract_id = ?", uint(consumerModID), *svc.ContractID).
 				First(&existingDispatch).Error; findErr == nil {
 				depID := existingDispatch.ID
 				return &DecideResult{Decision: "APPROVED", ModuleDependencyID: &depID}, nil
@@ -375,17 +384,17 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 					return err
 				}
 				if len(implSvcIDs) > 0 {
-					if err := tx.Where("consumer_module_id = ? AND service_id IN ?", consumerModID, implSvcIDs).
+					if err := tx.Where("consumer_element_id = ? AND service_id IN ?", uint(consumerModID), implSvcIDs).
 						Delete(&models.ModuleDependency{}).Error; err != nil {
 						return err
 					}
 				}
 				dep := &models.ModuleDependency{
-					ProductID:        svc.ProductID,
-					ConsumerModuleID: consumerModID,
-					ContractID:       svc.ContractID,
-					Description:      strings.TrimSpace(in.Rationale),
-					CreatedBy:        op.UserID,
+					ProductID:         svc.ProductID,
+					ConsumerElementID: uint(consumerModID),
+					ContractID:        svc.ContractID,
+					Description:       strings.TrimSpace(in.Rationale),
+					CreatedBy:         op.UserID,
 				}
 				if err := tx.Create(dep).Error; err != nil {
 					return err
@@ -402,10 +411,10 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 			return &DecideResult{Decision: "APPROVED", ModuleDependencyID: &createdDepID}, nil
 		}
 
-		// 若已存在同 (consumer_module_id, service_id) 依赖，幂等返回
+		// 若已存在同 (consumer_element_id, service_id) 依赖，幂等返回
 		var existing models.ModuleDependency
 		if findErr := db.WithContext(ctx).
-			Where("consumer_module_id = ? AND service_id = ?", consumerModID, svc.ID).
+			Where("consumer_element_id = ? AND service_id = ?", uint(consumerModID), svc.ID).
 			First(&existing).Error; findErr == nil {
 			depID := existing.ID
 			return &DecideResult{Decision: "APPROVED", ModuleDependencyID: &depID}, nil
@@ -416,7 +425,7 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 			if svc.ContractID != nil {
 				var dispatchCount int64
 				if err := tx.Model(&models.ModuleDependency{}).
-					Where("consumer_module_id = ? AND contract_id = ?", consumerModID, *svc.ContractID).
+					Where("consumer_element_id = ? AND contract_id = ?", uint(consumerModID), *svc.ContractID).
 					Count(&dispatchCount).Error; err != nil {
 					return err
 				}
@@ -425,14 +434,14 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 				}
 			}
 
-			provModID := svc.ModuleIDVal()
+			provElemID := svc.ModuleElementIDVal()
 			dep := &models.ModuleDependency{
-				ProductID:        svc.ProductID,
-				ConsumerModuleID: consumerModID,
-				ServiceID:        &svc.ID,
-				ProviderModuleID: &provModID,
-				Description:      strings.TrimSpace(in.Rationale),
-				CreatedBy:        op.UserID,
+				ProductID:         svc.ProductID,
+				ConsumerElementID: uint(consumerModID),
+				ServiceID:         &svc.ID,
+				ProviderElementID: &provElemID,
+				Description:       strings.TrimSpace(in.Rationale),
+				CreatedBy:         op.UserID,
 			}
 			if err := tx.Create(dep).Error; err != nil {
 				return err
@@ -462,9 +471,7 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 		}
 		targetModuleIDs = []uint64{in.ConsumerModuleID}
 	} else {
-		for _, m := range apMods {
-			targetModuleIDs = append(targetModuleIDs, m.ID)
-		}
+		targetModuleIDs = append(targetModuleIDs, apModIDs...)
 	}
 
 	now := time.Now().UTC()
@@ -473,19 +480,19 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 		cleanReason = cleanReason[:512]
 	}
 
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, mID := range targetModuleIDs {
 			row := models.DependencyDecision{
-				ProductID:        svc.ProductID,
-				ConsumerModuleID: mID,
-				ServiceID:        svc.ID,
-				Decision:         dbDecision,
-				Reason:           cleanReason,
-				DecidedBy:        op.UserID,
-				DecidedAt:        now,
+				ProductID:         svc.ProductID,
+				ConsumerElementID: uint(mID),
+				ServiceID:         svc.ID,
+				Decision:          dbDecision,
+				Reason:            cleanReason,
+				DecidedBy:         op.UserID,
+				DecidedAt:         now,
 			}
 			if err := tx.Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "consumer_module_id"}, {Name: "service_id"}},
+				Columns: []clause.Column{{Name: "consumer_element_id"}, {Name: "service_id"}},
 				DoUpdates: clause.AssignmentColumns([]string{
 					"decision", "reason", "decided_by", "decided_at",
 				}),

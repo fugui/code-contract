@@ -23,14 +23,23 @@ func TestServiceContract_API_RBACAndConversion(t *testing.T) {
 	ordinaryUser := createTestUserInDB(t, db, "ordinary_contract_user", "user")
 	userToken := generateTestJWT(t, ordinaryUser)
 
-	// 准备基础架构数据
-	sub := models.Subsystem{Code: "SUB_API", Name: "API测试子系统"}
+	// 准备基础架构数据 (ADR-36: PlatformArchElement + ArchProfile)
+	sub := models.PlatformArchElement{Identifier: "SUB_API", NameCn: "API测试子系统", NameEn: "SUB_API", Type: models.ArchElemTypeSubsystem}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_API", Name: "API功能组", Path: fmt.Sprintf("/%d/", sub.ID), Level: 1}
+	grp := models.PlatformArchElement{Identifier: "GRP_API", NameCn: "API功能组", NameEn: "GRP_API", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	db.Create(&grp)
-	libMod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "LIB_API", Name: "契约库API", ModuleKind: models.ModuleKindContractLib}
+	libMod := models.PlatformArchElement{Identifier: "LIB_API", NameCn: "契约库API", NameEn: "LIB_API", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	db.Create(&libMod)
-	bizMod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "BIZ_API", Name: "业务模块API", ModuleKind: models.ModuleKindBusiness}
+	db.Create(&models.ArchProfile{
+		ArchElementID:    libMod.ID,
+		ElementType:      models.ArchElemTypeModule,
+		ModuleKind:       models.ModuleKindContractLib,
+		Status:           models.ArchProfileStatusActive,
+		CachedIdentifier: libMod.Identifier,
+		CachedName:       libMod.NameCn,
+		CachedParentID:   libMod.ParentID,
+	})
+	bizMod := models.PlatformArchElement{Identifier: "BIZ_API", NameCn: "业务模块API", NameEn: "BIZ_API", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	db.Create(&bizMod)
 
 	// 1. SEC-M20-01: 普通用户调用 POST /api/arch/service-contracts 必返 403
@@ -84,9 +93,9 @@ func TestServiceContract_API_RBACAndConversion(t *testing.T) {
 
 	// 5. 存量独占服务一键转换 API (POST /api/arch/service-contracts/convert)
 	exclSvc := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(bizMod.ID),
-		ServiceName: "demo.v1.ConvertibleService",
-		Description: "待转换独占服务",
+		ModuleElementID: models.UintPtr(bizMod.ID),
+		ServiceName:     "demo.v1.ConvertibleService",
+		Description:     "待转换独占服务",
 	}
 	db.Create(&exclSvc)
 
@@ -120,9 +129,9 @@ func TestServiceContract_API_RBACAndConversion(t *testing.T) {
 
 	// 6. ADR-16 v2.0: 存量独占服务 (如 DH_SyncService) 通过 POST /api/arch/service-contracts/:id/attach 归入既有契约
 	exclAttachSvc := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(bizMod.ID),
-		ServiceName: "DH_RBACService",
-		Description: "自定义名称存量独占服务",
+		ModuleElementID: models.UintPtr(bizMod.ID),
+		ServiceName:     "DH_RBACService",
+		Description:     "自定义名称存量独占服务",
 	}
 	db.Create(&exclAttachSvc)
 
@@ -150,7 +159,7 @@ func TestServiceContract_API_RBACAndConversion(t *testing.T) {
 	}
 
 	// 7. 管理员为另一业务模块创建自定义运行期服务名实现 + PUT 重命名
-	bizMod2 := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "BIZ_API_2", Name: "业务模块API2", ModuleKind: models.ModuleKindBusiness}
+	bizMod2 := models.PlatformArchElement{Identifier: "BIZ_API_2", NameCn: "业务模块API2", NameEn: "BIZ_API_2", Type: models.ArchElemTypeModule, ParentID: &grp.ID}
 	db.Create(&bizMod2)
 
 	createImplBody, _ := json.Marshal(map[string]any{

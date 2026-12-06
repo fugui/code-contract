@@ -191,9 +191,53 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 		}
 	})
 
+	t.Run("OwnModels_ExactADR36TableCount_NoDeprecatedTables", func(t *testing.T) {
+		own := OwnModels()
+		biz := BusinessTableNames()
+		// ADR-36 §3.5: 43 OwnModels (含 ModuleSetting) + 1 分区表 (contract_rpc_records) = 44 张自有表
+		if len(own) != 43 {
+			t.Fatalf("expected 43 OwnModels (total 44 tables with RpcRecord), got %d", len(own))
+		}
+		if len(biz) != 43 {
+			t.Fatalf("expected 43 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
+		}
+		deprecated := map[string]bool{
+			config.TablePrefix + "subsystems":        true,
+			config.TablePrefix + "functional_groups": true,
+			config.TablePrefix + "modules":           true,
+			config.TablePrefix + "mig_backups":       true,
+		}
+		for _, m := range own {
+			name := m.(tabler).TableName()
+			if deprecated[name] {
+				t.Fatalf("deprecated table %q must not appear in OwnModels()", name)
+			}
+		}
+		for _, name := range biz {
+			if deprecated[name] {
+				t.Fatalf("deprecated table %q must not appear in BusinessTableNames()", name)
+			}
+		}
+		requiredNew := map[string]bool{
+			(ArchProfile{}).TableName():          false,
+			(ModuleProcessBinding{}).TableName(): false,
+			(ProductCIToken{}).TableName():       false,
+		}
+		for _, name := range biz {
+			if _, ok := requiredNew[name]; ok {
+				requiredNew[name] = true
+			}
+		}
+		for name, found := range requiredNew {
+			if !found {
+				t.Fatalf("required ADR-36 table %q missing from BusinessTableNames()", name)
+			}
+		}
+	})
+
 	t.Run("CClassModels_HaveProductIDField", func(t *testing.T) {
 		cClassModels := []interface{}{
-			Agent{}, ArchProcessGroup{}, ArchProcess{}, ServiceContract{}, ModuleService{},
+			Agent{}, ArchProfile{}, ModuleProcessBinding{}, ArchProcessGroup{}, ArchProcess{}, ServiceContract{}, ModuleService{},
 			ModuleDependency{}, DependencyDecision{}, TopologyLayout{}, GitRepo{}, GitProtoBundle{},
 			ProtoImportOwner{}, ProtoSyncJob{}, ProtoGovernanceConfig{}, ProtoPoolReconcileRun{},
 			ProtoPublishRun{}, ProtoPipelineRun{}, ProtoSchema{}, ProtoOperation{},

@@ -209,26 +209,24 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 
 	// 5. 跨 Agent 同构进程模块兼容性校验 (F-12.1, ADR-09)
 	var provideServices []models.ModuleService
-	_ = s.db.WithContext(ctx).Where("product_id = ? AND module_id IS NOT NULL", session.ProductID).Find(&provideServices).Error
+	_ = s.db.WithContext(ctx).Where("product_id = ? AND module_element_id IS NOT NULL", session.ProductID).Find(&provideServices).Error
 	provideMap := make(map[string]uint64)
 	for _, svc := range provideServices {
-		if svc.ModuleID == nil || *svc.ModuleID == 0 {
+		if svc.ModuleElementID == nil || *svc.ModuleElementID == 0 {
 			continue
 		}
 		k := strings.TrimSpace(svc.ServiceName)
-		provideMap[k] = *svc.ModuleID
+		provideMap[k] = uint64(*svc.ModuleElementID)
 	}
 
 	archProcModules := make(map[uint64][]uint64)
-	var allMods []models.Module
+	var allBindings []models.ModuleProcessBinding
 	_ = s.db.WithContext(ctx).
-		Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id").
-		Where("s.product_id = ? AND contract_modules.arch_process_id IS NOT NULL", session.ProductID).
-		Find(&allMods).Error
-	for _, m := range allMods {
-		if m.ArchProcessID != nil {
-			archProcModules[*m.ArchProcessID] = append(archProcModules[*m.ArchProcessID], m.ID)
-		}
+		Where("product_id = ?", session.ProductID).
+		Order("id ASC").
+		Find(&allBindings).Error
+	for _, b := range allBindings {
+		archProcModules[b.ArchProcessID] = append(archProcModules[b.ArchProcessID], uint64(b.ModuleElementID))
 	}
 
 	if err := ValidateReplayProcessCompatibilityWithStrategy(
@@ -416,12 +414,14 @@ func (s *ReplayScheduler) buildSessionExecReq(
 	}
 
 	// 组装新版成对 ScopedMock 与 IngressItems (支持 DstTag 多实现隔离)
-	var allMods []models.Module
-	_ = s.db.Preload("ArchProcess").Where("arch_process_id IS NOT NULL").Find(&allMods).Error
-	modArchCodes := make(map[uint64]string, len(allMods))
-	for _, m := range allMods {
-		if m.ArchProcess != nil && m.ArchProcess.Code != "" {
-			modArchCodes[m.ID] = m.ArchProcess.Code
+	var allBindings []models.ModuleProcessBinding
+	_ = s.db.Preload("ArchProcess").Where("product_id = ?", task.ProductID).Order("id ASC").Find(&allBindings).Error
+	modArchCodes := make(map[uint64]string, len(allBindings))
+	for _, b := range allBindings {
+		if b.ArchProcess != nil && b.ArchProcess.Code != "" {
+			if _, exists := modArchCodes[uint64(b.ModuleElementID)]; !exists {
+				modArchCodes[uint64(b.ModuleElementID)] = b.ArchProcess.Code
+			}
 		}
 	}
 
@@ -1136,7 +1136,8 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithCSG(
 		s.markTaskFailed(task.ID, pErr.Error())
 		return nil, pErr
 	}
-	go s.pollGoldenSuiteAsync(task, &procCopy, &suiteCopy, suite.Items)
+	taskCopy := *task
+	go s.pollGoldenSuiteAsync(&taskCopy, &procCopy, &suiteCopy, suite.Items)
 
 	commonAudit.Push(&models.SysAuditLog{
 		CreatedAt:  time.Now(),

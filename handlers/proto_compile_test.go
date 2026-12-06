@@ -34,48 +34,51 @@ func TestProtoCompile_LinksDirectlyIntoBreakingChangeRadar(t *testing.T) {
 	normalToken := generateTestJWT(t, normalUser)
 
 	// 0. 准备下游血缘消费关系：MOD_ORDER (PROVIDE order.v1.OrderService) <- MOD_GATEWAY (DEPEND)
-	sub := models.Subsystem{Code: "SUB_COMPILE_TEST", Name: "编译雷达子系统", CreatedBy: adminUser.ID}
+	sub := models.PlatformArchElement{Identifier: "SUB_COMPILE_TEST", NameCn: "编译雷达子系统", NameEn: "SUB_COMPILE_TEST", Type: models.ArchElemTypeSubsystem}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_COMPILE", Name: "编译雷达组", Path: "/GRP_COMPILE", CreatedBy: adminUser.ID}
+	grp := models.PlatformArchElement{Identifier: "GRP_COMPILE", NameCn: "编译雷达组", NameEn: "GRP_COMPILE", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	db.Create(&grp)
 	procGrp := models.ArchProcessGroup{Code: "PG_COMPILE", Name: "编译雷达进程组", CreatedBy: adminUser.ID}
 	db.Create(&procGrp)
 	archProc := models.ArchProcess{GroupID: procGrp.ID, Code: "sut-gateway", Name: "网关标准进程", CreatedBy: adminUser.ID}
 	db.Create(&archProc)
 
-	modProv := models.Module{
-		SubsystemID: sub.ID,
-		GroupID:     grp.ID,
-		Code:        "MOD_ORDER",
-		Name:        "订单服务模块",
-		ModuleKind:  models.ModuleKindBusiness,
-		CreatedBy:   adminUser.ID,
+	modProv := models.PlatformArchElement{
+		Identifier: "MOD_ORDER",
+		NameCn:     "订单服务模块",
+		NameEn:     "MOD_ORDER",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &grp.ID,
 	}
 	db.Create(&modProv)
 
-	modCons := models.Module{
-		SubsystemID:   sub.ID,
-		GroupID:       grp.ID,
-		ArchProcessID: &archProc.ID,
-		Code:          "MOD_GATEWAY",
-		Name:          "边界网关模块",
-		ModuleKind:    models.ModuleKindBusiness,
-		OwnerID:       &adminUser.ID,
-		CreatedBy:     adminUser.ID,
+	modCons := models.PlatformArchElement{
+		Identifier: "MOD_GATEWAY",
+		NameCn:     "边界网关模块",
+		NameEn:     "MOD_GATEWAY",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &grp.ID,
+		OwnerID:    &adminUser.ID,
 	}
 	db.Create(&modCons)
+	db.Create(&models.ModuleProcessBinding{
+		ModuleElementID: modCons.ID,
+		ArchProcessID:   archProc.ID,
+		BindingSource:   models.BindingSourceManual,
+		CreatedBy:       adminUser.ID,
+	})
 
 	modSvc := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(modProv.ID),
-		ServiceName: "order.v1.OrderService",
-		CreatedBy:   adminUser.ID,
+		ModuleElementID: models.UintPtr(modProv.ID),
+		ServiceName:     "order.v1.OrderService",
+		CreatedBy:       adminUser.ID,
 	}
 	db.Create(&modSvc)
 
 	dep := models.ModuleDependency{
-		ConsumerModuleID: modCons.ID,
-		ServiceID:        &modSvc.ID,
-		CreatedBy:        adminUser.ID,
+		ConsumerElementID: modCons.ID,
+		ServiceID:         &modSvc.ID,
+		CreatedBy:         adminUser.ID,
 	}
 	db.Create(&dep)
 
@@ -293,61 +296,68 @@ func TestSC13_ProtoCompileClosureLayerGuardAndGraphExport(t *testing.T) {
 		LayerLevel int    `json:"layer_level"`
 	}
 	createSubAndMod := func(subCode string, subLayer int, modCode, kind string, procID *uint64) (uint64, uint64, uint64) {
-		sr := doJSON(http.MethodPost, "/api/arch/subsystems", map[string]any{
-			"code": subCode, "name": subCode + "-name", "layer_level": subLayer,
-		})
-		if sr.Code != http.StatusCreated {
-			t.Fatalf("创建子系统 %s 失败: %d %s", subCode, sr.Code, sr.Body.String())
+		subEl := models.PlatformArchElement{
+			Identifier: subCode,
+			NameCn:     subCode + "-name",
+			NameEn:     subCode,
+			Type:       models.ArchElemTypeSubsystem,
 		}
-		var subObj idLayerResp
-		if err := json.Unmarshal(sr.Body.Bytes(), &subObj); err != nil {
-			t.Fatalf("解析子系统响应失败: %v", err)
+		if err := db.Create(&subEl).Error; err != nil {
+			t.Fatalf("创建子系统 %s 失败: %v", subCode, err)
 		}
-		gr := doJSON(http.MethodPost, "/api/arch/functional-groups", map[string]any{
-			"subsystem_id": subObj.ID, "code": "GRP_" + subCode, "name": "组_" + subCode,
-		})
-		if gr.Code != http.StatusCreated {
-			t.Fatalf("创建功能组失败: %d %s", gr.Code, gr.Body.String())
+		if pr := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(subEl.ID), 10), map[string]any{
+			"layer_level": subLayer,
+		}); pr.Code != http.StatusOK {
+			t.Fatalf("设置子系统 %s layer_level 失败: %d %s", subCode, pr.Code, pr.Body.String())
 		}
-		var grpObj idLayerResp
-		if err := json.Unmarshal(gr.Body.Bytes(), &grpObj); err != nil {
-			t.Fatalf("解析功能组响应失败: %v", err)
+		grpEl := models.PlatformArchElement{
+			Identifier: "GRP_" + subCode,
+			NameCn:     "组_" + subCode,
+			NameEn:     "GRP_" + subCode,
+			Type:       models.ArchElemTypeGroup,
+			ParentID:   &subEl.ID,
 		}
-		modPayload := map[string]any{
-			"group_id":    grpObj.ID,
-			"code":        modCode,
-			"name":        modCode + "-名称",
+		if err := db.Create(&grpEl).Error; err != nil {
+			t.Fatalf("创建功能组失败: %v", err)
+		}
+		modEl := models.PlatformArchElement{
+			Identifier: modCode,
+			NameCn:     modCode + "-名称",
+			NameEn:     modCode,
+			Type:       models.ArchElemTypeModule,
+			ParentID:   &grpEl.ID,
+			OwnerID:    &admin.ID,
+		}
+		if err := db.Create(&modEl).Error; err != nil {
+			t.Fatalf("创建模块 %s 失败: %v", modCode, err)
+		}
+		if mpr := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(uint64(modEl.ID), 10), map[string]any{
 			"module_kind": kind,
-			"owner_id":    admin.ID,
+		}); mpr.Code != http.StatusOK {
+			t.Fatalf("设置模块 %s module_kind 失败: %d %s", modCode, mpr.Code, mpr.Body.String())
 		}
 		if procID != nil {
-			modPayload["process_id"] = *procID
+			if br := doJSON(http.MethodPost, "/api/arch/modules/"+strconv.FormatUint(uint64(modEl.ID), 10)+"/process-binding", map[string]any{
+				"arch_process_id": *procID,
+			}); br.Code != http.StatusOK {
+				t.Fatalf("绑定模块 %s 架构进程失败: %d %s", modCode, br.Code, br.Body.String())
+			}
 		}
-		mr := doJSON(http.MethodPost, "/api/arch/modules", modPayload)
-		if mr.Code != http.StatusCreated {
-			t.Fatalf("创建模块 %s 失败: %d %s", modCode, mr.Code, mr.Body.String())
-		}
-		var modObj idLayerResp
-		if err := json.Unmarshal(mr.Body.Bytes(), &modObj); err != nil {
-			t.Fatalf("解析模块响应失败: %v", err)
-		}
-		return subObj.ID, grpObj.ID, modObj.ID
+		return uint64(subEl.ID), uint64(grpEl.ID), uint64(modEl.ID)
 	}
 
-	subInfraID, grpInfraID, modInfraID := createSubAndMod("SC13_INFRA", 10, "MOD_SC13_INFRA", "BUSINESS", &procInfra.ID)
+	subInfraID, _, modInfraID := createSubAndMod("SC13_INFRA", 10, "MOD_SC13_INFRA", "BUSINESS", &procInfra.ID)
 	_, _, modBizID := createSubAndMod("SC13_BIZ", 20, "MOD_SC13_BIZ", "BUSINESS", &procBiz.ID)
 	_, _, modGwID := createSubAndMod("SC13_GW", 30, "MOD_SC13_GW", "BUSINESS", &procGw.ID)
 	_, _, modContractLibID := createSubAndMod("SC13_LIB", 20, "LIB_SC13_PAY", "CONTRACT_LIB", nil)
 
-	// 验证 Module *int 更新：显式设 15 -> 省略保留 15 -> 显式 0 重置为继承
-	if resp := doJSON(http.MethodPut, "/api/arch/modules/"+strconv.FormatUint(modInfraID, 10), map[string]any{
-		"group_id": grpInfraID, "code": "MOD_SC13_INFRA", "name": "MOD_SC13_INFRA-名称", "layer_level": 15,
+	// 验证 ArchProfile *int 更新：显式设 15 -> 省略保留 15 -> 显式 0 重置为继承
+	if resp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(modInfraID, 10), map[string]any{
+		"layer_level": 15,
 	}); resp.Code != http.StatusOK {
 		t.Fatalf("设置 Module layer_level=15 失败: %d %s", resp.Code, resp.Body.String())
 	}
-	if resp := doJSON(http.MethodPut, "/api/arch/modules/"+strconv.FormatUint(modInfraID, 10), map[string]any{
-		"group_id": grpInfraID, "code": "MOD_SC13_INFRA", "name": "MOD_SC13_INFRA-改名",
-	}); resp.Code != http.StatusOK {
+	if resp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(modInfraID, 10), map[string]any{}); resp.Code != http.StatusOK {
 		t.Fatalf("省略 layer_level PUT 失败: %d %s", resp.Code, resp.Body.String())
 	} else {
 		var updated idLayerResp
@@ -355,8 +365,8 @@ func TestSC13_ProtoCompileClosureLayerGuardAndGraphExport(t *testing.T) {
 			t.Fatalf("省略 layer_level 应保持 15，实测 %+v err=%v", updated, err)
 		}
 	}
-	if resp := doJSON(http.MethodPut, "/api/arch/modules/"+strconv.FormatUint(modInfraID, 10), map[string]any{
-		"group_id": grpInfraID, "code": "MOD_SC13_INFRA", "name": "MOD_SC13_INFRA-名称", "layer_level": 0,
+	if resp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(modInfraID, 10), map[string]any{
+		"layer_level": 0,
 	}); resp.Code != http.StatusOK {
 		t.Fatalf("重置 layer_level=0 失败: %d %s", resp.Code, resp.Body.String())
 	} else {
@@ -516,8 +526,8 @@ service PayService {
 	}
 
 	// 将 SUB_INFRA 层级重置为 0 后仍应拦截 BIZ -> INFRA -> GW -> BIZ 的内部有向环
-	if resp := doJSON(http.MethodPut, "/api/arch/subsystems/"+strconv.FormatUint(subInfraID, 10), map[string]any{
-		"code": "SC13_INFRA", "name": "SC13_INFRA-name", "layer_level": 0,
+	if resp := doJSON(http.MethodPut, "/api/arch/profiles/"+strconv.FormatUint(subInfraID, 10), map[string]any{
+		"layer_level": 0,
 	}); resp.Code != http.StatusOK {
 		t.Fatalf("重置子系统层级为 0 失败: %d %s", resp.Code, resp.Body.String())
 	}

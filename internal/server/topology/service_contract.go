@@ -159,21 +159,18 @@ type ServiceContractDetailDTO struct {
 // contractID: 契约 ID（若非空则针对该契约校验；若为空则自动查询 moduleID 下所有共享契约名的多实现契约）
 // targetArchProcID: 目标绑定的标准进程 ID（若为 nil 则取 moduleID 当前绑定的进程）
 func AssertContractImplProcessDisjoint(db *gorm.DB, moduleID uint64, contractID *uint64, targetArchProcID *uint64) error {
-	var procID uint64
+	var procIDs []uint64
 	if targetArchProcID != nil && *targetArchProcID > 0 {
-		procID = *targetArchProcID
+		procIDs = []uint64{*targetArchProcID}
 	} else {
-		var mod models.Module
-		if err := db.Select("id, arch_process_id").First(&mod, moduleID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil
-			}
+		if err := db.Model(&models.ModuleProcessBinding{}).
+			Where("module_element_id = ?", uint(moduleID)).
+			Pluck("arch_process_id", &procIDs).Error; err != nil {
 			return err
 		}
-		if mod.ArchProcessID == nil || *mod.ArchProcessID == 0 {
+		if len(procIDs) == 0 {
 			return nil
 		}
-		procID = *mod.ArchProcessID
 	}
 
 	var contractIDs []uint64
@@ -182,7 +179,7 @@ func AssertContractImplProcessDisjoint(db *gorm.DB, moduleID uint64, contractID 
 	} else {
 		// 仅使用共享契约名（未自定义唯一运行期服务名）的实现参与 A-09 进程互斥
 		if err := db.Model(&models.ModuleService{}).
-			Where("module_id = ? AND contract_id IS NOT NULL AND is_custom_service_name = false", moduleID).
+			Where("module_element_id = ? AND contract_id IS NOT NULL AND is_custom_service_name = false", uint(moduleID)).
 			Pluck("contract_id", &contractIDs).Error; err != nil {
 			return err
 		}
@@ -192,11 +189,11 @@ func AssertContractImplProcessDisjoint(db *gorm.DB, moduleID uint64, contractID 
 		return nil
 	}
 
-	// 检查同一 procID 下是否已有其他模块以共享契约名实现了其中任意一个契约
+	// 检查同一进程集合下是否已有其他模块以共享契约名实现了其中任意一个契约
 	var conflictCount int64
 	err := db.Table("contract_module_services ms").
-		Joins("JOIN contract_modules m ON m.id = ms.module_id").
-		Where("ms.contract_id IN ? AND ms.module_id != ? AND ms.is_custom_service_name = false AND m.arch_process_id = ?", contractIDs, moduleID, procID).
+		Joins("JOIN contract_module_process_bindings mpb ON mpb.module_element_id = ms.module_element_id").
+		Where("ms.contract_id IN ? AND ms.module_element_id != ? AND ms.is_custom_service_name = false AND mpb.arch_process_id IN ?", contractIDs, uint(moduleID), procIDs).
 		Count(&conflictCount).Error
 	if err != nil {
 		return err
@@ -214,22 +211,19 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 		return nil, ErrInvalidContractServiceName
 	}
 
-	var definer models.Module
-	if err := db.Preload("Subsystem").First(&definer, in.DefinerModuleID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	defElem, defProf, err := ResolveAndValidateModuleElement(db, in.ProductID, uint(in.DefinerModuleID))
+	if err != nil {
+		if errors.Is(err, ErrElementNotFound) || errors.Is(err, ErrElementTypeInvalid) {
 			return nil, ErrModuleNotFound
 		}
 		return nil, err
 	}
-	if definer.ModuleKind != models.ModuleKindContractLib {
+	if defProf == nil || defProf.ModuleKind != models.ModuleKindContractLib {
 		return nil, ErrDefinerNotContractLib
 	}
 	pid := in.ProductID
-	if definer.Subsystem != nil && definer.Subsystem.ProductID > 0 {
-		if pid > 0 && pid != definer.Subsystem.ProductID {
-			return nil, ErrModuleNotFound
-		}
-		pid = definer.Subsystem.ProductID
+	if resolvedPID, rErr := models.ResolveElementProductID(db, defElem.ID); rErr == nil && resolvedPID > 0 {
+		pid = resolvedPID
 	}
 
 	provideMode := strings.TrimSpace(in.ProvideMode)
@@ -239,7 +233,7 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 
 	var result *models.ServiceContract
 
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		// 1. 获取 service_name 对应的咨询锁，串行化跨表唯一性判定 (SEC-M20-03)
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", serviceName).Error; err != nil {
 			return err
@@ -268,14 +262,14 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 		}
 
 		contract := &models.ServiceContract{
-			ProductID:       pid,
-			ServiceName:     serviceName,
-			DefinerModuleID: in.DefinerModuleID,
-			ProvideMode:     provideMode,
-			ImplKeyLabel:    strings.TrimSpace(in.ImplKeyLabel),
-			Description:     strings.TrimSpace(in.Description),
-			CreatedBy:       in.OperatorID,
-			UpdatedBy:       in.OperatorID,
+			ProductID:        pid,
+			ServiceName:      serviceName,
+			DefinerElementID: uint(in.DefinerModuleID),
+			ProvideMode:      provideMode,
+			ImplKeyLabel:     strings.TrimSpace(in.ImplKeyLabel),
+			Description:      strings.TrimSpace(in.Description),
+			CreatedBy:        in.OperatorID,
+			UpdatedBy:        in.OperatorID,
 		}
 
 		if err := tx.Create(contract).Error; err != nil {
@@ -298,7 +292,7 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 // GetServiceContract 查询契约详情及其实现矩阵与分发消费方
 func GetServiceContract(db *gorm.DB, id uint64, productID ...uint) (*ServiceContractDetailDTO, error) {
 	var contract models.ServiceContract
-	q := db.Preload("DefinerModule.Subsystem").Where("id = ?", id)
+	q := db.Where("id = ?", id)
 	if len(productID) > 0 && productID[0] > 0 {
 		q = q.Where("product_id = ?", productID[0])
 	}
@@ -309,21 +303,24 @@ func GetServiceContract(db *gorm.DB, id uint64, productID ...uint) (*ServiceCont
 		return nil, err
 	}
 
+	snap, _ := LoadProductArchSnapshot(db, contract.ProductID)
 	subName := ""
 	defCode := ""
 	defName := ""
-	if contract.DefinerModule != nil {
-		defCode = contract.DefinerModule.Code
-		defName = contract.DefinerModule.Name
-		if contract.DefinerModule.Subsystem != nil {
-			subName = contract.DefinerModule.Subsystem.Name
+	if snap != nil {
+		if summary := snap.ModuleSummary(contract.DefinerElementID); summary != nil {
+			defCode = summary.Code
+			defName = summary.Name
+		}
+		if sub := snap.SubsystemOf(contract.DefinerElementID); sub != nil {
+			subName = sub.DisplayName()
 		}
 	}
 
 	detail := &ServiceContractDetailDTO{
 		ID:                contract.ID,
 		ServiceName:       contract.ServiceName,
-		DefinerModuleID:   contract.DefinerModuleID,
+		DefinerModuleID:   uint64(contract.DefinerElementID),
 		DefinerModuleCode: defCode,
 		DefinerModuleName: defName,
 		SubsystemName:     subName,
@@ -338,12 +335,43 @@ func GetServiceContract(db *gorm.DB, id uint64, productID ...uint) (*ServiceCont
 		DispatchConsumers: make([]ContractDispatchConsumerDTO, 0),
 	}
 
+	// 加载本产品标准进程与负责人名映射
+	var archProcs []models.ArchProcess
+	apQ := db.Model(&models.ArchProcess{})
+	if contract.ProductID > 0 {
+		apQ = apQ.Where("product_id = ?", contract.ProductID)
+	}
+	_ = apQ.Find(&archProcs).Error
+	archProcByID := make(map[uint64]models.ArchProcess, len(archProcs))
+	for _, ap := range archProcs {
+		archProcByID[ap.ID] = ap
+	}
+
+	ownerNames := make(map[uint]string)
+	if snap != nil {
+		ownerIDs := make([]uint, 0)
+		seenOwner := make(map[uint]struct{})
+		for _, el := range snap.Elements {
+			if el.OwnerID != nil && *el.OwnerID > 0 {
+				if _, ok := seenOwner[*el.OwnerID]; !ok {
+					seenOwner[*el.OwnerID] = struct{}{}
+					ownerIDs = append(ownerIDs, *el.OwnerID)
+				}
+			}
+		}
+		if len(ownerIDs) > 0 {
+			var users []models.User
+			if uErr := db.Select("id, username").Where("id IN ?", ownerIDs).Find(&users).Error; uErr == nil {
+				for _, u := range users {
+					ownerNames[u.ID] = u.Username
+				}
+			}
+		}
+	}
+
 	// 1. 查询所有实现记录
 	var implServices []models.ModuleService
-	if err := db.Preload("Module.Subsystem").
-		Preload("Module.ArchProcess").
-		Preload("Module.Owner").
-		Where("contract_id = ?", id).
+	if err := db.Where("contract_id = ?", id).
 		Order("impl_key ASC, id ASC").
 		Find(&implServices).Error; err != nil {
 		return nil, err
@@ -357,20 +385,28 @@ func GetServiceContract(db *gorm.DB, id uint64, productID ...uint) (*ServiceCont
 			ImplKey:             svc.ImplKey,
 			CreatedAt:           svc.CreatedAt,
 		}
-		if svc.Module != nil {
-			item.ModuleID = svc.Module.ID
-			item.ModuleCode = svc.Module.Code
-			item.ModuleName = svc.Module.Name
-			if svc.Module.Subsystem != nil {
-				item.SubsystemName = svc.Module.Subsystem.Name
-			}
-			if svc.Module.ArchProcess != nil {
-				item.ArchProcessID = &svc.Module.ArchProcess.ID
-				item.ArchProcessCode = svc.Module.ArchProcess.Code
-				item.ArchProcessName = svc.Module.ArchProcess.Name
-			}
-			if svc.Module.Owner != nil {
-				item.Owner = svc.Module.Owner.Username
+		if svc.ModuleElementID != nil && *svc.ModuleElementID > 0 {
+			modID := *svc.ModuleElementID
+			item.ModuleID = uint64(modID)
+			if snap != nil {
+				if summary := snap.ModuleSummary(modID); summary != nil {
+					item.ModuleCode = summary.Code
+					item.ModuleName = summary.Name
+					if summary.OwnerID != nil {
+						item.Owner = ownerNames[*summary.OwnerID]
+					}
+				}
+				if sub := snap.SubsystemOf(modID); sub != nil {
+					item.SubsystemName = sub.DisplayName()
+				}
+				if pID := snap.PrimaryArchProcessID(modID); pID != nil {
+					if ap, ok := archProcByID[*pID]; ok {
+						apID := ap.ID
+						item.ArchProcessID = &apID
+						item.ArchProcessCode = ap.Code
+						item.ArchProcessName = ap.Name
+					}
+				}
 			}
 		}
 		detail.Implementations = append(detail.Implementations, item)
@@ -378,9 +414,7 @@ func GetServiceContract(db *gorm.DB, id uint64, productID ...uint) (*ServiceCont
 
 	// 2. 查询所有分发依赖
 	var deps []models.ModuleDependency
-	if err := db.Preload("ConsumerModule.Subsystem").
-		Preload("ConsumerModule.ArchProcess").
-		Where("contract_id = ?", id).
+	if err := db.Where("contract_id = ?", id).
 		Order("id ASC").
 		Find(&deps).Error; err != nil {
 		return nil, err
@@ -389,19 +423,24 @@ func GetServiceContract(db *gorm.DB, id uint64, productID ...uint) (*ServiceCont
 	for _, d := range deps {
 		item := ContractDispatchConsumerDTO{
 			DependencyID: d.ID,
+			ModuleID:     uint64(d.ConsumerElementID),
 			CreatedAt:    d.CreatedAt,
 		}
-		if d.ConsumerModule != nil {
-			item.ModuleID = d.ConsumerModule.ID
-			item.ModuleCode = d.ConsumerModule.Code
-			item.ModuleName = d.ConsumerModule.Name
-			if d.ConsumerModule.Subsystem != nil {
-				item.SubsystemName = d.ConsumerModule.Subsystem.Name
+		if snap != nil {
+			if summary := snap.ModuleSummary(d.ConsumerElementID); summary != nil {
+				item.ModuleCode = summary.Code
+				item.ModuleName = summary.Name
 			}
-			if d.ConsumerModule.ArchProcess != nil {
-				item.ArchProcessID = &d.ConsumerModule.ArchProcess.ID
-				item.ArchProcessCode = d.ConsumerModule.ArchProcess.Code
-				item.ArchProcessName = d.ConsumerModule.ArchProcess.Name
+			if sub := snap.SubsystemOf(d.ConsumerElementID); sub != nil {
+				item.SubsystemName = sub.DisplayName()
+			}
+			if pID := snap.PrimaryArchProcessID(d.ConsumerElementID); pID != nil {
+				if ap, ok := archProcByID[*pID]; ok {
+					apID := ap.ID
+					item.ArchProcessID = &apID
+					item.ArchProcessCode = ap.Code
+					item.ArchProcessName = ap.Name
+				}
 			}
 		}
 		detail.DispatchConsumers = append(detail.DispatchConsumers, item)
@@ -421,12 +460,12 @@ func ListServiceContracts(db *gorm.DB, filter ServiceContractFilter) ([]ServiceC
 		pageSize = 25
 	}
 
-	query := db.Model(&models.ServiceContract{}).Preload("DefinerModule.Subsystem")
+	query := db.Model(&models.ServiceContract{})
 	if filter.ProductID > 0 {
 		query = query.Where("product_id = ?", filter.ProductID)
 	}
 	if filter.DefinerModuleID > 0 {
-		query = query.Where("definer_module_id = ?", filter.DefinerModuleID)
+		query = query.Where("definer_element_id = ?", filter.DefinerModuleID)
 	}
 	if filter.ServiceName != "" {
 		query = query.Where("service_name = ?", filter.ServiceName)
@@ -456,7 +495,7 @@ func ListServiceContracts(db *gorm.DB, filter ServiceContractFilter) ([]ServiceC
 		contractIDs[i] = c.ID
 	}
 
-	// 聚合统计实现数与部署数
+	// 聚合统计实现数与部署数（已绑定至少 1 个架构进程的实现视为已部署）
 	type implAgg struct {
 		ContractID    uint64
 		TotalCount    int
@@ -464,8 +503,8 @@ func ListServiceContracts(db *gorm.DB, filter ServiceContractFilter) ([]ServiceC
 	}
 	var implAggs []implAgg
 	_ = db.Table("contract_module_services ms").
-		Select("ms.contract_id, COUNT(ms.id) as total_count, COUNT(CASE WHEN m.arch_process_id IS NOT NULL THEN 1 END) as deployed_count").
-		Joins("JOIN contract_modules m ON m.id = ms.module_id").
+		Select("ms.contract_id, COUNT(DISTINCT ms.id) as total_count, COUNT(DISTINCT CASE WHEN mpb.id IS NOT NULL THEN ms.id END) as deployed_count").
+		Joins("LEFT JOIN contract_module_process_bindings mpb ON mpb.module_element_id = ms.module_element_id").
 		Where("ms.contract_id IN ?", contractIDs).
 		Group("ms.contract_id").
 		Scan(&implAggs)
@@ -492,23 +531,35 @@ func ListServiceContracts(db *gorm.DB, filter ServiceContractFilter) ([]ServiceC
 		depMap[a.ContractID] = a.Count
 	}
 
+	snapByProduct := make(map[uint]*ProductArchSnapshot)
+	getSnap := func(pid uint) *ProductArchSnapshot {
+		if s, ok := snapByProduct[pid]; ok {
+			return s
+		}
+		s, _ := LoadProductArchSnapshot(db, pid)
+		snapByProduct[pid] = s
+		return s
+	}
+
 	items := make([]ServiceContractListItemDTO, len(contracts))
 	for i, c := range contracts {
 		subName := ""
 		defCode := ""
 		defName := ""
-		if c.DefinerModule != nil {
-			defCode = c.DefinerModule.Code
-			defName = c.DefinerModule.Name
-			if c.DefinerModule.Subsystem != nil {
-				subName = c.DefinerModule.Subsystem.Name
+		if snap := getSnap(c.ProductID); snap != nil {
+			if summary := snap.ModuleSummary(c.DefinerElementID); summary != nil {
+				defCode = summary.Code
+				defName = summary.Name
+			}
+			if sub := snap.SubsystemOf(c.DefinerElementID); sub != nil {
+				subName = sub.DisplayName()
 			}
 		}
 		agg := implMap[c.ID]
 		items[i] = ServiceContractListItemDTO{
 			ID:                    c.ID,
 			ServiceName:           c.ServiceName,
-			DefinerModuleID:       c.DefinerModuleID,
+			DefinerModuleID:       uint64(c.DefinerElementID),
 			DefinerModuleCode:     defCode,
 			DefinerModuleName:     defName,
 			SubsystemName:         subName,
@@ -602,17 +653,6 @@ func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContrac
 		return nil, nil, ErrInvalidImplKey
 	}
 
-	var definer models.Module
-	if err := db.Preload("Subsystem").First(&definer, in.DefinerModuleID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, ErrModuleNotFound
-		}
-		return nil, nil, err
-	}
-	if definer.ModuleKind != models.ModuleKindContractLib {
-		return nil, nil, ErrDefinerNotContractLib
-	}
-
 	var targetSvc models.ModuleService
 	if err := db.First(&targetSvc, in.ServiceID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -623,14 +663,22 @@ func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContrac
 	if targetSvc.ContractID != nil {
 		return nil, nil, ErrNotExclusiveService
 	}
-	if definer.Subsystem != nil && definer.Subsystem.ProductID != targetSvc.ProductID {
-		return nil, nil, ErrModuleNotFound
+
+	_, defProf, err := ResolveAndValidateModuleElement(db, targetSvc.ProductID, uint(in.DefinerModuleID))
+	if err != nil {
+		if errors.Is(err, ErrElementNotFound) || errors.Is(err, ErrElementTypeInvalid) {
+			return nil, nil, ErrModuleNotFound
+		}
+		return nil, nil, err
+	}
+	if defProf == nil || defProf.ModuleKind != models.ModuleKindContractLib {
+		return nil, nil, ErrDefinerNotContractLib
 	}
 
 	var createdContract *models.ServiceContract
 	var updatedSvc *models.ModuleService
 
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		// 1. 获取 service_name 锁
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", targetSvc.ServiceName).Error; err != nil {
 			return err
@@ -647,14 +695,14 @@ func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContrac
 
 		// 3. 创建 ServiceContract
 		contract := &models.ServiceContract{
-			ProductID:       targetSvc.ProductID,
-			ServiceName:     targetSvc.ServiceName,
-			DefinerModuleID: in.DefinerModuleID,
-			ProvideMode:     models.ContractProvideModeMultiImpl,
-			ImplKeyLabel:    strings.TrimSpace(in.ImplKeyLabel),
-			Description:     strings.TrimSpace(in.Description),
-			CreatedBy:       in.OperatorID,
-			UpdatedBy:       in.OperatorID,
+			ProductID:        targetSvc.ProductID,
+			ServiceName:      targetSvc.ServiceName,
+			DefinerElementID: uint(in.DefinerModuleID),
+			ProvideMode:      models.ContractProvideModeMultiImpl,
+			ImplKeyLabel:     strings.TrimSpace(in.ImplKeyLabel),
+			Description:      strings.TrimSpace(in.Description),
+			CreatedBy:        in.OperatorID,
+			UpdatedBy:        in.OperatorID,
 		}
 		if err := tx.Create(contract).Error; err != nil {
 			return err
@@ -681,12 +729,12 @@ func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContrac
 			}
 		}
 
-		if targetSvc.ModuleID != nil {
-			if err := ValidateContractRealizationGuard(tx, contract.ID, *targetSvc.ModuleID); err != nil {
+		if targetSvc.ModuleElementID != nil {
+			if err := ValidateContractRealizationGuard(tx, contract.ID, *targetSvc.ModuleElementID); err != nil {
 				return err
 			}
 		}
-		if err := ValidateAllTopologyLayerAndCycleConstraints(tx); err != nil {
+		if err := ValidateAllTopologyLayerAndCycleConstraintsForProduct(tx, targetSvc.ProductID); err != nil {
 			return err
 		}
 
@@ -782,7 +830,7 @@ func AttachExclusiveToMultiImplContract(db *gorm.DB, in AttachExclusiveToContrac
 
 		var dupModCount int64
 		if err := tx.Model(&models.ModuleService{}).
-			Where("contract_id = ? AND module_id = ?", contract.ID, targetSvc.ModuleID).
+			Where("contract_id = ? AND module_element_id = ?", contract.ID, targetSvc.ModuleElementID).
 			Count(&dupModCount).Error; err != nil {
 			return err
 		}
@@ -791,8 +839,8 @@ func AttachExclusiveToMultiImplContract(db *gorm.DB, in AttachExclusiveToContrac
 		}
 
 		// 若归入后仍采用共享契约名，则须通过 A-09 进程互斥检查；自定义名（如 DH_SyncService）豁免 A-09
-		if !isCustom && targetSvc.ModuleID != nil {
-			if err := AssertContractImplProcessDisjoint(tx, *targetSvc.ModuleID, &contract.ID, nil); err != nil {
+		if !isCustom && targetSvc.ModuleElementID != nil {
+			if err := AssertContractImplProcessDisjoint(tx, uint64(*targetSvc.ModuleElementID), &contract.ID, nil); err != nil {
 				return err
 			}
 		}
@@ -813,7 +861,7 @@ func AttachExclusiveToMultiImplContract(db *gorm.DB, in AttachExclusiveToContrac
 			for _, dep := range directDeps {
 				var existingDispatchCount int64
 				if err := tx.Model(&models.ModuleDependency{}).
-					Where("consumer_module_id = ? AND contract_id = ?", dep.ConsumerModuleID, contract.ID).
+					Where("consumer_element_id = ? AND contract_id = ?", dep.ConsumerElementID, contract.ID).
 					Count(&existingDispatchCount).Error; err != nil {
 					return err
 				}
@@ -834,12 +882,12 @@ func AttachExclusiveToMultiImplContract(db *gorm.DB, in AttachExclusiveToContrac
 			}
 		}
 
-		if targetSvc.ModuleID != nil {
-			if err := ValidateContractRealizationGuard(tx, contract.ID, *targetSvc.ModuleID); err != nil {
+		if targetSvc.ModuleElementID != nil {
+			if err := ValidateContractRealizationGuard(tx, contract.ID, *targetSvc.ModuleElementID); err != nil {
 				return err
 			}
 		}
-		if err := ValidateAllTopologyLayerAndCycleConstraints(tx); err != nil {
+		if err := ValidateAllTopologyLayerAndCycleConstraintsForProduct(tx, contract.ProductID); err != nil {
 			return err
 		}
 

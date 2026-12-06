@@ -447,7 +447,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 		// 批量预载已存在服务、关联模块（MULTI_IMPL）与历史 ServicePlacement
 		contractByName := make(map[string]models.ServiceContract)
 		existingSvcsByName := make(map[string][]models.ModuleService)
-		modArchMap := make(map[uint64]uint64)
+		modArchMap := make(map[uint64]map[uint64]bool)
 		if len(sortedServiceNames) > 0 {
 			var contracts []models.ServiceContract
 			if err := tx.Where("product_id = ? AND service_name IN ?", pid, sortedServiceNames).Find(&contracts).Error; err != nil {
@@ -461,26 +461,28 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 			if err := tx.Where("product_id = ? AND service_name IN ?", pid, sortedServiceNames).Order("id ASC").Find(&existingSvcs).Error; err != nil {
 				return err
 			}
-			modIDSet := make(map[uint64]bool)
+			modIDSet := make(map[uint]bool)
 			for _, ms := range existingSvcs {
 				existingSvcsByName[ms.ServiceName] = append(existingSvcsByName[ms.ServiceName], ms)
-				if ms.ModuleID != nil && *ms.ModuleID > 0 {
-					modIDSet[*ms.ModuleID] = true
+				if ms.ModuleElementID != nil && *ms.ModuleElementID > 0 {
+					modIDSet[*ms.ModuleElementID] = true
 				}
 			}
 			if len(modIDSet) > 0 {
-				modIDs := make([]uint64, 0, len(modIDSet))
+				modIDs := make([]uint, 0, len(modIDSet))
 				for id := range modIDSet {
 					modIDs = append(modIDs, id)
 				}
-				var mods []models.Module
-				if err := tx.Select("id", "arch_process_id").Where("id IN ?", modIDs).Find(&mods).Error; err != nil {
+				var bindings []models.ModuleProcessBinding
+				if err := tx.Select("module_element_id", "arch_process_id").Where("module_element_id IN ?", modIDs).Find(&bindings).Error; err != nil {
 					return err
 				}
-				for _, m := range mods {
-					if m.ArchProcessID != nil {
-						modArchMap[m.ID] = *m.ArchProcessID
+				for _, b := range bindings {
+					mID := uint64(b.ModuleElementID)
+					if modArchMap[mID] == nil {
+						modArchMap[mID] = make(map[uint64]bool)
 					}
+					modArchMap[mID][b.ArchProcessID] = true
 				}
 			}
 		}
@@ -523,10 +525,10 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 				if !found {
 					if _, queued := newServiceIdxByName[cleanSvc]; !queued {
 						newMS := models.ModuleService{
-							ProductID:   pid,
-							ModuleID:    nil,
-							ServiceName: cleanSvc,
-							Source:      models.ServiceSourceCSGDiscovered,
+							ProductID:       pid,
+							ModuleElementID: nil,
+							ServiceName:     cleanSvc,
+							Source:          models.ServiceSourceCSGDiscovered,
 						}
 						if sc, ok := contractByName[cleanSvc]; ok {
 							newMS.ProtoSuggestedName = sc.ServiceName
@@ -901,7 +903,7 @@ func pqTextArrayLiteral(items []string) string {
 	return "{" + strings.Join(escaped, ",") + "}"
 }
 
-func pickModuleServiceFromCache(existing []models.ModuleService, archProcessID uint64, modArchMap map[uint64]uint64) (models.ModuleService, bool) {
+func pickModuleServiceFromCache(existing []models.ModuleService, archProcessID uint64, modArchMap map[uint64]map[uint64]bool) (models.ModuleService, bool) {
 	if len(existing) == 0 {
 		return models.ModuleService{}, false
 	}
@@ -909,12 +911,12 @@ func pickModuleServiceFromCache(existing []models.ModuleService, archProcessID u
 		return existing[0], true
 	}
 	for _, ms := range existing {
-		if ms.ModuleID != nil && modArchMap[*ms.ModuleID] == archProcessID {
+		if ms.ModuleElementID != nil && modArchMap[uint64(*ms.ModuleElementID)][archProcessID] {
 			return ms, true
 		}
 	}
 	for _, ms := range existing {
-		if ms.ModuleID == nil {
+		if ms.ModuleElementID == nil {
 			return ms, true
 		}
 	}

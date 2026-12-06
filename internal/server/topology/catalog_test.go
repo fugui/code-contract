@@ -189,28 +189,26 @@ func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
 		t.Fatalf("SetupWithDB failed: %v", err)
 	}
 
+	prod := seedTestProduct(t, db, "RADAR_PROD")
 	privOwner := uint(88)
-	sharedAgent := models.Agent{Name: "radar-shared", Endpoint: "http://10.30.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	privAgent := models.Agent{Name: "radar-priv", Endpoint: "http://10.30.2.1:19001", Scope: models.ScopePrivate, OwnerID: &privOwner, Status: models.AgentStatusOnline}
+	sharedAgent := models.Agent{ProductID: prod.ID, Name: "radar-shared", Endpoint: "http://10.30.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	privAgent := models.Agent{ProductID: prod.ID, Name: "radar-priv", Endpoint: "http://10.30.2.1:19001", Scope: models.ScopePrivate, OwnerID: &privOwner, Status: models.AgentStatusOnline}
 	_ = db.Create(&sharedAgent).Error
 	_ = db.Create(&privAgent).Error
 
-	sub := models.Subsystem{Code: "SUB_R", Name: "雷达子系统"}
-	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_R", Name: "雷达组", Level: 1, Path: "/1/"}
-	_ = db.Create(&fg).Error
-	pgrp := models.ArchProcessGroup{Code: "PGRP_R", Name: "雷达进程组"}
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_R", "雷达子系统", nil, nil)
+	fg := seedTestGroup(t, db, sub.ID, "FG_R", "雷达组", nil)
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_R", Name: "雷达进程组"}
 	_ = db.Create(&pgrp).Error
 
-	ap1 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-r1", Name: "R1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{GroupID: pgrp.ID, Code: "ap-r2", Name: "R2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apProv := models.ArchProcess{GroupID: pgrp.ID, Code: "prv-r", Name: "PrivR", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-r1", Name: "R1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "ap-r2", Name: "R2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apProv := models.ArchProcess{ProductID: prod.ID, GroupID: pgrp.ID, Code: "prv-r", Name: "PrivR", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 	_ = db.Create(&apProv).Error
 
-	mod1 := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_R1", Name: "模块R1", ArchProcessID: &ap1.ID}
-	_ = db.Create(&mod1).Error
+	mod1 := seedTestModule(t, db, prod.ID, fg.ID, "MOD_R1", "模块R1", testModuleOpts{ArchProcessID: &ap1.ID})
 
 	proc1 := models.Process{AgentID: sharedAgent.ID, ArchProcessID: ap1.ID, EffectiveListenPort: 24001, ExtraDownstreams: datatypes.JSON("[]")}
 	proc2 := models.Process{AgentID: sharedAgent.ID, ArchProcessID: ap2.ID, EffectiveListenPort: 24002, ExtraDownstreams: datatypes.JSON("[]")}
@@ -220,26 +218,26 @@ func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
 	_ = db.Create(&procPriv).Error
 
 	// 激活 .pb：包含 UnclaimedOrphan 对应服务 与 PhantomProto 纸面僵尸服务
-	schema := models.ProtoSchema{Name: "radar_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "radar.pb", FileSize: 128, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true, ServiceCount: 3}
+	schema := models.ProtoSchema{ProductID: prod.ID, Name: "radar_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "radar.pb", FileSize: 128, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true, ServiceCount: 3}
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create radar schema: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "radar.v1.OrphanProtoSvc", ProtoPackage: "radar.v1", ProtoService: "OrphanProtoSvc", Operation: "Ping", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "radar.v1.PhantomSvc", ProtoPackage: "radar.v1", ProtoService: "PhantomSvc", Operation: "Ghost", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "radar.v1.PrivOnlySubscribed", ProtoPackage: "radar.v1", ProtoService: "PrivOnlySubscribed", Operation: "Call", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "radar.v1.OrphanProtoSvc", ProtoPackage: "radar.v1", ProtoService: "OrphanProtoSvc", Operation: "Ping", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "radar.v1.PhantomSvc", ProtoPackage: "radar.v1", ProtoService: "PhantomSvc", Operation: "Ghost", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "radar.v1.PrivOnlySubscribed", ProtoPackage: "radar.v1", ProtoService: "PrivOnlySubscribed", Operation: "Call", IsActive: true}).Error
 
 	now := time.Now().UTC()
 
 	// 1. SHADOW_LIVE: 权威 SHARED 有 ACTIVE 放置，无 proto 映射
-	svcShadow := models.ModuleService{ServiceName: "radar.v1.ShadowLive", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	// 2. UNCLAIMED_ORPHAN: 权威 SHARED 有 ACTIVE 放置 + 已确认 proto 映射，但 module_id IS NULL
-	svcOrphan := models.ModuleService{ServiceName: "radar.v1.OrphanProtoSvc", ProtoServiceName: "radar.v1.OrphanProtoSvc", ProtoMatchConfidence: models.ProtoMatchConfExact, Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcShadow := models.ModuleService{ProductID: prod.ID, ServiceName: "radar.v1.ShadowLive", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	// 2. UNCLAIMED_ORPHAN: 权威 SHARED 有 ACTIVE 放置 + 已确认 proto 映射，但 module_element_id IS NULL
+	svcOrphan := models.ModuleService{ProductID: prod.ID, ServiceName: "radar.v1.OrphanProtoSvc", ProtoServiceName: "radar.v1.OrphanProtoSvc", ProtoMatchConfidence: models.ProtoMatchConfExact, Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 	// 4. VANISHED_CLAIMED: 已认领，但权威 SHARED 放置全部 RETIRED
-	svcVanished := models.ModuleService{ModuleID: models.Uint64Ptr(mod1.ID), ServiceName: "radar.v1.VanishedClaimed", ProtoServiceName: "radar.v1.OrphanProtoSvc", Source: models.ServiceSourceManual, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcVanished := models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(mod1.ID), ServiceName: "radar.v1.VanishedClaimed", ProtoServiceName: "radar.v1.OrphanProtoSvc", Source: models.ServiceSourceManual, DiffIgnorePaths: datatypes.JSON("[]")}
 	// 5. PLACEMENT_DRIFT: 已认领进 mod1 (ap1)，但在权威 SHARED 出现 ap2 的 ACTIVE 放置
-	svcDrift := models.ModuleService{ModuleID: models.Uint64Ptr(mod1.ID), ServiceName: "radar.v1.PlacementDrift", ProtoServiceName: "radar.v1.OrphanProtoSvc", Source: models.ServiceSourceManual, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcDrift := models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(mod1.ID), ServiceName: "radar.v1.PlacementDrift", ProtoServiceName: "radar.v1.OrphanProtoSvc", Source: models.ServiceSourceManual, DiffIgnorePaths: datatypes.JSON("[]")}
 	// 噪音: 仅在 PRIVATE 环境放置的未认领服务（绝不能进入五态雷达计数，且对他人不可见）
-	svcPrivNoise := models.ModuleService{ServiceName: "radar.v1.PrivOnlySubscribed", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcPrivNoise := models.ModuleService{ProductID: prod.ID, ServiceName: "radar.v1.PrivOnlySubscribed", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 
 	for _, s := range []*models.ModuleService{&svcShadow, &svcOrphan, &svcVanished, &svcDrift, &svcPrivNoise} {
 		_ = db.Create(s).Error
@@ -253,7 +251,7 @@ func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
 	_ = db.Create(&models.ServicePlacement{ModuleServiceID: svcPrivNoise.ID, ProcessID: procPriv.ID, Status: models.PlacementStatusActive, FirstSeenAt: now, LastSeenAt: now}).Error
 	_ = db.Create(&models.ProcessDependency{ConsumerProcessID: procPriv.ID, ServiceName: "radar.v1.PrivOnlySubscribed", ProviderKind: models.ProviderKindLocalEnrolled, Status: models.PlacementStatusActive}).Error
 
-	radar, err := ComputeFiveStateRadar(context.Background(), db)
+	radar, err := ComputeFiveStateRadarForProduct(context.Background(), db, prod.ID)
 	if err != nil {
 		t.Fatalf("ComputeFiveStateRadar failed: %v", err)
 	}
@@ -275,7 +273,7 @@ func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
 	}
 
 	// 验证 V3 可见性：其他普通用户在目录列表中看不到纯 PRIVATE 的 svcPrivNoise
-	listOther, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{Page: 1, PageSize: 50}, 999, false)
+	listOther, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{ProductID: prod.ID, Page: 1, PageSize: 50}, 999, false)
 	if err != nil {
 		t.Fatalf("ListUnifiedCatalogServices failed: %v", err)
 	}
@@ -292,18 +290,17 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 		t.Fatalf("SetupWithDB failed: %v", err)
 	}
 
-	sub := models.Subsystem{Code: "SUB_CAT_GOLD", Name: "目录黄金子系统"}
-	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_CAT_GOLD", Name: "分组", Level: 1, Path: "/1/"}
-	_ = db.Create(&fg).Error
-	grp := models.ArchProcessGroup{Code: "PGRP_CAT_GOLD", Name: "进程组"}
+	prod := seedTestProduct(t, db, "CAT_GOLD_PROD")
+	sub := seedTestSubsystem(t, db, prod.ID, "SUB_CAT_GOLD", "目录黄金子系统", nil, nil)
+	fg := seedTestGroup(t, db, sub.ID, "FG_CAT_GOLD", "分组", nil)
+	grp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CAT_GOLD", Name: "进程组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: grp.ID, Code: "AP_CAT_GOLD", Name: "标准进程", DefaultListenPort: 19401}
+	ap := models.ArchProcess{ProductID: prod.ID, GroupID: grp.ID, Code: "AP_CAT_GOLD", Name: "标准进程", DefaultListenPort: 19401}
 	_ = db.Create(&ap).Error
-	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, ArchProcessID: &ap.ID, Code: "MOD_CAT_GOLD", Name: "核心模块"}
-	_ = db.Create(&mod).Error
+	mod := seedTestModule(t, db, prod.ID, fg.ID, "MOD_CAT_GOLD", "核心模块", testModuleOpts{ArchProcessID: &ap.ID})
 
 	schema := models.ProtoSchema{
+		ProductID:       prod.ID,
 		Name:            "cat_gold_schema",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -316,25 +313,25 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create schema failed: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Run", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Stop", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "cat.v1.UnprotectedSvc", ProtoPackage: "cat.v1", ProtoService: "UnprotectedSvc", Operation: "Ping", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Run", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Stop", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.UnprotectedSvc", ProtoPackage: "cat.v1", ProtoService: "UnprotectedSvc", Operation: "Ping", IsActive: true}).Error
 
 	modID := mod.ID
-	svcProtected := models.ModuleService{ModuleID: &modID, ServiceName: "cat.v1.ProtectedSvc", ProtoServiceName: "cat.v1.ProtectedSvc", Source: "MANUAL"}
-	svcUnprotected := models.ModuleService{ModuleID: &modID, ServiceName: "cat.v1.UnprotectedSvc", ProtoServiceName: "cat.v1.UnprotectedSvc", Source: "MANUAL"}
-	svcUnclaimed := models.ModuleService{ServiceName: "cat.v1.UnclaimedSvc", Source: "CSG_DISCOVERED"}
+	svcProtected := models.ModuleService{ProductID: prod.ID, ModuleElementID: &modID, ServiceName: "cat.v1.ProtectedSvc", ProtoServiceName: "cat.v1.ProtectedSvc", Source: "MANUAL"}
+	svcUnprotected := models.ModuleService{ProductID: prod.ID, ModuleElementID: &modID, ServiceName: "cat.v1.UnprotectedSvc", ProtoServiceName: "cat.v1.UnprotectedSvc", Source: "MANUAL"}
+	svcUnclaimed := models.ModuleService{ProductID: prod.ID, ServiceName: "cat.v1.UnclaimedSvc", Source: "CSG_DISCOVERED"}
 	_ = db.Create(&svcProtected).Error
 	_ = db.Create(&svcUnprotected).Error
 	_ = db.Create(&svcUnclaimed).Error
 
-	agt := models.Agent{Name: "Agt-Cat-Gold", Endpoint: "http://127.0.0.1:19402", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agt := models.Agent{ProductID: prod.ID, Name: "Agt-Cat-Gold", Endpoint: "http://127.0.0.1:19402", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agt).Error
-	suite := models.GoldenSuite{Code: "GS-CAT-01", Name: "目录黄金套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	suite := models.GoldenSuite{ProductID: prod.ID, Code: "GS-CAT-01", Name: "目录黄金套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
 	_ = db.Create(&suite).Error
 	_ = db.Create(&models.GoldenSuiteItem{SuiteID: suite.ID, OrderNo: 1, ServiceName: "cat.v1.ProtectedSvc", Operation: "Run", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}}).Error
 
-	task := models.ReplayTask{TaskNo: "T_CAT_01", Name: "CI 回归", TriggerSource: models.TriggerSourceCIGate, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultFailed}
+	task := models.ReplayTask{ProductID: prod.ID, TaskNo: "T_CAT_01", Name: "CI 回归", TriggerSource: models.TriggerSourceCIGate, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultFailed}
 	_ = db.Create(&task).Error
 	_ = db.Create(&models.ReplayItem{TaskID: task.ID, SeqNo: 1, ServiceName: "cat.v1.ProtectedSvc", Operation: "Run", ResultStatus: models.ReplayResultFailed}).Error
 
@@ -349,7 +346,7 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 			byteaHit = true
 		}
 	})
-	_, err := aggregateCatalogGoldenCoverage(context.Background(), db, 0)
+	_, err := aggregateCatalogGoldenCoverage(context.Background(), db, prod.ID)
 	_ = db.Callback().Query().Remove(cbName)
 	if err != nil {
 		t.Fatalf("aggregateCatalogGoldenCoverage failed: %v", err)
@@ -360,6 +357,7 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 
 	// 验证 UNPROTECTED_CLAIMED 筛选仅返回已认领且无黄金用例保护的服务
 	res, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{
+		ProductID:    prod.ID,
 		GoldenFilter: "UNPROTECTED_CLAIMED",
 		Page:         1,
 		PageSize:     25,
@@ -372,7 +370,7 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 	}
 
 	// 验证全部目录返回覆盖率与最近回归态
-	allRes, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{Page: 1, PageSize: 25}, 1, true)
+	allRes, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{ProductID: prod.ID, Page: 1, PageSize: 25}, 1, true)
 	if err != nil {
 		t.Fatalf("ListUnifiedCatalogServices all failed: %v", err)
 	}

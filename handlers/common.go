@@ -136,12 +136,13 @@ func (r *DBTopologyResolver) ResolveDestinationForProduct(productID uint, servic
 		return nil
 	}
 	var svc models.ModuleService
-	q := r.DB.Where("service_name = ? AND module_id IS NOT NULL", serviceName)
+	q := r.DB.Where("service_name = ? AND module_element_id IS NOT NULL", serviceName)
 	if productID > 0 {
 		q = q.Where("product_id = ?", productID)
 	}
-	if err := q.First(&svc).Error; err == nil {
-		return svc.ModuleID
+	if err := q.First(&svc).Error; err == nil && svc.ModuleElementID != nil {
+		id64 := uint64(*svc.ModuleElementID)
+		return &id64
 	}
 	return nil
 }

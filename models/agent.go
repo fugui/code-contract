@@ -134,11 +134,18 @@ func (p *Process) FillFromArchProcess() {
 		} else {
 			p.CmdPattern = p.ArchProcess.DefaultCmdPattern
 		}
-		if len(p.ArchProcess.Modules) > 0 {
+		if len(p.ArchProcess.Bindings) > 0 {
+			p.ModuleIDs = make([]uint64, 0, len(p.ArchProcess.Bindings))
+			for _, b := range p.ArchProcess.Bindings {
+				if b.ModuleElementID > 0 {
+					p.ModuleIDs = append(p.ModuleIDs, uint64(b.ModuleElementID))
+				}
+			}
+		} else if len(p.ArchProcess.Modules) > 0 {
 			p.ModuleIDs = make([]uint64, 0, len(p.ArchProcess.Modules))
 			for _, m := range p.ArchProcess.Modules {
 				if m.ID > 0 {
-					p.ModuleIDs = append(p.ModuleIDs, m.ID)
+					p.ModuleIDs = append(p.ModuleIDs, uint64(m.ID))
 				}
 			}
 		}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"code-common/backend/testdb"
@@ -91,13 +93,36 @@ func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t 
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 
-	// 1. 准备待保留的平台公共用户、自定义 ModuleSetting，以及各类待清空业务数据
+	// 1. 准备待保留的 5 张平台共享表（users / departments / repositories / architecture_elements / sys_audit_logs）、
+	// 自定义 ModuleSetting，以及各类待清空业务数据与本地 protos/codes 目录
+	dept := models.Department{Name: "KEEP_DEPT"}
+	if err := db.Create(&dept).Error; err != nil {
+		t.Fatalf("创建部门失败: %v", err)
+	}
 	user := models.User{
-		Username: "tester_keep",
-		Email:    "tester_keep@code-contract.local",
+		Username:     "tester_keep",
+		Email:        "tester_keep@code-contract.local",
+		DepartmentID: &dept.ID,
 	}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("创建测试用户失败: %v", err)
+	}
+
+	prodTree, err := models.SeedTestProductTree(db, "KEEP_PROD", &user.ID)
+	if err != nil {
+		t.Fatalf("创建产品架构树失败: %v", err)
+	}
+	repo := models.Repository{
+		DepartmentID: &dept.ID,
+		SubsystemID:  &prodTree.Subsystem.ID,
+		Name:         "keep-platform-repo",
+		URL:          "https://git.local/keep-repo.git",
+		OwnerID:      user.ID,
+		Branch:       "main",
+		IsActive:     true,
+	}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatalf("创建平台仓库失败: %v", err)
 	}
 
 	customSetting := models.ModuleSetting{
@@ -111,43 +136,27 @@ func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t 
 	}
 
 	agent := models.Agent{
-		Name:     "old-demo-agent",
-		Endpoint: "http://127.0.0.1:9091",
-		Scope:    models.ScopeShared,
-		Status:   models.AgentStatusOnline,
+		ProductID: prodTree.Product.ID,
+		Name:      "old-demo-agent",
+		Endpoint:  "http://127.0.0.1:9091",
+		Scope:     models.ScopeShared,
+		Status:    models.AgentStatusOnline,
 	}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("创建 Agent 失败: %v", err)
 	}
 
-	subsys := models.Subsystem{
-		Code:       "TEMP_SUB",
-		Name:       "临时子系统",
-		LayerLevel: 2,
-	}
-	if err := db.Create(&subsys).Error; err != nil {
-		t.Fatalf("创建子系统失败: %v", err)
-	}
-
-	fg := models.FunctionalGroup{
-		SubsystemID: subsys.ID,
-		Code:        "TEMP_FG",
-		Name:        "临时功能组",
-		Level:       1,
-	}
-	if err := db.Create(&fg).Error; err != nil {
-		t.Fatalf("创建功能组失败: %v", err)
-	}
-
 	pgrp := models.ArchProcessGroup{
-		Code: "TEMP_PGRP",
-		Name: "临时进程组",
+		ProductID: prodTree.Product.ID,
+		Code:      "TEMP_PGRP",
+		Name:      "临时进程组",
 	}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
 
 	ap := models.ArchProcess{
+		ProductID:               prodTree.Product.ID,
 		GroupID:                 pgrp.ID,
 		Code:                    "TEMP_AP",
 		Name:                    "临时架构进程",
@@ -158,20 +167,19 @@ func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t 
 		t.Fatalf("创建架构进程失败: %v", err)
 	}
 
-	mod := models.Module{
-		SubsystemID:   subsys.ID,
-		GroupID:       fg.ID,
-		ArchProcessID: &ap.ID,
-		Code:          "TEMP_MOD",
-		Name:          "临时模块",
-		LayerLevel:    2,
+	binding := models.ModuleProcessBinding{
+		ProductID:       prodTree.Product.ID,
+		ModuleElementID: prodTree.Module.ID,
+		ArchProcessID:   ap.ID,
+		BindingSource:   models.BindingSourceManual,
 	}
-	if err := db.Create(&mod).Error; err != nil {
-		t.Fatalf("创建模块失败: %v", err)
+	if err := db.Create(&binding).Error; err != nil {
+		t.Fatalf("创建绑定失败: %v", err)
 	}
 
 	svc := models.ModuleService{
-		ModuleID:        models.Uint64Ptr(mod.ID),
+		ProductID:       prodTree.Product.ID,
+		ModuleElementID: models.UintPtr(prodTree.Module.ID),
 		ServiceName:     "demo.temp.TempService",
 		DiffIgnorePaths: datatypes.JSON([]byte("[]")),
 	}
@@ -202,6 +210,7 @@ func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t 
 	}
 
 	notif := models.Notification{
+		ProductID:       prodTree.Product.ID,
 		RecipientUserID: user.ID,
 		Category:        models.NotifCategoryMRGateBlocked,
 		Title:           "临时通知",
@@ -212,14 +221,32 @@ func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t 
 		t.Fatalf("创建通知失败: %v", err)
 	}
 
+	// 准备临时 protos 与 codes 目录验证仅清理 protos 而保留 codes
+	tmpBase := t.TempDir()
+	protosDir := filepath.Join(tmpBase, "protos")
+	codesDir := filepath.Join(tmpBase, "codes")
+	_ = os.MkdirAll(filepath.Join(protosDir, "raw", "1"), 0755)
+	_ = os.WriteFile(filepath.Join(protosDir, "raw", "1", "a.proto"), []byte("syntax=\"proto3\";"), 0644)
+	_ = os.MkdirAll(filepath.Join(codesDir, "repo-keep"), 0755)
+	_ = os.WriteFile(filepath.Join(codesDir, "repo-keep", "README.md"), []byte("keep"), 0644)
+
 	// 2. 连续执行两次验证清库 + 恢复内置基线的幂等性
 	var lastRes *ResetResult
 	for run := 1; run <= 2; run++ {
-		res, err := resetLocalData(db, ResetOptions{ResetSettings: false})
+		res, err := resetLocalData(db, ResetOptions{ResetSettings: false, ProtosDir: protosDir})
 		if err != nil {
 			t.Fatalf("第 %d 次 resetLocalData 失败: %v", run, err)
 		}
 		lastRes = res
+	}
+	if !lastRes.ProtosDirCleaned {
+		t.Fatalf("期望 ProtosDirCleaned=true")
+	}
+	if entries, err := os.ReadDir(protosDir); err != nil || len(entries) != 0 {
+		t.Fatalf("期望 protosDir 已清空，实际 entries=%d err=%v", len(entries), err)
+	}
+	if _, err := os.Stat(filepath.Join(codesDir, "repo-keep", "README.md")); err != nil {
+		t.Fatalf("平台代码仓缓存目录 codesDir 不应被删除: %v", err)
 	}
 
 	if lastRes.TruncatedTables != len(models.BusinessTableNames()) {
@@ -270,10 +297,22 @@ func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t 
 		t.Fatalf("期望自定义规则全部被清除，实际残留 %d 条", nonBuiltinRuleCnt)
 	}
 
-	// 5. 断言 users 与自定义 contract_settings 保留未动
+	// 5. 断言 5 张平台共享表与自定义 contract_settings 全部保留未动
 	var keptUser models.User
 	if err := db.Where("username = ?", "tester_keep").First(&keptUser).Error; err != nil {
 		t.Fatalf("共享表 users 记录被误删: %v", err)
+	}
+	var keptDept models.Department
+	if err := db.Where("name = ?", "KEEP_DEPT").First(&keptDept).Error; err != nil {
+		t.Fatalf("共享表 departments 记录被误删: %v", err)
+	}
+	var keptRepo models.Repository
+	if err := db.Where("name = ?", "keep-platform-repo").First(&keptRepo).Error; err != nil {
+		t.Fatalf("共享表 repositories 记录被误删: %v", err)
+	}
+	var keptElemCnt int64
+	if err := db.Model(&models.PlatformArchElement{}).Where("id IN ?", []uint{prodTree.Product.ID, prodTree.Subsystem.ID, prodTree.Module.ID}).Count(&keptElemCnt).Error; err != nil || keptElemCnt != 3 {
+		t.Fatalf("共享表 architecture_elements 记录被误删: cnt=%d err=%v", keptElemCnt, err)
 	}
 	var keptSetting models.ModuleSetting
 	if err := db.Where("setting_key = ?", "custom_keep_key").First(&keptSetting).Error; err != nil {

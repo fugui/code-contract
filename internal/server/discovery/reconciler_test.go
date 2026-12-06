@@ -43,20 +43,24 @@ func TestPhysicalReconciler_DecayStaleRetired_OfflineFreeze_AndGCNeverDeletesCla
 		t.Fatalf("create agent: %v", err)
 	}
 
-	sub := models.Subsystem{Code: "SUB_R", Name: "R子系统"}
+	prod := models.PlatformArchElement{Identifier: "PROD_R", NameCn: "R产品", NameEn: "PROD_R", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "SUB_R", NameCn: "R子系统", NameEn: "SUB_R", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	_ = db.Create(&sub).Error
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_R", Name: "R组", Level: 1, Path: "/1/"}
+	fg := models.PlatformArchElement{Identifier: "FG_R", NameCn: "R组", NameEn: "FG_R", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	_ = db.Create(&fg).Error
-	mod := models.Module{SubsystemID: sub.ID, GroupID: fg.ID, Code: "MOD_R", Name: "核心模块", ModuleKind: models.ModuleKindBusiness}
+	mod := models.PlatformArchElement{Identifier: "MOD_R", NameCn: "核心模块", NameEn: "MOD_R", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
 	_ = db.Create(&mod).Error
+	_, _ = models.EnsureArchProfile(db, 0, mod, 1)
 
 	// 已认领服务：即使放置彻底退役也绝不允许 GC
-	claimedSvc := models.ModuleService{ModuleID: models.Uint64Ptr(mod.ID), ServiceName: "claimed.v1.CoreSvc", Source: models.ServiceSourceManual}
+	claimedSvc := models.ModuleService{ProductID: 0, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "claimed.v1.CoreSvc", Source: models.ServiceSourceManual}
 	_ = db.Create(&claimedSvc).Error
 
 	// 有 diff_ignore_paths 的未认领服务：受保护不被 GC
 	ignoredSvc := models.ModuleService{
-		ModuleID:        nil,
+		ProductID:       0,
+		ModuleElementID: nil,
 		ServiceName:     "ignored.v1.ProtectSvc",
 		Source:          models.ServiceSourceCSGDiscovered,
 		DiffIgnorePaths: datatypes.JSON(`["$.trace_id"]`),

@@ -219,7 +219,7 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 
 	// 确认系统中初始 0 个逻辑模块
 	var initModCnt int64
-	_ = db.Model(&models.Module{}).Count(&initModCnt).Error
+	_ = db.Model(&models.PlatformArchElement{}).Where("type = ?", models.ArchElemTypeModule).Count(&initModCnt).Error
 	if initModCnt != 0 {
 		t.Fatalf("expected 0 initial logical modules, got %d", initModCnt)
 	}

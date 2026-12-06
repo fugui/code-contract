@@ -670,22 +670,24 @@ func TestFindAffectedDependents_MultiImplContract(t *testing.T) {
 	db := setupIsolatedDecoderDB(t)
 
 	// 1. 架构元素搭建
-	sub := models.Subsystem{Code: "SUB_BREAKING", Name: "破坏性影响面子系统", CreatedBy: 1}
+	prod := models.PlatformArchElement{Identifier: "PROD_BREAKING", NameCn: "破坏性影响面产品", NameEn: "PROD_BREAKING", Type: models.ArchElemTypeProduct}
+	db.Create(&prod)
+	sub := models.PlatformArchElement{Identifier: "SUB_BREAKING", NameCn: "破坏性影响面子系统", NameEn: "SUB_BREAKING", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&sub)
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_BREAKING", Name: "功能组", Level: 1, CreatedBy: 1}
+	grp := models.PlatformArchElement{Identifier: "GRP_BREAKING", NameCn: "功能组", NameEn: "GRP_BREAKING", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	db.Create(&grp)
 
 	// FM A: CONTRACT_LIB 定义库
-	modA := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_LIB_A", Name: "契约定义库A", ModuleKind: models.ModuleKindContractLib, CreatedBy: 1}
+	modA := models.PlatformArchElement{Identifier: "MOD_LIB_A", NameCn: "契约定义库A", NameEn: "MOD_LIB_A", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	// FM B & C: 实现模块
-	modB := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_IMPL_B", Name: "实现模块B", ModuleKind: models.ModuleKindBusiness, CreatedBy: 1}
-	modC := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_IMPL_C", Name: "实现模块C", ModuleKind: models.ModuleKindBusiness, CreatedBy: 1}
+	modB := models.PlatformArchElement{Identifier: "MOD_IMPL_B", NameCn: "实现模块B", NameEn: "MOD_IMPL_B", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
+	modC := models.PlatformArchElement{Identifier: "MOD_IMPL_C", NameCn: "实现模块C", NameEn: "MOD_IMPL_C", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	// FM X: DISPATCH 消费模块
-	modX := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_CONS_X", Name: "分发调用方X", ModuleKind: models.ModuleKindBusiness, CreatedBy: 1}
+	modX := models.PlatformArchElement{Identifier: "MOD_CONS_X", NameCn: "分发调用方X", NameEn: "MOD_CONS_X", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	// FM Y: 具体实现 B 消费模块
-	modY := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_CONS_Y", Name: "直调调用方Y", ModuleKind: models.ModuleKindBusiness, CreatedBy: 1}
+	modY := models.PlatformArchElement{Identifier: "MOD_CONS_Y", NameCn: "直调调用方Y", NameEn: "MOD_CONS_Y", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	// FM Z: 无关模块
-	modZ := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_UNREL_Z", Name: "无关模块Z", ModuleKind: models.ModuleKindBusiness, CreatedBy: 1}
+	modZ := models.PlatformArchElement{Identifier: "MOD_UNREL_Z", NameCn: "无关模块Z", NameEn: "MOD_UNREL_Z", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 
 	db.Create(&modA)
 	db.Create(&modB)
@@ -693,30 +695,39 @@ func TestFindAffectedDependents_MultiImplContract(t *testing.T) {
 	db.Create(&modX)
 	db.Create(&modY)
 	db.Create(&modZ)
+	if profA, err := models.EnsureArchProfile(db, 0, modA, 1); err == nil {
+		_ = db.Model(profA).Update("module_kind", models.ModuleKindContractLib).Error
+	}
+	for _, m := range []models.PlatformArchElement{modB, modC, modX, modY, modZ} {
+		_, _ = models.EnsureArchProfile(db, 0, m, 1)
+	}
 
 	// 2. 契约登记
 	contract := models.ServiceContract{
-		ServiceName:     "cros.pay.PaymentGateway",
-		DefinerModuleID: modA.ID,
-		ProvideMode:     models.ContractProvideModeMultiImpl,
-		CreatedBy:       1,
+		ProductID:        0,
+		ServiceName:      "cros.pay.PaymentGateway",
+		DefinerElementID: modA.ID,
+		ProvideMode:      models.ContractProvideModeMultiImpl,
+		CreatedBy:        1,
 	}
 	db.Create(&contract)
 
 	// 实现服务
 	msB := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(modB.ID),
-		ContractID:  &contract.ID,
-		ServiceName: "cros.pay.PaymentGateway",
-		ImplKey:     "alipay",
-		CreatedBy:   1,
+		ProductID:       0,
+		ModuleElementID: models.UintPtr(modB.ID),
+		ContractID:      &contract.ID,
+		ServiceName:     "cros.pay.PaymentGateway",
+		ImplKey:         "alipay",
+		CreatedBy:       1,
 	}
 	msC := models.ModuleService{
-		ModuleID:    models.Uint64Ptr(modC.ID),
-		ContractID:  &contract.ID,
-		ServiceName: "cros.pay.PaymentGateway",
-		ImplKey:     "wechat",
-		CreatedBy:   1,
+		ProductID:       0,
+		ModuleElementID: models.UintPtr(modC.ID),
+		ContractID:      &contract.ID,
+		ServiceName:     "cros.pay.PaymentGateway",
+		ImplKey:         "wechat",
+		CreatedBy:       1,
 	}
 	db.Create(&msB)
 	db.Create(&msC)
@@ -724,15 +735,17 @@ func TestFindAffectedDependents_MultiImplContract(t *testing.T) {
 	// 依赖定义
 	// X -> contract (DISPATCH)
 	depX := models.ModuleDependency{
-		ConsumerModuleID: modX.ID,
-		ContractID:       &contract.ID,
-		CreatedBy:        1,
+		ProductID:         0,
+		ConsumerElementID: modX.ID,
+		ContractID:        &contract.ID,
+		CreatedBy:         1,
 	}
 	// Y -> msB (具体实现)
 	depY := models.ModuleDependency{
-		ConsumerModuleID: modY.ID,
-		ServiceID:        &msB.ID,
-		CreatedBy:        1,
+		ProductID:         0,
+		ConsumerElementID: modY.ID,
+		ServiceID:         &msB.ID,
+		CreatedBy:         1,
 	}
 	db.Create(&depX)
 	db.Create(&depY)
@@ -753,23 +766,23 @@ func TestFindAffectedDependents_MultiImplContract(t *testing.T) {
 		affectedMap[a.ModuleID] = a.ModuleCode
 	}
 
-	if _, ok := affectedMap[modA.ID]; !ok {
-		t.Errorf("受影响模块应包含定义库 FM A (%s)", modA.Code)
+	if _, ok := affectedMap[uint64(modA.ID)]; !ok {
+		t.Errorf("受影响模块应包含定义库 FM A (%s)", modA.Identifier)
 	}
-	if _, ok := affectedMap[modB.ID]; !ok {
-		t.Errorf("受影响模块应包含实现模块 FM B (%s)", modB.Code)
+	if _, ok := affectedMap[uint64(modB.ID)]; !ok {
+		t.Errorf("受影响模块应包含实现模块 FM B (%s)", modB.Identifier)
 	}
-	if _, ok := affectedMap[modC.ID]; !ok {
-		t.Errorf("受影响模块应包含实现模块 FM C (%s)", modC.Code)
+	if _, ok := affectedMap[uint64(modC.ID)]; !ok {
+		t.Errorf("受影响模块应包含实现模块 FM C (%s)", modC.Identifier)
 	}
-	if _, ok := affectedMap[modX.ID]; !ok {
-		t.Errorf("受影响模块应包含 DISPATCH 消费方 FM X (%s)", modX.Code)
+	if _, ok := affectedMap[uint64(modX.ID)]; !ok {
+		t.Errorf("受影响模块应包含 DISPATCH 消费方 FM X (%s)", modX.Identifier)
 	}
-	if _, ok := affectedMap[modY.ID]; !ok {
-		t.Errorf("受影响模块应包含具体实现消费方 FM Y (%s)", modY.Code)
+	if _, ok := affectedMap[uint64(modY.ID)]; !ok {
+		t.Errorf("受影响模块应包含具体实现消费方 FM Y (%s)", modY.Identifier)
 	}
-	if _, ok := affectedMap[modZ.ID]; ok {
-		t.Errorf("受影响模块不应包含无关模块 FM Z (%s)", modZ.Code)
+	if _, ok := affectedMap[uint64(modZ.ID)]; ok {
+		t.Errorf("受影响模块不应包含无关模块 FM Z (%s)", modZ.Identifier)
 	}
 	if len(affected) != 5 {
 		t.Fatalf("预期恰好 5 个受影响模块，实际得到 %d: %+v", len(affected), affected)
@@ -779,27 +792,33 @@ func TestFindAffectedDependents_MultiImplContract(t *testing.T) {
 func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 	db := setupIsolatedDecoderDB(t)
 
-	sub := models.Subsystem{Code: "SUB_BRK_G08", Name: "G08子系统", CreatedBy: 1}
+	prod := models.PlatformArchElement{Identifier: "PROD_BRK_G08", NameCn: "G08产品", NameEn: "PROD_BRK_G08", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "SUB_BRK_G08", NameCn: "G08子系统", NameEn: "SUB_BRK_G08", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	_ = db.Create(&sub).Error
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_BRK_G08", Name: "功能组", Level: 1, CreatedBy: 1}
+	grp := models.PlatformArchElement{Identifier: "GRP_BRK_G08", NameCn: "功能组", NameEn: "GRP_BRK_G08", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
 	_ = db.Create(&grp).Error
 
-	modAccount := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_ACC_G08", Name: "账户模块", CreatedBy: 1}
-	modOrder := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_ORD_G08", Name: "订单模块", CreatedBy: 1}
+	modAccount := models.PlatformArchElement{Identifier: "MOD_ACC_G08", NameCn: "账户模块", NameEn: "MOD_ACC_G08", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
+	modOrder := models.PlatformArchElement{Identifier: "MOD_ORD_G08", NameCn: "订单模块", NameEn: "MOD_ORD_G08", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	_ = db.Create(&modAccount).Error
 	_ = db.Create(&modOrder).Error
+	_, _ = models.EnsureArchProfile(db, 0, modAccount, 1)
+	_, _ = models.EnsureArchProfile(db, 0, modOrder, 1)
 
 	// 独占服务按短名 AccountService-AccountService 登记，ProtoServiceName 指向 demo.account.AccountService
 	msAcc := models.ModuleService{
-		ModuleID:         models.Uint64Ptr(modAccount.ID),
+		ProductID:        0,
+		ModuleElementID:  models.UintPtr(modAccount.ID),
 		ServiceName:      "AccountService-AccountService",
 		ProtoServiceName: "demo.account.AccountService",
 		CreatedBy:        1,
 	}
 	_ = db.Create(&msAcc).Error
 	_ = db.Create(&models.ModuleDependency{
-		ConsumerModuleID: modOrder.ID,
-		ServiceID:        &msAcc.ID,
+		ProductID:         0,
+		ConsumerElementID: modOrder.ID,
+		ServiceID:         &msAcc.ID,
 	}).Error
 
 	violations := []BreakingRuleViolation{{
@@ -807,7 +826,7 @@ func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 		ServiceName: "demo.account.AccountService",
 	}}
 	affected := FindAffectedDependents(db, violations)
-	if len(affected) != 1 || affected[0].ModuleID != modOrder.ID {
+	if len(affected) != 1 || affected[0].ModuleID != uint64(modOrder.ID) {
 		t.Fatalf("修改 account.proto 应通过 proto_service_name 命中消费方 MOD_ORD_G08，实际: %+v", affected)
 	}
 
@@ -844,7 +863,7 @@ func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 	for _, a := range affectedClosure {
 		foundMod[a.ModuleID] = true
 	}
-	if !foundMod[modAccount.ID] || !foundMod[modOrder.ID] {
+	if !foundMod[uint64(modAccount.ID)] || !foundMod[uint64(modOrder.ID)] {
 		t.Fatalf("BASE_LIB 闭包应穿透 proto_service_name 命中提供方与消费方，实际: %+v", affectedClosure)
 	}
 }

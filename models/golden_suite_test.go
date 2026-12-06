@@ -29,11 +29,6 @@ func TestGoldenSuiteModelsSchemaConstraintsAndDecoupling(t *testing.T) {
 	}
 
 	// 2. 创建基础架构数据
-	ownerID := uint(1)
-	sub := models.Subsystem{Code: "SUB_GS", Name: "GoldenSuite Subsystem", OwnerID: &ownerID}
-	if err := db.Create(&sub).Error; err != nil {
-		t.Fatalf("创建 Subsystem 失败: %v", err)
-	}
 	grp := models.ArchProcessGroup{Code: "GRP_GS", Name: "GS Group"}
 	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("创建 ArchProcessGroup 失败: %v", err)

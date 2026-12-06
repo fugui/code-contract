@@ -118,42 +118,39 @@ func TestDecoderRegistry_64BServiceAliasesAndPidSuffixNormalization(t *testing.T
 	}
 
 	// 3. 验证四级 ServiceIgnorePaths 继承与多包同名冲突人工消歧
-	sub := models.Subsystem{Code: "SUB_DEC", Name: "DecoderSub"}
-	if err := db.Create(&sub).Error; err != nil {
-		t.Fatalf("create sub failed: %v", err)
+	tree, err := models.SeedTestProductTree(db, "DEC_ALIAS", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree failed: %v", err)
 	}
-	grp := models.FunctionalGroup{SubsystemID: sub.ID, Code: "GRP_DEC", Name: "DecoderGrp"}
-	if err := db.Create(&grp).Error; err != nil {
-		t.Fatalf("create grp failed: %v", err)
-	}
-	mod := models.Module{SubsystemID: sub.ID, GroupID: grp.ID, Code: "MOD_DEC", Name: "DecoderMod"}
-	if err := db.Create(&mod).Error; err != nil {
-		t.Fatalf("create mod failed: %v", err)
-	}
+	mod := tree.Module
 
 	// 契约级默认忽略规则（挂在 .pb 全限定名上）
 	msContractIgnore := models.ModuleService{
-		ModuleID:        models.Uint64Ptr(mod.ID),
+		ProductID:       0,
+		ModuleElementID: models.UintPtr(mod.ID),
 		ServiceName:     "demo.account.AccountService",
 		DiffIgnorePaths: datatypes.JSON(`["$.contract_ts"]`),
 	}
 	// 实例级专属忽略规则覆盖
 	msInstanceIgnore := models.ModuleService{
-		ModuleID:         models.Uint64Ptr(mod.ID),
+		ProductID:        0,
+		ModuleElementID:  models.UintPtr(mod.ID),
 		ServiceName:      "AccountService-Custom",
 		ProtoServiceName: "demo.account.AccountService",
 		DiffIgnorePaths:  datatypes.JSON(`["$.custom_ts"]`),
 	}
 	// PID 后缀实例专属忽略规则
 	msPid := models.ModuleService{
-		ModuleID:         models.Uint64Ptr(mod.ID),
+		ProductID:        0,
+		ModuleElementID:  models.UintPtr(mod.ID),
 		ServiceName:      "OrderService-0",
 		ProtoServiceName: "order.v1.OrderService",
 		DiffIgnorePaths:  datatypes.JSON(`["$.server_ts"]`),
 	}
 	// 多包同名冲突经人工确认为 v2.PaymentService
 	msPayResolved := models.ModuleService{
-		ModuleID:         models.Uint64Ptr(mod.ID),
+		ProductID:        0,
+		ModuleElementID:  models.UintPtr(mod.ID),
 		ServiceName:      "PaymentService-WeChat",
 		ProtoServiceName: "v2.PaymentService",
 		DiffIgnorePaths:  datatypes.JSON(`["$.pay_nonce"]`),

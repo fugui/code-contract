@@ -24,8 +24,13 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 	adminToken := generateTestJWT(t, adminUser)
 	normalToken := generateTestJWT(t, normalUser)
 
-	grpAuto := models.ArchProcessGroup{Code: "PGRP_CSG_AUTO", Name: "现网发现自动纳管进程组", SortOrder: 999}
-	grpPay := models.ArchProcessGroup{Code: "CORE_PAY", Name: "支付核心组", SortOrder: 1}
+	prod := models.PlatformArchElement{Identifier: "PROD_BM", NameCn: "批量移动测试产品", NameEn: "PROD_BM", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("创建产品失败: %v", err)
+	}
+
+	grpAuto := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CSG_AUTO", Name: "现网发现自动纳管进程组", SortOrder: 999}
+	grpPay := models.ArchProcessGroup{ProductID: prod.ID, Code: "CORE_PAY", Name: "支付核心组", SortOrder: 1}
 	if err := db.Create(&grpAuto).Error; err != nil {
 		t.Fatalf("创建暂存组失败: %v", err)
 	}
@@ -34,6 +39,7 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 	}
 
 	proc1 := models.ArchProcess{
+		ProductID:         prod.ID,
 		GroupID:           grpAuto.ID,
 		Code:              "bm-proc-1",
 		Name:              "待归类进程1",
@@ -41,6 +47,7 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 		DefaultCmdPattern: "bm-proc-1",
 	}
 	proc2 := models.ArchProcess{
+		ProductID:         prod.ID,
 		GroupID:           grpAuto.ID,
 		Code:              "bm-proc-2",
 		Name:              "待归类进程2",
@@ -48,6 +55,7 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 		DefaultCmdPattern: "bm-proc-2",
 	}
 	proc3 := models.ArchProcess{
+		ProductID:         prod.ID,
 		GroupID:           grpPay.ID,
 		Code:              "bm-proc-3",
 		Name:              "已在目标组进程3",
@@ -60,10 +68,12 @@ func TestBatchMoveArchProcesses_SuccessPartialInvalidRBAC(t *testing.T) {
 		}
 	}
 
+	prodHeader := strconv.FormatUint(uint64(prod.ID), 10)
 	doPost := func(tok string, body interface{}) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPost, "/api/arch/processes/batch-move", bytes.NewReader(raw))
 		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("X-Product-Id", prodHeader)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
@@ -161,8 +171,12 @@ func TestUpdateArchProcess_ChangeGroupID(t *testing.T) {
 	adminUser := createTestUserInDB(t, db, "chg_grp_admin", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
-	grpAuto := models.ArchProcessGroup{Code: "PGRP_CSG_AUTO", Name: "现网发现自动纳管进程组", SortOrder: 999}
-	grpBackend := models.ArchProcessGroup{Code: "BACKEND_SVC", Name: "后端服务组", SortOrder: 1}
+	prod := models.PlatformArchElement{Identifier: "PROD_CHG", NameCn: "改组测试产品", NameEn: "PROD_CHG", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("创建产品失败: %v", err)
+	}
+	grpAuto := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_CSG_AUTO", Name: "现网发现自动纳管进程组", SortOrder: 999}
+	grpBackend := models.ArchProcessGroup{ProductID: prod.ID, Code: "BACKEND_SVC", Name: "后端服务组", SortOrder: 1}
 	if err := db.Create(&grpAuto).Error; err != nil {
 		t.Fatalf("创建原组失败: %v", err)
 	}
@@ -170,16 +184,17 @@ func TestUpdateArchProcess_ChangeGroupID(t *testing.T) {
 		t.Fatalf("创建目标组失败: %v", err)
 	}
 
-	sub := models.Subsystem{Code: "SUB_CHG", Name: "测试子系统"}
+	sub := models.PlatformArchElement{Identifier: "SUB_CHG", NameCn: "测试子系统", NameEn: "SUB_CHG", Type: models.ArchElemTypeSubsystem, ParentID: &prod.ID}
 	if err := db.Create(&sub).Error; err != nil {
 		t.Fatalf("创建子系统失败: %v", err)
 	}
-	fg := models.FunctionalGroup{SubsystemID: sub.ID, Code: "FG_CHG", Name: "测试功能组"}
+	fg := models.PlatformArchElement{Identifier: "FG_CHG", NameCn: "测试功能组", NameEn: "FG_CHG", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	if err := db.Create(&fg).Error; err != nil {
 		t.Fatalf("创建功能组失败: %v", err)
 	}
 
 	proc := models.ArchProcess{
+		ProductID:         prod.ID,
 		GroupID:           grpAuto.ID,
 		Code:              "backend-account",
 		Name:              "backend-account",
@@ -189,21 +204,32 @@ func TestUpdateArchProcess_ChangeGroupID(t *testing.T) {
 	if err := db.Create(&proc).Error; err != nil {
 		t.Fatalf("创建测试进程失败: %v", err)
 	}
-	mod := models.Module{
-		SubsystemID:   sub.ID,
-		GroupID:       fg.ID,
-		ArchProcessID: &proc.ID,
-		Code:          "MOD_ACC",
-		Name:          "账户模块",
+	mod := models.PlatformArchElement{
+		Identifier: "MOD_ACC",
+		NameCn:     "账户模块",
+		NameEn:     "MOD_ACC",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &fg.ID,
 	}
 	if err := db.Create(&mod).Error; err != nil {
 		t.Fatalf("创建测试模块失败: %v", err)
 	}
+	if err := db.Create(&models.ModuleProcessBinding{
+		ProductID:       prod.ID,
+		ModuleElementID: mod.ID,
+		ArchProcessID:   proc.ID,
+		BindingSource:   models.BindingSourceManual,
+		Confidence:      models.BindingConfidenceHigh,
+	}).Error; err != nil {
+		t.Fatalf("绑定模块与进程失败: %v", err)
+	}
 
+	prodHeader := strconv.FormatUint(uint64(prod.ID), 10)
 	doPut := func(body interface{}) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPut, "/api/arch/processes/"+strconv.FormatUint(proc.ID, 10), bytes.NewReader(raw))
 		req.Header.Set("Authorization", "Bearer "+adminToken)
+		req.Header.Set("X-Product-Id", prodHeader)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
@@ -248,6 +274,7 @@ func TestUpdateArchProcess_ChangeGroupID(t *testing.T) {
 	// 3. 查询物理进程树，确认旧组清空、目标组包含该进程
 	treeReq := httptest.NewRequest(http.MethodGet, "/api/arch/processes/tree", nil)
 	treeReq.Header.Set("Authorization", "Bearer "+adminToken)
+	treeReq.Header.Set("X-Product-Id", prodHeader)
 	treeW := httptest.NewRecorder()
 	r.ServeHTTP(treeW, treeReq)
 	if treeW.Code != http.StatusOK {
