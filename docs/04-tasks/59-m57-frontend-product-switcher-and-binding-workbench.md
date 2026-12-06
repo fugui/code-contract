@@ -3,7 +3,7 @@
 - **里程碑编号**：`M57`
 - **对应 ADR**：[`ADR-36` v1.2.0（逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策）](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 - **关联特性**：`F-01`~`F-05`、`F-15`、`F-15.3`、`F-15.5`、`F-24`、`F-36`~`F-39`
-- **状态**：`⏳ 待启动`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M53` ~ `M56`
 
 ---
@@ -33,4 +33,4 @@ make clean
 
 ## 3. 阶段验收结论记录
 
-- **M57 全栈交付**：`⏳ 待验收`
+- **M57 全栈交付**：`✅ 已交付`（57.1 全局 `ProductSwitcher` / `ProductContext` / `X-Product-Id` / SSE 与客户端缓存隔离 + 57.2 `/architecture` 只读 `CodeBench` 逻辑树、N:M 绑定/推荐工作台与增强收件箱 + 57.3 `/topology` 物理聚类与 `HYBRID_PROCESS`、全站适配与 `CSGBlueprintImportDrawer` 移除 + Vitest/Lint/Build/Go 全量隔离库单测闭环验收通过）

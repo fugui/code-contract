@@ -39,8 +39,10 @@ import {
   MODULE_TITLE,
 } from './constants';
 import { ModuleUserProvider, useModuleUser } from './context/ModuleUserContext';
+import { ProductProvider, useProductContext } from './context/ProductContext';
 import { resolveModulePath } from './hooks/useModulePath';
 import { NotificationBell } from './components/NotificationBell';
+import { ProductSwitcher } from './components/ProductSwitcher';
 import { WorkspaceUtilityHeader } from './components/WorkspaceUtilityHeader';
 import { contractMenuConfig } from './menu';
 import DashboardWorkbenchPage from './pages/DashboardWorkbenchPage';
@@ -302,9 +304,11 @@ const renderNavIcon = (path: string) => {
  */
 export const EmbeddedRoutes: React.FC = () => {
   const defaultTarget = `${MODULE_BASE_PATH}/dashboard`;
+  const { productRevision } = useProductContext();
   return (
     <div className="code-contract-embedded-shell">
       <WorkspaceUtilityHeader />
+      <React.Fragment key={`prod-routes-${productRevision}`}>
       <Routes>
       <Route path="/" element={<LegacyRouteRedirect to={defaultTarget} />} />
       <Route path={MODULE_BASE_PATH} element={<LegacyRouteRedirect to={defaultTarget} />} />
@@ -354,6 +358,7 @@ export const EmbeddedRoutes: React.FC = () => {
 
       <Route path="*" element={<Navigate to={defaultTarget} replace />} />
       </Routes>
+      </React.Fragment>
     </div>
   );
 };
@@ -366,6 +371,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
   const location = useLocation();
   const { theme, toggleTheme } = useTheme('light');
   const { user, loadingUser, reloadUser } = useModuleUser();
+  const { productRevision } = useProductContext();
 
   if (loadingUser) {
     return <div className="code-tpl-loading-screen">正在校验登录会话状态...</div>;
@@ -469,11 +475,13 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             </span>
           </div>
           <div className="code-tpl-topbar-actions">
+            <ProductSwitcher />
             <NotificationBell />
           </div>
         </header>
 
         <div className="code-tpl-content-scroll">
+          <React.Fragment key={`prod-routes-${productRevision}`}>
           <Routes>
             <Route path="/" element={<LegacyRouteRedirect to="/dashboard" />} />
             <Route path="/dashboard" element={<DashboardWorkbenchPage />} />
@@ -496,6 +504,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             <Route path="/admin/settings" element={<AdminSettingsPage />} />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
+          </React.Fragment>
         </div>
       </main>
     </div>
@@ -554,9 +563,11 @@ export const App: React.FC<AppProps> = ({ isEmbedded = false }) => {
   const appBody = (
     <ErrorBoundary>
       <ModuleUserProvider value={contextValue}>
-        <ToastProvider>
-          <ConfirmProvider>{innerContent}</ConfirmProvider>
-        </ToastProvider>
+        <ProductProvider>
+          <ToastProvider>
+            <ConfirmProvider>{innerContent}</ConfirmProvider>
+          </ToastProvider>
+        </ProductProvider>
       </ModuleUserProvider>
     </ErrorBoundary>
   );

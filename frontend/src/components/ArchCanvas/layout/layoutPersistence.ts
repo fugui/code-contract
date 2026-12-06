@@ -345,19 +345,24 @@ function getStorageBackend(): {
 }
 
 /**
- * 构造按 userId 与 view 隔离的本地草稿键名
+ * 构造按 userId、view 及可选 productId 隔离的本地草稿键名
  */
 export function getDraftStorageKey(
   userId: number | string,
-  view: 'LOGICAL' | 'PHYSICAL'
+  view: 'LOGICAL' | 'PHYSICAL',
+  productId?: number | string | null
 ): string {
+  if (productId !== undefined && productId !== null && String(productId).trim() !== '' && Number(productId) > 0) {
+    return `${DRAFT_KEY_PREFIX}p${productId}_${userId}_${view}`;
+  }
   return `${DRAFT_KEY_PREFIX}${userId}_${view}`;
 }
 
 export function saveTopologyDraft(
   userId: number | string | null | undefined,
   view: 'LOGICAL' | 'PHYSICAL',
-  draft: TopologyLocalDraft
+  draft: TopologyLocalDraft,
+  productId?: number | string | null
 ): void {
   if (userId == null) return;
   try {
@@ -365,7 +370,7 @@ export function saveTopologyDraft(
       ...draft,
       node_positions: extractPersistablePositions(draft.node_positions),
     };
-    getStorageBackend().setItem(getDraftStorageKey(userId, view), JSON.stringify(cleanedDraft));
+    getStorageBackend().setItem(getDraftStorageKey(userId, view, productId), JSON.stringify(cleanedDraft));
   } catch {
     // 忽略浏览器配额异常
   }
@@ -373,11 +378,12 @@ export function saveTopologyDraft(
 
 export function loadTopologyDraft(
   userId: number | string | null | undefined,
-  view: 'LOGICAL' | 'PHYSICAL'
+  view: 'LOGICAL' | 'PHYSICAL',
+  productId?: number | string | null
 ): TopologyLocalDraft | null {
   if (userId == null) return null;
   try {
-    const raw = getStorageBackend().getItem(getDraftStorageKey(userId, view));
+    const raw = getStorageBackend().getItem(getDraftStorageKey(userId, view, productId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as TopologyLocalDraft;
     if (!parsed || typeof parsed !== 'object' || parsed.view !== view) {
@@ -391,11 +397,12 @@ export function loadTopologyDraft(
 
 export function clearTopologyDraft(
   userId: number | string | null | undefined,
-  view: 'LOGICAL' | 'PHYSICAL'
+  view: 'LOGICAL' | 'PHYSICAL',
+  productId?: number | string | null
 ): void {
   if (userId == null) return;
   try {
-    getStorageBackend().removeItem(getDraftStorageKey(userId, view));
+    getStorageBackend().removeItem(getDraftStorageKey(userId, view, productId));
   } catch {
     // ignore
   }

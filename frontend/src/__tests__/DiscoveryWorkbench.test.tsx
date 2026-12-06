@@ -6,7 +6,6 @@ import path from 'node:path';
 import { ConfirmProvider, ToastProvider } from '@code/common';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import { DiscoveryWorkbenchPage } from '../pages/DiscoveryWorkbenchPage';
-import { CSGBlueprintImportContent } from '../pages/AgentManagementPage/CSGBlueprintImportDrawer';
 import type {
   Agent,
   CurrentUserProfile,
@@ -303,12 +302,7 @@ export function testDiscoveryWorkbench_ProcessTree_PureClient_LDC_LiveGraph_AndS
   expect(drawerHtml).toContain('新增服务');
   expect(drawerHtml).toContain('制式变更');
 
-  // 5. /agents CSG drawer deep-link to /discovery?agent_id=42
-  const agentDrawerHtml = wrap(<CSGBlueprintImportContent agent={privateAgent} />);
-  expect(agentDrawerHtml).toContain('csg-discovery-deeplink-banner');
-  expect(agentDrawerHtml).toContain('/discovery?agent_id=42');
-
-  // 6. Enforce 100% --color-* CSS tokens (no hardcoded hex/rgb/hsl colors) & zero `any`
+  // 5. Enforce 100% --color-* CSS tokens (no hardcoded hex/rgb/hsl colors) & zero `any`
   const pageDir = path.resolve(__dirname, '../pages/DiscoveryWorkbenchPage');
   const cssContent = fs.readFileSync(path.join(pageDir, 'DiscoveryWorkbench.css'), 'utf-8');
   expect(cssContent).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);

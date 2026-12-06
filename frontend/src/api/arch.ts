@@ -1,10 +1,10 @@
 import { apiRequest } from './client';
 import { AUTH_TOKEN_KEY } from '@code/common';
 import { MODULE_BASE_PATH } from '../constants';
+import { getActiveProductId } from '../context/productStore';
 import type {
   Subsystem,
   FunctionalGroupTreeNode,
-  FunctionalGroup,
   Module,
   ModuleService,
   ModuleDependency,
@@ -27,6 +27,15 @@ import type {
   DecideDependencySuggestionReq,
   DecideDependencySuggestionResp,
   AttributionJobDTO,
+  ArchProductListResponse,
+  ProductElementsTreeResponse,
+  ArchProfileDTO,
+  ModuleProcessBindingDTO,
+  CreateBindingResult,
+  BatchCreateBindingsResult,
+  BindingRecommendationsResponseDTO,
+  ConfirmRecommendationItemInput,
+  ConfirmRecommendationsResult,
 } from '../types';
 import type {
   TopologyGraphDTO,
@@ -38,6 +47,118 @@ import type {
   TopologyLayoutListResponse,
 } from '../types/topology_graph';
 
+// --- ADR-36 产品列表、平台逻辑架构只读树与 Profile 扩展 ---
+
+export async function listArchProducts() {
+  return apiRequest<ArchProductListResponse>('/arch/products');
+}
+
+export async function getArchElementsTree(search?: string) {
+  const qs = search && search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
+  return apiRequest<ProductElementsTreeResponse>(`/arch/elements/tree${qs}`);
+}
+
+export async function upsertArchProfile(
+  elementId: string | number,
+  data: { layer_level?: number; module_kind?: ModuleKind }
+) {
+  return apiRequest<ArchProfileDTO>(`/arch/profiles/${elementId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+}
+
+// --- ADR-36 Module <-> ArchProcess N:M 物理绑定与三通道智能推荐 ---
+
+export async function listArchBindings(params?: {
+  module_element_id?: string | number;
+  arch_process_id?: string | number;
+  binding_source?: string;
+}) {
+  const query = new URLSearchParams();
+  if (params?.module_element_id) query.set('module_element_id', String(params.module_element_id));
+  if (params?.arch_process_id) query.set('arch_process_id', String(params.arch_process_id));
+  if (params?.binding_source) query.set('binding_source', params.binding_source);
+  const qs = query.toString();
+  return apiRequest<{ items: ModuleProcessBindingDTO[] }>(`/arch/bindings${qs ? `?${qs}` : ''}`);
+}
+
+export async function createArchBinding(data: {
+  module_element_id: string | number;
+  arch_process_id: string | number;
+  binding_source?: string;
+  confidence?: string;
+  artifact_hint?: string;
+}) {
+  return apiRequest<CreateBindingResult>('/arch/bindings', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...data,
+      module_element_id: Number(data.module_element_id),
+      arch_process_id: Number(data.arch_process_id),
+    }),
+  });
+}
+
+export async function batchCreateArchBindings(
+  items: Array<{
+    module_element_id: string | number;
+    arch_process_id: string | number;
+    binding_source?: string;
+    confidence?: string;
+    artifact_hint?: string;
+  }>
+) {
+  return apiRequest<BatchCreateBindingsResult>('/arch/bindings/batch', {
+    method: 'POST',
+    body: JSON.stringify({
+      items: items.map((it) => ({
+        ...it,
+        module_element_id: Number(it.module_element_id),
+        arch_process_id: Number(it.arch_process_id),
+      })),
+    }),
+  });
+}
+
+export async function deleteArchBinding(bindingId: string | number) {
+  return apiRequest<{ deleted: ModuleProcessBindingDTO }>(`/arch/bindings/${bindingId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function getBindingRecommendations(params?: {
+  only_mine?: boolean;
+  arch_process_id?: string | number;
+  module_element_id?: string | number;
+}) {
+  const query = new URLSearchParams();
+  if (params?.only_mine) query.set('only_mine', 'true');
+  if (params?.arch_process_id) query.set('arch_process_id', String(params.arch_process_id));
+  if (params?.module_element_id) query.set('module_element_id', String(params.module_element_id));
+  const qs = query.toString();
+  return apiRequest<BindingRecommendationsResponseDTO>(
+    `/arch/binding-recommendations${qs ? `?${qs}` : ''}`
+  );
+}
+
+export async function confirmBindingRecommendations(items: ConfirmRecommendationItemInput[]) {
+  return apiRequest<ConfirmRecommendationsResult>('/arch/binding-recommendations/confirm', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  });
+}
+
+export async function ignoreBindingRecommendations(keys: string[]) {
+  return apiRequest<{ ignored_keys: string[]; count: number }>(
+    '/arch/binding-recommendations/ignore',
+    {
+      method: 'POST',
+      body: JSON.stringify({ keys }),
+    }
+  );
+}
+
 export async function listSubsystems(params?: { search?: string; page?: number; page_size?: number }) {
   const query = new URLSearchParams();
   if (params?.search) query.set('search', params.search);
@@ -47,91 +168,10 @@ export async function listSubsystems(params?: { search?: string; page?: number; 
   return apiRequest<PaginatedResponse<Subsystem>>(`/arch/subsystems${qs ? `?${qs}` : ''}`);
 }
 
-export async function createSubsystem(data: {
-  code: string;
-  name: string;
-  owner_id?: string;
-  layer_level?: number;
-  description?: string;
-}) {
-  return apiRequest<Subsystem>('/arch/subsystems', {
-    method: 'POST',
-    body: JSON.stringify(data),
-  });
-}
-
-export async function updateSubsystem(id: string, data: {
-  code?: string;
-  name: string;
-  owner_id?: string;
-  layer_level?: number;
-  description?: string;
-}) {
-  return apiRequest<Subsystem>(`/arch/subsystems/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(data),
-  });
-}
-
-export async function deleteSubsystem(id: string) {
-  return apiRequest<{ message: string }>(`/arch/subsystems/${id}`, {
-    method: 'DELETE',
-  });
-}
-
 export async function getFunctionalGroupTree(subsystemId: string) {
   return apiRequest<{ subsystem_id: string; tree: FunctionalGroupTreeNode[] }>(
     `/arch/functional-groups/tree?subsystem_id=${encodeURIComponent(subsystemId)}`
   );
-}
-
-export async function createFunctionalGroup(data: {
-  subsystem_id: string;
-  parent_id?: string | null;
-  code: string;
-  name: string;
-  sort_order?: number;
-  description?: string;
-}) {
-  return apiRequest<FunctionalGroup>('/arch/functional-groups', {
-    method: 'POST',
-    body: JSON.stringify({
-      ...data,
-      subsystem_id: Number(data.subsystem_id),
-      parent_id: data.parent_id ? Number(data.parent_id) : null,
-    }),
-  });
-}
-
-export async function updateFunctionalGroup(id: string, data: {
-  code?: string;
-  name: string;
-  sort_order?: number;
-  description?: string;
-}) {
-  return apiRequest<FunctionalGroup>(`/arch/functional-groups/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(data),
-  });
-}
-
-export async function moveFunctionalGroup(id: string, data: {
-  new_parent_id: string | null;
-  sort_order?: number;
-}) {
-  return apiRequest<{ group: FunctionalGroup; updated_descendants: number }>(`/arch/functional-groups/${id}/move`, {
-    method: 'PATCH',
-    body: JSON.stringify({
-      ...data,
-      new_parent_id: data.new_parent_id ? Number(data.new_parent_id) : null,
-    }),
-  });
-}
-
-export async function deleteFunctionalGroup(id: string) {
-  return apiRequest<{ message: string }>(`/arch/functional-groups/${id}`, {
-    method: 'DELETE',
-  });
 }
 
 export async function listModules(params?: {
@@ -155,61 +195,6 @@ export async function listModules(params?: {
 
 export async function getModule(id: string) {
   return apiRequest<{ module: Module; services: ModuleService[]; dependencies: ModuleDependency[] }>(`/arch/modules/${id}`);
-}
-
-export async function createModule(data: {
-  group_id: string;
-  code: string;
-  name: string;
-  module_kind?: ModuleKind;
-  layer_level?: number;
-  owner_id?: string;
-  process_id?: string | null;
-  description?: string;
-}) {
-  return apiRequest<Module>('/arch/modules', {
-    method: 'POST',
-    body: JSON.stringify({
-      ...data,
-      group_id: Number(data.group_id),
-      process_id: data.process_id ? Number(data.process_id) : null,
-      owner_id: data.owner_id ? Number(data.owner_id) : undefined,
-    }),
-  });
-}
-
-export async function updateModule(id: string, data: {
-  group_id: string;
-  code?: string;
-  name: string;
-  module_kind?: ModuleKind;
-  layer_level?: number;
-  owner_id?: string;
-  process_id?: string | null;
-  description?: string;
-}) {
-  return apiRequest<Module>(`/arch/modules/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify({
-      ...data,
-      group_id: Number(data.group_id),
-      process_id: data.process_id ? Number(data.process_id) : null,
-      owner_id: data.owner_id ? Number(data.owner_id) : undefined,
-    }),
-  });
-}
-
-export async function deleteModule(id: string) {
-  return apiRequest<{ message: string }>(`/arch/modules/${id}`, {
-    method: 'DELETE',
-  });
-}
-
-export async function bindModuleProcess(moduleId: string, processId: string | null) {
-  return apiRequest<Module>(`/arch/modules/${moduleId}/process-binding`, {
-    method: 'POST',
-    body: JSON.stringify({ process_id: processId ? Number(processId) : null }),
-  });
 }
 
 // --- Module Services (PROVIDE) ---
@@ -472,7 +457,7 @@ export async function getArchProcess(id: string | number) {
 }
 
 export async function createArchProcess(data: {
-  group_id: string | number;
+  group_id?: string | number | null;
   code: string;
   name: string;
   default_listen_port: number;
@@ -482,11 +467,15 @@ export async function createArchProcess(data: {
   sort_order?: number;
   description?: string;
 }) {
+  const parsedGroupId =
+    data.group_id !== undefined && data.group_id !== null && String(data.group_id).trim() !== ''
+      ? Number(data.group_id)
+      : null;
   return apiRequest<ArchProcess>('/arch/processes', {
     method: 'POST',
     body: JSON.stringify({
       ...data,
-      group_id: Number(data.group_id),
+      group_id: parsedGroupId,
       default_listen_port: Number(data.default_listen_port),
     }),
   });
@@ -495,7 +484,7 @@ export async function createArchProcess(data: {
 export async function updateArchProcess(
   id: string | number,
   data: {
-    group_id?: string | number;
+    group_id?: string | number | null;
     code?: string;
     name?: string;
     default_listen_port?: number;
@@ -506,13 +495,19 @@ export async function updateArchProcess(
     description?: string;
   }
 ) {
+  let groupPayload: number | null | undefined = undefined;
+  if (data.group_id === null || data.group_id === '') {
+    groupPayload = null;
+  } else if (data.group_id !== undefined) {
+    groupPayload = Number(data.group_id);
+  }
   return apiRequest<{ arch_process: ArchProcess; auto_pinned_overrides?: AutoPinnedOverride[] }>(
     `/arch/processes/${id}`,
     {
       method: 'PUT',
       body: JSON.stringify({
         ...data,
-        group_id: data.group_id ? Number(data.group_id) : undefined,
+        group_id: groupPayload,
         default_listen_port: data.default_listen_port !== undefined ? Number(data.default_listen_port) : undefined,
       }),
     }
@@ -553,18 +548,23 @@ const topologyGraphCache = new Map<string, CachedGraph>();
 
 /**
  * 获取全系统分层复合架构拓扑图
- * 内置 (cacheKey -> { etag, data }) 协商缓存并显式处理 304 Not Modified
+ * 内置 (productId + cacheKey -> { etag, data }) 协商缓存并显式处理 304 Not Modified
  */
 export async function getTopologyGraph(
   view: 'LOGICAL' | 'PHYSICAL' = 'LOGICAL',
-  envAgentId?: string | number | null
+  envAgentId?: string | number | null,
+  groupMode?: 'SUBSYSTEM' | 'PROCESS_GROUP'
 ): Promise<TopologyGraphDTO> {
-  const cacheKey = envAgentId ? `${view}_${envAgentId}` : view;
+  const productId = getActiveProductId();
+  const modeKey = view === 'PHYSICAL' && groupMode ? `_${groupMode}` : '';
+  const baseKey = envAgentId ? `${view}_${envAgentId}${modeKey}` : `${view}${modeKey}`;
+  const cacheKey = `p${productId ?? 0}_${baseKey}`;
   const cached = topologyGraphCache.get(cacheKey);
   const token = typeof window !== 'undefined' ? localStorage.getItem(AUTH_TOKEN_KEY) : null;
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(productId ? { 'X-Product-Id': String(productId) } : {}),
   };
   if (cached?.etag) {
     headers['If-None-Match'] = cached.etag;
@@ -578,6 +578,9 @@ export async function getTopologyGraph(
   qs.set('view', view);
   if (envAgentId) {
     qs.set('env_agent_id', String(envAgentId));
+  }
+  if (view === 'PHYSICAL' && groupMode) {
+    qs.set('group_mode', groupMode);
   }
 
   const res = await fetch(`${baseUrl}/arch/topology/graph?${qs.toString()}`, {
@@ -706,6 +709,7 @@ export async function getArchInbox(params?: ArchInboxQuery) {
   const query = new URLSearchParams();
   if (params?.kind) query.set('kind', params.kind);
   if (params?.arch_process_id) query.set('arch_process_id', String(params.arch_process_id));
+  if (params?.only_mine) query.set('only_mine', 'true');
   if (params?.search) query.set('search', params.search);
   if (params?.page) query.set('page', String(params.page));
   if (params?.page_size) query.set('page_size', String(params.page_size));
@@ -713,10 +717,18 @@ export async function getArchInbox(params?: ArchInboxQuery) {
   return apiRequest<ArchInboxResponseDTO>(`/arch/inbox${qs ? `?${qs}` : ''}`);
 }
 
-export async function claimArchServices(items: ClaimServiceItemInput[]) {
+export async function claimArchServices(
+  items: ClaimServiceItemInput[],
+  options?: { auto_bind_process?: boolean }
+) {
   return apiRequest<ClaimArchServicesResp>('/arch/services/claim', {
     method: 'POST',
-    body: JSON.stringify({ items }),
+    body: JSON.stringify({
+      items,
+      ...(options?.auto_bind_process !== undefined
+        ? { auto_bind_process: options.auto_bind_process }
+        : {}),
+    }),
   });
 }
 

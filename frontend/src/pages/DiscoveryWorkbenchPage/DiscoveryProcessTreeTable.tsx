@@ -8,6 +8,7 @@ import type {
   EnrollStatus,
   IdentityMatchStatus,
   ObservedProcessRole,
+  ProcessModuleRecommendationDTO,
   ProviderKind,
 } from '../../types';
 
@@ -22,6 +23,9 @@ export interface DiscoveryProcessTreeTableProps {
   onToggleSelectKey?: (processKey: string) => void;
   onToggleSelectAll?: (keys: string[], checked: boolean) => void;
   onOpenSimulationPlan?: (group: DiscoveryProcessGroupDTO) => void;
+  recommendationsByProcessId?: Record<number, ProcessModuleRecommendationDTO[]>;
+  onConfirmRecommendation?: (rec: ProcessModuleRecommendationDTO) => void | Promise<void>;
+  confirmingRecKey?: string | null;
   agentId?: number | string;
   agentScope?: 'SHARED' | 'PRIVATE' | string;
   resolvePath?: (path: string) => string;
@@ -145,6 +149,9 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
   onToggleSelectKey,
   onToggleSelectAll,
   onOpenSimulationPlan,
+  recommendationsByProcessId,
+  onConfirmRecommendation,
+  confirmingRecKey,
   agentId,
   agentScope,
   resolvePath,
@@ -558,10 +565,40 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                         )}
                       </td>
                       <td>
-                        <span className={`discovery-pill ${idInfo.cls}`}>
-                          {idInfo.label}
-                          {group.arch_process_code ? ` (${group.arch_process_code})` : ''}
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                          <span className={`discovery-pill ${idInfo.cls}`}>
+                            {idInfo.label}
+                            {group.arch_process_code ? ` (${group.arch_process_code})` : ''}
+                          </span>
+                          {group.arch_process_id &&
+                            recommendationsByProcessId?.[group.arch_process_id]?.map((rec) => (
+                              <span
+                                key={rec.rec_key}
+                                className="discovery-pill discovery-pill--info"
+                                data-testid={`discovery-rec-bubble-${rec.rec_key}`}
+                                title={`${rec.binding_source} (${rec.confidence}): ${rec.evidence || rec.artifact_hint}`}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                              >
+                                <span>
+                                  推荐: {rec.module_name} ({rec.confidence})
+                                </span>
+                                {onConfirmRecommendation && (
+                                  <button
+                                    type="button"
+                                    className="code-btn code-btn--primary code-btn--xs"
+                                    disabled={confirmingRecKey === rec.rec_key}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void onConfirmRecommendation(rec);
+                                    }}
+                                    data-testid={`discovery-confirm-rec-${rec.rec_key}`}
+                                  >
+                                    {confirmingRecKey === rec.rec_key ? '确认中...' : '一键绑定'}
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                        </div>
                       </td>
                       <td>
                         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>

@@ -86,10 +86,17 @@ export const RollupEdge: React.FC<EdgeProps<ArchCanvasEdge>> = ({
   const safeMarkerId = `code-arch-arrow-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const markerEndUrl = `url(#${safeMarkerId})`;
 
+  const sharedProcIds = Array.from(
+    new Set(
+      (data?.rawEdges || []).flatMap((e) => e.shared_process_ids || [])
+    )
+  );
   const labelText = isHubSummary
     ? `+${foldedPeerCount} 个节点`
     : data?.totalCalls && data.totalCalls > 0
     ? `∑ ${data.totalCalls.toLocaleString()}`
+    : data?.kind === 'HYBRID_PROCESS'
+    ? `混合 · ${contractCount} 契约`
     : `${contractCount} 契约`;
 
   const handleHubExpandClick = (e: React.MouseEvent) => {
@@ -202,6 +209,8 @@ export const RollupEdge: React.FC<EdgeProps<ArchCanvasEdge>> = ({
             title={
               isHubSummary
                 ? `点击展开折叠的 ${foldedPeerCount} 条高扇出关联边`
+                : data?.kind === 'HYBRID_PROCESS'
+                ? `混合同/跨进程调用 (${contractCount} 个契约${sharedProcIds.length > 0 ? ` · 共享进程 #${sharedProcIds.join(', #')}` : ''})`
                 : `调用方向: ${data?.source || ''} → ${data?.target || ''} (${contractCount} 个契约)`
             }
           >

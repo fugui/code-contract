@@ -4,6 +4,7 @@ import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
+import { useProductContext } from '../../context/ProductContext';
 import * as agentApi from '../../api/agent';
 import type { Agent, Process } from '../../types';
 import { isMeshTransportProcess } from '../../types';
@@ -12,7 +13,6 @@ import { AgentScopeTabs, AgentScopeType } from './AgentScopeTabs';
 import { AgentInstallGuidePane } from './AgentInstallGuidePane';
 import { AgentLeaseStatusBadge } from './AgentLeaseStatusBadge';
 import { AgentProcessMountDrawer } from './AgentProcessMountDrawer';
-import { CSGBlueprintImportDrawer } from './CSGBlueprintImportDrawer';
 
 export interface AgentManagementPageProps {
   initialAgent?: Agent | null;
@@ -27,6 +27,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   const modulePath = useModulePath();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useModuleUser();
+  const { activeProduct, activeProductId } = useProductContext();
   const toast = useToast();
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
 
@@ -106,7 +107,6 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   });
 
   const [mountDrawerOpen, setMountDrawerOpen] = useState(false);
-  const [csgDrawerOpen, setCsgDrawerOpen] = useState(false);
 
   const [unlockModalOpen, setUnlockModalOpen] = useState(false);
   const [unlockAgentId, setUnlockAgentId] = useState<string>('');
@@ -177,7 +177,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
 
   useEffect(() => {
     void loadAgents();
-  }, [loadAgents]);
+  }, [loadAgents, activeProductId]);
 
   // 当选中的 Agent 变更时，加载该 Agent 详情与进程
   const selectedAgentId = selectedAgent?.id;
@@ -907,14 +907,6 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                       </button>
                       <button
                         type="button"
-                        className="code-btn code-btn--secondary code-btn--xs"
-                        data-testid="open-csg-topology-btn"
-                        onClick={() => setCsgDrawerOpen(true)}
-                      >
-                        🧭 探测 CSG 现网拓扑
-                      </button>
-                      <button
-                        type="button"
                         className="code-btn code-btn--primary code-btn--xs"
                         data-testid="batch-mount-btn"
                         onClick={() => setMountDrawerOpen(true)}
@@ -1175,6 +1167,15 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
         }
       >
         <div className="code-form">
+          {activeProduct && (
+            <div
+              className="code-alert-banner code-alert-banner--info"
+              data-testid="agent-register-product-hint"
+              style={{ marginBottom: '0.75rem', padding: '0.5rem 0.75rem', fontSize: '0.8rem' }}
+            >
+              该 Agent 将自动绑定到当前产品域：<strong>{activeProduct.name} ({activeProduct.identifier})</strong>
+            </div>
+          )}
           <div className="code-form-item">
             <label className="code-form-label">Agent 唯一名称:</label>
             <input
@@ -1245,22 +1246,6 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
         />
       )}
 
-      {/* CSG 现网服务探测与蓝图对账抽屉 */}
-      {selectedAgent && (
-        <CSGBlueprintImportDrawer
-          open={csgDrawerOpen}
-          onClose={() => setCsgDrawerOpen(false)}
-          agent={selectedAgent}
-          onImported={() => {
-            void (async () => {
-              const res = await agentApi.getAgent(selectedAgent.id);
-              setProcesses(res.processes ?? []);
-              setSelectedAgent(res.agent);
-            })();
-          }}
-        />
-      )}
-
       {/* 强制解锁排他租约弹窗 */}
       <Modal
         open={unlockModalOpen}
@@ -1278,6 +1263,15 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
         }
       >
         <div className="code-form">
+          {activeProduct && (
+            <div
+              className="code-alert-banner code-alert-banner--info"
+              data-testid="agent-register-product-hint"
+              style={{ marginBottom: '0.75rem', padding: '0.5rem 0.75rem', fontSize: '0.8rem' }}
+            >
+              该 Agent 将自动绑定到当前产品域：<strong>{activeProduct.name} ({activeProduct.identifier})</strong>
+            </div>
+          )}
           <div className="code-form-item">
             <label className="code-form-label">强制解锁原因 (将记入系统操作审计日志):</label>
             <textarea

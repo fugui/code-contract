@@ -16,6 +16,12 @@ export type GraphNodeType =
 export type NeighborhoodDirection = 'BOTH' | 'UPSTREAM' | 'DOWNSTREAM';
 export type NeighborhoodHop = 0 | 1 | 2;
 
+export interface GraphNodeSubsystemBadge {
+  id?: number;
+  code?: string;
+  name?: string;
+}
+
 export interface GraphNodeMeta {
   endpoint?: string;
   listen_port?: number;
@@ -27,6 +33,8 @@ export interface GraphNodeMeta {
   owner_name?: string;
   level?: number;
   subsystem_id?: number;
+  subsystems?: GraphNodeSubsystemBadge[];
+  bound_module_count?: number;
   group_id?: number;
   process_id?: number;
   group_name?: string;
@@ -39,7 +47,7 @@ export interface GraphNodeMeta {
   violation_count?: number;
   layer_level?: number;
   effective_layer_level?: number;
-  [key: string]: string | number | boolean | undefined | null;
+  [key: string]: string | number | boolean | undefined | null | GraphNodeSubsystemBadge[];
 }
 
 export interface GraphNode {
@@ -68,6 +76,7 @@ export interface EdgeServiceItem {
 export type EdgeKind =
   | 'CROSS_PROCESS'
   | 'INTRA_PROCESS'
+  | 'HYBRID_PROCESS'
   | 'EXTERNAL_UNREGISTERED'
   | 'UNDEPLOYED'
   | 'REALIZATION';
@@ -81,6 +90,7 @@ export interface GraphEdge {
   dst_module_id?: number;
   src_process_id?: number;
   dst_process_id?: number;
+  shared_process_ids?: number[];
   contract_id?: number;
   impl_key?: string;
   definer_module_id?: number;
@@ -90,6 +100,7 @@ export interface GraphEdge {
 
 export interface TopologyGraphDTO {
   view: 'LOGICAL' | 'PHYSICAL';
+  group_mode?: 'SUBSYSTEM' | 'PROCESS_GROUP';
   model_version: string;
   structure_version?: string;
   nodes: GraphNode[];

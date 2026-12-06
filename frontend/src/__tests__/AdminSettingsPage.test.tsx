@@ -81,7 +81,7 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
     expect(html).not.toContain('smtp_password_enc');
   });
 
-  it('renders Discovery V2 governance settings and CSG placeholder migration controls for admin', () => {
+  it('renders Discovery V2 governance settings without legacy v2_enabled or CSG migration controls for admin', () => {
     const html = renderToString(
       <MemoryRouter>
         <ModuleUserProvider
@@ -98,7 +98,6 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
     );
 
     expect(html).toContain('现网发现与物理资产 (Discovery V2)');
-    expect(html).toContain('discovery.v2_enabled');
     expect(html).toContain('discovery.enroll_batch_limit_shared');
     expect(html).toContain('discovery.reconcile_interval_sec');
     expect(html).toContain('discovery.stale_miss_threshold');
@@ -113,9 +112,12 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
     expect(html).toContain('admin-noise-rules-section');
     expect(html).toContain('btn-noise-preset-logging');
 
-    expect(html).toContain('CSG 占位模块迁移治理');
-    expect(html).toContain('admin-migration-dryrun-btn');
-    expect(html).toContain('admin-migration-execute-btn');
-    expect(html).toContain('admin-migration-rollback-btn');
+    // ADR-36 已彻底下线 discovery.v2_enabled 与 CSG 占位模块迁移面板
+    expect(html).not.toContain('discovery.v2_enabled');
+    expect(html).not.toContain('CSG 占位模块迁移治理');
+    expect(html).not.toContain('admin-csg-migration-panel');
+    expect(html).not.toContain('admin-migration-dryrun-btn');
+    expect(html).not.toContain('admin-migration-execute-btn');
+    expect(html).not.toContain('admin-migration-rollback-btn');
   });
 });

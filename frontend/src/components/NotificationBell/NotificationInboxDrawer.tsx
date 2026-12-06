@@ -4,6 +4,7 @@ import { Drawer, EmptyState, Pagination, usePaginationState } from '@code/common
 import * as notificationsApi from '../../api/notifications';
 import type { NotificationDTO } from '../../types';
 import { MODULE_BASE_PATH } from '../../constants';
+import { useProductContext } from '../../context/ProductContext';
 import { useToast } from '../../utils/toast';
 import SafeMarkdownText from '../../utils/safeMarkdown';
 
@@ -11,7 +12,7 @@ export interface NotificationInboxDrawerProps {
   open: boolean;
   onClose: () => void;
   isEmbedded: boolean;
-  onNavigateLink: (resolvedUrl: string) => void;
+  onNavigateLink: (resolvedUrl: string, itemProductId?: number) => void;
   onUnreadCountSync: (nextUnread: number) => void;
   refreshSignal?: number;
   initialItems?: NotificationDTO[];
@@ -71,6 +72,7 @@ export const NotificationInboxDrawer: React.FC<NotificationInboxDrawerProps> = (
   initialTotal,
 }) => {
   const toast = useToast();
+  const { products, activeProductId } = useProductContext();
   const { page, pageSize, setPage, setPageSize, resetPage } = usePaginationState({
     defaultPageSize: 25,
   });
@@ -109,7 +111,7 @@ export const NotificationInboxDrawer: React.FC<NotificationInboxDrawerProps> = (
   useEffect(() => {
     if (!open) return;
     void loadInbox();
-  }, [open, refreshSignal, loadInbox]);
+  }, [open, refreshSignal, activeProductId, loadInbox]);
 
   const handleMarkRead = async (item: NotificationDTO) => {
     if (!item.is_read) {
@@ -143,7 +145,7 @@ export const NotificationInboxDrawer: React.FC<NotificationInboxDrawerProps> = (
     const target = normalizeNotificationLink(item.link_url, isEmbedded);
     if (target) {
       onClose();
-      onNavigateLink(target);
+      onNavigateLink(target, item.product_id);
     }
   };
 
@@ -258,6 +260,11 @@ export const NotificationInboxDrawer: React.FC<NotificationInboxDrawerProps> = (
                 {item.body_markdown && <SafeMarkdownText content={item.body_markdown} />}
 
                 <div className="nbell-item__meta">
+                  {item.product_id && item.product_id > 0 && (
+                    <span className="code-badge code-badge--secondary" data-testid={`notification-drawer-product-${item.id}`}>
+                      {products.find((p) => p.id === item.product_id)?.name || `产品 #${item.product_id}`}
+                    </span>
+                  )}
                   <span>{formatNotificationTime(item.created_at)}</span>
                   <span>分类: {item.category}</span>
                   <span>

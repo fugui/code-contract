@@ -65,6 +65,8 @@ export interface ArchCanvasToolbarProps {
   agents?: Agent[];
   selectedEnvAgentId?: string | null;
   onSelectEnvAgentId?: (agentId: string | null) => void;
+  physicalGroupMode?: 'SUBSYSTEM' | 'PROCESS_GROUP';
+  onPhysicalGroupModeChange?: (mode: 'SUBSYSTEM' | 'PROCESS_GROUP') => void;
   stats?: ArchStats | null;
   focusScope?: string;
   focusBreadcrumbs?: FocusBreadcrumbItem[];
@@ -127,6 +129,8 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
   agents = [],
   selectedEnvAgentId = null,
   onSelectEnvAgentId,
+  physicalGroupMode = 'SUBSYSTEM',
+  onPhysicalGroupModeChange,
   focusScope = 'GLOBAL',
   focusBreadcrumbs = [],
   onFocusScopeChange,
@@ -384,6 +388,22 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
                   </option>
                 ))}
               </select>
+              {onPhysicalGroupModeChange && (
+                <select
+                  value={physicalGroupMode}
+                  onChange={(e) =>
+                    onPhysicalGroupModeChange(
+                      e.target.value === 'PROCESS_GROUP' ? 'PROCESS_GROUP' : 'SUBSYSTEM'
+                    )
+                  }
+                  className="code-arch-toolbar__select code-arch-toolbar__select--compact"
+                  data-testid="physical-group-mode-select"
+                  title="物理视图聚类方式"
+                >
+                  <option value="SUBSYSTEM">按子系统聚类 (默认)</option>
+                  <option value="PROCESS_GROUP">按进程组聚类</option>
+                </select>
+              )}
             </div>
           )}
 

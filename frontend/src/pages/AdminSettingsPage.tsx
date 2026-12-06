@@ -10,16 +10,15 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { EmptyState, Modal, useConfirm } from '@code/common';
+import { EmptyState, Modal } from '@code/common';
 import { useToast } from '../utils/toast';
 import { apiRequest } from '../api/client';
-import * as discoveryApi from '../api/discovery';
 import { getNoiseRulesConfig } from '../api/recording';
 import { ADMIN_ROLE } from '../constants';
 import { useModuleUser } from '../context/ModuleUserContext';
+import { useProductContext } from '../context/ProductContext';
 import type {
   CITokenRotateResponse,
-  CSGPlaceholderMigrationRespDTO,
   ModuleSettingItem,
   ModuleSettingsResponse,
   NoiseRulesConfigDTO,
@@ -34,7 +33,6 @@ interface DiscoverySettingSpec {
 }
 
 const DISCOVERY_V2_SETTING_SPECS: DiscoverySettingSpec[] = [
-  { key: 'discovery.v2_enabled', label: '启用 Discovery V2 物理/逻辑双态解耦', defaultVal: 'false', kind: 'bool', description: '控制自助 Enroll、物理拓扑 0 模块连线与 import-blueprint 委托' },
   { key: 'discovery.enroll_batch_limit_shared', label: 'SHARED 单次纳管进程上限', defaultVal: '50', kind: 'number', description: '范围 1..200，防止全量误勾选超大批量纳管' },
   { key: 'discovery.reconcile_interval_sec', label: 'PhysicalReconciler 对账间隔 (秒)', defaultVal: '600', kind: 'number', description: '范围 60..86400，含 ±10% 随机抖动' },
   { key: 'discovery.stale_miss_threshold', label: '连续失联转 STALE 阈值', defaultVal: '3', kind: 'number', description: '范围 1..20，连续未观测次数阈值' },
@@ -48,8 +46,8 @@ const DISCOVERY_V2_SETTING_SPECS: DiscoverySettingSpec[] = [
 
 export const AdminSettingsPage: React.FC = () => {
   const { user, loadingUser } = useModuleUser();
+  const { activeProduct, activeProductId } = useProductContext();
   const { showToast } = useToast();
-  const showConfirmDialog = useConfirm();
 
   const [settings, setSettings] = useState<ModuleSettingItem[]>([]);
   const [ciTokenConfigured, setCiTokenConfigured] = useState<boolean>(false);
@@ -70,10 +68,6 @@ export const AdminSettingsPage: React.FC = () => {
   const [newlyGeneratedToken, setNewlyGeneratedToken] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
-  // M30b-P5: 存量 CSG 占位模块迁移治理状态
-  const [migrationLoading, setMigrationLoading] = useState<boolean>(false);
-  const [migrationResult, setMigrationResult] = useState<CSGPlaceholderMigrationRespDTO | null>(null);
-  const [lastBackupBatchId, setLastBackupBatchId] = useState<string>('');
   const [noiseConfig, setNoiseConfig] = useState<NoiseRulesConfigDTO | null>(null);
 
   const isAdmin = Boolean(user?.is_super_admin || user?.is_module_admin);
@@ -82,15 +76,19 @@ export const AdminSettingsPage: React.FC = () => {
     const lower = key.trim().toLowerCase();
     return (
       lower === 'ci_gate_token_sha256' ||
+      lower === 'discovery.v2_enabled' ||
       lower.endsWith('_enc') ||
       lower.endsWith('_sha256') ||
       lower.endsWith('_secret')
     );
   };
 
+  const productNoiseRuleKey = activeProductId ? `product.${activeProductId}.noise_service_rules` : null;
+
   const securityManagedKeys = new Set([
     'outbound_trusted_cidrs',
     'noise_service_rules',
+    ...(productNoiseRuleKey ? [productNoiseRuleKey] : []),
     'llm_enabled',
     'llm_base_url',
     'llm_model',
@@ -137,7 +135,7 @@ export const AdminSettingsPage: React.FC = () => {
     if (!loadingUser) {
       void loadSettings();
     }
-  }, [loadingUser, loadSettings]);
+  }, [loadingUser, loadSettings, activeProductId]);
 
   const getSettingVal = (key: string, fallback = '') =>
     settings.find((item) => item.setting_key === key)?.setting_val ?? fallback;
@@ -295,7 +293,10 @@ export const AdminSettingsPage: React.FC = () => {
         <div className="flex-between">
           <h2 className="code-tpl-panel-title">
             <KeyRound size={18} />
-            <span>CI/CD 自动化门禁凭据</span>
+            <span>
+              CI/CD 自动化门禁凭据
+              {activeProduct ? `（作用于产品: ${activeProduct.name}）` : ''}
+            </span>
           </h2>
           <div>
             {ciTokenConfigured ? (
@@ -641,7 +642,7 @@ export const AdminSettingsPage: React.FC = () => {
             <div className="admin-sec-field__head">
               <code className="code-tpl-code-inline">noise_service_rules</code>
               <span className="text-secondary">
-                每行一条规则，支持 <code>*</code> 通配与 <code>Service:Operation</code> 粒度（默认留空以防误伤业务；与服务台账标记取并集，当前台账已标记 {noiseConfig?.marked_services?.length ?? 0} 个服务）
+                平台基线全局规则：每行一条规则，支持 <code>*</code> 通配与 <code>Service:Operation</code> 粒度（默认留空以防误伤业务；与服务台账标记取并集，当前台账已标记 {noiseConfig?.marked_services?.length ?? 0} 个服务）
               </span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
@@ -676,6 +677,29 @@ export const AdminSettingsPage: React.FC = () => {
               }
             />
           </div>
+          {productNoiseRuleKey && (
+            <div className="admin-sec-field admin-sec-field--full" data-testid="admin-product-noise-rules">
+              <div className="admin-sec-field__head">
+                <code className="code-tpl-code-inline">{productNoiseRuleKey}</code>
+                <span className="text-secondary">
+                  当前产品专属噪音过滤规则（与上方平台基线规则取并集生效：{activeProduct?.name || `Product #${activeProductId}`}）
+                </span>
+              </div>
+              <textarea
+                className="code-input admin-trusted-cidrs-textarea"
+                aria-label={productNoiseRuleKey}
+                placeholder={'仅作用于当前产品的噪音服务过滤规则（每行一条）...'}
+                value={getSettingVal(productNoiseRuleKey)}
+                onChange={(e) =>
+                  handleValueChange(
+                    productNoiseRuleKey,
+                    e.target.value,
+                    `产品 #${activeProductId} 专属噪音服务过滤规则`
+                  )
+                }
+              />
+            </div>
+          )}
         </div>
 
         <h3 className="code-tpl-panel-title code-mt-md">
@@ -708,125 +732,6 @@ export const AdminSettingsPage: React.FC = () => {
           </div>
         )}
       </form>
-
-      {/* 卡片 3: M30b-P5 CSG 占位模块迁移治理面板 */}
-      <div className="code-card code-tpl-panel" style={{ marginTop: 20 }} data-testid="admin-csg-migration-panel">
-        <div className="flex-between">
-          <div>
-            <h2 className="code-tpl-panel-title">
-              <RefreshCw size={18} />
-              <span>CSG 占位模块迁移治理</span>
-            </h2>
-            <p className="text-secondary">
-              安全扫描旧版 <code className="code-tpl-code-inline">CSG_DISCOVERED</code> / <code className="code-tpl-code-inline">MOD_*</code> 占位模块；存在手工依赖、契约定义或录制回放引用的模块将被阻断保留，其余服务解绑至未认领物理资产态并支持按备份批次一键回滚。
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              data-testid="admin-migration-dryrun-btn"
-              disabled={migrationLoading}
-              onClick={() => {
-                setMigrationLoading(true);
-                void discoveryApi
-                  .migrateCSGPlaceholderModules({ dry_run: true })
-                  .then((res) => {
-                    setMigrationResult(res);
-                    showToast(`预演完成：可清理 ${res.cleared_modules} 个占位模块，阻断 ${res.blocked_items?.length ?? 0} 个`, 'success');
-                  })
-                  .catch((err) => {
-                    showToast(err instanceof Error ? err.message : '迁移预演失败', 'error');
-                  })
-                  .finally(() => setMigrationLoading(false));
-              }}
-            >
-              Dry-Run 预演
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              data-testid="admin-migration-execute-btn"
-              disabled={migrationLoading}
-              onClick={() => {
-                void showConfirmDialog({
-                  title: '确认执行 CSG 占位模块安全迁移',
-                  content: '将解绑无阻断占位模块名下服务为未认领物理态、删除空占位模块并记录可回滚备份快照。是否继续？',
-                  confirmText: '确认执行',
-                  cancelText: '取消',
-                  type: 'warning',
-                }).then((ok) => {
-                  if (!ok) return;
-                  setMigrationLoading(true);
-                  void discoveryApi
-                    .migrateCSGPlaceholderModules({ dry_run: false, action: 'EXECUTE' })
-                    .then((res) => {
-                      setMigrationResult(res);
-                      if (res.backup_batch_id) setLastBackupBatchId(res.backup_batch_id);
-                      showToast(`迁移完成：清理 ${res.cleared_modules} 个模块、回退 ${res.migrated_services} 个服务`, 'success');
-                    })
-                    .catch((err) => {
-                      showToast(err instanceof Error ? err.message : '执行迁移失败', 'error');
-                    })
-                    .finally(() => setMigrationLoading(false));
-                });
-              }}
-            >
-              执行迁移
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger"
-              data-testid="admin-migration-rollback-btn"
-              disabled={migrationLoading}
-              onClick={() => {
-                void showConfirmDialog({
-                  title: '确认回滚占位模块迁移',
-                  content: '将根据最近一次或指定备份批次恢复占位模块及其服务归属（已重新认领的服务将跳过）。确认回滚？',
-                  confirmText: '确认回滚',
-                  cancelText: '取消',
-                  type: 'danger',
-                }).then((ok) => {
-                  if (!ok) return;
-                  setMigrationLoading(true);
-                  void discoveryApi
-                    .migrateCSGPlaceholderModules({
-                      dry_run: false,
-                      action: 'ROLLBACK',
-                      batch_id: lastBackupBatchId || undefined,
-                    })
-                    .then((res) => {
-                      setMigrationResult(res);
-                      showToast(`回滚完成：恢复 ${res.cleared_modules} 个占位模块与 ${res.migrated_services} 个服务`, 'success');
-                    })
-                    .catch((err) => {
-                      showToast(err instanceof Error ? err.message : '回滚迁移失败', 'error');
-                    })
-                    .finally(() => setMigrationLoading(false));
-                });
-              }}
-            >
-              回滚最近批次
-            </button>
-          </div>
-        </div>
-
-        {migrationResult && (
-          <div style={{ marginTop: 12, fontSize: 13 }} data-testid="admin-migration-result">
-            <div>
-              <strong>模式: {migrationResult.mode}</strong> · 清理模块 {migrationResult.cleared_modules} · 迁移服务{' '}
-              {migrationResult.migrated_services} · 回填 RPC 记录行 {migrationResult.rewritten_records}
-              {migrationResult.backup_batch_id && ` · 备份批次 ${migrationResult.backup_batch_id}`}
-            </div>
-            {(migrationResult.blocked_items?.length ?? 0) > 0 && (
-              <div className="text-secondary" style={{ marginTop: 6 }}>
-                已阻断保留 ({migrationResult.blocked_items.length}):{' '}
-                {migrationResult.blocked_items.map((b) => `${b.module_code}(${b.reason})`).join('；')}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
 
       {/* 对话框 1: 生成/轮换 CI Token 成功后展示 */}
       <Modal

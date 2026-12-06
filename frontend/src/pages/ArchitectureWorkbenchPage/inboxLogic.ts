@@ -54,6 +54,12 @@ export function parseInboxQueryParams(searchParams: URLSearchParams): ParsedInbo
   return { kind, archProcessId, search };
 }
 
+/** 解析架构收件箱 URL 是否开启“只看我负责的”筛选参数 */
+export function parseOnlyMineQueryParam(searchParams: URLSearchParams): boolean {
+  const raw = (searchParams.get('only_mine') ?? '').trim().toLowerCase();
+  return raw === 'true' || raw === '1';
+}
+
 export interface SplitFormRow {
   arch_process_id: number;
   module_id: string;
@@ -86,7 +92,8 @@ export function buildClaimItems(
 /** 校验并提交批量认领 */
 export async function submitInboxClaim(
   selectedIds: number[],
-  targets: Record<number, string>
+  targets: Record<number, string>,
+  options?: { auto_bind_process?: boolean }
 ): Promise<ClaimArchServicesResp> {
   if (selectedIds.length === 0) {
     throw new Error('请至少选择一项待认领服务');
@@ -95,7 +102,10 @@ export async function submitInboxClaim(
   if (items.length !== selectedIds.length) {
     throw new Error('请为所有选中的服务指定目标业务模块');
   }
-  return archApi.claimArchServices(items);
+  if (options === undefined) {
+    return archApi.claimArchServices(items);
+  }
+  return archApi.claimArchServices(items, options);
 }
 
 /** 校验并提交多宿主拆分请求 */

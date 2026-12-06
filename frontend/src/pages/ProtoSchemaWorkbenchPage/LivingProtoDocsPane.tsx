@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { EmptyState } from '@code/common';
 import { getProtoDocsTree, getProtoServiceDocDetail } from '../../api/schema';
+import { useProductContext } from '../../context/ProductContext';
 import { useToast } from '../../utils/toast';
 import type {
   ProtoDocTreeNodeDTO,
@@ -185,6 +186,8 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
   onJumpToSource,
 }) => {
   const toast = useToast();
+  const { activeProductId } = useProductContext();
+  const prevProductIdRef = useRef<number | null>(activeProductId);
   const [searchInput, setSearchInput] = useState(() => normalizeInitialServiceQuery(initialSearch));
   const [debouncedSearch, setDebouncedSearch] = useState(() =>
     normalizeInitialServiceQuery(initialSearch)
@@ -253,6 +256,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
     const cacheKey = buildDocTreeClientCacheKey({
       category: categoryFilter || undefined,
       includeDeprecated,
+      productId: activeProductId,
     });
     const cachedTree = !debouncedSearch ? getCachedDocTree(cacheKey) : null;
     if (cachedTree) {
@@ -326,7 +330,17 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [initialTree, categoryFilter, includeDeprecated, debouncedSearch]);
+  }, [initialTree, categoryFilter, includeDeprecated, debouncedSearch, activeProductId]);
+
+  useEffect(() => {
+    if (prevProductIdRef.current !== null && activeProductId !== null && prevProductIdRef.current !== activeProductId) {
+      setSelectedService('');
+      setSelectedSchemaId('');
+      setDetail(null);
+      setTree(null);
+    }
+    prevProductIdRef.current = activeProductId;
+  }, [activeProductId]);
 
   useEffect(() => {
     if (initialDetail && initialDetail.service_name === selectedService) {
@@ -337,7 +351,11 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
     }
     const controller = new AbortController();
     let cancelled = false;
-    const cacheKey = buildServiceDetailClientCacheKey(selectedService, selectedSchemaId);
+    const cacheKey = buildServiceDetailClientCacheKey(
+      selectedService,
+      selectedSchemaId,
+      activeProductId
+    );
     const cachedDetail = getCachedServiceDetail(cacheKey);
     if (cachedDetail) {
       setDetail(cachedDetail);
@@ -367,7 +385,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [initialDetail, selectedSchemaId, selectedService]);
+  }, [initialDetail, selectedSchemaId, selectedService, activeProductId]);
 
   const subsystems = useMemo(
     () => (viewMode === 'subsystem' ? buildDocSubsystemTree(tree?.items ?? []) : []),

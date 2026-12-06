@@ -55,17 +55,15 @@ export function TestPublicPrivateScopeAndAdminGuards(): void {
       selectedGroupId="1"
       onSelectGroup={noop}
       isAdmin={false}
-      onCreateSubsystem={noop}
-      onEditSubsystem={noop}
-      onDeleteSubsystem={noop}
-      onCreateGroup={noop}
-      onEditGroup={noop}
-      onMoveGroup={noop}
-      onDeleteGroup={noop}
+      onEditProfile={noop}
     />
   );
-  if (userTreeHtml.includes('+ 子系统') || userTreeHtml.includes('修改子系统')) {
-    throw new Error('RBAC 越权漏洞: 普通用户视图中透出了公共子系统的新建/编辑入口');
+  if (
+    userTreeHtml.includes('+ 子系统') ||
+    userTreeHtml.includes('修改子系统') ||
+    userTreeHtml.includes('edit-profile-btn-')
+  ) {
+    throw new Error('RBAC 越权漏洞: 普通用户视图中透出了子系统编辑或契约属性配置入口');
   }
 
   // 2. 模块管理员渲染 (isAdmin = true)
@@ -85,17 +83,14 @@ export function TestPublicPrivateScopeAndAdminGuards(): void {
       selectedGroupId="1"
       onSelectGroup={noop}
       isAdmin={true}
-      onCreateSubsystem={noop}
-      onEditSubsystem={noop}
-      onDeleteSubsystem={noop}
-      onCreateGroup={noop}
-      onEditGroup={noop}
-      onMoveGroup={noop}
-      onDeleteGroup={noop}
+      onEditProfile={noop}
     />
   );
-  if (!adminTreeHtml.includes('+ 子系统') || !adminTreeHtml.includes('修改子系统')) {
-    throw new Error('断言失败: 管理员视图中未能展示子系统的新增与维护操作');
+  if (adminTreeHtml.includes('+ 子系统') || adminTreeHtml.includes('修改子系统')) {
+    throw new Error('ADR-36 violation: 只读 CodeBench 逻辑架构树仍渲染了旧逻辑写操作按钮');
+  }
+  if (!adminTreeHtml.includes('edit-profile-btn-')) {
+    throw new Error('断言失败: 管理员视图中未能展示「配置契约属性」入口');
   }
 }
 

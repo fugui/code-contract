@@ -1,5 +1,6 @@
 import { AUTH_TOKEN_KEY, createApiClient, type ApiFetchOptions } from '@code/common';
 import { MODULE_BASE_PATH } from '../constants';
+import { getActiveProductId } from '../context/productStore';
 
 /**
  * 动态识别当前运行环境：
@@ -27,11 +28,34 @@ export class ApiRequestError extends Error {
   }
 }
 
+function buildProductHeaders(incoming?: HeadersInit): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (incoming) {
+    new Headers(incoming).forEach((val, key) => {
+      headers[key] = val;
+    });
+  }
+  const hasExplicitProduct = Object.keys(headers).some(
+    (k) => k.toLowerCase() === 'x-product-id'
+  );
+  if (!hasExplicitProduct) {
+    const productId = getActiveProductId();
+    if (productId && productId > 0) {
+      headers['X-Product-Id'] = String(productId);
+    }
+  }
+  return headers;
+}
+
 /**
- * 类型安全的模块内部 API 请求封装
+ * 类型安全的模块内部 API 请求封装（自动注入 X-Product-Id 产品域上下文请求头）
  */
 export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions = {}): Promise<T> {
-  return (await client.apiFetch(endpoint, options)) as T;
+  const mergedHeaders = buildProductHeaders(options.headers);
+  return (await client.apiFetch(endpoint, {
+    ...options,
+    headers: mergedHeaders,
+  })) as T;
 }
 
 /**
@@ -44,14 +68,9 @@ export async function apiRequestWithErrorPayload<T>(
   const token = typeof localStorage !== 'undefined' ? localStorage.getItem(AUTH_TOKEN_KEY) : null;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...buildProductHeaders(options.headers),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
-  if (options.headers) {
-    const incoming = new Headers(options.headers);
-    incoming.forEach((val, key) => {
-      headers[key] = val;
-    });
-  }
   const url = endpoint.startsWith('http') ? endpoint : `${getBaseUrl()}${endpoint}`;
   const res = await fetch(url, { ...options, headers });
   if (res.status === 204) {

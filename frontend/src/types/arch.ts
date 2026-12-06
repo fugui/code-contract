@@ -176,16 +176,27 @@ export interface AvailableServiceItem {
 export interface Module {
   id: string;
   subsystem_id: string;
-  group_id: string;
+  group_id?: string | null;
   code: string;
   name: string;
   module_kind?: ModuleKind;
   layer_level?: number;
+  effective_layer?: number;
   owner_id?: string;
   owner_name?: string;
   process_id?: string | null;
   arch_process_id?: string | number | null;
+  arch_process_ids?: number[];
   arch_process?: ArchProcess;
+  status?: string;
+  repo_id?: number | null;
+  subdirectory?: string;
+  artifacts?: string;
+  fd_code?: string;
+  related_developers?: number[];
+  bound_process_count?: number;
+  service_count?: number;
+  recommendation_count?: number;
   description?: string;
   subsystem?: Subsystem;
   group?: FunctionalGroup;
@@ -228,7 +239,8 @@ export interface ArchProcessGroup {
 
 export interface ArchProcess {
   id: string | number;
-  group_id: string | number;
+  product_id?: number;
+  group_id?: string | number | null;
   code: string;
   name: string;
   default_listen_port: number;
@@ -238,9 +250,196 @@ export interface ArchProcess {
   description?: string;
   group?: ArchProcessGroup;
   modules?: Module[];
+  bound_modules?: Module[];
   mount_count?: number;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface ArchProductItem {
+  id: number;
+  identifier: string;
+  name: string;
+  name_cn: string;
+  name_en: string;
+  owner_id?: number | null;
+  description: string;
+  subsystem_count: number;
+  module_count: number;
+  agent_count: number;
+  active_schema_count: number;
+}
+
+export interface ArchProductListResponse {
+  items: ArchProductItem[];
+  total: number;
+  auto_select_single_product?: boolean;
+}
+
+export interface ArchElementTreeNode {
+  id: number;
+  identifier: string;
+  code: string;
+  name: string;
+  name_cn: string;
+  name_en: string;
+  type: 'subsystem' | 'group' | 'module';
+  parent_id?: number | null;
+  subsystem_id?: number;
+  owner_id?: number | null;
+  owner_name?: string;
+  repo_id?: number | null;
+  subdirectory?: string;
+  artifacts?: string;
+  fd_code?: string;
+  related_developers?: number[];
+  description?: string;
+  layer_level: number;
+  effective_layer: number;
+  module_kind?: ModuleKind;
+  status: string;
+  bound_process_count: number;
+  service_count: number;
+  recommendation_count: number;
+  children: ArchElementTreeNode[];
+}
+
+export interface DetachedArchProfileDTO {
+  id: number;
+  arch_element_id: number;
+  element_type: string;
+  cached_identifier: string;
+  cached_name: string;
+  cached_parent_id?: number | null;
+  detached_reason: string;
+  layer_level: number;
+  module_kind: string;
+  bound_process_count: number;
+  service_count: number;
+}
+
+export interface ProductElementsTreeResponse {
+  product_id: number;
+  items: ArchElementTreeNode[];
+  detached_profiles: DetachedArchProfileDTO[];
+  subsystem_count: number;
+  module_count: number;
+}
+
+export interface ArchProfileDTO {
+  id: number;
+  product_id: number;
+  arch_element_id: number;
+  element_type: string;
+  layer_level: number;
+  module_kind: ModuleKind;
+  status: string;
+  cached_identifier: string;
+  cached_name: string;
+}
+
+export type BindingSource =
+  | 'MANUAL'
+  | 'CLAIM_AUTO'
+  | 'ARTIFACT_MATCH'
+  | 'SO_MAP_MATCH'
+  | 'PROTO_INFERRED';
+
+export type BindingConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface ModuleProcessBindingDTO {
+  id: number;
+  product_id: number;
+  module_element_id: number;
+  arch_process_id: number;
+  binding_source: BindingSource | string;
+  confidence: BindingConfidence | string;
+  artifact_hint: string;
+  created_by: number;
+  created_at: string;
+  updated_at: string;
+  module_code: string;
+  module_name: string;
+  subsystem_id?: number;
+  subsystem_name?: string;
+  arch_process_code: string;
+  arch_process_name: string;
+  arch_process_lifecycle: string;
+}
+
+export interface CreateBindingResult {
+  binding: ModuleProcessBindingDTO;
+  created: boolean;
+}
+
+export interface BatchCreateBindingsResult {
+  created_count: number;
+  skipped_count: number;
+  items: ModuleProcessBindingDTO[];
+}
+
+export interface ProcessModuleRecommendationDTO {
+  rec_key: string;
+  kind: 'PROCESS_MODULE';
+  arch_process_id: number;
+  arch_process_code: string;
+  arch_process_name: string;
+  module_element_id: number;
+  module_code: string;
+  module_name: string;
+  subsystem_id?: number;
+  subsystem_name?: string;
+  binding_source: BindingSource | string;
+  confidence: BindingConfidence | string;
+  artifact_hint: string;
+  evidence: string;
+  is_mine: boolean;
+}
+
+export interface ServiceClaimRecommendationDTO {
+  rec_key: string;
+  kind: 'SERVICE_CLAIM';
+  service_id: number;
+  service_name: string;
+  proto_service_name?: string;
+  module_element_id: number;
+  module_code: string;
+  module_name: string;
+  subsystem_id?: number;
+  subsystem_name?: string;
+  arch_process_ids?: number[];
+  binding_source: BindingSource | string;
+  confidence: BindingConfidence | string;
+  artifact_hint: string;
+  evidence: string;
+  is_mine: boolean;
+}
+
+export interface BindingRecommendationsResponseDTO {
+  process_module_recs: ProcessModuleRecommendationDTO[];
+  service_claim_recs: ServiceClaimRecommendationDTO[];
+  total_count: number;
+  high_confidence_count: number;
+  ignored_count: number;
+}
+
+export interface ConfirmRecommendationItemInput {
+  kind: 'PROCESS_MODULE' | 'SERVICE_CLAIM';
+  module_element_id: number;
+  arch_process_id?: number;
+  service_id?: number;
+  impl_key?: string;
+  auto_bind_process?: boolean;
+  binding_source?: string;
+  confidence?: string;
+  artifact_hint?: string;
+}
+
+export interface ConfirmRecommendationsResult {
+  confirmed_binding_count: number;
+  confirmed_claim_count: number;
+  skipped_count: number;
+  attribution_job_id?: number;
 }
 
 export interface AutoPinnedOverride {

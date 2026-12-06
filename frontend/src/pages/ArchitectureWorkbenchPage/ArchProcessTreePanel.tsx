@@ -339,12 +339,14 @@ export const ArchProcessTreePanel: React.FC<ArchProcessTreePanelProps> = ({
         ) : (
           filteredGroups.map((g) => {
             const procs = g.processes || [];
+            const isVirtualUngrouped = String(g.id) === '__UNGROUPED__';
             const isStaging = g.code === STAGING_GROUP_CODE;
             const groupKey = String(g.id);
             const isCollapsed = search
               ? false
               : (collapsedGroups[groupKey] ?? (isStaging && procs.length === 0));
             const isDragOver =
+              !isVirtualUngrouped &&
               dragOverGroupId === groupKey &&
               draggingProc !== null &&
               draggingProc.sourceGroupId !== groupKey;
@@ -364,7 +366,7 @@ export const ArchProcessTreePanel: React.FC<ArchProcessTreePanelProps> = ({
                   .join(' ')}
                 data-testid={`process-group-node-${g.id}`}
                 onDragOver={(e) => {
-                  if (!isAdmin || batchMode || !onDropMoveProcess || !draggingProc) return;
+                  if (isVirtualUngrouped || !isAdmin || batchMode || !onDropMoveProcess || !draggingProc) return;
                   if (draggingProc.sourceGroupId === groupKey) return;
                   e.preventDefault();
                   if (dragOverGroupId !== groupKey) {
@@ -377,7 +379,7 @@ export const ArchProcessTreePanel: React.FC<ArchProcessTreePanelProps> = ({
                   }
                 }}
                 onDrop={(e) => {
-                  if (!isAdmin || batchMode || !onDropMoveProcess || !draggingProc) return;
+                  if (isVirtualUngrouped || !isAdmin || batchMode || !onDropMoveProcess || !draggingProc) return;
                   if (draggingProc.sourceGroupId === groupKey) return;
                   e.preventDefault();
                   const procId = draggingProc.id;
@@ -466,30 +468,34 @@ export const ArchProcessTreePanel: React.FC<ArchProcessTreePanelProps> = ({
                       <button
                         type="button"
                         className="code-btn-icon"
-                        onClick={() => onCreateProcess(g.id)}
-                        title="在此组下新建架构进程"
+                        onClick={() => onCreateProcess(isVirtualUngrouped ? '' : g.id)}
+                        title={isVirtualUngrouped ? '新建无分组架构进程' : '在此组下新建架构进程'}
                         style={{ padding: '2px', color: 'var(--color-text-secondary)' }}
                       >
                         <Plus size={12} />
                       </button>
-                      <button
-                        type="button"
-                        className="code-btn-icon"
-                        onClick={() => onEditGroup(g)}
-                        title="编辑进程组"
-                        style={{ padding: '2px', color: 'var(--color-text-secondary)' }}
-                      >
-                        <Edit2 size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        className="code-btn-icon"
-                        onClick={() => onDeleteGroup(g.id)}
-                        title="删除进程组"
-                        style={{ padding: '2px', color: 'var(--color-danger)' }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      {!isVirtualUngrouped && (
+                        <>
+                          <button
+                            type="button"
+                            className="code-btn-icon"
+                            onClick={() => onEditGroup(g)}
+                            title="编辑进程组"
+                            style={{ padding: '2px', color: 'var(--color-text-secondary)' }}
+                          >
+                            <Edit2 size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="code-btn-icon"
+                            onClick={() => onDeleteGroup(g.id)}
+                            title="删除进程组"
+                            style={{ padding: '2px', color: 'var(--color-danger)' }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -694,7 +700,9 @@ export const ArchProcessTreePanel: React.FC<ArchProcessTreePanelProps> = ({
               data-testid="batch-move-target-select"
             >
               <option value="">-- 请选择目标进程组 --</option>
-              {groups.map((g) => (
+              {groups
+                .filter((g) => String(g.id) !== '__UNGROUPED__')
+                .map((g) => (
                 <option key={g.id} value={String(g.id)}>
                   {g.name} ({g.code})
                 </option>

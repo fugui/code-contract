@@ -6,6 +6,7 @@ import * as agentApi from '../../api/agent';
 import * as archApi from '../../api/arch';
 import * as discoveryApi from '../../api/discovery';
 import { ApiRequestError } from '../../api/client';
+import { useProductContext } from '../../context/ProductContext';
 import { useToast } from '../../utils/toast';
 import type {
   Agent,
@@ -16,6 +17,7 @@ import type {
   DiscoverySnapshotSummaryDTO,
   EnrollItemInput,
   EnrollValidationErrorPayload,
+  ProcessModuleRecommendationDTO,
   QuickRecordResultDTO,
   SimulationPlanResultDTO,
 } from '../../types';
@@ -57,6 +59,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
 }) => {
   const toast = useToast();
   const resolvePath = useModulePath();
+  const { activeProductId } = useProductContext();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [agents, setAgents] = useState<Agent[]>(initialAgents ?? []);
@@ -133,6 +136,54 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
   );
   const [disambiguationPayload, setDisambiguationPayload] =
     useState<EnrollValidationErrorPayload | null>(initialDisambiguation);
+  const [processRecsById, setProcessRecsById] = useState<
+    Record<number, ProcessModuleRecommendationDTO[]>
+  >({});
+  const [confirmingRecKey, setConfirmingRecKey] = useState<string | null>(null);
+
+  const loadProcessRecommendations = useCallback(async () => {
+    if (typeof archApi.getBindingRecommendations !== 'function') return;
+    try {
+      const res = await archApi.getBindingRecommendations();
+      const map: Record<number, ProcessModuleRecommendationDTO[]> = {};
+      for (const rec of res.process_module_recs || []) {
+        if (!map[rec.arch_process_id]) map[rec.arch_process_id] = [];
+        map[rec.arch_process_id].push(rec);
+      }
+      setProcessRecsById(map);
+    } catch {
+      setProcessRecsById({});
+    }
+  }, []);
+
+  const handleConfirmProcessRec = useCallback(
+    async (rec: ProcessModuleRecommendationDTO) => {
+      setConfirmingRecKey(rec.rec_key);
+      try {
+        await archApi.confirmBindingRecommendations([
+          {
+            kind: 'PROCESS_MODULE',
+            module_element_id: rec.module_element_id,
+            arch_process_id: rec.arch_process_id,
+            binding_source: rec.binding_source,
+            confidence: rec.confidence,
+            artifact_hint: rec.artifact_hint,
+          },
+        ]);
+        toast.success(`已确认绑定 [${rec.arch_process_name}] ⇄ [${rec.module_name}]`);
+        await loadProcessRecommendations();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '确认绑定失败');
+      } finally {
+        setConfirmingRecKey(null);
+      }
+    },
+    [loadProcessRecommendations, toast]
+  );
+
+  useEffect(() => {
+    void loadProcessRecommendations();
+  }, [loadProcessRecommendations, activeProductId, liveData]);
 
   useEffect(() => {
     if (!enrollModalOpen) return;
@@ -199,7 +250,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
     return () => {
       active = false;
     };
-  }, [initialAgents, selectedAgentId]);
+  }, [initialAgents, selectedAgentId, activeProductId]);
 
   const loadLive = useCallback(
     async (agentId: string, csgAddr: string, refresh: boolean) => {
@@ -590,6 +641,9 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
               });
             }}
             onOpenSimulationPlan={(grp) => void handleOpenSimulationPlan(grp)}
+            recommendationsByProcessId={processRecsById}
+            onConfirmRecommendation={handleConfirmProcessRec}
+            confirmingRecKey={confirmingRecKey}
             agentId={liveData?.agent_id ?? selectedAgentId}
             agentScope={liveData?.agent_scope ?? selectedAgent?.scope}
             resolvePath={resolvePath}

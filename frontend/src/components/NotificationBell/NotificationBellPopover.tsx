@@ -5,6 +5,7 @@ import { EmptyState, useOutsideClick } from '@code/common';
 import * as notificationsApi from '../../api/notifications';
 import { subscribeServerEvents } from '../../api/sse';
 import { useModuleUser } from '../../context/ModuleUserContext';
+import { useProductContext } from '../../context/ProductContext';
 import type { NotificationDTO } from '../../types';
 import { useToast } from '../../utils/toast';
 import SafeMarkdownText from '../../utils/safeMarkdown';
@@ -54,7 +55,17 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 }) => {
   const navigate = useNavigate();
   const { isEmbedded } = useModuleUser();
+  const { products, activeProductId, selectProduct } = useProductContext();
   const toast = useToast();
+
+  const resolveProductLabel = useCallback(
+    (pid?: number) => {
+      if (!pid) return '';
+      const matched = products.find((p) => p.id === pid);
+      return matched ? matched.name : `产品 #${pid}`;
+    },
+    [products]
+  );
 
   const rootRef = useRef<HTMLDivElement>(null);
   const [popoverOpen, setPopoverOpen] = useState(initialPopoverOpen);
@@ -107,11 +118,12 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
   useEffect(() => {
     void refreshUnreadCount();
-  }, [refreshUnreadCount]);
+  }, [refreshUnreadCount, activeProductId]);
 
-  // 订阅 SSE 定向事件 notification.created：实时更新未读角标与最近消息
+  // 订阅 SSE 定向事件 notification.created：实时更新未读角标与最近消息（按 activeProductId 隔离流）
   useEffect(() => {
     const unsubscribe = subscribeServerEvents({
+      productId: activeProductId,
       onMessage: (evt) => {
         if (evt.event !== 'notification.created') {
           return;
@@ -134,7 +146,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     return () => {
       unsubscribe();
     };
-  }, [refreshUnreadCount]);
+  }, [refreshUnreadCount, activeProductId]);
 
   const handleTogglePopover = () => {
     const next = !popoverOpen;
@@ -145,14 +157,17 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   };
 
   const handleNavigateResolved = useCallback(
-    (resolvedUrl: string) => {
+    (resolvedUrl: string, itemProductId?: number) => {
+      if (itemProductId && itemProductId > 0 && itemProductId !== activeProductId) {
+        selectProduct(itemProductId);
+      }
       if (resolvedUrl.startsWith('http://') || resolvedUrl.startsWith('https://')) {
         window.open(resolvedUrl, '_blank', 'noopener,noreferrer');
         return;
       }
       navigate(resolvedUrl);
     },
-    [navigate]
+    [navigate, activeProductId, selectProduct]
   );
 
   const handleClickPopoverItem = async (item: NotificationDTO) => {
@@ -170,7 +185,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     const target = normalizeNotificationLink(item.link_url, isEmbedded);
     setPopoverOpen(false);
     if (target) {
-      handleNavigateResolved(target);
+      handleNavigateResolved(target, item.product_id);
     }
   };
 
@@ -239,6 +254,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                   </div>
                   {item.body_markdown && <SafeMarkdownText content={item.body_markdown} />}
                   <div className="nbell-item__meta">
+                    {item.product_id && item.product_id > 0 && (
+                      <span className="code-badge code-badge--secondary" data-testid={`notification-product-badge-${item.id}`}>
+                        {resolveProductLabel(item.product_id)}
+                      </span>
+                    )}
                     <span>{formatNotificationTime(item.created_at)}</span>
                     <span>{item.is_read ? '已读' : '未读'}</span>
                   </div>

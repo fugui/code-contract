@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { listSubsystems } from '../../api/arch';
 import { fetchDashboardOverview } from '../../api/dashboard';
+import { useProductContext } from '../../context/ProductContext';
 import { useModulePath } from '../../hooks/useModulePath';
 import type { Subsystem } from '../../types/arch';
 import type {
@@ -463,6 +464,7 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
 }) => {
   const navigate = useNavigate();
   const resolvePath = useModulePath();
+  const { activeProductId } = useProductContext();
 
   const [subsystems, setSubsystems] = useState<Subsystem[]>(initialSubsystems || []);
   const [selectedSubsystemId, setSelectedSubsystemId] = useState<number | undefined>(undefined);
@@ -487,7 +489,11 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
     return () => {
       active = false;
     };
-  }, [initialSubsystems]);
+  }, [initialSubsystems, activeProductId]);
+
+  useEffect(() => {
+    setSelectedSubsystemId(undefined);
+  }, [activeProductId]);
 
   // 加载大盘聚合指标
   const loadOverview = useCallback(async (subsystemId?: number) => {
@@ -506,7 +512,7 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
   useEffect(() => {
     if (initialData && selectedSubsystemId === undefined) return;
     void loadOverview(selectedSubsystemId);
-  }, [loadOverview, selectedSubsystemId, initialData]);
+  }, [loadOverview, selectedSubsystemId, initialData, activeProductId]);
 
   const handleSubsystemChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;

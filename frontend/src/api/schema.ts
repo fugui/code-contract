@@ -1,6 +1,7 @@
 import { AUTH_TOKEN_KEY } from '@code/common';
 import { apiRequest } from './client';
 import { MODULE_BASE_PATH } from '../constants';
+import { getActiveProductId } from '../context/productStore';
 import type {
   CheckReportDTO,
   CheckReportListResponse,
@@ -224,6 +225,7 @@ export async function getProtoSchemaSummary(id: string | number) {
 
 export async function downloadProtoSchema(id: string | number, fallbackFileName?: string) {
   const token = localStorage.getItem(AUTH_TOKEN_KEY) ?? '';
+  const productId = getActiveProductId();
   const isEmbedded = typeof window !== 'undefined' && Boolean(window.__POWERED_BY_PORTAL__);
   const baseUrl = isEmbedded
     ? `${MODULE_BASE_PATH}/api/proto-schemas/${id}/download`
@@ -233,6 +235,7 @@ export async function downloadProtoSchema(id: string | number, fallbackFileName?
     method: 'GET',
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(productId ? { 'X-Product-Id': String(productId) } : {}),
     },
   });
 
@@ -326,6 +329,7 @@ export async function exportProtoDocsMarkdown(params: {
   qs.set('format', 'markdown');
 
   const token = localStorage.getItem(AUTH_TOKEN_KEY) ?? '';
+  const productId = getActiveProductId();
   const isEmbedded = typeof window !== 'undefined' && Boolean(window.__POWERED_BY_PORTAL__);
   const url = isEmbedded
     ? `${MODULE_BASE_PATH}/api/proto-docs/export?${qs.toString()}`
@@ -335,6 +339,7 @@ export async function exportProtoDocsMarkdown(params: {
     method: 'GET',
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(productId ? { 'X-Product-Id': String(productId) } : {}),
     },
   });
   if (!res.ok) {
@@ -559,6 +564,7 @@ export async function listGitRepos(params?: {
   sync_enabled?: boolean;
   has_quarantined?: boolean;
   last_sync_status?: string;
+  unassigned?: boolean;
   search?: string;
   page?: number;
   page_size?: number;
@@ -570,6 +576,7 @@ export async function listGitRepos(params?: {
   if (params?.sync_enabled !== undefined) qs.set('sync_enabled', String(params.sync_enabled));
   if (params?.has_quarantined !== undefined) qs.set('has_quarantined', String(params.has_quarantined));
   if (params?.last_sync_status) qs.set('last_sync_status', params.last_sync_status);
+  if (params?.unassigned !== undefined) qs.set('unassigned', String(params.unassigned));
   if (params?.search) qs.set('search', params.search);
   if (params?.page) qs.set('page', String(params.page));
   if (params?.page_size) qs.set('page_size', String(params.page_size));

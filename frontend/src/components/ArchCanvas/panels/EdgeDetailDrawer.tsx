@@ -181,8 +181,23 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
           <h4 className="code-edge-detail__heading">契约关系属性</h4>
           <div className="code-edge-detail__row">
             <span className="code-edge-detail__label">连线分类:</span>
-            <span className="code-edge-detail__value">{edge.kind}</span>
+            <span className="code-edge-detail__value">
+              {edge.kind === 'HYBRID_PROCESS' ? 'HYBRID_PROCESS (混合同/跨进程)' : edge.kind}
+            </span>
           </div>
+          {edge.kind === 'HYBRID_PROCESS' && (() => {
+            const sharedIds = Array.from(
+              new Set((edge.rawEdges || []).flatMap((re) => re.shared_process_ids || []))
+            );
+            return sharedIds.length > 0 ? (
+              <div className="code-edge-detail__row" data-testid="edge-shared-process-ids">
+                <span className="code-edge-detail__label">共享进程 IDs:</span>
+                <span className="code-edge-detail__value font-mono">
+                  #{sharedIds.join(', #')}
+                </span>
+              </div>
+            ) : null;
+          })()}
 
           {edge.status && (
             <div className="code-edge-detail__row">

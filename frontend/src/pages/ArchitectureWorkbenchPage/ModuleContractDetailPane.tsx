@@ -6,13 +6,16 @@ import {
   Layers,
   Cpu,
   Plus,
-  Trash2,
   Globe,
   Link2,
   Unlink,
   CheckCircle2,
   AlertTriangle,
   FileCode,
+  Sparkles,
+  BookOpen,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import { Drawer, Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useToast } from '../../utils/toast';
@@ -35,7 +38,12 @@ import type {
   Subsystem,
   FunctionalGroupTreeNode,
   Process,
+  ArchProcess,
+  ModuleProcessBindingDTO,
+  BindingRecommendationsResponseDTO,
 } from '../../types';
+
+export type ModuleDetailTabKey = 'services' | 'bindings' | 'recommendations' | 'docs';
 
 export interface ModuleContractDetailPaneProps {
   modules?: Module[];
@@ -45,12 +53,15 @@ export interface ModuleContractDetailPaneProps {
   services: ModuleService[];
   dependencies: ModuleDependency[];
   allProcesses: Process[];
+  archProcesses?: ArchProcess[];
+  bindings?: ModuleProcessBindingDTO[];
   isAdmin: boolean;
   currentSubsystem?: Subsystem | null;
   currentGroup?: FunctionalGroupTreeNode | null;
-  onCreateModule: () => void;
-  onEditModule: (mod: Module) => void;
-  onDeleteModule: (id: string) => void;
+  onCreateModule?: () => void;
+  onEditModule?: (mod: Module) => void;
+  onDeleteModule?: (id: string) => void;
+  onEditProfile?: (mod: Module) => void;
   onViewProcess?: (processId: string) => void;
   onViewArchProcess?: (archProcessId: string | number) => void;
   onCreateService: (data: {
@@ -73,7 +84,8 @@ export interface ModuleContractDetailPaneProps {
     description?: string;
   }) => Promise<void>;
   onDeleteDependency: (depId: string) => Promise<void>;
-  onBindProcess: (moduleId: string, processId: string | null) => Promise<void>;
+  onBindProcess?: (moduleId: string, processId: string | null) => Promise<void>;
+  onBindingChanged?: () => Promise<void> | void;
   onRefreshModuleData?: () => Promise<void> | void;
 }
 
@@ -83,13 +95,12 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
   selectedModule,
   services,
   dependencies,
-  allProcesses,
+  archProcesses = [],
+  bindings: propBindings,
   isAdmin,
   currentSubsystem,
   currentGroup,
-  onCreateModule,
-  onEditModule,
-  onDeleteModule,
+  onEditProfile,
   onViewProcess,
   onViewArchProcess,
   onCreateService,
@@ -98,7 +109,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
   onDeleteService,
   onCreateDependency,
   onDeleteDependency,
-  onBindProcess,
+  onBindingChanged,
   onRefreshModuleData,
 }) => {
   // 内联编辑忽略路径状态
@@ -388,10 +399,63 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
     }
   };
 
-  // 3. 物理进程装配/更换 Drawer
+  // 3. N:M 物理进程绑定与三通道智能推荐状态 (ADR-36)
+  const [activeTab, setActiveTab] = useState<ModuleDetailTabKey>('services');
+  const [loadedBindings, setLoadedBindings] = useState<ModuleProcessBindingDTO[]>([]);
+  const [loadingBindings, setLoadingBindings] = useState(false);
   const [isProcessDrawerOpen, setIsProcessDrawerOpen] = useState(false);
   const [bindingSubmitting, setBindingSubmitting] = useState(false);
-  const [selectedProcessIdToBind, setSelectedProcessIdToBind] = useState<string>('');
+  const [selectedArchProcessIdsToBind, setSelectedArchProcessIdsToBind] = useState<string[]>([]);
+  const [availableArchProcesses, setAvailableArchProcesses] = useState<ArchProcess[]>(archProcesses);
+  const [recommendations, setRecommendations] = useState<BindingRecommendationsResponseDTO | null>(null);
+  const [loadingRecs, setLoadingRecs] = useState(false);
+  const [selectedRecKeys, setSelectedRecKeys] = useState<Set<string>>(new Set());
+  const [recBusy, setRecBusy] = useState(false);
+
+  const effectiveBindings = propBindings !== undefined ? propBindings : loadedBindings;
+  const effectiveArchProcesses = archProcesses.length > 0 ? archProcesses : availableArchProcesses;
+
+  const loadModuleBindingsAndRecs = React.useCallback(async (moduleId: string) => {
+    if (!moduleId) return;
+    if (typeof archApi.listArchBindings === 'function') {
+      setLoadingBindings(true);
+      try {
+        const res = await archApi.listArchBindings({ module_element_id: moduleId });
+        setLoadedBindings(res.items ?? []);
+      } catch {
+        setLoadedBindings([]);
+      } finally {
+        setLoadingBindings(false);
+      }
+    }
+    if (typeof archApi.getBindingRecommendations === 'function') {
+      setLoadingRecs(true);
+      try {
+        const recRes = await archApi.getBindingRecommendations({ module_element_id: moduleId });
+        setRecommendations(recRes);
+      } catch {
+        setRecommendations(null);
+      } finally {
+        setLoadingRecs(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedModule?.id) return;
+    setSelectedRecKeys(new Set());
+    void loadModuleBindingsAndRecs(selectedModule.id);
+  }, [selectedModule?.id, loadModuleBindingsAndRecs]);
+
+  useEffect(() => {
+    if (!isProcessDrawerOpen || archProcesses.length > 0 || typeof archApi.listArchProcesses !== 'function') {
+      return;
+    }
+    void archApi
+      .listArchProcesses({ page_size: 200 })
+      .then((res) => setAvailableArchProcesses(res.items ?? []))
+      .catch(() => setAvailableArchProcesses([]));
+  }, [isProcessDrawerOpen, archProcesses.length]);
 
   // 打开依赖抽屉时自动加载可用服务
   useEffect(() => {
@@ -411,12 +475,11 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
     }
   }, [isDependDrawerOpen, selectedModule]);
 
-  // 打开进程绑定抽屉时同步当前已有绑定
   useEffect(() => {
-    if (isProcessDrawerOpen && selectedModule) {
-      setSelectedProcessIdToBind(selectedModule.process_id || '');
+    if (isProcessDrawerOpen) {
+      setSelectedArchProcessIdsToBind([]);
     }
-  }, [isProcessDrawerOpen, selectedModule]);
+  }, [isProcessDrawerOpen]);
 
   // 内联编辑忽略路径处理
   const handleStartEditPaths = (svc: ModuleService) => {
@@ -559,22 +622,110 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
     }
   };
 
-  // 提交进程绑定
+  // 提交 N:M 标准物理进程绑定
   const handleSubmitBindProcess = async () => {
-    if (!selectedModule) return;
+    if (!selectedModule || selectedArchProcessIdsToBind.length === 0) return;
     setBindingSubmitting(true);
     try {
-      await onBindProcess(selectedModule.id, selectedProcessIdToBind || null);
+      if (selectedArchProcessIdsToBind.length === 1) {
+        await archApi.createArchBinding({
+          module_element_id: selectedModule.id,
+          arch_process_id: selectedArchProcessIdsToBind[0],
+          binding_source: 'MANUAL',
+          confidence: 'HIGH',
+        });
+      } else {
+        await archApi.batchCreateArchBindings(
+          selectedArchProcessIdsToBind.map((apId) => ({
+            module_element_id: selectedModule.id,
+            arch_process_id: apId,
+            binding_source: 'MANUAL',
+            confidence: 'HIGH',
+          }))
+        );
+      }
+      toast.success(`已新增 ${selectedArchProcessIdsToBind.length} 条物理进程绑定`);
       setIsProcessDrawerOpen(false);
+      setSelectedArchProcessIdsToBind([]);
+      await loadModuleBindingsAndRecs(selectedModule.id);
+      await onBindingChanged?.();
+      await onRefreshModuleData?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '绑定标准物理进程失败');
     } finally {
       setBindingSubmitting(false);
     }
   };
 
-  // 解除进程装载快捷处理
-  const handleUnbindProcessDirect = async () => {
+  // 解除单条 N:M 物理进程绑定
+  const handleDeleteBinding = async (bindingId: number) => {
     if (!selectedModule) return;
-    await onBindProcess(selectedModule.id, null);
+    try {
+      await archApi.deleteArchBinding(bindingId);
+      toast.success('已解除物理进程绑定');
+      await loadModuleBindingsAndRecs(selectedModule.id);
+      await onBindingChanged?.();
+      await onRefreshModuleData?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '解除绑定失败');
+    }
+  };
+
+  const handleConfirmSelectedRecs = async () => {
+    if (!selectedModule || !recommendations || selectedRecKeys.size === 0) return;
+    setRecBusy(true);
+    try {
+      const items = [
+        ...(recommendations.process_module_recs || [])
+          .filter((r) => selectedRecKeys.has(r.rec_key))
+          .map((r) => ({
+            kind: 'PROCESS_MODULE' as const,
+            module_element_id: r.module_element_id,
+            arch_process_id: r.arch_process_id,
+            binding_source: r.binding_source,
+            confidence: r.confidence,
+            artifact_hint: r.artifact_hint,
+          })),
+        ...(recommendations.service_claim_recs || [])
+          .filter((r) => selectedRecKeys.has(r.rec_key))
+          .map((r) => ({
+            kind: 'SERVICE_CLAIM' as const,
+            module_element_id: r.module_element_id,
+            service_id: r.service_id,
+            auto_bind_process: true,
+            binding_source: r.binding_source,
+            confidence: r.confidence,
+            artifact_hint: r.artifact_hint,
+          })),
+      ];
+      const res = await archApi.confirmBindingRecommendations(items);
+      toast.success(`已确认 ${res.confirmed_binding_count} 条绑定、${res.confirmed_claim_count} 条服务认领`);
+      setSelectedRecKeys(new Set());
+      await loadModuleBindingsAndRecs(selectedModule.id);
+      await onBindingChanged?.();
+      await onRefreshModuleData?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '确认智能推荐失败');
+    } finally {
+      setRecBusy(false);
+    }
+  };
+
+  const handleIgnoreSelectedRecs = async (keys?: string[]) => {
+    if (!selectedModule) return;
+    const targetKeys = keys && keys.length > 0 ? keys : Array.from(selectedRecKeys);
+    if (targetKeys.length === 0) return;
+    setRecBusy(true);
+    try {
+      await archApi.ignoreBindingRecommendations(targetKeys);
+      toast.success(`已忽略 ${targetKeys.length} 条推荐建议`);
+      setSelectedRecKeys(new Set());
+      await loadModuleBindingsAndRecs(selectedModule.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '忽略智能推荐失败');
+    } finally {
+      setRecBusy(false);
+    }
   };
 
   return (
@@ -613,21 +764,25 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
           )}
         </div>
 
-        {isAdmin && (
-          <button
-            type="button"
-            className="code-btn code-btn--primary code-btn--xs"
-            onClick={onCreateModule}
-            title="新建功能模块"
-          >
-            <Plus size={13} /> 新建模块
-          </button>
-        )}
+        <span className="code-badge code-badge--secondary" title="逻辑模块元数据由 CodeBench 平台统一维护">
+          CodeBench 只读真值
+        </span>
       </div>
 
       {/* 模块主体内容 */}
       {selectedModule ? (
         <div className="code-module-pane__body" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          {selectedModule.status === 'DETACHED' && (
+            <div
+              className="code-alert-banner code-alert-banner--warning"
+              data-testid="module-detached-banner"
+              style={{ padding: '0.65rem 0.9rem', fontSize: '0.82rem' }}
+            >
+              <AlertTriangle size={15} />
+              <span>该模块在 CodeBench 平台中已标记为 DETACHED（已删除或移出当前产品），历史绑定与契约仍保留供审计与手动清理。</span>
+            </div>
+          )}
+
           {/* 上半部分：模块基本信息与物理进程装配概览（表单风格卡片） */}
           <div className="code-module-form-card">
             {/* 卡片头部 */}
@@ -640,10 +795,10 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                     <span className="code-badge code-badge--primary" data-testid="module-kind-badge" title="接口契约库：仅定义 .pb 契约，供跨进程业务模块多实现">
                       «interface» 接口契约库
                     </span>
-                  ) : selectedModule.process ? (
-                    <span className="code-badge code-badge--success" title="该功能模块已装配进具体物理进程">
+                  ) : effectiveBindings.length > 0 || selectedModule.process ? (
+                    <span className="code-badge code-badge--success" title="该功能模块已关联标准物理进程">
                       <CheckCircle2 size={12} style={{ marginRight: '0.25rem' }} />
-                      已装载物理进程
+                      已装载物理进程 ({effectiveBindings.length || 1})
                     </span>
                   ) : (
                     <span className="code-badge code-badge--secondary" title="未关联物理进程，处于逻辑定义阶段">
@@ -655,21 +810,15 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                 <p className="code-module-form-desc">{selectedModule.description || '暂无模块描述信息'}</p>
               </div>
 
-              {isAdmin && (
+              {isAdmin && onEditProfile && (
                 <div className="code-module-form-actions">
                   <button
                     type="button"
                     className="code-btn code-btn--secondary code-btn--xs"
-                    onClick={() => onEditModule(selectedModule)}
+                    onClick={() => onEditProfile(selectedModule)}
+                    data-testid="edit-module-profile-btn"
                   >
-                    编辑模块
-                  </button>
-                  <button
-                    type="button"
-                    className="code-btn code-btn--danger code-btn--xs"
-                    onClick={() => onDeleteModule(selectedModule.id)}
-                  >
-                    <Trash2 size={12} /> 删除模块
+                    <SlidersHorizontal size={12} /> 配置契约属性
                   </button>
                 </div>
               )}
@@ -677,14 +826,16 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
 
             {/* 表单排版双列区域 */}
             <div className="code-module-form-sections">
-              {/* 区块 1：逻辑架构元数据表单 */}
-              <div className="code-module-form-section">
+              {/* 区块 1：CodeBench 逻辑架构只读元数据 */}
+              <div className="code-module-form-section" data-testid="codebench-readonly-metadata">
                 <div className="code-module-form-section-header">
                   <div className="code-module-form-section-title">
                     <Layers size={15} style={{ color: 'var(--color-primary)' }} />
-                    逻辑架构元数据
+                    逻辑架构元数据 (CodeBench 只读)
                   </div>
-                  <span className="code-text-xs code-color-muted">逻辑定义</span>
+                  <span className="code-text-xs code-color-muted">
+                    {selectedModule.layer_level ? `L${selectedModule.layer_level}` : '继承子系统层级'}
+                  </span>
                 </div>
 
                 <div className="code-module-form-field-list">
@@ -709,19 +860,36 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                   <div className="code-module-form-field">
                     <span className="code-module-form-field__label">功能组路径:</span>
                     <span className="code-module-form-field__val">
-                      {currentGroup?.path || currentGroup?.name || selectedModule.group?.name || '-'}
+                      {currentGroup?.path || currentGroup?.name || selectedModule.group?.name || '直挂子系统'}
                     </span>
                   </div>
                   <div className="code-module-form-field">
                     <span className="code-module-form-field__label">模块负责人:</span>
                     <span className="code-module-form-field__val">
                       {selectedModule.owner_name || '平台管理员'}
+                      {selectedModule.related_developers && selectedModule.related_developers.length > 0
+                        ? ` · 协同研发 ${selectedModule.related_developers.length} 人`
+                        : ''}
                     </span>
                   </div>
+                  {(selectedModule.subdirectory || selectedModule.artifacts || selectedModule.fd_code) && (
+                    <div className="code-module-form-field">
+                      <span className="code-module-form-field__label">构建/目录线索:</span>
+                      <span className="code-module-form-field__val code-font-mono code-text-xs">
+                        {[
+                          selectedModule.subdirectory ? `dir:${selectedModule.subdirectory}` : '',
+                          selectedModule.artifacts ? `bin:${selectedModule.artifacts}` : '',
+                          selectedModule.fd_code ? `FD:${selectedModule.fd_code}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' | ')}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* 区块 2：物理进程装载全貌表单 (普通模块) 或 接口契约库特性 (CONTRACT_LIB) */}
+              {/* 区块 2：物理进程装载全貌表单 (N:M 绑定) 或 接口契约库特性 (CONTRACT_LIB) */}
               {isContractLib ? (
                 <div className="code-module-form-section" data-testid="contract-lib-info-section">
                   <div className="code-module-form-section-header">
@@ -746,156 +914,471 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                   </div>
                 </div>
               ) : (
-                <div className="code-module-form-section">
+                <div className="code-module-form-section" data-testid="nm-process-binding-summary">
                   <div className="code-module-form-section-header">
                     <div className="code-module-form-section-title">
                       <Server size={15} style={{ color: 'var(--color-primary)' }} />
-                      物理进程装配全貌
+                      物理进程装配全貌 (N:M)
                     </div>
-                  {isAdmin && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                      {selectedModule.process ? (
-                        <>
-                          <button
-                            type="button"
-                            className="code-btn code-btn--secondary code-btn--xs"
-                            onClick={() => setIsProcessDrawerOpen(true)}
-                            title="更换承载此功能模块的物理进程"
-                          >
-                            更换进程
-                          </button>
-                          <button
-                            type="button"
-                            className="code-btn code-btn--danger code-btn--xs"
-                            onClick={handleUnbindProcessDirect}
-                            title="解除物理进程装配关系"
-                          >
-                            <Unlink size={11} /> 解除
-                          </button>
-                        </>
-                      ) : (
+                    {isAdmin && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                         <button
                           type="button"
                           className="code-btn code-btn--primary code-btn--xs"
                           onClick={() => setIsProcessDrawerOpen(true)}
-                          title="将此功能模块装配到物理基线进程"
+                          data-testid="open-bind-process-drawer-btn"
+                          title="将此功能模块绑定到一个或多个标准架构进程"
                         >
-                          <Link2 size={11} /> 立即装载
+                          <Link2 size={11} /> 绑定标准进程
                         </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                      </div>
+                    )}
+                  </div>
 
-                <div className="code-module-form-field-list">
-                  <div className="code-module-form-field">
-                    <span className="code-module-form-field__label">标准架构进程:</span>
-                    <span className="code-module-form-field__val">
-                      {selectedModule.arch_process ? (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                          <span className="code-font-mono" style={{ fontWeight: 600, color: 'var(--color-primary)' }}>
-                            {selectedModule.arch_process.name} ({selectedModule.arch_process.code})
-                          </span>
-                          <span className="code-badge code-badge--secondary" style={{ fontSize: '0.7rem' }}>
-                            {selectedModule.arch_process.default_listen_port === 0
-                              ? '纯客户端'
-                              : `:${selectedModule.arch_process.default_listen_port}`}
-                          </span>
-                          <button
-                            type="button"
-                            className="code-btn code-btn--secondary code-btn--xs"
-                            onClick={() =>
-                              onViewArchProcess?.(
-                                selectedModule.arch_process?.id || selectedModule.arch_process_id!
+                  <div className="code-module-form-field-list">
+                    <div className="code-module-form-field">
+                      <span className="code-module-form-field__label">标准架构进程:</span>
+                      <span className="code-module-form-field__val">
+                        {effectiveBindings.length > 0 ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                            {effectiveBindings.map((b) => (
+                              <span
+                                key={b.id}
+                                className="code-badge code-badge--info"
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                data-testid={`bound-process-chip-${b.arch_process_id}`}
+                              >
+                                <button
+                                  type="button"
+                                  className="code-btn-text"
+                                  onClick={() => onViewArchProcess?.(b.arch_process_id)}
+                                  title="定位至物理进程蓝图"
+                                  style={{ fontWeight: 600 }}
+                                >
+                                  {b.arch_process_name} ({b.arch_process_code})
+                                </button>
+                                <span className="code-text-xs code-color-muted">[{b.binding_source}]</span>
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    className="code-btn-text"
+                                    onClick={() => void handleDeleteBinding(b.id)}
+                                    title="解除该物理进程绑定"
+                                    data-testid={`unbind-binding-chip-${b.id}`}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        ) : selectedModule.arch_process ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <span className="code-font-mono" style={{ fontWeight: 600, color: 'var(--color-primary)' }}>
+                              {selectedModule.arch_process.name} ({selectedModule.arch_process.code}
+                              {selectedModule.arch_process.default_listen_port
+                                ? `:${selectedModule.arch_process.default_listen_port}`
+                                : ''}
                               )
-                            }
-                            data-testid="goto-arch-process-btn"
-                            title="切换至物理进程树并定位此架构进程"
-                          >
-                            查看物理进程树
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="code-color-muted">未关联标准架构进程</span>
-                      )}
-                    </span>
-                  </div>
-                  <div className="code-module-form-field">
-                    <span className="code-module-form-field__label">承载进程:</span>
-                    <span className="code-module-form-field__val">
-                      {selectedModule.process ? (
-                        <Link
-                          to={modulePath(
-                            `/agents?scope=${selectedModule.process.agent?.scope || 'PRIVATE'}&agent_id=${selectedModule.process.agent_id || selectedModule.process.agent?.id || ''}&process_id=${selectedModule.process.id}`
-                          )}
-                          className="code-process-link code-badge-link"
-                          data-testid="link-process-bloodline"
-                          title="前往 Agent 与进程中心查阅并管理该业务进程"
-                        >
-                          <Server size={14} />
-                          {selectedModule.process.name}
-                        </Link>
-                      ) : (
-                        <span className="code-color-muted">未装载进物理进程</span>
-                      )}
-                    </span>
-                  </div>
-                  <div className="code-module-form-field">
-                    <span className="code-module-form-field__label">监听端口:</span>
-                    <span className="code-module-form-field__val code-font-mono">
-                      {selectedModule.process ? (
-                        selectedModule.process.listen_port > 0 ? (
-                          <span className="code-badge code-badge--info">Port: {selectedModule.process.listen_port}</span>
+                            </span>
+                            <button
+                              type="button"
+                              className="code-btn code-btn--secondary code-btn--xs"
+                              onClick={() =>
+                                onViewArchProcess?.(
+                                  selectedModule.arch_process?.id || selectedModule.arch_process_id!
+                                )
+                              }
+                              data-testid="goto-arch-process-btn"
+                            >
+                              查看物理进程树
+                            </button>
+                          </div>
                         ) : (
-                          <span className="code-badge code-badge--muted">纯客户端 (无监听)</span>
-                        )
-                      ) : (
-                        '-'
-                      )}
-                    </span>
-                  </div>
-                  <div className="code-module-form-field">
-                    <span className="code-module-form-field__label">宿主 Agent:</span>
-                    <span className="code-module-form-field__val">
-                      {selectedModule.process?.agent ? (
-                        <>
-                          <span style={{ fontWeight: 500 }}>{selectedModule.process.agent.name}</span>
-                          <span className="code-text-xs code-color-muted">
-                            ({selectedModule.process.agent.endpoint})
-                          </span>
-                          <span className="code-badge code-badge--secondary code-text-xs">
-                            {selectedModule.process.agent.scope === 'SHARED' ? '公共基线' : '专属沙箱'}
-                          </span>
-                        </>
-                      ) : selectedModule.process ? (
-                        `Agent #${selectedModule.process.agent_id}`
-                      ) : (
-                        '-'
-                      )}
-                    </span>
-                  </div>
-                  <div className="code-module-form-field">
-                    <span className="code-module-form-field__label">启动识别规则:</span>
-                    <span className="code-module-form-field__val code-font-mono code-text-xs">
-                      {selectedModule.process?.cmd_pattern || (selectedModule.process ? `./bin/${selectedModule.process.name}` : '-')}
-                    </span>
-                  </div>
-                  <div className="code-module-form-field">
-                    <span className="code-module-form-field__label">部署 Scope:</span>
-                    <span className="code-module-form-field__val">
-                      <span className="code-badge code-badge--secondary code-text-xs">
-                        ALL_ENV (基线全环境兼容)
+                          <span className="code-color-muted">未绑定标准架构进程</span>
+                        )}
                       </span>
-                    </span>
+                    </div>
+
+                    {selectedModule.process && (
+                      <div className="code-module-form-field">
+                        <span className="code-module-form-field__label">承载进程实例:</span>
+                        <span className="code-module-form-field__val">
+                          <Link
+                            to={modulePath(
+                              `/agents?scope=${selectedModule.process.agent?.scope || 'PRIVATE'}&agent_id=${selectedModule.process.agent_id || selectedModule.process.agent?.id || ''}&process_id=${selectedModule.process.id}`
+                            )}
+                            className="code-process-link code-badge-link"
+                            data-testid="link-process-bloodline"
+                          >
+                            <Server size={14} />
+                            {selectedModule.process.name}
+                          </Link>
+                          <span className="code-badge code-badge--info" style={{ marginLeft: 6 }}>
+                            {selectedModule.process.listen_port > 0
+                              ? `Port: ${selectedModule.process.listen_port}`
+                              : '纯客户端'}
+                          </span>
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="code-module-form-field">
+                      <span className="code-module-form-field__label">绑定总数:</span>
+                      <span className="code-module-form-field__val">
+                        {effectiveBindings.length > 0
+                          ? `共绑定 ${effectiveBindings.length} 个标准物理进程 (支持 1:N 多宿主部署)`
+                          : selectedModule.process
+                          ? '兼容挂载 1 个运行期进程'
+                          : '尚未绑定（可点击右上角绑定或从「智能推荐」确认）'}
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
           </div>
         </div>
 
-          {/* 下半部分：接口契约库模式 (CONTRACT_LIB) 显示契约定义与实现矩阵，普通模式显示双表格 */}
-          {isContractLib ? (
+          {/* 4-Tab 治理工作台切分条 */}
+          <div className="code-arch-segmented" role="tablist" data-testid="module-detail-tabs">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'services'}
+              className={`code-arch-segmented__item ${activeTab === 'services' ? 'code-arch-segmented__item--active' : ''}`}
+              onClick={() => setActiveTab('services')}
+              data-testid="module-tab-services"
+            >
+              服务供给与依赖 ({services.length} / {dependencies.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'bindings'}
+              className={`code-arch-segmented__item ${activeTab === 'bindings' ? 'code-arch-segmented__item--active' : ''}`}
+              onClick={() => setActiveTab('bindings')}
+              data-testid="module-tab-bindings"
+            >
+              N:M 物理绑定 ({effectiveBindings.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'recommendations'}
+              className={`code-arch-segmented__item ${activeTab === 'recommendations' ? 'code-arch-segmented__item--active' : ''}`}
+              onClick={() => setActiveTab('recommendations')}
+              data-testid="module-tab-recommendations"
+            >
+              <Sparkles size={13} style={{ marginRight: 4, verticalAlign: 'text-bottom' }} />
+              智能推荐 ({recommendations?.total_count ?? selectedModule.recommendation_count ?? 0})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'docs'}
+              className={`code-arch-segmented__item ${activeTab === 'docs' ? 'code-arch-segmented__item--active' : ''}`}
+              onClick={() => setActiveTab('docs')}
+              data-testid="module-tab-docs"
+            >
+              <BookOpen size={13} style={{ marginRight: 4, verticalAlign: 'text-bottom' }} />
+              关联代码与契约文档
+            </button>
+          </div>
+
+          {activeTab === 'bindings' && (
+            <div className="code-service-section" data-testid="module-nm-bindings-tab">
+              <div className="code-service-section-header">
+                <div className="code-service-section-title-wrap">
+                  <div className="code-service-section-title-row">
+                    <h4 className="code-service-section-title">N:M 物理进程绑定列表</h4>
+                    <span className="code-badge code-badge--info">{effectiveBindings.length} 条绑定</span>
+                  </div>
+                  <p className="code-service-section-desc">
+                    支持同进程承载多模块（合并进程部署）与单模块部署至多标准进程（多实例/多区域部署）。CONTRACT_LIB 不可绑定物理进程。
+                  </p>
+                </div>
+                {isAdmin && !isContractLib && (
+                  <button
+                    type="button"
+                    className="code-btn code-btn--primary code-btn--xs"
+                    onClick={() => setIsProcessDrawerOpen(true)}
+                  >
+                    <Plus size={13} /> 新增进程绑定
+                  </button>
+                )}
+              </div>
+
+              {isContractLib ? (
+                <div className="code-empty-pane code-p-md">
+                  接口契约库 (CONTRACT_LIB) 仅定义抽象契约，不允许绑定物理进程。
+                </div>
+              ) : (
+                <div className="code-table-wrapper">
+                  <table className="code-table">
+                    <thead>
+                      <tr>
+                        <th>标准物理进程</th>
+                        <th>绑定来源</th>
+                        <th>置信度</th>
+                        <th>证据提示</th>
+                        <th>生命周期</th>
+                        {isAdmin && <th>操作</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {loadingBindings ? (
+                        <tr>
+                          <td colSpan={isAdmin ? 6 : 5} className="code-table-empty">正在加载 N:M 物理绑定...</td>
+                        </tr>
+                      ) : effectiveBindings.length === 0 ? (
+                        <tr>
+                          <td colSpan={isAdmin ? 6 : 5} className="code-table-empty">暂无标准物理进程绑定</td>
+                        </tr>
+                      ) : (
+                        effectiveBindings.map((b) => (
+                          <tr key={b.id}>
+                            <td>
+                              <button
+                                type="button"
+                                className="code-process-link"
+                                onClick={() => onViewArchProcess?.(b.arch_process_id)}
+                              >
+                                <Server size={13} /> {b.arch_process_name} ({b.arch_process_code})
+                              </button>
+                            </td>
+                            <td>
+                              <span className="code-badge code-badge--secondary">{b.binding_source}</span>
+                            </td>
+                            <td>
+                              <span className={`code-badge ${b.confidence === 'HIGH' ? 'code-badge--success' : 'code-badge--warning'}`}>
+                                {b.confidence || '-'}
+                              </span>
+                            </td>
+                            <td className="code-font-mono code-text-xs">{b.artifact_hint || '-'}</td>
+                            <td>{b.arch_process_lifecycle || '-'}</td>
+                            {isAdmin && (
+                              <td>
+                                <button
+                                  type="button"
+                                  className="code-btn code-btn--danger code-btn--xs"
+                                  onClick={() => void handleDeleteBinding(b.id)}
+                                >
+                                  <Unlink size={11} /> 解绑
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'recommendations' && (
+            <div className="code-service-section" data-testid="module-recommendations-tab">
+              <div className="code-service-section-header">
+                <div className="code-service-section-title-wrap">
+                  <div className="code-service-section-title-row">
+                    <h4 className="code-service-section-title">三通道智能绑定与服务认领推荐</h4>
+                    <span className="code-badge code-badge--info">
+                      高置信 {recommendations?.high_confidence_count ?? 0} / 总计 {recommendations?.total_count ?? 0}
+                    </span>
+                  </div>
+                  <p className="code-service-section-desc">
+                    综合构建产物匹配、Agent `.so` 内存映射采样与 Proto 接口闭环推导生成的候选关联（纯只读建议，须人工点击确认后落库）。
+                  </p>
+                </div>
+                {isAdmin && selectedRecKeys.size > 0 && (
+                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    <button
+                      type="button"
+                      className="code-btn code-btn--primary code-btn--xs"
+                      disabled={recBusy}
+                      onClick={() => void handleConfirmSelectedRecs()}
+                      data-testid="module-confirm-recs-btn"
+                    >
+                      确认所选 ({selectedRecKeys.size})
+                    </button>
+                    <button
+                      type="button"
+                      className="code-btn code-btn--secondary code-btn--xs"
+                      disabled={recBusy}
+                      onClick={() => void handleIgnoreSelectedRecs()}
+                      data-testid="module-ignore-recs-btn"
+                    >
+                      忽略所选
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {loadingRecs ? (
+                <div className="code-empty-pane code-p-md">正在计算推荐关联...</div>
+              ) : !recommendations || recommendations.total_count === 0 ? (
+                <div className="code-empty-pane code-p-md">当前模块暂无待确认的绑定或认领推荐</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                  {(recommendations.process_module_recs || []).map((rec) => (
+                    <div
+                      key={rec.rec_key}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '0.6rem 0.75rem',
+                        border: '1px solid var(--color-border-primary)',
+                        borderRadius: 'var(--radius-sm, 6px)',
+                        gap: '0.75rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedRecKeys.has(rec.rec_key)}
+                          onChange={() => {
+                            setSelectedRecKeys((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(rec.rec_key)) next.delete(rec.rec_key);
+                              else next.add(rec.rec_key);
+                              return next;
+                            });
+                          }}
+                        />
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <strong>绑定进程: {rec.arch_process_name} ({rec.arch_process_code})</strong>
+                            <span className="code-badge code-badge--secondary">{rec.binding_source}</span>
+                            <span className={`code-badge ${rec.confidence === 'HIGH' ? 'code-badge--success' : 'code-badge--warning'}`}>
+                              {rec.confidence}
+                            </span>
+                          </div>
+                          <div className="code-text-xs code-color-muted">{rec.evidence || rec.artifact_hint}</div>
+                        </div>
+                      </div>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="code-btn code-btn--secondary code-btn--xs"
+                          disabled={recBusy}
+                          onClick={() => void handleIgnoreSelectedRecs([rec.rec_key])}
+                        >
+                          忽略
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {(recommendations.service_claim_recs || []).map((rec) => (
+                    <div
+                      key={rec.rec_key}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '0.6rem 0.75rem',
+                        border: '1px solid var(--color-border-primary)',
+                        borderRadius: 'var(--radius-sm, 6px)',
+                        gap: '0.75rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedRecKeys.has(rec.rec_key)}
+                          onChange={() => {
+                            setSelectedRecKeys((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(rec.rec_key)) next.delete(rec.rec_key);
+                              else next.add(rec.rec_key);
+                              return next;
+                            });
+                          }}
+                        />
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <strong>认领服务: {rec.service_name}</strong>
+                            <span className="code-badge code-badge--secondary">{rec.binding_source}</span>
+                            <span className={`code-badge ${rec.confidence === 'HIGH' ? 'code-badge--success' : 'code-badge--warning'}`}>
+                              {rec.confidence}
+                            </span>
+                          </div>
+                          <div className="code-text-xs code-color-muted">{rec.evidence || rec.artifact_hint}</div>
+                        </div>
+                      </div>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="code-btn code-btn--secondary code-btn--xs"
+                          disabled={recBusy}
+                          onClick={() => void handleIgnoreSelectedRecs([rec.rec_key])}
+                        >
+                          忽略
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'docs' && (
+            <div className="code-service-section" data-testid="module-docs-tab">
+              <div className="code-service-section-header">
+                <div className="code-service-section-title-wrap">
+                  <div className="code-service-section-title-row">
+                    <h4 className="code-service-section-title">关联代码仓与契约文档跳转</h4>
+                  </div>
+                  <p className="code-service-section-desc">
+                    基于 CodeBench 逻辑模块仓库目录与功能编码，快速穿透至契约参考文档、契约认领目录与架构拓扑视图。
+                  </p>
+                </div>
+              </div>
+              <div className="code-module-form-field-list" style={{ marginBottom: '1rem' }}>
+                <div className="code-module-form-field">
+                  <span className="code-module-form-field__label">关联代码仓 ID:</span>
+                  <span className="code-module-form-field__val">{selectedModule.repo_id ?? '-'}</span>
+                </div>
+                <div className="code-module-form-field">
+                  <span className="code-module-form-field__label">代码子目录:</span>
+                  <span className="code-module-form-field__val code-font-mono">{selectedModule.subdirectory || '-'}</span>
+                </div>
+                <div className="code-module-form-field">
+                  <span className="code-module-form-field__label">构建产物特征:</span>
+                  <span className="code-module-form-field__val code-font-mono">{selectedModule.artifacts || '-'}</span>
+                </div>
+                <div className="code-module-form-field">
+                  <span className="code-module-form-field__label">FD 需求/设计编码:</span>
+                  <span className="code-module-form-field__val code-font-mono">{selectedModule.fd_code || '-'}</span>
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
+                <Link
+                  to={modulePath(`/proto-docs?search=${encodeURIComponent(selectedModule.code)}`)}
+                  className="code-btn code-btn--secondary code-btn--sm"
+                >
+                  查看 Proto 参考文档
+                </Link>
+                <Link
+                  to={modulePath(`/proto-catalog?search=${encodeURIComponent(selectedModule.code)}`)}
+                  className="code-btn code-btn--secondary code-btn--sm"
+                >
+                  查看契约目录
+                </Link>
+                <Link
+                  to={modulePath(`/topology?topo_focus=mod_${selectedModule.id}`)}
+                  className="code-btn code-btn--primary code-btn--sm"
+                >
+                  在全景拓扑中聚焦此模块
+                </Link>
+              </div>
+            </div>
+          )}
+
+          {/* 下半部分（默认 Tab）：接口契约库模式 (CONTRACT_LIB) 显示契约定义与实现矩阵，普通模式显示双表格 */}
+          {activeTab === 'services' && (isContractLib ? (
             <div className="code-service-section" data-testid="service-contracts-section">
               <div className="code-service-section-header">
                 <div className="code-service-section-title-wrap">
@@ -1732,7 +2215,7 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
             </div>
           </div>
           </>
-          )}
+          ))}
         </div>
       ) : (
         <div
@@ -1764,18 +2247,8 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
               >
                 {modules && modules.length > 0
                   ? '请在左侧架构元素树中选择具体功能模块以查看或编辑其服务契约与进程绑定。'
-                  : '当前功能组下暂无功能模块，您可以点击下方按钮为此功能组创建第一个功能模块。'}
+                  : '当前功能组下暂无功能模块，请前往平台工作台 (code-bench) 维护逻辑架构。'}
               </p>
-              {isAdmin && (!modules || modules.length === 0) && (
-                <button
-                  type="button"
-                  className="code-btn code-btn--primary code-btn--sm"
-                  style={{ marginTop: '0.5rem' }}
-                  onClick={onCreateModule}
-                >
-                  <Plus size={14} /> 新建功能模块
-                </button>
-              )}
             </>
           ) : (
             <>
@@ -2201,13 +2674,13 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
       </Drawer>
 
       {/* ─────────────────────────────────────────────────────────────
-          3. 物理进程装配 / 更换 Drawer
+          3. N:M 标准架构进程绑定 Drawer
           ───────────────────────────────────────────────────────────── */}
       <Drawer
         open={isProcessDrawerOpen}
         onClose={() => setIsProcessDrawerOpen(false)}
-        title={`物理进程装配配置 [${selectedModule?.name || ''}]`}
-        subtitle="将当前功能模块装配到公共基线物理进程或专属容器进程"
+        title={`N:M 物理进程绑定 [${selectedModule?.name || ''}]`}
+        subtitle="勾选一个或多个标准架构进程与该功能模块建立 N:M 运行时承载关联"
         width="md"
         footer={
           <div className="code-drawer-footer">
@@ -2223,61 +2696,71 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
               type="button"
               className="code-btn code-btn--primary"
               onClick={() => void handleSubmitBindProcess()}
-              disabled={bindingSubmitting}
+              disabled={bindingSubmitting || selectedArchProcessIdsToBind.length === 0}
+              data-testid="submit-nm-binding-btn"
             >
-              {bindingSubmitting ? '保存中...' : '确认装配'}
+              {bindingSubmitting ? '绑定中...' : `确认绑定 (${selectedArchProcessIdsToBind.length})`}
             </button>
           </div>
         }
       >
         <div className="code-form">
           <div className="code-form-item">
-            <label className="code-form-label">选择承载该功能模块的物理进程:</label>
-            <select
-              className="code-select"
-              value={selectedProcessIdToBind}
-              onChange={(e) => setSelectedProcessIdToBind(e.target.value)}
-            >
-              <option value="">-- 未装配任何物理进程 (解除绑定) --</option>
-              {allProcesses.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} {p.listen_port > 0 ? `(Port: ${p.listen_port})` : '(纯客户端)'} [{p.group_name || '默认组'}] - 宿主: {p.agent?.name || `Agent #${p.agent_id}`}
-                </option>
-              ))}
-            </select>
+            <label className="code-form-label">选择待关联的标准架构物理进程（可多选）:</label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '360px', overflowY: 'auto' }}>
+              {effectiveArchProcesses
+                .filter(
+                  (ap) => !effectiveBindings.some((b) => String(b.arch_process_id) === String(ap.id))
+                )
+                .map((ap) => {
+                  const apIdStr = String(ap.id);
+                  const checked = selectedArchProcessIdsToBind.includes(apIdStr);
+                  return (
+                    <label
+                      key={ap.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '0.5rem 0.7rem',
+                        borderRadius: 'var(--radius-sm, 6px)',
+                        border: `1px solid ${checked ? 'var(--color-primary)' : 'var(--color-border-primary)'}`,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setSelectedArchProcessIdsToBind((prev) =>
+                              prev.includes(apIdStr)
+                                ? prev.filter((id) => id !== apIdStr)
+                                : [...prev, apIdStr]
+                            );
+                          }}
+                        />
+                        <strong>{ap.name}</strong>
+                        <span className="code-font-mono code-text-xs code-color-muted">{ap.code}</span>
+                      </span>
+                      <span className="code-badge code-badge--secondary">
+                        {ap.default_listen_port > 0 ? `:${ap.default_listen_port}` : '纯客户端'}
+                      </span>
+                    </label>
+                  );
+                })}
+              {effectiveArchProcesses.filter(
+                (ap) => !effectiveBindings.some((b) => String(b.arch_process_id) === String(ap.id))
+              ).length === 0 && (
+                <div className="code-empty-pane code-p-sm">
+                  暂无可新增绑定的标准物理进程（请先在「物理架构」中创建或纳管）。
+                </div>
+              )}
+            </div>
             <span className="code-form-help">
-              同一物理进程下装配的多个功能模块之间的服务调用，架构拓扑引擎将自动归因识别为进程内调用 (INTRA_PROCESS)；
-              不同物理进程间的服务调用则归因为跨进程 RPC 调用 (CROSS_PROCESS)。
+              模块与标准物理进程支持 N:M 绑定；若两个模块共享同一标准进程，拓扑调用边将识别为进程内/混合调用。
             </span>
           </div>
-
-          {selectedProcessIdToBind && (
-            <div className="code-meta-card code-mt-sm" style={{ padding: '0.85rem' }}>
-              {(() => {
-                const targetProc = allProcesses.find((p) => p.id === selectedProcessIdToBind);
-                if (!targetProc) return null;
-                return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.8rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600 }}>
-                      <Server size={15} style={{ color: 'var(--color-primary)' }} />
-                      <span>{targetProc.name}</span>
-                      {targetProc.listen_port > 0 ? (
-                        <span className="code-badge code-badge--info">Port: {targetProc.listen_port}</span>
-                      ) : (
-                        <span className="code-badge code-badge--muted">纯客户端</span>
-                      )}
-                    </div>
-                    <div className="code-color-muted">
-                      所属 Agent: {targetProc.agent?.name || `Agent #${targetProc.agent_id}`} ({targetProc.agent?.endpoint || '192.168.56.18'})
-                    </div>
-                    <div className="code-color-muted">
-                      进程分组: {targetProc.group_name || '默认组'} | 命令行识别: {targetProc.cmd_pattern || `./bin/${targetProc.name}`}
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          )}
         </div>
       </Drawer>
 

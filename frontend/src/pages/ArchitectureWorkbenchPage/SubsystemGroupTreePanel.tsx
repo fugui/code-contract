@@ -2,54 +2,94 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronRight,
   ChevronDown,
-  Plus,
-  Edit,
-  Trash2,
   Folder,
   FolderOpen,
   Search,
   Layers,
   FileCode,
+  SlidersHorizontal,
+  AlertTriangle,
+  ExternalLink,
 } from 'lucide-react';
-import type { Subsystem, FunctionalGroupTreeNode, Module } from '../../types';
+import type {
+  ArchElementTreeNode,
+  DetachedArchProfileDTO,
+  Subsystem,
+  FunctionalGroupTreeNode,
+  Module,
+} from '../../types';
 
 export interface SubsystemGroupTreePanelProps {
-  // 面板宽度
   panelWidth?: number;
 
-  // 逻辑架构树相关
-  subsystems: Subsystem[];
+  // ADR-36 只读四级元素树与 DETACHED 孤儿列表（首选数据源）
+  elementTree?: ArchElementTreeNode[];
+  detachedProfiles?: DetachedArchProfileDTO[];
+  onEditProfile?: (node: ArchElementTreeNode) => void;
+
+  // 逻辑架构树兼容数据源与选择回调
+  subsystems?: Subsystem[];
   selectedSubsystemId: string;
   onSelectSubsystem: (id: string) => void;
-  groupTree: FunctionalGroupTreeNode[];
+  groupTree?: FunctionalGroupTreeNode[];
   groupTreeMap?: Record<string, FunctionalGroupTreeNode[]>;
   onLoadSubsystemTree?: (subsystemId: string) => Promise<FunctionalGroupTreeNode[]>;
   selectedGroupId: string;
   onSelectGroup: (groupId: string, subsystemId?: string) => void;
 
-  // 逻辑树功能模块扩展（支持直接展开至 FM）
   modules?: Module[];
   selectedModuleId?: string;
   onSelectModule?: (moduleId: string) => void;
-  onSelectModuleLeaf?: (subsystemId: string | number, groupId: string | number, moduleId: string | number) => void;
+  onSelectModuleLeaf?: (
+    subsystemId: string | number,
+    groupId: string | number,
+    moduleId: string | number
+  ) => void;
+
+  // 兼容旧测试的可选签名（UI 已彻底收敛为只读平台真值源，不渲染写操作按钮）
+  isAdmin: boolean;
+  onCreateSubsystem?: () => void;
+  onEditSubsystem?: (sub: Subsystem) => void;
+  onDeleteSubsystem?: (id: string) => void;
+  onCreateGroup?: (parentId?: string | null, targetSubsystemId?: string) => void;
+  onEditGroup?: (group: FunctionalGroupTreeNode) => void;
+  onMoveGroup?: (group: FunctionalGroupTreeNode) => void;
+  onDeleteGroup?: (id: string) => void;
   onCreateModule?: (groupId: string) => void;
   onEditModule?: (mod: Module) => void;
   onDeleteModule?: (moduleId: string) => void;
-
-  // 权限与逻辑架构管理操作
-  isAdmin: boolean;
-  onCreateSubsystem: () => void;
-  onEditSubsystem: (sub: Subsystem) => void;
-  onDeleteSubsystem: (id: string) => void;
-  onCreateGroup: (parentId?: string | null, targetSubsystemId?: string) => void;
-  onEditGroup: (group: FunctionalGroupTreeNode) => void;
-  onMoveGroup: (group: FunctionalGroupTreeNode) => void;
-  onDeleteGroup: (id: string) => void;
 }
 
 function isTextMatch(text?: string, query?: string): boolean {
   if (!text || !query) return false;
   return text.toLowerCase().includes(query.toLowerCase());
+}
+
+function collectMatchingElementAncestors(
+  node: ArchElementTreeNode,
+  query: string,
+  expandSubIds: Set<string>,
+  expandGrpIds: Set<string>
+): boolean {
+  const selfMatch =
+    isTextMatch(node.name, query) ||
+    isTextMatch(node.code, query) ||
+    isTextMatch(node.identifier, query);
+  let childMatched = false;
+  for (const ch of node.children || []) {
+    if (collectMatchingElementAncestors(ch, query, expandSubIds, expandGrpIds)) {
+      childMatched = true;
+    }
+  }
+  const hit = selfMatch || childMatched;
+  if (hit && childMatched) {
+    if (node.type === 'subsystem') {
+      expandSubIds.add(String(node.id));
+    } else if (node.type === 'group') {
+      expandGrpIds.add(String(node.id));
+    }
+  }
+  return hit;
 }
 
 function checkGroupTreeMatch(
@@ -81,10 +121,13 @@ function checkGroupTreeMatch(
 
 export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = ({
   panelWidth,
-  subsystems,
+  elementTree,
+  detachedProfiles = [],
+  onEditProfile,
+  subsystems = [],
   selectedSubsystemId,
   onSelectSubsystem,
-  groupTree,
+  groupTree = [],
   groupTreeMap = {},
   onLoadSubsystemTree,
   selectedGroupId,
@@ -93,75 +136,172 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
   selectedModuleId = '',
   onSelectModule,
   onSelectModuleLeaf,
-  onCreateModule,
-  onEditModule,
-  onDeleteModule,
   isAdmin,
-  onCreateSubsystem,
-  onEditSubsystem,
-  onDeleteSubsystem,
-  onCreateGroup,
-  onEditGroup,
-  onMoveGroup,
-  onDeleteGroup,
 }) => {
-  // 展开状态
   const [expandedSubsystemIds, setExpandedSubsystemIds] = useState<Set<string>>(() => new Set());
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() => new Set());
-
-  // 搜索关键字
   const [searchQuery, setSearchQuery] = useState('');
 
-  // 模块按 group_id 分组索引
+  // 将传入的只读元素树或旧版扁平数据统一为可读树
+  const normalizedTree = useMemo<ArchElementTreeNode[]>(() => {
+    if (elementTree !== undefined) {
+      return elementTree;
+    }
+    const buildGroupNode = (
+      g: FunctionalGroupTreeNode,
+      modsByGroup: Map<string, Module[]>
+    ): ArchElementTreeNode => {
+      const grpMods = modsByGroup.get(String(g.id)) || [];
+      const childGroups = (g.children || []).map((c) => buildGroupNode(c, modsByGroup));
+      const modChildren: ArchElementTreeNode[] = grpMods.map((m) => ({
+        id: Number(m.id) || 0,
+        identifier: m.code,
+        code: m.code,
+        name: m.name,
+        name_cn: m.name,
+        name_en: '',
+        type: 'module',
+        parent_id: Number(g.id) || null,
+        subsystem_id: Number(g.subsystem_id) || undefined,
+        layer_level: m.layer_level ?? 0,
+        effective_layer: m.effective_layer ?? m.layer_level ?? 0,
+        module_kind: m.module_kind || 'BUSINESS',
+        status: m.status || 'ACTIVE',
+        bound_process_count:
+          m.bound_process_count ??
+          (m.arch_process_ids ? m.arch_process_ids.length : m.arch_process_id ? 1 : 0),
+        service_count: m.service_count ?? m.services_count ?? 0,
+        recommendation_count: m.recommendation_count ?? 0,
+        children: [],
+      }));
+      return {
+        id: Number(g.id) || 0,
+        identifier: g.code,
+        code: g.code,
+        name: g.name,
+        name_cn: g.name,
+        name_en: '',
+        type: 'group',
+        parent_id: g.parent_id ? Number(g.parent_id) : null,
+        subsystem_id: Number(g.subsystem_id) || undefined,
+        layer_level: 0,
+        effective_layer: 0,
+        status: 'ACTIVE',
+        bound_process_count: 0,
+        service_count: 0,
+        recommendation_count: 0,
+        children: [...childGroups, ...modChildren],
+      };
+    };
+
+    const modsByGroup = new Map<string, Module[]>();
+    const directModsBySub = new Map<string, Module[]>();
+    for (const m of modules) {
+      if (m.group_id) {
+        const gid = String(m.group_id);
+        if (!modsByGroup.has(gid)) modsByGroup.set(gid, []);
+        modsByGroup.get(gid)!.push(m);
+      } else if (m.subsystem_id) {
+        const sid = String(m.subsystem_id);
+        if (!directModsBySub.has(sid)) directModsBySub.set(sid, []);
+        directModsBySub.get(sid)!.push(m);
+      }
+    }
+
+    return subsystems.map((sub) => {
+      const subIdStr = String(sub.id);
+      const rawGroups =
+        groupTreeMap[subIdStr] ??
+        (String(selectedSubsystemId) === subIdStr ? groupTree : []);
+      const directMods = directModsBySub.get(subIdStr) || [];
+      return {
+        id: Number(sub.id) || 0,
+        identifier: sub.code,
+        code: sub.code,
+        name: sub.name,
+        name_cn: sub.name,
+        name_en: '',
+        type: 'subsystem',
+        layer_level: sub.layer_level ?? 0,
+        effective_layer: sub.layer_level ?? 0,
+        status: 'ACTIVE',
+        bound_process_count: 0,
+        service_count: 0,
+        recommendation_count: 0,
+        children: [
+          ...rawGroups.map((g) => buildGroupNode(g, modsByGroup)),
+          ...directMods.map(
+            (m): ArchElementTreeNode => ({
+              id: Number(m.id) || 0,
+              identifier: m.code,
+              code: m.code,
+              name: m.name,
+              name_cn: m.name,
+              name_en: '',
+              type: 'module',
+              parent_id: Number(sub.id) || null,
+              subsystem_id: Number(sub.id) || undefined,
+              layer_level: m.layer_level ?? 0,
+              effective_layer: m.effective_layer ?? m.layer_level ?? 0,
+              module_kind: m.module_kind || 'BUSINESS',
+              status: m.status || 'ACTIVE',
+              bound_process_count: m.bound_process_count ?? (m.arch_process_id ? 1 : 0),
+              service_count: m.service_count ?? m.services_count ?? 0,
+              recommendation_count: m.recommendation_count ?? 0,
+              children: [],
+            })
+          ),
+        ],
+      };
+    });
+  }, [elementTree, subsystems, groupTreeMap, groupTree, selectedSubsystemId, modules]);
+
+  // 旧版仅传 subsystems/groupTree 时的搜索兼容索引
   const modulesByGroupId = useMemo(() => {
     const map = new Map<string, Module[]>();
     for (const m of modules) {
+      if (!m.group_id) continue;
       const gid = String(m.group_id);
-      if (!map.has(gid)) {
-        map.set(gid, []);
-      }
+      if (!map.has(gid)) map.set(gid, []);
       map.get(gid)!.push(m);
     }
     return map;
   }, [modules]);
 
-  // 获取子系统的功能组树
   const getSubsystemGroupTree = useCallback(
     (subsystemId: string | number): FunctionalGroupTreeNode[] => {
       const subIdStr = String(subsystemId);
-      if (groupTreeMap[subIdStr]) {
-        return groupTreeMap[subIdStr];
-      }
-      if (String(selectedSubsystemId) === subIdStr) {
-        return groupTree;
-      }
+      if (groupTreeMap[subIdStr]) return groupTreeMap[subIdStr];
+      if (String(selectedSubsystemId) === subIdStr) return groupTree;
       return [];
     },
     [groupTreeMap, selectedSubsystemId, groupTree]
   );
 
-  // 当外部选中的子系统、功能组或模块变更时，自动展开其父节点链路
+  // 自动展开当前选中链路
   useEffect(() => {
     if (selectedSubsystemId) {
       setExpandedSubsystemIds((prev) => {
+        if (prev.has(String(selectedSubsystemId))) return prev;
         const next = new Set(prev);
         next.add(String(selectedSubsystemId));
         return next;
       });
-      if (!groupTreeMap[String(selectedSubsystemId)] && onLoadSubsystemTree) {
+      if (elementTree === undefined && !groupTreeMap[String(selectedSubsystemId)] && onLoadSubsystemTree) {
         void onLoadSubsystemTree(String(selectedSubsystemId));
       }
     }
     if (selectedGroupId) {
       setExpandedGroupIds((prev) => {
+        if (prev.has(String(selectedGroupId))) return prev;
         const next = new Set(prev);
         next.add(String(selectedGroupId));
         return next;
       });
     }
-  }, [selectedSubsystemId, selectedGroupId, groupTreeMap, onLoadSubsystemTree]);
+  }, [selectedSubsystemId, selectedGroupId, elementTree, groupTreeMap, onLoadSubsystemTree]);
 
-  // 响应搜索过滤并自动展开匹配的树链路
+  // 响应搜索并展开命中节点祖先
   useEffect(() => {
     const q = searchQuery.trim();
     if (!q) return;
@@ -169,23 +309,25 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
     const toExpandSubs = new Set<string>();
     const toExpandGrps = new Set<string>();
 
-    for (const sub of subsystems) {
-      const subIdStr = String(sub.id);
-      const subTree = getSubsystemGroupTree(sub.id);
-      const subMatched = isTextMatch(sub.name, q) || isTextMatch(sub.code, q);
-      const groupMatched = checkGroupTreeMatch(subTree, modulesByGroupId, q, toExpandGrps);
-
-      if (subMatched || groupMatched) {
-        toExpandSubs.add(subIdStr);
-        if (!groupTreeMap[subIdStr] && onLoadSubsystemTree) {
-          void onLoadSubsystemTree(subIdStr);
+    if (elementTree !== undefined) {
+      for (const sub of elementTree) {
+        collectMatchingElementAncestors(sub, q, toExpandSubs, toExpandGrps);
+      }
+    } else {
+      for (const sub of subsystems) {
+        const subIdStr = String(sub.id);
+        const subTree = getSubsystemGroupTree(sub.id);
+        const subMatched = isTextMatch(sub.name, q) || isTextMatch(sub.code, q);
+        const groupMatched = checkGroupTreeMatch(subTree, modulesByGroupId, q, toExpandGrps);
+        if (subMatched || groupMatched) {
+          toExpandSubs.add(subIdStr);
         }
       }
     }
 
     setExpandedSubsystemIds(toExpandSubs);
     setExpandedGroupIds(toExpandGrps);
-  }, [searchQuery, subsystems, getSubsystemGroupTree, modulesByGroupId, groupTreeMap, onLoadSubsystemTree]);
+  }, [searchQuery, elementTree, subsystems, getSubsystemGroupTree, modulesByGroupId]);
 
   const toggleSubsystemExpand = (id: string | number, e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -196,7 +338,7 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
         next.delete(idStr);
       } else {
         next.add(idStr);
-        if (!groupTreeMap[idStr] && onLoadSubsystemTree) {
+        if (elementTree === undefined && !groupTreeMap[idStr] && onLoadSubsystemTree) {
           void onLoadSubsystemTree(idStr);
         }
       }
@@ -209,35 +351,43 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
     const idStr = String(id);
     setExpandedGroupIds((prev) => {
       const next = new Set(prev);
-      if (next.has(idStr)) {
-        next.delete(idStr);
-      } else {
-        next.add(idStr);
-      }
+      if (next.has(idStr)) next.delete(idStr);
+      else next.add(idStr);
       return next;
     });
   };
 
-  // 过滤后的子系统列表
   const filteredSubsystems = useMemo(() => {
-    if (!searchQuery.trim()) return subsystems;
-    return subsystems.filter((sub) => {
-      const subMatched = isTextMatch(sub.name, searchQuery) || isTextMatch(sub.code, searchQuery);
-      if (subMatched) return true;
-      const subTree = getSubsystemGroupTree(sub.id);
-      const toExpandDummy = new Set<string>();
-      return checkGroupTreeMatch(subTree, modulesByGroupId, searchQuery, toExpandDummy);
-    });
-  }, [subsystems, searchQuery, getSubsystemGroupTree, modulesByGroupId]);
+    const q = searchQuery.trim();
+    if (!q) return normalizedTree;
+    return normalizedTree.filter((sub) =>
+      collectMatchingElementAncestors(sub, q, new Set<string>(), new Set<string>())
+    );
+  }, [normalizedTree, searchQuery]);
 
-  // 渲染模块叶子节点
-  const renderModuleLeaf = (mod: Module, subsystemId: string | number, groupId: string | number) => {
+  const countModulesInNode = useCallback((node: ArchElementTreeNode): number => {
+    if (node.type === 'module') return 1;
+    let total = 0;
+    for (const ch of node.children || []) {
+      total += countModulesInNode(ch);
+    }
+    return total;
+  }, []);
+
+  const renderModuleLeaf = (
+    mod: ArchElementTreeNode,
+    subsystemId: number | string,
+    groupId: number | string
+  ) => {
     const isSelected = String(selectedModuleId) === String(mod.id);
+    const isContractLib = mod.module_kind === 'CONTRACT_LIB';
+    const isDetached = mod.status === 'DETACHED';
     return (
       <div
         key={`mod-${mod.id}`}
         className={`code-tree-node code-tree-node--module ${isSelected ? 'code-tree-node--selected' : ''}`}
-        title={`${mod.name} (${mod.code})`}
+        data-testid={`tree-module-node-${mod.id}`}
+        title={`${mod.name} (${mod.code || mod.identifier})`}
         onClick={(e) => {
           e.stopPropagation();
           if (onSelectModuleLeaf) {
@@ -250,49 +400,70 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
         <div className="code-tree-node__left">
           <span className="code-tree-expand-placeholder" aria-hidden="true" />
           <FileCode size={14} className="code-tree-icon code-tree-icon--module" />
-          <span className="code-tree-node__name" title={`${mod.name} (${mod.code})`}>
+          <span className="code-tree-node__name" title={`${mod.name} (${mod.code || mod.identifier})`}>
             {mod.name}
           </span>
-          <span className="code-tree-node__code-chip" title={mod.code}>{mod.code}</span>
+          <span className="code-tree-node__code-chip" title={mod.code || mod.identifier}>
+            {mod.code || mod.identifier}
+          </span>
+          {mod.effective_layer > 0 && (
+            <span className="code-tree-node__badge" title={`逻辑层级 L${mod.effective_layer}`}>
+              L{mod.effective_layer}
+            </span>
+          )}
+          {isContractLib ? (
+            <span className="code-tree-node__badge" title="共享接口契约库">
+              «interface»
+            </span>
+          ) : (
+            <span
+              className="code-tree-node__badge"
+              title={`已绑定 ${mod.bound_process_count} 个标准物理进程`}
+            >
+              {mod.bound_process_count} 进程
+            </span>
+          )}
+          {mod.recommendation_count > 0 && (
+            <span
+              className="code-tree-node__badge"
+              style={{ color: 'var(--color-primary)', fontWeight: 600 }}
+              title={`${mod.recommendation_count} 条智能绑定推荐待确认`}
+            >
+              +{mod.recommendation_count} 推荐
+            </span>
+          )}
+          {isDetached && (
+            <span className="code-tree-node__badge" style={{ color: 'var(--color-warning)' }}>
+              DETACHED
+            </span>
+          )}
         </div>
 
-        {isAdmin && (
+        {isAdmin && onEditProfile && (
           <div className="code-tree-node__actions" onClick={(e) => e.stopPropagation()}>
-            {onEditModule && (
-              <button
-                type="button"
-                className="code-tree-action-btn"
-                onClick={() => onEditModule(mod)}
-                title="编辑模块"
-              >
-                <Edit size={13} />
-              </button>
-            )}
-            {onDeleteModule && (
-              <button
-                type="button"
-                className="code-tree-action-btn code-tree-action-btn--danger"
-                onClick={() => onDeleteModule(String(mod.id))}
-                title="删除模块"
-              >
-                <Trash2 size={13} />
-              </button>
-            )}
+            <button
+              type="button"
+              className="code-tree-action-btn"
+              onClick={() => onEditProfile(mod)}
+              title="配置模块契约属性 (层级 / 类型)"
+              data-testid={`edit-profile-btn-${mod.id}`}
+            >
+              <SlidersHorizontal size={13} />
+            </button>
           </div>
         )}
       </div>
     );
   };
 
-  // 递归渲染功能组节点
   const renderGroupNode = (
-    node: FunctionalGroupTreeNode,
-    currentSubsystemId: string | number,
-    level = 1
+    node: ArchElementTreeNode,
+    currentSubsystemId: number | string
   ): React.ReactNode => {
     const nodeIdStr = String(node.id);
-    const hasChildren = node.children && node.children.length > 0;
-    const groupMods = modulesByGroupId.get(nodeIdStr) || [];
+    const childGroups = (node.children || []).filter((c) => c.type === 'group');
+    const groupMods = (node.children || []).filter((c) => c.type === 'module');
+    const hasChildren = childGroups.length > 0;
     const hasModules = groupMods.length > 0;
     const hasExpandableContent = hasChildren || hasModules;
 
@@ -303,7 +474,7 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
       <div key={`grp-${node.id}`} className="code-tree-node-wrapper code-tree-node-wrapper--group">
         <div
           className={`code-tree-node code-tree-node--group ${isSelected ? 'code-tree-node--selected' : ''}`}
-          title={`${node.name} (${node.code})`}
+          title={`${node.name} (${node.code || node.identifier})`}
           onClick={() => onSelectGroup(nodeIdStr, String(currentSubsystemId))}
         >
           <div className="code-tree-node__left">
@@ -324,64 +495,19 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
             ) : (
               <Folder size={16} className="code-tree-icon code-tree-icon--group" />
             )}
-            <span className="code-tree-node__name" title={`${node.name} (${node.code})`}>
+            <span className="code-tree-node__name" title={`${node.name} (${node.code || node.identifier})`}>
               {node.name}
             </span>
-            <span className="code-tree-node__code-chip" title={node.code}>{node.code}</span>
+            <span className="code-tree-node__code-chip" title={node.code || node.identifier}>
+              {node.code || node.identifier}
+            </span>
             {hasModules && <span className="code-tree-node__badge">{groupMods.length} 模块</span>}
           </div>
-
-          {isAdmin && (
-            <div className="code-tree-node__actions" onClick={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className="code-tree-action-btn"
-                onClick={() => onCreateGroup(nodeIdStr, String(currentSubsystemId))}
-                title="在此功能组下新建子功能组"
-              >
-                <Plus size={13} />
-              </button>
-              {onCreateModule && (
-                <button
-                  type="button"
-                  className="code-tree-action-btn"
-                  onClick={() => onCreateModule(nodeIdStr)}
-                  title="在此组下新建功能模块"
-                >
-                  <FileCode size={13} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="code-tree-action-btn"
-                onClick={() => onEditGroup(node)}
-                title="编辑功能组"
-              >
-                <Edit size={13} />
-              </button>
-              <button
-                type="button"
-                className="code-tree-action-btn"
-                onClick={() => onMoveGroup(node)}
-                title="调整层级 (变更父节点)"
-              >
-                <Layers size={13} />
-              </button>
-              <button
-                type="button"
-                className="code-tree-action-btn code-tree-action-btn--danger"
-                onClick={() => onDeleteGroup(nodeIdStr)}
-                title="删除功能组"
-              >
-                <Trash2 size={13} />
-              </button>
-            </div>
-          )}
         </div>
 
         {isExpanded && (
           <div className="code-tree-children code-tree-children--group">
-            {hasChildren && node.children && node.children.map((child) => renderGroupNode(child, currentSubsystemId, level + 1))}
+            {childGroups.map((child) => renderGroupNode(child, currentSubsystemId))}
             {hasModules && (
               <div className="code-tree-modules-container">
                 {groupMods.map((mod) => renderModuleLeaf(mod, currentSubsystemId, node.id))}
@@ -393,19 +519,20 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
     );
   };
 
-  // 渲染子系统节点
-  const renderSubsystemNode = (sub: Subsystem) => {
+  const renderSubsystemNode = (sub: ArchElementTreeNode) => {
     const subIdStr = String(sub.id);
-    const subTree = getSubsystemGroupTree(sub.id);
-    const hasTree = subTree.length > 0;
+    const childGroups = (sub.children || []).filter((c) => c.type === 'group');
+    const directModules = (sub.children || []).filter((c) => c.type === 'module');
+    const hasContent = childGroups.length > 0 || directModules.length > 0;
     const isExpanded = expandedSubsystemIds.has(subIdStr) || Boolean(searchQuery.trim());
     const isSelected = String(selectedSubsystemId) === subIdStr;
+    const totalMods = countModulesInNode(sub);
 
     return (
       <div key={`sub-${sub.id}`} className="code-tree-node-wrapper code-tree-node-wrapper--subsystem">
         <div
           className={`code-tree-node code-tree-node--subsystem ${isSelected ? 'code-tree-node--selected' : ''}`}
-          title={`${sub.name} (${sub.code})`}
+          title={`${sub.name} (${sub.code || sub.identifier})`}
           onClick={() => {
             onSelectSubsystem(subIdStr);
             if (!expandedSubsystemIds.has(subIdStr)) {
@@ -423,37 +550,30 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
               {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             </button>
             <Layers size={16} className="code-tree-icon code-tree-icon--subsystem" />
-            <span className="code-tree-node__name" title={`${sub.name} (${sub.code})`}>
+            <span className="code-tree-node__name" title={`${sub.name} (${sub.code || sub.identifier})`}>
               {sub.name}
             </span>
-            <span className="code-tree-node__code-chip" title={sub.code}>{sub.code}</span>
+            <span className="code-tree-node__code-chip" title={sub.code || sub.identifier}>
+              {sub.code || sub.identifier}
+            </span>
+            {sub.effective_layer > 0 && (
+              <span className="code-tree-node__badge">L{sub.effective_layer}</span>
+            )}
+            {totalMods > 0 && (
+              <span className="code-tree-node__badge">{totalMods}</span>
+            )}
           </div>
 
-          {isAdmin && (
+          {isAdmin && onEditProfile && (
             <div className="code-tree-node__actions" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
                 className="code-tree-action-btn"
-                onClick={() => onCreateGroup(null, subIdStr)}
-                title="在当前子系统下新建根功能组"
+                onClick={() => onEditProfile(sub)}
+                title="配置子系统层级 (layer_level)"
+                data-testid={`edit-profile-btn-${sub.id}`}
               >
-                <Plus size={14} />
-              </button>
-              <button
-                type="button"
-                className="code-tree-action-btn"
-                onClick={() => onEditSubsystem(sub)}
-                title="修改子系统"
-              >
-                <Edit size={14} />
-              </button>
-              <button
-                type="button"
-                className="code-tree-action-btn code-tree-action-btn--danger"
-                onClick={() => onDeleteSubsystem(subIdStr)}
-                title="删除子系统"
-              >
-                <Trash2 size={14} />
+                <SlidersHorizontal size={13} />
               </button>
             </div>
           )}
@@ -461,12 +581,17 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
 
         {isExpanded && (
           <div className="code-tree-children code-tree-children--subsystem">
-            {hasTree ? (
-              subTree.map((node) => renderGroupNode(node, sub.id, 1))
+            {hasContent ? (
+              <>
+                {childGroups.map((grp) => renderGroupNode(grp, sub.id))}
+                {directModules.length > 0 && (
+                  <div className="code-tree-modules-container" data-testid={`direct-modules-${sub.id}`}>
+                    {directModules.map((mod) => renderModuleLeaf(mod, sub.id, ''))}
+                  </div>
+                )}
+              </>
             ) : (
-              <div className="code-tree-empty-sub">
-                暂无功能组
-              </div>
+              <div className="code-tree-empty-sub">暂无功能模块或功能组</div>
             )}
           </div>
         )}
@@ -478,23 +603,42 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
     <div
       className="code-tree-panel"
       style={panelWidth ? { width: `${panelWidth}px` } : undefined}
+      data-testid="arch-elements-tree-panel"
     >
-      {/* 顶部标题与操作栏 */}
       <div className="code-tree-panel__header">
         <h3 className="code-tree-panel__title">逻辑架构元素树</h3>
-        {isAdmin && (
-          <button
-            type="button"
-            className="code-btn code-btn--primary code-btn--sm"
-            onClick={onCreateSubsystem}
-            title="+ 子系统"
-          >
-            <Plus size={14} /> 子系统
-          </button>
-        )}
+        <span className="code-badge code-badge--secondary" title="逻辑架构由 CodeBench 平台统一维护">
+          CodeBench 只读真值
+        </span>
       </div>
 
-      {/* 搜索框 */}
+      <div
+        className="code-alert-banner code-alert-banner--info"
+        data-testid="codebench-ssot-banner"
+        style={{
+          margin: '0 0.75rem 0.5rem',
+          padding: '0.45rem 0.65rem',
+          fontSize: '0.75rem',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.4rem',
+        }}
+      >
+        <span>逻辑架构（产品/子系统/模块）由 CodeBench 统一维护，此处聚焦层级、N:M 物理绑定与契约治理。</span>
+        <a
+          href="/architecture"
+          target="_blank"
+          rel="noreferrer"
+          className="code-btn-text"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}
+          title="前往 CodeBench 平台架构管理"
+        >
+          <span>去平台</span>
+          <ExternalLink size={11} />
+        </a>
+      </div>
+
       <div className="code-tree-search-wrapper">
         <Search size={14} className="code-tree-search-icon" />
         <input
@@ -506,14 +650,49 @@ export const SubsystemGroupTreePanel: React.FC<SubsystemGroupTreePanelProps> = (
         />
       </div>
 
-      {/* 树渲染区域 */}
       <div className="code-tree-list-container">
         {filteredSubsystems.length > 0 ? (
           filteredSubsystems.map((sub) => renderSubsystemNode(sub))
-        ) : subsystems.length === 0 ? (
-          <div className="code-tree-empty">暂无架构数据</div>
+        ) : normalizedTree.length === 0 ? (
+          <div className="code-tree-empty">当前产品下暂无逻辑架构元素</div>
         ) : (
           <div className="code-tree-empty">无匹配的架构元素</div>
+        )}
+
+        {detachedProfiles.length > 0 && (
+          <div
+            data-testid="detached-profiles-panel"
+            style={{
+              marginTop: '0.75rem',
+              padding: '0.6rem',
+              borderRadius: 'var(--radius-sm, 6px)',
+              border: '1px solid var(--color-warning)',
+              background: 'rgba(245, 158, 11, 0.08)',
+              fontSize: '0.75rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 600, color: 'var(--color-warning)', marginBottom: 4 }}>
+              <AlertTriangle size={13} />
+              <span>已断链元素 ({detachedProfiles.length})</span>
+            </div>
+            {detachedProfiles.map((dp) => (
+              <div
+                key={dp.id}
+                style={{
+                  padding: '0.25rem 0',
+                  borderTop: '1px solid var(--color-border-primary)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                }}
+              >
+                <span title={dp.cached_identifier}>
+                  {dp.cached_name || dp.cached_identifier} ({dp.element_type})
+                </span>
+                <span className="code-color-muted">{dp.bound_process_count} 绑 / {dp.service_count} 契</span>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>

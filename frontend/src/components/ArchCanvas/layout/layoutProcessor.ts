@@ -150,6 +150,10 @@ export function resolveEdgeVisualStyle(data?: Partial<RollupEdgeModel>): {
     statusClass = 'code-arch-edge--intra';
     strokeColor = 'var(--color-border-hover)';
     strokeDasharray = '4 4';
+  } else if (data?.kind === 'HYBRID_PROCESS') {
+    statusClass = 'code-arch-edge--hybrid';
+    strokeColor = 'var(--color-info)';
+    strokeDasharray = '8 3 2 3';
   } else if (data?.kind === 'EXTERNAL_UNREGISTERED') {
     statusClass = 'code-arch-edge--external';
     strokeColor = 'var(--color-warning)';

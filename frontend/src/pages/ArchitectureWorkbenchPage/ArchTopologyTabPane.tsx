@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Drawer, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
+import { useProductContext } from '../../context/ProductContext';
 import * as archApi from '../../api/arch';
 import * as recordingApi from '../../api/recording';
 import * as agentApi from '../../api/agent';
@@ -292,6 +293,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
   const toast = useToast();
   const exportHandleRef = useRef<ArchCanvasExportHandle | null>(null);
   const { user } = useModuleUser();
+  const { activeProductId } = useProductContext();
   const currentUserId = user?.id ?? 'default';
   const isAdmin = Boolean(
     user?.is_super_admin ||
@@ -352,9 +354,13 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     nextDepthLevel?: number;
   } | null>(null);
 
-  // 2. 物理拓扑环境叠加
+  // 2. 物理拓扑环境叠加与聚类模式 (SUBSYSTEM 默认 vs PROCESS_GROUP)
   const paramEnvAgentId = searchParams.get('env_agent_id');
   const [envAgentId, setEnvAgentId] = useState<string | null>(paramEnvAgentId || null);
+  const [physicalGroupMode, setPhysicalGroupMode] = useState<'SUBSYSTEM' | 'PROCESS_GROUP'>(() => {
+    const raw = (searchParams.get('topo_group_mode') || '').toUpperCase();
+    return raw === 'PROCESS_GROUP' ? 'PROCESS_GROUP' : 'SUBSYSTEM';
+  });
   const [agents, setAgents] = useState<Agent[]>([]);
 
   // 3. 一致性比对录制批次
@@ -522,10 +528,18 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
 
   // 加载全系统复合拓扑图
   const loadGraph = useCallback(
-    async (targetView: 'LOGICAL' | 'PHYSICAL', targetEnvAgentId?: string | null) => {
+    async (
+      targetView: 'LOGICAL' | 'PHYSICAL',
+      targetEnvAgentId?: string | null,
+      targetGroupMode?: 'SUBSYSTEM' | 'PROCESS_GROUP'
+    ) => {
       setLoadingGraph(true);
       try {
-        const res = await archApi.getTopologyGraph(targetView, targetEnvAgentId);
+        const res = await archApi.getTopologyGraph(
+          targetView,
+          targetEnvAgentId,
+          targetView === 'PHYSICAL' ? targetGroupMode : undefined
+        );
         setGraphData(res);
         if (targetView === 'PHYSICAL' && res?.default_collapsed) {
           setExpandState({});
@@ -541,8 +555,12 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
   );
 
   useEffect(() => {
-    void loadGraph(view, view === 'PHYSICAL' ? envAgentId : null);
-  }, [view, envAgentId, loadGraph]);
+    void loadGraph(
+      view,
+      view === 'PHYSICAL' ? envAgentId : null,
+      view === 'PHYSICAL' ? physicalGroupMode : undefined
+    );
+  }, [view, envAgentId, physicalGroupMode, activeProductId, loadGraph]);
 
   // 加载布局书签列表并按 5 级优先级恢复初始布局
   const applyLoadedSnapshot = useCallback(
@@ -621,7 +639,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           }
         }
 
-        const draft = loadTopologyDraft(currentUserId, targetView);
+        const draft = loadTopologyDraft(currentUserId, targetView, activeProductId);
         const resolved = resolveInitialLayout({
           urlBookmark,
           draft,
@@ -672,13 +690,14 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           }),
           viewport: currentViewport,
           updated_at: Date.now(),
-        });
+        }, activeProductId);
         setHasUnsavedDraft(true);
       }, DRAFT_DEBOUNCE_MS);
     },
     [
       graphData,
       currentUserId,
+      activeProductId,
       view,
       focusScope,
       expandState,
@@ -712,7 +731,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [activeProductId]);
 
   // 加载协同录制批次列表
   useEffect(() => {
@@ -730,7 +749,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [activeProductId]);
 
   // 加载比对一致性报告
   useEffect(() => {
@@ -780,6 +799,19 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     (agentId: string | null) => {
       setEnvAgentId(agentId);
       updateUrlParams({ env_agent_id: agentId });
+    },
+    [updateUrlParams]
+  );
+
+  const handlePhysicalGroupModeChange = useCallback(
+    (mode: 'SUBSYSTEM' | 'PROCESS_GROUP') => {
+      setPhysicalGroupMode(mode);
+      setFocusScope('GLOBAL');
+      setExpandState({});
+      updateUrlParams({
+        topo_group_mode: mode === 'PROCESS_GROUP' ? 'PROCESS_GROUP' : null,
+        topo_focus: null,
+      });
     },
     [updateUrlParams]
   );
@@ -930,7 +962,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     setSavedPositions((prev) => {
       const cleaned = clearUnpinnedInScope(prev || {}, focusScope, pinnedNodeIds);
       if (Object.keys(cleaned).length === 0) {
-        clearTopologyDraft(currentUserId, view);
+        clearTopologyDraft(currentUserId, view, activeProductId);
         setHasUnsavedDraft(false);
         return null;
       }
@@ -944,7 +976,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
 
   // 完全重置布局并清除本地草稿
   const handleResetLayout = useCallback(() => {
-    clearTopologyDraft(currentUserId, view);
+    clearTopologyDraft(currentUserId, view, activeProductId);
     setHasUnsavedDraft(false);
     setSavedPositions(null);
     setPinnedNodeIds(new Set());
@@ -1009,7 +1041,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         expected_revision: layoutList?.canonical?.revision ?? null,
         ...snap,
       });
-      clearTopologyDraft(currentUserId, view);
+      clearTopologyDraft(currentUserId, view, activeProductId);
       setHasUnsavedDraft(false);
       await refreshLayoutList();
       toast.success(`已发布团队基准布局 (v${updated.revision})`);
@@ -1034,7 +1066,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
 
   const handleApplyCanonical = useCallback(() => {
     if (!layoutList?.canonical || !graphData) return;
-    clearTopologyDraft(currentUserId, view);
+    clearTopologyDraft(currentUserId, view, activeProductId);
     setHasUnsavedDraft(false);
     setActiveLayoutId(null);
     updateUrlParams({ topo_layout_id: null });
@@ -1054,7 +1086,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           is_default: data.is_default,
           ...snap,
         });
-        clearTopologyDraft(currentUserId, view);
+        clearTopologyDraft(currentUserId, view, activeProductId);
         setHasUnsavedDraft(false);
         setActiveLayoutId(created.id);
         updateUrlParams({ topo_layout_id: String(created.id) });
@@ -1072,7 +1104,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
       if (!graphData) return;
       try {
         const detail = await archApi.getPersonalTopologyLayout(id);
-        clearTopologyDraft(currentUserId, view);
+        clearTopologyDraft(currentUserId, view, activeProductId);
         setHasUnsavedDraft(false);
         setActiveLayoutId(detail.id);
         updateUrlParams({ topo_layout_id: String(detail.id) });
@@ -1103,7 +1135,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           ...(snap || {}),
         });
         if (data.updateSnapshot) {
-          clearTopologyDraft(currentUserId, view);
+          clearTopologyDraft(currentUserId, view, activeProductId);
           setHasUnsavedDraft(false);
         }
         await refreshLayoutList();
@@ -1333,6 +1365,8 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         agents={agents}
         selectedEnvAgentId={envAgentId}
         onSelectEnvAgentId={handleSelectEnvAgentId}
+        physicalGroupMode={physicalGroupMode}
+        onPhysicalGroupModeChange={handlePhysicalGroupModeChange}
         stats={graphStats}
         focusScope={focusScope}
         focusBreadcrumbs={focusBreadcrumbs}

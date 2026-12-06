@@ -1,0 +1,88 @@
+.prod-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-primary);
+}
+
+.prod-switcher__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.prod-switcher__icon {
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.prod-switcher__code {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-muted);
+  padding: 0.08rem 0.35rem;
+  border-radius: var(--radius-sm, 4px);
+}
+
+.prod-switcher__stats {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.prod-switcher__select {
+  height: 30px;
+  min-width: 210px;
+  max-width: 320px;
+  padding: 0 0.55rem;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prod-switcher__select:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.prod-switcher__empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--color-warning);
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--color-warning);
+  font-size: 0.78rem;
+}
+
+.prod-switcher__refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.prod-switcher__refresh-btn:hover {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}

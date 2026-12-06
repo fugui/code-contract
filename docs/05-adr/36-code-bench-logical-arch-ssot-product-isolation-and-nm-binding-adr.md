@@ -3,7 +3,7 @@
 - **文档编号**：`36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md`
 - **文档版本**：v1.2.0
 - **日期**：`2026-12-06`
-- **状态**：✅ Accepted（实施中 —— 经架构审定按 §11 推荐方案 A 落地，**优先于 ADR-35 全量实施**）
+- **状态**：✅ Implemented（M53~M57 全部交付验收 —— 经架构审定按 §11 推荐方案 A 落地，优先于 ADR-35 完成）
 - **关联特性**：`F-01`~`F-05`、`F-08`、`F-14`、`F-15`、`F-18`、`F-24`~`F-34`、`F-39`、`F-44`~`F-49`
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **关联外部基线**：[`code-bench ADR-01：架构元素四级层级演进（引入产品/系统层）与工程构建/职能域元数据扩展`](../../../code-bench/docs/05-adr/01-arch-element-product-tier-and-metadata-extension.md)

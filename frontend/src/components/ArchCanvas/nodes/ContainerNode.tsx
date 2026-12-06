@@ -47,9 +47,20 @@ export const ContainerNode: React.FC<NodeProps<ContainerNodeType>> = ({ id, data
   switch (graphNode.type) {
     case 'PROCESS_GROUP':
       icon = <Layers size={14} className="code-arch-container__icon" />;
-      typeTagText = '进程组';
+      if (graphNode.id.startsWith('pgrp_sub_')) {
+        typeTagText = '子系统域';
+        childUnit = '进程';
+      } else if (graphNode.id === 'pgrp_cross_subsystem') {
+        typeTagText = '跨子系统';
+        childUnit = '进程';
+      } else if (graphNode.id === 'pgrp_unbound_live') {
+        typeTagText = '待绑定';
+        childUnit = '进程';
+      } else {
+        typeTagText = '进程组';
+        childUnit = '进程';
+      }
       typeTagClass = 'code-arch-tag--process-group';
-      childUnit = '进程';
       break;
     case 'PROCESS':
       icon = <Server size={14} className="code-arch-container__icon" />;
@@ -193,6 +204,17 @@ export const ContainerNode: React.FC<NodeProps<ContainerNodeType>> = ({ id, data
               命中: {searchMatchCount}
             </span>
           )}
+          {graphNode.type === 'PROCESS' &&
+            Array.isArray(graphNode.meta?.subsystems) &&
+            graphNode.meta.subsystems.length > 0 && (
+              <span
+                className="code-arch-badge code-arch-badge--counter"
+                data-testid={`process-subsystems-badge-${id}`}
+                title={`承载多个子系统: ${graphNode.meta.subsystems.map((s) => s.name || s.code).join(' / ')}`}
+              >
+                {graphNode.meta.subsystems.map((s) => s.code || s.name).join(' · ')}
+              </span>
+            )}
           {isUnmounted && (
             <span className="code-arch-badge code-arch-badge--warning" title="该进程在选定环境尚未挂载">
               未挂载

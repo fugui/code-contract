@@ -1,5 +1,6 @@
 import { AUTH_TOKEN_KEY } from '@code/common';
 import { MODULE_BASE_PATH } from '../constants';
+import { getActiveProductId, parseValidProductId } from '../context/productStore';
 
 export interface SSEMessageEvent<T = unknown> {
   event: string;
@@ -11,6 +12,7 @@ export type SSEEventListener<T = unknown> = (event: SSEMessageEvent<T>) => void;
 export interface SSESubscribeOptions {
   sessionId?: string;
   taskId?: string;
+  productId?: number | string | null;
   onMessage?: SSEEventListener;
   onError?: (err: Error) => void;
   onOpen?: () => void;
@@ -52,13 +54,20 @@ function getStoredToken(): string {
   }
 }
 
-function buildSSEUrl(options: SSESubscribeOptions): string {
+export function buildSSEUrl(options: SSESubscribeOptions = {}): string {
   const isEmbedded = typeof window !== 'undefined' && Boolean(window.__POWERED_BY_PORTAL__);
   const baseUrl = isEmbedded ? `${MODULE_BASE_PATH}/api/events` : '/api/events';
 
   const params = new URLSearchParams();
   if (options.sessionId) params.set('session_id', options.sessionId);
   if (options.taskId) params.set('task_id', options.taskId);
+  const resolvedProductId =
+    options.productId !== undefined
+      ? parseValidProductId(options.productId)
+      : getActiveProductId();
+  if (resolvedProductId !== null) {
+    params.set('product_id', String(resolvedProductId));
+  }
 
   const queryStr = params.toString();
   return queryStr ? `${baseUrl}?${queryStr}` : baseUrl;
@@ -273,7 +282,11 @@ async function startStreamLoop(stream: SharedSSEStream): Promise<void> {
 export function subscribeServerEvents(options: SSESubscribeOptions): () => void {
   const token = getStoredToken();
   const fullUrl = buildSSEUrl(options);
-  const key = `${fullUrl}\0${token}`;
+  const resolvedProductId =
+    options.productId !== undefined
+      ? parseValidProductId(options.productId)
+      : getActiveProductId();
+  const key = `${resolvedProductId ?? 0}\0${fullUrl}\0${token}`;
 
   let stream = sharedStreams.get(key);
   const entry: ListenerEntry = {
@@ -323,12 +336,19 @@ export function subscribeServerEvents(options: SSESubscribeOptions): () => void 
 }
 
 /**
- * 测试辅助：中止并清理所有共享 SSE 连接池状态。
+ * 切换产品域时主动关闭旧产品的共享 SSE 连接，防止旧产品事件串台。
  */
-export function __resetSSEPoolForTests(): void {
+export function resetProductSSEStreams(): void {
   for (const stream of [...sharedStreams.values()]) {
     stream.listeners.clear();
     cleanupStream(stream);
   }
   sharedStreams.clear();
+}
+
+/**
+ * 测试辅助：中止并清理所有共享 SSE 连接池状态。
+ */
+export function __resetSSEPoolForTests(): void {
+  resetProductSSEStreams();
 }

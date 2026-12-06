@@ -4,6 +4,7 @@ import { CheckSquare, RefreshCw, X } from 'lucide-react';
 import { Modal, Pagination, useConfirm, usePaginationState } from '@code/common';
 import * as archApi from '../../api/arch';
 import { subscribeServerEvents } from '../../api/sse';
+import { useProductContext } from '../../context/ProductContext';
 import { useToast } from '../../utils/toast';
 import type {
   ArchInboxResponseDTO,
@@ -29,6 +30,7 @@ import {
   defaultConsumerModuleId,
   mergeAttributionEvent,
   parseInboxQueryParams,
+  parseOnlyMineQueryParam,
   SplitFormRow,
   submitClaimMultiInstance,
   submitDependencyDecision,
@@ -53,6 +55,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
 }) => {
   const toast = useToast();
   const confirmDialog = useConfirm();
+  const { activeProductId } = useProductContext();
   const [searchParams, setSearchParams] = useSearchParams();
   const { page, pageSize, setPage, setPageSize, resetPage } = usePaginationState({
     defaultPageSize: 25,
@@ -70,6 +73,11 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
   const [searchTerm, setSearchTerm] = useState<string>(
     () => parseInboxQueryParams(searchParams).search
   );
+  const [onlyMine, setOnlyMine] = useState<boolean>(
+    () => parseOnlyMineQueryParam(searchParams)
+  );
+  const [autoBindProcess, setAutoBindProcess] = useState<boolean>(true);
+  const [selectedRecKeys, setSelectedRecKeys] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<ArchInboxResponseDTO>({
@@ -126,6 +134,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
       kind?: InboxFilterKind;
       archProcessId?: number | null;
       search?: string | null;
+      onlyMine?: boolean;
     }) => {
       setSearchParams(
         (prev) => {
@@ -159,6 +168,9 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
           if (patch.search !== undefined) {
             apply('search', patch.search ? patch.search.trim() : null);
           }
+          if (patch.onlyMine !== undefined) {
+            apply('only_mine', patch.onlyMine ? 'true' : null);
+          }
 
           return changed ? next : prev;
         },
@@ -176,6 +188,8 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     );
     setSearchInput((prev) => (prev === parsed.search ? prev : parsed.search));
     setSearchTerm((prev) => (prev === parsed.search ? prev : parsed.search));
+    const parsedOnlyMine = parseOnlyMineQueryParam(searchParams);
+    setOnlyMine((prev) => (prev === parsedOnlyMine ? prev : parsedOnlyMine));
   }, [searchParams]);
 
   const loadInbox = useCallback(async () => {
@@ -184,6 +198,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
       const res = await archApi.getArchInbox({
         kind: kindFilter === 'ALL' ? undefined : kindFilter,
         arch_process_id: archProcessIdFilter,
+        only_mine: onlyMine || undefined,
         search: searchTerm || undefined,
         page,
         page_size: pageSize,
@@ -205,7 +220,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [archProcessIdFilter, kindFilter, onPendingCountChange, page, pageSize, searchTerm, toast]);
+  }, [archProcessIdFilter, kindFilter, onlyMine, onPendingCountChange, page, pageSize, searchTerm, toast, activeProductId]);
 
   useEffect(() => {
     void loadInbox();
@@ -260,7 +275,9 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     const ids = Array.from(selectedIds);
     setBusy(true);
     try {
-      const res = await submitInboxClaim(ids, claimTargets);
+      const res = await submitInboxClaim(ids, claimTargets, {
+        auto_bind_process: autoBindProcess,
+      });
       toast.success(`已认领 ${res.claimed_count} 项服务`);
       setSelectedIds(new Set());
       startTrackingJob(res.attribution_job_id);
@@ -268,6 +285,105 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
       onGovernanceChanged?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '批量认领失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClaimMultiHostShared = async (item: InboxServiceItemDTO, moduleId: number) => {
+    setBusy(true);
+    try {
+      const res = await archApi.claimArchServices(
+        [{ service_id: item.service_id, module_id: moduleId, auto_bind_process: true }],
+        { auto_bind_process: true }
+      );
+      toast.success(`已将多宿主服务 [${item.service_name}] 归属公共模块并补全 N:M 进程绑定`);
+      startTrackingJob(res.attribution_job_id);
+      await loadInbox();
+      onGovernanceChanged?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '归属多进程公共模块失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRepairPlacementDrift = async (item: InboxServiceItemDTO) => {
+    if (!item.module_id || !item.missing_arch_process_ids || item.missing_arch_process_ids.length === 0) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await archApi.batchCreateArchBindings(
+        item.missing_arch_process_ids.map((apId) => ({
+          module_element_id: item.module_id!,
+          arch_process_id: apId,
+          binding_source: 'CLAIM_AUTO',
+          confidence: 'HIGH',
+        }))
+      );
+      toast.success(`已为服务 [${item.service_name}] 补绑 ${item.missing_arch_process_ids.length} 个缺失进程`);
+      await loadInbox();
+      onGovernanceChanged?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '补绑缺失进程失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmInboxRecs = async () => {
+    const recs = data.binding_recommendations;
+    if (!recs || selectedRecKeys.size === 0) return;
+    setBusy(true);
+    try {
+      const items = [
+        ...(recs.process_module_recs || [])
+          .filter((r) => selectedRecKeys.has(r.rec_key))
+          .map((r) => ({
+            kind: 'PROCESS_MODULE' as const,
+            module_element_id: r.module_element_id,
+            arch_process_id: r.arch_process_id,
+            binding_source: r.binding_source,
+            confidence: r.confidence,
+            artifact_hint: r.artifact_hint,
+          })),
+        ...(recs.service_claim_recs || [])
+          .filter((r) => selectedRecKeys.has(r.rec_key))
+          .map((r) => ({
+            kind: 'SERVICE_CLAIM' as const,
+            module_element_id: r.module_element_id,
+            service_id: r.service_id,
+            auto_bind_process: true,
+            binding_source: r.binding_source,
+            confidence: r.confidence,
+            artifact_hint: r.artifact_hint,
+          })),
+      ];
+      const res = await archApi.confirmBindingRecommendations(items);
+      toast.success(`已确认 ${res.confirmed_binding_count} 条绑定、${res.confirmed_claim_count} 条认领`);
+      setSelectedRecKeys(new Set());
+      startTrackingJob(res.attribution_job_id);
+      await loadInbox();
+      onGovernanceChanged?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '确认智能推荐失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIgnoreInboxRecs = async (keys?: string[]) => {
+    const targetKeys = keys && keys.length > 0 ? keys : Array.from(selectedRecKeys);
+    if (targetKeys.length === 0) return;
+    setBusy(true);
+    try {
+      await archApi.ignoreBindingRecommendations(targetKeys);
+      toast.success(`已忽略 ${targetKeys.length} 条推荐建议`);
+      setSelectedRecKeys(new Set());
+      await loadInbox();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '忽略推荐失败');
     } finally {
       setBusy(false);
     }
@@ -428,6 +544,35 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
         />
 
         <div className="code-inbox-toolbar__actions">
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.8rem', cursor: 'pointer' }}
+            title="仅显示我负责的子系统/模块相关待办与推荐"
+          >
+            <input
+              type="checkbox"
+              checked={onlyMine}
+              onChange={(e) => {
+                const nextVal = e.target.checked;
+                setOnlyMine(nextVal);
+                syncInboxUrlParams({ onlyMine: nextVal });
+                resetPage();
+              }}
+              data-testid="inbox-only-mine-toggle"
+            />
+            <span>只看我负责的</span>
+          </label>
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.8rem', cursor: 'pointer' }}
+            title="认领服务时同步在目标业务模块与宿主机标准进程之间建立 N:M 物理绑定"
+          >
+            <input
+              type="checkbox"
+              checked={autoBindProcess}
+              onChange={(e) => setAutoBindProcess(e.target.checked)}
+              data-testid="inbox-auto-bind-checkbox"
+            />
+            <span>认领并自动绑定进程</span>
+          </label>
           <input
             type="search"
             className="code-input code-inbox-search"
@@ -520,6 +665,8 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
             setClaimTargets((prev) => ({ ...prev, [svcId]: modId }))
           }
           onSplit={handleOpenSplit}
+          onClaimMultiHostShared={(item, moduleId) => void handleClaimMultiHostShared(item, moduleId)}
+          onRepairPlacementDrift={(item) => void handleRepairPlacementDrift(item)}
           onUnclaim={(item) => void handleUnclaim(item)}
         />
       )}
@@ -563,6 +710,129 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
             })}
           </section>
         )}
+
+      {data.binding_recommendations && data.binding_recommendations.total_count > 0 && (
+        <section className="code-inbox-dep-section" data-testid="inbox-recommendations-section">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <h4 className="code-inbox-section-title" style={{ margin: 0 }}>
+              三通道智能绑定与认领推荐 ({data.binding_recommendations.total_count} 条 · 高置信 {data.binding_recommendations.high_confidence_count})
+            </h4>
+            {isAdmin && selectedRecKeys.size > 0 && (
+              <div style={{ display: 'flex', gap: '0.4rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleConfirmInboxRecs()}
+                  data-testid="inbox-recs-confirm-btn"
+                >
+                  确认所选推荐 ({selectedRecKeys.size})
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleIgnoreInboxRecs()}
+                  data-testid="inbox-recs-ignore-btn"
+                >
+                  忽略所选
+                </button>
+              </div>
+            )}
+          </div>
+          {(data.binding_recommendations.process_module_recs || []).map((rec) => (
+            <div key={rec.rec_key} className="code-inbox-dep-card" data-testid={`inbox-rec-${rec.rec_key}`}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <input
+                  type="checkbox"
+                  checked={selectedRecKeys.has(rec.rec_key)}
+                  onChange={() =>
+                    setSelectedRecKeys((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(rec.rec_key)) next.delete(rec.rec_key);
+                      else next.add(rec.rec_key);
+                      return next;
+                    })
+                  }
+                />
+                <div>
+                  <strong>{rec.arch_process_name} ({rec.arch_process_code})</strong>
+                  <span className="code-inbox-muted"> ⇄ </span>
+                  <strong>{rec.module_name} ({rec.module_code})</strong>
+                  <span className="code-inbox-proto-tag" style={{ marginLeft: 6 }}>{rec.binding_source}</span>
+                  <span className="code-inbox-proto-tag" style={{ marginLeft: 4 }}>{rec.confidence}</span>
+                  <div className="code-inbox-muted">{rec.evidence || rec.artifact_hint}</div>
+                </div>
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleIgnoreInboxRecs([rec.rec_key])}
+                >
+                  忽略
+                </button>
+              )}
+            </div>
+          ))}
+          {(data.binding_recommendations.service_claim_recs || []).map((rec) => (
+            <div key={rec.rec_key} className="code-inbox-dep-card" data-testid={`inbox-rec-${rec.rec_key}`}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <input
+                  type="checkbox"
+                  checked={selectedRecKeys.has(rec.rec_key)}
+                  onChange={() =>
+                    setSelectedRecKeys((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(rec.rec_key)) next.delete(rec.rec_key);
+                      else next.add(rec.rec_key);
+                      return next;
+                    })
+                  }
+                />
+                <div>
+                  <strong>认领服务: {rec.service_name}</strong>
+                  <span className="code-inbox-muted"> → </span>
+                  <strong>{rec.module_name} ({rec.module_code})</strong>
+                  <span className="code-inbox-proto-tag" style={{ marginLeft: 6 }}>{rec.binding_source}</span>
+                  <span className="code-inbox-proto-tag" style={{ marginLeft: 4 }}>{rec.confidence}</span>
+                  <div className="code-inbox-muted">{rec.evidence || rec.artifact_hint}</div>
+                </div>
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleIgnoreInboxRecs([rec.rec_key])}
+                >
+                  忽略
+                </button>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
+      {data.detached_profiles && data.detached_profiles.length > 0 && (
+        <section className="code-inbox-dep-section" data-testid="inbox-detached-profiles-section">
+          <h4 className="code-inbox-section-title">
+            CodeBench 已移除或断链架构元素 ({data.detached_profiles.length})
+          </h4>
+          {data.detached_profiles.map((dp) => (
+            <div key={dp.id} className="code-inbox-dep-card">
+              <div>
+                <strong>{dp.cached_name || dp.cached_identifier}</strong>
+                <span className="code-inbox-proto-tag" style={{ marginLeft: 6 }}>{dp.element_type}</span>
+                <span className="code-inbox-muted" style={{ marginLeft: 8 }}>
+                  原因: {dp.detached_reason || 'NOT_FOUND_IN_PLATFORM'} · 保留绑定 {dp.bound_process_count} / 契约 {dp.service_count}
+                </span>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
 
       {data.total > 0 && (
         <Pagination

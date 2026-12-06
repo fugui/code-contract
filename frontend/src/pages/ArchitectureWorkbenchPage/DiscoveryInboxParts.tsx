@@ -59,6 +59,18 @@ export const InboxSummaryBar: React.FC<InboxSummaryBarProps> = ({
           <span className="code-inbox-filter-pill__count">{tab.count}</span>
         </button>
       ))}
+      {(summary.recommendation_count ?? 0) > 0 && (
+        <span className="code-inbox-filter-pill" data-testid="inbox-recommendation-count-chip">
+          <span>智能推荐</span>
+          <span className="code-inbox-filter-pill__count">{summary.recommendation_count}</span>
+        </span>
+      )}
+      {(summary.detached_count ?? 0) > 0 && (
+        <span className="code-inbox-filter-pill" data-testid="inbox-detached-count-chip">
+          <span>已断链元素</span>
+          <span className="code-inbox-filter-pill__count">{summary.detached_count}</span>
+        </span>
+      )}
     </div>
   );
 };
@@ -73,6 +85,8 @@ export interface InboxProcessGroupListProps {
   onToggle: (serviceId: number) => void;
   onTarget: (serviceId: number, moduleId: string) => void;
   onSplit: (item: InboxServiceItemDTO) => void;
+  onClaimMultiHostShared?: (item: InboxServiceItemDTO, moduleId: number) => void;
+  onRepairPlacementDrift?: (item: InboxServiceItemDTO) => void;
   onUnclaim: (item: InboxServiceItemDTO) => void;
 }
 
@@ -92,6 +106,8 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
   onToggle,
   onTarget,
   onSplit,
+  onClaimMultiHostShared,
+  onRepairPlacementDrift,
   onUnclaim,
 }) => {
   const bizModules = modules.filter((m) => (m.module_kind || 'BUSINESS') === 'BUSINESS');
@@ -128,8 +144,10 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
             {grp.items.map((item) => {
               const targetVal = targets[item.service_id] ?? '';
               const isChecked = selected.has(item.service_id);
-              const candidateMods = bizModules.filter(
-                (m) => !m.arch_process_id || Number(m.arch_process_id) === grp.arch_process_id
+              const candidateMods = bizModules.filter((m) =>
+                Array.isArray(m.arch_process_ids) && m.arch_process_ids.length > 0
+                  ? m.arch_process_ids.includes(grp.arch_process_id)
+                  : !m.arch_process_id || Number(m.arch_process_id) === grp.arch_process_id
               );
               const selectList = candidateMods.length > 0 ? candidateMods : bizModules;
 
@@ -228,25 +246,71 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
                     )}
 
                     {item.kind === 'MULTI_HOST' && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={busy || !isAdmin}
-                        title={isAdmin ? '拆分为多实现契约' : '仅管理员可拆分多宿主服务'}
-                        onClick={() => onSplit(item)}
-                        data-testid={`inbox-split-${item.service_id}`}
-                      >
-                        <Split size={13} />
-                        <span>拆分为多实现</span>
-                      </button>
+                      <>
+                        {onClaimMultiHostShared && (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <select
+                              className="code-input code-inbox-select"
+                              value={targetVal}
+                              disabled={busy}
+                              onChange={(e) => onTarget(item.service_id, e.target.value)}
+                              data-testid={`inbox-multihost-target-${item.service_id}`}
+                              aria-label={`选择公共模块承载多宿主服务 ${item.service_name}`}
+                            >
+                              <option value="">归属多进程公共模块...</option>
+                              {bizModules.map((m) => (
+                                <option key={String(m.id)} value={String(m.id)}>
+                                  {m.name} ({m.code})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={busy || !targetVal}
+                              onClick={() => onClaimMultiHostShared(item, Number(targetVal))}
+                              data-testid={`inbox-multihost-claim-shared-${item.service_id}`}
+                            >
+                              归属公共模块
+                            </button>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={busy || !isAdmin}
+                          title={isAdmin ? '拆分为多实现契约' : '仅管理员可拆分多宿主服务'}
+                          onClick={() => onSplit(item)}
+                          data-testid={`inbox-split-${item.service_id}`}
+                        >
+                          <Split size={13} />
+                          <span>拆分为多实现</span>
+                        </button>
+                      </>
                     )}
 
                     {item.kind === 'PLACEMENT_DRIFT' && (
                       <>
                         <span className="code-inbox-drift-warn">
                           <AlertTriangle size={13} />
-                          放置跨进程漂移
+                          {item.missing_arch_process_ids && item.missing_arch_process_ids.length > 0
+                            ? `缺失进程绑定 (#${item.missing_arch_process_ids.join(', #')})`
+                            : '放置跨进程漂移'}
                         </span>
+                        {onRepairPlacementDrift &&
+                          item.module_id &&
+                          item.missing_arch_process_ids &&
+                          item.missing_arch_process_ids.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={busy || !isAdmin}
+                              onClick={() => onRepairPlacementDrift(item)}
+                              data-testid={`inbox-repair-drift-${item.service_id}`}
+                            >
+                              补绑缺失进程
+                            </button>
+                          )}
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"

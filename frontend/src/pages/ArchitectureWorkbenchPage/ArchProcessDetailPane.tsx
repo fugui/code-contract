@@ -247,9 +247,11 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
 
   const isClient = archProcess.default_listen_port === 0;
 
-  // 待关联模块候选列表（排除当前已关联模块及已被其他架构进程占用的模块，遵循 A-03）
+  // 待关联模块候选列表（N:M 绑定：排除当前已绑定模块及 CONTRACT_LIB 接口契约库模块）
   const candidateModules = allModules.filter(
-    (m) => !modules.some((cur) => String(cur.id) === String(m.id)) && !m.arch_process_id
+    (m) =>
+      (m.module_kind || 'BUSINESS') !== 'CONTRACT_LIB' &&
+      !modules.some((cur) => String(cur.id) === String(m.id))
   );
 
   const handleExecuteBind = async () => {
@@ -482,7 +484,7 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
                   >
                     <span>所属组:</span>
                     <span className="code-arch-proc-group-trigger__name">
-                      {archProcess.group?.name || '默认进程组'}
+                      {archProcess.group?.name || (archProcess.group_id ? '默认进程组' : '未分组')}
                     </span>
                     <ChevronDown size={12} />
                   </button>
@@ -640,7 +642,7 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
                 </div>
               ) : (
                 <span className="code-badge code-badge--secondary" style={{ fontSize: '0.75rem' }}>
-                  所属组: {archProcess.group?.name || '默认进程组'}
+                  所属组: {archProcess.group?.name || (archProcess.group_id ? '默认进程组' : '未分组')}
                 </span>
               )}
             </div>

@@ -203,7 +203,21 @@ export const ProcessModuleBinderContent: React.FC<ProcessModuleBinderContentProp
     try {
       if (editingProcess) {
         await agentApi.updateProcess(editingProcess.id, payload);
-        toast.success('进程映射已更新');
+        if (
+          editingProcess.arch_process_id &&
+          payload.module_ids.length > 0 &&
+          typeof archApi.batchCreateArchBindings === 'function'
+        ) {
+          await archApi.batchCreateArchBindings(
+            payload.module_ids.map((mid) => ({
+              module_element_id: mid,
+              arch_process_id: editingProcess.arch_process_id!,
+              binding_source: 'MANUAL',
+              confidence: 'HIGH',
+            }))
+          );
+        }
+        toast.success('进程映射已更新（已同步 N:M 物理绑定）');
       } else {
         await agentApi.createProcess({
           agent_id: agent.id,
@@ -391,10 +405,10 @@ export const ProcessModuleBinderContent: React.FC<ProcessModuleBinderContentProp
           />
         </div>
 
-        {/* 挂载架构模块 */}
+        {/* 挂载架构模块 (支持 N:M 物理绑定) */}
         <div className="code-form-item">
           <label className="code-form-label">
-            承载挂载的公共架构模块 (ModuleIDs - 决定重放同构匹配度):
+            承载挂载的平台架构模块 (支持 N:M 多选绑定):
           </label>
           <div className="code-module-checkbox-group" data-testid="module-checkbox-group">
             {(allModules ?? []).map((m) => {

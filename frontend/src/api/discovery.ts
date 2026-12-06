@@ -1,6 +1,5 @@
 import { apiRequest, apiRequestWithErrorPayload } from './client';
 import type {
-  CSGPlaceholderMigrationRespDTO,
   DiscoveryLiveRespDTO,
   DiscoverySnapshotDTO,
   DiscoverySnapshotDiffDTO,
@@ -147,20 +146,6 @@ export async function promoteArchProcess(
 ): Promise<{ arch_process: Record<string, unknown> }> {
   return apiRequest<{ arch_process: Record<string, unknown> }>(
     `/admin/arch-processes/${archProcessId}/promote`,
-    {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }
-  );
-}
-
-export async function migrateCSGPlaceholderModules(data: {
-  dry_run?: boolean;
-  action?: 'EXECUTE' | 'ROLLBACK';
-  batch_id?: string;
-}): Promise<CSGPlaceholderMigrationRespDTO> {
-  return apiRequest<CSGPlaceholderMigrationRespDTO>(
-    '/admin/migrations/csg-placeholder-modules',
     {
       method: 'POST',
       body: JSON.stringify(data),

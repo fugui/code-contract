@@ -4,7 +4,7 @@
 - **文档版本**：v1.26.0
 - **更新日期**：2026-12-06
 - **归属阶段**：阶段三/四：TDD 实施路线图与全局门禁 (`04-tasks`)
-- **状态**：M1~M52 已交付 (`✅ 已交付`)；**规划并启动 `ADR-36` (`M53 ~ M57`：`🔄 实施中`，优先于 `ADR-35` 全量实施)**
+- **状态**：M1~M52 已交付 (`✅ 已交付`)；**`ADR-36` (`M53 ~ M57`：`✅ 已交付`，已先于 `ADR-35` 全量交付验收)**
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.16.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.20.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.15.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
@@ -209,7 +209,7 @@ flowchart LR
 | **M54** | ✅ 已交付 | [`56-m54-code-bench-arch-ssot-and-resetdb.md`](./56-m54-code-bench-arch-ssot-and-resetdb.md) | **逻辑架构归口 `code-bench`、软引用防断链与 `reset-db` 重构**（`ADR-36 v1.2.0`）：新增只读 `PlatformArchElement`（`SharedModels`）与 `contract_arch_profiles`、彻底删除旧三表与 `contract_mig_backups`（维持 `44` 张自有表）、`GET /api/arch/elements/tree`、`PUT /api/arch/profiles/:elementId`、`ArchElementSyncReconciler` 断链巡检、祖先链 `owner_id` 鉴权、`callgraph/hydrate` 快照回退与 `cmd/resetdb` 保留 5 张共享表及清理 `data/protos/` | `OwnModels` 严禁含共享表 + 节点删除标 `DETACHED` 且历史调用链可读 + `make reset-db` 洁净可用 + `make test && make lint` 全绿 |
 | **M55** | ✅ 已交付 | [`57-m55-nm-process-binding-and-discovery-v2.md`](./57-m55-nm-process-binding-and-discovery-v2.md) | **N:M 物理绑定 & Discovery v2 默认转正**（`ADR-36 v1.2.0`）：启用 `contract_module_process_bindings` 替代单值绑定、升级 `ADR-16`/`I4'`（`auto_bind_process`）/多宿主漂移/`HYBRID_PROCESS` 拓扑边/物理按逻辑 `subsystem` 动态聚类/Stage 2 多模块归因、`discovery.v2_enabled=true` 默认转正、`ArchProcess.GroupID` 可空化与下线 v1 `import-blueprint` | 单公共模块绑定 3 进程、认领自动补绑、`HYBRID_PROCESS`、物理聚类与无进程组纳管单测全绿 |
 | **M56** | ✅ 已交付 | [`58-m56-smart-binding-recommendations-and-demo.md`](./58-m56-smart-binding-recommendations-and-demo.md) | **三通道智能推荐绑定引擎 & Demo/沙箱/压测工具升级**（`ADR-36 v1.2.0`）：实现 `ARTIFACT_MATCH` / `SO_MAP_MATCH`（Agent `/proc/<pid>/maps` `.so` 采样）/ `PROTO_INFERRED` 推荐引擎、只推荐不静默落库、`only_mine` 收件箱过滤与批量确认/忽略 API、`SANDBOX_DEMO` 沙箱与 `seed-large-topology` 2500+ N:M 压测工具改造 | 三通道置信度分级与零静默落库全绿 + `cmd/agent` 九包防腐通过 + `demo` E2E 全绿 |
-| **M57** | ⏳ 待启动 | [`59-m57-frontend-product-switcher-and-binding-workbench.md`](./59-m57-frontend-product-switcher-and-binding-workbench.md) | **前端全局产品切换器、绑定工作台重塑与全链路验收**（`ADR-36 v1.2.0`）：顶栏双模全局产品切换器与全量 `X-Product-Id` 注入/缓存/SSE 隔离、`/architecture` 只读树（支持无 `group`）+ N:M 绑定与推荐确认台、`/topology` 物理聚类、`/discovery`/`/proto-pipeline`/`/agents`/`/admin/settings`/`/dashboard`/`NotificationBell` 全量适配与 E2E 终验 | Vitest + `make lint` + `TEST_DB_DSN=... make test` + `make build && make clean` 全绿 |
+| **M57** | ✅ 已交付 | [`59-m57-frontend-product-switcher-and-binding-workbench.md`](./59-m57-frontend-product-switcher-and-binding-workbench.md) | **前端全局产品切换器、绑定工作台重塑与全链路验收**（`ADR-36 v1.2.0`）：顶栏双模全局产品切换器与全量 `X-Product-Id` 注入/缓存/SSE 隔离、`/architecture` 只读树（支持无 `group`）+ N:M 绑定与推荐确认台、`/topology` 物理聚类、`/discovery`/`/proto-pipeline`/`/agents`/`/admin/settings`/`/dashboard`/`NotificationBell` 全量适配与 E2E 终验 | Vitest + `make lint` + `TEST_DB_DSN=... make test` + `make build && make clean` 全绿 |
 
 ---
 

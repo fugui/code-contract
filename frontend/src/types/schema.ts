@@ -973,6 +973,7 @@ export type NotificationSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
 
 export interface NotificationDTO {
   id: number;
+  product_id?: number;
   recipient_user_id: number;
   category: NotificationCategory | string;
   severity: NotificationSeverity | string;

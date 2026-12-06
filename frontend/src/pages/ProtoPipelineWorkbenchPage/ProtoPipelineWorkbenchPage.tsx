@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { AlertTriangle } from 'lucide-react';
 import * as schemaApi from '../../api/schema';
 import { subscribeServerEvents } from '../../api/sse';
 import { useModuleUser } from '../../context/ModuleUserContext';
+import { useProductContext } from '../../context/ProductContext';
 import { useToast } from '../../utils/toast';
 import type {
   PipelineOverviewDTO,
@@ -39,6 +41,7 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useModuleUser();
+  const { activeProductId } = useProductContext();
   const toast = useToast();
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
 
@@ -52,6 +55,7 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
   };
 
   const [overview, setOverview] = useState<PipelineOverviewDTO | null>(initialOverview);
+  const [unassignedRepoCount, setUnassignedRepoCount] = useState<number>(0);
   const [running, setRunning] = useState(false);
   const [fromStage, setFromStage] = useState<'COLLECT_NORMALIZE' | 'RECONCILE' | 'PUBLISH'>(
     'COLLECT_NORMALIZE'
@@ -71,11 +75,23 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
     } catch (err) {
       toast.error((err as Error).message || '加载契约流水线状态失败');
     }
+    if (typeof schemaApi.listGitRepos === 'function') {
+      try {
+        const unassignedRes = await schemaApi.listGitRepos({
+          unassigned: true,
+          page: 1,
+          page_size: 1,
+        });
+        setUnassignedRepoCount(unassignedRes.total ?? 0);
+      } catch {
+        setUnassignedRepoCount(0);
+      }
+    }
   }, [toast]);
 
   useEffect(() => {
     void loadOverview();
-  }, [loadOverview]);
+  }, [loadOverview, activeProductId]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof fetch === 'undefined') {
@@ -150,6 +166,18 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
 
   return (
     <div className="ppipe-page" data-testid="proto-pipeline-workbench-page">
+      {unassignedRepoCount > 0 && (
+        <div
+          className="code-alert-banner code-alert-banner--warning"
+          data-testid="unassigned-repos-warning-banner"
+          style={{ marginBottom: '0.75rem', padding: '0.65rem 1rem', display: 'flex', alignItems: 'center', gap: 8 }}
+        >
+          <AlertTriangle size={16} />
+          <span>
+            检测到平台中有 <strong>{unassignedRepoCount}</strong> 个 Git 仓库尚未归属任何子系统/产品（subsystem_id IS NULL），它们不会进入当前产品的 Proto 同步流水线，请先在 CodeBench 平台补齐仓库归属。
+          </span>
+        </div>
+      )}
       <PipelineStepperHeader
         activeStage={activeStage}
         onSelectStage={setActiveStage}

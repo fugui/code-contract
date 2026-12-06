@@ -1,3 +1,5 @@
+import type { BindingRecommendationsResponseDTO, DetachedArchProfileDTO } from './arch';
+
 /** M32 架构收件箱 (Discovery Inbox) 前后端契约类型，id 均为 number */
 
 export type InboxItemKind = 'UNCLAIMED' | 'MULTI_HOST' | 'PLACEMENT_DRIFT';
@@ -8,6 +10,8 @@ export interface InboxCountsDTO {
   placement_drift_count: number;
   dep_suggestion_count: number;
   multi_instance_count: number;
+  detached_count?: number;
+  recommendation_count?: number;
   total_pending: number;
 }
 
@@ -37,6 +41,8 @@ export interface InboxServiceItemDTO {
   module_name?: string;
   placements: InboxPlacementDTO[];
   candidate_arch_process_ids: number[];
+  bound_arch_process_ids?: number[];
+  missing_arch_process_ids?: number[];
 }
 
 export interface ContractInstanceItemDTO {
@@ -101,6 +107,8 @@ export interface ArchInboxResponseDTO {
   process_groups: InboxProcessGroupDTO[];
   dep_suggestions: DepSuggestionDTO[];
   contract_instance_groups?: ContractInstanceGroupDTO[];
+  detached_profiles?: DetachedArchProfileDTO[];
+  binding_recommendations?: BindingRecommendationsResponseDTO;
   /** process_groups 总数（分页按进程分组） */
   total: number;
   page: number;
@@ -110,6 +118,7 @@ export interface ArchInboxResponseDTO {
 export interface ArchInboxQuery {
   kind?: InboxItemKind | 'DEP_SUGGESTION' | 'MULTI_INSTANCE_CONTRACT';
   arch_process_id?: number;
+  only_mine?: boolean;
   search?: string;
   page?: number;
   page_size?: number;
@@ -119,6 +128,7 @@ export interface ClaimServiceItemInput {
   service_id: number;
   module_id: number;
   impl_key?: string;
+  auto_bind_process?: boolean;
 }
 
 export interface ClaimArchServicesResp {
