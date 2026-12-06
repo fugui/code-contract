@@ -256,24 +256,25 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 			return err
 		}
 
+		pid := lockedAgent.ProductID
 		var targetGroup models.ArchProcessGroup
 		if in.TargetGroupID != nil && *in.TargetGroupID > 0 {
-			if err := tx.First(&targetGroup, *in.TargetGroupID).Error; err != nil {
+			if err := tx.Where("id = ? AND product_id = ?", *in.TargetGroupID, pid).First(&targetGroup).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrTargetGroupNotFound
 				}
 				return err
 			}
 		} else {
-			targetGroup, err = ensureCSGAutoProcessGroupTx(tx)
+			targetGroup, err = ensureCSGAutoProcessGroupTx(tx, pid)
 			if err != nil {
 				return err
 			}
 		}
 
-		// 载入全部 Agent 作用域索引与所有标准架构进程
+		// 载入同产品 Agent 作用域索引与所有标准架构进程
 		var allAgents []models.Agent
-		if err := tx.Select("id", "scope", "owner_id").Find(&allAgents).Error; err != nil {
+		if err := tx.Select("id", "scope", "owner_id").Where("product_id = ?", pid).Find(&allAgents).Error; err != nil {
 			return err
 		}
 		agentMap := make(map[uint64]*models.Agent, len(allAgents))
@@ -283,7 +284,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 		}
 
 		var allArchProcs []models.ArchProcess
-		if err := tx.Order("id ASC").Find(&allArchProcs).Error; err != nil {
+		if err := tx.Where("product_id = ?", pid).Order("id ASC").Find(&allArchProcs).Error; err != nil {
 			return err
 		}
 		var mounted []models.Process
@@ -449,7 +450,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 		modArchMap := make(map[uint64]uint64)
 		if len(sortedServiceNames) > 0 {
 			var contracts []models.ServiceContract
-			if err := tx.Where("service_name IN ?", sortedServiceNames).Find(&contracts).Error; err != nil {
+			if err := tx.Where("product_id = ? AND service_name IN ?", pid, sortedServiceNames).Find(&contracts).Error; err != nil {
 				return err
 			}
 			for _, sc := range contracts {
@@ -457,7 +458,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 			}
 
 			var existingSvcs []models.ModuleService
-			if err := tx.Where("service_name IN ?", sortedServiceNames).Order("id ASC").Find(&existingSvcs).Error; err != nil {
+			if err := tx.Where("product_id = ? AND service_name IN ?", pid, sortedServiceNames).Order("id ASC").Find(&existingSvcs).Error; err != nil {
 				return err
 			}
 			modIDSet := make(map[uint64]bool)
@@ -522,6 +523,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 				if !found {
 					if _, queued := newServiceIdxByName[cleanSvc]; !queued {
 						newMS := models.ModuleService{
+							ProductID:   pid,
 							ModuleID:    nil,
 							ServiceName: cleanSvc,
 							Source:      models.ServiceSourceCSGDiscovered,
@@ -733,7 +735,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 
 	// 事务提交成功后、刷新缓存与保存 AUTO 快照前同步执行四级 .pb 轻撮合，消除纳管瞬态无契约空窗 (G-11)
 	if len(correlateIDs) > 0 {
-		if corrRes, corrErr := topology.CorrelateCatalogServices(ctx, db, correlateIDs); corrErr == nil && corrRes != nil {
+		if corrRes, corrErr := topology.CorrelateCatalogServicesForProduct(ctx, db, agent.ProductID, correlateIDs); corrErr == nil && corrRes != nil {
 			res.CorrelatedExactCount = corrRes.ExactMatched
 			res.DecoderReloaded = corrRes.Reloaded
 		}
@@ -757,23 +759,24 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 	return res, nil
 }
 
-func ensureCSGAutoProcessGroupTx(tx *gorm.DB) (models.ArchProcessGroup, error) {
+func ensureCSGAutoProcessGroupTx(tx *gorm.DB, productID uint) (models.ArchProcessGroup, error) {
 	var grp models.ArchProcessGroup
-	if err := tx.Where("code = ?", defaultCSGAutoProcessGrpCode).First(&grp).Error; err == nil {
+	if err := tx.Where("product_id = ? AND code = ?", productID, defaultCSGAutoProcessGrpCode).First(&grp).Error; err == nil {
 		return grp, nil
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return grp, err
 	}
 	grp = models.ArchProcessGroup{
+		ProductID:   productID,
 		Code:        defaultCSGAutoProcessGrpCode,
 		Name:        "现网发现自动纳管进程组",
 		Description: "CSG 零侵扰物理发现自动建档的默认进程归属组",
 		SortOrder:   999,
 	}
-	if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "code"}}, DoNothing: true}).Create(&grp).Error; err != nil {
+	if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "product_id"}, {Name: "code"}}, DoNothing: true}).Create(&grp).Error; err != nil {
 		return grp, err
 	}
-	if err := tx.Where("code = ?", defaultCSGAutoProcessGrpCode).First(&grp).Error; err != nil {
+	if err := tx.Where("product_id = ? AND code = ?", productID, defaultCSGAutoProcessGrpCode).First(&grp).Error; err != nil {
 		return grp, err
 	}
 	return grp, nil
@@ -815,6 +818,7 @@ func createDiscoveredArchProcessTx(
 	}
 	originAgentID := agent.ID
 	ap := models.ArchProcess{
+		ProductID:           agent.ProductID,
 		GroupID:             groupID,
 		Code:                uniqueCode,
 		Name:                name,

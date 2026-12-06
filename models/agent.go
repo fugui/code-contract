@@ -32,7 +32,8 @@ const (
 // 注：1 台 Agent 代表 1 套独立运行环境（支持多套 SHARED 公共测试环境与多套 PRIVATE 个人环境）
 type Agent struct {
 	ID                  uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
-	Name                string     `gorm:"size:128;not null;uniqueIndex:uk_contract_agents_name" json:"name"`
+	ProductID           uint       `gorm:"not null;default:0;uniqueIndex:uk_contract_agents_name,priority:1;index:idx_contract_agents_product" json:"product_id"`
+	Name                string     `gorm:"size:128;not null;uniqueIndex:uk_contract_agents_name,priority:2" json:"name"`
 	Endpoint            string     `gorm:"size:128;not null;uniqueIndex:uk_contract_agents_endpoint" json:"endpoint"` // 唯一 IP:Port
 	Scope               string     `gorm:"size:16;not null;default:'SHARED';index:idx_contract_agents_scope_owner,priority:1;check:chk_contract_agents_scope,scope IN ('SHARED','PRIVATE')" json:"scope"`
 	OwnerID             *uint      `gorm:"index:idx_contract_agents_scope_owner,priority:2" json:"owner_id,omitempty"` // SHARED 为 nil；PRIVATE 必填创建人

@@ -29,10 +29,21 @@ type DestinationResolver interface {
 	ResolveDestination(serviceName, operation string) *uint64
 }
 
+// ProductDestinationResolver 按 product_id 隔离的目的端解析扩展接口。
+type ProductDestinationResolver interface {
+	ResolveDestinationForProduct(productID uint, serviceName, operation string) *uint64
+}
+
 // SSEPreviewBroadcaster 快轨 SSE 实时预览广播器
 type SSEPreviewBroadcaster interface {
 	BroadcastPreview(sessionID, processID uint64, direction string, sno uint64, serviceName, operation string, capturedAtNs int64)
 	BroadcastPersisted(sessionID, recordID uint64, sno uint64, exchangeType string, latencyUs int64, statusCode uint64, decodeStatus string)
+}
+
+// ProductSSEPreviewBroadcaster 按 product_id 隔离的 SSE 预览广播扩展接口。
+type ProductSSEPreviewBroadcaster interface {
+	BroadcastPreviewForProduct(productID uint, sessionID, processID uint64, direction string, sno uint64, serviceName, operation string, capturedAtNs int64)
+	BroadcastPersistedForProduct(productID uint, sessionID, recordID uint64, sno uint64, exchangeType string, latencyUs int64, statusCode uint64, decodeStatus string)
 }
 
 // LimitReachedCallback 达到上限自动停录回调
@@ -54,6 +65,7 @@ type envelopeFrame struct {
 }
 
 type pendingExchange struct {
+	productID       uint
 	sessionID       uint64
 	seqNo           int64
 	processID       uint64
@@ -94,12 +106,13 @@ type ExchangeAssembler struct {
 	onLimitReached LimitReachedCallback
 	dec            *decoder.Registry
 
-	cfg           AssemblerConfig
-	workers       []*assemblerWorker
-	totalCaptured int64
-	sessionLimits sync.Map // sessionID (uint64) -> int64 (maxFrames)
-	sessionCounts sync.Map // sessionID (uint64) -> *int64 (capturedCount)
-	sessionSeqs   sync.Map // sessionID (uint64) -> *atomic.Int64 (seq_no 单调自增)
+	cfg             AssemblerConfig
+	workers         []*assemblerWorker
+	totalCaptured   int64
+	sessionLimits   sync.Map // sessionID (uint64) -> int64 (maxFrames)
+	sessionCounts   sync.Map // sessionID (uint64) -> *int64 (capturedCount)
+	sessionSeqs     sync.Map // sessionID (uint64) -> *atomic.Int64 (seq_no 单调自增)
+	sessionProducts sync.Map // sessionID (uint64) -> uint (productID)
 
 	flushQueue chan *models.RpcRecord
 	flushReq   chan chan struct{}
@@ -186,6 +199,43 @@ func (a *ExchangeAssembler) Decoder() *decoder.Registry {
 		return nil
 	}
 	return a.dec
+}
+
+// RegisterSessionProduct 注册录制会话所属 product_id，确保帧级解码、落库与 SSE 推送按产品隔离。
+func (a *ExchangeAssembler) RegisterSessionProduct(sessionID uint64, productID uint) {
+	if a == nil || sessionID == 0 {
+		return
+	}
+	a.sessionProducts.Store(sessionID, productID)
+}
+
+func (a *ExchangeAssembler) resolveSessionProductID(sessionID uint64) uint {
+	if a == nil || sessionID == 0 {
+		return 0
+	}
+	if val, ok := a.sessionProducts.Load(sessionID); ok {
+		if pid, ok2 := val.(uint); ok2 {
+			return pid
+		}
+	}
+	if a.db != nil {
+		var pid uint
+		if err := a.db.Model(&models.RecordingSession{}).Select("product_id").Where("id = ?", sessionID).Scan(&pid).Error; err == nil {
+			a.sessionProducts.Store(sessionID, pid)
+			return pid
+		}
+	}
+	return 0
+}
+
+func (a *ExchangeAssembler) resolveDstModuleID(productID uint, serviceName, operation string) *uint64 {
+	if a == nil || a.dstResolver == nil || serviceName == "" {
+		return nil
+	}
+	if pr, ok := a.dstResolver.(ProductDestinationResolver); ok {
+		return pr.ResolveDestinationForProduct(productID, serviceName, operation)
+	}
+	return a.dstResolver.ResolveDestination(serviceName, operation)
 }
 
 func (a *ExchangeAssembler) nextSeqNo(sessionID uint64) int64 {
@@ -417,10 +467,17 @@ func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHe
 			opName = parsed.Rsp.Operation
 		}
 	}
+	pid := w.parent.resolveSessionProductID(env.SessionOrTaskID)
 	if w.parent.broadcaster != nil {
-		w.parent.broadcaster.BroadcastPreview(
-			env.SessionOrTaskID, env.ProcessID, dirStr, comm.SNO, svcName, opName, env.CapturedAtNs,
-		)
+		if pb, ok := w.parent.broadcaster.(ProductSSEPreviewBroadcaster); ok {
+			pb.BroadcastPreviewForProduct(
+				pid, env.SessionOrTaskID, env.ProcessID, dirStr, comm.SNO, svcName, opName, env.CapturedAtNs,
+			)
+		} else {
+			w.parent.broadcaster.BroadcastPreview(
+				env.SessionOrTaskID, env.ProcessID, dirStr, comm.SNO, svcName, opName, env.CapturedAtNs,
+			)
+		}
 	}
 
 	// 3. 帧计数与双阈值上限检测
@@ -499,7 +556,7 @@ func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHe
 		var schemaVersion *int
 		decodeStatus := ""
 		if w.parent.dec != nil && len(frame) > 0 {
-			decRes, err := w.parent.dec.DecodeCrosFrame(frame, isTruncated)
+			decRes, err := w.parent.dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
 			if err == nil {
 				if len(decRes.Decode.JSONBytes) > 0 {
 					var obj interface{}
@@ -520,6 +577,7 @@ func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHe
 		}
 
 		pendingItem := &pendingExchange{
+			productID:       pid,
 			sessionID:       env.SessionOrTaskID,
 			seqNo:           seqNo,
 			processID:       env.ProcessID,
@@ -637,8 +695,10 @@ func (w *assemblerWorker) buildSingleRecord(
 	}
 	connKey := calcConnKey(env.SrcIP(), env.SrcPort, env.DstIP(), env.DstPort, env.ConnSeq)
 
+	pid := w.parent.resolveSessionProductID(env.SessionOrTaskID)
 	rec := &models.RpcRecord{
 		CreatedAt:       time.Now(),
+		ProductID:       pid,
 		SessionID:       env.SessionOrTaskID,
 		SeqNo:           w.parent.nextSeqNo(env.SessionOrTaskID),
 		AgentID:         agentID,
@@ -706,7 +766,7 @@ func (w *assemblerWorker) buildSingleRecord(
 
 	if w.parent.dec != nil && len(frame) > 0 {
 		if exType == models.ExchangeOneway {
-			decRes, err := w.parent.dec.DecodeCrosFrame(frame, isTruncated)
+			decRes, err := w.parent.dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
 			if err == nil {
 				if len(decRes.Decode.JSONBytes) > 0 {
 					var obj interface{}
@@ -720,7 +780,7 @@ func (w *assemblerWorker) buildSingleRecord(
 				}
 			}
 		} else if exType == models.ExchangeRspOrphan {
-			decRes, err := w.parent.dec.DecodeCrosFrame(frame, isTruncated)
+			decRes, err := w.parent.dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
 			if err == nil {
 				if len(decRes.Decode.JSONBytes) > 0 {
 					var obj interface{}
@@ -755,6 +815,7 @@ func (w *assemblerWorker) buildSingleRecord(
 func (w *assemblerWorker) pendingToRecord(item *pendingExchange, exType string) *models.RpcRecord {
 	rec := &models.RpcRecord{
 		CreatedAt:        time.Now(),
+		ProductID:        item.productID,
 		SessionID:        item.sessionID,
 		SeqNo:            item.seqNo,
 		AgentID:          item.agentID,
@@ -805,9 +866,7 @@ func (w *assemblerWorker) pendingToRecord(item *pendingExchange, exType string) 
 	pBytes, _ := json.Marshal(payloadMap)
 	rec.PayloadJSON = datatypes.JSON(pBytes)
 
-	if w.parent.dstResolver != nil && rec.ServiceName != "" {
-		rec.DstModuleID = w.parent.dstResolver.ResolveDestination(rec.ServiceName, rec.Operation)
-	}
+	rec.DstModuleID = w.parent.resolveDstModuleID(item.productID, rec.ServiceName, rec.Operation)
 	return rec
 }
 
@@ -840,6 +899,7 @@ func (w *assemblerWorker) assembleMatchedRecord(
 	hasTruncated := item.isTruncated || isTruncated
 	rec := &models.RpcRecord{
 		CreatedAt:        time.Now(),
+		ProductID:        item.productID,
 		SessionID:        item.sessionID,
 		SeqNo:            item.seqNo,
 		AgentID:          item.agentID,
@@ -882,7 +942,7 @@ func (w *assemblerWorker) assembleMatchedRecord(
 
 	var rspJSON interface{}
 	if w.parent.dec != nil && len(rawRsp) > 0 {
-		decRes, err := w.parent.dec.DecodeCrosFrame(rawRsp, hasTruncated)
+		decRes, err := w.parent.dec.DecodeCrosFrameForProduct(item.productID, rawRsp, hasTruncated)
 		if err == nil {
 			if len(decRes.Decode.JSONBytes) > 0 {
 				var obj interface{}
@@ -929,9 +989,7 @@ func (w *assemblerWorker) assembleMatchedRecord(
 	hdrBytes, _ := json.Marshal(item.headersJSON)
 	rec.HeadersJSON = datatypes.JSON(hdrBytes)
 
-	if w.parent.dstResolver != nil && rec.ServiceName != "" {
-		rec.DstModuleID = w.parent.dstResolver.ResolveDestination(rec.ServiceName, rec.Operation)
-	}
+	rec.DstModuleID = w.parent.resolveDstModuleID(item.productID, rec.ServiceName, rec.Operation)
 
 	return rec
 }
@@ -1003,10 +1061,17 @@ func (a *ExchangeAssembler) batchWriterLoop() {
 				if rec.LatencyUs != nil {
 					lat = *rec.LatencyUs
 				}
-				a.broadcaster.BroadcastPersisted(
-					rec.SessionID, rec.ID, uint64(rec.SNO), rec.ExchangeType,
-					lat, uint64(rec.StatusCode), rec.DecodeStatus,
-				)
+				if pb, ok := a.broadcaster.(ProductSSEPreviewBroadcaster); ok {
+					pb.BroadcastPersistedForProduct(
+						rec.ProductID, rec.SessionID, rec.ID, uint64(rec.SNO), rec.ExchangeType,
+						lat, uint64(rec.StatusCode), rec.DecodeStatus,
+					)
+				} else {
+					a.broadcaster.BroadcastPersisted(
+						rec.SessionID, rec.ID, uint64(rec.SNO), rec.ExchangeType,
+						lat, uint64(rec.StatusCode), rec.DecodeStatus,
+					)
+				}
 			}
 		}
 	}

@@ -98,6 +98,30 @@ func (p *overlayProtoSourceProvider) ResolveProtoSource(ctx context.Context, cle
 	return nil, nil
 }
 
+func (r *MRGateRunner) broadcastMREvent(productID uint, eventType string, data any) {
+	if r == nil || r.broadcaster == nil {
+		return
+	}
+	if pb, ok := r.broadcaster.(hub.ProductEventBroadcaster); ok {
+		pb.BroadcastForProduct(productID, eventType, data)
+		return
+	}
+	r.broadcaster.Broadcast(eventType, data)
+}
+
+func resolveMRProductID(repo *models.GitRepo, bundle *models.GitProtoBundle, run *models.MRCheckRun) uint {
+	if run != nil && run.ProductID > 0 {
+		return run.ProductID
+	}
+	if repo != nil && repo.ProductID != nil && *repo.ProductID > 0 {
+		return *repo.ProductID
+	}
+	if bundle != nil && bundle.ProductID > 0 {
+		return bundle.ProductID
+	}
+	return 0
+}
+
 // CreateOrGetCheckRun 按 uk_contract_mr_dedup 幂等创建或复用 MRCheckRun 记录
 // 返回 (run, alreadyExisted, err)
 func (r *MRGateRunner) CreateOrGetCheckRun(ctx context.Context, in MRExecuteInput) (*models.MRCheckRun, bool, error) {
@@ -159,7 +183,9 @@ func (r *MRGateRunner) CreateOrGetCheckRun(ctx context.Context, in MRExecuteInpu
 		}
 	}
 
+	pid := resolveMRProductID(in.Repo, in.Bundle, nil)
 	run := &models.MRCheckRun{
+		ProductID:             pid,
 		GitRepoID:             in.Repo.ID,
 		BundleID:              bundleIDPtr,
 		MRIID:                 in.MRIID,
@@ -233,6 +259,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 		return nil, ErrGitRepoNotFound
 	}
 
+	pid := resolveMRProductID(&repo, nil, &run)
 	var bundle models.GitProtoBundle
 	if run.BundleID != nil && *run.BundleID > 0 {
 		if err := r.db.WithContext(ctx).First(&bundle, *run.BundleID).Error; err != nil {
@@ -244,6 +271,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 			bundle = firstBundle
 		} else {
 			bundle = models.GitProtoBundle{
+				ProductID:        pid,
 				GitRepoID:        repo.ID,
 				BundleName:       "default",
 				TargetSchemaName: repo.Name,
@@ -252,6 +280,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 			}
 		}
 	}
+	pid = resolveMRProductID(&repo, &bundle, &run)
 
 	startedAt := time.Now().UTC()
 	attempt := run.AttemptCount
@@ -276,9 +305,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 	run.OverrideReason = ""
 	run.OverriddenAt = nil
 
-	if r.broadcaster != nil {
-		r.broadcaster.Broadcast("mr_gate.updated", run)
-	}
+	r.broadcastMREvent(pid, "mr_gate.updated", run)
 
 	// 若未直接内联 PatchFiles（如重跑或仅含元数据的 Webhook），尝试通过 REST API 拉取远端分支或恢复已存变更清单
 	effectivePatches := patchFiles
@@ -322,7 +349,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 	compilePassed := true
 	compileErrorText := ""
 
-	dbSourceProvider := decoder.NewDBProtoSourceProvider(r.db)
+	dbSourceProvider := decoder.NewDBProtoSourceProviderForProduct(r.db, pid)
 	overlayProvider := &overlayProtoSourceProvider{
 		virtualTree: virtualTree,
 		category:    bundle.Category,
@@ -331,6 +358,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 
 	if len(virtualTree) > 0 {
 		compOut, compErr := decoder.CompileProtoBundle(ctx, nil, decoder.CompileProtoBundleInput{
+			ProductID:        pid,
 			Name:             bundle.TargetSchemaName,
 			Category:         bundle.Category,
 			VersionTag:       shortCommitTag(run.HeadCommitSHA),
@@ -379,6 +407,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 		}
 		report, scanErr := linter.RunAndPersistScan(ctx, linter.ScanRequest{
 			DB:                r.db,
+			ProductID:         pid,
 			TriggerSource:     models.CheckTriggerMRGate,
 			GitRepoID:         &repoIDCopy,
 			BundleID:          bundleIDPtr,
@@ -409,13 +438,13 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 			breakingViolations = decoder.DetectBreakingChanges(oldOwnFiles, newOwnFiles)
 		}
 		if len(breakingViolations) > 0 {
-			affectedDependents = decoder.FindAffectedDependents(r.db, breakingViolations)
+			affectedDependents = decoder.FindAffectedDependentsForProduct(r.db, pid, breakingViolations)
 			if len(affectedDependents) == 0 && bundle.Category == models.ProtoCategoryBaseLib {
-				affectedDependents = r.resolveBaseLibDependentsFromProtoFiles(ctx, changedFiles)
+				affectedDependents = r.resolveBaseLibDependentsFromProtoFiles(ctx, pid, changedFiles)
 			}
-			liveImpacts = r.QueryAuthoritativeLiveImpact(ctx, breakingViolations)
+			liveImpacts = r.QueryAuthoritativeLiveImpactForProduct(ctx, pid, breakingViolations)
 		} else if bundle.Category == models.ProtoCategoryBaseLib && len(changedFiles) > 0 {
-			affectedDependents = r.resolveBaseLibDependentsFromProtoFiles(ctx, changedFiles)
+			affectedDependents = r.resolveBaseLibDependentsFromProtoFiles(ctx, pid, changedFiles)
 		}
 	}
 
@@ -488,10 +517,8 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 	}
 
 	// Step 9: 广播 SSE 与触发精准通知/邮件
-	if r.broadcaster != nil {
-		r.broadcaster.Broadcast("mr_gate.updated", run)
-		r.broadcaster.Broadcast("mr_gate.completed", run)
-	}
+	r.broadcastMREvent(pid, "mr_gate.updated", run)
+	r.broadcastMREvent(pid, "mr_gate.completed", run)
 	r.dispatchMRNotifications(ctx, &repo, &bundle, &run, breakingViolations, affectedDependents, publishedSchema)
 
 	return &run, nil
@@ -574,9 +601,7 @@ func (r *MRGateRunner) ApplyAdminOverride(
 		log.Printf("[mr-gate] 重新加载 MRCheckRun #%d 失败: %v", run.ID, err)
 	}
 
-	if r.broadcaster != nil {
-		r.broadcaster.Broadcast("mr_gate.updated", run)
-	}
+	r.broadcastMREvent(run.ProductID, "mr_gate.updated", run)
 
 	// 通知受影响模块负责人与 MR 作者：门禁已被管理员豁免放行
 	if r.notifier != nil {
@@ -596,6 +621,7 @@ func (r *MRGateRunner) ApplyAdminOverride(
 			toEmails = append(toEmails, run.AuthorEmail)
 		}
 		if _, err := r.notifier.DispatchSync(ctx, notify.DispatchInput{
+			ProductID:        run.ProductID,
 			RecipientUserIDs: rcpts,
 			ToEmails:         toEmails,
 			Category:         models.NotifCategoryMRGatePassed,
@@ -679,10 +705,8 @@ func (r *MRGateRunner) failRunWithErrorDetails(
 	if err := r.db.WithContext(ctx).Preload("GitRepo").Preload("Bundle").First(run, run.ID).Error; err != nil {
 		log.Printf("[mr-gate] 重新加载 MRCheckRun #%d 失败: %v", run.ID, err)
 	}
-	if r.broadcaster != nil {
-		r.broadcaster.Broadcast("mr_gate.updated", *run)
-		r.broadcaster.Broadcast("mr_gate.completed", *run)
-	}
+	r.broadcastMREvent(run.ProductID, "mr_gate.updated", *run)
+	r.broadcastMREvent(run.ProductID, "mr_gate.completed", *run)
 	r.dispatchMRNotifications(ctx, repo, bundle, run, nil, nil, nil)
 	return run, nil
 }
@@ -693,7 +717,7 @@ func (r *MRGateRunner) loadBaselineDescriptorFiles(ctx context.Context, bundle *
 	}
 	var baseSchema models.ProtoSchema
 	err := r.db.WithContext(ctx).
-		Where("name = ? AND is_active = true", bundle.TargetSchemaName).
+		Where("product_id = ? AND name = ? AND is_active = true", bundle.ProductID, bundle.TargetSchemaName).
 		Order("version DESC, id DESC").
 		First(&baseSchema).Error
 	if err != nil && bundle.LastSchemaID != nil && *bundle.LastSchemaID > 0 {
@@ -735,11 +759,11 @@ func extractOwnDescriptorFiles(descriptorBytes []byte, ownNames []string) []*des
 	return out
 }
 
-func (r *MRGateRunner) resolveBaseLibDependentsFromProtoFiles(ctx context.Context, changedBaseFiles []string) []decoder.AffectedDependent {
+func (r *MRGateRunner) resolveBaseLibDependentsFromProtoFiles(ctx context.Context, productID uint, changedBaseFiles []string) []decoder.AffectedDependent {
 	if r == nil || r.db == nil || len(changedBaseFiles) == 0 {
 		return []decoder.AffectedDependent{}
 	}
-	// 构造虚拟 BreakingRuleViolation (ServiceName == "") 以复用 decoder.FindAffectedDependents 的反向 import 穿透图
+	// 构造虚拟 BreakingRuleViolation (ServiceName == "") 以复用 decoder.FindAffectedDependentsForProduct 的反向 import 穿透图
 	synthetic := make([]decoder.BreakingRuleViolation, 0, len(changedBaseFiles))
 	for _, fp := range changedBaseFiles {
 		synthetic = append(synthetic, decoder.BreakingRuleViolation{
@@ -747,7 +771,7 @@ func (r *MRGateRunner) resolveBaseLibDependentsFromProtoFiles(ctx context.Contex
 			ProtoFile: fp,
 		})
 	}
-	dependents := decoder.FindAffectedDependents(r.db.WithContext(ctx), synthetic)
+	dependents := decoder.FindAffectedDependentsForProduct(r.db.WithContext(ctx), productID, synthetic)
 	return dependents
 }
 
@@ -920,7 +944,9 @@ func (r *MRGateRunner) syncAndPublishMergedBundle(
 
 	// ADR-29 §2.3.2: MR 合入单仓不再直接激活，仅保存 GIT_MR_AUTO 预览草稿；
 	// 当开启 AUTO_ACTIVATE 时，入队 5 分钟去抖的 from_stage=RECONCILE 增量流水线由阶段 ③④ 统一收敛发布。
+	pid := resolveMRProductID(repo, bundle, run)
 	compileIn := decoder.CompileProtoBundleInput{
+		ProductID:        pid,
 		Name:             bundle.TargetSchemaName,
 		Category:         bundle.Category,
 		VersionTag:       versionTag,
@@ -934,7 +960,7 @@ func (r *MRGateRunner) syncAndPublishMergedBundle(
 		SourceBundleID:   &bundleIDCopy,
 		SourceCommitSHA:  run.HeadCommitSHA,
 		SourceMRIID:      &mrIIDCopy,
-		SourceProvider:   decoder.NewDBProtoSourceProvider(r.db),
+		SourceProvider:   decoder.NewDBProtoSourceProviderForProduct(r.db, pid),
 	}
 
 	schema, _, _, compErr := r.reg.CompileAndSaveSchema(ctx, compileIn)
@@ -1006,6 +1032,7 @@ func (r *MRGateRunner) dispatchMRNotifications(
 		body := fmt.Sprintf("Git 仓库 **%s** 的 Merge Request `!%d` (%s) 已合入 `%s`，自动编译入池契约 **%s v%d**（激活状态：`%v`）。",
 			repo.Name, run.MRIID, run.MRTitle, run.TargetBranch, publishedSchema.Name, publishedSchema.Version, publishedSchema.IsActive)
 		if _, err := r.notifier.DispatchSync(ctx, notify.DispatchInput{
+			ProductID:        run.ProductID,
 			RecipientUserIDs: rcptUserIDs,
 			ToEmails:         toEmails,
 			Category:         models.NotifCategorySchemaPublished,
@@ -1061,6 +1088,7 @@ func (r *MRGateRunner) dispatchMRNotifications(
 	}
 
 	if _, err := r.notifier.DispatchSync(ctx, notify.DispatchInput{
+		ProductID:        run.ProductID,
 		RecipientUserIDs: rcptUserIDs,
 		ToEmails:         toEmails,
 		Category:         category,
@@ -1346,6 +1374,11 @@ type MRLiveImpactItem struct {
 
 // QueryAuthoritativeLiveImpact 仅查询权威 SHARED + CONFIRMED 环境的 ACTIVE 放置与非 RETIRED 订阅边，严禁统计或披露 PRIVATE 环境
 func (r *MRGateRunner) QueryAuthoritativeLiveImpact(ctx context.Context, breaking []decoder.BreakingRuleViolation) []MRLiveImpactItem {
+	return r.QueryAuthoritativeLiveImpactForProduct(ctx, 0, breaking)
+}
+
+// QueryAuthoritativeLiveImpactForProduct 按产品隔离查询权威现网影响面。
+func (r *MRGateRunner) QueryAuthoritativeLiveImpactForProduct(ctx context.Context, productID uint, breaking []decoder.BreakingRuleViolation) []MRLiveImpactItem {
 	if r == nil || r.db == nil || len(breaking) == 0 {
 		return nil
 	}
@@ -1370,11 +1403,11 @@ func (r *MRGateRunner) QueryAuthoritativeLiveImpact(ctx context.Context, breakin
 	for _, pbSvc := range pbServices {
 		var contractIDs []uint64
 		_ = r.db.WithContext(ctx).Model(&models.ServiceContract{}).
-			Where("service_name = ?", pbSvc).
+			Where("product_id = ? AND service_name = ?", productID, pbSvc).
 			Pluck("id", &contractIDs).Error
 
 		var matchedSvcs []models.ModuleService
-		svcQ := r.db.WithContext(ctx).Model(&models.ModuleService{}).Select("id, service_name")
+		svcQ := r.db.WithContext(ctx).Model(&models.ModuleService{}).Select("id, service_name").Where("product_id = ?", productID)
 		if len(contractIDs) > 0 {
 			svcQ = svcQ.Where("proto_service_name = ? OR service_name = ? OR contract_id IN ?", pbSvc, pbSvc, contractIDs)
 		} else {

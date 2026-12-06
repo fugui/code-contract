@@ -157,6 +157,7 @@ func RunAndPersistScan(ctx context.Context, req ScanRequest) (*models.CheckRepor
 	}
 
 	out, err := EvaluateSources(ctx, rules, vocab, sources, EvaluateOptions{
+		ProductID:         req.ProductID,
 		TriggerSource:     req.TriggerSource,
 		TriggeredBy:       req.TriggeredBy,
 		IncludeDuplicates: req.IncludeDuplicates,
@@ -169,6 +170,7 @@ func RunAndPersistScan(ctx context.Context, req ScanRequest) (*models.CheckRepor
 	}
 
 	report := out.Report
+	report.ProductID = req.ProductID
 	report.GitRepoID = req.GitRepoID
 	report.BundleID = req.BundleID
 	report.ProtoFileID = req.ProtoFileID
@@ -249,7 +251,13 @@ func loadSourcesFromDB(req ScanRequest) ([]SourceInput, error) {
 		q := req.DB.Table("contract_proto_files AS f").
 			Select("f.id AS id, f.file_path AS file_path, f.category AS category, v.schema_id AS schema_id, v.content_text AS content_text").
 			Joins("JOIN contract_proto_file_versions AS v ON v.id = f.latest_version_id").
+			Joins("LEFT JOIN contract_git_repos AS r ON r.id = f.git_repo_id").
 			Where("f.is_deleted = false")
+		if req.ProductID == 0 {
+			q = q.Where("(r.product_id IS NULL OR r.product_id = 0)")
+		} else {
+			q = q.Where("r.product_id = ?", req.ProductID)
+		}
 		if req.GitRepoID != nil && *req.GitRepoID > 0 {
 			q = q.Where("f.git_repo_id = ?", *req.GitRepoID)
 		}
@@ -290,12 +298,12 @@ func loadSourcesFromDB(req ScanRequest) ([]SourceInput, error) {
 	}
 
 	if len(targetIDs) > 0 {
-		if err := req.DB.Where("id IN ?", targetIDs).Order("id ASC").Find(&targetSchemas).Error; err != nil {
+		if err := req.DB.Where("product_id = ? AND id IN ?", req.ProductID, targetIDs).Order("id ASC").Find(&targetSchemas).Error; err != nil {
 			return nil, fmt.Errorf("查询目标 ProtoSchema 失败: %w", err)
 		}
 	} else {
 		var allSchemas []models.ProtoSchema
-		if err := req.DB.Order("name ASC, is_active DESC, version DESC, id DESC").Find(&allSchemas).Error; err != nil {
+		if err := req.DB.Where("product_id = ?", req.ProductID).Order("name ASC, is_active DESC, version DESC, id DESC").Find(&allSchemas).Error; err != nil {
 			return nil, fmt.Errorf("查询最新 ProtoSchema 清单失败: %w", err)
 		}
 		seenName := make(map[string]struct{})

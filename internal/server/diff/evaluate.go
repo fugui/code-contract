@@ -61,6 +61,10 @@ func isOnewayRequestFrame(rawReq []byte) bool {
 }
 
 func decodeActualPayloadJSON(dec *decoder.Registry, serviceName, operation string, rawRsp []byte) datatypes.JSON {
+	return decodeActualPayloadJSONForProduct(dec, 0, serviceName, operation, rawRsp)
+}
+
+func decodeActualPayloadJSONForProduct(dec *decoder.Registry, productID uint, serviceName, operation string, rawRsp []byte) datatypes.JSON {
 	if dec == nil || len(rawRsp) == 0 {
 		return nil
 	}
@@ -73,19 +77,19 @@ func decodeActualPayloadJSON(dec *decoder.Registry, serviceName, operation strin
 			}
 		}
 		if len(merged) > 0 && serviceName != "" && operation != "" {
-			res := dec.DecodePayloadToJSON(serviceName, operation, crosrpc.MsgTypeRsp, merged)
+			res := dec.DecodePayloadToJSONForProduct(productID, serviceName, operation, crosrpc.MsgTypeRsp, merged)
 			if len(res.JSONBytes) > 0 {
 				return datatypes.JSON(res.JSONBytes)
 			}
 		}
 	}
-	decRes, dErr := dec.DecodeCrosFrame(rawRsp, false)
+	decRes, dErr := dec.DecodeCrosFrameForProduct(productID, rawRsp, false)
 	if dErr == nil && decRes != nil && len(decRes.Decode.JSONBytes) > 0 {
 		return datatypes.JSON(decRes.Decode.JSONBytes)
 	}
 	if serviceName != "" && operation != "" {
 		if parsed, pErr := crosrpc.ParsePacket(rawRsp); pErr == nil && len(rawRsp) > parsed.PayloadOffset {
-			res := dec.DecodePayloadToJSON(serviceName, operation, crosrpc.MsgTypeRsp, rawRsp[parsed.PayloadOffset:])
+			res := dec.DecodePayloadToJSONForProduct(productID, serviceName, operation, crosrpc.MsgTypeRsp, rawRsp[parsed.PayloadOffset:])
 			if len(res.JSONBytes) > 0 {
 				return datatypes.JSON(res.JSONBytes)
 			}
@@ -97,6 +101,16 @@ func decodeActualPayloadJSON(dec *decoder.Registry, serviceName, operation strin
 // diffHeadersAndPayloads 支持单帧与多段 RSP_SEG 拼接缓冲的双层回归比对
 func diffHeadersAndPayloads(
 	dec *decoder.Registry,
+	serviceName, operation string,
+	expectedRsp, actualRsp []byte,
+	ignorePaths []string,
+) (diffResult *DiffResult, fieldDiffs []FieldDiff, failedLayer int, errMsg string) {
+	return diffHeadersAndPayloadsForProduct(dec, 0, serviceName, operation, expectedRsp, actualRsp, ignorePaths)
+}
+
+func diffHeadersAndPayloadsForProduct(
+	dec *decoder.Registry,
+	productID uint,
 	serviceName, operation string,
 	expectedRsp, actualRsp []byte,
 	ignorePaths []string,
@@ -138,7 +152,7 @@ func diffHeadersAndPayloads(
 		if !payloadIdentical {
 			var op *decoder.CompiledOperation
 			if dec != nil {
-				op = dec.LookupOperation(serviceName, operation)
+				op = dec.LookupOperationForProduct(productID, serviceName, operation)
 			}
 			fd, fErr := DiffLayer2ProtoSemantic(expMergedPayload, actMergedPayload, op, ignorePaths)
 			if len(fd) > 0 || fErr != nil {
@@ -164,7 +178,7 @@ func diffHeadersAndPayloads(
 	if !payloadIdentical {
 		var op *decoder.CompiledOperation
 		if dec != nil {
-			op = dec.LookupOperation(serviceName, operation)
+			op = dec.LookupOperationForProduct(productID, serviceName, operation)
 		}
 		parsedExp, errExp := crosrpc.ParsePacket(expectedRsp)
 		parsedAct, errAct := crosrpc.ParsePacket(actualRsp)
@@ -195,6 +209,19 @@ func evaluateReplayItem(
 	resultFallbackStatus string,
 	ignorePaths []string,
 ) evaluatedReplayItem {
+	return evaluateReplayItemForProduct(dec, 0, serviceName, operation, exchangeType, rawReq, expectedRsp, detail, hasDetail, resultFallbackStatus, ignorePaths)
+}
+
+func evaluateReplayItemForProduct(
+	dec *decoder.Registry,
+	productID uint,
+	serviceName, operation, exchangeType string,
+	rawReq, expectedRsp []byte,
+	detail *agentproto.ReplayItemDetail,
+	hasDetail bool,
+	resultFallbackStatus string,
+	ignorePaths []string,
+) evaluatedReplayItem {
 	out := evaluatedReplayItem{
 		ResultStatus: models.ReplayResultPass,
 		LatencyUs:    1,
@@ -210,7 +237,7 @@ func evaluateReplayItem(
 	if hasDetail && detail != nil && len(detail.ActualRspHex) > 0 {
 		if hBytes, hErr := hex.DecodeString(detail.ActualRspHex); hErr == nil && len(hBytes) > 0 {
 			out.RawActualPacket = hBytes
-			out.ActualPayload = decodeActualPayloadJSON(dec, serviceName, operation, hBytes)
+			out.ActualPayload = decodeActualPayloadJSONForProduct(dec, productID, serviceName, operation, hBytes)
 		} else if hErr != nil {
 			out.ErrorMessage = fmt.Sprintf("actual_rsp_hex 十六进制解码失败: %v", hErr)
 		}
@@ -257,7 +284,7 @@ func evaluateReplayItem(
 		return out
 	}
 
-	diffRes, diffs, layer, errMsg := diffHeadersAndPayloads(dec, serviceName, operation, expectedRsp, out.RawActualPacket, ignorePaths)
+	diffRes, diffs, layer, errMsg := diffHeadersAndPayloadsForProduct(dec, productID, serviceName, operation, expectedRsp, out.RawActualPacket, ignorePaths)
 	if diffRes != nil {
 		out.ActualStatus = diffRes.ActualStatus
 	}

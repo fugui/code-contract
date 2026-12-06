@@ -34,6 +34,7 @@ var rearmBackoffIntervals = []time.Duration{
 
 // AgentRegisterReq 注册 Agent 请求
 type AgentRegisterReq struct {
+	ProductID   uint   `json:"product_id"`
 	Name        string `json:"name"`
 	Scope       string `json:"scope"`
 	Endpoint    string `json:"endpoint"`
@@ -141,9 +142,9 @@ func (m *Manager) RegisterAgent(ctx context.Context, req AgentRegisterReq, curre
 		return nil, err
 	}
 
-	// 查重：名称与端点全局唯一
+	// 查重：同产品下名称唯一，端点全局唯一
 	var nameCount int64
-	if err := m.db.Model(&models.Agent{}).Where("name = ?", name).Count(&nameCount).Error; err != nil {
+	if err := m.db.Model(&models.Agent{}).Where("product_id = ? AND name = ?", req.ProductID, name).Count(&nameCount).Error; err != nil {
 		return nil, err
 	}
 	if nameCount > 0 {
@@ -197,6 +198,7 @@ func (m *Manager) RegisterAgent(ctx context.Context, req AgentRegisterReq, curre
 
 	now := time.Now()
 	agent := &models.Agent{
+		ProductID:       req.ProductID,
 		Name:            name,
 		Endpoint:        validEp,
 		Scope:           scope,
@@ -261,7 +263,7 @@ func (m *Manager) UpdateAgent(ctx context.Context, agentID uint64, req AgentUpda
 		}
 		if name != agent.Name {
 			var count int64
-			if err := m.db.Model(&models.Agent{}).Where("name = ? AND id != ?", name, agentID).Count(&count).Error; err != nil {
+			if err := m.db.Model(&models.Agent{}).Where("product_id = ? AND name = ? AND id != ?", agent.ProductID, name, agentID).Count(&count).Error; err != nil {
 				return nil, err
 			}
 			if count > 0 {

@@ -128,6 +128,13 @@ func reloadDecoderRegistryQuietly() {
 	_ = GlobalDecoderRegistry.Reload()
 }
 
+func reloadDecoderRegistryForProductQuietly(productID uint) {
+	if GlobalDecoderRegistry == nil {
+		return
+	}
+	_ = GlobalDecoderRegistry.ReloadProduct(productID)
+}
+
 // ProcessBindingReq 模块进程装载/绑定请求体
 type ProcessBindingReq struct {
 	ArchProcessID *FlexUint64 `json:"arch_process_id"`
@@ -199,7 +206,8 @@ func ListSubsystems(c *gin.Context) {
 	search := strings.TrimSpace(c.Query("search"))
 	ownerIDStr := c.Query("owner_id")
 
-	query := models.DB.Model(&models.Subsystem{}).Preload("Owner")
+	productID := GetProductID(c)
+	query := applyProductScope(models.DB.Model(&models.Subsystem{}), productID).Preload("Owner")
 	if search != "" {
 		s := "%" + search + "%"
 		query = query.Where("code ILIKE ? OR name ILIKE ?", s, s)
@@ -247,7 +255,9 @@ func CreateSubsystem(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	item, err := topology.CreateSubsystem(models.DB, topology.SubsystemInput{
+		ProductID:   productID,
 		Code:        req.Code,
 		Name:        req.Name,
 		OwnerID:     req.OwnerID,
@@ -271,7 +281,7 @@ func CreateSubsystem(c *gin.Context) {
 		return
 	}
 
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建子系统 [%s]", item.Name), "subsystem", item.ID, item.Name, nil, item)
 	c.JSON(http.StatusCreated, item)
 }
@@ -291,7 +301,19 @@ func UpdateSubsystem(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	var subCheck models.Subsystem
+	if findErr := applyProductScope(models.DB, productID).Select("id").First(&subCheck, id).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrSubsystemNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
+		return
+	}
+
 	before, after, err := topology.UpdateSubsystem(models.DB, id, topology.SubsystemInput{
+		ProductID:   productID,
 		Code:        req.Code,
 		Name:        req.Name,
 		OwnerID:     req.OwnerID,
@@ -319,7 +341,7 @@ func UpdateSubsystem(c *gin.Context) {
 		return
 	}
 
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新子系统 [%s]", after.Name), "subsystem", after.ID, after.Name, before, after)
 	c.JSON(http.StatusOK, after)
 }
@@ -329,6 +351,17 @@ func DeleteSubsystem(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的子系统 ID"})
+		return
+	}
+
+	productID := GetProductID(c)
+	var subCheck models.Subsystem
+	if findErr := applyProductScope(models.DB, productID).Select("id").First(&subCheck, id).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrSubsystemNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 
@@ -346,7 +379,7 @@ func DeleteSubsystem(c *gin.Context) {
 		return
 	}
 
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除子系统 [%s]", deleted.Name), "subsystem", deleted.ID, deleted.Name, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "子系统已删除"})
 }
@@ -358,6 +391,16 @@ func GetFunctionalGroupTree(c *gin.Context) {
 	subsystemID, err := strconv.ParseUint(c.Query("subsystem_id"), 10, 64)
 	if err != nil || subsystemID == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "subsystem_id 参数必填且必须合法"})
+		return
+	}
+
+	var subCheck models.Subsystem
+	if findErr := applyProductScope(models.DB, GetProductID(c)).Select("id").First(&subCheck, subsystemID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrSubsystemNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 
@@ -386,6 +429,17 @@ func CreateFunctionalGroup(c *gin.Context) {
 	var req FunctionalGroupReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法"})
+		return
+	}
+
+	productID := GetProductID(c)
+	var subCheck models.Subsystem
+	if findErr := applyProductScope(models.DB, productID).Select("id").First(&subCheck, req.SubsystemID.Uint64()).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrSubsystemNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 
@@ -440,6 +494,16 @@ func UpdateFunctionalGroup(c *gin.Context) {
 		return
 	}
 
+	var grpCheck models.FunctionalGroup
+	if findErr := models.DB.Where("id = ? AND EXISTS (SELECT 1 FROM contract_subsystems s WHERE s.id = contract_functional_groups.subsystem_id AND s.product_id = ?)", id, GetProductID(c)).First(&grpCheck).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrGroupNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
+		return
+	}
+
 	before, after, err := topology.UpdateFunctionalGroup(models.DB, id, req.Code, req.Name, req.SortOrder, req.Description, uc.UserID)
 	if err != nil {
 		if errors.Is(err, topology.ErrGroupNotFound) {
@@ -477,6 +541,16 @@ func MoveFunctionalGroup(c *gin.Context) {
 		return
 	}
 
+	var grpCheck models.FunctionalGroup
+	if findErr := models.DB.Where("id = ? AND EXISTS (SELECT 1 FROM contract_subsystems s WHERE s.id = contract_functional_groups.subsystem_id AND s.product_id = ?)", id, GetProductID(c)).First(&grpCheck).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrGroupNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
+		return
+	}
+
 	before, after, updatedCount, err := topology.MoveFunctionalGroupWithResult(models.DB, id, req.NewParentID.Uint64Ptr(), req.SortOrder, uc.UserID)
 	if err != nil {
 		if errors.Is(err, topology.ErrGroupNotFound) || errors.Is(err, topology.ErrParentGroupNotFound) {
@@ -504,6 +578,16 @@ func DeleteFunctionalGroup(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的功能组 ID"})
+		return
+	}
+
+	var grpCheck models.FunctionalGroup
+	if findErr := models.DB.Where("id = ? AND EXISTS (SELECT 1 FROM contract_subsystems s WHERE s.id = contract_functional_groups.subsystem_id AND s.product_id = ?)", id, GetProductID(c)).First(&grpCheck).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrGroupNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 
@@ -540,7 +624,8 @@ func ListModules(c *gin.Context) {
 	unassignedOnly := c.Query("unassigned_only") == "true"
 	search := strings.TrimSpace(c.Query("search"))
 
-	query := models.DB.Model(&models.Module{}).
+	productID := GetProductID(c)
+	query := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).
 		Preload("Group").
 		Preload("Subsystem").
 		Preload("ArchProcess.Group").
@@ -613,7 +698,7 @@ func GetModule(c *gin.Context) {
 	}
 
 	var mod models.Module
-	if err := models.DB.Preload("Group").Preload("Subsystem").Preload("ArchProcess.Group").Preload("Owner").First(&mod, id).Error; err != nil {
+	if err := applyModuleProductScope(models.DB.Preload("Group").Preload("Subsystem").Preload("ArchProcess.Group").Preload("Owner"), GetProductID(c)).First(&mod, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "功能模块不存在"})
 		return
 	}
@@ -640,9 +725,25 @@ func CreateModule(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	var grpCnt int64
+	if err := models.DB.Model(&models.FunctionalGroup{}).
+		Where("id = ? AND EXISTS (SELECT 1 FROM contract_subsystems s WHERE s.id = contract_functional_groups.subsystem_id AND s.product_id = ?)", req.GroupID.Uint64(), productID).
+		Count(&grpCnt).Error; err != nil || grpCnt == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrGroupNotFound.Error()})
+		return
+	}
+
 	archProcID := req.ArchProcessID.Uint64Ptr()
 	if archProcID == nil {
 		archProcID = req.ProcessID.Uint64Ptr()
+	}
+	if archProcID != nil && *archProcID > 0 {
+		var apCnt int64
+		if err := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("id = ?", *archProcID).Count(&apCnt).Error; err != nil || apCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrProcessNotFound.Error()})
+			return
+		}
 	}
 
 	item, err := topology.CreateModule(models.DB, topology.ModuleInput{
@@ -678,7 +779,7 @@ func CreateModule(c *gin.Context) {
 		return
 	}
 
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建功能模块 [%s]", item.Name), "module", item.ID, item.Name, nil, item)
 	c.JSON(http.StatusCreated, item)
 }
@@ -698,11 +799,38 @@ func UpdateModule(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	var modCheck models.Module
+	if findErr := applyModuleProductScope(models.DB, productID).Select("id").First(&modCheck, id).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
+		return
+	}
+	if gid := req.GroupID.Uint64(); gid > 0 {
+		var grpCnt int64
+		if gErr := models.DB.Model(&models.FunctionalGroup{}).
+			Where("id = ? AND EXISTS (SELECT 1 FROM contract_subsystems s WHERE s.id = contract_functional_groups.subsystem_id AND s.product_id = ?)", gid, productID).
+			Count(&grpCnt).Error; gErr != nil || grpCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrGroupNotFound.Error()})
+			return
+		}
+	}
+
 	archProcID := req.ArchProcessID.Uint64Ptr()
 	hasArch := req.ArchProcessID != nil
 	if archProcID == nil && req.ProcessID != nil {
 		archProcID = req.ProcessID.Uint64Ptr()
 		hasArch = true
+	}
+	if archProcID != nil && *archProcID > 0 {
+		var apCnt int64
+		if aErr := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("id = ?", *archProcID).Count(&apCnt).Error; aErr != nil || apCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrProcessNotFound.Error()})
+			return
+		}
 	}
 
 	before, after, err := topology.UpdateModule(models.DB, id, topology.ModuleInput{
@@ -739,7 +867,7 @@ func UpdateModule(c *gin.Context) {
 		return
 	}
 
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新功能模块 [%s]", after.Name), "module", after.ID, after.Name, before, after)
 	c.JSON(http.StatusOK, after)
 }
@@ -749,6 +877,17 @@ func DeleteModule(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的模块 ID"})
+		return
+	}
+
+	productID := GetProductID(c)
+	var modCheck models.Module
+	if findErr := applyModuleProductScope(models.DB, productID).Select("id").First(&modCheck, id).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 
@@ -777,7 +916,7 @@ func DeleteModule(c *gin.Context) {
 	}
 
 	deleted := &res.Module
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "delete_module_migrate_services", commonModels.AuditLevelP1, fmt.Sprintf("删除功能模块 [%s]（删除手工服务 %d，回退未认领 %d，合并未认领 %d）", deleted.Name, res.DeletedServices, res.RevertedServices, res.MergedServices), "module", deleted.ID, deleted.Name, deleted, res)
 	c.JSON(http.StatusOK, gin.H{"message": "功能模块已删除", "result": res})
 }
@@ -798,8 +937,9 @@ func BindModuleProcess(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var mod models.Module
-	if err := models.DB.First(&mod, id).Error; err != nil {
+	if err := applyModuleProductScope(models.DB, productID).First(&mod, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "功能模块不存在"})
 		return
 	}
@@ -820,7 +960,7 @@ func BindModuleProcess(c *gin.Context) {
 
 	if targetArchProcID != nil {
 		var ap models.ArchProcess
-		if err := models.DB.First(&ap, *targetArchProcID).Error; err != nil {
+		if err := applyProductScope(models.DB, productID).First(&ap, *targetArchProcID).Error; err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "目标标准架构进程不存在"})
 			return
 		}
@@ -859,6 +999,12 @@ func ListModuleServices(c *gin.Context) {
 		return
 	}
 
+	var modCheck models.Module
+	if findErr := applyModuleProductScope(models.DB, GetProductID(c)).Select("id").First(&modCheck, id).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+		return
+	}
+
 	services, err := topology.ListModuleServices(models.DB, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询供给服务契约失败"})
@@ -883,13 +1029,25 @@ func CreateModuleService(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	var modCheck models.Module
+	if findErr := applyModuleProductScope(models.DB, productID).Select("id").First(&modCheck, moduleID).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+		return
+	}
+
 	var contractID *uint64
 	if req.ContractID != nil && req.ContractID.Uint64() > 0 {
 		cid := req.ContractID.Uint64()
+		var scCheck models.ServiceContract
+		if scErr := applyProductScope(models.DB, productID).Select("id").First(&scCheck, cid).Error; scErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrServiceContractNotFound.Error()})
+			return
+		}
 		contractID = &cid
 	} else if strings.TrimSpace(req.ImplKey) != "" && strings.TrimSpace(req.ServiceName) != "" {
 		var matchedContract models.ServiceContract
-		if findErr := models.DB.Where("service_name = ?", strings.TrimSpace(req.ServiceName)).First(&matchedContract).Error; findErr == nil {
+		if findErr := applyProductScope(models.DB, productID).Where("service_name = ?", strings.TrimSpace(req.ServiceName)).First(&matchedContract).Error; findErr == nil {
 			cid := matchedContract.ID
 			contractID = &cid
 		}
@@ -939,8 +1097,8 @@ func CreateModuleService(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建供给服务契约 [%s]", item.ServiceName), "module_service", item.ID, item.ServiceName, nil, item)
 	c.JSON(http.StatusCreated, item)
 }
@@ -956,6 +1114,17 @@ func UpdateModuleService(c *gin.Context) {
 	var req UpdateModuleServiceReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法"})
+		return
+	}
+
+	productID := GetProductID(c)
+	var svcCheck models.ModuleService
+	if findErr := applyProductScope(models.DB, productID).Select("id").First(&svcCheck, serviceID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 
@@ -999,8 +1168,8 @@ func UpdateModuleService(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新供给服务契约 [%s]", after.ServiceName), "module_service", after.ID, after.ServiceName, before, after)
 	c.JSON(http.StatusOK, after)
 }
@@ -1010,6 +1179,17 @@ func DeleteModuleService(c *gin.Context) {
 	serviceID, err := strconv.ParseUint(c.Param("serviceId"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的服务契约 ID"})
+		return
+	}
+
+	productID := GetProductID(c)
+	var svcCheck models.ModuleService
+	if findErr := applyProductScope(models.DB, productID).Select("id").First(&svcCheck, serviceID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 
@@ -1027,8 +1207,8 @@ func DeleteModuleService(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除供给服务契约 [%s]", deleted.ServiceName), "module_service", deleted.ID, deleted.ServiceName, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "供给服务契约已删除"})
 }
@@ -1038,6 +1218,12 @@ func ListModuleDependencies(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的模块 ID"})
+		return
+	}
+
+	var modCheck models.Module
+	if findErr := applyModuleProductScope(models.DB, GetProductID(c)).Select("id").First(&modCheck, id).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
 		return
 	}
 
@@ -1065,9 +1251,28 @@ func CreateModuleDependency(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	var modCheck models.Module
+	if findErr := applyModuleProductScope(models.DB, productID).Select("id").First(&modCheck, moduleID).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+		return
+	}
+	if sid := req.ServiceID.Uint64Ptr(); sid != nil && *sid > 0 {
+		var msCnt int64
+		if err := applyProductScope(models.DB.Model(&models.ModuleService{}), productID).Where("id = ?", *sid).Count(&msCnt).Error; err != nil || msCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+			return
+		}
+	}
+
 	var contractID *uint64
 	if req.ContractID != nil && req.ContractID.Uint64() > 0 {
 		cid := req.ContractID.Uint64()
+		var scCnt int64
+		if err := applyProductScope(models.DB.Model(&models.ServiceContract{}), productID).Where("id = ?", cid).Count(&scCnt).Error; err != nil || scCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrServiceContractNotFound.Error()})
+			return
+		}
 		contractID = &cid
 	}
 
@@ -1115,6 +1320,16 @@ func DeleteModuleDependency(c *gin.Context) {
 		return
 	}
 
+	var depCheck models.ModuleDependency
+	if findErr := applyProductScope(models.DB, GetProductID(c)).Select("id").First(&depCheck, depID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleDependencyNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
+		return
+	}
+
 	deleted, err := topology.DeleteModuleDependency(models.DB, depID)
 	if err != nil {
 		if errors.Is(err, topology.ErrModuleDependencyNotFound) {
@@ -1132,7 +1347,7 @@ func DeleteModuleDependency(c *gin.Context) {
 // ListAvailableServices GET /api/arch/services/available
 func ListAvailableServices(c *gin.Context) {
 	excludeModID, _ := strconv.ParseUint(c.Query("exclude_module_id"), 10, 64)
-	items, err := topology.ListAvailableServices(models.DB, excludeModID)
+	items, err := topology.ListAvailableServices(models.DB, excludeModID, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询可用服务列表失败"})
 		return
@@ -1151,6 +1366,7 @@ func ListServiceContracts(c *gin.Context) {
 	}
 
 	filter := topology.ServiceContractFilter{
+		ProductID:       GetProductID(c),
 		DefinerModuleID: definerModID,
 		ServiceName:     strings.TrimSpace(c.Query("service_name")),
 		Search:          strings.TrimSpace(c.Query("search")),
@@ -1180,7 +1396,7 @@ func GetServiceContract(c *gin.Context) {
 		return
 	}
 
-	detail, err := topology.GetServiceContract(models.DB, id)
+	detail, err := topology.GetServiceContract(models.DB, id, GetProductID(c))
 	if err != nil {
 		if errors.Is(err, topology.ErrServiceContractNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -1202,7 +1418,15 @@ func CreateServiceContract(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	var defModCheck models.Module
+	if findErr := applyModuleProductScope(models.DB, productID).Select("id").First(&defModCheck, req.DefinerModuleID.Uint64()).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+		return
+	}
+
 	contract, err := topology.CreateServiceContract(models.DB, topology.ServiceContractInput{
+		ProductID:       productID,
 		ServiceName:     req.ServiceName,
 		DefinerModuleID: req.DefinerModuleID.Uint64(),
 		ProvideMode:     req.ProvideMode,
@@ -1227,8 +1451,8 @@ func CreateServiceContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建多实现服务契约 [%s]", contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, contract)
 	c.JSON(http.StatusCreated, contract)
 }
@@ -1248,11 +1472,12 @@ func UpdateServiceContract(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	before, after, err := topology.UpdateServiceContract(models.DB, id, topology.UpdateServiceContractInput{
 		ImplKeyLabel: req.ImplKeyLabel,
 		Description:  req.Description,
 		OperatorID:   uc.UserID,
-	})
+	}, productID)
 	if err != nil {
 		if errors.Is(err, topology.ErrServiceContractNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -1262,8 +1487,8 @@ func UpdateServiceContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新多实现服务契约 [%s]", after.ServiceName), "service_contract", after.ID, after.ServiceName, before, after)
 	c.JSON(http.StatusOK, after)
 }
@@ -1276,7 +1501,8 @@ func DeleteServiceContract(c *gin.Context) {
 		return
 	}
 
-	deleted, err := topology.DeleteServiceContract(models.DB, id)
+	productID := GetProductID(c)
+	deleted, err := topology.DeleteServiceContract(models.DB, id, productID)
 	if err != nil {
 		if errors.Is(err, topology.ErrServiceContractNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -1290,8 +1516,8 @@ func DeleteServiceContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除多实现服务契约 [%s]", deleted.ServiceName), "service_contract", deleted.ID, deleted.ServiceName, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "服务契约已删除"})
 }
@@ -1316,6 +1542,18 @@ func ConvertExclusiveToMultiImplContract(c *gin.Context) {
 		initialImplKey = req.ImplKeyAlias
 	}
 	convertDeps := req.ConvertDependentsToDispatch || req.SwitchDependentsAlias
+
+	productID := GetProductID(c)
+	var msCheck models.ModuleService
+	if findErr := applyProductScope(models.DB, productID).Select("id").First(&msCheck, req.ServiceID.Uint64()).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+		return
+	}
+	var defCheck models.Module
+	if findErr := applyModuleProductScope(models.DB, productID).Select("id").First(&defCheck, definerID).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+		return
+	}
 
 	contract, svc, err := topology.ConvertExclusiveToMultiImplContract(models.DB, topology.ConvertExclusiveContractInput{
 		ServiceID:                   req.ServiceID.Uint64(),
@@ -1347,8 +1585,8 @@ func ConvertExclusiveToMultiImplContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "create", commonModels.AuditLevelP1, fmt.Sprintf("独占服务升级为多实现契约 [%s]", contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, contract)
 	c.JSON(http.StatusOK, gin.H{
 		"contract": contract,
@@ -1368,6 +1606,18 @@ func AttachExclusiveToMultiImplContract(c *gin.Context) {
 	var req AttachExclusiveContractReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法: " + err.Error()})
+		return
+	}
+
+	productID := GetProductID(c)
+	var scCheck models.ServiceContract
+	if findErr := applyProductScope(models.DB, productID).Select("id").First(&scCheck, contractID).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrServiceContractNotFound.Error()})
+		return
+	}
+	var msCheck models.ModuleService
+	if findErr := applyProductScope(models.DB, productID).Select("id").First(&msCheck, req.ServiceID.Uint64()).Error; findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
 		return
 	}
 
@@ -1399,8 +1649,8 @@ func AttachExclusiveToMultiImplContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "update", commonModels.AuditLevelP1, fmt.Sprintf("独占服务 [%s] 归入多实现契约 [%s]", svc.ServiceName, contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, svc)
 	c.JSON(http.StatusOK, gin.H{
 		"contract":               contract,
@@ -1417,6 +1667,7 @@ func GetTopologyGraph(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var envAgentID uint64
 	if envAgentIDStr := c.Query("env_agent_id"); envAgentIDStr != "" {
 		parsed, err := strconv.ParseUint(envAgentIDStr, 10, 64)
@@ -1427,8 +1678,8 @@ func GetTopologyGraph(c *gin.Context) {
 		// ScopeReadGuard: 普通用户仅能叠加 SHARED Agent 或本人 PRIVATE Agent
 		uc := commonAuth.GetUserContext(c)
 		isAdmin := isCurrentUserAdmin(uc)
-		var agent models.Agent
-		if err := models.DB.First(&agent, parsed).Error; err != nil {
+		agent, findErr := findAgentInProduct(models.DB, productID, parsed)
+		if findErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "指定的叠加环境 Agent 不存在"})
 			return
 		}
@@ -1439,7 +1690,7 @@ func GetTopologyGraph(c *gin.Context) {
 		envAgentID = parsed
 	}
 
-	res, err := topology.BuildTopologyGraph(models.DB, view, envAgentID)
+	res, err := topology.BuildTopologyGraphForProduct(models.DB, productID, view, envAgentID)
 	if err != nil {
 		if errors.Is(err, topology.ErrInvalidTopologyView) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -1480,7 +1731,7 @@ func GetStaticTopology(c *gin.Context) {
 		}
 	}
 
-	res, err := topology.BuildStaticTopology(models.DB, view, subsystemID)
+	res, err := topology.BuildStaticTopology(models.DB, view, subsystemID, GetProductID(c))
 	if err != nil {
 		if errors.Is(err, topology.ErrInvalidTopologyView) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -1504,7 +1755,7 @@ func GetStaticTopology(c *gin.Context) {
 
 // ListClaimableProtoServices GET /api/arch/proto-services/claimable
 func ListClaimableProtoServices(c *gin.Context) {
-	items, err := topology.ListClaimableProtoServices(models.DB)
+	items, err := topology.ListClaimableProtoServices(models.DB, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询可认领 Proto 服务列表失败: " + err.Error()})
 		return

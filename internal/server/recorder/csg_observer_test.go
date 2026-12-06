@@ -84,16 +84,18 @@ func TestRecordingSession_CSGObserver0x08_NoStreamFramerFalseFrame(t *testing.T)
 	}
 	_ = dlinkCli.Close()
 
-	// Wait briefly for relay goroutines to emit 0x08 observation envelopes
+	// Wait briefly for relay goroutines to emit 0x08 observation envelopes (including Sub response snapshots)
 	deadline := time.Now().Add(2 * time.Second)
 	var obsEnvs [][]byte
+	hasSnapshot := false
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		copied := append([][]byte(nil), envelopes...)
 		mu.Unlock()
 		obsEnvs = obsEnvs[:0]
+		hasSnapshot = false
 		for _, raw := range copied {
-			hdr, _, uErr := agentproto.UnmarshalEnvelope(raw)
+			hdr, pay, uErr := agentproto.UnmarshalEnvelope(raw)
 			if uErr != nil {
 				continue
 			}
@@ -102,9 +104,13 @@ func TestRecordingSession_CSGObserver0x08_NoStreamFramerFalseFrame(t *testing.T)
 			}
 			if hdr.EventType == agentproto.EventCSGObservation {
 				obsEnvs = append(obsEnvs, raw)
+				var obs agentproto.CSGObservation
+				if json.Unmarshal(pay, &obs) == nil && len(obs.Snapshots) > 0 {
+					hasSnapshot = true
+				}
 			}
 		}
-		if len(obsEnvs) > 0 {
+		if hasSnapshot {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

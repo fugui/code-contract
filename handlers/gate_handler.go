@@ -114,8 +114,10 @@ func EvaluateGate(c *gin.Context) {
 		csgStrategy = string(agentproto.CSGStrategyPassthrough)
 	}
 
+	productID := GetProductID(c)
 	// M49: 入参基本合法后立即持久化 RUNNING 流水记录，defer 确保全部前置拦截与终态必落库
 	gateRun := models.CIGateRun{
+		ProductID:       productID,
 		GateRunNo:       fmt.Sprintf("CGR-%d-%d", startedAt.UnixMilli(), ciGateRunSeq.Add(1)),
 		ArchProcessID:   req.TargetArchProcessID,
 		EnvAgentID:      req.EnvAgentID,
@@ -197,7 +199,7 @@ func EvaluateGate(c *gin.Context) {
 
 	// 1. 校验目标标准架构进程是否存在
 	var archProc models.ArchProcess
-	if err := models.DB.First(&archProc, req.TargetArchProcessID).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&archProc, req.TargetArchProcessID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			finalState.GateStatus = models.CIGateStatusRejected
 			finalState.RejectCode = models.CIGateRejectArchProcessNotFound
@@ -216,7 +218,7 @@ func EvaluateGate(c *gin.Context) {
 
 	// 2. 校验测试环境 Agent
 	var agent models.Agent
-	if err := models.DB.First(&agent, req.EnvAgentID).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&agent, req.EnvAgentID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			finalState.GateStatus = models.CIGateStatusRejected
 			finalState.RejectCode = models.CIGateRejectAgentNotFound
@@ -293,7 +295,7 @@ func EvaluateGate(c *gin.Context) {
 	// 4. 解析或定位黄金契约套件
 	var suite models.GoldenSuite
 	if req.GoldenSuiteID != nil && *req.GoldenSuiteID > 0 {
-		if err := models.DB.Where("id = ?", *req.GoldenSuiteID).First(&suite).Error; err != nil {
+		if err := applyProductScope(models.DB, productID).Where("id = ?", *req.GoldenSuiteID).First(&suite).Error; err != nil {
 			finalState.GateStatus = models.CIGateStatusSuiteNotFound
 			finalState.HTTPStatus = http.StatusNotFound
 			finalState.ErrorMessage = "指定的黄金契约套件不存在"
@@ -301,7 +303,7 @@ func EvaluateGate(c *gin.Context) {
 			return
 		}
 	} else {
-		if err := models.DB.Where("arch_process_id = ? AND status = 'ACTIVE'", req.TargetArchProcessID).
+		if err := applyProductScope(models.DB, productID).Where("arch_process_id = ? AND status = 'ACTIVE'", req.TargetArchProcessID).
 			Order("id DESC").First(&suite).Error; err != nil {
 			finalState.GateStatus = models.CIGateStatusSuiteNotFound
 			finalState.HTTPStatus = http.StatusNotFound

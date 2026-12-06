@@ -85,11 +85,14 @@ func (s *SyncScheduler) TriggerRepoSync(ctx context.Context, repoID uint64, opts
 		}
 		s.throttleByHost(ctx, repo.RepoURL)
 
+		if opts.ProductID == 0 && repo.ProductID != nil {
+			opts.ProductID = *repo.ProductID
+		}
 		if opts.CodesDir == "" {
 			opts.CodesDir = s.cfg.Storage.GetCodesDir()
 		}
 		if opts.ProtosDir == "" {
-			opts.ProtosDir = s.cfg.Storage.GetProtosDir()
+			opts.ProtosDir = ResolveProductProtosDir(s.cfg, opts.ProductID)
 		}
 		if !opts.SharedWriteEnabled {
 			opts.SharedWriteEnabled = s.cfg.Storage.SharedWriteEnabled
@@ -146,11 +149,21 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 			case <-ticker.C:
 				s.runPollCycle(ctx)
 			case <-treeTicker.C:
-				mgr := NewProtoTreeManager(s.cfg.Storage.GetProtosDir())
-				if rebuilt, pruned, err := mgr.ReconcileAll(ctx, s.db); err != nil {
-					log.Printf("[ProtoTreeReconciler] 巡检失败: %v", err)
-				} else if rebuilt > 0 || pruned > 0 {
-					log.Printf("[ProtoTreeReconciler] 巡检完成: 重建 %d 仓目录树, 清理 %d 个孤儿条目", rebuilt, pruned)
+				var productIDs []*uint
+				_ = s.db.WithContext(ctx).Model(&models.GitRepo{}).Distinct("product_id").Pluck("product_id", &productIDs).Error
+				seenPID := map[uint]bool{0: true}
+				for _, ptr := range productIDs {
+					if ptr != nil && *ptr > 0 {
+						seenPID[*ptr] = true
+					}
+				}
+				for pid := range seenPID {
+					mgr := NewProtoTreeManagerForProduct(ResolveProductProtosDir(s.cfg, pid), pid)
+					if rebuilt, pruned, err := mgr.ReconcileAll(ctx, s.db); err != nil {
+						log.Printf("[ProtoTreeReconciler] 产品 #%d 巡检失败: %v", pid, err)
+					} else if rebuilt > 0 || pruned > 0 {
+						log.Printf("[ProtoTreeReconciler] 产品 #%d 巡检完成: 重建 %d 仓目录树, 清理 %d 个孤儿条目", pid, rebuilt, pruned)
+					}
 				}
 			}
 		}
@@ -188,7 +201,6 @@ func (s *SyncScheduler) runPollCycle(ctx context.Context) {
 	if len(toSync) > 0 {
 		s.BatchTriggerSync(ctx, toSync, PipelineOptions{
 			CodesDir:              codesDir,
-			ProtosDir:             s.cfg.Storage.GetProtosDir(),
 			SharedWriteEnabled:    s.cfg.Storage.SharedWriteEnabled,
 			CachePolicy:           models.SyncCachePolicyCacheOnly,
 			SkipIfCommitUnchanged: true,

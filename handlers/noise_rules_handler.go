@@ -19,7 +19,7 @@ func GetNoiseRulesHandler(c *gin.Context) {
 		return
 	}
 
-	cfg, err := noise.LoadEffectiveNoiseConfig(c.Request.Context(), models.DB)
+	cfg, err := noise.LoadEffectiveNoiseConfigForProduct(c.Request.Context(), models.DB, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -36,7 +36,8 @@ func AppendGlobalNoiseRuleHandler(c *gin.Context) {
 	}
 
 	var req struct {
-		Rule string `json:"rule" binding:"required"`
+		Rule  string `json:"rule" binding:"required"`
+		Scope string `json:"scope"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求载荷格式错误，rule 不能为空"})
@@ -51,8 +52,13 @@ func AppendGlobalNoiseRuleHandler(c *gin.Context) {
 		operator = uc.Username
 	}
 
-	beforeCfg, _ := noise.LoadEffectiveNoiseConfig(c.Request.Context(), models.DB)
-	afterCfg, err := noise.AppendGlobalNoiseRule(c.Request.Context(), models.DB, req.Rule, operator)
+	targetPID := GetProductID(c)
+	if strings.EqualFold(strings.TrimSpace(req.Scope), "global") {
+		targetPID = 0
+	}
+
+	beforeCfg, _ := noise.LoadEffectiveNoiseConfigForProduct(c.Request.Context(), models.DB, targetPID)
+	afterCfg, err := noise.AppendNoiseRuleForProduct(c.Request.Context(), models.DB, targetPID, req.Rule, operator)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -62,10 +68,10 @@ func AppendGlobalNoiseRuleHandler(c *gin.Context) {
 		c,
 		"append_noise_rule",
 		commonModels.AuditLevelP1,
-		"追加全局噪音服务规则: "+strings.TrimSpace(req.Rule),
+		"追加噪音服务规则: "+strings.TrimSpace(req.Rule),
 		"module_settings",
 		0,
-		noise.SettingKeyNoiseServiceRules,
+		noise.ProductNoiseSettingKey(targetPID),
 		beforeCfg,
 		afterCfg,
 	)

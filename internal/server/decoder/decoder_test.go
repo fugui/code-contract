@@ -1429,6 +1429,7 @@ service SvcA { rpc DoA(ReqDup) returns (ReqDup); }
 	brokenPB := buildTestOrderDescriptorBytes(t, "broken.v1", "BrokenSvc", "Run", false)
 	var brokenFDS descriptorpb.FileDescriptorSet
 	_ = proto.Unmarshal(brokenPB, &brokenFDS)
+	brokenFDS.File[0].Name = proto.String("broken.proto")
 	brokenFDS.File[0].Dependency = []string{"nonexistent/MissingDep.proto"}
 	brokenBytes, _ := proto.Marshal(&brokenFDS)
 	brokenSchema := models.ProtoSchema{
@@ -1436,12 +1437,93 @@ service SvcA { rpc DoA(ReqDup) returns (ReqDup); }
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
 		SourceType:      models.ProtoSourceGitPipeline,
+		FileName:        "broken.pb",
+		FileSHA256:      "sha_broken_ext_test",
+		FileSize:        len(brokenBytes),
 		DescriptorBytes: brokenBytes,
 		ProtoFiles:      datatypes.JSON(`["broken.proto"]`),
 		ExternalImports: datatypes.JSON(`["nonexistent/MissingDep.proto"]`),
 	}
-	_ = db.Create(&brokenSchema).Error
+	if err := db.Create(&brokenSchema).Error; err != nil {
+		t.Fatalf("写入 brokenSchema 失败: %v", err)
+	}
 	if err := reg.CompileTrialPool([]models.ProtoSchema{brokenSchema}, map[uint64][]models.ProtoOperation{}); err == nil {
 		t.Fatalf("缺失外部 import 时 CompileTrialPool 必须返回错误")
+	}
+}
+
+func TestDecoderRegistry_ProductIsolation(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB 失败: %v", err)
+	}
+	treeA, err := models.SeedTestProductTree(db, "ISO_A", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree A 失败: %v", err)
+	}
+	treeB, err := models.SeedTestProductTree(db, "ISO_B", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree B 失败: %v", err)
+	}
+
+	reg, err := NewRegistry(db)
+	if err != nil {
+		t.Fatalf("NewRegistry 失败: %v", err)
+	}
+
+	// 产品 A 与 产品 B 激活完全同名 service (order.v1.OrderService:GetOrder)，但请求字段 schema 异构
+	pbA := buildTestOrderDescriptorBytes(t, "order.v1", "OrderService", "GetOrder", false)
+	_, _, _, err = reg.UploadSchema(UploadSchemaInput{
+		ProductID:    treeA.Product.ID,
+		Name:         "order-svc",
+		Category:     models.ProtoCategoryBusiness,
+		SourceType:   models.ProtoSourceGitPipeline,
+		FileName:     "order-a.pb",
+		RawBytes:     pbA,
+		AutoActivate: true,
+	})
+	if err != nil {
+		t.Fatalf("产品 A 上传并激活失败: %v", err)
+	}
+
+	pbB := buildTestOrderDescriptorBytes(t, "order.v1", "OrderService", "GetOrder", true)
+	_, _, _, err = reg.UploadSchema(UploadSchemaInput{
+		ProductID:    treeB.Product.ID,
+		Name:         "order-svc",
+		Category:     models.ProtoCategoryBusiness,
+		SourceType:   models.ProtoSourceGitPipeline,
+		FileName:     "order-b.pb",
+		RawBytes:     pbB,
+		AutoActivate: true,
+	})
+	if err != nil {
+		t.Fatalf("产品 B 上传并激活同名服务失败: %v", err)
+	}
+
+	opA := reg.LookupOperationForProduct(treeA.Product.ID, "order.v1.OrderService", "GetOrder")
+	opB := reg.LookupOperationForProduct(treeB.Product.ID, "order.v1.OrderService", "GetOrder")
+	if opA == nil || opB == nil {
+		t.Fatalf("双产品同名服务均应能在本产品池命中: opA=%v opB=%v", opA, opB)
+	}
+	if opA.ReqDesc.Fields().ByName("coupon_code") != nil {
+		t.Fatalf("产品 A 不应包含产品 B 的 coupon_code 字段")
+	}
+	if opB.ReqDesc.Fields().ByName("coupon_code") == nil {
+		t.Fatalf("产品 B 必须包含 coupon_code 字段")
+	}
+
+	msgB := dynamicpb.NewMessage(opB.ReqDesc)
+	msgB.Set(opB.ReqDesc.Fields().ByName("order_id"), protoreflect.ValueOfUint64(42))
+	msgB.Set(opB.ReqDesc.Fields().ByName("buyer_name"), protoreflect.ValueOfString("alice"))
+	msgB.Set(opB.ReqDesc.Fields().ByName("coupon_code"), protoreflect.ValueOfString("VIP888"))
+	payloadB, _ := proto.Marshal(msgB)
+
+	decB := reg.DecodePayloadToJSONForProduct(treeB.Product.ID, "order.v1.OrderService", "GetOrder", crosrpc.MsgTypeReq, payloadB)
+	if decB.DecodeStatus != DecodeStatusDecodedJSON || !strings.Contains(string(decB.JSONBytes), "VIP888") {
+		t.Fatalf("产品 B 解码失败或字段缺失: status=%s json=%s", decB.DecodeStatus, string(decB.JSONBytes))
+	}
+	// 产品 0（无产品池）与未激活服务不应命中产品 B 专属 Schema
+	if op0 := reg.LookupOperationForProduct(0, "order.v1.OrderService", "GetOrder"); op0 != nil {
+		t.Fatalf("产品 0 池不应泄露产品 A/B 的 Schema: %+v", op0)
 	}
 }

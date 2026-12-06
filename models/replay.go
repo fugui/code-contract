@@ -18,6 +18,7 @@ const (
 // 支持「基于录制批次 (SessionID)」与「基于黄金契约套件 (GoldenSuiteID)」双源驱动 (ADR-14)
 type ReplayTask struct {
 	ID                  uint64            `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID           uint              `gorm:"not null;default:0;index:idx_contract_replay_product" json:"product_id"`
 	TaskNo              string            `gorm:"size:64;not null;uniqueIndex:uk_contract_replay_task_no" json:"task_no"`
 	Name                string            `gorm:"size:128;not null" json:"name"`
 	TriggerSource       string            `gorm:"size:24;not null;default:'MANUAL';index:idx_contract_replay_trigger;check:chk_contract_replay_trigger,trigger_source IN ('MANUAL','SINGLE_DEBUG','GOLDEN_SUITE','CI_GATE')" json:"trigger_source"`

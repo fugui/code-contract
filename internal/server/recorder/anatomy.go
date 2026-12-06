@@ -163,7 +163,7 @@ func BuildPacketAnatomy(record *models.RpcRecord, dec *decoder.Registry) (*Packe
 
 	// 1. 请求侧解剖 (非 RSP_ORPHAN 时存在)
 	if len(record.RawReqPacket) > 0 {
-		reqSide, err := buildSingleFrameSide(record.RawReqPacket, record.IsTruncated, record.IsReplayable, false, 1, dec, nil)
+		reqSide, err := buildSingleFrameSide(record.ProductID, record.RawReqPacket, record.IsTruncated, record.IsReplayable, false, 1, dec, nil)
 		if err == nil {
 			dto.ReqSide = reqSide
 		}
@@ -175,7 +175,7 @@ func BuildPacketAnatomy(record *models.RpcRecord, dec *decoder.Registry) (*Packe
 		if segCount <= 0 {
 			segCount = 1
 		}
-		rspSide, err := buildSingleFrameSide(record.RawRspPacket, record.IsTruncated, record.IsReplayable, true, segCount, dec, record.LatencyUs)
+		rspSide, err := buildSingleFrameSide(record.ProductID, record.RawRspPacket, record.IsTruncated, record.IsReplayable, true, segCount, dec, record.LatencyUs)
 		if err == nil {
 			dto.RspSide = rspSide
 		}
@@ -193,10 +193,24 @@ func BuildSingleFrameSide(
 	segCount int,
 	dec *decoder.Registry,
 ) (*FrameSideAnatomyDTO, error) {
-	return buildSingleFrameSide(raw, isTruncated, isReplayable, isRsp, segCount, dec, nil)
+	return buildSingleFrameSide(0, raw, isTruncated, isReplayable, isRsp, segCount, dec, nil)
+}
+
+// BuildSingleFrameSideForProduct 按产品隔离的 Proto 注册池组装单侧报文四段式完整解剖。
+func BuildSingleFrameSideForProduct(
+	productID uint,
+	raw []byte,
+	isTruncated bool,
+	isReplayable bool,
+	isRsp bool,
+	segCount int,
+	dec *decoder.Registry,
+) (*FrameSideAnatomyDTO, error) {
+	return buildSingleFrameSide(productID, raw, isTruncated, isReplayable, isRsp, segCount, dec, nil)
 }
 
 func buildSingleFrameSide(
+	productID uint,
 	raw []byte,
 	isTruncated bool,
 	isReplayable bool,
@@ -362,7 +376,7 @@ func buildSingleFrameSide(
 	if isTruncated {
 		payloadDTO.DecodeStatus = decoder.DecodeStatusTruncated
 	} else if dec != nil && sessDTO.ServiceName != "" {
-		decRes := dec.DecodePayloadToJSON(sessDTO.ServiceName, sessDTO.Operation, comm.MsgType, payloadBytes)
+		decRes := dec.DecodePayloadToJSONForProduct(productID, sessDTO.ServiceName, sessDTO.Operation, comm.MsgType, payloadBytes)
 		payloadDTO.DecodeStatus = decRes.DecodeStatus
 		payloadDTO.SchemaName = decRes.SchemaName
 		payloadDTO.SchemaVersion = decRes.SchemaVersion
@@ -520,19 +534,24 @@ func formatHex(b []byte) string {
 	return strings.Join(parts, " ")
 }
 
-// RedecodeRpcRecord 按需使用当前生效的最新 Protobuf 版本对历史往返记录重新解码
+// RedecodeRpcRecord 按需使用当前生效的最新 Protobuf 版本对历史往返记录重新解码（按记录所属 product_id 隔离）
 func RedecodeRpcRecord(
 	ctx context.Context,
 	db *gorm.DB,
 	dec *decoder.Registry,
 	recordID uint64,
+	productID ...uint,
 ) (*PacketAnatomyDrawerDTO, error) {
 	if db == nil || dec == nil {
 		return nil, fmt.Errorf("db and dec are required")
 	}
 
 	var rec models.RpcRecord
-	if err := db.WithContext(ctx).Where("id = ?", recordID).First(&rec).Error; err != nil {
+	q := db.WithContext(ctx).Where("id = ?", recordID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&rec).Error; err != nil {
 		return nil, fmt.Errorf("获取RPC 记录失败: %w", err)
 	}
 
@@ -545,7 +564,7 @@ func RedecodeRpcRecord(
 		parsedReq, err := crosrpc.ParsePacket(rec.RawReqPacket)
 		if err == nil && parsedReq != nil && parsedReq.Req != nil {
 			payloadBytes := rec.RawReqPacket[parsedReq.PayloadOffset:]
-			decRes := dec.DecodePayloadToJSON(parsedReq.Req.ServiceName, parsedReq.Req.Operation, crosrpc.MsgTypeReq, payloadBytes)
+			decRes := dec.DecodePayloadToJSONForProduct(rec.ProductID, parsedReq.Req.ServiceName, parsedReq.Req.Operation, crosrpc.MsgTypeReq, payloadBytes)
 			decodeStatus = decRes.DecodeStatus
 			newSchemaID = decRes.SchemaID
 			newSchemaVer = decRes.SchemaVersion
@@ -561,7 +580,7 @@ func RedecodeRpcRecord(
 		parsedRsp, err := crosrpc.ParsePacket(rec.RawRspPacket)
 		if err == nil && parsedRsp != nil && parsedRsp.Rsp != nil {
 			payloadBytes := rec.RawRspPacket[parsedRsp.PayloadOffset:]
-			decRes := dec.DecodePayloadToJSON(parsedRsp.Rsp.ServiceName, parsedRsp.Rsp.Operation, crosrpc.MsgTypeRsp, payloadBytes)
+			decRes := dec.DecodePayloadToJSONForProduct(rec.ProductID, parsedRsp.Rsp.ServiceName, parsedRsp.Rsp.Operation, crosrpc.MsgTypeRsp, payloadBytes)
 			if decodeStatus == decoder.DecodeStatusNoSchemaRawHex {
 				decodeStatus = decRes.DecodeStatus
 			}

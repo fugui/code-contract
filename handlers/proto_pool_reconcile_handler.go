@@ -39,8 +39,9 @@ func TriggerPoolReconcileHandler(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	_, opName := currentOperatorName(c)
-	snap, err := gitclient.LoadActiveGovernanceConfig(c.Request.Context(), models.DB)
+	snap, err := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "加载治理配置失败: " + err.Error()})
 		return
@@ -79,6 +80,7 @@ func TriggerPoolReconcileHandler(c *gin.Context) {
 
 	broker := GetGlobalSSEBroker()
 	opts := gitclient.PoolReconcileOptions{
+		ProductID:                   productID,
 		ClosureOnly:                 closureOnly,
 		EnableR7AutoFix:             enableR7,
 		MaxR7Rounds:                 maxR7,
@@ -88,11 +90,11 @@ func TriggerPoolReconcileHandler(c *gin.Context) {
 		StripPGSegment:              govDoc.Global.EffectiveStripPGSegment(),
 		GovernanceConfig:            &govDoc,
 		CodesDir:                    codesDir,
-		ProtosDir:                   config.AppConfig.Storage.GetProtosDir(),
+		ProtosDir:                   gitclient.ResolveProductProtosDir(&config.AppConfig, productID),
 		TriggeredBy:                 opName,
 		ProgressFn: func(evt gitclient.PoolReconcileProgressEvent) {
 			if broker != nil {
-				broker.BroadcastProtoPoolReconcileProgress(evt)
+				broker.BroadcastProtoPoolReconcileProgressForProduct(productID, evt)
 			}
 		},
 	}
@@ -149,7 +151,7 @@ func buildPoolRunPayload(run *models.ProtoPoolReconcileRun) gin.H {
 // GetLatestPoolReconcileRunHandler GET /api/proto-governance/reconcile-runs/latest
 func GetLatestPoolReconcileRunHandler(c *gin.Context) {
 	var run models.ProtoPoolReconcileRun
-	err := models.DB.WithContext(c.Request.Context()).Order("id DESC").Limit(1).Find(&run).Error
+	err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).Order("id DESC").Limit(1).Find(&run).Error
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -169,7 +171,7 @@ func GetPoolReconcileRunHandler(c *gin.Context) {
 		return
 	}
 	var run models.ProtoPoolReconcileRun
-	if err := models.DB.WithContext(c.Request.Context()).First(&run, id).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&run, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "协调运行记录不存在"})
 			return
@@ -206,8 +208,21 @@ func PromotePoolAutoFixesHandler(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	if req.RunID > 0 {
+		var runCheck models.ProtoPoolReconcileRun
+		if rErr := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).Select("id").First(&runCheck, req.RunID).Error; rErr != nil {
+			if errors.Is(rErr, gorm.ErrRecordNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "协调运行记录不存在"})
+				return
+			}
+			c.JSON(http.StatusInternalServerError, gin.H{"error": rErr.Error()})
+			return
+		}
+	}
+
 	_, opName := currentOperatorName(c)
-	snap, err := gitclient.LoadActiveGovernanceConfig(c.Request.Context(), models.DB)
+	snap, err := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -235,8 +250,14 @@ func PromotePoolAutoFixesHandler(c *gin.Context) {
 			repoID := fx.RepoID
 			if repoID == 0 {
 				var bundle models.GitProtoBundle
-				if bErr := models.DB.WithContext(c.Request.Context()).Select("id, git_repo_id").First(&bundle, fx.BundleID).Error; bErr == nil {
+				if bErr := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).Select("id, git_repo_id").First(&bundle, fx.BundleID).Error; bErr == nil {
 					repoID = bundle.GitRepoID
+				}
+			} else {
+				var bundleCheck models.GitProtoBundle
+				if bErr := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).Select("id").First(&bundleCheck, fx.BundleID).Error; bErr != nil {
+					c.JSON(http.StatusNotFound, gin.H{"error": "目标 Bundle 不属于当前产品或不存在"})
+					return
 				}
 			}
 			if _, rErr := gitclient.ResolveProtoConflict(c.Request.Context(), models.DB, opName, gitclient.ResolveConflictInput{
@@ -275,7 +296,7 @@ func PromotePoolAutoFixesHandler(c *gin.Context) {
 
 	rev := doc.Revision
 	if needSaveDoc {
-		newSnap, _, cols, sErr := gitclient.SaveGovernanceConfig(c.Request.Context(), models.DB, doc, opName)
+		newSnap, _, cols, sErr := gitclient.SaveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID, doc, opName)
 		if sErr != nil {
 			if errors.Is(sErr, gitclient.ErrExportTargetConflict) {
 				c.JSON(http.StatusConflict, gin.H{
@@ -324,8 +345,20 @@ func RollbackPoolAutoFixesHandler(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	var runCheck models.ProtoPoolReconcileRun
+	if rErr := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).Select("id").First(&runCheck, runID).Error; rErr != nil {
+		if errors.Is(rErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrPoolReconcileRunNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": rErr.Error()})
+		return
+	}
+
 	_, opName := currentOperatorName(c)
 	result, rErr := gitclient.RollbackPoolAutoFixes(c.Request.Context(), models.DB, gitclient.RollbackAutoFixesRequest{
+		ProductID:         productID,
 		RunID:             runID,
 		FixKinds:          req.FixKinds,
 		NewImportPrefixes: req.NewImportPrefixes,

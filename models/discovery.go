@@ -242,6 +242,7 @@ func (pd *ProcessDependency) BeforeUpdate(tx *gorm.DB) error {
 // 34. DependencyDecision 逻辑依赖反向合成裁决记录表 (contract_dependency_decisions, M30b/M32 ADR-24)
 type DependencyDecision struct {
 	ID               uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID        uint           `gorm:"not null;default:0;index:idx_contract_ddec_product" json:"product_id"`
 	ConsumerModuleID uint64         `gorm:"not null;uniqueIndex:uk_contract_ddec_mod_svc,priority:1;index:idx_contract_ddec_mod" json:"consumer_module_id"`
 	ConsumerModule   *Module        `gorm:"foreignKey:ConsumerModuleID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
 	ServiceID        uint64         `gorm:"not null;uniqueIndex:uk_contract_ddec_mod_svc,priority:2;index:idx_contract_ddec_svc" json:"service_id"`
@@ -259,6 +260,7 @@ func (DependencyDecision) TableName() string {
 // 35. AttributionJob 历史逻辑归因回补与迁移 RPC 记录改写异步作业表 (contract_attribution_jobs, M30b~M32 ADR-24)
 type AttributionJob struct {
 	ID              uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID       uint           `gorm:"not null;default:0;index:idx_contract_ajob_product" json:"product_id"`
 	JobType         string         `gorm:"size:24;not null;default:'REATTRIBUTE'" json:"job_type"` // REATTRIBUTE | MIGRATION
 	ScopeJSON       datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"scope_json"`
 	Status          string         `gorm:"size:24;not null;default:'PENDING';index:idx_contract_ajob_status" json:"status"` // PENDING | RUNNING | DONE | FAILED | CANCELLED
@@ -510,8 +512,8 @@ BEGIN
     END IF;
 END $$;
 
-CREATE INDEX IF NOT EXISTS idx_contract_arch_proc_fp ON contract_arch_processes (fingerprint_version, identity_fingerprint);
-CREATE INDEX IF NOT EXISTS idx_contract_mod_svc_unclaimed ON contract_module_services (service_name) WHERE module_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_contract_arch_proc_fp ON contract_arch_processes (product_id, fingerprint_version, identity_fingerprint);
+CREATE INDEX IF NOT EXISTS idx_contract_mod_svc_unclaimed ON contract_module_services (product_id, service_name) WHERE module_id IS NULL;
 `
 	return db.Exec(sql).Error
 }

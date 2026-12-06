@@ -35,6 +35,7 @@ type CachedDocTree struct {
 
 type docTreeCacheKey struct {
 	dbPtr             uintptr
+	productID         uint
 	subsystemID       uint64
 	hasSubsystem      bool
 	category          string
@@ -42,6 +43,11 @@ type docTreeCacheKey struct {
 	hasSchema         bool
 	includeDeprecated bool
 	excludeMethods    bool
+}
+
+type dbProductCacheKey struct {
+	dbPtr     uintptr
+	productID uint
 }
 
 type cachedSchemaFiles struct {
@@ -62,10 +68,10 @@ var (
 	docTreeSF    singleflight.Group
 
 	activeFilesMu    sync.RWMutex
-	activeFilesCache = make(map[uintptr]map[uint64]*cachedSchemaFiles)
+	activeFilesCache = make(map[dbProductCacheKey]map[uint64]*cachedSchemaFiles)
 
 	emptySymMu    sync.RWMutex
-	emptySymCache = make(map[uintptr]map[uint64]string)
+	emptySymCache = make(map[dbProductCacheKey]map[uint64]string)
 )
 
 func dbCacheKey(db *gorm.DB) uintptr {
@@ -82,6 +88,7 @@ func dbCacheKey(db *gorm.DB) uintptr {
 func makeDocTreeCacheKey(dbPtr uintptr, query DocTreeQuery) docTreeCacheKey {
 	k := docTreeCacheKey{
 		dbPtr:             dbPtr,
+		productID:         query.ProductID,
 		category:          strings.TrimSpace(query.Category),
 		includeDeprecated: query.IncludeDeprecated,
 		excludeMethods:    query.ExcludeMethods,
@@ -138,6 +145,7 @@ func GetCachedDocTree(db *gorm.DB, query DocTreeQuery) (*CachedDocTree, error) {
 
 	sfKey := strings.Join([]string{
 		stringFromUintptr(dbPtr),
+		stringFromUint64(uint64(key.productID)),
 		stringFromBool(key.hasSubsystem),
 		stringFromUint64(key.subsystemID),
 		key.category,
@@ -231,15 +239,19 @@ func stringFromUintptr(v uintptr) string {
 	return stringFromUint64(uint64(v))
 }
 
-func loadCachedActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry.Files {
+func loadCachedActiveFiles(db *gorm.DB, excludeSchemaID uint64, productID ...uint) []*protoregistry.Files {
 	if db == nil {
 		return nil
+	}
+	var pid uint
+	if len(productID) > 0 {
+		pid = productID[0]
 	}
 
 	var metaRows []activeFilesRow
 	if err := db.Model(&models.ProtoSchema{}).
 		Select("id, file_sha256, updated_at").
-		Where("is_active = ?", true).
+		Where("product_id = ? AND is_active = ?", pid, true).
 		Order("CASE WHEN category = 'BASE_LIB' THEN 0 ELSE 1 END, id ASC").
 		Scan(&metaRows).Error; err != nil {
 		return nil
@@ -248,12 +260,12 @@ func loadCachedActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry
 		return nil
 	}
 
-	dbPtr := dbCacheKey(db)
+	bucketKey := dbProductCacheKey{dbPtr: dbCacheKey(db), productID: pid}
 	missingIDs := make([]uint64, 0)
 	activeSet := make(map[uint64]struct{}, len(metaRows))
 
 	activeFilesMu.RLock()
-	bucket := activeFilesCache[dbPtr]
+	bucket := activeFilesCache[bucketKey]
 	for _, row := range metaRows {
 		activeSet[row.ID] = struct{}{}
 		if bucket == nil {
@@ -296,22 +308,22 @@ func loadCachedActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry
 			}
 
 			activeFilesMu.Lock()
-			if activeFilesCache[dbPtr] == nil {
-				activeFilesCache[dbPtr] = make(map[uint64]*cachedSchemaFiles, len(metaRows))
+			if activeFilesCache[bucketKey] == nil {
+				activeFilesCache[bucketKey] = make(map[uint64]*cachedSchemaFiles, len(metaRows))
 			}
 			for id, item := range parsed {
-				activeFilesCache[dbPtr][id] = item
+				activeFilesCache[bucketKey][id] = item
 			}
-			for id := range activeFilesCache[dbPtr] {
+			for id := range activeFilesCache[bucketKey] {
 				if _, stillActive := activeSet[id]; !stillActive {
-					delete(activeFilesCache[dbPtr], id)
+					delete(activeFilesCache[bucketKey], id)
 				}
 			}
 			activeFilesMu.Unlock()
 		}
 	} else {
 		activeFilesMu.Lock()
-		if b := activeFilesCache[dbPtr]; b != nil && len(b) > len(activeSet) {
+		if b := activeFilesCache[bucketKey]; b != nil && len(b) > len(activeSet) {
 			for id := range b {
 				if _, stillActive := activeSet[id]; !stillActive {
 					delete(b, id)
@@ -323,7 +335,7 @@ func loadCachedActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry
 
 	activeFilesMu.RLock()
 	defer activeFilesMu.RUnlock()
-	bucket = activeFilesCache[dbPtr]
+	bucket = activeFilesCache[bucketKey]
 	if len(bucket) == 0 {
 		return nil
 	}
@@ -340,14 +352,18 @@ func loadCachedActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry
 	return out
 }
 
-func isEmptySymbolChecked(db *gorm.DB, schemaID uint64, fileSHA256 string) bool {
+func isEmptySymbolChecked(db *gorm.DB, schemaID uint64, fileSHA256 string, productID ...uint) bool {
 	if db == nil || schemaID == 0 {
 		return false
 	}
-	dbPtr := dbCacheKey(db)
+	var pid uint
+	if len(productID) > 0 {
+		pid = productID[0]
+	}
+	bk := dbProductCacheKey{dbPtr: dbCacheKey(db), productID: pid}
 	emptySymMu.RLock()
 	defer emptySymMu.RUnlock()
-	bucket := emptySymCache[dbPtr]
+	bucket := emptySymCache[bk]
 	if bucket == nil {
 		return false
 	}
@@ -355,17 +371,21 @@ func isEmptySymbolChecked(db *gorm.DB, schemaID uint64, fileSHA256 string) bool 
 	return ok && recordedSHA == fileSHA256
 }
 
-func markEmptySymbolChecked(db *gorm.DB, schemaID uint64, fileSHA256 string) {
+func markEmptySymbolChecked(db *gorm.DB, schemaID uint64, fileSHA256 string, productID ...uint) {
 	if db == nil || schemaID == 0 {
 		return
 	}
-	dbPtr := dbCacheKey(db)
+	var pid uint
+	if len(productID) > 0 {
+		pid = productID[0]
+	}
+	bk := dbProductCacheKey{dbPtr: dbCacheKey(db), productID: pid}
 	emptySymMu.Lock()
 	defer emptySymMu.Unlock()
-	if emptySymCache[dbPtr] == nil {
-		emptySymCache[dbPtr] = make(map[uint64]string)
+	if emptySymCache[bk] == nil {
+		emptySymCache[bk] = make(map[uint64]string)
 	}
-	emptySymCache[dbPtr][schemaID] = fileSHA256
+	emptySymCache[bk][schemaID] = fileSHA256
 }
 
 // InvalidateDocCache 清除活体文档目录树、活跃描述集解析池与空符号检查缓存
@@ -386,11 +406,11 @@ func InvalidateDocCache(dbs ...*gorm.DB) {
 		docTreeMu.Unlock()
 
 		activeFilesMu.Lock()
-		activeFilesCache = make(map[uintptr]map[uint64]*cachedSchemaFiles)
+		activeFilesCache = make(map[dbProductCacheKey]map[uint64]*cachedSchemaFiles)
 		activeFilesMu.Unlock()
 
 		emptySymMu.Lock()
-		emptySymCache = make(map[uintptr]map[uint64]string)
+		emptySymCache = make(map[dbProductCacheKey]map[uint64]string)
 		emptySymMu.Unlock()
 		return
 	}
@@ -404,14 +424,43 @@ func InvalidateDocCache(dbs ...*gorm.DB) {
 	docTreeMu.Unlock()
 
 	activeFilesMu.Lock()
-	for ptr := range targets {
-		delete(activeFilesCache, ptr)
+	for bk := range activeFilesCache {
+		if _, hit := targets[bk.dbPtr]; hit {
+			delete(activeFilesCache, bk)
+		}
 	}
 	activeFilesMu.Unlock()
 
 	emptySymMu.Lock()
-	for ptr := range targets {
-		delete(emptySymCache, ptr)
+	for bk := range emptySymCache {
+		if _, hit := targets[bk.dbPtr]; hit {
+			delete(emptySymCache, bk)
+		}
 	}
+	emptySymMu.Unlock()
+}
+
+// InvalidateDocCacheForProduct 仅清除指定产品域的活体文档目录树、活跃描述集与空符号缓存，实现跨产品缓存隔离。
+func InvalidateDocCacheForProduct(db *gorm.DB, productID uint) {
+	if db == nil {
+		return
+	}
+	dbPtr := dbCacheKey(db)
+	bk := dbProductCacheKey{dbPtr: dbPtr, productID: productID}
+
+	docTreeMu.Lock()
+	for k := range docTreeCache {
+		if k.dbPtr == dbPtr && k.productID == productID {
+			delete(docTreeCache, k)
+		}
+	}
+	docTreeMu.Unlock()
+
+	activeFilesMu.Lock()
+	delete(activeFilesCache, bk)
+	activeFilesMu.Unlock()
+
+	emptySymMu.Lock()
+	delete(emptySymCache, bk)
 	emptySymMu.Unlock()
 }

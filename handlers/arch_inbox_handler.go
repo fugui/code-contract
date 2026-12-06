@@ -41,6 +41,7 @@ func GetArchInbox(c *gin.Context) {
 	}
 
 	resp, err := topology.BuildArchInbox(c.Request.Context(), models.DB, topology.InboxQuery{
+		ProductID:     GetProductID(c),
 		Kind:          strings.TrimSpace(c.Query("kind")),
 		ArchProcessID: archProcID,
 		Search:        strings.TrimSpace(c.Query("search")),
@@ -71,11 +72,28 @@ func ClaimArchServices(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
+	productID := GetProductID(c)
 	items := make([]topology.ClaimItem, 0, len(req.Items))
 	for _, it := range req.Items {
+		sid := it.ServiceID.Uint64()
+		mid := it.ModuleID.Uint64()
+		if sid > 0 {
+			var msCnt int64
+			if err := applyProductScope(models.DB.Model(&models.ModuleService{}), productID).Where("id = ?", sid).Count(&msCnt).Error; err != nil || msCnt == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+				return
+			}
+		}
+		if mid > 0 {
+			var modCnt int64
+			if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", mid).Count(&modCnt).Error; err != nil || modCnt == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+				return
+			}
+		}
 		items = append(items, topology.ClaimItem{
-			ServiceID: it.ServiceID.Uint64(),
-			ModuleID:  it.ModuleID.Uint64(),
+			ServiceID: sid,
+			ModuleID:  mid,
 			ImplKey:   it.ImplKey,
 		})
 	}
@@ -101,8 +119,8 @@ func ClaimArchServices(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	NotifyAttributionJobWorker()
 
 	commonAudit.SetAuditContext(
@@ -140,11 +158,35 @@ func ClaimMultiInstanceServices(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
+	productID := GetProductID(c)
+	if defID := req.DefinerModuleID.Uint64(); defID > 0 {
+		var modCnt int64
+		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", defID).Count(&modCnt).Error; err != nil || modCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+			return
+		}
+	}
 	items := make([]topology.ClaimMultiInstanceItem, 0, len(req.Items))
 	for _, it := range req.Items {
+		sid := it.ServiceID.Uint64()
+		mid := it.ModuleID.Uint64()
+		if sid > 0 {
+			var msCnt int64
+			if err := applyProductScope(models.DB.Model(&models.ModuleService{}), productID).Where("id = ?", sid).Count(&msCnt).Error; err != nil || msCnt == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+				return
+			}
+		}
+		if mid > 0 {
+			var modCnt int64
+			if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", mid).Count(&modCnt).Error; err != nil || modCnt == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+				return
+			}
+		}
 		items = append(items, topology.ClaimMultiInstanceItem{
-			ServiceID: it.ServiceID.Uint64(),
-			ModuleID:  it.ModuleID.Uint64(),
+			ServiceID: sid,
+			ModuleID:  mid,
 			ImplKey:   it.ImplKey,
 		})
 	}
@@ -188,8 +230,8 @@ func ClaimMultiInstanceServices(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	NotifyAttributionJobWorker()
 
 	contractID := uint64(0)
@@ -233,11 +275,43 @@ func SplitMultiImplServices(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	if srcID := req.SourceServiceID.Uint64(); srcID > 0 {
+		var msCnt int64
+		if err := applyProductScope(models.DB.Model(&models.ModuleService{}), productID).Where("id = ?", srcID).Count(&msCnt).Error; err != nil || msCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+			return
+		}
+	}
+	if defID := req.DefinerModuleID.Uint64(); defID > 0 {
+		var modCnt int64
+		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", defID).Count(&modCnt).Error; err != nil || modCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+			return
+		}
+	}
+
 	impls := make([]topology.SplitImplInput, 0, len(req.Implementations))
 	for _, it := range req.Implementations {
+		apID := it.ArchProcessID.Uint64()
+		mid := it.ModuleID.Uint64()
+		if apID > 0 {
+			var apCnt int64
+			if err := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("id = ?", apID).Count(&apCnt).Error; err != nil || apCnt == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrProcessNotFound.Error()})
+				return
+			}
+		}
+		if mid > 0 {
+			var modCnt int64
+			if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", mid).Count(&modCnt).Error; err != nil || modCnt == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+				return
+			}
+		}
 		impls = append(impls, topology.SplitImplInput{
-			ArchProcessID: it.ArchProcessID.Uint64(),
-			ModuleID:      it.ModuleID.Uint64(),
+			ArchProcessID: apID,
+			ModuleID:      mid,
 			ImplKey:       it.ImplKey,
 		})
 	}
@@ -276,8 +350,8 @@ func SplitMultiImplServices(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	NotifyAttributionJobWorker()
 
 	contractID := uint64(0)
@@ -313,6 +387,15 @@ func UnclaimArchService(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	if sid := req.ServiceID.Uint64(); sid > 0 {
+		var msCnt int64
+		if err := applyProductScope(models.DB.Model(&models.ModuleService{}), productID).Where("id = ?", sid).Count(&msCnt).Error; err != nil || msCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+			return
+		}
+	}
+
 	op, operatorName := currentTopologyOperator(c)
 	res, err := topology.UnclaimService(c.Request.Context(), models.DB, op, req.ServiceID.Uint64())
 	if err != nil {
@@ -332,8 +415,8 @@ func UnclaimArchService(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryQuietly()
-	protodoc.InvalidateDocCache(models.DB)
+	reloadDecoderRegistryForProductQuietly(productID)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 
 	commonAudit.SetAuditContext(
 		c,
@@ -365,6 +448,29 @@ func DecideArchDependencySuggestion(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
+	}
+
+	productID := GetProductID(c)
+	if apID := req.ConsumerArchProcessID.Uint64(); apID > 0 {
+		var apCnt int64
+		if err := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("id = ?", apID).Count(&apCnt).Error; err != nil || apCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrArchProcessNotFound.Error()})
+			return
+		}
+	}
+	if sid := req.ServiceID.Uint64(); sid > 0 {
+		var msCnt int64
+		if err := applyProductScope(models.DB.Model(&models.ModuleService{}), productID).Where("id = ?", sid).Count(&msCnt).Error; err != nil || msCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
+			return
+		}
+	}
+	if mid := req.ConsumerModuleID.Uint64(); mid > 0 {
+		var modCnt int64
+		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id = ?", mid).Count(&modCnt).Error; err != nil || modCnt == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleNotFound.Error()})
+			return
+		}
 	}
 
 	op, operatorName := currentTopologyOperator(c)

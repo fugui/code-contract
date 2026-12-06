@@ -23,8 +23,9 @@ func ListNotifications(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	page, pageSize := parseMRPageParams(c)
-	q := db.Model(&models.Notification{}).Where("recipient_user_id = ?", uc.UserID)
+	q := applyProductScope(db.Model(&models.Notification{}), productID).Where("recipient_user_id = ?", uc.UserID)
 
 	if isReadStr := strings.ToLower(strings.TrimSpace(c.Query("is_read"))); isReadStr != "" {
 		switch isReadStr {
@@ -48,7 +49,7 @@ func ListNotifications(c *gin.Context) {
 	}
 
 	var unreadCount int64
-	if err := db.Model(&models.Notification{}).
+	if err := applyProductScope(db.Model(&models.Notification{}), productID).
 		Where("recipient_user_id = ? AND is_read = false", uc.UserID).
 		Count(&unreadCount).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询未读通知数量失败"})
@@ -84,7 +85,7 @@ func GetUnreadNotificationCount(c *gin.Context) {
 	}
 
 	var unreadCount int64
-	if err := db.Model(&models.Notification{}).
+	if err := applyProductScope(db.Model(&models.Notification{}), GetProductID(c)).
 		Where("recipient_user_id = ? AND is_read = false", uc.UserID).
 		Count(&unreadCount).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询未读通知数量失败"})
@@ -113,7 +114,7 @@ func MarkNotificationRead(c *gin.Context) {
 	}
 
 	var notif models.Notification
-	if err := db.First(&notif, id).Error; err != nil {
+	if err := applyProductScope(db, GetProductID(c)).First(&notif, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "通知记录不存在"})
 			return
@@ -156,7 +157,7 @@ func MarkAllNotificationsRead(c *gin.Context) {
 	}
 
 	now := time.Now().UTC()
-	res := db.Model(&models.Notification{}).
+	res := applyProductScope(db.Model(&models.Notification{}), GetProductID(c)).
 		Where("recipient_user_id = ? AND is_read = false", uc.UserID).
 		Updates(map[string]any{
 			"is_read": true,

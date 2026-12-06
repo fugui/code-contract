@@ -58,6 +58,7 @@ func validateName(name string) error {
 
 // SubsystemInput 子系统新增/修改入参
 type SubsystemInput struct {
+	ProductID   uint
 	Code        string
 	Name        string
 	OwnerID     *uint
@@ -126,7 +127,7 @@ func CreateSubsystem(db *gorm.DB, in SubsystemInput) (*models.Subsystem, error) 
 	}
 
 	var count int64
-	if err := db.Model(&models.Subsystem{}).Where("code = ?", code).Count(&count).Error; err != nil {
+	if err := db.Model(&models.Subsystem{}).Where("product_id = ? AND code = ?", in.ProductID, code).Count(&count).Error; err != nil {
 		return nil, err
 	}
 	if count > 0 {
@@ -134,6 +135,7 @@ func CreateSubsystem(db *gorm.DB, in SubsystemInput) (*models.Subsystem, error) 
 	}
 
 	sub := &models.Subsystem{
+		ProductID:   in.ProductID,
 		Code:        code,
 		Name:        strings.TrimSpace(in.Name),
 		OwnerID:     in.OwnerID,
@@ -173,7 +175,7 @@ func UpdateSubsystem(db *gorm.DB, id uint64, in SubsystemInput) (*models.Subsyst
 		}
 		if c != before.Code {
 			var count int64
-			if err := db.Model(&models.Subsystem{}).Where("code = ? AND id != ?", c, id).Count(&count).Error; err != nil {
+			if err := db.Model(&models.Subsystem{}).Where("product_id = ? AND code = ? AND id != ?", before.ProductID, c, id).Count(&count).Error; err != nil {
 				return nil, nil, err
 			}
 			if count > 0 {

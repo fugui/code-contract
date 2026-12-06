@@ -82,22 +82,35 @@ type BaselineReportDTO struct {
 	Repos             []BaselineReportRepoItem `json:"repos"`
 }
 
-// GenerateBaselineReport 生成现网白名单文件数、语法通过率、试编译通过率与错误类型分布报告。
+// GenerateBaselineReport 生成现网基线报告（默认 product_id=0）。
 func GenerateBaselineReport(ctx context.Context, db *gorm.DB) (*BaselineReportDTO, error) {
+	return GenerateBaselineReportForProduct(ctx, db, 0)
+}
+
+// GenerateBaselineReportForProduct 按 product_id 生成现网白名单文件数、语法通过率、试编译通过率与错误类型分布报告。
+func GenerateBaselineReportForProduct(ctx context.Context, db *gorm.DB, productID uint) (*BaselineReportDTO, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
 	var repos []models.GitRepo
-	if err := db.WithContext(ctx).Order("id ASC").Find(&repos).Error; err != nil {
+	if err := applyGitRepoProductFilter(db.WithContext(ctx), "", productID).Order("id ASC").Find(&repos).Error; err != nil {
 		return nil, err
+	}
+	repoIDs := make([]uint64, 0, len(repos))
+	for _, r := range repos {
+		repoIDs = append(repoIDs, r.ID)
 	}
 	var bundles []models.GitProtoBundle
-	if err := db.WithContext(ctx).Find(&bundles).Error; err != nil {
-		return nil, err
+	if len(repoIDs) > 0 {
+		if err := db.WithContext(ctx).Where("git_repo_id IN ?", repoIDs).Find(&bundles).Error; err != nil {
+			return nil, err
+		}
 	}
 	var files []models.ProtoFile
-	if err := db.WithContext(ctx).Where("is_deleted = false").Find(&files).Error; err != nil {
-		return nil, err
+	if len(repoIDs) > 0 {
+		if err := db.WithContext(ctx).Where("git_repo_id IN ? AND is_deleted = false", repoIDs).Find(&files).Error; err != nil {
+			return nil, err
+		}
 	}
 
 	report := &BaselineReportDTO{
@@ -223,13 +236,18 @@ type ArchAssignmentSuggestionDTO struct {
 	Reason                 string  `json:"reason"`
 }
 
-// SuggestArchAssignments 结合 platform repositories 的 service_group 与 owner 推荐架构 Subsystem / Module 归属（ADR-26 Phase 4）。
+// SuggestArchAssignments 推荐架构 Subsystem / Module 归属（默认 product_id=0）。
 func SuggestArchAssignments(ctx context.Context, db *gorm.DB) ([]ArchAssignmentSuggestionDTO, error) {
+	return SuggestArchAssignmentsForProduct(ctx, db, 0)
+}
+
+// SuggestArchAssignmentsForProduct 按 product_id 隔离结合 platform repositories 的 service_group 与 owner 推荐架构 Subsystem / Module 归属。
+func SuggestArchAssignmentsForProduct(ctx context.Context, db *gorm.DB, productID uint) ([]ArchAssignmentSuggestionDTO, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
 	var repos []models.GitRepo
-	if err := db.WithContext(ctx).Where("platform_repo_id > 0 AND sync_enabled = true").Order("id ASC").Find(&repos).Error; err != nil {
+	if err := applyGitRepoProductFilter(db.WithContext(ctx).Where("platform_repo_id > 0 AND sync_enabled = true"), "", productID).Order("id ASC").Find(&repos).Error; err != nil {
 		return nil, err
 	}
 	if len(repos) == 0 {
@@ -238,9 +256,15 @@ func SuggestArchAssignments(ctx context.Context, db *gorm.DB) ([]ArchAssignmentS
 	platMap := loadPlatformRepoMetaMap(db, repos)
 
 	var subsystems []models.Subsystem
-	_ = db.WithContext(ctx).Find(&subsystems).Error
+	_ = db.WithContext(ctx).Where("product_id = ?", productID).Find(&subsystems).Error
+	subIDs := make([]uint64, 0, len(subsystems))
+	for _, s := range subsystems {
+		subIDs = append(subIDs, s.ID)
+	}
 	var modules []models.Module
-	_ = db.WithContext(ctx).Find(&modules).Error
+	if len(subIDs) > 0 {
+		_ = db.WithContext(ctx).Where("subsystem_id IN ?", subIDs).Find(&modules).Error
+	}
 
 	out := make([]ArchAssignmentSuggestionDTO, 0, len(repos))
 	for _, r := range repos {

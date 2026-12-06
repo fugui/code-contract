@@ -161,9 +161,9 @@ func resolveCreatorNameMap(db *gorm.DB, schemas []models.ProtoSchema) map[uint]s
 	return out
 }
 
-func selectDisplaySchemas(db *gorm.DB, targetSchemaName string) ([]models.ProtoSchema, error) {
+func selectDisplaySchemas(db *gorm.DB, productID uint, targetSchemaName string) ([]models.ProtoSchema, error) {
 	var all []models.ProtoSchema
-	q := db.Model(&models.ProtoSchema{})
+	q := applyProductScope(db.Model(&models.ProtoSchema{}), productID)
 	if targetSchemaName != "" {
 		q = q.Where("name = ?", targetSchemaName)
 	}
@@ -240,6 +240,7 @@ func GetProtoDocsTree(c *gin.Context) {
 	}
 
 	cached, err := protodoc.GetCachedDocTree(models.DB, protodoc.DocTreeQuery{
+		ProductID:         GetProductID(c),
 		SubsystemID:       subID,
 		Category:          strings.TrimSpace(c.Query("category")),
 		SchemaID:          schemaID,
@@ -277,7 +278,7 @@ func GetProtoServiceDocDetail(c *gin.Context) {
 		return
 	}
 
-	detail, err := protodoc.GetServiceDocDetail(models.DB, serviceName, schemaID)
+	detail, err := protodoc.GetServiceDocDetailForProduct(models.DB, GetProductID(c), serviceName, schemaID)
 	if err != nil {
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -304,6 +305,7 @@ func ExportProtoDocs(c *gin.Context) {
 	}
 
 	filename, mdContent, err := protodoc.ExportMarkdown(models.DB, protodoc.ExportMarkdownRequest{
+		ProductID:   GetProductID(c),
 		ServiceName: strings.TrimSpace(c.Query("service_name")),
 		SchemaID:    schemaID,
 		SubsystemID: subsystemID,
@@ -337,7 +339,7 @@ func GetProtoSchemaSources(c *gin.Context) {
 	}
 
 	var schema models.ProtoSchema
-	if err := models.DB.First(&schema, id).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&schema, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标 ProtoSchema"})
 			return
@@ -398,13 +400,13 @@ func loadVirtualFilesForSchema(db *gorm.DB, schema *models.ProtoSchema) ([]proto
 	return protodoc.ReconstructProtoSources(schema, syms)
 }
 
-func resolveVirtualFileByID(db *gorm.DB, fileID uint64) (*models.ProtoSchema, *protodoc.ReconstructedProtoFile, error) {
+func resolveVirtualFileByID(db *gorm.DB, productID uint, fileID uint64) (*models.ProtoSchema, *protodoc.ReconstructedProtoFile, error) {
 	if fileID < 1000 {
 		return nil, nil, protodoc.ErrServiceDocNotFound
 	}
 	schemaID := fileID / 1000
 	var schema models.ProtoSchema
-	if err := db.First(&schema, schemaID).Error; err != nil {
+	if err := applyProductScope(db, productID).First(&schema, schemaID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, protodoc.ErrServiceDocNotFound
 		}
@@ -472,8 +474,8 @@ func buildVersionDTO(sc models.ProtoSchema, f protodoc.ReconstructedProtoFile, a
 }
 
 // listVirtualProtoFileDTOs 返回非 Git 归属 Schema 的 M23 虚拟只读源文件列表供并入列表展示
-func listVirtualProtoFileDTOs(db *gorm.DB, targetSchema, packageFilter, search string, excludeSchemaNames map[string]struct{}) ([]ProtoFileDTO, error) {
-	schemas, err := selectDisplaySchemas(db, targetSchema)
+func listVirtualProtoFileDTOs(db *gorm.DB, productID uint, targetSchema, packageFilter, search string, excludeSchemaNames map[string]struct{}) ([]ProtoFileDTO, error) {
+	schemas, err := selectDisplaySchemas(db, productID, targetSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +511,8 @@ func listVirtualProtoFileDTOs(db *gorm.DB, targetSchema, packageFilter, search s
 
 // getVirtualProtoFileContent 虚拟 Schema 只读文件正文适配器
 func getVirtualProtoFileContent(c *gin.Context, fileID uint64) {
-	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, fileID)
+	productID := GetProductID(c)
+	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, productID, fileID)
 	if err != nil {
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标只读 Proto 文件"})
@@ -528,7 +531,7 @@ func getVirtualProtoFileContent(c *gin.Context, fileID uint64) {
 			return
 		}
 		var verSchema models.ProtoSchema
-		if findErr := models.DB.Where("name = ? AND version = ?", baseSchema.Name, verNum).First(&verSchema).Error; findErr != nil {
+		if findErr := applyProductScope(models.DB, productID).Where("name = ? AND version = ?", baseSchema.Name, verNum).First(&verSchema).Error; findErr != nil {
 			if errors.Is(findErr, gorm.ErrRecordNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "指定版本文件不存在"})
 				return
@@ -573,7 +576,7 @@ type matchedSchemaFile struct {
 
 func loadAllVersionsForVirtualFile(db *gorm.DB, baseSchema *models.ProtoSchema, filePath string) ([]matchedSchemaFile, error) {
 	var schemas []models.ProtoSchema
-	if err := db.Where("name = ?", baseSchema.Name).Order("version DESC").Find(&schemas).Error; err != nil {
+	if err := applyProductScope(db, baseSchema.ProductID).Where("name = ?", baseSchema.Name).Order("version DESC").Find(&schemas).Error; err != nil {
 		return nil, err
 	}
 	out := make([]matchedSchemaFile, 0, len(schemas))
@@ -594,7 +597,7 @@ func loadAllVersionsForVirtualFile(db *gorm.DB, baseSchema *models.ProtoSchema, 
 
 // listVirtualProtoFileVersions 虚拟 Schema 只读版本列表适配器
 func listVirtualProtoFileVersions(c *gin.Context, fileID uint64, page, pageSize int) {
-	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, fileID)
+	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, GetProductID(c), fileID)
 	if err != nil {
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标只读 Proto 文件"})
@@ -652,7 +655,7 @@ func listVirtualProtoFileVersions(c *gin.Context, fileID uint64, page, pageSize 
 
 // getVirtualProtoFileDiff 虚拟 Schema 只读 Diff 适配器
 func getVirtualProtoFileDiff(c *gin.Context, fileID uint64, fromParam, toParam string) {
-	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, fileID)
+	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, GetProductID(c), fileID)
 	if err != nil {
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标只读 Proto 文件"})

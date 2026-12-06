@@ -20,7 +20,7 @@ func GetDashboardOverview(c *gin.Context) {
 		}
 	}
 
-	overview, err := dashboard.GetOverview(c.Request.Context(), models.DB, subsystemID)
+	overview, err := dashboard.GetOverviewForProduct(c.Request.Context(), models.DB, GetProductID(c), subsystemID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取治理大盘聚合数据失败: " + err.Error()})
 		return

@@ -21,6 +21,7 @@ var ErrPoolReconcileRunNotFound = errors.New("全池协调运行记录不存在"
 
 // RollbackAutoFixesRequest 定义按指定协调运行的 auto_fixes 审计记录批量还原源码内容的请求参数。
 type RollbackAutoFixesRequest struct {
+	ProductID         uint     `json:"-"`
 	RunID             uint64   `json:"run_id"`
 	FixKinds          []string `json:"fix_kinds,omitempty"`
 	NewImportPrefixes []string `json:"new_import_prefixes,omitempty"`
@@ -69,24 +70,28 @@ func RollbackPoolAutoFixes(ctx context.Context, db *gorm.DB, req RollbackAutoFix
 		ctx = context.Background()
 	}
 
-	if !req.DryRun && !req.AlreadyLocked {
-		lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
-			JobType: "ROLLBACK_AUTO_FIXES",
-			JobID:   req.RunID,
-			Holder:  strings.TrimSpace(req.TriggeredBy),
-		})
-		if lErr != nil {
-			return nil, lErr
-		}
-		defer lk.Release()
-	}
-
 	var run models.ProtoPoolReconcileRun
 	if err := db.WithContext(ctx).First(&run, req.RunID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, fmt.Errorf("%w: #%d", ErrPoolReconcileRunNotFound, req.RunID)
 		}
 		return nil, err
+	}
+	if req.ProductID > 0 && run.ProductID != req.ProductID {
+		return nil, fmt.Errorf("%w: #%d", ErrPoolReconcileRunNotFound, req.RunID)
+	}
+
+	if !req.DryRun && !req.AlreadyLocked {
+		lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
+			ProductID: run.ProductID,
+			JobType:   "ROLLBACK_AUTO_FIXES",
+			JobID:     req.RunID,
+			Holder:    strings.TrimSpace(req.TriggeredBy),
+		})
+		if lErr != nil {
+			return nil, lErr
+		}
+		defer lk.Release()
 	}
 
 	var report PoolReconcileReport

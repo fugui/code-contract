@@ -349,7 +349,7 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 			byteaHit = true
 		}
 	})
-	_, err := aggregateCatalogGoldenCoverage(context.Background(), db)
+	_, err := aggregateCatalogGoldenCoverage(context.Background(), db, 0)
 	_ = db.Callback().Query().Remove(cbName)
 	if err != nil {
 		t.Fatalf("aggregateCatalogGoldenCoverage failed: %v", err)

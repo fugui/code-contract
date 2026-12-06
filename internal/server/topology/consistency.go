@@ -90,13 +90,21 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 		isMonitoredProc[pid] = true
 	}
 
-	// 2. 加载全部进程承载模块映射及公共模块默认进程 (基于 ArchProcessID)
+	// 2. 加载同产品进程承载模块映射及公共模块默认进程 (基于 ArchProcessID)
 	var allProcs []models.Process
-	if err := db.WithContext(ctx).Find(&allProcs).Error; err != nil {
+	procQ := db.WithContext(ctx).Joins("JOIN contract_agents a ON a.id = contract_processes.agent_id")
+	if session.ProductID > 0 {
+		procQ = procQ.Where("a.product_id = ?", session.ProductID)
+	}
+	if err := procQ.Find(&allProcs).Error; err != nil {
 		return nil, err
 	}
 	var allModules []models.Module
-	if err := db.WithContext(ctx).Find(&allModules).Error; err != nil {
+	modQ := db.WithContext(ctx).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id")
+	if session.ProductID > 0 {
+		modQ = modQ.Where("s.product_id = ?", session.ProductID)
+	}
+	if err := modQ.Find(&allModules).Error; err != nil {
 		return nil, err
 	}
 	archModulesMap := make(map[uint64][]uint64)
@@ -130,9 +138,13 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 		}
 	}
 
-	// 3. 加载全局唯一 PROVIDE 服务 (Service 级) 与多实现契约
+	// 3. 加载同产品 PROVIDE 服务 (Service 级) 与多实现契约
 	var provideServices []models.ModuleService
-	if err := db.WithContext(ctx).Find(&provideServices).Error; err != nil {
+	psQ := db.WithContext(ctx)
+	if session.ProductID > 0 {
+		psQ = psQ.Where("product_id = ?", session.ProductID)
+	}
+	if err := psQ.Find(&provideServices).Error; err != nil {
 		return nil, err
 	}
 	provideMap := make(map[string]uint64, len(provideServices))
@@ -148,7 +160,11 @@ func VerifySessionTopology(ctx context.Context, db *gorm.DB, sessionID uint64, r
 	}
 
 	var allContracts []models.ServiceContract
-	_ = db.WithContext(ctx).Find(&allContracts).Error
+	scQ := db.WithContext(ctx)
+	if session.ProductID > 0 {
+		scQ = scQ.Where("product_id = ?", session.ProductID)
+	}
+	_ = scQ.Find(&allContracts).Error
 	contractMap := make(map[uint64]models.ServiceContract, len(allContracts))
 	for _, c := range allContracts {
 		contractMap[c.ID] = c

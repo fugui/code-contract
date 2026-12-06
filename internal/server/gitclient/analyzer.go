@@ -164,6 +164,15 @@ func SyncImportOwnersForRepo(ctx context.Context, tx *gorm.DB, repoID uint64) er
 		return errors.New("tx 不能为空")
 	}
 
+	var repo models.GitRepo
+	if err := tx.WithContext(ctx).Select("id, product_id").First(&repo, repoID).Error; err != nil {
+		return err
+	}
+	var productID uint
+	if repo.ProductID != nil {
+		productID = *repo.ProductID
+	}
+
 	var repoFiles []models.ProtoFile
 	if err := tx.WithContext(ctx).
 		Where("git_repo_id = ? AND is_deleted = false AND pipeline_status = ? AND is_external_copy = false",
@@ -188,11 +197,11 @@ func SyncImportOwnersForRepo(ctx context.Context, tx *gorm.DB, repoID uint64) er
 	sort.Strings(logicalPaths)
 
 	for _, lp := range logicalPaths {
-		if lockErr := tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "contract_import_owner:"+lp).Error; lockErr != nil {
+		if lockErr := tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(hashtext(?))", fmt.Sprintf("contract_import_owner:%d:%s", productID, lp)).Error; lockErr != nil {
 			return lockErr
 		}
 		var existingOwner models.ProtoImportOwner
-		err := tx.WithContext(ctx).Where("logical_path = ?", lp).Limit(1).Find(&existingOwner).Error
+		err := tx.WithContext(ctx).Where("product_id = ? AND logical_path = ?", productID, lp).Limit(1).Find(&existingOwner).Error
 		if err != nil {
 			return err
 		}
@@ -202,11 +211,16 @@ func SyncImportOwnersForRepo(ctx context.Context, tx *gorm.DB, repoID uint64) er
 		}
 
 		var candidates []models.ProtoFile
-		if err := tx.WithContext(ctx).
-			Where("file_path = ? AND is_deleted = false AND pipeline_status = ? AND is_external_copy = false",
-				lp, models.ProtoPipelineNormalized).
-			Order("id ASC").
-			Find(&candidates).Error; err != nil {
+		cq := applyGitRepoProductFilter(
+			tx.WithContext(ctx).
+				Table("contract_proto_files").
+				Joins("JOIN contract_git_repos AS r ON r.id = contract_proto_files.git_repo_id").
+				Where("contract_proto_files.file_path = ? AND contract_proto_files.is_deleted = false AND contract_proto_files.pipeline_status = ? AND contract_proto_files.is_external_copy = false",
+					lp, models.ProtoPipelineNormalized),
+			"r",
+			productID,
+		)
+		if err := cq.Order("contract_proto_files.id ASC").Find(&candidates).Error; err != nil {
 			return err
 		}
 
@@ -243,6 +257,7 @@ func SyncImportOwnersForRepo(ctx context.Context, tx *gorm.DB, repoID uint64) er
 
 		if existingOwner.ID == 0 {
 			if err := tx.WithContext(ctx).Create(&models.ProtoImportOwner{
+				ProductID:      productID,
 				LogicalPath:    lp,
 				OwnerGitRepoID: chosen.GitRepoID,
 				OwnerBundleID:  chosen.BundleID,
@@ -299,24 +314,33 @@ type ProtoConflictsReportDTO struct {
 	SymbolConflicts   []SymbolConflictItem  `json:"symbol_conflicts"`
 }
 
-// DetectConflictsAndMarkExternalCopies 执行全池符号冲突预检：
-// 1. 若逻辑路径已有权威提供方（MANUAL 或唯一 BASE_LIB），同内容哈希的非权威副本自动标记 is_external_copy=true；
-// 2. 列出无权威裁决的导入歧义与内容不一致的符号冲突，供架构师/负责人仲裁。
+// DetectConflictsAndMarkExternalCopies 执行全池符号冲突预检（默认 product_id=0）。
 func DetectConflictsAndMarkExternalCopies(ctx context.Context, db *gorm.DB) (*ProtoConflictsReportDTO, error) {
+	return DetectConflictsAndMarkExternalCopiesForProduct(ctx, db, 0)
+}
+
+// DetectConflictsAndMarkExternalCopiesForProduct 按 product_id 隔离执行池符号冲突预检并自动标记非权威外部副本。
+func DetectConflictsAndMarkExternalCopiesForProduct(ctx context.Context, db *gorm.DB, productID uint) (*ProtoConflictsReportDTO, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
 
 	var files []models.ProtoFile
-	if err := db.WithContext(ctx).
-		Where("is_deleted = false AND pipeline_status = ?", models.ProtoPipelineNormalized).
-		Order("id ASC").
+	fq := applyGitRepoProductFilter(
+		db.WithContext(ctx).
+			Table("contract_proto_files").
+			Joins("JOIN contract_git_repos AS r ON r.id = contract_proto_files.git_repo_id").
+			Where("contract_proto_files.is_deleted = false AND contract_proto_files.pipeline_status = ?", models.ProtoPipelineNormalized),
+		"r",
+		productID,
+	)
+	if err := fq.Order("contract_proto_files.id ASC").
 		Find(&files).Error; err != nil {
 		return nil, err
 	}
 
 	var owners []models.ProtoImportOwner
-	if err := db.WithContext(ctx).Find(&owners).Error; err != nil {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).Find(&owners).Error; err != nil {
 		return nil, err
 	}
 	ownerByPath := make(map[string]models.ProtoImportOwner, len(owners))
@@ -325,13 +349,13 @@ func DetectConflictsAndMarkExternalCopies(ctx context.Context, db *gorm.DB) (*Pr
 	}
 
 	var repos []models.GitRepo
-	_ = db.WithContext(ctx).Select("id, name").Find(&repos).Error
+	_ = applyGitRepoProductFilter(db.WithContext(ctx).Select("id, name"), "", productID).Find(&repos).Error
 	repoNameByID := make(map[uint64]string, len(repos))
 	for _, r := range repos {
 		repoNameByID[r.ID] = r.Name
 	}
 	var bundles []models.GitProtoBundle
-	_ = db.WithContext(ctx).Select("id, bundle_name, category").Find(&bundles).Error
+	_ = db.WithContext(ctx).Select("id, bundle_name, category").Where("product_id = ?", productID).Find(&bundles).Error
 	bundleNameByID := make(map[uint64]string, len(bundles))
 	for _, b := range bundles {
 		bundleNameByID[b.ID] = b.BundleName
@@ -563,13 +587,17 @@ func ResolveProtoConflict(ctx context.Context, db *gorm.DB, operator string, in 
 
 	var updatedOwners []models.ProtoImportOwner
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var prodRepoIDs []uint64
+		_ = applyGitRepoProductFilter(tx.Model(&models.GitRepo{}), "", bundle.ProductID).Pluck("id", &prodRepoIDs).Error
+
 		for _, lp := range targetPaths {
 			var ow models.ProtoImportOwner
-			if err := tx.Where("logical_path = ?", lp).Limit(1).Find(&ow).Error; err != nil {
+			if err := tx.Where("product_id = ? AND logical_path = ?", bundle.ProductID, lp).Limit(1).Find(&ow).Error; err != nil {
 				return err
 			}
 			if ow.ID == 0 {
 				ow = models.ProtoImportOwner{
+					ProductID:      bundle.ProductID,
 					LogicalPath:    lp,
 					OwnerGitRepoID: in.OwnerGitRepoID,
 					OwnerBundleID:  in.OwnerBundleID,
@@ -591,11 +619,13 @@ func ResolveProtoConflict(ctx context.Context, db *gorm.DB, operator string, in 
 			}
 			updatedOwners = append(updatedOwners, ow)
 
-			// 将非权威的同路径/同符号候选文件标为 is_external_copy=true，确保后续编译与激活零冲突
-			if err := tx.Model(&models.ProtoFile{}).
-				Where("file_path = ? AND bundle_id <> ? AND is_deleted = false", lp, in.OwnerBundleID).
-				Update("is_external_copy", true).Error; err != nil {
-				return err
+			// 仅将本产品非权威的同路径/同符号候选文件标为 is_external_copy=true
+			if len(prodRepoIDs) > 0 {
+				if err := tx.Model(&models.ProtoFile{}).
+					Where("git_repo_id IN ? AND file_path = ? AND bundle_id <> ? AND is_deleted = false", prodRepoIDs, lp, in.OwnerBundleID).
+					Update("is_external_copy", true).Error; err != nil {
+					return err
+				}
 			}
 			if err := tx.Model(&models.ProtoFile{}).
 				Where("file_path = ? AND bundle_id = ? AND is_deleted = false", lp, in.OwnerBundleID).
@@ -609,6 +639,6 @@ func ResolveProtoConflict(ctx context.Context, db *gorm.DB, operator string, in 
 		return nil, err
 	}
 
-	_, _ = DetectConflictsAndMarkExternalCopies(ctx, db)
+	_, _ = DetectConflictsAndMarkExternalCopiesForProduct(ctx, db, bundle.ProductID)
 	return updatedOwners, nil
 }

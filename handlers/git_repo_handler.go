@@ -501,7 +501,13 @@ func buildBundleModelFromPayload(repo *models.GitRepo, p bundleUpsertPayload) (*
 		lintOnSync = *p.LintOnSync
 	}
 
+	var prodID uint
+	if repo.ProductID != nil {
+		prodID = *repo.ProductID
+	}
+
 	return &models.GitProtoBundle{
+		ProductID:        prodID,
 		GitRepoID:        repo.ID,
 		BundleName:       bName,
 		TargetSchemaName: targetSchema,
@@ -519,9 +525,9 @@ func buildBundleModelFromPayload(repo *models.GitRepo, p bundleUpsertPayload) (*
 	}, nil
 }
 
-func loadRepoWithBundles(db *gorm.DB, repoID uint64) (*models.GitRepo, []models.GitProtoBundle, error) {
+func loadRepoWithBundles(db *gorm.DB, productID uint, repoID uint64) (*models.GitRepo, []models.GitProtoBundle, error) {
 	var repo models.GitRepo
-	if err := db.First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(db, productID).First(&repo, repoID).Error; err != nil {
 		return nil, nil, err
 	}
 	var bundles []models.GitProtoBundle
@@ -535,7 +541,13 @@ func loadRepoWithBundles(db *gorm.DB, repoID uint64) (*models.GitRepo, []models.
 // 标准分页查询已对齐的平台共享 Git 仓库及其 1:N Monorepo Bundles、只读平台元数据与文件统计
 func ListGitRepos(c *gin.Context) {
 	page, pageSize := parseStandardPagination(c)
+	productID := GetProductID(c)
 	q := models.DB.Model(&models.GitRepo{})
+	if strings.EqualFold(strings.TrimSpace(c.Query("unassigned")), "true") {
+		q = q.Where("contract_git_repos.product_id IS NULL AND contract_git_repos.platform_repo_id <> ?", gitclient.SystemSharedBasePlatformRepoID)
+	} else {
+		q = applyGitRepoProductScope(q, productID)
+	}
 
 	if provider := strings.TrimSpace(c.Query("provider")); provider != "" {
 		q = q.Where("contract_git_repos.provider = ?", strings.ToUpper(provider))
@@ -728,7 +740,8 @@ func UpdateGitRepo(c *gin.Context) {
 		return
 	}
 
-	repo, bundles, err := loadRepoWithBundles(models.DB, id)
+	productID := GetProductID(c)
+	repo, bundles, err := loadRepoWithBundles(models.DB, productID, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
@@ -800,10 +813,10 @@ func UpdateGitRepo(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 
 	if !repo.SyncEnabled {
-		gitclient.NewProtoTreeManager(config.AppConfig.Storage.GetProtosDir()).RemoveRepoTree(gitclient.TreeKindClean, repo.ID)
+		gitclient.NewProtoTreeManager(gitclient.ResolveProductProtosDir(&config.AppConfig, productID)).RemoveRepoTree(gitclient.TreeKindClean, repo.ID)
 	}
 
 	afterDTO := toGitRepoResponseDTO(*repo, bundles)
@@ -823,8 +836,9 @@ func CreateGitRepoBundle(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := models.DB.First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(models.DB, productID).First(&repo, repoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -844,6 +858,9 @@ func CreateGitRepoBundle(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": bErr.Error()})
 		return
 	}
+	if bundle.ProductID == 0 {
+		bundle.ProductID = productID
+	}
 
 	var dupName int64
 	if err := models.DB.Model(&models.GitProtoBundle{}).
@@ -858,7 +875,7 @@ func CreateGitRepoBundle(c *gin.Context) {
 	}
 
 	var dupTarget int64
-	if err := models.DB.Model(&models.GitProtoBundle{}).
+	if err := applyProductScope(models.DB.Model(&models.GitProtoBundle{}), bundle.ProductID).
 		Where("target_schema_name = ?", bundle.TargetSchemaName).
 		Count(&dupTarget).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -900,8 +917,9 @@ func UpdateGitRepoBundle(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := models.DB.First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(models.DB, productID).First(&repo, repoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -909,6 +927,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+
 	var existing models.GitProtoBundle
 	if err := models.DB.Where("id = ? AND git_repo_id = ?", bundleID, repoID).First(&existing).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -953,7 +972,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 		return
 	}
 	var dupTarget int64
-	if err := models.DB.Model(&models.GitProtoBundle{}).
+	if err := applyProductScope(models.DB.Model(&models.GitProtoBundle{}), productID).
 		Where("target_schema_name = ? AND id <> ?", built.TargetSchemaName, existing.ID).
 		Count(&dupTarget).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -986,7 +1005,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 
 	afterDTO := toGitProtoBundleDTO(existing)
 	recordAudit(c, "contract_git:upsert_bundle", commonModels.AuditLevelP2,
@@ -1007,6 +1026,17 @@ func DeleteGitRepoBundle(c *gin.Context) {
 	bundleID, err := strconv.ParseUint(c.Param("bundleId"), 10, 64)
 	if err != nil || bundleID == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 Bundle ID"})
+		return
+	}
+
+	productID := GetProductID(c)
+	var repoCheck models.GitRepo
+	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 
@@ -1052,7 +1082,7 @@ func DeleteGitRepoBundle(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": txErr.Error()})
 		return
 	}
-	protodoc.InvalidateDocCache(models.DB)
+	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 
 	recordAudit(c, "contract_git:upsert_bundle", commonModels.AuditLevelP2,
 		fmt.Sprintf("删除 Monorepo Bundle [%s -> %s]（已入池 Schema 已保留归档）", existing.BundleName, existing.TargetSchemaName),
@@ -1070,8 +1100,9 @@ func TriggerGitRepoSync(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := models.DB.First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(models.DB, productID).First(&repo, repoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -1192,6 +1223,8 @@ func TriggerGitRepoSync(c *gin.Context) {
 		} else {
 			sched := EnsureSyncScheduler(db, decReg, broker)
 			pres, pErr := sched.TriggerRepoSync(bgCtx, repoSnapshot.ID, gitclient.PipelineOptions{
+				ProductID:          productID,
+				ProtosDir:          gitclient.ResolveProductProtosDir(&config.AppConfig, productID),
 				Branch:             branch,
 				OperatorID:         uid,
 				ForceRecompile:     req.ForceRecompile,
@@ -1216,7 +1249,7 @@ func TriggerGitRepoSync(c *gin.Context) {
 			payload.Message = syncErr.Error()
 		}
 		if broker != nil {
-			broker.BroadcastGitSyncCompleted(payload)
+			broker.BroadcastGitSyncCompletedForProduct(productID, payload)
 		}
 	}()
 
@@ -1253,6 +1286,17 @@ func GetGitRepoConsistency(c *gin.Context) {
 		return
 	}
 	branch := strings.TrimSpace(c.Query("branch"))
+
+	productID := GetProductID(c)
+	var repoCheck models.GitRepo
+	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
+		return
+	}
 
 	syncSvc := gitclient.NewSyncService(models.DB, nil, nil)
 	report, err := syncSvc.ComputeConsistency(c.Request.Context(), repoID, bundleID, branch)
@@ -1313,8 +1357,9 @@ func ListGitRepoBranches(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := models.DB.First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(models.DB, productID).First(&repo, repoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return

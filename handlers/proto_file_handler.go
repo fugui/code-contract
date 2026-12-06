@@ -108,7 +108,7 @@ func buildGitProtoFileVersionDTO(ver models.ProtoFileVersion, activeSchemaID uin
 	}
 }
 
-func resolveProtoFileRelations(db *gorm.DB, files []models.ProtoFile) (
+func resolveProtoFileRelations(db *gorm.DB, productID uint, files []models.ProtoFile) (
 	repoNames map[uint64]string,
 	bundleNames map[uint64]string,
 	schemaByID map[uint64]models.ProtoSchema,
@@ -190,7 +190,7 @@ func resolveProtoFileRelations(db *gorm.DB, files []models.ProtoFile) (
 	}
 	if len(targetNames) > 0 {
 		var schemas []models.ProtoSchema
-		if err := db.Select("id, name, version, is_active").
+		if err := applyProductScope(db, productID).Select("id, name, version, is_active").
 			Where("name IN ?", targetNames).
 			Order("is_active DESC, id DESC").
 			Find(&schemas).Error; err == nil {
@@ -234,7 +234,9 @@ func ListProtoFiles(c *gin.Context) {
 		includeDeleted = parsed
 	}
 
-	q := models.DB.Model(&models.ProtoFile{})
+	productID := GetProductID(c)
+	q := models.DB.Model(&models.ProtoFile{}).
+		Where("git_repo_id IN (?)", applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}).Select("id"), productID))
 	if gitRepoID != nil {
 		q = q.Where("git_repo_id = ?", *gitRepoID)
 	}
@@ -283,7 +285,7 @@ func ListProtoFiles(c *gin.Context) {
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, realFiles)
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, realFiles)
 	allItems := make([]ProtoFileDTO, 0, len(realFiles))
 	coveredSchemas := make(map[string]struct{})
 	for _, rf := range realFiles {
@@ -293,7 +295,7 @@ func ListProtoFiles(c *gin.Context) {
 
 	storageMode := "M25_GIT_SNAPSHOTS"
 	if gitRepoID == nil && bundleID == nil && !includeDeleted {
-		virtualDTOs, vErr := listVirtualProtoFileDTOs(models.DB, targetSchema, packageFilter, searchLower, coveredSchemas)
+		virtualDTOs, vErr := listVirtualProtoFileDTOs(models.DB, productID, targetSchema, packageFilter, searchLower, coveredSchemas)
 		if vErr == nil && len(virtualDTOs) > 0 {
 			if len(allItems) == 0 {
 				storageMode = "M23_DESCRIPTOR_VIRTUAL"
@@ -439,9 +441,16 @@ func GetProtoFileContent(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var pf models.ProtoFile
-	if err := models.DB.First(&pf, fileID).Error; err != nil {
+	if err := models.DB.Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// 先确认是否为其他产品的实体 IDOR 访问，避免落入 virtual lookup
+			var otherCount int64
+			if cErr := models.DB.Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标 Proto 文件"})
+				return
+			}
 			getVirtualProtoFileContent(c, fileID)
 			return
 		}
@@ -480,7 +489,7 @@ func GetProtoFileContent(c *gin.Context) {
 		}
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, []models.ProtoFile{pf})
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, []models.ProtoFile{pf})
 	fileDTO := buildGitProtoFileDTO(pf, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName)
 
 	var targetSchemaID uint64
@@ -522,9 +531,15 @@ func ListProtoFileVersions(c *gin.Context) {
 	}
 	page, pageSize := parseStandardPagination(c)
 
+	productID := GetProductID(c)
 	var pf models.ProtoFile
-	if err := models.DB.First(&pf, fileID).Error; err != nil {
+	if err := models.DB.Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			var otherCount int64
+			if cErr := models.DB.Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标 Proto 文件"})
+				return
+			}
 			listVirtualProtoFileVersions(c, fileID, page, pageSize)
 			return
 		}
@@ -546,7 +561,7 @@ func ListProtoFileVersions(c *gin.Context) {
 		return
 	}
 
-	_, _, _, _, activeSchemaByName := resolveProtoFileRelations(models.DB, []models.ProtoFile{pf})
+	_, _, _, _, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, []models.ProtoFile{pf})
 	var activeSchemaID uint64
 	if sc, ok := activeSchemaByName[pf.TargetSchemaName]; ok {
 		activeSchemaID = sc.ID
@@ -598,9 +613,15 @@ func GetProtoFileDiff(c *gin.Context) {
 	}
 	toParam := strings.TrimSpace(c.DefaultQuery("to_version", "latest"))
 
+	productID := GetProductID(c)
 	var pf models.ProtoFile
-	if err := models.DB.First(&pf, fileID).Error; err != nil {
+	if err := models.DB.Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			var otherCount int64
+			if cErr := models.DB.Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标 Proto 文件"})
+				return
+			}
 			getVirtualProtoFileDiff(c, fileID, fromParam, toParam)
 			return
 		}
@@ -680,7 +701,7 @@ func GetProtoFileDiff(c *gin.Context) {
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, []models.ProtoFile{pf})
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, []models.ProtoFile{pf})
 	var activeSchemaID uint64
 	if sc, ok := activeSchemaByName[pf.TargetSchemaName]; ok {
 		activeSchemaID = sc.ID

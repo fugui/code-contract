@@ -96,7 +96,27 @@ func InitGlobalPipelineDebouncer(db *gorm.DB, sched *SyncScheduler, reg *decoder
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
+
+		var repo models.GitRepo
+		if qErr := db.WithContext(ctx).Select("id, product_id").First(&repo, repoID).Error; qErr != nil {
+			log.Printf("[PipelineDebouncer] 查询仓库 #%d 失败，跳过增量流水线触发: %v", repoID, qErr)
+			return
+		}
+		var productID uint
+		if repo.ProductID != nil {
+			productID = *repo.ProductID
+		} else {
+			var prodCnt int64
+			if cErr := db.WithContext(ctx).Model(&models.PlatformArchElement{}).
+				Where("type = ?", models.ArchElemTypeProduct).
+				Limit(1).Count(&prodCnt).Error; cErr == nil && prodCnt > 0 {
+				log.Printf("[PipelineDebouncer] 仓库 #%d 尚未分配归属产品 (UNASSIGNED)，跳过增量流水线触发", repoID)
+				return
+			}
+		}
+
 		_, err := RunFullProtoPipeline(ctx, db, sched, reg, cfg, FullPipelineRunRequest{
+			ProductID:     productID,
 			FromStage:     models.PipelineStageReconcile,
 			TriggerSource: models.PipelineTriggerMRMerge,
 			TriggeredBy:   "mr-merge-debouncer",

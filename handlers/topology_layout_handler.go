@@ -347,11 +347,12 @@ func ListTopologyLayouts(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	uc := commonAuth.GetUserContext(c)
 
 	var canonicalRow models.TopologyLayout
 	var canonicalDetail *TopologyLayoutDetail
-	if err := models.DB.Where("scope = ? AND view = ?", models.ScopeShared, view).First(&canonicalRow).Error; err == nil {
+	if err := applyProductScope(models.DB, productID).Where("scope = ? AND view = ?", models.ScopeShared, view).First(&canonicalRow).Error; err == nil {
 		d := toLayoutDetail(canonicalRow)
 		canonicalDetail = &d
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -360,7 +361,7 @@ func ListTopologyLayouts(c *gin.Context) {
 	}
 
 	var personalRows []models.TopologyLayout
-	if err := models.DB.
+	if err := applyProductScope(models.DB, productID).
 		Select("id, scope, view, owner_id, name, description, focus_scope, is_default, structure_version, revision, updated_at").
 		Where("scope = ? AND owner_id = ? AND view = ?", models.ScopePrivate, uc.UserID, view).
 		Order("is_default DESC, updated_at DESC, id DESC").
@@ -390,7 +391,7 @@ func GetPersonalTopologyLayout(c *gin.Context) {
 
 	uc := commonAuth.GetUserContext(c)
 	var row models.TopologyLayout
-	if err := models.DB.First(&row, id).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&row, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "个人视图书签不存在"})
 			return
@@ -475,13 +476,14 @@ func UpsertCanonicalTopologyLayout(c *gin.Context) {
 	}
 	vpJSON, _ := json.Marshal(vpVal)
 
+	productID := GetProductID(c)
 	uc := commonAuth.GetUserContext(c)
 	var beforeSummary *topologyLayoutAuditSummary
 	var savedRow models.TopologyLayout
 
 	txErr := models.DB.Transaction(func(tx *gorm.DB) error {
 		var existing models.TopologyLayout
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		err := applyProductScope(tx.Clauses(clause.Locking{Strength: "UPDATE"}), productID).
 			Where("scope = ? AND view = ?", models.ScopeShared, view).
 			First(&existing).Error
 
@@ -490,6 +492,7 @@ func UpsertCanonicalTopologyLayout(c *gin.Context) {
 				return errLayoutRevisionConflict
 			}
 			newRow := models.TopologyLayout{
+				ProductID:        productID,
 				Scope:            models.ScopeShared,
 				View:             view,
 				OwnerID:          nil,
@@ -586,7 +589,7 @@ func ResetCanonicalTopologyLayout(c *gin.Context) {
 	}
 
 	var existing models.TopologyLayout
-	if err := models.DB.Where("scope = ? AND view = ?", models.ScopeShared, view).First(&existing).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).Where("scope = ? AND view = ?", models.ScopeShared, view).First(&existing).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "该视图尚未发布团队基准布局"})
 			return
@@ -686,6 +689,7 @@ func CreatePersonalTopologyLayout(c *gin.Context) {
 	}
 	vpJSON, _ := json.Marshal(vpVal)
 
+	productID := GetProductID(c)
 	uc := commonAuth.GetUserContext(c)
 	ownerID := uc.UserID
 	var createdRow models.TopologyLayout
@@ -697,7 +701,7 @@ func CreatePersonalTopologyLayout(c *gin.Context) {
 		}
 
 		var count int64
-		if err := tx.Model(&models.TopologyLayout{}).
+		if err := applyProductScope(tx.Model(&models.TopologyLayout{}), productID).
 			Where("scope = ? AND owner_id = ?", models.ScopePrivate, ownerID).
 			Count(&count).Error; err != nil {
 			return err
@@ -707,7 +711,7 @@ func CreatePersonalTopologyLayout(c *gin.Context) {
 		}
 
 		var dupCount int64
-		if err := tx.Model(&models.TopologyLayout{}).
+		if err := applyProductScope(tx.Model(&models.TopologyLayout{}), productID).
 			Where("scope = ? AND owner_id = ? AND view = ? AND name = ?", models.ScopePrivate, ownerID, view, name).
 			Count(&dupCount).Error; err != nil {
 			return err
@@ -717,7 +721,7 @@ func CreatePersonalTopologyLayout(c *gin.Context) {
 		}
 
 		if req.IsDefault {
-			if err := tx.Model(&models.TopologyLayout{}).
+			if err := applyProductScope(tx.Model(&models.TopologyLayout{}), productID).
 				Where("scope = ? AND owner_id = ? AND view = ? AND focus_scope = ? AND is_default = ?", models.ScopePrivate, ownerID, view, focusScope, true).
 				Update("is_default", false).Error; err != nil {
 				return err
@@ -725,6 +729,7 @@ func CreatePersonalTopologyLayout(c *gin.Context) {
 		}
 
 		newRow := models.TopologyLayout{
+			ProductID:        productID,
 			Scope:            models.ScopePrivate,
 			View:             view,
 			OwnerID:          &ownerID,
@@ -843,6 +848,7 @@ func UpdatePersonalTopologyLayout(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	uc := commonAuth.GetUserContext(c)
 	var beforeSummary topologyLayoutAuditSummary
 	var updatedRow models.TopologyLayout
@@ -853,7 +859,7 @@ func UpdatePersonalTopologyLayout(c *gin.Context) {
 		}
 
 		var row models.TopologyLayout
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, id).Error; err != nil {
+		if err := applyProductScope(tx.Clauses(clause.Locking{Strength: "UPDATE"}), productID).First(&row, id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errLayoutNotFound
 			}
@@ -873,7 +879,7 @@ func UpdatePersonalTopologyLayout(c *gin.Context) {
 			newName := strings.TrimSpace(*req.Name)
 			if newName != row.Name {
 				var dupCount int64
-				if err := tx.Model(&models.TopologyLayout{}).
+				if err := applyProductScope(tx.Model(&models.TopologyLayout{}), productID).
 					Where("scope = ? AND owner_id = ? AND view = ? AND name = ? AND id <> ?", models.ScopePrivate, uc.UserID, row.View, newName, row.ID).
 					Count(&dupCount).Error; err != nil {
 					return err
@@ -915,7 +921,7 @@ func UpdatePersonalTopologyLayout(c *gin.Context) {
 		}
 
 		if row.IsDefault {
-			if err := tx.Model(&models.TopologyLayout{}).
+			if err := applyProductScope(tx.Model(&models.TopologyLayout{}), productID).
 				Where("scope = ? AND owner_id = ? AND view = ? AND focus_scope = ? AND is_default = ? AND id <> ?", models.ScopePrivate, uc.UserID, row.View, row.FocusScope, true, row.ID).
 				Update("is_default", false).Error; err != nil {
 				return err
@@ -978,7 +984,7 @@ func DeletePersonalTopologyLayout(c *gin.Context) {
 
 	uc := commonAuth.GetUserContext(c)
 	var row models.TopologyLayout
-	if err := models.DB.First(&row, id).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&row, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "个人视图书签不存在"})
 			return

@@ -38,6 +38,7 @@ var (
 
 // ServiceContractInput 创建多实现服务契约入参
 type ServiceContractInput struct {
+	ProductID           uint
 	ServiceName         string
 	DefinerModuleID     uint64
 	ProvideMode         string
@@ -76,6 +77,7 @@ type AttachExclusiveToContractInput struct {
 
 // ServiceContractFilter 列表查询过滤器
 type ServiceContractFilter struct {
+	ProductID       uint
 	DefinerModuleID uint64
 	ServiceName     string
 	Search          string
@@ -213,7 +215,7 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 	}
 
 	var definer models.Module
-	if err := db.First(&definer, in.DefinerModuleID).Error; err != nil {
+	if err := db.Preload("Subsystem").First(&definer, in.DefinerModuleID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrModuleNotFound
 		}
@@ -221,6 +223,13 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 	}
 	if definer.ModuleKind != models.ModuleKindContractLib {
 		return nil, ErrDefinerNotContractLib
+	}
+	pid := in.ProductID
+	if definer.Subsystem != nil && definer.Subsystem.ProductID > 0 {
+		if pid > 0 && pid != definer.Subsystem.ProductID {
+			return nil, ErrModuleNotFound
+		}
+		pid = definer.Subsystem.ProductID
 	}
 
 	provideMode := strings.TrimSpace(in.ProvideMode)
@@ -236,10 +245,10 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 			return err
 		}
 
-		// 2. 检查独占服务或自定义唯一运行期服务名是否已占用该 service_name
+		// 2. 检查同产品独占服务或自定义唯一运行期服务名是否已占用该 service_name
 		var exclCount int64
 		if err := tx.Model(&models.ModuleService{}).
-			Where("service_name = ? AND (contract_id IS NULL OR is_custom_service_name = true)", serviceName).
+			Where("product_id = ? AND service_name = ? AND (contract_id IS NULL OR is_custom_service_name = true)", pid, serviceName).
 			Count(&exclCount).Error; err != nil {
 			return err
 		}
@@ -247,10 +256,10 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 			return ErrServiceNameOccupiedByExclusive
 		}
 
-		// 3. 检查契约表中是否已存在
+		// 3. 检查同产品契约表中是否已存在
 		var contractCount int64
 		if err := tx.Model(&models.ServiceContract{}).
-			Where("service_name = ?", serviceName).
+			Where("product_id = ? AND service_name = ?", pid, serviceName).
 			Count(&contractCount).Error; err != nil {
 			return err
 		}
@@ -259,6 +268,7 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 		}
 
 		contract := &models.ServiceContract{
+			ProductID:       pid,
 			ServiceName:     serviceName,
 			DefinerModuleID: in.DefinerModuleID,
 			ProvideMode:     provideMode,
@@ -286,9 +296,13 @@ func CreateServiceContract(db *gorm.DB, in ServiceContractInput) (*models.Servic
 }
 
 // GetServiceContract 查询契约详情及其实现矩阵与分发消费方
-func GetServiceContract(db *gorm.DB, id uint64) (*ServiceContractDetailDTO, error) {
+func GetServiceContract(db *gorm.DB, id uint64, productID ...uint) (*ServiceContractDetailDTO, error) {
 	var contract models.ServiceContract
-	if err := db.Preload("DefinerModule.Subsystem").First(&contract, id).Error; err != nil {
+	q := db.Preload("DefinerModule.Subsystem").Where("id = ?", id)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&contract).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrServiceContractNotFound
 		}
@@ -408,6 +422,9 @@ func ListServiceContracts(db *gorm.DB, filter ServiceContractFilter) ([]ServiceC
 	}
 
 	query := db.Model(&models.ServiceContract{}).Preload("DefinerModule.Subsystem")
+	if filter.ProductID > 0 {
+		query = query.Where("product_id = ?", filter.ProductID)
+	}
 	if filter.DefinerModuleID > 0 {
 		query = query.Where("definer_module_id = ?", filter.DefinerModuleID)
 	}
@@ -512,9 +529,13 @@ func ListServiceContracts(db *gorm.DB, filter ServiceContractFilter) ([]ServiceC
 }
 
 // UpdateServiceContract 更新契约属性（标签与说明）
-func UpdateServiceContract(db *gorm.DB, id uint64, in UpdateServiceContractInput) (*models.ServiceContract, *models.ServiceContract, error) {
+func UpdateServiceContract(db *gorm.DB, id uint64, in UpdateServiceContractInput, productID ...uint) (*models.ServiceContract, *models.ServiceContract, error) {
 	var before models.ServiceContract
-	if err := db.First(&before, id).Error; err != nil {
+	q := db.Where("id = ?", id)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&before).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrServiceContractNotFound
 		}
@@ -538,9 +559,13 @@ func UpdateServiceContract(db *gorm.DB, id uint64, in UpdateServiceContractInput
 }
 
 // DeleteServiceContract 删除契约（存在关联实现或分发依赖时阻断）
-func DeleteServiceContract(db *gorm.DB, id uint64) (*models.ServiceContract, error) {
+func DeleteServiceContract(db *gorm.DB, id uint64, productID ...uint) (*models.ServiceContract, error) {
 	var contract models.ServiceContract
-	if err := db.First(&contract, id).Error; err != nil {
+	q := db.Where("id = ?", id)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&contract).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrServiceContractNotFound
 		}
@@ -578,7 +603,7 @@ func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContrac
 	}
 
 	var definer models.Module
-	if err := db.First(&definer, in.DefinerModuleID).Error; err != nil {
+	if err := db.Preload("Subsystem").First(&definer, in.DefinerModuleID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrModuleNotFound
 		}
@@ -598,6 +623,9 @@ func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContrac
 	if targetSvc.ContractID != nil {
 		return nil, nil, ErrNotExclusiveService
 	}
+	if definer.Subsystem != nil && definer.Subsystem.ProductID != targetSvc.ProductID {
+		return nil, nil, ErrModuleNotFound
+	}
 
 	var createdContract *models.ServiceContract
 	var updatedSvc *models.ModuleService
@@ -608,9 +636,9 @@ func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContrac
 			return err
 		}
 
-		// 2. 检查契约是否已存在
+		// 2. 检查同产品契约是否已存在
 		var contractCount int64
-		if err := tx.Model(&models.ServiceContract{}).Where("service_name = ?", targetSvc.ServiceName).Count(&contractCount).Error; err != nil {
+		if err := tx.Model(&models.ServiceContract{}).Where("product_id = ? AND service_name = ?", targetSvc.ProductID, targetSvc.ServiceName).Count(&contractCount).Error; err != nil {
 			return err
 		}
 		if contractCount > 0 {
@@ -619,6 +647,7 @@ func ConvertExclusiveToMultiImplContract(db *gorm.DB, in ConvertExclusiveContrac
 
 		// 3. 创建 ServiceContract
 		contract := &models.ServiceContract{
+			ProductID:       targetSvc.ProductID,
 			ServiceName:     targetSvc.ServiceName,
 			DefinerModuleID: in.DefinerModuleID,
 			ProvideMode:     models.ContractProvideModeMultiImpl,
@@ -724,6 +753,9 @@ func AttachExclusiveToMultiImplContract(db *gorm.DB, in AttachExclusiveToContrac
 			return nil, nil, 0, ErrModuleServiceNotFound
 		}
 		return nil, nil, 0, err
+	}
+	if contract.ProductID != targetSvc.ProductID {
+		return nil, nil, 0, ErrServiceContractNotFound
 	}
 	if targetSvc.ContractID != nil {
 		return nil, nil, 0, ErrNotExclusiveService

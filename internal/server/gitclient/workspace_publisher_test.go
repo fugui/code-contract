@@ -544,8 +544,14 @@ message BizEnvelope {
 }
 `
 
-	_, optBundle, _ := createPoolRepoBundleFile(t, db, "repo-swp", 401, "swp", "swp-bundle", "schema-swp", models.ProtoCategoryBaseLib, "swp/platform/ltcommon/OptionsExtensions.proto", optProto, nil)
-	_, bizBundle, _ := createPoolRepoBundleFile(t, db, "repo-biz-out", 402, "biz", "biz-out-bundle", "schema-biz-out", models.ProtoCategoryBusiness, "biz/BizEnvelope.proto", outMsgProto, []string{"sw/OptionsExtensions.proto"})
+	optRepo, optBundle, optPF := createPoolRepoBundleFile(t, db, "repo-swp", 401, "swp", "swp-bundle", "schema-swp", models.ProtoCategoryBaseLib, "swp/platform/ltcommon/OptionsExtensions.proto", optProto, nil)
+	_, bizBundle, bizPF := createPoolRepoBundleFile(t, db, "repo-biz-out", 402, "biz", "biz-out-bundle", "schema-biz-out", models.ProtoCategoryBusiness, "biz/BizEnvelope.proto", outMsgProto, []string{"sw/OptionsExtensions.proto"})
+	if err := db.Model(&models.GitRepo{}).Where("id = ?", optRepo.ID).Update("strip_prefixes_json", `["."]`).Error; err != nil {
+		t.Fatalf("update optRepo strip_prefixes_json failed: %v", err)
+	}
+	if err := db.Model(&models.ProtoFile{}).Where("id IN ?", []uint64{optPF.ID, bizPF.ID}).Update("is_uservice_source", false).Error; err != nil {
+		t.Fatalf("update is_uservice_source failed: %v", err)
+	}
 
 	_, recRep, err := RunPoolReconcile(ctx, db, PoolReconcileOptions{
 		CodesDir:    cfg.Storage.CodesDir,

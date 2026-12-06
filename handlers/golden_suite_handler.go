@@ -41,7 +41,8 @@ func ListGoldenSuites(c *gin.Context) {
 		pageSize = 25
 	}
 
-	db := models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuite{})
+	productID := GetProductID(c)
+	db := applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuite{}), productID)
 
 	if archPIDStr := c.Query("arch_process_id"); archPIDStr != "" {
 		if archPID, err := strconv.ParseUint(archPIDStr, 10, 64); err == nil && archPID > 0 {
@@ -54,7 +55,7 @@ func ListGoldenSuites(c *gin.Context) {
 	}
 
 	if serviceName := strings.TrimSpace(c.Query("service_name")); serviceName != "" {
-		expanded, expErr := topology.ExpandProtoToRuntimeServiceNames(c.Request.Context(), models.DB, serviceName)
+		expanded, expErr := topology.ExpandProtoToRuntimeServiceNamesForProduct(c.Request.Context(), models.DB, productID, serviceName)
 		if expErr == nil && len(expanded) > 0 {
 			db = db.Where(
 				"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.service_name IN ?)",
@@ -106,8 +107,8 @@ func ListGoldenSuites(c *gin.Context) {
 		models.DB.WithContext(c.Request.Context()).
 			Raw(`SELECT DISTINCT ON (golden_suite_id) golden_suite_id, result_status, created_at 
 			     FROM contract_replay_tasks 
-			     WHERE golden_suite_id IN ? 
-			     ORDER BY golden_suite_id, id DESC`, suiteIDs).
+			     WHERE product_id = ? AND golden_suite_id IN ? 
+			     ORDER BY golden_suite_id, id DESC`, productID, suiteIDs).
 			Scan(&recentTasks)
 
 		taskMap := make(map[uint64]TaskSummary)
@@ -146,7 +147,7 @@ func GetGoldenSuite(c *gin.Context) {
 	}
 
 	var suite models.GoldenSuite
-	if err := models.DB.WithContext(c.Request.Context()).Preload("ArchProcess").First(&suite, id).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()).Preload("ArchProcess"), GetProductID(c)).First(&suite, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "黄金契约套件不存在"})
 			return
@@ -214,9 +215,10 @@ func CurateGoldenSuite(c *gin.Context) {
 		userID = uc.UserID
 	}
 
+	productID := GetProductID(c)
 	// 1. 校验源 RecordingSession 与 Anti-IDOR
 	var session models.RecordingSession
-	if err := models.DB.WithContext(c.Request.Context()).First(&session, req.SessionID).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&session, req.SessionID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "录制批次不存在"})
 			return
@@ -232,7 +234,7 @@ func CurateGoldenSuite(c *gin.Context) {
 	// 2. 加载选定RPC 记录并校验
 	var records []models.RpcRecord
 	if err := models.DB.WithContext(c.Request.Context()).
-		Where("id IN ? AND session_id = ?", req.RecordIDs, req.SessionID).
+		Where("product_id = ? AND id IN ? AND session_id = ?", productID, req.RecordIDs, req.SessionID).
 		Find(&records).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询选定RPC 记录失败: " + err.Error()})
 		return
@@ -262,7 +264,7 @@ func CurateGoldenSuite(c *gin.Context) {
 	}
 
 	var procs []models.Process
-	if err := models.DB.WithContext(c.Request.Context()).Where("id IN ?", procIDs).Find(&procs).Error; err != nil {
+	if err := applyProcessProductScope(models.DB.WithContext(c.Request.Context()), productID).Where("id IN ?", procIDs).Find(&procs).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询进程信息失败: " + err.Error()})
 		return
 	}
@@ -280,7 +282,7 @@ func CurateGoldenSuite(c *gin.Context) {
 	// 3. 确定目标 GoldenSuite (写入既有套件或新建套件)
 	var suite models.GoldenSuite
 	if req.SuiteID != nil && *req.SuiteID > 0 {
-		if err := models.DB.WithContext(c.Request.Context()).First(&suite, *req.SuiteID).Error; err != nil {
+		if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&suite, *req.SuiteID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "目标黄金契约套件不存在"})
 				return
@@ -300,10 +302,17 @@ func CurateGoldenSuite(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "选定RPC 记录所属架构进程与新建套件声明架构进程不一致"})
 			return
 		}
+		if req.NewSuite.ArchProcessID > 0 {
+			var ap models.ArchProcess
+			if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&ap, req.NewSuite.ArchProcessID).Error; err != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "指定的架构进程不存在或不属于当前产品"})
+				return
+			}
+		}
 
-		// 检查 Code 唯一性
+		// 检查同产品下 Code 唯一性
 		var existingCount int64
-		models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuite{}).
+		applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuite{}), productID).
 			Where("code = ?", req.NewSuite.Code).Count(&existingCount)
 		if existingCount > 0 {
 			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("套件编码 [%s] 已被占用", req.NewSuite.Code)})
@@ -320,6 +329,7 @@ func CurateGoldenSuite(c *gin.Context) {
 		}
 
 		suite = models.GoldenSuite{
+			ProductID:        productID,
 			Code:             req.NewSuite.Code,
 			Name:             req.NewSuite.Name,
 			ArchProcessID:    req.NewSuite.ArchProcessID,
@@ -343,12 +353,12 @@ func CurateGoldenSuite(c *gin.Context) {
 	// 4. 检索同批次属于该进程的 EGRESS 记录以提取 ScopedMocks 和历史下游端点
 	var egressRecords []models.RpcRecord
 	_ = models.DB.WithContext(c.Request.Context()).
-		Where("session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", req.SessionID).
+		Where("product_id = ? AND session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", productID, req.SessionID).
 		Limit(500).Find(&egressRecords).Error
 
 	var srcSession models.RecordingSession
 	itemCSGSnapshots := datatypes.JSON([]byte("[]"))
-	if err := models.DB.WithContext(c.Request.Context()).
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).
 		Select("id, csg_snapshots").
 		First(&srcSession, req.SessionID).Error; err == nil && len(srcSession.CSGSnapshots) > 0 {
 		copied := make([]byte, len(srcSession.CSGSnapshots))
@@ -471,7 +481,7 @@ func UpdateGoldenSuite(c *gin.Context) {
 	}
 
 	var suite models.GoldenSuite
-	if err := models.DB.WithContext(c.Request.Context()).First(&suite, id).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&suite, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "黄金契约套件不存在"})
 			return
@@ -539,6 +549,10 @@ func UpdateGoldenSuiteItem(c *gin.Context) {
 	itemId, err := strconv.ParseUint(c.Param("itemId"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的用例 ID"})
+		return
+	}
+	if _, findErr := findGoldenSuiteInProduct(models.DB.WithContext(c.Request.Context()), GetProductID(c), id); findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "黄金契约套件不存在"})
 		return
 	}
 
@@ -609,6 +623,10 @@ func DeleteGoldenSuiteItem(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的用例 ID"})
 		return
 	}
+	if _, findErr := findGoldenSuiteInProduct(models.DB.WithContext(c.Request.Context()), GetProductID(c), id); findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "黄金契约套件不存在"})
+		return
+	}
 
 	var item models.GoldenSuiteItem
 	if err := models.DB.WithContext(c.Request.Context()).
@@ -649,7 +667,7 @@ func DeleteGoldenSuite(c *gin.Context) {
 	}
 
 	var suite models.GoldenSuite
-	if err := models.DB.WithContext(c.Request.Context()).First(&suite, id).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&suite, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "黄金契约套件不存在"})
 			return
@@ -704,6 +722,15 @@ func ExecuteGoldenSuite(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数校验失败: " + err.Error()})
+		return
+	}
+	productID := GetProductID(c)
+	if _, findErr := findGoldenSuiteInProduct(models.DB.WithContext(c.Request.Context()), productID, id); findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "黄金契约套件不存在"})
+		return
+	}
+	if _, findErr := findAgentInProduct(models.DB.WithContext(c.Request.Context()), productID, req.EnvAgentID); findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "目标执行 Agent 不存在或不属于当前产品"})
 		return
 	}
 

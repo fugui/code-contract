@@ -271,7 +271,7 @@ func HandleGitMRWebhook(c *gin.Context) {
 func ListMRCheckRuns(c *gin.Context) {
 	db := models.DB
 	page, pageSize := parseMRPageParams(c)
-	q := db.Model(&models.MRCheckRun{}).Preload("GitRepo").Preload("Bundle")
+	q := applyProductScope(db.Model(&models.MRCheckRun{}), GetProductID(c)).Preload("GitRepo").Preload("Bundle")
 
 	if repoIDStr := strings.TrimSpace(c.Query("git_repo_id")); repoIDStr != "" {
 		if repoID, err := strconv.ParseUint(repoIDStr, 10, 64); err == nil && repoID > 0 {
@@ -336,7 +336,7 @@ func GetMRCheckRunDetail(c *gin.Context) {
 	}
 
 	var run models.MRCheckRun
-	if err := db.Preload("GitRepo").Preload("Bundle").First(&run, id).Error; err != nil {
+	if err := applyProductScope(db.Preload("GitRepo").Preload("Bundle"), GetProductID(c)).First(&run, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "MR 门禁检查记录不存在"})
 			return
@@ -401,6 +401,16 @@ func OverrideMRCheckRun(c *gin.Context) {
 		}
 	}
 
+	var existingRun models.MRCheckRun
+	if err := applyProductScope(db, GetProductID(c)).Select("id").First(&existingRun, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrMRCheckRunNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取 MR 门禁检查记录失败"})
+		return
+	}
+
 	runner := gitclient.NewMRGateRunner(db, reg, GetGlobalSSEBroker())
 	updatedRun, beforeRun, overrideErr := runner.ApplyAdminOverride(c.Request.Context(), id, operatorID, operatorName, reason)
 	if overrideErr != nil {
@@ -458,6 +468,16 @@ func RerunMRCheckRun(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的检查记录 ID"})
+		return
+	}
+
+	var existingRun models.MRCheckRun
+	if err := applyProductScope(db, GetProductID(c)).Select("id").First(&existingRun, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrMRCheckRunNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取 MR 门禁检查记录失败"})
 		return
 	}
 

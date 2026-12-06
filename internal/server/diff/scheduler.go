@@ -33,6 +33,7 @@ var (
 
 // CreateReplayTaskReq 创建并下发重放任务请求
 type CreateReplayTaskReq struct {
+	ProductID         uint     `json:"-"`
 	Name              string   `json:"name" binding:"required"`
 	SessionID         uint64   `json:"session_id" binding:"required"`
 	SourceProcessID   uint64   `json:"source_process_id" binding:"required"`
@@ -47,6 +48,7 @@ type CreateReplayTaskReq struct {
 
 // ReplayTaskListQuery 任务列表筛选
 type ReplayTaskListQuery struct {
+	ProductID       uint   `form:"-"`
 	SessionID       uint64 `form:"session_id"`
 	GoldenSuiteID   uint64 `form:"golden_suite_id"`
 	TriggerSource   string `form:"trigger_source"`
@@ -127,9 +129,13 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		return nil, sErr
 	}
 
-	// 1. 加载 Session 并校验 Anti-IDOR
+	// 1. 加载 Session 并校验 Anti-IDOR 与产品边界
 	var session models.RecordingSession
-	if err := s.db.WithContext(ctx).Where("id = ?", req.SessionID).First(&session).Error; err != nil {
+	sessQ := s.db.WithContext(ctx).Where("id = ?", req.SessionID)
+	if req.ProductID > 0 {
+		sessQ = sessQ.Where("product_id = ?", req.ProductID)
+	}
+	if err := sessQ.First(&session).Error; err != nil {
 		return nil, errors.New("404 Not Found: 录制会话不存在")
 	}
 	if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
@@ -146,6 +152,13 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 	if targetProc.Agent.Scope == models.ScopePrivate && (targetProc.Agent.OwnerID == nil || *targetProc.Agent.OwnerID != userID) && !isAdmin {
 		return nil, ErrForbiddenPrivateAgent
+	}
+	taskPID := req.ProductID
+	if taskPID == 0 {
+		taskPID = session.ProductID
+	}
+	if targetProc.Agent.ProductID != session.ProductID || (taskPID > 0 && targetProc.Agent.ProductID != taskPID) {
+		return nil, errors.New("403 Forbidden: 录制会话与目标 Agent 不属于同一产品")
 	}
 
 	// 3. 加载源进程（优先从 session.ProcessSnapshots 获取，解耦源进程被卸载后依然可重放）
@@ -196,7 +209,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 
 	// 5. 跨 Agent 同构进程模块兼容性校验 (F-12.1, ADR-09)
 	var provideServices []models.ModuleService
-	_ = s.db.WithContext(ctx).Where("module_id IS NOT NULL").Find(&provideServices).Error
+	_ = s.db.WithContext(ctx).Where("product_id = ? AND module_id IS NOT NULL", session.ProductID).Find(&provideServices).Error
 	provideMap := make(map[string]uint64)
 	for _, svc := range provideServices {
 		if svc.ModuleID == nil || *svc.ModuleID == 0 {
@@ -208,7 +221,10 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 
 	archProcModules := make(map[uint64][]uint64)
 	var allMods []models.Module
-	_ = s.db.WithContext(ctx).Where("arch_process_id IS NOT NULL").Find(&allMods).Error
+	_ = s.db.WithContext(ctx).
+		Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id").
+		Where("s.product_id = ? AND contract_modules.arch_process_id IS NOT NULL", session.ProductID).
+		Find(&allMods).Error
 	for _, m := range allMods {
 		if m.ArchProcessID != nil {
 			archProcModules[*m.ArchProcessID] = append(archProcModules[*m.ArchProcessID], m.ID)
@@ -253,6 +269,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	sessID := req.SessionID
 
 	task := &models.ReplayTask{
+		ProductID:         session.ProductID,
 		TaskNo:            taskNo,
 		Name:              req.Name,
 		TriggerSource:     triggerSource,
@@ -526,8 +543,9 @@ EVALUATE:
 			resultFallback = result.Status
 		}
 
-		eval := evaluateReplayItem(
+		eval := evaluateReplayItemForProduct(
 			s.dec,
+			task.ProductID,
 			rec.ServiceName,
 			rec.Operation,
 			rec.ExchangeType,
@@ -562,7 +580,7 @@ EVALUATE:
 			CreatedAt:       time.Now(),
 		}
 		if createErr := s.db.Create(&replayItem).Error; createErr == nil {
-			hub.GetGlobalSSEBroker().BroadcastReplayItemDone(task.ID, replayItem.ID, recID, replayItem.ResultStatus, replayItem.LatencyUs)
+			hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, recID, replayItem.ResultStatus, replayItem.LatencyUs)
 		}
 	}
 
@@ -605,7 +623,7 @@ EVALUATE:
 	}
 	txRes := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", task.ID, "CANCELLED").Updates(updates)
 	if txRes.RowsAffected > 0 {
-		hub.GetGlobalSSEBroker().BroadcastReplayCompleted(task.ID, "COMPLETED", finalStatus, len(records), passedCount, mockHitCount, mockMissCount)
+		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(records), passedCount, mockHitCount, mockMissCount)
 	}
 }
 
@@ -625,9 +643,14 @@ func (s *ReplayScheduler) CancelTask(
 	taskID uint64,
 	userID uint,
 	isAdmin bool,
+	productID ...uint,
 ) (*models.ReplayTask, error) {
 	var task models.ReplayTask
-	if err := s.db.WithContext(ctx).Preload("Agent").Where("id = ?", taskID).First(&task).Error; err != nil {
+	q := s.db.WithContext(ctx).Preload("Agent").Where("id = ?", taskID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&task).Error; err != nil {
 		return nil, ErrTaskNotFound
 	}
 	if task.OwnerID != userID && !isAdmin {
@@ -668,9 +691,14 @@ func (s *ReplayScheduler) RediffTask(
 	extraIgnorePaths []string,
 	userID uint,
 	isAdmin bool,
+	productID ...uint,
 ) (*models.ReplayTask, error) {
 	var task models.ReplayTask
-	if err := s.db.WithContext(ctx).Preload("GoldenSuite").Where("id = ?", taskID).First(&task).Error; err != nil {
+	q := s.db.WithContext(ctx).Preload("GoldenSuite").Where("id = ?", taskID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&task).Error; err != nil {
 		return nil, ErrTaskNotFound
 	}
 	if task.OwnerID != userID && !isAdmin {
@@ -759,8 +787,8 @@ func (s *ReplayScheduler) RediffTask(
 		}
 
 		itemStatus := models.ReplayResultPass
-		diffRes, fieldDiffs, failedLayer, errMsg := diffHeadersAndPayloads(
-			s.dec, item.ServiceName, item.Operation, baseRsp, item.RawActualPacket, itemIgnorePaths,
+		diffRes, fieldDiffs, failedLayer, errMsg := diffHeadersAndPayloadsForProduct(
+			s.dec, task.ProductID, item.ServiceName, item.Operation, baseRsp, item.RawActualPacket, itemIgnorePaths,
 		)
 		if failedLayer > 0 {
 			itemStatus = models.ReplayResultFailed
@@ -769,7 +797,7 @@ func (s *ReplayScheduler) RediffTask(
 		}
 		itemStatuses = append(itemStatuses, itemStatus)
 
-		actualPayload := decodeActualPayloadJSON(s.dec, item.ServiceName, item.Operation, item.RawActualPacket)
+		actualPayload := decodeActualPayloadJSONForProduct(s.dec, task.ProductID, item.ServiceName, item.Operation, item.RawActualPacket)
 		diffBytes, _ := json.Marshal(fieldDiffs)
 		upd := map[string]interface{}{
 			"result_status": itemStatus,
@@ -805,9 +833,13 @@ func (s *ReplayScheduler) RediffTask(
 }
 
 // GetTask 获取单个任务
-func (s *ReplayScheduler) GetTask(ctx context.Context, taskID uint64, userID uint, isAdmin bool) (*models.ReplayTask, error) {
+func (s *ReplayScheduler) GetTask(ctx context.Context, taskID uint64, userID uint, isAdmin bool, productID ...uint) (*models.ReplayTask, error) {
 	var task models.ReplayTask
-	if err := s.db.WithContext(ctx).Preload("Session").Preload("GoldenSuite").Preload("TargetProcess").Where("id = ?", taskID).First(&task).Error; err != nil {
+	q := s.db.WithContext(ctx).Preload("Session").Preload("GoldenSuite").Preload("TargetProcess").Where("id = ?", taskID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&task).Error; err != nil {
 		return nil, ErrTaskNotFound
 	}
 	if !canReadReplayTask(task.OwnerID, task.TriggerSource, userID, isAdmin) {
@@ -827,6 +859,9 @@ func (s *ReplayScheduler) ListTasks(ctx context.Context, query ReplayTaskListQue
 	}
 
 	db := s.db.WithContext(ctx).Model(&models.ReplayTask{})
+	if query.ProductID > 0 {
+		db = db.Where("product_id = ?", query.ProductID)
+	}
 	if !isAdmin {
 		db = db.Where("(owner_id = ? OR trigger_source = ?)", userID, models.TriggerSourceCIGate)
 	}
@@ -882,9 +917,13 @@ func (s *ReplayScheduler) ListTasks(ctx context.Context, query ReplayTaskListQue
 }
 
 // ListItems 分页获取重放条目 (含任务归属 Anti-IDOR 校验与 record_id 筛选)
-func (s *ReplayScheduler) ListItems(ctx context.Context, taskID uint64, query ReplayItemListQuery, userID uint, isAdmin bool) ([]models.ReplayItem, int64, error) {
+func (s *ReplayScheduler) ListItems(ctx context.Context, taskID uint64, query ReplayItemListQuery, userID uint, isAdmin bool, productID ...uint) ([]models.ReplayItem, int64, error) {
 	var task models.ReplayTask
-	if err := s.db.WithContext(ctx).Select("id", "owner_id", "trigger_source").Where("id = ?", taskID).First(&task).Error; err != nil {
+	q := s.db.WithContext(ctx).Select("id", "product_id", "owner_id", "trigger_source").Where("id = ?", taskID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&task).Error; err != nil {
 		return nil, 0, ErrTaskNotFound
 	}
 	if !canReadReplayTask(task.OwnerID, task.TriggerSource, userID, isAdmin) {
@@ -899,7 +938,7 @@ func (s *ReplayScheduler) ListItems(ctx context.Context, taskID uint64, query Re
 		db = db.Where("result_status = ?", query.ResultStatus)
 	}
 	if svc := strings.TrimSpace(query.ServiceName); svc != "" {
-		expanded, expErr := topology.ExpandProtoToRuntimeServiceNames(ctx, s.db, svc)
+		expanded, expErr := topology.ExpandProtoToRuntimeServiceNamesForProduct(ctx, s.db, task.ProductID, svc)
 		if expErr == nil && len(expanded) > 0 {
 			db = db.Where("service_name IN ?", expanded)
 		} else {
@@ -937,13 +976,17 @@ func (s *ReplayScheduler) ListItems(ctx context.Context, taskID uint64, query Re
 }
 
 // GetItem 获取单条重放条目
-func (s *ReplayScheduler) GetItem(ctx context.Context, taskID, itemID uint64, userID uint, isAdmin bool) (*models.ReplayItem, error) {
+func (s *ReplayScheduler) GetItem(ctx context.Context, taskID, itemID uint64, userID uint, isAdmin bool, productID ...uint) (*models.ReplayItem, error) {
 	var item models.ReplayItem
 	if err := s.db.WithContext(ctx).Where("task_id = ? AND id = ?", taskID, itemID).First(&item).Error; err != nil {
 		return nil, errors.New("404 Not Found: 重放条目不存在")
 	}
 	var task models.ReplayTask
-	if err := s.db.WithContext(ctx).Select("owner_id", "trigger_source").Where("id = ?", taskID).First(&task).Error; err != nil {
+	q := s.db.WithContext(ctx).Select("owner_id", "trigger_source").Where("id = ?", taskID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&task).Error; err != nil {
 		return nil, ErrTaskNotFound
 	}
 	if !canReadReplayTask(task.OwnerID, task.TriggerSource, userID, isAdmin) {
@@ -979,6 +1022,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithCSG(
 	timeoutMs int,
 	csgStrategy string,
 	csgAddr string,
+	productID ...uint,
 ) (*models.ReplayTask, error) {
 	strategy, sErr := parseCSGStrategyOrErr(csgStrategy)
 	if sErr != nil {
@@ -986,9 +1030,13 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithCSG(
 	}
 	// 1. 加载套件及用例
 	var suite models.GoldenSuite
-	if err := s.db.WithContext(ctx).Preload("ArchProcess").Preload("Items", func(db *gorm.DB) *gorm.DB {
+	suiteQ := s.db.WithContext(ctx).Preload("ArchProcess").Preload("Items", func(db *gorm.DB) *gorm.DB {
 		return db.Order("order_no ASC")
-	}).Where("id = ?", suiteID).First(&suite).Error; err != nil {
+	}).Where("id = ?", suiteID)
+	if len(productID) > 0 && productID[0] > 0 {
+		suiteQ = suiteQ.Where("product_id = ?", productID[0])
+	}
+	if err := suiteQ.First(&suite).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errors.New("404 Not Found: 黄金契约套件不存在")
 		}
@@ -1009,6 +1057,9 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithCSG(
 	}
 	if agent.Scope == models.ScopePrivate && (agent.OwnerID == nil || *agent.OwnerID != userID) && !isAdmin {
 		return nil, ErrForbiddenPrivateAgent
+	}
+	if agent.ProductID != suite.ProductID {
+		return nil, errors.New("403 Forbidden: 黄金套件与目标 Agent 不属于同一产品")
 	}
 
 	// 3. 查找该 Agent 上绑定的与 suite.ArchProcessID 匹配的目标进程
@@ -1041,6 +1092,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithCSG(
 	tgtPID := targetProc.ID
 
 	task := &models.ReplayTask{
+		ProductID:         suite.ProductID,
 		TaskNo:            taskNo,
 		Name:              fmt.Sprintf("[%s] %s 脱机回归", suite.Code, suite.Name),
 		TriggerSource:     triggerSource,
@@ -1129,6 +1181,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithCSG(
 	waitLeaseSec int,
 	csgStrategy string,
 	csgAddr string,
+	productID ...uint,
 ) (*models.ReplayTask, error) {
 	strategy, sErr := parseCSGStrategyOrErr(csgStrategy)
 	if sErr != nil {
@@ -1136,9 +1189,13 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithCSG(
 	}
 	// 1. 加载套件及用例
 	var suite models.GoldenSuite
-	if err := s.db.WithContext(ctx).Preload("ArchProcess").Preload("Items", func(db *gorm.DB) *gorm.DB {
+	suiteQ := s.db.WithContext(ctx).Preload("ArchProcess").Preload("Items", func(db *gorm.DB) *gorm.DB {
 		return db.Order("order_no ASC")
-	}).Where("id = ?", suiteID).First(&suite).Error; err != nil {
+	}).Where("id = ?", suiteID)
+	if len(productID) > 0 && productID[0] > 0 {
+		suiteQ = suiteQ.Where("product_id = ?", productID[0])
+	}
+	if err := suiteQ.First(&suite).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errors.New("404 Not Found: 黄金契约套件不存在")
 		}
@@ -1159,6 +1216,9 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithCSG(
 	}
 	if agent.Scope == models.ScopePrivate && (agent.OwnerID == nil || *agent.OwnerID != userID) && !isAdmin {
 		return nil, ErrForbiddenPrivateAgent
+	}
+	if agent.ProductID != suite.ProductID {
+		return nil, errors.New("403 Forbidden: 黄金套件与目标 Agent 不属于同一产品")
 	}
 	if agent.Status != models.AgentStatusOnline {
 		return nil, ErrAgentOffline
@@ -1488,8 +1548,9 @@ EVALUATE_SUITE:
 			}
 		}
 
-		eval := evaluateReplayItem(
+		eval := evaluateReplayItemForProduct(
 			s.dec,
+			task.ProductID,
 			item.ServiceName,
 			item.Operation,
 			"",
@@ -1525,7 +1586,7 @@ EVALUATE_SUITE:
 			CreatedAt:       time.Now(),
 		}
 		if createErr := s.db.Create(&replayItem).Error; createErr == nil {
-			hub.GetGlobalSSEBroker().BroadcastReplayItemDone(task.ID, replayItem.ID, curItemID, replayItem.ResultStatus, replayItem.LatencyUs)
+			hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, curItemID, replayItem.ResultStatus, replayItem.LatencyUs)
 		}
 	}
 
@@ -1582,7 +1643,7 @@ EVALUATE_SUITE:
 	}
 	txRes := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", task.ID, "CANCELLED").Updates(updates)
 	if txRes.RowsAffected > 0 {
-		hub.GetGlobalSSEBroker().BroadcastReplayCompleted(task.ID, "COMPLETED", finalStatus, len(items), passedCount, mockHitCount, mockMissCount)
+		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(items), passedCount, mockHitCount, mockMissCount)
 	}
 
 	return nil

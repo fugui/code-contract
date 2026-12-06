@@ -67,25 +67,37 @@ type DecideResult struct {
 }
 
 // SynthesizeDependencySuggestions 基于权威 SHARED 环境非 RETIRED ProcessDependency 反向合成逻辑依赖建议
-func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB) ([]DepSuggestionDTO, error) {
+func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB, productID ...uint) ([]DepSuggestionDTO, error) {
+	pid := uint(0)
+	if len(productID) > 0 {
+		pid = productID[0]
+	}
 	var procDeps []models.ProcessDependency
-	if err := db.WithContext(ctx).
+	pdQ := db.WithContext(ctx).
 		Preload("Agent").
 		Preload("ConsumerArchProcess").
 		Preload("Service.Module").
 		Preload("Service.Contract").
-		Where("status <> ? AND service_id IS NOT NULL", models.PlacementStatusRetired).
-		Order("consumer_arch_process_id ASC, service_id ASC").
+		Joins("JOIN contract_agents a ON a.id = contract_process_dependencies.agent_id").
+		Where("contract_process_dependencies.status <> ? AND contract_process_dependencies.service_id IS NOT NULL", models.PlacementStatusRetired)
+	if pid > 0 {
+		pdQ = pdQ.Where("a.product_id = ?", pid)
+	}
+	if err := pdQ.
+		Order("contract_process_dependencies.consumer_arch_process_id ASC, contract_process_dependencies.service_id ASC").
 		Find(&procDeps).Error; err != nil {
 		return nil, err
 	}
 
 	// 加载所有绑定进程的 BUSINESS 模块
 	var mods []models.Module
-	if err := db.WithContext(ctx).
-		Where("arch_process_id IS NOT NULL AND module_kind = ?", models.ModuleKindBusiness).
-		Order("id ASC").
-		Find(&mods).Error; err != nil {
+	modQ := db.WithContext(ctx).
+		Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id").
+		Where("contract_modules.arch_process_id IS NOT NULL AND contract_modules.module_kind = ?", models.ModuleKindBusiness)
+	if pid > 0 {
+		modQ = modQ.Where("s.product_id = ?", pid)
+	}
+	if err := modQ.Order("contract_modules.id ASC").Find(&mods).Error; err != nil {
 		return nil, err
 	}
 	modsByAP := make(map[uint64][]models.Module)
@@ -97,7 +109,11 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB) ([]DepSug
 
 	// 加载已有逻辑依赖与已有裁决用于去重过滤
 	var existingDeps []models.ModuleDependency
-	if err := db.WithContext(ctx).Find(&existingDeps).Error; err != nil {
+	depQ := db.WithContext(ctx)
+	if pid > 0 {
+		depQ = depQ.Where("product_id = ?", pid)
+	}
+	if err := depQ.Find(&existingDeps).Error; err != nil {
 		return nil, err
 	}
 	depByModSvc := make(map[[2]uint64]bool, len(existingDeps))
@@ -112,7 +128,11 @@ func SynthesizeDependencySuggestions(ctx context.Context, db *gorm.DB) ([]DepSug
 	}
 
 	var decisions []models.DependencyDecision
-	if err := db.WithContext(ctx).Find(&decisions).Error; err != nil {
+	decQ := db.WithContext(ctx)
+	if pid > 0 {
+		decQ = decQ.Where("product_id = ?", pid)
+	}
+	if err := decQ.Find(&decisions).Error; err != nil {
 		return nil, err
 	}
 	decidedByModSvc := make(map[[2]uint64]bool, len(decisions))
@@ -299,6 +319,9 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 	if !svc.IsClaimed() {
 		return nil, ErrModuleServiceNotFound
 	}
+	if ap.ProductID != svc.ProductID {
+		return nil, ErrArchProcessNotFound
+	}
 
 	var apMods []models.Module
 	if err := db.WithContext(ctx).
@@ -358,6 +381,7 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 					}
 				}
 				dep := &models.ModuleDependency{
+					ProductID:        svc.ProductID,
 					ConsumerModuleID: consumerModID,
 					ContractID:       svc.ContractID,
 					Description:      strings.TrimSpace(in.Rationale),
@@ -403,6 +427,7 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 
 			provModID := svc.ModuleIDVal()
 			dep := &models.ModuleDependency{
+				ProductID:        svc.ProductID,
 				ConsumerModuleID: consumerModID,
 				ServiceID:        &svc.ID,
 				ProviderModuleID: &provModID,
@@ -451,6 +476,7 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, mID := range targetModuleIDs {
 			row := models.DependencyDecision{
+				ProductID:        svc.ProductID,
 				ConsumerModuleID: mID,
 				ServiceID:        svc.ID,
 				Decision:         dbDecision,

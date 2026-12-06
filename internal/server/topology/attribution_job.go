@@ -105,12 +105,16 @@ func isTerminalAttrJobStatus(status string) bool {
 }
 
 // GetAttributionJobDTO 查询单个归因回补作业的实时进度
-func GetAttributionJobDTO(ctx context.Context, db *gorm.DB, jobID uint64) (*AttributionJobDTO, error) {
+func GetAttributionJobDTO(ctx context.Context, db *gorm.DB, jobID uint64, productID ...uint) (*AttributionJobDTO, error) {
 	if db == nil {
 		return nil, errors.New("nil db")
 	}
 	var job models.AttributionJob
-	if err := db.WithContext(ctx).First(&job, jobID).Error; err != nil {
+	q := db.WithContext(ctx).Where("id = ?", jobID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&job).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrAttributionJobNotFound
 		}
@@ -120,12 +124,16 @@ func GetAttributionJobDTO(ctx context.Context, db *gorm.DB, jobID uint64) (*Attr
 }
 
 // CancelAttributionJob 创建人或管理员请求安全断点取消 REATTRIBUTE 回补任务
-func CancelAttributionJob(ctx context.Context, db *gorm.DB, op Operator, jobID uint64) (*AttributionJobDTO, error) {
+func CancelAttributionJob(ctx context.Context, db *gorm.DB, op Operator, jobID uint64, productID ...uint) (*AttributionJobDTO, error) {
 	if db == nil {
 		return nil, errors.New("nil db")
 	}
 	var job models.AttributionJob
-	if err := db.WithContext(ctx).First(&job, jobID).Error; err != nil {
+	q := db.WithContext(ctx).Where("id = ?", jobID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&job).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrAttributionJobNotFound
 		}
@@ -294,14 +302,17 @@ func (w *AttributionJobWorker) RunJob(ctx context.Context, jobID uint64) error {
 	scope := parseAttributionJobScope(job.ScopeJSON)
 	queryNames := expandAttributionServiceNames(scope.ServiceNames)
 
-	// 命中 idx_contract_rr_session_svc 查询含目标服务的所有有序 session_id
+	// 命中 idx_contract_rr_session_svc 查询同产品含目标服务的所有有序 session_id
 	var allSessions []uint64
 	if len(queryNames) > 0 {
-		if err := w.db.WithContext(ctx).
+		sq := w.db.WithContext(ctx).
 			Table("contract_rpc_records").
 			Distinct("session_id").
-			Where("service_name IN ?", queryNames).
-			Order("session_id ASC").
+			Where("service_name IN ?", queryNames)
+		if job.ProductID > 0 {
+			sq = sq.Where("product_id = ?", job.ProductID)
+		}
+		if err := sq.Order("session_id ASC").
 			Pluck("session_id", &allSessions).Error; err != nil {
 			return err
 		}
@@ -467,7 +478,7 @@ func (w *AttributionJobWorker) emitProgress(job *models.AttributionJob, scope *a
 	if w == nil || w.broadcaster == nil || job == nil || scope == nil {
 		return
 	}
-	w.broadcaster.Broadcast("attribution_job.updated", AttributionJobEventDTO{
+	payload := AttributionJobEventDTO{
 		JobID:           job.ID,
 		TriggerType:     scope.TriggerType,
 		TargetID:        scope.TargetID,
@@ -479,7 +490,14 @@ func (w *AttributionJobWorker) emitProgress(job *models.AttributionJob, scope *a
 		UnresolvedCount: scope.UnresolvedCount,
 		ConflictCount:   scope.ConflictCount,
 		LastError:       job.Error,
-	})
+	}
+	if pb, ok := w.broadcaster.(interface {
+		BroadcastForProduct(productID uint, eventType string, data any)
+	}); ok {
+		pb.BroadcastForProduct(job.ProductID, "attribution_job.updated", payload)
+		return
+	}
+	w.broadcaster.Broadcast("attribution_job.updated", payload)
 }
 
 func expandAttributionServiceNames(names []string) []string {

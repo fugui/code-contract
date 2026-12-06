@@ -10,16 +10,24 @@ type EventBroadcaster interface {
 	BroadcastToUsers(userIDs []uint, eventType string, data any)
 }
 
+// ProductEventBroadcaster 可选按产品隔离的 SSE 推送扩展接口。
+type ProductEventBroadcaster interface {
+	BroadcastForProduct(productID uint, eventType string, data any)
+	BroadcastToUsersForProduct(productID uint, userIDs []uint, eventType string, data any)
+}
+
 type sseClient struct {
-	id     uint64
-	userID uint
-	ch     chan UserSSEEvent
+	id        uint64
+	userID    uint
+	productID uint
+	ch        chan UserSSEEvent
 }
 
 // UserSSEEvent 标准化 SSE 事件结构体
 type UserSSEEvent struct {
 	Event            string
 	Data             any
+	ProductID        uint
 	SessionID        uint64
 	TaskID           uint64
 	RecipientUserIDs []uint
@@ -72,17 +80,23 @@ func (b *SSEBroker) Subscribe() (uint64, <-chan UserSSEEvent) {
 	return b.SubscribeForUser(0)
 }
 
-// SubscribeForUser 注册绑定指定认证用户 userID 的订阅客户端
+// SubscribeForUser 注册绑定指定认证用户 userID 的订阅客户端 (productID = 0)
 func (b *SSEBroker) SubscribeForUser(userID uint) (uint64, <-chan UserSSEEvent) {
+	return b.SubscribeForUserAndProduct(userID, 0)
+}
+
+// SubscribeForUserAndProduct 注册绑定指定认证用户与产品域的 SSE 订阅客户端
+func (b *SSEBroker) SubscribeForUserAndProduct(userID, productID uint) (uint64, <-chan UserSSEEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.nextID++
 	id := b.nextID
 	ch := make(chan UserSSEEvent, 128)
 	b.clients[id] = &sseClient{
-		id:     id,
-		userID: userID,
-		ch:     ch,
+		id:        id,
+		userID:    userID,
+		productID: productID,
+		ch:        ch,
 	}
 	return id, ch
 }
@@ -118,6 +132,9 @@ func (b *SSEBroker) Dispatch(evt UserSSEEvent) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	for _, cli := range b.clients {
+		if evt.ProductID > 0 && cli.productID != evt.ProductID {
+			continue
+		}
 		if targetUsers != nil {
 			if _, ok := targetUsers[cli.userID]; !ok {
 				continue
@@ -139,26 +156,47 @@ func (b *SSEBroker) Broadcast(eventType string, data any) {
 	})
 }
 
+// BroadcastForProduct 按 product_id 隔离广播公共事件。
+func (b *SSEBroker) BroadcastForProduct(productID uint, eventType string, data any) {
+	b.Dispatch(UserSSEEvent{
+		Event:     eventType,
+		Data:      data,
+		ProductID: productID,
+	})
+}
+
 // BroadcastToUsers 严格仅向 userID 匹配的在线客户端定向推送个人事件（如 notification.created，杜绝跨用户收件箱泄露）
 func (b *SSEBroker) BroadcastToUsers(userIDs []uint, eventType string, data any) {
+	b.BroadcastToUsersForProduct(0, userIDs, eventType, data)
+}
+
+// BroadcastToUsersForProduct 按 (userID, productID) 隔离定向推送事件
+func (b *SSEBroker) BroadcastToUsersForProduct(productID uint, userIDs []uint, eventType string, data any) {
 	if len(userIDs) == 0 {
 		return
 	}
 	b.Dispatch(UserSSEEvent{
 		Event:            eventType,
 		Data:             data,
+		ProductID:        productID,
 		RecipientUserIDs: userIDs,
 	})
 }
 
 // BroadcastReplayItemDone 推送单条重放请求执行与断言完成 SSE 事件
 func (b *SSEBroker) BroadcastReplayItemDone(taskID, itemID, recordID uint64, resultStatus string, latencyUs int64) {
+	b.BroadcastReplayItemDoneForProduct(0, taskID, itemID, recordID, resultStatus, latencyUs)
+}
+
+// BroadcastReplayItemDoneForProduct 按 product_id 隔离推送单条重放完成事件
+func (b *SSEBroker) BroadcastReplayItemDoneForProduct(productID uint, taskID, itemID, recordID uint64, resultStatus string, latencyUs int64) {
 	if b == nil || taskID == 0 {
 		return
 	}
 	b.Dispatch(UserSSEEvent{
-		Event:  "replay.item_done",
-		TaskID: taskID,
+		Event:     "replay.item_done",
+		ProductID: productID,
+		TaskID:    taskID,
 		Data: map[string]any{
 			"task_id":       taskID,
 			"item_id":       itemID,
@@ -171,12 +209,18 @@ func (b *SSEBroker) BroadcastReplayItemDone(taskID, itemID, recordID uint64, res
 
 // BroadcastReplayCompleted 推送重放任务整包完成汇总 SSE 事件
 func (b *SSEBroker) BroadcastReplayCompleted(taskID uint64, lifecycleState, resultStatus string, total, passed, mockHit, mockMiss int) {
+	b.BroadcastReplayCompletedForProduct(0, taskID, lifecycleState, resultStatus, total, passed, mockHit, mockMiss)
+}
+
+// BroadcastReplayCompletedForProduct 按 product_id 隔离推送重放任务完成汇总事件
+func (b *SSEBroker) BroadcastReplayCompletedForProduct(productID uint, taskID uint64, lifecycleState, resultStatus string, total, passed, mockHit, mockMiss int) {
 	if b == nil || taskID == 0 {
 		return
 	}
 	b.Dispatch(UserSSEEvent{
-		Event:  "replay.completed",
-		TaskID: taskID,
+		Event:     "replay.completed",
+		ProductID: productID,
+		TaskID:    taskID,
 		Data: map[string]any{
 			"task_id":         taskID,
 			"lifecycle_state": lifecycleState,

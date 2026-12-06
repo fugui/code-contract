@@ -164,13 +164,23 @@ func ComputeBundleSCCs(bundleIDs []uint64, g FileDependencyGraph) [][]uint64 {
 
 // ComputeBlastRadius 在文件级 DAG 上从变更文件反向求可达集，并映射到受影响的 Bundle ID 集合（按依赖序排列）。
 func ComputeBlastRadius(ctx context.Context, db *gorm.DB, changedLogicalPaths []string, excludeBundleIDs ...uint64) ([]uint64, error) {
+	return ComputeBlastRadiusForProduct(ctx, db, 0, changedLogicalPaths, excludeBundleIDs...)
+}
+
+// ComputeBlastRadiusForProduct 按产品隔离计算变更逻辑路径影响的下游 Bundle。
+func ComputeBlastRadiusForProduct(ctx context.Context, db *gorm.DB, productID uint, changedLogicalPaths []string, excludeBundleIDs ...uint64) ([]uint64, error) {
 	if db == nil || len(changedLogicalPaths) == 0 {
 		return nil, nil
 	}
 	var allFiles []models.ProtoFile
-	if err := db.WithContext(ctx).
-		Where("is_deleted = false AND pipeline_status = ? AND is_external_copy = false", models.ProtoPipelineNormalized).
-		Find(&allFiles).Error; err != nil {
+	q := db.WithContext(ctx).
+		Model(&models.ProtoFile{}).
+		Joins("JOIN contract_git_repos r ON r.id = contract_proto_files.git_repo_id").
+		Where("contract_proto_files.is_deleted = false AND contract_proto_files.pipeline_status = ? AND contract_proto_files.is_external_copy = false", models.ProtoPipelineNormalized)
+	if productID > 0 {
+		q = applyGitRepoProductFilterWithBase(q, "r", productID)
+	}
+	if err := q.Find(&allFiles).Error; err != nil {
 		return nil, err
 	}
 	g := BuildFileDependencyGraph(allFiles)
@@ -228,6 +238,7 @@ func ComputeBlastRadius(ctx context.Context, db *gorm.DB, changedLogicalPaths []
 
 // PipelineOptions 控制四段式流水线运行。
 type PipelineOptions struct {
+	ProductID             uint
 	Branch                string
 	OperatorID            uint
 	CachePolicy           string // CACHE_ONLY | FETCH_MISSING
@@ -290,6 +301,11 @@ func RunFourStagePipeline(
 	if err := db.WithContext(ctx).First(&repo, repoID).Error; err != nil {
 		return nil, err
 	}
+	pid := opts.ProductID
+	if pid == 0 && repo.ProductID != nil {
+		pid = *repo.ProductID
+	}
+	opts.ProductID = pid
 	// PLATFORM_SHARED 实时引用公共 repositories 的 URL/分支/子系统
 	var platRepo *models.Repository
 	if repo.PlatformRepoID > 0 {
@@ -310,7 +326,7 @@ func RunFourStagePipeline(
 	}
 
 	var govDoc *GovernanceConfigDoc
-	if snap, gErr := LoadActiveGovernanceConfig(ctx, db); gErr == nil && snap != nil {
+	if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, pid); gErr == nil && snap != nil {
 		d := snap.Doc
 		govDoc = &d
 	}
@@ -360,7 +376,7 @@ func RunFourStagePipeline(
 	}
 	protosDir := opts.ProtosDir
 	if strings.TrimSpace(protosDir) == "" {
-		protosDir = config.AppConfig.Storage.GetProtosDir()
+		protosDir = ResolveProductProtosDir(&config.AppConfig, pid)
 	}
 
 	skipIfUnchanged := opts.SkipIfCommitUnchanged && !opts.ForceRecompile && !opts.ForceRenormalize &&
@@ -538,6 +554,11 @@ func ReNormalizeRepo(
 	if err := db.WithContext(ctx).First(&repo, repoID).Error; err != nil {
 		return nil, err
 	}
+	pid := opts.ProductID
+	if pid == 0 && repo.ProductID != nil {
+		pid = *repo.ProductID
+	}
+	opts.ProductID = pid
 	var platRepo *models.Repository
 	if repo.PlatformRepoID > 0 {
 		var pr models.Repository
@@ -634,7 +655,7 @@ func ReNormalizeRepo(
 	}
 
 	var govDoc *GovernanceConfigDoc
-	if snap, gErr := LoadActiveGovernanceConfig(ctx, db); gErr == nil && snap != nil {
+	if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, pid); gErr == nil && snap != nil {
 		d := snap.Doc
 		govDoc = &d
 	}
@@ -648,7 +669,7 @@ func ReNormalizeRepo(
 	normVer := EffectiveNormalizerVersion(norm, opts.AuxConfigJSON)
 	protosDir := opts.ProtosDir
 	if strings.TrimSpace(protosDir) == "" {
-		protosDir = config.AppConfig.Storage.GetProtosDir()
+		protosDir = ResolveProductProtosDir(&config.AppConfig, pid)
 	}
 	opts.ForceRenormalize = true
 	return executeStagesBToD(ctx, db, reg, broadcaster, &repo, platRepo, collectRes, rawFilesMap, rawBlobSHAMap, existingByRepoPath, existingVerByFile, norm, normVer, protosDir, opts)
@@ -671,6 +692,10 @@ func executeStagesBToD(
 	protosDir string,
 	opts PipelineOptions,
 ) (*PipelineRunResult, error) {
+	pid := opts.ProductID
+	if pid == 0 && repo.ProductID != nil {
+		pid = *repo.ProductID
+	}
 	subName := ""
 	if platRepo != nil {
 		subName = platRepo.ServiceGroup
@@ -679,7 +704,7 @@ func executeStagesBToD(
 	}
 	subSlug := NormalizeSlug(subName, nil, "sub:"+subName, true)
 	repoSlug := NormalizeSlug(repo.Name, nil, fmt.Sprintf("repo:%d", repo.ID), false)
-	treeMgr := NewProtoTreeManager(protosDir)
+	treeMgr := NewProtoTreeManagerForProduct(protosDir, pid)
 
 	commitSHA := ""
 	var commitMeta gitsync.CommitMeta
@@ -712,7 +737,7 @@ func executeStagesBToD(
 	var activeGovDoc *GovernanceConfigDoc
 	if rn, ok := norm.(*RuleBasedNormalizer); ok && rn != nil && rn.Config != nil {
 		activeGovDoc = rn.Config
-	} else if snap, gErr := LoadActiveGovernanceConfig(ctx, db); gErr == nil && snap != nil {
+	} else if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, pid); gErr == nil && snap != nil {
 		d := snap.Doc
 		activeGovDoc = &d
 	}
@@ -914,6 +939,7 @@ func executeStagesBToD(
 		sort.Strings(pgList)
 		for _, cb := range buildCandidateBundles(repoSlug, pgList) {
 			bm := models.GitProtoBundle{
+				ProductID:        pid,
 				GitRepoID:        repo.ID,
 				BundleName:       cb.BundleName,
 				TargetSchemaName: cb.TargetSchemaName,
@@ -1479,7 +1505,7 @@ func executeStagesBToD(
 	}
 
 	// Stage C 后置：跨仓符号冲突预检与同哈希外部副本自动标记
-	_, _ = DetectConflictsAndMarkExternalCopies(ctx, db)
+	_, _ = DetectConflictsAndMarkExternalCopiesForProduct(ctx, db, pid)
 
 	// 读取最新 DB 状态（含外部副本标记），进入 Stage D 按 Bundle 分仓编译
 	var refreshedFiles []models.ProtoFile
@@ -1535,6 +1561,7 @@ func executeStagesBToD(
 			repoIDCopy := repo.ID
 			bundleIDCopy := b.ID
 			schema, _, _, compErr := reg.CompileAndSaveSchema(ctx, decoder.CompileProtoBundleInput{
+				ProductID:        pid,
 				Name:             b.TargetSchemaName,
 				Category:         b.Category,
 				VersionTag:       shortCommitTag(commitSHA),
@@ -1548,7 +1575,7 @@ func executeStagesBToD(
 				SourceBundleID:   &bundleIDCopy,
 				SourceCommitSHA:  commitSHA,
 				OperatorID:       opts.OperatorID,
-				SourceProvider:   decoder.NewDBProtoSourceProvider(db),
+				SourceProvider:   decoder.NewDBProtoSourceProviderForProduct(db, pid),
 			})
 			if compErr != nil {
 				st.CompileError = compErr.Error()
@@ -1576,6 +1603,7 @@ func executeStagesBToD(
 			bundleIDCopy := b.ID
 			if report, lintErr := linter.RunAndPersistScan(ctx, linter.ScanRequest{
 				DB:                db,
+				ProductID:         pid,
 				TriggerSource:     models.CheckTriggerGitSync,
 				TriggeredBy:       opts.OperatorID,
 				GitRepoID:         &repoIDCopy,
@@ -1644,9 +1672,9 @@ func executeStagesBToD(
 		for _, b := range bundles {
 			selfBundleIDs = append(selfBundleIDs, b.ID)
 		}
-		if blastIDs, bErr := ComputeBlastRadius(ctx, db, changedList, selfBundleIDs...); bErr == nil && len(blastIDs) > 0 {
+		if blastIDs, bErr := ComputeBlastRadiusForProduct(ctx, db, pid, changedList, selfBundleIDs...); bErr == nil && len(blastIDs) > 0 {
 			out.BlastRadiusBundleIDs = blastIDs
-			out.BreakingAlertCount = recompileBlastRadiusBundles(ctx, db, reg, blastIDs, opts.OperatorID)
+			out.BreakingAlertCount = recompileBlastRadiusBundlesForProduct(ctx, db, reg, blastIDs, opts.OperatorID, pid)
 		}
 	}
 
@@ -1654,6 +1682,10 @@ func executeStagesBToD(
 }
 
 func recompileBlastRadiusBundles(ctx context.Context, db *gorm.DB, reg *decoder.Registry, bundleIDs []uint64, operatorID uint) int {
+	return recompileBlastRadiusBundlesForProduct(ctx, db, reg, bundleIDs, operatorID, 0)
+}
+
+func recompileBlastRadiusBundlesForProduct(ctx context.Context, db *gorm.DB, reg *decoder.Registry, bundleIDs []uint64, operatorID uint, productID uint) int {
 	breakingAlerts := 0
 	for _, bID := range bundleIDs {
 		var b models.GitProtoBundle
@@ -1680,7 +1712,12 @@ func recompileBlastRadiusBundles(ctx context.Context, db *gorm.DB, reg *decoder.
 		}
 		repoIDCopy := b.GitRepoID
 		bundleIDCopy := b.ID
+		bPID := b.ProductID
+		if bPID == 0 {
+			bPID = productID
+		}
 		schema, _, _, compErr := reg.CompileAndSaveSchema(ctx, decoder.CompileProtoBundleInput{
+			ProductID:        bPID,
 			Name:             b.TargetSchemaName,
 			Category:         b.Category,
 			VersionTag:       "blast-radius",
@@ -1694,7 +1731,7 @@ func recompileBlastRadiusBundles(ctx context.Context, db *gorm.DB, reg *decoder.
 			SourceBundleID:   &bundleIDCopy,
 			SourceCommitSHA:  b.LastSyncCommit,
 			OperatorID:       operatorID,
-			SourceProvider:   decoder.NewDBProtoSourceProvider(db),
+			SourceProvider:   decoder.NewDBProtoSourceProviderForProduct(db, bPID),
 		})
 		if compErr != nil {
 			var bErr *decoder.SchemaBreakingError

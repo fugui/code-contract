@@ -207,6 +207,11 @@ func matchFingerprintProtoService(recOps map[string]bool, protoOpSets map[string
 
 // ExpandProtoToRuntimeServiceNames 将输入的 .pb 全限定契约名或服务名展开为关联的运行期实例服务名集合 (ADR-34 G-16/G-17)
 func ExpandProtoToRuntimeServiceNames(ctx context.Context, db *gorm.DB, rawName string) ([]string, error) {
+	return ExpandProtoToRuntimeServiceNamesForProduct(ctx, db, 0, rawName)
+}
+
+// ExpandProtoToRuntimeServiceNamesForProduct 按 product_id 展开关联运行期实例服务名集合。
+func ExpandProtoToRuntimeServiceNamesForProduct(ctx context.Context, db *gorm.DB, productID uint, rawName string) ([]string, error) {
 	trimmed := strings.TrimSpace(rawName)
 	if trimmed == "" {
 		return nil, nil
@@ -230,14 +235,18 @@ func ExpandProtoToRuntimeServiceNames(ctx context.Context, db *gorm.DB, rawName 
 	}
 
 	var contractIDs []uint64
-	if err := db.WithContext(ctx).
-		Model(&models.ServiceContract{}).
-		Where("service_name IN ?", baseKeys).
-		Pluck("id", &contractIDs).Error; err != nil {
+	cq := db.WithContext(ctx).Model(&models.ServiceContract{}).Where("service_name IN ?", baseKeys)
+	if productID > 0 {
+		cq = cq.Where("product_id = ?", productID)
+	}
+	if err := cq.Pluck("id", &contractIDs).Error; err != nil {
 		return nil, err
 	}
 
 	q := db.WithContext(ctx).Model(&models.ModuleService{})
+	if productID > 0 {
+		q = q.Where("product_id = ?", productID)
+	}
 	if len(contractIDs) > 0 {
 		q = q.Where("proto_service_name IN ? OR service_name IN ? OR contract_id IN ?", baseKeys, baseKeys, contractIDs)
 	} else {

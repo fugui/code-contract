@@ -65,6 +65,7 @@ type PoolFileState struct {
 
 // PoolReconcileOptions 控制 Stage C+ 全池协调运行参数。
 type PoolReconcileOptions struct {
+	ProductID                   uint
 	ClosureOnly                 bool
 	EnableR7AutoFix             bool
 	MaxR7Rounds                 int
@@ -235,8 +236,9 @@ type PoolReconcileReport struct {
 
 // PoolReconcileOutput 为内存态全池协调完整输出。
 type PoolReconcileOutput struct {
-	Files  []*PoolFileState
-	Report PoolReconcileReport
+	ProductID uint
+	Files     []*PoolFileState
+	Report    PoolReconcileReport
 }
 
 // poolR7R8Hook 允许 M42 注入纯 Go protocompile R7/R8 执行器（M41 阶段为 nil）。
@@ -903,8 +905,9 @@ func ReconcilePoolInMemory(ctx context.Context, inputs []PoolFileInput, opts Poo
 	recomputeReportSummaryStats(states, &report, bareExpandedCount)
 
 	return &PoolReconcileOutput{
-		Files:  states,
-		Report: report,
+		ProductID: opts.ProductID,
+		Files:     states,
+		Report:    report,
 	}, nil
 }
 
@@ -1624,8 +1627,9 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 	}
 	if !opts.AlreadyLocked {
 		lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
-			JobType: "RECONCILE",
-			Holder:  strings.TrimSpace(opts.TriggeredBy),
+			ProductID: opts.ProductID,
+			JobType:   "RECONCILE",
+			Holder:    strings.TrimSpace(opts.TriggeredBy),
 		})
 		if lErr != nil {
 			return nil, nil, lErr
@@ -1640,7 +1644,7 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 	if opts.GovernanceConfig != nil {
 		govDoc = *opts.GovernanceConfig
 		_, govSHA, _ = MarshalGovernanceConfigCanonical(govDoc)
-	} else if snap, err := LoadActiveGovernanceConfig(ctx, db); err == nil && snap != nil {
+	} else if snap, err := LoadActiveGovernanceConfigForProduct(ctx, db, opts.ProductID); err == nil && snap != nil {
 		govDoc = snap.Doc
 		govRev = snap.Doc.Revision
 		govSHA = snap.ConfigSHA256
@@ -1672,10 +1676,11 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 		opts.CodesDir = config.AppConfig.Storage.GetCodesDir()
 	}
 	if strings.TrimSpace(opts.ProtosDir) == "" {
-		opts.ProtosDir = config.AppConfig.Storage.GetProtosDir()
+		opts.ProtosDir = ResolveProductProtosDir(&config.AppConfig, opts.ProductID)
 	}
 
 	run := models.ProtoPoolReconcileRun{
+		ProductID:      opts.ProductID,
 		Status:         models.PoolReconcileStatusRunning,
 		TriggeredBy:    strings.TrimSpace(opts.TriggeredBy),
 		ConfigRevision: govRev,
@@ -1688,7 +1693,7 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 		return nil, nil, err
 	}
 	if !opts.AlreadyLocked {
-		SetActivePipelineLockJobID(run.ID)
+		SetActivePipelineLockJobID(run.ID, opts.ProductID)
 	}
 
 	emit := func(stage, msg string, report *PoolReconcileReport) {
@@ -1720,21 +1725,24 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 		}
 	}
 
-	// 加载全池启用仓库的非删除 ProtoFile 与最新源码
+	// 加载当前产品启用仓库的非删除 ProtoFile 与最新源码（保留系统基座仓）
 	var repos []models.GitRepo
-	if err := db.WithContext(ctx).Order("id ASC").Find(&repos).Error; err != nil {
+	repoQ := applyGitRepoProductFilterWithBase(db.WithContext(ctx), "", opts.ProductID).Order("id ASC")
+	if err := repoQ.Find(&repos).Error; err != nil {
 		return nil, nil, failPoolRun(ctx, db, &run, startedAt, err)
 	}
 	repoByID := make(map[uint64]models.GitRepo, len(repos))
+	repoIDs := make([]uint64, 0, len(repos))
 	for _, r := range repos {
 		repoByID[r.ID] = r
+		repoIDs = append(repoIDs, r.ID)
 	}
 	if opts.PassiveHarvester == nil && strings.TrimSpace(opts.CodesDir) != "" {
 		opts.PassiveHarvester = NewPassiveRepoHarvester(opts.CodesDir, repos, &govDoc)
 	}
 
 	var owners []models.ProtoImportOwner
-	_ = db.WithContext(ctx).Where("source = ?", models.ImportOwnerSourceManual).Find(&owners).Error
+	_ = db.WithContext(ctx).Where("product_id = ? AND source = ?", opts.ProductID, models.ImportOwnerSourceManual).Find(&owners).Error
 	manualOwnerByPath := make(map[string]uint64, len(owners))
 	for _, o := range owners {
 		manualOwnerByPath[NormalizeLogicalPath(o.LogicalPath, stripPG)] = o.OwnerBundleID
@@ -1742,8 +1750,10 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 	opts.ManualOwners = manualOwnerByPath
 
 	var dbFiles []models.ProtoFile
-	if err := db.WithContext(ctx).Where("is_deleted = false").Order("id ASC").Find(&dbFiles).Error; err != nil {
-		return nil, nil, failPoolRun(ctx, db, &run, startedAt, err)
+	if len(repoIDs) > 0 {
+		if err := db.WithContext(ctx).Where("is_deleted = false AND git_repo_id IN ?", repoIDs).Order("id ASC").Find(&dbFiles).Error; err != nil {
+			return nil, nil, failPoolRun(ctx, db, &run, startedAt, err)
+		}
 	}
 
 	verIDs := make([]uint64, 0, len(dbFiles))
@@ -1765,7 +1775,7 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 	inputs := make([]PoolFileInput, 0, len(dbFiles))
 	for _, f := range dbFiles {
 		r, ok := repoByID[f.GitRepoID]
-		if ok && !r.SyncEnabled && r.PlatformRepoID != SystemSharedBasePlatformRepoID {
+		if !ok || (!r.SyncEnabled && r.PlatformRepoID != SystemSharedBasePlatformRepoID) {
 			continue
 		}
 		v := verMap[f.ID]
@@ -1865,7 +1875,7 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 	run.BareImportExpandedCount = out.Report.Stats.BareImportExpandedCount
 	run.PostStripCollisionCount = out.Report.Stats.PostStripCollisionCount
 	run.WorkspaceVersion = workspaceVer
-	if fp, fpErr := ComputePoolInputFingerprint(ctx, db); fpErr == nil {
+	if fp, fpErr := ComputePoolInputFingerprint(ctx, db, opts.ProductID); fpErr == nil {
 		run.InputFingerprint = fp
 	}
 	run.ReportJSON = datatypes.JSON(reportBytes)
@@ -2292,12 +2302,16 @@ func persistPoolReconcileOutputWithGov(ctx context.Context, db *gorm.DB, out *Po
 }
 
 // ComputePoolInputFingerprint 计算全池参与收敛与编译文件集合的确定性输入快照指纹。
-func ComputePoolInputFingerprint(ctx context.Context, db *gorm.DB) (string, error) {
+func ComputePoolInputFingerprint(ctx context.Context, db *gorm.DB, productID ...uint) (string, error) {
 	if db == nil {
 		return "", errors.New("db 不能为空")
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	pid := uint(0)
+	if len(productID) > 0 {
+		pid = productID[0]
 	}
 	type fpRow struct {
 		ID             uint64
@@ -2306,13 +2320,17 @@ func ComputePoolInputFingerprint(ctx context.Context, db *gorm.DB) (string, erro
 		PipelineStatus string
 	}
 	var rows []fpRow
-	if err := db.WithContext(ctx).
+	q := db.WithContext(ctx).
 		Table("contract_proto_files AS f").
 		Select("f.id, f.file_path, f.content_sha256, f.pipeline_status").
 		Joins("JOIN contract_git_repos AS r ON r.id = f.git_repo_id").
-		Where("f.is_deleted = false AND (r.sync_enabled = true OR r.platform_repo_id = ?)", SystemSharedBasePlatformRepoID).
-		Order("f.id ASC").
-		Scan(&rows).Error; err != nil {
+		Where("f.is_deleted = false AND (r.sync_enabled = true OR r.platform_repo_id = ?)", SystemSharedBasePlatformRepoID)
+	if pid > 0 {
+		q = q.Where("(r.product_id = ? OR r.platform_repo_id = ?)", pid, SystemSharedBasePlatformRepoID)
+	} else {
+		q = q.Where("(r.product_id IS NULL OR r.product_id = 0 OR r.platform_repo_id = ?)", SystemSharedBasePlatformRepoID)
+	}
+	if err := q.Order("f.id ASC").Scan(&rows).Error; err != nil {
 		return "", err
 	}
 	h := sha256.New()
@@ -2355,7 +2373,7 @@ func syncR3WinnersToImportOwners(ctx context.Context, tx *gorm.DB, out *PoolReco
 	}
 
 	var existingOwners []models.ProtoImportOwner
-	if err := tx.WithContext(ctx).Find(&existingOwners).Error; err != nil {
+	if err := tx.WithContext(ctx).Where("product_id = ?", out.ProductID).Find(&existingOwners).Error; err != nil {
 		return err
 	}
 	existingByLP := make(map[string]models.ProtoImportOwner, len(existingOwners))
@@ -2395,6 +2413,7 @@ func syncR3WinnersToImportOwners(ctx context.Context, tx *gorm.DB, out *PoolReco
 			continue
 		}
 		rec := models.ProtoImportOwner{
+			ProductID:      out.ProductID,
 			LogicalPath:    lp,
 			OwnerGitRepoID: w.GitRepoID,
 			OwnerBundleID:  w.BundleID,

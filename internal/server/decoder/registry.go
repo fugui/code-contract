@@ -145,6 +145,7 @@ type CompiledRegistry struct {
 
 // UploadSchemaInput 上传或在线直编 .pb 描述集参数
 type UploadSchemaInput struct {
+	ProductID                  uint
 	Name                       string
 	Category                   string // BASE_LIB | BUSINESS | GATEWAY
 	VersionTag                 string
@@ -191,13 +192,55 @@ type DecodedFrameResult struct {
 	Decode      DecodeResult         `json:"decode"`
 }
 
-// Registry 线程安全无锁 Protobuf 描述集与动态解码中心
+// Registry 线程安全无锁 Protobuf 描述集与动态解码中心（支持按 product_id 分池隔离）
 type Registry struct {
 	db                   *gorm.DB
-	compiled             atomic.Pointer[CompiledRegistry]
+	compiled             atomic.Pointer[CompiledRegistry] // product_id == 0 快速镜像，兼容旧调用与测试
+	poolsMu              sync.RWMutex
+	pools                map[uint]*atomic.Pointer[CompiledRegistry]
 	reloadMu             sync.Mutex
 	breakingHookMu       sync.RWMutex
 	breakingObservedHook func(SchemaBreakingObservation)
+}
+
+func (r *Registry) storeCompiledForProduct(productID uint, cr *CompiledRegistry) {
+	if r == nil {
+		return
+	}
+	if productID == 0 {
+		r.compiled.Store(cr)
+	}
+	r.poolsMu.Lock()
+	if r.pools == nil {
+		r.pools = make(map[uint]*atomic.Pointer[CompiledRegistry])
+	}
+	ptr, ok := r.pools[productID]
+	if !ok {
+		ptr = &atomic.Pointer[CompiledRegistry]{}
+		r.pools[productID] = ptr
+	}
+	ptr.Store(cr)
+	r.poolsMu.Unlock()
+}
+
+// CurrentForProduct 返回指定产品当前生效的只读 CompiledRegistry 快照（无锁原子读取）。
+func (r *Registry) CurrentForProduct(productID uint) *CompiledRegistry {
+	if r == nil {
+		return nil
+	}
+	r.poolsMu.RLock()
+	var ptr *atomic.Pointer[CompiledRegistry]
+	if r.pools != nil {
+		ptr = r.pools[productID]
+	}
+	r.poolsMu.RUnlock()
+	if ptr != nil {
+		return ptr.Load()
+	}
+	if productID == 0 {
+		return r.compiled.Load()
+	}
+	return nil
 }
 
 // SetBreakingObservedHook 注册破坏性变更事件事务提交后的异步回调钩子（用于触发 MR 溯源归因等后置处理）。
@@ -224,7 +267,10 @@ func (r *Registry) notifyBreakingObserved(obs SchemaBreakingObservation) {
 
 // NewRegistry 构造解码器实例并预热编译所有处于激活态的 Schema
 func NewRegistry(db *gorm.DB) (*Registry, error) {
-	r := &Registry{db: db}
+	r := &Registry{
+		db:    db,
+		pools: make(map[uint]*atomic.Pointer[CompiledRegistry]),
+	}
 	if err := r.Reload(); err != nil {
 		return nil, err
 	}
@@ -582,13 +628,66 @@ func extractOperationsFromDescriptorWithOwn(
 	return &fds, ownFiles, ops, protoFiles, externalImports, nil
 }
 
-// Reload 重载全量生效中的描述集并构建不可变 CompiledRegistry 快照
+// Reload 重载全量生效中的描述集，按 product_id 分池构建不可变 CompiledRegistry 快照
 func (r *Registry) Reload() error {
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
 
+	productIDs := map[uint]struct{}{0: {}}
 	var activeSchemas []models.ProtoSchema
-	if err := r.db.Where("is_active = true").Order("id ASC").Find(&activeSchemas).Error; err != nil {
+	if err := r.db.Select("id, product_id").Where("is_active = true").Find(&activeSchemas).Error; err != nil {
+		return err
+	}
+	for _, s := range activeSchemas {
+		productIDs[s.ProductID] = struct{}{}
+	}
+	var contractPids []uint
+	if err := r.db.Model(&models.ServiceContract{}).Distinct("product_id").Pluck("product_id", &contractPids).Error; err == nil {
+		for _, pid := range contractPids {
+			productIDs[pid] = struct{}{}
+		}
+	}
+	var svcPids []uint
+	if err := r.db.Model(&models.ModuleService{}).Distinct("product_id").Pluck("product_id", &svcPids).Error; err == nil {
+		for _, pid := range svcPids {
+			productIDs[pid] = struct{}{}
+		}
+	}
+
+	pids := make([]uint, 0, len(productIDs))
+	for pid := range productIDs {
+		pids = append(pids, pid)
+	}
+	sort.Slice(pids, func(i, j int) bool { return pids[i] < pids[j] })
+
+	var firstErr error
+	for _, pid := range pids {
+		if err := r.reloadProductLocked(pid); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	r.poolsMu.Lock()
+	for pid := range r.pools {
+		if _, keep := productIDs[pid]; !keep {
+			delete(r.pools, pid)
+		}
+	}
+	r.poolsMu.Unlock()
+
+	return firstErr
+}
+
+// ReloadProduct 仅重载指定产品的生效描述集池，实现跨产品热更新隔离。
+func (r *Registry) ReloadProduct(productID uint) error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	return r.reloadProductLocked(productID)
+}
+
+func (r *Registry) reloadProductLocked(productID uint) error {
+	var activeSchemas []models.ProtoSchema
+	if err := r.db.Where("product_id = ? AND is_active = true", productID).Order("id ASC").Find(&activeSchemas).Error; err != nil {
 		return err
 	}
 
@@ -599,7 +698,7 @@ func (r *Registry) Reload() error {
 	// 1. 加载多实现服务契约映射，用于构建自定义运行期服务名到 LIB 契约名的别名字典 (ADR-16 v2.0)
 	var serviceContracts []models.ServiceContract
 	contractNameByID := make(map[uint64]string)
-	if err := r.db.Find(&serviceContracts).Error; err == nil {
+	if err := r.db.Where("product_id = ?", productID).Find(&serviceContracts).Error; err == nil {
 		for _, c := range serviceContracts {
 			contractNameByID[c.ID] = strings.TrimSpace(c.ServiceName)
 		}
@@ -608,7 +707,7 @@ func (r *Registry) Reload() error {
 	var moduleServices []models.ModuleService
 	svcIgnoresMap := make(map[string][]string)
 	serviceAliases := make(map[string]string)
-	if err := r.db.Find(&moduleServices).Error; err == nil {
+	if err := r.db.Where("product_id = ?", productID).Find(&moduleServices).Error; err == nil {
 		for _, ms := range moduleServices {
 			msName := strings.TrimSpace(ms.ServiceName)
 			if msName == "" {
@@ -631,7 +730,7 @@ func (r *Registry) Reload() error {
 	}
 
 	if len(activeSchemas) == 0 {
-		r.compiled.Store(&CompiledRegistry{
+		r.storeCompiledForProduct(productID, &CompiledRegistry{
 			Files:             nil,
 			Operations:        opsMap,
 			ShortOperations:   shortOpsMap,
@@ -697,7 +796,7 @@ func (r *Registry) Reload() error {
 	sortedFiles, _, err := topologicalSortFiles(filesMap)
 	if err != nil {
 		// 若拓扑排序失败，存储空或部分快照
-		r.compiled.Store(&CompiledRegistry{
+		r.storeCompiledForProduct(productID, &CompiledRegistry{
 			Files:             nil,
 			Operations:        opsMap,
 			ShortOperations:   shortOpsMap,
@@ -805,7 +904,7 @@ func (r *Registry) Reload() error {
 		}
 	}
 
-	r.compiled.Store(&CompiledRegistry{
+	r.storeCompiledForProduct(productID, &CompiledRegistry{
 		Files:             unifiedFiles,
 		SchemaFiles:       schemaFiles,
 		FileClosures:      fileClosures,
@@ -1047,10 +1146,10 @@ func (r *Registry) CompileTrialPool(sNext []models.ProtoSchema, sNextOps map[uin
 	return nil
 }
 
-// fetchBaseLibProtoFiles 获取已知 BASE_LIB 的所有 proto 文件列表
-func (r *Registry) fetchBaseLibProtoFiles(tx *gorm.DB, activeOnly bool) []string {
+// fetchBaseLibProtoFiles 获取已知 BASE_LIB 的所有 proto 文件列表（按 product_id 隔离）
+func (r *Registry) fetchBaseLibProtoFiles(tx *gorm.DB, productID uint, activeOnly bool) []string {
 	var schemas []models.ProtoSchema
-	q := tx.Model(&models.ProtoSchema{}).Where("category = ?", models.ProtoCategoryBaseLib)
+	q := tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND category = ?", productID, models.ProtoCategoryBaseLib)
 	if activeOnly {
 		q = q.Where("is_active = true")
 	}
@@ -1104,16 +1203,17 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 	var observedBreaking *SchemaBreakingObservation
 
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		// 获取 PostgreSQL 事务级咨询锁防并发竞争
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('contract_proto_schema_registry'))").Error; err != nil {
+		// 获取按 product_id 分片的 PostgreSQL 事务级咨询锁防并发竞争
+		lockKey := fmt.Sprintf("contract_proto_schema_registry:%d", in.ProductID)
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
 			return fmt.Errorf("获取描述集事务咨询锁失败: %w", err)
 		}
 
 		// 收集可用 BASE_LIB proto files
-		existingBaseProtos := r.fetchBaseLibProtoFiles(tx, in.AutoActivate)
+		existingBaseProtos := r.fetchBaseLibProtoFiles(tx, in.ProductID, in.AutoActivate)
 		if !in.AutoActivate {
 			// 草稿模式允许借用未激活的最新 BASE_LIB
-			existingBaseProtos = r.fetchBaseLibProtoFiles(tx, false)
+			existingBaseProtos = r.fetchBaseLibProtoFiles(tx, in.ProductID, false)
 		}
 
 		fdsParsed, ownFiles, ops, protoFiles, externalImports, err := extractOperationsFromDescriptorWithOwn(
@@ -1126,9 +1226,9 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 			return err
 		}
 
-		// 计算同名自增版本号
+		// 计算同产品同名自增版本号
 		var maxVer int
-		_ = tx.Model(&models.ProtoSchema{}).Where("name = ?", name).Select("COALESCE(MAX(version), 0)").Scan(&maxVer).Error
+		_ = tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND name = ?", in.ProductID, name).Select("COALESCE(MAX(version), 0)").Scan(&maxVer).Error
 		nextVer := maxVer + 1
 
 		// 静态合法性/外部依赖闭包预检
@@ -1147,9 +1247,9 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 
 		if len(needed) > 0 {
 			var availSchemas []models.ProtoSchema
-			q := tx.Model(&models.ProtoSchema{}).Where("is_active = true")
+			q := tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND is_active = true", in.ProductID)
 			if !in.AutoActivate {
-				q = tx.Model(&models.ProtoSchema{}).Where("is_active = true OR category = ?", models.ProtoCategoryBaseLib)
+				q = tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND (is_active = true OR category = ?)", in.ProductID, models.ProtoCategoryBaseLib)
 			}
 			_ = q.Find(&availSchemas).Error
 
@@ -1220,14 +1320,14 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 			}
 		}
 
-		// 同名新版本 DiffIgnorePaths 前向自动继承
+		// 同产品同名新版本 DiffIgnorePaths 前向自动继承
 		prevIgnoreMap := make(map[string]datatypes.JSON)
 		if nextVer > 1 {
 			var prevSchema models.ProtoSchema
 			// 优先读取同名已生效版本，否则取最大历史版本
-			err := tx.Where("name = ? AND is_active = true", name).First(&prevSchema).Error
+			err := tx.Where("product_id = ? AND name = ? AND is_active = true", in.ProductID, name).First(&prevSchema).Error
 			if err != nil {
-				_ = tx.Where("name = ? AND version < ?", name, nextVer).Order("version DESC").First(&prevSchema).Error
+				_ = tx.Where("product_id = ? AND name = ? AND version < ?", in.ProductID, name, nextVer).Order("version DESC").First(&prevSchema).Error
 			}
 			if prevSchema.ID > 0 {
 				var prevOps []models.ProtoOperation
@@ -1255,6 +1355,7 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 		}
 
 		schema = models.ProtoSchema{
+			ProductID:          in.ProductID,
 			Name:               name,
 			Version:            nextVer,
 			VersionTag:         in.VersionTag,
@@ -1285,6 +1386,7 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 
 		insertedOps = make([]models.ProtoOperation, len(ops))
 		for i, op := range ops {
+			op.ProductID = in.ProductID
 			op.SchemaID = schema.ID
 			op.IsActive = false
 			key := op.ServiceName + ":" + op.Operation
@@ -1303,7 +1405,7 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 			var activeSchema models.ProtoSchema
 			var hasActivePrev bool
 			var violations []BreakingRuleViolation
-			if err := tx.Where("name = ? AND is_active = true AND id != ?", name, schema.ID).First(&activeSchema).Error; err == nil {
+			if err := tx.Where("product_id = ? AND name = ? AND is_active = true AND id != ?", in.ProductID, name, schema.ID).First(&activeSchema).Error; err == nil {
 				hasActivePrev = true
 				activeOwn, err := ExtractOwnFilesFromSchema(&activeSchema)
 				if err == nil {
@@ -1312,7 +1414,7 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 			}
 
 			var activeSchemas []models.ProtoSchema
-			_ = tx.Where("is_active = true AND name != ?", name).Find(&activeSchemas).Error
+			_ = tx.Where("product_id = ? AND is_active = true AND name != ?", in.ProductID, name).Find(&activeSchemas).Error
 			sNext := append(activeSchemas, schema)
 
 			sNextOps := make(map[uint64][]models.ProtoOperation)
@@ -1322,11 +1424,11 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 				return err
 			}
 
-			// 停用同名旧版本
-			_ = tx.Model(&models.ProtoSchema{}).Where("name = ? AND id != ?", name, schema.ID).
+			// 停用同产品同名旧版本
+			_ = tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND name = ? AND id != ?", in.ProductID, name, schema.ID).
 				Updates(map[string]interface{}{"is_active": false}).Error
 			_ = tx.Model(&models.ProtoOperation{}).
-				Where("schema_id IN (SELECT id FROM contract_proto_schemas WHERE name = ? AND id != ?)", name, schema.ID).
+				Where("schema_id IN (SELECT id FROM contract_proto_schemas WHERE product_id = ? AND name = ? AND id != ?)", in.ProductID, name, schema.ID).
 				Updates(map[string]interface{}{"is_active": false}).Error
 
 			if err := tx.Model(&models.ProtoSchema{}).Where("id = ?", schema.ID).
@@ -1344,7 +1446,7 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 			}
 
 			if hasActivePrev && len(violations) > 0 {
-				affected := FindAffectedDependents(tx, violations, r.compiledFiles())
+				affected := FindAffectedDependentsForProduct(tx, in.ProductID, violations, r.compiledFilesForProduct(in.ProductID))
 				auditSource := models.BreakingSourceAutoActivate
 				var pubRunID *uint64
 				var triggeredBy string
@@ -1379,7 +1481,7 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 	}
 
 	if in.AutoActivate {
-		_ = r.Reload()
+		_ = r.ReloadProduct(in.ProductID)
 		if observedBreaking != nil {
 			if in.BreakingAudit != nil && in.BreakingAudit.OnObserved != nil {
 				in.BreakingAudit.OnObserved(*observedBreaking)
@@ -1444,6 +1546,7 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 	var activatedSchemas []models.ProtoSchema
 	var totalActiveOps int
 	var observations []SchemaBreakingObservation
+	var batchProductID uint
 
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		// 咨询锁防并发竞争
@@ -1459,8 +1562,11 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 			return ErrSchemaNotFound
 		}
 
-		// ADR-29 §2.5.4: 来源守卫，禁止历史外部来源（UPLOAD_PB / ONLINE_COMPILE）经激活或回滚重新入池
+		batchProductID = targets[0].ProductID
 		for _, t := range targets {
+			if t.ProductID != batchProductID {
+				return errors.New("同一批次激活请求中的描述集必须属于同一产品域")
+			}
 			if !models.IsAllowedGitProtoSource(t.SourceType) {
 				return fmt.Errorf("%w: 描述集 [%s v%d] 来源为 %s", ErrSchemaSourceArchived, t.Name, t.Version, t.SourceType)
 			}
@@ -1484,7 +1590,7 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 		var pendingObs []pendingBreakingObs
 		for _, t := range targets {
 			var active models.ProtoSchema
-			if err := tx.Where("name = ? AND is_active = true AND id != ?", t.Name, t.ID).First(&active).Error; err == nil {
+			if err := tx.Where("product_id = ? AND name = ? AND is_active = true AND id != ?", batchProductID, t.Name, t.ID).First(&active).Error; err == nil {
 				activeOwn, err := ExtractOwnFilesFromSchema(&active)
 				if err == nil {
 					targetOwn, err := ExtractOwnFilesFromSchema(&t)
@@ -1502,9 +1608,9 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 			}
 		}
 
-		// 构造 S_next = 当前生效池中不包含 targets 同名项目的 Schema ∪ targets
+		// 构造 S_next = 当前产品生效池中不包含 targets 同名项目的 Schema ∪ targets
 		var currentActive []models.ProtoSchema
-		_ = tx.Where("is_active = true").Find(&currentActive).Error
+		_ = tx.Where("product_id = ? AND is_active = true", batchProductID).Find(&currentActive).Error
 
 		sNextMap := make(map[string]models.ProtoSchema)
 		for _, ca := range currentActive {
@@ -1545,17 +1651,17 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 			return err
 		}
 
-		// 停用所有被替换的同名旧版本
+		// 停用同产品所有被替换的同名旧版本
 		targetNames := make([]string, 0, len(targetNamesMap))
 		for name := range targetNamesMap {
 			targetNames = append(targetNames, name)
 		}
 
 		_ = tx.Model(&models.ProtoSchema{}).
-			Where("name IN ? AND id NOT IN ?", targetNames, schemaIDs).
+			Where("product_id = ? AND name IN ? AND id NOT IN ?", batchProductID, targetNames, schemaIDs).
 			Updates(map[string]interface{}{"is_active": false}).Error
 		_ = tx.Model(&models.ProtoOperation{}).
-			Where("schema_id IN (SELECT id FROM contract_proto_schemas WHERE name IN ? AND id NOT IN ?)", targetNames, schemaIDs).
+			Where("schema_id IN (SELECT id FROM contract_proto_schemas WHERE product_id = ? AND name IN ? AND id NOT IN ?)", batchProductID, targetNames, schemaIDs).
 			Updates(map[string]interface{}{"is_active": false}).Error
 
 		// 激活 targets
@@ -1582,7 +1688,7 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 			}
 			for i := range pendingObs {
 				p := &pendingObs[i]
-				affected := FindAffectedDependents(tx, p.violations, r.compiledFiles())
+				affected := FindAffectedDependentsForProduct(tx, batchProductID, p.violations, r.compiledFilesForProduct(batchProductID))
 				var metaPtr *BreakingBundleMeta
 				if auditCtx != nil && auditCtx.BundleBySchema != nil {
 					if m, ok := auditCtx.BundleBySchema[p.target.ID]; ok {
@@ -1619,7 +1725,7 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 	}
 
 	if !skipReload {
-		_ = r.Reload()
+		_ = r.ReloadProduct(batchProductID)
 	}
 	for _, obs := range observations {
 		if auditCtx != nil && auditCtx.OnObserved != nil {
@@ -1651,9 +1757,9 @@ func (r *Registry) DeactivateSchemaVersion(schemaID uint64) (*models.ProtoSchema
 			return errors.New("该描述集版本本来未生效")
 		}
 
-		// 构造 S_next = 当前所有生效 Schema 剔除 target
+		// 构造 S_next = 当前产品所有生效 Schema 剔除 target
 		var currentActive []models.ProtoSchema
-		_ = tx.Where("is_active = true AND id != ?", schemaID).Find(&currentActive).Error
+		_ = tx.Where("product_id = ? AND is_active = true AND id != ?", target.ProductID, schemaID).Find(&currentActive).Error
 
 		sNextOps := make(map[uint64][]models.ProtoOperation)
 		for _, s := range currentActive {
@@ -1687,7 +1793,7 @@ func (r *Registry) DeactivateSchemaVersion(schemaID uint64) (*models.ProtoSchema
 		return nil, 0, err
 	}
 
-	_ = r.Reload()
+	_ = r.ReloadProduct(target.ProductID)
 	return &target, deactivatedOps, nil
 }
 
@@ -1722,10 +1828,15 @@ func (r *Registry) DeleteSchemaVersion(schemaID uint64) (*models.ProtoSchema, er
 	return &schema, nil
 }
 
-// DetectBreakingChangesAgainstActive 对比指定描述集名称的当前生效版本与候选描述集二进制，检出破坏性改动
+// DetectBreakingChangesAgainstActive 对比指定描述集名称的当前生效版本与候选描述集二进制（默认 product_id=0）
 func (r *Registry) DetectBreakingChangesAgainstActive(name string, candidateBytes []byte) ([]BreakingRuleViolation, error) {
+	return r.DetectBreakingChangesAgainstActiveForProduct(0, name, candidateBytes)
+}
+
+// DetectBreakingChangesAgainstActiveForProduct 按 product_id 隔离对比当前生效版本与候选描述集二进制
+func (r *Registry) DetectBreakingChangesAgainstActiveForProduct(productID uint, name string, candidateBytes []byte) ([]BreakingRuleViolation, error) {
 	var active models.ProtoSchema
-	err := r.db.Where("name = ? AND is_active = true", name).First(&active).Error
+	err := r.db.Where("product_id = ? AND name = ? AND is_active = true", productID, name).First(&active).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -1751,9 +1862,14 @@ func stripDecoderPIDSuffix(serviceName string) string {
 	return agentproto.StripRuntimePIDSuffix(serviceName)
 }
 
-// LookupOperation 检索已编译生效的接口元数据（支持精确直查、DB ServiceAliases、PID 归一化与结构化全限定/短名零配置回退）
+// LookupOperation 检索已编译生效的接口元数据（默认 product_id=0）
 func (r *Registry) LookupOperation(serviceName, operation string) *CompiledOperation {
-	compiled := r.compiled.Load()
+	return r.LookupOperationForProduct(0, serviceName, operation)
+}
+
+// LookupOperationForProduct 按 product_id 检索指定产品池中已编译生效的接口元数据
+func (r *Registry) LookupOperationForProduct(productID uint, serviceName, operation string) *CompiledOperation {
+	compiled := r.CurrentForProduct(productID)
 	if compiled == nil {
 		return nil
 	}
@@ -1822,9 +1938,14 @@ func (r *Registry) LookupOperation(serviceName, operation string) *CompiledOpera
 	return nil
 }
 
-// DecodePayloadToJSON 动态反序列化单条载荷并转换为规范 JSON
+// DecodePayloadToJSON 动态反序列化单条载荷并转换为规范 JSON（默认 product_id=0）
 func (r *Registry) DecodePayloadToJSON(serviceName, operation string, msgType uint8, payload []byte) DecodeResult {
-	op := r.LookupOperation(serviceName, operation)
+	return r.DecodePayloadToJSONForProduct(0, serviceName, operation, msgType, payload)
+}
+
+// DecodePayloadToJSONForProduct 按 product_id 隔离动态反序列化单条载荷并转换为规范 JSON
+func (r *Registry) DecodePayloadToJSONForProduct(productID uint, serviceName, operation string, msgType uint8, payload []byte) DecodeResult {
+	op := r.LookupOperationForProduct(productID, serviceName, operation)
 	if op == nil {
 		return DecodeResult{
 			DecodeStatus: DecodeStatusNoSchemaRawHex,
@@ -1894,8 +2015,13 @@ func (r *Registry) DecodePayloadToJSON(serviceName, operation string, msgType ui
 	}
 }
 
-// DecodeCrosFrame 解析单帧 CROS RPC 字节流并动态解码 Payload
+// DecodeCrosFrame 解析单帧 CROS RPC 字节流并动态解码 Payload（默认 product_id=0）
 func (r *Registry) DecodeCrosFrame(rawFrame []byte, isTruncated bool) (*DecodedFrameResult, error) {
+	return r.DecodeCrosFrameForProduct(0, rawFrame, isTruncated)
+}
+
+// DecodeCrosFrameForProduct 按 product_id 隔离解析单帧 CROS RPC 字节流并动态解码 Payload
+func (r *Registry) DecodeCrosFrameForProduct(productID uint, rawFrame []byte, isTruncated bool) (*DecodedFrameResult, error) {
 	parsed, err := crosrpc.ParsePacket(rawFrame)
 	if err != nil {
 		return nil, err
@@ -1941,7 +2067,7 @@ func (r *Registry) DecodeCrosFrame(rawFrame []byte, isTruncated bool) (*DecodedF
 		res.Payload = rawFrame[parsed.PayloadOffset:payloadEnd]
 	}
 
-	res.Decode = r.DecodePayloadToJSON(res.ServiceName, res.Operation, parsed.Comm.MsgType, res.Payload)
+	res.Decode = r.DecodePayloadToJSONForProduct(productID, res.ServiceName, res.Operation, parsed.Comm.MsgType, res.Payload)
 	return res, nil
 }
 
@@ -1968,7 +2094,7 @@ func (r *Registry) GetOperationSchemaTree(opID uint64) (*OperationSchemaTreeDTO,
 	}
 
 	var files *protoregistry.Files
-	compiled := r.compiled.Load()
+	compiled := r.CurrentForProduct(schema.ProductID)
 
 	// 若该描述集正处于生效态，优先按文件/Schema 闭包复用已编译注册表
 	if schema.IsActive && compiled != nil {
@@ -1986,9 +2112,9 @@ func (r *Registry) GetOperationSchemaTree(opID uint64) (*OperationSchemaTreeDTO,
 		// 对未生效历史/草稿包或尚未命中闭包的生效包，按 op.ProtoFile 有向依赖闭包优先构建反射类型库
 		filesMap := make(map[string]*descriptorpb.FileDescriptorProto)
 
-		// 1. 载入当前所有生效包
+		// 1. 载入当前产品所有生效包
 		var activeSchemas []models.ProtoSchema
-		_ = r.db.Where("is_active = true").Find(&activeSchemas).Error
+		_ = r.db.Where("product_id = ? AND is_active = true", schema.ProductID).Find(&activeSchemas).Error
 		for _, s := range activeSchemas {
 			if len(s.DescriptorBytes) > 0 {
 				var fds descriptorpb.FileDescriptorSet
@@ -2000,9 +2126,9 @@ func (r *Registry) GetOperationSchemaTree(opID uint64) (*OperationSchemaTreeDTO,
 			}
 		}
 
-		// 2. 载入最新 BASE_LIB（即使未激活）
+		// 2. 载入当前产品最新 BASE_LIB（即使未激活）
 		var baseSchemas []models.ProtoSchema
-		_ = r.db.Where("category = ?", models.ProtoCategoryBaseLib).Order("version DESC").Find(&baseSchemas).Error
+		_ = r.db.Where("product_id = ? AND category = ?", schema.ProductID, models.ProtoCategoryBaseLib).Order("version DESC").Find(&baseSchemas).Error
 		for _, bs := range baseSchemas {
 			if len(bs.DescriptorBytes) > 0 {
 				var fds descriptorpb.FileDescriptorSet
@@ -2054,7 +2180,7 @@ func (r *Registry) GetOperationSchemaTree(opID uint64) (*OperationSchemaTreeDTO,
 
 	var inheritedIgnores []string
 	var svc models.ModuleService
-	if err := r.db.Where("service_name = ?", op.ServiceName).First(&svc).Error; err == nil {
+	if err := r.db.Where("product_id = ? AND service_name = ?", op.ProductID, op.ServiceName).First(&svc).Error; err == nil {
 		if len(svc.DiffIgnorePaths) > 0 {
 			_ = json.Unmarshal(svc.DiffIgnorePaths, &inheritedIgnores)
 		}
@@ -2145,7 +2271,7 @@ func (r *Registry) UpdateOperationIgnorePaths(opID uint64, paths []string) (*mod
 	}
 
 	op.DiffIgnorePaths = datatypes.JSON(pathsJSON)
-	_ = r.Reload()
+	_ = r.ReloadProduct(op.ProductID)
 
 	return &beforeOp, &op, nil
 }

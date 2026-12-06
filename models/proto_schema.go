@@ -34,8 +34,9 @@ func IsAllowedGitProtoSource(sourceType string) bool {
 // ProtoSchema Protobuf 编译描述集 (.pb FileDescriptorSet) 多版本仓库表 (contract_proto_schemas)
 type ProtoSchema struct {
 	ID                 uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
-	Name               string         `gorm:"size:128;not null;uniqueIndex:uk_contract_proto_name_ver,priority:1" json:"name"`
-	Version            int            `gorm:"not null;uniqueIndex:uk_contract_proto_name_ver,priority:2" json:"version"` // 同名递增版本号 1, 2, 3...
+	ProductID          uint           `gorm:"not null;default:0;uniqueIndex:uk_contract_proto_name_ver,priority:1;index:idx_contract_proto_product" json:"product_id"`
+	Name               string         `gorm:"size:128;not null;uniqueIndex:uk_contract_proto_name_ver,priority:2" json:"name"`
+	Version            int            `gorm:"not null;uniqueIndex:uk_contract_proto_name_ver,priority:3" json:"version"` // 同名递增版本号 1, 2, 3...
 	VersionTag         string         `gorm:"size:64;not null;default:''" json:"version_tag"`
 	Category           string         `gorm:"size:32;not null;default:'BUSINESS';index:idx_contract_proto_category" json:"category"` // BASE_LIB | BUSINESS | GATEWAY
 	SourceType         string         `gorm:"size:24;not null;default:'GIT_PIPELINE';index:idx_contract_proto_source_type;check:chk_contract_proto_source_type,source_type IN ('UPLOAD_PB','ONLINE_COMPILE','GIT_SYNC','GIT_MR_AUTO','GIT_PIPELINE')" json:"source_type"`
@@ -66,6 +67,7 @@ func (ProtoSchema) TableName() string { return config.TablePrefix + "proto_schem
 // 9. ProtoOperation 描述集解析出的 CROS RPC 服务方法映射表 (contract_proto_operations)
 type ProtoOperation struct {
 	ID                 uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID          uint           `gorm:"not null;default:0;index:idx_contract_proto_op_product" json:"product_id"`
 	SchemaID           uint64         `gorm:"not null;uniqueIndex:uk_contract_proto_op_schema,priority:1;index:idx_contract_proto_op_sid" json:"schema_id"`
 	Schema             *ProtoSchema   `gorm:"foreignKey:SchemaID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
 	ProtoFile          string         `gorm:"size:255;not null" json:"proto_file"`

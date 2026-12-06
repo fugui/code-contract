@@ -19,6 +19,7 @@ import (
 
 // DispatchInput 站内持久通知 + 定向 SSE + 跨机邮件外发入参
 type DispatchInput struct {
+	ProductID        uint
 	RecipientUserIDs []uint
 	ToEmails         []string
 	CcEmails         []string
@@ -129,6 +130,7 @@ func (d *Dispatcher) DispatchSync(ctx context.Context, in DispatchInput) ([]mode
 	created := make([]models.Notification, 0, len(uniqueUIDs))
 	for _, uid := range uniqueUIDs {
 		notif := models.Notification{
+			ProductID:       in.ProductID,
 			RecipientUserID: uid,
 			RecipientEmail:  userEmailMap[uid],
 			Category:        category,
@@ -149,7 +151,11 @@ func (d *Dispatcher) DispatchSync(ctx context.Context, in DispatchInput) ([]mode
 		created = append(created, notif)
 
 		if d.broadcaster != nil {
-			d.broadcaster.BroadcastToUsers([]uint{uid}, "notification.created", notif)
+			if pb, ok := d.broadcaster.(hub.ProductEventBroadcaster); ok {
+				pb.BroadcastToUsersForProduct(in.ProductID, []uint{uid}, "notification.created", notif)
+			} else {
+				d.broadcaster.BroadcastToUsers([]uint{uid}, "notification.created", notif)
+			}
 		}
 	}
 

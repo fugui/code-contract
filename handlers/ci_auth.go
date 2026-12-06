@@ -80,30 +80,52 @@ func CIOrAdminGuard() gin.HandlerFunc {
 				return
 			}
 
-			// 查询库中存储的 SHA-256 摘要
-			var setting models.ModuleSetting
-			err := models.DB.Where("setting_key = ?", SettingKeyCIGateTokenSHA256).First(&setting).Error
-			if err != nil || strings.TrimSpace(setting.SettingVal) == "" {
-				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-					"error": "CI 机器门禁凭据未配置或已吊销",
+			if models.DB == nil {
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+					"error": "数据库连接未就绪",
 				})
 				return
 			}
 
-			// 计算输入 Token 的 SHA-256 摘要
+			// 计算输入 Token 的 SHA-256 摘要，并遍历分产品凭据表常量时间比对以派生可信 product_id
 			sum := sha256.Sum256([]byte(ciToken))
 			inputHex := hex.EncodeToString(sum[:])
-			storedHex := strings.TrimSpace(setting.SettingVal)
 
-			// 核心安全红线：常量时间比对，严禁普通 == 比对防时序侧信道攻击
-			if subtle.ConstantTimeCompare([]byte(inputHex), []byte(storedHex)) != 1 {
+			var tokens []models.ProductCIToken
+			if err := models.DB.WithContext(c.Request.Context()).Find(&tokens).Error; err != nil {
+				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+					"error": "校验 CI 机器凭据失败",
+				})
+				return
+			}
+
+			var matched *models.ProductCIToken
+			for i := range tokens {
+				storedHex := strings.TrimSpace(tokens[i].TokenSHA256)
+				if len(storedHex) != len(inputHex) {
+					continue
+				}
+				// 核心安全红线：常量时间比对，严禁普通 == 比对防时序侧信道攻击
+				if subtle.ConstantTimeCompare([]byte(inputHex), []byte(storedHex)) == 1 {
+					matched = &tokens[i]
+				}
+			}
+
+			if matched == nil {
+				if len(tokens) == 0 {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+						"error": "CI 机器门禁凭据未配置或已吊销",
+					})
+					return
+				}
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 					"error": "无效的 CI 机器凭据",
 				})
 				return
 			}
 
-			// 注入机器用户上下文
+			// 注入由 Token 派生出的可信 product_id 与机器用户上下文（不信任调用方传入的 X-Product-Id）
+			SetProductID(c, matched.ProductID)
 			c.Set("is_ci_token", true)
 			c.Set("operator", "CI-Pipeline")
 			c.Set("user_id", uint(0))
@@ -138,6 +160,11 @@ func CIOrAdminGuard() gin.HandlerFunc {
 				return
 			}
 
+			pid, ok := resolveProductContext(c)
+			if !ok {
+				return
+			}
+			SetProductID(c, pid)
 			c.Set("is_ci_token", false)
 			c.Set("operator", uc.Username)
 			c.Set("user_id", uc.UserID)

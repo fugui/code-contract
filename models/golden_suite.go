@@ -23,7 +23,8 @@ type MaskRule struct {
 // 16. GoldenSuite 黄金契约测试套件资产主表 (contract_golden_suites, F-25, ADR-14)
 type GoldenSuite struct {
 	ID               uint64            `gorm:"primaryKey;autoIncrement" json:"id"`
-	Code             string            `gorm:"size:64;not null;uniqueIndex:uk_contract_golden_suite_code" json:"code"` // 全局唯一套件编码
+	ProductID        uint              `gorm:"not null;default:0;uniqueIndex:uk_contract_golden_suite_code,priority:1;index:idx_contract_golden_suite_product" json:"product_id"`
+	Code             string            `gorm:"size:64;not null;uniqueIndex:uk_contract_golden_suite_code,priority:2" json:"code"` // 产品域内唯一套件编码
 	Name             string            `gorm:"size:128;not null;index:idx_contract_golden_suite_name" json:"name"`
 	ArchProcessID    uint64            `gorm:"not null;index:idx_contract_golden_suite_arch_proc,priority:1" json:"arch_process_id"` // 绑定的标准架构进程蓝图 SSOT
 	ArchProcess      *ArchProcess      `gorm:"foreignKey:ArchProcessID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"arch_process,omitempty"`

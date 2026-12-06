@@ -51,7 +51,7 @@ func GetAttributionJobHandler(c *gin.Context) {
 		return
 	}
 
-	dto, err := topology.GetAttributionJobDTO(c.Request.Context(), models.DB, jobID)
+	dto, err := topology.GetAttributionJobDTO(c.Request.Context(), models.DB, jobID, GetProductID(c))
 	if err != nil {
 		if errors.Is(err, topology.ErrAttributionJobNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -72,7 +72,7 @@ func CancelAttributionJobHandler(c *gin.Context) {
 	}
 
 	op, operatorName := currentTopologyOperator(c)
-	dto, err := topology.CancelAttributionJob(c.Request.Context(), models.DB, op, jobID)
+	dto, err := topology.CancelAttributionJob(c.Request.Context(), models.DB, op, jobID, GetProductID(c))
 	if err != nil {
 		switch {
 		case errors.Is(err, topology.ErrAttributionJobNotFound):

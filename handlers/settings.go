@@ -151,9 +151,35 @@ func GetModuleSettings(c *gin.Context) {
 
 	visibleSettings, flags := sanitizeSettingsForView(allSettings)
 
+	// M53: 按当前产品上下文查询分产品 CI Token 状态（GET /api/admin/settings 允许在多产品未指定时安全降级为 false）
+	tokenHint := ""
+	pid := GetProductID(c)
+	if pid == 0 {
+		if raw := strings.TrimSpace(c.GetHeader("X-Product-Id")); raw != "" {
+			if parsed, pErr := strconv.ParseUint(raw, 10, 64); pErr == nil && parsed > 0 {
+				pid = uint(parsed)
+			}
+		} else if raw := strings.TrimSpace(c.Query("product_id")); raw != "" {
+			if parsed, pErr := strconv.ParseUint(raw, 10, 64); pErr == nil && parsed > 0 {
+				pid = uint(parsed)
+			}
+		} else if config.AppConfig.Arch.ShouldAutoSelectSingleProduct() {
+			var prods []models.PlatformArchElement
+			if pErr := models.DB.Select("id").Where("type = ?", models.ArchElemTypeProduct).Order("id ASC").Limit(2).Find(&prods).Error; pErr == nil && len(prods) == 1 {
+				pid = prods[0].ID
+			}
+		}
+	}
+	var prodTok models.ProductCIToken
+	if err := models.DB.Where("product_id = ?", pid).First(&prodTok).Error; err == nil && strings.TrimSpace(prodTok.TokenSHA256) != "" {
+		flags.CITokenConfigured = true
+		tokenHint = prodTok.TokenHint
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"settings":                       visibleSettings,
 		"ci_token_configured":            flags.CITokenConfigured,
+		"ci_token_hint":                  tokenHint,
 		"llm_key_configured":             flags.LLMKeyConfigured,
 		"code_notifier_token_configured": flags.CodeNotifierTokenConfigured,
 		"smtp_password_configured":       flags.SMTPPasswordConfigured,
@@ -340,15 +366,21 @@ func UpdateModuleSettings(c *gin.Context) {
 	})
 }
 
-// RotateCIToken 轮换或首次生成 CI/CD 机器 Token POST /api/admin/ci-token/rotate (AdminOnly)
+// RotateCIToken 轮换或首次生成当前产品的 CI/CD 机器 Token POST /api/admin/ci-token/rotate (AdminOnly + ProductCtx)
 func RotateCIToken(c *gin.Context) {
 	uc := commonAuth.GetUserContext(c)
 	operator := "admin"
-	if uc != nil && uc.Name != "" {
-		operator = uc.Name
-	} else if uc != nil && uc.Username != "" {
-		operator = uc.Username
+	var operatorID uint
+	if uc != nil {
+		operatorID = uc.UserID
+		if uc.Name != "" {
+			operator = uc.Name
+		} else if uc.Username != "" {
+			operator = uc.Username
+		}
 	}
+
+	productID := GetProductID(c)
 
 	var req struct {
 		Description string `json:"description"`
@@ -362,6 +394,7 @@ func RotateCIToken(c *gin.Context) {
 		return
 	}
 	rawToken := "ctk_" + hex.EncodeToString(rawBytes)
+	tokenHint := rawToken[:8] + "..." + rawToken[len(rawToken)-4:]
 
 	// 计算 SHA-256 摘要
 	sum := sha256.Sum256([]byte(rawToken))
@@ -372,24 +405,29 @@ func RotateCIToken(c *gin.Context) {
 		desc = strings.TrimSpace(req.Description)
 	}
 
-	var setting models.ModuleSetting
-	err := models.DB.Where("setting_key = ?", SettingKeyCIGateTokenSHA256).First(&setting).Error
+	now := time.Now()
+	var tok models.ProductCIToken
+	err := models.DB.Where("product_id = ?", productID).First(&tok).Error
 	if err != nil {
-		setting = models.ModuleSetting{
-			SettingKey:  SettingKeyCIGateTokenSHA256,
-			SettingVal:  sha256Hex,
+		tok = models.ProductCIToken{
+			ProductID:   productID,
+			TokenSHA256: sha256Hex,
+			TokenHint:   tokenHint,
 			Description: desc,
-			UpdatedBy:   operator,
+			RotatedBy:   operatorID,
+			RotatedAt:   &now,
 		}
-		if cErr := models.DB.Create(&setting).Error; cErr != nil {
+		if cErr := models.DB.Create(&tok).Error; cErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存 CI 凭据失败"})
 			return
 		}
 	} else {
-		setting.SettingVal = sha256Hex
-		setting.Description = desc
-		setting.UpdatedBy = operator
-		if sErr := models.DB.Save(&setting).Error; sErr != nil {
+		tok.TokenSHA256 = sha256Hex
+		tok.TokenHint = tokenHint
+		tok.Description = desc
+		tok.RotatedBy = operatorID
+		tok.RotatedAt = &now
+		if sErr := models.DB.Save(&tok).Error; sErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "更新 CI 凭据失败"})
 			return
 		}
@@ -400,23 +438,25 @@ func RotateCIToken(c *gin.Context) {
 		"settings",
 		"rotate_ci_token",
 		commonModels.AuditLevelP1,
-		fmt.Sprintf("管理员 [%s] 轮换了 CI 门禁机器 Token", operator),
+		fmt.Sprintf("管理员 [%s] 轮换了产品 #%d 的 CI 门禁机器 Token", operator, productID),
 		"ci_token",
 		config.ModuleKey,
 		config.ServiceName,
 		nil,
-		map[string]interface{}{"key": SettingKeyCIGateTokenSHA256, "status": "rotated"},
+		map[string]interface{}{"product_id": productID, "token_hint": tokenHint, "status": "rotated"},
 	)
 
 	// 核心安全红线：强制禁用 HTTP 响应缓存
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
+		"product_id": productID,
 		"ci_token":   rawToken,
-		"rotated_at": time.Now().Format(time.RFC3339),
+		"token_hint": tokenHint,
+		"rotated_at": now.Format(time.RFC3339),
 	})
 }
 
-// RevokeCIToken 立即吊销 CI/CD 机器 Token DELETE /api/admin/ci-token (AdminOnly)
+// RevokeCIToken 立即吊销当前产品的 CI/CD 机器 Token DELETE /api/admin/ci-token (AdminOnly + ProductCtx)
 func RevokeCIToken(c *gin.Context) {
 	uc := commonAuth.GetUserContext(c)
 	operator := "admin"
@@ -426,8 +466,9 @@ func RevokeCIToken(c *gin.Context) {
 		operator = uc.Username
 	}
 
-	if delErr := models.DB.Where("setting_key = ?", SettingKeyCIGateTokenSHA256).Delete(&models.ModuleSetting{}).Error; delErr != nil {
-		log.Printf("[%s] 吊销 CI 门禁 Token 失败: %v", config.ServiceName, delErr)
+	productID := GetProductID(c)
+	if delErr := models.DB.Where("product_id = ?", productID).Delete(&models.ProductCIToken{}).Error; delErr != nil {
+		log.Printf("[%s] 吊销产品 #%d CI 门禁 Token 失败: %v", config.ServiceName, productID, delErr)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "吊销 CI 门禁凭据失败"})
 		return
 	}
@@ -437,15 +478,16 @@ func RevokeCIToken(c *gin.Context) {
 		"settings",
 		"revoke_ci_token",
 		commonModels.AuditLevelP1,
-		fmt.Sprintf("管理员 [%s] 吊销了 CI 门禁机器 Token", operator),
+		fmt.Sprintf("管理员 [%s] 吊销了产品 #%d 的 CI 门禁机器 Token", operator, productID),
 		"ci_token",
 		config.ModuleKey,
 		config.ServiceName,
 		nil,
-		map[string]interface{}{"key": SettingKeyCIGateTokenSHA256, "status": "revoked"},
+		map[string]interface{}{"product_id": productID, "status": "revoked"},
 	)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "CI 门禁凭据已吊销",
+		"product_id": productID,
+		"message":    "CI 门禁凭据已吊销",
 	})
 }

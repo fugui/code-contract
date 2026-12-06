@@ -135,8 +135,13 @@ func extractHostFromEndpoint(ep string) string {
 	return ep
 }
 
-// BuildTopologyGraph 构建全系统分层复合架构拓扑图 (支持 LOGICAL / PHYSICAL 视角，支持可选环境端点叠加)
+// BuildTopologyGraph 构建全系统分层复合架构拓扑图 (默认 product_id=0)
 func BuildTopologyGraph(db *gorm.DB, view string, envAgentIDs ...uint64) (*TopologyGraphDTO, error) {
+	return BuildTopologyGraphForProduct(db, 0, view, envAgentIDs...)
+}
+
+// BuildTopologyGraphForProduct 按 product_id 隔离构建分层复合架构拓扑图 (支持 LOGICAL / PHYSICAL 视角)。
+func BuildTopologyGraphForProduct(db *gorm.DB, productID uint, view string, envAgentIDs ...uint64) (*TopologyGraphDTO, error) {
 	if view != TopologyViewLogical && view != TopologyViewPhysical {
 		return nil, ErrInvalidTopologyView
 	}
@@ -153,11 +158,11 @@ func BuildTopologyGraph(db *gorm.DB, view string, envAgentIDs ...uint64) (*Topol
 	}
 
 	if view == TopologyViewLogical {
-		if err := buildLogicalTopologyGraph(db, dto); err != nil {
+		if err := buildLogicalTopologyGraph(db, productID, dto); err != nil {
 			return nil, err
 		}
 	} else {
-		if err := buildPhysicalTopologyGraph(db, dto, envAgentID); err != nil {
+		if err := buildPhysicalTopologyGraph(db, productID, dto, envAgentID); err != nil {
 			return nil, err
 		}
 	}
@@ -222,29 +227,49 @@ func BuildTopologyGraph(db *gorm.DB, view string, envAgentIDs ...uint64) (*Topol
 }
 
 // buildLogicalTopologyGraph 逻辑架构视角分层树与叶子依赖边构建
-func buildLogicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO) error {
+func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDTO) error {
 	var subsystems []models.Subsystem
-	if err := db.Order("id ASC").Find(&subsystems).Error; err != nil {
+	subQ := db.Model(&models.Subsystem{})
+	if productID > 0 {
+		subQ = subQ.Where("product_id = ?", productID)
+	}
+	if err := subQ.Order("id ASC").Find(&subsystems).Error; err != nil {
 		return err
 	}
 
 	var groups []models.FunctionalGroup
-	if err := db.Order("level ASC, sort_order ASC, id ASC").Find(&groups).Error; err != nil {
+	grpQ := db.Model(&models.FunctionalGroup{}).Joins("JOIN contract_subsystems s ON s.id = contract_functional_groups.subsystem_id")
+	if productID > 0 {
+		grpQ = grpQ.Where("s.product_id = ?", productID)
+	}
+	if err := grpQ.Order("contract_functional_groups.level ASC, contract_functional_groups.sort_order ASC, contract_functional_groups.id ASC").Find(&groups).Error; err != nil {
 		return err
 	}
 
 	var modules []models.Module
-	if err := db.Order("id ASC").Find(&modules).Error; err != nil {
+	modQ := db.Model(&models.Module{}).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id")
+	if productID > 0 {
+		modQ = modQ.Where("s.product_id = ?", productID)
+	}
+	if err := modQ.Order("contract_modules.id ASC").Find(&modules).Error; err != nil {
 		return err
 	}
 
 	var services []models.ModuleService
-	if err := db.Find(&services).Error; err != nil {
+	svcQ := db.Model(&models.ModuleService{})
+	if productID > 0 {
+		svcQ = svcQ.Where("product_id = ?", productID)
+	}
+	if err := svcQ.Find(&services).Error; err != nil {
 		return err
 	}
 
 	var contracts []models.ServiceContract
-	_ = db.Find(&contracts).Error
+	scQ := db.Model(&models.ServiceContract{})
+	if productID > 0 {
+		scQ = scQ.Where("product_id = ?", productID)
+	}
+	_ = scQ.Find(&contracts).Error
 	contractMap := make(map[uint64]models.ServiceContract, len(contracts))
 	contractCountMap := make(map[uint64]int)
 	implCountMap := make(map[uint64]int)
@@ -274,7 +299,11 @@ func buildLogicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO) error {
 	}
 
 	var dependencies []models.ModuleDependency
-	if err := db.Preload("Service").Preload("Contract").Find(&dependencies).Error; err != nil {
+	depQ := db.Preload("Service").Preload("Contract")
+	if productID > 0 {
+		depQ = depQ.Where("product_id = ?", productID)
+	}
+	if err := depQ.Find(&dependencies).Error; err != nil {
 		return err
 	}
 
@@ -684,23 +713,35 @@ func buildLogicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO) error {
 }
 
 // buildPhysicalTopologyGraph 物理进程架构蓝图去 Agent 拓扑与可选环境端点叠加 (F-04, ADR-09, ADR-24 M30b V2)
-func buildPhysicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO, envAgentID uint64) error {
+func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDTO, envAgentID uint64) error {
 	v2Enabled := isDiscoveryV2Enabled(db)
 
-	// 1. 查询全部架构进程组与架构进程蓝图
+	// 1. 查询当前产品架构进程组与架构进程蓝图
 	var pgrps []models.ArchProcessGroup
-	if err := db.Order("sort_order ASC, id ASC").Find(&pgrps).Error; err != nil {
+	pgQ := db.Model(&models.ArchProcessGroup{})
+	if productID > 0 {
+		pgQ = pgQ.Where("product_id = ?", productID)
+	}
+	if err := pgQ.Order("sort_order ASC, id ASC").Find(&pgrps).Error; err != nil {
 		return err
 	}
 
 	var allArchProcs []models.ArchProcess
-	if err := db.Order("group_id ASC, id ASC").Find(&allArchProcs).Error; err != nil {
+	apQ := db.Model(&models.ArchProcess{})
+	if productID > 0 {
+		apQ = apQ.Where("product_id = ?", productID)
+	}
+	if err := apQ.Order("group_id ASC, id ASC").Find(&allArchProcs).Error; err != nil {
 		return err
 	}
 
-	// 2. 查询全部功能模块及所属子系统层级
+	// 2. 查询当前产品功能模块及所属子系统层级
 	var physSubsystems []models.Subsystem
-	if err := db.Select("id, layer_level").Find(&physSubsystems).Error; err != nil {
+	psQ := db.Select("id, layer_level")
+	if productID > 0 {
+		psQ = psQ.Where("product_id = ?", productID)
+	}
+	if err := psQ.Find(&physSubsystems).Error; err != nil {
 		return err
 	}
 	physSubLayerMap := make(map[uint64]int, len(physSubsystems))
@@ -709,7 +750,11 @@ func buildPhysicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO, envAgentID u
 	}
 
 	var allModules []models.Module
-	if err := db.Order("id ASC").Find(&allModules).Error; err != nil {
+	amQ := db.Model(&models.Module{}).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id")
+	if productID > 0 {
+		amQ = amQ.Where("s.product_id = ?", productID)
+	}
+	if err := amQ.Order("contract_modules.id ASC").Find(&allModules).Error; err != nil {
 		return err
 	}
 	moduleMap := make(map[uint64]models.Module)
@@ -727,12 +772,14 @@ func buildPhysicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO, envAgentID u
 		Count         int
 	}
 	var counts []sharedCount
-	_ = db.Model(&models.Process{}).
+	cntQ := db.Model(&models.Process{}).
 		Select("contract_processes.arch_process_id, count(DISTINCT contract_processes.agent_id) as count").
 		Joins("JOIN contract_agents ON contract_agents.id = contract_processes.agent_id").
-		Where("contract_agents.scope = ?", models.ScopeShared).
-		Group("contract_processes.arch_process_id").
-		Scan(&counts).Error
+		Where("contract_agents.scope = ?", models.ScopeShared)
+	if productID > 0 {
+		cntQ = cntQ.Where("contract_agents.product_id = ?", productID)
+	}
+	_ = cntQ.Group("contract_processes.arch_process_id").Scan(&counts).Error
 	sharedCountMap := make(map[uint64]int)
 	for _, c := range counts {
 		sharedCountMap[c.ArchProcessID] = c.Count
@@ -744,13 +791,22 @@ func buildPhysicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO, envAgentID u
 	sharedAgentIDs := make([]uint64, 0)
 	if envAgentID > 0 {
 		_ = db.First(&envAgent, envAgentID).Error
-		var envProcs []models.Process
-		_ = db.Where("agent_id = ?", envAgentID).Find(&envProcs).Error
-		for _, p := range envProcs {
-			agentProcMap[p.ArchProcessID] = p
+		if productID == 0 || envAgent.ProductID == productID {
+			var envProcs []models.Process
+			_ = db.Where("agent_id = ?", envAgentID).Find(&envProcs).Error
+			for _, p := range envProcs {
+				agentProcMap[p.ArchProcessID] = p
+			}
+		} else {
+			envAgent = models.Agent{}
+			envAgentID = 0
 		}
 	} else {
-		_ = db.Model(&models.Agent{}).Where("scope = ?", models.ScopeShared).Pluck("id", &sharedAgentIDs).Error
+		agQ := db.Model(&models.Agent{}).Where("scope = ?", models.ScopeShared)
+		if productID > 0 {
+			agQ = agQ.Where("product_id = ?", productID)
+		}
+		_ = agQ.Pluck("id", &sharedAgentIDs).Error
 	}
 
 	// M30b V2 可见性裁剪与规模护栏（envAgentID==0 时剔除 PROVISIONAL；>150 默认折叠；>500 进程截断）
@@ -783,16 +839,24 @@ func buildPhysicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO, envAgentID u
 		visibleArchProcIDs[ap.ID] = true
 	}
 
-	// 5. 加载服务供给、契约与依赖关系
+	// 5. 加载同产品服务供给、契约与依赖关系
 	var contracts []models.ServiceContract
-	_ = db.Find(&contracts).Error
+	pcQ := db.Model(&models.ServiceContract{})
+	if productID > 0 {
+		pcQ = pcQ.Where("product_id = ?", productID)
+	}
+	_ = pcQ.Find(&contracts).Error
 	contractMap := make(map[uint64]models.ServiceContract, len(contracts))
 	for _, c := range contracts {
 		contractMap[c.ID] = c
 	}
 
 	var services []models.ModuleService
-	if err := db.Find(&services).Error; err != nil {
+	psvcQ := db.Model(&models.ModuleService{})
+	if productID > 0 {
+		psvcQ = psvcQ.Where("product_id = ?", productID)
+	}
+	if err := psvcQ.Find(&services).Error; err != nil {
 		return err
 	}
 	svcProvideMap := make(map[uint64]uint64)
@@ -813,7 +877,11 @@ func buildPhysicalTopologyGraph(db *gorm.DB, dto *TopologyGraphDTO, envAgentID u
 	}
 
 	var dependencies []models.ModuleDependency
-	if err := db.Preload("Service").Preload("Contract").Find(&dependencies).Error; err != nil {
+	pdepQ := db.Preload("Service").Preload("Contract")
+	if productID > 0 {
+		pdepQ = pdepQ.Where("product_id = ?", productID)
+	}
+	if err := pdepQ.Find(&dependencies).Error; err != nil {
 		return err
 	}
 

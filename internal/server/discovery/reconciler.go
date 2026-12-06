@@ -452,7 +452,10 @@ func (r *PhysicalReconciler) RunGCOnce(ctx context.Context) (GCResult, error) {
 				continue
 			}
 			var suiteCnt int64
-			if err := tx.Model(&models.GoldenSuiteItem{}).Where("service_name = ?", ms.ServiceName).Count(&suiteCnt).Error; err != nil {
+			if err := tx.Model(&models.GoldenSuiteItem{}).
+				Joins("JOIN contract_golden_suites gs ON gs.id = contract_golden_suite_items.suite_id").
+				Where("gs.product_id = ? AND contract_golden_suite_items.service_name = ?", ms.ProductID, ms.ServiceName).
+				Count(&suiteCnt).Error; err != nil {
 				return err
 			}
 			if suiteCnt > 0 {
@@ -535,6 +538,7 @@ func isEmptyIgnorePaths(raw datatypes.JSON) bool {
 
 // PhysicalAssetQuery GET /api/discovery/physical 查询参数
 type PhysicalAssetQuery struct {
+	ProductID          uint
 	AgentID            uint64
 	GroupID            uint64
 	Status             string
@@ -634,7 +638,11 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 	}
 
 	var agents []models.Agent
-	if err := db.Select("id, name, scope, owner_id").Find(&agents).Error; err != nil {
+	agentQ := db.Select("id, name, scope, owner_id")
+	if query.ProductID > 0 {
+		agentQ = agentQ.Where("product_id = ?", query.ProductID)
+	}
+	if err := agentQ.Find(&agents).Error; err != nil {
 		return nil, err
 	}
 	agentByID := make(map[uint64]*models.Agent, len(agents))

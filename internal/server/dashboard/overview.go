@@ -100,8 +100,13 @@ type hintItem struct {
 	lostScore int
 }
 
-// GetOverview 计算并返回全景治理大盘聚合数据 (零 N+1，零扫描 rpc_records bytea)
+// GetOverview 计算并返回全景治理大盘聚合数据（默认 product_id=0 兼容旧调用）
 func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*DashboardOverviewDTO, error) {
+	return GetOverviewForProduct(ctx, db, 0, subsystemID)
+}
+
+// GetOverviewForProduct 按 product_id 与可选 subsystemID 严格隔离聚合全景治理大盘指标 (零 N+1，零扫描 rpc_records bytea)
+func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, subsystemID *uint64) (*DashboardOverviewDTO, error) {
 	overview := &DashboardOverviewDTO{
 		HealthScore: HealthScoreDTO{
 			Total:              100,
@@ -138,7 +143,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 
 	// 1. 查询子系统、功能模块与标准架构进程映射
 	var subsystems []models.Subsystem
-	if err := db.WithContext(ctx).Find(&subsystems).Error; err != nil {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).Find(&subsystems).Error; err != nil {
 		return nil, fmt.Errorf("查询子系统失败: %w", err)
 	}
 	subsystemMap := make(map[uint64]models.Subsystem, len(subsystems))
@@ -147,8 +152,14 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	}
 
 	var modules []models.Module
-	if err := db.WithContext(ctx).Find(&modules).Error; err != nil {
-		return nil, fmt.Errorf("查询模块失败: %w", err)
+	subIDs := make([]uint64, 0, len(subsystems))
+	for _, s := range subsystems {
+		subIDs = append(subIDs, s.ID)
+	}
+	if len(subIDs) > 0 {
+		if err := db.WithContext(ctx).Where("subsystem_id IN ?", subIDs).Find(&modules).Error; err != nil {
+			return nil, fmt.Errorf("查询模块失败: %w", err)
+		}
 	}
 	moduleMap := make(map[uint64]models.Module, len(modules))
 	subsystemModuleIDs := make(map[uint64]bool)
@@ -172,7 +183,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	}
 
 	var archProcesses []models.ArchProcess
-	if err := db.WithContext(ctx).Find(&archProcesses).Error; err != nil {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).Find(&archProcesses).Error; err != nil {
 		return nil, fmt.Errorf("查询标准架构进程失败: %w", err)
 	}
 	archProcMap := make(map[uint64]models.ArchProcess, len(archProcesses))
@@ -181,7 +192,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	}
 
 	// 2. 架构防漂移子分 S_arch 与漂移雷达计算
-	// 统计防污染：仅查询 scope = 'SHARED' 且已具备核验摘要的批次
+	// 统计防污染：仅查询当前产品 scope = 'SHARED' 且已具备核验摘要的批次
 	type sessionMeta struct {
 		ID                    uint64
 		Scope                 string
@@ -195,7 +206,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	var sharedSessions []sessionMeta
 	if err := db.WithContext(ctx).Model(&models.RecordingSession{}).
 		Select("id, scope, status, process_snapshots, topology_verify_summary, stopped_at, created_at").
-		Where("scope = ? AND topology_verify_summary IS NOT NULL", models.ScopeShared).
+		Where("product_id = ? AND scope = ? AND topology_verify_summary IS NOT NULL", productID, models.ScopeShared).
 		Order("stopped_at DESC NULLS LAST, created_at DESC, id DESC").
 		Find(&sharedSessions).Error; err != nil {
 		return nil, fmt.Errorf("查询共享核验报告批次失败: %w", err)
@@ -329,7 +340,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	// 3. 契约资产认领子分 S_asset 与契约看板计算
 	// 查询所有激活的 ProtoSchema（排除 service_count = 0 的 BASE_LIB）
 	var activeSchemas []models.ProtoSchema
-	if err := db.WithContext(ctx).Where("is_active = true AND NOT (category = 'BASE_LIB' AND service_count = 0)").Find(&activeSchemas).Error; err != nil {
+	if err := db.WithContext(ctx).Where("product_id = ? AND is_active = true AND NOT (category = 'BASE_LIB' AND service_count = 0)", productID).Find(&activeSchemas).Error; err != nil {
 		return nil, fmt.Errorf("查询生效描述集失败: %w", err)
 	}
 	activeSchemaMap := make(map[uint64]models.ProtoSchema, len(activeSchemas))
@@ -349,7 +360,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	activeServicesMap := make(map[string]*activeServiceInfo)
 	if len(activeSchemaIDs) > 0 {
 		var activeOps []models.ProtoOperation
-		if err := db.WithContext(ctx).Where("is_active = true AND schema_id IN ?", activeSchemaIDs).Find(&activeOps).Error; err != nil {
+		if err := db.WithContext(ctx).Where("product_id = ? AND is_active = true AND schema_id IN ?", productID, activeSchemaIDs).Find(&activeOps).Error; err != nil {
 			return nil, fmt.Errorf("查询生效方法映射失败: %w", err)
 		}
 		for _, op := range activeOps {
@@ -376,7 +387,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 
 	// 查询已被 FM 认领的 ModuleService
 	var modServices []models.ModuleService
-	if err := db.WithContext(ctx).Preload("Contract").Find(&modServices).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("Contract").Where("product_id = ?", productID).Find(&modServices).Error; err != nil {
 		return nil, fmt.Errorf("查询模块服务失败: %w", err)
 	}
 
@@ -479,9 +490,9 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 
 	// 统计多实现服务契约数量与实现数量 (M20)
 	var contractCount int64
-	_ = db.WithContext(ctx).Model(&models.ServiceContract{}).Count(&contractCount).Error
+	_ = db.WithContext(ctx).Model(&models.ServiceContract{}).Where("product_id = ?", productID).Count(&contractCount).Error
 	var multiImplCount int64
-	_ = db.WithContext(ctx).Model(&models.ModuleService{}).Where("contract_id IS NOT NULL").Count(&multiImplCount).Error
+	_ = db.WithContext(ctx).Model(&models.ModuleService{}).Where("product_id = ? AND contract_id IS NOT NULL", productID).Count(&multiImplCount).Error
 	overview.ContractAssets.MultiImplContractCount = int(contractCount)
 	overview.ContractAssets.MultiImplServiceCount = int(multiImplCount)
 
@@ -492,7 +503,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	since7d := now.AddDate(0, 0, -7)
 
 	replayQuery := db.WithContext(ctx).Model(&models.ReplayTask{}).
-		Where("trigger_source IN (?)", []string{models.TriggerSourceGoldenSuite, models.TriggerSourceCIGate})
+		Where("product_id = ? AND trigger_source IN (?)", productID, []string{models.TriggerSourceGoldenSuite, models.TriggerSourceCIGate})
 
 	if subsystemID != nil && *subsystemID > 0 {
 		archProcIDs := make([]uint64, 0, len(targetArchProcIDMap))
@@ -542,7 +553,7 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	goldenSQL := db.WithContext(ctx).Table("contract_golden_suites AS s").
 		Select("COUNT(DISTINCT s.id) AS active_suites, COUNT(DISTINCT NULLIF(i.service_name, '')) AS covered_services").
 		Joins("LEFT JOIN contract_golden_suite_items AS i ON i.suite_id = s.id").
-		Where("s.status = ?", models.GoldenSuiteStatusActive)
+		Where("s.product_id = ? AND s.status = ?", productID, models.GoldenSuiteStatusActive)
 	if subsystemID != nil && *subsystemID > 0 {
 		archProcIDs := make([]uint64, 0, len(targetArchProcIDMap))
 		for pid := range targetArchProcIDMap {
@@ -650,17 +661,17 @@ func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*Dashbo
 	overview.HealthScore.ActionHints = actionHints
 
 	// 7. F-24 静态合规与 MR 质量门禁指标聚合（独立卡片展示，不改动上方 40+30+30 HealthScore）
-	overview.StaticCompliance = computeStaticCompliance(ctx, db, since7d)
+	overview.StaticCompliance = computeStaticCompliance(ctx, db, productID, since7d)
 
 	// 8. M31 权威 SHARED 环境五态契约健康雷达（独立卡片展示，不改动 40+30+30 HealthScore）
-	if radar, rErr := topology.ComputeFiveStateRadar(ctx, db); rErr == nil {
+	if radar, rErr := topology.ComputeFiveStateRadarForProduct(ctx, db, productID); rErr == nil {
 		overview.FiveStateRadar = radar
 	}
 
 	return overview, nil
 }
 
-func computeStaticCompliance(ctx context.Context, db *gorm.DB, since7d time.Time) StaticComplianceDTO {
+func computeStaticCompliance(ctx context.Context, db *gorm.DB, productID uint, since7d time.Time) StaticComplianceDTO {
 	out := StaticComplianceDTO{
 		ComplianceScore:     100.0,
 		CommentCoverageRate: 100.0,
@@ -670,45 +681,57 @@ func computeStaticCompliance(ctx context.Context, db *gorm.DB, since7d time.Time
 		return out
 	}
 
-	// (a) 活跃 .proto 文件数（优先统计 contract_proto_files，若尚未同步 Git 则回退活跃 ProtoSchema 的 proto_file_count 之和）
+	// (a) 活跃 .proto 文件数（优先统计本产品 contract_proto_files，若尚未同步 Git 则回退本产品活跃 ProtoSchema 的 proto_file_count 之和）
 	var activeFileCnt int64
-	if err := db.WithContext(ctx).Model(&models.ProtoFile{}).Where("is_deleted = false").Count(&activeFileCnt).Error; err == nil && activeFileCnt > 0 {
+	fileQ := db.WithContext(ctx).Table("contract_proto_files AS f").
+		Joins("JOIN contract_git_repos AS r ON r.id = f.git_repo_id").
+		Where("f.is_deleted = false")
+	if productID == 0 {
+		fileQ = fileQ.Where("(r.product_id IS NULL OR r.product_id = 0)")
+	} else {
+		fileQ = fileQ.Where("r.product_id = ?", productID)
+	}
+	if err := fileQ.Count(&activeFileCnt).Error; err == nil && activeFileCnt > 0 {
 		out.TotalProtoFiles = int(activeFileCnt)
 	} else {
 		var sumFiles int64
 		if sErr := db.WithContext(ctx).Model(&models.ProtoSchema{}).
-			Where("is_active = true").
+			Where("product_id = ? AND is_active = true", productID).
 			Select("COALESCE(SUM(proto_file_count), 0)").
 			Scan(&sumFiles).Error; sErr == nil {
 			out.TotalProtoFiles = int(sumFiles)
 		}
 	}
 
-	// (b) 待审批词汇数与近 7 天 MR 门禁阻断次数
+	// (b) 待审批词汇数与本产品近 7 天 MR 门禁阻断次数
 	var pendingVocab int64
 	if err := db.WithContext(ctx).Model(&models.VocabularyTerm{}).Where("is_approved = false").Count(&pendingVocab).Error; err == nil {
 		out.PendingVocabTerms = int(pendingVocab)
 	}
 	var mrBlocked7d int64
 	if err := db.WithContext(ctx).Model(&models.MRCheckRun{}).
-		Where("status = ? AND created_at >= ?", models.MRCheckStatusFailed, since7d).
+		Where("product_id = ? AND status = ? AND created_at >= ?", productID, models.MRCheckStatusFailed, since7d).
 		Count(&mrBlocked7d).Error; err == nil {
 		out.RecentMRBlockedCount = int(mrBlocked7d)
 	}
 
-	// (c) 基于 ProtoDocSymbol 与最新 CheckReport 计算注释覆盖率、命名合规率与重复结构体簇数
+	// (c) 基于本产品 ProtoDocSymbol 与最新 CheckReport 计算注释覆盖率、命名合规率与重复结构体簇数
 	var totalSymbols int64
 	var commentedSymbols int64
-	if err := db.WithContext(ctx).Model(&models.ProtoDocSymbol{}).Count(&totalSymbols).Error; err == nil && totalSymbols > 0 {
-		if cErr := db.WithContext(ctx).Model(&models.ProtoDocSymbol{}).
-			Where("TRIM(COALESCE(summary, '')) <> '' OR TRIM(COALESCE(leading_comments, '')) <> ''").
+	if err := db.WithContext(ctx).Table("contract_proto_doc_symbols AS ds").
+		Joins("JOIN contract_proto_schemas AS ps ON ps.id = ds.schema_id").
+		Where("ps.product_id = ?", productID).
+		Count(&totalSymbols).Error; err == nil && totalSymbols > 0 {
+		if cErr := db.WithContext(ctx).Table("contract_proto_doc_symbols AS ds").
+			Joins("JOIN contract_proto_schemas AS ps ON ps.id = ds.schema_id").
+			Where("ps.product_id = ? AND (TRIM(COALESCE(ds.summary, '')) <> '' OR TRIM(COALESCE(ds.leading_comments, '')) <> '')", productID).
 			Count(&commentedSymbols).Error; cErr == nil {
 			out.CommentCoverageRate = roundOneDecimal(float64(commentedSymbols) * 100.0 / float64(totalSymbols))
 		}
 	}
 
 	var latestReport models.CheckReport
-	if err := db.WithContext(ctx).Order("id DESC").Limit(1).Find(&latestReport).Error; err == nil && latestReport.ID > 0 {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).Order("id DESC").Limit(1).Find(&latestReport).Error; err == nil && latestReport.ID > 0 {
 		out.DuplicateGroupCount = latestReport.DuplicateGroupCount
 
 		var commentViolations int64

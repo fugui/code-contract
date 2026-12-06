@@ -17,6 +17,7 @@ import (
 
 // FullPipelineRunRequest 控制一键四阶段可视化流水线编排任务。
 type FullPipelineRunRequest struct {
+	ProductID         uint                             `json:"product_id"`
 	FromStage         string                           `json:"from_stage"` // COLLECT_NORMALIZE | RECONCILE | PUBLISH
 	CachePolicy       string                           `json:"cache_policy"`
 	ForceRecompile    bool                             `json:"force_recompile"`
@@ -62,6 +63,7 @@ type ArchivedExternalSchemaDTO struct {
 
 // PipelineOverviewDTO 聚合四阶段实时状态、全局锁态、Stale 漂移标记与归档摘要。
 type PipelineOverviewDTO struct {
+	ProductID              uint                     `json:"product_id"`
 	LockHolder             *PipelineLockHolder      `json:"lock_holder,omitempty"`
 	LatestPipelineRun      *models.ProtoPipelineRun `json:"latest_pipeline_run,omitempty"`
 	PublishMode            string                   `json:"publish_mode"`
@@ -168,8 +170,9 @@ func RunFullProtoPipeline(
 	}
 
 	lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
-		JobType: "PIPELINE_RUN",
-		Holder:  strings.TrimSpace(req.TriggeredBy),
+		ProductID: req.ProductID,
+		JobType:   "PIPELINE_RUN",
+		Holder:    strings.TrimSpace(req.TriggeredBy),
 	})
 	if lErr != nil {
 		return nil, lErr
@@ -177,6 +180,7 @@ func RunFullProtoPipeline(
 
 	startedAt := time.Now().UTC()
 	pipeRun := models.ProtoPipelineRun{
+		ProductID:     req.ProductID,
 		FromStage:     fromStage,
 		CurrentStage:  fromStage,
 		Status:        models.PipelineRunStatusRunning,
@@ -188,7 +192,7 @@ func RunFullProtoPipeline(
 		lk.Release()
 		return nil, err
 	}
-	SetActivePipelineLockJobID(pipeRun.ID)
+	SetActivePipelineLockJobID(pipeRun.ID, req.ProductID)
 
 	emit := func(msg string) {
 		if req.ProgressFn == nil {
@@ -232,6 +236,7 @@ func RunFullProtoPipeline(
 
 			skipComp := true
 			syncJob, sErr := RunSyncAllJob(execCtx, db, sched, cfg, SyncAllRequest{
+				ProductID:      req.ProductID,
 				Scope:          models.SyncJobScopeAll,
 				CachePolicy:    policy,
 				ForceRecompile: req.ForceRecompile,
@@ -258,8 +263,9 @@ func RunFullProtoPipeline(
 			emit("阶段 ③ 正在执行全池依赖收敛、R3 仲裁与 R7/R8 编译自愈...")
 
 			recOpts := PoolReconcileOptions{
+				ProductID:     req.ProductID,
 				CodesDir:      cfg.Storage.GetCodesDir(),
-				ProtosDir:     cfg.Storage.GetProtosDir(),
+				ProtosDir:     ResolveProductProtosDir(cfg, req.ProductID),
 				TriggeredBy:   req.TriggeredBy,
 				AlreadyLocked: true,
 				ProgressFn:    req.ReconcileProgFn,
@@ -281,6 +287,7 @@ func RunFullProtoPipeline(
 		emit("阶段 ④ 正在执行单仓拓扑编译发布与接口文档重建...")
 
 		pubRun, _, pErr := PublishWorkspaceBundles(execCtx, db, reg, cfg, PublishWorkspaceOptions{
+			ProductID:      req.ProductID,
 			ForceRecompile: req.ForceRecompile,
 			TriggeredBy:    req.TriggeredBy,
 			OperatorID:     req.OperatorID,
@@ -332,8 +339,13 @@ func RunFullProtoPipeline(
 	return &pipeRun, nil
 }
 
-// BuildPipelineOverview 聚合四阶段实时状态、锁信息与 Stale 漂移判定 (ADR-29 §2.2.1)。
+// BuildPipelineOverview 聚合四阶段实时状态、锁信息与 Stale 漂移判定（默认 product_id=0）。
 func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config) (*PipelineOverviewDTO, error) {
+	return BuildPipelineOverviewForProduct(ctx, db, cfg, 0)
+}
+
+// BuildPipelineOverviewForProduct 按 product_id 隔离聚合四阶段实时状态、锁信息与 Stale 漂移判定 (ADR-29 §2.2.1)。
+func BuildPipelineOverviewForProduct(ctx context.Context, db *gorm.DB, cfg *config.Config, productID uint) (*PipelineOverviewDTO, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
@@ -344,13 +356,14 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 		ctx = context.Background()
 	}
 
-	syncSum, err := GetSyncSummary(ctx, db, cfg.Storage.SharedWriteEnabled)
+	syncSum, err := GetSyncSummaryForProduct(ctx, db, cfg.Storage.SharedWriteEnabled, productID)
 	if err != nil {
 		return nil, err
 	}
 
 	out := &PipelineOverviewDTO{
-		LockHolder:          GetActivePipelineLockHolder(),
+		ProductID:           productID,
+		LockHolder:          GetActivePipelineLockHolder(productID),
 		PublishMode:         cfg.ProtoPipeline.EffectivePublishMode(),
 		FanoutWarnThreshold: cfg.ProtoPipeline.FanoutWarnThreshold,
 		Stage1: PipelineStage1Summary{
@@ -373,31 +386,50 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 	}
 
 	var latestPipe models.ProtoPipelineRun
-	if err := db.WithContext(ctx).Order("id DESC").Limit(1).Find(&latestPipe).Error; err == nil && latestPipe.ID > 0 {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).Order("id DESC").Limit(1).Find(&latestPipe).Error; err == nil && latestPipe.ID > 0 {
 		out.LatestPipelineRun = &latestPipe
 	}
 
-	snap, gErr := LoadActiveGovernanceConfig(ctx, db)
+	snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, productID)
 	if gErr == nil && snap != nil {
 		out.GovernanceRevision = snap.Doc.Revision
 		out.GovernanceConfigSHA256 = snap.ConfigSHA256
 		out.BlockOnConflict = snap.Doc.Global.EffectivePoolReconcile().EffectiveBlockOnUnresolvedConflict()
 	}
 
-	// Stage 2 统计
-	_ = db.WithContext(ctx).Model(&models.ProtoFile{}).Where("is_deleted = false").Count(&out.Stage2.TotalFiles).Error
-	_ = db.WithContext(ctx).Model(&models.ProtoFile{}).Where("is_deleted = false AND pipeline_status = ?", models.ProtoPipelineNormalized).Count(&out.Stage2.NormalizedCount).Error
-	_ = db.WithContext(ctx).Model(&models.ProtoFile{}).Where("is_deleted = false AND pipeline_status = ?", models.ProtoPipelineQuarantined).Count(&out.Stage2.QuarantinedCount).Error
-	_ = db.WithContext(ctx).Model(&models.ProtoFile{}).Where("is_deleted = false AND is_uservice_source = true").Count(&out.Stage2.UServiceCount).Error
-	_ = db.WithContext(ctx).Model(&models.GitRepo{}).
-		Where("sync_enabled = true AND proto_status = ? AND (subsystem_slug = '' OR subsystem_slug = ?) AND export_target_subsystem = ''",
-			models.GitRepoProtoStatusHasProto, UnassignedSubsystemSlug).
-		Count(&out.Stage2.UnassignedRepos).Error
+	// Stage 2 统计（按本产品关联仓库隔离）
+	countProductFiles := func(extraCond string, args ...any) int64 {
+		var cnt int64
+		q := applyGitRepoProductFilter(
+			db.WithContext(ctx).
+				Table("contract_proto_files AS f").
+				Joins("JOIN contract_git_repos AS r ON r.id = f.git_repo_id").
+				Where("f.is_deleted = false"),
+			"r",
+			productID,
+		)
+		if extraCond != "" {
+			q = q.Where(extraCond, args...)
+		}
+		_ = q.Count(&cnt).Error
+		return cnt
+	}
+	out.Stage2.TotalFiles = countProductFiles("")
+	out.Stage2.NormalizedCount = countProductFiles("f.pipeline_status = ?", models.ProtoPipelineNormalized)
+	out.Stage2.QuarantinedCount = countProductFiles("f.pipeline_status = ?", models.ProtoPipelineQuarantined)
+	out.Stage2.UServiceCount = countProductFiles("f.is_uservice_source = true")
+	_ = applyGitRepoProductFilter(
+		db.WithContext(ctx).Model(&models.GitRepo{}).
+			Where("sync_enabled = true AND proto_status = ? AND (subsystem_slug = '' OR subsystem_slug = ?) AND export_target_subsystem = ''",
+				models.GitRepoProtoStatusHasProto, UnassignedSubsystemSlug),
+		"",
+		productID,
+	).Count(&out.Stage2.UnassignedRepos).Error
 
 	// Stage 3 统计
 	var latestReconcile models.ProtoPoolReconcileRun
 	if err := db.WithContext(ctx).
-		Where("status = ?", models.PoolReconcileStatusCompleted).
+		Where("product_id = ? AND status = ?", productID, models.PoolReconcileStatusCompleted).
 		Order("id DESC").
 		Limit(1).
 		Find(&latestReconcile).Error; err == nil && latestReconcile.ID > 0 {
@@ -408,9 +440,9 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 		out.Stage3.HarvestedBaseCount = latestReconcile.HarvestedBaseCount
 	}
 
-	// 统计未人工裁决的内容不等价冲突数
+	// 统计当前产品未人工裁决的内容不等价冲突数
 	var owners []models.ProtoImportOwner
-	_ = db.WithContext(ctx).Find(&owners).Error
+	_ = db.WithContext(ctx).Where("product_id = ?", productID).Find(&owners).Error
 	manualOwnerUpdatedAt := time.Time{}
 	manualPathSet := make(map[string]struct{})
 	for _, ow := range owners {
@@ -443,29 +475,25 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 			}
 		}
 	}
-	_ = db.WithContext(ctx).Model(&models.ProtoFile{}).
-		Where("is_deleted = false AND pipeline_status = ? AND quarantine_stage = ?",
-			models.ProtoPipelineQuarantined, models.ProtoQuarantineStageReconcileR8).
-		Count(&out.Stage3.LiveR8QuarantinedCount).Error
+	out.Stage3.LiveR8QuarantinedCount = countProductFiles("f.pipeline_status = ? AND f.quarantine_stage = ?", models.ProtoPipelineQuarantined, models.ProtoQuarantineStageReconcileR8)
 
 	// Stage 4 统计
 	var latestPub models.ProtoPublishRun
-	if err := db.WithContext(ctx).Order("id DESC").Limit(1).Find(&latestPub).Error; err == nil && latestPub.ID > 0 {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).Order("id DESC").Limit(1).Find(&latestPub).Error; err == nil && latestPub.ID > 0 {
 		out.Stage4.LatestRun = &latestPub
 	}
-	_ = db.WithContext(ctx).Model(&models.ProtoSchema{}).Where("is_active = true").Count(&out.Stage4.ActiveSchemaCount).Error
-	_ = db.WithContext(ctx).Model(&models.ProtoOperation{}).Where("is_active = true").Distinct("service_name").Count(&out.Stage4.ActiveServiceCount).Error
-	_ = db.WithContext(ctx).Model(&models.ProtoOperation{}).Where("is_active = true").Count(&out.Stage4.ActiveOperationCount).Error
-	_ = db.WithContext(ctx).Model(&models.GitProtoBundle{}).Where("last_publish_status = ?", models.BundlePublishStatusBlockedBreaking).Count(&out.Stage4.BreakingBlockedCount).Error
-	_ = db.WithContext(ctx).Model(&models.BreakingChangeEvent{}).Where("status = ?", models.BreakingAuditStatusOpen).Count(&out.Stage4.OpenBreakingAuditCount).Error
-	_ = db.WithContext(ctx).Model(&models.GitProtoBundle{}).Where("last_publish_status = ?", models.BundlePublishStatusPendingUpstream).Count(&out.Stage4.PendingUpstreamCount).Error
-	_ = db.WithContext(ctx).Model(&models.GitProtoBundle{}).Where("last_publish_status = ?", models.BundlePublishStatusBlockedConflict).Count(&out.Stage4.ConflictBlockedCount).Error
+	_ = db.WithContext(ctx).Model(&models.ProtoSchema{}).Where("product_id = ? AND is_active = true", productID).Count(&out.Stage4.ActiveSchemaCount).Error
+	_ = db.WithContext(ctx).Model(&models.ProtoOperation{}).Where("product_id = ? AND is_active = true", productID).Distinct("service_name").Count(&out.Stage4.ActiveServiceCount).Error
+	_ = db.WithContext(ctx).Model(&models.ProtoOperation{}).Where("product_id = ? AND is_active = true", productID).Count(&out.Stage4.ActiveOperationCount).Error
+	_ = db.WithContext(ctx).Model(&models.GitProtoBundle{}).Where("product_id = ? AND last_publish_status = ?", productID, models.BundlePublishStatusBlockedBreaking).Count(&out.Stage4.BreakingBlockedCount).Error
+	_ = db.WithContext(ctx).Model(&models.BreakingChangeEvent{}).Where("product_id = ? AND status = ?", productID, models.BreakingAuditStatusOpen).Count(&out.Stage4.OpenBreakingAuditCount).Error
+	_ = db.WithContext(ctx).Model(&models.GitProtoBundle{}).Where("product_id = ? AND last_publish_status = ?", productID, models.BundlePublishStatusPendingUpstream).Count(&out.Stage4.PendingUpstreamCount).Error
+	_ = db.WithContext(ctx).Model(&models.GitProtoBundle{}).Where("product_id = ? AND last_publish_status = ?", productID, models.BundlePublishStatusBlockedConflict).Count(&out.Stage4.ConflictBlockedCount).Error
 	_ = db.WithContext(ctx).Model(&models.ProtoSchema{}).
-		Where("is_active = true AND source_type IN ?", []string{models.ProtoSourceUploadPB, models.ProtoSourceOnlineCompile}).
+		Where("product_id = ? AND is_active = true AND source_type IN ?", productID, []string{models.ProtoSourceUploadPB, models.ProtoSourceOnlineCompile}).
 		Count(&out.Stage4.ArchivedActiveCount).Error
 
 	// Stale 漂移判定（ADR-29 §2.2.1 5 条规则）
-	// 规则 1 & 2: 规则配置变更或存在采集后未按当前规则版本清洗的文件 -> normalize_stale / reconcile_stale
 	if out.GovernanceConfigSHA256 != "" {
 		if latestReconcile.ID > 0 && latestReconcile.ConfigSHA256 != "" && latestReconcile.ConfigSHA256 != out.GovernanceConfigSHA256 {
 			out.ReconcileStale = true
@@ -474,9 +502,11 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 	}
 
 	var activeRepos []models.GitRepo
-	_ = db.WithContext(ctx).
-		Where("sync_enabled = true OR platform_repo_id = ?", SystemSharedBasePlatformRepoID).
-		Find(&activeRepos).Error
+	_ = applyGitRepoProductFilter(
+		db.WithContext(ctx).Where("(sync_enabled = true OR platform_repo_id = ?)", SystemSharedBasePlatformRepoID),
+		"",
+		productID,
+	).Find(&activeRepos).Error
 	if len(activeRepos) > 0 {
 		activeRepoIDs := make([]uint64, 0, len(activeRepos))
 		for _, r := range activeRepos {
@@ -533,7 +563,7 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 			out.ReconcileStale = true
 			out.ReconcileStaleReasons = append(out.ReconcileStaleReasons, "尚未执行全池依赖收敛")
 		} else {
-			liveFP, fErr := ComputePoolInputFingerprint(ctx, db)
+			liveFP, fErr := ComputePoolInputFingerprint(ctx, db, productID)
 			if fErr == nil && latestReconcile.InputFingerprint != "" && liveFP != latestReconcile.InputFingerprint {
 				out.ReconcileStale = true
 				out.ReconcileStaleReasons = append(out.ReconcileStaleReasons, "源码或清洗结果已变化，待重新收敛")
@@ -562,8 +592,13 @@ func BuildPipelineOverview(ctx context.Context, db *gorm.DB, cfg *config.Config)
 	return out, nil
 }
 
-// ListArchivedExternalSchemas 返回历史归档外部来源（UPLOAD_PB / ONLINE_COMPILE）的对账清单与 Git 服务覆盖率 (ADR-29 §2.5.5)。
+// ListArchivedExternalSchemas 返回历史归档外部来源（默认 product_id=0）。
 func ListArchivedExternalSchemas(ctx context.Context, db *gorm.DB) ([]ArchivedExternalSchemaDTO, error) {
+	return ListArchivedExternalSchemasForProduct(ctx, db, 0)
+}
+
+// ListArchivedExternalSchemasForProduct 按 product_id 返回历史归档外部来源（UPLOAD_PB / ONLINE_COMPILE）的对账清单与 Git 服务覆盖率 (ADR-29 §2.5.5)。
+func ListArchivedExternalSchemasForProduct(ctx context.Context, db *gorm.DB, productID uint) ([]ArchivedExternalSchemaDTO, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
@@ -574,7 +609,7 @@ func ListArchivedExternalSchemas(ctx context.Context, db *gorm.DB) ([]ArchivedEx
 	var archived []models.ProtoSchema
 	if err := db.WithContext(ctx).
 		Select("id, name, version, source_type, category, is_active, created_at").
-		Where("source_type IN ?", []string{models.ProtoSourceUploadPB, models.ProtoSourceOnlineCompile}).
+		Where("product_id = ? AND source_type IN ?", productID, []string{models.ProtoSourceUploadPB, models.ProtoSourceOnlineCompile}).
 		Order("is_active DESC, id DESC").
 		Find(&archived).Error; err != nil {
 		return nil, err
@@ -587,8 +622,8 @@ func ListArchivedExternalSchemas(ctx context.Context, db *gorm.DB) ([]ArchivedEx
 	_ = db.WithContext(ctx).
 		Table("contract_proto_operations AS op").
 		Joins("JOIN contract_proto_schemas AS s ON s.id = op.schema_id").
-		Where("op.is_active = true AND s.is_active = true AND s.source_type IN ?",
-			[]string{models.ProtoSourceGitSync, models.ProtoSourceGitMRAuto, models.ProtoSourceGitPipeline}).
+		Where("s.product_id = ? AND op.is_active = true AND s.is_active = true AND s.source_type IN ?",
+			productID, []string{models.ProtoSourceGitSync, models.ProtoSourceGitMRAuto, models.ProtoSourceGitPipeline}).
 		Distinct("op.service_name").
 		Pluck("op.service_name", &gitActiveServices).Error
 	gitSvcSet := make(map[string]struct{}, len(gitActiveServices))

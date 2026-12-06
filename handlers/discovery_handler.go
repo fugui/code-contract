@@ -89,6 +89,11 @@ func GetDiscoveryLive(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id 参数无效"})
 		return
 	}
+	productID := GetProductID(c)
+	if _, err := findAgentInProduct(models.DB, productID, agentID); err != nil {
+		respondDiscoveryError(c, discovery.ErrAgentNotFound)
+		return
+	}
 
 	csgAddr := strings.TrimSpace(c.Query("csg_addr"))
 	refresh := strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true") || strings.TrimSpace(c.Query("refresh")) == "1"
@@ -113,6 +118,11 @@ func ListDiscoverySnapshots(c *gin.Context) {
 	agentID, err := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
 	if err != nil || agentID == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id 参数无效"})
+		return
+	}
+	productID := GetProductID(c)
+	if _, err := findAgentInProduct(models.DB, productID, agentID); err != nil {
+		respondDiscoveryError(c, discovery.ErrAgentNotFound)
 		return
 	}
 
@@ -170,6 +180,11 @@ func CreateDiscoverySnapshot(c *gin.Context) {
 	}
 
 	agentID := uint64(req.AgentID)
+	productID := GetProductID(c)
+	if _, err := findAgentInProduct(models.DB, productID, agentID); err != nil {
+		respondDiscoveryError(c, discovery.ErrAgentNotFound)
+		return
+	}
 	csgAddr := strings.TrimSpace(req.CSGAddr)
 
 	live, err := GetDiscoveryService().GetLiveDiscovery(c.Request.Context(), agentID, csgAddr, false, userID, isAdmin)
@@ -227,6 +242,12 @@ func UpdateDiscoverySnapshot(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
 		return
 	}
+	productID := GetProductID(c)
+	var existingSnap models.DiscoverySnapshot
+	if err := models.DB.Where("id = ? AND EXISTS (SELECT 1 FROM contract_agents a WHERE a.id = contract_discovery_snapshots.agent_id AND a.product_id = ?)", id, productID).First(&existingSnap).Error; err != nil {
+		respondDiscoveryError(c, discovery.ErrSnapshotNotFound)
+		return
+	}
 
 	uc := commonAuth.GetUserContext(c)
 	isAdmin := isCurrentUserAdmin(uc)
@@ -267,6 +288,12 @@ func DeleteDiscoverySnapshot(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的快照 ID"})
+		return
+	}
+	productID := GetProductID(c)
+	var existingSnap models.DiscoverySnapshot
+	if err := models.DB.Where("id = ? AND EXISTS (SELECT 1 FROM contract_agents a WHERE a.id = contract_discovery_snapshots.agent_id AND a.product_id = ?)", id, productID).First(&existingSnap).Error; err != nil {
+		respondDiscoveryError(c, discovery.ErrSnapshotNotFound)
 		return
 	}
 
@@ -329,6 +356,25 @@ func DiffDiscoverySnapshots(c *gin.Context) {
 	if (rightID == 0 && liveAgentID == 0) || (rightID > 0 && liveAgentID > 0) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "right_snapshot_id 与 live_agent_id 必须二选一传入"})
 		return
+	}
+
+	productID := GetProductID(c)
+	var leftCheck models.DiscoverySnapshot
+	if err := models.DB.Where("id = ? AND EXISTS (SELECT 1 FROM contract_agents a WHERE a.id = contract_discovery_snapshots.agent_id AND a.product_id = ?)", leftID, productID).First(&leftCheck).Error; err != nil {
+		respondDiscoveryError(c, discovery.ErrSnapshotNotFound)
+		return
+	}
+	if rightID > 0 {
+		var rightCheck models.DiscoverySnapshot
+		if err := models.DB.Where("id = ? AND EXISTS (SELECT 1 FROM contract_agents a WHERE a.id = contract_discovery_snapshots.agent_id AND a.product_id = ?)", rightID, productID).First(&rightCheck).Error; err != nil {
+			respondDiscoveryError(c, discovery.ErrSnapshotNotFound)
+			return
+		}
+	} else {
+		if _, err := findAgentInProduct(models.DB, productID, liveAgentID); err != nil {
+			respondDiscoveryError(c, discovery.ErrAgentNotFound)
+			return
+		}
 	}
 
 	uc := commonAuth.GetUserContext(c)
@@ -408,6 +454,20 @@ func EnrollDiscoveryProcesses(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "agent_id 与非空 items 参数必填"})
 		return
 	}
+	productID := GetProductID(c)
+	if _, err := findAgentInProduct(models.DB, productID, uint64(req.AgentID)); err != nil {
+		respondDiscoveryError(c, discovery.ErrAgentNotFound)
+		return
+	}
+	for _, it := range req.Items {
+		if it.ForceArchProcessID != nil && *it.ForceArchProcessID > 0 {
+			var ap models.ArchProcess
+			if err := models.DB.Where("id = ? AND product_id = ?", *it.ForceArchProcessID, productID).First(&ap).Error; err != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "指定的目标架构进程不存在或不属于当前产品"})
+				return
+			}
+		}
+	}
 
 	uc := commonAuth.GetUserContext(c)
 	isAdmin := isCurrentUserAdmin(uc)
@@ -421,6 +481,11 @@ func EnrollDiscoveryProcesses(c *gin.Context) {
 	var targetGroupIDPtr *uint64
 	if req.TargetGroupID != nil && req.TargetGroupID.Uint64() > 0 {
 		gid := req.TargetGroupID.Uint64()
+		var grp models.ArchProcessGroup
+		if err := models.DB.Where("id = ? AND product_id = ?", gid, productID).First(&grp).Error; err != nil {
+			respondDiscoveryError(c, discovery.ErrTargetGroupNotFound)
+			return
+		}
 		targetGroupIDPtr = &gid
 	}
 
@@ -444,11 +509,11 @@ func EnrollDiscoveryProcesses(c *gin.Context) {
 
 	if res.DecoderReloaded {
 		if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
-			if reloadErr := reg.Reload(); reloadErr != nil {
+			if reloadErr := reg.ReloadProduct(productID); reloadErr != nil {
 				log.Printf("[Discovery] 纳管同步撮合后重载解码器失败: %v", reloadErr)
 			}
 		}
-		protodoc.InvalidateDocCache(models.DB)
+		protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	}
 
 	commonAudit.SetAuditContext(
@@ -493,6 +558,20 @@ func QuickRecordDiscovery(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
+	productID := GetProductID(c)
+	if _, err := findAgentInProduct(models.DB, productID, uint64(req.AgentID)); err != nil {
+		respondDiscoveryError(c, discovery.ErrAgentNotFound)
+		return
+	}
+	for _, apID := range req.IdentityOverrides {
+		if apID > 0 {
+			var ap models.ArchProcess
+			if err := models.DB.Where("id = ? AND product_id = ?", apID, productID).First(&ap).Error; err != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "身份覆写指定的架构进程不存在或不属于当前产品"})
+				return
+			}
+		}
+	}
 
 	uc := commonAuth.GetUserContext(c)
 	isAdmin := isCurrentUserAdmin(uc)
@@ -509,6 +588,7 @@ func QuickRecordDiscovery(c *gin.Context) {
 	}
 
 	res, err := discovery.ExecuteQuickRecordSaga(c.Request.Context(), models.DB, GetDiscoveryService(), syncer, discovery.QuickRecordInput{
+		ProductID:            productID,
 		AgentID:              uint64(req.AgentID),
 		ProcessKeys:          req.ProcessKeys,
 		Name:                 req.Name,
@@ -603,6 +683,18 @@ func BuildDiscoverySimulationPlan(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "arch_process_id 与 process_key 至少提供一项"})
 		return
 	}
+	productID := GetProductID(c)
+	if _, err := findAgentInProduct(models.DB, productID, uint64(req.AgentID)); err != nil {
+		respondDiscoveryError(c, discovery.ErrAgentNotFound)
+		return
+	}
+	if uint64(req.ArchProcessID) > 0 {
+		var ap models.ArchProcess
+		if err := models.DB.Where("id = ? AND product_id = ?", uint64(req.ArchProcessID), productID).First(&ap).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "指定的架构进程不存在或不属于当前产品"})
+			return
+		}
+	}
 
 	uc := commonAuth.GetUserContext(c)
 	isAdmin := isCurrentUserAdmin(uc)
@@ -646,6 +738,20 @@ func GetDiscoveryPhysical(c *gin.Context) {
 	}
 	includeProv := strings.EqualFold(strings.TrimSpace(c.Query("include_provisional")), "true") || strings.TrimSpace(c.Query("include_provisional")) == "1"
 	page, pageSize := parsePagination(c)
+	productID := GetProductID(c)
+	if agentID > 0 {
+		if _, err := findAgentInProduct(models.DB, productID, agentID); err != nil {
+			respondDiscoveryError(c, discovery.ErrAgentNotFound)
+			return
+		}
+	}
+	if groupID > 0 {
+		var grp models.ArchProcessGroup
+		if err := models.DB.Where("id = ? AND product_id = ?", groupID, productID).First(&grp).Error; err != nil {
+			respondDiscoveryError(c, discovery.ErrTargetGroupNotFound)
+			return
+		}
+	}
 
 	uc := commonAuth.GetUserContext(c)
 	isAdmin := isCurrentUserAdmin(uc)
@@ -655,6 +761,7 @@ func GetDiscoveryPhysical(c *gin.Context) {
 	}
 
 	resp, err := discovery.QueryPhysicalAssets(models.DB, discovery.PhysicalAssetQuery{
+		ProductID:          productID,
 		AgentID:            agentID,
 		GroupID:            groupID,
 		Status:             strings.TrimSpace(c.Query("status")),

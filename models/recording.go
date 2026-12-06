@@ -33,6 +33,7 @@ type ProcessSnapshotItem struct {
 // 12. RecordingSession 任务级多进程协同录制批次表 (contract_recording_sessions)
 type RecordingSession struct {
 	ID                    uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID             uint           `gorm:"not null;default:0;index:idx_contract_rec_product" json:"product_id"`
 	SessionNo             string         `gorm:"size:64;not null;uniqueIndex:uk_contract_rec_session_no" json:"session_no"`
 	Name                  string         `gorm:"size:128;not null;index:idx_contract_rec_name" json:"name"`
 	Scope                 string         `gorm:"size:16;not null;default:'PRIVATE';index:idx_contract_rec_scope_owner,priority:1;check:chk_contract_rec_scope,scope IN ('SHARED','PRIVATE')" json:"scope"`
@@ -40,7 +41,7 @@ type RecordingSession struct {
 	Owner                 *User          `gorm:"foreignKey:OwnerID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"owner,omitempty"`
 	Status                string         `gorm:"size:32;not null;default:'PENDING';index:idx_contract_rec_status" json:"status"`
 	LeasedAgentIDs        datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"leased_agent_ids"`
-	TargetProcessIDs      datatypes.JSON `gorm:"type:jsonb;not null" json:"target_process_ids"`
+	TargetProcessIDs      datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"target_process_ids"`
 	ProcessSnapshots      datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"process_snapshots"`  // []ProcessSnapshotItem 录制时刻快照，解耦后续卸载挂载实例
 	EndpointSnapshots     datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"endpoint_snapshots"` // []EndpointSnapshotItem 录制时刻端点快照字典 (ADR-16 §3.6)
 	CSGSnapshots          datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"csg_snapshots"`      // []agentproto.CSGSnapshotRecord 录制阶段观测到的 CSG 服务地址快照 (ADR-21)
@@ -70,7 +71,8 @@ func (RecordingSession) TableName() string { return config.TablePrefix + "record
 type RpcRecord struct {
 	ID                    uint64         `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	CreatedAt             time.Time      `gorm:"column:created_at;primaryKey;not null" json:"created_at"` // 分区键
-	SessionID             uint64         `gorm:"column:session_id;not null;index:idx_contract_rr_session_seq,priority:1;index:idx_contract_rr_session_svc,priority:1;index:idx_contract_rr_session_trace,priority:1" json:"session_id"`
+	ProductID             uint           `gorm:"column:product_id;not null;default:0;index:idx_contract_rr_product_session,priority:1" json:"product_id"`
+	SessionID             uint64         `gorm:"column:session_id;not null;index:idx_contract_rr_product_session,priority:2;index:idx_contract_rr_session_seq,priority:1;index:idx_contract_rr_session_svc,priority:1;index:idx_contract_rr_session_trace,priority:1" json:"session_id"`
 	SeqNo                 int64          `gorm:"column:seq_no;not null;index:idx_contract_rr_session_seq,priority:2" json:"seq_no"`
 	AgentID               uint64         `gorm:"column:agent_id;not null;index:idx_contract_rr_agent" json:"agent_id"`
 	ProcessID             uint64         `gorm:"column:process_id;not null;index:idx_contract_rr_proc_dir,priority:1" json:"process_id"`

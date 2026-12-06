@@ -672,6 +672,7 @@ func ExtractOwnFilesFromSchema(schema *models.ProtoSchema) ([]*descriptorpb.File
 // 及活跃 Schema 描述集的反向 import 闭包递归穿透，定位所有受影响的下游对外 Service 全名
 func resolveReverseImportServices(
 	db *gorm.DB,
+	productID uint,
 	regFiles *protoregistry.Files,
 	startFiles []string,
 ) map[string]struct{} {
@@ -714,7 +715,7 @@ func resolveReverseImportServices(
 
 	if db != nil {
 		var activeSchemas []models.ProtoSchema
-		if err := db.Where("is_active = true").Find(&activeSchemas).Error; err == nil {
+		if err := db.Where("product_id = ? AND is_active = true", productID).Find(&activeSchemas).Error; err == nil {
 			for _, s := range activeSchemas {
 				if len(s.DescriptorBytes) == 0 {
 					continue
@@ -793,6 +794,11 @@ func resolveReverseImportServices(
 // FindAffectedDependents 联合查询 contract_module_services, contract_service_contracts 与 contract_module_dependencies 提取下游受影响模块血缘
 // 当违例来自无 Service 的公共库 (Violation.ServiceName == "") 时，自动沿反向 import 闭包穿透定位下游关联服务与消费模块
 func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, regFiles ...*protoregistry.Files) []AffectedDependent {
+	return FindAffectedDependentsForProduct(db, 0, violations, regFiles...)
+}
+
+// FindAffectedDependentsForProduct 按 product_id 隔离提取下游受影响模块血缘。
+func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []BreakingRuleViolation, regFiles ...*protoregistry.Files) []AffectedDependent {
 	if db == nil || len(violations) == 0 {
 		return []AffectedDependent{}
 	}
@@ -821,7 +827,7 @@ func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, reg
 		for fp := range zeroSvcFileSet {
 			startFiles = append(startFiles, fp)
 		}
-		closureSvcSet = resolveReverseImportServices(db, suppliedFiles, startFiles)
+		closureSvcSet = resolveReverseImportServices(db, productID, suppliedFiles, startFiles)
 		for svc := range closureSvcSet {
 			svcSet[svc] = struct{}{}
 		}
@@ -866,7 +872,7 @@ func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, reg
 	// 1. 查找服务列表对应的 ModuleService 与 ServiceContract（同时覆盖运行期 service_name 与 .pb proto_service_name）
 	var modSvcs []models.ModuleService
 	_ = db.Preload("Module.ArchProcess").Preload("Module.Owner").
-		Where("service_name IN ? OR proto_service_name IN ?", services, services).Find(&modSvcs).Error
+		Where("product_id = ? AND (service_name IN ? OR proto_service_name IN ?)", productID, services, services).Find(&modSvcs).Error
 
 	// 若由 0-Service (如 BASE_LIB) 反向 import 闭包穿透而来，其服务提供方模块亦直接受影响
 	for _, ms := range modSvcs {
@@ -878,7 +884,7 @@ func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, reg
 	}
 
 	var contracts []models.ServiceContract
-	_ = db.Where("service_name IN ?", services).Find(&contracts).Error
+	_ = db.Where("product_id = ? AND service_name IN ?", productID, services).Find(&contracts).Error
 
 	contractIDSet := make(map[uint64]struct{})
 	for _, c := range contracts {
@@ -899,7 +905,7 @@ func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, reg
 
 		var fullContracts []models.ServiceContract
 		_ = db.Preload("DefinerModule.ArchProcess").Preload("DefinerModule.Owner").
-			Where("id IN ?", cIDs).Find(&fullContracts).Error
+			Where("product_id = ? AND id IN ?", productID, cIDs).Find(&fullContracts).Error
 
 		// (a) 定义模块 (Definer Module, 即 FM A 本身)
 		for _, fc := range fullContracts {
@@ -911,7 +917,7 @@ func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, reg
 		// (b) 全部实现模块 (Implementation Modules, FM B/C/D)
 		var implSvcs []models.ModuleService
 		_ = db.Preload("Module.ArchProcess").Preload("Module.Owner").
-			Where("contract_id IN ?", cIDs).Find(&implSvcs).Error
+			Where("product_id = ? AND contract_id IN ?", productID, cIDs).Find(&implSvcs).Error
 		for _, is := range implSvcs {
 			if is.Module != nil {
 				addModuleToDedup(is.Module)
@@ -923,7 +929,7 @@ func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, reg
 		// (c) 声明了 DISPATCH 契约依赖的消费模块 (FM X)
 		var dispatchDeps []models.ModuleDependency
 		_ = db.Preload("ConsumerModule.ArchProcess").Preload("ConsumerModule.Owner").
-			Where("contract_id IN ?", cIDs).Find(&dispatchDeps).Error
+			Where("product_id = ? AND contract_id IN ?", productID, cIDs).Find(&dispatchDeps).Error
 		for _, dep := range dispatchDeps {
 			if dep.ConsumerModule != nil {
 				addModuleToDedup(dep.ConsumerModule)
@@ -940,7 +946,7 @@ func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, reg
 
 		var deps []models.ModuleDependency
 		if err := db.Preload("ConsumerModule.ArchProcess").Preload("ConsumerModule.Owner").
-			Where("service_id IN ?", svcIDs).Find(&deps).Error; err == nil {
+			Where("product_id = ? AND service_id IN ?", productID, svcIDs).Find(&deps).Error; err == nil {
 			for _, dep := range deps {
 				if dep.ConsumerModule != nil {
 					addModuleToDedup(dep.ConsumerModule)
@@ -968,6 +974,7 @@ type BreakingBundleMeta struct {
 
 // SchemaBreakingObservation 表示一次非阻断激活过程中检出并落库的破坏性变更观测结果。
 type SchemaBreakingObservation struct {
+	ProductID          uint
 	EventID            uint64
 	SchemaName         string
 	FromSchemaID       *uint64
@@ -1050,6 +1057,7 @@ func persistBreakingChangeObservation(
 	}
 
 	ev := models.BreakingChangeEvent{
+		ProductID:              target.ProductID,
 		Source:                 source,
 		PublishRunID:           publishRunID,
 		GitRepoID:              gitRepoID,
@@ -1074,6 +1082,7 @@ func persistBreakingChangeObservation(
 		return nil, err
 	}
 	return &SchemaBreakingObservation{
+		ProductID:          target.ProductID,
 		EventID:            ev.ID,
 		SchemaName:         target.Name,
 		FromSchemaID:       fromID,

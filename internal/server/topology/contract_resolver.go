@@ -47,8 +47,13 @@ type ContractResolver struct {
 	contractsByID        map[uint64]MultiImplContractInfo   // contractID -> MultiImplContractInfo
 }
 
-// LoadContractResolver 从数据库加载全部独占服务与多实现契约映射
+// LoadContractResolver 从数据库加载全部独占服务与多实现契约映射（默认 product_id=0）
 func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, error) {
+	return LoadContractResolverForProduct(ctx, db, 0)
+}
+
+// LoadContractResolverForProduct 按 product_id 加载独占服务与多实现契约映射。
+func LoadContractResolverForProduct(ctx context.Context, db *gorm.DB, productID uint) (*ContractResolver, error) {
 	resolver := &ContractResolver{
 		exclusiveMap:         make(map[string]ExclusiveServiceInfo),
 		aliasedImplMap:       make(map[string]ContractImplInfo),
@@ -57,9 +62,13 @@ func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, 
 		contractsByID:        make(map[uint64]MultiImplContractInfo),
 	}
 
-	// 1. 加载所有契约
+	// 1. 加载当前产品所有契约
 	var contractList []models.ServiceContract
-	if err := db.WithContext(ctx).Find(&contractList).Error; err != nil {
+	cQ := db.WithContext(ctx)
+	if productID > 0 {
+		cQ = cQ.Where("product_id = ?", productID)
+	}
+	if err := cQ.Find(&contractList).Error; err != nil {
 		return nil, fmt.Errorf("load service contracts failed: %w", err)
 	}
 	for _, c := range contractList {
@@ -76,9 +85,13 @@ func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, 
 		}
 	}
 
-	// 2. 加载所有服务 (包含所挂载模块的 ArchProcessID)
+	// 2. 加载当前产品所有服务 (包含所挂载模块的 ArchProcessID)
 	var services []models.ModuleService
-	if err := db.WithContext(ctx).Preload("Module").Find(&services).Error; err != nil {
+	sQ := db.WithContext(ctx).Preload("Module")
+	if productID > 0 {
+		sQ = sQ.Where("product_id = ?", productID)
+	}
+	if err := sQ.Find(&services).Error; err != nil {
 		return nil, fmt.Errorf("load module services failed: %w", err)
 	}
 

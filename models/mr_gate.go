@@ -23,6 +23,7 @@ const (
 // 29. MRCheckRun Git Merge Request / Pull Request 质量门禁检查流水表 (contract_mr_check_runs)
 type MRCheckRun struct {
 	ID                    uint64          `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID             uint            `gorm:"not null;default:0;index:idx_contract_mr_product" json:"product_id"`
 	GitRepoID             uint64          `gorm:"not null;index:idx_contract_mr_repo_iid,priority:1" json:"git_repo_id"`
 	GitRepo               *GitRepo        `gorm:"foreignKey:GitRepoID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"git_repo,omitempty"`
 	BundleID              *uint64         `gorm:"index:idx_contract_mr_bundle" json:"bundle_id,omitempty"`

@@ -115,15 +115,33 @@ type stage1PlacementEntry struct {
 
 // OfflineBatchAttributionWithDecoder 执行 Stage 1 物理进程级归因（含 4 级优先级与 AMBIGUOUS 候选保存）、.pb 字段级解码及 Stage 2 逻辑模块归因
 func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessionID uint64, dec *decoder.Registry) error {
-	// 1. 加载契约与服务解析器 (支持独占服务与多实现契约解析)
-	resolver, err := LoadContractResolver(ctx, db)
+	// 0. 预先加载会话与产品上下文
+	var session models.RecordingSession
+	var snapshots []models.EndpointSnapshotItem
+	var csgSnapshots []agentproto.CSGSnapshotRecord
+	if err := db.WithContext(ctx).Where("id = ?", sessionID).First(&session).Error; err == nil {
+		if len(session.EndpointSnapshots) > 0 {
+			_ = json.Unmarshal(session.EndpointSnapshots, &snapshots)
+		}
+		if len(session.CSGSnapshots) > 0 {
+			_ = json.Unmarshal(session.CSGSnapshots, &csgSnapshots)
+		}
+	}
+	pid := session.ProductID
+
+	// 1. 加载同产品契约与服务解析器 (支持独占服务与多实现契约解析)
+	resolver, err := LoadContractResolverForProduct(ctx, db, pid)
 	if err != nil {
 		return err
 	}
 
-	// 2. 加载全局 DEPEND 映射: moduleID -> map[serviceName]bool (包含 DISPATCH 契约依赖)
+	// 2. 加载同产品 DEPEND 映射: moduleID -> map[serviceName]bool (包含 DISPATCH 契约依赖)
 	var deps []models.ModuleDependency
-	if err := db.WithContext(ctx).Preload("Service").Preload("Contract").Find(&deps).Error; err != nil {
+	depQ := db.WithContext(ctx).Preload("Service").Preload("Contract")
+	if pid > 0 {
+		depQ = depQ.Where("product_id = ?", pid)
+	}
+	if err := depQ.Find(&deps).Error; err != nil {
 		return err
 	}
 	dependMap := make(map[uint64]map[string]bool)
@@ -152,13 +170,21 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 		}
 	}
 
-	// 3. 加载进程承载模块映射 (通过 ArchProcessID 映射) 与 Stage 1 物理放置索引
+	// 3. 加载同产品进程承载模块映射 (通过 ArchProcessID 映射) 与 Stage 1 物理放置索引
 	var allProcs []models.Process
-	if err := db.WithContext(ctx).Find(&allProcs).Error; err != nil {
+	procQ := db.WithContext(ctx).Joins("JOIN contract_agents a ON a.id = contract_processes.agent_id")
+	if pid > 0 {
+		procQ = procQ.Where("a.product_id = ?", pid)
+	}
+	if err := procQ.Find(&allProcs).Error; err != nil {
 		return err
 	}
 	var allModules []models.Module
-	if err := db.WithContext(ctx).Where("arch_process_id IS NOT NULL").Find(&allModules).Error; err != nil {
+	modQ := db.WithContext(ctx).Joins("JOIN contract_subsystems s ON s.id = contract_modules.subsystem_id").Where("contract_modules.arch_process_id IS NOT NULL")
+	if pid > 0 {
+		modQ = modQ.Where("s.product_id = ?", pid)
+	}
+	if err := modQ.Find(&allModules).Error; err != nil {
 		return err
 	}
 	archModules := make(map[uint64][]uint64)
@@ -185,12 +211,16 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 	}
 
 	var allPlacements []models.ServicePlacement
-	_ = db.WithContext(ctx).
+	plcQ := db.WithContext(ctx).
 		Preload("ModuleService").
 		Preload("Agent").
 		Preload("ArchProcess").
-		Where("status <> ?", models.PlacementStatusRetired).
-		Find(&allPlacements).Error
+		Joins("JOIN contract_agents a ON a.id = contract_service_placements.agent_id").
+		Where("contract_service_placements.status <> ?", models.PlacementStatusRetired)
+	if pid > 0 {
+		plcQ = plcQ.Where("a.product_id = ?", pid)
+	}
+	_ = plcQ.Find(&allPlacements).Error
 
 	placementsByService := make(map[string][]stage1PlacementEntry)
 	for _, pl := range allPlacements {
@@ -228,19 +258,6 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 				continue
 			}
 			placementsByService[key] = append(placementsByService[key], entry)
-		}
-	}
-
-	// 3.5 加载会话级 endpoint_snapshots 与 csg_snapshots
-	var session models.RecordingSession
-	var snapshots []models.EndpointSnapshotItem
-	var csgSnapshots []agentproto.CSGSnapshotRecord
-	if err := db.WithContext(ctx).Where("id = ?", sessionID).First(&session).Error; err == nil {
-		if len(session.EndpointSnapshots) > 0 {
-			_ = json.Unmarshal(session.EndpointSnapshots, &snapshots)
-		}
-		if len(session.CSGSnapshots) > 0 {
-			_ = json.Unmarshal(session.CSGSnapshots, &csgSnapshots)
 		}
 	}
 
@@ -303,7 +320,7 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 		// 5.3 Stage 1 .pb 字段级同步解码（当此前未解码且存在注册表时）
 		if dec != nil && len(rec.RawReqPacket) > 0 &&
 			(rec.DecodeStatus == "" || rec.DecodeStatus == decoder.DecodeStatusNoSchemaRawHex || rec.DecodeStatus == decoder.DecodeStatusDecodeErrRawHex) {
-			if reqDec, dErr := dec.DecodeCrosFrame(rec.RawReqPacket, rec.IsTruncated); dErr == nil && reqDec != nil {
+			if reqDec, dErr := dec.DecodeCrosFrameForProduct(pid, rec.RawReqPacket, rec.IsTruncated); dErr == nil && reqDec != nil {
 				if reqDec.Decode.DecodeStatus == decoder.DecodeStatusDecodedJSON || reqDec.Decode.DecodeStatus == decoder.DecodeStatusSuccess {
 					var reqObj interface{}
 					if len(reqDec.Decode.JSONBytes) > 0 {
@@ -311,7 +328,7 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 					}
 					var rspObj interface{}
 					if len(rec.RawRspPacket) > 0 {
-						if rspDec, rErr := dec.DecodeCrosFrame(rec.RawRspPacket, rec.IsTruncated); rErr == nil && rspDec != nil &&
+						if rspDec, rErr := dec.DecodeCrosFrameForProduct(pid, rec.RawRspPacket, rec.IsTruncated); rErr == nil && rspDec != nil &&
 							(rspDec.Decode.DecodeStatus == decoder.DecodeStatusDecodedJSON || rspDec.Decode.DecodeStatus == decoder.DecodeStatusSuccess) && len(rspDec.Decode.JSONBytes) > 0 {
 							_ = json.Unmarshal(rspDec.Decode.JSONBytes, &rspObj)
 						}

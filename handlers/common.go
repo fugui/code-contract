@@ -127,11 +127,20 @@ type DBTopologyResolver struct {
 
 // ResolveDestination 根据服务名查询提供者模块 ID
 func (r *DBTopologyResolver) ResolveDestination(serviceName, operation string) *uint64 {
+	return r.ResolveDestinationForProduct(0, serviceName, operation)
+}
+
+// ResolveDestinationForProduct 按分产品维度根据服务名查询提供者模块 ID
+func (r *DBTopologyResolver) ResolveDestinationForProduct(productID uint, serviceName, operation string) *uint64 {
 	if r.DB == nil {
 		return nil
 	}
 	var svc models.ModuleService
-	if err := r.DB.Where("service_name = ? AND module_id IS NOT NULL", serviceName).First(&svc).Error; err == nil {
+	q := r.DB.Where("service_name = ? AND module_id IS NOT NULL", serviceName)
+	if productID > 0 {
+		q = q.Where("product_id = ?", productID)
+	}
+	if err := q.First(&svc).Error; err == nil {
 		return svc.ModuleID
 	}
 	return nil

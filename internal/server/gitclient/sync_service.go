@@ -750,7 +750,12 @@ func (s *SyncService) applyBundleSnapshot(
 		}
 		repoIDCopy := repo.ID
 		bundleIDCopy := bundle.ID
+		pid := uint(0)
+		if repo.ProductID != nil {
+			pid = *repo.ProductID
+		}
 		schema, _, _, compErr := s.reg.CompileAndSaveSchema(ctx, decoder.CompileProtoBundleInput{
+			ProductID:        pid,
 			Name:             bundle.TargetSchemaName,
 			Category:         bundle.Category,
 			VersionTag:       shortCommitTag(snap.CommitSHA),
@@ -764,7 +769,7 @@ func (s *SyncService) applyBundleSnapshot(
 			SourceBundleID:   &bundleIDCopy,
 			SourceCommitSHA:  snap.CommitSHA,
 			OperatorID:       opts.OperatorID,
-			SourceProvider:   decoder.NewDBProtoSourceProvider(s.db),
+			SourceProvider:   decoder.NewDBProtoSourceProviderForProduct(s.db, pid),
 		})
 		if compErr != nil {
 			res.CompileError = compErr.Error()
@@ -812,8 +817,13 @@ func (s *SyncService) applyBundleSnapshot(
 		if scID > 0 {
 			scPtr = &scID
 		}
+		pid := uint(0)
+		if repo.ProductID != nil {
+			pid = *repo.ProductID
+		}
 		report, lintErr := linter.RunAndPersistScan(ctx, linter.ScanRequest{
 			DB:                s.db,
+			ProductID:         pid,
 			TriggerSource:     models.CheckTriggerGitSync,
 			TriggeredBy:       opts.OperatorID,
 			GitRepoID:         &repoIDCopy,

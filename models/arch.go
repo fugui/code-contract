@@ -10,7 +10,8 @@ import (
 // 1. Subsystem 顶层业务子系统表 (contract_subsystems)
 type Subsystem struct {
 	ID          uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
-	Code        string    `gorm:"size:64;not null;uniqueIndex:uk_contract_subsystems_code" json:"code"` // 全局唯一大写编码
+	ProductID   uint      `gorm:"not null;default:0;uniqueIndex:uk_contract_subsystems_code,priority:1;index:idx_contract_subsystems_product" json:"product_id"`
+	Code        string    `gorm:"size:64;not null;uniqueIndex:uk_contract_subsystems_code,priority:2" json:"code"` // 产品域内唯一大写编码
 	Name        string    `gorm:"size:128;not null;index:idx_contract_subsystems_name" json:"name"`
 	OwnerID     *uint     `gorm:"index:idx_contract_subsystems_owner" json:"owner_id"`
 	Owner       *User     `gorm:"foreignKey:OwnerID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL" json:"owner,omitempty"`
@@ -48,8 +49,9 @@ func (FunctionalGroup) TableName() string { return config.TablePrefix + "functio
 // 3. ArchProcessGroup 全局架构物理进程组蓝图表 (contract_arch_process_groups)
 type ArchProcessGroup struct {
 	ID          uint64        `gorm:"primaryKey;autoIncrement" json:"id"`
-	Code        string        `gorm:"size:64;not null;uniqueIndex:uk_contract_arch_pgrp_code" json:"code"` // 全局唯一大写编码，如 "CORE_TRADE"
-	Name        string        `gorm:"size:128;not null;uniqueIndex:uk_contract_arch_pgrp_name" json:"name"`
+	ProductID   uint          `gorm:"not null;default:0;uniqueIndex:uk_contract_arch_pgrp_code,priority:1;uniqueIndex:uk_contract_arch_pgrp_name,priority:1;index:idx_contract_arch_pgrp_product" json:"product_id"`
+	Code        string        `gorm:"size:64;not null;uniqueIndex:uk_contract_arch_pgrp_code,priority:2" json:"code"` // 产品域内唯一大写编码，如 "CORE_TRADE"
+	Name        string        `gorm:"size:128;not null;uniqueIndex:uk_contract_arch_pgrp_name,priority:2" json:"name"`
 	SortOrder   int           `gorm:"not null;default:0" json:"sort_order"`
 	Description string        `gorm:"type:text" json:"description"`
 	Processes   []ArchProcess `gorm:"foreignKey:GroupID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"processes,omitempty"`
@@ -79,16 +81,17 @@ const (
 // 4. ArchProcess 全局架构标准业务进程蓝图表 (contract_arch_processes)
 type ArchProcess struct {
 	ID                      uint64            `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID               uint              `gorm:"not null;default:0;uniqueIndex:uk_contract_arch_proc_code,priority:1;index:idx_contract_arch_proc_fp,priority:1;index:idx_contract_arch_proc_product" json:"product_id"`
 	GroupID                 uint64            `gorm:"not null;index:idx_contract_arch_proc_group" json:"group_id"`
 	Group                   *ArchProcessGroup `gorm:"foreignKey:GroupID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"group,omitempty"`
-	Code                    string            `gorm:"size:64;not null;uniqueIndex:uk_contract_arch_proc_code" json:"code"` // 全局唯一标准进程编码，如 "sut-order"
+	Code                    string            `gorm:"size:64;not null;uniqueIndex:uk_contract_arch_proc_code,priority:2" json:"code"` // 产品域内唯一标准进程编码，如 "sut-order"
 	Name                    string            `gorm:"size:128;not null;index:idx_contract_arch_proc_name" json:"name"`
 	DefaultListenPort       int               `gorm:"not null;default:0;check:chk_contract_arch_proc_port,default_listen_port >= 0 AND default_listen_port <= 65535" json:"default_listen_port"` // 0 表示纯客户端进程；1..65535 为默认监听端口
 	DefaultCmdPattern       string            `gorm:"size:512;not null;default:''" json:"default_cmd_pattern"`                                                                                   // 默认 /proc/<pid>/cmdline 匹配特征
 	DefaultExtraDownstreams datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"default_extra_downstreams"`                                                                         // 默认补充下游 ["IP:Port"]
 	DeclaredRole            string            `gorm:"size:16;not null;default:'UNKNOWN'" json:"declared_role"`
-	IdentityFingerprint     string            `gorm:"size:64;not null;default:'';index:idx_contract_arch_proc_fp,priority:2" json:"identity_fingerprint"`
-	FingerprintVersion      int16             `gorm:"not null;default:0;index:idx_contract_arch_proc_fp,priority:1" json:"fingerprint_version"`
+	IdentityFingerprint     string            `gorm:"size:64;not null;default:'';index:idx_contract_arch_proc_fp,priority:3" json:"identity_fingerprint"`
+	FingerprintVersion      int16             `gorm:"not null;default:0;index:idx_contract_arch_proc_fp,priority:2" json:"fingerprint_version"`
 	Lifecycle               string            `gorm:"size:16;not null;default:'CONFIRMED'" json:"lifecycle"`
 	Origin                  string            `gorm:"size:16;not null;default:'MANUAL'" json:"origin"`
 	OriginAgentID           *uint64           `gorm:"index:idx_contract_arch_proc_origin_agent" json:"origin_agent_id,omitempty"`
@@ -140,7 +143,8 @@ const (
 
 type ServiceContract struct {
 	ID              uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
-	ServiceName     string    `gorm:"size:128;not null;uniqueIndex:uk_contract_svc_contract_name" json:"service_name"` // 格式 {package}.{serviceName}
+	ProductID       uint      `gorm:"not null;default:0;uniqueIndex:uk_contract_svc_contract_name,priority:1;index:idx_contract_svc_contract_product" json:"product_id"`
+	ServiceName     string    `gorm:"size:128;not null;uniqueIndex:uk_contract_svc_contract_name,priority:2" json:"service_name"` // 格式 {package}.{serviceName}
 	DefinerModuleID uint64    `gorm:"not null;index:idx_contract_svc_contract_definer" json:"definer_module_id"`
 	DefinerModule   *Module   `gorm:"foreignKey:DefinerModuleID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"definer_module,omitempty"`
 	ProvideMode     string    `gorm:"size:16;not null;default:'MULTI_IMPL'" json:"provide_mode"`
@@ -182,6 +186,7 @@ func Uint64Ptr(v uint64) *uint64 {
 
 type ModuleService struct {
 	ID                   uint64               `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID            uint                 `gorm:"not null;default:0;index:idx_contract_mod_svc_product" json:"product_id"`
 	ModuleID             *uint64              `gorm:"index:idx_contract_mod_svc_mod" json:"module_id,omitempty"`
 	Module               *Module              `gorm:"foreignKey:ModuleID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"module,omitempty"`
 	ContractID           *uint64              `gorm:"index:idx_contract_mod_svc_contract" json:"contract_id,omitempty"` // 指向多实现服务契约 (ADR-16)，NULL 表示独占服务 (EXCLUSIVE)
@@ -225,6 +230,7 @@ func (ModuleService) TableName() string { return config.TablePrefix + "module_se
 // 7. ModuleDependency 模块间服务依赖关系表 (contract_module_dependencies)
 type ModuleDependency struct {
 	ID               uint64           `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID        uint             `gorm:"not null;default:0;index:idx_contract_dep_product" json:"product_id"`
 	ConsumerModuleID uint64           `gorm:"not null;uniqueIndex:uk_contract_dep_tuple,priority:1;index:idx_contract_dep_consumer" json:"consumer_module_id"`
 	ConsumerModule   *Module          `gorm:"foreignKey:ConsumerModuleID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"consumer_module,omitempty"`
 	IsExternal       bool             `gorm:"not null;default:false;index:idx_contract_dep_external" json:"is_external"`                               // 是否依赖外部第三方/未登记系统
@@ -253,6 +259,7 @@ func (ModuleDependency) TableName() string { return config.TablePrefix + "module
 //   - 约束：chk_contract_topo_layout_scope / chk_contract_topo_layout_view / chk_contract_topo_layout_owner。
 type TopologyLayout struct {
 	ID               uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID        uint           `gorm:"not null;default:0;index:idx_contract_topo_layout_product" json:"product_id"`
 	Scope            string         `gorm:"size:16;not null;default:'PRIVATE';index:idx_contract_topo_layout_owner_view,priority:3" json:"scope"` // SHARED | PRIVATE
 	View             string         `gorm:"size:16;not null;index:idx_contract_topo_layout_owner_view,priority:2" json:"view"`                    // LOGICAL | PHYSICAL
 	OwnerID          *uint          `gorm:"index:idx_contract_topo_layout_owner_view,priority:1" json:"owner_id"`                                 // PRIVATE 归属人 ID；SHARED 为 NULL

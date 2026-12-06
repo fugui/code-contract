@@ -134,6 +134,7 @@ func (VocabularyTerm) TableName() string {
 // CheckReport #27 Protobuf 静态检查报告汇总表
 type CheckReport struct {
 	ID                  uint64              `gorm:"primaryKey" json:"id"`
+	ProductID           uint                `gorm:"not null;default:0;index:idx_contract_check_report_product" json:"product_id"`
 	GitRepoID           *uint64             `gorm:"index" json:"git_repo_id,omitempty"`
 	BundleID            *uint64             `gorm:"index" json:"bundle_id,omitempty"`
 	ProtoFileID         *uint64             `gorm:"index" json:"proto_file_id,omitempty"`

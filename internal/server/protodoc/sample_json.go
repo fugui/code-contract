@@ -199,9 +199,19 @@ type goldenSuiteItemRow struct {
 	RawRspPacket []byte `gorm:"column:raw_rsp_packet"`
 }
 
-// MatchGoldenSamples 匹配 ACTIVE 状态的黄金测试集样本并解码为可读 JSON（屏蔽 ARCHIVED 套件）
+// MatchGoldenSamples 匹配 ACTIVE 状态的黄金测试集样本并解码为可读 JSON（默认 product_id=0）
 func MatchGoldenSamples(
 	db *gorm.DB,
+	serviceName, operation string,
+	reqDesc, rspDesc protoreflect.MessageDescriptor,
+) []GoldenSampleDTO {
+	return MatchGoldenSamplesForProduct(db, 0, serviceName, operation, reqDesc, rspDesc)
+}
+
+// MatchGoldenSamplesForProduct 按 product_id 隔离匹配 ACTIVE 状态的黄金测试集样本
+func MatchGoldenSamplesForProduct(
+	db *gorm.DB,
+	productID uint,
 	serviceName, operation string,
 	reqDesc, rspDesc protoreflect.MessageDescriptor,
 ) []GoldenSampleDTO {
@@ -214,7 +224,7 @@ func MatchGoldenSamples(
 	err := db.Table("contract_golden_suite_items AS i").
 		Select("s.id AS suite_id, s.code AS suite_code, s.name AS suite_name, i.id AS item_id, i.order_no, i.name AS item_name, i.raw_req_packet, i.raw_rsp_packet").
 		Joins("JOIN contract_golden_suites AS s ON s.id = i.suite_id").
-		Where("s.status = ? AND i.service_name = ? AND i.operation = ?", models.GoldenSuiteStatusActive, serviceName, operation).
+		Where("s.product_id = ? AND s.status = ? AND i.service_name = ? AND i.operation = ?", productID, models.GoldenSuiteStatusActive, serviceName, operation).
 		Order("s.id DESC, i.order_no ASC, i.id ASC").
 		Limit(5).
 		Scan(&rows).Error

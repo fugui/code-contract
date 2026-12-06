@@ -21,9 +21,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func loadAgentScopeMapForVisibility() map[uint64]*models.Agent {
+func loadAgentScopeMapForVisibility(productID uint) map[uint64]*models.Agent {
 	var agents []models.Agent
-	_ = models.DB.Select("id", "scope", "owner_id").Find(&agents).Error
+	_ = applyProductScope(models.DB.Select("id", "scope", "owner_id"), productID).Find(&agents).Error
 	res := make(map[uint64]*models.Agent, len(agents))
 	for i := range agents {
 		ag := agents[i]
@@ -83,8 +83,9 @@ type ArchProcessBatchMoveReq struct {
 
 // ListArchProcessGroups GET /api/arch/process-groups
 func ListArchProcessGroups(c *gin.Context) {
+	productID := GetProductID(c)
 	search := strings.TrimSpace(c.Query("search"))
-	query := models.DB.Model(&models.ArchProcessGroup{})
+	query := applyProductScope(models.DB.Model(&models.ArchProcessGroup{}), productID)
 	if search != "" {
 		s := "%" + search + "%"
 		query = query.Where("code ILIKE ? OR name ILIKE ?", s, s)
@@ -102,7 +103,7 @@ func ListArchProcessGroups(c *gin.Context) {
 		Count   int    `gorm:"column:count"`
 	}
 	var counts []countResult
-	_ = models.DB.Model(&models.ArchProcess{}).Select("group_id, count(*) as count").Group("group_id").Scan(&counts).Error
+	_ = applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Select("group_id, count(*) as count").Group("group_id").Scan(&counts).Error
 	countMap := make(map[uint64]int)
 	for _, cr := range counts {
 		countMap[cr.GroupID] = cr.Count
@@ -143,9 +144,10 @@ func CreateArchProcessGroup(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	// 查重
 	var count int64
-	if err := models.DB.Model(&models.ArchProcessGroup{}).Where("code = ?", code).Count(&count).Error; err != nil {
+	if err := applyProductScope(models.DB.Model(&models.ArchProcessGroup{}), productID).Where("code = ?", code).Count(&count).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "检查编码重复失败"})
 		return
 	}
@@ -153,7 +155,7 @@ func CreateArchProcessGroup(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("物理进程组编码 [%s] 已存在", code)})
 		return
 	}
-	if err := models.DB.Model(&models.ArchProcessGroup{}).Where("name = ?", name).Count(&count).Error; err != nil {
+	if err := applyProductScope(models.DB.Model(&models.ArchProcessGroup{}), productID).Where("name = ?", name).Count(&count).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "检查名称重复失败"})
 		return
 	}
@@ -164,6 +166,7 @@ func CreateArchProcessGroup(c *gin.Context) {
 
 	uc := commonAuth.GetUserContext(c)
 	grp := models.ArchProcessGroup{
+		ProductID:   productID,
 		Code:        code,
 		Name:        name,
 		SortOrder:   req.SortOrder,
@@ -194,8 +197,9 @@ func UpdateArchProcessGroup(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var existing models.ArchProcessGroup
-	if err := models.DB.First(&existing, id).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "物理进程组不存在"})
 			return
@@ -211,7 +215,7 @@ func UpdateArchProcessGroup(c *gin.Context) {
 			return
 		}
 		var count int64
-		models.DB.Model(&models.ArchProcessGroup{}).Where("code = ? AND id != ?", code, id).Count(&count)
+		applyProductScope(models.DB.Model(&models.ArchProcessGroup{}), productID).Where("code = ? AND id != ?", code, id).Count(&count)
 		if count > 0 {
 			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("物理进程组编码 [%s] 已存在", code)})
 			return
@@ -222,7 +226,7 @@ func UpdateArchProcessGroup(c *gin.Context) {
 	name := strings.TrimSpace(req.Name)
 	if name != "" && name != existing.Name {
 		var count int64
-		models.DB.Model(&models.ArchProcessGroup{}).Where("name = ? AND id != ?", name, id).Count(&count)
+		applyProductScope(models.DB.Model(&models.ArchProcessGroup{}), productID).Where("name = ? AND id != ?", name, id).Count(&count)
 		if count > 0 {
 			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("物理进程组名称 [%s] 已存在", name)})
 			return
@@ -253,8 +257,9 @@ func DeleteArchProcessGroup(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var existing models.ArchProcessGroup
-	if err := models.DB.First(&existing, id).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "物理进程组不存在"})
 			return
@@ -264,7 +269,7 @@ func DeleteArchProcessGroup(c *gin.Context) {
 	}
 
 	var procCount int64
-	if err := models.DB.Model(&models.ArchProcess{}).Where("group_id = ?", id).Count(&procCount).Error; err != nil {
+	if err := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("group_id = ?", id).Count(&procCount).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "检查关联进程失败"})
 		return
 	}
@@ -284,10 +289,11 @@ func DeleteArchProcessGroup(c *gin.Context) {
 
 // GetArchProcessTree GET /api/arch/processes/tree
 func GetArchProcessTree(c *gin.Context) {
+	productID := GetProductID(c)
 	search := strings.TrimSpace(c.Query("search"))
 
 	var groups []models.ArchProcessGroup
-	gQuery := models.DB.Model(&models.ArchProcessGroup{})
+	gQuery := applyProductScope(models.DB.Model(&models.ArchProcessGroup{}), productID)
 	if search != "" {
 		s := "%" + search + "%"
 		gQuery = gQuery.Where("code ILIKE ? OR name ILIKE ?", s, s)
@@ -298,7 +304,7 @@ func GetArchProcessTree(c *gin.Context) {
 	}
 
 	var processes []models.ArchProcess
-	pQuery := models.DB.Model(&models.ArchProcess{}).Preload("Modules")
+	pQuery := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Preload("Modules")
 	if search != "" {
 		s := "%" + search + "%"
 		pQuery = pQuery.Where("code ILIKE ? OR name ILIKE ?", s, s)
@@ -314,7 +320,7 @@ func GetArchProcessTree(c *gin.Context) {
 		Count         int    `gorm:"column:count"`
 	}
 	var mountCounts []mountCountResult
-	_ = models.DB.Model(&models.Process{}).Select("arch_process_id, count(*) as count").Group("arch_process_id").Scan(&mountCounts).Error
+	_ = applyProductScope(models.DB.Model(&models.Process{}), productID).Select("arch_process_id, count(*) as count").Group("arch_process_id").Scan(&mountCounts).Error
 	mountMap := make(map[uint64]int)
 	for _, mc := range mountCounts {
 		mountMap[mc.ArchProcessID] = mc.Count
@@ -336,7 +342,7 @@ func GetArchProcessTree(c *gin.Context) {
 	if uc != nil {
 		userID = uc.UserID
 	}
-	agentMap := loadAgentScopeMapForVisibility()
+	agentMap := loadAgentScopeMapForVisibility(productID)
 
 	groupProcMap := make(map[uint64][]ArchProcessTreeNode)
 	for _, p := range processes {
@@ -364,7 +370,7 @@ func GetArchProcessTree(c *gin.Context) {
 
 	// 统计孤立未分配至任何架构进程的模块
 	var unassignedModuleCount int64
-	_ = models.DB.Model(&models.Module{}).Where("arch_process_id IS NULL").Count(&unassignedModuleCount).Error
+	_ = applyProductScope(models.DB.Model(&models.Module{}), productID).Where("arch_process_id IS NULL").Count(&unassignedModuleCount).Error
 
 	c.JSON(http.StatusOK, gin.H{
 		"tree":                    res,
@@ -375,12 +381,14 @@ func GetArchProcessTree(c *gin.Context) {
 
 // ListArchProcesses GET /api/arch/processes
 func ListArchProcesses(c *gin.Context) {
+	productID := GetProductID(c)
 	page, pageSize := parsePagination(c)
 	groupIDStr := c.Query("group_id")
 	moduleIDStr := c.Query("module_id")
 	search := strings.TrimSpace(c.Query("search"))
 
-	query := models.DB.Model(&models.ArchProcess{}).Preload("Group").Preload("Modules")
+	query := models.DB.Model(&models.ArchProcess{}).Preload("Group").Preload("Modules").
+		Where("contract_arch_processes.product_id = ?", productID)
 	if groupIDStr != "" {
 		if gid, err := strconv.ParseUint(groupIDStr, 10, 64); err == nil {
 			query = query.Where("group_id = ?", gid)
@@ -403,7 +411,7 @@ func ListArchProcesses(c *gin.Context) {
 	if uc != nil {
 		userID = uc.UserID
 	}
-	agentMap := loadAgentScopeMapForVisibility()
+	agentMap := loadAgentScopeMapForVisibility(productID)
 
 	var allItems []models.ArchProcess
 	if err := query.Order("contract_arch_processes.sort_order ASC, contract_arch_processes.id ASC").
@@ -454,8 +462,9 @@ func GetArchProcess(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var archProc models.ArchProcess
-	if err := models.DB.Preload("Group").Preload("Modules").First(&archProc, id).Error; err != nil {
+	if err := applyProductScope(models.DB.Preload("Group").Preload("Modules"), productID).First(&archProc, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "标准架构进程不存在"})
 			return
@@ -470,7 +479,7 @@ func GetArchProcess(c *gin.Context) {
 	if uc != nil {
 		userID = uc.UserID
 	}
-	if !discovery.IsArchProcessVisibleToUser(archProc, loadAgentScopeMapForVisibility(), userID, isAdmin) {
+	if !discovery.IsArchProcessVisibleToUser(archProc, loadAgentScopeMapForVisibility(productID), userID, isAdmin) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "标准架构进程不存在"})
 		return
 	}
@@ -495,7 +504,7 @@ func GetArchProcess(c *gin.Context) {
 
 	// 查询多环境 Agent 挂载血缘，严格经 ScopeReadGuard 过滤！
 	var allMounts []models.Process
-	_ = models.DB.Preload("Agent.Owner").Where("arch_process_id = ?", id).Order("id ASC").Find(&allMounts).Error
+	_ = applyProcessProductScope(models.DB.Preload("Agent.Owner"), productID).Where("arch_process_id = ?", id).Order("id ASC").Find(&allMounts).Error
 
 	filteredMounts := make([]models.Process, 0, len(allMounts))
 	for _, m := range allMounts {
@@ -548,13 +557,14 @@ func CreateArchProcess(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	groupID := req.GroupID.Uint64()
 	if groupID == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "必须选择所属架构物理进程组"})
 		return
 	}
 	var grp models.ArchProcessGroup
-	if err := models.DB.First(&grp, groupID).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&grp, groupID).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "所属物理进程组不存在"})
 		return
 	}
@@ -582,17 +592,22 @@ func CreateArchProcess(c *gin.Context) {
 
 	// 查重 code
 	var count int64
-	models.DB.Model(&models.ArchProcess{}).Where("code = ?", code).Count(&count)
+	applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("code = ?", code).Count(&count)
 	if count > 0 {
 		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("标准架构进程编码 [%s] 已存在", code)})
 		return
 	}
 
-	// A-03: 检查装载的 FM 功能模块是否已被其他标准进程分配
+	// A-03: 检查装载的 FM 功能模块是否已被其他标准进程分配（且同产品归属校验）
 	moduleIDs := []uint64(req.ModuleIDs)
 	if len(moduleIDs) > 0 {
+		var ownedModCount int64
+		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id IN ?", moduleIDs).Count(&ownedModCount).Error; err != nil || int(ownedModCount) != len(moduleIDs) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "部分功能模块不存在或不属于当前产品"})
+			return
+		}
 		var conflictMods []models.Module
-		models.DB.Where("id IN ? AND arch_process_id IS NOT NULL", moduleIDs).Find(&conflictMods)
+		applyModuleProductScope(models.DB, productID).Where("id IN ? AND arch_process_id IS NOT NULL", moduleIDs).Find(&conflictMods)
 		if len(conflictMods) > 0 {
 			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("功能模块 [%s] 已被分配给其他标准架构进程 (A-03)", conflictMods[0].Name)})
 			return
@@ -606,6 +621,7 @@ func CreateArchProcess(c *gin.Context) {
 
 	uc := commonAuth.GetUserContext(c)
 	archProc := models.ArchProcess{
+		ProductID:               productID,
 		GroupID:                 groupID,
 		Code:                    code,
 		Name:                    name,
@@ -653,8 +669,9 @@ func UpdateArchProcess(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var existing models.ArchProcess
-	if err := models.DB.Preload("Group").Preload("Modules").First(&existing, id).Error; err != nil {
+	if err := applyProductScope(models.DB.Preload("Group").Preload("Modules"), productID).First(&existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "标准架构进程不存在"})
 			return
@@ -669,7 +686,7 @@ func UpdateArchProcess(c *gin.Context) {
 		groupID := req.GroupID.Uint64()
 		if groupID > 0 && groupID != existing.GroupID {
 			var grp models.ArchProcessGroup
-			if err := models.DB.First(&grp, groupID).Error; err != nil {
+			if err := applyProductScope(models.DB, productID).First(&grp, groupID).Error; err != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": "目标物理进程组不存在"})
 				return
 			}
@@ -685,7 +702,7 @@ func UpdateArchProcess(c *gin.Context) {
 		}
 		if code != existing.Code {
 			var count int64
-			if err := models.DB.Model(&models.ArchProcess{}).Where("code = ? AND id != ?", code, id).Count(&count).Error; err != nil {
+			if err := applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("code = ? AND id != ?", code, id).Count(&count).Error; err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "检查进程编码重复失败"})
 				return
 			}
@@ -735,8 +752,13 @@ func UpdateArchProcess(c *gin.Context) {
 	if req.ModuleIDs != nil {
 		moduleIDs = []uint64(*req.ModuleIDs)
 		if len(moduleIDs) > 0 {
+			var ownedModCount int64
+			if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id IN ?", moduleIDs).Count(&ownedModCount).Error; err != nil || int(ownedModCount) != len(moduleIDs) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "部分功能模块不存在或不属于当前产品"})
+				return
+			}
 			var conflictMods []models.Module
-			if err := models.DB.Where("id IN ? AND arch_process_id IS NOT NULL AND arch_process_id != ?", moduleIDs, id).Find(&conflictMods).Error; err != nil {
+			if err := applyModuleProductScope(models.DB, productID).Where("id IN ? AND arch_process_id IS NOT NULL AND arch_process_id != ?", moduleIDs, id).Find(&conflictMods).Error; err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "校验模块占用状态失败"})
 				return
 			}
@@ -900,8 +922,9 @@ func BatchMoveArchProcesses(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var targetGroup models.ArchProcessGroup
-	if err := models.DB.First(&targetGroup, targetGroupID).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&targetGroup, targetGroupID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "目标物理进程组不存在"})
 			return
@@ -921,7 +944,7 @@ func BatchMoveArchProcesses(c *gin.Context) {
 
 	txErr := models.DB.Transaction(func(tx *gorm.DB) error {
 		var procs []models.ArchProcess
-		if err := tx.Where("id IN ?", uniqueIDs).Find(&procs).Error; err != nil {
+		if err := applyProductScope(tx, productID).Where("id IN ?", uniqueIDs).Find(&procs).Error; err != nil {
 			return err
 		}
 		if len(procs) != len(uniqueIDs) {
@@ -994,8 +1017,9 @@ func DeleteArchProcess(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var existing models.ArchProcess
-	if err := models.DB.First(&existing, id).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "标准架构进程不存在"})
 			return
@@ -1069,8 +1093,9 @@ func PromoteArchProcess(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var archProc models.ArchProcess
-	if err := models.DB.First(&archProc, id).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&archProc, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "标准架构进程不存在"})
 			return
@@ -1099,14 +1124,14 @@ func PromoteArchProcess(c *gin.Context) {
 				targetCode = fmt.Sprintf("%s-%d", base, suffix+1)
 			}
 			var cnt int64
-			_ = models.DB.Model(&models.ArchProcess{}).Where("code = ? AND id != ?", targetCode, archProc.ID).Count(&cnt).Error
+			_ = applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("code = ? AND id != ?", targetCode, archProc.ID).Count(&cnt).Error
 			if cnt == 0 {
 				break
 			}
 		}
 	} else {
 		var dup int64
-		_ = models.DB.Model(&models.ArchProcess{}).Where("code = ? AND id != ?", targetCode, archProc.ID).Count(&dup).Error
+		_ = applyProductScope(models.DB.Model(&models.ArchProcess{}), productID).Where("code = ? AND id != ?", targetCode, archProc.ID).Count(&dup).Error
 		if dup > 0 {
 			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("标准进程编码 %q 已被占用", targetCode)})
 			return

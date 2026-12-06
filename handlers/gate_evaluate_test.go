@@ -68,16 +68,16 @@ func TestCITokenRotate_ConstantTimeAuth_RejectQueryToken_AndRevoke(t *testing.T)
 		t.Fatalf("期望高熵机器 Token 前缀为 ctk_ 且长度大于 64，实际: %s", rotateResp.CIToken)
 	}
 
-	// 3. 校验数据库：仅持久化 SHA-256 摘要，绝无明文
-	var setting models.ModuleSetting
-	if err := db.Where("setting_key = ?", handlers.SettingKeyCIGateTokenSHA256).First(&setting).Error; err != nil {
-		t.Fatalf("查询 contract_settings 失败: %v", err)
+	// 3. 校验数据库：仅持久化 SHA-256 摘要于 contract_product_ci_tokens，绝无明文
+	var tok models.ProductCIToken
+	if err := db.Where("product_id = ?", uint(0)).First(&tok).Error; err != nil {
+		t.Fatalf("查询 contract_product_ci_tokens 失败: %v", err)
 	}
-	if strings.Contains(setting.SettingVal, "ctk_") {
-		t.Fatalf("安全红线违规：数据库中持久化了明文 Token: %s", setting.SettingVal)
+	if strings.Contains(tok.TokenSHA256, "ctk_") {
+		t.Fatalf("安全红线违规：数据库中持久化了明文 Token: %s", tok.TokenSHA256)
 	}
-	if len(setting.SettingVal) != 64 {
-		t.Fatalf("期望 SHA-256 哈希长度为 64，实际: %d", len(setting.SettingVal))
+	if len(tok.TokenSHA256) != 64 {
+		t.Fatalf("期望 SHA-256 哈希长度为 64，实际: %d", len(tok.TokenSHA256))
 	}
 
 	// 4. 读取通用设置 GET /api/admin/settings：自动屏蔽 ci_gate_token_sha256 内部键，并回传 ci_token_configured: true

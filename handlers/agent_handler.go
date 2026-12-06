@@ -57,8 +57,9 @@ func ListAgents(c *gin.Context) {
 	leaseState := strings.ToUpper(strings.TrimSpace(c.Query("lease_state")))
 	search := strings.TrimSpace(c.Query("search"))
 	allOwners := (c.Query("all_owners") == "true" || c.Query("all_owners") == "1") && isAdmin
+	productID := GetProductID(c)
 
-	query := models.DB.Model(&models.Agent{}).Preload("Owner").Preload("LeaseHolder")
+	query := applyProductScope(models.DB.Model(&models.Agent{}), productID).Preload("Owner").Preload("LeaseHolder")
 
 	// ScopeReadGuard: 严格公私域过滤与本人私有隔离
 	if scope == models.ScopeShared {
@@ -154,8 +155,9 @@ func GetAgent(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var agent models.Agent
-	if err := models.DB.Preload("Owner").Preload("LeaseHolder").First(&agent, id).Error; err != nil {
+	if err := applyProductScope(models.DB.Preload("Owner").Preload("LeaseHolder"), productID).First(&agent, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Agent 不存在"})
 		return
 	}
@@ -201,6 +203,7 @@ func RegisterAgent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法"})
 		return
 	}
+	req.ProductID = GetProductID(c)
 
 	mgr := GetHubManager()
 	agent, err := mgr.RegisterAgent(c.Request.Context(), req, uc.UserID, isAdmin)
@@ -246,6 +249,10 @@ func UpdateAgent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法"})
 		return
 	}
+	if _, err := findAgentInProduct(models.DB, GetProductID(c), id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": hub.ErrAgentNotFound.Error()})
+		return
+	}
 
 	mgr := GetHubManager()
 	updated, err := mgr.UpdateAgent(c.Request.Context(), id, req, uc.UserID, isAdmin)
@@ -288,6 +295,10 @@ func DeleteAgent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 Agent ID"})
 		return
 	}
+	if _, err := findAgentInProduct(models.DB, GetProductID(c), id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": hub.ErrAgentNotFound.Error()})
+		return
+	}
 
 	mgr := GetHubManager()
 	err = mgr.DeleteAgent(c.Request.Context(), id, uc.UserID, isAdmin)
@@ -321,6 +332,10 @@ func HandshakeAgent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 Agent ID"})
 		return
 	}
+	if _, err := findAgentInProduct(models.DB, GetProductID(c), id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": hub.ErrAgentNotFound.Error()})
+		return
+	}
 
 	mgr := GetHubManager()
 	resp, err := mgr.HandshakeAgent(c.Request.Context(), id, uc.UserID, isAdmin)
@@ -352,6 +367,10 @@ func DiscoverAgentProcesses(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 Agent ID"})
+		return
+	}
+	if _, err := findAgentInProduct(models.DB, GetProductID(c), id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": hub.ErrAgentNotFound.Error()})
 		return
 	}
 
@@ -389,7 +408,7 @@ func ForceUnlockAgentLease(c *gin.Context) {
 	}
 
 	var before models.Agent
-	if err := models.DB.First(&before, id).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&before, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Agent 不存在"})
 		return
 	}
@@ -443,8 +462,9 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var agent models.Agent
-	if err := models.DB.First(&agent, id).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&agent, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Agent 不存在"})
 		return
 	}
@@ -487,7 +507,7 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 		seenArchPIDs[item.ArchProcessID] = true
 
 		var archProc models.ArchProcess
-		if err := models.DB.First(&archProc, item.ArchProcessID).Error; err != nil {
+		if err := models.DB.Where("id = ? AND product_id = ?", item.ArchProcessID, productID).First(&archProc).Error; err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("标准架构进程不存在 (ID: %d)", item.ArchProcessID)})
 			return
 		}
@@ -670,7 +690,7 @@ func DisarmAllProbes(c *gin.Context) {
 	}
 
 	var agent models.Agent
-	if err := models.DB.First(&agent, id).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&agent, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Agent 不存在"})
 		return
 	}
@@ -746,8 +766,9 @@ func ArmAllProbes(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var agent models.Agent
-	if err := models.DB.First(&agent, id).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&agent, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Agent 不存在"})
 		return
 	}
@@ -776,7 +797,7 @@ func ArmAllProbes(c *gin.Context) {
 			procQuery = procQuery.Where("enroll_source != ?", models.EnrollSourceDiscovery)
 		}
 		if req.GroupID != nil && *req.GroupID > 0 {
-			procQuery = procQuery.Where("arch_process_id IN (SELECT id FROM contract_arch_processes WHERE group_id = ?)", uint64(*req.GroupID))
+			procQuery = procQuery.Where("arch_process_id IN (SELECT id FROM contract_arch_processes WHERE product_id = ? AND group_id = ?)", productID, uint64(*req.GroupID))
 		}
 		if err := procQuery.Updates(map[string]interface{}{
 			"probe_desired_state": models.ProbeDesiredStateArmed,
@@ -821,7 +842,7 @@ func RearmAgentProbes(c *gin.Context) {
 	}
 
 	var agent models.Agent
-	if err := models.DB.First(&agent, id).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&agent, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Agent 不存在"})
 		return
 	}

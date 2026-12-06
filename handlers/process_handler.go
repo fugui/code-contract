@@ -42,8 +42,9 @@ func ListProcesses(c *gin.Context) {
 	agentIDStr := c.Query("agent_id")
 	moduleIDStr := c.Query("module_id")
 	search := strings.TrimSpace(c.Query("search"))
+	productID := GetProductID(c)
 
-	query := models.DB.Model(&models.Process{}).Preload("Agent.Owner").Preload("ArchProcess.Group").Preload("ArchProcess.Modules")
+	query := applyProcessProductScope(models.DB.Model(&models.Process{}), productID).Preload("Agent.Owner").Preload("ArchProcess.Group").Preload("ArchProcess.Modules")
 
 	// ScopeReadGuard: 普通用户仅能看到挂载在 SHARED Agent 或本人 PRIVATE Agent 下的进程
 	if !isAdmin {
@@ -60,8 +61,10 @@ func ListProcesses(c *gin.Context) {
 	if moduleIDStr != "" {
 		if mid, err := strconv.ParseUint(moduleIDStr, 10, 64); err == nil {
 			var mod models.Module
-			if err := models.DB.First(&mod, mid).Error; err == nil && mod.ArchProcessID != nil {
+			if err := applyModuleProductScope(models.DB, productID).First(&mod, mid).Error; err == nil && mod.ArchProcessID != nil {
 				query = query.Where("contract_processes.arch_process_id = ?", *mod.ArchProcessID)
+			} else {
+				query = query.Where("1 = 0")
 			}
 		}
 	}
@@ -110,7 +113,7 @@ func GetProcess(c *gin.Context) {
 	}
 
 	var proc models.Process
-	if err := models.DB.Preload("Agent.Owner").Preload("ArchProcess.Group").Preload("ArchProcess.Modules").First(&proc, id).Error; err != nil {
+	if err := applyProcessProductScope(models.DB.Preload("Agent.Owner").Preload("ArchProcess.Group").Preload("ArchProcess.Modules"), GetProductID(c)).First(&proc, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "进程映射不存在"})
 		return
 	}
@@ -136,25 +139,40 @@ func CreateProcess(c *gin.Context) {
 	}
 
 	// 权限核验：检查目标 Agent 是否为本人 PRIVATE 或 SHARED(仅管理员可写)
+	productID := GetProductID(c)
 	var targetAgent models.Agent
 	agentID := req.AgentID.Uint64()
 	if agentID == 0 {
 		if isAdmin {
-			if err := models.DB.Where("scope = ?", models.ScopeShared).First(&targetAgent).Error; err != nil {
-				_ = models.DB.First(&targetAgent)
+			if err := applyProductScope(models.DB, productID).Where("scope = ?", models.ScopeShared).First(&targetAgent).Error; err != nil {
+				_ = applyProductScope(models.DB, productID).First(&targetAgent)
 			}
 		} else {
-			if err := models.DB.Where("owner_id = ? AND scope = ?", uc.UserID, models.ScopePrivate).First(&targetAgent).Error; err != nil {
-				_ = models.DB.Where("scope = ?", models.ScopeShared).First(&targetAgent)
+			if err := applyProductScope(models.DB, productID).Where("owner_id = ? AND scope = ?", uc.UserID, models.ScopePrivate).First(&targetAgent).Error; err != nil {
+				_ = applyProductScope(models.DB, productID).Where("scope = ?", models.ScopeShared).First(&targetAgent)
 			}
 		}
 		if targetAgent.ID > 0 {
 			agentID = targetAgent.ID
 		}
 	}
-	if err := models.DB.First(&targetAgent, agentID).Error; err != nil {
+	if err := applyProductScope(models.DB, productID).First(&targetAgent, agentID).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "所属 Agent 不存在，请先注册或选择有效 Agent"})
 		return
+	}
+	if req.ArchProcessID.Uint64() > 0 {
+		var ap models.ArchProcess
+		if err := applyProductScope(models.DB, productID).First(&ap, req.ArchProcessID.Uint64()).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "指定的架构进程不存在或不属于当前产品"})
+			return
+		}
+	}
+	if len(req.ModuleIDs) > 0 {
+		var matchedMods int64
+		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id IN ?", []uint64(req.ModuleIDs)).Count(&matchedMods).Error; err != nil || int(matchedMods) != len(req.ModuleIDs) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "关联模块不存在或不属于当前产品"})
+			return
+		}
 	}
 
 	if targetAgent.Scope == models.ScopeShared && !isAdmin {
@@ -225,10 +243,25 @@ func UpdateProcess(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var existing models.Process
-	if err := models.DB.Preload("Agent").First(&existing, id).Error; err != nil {
+	if err := applyProcessProductScope(models.DB.Preload("Agent"), productID).First(&existing, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "进程映射不存在"})
 		return
+	}
+	if req.ArchProcessID.Uint64() > 0 {
+		var ap models.ArchProcess
+		if err := applyProductScope(models.DB, productID).First(&ap, req.ArchProcessID.Uint64()).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "指定的架构进程不存在或不属于当前产品"})
+			return
+		}
+	}
+	if len(req.ModuleIDs) > 0 {
+		var matchedMods int64
+		if err := applyModuleProductScope(models.DB.Model(&models.Module{}), productID).Where("id IN ?", []uint64(req.ModuleIDs)).Count(&matchedMods).Error; err != nil || int(matchedMods) != len(req.ModuleIDs) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "关联模块不存在或不属于当前产品"})
+			return
+		}
 	}
 	if existing.Agent != nil {
 		if existing.Agent.Scope == models.ScopeShared && !isAdmin {
@@ -291,7 +324,7 @@ func DeleteProcess(c *gin.Context) {
 	}
 
 	var existing models.Process
-	if err := models.DB.Preload("Agent").First(&existing, id).Error; err != nil {
+	if err := applyProcessProductScope(models.DB.Preload("Agent"), GetProductID(c)).First(&existing, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "进程映射不存在"})
 		return
 	}
@@ -331,6 +364,10 @@ func GetProcessDownstreams(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的进程 ID"})
 		return
 	}
+	if _, err := findProcessInProduct(models.DB, GetProductID(c), id); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrProcessNotFound.Error()})
+		return
+	}
 
 	downstreams, err := topology.CompileProcessDownstreams(models.DB, id, nil, nil)
 	if err != nil {
@@ -356,8 +393,9 @@ func DisarmProcessProbe(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var proc models.Process
-	if err := models.DB.Preload("Agent").Preload("ArchProcess").First(&proc, id).Error; err != nil {
+	if err := applyProcessProductScope(models.DB.Preload("Agent").Preload("ArchProcess"), productID).First(&proc, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "进程映射不存在"})
 		return
 	}
@@ -430,7 +468,7 @@ func ArmProcessProbe(c *gin.Context) {
 	}
 
 	var proc models.Process
-	if err := models.DB.Preload("Agent").Preload("ArchProcess").First(&proc, id).Error; err != nil {
+	if err := applyProcessProductScope(models.DB.Preload("Agent").Preload("ArchProcess"), GetProductID(c)).First(&proc, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "进程映射不存在"})
 		return
 	}

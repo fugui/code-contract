@@ -20,6 +20,7 @@ var DB *gorm.DB
 func BusinessTableNames() []string {
 	return []string{
 		MigBackup{}.TableName(),
+		ProductCIToken{}.TableName(),
 		AttributionJob{}.TableName(),
 		DependencyDecision{}.TableName(),
 		ProcessDependency{}.TableName(),
@@ -113,6 +114,7 @@ func OwnModels() []interface{} {
 		&DependencyDecision{},
 		&AttributionJob{},
 		&MigBackup{},
+		&ProductCIToken{},
 	}
 }
 
@@ -123,6 +125,7 @@ func SharedModels() []interface{} {
 		&User{},
 		&Repository{},
 		&SysAuditLog{},
+		&PlatformArchElement{},
 	}
 }
 
@@ -296,18 +299,47 @@ END $$;`
 	}
 
 	partialIndexes := []string{
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proto_active_name ON contract_proto_schemas (name) WHERE is_active = true;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_active_proto_op ON contract_proto_operations (service_name, operation) WHERE is_active = true;`,
-		`CREATE INDEX IF NOT EXISTS idx_contract_proto_schemas_cat_active ON contract_proto_schemas (category, is_active);`,
+		`DO $$
+DECLARE
+    idx_name text;
+BEGIN
+    FOREACH idx_name IN ARRAY ARRAY[
+        'uk_contract_proto_active_name',
+        'uk_contract_active_proto_op',
+        'uk_contract_golden_suite_code',
+        'uk_contract_topo_layout_shared',
+        'uk_contract_topo_layout_private_name',
+        'uk_contract_topo_layout_private_default',
+        'uk_contract_mod_svc_name_excl',
+        'uk_contract_subsystems_code',
+        'uk_contract_agents_name',
+        'uk_contract_arch_pgrp_code',
+        'uk_contract_arch_pgrp_name',
+        'uk_contract_arch_proc_code',
+        'uk_contract_svc_contract_name',
+        'uk_contract_git_bundle_target',
+        'uk_contract_import_owner_path',
+        'uk_contract_proto_name_ver',
+        'idx_contract_arch_proc_fp',
+        'idx_contract_mod_svc_unclaimed'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = idx_name AND indexdef NOT LIKE '%product_id%') THEN
+            EXECUTE format('DROP INDEX IF EXISTS %I', idx_name);
+        END IF;
+    END LOOP;
+END $$;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proto_active_name ON contract_proto_schemas (product_id, name) WHERE is_active = true;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_active_proto_op ON contract_proto_operations (product_id, service_name, operation) WHERE is_active = true;`,
+		`CREATE INDEX IF NOT EXISTS idx_contract_proto_schemas_cat_active ON contract_proto_schemas (product_id, category, is_active);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proc_agent_port ON contract_processes (agent_id, effective_listen_port) WHERE effective_listen_port > 0;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proc_agent_arch ON contract_processes (agent_id, arch_process_id);`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_golden_suite_code ON contract_golden_suites (code);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_golden_suite_code ON contract_golden_suites (product_id, code);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_golden_item_order ON contract_golden_suite_items (suite_id, order_no);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_replay_task_seq ON contract_replay_items (task_id, seq_no);`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_topo_layout_shared ON contract_topology_layouts (view) WHERE scope = 'SHARED';`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_topo_layout_private_name ON contract_topology_layouts (owner_id, view, name) WHERE scope = 'PRIVATE';`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_topo_layout_private_default ON contract_topology_layouts (owner_id, view, focus_scope) WHERE scope = 'PRIVATE' AND is_default;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_name_excl ON contract_module_services (service_name) WHERE contract_id IS NULL OR is_custom_service_name = true;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_topo_layout_shared ON contract_topology_layouts (product_id, view) WHERE scope = 'SHARED';`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_topo_layout_private_name ON contract_topology_layouts (product_id, owner_id, view, name) WHERE scope = 'PRIVATE';`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_topo_layout_private_default ON contract_topology_layouts (product_id, owner_id, view, focus_scope) WHERE scope = 'PRIVATE' AND is_default;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_name_excl ON contract_module_services (product_id, service_name) WHERE contract_id IS NULL OR is_custom_service_name = true;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_impl ON contract_module_services (contract_id, impl_key) WHERE contract_id IS NOT NULL;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_mod ON contract_module_services (contract_id, module_id) WHERE contract_id IS NOT NULL;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_dep_consumer_contract ON contract_module_dependencies (consumer_module_id, contract_id) WHERE contract_id IS NOT NULL;`,

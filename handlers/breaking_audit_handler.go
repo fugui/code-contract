@@ -121,8 +121,9 @@ func ListBreakingChangeEventsHandler(c *gin.Context) {
 	publishRunIDStr := strings.TrimSpace(c.Query("publish_run_id"))
 	q := strings.TrimSpace(c.Query("q"))
 
+	productID := GetProductID(c)
 	db := models.DB.WithContext(c.Request.Context())
-	query := db.Model(&models.BreakingChangeEvent{})
+	query := applyProductScope(db.Model(&models.BreakingChangeEvent{}), productID)
 	if status == models.BreakingAuditStatusOpen || status == models.BreakingAuditStatusAcknowledged {
 		query = query.Where("status = ?", status)
 	}
@@ -149,7 +150,7 @@ func ListBreakingChangeEventsHandler(c *gin.Context) {
 	}
 
 	var openCount int64
-	_ = db.Model(&models.BreakingChangeEvent{}).
+	_ = applyProductScope(db.Model(&models.BreakingChangeEvent{}), productID).
 		Where("status = ?", models.BreakingAuditStatusOpen).
 		Count(&openCount).Error
 
@@ -185,7 +186,7 @@ func GetBreakingChangeEventDetailHandler(c *gin.Context) {
 		return
 	}
 	var ev models.BreakingChangeEvent
-	if err := models.DB.WithContext(c.Request.Context()).First(&ev, id).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&ev, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的破坏性变更审计事件"})
 			return
@@ -209,7 +210,7 @@ func AcknowledgeBreakingChangeEventHandler(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 
 	var ev models.BreakingChangeEvent
-	if err := models.DB.WithContext(c.Request.Context()).First(&ev, id).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&ev, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的破坏性变更审计事件"})
 			return
@@ -264,7 +265,7 @@ func BatchAcknowledgeBreakingChangeEventsHandler(c *gin.Context) {
 	uid, opName := currentOperatorName(c)
 	now := time.Now().UTC()
 	note := strings.TrimSpace(req.Note)
-	res := models.DB.WithContext(c.Request.Context()).Model(&models.BreakingChangeEvent{}).
+	res := applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.BreakingChangeEvent{}), GetProductID(c)).
 		Where("id IN ? AND status = ?", req.IDs, models.BreakingAuditStatusOpen).
 		Updates(map[string]any{
 			"status":               models.BreakingAuditStatusAcknowledged,
@@ -295,7 +296,7 @@ func ReattributeBreakingChangeEventHandler(c *gin.Context) {
 		return
 	}
 	var before models.BreakingChangeEvent
-	if err := models.DB.WithContext(c.Request.Context()).First(&before, id).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&before, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的破坏性变更审计事件"})
 			return
@@ -335,6 +336,7 @@ func BatchReattributeBreakingChangeEventsHandler(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&req)
 
+	productID := GetProductID(c)
 	db := models.DB.WithContext(c.Request.Context())
 	var targetIDs []uint64
 	if len(req.IDs) > 0 {
@@ -342,9 +344,14 @@ func BatchReattributeBreakingChangeEventsHandler(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "单次批量重算不能超过 100 条"})
 			return
 		}
-		targetIDs = req.IDs
+		if err := applyProductScope(db.Model(&models.BreakingChangeEvent{}), productID).
+			Where("id IN ?", req.IDs).
+			Pluck("id", &targetIDs).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "筛选待归因事件失败: " + err.Error()})
+			return
+		}
 	} else {
-		q := db.Model(&models.BreakingChangeEvent{})
+		q := applyProductScope(db.Model(&models.BreakingChangeEvent{}), productID)
 		if req.OnlyUnattributed {
 			q = q.Where("attributed_at IS NULL OR attribution_status = ?", models.BreakingAttrUnattributed)
 		} else {

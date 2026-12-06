@@ -82,6 +82,11 @@ func (b *SSEBroker) SubscribeForUser(userID uint) (uint64, <-chan SSEEvent) {
 	return b.ensureCore().SubscribeForUser(userID)
 }
 
+// SubscribeForUserAndProduct 注册绑定指定认证用户与产品域的 SSE 订阅客户端
+func (b *SSEBroker) SubscribeForUserAndProduct(userID, productID uint) (uint64, <-chan SSEEvent) {
+	return b.ensureCore().SubscribeForUserAndProduct(userID, productID)
+}
+
 // Unsubscribe 注销订阅客户端
 func (b *SSEBroker) Unsubscribe(id uint64) {
 	if b == nil {
@@ -114,25 +119,48 @@ func (b *SSEBroker) BroadcastToUsers(userIDs []uint, eventType string, data any)
 	b.ensureCore().BroadcastToUsers(userIDs, eventType, data)
 }
 
+// BroadcastToUsersForProduct 按 (userID, productID) 隔离定向推送个人事件
+func (b *SSEBroker) BroadcastToUsersForProduct(productID uint, userIDs []uint, eventType string, data any) {
+	if b == nil {
+		return
+	}
+	b.ensureCore().BroadcastToUsersForProduct(productID, userIDs, eventType, data)
+}
+
 // BroadcastNotificationCreated 定向推送新收件箱消息至目标用户连接
 func (b *SSEBroker) BroadcastNotificationCreated(userIDs []uint, data interface{}) {
 	b.BroadcastToUsers(userIDs, "notification.created", data)
 }
 
+// BroadcastNotificationCreatedForProduct 按产品隔离定向推送新收件箱消息
+func (b *SSEBroker) BroadcastNotificationCreatedForProduct(productID uint, userIDs []uint, data interface{}) {
+	b.BroadcastToUsersForProduct(productID, userIDs, "notification.created", data)
+}
+
 // BroadcastMRGateUpdated 广播 MR 质量门禁流水状态更新
 func (b *SSEBroker) BroadcastMRGateUpdated(data interface{}) {
+	b.BroadcastMRGateUpdatedForProduct(0, data)
+}
+
+// BroadcastMRGateUpdatedForProduct 按产品隔离广播 MR 质量门禁流水状态更新
+func (b *SSEBroker) BroadcastMRGateUpdatedForProduct(productID uint, data interface{}) {
 	if b == nil {
 		return
 	}
-	b.Broadcast("mr_gate.updated", data)
+	b.BroadcastEvent(SSEEvent{Event: "mr_gate.updated", ProductID: productID, Data: data})
 }
 
 // BroadcastMRGateCompleted 广播 MR 质量门禁检查完成通知
 func (b *SSEBroker) BroadcastMRGateCompleted(data interface{}) {
+	b.BroadcastMRGateCompletedForProduct(0, data)
+}
+
+// BroadcastMRGateCompletedForProduct 按产品隔离广播 MR 质量门禁检查完成通知
+func (b *SSEBroker) BroadcastMRGateCompletedForProduct(productID uint, data interface{}) {
 	if b == nil {
 		return
 	}
-	b.Broadcast("mr_gate.completed", data)
+	b.BroadcastEvent(SSEEvent{Event: "mr_gate.completed", ProductID: productID, Data: data})
 }
 
 // BroadcastPreview 实现 recorder.SSEPreviewBroadcaster 接口 (Track A 快轨预览)
@@ -143,8 +171,21 @@ func (b *SSEBroker) BroadcastPreview(
 	serviceName, operation string,
 	capturedAtNs int64,
 ) {
+	b.BroadcastPreviewForProduct(0, sessionID, processID, direction, sno, serviceName, operation, capturedAtNs)
+}
+
+// BroadcastPreviewForProduct 按产品隔离推送 Track A 快轨预览事件
+func (b *SSEBroker) BroadcastPreviewForProduct(
+	productID uint,
+	sessionID, processID uint64,
+	direction string,
+	sno uint64,
+	serviceName, operation string,
+	capturedAtNs int64,
+) {
 	b.BroadcastEvent(SSEEvent{
 		Event:     "rpc_record.preview",
+		ProductID: productID,
 		SessionID: sessionID,
 		Data: gin.H{
 			"session_id":     sessionID,
@@ -167,8 +208,22 @@ func (b *SSEBroker) BroadcastPersisted(
 	statusCode uint64,
 	decodeStatus string,
 ) {
+	b.BroadcastPersistedForProduct(0, sessionID, recordID, sno, exchangeType, latencyUs, statusCode, decodeStatus)
+}
+
+// BroadcastPersistedForProduct 按产品隔离推送 Track B 落盘完成事件
+func (b *SSEBroker) BroadcastPersistedForProduct(
+	productID uint,
+	sessionID, recordID uint64,
+	sno uint64,
+	exchangeType string,
+	latencyUs int64,
+	statusCode uint64,
+	decodeStatus string,
+) {
 	b.BroadcastEvent(SSEEvent{
 		Event:     "rpc_record.persisted",
+		ProductID: productID,
 		SessionID: sessionID,
 		Data: gin.H{
 			"session_id":    sessionID,
@@ -184,8 +239,14 @@ func (b *SSEBroker) BroadcastPersisted(
 
 // BroadcastSessionLifecycle 广播录制批次生命周期状态变动
 func (b *SSEBroker) BroadcastSessionLifecycle(sessionID uint64, data interface{}) {
+	b.BroadcastSessionLifecycleForProduct(0, sessionID, data)
+}
+
+// BroadcastSessionLifecycleForProduct 按产品隔离广播录制批次生命周期状态变动
+func (b *SSEBroker) BroadcastSessionLifecycleForProduct(productID uint, sessionID uint64, data interface{}) {
 	b.BroadcastEvent(SSEEvent{
 		Event:     "session.lifecycle",
+		ProductID: productID,
 		SessionID: sessionID,
 		Data:      data,
 	})
@@ -193,64 +254,100 @@ func (b *SSEBroker) BroadcastSessionLifecycle(sessionID uint64, data interface{}
 
 // BroadcastAgentLeaseChanged 广播 Agent 租约变动通知
 func (b *SSEBroker) BroadcastAgentLeaseChanged(agentID uint64, data interface{}) {
+	b.BroadcastAgentLeaseChangedForProduct(0, agentID, data)
+}
+
+// BroadcastAgentLeaseChangedForProduct 按产品隔离广播 Agent 租约变动通知
+func (b *SSEBroker) BroadcastAgentLeaseChangedForProduct(productID uint, agentID uint64, data interface{}) {
 	b.BroadcastEvent(SSEEvent{
-		Event: "agent.lease_changed",
-		Data:  data,
+		Event:     "agent.lease_changed",
+		ProductID: productID,
+		Data:      data,
 	})
 }
 
 // BroadcastGitSyncCompleted 广播 Git 契约同步与编译完成通知
 func (b *SSEBroker) BroadcastGitSyncCompleted(data interface{}) {
+	b.BroadcastGitSyncCompletedForProduct(0, data)
+}
+
+// BroadcastGitSyncCompletedForProduct 按产品隔离广播 Git 契约同步与编译完成通知
+func (b *SSEBroker) BroadcastGitSyncCompletedForProduct(productID uint, data interface{}) {
 	if b == nil {
 		return
 	}
 	b.BroadcastEvent(SSEEvent{
-		Event: "git_sync.completed",
-		Data:  data,
+		Event:     "git_sync.completed",
+		ProductID: productID,
+		Data:      data,
 	})
 }
 
 // BroadcastProtoSyncJobProgress 广播 500+ 平台仓批处理同步任务进度 (ADR-27)
 func (b *SSEBroker) BroadcastProtoSyncJobProgress(data interface{}) {
+	b.BroadcastProtoSyncJobProgressForProduct(0, data)
+}
+
+// BroadcastProtoSyncJobProgressForProduct 按产品隔离广播同步批处理进度
+func (b *SSEBroker) BroadcastProtoSyncJobProgressForProduct(productID uint, data interface{}) {
 	if b == nil {
 		return
 	}
 	b.BroadcastEvent(SSEEvent{
-		Event: "proto_sync_job.progress",
-		Data:  data,
+		Event:     "proto_sync_job.progress",
+		ProductID: productID,
+		Data:      data,
 	})
 }
 
 // BroadcastProtoPoolReconcileProgress 广播 ADR-28 全池 Stage C+ 协调与 R7/R8 收敛进度
 func (b *SSEBroker) BroadcastProtoPoolReconcileProgress(data interface{}) {
+	b.BroadcastProtoPoolReconcileProgressForProduct(0, data)
+}
+
+// BroadcastProtoPoolReconcileProgressForProduct 按产品隔离广播全池收敛进度
+func (b *SSEBroker) BroadcastProtoPoolReconcileProgressForProduct(productID uint, data interface{}) {
 	if b == nil {
 		return
 	}
 	b.BroadcastEvent(SSEEvent{
-		Event: "proto_pool_reconcile.progress",
-		Data:  data,
+		Event:     "proto_pool_reconcile.progress",
+		ProductID: productID,
+		Data:      data,
 	})
 }
 
 // BroadcastProtoPipelineProgress 广播 ADR-29 四阶段可视化流水线编排进度
 func (b *SSEBroker) BroadcastProtoPipelineProgress(data interface{}) {
+	b.BroadcastProtoPipelineProgressForProduct(0, data)
+}
+
+// BroadcastProtoPipelineProgressForProduct 按产品隔离广播四阶段流水线编排进度
+func (b *SSEBroker) BroadcastProtoPipelineProgressForProduct(productID uint, data interface{}) {
 	if b == nil {
 		return
 	}
 	b.BroadcastEvent(SSEEvent{
-		Event: "proto_pipeline.progress",
-		Data:  data,
+		Event:     "proto_pipeline.progress",
+		ProductID: productID,
+		Data:      data,
 	})
 }
 
 // BroadcastProtoPublishProgress 广播 ADR-29 阶段 ④ 单仓拓扑编译发布进度
 func (b *SSEBroker) BroadcastProtoPublishProgress(data interface{}) {
+	b.BroadcastProtoPublishProgressForProduct(0, data)
+}
+
+// BroadcastProtoPublishProgressForProduct 按产品隔离广播阶段 ④ 发布进度
+func (b *SSEBroker) BroadcastProtoPublishProgressForProduct(productID uint, data interface{}) {
 	if b == nil {
 		return
 	}
 	b.BroadcastEvent(SSEEvent{
-		Event: "proto_publish.progress",
-		Data:  data,
+		Event:     "proto_publish.progress",
+		ProductID: productID,
+		Data:      data,
 	})
 }
 
@@ -260,6 +357,14 @@ func (b *SSEBroker) BroadcastReplayItemDone(taskID, itemID, recordID uint64, res
 		return
 	}
 	b.ensureCore().BroadcastReplayItemDone(taskID, itemID, recordID, resultStatus, latencyUs)
+}
+
+// BroadcastReplayItemDoneForProduct 按产品隔离广播单条重放请求执行断言完成
+func (b *SSEBroker) BroadcastReplayItemDoneForProduct(productID uint, taskID, itemID, recordID uint64, resultStatus string, latencyUs int64) {
+	if b == nil {
+		return
+	}
+	b.ensureCore().BroadcastReplayItemDoneForProduct(productID, taskID, itemID, recordID, resultStatus, latencyUs)
 }
 
 // BroadcastReplayCompleted 广播重放任务整包完成汇总
@@ -272,6 +377,19 @@ func (b *SSEBroker) BroadcastReplayCompleted(
 		return
 	}
 	b.ensureCore().BroadcastReplayCompleted(taskID, lifecycleState, resultStatus, totalRequests, passedRequests, mockHitCount, mockMissCount)
+}
+
+// BroadcastReplayCompletedForProduct 按产品隔离广播重放任务完成汇总
+func (b *SSEBroker) BroadcastReplayCompletedForProduct(
+	productID uint,
+	taskID uint64,
+	lifecycleState, resultStatus string,
+	totalRequests, passedRequests, mockHitCount, mockMissCount int,
+) {
+	if b == nil {
+		return
+	}
+	b.ensureCore().BroadcastReplayCompletedForProduct(productID, taskID, lifecycleState, resultStatus, totalRequests, passedRequests, mockHitCount, mockMissCount)
 }
 
 type sseFlushErrorer interface {
@@ -334,6 +452,7 @@ func HandleEventsSSE(c *gin.Context) {
 	if uc != nil {
 		userID = uc.UserID
 	}
+	productID := GetProductID(c)
 
 	var filterSessionID uint64
 	if sIDStr := c.Query("session_id"); sIDStr != "" {
@@ -344,9 +463,10 @@ func HandleEventsSSE(c *gin.Context) {
 		}
 		filterSessionID = sID
 
-		// 公私域权限过滤校验：他人 PRIVATE 批次禁止订阅
+		// 公私域与产品域双重过滤校验：跨产品或他人 PRIVATE 批次禁止订阅
 		var session models.RecordingSession
-		if err := broker.db.WithContext(c.Request.Context()).Select("id", "scope", "owner_id").Where("id = ?", filterSessionID).First(&session).Error; err != nil {
+		if err := broker.db.WithContext(c.Request.Context()).Select("id", "product_id", "scope", "owner_id").
+			Where("id = ? AND product_id = ?", filterSessionID, productID).First(&session).Error; err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "录制批次不存在"})
 			return
 		}
@@ -365,9 +485,10 @@ func HandleEventsSSE(c *gin.Context) {
 		}
 		filterTaskID = tID
 
-		// 公私域权限过滤校验：他人重放任务禁止订阅
+		// 公私域与产品域双重过滤校验：跨产品或他人重放任务禁止订阅
 		var task models.ReplayTask
-		if err := broker.db.WithContext(c.Request.Context()).Select("id", "owner_id").Where("id = ?", filterTaskID).First(&task).Error; err != nil {
+		if err := broker.db.WithContext(c.Request.Context()).Select("id", "product_id", "owner_id").
+			Where("id = ? AND product_id = ?", filterTaskID, productID).First(&task).Error; err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "重放任务不存在"})
 			return
 		}
@@ -392,8 +513,8 @@ func HandleEventsSSE(c *gin.Context) {
 		return
 	}
 
-	// 严格将当前连接绑定至认证用户 userID，保障 notification.created 仅定向投递本人
-	subID, eventCh := broker.SubscribeForUser(userID)
+	// 严格将当前连接绑定至认证用户 (userID, productID)，保障跨产品与跨用户零泄露
+	subID, eventCh := broker.SubscribeForUserAndProduct(userID, productID)
 	defer broker.Unsubscribe(subID)
 
 	ticker := time.NewTicker(sseKeepAliveInterval)

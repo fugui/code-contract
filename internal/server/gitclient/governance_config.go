@@ -618,17 +618,22 @@ func ResolveEffectiveExportTarget(repo models.GitRepo, override *RepoGovernanceS
 	return subsystemSlug, repoDirSlug
 }
 
-// CheckGlobalExportTargetCollisions 检测全平台所有启用同步仓库之间的 (effective_subsystem, effective_repo_dir) 碰撞。
+// CheckGlobalExportTargetCollisions 检测同产品（默认 productID=0）启用同步仓库之间的 (effective_subsystem, effective_repo_dir) 碰撞。
 func CheckGlobalExportTargetCollisions(
 	ctx context.Context,
 	db *gorm.DB,
 	overridesByRepoID map[uint64]*RepoGovernanceSpec,
+	productID ...uint,
 ) ([]ExportTargetCollision, error) {
 	if db == nil {
 		return nil, nil
 	}
+	var pid uint
+	if len(productID) > 0 {
+		pid = productID[0]
+	}
 	var repos []models.GitRepo
-	if err := db.WithContext(ctx).Order("id ASC").Find(&repos).Error; err != nil {
+	if err := applyGitRepoProductFilter(db.WithContext(ctx), "", pid).Order("id ASC").Find(&repos).Error; err != nil {
 		return nil, err
 	}
 
@@ -1071,12 +1076,17 @@ func ExpectedRepoNormalizerVersion(repo models.GitRepo, globalCfg *GovernanceCon
 	return EffectiveNormalizerVersion(NewRuleBasedNormalizer(globalCfg), BuildEffectiveRepoAuxJSON(repo, globalCfg))
 }
 
-// LoadActiveGovernanceConfig 读取当前生效的 proto-governance/v1 配置；若尚未保存过则返回内置默认配置。
+// LoadActiveGovernanceConfig 读取当前生效的 proto-governance/v1 配置（默认 product_id=0）。
 func LoadActiveGovernanceConfig(ctx context.Context, db *gorm.DB) (*GovernanceConfigSnapshot, error) {
+	return LoadActiveGovernanceConfigForProduct(ctx, db, 0)
+}
+
+// LoadActiveGovernanceConfigForProduct 按 product_id 读取当前生效的 proto-governance/v1 配置；若尚未保存过则返回内置默认配置。
+func LoadActiveGovernanceConfigForProduct(ctx context.Context, db *gorm.DB, productID uint) (*GovernanceConfigSnapshot, error) {
 	doc := DefaultGovernanceConfig()
 	if db != nil {
 		var rec models.ProtoGovernanceConfig
-		err := db.WithContext(ctx).Where("is_active = true").Order("revision DESC, id DESC").First(&rec).Error
+		err := db.WithContext(ctx).Where("product_id = ? AND is_active = true", productID).Order("revision DESC, id DESC").First(&rec).Error
 		if err == nil {
 			var parsed GovernanceConfigDoc
 			if uErr := json.Unmarshal(rec.ConfigJSON, &parsed); uErr == nil {
@@ -1096,9 +1106,9 @@ func LoadActiveGovernanceConfig(ctx context.Context, db *gorm.DB) (*GovernanceCo
 			return nil, err
 		}
 
-		// 若表为空，自动补充已有单仓治理配置以便导出 .json 时完整体现当前状态
+		// 若表为空，自动补充本产品已有单仓治理配置以便导出 .json 时完整体现当前状态
 		var repos []models.GitRepo
-		if err := db.WithContext(ctx).Order("id ASC").Find(&repos).Error; err == nil {
+		if err := applyGitRepoProductFilter(db.WithContext(ctx), "", productID).Order("id ASC").Find(&repos).Error; err == nil {
 			for _, r := range repos {
 				if spec, ok := MergeRepoGovernanceSpecFromModel(r); ok {
 					doc.Repos[r.Name] = spec
@@ -1113,10 +1123,21 @@ func LoadActiveGovernanceConfig(ctx context.Context, db *gorm.DB) (*GovernanceCo
 	}, nil
 }
 
-// SaveGovernanceConfig 验证 proto-governance/v1、检测全局目录碰撞并持久化为新激活版本，同时回写匹配仓库字段。
+// SaveGovernanceConfig 验证 proto-governance/v1 并持久化（默认 product_id=0）。
 func SaveGovernanceConfig(
 	ctx context.Context,
 	db *gorm.DB,
+	doc GovernanceConfigDoc,
+	updatedBy string,
+) (*GovernanceConfigSnapshot, []models.GitRepo, []ExportTargetCollision, error) {
+	return SaveGovernanceConfigForProduct(ctx, db, 0, doc, updatedBy)
+}
+
+// SaveGovernanceConfigForProduct 按 product_id 验证 proto-governance/v1、检测同产品目录碰撞并持久化为新激活版本。
+func SaveGovernanceConfigForProduct(
+	ctx context.Context,
+	db *gorm.DB,
+	productID uint,
 	doc GovernanceConfigDoc,
 	updatedBy string,
 ) (*GovernanceConfigSnapshot, []models.GitRepo, []ExportTargetCollision, error) {
@@ -1128,7 +1149,7 @@ func SaveGovernanceConfig(
 	}
 
 	var repos []models.GitRepo
-	if err := db.WithContext(ctx).Order("id ASC").Find(&repos).Error; err != nil {
+	if err := applyGitRepoProductFilter(db.WithContext(ctx), "", productID).Order("id ASC").Find(&repos).Error; err != nil {
 		return nil, nil, nil, err
 	}
 	overridesByRepoID := make(map[uint64]*RepoGovernanceSpec)
@@ -1141,7 +1162,7 @@ func SaveGovernanceConfig(
 		}
 	}
 
-	if cols, cErr := CheckGlobalExportTargetCollisions(ctx, db, overridesByRepoID); cErr != nil {
+	if cols, cErr := CheckGlobalExportTargetCollisions(ctx, db, overridesByRepoID, productID); cErr != nil {
 		return nil, nil, cols, cErr
 	}
 
@@ -1151,6 +1172,7 @@ func SaveGovernanceConfig(
 	txErr := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var maxRev int
 		_ = tx.Model(&models.ProtoGovernanceConfig{}).
+			Where("product_id = ?", productID).
 			Select("COALESCE(MAX(revision), 0)").
 			Scan(&maxRev).Error
 		doc.Revision = maxRev + 1
@@ -1161,12 +1183,13 @@ func SaveGovernanceConfig(
 		}
 
 		if err := tx.Model(&models.ProtoGovernanceConfig{}).
-			Where("is_active = true").
+			Where("product_id = ? AND is_active = true", productID).
 			Update("is_active", false).Error; err != nil {
 			return err
 		}
 
 		rec := models.ProtoGovernanceConfig{
+			ProductID:    productID,
 			Revision:     doc.Revision,
 			ConfigSHA256: shaHex,
 			ConfigJSON:   datatypes.JSON(canonBytes),

@@ -38,6 +38,7 @@ var (
 
 // StartSessionReq 创建协同录制请求
 type StartSessionReq struct {
+	ProductID           uint                `json:"-"`
 	Name                string              `json:"name" binding:"required"`
 	Scope               string              `json:"scope"`
 	TargetProcessIDs    []uint64            `json:"target_process_ids" binding:"required"`
@@ -52,6 +53,7 @@ type StartSessionReq struct {
 
 // SessionListQuery 列表检索参数
 type SessionListQuery struct {
+	ProductID uint   `form:"-"`
 	Scope     string `form:"scope"`
 	Status    string `form:"status"`
 	ProcessID uint64 `form:"process_id"`
@@ -183,12 +185,19 @@ func (o *Orchestrator) StartSession(
 		return nil, errors.New("404 Not Found: 指定目标进程不存在")
 	}
 
-	// 2. 权限校验与收集 Agent
+	// 2. 权限校验与收集 Agent（同时校验跨产品隔离）
+	productID := req.ProductID
 	agentMap := make(map[uint64]*models.Agent)
 	for i := range procs {
 		procs[i].FillFromArchProcess()
 		if procs[i].Agent == nil {
 			return nil, fmt.Errorf("400 Bad Request: 进程 %s 未关联有效 Agent", procs[i].Name)
+		}
+		if productID > 0 && procs[i].Agent.ProductID != productID {
+			return nil, errors.New("403 Forbidden: 目标进程所属 Agent 不属于当前产品")
+		}
+		if productID == 0 && procs[i].Agent.ProductID > 0 {
+			productID = procs[i].Agent.ProductID
 		}
 		if procs[i].Agent.Scope == models.ScopePrivate && (procs[i].Agent.OwnerID == nil || *procs[i].Agent.OwnerID != userID) && !isAdmin {
 			return nil, ErrForbiddenPrivateAgent
@@ -233,7 +242,7 @@ func (o *Orchestrator) StartSession(
 			}
 			effectiveNoiseRules = normalized
 		} else {
-			noiseCfg, cfgErr := noise.LoadEffectiveNoiseConfig(ctx, o.db)
+			noiseCfg, cfgErr := noise.LoadEffectiveNoiseConfigForProduct(ctx, o.db, productID)
 			if cfgErr != nil {
 				return nil, fmt.Errorf("加载噪音服务规则失败: %w", cfgErr)
 			}
@@ -276,6 +285,7 @@ func (o *Orchestrator) StartSession(
 	sessionNo := fmt.Sprintf("REC_%s_%d", time.Now().Format("20060102150405"), time.Now().UnixNano()%1000)
 
 	session := &models.RecordingSession{
+		ProductID:          productID,
 		SessionNo:          sessionNo,
 		Name:               req.Name,
 		Scope:              scope,
@@ -368,7 +378,10 @@ func (o *Orchestrator) StartSession(
 		return nil, fmt.Errorf("更新录制会话状态失败: %w", err)
 	}
 
-	// 5.5 建立与各 Agent 的二进制 WebSocket 采集流
+	// 5.5 注册会话产品上下文并建立与各 Agent 的二进制 WebSocket 采集流
+	if o.assembler != nil {
+		o.assembler.RegisterSessionProduct(session.ID, session.ProductID)
+	}
 	streamCtx, streamCancel := context.WithCancel(context.Background())
 	o.streamCancels.Store(session.ID, streamCancel)
 	for _, agt := range agentMap {
@@ -413,6 +426,9 @@ func (o *Orchestrator) AttachRecordingSession(ctx context.Context, session *mode
 	if session == nil || agt == nil {
 		return
 	}
+	if o.assembler != nil {
+		o.assembler.RegisterSessionProduct(session.ID, session.ProductID)
+	}
 	streamCtx, streamCancel := context.WithCancel(context.Background())
 	o.streamCancels.Store(session.ID, streamCancel)
 	go o.startAgentStream(streamCtx, session.ID, agt)
@@ -438,9 +454,14 @@ func (o *Orchestrator) StopSession(
 	userID uint,
 	isAdmin bool,
 	reason string,
+	productID ...uint,
 ) (*models.RecordingSession, error) {
 	var session models.RecordingSession
-	if err := o.db.WithContext(ctx).Where("id = ?", sessionID).First(&session).Error; err != nil {
+	q := o.db.WithContext(ctx).Where("id = ?", sessionID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&session).Error; err != nil {
 		return nil, ErrSessionNotFound
 	}
 
@@ -568,9 +589,14 @@ func (o *Orchestrator) RemoveProcessFromSession(
 	sessionID, processID uint64,
 	userID uint,
 	isAdmin bool,
+	productID ...uint,
 ) (*models.RecordingSession, error) {
 	var session models.RecordingSession
-	if err := o.db.WithContext(ctx).Where("id = ?", sessionID).First(&session).Error; err != nil {
+	q := o.db.WithContext(ctx).Where("id = ?", sessionID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&session).Error; err != nil {
 		return nil, ErrSessionNotFound
 	}
 	if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
@@ -617,9 +643,14 @@ func (o *Orchestrator) PublishSession(
 	sessionID uint64,
 	userID uint,
 	isAdmin bool,
+	productID ...uint,
 ) (*models.RecordingSession, error) {
 	var session models.RecordingSession
-	if err := o.db.WithContext(ctx).Where("id = ?", sessionID).First(&session).Error; err != nil {
+	q := o.db.WithContext(ctx).Where("id = ?", sessionID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&session).Error; err != nil {
 		return nil, ErrSessionNotFound
 	}
 	if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
@@ -657,9 +688,14 @@ func (o *Orchestrator) DeleteSession(
 	sessionID uint64,
 	userID uint,
 	isAdmin bool,
+	productID ...uint,
 ) error {
 	var session models.RecordingSession
-	if err := o.db.WithContext(ctx).Where("id = ?", sessionID).First(&session).Error; err != nil {
+	q := o.db.WithContext(ctx).Where("id = ?", sessionID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&session).Error; err != nil {
 		return ErrSessionNotFound
 	}
 	if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
@@ -707,9 +743,14 @@ func (o *Orchestrator) GetSession(
 	sessionID uint64,
 	userID uint,
 	isAdmin bool,
+	productID ...uint,
 ) (*models.RecordingSession, error) {
 	var session models.RecordingSession
-	if err := o.db.WithContext(ctx).Where("id = ?", sessionID).First(&session).Error; err != nil {
+	q := o.db.WithContext(ctx).Where("id = ?", sessionID)
+	if len(productID) > 0 && productID[0] > 0 {
+		q = q.Where("product_id = ?", productID[0])
+	}
+	if err := q.First(&session).Error; err != nil {
 		return nil, ErrSessionNotFound
 	}
 	if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
@@ -727,6 +768,9 @@ func (o *Orchestrator) ListSessions(
 	isAdmin bool,
 ) ([]models.RecordingSession, int64, error) {
 	db := o.db.WithContext(ctx).Model(&models.RecordingSession{})
+	if query.ProductID > 0 {
+		db = db.Where("product_id = ?", query.ProductID)
+	}
 
 	// 权限过滤：非管理员只能查 SHARED 或本人 PRIVATE
 	if !isAdmin {

@@ -93,6 +93,7 @@ type QuickRecordInput struct {
 	AgentID              uint64
 	ProcessKeys          []string
 	Name                 string
+	ProductID            uint
 	Scope                string
 	DurationSec          int
 	MaxFrames            int
@@ -161,6 +162,9 @@ func ExecuteQuickRecordSaga(
 			return nil, ErrAgentNotFound
 		}
 		return nil, err
+	}
+	if in.ProductID > 0 && agent.ProductID != in.ProductID {
+		return nil, ErrAgentNotFound
 	}
 	if err := ScopeEnrollGuard(&agent, in.OperatorID, in.IsAdmin); err != nil {
 		return nil, err
@@ -371,7 +375,7 @@ func ExecuteQuickRecordSaga(
 	leasedBytes, _ := json.Marshal([]uint64{agent.ID})
 	targetProcBytes, _ := json.Marshal(enrolledProcIDs)
 	effectiveNoiseRules := []string{}
-	if noiseCfg, cfgErr := noise.LoadEffectiveNoiseConfig(ctx, db); cfgErr == nil && noiseCfg != nil && len(noiseCfg.EffectiveRules) > 0 {
+	if noiseCfg, cfgErr := noise.LoadEffectiveNoiseConfigForProduct(ctx, db, agent.ProductID); cfgErr == nil && noiseCfg != nil && len(noiseCfg.EffectiveRules) > 0 {
 		effectiveNoiseRules = noiseCfg.EffectiveRules
 	}
 	noiseRulesBytes, _ := json.Marshal(effectiveNoiseRules)
@@ -380,6 +384,7 @@ func ExecuteQuickRecordSaga(
 	}
 	now := time.Now()
 	session := &models.RecordingSession{
+		ProductID:          agent.ProductID,
 		SessionNo:          fmt.Sprintf("QREC_%s_%d", now.Format("20060102150405"), now.UnixNano()%10000),
 		Name:               sessName,
 		Scope:              scope,

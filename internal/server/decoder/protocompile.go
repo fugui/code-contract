@@ -193,12 +193,18 @@ type MissingImportHintProvider interface {
 // 仅检索 pipeline_status='NORMALIZED' AND is_external_copy=false AND is_deleted=false；
 // 按 contract_proto_import_owners -> BASE_LIB -> 全池唯一顺序解析，歧义时不静默择一。
 type DBProtoSourceProvider struct {
-	db *gorm.DB
+	db        *gorm.DB
+	productID uint
 }
 
-// NewDBProtoSourceProvider 创建基于 PostgreSQL contract_proto_files 的 Tier 2 源码提供者
+// NewDBProtoSourceProvider 创建基于 PostgreSQL contract_proto_files 的 Tier 2 源码提供者（默认 product_id=0 兼容旧调用）
 func NewDBProtoSourceProvider(db *gorm.DB) *DBProtoSourceProvider {
 	return &DBProtoSourceProvider{db: db}
+}
+
+// NewDBProtoSourceProviderForProduct 创建按 product_id 隔离的 Tier 2 源码提供者
+func NewDBProtoSourceProviderForProduct(db *gorm.DB, productID uint) *DBProtoSourceProvider {
+	return &DBProtoSourceProvider{db: db, productID: productID}
 }
 
 // ResolveProtoSource 按规范相对路径检索已清理且非外部副本的最新只读 .proto 快照。
@@ -225,7 +231,7 @@ func (p *DBProtoSourceProvider) ResolveProtoSource(ctx context.Context, cleanPat
 	// 1. 优先查询权威归属登记表 contract_proto_import_owners (MANUAL / BASE_LIB / AUTO)
 	var owner models.ProtoImportOwner
 	if err := p.db.WithContext(ctx).
-		Where("logical_path = ?", cleaned).
+		Where("product_id = ? AND logical_path = ?", p.productID, cleaned).
 		Limit(1).
 		Find(&owner).Error; err == nil && owner.ID > 0 {
 		var ownedRow dbProtoSourceRow
@@ -233,9 +239,15 @@ func (p *DBProtoSourceProvider) ResolveProtoSource(ctx context.Context, cleanPat
 			Table("contract_proto_files AS f").
 			Select("f.category AS category, v.content_text AS content_text").
 			Joins("JOIN contract_proto_file_versions AS v ON v.id = f.latest_version_id").
+			Joins("LEFT JOIN contract_git_repos AS r ON r.id = f.git_repo_id").
 			Where("f.is_deleted = false AND f.pipeline_status = ? AND f.is_external_copy = false AND f.bundle_id = ? AND f.file_path = ?",
-				models.ProtoPipelineNormalized, owner.OwnerBundleID, cleaned).
-			Order("f.id DESC").
+				models.ProtoPipelineNormalized, owner.OwnerBundleID, cleaned)
+		if p.productID == 0 {
+			tx = tx.Where("(r.product_id IS NULL OR r.product_id = 0)")
+		} else {
+			tx = tx.Where("r.product_id = ?", p.productID)
+		}
+		tx = tx.Order("f.id DESC").
 			Limit(1).
 			Find(&ownedRow)
 		if tx.Error == nil && tx.RowsAffected > 0 {
@@ -248,15 +260,20 @@ func (p *DBProtoSourceProvider) ResolveProtoSource(ctx context.Context, cleanPat
 
 	// 2. 查询全池 NORMALIZED 且非外部副本的候选行
 	var rows []dbProtoSourceRow
-	if err := p.db.WithContext(ctx).
+	q := p.db.WithContext(ctx).
 		Table("contract_proto_files AS f").
 		Select("f.git_repo_id AS git_repo_id, COALESCE(r.name, '') AS repo_name, f.bundle_id AS bundle_id, COALESCE(b.bundle_name, '') AS bundle_name, f.category AS category, f.file_path AS file_path, f.repo_file_path AS repo_file_path, v.content_text AS content_text").
 		Joins("JOIN contract_proto_file_versions AS v ON v.id = f.latest_version_id").
 		Joins("LEFT JOIN contract_git_repos AS r ON r.id = f.git_repo_id").
 		Joins("LEFT JOIN contract_git_proto_bundles AS b ON b.id = f.bundle_id").
 		Where("f.is_deleted = false AND f.pipeline_status = ? AND f.is_external_copy = false AND f.file_path = ?",
-			models.ProtoPipelineNormalized, cleaned).
-		Order("f.id ASC").
+			models.ProtoPipelineNormalized, cleaned)
+	if p.productID == 0 {
+		q = q.Where("(r.product_id IS NULL OR r.product_id = 0)")
+	} else {
+		q = q.Where("r.product_id = ?", p.productID)
+	}
+	if err := q.Order("f.id ASC").
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -323,13 +340,18 @@ func (p *DBProtoSourceProvider) SuggestMissingImportCandidates(ctx context.Conte
 		StatusReason   string
 	}
 	var rows []row
-	if err := p.db.WithContext(ctx).
+	sq := p.db.WithContext(ctx).
 		Table("contract_proto_files AS f").
 		Select("COALESCE(r.name, '') AS repo_name, f.file_path AS file_path, f.repo_file_path AS repo_file_path, f.pipeline_status AS pipeline_status, f.status_reason AS status_reason").
 		Joins("LEFT JOIN contract_git_repos AS r ON r.id = f.git_repo_id").
 		Where("f.is_deleted = false AND (f.file_path LIKE ? OR f.repo_file_path LIKE ? OR f.file_path = ? OR f.repo_file_path LIKE ?)",
-			likeSuffix, likeSuffix, baseName, likeBase).
-		Limit(10).
+			likeSuffix, likeSuffix, baseName, likeBase)
+	if p.productID == 0 {
+		sq = sq.Where("(r.product_id IS NULL OR r.product_id = 0)")
+	} else {
+		sq = sq.Where("r.product_id = ?", p.productID)
+	}
+	if err := sq.Limit(10).
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -369,6 +391,7 @@ func ExtractStrictPGDir(repoRelPath string) (string, bool) {
 
 // CompileProtoBundleInput 纯 Go protocompile 在线编译入参
 type CompileProtoBundleInput struct {
+	ProductID          uint
 	Name               string
 	Category           string
 	VersionTag         string
@@ -959,12 +982,16 @@ func CompileProtoBundle(ctx context.Context, registryFiles *protoregistry.Files,
 }
 
 // loadActiveFilesMapFromDB 从活跃中的描述集加载去重 FileDescriptorProto 映射（BASE_LIB 优先覆盖）
-func loadActiveFilesMapFromDB(db *gorm.DB) map[string]*descriptorpb.FileDescriptorProto {
+func loadActiveFilesMapFromDB(db *gorm.DB, productID ...uint) map[string]*descriptorpb.FileDescriptorProto {
 	if db == nil {
 		return nil
 	}
+	var pid uint
+	if len(productID) > 0 {
+		pid = productID[0]
+	}
 	var activeSchemas []models.ProtoSchema
-	if err := db.Where("is_active = true").Order("id ASC").Find(&activeSchemas).Error; err != nil || len(activeSchemas) == 0 {
+	if err := db.Where("product_id = ? AND is_active = true", pid).Order("id ASC").Find(&activeSchemas).Error; err != nil || len(activeSchemas) == 0 {
 		return nil
 	}
 
@@ -1000,8 +1027,8 @@ func loadActiveFilesMapFromDB(db *gorm.DB) map[string]*descriptorpb.FileDescript
 }
 
 // buildActiveRegistryFilesFromDB 从活跃中的描述集构建 Tier 3 protoregistry.Files（BASE_LIB 优先）
-func buildActiveRegistryFilesFromDB(db *gorm.DB) *protoregistry.Files {
-	filesMap := loadActiveFilesMapFromDB(db)
+func buildActiveRegistryFilesFromDB(db *gorm.DB, productID ...uint) *protoregistry.Files {
+	filesMap := loadActiveFilesMapFromDB(db, productID...)
 	if len(filesMap) == 0 {
 		return nil
 	}
@@ -1017,10 +1044,14 @@ func buildActiveRegistryFilesFromDB(db *gorm.DB) *protoregistry.Files {
 }
 
 func (r *Registry) compiledFiles() *protoregistry.Files {
+	return r.compiledFilesForProduct(0)
+}
+
+func (r *Registry) compiledFilesForProduct(productID uint) *protoregistry.Files {
 	if r == nil {
 		return nil
 	}
-	if cr := r.compiled.Load(); cr != nil {
+	if cr := r.CurrentForProduct(productID); cr != nil {
 		return cr.Files
 	}
 	return nil
@@ -1043,13 +1074,13 @@ func (r *Registry) CompileAndSaveSchema(ctx context.Context, in CompileProtoBund
 
 	var regFiles *protoregistry.Files
 	var regProtos map[string]*descriptorpb.FileDescriptorProto
-	if cr := r.compiled.Load(); cr != nil {
+	if cr := r.CurrentForProduct(in.ProductID); cr != nil {
 		regFiles = cr.Files
 		regProtos = cr.RawFileProtos
 	}
 	if regFiles == nil && len(regProtos) == 0 {
-		regProtos = loadActiveFilesMapFromDB(r.db)
-		regFiles = buildActiveRegistryFilesFromDB(r.db)
+		regProtos = loadActiveFilesMapFromDB(r.db, in.ProductID)
+		regFiles = buildActiveRegistryFilesFromDB(r.db, in.ProductID)
 	}
 	if len(in.RegistryProtos) == 0 && len(regProtos) > 0 {
 		in.RegistryProtos = regProtos
@@ -1057,7 +1088,7 @@ func (r *Registry) CompileAndSaveSchema(ctx context.Context, in CompileProtoBund
 
 	in.Category = category
 	if in.SourceProvider == nil {
-		in.SourceProvider = NewDBProtoSourceProvider(r.db)
+		in.SourceProvider = NewDBProtoSourceProviderForProduct(r.db, in.ProductID)
 	}
 	compiled, err := CompileProtoBundle(ctx, regFiles, in)
 	if err != nil {
@@ -1074,6 +1105,7 @@ func (r *Registry) CompileAndSaveSchema(ctx context.Context, in CompileProtoBund
 	allowSelfContainedExt := in.SourceProvider != nil && !in.AutoActivate
 
 	return r.UploadSchema(UploadSchemaInput{
+		ProductID:                  in.ProductID,
 		Name:                       cleanName,
 		Category:                   category,
 		VersionTag:                 in.VersionTag,

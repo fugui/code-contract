@@ -27,6 +27,7 @@ type Operator struct {
 
 // InboxQuery 架构收件箱过滤与分页参数
 type InboxQuery struct {
+	ProductID     uint
 	Kind          string
 	ArchProcessID uint64
 	Search        string
@@ -132,17 +133,24 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 	}
 
 	var allSvcs []models.ModuleService
-	if err := db.WithContext(ctx).
+	svcQ := db.WithContext(ctx).
 		Preload("Module").
-		Preload("Contract.DefinerModule").
+		Preload("Contract.DefinerModule")
+	if q.ProductID > 0 {
+		svcQ = svcQ.Where("product_id = ?", q.ProductID)
+	}
+	if err := svcQ.
 		Order("id ASC").
 		Find(&allSvcs).Error; err != nil {
 		return nil, err
 	}
 
 	var allContracts []models.ServiceContract
-	if err := db.WithContext(ctx).
-		Preload("DefinerModule").
+	cQ := db.WithContext(ctx).Preload("DefinerModule")
+	if q.ProductID > 0 {
+		cQ = cQ.Where("product_id = ?", q.ProductID)
+	}
+	if err := cQ.
 		Order("id ASC").
 		Find(&allContracts).Error; err != nil {
 		return nil, err
@@ -157,11 +165,16 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 
 	// 仅查询权威 SHARED + CONFIRMED + ACTIVE 放置，绝不泄露 PRIVATE / PROVISIONAL / STALE / RETIRED
 	var placements []models.ServicePlacement
-	if err := db.WithContext(ctx).
+	plcQ := db.WithContext(ctx).
 		Preload("Agent").
 		Preload("ArchProcess.Group").
-		Where("status = ?", models.PlacementStatusActive).
-		Order("id ASC").
+		Joins("JOIN contract_agents a ON a.id = contract_service_placements.agent_id").
+		Where("contract_service_placements.status = ?", models.PlacementStatusActive)
+	if q.ProductID > 0 {
+		plcQ = plcQ.Where("a.product_id = ?", q.ProductID)
+	}
+	if err := plcQ.
+		Order("contract_service_placements.id ASC").
 		Find(&placements).Error; err != nil {
 		return nil, err
 	}
@@ -179,7 +192,7 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 		archMeta[pl.ArchProcessID] = pl.ArchProcess
 	}
 
-	depSugs, err := SynthesizeDependencySuggestions(ctx, db)
+	depSugs, err := SynthesizeDependencySuggestions(ctx, db, q.ProductID)
 	if err != nil {
 		return nil, err
 	}

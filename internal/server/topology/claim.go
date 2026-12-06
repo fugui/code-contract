@@ -149,7 +149,7 @@ func queryAuthorityActiveArchProcessIDs(tx *gorm.DB, serviceID uint64) ([]uint64
 	return out, nil
 }
 
-func enqueueReattributeJobTx(tx *gorm.DB, serviceNames []string, triggerType string, targetID uint64, userID uint) (*uint64, error) {
+func enqueueReattributeJobTx(tx *gorm.DB, productID uint, serviceNames []string, triggerType string, targetID uint64, userID uint) (*uint64, error) {
 	if len(serviceNames) == 0 {
 		return nil, nil
 	}
@@ -174,6 +174,7 @@ func enqueueReattributeJobTx(tx *gorm.DB, serviceNames []string, triggerType str
 		"target_id":     targetID,
 	})
 	job := models.AttributionJob{
+		ProductID: productID,
 		JobType:   models.AttrJobTypeReattribute,
 		ScopeJSON: datatypes.JSON(scopePayload),
 		Status:    models.AttrJobStatusPending,
@@ -286,6 +287,9 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 				mod.ArchProcessID = &pCopy
 			}
 
+			if mod.Subsystem != nil && mod.Subsystem.ProductID != svc.ProductID {
+				return ErrModuleNotFound
+			}
 			if err := tx.Model(&models.ModuleService{}).Where("id = ?", svc.ID).Updates(map[string]interface{}{
 				"module_id":  mod.ID,
 				"claimed_at": &now,
@@ -296,7 +300,11 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 			svcNames = append(svcNames, svc.ServiceName)
 		}
 
-		jobID, err := enqueueReattributeJobTx(tx, svcNames, "SERVICE_CLAIM", items[0].ServiceID, op.UserID)
+		attrPID := uint(0)
+		if len(svcList) > 0 {
+			attrPID = svcList[0].ProductID
+		}
+		jobID, err := enqueueReattributeJobTx(tx, attrPID, svcNames, "SERVICE_CLAIM", items[0].ServiceID, op.UserID)
 		if err != nil {
 			return err
 		}
@@ -417,9 +425,10 @@ func SplitMultiImpl(ctx context.Context, db *gorm.DB, op Operator, in SplitMulti
 
 		// 新建或复用 ServiceContract
 		var contract models.ServiceContract
-		findErr := tx.Where("service_name = ?", src.ServiceName).First(&contract).Error
+		findErr := tx.Where("product_id = ? AND service_name = ?", src.ProductID, src.ServiceName).First(&contract).Error
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			contract = models.ServiceContract{
+				ProductID:       src.ProductID,
 				ServiceName:     src.ServiceName,
 				DefinerModuleID: in.DefinerModuleID,
 				ProvideMode:     models.ContractProvideModeMultiImpl,
@@ -461,6 +470,7 @@ func SplitMultiImpl(ctx context.Context, db *gorm.DB, op Operator, in SplitMulti
 				diffPaths = datatypes.JSON("[]")
 			}
 			newImpl := models.ModuleService{
+				ProductID:            src.ProductID,
 				ModuleID:             models.Uint64Ptr(m.ID),
 				ContractID:           &contract.ID,
 				ServiceName:          src.ServiceName,
@@ -521,7 +531,7 @@ func SplitMultiImpl(ctx context.Context, db *gorm.DB, op Operator, in SplitMulti
 			}
 		}
 
-		jobID, err := enqueueReattributeJobTx(tx, []string{src.ServiceName}, "SPLIT_MULTI_IMPL", contract.ID, op.UserID)
+		jobID, err := enqueueReattributeJobTx(tx, contract.ProductID, []string{src.ServiceName}, "SPLIT_MULTI_IMPL", contract.ID, op.UserID)
 		if err != nil {
 			return err
 		}
@@ -598,7 +608,7 @@ func UnclaimService(ctx context.Context, db *gorm.DB, op Operator, serviceID uin
 		}
 
 		var existingUnclaimed models.ModuleService
-		findErr := tx.Where("service_name = ? AND module_id IS NULL AND id <> ?", svc.ServiceName, svc.ID).First(&existingUnclaimed).Error
+		findErr := tx.Where("product_id = ? AND service_name = ? AND module_id IS NULL AND id <> ?", svc.ProductID, svc.ServiceName, svc.ID).First(&existingUnclaimed).Error
 		if findErr == nil {
 			if err := mergeServiceIntoUnclaimedTx(tx, &svc, &existingUnclaimed); err != nil {
 				return err
@@ -700,8 +710,13 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 		}
 
 		// 查找或新建多实现 ServiceContract
+		svcPID := uint(0)
+		for _, s := range svcMap {
+			svcPID = s.ProductID
+			break
+		}
 		var contract models.ServiceContract
-		findErr := tx.Where("service_name = ?", protoName).First(&contract).Error
+		findErr := tx.Where("product_id = ? AND service_name = ?", svcPID, protoName).First(&contract).Error
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			if in.DefinerModuleID == 0 {
 				return ErrSplitInvalidInput
@@ -718,7 +733,7 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 			}
 			var exclCount int64
 			if err := tx.Model(&models.ModuleService{}).
-				Where("service_name = ? AND contract_id IS NULL AND module_id IS NOT NULL AND id NOT IN ?", protoName, sortedIDs).
+				Where("product_id = ? AND service_name = ? AND contract_id IS NULL AND module_id IS NOT NULL AND id NOT IN ?", svcPID, protoName, sortedIDs).
 				Count(&exclCount).Error; err != nil {
 				return err
 			}
@@ -726,6 +741,7 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 				return ErrServiceNameOccupiedByExclusive
 			}
 			contract = models.ServiceContract{
+				ProductID:       svcPID,
 				ServiceName:     protoName,
 				DefinerModuleID: definer.ID,
 				ProvideMode:     models.ContractProvideModeMultiImpl,
@@ -913,7 +929,7 @@ func ClaimMultiInstance(ctx context.Context, db *gorm.DB, op Operator, in ClaimM
 			return err
 		}
 
-		jobID, err := enqueueReattributeJobTx(tx, svcNames, "MULTI_INSTANCE_CLAIM", contract.ID, op.UserID)
+		jobID, err := enqueueReattributeJobTx(tx, contract.ProductID, svcNames, "MULTI_INSTANCE_CLAIM", contract.ID, op.UserID)
 		if err != nil {
 			return err
 		}

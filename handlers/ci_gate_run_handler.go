@@ -31,7 +31,7 @@ func ListCIGateRuns(c *gin.Context) {
 	userID, isAdmin := getCurrentUserIDAndAdmin(c)
 	page, pageSize := parsePagination(c)
 
-	query := models.DB.WithContext(c.Request.Context()).Model(&models.CIGateRun{})
+	query := applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.CIGateRun{}), GetProductID(c))
 	if !isAdmin {
 		query = query.Where("agent_scope <> ? OR agent_owner_id = ?", models.ScopePrivate, userID)
 	}
@@ -100,7 +100,7 @@ func GetCIGateRunDetail(c *gin.Context) {
 	}
 
 	var run models.CIGateRun
-	if err := models.DB.WithContext(c.Request.Context()).First(&run, id).Error; err != nil {
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&run, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "门禁评估流水不存在"})
 			return

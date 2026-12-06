@@ -32,8 +32,44 @@ type SyncJobErrorItem struct {
 	Error     string `json:"error"`
 }
 
+// ResolveProductProtosDir 返回指定产品隔离根目录；productID == 0 时兼容返回全局 ProtosDir。
+func ResolveProductProtosDir(cfg *config.Config, productID uint) string {
+	if cfg == nil {
+		cfg = &config.AppConfig
+	}
+	if productID > 0 {
+		return cfg.Storage.GetProductProtosDir(productID)
+	}
+	return cfg.Storage.GetProtosDir()
+}
+
+func applyGitRepoProductFilter(q *gorm.DB, alias string, productID uint) *gorm.DB {
+	col := "product_id"
+	if alias != "" {
+		col = alias + ".product_id"
+	}
+	if productID == 0 {
+		return q.Where("(" + col + " IS NULL OR " + col + " = 0)")
+	}
+	return q.Where(col+" = ?", productID)
+}
+
+func applyGitRepoProductFilterWithBase(q *gorm.DB, alias string, productID uint) *gorm.DB {
+	col := "product_id"
+	platCol := "platform_repo_id"
+	if alias != "" {
+		col = alias + ".product_id"
+		platCol = alias + ".platform_repo_id"
+	}
+	if productID == 0 {
+		return q.Where("("+col+" IS NULL OR "+col+" = 0 OR "+platCol+" = ?)", SystemSharedBasePlatformRepoID)
+	}
+	return q.Where("("+col+" = ? OR "+platCol+" = ?)", productID, SystemSharedBasePlatformRepoID)
+}
+
 // SyncJobProgressEvent 为 SSE 推送的 proto_sync_job.progress 事件载荷。
 type SyncJobProgressEvent struct {
+	ProductID             uint               `json:"product_id"`
 	JobID                 uint64             `json:"job_id"`
 	Scope                 string             `json:"scope"`
 	CachePolicy           string             `json:"cache_policy"`
@@ -55,6 +91,7 @@ type SyncJobBroadcaster func(evt SyncJobProgressEvent)
 
 // SyncAllRequest 描述全量/局部双按钮异步同步请求。
 type SyncAllRequest struct {
+	ProductID      uint     `json:"product_id"`
 	Scope          string   `json:"scope"`        // ALL | DEPARTMENT | SERVICE_GROUP | FAILED_ONLY | SELECTED
 	CachePolicy    string   `json:"cache_policy"` // CACHE_ONLY | FETCH_MISSING
 	DepartmentID   uint64   `json:"department_id"`
@@ -70,6 +107,7 @@ type SyncAllRequest struct {
 
 // SyncSummaryDTO 汇总平台活跃仓、6 态数量与最近同步任务。
 type SyncSummaryDTO struct {
+	ProductID           uint                 `json:"product_id"`
 	PlatformActiveTotal int64                `json:"platform_active_total"`
 	AlignedTotal        int64                `json:"aligned_total"`
 	PendingCount        int64                `json:"pending_count"`
@@ -118,6 +156,14 @@ func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, u
 		branch := gitsync.ResolveBranchDefault(p.Branch)
 		subSlug := NormalizeSlug(p.ServiceGroup, nil, "sub:"+p.ServiceGroup, true)
 
+		var resolvedProductID *uint
+		if p.SubsystemID != nil && *p.SubsystemID > 0 {
+			if resolvedPID, rErr := models.ResolveElementProductID(db, *p.SubsystemID); rErr == nil && resolvedPID > 0 {
+				pidCopy := resolvedPID
+				resolvedProductID = &pidCopy
+			}
+		}
+
 		existing, exists := byPlatID[pid]
 		if !exists {
 			if !p.IsActive {
@@ -136,6 +182,7 @@ func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, u
 			usedNames[repoName] = struct{}{}
 
 			newRepo := models.GitRepo{
+				ProductID:       resolvedProductID,
 				PlatformRepoID:  pid,
 				SourceMode:      models.GitSourceModePlatformShared,
 				SyncStrategy:    models.GitSyncStrategyLocalCacheOnly,
@@ -186,6 +233,17 @@ func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, u
 		}
 		if subSlug != "" && existing.SubsystemSlug != subSlug {
 			updates["subsystem_slug"] = subSlug
+		}
+		oldPID := uint(0)
+		if existing.ProductID != nil {
+			oldPID = *existing.ProductID
+		}
+		newPID := uint(0)
+		if resolvedProductID != nil {
+			newPID = *resolvedProductID
+		}
+		if oldPID != newPID || (existing.ProductID == nil) != (resolvedProductID == nil) {
+			updates["product_id"] = resolvedProductID
 		}
 		if len(updates) > 0 {
 			if uErr := db.WithContext(ctx).Model(&existing).Updates(updates).Error; uErr != nil {
@@ -250,8 +308,9 @@ func RunSyncAllJob(
 	var pipelineLock *PipelineLock
 	if !req.AlreadyLocked {
 		lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
-			JobType: "SYNC_ALL",
-			Holder:  strings.TrimSpace(req.TriggeredBy),
+			ProductID: req.ProductID,
+			JobType:   "SYNC_ALL",
+			Holder:    strings.TrimSpace(req.TriggeredBy),
 		})
 		if lErr != nil {
 			return nil, lErr
@@ -270,9 +329,13 @@ func RunSyncAllJob(
 		return nil, fmt.Errorf("对齐平台代码仓失败: %w", alignErr)
 	}
 
-	q := db.WithContext(ctx).Model(&models.GitRepo{}).
-		Joins("JOIN repositories r ON r.id = contract_git_repos.platform_repo_id").
-		Where("r.is_active = true AND contract_git_repos.sync_enabled = true")
+	q := applyGitRepoProductFilter(
+		db.WithContext(ctx).Model(&models.GitRepo{}).
+			Joins("JOIN repositories r ON r.id = contract_git_repos.platform_repo_id").
+			Where("r.is_active = true AND contract_git_repos.sync_enabled = true"),
+		"contract_git_repos",
+		req.ProductID,
+	)
 
 	switch scope {
 	case models.SyncJobScopeDepartment:
@@ -319,7 +382,7 @@ func RunSyncAllJob(
 		for _, p := range plats {
 			platSub[uint64(p.ID)] = p.ServiceGroup
 		}
-		treeMgr := NewProtoTreeManager(cfg.Storage.GetProtosDir())
+		treeMgr := NewProtoTreeManager(ResolveProductProtosDir(cfg, req.ProductID))
 		for _, r := range targets {
 			if r.PlatformRepoID == SystemSharedBasePlatformRepoID {
 				filteredTargets = append(filteredTargets, r)
@@ -350,6 +413,7 @@ func RunSyncAllJob(
 	})
 	now := time.Now().UTC()
 	job := models.ProtoSyncJob{
+		ProductID:        req.ProductID,
 		Scope:            scope,
 		CachePolicy:      policy,
 		FilterJSON:       datatypes.JSON(filterBytes),
@@ -368,7 +432,7 @@ func RunSyncAllJob(
 		return nil, err
 	}
 	if !req.AlreadyLocked {
-		SetActivePipelineLockJobID(job.ID)
+		SetActivePipelineLockJobID(job.ID, req.ProductID)
 	}
 
 	emitProgress := func(j models.ProtoSyncJob, errItems []SyncJobErrorItem) {
@@ -376,6 +440,7 @@ func RunSyncAllJob(
 			return
 		}
 		sched.jobBroadcaster(SyncJobProgressEvent{
+			ProductID:             j.ProductID,
 			JobID:                 j.ID,
 			Scope:                 j.Scope,
 			CachePolicy:           j.CachePolicy,
@@ -467,6 +532,8 @@ func RunSyncAllJob(
 					return
 				}
 				res, sErr := sched.TriggerRepoSync(runCtx, repo.ID, PipelineOptions{
+					ProductID:             req.ProductID,
+					ProtosDir:             ResolveProductProtosDir(cfg, req.ProductID),
 					OperatorID:            req.OperatorID,
 					CachePolicy:           policy,
 					SkipIfCommitUnchanged: !req.ForceRecompile,
@@ -474,7 +541,6 @@ func RunSyncAllJob(
 					SkipCompile:           skipCompile,
 					AlreadyLocked:         true,
 					CodesDir:              cfg.Storage.GetCodesDir(),
-					ProtosDir:             cfg.Storage.GetProtosDir(),
 					SharedWriteEnabled:    cfg.Storage.SharedWriteEnabled,
 					TriggerBlastRadius:    !skipCompile,
 				})
@@ -536,26 +602,32 @@ func RunSyncAllJob(
 	return &job, nil
 }
 
-// GetSyncSummary 汇总 500+ 平台仓 6 态分布与最近一次同步任务状态。
+// GetSyncSummary 汇总平台仓 6 态分布与最近一次同步任务状态（默认 product_id=0）。
 func GetSyncSummary(ctx context.Context, db *gorm.DB, sharedWriteEnabled bool) (*SyncSummaryDTO, error) {
+	return GetSyncSummaryForProduct(ctx, db, sharedWriteEnabled, 0)
+}
+
+// GetSyncSummaryForProduct 按 product_id 隔离汇总平台仓 6 态分布与最近一次同步任务状态。
+func GetSyncSummaryForProduct(ctx context.Context, db *gorm.DB, sharedWriteEnabled bool, productID uint) (*SyncSummaryDTO, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
 
 	summary := &SyncSummaryDTO{
+		ProductID:          productID,
 		SharedWriteEnabled: sharedWriteEnabled,
 		ServiceGroups:      []string{},
 	}
 
 	_ = db.WithContext(ctx).Model(&models.Repository{}).Where("is_active = true").Count(&summary.PlatformActiveTotal).Error
-	_ = db.WithContext(ctx).Model(&models.GitRepo{}).Count(&summary.AlignedTotal).Error
+	_ = applyGitRepoProductFilter(db.WithContext(ctx).Model(&models.GitRepo{}), "", productID).Count(&summary.AlignedTotal).Error
 
 	type statusCount struct {
 		ProtoStatus string
 		Cnt         int64
 	}
 	var counts []statusCount
-	if err := db.WithContext(ctx).Model(&models.GitRepo{}).
+	if err := applyGitRepoProductFilter(db.WithContext(ctx).Model(&models.GitRepo{}), "", productID).
 		Select("proto_status, COUNT(*) AS cnt").
 		Group("proto_status").
 		Scan(&counts).Error; err != nil {
@@ -588,7 +660,7 @@ func GetSyncSummary(ctx context.Context, db *gorm.DB, sharedWriteEnabled bool) (
 	}
 
 	var latest models.ProtoSyncJob
-	if err := db.WithContext(ctx).Order("id DESC").Limit(1).Find(&latest).Error; err == nil && latest.ID > 0 {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).Order("id DESC").Limit(1).Find(&latest).Error; err == nil && latest.ID > 0 {
 		summary.LatestJob = &latest
 	}
 	return summary, nil

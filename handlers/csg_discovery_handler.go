@@ -29,6 +29,12 @@ func GetAgentCSGTopology(c *gin.Context) {
 		userID = uc.UserID
 	}
 
+	productID := GetProductID(c)
+	if _, findErr := findAgentInProduct(models.DB, productID, id); findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": hub.ErrAgentNotFound.Error()})
+		return
+	}
+
 	csgAddr := strings.TrimSpace(c.Query("csg_addr"))
 	live, err := GetHubManager().FetchAgentCSGTopology(c.Request.Context(), id, csgAddr, userID, isAdmin)
 	if err != nil {

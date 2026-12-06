@@ -60,13 +60,15 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 					continue
 				}
 				foundCount++
+				recvName := ""
 				if len(fn.Recv.List) > 0 {
 					recvType := fn.Recv.List[0].Type
 					if star, ok := recvType.(*ast.StarExpr); ok {
 						recvType = star.X
 					}
 					if id, ok := recvType.(*ast.Ident); ok {
-						tableReceivers[id.Name] = true
+						recvName = id.Name
+						tableReceivers[recvName] = true
 					}
 				}
 				var retExpr ast.Expr
@@ -79,6 +81,12 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 				})
 				if retExpr == nil {
 					t.Fatalf("%s TableName() must return a single expression", path)
+				}
+				if recvName == "PlatformArchElement" {
+					if lit, isLit := retExpr.(*ast.BasicLit); isLit && strings.Trim(lit.Value, `"`) == "architecture_elements" {
+						continue
+					}
+					t.Fatalf("%s PlatformArchElement.TableName() must return \"architecture_elements\"", path)
 				}
 				bin, ok := retExpr.(*ast.BinaryExpr)
 				if !ok || bin.Op != token.ADD {
@@ -128,7 +136,7 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 				hasModuleSetting = true
 			}
 			switch m.(type) {
-			case *Department, *User, *Repository, *SysAuditLog:
+			case *Department, *User, *Repository, *SysAuditLog, *PlatformArchElement:
 				t.Fatalf("OwnModels must not include shared model %T", m)
 			}
 		}
@@ -179,6 +187,28 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 			}
 			if _, ok := ownSet[name]; !ok {
 				t.Fatalf("BusinessTableNames table %q missing from OwnModels()", name)
+			}
+		}
+	})
+
+	t.Run("CClassModels_HaveProductIDField", func(t *testing.T) {
+		cClassModels := []interface{}{
+			Agent{}, ArchProcessGroup{}, ArchProcess{}, ServiceContract{}, ModuleService{},
+			ModuleDependency{}, DependencyDecision{}, TopologyLayout{}, GitRepo{}, GitProtoBundle{},
+			ProtoImportOwner{}, ProtoSyncJob{}, ProtoGovernanceConfig{}, ProtoPoolReconcileRun{},
+			ProtoPublishRun{}, ProtoPipelineRun{}, ProtoSchema{}, ProtoOperation{},
+			BreakingChangeEvent{}, RecordingSession{}, RpcRecord{}, ReplayTask{},
+			GoldenSuite{}, CIGateRun{}, CheckReport{}, MRCheckRun{},
+			Notification{}, AttributionJob{}, ProductCIToken{},
+		}
+		for _, m := range cClassModels {
+			typ := reflect.TypeOf(m)
+			f, ok := typ.FieldByName("ProductID")
+			if !ok {
+				t.Fatalf("C-class model %s is missing ProductID field (ADR-36 §3.5)", typ.Name())
+			}
+			if f.Type.Kind() != reflect.Uint && (f.Type.Kind() != reflect.Ptr || f.Type.Elem().Kind() != reflect.Uint) {
+				t.Fatalf("C-class model %s.ProductID must be uint or *uint, got %s", typ.Name(), f.Type.String())
 			}
 		}
 	})

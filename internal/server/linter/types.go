@@ -38,6 +38,7 @@ type LLMSettings struct {
 
 // EvaluateOptions 引擎执行选项
 type EvaluateOptions struct {
+	ProductID           uint
 	TriggerSource       string
 	TriggeredBy         uint
 	IncludeDuplicates   bool
@@ -57,6 +58,7 @@ type EvaluateOutput struct {
 // ScanRequest 端到端扫描与持久化入库请求
 type ScanRequest struct {
 	DB                *gorm.DB
+	ProductID         uint
 	TriggerSource     string
 	TriggeredBy       uint
 	GitRepoID         *uint64

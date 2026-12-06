@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +69,24 @@ func (s StorageSection) GetProtosDir() string {
 	return filepath.Join(filepath.Clean(root), "protos")
 }
 
+// GetProductProtosDir 返回指定产品的只读聚合 Proto 目录树根目录（<protos_dir>/products/<product_id>）。
+func (s StorageSection) GetProductProtosDir(productID uint) string {
+	return filepath.Join(s.GetProtosDir(), "products", strconv.FormatUint(uint64(productID), 10))
+}
+
+// ArchSection 定义多产品逻辑架构上下文配置 (ADR-36)。
+type ArchSection struct {
+	AutoSelectSingleProduct *bool `yaml:"auto_select_single_product"` // nil 或 true 表示单产品自动兜底选中
+}
+
+// ShouldAutoSelectSingleProduct 返回是否允许单产品时自动回退选中唯一产品（默认 true）。
+func (a ArchSection) ShouldAutoSelectSingleProduct() bool {
+	if a.AutoSelectSingleProduct == nil {
+		return true
+	}
+	return *a.AutoSelectSingleProduct
+}
+
 // ProtoCollectSection 定义跨仓 pg 目录白名单采集、清理与定时调度配置 (ADR-26)
 type ProtoCollectSection struct {
 	CollectGlobs    []string `yaml:"collect_globs"`
@@ -113,6 +132,7 @@ type Config struct {
 	Storage       StorageSection              `yaml:"storage"`
 	ProtoCollect  ProtoCollectSection         `yaml:"proto_collect"`
 	ProtoPipeline ProtoPipelineSection        `yaml:"proto_pipeline"`
+	Arch          ArchSection                 `yaml:"arch"`
 }
 
 // AppConfig 全局运行时配置单例
@@ -176,6 +196,10 @@ func applyDefaults() {
 
 	ApplyStorageAndCollectDefaults(&AppConfig.Storage, &AppConfig.ProtoCollect)
 	ApplyProtoPipelineDefaults(&AppConfig.ProtoPipeline)
+	if AppConfig.Arch.AutoSelectSingleProduct == nil {
+		def := true
+		AppConfig.Arch.AutoSelectSingleProduct = &def
+	}
 }
 
 // ApplyProtoPipelineDefaults 为四阶段流水线与阶段 ④ 发布填充安全默认值 (ADR-29 r4)。

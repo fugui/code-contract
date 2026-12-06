@@ -119,6 +119,8 @@ const (
 // GitRepo 实体 #20：公共 repositories 的 1:1 契约治理扩展表（code-bench 为唯一真值源）
 type GitRepo struct {
 	ID                      uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID               *uint          `gorm:"column:product_id;index:idx_contract_git_repo_product" json:"product_id,omitempty"`
+	SubsystemElementID      *uint          `gorm:"column:subsystem_element_id;index:idx_contract_git_repo_sub_elem" json:"subsystem_element_id,omitempty"`
 	PlatformRepoID          uint64         `gorm:"column:platform_repo_id;not null" json:"platform_repo_id"` // 关联公共 repositories.id（NOT NULL 唯一索引）
 	SourceMode              string         `gorm:"column:source_mode;size:32;not null;default:'PLATFORM_SHARED'" json:"source_mode"`
 	SyncStrategy            string         `gorm:"column:sync_strategy;size:32;not null;default:'LOCAL_CACHE_ONLY'" json:"sync_strategy"`
@@ -136,7 +138,7 @@ type GitRepo struct {
 	LastFetchedAt           *time.Time     `gorm:"column:last_fetched_at" json:"last_fetched_at,omitempty"`
 	RefCommitTime           *time.Time     `gorm:"column:ref_commit_time" json:"ref_commit_time,omitempty"`
 	LastCollectedCommit     string         `gorm:"column:last_collected_commit;size:64;not null;default:''" json:"last_collected_commit"`
-	Name                    string         `gorm:"size:128;not null;uniqueIndex:uk_contract_git_repo_name" json:"name"`
+	Name                    string         `gorm:"size:128;not null" json:"name"`
 	Provider                string         `gorm:"size:32;not null;default:'GITLAB'" json:"provider"` // GITLAB | GITHUB | GITEA | GENERIC
 	RepoURL                 string         `gorm:"size:512;not null" json:"repo_url"`
 	APIBaseURL              string         `gorm:"size:512;not null;default:''" json:"api_base_url"`
@@ -167,6 +169,8 @@ func (GitRepo) TableName() string {
 // GitRepoRedactedDTO 脱敏后的 GitRepo 接口输出模型（绝不返回 CredentialsEnc / WebhookSecretEnc / 明文）
 type GitRepoRedactedDTO struct {
 	ID                    uint64            `json:"id"`
+	ProductID             *uint             `json:"product_id,omitempty"`
+	SubsystemElementID    *uint             `json:"subsystem_element_id,omitempty"`
 	PlatformRepoID        uint64            `json:"platform_repo_id"`
 	SourceMode            string            `json:"source_mode"`
 	SyncStrategy          string            `json:"sync_strategy"`
@@ -308,6 +312,8 @@ func (g *GitRepo) ToRedactedDTO(bundles ...GitProtoBundle) GitRepoRedactedDTO {
 	}
 	return GitRepoRedactedDTO{
 		ID:                    g.ID,
+		ProductID:             g.ProductID,
+		SubsystemElementID:    g.SubsystemElementID,
 		PlatformRepoID:        g.PlatformRepoID,
 		SourceMode:            sourceMode,
 		SyncStrategy:          syncStrategy,
@@ -381,9 +387,10 @@ func (g GitRepo) PathRewrites() map[string]string {
 // GitProtoBundle 实体 #21：Monorepo 多独立 Proto 子目录 / 编译打包单元 (1:N 归属 GitRepo)
 type GitProtoBundle struct {
 	ID                      uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID               uint           `gorm:"not null;default:0;uniqueIndex:uk_contract_git_bundle_target,priority:1;index:idx_contract_git_bundle_product" json:"product_id"`
 	GitRepoID               uint64         `gorm:"not null;uniqueIndex:uk_contract_git_bundle_repo_name;index:idx_contract_git_bundle_repo" json:"git_repo_id"`
 	BundleName              string         `gorm:"size:128;not null;uniqueIndex:uk_contract_git_bundle_repo_name" json:"bundle_name"`
-	TargetSchemaName        string         `gorm:"size:128;not null;uniqueIndex:uk_contract_git_bundle_target" json:"target_schema_name"`
+	TargetSchemaName        string         `gorm:"size:128;not null;uniqueIndex:uk_contract_git_bundle_target,priority:2" json:"target_schema_name"`
 	Category                string         `gorm:"size:32;not null;default:'BUSINESS'" json:"category"` // BASE_LIB | BUSINESS | GATEWAY
 	SubdirPath              string         `gorm:"size:512;not null;default:'.'" json:"subdir_path"`
 	IncludeDirsJSON         datatypes.JSON `gorm:"column:include_dirs_json;type:jsonb;not null;default:'[\".\"]'" json:"include_dirs_json"`
@@ -506,7 +513,8 @@ func (ProtoFileVersion) TableName() string {
 // ProtoImportOwner 实体 #37：跨仓逻辑导入路径权威提供方裁决表 (ADR-26 §2.6)
 type ProtoImportOwner struct {
 	ID             uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
-	LogicalPath    string    `gorm:"column:logical_path;size:512;not null;uniqueIndex:uk_contract_import_owner_path" json:"logical_path"`
+	ProductID      uint      `gorm:"not null;default:0;uniqueIndex:uk_contract_import_owner_path,priority:1;index:idx_contract_import_owner_product" json:"product_id"`
+	LogicalPath    string    `gorm:"column:logical_path;size:512;not null;uniqueIndex:uk_contract_import_owner_path,priority:2" json:"logical_path"`
 	OwnerGitRepoID uint64    `gorm:"column:owner_git_repo_id;not null;index:idx_contract_import_owner_repo" json:"owner_git_repo_id"`
 	OwnerBundleID  uint64    `gorm:"column:owner_bundle_id;not null;index:idx_contract_import_owner_bundle" json:"owner_bundle_id"`
 	Source         string    `gorm:"column:source;size:24;not null;default:'AUTO'" json:"source"` // MANUAL | BASE_LIB | AUTO
@@ -522,6 +530,7 @@ func (ProtoImportOwner) TableName() string {
 // ProtoSyncJob 实体 #38：500+ 平台仓持久化异步同步批处理任务表 (ADR-27 §2.2)
 type ProtoSyncJob struct {
 	ID                    uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID             uint           `gorm:"not null;default:0;index:idx_contract_psync_job_product" json:"product_id"`
 	Scope                 string         `gorm:"size:24;not null;default:'ALL'" json:"scope"`               // ALL | DEPARTMENT | SERVICE_GROUP | FAILED_ONLY | SELECTED
 	CachePolicy           string         `gorm:"size:24;not null;default:'CACHE_ONLY'" json:"cache_policy"` // CACHE_ONLY | FETCH_MISSING
 	FilterJSON            datatypes.JSON `gorm:"column:filter_json;type:jsonb;not null;default:'{}'" json:"filter_json"`
@@ -548,6 +557,7 @@ func (ProtoSyncJob) TableName() string {
 // ProtoGovernanceConfig 实体 #39：辅助 .json 治理配置版本快照表 (ADR-27 §2.4)
 type ProtoGovernanceConfig struct {
 	ID           uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID    uint           `gorm:"not null;default:0;index:idx_contract_pgov_product" json:"product_id"`
 	Revision     int            `gorm:"not null;default:1;index:idx_contract_pgov_rev" json:"revision"`
 	ConfigSHA256 string         `gorm:"column:config_sha256;size:64;not null" json:"config_sha256"`
 	ConfigJSON   datatypes.JSON `gorm:"column:config_json;type:jsonb;not null;default:'{}'" json:"config_json"`
@@ -564,6 +574,7 @@ func (ProtoGovernanceConfig) TableName() string {
 // ProtoPoolReconcileRun 实体 #40：全池 Stage C+ 编译收敛与 workspace/ 导出运行记录表 (ADR-28 §4)
 type ProtoPoolReconcileRun struct {
 	ID                      uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID               uint           `gorm:"not null;default:0;index:idx_contract_pool_reconcile_product" json:"product_id"`
 	Status                  string         `gorm:"size:24;not null;default:'RUNNING';index:idx_contract_pool_reconcile_status" json:"status"` // RUNNING | COMPLETED | FAILED
 	TriggeredBy             string         `gorm:"size:128;not null;default:''" json:"triggered_by"`
 	ConfigRevision          int            `gorm:"not null;default:0" json:"config_revision"`
@@ -598,6 +609,7 @@ func (ProtoPoolReconcileRun) TableName() string {
 // ProtoPublishRun 实体 #41：阶段 ④ 单仓拓扑编译与分级发布运行记录表 (ADR-29 §4.1)
 type ProtoPublishRun struct {
 	ID                   uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID            uint           `gorm:"not null;default:0;index:idx_contract_publish_product" json:"product_id"`
 	PoolReconcileRunID   uint64         `gorm:"column:pool_reconcile_run_id;not null;index:idx_contract_publish_reconcile" json:"pool_reconcile_run_id"`
 	PublishMode          string         `gorm:"column:publish_mode;size:16;not null;default:'AUTO'" json:"publish_mode"`
 	Status               string         `gorm:"size:24;not null;default:'RUNNING';index:idx_contract_publish_status" json:"status"`
@@ -626,6 +638,7 @@ func (ProtoPublishRun) TableName() string {
 // ProtoPipelineRun 实体 #42：一键四阶段 Proto 流水线编排任务表 (ADR-29 §4.1)
 type ProtoPipelineRun struct {
 	ID             uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID      uint       `gorm:"not null;default:0;index:idx_contract_pipeline_product" json:"product_id"`
 	FromStage      string     `gorm:"column:from_stage;size:24;not null;default:'COLLECT_NORMALIZE'" json:"from_stage"`
 	CurrentStage   string     `gorm:"column:current_stage;size:24;not null;default:'COLLECT_NORMALIZE'" json:"current_stage"`
 	Status         string     `gorm:"size:24;not null;default:'RUNNING';index:idx_contract_pipeline_status" json:"status"`
@@ -809,6 +822,8 @@ func ensureADR26SchemaAndBackfill(db *gorm.DB) error {
 		`ALTER TABLE contract_git_repos ALTER COLUMN platform_repo_id SET NOT NULL;`,
 		`DROP INDEX IF EXISTS uk_contract_git_repo_platform;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_platform ON contract_git_repos (platform_repo_id);`,
+		`DROP INDEX IF EXISTS uk_contract_git_repo_name;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_name ON contract_git_repos (COALESCE(product_id, 0), name);`,
 		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_source_mode;`,
 		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_platform_id;`,
 		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_proto_status;`,

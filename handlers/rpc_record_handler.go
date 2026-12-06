@@ -45,6 +45,7 @@ type RpcRecordListQuery struct {
 func resolveRpcNoiseConfig(
 	ctx context.Context,
 	db *gorm.DB,
+	productID uint,
 	hideNoisePtr *bool,
 	excludeCSV string,
 ) (bool, *agentproto.NoiseMatcher, []string) {
@@ -53,7 +54,7 @@ func resolveRpcNoiseConfig(
 		hideNoise = *hideNoisePtr
 	}
 	combined := make([]string, 0)
-	if cfg, err := noise.LoadEffectiveNoiseConfig(ctx, db); err == nil && cfg != nil {
+	if cfg, err := noise.LoadEffectiveNoiseConfigForProduct(ctx, db, productID); err == nil && cfg != nil {
 		combined = append(combined, cfg.EffectiveRules...)
 	}
 	if strings.TrimSpace(excludeCSV) != "" {
@@ -84,10 +85,11 @@ func ListRpcRecords(c *gin.Context) {
 		userID = uc.UserID
 	}
 
+	productID := GetProductID(c)
 	// 1. 公私域权限守卫检查
 	if query.SessionID > 0 {
 		var session models.RecordingSession
-		if err := db.WithContext(c.Request.Context()).Select("id", "scope", "owner_id").Where("id = ?", query.SessionID).First(&session).Error; err != nil {
+		if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "scope", "owner_id").Where("id = ?", query.SessionID).First(&session).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "录制批次不存在"})
 				return
@@ -101,14 +103,14 @@ func ListRpcRecords(c *gin.Context) {
 		}
 	}
 
-	tx := db.WithContext(c.Request.Context()).Model(&models.RpcRecord{}).Omit("raw_req_packet", "raw_rsp_packet")
+	tx := applyProductScope(db.WithContext(c.Request.Context()).Model(&models.RpcRecord{}), productID).Omit("raw_req_packet", "raw_rsp_packet")
 
 	if query.SessionID > 0 {
 		tx = tx.Where("session_id = ?", query.SessionID)
 	} else if !isAdmin {
 		// 未指定 session_id 时，非管理员只能查看公开或本人的批次记录
 		tx = tx.Where("session_id IN (?)",
-			db.Model(&models.RecordingSession{}).Select("id").Where("scope = ? OR owner_id = ?", models.ScopeShared, userID),
+			applyProductScope(db.Model(&models.RecordingSession{}), productID).Select("id").Where("scope = ? OR owner_id = ?", models.ScopeShared, userID),
 		)
 	}
 
@@ -128,7 +130,7 @@ func ListRpcRecords(c *gin.Context) {
 		tx = tx.Where("exchange_type = ?", query.ExchangeType)
 	}
 	if svc := strings.TrimSpace(query.ServiceName); svc != "" {
-		expanded, expErr := topology.ExpandProtoToRuntimeServiceNames(c.Request.Context(), db, svc)
+		expanded, expErr := topology.ExpandProtoToRuntimeServiceNamesForProduct(c.Request.Context(), db, productID, svc)
 		if expErr == nil && len(expanded) > 0 {
 			tx = tx.Where("(service_name ILIKE ? OR service_name IN ?)", "%"+svc+"%", expanded)
 		} else {
@@ -159,7 +161,7 @@ func ListRpcRecords(c *gin.Context) {
 		}
 	}
 
-	hideNoise, noiseMatcher, effectiveRules := resolveRpcNoiseConfig(c.Request.Context(), db, query.HideNoise, query.ExcludeServices)
+	hideNoise, noiseMatcher, effectiveRules := resolveRpcNoiseConfig(c.Request.Context(), db, productID, query.HideNoise, query.ExcludeServices)
 	var hiddenNoiseCount int64
 	if hideNoise && !noiseMatcher.Empty() {
 		if noiseClause, noiseArgs := noise.BuildNoiseSQLFilter(effectiveRules); noiseClause != "" {
@@ -204,7 +206,7 @@ func ListRpcRecords(c *gin.Context) {
 	var session *models.RecordingSession
 	if query.SessionID > 0 {
 		var s models.RecordingSession
-		if err := db.WithContext(c.Request.Context()).Where("id = ?", query.SessionID).First(&s).Error; err == nil {
+		if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Where("id = ?", query.SessionID).First(&s).Error; err == nil {
 			session = &s
 		}
 	}
@@ -246,8 +248,9 @@ func GetRpcRecordAnatomy(c *gin.Context) {
 		userID = uc.UserID
 	}
 
+	productID := GetProductID(c)
 	var record models.RpcRecord
-	q := db.WithContext(c.Request.Context()).Where("id = ?", id)
+	q := applyProductScope(db.WithContext(c.Request.Context()), productID).Where("id = ?", id)
 	if sIDStr := c.Query("session_id"); sIDStr != "" {
 		if sID, sErr := strconv.ParseUint(sIDStr, 10, 64); sErr == nil && sID > 0 {
 			q = q.Where("session_id = ?", sID)
@@ -265,7 +268,7 @@ func GetRpcRecordAnatomy(c *gin.Context) {
 
 	// 权限检查
 	var session models.RecordingSession
-	if err := db.WithContext(c.Request.Context()).Select("id", "scope", "owner_id").Where("id = ?", record.SessionID).First(&session).Error; err == nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "scope", "owner_id").Where("id = ?", record.SessionID).First(&session).Error; err == nil {
 		if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
 			c.JSON(http.StatusForbidden, gin.H{"error": "无权查看该私有录制批次的报文解剖"})
 			return
@@ -304,8 +307,9 @@ func RedecodeRpcRecord(c *gin.Context) {
 	}
 
 	// 校验批次权限
+	productID := GetProductID(c)
 	var record models.RpcRecord
-	if err := db.WithContext(c.Request.Context()).Select("id", "session_id").Where("id = ?", id).First(&record).Error; err != nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "session_id").Where("id = ?", id).First(&record).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "RPC 记录不存在"})
 			return
@@ -315,7 +319,7 @@ func RedecodeRpcRecord(c *gin.Context) {
 	}
 
 	var session models.RecordingSession
-	if err := db.WithContext(c.Request.Context()).Select("id", "scope", "owner_id").Where("id = ?", record.SessionID).First(&session).Error; err == nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "scope", "owner_id").Where("id = ?", record.SessionID).First(&session).Error; err == nil {
 		if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
 			c.JSON(http.StatusForbidden, gin.H{"error": "无权操作该私有录制批次"})
 			return
@@ -378,9 +382,10 @@ func GetRecordingSessionCallChains(c *gin.Context) {
 		userID = uc.UserID
 	}
 
+	productID := GetProductID(c)
 	// 1. ScopeReadGuard
 	var session models.RecordingSession
-	if err := db.WithContext(c.Request.Context()).Where("id = ?", sessionID).First(&session).Error; err != nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Where("id = ?", sessionID).First(&session).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "录制批次不存在"})
 			return
@@ -401,7 +406,7 @@ func GetRecordingSessionCallChains(c *gin.Context) {
 
 	// 2. 加载该 session 的全量轻量记录
 	var records []models.RpcRecord
-	if err := db.WithContext(c.Request.Context()).Model(&models.RpcRecord{}).
+	if err := applyProductScope(db.WithContext(c.Request.Context()).Model(&models.RpcRecord{}), productID).
 		Omit("raw_req_packet", "raw_rsp_packet").
 		Where("session_id = ?", sessionID).
 		Order("req_captured_at_ns ASC, seq_no ASC, id ASC").
@@ -413,11 +418,11 @@ func GetRecordingSessionCallChains(c *gin.Context) {
 	// 3. 构建调用树与降噪折叠
 	var expandedSvcs []string
 	if svc := strings.TrimSpace(query.ServiceName); svc != "" {
-		if expanded, expErr := topology.ExpandProtoToRuntimeServiceNames(c.Request.Context(), db, svc); expErr == nil {
+		if expanded, expErr := topology.ExpandProtoToRuntimeServiceNamesForProduct(c.Request.Context(), db, productID, svc); expErr == nil {
 			expandedSvcs = expanded
 		}
 	}
-	hideNoise, noiseMatcher, effectiveRules := resolveRpcNoiseConfig(c.Request.Context(), db, query.HideNoise, query.ExcludeServices)
+	hideNoise, noiseMatcher, effectiveRules := resolveRpcNoiseConfig(c.Request.Context(), db, productID, query.HideNoise, query.ExcludeServices)
 	filter := &callgraph.TreeFilterOptions{
 		ProcessID:            query.ProcessID,
 		SubsystemID:          query.SubsystemID,
@@ -517,9 +522,10 @@ func GetRecordingSessionCallChainSequence(c *gin.Context) {
 		userID = uc.UserID
 	}
 
+	productID := GetProductID(c)
 	// 1. Session ScopeReadGuard
 	var session models.RecordingSession
-	if err := db.WithContext(c.Request.Context()).Where("id = ?", sessionID).First(&session).Error; err != nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Where("id = ?", sessionID).First(&session).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "录制批次不存在"})
 			return
@@ -541,7 +547,7 @@ func GetRecordingSessionCallChainSequence(c *gin.Context) {
 			return
 		}
 		var task models.ReplayTask
-		if err := db.WithContext(c.Request.Context()).Where("id = ?", parsedTaskID).First(&task).Error; err != nil {
+		if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Where("id = ?", parsedTaskID).First(&task).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "重放任务不存在"})
 				return
@@ -562,7 +568,7 @@ func GetRecordingSessionCallChainSequence(c *gin.Context) {
 			hideNoisePtr = &parsed
 		}
 	}
-	hideNoise, noiseMatcher, _ := resolveRpcNoiseConfig(c.Request.Context(), db, hideNoisePtr, c.Query("exclude_services"))
+	hideNoise, noiseMatcher, _ := resolveRpcNoiseConfig(c.Request.Context(), db, productID, hideNoisePtr, c.Query("exclude_services"))
 
 	dto, err := callgraph.BuildCallChainSequenceWithOptions(
 		db.WithContext(c.Request.Context()),
@@ -596,8 +602,9 @@ func GetRpcRecordReplayClosure(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var rec models.RpcRecord
-	if err := db.WithContext(c.Request.Context()).Select("id", "session_id", "direction").Where("id = ?", recordID).First(&rec).Error; err != nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "session_id", "direction").Where("id = ?", recordID).First(&rec).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "RPC 记录不存在"})
 			return
@@ -620,7 +627,7 @@ func GetRpcRecordReplayClosure(c *gin.Context) {
 
 	// 校验 Session Scope
 	var session models.RecordingSession
-	if err := db.WithContext(c.Request.Context()).Where("id = ?", rec.SessionID).First(&session).Error; err != nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Where("id = ?", rec.SessionID).First(&session).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询录制批次失败: " + err.Error()})
 		return
 	}

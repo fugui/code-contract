@@ -65,6 +65,7 @@ func ListRecordingSessions(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的查询参数: " + err.Error()})
 		return
 	}
+	query.ProductID = GetProductID(c)
 
 	items, total, err := orch.ListSessions(c.Request.Context(), query, userID, isAdmin)
 	if err != nil {
@@ -104,7 +105,7 @@ func GetRecordingSession(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	session, err := orch.GetSession(c.Request.Context(), id, userID, isAdmin)
+	session, err := orch.GetSession(c.Request.Context(), id, userID, isAdmin, GetProductID(c))
 	if err != nil {
 		if errors.Is(err, recorder.ErrForbiddenPrivateSession) || strings.Contains(err.Error(), "403") {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -134,6 +135,8 @@ func StartRecordingSession(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数校验失败: " + err.Error()})
 		return
 	}
+	productID := GetProductID(c)
+	req.ProductID = productID
 
 	uc := commonAuth.GetUserContext(c)
 	isAdmin := isCurrentUserAdmin(uc)
@@ -177,7 +180,7 @@ func StartRecordingSession(c *gin.Context) {
 
 	// 广播生命周期事件
 	if broker := GetGlobalSSEBroker(); broker != nil {
-		broker.BroadcastSessionLifecycle(session.ID, gin.H{
+		broker.BroadcastSessionLifecycleForProduct(productID, session.ID, gin.H{
 			"session_id": session.ID,
 			"status":     session.Status,
 			"event":      "SESSION_STARTED",
@@ -208,7 +211,8 @@ func StopRecordingSession(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	session, err := orch.StopSession(c.Request.Context(), id, userID, isAdmin, "USER_STOP")
+	productID := GetProductID(c)
+	session, err := orch.StopSession(c.Request.Context(), id, userID, isAdmin, "USER_STOP", productID)
 	if err != nil {
 		if errors.Is(err, recorder.ErrForbiddenPrivateSession) || strings.Contains(err.Error(), "403") {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -239,7 +243,7 @@ func StopRecordingSession(c *gin.Context) {
 	)
 
 	if broker := GetGlobalSSEBroker(); broker != nil {
-		broker.BroadcastSessionLifecycle(session.ID, gin.H{
+		broker.BroadcastSessionLifecycleForProduct(productID, session.ID, gin.H{
 			"session_id": session.ID,
 			"status":     session.Status,
 			"event":      "SESSION_STOPPED",
@@ -276,7 +280,7 @@ func RemoveProcessFromSession(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	session, err := orch.RemoveProcessFromSession(c.Request.Context(), id, processID, userID, isAdmin)
+	session, err := orch.RemoveProcessFromSession(c.Request.Context(), id, processID, userID, isAdmin, GetProductID(c))
 	if err != nil {
 		if strings.Contains(err.Error(), "403") {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -333,7 +337,7 @@ func PublishRecordingSession(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	session, err := orch.PublishSession(c.Request.Context(), id, userID, isAdmin)
+	session, err := orch.PublishSession(c.Request.Context(), id, userID, isAdmin, GetProductID(c))
 	if err != nil {
 		if errors.Is(err, recorder.ErrForbiddenPrivateSession) || strings.Contains(err.Error(), "403") {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -387,7 +391,7 @@ func DeleteRecordingSession(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	err = orch.DeleteSession(c.Request.Context(), id, userID, isAdmin)
+	err = orch.DeleteSession(c.Request.Context(), id, userID, isAdmin, GetProductID(c))
 	if err != nil {
 		if errors.Is(err, recorder.ErrForbiddenPrivateSession) || strings.Contains(err.Error(), "403") {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -441,9 +445,9 @@ func GetConsistencyReport(c *gin.Context) {
 		return
 	}
 
-	// 校验批次可见性
+	// 校验批次可见性与分产品归属
 	var session models.RecordingSession
-	if err := db.WithContext(c.Request.Context()).Select("id", "scope", "owner_id").Where("id = ?", id).First(&session).Error; err != nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), GetProductID(c)).Select("id", "scope", "owner_id").Where("id = ?", id).First(&session).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "录制批次不存在"})
 			return

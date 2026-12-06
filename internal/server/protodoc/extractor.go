@@ -271,6 +271,7 @@ type ProtoServiceDocDetailDTO struct {
 
 // DocTreeQuery 导航树查询参数
 type DocTreeQuery struct {
+	ProductID         uint
 	SubsystemID       *uint64
 	Category          string
 	SchemaID          *uint64
@@ -281,6 +282,7 @@ type DocTreeQuery struct {
 
 // ExportMarkdownRequest Markdown 离线手册导出请求参数
 type ExportMarkdownRequest struct {
+	ProductID   uint
 	ServiceName string
 	SchemaID    *uint64
 	SubsystemID *uint64

@@ -37,6 +37,7 @@ const (
 // 30. Notification 站内精准收件箱与跨机邮件投递状态表 (contract_notifications)
 type Notification struct {
 	ID              uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID       uint           `gorm:"not null;default:0;index:idx_contract_notif_product" json:"product_id"`
 	RecipientUserID uint           `gorm:"not null;index:idx_contract_notif_user_read,priority:1" json:"recipient_user_id"`
 	RecipientEmail  string         `gorm:"size:128;not null;default:''" json:"recipient_email"`
 	Category        string         `gorm:"size:32;not null;index:idx_contract_notif_category" json:"category"`

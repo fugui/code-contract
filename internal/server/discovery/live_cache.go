@@ -1087,6 +1087,10 @@ func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool
 		return meta
 	}
 
+	var targetAgent models.Agent
+	_ = db.Select("id, product_id").First(&targetAgent, agentID).Error
+	pid := targetAgent.ProductID
+
 	var procs []models.Process
 	if err := db.Where("agent_id = ?", agentID).Find(&procs).Error; err == nil {
 		for _, p := range procs {
@@ -1096,14 +1100,14 @@ func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool
 
 	var agents []models.Agent
 	agentMap := make(map[uint64]*models.Agent)
-	if err := db.Select("id, scope, owner_id").Find(&agents).Error; err == nil {
+	if err := db.Select("id, scope, owner_id").Where("product_id = ?", pid).Find(&agents).Error; err == nil {
 		for i := range agents {
 			agentMap[agents[i].ID] = &agents[i]
 		}
 	}
 
 	var aps []models.ArchProcess
-	if err := db.Order("id ASC").Find(&aps).Error; err == nil {
+	if err := db.Where("product_id = ?", pid).Order("id ASC").Find(&aps).Error; err == nil {
 		for _, ap := range aps {
 			if IsArchProcessVisibleToUser(ap, agentMap, userID, isAdmin) {
 				meta.archProcesses = append(meta.archProcesses, ap)
@@ -1112,7 +1116,7 @@ func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool
 	}
 
 	var svcs []models.ModuleService
-	if err := db.Preload("Module").Order("id ASC").Find(&svcs).Error; err == nil {
+	if err := db.Preload("Module").Where("product_id = ?", pid).Order("id ASC").Find(&svcs).Error; err == nil {
 		for _, s := range svcs {
 			norm := topology.StripCSGPIDSuffix(s.ServiceName)
 			if _, exists := meta.svcByName[s.ServiceName]; !exists {
@@ -1130,7 +1134,7 @@ func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool
 	}
 
 	var activeOps []models.ProtoOperation
-	if err := db.Select("service_name, proto_service, operation").Where("is_active = ?", true).Find(&activeOps).Error; err == nil && len(activeOps) > 0 {
+	if err := db.Select("service_name, proto_service, operation").Where("product_id = ? AND is_active = ?", pid, true).Find(&activeOps).Error; err == nil && len(activeOps) > 0 {
 		meta.protoMatchIdx = topology.BuildProtoMatchIndex(activeOps)
 	}
 

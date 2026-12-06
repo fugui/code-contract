@@ -18,9 +18,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// LoadExtraActiveFiles 加载除指定 Schema 外的其余活跃 ProtoSchema 描述集以辅助跨文件类型解析
+// LoadExtraActiveFiles 加载除指定 Schema 外的其余活跃 ProtoSchema 描述集以辅助跨文件类型解析（默认 product_id=0）
 func LoadExtraActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry.Files {
-	return loadCachedActiveFiles(db, excludeSchemaID)
+	return loadCachedActiveFiles(db, excludeSchemaID, 0)
+}
+
+// LoadExtraActiveFilesForProduct 按 product_id 加载其余活跃 ProtoSchema 描述集以辅助跨文件类型解析
+func LoadExtraActiveFilesForProduct(db *gorm.DB, productID uint, excludeSchemaID uint64) []*protoregistry.Files {
+	return loadCachedActiveFiles(db, excludeSchemaID, productID)
 }
 
 // RebuildForSchema 抽取指定 ProtoSchema 的全部文档符号并原子重建 contract_proto_doc_symbols 索引
@@ -29,7 +34,7 @@ func RebuildForSchema(db *gorm.DB, schema *models.ProtoSchema, extraFiles ...*pr
 		return 0, errors.New("db 或 schema 无效，无法重建文档符号")
 	}
 	if len(extraFiles) == 0 {
-		extraFiles = LoadExtraActiveFiles(db, schema.ID)
+		extraFiles = LoadExtraActiveFilesForProduct(db, schema.ProductID, schema.ID)
 	}
 
 	symbols, _, err := ExtractSymbols(schema, extraFiles...)
@@ -53,7 +58,7 @@ func RebuildForSchema(db *gorm.DB, schema *models.ProtoSchema, extraFiles ...*pr
 	if err != nil {
 		return 0, err
 	}
-	InvalidateDocCache(db)
+	InvalidateDocCacheForProduct(db, schema.ProductID)
 	return len(symbols), nil
 }
 
@@ -73,7 +78,7 @@ type serviceSubsystemInfo struct {
 	SubsystemName string
 }
 
-func resolveServiceSubsystemMap(db *gorm.DB, svcNamesSet map[string]struct{}) map[string]serviceSubsystemInfo {
+func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[string]struct{}) map[string]serviceSubsystemInfo {
 	out := make(map[string]serviceSubsystemInfo)
 	if db == nil || len(svcNamesSet) == 0 {
 		return out
@@ -94,8 +99,9 @@ func resolveServiceSubsystemMap(db *gorm.DB, svcNamesSet map[string]struct{}) ma
 		FROM contract_module_services AS ms
 		JOIN contract_modules AS m ON m.id = ms.module_id
 		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
+		WHERE ms.product_id = ?
 		ORDER BY ms.id ASC
-	`).Scan(&modRows).Error; err == nil {
+	`, productID).Scan(&modRows).Error; err == nil {
 		for _, r := range modRows {
 			if _, needed := svcNamesSet[r.ServiceName]; !needed {
 				continue
@@ -118,9 +124,9 @@ func resolveServiceSubsystemMap(db *gorm.DB, svcNamesSet map[string]struct{}) ma
 		FROM contract_module_services AS ms
 		JOIN contract_modules AS m ON m.id = ms.module_id
 		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
-		WHERE ms.proto_service_name <> ''
+		WHERE ms.product_id = ? AND ms.proto_service_name <> ''
 		ORDER BY ms.id ASC
-	`).Scan(&protoModRows).Error; err == nil {
+	`, productID).Scan(&protoModRows).Error; err == nil {
 		for _, r := range protoModRows {
 			if _, needed := svcNamesSet[r.ServiceName]; !needed {
 				continue
@@ -143,8 +149,9 @@ func resolveServiceSubsystemMap(db *gorm.DB, svcNamesSet map[string]struct{}) ma
 		FROM contract_service_contracts AS sc
 		JOIN contract_modules AS m ON m.id = sc.definer_module_id
 		JOIN contract_subsystems AS sub ON sub.id = m.subsystem_id
+		WHERE sc.product_id = ?
 		ORDER BY sc.id ASC
-	`).Scan(&contractRows).Error; err == nil {
+	`, productID).Scan(&contractRows).Error; err == nil {
 		for _, r := range contractRows {
 			if _, needed := svcNamesSet[r.ServiceName]; !needed {
 				continue
@@ -211,7 +218,8 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 
 	var schemaRows []docTreeSchemaRow
 	schemaQ := db.Model(&models.ProtoSchema{}).
-		Select("id, name, version, category, git_repo_id, file_sha256")
+		Select("id, name, version, category, git_repo_id, file_sha256").
+		Where("product_id = ?", query.ProductID)
 	if query.SchemaID != nil && *query.SchemaID > 0 {
 		schemaQ = schemaQ.Where("id = ?", *query.SchemaID)
 	} else {
@@ -265,7 +273,7 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 		if existingSymSchemas[sid] {
 			continue
 		}
-		if isEmptySymbolChecked(db, sid, schemaSHAByID[sid]) {
+		if isEmptySymbolChecked(db, sid, schemaSHAByID[sid], query.ProductID) {
 			continue
 		}
 		missingIDs = append(missingIDs, sid)
@@ -273,16 +281,16 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 	if len(missingIDs) > 0 {
 		var missingSchemas []models.ProtoSchema
 		if err := db.Where("id IN ?", missingIDs).Find(&missingSchemas).Error; err == nil && len(missingSchemas) > 0 {
-			extraFiles := LoadExtraActiveFiles(db, 0)
+			extraFiles := LoadExtraActiveFilesForProduct(db, query.ProductID, 0)
 			rebuiltIDs := make([]uint64, 0, len(missingSchemas))
 			for i := range missingSchemas {
 				if len(missingSchemas[i].DescriptorBytes) == 0 {
-					markEmptySymbolChecked(db, missingSchemas[i].ID, missingSchemas[i].FileSHA256)
+					markEmptySymbolChecked(db, missingSchemas[i].ID, missingSchemas[i].FileSHA256, query.ProductID)
 					continue
 				}
 				cnt, rebuildErr := RebuildForSchema(db, &missingSchemas[i], extraFiles...)
 				if rebuildErr == nil && cnt == 0 {
-					markEmptySymbolChecked(db, missingSchemas[i].ID, missingSchemas[i].FileSHA256)
+					markEmptySymbolChecked(db, missingSchemas[i].ID, missingSchemas[i].FileSHA256, query.ProductID)
 				} else if rebuildErr == nil && cnt > 0 {
 					rebuiltIDs = append(rebuiltIDs, missingSchemas[i].ID)
 				}
@@ -404,7 +412,7 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 		}
 	}
 
-	subMap := resolveServiceSubsystemMap(db, svcNamesSet)
+	subMap := resolveServiceSubsystemMap(db, query.ProductID, svcNamesSet)
 
 	repoIDSet := make(map[uint64]struct{})
 	repoIDs := make([]uint64, 0)
@@ -755,8 +763,13 @@ func parentServiceOfMethod(methodFullName string) string {
 	return methodFullName[:idx]
 }
 
-// GetServiceDocDetail 查询单服务的完整活体文档详情、黄金样本、Enum 字典与 ADR-16 血缘矩阵
+// GetServiceDocDetail 查询单服务的完整活体文档详情（默认 product_id=0）
 func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*ProtoServiceDocDetailDTO, error) {
+	return GetServiceDocDetailForProduct(db, 0, serviceName, schemaID)
+}
+
+// GetServiceDocDetailForProduct 按 product_id 隔离查询单服务的完整活体文档详情、黄金样本、Enum 字典与 ADR-16 血缘矩阵
+func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName string, schemaID *uint64) (*ProtoServiceDocDetailDTO, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
@@ -769,7 +782,7 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 	var svcSymbol models.ProtoDocSymbol
 
 	if schemaID != nil && *schemaID > 0 {
-		if err := db.First(&schema, *schemaID).Error; err != nil {
+		if err := db.Where("product_id = ?", productID).First(&schema, *schemaID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, ErrServiceDocNotFound
 			}
@@ -787,8 +800,8 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 	} else {
 		var syms []models.ProtoDocSymbol
 		if err := db.Joins("JOIN contract_proto_schemas s ON s.id = contract_proto_doc_symbols.schema_id").
-			Where("s.is_active = ? AND contract_proto_doc_symbols.symbol_kind = ? AND contract_proto_doc_symbols.full_name = ?",
-				true, models.DocSymbolService, trimmedSvc).
+			Where("s.product_id = ? AND s.is_active = ? AND contract_proto_doc_symbols.symbol_kind = ? AND contract_proto_doc_symbols.full_name = ?",
+				productID, true, models.DocSymbolService, trimmedSvc).
 			Order("s.id DESC").
 			Limit(1).
 			Find(&syms).Error; err != nil {
@@ -800,17 +813,17 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 				return nil, err
 			}
 		} else {
-			// 惰性触发所有活跃 Schema 符号提取后再试一次
+			// 惰性触发当前产品所有活跃 Schema 符号提取后再试一次
 			var activeSchemas []models.ProtoSchema
-			if err := db.Where("is_active = ?", true).Find(&activeSchemas).Error; err != nil {
+			if err := db.Where("product_id = ? AND is_active = ?", productID, true).Find(&activeSchemas).Error; err != nil {
 				return nil, err
 			}
 			for i := range activeSchemas {
 				EnsureSymbolsForSchema(db, &activeSchemas[i])
 			}
 			if err := db.Joins("JOIN contract_proto_schemas s ON s.id = contract_proto_doc_symbols.schema_id").
-				Where("s.is_active = ? AND contract_proto_doc_symbols.symbol_kind = ? AND contract_proto_doc_symbols.full_name = ?",
-					true, models.DocSymbolService, trimmedSvc).
+				Where("s.product_id = ? AND s.is_active = ? AND contract_proto_doc_symbols.symbol_kind = ? AND contract_proto_doc_symbols.full_name = ?",
+					productID, true, models.DocSymbolService, trimmedSvc).
 				Limit(1).
 				First(&svcSymbol).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -837,7 +850,7 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 		reg, _, _ = buildRegistryFromSchema(&schema, nil)
 	}
 	if reg == nil {
-		extraFiles := LoadExtraActiveFiles(db, schema.ID)
+		extraFiles := LoadExtraActiveFilesForProduct(db, schema.ProductID, schema.ID)
 		reg, _, _ = buildRegistryFromSchema(&schema, extraFiles)
 	}
 	resolveSourceFileID := buildSourceFileIDResolver(db, &schema, allSchemaSyms)
@@ -892,7 +905,7 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 		}
 	}
 
-	goldenCov, methodRegStatus, _ := AggregateServiceGoldenCoverage(db, svcSymbol.FullName, len(methodSyms))
+	goldenCov, methodRegStatus, _ := AggregateServiceGoldenCoverageForProduct(db, schema.ProductID, svcSymbol.FullName, len(methodSyms))
 
 	methods := make([]MethodDocDTO, 0, len(methodSyms))
 	referencedEnums := make(map[string]EnumDocDTO)
@@ -913,7 +926,7 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 		}
 	}
 	if needExtraPool {
-		if extraFiles := LoadExtraActiveFiles(db, schema.ID); len(extraFiles) > 0 {
+		if extraFiles := LoadExtraActiveFilesForProduct(db, schema.ProductID, schema.ID); len(extraFiles) > 0 {
 			if enrichedReg, _, err := buildRegistryFromSchema(&schema, extraFiles); err == nil && enrichedReg != nil {
 				reg = enrichedReg
 			}
@@ -956,7 +969,7 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 			}
 		}
 
-		goldenSamples := MatchGoldenSamples(db, svcSymbol.FullName, ms.ShortName, reqDesc, rspDesc)
+		goldenSamples := MatchGoldenSamplesForProduct(db, schema.ProductID, svcSymbol.FullName, ms.ShortName, reqDesc, rspDesc)
 
 		methods = append(methods, MethodDocDTO{
 			Operation:              ms.ShortName,
@@ -1010,7 +1023,7 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 		return refMsgsList[i].FullName < refMsgsList[j].FullName
 	})
 
-	lineage := ResolveServiceLineage(db, svcSymbol.FullName)
+	lineage := ResolveServiceLineageForProduct(db, schema.ProductID, svcSymbol.FullName)
 
 	return &ProtoServiceDocDetailDTO{
 		SchemaID:          schema.ID,
@@ -1042,9 +1055,19 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 	}, nil
 }
 
-// AggregateServiceGoldenCoverage 以 O(1) 常数次（2 条）零 bytea 聚合查询计算服务黄金覆盖率与方法最近权威回归态。
+// AggregateServiceGoldenCoverage 计算服务黄金覆盖率（默认 product_id=0）
 func AggregateServiceGoldenCoverage(
 	db *gorm.DB,
+	serviceName string,
+	totalMethods int,
+) (*ServiceGoldenCoverageDTO, map[string]string, error) {
+	return AggregateServiceGoldenCoverageForProduct(db, 0, serviceName, totalMethods)
+}
+
+// AggregateServiceGoldenCoverageForProduct 按 product_id 隔离计算服务黄金覆盖率与方法最近权威回归态
+func AggregateServiceGoldenCoverageForProduct(
+	db *gorm.DB,
+	productID uint,
 	serviceName string,
 	totalMethods int,
 ) (*ServiceGoldenCoverageDTO, map[string]string, error) {
@@ -1065,9 +1088,9 @@ func AggregateServiceGoldenCoverage(
 		SELECT i.operation AS operation, i.suite_id AS suite_id
 		FROM contract_golden_suite_items AS i
 		JOIN contract_golden_suites AS s ON s.id = i.suite_id
-		WHERE s.status = 'ACTIVE' AND i.service_name = ?
+		WHERE s.product_id = ? AND s.status = 'ACTIVE' AND i.service_name = ?
 		GROUP BY i.operation, i.suite_id
-	`, serviceName).Scan(&suiteRows).Error; err != nil {
+	`, productID, serviceName).Scan(&suiteRows).Error; err != nil {
 		return cov, methodStatus, err
 	}
 	coveredOps := make(map[string]struct{})
@@ -1098,12 +1121,13 @@ func AggregateServiceGoldenCoverage(
 		       t.created_at AS created_at
 		FROM contract_replay_items AS ri
 		JOIN contract_replay_tasks AS t ON t.id = ri.task_id
-		WHERE ri.service_name = ?
+		WHERE t.product_id = ?
+		  AND ri.service_name = ?
 		  AND t.trigger_source IN ('GOLDEN_SUITE', 'CI_GATE')
 		  AND t.result_status <> ''
 		  AND t.lifecycle_state <> 'CANCELLED'
 		ORDER BY ri.operation, t.created_at DESC, t.id DESC, CASE WHEN ri.result_status <> 'PASS' THEN 0 ELSE 1 END, ri.id DESC
-	`, serviceName).Scan(&replayRows).Error; err != nil {
+	`, productID, serviceName).Scan(&replayRows).Error; err != nil {
 		return cov, methodStatus, err
 	}
 
@@ -1252,8 +1276,13 @@ func collectReferencedFromFields(
 	}
 }
 
-// ResolveServiceLineage 查询服务的 ADR-16 公共契约定义方、多实现模块及下游依赖消费方
+// ResolveServiceLineage 查询服务的 ADR-16 血缘（默认 product_id=0）
 func ResolveServiceLineage(db *gorm.DB, serviceName string) ServiceContractLineageDTO {
+	return ResolveServiceLineageForProduct(db, 0, serviceName)
+}
+
+// ResolveServiceLineageForProduct 按 product_id 隔离查询服务的 ADR-16 公共契约定义方、多实现模块及下游依赖消费方
+func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName string) ServiceContractLineageDTO {
 	lineage := ServiceContractLineageDTO{
 		ClaimStatus:     "UNCLAIMED",
 		Implementations: make([]ServiceImplementationDTO, 0),
@@ -1266,7 +1295,7 @@ func ResolveServiceLineage(db *gorm.DB, serviceName string) ServiceContractLinea
 	var contract models.ServiceContract
 	hasContract := false
 	if err := db.Preload("DefinerModule.Subsystem").
-		Where("service_name = ?", serviceName).
+		Where("product_id = ? AND service_name = ?", productID, serviceName).
 		First(&contract).Error; err == nil {
 		hasContract = true
 		lineage.ClaimStatus = "CONTRACT"
@@ -1289,7 +1318,8 @@ func ResolveServiceLineage(db *gorm.DB, serviceName string) ServiceContractLinea
 	}
 
 	var impls []models.ModuleService
-	q := db.Preload("Module.Subsystem").Preload("Module.ArchProcess").Preload("Module.Owner")
+	q := db.Preload("Module.Subsystem").Preload("Module.ArchProcess").Preload("Module.Owner").
+		Where("product_id = ?", productID)
 	if hasContract {
 		q = q.Where("contract_id = ? OR service_name = ? OR proto_service_name = ?", contract.ID, serviceName, serviceName)
 	} else {
@@ -1403,7 +1433,7 @@ func ExportMarkdown(db *gorm.DB, req ExportMarkdownRequest) (string, string, err
 	var title string
 
 	if trimmedSvc != "" {
-		detail, err := GetServiceDocDetail(db, trimmedSvc, req.SchemaID)
+		detail, err := GetServiceDocDetailForProduct(db, req.ProductID, trimmedSvc, req.SchemaID)
 		if err != nil {
 			return "", "", err
 		}
@@ -1412,6 +1442,7 @@ func ExportMarkdown(db *gorm.DB, req ExportMarkdownRequest) (string, string, err
 		title = trimmedSvc + " 接口参考手册"
 	} else {
 		tree, err := BuildDocTree(db, DocTreeQuery{
+			ProductID:         req.ProductID,
 			SchemaID:          req.SchemaID,
 			SubsystemID:       req.SubsystemID,
 			IncludeDeprecated: true,
@@ -1434,7 +1465,7 @@ func ExportMarkdown(db *gorm.DB, req ExportMarkdownRequest) (string, string, err
 		}
 		for _, tgt := range targets {
 			sid := tgt.schemaID
-			d, err := GetServiceDocDetail(db, tgt.name, &sid)
+			d, err := GetServiceDocDetailForProduct(db, req.ProductID, tgt.name, &sid)
 			if err == nil {
 				details = append(details, d)
 			}

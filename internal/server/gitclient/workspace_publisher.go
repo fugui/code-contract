@@ -40,6 +40,7 @@ var (
 
 // PublishWorkspaceOptions 控制阶段 ④ 单仓拓扑编译发布行为。
 type PublishWorkspaceOptions struct {
+	ProductID      uint
 	BundleIDs      []uint64
 	Subsystem      string
 	ForceRecompile bool
@@ -150,8 +151,9 @@ func PublishWorkspaceBundles(
 
 	if !opts.AlreadyLocked {
 		lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
-			JobType: "PUBLISH",
-			Holder:  strings.TrimSpace(opts.TriggeredBy),
+			ProductID: opts.ProductID,
+			JobType:   "PUBLISH",
+			Holder:    strings.TrimSpace(opts.TriggeredBy),
 		})
 		if lErr != nil {
 			return nil, nil, lErr
@@ -168,12 +170,12 @@ func PublishWorkspaceBundles(
 	// 1. 校验最近一次成功收敛记录与实时输入指纹
 	var latestReconcile models.ProtoPoolReconcileRun
 	_ = db.WithContext(ctx).
-		Where("status = ?", models.PoolReconcileStatusCompleted).
+		Where("product_id = ? AND status = ?", opts.ProductID, models.PoolReconcileStatusCompleted).
 		Order("id DESC").
 		Limit(1).
 		Find(&latestReconcile).Error
 
-	liveFP, fpErr := ComputePoolInputFingerprint(ctx, db)
+	liveFP, fpErr := ComputePoolInputFingerprint(ctx, db, opts.ProductID)
 	if fpErr != nil {
 		return nil, nil, fpErr
 	}
@@ -181,6 +183,7 @@ func PublishWorkspaceBundles(
 	if latestReconcile.ID == 0 || latestReconcile.InputFingerprint == "" || latestReconcile.InputFingerprint != liveFP {
 		fin := time.Now().UTC()
 		rejected := models.ProtoPublishRun{
+			ProductID:          opts.ProductID,
 			PoolReconcileRunID: latestReconcile.ID,
 			PublishMode:        publishMode,
 			Status:             models.PublishRunStatusRejectedStale,
@@ -196,7 +199,7 @@ func PublishWorkspaceBundles(
 
 	// 解析治理配置（含 block_on_unresolved_conflict 与最新收敛报告）
 	blockOnConflict := false
-	if snap, gErr := LoadActiveGovernanceConfig(ctx, db); gErr == nil && snap != nil {
+	if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, opts.ProductID); gErr == nil && snap != nil {
 		blockOnConflict = snap.Doc.Global.EffectivePoolReconcile().EffectiveBlockOnUnresolvedConflict()
 	}
 	var reconcileReport PoolReconcileReport
@@ -205,6 +208,7 @@ func PublishWorkspaceBundles(
 	}
 
 	run := models.ProtoPublishRun{
+		ProductID:          opts.ProductID,
 		PoolReconcileRunID: latestReconcile.ID,
 		PublishMode:        publishMode,
 		Status:             models.PublishRunStatusRunning,
@@ -215,7 +219,7 @@ func PublishWorkspaceBundles(
 		return nil, nil, err
 	}
 	if !opts.AlreadyLocked {
-		SetActivePipelineLockJobID(run.ID)
+		SetActivePipelineLockJobID(run.ID, opts.ProductID)
 	}
 
 	emit := func(stage, msg string, processed int) {
@@ -249,11 +253,14 @@ func PublishWorkspaceBundles(
 		return &run, nil, cause
 	}
 
-	// 2. 加载参与全池图与发布的仓库、Bundle、NORMALIZED 非外部副本文件与 owners
+	// 2. 加载参与当前产品全池图与发布的仓库、Bundle、NORMALIZED 非外部副本文件与 owners
 	var repos []models.GitRepo
-	if err := db.WithContext(ctx).
-		Where("sync_enabled = true OR platform_repo_id = ?", SystemSharedBasePlatformRepoID).
-		Order("id ASC").
+	if err := applyGitRepoProductFilter(
+		db.WithContext(ctx).
+			Where("(sync_enabled = true OR platform_repo_id = ?)", SystemSharedBasePlatformRepoID),
+		"",
+		opts.ProductID,
+	).Order("id ASC").
 		Find(&repos).Error; err != nil {
 		return failRun(err)
 	}
@@ -324,7 +331,7 @@ func PublishWorkspaceBundles(
 	}
 
 	var owners []models.ProtoImportOwner
-	_ = db.WithContext(ctx).Find(&owners).Error
+	_ = db.WithContext(ctx).Where("product_id = ?", opts.ProductID).Find(&owners).Error
 	ownerByPath := make(map[string]models.ProtoImportOwner, len(owners))
 	for _, ow := range owners {
 		ownerByPath[ow.LogicalPath] = ow
@@ -471,11 +478,11 @@ func PublishWorkspaceBundles(
 		layerSCCIndices[l] = append(layerSCCIndices[l], i)
 	}
 
-	// 加载当前所有生效 Schema 以比对 compile_input_sha256
+	// 加载当前产品所有生效 Schema 以比对 compile_input_sha256
 	var activeSchemas []models.ProtoSchema
 	_ = db.WithContext(ctx).
 		Select("id, name, version, source_type, compile_input_sha256, is_active").
-		Where("is_active = true").
+		Where("product_id = ? AND is_active = true", opts.ProductID).
 		Find(&activeSchemas).Error
 	activeByName := make(map[string]models.ProtoSchema, len(activeSchemas))
 	for _, as := range activeSchemas {
@@ -657,6 +664,7 @@ func PublishWorkspaceBundles(
 					sourceCommit = strings.TrimSpace(tk.bundle.LastSyncCommit)
 				}
 				schema, _, _, compErr := reg.CompileAndSaveSchema(ctx, decoder.CompileProtoBundleInput{
+					ProductID:          opts.ProductID,
 					Name:               tk.bundle.TargetSchemaName,
 					Category:           tk.bundle.Category,
 					VersionTag:         shortCommitTag(sourceCommit),
@@ -672,7 +680,7 @@ func PublishWorkspaceBundles(
 					CompileInputSHA256: tk.inputSHA256,
 					PublishRunID:       &runIDCopy,
 					OperatorID:         opts.OperatorID,
-					SourceProvider:     decoder.NewDBProtoSourceProvider(db),
+					SourceProvider:     decoder.NewDBProtoSourceProviderForProduct(db, opts.ProductID),
 				})
 
 				mu.Lock()
@@ -707,8 +715,8 @@ func PublishWorkspaceBundles(
 
 				// 破坏性变更仅在 PREVIEW 阶段采集预告，不再阻断编译与入库上线（统一归口至规范与 MR 门禁审计）
 				if publishMode == models.PublishModePreview {
-					if violations, bErr := reg.DetectBreakingChangesAgainstActive(tk.bundle.TargetSchemaName, schema.DescriptorBytes); bErr == nil && len(violations) > 0 {
-						affected := decoder.FindAffectedDependents(db, violations)
+					if violations, bErr := reg.DetectBreakingChangesAgainstActiveForProduct(opts.ProductID, tk.bundle.TargetSchemaName, schema.DescriptorBytes); bErr == nil && len(violations) > 0 {
+						affected := decoder.FindAffectedDependentsForProduct(db, opts.ProductID, violations)
 						details.BreakingItems = append(details.BreakingItems, PublishBreakingItem{
 							BundleID:           tk.bundle.ID,
 							BundleName:         tk.bundle.BundleName,
@@ -801,7 +809,7 @@ func PublishWorkspaceBundles(
 					}).Error
 				}
 			} else {
-				if preDeact := deactivateCoveredArchivedSchemas(ctx, db, reg, stagedIDs, opts.TriggeredBy); len(preDeact) > 0 {
+				if preDeact := deactivateCoveredArchivedSchemas(ctx, db, reg, opts.ProductID, stagedIDs, opts.TriggeredBy); len(preDeact) > 0 {
 					autoDeactivatedAll = appendUniqueUint64(autoDeactivatedAll, preDeact...)
 				}
 				observedBySchema := make(map[uint64]decoder.SchemaBreakingObservation)
@@ -932,17 +940,18 @@ func PublishWorkspaceBundles(
 		emit("PUBLISHING", fmt.Sprintf("拓扑层 %d/%d 完成", layerIdx+1, len(layerSCCIndices)), processedCount)
 	}
 
-	// 5. 收尾：单次 Registry.Reload + 归档覆盖自动停用 + 异步统一目录撮合
+	// 5. 收尾：单产品 Registry.ReloadProduct + 归档覆盖自动停用 + 异步统一目录撮合
 	if anyActivated {
-		_ = reg.Reload()
-		if postDeact := deactivateCoveredArchivedSchemas(ctx, db, reg, nil, opts.TriggeredBy); len(postDeact) > 0 {
+		_ = reg.ReloadProduct(opts.ProductID)
+		if postDeact := deactivateCoveredArchivedSchemas(ctx, db, reg, opts.ProductID, nil, opts.TriggeredBy); len(postDeact) > 0 {
 			autoDeactivatedAll = appendUniqueUint64(autoDeactivatedAll, postDeact...)
 		}
 		details.AutoDeactivatedIDs = autoDeactivatedAll
+		prodCopy := opts.ProductID
 		go func() {
 			corrCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			if _, cErr := topology.CorrelateCatalogServices(corrCtx, db, nil); cErr != nil {
+			if _, cErr := topology.CorrelateCatalogServicesForProduct(corrCtx, db, prodCopy, nil); cErr != nil {
 				log.Printf("[WorkspacePublisher] 异步刷新统一目录撮合失败: %v", cErr)
 			}
 		}()
@@ -1020,16 +1029,17 @@ func ApproveBreakingSchemas(
 	}
 
 	lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
-		JobType: "APPROVE_BREAKING",
-		JobID:   runID,
-		Holder:  strings.TrimSpace(operatorName),
+		ProductID: pubRun.ProductID,
+		JobType:   "APPROVE_BREAKING",
+		JobID:     runID,
+		Holder:    strings.TrimSpace(operatorName),
 	})
 	if lErr != nil {
 		return nil, lErr
 	}
 	defer lk.Release()
 
-	preDeactivated := deactivateCoveredArchivedSchemas(ctx, db, reg, schemaIDs, operatorName)
+	preDeactivated := deactivateCoveredArchivedSchemas(ctx, db, reg, pubRun.ProductID, schemaIDs, operatorName)
 	activated, _, err := reg.BatchActivate(schemaIDs, decoder.BatchActivateOptions{
 		AllowBreaking:   true,
 		BreakingReason:  reason,
@@ -1053,12 +1063,12 @@ func ApproveBreakingSchemas(
 		}
 	}
 
-	autoDeactivated := appendUniqueUint64(preDeactivated, deactivateCoveredArchivedSchemas(ctx, db, reg, nil, operatorName)...)
+	autoDeactivated := appendUniqueUint64(preDeactivated, deactivateCoveredArchivedSchemas(ctx, db, reg, pubRun.ProductID, nil, operatorName)...)
 
-	// 收集等待这些上游的 PENDING_UPSTREAM 下游 Bundle 自动补发增量发布
+	// 收集本产品等待这些上游的 PENDING_UPSTREAM 下游 Bundle 自动补发增量发布
 	var pendingBundles []models.GitProtoBundle
 	_ = db.WithContext(ctx).
-		Where("last_publish_status = ?", models.BundlePublishStatusPendingUpstream).
+		Where("product_id = ? AND last_publish_status = ?", pubRun.ProductID, models.BundlePublishStatusPendingUpstream).
 		Order("id ASC").
 		Find(&pendingBundles).Error
 	downstreamIDs := make([]uint64, 0, len(pendingBundles))
@@ -1075,6 +1085,7 @@ func ApproveBreakingSchemas(
 	var downstreamRun *models.ProtoPublishRun
 	if len(downstreamIDs) > 0 {
 		dRun, _, dErr := PublishWorkspaceBundles(ctx, db, reg, cfg, PublishWorkspaceOptions{
+			ProductID:     pubRun.ProductID,
 			BundleIDs:     downstreamIDs,
 			PublishMode:   models.PublishModeAuto,
 			TriggeredBy:   operatorName,
@@ -1087,10 +1098,11 @@ func ApproveBreakingSchemas(
 			log.Printf("[ApproveBreaking] 自动补发下游失败: %v", dErr)
 		}
 	} else {
+		prodCopy := pubRun.ProductID
 		go func() {
 			corrCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			_, _ = topology.CorrelateCatalogServices(corrCtx, db, nil)
+			_, _ = topology.CorrelateCatalogServicesForProduct(corrCtx, db, prodCopy, nil)
 		}()
 	}
 
@@ -1121,17 +1133,25 @@ func ConfirmPreviewPublishRun(
 		ctx = context.Background()
 	}
 
+	var pubRun models.ProtoPublishRun
+	if err := db.WithContext(ctx).First(&pubRun, runID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrPublishRunNotFound
+		}
+		return nil, nil, err
+	}
+
 	lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
-		JobType: "CONFIRM_PREVIEW",
-		JobID:   runID,
-		Holder:  strings.TrimSpace(operatorName),
+		ProductID: pubRun.ProductID,
+		JobType:   "CONFIRM_PREVIEW",
+		JobID:     runID,
+		Holder:    strings.TrimSpace(operatorName),
 	})
 	if lErr != nil {
 		return nil, nil, lErr
 	}
 	defer lk.Release()
 
-	var pubRun models.ProtoPublishRun
 	if err := db.WithContext(ctx).First(&pubRun, runID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrPublishRunNotFound
@@ -1177,7 +1197,7 @@ func ConfirmPreviewPublishRun(
 		if len(layerIDs) == 0 {
 			continue
 		}
-		if pre := deactivateCoveredArchivedSchemas(ctx, db, reg, layerIDs, operatorName); len(pre) > 0 {
+		if pre := deactivateCoveredArchivedSchemas(ctx, db, reg, pubRun.ProductID, layerIDs, operatorName); len(pre) > 0 {
 			deactIDs = appendUniqueUint64(deactIDs, pre...)
 		}
 		activated, _, err := reg.BatchActivate(layerIDs, decoder.BatchActivateOptions{
@@ -1203,15 +1223,16 @@ func ConfirmPreviewPublishRun(
 	}
 
 	if publishedCnt > 0 {
-		_ = reg.Reload()
-		if post := deactivateCoveredArchivedSchemas(ctx, db, reg, nil, operatorName); len(post) > 0 {
+		_ = reg.ReloadProduct(pubRun.ProductID)
+		if post := deactivateCoveredArchivedSchemas(ctx, db, reg, pubRun.ProductID, nil, operatorName); len(post) > 0 {
 			deactIDs = appendUniqueUint64(deactIDs, post...)
 		}
 		details.AutoDeactivatedIDs = appendUniqueUint64(details.AutoDeactivatedIDs, deactIDs...)
+		prodCopy := pubRun.ProductID
 		go func() {
 			corrCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			_, _ = topology.CorrelateCatalogServices(corrCtx, db, nil)
+			_, _ = topology.CorrelateCatalogServicesForProduct(corrCtx, db, prodCopy, nil)
 		}()
 	}
 
@@ -1278,12 +1299,12 @@ func appendUniqueUint64(dst []uint64, vals ...uint64) []uint64 {
 	return dst
 }
 
-// deactivateCoveredArchivedSchemas 自动停用服务全集已被生效（或即将批量激活的）Git 来源 Schema 覆盖的 UPLOAD_PB / ONLINE_COMPILE 归档资产 (ADR-29 §2.5.5)。
-func deactivateCoveredArchivedSchemas(ctx context.Context, db *gorm.DB, reg *decoder.Registry, extraGitSchemaIDs []uint64, operatorName string) []uint64 {
+// deactivateCoveredArchivedSchemas 自动停用同产品服务全集已被 Git 来源 Schema 覆盖的 UPLOAD_PB / ONLINE_COMPILE 归档资产 (ADR-29 §2.5.5)。
+func deactivateCoveredArchivedSchemas(ctx context.Context, db *gorm.DB, reg *decoder.Registry, productID uint, extraGitSchemaIDs []uint64, operatorName string) []uint64 {
 	var archivedActive []models.ProtoSchema
 	if err := db.WithContext(ctx).
 		Select("id, name, version, source_type, is_active").
-		Where("is_active = true AND source_type IN ?", []string{models.ProtoSourceUploadPB, models.ProtoSourceOnlineCompile}).
+		Where("product_id = ? AND is_active = true AND source_type IN ?", productID, []string{models.ProtoSourceUploadPB, models.ProtoSourceOnlineCompile}).
 		Order("id ASC").
 		Find(&archivedActive).Error; err != nil || len(archivedActive) == 0 {
 		return nil
@@ -1294,8 +1315,8 @@ func deactivateCoveredArchivedSchemas(ctx context.Context, db *gorm.DB, reg *dec
 		Table("contract_proto_operations AS op").
 		Select("DISTINCT op.service_name").
 		Joins("JOIN contract_proto_schemas AS s ON s.id = op.schema_id").
-		Where("op.is_active = true AND s.is_active = true AND s.source_type IN ?",
-			[]string{models.ProtoSourceGitSync, models.ProtoSourceGitMRAuto, models.ProtoSourceGitPipeline}).
+		Where("s.product_id = ? AND op.is_active = true AND s.is_active = true AND s.source_type IN ?",
+			productID, []string{models.ProtoSourceGitSync, models.ProtoSourceGitMRAuto, models.ProtoSourceGitPipeline}).
 		Scan(&gitActiveOps).Error; err != nil {
 		return nil
 	}

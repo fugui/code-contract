@@ -34,6 +34,7 @@ const (
 // CIGateRun 记录运行态 CI 自动化契约门禁评估流水与双闸门裁决台账（表 #44，ADR-32）。
 type CIGateRun struct {
 	ID              uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID       uint       `gorm:"column:product_id;not null;default:0;index:idx_contract_cgr_product" json:"product_id"`
 	GateRunNo       string     `gorm:"column:gate_run_no;size:64;not null;uniqueIndex:uk_contract_cgr_run_no" json:"gate_run_no"`
 	ArchProcessID   uint64     `gorm:"column:arch_process_id;not null;index:idx_contract_cgr_arch_proc" json:"arch_process_id"`
 	EnvAgentID      uint64     `gorm:"column:env_agent_id;not null;index:idx_contract_cgr_agent" json:"env_agent_id"`

@@ -709,10 +709,65 @@ func TriggerCheckReportScan(c *gin.Context) {
 		})
 	}
 
+	productID := GetProductID(c)
+	if models.DB != nil {
+		if req.GitRepoID != nil && *req.GitRepoID > 0 {
+			var repo models.GitRepo
+			if err := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repo, *req.GitRepoID).Error; err != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "目标 Git 仓库不存在或不属于当前产品"})
+				return
+			}
+		}
+		if req.BundleID != nil && *req.BundleID > 0 {
+			var b models.GitProtoBundle
+			if err := applyProductScope(models.DB, productID).Select("id").First(&b, *req.BundleID).Error; err != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "目标 Proto Bundle 不存在或不属于当前产品"})
+				return
+			}
+		}
+		if req.SchemaID != nil && *req.SchemaID > 0 {
+			var s models.ProtoSchema
+			if err := applyProductScope(models.DB, productID).Select("id").First(&s, *req.SchemaID).Error; err != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "目标 Proto Schema 不存在或不属于当前产品"})
+				return
+			}
+		}
+		if len(req.SchemaIDs) > 0 {
+			var cnt int64
+			if err := applyProductScope(models.DB.Model(&models.ProtoSchema{}), productID).Where("id IN ?", req.SchemaIDs).Count(&cnt).Error; err != nil || int(cnt) != len(req.SchemaIDs) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "部分指定的 Proto Schema 不存在或不属于当前产品"})
+				return
+			}
+		}
+		if req.ProtoFileID != nil && *req.ProtoFileID > 0 {
+			var pf models.ProtoFile
+			q := models.DB.Table("contract_proto_files f").
+				Joins("JOIN contract_git_repos r ON r.id = f.git_repo_id").
+				Where("f.id = ?", *req.ProtoFileID)
+			if productID == 0 {
+				q = q.Where("r.product_id IS NULL OR r.product_id = 0")
+			} else {
+				q = q.Where("r.product_id = ?", productID)
+			}
+			if err := q.Select("f.id").First(&pf).Error; err != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "目标 Proto 文件不存在或不属于当前产品"})
+				return
+			}
+		}
+	}
+
 	schemaIDs := append([]uint64{}, req.SchemaIDs...)
 	realProtoFileCount := int64(0)
 	if len(req.ProtoFileIDs) > 0 && models.DB != nil {
-		_ = models.DB.Model(&models.ProtoFile{}).Where("id IN ?", req.ProtoFileIDs).Count(&realProtoFileCount).Error
+		q := models.DB.Table("contract_proto_files f").
+			Joins("JOIN contract_git_repos r ON r.id = f.git_repo_id").
+			Where("f.id IN ?", req.ProtoFileIDs)
+		if productID == 0 {
+			q = q.Where("r.product_id IS NULL OR r.product_id = 0")
+		} else {
+			q = q.Where("r.product_id = ?", productID)
+		}
+		_ = q.Count(&realProtoFileCount).Error
 	}
 	if realProtoFileCount == 0 {
 		for _, fid := range req.ProtoFileIDs {
@@ -730,6 +785,7 @@ func TriggerCheckReportScan(c *gin.Context) {
 	uid, opName := currentOperatorName(c)
 	report, err := linter.RunAndPersistScan(c.Request.Context(), linter.ScanRequest{
 		DB:                models.DB,
+		ProductID:         productID,
 		TriggerSource:     models.TriggerSourceManual,
 		TriggeredBy:       uid,
 		GitRepoID:         req.GitRepoID,
@@ -772,7 +828,7 @@ func TriggerCheckReportScan(c *gin.Context) {
 // ListCheckReports 分页查询静态检查历史报告 GET /api/check-reports (JWT)
 func ListCheckReports(c *gin.Context) {
 	page, pageSize := parseStandardPagination(c)
-	query := models.DB.Model(&models.CheckReport{})
+	query := applyProductScope(models.DB.Model(&models.CheckReport{}), GetProductID(c))
 
 	if sidRaw := strings.TrimSpace(c.Query("schema_id")); sidRaw != "" {
 		if sid, err := strconv.ParseUint(sidRaw, 10, 64); err == nil && sid > 0 {
@@ -816,7 +872,7 @@ func GetCheckReportDetail(c *gin.Context) {
 	}
 
 	var report models.CheckReport
-	if err := models.DB.First(&report, id).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&report, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标静态检查报告"})
 			return

@@ -21,6 +21,7 @@ CREATE SEQUENCE IF NOT EXISTS contract_rpc_records_id_seq;
 CREATE TABLE IF NOT EXISTS contract_rpc_records (
     id BIGINT NOT NULL DEFAULT nextval('contract_rpc_records_id_seq'),
     created_at TIMESTAMPTZ NOT NULL,
+    product_id BIGINT NOT NULL DEFAULT 0,
     session_id BIGINT NOT NULL,
     seq_no BIGINT NOT NULL,
     agent_id BIGINT NOT NULL,
@@ -71,9 +72,11 @@ CREATE INDEX IF NOT EXISTS idx_contract_rr_session_seq ON contract_rpc_records (
 CREATE INDEX IF NOT EXISTS idx_contract_rr_session_svc ON contract_rpc_records (session_id, service_name, operation);
 CREATE INDEX IF NOT EXISTS idx_contract_rr_conn_sno ON contract_rpc_records (conn_key, sno);
 CREATE INDEX IF NOT EXISTS idx_contract_rr_session_req_ns ON contract_rpc_records (session_id, req_captured_at_ns, id);
+ALTER TABLE contract_rpc_records ADD COLUMN IF NOT EXISTS product_id BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE contract_rpc_records ADD COLUMN IF NOT EXISTS dst_contract_id BIGINT;
 ALTER TABLE contract_rpc_records ADD COLUMN IF NOT EXISTS src_arch_process_id BIGINT;
 ALTER TABLE contract_rpc_records ADD COLUMN IF NOT EXISTS dst_arch_process_id BIGINT;
+CREATE INDEX IF NOT EXISTS idx_contract_rr_product_session ON contract_rpc_records (product_id, session_id);
 CREATE INDEX IF NOT EXISTS idx_contract_rr_dst_contract ON contract_rpc_records (dst_contract_id) WHERE dst_contract_id IS NOT NULL;
 `
 	return db.Exec(ddl).Error

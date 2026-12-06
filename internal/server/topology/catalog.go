@@ -42,10 +42,19 @@ type ClaimableProtoServiceDTO struct {
 	ImplKeyLabel    string            `json:"impl_key_label,omitempty"`
 }
 
+func resolveOptionalProductID(productID ...uint) uint {
+	if len(productID) > 0 {
+		return productID[0]
+	}
+	return 0
+}
+
 // ListClaimableProtoServices 从已激活的 ProtoOperation 中聚合服务并关联已认领的 FM 信息
-func ListClaimableProtoServices(db *gorm.DB) ([]ClaimableProtoServiceDTO, error) {
+func ListClaimableProtoServices(db *gorm.DB, productID ...uint) ([]ClaimableProtoServiceDTO, error) {
+	pid := resolveOptionalProductID(productID...)
 	var ops []models.ProtoOperation
-	if err := db.Where("is_active = true").Order("service_name ASC, operation ASC").Find(&ops).Error; err != nil {
+	q := db.Where("is_active = true AND EXISTS (SELECT 1 FROM contract_proto_schemas ps WHERE ps.id = contract_proto_operations.schema_id AND ps.product_id = ?)", pid)
+	if err := q.Order("service_name ASC, operation ASC").Find(&ops).Error; err != nil {
 		return nil, err
 	}
 	if len(ops) == 0 {
@@ -64,7 +73,7 @@ func ListClaimableProtoServices(db *gorm.DB) ([]ClaimableProtoServiceDTO, error)
 	schemaNameMap := make(map[uint64]string)
 	if len(schemaIDs) > 0 {
 		var schemas []models.ProtoSchema
-		if err := db.Where("id IN ?", schemaIDs).Find(&schemas).Error; err != nil {
+		if err := db.Where("id IN ? AND product_id = ?", schemaIDs, pid).Find(&schemas).Error; err != nil {
 			return nil, err
 		}
 		for _, s := range schemas {
@@ -77,7 +86,7 @@ func ListClaimableProtoServices(db *gorm.DB) ([]ClaimableProtoServiceDTO, error)
 	}
 
 	var modSvcs []models.ModuleService
-	if err := db.Preload("Module").Find(&modSvcs).Error; err != nil {
+	if err := db.Preload("Module").Where("product_id = ?", pid).Find(&modSvcs).Error; err != nil {
 		return nil, err
 	}
 
@@ -97,7 +106,7 @@ func ListClaimableProtoServices(db *gorm.DB) ([]ClaimableProtoServiceDTO, error)
 	}
 
 	var contracts []models.ServiceContract
-	_ = db.Find(&contracts).Error
+	_ = db.Where("product_id = ?", pid).Find(&contracts).Error
 	contractMap := make(map[string]*models.ServiceContract)
 	for i := range contracts {
 		contractMap[contracts[i].ServiceName] = &contracts[i]
@@ -929,6 +938,7 @@ type UnifiedServiceCatalogDTO struct {
 
 // CatalogServicesQuery 统一契约服务目录检索条件
 type CatalogServicesQuery struct {
+	ProductID     uint
 	State         string
 	ProtoStatus   string
 	GoldenFilter  string
@@ -959,35 +969,38 @@ type catalogEvalSnapshot struct {
 	items []UnifiedServiceCatalogDTO
 }
 
-func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAdmin bool, filterVisibility bool) (*catalogEvalSnapshot, error) {
-	// 1. 查询全部 ModuleService
+func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, userID uint, isAdmin bool, filterVisibility bool) (*catalogEvalSnapshot, error) {
+	// 1. 查询当前产品全部 ModuleService
 	var allSvcs []models.ModuleService
-	if err := db.WithContext(ctx).Preload("Module").Preload("Contract").Order("id ASC").Find(&allSvcs).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("Module").Preload("Contract").Where("product_id = ?", productID).Order("id ASC").Find(&allSvcs).Error; err != nil {
 		return nil, err
 	}
 
-	// 2. 查询全部 ServicePlacement（携带 Agent.Scope 与 ArchProcess.Lifecycle）
+	// 2. 查询当前产品全部 ServicePlacement（携带 Agent.Scope 与 ArchProcess.Lifecycle）
 	var allPlacements []models.ServicePlacement
 	if err := db.WithContext(ctx).
 		Preload("Agent").
 		Preload("ArchProcess").
+		Joins("JOIN contract_agents AS pa ON pa.id = contract_service_placements.agent_id").
+		Where("pa.product_id = ?", productID).
 		Find(&allPlacements).Error; err != nil {
 		return nil, err
 	}
 
-	// 3. 查询权威 SHARED + CONFIRMED 订阅边（用于 PHANTOM_PROTO 判定）
+	// 3. 查询当前产品权威 SHARED + CONFIRMED 订阅边（用于 PHANTOM_PROTO 判定）
 	var allDeps []models.ProcessDependency
 	if err := db.WithContext(ctx).
 		Preload("Agent").
 		Preload("ConsumerArchProcess").
-		Where("status <> ?", models.PlacementStatusRetired).
+		Joins("JOIN contract_agents AS da ON da.id = contract_process_dependencies.agent_id").
+		Where("da.product_id = ? AND contract_process_dependencies.status <> ?", productID, models.PlacementStatusRetired).
 		Find(&allDeps).Error; err != nil {
 		return nil, err
 	}
 
-	// 4. 查询已激活 ProtoOperation
+	// 4. 查询当前产品已激活 ProtoOperation
 	var activeOps []models.ProtoOperation
-	if err := db.WithContext(ctx).Where("is_active = true").Find(&activeOps).Error; err != nil {
+	if err := db.WithContext(ctx).Where("product_id = ? AND is_active = true", productID).Find(&activeOps).Error; err != nil {
 		return nil, err
 	}
 	activeProtoOpCount := make(map[string]int)
@@ -996,7 +1009,7 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 	}
 	matchIdx := BuildProtoMatchIndex(activeOps)
 
-	// 5. 轻量化聚合近期待归因/已采集 RPC 记录条数（按 service_name 分组，零 bytea 扫描）
+	// 5. 轻量化聚合当前产品近期待归因/已采集 RPC 记录条数（按 service_name 分组，零 bytea 扫描）
 	type svcRpcAgg struct {
 		ServiceName string
 		Cnt         int64
@@ -1005,7 +1018,7 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 	_ = db.WithContext(ctx).
 		Model(&models.RpcRecord{}).
 		Select("service_name, COUNT(*) AS cnt").
-		Where("service_name <> ''").
+		Where("product_id = ? AND service_name <> ''", productID).
 		Group("service_name").
 		Scan(&rpcCounts).Error
 	rpcCountMap := make(map[string]int64, len(rpcCounts))
@@ -1258,7 +1271,7 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, userID uint, isAd
 	}
 
 	radar.TotalCatalogServices = len(items)
-	if covMap, covErr := aggregateCatalogGoldenCoverage(ctx, db); covErr == nil {
+	if covMap, covErr := aggregateCatalogGoldenCoverage(ctx, db, productID); covErr == nil {
 		for idx := range items {
 			it := &items[idx]
 			cov, ok := lookupCatalogServiceCoverage(covMap, it.ProtoServiceName, it.ServiceName)
@@ -1309,7 +1322,7 @@ func lookupCatalogServiceCoverage(
 }
 
 // aggregateCatalogGoldenCoverage 使用 O(1) 常数次（2 条）零 bytea 聚合查询批量计算全目录黄金覆盖率与最近权威回归态。
-func aggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB) (map[string]*catalogGoldenCoverage, error) {
+func aggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB, productID uint) (map[string]*catalogGoldenCoverage, error) {
 	result := make(map[string]*catalogGoldenCoverage)
 	if db == nil {
 		return result, nil
@@ -1329,9 +1342,9 @@ func aggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB) (map[strin
 		       COUNT(DISTINCT i.operation) AS covered_methods
 		FROM contract_golden_suite_items AS i
 		JOIN contract_golden_suites AS s ON s.id = i.suite_id
-		WHERE s.status = 'ACTIVE' AND i.service_name <> ''
+		WHERE s.product_id = ? AND s.status = 'ACTIVE' AND i.service_name <> ''
 		GROUP BY i.service_name
-	`).Scan(&suiteRows).Error; err != nil {
+	`, productID).Scan(&suiteRows).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range suiteRows {
@@ -1357,13 +1370,14 @@ func aggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB) (map[strin
 		       END AS result_status
 		FROM contract_replay_items AS ri
 		JOIN contract_replay_tasks AS t ON t.id = ri.task_id
-		WHERE ri.service_name <> ''
+		WHERE t.product_id = ?
+		  AND ri.service_name <> ''
 		  AND t.trigger_source IN ('GOLDEN_SUITE', 'CI_GATE')
 		  AND t.result_status <> ''
 		  AND t.lifecycle_state <> 'CANCELLED'
 		GROUP BY ri.service_name, t.id, t.created_at
 		ORDER BY ri.service_name, t.created_at DESC, t.id DESC
-	`).Scan(&regRows).Error; err != nil {
+	`, productID).Scan(&regRows).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range regRows {
@@ -1377,12 +1391,17 @@ func aggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB) (map[strin
 	return result, nil
 }
 
-// ComputeFiveStateRadar 计算权威 SHARED 环境五态契约健康雷达（严格排除 PRIVATE 与 PROVISIONAL）
+// ComputeFiveStateRadar 计算权威 SHARED 环境五态契约健康雷达（默认 product_id=0）
 func ComputeFiveStateRadar(ctx context.Context, db *gorm.DB) (*FiveStateRadarDTO, error) {
+	return ComputeFiveStateRadarForProduct(ctx, db, 0)
+}
+
+// ComputeFiveStateRadarForProduct 按 product_id 隔离计算权威 SHARED 环境五态契约健康雷达（严格排除 PRIVATE 与 PROVISIONAL）
+func ComputeFiveStateRadarForProduct(ctx context.Context, db *gorm.DB, productID uint) (*FiveStateRadarDTO, error) {
 	if db == nil {
 		return &FiveStateRadarDTO{AuthorityScopeOnly: true}, nil
 	}
-	snap, err := evaluateCatalogAndRadar(ctx, db, 0, true, false)
+	snap, err := evaluateCatalogAndRadar(ctx, db, productID, 0, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1400,7 +1419,7 @@ func ListUnifiedCatalogServices(
 	if db == nil {
 		return nil, errors.New("catalog: nil db")
 	}
-	snap, err := evaluateCatalogAndRadar(ctx, db, userID, isAdmin, true)
+	snap, err := evaluateCatalogAndRadar(ctx, db, q.ProductID, userID, isAdmin, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1501,12 +1520,17 @@ func ListUnifiedCatalogServices(
 // 2. HEURISTIC: DOPRA 31B 截断前缀唯一命中 -> 仅写 proto_suggested_name
 // 3. FINGERPRINT: 录制操作集合覆盖激活 .pb 方法数 >= 80% 且唯一命中 -> 仅写 proto_suggested_name
 func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uint64) (*CatalogCorrelateResult, error) {
+	return CorrelateCatalogServicesForProduct(ctx, db, 0, serviceIDs)
+}
+
+// CorrelateCatalogServicesForProduct 按 product_id 隔离执行统一契约服务目录三级 .pb 撮合
+func CorrelateCatalogServicesForProduct(ctx context.Context, db *gorm.DB, productID uint, serviceIDs []uint64) (*CatalogCorrelateResult, error) {
 	if db == nil {
 		return nil, errors.New("catalog: nil db")
 	}
 
 	var activeOps []models.ProtoOperation
-	if err := db.WithContext(ctx).Where("is_active = true").Find(&activeOps).Error; err != nil {
+	if err := db.WithContext(ctx).Where("product_id = ? AND is_active = true", productID).Find(&activeOps).Error; err != nil {
 		return nil, err
 	}
 	if len(activeOps) == 0 {
@@ -1516,7 +1540,7 @@ func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uin
 	matchIdx := BuildProtoMatchIndex(activeOps)
 
 	var svcs []models.ModuleService
-	q := db.WithContext(ctx).Order("id ASC")
+	q := db.WithContext(ctx).Where("product_id = ?", productID).Order("id ASC")
 	if len(serviceIDs) > 0 {
 		q = q.Where("id IN ?", serviceIDs)
 	}
@@ -1524,7 +1548,7 @@ func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uin
 		return nil, err
 	}
 
-	// 预加载录制 RPC 记录中观测到的方法集合（避免在循环内 N+1 查询）
+	// 预加载当前产品录制 RPC 记录中观测到的方法集合（避免在循环内 N+1 查询）
 	type recOpRow struct {
 		ServiceName string
 		Operation   string
@@ -1533,7 +1557,7 @@ func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uin
 	_ = db.WithContext(ctx).
 		Model(&models.RpcRecord{}).
 		Select("DISTINCT service_name, operation").
-		Where("service_name <> '' AND operation <> ''").
+		Where("product_id = ? AND service_name <> '' AND operation <> ''", productID).
 		Scan(&recOps).Error
 	recordedOpsBySvc := make(map[string]map[string]bool)
 	for _, r := range recOps {
@@ -1597,6 +1621,19 @@ func ConfirmCatalogServiceProto(
 	userID uint,
 	isAdmin bool,
 ) (*models.ModuleService, string, error) {
+	return ConfirmCatalogServiceProtoForProduct(ctx, db, 0, serviceID, protoServiceName, userID, isAdmin)
+}
+
+// ConfirmCatalogServiceProtoForProduct 按 product_id 校验并确认服务的规范 Proto 服务名映射
+func ConfirmCatalogServiceProtoForProduct(
+	ctx context.Context,
+	db *gorm.DB,
+	productID uint,
+	serviceID uint64,
+	protoServiceName string,
+	userID uint,
+	isAdmin bool,
+) (*models.ModuleService, string, error) {
 	if db == nil {
 		return nil, "", errors.New("catalog: nil db")
 	}
@@ -1609,7 +1646,7 @@ func ConfirmCatalogServiceProto(
 	}
 
 	var ms models.ModuleService
-	if err := db.WithContext(ctx).Preload("Module.Subsystem").First(&ms, serviceID).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("Module.Subsystem").Where("product_id = ?", productID).First(&ms, serviceID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, "", ErrModuleServiceNotFound
 		}

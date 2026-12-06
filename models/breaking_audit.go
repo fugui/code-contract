@@ -30,6 +30,7 @@ const (
 // BreakingChangeEvent 记录非阻断式契约上线（流水线发布 / 手动激活 / 批量激活）中检出的破坏性变更审计事件。
 type BreakingChangeEvent struct {
 	ID                     uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID              uint           `gorm:"not null;default:0;index:idx_contract_bce_product" json:"product_id"`
 	Source                 string         `gorm:"size:32;not null;default:'PIPELINE_PUBLISH';index:idx_contract_bce_source" json:"source"`
 	PublishRunID           *uint64        `gorm:"index:idx_contract_bce_pub_run" json:"publish_run_id,omitempty"`
 	GitRepoID              *uint64        `gorm:"index:idx_contract_bce_repo" json:"git_repo_id,omitempty"`

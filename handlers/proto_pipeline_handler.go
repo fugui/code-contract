@@ -35,7 +35,14 @@ func MakeSSEEventBroadcaster(broker *SSEBroker) gitclient.EventBroadcaster {
 		return nil
 	}
 	return func(event gitclient.GitSyncEventPayload) {
-		broker.BroadcastGitSyncCompleted(event)
+		var productID uint
+		if event.RepoID > 0 && models.DB != nil {
+			var repo models.GitRepo
+			if err := models.DB.Select("product_id").First(&repo, event.RepoID).Error; err == nil && repo.ProductID != nil {
+				productID = *repo.ProductID
+			}
+		}
+		broker.BroadcastGitSyncCompletedForProduct(productID, event)
 	}
 }
 
@@ -45,7 +52,7 @@ func MakeSyncJobProgressBroadcaster(broker *SSEBroker) gitclient.SyncJobBroadcas
 		return nil
 	}
 	return func(evt gitclient.SyncJobProgressEvent) {
-		broker.BroadcastProtoSyncJobProgress(evt)
+		broker.BroadcastProtoSyncJobProgressForProduct(evt.ProductID, evt)
 	}
 }
 
@@ -90,6 +97,7 @@ func SyncAllGitReposHandler(c *gin.Context) {
 		return
 	}
 	uid, opName := currentOperatorName(c)
+	req.ProductID = GetProductID(c)
 	req.OperatorID = uid
 	req.TriggeredBy = opName
 
@@ -125,7 +133,7 @@ func GetGitReposSyncSummaryHandler(c *gin.Context) {
 	if strings.EqualFold(strings.TrimSpace(c.Query("align")), "true") {
 		_, _, _, _ = gitclient.AlignPlatformRepositories(c.Request.Context(), models.DB)
 	}
-	summary, err := gitclient.GetSyncSummary(c.Request.Context(), models.DB, config.AppConfig.Storage.SharedWriteEnabled)
+	summary, err := gitclient.GetSyncSummaryForProduct(c.Request.Context(), models.DB, config.AppConfig.Storage.SharedWriteEnabled, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -141,7 +149,7 @@ func GetProtoSyncJobHandler(c *gin.Context) {
 		return
 	}
 	var job models.ProtoSyncJob
-	if err := models.DB.First(&job, jobID).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&job, jobID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的同步任务"})
 			return
@@ -172,15 +180,26 @@ func BatchSyncGitReposHandler(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	repoIDs := req.RepoIDs
 	if len(repoIDs) == 0 {
 		var rows []models.GitRepo
-		if err := models.DB.Order("id ASC").Find(&rows).Error; err != nil {
+		if err := applyGitRepoProductScope(models.DB, productID).Order("id ASC").Find(&rows).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		for _, r := range rows {
 			repoIDs = append(repoIDs, r.ID)
+		}
+	} else {
+		var count int64
+		if err := applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}), productID).Where("id IN ?", repoIDs).Count(&count).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if int(count) != len(repoIDs) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "存在不属于当前产品或未找到的仓库 ID"})
+			return
 		}
 	}
 
@@ -191,6 +210,7 @@ func BatchSyncGitReposHandler(c *gin.Context) {
 	sched := EnsureSyncScheduler(db, decReg, broker)
 
 	opts := gitclient.PipelineOptions{
+		ProductID:          productID,
 		Branch:             strings.TrimSpace(req.Branch),
 		OperatorID:         uid,
 		ForceRecompile:     req.ForceRecompile,
@@ -244,6 +264,17 @@ func ReNormalizeGitRepoHandler(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&req)
 
+	productID := GetProductID(c)
+	var repoCheck models.GitRepo
+	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
+		return
+	}
+
 	uid, opName := currentOperatorName(c)
 	decReg, _ := GetDecoderRegistry()
 	res, err := gitclient.ReNormalizeRepo(
@@ -253,6 +284,8 @@ func ReNormalizeGitRepoHandler(c *gin.Context) {
 		MakeSSEEventBroadcaster(GetGlobalSSEBroker()),
 		repoID,
 		gitclient.PipelineOptions{
+			ProductID:          productID,
+			ProtosDir:          gitclient.ResolveProductProtosDir(&config.AppConfig, productID),
 			OperatorID:         uid,
 			ForceRenormalize:   true,
 			ForceRecompile:     req.Force,
@@ -280,7 +313,7 @@ func ReNormalizeGitRepoHandler(c *gin.Context) {
 
 // GetGitReposBaselineReportHandler 输出全平台共享仓采集与基线试编译报告 (GET /api/git-repos/baseline-report)。
 func GetGitReposBaselineReportHandler(c *gin.Context) {
-	report, err := gitclient.GenerateBaselineReport(c.Request.Context(), models.DB)
+	report, err := gitclient.GenerateBaselineReportForProduct(c.Request.Context(), models.DB, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -290,7 +323,7 @@ func GetGitReposBaselineReportHandler(c *gin.Context) {
 
 // GetGitReposArchSuggestionsHandler 输出平台仓与架构 Subsystem/Module 推荐绑定清单 (GET /api/git-repos/arch-suggestions)。
 func GetGitReposArchSuggestionsHandler(c *gin.Context) {
-	items, err := gitclient.SuggestArchAssignments(c.Request.Context(), models.DB)
+	items, err := gitclient.SuggestArchAssignmentsForProduct(c.Request.Context(), models.DB, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -343,13 +376,16 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
 	var repos []models.GitRepo
-	_ = models.DB.Order("id ASC").Find(&repos).Error
+	_ = applyGitRepoProductScope(models.DB, productID).Order("id ASC").Find(&repos).Error
 	repoByID := make(map[uint64]models.GitRepo, len(repos))
+	productRepoIDs := make([]uint64, 0, len(repos))
 	disabledRepoIDs := make([]uint64, 0)
 	enabledSubRepoIDs := make([]uint64, 0)
 	for _, r := range repos {
 		repoByID[r.ID] = r
+		productRepoIDs = append(productRepoIDs, r.ID)
 		if !r.SyncEnabled {
 			disabledRepoIDs = append(disabledRepoIDs, r.ID)
 			continue
@@ -362,7 +398,17 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 		}
 	}
 
-	q := models.DB.Model(&models.ProtoFile{})
+	if len(productRepoIDs) == 0 {
+		c.JSON(http.StatusOK, gin.H{
+			"view":         view,
+			"total":        0,
+			"summary_only": summaryOnly,
+			"groups":       []any{},
+		})
+		return
+	}
+
+	q := models.DB.Model(&models.ProtoFile{}).Where("git_repo_id IN ?", productRepoIDs)
 	if strings.TrimSpace(c.Query("include_deleted")) != "true" {
 		q = q.Where("is_deleted = false")
 	}
@@ -415,7 +461,7 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, files)
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, files)
 	dtos := make([]ProtoFileDTO, 0, len(files))
 	for _, f := range files {
 		dtos = append(dtos, buildGitProtoFileDTO(f, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName))
@@ -547,7 +593,7 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 // ListProtoImportOwnersHandler 分页返回跨仓导入路径权威归属表 (GET /api/proto-import-owners)。
 func ListProtoImportOwnersHandler(c *gin.Context) {
 	page, pageSize := parseStandardPagination(c)
-	q := models.DB.Model(&models.ProtoImportOwner{})
+	q := applyProductScope(models.DB.Model(&models.ProtoImportOwner{}), GetProductID(c))
 	if src := strings.ToUpper(strings.TrimSpace(c.Query("source"))); src != "" {
 		q = q.Where("source = ?", src)
 	}
@@ -590,9 +636,20 @@ func UpsertProtoImportOwnerHandler(c *gin.Context) {
 		return
 	}
 
+	productID := GetProductID(c)
+	var repoCheck models.GitRepo
+	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, req.OwnerGitRepoID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
+		return
+	}
+
 	_, opName := currentOperatorName(c)
 	var before models.ProtoImportOwner
-	_ = models.DB.Where("logical_path = ?", cleanedPath).Limit(1).Find(&before).Error
+	_ = applyProductScope(models.DB, productID).Where("logical_path = ?", cleanedPath).Limit(1).Find(&before).Error
 
 	owners, err := gitclient.ResolveProtoConflict(c.Request.Context(), models.DB, opName, gitclient.ResolveConflictInput{
 		Kind:           "IMPORT",
@@ -624,7 +681,7 @@ func DeleteProtoImportOwnerHandler(c *gin.Context) {
 		return
 	}
 	var existing models.ProtoImportOwner
-	if err := models.DB.First(&existing, id).Error; err != nil {
+	if err := applyProductScope(models.DB, GetProductID(c)).First(&existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "权威归属记录不存在"})
 			return
@@ -646,7 +703,7 @@ func DeleteProtoImportOwnerHandler(c *gin.Context) {
 
 // ListProtoConflictsHandler 返回跨仓导入路径歧义与符号冲突报告 (GET /api/proto-conflicts)。
 func ListProtoConflictsHandler(c *gin.Context) {
-	report, err := gitclient.DetectConflictsAndMarkExternalCopies(c.Request.Context(), models.DB)
+	report, err := gitclient.DetectConflictsAndMarkExternalCopiesForProduct(c.Request.Context(), models.DB, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -659,6 +716,16 @@ func ResolveProtoConflictHandler(c *gin.Context) {
 	var req gitclient.ResolveConflictInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法"})
+		return
+	}
+	productID := GetProductID(c)
+	var repoCheck models.GitRepo
+	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, req.OwnerGitRepoID).Error; findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
 	_, opName := currentOperatorName(c)
@@ -740,9 +807,27 @@ func HandleGitSyncWebhook(c *gin.Context) {
 		branch = repo.DefaultBranch
 	}
 
+	var repoProductID uint
+	if repo.ProductID != nil && *repo.ProductID > 0 {
+		repoProductID = *repo.ProductID
+	} else {
+		var prodCount int64
+		if cntErr := models.DB.Model(&models.PlatformArchElement{}).
+			Where("type = ?", models.ArchElemTypeProduct).
+			Count(&prodCount).Error; cntErr == nil && prodCount > 0 {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"err_code": "UNASSIGNED_REPO_PRODUCT",
+				"error":    "仓库尚未在 code-bench 绑定 subsystem_id（归属 UNASSIGNED 隔离池），请先补全产品归属再触发同步",
+			})
+			return
+		}
+	}
+
 	decReg, _ := GetDecoderRegistry()
 	sched := EnsureSyncScheduler(models.DB, decReg, GetGlobalSSEBroker())
 	opts := gitclient.PipelineOptions{
+		ProductID:          repoProductID,
+		ProtosDir:          gitclient.ResolveProductProtosDir(&config.AppConfig, repoProductID),
 		Branch:             branch,
 		TriggerBlastRadius: true,
 	}

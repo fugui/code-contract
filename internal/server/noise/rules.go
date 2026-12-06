@@ -16,6 +16,14 @@ const (
 	SettingKeyNoiseServiceRules = "noise_service_rules"
 )
 
+// ProductNoiseSettingKey 返回产品专属噪音规则覆写配置键 (ADR-36 Q4)。
+func ProductNoiseSettingKey(productID uint) string {
+	if productID == 0 {
+		return SettingKeyNoiseServiceRules
+	}
+	return fmt.Sprintf("product.%d.%s", productID, SettingKeyNoiseServiceRules)
+}
+
 // MarkedNoiseServiceDTO 服务台账中已标记为低关注/噪音的服务摘要
 type MarkedNoiseServiceDTO struct {
 	ID               uint64  `json:"id"`
@@ -35,7 +43,9 @@ type NoiseRulePresetDTO struct {
 
 // EffectiveNoiseConfigDTO 团队双源噪音配置聚合视图
 type EffectiveNoiseConfigDTO struct {
+	ProductID       uint                    `json:"product_id"`
 	GlobalRules     []string                `json:"global_rules"`
+	ProductRules    []string                `json:"product_rules"`
 	MarkedServices  []MarkedNoiseServiceDTO `json:"marked_services"`
 	EffectiveRules  []string                `json:"effective_rules"`
 	PresetTemplates []NoiseRulePresetDTO    `json:"preset_templates"`
@@ -65,10 +75,17 @@ func DefaultPresetTemplates() []NoiseRulePresetDTO {
 	}
 }
 
-// LoadEffectiveNoiseConfig 读取全局设置规则与服务台账标记并合并去重生成 SSOT 生效规则
+// LoadEffectiveNoiseConfig 读取全局基线设置规则与台账标记（默认 product_id=0）
 func LoadEffectiveNoiseConfig(ctx context.Context, db *gorm.DB) (*EffectiveNoiseConfigDTO, error) {
+	return LoadEffectiveNoiseConfigForProduct(ctx, db, 0)
+}
+
+// LoadEffectiveNoiseConfigForProduct 读取平台基线 + 产品专属覆写（product.<id>.noise_service_rules）+ 本产品服务台账标记并合并生成 SSOT 生效规则
+func LoadEffectiveNoiseConfigForProduct(ctx context.Context, db *gorm.DB, productID uint) (*EffectiveNoiseConfigDTO, error) {
 	dto := &EffectiveNoiseConfigDTO{
+		ProductID:       productID,
 		GlobalRules:     []string{},
+		ProductRules:    []string{},
 		MarkedServices:  []MarkedNoiseServiceDTO{},
 		EffectiveRules:  []string{},
 		PresetTemplates: DefaultPresetTemplates(),
@@ -84,17 +101,27 @@ func LoadEffectiveNoiseConfig(ctx context.Context, db *gorm.DB) (*EffectiveNoise
 		return nil, fmt.Errorf("读取全局噪音规则失败: %w", err)
 	}
 
+	if productID > 0 {
+		var prodSetting models.ModuleSetting
+		if err := db.WithContext(ctx).Where("setting_key = ?", ProductNoiseSettingKey(productID)).First(&prodSetting).Error; err == nil {
+			dto.ProductRules = agentproto.ParseNoiseRulesText(prodSetting.SettingVal)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("读取产品专属噪音规则失败: %w", err)
+		}
+	}
+
 	var markedRows []models.ModuleService
 	if err := db.WithContext(ctx).
 		Preload("Module").
-		Where("is_noise_service = ?", true).
+		Where("product_id = ? AND is_noise_service = ?", productID, true).
 		Order("id ASC").
 		Find(&markedRows).Error; err != nil {
 		return nil, fmt.Errorf("读取台账噪音服务标记失败: %w", err)
 	}
 
-	combined := make([]string, 0, len(dto.GlobalRules)+len(markedRows)*2)
+	combined := make([]string, 0, len(dto.GlobalRules)+len(dto.ProductRules)+len(markedRows)*2)
 	combined = append(combined, dto.GlobalRules...)
+	combined = append(combined, dto.ProductRules...)
 
 	for _, svc := range markedRows {
 		modName := ""
@@ -120,8 +147,13 @@ func LoadEffectiveNoiseConfig(ctx context.Context, db *gorm.DB) (*EffectiveNoise
 	return dto, nil
 }
 
-// AppendGlobalNoiseRule 校验并追加一条全局噪音规则（去重保序），返回更新后的双源配置
+// AppendGlobalNoiseRule 校验并追加一条全局基线噪音规则（默认写入全局键）
 func AppendGlobalNoiseRule(ctx context.Context, db *gorm.DB, rule, operator string) (*EffectiveNoiseConfigDTO, error) {
+	return AppendNoiseRuleForProduct(ctx, db, 0, rule, operator)
+}
+
+// AppendNoiseRuleForProduct 按 productID 校验并追加一条噪音规则（productID=0 写入平台基线，>0 写入 product.<id>.noise_service_rules）
+func AppendNoiseRuleForProduct(ctx context.Context, db *gorm.DB, productID uint, rule, operator string) (*EffectiveNoiseConfigDTO, error) {
 	if db == nil {
 		return nil, errors.New("数据库未就绪")
 	}
@@ -133,10 +165,16 @@ func AppendGlobalNoiseRule(ctx context.Context, db *gorm.DB, rule, operator stri
 		return nil, err
 	}
 
+	targetKey := ProductNoiseSettingKey(productID)
+	desc := "全局低关注/噪音服务匹配规则（支持 * 通配与 Service:Operation）"
+	if productID > 0 {
+		desc = fmt.Sprintf("产品 #%d 专属低关注/噪音服务匹配规则（支持 * 通配与 Service:Operation）", productID)
+	}
+
 	var setting models.ModuleSetting
-	err := db.WithContext(ctx).Where("setting_key = ?", SettingKeyNoiseServiceRules).First(&setting).Error
+	err := db.WithContext(ctx).Where("setting_key = ?", targetKey).First(&setting).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fmt.Errorf("查询全局噪音规则失败: %w", err)
+		return nil, fmt.Errorf("查询噪音规则失败: %w", err)
 	}
 
 	existing := agentproto.ParseNoiseRulesText(setting.SettingVal)
@@ -148,26 +186,26 @@ func AppendGlobalNoiseRule(ctx context.Context, db *gorm.DB, rule, operator stri
 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		setting = models.ModuleSetting{
-			SettingKey:  SettingKeyNoiseServiceRules,
+			SettingKey:  targetKey,
 			SettingVal:  nextVal,
-			Description: "全局低关注/噪音服务匹配规则（支持 * 通配与 Service:Operation）",
+			Description: desc,
 			UpdatedBy:   operator,
 		}
 		if createErr := db.WithContext(ctx).Create(&setting).Error; createErr != nil {
-			return nil, fmt.Errorf("保存全局噪音规则失败: %w", createErr)
+			return nil, fmt.Errorf("保存噪音规则失败: %w", createErr)
 		}
 	} else {
 		setting.SettingVal = nextVal
 		if setting.Description == "" {
-			setting.Description = "全局低关注/噪音服务匹配规则（支持 * 通配与 Service:Operation）"
+			setting.Description = desc
 		}
 		setting.UpdatedBy = operator
 		if saveErr := db.WithContext(ctx).Save(&setting).Error; saveErr != nil {
-			return nil, fmt.Errorf("更新全局噪音规则失败: %w", saveErr)
+			return nil, fmt.Errorf("更新噪音规则失败: %w", saveErr)
 		}
 	}
 
-	return LoadEffectiveNoiseConfig(ctx, db)
+	return LoadEffectiveNoiseConfigForProduct(ctx, db, productID)
 }
 
 var sqlLikeReplacer = strings.NewReplacer(

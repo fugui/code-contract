@@ -63,6 +63,7 @@ func ListReplayTasks(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的查询参数: " + err.Error()})
 		return
 	}
+	query.ProductID = GetProductID(c)
 
 	items, total, err := sched.ListTasks(c.Request.Context(), query, userID, isAdmin)
 	if err != nil {
@@ -97,6 +98,12 @@ func GetReplayTask(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的任务 ID"})
 		return
+	}
+	if models.DB != nil {
+		if _, findErr := findReplayTaskInProduct(models.DB, GetProductID(c), id); findErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": diff.ErrTaskNotFound.Error()})
+			return
+		}
 	}
 
 	uc := commonAuth.GetUserContext(c)
@@ -135,6 +142,22 @@ func CreateReplayTask(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数校验失败: " + err.Error()})
 		return
+	}
+	productID := GetProductID(c)
+	req.ProductID = productID
+	if models.DB != nil {
+		if req.SessionID > 0 {
+			if _, findErr := findRecordingSessionInProduct(models.DB, productID, req.SessionID); findErr != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "源录制批次不存在或不属于当前产品"})
+				return
+			}
+		}
+		if req.TargetProcessID > 0 {
+			if _, findErr := findProcessInProduct(models.DB, productID, req.TargetProcessID); findErr != nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "目标被测进程不存在或不属于当前产品"})
+				return
+			}
+		}
 	}
 
 	uc := commonAuth.GetUserContext(c)
@@ -206,6 +229,12 @@ func CancelReplayTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的任务 ID"})
 		return
 	}
+	if models.DB != nil {
+		if _, findErr := findReplayTaskInProduct(models.DB, GetProductID(c), id); findErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": diff.ErrTaskNotFound.Error()})
+			return
+		}
+	}
 
 	uc := commonAuth.GetUserContext(c)
 	isAdmin := isCurrentUserAdmin(uc)
@@ -259,6 +288,12 @@ func ListReplayItems(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的任务 ID"})
 		return
+	}
+	if models.DB != nil {
+		if _, findErr := findReplayTaskInProduct(models.DB, GetProductID(c), id); findErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": diff.ErrTaskNotFound.Error()})
+			return
+		}
 	}
 
 	uc := commonAuth.GetUserContext(c)
@@ -325,6 +360,13 @@ func GetReplayItemDetail(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的条目 ID"})
 		return
 	}
+	productID := GetProductID(c)
+	if models.DB != nil {
+		if _, findErr := findReplayTaskInProduct(models.DB, productID, taskID); findErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": diff.ErrTaskNotFound.Error()})
+			return
+		}
+	}
 
 	uc := commonAuth.GetUserContext(c)
 	isAdmin := isCurrentUserAdmin(uc)
@@ -380,7 +422,7 @@ func GetReplayItemDetail(c *gin.Context) {
 			if segCount <= 0 {
 				segCount = 1
 			}
-			baseAnatomy, bErr := recorder.BuildSingleFrameSide(baseRsp, isTruncated, isReplayable, true, segCount, dec)
+			baseAnatomy, bErr := recorder.BuildSingleFrameSideForProduct(productID, baseRsp, isTruncated, isReplayable, true, segCount, dec)
 			if bErr == nil {
 				resp.BaselineRspAnatomy = baseAnatomy
 			}
@@ -388,7 +430,7 @@ func GetReplayItemDetail(c *gin.Context) {
 	}
 
 	if len(item.RawActualPacket) > 0 {
-		actAnatomy, aErr := recorder.BuildSingleFrameSide(item.RawActualPacket, false, false, true, 1, dec)
+		actAnatomy, aErr := recorder.BuildSingleFrameSideForProduct(productID, item.RawActualPacket, false, false, true, 1, dec)
 		if aErr == nil {
 			resp.ActualRspAnatomy = actAnatomy
 		}
@@ -417,6 +459,12 @@ func RediffReplayTask(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数解析失败: " + err.Error()})
 		return
+	}
+	if models.DB != nil {
+		if _, findErr := findReplayTaskInProduct(models.DB, GetProductID(c), id); findErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": diff.ErrTaskNotFound.Error()})
+			return
+		}
 	}
 
 	uc := commonAuth.GetUserContext(c)

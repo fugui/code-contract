@@ -118,6 +118,7 @@ func NormalizeSlug(raw string, used map[string]string, stableKey string, isSubsy
 // ProtoTreeManager 管理 <protos_dir>/{raw,clean}/<subsystem>/<repo> 只读聚合目录树与原子软链切换。
 type ProtoTreeManager struct {
 	ProtosDir string
+	ProductID uint
 }
 
 // NewProtoTreeManager 创建目录树管理器。
@@ -127,6 +128,18 @@ func NewProtoTreeManager(protosDir string) *ProtoTreeManager {
 		dir = config.AppConfig.Storage.GetProtosDir()
 	}
 	return &ProtoTreeManager{ProtosDir: filepath.Clean(dir)}
+}
+
+// NewProtoTreeManagerForProduct 创建绑定指定产品 ID 的目录树管理器。
+func NewProtoTreeManagerForProduct(protosDir string, productID uint) *ProtoTreeManager {
+	dir := strings.TrimSpace(protosDir)
+	if dir == "" {
+		dir = ResolveProductProtosDir(&config.AppConfig, productID)
+	}
+	return &ProtoTreeManager{
+		ProtosDir: filepath.Clean(dir),
+		ProductID: productID,
+	}
 }
 
 func (m *ProtoTreeManager) ensureBaseDirs() error {
@@ -492,7 +505,11 @@ func (m *ProtoTreeManager) ReconcileAll(ctx context.Context, db *gorm.DB) (rebui
 	}
 
 	var repos []models.GitRepo
-	if err := db.WithContext(ctx).Order("id ASC").Find(&repos).Error; err != nil {
+	repoQ := db.WithContext(ctx).Order("id ASC")
+	if m.ProductID > 0 {
+		repoQ = applyGitRepoProductFilter(db.WithContext(ctx), "", m.ProductID).Order("id ASC")
+	}
+	if err := repoQ.Find(&repos).Error; err != nil {
 		return 0, 0, err
 	}
 	repoByID := make(map[uint64]models.GitRepo, len(repos))
@@ -734,7 +751,11 @@ func (m *ProtoTreeManager) rebuildRepoTreesFromDB(
 		rawPaths = append(rawPaths, rp)
 	}
 	stripPG := true
-	if snap, gErr := LoadActiveGovernanceConfig(ctx, db); gErr == nil && snap != nil {
+	govPID := m.ProductID
+	if govPID == 0 && repo.ProductID != nil {
+		govPID = *repo.ProductID
+	}
+	if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, govPID); gErr == nil && snap != nil {
 		rules := (&RuleBasedNormalizer{Config: &snap.Doc}).resolveRepoRules(repo)
 		stripPG = rules.stripPGSegment && !rules.disableStripPG
 	}

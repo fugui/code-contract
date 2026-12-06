@@ -11,17 +11,20 @@ import (
 	"gorm.io/gorm"
 )
 
-const pipelineAdvisoryLockKey = "contract_proto_pipeline"
+func pipelineAdvisoryLockKeyForProduct(productID uint) string {
+	return fmt.Sprintf("contract_proto_pipeline:%d", productID)
+}
 
 var (
-	// ErrPipelineLocked 表示全局四阶段流水线互斥锁当前已被另一项作业持有。
+	// ErrPipelineLocked 表示当前产品的四阶段流水线互斥锁已被另一项作业持有。
 	ErrPipelineLocked = errors.New("全局 Proto 流水线互斥锁已被占用")
-	// ErrPipelineLockTimeout 表示等待全局流水线互斥锁超时。
+	// ErrPipelineLockTimeout 表示等待当前产品流水线互斥锁超时。
 	ErrPipelineLockTimeout = errors.New("等待全局 Proto 流水线互斥锁超时")
 )
 
-// PipelineLockHolder 描述当前持有全局流水线互斥锁的作业信息。
+// PipelineLockHolder 描述当前持有产品流水线互斥锁的作业信息。
 type PipelineLockHolder struct {
+	ProductID  uint      `json:"product_id"`
 	JobType    string    `json:"job_type"` // PIPELINE_RUN | SYNC_ALL | RECONCILE | PUBLISH | REPO_SYNC | MR_MERGE | RENORMALIZE
 	JobID      uint64    `json:"job_id,omitempty"`
 	Holder     string    `json:"holder"`
@@ -47,15 +50,16 @@ func (e *PipelineLockError) Error() string {
 func (e *PipelineLockError) Unwrap() error { return e.Cause }
 
 var (
-	activePipelineLockMu     sync.Mutex
-	activePipelineLockHolder *PipelineLockHolder
+	activePipelineLockMu      sync.Mutex
+	activePipelineLockHolders = make(map[uint]*PipelineLockHolder)
 )
 
-// PipelineLock 代表绑定在独占物理 *sql.Conn 上的 PostgreSQL 会话级咨询锁。
+// PipelineLock 代表绑定在独占物理 *sql.Conn 上的按 product_id 分片 PostgreSQL 会话级咨询锁。
 type PipelineLock struct {
-	conn   *sql.Conn
-	holder PipelineLockHolder
-	once   sync.Once
+	conn    *sql.Conn
+	lockKey string
+	holder  PipelineLockHolder
+	once    sync.Once
 }
 
 // Release 解锁并归还独占数据库连接。
@@ -65,23 +69,27 @@ func (l *PipelineLock) Release() {
 	}
 	l.once.Do(func() {
 		activePipelineLockMu.Lock()
-		if activePipelineLockHolder != nil &&
-			activePipelineLockHolder.JobType == l.holder.JobType &&
-			activePipelineLockHolder.AcquiredAt.Equal(l.holder.AcquiredAt) {
-			activePipelineLockHolder = nil
+		if cur := activePipelineLockHolders[l.holder.ProductID]; cur != nil &&
+			cur.JobType == l.holder.JobType &&
+			cur.AcquiredAt.Equal(l.holder.AcquiredAt) {
+			delete(activePipelineLockHolders, l.holder.ProductID)
 		}
 		activePipelineLockMu.Unlock()
 
 		if l.conn != nil {
+			key := l.lockKey
+			if key == "" {
+				key = pipelineAdvisoryLockKeyForProduct(l.holder.ProductID)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_, _ = l.conn.ExecContext(ctx, `SELECT pg_advisory_unlock(hashtext($1))`, pipelineAdvisoryLockKey)
+			_, _ = l.conn.ExecContext(ctx, `SELECT pg_advisory_unlock(hashtext($1))`, key)
 			cancel()
 			_ = l.conn.Close()
 		}
 	})
 }
 
-// TryAcquirePipelineLock 非阻塞尝试获取全局流水线会话级咨询锁。
+// TryAcquirePipelineLock 非阻塞尝试获取按 holder.ProductID 分片的流水线会话级咨询锁。
 func TryAcquirePipelineLock(ctx context.Context, db *gorm.DB, holder PipelineLockHolder) (*PipelineLock, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
@@ -98,14 +106,15 @@ func TryAcquirePipelineLock(ctx context.Context, db *gorm.DB, holder PipelineLoc
 		return nil, err
 	}
 
+	lockKey := pipelineAdvisoryLockKeyForProduct(holder.ProductID)
 	var acquired bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext($1))`, pipelineAdvisoryLockKey).Scan(&acquired); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext($1))`, lockKey).Scan(&acquired); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	if !acquired {
 		_ = conn.Close()
-		cur := GetActivePipelineLockHolder()
+		cur := GetActivePipelineLockHolder(holder.ProductID)
 		return nil, &PipelineLockError{
 			Cause:  ErrPipelineLocked,
 			Holder: cur,
@@ -117,16 +126,17 @@ func TryAcquirePipelineLock(ctx context.Context, db *gorm.DB, holder PipelineLoc
 	}
 	activePipelineLockMu.Lock()
 	copyHolder := holder
-	activePipelineLockHolder = &copyHolder
+	activePipelineLockHolders[holder.ProductID] = &copyHolder
 	activePipelineLockMu.Unlock()
 
 	return &PipelineLock{
-		conn:   conn,
-		holder: holder,
+		conn:    conn,
+		lockKey: lockKey,
+		holder:  holder,
 	}, nil
 }
 
-// AcquirePipelineLockWithTimeout 在指定超时时间内轮询等待全局流水线互斥锁（供单仓同步与 MR 合入落库使用）。
+// AcquirePipelineLockWithTimeout 在指定超时时间内轮询等待按 holder.ProductID 分片的流水线互斥锁（供单仓同步与 MR 合入落库使用）。
 func AcquirePipelineLockWithTimeout(ctx context.Context, db *gorm.DB, holder PipelineLockHolder, timeout time.Duration) (*PipelineLock, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
@@ -146,7 +156,7 @@ func AcquirePipelineLockWithTimeout(ctx context.Context, db *gorm.DB, holder Pip
 		if time.Now().After(deadline) {
 			return nil, &PipelineLockError{
 				Cause:  ErrPipelineLockTimeout,
-				Holder: GetActivePipelineLockHolder(),
+				Holder: GetActivePipelineLockHolder(holder.ProductID),
 			}
 		}
 		select {
@@ -157,22 +167,31 @@ func AcquirePipelineLockWithTimeout(ctx context.Context, db *gorm.DB, holder Pip
 	}
 }
 
-// GetActivePipelineLockHolder 返回本进程当前已知的锁持有作业信息（未持有则返回 nil）。
-func GetActivePipelineLockHolder() *PipelineLockHolder {
+// GetActivePipelineLockHolder 返回本进程指定产品（默认 0）当前已知的锁持有作业信息（未持有则返回 nil）。
+func GetActivePipelineLockHolder(productID ...uint) *PipelineLockHolder {
+	var pid uint
+	if len(productID) > 0 {
+		pid = productID[0]
+	}
 	activePipelineLockMu.Lock()
 	defer activePipelineLockMu.Unlock()
-	if activePipelineLockHolder == nil {
+	cur := activePipelineLockHolders[pid]
+	if cur == nil {
 		return nil
 	}
-	cp := *activePipelineLockHolder
+	cp := *cur
 	return &cp
 }
 
-// SetActivePipelineLockJobID 在获取锁创建持久化任务记录后补充更新其 JobID。
-func SetActivePipelineLockJobID(jobID uint64) {
+// SetActivePipelineLockJobID 在获取锁创建持久化任务记录后补充更新对应产品的 JobID。
+func SetActivePipelineLockJobID(jobID uint64, productID ...uint) {
+	var pid uint
+	if len(productID) > 0 {
+		pid = productID[0]
+	}
 	activePipelineLockMu.Lock()
 	defer activePipelineLockMu.Unlock()
-	if activePipelineLockHolder != nil {
-		activePipelineLockHolder.JobID = jobID
+	if cur := activePipelineLockHolders[pid]; cur != nil {
+		cur.JobID = jobID
 	}
 }
