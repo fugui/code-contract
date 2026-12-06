@@ -251,6 +251,9 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 				if existing.WorkDir == "" && meta.workDir != "" {
 					existing.WorkDir = meta.workDir
 				}
+				if len(existing.LoadedLibs) == 0 && len(meta.loadedLibs) > 0 {
+					existing.LoadedLibs = meta.loadedLibs
+				}
 			}
 			if rootPrefix != "" && (existing.ExePath != "" || existing.WorkDir != "" || existing.Cmdline != "") &&
 				!ebpf.MatchPathPrefix(rootPrefix, existing.ExePath, existing.WorkDir, existing.Cmdline) {
@@ -273,6 +276,7 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 			ExePath:     meta.exePath,
 			WorkDir:     meta.workDir,
 			Cmdline:     meta.cmdline,
+			LoadedLibs:  meta.loadedLibs,
 			CSGEndpoint: csgAddr,
 		}
 		procByPID[pid] = np
@@ -318,7 +322,11 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 	sort.Slice(procOrder, func(i, j int) bool { return procOrder[i] < procOrder[j] })
 	fused := make([]agentproto.DiscoveredProcess, 0, len(procOrder))
 	for _, pid := range procOrder {
-		fused = append(fused, *procByPID[pid])
+		dp := procByPID[pid]
+		if len(dp.LoadedLibs) == 0 && pid > 0 {
+			dp.LoadedLibs = readLoadedBusinessLibs(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10)))
+		}
+		fused = append(fused, *dp)
 	}
 	return report, fused, nil
 }

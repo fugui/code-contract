@@ -92,8 +92,9 @@ type DiscoveryProcessGroupDTO struct {
 	ListenPorts           []uint16                  `json:"listen_ports"`
 	ObservedRole          string                    `json:"observed_role"`       // SERVER | CLIENT_ONLY | DUAL
 	ObservedTransports    []string                  `json:"observed_transports"` // ["TCP"] / ["MESH"] / ["TCP","MESH"]
-	EnrollStatus          string                    `json:"enroll_status"`       // UNENROLLED | ENROLLED_DISARMED | ARMED_READY | ARMED_NEED_RECONNECT
-	IdentityMatch         string                    `json:"identity_match"`      // MATCHED | AMBIGUOUS | LOW_CONFIDENCE | NEW
+	LoadedLibs            []string                  `json:"loaded_libs,omitempty"`
+	EnrollStatus          string                    `json:"enroll_status"`  // UNENROLLED | ENROLLED_DISARMED | ARMED_READY | ARMED_NEED_RECONNECT
+	IdentityMatch         string                    `json:"identity_match"` // MATCHED | AMBIGUOUS | LOW_CONFIDENCE | NEW
 	Candidates            []ProcessCandidateDTO     `json:"candidates,omitempty"`
 	ArchProcessID         *uint64                   `json:"arch_process_id,omitempty"`
 	ArchProcessCode       string                    `json:"arch_process_code,omitempty"`
@@ -426,6 +427,7 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 		pids        map[uint32]struct{}
 		listenPorts map[uint16]struct{}
 		transports  map[string]struct{}
+		loadedLibs  map[string]struct{}
 		services    map[string]*svcAccum
 		subs        map[string]*subAccum
 	}
@@ -586,6 +588,7 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 				pids:        make(map[uint32]struct{}),
 				listenPorts: make(map[uint16]struct{}),
 				transports:  make(map[string]struct{}),
+				loadedLibs:  make(map[string]struct{}),
 				services:    make(map[string]*svcAccum),
 				subs:        make(map[string]*subAccum),
 			}
@@ -619,6 +622,11 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 			for _, tr := range dp.Transports {
 				if normTr := normalizeTransportLabel(tr); normTr != "" {
 					g.transports[normTr] = struct{}{}
+				}
+			}
+			for _, lib := range dp.LoadedLibs {
+				if trimmedLib := strings.TrimSpace(lib); trimmedLib != "" {
+					g.loadedLibs[trimmedLib] = struct{}{}
 				}
 			}
 		}
@@ -994,6 +1002,7 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 			ListenPorts:           ports,
 			ObservedRole:          role,
 			ObservedTransports:    transports,
+			LoadedLibs:            sortedStringSet(g.loadedLibs),
 			EnrollStatus:          matchResult.enrollStatus,
 			IdentityMatch:         matchResult.identityMatch,
 			Candidates:            matchResult.candidates,

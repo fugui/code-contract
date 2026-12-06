@@ -654,3 +654,60 @@ func TestLocateCSGEndpoints_FiltersByRootPathAndPopulatesExePath(t *testing.T) {
 		t.Fatalf("expected only env_b csg_server on :31807, got %+v", epsEnvB)
 	}
 }
+
+func TestParseProcMapsBusinessLibs_FiltersSystemAndDedupes(t *testing.T) {
+	sample := strings.Join([]string{
+		"7f1000-7f1010 r-xp 00000000 08:01 11 /lib/x86_64-linux-gnu/libc-2.31.so",
+		"7f1010-7f1020 r-xp 00000000 08:01 12 /usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+		"7f1020-7f1030 r-xp 00000000 08:01 13 /usr/local/lib/libssl.so.3",
+		"7f1030-7f1040 r-xp 00000000 00:00 0 [vdso]",
+		"7f1040-7f1050 r-xp 00000000 08:01 21 /opt/app/lib/libcommon_auth.so",
+		"7f1050-7f1060 r--p 00010000 08:01 21 /opt/app/lib/libcommon_auth.so",
+		"7f1060-7f1070 r-xp 00000000 08:01 22 /opt/app/plugins/liborder_pricing.so.1.2 (deleted)",
+		"7f1070-7f1080 r-xp 00000000 08:01 23 /opt/app/lib/libpthread.so.0",
+		"7f1080-7f1090 r-xp 00000000 08:01 24 /opt/app/bin/sut-order",
+	}, "\n")
+
+	libs := csg.ParseProcMapsBusinessLibs(strings.NewReader(sample))
+	want := []string{"libcommon_auth.so", "liborder_pricing.so.1.2"}
+	if len(libs) != len(want) || libs[0] != want[0] || libs[1] != want[1] {
+		t.Fatalf("ParseProcMapsBusinessLibs() = %v, want %v", libs, want)
+	}
+}
+
+func TestDiscoverAndFuse_SamplesLoadedLibsFromProcMaps(t *testing.T) {
+	procRoot := t.TempDir()
+	pidDir := filepath.Join(procRoot, "5150")
+	if err := os.MkdirAll(pidDir, 0o755); err != nil {
+		t.Fatalf("mkdir pid dir failed: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(pidDir, "comm"), []byte("sut-order\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("/opt/env_a/bin/sut-order\x00--port=9001"), 0o644)
+	_ = os.Symlink("/opt/env_a/bin/sut-order", filepath.Join(pidDir, "exe"))
+	_ = os.Symlink("/opt/env_a", filepath.Join(pidDir, "cwd"))
+	mapsContent := strings.Join([]string{
+		"7f0000-7f0010 r-xp 00000000 08:01 1 /lib64/ld-linux-x86-64.so.2",
+		"7f0020-7f0030 r-xp 00000000 08:01 2 /opt/env_a/lib/liborder_core.so",
+		"7f0040-7f0050 r-xp 00000000 08:01 3 /opt/env_a/lib/libcommon_auth.so",
+	}, "\n")
+	_ = os.WriteFile(filepath.Join(pidDir, "maps"), []byte(mapsContent), 0o644)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, fused, err := csg.DiscoverAndFuse(ctx, csg.DiscovererConfig{
+		Locate: csg.LocateOptions{ProcRoot: procRoot},
+		LocalPIDs: []agentproto.DiscoveredProcess{
+			{PID: 5150, ListenPort: 9001, ExeName: "sut-order"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DiscoverAndFuse failed: %v", err)
+	}
+	if len(fused) != 1 {
+		t.Fatalf("expected 1 fused process, got %d", len(fused))
+	}
+	wantLibs := []string{"libcommon_auth.so", "liborder_core.so"}
+	if len(fused[0].LoadedLibs) != len(wantLibs) || fused[0].LoadedLibs[0] != wantLibs[0] || fused[0].LoadedLibs[1] != wantLibs[1] {
+		t.Fatalf("fused LoadedLibs = %v, want %v", fused[0].LoadedLibs, wantLibs)
+	}
+}

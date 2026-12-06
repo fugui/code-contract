@@ -28,6 +28,8 @@ type Operator struct {
 // InboxQuery 架构收件箱过滤与分页参数
 type InboxQuery struct {
 	ProductID     uint
+	UserID        uint
+	OnlyMine      bool
 	Kind          string
 	ArchProcessID uint64
 	Search        string
@@ -42,6 +44,8 @@ type InboxCountsDTO struct {
 	PlacementDriftCount int `json:"placement_drift_count"`
 	DepSuggestionCount  int `json:"dep_suggestion_count"`
 	MultiInstanceCount  int `json:"multi_instance_count"`
+	DetachedCount       int `json:"detached_count,omitempty"`
+	RecommendationCount int `json:"recommendation_count,omitempty"`
 	TotalPending        int `json:"total_pending"`
 }
 
@@ -116,13 +120,15 @@ type InboxProcessGroupDTO struct {
 
 // ArchInboxResponseDTO GET /api/arch/inbox 响应结构
 type ArchInboxResponseDTO struct {
-	Summary                InboxCountsDTO             `json:"summary"`
-	ProcessGroups          []InboxProcessGroupDTO     `json:"process_groups"`
-	DepSuggestions         []DepSuggestionDTO         `json:"dep_suggestions"`
-	ContractInstanceGroups []ContractInstanceGroupDTO `json:"contract_instance_groups"`
-	Total                  int                        `json:"total"`
-	Page                   int                        `json:"page"`
-	PageSize               int                        `json:"page_size"`
+	Summary                InboxCountsDTO                     `json:"summary"`
+	ProcessGroups          []InboxProcessGroupDTO             `json:"process_groups"`
+	DepSuggestions         []DepSuggestionDTO                 `json:"dep_suggestions"`
+	ContractInstanceGroups []ContractInstanceGroupDTO         `json:"contract_instance_groups"`
+	DetachedProfiles       []DetachedArchProfileDTO           `json:"detached_profiles,omitempty"`
+	BindingRecommendations *BindingRecommendationsResponseDTO `json:"binding_recommendations,omitempty"`
+	Total                  int                                `json:"total"`
+	Page                   int                                `json:"page"`
+	PageSize               int                                `json:"page_size"`
 }
 
 // BuildArchInbox 聚合权威 SHARED 环境 + CONFIRMED 进程的未认领、多宿主、放置漂移与反向依赖建议
@@ -453,6 +459,85 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 		}
 	}
 
+	recs, recErr := BuildBindingRecommendations(ctx, db, BindingRecommendationQuery{
+		ProductID:     q.ProductID,
+		UserID:        q.UserID,
+		OnlyMine:      q.OnlyMine,
+		ArchProcessID: q.ArchProcessID,
+	})
+	if recErr != nil {
+		return nil, recErr
+	}
+
+	svcCountByMod := make(map[uint]int)
+	for _, s := range allSvcs {
+		if s.ModuleElementID != nil {
+			svcCountByMod[*s.ModuleElementID]++
+		}
+	}
+	detached := make([]DetachedArchProfileDTO, 0)
+	for _, p := range snap.ProfilesByElemID {
+		_, stillInProduct := snap.ElementsByID[p.ArchElementID]
+		if p.Status == models.ArchProfileStatusDetached || !stillInProduct {
+			reason := p.DetachedReason
+			if reason == "" && !stillInProduct {
+				reason = models.DetachedReasonElementDeleted
+			}
+			detached = append(detached, DetachedArchProfileDTO{
+				ID:               p.ID,
+				ArchElementID:    p.ArchElementID,
+				ElementType:      p.ElementType,
+				CachedIdentifier: p.CachedIdentifier,
+				CachedName:       p.CachedName,
+				CachedParentID:   p.CachedParentID,
+				DetachedReason:   reason,
+				LayerLevel:       p.LayerLevel,
+				ModuleKind:       p.ModuleKind,
+				BoundProcessCnt:  len(snap.BoundArchProcessIDs(p.ArchElementID)),
+				ServiceCount:     svcCountByMod[p.ArchElementID],
+			})
+		}
+	}
+	sort.Slice(detached, func(i, j int) bool { return detached[i].ArchElementID < detached[j].ArchElementID })
+
+	summary.DetachedCount = len(detached)
+	summary.RecommendationCount = recs.TotalCount
+
+	if q.OnlyMine && q.UserID > 0 {
+		recClaimSvcMine := make(map[uint64]bool, len(recs.ServiceClaimRecs))
+		for _, r := range recs.ServiceClaimRecs {
+			if r.IsMine {
+				recClaimSvcMine[r.ServiceID] = true
+			}
+		}
+		filteredGroups := make([]InboxProcessGroupDTO, 0, len(groups))
+		for _, g := range groups {
+			kept := make([]InboxServiceItemDTO, 0, len(g.Items))
+			for _, it := range g.Items {
+				if it.ModuleID != nil {
+					if snap.IsUserStakeholderInSnapshot(uint(*it.ModuleID), q.UserID, true) {
+						kept = append(kept, it)
+					}
+				} else if recClaimSvcMine[it.ServiceID] {
+					kept = append(kept, it)
+				}
+			}
+			if len(kept) > 0 {
+				g.Items = kept
+				filteredGroups = append(filteredGroups, g)
+			}
+		}
+		groups = filteredGroups
+
+		filteredDepSugs := make([]DepSuggestionDTO, 0, len(filteredDeps))
+		for _, d := range filteredDeps {
+			if snap.IsUserStakeholderInSnapshot(uint(d.ProviderModuleID), q.UserID, true) {
+				filteredDepSugs = append(filteredDepSugs, d)
+			}
+		}
+		filteredDeps = filteredDepSugs
+	}
+
 	totalGroups := len(groups)
 	start := (q.Page - 1) * q.PageSize
 	var pagedGroups []InboxProcessGroupDTO
@@ -471,6 +556,8 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 		ProcessGroups:          pagedGroups,
 		DepSuggestions:         filteredDeps,
 		ContractInstanceGroups: filteredContractGroups,
+		DetachedProfiles:       detached,
+		BindingRecommendations: recs,
 		Total:                  totalGroups,
 		Page:                   q.Page,
 		PageSize:               q.PageSize,

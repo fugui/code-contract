@@ -40,8 +40,14 @@ func GetArchInbox(c *gin.Context) {
 		archProcID = parsed
 	}
 
+	op, _ := currentTopologyOperator(c)
+	onlyMineRaw := strings.ToLower(strings.TrimSpace(c.Query("only_mine")))
+	onlyMine := onlyMineRaw == "true" || onlyMineRaw == "1"
+
 	resp, err := topology.BuildArchInbox(c.Request.Context(), models.DB, topology.InboxQuery{
 		ProductID:     GetProductID(c),
+		UserID:        op.UserID,
+		OnlyMine:      onlyMine,
 		Kind:          strings.TrimSpace(c.Query("kind")),
 		ArchProcessID: archProcID,
 		Search:        strings.TrimSpace(c.Query("search")),

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/internal/server/gitclient"
 	"code-contract/models"
@@ -342,4 +343,78 @@ func TestBuildScaleFixturesDistribution(t *testing.T) {
 		t.Fatalf("expected 100 scale fixtures, got %d", len(items))
 	}
 	_ = config.AppConfig
+}
+
+func TestSeedSandboxDB_ProductIsolation_Artifacts_And_OptionalBindings(t *testing.T) {
+	if os.Getenv("TEST_DB_DSN") == "" {
+		t.Skip("TEST_DB_DSN 未配置，跳过沙箱数据库集成测试")
+	}
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB failed: %v", err)
+	}
+
+	// 另造一个独立产品验证 CleanSandboxDB 不会误删其他产品数据
+	otherProd := models.PlatformArchElement{Identifier: "KEEP_OTHER_PROD", NameCn: "保留产品", NameEn: "KEEP_OTHER_PROD", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&otherProd).Error; err != nil {
+		t.Fatalf("create otherProd failed: %v", err)
+	}
+
+	fixtures := StandardFixtures()
+	// 1. 默认 SeedBindings=false：创建 SANDBOX_DEMO（含直挂模块、N:M 公共模块、artifacts 与 repositories.subsystem_id），物理进程与绑定留白
+	sum1, err := SeedSandboxDB(context.Background(), db, fixtures, SeedOptions{})
+	if err != nil {
+		t.Fatalf("SeedSandboxDB(default) failed: %v", err)
+	}
+	if sum1.SubsystemsUpserted != 6 || sum1.ModulesUpserted < 10 {
+		t.Fatalf("unexpected SeedSummary: %+v", sum1)
+	}
+
+	var sbxProd models.PlatformArchElement
+	if err := db.Where("type = ? AND identifier = ?", models.ArchElemTypeProduct, "SANDBOX_DEMO").First(&sbxProd).Error; err != nil {
+		t.Fatalf("SANDBOX_DEMO product missing: %v", err)
+	}
+	var directMod, commonAuthMod models.PlatformArchElement
+	if err := db.Where("identifier = ?", "SBX_GATEWAY_DIRECT").First(&directMod).Error; err != nil {
+		t.Fatalf("SBX_GATEWAY_DIRECT missing: %v", err)
+	}
+	var parentElem models.PlatformArchElement
+	_ = db.First(&parentElem, *directMod.ParentID).Error
+	if parentElem.Type != models.ArchElemTypeSubsystem {
+		t.Fatalf("SBX_GATEWAY_DIRECT 期望直挂 subsystem，实际父节点: %s", parentElem.Type)
+	}
+	if err := db.Where("identifier = ?", "SBX_COMMON_AUTH").First(&commonAuthMod).Error; err != nil || commonAuthMod.Artifacts == "" {
+		t.Fatalf("SBX_COMMON_AUTH 或其 artifacts 缺失: %+v err=%v", commonAuthMod, err)
+	}
+	var alignedOrderRepo models.GitRepo
+	if err := db.Where("name = ?", "sandbox-order-gateway").First(&alignedOrderRepo).Error; err != nil || alignedOrderRepo.ProductID == nil || *alignedOrderRepo.ProductID != sbxProd.ID {
+		t.Fatalf("sandbox-order-gateway 应自动对齐到 SANDBOX_DEMO(%d)，实际: %+v err=%v", sbxProd.ID, alignedOrderRepo, err)
+	}
+	var procCnt, bindCnt int64
+	db.Model(&models.ArchProcess{}).Where("product_id = ?", sbxProd.ID).Count(&procCnt)
+	db.Model(&models.ModuleProcessBinding{}).Where("product_id = ?", sbxProd.ID).Count(&bindCnt)
+	if procCnt != 0 || bindCnt != 0 {
+		t.Fatalf("默认 SeedBindings=false 时物理侧应留白，实际 procs=%d bindings=%d", procCnt, bindCnt)
+	}
+
+	// 2. SeedBindings=true：生成进程蓝图与 SBX_COMMON_AUTH 3 进程 N:M 绑定
+	if _, err := SeedSandboxDB(context.Background(), db, fixtures, SeedOptions{SeedBindings: true}); err != nil {
+		t.Fatalf("SeedSandboxDB(SeedBindings=true) failed: %v", err)
+	}
+	var commonBindCnt int64
+	db.Model(&models.ModuleProcessBinding{}).Where("product_id = ? AND module_element_id = ?", sbxProd.ID, commonAuthMod.ID).Count(&commonBindCnt)
+	if commonBindCnt != 3 {
+		t.Fatalf("SeedBindings=true 期望 SBX_COMMON_AUTH 绑定 3 个进程，实际 %d", commonBindCnt)
+	}
+
+	// 3. CleanSandboxDB 精准清理 SANDBOX_DEMO 且保留 KEEP_OTHER_PROD
+	if _, err := CleanSandboxDB(context.Background(), db, t.TempDir(), ""); err != nil {
+		t.Fatalf("CleanSandboxDB failed: %v", err)
+	}
+	var keepCnt, sbxCnt int64
+	db.Model(&models.PlatformArchElement{}).Where("identifier = ?", "KEEP_OTHER_PROD").Count(&keepCnt)
+	db.Model(&models.PlatformArchElement{}).Where("identifier = ?", "SANDBOX_DEMO").Count(&sbxCnt)
+	if keepCnt != 1 || sbxCnt != 0 {
+		t.Fatalf("CleanSandboxDB 产品隔离异常: keep=%d sbx=%d", keepCnt, sbxCnt)
+	}
 }

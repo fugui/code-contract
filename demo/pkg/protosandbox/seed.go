@@ -20,6 +20,7 @@ import (
 // SeedOptions 控制沙箱数据库播种行为。
 type SeedOptions struct {
 	IncludeScaleRepos bool
+	SeedBindings      bool
 }
 
 // SeedSummary 汇总沙箱播种结果。
@@ -42,8 +43,8 @@ type CleanSummary struct {
 	CacheRemoved        bool  `json:"cache_removed"`
 }
 
-// SeedSandboxDB 幂等播种平台 repositories、三级架构数字孪生、多实现契约、标准词汇与治理配置。
-func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, _ SeedOptions) (*SeedSummary, error) {
+// SeedSandboxDB 幂等播种 SANDBOX_DEMO 产品四级树、平台 repositories（附 subsystem_id）、对齐仓与可选物理绑定。
+func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opts SeedOptions) (*SeedSummary, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
@@ -57,17 +58,43 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, _ S
 		return nil, err
 	}
 
-	// 1. 播种平台 repositories 表（仅 sandbox-* 命名空间）
+	// 0. 先播种 SANDBOX_DEMO 产品与 SBX_* 子系统，使后续 repositories.subsystem_id 可直接指向真实子系统
+	productEl, subByCode, fgBySubCode, err := ensureSandboxTreeBase(ctx, db, user.ID, summary)
+	if err != nil {
+		return nil, err
+	}
+
+	subCodeForServiceGroup := map[string]string{
+		"SBX-PLATFORM": "SBX_PLATFORM",
+		"SBX-TRADE":    "SBX_TRADE",
+		"SBX-ASSET":    "SBX_ASSET",
+		"SBX-FULFILL":  "SBX_FULFILL",
+		"SBX-PAYMENT":  "SBX_PAYMENT",
+		"SBX-FAB":      "SBX_FABCTRL",
+		"SBX-TOOLS":    "SBX_PLATFORM",
+	}
+
+	// 1. 播种平台 repositories 表（仅 sandbox-* 命名空间，已分配子系统的仓写入 subsystem_id）
+	repoIDByName := make(map[string]uint, len(fixtures))
 	for _, fx := range fixtures {
 		sg := strings.TrimSpace(fx.ServiceGroup)
 		if len(sg) > 30 {
 			sg = sg[:30]
 		}
+		var subIDPtr *uint
+		if subCode, ok := subCodeForServiceGroup[sg]; ok {
+			if subEl, exists := subByCode[subCode]; exists {
+				sid := subEl.ID
+				subIDPtr = &sid
+			}
+		}
+
 		var existing models.Repository
 		findErr := db.WithContext(ctx).Where("name = ?", fx.Name).First(&existing).Error
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			rec := models.Repository{
 				DepartmentID: &dept.ID,
+				SubsystemID:  subIDPtr,
 				Name:         fx.Name,
 				URL:          fx.RepoURL(),
 				HTTPURL:      fx.RepoURL(),
@@ -79,12 +106,14 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, _ S
 			if cErr := db.WithContext(ctx).Create(&rec).Error; cErr != nil {
 				return nil, fmt.Errorf("创建平台仓 %s 失败: %w", fx.Name, cErr)
 			}
+			repoIDByName[fx.Name] = rec.ID
 			summary.RepositoriesUpserted++
 		} else if findErr != nil {
 			return nil, fmt.Errorf("查询平台仓 %s 失败: %w", fx.Name, findErr)
 		} else {
 			if uErr := db.WithContext(ctx).Model(&existing).Updates(map[string]any{
 				"department_id": dept.ID,
+				"subsystem_id":  subIDPtr,
 				"url":           fx.RepoURL(),
 				"http_url":      fx.RepoURL(),
 				"owner_id":      user.ID,
@@ -94,17 +123,18 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, _ S
 			}).Error; uErr != nil {
 				return nil, fmt.Errorf("更新平台仓 %s 失败: %w", fx.Name, uErr)
 			}
+			repoIDByName[fx.Name] = existing.ID
 			summary.RepositoriesUpserted++
 		}
 	}
 
-	// 2. 对齐 contract_git_repos 并为特定沙箱仓设置默认治理覆写
+	// 2. 对齐 contract_git_repos 并自动归入 SANDBOX_DEMO 产品域
 	if _, _, _, alignErr := gitclient.AlignPlatformRepositories(ctx, db); alignErr != nil {
 		return nil, fmt.Errorf("对齐 contract_git_repos 失败: %w", alignErr)
 	}
 
-	// 3. 播种架构数字孪生（SBX_* 子系统 / 功能组 / 进程组 / sbx-* 进程 / 模块 / 服务 / 依赖）
-	if err := seedSandboxArchitecture(ctx, db, user.ID, summary); err != nil {
+	// 3. 播种逻辑模块（含直挂子系统样本、公共 N:M 模块与 artifacts/repo_id 元数据）、服务、依赖及可选物理绑定
+	if err := seedSandboxArchitecture(ctx, db, user.ID, productEl, subByCode, fgBySubCode, repoIDByName, opts.SeedBindings, summary); err != nil {
 		return nil, err
 	}
 
@@ -178,10 +208,10 @@ func ensureSandboxArchElement(ctx context.Context, db *gorm.DB, elemType, identi
 	return el, nil
 }
 
-func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary *SeedSummary) error {
+func ensureSandboxTreeBase(ctx context.Context, db *gorm.DB, uid uint, summary *SeedSummary) (models.PlatformArchElement, map[string]models.PlatformArchElement, map[string]models.PlatformArchElement, error) {
 	productEl, err := ensureSandboxArchElement(ctx, db, models.ArchElemTypeProduct, "SANDBOX_DEMO", "沙箱演示产品", nil, uid, "code-contract 本地沙箱数字孪生产品域")
 	if err != nil {
-		return err
+		return models.PlatformArchElement{}, nil, nil, err
 	}
 	productID := productEl.ID
 
@@ -204,15 +234,15 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 	for _, sp := range subSpecs {
 		sub, sErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeSubsystem, sp.Code, sp.Name, &productEl.ID, uid, sp.Desc)
 		if sErr != nil {
-			return sErr
+			return productEl, nil, nil, sErr
 		}
 		prof, pErr := models.EnsureArchProfile(db.WithContext(ctx), productID, sub, uid)
 		if pErr != nil {
-			return pErr
+			return productEl, nil, nil, pErr
 		}
 		if prof.LayerLevel != sp.Layer {
 			if uErr := db.WithContext(ctx).Model(&prof).Update("layer_level", sp.Layer).Error; uErr != nil {
-				return uErr
+				return productEl, nil, nil, uErr
 			}
 		}
 		subByCode[sp.Code] = sub
@@ -221,109 +251,151 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		fgCode := sp.Code + "_ROOT"
 		fg, fErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeGroup, fgCode, sp.Name+"核心组", &sub.ID, uid, sp.Desc)
 		if fErr != nil {
-			return fErr
+			return productEl, nil, nil, fErr
 		}
 		fgBySubCode[sp.Code] = fg
 	}
+	return productEl, subByCode, fgBySubCode, nil
+}
 
-	pgrpSpecs := []struct {
-		Code string
-		Name string
-	}{
-		{"SBX_ECOM_CLUSTER", "沙箱电商微前端集群"},
-		{"SBX_FAB_CLUSTER", "沙箱设备控制集群"},
-	}
-	pgrpByCode := make(map[string]models.ArchProcessGroup, len(pgrpSpecs))
-	for i, sp := range pgrpSpecs {
-		var pg models.ArchProcessGroup
-		err := db.WithContext(ctx).Where("product_id = ? AND code = ?", productID, sp.Code).First(&pg).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			pg = models.ArchProcessGroup{
-				ProductID: productID,
-				Code:      sp.Code,
-				Name:      sp.Name,
-				SortOrder: i + 1,
-				CreatedBy: uid,
-				UpdatedBy: uid,
-			}
-			if cErr := db.WithContext(ctx).Create(&pg).Error; cErr != nil {
-				return fmt.Errorf("创建进程组 %s 失败: %w", sp.Code, cErr)
-			}
-		} else if err != nil {
-			return err
-		}
-		pgrpByCode[sp.Code] = pg
-	}
+func seedSandboxArchitecture(
+	ctx context.Context,
+	db *gorm.DB,
+	uid uint,
+	productEl models.PlatformArchElement,
+	subByCode map[string]models.PlatformArchElement,
+	fgBySubCode map[string]models.PlatformArchElement,
+	repoIDByName map[string]uint,
+	seedBindings bool,
+	summary *SeedSummary,
+) error {
+	productID := productEl.ID
 
-	procSpecs := []struct {
-		Code      string
-		Name      string
-		GroupCode string
-		Port      int
-		Role      string
-		Cmd       string
-	}{
-		{"sbx-sut-order", "订单中枢网关 (SUT)", "SBX_ECOM_CLUSTER", 9001, models.ArchProcRoleDual, "sut-order"},
-		{"sbx-backend-account", "账户资产服务", "SBX_ECOM_CLUSTER", 9002, models.ArchProcRoleServer, "backend-account"},
-		{"sbx-backend-inventory", "库存履约服务", "SBX_ECOM_CLUSTER", 9003, models.ArchProcRoleServer, "backend-inventory"},
-		{"sbx-payment-alipay", "支付宝支付通道", "SBX_ECOM_CLUSTER", 9004, models.ArchProcRoleServer, "backend-payment --channel=ALIPAY"},
-		{"sbx-payment-wechat", "微信支付通道", "SBX_ECOM_CLUSTER", 9005, models.ArchProcRoleServer, "backend-payment --channel=WECHAT"},
-		{"sbx-client-tui", "电商终端客户端", "SBX_ECOM_CLUSTER", 0, models.ArchProcRoleClientOnly, "client"},
-		{"sbx-motion-ctrl", "晶圆台运动控制进程", "SBX_FAB_CLUSTER", 9101, models.ArchProcRoleServer, "fab-motion-ctrl"},
-	}
-	procByCode := make(map[string]models.ArchProcess, len(procSpecs))
-	for i, sp := range procSpecs {
-		var ap models.ArchProcess
-		err := db.WithContext(ctx).Where("product_id = ? AND code = ?", productID, sp.Code).First(&ap).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			grpID := pgrpByCode[sp.GroupCode].ID
-			ap = models.ArchProcess{
-				ProductID:         productID,
-				GroupID:           &grpID,
-				Code:              sp.Code,
-				Name:              sp.Name,
-				DefaultListenPort: sp.Port,
-				DefaultCmdPattern: sp.Cmd,
-				DeclaredRole:      sp.Role,
-				Lifecycle:         models.ArchProcLifecycleConfirmed,
-				Origin:            models.ArchProcOriginManual,
-				SortOrder:         i + 1,
-				CreatedBy:         uid,
-				UpdatedBy:         uid,
-			}
-			if cErr := db.WithContext(ctx).Create(&ap).Error; cErr != nil {
-				return fmt.Errorf("创建进程蓝图 %s 失败: %w", sp.Code, cErr)
-			}
-		} else if err != nil {
-			return err
+	procByCode := make(map[string]models.ArchProcess)
+	if seedBindings {
+		pgrpSpecs := []struct {
+			Code string
+			Name string
+		}{
+			{"SBX_ECOM_CLUSTER", "沙箱电商微前端集群"},
+			{"SBX_FAB_CLUSTER", "沙箱设备控制集群"},
 		}
-		procByCode[sp.Code] = ap
+		pgrpByCode := make(map[string]models.ArchProcessGroup, len(pgrpSpecs))
+		for i, sp := range pgrpSpecs {
+			var pg models.ArchProcessGroup
+			err := db.WithContext(ctx).Where("product_id = ? AND code = ?", productID, sp.Code).First(&pg).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				pg = models.ArchProcessGroup{
+					ProductID: productID,
+					Code:      sp.Code,
+					Name:      sp.Name,
+					SortOrder: i + 1,
+					CreatedBy: uid,
+					UpdatedBy: uid,
+				}
+				if cErr := db.WithContext(ctx).Create(&pg).Error; cErr != nil {
+					return fmt.Errorf("创建进程组 %s 失败: %w", sp.Code, cErr)
+				}
+			} else if err != nil {
+				return err
+			}
+			pgrpByCode[sp.Code] = pg
+		}
+
+		procSpecs := []struct {
+			Code      string
+			Name      string
+			GroupCode string
+			Port      int
+			Role      string
+			Cmd       string
+		}{
+			{"sbx-sut-order", "订单中枢网关 (SUT)", "SBX_ECOM_CLUSTER", 9001, models.ArchProcRoleDual, "sut-order"},
+			{"sbx-backend-account", "账户资产服务", "SBX_ECOM_CLUSTER", 9002, models.ArchProcRoleServer, "backend-account"},
+			{"sbx-backend-inventory", "库存履约服务", "SBX_ECOM_CLUSTER", 9003, models.ArchProcRoleServer, "backend-inventory"},
+			{"sbx-payment-alipay", "支付宝支付通道", "SBX_ECOM_CLUSTER", 9004, models.ArchProcRoleServer, "backend-payment --channel=ALIPAY"},
+			{"sbx-payment-wechat", "微信支付通道", "SBX_ECOM_CLUSTER", 9005, models.ArchProcRoleServer, "backend-payment --channel=WECHAT"},
+			{"sbx-client-tui", "电商终端客户端", "SBX_ECOM_CLUSTER", 0, models.ArchProcRoleClientOnly, "client"},
+			{"sbx-motion-ctrl", "晶圆台运动控制进程", "SBX_FAB_CLUSTER", 9101, models.ArchProcRoleServer, "fab-motion-ctrl"},
+		}
+		for i, sp := range procSpecs {
+			var ap models.ArchProcess
+			err := db.WithContext(ctx).Where("product_id = ? AND code = ?", productID, sp.Code).First(&ap).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				grpID := pgrpByCode[sp.GroupCode].ID
+				ap = models.ArchProcess{
+					ProductID:         productID,
+					GroupID:           &grpID,
+					Code:              sp.Code,
+					Name:              sp.Name,
+					DefaultListenPort: sp.Port,
+					DefaultCmdPattern: sp.Cmd,
+					DeclaredRole:      sp.Role,
+					Lifecycle:         models.ArchProcLifecycleConfirmed,
+					Origin:            models.ArchProcOriginManual,
+					SortOrder:         i + 1,
+					CreatedBy:         uid,
+					UpdatedBy:         uid,
+				}
+				if cErr := db.WithContext(ctx).Create(&ap).Error; cErr != nil {
+					return fmt.Errorf("创建进程蓝图 %s 失败: %w", sp.Code, cErr)
+				}
+			} else if err != nil {
+				return err
+			}
+			procByCode[sp.Code] = ap
+		}
 	}
 
 	modSpecs := []struct {
-		Code     string
-		Name     string
-		SubCode  string
-		Kind     string
-		ProcCode string
-		Desc     string
+		Code         string
+		Name         string
+		SubCode      string
+		DirectToSub  bool
+		Kind         string
+		ProcCodes    []string
+		RepoName     string
+		Subdirectory string
+		Artifacts    string
+		Desc         string
 	}{
-		{"SBX_COMMON_LIB", "电商公共基础类型库", "SBX_PLATFORM", models.ModuleKindContractLib, "", "提供 OrderStatusEnum 与 TraceAuditMeta"},
-		{"SBX_PAYMENT_LIB", "统一支付多实现契约库", "SBX_PLATFORM", models.ModuleKindContractLib, "", "定义 demo.payment.PaymentService 接口契约"},
-		{"SBX_ORDER_CORE", "订单聚合编排模块", "SBX_TRADE", models.ModuleKindBusiness, "sbx-sut-order", "对外提供 OrderService-OrderService (demo.order.OrderService)"},
-		{"SBX_ACCOUNT_CORE", "账户资产核心模块", "SBX_ASSET", models.ModuleKindBusiness, "sbx-backend-account", "对外提供 AccountService-AccountService (demo.account.AccountService)"},
-		{"SBX_INVENTORY_CORE", "库存履约核心模块", "SBX_FULFILL", models.ModuleKindBusiness, "sbx-backend-inventory", "对外提供 InventoryService-InventoryService (demo.inventory.InventoryService)"},
-		{"SBX_PAYMENT_ALIPAY", "支付宝实现模块", "SBX_PAYMENT", models.ModuleKindBusiness, "sbx-payment-alipay", "PaymentService-Alipay (Alipay) 实现"},
-		{"SBX_PAYMENT_WECHAT", "微信实现模块", "SBX_PAYMENT", models.ModuleKindBusiness, "sbx-payment-wechat", "PaymentService-WeChat (WeChat) 实现"},
-		{"SBX_MOTION_CORE", "晶圆运动控制模块", "SBX_FABCTRL", models.ModuleKindBusiness, "sbx-motion-ctrl", "预留模块，用于体验认领 StageMotionService"},
+		{"SBX_COMMON_LIB", "电商公共基础类型库", "SBX_PLATFORM", false, models.ModuleKindContractLib, nil, "sandbox-common-base", "demo/proto", "", "提供 OrderStatusEnum 与 TraceAuditMeta"},
+		{"SBX_PAYMENT_LIB", "统一支付多实现契约库", "SBX_PLATFORM", false, models.ModuleKindContractLib, nil, "sandbox-common-base", "demo/proto", "", "定义 demo.payment.PaymentService 接口契约"},
+		{"SBX_COMMON_AUTH", "公共鉴权动态库组件", "SBX_PLATFORM", false, models.ModuleKindBusiness, []string{"sbx-sut-order", "sbx-backend-account", "sbx-backend-inventory"}, "", "", "libcommon_auth.so:SCH;common-auth", "跨子系统复用的 N:M 公共认证组件"},
+		{"SBX_ORDER_CORE", "订单聚合编排模块", "SBX_TRADE", false, models.ModuleKindBusiness, []string{"sbx-sut-order"}, "sandbox-order-gateway", "demo/proto", "sut-order:SCH", "对外提供 OrderService-OrderService (demo.order.OrderService)"},
+		{"SBX_GATEWAY_DIRECT", "直挂网关入口模块", "SBX_TRADE", true, models.ModuleKindBusiness, nil, "sandbox-order-gateway", "", "gateway-edge:SCH", "直接挂载在子系统下的 3 级直属模块样本"},
+		{"SBX_ACCOUNT_CORE", "账户资产核心模块", "SBX_ASSET", false, models.ModuleKindBusiness, []string{"sbx-backend-account"}, "sandbox-account-svc", "demo/proto", "backend-account:SCH", "对外提供 AccountService-AccountService (demo.account.AccountService)"},
+		{"SBX_INVENTORY_CORE", "库存履约核心模块", "SBX_FULFILL", false, models.ModuleKindBusiness, []string{"sbx-backend-inventory"}, "sandbox-inventory-svc", "demo/proto", "backend-inventory:SCH", "对外提供 InventoryService-InventoryService (demo.inventory.InventoryService)"},
+		{"SBX_PAYMENT_ALIPAY", "支付宝实现模块", "SBX_PAYMENT", false, models.ModuleKindBusiness, []string{"sbx-payment-alipay"}, "sandbox-payment-alipay", "demo/payment/alipay", "alipay-channel:SCH;backend-payment", "PaymentService-Alipay (Alipay) 实现"},
+		{"SBX_PAYMENT_WECHAT", "微信实现模块", "SBX_PAYMENT", false, models.ModuleKindBusiness, []string{"sbx-payment-wechat"}, "sandbox-payment-wechat", "demo/payment/wechat", "wechat-channel:SCH;backend-payment", "PaymentService-WeChat (WeChat) 实现"},
+		{"SBX_MOTION_CORE", "晶圆运动控制模块", "SBX_FABCTRL", false, models.ModuleKindBusiness, []string{"sbx-motion-ctrl"}, "sandbox-fab-motion", "motion", "fab-motion-ctrl:SCH", "预留模块，用于体验认领 StageMotionService"},
 	}
 	modByCode := make(map[string]models.PlatformArchElement, len(modSpecs))
 	for _, sp := range modSpecs {
 		parent := fgBySubCode[sp.SubCode]
+		if sp.DirectToSub {
+			parent = subByCode[sp.SubCode]
+		}
 		m, mErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeModule, sp.Code, sp.Name, &parent.ID, uid, sp.Desc)
 		if mErr != nil {
 			return mErr
 		}
+		var repoPtr *uint
+		if sp.RepoName != "" {
+			if rid, ok := repoIDByName[sp.RepoName]; ok && rid > 0 {
+				rCopy := rid
+				repoPtr = &rCopy
+			}
+		}
+		_ = db.WithContext(ctx).Model(&m).Updates(map[string]any{
+			"artifacts":    sp.Artifacts,
+			"repo_id":      repoPtr,
+			"subdirectory": sp.Subdirectory,
+		}).Error
+		m.Artifacts = sp.Artifacts
+		m.RepoID = repoPtr
+		m.Subdirectory = sp.Subdirectory
+
 		mProf, pErr := models.EnsureArchProfile(db.WithContext(ctx), productID, m, uid)
 		if pErr != nil {
 			return pErr
@@ -333,18 +405,24 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 				return uErr
 			}
 		}
-		if sp.Kind == models.ModuleKindBusiness && sp.ProcCode != "" {
-			b := models.ModuleProcessBinding{
-				ProductID:       productID,
-				ModuleElementID: m.ID,
-				ArchProcessID:   procByCode[sp.ProcCode].ID,
-				BindingSource:   models.BindingSourceManual,
-				CreatedBy:       uid,
+		if seedBindings && sp.Kind == models.ModuleKindBusiness {
+			for _, pCode := range sp.ProcCodes {
+				ap, ok := procByCode[pCode]
+				if !ok || ap.ID == 0 {
+					continue
+				}
+				b := models.ModuleProcessBinding{
+					ProductID:       productID,
+					ModuleElementID: m.ID,
+					ArchProcessID:   ap.ID,
+					BindingSource:   models.BindingSourceManual,
+					CreatedBy:       uid,
+				}
+				_ = db.WithContext(ctx).Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
+					DoNothing: true,
+				}).Create(&b).Error
 			}
-			_ = db.WithContext(ctx).Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
-				DoNothing: true,
-			}).Create(&b).Error
 		}
 		modByCode[sp.Code] = m
 		summary.ModulesUpserted++
@@ -418,8 +496,7 @@ func seedSandboxArchitecture(ctx context.Context, db *gorm.DB, uid uint, summary
 		return &ms, nil
 	}
 
-	_, err = ensureSvc("SBX_ORDER_CORE", "OrderService-OrderService", "demo.order.OrderService", "", nil, false)
-	if err != nil {
+	if _, err := ensureSvc("SBX_ORDER_CORE", "OrderService-OrderService", "demo.order.OrderService", "", nil, false); err != nil {
 		return err
 	}
 	accSvc, err := ensureSvc("SBX_ACCOUNT_CORE", "AccountService-AccountService", "demo.account.AccountService", "", nil, false)
@@ -797,7 +874,33 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 			summary.RepositoriesDeleted = res.RowsAffected
 		}
 
-		// 清理沙箱架构实体 (SANDBOX_DEMO / SBX_* / sbx-*)
+		// 清理沙箱架构与产物绑定实体 (SANDBOX_DEMO / SBX_* / sbx-*)，严禁越界影响其他产品
+		var sbxProduct models.PlatformArchElement
+		if pErr := tx.Where("type = ? AND identifier = ?", models.ArchElemTypeProduct, "SANDBOX_DEMO").First(&sbxProduct).Error; pErr == nil && sbxProduct.ID > 0 {
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.AttributionJob{}).Error
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ProductCIToken{}).Error
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.Notification{}).Error
+			_ = tx.Where("setting_key LIKE ?", fmt.Sprintf("product.%d.%%", sbxProduct.ID)).Delete(&models.ModuleSetting{}).Error
+			var agIDs []uint64
+			_ = tx.Model(&models.Agent{}).Where("product_id = ?", sbxProduct.ID).Pluck("id", &agIDs).Error
+			if len(agIDs) > 0 {
+				var pIDs []uint64
+				_ = tx.Model(&models.Process{}).Where("agent_id IN ?", agIDs).Pluck("id", &pIDs).Error
+				if len(pIDs) > 0 {
+					_ = tx.Where("process_id IN ?", pIDs).Delete(&models.ServicePlacement{}).Error
+					_ = tx.Where("consumer_process_id IN ? OR provider_process_id IN ?", pIDs, pIDs).Delete(&models.ProcessDependency{}).Error
+				}
+				_ = tx.Where("agent_id IN ?", agIDs).Delete(&models.DiscoverySnapshot{}).Error
+				_ = tx.Where("agent_id IN ?", agIDs).Delete(&models.Process{}).Error
+				_ = tx.Where("id IN ?", agIDs).Delete(&models.Agent{}).Error
+			}
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ModuleProcessBinding{}).Error
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ModuleDependency{}).Error
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ModuleService{}).Error
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ServiceContract{}).Error
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ArchProcess{}).Error
+			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ArchProcessGroup{}).Error
+		}
 		var sbxModIDs []uint
 		_ = tx.Model(&models.PlatformArchElement{}).Where("type = ? AND identifier LIKE ?", models.ArchElemTypeModule, "SBX_%").Pluck("id", &sbxModIDs).Error
 		if len(sbxModIDs) > 0 {

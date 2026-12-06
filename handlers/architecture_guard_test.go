@@ -209,7 +209,7 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			}
 		}
 
-		// 1c. ADR-36 M54 & M55: New routes must be registered with auth + product middleware
+		// 1c. ADR-36 M54/M55/M56: New routes must be registered with auth + product middleware
 		for _, want := range []string{
 			"GET /api/arch/elements/tree",
 			"PUT /api/arch/profiles/:elementId",
@@ -217,6 +217,9 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			"POST /api/arch/bindings",
 			"POST /api/arch/bindings/batch",
 			"DELETE /api/arch/bindings/:id",
+			"GET /api/arch/binding-recommendations",
+			"POST /api/arch/binding-recommendations/confirm",
+			"POST /api/arch/binding-recommendations/ignore",
 		} {
 			if !registered[want] {
 				t.Errorf("expected ADR-36 route %s to be registered", want)
@@ -230,6 +233,9 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/arch/bindings"},
 			{http.MethodPost, "/api/arch/bindings/batch"},
 			{http.MethodDelete, "/api/arch/bindings/1"},
+			{http.MethodGet, "/api/arch/binding-recommendations"},
+			{http.MethodPost, "/api/arch/binding-recommendations/confirm"},
+			{http.MethodPost, "/api/arch/binding-recommendations/ignore"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

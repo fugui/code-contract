@@ -568,6 +568,7 @@ type PhysicalProcessDTO struct {
 	ObservedTransports  []string `json:"observed_transports"`
 	ObservedPIDs        []uint32 `json:"observed_pids"`
 	ObservedExePath     string   `json:"observed_exe_path,omitempty"`
+	ObservedLoadedLibs  []string `json:"observed_loaded_libs,omitempty"`
 	EffectiveListenPort int      `json:"effective_listen_port"`
 	ProbeDesiredState   string   `json:"probe_desired_state"`
 	ProbeStatus         string   `json:"probe_status"`
@@ -725,6 +726,10 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 		if pids == nil {
 			pids = []uint32{}
 		}
+		var libs []string
+		if len(p.ObservedLoadedLibs) > 0 {
+			_ = json.Unmarshal(p.ObservedLoadedLibs, &libs)
+		}
 		lastObs := ""
 		if p.LastObservedAt != nil {
 			lastObs = p.LastObservedAt.Format(time.RFC3339)
@@ -744,6 +749,7 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 			ObservedTransports:  trs,
 			ObservedPIDs:        pids,
 			ObservedExePath:     p.ObservedExePath,
+			ObservedLoadedLibs:  libs,
 			EffectiveListenPort: p.EffectiveListenPort,
 			ProbeDesiredState:   p.ProbeDesiredState,
 			ProbeStatus:         p.ProbeStatus,

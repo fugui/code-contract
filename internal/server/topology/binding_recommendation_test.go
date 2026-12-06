@@ -1,0 +1,333 @@
+package topology
+
+import (
+	"context"
+	"testing"
+
+	"code-common/backend/testdb"
+	"code-contract/config"
+	"code-contract/models"
+	"gorm.io/datatypes"
+)
+
+func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB failed: %v", err)
+	}
+
+	prod := models.PlatformArchElement{Identifier: "M56_PROD", NameCn: "M56产品", NameEn: "M56_PROD", Type: models.ArchElemTypeProduct}
+	mustCreate(t, db, &prod)
+	sub := seedTestSubsystem(t, db, prod.ID, "M56_SUB", "M56子系统", nil, nil)
+
+	// 平台仓 501
+	repoID := uint(501)
+	modOrder := models.PlatformArchElement{
+		Identifier: "MOD_ORDER", NameCn: "订单模块", NameEn: "MOD_ORDER",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		RepoID: &repoID, Subdirectory: "services/order", Artifacts: "sut-order:SCH",
+	}
+	// 同仓更短前缀模块（验证通道 3 最长前缀胜出 MOD_ORDER，且含冲突产物名验证 MEDIUM）
+	modRoot := models.PlatformArchElement{
+		Identifier: "MOD_ROOT", NameCn: "根目录模块", NameEn: "MOD_ROOT",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		RepoID: &repoID, Subdirectory: "services", Artifacts: "dup_worker",
+	}
+	modDup2 := models.PlatformArchElement{
+		Identifier: "MOD_DUP2", NameCn: "同产物模块2", NameEn: "MOD_DUP2",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "dup_worker",
+	}
+	// 通道 2 .so 共署双模块
+	modCommonAuth := models.PlatformArchElement{
+		Identifier: "MOD_COMMON_AUTH", NameCn: "鉴权动态库", NameEn: "MOD_COMMON_AUTH",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "libcommon_auth.so:SCH;common-auth",
+	}
+	modCommonMetrics := models.PlatformArchElement{
+		Identifier: "MOD_COMMON_METRICS", NameCn: "指标动态库", NameEn: "MOD_COMMON_METRICS",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "libcommon_metrics.so",
+	}
+	// CONTRACT_LIB 禁推；DETACHED 禁推
+	modLib := models.PlatformArchElement{
+		Identifier: "MOD_LIB", NameCn: "接口库", NameEn: "MOD_LIB",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "sut-order",
+	}
+	modDet := models.PlatformArchElement{
+		Identifier: "MOD_DET", NameCn: "失效模块", NameEn: "MOD_DET",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "sut-order",
+	}
+	for _, el := range []*models.PlatformArchElement{&modOrder, &modRoot, &modDup2, &modCommonAuth, &modCommonMetrics, &modLib, &modDet} {
+		mustCreate(t, db, el)
+	}
+	mustCreate(t, db, &models.ArchProfile{
+		ProductID: prod.ID, ArchElementID: modLib.ID, ElementType: models.ArchElemTypeModule,
+		ModuleKind: models.ModuleKindContractLib, Status: models.ArchProfileStatusActive,
+		CachedIdentifier: modLib.Identifier, CachedName: modLib.NameCn,
+	})
+	mustCreate(t, db, &models.ArchProfile{
+		ProductID: prod.ID, ArchElementID: modDet.ID, ElementType: models.ArchElemTypeModule,
+		ModuleKind: models.ModuleKindBusiness, Status: models.ArchProfileStatusDetached,
+		DetachedReason: models.DetachedReasonElementDeleted, CachedIdentifier: modDet.Identifier, CachedName: modDet.NameCn,
+	})
+
+	apOrder := models.ArchProcess{ProductID: prod.ID, Code: "ap-order", Name: "OrderProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apDup := models.ArchProcess{ProductID: prod.ID, Code: "dup_worker", Name: "WorkerProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apProtoOnly := models.ArchProcess{ProductID: prod.ID, Code: "ap-gateway-node", Name: "GatewayNode", Lifecycle: models.ArchProcLifecycleConfirmed}
+	mustCreate(t, db, &apOrder)
+	mustCreate(t, db, &apDup)
+	mustCreate(t, db, &apProtoOnly)
+
+	ag := models.Agent{ProductID: prod.ID, Name: "m56-shared", Endpoint: "10.90.0.1:8090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	mustCreate(t, db, &ag)
+	pOrder := models.Process{
+		AgentID: ag.ID, ArchProcessID: apOrder.ID, EffectiveListenPort: 26001,
+		ObservedExePath:    "/opt/app/bin/sut-order",
+		ObservedLoadedLibs: datatypes.JSON(`["libcommon_auth.so","libcommon_metrics.so"]`),
+		ExtraDownstreams:   datatypes.JSON("[]"),
+	}
+	pProtoOnly := models.Process{
+		AgentID: ag.ID, ArchProcessID: apProtoOnly.ID, EffectiveListenPort: 26002,
+		ExtraDownstreams: datatypes.JSON("[]"),
+	}
+	mustCreate(t, db, &pOrder)
+	mustCreate(t, db, &pProtoOnly)
+
+	// Proto 血缘：GitRepo (PlatformRepoID=501) -> ProtoSchema -> ProtoOperation + ProtoFile -> Unclaimed Service
+	gr := models.GitRepo{
+		ProductID: &prod.ID, PlatformRepoID: uint64(repoID), Name: "m56-order-repo",
+		RepoURL: "file:///tmp/m56-order-repo", DefaultBranch: "main",
+	}
+	mustCreate(t, db, &gr)
+	bun := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: gr.ID, BundleName: "order_bundle", TargetSchemaName: "order_bundle", SubdirPath: "."}
+	mustCreate(t, db, &bun)
+	pf := models.ProtoFile{
+		GitRepoID: gr.ID, BundleID: bun.ID, TargetSchemaName: "order_bundle",
+		FilePath: "demo/order/order.proto", RepoFilePath: "services/order/proto/order.proto",
+	}
+	mustCreate(t, db, &pf)
+	sc := models.ProtoSchema{
+		ProductID: prod.ID, Name: "order_bundle", Version: 1, GitRepoID: &gr.ID,
+		SourceType: models.ProtoSourceGitPipeline, FileName: "order.pb", FileSHA256: "abc", FileSize: 16,
+		DescriptorBytes: []byte{1}, IsActive: true,
+	}
+	mustCreate(t, db, &sc)
+	op := models.ProtoOperation{
+		ProductID: prod.ID, SchemaID: sc.ID, ProtoFile: "demo/order/order.proto",
+		ProtoPackage: "demo.order.v1", ProtoService: "OrderService",
+		ServiceName: "demo.order.v1.OrderService", Operation: "CreateOrder", IsActive: true,
+	}
+	mustCreate(t, db, &op)
+
+	// pProtoOnly 发布 OrderService-OrderService，验证通道 3 既推服务认领又反向推 apProtoOnly <-> modOrder
+	svcUnclaimed := models.ModuleService{
+		ProductID: prod.ID, ModuleElementID: nil, ServiceName: "OrderService-OrderService", Source: models.ServiceSourceCSGDiscovered,
+	}
+	mustCreate(t, db, &svcUnclaimed)
+	mustCreate(t, db, &models.ServicePlacement{ModuleServiceID: svcUnclaimed.ID, ProcessID: pProtoOnly.ID, Status: models.PlacementStatusActive})
+
+	resp, err := BuildBindingRecommendations(context.Background(), db, BindingRecommendationQuery{ProductID: prod.ID})
+	if err != nil {
+		t.Fatalf("BuildBindingRecommendations failed: %v", err)
+	}
+
+	procRecsByKey := make(map[string]ProcessModuleRecommendationDTO, len(resp.ProcessModuleRecs))
+	for _, r := range resp.ProcessModuleRecs {
+		procRecsByKey[r.RecKey] = r
+		if r.ModuleElementID == modLib.ID || r.ModuleElementID == modDet.ID {
+			t.Fatalf("CONTRACT_LIB/DETACHED 模块绝不应出现在推荐中: %+v", r)
+		}
+	}
+
+	// 1. 通道 1 HIGH: apOrder <-> modOrder (ARTIFACT_MATCH HIGH)
+	rOrder, ok := procRecsByKey[recKeyProc(apOrder.ID, modOrder.ID)]
+	if !ok || rOrder.BindingSource != models.BindingSourceArtifactMatch || rOrder.Confidence != models.BindingConfidenceHigh {
+		t.Fatalf("期望 apOrder<->modOrder 命中 ARTIFACT_MATCH HIGH，实际: %+v ok=%v", rOrder, ok)
+	}
+	// 通道 1 多模块重名降级 MEDIUM: apDup <-> modRoot & modDup2
+	rDup1, ok1 := procRecsByKey[recKeyProc(apDup.ID, modRoot.ID)]
+	rDup2, ok2 := procRecsByKey[recKeyProc(apDup.ID, modDup2.ID)]
+	if !ok1 || !ok2 || rDup1.Confidence != models.BindingConfidenceMedium || rDup2.Confidence != models.BindingConfidenceMedium {
+		t.Fatalf("同产物命中多模块期望降级 MEDIUM，实际: r1=%+v r2=%+v", rDup1, rDup2)
+	}
+
+	// 2. 通道 2 HIGH: apOrder 同时加载 libcommon_auth.so & libcommon_metrics.so -> 1 进程推荐 2 个公共模块
+	rSo1, okSo1 := procRecsByKey[recKeyProc(apOrder.ID, modCommonAuth.ID)]
+	rSo2, okSo2 := procRecsByKey[recKeyProc(apOrder.ID, modCommonMetrics.ID)]
+	if !okSo1 || !okSo2 || rSo1.BindingSource != models.BindingSourceSoMapMatch || rSo1.Confidence != models.BindingConfidenceHigh ||
+		rSo2.BindingSource != models.BindingSourceSoMapMatch || rSo2.Confidence != models.BindingConfidenceHigh {
+		t.Fatalf("期望通道 2 为 apOrder 推荐 2 个 SO_MAP_MATCH HIGH 模块，实际: so1=%+v(%v) so2=%+v(%v)", rSo1, okSo1, rSo2, okSo2)
+	}
+
+	// 3. 通道 3 最长前缀 HIGH: svcUnclaimed -> modOrder + 反向补充 apProtoOnly <-> modOrder
+	if len(resp.ServiceClaimRecs) != 1 || resp.ServiceClaimRecs[0].ModuleElementID != modOrder.ID ||
+		resp.ServiceClaimRecs[0].BindingSource != models.BindingSourceProtoInferred || resp.ServiceClaimRecs[0].Confidence != models.BindingConfidenceHigh {
+		t.Fatalf("期望通道 3 服务认领最深前缀命中 modOrder HIGH，实际: %+v", resp.ServiceClaimRecs)
+	}
+	rProtoRev, okRev := procRecsByKey[recKeyProc(apProtoOnly.ID, modOrder.ID)]
+	if !okRev || rProtoRev.BindingSource != models.BindingSourceProtoInferred || rProtoRev.Confidence != models.BindingConfidenceHigh {
+		t.Fatalf("期望通道 3 反向补充 apProtoOnly<->modOrder (PROTO_INFERRED HIGH)，实际: %+v ok=%v", rProtoRev, okRev)
+	}
+
+	// 4. 红线校验：BuildBindingRecommendations 严禁静默落库
+	var bindCnt, claimedCnt int64
+	db.Model(&models.ModuleProcessBinding{}).Count(&bindCnt)
+	db.Model(&models.ModuleService{}).Where("module_element_id IS NOT NULL").Count(&claimedCnt)
+	if bindCnt != 0 || claimedCnt != 0 {
+		t.Fatalf("推荐计算严禁静默落库: bindings=%d claimed=%d", bindCnt, claimedCnt)
+	}
+}
+
+func TestBindingRecommendations_OnlyMine_Confirm_Ignore_And_Inbox(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB failed: %v", err)
+	}
+	mkUser := func(name string) *models.User {
+		u := &models.User{Username: name, Name: name, Email: name + "@example.com", Password: "x", Roles: datatypes.JSON(`["developer"]`)}
+		mustCreate(t, db, u)
+		return u
+	}
+	ownerMine := mkUser("m56_owner_mine")
+	ownerDev := mkUser("m56_dev_mine")
+	ownerOther := mkUser("m56_owner_other")
+
+	prod := models.PlatformArchElement{Identifier: "M56_MINE_PROD", NameCn: "M56过滤产品", NameEn: "M56_MINE_PROD", Type: models.ArchElemTypeProduct}
+	mustCreate(t, db, &prod)
+	subMine := seedTestSubsystem(t, db, prod.ID, "SUB_MINE", "我的子系统", &ownerMine.ID, nil)
+	subOther := seedTestSubsystem(t, db, prod.ID, "SUB_OTHER", "他人子系统", &ownerOther.ID, nil)
+
+	modMine := models.PlatformArchElement{
+		Identifier: "MOD_MINE", NameCn: "我的模块", NameEn: "MOD_MINE",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(subMine.ID),
+		Artifacts: "svc-mine", RelatedDevelopers: datatypes.JSON("[2]"),
+	}
+	modDev := models.PlatformArchElement{
+		Identifier: "MOD_DEV", NameCn: "协作模块", NameEn: "MOD_DEV",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(subOther.ID),
+		Artifacts: "svc-dev", RelatedDevelopers: datatypes.JSON("[2]"),
+	}
+	// 改为实际 ownerDev.ID
+	devJSON := jsonMarshalUintSlice([]uint{ownerDev.ID})
+	modDev.RelatedDevelopers = devJSON
+	modOther := models.PlatformArchElement{
+		Identifier: "MOD_OTHER", NameCn: "他人模块", NameEn: "MOD_OTHER",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(subOther.ID),
+		Artifacts: "svc-other",
+	}
+	mustCreate(t, db, &modMine)
+	mustCreate(t, db, &modDev)
+	mustCreate(t, db, &modOther)
+
+	// 同时构造一条 DETACHED Profile 验证 BuildArchInbox detached_profiles
+	mustCreate(t, db, &models.ArchProfile{
+		ProductID: prod.ID, ArchElementID: 999999, ElementType: models.ArchElemTypeModule,
+		Status: models.ArchProfileStatusDetached, DetachedReason: models.DetachedReasonElementDeleted,
+		CachedIdentifier: "MOD_GHOST", CachedName: "幽灵模块",
+	})
+
+	apMine := models.ArchProcess{ProductID: prod.ID, Code: "svc-mine", Name: "MineProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apDev := models.ArchProcess{ProductID: prod.ID, Code: "svc-dev", Name: "DevProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apOther := models.ArchProcess{ProductID: prod.ID, Code: "svc-other", Name: "OtherProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	mustCreate(t, db, &apMine)
+	mustCreate(t, db, &apDev)
+	mustCreate(t, db, &apOther)
+
+	// 1. only_mine 分别按祖先 owner_id 与 related_developers 精确过滤
+	resMine, err := BuildBindingRecommendations(context.Background(), db, BindingRecommendationQuery{
+		ProductID: prod.ID, UserID: ownerMine.ID, OnlyMine: true,
+	})
+	if err != nil {
+		t.Fatalf("only_mine query failed: %v", err)
+	}
+	if len(resMine.ProcessModuleRecs) != 1 || resMine.ProcessModuleRecs[0].ModuleElementID != modMine.ID {
+		t.Fatalf("ownerMine only_mine 期望仅 1 项 MOD_MINE，实际: %+v", resMine.ProcessModuleRecs)
+	}
+
+	resDev, err := BuildBindingRecommendations(context.Background(), db, BindingRecommendationQuery{
+		ProductID: prod.ID, UserID: ownerDev.ID, OnlyMine: true,
+	})
+	if err != nil {
+		t.Fatalf("ownerDev only_mine query failed: %v", err)
+	}
+	if len(resDev.ProcessModuleRecs) != 1 || resDev.ProcessModuleRecs[0].ModuleElementID != modDev.ID {
+		t.Fatalf("related_developers only_mine 期望命中 MOD_DEV，实际: %+v", resDev.ProcessModuleRecs)
+	}
+
+	// 2. BuildArchInbox 集成返回 detached_profiles 与 binding_recommendations
+	inbox, err := BuildArchInbox(context.Background(), db, InboxQuery{
+		ProductID: prod.ID, UserID: ownerMine.ID, OnlyMine: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildArchInbox(only_mine) failed: %v", err)
+	}
+	if inbox.Summary.DetachedCount != 1 || len(inbox.DetachedProfiles) != 1 ||
+		inbox.Summary.RecommendationCount != 1 || inbox.BindingRecommendations == nil || len(inbox.BindingRecommendations.ProcessModuleRecs) != 1 {
+		t.Fatalf("收件箱推荐与 DETACHED 汇总不符预期: summary=%+v detached=%+v recs=%+v", inbox.Summary, inbox.DetachedProfiles, inbox.BindingRecommendations)
+	}
+
+	// 3. Ignore 持久化隐藏
+	recKey := resDev.ProcessModuleRecs[0].RecKey
+	if _, err := IgnoreBindingRecommendations(db, prod.ID, []string{recKey}, ownerDev.ID); err != nil {
+		t.Fatalf("IgnoreBindingRecommendations failed: %v", err)
+	}
+	resAfterIgnore, err := BuildBindingRecommendations(context.Background(), db, BindingRecommendationQuery{
+		ProductID: prod.ID, UserID: ownerDev.ID, OnlyMine: true,
+	})
+	if err != nil || len(resAfterIgnore.ProcessModuleRecs) != 0 || resAfterIgnore.IgnoredCount != 1 {
+		t.Fatalf("忽略后期望 0 条有效推荐且 ignored=1，实际: %+v err=%v", resAfterIgnore, err)
+	}
+
+	// 4. Confirm 批量确认写入绑定并在后续推荐中自动消失
+	cRes, err := ConfirmBindingRecommendations(context.Background(), db, prod.ID, Operator{UserID: ownerMine.ID}, []ConfirmRecommendationItem{
+		{
+			Kind:            RecKindProcessModule,
+			ModuleElementID: modMine.ID,
+			ArchProcessID:   apMine.ID,
+			BindingSource:   models.BindingSourceArtifactMatch,
+			Confidence:      models.BindingConfidenceHigh,
+		},
+	})
+	if err != nil || cRes.ConfirmedBindingCount != 1 {
+		t.Fatalf("ConfirmBindingRecommendations failed: res=%+v err=%v", cRes, err)
+	}
+	resAfterConfirm, _ := BuildBindingRecommendations(context.Background(), db, BindingRecommendationQuery{
+		ProductID: prod.ID, UserID: ownerMine.ID, OnlyMine: true,
+	})
+	if len(resAfterConfirm.ProcessModuleRecs) != 0 {
+		t.Fatalf("已确认绑定不应重复出现在推荐列表，实际: %+v", resAfterConfirm.ProcessModuleRecs)
+	}
+}
+
+func recKeyProc(apID uint64, modID uint) string {
+	return "proc:" + uint64ToStr(apID) + ":mod:" + uint64ToStr(uint64(modID))
+}
+
+func uint64ToStr(v uint64) string {
+	if v == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	return string(buf[i:])
+}
+
+func jsonMarshalUintSlice(vals []uint) datatypes.JSON {
+	b := []byte("[")
+	for i, v := range vals {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, uint64ToStr(uint64(v))...)
+	}
+	b = append(b, ']')
+	return datatypes.JSON(b)
+}

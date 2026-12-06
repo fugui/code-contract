@@ -31,6 +31,7 @@ func main() {
 		scale := fs.Int("scale", 0, "额外生成的规模压测仓数量（如 500）")
 		syncFlag := fs.Bool("sync", true, "初始化后自动执行 CACHE_ONLY 同步与 Stage C+ 全池协调")
 		activate := fs.Bool("activate", true, "自动激活 Group A 描述集并重建活体文档符号")
+		seedBindings := fs.Bool("seed-bindings", false, "是否预置沙箱标准进程与模块 N:M 物理绑定（默认留白供现网发现/推荐绑定体验）")
 		_ = fs.Parse(args)
 
 		mustInitEnv(*cfgPath)
@@ -38,6 +39,7 @@ func main() {
 			ScaleCount:     *scale,
 			RunSync:        *syncFlag,
 			ActivateGroupA: *activate,
+			SeedBindings:   *seedBindings,
 		})
 		if err != nil {
 			fatalErr("up 失败", err)
@@ -62,6 +64,7 @@ func main() {
 		scale := fs.Int("scale", 0, "额外生成的规模压测仓数量")
 		syncFlag := fs.Bool("sync", true, "重建后自动执行同步与全池协调")
 		activate := fs.Bool("activate", true, "重建后自动激活 Group A 描述集")
+		seedBindings := fs.Bool("seed-bindings", false, "是否预置沙箱标准进程与模块 N:M 物理绑定")
 		_ = fs.Parse(args)
 
 		mustInitEnv(*cfgPath)
@@ -69,6 +72,7 @@ func main() {
 			ScaleCount:     *scale,
 			RunSync:        *syncFlag,
 			ActivateGroupA: *activate,
+			SeedBindings:   *seedBindings,
 		})
 		if err != nil {
 			fatalErr("reset 失败", err)

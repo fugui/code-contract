@@ -133,11 +133,15 @@ func main() {
 
 	procs := make([]models.ArchProcess, 0, *subsystemsCount)
 	for s := 1; s <= *subsystemsCount; s++ {
-		pgrp := pgrps[(s-1)%len(pgrps)]
-		grpID := pgrp.ID
+		var grpPtr *uint64
+		if s%5 != 0 { // 约 20% 进程不预置进程组（GroupID = NULL，验证 ADR-36 无组进程聚类）
+			pgrp := pgrps[(s-1)%len(pgrps)]
+			grpID := pgrp.ID
+			grpPtr = &grpID
+		}
 		procs = append(procs, models.ArchProcess{
 			ProductID:               productID,
-			GroupID:                 &grpID,
+			GroupID:                 grpPtr,
 			Code:                    fmt.Sprintf("sut-sub-%02d", s),
 			Name:                    fmt.Sprintf("标准服务进程-%02d", s),
 			DefaultListenPort:       18000 + s,
@@ -229,16 +233,23 @@ func main() {
 		subIdx := gIdx / (*groupsPerSub)
 		procID := procs[subIdx%len(procs)].ID
 		uid := ownerID
-		gid := grp.ID
+		parentID := grp.ID
+		// 每个子系统第 1 个功能组的第 1 个模块示例直挂到子系统 (subsystem -> module 3 级结构)
+		isDirectSample := gIdx%(*groupsPerSub) == 0 && subIdx%3 == 0
 		for m := 1; m <= *modulesPerGrp; m++ {
 			modSeq++
+			pID := parentID
+			if isDirectSample && m == 1 {
+				pID = groupSubIDs[gIdx]
+			}
 			modulesList = append(modulesList, models.PlatformArchElement{
 				Type:        models.ArchElemTypeModule,
 				Identifier:  fmt.Sprintf("MOD_%04d", modSeq),
 				NameCn:      fmt.Sprintf("微服务模块-%04d", modSeq),
 				NameEn:      fmt.Sprintf("MOD_%04d", modSeq),
-				ParentID:    &gid,
+				ParentID:    &pID,
 				OwnerID:     &uid,
+				Artifacts:   fmt.Sprintf("mod-%04d", modSeq),
 				Description: "SC-11 种子模块",
 			})
 			modSubIDs = append(modSubIDs, groupSubIDs[gIdx])
@@ -249,7 +260,7 @@ func main() {
 		log.Fatalf("写入功能模块失败: %v", err)
 	}
 
-	bindingsList := make([]models.ModuleProcessBinding, 0, totalModules)
+	bindingsList := make([]models.ModuleProcessBinding, 0, totalModules+len(procs))
 	for idx, mod := range modulesList {
 		bindingsList = append(bindingsList, models.ModuleProcessBinding{
 			ProductID:       productID,
@@ -258,6 +269,18 @@ func main() {
 			BindingSource:   models.BindingSourceManual,
 			CreatedBy:       ownerID,
 		})
+	}
+	// N:M 压测绑定样本：让公共底座前 3 个模块分别跨 2~3 个业务子系统进程共署，触发真实 HYBRID_PROCESS 边与跨子系统聚类
+	for baseIdx := 0; baseIdx < 3 && baseIdx < len(modulesList) && len(procs) >= 3; baseIdx++ {
+		for offset := 1; offset <= 2 && baseIdx+offset < len(procs); offset++ {
+			bindingsList = append(bindingsList, models.ModuleProcessBinding{
+				ProductID:       productID,
+				ModuleElementID: modulesList[baseIdx].ID,
+				ArchProcessID:   procs[baseIdx+offset].ID,
+				BindingSource:   models.BindingSourceManual,
+				CreatedBy:       ownerID,
+			})
+		}
 	}
 	if err := db.CreateInBatches(&bindingsList, 500).Error; err != nil {
 		log.Fatalf("写入模块-进程绑定失败: %v", err)

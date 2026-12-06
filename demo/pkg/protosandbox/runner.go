@@ -22,6 +22,7 @@ type UpOptions struct {
 	ScaleCount     int
 	RunSync        bool
 	ActivateGroupA bool
+	SeedBindings   bool
 }
 
 // UpResult 汇总沙箱初始化与同步激活输出。
@@ -76,7 +77,10 @@ func Up(ctx context.Context, db *gorm.DB, cfg *config.Config, opts UpOptions) (*
 		}
 	}
 
-	seedSum, err := SeedSandboxDB(ctx, db, fixtures, SeedOptions{IncludeScaleRepos: opts.ScaleCount > 0})
+	seedSum, err := SeedSandboxDB(ctx, db, fixtures, SeedOptions{
+		IncludeScaleRepos: opts.ScaleCount > 0,
+		SeedBindings:      opts.SeedBindings,
+	})
 	if err != nil {
 		return nil, err
 	}

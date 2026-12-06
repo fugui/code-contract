@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -161,11 +162,12 @@ func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error
 }
 
 type procMeta struct {
-	pid     uint32
-	exeName string
-	exePath string
-	workDir string
-	cmdline string
+	pid        uint32
+	exeName    string
+	exePath    string
+	workDir    string
+	cmdline    string
+	loadedLibs []string
 }
 
 func scanProcNetTCPForCSG(procRoot string, portMin, portMax uint16) ([]agentproto.CSGEndpointInfo, []agentproto.CSGEndpointInfo, error) {
@@ -333,7 +335,128 @@ func readProcMeta(pidDir string, pid uint32) procMeta {
 	if target, err := os.Readlink(filepath.Join(pidDir, "cwd")); err == nil {
 		meta.workDir = ebpf.NormalizePathPrefix(target)
 	}
+	meta.loadedLibs = readLoadedBusinessLibs(pidDir)
 	return meta
+}
+
+var systemLibPathPrefixes = []string{
+	"/lib/",
+	"/lib64/",
+	"/usr/lib/",
+	"/usr/lib64/",
+	"/usr/local/lib/",
+	"/usr/libexec/",
+	"/etc/",
+	"/var/cache/",
+	"/run/",
+	"/dev/",
+	"/memfd:",
+}
+
+var systemLibBasePrefixes = []string{
+	"libc.so",
+	"libc-",
+	"libm.so",
+	"libm-",
+	"libpthread",
+	"libdl.so",
+	"libdl-",
+	"librt.so",
+	"librt-",
+	"libstdc++",
+	"libgcc_s",
+	"libresolv",
+	"libnss_",
+	"libnsl",
+	"libcrypt",
+	"libutil",
+	"libz.so",
+	"libssl",
+	"libcrypto",
+	"ld-linux",
+	"linux-vdso",
+	"libvdso",
+	"libgomp",
+	"libatomic",
+	"libasan",
+	"libtsan",
+	"libubsan",
+	"libtcmalloc",
+	"libjemalloc",
+}
+
+func readLoadedBusinessLibs(pidDir string) []string {
+	f, err := os.Open(filepath.Join(pidDir, "maps"))
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	return ParseProcMapsBusinessLibs(f)
+}
+
+// ParseProcMapsBusinessLibs extracts deduplicated, sorted non-system shared library (.so)
+// basenames from a Linux /proc/<pid>/maps stream using stdlib only (ADR-36 §5.2 Channel 2).
+func ParseProcMapsBusinessLibs(r io.Reader) []string {
+	const maxLibs = 256
+	if r == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		pathPart := strings.Join(fields[5:], " ")
+		pathPart = strings.TrimSpace(strings.TrimSuffix(pathPart, " (deleted)"))
+		if !strings.HasPrefix(pathPart, "/") {
+			continue
+		}
+		base := filepath.Base(pathPart)
+		lowerBase := strings.ToLower(base)
+		if !strings.HasSuffix(lowerBase, ".so") && !strings.Contains(lowerBase, ".so.") {
+			continue
+		}
+		lowerPath := strings.ToLower(pathPart)
+		skipPath := false
+		for _, pfx := range systemLibPathPrefixes {
+			if strings.HasPrefix(lowerPath, pfx) {
+				skipPath = true
+				break
+			}
+		}
+		if skipPath {
+			continue
+		}
+		skipBase := false
+		for _, pfx := range systemLibBasePrefixes {
+			if strings.HasPrefix(lowerBase, pfx) {
+				skipBase = true
+				break
+			}
+		}
+		if skipBase {
+			continue
+		}
+		seen[base] = struct{}{}
+		if len(seen) >= maxLibs {
+			break
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for lib := range seen {
+		out = append(out, lib)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func parseProcHexAddr(hexAddr string) (string, uint16, bool) {

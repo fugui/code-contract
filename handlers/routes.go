@@ -111,11 +111,14 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/arch/modules", ListModules)
 			prod.GET("/arch/modules/:id", GetModule)
 
-			// 4.0b M55 Module <-> ArchProcess N:M 物理绑定域 (ADR-36 §4 & §6.3)
+			// 4.0b M55/M56 Module <-> ArchProcess N:M 物理绑定与三通道智能推荐域 (ADR-36 §4, §5.2, §6.3)
 			prod.GET("/arch/bindings", ListArchBindings)
 			prod.POST("/arch/bindings", CreateArchBinding)
 			prod.POST("/arch/bindings/batch", BatchCreateArchBindings)
 			prod.DELETE("/arch/bindings/:id", DeleteArchBinding)
+			prod.GET("/arch/binding-recommendations", GetBindingRecommendations)
+			prod.POST("/arch/binding-recommendations/confirm", ConfirmBindingRecommendations)
+			prod.POST("/arch/binding-recommendations/ignore", IgnoreBindingRecommendations)
 
 			prod.GET("/arch/modules/:id/services", ListModuleServices)
 			prodAdmin.POST("/arch/modules/:id/services", CreateModuleService)

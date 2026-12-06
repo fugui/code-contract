@@ -908,6 +908,11 @@ func upsertEnrolledProcessTx(
 ) (models.Process, error) {
 	transportsJSON, _ := json.Marshal(lp.ObservedTransports)
 	pidsJSON, _ := json.Marshal(lp.PIDs)
+	libs := lp.LoadedLibs
+	if libs == nil {
+		libs = []string{}
+	}
+	libsJSON, _ := json.Marshal(libs)
 	obsExePath := agentproto.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline)
 	listenPort := 0
 	if len(lp.ListenPorts) > 0 {
@@ -926,6 +931,10 @@ func upsertEnrolledProcessTx(
 		if obsExePath != "" {
 			updates["observed_exe_path"] = obsExePath
 			existing.ObservedExePath = obsExePath
+		}
+		if len(lp.LoadedLibs) > 0 {
+			updates["observed_loaded_libs"] = datatypes.JSON(libsJSON)
+			existing.ObservedLoadedLibs = datatypes.JSON(libsJSON)
 		}
 		if existing.EnrollSource == models.EnrollSourceDiscovery && existing.EffectiveListenPort == 0 && listenPort > 0 {
 			updates["effective_listen_port"] = listenPort
@@ -951,6 +960,7 @@ func upsertEnrolledProcessTx(
 		ObservedTransports:  datatypes.JSON(transportsJSON),
 		ObservedPIDs:        datatypes.JSON(pidsJSON),
 		ObservedExePath:     obsExePath,
+		ObservedLoadedLibs:  datatypes.JSON(libsJSON),
 		LastObservedAt:      &now,
 		ProbeDesiredState:   models.ProbeDesiredStateDisarmed,
 		ProbeStatus:         models.ProbeStatusDisarmed,

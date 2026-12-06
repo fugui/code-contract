@@ -93,6 +93,7 @@ type Process struct {
 	ObservedTransports datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"observed_transports"`
 	ObservedPIDs       datatypes.JSON `gorm:"column:observed_pids;type:jsonb;not null;default:'[]'" json:"observed_pids"`
 	ObservedExePath    string         `gorm:"column:observed_exe_path;size:512;not null;default:''" json:"observed_exe_path"`
+	ObservedLoadedLibs datatypes.JSON `gorm:"column:observed_loaded_libs;type:jsonb;not null;default:'[]'" json:"observed_loaded_libs"`
 	LastObservedAt     *time.Time     `json:"last_observed_at,omitempty"`
 
 	ProbeDesiredState string     `gorm:"size:16;not null;default:'ARMED';check:chk_contract_proc_desired,probe_desired_state IN ('ARMED','DISARMED')" json:"probe_desired_state"`

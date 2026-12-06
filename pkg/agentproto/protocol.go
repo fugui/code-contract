@@ -80,6 +80,7 @@ type DiscoveredProcess struct {
 	ServiceNames []string `json:"service_names,omitempty"`
 	IsPureClient bool     `json:"is_pure_client,omitempty"`
 	Transports   []string `json:"transports,omitempty"`
+	LoadedLibs   []string `json:"loaded_libs,omitempty"`
 	CSGEndpoint  string   `json:"csg_endpoint,omitempty"`
 }
 
