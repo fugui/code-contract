@@ -3,7 +3,7 @@
 > **定位升级**：本项目已从纯技术视角的“业务调用录制工具”战略升维为**「基于真实 RPC 调用的活体契约、架构一致性与防劣化自愈平台」**，围绕**「Git 仓 ➔ 契约库」、「现网发现 ➔ 架构对齐」、「现网采集 ➔ 调用链分析」、「黄金用例 ➔ 回归重放」与「开发审计 ➔ MR 门禁」**五大能力主线构建完整闭环。  
 > **系统理念专文**：[《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》](./01-features/02-living-contract-philosophy.md)
 
-本项目严格采用 **SDD (Spec-Driven Development，规范驱动开发) + TDD (Test-Driven Development，测试驱动开发)** 模式，所有提示词资产、需求边界、系统架构、数据表模型、API 契约、TDD 任务拆解与运维验证手册均在此目录中进行统一版本化管理。
+本项目严格采用 **SDD (Spec-Driven Development，规范驱动开发) + TDD (Test-Driven Development，测试驱动开发)** 模式，需求边界、系统架构、数据表模型、API 契约、TDD 任务拆解、架构决策、运维手册与外部协议参考均在此目录按需查阅与版本化管理；可执行的架构红线与术语门禁以根目录 `make lint-arch` 为准。
 
 ---
 
@@ -11,12 +11,6 @@
 
 ```text
 docs/
-├── 00-prompt/       # 提示词库：记录各阶段 SDD/TDD Prompt 资产与上下文演进指令
-│   ├── 01-init-features-prompt.md                 # 阶段一：特性矩阵 (Feature Matrix) 与需求边界生成提示词
-│   ├── 02-design-prompt.md                        # 阶段二：系统架构、GORM 模型与微前端交互设计提示词
-│   ├── 03-api-and-tasks-prompt.md                 # 阶段三：API 契约冻结与 TDD Milestone 任务拆解提示词
-│   ├── 04-tdd-implementation-prompt.md            # 阶段四：TDD 红-绿-重构编码实施与全链路交付验证提示词
-│   └── 05-e2e-browser-test-and-ux-review-goal-prompt.md # 阶段四/验收：微前端全链路端到端黑盒测试与产品交互体验走查 Goal 提示词
 ├── 01-features/     # 特性与需求边界：特性清单矩阵 (Feature Matrix)、系统理念文章、P0~P2 优先级与 Non-Goals
 │   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-58) 与验收场景 (SC-01~SC-37) (v2.33.0)
 │   └── 02-living-contract-philosophy.md           # 系统理念：《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》
@@ -82,7 +76,8 @@ docs/
 │   ├── 50-m48-breaking-mr-attribution-and-golden-nourishment.md     # 【M48 作战卡 | ✅ 已交付】破坏性变更七态异步 MR 溯源、黄金覆盖率反向滋养与大盘零评估校准 (ADR-32 P1)
 │   ├── 51-m49-dual-gate-ci-console-and-e2e.md                       # 【M49 作战卡 | ✅ 已交付】双闸门台账 (contract_ci_gate_runs)、/ci-gates 控制台与 ADR-32 归档 (ADR-32 P2)
 │   ├── 52-m50-rpc-record-and-call-chain-terminology.md              # 【M50 作战卡 | ✅ 已交付】全仓业务术语正名：统一为「RPC 记录 (RpcRecord)」与「调用链」(ADR-33)
-│   └── 53-m51-csgmock-bind-addr-and-replay-closure.md               # 【M51 作战卡 | ✅ 已交付】MockCSGServer 端口分配 (GET/FREE_BIND_ADDR) 与 MOCK_SERVER 动态 PUB 回放闭环 (ADR-21 v2.3.0)
+│   ├── 53-m51-csgmock-bind-addr-and-replay-closure.md               # 【M51 作战卡 | ✅ 已交付】MockCSGServer 端口分配 (GET/FREE_BIND_ADDR) 与 MOCK_SERVER 动态 PUB 回放闭环 (ADR-21 v2.3.0)
+│   └── 54-m52-runtime-service-instance-naming-convention.md         # 【M52 作战卡 | ✅ 已交付】现网「服务名-实例名」命名规范、四级契约撮合与多实例治理 (ADR-34)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦
@@ -132,7 +127,7 @@ docs/
 ## 目录治理规则
 
 1. **全链路双位编号递进**：
-   - 一级子目录采用阶段双位数字前缀（`00-` ~ `07-`）；
+   - 一级子目录采用阶段双位数字前缀（`01-` ~ `07-`）；
    - 各阶段目录下的**所有 Markdown 文档必须带双位数字编号前缀**（如 `01-feature-matrix.md`、`01-system-architecture.md`、`01-http-api-contract.md`、`01-roadmap.md` ~ `09-m8-*.md`），保证在文件树、IDE 及文档中心中保持严格时序与逻辑有序性。
 2. **规范先行与测试驱动 (SDD + TDD)**：
    - 任何业务代码实施前，必须先在 `01-features/`、`02-design/`、`03-api/` 与 `04-tasks/` 中冻结设计契约与验收标准 (AC)；

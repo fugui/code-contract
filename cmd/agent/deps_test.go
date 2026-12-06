@@ -161,7 +161,7 @@ func TestAgentDependencies_NoGormNoDynamicPBNoServer(t *testing.T) {
 	})
 
 	t.Run("Server_NoEBPF_NoReplay", func(t *testing.T) {
-		c := exec.Command("go", "list", "-deps", "./handlers", "./internal/server/...")
+		c := exec.Command("go", "list", "-deps", "./cmd/server", "./handlers", "./internal/server/...")
 		c.Dir = "../.."
 		out, err := c.CombinedOutput()
 		if err != nil {
@@ -170,8 +170,10 @@ func TestAgentDependencies_NoGormNoDynamicPBNoServer(t *testing.T) {
 		forbiddenServerDeps := []string{
 			"code-contract/pkg/ebpf",
 			"github.com/cilium/ebpf",
+			"code-contract/pkg/transport",
 			"code-contract/pkg/replay",
 			"code-contract/internal/agent",
+			"code-contract/cmd/agent",
 		}
 		for _, line := range strings.Split(string(out), "\n") {
 			pkg := strings.TrimSpace(line)
@@ -181,16 +183,6 @@ func TestAgentDependencies_NoGormNoDynamicPBNoServer(t *testing.T) {
 				}
 			}
 		}
-		walkNonTestGoFiles(t, "../../cmd/server", func(path string, _ *token.FileSet, file *ast.File, _ string) {
-			for _, imp := range file.Imports {
-				pkg := strings.Trim(imp.Path.Value, `"`)
-				for _, bad := range forbiddenServerDeps {
-					if pkg == bad || strings.HasPrefix(pkg, bad+"/") {
-						t.Fatalf("FORBIDDEN import %q in %s", pkg, path)
-					}
-				}
-			}
-		})
 	})
 
 	t.Run("RealCSG_NeverSendsBindAddrCommands", func(t *testing.T) {
@@ -270,6 +262,32 @@ func TestAgentDependencies_NoGormNoDynamicPBNoServer(t *testing.T) {
 			if !strings.Contains(vite, want) {
 				t.Fatalf("frontend/vite.config.ts missing required contract %q", want)
 			}
+		}
+
+		npmrcBytes, err := os.ReadFile("../../frontend/.npmrc")
+		if err != nil {
+			t.Fatalf("read frontend/.npmrc failed: %v", err)
+		}
+		if !strings.Contains(string(npmrcBytes), "package-lock=false") {
+			t.Fatalf("frontend/.npmrc must contain package-lock=false")
+		}
+		if _, err := os.Stat("../../frontend/package-lock.json"); !os.IsNotExist(err) {
+			t.Fatalf("frontend/package-lock.json must not exist")
+		}
+
+		indexCSSBytes, err := os.ReadFile("../../frontend/src/index.css")
+		if err != nil {
+			t.Fatalf("read frontend/src/index.css failed: %v", err)
+		}
+		firstNonEmpty := ""
+		for _, line := range strings.Split(string(indexCSSBytes), "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				firstNonEmpty = trimmed
+				break
+			}
+		}
+		if firstNonEmpty != "@import '@code/common/src/styles/theme.css';" {
+			t.Fatalf("frontend/src/index.css first non-empty line = %q, want @import '@code/common/src/styles/theme.css';", firstNonEmpty)
 		}
 	})
 

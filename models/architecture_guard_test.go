@@ -21,6 +21,8 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 		}
 		fset := token.NewFileSet()
 		foundCount := 0
+		gormStructs := make(map[string]bool)
+		tableReceivers := make(map[string]bool)
 		for _, path := range files {
 			if strings.HasSuffix(path, "_test.go") {
 				continue
@@ -34,11 +36,39 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 				t.Fatalf("parse %s failed: %v", path, err)
 			}
 			for _, decl := range file.Decls {
+				if gd, ok := decl.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
+					for _, spec := range gd.Specs {
+						ts, ok := spec.(*ast.TypeSpec)
+						if !ok {
+							continue
+						}
+						st, ok := ts.Type.(*ast.StructType)
+						if !ok || st.Fields == nil {
+							continue
+						}
+						for _, field := range st.Fields.List {
+							if field.Tag != nil && strings.Contains(field.Tag.Value, `gorm:"`) {
+								gormStructs[ts.Name.Name] = true
+								break
+							}
+						}
+					}
+					continue
+				}
 				fn, ok := decl.(*ast.FuncDecl)
 				if !ok || fn.Recv == nil || fn.Name == nil || fn.Name.Name != "TableName" || fn.Body == nil {
 					continue
 				}
 				foundCount++
+				if len(fn.Recv.List) > 0 {
+					recvType := fn.Recv.List[0].Type
+					if star, ok := recvType.(*ast.StarExpr); ok {
+						recvType = star.X
+					}
+					if id, ok := recvType.(*ast.Ident); ok {
+						tableReceivers[id.Name] = true
+					}
+				}
 				var retExpr ast.Expr
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					if ret, ok := n.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
@@ -66,6 +96,11 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 		}
 		if foundCount == 0 {
 			t.Fatal("expected at least one TableName() method in models/")
+		}
+		for s := range gormStructs {
+			if !tableReceivers[s] {
+				t.Fatalf("GORM struct %s is missing TableName() string", s)
+			}
 		}
 	})
 

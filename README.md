@@ -53,7 +53,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    subgraph Portal["CodeBench 微前端门户 (:8000 / :5181 · 6 组 14 项工作台)"]
+    subgraph Portal["CodeBench 微前端门户 (:8000 / :5181 · 6 组 15 项工作台)"]
         UI_Dash["① 全局概览: 治理大盘 (/dashboard 默认落地 · 三维健康分 + 合标卡 + 五态雷达)"]
         UI_Lib["② 契约库与构建: 契约入库流水线 (/proto-pipeline) · 契约库 (/proto-docs)"]
         UI_Arch["③ 架构与契约对齐: 契约认领与雷达 (/proto-catalog) · 架构元素 (/architecture) · 现网发现 (/discovery) · 架构拓扑 (/topology)"]
@@ -69,7 +69,7 @@ flowchart TB
         Verify_Eng["架构基线 SSOT · 实测拓扑还原 · ContractResolver · 两阶段归因"]
         Agent_Hub["Agent 调度与排他租约管控 (Mutex Lease) + 解码/Diff 引擎"]
         Notify_CI["SSE(userID) · 站内收件箱 · code-notifier/SMTP · CI 门禁 (/api/gates/evaluate)"]
-        DB[("PostgreSQL 共享库 (43 张核心 contract_* 表 + contract_settings / 按日分区)")]
+        DB[("PostgreSQL 共享库 (44 张核心 contract_* 表 + contract_settings / 按日分区)")]
     end
 
     subgraph DataPlane["业务运行节点 (每机 1 个 code-contract-agent | 零 .pb / 零 DB / 零 CGO)"]
@@ -107,7 +107,7 @@ flowchart TB
 
 ```text
 code-contract/
-├── docs/                # SDD + TDD 规范文档库 (00-prompt ~ 07-references)
+├── docs/                # SDD + TDD 规范文档库 (01-features ~ 07-references)
 ├── cmd/
 │   ├── server/          # 控制面入口 code-contract-server（微前端托管、四阶段流水线、契约中心、Diff 引擎）
 │   ├── agent/           # 数据面探针入口 code-contract-agent（零数据库、零.pb、零 CGO、嵌入式 eBPF/uprobe）
@@ -127,9 +127,9 @@ code-contract/
 │   ├── replay/          # 零 .pb 二进制 ScopedMock 匹配、ucProtocol (4->1) 发送期归一化与 ullSNO 自愈引擎
 │   └── version/         # 规范化语义版本号与构建指纹
 ├── config/              # 配置加载与模块级元数据常量 (ModuleKey="contract", TablePrefix="contract_")
-├── models/              # GORM 数据模型（43 张核心 contract_* 表 + contract_settings 物理前缀隔离）
+├── models/              # GORM 数据模型（44 张核心 contract_* 表 + contract_settings 物理前缀隔离）
 ├── handlers/            # HTTP 控制器、RBAC 权限守卫、审计 Diff、CI/MR 门禁与物理隔离单元测试
-├── frontend/            # React 18 + Vite 5 + Module Federation 微前端工程（6 组 14 项工作台）
+├── frontend/            # React 18 + Vite 5 + Module Federation 微前端工程（6 组 15 项工作台）
 ├── scripts/             # 自动化构建、多仓沙箱演练与辅助脚本
 ├── Makefile             # 标准构建、测试与代码检查入口
 ├── AGENTS.md            # AI Agent 协作准则与架构红线
@@ -149,8 +149,8 @@ code-contract/
   - [x] [`01-system-architecture.md`](./docs/02-design/01-system-architecture.md)（主从协同、双模运行架构、五线映射、Discovery-First 与共享 Git 四阶段流水线）
   - [x] [`02-data-plane-and-cros-rpc-engine.md`](./docs/02-design/02-data-plane-and-cros-rpc-engine.md)（CROS RPC 协议栈、纯 Go `pkg/transport` 双驱动与 `dophi_mesh` 全双工 uprobe、Agent 源头降噪、纯 Go `CrosTCP`/`CrosMesh` 监控与二进制 Mock 引擎）
   - [x] [`03-architecture-elements-and-topology.md`](./docs/02-design/03-architecture-elements-and-topology.md)（三级架构模型 SSOT、多实现服务契约、L0/L1/L2 双态对齐、统一目录五态雷达、架构收件箱与单层平铺拓扑核验）
-  - [x] [`04-control-plane-and-web-console.md`](./docs/02-design/04-control-plane-and-web-console.md)（控制面调度、6 组 14 项控制台 IA、四阶段可视化流水线、只读契约库、静态规范/MR 门禁与非阻断破坏性审计台）
-  - [x] [`05-database-schema.md`](./docs/02-design/05-database-schema.md)（43 张核心 `contract_*` 业务表 + `contract_settings` 配置表、黄金套件与按日范围分区设计）
+  - [x] [`04-control-plane-and-web-console.md`](./docs/02-design/04-control-plane-and-web-console.md)（控制面调度、6 组 15 项控制台 IA、四阶段可视化流水线、只读契约库、静态规范/MR 门禁与非阻断破坏性审计台）
+  - [x] [`05-database-schema.md`](./docs/02-design/05-database-schema.md)（44 张核心 `contract_*` 业务表 + `contract_settings` 配置表、黄金套件与按日范围分区设计）
   - [x] [`06-agent-observability-and-self-healing-design.md`](./docs/02-design/06-agent-observability-and-self-healing-design.md)（Agent 探针特权感知、体检诊断与全链路闭环自愈设计）
 - [x] **阶段三：接口契约与 TDD 任务分解** (`docs/03-api/`, `docs/04-tasks/`)
   - [x] [`01-http-api-contract.md`](./docs/03-api/01-http-api-contract.md)（REST/SSE 契约、发现/纳管/四阶段流水线/降噪/破坏性审计、CI/MR 门禁鉴权、主从 HTTP/WS 信道协议与 RBAC 权限矩阵）
