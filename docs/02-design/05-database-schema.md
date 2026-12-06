@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 数据库物理模型与 GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.15.0
-- **更新日期**：2026-12-06
+- **文档版本**：v1.16.0
+- **更新日期**：2026-12-07
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M52 已交付 (`✅ 已交付`)；依据 `ADR-36` (`M53 ~ M57`) 演进至 **`44` 张 `contract_*` 自有表**（废旧 4 表、新增 3 表、C 类 28 表补齐 `product_id` 与软引用 `*_element_id`）
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
+- **状态**：M1~M57 已交付 (`✅ 已交付`)；依据 `ADR-35` (`M58 ~ M60`) 演进至 **`48` 张 `contract_*` 自有表**（新增 C 类 2 张、D 类 2 张业务仓源码整改控制面表）
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.16.0** | **2026-12-07** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §14 业务仓源码整改控制面模型（自有表扩展至 `48` 张）**：新增 C 类 `contract_remediation_plans`、`contract_product_remediation_tokens` 与 D 类 `contract_remediation_items`、`contract_remediation_executions`，严禁向 `architecture_elements` 建物理外键并全部纳入 `BusinessTableNames()` 与 `models/architecture_guard_test.go` |
 | **v1.15.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §13 全产品域隔离、逻辑架构归口与 N:M 物理绑定模型演进**：1. 新增只读共享模型 `PlatformArchElement`（`architecture_elements`，仅入 `SharedModels()`，严禁入 `OwnModels()`）；2. 彻底废除 `contract_subsystems`、`contract_functional_groups`、`contract_modules`、`contract_mig_backups` 4 张旧表；3. 新增 `contract_arch_profiles`、`contract_module_process_bindings` 与 `contract_product_ci_tokens` 3 张表（全库保持 **`44` 张 `contract_*` 自有表**）；4. 28 张 C 类表补齐 `product_id` 与 `(product_id, ...)` 复合唯一索引，跨系统关联统一切换为 `*_element_id` 软引用，废止跨库物理外键并放开 `contract_arch_processes.group_id` 可空 |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步物理模型命名**：统一表与模型标识为 `contract_rpc_records` / `RpcRecord` / `RPC_OBSERVED` / `rpc_record_retention_days` / `idx_contract_rr_*` / `chk_contract_rr_*`，并校准 `ProcessDependency` 字段与实际 `models/discovery.go` 对齐 |
 | **v1.13.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 同步 `M48 ~ M49` 模型演进（扩展至 `44` 张核心业务表 + `contract_settings` = `45` 张表）**：1. `BreakingChangeEvent`（表 #43）在 `M48` 新增 `from_commit_sha`/`to_commit_sha`、七态 `attribution_status`（`CHECK chk_contract_bce_attr_status`）、`attribution_summary`、`attributed_at`、`primary_mr_run_id`（`ON DELETE SET NULL`）、`primary_mr_iid`、`related_mr_run_ids` 及存量 SHA 幂等回填；2. 新增表 #44 `contract_ci_gate_runs`（`models.CIGateRun`，`M49` 落地，9 态 `gate_status` CHECK + `reject_code` + `agent_scope`/`agent_owner_id` 快照 + `golden_suite_id`/`replay_task_id` `ON DELETE SET NULL`）；3. 补全 `models.BusinessTableNames()` 外键拓扑倒序清单（`contract_breaking_change_events` 位于 `contract_mr_check_runs` 之前，`contract_ci_gate_runs` 位于 `contract_golden_suites` 与 `contract_replay_tasks` 之前） |
@@ -1770,6 +1771,27 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
    - **28 张 C 类表**全部补齐 `product_id`（`contract_git_repos.product_id` 为 `*uint` 可空，未绑 `subsystem_id` 归 `UNASSIGNED`），全部全局唯一索引升级为 `(product_id, ...)`；**10 张 D 类表**经父表外键隐式继承并执行跨实体同产品一致性校验；**3 张 E 类表**（`contract_settings`、`contract_check_rules`、`contract_vocabulary_terms`）保持平台共享。
    - `ServiceContract.DefinerElementID`、`ModuleService.ModuleElementID`、`ModuleDependency.{ConsumerElementID,ProviderElementID}`、`DependencyDecision.ConsumerElementID`、`RpcRecord.{SubsystemID,SrcModuleID,DstModuleID}` 统一存储 `architecture_elements.id` 软引用，废止指向旧三表的物理外键；`ArchProcess.GroupID` 改为可空 `*uint64`（`ON DELETE SET NULL`）；`Process` 新增 `ObservedLoadedLibs`（JSONB）存储非系统 `.so` 采样列表。
    - 后续所有新增业务表（含 `ADR-35`）均须直接按 C 类或 D 类归类并纳入 `models/architecture_guard_test.go` 与 `BusinessTableNames()` 校验。
+
+---
+
+## 14. ADR-35 业务仓 Proto 源码整改控制面模型（C/D 类，总计 `48` 张自有表）(`M58 ~ M60`)
+
+遵循 `ADR-01` `contract_` 表前缀与 `ADR-36` §3.5 产品域隔离规范，新增 4 张业务表（`OwnModels` 43 → 47，连同分区表 `contract_rpc_records` 共 **48** 张自有表；严禁向 `architecture_elements` 建物理外键）：
+
+1. **C 类（显式 `product_id NOT NULL` 产品域隔离表）**：
+   - **`contract_remediation_plans` (`models.RemediationPlan`, #45)**：
+     - 主键与唯一键：`id` (`bigserial PK`)、`plan_id` (`varchar(64) NOT NULL UNIQUE`)、联合唯一索引 `uk_contract_rem_plan_ver (product_id, git_repo_id, wave, plan_version)`；
+     - 产品与软引用归属：`product_id` (`bigint NOT NULL`, 索引 `idx_contract_rem_plan_prod_status`)、`product_code` (`varchar(128)`)、`subsystem_element_id` (`bigint`, 软引用 `architecture_elements.id`)、`subsystem_code` (`varchar(128)`)、`git_repo_id` (`bigint NOT NULL`, FK `ON DELETE CASCADE`)、`platform_repo_id` (`bigint NOT NULL`)、`repo_name` / `repo_git_url` / `target_branch`；
+     - 版本与状态：`plan_version` (`int NOT NULL`)、`wave` (`varchar(16) NOT NULL CHECK IN ('WAVE_1','WAVE_2','WAVE_3')`)、`status` (`varchar(24) NOT NULL CHECK IN ('DRAFT','IN_REVIEW','APPROVED','PARTIALLY_APPROVED','SUPERSEDED','EXPIRED','VERIFIED')`)、`base_commit_sha` (`varchar(64)`)、`checksum_sha256` (`varchar(64)`)；
+     - 统计、执行摘要与快照：`total_items` / `approved_auto_fix_count` / `rejected_count` / `manual_only_count`、`latest_execution_status` / `latest_mr_url` / `latest_mr_id` / `latest_git_branch`、`generated_by` / `generated_at` / `confirmed_by` / `confirmed_by_user_id` / `confirmed_at` / `expires_at`、`policy_json` / `file_targets_json` / `manual_findings_json` / `plan_snapshot_json`（冻结后不可变完整 `RemediationPlan v1` JSON）。
+   - **`contract_product_remediation_tokens` (`models.ProductRemediationToken`, #46)**：
+     - 与 `contract_product_ci_tokens` 对称：`id` (`bigserial PK`)、`product_id` (`bigint NOT NULL UNIQUE`)、`token_sha256` (`varchar(64) NOT NULL UNIQUE`, `json:"-"`)、`token_hint` (`varchar(32)`)、`description` (`varchar(255)`)、`rotated_by` / `rotated_at`、`created_at` / `updated_at`。
+2. **D 类（经 `plan_record_id` 外键隐式继承产品域表）**：
+   - **`contract_remediation_items` (`models.RemediationItem`, #47)**：
+     - 字段：`id` (`bigserial PK`)、`plan_record_id` (`bigint NOT NULL`, FK `contract_remediation_plans(id) ON DELETE CASCADE`)、`plan_id` (`varchar(64) NOT NULL`)、`item_id` (`varchar(64) NOT NULL`, 复合唯一 `uk_contract_rem_item_pid (plan_id, item_id)`)、`rule_id` (`varchar(32)`)、`risk_level` (`varchar(24)`)、`auto_fixable` (`boolean`)、`file_path` (`varchar(512)`)、`file_blob_sha` (`varchar(64)`)、`apply_order` (`int`)、`line_start` / `line_end`、`reason` (`text`)、`patch_format` (`varchar(24)`)、`unified_diff` (`text`)、`rule_op_json` (`jsonb`)、`decision` (`varchar(24) CHECK IN ('PENDING','APPROVED','REJECTED','DEFERRED')`)、`decision_by` / `decision_at` / `reject_reason`、`verify_status` (`varchar(32)`)、`verified_commit_sha` / `verified_at`。
+   - **`contract_remediation_executions` (`models.RemediationExecution`, #48)**：
+     - 字段：`id` (`bigserial PK`)、`plan_record_id` (`bigint NOT NULL`, FK `contract_remediation_plans(id) ON DELETE CASCADE`)、`plan_id` (`varchar(64) NOT NULL`)、`execution_id` (`varchar(128) NOT NULL`, 复合唯一 `uk_contract_rem_exec_idem (plan_id, execution_id)`)、`plan_version` (`int`)、`executor_name` / `executor_version` / `executor_run_url`、`status` (`varchar(24) CHECK IN ('MR_CREATED','NO_OP_COMPLIANT','ABORTED_DRIFT','ABORTED_EXPIRED','FAILED')`)、`head_commit_sha_at_run`、`git_branch` / `commit_sha` / `mr_url` / `mr_id`、`applied_count` / `already_compliant_count` / `skipped_drift_count` / `failed_count`、`started_at` / `finished_at`、`report_json` (`jsonb`)。
+3. **`BusinessTableNames()` 外键倒序顺序**：`contract_remediation_executions` ➔ `contract_remediation_items` ➔ `contract_remediation_plans` ➔ `contract_product_remediation_tokens`（均位于 `contract_git_repos` 之前）。
 
 
 

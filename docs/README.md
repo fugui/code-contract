@@ -12,19 +12,19 @@
 ```text
 docs/
 ├── 01-features/     # 特性与需求边界：特性清单矩阵 (Feature Matrix)、系统理念文章、P0~P2 优先级与 Non-Goals
-│   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-58) 与验收场景 (SC-01~SC-37) (v2.34.0)
+│   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-59) 与验收场景 (SC-01~SC-38) (v2.35.0)
 │   └── 02-living-contract-philosophy.md           # 系统理念：《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》
 ├── 02-design/       # 系统技术架构 (SDD)：双子系统边界、数据面引擎、业务拓扑与数据模型
-│   ├── 01-system-architecture.md                  # 【总览篇】系统总体架构、6 组 15 项双模拓扑、五线映射、产品域隔离与共享 Git 四阶段流水线 (v1.16.0)
+│   ├── 01-system-architecture.md                  # 【总览篇】系统总体架构、6 组 16 项双模拓扑、五线映射、产品域隔离、共享 Git 流水线与源码整改闭环 (v1.17.0)
 │   ├── 02-data-plane-and-cros-rpc-engine.md       # 【数据面篇】CROS RPC 协议栈、Agent eBPF 采集、结构化 ReplayResult/RspSeg 重放引擎与探针就绪守卫 (v1.12.0)
 │   ├── 03-architecture-elements-and-topology.md   # 【业务篇】架构元素只读 SSOT (code-bench)、N:M 物理绑定、统一目录 (/proto-catalog) 五态雷达、三通道推荐与单层平铺拓扑 (v1.15.0)
-│   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、ProductContextMiddleware、分产品流水线/缓存/SSE、绑定工作台与 reset-db 契约 (v1.20.0)
-│   ├── 05-database-schema.md                      # 【数据模型篇】44 张自有 contract_* 表 GORM 字典、产品域强隔离、软引用演进与分区并发索引 (v1.15.0)
+│   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、ProductContextMiddleware、分产品流水线/缓存/SSE、绑定工作台、源码整改工作台与 reset-db 契约 (v1.21.0)
+│   ├── 05-database-schema.md                      # 【数据模型篇】48 张自有 contract_* 表 GORM 字典、产品域强隔离、源码整改 C/D 表与分区并发索引 (v1.16.0)
 │   └── 06-agent-observability-and-self-healing-design.md # 【运维可观测与自愈篇】Agent 探针特权感知、体检诊断与全链路闭环自愈设计
 ├── 03-api/          # 接口与数据契约：RESTful / SSE API 签名、主从信道契约、RBAC 权限与审计规范
-│   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含产品上下文协议、N:M 绑定/推荐接口、CI 门禁台账与四阶段流水线）、主从 HTTP/WS 与已下线路由清单 (v1.16.0)
-├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~57 依赖拓扑、任务作战卡与自动化验收标准 (AC)
-│   ├── 01-roadmap.md                              # 【工程路线图】M1~M57 交付规划、DAG 拓扑、F-01~F-58 / SC-01~SC-37 覆盖矩阵与安全质量门禁 (v1.26.0)
+│   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含产品上下文协议、N:M 绑定/推荐接口、源码整改与 X-Remediation-Token 接口）、主从 HTTP/WS 与已下线路由清单 (v1.17.0)
+├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~60 依赖拓扑、任务作战卡与自动化验收标准 (AC)
+│   ├── 01-roadmap.md                              # 【工程路线图】M1~M60 交付规划、DAG 拓扑、F-01~F-59 / SC-01~SC-38 覆盖矩阵与安全质量门禁 (v1.27.0)
 │   ├── 02-m1-crosrpc-and-domain-models.md         # 【M1 作战卡】协议栈 (pkg/crosrpc)、信封协议与 13 张表/分区管理器
 │   ├── 03-m2-arch-proto-and-agent-control.md      # 【M2 作战卡】三级架构元素、.pb 动态编解码与公私域 Agent 排他租约管控
 │   ├── 04-m3-agent-dataplane-ebpf-and-replay.md   # 【M3 作战卡】数据面 Agent 信道、cilium/ebpf 采集与零 .pb 二进制自愈重放
@@ -78,11 +78,14 @@ docs/
 │   ├── 52-m50-rpc-record-and-call-chain-terminology.md              # 【M50 作战卡 | ✅ 已交付】全仓业务术语正名：统一为「RPC 记录 (RpcRecord)」与「调用链」(ADR-33)
 │   ├── 53-m51-csgmock-bind-addr-and-replay-closure.md               # 【M51 作战卡 | ✅ 已交付】MockCSGServer 端口分配 (GET/FREE_BIND_ADDR) 与 MOCK_SERVER 动态 PUB 回放闭环 (ADR-21 v2.3.0)
 │   ├── 54-m52-runtime-service-instance-naming-convention.md         # 【M52 作战卡 | ✅ 已交付】现网「服务名-实例名」命名规范、四级契约撮合与多实例治理 (ADR-34)
-│   ├── 55-m53-product-isolation-and-proto-pipeline.md               # 【M53 作战卡 | 🔄 实施中】产品域隔离底座 & Proto 流水线分产品改造 (ADR-36)
-│   ├── 56-m54-code-bench-arch-ssot-and-resetdb.md                   # 【M54 作战卡 | ⏳ 待启动】逻辑架构归口 code-bench、软引用防断链与 reset-db 重构 (ADR-36)
-│   ├── 57-m55-nm-process-binding-and-discovery-v2.md                # 【M55 作战卡 | ⏳ 待启动】N:M 物理绑定 & Discovery v2 默认转正 (ADR-36)
-│   ├── 58-m56-smart-binding-recommendations-and-demo.md             # 【M56 作战卡 | ⏳ 待启动】三通道智能推荐绑定引擎 & Demo/沙箱/压测工具升级 (ADR-36)
-│   └── 59-m57-frontend-product-switcher-and-binding-workbench.md    # 【M57 作战卡 | ⏳ 待启动】前端全局产品切换器、绑定工作台重塑与全链路验收 (ADR-36)
+│   ├── 55-m53-product-isolation-and-proto-pipeline.md               # 【M53 作战卡 | ✅ 已交付】产品域隔离底座 & Proto 流水线分产品改造 (ADR-36)
+│   ├── 56-m54-code-bench-arch-ssot-and-resetdb.md                   # 【M54 作战卡 | ✅ 已交付】逻辑架构归口 code-bench、软引用防断链与 reset-db 重构 (ADR-36)
+│   ├── 57-m55-nm-process-binding-and-discovery-v2.md                # 【M55 作战卡 | ✅ 已交付】N:M 物理绑定 & Discovery v2 默认转正 (ADR-36)
+│   ├── 58-m56-smart-binding-recommendations-and-demo.md             # 【M56 作战卡 | ✅ 已交付】三通道智能推荐绑定引擎 & Demo/沙箱/压测工具升级 (ADR-36)
+│   ├── 59-m57-frontend-product-switcher-and-binding-workbench.md    # 【M57 作战卡 | ✅ 已交付】前端全局产品切换器、绑定工作台重塑与全链路验收 (ADR-36)
+│   ├── 60-m58-remediation-models-engine-and-api.md                  # 【M58 作战卡 | 🔄 实施中】业务仓源码整改 C/D 模型、Wave 1 L1 引擎与控制面 API (ADR-35)
+│   ├── 61-m59-remediation-workbench-and-auto-verify.md              # 【M59 作战卡 | ⏳ 待启动】/proto-remediation 工作台、合入自动核销与流水线联动 (ADR-35)
+│   └── 62-m60-remediation-dashboard-notifications-and-e2e.md        # 【M60 作战卡 | ⏳ 待启动】大盘收敛率卡片、站内通知联动与全链路验收 (ADR-35)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦
@@ -118,8 +121,8 @@ docs/
 │   ├── 32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md  # ADR-32：[Implemented] 五线活体契约飞轮动线校准、双闸门可视拉通、破坏性变更 MR 溯源与黄金用例反向滋养架构决策
 │   ├── 33-rpc-record-and-call-chain-terminology-unification-adr.md  # ADR-33：[Implemented] 业务术语正名——全仓统一为「RPC 记录 (RpcRecord)」与「调用链」的架构决策（M50 已交付）
 │   ├── 34-runtime-service-instance-naming-convention-adr.md          # ADR-34：[Implemented] 现网「服务名-实例名」命名规范、四级契约撮合、多实例治理与 Demo 重构架构决策 (v1.1.0，M52 已交付)
-│   ├── 35-proto-source-remediation-and-plan-apply-governance-adr.md  # ADR-35：[Proposed] 业务仓 Proto 源码源头整改（Plan → Approve → Apply）、界面/协作边界与 RemediationPlan/ExecutionReport 契约 (v1.1.0，后置于 ADR-36 实施)
-│   └── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[Accepted / 实施中] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.2.0，优先于 ADR-35 全量实施)
+│   ├── 35-proto-source-remediation-and-plan-apply-governance-adr.md  # ADR-35：[实施中] 业务仓 Proto 源码源头整改（Plan → Approve → Apply）、界面/协作边界与 RemediationPlan/ExecutionReport 契约 (v1.1.0，M58~M60 落地)
+│   └── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[已实施] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.2.0，M53~M57 已交付)
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
 │   └── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告

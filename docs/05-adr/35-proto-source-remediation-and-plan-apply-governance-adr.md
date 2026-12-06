@@ -3,7 +3,7 @@
 - **文档编号**：`35-proto-source-remediation-and-plan-apply-governance-adr.md`
 - **文档版本**：v1.1.0
 - **日期**：`2026-12-06`
-- **状态**：📝 架构决策草案（Proposed —— 供平台团队、自动化修复团队与试点业务团队联合评审，**严格后置于 ADR-36 实施**）
+- **状态**：🔄 实施中（`ADR-36` M53~M57 已全量交付，正式启动 `M58 ~ M60` 落地）
 - **关联特性**：`F-24`（开发静态规范检查与合标率）、`F-26`（MR 破坏性变更与影响面分析）、`F-32`（分层编译与依赖图）、`F-44`~`F-49`（共享 Git 缓存、Stage B 清理整顿、全池协调与四阶段契约流水线）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：

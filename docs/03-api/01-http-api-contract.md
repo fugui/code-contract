@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) HTTP / SSE 与主从通信接口契约规范
 
 - **文档编号**：`01-http-api-contract.md`
-- **文档版本**：v1.16.0
-- **更新日期**：2026-12-06
+- **文档版本**：v1.17.0
+- **更新日期**：2026-12-07
 - **归属阶段**：阶段三：接口与数据契约冻结 (`03-api`)
-- **状态**：M1~M52 接口全量交付 (`✅ 已交付`)；**同步 `ADR-36` (`M53 ~ M57`) 产品上下文协议、N:M 绑定/推荐接口与废弃路由清单**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.16.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.20.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
+- **状态**：M1~M57 接口全量交付 (`✅ 已交付`)；**新增 `ADR-35` (`M58 ~ M60`) 业务仓 Proto 源码整改与分产品 `X-Remediation-Token` 契约接口**
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.21.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.17.0** | **2026-12-07** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §18 业务仓 Proto 源码整改与分产品 `X-Remediation-Token` 契约接口**：冻结 `RemediationPlan v1`、`ExecutionReport v1`、6 个 `/api/remediation/*` 控制面接口与 `/api/admin/remediation-token/*` 机器凭据接口 |
 | **v1.16.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §17 全产品域上下文协议、逻辑归口/N:M 绑定/智能推荐接口与下线路由清单**：确立 `X-Product-Id` / `?product_id=` 解析与防 IDOR 协议、`contract_product_ci_tokens` 分产品 Token 派生、5 组新增路由、大盘/SSE/噪音接口分产品改造及下线旧三表 CRUD 与占位迁移路由 |
 | **v1.15.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）切换控制面 API 与 SSE 契约命名**：统一切换至 `/api/rpc-records*`、`/api/recording-sessions/:id/call-chains*`、SSE `rpc_record.preview`/`rpc_record.persisted` 及 `sample_rpc_record_id`/`recent_rpc_count` |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）冻结五线飞轮与双闸门溯源 API 增量契约**：1. §2.6 扩展 `GET /api/replay-tasks`（`trigger_source`/`arch_process_id` 过滤，非法枚举返 `400`）并放宽非管理员对 `CI_GATE` 任务的只读可见性；2. §2.8 扩展 `GET /api/golden-suites`（`service_name` `EXISTS` 过滤）、`GET /api/dashboard/overview`（`has_evaluations_30d`/`active_golden_suite_count`/`golden_covered_services`/`golden_service_coverage_ratio`）、`POST /api/gates/evaluate`（可选调用上下文，原响应零变更），并新增 `GET /api/ci-gate-runs` 与 `GET /api/ci-gate-runs/:id`；3. §2.9/§2.10 扩展 `/api/proto-docs/services/:serviceName` 与 `/api/catalog/services` 黄金覆盖率字段及 `golden_filter`；4. §16.2 扩展 `/api/breaking-change-events`（`attribution_status` 筛选与溯源 DTO）并新增 `POST /api/breaking-change-events/:id/reattribute` 与 `/reattribute-batch` |
@@ -581,3 +582,25 @@
 
 - **逻辑架构自建写入口与旧单进程绑定**：~~`POST/PUT/DELETE /api/arch/subsystems*`~~、~~`POST/PUT/PATCH/DELETE /api/arch/functional-groups*`~~、~~`POST/PUT/DELETE /api/arch/modules*`~~、~~`POST /api/arch/modules/:id/process-binding`~~（已统一由 `code-bench` 与 `/api/arch/bindings*` 替代）。
 - **历史过渡迁移入口**：~~`POST /api/admin/migrations/csg-placeholder-modules`~~（零存量部署下随 `contract_mig_backups` 一并移除）。
+
+---
+
+## 18. 业务仓 Proto 源码源头整改与自动化执行契约 API (`ADR-35` / `M58 ~ M60`)
+
+### 18.1 `RemediationAuthGuard` 与分产品 `X-Remediation-Token` 鉴权
+
+1. **双模鉴权**：支持平台 JWT（经 `ProductContextMiddleware` 注入产品域）或自动化修复脚本专用 `X-Remediation-Token` 请求头（查 `contract_product_remediation_tokens` SHA-256 常量时间比对 + 限流，直接从 Token 派生可信 `product_id`，忽略伪造的 `X-Product-Id`）。严禁 URL Query 传 Token（返 `401`）。
+2. **权限分工**：`remediation_executor`（Token 角色）仅可只读拉取本产品已冻结计划（`APPROVED` / `PARTIALLY_APPROVED`）及上报 `ExecutionReport v1`，无权修改决策、冻结方案或写入豁免配置；跨产品 `:plan_id` 访问一律返回 `404`。
+
+### 18.2 核心接口清单
+
+| 方法 | 路径 | 权限 | 请求参数 / 载荷 | 响应与错误码 |
+| :--- | :--- | :---: | :--- | :--- |
+| `POST` | `/api/admin/remediation-token/rotate` | `AdminOnly` + `ProductCtx` | Body: `{ description?: string }` | `200`: 轮换当前产品整改执行器 Token，明文 `remediation_token` 仅返回一次并写 `P1` 审计（脱敏仅记 `token_hint`） |
+| `DELETE` | `/api/admin/remediation-token` | `AdminOnly` + `ProductCtx` | 无 | `200`: 吊销当前产品 `X-Remediation-Token` 并写 `P1` 审计 |
+| `POST` | `/api/remediation/plans/generate` | `AdminOnly` + `ProductCtx` | Body: `{ wave?: "WAVE_1", subsystem_element_id?: uint, git_repo_ids?: uint64[], force_refresh?: bool }` | `200`: 在当前 `product_id` 域内为已归属仓生成/刷新 `DRAFT` 整改计划，返回 `{ plans[], skipped_unassigned_repo_ids[] }` |
+| `GET` | `/api/remediation/plans` | `RemediationAuthGuard` | Query: `status?`, `wave?`, `subsystem_element_id?`, `git_repo_id?`, `risk_level?`, `q?`, `page?`, `page_size?` | `200`: 分页返回本产品整改计划摘要（`remediation_executor` 仅返回 `APPROVED`/`PARTIALLY_APPROVED`）；附 `is_base_commit_stale` 与 `can_approve` |
+| `GET` | `/api/remediation/plans/:plan_id` | `RemediationAuthGuard` | Path: `plan_id`; Query: `format?` (`json`\|`markdown`) | `200`: 返回完整 `RemediationPlan v1`（附 `executions[]` 与 `can_approve`）或 `text/markdown` 评审报告；跨产品或不存在返 `404` |
+| `POST` | `/api/remediation/plans/:plan_id/decisions` | `ElementOwnerOrAdmin` + `ProductCtx` | Body: `{ decisions: [{ item_id, decision: "APPROVED"\|"REJECTED"\|"DEFERRED", reject_reason?, add_repo_exempt?, exempt_scope? }] }` | `200`: 校验祖先链 `owner_id` 与冻结不可变性（已冻结返 `409`）；`REJECTED` 必填理由，支持沉淀 `ExemptFiles`/`DisabledRules` |
+| `POST` | `/api/remediation/plans/:plan_id/confirm` | `ElementOwnerOrAdmin` + `ProductCtx` | 无 | `200`: 校验至少 1 条 `APPROVED` 可自动修复项，重算逐文件 `expected_final_blob_sha` 与 `checksum_sha256` 并冻结为不可变 `APPROVED` / `PARTIALLY_APPROVED`（`expires_at = +14d`） |
+| `POST` | `/api/remediation/plans/:plan_id/executions` | `RemediationAuthGuard` (`executor` or `Admin`) | Body: `ExecutionReport v1` JSON（`schema_version: "proto-remediation-execution/v1"`） | `200`: 按 `(plan_id, execution_id)` 幂等落库执行回执，更新条目 `verify_status` 与计划 MR 摘要；`NO_OP_COMPLIANT` 自动推进至 `VERIFIED`；普通用户返 `403` |

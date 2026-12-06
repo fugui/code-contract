@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 管理面服务、微前端控制台与回归断言设计
 
 - **文档编号**：`04-control-plane-and-web-console.md`
-- **文档版本**：v1.20.0
-- **更新日期**：2026-12-06
+- **文档版本**：v1.21.0
+- **更新日期**：2026-12-07
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M52 已交付 (`✅ 已交付`)；依据 `ADR-36` 演进产品域强隔离控制面、前端产品切换器与绑定工作台 (`M53 ~ M57`)
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.16.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
+- **状态**：M1~M57 已交付 (`✅ 已交付`)；依据 `ADR-35` 规划业务仓 Proto 源码源头整改工作台 (`/proto-remediation`) 与自动核销闭环 (`M58 ~ M60`)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.21.0`** | **2026-12-07** | **Architecture Team** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §4.22 源码整改工作台 (`/proto-remediation`) 与跨工作台联动设计**：在「开发合规」分组新增第 16 个菜单项 `/proto-remediation`，补齐仓级总览、按规则分组 Diff 审阅、豁免沉淀、不可变冻结导出、`X-Remediation-Token` 管理、合入后自动核销及与 `/proto-pipeline`、`/dashboard`、`NotificationBell` 的三处联动 |
 | **`v1.20.0`** | **2026-12-06** | **Architecture Team** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §4.21 全产品域强隔离运行底座、前端顶栏产品切换器与绑定工作台重塑设计**：补齐 `ProductContextMiddleware`、分产品 `ProductDecoderPool`/`protodoc` 缓存/`SSEBroker`/AST 查重/Pipeline 锁与去抖/`contract_product_ci_tokens`/分产品噪音规则/`Dashboard`、顶栏全局产品切换器与 `/architecture` 绑定治理台、及 `cmd/resetdb` 保留 5 张共享表与清理 `data/protos/` 洁净重建契约 |
 | **`v1.19.0`** | **2026-11-29** | **Architecture Team** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步控制面与前端术语正名**：保留期配置键统一为 `rpc_record_retention_days`、移除旧深链重定向并统一前端工作台目录/组件/路由为 `CallChainWorkbenchPage` (`/call-chains`) 与 `RpcRecordTable`，精确区分调用链与数据库事务 |
 | **`v1.18.0`** | **`2026-11-29`** | **Architecture Team** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）更新管理面编排与控制台设计**：1. §4.1 校准「架构与契约对齐」和「调用核验与回归」菜单顺位，于 M49 将「开发合规」扩展为 6 组 15 项（新增 `/ci-gates`），并补充 `/discovery` 空态双引导、`/replay?trigger_source=&task_id=` 与 `/golden-suites?service_name=`；2. 新增 §4.20 详述 `CI_GATE` 只读可见性、`contract_ci_gate_runs` 全态落库与重启对账、`decoder.Registry` 事务后钩子 + `gitclient.BreakingAttributor`（`git log --first-parent -m` 兼容 Squash 与 Merge Commit）七态异步 MR 归因、`protodoc` 黄金覆盖率投影及大盘终态/零评估口径校准 |
@@ -1808,3 +1809,20 @@ export interface DiscoveryProcessGroupDTO {
    - `/discovery`（默认转正并展示推荐气泡，移除 `/agents` 旧 `CSGBlueprintImportDrawer`）、`/topology`（`HYBRID_PROCESS` 与物理按 `subsystem` 动态聚类）、`/proto-pipeline`（`UNASSIGNED` 仓提示条）、`/admin/settings`（移除 `discovery.v2_enabled` 开关与旧迁移入口，按产品轮换 CI Token 与噪音规则）、`/dashboard` 与 `NotificationBell`（带产品徽章并支持跳链切换产品）全部适配完成。
 3. **`cmd/resetdb` 洁净重建契约**：
    - 仅 `TRUNCATE` `models.BusinessTableNames()`，**严禁触碰 5 张平台共享表**（`users`、`departments`、`repositories`、`architecture_elements`、`sys_audit_logs`）；幂等 `DROP TABLE IF EXISTS` 废止四表并递归清理 `data/protos/`（严格保留 `data/codes/` 裸仓缓存）。
+
+---
+
+### 4.22 业务仓源码整改工作台 (`/proto-remediation`) 与自动核销闭环 (`ADR-35` / `M58 ~ M60`)
+
+1. **菜单落点与多工作台联动（6 组 16 项）**：
+   - 在 `frontend/src/menu.ts` 「开发合规」分组新增 `源码整改建议 (/proto-remediation)`（与 `/proto-governance`、`/ci-gates` 并列）。
+   - **三处联动入口（均运行在 `ProductContext` 下）**：① `/proto-pipeline` 阶段 ②/③ 结果区提供管理员「生成/刷新本批次整改建议」按钮；② `/dashboard` `StaticComplianceCard` 增补「存量源码整改收敛率」卡片与跳转链接；③ `NotificationBell` 接收计划生成与自动核销通知（携带 `product_id` 支持一键跳转切换产品并打开 `?plan_id=` 详情抽屉）。
+2. **`/proto-remediation` 工作台四大能力与 RBAC**：
+   - **总览与漂移感知**：按 `product_id` 展示各已归属仓整改计划（过滤 `UNASSIGNED` 隔离仓），支持按子系统、仓名、波次、风险分级与状态筛选，遵循标准 `15/25/50/100` 分页并同步 `useSearchParams`；当仓库最新同步提交已演进超过 `base_commit_sha` 时高亮「源码已演进，建议刷新基线」。
+   - **单仓按规则聚合审阅与豁免沉淀**：`RemediationPlanDetailDrawer`（复用 `@code/common` `<Drawer>` 与 `ProtoCommitDiffView`）支持按 `rule_id` 分组折叠与 L1 规则按组一键批准；逐条支持 `批准` / `拒绝（必填理由 + 可选加入本仓永久豁免至 RepoNormalizeConfig）` / `暂缓`；业务仓 Owner（沿 `architecture_elements` 祖先链实时校验 `owner_id == currentUser.ID`）可冻结生成不可变 `RemediationPlan v1`（支持导出 Markdown 与下载 `remediation-plan.json`）。
+   - **机器凭据隔离与合入自动核销**：`/admin/settings` 新增当前产品 `X-Remediation-Token` 轮换/吊销卡片；自动化脚本回传 `ExecutionReport v1` 后在抽屉展示 MR 链接与应用/漂移跳过明细；Git 同步主干新 Commit 后 `compiler_pipeline` 自动调用 `remediation.VerifyPlansForRepo` 复检，达标条目及计划自动推进至 `VERIFIED`。
+
+| 审计子模块 (`module`) | 动作标识 (`action`) | 风险等级 | `before` / `after` 快照策略 |
+| :--- | :--- | :---: | :--- |
+| `remediation` | `generate_plans` / `update_decisions` / `confirm_plan` / `record_execution` | `P2` (`generate`/`decisions`/`execution`) / `P1` (`confirm_plan`) | 记录 `plan_id`、波次、操作人、审批数量摘要、豁免沉淀项与 MR 链接 |
+| `module_settings` | `rotate_remediation_token` / `revoke_remediation_token` | `P1` | 仅记录 `product_id` 与脱敏 `token_hint`，严禁写入明文 Token 或 `token_sha256` |

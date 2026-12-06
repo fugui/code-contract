@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 系统总体架构与主从协同设计
 
 - **文档编号**：`01-system-architecture.md`
-- **文档版本**：v1.16.0（M1~M52 已交付，依据 `ADR-36` 规划 `M53 ~ M57`：全产品域 `product_id` 强隔离、逻辑架构归口 `code-bench` 只读共享表 `architecture_elements`、废旧 4 表增 3 表维持 `44` 张自有表、`data/protos/products/<product_id>/` 隔离、N:M 物理绑定，严守 `cmd/agent` 九包防腐红线）
-- **更新日期**：2026-12-06
+- **文档版本**：v1.17.0（M1~M57 已交付，依据 `ADR-35` 规划 `M58 ~ M60`：业务仓 Proto 源码源头整改 Plan → Approve → Apply → Verify 闭环，保持 `code-contract` 对业务仓只读边界、全产品域 `product_id` 强隔离与 `cmd/agent` 九包防腐红线不变）
+- **更新日期**：2026-12-07
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M52 已交付 (`✅ 已交付`)；启动 `ADR-36` (`M53 ~ M57`) 架构演进设计
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
+- **状态**：M1~M57 已交付 (`✅ 已交付`)；启动 `ADR-35` (`M58 ~ M60`) 架构演进设计
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.17.0** | **2026-12-07** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §5.9 业务仓 Proto 源码源头整改（Plan → Approve → Apply → Verify）架构**：1. 严格维持 `code-contract` 对业务仓只读边界（不持有写凭据、不推送提交），新增领域包 `internal/server/remediation` 消费 `data/protos/products/<product_id>/`；2. 新增 4 张控制面表（C 类：`contract_remediation_plans`、`contract_product_remediation_tokens`；D 类：`contract_remediation_items`、`contract_remediation_executions`，自有表总数 44 → 48）；3. 分产品 `X-Remediation-Token` 定域拉取不可变 `RemediationPlan v1` JSON 并回传幂等 `ExecutionReport v1`，Git 同步新 Commit 后自动核销 `VERIFIED` |
 | **v1.16.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）演进系统总体架构**：1. 接入 `code-bench` 共享只读表 `architecture_elements`（`PlatformArchElement` 严禁入 `OwnModels()`）与 `repositories.subsystem_id -> product_id` 归属；2. 废旧 4 表（`contract_subsystems/functional_groups/modules/mig_backups`）并新增 3 表（`contract_arch_profiles` / `contract_module_process_bindings` / `contract_product_ci_tokens`），全库收敛为 `44` 张 `contract_*` 自有表；3. 建立全系统 `product_id` 强隔离与 `data/protos/products/<product_id>/` 分产品存储目录树；4. 保持 `cmd/agent` 九包零 DB / 零 `.pb` / 零 CGO 防腐红线不变，仅在 `M56` 增补纯标准库 `/proc/<pid>/maps` `.so` basename 轻量采样 |
 | **v1.15.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步术语正名**：采集事件统一为 `EVENT_CAPTURE_FRAME`，控制面/API/数据库语境统一为「RPC 记录 / 调用 / 采集帧」，DB 语义统一标注「单个数据库事务」 |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（`M47 ~ M49`）同步五线飞轮双向闭环与双闸门台账**：1. 菜单由 6 组 14 项校准因果链顺序并在 M49 扩展为 **6 组 15 项**（增设 `/ci-gates`）；2. 持久化扩展至 **`44` 张核心 `contract_*` 业务表 + `contract_settings` = `45` 张表**（新增表 #44 `contract_ci_gate_runs`，扩展表 #43 `contract_breaking_change_events` SHA 与 MR 溯源列）；3. 控制面 `decoder.Registry` 事务后钩子联动 `gitclient.BreakingAttributor` 异步完成七态 MR 归因（零阻塞激活事务），`protodoc`/`topology`/`dashboard` 打通黄金覆盖率 `O(1)` 反向滋养与零评估显性化 |
@@ -725,6 +726,15 @@ flowchart LR
 1. **跨进程并发安全**：`code-common/backend/gitsync` 提供两层锁（进程内 `sync.RWMutex` + 跨进程 `<codes_dir>/.locks/<sha1>.lock` 独立 FD `flock`），`code-shield` 先行接入；`code-contract` 受 `storage.shared_write_enabled`（默认 `false`）开关保护，未开启时 `PLATFORM_SHARED` 仓只读 `code-shield` 维护的 `refs/remotes/origin/<branch>`。
 2. **零工作树污染与防浅克隆降级**：`code-contract` 永不执行 `checkout`/`reset`/`clean` 且关闭 `gc.auto`；所有非 shallow 仓库一律忽略 `--depth` 参数（含 `FetchCommitMetadata`）。
 3. **物理防腐不变**：`gitsync`、目录树物化与 `Normalizer` 仅限控制面 `cmd/server` 调用，`cmd/agent` 与九包防腐边界零变化。
+
+### 5.9 场景九：业务仓 Proto 源码源头整改（Plan → Approve → Apply → Verify）解耦闭环 (`ADR-35` / M58~M60)
+
+为消除“平台侧兜底清洗但业务源码长期不规范”的割裂，控制面新增独立领域包 `internal/server/remediation`，在严格保持对业务 Git 仓**零写权限**的前提下形成四段式源头治理闭环：
+
+1. **Plan（平台只读生成）**：仅针对已绑定 `subsystem_id` 且派生有效 `product_id` 的仓库（跳过 `UNASSIGNED` 隔离仓），读取分产品聚合目录 `data/protos/products/<product_id>/raw/`（或 `ProtoFileVersion.RawContentText` 回退），按 L1/L2/L3 可回写分级策略（Wave 1 仅开放 `REM-L1-001`~`REM-L1-007`）生成带 `protocompile/parser` 单文件语法预检的结构化建议与 L2/L3 人工待办清单。
+2. **Approve（业务祖先链审阅与冻结）**：业务仓 Owner（沿 `code-bench` `architecture_elements` 祖先链实时判定 `owner_id == currentUser.ID`）在 `/proto-remediation` 工作台按规则组或逐文件批准/拒绝（可选将文件或规则回写至 `RepoNormalizeConfig.ExemptFiles`/`DisabledRules` 永久豁免）/暂缓，最终冻结生成不可变的 `RemediationPlan v1` JSON（含各文件 `expected_final_blob_sha` 与整体 `checksum_sha256`）。
+3. **Apply（外部自动化团队解耦执行）**：外部独立修复脚本持有分产品机器凭据 `X-Remediation-Token`（由服务端查 `contract_product_remediation_tokens` 派生可信 `product_id` 定域），仅消费 `APPROVED`/`PARTIALLY_APPROVED` 计划，严格执行 6 条防漂移硬规则（`file_blob_sha` 校验、按 `apply_order` 顺序叠加并比对 `expected_final_blob_sha`、单文件语法预检、独立分支提 MR）并幂等回传 `ExecutionReport v1`。
+4. **Verify（合入主干自动核销）**：业务 MR 合入主干后，`code-contract` 在下一轮 Git 同步与流水线采集最新 Commit 时自动触发 `remediation.VerifyPlansForRepo` 复检，当批准条目不再触发对应规则或文件已达标时自动核销为 `VERIFIED` 并发送带 `product_id` 的闭环站内通知。
 
 ---
 
