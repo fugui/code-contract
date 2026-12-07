@@ -149,25 +149,46 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 			case <-ticker.C:
 				s.runPollCycle(ctx)
 			case <-treeTicker.C:
-				var productIDs []*uint
-				_ = s.db.WithContext(ctx).Model(&models.GitRepo{}).Distinct("product_id").Pluck("product_id", &productIDs).Error
-				seenPID := map[uint]bool{0: true}
-				for _, ptr := range productIDs {
-					if ptr != nil && *ptr > 0 {
-						seenPID[*ptr] = true
-					}
-				}
-				for pid := range seenPID {
-					mgr := NewProtoTreeManagerForProduct(ResolveProductProtosDir(s.cfg, pid), pid)
-					if rebuilt, pruned, err := mgr.ReconcileAll(ctx, s.db); err != nil {
-						log.Printf("[ProtoTreeReconciler] 产品 #%d 巡检失败: %v", pid, err)
-					} else if rebuilt > 0 || pruned > 0 {
-						log.Printf("[ProtoTreeReconciler] 产品 #%d 巡检完成: 重建 %d 仓目录树, 清理 %d 个孤儿条目", pid, rebuilt, pruned)
-					}
-				}
+				s.runTreeReconcileCycle(ctx)
 			}
 		}
 	}()
+}
+
+func (s *SyncScheduler) listReconcileProductIDs(ctx context.Context) ([]uint, error) {
+	var nonNullIDs []uint
+	if err := s.db.WithContext(ctx).
+		Model(&models.GitRepo{}).
+		Where("product_id IS NOT NULL AND product_id > 0").
+		Distinct("product_id").
+		Order("product_id ASC").
+		Pluck("product_id", &nonNullIDs).Error; err != nil {
+		return nil, err
+	}
+	pids := make([]uint, 0, len(nonNullIDs)+1)
+	pids = append(pids, 0)
+	for _, pid := range nonNullIDs {
+		if pid > 0 {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
+}
+
+func (s *SyncScheduler) runTreeReconcileCycle(ctx context.Context) {
+	pids, err := s.listReconcileProductIDs(ctx)
+	if err != nil {
+		log.Printf("[ProtoTreeReconciler] 查询产品列表失败: %v", err)
+		pids = []uint{0}
+	}
+	for _, pid := range pids {
+		mgr := NewProtoTreeManagerForProduct(ResolveProductProtosDir(s.cfg, pid), pid)
+		if rebuilt, pruned, err := mgr.ReconcileAll(ctx, s.db); err != nil {
+			log.Printf("[ProtoTreeReconciler] 产品 #%d 巡检失败: %v", pid, err)
+		} else if rebuilt > 0 || pruned > 0 {
+			log.Printf("[ProtoTreeReconciler] 产品 #%d 巡检完成: 重建 %d 仓目录树, 清理 %d 个孤儿条目", pid, rebuilt, pruned)
+		}
+	}
 }
 
 func (s *SyncScheduler) runPollCycle(ctx context.Context) {
