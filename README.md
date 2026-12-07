@@ -164,6 +164,7 @@ code-contract/
   - [x] [`docs/05-adr/`](./docs/05-adr/)（`ADR-01` ~ `ADR-30` 架构决策全景记录）
   - [x] [`01-verification-and-deployment-guide.md`](./docs/06-ops/01-verification-and-deployment-guide.md)（联调测试与生产部署手册）
   - [x] [`02-e2e-browser-test-and-ux-review.md`](./docs/06-ops/02-e2e-browser-test-and-ux-review.md)（E2E 黑盒走查与交互走查记录）
+  - [x] [`03-rpc-replay-operations-guide.md`](./docs/06-ops/03-rpc-replay-operations-guide.md)（RPC 离线回放与 CSG / `dophi_mesh` 跨传输回归操作指南）
   - [x] [`docs/07-references/`](./docs/07-references/)（[`01-cros-rpc-protocol-spec.md`](./docs/07-references/01-cros-rpc-protocol-spec.md) & [`02-drt-uprobe-abi-reference.md`](./docs/07-references/02-drt-uprobe-abi-reference.md)）
 
 ---

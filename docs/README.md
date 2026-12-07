@@ -125,7 +125,8 @@ docs/
 │   └── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[已实施] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.2.0，M53~M57 已交付)
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
-│   └── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告
+│   ├── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告
+│   └── 03-rpc-replay-operations-guide.md          # RPC 离线回放与 CSG / dophi_mesh 跨传输回归操作指南
 └── 07-references/   # 外部参考与上位契约基准：协议包规范、字节字典与领域标准文档
     ├── 01-cros-rpc-protocol-spec.md               # DOPHI CROS RPC 协议二进制报文格式与字段级规范说明
     ├── 02-drt-uprobe-abi-reference.md             # DOPRA DRT_ReadLen / DRT_ReadNoCheckLen 读侧 uprobe ABI 实证参考
