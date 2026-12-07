@@ -131,6 +131,33 @@ export interface AgentMountedProcEnv {
   enroll_source: string;
 }
 
+export type AgentEnvHealthStatus = 'HEALTHY' | 'DRIFTED' | 'DEGRADED' | 'OFFLINE';
+
+export interface AgentEnvDriftEvent {
+  event_id: string;
+  event_type: 'DIAL_TARGET_ADAPTED' | 'DIAL_TARGET_DRIFT' | 'PROCESS_STALE' | string;
+  csg_endpoint: string;
+  task_id?: number;
+  task_no?: string;
+  process_id?: number;
+  process_name?: string;
+  registered_dial_addr?: string;
+  resolved_dial_addr?: string;
+  resolve_source?: string;
+  resolved_pid?: number;
+  trigger_source?: string;
+  message: string;
+  occurred_at: string;
+}
+
+export interface AgentDriftEventsResp {
+  agent_id: number;
+  agent_name: string;
+  csg_endpoint?: string;
+  total: number;
+  events: AgentEnvDriftEvent[];
+}
+
 export interface AgentEnvironment {
   csg_endpoint: string;
   user_id_label?: string;
@@ -140,6 +167,11 @@ export interface AgentEnvironment {
   display_label: string;
   is_live: boolean;
   mounted_count: number;
+  health_status?: AgentEnvHealthStatus;
+  ready_process_count?: number;
+  stale_process_count?: number;
+  drift_count?: number;
+  last_drift_at?: string;
   mounted_processes: AgentMountedProcEnv[];
 }
 
@@ -150,6 +182,7 @@ export interface AgentEnvironmentsResp {
   live_reachable: boolean;
   warning?: string;
   environments: AgentEnvironment[];
+  recent_drift_events?: AgentEnvDriftEvent[];
 }
 
 export interface BatchProcessMountReq {

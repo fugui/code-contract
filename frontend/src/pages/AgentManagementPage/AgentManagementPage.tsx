@@ -6,7 +6,13 @@ import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import { useProductContext } from '../../context/ProductContext';
 import * as agentApi from '../../api/agent';
-import type { Agent, Process } from '../../types';
+import type {
+  Agent,
+  AgentEnvDriftEvent,
+  AgentEnvHealthStatus,
+  AgentEnvironment,
+  Process,
+} from '../../types';
 import { isMeshTransportProcess } from '../../types';
 import { useModuleNavigate } from '../../hooks/useModulePath';
 import { AgentScopeTabs, AgentScopeType } from './AgentScopeTabs';
@@ -17,11 +23,47 @@ import { AgentProcessMountDrawer } from './AgentProcessMountDrawer';
 export interface AgentManagementPageProps {
   initialAgent?: Agent | null;
   initialProcesses?: Process[];
+  initialEnvironments?: AgentEnvironment[];
+  initialDriftEvents?: AgentEnvDriftEvent[];
 }
+
+const ENV_HEALTH_META: Record<
+  AgentEnvHealthStatus,
+  { label: string; colorVar: string; bgVar: string }
+> = {
+  HEALTHY: {
+    label: '健康 HEALTHY',
+    colorVar: 'var(--color-success)',
+    bgVar: 'var(--color-success-bg)',
+  },
+  DRIFTED: {
+    label: '存在漂移 DRIFTED',
+    colorVar: 'var(--color-warning)',
+    bgVar: 'var(--color-warning-bg)',
+  },
+  DEGRADED: {
+    label: '状态退化 DEGRADED',
+    colorVar: 'var(--color-danger)',
+    bgVar: 'var(--color-danger-bg)',
+  },
+  OFFLINE: {
+    label: '离线 OFFLINE',
+    colorVar: 'var(--color-text-secondary)',
+    bgVar: 'var(--color-bg-secondary)',
+  },
+};
+
+const DRIFT_EVENT_META: Record<string, { label: string; badgeClass: string }> = {
+  DIAL_TARGET_ADAPTED: { label: '自动适配', badgeClass: 'code-badge code-badge--warning' },
+  DIAL_TARGET_DRIFT: { label: '门禁漂移拦截', badgeClass: 'code-badge code-badge--danger' },
+  PROCESS_STALE: { label: '进程失联', badgeClass: 'code-badge code-badge--secondary' },
+};
 
 export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   initialAgent = null,
   initialProcesses = [],
+  initialEnvironments = [],
+  initialDriftEvents = [],
 }) => {
   const navigate = useModuleNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -46,9 +88,11 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   const [totalAgents, setTotalAgents] = useState(0);
   const [loading, setLoading] = useState(false);
 
-  // 选中的 Agent 及其进程列表
+  // 选中的 Agent 及其进程列表与多租户环境健康/漂移事件
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(initialAgent);
   const [processes, setProcesses] = useState<Process[]>(initialProcesses);
+  const [agentEnvironments, setAgentEnvironments] = useState<AgentEnvironment[]>(initialEnvironments);
+  const [driftEvents, setDriftEvents] = useState<AgentEnvDriftEvent[]>(initialDriftEvents);
 
   const probeStatusOptions = useMemo(() => {
     const statuses = Array.from(
@@ -188,19 +232,36 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     void loadAgents();
   }, [loadAgents, activeProductId]);
 
-  // 当选中的 Agent 变更时，加载该 Agent 详情与进程
+  // 当选中的 Agent 变更时，加载该 Agent 详情、进程及多租户环境健康/漂移事件
   const selectedAgentId = selectedAgent?.id;
   useEffect(() => {
     if (!selectedAgentId) return;
+    let cancelled = false;
     void (async () => {
       try {
         const res = await agentApi.getAgent(selectedAgentId);
+        if (cancelled) return;
         setSelectedAgent(res.agent);
         setProcesses(res.processes ?? []);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '加载 Agent 进程失败');
+        if (!cancelled) {
+          toast.error(err instanceof Error ? err.message : '加载 Agent 进程失败');
+        }
+      }
+      if (typeof agentApi.listAgentEnvironments === 'function') {
+        try {
+          const envRes = await agentApi.listAgentEnvironments(selectedAgentId);
+          if (cancelled) return;
+          setAgentEnvironments(envRes.environments ?? []);
+          setDriftEvents(envRes.recent_drift_events ?? []);
+        } catch {
+          // 环境下拉/健康接口加载失败不阻塞主表格展示
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedAgentId, toast]);
 
   const handleScopeChange = (newScope: AgentScopeType) => {
@@ -926,6 +987,172 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                   )}
                 </div>
               </div>
+
+              {agentEnvironments.length > 0 && (
+                <div
+                  data-testid="agent-env-health-bar"
+                  className="code-mt-sm"
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+                    gap: '8px',
+                  }}
+                >
+                  {agentEnvironments.map((env) => {
+                    const statusKey: AgentEnvHealthStatus = env.health_status ?? 'HEALTHY';
+                    const meta = ENV_HEALTH_META[statusKey] ?? ENV_HEALTH_META.HEALTHY;
+                    const envKey = env.csg_endpoint || 'default';
+                    const isActiveFilter = Boolean(
+                      env.csg_endpoint && procTable.filters.csgEndpoint === env.csg_endpoint
+                    );
+                    const discoverUrl = `/discovery?agent_id=${selectedAgent.id}${
+                      env.csg_endpoint ? `&csg_addr=${encodeURIComponent(env.csg_endpoint)}` : ''
+                    }&refresh=1`;
+                    return (
+                      <div
+                        key={envKey}
+                        data-testid={`env-health-badge-${envKey}`}
+                        onClick={() => {
+                          if (!env.csg_endpoint) return;
+                          procTable.setFilter('csgEndpoint', isActiveFilter ? 'ALL' : env.csg_endpoint);
+                        }}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: isActiveFilter
+                            ? '1px solid var(--color-primary)'
+                            : '1px solid var(--color-border)',
+                          backgroundColor: 'var(--color-bg-secondary)',
+                          cursor: env.csg_endpoint ? 'pointer' : 'default',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                          <code className="code-font-mono" style={{ fontSize: '12px', fontWeight: 600 }}>
+                            {env.csg_endpoint || '传统未归属端点'}
+                          </code>
+                          <span
+                            className="code-badge"
+                            style={{
+                              fontSize: '11px',
+                              color: meta.colorVar,
+                              backgroundColor: meta.bgVar,
+                              border: `1px solid ${meta.colorVar}`,
+                            }}
+                          >
+                            {meta.label}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: 'var(--color-text-secondary)', gap: '6px', flexWrap: 'wrap' }}>
+                          <span>
+                            {env.user_id_label ? `userId=${env.user_id_label} · ` : ''}
+                            就绪 {env.ready_process_count ?? 0}/{env.mounted_count}
+                            {(env.drift_count ?? 0) > 0 ? ` · 漂移 ${env.drift_count}` : ''}
+                            {(env.stale_process_count ?? 0) > 0 ? ` · 异常 ${env.stale_process_count}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            className="code-btn code-btn--secondary code-btn--xs"
+                            data-testid={`btn-rediscover-env-${envKey}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate(discoverUrl);
+                            }}
+                          >
+                            🔄 一键重新发现
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {driftEvents.length > 0 && (
+                <div
+                  data-testid="agent-drift-events-panel"
+                  className="code-mt-sm"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '6px',
+                    border: '1px solid var(--color-warning-border, var(--color-border))',
+                    backgroundColor: 'var(--color-bg-secondary)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600 }}>
+                      📡 近期注册漂移与环境健康事件流 ({driftEvents.length})
+                    </span>
+                    <button
+                      type="button"
+                      className="code-btn-text code-text-xs"
+                      onClick={() => navigate(`/discovery?agent_id=${selectedAgent.id}&refresh=1`)}
+                    >
+                      前往现网发现工作台刷新 →
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {driftEvents.slice(0, 6).map((ev) => {
+                      const evMeta = DRIFT_EVENT_META[ev.event_type] ?? {
+                        label: ev.event_type,
+                        badgeClass: 'code-badge code-badge--neutral',
+                      };
+                      const rediscoverUrl = `/discovery?agent_id=${selectedAgent.id}${
+                        ev.csg_endpoint ? `&csg_addr=${encodeURIComponent(ev.csg_endpoint)}` : ''
+                      }&refresh=1`;
+                      return (
+                        <div
+                          key={ev.event_id}
+                          data-testid={`drift-event-item-${ev.event_id}`}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '6px 8px',
+                            borderRadius: '4px',
+                            backgroundColor: 'var(--color-bg-primary)',
+                            border: '1px solid var(--color-border)',
+                            fontSize: '12px',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
+                            <span className={evMeta.badgeClass}>{evMeta.label}</span>
+                            {ev.csg_endpoint && (
+                              <code className="code-font-mono" style={{ fontSize: '11px' }}>
+                                {ev.csg_endpoint}
+                              </code>
+                            )}
+                            {ev.registered_dial_addr && ev.resolved_dial_addr && (
+                              <span className="code-font-mono" style={{ fontSize: '11px', color: 'var(--color-warning)' }}>
+                                {ev.registered_dial_addr} ➔ {ev.resolved_dial_addr}
+                                {ev.resolve_source ? ` (${ev.resolve_source})` : ''}
+                              </span>
+                            )}
+                            <span style={{ color: 'var(--color-text-secondary)' }}>{ev.message}</span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span className="code-font-mono code-text-xs code-color-muted">
+                              {ev.occurred_at}
+                            </span>
+                            <button
+                              type="button"
+                              className="code-btn code-btn--secondary code-btn--xs"
+                              data-testid={`btn-rediscover-event-${ev.event_id}`}
+                              onClick={() => navigate(rediscoverUrl)}
+                            >
+                              🔄 重新发现
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="code-mt-sm">
                 <TableToolbar

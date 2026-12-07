@@ -224,6 +224,7 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			"POST /api/arch/binding-recommendations/confirm",
 			"POST /api/arch/binding-recommendations/ignore",
 			"GET /api/agents/:id/environments",
+			"GET /api/agents/:id/drift-events",
 		} {
 			if !registered[want] {
 				t.Errorf("expected ADR-36 route %s to be registered", want)
@@ -241,6 +242,7 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/arch/binding-recommendations/confirm"},
 			{http.MethodPost, "/api/arch/binding-recommendations/ignore"},
 			{http.MethodGet, "/api/agents/1/environments"},
+			{http.MethodGet, "/api/agents/1/drift-events"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

@@ -4,14 +4,17 @@ import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
 import { getReplayClosure } from '../../api/recording';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
-import type {
-  RpcRecordSummary,
-  Process,
-  Agent,
-  ReplayTask,
-  ReplayItem,
-  ReplayClosurePreviewDTO,
-  CSGReplayStrategy,
+import { AmbiguousTargetCandidatePicker } from '../../components/AmbiguousTargetCandidatePicker';
+import {
+  extractAmbiguousTargetPayload,
+  type AmbiguousTargetErrorPayload,
+  type RpcRecordSummary,
+  type Process,
+  type Agent,
+  type ReplayTask,
+  type ReplayItem,
+  type ReplayClosurePreviewDTO,
+  type CSGReplayStrategy,
 } from '../../types';
 import {
   HeaderAssertionCard,
@@ -24,11 +27,20 @@ export interface SinglePacketReplayContentProps {
   allProcesses: Process[];
   allAgents: Agent[];
   currentUserId?: number;
-  onExecute?: (targetProcessId: string, recordIds: string[], csgStrategy: CSGReplayStrategy, csgAddr?: string) => Promise<void>;
+  onExecute?: (
+    targetProcessId: string,
+    recordIds: string[],
+    csgStrategy: CSGReplayStrategy,
+    csgAddr?: string,
+    explicitDialAddr?: string
+  ) => Promise<void>;
   task?: ReplayTask | null;
   replayItem?: ReplayItem | null;
   loadingItem?: boolean;
   executing?: boolean;
+  ambiguousTarget?: AmbiguousTargetErrorPayload | null;
+  initialAmbiguousTarget?: AmbiguousTargetErrorPayload | null;
+  onDismissAmbiguousTarget?: () => void;
   onOpenSequenceWithTask?: (rootRecordId: string, replayTaskId: string) => void;
 }
 
@@ -42,8 +54,12 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   replayItem,
   loadingItem = false,
   executing = false,
+  ambiguousTarget = null,
+  initialAmbiguousTarget = null,
+  onDismissAmbiguousTarget,
   onOpenSequenceWithTask,
 }) => {
+  const effectiveAmbiguousTarget = ambiguousTarget ?? initialAmbiguousTarget;
   const [selectedProcessId, setSelectedProcessId] = useState<string>('');
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>('PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState<string>('');
@@ -382,6 +398,24 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
               </div>
             </div>
           )}
+
+          <AmbiguousTargetCandidatePicker
+            payload={effectiveAmbiguousTarget}
+            submitting={executing}
+            onPickCandidate={(_cand, dialAddr) => {
+              if (onExecute && selectedProcessId) {
+                void onExecute(
+                  selectedProcessId,
+                  effectiveRecordIds,
+                  csgStrategy,
+                  effectiveCsgAddr.trim() || undefined,
+                  dialAddr
+                );
+              }
+            }}
+            onDismiss={onDismissAmbiguousTarget}
+            testIdPrefix="ambiguous-target-picker"
+          />
         </div>
       </div>
 
@@ -468,18 +502,21 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
   const [task, setTask] = useState<ReplayTask | null>(null);
   const [replayItem, setReplayItem] = useState<ReplayItem | null>(null);
   const [loadingItem, setLoadingItem] = useState(false);
+  const [ambiguousTarget, setAmbiguousTarget] = useState<AmbiguousTargetErrorPayload | null>(null);
 
   const handleExecuteReplay = async (
     targetProcessId: string,
     recordIds: string[],
     selectedStrategy: CSGReplayStrategy,
     csgAddrVal?: string,
+    explicitDialAddrVal?: string,
   ) => {
     if (!record) return;
 
     setExecuting(true);
     setTask(null);
     setReplayItem(null);
+    setAmbiguousTarget(null);
     try {
       const created = await replayApi.createReplayTask({
         name: `闭包验证-SNO-${record.sno}`,
@@ -490,6 +527,7 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
         trigger_source: 'SINGLE_DEBUG',
         csg_strategy: selectedStrategy,
         csg_addr: csgAddrVal,
+        ...(explicitDialAddrVal ? { explicit_dial_addr: explicitDialAddrVal } : {}),
       });
       setTask(created);
 
@@ -540,6 +578,12 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
         setLoadingItem(false);
       }
     } catch (err) {
+      const ambig = extractAmbiguousTargetPayload(err);
+      if (ambig) {
+        setAmbiguousTarget(ambig);
+        toast.warning('检测到多实例目标歧义 (409 AMBIGUOUS_TARGET)，请在下方选择候选实例一键重试');
+        return;
+      }
       toast.error(err instanceof Error ? err.message : '执行调用链重放失败');
     } finally {
       setExecuting(false);
@@ -566,6 +610,8 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
         replayItem={replayItem}
         loadingItem={loadingItem}
         executing={executing}
+        ambiguousTarget={ambiguousTarget}
+        onDismissAmbiguousTarget={() => setAmbiguousTarget(null)}
         onOpenSequenceWithTask={onOpenSequenceWithTask}
       />
     </Drawer>

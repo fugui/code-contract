@@ -289,6 +289,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/agents/:id/discover-processes", DiscoverAgentProcesses)
 			prod.GET("/agents/:id/csg/topology", GetAgentCSGTopology)
 			prod.GET("/agents/:id/environments", ListAgentEnvironments)
+			prod.GET("/agents/:id/drift-events", ListAgentDriftEvents)
 
 			// 6.1 现网发现工作台、持久化快照与双模 Diff 域 (ADR-24, M30a, M30b, M31, F-36~F-38)
 			prod.GET("/discovery/live", GetDiscoveryLive)

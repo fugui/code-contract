@@ -2,10 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { ModuleLink } from '../../components/ModuleLink';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
+import { AmbiguousTargetCandidatePicker } from '../../components/AmbiguousTargetCandidatePicker';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
 import * as recordingApi from '../../api/recording';
-import type { CSGReplayStrategy, RecordingSession, RpcRecordSummary, Process } from '../../types';
+import {
+  extractAmbiguousTargetPayload,
+  type AmbiguousTargetErrorPayload,
+  type CSGReplayStrategy,
+  type RecordingSession,
+  type RpcRecordSummary,
+  type Process,
+} from '../../types';
 
 export interface ReplayTaskCreatorModalProps {
   open: boolean;
@@ -18,6 +26,7 @@ export interface ReplayTaskCreatorModalProps {
   defaultArchProcessId?: string;
   defaultTargetProcessId?: string;
   defaultStrategy?: CSGReplayStrategy;
+  initialAmbiguousTarget?: AmbiguousTargetErrorPayload | null;
 }
 
 interface SourceProcessOption {
@@ -38,6 +47,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   defaultArchProcessId,
   defaultTargetProcessId,
   defaultStrategy,
+  initialAmbiguousTarget = null,
 }) => {
   const toast = useToast();
   const [name, setName] = useState('');
@@ -53,6 +63,9 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [ambiguousTarget, setAmbiguousTarget] = useState<AmbiguousTargetErrorPayload | null>(
+    initialAmbiguousTarget
+  );
 
   const effectiveSessionId = selectedSessionId || defaultSessionId || sessions[0]?.id || '';
   const selectedSession = useMemo(
@@ -235,7 +248,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     }
   };
 
-  const handleSubmit = async () => {
+  const submitCreateTask = async (explicitDialAddrOverride?: string) => {
     if (!name.trim()) {
       toast.error('请输入重放任务名称');
       return;
@@ -266,6 +279,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     }
 
     setSubmitting(true);
+    setAmbiguousTarget(null);
     try {
       await replayApi.createReplayTask({
         name,
@@ -277,11 +291,18 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,
         csg_addr: csgAddr.trim() || undefined,
+        ...(explicitDialAddrOverride ? { explicit_dial_addr: explicitDialAddrOverride } : {}),
       });
       toast.success('同构重放任务已创建并进入调度队列');
       onSuccess();
       onClose();
     } catch (err: unknown) {
+      const ambig = extractAmbiguousTargetPayload(err);
+      if (ambig) {
+        setAmbiguousTarget(ambig);
+        toast.warning('检测到多实例目标歧义 (409 AMBIGUOUS_TARGET)，请在下方选择候选实例一键重试');
+        return;
+      }
       const errMsg = err instanceof Error ? err.message : String(err);
       if (errMsg.includes('CSG_SERVICE_ALREADY_PUBLISHED')) {
         toast.error(`CSG PUB_STUB 预检冲突 (409): 现网 CSG 已存在目标服务实例 (${errMsg})`);
@@ -297,6 +318,10 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async () => {
+    await submitCreateTask();
   };
 
   const targetProbeStatus = activeTargetProc?.probe_status;
@@ -560,6 +585,14 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
             />
           </div>
         </div>
+
+        <AmbiguousTargetCandidatePicker
+          payload={ambiguousTarget}
+          submitting={submitting}
+          onPickCandidate={(_cand, dialAddr) => void submitCreateTask(dialAddr)}
+          onDismiss={() => setAmbiguousTarget(null)}
+          testIdPrefix="ambiguous-target-picker"
+        />
       </div>
     </Modal>
   );

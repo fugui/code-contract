@@ -33,6 +33,10 @@ export interface DiscoverySnapshotDiffDrawerProps {
   onRunDiff: () => void;
   onUpdateSnapshot: (id: number, data: { label?: string; is_pinned?: boolean }) => Promise<void>;
   onDeleteSnapshot: (id: number) => Promise<void>;
+  selectedCsgAddr?: string;
+  snapshotEnvScope?: 'all' | 'current';
+  onChangeSnapshotEnvScope?: (scope: 'all' | 'current') => void;
+  initialGroupByEnv?: boolean;
 }
 
 const DIFF_KIND_META: Record<DiscoveryDiffKind, { label: string; cls: string }> = {
@@ -67,16 +71,155 @@ export const DiscoverySnapshotDiffDrawer: React.FC<DiscoverySnapshotDiffDrawerPr
   onRunDiff,
   onUpdateSnapshot,
   onDeleteSnapshot,
+  selectedCsgAddr,
+  snapshotEnvScope = 'all',
+  onChangeSnapshotEnvScope,
+  initialGroupByEnv = true,
 }) => {
   const confirmDialog = useConfirm();
   const [activeTab, setActiveTab] = useState<'timeline' | 'diff'>(
     diffResult || diffLeftId ? 'diff' : 'timeline'
   );
+  const [groupByEnv, setGroupByEnv] = useState<boolean>(initialGroupByEnv);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingLabel, setEditingLabel] = useState('');
 
   const safeSnapshots = snapshots ?? [];
   const diffItems = diffResult?.items ?? [];
+
+  const envGroups: Array<{ key: string; label: string; items: DiscoverySnapshotSummaryDTO[] }> = [];
+  if (groupByEnv) {
+    const groupMap = new Map<string, DiscoverySnapshotSummaryDTO[]>();
+    for (const snap of safeSnapshots) {
+      const k = (snap.csg_addr || '').trim() || '未指定环境';
+      const arr = groupMap.get(k);
+      if (arr) {
+        arr.push(snap);
+      } else {
+        groupMap.set(k, [snap]);
+      }
+    }
+    groupMap.forEach((items, key) => {
+      envGroups.push({
+        key,
+        label: key === '未指定环境' ? '未指定环境 (传统快照)' : key,
+        items,
+      });
+    });
+  }
+
+  const renderSnapshotCard = (snap: DiscoverySnapshotSummaryDTO) => (
+    <div
+      key={snap.id}
+      data-testid={`discovery-snapshot-card-${snap.id}`}
+      className={`discovery-snapshot-card ${
+        snap.is_pinned ? 'discovery-snapshot-card--pinned' : ''
+      }`}
+    >
+      <div className="discovery-snapshot-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <strong className="discovery-mono">#{snap.id}</strong>
+          <span className="discovery-pill discovery-pill--neutral">
+            {snap.trigger_mode}
+          </span>
+          <span className="discovery-pill discovery-pill--info">
+            {snap.csg_addr || '默认环境'}
+          </span>
+          {snap.is_pinned && (
+            <span className="discovery-pill discovery-pill--primary">置顶基线</span>
+          )}
+          {editingId === snap.id ? (
+            <div style={{ display: 'inline-flex', gap: 6 }}>
+              <input
+                type="text"
+                className="code-input"
+                style={{ height: 28, fontSize: 12 }}
+                value={editingLabel}
+                onChange={(e) => setEditingLabel(e.target.value)}
+              />
+              <button
+                type="button"
+                className="code-btn code-btn--primary code-btn--xs"
+                onClick={() => {
+                  void onUpdateSnapshot(snap.id, { label: editingLabel }).then(
+                    () => setEditingId(null)
+                  );
+                }}
+              >
+                保存
+              </button>
+            </div>
+          ) : (
+            <span>{snap.label || '未命名快照'}</span>
+          )}
+        </div>
+
+        <div className="discovery-snapshot-actions">
+          <button
+            type="button"
+            className="code-btn code-btn--secondary code-btn--xs"
+            onClick={() => {
+              onChangeDiffTargets({
+                leftId: String(snap.id),
+                liveAgentId: agent ? String(agent.id) : '',
+                rightId: '',
+              });
+              setActiveTab('diff');
+            }}
+          >
+            对比实时态
+          </button>
+          <button
+            type="button"
+            className="code-btn code-btn--secondary code-btn--xs"
+            onClick={() => {
+              setEditingId(snap.id);
+              setEditingLabel(snap.label);
+            }}
+          >
+            标签
+          </button>
+          <button
+            type="button"
+            className="code-btn code-btn--secondary code-btn--xs"
+            onClick={() =>
+              void onUpdateSnapshot(snap.id, { is_pinned: !snap.is_pinned })
+            }
+          >
+            {snap.is_pinned ? <PinOff size={12} /> : <Pin size={12} />}
+            <span>{snap.is_pinned ? '取消置顶' : '置顶'}</span>
+          </button>
+          <button
+            type="button"
+            className="code-btn code-btn--danger code-btn--xs"
+            disabled={snap.is_pinned}
+            title={snap.is_pinned ? '置顶快照需先取消置顶才可删除' : '删除快照'}
+            onClick={() => void handleDelete(snap)}
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 12,
+          fontSize: 12,
+          color: 'var(--color-text-secondary)',
+        }}
+      >
+        <span>进程 {snap.summary?.process_count ?? 0}</span>
+        <span>服务 {snap.summary?.total_services ?? 0}</span>
+        <span>订阅 {snap.summary?.total_subscriptions ?? 0}</span>
+        <span className="discovery-mono">
+          hash: {snap.content_hash.slice(0, 12)}
+        </span>
+        <span>采集: {snap.captured_at}</span>
+      </div>
+    </div>
+  );
 
   const handleDelete = async (snap: DiscoverySnapshotSummaryDTO) => {
     const ok = await confirmDialog({
@@ -128,121 +271,103 @@ export const DiscoverySnapshotDiffDrawer: React.FC<DiscoverySnapshotDiffDrawerPr
 
         {activeTab === 'timeline' ? (
           <>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                marginBottom: 8,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {onChangeSnapshotEnvScope && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="snapshot-scope-all"
+                      className={`code-btn code-btn--xs ${
+                        snapshotEnvScope === 'all' ? 'code-btn--primary' : 'code-btn--secondary'
+                      }`}
+                      onClick={() => onChangeSnapshotEnvScope('all')}
+                    >
+                      全部环境
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="snapshot-scope-current"
+                      disabled={!selectedCsgAddr}
+                      className={`code-btn code-btn--xs ${
+                        snapshotEnvScope === 'current' ? 'code-btn--primary' : 'code-btn--secondary'
+                      }`}
+                      onClick={() => onChangeSnapshotEnvScope('current')}
+                    >
+                      仅当前环境{selectedCsgAddr ? ` (${selectedCsgAddr})` : ''}
+                    </button>
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="snapshot-group-toggle"
+                className="code-btn code-btn--secondary code-btn--xs"
+                onClick={() => setGroupByEnv((prev) => !prev)}
+              >
+                {groupByEnv ? '切换平铺列表' : '按环境分组展示'}
+              </button>
+            </div>
+
             {loadingSnapshots ? (
               <div className="discovery-empty">正在加载快照时间线...</div>
             ) : safeSnapshots.length === 0 ? (
               <div className="discovery-empty">当前环境暂无持久化快照</div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {safeSnapshots.map((snap) => (
-                  <div
-                    key={snap.id}
-                    data-testid={`discovery-snapshot-card-${snap.id}`}
-                    className={`discovery-snapshot-card ${
-                      snap.is_pinned ? 'discovery-snapshot-card--pinned' : ''
-                    }`}
-                  >
-                    <div className="discovery-snapshot-header">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <strong className="discovery-mono">#{snap.id}</strong>
-                        <span className="discovery-pill discovery-pill--neutral">
-                          {snap.trigger_mode}
-                        </span>
-                        {snap.is_pinned && (
-                          <span className="discovery-pill discovery-pill--primary">置顶基线</span>
-                        )}
-                        {editingId === snap.id ? (
-                          <div style={{ display: 'inline-flex', gap: 6 }}>
-                            <input
-                              type="text"
-                              className="code-input"
-                              style={{ height: 28, fontSize: 12 }}
-                              value={editingLabel}
-                              onChange={(e) => setEditingLabel(e.target.value)}
-                            />
-                            <button
-                              type="button"
-                              className="code-btn code-btn--primary code-btn--xs"
-                              onClick={() => {
-                                void onUpdateSnapshot(snap.id, { label: editingLabel }).then(
-                                  () => setEditingId(null)
-                                );
-                              }}
-                            >
-                              保存
-                            </button>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {groupByEnv ? (
+                  envGroups.map((grp) => {
+                    const pinnedInGroup = grp.items.filter((i) => i.is_pinned).length;
+                    return (
+                      <div
+                        key={grp.key}
+                        data-testid={`snapshot-env-group-${grp.key}`}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                          padding: 10,
+                          borderRadius: 6,
+                          border: '1px solid var(--color-border)',
+                          backgroundColor: 'var(--color-bg-secondary)',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                            fontSize: 12,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span className="discovery-pill discovery-pill--primary">
+                              环境: {grp.label}
+                            </span>
+                            <span style={{ color: 'var(--color-text-secondary)' }}>
+                              {grp.items.length} 条快照
+                              {pinnedInGroup > 0 ? ` · ${pinnedInGroup} 条置顶` : ''}
+                            </span>
                           </div>
-                        ) : (
-                          <span>{snap.label || '未命名快照'}</span>
-                        )}
+                        </div>
+                        {grp.items.map(renderSnapshotCard)}
                       </div>
-
-                      <div className="discovery-snapshot-actions">
-                        <button
-                          type="button"
-                          className="code-btn code-btn--secondary code-btn--xs"
-                          onClick={() => {
-                            onChangeDiffTargets({
-                              leftId: String(snap.id),
-                              liveAgentId: agent ? String(agent.id) : '',
-                              rightId: '',
-                            });
-                            setActiveTab('diff');
-                          }}
-                        >
-                          对比实时态
-                        </button>
-                        <button
-                          type="button"
-                          className="code-btn code-btn--secondary code-btn--xs"
-                          onClick={() => {
-                            setEditingId(snap.id);
-                            setEditingLabel(snap.label);
-                          }}
-                        >
-                          标签
-                        </button>
-                        <button
-                          type="button"
-                          className="code-btn code-btn--secondary code-btn--xs"
-                          onClick={() =>
-                            void onUpdateSnapshot(snap.id, { is_pinned: !snap.is_pinned })
-                          }
-                        >
-                          {snap.is_pinned ? <PinOff size={12} /> : <Pin size={12} />}
-                          <span>{snap.is_pinned ? '取消置顶' : '置顶'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="code-btn code-btn--danger code-btn--xs"
-                          disabled={snap.is_pinned}
-                          title={snap.is_pinned ? '置顶快照需先取消置顶才可删除' : '删除快照'}
-                          onClick={() => void handleDelete(snap)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        gap: 12,
-                        fontSize: 12,
-                        color: 'var(--color-text-secondary)',
-                      }}
-                    >
-                      <span>进程 {snap.summary?.process_count ?? 0}</span>
-                      <span>服务 {snap.summary?.total_services ?? 0}</span>
-                      <span>订阅 {snap.summary?.total_subscriptions ?? 0}</span>
-                      <span className="discovery-mono">
-                        hash: {snap.content_hash.slice(0, 12)}
-                      </span>
-                      <span>采集: {snap.captured_at}</span>
-                    </div>
-                  </div>
-                ))}
+                    );
+                  })
+                ) : (
+                  safeSnapshots.map(renderSnapshotCard)
+                )}
 
                 <Pagination
                   totalItems={snapshotsTotal}

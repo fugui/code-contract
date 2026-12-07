@@ -1,9 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { Play, AlertCircle } from 'lucide-react';
 import { Modal } from '@code/common';
-import type { Agent, CSGReplayStrategy, GoldenSuite, Process, ReplayTask } from '../../types';
+import type {
+  Agent,
+  AmbiguousTargetErrorPayload,
+  CSGReplayStrategy,
+  GoldenSuite,
+  Process,
+  ReplayTask,
+} from '../../types';
+import { extractAmbiguousTargetPayload } from '../../types';
 import { executeGoldenSuite } from '../../api/golden_suite';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
+import { AmbiguousTargetCandidatePicker } from '../../components/AmbiguousTargetCandidatePicker';
 import { useToast } from '../../utils/toast';
 
 interface GoldenSuiteExecuteModalProps {
@@ -13,6 +22,7 @@ interface GoldenSuiteExecuteModalProps {
   allAgents: Agent[];
   allProcesses: Process[];
   onExecuted?: (task: ReplayTask) => void;
+  initialAmbiguousTarget?: AmbiguousTargetErrorPayload | null;
 }
 
 export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = ({
@@ -22,6 +32,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   allAgents,
   allProcesses,
   onExecuted,
+  initialAmbiguousTarget = null,
 }) => {
   const toast = useToast();
   const [selectedAgentId, setSelectedAgentId] = useState<string | number | undefined>();
@@ -29,6 +40,9 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>('PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [ambiguousTarget, setAmbiguousTarget] = useState<AmbiguousTargetErrorPayload | null>(
+    initialAmbiguousTarget
+  );
 
   // 筛选出挂载了该套件标准架构进程的候选 Agent (安全兼容 number/string)
   const matchingProcesses = allProcesses.filter(
@@ -62,20 +76,21 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
 
   if (!open || !suite) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitExecution = async (explicitDialAddrOverride?: string) => {
     if (!activeAgentId) {
       toast.error('请选择执行回归的目标环境 Agent');
       return;
     }
 
     setSubmitting(true);
+    setAmbiguousTarget(null);
     try {
       const task = await executeGoldenSuite(suite.id, {
         env_agent_id: Number(activeAgentId),
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,
         csg_addr: csgAddr.trim() || undefined,
+        ...(explicitDialAddrOverride ? { explicit_dial_addr: explicitDialAddrOverride } : {}),
       });
 
       toast.success(
@@ -86,10 +101,21 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
       }
       onClose();
     } catch (err) {
+      const ambig = extractAmbiguousTargetPayload(err);
+      if (ambig) {
+        setAmbiguousTarget(ambig);
+        toast.warning('检测到多实例目标歧义 (409 AMBIGUOUS_TARGET)，请在下方选择候选实例一键重试');
+        return;
+      }
       toast.error(err instanceof Error ? err.message : '下发脱机回归失败');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitExecution();
   };
 
   return (
@@ -244,6 +270,14 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                 selectTestId="select-suite-csg-env"
                 manualInputTestId="input-suite-csg-addr"
                 label="目标运行环境 (CSG 控制面端点 csg_addr，经主控代理)"
+              />
+
+              <AmbiguousTargetCandidatePicker
+                payload={ambiguousTarget}
+                submitting={submitting}
+                onPickCandidate={(_cand, dialAddr) => void submitExecution(dialAddr)}
+                onDismiss={() => setAmbiguousTarget(null)}
+                testIdPrefix="ambiguous-target-picker"
               />
 
               <div

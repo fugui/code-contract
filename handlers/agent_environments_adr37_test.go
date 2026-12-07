@@ -11,6 +11,7 @@ import (
 	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
+	"code-contract/internal/server/hub"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
@@ -20,6 +21,8 @@ func TestAgentEnvironments_MultiTenantProxy_AntiIDOR403_AndGateEvaluateRouting_A
 	if err := models.SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
+	handlers.ResetGlobalHubManager(hub.NewManager(db, &config.AppConfig))
+	t.Cleanup(func() { handlers.ResetGlobalHubManager(nil) })
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	admin, adminToken := createTestUser(t, db, "adr37_admin", config.AdminRole)

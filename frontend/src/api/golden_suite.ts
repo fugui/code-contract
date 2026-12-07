@@ -1,4 +1,4 @@
-import { apiRequest } from './client';
+import { apiRequest, apiRequestWithErrorPayload } from './client';
 import type {
   CSGReplayStrategy,
   CurateGoldenSuitePayload,
@@ -101,7 +101,7 @@ export async function executeGoldenSuite(
     strict_dial_target?: boolean;
   }
 ): Promise<ReplayTask> {
-  return apiRequest<ReplayTask>(`/golden-suites/${id}/execute`, {
+  return apiRequestWithErrorPayload<ReplayTask>(`/golden-suites/${id}/execute`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });

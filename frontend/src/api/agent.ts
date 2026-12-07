@@ -8,6 +8,7 @@ import type {
   BatchProcessMountReq,
   CSGTopologyReconcileResp,
   AgentEnvironmentsResp,
+  AgentDriftEventsResp,
 } from '../types';
 
 export async function listAgents(params?: {
@@ -226,4 +227,15 @@ export async function listAgentEnvironments(
       ? `?arch_process_id=${encodeURIComponent(String(archProcessId))}`
       : '';
   return apiRequest<AgentEnvironmentsResp>(`/agents/${agentId}/environments${qs}`);
+}
+
+export async function listAgentDriftEvents(
+  agentId: string | number,
+  params?: { csg_endpoint?: string; limit?: number }
+) {
+  const q = new URLSearchParams();
+  if (params?.csg_endpoint) q.set('csg_endpoint', params.csg_endpoint);
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString();
+  return apiRequest<AgentDriftEventsResp>(`/agents/${agentId}/drift-events${qs ? `?${qs}` : ''}`);
 }

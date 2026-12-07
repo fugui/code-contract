@@ -104,6 +104,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
   );
   const [snapPage, setSnapPage] = useState(1);
   const [snapPageSize, setSnapPageSize] = useState(15);
+  const [snapshotEnvScope, setSnapshotEnvScope] = useState<'all' | 'current'>('all');
   const [loadingSnapshots, setLoadingSnapshots] = useState(false);
 
   const [diffLeftId, setDiffLeftId] = useState<string>(
@@ -275,10 +276,14 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
     []
   );
 
+  const forceRefreshParam = searchParams.get('refresh') === '1';
   useEffect(() => {
     if (initialLiveData !== null || !selectedAgentId) return;
-    void loadLive(selectedAgentId, selectedCsgAddr, false);
-  }, [initialLiveData, selectedAgentId, selectedCsgAddr, loadLive]);
+    void loadLive(selectedAgentId, selectedCsgAddr, forceRefreshParam);
+    if (forceRefreshParam) {
+      syncQuery({ refresh: null });
+    }
+  }, [initialLiveData, selectedAgentId, selectedCsgAddr, forceRefreshParam, loadLive, syncQuery]);
 
   const loadSnapshots = useCallback(
     async (agentId: string, page: number, pageSize: number) => {
@@ -287,7 +292,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
       try {
         const res = await discoveryApi.listDiscoverySnapshots({
           agent_id: agentId,
-          csg_addr: selectedCsgAddr || undefined,
+          csg_addr: snapshotEnvScope === 'current' ? selectedCsgAddr || undefined : undefined,
           page,
           page_size: pageSize,
         });
@@ -299,7 +304,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
         setLoadingSnapshots(false);
       }
     },
-    [selectedCsgAddr, toast]
+    [snapshotEnvScope, selectedCsgAddr, toast]
   );
 
   useEffect(() => {
@@ -663,6 +668,12 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
         snapshotsTotal={snapshotsTotal}
         page={snapPage}
         pageSize={snapPageSize}
+        selectedCsgAddr={selectedCsgAddr}
+        snapshotEnvScope={snapshotEnvScope}
+        onChangeSnapshotEnvScope={(nextScope) => {
+          setSnapshotEnvScope(nextScope);
+          setSnapPage(1);
+        }}
         onPageChange={(p) => setSnapPage(p)}
         onPageSizeChange={(ps) => {
           setSnapPageSize(ps);

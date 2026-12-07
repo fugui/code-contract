@@ -1,4 +1,4 @@
-import { apiRequest } from './client';
+import { apiRequest, apiRequestWithErrorPayload } from './client';
 import type { CSGReplayStrategy, ReplayTask, ReplayItem, ReplayItemDetailDTO, PaginatedResponse } from '../types';
 
 export async function listReplayTasks(params?: {
@@ -64,7 +64,7 @@ export async function createReplayTask(data: {
     ...(data.explicit_dial_addr ? { explicit_dial_addr: data.explicit_dial_addr } : {}),
     ...(typeof data.strict_dial_target === 'boolean' ? { strict_dial_target: data.strict_dial_target } : {}),
   };
-  return apiRequest<ReplayTask>('/replay-tasks', {
+  return apiRequestWithErrorPayload<ReplayTask>('/replay-tasks', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

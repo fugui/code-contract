@@ -44,9 +44,48 @@ export interface DialTargetCandidate {
   service_name: string;
   instance_name?: string;
   pid: number;
-  dial_addr: string;
+  dial_addr?: string;
+  raw_addr?: string;
+  addr?: string;
+  host_ip?: string;
+  port?: number;
+  proc_name?: string;
+  work_dir?: string;
   transport: string;
   source?: string;
+}
+
+export interface AmbiguousTargetErrorPayload {
+  code: 'AMBIGUOUS_TARGET';
+  error: string;
+  candidates: DialTargetCandidate[];
+}
+
+export function candidateToDialAddr(c: DialTargetCandidate): string {
+  const direct = (c.dial_addr || '').trim();
+  if (direct) return direct;
+  if (c.host_ip && c.port) {
+    return `${c.host_ip}:${c.port}`;
+  }
+  const raw = (c.raw_addr || c.addr || '').trim();
+  return raw.replace(/^(?:tcp|dophi_mesh):\/\/(?:ipv4:)?/i, '');
+}
+
+export function extractAmbiguousTargetPayload(err: unknown): AmbiguousTargetErrorPayload | null {
+  if (!err || typeof err !== 'object') return null;
+  const record = err as { data?: unknown; code?: unknown; error?: unknown; candidates?: unknown };
+  const body =
+    record.data && typeof record.data === 'object'
+      ? (record.data as { code?: unknown; error?: unknown; candidates?: unknown })
+      : record;
+  if (body.code !== 'AMBIGUOUS_TARGET' || !Array.isArray(body.candidates) || body.candidates.length === 0) {
+    return null;
+  }
+  return {
+    code: 'AMBIGUOUS_TARGET',
+    error: typeof body.error === 'string' && body.error ? body.error : '存在多个同名候选实例，请选择具体拨号目标',
+    candidates: body.candidates as DialTargetCandidate[],
+  };
 }
 
 export interface CSGSandboxReport {
