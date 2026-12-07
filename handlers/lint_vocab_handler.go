@@ -25,7 +25,7 @@ var (
 	validVocabTermPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 	allowedRuleSeverities  = map[string]bool{models.RuleSeverityError: true, models.RuleSeverityWarning: true, models.RuleSeverityInfo: true}
 	allowedRuleCategories  = map[string]bool{models.RuleCategoryNaming: true, models.RuleCategoryComment: true, models.RuleCategoryPackage: true, models.RuleCategoryStyle: true, models.RuleCategoryDuplicate: true, models.RuleCategoryVocab: true}
-	allowedRuleTargetScope = map[string]bool{models.RuleScopePackage: true, models.RuleScopeService: true, models.RuleScopeRPC: true, models.RuleScopeMessage: true, models.RuleScopeField: true, models.RuleScopeEnum: true, models.RuleScopeEnumValue: true, "ALL": true}
+	allowedRuleTargetScope = map[string]bool{models.RuleScopePackage: true, models.RuleScopeService: true, models.RuleScopeRPC: true, models.RuleScopeMessage: true, models.RuleScopeField: true, models.RuleScopeEnum: true, models.RuleScopeEnumValue: true, models.RuleScopeFile: true, "ALL": true}
 	allowedRuleCheckModes  = map[string]bool{models.RuleModeRegex: true, models.RuleModeStructure: true, models.RuleModeComment: true, models.RuleModeASTDuplicate: true, models.RuleModeVocab: true}
 	allowedVocabSources    = map[string]bool{models.VocabSourceManual: true, models.VocabSourceBuiltinSeed: true, models.VocabSourceLLMSuggested: true}
 )

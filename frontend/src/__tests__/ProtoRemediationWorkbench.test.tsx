@@ -286,4 +286,66 @@ describe('ProtoRemediationWorkbenchPage', () => {
       })
     ).toBe('已生成或复用 1 份整改计划');
   });
+
+  it('renders rich PROTO_SPEC manual findings with line numbers, impact notes, samples, and defaults to manual tab when no L1 items exist', () => {
+    const specOnlyDetail: RemediationPlanDetail = {
+      ...sampleDetail,
+      items: [],
+      summary: {
+        total_items: 0,
+        approved_auto_fix_count: 0,
+        rejected_count: 0,
+        manual_only_count: 1,
+      },
+      manual_findings: [
+        {
+          finding_id: 'manf_spec_1',
+          rule_id: 'SPEC-FIELD_CAMEL_CASE',
+          risk_level: 'L2_BUILD_IMPACT',
+          file_path: 'po/motion/MotionMsg.proto',
+          message: '同文件共发现 2 处不符合规范：字段 axis_id 不符合 lowerCamelCase 小驼峰规范',
+          line: 12,
+          symbol_path: 'po.motion.AxisInfo.axis_id 等 2 处',
+          suggestion: '字段名 axis_id 应采用小驼峰 (camelCase) 命名，例如 axisId',
+          impact_note: '不影响 Wire Tag 二进制编码，但会变更 C++ 生成访问器名称，业务代码须同步改写',
+          occurrence_count: 2,
+          source: 'PROTO_SPEC',
+          verify_status: 'UNVERIFIED',
+          samples: [
+            {
+              line: 12,
+              symbol_path: 'po.motion.AxisInfo.axis_id',
+              suggestion: '字段名 axis_id 应采用小驼峰 (camelCase) 命名，例如 axisId',
+            },
+            {
+              line: 13,
+              symbol_path: 'po.motion.AxisInfo.lot_no',
+              suggestion: '字段名 lot_no 应采用小驼峰 (camelCase) 命名，例如 lotNo',
+            },
+          ],
+        },
+      ],
+    };
+
+    const html = renderToString(
+      <MemoryRouter>
+        <RemediationPlanDetailDrawer
+          open
+          plan={specOnlyDetail}
+          loading={false}
+          onClose={() => {}}
+          onUpdated={() => {}}
+        />
+      </MemoryRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(html).toContain('SPEC-FIELD_CAMEL_CASE');
+    expect(html).toContain('内部规范');
+    expect(html).toContain('po/motion/MotionMsg.proto:12');
+    expect(html).toContain('共 2 处');
+    expect(html).toContain('axisId');
+    expect(html).toContain('影响提示：');
+    expect(html).toContain('L13');
+    expect(html).toContain('lotNo');
+  });
 });

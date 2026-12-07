@@ -195,81 +195,92 @@ func TestSC15_StaticLinterVocabSeedDuplicateGuardrailsAndLLMTimeout(t *testing.T
 		return schema.ID
 	}
 
-	baseLibID := compileSchema("sc15-base-lib", "BASE_LIB", "dophi/base/v1/common.proto", `syntax = "proto3";
-package dophi.base.v1;
+	baseLibID := compileSchema("sc15-base-lib", "BASE_LIB", "po/base/common/CommonMsg.proto", `syntax = "proto3";
+package po.base.common;
 
+// 通用审计元数据
 message CommonAuditMeta {
-  int64 tenant_id = 1;
-  int64 operator_id = 2;
-  string trace_id = 3;
-  int64 created_ts = 4;
+  int64 tenantId = 1;
+  int64 operatorId = 2;
+  string traceId = 3;
+  int64 createdTs = 4;
 }
 `)
-	tradeID := compileSchema("sc15-trade", "BUSINESS", "dophi/trade/v1/trade.proto", `syntax = "proto3";
-package dophi.trade.v1;
+	tradeID := compileSchema("sc15-trade", "BUSINESS", "po/motion/ctrl/CtrlService.proto", `syntax = "proto3";
+package po.motion.ctrl;
 
+// 空消息
 message Empty {}
+// 主键请求
 message IdReq { int64 id = 1; }
-message PageReq { int32 page = 1; int32 page_size = 2; }
+// 分页请求
+message PageReq { int32 page = 1; int32 pageSize = 2; }
 
+// 审计元数据副本
 message CommonAuditMetaCopy {
-  int64 tenant_id = 1;
-  int64 operator_id = 2;
-  string trace_id = 3;
-  int64 created_ts = 4;
+  int64 tenantId = 1;
+  int64 operatorId = 2;
+  string traceId = 3;
+  int64 createdTs = 4;
 }
 
+// 控制摘要
 message TradeSummary {
-  int64 trade_id = 1;
-  int64 user_id = 2;
-  int64 order_id = 3;
-  int64 cust_ord_amnt = 4;
-  string ccy = 5;
+  int64 axisId = 1;
+  int64 userId = 2;
+  int64 lotId = 3;
+  int64 sttsCode = 4;
+  string alarmMsg = 5;
   int64 ts = 6;
-  string zqbx_flag = 7;
+  string zqbxFlag = 7;
 }
 
-// 交易服务
+// 运动控制服务
 service TradeService {
   rpc QueryTrade(IdReq) returns (TradeSummary);
 }
 `)
-	clearingID := compileSchema("sc15-clearing", "BUSINESS", "dophi/clearing/v1/clearing.proto", `syntax = "proto3";
-package dophi.clearing.v1;
+	clearingID := compileSchema("sc15-clearing", "BUSINESS", "po/motion/diag/DiagMsg.proto", `syntax = "proto3";
+package po.motion.diag;
 
+// 空消息
 message Empty {}
+// 主键请求
 message IdReq { int64 id = 1; }
 
+// 诊断摘要
 message DealSummary {
-  int64 trade_id = 1;
-  int64 user_id = 2;
-  int64 order_id = 3;
-  int64 cust_ord_amnt = 4;
-  string ccy = 5;
+  int64 axisId = 1;
+  int64 userId = 2;
+  int64 lotId = 3;
+  int64 sttsCode = 4;
+  string alarmMsg = 5;
   int64 ts = 6;
-  string zqbx_flag = 7;
+  string zqbxFlag = 7;
 }
 `)
 	orderV1ID := compileSchema("sc15-order-v1", "BUSINESS", "dophi/order/v1/order.proto", `syntax = "proto3";
 package dophi.order.v1;
 
+// 订单明细
 message OrderDetail {
-  int64 order_id = 1;
-  int64 user_id = 2;
+  int64 orderId = 1;
+  int64 userId = 2;
   string symbol = 3;
-  int64 qty = 4;
-  int64 amt = 5;
+  int64 lotId = 4;
+  int64 status = 5;
 }
 `)
 	orderV2ID := compileSchema("sc15-order-v2", "BUSINESS", "dophi/order/v2/order.proto", `syntax = "proto3";
 package dophi.order.v2;
 
+// 订单明细
 message OrderDetail {
-  int64 order_id = 1;
-  int64 user_id = 2;
+  int64 orderId = 1;
+  int64 userId = 2;
   string symbol = 3;
-  int64 qty = 4;
-  int64 amt = 5;
+  int64 lotId = 4;
+  int64 status = 5;
 }
 `)
 	if baseLibID == 0 || tradeID == 0 || clearingID == 0 || orderV1ID == 0 || orderV2ID == 0 {
@@ -340,16 +351,16 @@ message OrderDetail {
 	if report.DuplicateGroups[0].Similarity < 0.85 {
 		t.Fatalf("重复簇相似度应 >= 0.85，实际 %.4f", report.DuplicateGroups[0].Similarity)
 	}
-	// 确认无 PKG_NAMING 误报，存在 COMMENT_REQUIRED WARNING 与 VOCAB_STANDARD_TERM
+	// 确认合规层级包名无 PKG_NAMING 误报，存在 COMMENT_REQUIRED WARNING 与 VOCAB_STANDARD_TERM
 	var sawVocab, sawCommentWarn bool
 	for _, v := range report.Violations {
-		if v.RuleCode == "PKG_NAMING" {
-			t.Fatalf("多段合规包名 dophi.trade.v1 等不应触发 PKG_NAMING 误报: %+v", v)
+		if v.RuleCode == "PKG_NAMING" && strings.HasPrefix(v.SymbolPath, "po.") {
+			t.Fatalf("合规层级包名 po.* 不应触发 PKG_NAMING 误报: %+v", v)
 		}
 		if v.RuleCode == "COMMENT_REQUIRED" && v.Severity == models.RuleSeverityWarning {
 			sawCommentWarn = true
 		}
-		if v.RuleCode == "VOCAB_STANDARD_TERM" && strings.Contains(v.Suggestion, "amt") {
+		if v.RuleCode == "VOCAB_STANDARD_TERM" && strings.Contains(v.Suggestion, "status") {
 			sawVocab = true
 		}
 	}

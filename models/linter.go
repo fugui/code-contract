@@ -2,6 +2,9 @@ package models
 
 import (
 	"errors"
+	"log"
+	"strconv"
+	"strings"
 	"time"
 
 	"code-contract/config"
@@ -26,6 +29,12 @@ const (
 	RuleScopeField     = "FIELD"
 	RuleScopeEnum      = "ENUM"
 	RuleScopeEnumValue = "ENUM_VALUE"
+	RuleScopeFile      = "FILE"
+
+	BuiltinLinterSeedRevKey    = "builtin_linter_seed_rev"
+	BuiltinVocabSeedRevKey     = "builtin_vocab_seed_rev"
+	TargetBuiltinLinterSeedRev = 1
+	TargetBuiltinVocabSeedRev  = 1
 
 	RuleSeverityError   = "ERROR"
 	RuleSeverityWarning = "WARNING"
@@ -184,7 +193,7 @@ func (CheckViolation) TableName() string {
 	return config.TablePrefix + "check_violations"
 }
 
-// EnsureBuiltinCheckRules 幂等初始化内置静态检查规则（ON CONFLICT DO NOTHING，绝不覆盖管理员修改）
+// EnsureBuiltinCheckRules 幂等初始化并按版本迁移内置静态检查规则（保留管理员自定义修改）
 func EnsureBuiltinCheckRules(db *gorm.DB) error {
 	if db == nil {
 		return nil
@@ -192,14 +201,14 @@ func EnsureBuiltinCheckRules(db *gorm.DB) error {
 	builtins := []CheckRule{
 		{
 			RuleCode:           "PKG_NAMING",
-			Name:               "多段小写包名规范",
+			Name:               "层级小写包名规范",
 			Category:           RuleCategoryPackage,
 			TargetScope:        RuleScopePackage,
 			Severity:           RuleSeverityError,
-			CheckMode:          RuleModeRegex,
-			Pattern:            `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*(\.v[0-9]+((alpha|beta|rc)[0-9]*)?)?$`,
-			Description:        "Protobuf package 命名必须为小写点分格式（支持多段如 dophi.order.v1），禁止大写字母、中划线或前置点",
-			SuggestionTemplate: "包名 {symbol} 应采用多段小写点分格式并建议以版本结尾，例如 {example}",
+			CheckMode:          RuleModeStructure,
+			Pattern:            `^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$`,
+			Description:        "Protobuf package 必须为全小写点分格式，体现「模块.子模块」层级（至少两段，如 po.podrv.porfp），禁止大写与下划线；默认不引入 v1/v2 版本号段。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "包名 {symbol} 应采用「模块.子模块」层级的全小写点分格式且默认不带版本号，例如 {example}",
 			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
 			IsBuiltin:          true,
 			IsEnabled:          true,
@@ -247,15 +256,43 @@ func EnsureBuiltinCheckRules(db *gorm.DB) error {
 			IsEnabled:          true,
 		},
 		{
-			RuleCode:           "FIELD_SNAKE_CASE",
-			Name:               "Field 小写下划线命名",
+			RuleCode:           "FIELD_CAMEL_CASE",
+			Name:               "Field 小驼峰命名",
 			Category:           RuleCategoryNaming,
 			TargetScope:        RuleScopeField,
 			Severity:           RuleSeverityError,
 			CheckMode:          RuleModeRegex,
-			Pattern:            `^[a-z][a-z0-9]*(_[a-z0-9]+)*$`,
-			Description:        "Message 字段必须采用 lowercase snake_case 命名（禁止驼峰与大写字母）",
-			SuggestionTemplate: "字段名 {symbol} 应采用小写下划线 (snake_case) 命名，例如 {expected}",
+			Pattern:            `^[a-z][a-zA-Z0-9]*$`,
+			Description:        "Message 字段必须采用 lowerCamelCase 小驼峰命名（禁止 snake_case 与大写开头）；HSI 大写下划线场景可通过豁免规则配置排除。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "字段名 {symbol} 应采用小驼峰 (camelCase) 命名，例如 {expected}",
+			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
+			IsBuiltin:          true,
+			IsEnabled:          true,
+		},
+		{
+			RuleCode:           "FIELD_CASE_INSENSITIVE_UNIQUE",
+			Name:               "Message 字段忽略大小写唯一性",
+			Category:           RuleCategoryNaming,
+			TargetScope:        RuleScopeField,
+			Severity:           RuleSeverityError,
+			CheckMode:          RuleModeStructure,
+			Pattern:            "",
+			Description:        "同一 Message 内禁止出现忽略大小写后重名的字段（如 systemState 与 systemstate），否则 protoc 生成 C++ 访问器函数将发生重定义编译失败",
+			SuggestionTemplate: "字段 {symbol} 与同消息内其他字段在忽略大小写后冲突，请重命名以避免 C++ 访问器重定义",
+			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
+			IsBuiltin:          true,
+			IsEnabled:          true,
+		},
+		{
+			RuleCode:           "ENUM_PASCAL_CASE",
+			Name:               "Enum 大驼峰命名",
+			Category:           RuleCategoryNaming,
+			TargetScope:        RuleScopeEnum,
+			Severity:           RuleSeverityWarning,
+			CheckMode:          RuleModeRegex,
+			Pattern:            `^[A-Z][A-Za-z0-9]*$`,
+			Description:        "Enum 枚举类型名称必须采用 PascalCase 大驼峰格式，不含下划线。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "枚举类型名 {symbol} 应采用大驼峰 (PascalCase) 命名，例如 {expected}",
 			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
 			IsBuiltin:          true,
 			IsEnabled:          true,
@@ -281,9 +318,93 @@ func EnsureBuiltinCheckRules(db *gorm.DB) error {
 			TargetScope:        RuleScopeEnumValue,
 			Severity:           RuleSeverityWarning,
 			CheckMode:          RuleModeStructure,
-			Pattern:            `.*_UNSPECIFIED$`,
-			Description:        "Proto3 枚举 0 号默认值应以 _UNSPECIFIED 结尾，明确未赋值状态语义",
+			Pattern:            `.*_(UNSPECIFIED|UNKNOWN)$`,
+			Description:        "枚举 0 号默认值建议以 _UNSPECIFIED 或 _UNKNOWN 结尾以明确未赋值态；例外：二态开关量（Enable/Disable、Ok/Nok）、客观事实（周/季节）及嵌入式 0 值优化场景。依据《Protobuf 接口设计与开发规范》",
 			SuggestionTemplate: "枚举 0 号默认值 {symbol} 建议命名为 {expected}",
+			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
+			IsBuiltin:          true,
+			IsEnabled:          true,
+		},
+		{
+			RuleCode:           "ENUM_NO_MIN_MAX_PLACEHOLDER",
+			Name:               "枚举禁用 _MIN/_MAX/_COUNT 技术占位符",
+			Category:           RuleCategoryStyle,
+			TargetScope:        RuleScopeEnumValue,
+			Severity:           RuleSeverityWarning,
+			CheckMode:          RuleModeStructure,
+			Pattern:            "",
+			Description:        "枚举内禁止定义 _MIN/_MAX/_COUNT 等边界占位枚举项：锁死演进空间且 protoc 已自动生成边界常量与 IsValid() 判定。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "枚举项 {symbol} 为技术占位符，请删除并使用 protoc 生成的边界常量或 IsValid() 判定",
+			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
+			IsBuiltin:          true,
+			IsEnabled:          true,
+		},
+		{
+			RuleCode:           "ENUM_FIRST_VALUE_ZERO",
+			Name:               "枚举首个枚举值必须为 0",
+			Category:           RuleCategoryStyle,
+			TargetScope:        RuleScopeEnumValue,
+			Severity:           RuleSeverityWarning,
+			CheckMode:          RuleModeStructure,
+			Pattern:            "",
+			Description:        "每个 Enum 的首个枚举值必须为 0（proto2 编译器不强制校验，需静态检查兜底，避免默认值未定义）。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "枚举 {symbol} 的首个枚举值必须为 0，请调整首项枚举值为 0（如 {expected} = 0）",
+			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
+			IsBuiltin:          true,
+			IsEnabled:          true,
+		},
+		{
+			RuleCode:           "SVC_SINGLE_PER_FILE",
+			Name:               "单文件仅定义一个 Service",
+			Category:           RuleCategoryStyle,
+			TargetScope:        RuleScopeService,
+			Severity:           RuleSeverityWarning,
+			CheckMode:          RuleModeStructure,
+			Pattern:            "",
+			Description:        "每个 .proto 文件仅允许定义一个 Service，便于服务边界拆分与独立演进。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "文件已定义多个 Service，请将多余服务 {symbol} 拆分至独立的 *Service.proto 文件",
+			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
+			IsBuiltin:          true,
+			IsEnabled:          true,
+		},
+		{
+			RuleCode:           "FILE_NAMING",
+			Name:               "Proto 文件大驼峰及后缀命名规范",
+			Category:           RuleCategoryNaming,
+			TargetScope:        RuleScopeFile,
+			Severity:           RuleSeverityWarning,
+			CheckMode:          RuleModeRegex,
+			Pattern:            `^[A-Z][A-Za-z0-9]*(Service|Msg)(T)?\.proto$`,
+			Description:        "Proto 文件名应采用 PascalCase 并携带 Service 或 Msg 后缀（T 接口可追加 T 后缀，如 SystemMonitorService.proto、PubsubMsg.proto、LotDefineServiceT.proto）；常数类等特例可通过豁免规则排除。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "文件名 {symbol} 应采用大驼峰并以 Service.proto / Msg.proto（或 ServiceT.proto / MsgT.proto）结尾，例如 {expected}",
+			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
+			IsBuiltin:          true,
+			IsEnabled:          true,
+		},
+		{
+			RuleCode:           "DD_FILE_NO_SERVICE",
+			Name:               "数据定义文件 (*Msg.proto) 禁止定义 Service",
+			Category:           RuleCategoryStyle,
+			TargetScope:        RuleScopeService,
+			Severity:           RuleSeverityWarning,
+			CheckMode:          RuleModeStructure,
+			Pattern:            "",
+			Description:        "以 Msg.proto（或 MsgT.proto）结尾的数据定义文件仅用于定义公共数据结构，禁止在其中声明 Service。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "数据定义文件不应定义 Service {symbol}，请迁移至对应的 *Service.proto 文件",
+			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
+			IsBuiltin:          true,
+			IsEnabled:          true,
+		},
+		{
+			RuleCode:           "DD_FILE_NO_REQ_RPL",
+			Name:               "数据定义文件 (*Msg.proto) 禁用 Req/Rpl 后缀消息",
+			Category:           RuleCategoryStyle,
+			TargetScope:        RuleScopeMessage,
+			Severity:           RuleSeverityWarning,
+			CheckMode:          RuleModeStructure,
+			Pattern:            "",
+			Description:        "以 Msg.proto（或 MsgT.proto）结尾的数据定义文件仅存放通用业务实体，消息名禁止以 Req 或 Rpl 结尾（RPC 出入参应归属对应 *Service.proto）。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "数据定义文件中的消息 {symbol} 不应使用 Req/Rpl 后缀，请移除后缀或迁移至对应的 *Service.proto 文件",
 			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
 			IsBuiltin:          true,
 			IsEnabled:          true,
@@ -292,12 +413,12 @@ func EnsureBuiltinCheckRules(db *gorm.DB) error {
 			RuleCode:           "COMMENT_REQUIRED",
 			Name:               "Service/RPC/Message 前导注释要求",
 			Category:           RuleCategoryComment,
-			TargetScope:        RuleScopeRPC,
+			TargetScope:        "ALL",
 			Severity:           RuleSeverityWarning,
 			CheckMode:          RuleModeComment,
 			Pattern:            "",
-			Description:        "核心 Service 与 RPC 方法建议补充清晰的前导说明注释（默认 WARNING，不阻塞历史基线）",
-			SuggestionTemplate: "请为 {symbol} 补充清晰的前导业务说明注释（如：// 获取订单详情）",
+			Description:        "Service、RPC 方法与 Message 必须补充清晰的前导说明注释（默认 WARNING，不阻塞历史基线）。依据《Protobuf 接口设计与开发规范》",
+			SuggestionTemplate: "请为 {symbol} 补充清晰的前导业务说明注释（如：// 获取系统运行状态）",
 			ExemptionRule:      datatypes.JSON([]byte(`{}`)),
 			IsBuiltin:          true,
 			IsEnabled:          true,
@@ -332,25 +453,89 @@ func EnsureBuiltinCheckRules(db *gorm.DB) error {
 		},
 	}
 
-	return db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "rule_code"}},
-		DoNothing: true,
-	}).Create(&builtins).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(74291001)).Error; err != nil {
+				return err
+			}
+		}
+
+		// 第一步始终执行 ON CONFLICT DO NOTHING 插入，保证清空业务表但保留配置表时仍可恢复全部内置规则
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "rule_code"}},
+			DoNothing: true,
+		}).Create(&builtins).Error; err != nil {
+			return err
+		}
+
+		currentRev, err := readSeedRevision(tx, BuiltinLinterSeedRevKey)
+		if err != nil {
+			return err
+		}
+		if currentRev >= TargetBuiltinLinterSeedRev {
+			return nil
+		}
+
+		// 版本升级（0 -> 1）：同步内置规则定义，严格保留管理员修改过的 severity/pattern 与启停/豁免状态
+		for _, b := range builtins {
+			var existing CheckRule
+			findErr := tx.Where("rule_code = ?", b.RuleCode).First(&existing).Error
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				continue
+			}
+			if findErr != nil {
+				return findErr
+			}
+			if !existing.IsBuiltin {
+				continue
+			}
+			updates := map[string]any{
+				"name":                b.Name,
+				"category":            b.Category,
+				"target_scope":        b.TargetScope,
+				"check_mode":          b.CheckMode,
+				"description":         b.Description,
+				"suggestion_template": b.SuggestionTemplate,
+			}
+			if existing.UpdatedBy == 0 {
+				updates["severity"] = b.Severity
+				updates["pattern"] = b.Pattern
+			}
+			if err := tx.Model(&CheckRule{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+
+		// 停用未手工修改过的旧 FIELD_SNAKE_CASE 规则（保留记录供历史 check_violations 关联）
+		if err := tx.Model(&CheckRule{}).
+			Where("rule_code = ? AND is_builtin = ? AND updated_by = ?", "FIELD_SNAKE_CASE", true, 0).
+			Update("is_enabled", false).Error; err != nil {
+			return err
+		}
+
+		var manualSnake CheckRule
+		if err := tx.Where("rule_code = ? AND is_builtin = ? AND updated_by <> ? AND is_enabled = ?", "FIELD_SNAKE_CASE", true, 0, true).
+			First(&manualSnake).Error; err == nil {
+			log.Printf("[linter] 检测到管理员(uid=%d)曾修改 FIELD_SNAKE_CASE 且仍处于启用状态，升级保留该设置，请人工确认是否停用并切换至 FIELD_CAMEL_CASE", manualSnake.UpdatedBy)
+		}
+
+		return writeSeedRevision(tx, BuiltinLinterSeedRevKey, TargetBuiltinLinterSeedRev, "内置静态检查规则种子版本号")
+	})
 }
 
-// EnsureBuiltinVocabularyTerms 幂等初始化基础标准词根库（BUILTIN_SEED）
+// EnsureBuiltinVocabularyTerms 幂等初始化并按版本迁移基础标准词根库（BUILTIN_SEED）
 func EnsureBuiltinVocabularyTerms(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
 	seeds := []VocabularyTerm{
 		{
-			Term:          "amt",
-			DescriptionEn: "Amount",
-			DescriptionZh: "金额/数额",
-			Aliases:       datatypes.JSON([]byte(`["amnt","amt_val"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["amount","money","val"]`)),
-			Domain:        "FINANCE",
+			Term:          "id",
+			DescriptionEn: "Identifier",
+			DescriptionZh: "通用主键标识",
+			Aliases:       datatypes.JSON([]byte(`["ident","idx_id"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["uid","key"]`)),
+			Domain:        "GENERAL",
 			Source:        VocabSourceBuiltinSeed,
 			IsApproved:    true,
 		},
@@ -365,111 +550,11 @@ func EnsureBuiltinVocabularyTerms(db *gorm.DB) error {
 			IsApproved:    true,
 		},
 		{
-			Term:          "uid",
-			DescriptionEn: "User Identifier",
-			DescriptionZh: "用户唯一标识",
-			Aliases:       datatypes.JSON([]byte(`["usr_id","userid_val","uid_str"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["user_id","account_id"]`)),
-			Domain:        "GENERAL",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "id",
-			DescriptionEn: "Identifier",
-			DescriptionZh: "通用主键标识",
-			Aliases:       datatypes.JSON([]byte(`["ident","idx_id"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["uid","key"]`)),
-			Domain:        "GENERAL",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
 			Term:          "seq",
 			DescriptionEn: "Sequence Number",
 			DescriptionZh: "递增序列号/流水号",
 			Aliases:       datatypes.JSON([]byte(`["seqno","sq_no"]`)),
 			SimilarTerms:  datatypes.JSON([]byte(`["sequence","nonce"]`)),
-			Domain:        "GENERAL",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "qty",
-			DescriptionEn: "Quantity",
-			DescriptionZh: "数量/成交股数",
-			Aliases:       datatypes.JSON([]byte(`["qunatity","qnty","qt"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["quantity","count","volume"]`)),
-			Domain:        "TRADE",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "ccy",
-			DescriptionEn: "Currency Code",
-			DescriptionZh: "ISO 货币币种代码",
-			Aliases:       datatypes.JSON([]byte(`["crncy","curcy","curr_cd"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["currency"]`)),
-			Domain:        "FINANCE",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "px",
-			DescriptionEn: "Price",
-			DescriptionZh: "价格/委托价",
-			Aliases:       datatypes.JSON([]byte(`["prc","prce"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["price","rate"]`)),
-			Domain:        "TRADE",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "fee",
-			DescriptionEn: "Fee / Commission",
-			DescriptionZh: "手续费/佣金",
-			Aliases:       datatypes.JSON([]byte(`["comm_fee","fe"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["commission","charge"]`)),
-			Domain:        "FINANCE",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "acct",
-			DescriptionEn: "Account",
-			DescriptionZh: "资金/业务账户",
-			Aliases:       datatypes.JSON([]byte(`["acnt","accnt","acc_no"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["account"]`)),
-			Domain:        "FINANCE",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "ord",
-			DescriptionEn: "Order",
-			DescriptionZh: "订单/委托单",
-			Aliases:       datatypes.JSON([]byte(`["ordr"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["order"]`)),
-			Domain:        "TRADE",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "trd",
-			DescriptionEn: "Trade / Deal",
-			DescriptionZh: "成交/交易记录",
-			Aliases:       datatypes.JSON([]byte(`["trde"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["trade","deal"]`)),
-			Domain:        "TRADE",
-			Source:        VocabSourceBuiltinSeed,
-			IsApproved:    true,
-		},
-		{
-			Term:          "sts",
-			DescriptionEn: "Status",
-			DescriptionZh: "状态标识",
-			Aliases:       datatypes.JSON([]byte(`["stts","statuz"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["status","state"]`)),
 			Domain:        "GENERAL",
 			Source:        VocabSourceBuiltinSeed,
 			IsApproved:    true,
@@ -505,11 +590,11 @@ func EnsureBuiltinVocabularyTerms(db *gorm.DB) error {
 			IsApproved:    true,
 		},
 		{
-			Term:          "rsp",
-			DescriptionEn: "Response",
-			DescriptionZh: "响应报文",
-			Aliases:       datatypes.JSON([]byte(`["resp_obj","rslt_rsp"]`)),
-			SimilarTerms:  datatypes.JSON([]byte(`["response","reply"]`)),
+			Term:          "rpl",
+			DescriptionEn: "Reply",
+			DescriptionZh: "响应报文（Rpl 后缀标准词根）",
+			Aliases:       datatypes.JSON([]byte(`["resp_obj","rslt_rsp","rsp"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["reply","response"]`)),
 			Domain:        "GENERAL",
 			Source:        VocabSourceBuiltinSeed,
 			IsApproved:    true,
@@ -524,12 +609,184 @@ func EnsureBuiltinVocabularyTerms(db *gorm.DB) error {
 			Source:        VocabSourceBuiltinSeed,
 			IsApproved:    true,
 		},
+		{
+			Term:          "status",
+			DescriptionEn: "Status",
+			DescriptionZh: "运行状态标识",
+			Aliases:       datatypes.JSON([]byte(`["stts","statuz","sts"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["state"]`)),
+			Domain:        "GENERAL",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
+		{
+			Term:          "version",
+			DescriptionEn: "Version",
+			DescriptionZh: "协议或软件版本号",
+			Aliases:       datatypes.JSON([]byte(`["ver_str","versn"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["ver","revision"]`)),
+			Domain:        "GENERAL",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
+		{
+			Term:          "user",
+			DescriptionEn: "User",
+			DescriptionZh: "系统操作用户",
+			Aliases:       datatypes.JSON([]byte(`["usr_id","userid_val","usr"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["operator","account"]`)),
+			Domain:        "GENERAL",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
+		{
+			Term:          "zero",
+			DescriptionEn: "Zero / Homing",
+			DescriptionZh: "设备归零/回零动作",
+			Aliases:       datatypes.JSON([]byte(`["homing","zeroing"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["home","origin"]`)),
+			Domain:        "DEVICE",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
+		{
+			Term:          "axis",
+			DescriptionEn: "Motion Axis",
+			DescriptionZh: "运动控制轴标识",
+			Aliases:       datatypes.JSON([]byte(`["ax_id","axes_id"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["stage","channel"]`)),
+			Domain:        "DEVICE",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
+		{
+			Term:          "lot",
+			DescriptionEn: "Production Lot",
+			DescriptionZh: "生产批次/晶圆批次",
+			Aliases:       datatypes.JSON([]byte(`["lot_no","batch_id"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["batch","wafer"]`)),
+			Domain:        "PROCESS",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
+		{
+			Term:          "recipe",
+			DescriptionEn: "Process Recipe",
+			DescriptionZh: "工艺配方",
+			Aliases:       datatypes.JSON([]byte(`["rcp","recp"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["formula","profile"]`)),
+			Domain:        "PROCESS",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
+		{
+			Term:          "alarm",
+			DescriptionEn: "Equipment Alarm",
+			DescriptionZh: "设备告警/故障事件",
+			Aliases:       datatypes.JSON([]byte(`["alrm","alm"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["alert","fault"]`)),
+			Domain:        "DEVICE",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
+		{
+			Term:          "sensor",
+			DescriptionEn: "Sensor",
+			DescriptionZh: "传感器/检测器",
+			Aliases:       datatypes.JSON([]byte(`["snsr","sens"]`)),
+			SimilarTerms:  datatypes.JSON([]byte(`["detector","probe"]`)),
+			Domain:        "DEVICE",
+			Source:        VocabSourceBuiltinSeed,
+			IsApproved:    true,
+		},
 	}
 
-	return db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "term"}},
-		DoNothing: true,
-	}).Create(&seeds).Error
+	legacyVocabTerms := []string{"amt", "qty", "ccy", "px", "fee", "acct", "ord", "trd", "sts", "rsp"}
+
+	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(74291002)).Error; err != nil {
+				return err
+			}
+		}
+
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "term"}},
+			DoNothing: true,
+		}).Create(&seeds).Error; err != nil {
+			return err
+		}
+
+		currentRev, err := readSeedRevision(tx, BuiltinVocabSeedRevKey)
+		if err != nil {
+			return err
+		}
+		if currentRev >= TargetBuiltinVocabSeedRev {
+			return nil
+		}
+
+		if err := tx.Where("source = ? AND term IN ?", VocabSourceBuiltinSeed, legacyVocabTerms).
+			Delete(&VocabularyTerm{}).Error; err != nil {
+			return err
+		}
+
+		for _, s := range seeds {
+			var existing VocabularyTerm
+			findErr := tx.Where("term = ?", s.Term).First(&existing).Error
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				continue
+			}
+			if findErr != nil {
+				return findErr
+			}
+			if existing.Source == VocabSourceBuiltinSeed && existing.CreatedBy == 0 {
+				if err := tx.Model(&VocabularyTerm{}).Where("id = ?", existing.ID).Updates(map[string]any{
+					"description_en": s.DescriptionEn,
+					"description_zh": s.DescriptionZh,
+					"aliases":        s.Aliases,
+					"similar_terms":  s.SimilarTerms,
+					"domain":         s.Domain,
+				}).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		return writeSeedRevision(tx, BuiltinVocabSeedRevKey, TargetBuiltinVocabSeedRev, "内置标准词库种子版本号")
+	})
+}
+
+func readSeedRevision(tx *gorm.DB, key string) (int, error) {
+	var setting ModuleSetting
+	err := tx.Where("setting_key = ?", key).First(&setting).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	v, convErr := strconv.Atoi(strings.TrimSpace(setting.SettingVal))
+	if convErr != nil {
+		return 0, nil
+	}
+	return v, nil
+}
+
+func writeSeedRevision(tx *gorm.DB, key string, rev int, desc string) error {
+	item := ModuleSetting{
+		SettingKey:  key,
+		SettingVal:  strconv.Itoa(rev),
+		Description: desc,
+		UpdatedBy:   "system",
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "setting_key"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"setting_val": item.SettingVal,
+			"description": item.Description,
+			"updated_by":  item.UpdatedBy,
+		}),
+	}).Create(&item).Error
 }
 
 // ensureLinterConstraints 为静态检查与词库表补充幂等 CHECK 约束

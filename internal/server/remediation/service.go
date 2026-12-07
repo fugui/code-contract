@@ -677,7 +677,34 @@ func ExportPlanMarkdown(plan RemediationPlanV1) string {
 	if len(plan.ManualFindings) > 0 {
 		sb.WriteString("## 二、L2/L3 人工待办清单（禁止自动化脚本修改）\n\n")
 		for _, mf := range plan.ManualFindings {
-			sb.WriteString(fmt.Sprintf("- **[%s / %s]** `%s`: %s\n", mf.RiskLevel, mf.RuleID, mf.FilePath, mf.Message))
+			loc := fmt.Sprintf("`%s`", mf.FilePath)
+			if mf.Line > 0 {
+				loc = fmt.Sprintf("`%s:%d`", mf.FilePath, mf.Line)
+			}
+			badges := ""
+			if mf.OccurrenceCount > 1 {
+				badges += fmt.Sprintf("（共 %d 处）", mf.OccurrenceCount)
+			}
+			if mf.VerifyStatus == models.RemediationVerifyVerified {
+				badges += " `[已核销]`"
+			}
+			sb.WriteString(fmt.Sprintf("- **[%s / %s]** %s%s: %s\n", mf.RiskLevel, mf.RuleID, loc, badges, mf.Message))
+			if mf.SymbolPath != "" {
+				sb.WriteString(fmt.Sprintf("  - **符号路径**: `%s`\n", mf.SymbolPath))
+			}
+			if mf.Suggestion != "" {
+				sb.WriteString(fmt.Sprintf("  - **修改建议**: %s\n", mf.Suggestion))
+			}
+			if mf.ImpactNote != "" {
+				sb.WriteString(fmt.Sprintf("  - **影响提示**: %s\n", mf.ImpactNote))
+			}
+			for _, smp := range mf.Samples {
+				sb.WriteString(fmt.Sprintf("  - 明细 `L%d` `%s`: %s", smp.Line, smp.SymbolPath, smp.Suggestion))
+				if smp.Suggestion == "" {
+					sb.WriteString(smp.Message)
+				}
+				sb.WriteByte('\n')
+			}
 		}
 	}
 	return sb.String()

@@ -119,20 +119,20 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	db.Create(&bU)
 	db.Create(&bB)
 
-	db.Create(&models.ProtoFile{GitRepoID: repoA.ID, BundleID: bA.ID, TargetSchemaName: "order-svc", FilePath: "order.proto", RepoFilePath: "order.proto"})
-	db.Create(&models.ProtoFile{GitRepoID: repoUnassigned.ID, BundleID: bU.ID, TargetSchemaName: "unassigned-svc", FilePath: "u.proto", RepoFilePath: "u.proto"})
-	db.Create(&models.ProtoFile{GitRepoID: repoB.ID, BundleID: bB.ID, TargetSchemaName: "pay-svc", FilePath: "pay.proto", RepoFilePath: "pay.proto"})
+	db.Create(&models.ProtoFile{GitRepoID: repoA.ID, BundleID: bA.ID, TargetSchemaName: "order-svc", FilePath: "OrderMsg.proto", RepoFilePath: "OrderMsg.proto"})
+	db.Create(&models.ProtoFile{GitRepoID: repoUnassigned.ID, BundleID: bU.ID, TargetSchemaName: "unassigned-svc", FilePath: "UnassignedMsg.proto", RepoFilePath: "UnassignedMsg.proto"})
+	db.Create(&models.ProtoFile{GitRepoID: repoB.ID, BundleID: bB.ID, TargetSchemaName: "pay-svc", FilePath: "PayMsg.proto", RepoFilePath: "PayMsg.proto"})
 
-	// order.proto 同时触发 REM-L1-001 (BOM) + REM-L1-002 (CRLF) + REM-L1-003 (缺失 syntax)
-	origOrderBytes := []byte("\xEF\xBB\xBFpackage order.v1;\r\nmessage Order { optional int32 id = 1; }\r\n")
+	// OrderMsg.proto 同时触发 REM-L1-001 (BOM) + REM-L1-002 (CRLF) + REM-L1-003 (缺失 syntax)
+	origOrderBytes := []byte("\xEF\xBB\xBFpackage po.order.core;\r\n// 订单消息\r\nmessage Order { optional int32 id = 1; }\r\n")
 	writeRaw := func(pid uint, sub, repoName, rel string, data []byte) {
 		p := filepath.Join(config.AppConfig.Storage.GetProductProtosDir(pid), "raw", sub, repoName, rel)
 		_ = os.MkdirAll(filepath.Dir(p), 0755)
 		_ = os.WriteFile(p, data, 0644)
 	}
-	writeRaw(pidA, "sub-a", "order-svc", "order.proto", origOrderBytes)
-	writeRaw(pidA, "_unassigned", "unassigned-svc", "u.proto", origOrderBytes)
-	writeRaw(pidB, "sub-b", "pay-svc", "pay.proto", []byte("package pay.v1;\r\nmessage Pay { optional int32 id = 1; }\r\n"))
+	writeRaw(pidA, "sub-a", "order-svc", "OrderMsg.proto", origOrderBytes)
+	writeRaw(pidA, "_unassigned", "unassigned-svc", "UnassignedMsg.proto", origOrderBytes)
+	writeRaw(pidB, "sub-b", "pay-svc", "PayMsg.proto", []byte("package po.pay.core;\r\n// 支付消息\r\nmessage Pay { optional int32 id = 1; }\r\n"))
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -307,7 +307,7 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	// 5. 模拟 MR 合入后新 Commit 同步复检 -> 自动核销 VERIFIED + 发送核销通知 + 大盘收敛率 100% 且 40+30+30 不变
 	mergeCommit := "dddddddddddddddddddddddddddddddddddddddd"
 	verRes, err := remediation.VerifyPlansForRepo(context.Background(), db, pidA, repoA.ID, mergeCommit, map[string][]byte{
-		"order.proto": patchedBytes,
+		"OrderMsg.proto": patchedBytes,
 	})
 	if err != nil || len(verRes.VerifiedPlans) != 1 || verRes.VerifiedPlans[0].PlanID != planA.PlanID {
 		t.Fatalf("同步复检未能自动核销 planA: res=%+v err=%v", verRes, err)
@@ -335,7 +335,7 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	}
 
 	// 6. 将仓库源码同步更新为已修复版本后再次 force_refresh 生成计划 -> 被豁免的 CRLF (002) 不再重复生成建议
-	writeRaw(pidA, "sub-a", "order-svc", "order.proto", patchedBytes)
+	writeRaw(pidA, "sub-a", "order-svc", "OrderMsg.proto", patchedBytes)
 	db.Model(&models.GitRepo{}).Where("id = ?", repoA.ID).Update("last_sync_commit", mergeCommit)
 	reGen, err := remediation.GeneratePlans(context.Background(), db, remediation.GenerateRequest{
 		ProductID:    pidA,
@@ -431,11 +431,11 @@ func TestE2E_GeneratePlans_AfterAlignPlatformRepositories(t *testing.T) {
 
 	pfDirty := models.ProtoFile{
 		GitRepoID: grDirty.ID, BundleID: bDirty.ID, TargetSchemaName: "e2e-dirty-repo",
-		FilePath: "dirty.proto", RepoFilePath: "dirty.proto",
+		FilePath: "DirtyMsg.proto", RepoFilePath: "DirtyMsg.proto",
 	}
 	pfClean := models.ProtoFile{
 		GitRepoID: grClean.ID, BundleID: bClean.ID, TargetSchemaName: "e2e-clean-repo",
-		FilePath: "clean.proto", RepoFilePath: "clean.proto",
+		FilePath: "CleanMsg.proto", RepoFilePath: "CleanMsg.proto",
 	}
 	if err := db.Create(&pfDirty).Error; err != nil {
 		t.Fatalf("创建 pfDirty 失败: %v", err)
@@ -449,16 +449,16 @@ func TestE2E_GeneratePlans_AfterAlignPlatformRepositories(t *testing.T) {
 		ProtoFileID:    pfDirty.ID,
 		Version:        1,
 		ContentSHA256:  "hash_dirty",
-		ContentText:    "syntax = \"proto2\";\npackage dirty.v1;\nmessage M { optional int32 id = 1; }\n",
-		RawContentText: "\xEF\xBB\xBFpackage dirty.v1;\r\nmessage M { optional int32 id = 1; }\r\n",
+		ContentText:    "syntax = \"proto2\";\npackage po.e2e.dirty;\n// 脏消息\nmessage M { optional int32 id = 1; }\n",
+		RawContentText: "\xEF\xBB\xBFpackage po.e2e.dirty;\r\n// 脏消息\r\nmessage M { optional int32 id = 1; }\r\n",
 		CommittedAt:    nowUTC,
 	}
 	vClean := models.ProtoFileVersion{
 		ProtoFileID:    pfClean.ID,
 		Version:        1,
 		ContentSHA256:  "hash_clean",
-		ContentText:    "syntax = \"proto2\";\npackage clean.v1;\nmessage C { optional int32 id = 1; }\n",
-		RawContentText: "syntax = \"proto2\";\npackage clean.v1;\nmessage C { optional int32 id = 1; }\n",
+		ContentText:    "syntax = \"proto2\";\npackage po.e2e.clean;\n// 合标消息\nmessage C { optional int32 id = 1; }\n",
+		RawContentText: "syntax = \"proto2\";\npackage po.e2e.clean;\n// 合标消息\nmessage C { optional int32 id = 1; }\n",
 		CommittedAt:    nowUTC,
 	}
 	if err := db.Create(&vDirty).Error; err != nil {

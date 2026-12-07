@@ -2,13 +2,17 @@ package remediation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"code-contract/internal/server/linter"
 	"code-contract/models"
 
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -110,9 +114,10 @@ func VerifyPlansForRepo(
 		}
 	}
 	uServiceByPath := make(map[string]bool)
+	categoryByPath := make(map[string]string)
 	var pfMeta []models.ProtoFile
 	if err := db.WithContext(ctx).
-		Select("repo_file_path, file_path, is_uservice_source").
+		Select("repo_file_path, file_path, is_uservice_source, category").
 		Where("git_repo_id = ? AND is_deleted = false", gitRepoID).
 		Find(&pfMeta).Error; err == nil {
 		for _, pf := range pfMeta {
@@ -120,10 +125,50 @@ func VerifyPlansForRepo(
 			if rp == "" {
 				rp = normalizeRepoRelPath(pf.FilePath)
 			}
-			if rp != "" && pf.IsUServiceSource {
-				uServiceByPath[rp] = true
+			if rp != "" {
+				if pf.IsUServiceSource {
+					uServiceByPath[rp] = true
+				}
+				if cat := strings.TrimSpace(pf.Category); cat != "" {
+					categoryByPath[rp] = cat
+				}
 			}
 		}
+	}
+
+	var specEvaluated bool
+	activeSpecKeys := make(map[string]bool)
+	loadActiveSpecKeys := func() map[string]bool {
+		if specEvaluated {
+			return activeSpecKeys
+		}
+		specEvaluated = true
+		specSources := make([]linter.SourceInput, 0, len(normalizedRaw))
+		for normFP, content := range normalizedRaw {
+			if uServiceByPath[normFP] || detectUServiceContent(content) || filter.isFileExempt(normFP) {
+				continue
+			}
+			cat := categoryByPath[normFP]
+			if cat == "" {
+				cat = "BUSINESS"
+			}
+			specSources = append(specSources, linter.SourceInput{
+				ProtoFile: normFP,
+				Content:   normalizeProtoBytesForLinter(content),
+				Category:  cat,
+			})
+		}
+		if len(specSources) > 0 {
+			sort.Slice(specSources, func(i, j int) bool {
+				return specSources[i].ProtoFile < specSources[j].ProtoFile
+			})
+			if findings, sErr := EvaluateProtoSpecManualFindings(ctx, db, gitRepoID, specSources, filter); sErr == nil {
+				for _, f := range findings {
+					activeSpecKeys[f.RuleID+"\x00"+normalizeRepoRelPath(f.FilePath)] = true
+				}
+			}
+		}
+		return activeSpecKeys
 	}
 
 	// 缓存每个文件在当前 HEAD 下的复检结果
@@ -199,8 +244,30 @@ func VerifyPlansForRepo(
 			}
 		}
 
+		var manualFindings []ManualFindingDTO
+		manualFindingsUpdated := false
+		if len(plan.ManualFindingsJSON) > 2 {
+			if uErr := json.Unmarshal(plan.ManualFindingsJSON, &manualFindings); uErr == nil {
+				for idx := range manualFindings {
+					mf := &manualFindings[idx]
+					if mf.Source != ManualFindingSourceProtoSpec && !strings.HasPrefix(mf.RuleID, SpecRuleIDPrefix) {
+						continue
+					}
+					if mf.VerifyStatus == models.RemediationVerifyVerified {
+						continue
+					}
+					active := loadActiveSpecKeys()
+					key := mf.RuleID + "\x00" + normalizeRepoRelPath(mf.FilePath)
+					if !active[key] {
+						mf.VerifyStatus = models.RemediationVerifyVerified
+						manualFindingsUpdated = true
+					}
+				}
+			}
+		}
+
 		allApprovedVerified := approvedAutoCount > 0 && approvedVerifiedCount == approvedAutoCount
-		if len(newlyVerifiedItemIDs) == 0 && !allApprovedVerified && totalVerifiedCount == plan.VerifiedCount {
+		if len(newlyVerifiedItemIDs) == 0 && !allApprovedVerified && totalVerifiedCount == plan.VerifiedCount && !manualFindingsUpdated {
 			continue
 		}
 
@@ -223,6 +290,12 @@ func VerifyPlansForRepo(
 			if allApprovedVerified {
 				planUpdates["status"] = models.RemediationStatusVerified
 				plan.Status = models.RemediationStatusVerified
+			}
+			if manualFindingsUpdated {
+				if mfBytes, mErr := json.Marshal(manualFindings); mErr == nil {
+					planUpdates["manual_findings_json"] = datatypes.JSON(mfBytes)
+					plan.ManualFindingsJSON = datatypes.JSON(mfBytes)
+				}
 			}
 			plan.VerifiedCount = totalVerifiedCount
 			if err := tx.Model(&models.RemediationPlan{}).

@@ -455,7 +455,9 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                   <option value="RPC">RPC</option>
                   <option value="SERVICE">SERVICE</option>
                   <option value="PACKAGE">PACKAGE</option>
+                  <option value="ENUM">ENUM</option>
                   <option value="ENUM_VALUE">ENUM_VALUE</option>
+                  <option value="FILE">FILE</option>
                 </select>
                 <select
                   className="code-input"

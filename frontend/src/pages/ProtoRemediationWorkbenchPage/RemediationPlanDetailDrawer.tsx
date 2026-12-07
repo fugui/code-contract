@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -71,7 +71,18 @@ export const RemediationPlanDetailDrawer: React.FC<RemediationPlanDetailDrawerPr
   onUpdated,
 }) => {
   const toast = useToast();
-  const [activeTab, setActiveTab] = useState<'items' | 'manual' | 'executions'>('items');
+  const [activeTab, setActiveTab] = useState<'items' | 'manual' | 'executions'>(() =>
+    plan && (plan.items?.length ?? 0) === 0 && (plan.manual_findings?.length ?? 0) > 0
+      ? 'manual'
+      : 'items'
+  );
+  useEffect(() => {
+    if (plan && (plan.items?.length ?? 0) === 0 && (plan.manual_findings?.length ?? 0) > 0) {
+      setActiveTab('manual');
+    } else {
+      setActiveTab('items');
+    }
+  }, [plan]);
   const [collapsedRules, setCollapsedRules] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -482,12 +493,68 @@ export const RemediationPlanDetailDrawer: React.FC<RemediationPlanDetailDrawerPr
                     <tbody>
                       {plan.manual_findings.map((mf) => (
                         <tr key={mf.finding_id}>
-                          <td className="prem-mono">{mf.rule_id}</td>
+                          <td>
+                            <div className="prem-mono">{mf.rule_id}</div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                              <span
+                                className={`code-badge ${
+                                  mf.source === 'PROTO_SPEC' ? 'code-badge--primary' : 'code-badge--secondary'
+                                }`}
+                              >
+                                {mf.source === 'PROTO_SPEC' ? '内部规范' : '流水线/卫生'}
+                              </span>
+                              {mf.verify_status === 'VERIFIED' && (
+                                <span className="code-badge code-badge--success">已核销</span>
+                              )}
+                            </div>
+                          </td>
                           <td>
                             <span className="code-badge code-badge--warning">{mf.risk_level}</span>
                           </td>
-                          <td className="prem-mono">{mf.file_path}</td>
-                          <td>{mf.message}</td>
+                          <td>
+                            <div className="prem-mono">
+                              {mf.file_path}
+                              {mf.line && mf.line > 0 ? `:${mf.line}` : ''}
+                            </div>
+                            {mf.symbol_path && (
+                              <div className="prem-mono" style={{ fontSize: 12, opacity: 0.85, marginTop: 2 }}>
+                                {mf.symbol_path}
+                              </div>
+                            )}
+                            {mf.occurrence_count && mf.occurrence_count > 1 && (
+                              <div style={{ marginTop: 4 }}>
+                                <span className="code-badge code-badge--secondary">
+                                  共 {mf.occurrence_count} 处
+                                </span>
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <div>{mf.message}</div>
+                            {mf.suggestion && (
+                              <div style={{ fontSize: 12, marginTop: 4 }}>
+                                <strong>修改建议：</strong>
+                                {mf.suggestion}
+                              </div>
+                            )}
+                            {mf.impact_note && (
+                              <div style={{ fontSize: 12, opacity: 0.8, marginTop: 2 }}>
+                                <strong>影响提示：</strong>
+                                {mf.impact_note}
+                              </div>
+                            )}
+                            {mf.samples && mf.samples.length > 1 && (
+                              <ul style={{ margin: '6px 0 0 16px', padding: 0, fontSize: 12 }}>
+                                {mf.samples.map((smp, idx) => (
+                                  <li key={`${mf.finding_id}-smp-${idx}`}>
+                                    <code className="prem-mono">L{smp.line ?? 1}</code>{' '}
+                                    {smp.symbol_path ? <code className="prem-mono">{smp.symbol_path}</code> : null}
+                                    {smp.suggestion ? ` — ${smp.suggestion}` : smp.message ? ` — ${smp.message}` : ''}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

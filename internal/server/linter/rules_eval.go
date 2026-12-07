@@ -3,7 +3,9 @@ package linter
 import (
 	"encoding/json"
 	"log"
+	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -11,6 +13,8 @@ import (
 
 	"gorm.io/datatypes"
 )
+
+var pkgVersionSegmentRe = regexp.MustCompile(`^v[0-9]+((alpha|beta|rc)[0-9]*)?$`)
 
 func parseExemptionRule(raw datatypes.JSON) models.RuleExemptionConfig {
 	var cfg models.RuleExemptionConfig
@@ -34,8 +38,14 @@ func isExempted(exempt models.RuleExemptionConfig, protoFile, pkg, category stri
 	if protoFile != "" {
 		normFile := strings.TrimPrefix(strings.ReplaceAll(protoFile, "\\", "/"), "./")
 		for _, p := range exempt.ExcludePaths {
-			clean := strings.TrimPrefix(strings.TrimSpace(p), "./")
+			clean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "./")
 			if clean == "" {
+				continue
+			}
+			if strings.HasSuffix(clean, "/") {
+				if strings.HasPrefix(normFile, clean) || strings.Contains(normFile, "/"+clean) {
+					return true
+				}
 				continue
 			}
 			if strings.HasPrefix(normFile, clean) || strings.Contains(normFile, clean) {
@@ -103,6 +113,53 @@ func toPascalCase(ident string) string {
 		b.WriteString(string(runes))
 	}
 	return b.String()
+}
+
+func toLowerCamelCase(ident string) string {
+	tokens := SplitIdentifierTokens(ident)
+	if len(tokens) == 0 {
+		return strings.ToLower(ident)
+	}
+	var b strings.Builder
+	for idx, tok := range tokens {
+		if idx == 0 {
+			b.WriteString(strings.ToLower(tok))
+			continue
+		}
+		runes := []rune(tok)
+		if len(runes) == 0 {
+			continue
+		}
+		runes[0] = unicode.ToUpper(runes[0])
+		b.WriteString(string(runes))
+	}
+	return b.String()
+}
+
+func isDataDefProtoFile(protoFile string) bool {
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(protoFile), "\\", "/"))
+	return strings.HasSuffix(base, "Msg.proto") || strings.HasSuffix(base, "MsgT.proto")
+}
+
+func suggestProtoFileName(protoFile string, hasService bool) string {
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(protoFile), "\\", "/"))
+	stem := strings.TrimSuffix(base, ".proto")
+	pascal := toPascalCase(stem)
+	if pascal == "" {
+		if hasService {
+			return "DemoService.proto"
+		}
+		return "DemoMsg.proto"
+	}
+	for _, suf := range []string{"Service", "ServiceT", "Msg", "MsgT"} {
+		if strings.HasSuffix(pascal, suf) {
+			return pascal + ".proto"
+		}
+	}
+	if hasService {
+		return pascal + "Service.proto"
+	}
+	return pascal + "Msg.proto"
 }
 
 func evaluateStaticRules(files []parsedFile, rules []models.CheckRule) []models.CheckViolation {
@@ -177,14 +234,23 @@ func evalRegexRuleOnFile(rule models.CheckRule, re *regexp.Regexp, f parsedFile)
 	switch rule.TargetScope {
 	case models.RuleScopePackage:
 		if strings.TrimSpace(f.Package) == "" {
-			sugg := renderSuggestion(rule.SuggestionTemplate, "<empty>", "domain.service.v1", "dophi.order.v1")
+			sugg := renderSuggestion(rule.SuggestionTemplate, "<empty>", "module.submodule", "po.podrv.porfp")
 			out = append(out, makeRuleViolation(rule, f.ProtoFile, "package", f.PkgLine, f.PkgCol, "缺少 package 声明", sugg))
 			return out
 		}
 		if !re.MatchString(f.Package) {
-			expected := strings.ToLower(strings.ReplaceAll(f.Package, "-", "_"))
-			sugg := renderSuggestion(rule.SuggestionTemplate, f.Package, expected, "dophi.order.v1")
+			expected := strings.ToLower(strings.ReplaceAll(f.Package, "-", ""))
+			expected = strings.ReplaceAll(expected, "_", "")
+			sugg := renderSuggestion(rule.SuggestionTemplate, f.Package, expected, "po.podrv.porfp")
 			out = append(out, makeRuleViolation(rule, f.ProtoFile, f.Package, f.PkgLine, f.PkgCol, "包名 "+f.Package+" 不符合规范 "+rule.Pattern, sugg))
+		}
+	case models.RuleScopeFile:
+		base := path.Base(strings.ReplaceAll(strings.TrimSpace(f.ProtoFile), "\\", "/"))
+		if base != "" && !re.MatchString(base) {
+			exp := suggestProtoFileName(f.ProtoFile, len(f.Services) > 0)
+			out = append(out, makeRuleViolation(rule, f.ProtoFile, f.ProtoFile, 1, 1,
+				"文件名 "+base+" 不符合大驼峰及 Service/Msg 后缀规范",
+				renderSuggestion(rule.SuggestionTemplate, base, exp, exp)))
 		}
 	case models.RuleScopeService:
 		for _, svc := range f.Services {
@@ -219,10 +285,17 @@ func evalRegexRuleOnFile(rule models.CheckRule, re *regexp.Regexp, f parsedFile)
 		for _, msg := range f.Messages {
 			for _, fld := range msg.Fields {
 				if !re.MatchString(fld.Name) {
-					exp := toSnakeCase(fld.Name)
-					out = append(out, makeRuleViolation(rule, f.ProtoFile, msg.FullName+"."+fld.Name, fld.Line, fld.Col,
-						"字段 "+fld.Name+" 不符合 lowercase snake_case 规范",
-						renderSuggestion(rule.SuggestionTemplate, fld.Name, exp, exp)))
+					if rule.RuleCode == "FIELD_SNAKE_CASE" {
+						exp := toSnakeCase(fld.Name)
+						out = append(out, makeRuleViolation(rule, f.ProtoFile, msg.FullName+"."+fld.Name, fld.Line, fld.Col,
+							"字段 "+fld.Name+" 不符合 lowercase snake_case 规范",
+							renderSuggestion(rule.SuggestionTemplate, fld.Name, exp, exp)))
+					} else {
+						exp := toLowerCamelCase(fld.Name)
+						out = append(out, makeRuleViolation(rule, f.ProtoFile, msg.FullName+"."+fld.Name, fld.Line, fld.Col,
+							"字段 "+fld.Name+" 不符合 lowerCamelCase 小驼峰规范",
+							renderSuggestion(rule.SuggestionTemplate, fld.Name, exp, exp)))
+					}
 				}
 			}
 		}
@@ -291,6 +364,113 @@ func evalCommentRuleOnFile(rule models.CheckRule, f parsedFile) []models.CheckVi
 func evalStructureRuleOnFile(rule models.CheckRule, re *regexp.Regexp, f parsedFile) []models.CheckViolation {
 	out := make([]models.CheckViolation, 0)
 	switch rule.RuleCode {
+	case "PKG_NAMING":
+		if strings.TrimSpace(f.Package) == "" {
+			sugg := renderSuggestion(rule.SuggestionTemplate, "<empty>", "po.podrv.porfp", "po.podrv.porfp")
+			out = append(out, makeRuleViolation(rule, f.ProtoFile, "package", f.PkgLine, f.PkgCol, "缺少 package 声明", sugg))
+			return out
+		}
+		segs := strings.Split(f.Package, ".")
+		hasVersionSeg := false
+		cleanSegs := make([]string, 0, len(segs))
+		for _, seg := range segs {
+			if pkgVersionSegmentRe.MatchString(seg) {
+				hasVersionSeg = true
+				continue
+			}
+			sanitized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(seg, "-", ""), "_", ""))
+			if sanitized != "" {
+				cleanSegs = append(cleanSegs, sanitized)
+			}
+		}
+		expected := strings.Join(cleanSegs, ".")
+		if len(cleanSegs) < 2 {
+			expected = "po.podrv.porfp"
+		}
+		if re != nil && !re.MatchString(f.Package) {
+			sugg := renderSuggestion(rule.SuggestionTemplate, f.Package, expected, "po.podrv.porfp")
+			msg := "包名 " + f.Package + " 不符合「模块.子模块」全小写点分规范 " + rule.Pattern
+			if hasVersionSeg {
+				msg = "包名 " + f.Package + " 不符合层级点分规范且包含版本号段（默认不引入 v1/v2 版本号）"
+			}
+			out = append(out, makeRuleViolation(rule, f.ProtoFile, f.Package, f.PkgLine, f.PkgCol, msg, sugg))
+		} else if hasVersionSeg {
+			sugg := renderSuggestion(rule.SuggestionTemplate, f.Package, expected, "po.podrv.porfp")
+			out = append(out, makeRuleViolation(rule, f.ProtoFile, f.Package, f.PkgLine, f.PkgCol,
+				"包名 "+f.Package+" 包含版本号段（默认不引入 v1/v2 版本号）", sugg))
+		}
+	case "FIELD_CASE_INSENSITIVE_UNIQUE":
+		for _, msg := range f.Messages {
+			if msg.IsMapEntry {
+				continue
+			}
+			seen := make(map[string]string, len(msg.Fields))
+			for _, fld := range msg.Fields {
+				lower := strings.ToLower(fld.Name)
+				if first, dup := seen[lower]; dup {
+					out = append(out, makeRuleViolation(rule, f.ProtoFile, msg.FullName+"."+fld.Name, fld.Line, fld.Col,
+						"字段 "+fld.Name+" 与同消息内字段 "+first+" 在忽略大小写后重名，将导致 C++ 访问器编译冲突",
+						renderSuggestion(rule.SuggestionTemplate, fld.Name, fld.Name+"Value", fld.Name+"Value")))
+					continue
+				}
+				seen[lower] = fld.Name
+			}
+		}
+	case "ENUM_NO_MIN_MAX_PLACEHOLDER":
+		for _, en := range f.Enums {
+			for _, val := range en.Values {
+				upper := strings.ToUpper(val.Name)
+				if strings.HasSuffix(upper, "_MIN") || strings.HasSuffix(upper, "_MAX") || strings.HasSuffix(upper, "_COUNT") {
+					out = append(out, makeRuleViolation(rule, f.ProtoFile, en.FullName+"."+val.Name, val.Line, val.Col,
+						"枚举项 "+val.Name+" 使用了禁用的边界占位后缀（_MIN/_MAX/_COUNT）",
+						renderSuggestion(rule.SuggestionTemplate, val.Name, "", "")))
+				}
+			}
+		}
+	case "ENUM_FIRST_VALUE_ZERO":
+		for _, en := range f.Enums {
+			if len(en.Values) > 0 && en.Values[0].Number != 0 {
+				first := en.Values[0]
+				expected := toUpperSnakeCase(en.Name) + "_UNSPECIFIED"
+				out = append(out, makeRuleViolation(rule, f.ProtoFile, en.FullName+"."+first.Name, first.Line, first.Col,
+					"枚举 "+en.Name+" 首个枚举值 "+first.Name+" 为 "+strconv.Itoa(int(first.Number))+"，必须为 0",
+					renderSuggestion(rule.SuggestionTemplate, en.Name, expected, expected)))
+			}
+		}
+	case "SVC_SINGLE_PER_FILE":
+		if len(f.Services) > 1 {
+			for _, svc := range f.Services[1:] {
+				out = append(out, makeRuleViolation(rule, f.ProtoFile, svc.FullName, svc.Line, svc.Col,
+					"文件包含多个 Service，多余服务 "+svc.Name+" 应拆分至独立文件",
+					renderSuggestion(rule.SuggestionTemplate, svc.Name, svc.Name+".proto", svc.Name+".proto")))
+			}
+		}
+	case "DD_FILE_NO_SERVICE":
+		if isDataDefProtoFile(f.ProtoFile) {
+			base := path.Base(strings.ReplaceAll(f.ProtoFile, "\\", "/"))
+			for _, svc := range f.Services {
+				out = append(out, makeRuleViolation(rule, f.ProtoFile, svc.FullName, svc.Line, svc.Col,
+					"数据定义文件 "+base+" 禁止定义 Service "+svc.Name,
+					renderSuggestion(rule.SuggestionTemplate, svc.Name, svc.Name+".proto", svc.Name+".proto")))
+			}
+		}
+	case "DD_FILE_NO_REQ_RPL":
+		if isDataDefProtoFile(f.ProtoFile) {
+			for _, msg := range f.Messages {
+				if msg.IsMapEntry {
+					continue
+				}
+				if strings.HasSuffix(msg.Name, "Req") || strings.HasSuffix(msg.Name, "Rpl") {
+					trimmed := strings.TrimSuffix(strings.TrimSuffix(msg.Name, "Req"), "Rpl")
+					if trimmed == "" {
+						trimmed = msg.Name + "Data"
+					}
+					out = append(out, makeRuleViolation(rule, f.ProtoFile, msg.FullName, msg.Line, msg.Col,
+						"数据定义文件中的消息 "+msg.Name+" 禁止使用 Req/Rpl 后缀",
+						renderSuggestion(rule.SuggestionTemplate, msg.Name, trimmed, trimmed)))
+				}
+			}
+		}
 	case "ENUM_ZERO_UNSPECIFIED":
 		for _, en := range f.Enums {
 			enumPrefix := toUpperSnakeCase(en.Name)

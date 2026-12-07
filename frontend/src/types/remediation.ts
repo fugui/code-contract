@@ -87,12 +87,27 @@ export interface RemediationChangeItem {
   verify_status?: RemediationVerifyStatus;
 }
 
+export interface RemediationManualFindingDetail {
+  line?: number;
+  symbol_path?: string;
+  message?: string;
+  suggestion?: string;
+}
+
 export interface RemediationManualFinding {
   finding_id: string;
   rule_id: string;
   risk_level: RemediationRiskLevel;
   file_path: string;
   message: string;
+  line?: number;
+  symbol_path?: string;
+  suggestion?: string;
+  impact_note?: string;
+  occurrence_count?: number;
+  samples?: RemediationManualFindingDetail[];
+  source?: 'PIPELINE' | 'PROTO_SPEC' | string;
+  verify_status?: RemediationVerifyStatus;
 }
 
 export interface RemediationExecution {

@@ -265,7 +265,7 @@ func TestMRRunner_FourInOneGate_BotCommentInPlaceUpsert_AndMergeAutoCompile(t *t
 	}
 	// 先编译并激活 v1 基线契约：含 PayService.CreatePayment 与 PaymentReq { int64 order_id = 1; string currency = 2; }
 	baselineProto := `syntax = "proto3";
-package fin.pay.v1;
+package fin.pay;
 
 // 支付核心服务
 service PayService {
@@ -275,13 +275,13 @@ service PayService {
 
 // 支付请求
 message PaymentReq {
-  int64 order_id = 1;
+  int64 orderId = 1;
   string currency = 2;
 }
 
 // 支付响应
 message PaymentRsp {
-  int64 pay_id = 1;
+  int64 payId = 1;
 }
 `
 	baseSchema, _, _, err := reg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
@@ -365,7 +365,7 @@ message PaymentRsp {
 
 	// 第二次 MR 检查（同 MR #15 推送修复后的新 Commit）：验证复用 RemoteCommentID=9001 执行 PUT 原位更新，绝不重复 POST 新评论！
 	compatibleProto := `syntax = "proto3";
-package fin.pay.v1;
+package fin.pay;
 
 // 支付核心服务
 service PayService {
@@ -375,14 +375,14 @@ service PayService {
 
 // 支付请求
 message PaymentReq {
-  int64 order_id = 1;
+  int64 orderId = 1;
   string currency = 2;
   string remark = 3;
 }
 
 // 支付响应
 message PaymentRsp {
-  int64 pay_id = 1;
+  int64 payId = 1;
 }
 `
 	run2, err := runner.CreateAndExecuteBundleRun(context.Background(), MRExecuteInput{

@@ -23,6 +23,10 @@ const (
 
 	RuleOpStripUTF8BOM   = "STRIP_UTF8_BOM"
 	RuleOpNormalizeEOLLF = "NORMALIZE_EOL_LF"
+
+	ManualFindingSourcePipeline  = "PIPELINE"
+	ManualFindingSourceProtoSpec = "PROTO_SPEC"
+	SpecRuleIDPrefix             = "SPEC-"
 )
 
 var (
@@ -207,12 +211,28 @@ type ChangeItemDTO struct {
 	VerifyStatus string     `json:"verify_status,omitempty"`
 }
 
+// ManualFindingDetail 同一规则在单文件多处命中时的明细样例（用于精确行号与修改建议展示）。
+type ManualFindingDetail struct {
+	Line       int    `json:"line,omitempty"`
+	SymbolPath string `json:"symbol_path,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Suggestion string `json:"suggestion,omitempty"`
+}
+
 type ManualFindingDTO struct {
-	FindingID string `json:"finding_id"`
-	RuleID    string `json:"rule_id"`
-	RiskLevel string `json:"risk_level"`
-	FilePath  string `json:"file_path"`
-	Message   string `json:"message"`
+	FindingID       string                `json:"finding_id"`
+	RuleID          string                `json:"rule_id"`
+	RiskLevel       string                `json:"risk_level"`
+	FilePath        string                `json:"file_path"`
+	Message         string                `json:"message"`
+	Line            int                   `json:"line,omitempty"`
+	SymbolPath      string                `json:"symbol_path,omitempty"`
+	Suggestion      string                `json:"suggestion,omitempty"`
+	ImpactNote      string                `json:"impact_note,omitempty"`
+	OccurrenceCount int                   `json:"occurrence_count,omitempty"`
+	Samples         []ManualFindingDetail `json:"samples,omitempty"`
+	Source          string                `json:"source,omitempty"`
+	VerifyStatus    string                `json:"verify_status,omitempty"`
 }
 
 // ExecutionReportV1 对应 ADR-35 §5.4 自动化修复团队回传的执行报告契约（proto-remediation-execution/v1）。

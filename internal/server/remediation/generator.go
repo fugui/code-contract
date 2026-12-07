@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"code-contract/config"
+	"code-contract/internal/server/linter"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -175,11 +176,36 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 
 		var allItems []ChangeItemDTO
 		var allManual []ManualFindingDTO
+		specSources := make([]linter.SourceInput, 0, len(filePaths))
 		for _, fp := range filePaths {
 			meta := fileMetaByPath[fp]
 			ev := EvaluateFileWave1(repo.ID, fp, rawFiles[fp], meta.isUService, meta.quarantineReason, filter)
 			allItems = append(allItems, ev.Items...)
 			allManual = append(allManual, ev.ManualFindings...)
+
+			if !(meta.isUService || detectUServiceContent(rawFiles[fp])) && !filter.isFileExempt(fp) {
+				srcBytes := ev.FinalBytes
+				if len(srcBytes) == 0 {
+					srcBytes = rawFiles[fp]
+				}
+				cat := meta.category
+				if cat == "" {
+					cat = "BUSINESS"
+				}
+				specSources = append(specSources, linter.SourceInput{
+					ProtoFile: fp,
+					Content:   normalizeProtoBytesForLinter(srcBytes),
+					Category:  cat,
+				})
+			}
+		}
+
+		if len(specSources) > 0 {
+			specFindings, specErr := EvaluateProtoSpecManualFindings(ctx, db, repo.ID, specSources, filter)
+			if specErr != nil {
+				return nil, specErr
+			}
+			allManual = append(allManual, specFindings...)
 		}
 
 		// 若没有任何 L1 可整改项且没有任何人工待办项，则无需创建空计划
@@ -322,6 +348,7 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 type rawFileMeta struct {
 	isUService       bool
 	quarantineReason string
+	category         string
 }
 
 // LoadRepoRawProtoFiles 优先从产品聚合目录树 raw/<subsystem>/<repo>/ 读取原始文件字节，
@@ -406,10 +433,15 @@ func LoadRepoRawProtoFiles(
 			}
 		}
 
+		cat := strings.TrimSpace(pf.Category)
+		if cat == "" {
+			cat = "BUSINESS"
+		}
 		rawFiles[relPath] = rawBytes
 		metaMap[relPath] = rawFileMeta{
 			isUService:       pf.IsUServiceSource,
 			quarantineReason: qReason,
+			category:         cat,
 		}
 	}
 
