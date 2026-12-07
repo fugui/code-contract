@@ -4,7 +4,7 @@ FRONTEND_DIR    := frontend
 DIST_DIR        := $(FRONTEND_DIR)/dist
 NODE_MODULES    := $(FRONTEND_DIR)/node_modules
 
-DEFAULT_VERSION := v0.5.0
+DEFAULT_VERSION := v0.6.0
 include ../code-common/build-utils/version.mk
 LDFLAGS         := $(VERSION_LDFLAGS)
 
