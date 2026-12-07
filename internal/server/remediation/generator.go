@@ -183,7 +183,7 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 			allItems = append(allItems, ev.Items...)
 			allManual = append(allManual, ev.ManualFindings...)
 
-			if !(meta.isUService || detectUServiceContent(rawFiles[fp])) && !filter.isFileExempt(fp) {
+			if !isSilentSkipSource(rawFiles[fp], meta.isUService) && !filter.isFileExempt(fp) {
 				srcBytes := ev.FinalBytes
 				if len(srcBytes) == 0 {
 					srcBytes = rawFiles[fp]

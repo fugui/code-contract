@@ -27,11 +27,11 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	pid := tree.Product.ID
 	subID := tree.Subsystem.ID
 
-	// 为 FIELD_CAMEL_CASE 写入 hsi/ 路径级规则豁免，验证规则级豁免在整改单桥接中同样生效
+	// 为白名单规则 FIELD_CASE_INSENSITIVE_UNIQUE 写入 hsi/ 路径级豁免，验证规则级豁免在桥接中同样生效
 	if err := db.Model(&models.CheckRule{}).
-		Where("rule_code = ?", "FIELD_CAMEL_CASE").
+		Where("rule_code = ?", "FIELD_CASE_INSENSITIVE_UNIQUE").
 		Update("exemption_rule", datatypes.JSON([]byte(`{"exclude_paths":["hsi/"]}`))).Error; err != nil {
-		t.Fatalf("更新 FIELD_CAMEL_CASE 豁免配置失败: %v", err)
+		t.Fatalf("更新 FIELD_CASE_INSENSITIVE_UNIQUE 豁免配置失败: %v", err)
 	}
 
 	tmpDir := t.TempDir()
@@ -39,7 +39,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	cfg.Storage.ProtosDir = tmpDir
 	protosDir := resolveProductProtosDir(&cfg, pid)
 
-	// Repo 1: 混合 L1 卫生问题 + P0/P1 内部规范问题 + HSI 豁免 + uService 跳过
+	// Repo 1: 混合 L1 卫生问题 + 忽略大小写重名(白名单 L2) + 非白名单风格问题(应忽略) + hsi/ 豁免 + uService/宏静默跳过
 	repo1 := models.GitRepo{
 		ProductID:          &pid,
 		SubsystemElementID: &subID,
@@ -69,25 +69,31 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 		uService  bool
 		writeDisk bool
 	}{
-		// 含 BOM + CRLF + 违规包名(.v1) + 两个 snake_case 字段 + 缺失注释 + 文件名不合规
-		"bad_order.proto": {
-			content:   "\xEF\xBB\xBFsyntax = \"proto3\";\r\npackage po.motion.v1;\r\nmessage OrderInfo {\r\n  int64 order_id = 1;\r\n  int64 user_id = 2;\r\n}\r\n",
+		// 位于 pg/ 下、含 BOM + CRLF + 非白名单违规(.v1/snake_case/缺注释) + 忽略大小写重名字段
+		// 仅应产出 L1 与 SPEC-FIELD_CASE_INSENSITIVE_UNIQUE，不产出 NORM-007_PG_FLATTEN 或非白名单 SPEC-*
+		"pg/bad_order.proto": {
+			content:   "\xEF\xBB\xBFsyntax = \"proto3\";\r\npackage po.motion.v1;\r\nmessage OrderInfo {\r\n  int64 systemState = 1;\r\n  int64 systemstate = 2;\r\n  int64 order_id = 3;\r\n}\r\n",
 			writeDisk: true,
 		},
-		// 无 L1 卫生问题，但违反 *Msg.proto 禁定义 Service 与 Req 后缀消息
+		// 含非白名单规则（*Msg.proto 定义 Service 与 Req 后缀消息、缺注释），方案 A 下不应产出待办
 		"DataMsg.proto": {
-			content:   "syntax = \"proto3\";\npackage po.motion.data;\n// 查询请求\nmessage QueryReq {\n  int64 axisId = 1;\n}\n// 数据服务\nservice DataService {\n  // 查\n  rpc Query(QueryReq) returns (QueryReq);\n}\n",
+			content:   "syntax = \"proto3\";\npackage po.motion.data;\nmessage QueryReq {\n  int64 axisId = 1;\n}\nservice DataService {\n  rpc Query(QueryReq) returns (QueryReq);\n}\n",
 			writeDisk: true,
 		},
-		// HSI 目录豁免 FIELD_CAMEL_CASE
+		// HSI 目录豁免 FIELD_CASE_INSENSITIVE_UNIQUE
 		"hsi/RegMsg.proto": {
-			content:   "syntax = \"proto3\";\npackage po.motion.hsi;\n// 寄存器\nmessage RegInfo {\n  int32 REG_ADDR = 1;\n}\n",
+			content:   "syntax = \"proto3\";\npackage po.motion.hsi;\nmessage RegInfo {\n  int32 regAddr = 1;\n  int32 regaddr = 2;\n}\n",
 			writeDisk: true,
 		},
-		// uService DSL 应仅产出 NORM-006_USERVICE_DSL，不送入静态规范 AST 桥接
+		// uService DSL 应整文件静默跳过（无 L1、无 NORM-006、无 SPEC-*）
 		"LegacyUsvc.proto": {
-			content:   "package po.motion.legacy;\nDOPHI_DECLARE_MESSAGE(LegacyMsg);\n",
+			content:   "\xEF\xBB\xBFpackage po.motion.legacy;\nuService LegacySvc {\n  interface Ping(Req) return (Rsp);\n}\n",
 			uService:  true,
+			writeDisk: true,
+		},
+		// 含预处理指令与 DOPHI 宏应整文件静默跳过（无 L1、无 NORM-004、无 SPEC-*）
+		"MacroMsg.proto": {
+			content:   "\xEF\xBB\xBF#include \"common.h\"\npackage po.motion.macro;\nDOPHI_DECLARE_MESSAGE(LegacyMsg);\n",
 			writeDisk: true,
 		},
 	}
@@ -114,7 +120,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 		}
 	}
 
-	// Repo 2: 零 L1 卫生问题，仅存在内部规范问题，验证同样能生成 Wave 1 整改单
+	// Repo 2: 零 L1 卫生问题，仅存在白名单规则 SPEC-FIELD_CASE_INSENSITIVE_UNIQUE，验证仍能生成 Wave 1 整改单
 	repo2 := models.GitRepo{
 		ProductID:          &pid,
 		SubsystemElementID: &subID,
@@ -150,7 +156,45 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	}
 	disk2 := filepath.Join(protosDir, "raw", "motion-sub", "spec-only-svc", "SpecOnlyMsg.proto")
 	_ = os.MkdirAll(filepath.Dir(disk2), 0755)
-	_ = os.WriteFile(disk2, []byte("syntax = \"proto3\";\npackage single;\n// 消息\nmessage Foo {\n  int32 bad_field = 1;\n}\n"), 0644)
+	_ = os.WriteFile(disk2, []byte("syntax = \"proto3\";\npackage po.motion.spec;\n// 消息\nmessage Foo {\n  int32 dupField = 1;\n  int32 dupfield = 2;\n}\n"), 0644)
+
+	// Repo 3: 仅有非白名单规范问题（如 snake_case / 缺注释 / 文件命名），方案 A 下应跳过生成（SkippedCleanCount++）
+	repo3 := models.GitRepo{
+		ProductID:          &pid,
+		SubsystemElementID: &subID,
+		PlatformRepoID:     4003,
+		SubsystemSlug:      "motion-sub",
+		Name:               "noise-free-svc",
+		RepoURL:            "https://git.example.internal/po/noise-free-svc.git",
+		DefaultBranch:      "main",
+		LastSyncCommit:     "dddddddddddddddddddddddddddddddddddddddd",
+		SyncEnabled:        true,
+	}
+	if err := db.Create(&repo3).Error; err != nil {
+		t.Fatalf("创建 repo3 失败: %v", err)
+	}
+	bundle3 := models.GitProtoBundle{
+		ProductID:        pid,
+		GitRepoID:        repo3.ID,
+		BundleName:       "default",
+		TargetSchemaName: "noise-free-svc",
+	}
+	if err := db.Create(&bundle3).Error; err != nil {
+		t.Fatalf("创建 bundle3 失败: %v", err)
+	}
+	if err := db.Create(&models.ProtoFile{
+		GitRepoID:        repo3.ID,
+		BundleID:         bundle3.ID,
+		TargetSchemaName: "noise-free-svc",
+		Category:         models.ProtoCategoryBusiness,
+		FilePath:         "pg/noise_only.proto",
+		RepoFilePath:     "pg/noise_only.proto",
+	}).Error; err != nil {
+		t.Fatalf("创建 repo3 ProtoFile 失败: %v", err)
+	}
+	disk3 := filepath.Join(protosDir, "raw", "motion-sub", "noise-free-svc", "pg", "noise_only.proto")
+	_ = os.MkdirAll(filepath.Dir(disk3), 0755)
+	_ = os.WriteFile(disk3, []byte("syntax = \"proto3\";\npackage legacy.v1;\nmessage bar_msg {\n  int32 snake_field = 1;\n}\n"), 0644)
 
 	genRes, err := GeneratePlans(context.Background(), db, GenerateRequest{
 		ProductID:   pid,
@@ -161,8 +205,8 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	if err != nil {
 		t.Fatalf("GeneratePlans 失败: %v", err)
 	}
-	if len(genRes.Plans) != 2 {
-		t.Fatalf("预期生成 2 份 Wave 1 整改单（含仅规范待办仓），实得 %d", len(genRes.Plans))
+	if len(genRes.Plans) != 2 || genRes.SkippedCleanCount != 1 {
+		t.Fatalf("预期生成 2 份整改单且跳过 1 个仅非白名单问题仓库，实得 plans=%d skippedClean=%d", len(genRes.Plans), genRes.SkippedCleanCount)
 	}
 
 	var plan1, plan2 models.RemediationPlan
@@ -173,8 +217,8 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 			plan2 = p
 		}
 	}
-	if plan2.ID == 0 || plan2.L1Count != 0 || plan2.ManualOnlyCount == 0 {
-		t.Fatalf("仅规范问题仓库应生成 0 L1 + >0 ManualOnly 整改单: %+v", plan2)
+	if plan2.ID == 0 || plan2.L1Count != 0 || plan2.L2Count != 1 || plan2.ManualOnlyCount != 1 {
+		t.Fatalf("仅白名单硬伤仓库应生成 0 L1 + 1 L2 待办，实得: %+v", plan2)
 	}
 
 	_, dto1, err := BuildPlanV1FromDB(context.Background(), db, pid, plan1.PlanID)
@@ -182,54 +226,26 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 		t.Fatalf("BuildPlanV1FromDB 失败: %v", err)
 	}
 
-	var (
-		camelFinding *ManualFindingDTO
-		pkgFinding   *ManualFindingDTO
-		ddSvcFinding *ManualFindingDTO
-		ddReqFinding *ManualFindingDTO
-		fileFinding  *ManualFindingDTO
-		sawHSICamel  bool
-	)
-	for i := range dto1.ManualFindings {
-		mf := &dto1.ManualFindings[i]
-		switch {
-		case mf.RuleID == "SPEC-FIELD_CAMEL_CASE" && mf.FilePath == "bad_order.proto":
-			camelFinding = mf
-		case mf.RuleID == "SPEC-FIELD_CAMEL_CASE" && mf.FilePath == "hsi/RegMsg.proto":
-			sawHSICamel = true
-		case mf.RuleID == "SPEC-PKG_NAMING" && mf.FilePath == "bad_order.proto":
-			pkgFinding = mf
-		case mf.RuleID == "SPEC-DD_FILE_NO_SERVICE" && mf.FilePath == "DataMsg.proto":
-			ddSvcFinding = mf
-		case mf.RuleID == "SPEC-DD_FILE_NO_REQ_RPL" && mf.FilePath == "DataMsg.proto":
-			ddReqFinding = mf
-		case mf.RuleID == "SPEC-FILE_NAMING" && mf.FilePath == "bad_order.proto":
-			fileFinding = mf
-		}
+	if len(dto1.ManualFindings) != 1 {
+		t.Fatalf("方案 A 下 repo1 仅应有 1 条白名单待办（pg/bad_order.proto 重名字段），实得 %d 条: %+v", len(dto1.ManualFindings), dto1.ManualFindings)
 	}
-	if sawHSICamel {
-		t.Fatalf("hsi/ 路径下的 FIELD_CAMEL_CASE 应被规则豁免排除")
-	}
-	if camelFinding == nil || camelFinding.OccurrenceCount != 2 || len(camelFinding.Samples) != 2 {
-		t.Fatalf("bad_order.proto 应聚合 2 处 SPEC-FIELD_CAMEL_CASE 及 2 条 samples，实际=%+v", camelFinding)
-	}
-	if camelFinding.RiskLevel != models.RemediationRiskL2BuildImpact || camelFinding.Source != ManualFindingSourceProtoSpec || camelFinding.Line <= 0 || camelFinding.ImpactNote == "" {
-		t.Fatalf("SPEC-FIELD_CAMEL_CASE 元数据不完整: %+v", camelFinding)
-	}
-	if pkgFinding == nil || pkgFinding.RiskLevel != models.RemediationRiskL3ManualOnly {
-		t.Fatalf("SPEC-PKG_NAMING 应归类 L3_MANUAL_ONLY: %+v", pkgFinding)
-	}
-	if ddSvcFinding == nil || ddReqFinding == nil || fileFinding == nil {
-		t.Fatalf("P1 规则待办缺失: ddSvc=%v ddReq=%v file=%v", ddSvcFinding, ddReqFinding, fileFinding)
+	dupFinding := dto1.ManualFindings[0]
+	if dupFinding.RuleID != "SPEC-FIELD_CASE_INSENSITIVE_UNIQUE" ||
+		dupFinding.FilePath != "pg/bad_order.proto" ||
+		dupFinding.RiskLevel != models.RemediationRiskL2BuildImpact ||
+		dupFinding.Source != ManualFindingSourceProtoSpec ||
+		dupFinding.Line <= 0 ||
+		dupFinding.ImpactNote == "" {
+		t.Fatalf("SPEC-FIELD_CASE_INSENSITIVE_UNIQUE 待办元数据异常: %+v", dupFinding)
 	}
 
-	// 验证 Markdown 导出包含行号、符号路径、影响提示与明细样例
+	// 验证 Markdown 导出包含行号、符号路径与影响提示
 	md := ExportPlanMarkdown(*dto1)
-	if !strings.Contains(md, "bad_order.proto:") || !strings.Contains(md, "影响提示") || !strings.Contains(md, "orderId") {
+	if !strings.Contains(md, "pg/bad_order.proto:") || !strings.Contains(md, "影响提示") || !strings.Contains(md, "SPEC-FIELD_CASE_INSENSITIVE_UNIQUE") {
 		t.Fatalf("Markdown 导出缺少期望明细: %s", md)
 	}
 
-	// 批准并冻结 plan1 的 L1 项，模拟主干合入修复了 bad_order.proto 的规范问题但保留 DataMsg.proto 未改
+	// 批准并冻结 plan1 的 L1 项，模拟主干合入修复了 pg/bad_order.proto 的重名字段后触发自动核销
 	var decInputs []DecisionInput
 	for _, it := range dto1.Items {
 		decInputs = append(decInputs, DecisionInput{ItemID: it.ItemID, Decision: models.RemediationDecisionApproved})
@@ -242,10 +258,11 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	}
 
 	headRaw := map[string][]byte{
-		"bad_order.proto":  []byte("syntax = \"proto3\";\npackage po.motion.core;\n// 订单信息\nmessage OrderInfo {\n  int64 orderId = 1;\n  int64 userId = 2;\n}\n"),
-		"DataMsg.proto":    []byte(fileContents["DataMsg.proto"].content),
-		"hsi/RegMsg.proto": []byte(fileContents["hsi/RegMsg.proto"].content),
-		"LegacyUsvc.proto": []byte(fileContents["LegacyUsvc.proto"].content),
+		"pg/bad_order.proto": []byte("syntax = \"proto3\";\npackage po.motion.v1;\nmessage OrderInfo {\n  int64 systemState = 1;\n  int64 nextState = 2;\n  int64 order_id = 3;\n}\n"),
+		"DataMsg.proto":      []byte(fileContents["DataMsg.proto"].content),
+		"hsi/RegMsg.proto":   []byte(fileContents["hsi/RegMsg.proto"].content),
+		"LegacyUsvc.proto":   []byte(fileContents["LegacyUsvc.proto"].content),
+		"MacroMsg.proto":     []byte(fileContents["MacroMsg.proto"].content),
 	}
 	if _, err := VerifyPlansForRepo(context.Background(), db, pid, repo1.ID, "cccccccccccccccccccccccccccccccccccccccc", headRaw); err != nil {
 		t.Fatalf("VerifyPlansForRepo 失败: %v", err)
@@ -257,26 +274,13 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	}
 	var verifiedManual []ManualFindingDTO
 	_ = json.Unmarshal(reloaded.ManualFindingsJSON, &verifiedManual)
-	var camelVerified, pkgVerified, ddSvcStillUnverified bool
-	for _, mf := range verifiedManual {
-		if mf.RuleID == "SPEC-FIELD_CAMEL_CASE" && mf.FilePath == "bad_order.proto" && mf.VerifyStatus == models.RemediationVerifyVerified {
-			camelVerified = true
-		}
-		if mf.RuleID == "SPEC-PKG_NAMING" && mf.FilePath == "bad_order.proto" && mf.VerifyStatus == models.RemediationVerifyVerified {
-			pkgVerified = true
-		}
-		if mf.RuleID == "SPEC-DD_FILE_NO_SERVICE" && mf.FilePath == "DataMsg.proto" && mf.VerifyStatus != models.RemediationVerifyVerified {
-			ddSvcStillUnverified = true
-		}
-	}
-	if !camelVerified || !pkgVerified || !ddSvcStillUnverified {
-		t.Fatalf("自动核销状态异常: camel=%v pkg=%v ddSvcUnverified=%v findings=%+v",
-			camelVerified, pkgVerified, ddSvcStillUnverified, verifiedManual)
+	if len(verifiedManual) != 1 || verifiedManual[0].VerifyStatus != models.RemediationVerifyVerified {
+		t.Fatalf("合入修复重名字段后 SPEC-FIELD_CASE_INSENSITIVE_UNIQUE 应自动核销为 VERIFIED，实得: %+v", verifiedManual)
 	}
 
-	// 验证仓库级 disabled_rules 可屏蔽 SPEC-FILE_NAMING
+	// 验证仓库级 disabled_rules 可屏蔽白名单规则 SPEC-FIELD_CASE_INSENSITIVE_UNIQUE
 	if err := db.Model(&models.GitRepo{}).Where("id = ?", repo1.ID).
-		Update("repo_normalize_config_json", datatypes.JSON([]byte(`{"disabled_rules":["SPEC-FILE_NAMING"]}`))).Error; err != nil {
+		Update("repo_normalize_config_json", datatypes.JSON([]byte(`{"disabled_rules":["SPEC-FIELD_CASE_INSENSITIVE_UNIQUE"]}`))).Error; err != nil {
 		t.Fatalf("更新仓库豁免配置失败: %v", err)
 	}
 	regen, err := GeneratePlans(context.Background(), db, GenerateRequest{
@@ -293,8 +297,8 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	var regenManual []ManualFindingDTO
 	_ = json.Unmarshal(regen.Plans[0].ManualFindingsJSON, &regenManual)
 	for _, mf := range regenManual {
-		if mf.RuleID == "SPEC-FILE_NAMING" {
-			t.Fatalf("已配置 disabled_rules 屏蔽 SPEC-FILE_NAMING，不应再产出: %+v", mf)
+		if mf.RuleID == "SPEC-FIELD_CASE_INSENSITIVE_UNIQUE" {
+			t.Fatalf("已配置 disabled_rules 屏蔽 SPEC-FIELD_CASE_INSENSITIVE_UNIQUE，不应再产出: %+v", mf)
 		}
 	}
 }

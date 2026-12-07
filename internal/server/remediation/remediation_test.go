@@ -84,50 +84,60 @@ func TestRulesL1_AllSevenRulesAndGuardrails(t *testing.T) {
 }
 
 func TestRulesL1_Guardrails_UService_InvalidPkg_Preprocessor_AndSyntaxPrecheck(t *testing.T) {
-	// 1. uService DSL：禁止触发 REM-L1-003 且在 protocompile/parser 失败后不产生 auto_fixable 项，全部入 manual_findings
+	// 1. uService DSL：整文件静默跳过（无 L1、无 NORM-006、无 NORM-007、无 L3_SYNTAX_PRECHECK_FAILED）
 	uSvcRaw := "\xEF\xBB\xBFpackage foo;\nuService DemoSvc {\n  interface Ping(Req) return (Rsp);\n}\n"
 	evUSvc := EvaluateFileWave1(102, "pg/demo.proto", []byte(uSvcRaw), true, "", parseRepoNormalizeFilter(nil))
-	if len(evUSvc.Items) != 0 {
-		t.Fatalf("uService 文件不得输出 auto_fixable 条目，实际 %d 条", len(evUSvc.Items))
+	if len(evUSvc.Items) != 0 || len(evUSvc.ManualFindings) != 0 {
+		t.Fatalf("uService 文件应静默跳过，实得 items=%+v manual=%+v", evUSvc.Items, evUSvc.ManualFindings)
 	}
-	if len(evUSvc.ManualFindings) < 2 {
-		t.Fatalf("uService 位于 /pg/ 应产出 L3 uService、L2 /pg/ 及语法预检失败待办，实得 %+v", evUSvc.ManualFindings)
-	}
-	hasUSvc, hasPG := false, false
-	for _, mf := range evUSvc.ManualFindings {
-		if mf.RuleID == "NORM-006_USERVICE_DSL" && mf.RiskLevel == models.RemediationRiskL3ManualOnly {
-			hasUSvc = true
-		}
-		if mf.RuleID == "NORM-007_PG_FLATTEN" && mf.RiskLevel == models.RemediationRiskL2BuildImpact {
-			hasPG = true
-		}
-	}
-	if !hasUSvc || !hasPG {
-		t.Fatalf("缺少预期的 manual_findings: %+v", evUSvc.ManualFindings)
+	// 若 uService 文件在流水线发生真实 R8 编译隔离，仅保留 R8_QUARANTINE
+	evUSvcQ := EvaluateFileWave1(102, "pg/demo_q.proto", []byte(uSvcRaw), true, "genuinely-missing", parseRepoNormalizeFilter(nil))
+	if len(evUSvcQ.Items) != 0 || len(evUSvcQ.ManualFindings) != 1 || evUSvcQ.ManualFindings[0].RuleID != "R8_QUARANTINE" {
+		t.Fatalf("带 R8 隔离的 uService 文件仅应保留 R8_QUARANTINE，实得 items=%+v manual=%+v", evUSvcQ.Items, evUSvcQ.ManualFindings)
 	}
 
-	// 2. 冲突/非法 package 严禁被 REM-L1-007 改写或删除；预处理指令入 manual_findings
-	badPkgRaw := "syntax = \"proto2\";\n#include \"foo.h\"\npackage a-b/c;\npackage other.pkg;\nmessage M { optional int32 x = 1; }\n"
-	evPkg := EvaluateFileWave1(103, "bad.proto", []byte(badPkgRaw), false, "shadow-symbol-collision", parseRepoNormalizeFilter(nil))
-	if len(evPkg.Items) != 0 {
-		t.Fatalf("含宏指令及非法/冲突 package 不得产出 L1 自动修正，实得 %+v", evPkg.Items)
+	// 2. 含 #include / DOPHI 宏文件：整文件静默跳过（无 L1、无 NORM-004、无 L3_SYNTAX_PRECHECK_FAILED）
+	macroRaw := "\xEF\xBB\xBFsyntax = \"proto2\";\r\n#include \"foo.h\"\r\nDOPHI_DECLARE_MESSAGE(LegacyMsg);\r\n"
+	evMacro := EvaluateFileWave1(103, "pg/macro.proto", []byte(macroRaw), false, "", parseRepoNormalizeFilter(nil))
+	if len(evMacro.Items) != 0 || len(evMacro.ManualFindings) != 0 {
+		t.Fatalf("含预处理指令/DOPHI 宏文件应静默跳过，实得 items=%+v manual=%+v", evMacro.Items, evMacro.ManualFindings)
 	}
-	var gotMacro, gotInvalidPkg, gotConflict, gotR8 bool
+
+	// 3. 位于 pg/ 目录下标准 proto：不产生 NORM-007_PG_FLATTEN，L1 卫生正常生效
+	pgNormalRaw := "\xEF\xBB\xBFsyntax = \"proto2\";\npackage trade.pg;\nmessage Ok { optional int32 id = 1; }\n"
+	evPG := EvaluateFileWave1(104, "pg/normal.proto", []byte(pgNormalRaw), false, "", parseRepoNormalizeFilter(nil))
+	if len(evPG.Items) != 1 || evPG.Items[0].RuleID != RuleIDStripUTF8BOM {
+		t.Fatalf("pg/ 下标准 proto 应正常产出 L1，实得 %+v", evPG.Items)
+	}
+	if len(evPG.ManualFindings) != 0 {
+		t.Fatalf("pg/ 下标准 proto 不得产生 NORM-007_PG_FLATTEN，实得 %+v", evPG.ManualFindings)
+	}
+
+	// 4. 非宏普通 proto 含非法/冲突 package 与 R8 隔离，且有无法自动修复的语法错误：
+	//    严禁被 REM-L1-007 改写，撤销 L1 并产出 NORM-003_INVALID_PACKAGE / NORM-003_PACKAGE_CONFLICT / R8_QUARANTINE / L3_SYNTAX_PRECHECK_FAILED
+	badPkgRaw := "\xEF\xBB\xBFsyntax = \"proto2\";\npackage a-b/c;\npackage other.pkg;\nmessage M { optional int32 x = 1; }\n"
+	evPkg := EvaluateFileWave1(105, "bad.proto", []byte(badPkgRaw), false, "shadow-symbol-collision", parseRepoNormalizeFilter(nil))
+	if len(evPkg.Items) != 0 {
+		t.Fatalf("含非法/冲突 package 且语法预检失败时不得产出 L1 自动修正，实得 %+v", evPkg.Items)
+	}
+	var gotInvalidPkg, gotConflict, gotR8, gotSyntaxErr bool
 	for _, mf := range evPkg.ManualFindings {
 		switch mf.RuleID {
-		case "NORM-004_DIRECTIVE_MACRO":
-			gotMacro = true
 		case "NORM-003_INVALID_PACKAGE":
 			gotInvalidPkg = true
 		case "NORM-003_PACKAGE_CONFLICT":
 			gotConflict = true
 		case "R8_QUARANTINE":
 			gotR8 = true
+		case "L3_SYNTAX_PRECHECK_FAILED":
+			gotSyntaxErr = true
+		case "NORM-004_DIRECTIVE_MACRO", "NORM-006_USERVICE_DSL", "NORM-007_PG_FLATTEN":
+			t.Fatalf("已取消/静默规则不应出现在 manual_findings: %+v", mf)
 		}
 	}
-	if !gotMacro || !gotInvalidPkg || !gotConflict || !gotR8 {
-		t.Fatalf("manual_findings 覆盖不全: macro=%v invalidPkg=%v conflict=%v r8=%v (%+v)",
-			gotMacro, gotInvalidPkg, gotConflict, gotR8, evPkg.ManualFindings)
+	if !gotInvalidPkg || !gotConflict || !gotR8 || !gotSyntaxErr {
+		t.Fatalf("manual_findings 覆盖不全: invalidPkg=%v conflict=%v r8=%v syntaxErr=%v (%+v)",
+			gotInvalidPkg, gotConflict, gotR8, gotSyntaxErr, evPkg.ManualFindings)
 	}
 }
 

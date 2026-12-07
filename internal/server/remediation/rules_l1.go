@@ -177,11 +177,24 @@ func EvaluateFileWave1(
 		return res
 	}
 
+	// uService DSL 与 C/C++ 预处理/DOPHI 宏文件属内部构建约定，整文件静默跳过 L1 与单文件语法预检（仅保留真实隔离项）
+	if isSilentSkipSource(rawBytes, isUServiceDBFlag) {
+		if q := strings.TrimSpace(quarantineReason); q != "" {
+			res.ManualFindings = append(res.ManualFindings, ManualFindingDTO{
+				FindingID: ComputeManualFindingID(gitRepoID, "R8_QUARANTINE", filePath, q),
+				RuleID:    "R8_QUARANTINE",
+				RiskLevel: models.RemediationRiskL3ManualOnly,
+				FilePath:  filePath,
+				Message:   q,
+			})
+		}
+		return res
+	}
+
 	blobSHA := ComputeGitBlobSHA(rawBytes)
-	isUService := isUServiceDBFlag || detectUServiceContent(rawBytes)
 
 	// 收集非自动化 L2/L3 人工待办项（Wave 1 显式排除项）
-	res.ManualFindings = collectManualFindings(gitRepoID, filePath, rawBytes, isUService, quarantineReason)
+	res.ManualFindings = collectManualFindings(gitRepoID, filePath, rawBytes, quarantineReason)
 
 	type candidateRule struct {
 		ruleID     string
@@ -202,10 +215,6 @@ func EvaluateFileWave1(
 
 	for _, r := range ordered {
 		if filter.isRuleDisabled(r.ruleID) {
-			continue
-		}
-		if r.ruleID == RuleIDAddSyntaxProto2 && isUService {
-			// 硬护栏：uService 源码严禁自动插入 syntax = "proto2";
 			continue
 		}
 		next, item, changed := applyL1RuleStep(gitRepoID, filePath, blobSHA, cur, r.ruleID, r.applyOrder)
@@ -749,22 +758,12 @@ func applyDedupPackages(text string) (string, int, int, bool) {
 	return joinLinesPreserveTrailing(out, hasTrail), firstLine, lastLine, true
 }
 
-func collectManualFindings(gitRepoID uint64, filePath string, rawBytes []byte, isUService bool, quarantineReason string) []ManualFindingDTO {
+func collectManualFindings(gitRepoID uint64, filePath string, rawBytes []byte, quarantineReason string) []ManualFindingDTO {
 	var out []ManualFindingDTO
-	if isUService {
-		out = append(out, ManualFindingDTO{
-			FindingID: ComputeManualFindingID(gitRepoID, "NORM-006_USERVICE_DSL", filePath, "uservice"),
-			RuleID:    "NORM-006_USERVICE_DSL",
-			RiskLevel: models.RemediationRiskL3ManualOnly,
-			FilePath:  filePath,
-			Message:   "文件包含非标 uService DSL 扩展语法（需业务生成器支持），严禁自动改写为标准 proto service",
-		})
-	}
 
 	normalized := strings.ReplaceAll(strings.TrimPrefix(string(rawBytes), "\xEF\xBB\xBF"), "\r\n", "\n")
 	lines, _ := splitLinesPreserveTrailing(normalized)
 	inBlock := false
-	hasPreprocessor := false
 	seenPkg := ""
 	hasInvalidPkg := false
 	hasPkgConflict := false
@@ -775,9 +774,6 @@ func collectManualFindings(gitRepoID uint64, filePath string, rawBytes []byte, i
 		trimmed := strings.TrimSpace(code)
 		if trimmed == "" {
 			continue
-		}
-		if !hasPreprocessor && (rePreprocessor.MatchString(line) || reDophiMacro.MatchString(line)) {
-			hasPreprocessor = true
 		}
 		if m := rePackageStmt.FindStringSubmatch(code); len(m) == 4 {
 			pkgIdent := strings.TrimSpace(m[2])
@@ -792,15 +788,6 @@ func collectManualFindings(gitRepoID uint64, filePath string, rawBytes []byte, i
 		}
 	}
 
-	if hasPreprocessor {
-		out = append(out, ManualFindingDTO{
-			FindingID: ComputeManualFindingID(gitRepoID, "NORM-004_DIRECTIVE_MACRO", filePath, "macro"),
-			RuleID:    "NORM-004_DIRECTIVE_MACRO",
-			RiskLevel: models.RemediationRiskL3ManualOnly,
-			FilePath:  filePath,
-			Message:   "文件包含 C/C++ 预处理指令或 DOPHI 宏，属于构建生成器依赖，严禁自动剥离",
-		})
-	}
 	if hasInvalidPkg {
 		out = append(out, ManualFindingDTO{
 			FindingID: ComputeManualFindingID(gitRepoID, "NORM-003_INVALID_PACKAGE", filePath, "invalid_pkg"),
@@ -817,15 +804,6 @@ func collectManualFindings(gitRepoID uint64, filePath string, rawBytes []byte, i
 			RiskLevel: models.RemediationRiskL3ManualOnly,
 			FilePath:  filePath,
 			Message:   "同文件存在多个相互冲突的 package 声明，无法自动去重，需人工核对保留权威包名",
-		})
-	}
-	if strings.Contains("/"+filePath, "/pg/") {
-		out = append(out, ManualFindingDTO{
-			FindingID: ComputeManualFindingID(gitRepoID, "NORM-007_PG_FLATTEN", filePath, "pg_path"),
-			RuleID:    "NORM-007_PG_FLATTEN",
-			RiskLevel: models.RemediationRiskL2BuildImpact,
-			FilePath:  filePath,
-			Message:   "文件位于 /pg/ 路径层级下，涉及业务仓 CMake/Makefile -I 搜索路径与 #include 协同改造（Wave 3）",
 		})
 	}
 	if q := strings.TrimSpace(quarantineReason); q != "" {
@@ -852,6 +830,27 @@ func detectUServiceContent(raw []byte) bool {
 		}
 	}
 	return false
+}
+
+func detectDirectiveOrMacroContent(raw []byte) bool {
+	text := strings.ReplaceAll(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"), "\r\n", "\n")
+	lines, _ := splitLinesPreserveTrailing(text)
+	inBlock := false
+	for _, line := range lines {
+		code, nextBlk := stripComments(line, inBlock)
+		inBlock = nextBlk
+		if strings.TrimSpace(code) == "" {
+			continue
+		}
+		if rePreprocessor.MatchString(code) || reDophiMacro.MatchString(code) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSilentSkipSource(raw []byte, isUServiceDBFlag bool) bool {
+	return isUServiceDBFlag || detectUServiceContent(raw) || detectDirectiveOrMacroContent(raw)
 }
 
 func stripComments(line string, inBlock bool) (string, bool) {

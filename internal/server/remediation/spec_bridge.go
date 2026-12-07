@@ -14,12 +14,17 @@ import (
 
 const maxManualFindingSamples = 10
 
+// RemediationSpecRuleAllowlist 定义允许桥接进入「源码整改建议」的静态规范白名单（方案 A：低打扰，仅保留直接导致编译失败的硬伤）。
+var RemediationSpecRuleAllowlist = []string{
+	"FIELD_CASE_INSENSITIVE_UNIQUE",
+}
+
 func normalizeProtoBytesForLinter(raw []byte) string {
 	s := strings.TrimPrefix(string(raw), "\xEF\xBB\xBF")
 	return strings.ReplaceAll(s, "\r\n", "\n")
 }
 
-// EvaluateProtoSpecManualFindings 将内部静态检查规则评估结果桥接为 Wave 1 人工整改待办（按规则×文件聚合），
+// EvaluateProtoSpecManualFindings 将白名单内静态检查规则评估结果桥接为 Wave 1 人工整改待办（按规则×文件聚合），
 // 同时遵守规则级 exemption_rule 与仓库级 repo_normalize_config_json 双层豁免。
 func EvaluateProtoSpecManualFindings(
 	ctx context.Context,
@@ -28,7 +33,7 @@ func EvaluateProtoSpecManualFindings(
 	sources []linter.SourceInput,
 	filter repoNormalizeFilter,
 ) ([]ManualFindingDTO, error) {
-	if db == nil || len(sources) == 0 {
+	if db == nil || len(sources) == 0 || len(RemediationSpecRuleAllowlist) == 0 {
 		return nil, nil
 	}
 	if ctx == nil {
@@ -51,7 +56,7 @@ func EvaluateProtoSpecManualFindings(
 
 	var rules []models.CheckRule
 	if err := db.WithContext(ctx).
-		Where("is_enabled = ? AND check_mode <> ?", true, models.RuleModeASTDuplicate).
+		Where("is_enabled = ? AND rule_code IN ?", true, RemediationSpecRuleAllowlist).
 		Order("is_builtin DESC, id ASC").
 		Find(&rules).Error; err != nil {
 		return nil, err
@@ -60,15 +65,7 @@ func EvaluateProtoSpecManualFindings(
 		return nil, nil
 	}
 
-	var vocab []models.VocabularyTerm
-	if err := db.WithContext(ctx).
-		Where("is_approved = ?", true).
-		Order("id ASC").
-		Find(&vocab).Error; err != nil {
-		return nil, err
-	}
-
-	evalOut, err := linter.EvaluateSources(ctx, rules, vocab, filteredSources, linter.EvaluateOptions{
+	evalOut, err := linter.EvaluateSources(ctx, rules, nil, filteredSources, linter.EvaluateOptions{
 		TriggerSource:     models.TriggerSourceManual,
 		IncludeDuplicates: false,
 		IncludeLLM:        false,

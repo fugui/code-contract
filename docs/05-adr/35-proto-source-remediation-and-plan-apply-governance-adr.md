@@ -1,8 +1,8 @@
 # ADR-35：业务仓 Proto 源码源头整改（Plan → Approve → Apply）与跨团队接口契约架构决策
 
 - **文档编号**：`35-proto-source-remediation-and-plan-apply-governance-adr.md`
-- **文档版本**：v1.1.0
-- **日期**：`2026-12-06`
+- **文档版本**：v1.2.0
+- **日期**：`2026-12-07`
 - **状态**：✅ 已实施（`M58 ~ M60` 已全量交付，并通过全库单测、`make lint` 与 `SC-38` E2E 验收）
 - **关联特性**：`F-24`（开发静态规范检查与合标率）、`F-26`（MR 破坏性变更与影响面分析）、`F-32`（分层编译与依赖图）、`F-44`~`F-49`（共享 Git 缓存、Stage B 清理整顿、全池协调与四阶段契约流水线）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
@@ -17,6 +17,7 @@
 | :--- | :--- | :--- |
 | v1.0.0 | 2026-12-06 | 初稿：确立 Plan → Approve → Apply → Verify 治本架构、L1/L2/L3 可回写分级策略、控制台菜单与功能设计、三方团队 RACI 边界，以及《RemediationPlan & ExecutionReport 接口契约草案》（含第一批 L1 规则清单与防漂移硬规则）。 |
 | **v1.1.0** | **2026-12-06** | **与 ADR-36 对齐修订**：<br>1. 正式确立**先全量实施 `ADR-36`（M53~M57）、再实施本 ADR** 的前置硬依赖顺序；<br>2. 全面接入 `product_id` 强隔离与 `code-bench` 只读 SSOT（以 `product_id` + `subsystem_element_id` / `subsystem_code` 替代旧 `service_group` 归属，`UNASSIGNED` 隔离仓不参与计划生成）；<br>3. 修订 `RemediationPlan v1` 契约、分产品 `remediation_executor` Token 鉴权、C/D 类数据模型归类与 `owner_id` 祖先链 RBAC 判定规则。 |
+| **v1.2.0** | **2026-12-07** | **规则瘦身与低打扰策略收敛**：遵循“容许漏报、不打扰用户”原则（详见 [`07-proto-source-remediation-rules-policy.md`](../02-design/07-proto-source-remediation-rules-policy.md)）：<br>1. 删除 `NORM-007_PG_FLATTEN`（团队规范明确要求 `.proto` 放在 `pg/` 及子目录，由构建与清洗脚本处理）；<br>2. `NORM-006_USERVICE_DSL` 与 `NORM-004_DIRECTIVE_MACRO` 不再上报为人工待办，改为整文件静默跳过 L1 与单文件语法预检（杜绝连带误报 `L3_SYNTAX_PRECHECK_FAILED`，仅保留真实 `R8_QUARANTINE`）；<br>3. `SPEC-*` 静态规范仅保留白名单 `SPEC-FIELD_CASE_INSENSITIVE_UNIQUE`（L2 编译重定义硬伤），其余命名/注释/风格规则留在「规范与 MR 门禁」做增量约束。 |
 
 ---
 
@@ -44,6 +45,8 @@
 ## 2. 可回写性分级策略（Writeback Policy：L1 / L2 / L3）与分波次演进
 
 平台侧清洗规则的目标是“喂给标准 `protocompile` 编译”，而业务仓 `.proto` 同时是业务构建链（CMake / Makefile / `protoc -I`）与 C++ 生成代码（`*.pb.h` / `*.pb.cc`）的直接输入。因此**并非所有平台清洗规则都可以回写至业务源码**。所有规则与诊断必须经过 Writeback Policy 严格分级：
+
+> **v1.2.0 规则落地收敛说明**：实际在线上生效的 L1/L2/L3 规则清单以 [`07-proto-source-remediation-rules-policy.md`](../02-design/07-proto-source-remediation-rules-policy.md) 为准。其中原规划的 `NORM-007_PG_FLATTEN` 已取消；`NORM-006`（uService）与 `NORM-004`（预处理/DOPHI 宏）转为内部静默跳过护栏不再上报待办；静态规范 `SPEC-*` 仅桥接白名单 `FIELD_CASE_INSENSITIVE_UNIQUE`。
 
 ### 2.1 三级可回写性分类矩阵
 

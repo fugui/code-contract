@@ -145,7 +145,7 @@ func VerifyPlansForRepo(
 		specEvaluated = true
 		specSources := make([]linter.SourceInput, 0, len(normalizedRaw))
 		for normFP, content := range normalizedRaw {
-			if uServiceByPath[normFP] || detectUServiceContent(content) || filter.isFileExempt(normFP) {
+			if isSilentSkipSource(content, uServiceByPath[normFP]) || filter.isFileExempt(normFP) {
 				continue
 			}
 			cat := categoryByPath[normFP]

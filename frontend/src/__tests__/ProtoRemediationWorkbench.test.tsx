@@ -300,27 +300,27 @@ describe('ProtoRemediationWorkbenchPage', () => {
       manual_findings: [
         {
           finding_id: 'manf_spec_1',
-          rule_id: 'SPEC-FIELD_CAMEL_CASE',
+          rule_id: 'SPEC-FIELD_CASE_INSENSITIVE_UNIQUE',
           risk_level: 'L2_BUILD_IMPACT',
           file_path: 'po/motion/MotionMsg.proto',
-          message: '同文件共发现 2 处不符合规范：字段 axis_id 不符合 lowerCamelCase 小驼峰规范',
+          message: '同文件共发现 2 处不符合规范：字段 systemstate 与 systemState 忽略大小写重名',
           line: 12,
-          symbol_path: 'po.motion.AxisInfo.axis_id 等 2 处',
-          suggestion: '字段名 axis_id 应采用小驼峰 (camelCase) 命名，例如 axisId',
-          impact_note: '不影响 Wire Tag 二进制编码，但会变更 C++ 生成访问器名称，业务代码须同步改写',
+          symbol_path: 'po.motion.AxisInfo.systemstate 等 2 处',
+          suggestion: '字段 systemstate 与同消息内其他字段在忽略大小写后冲突，请重命名以避免 C++ 访问器重定义',
+          impact_note: 'protoc 生成 C++ 访问器统一转为小写，重名字段会导致 C++ 编译期重定义失败',
           occurrence_count: 2,
           source: 'PROTO_SPEC',
           verify_status: 'UNVERIFIED',
           samples: [
             {
               line: 12,
-              symbol_path: 'po.motion.AxisInfo.axis_id',
-              suggestion: '字段名 axis_id 应采用小驼峰 (camelCase) 命名，例如 axisId',
+              symbol_path: 'po.motion.AxisInfo.systemstate',
+              suggestion: '请重命名 systemstate 以避免与 systemState 冲突',
             },
             {
               line: 13,
-              symbol_path: 'po.motion.AxisInfo.lot_no',
-              suggestion: '字段名 lot_no 应采用小驼峰 (camelCase) 命名，例如 lotNo',
+              symbol_path: 'po.motion.AxisInfo.lotno',
+              suggestion: '请重命名 lotno 以避免与 lotNo 冲突',
             },
           ],
         },
@@ -339,11 +339,11 @@ describe('ProtoRemediationWorkbenchPage', () => {
       </MemoryRouter>
     ).replace(/<!-- -->/g, '');
 
-    expect(html).toContain('SPEC-FIELD_CAMEL_CASE');
+    expect(html).toContain('SPEC-FIELD_CASE_INSENSITIVE_UNIQUE');
     expect(html).toContain('内部规范');
     expect(html).toContain('po/motion/MotionMsg.proto:12');
     expect(html).toContain('共 2 处');
-    expect(html).toContain('axisId');
+    expect(html).toContain('systemState');
     expect(html).toContain('影响提示：');
     expect(html).toContain('L13');
     expect(html).toContain('lotNo');

@@ -20,7 +20,8 @@ docs/
 │   ├── 03-architecture-elements-and-topology.md   # 【业务篇】架构元素只读 SSOT (code-bench)、N:M 物理绑定、统一目录 (/proto-catalog) 五态雷达、三通道推荐与单层平铺拓扑 (v1.15.0)
 │   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、ProductContextMiddleware、分产品流水线/缓存/SSE、绑定工作台、源码整改工作台与 reset-db 契约 (v1.21.0)
 │   ├── 05-database-schema.md                      # 【数据模型篇】48 张自有 contract_* 表 GORM 字典、产品域强隔离、源码整改 C/D 表与分区并发索引 (v1.16.0)
-│   └── 06-agent-observability-and-self-healing-design.md # 【运维可观测与自愈篇】Agent 探针特权感知、体检诊断与全链路闭环自愈设计
+│   ├── 06-agent-observability-and-self-healing-design.md # 【运维可观测与自愈篇】Agent 探针特权感知、体检诊断与全链路闭环自愈设计
+│   └── 07-proto-source-remediation-rules-policy.md # 【源码整改规则篇】源码整改低打扰策略、L1/L2/L3 生效规则、静默跳过与 SPEC-* 白名单规范 (v1.0.0)
 ├── 03-api/          # 接口与数据契约：RESTful / SSE API 签名、主从信道契约、RBAC 权限与审计规范
 │   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含产品上下文协议、N:M 绑定/推荐接口、源码整改与 X-Remediation-Token 接口）、主从 HTTP/WS 与已下线路由清单 (v1.17.0)
 ├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~60 依赖拓扑、任务作战卡与自动化验收标准 (AC)
