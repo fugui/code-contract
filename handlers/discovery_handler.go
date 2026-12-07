@@ -763,6 +763,7 @@ func GetDiscoveryPhysical(c *gin.Context) {
 	resp, err := discovery.QueryPhysicalAssets(models.DB, discovery.PhysicalAssetQuery{
 		ProductID:          productID,
 		AgentID:            agentID,
+		CSGEndpoint:        strings.TrimSpace(c.Query("csg_endpoint")),
 		GroupID:            groupID,
 		Status:             strings.TrimSpace(c.Query("status")),
 		ClaimStatus:        strings.TrimSpace(c.Query("claim_status")),

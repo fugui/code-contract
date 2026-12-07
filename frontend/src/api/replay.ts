@@ -8,6 +8,8 @@ export async function listReplayTasks(params?: {
   arch_process_id?: string;
   target_process_id?: string;
   agent_id?: string;
+  resolved_csg_endpoint?: string;
+  resolve_source?: string;
   lifecycle_state?: string;
   result_status?: string;
   search?: string;
@@ -21,6 +23,8 @@ export async function listReplayTasks(params?: {
   if (params?.arch_process_id) query.set('arch_process_id', params.arch_process_id);
   if (params?.target_process_id) query.set('target_process_id', params.target_process_id);
   if (params?.agent_id) query.set('agent_id', params.agent_id);
+  if (params?.resolved_csg_endpoint) query.set('resolved_csg_endpoint', params.resolved_csg_endpoint);
+  if (params?.resolve_source) query.set('resolve_source', params.resolve_source);
   if (params?.lifecycle_state) query.set('lifecycle_state', params.lifecycle_state);
   if (params?.result_status) query.set('result_status', params.result_status);
   if (params?.search) query.set('search', params.search);
@@ -45,6 +49,8 @@ export async function createReplayTask(data: {
   trigger_source?: string;
   csg_strategy?: CSGReplayStrategy;
   csg_addr?: string;
+  explicit_dial_addr?: string;
+  strict_dial_target?: boolean;
 }) {
   const payload = {
     ...data,
@@ -55,6 +61,8 @@ export async function createReplayTask(data: {
     ...(data.trigger_source ? { trigger_source: data.trigger_source } : {}),
     ...(data.csg_strategy ? { csg_strategy: data.csg_strategy } : {}),
     ...(data.csg_addr ? { csg_addr: data.csg_addr } : {}),
+    ...(data.explicit_dial_addr ? { explicit_dial_addr: data.explicit_dial_addr } : {}),
+    ...(typeof data.strict_dial_target === 'boolean' ? { strict_dial_target: data.strict_dial_target } : {}),
   };
   return apiRequest<ReplayTask>('/replay-tasks', {
     method: 'POST',

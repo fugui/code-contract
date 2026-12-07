@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -155,22 +156,69 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 		return nil
 	}
 
-	// 使本地短期 TTL 缓存失效后经 singleflight 拉取实时态（不触发用户 3s 手动刷新限流）
-	r.liveSvc.InvalidateCache(agentID)
-	live, err := r.liveSvc.GetLiveDiscovery(ctx, agentID, "", false, 0, true)
-	if err != nil || live == nil || live.Stale {
-		// 探测失败或回落到旧快照（Stale=true）时同样冻结状态，避免停机或断连误退役
+	var allProcs []models.Process
+	if err := r.db.WithContext(ctx).Where("agent_id = ?", agentID).Order("id ASC").Find(&allProcs).Error; err != nil {
+		return err
+	}
+	if len(allProcs) == 0 {
 		return nil
 	}
+
+	procsByEp := make(map[string][]models.Process)
+	for _, p := range allProcs {
+		ep := strings.TrimSpace(p.CSGEndpoint)
+		procsByEp[ep] = append(procsByEp[ep], p)
+	}
+	endpoints := make([]string, 0, len(procsByEp))
+	for ep := range procsByEp {
+		endpoints = append(endpoints, ep)
+	}
+	sort.Strings(endpoints)
+
+	// 使本地短期 TTL 缓存失效后按 csg_endpoint 逐环境独立拉取实时态并巡检，严禁跨租户混用或误退役
+	r.liveSvc.InvalidateCache(agentID)
 
 	now := time.Now()
 	staleMiss := ReadIntSetting(r.db, "discovery.stale_miss_threshold", DefaultStaleMissThreshold)
 	staleHours := ReadIntSetting(r.db, "discovery.stale_hours", DefaultStaleHours)
 	retireDays := ReadIntSetting(r.db, "discovery.retire_days", DefaultRetireDays)
 
+	for _, ep := range endpoints {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := r.reconcileEndpointBucket(ctx, agentID, ep, procsByEp[ep], now, staleMiss, staleHours, retireDays); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *PhysicalReconciler) reconcileEndpointBucket(
+	ctx context.Context,
+	agentID uint64,
+	csgEndpoint string,
+	epProcs []models.Process,
+	now time.Time,
+	staleMiss, staleHours, retireDays int,
+) error {
+	if len(epProcs) == 0 {
+		return nil
+	}
+	live, err := r.liveSvc.GetLiveDiscovery(ctx, agentID, csgEndpoint, false, 0, true)
+	if err != nil || live == nil || live.Stale {
+		// 单端点探测失败或回落到旧快照（Stale=true）时仅冻结本端点桶，避免误退役
+		return nil
+	}
+
+	epProcIDs := make([]uint64, 0, len(epProcs))
+	for _, p := range epProcs {
+		epProcIDs = append(epProcIDs, p.ID)
+	}
+
 	if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var procs []models.Process
-		if err := tx.Where("agent_id = ?", agentID).Find(&procs).Error; err != nil {
+		if err := tx.Where("id IN ?", epProcIDs).Find(&procs).Error; err != nil {
 			return err
 		}
 		if len(procs) == 0 {
@@ -178,8 +226,12 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 		}
 
 		procByArchID := make(map[uint64]models.Process, len(procs))
+		usedPorts := make(map[int]uint64, len(procs))
 		for _, p := range procs {
 			procByArchID[p.ArchProcessID] = p
+			if p.EffectiveListenPort > 0 {
+				usedPorts[p.EffectiveListenPort] = p.ID
+			}
 		}
 
 		var archProcs []models.ArchProcess
@@ -219,6 +271,21 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 			if obsExePath := agentproto.InferProcessLaunchPath(lp.ExePath, lp.WorkDir, lp.Cmdline); obsExePath != "" {
 				procUpdates["observed_exe_path"] = obsExePath
 			}
+			if lip := strings.TrimSpace(lp.ListenIP); lip != "" && lip != "0.0.0.0" && lip != "::" {
+				procUpdates["listen_ip"] = lip
+			}
+			if proc.EnrollSource == models.EnrollSourceDiscovery && len(lp.ListenPorts) > 0 && lp.ListenPorts[0] > 0 {
+				obsPort := int(lp.ListenPorts[0])
+				if obsPort != proc.EffectiveListenPort {
+					if holder, occupied := usedPorts[obsPort]; !occupied || holder == proc.ID {
+						if proc.EffectiveListenPort > 0 {
+							delete(usedPorts, proc.EffectiveListenPort)
+						}
+						usedPorts[obsPort] = proc.ID
+						procUpdates["effective_listen_port"] = obsPort
+					}
+				}
+			}
 			if err := tx.Model(&models.Process{}).Where("id = ?", proc.ID).Updates(procUpdates).Error; err != nil {
 				return err
 			}
@@ -237,9 +304,9 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 			}
 		}
 
-		// 刷新 ServicePlacement 状态与 miss 衰减
+		// 仅刷新本端点进程名下的 ServicePlacement 状态与 miss 衰减，绝不误伤其他租户端点
 		var placements []models.ServicePlacement
-		if err := tx.Where("agent_id = ?", agentID).Find(&placements).Error; err != nil {
+		if err := tx.Where("process_id IN ?", epProcIDs).Find(&placements).Error; err != nil {
 			return err
 		}
 		msIDs := make([]uint64, 0, len(placements))
@@ -294,9 +361,9 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 			}
 		}
 
-		// 刷新 ProcessDependency 状态与 miss 衰减
+		// 仅刷新本端点进程名下的 ProcessDependency 状态与 miss 衰减
 		var deps []models.ProcessDependency
-		if err := tx.Where("agent_id = ?", agentID).Find(&deps).Error; err != nil {
+		if err := tx.Where("consumer_process_id IN ?", epProcIDs).Find(&deps).Error; err != nil {
 			return err
 		}
 		localProviderBySvc := make(map[string]uint64)
@@ -358,10 +425,10 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 		return err
 	}
 
-	// 若内容哈希变更则自动写入 SCHEDULED 持久化快照
+	// 若内容哈希变更则按端点写入 SCHEDULED 持久化快照
 	_, _ = SaveSnapshot(r.db, SaveSnapshotInput{
 		AgentID:     agentID,
-		CSGAddr:     live.CSGAddr,
+		CSGAddr:     firstNonEmpty(csgEndpoint, live.CSGAddr),
 		TriggerMode: models.DiscoveryTriggerScheduled,
 		CreatedBy:   0,
 		IsAdmin:     true,
@@ -540,6 +607,7 @@ func isEmptyIgnorePaths(raw datatypes.JSON) bool {
 type PhysicalAssetQuery struct {
 	ProductID          uint
 	AgentID            uint64
+	CSGEndpoint        string
 	GroupID            uint64
 	Status             string
 	ClaimStatus        string // ALL | CLAIMED | UNCLAIMED
@@ -556,6 +624,8 @@ type PhysicalProcessDTO struct {
 	AgentID             uint64   `json:"agent_id"`
 	AgentName           string   `json:"agent_name"`
 	AgentScope          string   `json:"agent_scope"`
+	CSGEndpoint         string   `json:"csg_endpoint,omitempty"`
+	ListenIP            string   `json:"listen_ip,omitempty"`
 	ArchProcessID       uint64   `json:"arch_process_id"`
 	ArchProcessCode     string   `json:"arch_process_code"`
 	ArchProcessName     string   `json:"arch_process_name"`
@@ -682,7 +752,11 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 		return resp, nil
 	}
 
-	procQuery := db.Preload("ArchProcess").Where("agent_id IN ?", allowedAgentIDs).Order("agent_id ASC, id ASC")
+	procQuery := db.Preload("ArchProcess").Where("agent_id IN ?", allowedAgentIDs)
+	if normEp := strings.TrimSpace(query.CSGEndpoint); normEp != "" {
+		procQuery = procQuery.Where("csg_endpoint = ?", normEp)
+	}
+	procQuery = procQuery.Order("agent_id ASC, id ASC")
 	var rawProcs []models.Process
 	if err := procQuery.Find(&rawProcs).Error; err != nil {
 		return nil, err
@@ -737,6 +811,8 @@ func QueryPhysicalAssets(db *gorm.DB, query PhysicalAssetQuery, userID uint, isA
 		dto := PhysicalProcessDTO{
 			ProcessID:           p.ID,
 			AgentID:             p.AgentID,
+			CSGEndpoint:         p.CSGEndpoint,
+			ListenIP:            p.ListenIP,
 			ArchProcessID:       ap.ID,
 			ArchProcessCode:     ap.Code,
 			ArchProcessName:     ap.Name,

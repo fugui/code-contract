@@ -181,7 +181,10 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
             )}
           </div>
 
-          {task.csg_sandbox_report && (
+          {(task.csg_sandbox_report ||
+            task.resolved_csg_endpoint ||
+            task.resolved_dial_addr ||
+            task.resolve_source) && (
             <div
               data-testid="csg-sandbox-report-card"
               style={{
@@ -195,36 +198,90 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                 <strong style={{ color: 'var(--color-text-primary)' }}>
-                  CSG 控制面仿真与沙箱自洁报告 ({task.csg_sandbox_report.strategy})
+                  CSG 控制面仿真与运行时拨号解析快照 ({task.csg_sandbox_report?.strategy || task.csg_strategy || 'PASSTHROUGH'})
                 </strong>
-                <span
-                  className={`code-badge ${
-                    task.csg_sandbox_report.cleanup_completed && task.csg_sandbox_report.real_csg_leak_count === 0
-                      ? 'code-badge--success'
-                      : 'code-badge--danger'
-                  }`}
-                >
-                  {task.csg_sandbox_report.cleanup_completed ? '自洁完成' : '自洁未完成'} · 泄漏 {task.csg_sandbox_report.real_csg_leak_count}
-                </span>
+                {task.csg_sandbox_report && (
+                  <span
+                    className={`code-badge ${
+                      task.csg_sandbox_report.cleanup_completed && task.csg_sandbox_report.real_csg_leak_count === 0
+                        ? 'code-badge--success'
+                        : 'code-badge--danger'
+                    }`}
+                  >
+                    {task.csg_sandbox_report.cleanup_completed ? '自洁完成' : '自洁未完成'} · 泄漏 {task.csg_sandbox_report.real_csg_leak_count}
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', color: 'var(--color-text-secondary)' }}>
-                {task.csg_sandbox_report.csg_addr && (
-                  <span>目标 CSG: <code className="code-font-mono">{task.csg_sandbox_report.csg_addr}</code></span>
+                {(task.resolved_csg_endpoint || task.csg_sandbox_report?.resolved_csg_endpoint || task.csg_sandbox_report?.csg_addr) && (
+                  <span>
+                    解析环境 (CSG):{' '}
+                    <code className="code-font-mono" data-testid="replay-report-resolved-csg">
+                      {task.resolved_csg_endpoint || task.csg_sandbox_report?.resolved_csg_endpoint || task.csg_sandbox_report?.csg_addr}
+                    </code>
+                  </span>
                 )}
-                {task.csg_sandbox_report.mock_csg_addr && (
+                {(task.resolve_source || task.csg_sandbox_report?.resolve_source) && (
+                  <span>
+                    解析来源:{' '}
+                    <code className="code-font-mono" data-testid="replay-report-resolve-source">
+                      {task.resolve_source || task.csg_sandbox_report?.resolve_source}
+                    </code>
+                  </span>
+                )}
+                {(task.resolved_dial_addr || task.csg_sandbox_report?.resolved_dial_addr) && (
+                  <span>
+                    实测拨号地址:{' '}
+                    <code className="code-font-mono" data-testid="replay-report-resolved-dial">
+                      {task.resolved_dial_addr || task.csg_sandbox_report?.resolved_dial_addr}
+                    </code>
+                  </span>
+                )}
+                {(task.resolved_transport || task.csg_sandbox_report?.resolved_transport) && (
+                  <span>
+                    传输制式:{' '}
+                    <code className="code-font-mono">
+                      {task.resolved_transport || task.csg_sandbox_report?.resolved_transport}
+                    </code>
+                  </span>
+                )}
+                {((task.resolved_pid ?? 0) > 0 || (task.csg_sandbox_report?.resolved_pid ?? 0) > 0) && (
+                  <span>
+                    目标 PID:{' '}
+                    <code className="code-font-mono">
+                      {task.resolved_pid || task.csg_sandbox_report?.resolved_pid}
+                    </code>
+                  </span>
+                )}
+                {task.csg_sandbox_report?.mock_csg_addr && (
                   <span>沙箱实例: <code className="code-font-mono">{task.csg_sandbox_report.mock_csg_addr}</code></span>
                 )}
-                {typeof task.csg_sandbox_report.mesh_rewrites === 'number' && (
+                {typeof task.csg_sandbox_report?.mesh_rewrites === 'number' && (
                   <span>Mesh-&gt;TCP 改写: {task.csg_sandbox_report.mesh_rewrites}</span>
                 )}
-                {task.csg_sandbox_report.unpublished_stubs && task.csg_sandbox_report.unpublished_stubs.length > 0 && (
+                {task.csg_sandbox_report?.unpublished_stubs && task.csg_sandbox_report.unpublished_stubs.length > 0 && (
                   <span>已注销桩: {task.csg_sandbox_report.unpublished_stubs.join(', ')}</span>
                 )}
-                {task.csg_sandbox_report.sandbox_subscribed_svcs && task.csg_sandbox_report.sandbox_subscribed_svcs.length > 0 && (
+                {task.csg_sandbox_report?.sandbox_subscribed_svcs && task.csg_sandbox_report.sandbox_subscribed_svcs.length > 0 && (
                   <span>沙箱订阅服务: {task.csg_sandbox_report.sandbox_subscribed_svcs.join(', ')}</span>
                 )}
               </div>
-              {task.csg_sandbox_report.error_message && (
+              {(task.dial_target_adapted || task.csg_sandbox_report?.dial_target_adapted) && (
+                <div
+                  data-testid="replay-report-adapted-banner"
+                  style={{ marginTop: '6px', color: 'var(--color-warning)', fontSize: '12px' }}
+                >
+                  已自动适配拨号目标：登记{' '}
+                  <code className="code-font-mono">
+                    {task.registered_dial_addr || task.csg_sandbox_report?.registered_dial_addr || '-'}
+                  </code>{' '}
+                  ➔ 实测{' '}
+                  <code className="code-font-mono">
+                    {task.resolved_dial_addr || task.csg_sandbox_report?.resolved_dial_addr || '-'}
+                  </code>
+                </div>
+              )}
+              {task.csg_sandbox_report?.error_message && (
                 <div style={{ marginTop: '6px', color: 'var(--color-danger)' }}>
                   {task.csg_sandbox_report.error_code ? `[${task.csg_sandbox_report.error_code}] ` : ''}
                   {task.csg_sandbox_report.error_message}

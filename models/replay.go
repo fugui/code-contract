@@ -43,6 +43,13 @@ type ReplayTask struct {
 	ResultStatus        string            `gorm:"size:32;not null;default:'';index:idx_contract_replay_result" json:"result_status"`
 	CSGStrategy         string            `gorm:"size:24;not null;default:'PASSTHROUGH';check:chk_contract_replay_csg_strategy,csg_strategy IN ('PASSTHROUGH','CLIENT_INJECT','PUB_STUB','MOCK_SERVER')" json:"csg_strategy"`
 	CSGSandboxReport    datatypes.JSON    `gorm:"type:jsonb" json:"csg_sandbox_report,omitempty"`
+	ResolvedCSGEndpoint string            `gorm:"column:resolved_csg_endpoint;size:128;not null;default:'';index:idx_contract_replay_csg_ep" json:"resolved_csg_endpoint,omitempty"`
+	ResolveSource       string            `gorm:"column:resolve_source;size:32;not null;default:'';index:idx_contract_replay_resolve_src" json:"resolve_source,omitempty"`
+	ResolvedDialAddr    string            `gorm:"column:resolved_dial_addr;size:128;not null;default:''" json:"resolved_dial_addr,omitempty"`
+	ResolvedTransport   string            `gorm:"column:resolved_transport;size:32;not null;default:''" json:"resolved_transport,omitempty"`
+	ResolvedPID         uint32            `gorm:"column:resolved_pid;not null;default:0" json:"resolved_pid,omitempty"`
+	RegisteredDialAddr  string            `gorm:"column:registered_dial_addr;size:128;not null;default:''" json:"registered_dial_addr,omitempty"`
+	DialTargetAdapted   bool              `gorm:"column:dial_target_adapted;not null;default:false" json:"dial_target_adapted"`
 	ViolationCount      int               `gorm:"not null;default:0" json:"violation_count"`
 	TotalRequests       int               `gorm:"not null;default:0" json:"total_requests"`
 	PassedRequests      int               `gorm:"not null;default:0" json:"passed_requests"`

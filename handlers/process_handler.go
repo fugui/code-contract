@@ -20,6 +20,7 @@ import (
 // ProcessReq 进程创建/修改请求体
 type ProcessReq struct {
 	AgentID            FlexUint64      `json:"agent_id"`
+	CSGEndpoint        string          `json:"csg_endpoint"`
 	ArchProcessID      FlexUint64      `json:"arch_process_id"`
 	GroupName          string          `json:"group_name"`
 	Name               string          `json:"name"`
@@ -27,6 +28,7 @@ type ProcessReq struct {
 	OverrideListenPort *int            `json:"override_listen_port"`
 	OverrideCmdPattern string          `json:"override_cmd_pattern"`
 	AdvertiseIP        string          `json:"advertise_ip"`
+	ListenIP           string          `json:"listen_ip"`
 	CmdPattern         string          `json:"cmd_pattern"`
 	ModuleIDs          FlexUint64Slice `json:"module_ids"`
 	ExtraDownstreams   []string        `json:"extra_downstreams"`
@@ -40,6 +42,7 @@ func ListProcesses(c *gin.Context) {
 	isAdmin := isCurrentUserAdmin(uc)
 	page, pageSize := parsePagination(c)
 	agentIDStr := c.Query("agent_id")
+	csgEndpoint := strings.TrimSpace(c.Query("csg_endpoint"))
 	moduleIDStr := c.Query("module_id")
 	search := strings.TrimSpace(c.Query("search"))
 	productID := GetProductID(c)
@@ -57,6 +60,9 @@ func ListProcesses(c *gin.Context) {
 		if aid, err := strconv.ParseUint(agentIDStr, 10, 64); err == nil {
 			query = query.Where("contract_processes.agent_id = ?", aid)
 		}
+	}
+	if csgEndpoint != "" {
+		query = query.Where("contract_processes.csg_endpoint = ?", csgEndpoint)
 	}
 	if moduleIDStr != "" {
 		if mid, err := strconv.ParseUint(moduleIDStr, 10, 64); err == nil {
@@ -78,7 +84,7 @@ func ListProcesses(c *gin.Context) {
 	if search != "" {
 		s := "%" + search + "%"
 		query = query.Joins("LEFT JOIN contract_arch_processes ON contract_arch_processes.id = contract_processes.arch_process_id").
-			Where("contract_arch_processes.name ILIKE ? OR contract_arch_processes.code ILIKE ? OR contract_processes.advertise_ip ILIKE ?", s, s, s)
+			Where("contract_arch_processes.name ILIKE ? OR contract_arch_processes.code ILIKE ? OR contract_processes.advertise_ip ILIKE ? OR contract_processes.listen_ip ILIKE ? OR contract_processes.csg_endpoint ILIKE ?", s, s, s, s, s)
 	}
 
 	var total int64
@@ -192,6 +198,7 @@ func CreateProcess(c *gin.Context) {
 
 	proc, err := topology.CreateProcess(models.DB, topology.ProcessInput{
 		AgentID:            agentID,
+		CSGEndpoint:        req.CSGEndpoint,
 		ArchProcessID:      req.ArchProcessID.Uint64(),
 		GroupName:          req.GroupName,
 		Name:               req.Name,
@@ -199,6 +206,7 @@ func CreateProcess(c *gin.Context) {
 		OverrideListenPort: req.OverrideListenPort,
 		OverrideCmdPattern: req.OverrideCmdPattern,
 		AdvertiseIP:        req.AdvertiseIP,
+		ListenIP:           req.ListenIP,
 		CmdPattern:         req.CmdPattern,
 		ModuleIDs:          []uint64(req.ModuleIDs),
 		ExtraDownstreams:   req.ExtraDownstreams,
@@ -281,6 +289,7 @@ func UpdateProcess(c *gin.Context) {
 
 	before, after, err := topology.UpdateProcess(models.DB, id, topology.ProcessInput{
 		AgentID:            existing.AgentID,
+		CSGEndpoint:        req.CSGEndpoint,
 		ArchProcessID:      req.ArchProcessID.Uint64(),
 		GroupName:          req.GroupName,
 		Name:               req.Name,
@@ -288,6 +297,7 @@ func UpdateProcess(c *gin.Context) {
 		OverrideListenPort: req.OverrideListenPort,
 		OverrideCmdPattern: req.OverrideCmdPattern,
 		AdvertiseIP:        req.AdvertiseIP,
+		ListenIP:           req.ListenIP,
 		CmdPattern:         req.CmdPattern,
 		ModuleIDs:          []uint64(req.ModuleIDs),
 		ExtraDownstreams:   req.ExtraDownstreams,

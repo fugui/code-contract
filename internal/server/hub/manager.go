@@ -857,9 +857,11 @@ func (m *Manager) AutoRearmAgent(ctx context.Context, agentID uint64) (*agentpro
 			p.FillFromArchProcess()
 			specs = append(specs, agentproto.ProcessMonitorSpec{
 				ProcessID:   p.ID,
+				ListenIP:    p.EffectiveListenIP(),
 				ListenPort:  uint16(p.EffectiveListenPort),
 				CmdPattern:  p.EffectiveCmdPattern(),
 				RootPath:    p.EffectiveRootPath(),
+				CSGAddr:     strings.TrimSpace(p.CSGEndpoint),
 				TargetPIDs:  obsPIDs,
 				Transports:  obsTransports,
 				Downstreams: downstreams,

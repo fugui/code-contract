@@ -59,18 +59,20 @@ type GoldenSuiteExecOptions struct {
 
 // ReplayTaskListQuery 任务列表筛选
 type ReplayTaskListQuery struct {
-	ProductID       uint   `form:"-"`
-	SessionID       uint64 `form:"session_id"`
-	GoldenSuiteID   uint64 `form:"golden_suite_id"`
-	TriggerSource   string `form:"trigger_source"`
-	ArchProcessID   uint64 `form:"arch_process_id"`
-	TargetProcessID uint64 `form:"target_process_id"`
-	AgentID         uint64 `form:"agent_id"`
-	LifecycleState  string `form:"lifecycle_state"`
-	ResultStatus    string `form:"result_status"`
-	Search          string `form:"search"`
-	Page            int    `form:"page"`
-	PageSize        int    `form:"page_size"`
+	ProductID           uint   `form:"-"`
+	SessionID           uint64 `form:"session_id"`
+	GoldenSuiteID       uint64 `form:"golden_suite_id"`
+	TriggerSource       string `form:"trigger_source"`
+	ArchProcessID       uint64 `form:"arch_process_id"`
+	TargetProcessID     uint64 `form:"target_process_id"`
+	AgentID             uint64 `form:"agent_id"`
+	ResolvedCSGEndpoint string `form:"resolved_csg_endpoint"`
+	ResolveSource       string `form:"resolve_source"`
+	LifecycleState      string `form:"lifecycle_state"`
+	ResultStatus        string `form:"result_status"`
+	Search              string `form:"search"`
+	Page                int    `form:"page"`
+	PageSize            int    `form:"page_size"`
 }
 
 func canReadReplayTask(ownerID uint, triggerSource string, userID uint, isAdmin bool) bool {
@@ -240,7 +242,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		archProcModules[b.ArchProcessID] = append(archProcModules[b.ArchProcessID], uint64(b.ModuleElementID))
 	}
 
-	allowDynDial := strings.TrimSpace(req.CSGAddr) != "" || strings.TrimSpace(req.ExplicitDialAddr) != ""
+	allowDynDial := strings.TrimSpace(req.CSGAddr) != "" || strings.TrimSpace(req.ExplicitDialAddr) != "" || strings.TrimSpace(targetProc.CSGEndpoint) != ""
 	if err := ValidateReplayProcessCompatibilityWithOptions(
 		userID, isAdmin, &session, records, sourceSnap, &targetProc, targetProc.Agent, archProcModules, provideMap, strategy, allowDynDial,
 	); err != nil {
@@ -333,9 +335,10 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		return nil, pErr
 	}
 	if initialReport != nil {
-		if repBytes, mErr := json.Marshal(initialReport); mErr == nil && len(repBytes) > 0 {
-			task.CSGSandboxReport = datatypes.JSON(repBytes)
-			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("csg_sandbox_report", task.CSGSandboxReport).Error
+		reportUpdates := map[string]interface{}{}
+		applySandboxReportToTaskUpdates(reportUpdates, task, initialReport)
+		if len(reportUpdates) > 0 {
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Updates(reportUpdates).Error
 		}
 		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
 	}
@@ -446,16 +449,20 @@ func (s *ReplayScheduler) buildSessionExecReq(
 	if targetProc.Agent != nil {
 		fallbackHostIP = extractHostIPFromURL(targetProc.Agent.Endpoint)
 	}
+	effectiveCSG := strings.TrimSpace(csgAddr)
+	if effectiveCSG == "" {
+		effectiveCSG = strings.TrimSpace(targetProc.CSGEndpoint)
+	}
 	spec := agentproto.ProcessMonitorSpec{
 		ProcessID:   targetProc.ID,
-		ListenIP:    strings.TrimSpace(targetProc.AdvertiseIP),
+		ListenIP:    targetProc.EffectiveListenIP(),
 		ListenPort:  uint16(targetProc.EffectiveListenPort),
 		CmdPattern:  targetProc.CmdPattern,
 		RootPath:    targetProc.EffectiveRootPath(),
 		TargetPIDs:  targetPIDs,
 		Transports:  obsTransports,
 		Downstreams: downstreams,
-		CSGAddr:     strings.TrimSpace(csgAddr),
+		CSGAddr:     effectiveCSG,
 	}
 
 	// 组装新版成对 ScopedMock 与 IngressItems (支持 DstTag 多实现隔离)
@@ -508,7 +515,7 @@ func (s *ReplayScheduler) buildSessionExecReq(
 		TimeoutMs:           task.TimeoutMs,
 		TriggerSource:       task.TriggerSource,
 		CSGStrategy:         strat,
-		CSGAddr:             strings.TrimSpace(csgAddr),
+		CSGAddr:             effectiveCSG,
 		FallbackHostIP:      fallbackHostIP,
 		CSGSnapshots:        csgSnaps,
 		TargetServices:      targetSvcs,
@@ -680,6 +687,9 @@ EVALUATE:
 	if len(sandboxJSON) > 0 {
 		updates["csg_sandbox_report"] = datatypes.JSON(sandboxJSON)
 	}
+	if result != nil && result.CSGSandboxReport != nil {
+		applySandboxReportToTaskUpdates(updates, nil, result.CSGSandboxReport)
+	}
 	txRes := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", task.ID, "CANCELLED").Updates(updates)
 	if txRes.RowsAffected > 0 {
 		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(records), passedCount, mockHitCount, mockMissCount)
@@ -698,11 +708,7 @@ func (s *ReplayScheduler) markTaskFailedWithReport(taskID uint64, msg string, re
 		"error_message":   msg,
 		"finished_at":     &finishedAt,
 	}
-	if report != nil {
-		if raw, err := json.Marshal(report); err == nil && len(raw) > 0 {
-			updates["csg_sandbox_report"] = datatypes.JSON(raw)
-		}
-	}
+	applySandboxReportToTaskUpdates(updates, nil, report)
 	s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", taskID, "CANCELLED").Updates(updates)
 }
 
@@ -952,6 +958,12 @@ func (s *ReplayScheduler) ListTasks(ctx context.Context, query ReplayTaskListQue
 	if query.AgentID > 0 {
 		db = db.Where("agent_id = ?", query.AgentID)
 	}
+	if ep := strings.TrimSpace(query.ResolvedCSGEndpoint); ep != "" {
+		db = db.Where("resolved_csg_endpoint = ?", ep)
+	}
+	if rs := strings.ToUpper(strings.TrimSpace(query.ResolveSource)); rs != "" {
+		db = db.Where("resolve_source = ?", rs)
+	}
 	if query.LifecycleState != "" {
 		db = db.Where("lifecycle_state = ?", query.LifecycleState)
 	}
@@ -1152,16 +1164,15 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 		return nil, errors.New("403 Forbidden: 黄金套件与目标 Agent 不属于同一产品")
 	}
 
-	// 3. 查找该 Agent 上绑定的与 suite.ArchProcessID 匹配的目标进程
-	var targetProc models.Process
-	if err := s.db.WithContext(ctx).Preload("ArchProcess").
-		Where("agent_id = ? AND arch_process_id = ?", envAgentID, suite.ArchProcessID).
-		First(&targetProc).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	// 3. 查找该 Agent 上绑定的与 suite.ArchProcessID 匹配的目标进程（优先按 csg_addr 精确隔离环境）
+	foundTargetProc, findErr := FindTargetProcessForEnv(s.db.WithContext(ctx), envAgentID, suite.ArchProcessID, opts.CSGAddr)
+	if findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			return nil, errors.New("400 Bad Request: 目标环境 Agent 未挂载该黄金套件对应的标准架构进程")
 		}
-		return nil, fmt.Errorf("查询目标进程失败: %w", err)
+		return nil, fmt.Errorf("查询目标进程失败: %w", findErr)
 	}
+	targetProc := *foundTargetProc
 	targetProc.Agent = &agent
 
 	// 4. 检查进程就绪状态
@@ -1238,9 +1249,10 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 		return nil, pErr
 	}
 	if initialReport != nil {
-		if repBytes, mErr := json.Marshal(initialReport); mErr == nil && len(repBytes) > 0 {
-			task.CSGSandboxReport = datatypes.JSON(repBytes)
-			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("csg_sandbox_report", task.CSGSandboxReport).Error
+		reportUpdates := map[string]interface{}{}
+		applySandboxReportToTaskUpdates(reportUpdates, task, initialReport)
+		if len(reportUpdates) > 0 {
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Updates(reportUpdates).Error
 		}
 		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
 	}
@@ -1355,16 +1367,15 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 		return nil, ErrAgentOffline
 	}
 
-	// 3. 查找该 Agent 上绑定的与 suite.ArchProcessID 匹配的目标进程
-	var targetProc models.Process
-	if err := s.db.WithContext(ctx).Preload("ArchProcess").
-		Where("agent_id = ? AND arch_process_id = ?", envAgentID, suite.ArchProcessID).
-		First(&targetProc).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	// 3. 查找该 Agent 上绑定的与 suite.ArchProcessID 匹配的目标进程（优先按 csg_addr 精确隔离环境）
+	foundTargetProc, findErr := FindTargetProcessForEnv(s.db.WithContext(ctx), envAgentID, suite.ArchProcessID, opts.CSGAddr)
+	if findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			return nil, errors.New("400 Bad Request: 目标环境 Agent 未挂载该黄金套件对应的标准架构进程")
 		}
-		return nil, fmt.Errorf("查询目标进程失败: %w", err)
+		return nil, fmt.Errorf("查询目标进程失败: %w", findErr)
 	}
+	targetProc := *foundTargetProc
 	targetProc.Agent = &agent
 
 	// 4. 检查进程就绪状态
@@ -1556,16 +1567,20 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 	if targetProc.Agent != nil {
 		fallbackHostIP = extractHostIPFromURL(targetProc.Agent.Endpoint)
 	}
+	effectiveCSG := strings.TrimSpace(csgAddr)
+	if effectiveCSG == "" {
+		effectiveCSG = strings.TrimSpace(targetProc.CSGEndpoint)
+	}
 	spec := agentproto.ProcessMonitorSpec{
 		ProcessID:   targetProc.ID,
-		ListenIP:    strings.TrimSpace(targetProc.AdvertiseIP),
+		ListenIP:    targetProc.EffectiveListenIP(),
 		ListenPort:  uint16(targetProc.EffectiveListenPort),
 		CmdPattern:  targetProc.CmdPattern,
 		RootPath:    targetProc.EffectiveRootPath(),
 		TargetPIDs:  targetPIDs,
 		Transports:  obsTransports,
 		Downstreams: downstreams,
-		CSGAddr:     strings.TrimSpace(csgAddr),
+		CSGAddr:     effectiveCSG,
 	}
 
 	strat := agentproto.CSGReplayStrategy(task.CSGStrategy)
@@ -1578,7 +1593,7 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 		TimeoutMs:         task.TimeoutMs,
 		TriggerSource:     task.TriggerSource,
 		CSGStrategy:       strat,
-		CSGAddr:           strings.TrimSpace(csgAddr),
+		CSGAddr:           effectiveCSG,
 		FallbackHostIP:    fallbackHostIP,
 		CSGSnapshots:      csgSnaps,
 		TargetServices:    targetSvcs,
@@ -1627,9 +1642,10 @@ func (s *ReplayScheduler) runGoldenSuiteReplayWithOptions(
 		return err
 	}
 	if initialReport != nil {
-		if repBytes, mErr := json.Marshal(initialReport); mErr == nil && len(repBytes) > 0 {
-			task.CSGSandboxReport = datatypes.JSON(repBytes)
-			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("csg_sandbox_report", task.CSGSandboxReport).Error
+		reportUpdates := map[string]interface{}{}
+		applySandboxReportToTaskUpdates(reportUpdates, task, initialReport)
+		if len(reportUpdates) > 0 {
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Updates(reportUpdates).Error
 		}
 		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
 	}
@@ -1830,6 +1846,9 @@ EVALUATE_SUITE:
 	}
 	if len(sandboxJSON) > 0 {
 		updates["csg_sandbox_report"] = datatypes.JSON(sandboxJSON)
+	}
+	if result != nil && result.CSGSandboxReport != nil {
+		applySandboxReportToTaskUpdates(updates, task, result.CSGSandboxReport)
 	}
 	txRes := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", task.ID, "CANCELLED").Updates(updates)
 	if txRes.RowsAffected > 0 {

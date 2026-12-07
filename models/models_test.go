@@ -679,3 +679,117 @@ func TestProtoSchemaConstraints_16MBSize_CategoryEnum_AndBackfillCounts(t *testi
 		t.Fatalf("插入非法 category='UNKNOWN' 期望被 chk_contract_proto_category 拦截，但成功插入了！")
 	}
 }
+
+func TestMultiTenantProcessMountsAndCrossTenantPortReuse_ADR37(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB 失败: %v", err)
+	}
+
+	var user User
+	if err := db.First(&user).Error; err != nil {
+		t.Fatalf("find seed user: %v", err)
+	}
+	agent := Agent{Name: "host-a-multi", Endpoint: "http://198.51.100.10:9091", Scope: ScopeShared, Status: AgentStatusOnline}
+	if err := db.Create(&agent).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	grp := ArchProcessGroup{Code: "PGRP_ADR37", Name: "业务进程组"}
+	if err := db.Create(&grp).Error; err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	apBiz := ArchProcess{GroupID: &grp.ID, Code: "BizProc", Name: "业务核心进程", DefaultListenPort: 10053, DefaultCmdPattern: "BizProc"}
+	apSide := ArchProcess{GroupID: &grp.ID, Code: "SideProc", Name: "辅助进程", DefaultListenPort: 10054, DefaultCmdPattern: "SideProc"}
+	if err := db.Create(&apBiz).Error; err != nil {
+		t.Fatalf("create apBiz: %v", err)
+	}
+	if err := db.Create(&apSide).Error; err != nil {
+		t.Fatalf("create apSide: %v", err)
+	}
+
+	// 1. 同 Agent 不同 csg_endpoint 允许并存挂载同一 ArchProcess，且允许跨环境复用同一端口池 (K4)
+	pRoot := Process{
+		AgentID:             agent.ID,
+		CSGEndpoint:         "198.51.100.10:31800",
+		ArchProcessID:       apBiz.ID,
+		EffectiveListenPort: 10053,
+		ListenIP:            "198.51.100.10",
+		ProbeDesiredState:   ProbeDesiredStateArmed,
+	}
+	if err := db.Create(&pRoot).Error; err != nil {
+		t.Fatalf("挂载 31800 BizProc 失败: %v", err)
+	}
+	pTenantA := Process{
+		AgentID:             agent.ID,
+		CSGEndpoint:         "198.51.100.10:31806",
+		ArchProcessID:       apBiz.ID,
+		EffectiveListenPort: 10053, // 故意与 31800 复用同端口 10053 验证 K4 不误拦截
+		ListenIP:            "198.51.100.10",
+		ProbeDesiredState:   ProbeDesiredStateArmed,
+	}
+	if err := db.Create(&pTenantA).Error; err != nil {
+		t.Fatalf("同机跨租户 31806 挂载同 ArchProcess+复用端口失败: %v", err)
+	}
+	if pTenantA.EffectiveListenIP() != "198.51.100.10" {
+		t.Fatalf("EffectiveListenIP mismatch: %q", pTenantA.EffectiveListenIP())
+	}
+	// 验证通配 0.0.0.0 回落 AdvertiseIP
+	wildcard := Process{ListenIP: "0.0.0.0", AdvertiseIP: "198.51.100.99"}
+	if wildcard.EffectiveListenIP() != "198.51.100.99" {
+		t.Fatalf("wildcard EffectiveListenIP should fallback to AdvertiseIP, got %q", wildcard.EffectiveListenIP())
+	}
+
+	// 2. 同 Agent 同 csg_endpoint 重复挂载相同 ArchProcess 被 uk_contract_proc_agent_arch 拦截
+	pDupArch := Process{
+		AgentID:             agent.ID,
+		CSGEndpoint:         "198.51.100.10:31806",
+		ArchProcessID:       apBiz.ID,
+		EffectiveListenPort: 17278,
+		ProbeDesiredState:   ProbeDesiredStateArmed,
+	}
+	if err := db.Create(&pDupArch).Error; err == nil {
+		t.Fatalf("同环境同 ArchProcess 重复挂载期望被拦截")
+	}
+
+	// 3. 同 Agent 同 csg_endpoint 非零端口冲突被 uk_contract_proc_agent_port 拦截
+	pDupPort := Process{
+		AgentID:             agent.ID,
+		CSGEndpoint:         "198.51.100.10:31806",
+		ArchProcessID:       apSide.ID,
+		EffectiveListenPort: 10053,
+		ProbeDesiredState:   ProbeDesiredStateArmed,
+	}
+	if err := db.Create(&pDupPort).Error; err == nil {
+		t.Fatalf("同环境非零端口冲突期望被 uk_contract_proc_agent_port 拦截")
+	}
+
+	// 4. ReplayTask D5 提升列持久化与索引查询验证
+	tgtID := pTenantA.ID
+	task := ReplayTask{
+		TaskNo:              "REP_ADR37_P1_1",
+		Name:                "多租户提升列测试",
+		TriggerSource:       TriggerSourceGoldenSuite,
+		OwnerID:             user.ID,
+		ArchProcessID:       apBiz.ID,
+		TargetProcessID:     &tgtID,
+		AgentID:             agent.ID,
+		CSGStrategy:         "PASSTHROUGH",
+		ResolvedCSGEndpoint: "198.51.100.10:31806",
+		ResolveSource:       "CSG_SUB",
+		ResolvedDialAddr:    "198.51.100.10:17278",
+		ResolvedTransport:   "TCP",
+		ResolvedPID:         20301,
+		RegisteredDialAddr:  "198.51.100.10:10053",
+		DialTargetAdapted:   true,
+	}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatalf("create ReplayTask with D5 columns failed: %v", err)
+	}
+	var queried ReplayTask
+	if err := db.Where("resolved_csg_endpoint = ? AND resolve_source = ?", "198.51.100.10:31806", "CSG_SUB").First(&queried).Error; err != nil {
+		t.Fatalf("query by promoted D5 columns failed: %v", err)
+	}
+	if !queried.DialTargetAdapted || queried.ResolvedPID != 20301 || queried.ResolvedDialAddr != "198.51.100.10:17278" {
+		t.Fatalf("unexpected queried ReplayTask D5 fields: %+v", queried)
+	}
+}

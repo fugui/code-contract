@@ -3,6 +3,7 @@ import { Drawer } from '@code/common';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
 import { getReplayClosure } from '../../api/recording';
+import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import type {
   RpcRecordSummary,
   Process,
@@ -23,7 +24,7 @@ export interface SinglePacketReplayContentProps {
   allProcesses: Process[];
   allAgents: Agent[];
   currentUserId?: number;
-  onExecute?: (targetProcessId: string, recordIds: string[], csgStrategy: CSGReplayStrategy) => Promise<void>;
+  onExecute?: (targetProcessId: string, recordIds: string[], csgStrategy: CSGReplayStrategy, csgAddr?: string) => Promise<void>;
   task?: ReplayTask | null;
   replayItem?: ReplayItem | null;
   loadingItem?: boolean;
@@ -45,6 +46,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
 }) => {
   const [selectedProcessId, setSelectedProcessId] = useState<string>('');
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>('PASSTHROUGH');
+  const [csgAddr, setCsgAddr] = useState<string>('');
   const [closure, setClosure] = useState<ReplayClosurePreviewDTO | null>(null);
   const [loadingClosure, setLoadingClosure] = useState(false);
   const [includePrerequisites, setIncludePrerequisites] = useState(true);
@@ -149,6 +151,12 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
       setSelectedProcessId('');
     }
   }, [candidateProcesses]);
+
+  const selectedProcessObj = useMemo(
+    () => candidateProcesses.find((p) => String(p.id) === String(selectedProcessId)),
+    [candidateProcesses, selectedProcessId]
+  );
+  const effectiveCsgAddr = csgAddr || selectedProcessObj?.csg_endpoint || '';
 
   const hasPrereqs = closure && closure.prerequisite_chain && closure.prerequisite_chain.length > 0;
   const effectiveRecordIds =
@@ -293,19 +301,32 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
           <span className="code-anatomy-card__title">同构目标进程智能路由</span>
         </div>
         <div className="code-anatomy-card__body">
-          <div style={{ marginBottom: '12px' }}>
-            <label className="code-field-label">CSG 仿真与端口路由策略:</label>
-            <select
-              className="code-select"
-              value={csgStrategy}
-              onChange={(e) => setCsgStrategy(e.target.value as CSGReplayStrategy)}
-              data-testid="select-csg-strategy"
-            >
-              <option value="PASSTHROUGH">PASSTHROUGH (直连目标静态端口)</option>
-              <option value="CLIENT_INJECT">CLIENT_INJECT (经 CSG 订阅动态注入 · 支持端口为 0)</option>
-              <option value="PUB_STUB">PUB_STUB (本地模拟下游桩发布到 CSG)</option>
-              <option value="MOCK_SERVER">MOCK_SERVER (本地沙箱接管 CSG 控制面)</option>
-            </select>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+            <div>
+              <label className="code-field-label">CSG 仿真与端口路由策略:</label>
+              <select
+                className="code-select"
+                value={csgStrategy}
+                onChange={(e) => setCsgStrategy(e.target.value as CSGReplayStrategy)}
+                data-testid="select-csg-strategy"
+              >
+                <option value="PASSTHROUGH">PASSTHROUGH (默认直通 · 含运行时 CSG 寻址)</option>
+                <option value="CLIENT_INJECT">CLIENT_INJECT (经 CSG 订阅动态注入)</option>
+                <option value="PUB_STUB">PUB_STUB (本地模拟下游桩发布到 CSG)</option>
+                <option value="MOCK_SERVER">MOCK_SERVER (本地沙箱接管 CSG 控制面)</option>
+              </select>
+            </div>
+            <div>
+              <AgentEnvironmentSelect
+                agentId={selectedProcessObj?.agent_id}
+                archProcessId={selectedProcessObj?.arch_process_id ?? undefined}
+                value={effectiveCsgAddr}
+                onChange={setCsgAddr}
+                selectTestId="select-single-replay-csg-env"
+                manualInputTestId="input-single-replay-csg-addr"
+                label="目标运行环境 (CSG 控制面端点):"
+              />
+            </div>
           </div>
           {candidateProcesses.length === 0 ? (
             <div className="code-alert-banner code-alert-banner--warning">
@@ -318,7 +339,12 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                 <select
                   className="code-select"
                   value={selectedProcessId}
-                  onChange={(e) => setSelectedProcessId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedProcessId(nextId);
+                    const nextProc = candidateProcesses.find((p) => String(p.id) === String(nextId));
+                    setCsgAddr(nextProc?.csg_endpoint || '');
+                  }}
                   data-testid="select-target-process"
                 >
                   {candidateProcesses.map((p) => {
@@ -329,6 +355,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                     return (
                       <option key={p.id} value={p.id}>
                         {p.name} (端口: {portVal})
+                        {p.csg_endpoint ? ` [环境: ${p.csg_endpoint}]` : ''}
                         {p.group_name ? ` [组: ${p.group_name}]` : ''}
                         {p.probe_status ? ` [${p.probe_status}]` : ''}
                         {isPrivateUser ? ' ★ 推荐个人调试' : ''}
@@ -345,7 +372,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                   disabled={executing || !selectedProcessId}
                   onClick={() => {
                     if (onExecute && selectedProcessId) {
-                      void onExecute(selectedProcessId, effectiveRecordIds, csgStrategy);
+                      void onExecute(selectedProcessId, effectiveRecordIds, csgStrategy, effectiveCsgAddr.trim() || undefined);
                     }
                   }}
                   data-testid="btn-execute-single-replay"
@@ -446,6 +473,7 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
     targetProcessId: string,
     recordIds: string[],
     selectedStrategy: CSGReplayStrategy,
+    csgAddrVal?: string,
   ) => {
     if (!record) return;
 
@@ -461,6 +489,7 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
         selected_record_ids: recordIds.map((id) => Number(id)),
         trigger_source: 'SINGLE_DEBUG',
         csg_strategy: selectedStrategy,
+        csg_addr: csgAddrVal,
       });
       setTask(created);
 

@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 数据库物理模型与 GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.16.0
+- **文档版本**：v1.17.0
 - **更新日期**：2026-12-07
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M57 已交付 (`✅ 已交付`)；依据 `ADR-35` (`M58 ~ M60`) 演进至 **`48` 张 `contract_*` 自有表**（新增 C 类 2 张、D 类 2 张业务仓源码整改控制面表）
+- **状态**：M1~M61 已交付 (`✅ 已交付`)；依据 `ADR-35` (`M58 ~ M60`) 演进至 **`48` 张 `contract_*` 自有表**；**依据 `ADR-37` P1 (`M62`) 完成同机多租户 `contract_processes` 索引与 `contract_replay_tasks` 解析快照提升列演进**
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.17.0** | **2026-12-07** | **依据 [`ADR-37` v0.4.0](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)（`M62` P1 Clean Cutover，零新增物理表，维持 `48` 张自有表）演进多租户环境缓存与重放审计列**：1. `contract_processes` 新增 `csg_endpoint`（`varchar(128) NOT NULL DEFAULT ''`）与 `listen_ip`（`varchar(64) NOT NULL DEFAULT ''`），将 `uk_contract_proc_agent_arch` 演进为 `UNIQUE (agent_id, csg_endpoint, arch_process_id)`，将 `uk_contract_proc_agent_port` 演进为 `UNIQUE (agent_id, csg_endpoint, effective_listen_port) WHERE effective_listen_port > 0`；2. `contract_replay_tasks` 提升 D5 结构化解析列（`resolved_csg_endpoint`、`resolve_source`、`resolved_dial_addr`、`resolved_transport`、`resolved_pid`、`registered_dial_addr`、`dial_target_adapted`）；3. 不建独立环境实体表（Q2 拍板） |
 | **v1.16.0** | **2026-12-07** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §14 业务仓源码整改控制面模型（自有表扩展至 `48` 张）**：新增 C 类 `contract_remediation_plans`、`contract_product_remediation_tokens` 与 D 类 `contract_remediation_items`、`contract_remediation_executions`，严禁向 `architecture_elements` 建物理外键并全部纳入 `BusinessTableNames()` 与 `models/architecture_guard_test.go` |
 | **v1.15.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §13 全产品域隔离、逻辑架构归口与 N:M 物理绑定模型演进**：1. 新增只读共享模型 `PlatformArchElement`（`architecture_elements`，仅入 `SharedModels()`，严禁入 `OwnModels()`）；2. 彻底废除 `contract_subsystems`、`contract_functional_groups`、`contract_modules`、`contract_mig_backups` 4 张旧表；3. 新增 `contract_arch_profiles`、`contract_module_process_bindings` 与 `contract_product_ci_tokens` 3 张表（全库保持 **`44` 张 `contract_*` 自有表**）；4. 28 张 C 类表补齐 `product_id` 与 `(product_id, ...)` 复合唯一索引，跨系统关联统一切换为 `*_element_id` 软引用，废止跨库物理外键并放开 `contract_arch_processes.group_id` 可空 |
 | **v1.14.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步物理模型命名**：统一表与模型标识为 `contract_rpc_records` / `RpcRecord` / `RPC_OBSERVED` / `rpc_record_retention_days` / `idx_contract_rr_*` / `chk_contract_rr_*`，并校准 `ProcessDependency` 字段与实际 `models/discovery.go` 对齐 |
@@ -498,18 +499,20 @@ type Agent struct {
 
 func (Agent) TableName() string { return config.TablePrefix + "agents" }
 
-// 10. Process 宿主机 Agent 架构进程 1:1 挂载实例、本地覆盖与预挂就绪表 (contract_processes)
-// 注：保持 process_id 主键与历史录制批次、RPC 记录分区表及重放任务的完全外键兼容
+// 10. Process 宿主机 Agent 多租户环境（agent_id × csg_endpoint）架构进程挂载实例与预挂就绪表 (contract_processes)
+// 注：保持 process_id 主键与历史录制批次、RPC 记录分区表及重放任务的完全外键兼容 (ADR-37 P1 解除单机 1:1 假设)
 type Process struct {
 	ID                  uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	AgentID             uint64         `gorm:"not null;uniqueIndex:uk_contract_proc_agent_arch,priority:1;uniqueIndex:uk_contract_proc_agent_port,priority:1,where:effective_listen_port > 0;index:idx_contract_proc_agent" json:"agent_id"`
 	Agent               *Agent         `gorm:"foreignKey:AgentID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"agent,omitempty"`
-	ArchProcessID       uint64         `gorm:"not null;uniqueIndex:uk_contract_proc_agent_arch,priority:2;index:idx_contract_proc_arch" json:"arch_process_id"` // 单机严格 1:1 唯一约束
+	CSGEndpoint         string         `gorm:"size:128;not null;default:'';uniqueIndex:uk_contract_proc_agent_arch,priority:2;uniqueIndex:uk_contract_proc_agent_port,priority:2,where:effective_listen_port > 0;index:idx_contract_proc_csg_ep" json:"csg_endpoint"` // 所属 CSG 控制面端点 ip:port 缓存列，'' 表示未按端点区分 (ADR-37 D3)
+	ArchProcessID       uint64         `gorm:"not null;uniqueIndex:uk_contract_proc_agent_arch,priority:3;index:idx_contract_proc_arch" json:"arch_process_id"` // 同 Agent 同 CSG 环境内唯一
 	ArchProcess         *ArchProcess   `gorm:"foreignKey:ArchProcessID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"arch_process,omitempty"`
 	OverrideListenPort  *int           `gorm:"check:chk_contract_proc_override_port,override_listen_port IS NULL OR (override_listen_port >= 0 AND override_listen_port <= 65535)" json:"override_listen_port"` // nil 表示继承 ArchProcess.DefaultListenPort
-	EffectiveListenPort int            `gorm:"not null;default:0;uniqueIndex:uk_contract_proc_agent_port,priority:2,where:effective_listen_port > 0;check:chk_contract_proc_eff_port,effective_listen_port >= 0 AND effective_listen_port <= 65535" json:"listen_port"` // 物化有效端口，保障同机非零端口互斥 (A-02)
+	EffectiveListenPort int            `gorm:"not null;default:0;uniqueIndex:uk_contract_proc_agent_port,priority:3,where:effective_listen_port > 0;check:chk_contract_proc_eff_port,effective_listen_port >= 0 AND effective_listen_port <= 65535" json:"listen_port"` // 物化有效端口，保障同机同租户环境内非零端口互斥 (A-02 + ADR-37 Q3)
 	OverrideCmdPattern  string         `gorm:"size:512;not null;default:''" json:"override_cmd_pattern"`                                                                                                                                                              // 为空表示继承 ArchProcess.DefaultCmdPattern
 	AdvertiseIP         string         `gorm:"size:64;not null;default:''" json:"advertise_ip"`                                                                                                                                                                       // 可选本地业务通信 IP，为空取所属 Agent IP
+	ListenIP            string         `gorm:"size:64;not null;default:''" json:"listen_ip"`                                                                                                                                                                          // 运行期 L1/CSG 观测到的非通配实际监听 IP (ADR-37 D2/D3)
 	ExtraDownstreams    datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"extra_downstreams"`                                                                                                                                                             // 本地附加补充下游 ["IP:Port"]
 	Description         string         `gorm:"type:text" json:"description"`
 
@@ -764,6 +767,13 @@ type ReplayTask struct {
 	SelectedRecordIDs   datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"selected_record_ids"`          // []uint64 选定注入的 INGRESS 往返记录 ID（套件源时为空或存 suite_item_id）
 	ExtraIgnorePaths    datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"extra_ignore_paths"`           // 任务级临时追加忽略字段路径 []string
 	CSGStrategy         string            `gorm:"size:24;not null;default:'PASSTHROUGH';check:chk_contract_replay_csg_strategy,csg_strategy IN ('PASSTHROUGH','CLIENT_INJECT','PUB_STUB','MOCK_SERVER')" json:"csg_strategy"` // CSG 仿真测试策略 (ADR-21)
+	ResolvedCSGEndpoint string            `gorm:"size:128;not null;default:'';index:idx_contract_replay_csg_ep" json:"resolved_csg_endpoint,omitempty"`      // ADR-37 D5: 运行期实测 CSG 控制面端点 ip:port
+	ResolveSource       string            `gorm:"size:32;not null;default:'';index:idx_contract_replay_resolve_src" json:"resolve_source,omitempty"`          // ADR-37 D5: EXPLICIT | CSG_SUB | L1_SCAN | DB_CACHE
+	ResolvedDialAddr    string            `gorm:"size:128;not null;default:''" json:"resolved_dial_addr,omitempty"`                                           // ADR-37 D5: 实测拨号地址 ip:port
+	ResolvedTransport   string            `gorm:"size:32;not null;default:''" json:"resolved_transport,omitempty"`                                            // ADR-37 D5: TCP | DOPHI_MESH
+	ResolvedPID         uint32            `gorm:"not null;default:0" json:"resolved_pid,omitempty"`                                                           // ADR-37 D5: 实测目标进程 PID
+	RegisteredDialAddr  string            `gorm:"size:128;not null;default:''" json:"registered_dial_addr,omitempty"`                                         // ADR-37 D5: DB 基线登记拨号地址对照
+	DialTargetAdapted   bool              `gorm:"not null;default:false" json:"dial_target_adapted"`                                                          // ADR-37 D5: 是否发生自动漂移适配
 	TimeoutMs           int               `gorm:"not null;default:30000" json:"timeout_ms"`                             // 单请求等待超时默认 30s
 	LifecycleState      string            `gorm:"size:32;not null;default:'PENDING';index:idx_contract_replay_state" json:"lifecycle_state"`
 	ResultStatus        string            `gorm:"size:32;not null;default:'';index:idx_contract_replay_result" json:"result_status"` // PASS | FAILED | MOCK_MISS | TIMEOUT | ERROR
@@ -1510,8 +1520,9 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 | `contract_arch_processes` | `uk_contract_arch_proc_code` | `UNIQUE (code)` | **F-02 & ADR-09**：全局标准业务进程蓝图编码唯一 |
 | `contract_agents` | `uk_contract_agents_name` | `UNIQUE (name)` | F-06：Agent 节点名称全局唯一 |
 | `contract_agents` | `uk_contract_agents_endpoint` | `UNIQUE (endpoint)` | F-06：Agent 访问地址 `IP:Port` 全局唯一 |
-| `contract_processes` | `uk_contract_proc_agent_arch` | `UNIQUE (agent_id, arch_process_id)` | **F-02 & ADR-09**：单台计算机（单个 Agent）上同一标准架构进程严格 `1:1` 单实例 |
-| `contract_processes` | `uk_contract_proc_agent_port` | `UNIQUE (agent_id, effective_listen_port) WHERE effective_listen_port > 0` | **A-02 & F-02**：同一 Agent 下非零有效监听端口严格互斥，同时允许多个 `0` 端口纯客户端并存 |
+| `contract_processes` | `uk_contract_proc_agent_arch` | `UNIQUE (agent_id, csg_endpoint, arch_process_id)` | **F-02 & ADR-37 (P1 / G-2)**：单台 Agent 上允许按 `csg_endpoint` 分别挂载同架构进程并存（同 `csg_endpoint` 内严格 1:1 唯一） |
+| `contract_processes` | `uk_contract_proc_agent_port` | `UNIQUE (agent_id, csg_endpoint, effective_listen_port) WHERE effective_listen_port > 0` | **A-02 & ADR-37 (Q3)**：同 Agent 同租户环境内非零有效监听端口严格互斥，支持跨租户共享端口池复用及多个 `0` 端口纯客户端并存 |
+| `contract_replay_tasks` | `idx_contract_replay_csg_ep` / `idx_contract_replay_resolve_src` | `BTREE (resolved_csg_endpoint)` / `BTREE (resolve_source)` | **ADR-37 (D5 / M62)**：加速按运行期实际命中 CSG 环境及四级解析来源（`EXPLICIT/CSG_SUB/L1_SCAN/DB_CACHE`）检索重放审计任务 |
 | `contract_proto_schemas` | `uk_contract_proto_name_ver` | `UNIQUE (name, version)` | F-03：同名 `.pb` 描述集版本号严格递增不冲突 |
 | `contract_proto_schemas` | `uk_contract_proto_active_name` | `UNIQUE (name) WHERE is_active = true` | F-03：同名 `.pb` 任意时刻至多 1 个版本处于生效态 |
 | `contract_proto_schemas` | `chk_contract_proto_size` / `chk_contract_proto_category` | `CHECK (file_size > 0 AND file_size <= 16777216)` / `CHECK (category IN ('BASE_LIB','BUSINESS','GATEWAY'))` | **F-03.5 & F-03.6 (ADR-10)**：`16MB` 制品上限与单一受控分类枚举（`db.go` 显式幂等更新） |

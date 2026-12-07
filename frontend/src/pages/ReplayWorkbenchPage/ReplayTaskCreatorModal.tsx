@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { ModuleLink } from '../../components/ModuleLink';
+import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
 import * as recordingApi from '../../api/recording';
@@ -287,7 +288,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       } else if (errMsg.includes('PROCESS_NOT_ARMED')) {
         toast.error(`探针尚未布防待命 (409 PROCESS_NOT_ARMED): 请先在「Agent 与进程」为目标进程启用 ARMED 待命 (${errMsg})`);
       } else if (errMsg.includes('CSG_DATAPLANE_MESH_UNSUPPORTED') || errMsg.includes('422')) {
-        toast.error(`CSG 数据面不兼容 (422): 纯 Mesh 服务请切换 PUB_STUB 或 MOCK_SERVER (${errMsg})`);
+        toast.error(`CSG 数据面不兼容 (422): 目标服务当前仅发布 dophi_mesh://，需先合入 cros_tcpadapter 修复包 (K7) (${errMsg})`);
       } else if (errMsg.includes('409') || errMsg.includes('WAITING_PROC') || errMsg.includes('NEED_RECONNECT')) {
         toast.error(`启动被拒绝 (409): 目标业务进程探针未就绪 (${errMsg})，请检查宿主机进程与网络连接`);
       } else {
@@ -381,13 +382,21 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
               className="code-select"
               data-testid="select-target-process"
               value={effectiveTargetProcessId}
-              onChange={(e) => setSelectedTargetProcessId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedTargetProcessId(nextId);
+                const nextProc = targetProcessOptions.find((item) => String(item.id) === String(nextId));
+                if (nextProc?.csg_endpoint) {
+                  setCsgAddr(nextProc.csg_endpoint);
+                }
+              }}
             >
               {targetProcessOptions.map((p) => {
                 const portVal = Number(p.effective_listen_port ?? p.listen_port ?? 0);
                 return (
                   <option key={p.id} value={p.id}>
                     {p.name} (Port: {portVal})
+                    {p.csg_endpoint ? ` [环境: ${p.csg_endpoint}]` : ''}
                     {p.agent?.name ? ` [${p.agent.name}]` : ''}
                     {p.probe_status ? ` · ${p.probe_status}` : ''}
                   </option>
@@ -533,21 +542,21 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
               value={csgStrategy}
               onChange={(e) => setCsgStrategy(e.target.value as CSGReplayStrategy)}
             >
-              <option value="PASSTHROUGH">PASSTHROUGH（默认直通）</option>
-              <option value="CLIENT_INJECT">CLIENT_INJECT（Sub 动态解析实测端口）</option>
+              <option value="PASSTHROUGH">PASSTHROUGH（默认直通 · 含运行时 CSG SUB 寻址）</option>
+              <option value="CLIENT_INJECT">CLIENT_INJECT（CSG SUB 实时解析实测端口）</option>
               <option value="PUB_STUB">PUB_STUB（无在线依赖时注册桩 · Sub==0 门禁）</option>
               <option value="MOCK_SERVER">MOCK_SERVER（进程内孤岛沙箱 · 真实 CSG 零接触）</option>
             </select>
           </div>
           <div className="code-form-item">
-            <label className="code-form-label">可选 CSG dlink 地址 (csg_addr):</label>
-            <input
-              type="text"
-              className="code-input"
-              data-testid="input-csg-addr"
+            <AgentEnvironmentSelect
+              agentId={activeTargetProc?.agent_id}
+              archProcessId={activeTargetProc?.arch_process_id ?? undefined}
               value={csgAddr}
-              onChange={(e) => setCsgAddr(e.target.value)}
-              placeholder="留空自动探测 (如 127.0.0.1:31806)"
+              onChange={setCsgAddr}
+              selectTestId="select-replay-csg-env"
+              manualInputTestId="input-csg-addr"
+              label="目标运行环境 (CSG 控制面端点 csg_addr):"
             />
           </div>
         </div>

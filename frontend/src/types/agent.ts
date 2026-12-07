@@ -67,6 +67,7 @@ export type ProbeStatus =
 export interface Process {
   id: string;
   agent_id: string;
+  csg_endpoint?: string;
   arch_process_id?: string | number | null;
   arch_process?: ArchProcess;
   group_name?: string;
@@ -75,6 +76,7 @@ export interface Process {
   effective_listen_port?: number;
   override_listen_port?: number | null;
   advertise_ip?: string;
+  listen_ip?: string;
   cmd_pattern?: string;
   override_cmd_pattern?: string;
   probe_desired_state?: 'ARMED' | 'DISARMED';
@@ -108,12 +110,46 @@ export function isMeshTransportProcess(proc?: Pick<Process, 'observed_transports
 
 export interface BatchProcessMountItem {
   arch_process_id: number | string;
+  csg_endpoint?: string;
   override_listen_port?: number | null;
   override_cmd_pattern?: string;
   advertise_ip?: string;
+  listen_ip?: string;
   extra_downstreams?: string[];
   probe_desired_state?: 'ARMED' | 'DISARMED' | string;
   description?: string;
+}
+
+export interface AgentMountedProcEnv {
+  process_id: number;
+  arch_process_id: number;
+  arch_process_name: string;
+  listen_port: number;
+  listen_ip?: string;
+  advertise_ip?: string;
+  probe_status: string;
+  enroll_source: string;
+}
+
+export interface AgentEnvironment {
+  csg_endpoint: string;
+  user_id_label?: string;
+  tenant_root?: string;
+  dophi_pid?: number;
+  source?: string;
+  display_label: string;
+  is_live: boolean;
+  mounted_count: number;
+  mounted_processes: AgentMountedProcEnv[];
+}
+
+export interface AgentEnvironmentsResp {
+  agent_id: number;
+  agent_name: string;
+  agent_scope: 'SHARED' | 'PRIVATE' | string;
+  live_reachable: boolean;
+  warning?: string;
+  environments: AgentEnvironment[];
 }
 
 export interface BatchProcessMountReq {
@@ -135,6 +171,8 @@ export interface CSGEndpointInfo {
 export interface DiscoveredProcess {
   pid: number;
   listen_port: number;
+  listen_ip?: string;
+  csg_endpoint?: string;
   cmdline: string;
   exe_name: string;
   exe_path?: string;

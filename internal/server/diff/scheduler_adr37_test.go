@@ -164,3 +164,170 @@ func TestReplayScheduler_ADR37_BuildExecReqAndSnapshotPersistence(t *testing.T) 
 		t.Fatalf("expected failed task CSGSandboxReport persisted, got %+v", savedRep)
 	}
 }
+
+func TestReplayScheduler_ADR37_P1_MultiTenantProcessRoutingAndPromotedColumns(t *testing.T) {
+	db := setupIsolatedDiffDB(t)
+	userA := uint(1)
+
+	pgrp := models.ArchProcessGroup{Code: "PG_ADR37_P1", Name: "多租户P1组"}
+	if err := db.Create(&pgrp).Error; err != nil {
+		t.Fatalf("create pgrp: %v", err)
+	}
+	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "BizProc_P1", Name: "BizProc", DefaultListenPort: 10053}
+	if err := db.Create(&archProc).Error; err != nil {
+		t.Fatalf("create archProc: %v", err)
+	}
+
+	var resolvedCSG string
+	var resolvedPort uint16
+	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/agent/v1/replays/execute":
+			var req agentproto.ExecuteReplayReq
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			resolvedCSG = req.CSGAddr
+			resolvedPort = req.ProcessSpec.ListenPort
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "ARMED",
+				"csg_sandbox_report": agentproto.CSGSandboxReport{
+					Strategy:            agentproto.CSGStrategyPassthrough,
+					CSGAddr:             "198.51.100.10:31806",
+					ResolvedCSGEndpoint: "198.51.100.10:31806",
+					ResolveSource:       agentproto.ResolveSourceCSGSub,
+					ResolvedDialAddr:    "198.51.100.10:17278",
+					ResolvedTransport:   "TCP",
+					ResolvedPID:         20301,
+					RegisteredDialAddr:  "198.51.100.10:17278",
+					DialTargetAdapted:   false,
+					CleanupCompleted:    true,
+				},
+			})
+		default:
+			// /agent/v1/replays/:id/result
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{
+				TaskID:         1,
+				Status:         "PASS",
+				PassedRequests: 1,
+				CSGSandboxReport: &agentproto.CSGSandboxReport{
+					Strategy:            agentproto.CSGStrategyPassthrough,
+					CSGAddr:             "198.51.100.10:31806",
+					ResolvedCSGEndpoint: "198.51.100.10:31806",
+					ResolveSource:       agentproto.ResolveSourceCSGSub,
+					ResolvedDialAddr:    "198.51.100.10:17278",
+					ResolvedTransport:   "TCP",
+					ResolvedPID:         20301,
+					RegisteredDialAddr:  "198.51.100.10:17278",
+					DialTargetAdapted:   false,
+					CleanupCompleted:    true,
+				},
+			})
+		}
+	}))
+	defer mockAgent.Close()
+
+	agt := models.Agent{
+		Name: "host-a-p1", Endpoint: mockAgent.URL,
+		Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: userA, UpdatedBy: userA,
+	}
+	if err := db.Create(&agt).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	procRoot := models.Process{
+		AgentID: agt.ID, CSGEndpoint: "198.51.100.10:31800", ArchProcessID: archProc.ID,
+		EffectiveListenPort: 10053, ListenIP: "198.51.100.10", ProbeStatus: models.ProbeStatusReady,
+	}
+	procTenantA := models.Process{
+		AgentID: agt.ID, CSGEndpoint: "198.51.100.10:31806", ArchProcessID: archProc.ID,
+		EffectiveListenPort: 17278, ListenIP: "198.51.100.10", ProbeStatus: models.ProbeStatusReady,
+	}
+	if err := db.Create(&procRoot).Error; err != nil {
+		t.Fatalf("create procRoot: %v", err)
+	}
+	if err := db.Create(&procTenantA).Error; err != nil {
+		t.Fatalf("create procTenantA: %v", err)
+	}
+
+	suite := models.GoldenSuite{
+		Code: "SUITE_P1_MT", Name: "双环境路由套件", ArchProcessID: archProc.ID,
+		Status: models.GoldenSuiteStatusActive, ItemCount: 1, CreatedBy: userA, UpdatedBy: userA,
+	}
+	if err := db.Create(&suite).Error; err != nil {
+		t.Fatalf("create suite: %v", err)
+	}
+	suiteItem := models.GoldenSuiteItem{
+		SuiteID: suite.ID, OrderNo: 1, Name: "BizEcho", ServiceName: "BizService-BizService", Operation: "Echo",
+		RawReqPacket: []byte("dummy-req"), RawRspPacket: []byte("dummy-rsp"),
+	}
+	if err := db.Create(&suiteItem).Error; err != nil {
+		t.Fatalf("create suiteItem: %v", err)
+	}
+
+	reg, err := decoder.NewRegistry(db)
+	if err != nil {
+		t.Fatalf("NewRegistry failed: %v", err)
+	}
+	sched := NewReplayScheduler(db, reg)
+
+	// 1. 验证 ExecuteGoldenSuiteSyncWithOptions 指定 31806 精准路由到 procTenantA (17278) 且 7 个 D5 提升列落库
+	task, err := sched.ExecuteGoldenSuiteSyncWithOptions(
+		context.Background(),
+		suite.ID,
+		agt.ID,
+		models.TriggerSourceGoldenSuite,
+		userA,
+		true,
+		5000,
+		1,
+		GoldenSuiteExecOptions{
+			CSGStrategy: string(agentproto.CSGStrategyPassthrough),
+			CSGAddr:     "198.51.100.10:31806",
+		},
+	)
+	if err != nil {
+		t.Fatalf("ExecuteGoldenSuiteSyncWithOptions failed: %v", err)
+	}
+	if resolvedCSG != "198.51.100.10:31806" || resolvedPort != 17278 {
+		t.Fatalf("expected agent execReq targeting 31806/17278, got csg=%q port=%d", resolvedCSG, resolvedPort)
+	}
+	if task.TargetProcessID == nil || *task.TargetProcessID != procTenantA.ID {
+		t.Fatalf("expected TargetProcessID=%d (31806), got %v", procTenantA.ID, task.TargetProcessID)
+	}
+	if task.ResolvedCSGEndpoint != "198.51.100.10:31806" || task.ResolveSource != agentproto.ResolveSourceCSGSub || task.ResolvedDialAddr != "198.51.100.10:17278" || task.ResolvedPID != 20301 || task.ResolvedTransport != "TCP" {
+		t.Fatalf("expected promoted D5 columns populated on task, got %+v", task)
+	}
+
+	// 2. 验证 ListTasks 支持按 resolved_csg_endpoint 与 resolve_source 筛选
+	items, total, err := sched.ListTasks(context.Background(), ReplayTaskListQuery{
+		ResolvedCSGEndpoint: "198.51.100.10:31806",
+		ResolveSource:       agentproto.ResolveSourceCSGSub,
+	}, userA, true)
+	if err != nil || total != 1 || len(items) != 1 || items[0].ID != task.ID {
+		t.Fatalf("ListTasks filter by resolved_csg_endpoint failed: total=%d len=%d err=%v", total, len(items), err)
+	}
+
+	// 3. 验证失败路径 markTaskFailedWithReport 同样写入 7 个提升列
+	failedTask := &models.ReplayTask{
+		TaskNo: "REP_ADR37_P1_FAIL", Name: "失败提升列", OwnerID: userA, ArchProcessID: archProc.ID,
+		AgentID: agt.ID, LifecycleState: "ARMED", SelectedRecordIDs: datatypes.JSON([]byte("[]")),
+	}
+	db.Create(failedTask)
+	sched.markTaskFailedWithReport(failedTask.ID, "409 DIAL_TARGET_DRIFT", &agentproto.CSGSandboxReport{
+		Strategy:            agentproto.CSGStrategyPassthrough,
+		ResolvedCSGEndpoint: "198.51.100.10:31800",
+		ResolveSource:       agentproto.ResolveSourceL1Scan,
+		ResolvedDialAddr:    "198.51.100.10:10053",
+		ResolvedTransport:   "TCP",
+		ResolvedPID:         20101,
+		RegisteredDialAddr:  "198.51.100.10:17278",
+		DialTargetAdapted:   false,
+	})
+	var reloadedFail models.ReplayTask
+	db.First(&reloadedFail, failedTask.ID)
+	if reloadedFail.ResolvedCSGEndpoint != "198.51.100.10:31800" || reloadedFail.ResolveSource != agentproto.ResolveSourceL1Scan || reloadedFail.ResolvedPID != 20101 {
+		t.Fatalf("expected failed task promoted D5 columns persisted, got %+v", reloadedFail)
+	}
+}

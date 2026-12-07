@@ -61,11 +61,23 @@ func BuildSimulationPlan(
 	var proc models.Process
 	hasProc := false
 	if in.ArchProcessID > 0 {
-		if err := db.WithContext(ctx).Preload("ArchProcess").
-			Where("agent_id = ? AND arch_process_id = ?", agent.ID, in.ArchProcessID).
-			First(&proc).Error; err == nil {
-			proc.FillFromArchProcess()
-			hasProc = true
+		normCSG := strings.TrimSpace(in.CSGAddr)
+		if normCSG != "" {
+			if err := db.WithContext(ctx).Preload("ArchProcess").
+				Where("agent_id = ? AND csg_endpoint = ? AND arch_process_id = ?", agent.ID, normCSG, in.ArchProcessID).
+				First(&proc).Error; err == nil {
+				proc.FillFromArchProcess()
+				hasProc = true
+			}
+		}
+		if !hasProc {
+			if err := db.WithContext(ctx).Preload("ArchProcess").
+				Where("agent_id = ? AND arch_process_id = ?", agent.ID, in.ArchProcessID).
+				Order("CASE WHEN csg_endpoint = '' THEN 0 ELSE 1 END ASC, id ASC").
+				First(&proc).Error; err == nil {
+				proc.FillFromArchProcess()
+				hasProc = true
+			}
 		}
 	}
 

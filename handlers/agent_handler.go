@@ -437,9 +437,11 @@ type BatchProcessMountReq struct {
 // ProcessMountItem 单个进程挂载项
 type ProcessMountItem struct {
 	ArchProcessID      uint64   `json:"arch_process_id" binding:"required"`
+	CSGEndpoint        string   `json:"csg_endpoint"`
 	OverrideListenPort *int     `json:"override_listen_port"`
 	OverrideCmdPattern string   `json:"override_cmd_pattern"`
 	AdvertiseIP        string   `json:"advertise_ip"`
+	ListenIP           string   `json:"listen_ip"`
 	ExtraDownstreams   []string `json:"extra_downstreams"`
 	ProbeDesiredState  string   `json:"probe_desired_state"`
 	Description        string   `json:"description"`
@@ -488,11 +490,21 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 		return
 	}
 
-	// 预校验 ArchProcess 与端口冲突
-	seenArchPIDs := make(map[uint64]bool)
-	seenPorts := make(map[int]bool)
+	// 预校验按 (arch_process_id, csg_endpoint) 与同环境非零端口冲突
+	type mountEnvKey struct {
+		archProcessID uint64
+		csgEndpoint   string
+	}
+	type portEnvKey struct {
+		port        int
+		csgEndpoint string
+	}
+	seenMountKeys := make(map[mountEnvKey]bool)
+	seenPorts := make(map[portEnvKey]bool)
 	type preparedItem struct {
 		mount         ProcessMountItem
+		csgEndpoint   string
+		listenIP      string
 		archProc      models.ArchProcess
 		effectivePort int
 		effectiveCmd  string
@@ -500,11 +512,13 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 	prepared := make([]preparedItem, 0, len(req.Mounts))
 
 	for _, item := range req.Mounts {
-		if seenArchPIDs[item.ArchProcessID] {
-			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("同一 Agent 上禁止重复挂载标准架构进程 (ID: %d)", item.ArchProcessID)})
+		csgEp := strings.TrimSpace(item.CSGEndpoint)
+		mKey := mountEnvKey{archProcessID: item.ArchProcessID, csgEndpoint: csgEp}
+		if seenMountKeys[mKey] {
+			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("同一 Agent 同环境下禁止重复挂载标准架构进程 (ID: %d, csg=%s)", item.ArchProcessID, csgEp)})
 			return
 		}
-		seenArchPIDs[item.ArchProcessID] = true
+		seenMountKeys[mKey] = true
 
 		var archProc models.ArchProcess
 		if err := models.DB.Where("id = ? AND product_id = ?", item.ArchProcessID, productID).First(&archProc).Error; err != nil {
@@ -531,15 +545,18 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 		}
 
 		if effPort > 0 {
-			if seenPorts[effPort] {
-				c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("当前挂载批次内部端口冲突: %d", effPort)})
+			pKey := portEnvKey{port: effPort, csgEndpoint: csgEp}
+			if seenPorts[pKey] {
+				c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("当前挂载批次同环境内端口冲突: %d (csg=%s)", effPort, csgEp)})
 				return
 			}
-			seenPorts[effPort] = true
+			seenPorts[pKey] = true
 		}
 
 		prepared = append(prepared, preparedItem{
 			mount:         item,
+			csgEndpoint:   csgEp,
+			listenIP:      strings.TrimSpace(item.ListenIP),
 			archProc:      archProc,
 			effectivePort: effPort,
 			effectiveCmd:  effCmd,
@@ -555,14 +572,15 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 			return err
 		}
 
-		existingMap := make(map[uint64]models.Process)
+		existingMap := make(map[mountEnvKey]models.Process)
 		for _, ep := range existingProcs {
-			existingMap[ep.ArchProcessID] = ep
+			existingMap[mountEnvKey{archProcessID: ep.ArchProcessID, csgEndpoint: strings.TrimSpace(ep.CSGEndpoint)}] = ep
 		}
 
 		// 检查删除挂载的租约锁定
 		for _, ep := range existingProcs {
-			if !seenArchPIDs[ep.ArchProcessID] {
+			epKey := mountEnvKey{archProcessID: ep.ArchProcessID, csgEndpoint: strings.TrimSpace(ep.CSGEndpoint)}
+			if !seenMountKeys[epKey] {
 				// 检查是否有正在运行的录制/回放
 				var activeRecording int64
 				tx.Model(&models.RecordingSession{}).
@@ -590,12 +608,17 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 				extraBytes = []byte("[]")
 			}
 
-			if existing, ok := existingMap[prep.mount.ArchProcessID]; ok {
+			prepKey := mountEnvKey{archProcessID: prep.mount.ArchProcessID, csgEndpoint: prep.csgEndpoint}
+			if existing, ok := existingMap[prepKey]; ok {
 				// 更新
+				existing.CSGEndpoint = prep.csgEndpoint
 				existing.OverrideListenPort = prep.mount.OverrideListenPort
 				existing.EffectiveListenPort = prep.effectivePort
 				existing.OverrideCmdPattern = prep.mount.OverrideCmdPattern
 				existing.AdvertiseIP = prep.mount.AdvertiseIP
+				if prep.listenIP != "" {
+					existing.ListenIP = prep.listenIP
+				}
 				existing.ExtraDownstreams = datatypes.JSON(extraBytes)
 				existing.ProbeDesiredState = desiredState
 				if desiredState == models.ProbeDesiredStateDisarmed {
@@ -613,11 +636,13 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 				// 新增
 				newProc := models.Process{
 					AgentID:             id,
+					CSGEndpoint:         prep.csgEndpoint,
 					ArchProcessID:       prep.mount.ArchProcessID,
 					OverrideListenPort:  prep.mount.OverrideListenPort,
 					EffectiveListenPort: prep.effectivePort,
 					OverrideCmdPattern:  prep.mount.OverrideCmdPattern,
 					AdvertiseIP:         prep.mount.AdvertiseIP,
+					ListenIP:            prep.listenIP,
 					ExtraDownstreams:    datatypes.JSON(extraBytes),
 					ProbeDesiredState:   desiredState,
 					ProbeStatus:         models.ProbeStatusArmed,

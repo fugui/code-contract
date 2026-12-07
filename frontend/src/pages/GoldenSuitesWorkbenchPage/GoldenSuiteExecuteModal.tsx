@@ -3,6 +3,7 @@ import { Play, AlertCircle } from 'lucide-react';
 import { Modal } from '@code/common';
 import type { Agent, CSGReplayStrategy, GoldenSuite, Process, ReplayTask } from '../../types';
 import { executeGoldenSuite } from '../../api/golden_suite';
+import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import { useToast } from '../../utils/toast';
 
 interface GoldenSuiteExecuteModalProps {
@@ -37,7 +38,15 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   const candidateAgents = allAgents.filter((a) => candidateAgentIds.has(String(a.id)));
   const defaultAgentId = candidateAgents[0]?.id;
   const activeAgentId = selectedAgentId ?? defaultAgentId;
-  const activeTargetProc = matchingProcesses.find((p) => String(p.agent_id) === String(activeAgentId));
+  const activeTargetProc =
+    matchingProcesses.find(
+      (p) =>
+        String(p.agent_id) === String(activeAgentId) &&
+        csgAddr.trim() !== '' &&
+        (p.csg_endpoint || '') === csgAddr.trim()
+    ) ||
+    matchingProcesses.find((p) => String(p.agent_id) === String(activeAgentId) && !(p.csg_endpoint || '')) ||
+    matchingProcesses.find((p) => String(p.agent_id) === String(activeAgentId));
   const activeProbeStatus = activeTargetProc?.probe_status;
   const isProbeUnready =
     activeProbeStatus === 'WAITING_PROC' ||
@@ -145,7 +154,10 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                 </label>
                 <select
                   value={activeAgentId}
-                  onChange={(e) => setSelectedAgentId(Number(e.target.value))}
+                  onChange={(e) => {
+                    setSelectedAgentId(Number(e.target.value));
+                    setCsgAddr('');
+                  }}
                   style={{
                     width: '100%',
                     padding: '8px 10px',
@@ -217,34 +229,22 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                     color: 'var(--color-text-primary)',
                   }}
                 >
-                  <option value="PASSTHROUGH">PASSTHROUGH（默认直通）</option>
-                  <option value="CLIENT_INJECT">CLIENT_INJECT（Sub 动态寻址）</option>
+                  <option value="PASSTHROUGH">PASSTHROUGH（默认直通 · 含运行时 CSG SUB 寻址）</option>
+                  <option value="CLIENT_INJECT">CLIENT_INJECT（CSG SUB 实时寻址注入）</option>
                   <option value="PUB_STUB">PUB_STUB（下游空缺注册桩 · Sub==0 门禁）</option>
                   <option value="MOCK_SERVER">MOCK_SERVER（进程内全隔离沙箱）</option>
                 </select>
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
-                  可选 CSG dlink 地址 (csg_addr)
-                </label>
-                <input
-                  type="text"
-                  data-testid="input-suite-csg-addr"
-                  value={csgAddr}
-                  onChange={(e) => setCsgAddr(e.target.value)}
-                  placeholder="留空自动探测 (如 127.0.0.1:31806)"
-                  style={{
-                    width: '100%',
-                    padding: '7px 10px',
-                    fontSize: '13px',
-                    borderRadius: '4px',
-                    border: '1px solid var(--color-border)',
-                    backgroundColor: 'var(--color-bg-primary)',
-                    color: 'var(--color-text-primary)',
-                  }}
-                />
-              </div>
+              <AgentEnvironmentSelect
+                agentId={activeAgentId}
+                archProcessId={suite.arch_process_id}
+                value={csgAddr}
+                onChange={setCsgAddr}
+                selectTestId="select-suite-csg-env"
+                manualInputTestId="input-suite-csg-addr"
+                label="目标运行环境 (CSG 控制面端点 csg_addr，经主控代理)"
+              />
 
               <div
                 style={{

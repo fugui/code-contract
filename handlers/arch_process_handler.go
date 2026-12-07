@@ -897,7 +897,7 @@ func UpdateArchProcess(c *gin.Context) {
 					// 检查同机其他进程是否存在新默认端口冲突
 					var conflictCount int64
 					if err := tx.Model(&models.Process{}).
-						Where("agent_id = ? AND id != ? AND effective_listen_port = ?", m.AgentID, m.ID, newDefaultPort).
+						Where("agent_id = ? AND csg_endpoint = ? AND id != ? AND effective_listen_port = ?", m.AgentID, m.CSGEndpoint, m.ID, newDefaultPort).
 						Count(&conflictCount).Error; err != nil {
 						return err
 					}

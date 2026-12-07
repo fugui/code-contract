@@ -227,6 +227,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 	for _, p := range liveResp.Processes {
 		liveByKey[p.ProcessKey] = p
 	}
+	targetCSGEndpoint := firstNonEmpty(in.CSGAddr, liveResp.CSGAddr)
 	for _, it := range in.Items {
 		if _, ok := liveByKey[it.ProcessKey]; !ok {
 			return nil, fmt.Errorf("%w: %s", ErrEnrollTargetMissing, it.ProcessKey)
@@ -284,13 +285,39 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 		if err := tx.Where("product_id = ?", pid).Order("id ASC").Find(&allArchProcs).Error; err != nil {
 			return err
 		}
+		type processEnvKey struct {
+			archProcessID uint64
+			csgEndpoint   string
+		}
+		type portEnvKey struct {
+			csgEndpoint string
+			port        int
+		}
 		var mounted []models.Process
-		if err := tx.Where("agent_id = ?", in.AgentID).Find(&mounted).Error; err != nil {
+		if err := tx.Where("agent_id = ?", in.AgentID).Order("id ASC").Find(&mounted).Error; err != nil {
 			return err
 		}
-		mountedByArch := make(map[uint64]models.Process, len(mounted))
+		mountedByArchEnv := make(map[processEnvKey]models.Process, len(mounted))
+		mountedForResolve := make(map[uint64]models.Process, len(mounted))
+		usedPortsByEnv := make(map[portEnvKey]uint64, len(mounted))
+		normTargetEp := strings.TrimSpace(targetCSGEndpoint)
 		for _, m := range mounted {
-			mountedByArch[m.ArchProcessID] = m
+			mEp := strings.TrimSpace(m.CSGEndpoint)
+			mountedByArchEnv[processEnvKey{archProcessID: m.ArchProcessID, csgEndpoint: mEp}] = m
+			if m.EffectiveListenPort > 0 {
+				usedPortsByEnv[portEnvKey{csgEndpoint: mEp, port: m.EffectiveListenPort}] = m.ID
+			}
+			if normTargetEp == "" {
+				if existing, ok := mountedForResolve[m.ArchProcessID]; !ok || (strings.TrimSpace(existing.CSGEndpoint) != "" && mEp == "") {
+					mountedForResolve[m.ArchProcessID] = m
+				}
+			} else if mEp == normTargetEp {
+				mountedForResolve[m.ArchProcessID] = m
+			} else if mEp == "" {
+				if _, ok := mountedForResolve[m.ArchProcessID]; !ok {
+					mountedForResolve[m.ArchProcessID] = m
+				}
+			}
 		}
 
 		// 构建本次可见标准进程池；SHARED 环境额外允许检索跨用户的 PROVISIONAL 指纹以便自动转正
@@ -327,7 +354,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 			lp := liveByKey[it.ProcessKey]
 			identity := ResolveProcessIdentity(
 				matchPool,
-				mountedByArch,
+				mountedForResolve,
 				lp.ExeName,
 				lp.Cmdline,
 				lp.ProcName,
@@ -396,11 +423,32 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 				}
 			}
 
-			procRow, err := upsertEnrolledProcessTx(tx, &lockedAgent, &targetAP, lp, mountedByArch, now, in.OperatorID)
+			itemCSGEndpoint := firstNonEmpty(lp.CSGEndpoint, targetCSGEndpoint)
+			itemKey := processEnvKey{archProcessID: targetAP.ID, csgEndpoint: itemCSGEndpoint}
+			existingProc, hasExisting := mountedByArchEnv[itemKey]
+			var existingPtr *models.Process
+			if hasExisting {
+				existingPtr = &existingProc
+			}
+			listenPortForEnroll := 0
+			if len(lp.ListenPorts) > 0 {
+				listenPortForEnroll = int(lp.ListenPorts[0])
+			}
+			canUpdatePort := listenPortForEnroll > 0
+			if canUpdatePort {
+				if holderID, occupied := usedPortsByEnv[portEnvKey{csgEndpoint: itemCSGEndpoint, port: listenPortForEnroll}]; occupied && (!hasExisting || holderID != existingProc.ID) {
+					canUpdatePort = false
+				}
+			}
+			procRow, err := upsertEnrolledProcessTx(tx, &lockedAgent, &targetAP, lp, itemCSGEndpoint, existingPtr, canUpdatePort, now, in.OperatorID)
 			if err != nil {
 				return err
 			}
-			mountedByArch[targetAP.ID] = procRow
+			mountedByArchEnv[itemKey] = procRow
+			mountedForResolve[targetAP.ID] = procRow
+			if procRow.EffectiveListenPort > 0 {
+				usedPortsByEnv[portEnvKey{csgEndpoint: itemCSGEndpoint, port: procRow.EffectiveListenPort}] = procRow.ID
+			}
 
 			for _, svc := range lp.Services {
 				cleanSvc := strings.TrimSpace(topology.StripCSGPIDSuffix(svc.ServiceName))
@@ -617,26 +665,33 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 			}
 		}
 
-		// 第三轮：预载现有依赖并批量写入 ProcessDependency（需在同批 Placement 落库后解析 provider_process_id / service_id）
+		// 第三轮：预载现有依赖并批量写入 ProcessDependency（需在同批 Placement 落库后按 (csg_endpoint, service_name) 解析 provider_process_id / service_id）
 		type plcProviderRow struct {
+			CSGEndpoint     string
 			ServiceName     string
 			ProcessID       uint64
 			ArchProcessID   uint64
 			ModuleServiceID uint64
 		}
-		localProviderBySvc := make(map[string]plcProviderRow)
+		type providerEnvKey struct {
+			csgEndpoint string
+			svcName     string
+		}
+		localProviderBySvc := make(map[providerEnvKey]plcProviderRow)
 		var plcRows []plcProviderRow
 		if err := tx.Table("contract_service_placements AS sp").
-			Select("ms.service_name, sp.process_id, sp.arch_process_id, sp.module_service_id").
+			Select("cp.csg_endpoint, ms.service_name, sp.process_id, sp.arch_process_id, sp.module_service_id").
 			Joins("JOIN contract_module_services AS ms ON ms.id = sp.module_service_id").
+			Joins("JOIN contract_processes AS cp ON cp.id = sp.process_id").
 			Where("sp.agent_id = ? AND sp.status = ?", in.AgentID, models.PlacementStatusActive).
 			Order("sp.process_id ASC").
 			Scan(&plcRows).Error; err != nil {
 			return err
 		}
 		for _, r := range plcRows {
-			if _, exists := localProviderBySvc[r.ServiceName]; !exists {
-				localProviderBySvc[r.ServiceName] = r
+			k := providerEnvKey{csgEndpoint: strings.TrimSpace(r.CSGEndpoint), svcName: r.ServiceName}
+			if _, exists := localProviderBySvc[k]; !exists {
+				localProviderBySvc[k] = r
 			}
 		}
 
@@ -667,7 +722,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 				var providerProcID *uint64
 				var providerArchProcID *uint64
 				var serviceID *uint64
-				if row, ok := localProviderBySvc[cleanSvc]; ok && row.ProcessID > 0 {
+				if row, ok := localProviderBySvc[providerEnvKey{csgEndpoint: strings.TrimSpace(ri.proc.CSGEndpoint), svcName: cleanSvc}]; ok && row.ProcessID > 0 {
 					providerKind = models.ProviderKindLocalEnrolled
 					pidCopy := row.ProcessID
 					providerProcID = &pidCopy
@@ -902,7 +957,9 @@ func upsertEnrolledProcessTx(
 	agent *models.Agent,
 	ap *models.ArchProcess,
 	lp DiscoveryProcessGroupDTO,
-	mountedByArch map[uint64]models.Process,
+	csgEndpoint string,
+	existingPtr *models.Process,
+	allowPortUpdate bool,
 	now time.Time,
 	operatorID uint,
 ) (models.Process, error) {
@@ -918,8 +975,11 @@ func upsertEnrolledProcessTx(
 	if len(lp.ListenPorts) > 0 {
 		listenPort = int(lp.ListenPorts[0])
 	}
+	listenIP := strings.TrimSpace(lp.ListenIP)
+	normEp := strings.TrimSpace(csgEndpoint)
 
-	if existing, ok := mountedByArch[ap.ID]; ok {
+	if existingPtr != nil {
+		existing := *existingPtr
 		// 仅刷新物理观测列与 updated_by；绝不覆盖 MANUAL 挂载的 enroll_source、probe_desired_state、probe_status、override_cmd_pattern
 		updates := map[string]interface{}{
 			"observed_role":       lp.ObservedRole,
@@ -932,11 +992,15 @@ func upsertEnrolledProcessTx(
 			updates["observed_exe_path"] = obsExePath
 			existing.ObservedExePath = obsExePath
 		}
+		if listenIP != "" && listenIP != "0.0.0.0" && listenIP != "::" {
+			updates["listen_ip"] = listenIP
+			existing.ListenIP = listenIP
+		}
 		if len(lp.LoadedLibs) > 0 {
 			updates["observed_loaded_libs"] = datatypes.JSON(libsJSON)
 			existing.ObservedLoadedLibs = datatypes.JSON(libsJSON)
 		}
-		if existing.EnrollSource == models.EnrollSourceDiscovery && existing.EffectiveListenPort == 0 && listenPort > 0 {
+		if existing.EnrollSource == models.EnrollSourceDiscovery && allowPortUpdate && listenPort > 0 && existing.EffectiveListenPort != listenPort {
 			updates["effective_listen_port"] = listenPort
 			existing.EffectiveListenPort = listenPort
 		}
@@ -950,10 +1014,16 @@ func upsertEnrolledProcessTx(
 		return existing, nil
 	}
 
+	effectivePort := 0
+	if allowPortUpdate && listenPort > 0 {
+		effectivePort = listenPort
+	}
 	proc := models.Process{
 		AgentID:             agent.ID,
+		CSGEndpoint:         normEp,
 		ArchProcessID:       ap.ID,
-		EffectiveListenPort: listenPort,
+		EffectiveListenPort: effectivePort,
+		ListenIP:            listenIP,
 		ExtraDownstreams:    datatypes.JSON("[]"),
 		EnrollSource:        models.EnrollSourceDiscovery,
 		ObservedRole:        lp.ObservedRole,

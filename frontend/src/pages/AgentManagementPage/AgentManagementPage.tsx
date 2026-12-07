@@ -57,15 +57,24 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     return [{ value: 'ALL', label: '全部探针状态' }, ...statuses.map((s) => ({ value: s, label: s }))];
   }, [processes]);
 
+  const csgEndpointOptions = useMemo(() => {
+    const eps = Array.from(
+      new Set((processes ?? []).map((p) => p.csg_endpoint || '').filter(Boolean))
+    ).sort();
+    return [{ value: 'ALL', label: '全部 CSG 环境' }, ...eps.map((ep) => ({ value: ep, label: ep }))];
+  }, [processes]);
+
   const procTable = useClientTable(processes ?? [], {
     defaultPageSize: 25,
     resetKey: selectedAgent?.id ?? '',
-    defaultFilters: { probeStatus: 'ALL', desiredState: 'ALL' },
+    defaultFilters: { probeStatus: 'ALL', desiredState: 'ALL', csgEndpoint: 'ALL' },
     searchFields: (proc) => [
       proc.arch_process?.name,
       proc.name,
       proc.arch_process?.code,
       proc.group_name,
+      proc.csg_endpoint,
+      proc.listen_ip,
       proc.advertise_ip,
       proc.effective_listen_port ?? proc.listen_port,
       proc.override_cmd_pattern,
@@ -75,6 +84,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     filterPredicates: {
       probeStatus: (proc, val) => (proc.probe_status || '') === val,
       desiredState: (proc, val) => (proc.probe_desired_state || 'ARMED') === val,
+      csgEndpoint: (proc, val) => (proc.csg_endpoint || '') === val,
     },
   });
 
@@ -925,6 +935,18 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                   searchPlaceholder="搜索进程名、编码、端口或命令行特征..."
                   searchTestId="agent-processes-search"
                   filters={[
+                    ...(csgEndpointOptions.length > 1
+                      ? [
+                          {
+                            key: 'csgEndpoint',
+                            ariaLabel: '按 CSG 环境过滤',
+                            value: procTable.filters.csgEndpoint,
+                            onChange: (val: string) => procTable.setFilter('csgEndpoint', val),
+                            options: csgEndpointOptions,
+                            testId: 'agent-processes-csg-filter',
+                          },
+                        ]
+                      : []),
                     {
                       key: 'probeStatus',
                       ariaLabel: '按探针状态过滤',
@@ -958,6 +980,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                   <thead>
                     <tr>
                       <th>架构物理进程</th>
+                      <th>所属环境 (CSG)</th>
                       <th>生效端点 (Effective IP:Port)</th>
                       <th>端口策略</th>
                       <th>命令行特征</th>
@@ -994,6 +1017,18 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                               </span>
                             </div>
                           </td>
+                          <td>
+                            {proc.csg_endpoint ? (
+                              <span
+                                className="code-badge code-badge--info code-font-mono"
+                                data-testid={`proc-csg-env-${proc.id}`}
+                              >
+                                {proc.csg_endpoint}
+                              </span>
+                            ) : (
+                              <span className="code-color-muted code-text-xs">未区分环境</span>
+                            )}
+                          </td>
                           <td className="code-font-mono" style={{ fontWeight: 600 }}>
                             {effPort === 0 ? (
                               isMeshTransportProcess(proc) ? (
@@ -1007,7 +1042,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                               )
                             ) : (
                               <>
-                                {`${proc.advertise_ip || '127.0.0.1'}:${effPort}`}
+                                {`${proc.listen_ip || proc.advertise_ip || '127.0.0.1'}:${effPort}`}
                                 {isMeshTransportProcess(proc) && (
                                   <span
                                     className="code-badge"

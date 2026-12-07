@@ -264,10 +264,10 @@ func EvaluateGate(c *gin.Context) {
 		return
 	}
 
-	// 3. 校验目标 Agent 上是否挂载了对应的目标进程
-	var targetProc models.Process
-	if err := models.DB.Where("agent_id = ? AND arch_process_id = ?", req.EnvAgentID, req.TargetArchProcessID).First(&targetProc).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	// 3. 校验目标 Agent 上是否挂载了对应的目标进程（按 csg_addr 精确隔离多租户挂载）
+	targetProcPtr, findProcErr := diff.FindTargetProcessForEnv(models.DB, req.EnvAgentID, req.TargetArchProcessID, req.CSGAddr)
+	if findProcErr != nil {
+		if errors.Is(findProcErr, gorm.ErrRecordNotFound) {
 			finalState.GateStatus = models.CIGateStatusRejected
 			finalState.RejectCode = models.CIGateRejectProcessNotMounted
 			finalState.HTTPStatus = http.StatusBadRequest
@@ -281,6 +281,7 @@ func EvaluateGate(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询目标进程挂载失败"})
 		return
 	}
+	targetProc := *targetProcPtr
 
 	if targetProc.ProbeStatus == models.ProbeStatusWaitingProc || targetProc.ProbeStatus == models.ProbeStatusNeedReconnect || targetProc.NeedReconnect || targetProc.ProbeStatus == models.ProbeStatusDisarmed {
 		finalState.GateStatus = models.CIGateStatusGatedEnvNotReady

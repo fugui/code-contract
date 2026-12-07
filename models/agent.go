@@ -72,18 +72,20 @@ type Agent struct {
 
 func (Agent) TableName() string { return config.TablePrefix + "agents" }
 
-// 9. Process 宿主机 Agent 架构进程 1:1 挂载实例、本地覆盖与预挂就绪表 (contract_processes)
+// 9. Process 宿主机 Agent 多租户环境（agent_id × csg_endpoint）架构进程挂载实例与预挂就绪表 (contract_processes)
 // 注：保持 process_id 主键与历史录制批次、RPC 记录分区表及重放任务的完全外键兼容
 type Process struct {
 	ID                  uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	AgentID             uint64         `gorm:"not null;uniqueIndex:uk_contract_proc_agent_arch,priority:1;uniqueIndex:uk_contract_proc_agent_port,priority:1,where:effective_listen_port > 0;index:idx_contract_proc_agent" json:"agent_id"`
 	Agent               *Agent         `gorm:"foreignKey:AgentID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"agent,omitempty"`
-	ArchProcessID       uint64         `gorm:"not null;uniqueIndex:uk_contract_proc_agent_arch,priority:2;index:idx_contract_proc_arch" json:"arch_process_id"` // 单机严格 1:1 唯一约束
+	CSGEndpoint         string         `gorm:"column:csg_endpoint;size:128;not null;default:'';uniqueIndex:uk_contract_proc_agent_arch,priority:2;uniqueIndex:uk_contract_proc_agent_port,priority:2,where:effective_listen_port > 0;index:idx_contract_proc_csg_ep" json:"csg_endpoint"`
+	ArchProcessID       uint64         `gorm:"not null;uniqueIndex:uk_contract_proc_agent_arch,priority:3;index:idx_contract_proc_arch" json:"arch_process_id"` // 同 Agent 同 CSG 环境唯一约束
 	ArchProcess         *ArchProcess   `gorm:"foreignKey:ArchProcessID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"arch_process,omitempty"`
 	OverrideListenPort  *int           `gorm:"check:chk_contract_proc_override_port,override_listen_port IS NULL OR (override_listen_port >= 0 AND override_listen_port <= 65535)" json:"override_listen_port"`                                                         // nil 表示继承 ArchProcess.DefaultListenPort
-	EffectiveListenPort int            `gorm:"not null;default:0;uniqueIndex:uk_contract_proc_agent_port,priority:2,where:effective_listen_port > 0;check:chk_contract_proc_eff_port,effective_listen_port >= 0 AND effective_listen_port <= 65535" json:"listen_port"` // 物化有效端口，保障同机非零端口互斥 (A-02)
+	EffectiveListenPort int            `gorm:"not null;default:0;uniqueIndex:uk_contract_proc_agent_port,priority:3,where:effective_listen_port > 0;check:chk_contract_proc_eff_port,effective_listen_port >= 0 AND effective_listen_port <= 65535" json:"listen_port"` // 物化有效端口，保障同机同租户环境内非零端口互斥 (A-02 + ADR-37 Q3)
 	OverrideCmdPattern  string         `gorm:"size:512;not null;default:''" json:"override_cmd_pattern"`                                                                                                                                                                // 为空表示继承 ArchProcess.DefaultCmdPattern
 	AdvertiseIP         string         `gorm:"size:64;not null;default:''" json:"advertise_ip"`                                                                                                                                                                         // 可选本地业务通信 IP，为空取所属 Agent IP
+	ListenIP            string         `gorm:"column:listen_ip;size:64;not null;default:''" json:"listen_ip"`                                                                                                                                                           // 运行期观测到的非通配实际监听 IP (ADR-37 D2/D3)
 	ExtraDownstreams    datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"extra_downstreams"`                                                                                                                                                               // 本地附加补充下游 ["IP:Port"]
 	Description         string         `gorm:"type:text" json:"description"`
 
@@ -168,4 +170,16 @@ func (p *Process) EffectiveCmdPattern() string {
 // EffectiveRootPath 返回进程生效的启动路径 / 环境 ROOT 约束
 func (p *Process) EffectiveRootPath() string {
 	return strings.TrimSpace(p.ObservedExePath)
+}
+
+// EffectiveListenIP 返回生效的监听 IP：优先非通配 ListenIP，其次 AdvertiseIP
+func (p *Process) EffectiveListenIP() string {
+	if p == nil {
+		return ""
+	}
+	lip := strings.TrimSpace(p.ListenIP)
+	if lip != "" && lip != "0.0.0.0" && lip != "::" {
+		return lip
+	}
+	return strings.TrimSpace(p.AdvertiseIP)
 }

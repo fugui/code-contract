@@ -90,6 +90,8 @@ type DiscoveryProcessGroupDTO struct {
 	IdentityFingerprint   string                    `json:"identity_fingerprint"`
 	PIDs                  []uint32                  `json:"pids"`
 	ListenPorts           []uint16                  `json:"listen_ports"`
+	ListenIP              string                    `json:"listen_ip,omitempty"`
+	CSGEndpoint           string                    `json:"csg_endpoint,omitempty"`
 	ObservedRole          string                    `json:"observed_role"`       // SERVER | CLIENT_ONLY | DUAL
 	ObservedTransports    []string                  `json:"observed_transports"` // ["TCP"] / ["MESH"] / ["TCP","MESH"]
 	LoadedLibs            []string                  `json:"loaded_libs,omitempty"`
@@ -286,16 +288,15 @@ func (s *LiveDiscoveryService) GetLiveDiscovery(ctx context.Context, agentID uin
 			report.Errors = append(report.Errors, "proc discover: "+procErr.Error())
 		}
 
-		resp, aggErr := AggregateProcessCentricForUser(s.db, agentID, report, discovered, userID, isAdmin)
+		resp, aggErr := AggregateProcessCentricWithCSG(s.db, agentID, normCSG, report, discovered, userID, isAdmin)
 		if aggErr != nil {
 			return nil, aggErr
 		}
 		resp.AgentName = agent.Name
 		resp.AgentScope = agent.Scope
-		if resp.CSGAddr == "" {
+		if normCSG != "" {
 			resp.CSGAddr = normCSG
-		}
-		if resp.CSGAddr == "" && len(resp.CSGEndpoints) > 0 {
+		} else if resp.CSGAddr == "" && len(resp.CSGEndpoints) > 0 {
 			resp.CSGAddr = resp.CSGEndpoints[0].Addr()
 		}
 
@@ -379,19 +380,29 @@ func (s *LiveDiscoveryService) fallbackFromSnapshot(agent *models.Agent, csgAddr
 
 // AggregateProcessCentric folds CSGTopologyReport + /proc DiscoveredProcess into process-centric DTOs.
 func AggregateProcessCentric(db *gorm.DB, agentID uint64, report *agentproto.CSGTopologyReport, discovered []agentproto.DiscoveredProcess) (*DiscoveryLiveRespDTO, error) {
-	return AggregateProcessCentricForUser(db, agentID, report, discovered, 0, true)
+	return AggregateProcessCentricWithCSG(db, agentID, "", report, discovered, 0, true)
 }
 
 // AggregateProcessCentricForUser folds CSGTopologyReport + /proc DiscoveredProcess with V2 PROVISIONAL visibility filtering.
 func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentproto.CSGTopologyReport, discovered []agentproto.DiscoveredProcess, userID uint, isAdmin bool) (*DiscoveryLiveRespDTO, error) {
+	return AggregateProcessCentricWithCSG(db, agentID, "", report, discovered, userID, isAdmin)
+}
+
+// AggregateProcessCentricWithCSG folds CSGTopologyReport + /proc DiscoveredProcess scoped to requestedCSGAddr.
+func AggregateProcessCentricWithCSG(db *gorm.DB, agentID uint64, requestedCSGAddr string, report *agentproto.CSGTopologyReport, discovered []agentproto.DiscoveredProcess, userID uint, isAdmin bool) (*DiscoveryLiveRespDTO, error) {
 	cleanReport := RedactCSGReport(report)
 	if cleanReport == nil {
 		cleanReport = &agentproto.CSGTopologyReport{}
 	}
 	cleanDisc := RedactDiscoveredProcesses(discovered)
 
-	// Load read-only SSOT & mounted process metadata when DB is available.
-	ssotMeta := loadSSOTReadOnlyMeta(db, agentID, userID, isAdmin)
+	effectiveCSGAddr := strings.TrimSpace(requestedCSGAddr)
+	if effectiveCSGAddr == "" && len(cleanReport.CSGEndpoints) > 0 {
+		effectiveCSGAddr = cleanReport.CSGEndpoints[0].Addr()
+	}
+
+	// Load read-only SSOT & mounted process metadata scoped to effectiveCSGAddr when DB is available.
+	ssotMeta := loadSSOTReadOnlyMeta(db, agentID, effectiveCSGAddr, userID, isAdmin)
 
 	discByPID := make(map[uint32]agentproto.DiscoveredProcess, len(cleanDisc))
 	for _, dp := range cleanDisc {
@@ -426,6 +437,8 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 		remoteNode  string
 		pids        map[uint32]struct{}
 		listenPorts map[uint16]struct{}
+		listenIP    string
+		csgEndpoint string
 		transports  map[string]struct{}
 		loadedLibs  map[string]struct{}
 		services    map[string]*svcAccum
@@ -619,6 +632,10 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 			g.listenPorts[dp.ListenPort] = struct{}{}
 		}
 		if hasDP && !isRemote {
+			g.listenIP = pickPreferredListenIP(g.listenIP, dp.ListenIP)
+			if g.csgEndpoint == "" && strings.TrimSpace(dp.CSGEndpoint) != "" {
+				g.csgEndpoint = strings.TrimSpace(dp.CSGEndpoint)
+			}
 			for _, tr := range dp.Transports {
 				if normTr := normalizeTransportLabel(tr); normTr != "" {
 					g.transports[normTr] = struct{}{}
@@ -683,6 +700,9 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 		}
 		if ls.Port > 0 && !isRemote && normTr != "MESH" {
 			g.listenPorts[ls.Port] = struct{}{}
+		}
+		if !isRemote && ls.HostIP != "" {
+			g.listenIP = pickPreferredListenIP(g.listenIP, ls.HostIP)
 		}
 
 		sa, ok := g.services[normSvc]
@@ -990,6 +1010,10 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 			transports = sortedStringSet(inferredTransports)
 		}
 
+		groupCSGEndpoint := g.csgEndpoint
+		if groupCSGEndpoint == "" && !g.isRemoteLDC {
+			groupCSGEndpoint = effectiveCSGAddr
+		}
 		dto := DiscoveryProcessGroupDTO{
 			ProcessKey:            g.processKey,
 			ProcName:              g.procName,
@@ -1000,6 +1024,8 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 			IdentityFingerprint:   g.fingerprint,
 			PIDs:                  pids,
 			ListenPorts:           ports,
+			ListenIP:              g.listenIP,
+			CSGEndpoint:           groupCSGEndpoint,
 			ObservedRole:          role,
 			ObservedTransports:    transports,
 			LoadedLibs:            sortedStringSet(g.loadedLibs),
@@ -1054,10 +1080,7 @@ func AggregateProcessCentricForUser(db *gorm.DB, agentID uint64, report *agentpr
 	if ports == nil {
 		ports = []agentproto.CSGPortUsage{}
 	}
-	csgAddr := ""
-	if len(endpoints) > 0 {
-		csgAddr = endpoints[0].Addr()
-	}
+	csgAddr := effectiveCSGAddr
 	capturedAt := cleanReport.CapturedAt
 	if capturedAt == "" {
 		capturedAt = time.Now().UTC().Format(time.RFC3339)
@@ -1087,7 +1110,7 @@ type ssotReadOnlyMeta struct {
 	protoMatchIdx   *topology.ProtoMatchIndex
 }
 
-func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool) ssotReadOnlyMeta {
+func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, csgEndpoint string, userID uint, isAdmin bool) ssotReadOnlyMeta {
 	meta := ssotReadOnlyMeta{
 		mountedByArchID: make(map[uint64]models.Process),
 		svcByName:       make(map[string]models.ModuleService),
@@ -1100,10 +1123,24 @@ func loadSSOTReadOnlyMeta(db *gorm.DB, agentID uint64, userID uint, isAdmin bool
 	_ = db.Select("id, product_id").First(&targetAgent, agentID).Error
 	pid := targetAgent.ProductID
 
+	normEp := strings.TrimSpace(csgEndpoint)
 	var procs []models.Process
-	if err := db.Where("agent_id = ?", agentID).Find(&procs).Error; err == nil {
+	if err := db.Where("agent_id = ?", agentID).Order("id ASC").Find(&procs).Error; err == nil {
 		for _, p := range procs {
-			meta.mountedByArchID[p.ArchProcessID] = p
+			pEp := strings.TrimSpace(p.CSGEndpoint)
+			if normEp == "" {
+				if existing, exists := meta.mountedByArchID[p.ArchProcessID]; !exists || (strings.TrimSpace(existing.CSGEndpoint) != "" && pEp == "") {
+					meta.mountedByArchID[p.ArchProcessID] = p
+				}
+				continue
+			}
+			if pEp == normEp {
+				meta.mountedByArchID[p.ArchProcessID] = p
+			} else if pEp == "" {
+				if _, exists := meta.mountedByArchID[p.ArchProcessID]; !exists {
+					meta.mountedByArchID[p.ArchProcessID] = p
+				}
+			}
 		}
 	}
 
@@ -1296,6 +1333,24 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func pickPreferredListenIP(existing, candidate string) string {
+	cand := strings.TrimSpace(candidate)
+	if cand == "" || cand == "0.0.0.0" || cand == "::" {
+		return existing
+	}
+	cur := strings.TrimSpace(existing)
+	if cur == "" {
+		return cand
+	}
+	isLoopback := func(ip string) bool {
+		return ip == "127.0.0.1" || ip == "::1" || strings.EqualFold(ip, "localhost")
+	}
+	if isLoopback(cur) && !isLoopback(cand) {
+		return cand
+	}
+	return cur
 }
 
 func launchDirFromPath(launchPath, workDir string) string {

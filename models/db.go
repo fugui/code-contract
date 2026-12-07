@@ -322,8 +322,21 @@ END $$;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proto_active_name ON contract_proto_schemas (product_id, name) WHERE is_active = true;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_active_proto_op ON contract_proto_operations (product_id, service_name, operation) WHERE is_active = true;`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_proto_schemas_cat_active ON contract_proto_schemas (product_id, category, is_active);`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proc_agent_port ON contract_processes (agent_id, effective_listen_port) WHERE effective_listen_port > 0;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proc_agent_arch ON contract_processes (agent_id, arch_process_id);`,
+		`DO $$
+DECLARE
+    proc_idx text;
+BEGIN
+    FOREACH proc_idx IN ARRAY ARRAY[
+        'uk_contract_proc_agent_port',
+        'uk_contract_proc_agent_arch'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = proc_idx AND indexdef NOT LIKE '%csg_endpoint%') THEN
+            EXECUTE format('DROP INDEX IF EXISTS %I', proc_idx);
+        END IF;
+    END LOOP;
+END $$;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proc_agent_port ON contract_processes (agent_id, csg_endpoint, effective_listen_port) WHERE effective_listen_port > 0;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proc_agent_arch ON contract_processes (agent_id, csg_endpoint, arch_process_id);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_golden_suite_code ON contract_golden_suites (product_id, code);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_golden_item_order ON contract_golden_suite_items (suite_id, order_no);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_replay_task_seq ON contract_replay_items (task_id, seq_no);`,

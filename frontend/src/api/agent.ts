@@ -7,6 +7,7 @@ import type {
   PaginatedResponse,
   BatchProcessMountReq,
   CSGTopologyReconcileResp,
+  AgentEnvironmentsResp,
 } from '../types';
 
 export async function listAgents(params?: {
@@ -214,4 +215,15 @@ export async function getAgentCSGTopology(
 ) {
   const qs = csgAddr ? `?csg_addr=${encodeURIComponent(csgAddr)}` : '';
   return apiRequest<CSGTopologyReconcileResp>(`/agents/${agentId}/csg/topology${qs}`);
+}
+
+export async function listAgentEnvironments(
+  agentId: string | number,
+  archProcessId?: string | number
+) {
+  const qs =
+    archProcessId !== undefined && archProcessId !== null && String(archProcessId) !== ''
+      ? `?arch_process_id=${encodeURIComponent(String(archProcessId))}`
+      : '';
+  return apiRequest<AgentEnvironmentsResp>(`/agents/${agentId}/environments${qs}`);
 }

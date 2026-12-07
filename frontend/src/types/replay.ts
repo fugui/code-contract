@@ -40,6 +40,15 @@ export interface CSGResolution {
   note?: string;
 }
 
+export interface DialTargetCandidate {
+  service_name: string;
+  instance_name?: string;
+  pid: number;
+  dial_addr: string;
+  transport: string;
+  source?: string;
+}
+
 export interface CSGSandboxReport {
   strategy: CSGReplayStrategy;
   csg_addr?: string;
@@ -52,6 +61,18 @@ export interface CSGSandboxReport {
   cleanup_completed: boolean;
   error_code?: string;
   error_message?: string;
+  resolved_csg_endpoint?: string;
+  resolved_tenant_root?: string;
+  resolve_source?: string;
+  resolved_dial_addr?: string;
+  resolved_transport?: string;
+  resolved_pid?: number;
+  registered_dial_addr?: string;
+  dial_target_adapted?: boolean;
+  strict_pin?: boolean;
+  strict_pin_overridden?: boolean;
+  adaptation_note?: string;
+  candidates?: DialTargetCandidate[];
 }
 
 export interface ReplayTask {
@@ -80,6 +101,13 @@ export interface ReplayTask {
   mock_events?: MockTraceEvent[];
   csg_strategy?: CSGReplayStrategy;
   csg_sandbox_report?: CSGSandboxReport;
+  resolved_csg_endpoint?: string;
+  resolve_source?: string;
+  resolved_dial_addr?: string;
+  resolved_transport?: string;
+  resolved_pid?: number;
+  registered_dial_addr?: string;
+  dial_target_adapted?: boolean;
   error_message?: string;
   created_at?: string;
   updated_at?: string;

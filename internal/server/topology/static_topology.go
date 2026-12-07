@@ -144,6 +144,7 @@ type UpdateModuleServiceInput struct {
 // ProcessInput 进程部署与模块承载映射新增/修改入参
 type ProcessInput struct {
 	AgentID            uint64
+	CSGEndpoint        string
 	ArchProcessID      uint64
 	GroupName          string
 	Name               string
@@ -151,6 +152,7 @@ type ProcessInput struct {
 	OverrideListenPort *int
 	OverrideCmdPattern string
 	AdvertiseIP        string
+	ListenIP           string
 	CmdPattern         string
 	ModuleIDs          []uint64
 	ExtraDownstreams   []string
@@ -1020,9 +1022,12 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 		return nil, ErrInvalidListenPort
 	}
 
+	csgEndpoint := strings.TrimSpace(in.CSGEndpoint)
+	listenIP := strings.TrimSpace(in.ListenIP)
+
 	if effectiveListenPort > 0 {
 		var portCount int64
-		if err := db.Model(&models.Process{}).Where("agent_id = ? AND effective_listen_port = ?", in.AgentID, effectiveListenPort).Count(&portCount).Error; err != nil {
+		if err := db.Model(&models.Process{}).Where("agent_id = ? AND csg_endpoint = ? AND effective_listen_port = ?", in.AgentID, csgEndpoint, effectiveListenPort).Count(&portCount).Error; err != nil {
 			return nil, err
 		}
 		if portCount > 0 {
@@ -1031,7 +1036,7 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 	}
 
 	var archMountCount int64
-	if err := db.Model(&models.Process{}).Where("agent_id = ? AND arch_process_id = ?", in.AgentID, in.ArchProcessID).Count(&archMountCount).Error; err != nil {
+	if err := db.Model(&models.Process{}).Where("agent_id = ? AND csg_endpoint = ? AND arch_process_id = ?", in.AgentID, csgEndpoint, in.ArchProcessID).Count(&archMountCount).Error; err != nil {
 		return nil, err
 	}
 	if archMountCount > 0 {
@@ -1050,11 +1055,13 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 
 	proc := &models.Process{
 		AgentID:             in.AgentID,
+		CSGEndpoint:         csgEndpoint,
 		ArchProcessID:       in.ArchProcessID,
 		OverrideListenPort:  in.OverrideListenPort,
 		EffectiveListenPort: effectiveListenPort,
 		OverrideCmdPattern:  strings.TrimSpace(in.OverrideCmdPattern),
 		AdvertiseIP:         strings.TrimSpace(in.AdvertiseIP),
+		ListenIP:            listenIP,
 		ExtraDownstreams:    datatypes.JSON(extraJSON),
 		Description:         in.Description,
 		ProbeDesiredState:   desiredState,
@@ -1068,6 +1075,9 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(proc).Error; err != nil {
+			if strings.Contains(err.Error(), "uk_contract_proc_agent_arch") {
+				return ErrDuplicateProcessName
+			}
 			if strings.Contains(err.Error(), "duplicate") || strings.Contains(err.Error(), "23505") {
 				return ErrDuplicateProcessPort
 			}
@@ -1145,9 +1155,26 @@ func UpdateProcess(db *gorm.DB, procID uint64, in ProcessInput) (*models.Process
 		return nil, nil, ErrInvalidListenPort
 	}
 
+	if csgEp := strings.TrimSpace(in.CSGEndpoint); csgEp != "" {
+		after.CSGEndpoint = csgEp
+	}
+	if lip := strings.TrimSpace(in.ListenIP); lip != "" {
+		after.ListenIP = lip
+	}
+
+	if after.CSGEndpoint != before.CSGEndpoint {
+		var dupArch int64
+		if err := db.Model(&models.Process{}).Where("agent_id = ? AND csg_endpoint = ? AND id != ? AND arch_process_id = ?", before.AgentID, after.CSGEndpoint, procID, before.ArchProcessID).Count(&dupArch).Error; err != nil {
+			return nil, nil, err
+		}
+		if dupArch > 0 {
+			return nil, nil, ErrDuplicateProcessName
+		}
+	}
+
 	if effectiveListenPort > 0 {
 		var portCount int64
-		if err := db.Model(&models.Process{}).Where("agent_id = ? AND id != ? AND effective_listen_port = ?", before.AgentID, procID, effectiveListenPort).Count(&portCount).Error; err != nil {
+		if err := db.Model(&models.Process{}).Where("agent_id = ? AND csg_endpoint = ? AND id != ? AND effective_listen_port = ?", before.AgentID, after.CSGEndpoint, procID, effectiveListenPort).Count(&portCount).Error; err != nil {
 			return nil, nil, err
 		}
 		if portCount > 0 {
@@ -1176,10 +1203,12 @@ func UpdateProcess(db *gorm.DB, procID uint64, in ProcessInput) (*models.Process
 
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&models.Process{}).Where("id = ?", procID).Updates(map[string]interface{}{
+			"csg_endpoint":          after.CSGEndpoint,
 			"override_listen_port":  after.OverrideListenPort,
 			"effective_listen_port": after.EffectiveListenPort,
 			"override_cmd_pattern":  after.OverrideCmdPattern,
 			"advertise_ip":          after.AdvertiseIP,
+			"listen_ip":             after.ListenIP,
 			"extra_downstreams":     after.ExtraDownstreams,
 			"probe_desired_state":   after.ProbeDesiredState,
 			"description":           after.Description,
@@ -1590,13 +1619,18 @@ func CompileProcessDownstreams(db *gorm.DB, procID uint64, batchProcessIDs []uin
 			if targetArchPID == 0 {
 				return
 			}
-			// 优先检查同机挂载 (同一 AgentID)
+			// 优先检查同机同 csg_endpoint 挂载 (严格按租户环境隔离，绝不跨租户串线)
 			var tgtProc models.Process
-			err := db.Preload("Agent").Where("agent_id = ? AND arch_process_id = ?", proc.AgentID, targetArchPID).First(&tgtProc).Error
+			procEp := strings.TrimSpace(proc.CSGEndpoint)
+			err := db.Preload("Agent").Where("agent_id = ? AND csg_endpoint = ? AND arch_process_id = ?", proc.AgentID, procEp, targetArchPID).First(&tgtProc).Error
+			if err != nil && procEp != "" {
+				// 允许回落同机未绑定端点的共享底座进程，绝不匹配其他非空 csg_endpoint 租户
+				err = db.Preload("Agent").Where("agent_id = ? AND csg_endpoint = '' AND arch_process_id = ?", proc.AgentID, targetArchPID).First(&tgtProc).Error
+			}
 			if err == nil && tgtProc.EffectiveListenPort > 0 {
 				tgtIP := extractHostFromEndpoint(proc.Agent.Endpoint)
-				if tgtProc.AdvertiseIP != "" {
-					tgtIP = tgtProc.AdvertiseIP
+				if effIP := tgtProc.EffectiveListenIP(); effIP != "" {
+					tgtIP = effIP
 				}
 				if tgtIP != "" {
 					declaredEndpoints = append(declaredEndpoints, agentproto.DownstreamEndpoint{
@@ -1625,11 +1659,11 @@ func CompileProcessDownstreams(db *gorm.DB, procID uint64, batchProcessIDs []uin
 
 			if fallbackAgentID > 0 {
 				var fbProc models.Process
-				err := db.Preload("Agent").Where("agent_id = ? AND arch_process_id = ?", fallbackAgentID, targetArchPID).First(&fbProc).Error
+				err := db.Preload("Agent").Where("agent_id = ? AND arch_process_id = ?", fallbackAgentID, targetArchPID).Order("CASE WHEN csg_endpoint = '' THEN 0 ELSE 1 END ASC, id ASC").First(&fbProc).Error
 				if err == nil && fbProc.EffectiveListenPort > 0 && fbProc.Agent != nil {
 					tgtIP := extractHostFromEndpoint(fbProc.Agent.Endpoint)
-					if fbProc.AdvertiseIP != "" {
-						tgtIP = fbProc.AdvertiseIP
+					if effIP := fbProc.EffectiveListenIP(); effIP != "" {
+						tgtIP = effIP
 					}
 					if tgtIP != "" {
 						declaredEndpoints = append(declaredEndpoints, agentproto.DownstreamEndpoint{
@@ -1672,14 +1706,16 @@ func CompileProcessDownstreams(db *gorm.DB, procID uint64, batchProcessIDs []uin
 		}
 	}
 
-	// 2. 同机全部已挂载非零端口 (满足 ArmedDownstreams ⊇ SingleAgentCapturingDownstreams 超集不变量)
+	// 2. 同机同 csg_endpoint 全部已挂载非零端口 (满足 ArmedDownstreams ⊇ SingleAgentCapturingDownstreams 超集不变量，且跨租户不串线)
 	var peerEndpoints []agentproto.DownstreamEndpoint
 	var peerProcs []models.Process
-	_ = db.Preload("Agent").Preload("ArchProcess").Where("agent_id = ? AND id != ? AND effective_listen_port > 0", proc.AgentID, proc.ID).Find(&peerProcs).Error
+	_ = db.Preload("Agent").Preload("ArchProcess").
+		Where("agent_id = ? AND csg_endpoint = ? AND id != ? AND effective_listen_port > 0", proc.AgentID, strings.TrimSpace(proc.CSGEndpoint), proc.ID).
+		Find(&peerProcs).Error
 	for _, pp := range peerProcs {
 		pIP := extractHostFromEndpoint(proc.Agent.Endpoint)
-		if pp.AdvertiseIP != "" {
-			pIP = pp.AdvertiseIP
+		if effIP := pp.EffectiveListenIP(); effIP != "" {
+			pIP = effIP
 		}
 		pCode := ""
 		if pp.ArchProcess != nil {

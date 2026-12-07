@@ -97,6 +97,8 @@ export async function executeGoldenSuite(
     timeout_ms?: number;
     csg_strategy?: CSGReplayStrategy;
     csg_addr?: string;
+    explicit_dial_addr?: string;
+    strict_dial_target?: boolean;
   }
 ): Promise<ReplayTask> {
   return apiRequest<ReplayTask>(`/golden-suites/${id}/execute`, {

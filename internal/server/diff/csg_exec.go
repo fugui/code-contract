@@ -19,6 +19,7 @@ import (
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -410,6 +411,100 @@ func recordDialTargetAudit(task *models.ReplayTask, report *agentproto.CSGSandbo
 			Username:   fmt.Sprintf("user_%d", userID),
 			StatusCode: http.StatusOK,
 		})
+	}
+}
+
+// FindTargetProcessForEnv 按 (agent_id, csg_endpoint, arch_process_id) 精准解析目标挂载进程 (ADR-37 P1)
+func FindTargetProcessForEnv(db *gorm.DB, agentID, archProcessID uint64, csgAddr string) (*models.Process, error) {
+	if db == nil {
+		return nil, errors.New("nil db")
+	}
+	var procs []models.Process
+	if err := db.Preload("ArchProcess").
+		Where("agent_id = ? AND arch_process_id = ?", agentID, archProcessID).
+		Order("id ASC").
+		Find(&procs).Error; err != nil {
+		return nil, err
+	}
+	if len(procs) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	normCSG := strings.TrimSpace(csgAddr)
+	if normCSG != "" {
+		for i := range procs {
+			if strings.TrimSpace(procs[i].CSGEndpoint) == normCSG {
+				p := procs[i]
+				return &p, nil
+			}
+		}
+		for i := range procs {
+			if strings.TrimSpace(procs[i].CSGEndpoint) == "" {
+				p := procs[i]
+				return &p, nil
+			}
+		}
+	}
+	bestIdx := 0
+	bestScore := -1
+	for i := range procs {
+		score := 0
+		if strings.TrimSpace(procs[i].CSGEndpoint) == "" {
+			score += 2
+		}
+		if procs[i].ProbeStatus == models.ProbeStatusReady && !procs[i].NeedReconnect {
+			score += 1
+		}
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	p := procs[bestIdx]
+	return &p, nil
+}
+
+// applySandboxReportToTaskUpdates 同步将 CSGSandboxReport 写入 JSONB 列与 7 个 D5 审计提升列
+func applySandboxReportToTaskUpdates(updates map[string]interface{}, task *models.ReplayTask, report *agentproto.CSGSandboxReport) {
+	if report == nil {
+		return
+	}
+	if raw, err := json.Marshal(report); err == nil && len(raw) > 0 {
+		j := datatypes.JSON(raw)
+		if updates != nil {
+			updates["csg_sandbox_report"] = j
+		}
+		if task != nil {
+			task.CSGSandboxReport = j
+		}
+	}
+	resolvedCSG := strings.TrimSpace(report.ResolvedCSGEndpoint)
+	if resolvedCSG == "" {
+		resolvedCSG = strings.TrimSpace(report.CSGAddr)
+	}
+	resolveSource := strings.TrimSpace(report.ResolveSource)
+	resolvedDialAddr := strings.TrimSpace(report.ResolvedDialAddr)
+	resolvedTransport := strings.TrimSpace(report.ResolvedTransport)
+	resolvedPID := report.ResolvedPID
+	registeredDialAddr := strings.TrimSpace(report.RegisteredDialAddr)
+	dialTargetAdapted := report.DialTargetAdapted
+
+	if updates != nil {
+		updates["resolved_csg_endpoint"] = resolvedCSG
+		updates["resolve_source"] = resolveSource
+		updates["resolved_dial_addr"] = resolvedDialAddr
+		updates["resolved_transport"] = resolvedTransport
+		updates["resolved_pid"] = resolvedPID
+		updates["registered_dial_addr"] = registeredDialAddr
+		updates["dial_target_adapted"] = dialTargetAdapted
+	}
+	if task != nil {
+		task.ResolvedCSGEndpoint = resolvedCSG
+		task.ResolveSource = resolveSource
+		task.ResolvedDialAddr = resolvedDialAddr
+		task.ResolvedTransport = resolvedTransport
+		task.ResolvedPID = resolvedPID
+		task.RegisteredDialAddr = registeredDialAddr
+		task.DialTargetAdapted = dialTargetAdapted
 	}
 }
 

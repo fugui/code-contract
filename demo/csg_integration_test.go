@@ -3,16 +3,23 @@ package demo_test
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"code-common/backend/testdb"
+	"code-contract/config"
 	"code-contract/demo/pkg/crosframe"
 	"code-contract/demo/pkg/payment"
 	"code-contract/demo/pkg/proto/accountpb"
@@ -20,6 +27,10 @@ import (
 	"code-contract/demo/pkg/proto/orderpb"
 	"code-contract/demo/pkg/proto/paymentpb"
 	"code-contract/internal/agent/csg"
+	"code-contract/internal/server/decoder"
+	"code-contract/internal/server/diff"
+	"code-contract/internal/server/discovery"
+	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
 	"code-contract/pkg/csgdlink"
@@ -848,5 +859,299 @@ func TestDemoCSG_ADR37_DualEnvLivePassthroughAdaptationAndMesh422(t *testing.T) 
 	var driftErr *csg.DialTargetDriftError
 	if !errors.As(errStrict, &driftErr) || driftErr.ResolvedAddr != addrB {
 		t.Fatalf("expected DialTargetDriftError for envB (%s), got %v", addrB, errStrict)
+	}
+}
+
+type demoMultiTenantFetcher struct {
+	reportsByCSG map[string]*agentproto.CSGTopologyReport
+	procsByCSG   map[string][]agentproto.DiscoveredProcess
+}
+
+func (f *demoMultiTenantFetcher) FetchAgentCSGTopology(_ context.Context, _ uint64, csgAddr string, _ uint, _ bool) (*agentproto.CSGTopologyReport, error) {
+	return f.reportsByCSG[csgAddr], nil
+}
+
+func (f *demoMultiTenantFetcher) FetchAgentDiscoveredProcesses(_ context.Context, _ uint64, _ uint, _ bool) ([]agentproto.DiscoveredProcess, error) {
+	return f.procsByCSG[""], nil
+}
+
+func (f *demoMultiTenantFetcher) FetchAgentDiscoveredProcessesWithCSG(_ context.Context, _ uint64, csgAddr string, _ uint, _ bool) ([]agentproto.DiscoveredProcess, error) {
+	return f.procsByCSG[csgAddr], nil
+}
+
+// TestDemoCSG_ADR37_P1_MultiTenantMountReconcileAndExecute 端到端验证 ADR-37 P1：
+// 同一宿主机 Agent 上同时存在 root 与 tenant-a 两套 CSG 控制面及双实例 SUT，
+// 完成多租户并发纳管、Reconciler 分桶保活互不覆盖、以及按 TargetCSGAddr 精准路由真实拨号与 D5 提升列持久化。
+func TestDemoCSG_ADR37_P1_MultiTenantMountReconcileAndExecute(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. 启动双 CSG 模拟节点与双实例 OrderService SUT
+	csgRoot := csgmock.NewMockCSGServer("127.0.0.1:0")
+	if err := csgRoot.Start(); err != nil {
+		t.Fatalf("csgRoot.Start failed: %v", err)
+	}
+	defer csgRoot.Close()
+
+	csgTenantA := csgmock.NewMockCSGServer("127.0.0.1:0")
+	if err := csgTenantA.Start(); err != nil {
+		t.Fatalf("csgTenantA.Start failed: %v", err)
+	}
+	defer csgTenantA.Close()
+
+	var rootHits, tenantAHits atomic.Int32
+	sutRoot := crosframe.NewServer("127.0.0.1:0", "ADR37-ROOT")
+	sutRoot.SetCSGAddr(csgRoot.Addr())
+	sutRoot.Register("OrderService-OrderService", "CreateOrder", func(_ context.Context, _ *crosrpc.ParsedPacket, _ []byte) (uint32, []byte, error) {
+		rootHits.Add(1)
+		b, _ := proto.Marshal(&orderpb.CreateOrderRsp{Code: 0, OrderId: "ROOT-ORD", Status: "CREATED"})
+		return 0, b, nil
+	})
+	if err := sutRoot.Start(); err != nil {
+		t.Fatalf("sutRoot.Start failed: %v", err)
+	}
+	defer func() { _ = sutRoot.Stop() }()
+
+	sutTenantA := crosframe.NewServer("127.0.0.1:0", "ADR37-TENANT-A")
+	sutTenantA.SetCSGAddr(csgTenantA.Addr())
+	sutTenantA.Register("OrderService-OrderService", "CreateOrder", func(_ context.Context, _ *crosrpc.ParsedPacket, _ []byte) (uint32, []byte, error) {
+		tenantAHits.Add(1)
+		b, _ := proto.Marshal(&orderpb.CreateOrderRsp{Code: 0, OrderId: "TENANT-A-ORD", Status: "CREATED"})
+		return 0, b, nil
+	})
+	if err := sutTenantA.Start(); err != nil {
+		t.Fatalf("sutTenantA.Start failed: %v", err)
+	}
+	defer func() { _ = sutTenantA.Stop() }()
+
+	rootAddr := sutRoot.Addr().String()
+	tenantAAddr := sutTenantA.Addr().String()
+	rootTCPPort := uint16(sutRoot.Addr().(*net.TCPAddr).Port)
+	tenantATCPPort := uint16(sutTenantA.Addr().(*net.TCPAddr).Port)
+
+	// 2. 启动仿真 Agent HTTP 端点：收到执行请求后使用真实 csg.ResolveDialTarget + crosframe TCP 拨号
+	var resultsMu sync.Mutex
+	resultsByTaskID := make(map[string]agentproto.ReplayTaskResultResp)
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/agent/v1/replays/execute" && r.Method == http.MethodPost {
+			var req agentproto.ExecuteReplayReq
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			resolved, resErr := csg.ResolveDialTarget(r.Context(), csg.DialTargetResolveInput{
+				Strategy:        req.CSGStrategy,
+				CSGAddr:         req.CSGAddr,
+				FallbackHostIP:  "127.0.0.1",
+				ProcessSpec:     req.ProcessSpec,
+				IngressServices: []string{"OrderService-OrderService"},
+				StrictPin:       req.StrictDialTarget,
+				Timeout:         2 * time.Second,
+			})
+			if resErr != nil {
+				http.Error(w, resErr.Error(), http.StatusConflict)
+				return
+			}
+			cli := crosframe.NewClient(resolved.DialAddr, 2*time.Second)
+			defer func() { _ = cli.Close() }()
+			reqPayload, _ := proto.Marshal(&orderpb.CreateOrderReq{UserId: "u-37", SkuId: "sku-1", Quantity: 1})
+			_, rspBytes, invErr := cli.Invoke(r.Context(), "OrderService-OrderService", "CreateOrder", &crosrpc.TraceKeyExt{TraceID: 0x3701, SpanID: 1}, reqPayload)
+			if invErr != nil {
+				http.Error(w, invErr.Error(), http.StatusBadGateway)
+				return
+			}
+			var rspProto orderpb.CreateOrderRsp
+			_ = proto.Unmarshal(rspBytes, &rspProto)
+
+			var items []agentproto.ReplayItemDetail
+			for idx, it := range req.IngressItems {
+				items = append(items, agentproto.ReplayItemDetail{
+					RecordID:     it.RecordID,
+					SeqNo:        int64(idx + 1),
+					ServiceName:  "OrderService-OrderService",
+					Operation:    "CreateOrder",
+					Status:       "PASS",
+					LatencyUs:    500,
+					ActualRspHex: hex.EncodeToString(rspBytes),
+				})
+			}
+			sandbox := agentproto.CSGSandboxReport{
+				Strategy:            req.CSGStrategy,
+				CSGAddr:             req.CSGAddr,
+				ResolvedCSGEndpoint: resolved.CSGEndpoint,
+				ResolveSource:       resolved.ResolveSource,
+				ResolvedDialAddr:    resolved.DialAddr,
+				ResolvedTransport:   resolved.Transport,
+				ResolvedPID:         resolved.ResolvedPID,
+				RegisteredDialAddr:  resolved.RegisteredDialAddr,
+				DialTargetAdapted:   resolved.Adapted,
+				CleanupCompleted:    true,
+			}
+			resultsMu.Lock()
+			resultsByTaskID[fmt.Sprintf("%d", req.TaskID)] = agentproto.ReplayTaskResultResp{
+				TaskID:           req.TaskID,
+				Status:           "PASS",
+				TotalRequests:    len(items),
+				PassedRequests:   len(items),
+				Items:            items,
+				CSGSandboxReport: &sandbox,
+			}
+			resultsMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":             "ARMED",
+				"csg_sandbox_report": sandbox,
+				"extra_order_id":     rspProto.OrderId,
+			})
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/agent/v1/replays/") && strings.HasSuffix(r.URL.Path, "/result") {
+			trimmed := strings.TrimPrefix(r.URL.Path, "/agent/v1/replays/")
+			taskIDStr := strings.TrimSuffix(trimmed, "/result")
+			resultsMu.Lock()
+			resp, ok := resultsByTaskID[taskIDStr]
+			resultsMu.Unlock()
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer agentSrv.Close()
+
+	// 3. 初始化隔离库、Agent、逻辑 ArchProcess 与双租户 Enroll + Reconcile
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB failed: %v", err)
+	}
+	var adminUser models.User
+	if err := db.First(&adminUser).Error; err != nil {
+		t.Fatalf("load seed user failed: %v", err)
+	}
+	grp := models.ArchProcessGroup{Code: "PG_DEMO_ADR37", Name: "多租户演示"}
+	if err := db.Create(&grp).Error; err != nil {
+		t.Fatalf("create grp failed: %v", err)
+	}
+	archProc := models.ArchProcess{
+		GroupID: models.Uint64Ptr(grp.ID), Code: "OrderService", Name: "订单服务",
+		DefaultListenPort: int(rootTCPPort), DefaultCmdPattern: "OrderService",
+	}
+	if err := db.Create(&archProc).Error; err != nil {
+		t.Fatalf("create archProc failed: %v", err)
+	}
+	agent := models.Agent{
+		Name: "demo-host-shared", Endpoint: agentSrv.URL, Scope: models.ScopeShared,
+		Status: models.AgentStatusOnline, CreatedBy: adminUser.ID, UpdatedBy: adminUser.ID,
+	}
+	if err := db.Create(&agent).Error; err != nil {
+		t.Fatalf("create agent failed: %v", err)
+	}
+
+	epRoot := csgRoot.Addr()
+	epTenantA := csgTenantA.Addr()
+	fetcher := &demoMultiTenantFetcher{
+		reportsByCSG: map[string]*agentproto.CSGTopologyReport{
+			epRoot: {
+				DiscoveryMode: "CROSTCP_RPCMON",
+				CSGEndpoints:  []agentproto.CSGEndpointInfo{{ListenIP: "127.0.0.1", WorkDir: "/home/root/SW", Source: "PROC_LISTEN"}},
+				Services: []agentproto.CSGServiceInfo{
+					{ServiceName: "OrderService-OrderService", Addr: "tcp://ipv4:" + rootAddr, Transport: "TCP", HostIP: "127.0.0.1", Port: rootTCPPort, ServerPID: 31001, ServerProc: "OrderService", IsLocal: true},
+				},
+			},
+			epTenantA: {
+				DiscoveryMode: "CROSTCP_RPCMON",
+				CSGEndpoints:  []agentproto.CSGEndpointInfo{{ListenIP: "127.0.0.1", WorkDir: "/home/tenant-a/SW", Source: "PROC_LISTEN"}},
+				Services: []agentproto.CSGServiceInfo{
+					{ServiceName: "OrderService-OrderService", Addr: "tcp://ipv4:" + tenantAAddr, Transport: "TCP", HostIP: "127.0.0.1", Port: tenantATCPPort, ServerPID: 32001, ServerProc: "OrderService", IsLocal: true},
+				},
+			},
+		},
+		procsByCSG: map[string][]agentproto.DiscoveredProcess{
+			epRoot:    {{PID: 31001, ListenPort: rootTCPPort, ListenIP: "127.0.0.1", CSGEndpoint: epRoot, ExeName: "OrderService", Cmdline: "/home/root/SW/bin/OrderService --env=root", Transports: []string{"TCP"}}},
+			epTenantA: {{PID: 32001, ListenPort: tenantATCPPort, ListenIP: "127.0.0.1", CSGEndpoint: epTenantA, ExeName: "OrderService", Cmdline: "/home/tenant-a/SW/bin/OrderService --env=tenant-a", Transports: []string{"TCP"}}},
+		},
+	}
+
+	liveSvc := discovery.NewLiveDiscoveryService(db, fetcher)
+	for _, ep := range []string{epRoot, epTenantA} {
+		live, lErr := liveSvc.GetLiveDiscovery(ctx, agent.ID, ep, false, adminUser.ID, true)
+		if lErr != nil || len(live.Processes) != 1 {
+			t.Fatalf("GetLiveDiscovery(%s) failed: err=%v procs=%+v", ep, lErr, live)
+		}
+		res, eErr := discovery.Enroll(ctx, db, liveSvc, discovery.EnrollInput{
+			AgentID: agent.ID, CSGAddr: ep,
+			Items:      []discovery.EnrollItemInput{{ProcessKey: live.Processes[0].ProcessKey}},
+			OperatorID: adminUser.ID, IsAdmin: true, BypassRateLimit: true,
+		})
+		if eErr != nil || len(res.Enrolled) != 1 {
+			t.Fatalf("Enroll(%s) failed: err=%v res=%+v", ep, eErr, res)
+		}
+	}
+
+	reconciler := discovery.NewPhysicalReconciler(db, liveSvc)
+	if err := reconciler.ReconcileAgent(ctx, agent.ID); err != nil {
+		t.Fatalf("ReconcileAgent failed: %v", err)
+	}
+
+	var procs []models.Process
+	if err := db.Where("agent_id = ? AND arch_process_id = ?", agent.ID, archProc.ID).Order("csg_endpoint ASC").Find(&procs).Error; err != nil {
+		t.Fatalf("query mounted processes failed: %v", err)
+	}
+	if len(procs) != 2 {
+		t.Fatalf("expected 2 concurrent Process mounts for same ArchProcess, got %d (%+v)", len(procs), procs)
+	}
+	// 置为 READY 模拟探针已激活待命
+	if err := db.Model(&models.Process{}).Where("agent_id = ?", agent.ID).Update("probe_status", models.ProbeStatusReady).Error; err != nil {
+		t.Fatalf("mark READY failed: %v", err)
+	}
+
+	// 4. 创建黄金套件并通过 ReplayScheduler 指定 epTenantA 执行
+	suite := models.GoldenSuite{
+		Code: "GS_DEMO_ADR37", Name: "多租户实测闭环套件", ArchProcessID: archProc.ID,
+		Status: models.GoldenSuiteStatusActive, ItemCount: 1, CreatedBy: adminUser.ID, UpdatedBy: adminUser.ID,
+	}
+	if err := db.Create(&suite).Error; err != nil {
+		t.Fatalf("create suite failed: %v", err)
+	}
+	reqPkt, _ := proto.Marshal(&orderpb.CreateOrderReq{UserId: "u-37", SkuId: "sku-1", Quantity: 1})
+	rspPkt, _ := proto.Marshal(&orderpb.CreateOrderRsp{Code: 0, OrderId: "TENANT-A-ORD", Status: "CREATED"})
+	if err := db.Create(&models.GoldenSuiteItem{
+		SuiteID: suite.ID, OrderNo: 1, Name: "CreateOrderCase",
+		ServiceName: "OrderService-OrderService", Operation: "CreateOrder",
+		RawReqPacket: reqPkt, RawRspPacket: rspPkt,
+	}).Error; err != nil {
+		t.Fatalf("create golden item failed: %v", err)
+	}
+
+	decReg, err := decoder.NewRegistry(db)
+	if err != nil {
+		t.Fatalf("NewRegistry failed: %v", err)
+	}
+	sched := diff.NewReplayScheduler(db, decReg)
+	task, err := sched.ExecuteGoldenSuiteWithOptions(ctx, suite.ID, agent.ID, "MANUAL", adminUser.ID, true, 5000, diff.GoldenSuiteExecOptions{
+		CSGStrategy: "PASSTHROUGH",
+		CSGAddr:     epTenantA,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteGoldenSuiteWithOptions failed: %v", err)
+	}
+
+	if tenantAHits.Load() != 1 || rootHits.Load() != 0 {
+		t.Fatalf("expected request routed exclusively to sutTenantA (root=%d tenantA=%d)", rootHits.Load(), tenantAHits.Load())
+	}
+	if task.ResolvedCSGEndpoint != epTenantA || task.ResolveSource != agentproto.ResolveSourceCSGSub ||
+		task.ResolvedDialAddr != tenantAAddr || task.ResolvedTransport != "TCP" ||
+		task.RegisteredDialAddr != tenantAAddr || task.DialTargetAdapted {
+		t.Fatalf("unexpected D5 promoted columns on ReplayTask: %+v", task)
+	}
+
+	filtered, total, err := sched.ListTasks(ctx, diff.ReplayTaskListQuery{
+		ResolvedCSGEndpoint: epTenantA,
+		ResolveSource:       agentproto.ResolveSourceCSGSub,
+	}, adminUser.ID, true)
+	if err != nil || total != 1 || len(filtered) != 1 || filtered[0].ID != task.ID {
+		t.Fatalf("expected ListTasks filter to return task %d, got err=%v total=%d items=%+v", task.ID, err, total, filtered)
 	}
 }
