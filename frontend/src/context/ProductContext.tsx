@@ -17,6 +17,7 @@ import { useModuleUser } from './ModuleUserContext';
 import {
   getActiveProductId,
   parseValidProductId,
+  resolveProductParamSyncAction,
   setActiveProductId,
 } from './productStore';
 
@@ -48,30 +49,60 @@ const ProductContext = createContext<ProductContextValue>({
 
 const RouterProductParamSync: React.FC<{
   activeProductId: number | null;
-  onUrlProductDetected: (productId: number) => void;
+  onUrlProductDetected: (productId: number) => boolean;
 }> = ({ activeProductId, onUrlProductDetected }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlPid = parseValidProductId(searchParams.get('product_id'));
 
-  useEffect(() => {
-    if (urlPid !== null && urlPid !== activeProductId) {
-      onUrlProductDetected(urlPid);
-    }
-  }, [urlPid, activeProductId, onUrlProductDetected]);
+  const initializedRef = useRef(false);
+  const prevActiveIdRef = useRef<number | null>(activeProductId);
+  const prevUrlPidRef = useRef<number | null>(urlPid);
+  const pendingUrlPidRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (activeProductId === null) return;
-    const current = parseValidProductId(searchParams.get('product_id'));
-    if (current === activeProductId) return;
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.set('product_id', String(activeProductId));
-        return next;
-      },
-      { replace: true }
-    );
-  }, [activeProductId, searchParams, setSearchParams]);
+    const action = resolveProductParamSyncAction({
+      initialized: initializedRef.current,
+      prevActiveProductId: prevActiveIdRef.current,
+      activeProductId,
+      prevUrlProductId: prevUrlPidRef.current,
+      urlProductId: urlPid,
+      pendingUrlProductId: pendingUrlPidRef.current,
+    });
+
+    initializedRef.current = true;
+    prevActiveIdRef.current = activeProductId;
+    prevUrlPidRef.current = urlPid;
+    if (urlPid === pendingUrlPidRef.current) {
+      pendingUrlPidRef.current = null;
+    }
+
+    const writeUrlProductId = (targetId: number) => {
+      pendingUrlPidRef.current = targetId;
+      setSearchParams(
+        (prev) => {
+          if (parseValidProductId(prev.get('product_id')) === targetId) {
+            return prev;
+          }
+          const next = new URLSearchParams(prev);
+          next.set('product_id', String(targetId));
+          return next;
+        },
+        { replace: true }
+      );
+    };
+
+    if (action.type === 'sync_state_from_url') {
+      const accepted = onUrlProductDetected(action.productId);
+      if (!accepted && activeProductId !== null) {
+        writeUrlProductId(activeProductId);
+      }
+      return;
+    }
+
+    if (action.type === 'sync_url_from_state') {
+      writeUrlProductId(action.productId);
+    }
+  }, [activeProductId, urlPid, onUrlProductDetected, setSearchParams]);
 
   return null;
 };
@@ -119,8 +150,12 @@ export const ProductProvider: React.FC<ProductProviderProps> = ({
     const normalized = parseValidProductId(nextId);
     const prevId = activeIdRef.current;
     setActiveProductId(normalized);
+    if (prevId === normalized) {
+      return;
+    }
+    activeIdRef.current = normalized;
     setActiveProductIdState(normalized);
-    if (bumpRevision && prevId !== null && normalized !== null && prevId !== normalized) {
+    if (bumpRevision && prevId !== null && normalized !== null) {
       archApi.clearTopologyGraphCache();
       clearProtoDocsClientCache();
       resetProductSSEStreams();
@@ -196,13 +231,14 @@ export const ProductProvider: React.FC<ProductProviderProps> = ({
   }, [initialProducts, loadingUser, user?.id, reloadProducts, applySelection]);
 
   const handleUrlProductDetected = useCallback(
-    (urlPid: number) => {
+    (urlPid: number): boolean => {
       if (products.length > 0 && !products.some((p) => p.id === urlPid)) {
-        return;
+        return false;
       }
       if (urlPid !== activeIdRef.current) {
         applySelection(urlPid, true);
       }
+      return true;
     },
     [products, applySelection]
   );

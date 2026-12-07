@@ -8,6 +8,7 @@ import {
   __resetProductStoreForTests,
   getActiveProductId,
   parseValidProductId,
+  resolveProductParamSyncAction,
   setActiveProductId,
 } from '../context/productStore';
 import { ProductSwitcher } from '../components/ProductSwitcher';
@@ -562,5 +563,160 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
     );
     expect(bellHtml).toContain('data-testid="notification-product-badge-77"');
     expect(bellHtml).toContain('风控合规平台');
+  });
+
+  it('resolves product state and URL product_id sync without ping-pong oscillation', () => {
+    // 1. 首次挂载：URL 携带 product_id=5 优先于本地存储 1；StrictMode 二次执行幂等返回 noop
+    expect(
+      resolveProductParamSyncAction({
+        initialized: false,
+        prevActiveProductId: 1,
+        activeProductId: 1,
+        prevUrlProductId: 5,
+        urlProductId: 5,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'sync_state_from_url', productId: 5 });
+
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 1,
+        activeProductId: 1,
+        prevUrlProductId: 5,
+        urlProductId: 5,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'noop' });
+
+    // 首次挂载：URL 缺失 product_id 时回填当前 activeProductId
+    expect(
+      resolveProductParamSyncAction({
+        initialized: false,
+        prevActiveProductId: 1,
+        activeProductId: 1,
+        prevUrlProductId: null,
+        urlProductId: null,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'sync_url_from_state', productId: 1 });
+
+    // 2. 用户从产品 1 切换到产品 5（active: 1 -> 5, url 仍为 1）：必须将状态同步至 URL，不可回滚状态
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 1,
+        activeProductId: 5,
+        prevUrlProductId: 1,
+        urlProductId: 1,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'sync_url_from_state', productId: 5 });
+
+    // 多帧收敛仿真：URL 最终落地为 5 后返回 noop，active 始终保持为 5
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 5,
+        prevUrlProductId: 1,
+        urlProductId: 5,
+        pendingUrlProductId: 5,
+      })
+    ).toEqual({ type: 'noop' });
+
+    // 3. 反向切换（5 -> 1）与快速连续切换（1 -> 5 -> 2 伴随 pendingUrlProductId=5 延迟回声）
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 1,
+        prevUrlProductId: 5,
+        urlProductId: 5,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'sync_url_from_state', productId: 1 });
+
+    // 在 1 -> 5 写入 URL 的同时用户又切到 2，随后旧回声 url=5 抵达时必须保持 active=2 并写回 URL 2
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 2,
+        prevUrlProductId: 1,
+        urlProductId: 1,
+        pendingUrlProductId: 5,
+      })
+    ).toEqual({ type: 'sync_url_from_state', productId: 2 });
+
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 2,
+        activeProductId: 2,
+        prevUrlProductId: 1,
+        urlProductId: 5,
+        pendingUrlProductId: 5,
+      })
+    ).toEqual({ type: 'sync_url_from_state', productId: 2 });
+
+    // 若之前 pending=5 未清但实际又快速切到 2，模拟多步状态机：当新写入覆盖 pendingUrlProductId=2 时旧回声 5 也会因 pending 检查或状态锁定不回滚
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 2,
+        activeProductId: 2,
+        prevUrlProductId: 5,
+        urlProductId: 2,
+        pendingUrlProductId: 2,
+      })
+    ).toEqual({ type: 'noop' });
+
+    // 4. 外部深链/浏览器后退（url: 5 -> 1, active 不变）
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 5,
+        prevUrlProductId: 5,
+        urlProductId: 1,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'sync_state_from_url', productId: 1 });
+
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 1,
+        prevUrlProductId: 1,
+        urlProductId: 1,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'noop' });
+
+    // 5. 侧边栏跳转至不带 product_id 的路由（url: 5 -> null, active: 5）
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 5,
+        prevUrlProductId: 5,
+        urlProductId: null,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'sync_url_from_state', productId: 5 });
+
+    // 6. 其他查询参数变更导致的重渲染（!activeChanged && !urlChanged）
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 5,
+        prevUrlProductId: 1,
+        urlProductId: 1,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'noop' });
   });
 });

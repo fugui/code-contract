@@ -16,6 +16,78 @@ export function parseValidProductId(raw: unknown): number | null {
   return num;
 }
 
+export type ProductParamSyncAction =
+  | { type: 'noop' }
+  | { type: 'sync_state_from_url'; productId: number }
+  | { type: 'sync_url_from_state'; productId: number };
+
+export interface ProductParamSyncInput {
+  initialized: boolean;
+  prevActiveProductId: number | null;
+  activeProductId: number | null;
+  prevUrlProductId: number | null;
+  urlProductId: number | null;
+  pendingUrlProductId: number | null;
+}
+
+/**
+ * 纯同步决策状态机：解决产品状态与 URL `product_id` 查询参数双向同步时的乒乓竞争。
+ * - 状态主动变化优先将状态同步至 URL；
+ * - 忽略自身 `setSearchParams` 尚未落地的延迟回声；
+ * - 外部 URL 变化优先将 URL 同步至状态；URL 缺失时以当前有效状态回填。
+ */
+export function resolveProductParamSyncAction(
+  input: ProductParamSyncInput
+): ProductParamSyncAction {
+  const {
+    initialized,
+    prevActiveProductId,
+    activeProductId,
+    prevUrlProductId,
+    urlProductId,
+    pendingUrlProductId,
+  } = input;
+
+  if (activeProductId === urlProductId) {
+    return { type: 'noop' };
+  }
+
+  if (!initialized) {
+    if (urlProductId !== null) {
+      return { type: 'sync_state_from_url', productId: urlProductId };
+    }
+    if (activeProductId !== null) {
+      return { type: 'sync_url_from_state', productId: activeProductId };
+    }
+    return { type: 'noop' };
+  }
+
+  const activeChanged = activeProductId !== prevActiveProductId;
+  const urlChanged = urlProductId !== prevUrlProductId;
+
+  if (activeChanged) {
+    return activeProductId !== null
+      ? { type: 'sync_url_from_state', productId: activeProductId }
+      : { type: 'noop' };
+  }
+
+  if (urlChanged) {
+    if (urlProductId !== null) {
+      if (pendingUrlProductId !== null && urlProductId === pendingUrlProductId) {
+        return activeProductId !== null
+          ? { type: 'sync_url_from_state', productId: activeProductId }
+          : { type: 'noop' };
+      }
+      return { type: 'sync_state_from_url', productId: urlProductId };
+    }
+    return activeProductId !== null
+      ? { type: 'sync_url_from_state', productId: activeProductId }
+      : { type: 'noop' };
+  }
+
+  return { type: 'noop' };
+}
+
 export function getActiveProductId(): number | null {
   if (memoryActiveProductId !== null) {
     return memoryActiveProductId;
