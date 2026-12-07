@@ -1,5 +1,5 @@
 import React from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   BookCheck,
@@ -9,7 +9,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useModuleUser } from '../../context/ModuleUserContext';
-import { useModulePath } from '../../hooks/useModulePath';
+import { useModuleNavigate } from '../../hooks/useModulePath';
 import type {
   BreakingChangeEventDTO,
   CheckReportDTO,
@@ -95,8 +95,7 @@ export const ProtoGovernanceWorkbenchPage: React.FC<ProtoGovernanceWorkbenchPage
   initialReport,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
-  const resolvePath = useModulePath();
+  const navigate = useModuleNavigate();
   const { user } = useModuleUser();
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
 
@@ -121,12 +120,12 @@ export const ProtoGovernanceWorkbenchPage: React.FC<ProtoGovernanceWorkbenchPage
     const query = schemaName
       ? `?docs_view=sources&search=${encodeURIComponent(schemaName)}`
       : '?docs_view=sources';
-    navigate(resolvePath(`/proto-docs${query}`));
+    navigate(`/proto-docs${query}`);
   };
 
   const handleJumpToSource = async (protoFile: string, line: number) => {
     await sourceAnchorDrawer.openByFilePath(protoFile, line, () => {
-      navigate(resolvePath(`/proto-docs?docs_view=sources&search=${encodeURIComponent(protoFile)}`));
+      navigate(`/proto-docs?docs_view=sources&search=${encodeURIComponent(protoFile)}`);
     });
   };
 

@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useNavigate, useSearchParams, useInRouterContext } from 'react-router-dom';
+import { useSearchParams, useInRouterContext } from 'react-router-dom';
 import { Drawer } from '@code/common';
 import { Search, ChevronDown, ChevronRight, AlertCircle, Sparkles } from 'lucide-react';
 import { useToast } from '../../utils/toast';
-import { useModulePath } from '../../hooks/useModulePath';
+import { useModuleNavigate, useModulePath } from '../../hooks/useModulePath';
 import * as recordingApi from '../../api/recording';
 import type { RecordingSession, Process, Agent, NoiseRulesConfigDTO } from '../../types';
 import { isMeshTransportProcess } from '../../types';
@@ -1243,7 +1243,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
 
 const RecordingStartWithRouter: React.FC<RecordingStartContentProps> = (props) => {
   const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
+  const navigate = useModuleNavigate();
   return (
     <RecordingStartInner
       {...props}

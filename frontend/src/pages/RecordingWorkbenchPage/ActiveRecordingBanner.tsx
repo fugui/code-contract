@@ -1,6 +1,5 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import type { RecordingSession } from '../../types';
 
 export interface ActiveRecordingBannerProps {
@@ -14,7 +13,6 @@ export const ActiveRecordingBanner: React.FC<ActiveRecordingBannerProps> = ({
   onStop,
   stopping = false,
 }) => {
-  const modulePath = useModulePath();
   if (!session || session.status !== 'RECORDING') {
     return null;
   }
@@ -54,13 +52,13 @@ export const ActiveRecordingBanner: React.FC<ActiveRecordingBannerProps> = ({
         </div>
 
         <div className="code-recording-banner-actions">
-          <Link
-            to={modulePath(`/call-chains?session_id=${encodeURIComponent(session.id)}&live=1`)}
+          <ModuleLink
+            to={`/call-chains?session_id=${encodeURIComponent(session.id)}&live=1`}
             className="code-btn code-btn--primary code-btn--sm"
             data-testid="btn-live-debug"
           >
             实时跟流调试 &rarr;
-          </Link>
+          </ModuleLink>
           <button
             type="button"
             className="code-btn code-btn--danger code-btn--sm"

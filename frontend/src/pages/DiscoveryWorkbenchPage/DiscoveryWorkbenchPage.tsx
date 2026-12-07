@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Modal } from '@code/common';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import * as agentApi from '../../api/agent';
 import * as archApi from '../../api/arch';
 import * as discoveryApi from '../../api/discovery';
@@ -58,7 +58,6 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
   initialDisambiguation = null,
 }) => {
   const toast = useToast();
-  const resolvePath = useModulePath();
   const { activeProductId } = useProductContext();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -538,16 +537,16 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
             <div className="discovery-onboarding-card">
               <h4>① 接入现网节点（Discovery-First 推荐）</h4>
               <p>注册测试环境 Agent 并探测运行中进程、CSG 端点与实际上下游依赖边，一键观测纳管。</p>
-              <Link to={resolvePath('/agents')} className="code-btn code-btn--primary code-btn--sm">
+              <ModuleLink to="/agents" className="code-btn code-btn--primary code-btn--sm">
                 去「Agent 与进程」接入现网节点
-              </Link>
+              </ModuleLink>
             </div>
             <div className="discovery-onboarding-card">
               <h4>② 静态契约先行（无 Agent 兜底路径）</h4>
               <p>跳过现网实例探测，直接前往契约认领与雷达浏览已入库的 .proto 服务并归属至逻辑模块。</p>
-              <Link to={resolvePath('/proto-catalog')} className="code-btn code-btn--secondary code-btn--sm">
+              <ModuleLink to="/proto-catalog" className="code-btn code-btn--secondary code-btn--sm">
                 前往「契约认领与雷达」静态认领
-              </Link>
+              </ModuleLink>
             </div>
           </div>
         </div>
@@ -576,13 +575,13 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
                   驱动: {(quickRecordResult.target_drivers || []).join(', ') || 'builtin-tcp'} ·
                   自动纳管 {quickRecordResult.enrolled_count} 个进程
                 </span>
-                <Link
-                  to={resolvePath(`/record?session_id=${quickRecordResult.session.id}`)}
+                <ModuleLink
+                  to={`/record?session_id=${quickRecordResult.session.id}`}
                   className="code-btn code-btn--primary code-btn--xs"
                   data-testid="discovery-quick-record-goto-session"
                 >
                   前往录制工作台查看
-                </Link>
+                </ModuleLink>
               </div>
               {quickRecordResult.coverage_warnings &&
                 quickRecordResult.coverage_warnings.length > 0 && (
@@ -646,7 +645,6 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
             confirmingRecKey={confirmingRecKey}
             agentId={liveData?.agent_id ?? selectedAgentId}
             agentScope={liveData?.agent_scope ?? selectedAgent?.scope}
-            resolvePath={resolvePath}
           />
         </>
       ) : (
@@ -809,16 +807,14 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
               关闭
             </button>
             {simPlanResult && (
-              <Link
-                to={resolvePath(
-                  `/replay?agent_id=${simPlanResult.agent_id}&arch_process_id=${simPlanResult.arch_process_id}&strategy=${encodeURIComponent(simPlanResult.recommended_strategy)}`
-                )}
+              <ModuleLink
+                to={`/replay?agent_id=${simPlanResult.agent_id}&arch_process_id=${simPlanResult.arch_process_id}&strategy=${encodeURIComponent(simPlanResult.recommended_strategy)}`}
                 className="code-btn code-btn--primary"
                 data-testid="sim-plan-goto-replay-btn"
                 onClick={() => setSimPlanModalOpen(false)}
               >
                 前往重放工作台执行 ({simPlanResult.recommended_strategy})
-              </Link>
+              </ModuleLink>
             )}
           </div>
         }

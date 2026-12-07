@@ -1,6 +1,5 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import type { ServiceContractGroupDTO } from '../../types/schema_tree';
 
 export interface ServiceSummaryRowProps {
@@ -19,7 +18,6 @@ export const ServiceSummaryRow: React.FC<ServiceSummaryRowProps> = ({
   renderHighlight,
   onInspectSchema,
 }) => {
-  const modulePath = useModulePath();
   const serviceName = group.serviceName || group.service_name || '';
   const protoFile = group.protoFile || group.proto_file || '';
   const protoPackage = group.protoPackage || group.proto_package || '';
@@ -105,10 +103,8 @@ export const ServiceSummaryRow: React.FC<ServiceSummaryRowProps> = ({
 
       <td>
         {claimed ? (
-          <Link
-            to={modulePath(
-              `/architecture?subsystem_id=${claimed.subsystemId ?? ''}&group_id=${claimed.groupId ?? ''}&module_id=${claimed.id}`
-            )}
+          <ModuleLink
+            to={`/architecture?subsystem_id=${claimed.subsystemId ?? ''}&group_id=${claimed.groupId ?? ''}&module_id=${claimed.id}`}
             className="code-badge-link"
             data-testid={`link-claimed-module-${claimed.id}`}
             title={`前往逻辑架构中心定位认领模块: ${claimed.name}`}
@@ -116,7 +112,7 @@ export const ServiceSummaryRow: React.FC<ServiceSummaryRowProps> = ({
             <span className="code-badge code-badge--info" title={claimed.subsystemName}>
               {claimed.code}
             </span>
-          </Link>
+          </ModuleLink>
         ) : (
           <span
             className="code-badge code-badge--warning"

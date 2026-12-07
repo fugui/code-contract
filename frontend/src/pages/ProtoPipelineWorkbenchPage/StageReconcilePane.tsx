@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ChevronDown,
@@ -14,7 +13,7 @@ import {
 import { Pagination, TableToolbar, useClientTable } from '@code/common';
 import * as remediationApi from '../../api/remediation';
 import * as schemaApi from '../../api/schema';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import { useToast } from '../../utils/toast';
 import { PoolReconcileReportDrawer } from '../ProtoSchemaWorkbenchPage/PoolReconcileReportDrawer';
 import { ProtoConflictArbitrationDrawer } from '../ProtoSchemaWorkbenchPage/ProtoConflictArbitrationDrawer';
@@ -47,7 +46,6 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
   initialReconcileResp = null,
   initialSubTab = 'conflicts',
 }) => {
-  const resolvePath = useModulePath();
   const toast = useToast();
   const sourceAnchorDrawer = useSourceAnchorDrawer();
   const [generatingRemediation, setGeneratingRemediation] = useState(false);
@@ -242,9 +240,9 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
           >
             <FileCheck2 size={14} /> 完整收敛报告
           </button>
-          <Link to={resolvePath('/proto-remediation')} className="btn btn-secondary btn-sm">
+          <ModuleLink to="/proto-remediation" className="btn btn-secondary btn-sm">
             <ExternalLink size={14} /> 源码整改工作台
-          </Link>
+          </ModuleLink>
           {isAdmin && (
             <>
               <button

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
+import { useModuleNavigate } from '../../hooks/useModulePath';
 import {
   Sparkles,
   Plus,
@@ -26,7 +27,7 @@ import { GoldenSuiteDetailDrawer } from './GoldenSuiteDetailDrawer';
 export const GoldenSuitesWorkbenchPage: React.FC = () => {
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
+  const navigate = useModuleNavigate();
 
   const { page, pageSize, setPage, setPageSize } = useUrlPagination({
     defaultPageSize: 25,

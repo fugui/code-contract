@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ExternalLink,
@@ -11,7 +10,7 @@ import {
 import { Pagination, usePaginationState } from '@code/common';
 import * as remediationApi from '../../api/remediation';
 import * as schemaApi from '../../api/schema';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import { useToast } from '../../utils/toast';
 import { GitRepoConfigDrawer } from '../ProtoSchemaWorkbenchPage/GitRepoConfigDrawer';
 import { GlobalGovernanceConfigDrawer } from '../ProtoSchemaWorkbenchPage/GlobalGovernanceConfigDrawer';
@@ -40,7 +39,6 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
   initialRepos,
   initialTotal,
 }) => {
-  const resolvePath = useModulePath();
   const toast = useToast();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [running, setRunning] = useState(false);
@@ -152,9 +150,9 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
           >
             <Settings2 size={14} /> 清洗与导出规则配置
           </button>
-          <Link to={resolvePath('/proto-remediation')} className="btn btn-secondary btn-sm">
+          <ModuleLink to="/proto-remediation" className="btn btn-secondary btn-sm">
             <ExternalLink size={14} /> 查看源码整改建议
-          </Link>
+          </ModuleLink>
           {isAdmin && (
             <>
               <button
@@ -361,12 +359,12 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
                               {renormalizingRepoId === repo.id ? '重洗中...' : '免网络重洗'}
                             </button>
                           )}
-                          <Link
-                            to={resolvePath(`/proto-docs?docs_view=sources&repo_id=${repo.id}`)}
+                          <ModuleLink
+                            to={`/proto-docs?docs_view=sources&repo_id=${repo.id}`}
                             className="btn btn-secondary btn-xs"
                           >
                             对比 Raw/Clean <ExternalLink size={12} />
-                          </Link>
+                          </ModuleLink>
                         </div>
                       </td>
                     </tr>

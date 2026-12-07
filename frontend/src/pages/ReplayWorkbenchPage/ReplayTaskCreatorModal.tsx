@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
 import * as recordingApi from '../../api/recording';
@@ -40,7 +39,6 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   defaultStrategy,
 }) => {
   const toast = useToast();
-  const modulePath = useModulePath();
   const [name, setName] = useState('');
   const [selectedSessionId, setSelectedSessionId] = useState(defaultSessionId || '');
   const [selectedSourceProcessId, setSelectedSourceProcessId] = useState('');
@@ -409,9 +407,9 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
               目标进程 <strong>{activeTargetProc.name}</strong> 当前探针状态为{' '}
               <strong>{targetProbeStatus}</strong>，直接发起可能返回 <code>409</code>。
             </span>
-            <Link to={modulePath('/agents')} className="code-btn code-btn--secondary code-btn--xs" onClick={onClose}>
+            <ModuleLink to="/agents" className="code-btn code-btn--secondary code-btn--xs" onClick={onClose}>
               前往 Agent 与进程就绪检查
-            </Link>
+            </ModuleLink>
           </div>
         )}
 

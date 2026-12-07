@@ -518,7 +518,9 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
   );
 };
 
-export const App: React.FC<AppProps> = ({ isEmbedded = false }) => {
+export const App: React.FC<AppProps> = ({ isEmbedded }) => {
+  const effectiveEmbedded =
+    isEmbedded ?? (typeof window !== 'undefined' && Boolean(window.__POWERED_BY_PORTAL__));
   const [currentUser, setCurrentUser] = useState<CurrentUserProfile | null>(null);
   const [loadingUser, setLoadingUser] = useState<boolean>(true);
 
@@ -555,13 +557,13 @@ export const App: React.FC<AppProps> = ({ isEmbedded = false }) => {
     () => ({
       user: currentUser,
       loadingUser,
-      isEmbedded,
+      isEmbedded: effectiveEmbedded,
       reloadUser: fetchCurrentUser,
     }),
-    [currentUser, loadingUser, isEmbedded, fetchCurrentUser]
+    [currentUser, loadingUser, effectiveEmbedded, fetchCurrentUser]
   );
 
-  const innerContent = isEmbedded ? (
+  const innerContent = effectiveEmbedded ? (
     <EmbeddedRoutes />
   ) : (
     <StandaloneShell onLogout={handleLogout} />
@@ -579,7 +581,7 @@ export const App: React.FC<AppProps> = ({ isEmbedded = false }) => {
     </ErrorBoundary>
   );
 
-  if (isEmbedded) {
+  if (effectiveEmbedded) {
     return appBody;
   }
 

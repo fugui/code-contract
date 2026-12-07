@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   ExternalLink,
@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { Drawer, EmptyState, Pagination } from '@code/common';
 import * as ciGateApi from '../../api/ci_gate';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import type { CIGateRunDTO, CIGateStatus } from '../../types';
 import { useToast } from '../../utils/toast';
 import './CIGatesWorkbench.css';
@@ -73,7 +73,6 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
   initialDetail = null,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const resolvePath = useModulePath();
   const toast = useToast();
 
   const rawPage = Number(searchParams.get('page') || '1');
@@ -190,13 +189,13 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
         </div>
 
         <div className="code-header-actions">
-          <Link
-            to={resolvePath('/proto-governance?gov_tab=mr-gates')}
+          <ModuleLink
+            to="/proto-governance?gov_tab=mr-gates"
             className="code-btn code-btn--secondary"
           >
             <GitBranch size={14} />
             <span>查看设计态 MR 门禁</span>
-          </Link>
+          </ModuleLink>
           <button
             type="button"
             className="code-btn code-btn--secondary"
@@ -348,15 +347,13 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
                           <span>详情</span>
                         </button>
                         {run.replay_task_id ? (
-                          <Link
-                            to={resolvePath(
-                              `/replay?trigger_source=CI_GATE&task_id=${run.replay_task_id}`
-                            )}
+                          <ModuleLink
+                            to={`/replay?trigger_source=CI_GATE&task_id=${run.replay_task_id}`}
                             className="code-btn code-btn--primary code-btn--xs"
                           >
                             <Activity size={12} />
                             <span>关联重放</span>
-                          </Link>
+                          </ModuleLink>
                         ) : null}
                       </div>
                     </td>
@@ -414,16 +411,14 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
                 <code className="code-tpl-code-inline">{selectedDetail.reject_code}</code>
               )}
               {selectedDetail.replay_task_id && (
-                <Link
-                  to={resolvePath(
-                    `/replay?trigger_source=CI_GATE&task_id=${selectedDetail.replay_task_id}`
-                  )}
+                <ModuleLink
+                  to={`/replay?trigger_source=CI_GATE&task_id=${selectedDetail.replay_task_id}`}
                   className="code-btn code-btn--primary code-btn--xs"
                   data-testid="ci-gate-goto-replay-btn"
                 >
                   <Activity size={12} />
                   <span>查看关联重放任务 (#{selectedDetail.replay_task_id})</span>
-                </Link>
+                </ModuleLink>
               )}
               {selectedDetail.pipeline_url && (
                 <a

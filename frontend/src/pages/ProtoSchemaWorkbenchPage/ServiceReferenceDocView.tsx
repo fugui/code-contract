@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   BookOpen,
@@ -11,7 +10,7 @@ import {
   ShieldAlert,
   UserCheck,
 } from 'lucide-react';
-import { MODULE_BASE_PATH } from '../../constants';
+import { ModuleLink } from '../../components/ModuleLink';
 import { exportProtoDocsMarkdown } from '../../api/schema';
 import { formatLineageClaimStatus, formatStreamMode } from '../../utils/catalogTerms';
 import { useToast } from '../../utils/toast';
@@ -22,13 +21,6 @@ import type {
 } from '../../types';
 import './ProtoDocsAndCodeViewer.css';
 
-function resolvePortalAwarePath(subPath: string): string {
-  if (typeof window !== 'undefined' && window.__POWERED_BY_PORTAL__) {
-    return `${MODULE_BASE_PATH}${subPath}`;
-  }
-  return subPath;
-}
-
 const SourceWorkbenchDeepLink: React.FC<{ fileId?: number; line: number }> = ({
   fileId,
   line,
@@ -38,14 +30,14 @@ const SourceWorkbenchDeepLink: React.FC<{ fileId?: number; line: number }> = ({
   }
   const hash = line > 0 ? `#L${line}` : '';
   return (
-    <Link
-      to={resolvePortalAwarePath(`/proto-docs?docs_view=sources&file_id=${fileId}${hash}`)}
+    <ModuleLink
+      to={`/proto-docs?docs_view=sources&file_id=${fileId}${hash}`}
       className="pdoc-source-link pdoc-source-link--workbench"
       title="在契约库「契约源码」视图打开并定位行号"
     >
       <ExternalLink size={12} />
       契约库源码
-    </Link>
+    </ModuleLink>
   );
 };
 
@@ -320,14 +312,12 @@ const MethodReferenceCard: React.FC<{
               <span className="pdoc-pill">
                 套件：{activeGolden.suite_name} · 解码 {activeGolden.decode_status}
               </span>
-              <Link
-                to={resolvePortalAwarePath(
-                  `/golden-suites?search=${encodeURIComponent(activeGolden.suite_code)}`
-                )}
+              <ModuleLink
+                to={`/golden-suites?search=${encodeURIComponent(activeGolden.suite_code)}`}
                 className="pdoc-deep-link"
               >
                 直达套件 <ExternalLink size={12} />
-              </Link>
+              </ModuleLink>
             </div>
           )}
         </div>
@@ -482,41 +472,35 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
         <div className="pdoc-ecology-bar" data-testid="service-ecology-links">
           <span className="pdoc-ecology-bar__label">契约联动：</span>
           {detail.lineage.implementations.length > 0 ? (
-            <Link
-              to={resolvePortalAwarePath(
-                `/proto-catalog?service_name=${encodeURIComponent(detail.service_name)}`
-              )}
+            <ModuleLink
+              to={`/proto-catalog?service_name=${encodeURIComponent(detail.service_name)}`}
               className="pdoc-deep-link"
             >
               已认领实现 ({detail.lineage.implementations.length}) <ExternalLink size={12} />
-            </Link>
+            </ModuleLink>
           ) : (
-            <Link
-              to={resolvePortalAwarePath(
-                `/proto-catalog?service_name=${encodeURIComponent(detail.service_name)}&claimed_status=UNCLAIMED`
-              )}
+            <ModuleLink
+              to={`/proto-catalog?service_name=${encodeURIComponent(detail.service_name)}&claimed_status=UNCLAIMED`}
               className="pdoc-deep-link"
             >
               去认领架构模块 <ExternalLink size={12} />
-            </Link>
+            </ModuleLink>
           )}
-          <Link
-            to={resolvePortalAwarePath(`/call-chains?search=${encodeURIComponent(detail.service_name)}`)}
+          <ModuleLink
+            to={`/call-chains?search=${encodeURIComponent(detail.service_name)}`}
             className="pdoc-deep-link"
           >
             查看实测调用链 <ExternalLink size={12} />
-          </Link>
-          <Link to={resolvePortalAwarePath('/record')} className="pdoc-deep-link">
+          </ModuleLink>
+          <ModuleLink to="/record" className="pdoc-deep-link">
             发起调用采集 <ExternalLink size={12} />
-          </Link>
-          <Link
-            to={resolvePortalAwarePath(
-              `/golden-suites?service_name=${encodeURIComponent(detail.service_name)}`
-            )}
+          </ModuleLink>
+          <ModuleLink
+            to={`/golden-suites?service_name=${encodeURIComponent(detail.service_name)}`}
             className="pdoc-deep-link"
           >
             关联黄金用例 <ExternalLink size={12} />
-          </Link>
+          </ModuleLink>
         </div>
 
         {detail.error_codes && detail.error_codes.length > 0 && (
@@ -591,18 +575,18 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
                   <td>{impl.owner_name || '—'}</td>
                   <td>
                     <div className="pdoc-lineage-links">
-                      <Link
-                        to={resolvePortalAwarePath(`/topology?focus=mod_${impl.module_id}`)}
+                      <ModuleLink
+                        to={`/topology?focus=mod_${impl.module_id}`}
                         className="pdoc-deep-link"
                       >
                         拓扑聚焦 <ExternalLink size={12} />
-                      </Link>
-                      <Link
-                        to={resolvePortalAwarePath(`/architecture?tree=logical&module_id=${impl.module_id}`)}
+                      </ModuleLink>
+                      <ModuleLink
+                        to={`/architecture?tree=logical&module_id=${impl.module_id}`}
                         className="pdoc-deep-link"
                       >
                         架构台账 <ExternalLink size={12} />
-                      </Link>
+                      </ModuleLink>
                     </div>
                   </td>
                 </tr>
@@ -617,13 +601,13 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
           <div className="pdoc-meta-row">
             <span className="pdoc-pill">下游调用消费方：</span>
             {detail.lineage.consumers.map((c) => (
-              <Link
+              <ModuleLink
                 key={c.module_id}
-                to={resolvePortalAwarePath(`/topology?focus=mod_${c.module_id}`)}
+                to={`/topology?focus=mod_${c.module_id}`}
                 className="pdoc-deep-link"
               >
                 {c.module_code} ({c.dep_type})
-              </Link>
+              </ModuleLink>
             ))}
           </div>
         )}

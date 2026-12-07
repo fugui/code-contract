@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
 import {
   ChevronRight,
   Server,
@@ -18,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { Drawer, Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
+import { ModuleLink } from '../../components/ModuleLink';
 import { useToast } from '../../utils/toast';
 import {
   buildSuggestedPublishedName,
@@ -25,7 +25,6 @@ import {
   MAX_RUNTIME_SERVICE_NAME_BYTES,
   parseRuntimeServiceName,
 } from '../../utils/serviceName';
-import { useModulePath } from '../../hooks/useModulePath';
 import * as archApi from '../../api/arch';
 import { ProtoServiceSelectorField, type ProtoServiceInputMode } from './ProtoServiceSelectorField';
 import type {
@@ -114,7 +113,6 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
 }) => {
   // 内联编辑忽略路径状态
   const toast = useToast();
-  const modulePath = useModulePath();
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [ignorePathInput, setIgnorePathInput] = useState<string>('');
 
@@ -1004,16 +1002,14 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                       <div className="code-module-form-field">
                         <span className="code-module-form-field__label">承载进程实例:</span>
                         <span className="code-module-form-field__val">
-                          <Link
-                            to={modulePath(
-                              `/agents?scope=${selectedModule.process.agent?.scope || 'PRIVATE'}&agent_id=${selectedModule.process.agent_id || selectedModule.process.agent?.id || ''}&process_id=${selectedModule.process.id}`
-                            )}
+                          <ModuleLink
+                            to={`/agents?scope=${selectedModule.process.agent?.scope || 'PRIVATE'}&agent_id=${selectedModule.process.agent_id || selectedModule.process.agent?.id || ''}&process_id=${selectedModule.process.id}`}
                             className="code-process-link code-badge-link"
                             data-testid="link-process-bloodline"
                           >
                             <Server size={14} />
                             {selectedModule.process.name}
-                          </Link>
+                          </ModuleLink>
                           <span className="code-badge code-badge--info" style={{ marginLeft: 6 }}>
                             {selectedModule.process.listen_port > 0
                               ? `Port: ${selectedModule.process.listen_port}`
@@ -1355,24 +1351,24 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                 </div>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
-                <Link
-                  to={modulePath(`/proto-docs?search=${encodeURIComponent(selectedModule.code)}`)}
+                <ModuleLink
+                  to={`/proto-docs?search=${encodeURIComponent(selectedModule.code)}`}
                   className="code-btn code-btn--secondary code-btn--sm"
                 >
                   查看 Proto 参考文档
-                </Link>
-                <Link
-                  to={modulePath(`/proto-catalog?search=${encodeURIComponent(selectedModule.code)}`)}
+                </ModuleLink>
+                <ModuleLink
+                  to={`/proto-catalog?search=${encodeURIComponent(selectedModule.code)}`}
                   className="code-btn code-btn--secondary code-btn--sm"
                 >
                   查看契约目录
-                </Link>
-                <Link
-                  to={modulePath(`/topology?topo_focus=mod_${selectedModule.id}`)}
+                </ModuleLink>
+                <ModuleLink
+                  to={`/topology?topo_focus=mod_${selectedModule.id}`}
                   className="code-btn code-btn--primary code-btn--sm"
                 >
                   在全景拓扑中聚焦此模块
-                </Link>
+                </ModuleLink>
               </div>
             </div>
           )}
@@ -1799,15 +1795,15 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                     <tr key={svc.id}>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
-                          <Link
-                            to={modulePath(`/schemas?active_only=true&search=${encodeURIComponent(schemaSearchName)}`)}
+                          <ModuleLink
+                            to={`/schemas?active_only=true&search=${encodeURIComponent(schemaSearchName)}`}
                             className="code-font-mono code-color-primary code-service-contract-link"
                             style={{ fontWeight: 600 }}
                             data-testid={`link-service-${svc.id}`}
                             title="前往 Proto 契约工作台查阅并配置字段树"
                           >
                             {svc.service_name}
-                          </Link>
+                          </ModuleLink>
                           {svc.is_noise_service && (
                             <span
                               className="code-badge code-badge--warning"

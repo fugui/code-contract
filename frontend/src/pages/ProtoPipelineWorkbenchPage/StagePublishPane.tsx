@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   Archive,
@@ -13,7 +12,8 @@ import {
 } from 'lucide-react';
 import { Pagination, TableToolbar, useClientTable, useConfirm, usePaginationState } from '@code/common';
 import * as schemaApi from '../../api/schema';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
+import { useModuleNavigate } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
 import { SchemaAssetLedgerTable } from '../ProtoSchemaWorkbenchPage/SchemaAssetLedgerTable';
 import { SchemaAssetInspectDrawer } from '../ProtoSchemaWorkbenchPage/SchemaAssetInspectDrawer';
@@ -72,8 +72,7 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
   initialSubTab = 'results',
   initialLedgerSchemas,
 }) => {
-  const resolvePath = useModulePath();
-  const navigate = useNavigate();
+  const navigate = useModuleNavigate();
   const toast = useToast();
   const confirmDialog = useConfirm();
 
@@ -402,9 +401,9 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
           <ShieldCheck size={17} /> 阶段 ④：单仓拓扑编译与分级发布
         </h3>
         <div className="ppipe-actions-row">
-          <Link to={resolvePath('/proto-docs')} className="btn btn-secondary btn-sm">
+          <ModuleLink to="/proto-docs" className="btn btn-secondary btn-sm">
             进入契约库消费文档
-          </Link>
+          </ModuleLink>
           <span className="pdoc-pill">
             发布模式：<strong>{overview?.publish_mode || 'AUTO'}</strong>
           </span>
@@ -469,13 +468,13 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
         <div className="ppipe-kpi-item">
           <div className="ppipe-kpi-label">待确认破坏性审计</div>
           <div className="ppipe-kpi-value">
-            <Link
-              to={resolvePath('/proto-governance?gov_tab=breaking-audit')}
+            <ModuleLink
+              to="/proto-governance?gov_tab=breaking-audit"
               style={{ color: 'inherit', textDecoration: 'none' }}
               title="前往规范与 MR 门禁查看破坏性变更审计"
             >
               {stage4?.open_breaking_audit_count ?? 0}
-            </Link>
+            </ModuleLink>
           </div>
         </div>
         <div className="ppipe-kpi-item">
@@ -525,13 +524,13 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
                 : `本次发布已正常推进，共检出 ${breakingItems.length} 个契约包存在破坏性变更，已自动归档至「规范与 MR 门禁」进行合规审计。`}
             </span>
           </div>
-          <Link
-            to={resolvePath('/proto-governance?gov_tab=breaking-audit')}
+          <ModuleLink
+            to="/proto-governance?gov_tab=breaking-audit"
             className="btn btn-secondary btn-sm"
             data-testid="goto-breaking-audit-btn"
           >
             查看破坏性变更审计
-          </Link>
+          </ModuleLink>
         </div>
       )}
 
@@ -843,7 +842,7 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
         onDelete={handleDeleteLedgerSchema}
         onNavigateToCatalog={(sid) => {
           setInspectDrawerOpen(false);
-          navigate(resolvePath(`/proto-docs?docs_view=reference&schema_id=${sid}`));
+          navigate(`/proto-docs?docs_view=reference&schema_id=${sid}`);
         }}
       />
 

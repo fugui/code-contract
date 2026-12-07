@@ -3,7 +3,7 @@ import { CheckCheck, ExternalLink, Mail, RefreshCw } from 'lucide-react';
 import { Drawer, EmptyState, Pagination, usePaginationState } from '@code/common';
 import * as notificationsApi from '../../api/notifications';
 import type { NotificationDTO } from '../../types';
-import { MODULE_BASE_PATH } from '../../constants';
+import { resolveModulePath } from '../../hooks/useModulePath';
 import { useProductContext } from '../../context/ProductContext';
 import { useToast } from '../../utils/toast';
 import SafeMarkdownText from '../../utils/safeMarkdown';
@@ -21,21 +21,12 @@ export interface NotificationInboxDrawerProps {
 
 /** 根据独立模式/嵌入门户模式规范化通知跳转链接 */
 export function normalizeNotificationLink(rawUrl: string, isEmbedded: boolean): string {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    return trimmed;
+  const resolved = resolveModulePath(rawUrl, isEmbedded);
+  if (!resolved) return '';
+  if (!isEmbedded && resolved === '/') {
+    return '/dashboard';
   }
-  const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  if (isEmbedded) {
-    return normalized.startsWith(`${MODULE_BASE_PATH}/`) || normalized === MODULE_BASE_PATH
-      ? normalized
-      : `${MODULE_BASE_PATH}${normalized}`;
-  }
-  if (normalized.startsWith(`${MODULE_BASE_PATH}/`)) {
-    return normalized.slice(MODULE_BASE_PATH.length) || '/dashboard';
-  }
-  return normalized;
+  return resolved;
 }
 
 export function getSeverityBadgeClass(severity: string): string {

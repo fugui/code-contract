@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   ChevronDown,
   ChevronRight,
@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import * as schemaApi from '../../api/schema';
 import { subscribeServerEvents } from '../../api/sse';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import { useToast } from '../../utils/toast';
 import type {
   GitConsistencyReportDTO,
@@ -217,7 +217,6 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
-  const resolvePath = useModulePath();
   const toast = useToast();
 
   const urlRepoId = parsePositiveParam(searchParams.get('repo_id'));
@@ -974,11 +973,10 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     return { dirSegments, fileName };
   }, [activeFileMeta, treeData, activeRepo]);
 
-  const pipelineGovernPath = resolvePath(
+  const pipelineGovernPath =
     activeFileMeta?.git_repo_id || selectedRepoId
       ? `/proto-pipeline?stage=normalize&repo_id=${activeFileMeta?.git_repo_id || selectedRepoId}`
-      : '/proto-pipeline?stage=normalize'
-  );
+      : '/proto-pipeline?stage=normalize';
 
   const renderFileStatusTags = (file: ProtoFileDTO) => (
     <span className="pgit-file-meta">
@@ -1420,13 +1418,13 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
 
           {readOnlyConsumer && (
             <div className="pgit-tree-footer">
-              <Link
+              <ModuleLink
                 to={pipelineGovernPath}
                 className="pdoc-deep-link"
                 data-testid="git-sources-pipeline-govern-link"
               >
                 在流水线中治理 <ExternalLink size={12} />
-              </Link>
+              </ModuleLink>
             </div>
           )}
         </aside>
@@ -1668,9 +1666,9 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                         </button>
                       )}
                       {readOnlyConsumer && (
-                        <Link to={pipelineGovernPath} className="btn btn-secondary btn-xs">
+                        <ModuleLink to={pipelineGovernPath} className="btn btn-secondary btn-xs">
                           在流水线中治理 <ExternalLink size={12} />
-                        </Link>
+                        </ModuleLink>
                       )}
                     </div>
                   </div>

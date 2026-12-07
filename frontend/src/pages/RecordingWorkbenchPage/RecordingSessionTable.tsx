@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Bug, Network, RotateCcw, Share2, Trash2, type LucideIcon } from 'lucide-react';
 import { Modal, Pagination } from '@code/common';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import type { RecordingSession } from '../../types';
 
 const callChainPath = (sessionId: string) => `/call-chains?session_id=${encodeURIComponent(sessionId)}`;
@@ -14,7 +13,7 @@ interface SessionNavAction {
   buildPath: (sessionId: string) => string;
 }
 
-/** 快捷工作流跳转动作（图标 + Tips），路径为模块内相对路径，渲染时经 useModulePath 统一解析 */
+/** 快捷工作流跳转动作（图标 + Tips），路径为模块内相对路径，渲染时经 ModuleLink 统一解析 */
 const navActions: SessionNavAction[] = [
   { key: 'call-chains', label: '进入调用链分析', Icon: Bug, buildPath: callChainPath },
   {
@@ -68,7 +67,6 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
 }) => {
   const [deleteModalSession, setDeleteModalSession] = useState<RecordingSession | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const modulePath = useModulePath();
 
   const confirmDelete = async () => {
     if (!deleteModalSession) return;
@@ -159,14 +157,14 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                   return (
                     <tr key={sess.id} data-testid={`session-row-${sess.id}`}>
                       <td>
-                        <Link
-                          to={modulePath(callChainPath(sess.id))}
+                        <ModuleLink
+                          to={callChainPath(sess.id)}
                           className="code-session-no-link"
                           title="进入该批次录制数据流"
                           data-testid={`session-no-link-${sess.id}`}
                         >
                           {sess.session_no}
-                        </Link>
+                        </ModuleLink>
                       </td>
                       <td>
                         <strong>{sess.name}</strong>
@@ -205,16 +203,16 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                       <td>
                         <div className="code-icon-actions">
                           {navActions.map(({ key, label, Icon, buildPath }) => (
-                            <Link
+                            <ModuleLink
                               key={key}
-                              to={modulePath(buildPath(sess.id))}
+                              to={buildPath(sess.id)}
                               className="code-icon-action"
                               data-tip={label}
                               aria-label={label}
                               data-testid={`action-${key}-${sess.id}`}
                             >
                               <Icon size={15} />
-                            </Link>
+                            </ModuleLink>
                           ))}
                           {canPublish && (
                             <button

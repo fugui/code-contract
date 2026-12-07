@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ConfirmProvider, ToastProvider } from '@code/common';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
-import { DiscoveryWorkbenchPage } from '../pages/DiscoveryWorkbenchPage';
+import { DiscoveryWorkbenchPage, DiscoveryProcessTreeTable } from '../pages/DiscoveryWorkbenchPage';
 import type {
   Agent,
   CurrentUserProfile,
@@ -690,5 +690,77 @@ describe('DiscoveryWorkbench Test Suite', () => {
     expect(html).toContain('建议: pkg.TruncatedVeryLongServicePrefixFull');
     expect(html).toContain('未匹配 .pb');
     expect(html).toContain('Local');
+  });
+
+  it('DiscoveryProcessTreeTable resolves /contract prefix automatically via ModuleUserContext without resolvePath prop', () => {
+    const html = renderToString(
+      <MemoryRouter>
+        <ModuleUserProvider
+          value={{
+            user: null,
+            loadingUser: false,
+            isEmbedded: true,
+            reloadUser: async () => {},
+          }}
+        >
+          <DiscoveryProcessTreeTable
+            localProcesses={[
+              {
+                process_key: 'fp:backend-order',
+                proc_name: 'order_svc',
+                exe_name: 'order_svc',
+                cmdline: './bin/order_svc --addr=127.0.0.1:9005',
+                identity_fingerprint: 'fp-order',
+                pids: [2001],
+                listen_ports: [9005],
+                observed_role: 'SERVER',
+                observed_transports: ['TCP'],
+                enroll_status: 'ENROLLED_DISARMED',
+                identity_match: 'MATCHED',
+                arch_process_id: 501,
+                arch_process_code: 'order-svc',
+                arch_process_name: '订单服务',
+                process_id: 601,
+                is_remote_ldc: false,
+                claimed_service_count: 0,
+                unclaimed_service_count: 1,
+                services: [
+                  {
+                    service_name: 'OrderSvc',
+                    raw_service_name: 'OrderSvc',
+                    endpoints: ['tcp://127.0.0.1:9005'],
+                    transport: 'TCP',
+                    server_pids: [2001],
+                    instance_count: 1,
+                    is_multi_host: false,
+                    subscriber_count: 0,
+                    proto_match_status: 'UNMATCHED',
+                    claim_status: 'UNCLAIMED',
+                  },
+                ],
+                subscriptions: [],
+              },
+            ]}
+            remoteLdcProcesses={[]}
+            scopeTab="local"
+            onChangeScopeTab={() => {}}
+            searchQuery="OrderSvc"
+            onChangeSearchQuery={() => {}}
+            agentId={99}
+            agentScope="SHARED"
+          />
+        </ModuleUserProvider>
+      </MemoryRouter>
+    );
+
+    expect(html).toContain(
+      'href="/contract/agents?scope=SHARED&amp;agent_id=99&amp;process_id=601"'
+    );
+    expect(html).toContain(
+      'href="/contract/architecture?tree=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=501"'
+    );
+    expect(html).toContain(
+      'href="/contract/architecture?tree=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=501&amp;search=OrderSvc"'
+    );
   });
 });

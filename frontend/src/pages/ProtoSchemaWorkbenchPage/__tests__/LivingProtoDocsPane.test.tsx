@@ -12,6 +12,7 @@ import { buildDocPackageTree, buildDocSubsystemTree } from '../docTreeBuilder';
 import { ProtoDocsWorkbenchPage } from '../ProtoDocsWorkbenchPage';
 import { ProtoCatalogWorkbenchPage } from '../ProtoCatalogWorkbenchPage';
 import { ProtoDocsRouteWrapper, SchemasRouteWrapper } from '../../../App';
+import { ModuleUserProvider } from '../../../context/ModuleUserContext';
 import type { ProtoDocTreeResponse, ProtoServiceDocDetailDTO } from '../../../types';
 
 vi.mock('../../../api/schema', () => ({
@@ -641,5 +642,42 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(html).toContain('Svc3_5');
     expect(html).not.toContain('Svc1_0');
     expect(html).not.toContain('Svc5_0');
+  });
+
+  it('renders /contract prefixed deep links when ModuleUserContext.isEmbedded is true without portal global flag', () => {
+    const html = renderToString(
+      <MemoryRouter initialEntries={['/contract/proto-docs?service_name=demo.billing.v1.BillingService']}>
+        <ModuleUserProvider
+          value={{
+            user: null,
+            loadingUser: false,
+            isEmbedded: true,
+            reloadUser: async () => {},
+          }}
+        >
+          <LivingProtoDocsPane
+            initialTree={mockTree}
+            initialDetail={{ ...mockDetail, source_file_id: 777 }}
+            onJumpToSource={vi.fn()}
+          />
+        </ModuleUserProvider>
+      </MemoryRouter>
+    );
+
+    expect(html).toContain('href="/contract/proto-docs?docs_view=sources&amp;file_id=777#L42"');
+    expect(html).toContain('href="/contract/golden-suites?search=GS-BILLING-PROD"');
+    expect(html).toContain(
+      'href="/contract/proto-catalog?service_name=demo.billing.v1.BillingService"'
+    );
+    expect(html).toContain(
+      'href="/contract/call-chains?search=demo.billing.v1.BillingService"'
+    );
+    expect(html).toContain('href="/contract/record"');
+    expect(html).toContain(
+      'href="/contract/golden-suites?service_name=demo.billing.v1.BillingService"'
+    );
+    expect(html).toContain('href="/contract/topology?focus=mod_22"');
+    expect(html).toContain('href="/contract/architecture?tree=logical&amp;module_id=22"');
+    expect(html).toContain('href="/contract/topology?focus=mod_25"');
   });
 });

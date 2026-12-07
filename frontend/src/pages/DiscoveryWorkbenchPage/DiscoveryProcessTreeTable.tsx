@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Link, useInRouterContext } from 'react-router-dom';
+import { useInRouterContext } from 'react-router-dom';
 import { ArrowUpRight, ChevronDown, ChevronRight, Search, Server, Globe } from 'lucide-react';
 import { Pagination, useClientTable } from '@code/common';
+import { ModuleLink } from '../../components/ModuleLink';
+import { useModulePath } from '../../hooks/useModulePath';
 import { parseRuntimeServiceName } from '../../utils/serviceName';
 import type {
   DiscoveryProcessGroupDTO,
@@ -158,7 +160,8 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
 }) => {
   const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>({});
   const inRouter = useInRouterContext();
-  const resolve = resolvePath ?? ((p: string) => p);
+  const defaultResolvePath = useModulePath();
+  const resolve = resolvePath ?? defaultResolvePath;
 
   const renderNavLink = (
     to: string,
@@ -168,9 +171,9 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
     content: React.ReactNode
   ) =>
     inRouter ? (
-      <Link to={to} className={className} title={title} data-testid={testId}>
+      <ModuleLink to={to} className={className} title={title} data-testid={testId}>
         {content}
-      </Link>
+      </ModuleLink>
     ) : (
       <a href={to} className={className} title={title} data-testid={testId}>
         {content}

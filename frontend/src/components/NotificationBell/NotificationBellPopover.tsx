@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck } from 'lucide-react';
 import { EmptyState, useOutsideClick } from '@code/common';
 import * as notificationsApi from '../../api/notifications';
 import { subscribeServerEvents } from '../../api/sse';
 import { useModuleUser } from '../../context/ModuleUserContext';
+import { useModuleNavigate } from '../../hooks/useModulePath';
 import { useProductContext } from '../../context/ProductContext';
 import type { NotificationDTO } from '../../types';
 import { useToast } from '../../utils/toast';
@@ -53,7 +53,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   initialPopoverOpen = false,
   initialDrawerOpen = false,
 }) => {
-  const navigate = useNavigate();
+  const navigate = useModuleNavigate();
   const { isEmbedded } = useModuleUser();
   const { products, activeProductId, selectProduct } = useProductContext();
   const toast = useToast();

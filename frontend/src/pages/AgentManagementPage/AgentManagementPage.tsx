@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useToast } from '../../utils/toast';
@@ -8,7 +8,7 @@ import { useProductContext } from '../../context/ProductContext';
 import * as agentApi from '../../api/agent';
 import type { Agent, Process } from '../../types';
 import { isMeshTransportProcess } from '../../types';
-import { useModulePath } from '../../hooks/useModulePath';
+import { useModuleNavigate } from '../../hooks/useModulePath';
 import { AgentScopeTabs, AgentScopeType } from './AgentScopeTabs';
 import { AgentInstallGuidePane } from './AgentInstallGuidePane';
 import { AgentLeaseStatusBadge } from './AgentLeaseStatusBadge';
@@ -23,8 +23,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   initialAgent = null,
   initialProcesses = [],
 }) => {
-  const navigate = useNavigate();
-  const modulePath = useModulePath();
+  const navigate = useModuleNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useModuleUser();
   const { activeProduct, activeProductId } = useProductContext();
@@ -855,7 +854,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                     }
                     onClick={() => {
                       if (selectedAgent.status === 'ONLINE' && !selectedAgent.lease_type && processes.length > 0) {
-                        navigate(modulePath(`/record?auto_start=1&agent_id=${selectedAgent.id}`));
+                        navigate(`/record?auto_start=1&agent_id=${selectedAgent.id}`);
                       }
                     }}
                   >
@@ -899,7 +898,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                         className="code-btn code-btn--secondary code-btn--xs"
                         data-testid="open-discovery-workbench-link"
                         onClick={() =>
-                          navigate(modulePath(`/discovery?agent_id=${selectedAgent.id}`))
+                          navigate(`/discovery?agent_id=${selectedAgent.id}`)
                         }
                         title="在全新一级「现网发现」工作台中查看进程主轴视图与快照 Diff"
                       >

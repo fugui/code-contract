@@ -1,9 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { DownloadCloud, ExternalLink, FolderGit2, RefreshCw, Search } from 'lucide-react';
 import { Pagination, usePaginationState } from '@code/common';
 import * as schemaApi from '../../api/schema';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import { useToast } from '../../utils/toast';
 import type {
   GitRepoDTO,
@@ -72,7 +71,6 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
   initialTotal,
   initialSummary,
 }) => {
-  const resolvePath = useModulePath();
   const toast = useToast();
   const [cachePolicy, setCachePolicy] = useState<SyncCachePolicy>('CACHE_ONLY');
   const [submitting, setSubmitting] = useState(false);
@@ -398,12 +396,12 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
                             </>
                           )}
                           {repo.proto_status === 'HAS_PROTO' && (
-                            <Link
-                              to={resolvePath(`/proto-docs?docs_view=sources&repo_id=${repo.id}`)}
+                            <ModuleLink
+                              to={`/proto-docs?docs_view=sources&repo_id=${repo.id}`}
                               className="btn btn-secondary btn-xs"
                             >
                               查看源码 <ExternalLink size={12} />
-                            </Link>
+                            </ModuleLink>
                           )}
                         </div>
                       </td>

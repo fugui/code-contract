@@ -1,11 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import React from 'react';
+import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import { ToastProvider } from '@code/common';
+import { ModuleUserProvider } from '../context/ModuleUserContext';
 import type {
   Agent,
   ArchProcess,
   GoldenSuite,
   Process,
+  ReplayTask,
   RpcRecordSummary,
 } from '../types';
 import { GoldenCurateDrawer } from '../pages/CallChainWorkbenchPage/GoldenCurateDrawer';
@@ -13,6 +17,31 @@ import { GoldenSuiteCreateModal } from '../pages/GoldenSuitesWorkbenchPage/Golde
 import { GoldenSuiteExecuteModal } from '../pages/GoldenSuitesWorkbenchPage/GoldenSuiteExecuteModal';
 import { GoldenSuiteDetailDrawer } from '../pages/GoldenSuitesWorkbenchPage/GoldenSuiteDetailDrawer';
 import { GoldenSuitesWorkbenchPage } from '../pages/GoldenSuitesWorkbenchPage/GoldenSuitesWorkbenchPage';
+
+const goldenNavigateSpy = vi.fn();
+let capturedOnExecuted: ((task: ReplayTask) => void) | undefined;
+
+vi.mock('react-router-dom', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-router-dom')>();
+  return {
+    ...actual,
+    useNavigate: () => goldenNavigateSpy,
+  };
+});
+
+vi.mock('../pages/GoldenSuitesWorkbenchPage/GoldenSuiteExecuteModal', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../pages/GoldenSuitesWorkbenchPage/GoldenSuiteExecuteModal')>();
+  return {
+    ...actual,
+    GoldenSuiteExecuteModal: (
+      props: React.ComponentProps<typeof actual.GoldenSuiteExecuteModal>
+    ) => {
+      capturedOnExecuted = props.onExecuted;
+      return actual.GoldenSuiteExecuteModal(props);
+    },
+  };
+});
 
 export function testGoldenCurateDrawer_RenderingAndSelfContainedSnapshot(): void {
   const dummyRecord: RpcRecordSummary = {
@@ -214,5 +243,55 @@ describe('GoldenSuiteWorkbench Test Suite (M15)', () => {
 
   it('TC-GS-04: /golden-suites 工作台主体布局与筛选栏渲染', () => {
     testGoldenSuitesWorkbenchPage_Layout();
+  });
+
+  it('TC-GS-05: 立即脱机回归后在嵌入/独立模式下分别跳转至 /contract/replay 与 /replay', () => {
+    const fakeTask = { id: '9527', task_no: 'RPL-9527' } as ReplayTask;
+
+    // 嵌入模式 (CodeBench Portal)
+    goldenNavigateSpy.mockClear();
+    capturedOnExecuted = undefined;
+    renderToString(
+      <MemoryRouter initialEntries={['/contract/golden-suites']}>
+        <ModuleUserProvider
+          value={{
+            user: null,
+            loadingUser: false,
+            isEmbedded: true,
+            reloadUser: async () => {},
+          }}
+        >
+          <ToastProvider>
+            <GoldenSuitesWorkbenchPage />
+          </ToastProvider>
+        </ModuleUserProvider>
+      </MemoryRouter>
+    );
+    expect(capturedOnExecuted).toBeDefined();
+    capturedOnExecuted!(fakeTask);
+    expect(goldenNavigateSpy).toHaveBeenCalledWith('/contract/replay?task_id=9527', undefined);
+
+    // 独立开发模式
+    goldenNavigateSpy.mockClear();
+    capturedOnExecuted = undefined;
+    renderToString(
+      <MemoryRouter initialEntries={['/golden-suites']}>
+        <ModuleUserProvider
+          value={{
+            user: null,
+            loadingUser: false,
+            isEmbedded: false,
+            reloadUser: async () => {},
+          }}
+        >
+          <ToastProvider>
+            <GoldenSuitesWorkbenchPage />
+          </ToastProvider>
+        </ModuleUserProvider>
+      </MemoryRouter>
+    );
+    expect(capturedOnExecuted).toBeDefined();
+    capturedOnExecuted!(fakeTask);
+    expect(goldenNavigateSpy).toHaveBeenCalledWith('/replay?task_id=9527', undefined);
   });
 });

@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { ListTree, Radar } from 'lucide-react';
 import { usePaginationState } from '@code/common';
 import { useModuleUser } from '../../context/ModuleUserContext';
-import { useModulePath } from '../../hooks/useModulePath';
+import { useModuleNavigate } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
 import * as schemaApi from '../../api/schema';
 import type {
@@ -40,8 +40,7 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
   initialRadarData = null,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
-  const resolvePath = useModulePath();
+  const navigate = useModuleNavigate();
   const { user } = useModuleUser();
   const toast = useToast();
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
@@ -191,7 +190,7 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
 
   const navigateToAssetManager = (schemaId: string | number) => {
     setInspectDrawerOpen(false);
-    navigate(resolvePath(`/proto-pipeline?stage=publish&schema_id=${schemaId}`));
+    navigate(`/proto-pipeline?stage=publish&schema_id=${schemaId}`);
   };
 
   return (
@@ -334,7 +333,7 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
         onDelete={async (s) => navigateToAssetManager(s.id)}
         onNavigateToCatalog={(sid) => {
           setInspectDrawerOpen(false);
-          navigate(resolvePath(`/proto-docs?docs_view=reference&schema_id=${sid}`));
+          navigate(`/proto-docs?docs_view=reference&schema_id=${sid}`);
         }}
       />
     </div>

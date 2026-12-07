@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { BookOpen, Code2, Network } from 'lucide-react';
 import { useModuleUser } from '../../context/ModuleUserContext';
-import { useModulePath } from '../../hooks/useModulePath';
+import { useModuleNavigate } from '../../hooks/useModulePath';
 import type {
   ProtoDependenciesGraphDTO,
   ProtoDependencyNodeDTO,
@@ -32,8 +32,7 @@ export const ProtoDocsWorkbenchPage: React.FC<ProtoDocsWorkbenchPageProps> = ({
   initialDetail,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
-  const resolvePath = useModulePath();
+  const navigate = useModuleNavigate();
   const { user } = useModuleUser();
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
 
@@ -117,7 +116,7 @@ export const ProtoDocsWorkbenchPage: React.FC<ProtoDocsWorkbenchPageProps> = ({
 
   const handleOpenPipeline = (schemaId: string | number) => {
     setInspectedGraphNode(null);
-    navigate(resolvePath(`/proto-pipeline?stage=publish&schema_id=${schemaId}`));
+    navigate(`/proto-pipeline?stage=publish&schema_id=${schemaId}`);
   };
 
   return (

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
 import {
   ShieldCheck,
   AlertTriangle,
@@ -12,8 +11,9 @@ import {
 } from 'lucide-react';
 import { listSubsystems } from '../../api/arch';
 import { fetchDashboardOverview } from '../../api/dashboard';
+import { ModuleLink } from '../../components/ModuleLink';
 import { useProductContext } from '../../context/ProductContext';
-import { useModulePath } from '../../hooks/useModulePath';
+import { useModuleNavigate } from '../../hooks/useModulePath';
 import type { Subsystem } from '../../types/arch';
 import type {
   DashboardOverviewDTO,
@@ -361,7 +361,6 @@ export interface RegressionDefenseCardProps {
 }
 
 export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ regressionDefense }) => {
-  const resolvePath = useModulePath();
   const hasEvaluations =
     regressionDefense.has_evaluations_30d ?? regressionDefense.gate_evaluations_30d > 0;
   const activeSuiteCount = regressionDefense.active_golden_suite_count ?? 0;
@@ -378,13 +377,13 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
           <span className="dashboard-card__meta">
             统计权威回归（黄金套件 + CI 门禁）(排除个人调试重放)
           </span>
-          <Link
-            to={resolvePath('/replay?trigger_source=CI_GATE')}
+          <ModuleLink
+            to="/replay?trigger_source=CI_GATE"
             className="code-btn code-btn--secondary code-btn--xs"
             data-testid="dashboard-goto-ci-replays"
           >
             查看 CI 门禁与权威回归流水 <ArrowUpRight size={12} />
-          </Link>
+          </ModuleLink>
         </div>
       </div>
 
@@ -462,8 +461,7 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
   initialData,
   initialSubsystems,
 }) => {
-  const navigate = useNavigate();
-  const resolvePath = useModulePath();
+  const navigate = useModuleNavigate();
   const { activeProductId } = useProductContext();
 
   const [subsystems, setSubsystems] = useState<Subsystem[]>(initialSubsystems || []);
@@ -520,19 +518,19 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
   };
 
   const handleNavigateTopology = () => {
-    navigate(resolvePath('/topology'));
+    navigate('/topology');
   };
 
   const handleNavigateSchemas = () => {
-    navigate(resolvePath('/proto-catalog?claimed_status=UNCLAIMED'));
+    navigate('/proto-catalog?claimed_status=UNCLAIMED');
   };
 
   const handleNavigateMrGates = () => {
-    navigate(resolvePath('/proto-governance?gov_tab=mr-gates'));
+    navigate('/proto-governance?gov_tab=mr-gates');
   };
 
   const handleNavigateProtoSources = () => {
-    navigate(resolvePath('/proto-docs?docs_view=sources'));
+    navigate('/proto-docs?docs_view=sources');
   };
 
   return (
@@ -625,7 +623,7 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
               staticCompliance={data.static_compliance}
               onNavigateMrGates={handleNavigateMrGates}
               onNavigateProtoSources={handleNavigateProtoSources}
-              onNavigateRemediation={() => navigate(resolvePath('/proto-remediation'))}
+              onNavigateRemediation={() => navigate('/proto-remediation')}
             />
           )}
 
@@ -635,11 +633,7 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
               radar={data.five_state_radar}
               onNavigateCatalog={(state) =>
                 navigate(
-                  resolvePath(
-                    state
-                      ? `/proto-catalog?state=${encodeURIComponent(state)}`
-                      : '/proto-catalog'
-                  )
+                  state ? `/proto-catalog?state=${encodeURIComponent(state)}` : '/proto-catalog'
                 )
               }
             />

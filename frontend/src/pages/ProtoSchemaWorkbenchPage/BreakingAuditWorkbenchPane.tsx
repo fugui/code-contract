@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { Drawer, EmptyState, Modal, Pagination } from '@code/common';
 import * as schemaApi from '../../api/schema';
-import { useModulePath } from '../../hooks/useModulePath';
+import { ModuleLink } from '../../components/ModuleLink';
 import type { BreakingAttributionStatus, BreakingChangeEventDTO } from '../../types';
 import { useToast } from '../../utils/toast';
 
@@ -103,7 +103,6 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
   initialDetail = null,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const resolvePath = useModulePath();
   const toast = useToast();
 
   const rawPage = Number(searchParams.get('ba_page') || '1');
@@ -501,13 +500,13 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
                           {attrMeta.label}
                         </span>
                         {ev.primary_mr_run_id ? (
-                          <Link
-                            to={resolvePath(`/proto-governance?gov_tab=mr-gates&runId=${ev.primary_mr_run_id}`)}
+                          <ModuleLink
+                            to={`/proto-governance?gov_tab=mr-gates&runId=${ev.primary_mr_run_id}`}
                             className="pdoc-deep-link"
                           >
                             {ev.primary_mr_iid ? `MR !${ev.primary_mr_iid}` : `门禁 #${ev.primary_mr_run_id}`}
                             <ExternalLink size={11} />
-                          </Link>
+                          </ModuleLink>
                         ) : null}
                       </div>
                       {commitRange ? (
@@ -692,26 +691,24 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
                       <code className="code-tpl-code-inline">{detailRange}</code>
                     )}
                     {selectedDetail.primary_mr_run_id && (
-                      <Link
-                        to={resolvePath(
-                          `/proto-governance?gov_tab=mr-gates&runId=${selectedDetail.primary_mr_run_id}`
-                        )}
+                      <ModuleLink
+                        to={`/proto-governance?gov_tab=mr-gates&runId=${selectedDetail.primary_mr_run_id}`}
                         className="pdoc-deep-link"
                       >
                         查看主关联门禁 {selectedDetail.primary_mr_iid ? `!${selectedDetail.primary_mr_iid}` : `#${selectedDetail.primary_mr_run_id}`}
                         <ExternalLink size={12} />
-                      </Link>
+                      </ModuleLink>
                     )}
                     {relatedIds
                       .filter((rid) => rid !== selectedDetail.primary_mr_run_id)
                       .map((rid) => (
-                        <Link
+                        <ModuleLink
                           key={rid}
-                          to={resolvePath(`/proto-governance?gov_tab=mr-gates&runId=${rid}`)}
+                          to={`/proto-governance?gov_tab=mr-gates&runId=${rid}`}
                           className="pdoc-deep-link"
                         >
                           关联门禁 #{rid} <ExternalLink size={11} />
-                        </Link>
+                        </ModuleLink>
                       ))}
                   </div>
                   {selectedDetail.attribution_summary && (
