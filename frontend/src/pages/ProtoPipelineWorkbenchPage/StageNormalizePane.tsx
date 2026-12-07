@@ -164,7 +164,7 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
                   setGeneratingRemediation(true);
                   try {
                     const res = await remediationApi.generateRemediationPlans({ wave: 'WAVE_1' });
-                    toast.success(`已生成或刷新 ${res.plans?.length ?? 0} 份源码整改计划`);
+                    toast.success(remediationApi.formatGenerateRemediationSummary(res));
                   } catch (err) {
                     toast.error((err as Error).message || '生成源码整改计划失败');
                   } finally {

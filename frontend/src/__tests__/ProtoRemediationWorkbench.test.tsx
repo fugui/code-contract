@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import { formatGenerateRemediationSummary } from '../api/remediation';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import {
   ProtoRemediationWorkbenchPage,
@@ -251,5 +252,38 @@ describe('ProtoRemediationWorkbenchPage', () => {
     expect(normalizedDrawerHtml).toContain('自动整改建议 (2)');
     expect(normalizedDrawerHtml).toContain('人工待办 (1)');
     expect(normalizedDrawerHtml).toContain('执行回执 (1)');
+  });
+
+  it('formats generate remediation summary across unassigned, mixed, and legacy payloads', () => {
+    expect(
+      formatGenerateRemediationSummary({
+        plans: [],
+        skipped_unassigned_repo_ids: [1, 2, 3],
+        created_count: 0,
+        reused_count: 0,
+        skipped_no_proto_count: 0,
+        skipped_clean_count: 0,
+      })
+    ).toBe('已生成或复用 0 份整改计划（跳过未归属子系统仓 3 个）');
+
+    expect(
+      formatGenerateRemediationSummary({
+        plans: [sampleListItem],
+        skipped_unassigned_repo_ids: [9],
+        created_count: 2,
+        reused_count: 3,
+        skipped_no_proto_count: 10,
+        skipped_clean_count: 5,
+      })
+    ).toBe(
+      '已新生成 2 份、复用 3 份整改计划（跳过未归属子系统仓 1 个，无 Proto 文件仓 10 个，已合标无需整改仓 5 个）'
+    );
+
+    expect(
+      formatGenerateRemediationSummary({
+        plans: [sampleListItem],
+        skipped_unassigned_repo_ids: [],
+      })
+    ).toBe('已生成或复用 1 份整改计划');
   });
 });

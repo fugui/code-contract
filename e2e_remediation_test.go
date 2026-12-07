@@ -18,6 +18,7 @@ import (
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/dashboard"
+	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/remediation"
 	"code-contract/models"
 
@@ -348,5 +349,155 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	}
 	if len(reGen.Plans) != 0 {
 		t.Fatalf("已核销且已豁免 CRLF 后重扫描不应再生成冗余整改计划，实得 %d 份", len(reGen.Plans))
+	}
+	if reGen.TotalCandidateRepos != 1 || reGen.SkippedCleanCount != 1 || reGen.CreatedCount != 0 {
+		t.Fatalf("重扫描合标仓分项统计异常: %+v", reGen)
+	}
+}
+
+func TestE2E_GeneratePlans_AfterAlignPlatformRepositories(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("SetupWithDB 失败: %v", err)
+	}
+
+	origDB := models.DB
+	origCfg := config.AppConfig
+	t.Cleanup(func() {
+		models.DB = origDB
+		config.AppConfig = origCfg
+	})
+	models.DB = db
+
+	tmpProtos := t.TempDir()
+	config.AppConfig = config.Config{
+		Auth: config.AuthSection{
+			JWTSecret: "align-gen-e2e-jwt-secret-key-0123456",
+		},
+		Storage: config.StorageSection{
+			ProtosDir: tmpProtos,
+		},
+	}
+
+	tree, err := models.SeedTestProductTree(db, "ALIGN_E2E", nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree 失败: %v", err)
+	}
+	pid := tree.Product.ID
+	subID := tree.Subsystem.ID
+
+	// 1. 往平台 repositories 插入 4 个活跃仓：
+	//    - repo1: 绑定子系统，含 L1 违规 proto
+	//    - repo2: 绑定子系统，proto 已合标
+	//    - repo3: 绑定子系统，无 proto 文件
+	//    - repo4: 未绑定子系统 (subsystem_id IS NULL)
+	plat1 := models.Repository{Name: "e2e-dirty-repo", URL: "http://git.example.com/a/dirty.git", Branch: "main", ServiceGroup: "sub", SubsystemID: &subID, IsActive: true}
+	plat2 := models.Repository{Name: "e2e-clean-repo", URL: "http://git.example.com/a/clean.git", Branch: "main", ServiceGroup: "sub", SubsystemID: &subID, IsActive: true}
+	plat3 := models.Repository{Name: "e2e-noproto-repo", URL: "http://git.example.com/a/noproto.git", Branch: "main", ServiceGroup: "sub", SubsystemID: &subID, IsActive: true}
+	plat4 := models.Repository{Name: "e2e-unassigned-repo", URL: "http://git.example.com/a/unassigned.git", Branch: "main", ServiceGroup: "sub", SubsystemID: nil, IsActive: true}
+	for _, p := range []*models.Repository{&plat1, &plat2, &plat3, &plat4} {
+		if err := db.Create(p).Error; err != nil {
+			t.Fatalf("创建平台仓 %s 失败: %v", p.Name, err)
+		}
+	}
+
+	ctx := context.Background()
+	created, _, _, err := gitclient.AlignPlatformRepositories(ctx, db)
+	if err != nil {
+		t.Fatalf("AlignPlatformRepositories 失败: %v", err)
+	}
+	if created != 4 {
+		t.Fatalf("预期对齐创建 4 仓，实得 %d", created)
+	}
+
+	var grDirty, grClean models.GitRepo
+	if err := db.Where("platform_repo_id = ?", plat1.ID).First(&grDirty).Error; err != nil {
+		t.Fatalf("查询 grDirty 失败: %v", err)
+	}
+	if err := db.Where("platform_repo_id = ?", plat2.ID).First(&grClean).Error; err != nil {
+		t.Fatalf("查询 grClean 失败: %v", err)
+	}
+	if grDirty.SubsystemElementID == nil || *grDirty.SubsystemElementID != subID {
+		t.Fatalf("AlignPlatformRepositories 未写入 subsystem_element_id: %v", grDirty.SubsystemElementID)
+	}
+
+	db.Model(&models.GitRepo{}).Where("id = ?", grDirty.ID).Update("last_sync_commit", "1111111111111111111111111111111111111111")
+	db.Model(&models.GitRepo{}).Where("id = ?", grClean.ID).Update("last_sync_commit", "2222222222222222222222222222222222222222")
+
+	bDirty := models.GitProtoBundle{ProductID: pid, GitRepoID: grDirty.ID, BundleName: "default", TargetSchemaName: "e2e-dirty-repo"}
+	bClean := models.GitProtoBundle{ProductID: pid, GitRepoID: grClean.ID, BundleName: "default", TargetSchemaName: "e2e-clean-repo"}
+	db.Create(&bDirty)
+	db.Create(&bClean)
+
+	pfDirty := models.ProtoFile{
+		GitRepoID: grDirty.ID, BundleID: bDirty.ID, TargetSchemaName: "e2e-dirty-repo",
+		FilePath: "dirty.proto", RepoFilePath: "dirty.proto",
+	}
+	pfClean := models.ProtoFile{
+		GitRepoID: grClean.ID, BundleID: bClean.ID, TargetSchemaName: "e2e-clean-repo",
+		FilePath: "clean.proto", RepoFilePath: "clean.proto",
+	}
+	if err := db.Create(&pfDirty).Error; err != nil {
+		t.Fatalf("创建 pfDirty 失败: %v", err)
+	}
+	if err := db.Create(&pfClean).Error; err != nil {
+		t.Fatalf("创建 pfClean 失败: %v", err)
+	}
+
+	nowUTC := time.Now().UTC()
+	vDirty := models.ProtoFileVersion{
+		ProtoFileID:    pfDirty.ID,
+		Version:        1,
+		ContentSHA256:  "hash_dirty",
+		ContentText:    "syntax = \"proto2\";\npackage dirty.v1;\nmessage M { optional int32 id = 1; }\n",
+		RawContentText: "\xEF\xBB\xBFpackage dirty.v1;\r\nmessage M { optional int32 id = 1; }\r\n",
+		CommittedAt:    nowUTC,
+	}
+	vClean := models.ProtoFileVersion{
+		ProtoFileID:    pfClean.ID,
+		Version:        1,
+		ContentSHA256:  "hash_clean",
+		ContentText:    "syntax = \"proto2\";\npackage clean.v1;\nmessage C { optional int32 id = 1; }\n",
+		RawContentText: "syntax = \"proto2\";\npackage clean.v1;\nmessage C { optional int32 id = 1; }\n",
+		CommittedAt:    nowUTC,
+	}
+	if err := db.Create(&vDirty).Error; err != nil {
+		t.Fatalf("创建 vDirty 失败: %v", err)
+	}
+	if err := db.Create(&vClean).Error; err != nil {
+		t.Fatalf("创建 vClean 失败: %v", err)
+	}
+	db.Model(&pfDirty).Update("latest_version_id", vDirty.ID)
+	db.Model(&pfClean).Update("latest_version_id", vClean.ID)
+
+	// 2. 首次生成：应产出 1 份计划（dirty）、无 proto 跳过 1 个（noproto）、合标跳过 1 个（clean），未归属 0 个（plat4 product_id IS NULL）
+	res1, err := remediation.GeneratePlans(ctx, db, remediation.GenerateRequest{
+		ProductID:   pid,
+		Wave:        models.RemediationWave1,
+		GeneratedBy: "admin",
+		Config:      &config.AppConfig,
+	})
+	if err != nil {
+		t.Fatalf("首次 GeneratePlans 失败: %v", err)
+	}
+	if res1.TotalCandidateRepos != 3 || res1.CreatedCount != 1 || res1.ReusedCount != 0 ||
+		res1.SkippedNoProtoCount != 1 || res1.SkippedCleanCount != 1 || len(res1.SkippedUnassignedRepoIDs) != 0 || len(res1.Plans) != 1 {
+		t.Fatalf("首次 GeneratePlans 分类统计不符合预期: %+v", res1)
+	}
+
+	// 3. 二次非强制刷新：应复用 1 份、新生成 0 份
+	res2, err := remediation.GeneratePlans(ctx, db, remediation.GenerateRequest{
+		ProductID:    pid,
+		Wave:         models.RemediationWave1,
+		ForceRefresh: false,
+		GeneratedBy:  "admin",
+		Config:       &config.AppConfig,
+	})
+	if err != nil {
+		t.Fatalf("二次 GeneratePlans 失败: %v", err)
+	}
+	if res2.TotalCandidateRepos != 3 || res2.CreatedCount != 0 || res2.ReusedCount != 1 ||
+		res2.SkippedNoProtoCount != 1 || res2.SkippedCleanCount != 1 || len(res2.Plans) != 1 {
+		t.Fatalf("二次 GeneratePlans 复用统计不符合预期: %+v", res2)
 	}
 }

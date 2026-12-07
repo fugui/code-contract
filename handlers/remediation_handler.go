@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
 	"code-contract/config"
+	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/remediation"
 	"code-contract/models"
 
@@ -38,6 +40,10 @@ func GenerateRemediationPlansHandler(c *gin.Context) {
 	productID := GetProductID(c)
 	_, operator := currentOperatorName(c)
 
+	if _, syncErr := gitclient.SyncExistingRepoOwnershipFromPlatform(c.Request.Context(), models.DB); syncErr != nil {
+		log.Printf("[remediation] 生成整改计划前同步平台仓归属失败（继续使用当前归属）: %v", syncErr)
+	}
+
 	res, err := remediation.GeneratePlans(c.Request.Context(), models.DB, remediation.GenerateRequest{
 		ProductID:          productID,
 		Wave:               req.Wave,
@@ -56,15 +62,30 @@ func GenerateRemediationPlansHandler(c *gin.Context) {
 		c,
 		"remediation:generate_plans",
 		commonModels.AuditLevelP2,
-		fmt.Sprintf("产品 #%d 生成源码整改计划 %d 份（跳过未归属仓 %d 个）", productID, len(res.Plans), len(res.SkippedUnassignedRepoIDs)),
+		fmt.Sprintf(
+			"产品 #%d 生成源码整改计划 %d 份（新生成 %d 份、复用 %d 份，候选仓 %d 个：跳过未归属 %d 个、无 Proto %d 个、已合标 %d 个）",
+			productID,
+			len(res.Plans),
+			res.CreatedCount,
+			res.ReusedCount,
+			res.TotalCandidateRepos,
+			len(res.SkippedUnassignedRepoIDs),
+			res.SkippedNoProtoCount,
+			res.SkippedCleanCount,
+		),
 		"remediation_plan",
 		uint64(productID),
 		fmt.Sprintf("product-%d", productID),
 		nil,
 		map[string]any{
-			"product_id":         productID,
-			"generated_count":    len(res.Plans),
-			"skipped_unassigned": res.SkippedUnassignedRepoIDs,
+			"product_id":             productID,
+			"generated_count":        len(res.Plans),
+			"total_candidate_repos":  res.TotalCandidateRepos,
+			"created_count":          res.CreatedCount,
+			"reused_count":           res.ReusedCount,
+			"skipped_no_proto_count": res.SkippedNoProtoCount,
+			"skipped_clean_count":    res.SkippedCleanCount,
+			"skipped_unassigned":     res.SkippedUnassignedRepoIDs,
 		},
 	)
 

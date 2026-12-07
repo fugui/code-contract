@@ -49,6 +49,46 @@ export async function generateRemediationPlans(
   });
 }
 
+export function formatGenerateRemediationSummary(
+  res: GenerateRemediationPlansResponse
+): string {
+  const hasSplitCounts =
+    res.created_count !== undefined || res.reused_count !== undefined;
+  const createdCnt = res.created_count ?? 0;
+  const reusedCnt = res.reused_count ?? 0;
+
+  let summary = `已生成或复用 ${res.plans?.length ?? 0} 份整改计划`;
+  if (hasSplitCounts) {
+    if (createdCnt > 0 && reusedCnt > 0) {
+      summary = `已新生成 ${createdCnt} 份、复用 ${reusedCnt} 份整改计划`;
+    } else if (createdCnt > 0) {
+      summary = `已生成 ${createdCnt} 份整改计划`;
+    } else if (reusedCnt > 0) {
+      summary = `已复用 ${reusedCnt} 份整改计划`;
+    } else {
+      summary = '已生成或复用 0 份整改计划';
+    }
+  }
+
+  const skippedDetails: string[] = [];
+  const skippedUnassigned = res.skipped_unassigned_repo_ids?.length ?? 0;
+  const skippedNoProto = res.skipped_no_proto_count ?? 0;
+  const skippedClean = res.skipped_clean_count ?? 0;
+  if (skippedUnassigned > 0) {
+    skippedDetails.push(`跳过未归属子系统仓 ${skippedUnassigned} 个`);
+  }
+  if (skippedNoProto > 0) {
+    skippedDetails.push(`无 Proto 文件仓 ${skippedNoProto} 个`);
+  }
+  if (skippedClean > 0) {
+    skippedDetails.push(`已合标无需整改仓 ${skippedClean} 个`);
+  }
+
+  return skippedDetails.length > 0
+    ? `${summary}（${skippedDetails.join('，')}）`
+    : summary;
+}
+
 export async function submitRemediationDecisions(
   planId: string,
   decisions: RemediationDecisionInput[]

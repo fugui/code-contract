@@ -218,6 +218,9 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 	if len(genRes.Plans) != 1 || len(genRes.SkippedUnassignedRepoIDs) != 1 || genRes.SkippedUnassignedRepoIDs[0] != repoUnassigned.ID {
 		t.Fatalf("UNASSIGNED 过滤或计划生成异常: plans=%d skipped=%v", len(genRes.Plans), genRes.SkippedUnassignedRepoIDs)
 	}
+	if genRes.TotalCandidateRepos != 2 || genRes.CreatedCount != 1 || genRes.ReusedCount != 0 || genRes.SkippedNoProtoCount != 0 || genRes.SkippedCleanCount != 0 {
+		t.Fatalf("GenerateResult 分项统计异常: %+v", genRes)
+	}
 	plan := genRes.Plans[0]
 
 	var items []models.RemediationItem
@@ -313,6 +316,9 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 	}
 	if len(regenRes.Plans) != 1 {
 		t.Fatalf("预期重生成 1 份计划，实得 %d", len(regenRes.Plans))
+	}
+	if regenRes.TotalCandidateRepos != 2 || regenRes.CreatedCount != 1 || regenRes.ReusedCount != 0 || regenRes.SkippedNoProtoCount != 0 || regenRes.SkippedCleanCount != 0 {
+		t.Fatalf("重生成 GenerateResult 分项统计异常: %+v", regenRes)
 	}
 	var regenItems []models.RemediationItem
 	db.Where("plan_record_id = ?", regenRes.Plans[0].ID).Find(&regenItems)

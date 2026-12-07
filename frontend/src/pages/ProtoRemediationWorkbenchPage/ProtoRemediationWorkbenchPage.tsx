@@ -3,6 +3,7 @@ import { AlertTriangle, Eye, RefreshCw, Wrench } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { EmptyState, Modal, Pagination, usePaginationState } from '@code/common';
 import {
+  formatGenerateRemediationSummary,
   generateRemediationPlans,
   getRemediationPlan,
   listRemediationPlans,
@@ -144,11 +145,7 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
         wave: generateWave,
         force_refresh: forceRefresh,
       });
-      const createdCnt = res.plans?.length ?? 0;
-      const skippedCnt = res.skipped_unassigned_repo_ids?.length ?? 0;
-      toast.success(
-        `已生成或复用 ${createdCnt} 份整改计划${skippedCnt > 0 ? `（跳过未归属子系统仓 ${skippedCnt} 个）` : ''}`
-      );
+      toast.success(formatGenerateRemediationSummary(res));
       setGenerateModalOpen(false);
       await loadPlans();
     } catch (err) {

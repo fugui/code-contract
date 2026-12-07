@@ -121,6 +121,69 @@ type SyncSummaryDTO struct {
 	LatestJob           *models.ProtoSyncJob `json:"latest_job,omitempty"`
 }
 
+type archElemLite struct {
+	ID       uint
+	Type     string
+	ParentID *uint
+}
+
+func loadArchElementOwnershipMap(ctx context.Context, db *gorm.DB) (map[uint]archElemLite, error) {
+	var rows []archElemLite
+	if err := db.WithContext(ctx).
+		Table("architecture_elements").
+		Select("id, type, parent_id").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	elemByID := make(map[uint]archElemLite, len(rows))
+	for _, r := range rows {
+		elemByID[r.ID] = r
+	}
+	return elemByID, nil
+}
+
+// resolvePlatformRepoOwnership 根据平台仓的 subsystem_id 在内存中校验其为 subsystem 节点并沿父链解析所属 product_id，
+// 保证 product_id 与 subsystem_element_id 原子一致，不出现半游离状态。
+func resolvePlatformRepoOwnership(elemByID map[uint]archElemLite, subsystemID *uint) (productID *uint, subElemID *uint) {
+	if subsystemID == nil || *subsystemID == 0 {
+		return nil, nil
+	}
+	sub, ok := elemByID[*subsystemID]
+	if !ok || sub.Type != models.ArchElemTypeSubsystem {
+		return nil, nil
+	}
+	visited := make(map[uint]struct{}, 16)
+	visited[sub.ID] = struct{}{}
+	curParent := sub.ParentID
+	for depth := 0; depth < 32 && curParent != nil && *curParent > 0; depth++ {
+		if _, seen := visited[*curParent]; seen {
+			return nil, nil
+		}
+		visited[*curParent] = struct{}{}
+		cur, exists := elemByID[*curParent]
+		if !exists {
+			return nil, nil
+		}
+		if cur.Type == models.ArchElemTypeProduct {
+			pid := cur.ID
+			sid := sub.ID
+			return &pid, &sid
+		}
+		curParent = cur.ParentID
+	}
+	return nil, nil
+}
+
+func equalUintPtr(a, b *uint) bool {
+	if a == nil || *a == 0 {
+		return b == nil || *b == 0
+	}
+	if b == nil || *b == 0 {
+		return false
+	}
+	return *a == *b
+}
+
 // AlignPlatformRepositories 以 code-bench 公共 repositories 表为唯一真值源，零勾选自动对齐 contract_git_repos。
 func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, updated int, deactivated int, err error) {
 	if db == nil {
@@ -129,6 +192,11 @@ func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, u
 
 	var plats []models.Repository
 	if err := db.WithContext(ctx).Order("id ASC").Find(&plats).Error; err != nil {
+		return 0, 0, 0, err
+	}
+
+	elemByID, err := loadArchElementOwnershipMap(ctx, db)
+	if err != nil {
 		return 0, 0, 0, err
 	}
 
@@ -156,13 +224,7 @@ func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, u
 		branch := gitsync.ResolveBranchDefault(p.Branch)
 		subSlug := NormalizeSlug(p.ServiceGroup, nil, "sub:"+p.ServiceGroup, true)
 
-		var resolvedProductID *uint
-		if p.SubsystemID != nil && *p.SubsystemID > 0 {
-			if resolvedPID, rErr := models.ResolveElementProductID(db, *p.SubsystemID); rErr == nil && resolvedPID > 0 {
-				pidCopy := resolvedPID
-				resolvedProductID = &pidCopy
-			}
-		}
+		resolvedProductID, resolvedSubsystemID := resolvePlatformRepoOwnership(elemByID, p.SubsystemID)
 
 		existing, exists := byPlatID[pid]
 		if !exists {
@@ -182,24 +244,25 @@ func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, u
 			usedNames[repoName] = struct{}{}
 
 			newRepo := models.GitRepo{
-				ProductID:       resolvedProductID,
-				PlatformRepoID:  pid,
-				SourceMode:      models.GitSourceModePlatformShared,
-				SyncStrategy:    models.GitSyncStrategyLocalCacheOnly,
-				ProtoStatus:     models.GitRepoProtoStatusPending,
-				SyncEnabled:     true,
-				SubsystemSlug:   subSlug,
-				Name:            repoName,
-				Provider:        models.GitProviderGitLab,
-				RepoURL:         effectiveURL,
-				DefaultBranch:   branch,
-				AuthType:        models.GitAuthNone,
-				SyncMode:        models.GitSyncPoll,
-				PollIntervalSec: 1800,
-				AutoCompile:     true,
-				AutoActivate:    false,
-				LintOnSync:      true,
-				LastSyncStatus:  models.GitSyncStatusIdle,
+				ProductID:          resolvedProductID,
+				SubsystemElementID: resolvedSubsystemID,
+				PlatformRepoID:     pid,
+				SourceMode:         models.GitSourceModePlatformShared,
+				SyncStrategy:       models.GitSyncStrategyLocalCacheOnly,
+				ProtoStatus:        models.GitRepoProtoStatusPending,
+				SyncEnabled:        true,
+				SubsystemSlug:      subSlug,
+				Name:               repoName,
+				Provider:           models.GitProviderGitLab,
+				RepoURL:            effectiveURL,
+				DefaultBranch:      branch,
+				AuthType:           models.GitAuthNone,
+				SyncMode:           models.GitSyncPoll,
+				PollIntervalSec:    1800,
+				AutoCompile:        true,
+				AutoActivate:       false,
+				LintOnSync:         true,
+				LastSyncStatus:     models.GitSyncStatusIdle,
 			}
 			if cErr := db.WithContext(ctx).Create(&newRepo).Error; cErr != nil {
 				return created, updated, deactivated, cErr
@@ -234,16 +297,11 @@ func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, u
 		if subSlug != "" && existing.SubsystemSlug != subSlug {
 			updates["subsystem_slug"] = subSlug
 		}
-		oldPID := uint(0)
-		if existing.ProductID != nil {
-			oldPID = *existing.ProductID
-		}
-		newPID := uint(0)
-		if resolvedProductID != nil {
-			newPID = *resolvedProductID
-		}
-		if oldPID != newPID || (existing.ProductID == nil) != (resolvedProductID == nil) {
+		if !equalUintPtr(existing.ProductID, resolvedProductID) {
 			updates["product_id"] = resolvedProductID
+		}
+		if !equalUintPtr(existing.SubsystemElementID, resolvedSubsystemID) {
+			updates["subsystem_element_id"] = resolvedSubsystemID
 		}
 		if len(updates) > 0 {
 			if uErr := db.WithContext(ctx).Model(&existing).Updates(updates).Error; uErr != nil {
@@ -270,6 +328,75 @@ func AlignPlatformRepositories(ctx context.Context, db *gorm.DB) (created int, u
 	}
 
 	return created, updated, deactivated, nil
+}
+
+// SyncExistingRepoOwnershipFromPlatform 轻量同步已对齐契约仓的 product_id 与 subsystem_element_id 归属，
+// 绝不新建或停用任何仓，用于生成整改计划前消除与平台绑定之间的时序割裂。
+func SyncExistingRepoOwnershipFromPlatform(ctx context.Context, db *gorm.DB) (int, error) {
+	if db == nil {
+		return 0, errors.New("db 不能为空")
+	}
+	if !db.Migrator().HasTable("repositories") || !db.Migrator().HasTable("architecture_elements") {
+		return 0, nil
+	}
+
+	type platSubRow struct {
+		ID          uint64
+		SubsystemID *uint
+	}
+	var platRows []platSubRow
+	if err := db.WithContext(ctx).
+		Table("repositories").
+		Select("id, subsystem_id").
+		Where("is_active = true").
+		Find(&platRows).Error; err != nil {
+		return 0, err
+	}
+	if len(platRows) == 0 {
+		return 0, nil
+	}
+	platSubByID := make(map[uint64]*uint, len(platRows))
+	for _, pr := range platRows {
+		platSubByID[pr.ID] = pr.SubsystemID
+	}
+
+	elemByID, err := loadArchElementOwnershipMap(ctx, db)
+	if err != nil {
+		return 0, err
+	}
+
+	var repos []models.GitRepo
+	if err := db.WithContext(ctx).
+		Select("id, platform_repo_id, product_id, subsystem_element_id").
+		Where("sync_enabled = true").
+		Find(&repos).Error; err != nil {
+		return 0, err
+	}
+
+	updated := 0
+	for _, gr := range repos {
+		subID, ok := platSubByID[gr.PlatformRepoID]
+		if !ok {
+			continue
+		}
+		resolvedProductID, resolvedSubsystemID := resolvePlatformRepoOwnership(elemByID, subID)
+		updates := make(map[string]any)
+		if !equalUintPtr(gr.ProductID, resolvedProductID) {
+			updates["product_id"] = resolvedProductID
+		}
+		if !equalUintPtr(gr.SubsystemElementID, resolvedSubsystemID) {
+			updates["subsystem_element_id"] = resolvedSubsystemID
+		}
+		if len(updates) == 0 {
+			continue
+		}
+		if uErr := db.WithContext(ctx).Model(&models.GitRepo{}).Where("id = ?", gr.ID).Updates(updates).Error; uErr != nil {
+			log.Printf("[SyncExistingRepoOwnershipFromPlatform] 更新 GitRepo #%d 归属失败: %v", gr.ID, uErr)
+			continue
+		}
+		updated++
+	}
+	return updated, nil
 }
 
 // RunSyncAllJob 对齐平台仓库并启动持久化批处理同步作业（CACHE_ONLY / FETCH_MISSING）。

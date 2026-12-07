@@ -32,10 +32,15 @@ type GenerateRequest struct {
 	Config             *config.Config
 }
 
-// GenerateResult 返回本次生成的计划清单及因未归属被跳过的仓 ID。
+// GenerateResult 返回本次生成的计划清单、未归属跳过 ID 及分项统计。
 type GenerateResult struct {
 	Plans                    []models.RemediationPlan `json:"plans"`
 	SkippedUnassignedRepoIDs []uint64                 `json:"skipped_unassigned_repo_ids,omitempty"`
+	TotalCandidateRepos      int                      `json:"total_candidate_repos"`
+	CreatedCount             int                      `json:"created_count"`
+	ReusedCount              int                      `json:"reused_count"`
+	SkippedNoProtoCount      int                      `json:"skipped_no_proto_count"`
+	SkippedCleanCount        int                      `json:"skipped_clean_count"`
 }
 
 func newPlanID() string {
@@ -112,12 +117,14 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 	for _, repo := range repos {
 		// 跳过未归属隔离仓 (UNASSIGNED) 与非本产品仓
 		if repo.ProductID == nil || *repo.ProductID != req.ProductID || repo.SubsystemElementID == nil || *repo.SubsystemElementID == 0 {
+			result.TotalCandidateRepos++
 			result.SkippedUnassignedRepoIDs = append(result.SkippedUnassignedRepoIDs, repo.ID)
 			continue
 		}
 		if req.SubsystemElementID != nil && *req.SubsystemElementID > 0 && *repo.SubsystemElementID != *req.SubsystemElementID {
 			continue
 		}
+		result.TotalCandidateRepos++
 
 		subCode := repo.SubsystemSlug
 		if subEl, ok := subMap[*repo.SubsystemElementID]; ok && strings.TrimSpace(subEl.Identifier) != "" {
@@ -132,6 +139,7 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 			return nil, err
 		}
 		if len(pfiles) == 0 {
+			result.SkippedNoProtoCount++
 			continue
 		}
 
@@ -144,6 +152,7 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 			Order("plan_version DESC").
 			First(&existingActive).Error
 		if findErr == nil && !req.ForceRefresh && existingActive.BaseCommitSHA == repo.LastSyncCommit {
+			result.ReusedCount++
 			result.Plans = append(result.Plans, existingActive)
 			continue
 		}
@@ -153,6 +162,7 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 			return nil, err
 		}
 		if len(rawFiles) == 0 {
+			result.SkippedNoProtoCount++
 			continue
 		}
 
@@ -174,6 +184,7 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 
 		// 若没有任何 L1 可整改项且没有任何人工待办项，则无需创建空计划
 		if len(allItems) == 0 && len(allManual) == 0 {
+			result.SkippedCleanCount++
 			continue
 		}
 
@@ -301,6 +312,7 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 		if err != nil {
 			return nil, err
 		}
+		result.CreatedCount++
 		result.Plans = append(result.Plans, planRec)
 	}
 

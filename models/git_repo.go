@@ -881,5 +881,21 @@ END $$;`,
 			return err
 		}
 	}
+
+	// 启动期幂等回填存量已对齐但缺失 subsystem_element_id 的仓（校验目标为 subsystem 且不覆盖已有值）
+	if db.Migrator().HasTable("repositories") && db.Migrator().HasTable("architecture_elements") {
+		backfillSubSQL := `
+UPDATE contract_git_repos cgr
+SET subsystem_element_id = ae.id
+FROM repositories r
+JOIN architecture_elements ae
+  ON ae.id = r.subsystem_id AND ae.type = 'subsystem'
+WHERE r.id = cgr.platform_repo_id
+  AND cgr.subsystem_element_id IS NULL;`
+		if err := db.Exec(backfillSubSQL).Error; err != nil {
+			return err
+		}
+	}
+
 	return nil
 }

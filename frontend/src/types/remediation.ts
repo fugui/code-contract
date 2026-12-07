@@ -219,6 +219,11 @@ export interface GenerateRemediationPlansRequest {
 export interface GenerateRemediationPlansResponse {
   plans: RemediationPlanRecord[];
   skipped_unassigned_repo_ids?: number[];
+  total_candidate_repos?: number;
+  created_count?: number;
+  reused_count?: number;
+  skipped_no_proto_count?: number;
+  skipped_clean_count?: number;
 }
 
 export const REMEDIATION_RULE_NAMES: Record<string, string> = {
