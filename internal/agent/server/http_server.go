@@ -833,52 +833,91 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 	}
 	s.mu.Unlock()
 
-	// 0. 可选 CSG 三模渐进式仿真前置筹备 (CLIENT_INJECT / PUB_STUB / MOCK_SERVER)
-	simCtrl, simOut, effectivePort, handled := s.prepareReplayCSG(r.Context(), w, &req)
+	// 0. 统一通过 D1 四级管线与 CSG 仿真筹备解析拨号目标 (覆盖 PASSTHROUGH / CLIENT_INJECT / PUB_STUB / MOCK_SERVER)
+	simCtrl, simOut, effectivePort, resolvedIP, resolvedPID, tenantRoot, handled := s.prepareReplayCSG(r.Context(), w, &req)
 	if handled {
 		return
 	}
 
-	// 1. 拦截检查：若目标进程处于 NEED_RECONNECT 或 WAITING_PROC / NOT_FOUND，直接以 HTTP 409 拦截并卸载本次 CSG 仿真资源
+	effectiveRoot := ebpf.NormalizePathPrefix(req.ProcessSpec.RootPath)
+	if effectiveRoot == "" {
+		effectiveRoot = tenantRoot
+	}
+	isMockDynamicPort := simOut != nil && simOut.MockCSGServer != nil
+
+	// 1. 拦截检查 (D4 #1)：核验目标 PID 存活、租户根归属及实际监听 socket 一致性，拦截 NEED_RECONNECT / WAITING_PROC
 	var pid uint32
-	for _, cand := range req.ProcessSpec.TargetPIDs {
-		if cand > 0 && s.procScanner.PIDMatchesRootPath(cand, req.ProcessSpec.RootPath) {
-			pid = cand
-			break
+	if resolvedPID > 0 && s.procScanner.PIDMatchesRootPath(resolvedPID, effectiveRoot) {
+		if !req.ProcessSpec.IsPureMesh() && effectivePort > 0 && !isMockDynamicPort {
+			if _, matched, readable := s.procScanner.PIDListensOn(resolvedPID, resolvedIP, effectivePort); !readable || matched {
+				pid = resolvedPID
+			}
+		} else {
+			pid = resolvedPID
 		}
 	}
 	if pid == 0 {
-		if pids, findErr := s.procScanner.FindAllPIDsByPortAndCmdInRoot(effectivePort, req.ProcessSpec.CmdPattern, req.ProcessSpec.IsPureMesh(), req.ProcessSpec.RootPath); findErr == nil && len(pids) > 0 {
+		for _, cand := range req.ProcessSpec.TargetPIDs {
+			if cand > 0 && s.procScanner.PIDMatchesRootPath(cand, effectiveRoot) {
+				if !req.ProcessSpec.IsPureMesh() && effectivePort > 0 && !isMockDynamicPort {
+					if _, matched, readable := s.procScanner.PIDListensOn(cand, resolvedIP, effectivePort); readable && !matched {
+						continue
+					}
+				}
+				pid = cand
+				break
+			}
+		}
+	}
+	if pid == 0 {
+		if pids, findErr := s.procScanner.FindAllPIDsByPortAndCmdInRoot(effectivePort, req.ProcessSpec.CmdPattern, req.ProcessSpec.IsPureMesh(), effectiveRoot); findErr == nil && len(pids) > 0 {
 			pid = pids[0]
 		}
 	}
 	if pid == 0 {
+		var rep *agentproto.CSGSandboxReport
+		if simCtrl != nil {
+			rep = simCtrl.Report()
+		}
 		s.finishCSGSim(simCtrl, 0)
 		s.replayExec.CloseMockListener()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"error":        "目标进程未运行，禁止盲目发起回放",
-			"status":       "WAITING_PROC",
-			"diag_message": fmt.Sprintf("未在端口 %d 检测到符合特征 [%s] 的进程", effectivePort, req.ProcessSpec.CmdPattern),
+			"error":              "目标进程未运行或未在目标地址监听，禁止盲目发起回放",
+			"status":             "WAITING_PROC",
+			"diag_message":       fmt.Sprintf("未在端口 %d 检测到符合特征 [%s] 的进程", effectivePort, req.ProcessSpec.CmdPattern),
+			"csg_sandbox_report": rep,
 		})
 		return
 	}
 
-	// 1.5 防呆守卫 (D5-2 / ADR-31): 当本次重放需要 eBPF 拦截出站依赖时，若目标进程尚未 ArmStandby，拒绝静默绕过拦截外泄真实下游
+	// 1.5 防呆守卫 (D5-2 / ADR-31 + D4 / ADR-37):
+	// 当本次重放需要 eBPF 拦截出站依赖时，除校验 ProcessID 已 ArmStandby 外，
+	// 必须校验 D1 解析出的实际 OS PID 已纳入 eBPF target_pids_map 托管集合，严防跨租户/漂移后 MOCK_MISS 外泄真实下游。
 	hasEgressMocks := len(req.ScopedEgressMocks) > 0 || len(req.GlobalFallbackMocks) > 0 || len(req.EgressMocks) > 0
 	requiresEBPFIntercept := req.CSGStrategy != agentproto.CSGStrategyPubStub &&
 		(hasEgressMocks || (s.ebpfMgr != nil && s.ebpfMgr.HasCapabilities()))
 	if requiresEBPFIntercept {
-		if s.ebpfMgr == nil || s.ebpfMgr.EgressProxy() == nil || !s.ebpfMgr.IsProcessArmed(req.ProcessSpec.ProcessID) {
+		if s.ebpfMgr == nil || s.ebpfMgr.EgressProxy() == nil || !s.ebpfMgr.IsProcessArmed(req.ProcessSpec.ProcessID) || !s.ebpfMgr.IsPIDArmed(req.ProcessSpec.ProcessID, pid) {
+			var rep *agentproto.CSGSandboxReport
+			if simCtrl != nil {
+				rep = simCtrl.Report()
+			}
 			s.finishCSGSim(simCtrl, 0)
 			s.replayExec.CloseMockListener()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
+			diagMsg := fmt.Sprintf("请先在「Agent 与进程」对进程 #%d 执行 Arm 待命预挂，并重启目标业务进程使出站连接经 EgressProxy 接管", req.ProcessSpec.ProcessID)
+			if s.ebpfMgr != nil && s.ebpfMgr.IsProcessArmed(req.ProcessSpec.ProcessID) && !s.ebpfMgr.IsPIDArmed(req.ProcessSpec.ProcessID, pid) {
+				diagMsg = fmt.Sprintf("目标进程 #%d 的实际解析 PID=%d 未纳入当前 eBPF target_pids_map 托管集合，请先重新同步/Arm 待命后再执行重放（禁止跨租户或漂移绕过出站拦截）", req.ProcessSpec.ProcessID, pid)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"error":        "目标进程尚未完成 eBPF 预挂载 (PROCESS_NOT_ARMED)，禁止静默绕过出站拦截发起回放",
-				"status":       "PROCESS_NOT_ARMED",
-				"diag_message": fmt.Sprintf("请先在「Agent 与进程」对进程 #%d 执行 Arm 待命预挂，并重启目标业务进程使出站连接经 EgressProxy 接管", req.ProcessSpec.ProcessID),
+				"error":              "目标进程尚未完成 eBPF 预挂载或解析 PID 未受控 (PROCESS_NOT_ARMED)，禁止静默绕过出站拦截发起回放",
+				"code":               agentproto.ErrCodeProcessNotArmed,
+				"status":             "PROCESS_NOT_ARMED",
+				"diag_message":       diagMsg,
+				"csg_sandbox_report": rep,
 			})
 			return
 		}
@@ -1025,6 +1064,11 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 		_, _ = s.replayExec.ExecuteWithMatcher(context.Background(), req, matcher)
 	}()
 
+	var initialReport *agentproto.CSGSandboxReport
+	if simCtrl != nil {
+		initialReport = simCtrl.Report()
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status": "ARMED",
@@ -1035,6 +1079,7 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 			EstablishedConns: estConns,
 			NeedReconnect:    needRec,
 		},
+		"csg_sandbox_report": initialReport,
 	})
 }
 

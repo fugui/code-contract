@@ -897,6 +897,86 @@ func (m *Manager) IsProcessArmed(processID uint64) bool {
 	return ok
 }
 
+// SeedArmedProcessForTest 仅用于包内/同仓库单测在无内核 CAP_BPF 环境下预设 EgressProxy 与已托管 PID 映射
+func (m *Manager) SeedArmedProcessForTest(spec agentproto.ProcessMonitorSpec, pids []uint32) error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.egressProxy == nil {
+		proxy, err := NewEgressProxy(nil, m.cfg.FrameSink)
+		if err != nil {
+			return err
+		}
+		m.egressProxy = proxy
+	}
+	m.attached = true
+	if m.monitoredProcs == nil {
+		m.monitoredProcs = make(map[uint64]*MonitoredProc)
+	}
+	primary := uint32(0)
+	if len(pids) > 0 {
+		primary = pids[0]
+	}
+	m.monitoredProcs[spec.ProcessID] = &MonitoredProc{
+		Spec:        spec,
+		CurrentPID:  primary,
+		CurrentPIDs: append([]uint32(nil), pids...),
+		DiagStatus:  "MONITORING",
+	}
+	return nil
+}
+
+// IsPIDArmed 校验目标 OS PID 是否已实际纳入当前 eBPF target_pids_map 托管集合 (ADR-37 D4 防外泄门禁)
+// 先核验 processID 下的受控 PID（或同机已挂载的受控进程集合），若内核 BPF Map 已加载则二次 Lookup target_pids_map。
+func (m *Manager) IsPIDArmed(processID uint64, pid uint32) bool {
+	if m == nil || pid == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.attached {
+		return false
+	}
+
+	inManagedSet := false
+	if proc, ok := m.monitoredProcs[processID]; ok && proc != nil {
+		for _, p := range proc.effectivePIDs() {
+			if p == pid {
+				inManagedSet = true
+				break
+			}
+		}
+	}
+	if !inManagedSet {
+		for _, proc := range m.monitoredProcs {
+			if proc == nil {
+				continue
+			}
+			for _, p := range proc.effectivePIDs() {
+				if p == pid {
+					inManagedSet = true
+					break
+				}
+			}
+			if inManagedSet {
+				break
+			}
+		}
+	}
+	if !inManagedSet {
+		return false
+	}
+	if m.objs != nil && m.objs.TargetPidsMap != nil {
+		var tp cros_probeTargetProc
+		if err := m.objs.TargetPidsMap.Lookup(pid, &tp); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // MonitoredProcs 返回当前监控进程快照
 func (m *Manager) MonitoredProcs() map[uint64]*MonitoredProc {
 	m.mu.Lock()

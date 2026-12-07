@@ -126,12 +126,72 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 		report.Errors = append(report.Errors, monErr.Error())
 	}
 
+	procRoot := strings.TrimSpace(cfg.Locate.ProcRoot)
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	rootPrefix := ebpf.NormalizePathPrefix(cfg.Locate.RootPath)
+
+	// G-10 (ADR-37): 推导选定 CSG 端点与全量本地端点的租户根路径，防止跨租户进程误打标。
+	type epRootPair struct {
+		addr string
+		root string
+	}
+	var endpointRoots []epRootPair
+	var selectedTenantRoot string
+	for _, ep := range endpoints {
+		addr := ep.Addr()
+		root := DeriveEndpointTenantRoot(ep)
+		if addr != "" && root != "" {
+			endpointRoots = append(endpointRoots, epRootPair{addr: addr, root: root})
+		}
+		if csgAddr != "" && addr == csgAddr && selectedTenantRoot == "" {
+			selectedTenantRoot = root
+		}
+	}
+	sort.Slice(endpointRoots, func(i, j int) bool {
+		return len(endpointRoots[i].root) > len(endpointRoots[j].root)
+	})
+	hasPathMeta := func(exePath, workDir, cmdline string) bool {
+		return strings.TrimSpace(exePath) != "" || strings.TrimSpace(workDir) != "" || strings.TrimSpace(cmdline) != ""
+	}
+	resolveL1Endpoint := func(exePath, workDir, cmdline string) string {
+		if len(endpointRoots) > 0 && hasPathMeta(exePath, workDir, cmdline) {
+			for _, er := range endpointRoots {
+				if ebpf.MatchPathPrefix(er.root, exePath, workDir, cmdline) {
+					return er.addr
+				}
+			}
+			return ""
+		}
+		if rootPrefix != "" && csgAddr != "" && (!hasPathMeta(exePath, workDir, cmdline) || ebpf.MatchPathPrefix(rootPrefix, exePath, workDir, cmdline)) {
+			return csgAddr
+		}
+		return ""
+	}
+
 	procByPID := make(map[uint32]*agentproto.DiscoveredProcess, len(cfg.LocalPIDs))
 	procOrder := make([]uint32, 0, len(cfg.LocalPIDs))
 	for _, p := range cfg.LocalPIDs {
 		cp := p
-		if csgAddr != "" && cp.CSGEndpoint == "" {
-			cp.CSGEndpoint = csgAddr
+		if rootPrefix != "" && hasPathMeta(cp.ExePath, cp.WorkDir, cp.Cmdline) &&
+			!ebpf.MatchPathPrefix(rootPrefix, cp.ExePath, cp.WorkDir, cp.Cmdline) {
+			continue
+		}
+		// 若明确指定了 cfg.CSGAddr 且已推导出其租户根路径，过滤非该租户的 L1 进程，并仅向匹配者赋予 CSGEndpoint
+		if strings.TrimSpace(cfg.CSGAddr) != "" && selectedTenantRoot != "" {
+			if hasPathMeta(cp.ExePath, cp.WorkDir, cp.Cmdline) {
+				if !ebpf.MatchPathPrefix(selectedTenantRoot, cp.ExePath, cp.WorkDir, cp.Cmdline) {
+					continue
+				}
+				if cp.CSGEndpoint == "" {
+					cp.CSGEndpoint = csgAddr
+				}
+			}
+		} else if cp.CSGEndpoint == "" {
+			if inferred := resolveL1Endpoint(cp.ExePath, cp.WorkDir, cp.Cmdline); inferred != "" {
+				cp.CSGEndpoint = inferred
+			}
 		}
 		if existing, ok := procByPID[cp.PID]; ok {
 			if existing.ExeName == "" && cp.ExeName != "" {
@@ -142,6 +202,13 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 			}
 			if existing.WorkDir == "" && cp.WorkDir != "" {
 				existing.WorkDir = cp.WorkDir
+			}
+			if existing.ListenIP == "" || existing.ListenIP == "0.0.0.0" {
+				if cp.ListenIP != "" && cp.ListenIP != "0.0.0.0" {
+					existing.ListenIP = cp.ListenIP
+				} else if existing.ListenIP == "" && cp.ListenIP != "" {
+					existing.ListenIP = cp.ListenIP
+				}
 			}
 			if existing.ListenPort == 0 && cp.ListenPort > 0 {
 				existing.ListenPort = cp.ListenPort
@@ -227,11 +294,6 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 	}
 
 	// Fuse L2 local servers and local clients into L1 discovered processes.
-	procRoot := strings.TrimSpace(cfg.Locate.ProcRoot)
-	if procRoot == "" {
-		procRoot = "/proc"
-	}
-	rootPrefix := ebpf.NormalizePathPrefix(cfg.Locate.RootPath)
 	ensureProc := func(pid uint32, procName string) (*agentproto.DiscoveredProcess, bool) {
 		if existing, ok := procByPID[pid]; ok {
 			if existing.ExeName == "" && procName != "" {
@@ -294,6 +356,9 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 		}
 		if p.ListenPort == 0 && svc.Port > 0 && svc.Transport != "MESH" {
 			p.ListenPort = svc.Port
+		}
+		if (p.ListenIP == "" || p.ListenIP == "0.0.0.0") && svc.HostIP != "" && svc.Transport != "MESH" {
+			p.ListenIP = svc.HostIP
 		}
 		p.IsPureClient = false
 		p.ServiceNames = appendUniqueString(p.ServiceNames, svc.ServiceName)

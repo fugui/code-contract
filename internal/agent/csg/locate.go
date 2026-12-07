@@ -58,7 +58,9 @@ func ParseCSGAddr(raw string) (string, uint16, bool) {
 }
 
 // LocateCSGEndpoints returns candidate CSG dlink endpoints ordered by authority:
-// CLI flag > CONTRACT_AGENT_CSG_ADDR env > /proc/net/tcp ESTABLISHED [31800,31900] > LISTEN [31800,31900].
+// CLI flag > CONTRACT_AGENT_CSG_ADDR env > /proc/net/tcp LISTEN [31800,31900] > ESTABLISHED [31800,31900].
+// G-9 (ADR-37): PROC_LISTEN must be admitted before PROC_ESTABLISHED so DophiServer's PID/WorkDir/ExePath
+// is never overwritten by a client socket's metadata, and explicit CLI/ENV endpoints inherit matching LISTEN metadata.
 func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error) {
 	if opts.ProcRoot == "" {
 		opts.ProcRoot = "/proc"
@@ -74,16 +76,24 @@ func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error
 	}
 
 	var result []agentproto.CSGEndpointInfo
-	seen := make(map[string]struct{})
+	seenIdx := make(map[string]int)
 	addUnique := func(ep agentproto.CSGEndpointInfo) {
 		key := ep.Addr()
 		if key == "" {
 			return
 		}
-		if _, exists := seen[key]; exists {
+		if idx, exists := seenIdx[key]; exists {
+			// 当已有条目为 CLI_FLAG / ENV 且缺少进程元数据时，允许 PROC_LISTEN 补齐归属元数据 (保留原 Source)
+			if ep.Source == "PROC_LISTEN" && result[idx].PID == 0 && result[idx].WorkDir == "" && result[idx].ExePath == "" {
+				result[idx].PID = ep.PID
+				result[idx].ExeName = ep.ExeName
+				result[idx].ExePath = ep.ExePath
+				result[idx].WorkDir = ep.WorkDir
+				result[idx].Cmdline = ep.Cmdline
+			}
 			return
 		}
-		seen[key] = struct{}{}
+		seenIdx[key] = len(result)
 		result = append(result, ep)
 	}
 
@@ -121,12 +131,6 @@ func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error
 		return result, nil
 	}
 
-	sort.Slice(estab, func(i, j int) bool {
-		if estab[i].ListenPort != estab[j].ListenPort {
-			return estab[i].ListenPort < estab[j].ListenPort
-		}
-		return estab[i].ListenIP < estab[j].ListenIP
-	})
 	rootPrefix := ebpf.NormalizePathPrefix(opts.RootPath)
 	matchesRoot := func(ep agentproto.CSGEndpointInfo) bool {
 		if rootPrefix == "" {
@@ -138,13 +142,7 @@ func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error
 		return ebpf.MatchPathPrefix(rootPrefix, ep.ExePath, ep.WorkDir, ep.Cmdline)
 	}
 
-	for _, ep := range estab {
-		if !matchesRoot(ep) {
-			continue
-		}
-		addUnique(ep)
-	}
-
+	// G-9: PROC_LISTEN 优先于 PROC_ESTABLISHED 入队，确保保留 DophiServer 服务端工作目录与 PID
 	sort.Slice(listen, func(i, j int) bool {
 		if listen[i].ListenPort != listen[j].ListenPort {
 			return listen[i].ListenPort < listen[j].ListenPort
@@ -158,7 +156,53 @@ func LocateCSGEndpoints(opts LocateOptions) ([]agentproto.CSGEndpointInfo, error
 		addUnique(ep)
 	}
 
+	sort.Slice(estab, func(i, j int) bool {
+		if estab[i].ListenPort != estab[j].ListenPort {
+			return estab[i].ListenPort < estab[j].ListenPort
+		}
+		return estab[i].ListenIP < estab[j].ListenIP
+	})
+	for _, ep := range estab {
+		if !matchesRoot(ep) {
+			continue
+		}
+		addUnique(ep)
+	}
+
 	return result, nil
+}
+
+// DeriveEndpointTenantRoot 从 CSG 端点对应 DophiServer 的 WorkDir / ExePath / Cmdline 推导规范化租户根路径 (ADR-37 D3)。
+// 不硬编码目录层级，保证至少 2 级路径深度以避免退化为 "/" 或 "/home"。
+func DeriveEndpointTenantRoot(ep agentproto.CSGEndpointInfo) string {
+	hasMinDepth := func(p string) bool {
+		cleaned := ebpf.NormalizePathPrefix(p)
+		if cleaned == "" || cleaned == "/" {
+			return false
+		}
+		parts := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
+		return len(parts) >= 2
+	}
+
+	workDir := ebpf.NormalizePathPrefix(ep.WorkDir)
+	exePath := ebpf.NormalizePathPrefix(ep.ExePath)
+	if hasMinDepth(workDir) {
+		if exePath != "" {
+			exeDir := filepath.Dir(exePath)
+			if common := agentproto.CommonPathPrefix([]string{workDir, exeDir}); hasMinDepth(common) {
+				return common
+			}
+		}
+		return workDir
+	}
+
+	if launch := agentproto.InferProcessLaunchPath(ep.ExePath, ep.WorkDir, ep.Cmdline); launch != "" {
+		dir := filepath.Dir(launch)
+		if hasMinDepth(dir) {
+			return dir
+		}
+	}
+	return ""
 }
 
 type procMeta struct {

@@ -715,10 +715,12 @@ func ExecuteGoldenSuite(c *gin.Context) {
 	}
 
 	var req struct {
-		EnvAgentID  uint64 `json:"env_agent_id" binding:"required"`
-		TimeoutMs   int    `json:"timeout_ms"`
-		CSGStrategy string `json:"csg_strategy"`
-		CSGAddr     string `json:"csg_addr"`
+		EnvAgentID       uint64 `json:"env_agent_id" binding:"required"`
+		TimeoutMs        int    `json:"timeout_ms"`
+		CSGStrategy      string `json:"csg_strategy"`
+		CSGAddr          string `json:"csg_addr"`
+		ExplicitDialAddr string `json:"explicit_dial_addr"`
+		StrictDialTarget *bool  `json:"strict_dial_target"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数校验失败: " + err.Error()})
@@ -741,7 +743,7 @@ func ExecuteGoldenSuite(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	task, err := sched.ExecuteGoldenSuiteWithCSG(
+	task, err := sched.ExecuteGoldenSuiteWithOptions(
 		c.Request.Context(),
 		id,
 		req.EnvAgentID,
@@ -749,18 +751,43 @@ func ExecuteGoldenSuite(c *gin.Context) {
 		userID,
 		isAdmin,
 		req.TimeoutMs,
-		req.CSGStrategy,
-		req.CSGAddr,
+		diff.GoldenSuiteExecOptions{
+			CSGStrategy:      req.CSGStrategy,
+			CSGAddr:          req.CSGAddr,
+			ExplicitDialAddr: req.ExplicitDialAddr,
+			StrictDialTarget: req.StrictDialTarget,
+			ProductID:        productID,
+		},
 	)
 	if err != nil {
 		var csgConflict *diff.CSGConflictError
 		if errors.As(err, &csgConflict) {
-			c.JSON(http.StatusConflict, gin.H{"code": csgConflict.Code, "error": csgConflict.Message})
+			payload := gin.H{"code": csgConflict.Code, "error": csgConflict.Message}
+			if len(csgConflict.Candidates) > 0 {
+				payload["candidates"] = csgConflict.Candidates
+			}
+			if csgConflict.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgConflict.SandboxReport
+			}
+			c.JSON(http.StatusConflict, payload)
 			return
 		}
 		var csgMesh *diff.CSGMeshUnsupportedError
 		if errors.As(err, &csgMesh) {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"code": csgMesh.Code, "error": csgMesh.Message})
+			payload := gin.H{"code": csgMesh.Code, "error": csgMesh.Message}
+			if csgMesh.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgMesh.SandboxReport
+			}
+			c.JSON(http.StatusUnprocessableEntity, payload)
+			return
+		}
+		var csgNotPub *diff.CSGNotPublishedError
+		if errors.As(err, &csgNotPub) {
+			payload := gin.H{"code": csgNotPub.Code, "error": csgNotPub.Message}
+			if csgNotPub.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgNotPub.SandboxReport
+			}
+			c.JSON(http.StatusNotFound, payload)
 			return
 		}
 		if strings.Contains(err.Error(), "404") {

@@ -72,6 +72,7 @@ type TransportDriverCapability struct {
 // DiscoveredProcess 宿主机探查到的候选 IPv4 TCP LISTEN 业务进程
 type DiscoveredProcess struct {
 	PID          uint32   `json:"pid"`
+	ListenIP     string   `json:"listen_ip,omitempty"`
 	ListenPort   uint16   `json:"listen_port"`
 	Cmdline      string   `json:"cmdline"`
 	ExeName      string   `json:"exe_name"`
@@ -178,6 +179,7 @@ type DownstreamEndpoint struct {
 // ProcessMonitorSpec 单进程监控元信息（零 .pb Schema 依赖）
 type ProcessMonitorSpec struct {
 	ProcessID   uint64               `json:"process_id"`            // 主控 contract_processes.id
+	ListenIP    string               `json:"listen_ip,omitempty"`   // 登记绑定/通告 IP（G-5，不参与 ArmedDigest）
 	ListenPort  uint16               `json:"listen_port"`           // 唯一监听端口 (A-02)
 	CmdPattern  string               `json:"cmd_pattern"`           // /proc/<pid>/cmdline 匹配表达式
 	RootPath    string               `json:"root_path,omitempty"`   // 进程级启动路径 / 环境 ROOT 前缀约束
@@ -256,8 +258,12 @@ type ExecuteReplayReq struct {
 	TaskID              uint64                          `json:"task_id"`
 	ProcessSpec         ProcessMonitorSpec              `json:"process_spec"`
 	TimeoutMs           int                             `json:"timeout_ms"`
+	TriggerSource       string                          `json:"trigger_source,omitempty"`
 	CSGStrategy         CSGReplayStrategy               `json:"csg_strategy,omitempty"`
 	CSGAddr             string                          `json:"csg_addr,omitempty"`
+	ExplicitDialAddr    string                          `json:"explicit_dial_addr,omitempty"`
+	StrictDialTarget    bool                            `json:"strict_dial_target,omitempty"`
+	FallbackHostIP      string                          `json:"fallback_host_ip,omitempty"`
 	CSGSnapshots        []CSGSnapshotRecord             `json:"csg_snapshots,omitempty"`
 	TargetServices      []string                        `json:"target_services,omitempty"`
 	BindAddrBegin       uint16                          `json:"bind_addr_begin,omitempty"`

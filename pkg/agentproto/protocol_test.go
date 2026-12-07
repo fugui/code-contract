@@ -159,7 +159,7 @@ func TestIsPureMeshTransports(t *testing.T) {
 		})
 	}
 
-	// 验证 ComputeArmedDigest 不受 Transports 字段影响（保持与旧版 Agent 摘要兼容）
+	// 验证 ComputeArmedDigest 不受 Transports/ListenIP 字段影响（保持与旧版 Agent 摘要兼容）
 	dWithout := ComputeArmedDigest([]ProcessMonitorSpec{{
 		ProcessID:  10,
 		ListenPort: 0,
@@ -167,6 +167,7 @@ func TestIsPureMeshTransports(t *testing.T) {
 	}})
 	dWith := ComputeArmedDigest([]ProcessMonitorSpec{{
 		ProcessID:  10,
+		ListenIP:   "198.51.100.10",
 		ListenPort: 0,
 		CmdPattern: "mesh_svr",
 		Transports: []string{"MESH"},
@@ -175,5 +176,55 @@ func TestIsPureMeshTransports(t *testing.T) {
 	}})
 	if dWithout != dWith {
 		t.Fatalf("ComputeArmedDigest should stay backward compatible: %s != %s", dWithout, dWith)
+	}
+}
+
+func TestADR37_ProtocolFieldsJSONRoundtrip(t *testing.T) {
+	dp := DiscoveredProcess{
+		PID:         20301,
+		ListenIP:    "198.51.100.10",
+		ListenPort:  17278,
+		ExeName:     "BizProc",
+		CSGEndpoint: "198.51.100.10:31806",
+	}
+	rawDP, err := json.Marshal(dp)
+	if err != nil {
+		t.Fatalf("marshal DiscoveredProcess: %v", err)
+	}
+	var gotDP DiscoveredProcess
+	if err := json.Unmarshal(rawDP, &gotDP); err != nil {
+		t.Fatalf("unmarshal DiscoveredProcess: %v", err)
+	}
+	if gotDP.ListenIP != "198.51.100.10" || gotDP.ListenPort != 17278 {
+		t.Fatalf("DiscoveredProcess roundtrip mismatch: %+v", gotDP)
+	}
+
+	rep := CSGSandboxReport{
+		Strategy:            CSGStrategyPassthrough,
+		ResolvedDialAddr:    "198.51.100.10:17278",
+		ResolvedTransport:   "TCP",
+		ResolvedPID:         20301,
+		ResolvedCSGEndpoint: "198.51.100.10:31806",
+		ResolvedTenantRoot:  "/home/tenant-a/SW",
+		ResolveSource:       ResolveSourceCSGSub,
+		RegisteredDialAddr:  "198.51.100.10:10053",
+		DialTargetAdapted:   true,
+		StrictPin:           true,
+		StrictPinOverridden: true,
+		AdaptationNote:      "已自动适配：登记 10053 -> 现网 17278 (CSG_SUB)",
+		Candidates: []DialTargetCandidate{
+			{ServiceName: "BizService-BizService", PID: 20301, DialAddr: "198.51.100.10:17278", Transport: "TCP"},
+		},
+	}
+	rawRep, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatalf("marshal CSGSandboxReport: %v", err)
+	}
+	var gotRep CSGSandboxReport
+	if err := json.Unmarshal(rawRep, &gotRep); err != nil {
+		t.Fatalf("unmarshal CSGSandboxReport: %v", err)
+	}
+	if gotRep.ResolvedDialAddr != rep.ResolvedDialAddr || gotRep.ResolvedPID != 20301 || !gotRep.DialTargetAdapted || len(gotRep.Candidates) != 1 {
+		t.Fatalf("CSGSandboxReport roundtrip mismatch: %+v", gotRep)
 	}
 }

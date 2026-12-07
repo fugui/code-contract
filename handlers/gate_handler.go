@@ -35,6 +35,8 @@ type GateEvaluateReq struct {
 	WaitLeaseSeconds    *int    `json:"wait_lease_seconds"`
 	CSGStrategy         string  `json:"csg_strategy"`
 	CSGAddr             string  `json:"csg_addr"`
+	ExplicitDialAddr    string  `json:"explicit_dial_addr,omitempty"`
+	StrictDialTarget    *bool   `json:"strict_dial_target,omitempty"`
 	CallerRepo          string  `json:"caller_repo,omitempty"`
 	CallerCommitSHA     string  `json:"caller_commit_sha,omitempty"`
 	CallerMRIID         *int    `json:"caller_mr_iid,omitempty"`
@@ -360,7 +362,7 @@ func EvaluateGate(c *gin.Context) {
 	}
 
 	// 6. 执行同步阻塞式套件回归 (含排他租约有界排队等待)
-	task, err := sched.ExecuteGoldenSuiteSyncWithCSG(
+	task, err := sched.ExecuteGoldenSuiteSyncWithOptions(
 		c.Request.Context(),
 		suite.ID,
 		req.EnvAgentID,
@@ -369,8 +371,13 @@ func EvaluateGate(c *gin.Context) {
 		true,
 		timeoutSec*1000,
 		waitLeaseSec,
-		req.CSGStrategy,
-		req.CSGAddr,
+		diff.GoldenSuiteExecOptions{
+			CSGStrategy:      req.CSGStrategy,
+			CSGAddr:          req.CSGAddr,
+			ExplicitDialAddr: req.ExplicitDialAddr,
+			StrictDialTarget: req.StrictDialTarget,
+			ProductID:        productID,
+		},
 	)
 	if task != nil && task.ID > 0 {
 		taskIDCopy := task.ID
@@ -382,10 +389,26 @@ func EvaluateGate(c *gin.Context) {
 		var csgConflict *diff.CSGConflictError
 		if errors.As(err, &csgConflict) {
 			finalState.GateStatus = models.CIGateStatusRejected
-			finalState.RejectCode = models.CIGateRejectCSGServiceAlreadyPub
+			switch csgConflict.Code {
+			case agentproto.ErrCodeDialTargetDrift:
+				finalState.RejectCode = models.CIGateRejectDialTargetDrift
+			case agentproto.ErrCodeAmbiguousTarget:
+				finalState.RejectCode = models.CIGateRejectAmbiguousTarget
+			case agentproto.ErrCodeProcessNotArmed:
+				finalState.RejectCode = models.CIGateRejectProcessNotArmed
+			default:
+				finalState.RejectCode = models.CIGateRejectCSGServiceAlreadyPub
+			}
 			finalState.HTTPStatus = http.StatusConflict
 			finalState.ErrorMessage = csgConflict.Message
-			c.JSON(http.StatusConflict, gin.H{"code": csgConflict.Code, "error": csgConflict.Message})
+			payload := gin.H{"code": csgConflict.Code, "error": csgConflict.Message}
+			if len(csgConflict.Candidates) > 0 {
+				payload["candidates"] = csgConflict.Candidates
+			}
+			if csgConflict.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgConflict.SandboxReport
+			}
+			c.JSON(http.StatusConflict, payload)
 			return
 		}
 		var csgMesh *diff.CSGMeshUnsupportedError
@@ -394,7 +417,24 @@ func EvaluateGate(c *gin.Context) {
 			finalState.RejectCode = models.CIGateRejectCSGDataplaneMeshUnsupp
 			finalState.HTTPStatus = http.StatusUnprocessableEntity
 			finalState.ErrorMessage = csgMesh.Message
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"code": csgMesh.Code, "error": csgMesh.Message})
+			payload := gin.H{"code": csgMesh.Code, "error": csgMesh.Message}
+			if csgMesh.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgMesh.SandboxReport
+			}
+			c.JSON(http.StatusUnprocessableEntity, payload)
+			return
+		}
+		var csgNotPub *diff.CSGNotPublishedError
+		if errors.As(err, &csgNotPub) {
+			finalState.GateStatus = models.CIGateStatusRejected
+			finalState.RejectCode = models.CIGateRejectServiceNotPublished
+			finalState.HTTPStatus = http.StatusNotFound
+			finalState.ErrorMessage = csgNotPub.Message
+			payload := gin.H{"code": csgNotPub.Code, "error": csgNotPub.Message}
+			if csgNotPub.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgNotPub.SandboxReport
+			}
+			c.JSON(http.StatusNotFound, payload)
 			return
 		}
 		if errors.Is(err, diff.ErrEnvBusy) {

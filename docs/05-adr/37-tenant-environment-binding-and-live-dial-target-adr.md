@@ -3,7 +3,7 @@
 - **文档编号**：`37-tenant-environment-binding-and-live-dial-target-adr.md`
 - **文档版本**：v0.4.0
 - **日期**：`2026-12-07`
-- **状态**：📝 草案待评审（Proposed —— 基于两台现网宿主机实测复核与源码级闭环审查，开放问题 Q1~Q4 已全部拍板闭合；v0.4.0 对齐 `dophi_mesh` 边界、补齐 Agent 发现/eBPF 防外泄缺口并完成全仓多环境影响面审计）
+- **状态**：✅ 已采纳实施中（**`P0 / M61` 已交付验收**，待实施 `P1 / M62`、`P2 / M63`）
 - **关联特性**：`F-12`（同构重放编排）、`F-25`（黄金契约套件脱机回归）、`F-27`（CI 门禁与合规审计）、`F-33`（CSG 现网服务自动发现）、`F-34`（CSG 三模仿真测试）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：

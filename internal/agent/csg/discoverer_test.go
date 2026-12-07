@@ -74,10 +74,10 @@ func TestLocateCSGEndpoints_MultiTenantPriority(t *testing.T) {
 	if eps[1].Source != "ENV" || eps[1].Addr() != "10.29.92.81:31802" {
 		t.Fatalf("priority[1] mismatch: %+v", eps[1])
 	}
-	if eps[2].Source != "PROC_ESTABLISHED" || eps[2].Addr() != "10.29.92.80:31808" {
+	if eps[2].Source != "PROC_LISTEN" || eps[2].Addr() != "127.0.0.1:31806" || eps[2].PID != 4100 || eps[2].ExeName != "csg_server" {
 		t.Fatalf("priority[2] mismatch: %+v", eps[2])
 	}
-	if eps[3].Source != "PROC_LISTEN" || eps[3].Addr() != "127.0.0.1:31806" || eps[3].PID != 4100 || eps[3].ExeName != "csg_server" {
+	if eps[3].Source != "PROC_ESTABLISHED" || eps[3].Addr() != "10.29.92.80:31808" {
 		t.Fatalf("priority[3] mismatch: %+v", eps[3])
 	}
 }
@@ -709,5 +709,128 @@ func TestDiscoverAndFuse_SamplesLoadedLibsFromProcMaps(t *testing.T) {
 	wantLibs := []string{"libcommon_auth.so", "liborder_core.so"}
 	if len(fused[0].LoadedLibs) != len(wantLibs) || fused[0].LoadedLibs[0] != wantLibs[0] || fused[0].LoadedLibs[1] != wantLibs[1] {
 		t.Fatalf("fused LoadedLibs = %v, want %v", fused[0].LoadedLibs, wantLibs)
+	}
+}
+
+func TestLocateCSGEndpoints_ListenMetadataWinsOverEstablishedClient(t *testing.T) {
+	// G-9 回归：同一 CSG ip:port（198.51.100.10:31806）同时存在客户端 ESTABLISHED 和 DophiServer LISTEN，
+	// 必须保留 LISTEN 侧 PID/WorkDir/ExePath，不得被客户端 socket 覆盖。
+	// 198.51.100.10 -> 0A6433C6, 31806 -> 7C3E
+	procRoot := t.TempDir()
+	netDir := filepath.Join(procRoot, "net")
+	_ = os.MkdirAll(netDir, 0o755)
+	fakeTCP := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 0A6433C6:C351 0A6433C6:7C3E 01 00000000:00000000 00:00000000 00000000  1000        0 10001", // client ESTABLISHED -> 31806
+		"   1: 0A6433C6:7C3E 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 10002", // DophiServer LISTEN :31806
+	}, "\n") + "\n"
+	_ = os.WriteFile(filepath.Join(netDir, "tcp"), []byte(fakeTCP), 0o644)
+
+	mkProc := func(pid, inode, comm, exe, cwd string) {
+		pDir := filepath.Join(procRoot, pid)
+		_ = os.MkdirAll(filepath.Join(pDir, "fd"), 0o755)
+		_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte(comm+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte(exe), 0o644)
+		_ = os.Symlink(exe, filepath.Join(pDir, "exe"))
+		_ = os.Symlink(cwd, filepath.Join(pDir, "cwd"))
+		_ = os.Symlink("socket:["+inode+"]", filepath.Join(pDir, "fd", "3"))
+	}
+	mkProc("20301", "10001", "BizProc", "/home/tenant-a/SW/bin/BizProc", "/home/tenant-a/SW")
+	mkProc("20300", "10002", "DophiServer", "/home/tenant-a/SW/bin/DophiServer", "/home/tenant-a/SW")
+
+	eps, err := csg.LocateCSGEndpoints(csg.LocateOptions{ProcRoot: procRoot})
+	if err != nil {
+		t.Fatalf("LocateCSGEndpoints failed: %v", err)
+	}
+	if len(eps) != 1 {
+		t.Fatalf("expected 1 deduplicated endpoint, got %d: %+v", len(eps), eps)
+	}
+	if eps[0].Source != "PROC_LISTEN" || eps[0].PID != 20300 || eps[0].WorkDir != "/home/tenant-a/SW" {
+		t.Fatalf("G-9 violated: expected PROC_LISTEN DophiServer PID=20300 WorkDir=/home/tenant-a/SW, got %+v", eps[0])
+	}
+	if root := csg.DeriveEndpointTenantRoot(eps[0]); root != "/home/tenant-a/SW" {
+		t.Fatalf("DeriveEndpointTenantRoot = %q, want /home/tenant-a/SW", root)
+	}
+
+	// 即使显式 CLI 传入该端点，也必须补齐 LISTEN 元数据供租户归属推导
+	epsCLI, err := csg.LocateCSGEndpoints(csg.LocateOptions{
+		ProcRoot:    procRoot,
+		CLICSGAddrs: []string{"198.51.100.10:31806"},
+	})
+	if err != nil || len(epsCLI) != 1 {
+		t.Fatalf("LocateCSGEndpoints CLI failed: %v (%+v)", err, epsCLI)
+	}
+	if epsCLI[0].Source != "CLI_FLAG" || epsCLI[0].PID != 20300 || epsCLI[0].WorkDir != "/home/tenant-a/SW" {
+		t.Fatalf("expected CLI_FLAG endpoint enriched with LISTEN metadata, got %+v", epsCLI[0])
+	}
+}
+
+func TestDiscoverAndFuse_MultiTenantL1IsolationNoCrossStamp(t *testing.T) {
+	// G-10 回归：无 --root-path 时，单机并存 root(:31800) 与 tenant-a(:31806)，
+	// 指定查询 31806 不得将 /home/root/SW 下的 L1 进程打标为 31806！
+	procRoot := t.TempDir()
+	netDir := filepath.Join(procRoot, "net")
+	_ = os.MkdirAll(netDir, 0o755)
+	fakeTCP := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 0A6433C6:7C38 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 20001", // :31800
+		"   1: 0A6433C6:7C3E 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 20002", // :31806
+	}, "\n") + "\n"
+	_ = os.WriteFile(filepath.Join(netDir, "tcp"), []byte(fakeTCP), 0o644)
+
+	mkDophi := func(pid, inode, home string) {
+		pDir := filepath.Join(procRoot, pid)
+		_ = os.MkdirAll(filepath.Join(pDir, "fd"), 0o755)
+		_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte("DophiServer\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte(home+"/SW/bin/DophiServer"), 0o644)
+		_ = os.Symlink(home+"/SW/bin/DophiServer", filepath.Join(pDir, "exe"))
+		_ = os.Symlink(home+"/SW", filepath.Join(pDir, "cwd"))
+		_ = os.Symlink("socket:["+inode+"]", filepath.Join(pDir, "fd", "3"))
+	}
+	mkDophi("20100", "20001", "/home/root")
+	mkDophi("20300", "20002", "/home/tenant-a")
+
+	localProcs := []agentproto.DiscoveredProcess{
+		{PID: 20101, ListenIP: "198.51.100.10", ListenPort: 10053, ExeName: "BizProc", ExePath: "/home/root/SW/bin/BizProc", WorkDir: "/home/root/SW"},
+		{PID: 20301, ListenIP: "198.51.100.10", ListenPort: 17278, ExeName: "BizProc", ExePath: "/home/tenant-a/SW/bin/BizProc", WorkDir: "/home/tenant-a/SW"},
+		{PID: 99999, ListenIP: "198.51.100.10", ListenPort: 22, ExeName: "sshd", ExePath: "/usr/sbin/sshd", WorkDir: "/"},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	// 1. 选定 31806 环境：仅保留 tenant-a 进程并标记为 31806
+	_, fused31806, err := csg.DiscoverAndFuse(ctx, csg.DiscovererConfig{
+		Locate:    csg.LocateOptions{ProcRoot: procRoot},
+		CSGAddr:   "198.51.100.10:31806",
+		LocalPIDs: localProcs,
+	})
+	if err != nil {
+		t.Fatalf("DiscoverAndFuse 31806 failed: %v", err)
+	}
+	if len(fused31806) != 1 || fused31806[0].PID != 20301 || fused31806[0].CSGEndpoint != "198.51.100.10:31806" {
+		t.Fatalf("G-10 violated for 31806: expected only PID 20301 with 31806, got %+v", fused31806)
+	}
+
+	// 2. 未显式指定 CSGAddr（全机枚举，默认选到 31800）：各租户 L1 进程仍必须各自按路径归属（绝不全部贴成 31800）
+	_, fusedAll, err := csg.DiscoverAndFuse(ctx, csg.DiscovererConfig{
+		Locate:    csg.LocateOptions{ProcRoot: procRoot},
+		LocalPIDs: localProcs,
+	})
+	if err != nil {
+		t.Fatalf("DiscoverAndFuse all failed: %v", err)
+	}
+	epByPID := make(map[uint32]string, len(fusedAll))
+	for _, p := range fusedAll {
+		epByPID[p.PID] = p.CSGEndpoint
+	}
+	if epByPID[20101] != "198.51.100.10:31800" {
+		t.Fatalf("expected PID 20101 stamped 31800, got %q", epByPID[20101])
+	}
+	if epByPID[20301] != "198.51.100.10:31806" {
+		t.Fatalf("G-10 violated: expected PID 20301 stamped 31806 (not 31800), got %q", epByPID[20301])
+	}
+	if epByPID[99999] != "" {
+		t.Fatalf("expected unrelated system proc PID 99999 CSGEndpoint='', got %q", epByPID[99999])
 	}
 }

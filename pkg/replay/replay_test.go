@@ -961,3 +961,63 @@ func TestReplayExecutor_TimeoutAndEOFPerItemIsolationWithReconnect_ADR31(t *test
 		t.Fatalf("expected ObservedEgressCalls preserved despite item[0] timeout & item[1] EOF")
 	}
 }
+
+func TestReplayExecutor_ADR37_ListenIPFallbackWildcardAndPureMeshGuard(t *testing.T) {
+	// 1. 验证 FallbackHostIP 与 0.0.0.0 回落逻辑（非 loopback 拨号）
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer ln.Close()
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 4096)
+		n, rErr := conn.Read(buf)
+		if rErr != nil || n < 24 {
+			return
+		}
+		sno := binary.BigEndian.Uint64(buf[8:16])
+		rsp := buildTestRspPacket(sno, crosrpc.MsgTypeRsp, 200, "BizService-BizService", "Echo", 1, []byte("ok"))
+		_, _ = conn.Write(rsp)
+	}()
+
+	reqPkt := buildTestReqPacket(8101, "BizService-BizService", "Echo", crosrpc.ReqTypeSync, [16]byte{1}, 1000, []byte("hi"))
+	exec := NewReplayExecutor()
+	// 模拟 override 传入通配符 0.0.0.0:<port>，应回落到 FallbackHostIP(127.0.0.1) 而非拨 0.0.0.0
+	exec.SetTargetDialOverride(net.JoinHostPort("0.0.0.0", fmt.Sprintf("%d", port)))
+	res, err := exec.Execute(context.Background(), agentproto.ExecuteReplayReq{
+		TaskID:         8101,
+		FallbackHostIP: "127.0.0.1",
+		ProcessSpec:    agentproto.ProcessMonitorSpec{ProcessID: 1, ListenIP: "0.0.0.0", ListenPort: port},
+		TimeoutMs:      1000,
+		IngressItems:   []agentproto.ReplayIngressItem{{RecordID: 1, RawReq: reqPkt}},
+	})
+	if err != nil || res.Status != "PASS" {
+		t.Fatalf("expected PASS with 0.0.0.0 fallback, got res=%+v err=%v", res, err)
+	}
+
+	// 2. 验证纯 Mesh 在无动态 tcp override 时明确拦截并指向 K7 cros_tcpadapter
+	meshExec := NewReplayExecutor()
+	resMesh, err := meshExec.Execute(context.Background(), agentproto.ExecuteReplayReq{
+		TaskID: 8102,
+		ProcessSpec: agentproto.ProcessMonitorSpec{
+			ProcessID:  1,
+			ListenPort: port,
+			Transports: []string{"MESH"},
+		},
+		TimeoutMs:    500,
+		IngressItems: []agentproto.ReplayIngressItem{{RecordID: 2, RawReq: reqPkt}},
+	})
+	if err != nil {
+		t.Fatalf("Execute unexpected error: %v", err)
+	}
+	if resMesh.Status != "ERROR" || !strings.Contains(resMesh.Details, agentproto.ErrCodeCSGDataPlaneMeshUnsupported) || !strings.Contains(resMesh.Details, "cros_tcpadapter") {
+		t.Fatalf("expected pure mesh rejection pointing to cros_tcpadapter, got status=%s details=%s", resMesh.Status, resMesh.Details)
+	}
+}

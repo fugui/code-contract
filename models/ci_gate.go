@@ -29,6 +29,10 @@ const (
 	CIGateRejectCSGDataplaneMeshUnsupp = "CSG_DATAPLANE_MESH_UNSUPPORTED"
 	CIGateRejectInvalidCSGStrategy     = "INVALID_CSG_STRATEGY"
 	CIGateRejectSchedulerNotReady      = "SCHEDULER_NOT_READY"
+	CIGateRejectDialTargetDrift        = "DIAL_TARGET_DRIFT"
+	CIGateRejectAmbiguousTarget        = "AMBIGUOUS_TARGET"
+	CIGateRejectServiceNotPublished    = "SERVICE_NOT_PUBLISHED"
+	CIGateRejectProcessNotArmed        = "PROCESS_NOT_ARMED"
 )
 
 // CIGateRun 记录运行态 CI 自动化契约门禁评估流水与双闸门裁决台账（表 #44，ADR-32）。

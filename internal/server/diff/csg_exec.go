@@ -7,9 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
+	commonAudit "code-common/backend/audit"
+	"code-contract/config"
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
@@ -17,10 +22,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// CSGConflictError indicates PUB_STUB preflight detected live CSG instances (HTTP 409).
+// CSGConflictError indicates replay preflight conflict (HTTP 409: PUB_STUB / DIAL_TARGET_DRIFT / AMBIGUOUS_TARGET / PROCESS_NOT_ARMED).
 type CSGConflictError struct {
-	Code    string `json:"code"`
-	Message string `json:"error"`
+	Code          string                           `json:"code"`
+	Message       string                           `json:"error"`
+	Candidates    []agentproto.DialTargetCandidate `json:"candidates,omitempty"`
+	SandboxReport *agentproto.CSGSandboxReport     `json:"csg_sandbox_report,omitempty"`
 }
 
 func (e *CSGConflictError) Error() string {
@@ -29,12 +36,24 @@ func (e *CSGConflictError) Error() string {
 
 // CSGMeshUnsupportedError indicates pure dophi_mesh transport cannot be replayed on TCP data plane (HTTP 422).
 type CSGMeshUnsupportedError struct {
-	Code    string `json:"code"`
-	Message string `json:"error"`
+	Code          string                       `json:"code"`
+	Message       string                       `json:"error"`
+	SandboxReport *agentproto.CSGSandboxReport `json:"csg_sandbox_report,omitempty"`
 }
 
 func (e *CSGMeshUnsupportedError) Error() string {
 	return fmt.Sprintf("422 Unprocessable Entity (%s): %s", e.Code, e.Message)
+}
+
+// CSGNotPublishedError indicates target service has 0 live instances on CSG and no fallback port (HTTP 404).
+type CSGNotPublishedError struct {
+	Code          string                       `json:"code"`
+	Message       string                       `json:"error"`
+	SandboxReport *agentproto.CSGSandboxReport `json:"csg_sandbox_report,omitempty"`
+}
+
+func (e *CSGNotPublishedError) Error() string {
+	return fmt.Sprintf("404 Not Found (%s): %s", e.Code, e.Message)
 }
 
 func parseCSGStrategyOrErr(raw string) (agentproto.CSGReplayStrategy, error) {
@@ -179,18 +198,18 @@ func postExecuteReplayToAgent(
 	httpClient *http.Client,
 	agent *models.Agent,
 	execReq agentproto.ExecuteReplayReq,
-) error {
+) (*agentproto.CSGSandboxReport, error) {
 	if agent == nil || agent.Endpoint == "" {
-		return errors.New("目标 Agent 端点未配置")
+		return nil, errors.New("目标 Agent 端点未配置")
 	}
 	body, err := json.Marshal(execReq)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	url := fmt.Sprintf("%s/agent/v1/replays/execute", agent.Endpoint)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	reqURL := fmt.Sprintf("%s/agent/v1/replays/execute", strings.TrimRight(agent.Endpoint, "/"))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if agent.ClaimCode != "" {
@@ -199,28 +218,44 @@ func postExecuteReplayToAgent(
 
 	resp, err := httpClient.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("调用 Agent 失败: %w", err)
+		return nil, fmt.Errorf("调用 Agent 失败: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode == http.StatusOK {
-		return nil
+		var okResp struct {
+			CSGSandboxReport *agentproto.CSGSandboxReport `json:"csg_sandbox_report,omitempty"`
+		}
+		_ = json.Unmarshal(rawBody, &okResp)
+		return okResp.CSGSandboxReport, nil
 	}
 
-	rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	var errResp struct {
-		Error       string `json:"error"`
-		Code        string `json:"code"`
-		Status      string `json:"status"`
-		DiagMessage string `json:"diag_message"`
+		Error            string                           `json:"error"`
+		Code             string                           `json:"code"`
+		Status           string                           `json:"status"`
+		DiagMessage      string                           `json:"diag_message"`
+		Candidates       []agentproto.DialTargetCandidate `json:"candidates,omitempty"`
+		CSGSandboxReport *agentproto.CSGSandboxReport     `json:"csg_sandbox_report,omitempty"`
 	}
-	_ = json.Unmarshal(rawErr, &errResp)
+	_ = json.Unmarshal(rawBody, &errResp)
 
 	msg := errResp.Error
 	if msg == "" {
 		msg = fmt.Sprintf("Agent 返回状态码 %d", resp.StatusCode)
 	}
+	if errResp.DiagMessage != "" && !strings.Contains(msg, errResp.DiagMessage) {
+		msg = msg + " (" + errResp.DiagMessage + ")"
+	}
 
+	if resp.StatusCode == http.StatusNotFound && errResp.Code == agentproto.ErrCodeServiceNotPublished {
+		return errResp.CSGSandboxReport, &CSGNotPublishedError{
+			Code:          errResp.Code,
+			Message:       msg,
+			SandboxReport: errResp.CSGSandboxReport,
+		}
+	}
 	if resp.StatusCode == http.StatusConflict {
 		code := errResp.Code
 		if code == "" {
@@ -229,16 +264,153 @@ func postExecuteReplayToAgent(
 		if code == "" {
 			code = "REPLAY_CONFLICT"
 		}
-		return &CSGConflictError{Code: code, Message: "409 Conflict: " + msg}
+		return errResp.CSGSandboxReport, &CSGConflictError{
+			Code:          code,
+			Message:       "409 Conflict: " + msg,
+			Candidates:    errResp.Candidates,
+			SandboxReport: errResp.CSGSandboxReport,
+		}
 	}
-	if resp.StatusCode == http.StatusUnprocessableEntity || errResp.Code == "CSG_DATAPLANE_MESH_UNSUPPORTED" {
+	if resp.StatusCode == http.StatusUnprocessableEntity || errResp.Code == agentproto.ErrCodeCSGDataPlaneMeshUnsupported {
 		code := errResp.Code
 		if code == "" {
-			code = "CSG_DATAPLANE_MESH_UNSUPPORTED"
+			code = agentproto.ErrCodeCSGDataPlaneMeshUnsupported
 		}
-		return &CSGMeshUnsupportedError{Code: code, Message: msg}
+		return errResp.CSGSandboxReport, &CSGMeshUnsupportedError{
+			Code:          code,
+			Message:       msg,
+			SandboxReport: errResp.CSGSandboxReport,
+		}
 	}
-	return errors.New(msg)
+	return errResp.CSGSandboxReport, errors.New(msg)
+}
+
+func extractHostIPFromURL(rawEndpoint string) string {
+	trimmed := strings.TrimSpace(rawEndpoint)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Host != "" {
+		host := u.Hostname()
+		if ip := net.ParseIP(host); ip != nil {
+			if v4 := ip.To4(); v4 != nil && !v4.IsUnspecified() {
+				return v4.String()
+			}
+		}
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			if v4 := ip.To4(); v4 != nil && !v4.IsUnspecified() {
+				return v4.String()
+			}
+		}
+	}
+	return ""
+}
+
+// resolveStrictDialTarget 按 ADR-37 Q1 四态规则决定 strict pin 默认值与覆盖标记
+func resolveStrictDialTarget(triggerSource string, override *bool) (strict bool, overridden bool) {
+	defaultStrict := strings.EqualFold(strings.TrimSpace(triggerSource), models.TriggerSourceCIGate)
+	if override == nil {
+		return defaultStrict, false
+	}
+	if *override != defaultStrict {
+		return *override, true
+	}
+	return *override, false
+}
+
+func mergeSandboxReports(initial, final *agentproto.CSGSandboxReport) *agentproto.CSGSandboxReport {
+	if initial == nil {
+		return final
+	}
+	if final == nil {
+		cp := *initial
+		return &cp
+	}
+	merged := *final
+	if merged.ResolvedDialAddr == "" {
+		merged.ResolvedDialAddr = initial.ResolvedDialAddr
+	}
+	if merged.ResolvedTransport == "" {
+		merged.ResolvedTransport = initial.ResolvedTransport
+	}
+	if merged.ResolvedPID == 0 {
+		merged.ResolvedPID = initial.ResolvedPID
+	}
+	if merged.ResolvedCSGEndpoint == "" {
+		merged.ResolvedCSGEndpoint = initial.ResolvedCSGEndpoint
+	}
+	if merged.ResolvedTenantRoot == "" {
+		merged.ResolvedTenantRoot = initial.ResolvedTenantRoot
+	}
+	if merged.ResolveSource == "" {
+		merged.ResolveSource = initial.ResolveSource
+	}
+	if merged.RegisteredDialAddr == "" {
+		merged.RegisteredDialAddr = initial.RegisteredDialAddr
+	}
+	if !merged.DialTargetAdapted && initial.DialTargetAdapted {
+		merged.DialTargetAdapted = true
+	}
+	if !merged.StrictPin && initial.StrictPin {
+		merged.StrictPin = true
+	}
+	if !merged.StrictPinOverridden && initial.StrictPinOverridden {
+		merged.StrictPinOverridden = true
+	}
+	if merged.AdaptationNote == "" {
+		merged.AdaptationNote = initial.AdaptationNote
+	}
+	if len(merged.Candidates) == 0 && len(initial.Candidates) > 0 {
+		merged.Candidates = append([]agentproto.DialTargetCandidate(nil), initial.Candidates...)
+	}
+	return &merged
+}
+
+func recordDialTargetAudit(task *models.ReplayTask, report *agentproto.CSGSandboxReport, driftErr *CSGConflictError, strictOverridden bool, userID uint) {
+	if task == nil {
+		return
+	}
+	if driftErr != nil && driftErr.Code == agentproto.ErrCodeDialTargetDrift {
+		summary := fmt.Sprintf("严格拨号目标拦截: task=%s, err=%s", task.TaskNo, driftErr.Message)
+		if report != nil && report.RegisteredDialAddr != "" && report.ResolvedDialAddr != "" {
+			summary = fmt.Sprintf("严格拨号目标拦截: task=%s, registered=%s, live=%s (%s, csg=%s)",
+				task.TaskNo, report.RegisteredDialAddr, report.ResolvedDialAddr, report.ResolveSource, report.ResolvedCSGEndpoint)
+		}
+		commonAudit.Push(&models.SysAuditLog{
+			CreatedAt:  time.Now(),
+			Service:    config.ServiceName,
+			Module:     config.ModuleKey,
+			Action:     "dial_target_drift_blocked",
+			Level:      "P2",
+			Summary:    summary,
+			TargetType: "replay_task",
+			TargetID:   fmt.Sprintf("%d", task.ID),
+			UserID:     userID,
+			Username:   fmt.Sprintf("user_%d", userID),
+			StatusCode: http.StatusConflict,
+		})
+		return
+	}
+	if report != nil && (report.DialTargetAdapted || strictOverridden) {
+		action := "dial_target_adapted"
+		summary := fmt.Sprintf("运行时拨号目标自动适配: task=%s, %s -> %s (source=%s, csg=%s, pid=%d, strict_overridden=%v)",
+			task.TaskNo, report.RegisteredDialAddr, report.ResolvedDialAddr, report.ResolveSource, report.ResolvedCSGEndpoint, report.ResolvedPID, strictOverridden)
+		commonAudit.Push(&models.SysAuditLog{
+			CreatedAt:  time.Now(),
+			Service:    config.ServiceName,
+			Module:     config.ModuleKey,
+			Action:     action,
+			Level:      "P2",
+			Summary:    summary,
+			TargetType: "replay_task",
+			TargetID:   fmt.Sprintf("%d", task.ID),
+			UserID:     userID,
+			Username:   fmt.Sprintf("user_%d", userID),
+			StatusCode: http.StatusOK,
+		})
+	}
 }
 
 func extractSandboxInfo(result *agentproto.ReplayTaskResultResp) ([]byte, []string) {

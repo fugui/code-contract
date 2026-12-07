@@ -95,6 +95,136 @@ func (s *ProcScanner) PIDExists(pid uint32) bool {
 	return err == nil && info.IsDir()
 }
 
+// ListenSocket 描述目标进程自有的 TCP_LISTEN 套接字 (ADR-37)
+type ListenSocket struct {
+	IP    string
+	Port  uint16
+	Inode string
+}
+
+// ReadProcessMeta 读取目标 PID 的路径元数据 (exePath, workDir, cmdline)
+func (s *ProcScanner) ReadProcessMeta(pid uint32) (exePath, workDir, cmdline string) {
+	if s == nil || pid == 0 {
+		return "", "", ""
+	}
+	cmdline = s.readCmdline(pid)
+	exePath = s.readExePath(pid, cmdline)
+	workDir = s.readWorkDir(pid)
+	return exePath, workDir, cmdline
+}
+
+// ScanProcessListenSockets 读取 /proc/<pid>/fd 与 /proc/<pid>/net/tcp（回退 /proc/net/tcp）返回该进程自有的 TCP_LISTEN 套接字
+func (s *ProcScanner) ScanProcessListenSockets(pid uint32) ([]ListenSocket, error) {
+	if s == nil || pid == 0 {
+		return nil, nil
+	}
+	fdDir := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "fd")
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		return nil, err
+	}
+
+	inodes := make(map[string]struct{})
+	for _, entry := range entries {
+		linkTarget, lErr := os.Readlink(filepath.Join(fdDir, entry.Name()))
+		if lErr != nil {
+			continue
+		}
+		if strings.HasPrefix(linkTarget, "socket:[") && strings.HasSuffix(linkTarget, "]") {
+			inode := linkTarget[8 : len(linkTarget)-1]
+			if inode != "" && inode != "0" {
+				inodes[inode] = struct{}{}
+			}
+		}
+	}
+	if len(inodes) == 0 {
+		return nil, nil
+	}
+
+	tcpPath := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "net", "tcp")
+	f, err := os.Open(tcpPath)
+	if err != nil {
+		tcpPath = filepath.Join(s.root, "net", "tcp")
+		f, err = os.Open(tcpPath)
+		if err != nil {
+			return nil, err
+		}
+	}
+	defer f.Close()
+
+	var sockets []ListenSocket
+	scanner := bufio.NewScanner(f)
+	if scanner.Scan() {
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			fields := strings.Fields(line)
+			if len(fields) < 10 || fields[3] != "0A" {
+				continue
+			}
+			inode := fields[9]
+			if _, ok := inodes[inode]; !ok {
+				continue
+			}
+			localIP, localPort, pErr := parseHexAddr(fields[1])
+			if pErr != nil || localPort == 0 {
+				continue
+			}
+			sockets = append(sockets, ListenSocket{
+				IP:    localIP,
+				Port:  localPort,
+				Inode: inode,
+			})
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return sockets, nil
+}
+
+// PIDListensOn 核验目标 PID 是否确有监听 targetPort（若 targetIP 非空且 socket 非 0.0.0.0 则要求 IP 匹配）。
+// readable 为 false 表示 /proc/<pid>/fd 或 net/tcp 不可读（如无权限或测试最小化伪造 proc），调用方可按需降级。
+func (s *ProcScanner) PIDListensOn(pid uint32, targetIP string, targetPort uint16) (matchedIP string, matched bool, readable bool) {
+	if s == nil || pid == 0 || targetPort == 0 {
+		return "", false, false
+	}
+	socks, err := s.ScanProcessListenSockets(pid)
+	if err != nil {
+		return "", false, false
+	}
+	// 若 pid/net/tcp 与 /proc/net/tcp 均无任何内容，仅当 fd 目录存在时视为可读
+	if len(socks) == 0 {
+		// 检查是否存在至少一个 net/tcp 文件
+		pidNetTCP := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "net", "tcp")
+		globalNetTCP := filepath.Join(s.root, "net", "tcp")
+		if _, err1 := os.Stat(pidNetTCP); err1 != nil {
+			if _, err2 := os.Stat(globalNetTCP); err2 != nil {
+				return "", false, false
+			}
+		}
+		return "", false, true
+	}
+
+	targetIP = strings.TrimSpace(targetIP)
+	wildcardMatch := false
+	for _, sock := range socks {
+		if sock.Port != targetPort {
+			continue
+		}
+		if sock.IP == "0.0.0.0" {
+			wildcardMatch = true
+			continue
+		}
+		if targetIP == "" || targetIP == "0.0.0.0" || sock.IP == targetIP {
+			return sock.IP, true, true
+		}
+	}
+	if wildcardMatch {
+		return "0.0.0.0", true, true
+	}
+	return "", false, true
+}
+
 // ScanListenProcesses 扫描当前宿主机所有处于 TCP_LISTEN 状态的进程
 func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, error) {
 	// 1. 读取 /proc/net/tcp
@@ -105,8 +235,12 @@ func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, err
 	}
 	defer f.Close()
 
-	// inode -> listenPort
-	listenInodes := make(map[string]uint16)
+	type listenEndpoint struct {
+		ip   string
+		port uint16
+	}
+	// inode -> listenEndpoint
+	listenInodes := make(map[string]listenEndpoint)
 	scanner := bufio.NewScanner(f)
 	// 跳过第一行标题
 	if scanner.Scan() {
@@ -121,12 +255,12 @@ func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, err
 				continue
 			}
 			// fields[1] 为 local_address, 格式为 HEX_IP:HEX_PORT
-			port, err := parseHexPort(fields[1])
-			if err != nil {
+			ip, port, err := parseHexAddr(fields[1])
+			if err != nil || port == 0 {
 				continue
 			}
 			inode := fields[9]
-			listenInodes[inode] = port
+			listenInodes[inode] = listenEndpoint{ip: ip, port: port}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -144,7 +278,7 @@ func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, err
 	}
 
 	var results []agentproto.DiscoveredProcess
-	seenPIDPort := make(map[string]bool)
+	seenPIDPort := make(map[string]int)
 
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -170,12 +304,17 @@ func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, err
 			// 匹配 socket:[12345]
 			if strings.HasPrefix(linkTarget, "socket:[") && strings.HasSuffix(linkTarget, "]") {
 				inode := linkTarget[8 : len(linkTarget)-1]
-				if port, exists := listenInodes[inode]; exists {
-					dedupKey := fmt.Sprintf("%d:%d", pid, port)
-					if seenPIDPort[dedupKey] {
+				if ep, exists := listenInodes[inode]; exists {
+					dedupKey := fmt.Sprintf("%d:%d", pid, ep.port)
+					if idx, dup := seenPIDPort[dedupKey]; dup {
+						// 同 PID 同端口有多个 socket 时优先保留非通配具体网卡 IP
+						if results[idx].ListenIP == "" || results[idx].ListenIP == "0.0.0.0" {
+							if ep.ip != "" && ep.ip != "0.0.0.0" {
+								results[idx].ListenIP = ep.ip
+							}
+						}
 						continue
 					}
-					seenPIDPort[dedupKey] = true
 
 					cmdline := s.readCmdline(pid)
 					exeName := s.readExeName(pid)
@@ -185,9 +324,11 @@ func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, err
 						continue
 					}
 
+					seenPIDPort[dedupKey] = len(results)
 					results = append(results, agentproto.DiscoveredProcess{
 						PID:        pid,
-						ListenPort: port,
+						ListenIP:   ep.ip,
+						ListenPort: ep.port,
 						Cmdline:    cmdline,
 						ExeName:    exeName,
 						ExePath:    exePath,

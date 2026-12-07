@@ -173,12 +173,32 @@ func CreateReplayTask(c *gin.Context) {
 	if err != nil {
 		var csgConflict *diff.CSGConflictError
 		if errors.As(err, &csgConflict) {
-			c.JSON(http.StatusConflict, gin.H{"code": csgConflict.Code, "error": csgConflict.Message})
+			payload := gin.H{"code": csgConflict.Code, "error": csgConflict.Message}
+			if len(csgConflict.Candidates) > 0 {
+				payload["candidates"] = csgConflict.Candidates
+			}
+			if csgConflict.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgConflict.SandboxReport
+			}
+			c.JSON(http.StatusConflict, payload)
 			return
 		}
 		var csgMesh *diff.CSGMeshUnsupportedError
 		if errors.As(err, &csgMesh) {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"code": csgMesh.Code, "error": csgMesh.Message})
+			payload := gin.H{"code": csgMesh.Code, "error": csgMesh.Message}
+			if csgMesh.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgMesh.SandboxReport
+			}
+			c.JSON(http.StatusUnprocessableEntity, payload)
+			return
+		}
+		var csgNotPub *diff.CSGNotPublishedError
+		if errors.As(err, &csgNotPub) {
+			payload := gin.H{"code": csgNotPub.Code, "error": csgNotPub.Message}
+			if csgNotPub.SandboxReport != nil {
+				payload["csg_sandbox_report"] = csgNotPub.SandboxReport
+			}
+			c.JSON(http.StatusNotFound, payload)
 			return
 		}
 		if strings.Contains(err.Error(), "403") {

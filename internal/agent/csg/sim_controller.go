@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,30 +23,40 @@ var (
 	// ErrServiceAlreadyPublished maps to HTTP 409 when PUB_STUB preflight Sub > 0.
 	ErrServiceAlreadyPublished = errors.New("目标 CSG 服务已在线注册，拒绝 PUB_STUB 抢占发布")
 	// ErrDataPlaneMeshUnsupported maps to HTTP 422 when data plane requires pure dophi_mesh.
-	ErrDataPlaneMeshUnsupported = errors.New("目标服务仅支持 dophi_mesh:// 传输协议，当前数据面重放仅支持 TCP")
+	ErrDataPlaneMeshUnsupported = errors.New("目标服务当前仅发布 dophi_mesh:// 协议，需先在运行环境合入 cros_tcpadapter 修复包（K7）以启用 TCP 承载后方可执行注入")
 	// ErrInvalidBindConfig maps to HTTP 400 when MockCSGServer bind-addr options are invalid.
 	ErrInvalidBindConfig = errors.New("MockCSGServer 端口分配配置非法")
 )
 
 // SimPrepareInput configures CSG control-plane simulation for a replay execution.
 type SimPrepareInput struct {
-	Strategy        agentproto.CSGReplayStrategy
-	CSGAddr         string
-	MockDataPort    uint16
-	ListenPort      uint16
-	TargetServices  []string
-	IngressServices []string
-	Snapshots       []agentproto.CSGSnapshotRecord
-	BindAddrBegin   uint16
-	BindAddrEnd     uint16
-	BindAddrIP      string
-	BindAckFormat   string
-	Timeout         time.Duration
+	Strategy         agentproto.CSGReplayStrategy
+	CSGAddr          string
+	ExplicitDialAddr string
+	FallbackHostIP   string
+	ProcessSpec      agentproto.ProcessMonitorSpec
+	StrictPin        bool
+	VerifyProc       bool
+	ProcRoot         string
+	RootPath         string
+	CLICSGAddrs      []string
+	MockDataPort     uint16
+	ListenPort       uint16
+	TargetServices   []string
+	IngressServices  []string
+	Snapshots        []agentproto.CSGSnapshotRecord
+	BindAddrBegin    uint16
+	BindAddrEnd      uint16
+	BindAddrIP       string
+	BindAckFormat    string
+	Timeout          time.Duration
 }
 
 // SimPrepareOutput exposes side effects needed by ReplayExecutor and EgressProxy.
 type SimPrepareOutput struct {
 	TargetDialAddr string
+	ResolvedPID    uint32
+	Resolution     *DialTargetResolution
 	MockCSGServer  *csgmock.MockCSGServer
 	SandboxReport  *agentproto.CSGSandboxReport
 }
@@ -79,6 +87,7 @@ type SimController struct {
 	unpubSvcs           []string
 	errCode             string
 	errMsg              string
+	resolution          *DialTargetResolution
 }
 
 // NewSimController constructs a fresh simulation lifecycle controller.
@@ -108,14 +117,18 @@ func (c *SimController) Prepare(ctx context.Context, in SimPrepareInput) (*SimPr
 	c.prepared = true
 
 	if c.csgAddr == "" && strat != agentproto.CSGStrategyPassthrough && strat != agentproto.CSGStrategyMockServer {
-		if eps, err := LocateCSGEndpoints(LocateOptions{}); err == nil && len(eps) > 0 {
+		if eps, err := LocateCSGEndpoints(LocateOptions{
+			CLICSGAddrs: in.CLICSGAddrs,
+			ProcRoot:    in.ProcRoot,
+			RootPath:    in.RootPath,
+		}); err == nil && len(eps) > 0 {
 			c.csgAddr = eps[0].Addr()
 		}
 	}
 
 	switch strat {
 	case agentproto.CSGStrategyPassthrough:
-		return &SimPrepareOutput{SandboxReport: c.buildReportLocked()}, nil
+		return c.preparePassthroughLocked(ctx, in)
 
 	case agentproto.CSGStrategyClientInject:
 		return c.prepareClientInjectLocked(ctx, in)
@@ -131,85 +144,121 @@ func (c *SimController) Prepare(ctx context.Context, in SimPrepareInput) (*SimPr
 	}
 }
 
+func (c *SimController) resolveViaPipelineLocked(ctx context.Context, in SimPrepareInput) (*DialTargetResolution, error) {
+	spec := in.ProcessSpec
+	if spec.ListenPort == 0 && in.ListenPort > 0 {
+		spec.ListenPort = in.ListenPort
+	}
+	if spec.CSGAddr == "" && c.csgAddr != "" {
+		spec.CSGAddr = c.csgAddr
+	}
+	res, err := ResolveDialTarget(ctx, DialTargetResolveInput{
+		Strategy:         c.strategy,
+		CSGAddr:          c.csgAddr,
+		ExplicitDialAddr: in.ExplicitDialAddr,
+		FallbackHostIP:   in.FallbackHostIP,
+		ProcessSpec:      spec,
+		IngressServices:  in.IngressServices,
+		TargetServices:   in.TargetServices,
+		Snapshots:        in.Snapshots,
+		StrictPin:        in.StrictPin,
+		BindAddrBegin:    in.BindAddrBegin,
+		BindAddrEnd:      in.BindAddrEnd,
+		ProcRoot:         in.ProcRoot,
+		RootPath:         in.RootPath,
+		CLICSGAddrs:      in.CLICSGAddrs,
+		VerifyProc:       in.VerifyProc,
+		Timeout:          c.timeout,
+	})
+	if res != nil {
+		c.resolution = res
+		if res.CSGEndpoint != "" {
+			c.csgAddr = res.CSGEndpoint
+		}
+		for _, r := range res.Resolutions {
+			c.upsertResolutionLocked(r)
+		}
+		return res, nil
+	}
+	if err != nil {
+		var meshErr *MeshUnsupportedError
+		var driftErr *DialTargetDriftError
+		var ambigErr *AmbiguousTargetError
+		var notPubErr *ServiceNotPublishedError
+		switch {
+		case errors.As(err, &meshErr):
+			c.errCode = agentproto.ErrCodeCSGDataPlaneMeshUnsupported
+			c.errMsg = meshErr.Error()
+			if meshErr.Snapshot != nil {
+				c.resolution = meshErr.Snapshot
+				if meshErr.Snapshot.CSGEndpoint != "" {
+					c.csgAddr = meshErr.Snapshot.CSGEndpoint
+				}
+			}
+		case errors.As(err, &driftErr):
+			c.errCode = agentproto.ErrCodeDialTargetDrift
+			c.errMsg = driftErr.Error()
+			if driftErr.Snapshot != nil {
+				c.resolution = driftErr.Snapshot
+				if driftErr.Snapshot.CSGEndpoint != "" {
+					c.csgAddr = driftErr.Snapshot.CSGEndpoint
+				}
+			}
+		case errors.As(err, &ambigErr):
+			c.errCode = agentproto.ErrCodeAmbiguousTarget
+			c.errMsg = ambigErr.Error()
+			if ambigErr.Snapshot != nil {
+				c.resolution = ambigErr.Snapshot
+				if ambigErr.Snapshot.CSGEndpoint != "" {
+					c.csgAddr = ambigErr.Snapshot.CSGEndpoint
+				}
+			}
+		case errors.As(err, &notPubErr):
+			c.errCode = agentproto.ErrCodeServiceNotPublished
+			c.errMsg = notPubErr.Error()
+			if notPubErr.Snapshot != nil {
+				c.resolution = notPubErr.Snapshot
+				if notPubErr.Snapshot.CSGEndpoint != "" {
+					c.csgAddr = notPubErr.Snapshot.CSGEndpoint
+				}
+			}
+		default:
+			c.errMsg = err.Error()
+		}
+	}
+	return nil, err
+}
+
+func (c *SimController) preparePassthroughLocked(ctx context.Context, in SimPrepareInput) (*SimPrepareOutput, error) {
+	res, err := c.resolveViaPipelineLocked(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return &SimPrepareOutput{
+		TargetDialAddr: res.DialAddr,
+		ResolvedPID:    res.ResolvedPID,
+		Resolution:     res,
+		SandboxReport:  c.buildReportLocked(),
+	}, nil
+}
+
 func (c *SimController) prepareClientInjectLocked(ctx context.Context, in SimPrepareInput) (*SimPrepareOutput, error) {
-	if c.csgAddr == "" {
+	if c.csgAddr == "" && strings.TrimSpace(in.ExplicitDialAddr) == "" {
 		return nil, fmt.Errorf("CLIENT_INJECT 模式缺少可用 CSG 控制面端点 csg_addr")
 	}
 	targets := collectTargetServices(in.TargetServices, in.Snapshots)
-	if len(targets) == 0 {
+	if len(targets) == 0 && len(in.IngressServices) == 0 && strings.TrimSpace(in.ExplicitDialAddr) == "" {
 		return &SimPrepareOutput{SandboxReport: c.buildReportLocked()}, nil
 	}
 
-	client, err := csgdlink.Dial(c.csgAddr, c.timeout)
+	res, err := c.resolveViaPipelineLocked(ctx, in)
 	if err != nil {
-		return nil, fmt.Errorf("连接 CSG %s 失败: %w", c.csgAddr, err)
+		return nil, err
 	}
-	defer func() { _ = client.Close() }()
-
-	if _, err := client.Register(c.timeout); err != nil {
-		return nil, fmt.Errorf("dlink REGISTER 失败: %w", err)
-	}
-	if _, err := client.ClientID(c.timeout); err != nil {
-		return nil, fmt.Errorf("dlink CLIENT_ID 失败: %w", err)
-	}
-
-	var dialAddr string
-	for _, svc := range targets {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		insts, err := client.Sub(svc, c.timeout)
-		_ = client.Unsub(svc, c.timeout)
-		if err != nil {
-			return nil, fmt.Errorf("dlink SUB %s 失败: %w", svc, err)
-		}
-		if len(insts) == 0 {
-			fallback := ""
-			if in.ListenPort > 0 {
-				fallback = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(in.ListenPort)))
-			}
-			c.resolutions = append(c.resolutions, agentproto.CSGResolution{
-				ServiceName:   svc,
-				Strategy:      string(agentproto.CSGStrategyClientInject),
-				EffectiveAddr: fallback,
-				Note:          "CSG 无在线实例，回退到静态监听端口",
-			})
-			continue
-		}
-
-		var tcpTarget string
-		var meshOnly bool
-		var origAddr string
-		for _, inst := range insts {
-			origAddr = inst.Addr
-			if csgdlink.IsTCPAddr(inst.Addr) {
-				if hp, ok := csgdlink.ParseTCPTarget(inst.Addr); ok {
-					tcpTarget = hp
-					break
-				}
-			} else if csgdlink.IsMeshAddr(inst.Addr) {
-				meshOnly = true
-			}
-		}
-		if tcpTarget == "" && meshOnly {
-			c.errCode = ErrCodeDataPlaneMeshUnsupported
-			c.errMsg = fmt.Sprintf("服务 %s 仅提供 dophi_mesh:// 实例 (%s)，不支持 CLIENT_INJECT", svc, origAddr)
-			return nil, fmt.Errorf("%w: %s", ErrDataPlaneMeshUnsupported, c.errMsg)
-		}
-		if tcpTarget != "" && dialAddr == "" {
-			dialAddr = tcpTarget
-		}
-		c.resolutions = append(c.resolutions, agentproto.CSGResolution{
-			ServiceName:   svc,
-			Strategy:      string(agentproto.CSGStrategyClientInject),
-			OriginalAddr:  origAddr,
-			EffectiveAddr: tcpTarget,
-			ResolvedBySub: true,
-		})
-	}
-
 	return &SimPrepareOutput{
-		TargetDialAddr: dialAddr,
+		TargetDialAddr: res.DialAddr,
+		ResolvedPID:    res.ResolvedPID,
+		Resolution:     res,
 		SandboxReport:  c.buildReportLocked(),
 	}, nil
 }
@@ -282,10 +331,53 @@ func (c *SimController) preparePubStubLocked(ctx context.Context, in SimPrepareI
 
 	c.stubClient = client
 	cleanupOnErr = false
-	return &SimPrepareOutput{SandboxReport: c.buildReportLocked()}, nil
+
+	out := &SimPrepareOutput{SandboxReport: c.buildReportLocked()}
+	if len(in.IngressServices) > 0 || strings.TrimSpace(in.ExplicitDialAddr) != "" {
+		// 对 PUB_STUB 入站调用同样复用 D1 解析底座（仅当入站服务非纯桩服务时）
+		targetSet := make(map[string]struct{}, len(targets))
+		for _, t := range targets {
+			targetSet[t] = struct{}{}
+		}
+		var ingressToResolve []string
+		for _, svc := range in.IngressServices {
+			if _, isStub := targetSet[svc]; !isStub {
+				ingressToResolve = append(ingressToResolve, svc)
+			}
+		}
+		if len(ingressToResolve) > 0 || strings.TrimSpace(in.ExplicitDialAddr) != "" {
+			subIn := in
+			subIn.IngressServices = ingressToResolve
+			if res, rErr := c.resolveViaPipelineLocked(ctx, subIn); rErr != nil {
+				// 失败时立即回滚刚刚发布的 PUB 桩，避免残留
+				for _, st := range c.activeStubs {
+					_ = client.Unpub(st.serviceName, st.addr, 2*time.Second)
+				}
+				_ = client.Close()
+				c.stubClient = nil
+				c.activeStubs = nil
+				return nil, rErr
+			} else if res != nil {
+				out.TargetDialAddr = res.DialAddr
+				out.ResolvedPID = res.ResolvedPID
+				out.Resolution = res
+			}
+		}
+	}
+	out.SandboxReport = c.buildReportLocked()
+	return out, nil
 }
 
-func (c *SimController) prepareMockServerLocked(_ context.Context, in SimPrepareInput) (*SimPrepareOutput, error) {
+func (c *SimController) prepareMockServerLocked(ctx context.Context, in SimPrepareInput) (*SimPrepareOutput, error) {
+	// D2 (v0.4.0): 仅当在线纯 dophi_mesh SUT 且无动态端口池时拦截 422；不接触真实 CSG
+	var preRes *DialTargetResolution
+	if len(in.IngressServices) > 0 || strings.TrimSpace(in.ExplicitDialAddr) != "" {
+		res, rErr := c.resolveViaPipelineLocked(ctx, in)
+		if rErr != nil {
+			return nil, rErr
+		}
+		preRes = res
+	}
 	mock := csgmock.NewMockCSGServer("127.0.0.1:0")
 	mock.EnableMeshToTCPRewrite(true)
 
@@ -410,10 +502,16 @@ func (c *SimController) prepareMockServerLocked(_ context.Context, in SimPrepare
 	}
 	c.mockCSG = mock
 
-	return &SimPrepareOutput{
+	out := &SimPrepareOutput{
 		MockCSGServer: mock,
 		SandboxReport: c.buildReportLocked(),
-	}, nil
+	}
+	if preRes != nil {
+		out.TargetDialAddr = preRes.DialAddr
+		out.ResolvedPID = preRes.ResolvedPID
+		out.Resolution = preRes
+	}
+	return out, nil
 }
 
 // Cleanup idempotently unpublishes stubs and shuts down MockCSGServer across all 5 exits.
@@ -503,6 +601,25 @@ func (c *SimController) buildReportLocked() *agentproto.CSGSandboxReport {
 		}
 		sort.Strings(pubs)
 		rep.SandboxPublishedSvcs = pubs
+	}
+	if c.resolution != nil {
+		rep.ResolvedDialAddr = c.resolution.DialAddr
+		rep.ResolvedTransport = c.resolution.Transport
+		rep.ResolvedPID = c.resolution.ResolvedPID
+		if c.resolution.CSGEndpoint != "" {
+			rep.ResolvedCSGEndpoint = c.resolution.CSGEndpoint
+		} else {
+			rep.ResolvedCSGEndpoint = c.csgAddr
+		}
+		rep.ResolvedTenantRoot = c.resolution.TenantRoot
+		rep.ResolveSource = c.resolution.ResolveSource
+		rep.RegisteredDialAddr = c.resolution.RegisteredDialAddr
+		rep.DialTargetAdapted = c.resolution.Adapted
+		rep.StrictPin = c.resolution.StrictPin
+		rep.AdaptationNote = c.resolution.AdaptationNote
+		if len(c.resolution.Candidates) > 0 {
+			rep.Candidates = append([]agentproto.DialTargetCandidate(nil), c.resolution.Candidates...)
+		}
 	}
 	return rep
 }

@@ -340,7 +340,7 @@ drainLoop:
 	// 5. 409 结构化错误透传
 	executeStatus = http.StatusConflict
 	executeBody = map[string]any{"code": "PROCESS_NOT_ARMED", "status": "DISARMED", "error": "探针未布防"}
-	if err := postExecuteReplayToAgent(context.Background(), http.DefaultClient, &agt, agentproto.ExecuteReplayReq{TaskID: 99}); err == nil {
+	if _, err := postExecuteReplayToAgent(context.Background(), http.DefaultClient, &agt, agentproto.ExecuteReplayReq{TaskID: 99}); err == nil {
 		t.Fatalf("expected 409 error from postExecuteReplayToAgent")
 	} else {
 		var csgErr *CSGConflictError

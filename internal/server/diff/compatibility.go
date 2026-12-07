@@ -48,6 +48,25 @@ func ValidateReplayProcessCompatibilityWithStrategy(
 	provideMap map[string]uint64, // key: "serviceName" 或 "serviceName:operation" -> DstModuleID
 	strategy agentproto.CSGReplayStrategy,
 ) error {
+	return ValidateReplayProcessCompatibilityWithOptions(
+		callerID, isAdmin, session, selectedRecords, sourceSnap, targetProc, targetAgent, archProcModules, provideMap, strategy, false,
+	)
+}
+
+// ValidateReplayProcessCompatibilityWithOptions 支持基于运行时 CSG/显式拨号目标放行静态 ListenPort=0 进程交由 Agent D1 解析
+func ValidateReplayProcessCompatibilityWithOptions(
+	callerID uint,
+	isAdmin bool,
+	session *models.RecordingSession,
+	selectedRecords []models.RpcRecord,
+	sourceSnap *models.ProcessSnapshotItem,
+	targetProc *models.Process,
+	targetAgent *models.Agent,
+	archProcModules map[uint64][]uint64,
+	provideMap map[string]uint64,
+	strategy agentproto.CSGReplayStrategy,
+	allowDynamicDialTarget bool,
+) error {
 	if session == nil || targetProc == nil || targetAgent == nil {
 		return errors.New("400 Bad Request: 缺少必要参数")
 	}
@@ -71,8 +90,10 @@ func ValidateReplayProcessCompatibilityWithStrategy(
 		return ErrSourceProcessSnapshotNotFound
 	}
 
-	// 3. 目标挂载进程必须具备有效监听端口 (> 0，纯客户端进程无法接收重放注入；CLIENT_INJECT 改由 CSG 动态寻址)
-	if strategy != agentproto.CSGStrategyClientInject && targetProc.EffectiveListenPort <= 0 {
+	// 3. 目标挂载进程必须具备有效监听端口 (> 0，纯客户端进程无法接收重放注入；CLIENT_INJECT 或显式环境/目标地址交由 Agent D1 动态寻址)
+	if strategy != agentproto.CSGStrategyClientInject &&
+		!(allowDynamicDialTarget && targetProc.ObservedRole != "CLIENT") &&
+		targetProc.EffectiveListenPort <= 0 {
 		return ErrClientOnlyReplayTarget
 	}
 

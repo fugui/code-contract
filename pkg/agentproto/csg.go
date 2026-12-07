@@ -10,6 +10,19 @@ const (
 	CSGStrategyClientInject CSGReplayStrategy = "CLIENT_INJECT"
 	CSGStrategyPubStub      CSGReplayStrategy = "PUB_STUB"
 	CSGStrategyMockServer   CSGReplayStrategy = "MOCK_SERVER"
+
+	// 运行时拨号目标解析错误码与解析来源常量 (ADR-37)
+	ErrCodeDialTargetDrift             = "DIAL_TARGET_DRIFT"
+	ErrCodeAmbiguousTarget             = "AMBIGUOUS_TARGET"
+	ErrCodeServiceNotPublished         = "SERVICE_NOT_PUBLISHED"
+	ErrCodeProcessNotArmed             = "PROCESS_NOT_ARMED"
+	ErrCodeCSGServiceAlreadyPublished  = "CSG_SERVICE_ALREADY_PUBLISHED"
+	ErrCodeCSGDataPlaneMeshUnsupported = "CSG_DATAPLANE_MESH_UNSUPPORTED"
+
+	ResolveSourceExplicit = "EXPLICIT"
+	ResolveSourceCSGSub   = "CSG_SUB"
+	ResolveSourceL1Scan   = "L1_SCAN"
+	ResolveSourceDBCache  = "DB_CACHE"
 )
 
 // ParseCSGReplayStrategy normalizes an input strategy string and returns whether it is valid.
@@ -157,20 +170,42 @@ type CSGResolution struct {
 	Note          string `json:"note,omitempty"`
 }
 
+// DialTargetCandidate 描述多实例歧义或冲突时的候选目标信息 (ADR-37)
+type DialTargetCandidate struct {
+	ServiceName string `json:"service_name"`
+	PID         uint32 `json:"pid"`
+	DialAddr    string `json:"dial_addr,omitempty"`
+	RawAddr     string `json:"raw_addr,omitempty"`
+	Transport   string `json:"transport,omitempty"`
+	WorkDir     string `json:"work_dir,omitempty"`
+}
+
 // CSGSandboxReport summarizes Agent CSG simulation, sandbox subscriptions, and 5-exit hygiene.
 type CSGSandboxReport struct {
-	Strategy              CSGReplayStrategy `json:"strategy"`
-	CSGAddr               string            `json:"csg_addr,omitempty"`
-	MockCSGAddr           string            `json:"mock_csg_addr,omitempty"`
-	Resolutions           []CSGResolution   `json:"resolutions,omitempty"`
-	SandboxSubscribedSvcs []string          `json:"sandbox_subscribed_svcs,omitempty"`
-	SandboxPublishedSvcs  []string          `json:"sandbox_published_svcs,omitempty"`
-	AllocatedBindPorts    []uint16          `json:"allocated_bind_ports,omitempty"`
-	UnpublishedStubs      []string          `json:"unpublished_stubs,omitempty"`
-	MeshRewrites          int               `json:"mesh_rewrites,omitempty"`
-	RealCSGLeakCount      int               `json:"real_csg_leak_count"`
-	CleanupCompleted      bool              `json:"cleanup_completed"`
-	ErrorCode             string            `json:"error_code,omitempty"`
-	ErrorMessage          string            `json:"error_message,omitempty"`
-	ExtraJSON             json.RawMessage   `json:"extra,omitempty"`
+	Strategy              CSGReplayStrategy     `json:"strategy"`
+	CSGAddr               string                `json:"csg_addr,omitempty"`
+	MockCSGAddr           string                `json:"mock_csg_addr,omitempty"`
+	Resolutions           []CSGResolution       `json:"resolutions,omitempty"`
+	SandboxSubscribedSvcs []string              `json:"sandbox_subscribed_svcs,omitempty"`
+	SandboxPublishedSvcs  []string              `json:"sandbox_published_svcs,omitempty"`
+	AllocatedBindPorts    []uint16              `json:"allocated_bind_ports,omitempty"`
+	UnpublishedStubs      []string              `json:"unpublished_stubs,omitempty"`
+	MeshRewrites          int                   `json:"mesh_rewrites,omitempty"`
+	RealCSGLeakCount      int                   `json:"real_csg_leak_count"`
+	CleanupCompleted      bool                  `json:"cleanup_completed"`
+	ErrorCode             string                `json:"error_code,omitempty"`
+	ErrorMessage          string                `json:"error_message,omitempty"`
+	ResolvedDialAddr      string                `json:"resolved_dial_addr,omitempty"`
+	ResolvedTransport     string                `json:"resolved_transport,omitempty"`
+	ResolvedPID           uint32                `json:"resolved_pid,omitempty"`
+	ResolvedCSGEndpoint   string                `json:"resolved_csg_endpoint,omitempty"`
+	ResolvedTenantRoot    string                `json:"resolved_tenant_root,omitempty"`
+	ResolveSource         string                `json:"resolve_source,omitempty"`
+	RegisteredDialAddr    string                `json:"registered_dial_addr,omitempty"`
+	DialTargetAdapted     bool                  `json:"dial_target_adapted,omitempty"`
+	StrictPin             bool                  `json:"strict_pin,omitempty"`
+	StrictPinOverridden   bool                  `json:"strict_pin_overridden,omitempty"`
+	AdaptationNote        string                `json:"adaptation_note,omitempty"`
+	Candidates            []DialTargetCandidate `json:"candidates,omitempty"`
+	ExtraJSON             json.RawMessage       `json:"extra,omitempty"`
 }

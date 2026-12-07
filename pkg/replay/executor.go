@@ -246,19 +246,76 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 	dialResolver := e.dialResolver
 	e.mu.Unlock()
 
-	resolveTargetAddr := func() string {
+	resolveDialIP := func(candidates ...string) string {
+		for _, raw := range candidates {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			trimmed = strings.TrimPrefix(trimmed, "tcp://")
+			trimmed = strings.TrimPrefix(trimmed, "ipv4:")
+			if host, _, err := net.SplitHostPort(trimmed); err == nil {
+				trimmed = host
+			}
+			ip := net.ParseIP(trimmed)
+			if ip == nil {
+				continue
+			}
+			v4 := ip.To4()
+			if v4 == nil || v4.IsUnspecified() {
+				continue
+			}
+			return v4.String()
+		}
+		return "127.0.0.1"
+	}
+
+	normalizeDialHostPort := func(raw string) (string, error) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return "", nil
+		}
+		if strings.HasPrefix(trimmed, "dophi_mesh://") {
+			return "", fmt.Errorf("%s: 目标服务当前仅发布 dophi_mesh:// 协议，需先在运行环境合入 cros_tcpadapter 修复包（K7）以启用 TCP 承载后方可执行注入", agentproto.ErrCodeCSGDataPlaneMeshUnsupported)
+		}
+		trimmed = strings.TrimPrefix(trimmed, "tcp://")
+		trimmed = strings.TrimPrefix(trimmed, "ipv4:")
+		host, portStr, err := net.SplitHostPort(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("非法拨号目标地址 %q: %w", raw, err)
+		}
+		ip := net.ParseIP(strings.TrimSpace(host))
+		if ip == nil {
+			return "", fmt.Errorf("非法拨号目标 IP %q", host)
+		}
+		if ip.IsUnspecified() {
+			host = resolveDialIP(req.ProcessSpec.ListenIP, req.FallbackHostIP, "127.0.0.1")
+		} else if v4 := ip.To4(); v4 != nil {
+			host = v4.String()
+		}
+		return net.JoinHostPort(host, portStr), nil
+	}
+
+	resolveTargetAddr := func() (string, error) {
 		if dialResolver != nil {
 			if addr := strings.TrimSpace(dialResolver()); addr != "" {
-				return addr
+				return normalizeDialHostPort(addr)
 			}
 		}
 		if overrideAddr != "" {
-			return overrideAddr
+			return normalizeDialHostPort(overrideAddr)
+		}
+		if strings.TrimSpace(req.ExplicitDialAddr) != "" {
+			return normalizeDialHostPort(req.ExplicitDialAddr)
+		}
+		if req.ProcessSpec.IsPureMesh() && len(items) > 0 && req.CSGStrategy != agentproto.CSGStrategyMockServer {
+			return "", fmt.Errorf("%s: 目标服务当前仅发布 dophi_mesh:// 协议，需先在运行环境合入 cros_tcpadapter 修复包（K7）以启用 TCP 承载后方可执行注入", agentproto.ErrCodeCSGDataPlaneMeshUnsupported)
 		}
 		if req.ProcessSpec.ListenPort > 0 {
-			return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(req.ProcessSpec.ListenPort)))
+			dialIP := resolveDialIP(req.ProcessSpec.ListenIP, req.FallbackHostIP, "127.0.0.1")
+			return net.JoinHostPort(dialIP, strconv.Itoa(int(req.ProcessSpec.ListenPort))), nil
 		}
-		return ""
+		return "", nil
 	}
 	waitResolvedAddr := func(budget time.Duration, exclude string) string {
 		if dialResolver == nil || budget <= 0 {
@@ -270,6 +327,9 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 		defer ticker.Stop()
 		for {
 			if addr := strings.TrimSpace(dialResolver()); addr != "" && addr != exclude {
+				if norm, nErr := normalizeDialHostPort(addr); nErr == nil && norm != "" {
+					return norm
+				}
 				return addr
 			}
 			select {
@@ -284,7 +344,10 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 	dialer := net.Dialer{Timeout: 3 * time.Second}
 
 	dialAndSendMng := func() (net.Conn, *crosrpc.StreamFramer, error) {
-		targetAddr := resolveTargetAddr()
+		targetAddr, addrErr := resolveTargetAddr()
+		if addrErr != nil {
+			return nil, nil, addrErr
+		}
 		if targetAddr == "" && dialResolver != nil {
 			budget := timeout
 			if budget > 3*time.Second {

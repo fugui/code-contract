@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) TDD 工程实施路线图与质量门禁
 
 - **文档编号**：`01-roadmap.md`
-- **文档版本**：v1.27.0
+- **文档版本**：v1.28.0
 - **更新日期**：2026-12-07
 - **归属阶段**：阶段三/四：TDD 实施路线图与全局门禁 (`04-tasks`)
-- **状态**：M1~M60 已全部交付 (`✅ 已交付`)；`ADR-35`（`M58 ~ M60`）与 `ADR-36`（`M53 ~ M57`）均已完成全量交付与验收
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.21.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.16.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.17.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
+- **状态**：M1~M61 已全部交付 (`✅ 已交付`)；`ADR-37` P0（`M61`）已交付，待实施 P1（`M62`）/ P2（`M63`）
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.21.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.16.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.18.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-37`](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.28.0`** | **2026-12-07** | **Architecture Team** | **依据 [`ADR-37` v0.4.0](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md) 规划同机多租户环境归属与运行时目标解析里程碑 `M61 ~ M63`**：`M61`（P0 热修复零 DDL：G-9/G-10 发现隔离、D1 四级解析管线、D2 IP/传输双适配与 K7 `422` 统一拦截、D4 eBPF `target_pids_map` 防外泄门禁、D5 `CSGSandboxReport` 快照落库与 `SysAuditLog`）、`M62`（P1 Clean Cutover 环境贯通：解除 `Process` 表 1:1 约束并演进唯一索引、全仓去 1:1 适配、环境下拉代理接口）、`M63`（P2 体验增强：环境健康徽标、发现分组视图与多实例候选 UI） |
 | **`v1.27.0`** | **2026-12-07** | **Architecture Team** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md) 新增里程碑 `M58 ~ M60`（`60-m58` ~ `62-m60`，`ADR-36` 全量交付后正式启动）**：新增 C/D 类 4 张表（总计 `48` 张自有表）、Wave 1 L1 整改引擎、分产品 `X-Remediation-Token`、`/proto-remediation` 审阅工作台、合入后自动核销闭环、大盘收敛率、站内通知联动及 `F-59`/`SC-38` |
 | **`v1.26.0`** | **2026-12-06** | **Architecture Team** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) 新增里程碑 `M53 ~ M57`（`55-m53` ~ `59-m57`，先于 `ADR-35` 全量实施）**：涵盖全产品域 `product_id` 强隔离底座、逻辑架构归口 `code-bench` 只读共享表 `architecture_elements`、彻底废除旧三表与历史迁移债务（改造后维持 `44` 张自有表）、`Module ↔ ArchProcess` N:M 物理绑定、Discovery v2 默认转正、三通道智能推荐绑定引擎、Demo/沙箱改造及前端顶栏产品切换器/绑定工作台重塑 |
 | **`v1.25.0`** | **2026-11-30** | **Engineering Team** | **新增里程碑 `M51`（[`53-m51-csgmock-bind-addr-and-replay-closure.md`](./53-m51-csgmock-bind-addr-and-replay-closure.md)）**：依据 [`ADR-21` v2.3.0](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) 补齐 `MockCSGServer` 的 `GET_BIND_ADDR` (40B Format L / 8B Format S) 与 `FREE_BIND_ADDR` 端口分配、断连回收，打通 `MOCK_SERVER` 模式下 SUT 动态 `PUB` 入站寻址回放闭环，并补齐 `demo/cmd/csgserver` 命令行参数 |

@@ -1390,3 +1390,74 @@ func TestRootPathIsolation_PathHelpers_MultiEnvMeshAndRestartWatcher(t *testing.
 		t.Fatalf("expected 2s watcher to track ONLY env_a restarted pid [305], got %v", changedPIDs)
 	}
 }
+
+func TestADR37_ScanListenIP_PIDListensOn_AndIsPIDArmed(t *testing.T) {
+	// 198.51.100.10 -> little-endian hex 0A6433C6
+	// 17278 -> hex 437E, 10053 -> hex 2745
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "net"), 0755)
+	tcpContent := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 0A6433C6:437E 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 80001",
+		"   1: 00000000:2745 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 80002",
+	}, "\n") + "\n"
+	_ = os.WriteFile(filepath.Join(root, "net", "tcp"), []byte(tcpContent), 0644)
+
+	mkListenProc := func(pid, inode, exe, cwd, cmd string) {
+		pDir := filepath.Join(root, pid)
+		_ = os.MkdirAll(filepath.Join(pDir, "fd"), 0755)
+		_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte("BizProc\n"), 0644)
+		_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte(cmd), 0644)
+		_ = os.Symlink(exe, filepath.Join(pDir, "exe"))
+		_ = os.Symlink(cwd, filepath.Join(pDir, "cwd"))
+		_ = os.Symlink("socket:["+inode+"]", filepath.Join(pDir, "fd", "3"))
+	}
+	mkListenProc("20301", "80001", "/home/tenant-a/SW/bin/BizProc", "/home/tenant-a/SW", "/home/tenant-a/SW/bin/BizProc")
+	mkListenProc("20101", "80002", "/home/root/SW/bin/BizProc", "/home/root/SW", "/home/root/SW/bin/BizProc")
+
+	scanner := NewProcScanner(root)
+	procs, err := scanner.ScanListenProcesses()
+	if err != nil {
+		t.Fatalf("ScanListenProcesses failed: %v", err)
+	}
+	byPID := make(map[uint32]agentproto.DiscoveredProcess, len(procs))
+	for _, p := range procs {
+		byPID[p.PID] = p
+	}
+	if byPID[20301].ListenIP != "198.51.100.10" || byPID[20301].ListenPort != 17278 {
+		t.Fatalf("expected PID 20301 ListenIP=198.51.100.10 ListenPort=17278, got %+v", byPID[20301])
+	}
+	if byPID[20101].ListenIP != "0.0.0.0" || byPID[20101].ListenPort != 10053 {
+		t.Fatalf("expected PID 20101 ListenIP=0.0.0.0 ListenPort=10053, got %+v", byPID[20101])
+	}
+
+	if ip, ok, readable := scanner.PIDListensOn(20301, "198.51.100.10", 17278); !readable || !ok || ip != "198.51.100.10" {
+		t.Fatalf("expected PIDListensOn(20301, 198.51.100.10, 17278) true, got ip=%q ok=%v readable=%v", ip, ok, readable)
+	}
+	if _, ok, readable := scanner.PIDListensOn(20301, "198.51.100.10", 10053); !readable || ok {
+		t.Fatalf("expected PIDListensOn(20301, ..., 10053) false (ghost port), got ok=%v readable=%v", ok, readable)
+	}
+	if ip, ok, readable := scanner.PIDListensOn(20101, "198.51.100.10", 10053); !readable || !ok || ip != "0.0.0.0" {
+		t.Fatalf("expected wildcard 0.0.0.0 match on 10053, got ip=%q ok=%v readable=%v", ip, ok, readable)
+	}
+
+	mgr := NewManager(ManagerConfig{
+		ProcRoot:          root,
+		CapabilityChecker: &mockCapabilityChecker{hasCaps: true, detail: "mock"},
+	})
+	mgr.mu.Lock()
+	mgr.attached = true
+	mgr.mu.Unlock()
+
+	if _, err := mgr.ArmStandby([]agentproto.ProcessMonitorSpec{
+		{ProcessID: 1, ListenPort: 10053, CmdPattern: "BizProc", RootPath: "/home/root/SW"},
+	}); err != nil {
+		t.Fatalf("ArmStandby failed: %v", err)
+	}
+	if !mgr.IsPIDArmed(1, 20101) {
+		t.Fatalf("expected PID 20101 to be armed")
+	}
+	if mgr.IsPIDArmed(1, 20301) {
+		t.Fatalf("expected cross-tenant PID 20301 NOT to be armed")
+	}
+}

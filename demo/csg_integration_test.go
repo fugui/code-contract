@@ -739,3 +739,114 @@ func TestDemoCSG_MockServer_GetBindAddrPubAndReplayClosure(t *testing.T) {
 		})
 	}
 }
+
+func TestDemoCSG_ADR37_DualEnvLivePassthroughAdaptationAndMesh422(t *testing.T) {
+	// 搭建两套独立租户环境模拟：EnvA (TCP :dynPortA, PID 20301) 与 EnvB (TCP :dynPortB, PID 20101)
+	// 以及各自独立的 MockCSGServer 注册中心，均发布同名服务 BizService-BizService。
+	csgA := csgmock.NewMockCSGServer("127.0.0.1:0")
+	if err := csgA.Start(); err != nil {
+		t.Fatalf("start csgA: %v", err)
+	}
+	defer csgA.Close()
+
+	csgB := csgmock.NewMockCSGServer("127.0.0.1:0")
+	if err := csgB.Start(); err != nil {
+		t.Fatalf("start csgB: %v", err)
+	}
+	defer csgB.Close()
+
+	startEchoServer := func(tag string) (net.Listener, string) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen %s: %v", tag, err)
+		}
+		go func() {
+			for {
+				c, aErr := ln.Accept()
+				if aErr != nil {
+					return
+				}
+				go func(conn net.Conn) {
+					defer conn.Close()
+					buf := make([]byte, 4096)
+					n, rErr := conn.Read(buf)
+					if rErr != nil || n < 24 {
+						return
+					}
+					pkt, pErr := crosrpc.ParsePacket(buf[:n])
+					if pErr != nil || pkt.Req == nil {
+						return
+					}
+					rsp := rpcmon.BuildCrosRspFrame(pkt.Comm.SNO, pkt.Req.ServiceName, pkt.Req.Operation, 0, []byte("from-"+tag))
+					_, _ = conn.Write(rsp)
+				}(c)
+			}
+		}()
+		return ln, ln.Addr().String()
+	}
+
+	lnA, addrA := startEchoServer("envA")
+	defer lnA.Close()
+	lnB, addrB := startEchoServer("envB")
+	defer lnB.Close()
+
+	csgA.SeedInstance(csgdlink.Instance{
+		ClientID: 1, ProcID: 20301, Addr: "tcp://ipv4:" + addrA, Name64: "BizService-BizService",
+	})
+	csgB.SeedInstance(csgdlink.Instance{
+		ClientID: 2, ProcID: 20101, Addr: "tcp://ipv4:" + addrB, Name64: "BizService-BizService",
+	})
+
+	reqBytes := rpcmon.BuildCrosReqFrame(9001, "BizService-BizService", "Echo", []byte("ping"))
+	ctx := context.Background()
+
+	// 1. PASSTHROUGH 在 DB 端口故意填错（10053）时，通过 D1 自动适配到 EnvA 实时端口并完成直通回放
+	ctrl := csg.NewSimController()
+	out, err := ctrl.Prepare(ctx, csg.SimPrepareInput{
+		Strategy:        agentproto.CSGStrategyPassthrough,
+		CSGAddr:         csgA.Addr(),
+		IngressServices: []string{"BizService-BizService"},
+		ProcessSpec: agentproto.ProcessMonitorSpec{
+			ProcessID:  1,
+			ListenPort: 10053, // 过期/错误端口
+		},
+		StrictPin: false,
+		Timeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Prepare PASSTHROUGH failed: %v", err)
+	}
+	defer func() { _ = ctrl.Cleanup() }()
+	if out.TargetDialAddr != addrA || out.Resolution == nil || !out.Resolution.Adapted {
+		t.Fatalf("expected adapted target %s, got out=%+v", addrA, out)
+	}
+
+	exec := replay.NewReplayExecutor()
+	exec.SetTargetDialOverride(out.TargetDialAddr)
+	res, err := exec.Execute(ctx, agentproto.ExecuteReplayReq{
+		TaskID:       9901,
+		CSGStrategy:  agentproto.CSGStrategyPassthrough,
+		IngressItems: []agentproto.ReplayIngressItem{{RecordID: 1, RawReq: reqBytes}},
+	})
+	if err != nil || res.Status != "PASS" || res.PassedRequests != 1 {
+		t.Fatalf("expected PASSTHROUGH E2E PASS, got res=%+v err=%v", res, err)
+	}
+	if !strings.Contains(res.Items[0].ActualRspHex, "66726f6d2d656e7641") { // "from-envA"
+		t.Fatalf("expected response from envA, got %s", res.Items[0].ActualRspHex)
+	}
+
+	// 2. 切换 StrictPin=true (CI_GATE 模式) 时必须拦截 409 DIAL_TARGET_DRIFT
+	strictCtrl := csg.NewSimController()
+	_, errStrict := strictCtrl.Prepare(ctx, csg.SimPrepareInput{
+		Strategy:        agentproto.CSGStrategyPassthrough,
+		CSGAddr:         csgB.Addr(),
+		IngressServices: []string{"BizService-BizService"},
+		ProcessSpec:     agentproto.ProcessMonitorSpec{ProcessID: 1, ListenPort: 10053},
+		StrictPin:       true,
+		Timeout:         2 * time.Second,
+	})
+	var driftErr *csg.DialTargetDriftError
+	if !errors.As(errStrict, &driftErr) || driftErr.ResolvedAddr != addrB {
+		t.Fatalf("expected DialTargetDriftError for envB (%s), got %v", addrB, errStrict)
+	}
+}

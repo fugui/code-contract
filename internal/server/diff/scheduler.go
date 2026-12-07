@@ -44,6 +44,17 @@ type CreateReplayTaskReq struct {
 	TriggerSource     string   `json:"trigger_source"`
 	CSGStrategy       string   `json:"csg_strategy"`
 	CSGAddr           string   `json:"csg_addr"`
+	ExplicitDialAddr  string   `json:"explicit_dial_addr"`
+	StrictDialTarget  *bool    `json:"strict_dial_target"`
+}
+
+// GoldenSuiteExecOptions 配置黄金契约套件执行与运行时拨号目标选项 (ADR-37)
+type GoldenSuiteExecOptions struct {
+	CSGStrategy      string
+	CSGAddr          string
+	ExplicitDialAddr string
+	StrictDialTarget *bool
+	ProductID        uint
 }
 
 // ReplayTaskListQuery 任务列表筛选
@@ -229,8 +240,9 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		archProcModules[b.ArchProcessID] = append(archProcModules[b.ArchProcessID], uint64(b.ModuleElementID))
 	}
 
-	if err := ValidateReplayProcessCompatibilityWithStrategy(
-		userID, isAdmin, &session, records, sourceSnap, &targetProc, targetProc.Agent, archProcModules, provideMap, strategy,
+	allowDynDial := strings.TrimSpace(req.CSGAddr) != "" || strings.TrimSpace(req.ExplicitDialAddr) != ""
+	if err := ValidateReplayProcessCompatibilityWithOptions(
+		userID, isAdmin, &session, records, sourceSnap, &targetProc, targetProc.Agent, archProcModules, provideMap, strategy, allowDynDial,
 	); err != nil {
 		return nil, err
 	}
@@ -303,13 +315,31 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 
 	// 8. 组装 ScopedMocks 与下发执行 (全策略同步下发 /execute 预检以即时暴露 409/422 冲突，随后异步轮询)
 	procCopy := targetProc
+	strictPin, strictOverridden := resolveStrictDialTarget(task.TriggerSource, req.StrictDialTarget)
 	execReq := s.buildSessionExecReq(task, &procCopy, records, req.CSGAddr)
-	if pErr := postExecuteReplayToAgent(ctx, s.httpClient, procCopy.Agent, execReq); pErr != nil {
+	execReq.ExplicitDialAddr = strings.TrimSpace(req.ExplicitDialAddr)
+	execReq.StrictDialTarget = strictPin
+	initialReport, pErr := postExecuteReplayToAgent(ctx, s.httpClient, procCopy.Agent, execReq)
+	if initialReport != nil && strictOverridden {
+		initialReport.StrictPinOverridden = true
+	}
+	if pErr != nil {
 		_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID)
-		s.markTaskFailed(task.ID, pErr.Error())
+		s.markTaskFailedWithReport(task.ID, pErr.Error(), initialReport)
+		var driftErr *CSGConflictError
+		if errors.As(pErr, &driftErr) && driftErr.Code == agentproto.ErrCodeDialTargetDrift {
+			recordDialTargetAudit(task, initialReport, driftErr, strictOverridden, userID)
+		}
 		return nil, pErr
 	}
-	go s.pollAndEvaluateSessionReplay(task, &procCopy, records, req.ExtraIgnorePaths, true)
+	if initialReport != nil {
+		if repBytes, mErr := json.Marshal(initialReport); mErr == nil && len(repBytes) > 0 {
+			task.CSGSandboxReport = datatypes.JSON(repBytes)
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("csg_sandbox_report", task.CSGSandboxReport).Error
+		}
+		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
+	}
+	go s.pollAndEvaluateSessionReplayWithInitialReport(task, &procCopy, records, req.ExtraIgnorePaths, initialReport)
 
 	commonAudit.Push(&models.SysAuditLog{
 		CreatedAt:  time.Now(),
@@ -335,9 +365,19 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplay(
 	extraIgnorePaths []string,
 	_ bool,
 ) {
+	s.pollAndEvaluateSessionReplayWithInitialReport(task, targetProc, records, extraIgnorePaths, nil)
+}
+
+func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithInitialReport(
+	task *models.ReplayTask,
+	targetProc *models.Process,
+	records []models.RpcRecord,
+	extraIgnorePaths []string,
+	initialReport *agentproto.CSGSandboxReport,
+) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(task.TimeoutMs+10000)*time.Millisecond)
 	defer cancel()
-	s.pollAndEvaluateSessionReplayWithCtx(ctx, task, targetProc, records, extraIgnorePaths)
+	s.pollAndEvaluateSessionReplayWithCtx(ctx, task, targetProc, records, extraIgnorePaths, initialReport)
 }
 
 func (s *ReplayScheduler) buildSessionExecReq(
@@ -402,8 +442,13 @@ func (s *ReplayScheduler) buildSessionExecReq(
 	if len(targetProc.ObservedTransports) > 0 {
 		_ = json.Unmarshal(targetProc.ObservedTransports, &obsTransports)
 	}
+	fallbackHostIP := ""
+	if targetProc.Agent != nil {
+		fallbackHostIP = extractHostIPFromURL(targetProc.Agent.Endpoint)
+	}
 	spec := agentproto.ProcessMonitorSpec{
 		ProcessID:   targetProc.ID,
+		ListenIP:    strings.TrimSpace(targetProc.AdvertiseIP),
 		ListenPort:  uint16(targetProc.EffectiveListenPort),
 		CmdPattern:  targetProc.CmdPattern,
 		RootPath:    targetProc.EffectiveRootPath(),
@@ -461,8 +506,10 @@ func (s *ReplayScheduler) buildSessionExecReq(
 		TaskID:              task.ID,
 		ProcessSpec:         spec,
 		TimeoutMs:           task.TimeoutMs,
+		TriggerSource:       task.TriggerSource,
 		CSGStrategy:         strat,
 		CSGAddr:             strings.TrimSpace(csgAddr),
+		FallbackHostIP:      fallbackHostIP,
 		CSGSnapshots:        csgSnaps,
 		TargetServices:      targetSvcs,
 		IngressRequests:     ingressRequests,
@@ -479,6 +526,7 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithCtx(
 	targetProc *models.Process,
 	records []models.RpcRecord,
 	extraIgnorePaths []string,
+	initialReports ...*agentproto.CSGSandboxReport,
 ) {
 	defer func() {
 		// 释放租约
@@ -604,6 +652,17 @@ EVALUATE:
 		mockEvents = result.MockEvents
 	}
 	mockEventsBytes, _ := json.Marshal(mockEvents)
+	var initialReport *agentproto.CSGSandboxReport
+	if len(initialReports) > 0 {
+		initialReport = initialReports[0]
+	}
+	if initialReport != nil {
+		if result == nil {
+			result = &agentproto.ReplayTaskResultResp{CSGSandboxReport: initialReport}
+		} else {
+			result.CSGSandboxReport = mergeSandboxReports(initialReport, result.CSGSandboxReport)
+		}
+	}
 	sandboxJSON, violations, _ := verifyObservedWithSandbox(ctx, s.db, task.ArchProcessID, observedCalls, result)
 	violationCount := len(violations)
 
@@ -628,13 +687,23 @@ EVALUATE:
 }
 
 func (s *ReplayScheduler) markTaskFailed(taskID uint64, msg string) {
+	s.markTaskFailedWithReport(taskID, msg, nil)
+}
+
+func (s *ReplayScheduler) markTaskFailedWithReport(taskID uint64, msg string, report *agentproto.CSGSandboxReport) {
 	finishedAt := time.Now()
-	s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", taskID, "CANCELLED").Updates(map[string]interface{}{
+	updates := map[string]interface{}{
 		"lifecycle_state": "FAILED",
 		"result_status":   models.ReplayResultError,
 		"error_message":   msg,
 		"finished_at":     &finishedAt,
-	})
+	}
+	if report != nil {
+		if raw, err := json.Marshal(report); err == nil && len(raw) > 0 {
+			updates["csg_sandbox_report"] = datatypes.JSON(raw)
+		}
+	}
+	s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", taskID, "CANCELLED").Updates(updates)
 }
 
 // CancelTask 取消正在执行的重放任务
@@ -1024,7 +1093,28 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithCSG(
 	csgAddr string,
 	productID ...uint,
 ) (*models.ReplayTask, error) {
-	strategy, sErr := parseCSGStrategyOrErr(csgStrategy)
+	opts := GoldenSuiteExecOptions{
+		CSGStrategy: csgStrategy,
+		CSGAddr:     csgAddr,
+	}
+	if len(productID) > 0 {
+		opts.ProductID = productID[0]
+	}
+	return s.ExecuteGoldenSuiteWithOptions(ctx, suiteID, envAgentID, triggerSource, userID, isAdmin, timeoutMs, opts)
+}
+
+// ExecuteGoldenSuiteWithOptions 支持指定 CSG 策略、端点、显式拨号地址与 strict_pin 覆盖执行黄金套件回归 (ADR-37)
+func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
+	ctx context.Context,
+	suiteID uint64,
+	envAgentID uint64,
+	triggerSource string,
+	userID uint,
+	isAdmin bool,
+	timeoutMs int,
+	opts GoldenSuiteExecOptions,
+) (*models.ReplayTask, error) {
+	strategy, sErr := parseCSGStrategyOrErr(opts.CSGStrategy)
 	if sErr != nil {
 		return nil, sErr
 	}
@@ -1033,8 +1123,8 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithCSG(
 	suiteQ := s.db.WithContext(ctx).Preload("ArchProcess").Preload("Items", func(db *gorm.DB) *gorm.DB {
 		return db.Order("order_no ASC")
 	}).Where("id = ?", suiteID)
-	if len(productID) > 0 && productID[0] > 0 {
-		suiteQ = suiteQ.Where("product_id = ?", productID[0])
+	if opts.ProductID > 0 {
+		suiteQ = suiteQ.Where("product_id = ?", opts.ProductID)
 	}
 	if err := suiteQ.First(&suite).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1130,14 +1220,32 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithCSG(
 	// 7. 执行重放与回归断言 (全策略同步发送预检请求以即时暴露 409/422 冲突)
 	procCopy := targetProc
 	suiteCopy := suite
-	execReq := s.buildSuiteExecReq(task, &procCopy, suite.Items, csgAddr)
-	if pErr := postExecuteReplayToAgent(ctx, s.httpClient, procCopy.Agent, execReq); pErr != nil {
+	strictPin, strictOverridden := resolveStrictDialTarget(task.TriggerSource, opts.StrictDialTarget)
+	execReq := s.buildSuiteExecReq(task, &procCopy, suite.Items, opts.CSGAddr)
+	execReq.ExplicitDialAddr = strings.TrimSpace(opts.ExplicitDialAddr)
+	execReq.StrictDialTarget = strictPin
+	initialReport, pErr := postExecuteReplayToAgent(ctx, s.httpClient, procCopy.Agent, execReq)
+	if initialReport != nil && strictOverridden {
+		initialReport.StrictPinOverridden = true
+	}
+	if pErr != nil {
 		_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID)
-		s.markTaskFailed(task.ID, pErr.Error())
+		s.markTaskFailedWithReport(task.ID, pErr.Error(), initialReport)
+		var driftErr *CSGConflictError
+		if errors.As(pErr, &driftErr) && driftErr.Code == agentproto.ErrCodeDialTargetDrift {
+			recordDialTargetAudit(task, initialReport, driftErr, strictOverridden, userID)
+		}
 		return nil, pErr
 	}
+	if initialReport != nil {
+		if repBytes, mErr := json.Marshal(initialReport); mErr == nil && len(repBytes) > 0 {
+			task.CSGSandboxReport = datatypes.JSON(repBytes)
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("csg_sandbox_report", task.CSGSandboxReport).Error
+		}
+		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
+	}
 	taskCopy := *task
-	go s.pollGoldenSuiteAsync(&taskCopy, &procCopy, &suiteCopy, suite.Items)
+	go s.pollGoldenSuiteAsyncWithInitialReport(&taskCopy, &procCopy, &suiteCopy, suite.Items, initialReport)
 
 	commonAudit.Push(&models.SysAuditLog{
 		CreatedAt:  time.Now(),
@@ -1184,7 +1292,29 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithCSG(
 	csgAddr string,
 	productID ...uint,
 ) (*models.ReplayTask, error) {
-	strategy, sErr := parseCSGStrategyOrErr(csgStrategy)
+	opts := GoldenSuiteExecOptions{
+		CSGStrategy: csgStrategy,
+		CSGAddr:     csgAddr,
+	}
+	if len(productID) > 0 {
+		opts.ProductID = productID[0]
+	}
+	return s.ExecuteGoldenSuiteSyncWithOptions(ctx, suiteID, envAgentID, triggerSource, userID, isAdmin, timeoutMs, waitLeaseSec, opts)
+}
+
+// ExecuteGoldenSuiteSyncWithOptions 支持同步执行门禁黄金套件回归与 strict_pin 覆盖选项 (ADR-37)
+func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
+	ctx context.Context,
+	suiteID uint64,
+	envAgentID uint64,
+	triggerSource string,
+	userID uint,
+	isAdmin bool,
+	timeoutMs int,
+	waitLeaseSec int,
+	opts GoldenSuiteExecOptions,
+) (*models.ReplayTask, error) {
+	strategy, sErr := parseCSGStrategyOrErr(opts.CSGStrategy)
 	if sErr != nil {
 		return nil, sErr
 	}
@@ -1193,8 +1323,8 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithCSG(
 	suiteQ := s.db.WithContext(ctx).Preload("ArchProcess").Preload("Items", func(db *gorm.DB) *gorm.DB {
 		return db.Order("order_no ASC")
 	}).Where("id = ?", suiteID)
-	if len(productID) > 0 && productID[0] > 0 {
-		suiteQ = suiteQ.Where("product_id = ?", productID[0])
+	if opts.ProductID > 0 {
+		suiteQ = suiteQ.Where("product_id = ?", opts.ProductID)
 	}
 	if err := suiteQ.First(&suite).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1319,7 +1449,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithCSG(
 	// 7. 同步执行重放与回归断言
 	procCopy := targetProc
 	suiteCopy := suite
-	err := s.runGoldenSuiteReplay(ctx, task, &procCopy, &suiteCopy, suite.Items, csgAddr)
+	err := s.runGoldenSuiteReplayWithOptions(ctx, task, &procCopy, &suiteCopy, suite.Items, opts, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1333,9 +1463,19 @@ func (s *ReplayScheduler) pollGoldenSuiteAsync(
 	suite *models.GoldenSuite,
 	items []models.GoldenSuiteItem,
 ) {
+	s.pollGoldenSuiteAsyncWithInitialReport(task, targetProc, suite, items, nil)
+}
+
+func (s *ReplayScheduler) pollGoldenSuiteAsyncWithInitialReport(
+	task *models.ReplayTask,
+	targetProc *models.Process,
+	suite *models.GoldenSuite,
+	items []models.GoldenSuiteItem,
+	initialReport *agentproto.CSGSandboxReport,
+) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(task.TimeoutMs+10000)*time.Millisecond)
 	defer cancel()
-	_ = s.pollAndEvaluateSuiteReplay(ctx, task, targetProc, suite, items)
+	_ = s.pollAndEvaluateSuiteReplay(ctx, task, targetProc, suite, items, initialReport)
 }
 
 func (s *ReplayScheduler) executeGoldenSuiteAsync(
@@ -1412,8 +1552,13 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 	if len(targetProc.ObservedTransports) > 0 {
 		_ = json.Unmarshal(targetProc.ObservedTransports, &obsTransports)
 	}
+	fallbackHostIP := ""
+	if targetProc.Agent != nil {
+		fallbackHostIP = extractHostIPFromURL(targetProc.Agent.Endpoint)
+	}
 	spec := agentproto.ProcessMonitorSpec{
 		ProcessID:   targetProc.ID,
+		ListenIP:    strings.TrimSpace(targetProc.AdvertiseIP),
 		ListenPort:  uint16(targetProc.EffectiveListenPort),
 		CmdPattern:  targetProc.CmdPattern,
 		RootPath:    targetProc.EffectiveRootPath(),
@@ -1431,8 +1576,10 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 		TaskID:            task.ID,
 		ProcessSpec:       spec,
 		TimeoutMs:         task.TimeoutMs,
+		TriggerSource:     task.TriggerSource,
 		CSGStrategy:       strat,
 		CSGAddr:           strings.TrimSpace(csgAddr),
+		FallbackHostIP:    fallbackHostIP,
 		CSGSnapshots:      csgSnaps,
 		TargetServices:    targetSvcs,
 		IngressRequests:   ingressRequests,
@@ -1450,13 +1597,43 @@ func (s *ReplayScheduler) runGoldenSuiteReplay(
 	items []models.GoldenSuiteItem,
 	csgAddr string,
 ) error {
-	execReq := s.buildSuiteExecReq(task, targetProc, items, csgAddr)
-	if err := postExecuteReplayToAgent(ctx, s.httpClient, targetProc.Agent, execReq); err != nil {
+	return s.runGoldenSuiteReplayWithOptions(ctx, task, targetProc, suite, items, GoldenSuiteExecOptions{CSGAddr: csgAddr}, task.OwnerID)
+}
+
+func (s *ReplayScheduler) runGoldenSuiteReplayWithOptions(
+	ctx context.Context,
+	task *models.ReplayTask,
+	targetProc *models.Process,
+	suite *models.GoldenSuite,
+	items []models.GoldenSuiteItem,
+	opts GoldenSuiteExecOptions,
+	userID uint,
+) error {
+	strictPin, strictOverridden := resolveStrictDialTarget(task.TriggerSource, opts.StrictDialTarget)
+	execReq := s.buildSuiteExecReq(task, targetProc, items, opts.CSGAddr)
+	execReq.ExplicitDialAddr = strings.TrimSpace(opts.ExplicitDialAddr)
+	execReq.StrictDialTarget = strictPin
+	initialReport, err := postExecuteReplayToAgent(ctx, s.httpClient, targetProc.Agent, execReq)
+	if initialReport != nil && strictOverridden {
+		initialReport.StrictPinOverridden = true
+	}
+	if err != nil {
 		_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID)
-		s.markTaskFailed(task.ID, err.Error())
+		s.markTaskFailedWithReport(task.ID, err.Error(), initialReport)
+		var driftErr *CSGConflictError
+		if errors.As(err, &driftErr) && driftErr.Code == agentproto.ErrCodeDialTargetDrift {
+			recordDialTargetAudit(task, initialReport, driftErr, strictOverridden, userID)
+		}
 		return err
 	}
-	return s.pollAndEvaluateSuiteReplay(ctx, task, targetProc, suite, items)
+	if initialReport != nil {
+		if repBytes, mErr := json.Marshal(initialReport); mErr == nil && len(repBytes) > 0 {
+			task.CSGSandboxReport = datatypes.JSON(repBytes)
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("csg_sandbox_report", task.CSGSandboxReport).Error
+		}
+		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
+	}
+	return s.pollAndEvaluateSuiteReplay(ctx, task, targetProc, suite, items, initialReport)
 }
 
 func (s *ReplayScheduler) pollAndEvaluateSuiteReplay(
@@ -1465,6 +1642,7 @@ func (s *ReplayScheduler) pollAndEvaluateSuiteReplay(
 	targetProc *models.Process,
 	suite *models.GoldenSuite,
 	items []models.GoldenSuiteItem,
+	initialReports ...*agentproto.CSGSandboxReport,
 ) error {
 	defer func() {
 		_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID)
@@ -1610,6 +1788,17 @@ EVALUATE_SUITE:
 		mockEvents = result.MockEvents
 	}
 	mockEventsBytes, _ := json.Marshal(mockEvents)
+	var initialReport *agentproto.CSGSandboxReport
+	if len(initialReports) > 0 {
+		initialReport = initialReports[0]
+	}
+	if initialReport != nil {
+		if result == nil {
+			result = &agentproto.ReplayTaskResultResp{CSGSandboxReport: initialReport}
+		} else {
+			result.CSGSandboxReport = mergeSandboxReports(initialReport, result.CSGSandboxReport)
+		}
+	}
 	sandboxJSON, violations, _ := verifyObservedWithSandbox(ctx, s.db, task.ArchProcessID, observedCalls, result)
 	violationCount := len(violations)
 
