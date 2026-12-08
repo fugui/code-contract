@@ -1,171 +1,240 @@
-# RPC 离线回放与 CSG / `dophi_mesh` 跨传输回归操作指南
+# RPC 离线回放实操指南
 
 - **文档编号**：`03-rpc-replay-operations-guide.md`
-- **文档版本**：v1.0.0
-- **编制日期**：2026-12-07
+- **文档版本**：v2.0.0
+- **编制日期**：2026-12-08
 - **归属阶段**：阶段四：交付验证与运维指南
-- **关联基线**：[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)、[`ADR-34`](../05-adr/34-runtime-service-instance-naming-convention-adr.md)、[`03-csg-bind-addr-protocol-reference.md`](../07-references/03-csg-bind-addr-protocol-reference.md)
+- **关联基线**：[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)、[`ADR-34`](../05-adr/34-runtime-service-instance-naming-convention-adr.md)、[`ADR-37`](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)、[`03-csg-bind-addr-protocol-reference.md`](../07-references/03-csg-bind-addr-protocol-reference.md)
 
 ---
 
-## 1. 适用范围与核心边界
+## 开始前 30 秒速览
 
-本手册面向已完成 RPC 调用录制（[`调用采集`](/record)）并准备在验证环境开展**离线回放与防劣化回归**的一线研发与测试人员，重点覆盖 `dophi_mesh` 业务进程向 `tcp://` 收敛的跨传输回放流程、CSG 控制面寻址机制与四档仿真策略选型。
+在验证环境做一次 RPC 离线回放，核心就做 **4 件事**：
 
-### 1.1 数据面统一收敛至 IPv4 `tcp://`
-
-按平台架构边界，Agent 回放执行器（[`pkg/replay/executor.go`](../../pkg/replay/executor.go#L249-L320)）仅通过 IPv4 TCP 拨号注入入站请求，并在发送前调用 `NormalizeFrameTransportForTCP` 将录制报文头中的传输协议字段 `ucProtocol` 从 `4 (Mesh)` 原地归一化为 `1 (TCP)`（数据库落盘的原始录制报文保持 `ucProtocol = 4` 不可变）。
-
-因此，**使用 `dophi_mesh` 开发的被测进程（SUT）在验证环境开展回放前，必须同时满足双向 `tcp://` 就绪条件**：
-
-| 方向 | 要求 | 未满足时的系统表现 |
+| 步骤 | 要做什么 | 在哪操作 |
 | :--- | :--- | :--- |
-| **入站侧（被测服务被注入）** | 验证环境被测进程必须开启 **IPv4 TCP 监听端口**，且平台纳管进程具备 `listen_port > 0`。 | 非 `CLIENT_INJECT` 策略在兼容性预检（[`compatibility.go`](../../internal/server/diff/compatibility.go#L74-L77)）直接返回 `400`；`CLIENT_INJECT` 若在 CSG 中仅发现 `dophi_mesh://` 实例，会返回 `422 CSG_DATAPLANE_MESH_UNSUPPORTED`。 |
-| **出站侧（被测服务调下游）** | 被测进程需允许订阅并调用 **`tcp://`** 协议的下游实例（用于承接 Agent 的本地 Mock 下游）。 | 即使通过 `MOCK_SERVER` 改写或 `PUB_STUB` 发布 `tcp://` 桩地址，若被测进程客户端拒绝建连 TCP，下游调用将无法命中 Mock。 |
+| **第 1 步** | **下载 Agent**：获取 `code-contract-agent` 可执行文件 | 目标验证机终端 或 平台页面 |
+| **第 2 步** | **配权限并启动 Agent**：用 `sudo` 运行，或一次 `setcap` 后免 `sudo` 运行 | 目标验证机终端 |
+| **第 3 步** | **开启 TCP 传输开关**：在本地启动脚本增加 **`export SWP_CSG_TRANSPORT=tcp`** 并重启租户环境 | 目标验证机启动脚本 |
+| **第 4 步** | **平台界面操作**：登记 Agent → 挂载/按需预挂进程 → 选环境与策略 → 发起回放看报告 | 平台 Web 控制台 |
+
+> [!NOTE]
+> **发起前确认两份基础资产**：
+> 1. **已有录制素材**：在 **「调用采集」**（`/record`）完成停录的批次（含可重放的 `INGRESS` 记录），或在 **「黄金用例库」**（`/golden-suites`）已有套件；
+> 2. **契约 `.pb`（可选但推荐）**：在 **「契约入库流水线」**（`/proto-pipeline`）确认服务处于 `ACTIVE` 状态，即可查看 Protobuf 字段级 Diff（未激活仍可执行回放，仅退化为原始报文对比）。
 
 ---
 
-## 2. 环境与资产前置检查（Checklist）
+## 第 1 步：下载 `code-contract-agent`
 
-在发起回放任务前，请逐项确认以下条件：
+任选以下一种方式将 `code-contract-agent` 放到目标验证机（Linux `amd64`）：
 
-| 序号 | 检查项 | 操作位置与要求 | 未满足时的影响 |
-| :--- | :--- | :--- | :--- |
-| 1 | **契约 `.pb` 已激活** | 在 **「契约入库流水线」**（`/proto-pipeline`）确认相关服务的 Proto 描述集处于 `ACTIVE` 状态；若 CSG 64B 运行期名（如 `<ShortServiceName>-<InstanceName>`）与 `.proto` 全限定名不一致，需在服务目录补充 `proto_service_name` 映射（见 [`ADR-34`](../05-adr/34-runtime-service-instance-naming-convention-adr.md)）。 | Layer 2 语义比对退化为原始字节比对（`<raw_bytes>`），无法展示 Proto 字段级 Diff，也无法按字段路径消噪。 |
-| 2 | **架构进程蓝图对齐** | 在 **「架构元素」**（`/architecture`）或 **「现网发现」**（`/discovery`）确认来源录制进程与目标被测进程归属同一 `ArchProcess`（或目标进程完整承载所选调用涉及的全部模块）。 | 跨进程同构兼容性校验返回 `400`。 |
-| 3 | **特权 Agent 就绪** | 在验证机以 `root` 或具备 `CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON + CAP_SYS_PTRACE` 启动 `code-contract-agent`（可用 `./code-contract-agent --doctor` 自检）。若宿主机 `csg_server` 不在默认 `31800~31900` 端口段，启动时务必传入 `--csg-addr <ip>:<port>`（或环境变量 `CONTRACT_AGENT_CSG_ADDR`）。 | 缺少内核特权时无法挂载 eBPF 出站拦截；未配置非常规 CSG 端口会导致 Agent 无法自动定位 `csg_server`。 |
-| 4 | **拥有可重放录制素材** | 在 **「调用采集」**（`/record`）完成停录，确认批次内含 `direction = INGRESS` 且 `is_replayable = true`（未截断 `is_truncated = false`，且 `exchange_type` 不为 `REQ_ONLY` / `RSP_ORPHAN` / `MNG`）的记录；若需隔离下游，同批次应包含该进程的成对 `EGRESS` 记录。 | 不可重放或截断记录会在创建任务时返 `400`；缺少 `EGRESS` 基线会导致出站调用触发 `MOCK_MISS`。 |
+### 方式 A：在验证机终端直接拉取（推荐）
 
----
-
-## 3. `csg_server` 地址如何发现与被测进程如何感知
-
-验证环境无需修改业务进程代码或业务进程配置中的 `csg_server` 地址。控制面发现与数据面劫持由 Agent 与 eBPF 协同完成：
-
-### 3.1 Agent 如何定位宿主机 `csg_server`（4 级优先级）
-
-[`internal/agent/csg/locate.go`](../../internal/agent/csg/locate.go#L60-L120) 按如下优先级自动定位候选 `csg_server` 端点：
-
-1. **显式参数**：重放请求中传入的 `csg_addr`，或 Agent 启动参数 `--csg-addr <ip>:<port>`（支持逗号分隔多端点）；
-2. **环境变量**：`CONTRACT_AGENT_CSG_ADDR`；
-3. **现网长连接反查**：扫描 `/proc/net/tcp` 中 `ESTABLISHED` 状态且远端端口位于 **`[31800, 31900]`** 的连接；
-4. **本地监听探测**：扫描 `/proc/net/tcp` 中 `LISTEN` 状态且本地端口位于 **`[31800, 31900]`** 的端口。
-
-> [!TIP]
-> 若你的 `csg_server` 监听在 `31800~31900` 区间内，Agent 可零配置自动识别；若监听在其他端口（例如自定义端口 `28800`），启动 Agent 时指定 `--csg-addr 127.0.0.1:28800` 即可。
-
-### 3.2 被测进程如何获知 Mock / Stub 地址
-
-```mermaid
-flowchart LR
-    subgraph PUB_STUB["PUB_STUB 模式（下游停机缺席）"]
-        A1["Agent"] -->|"1. 校验 Sub==0 后 PUB tcp://127.0.0.1:MockPort"| CSG["真实 csg_server"]
-        SUT1["被测进程 (照常连真实 CSG)"] <-->|"2. dlink 订阅获取 tcp:// 桩地址"| CSG
-        SUT1 -->|"3. 下游 TCP 请求"| Mock1["Agent 本地 MockServer"]
-    end
-
-    subgraph MOCK_SERVER["MOCK_SERVER 模式（全隔离沙箱）"]
-        SUT2["被测进程 (按原配置连真实 CSG)"] -->|"1. connect(csg_server)"| BPF["eBPF cgroup/connect4"]
-        BPF -->|"2. 重定向并记录 NAT origIP:origPort"| EP["EgressProxy"]
-        EP -->|"3. 命中 31800~31900 或 csg_addr"| MockCSG["进程内 MockCSGServer (Mesh->TCP 改写)"]
-        SUT2 -->|"4. 拿到 tcp:// 后发起下游请求"| EP
-        EP -->|"5. ModeReplayMock 命中 ScopedMockMatcher"| Mock2["返回录制响应 (0 字节外泄)"]
-    end
+```bash
+curl -fsSL "<平台地址>/contract/api/agent/download" -o code-contract-agent && chmod +x code-contract-agent
 ```
 
-1. **`PUB_STUB` 模式**：被测进程照常连接真实 `csg_server`。Agent 预绑定本地随机 TCP 端口 `127.0.0.1:<MockDataPort>`，对所有下游服务执行前置 `Sub == 0` 门禁检查通过后，主动向真实 `csg_server` 发送 `PUB` 注册 `tcp://ipv4:127.0.0.1:<MockDataPort>`，由真实 `csg_server` 推给被测进程。任务结束（完成/取消/`/purge`/失联超时/退出信号）时自动执行 `UNPUB` 清理；严禁向真实 CSG 发送 `GET_BIND_ADDR` / `FREE_BIND_ADDR`。
-2. **`MOCK_SERVER` 模式**：被测进程依然按原配置连向真实 `csg_server`。
-   - 内核态 eBPF `cgroup/connect4`（[`pkg/ebpf/bpf/cros_probe.c`](../../pkg/ebpf/bpf/cros_probe.c#L255-L339)）拦截已 `ARMED` 目标 PID 发起的 TCP `connect()`，将连接透明重定向至本机 `127.0.0.1:<EgressProxyPort>`，并在 NAT Map 记录原始目的 `origIP:origPort`；
-   - `EgressProxy` 在 `ModeReplayMock` 下反查 NAT，只要 `origPort` 落在 `[31800, 31900]` 或 `origIP:origPort` 匹配 Agent 解析出的 `csg_addr`（[`http_server.go`](../../internal/agent/server/http_server.go#L942-L956)），即通过 `SetCSGHandler` / `tryHandleCSGConn` 将连接直接交由进程内 `MockCSGServer.ServeConn` 处理，**对真实 `csg_server` 零连接泄漏**；
-   - `MockCSGServer` 默认启用 `EnableMeshToTCPRewrite(true)`，自动将 `dophi_mesh://` 改写为 `tcp://` 返回给被测进程；后续被测进程发往这些下游地址的 TCP 请求再次经过 eBPF + `EgressProxy`，被 `ScopedMockMatcher` 拦截并返回录制响应。
+### 方式 B：从浏览器下载后上传
 
-### 3.3 入站拨号目标地址优先级
+1. 登录平台，进入左侧菜单 **「Agent 与进程」**（`/agents`）；
+2. 切换到 **「📥 Agent 下载与接入说明 (INSTALL)」** 标签页；
+3. 点击 **「📥 浏览器直接下载 (Linux amd64)」**；
+4. 上传到目标验证机后赋予执行权限：
 
-Agent 向被测进程注入入站请求时（[`pkg/replay/executor.go`](../../pkg/replay/executor.go#L249-L262)），按以下优先级确定拨号地址：
-1. `MOCK_SERVER` 模式下观察到被测进程向沙箱 `MockCSGServer` 发送 `PUB` 后动态解析出的 `ip:port`；
-2. `CLIENT_INJECT` 模式下向真实 `csg_server` 发送 `SUB` 解析到的 `tcp://ip:port`；
-3. 目标进程在平台纳管登记的静态端口 `127.0.0.1:<EffectiveListenPort>`。
+```bash
+chmod +x code-contract-agent
+```
 
 ---
 
-## 4. CSG 仿真策略选型矩阵与标准操作顺序
+## 第 2 步：配置权限并启动 Agent
 
-### 4.1 四档策略选型矩阵
+Agent 需要 Linux eBPF 内核能力才能拦截出站调用并挂载本地 Mock，启动前先做一次自检，再选择 `sudo` 或免 `sudo` 方式运行。
 
-| 策略 (`csg_strategy`) | 适用场景 | 是否需停下游 | 是否强制 `ARMED` + 重启 | 核心机理与门禁红线 |
-| :--- | :--- | :--- | :--- | :--- |
-| **`PUB_STUB`** | 验证环境**仅拉起单个被测进程**、下游全部停机缺席（**最推荐给已可订阅 `tcp://` 的 `dophi_mesh` 进程**） | **是**（必须全部离线） | 仅需放行/配合回放环境（无需依赖 `MOCK_SERVER` 劫持 `dlink`） | 前置 `Sub == 0` 门禁防抢占；若任一下游在线立即返 `409 CSG_SERVICE_ALREADY_PUBLISHED`。 |
-| **`MOCK_SERVER`** | 下游在现网在线不能停、不能污染真实 CSG，或原始服务为 `dophi_mesh://` 需隔离改写为 `tcp://` | 否 | **是**（必须先 `ARMED` 再重启） | `EgressProxy` 拦截新建 `dlink` 连接交由 `MockCSGServer`，0 字节外泄；注意旧 `dlink` 长连接时序边界（见 §4.3）。 |
-| **`CLIENT_INJECT`** | 验证环境整套链路在线、被测进程使用动态监听端口且发布 `tcp://` | 否（全链路联调） | 视是否拦截出站而定（有下游 Mock 或具备 eBPF 特权时需 `ARMED`） | Agent 向真实 CSG `SUB` 解析实时 `tcp://ip:port` 后直连注入并 `UNSUB`；纯 `dophi_mesh://` 返 `422`。 |
-| **`PASSTHROUGH`** | 静态端口直连服务，无需干预 CSG 控制面，仅通过 `EgressProxy` 按历史 `IP:Port` 拦截出站 | 否 | 具备 eBPF 能力或带 `EgressMocks` 时需 `ARMED` | Agent 直连 `EffectiveListenPort` 注入，由 `EgressProxy` 拦截已知下游端口流量。 |
+### 2.1 启动前体检（推荐）
 
----
+```bash
+sudo ./code-contract-agent --doctor
+```
 
-### 4.2 操作流程 A（最推荐给 `dophi_mesh` 进程单点回归）：`PUB_STUB` 孤立回放
+确认以下 4 项均显示 `[✓]`：
+- `[1/4]` Linux 操作系统
+- `[2/4]` 内核版本 `>= 5.8`
+- `[3/4]` Capabilities / `sudo` 特权完整
+- `[4/4]` `/proc` 与 `/sys/fs/bpf` 挂载就绪
 
-适用于：**被测进程已开启入站 TCP 监听且可订阅 `tcp://` 下游，验证机可停掉真实下游进程**。
+### 2.2 启动方式（二选一）
 
-1. **停掉验证环境真实下游进程**：确保目标进程依赖的下游服务在真实 `csg_server` 上的在线实例数为 `0`（避免触发 `409 CSG_SERVICE_ALREADY_PUBLISHED`）。
-2. **启动被测进程**：确保被测进程已开启 IPv4 TCP 监听，且正常连接到真实 `csg_server`。
-3. **确认 Agent 与目标进程就绪**：
-   - 在 **「Agent 与进程」**（`/agents`）确认验证机 Agent 在线，目标进程已关联到同构 `ArchProcess` 且 `listen_port > 0`；
-   - 若 `csg_server` 不在 `31800~31900` 端口段，确认 Agent 启动时已携带 `--csg-addr <ip>:<port>`（或在创建任务表单填写 `csg_addr`）。
-4. **发起回放任务（任选其一）**：
-   - **批量回归**：进入 **「防劣化回归」**（`/replay`）→ 点击 **「+ 创建同构重放任务」** → 选择来源录制批次并勾选 `INGRESS` 请求 → 选择目标验证进程 → **CSG 策略选择 `PUB_STUB`** → 提交执行。
-   - **单条因果闭包调试**：进入 **「调用链分析」**（`/call-chains`）→ 选中目标 `INGRESS` 记录打开单条重放抽屉 → 策略选择 `PUB_STUB` 发起。
-   - **黄金用例脱机回归**：进入 **「黄金用例库」**（`/golden-suites`）→ 点击 **「立即脱机回归」** → 选择目标 Agent 与 `PUB_STUB`。
-5. **等待结果与确认零残留**：任务完成后查看双层 Diff 报告；Agent 在任务退出时自动对注册过的桩执行 `UNPUB`，真实 `csg_server` 零残留。
+#### 方式 A：直接 `sudo` 启动（最简单，适合快速验证）
 
----
+```bash
+sudo ./code-contract-agent \
+  --listen 0.0.0.0:9091 \
+  --allow-ips "<平台主控IP>,127.0.0.1"
+```
 
-### 4.3 操作流程 B（下游在线不可停 / 完全隔离真实 CSG）：`MOCK_SERVER` 沙箱回放
+#### 方式 B：一次性 `setcap` 授权，之后普通用户免 `sudo` 启动（推荐长期使用）
 
-适用于：**下游服务在线且不能停机，或者需要完全隔离真实 `csg_server` 进行沙箱回归**。
+```bash
+# 1. 仅首次执行一次：赋予最小必要 eBPF 权限
+sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_sys_admin,cap_perfmon,cap_bpf=ep' ./code-contract-agent
 
-1. **在控制台执行待命预挂 (`ARMED`)**：进入 **「Agent 与进程」**（`/agents`），挂载目标 `ArchProcess` 并开启待命预挂（`ARMED`），让宿主机挂载 `cgroup/connect4` 与 `EgressProxy`。
-2. **在 `ARMED` 之后重启一次被测进程**：确保被测进程新建的出站连接与 CSG `dlink` 连接均经过 `cgroup/connect4` → `EgressProxy`（否则回放预检会触发 `409 NEED_RECONNECT`）。
-3. **发起 `MOCK_SERVER` 回放**：在 `/replay`、`/call-chains` 或 `/golden-suites` 创建回放任务时，将 **CSG 策略选为 `MOCK_SERVER`**。
-4. **⚠️ 必读运行期时序边界（`dlink` 存量长连接）**：
-   - 按 [`pkg/ebpf/egress_proxy.go`](../../pkg/ebpf/egress_proxy.go#L426-L429) 与 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md#L118-L119) 实现，`EgressProxy` 仅在回放执行期（`ModeReplayMock`）接收**新建的 CSG `dlink` TCP 连接**时，才会切入进程内 `MockCSGServer`。
-   - 如果被测进程在启动时即与真实 `csg_server` 建立了持久化 `dlink` 长连接且回放期间不重连，该旧连接不会自动重路由到 `MockCSGServer`：
-     - 若从真实 `csg_server` 订阅到的下游实例是 `tcp://`，数据面请求仍会被 `EgressProxy` 拦截至 `ScopedMockMatcher`（零外泄）；
-     - 若真实 `csg_server` 上在线下游**仅注册了 `dophi_mesh://`**，而旧 `dlink` 未重连到 `MockCSGServer`，被测进程会拿到 `dophi_mesh://` 并尝试走共享内存（绕过 TCP `EgressProxy`）。
-   - **处置建议**：若下游仅注册 `dophi_mesh://` 且被测进程不会在回放期重连 CSG，请优先采用 **操作流程 A（停掉下游 + `PUB_STUB`）**。
+# 2. 授权完成后，普通用户直接常驻启动（无需 sudo）
+./code-contract-agent \
+  --listen 0.0.0.0:9091 \
+  --allow-ips "<平台主控IP>,127.0.0.1"
+```
 
----
+### 2.3 常用参数速查
 
-### 4.4 其他入口与策略补充
+| 参数 | 对应环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--listen` | — | `0.0.0.0:9091` | Agent HTTP 管控监听地址与端口 |
+| `--allow-ips` | `CONTRACT_AGENT_ALLOW_IPS` | `127.0.0.1,...` | 允许访问该 Agent 的平台主控 IP/CIDR 白名单（逗号分隔） |
+| `--claim-code` | — | 自动生成 | 私有 Agent 认领码；留空时启动日志会自动打印一次性认领码 |
+| `--csg-addr` | `CONTRACT_AGENT_CSG_ADDR` | 自动探测 | 当 `csg_server` 不在 `31800~31900` 端口段时显式指定 `<ip>:<port>`（支持逗号分隔） |
+| `--root-path` | `CONTRACT_AGENT_ROOT_PATH` | 空 | 可选，同机多租户环境下限定该 Agent 仅过滤某个租户根路径前缀 |
 
-- **`CLIENT_INJECT`（在线动态 TCP 端口联调）**：适合整套服务在线、被测进程向真实 CSG 注册了 `tcp://` 动态端口的场景；若目标进程出站需 Mock 隔离，仍须先 `ARMED` 并重启一次。
-- **`PASSTHROUGH`（静态直连）**：适合无 CSG 动态寻址的纯静态端口进程；若目标进程具备历史出站 Mock，仍须先 `ARMED` 并重启一次。
-- **CI/CD 自动化门禁**：可在 **「CI 回归门禁」**（`/ci-gates`）或流水线调用 `POST /api/gates/evaluate`（携带 `csg_strategy`、`target_arch_process_id` 与共享 `env_agent_id`）触发阻塞式回归卡点。
+### 2.4 记下终端输出的认领码
 
----
+启动成功后，在终端日志中找到并复制 `ClaimCode`，下一步在网页登记私有 Agent 时需要填写：
 
-## 5. 结果判读、故障定位与离线消噪（`Rediff`）
-
-1. **全序裁决优先级**：每条明细与任务级状态严格按 **`ERROR > TIMEOUT > MOCK_MISS > FAILED > PASS`** 聚合（Fail-Closed，绝不将异常或未回包判为 `PASS`）。
-2. **报告抽屉排障路径**（在 `/replay` 点击任务行进入报告抽屉）：
-   - **`MOCK_MISS`**：表示被测进程发起了基线中不存在的新下游调用，或请求字段变化导致未命中录制规则（`EgressProxy` 已静默拦截，0 字节外泄）。在抽屉中查看 **「MockTrace 命中/未命中时序追踪」** 定位缺失的服务与方法。
-   - **`FAILED`**：查看 Layer 1 协议头断言（`failed_layer = 1`）与 Layer 2 Protobuf 字段级 Diff 表（`MODIFIED` / `ADDED` / `REMOVED`），结合基线与实际报文四段解剖对比差异。
-   - **架构漂移告警（`ViolationCount > 0`）**：核对实测出站调用 `observed_egress_calls`，确认是否存在未在架构依赖中声明的私自跨服务调用。
-3. **离线重算消噪（`Rediff`）**：
-   - 若确认部分字段差异为合法动态噪音（如服务端时间戳、随机 `trace_token`），无需重新发起网络注入，直接在报告抽屉点击 **「离线重算双层 Diff」**（`POST /api/replay-tasks/:id/rediff`）填入 `extra_ignore_paths`，系统将基于已落盘的 `RawActualPacket` 重算结果；
-   - `Rediff` 仅对 `PASS` / `FAILED` 条目生效，已有的 `ERROR` / `TIMEOUT` / `MOCK_MISS` 异常态原样保留，不会被误翻为 `PASS`。
+```text
+[Agent] 监听地址: 0.0.0.0:9091, 白名单: [<平台主控IP> 127.0.0.1]
+[Agent] 认领码 (ClaimCode): c7a8b9f2e1
+[Agent] [✓] 内核特权检测通过: ...
+```
 
 ---
 
-## 6. 常见报错与排查速查表
+## 第 3 步：在本地启动脚本中设置 `SWP_CSG_TRANSPORT=tcp`（关键步骤）
 
-| 状态码 / 报错标识 | 常见原因 | 排查与处置方式 |
+> [!IMPORTANT]
+> **为什么必须设置这一步？**
+> 平台离线回放统一通过 IPv4 `tcp://` 通道向被测进程注入请求并承载下游 Mock。如果业务进程仍以默认的 `dophi_mesh://` 运行，在页面上**无论选择哪一种仿真策略**，发起回放都会被直接拦截并返回 `422 CSG_DATAPLANE_MESH_UNSUPPORTED`。
+
+### 3.1 在本地启动脚本中加入环境变量
+
+- **持久化配置（推荐）**：打开你当前验证环境的启动脚本（例如单租户环境下的 `start.sh` 或环境初始化脚本，确保在拉起 `DophiServer` 与被测业务进程之前生效），加入一行：
+
+```bash
+export SWP_CSG_TRANSPORT=tcp
+```
+
+- **临时单次验证**：也可以先在当前终端执行 `export SWP_CSG_TRANSPORT=tcp`，再在同一个终端中启动你的租户环境脚本。
+
+### 3.2 重启你的租户环境
+
+> [!CAUTION]
+> **多租户共用宿主机运维红线**：
+> 停启环境时，**必须使用当前租户的单租户停栈/启栈脚本**，**严禁执行整机断电或全局关机脚本**，避免影响同机其他租户的运行环境。
+
+### 3.3 确认开关已生效
+
+重启完成后，用以下任一方式确认被测进程已切换至 `tcp://`：
+
+1. **查看进程启动日志**：`DophiServer` 日志中出现：
+   ```text
+   CSG register protocol: 1 (SWP_CSG_TRANSPORT=tcp)
+   ```
+2. **在平台页面确认**：进入 **「现网发现」**（`/discovery`），确认目标服务的注册实例地址已变为 `tcp://ipv4:<ip>:<port>`（不再是 `dophi_mesh://`）。
+
+> [!NOTE]
+> **前置库依赖自检与一键回滚**：
+> - `SWP_CSG_TRANSPORT=tcp` 依赖运行库 `libdophicros.so` 已包含 `cros_tcpadapter` 组件（K7 修复包）。如怀疑环境缺包，可执行以下命令核验（有输出即表示支持）：
+>   ```bash
+>   nm <租户目录>/lib/3rd/dopra/libdophicros.so | grep -E 'rpcTcpModInit|RPC_TcpAdaptSelfStart'
+>   ```
+> - 若开启开关后出现服务 Publish 失败（如 `CrosModInit unsuccess` 或 `The tcp adapt init hook is not registered`），说明当前运行库尚未合入 `cros_tcpadapter`。此时删除启动脚本中的 `export SWP_CSG_TRANSPORT=tcp`（或执行 `unset SWP_CSG_TRANSPORT`）并用单租户脚本重启，即可立即恢复原状，同时联系平台侧补齐 `cros_tcpadapter`。
+
+---
+
+## 第 4 步：在平台界面操作（登记、预挂、选策略、发起回放）
+
+### 4.1 登记 Agent
+
+1. 进入左侧菜单 **「Agent 与进程」**（`/agents`）；
+2. 切换到 **「我的私有 Agent (PRIVATE)」**（如果是团队公共验证机，管理员可切到 **「团队公共 Agent (SHARED)」**）；
+3. 点击 **「+ 登记我的私有 Agent」**，填写弹窗：
+   - **Agent 唯一名称**：自定义标识，例如 `my-dev-agent-01`；
+   - **HTTP 管控端点**：填写 `http://<验证机IP>:9091`；
+   - **私有 Agent 认领凭证 (ClaimCode)**：粘贴第 2 步终端输出的 `ClaimCode`；
+4. 点击 **「登记并探活」**，确认 Agent 状态显示在线且内核特权已就绪。
+
+### 4.2 挂载被测进程并按需激活 `ARMED`
+
+1. 在 **「Agent 与进程」**（`/agents`）选中刚登记的 Agent，点击 **「⚡ 批量挂载架构进程」**，将被测进程关联到对应的标准架构进程；
+2. 根据你是否需要 Mock 下游，决定是否开启 `ARMED`：
+   - **仅直连调试、不需要 Mock 下游**：保持默认即可，无需重启被测进程；
+   - **需要拦截并 Mock 下游**（选择 `MOCK_SERVER`，或回放期间依赖本地下游 Mock）：
+     1. 在进程列表中将该目标进程激活为 **`ARMED`**（待命预挂）；
+     2. **关键顺序**：`ARMED` 生效后，**必须用单租户脚本重启一次被测进程**，让被测进程新建的出站连接经过 eBPF 代理（否则会触发 `409 NEED_RECONNECT`）。
+
+### 4.3 按环境现状选择「CSG 控制面仿真策略」
+
+| 你的验证环境现状 | 选择策略 | 操作要点 |
 | :--- | :--- | :--- |
-| **`400` 目标进程为纯客户端无监听端口** | 选用的目标进程 `EffectiveListenPort <= 0`，且策略不是 `CLIENT_INJECT`。 | 在验证环境为被测进程开启 IPv4 TCP 监听，并在平台同步/配置 `listen_port > 0`。 |
-| **`400` 包含不可重放或截断报文** | 勾选记录中存在 `is_truncated = true`、`REQ_ONLY`、`RSP_ORPHAN` 或 `MNG` 帧。 | 在 `/replay` 创建列表仅勾选 `is_replayable = true` 的完整成对 `INGRESS` 记录。 |
-| **`400` 目标进程未承载全部功能模块** | 源进程与目标进程 `ArchProcessID` 不同，且目标进程未包含请求所需的模块。 | 在 `/architecture` 或 `/discovery` 将目标进程绑定到正确的同构 `ArchProcess`。 |
-| **`409 WAITING_PROC`** | Agent 在宿主机未扫描到匹配的运行中进程（端口或 `CmdPattern` 不匹配）。 | 确认被测进程已在验证机启动，核对监听端口、`CmdPattern` 与 `RootPath`。 |
-| **`409 PROCESS_NOT_ARMED`** | 需要 eBPF 出站拦截，但目标进程尚未执行待命预挂（`ARMED`）。 | 在 `/agents` 对目标进程执行 **Arm 待命预挂**，并重启一次目标进程后再发起回放。 |
-| **`409 NEED_RECONNECT`** | 被测进程存在未经过 `EgressProxy` 的存量出站 TCP 长连接。 | 在 `ARMED` 生效后**重启一次被测进程**，清除存量直连长连接。 |
-| **`409 CSG_SERVICE_ALREADY_PUBLISHED`** | 使用 `PUB_STUB` 时，真实 `csg_server` 上仍有对应下游的在线实例（`Sub > 0`）。 | 停掉验证机上的真实下游进程使 `Sub == 0`，或改用 `MOCK_SERVER` 策略。 |
-| **`422 CSG_DATAPLANE_MESH_UNSUPPORTED`** | 使用 `CLIENT_INJECT` 时，目标服务在 CSG 仅注册了 `dophi_mesh://`，无 `tcp://` 实例。 | 为被测进程开启入站 TCP 监听并注册 `tcp://`（或改用 `PUB_STUB` / `MOCK_SERVER`）。 |
-| **`MOCK_MISS` / 下游超时** | 录制批次缺少对应 `EGRESS` 记录，或请求参数变更未命中匹配规则，或被测进程无法连入 `tcp://` Mock。 | 检查录制批次是否包含同批 `EGRESS` 流量、确认源头消噪规则未误删下游调用，并核实被测进程支持订阅 `tcp://`。 |
-| **`MOCK_SERVER` 未劫持到 `csg_server`** | `csg_server` 端口不在 `31800~31900` 且未配 `--csg-addr`，或进程复用了启动时的旧 `dlink` 长连接。 | 启动 Agent 时显式传入 `--csg-addr <ip>:<port>`；若下游纯 Mesh 且进程不重连 CSG，改用流程 A（停下游 + `PUB_STUB`）。 |
+| **整套链路/下游都在线**，直接往被测进程发请求 | **`PASSTHROUGH`**（默认，推荐） | 系统自动通过运行时 CSG 寻址定位目标实例，无需手工配端口（`CLIENT_INJECT` 与其入站寻址能力一致）。 |
+| **只想单起被测进程**，下游进程全部停掉 | **`PUB_STUB`** | 确保真实 CSG 上对应下游已全部离线（`Sub == 0`），Agent 会自动注册本地 TCP Mock 桩并在任务结束后自动清理。 |
+| **下游在线不能停**，但绝不能让回放流量打到真实下游 | **`MOCK_SERVER`** | 务必先对目标进程开启 **`ARMED`** 并重启一次被测进程；Agent 在进程内沙箱拦截下游并零外泄返回录制响应。 |
+
+> [!TIP]
+> **同机多租户不用手动填端口**：一台机器上同时跑了多套租户环境时，只需在发起回放的表单里，从 **「目标运行环境 (CSG 控制面端点)」** 下拉框选中自己的租户环境，平台会自动实时解析对应环境的 IP 与动态端口。
+
+### 4.4 发起回放（按场景三选一）
+
+- **场景 A：批量离线回归（最常用）**
+  1. 进入 **「防劣化回归」**（`/replay`），点击 **「+ 创建同构重放任务」**；
+  2. 填写 **任务名称**，选择 **来源录制素材**、**源录制进程** 与 **重放同构目标运行进程**；
+  3. 勾选要重放的 `INGRESS` 请求；
+  4. 选择 **CSG 控制面仿真策略** 与 **目标运行环境 (CSG 控制面端点)**；
+  5. 点击 **「启动同构重放与双层断言」**。
+- **场景 B：黄金契约套件脱机回归**
+  1. 进入 **「黄金用例库」**（`/golden-suites`），点击目标套件右侧的 **「脱机回归」**；
+  2. 选择 **目标执行环境 Agent**、**CSG 控制面仿真策略** 与 **目标运行环境**；
+  3. 点击 **「立即脱机回归」**。
+- **场景 C：单条调用链快速调试**
+  1. 进入 **「调用链分析」**（`/call-chains`），选中目标 `INGRESS` 调用记录打开单条重放抽屉；
+  2. 选定目标环境与策略后直接发起单条回放。
+- **补充（CI 门禁自动化）**：流水线可在 **「CI 回归门禁」**（`/ci-gates`）配置或调用 `POST /api/gates/evaluate` 触发阻塞式回归卡点。
+
+---
+
+## 第 5 步：查看回放结果与离线消噪（`Rediff`）
+
+1. 在 **「防劣化回归」**（`/replay`）点击任务行打开报告抽屉；
+2. 状态裁决优先级固定为 **`ERROR > TIMEOUT > MOCK_MISS > FAILED > PASS`**（异常或未命中绝不会误判为通过）；
+3. 常见结果处理方式：
+   - **`MOCK_MISS`**：被测进程发起了录制素材里没有的下游调用，或请求参数变化未命中 Mock（平台已静默拦截，不会发送到真实下游）。可在抽屉中查看 **「MockTrace 命中/未命中时序追踪」** 定位缺失的服务与方法；
+   - **`FAILED`**：展开明细查看 Layer 1 协议头断言与 Layer 2 Protobuf 字段级 Diff（`MODIFIED` / `ADDED` / `REMOVED`）；
+   - **合法动态字段消噪（无需重跑回放）**：如果差异只是时间戳、随机 `trace_token` 等动态字段，直接在报告抽屉点击 **「离线重算双层 Diff」**，填入额外忽略路径（如 `header.client_time, items[*].id`）即可基于已保存的实测回包立即重算（仅重算 `PASS` / `FAILED` 条目，已有 `ERROR` / `TIMEOUT` / `MOCK_MISS` 原样保留）。
+
+---
+
+## 第 6 步：常见问题排查速查表
+
+| 页面报错 / 异常现象 | 常见原因 | 怎么解决 |
+| :--- | :--- | :--- |
+| **`422 CSG_DATAPLANE_MESH_UNSUPPORTED`** | 目标服务仍以 `dophi_mesh://` 运行，未开启 TCP 承载。 | 检查第 3 步是否已在启动脚本加入 `export SWP_CSG_TRANSPORT=tcp` 并重启租户环境；并用 `nm` 确认 `libdophicros.so` 已合入 `cros_tcpadapter`（K7）。 |
+| **加了 `SWP_CSG_TRANSPORT=tcp` 后服务启动 Publish 失败（`CrosModInit unsuccess`）** | 运行库 `libdophicros.so` 缺少 `cros_tcpadapter` 组件。 | 用 `nm` 核验后联系平台侧补齐该库；如需先恢复环境，移除环境变量（`unset SWP_CSG_TRANSPORT`）并用单租户脚本重启即可。 |
+| **Agent 报权限不足 / 预挂返 `503`** | 未以 `sudo` 启动，且二进制未授予 Linux Capabilities。 | 改用 `sudo` 启动，或执行第 2.2 节的 `sudo setcap ...` 后再普通用户启动，并用 `--doctor` 复查。 |
+| **`409 PROCESS_NOT_ARMED`** | 当前策略需要 eBPF 出站拦截，但目标进程尚未预挂。 | 在 **「Agent 与进程」**（`/agents`）将目标进程设为 `ARMED`，并重启一次被测进程。 |
+| **`409 NEED_RECONNECT`** | 被测进程在 `ARMED` 生效前就建立了直连下游的存量长连接。 | 在确认 `ARMED` 生效后，用单租户脚本**重启一次被测进程**。 |
+| **`409 WAITING_PROC`** | Agent 在验证机上没匹配到运行中的目标进程。 | 确认被测进程已启动，且在 **「Agent 与进程」** 中配置的进程名、命令行特征或租户路径无误。 |
+| **`409 CSG_SERVICE_ALREADY_PUBLISHED`** | 使用 `PUB_STUB` 时，真实 `csg_server` 上仍有在线下游实例。 | 停掉真实下游进程使在线实例数为 0，或改用 `MOCK_SERVER` 策略。 |
+| **`409 AMBIGUOUS_TARGET`** | 目标环境下匹配到多个同前缀服务实例。 | 在弹窗下方自动展开的候选实例列表中直接点选目标实例并一键重试。 |
+| **`MOCK_MISS` / 下游调用超时** | 录制批次缺少对应 `EGRESS` 记录，或本次请求参数变更未命中规则。 | 确认录制批次内含同批 `EGRESS` 基线；打开报告抽屉中的 MockTrace 查看未命中的服务、方法及参数差异。 |
+| **Agent 找不到 `csg_server`** | 环境的 `csg_server` 不在默认 `31800~31900` 端口段。 | 启动 Agent 时显式加上 `--csg-addr <ip>:<port>`（或环境变量 `CONTRACT_AGENT_CSG_ADDR`）。 |
+
+---
+
+## 附录：机制与架构设计延伸阅读（按需查阅）
+
+如需要深入了解底层实现细节（如 eBPF 重定向、四级目标解析管线、协议头改写或多租户隔离设计），可按需查阅：
+- [`ADR-21`：CSG 感知服务发现与仿真 Mock](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)
+- [`ADR-31`：RPC 离线回放端到端审计与生产就绪](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)
+- [`ADR-34`：运行期服务实例命名规范](../05-adr/34-runtime-service-instance-naming-convention-adr.md)
+- [`ADR-37`：同机多租户环境归属与运行时目标解析适配](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)
+- [`03-csg-bind-addr-protocol-reference.md`：CSG BindAddr 与协议参考](../07-references/03-csg-bind-addr-protocol-reference.md)
