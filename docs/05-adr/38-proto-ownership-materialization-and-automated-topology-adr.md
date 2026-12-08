@@ -1,7 +1,7 @@
 # ADR-38：基于 `(repo_id, subdirectory)` 连接键物化的 Proto 归属自动推导与架构拓扑自动生成架构决策
 
 - **文档编号**：`38-proto-ownership-materialization-and-automated-topology-adr.md`
-- **文档版本**：`v0.2.0`
+- **文档版本**：`v0.2.1`
 - **日期**：`2026-12-08`
 - **状态**：✅ Accepted（已拍板定稿，待排期实施 —— `Q1~Q5` 全部按建议方案闭环，并吸纳评审补充的 4 项机制）
 - **关联特性**：`F-01`（平台逻辑架构映射）、`F-02`（模块服务契约）、`F-04`（分层复合架构拓扑）、`F-05`（实测调用拓扑还原）、`F-18`（活体参考文档与契约血缘）、`F-26`（MR 破坏性变更影响面）、`F-33`（CSG 现网服务自动发现）
@@ -20,6 +20,7 @@
 | :--- | :--- | :--- |
 | `v0.1.0` | `2026-12-08` | 初稿：依据架构师核心洞察与全仓实测数据，提出以 `(repo_id, subdirectory)` 连接键物化为底座的设计期归属持久化、运行期自动认领、三通道高置信进程自动绑定、逻辑依赖自动合成与 `code-bench` 数据回流闭环方案。 |
 | **`v0.2.0`** | **`2026-12-08`** | **评审吸纳与定稿闭环 (`Accepted`)**：<br>1. **新增 `MATCHED_SUBSYSTEM_FALLBACK` 子系统级回退归因（`D1` / §4.2）**：针对 68 个“有 proto 无模块”但 100% 已绑 `subsystem_element_id` 的仓（2,196 个文件），增加正交列 `owner_subsystem_element_id` 与 `owner_gap_reason`，仅用于文档/目录/大盘只读展示与按子系统派单，严禁用于自动认领、进程绑定与依赖合成；<br>2. **新增 `ADR-34` Tier 1c 供给消歧信号 `SupplyHint`（`D8` / §5.2）**：在 `proto_match.go` 新增 `MatchWithHint`，利用进程高置信归属模块/仓与冲突候选 `.proto` 的供给模块/仓做分层交集，唯一命中即升格 `EXACT`，突破多包同名短名死角；<br>3. **新增重复供给侦测与运营闭环（`D9` / §5.3）**：将 `EXEMPT_SHARED_BASE` 与 `EXTERNAL_COPY` 分离；在 `RECONCILE` 阶段基于 R3 `PoolConflictEntry` 侦测未豁免的多仓重复供给路径，支持一键反哺追加 `exempt_globs` 或转入 `ADR-35` 源码整改；<br>4. **新增 §9 附录 A 实证验收基线 SQL 口径**：固化 `SQL-1 ~ SQL-5` 五条可重放验证 SQL，覆盖 9 态分布、歧义率、重复供给、服务覆盖比与幂等回归校验；<br>5. **`Q1 ~ Q5` 全部按建议方案拍板采纳（§8）**。 |
+| **`v0.2.1`** | **`2026-12-08`** | **明确未来 TODO 与本期不实施边界（§7.1）**：记录「跨 Agent（多机 / 跨 LDC）依赖解析 (`TODO-1`)」与「源码侧消费者静态扫描 (`TODO-2 / Out of Scope`)」，明确标记当前均不实施，作为后续按需演进的 TODO 储备项。 |
 
 ---
 
@@ -357,6 +358,15 @@ type ProtoMatchSupplyHint struct {
 | **`P0`** | **`M64`：设计期归属物化、子系统回退与重复供给闭环** | 1. `ProtoFile` 新增 8 列（含 `owner_subsystem_element_id`、`owner_gap_reason`）与 9 态 `CHECK`/索引；<br>2. 实现 `ReconcileProtoFileOwnership`、`ownership_attribution` 豁免配置及三触发重算；<br>3. 上线 `/api/proto-ownership/gaps` 缺口导出与 `/api/proto-ownership/duplicate-supplies*` 侦测+双出口闭环 API；<br>4. `catalog`、`protodoc`、`breaking`、`binding_recommendation` 消费切换；<br>5. 跑通附录 A `SQL-1 ~ SQL-5` 记入初始验收基线 | 1. `4,103` 个 Proto 与 `857` 个模块秒级物化完成，`SQL-5` 连续两次重算 diff 为 `0` 且 `owner_manual_override` 零覆写；<br>2. 68 个无模块仓 2,196 个文件 100% 落入 `MATCHED_SUBSYSTEM_FALLBACK` 且 `owner_element_id IS NULL`；<br>3. 未豁免双仓重复供给（94 条基线）100% 被侦测并可一键转豁免或转 `ADR-35` 整改；<br>4. `274` 服务在目录/活体文档立即带出模块或子系统归属 |
 | **`P1`** | **`M65`：Tier 1c 供给消歧、自动认领与进程自动绑定** | 1. `proto_match.go` 实现 `MatchWithHint` 模块/仓级分层交集消歧；<br>2. `Enroll` 命中 `MATCHED_EXACT + BUSINESS` 时自动认领服务并补全 `ModuleProcessBinding`；<br>3. 后台周期/触发式高置信进程绑定自动收敛与人工纠偏锁定（`claim_locked` / `ignored_binding_recs`） | 1. 多包同名短名且进程归属仓唯一命中时 `MatchWithHint` 直接返回 `EXACT`；<br>2. CSG 现网发现后无需人工确认，`SQL-4` 运行期已认领覆盖比跃升至 $>95\%$（以当前模块已补数仓为分母）；<br>3. `MATCHED_SUBSYSTEM_FALLBACK` 与 `CONTRACT_LIB` 零误入运行期 `PROVIDE` |
 | **`P2`** | **`M66`：逻辑依赖自动合成与拓扑自动生长** | 1. `dep_synthesis` 支持单模块消费进程高置信 `ProcessDependency` 自动合成 `ModuleDependency`（可配置开关）+ 多模块 Stage 2 RPC 归因推荐；<br>2. 新增 `/api/topology/schema-imports` 与前端只读叠加图层；<br>3. 拓扑画布自动/锁定徽章与原地改判交互 | 1. 接入环境完成一轮发现后，`/topology` 自动渲染出模块间服务供给与依赖调用拓扑，无需手工画线；<br>2. 人工标注 `IGNORED`/`VIOLATION` 的边永久不被自动合成覆盖；<br>3. Proto `import` 引用边与业务 RPC 调用边严格分图层隔离 |
+
+### 7.1 未来演进与当前不实施范围 (`Future TODO / Out of Scope`)
+
+以下两项能力经评估确认**当前不实施（不纳入 `M64 ~ M66`）**，仅作为后续演进 TODO 项留档：
+
+| 编号 | TODO 项 | 当前状态与现状约束 | 未来演进方向（触发条件） |
+| :---: | :--- | :--- | :--- |
+| **`TODO-1`** | **跨 Agent（多机 / 跨 LDC）依赖解析** | **⏸️ 当前不实施（Future TODO）**<br>[`enroll.go`](../../internal/server/discovery/enroll.go#L682-L738) 与 [`reconciler.go`](../../internal/server/discovery/reconciler.go#L369-L408) 目前仅在单 `agent_id + csg_endpoint` 范围内解析 `ProcessDependency` 的提供方；当同产品进程跨多台宿主机部署时，跨机调用会落为 `REMOTE_LDC` / `OFFLINE` 且 `service_id = NULL`、`provider_arch_process_id = NULL`，导致物理图连向虚拟外部节点、逻辑图在 [`dep_synthesis.go`](../../internal/server/topology/dep_synthesis.go#L81) 被跳过（注：单机 / 单 Agent 环境不受影响） | 当业务广泛采用跨宿主机多 Agent 联合部署时，在 `enroll.go` 与 `reconciler.go` 增加**同 `product_id` 跨 Agent 回退解析**：本地 `agent_id` 未命中时，按 `sub.ProviderEndpoint` 或 `service_name` 检索同产品其他 `SHARED` Agent 活跃 `ServicePlacement`（及 `ModuleService`），唯一命中后回填 `service_id` 与 `provider_arch_process_id` |
+| **`TODO-2`** | **源码侧消费者静态扫描（解决“1 进程 N 模块”静态调用归因）** | **⏸️ 当前不实施（Out of Scope）**<br>CSG 订阅仅到进程粒度；对承载多个业务模块的聚合进程，静态扫描 C++ `#include "*Service.pb.h"` / 客户端 Stub 调用工作量较大、非当前重点，当前继续依赖运行期 Stage 2 RPC 调用链归因与收件箱人工消歧 | 仅当多模块聚合进程占比高且运行期 `FatherSpanID` 覆盖不足时，再评估沿 `(repo_id, subdirectory)` 扩展轻量级消费者静态扫描 |
 
 ---
 
