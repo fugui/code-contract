@@ -245,6 +245,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
     );
 
     const normalizedDrawerHtml = drawerHtml.replace(/<!-- -->/g, '');
+    expect(normalizedDrawerHtml).toContain('min(90vw, clamp(1152px, 68vw, 1600px))');
     expect(normalizedDrawerHtml).toContain('导出 Markdown 报告');
     expect(normalizedDrawerHtml).toContain('下载 JSON 确认单');
     expect(normalizedDrawerHtml).toContain('deadbeef1234567890');

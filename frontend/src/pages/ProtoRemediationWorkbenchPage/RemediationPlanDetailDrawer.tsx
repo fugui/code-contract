@@ -197,7 +197,7 @@ export const RemediationPlanDetailDrawer: React.FC<RemediationPlanDetailDrawerPr
       open={open}
       onClose={onClose}
       title={plan ? `整改方案详情 · ${plan.repo.name} (v${plan.plan_version})` : '整改方案详情'}
-      width="860px"
+      width="min(90vw, clamp(1152px, 68vw, 1600px))"
     >
       {loading && !plan ? (
         <div className="text-secondary" style={{ padding: 24 }}>
