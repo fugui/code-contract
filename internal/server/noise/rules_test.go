@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
@@ -15,10 +15,7 @@ import (
 
 func setupNoiseTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := testdb.SetupIsolatedDB(t, "noise_rules")
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	return db
 }
 

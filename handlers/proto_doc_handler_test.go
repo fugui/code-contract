@@ -16,11 +16,11 @@ import (
 
 	commonAudit "code-common/backend/audit"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/crosrpc"
 
@@ -40,10 +40,7 @@ func setupProtoDocRouterAndDB(t *testing.T) (*gin.Engine, *gorm.DB) {
 	}
 	gin.SetMode(gin.TestMode)
 
-	db := testdb.SetupIsolatedDB(t, "contract_pdoc_api_test")
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	if err := db.AutoMigrate(&commonModels.SysAuditLog{}); err != nil {
 		t.Fatalf("迁移审计表失败: %v", err)
 	}

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -171,10 +171,7 @@ func setupGitClientTestDB(t *testing.T) (*gorm.DB, *decoder.Registry) {
 		t.Skip("TEST_DB_DSN 未配置，跳过数据库隔离测试")
 	}
 	t.Setenv("CONTRACT_CRYPTO_KEY", "test-contract-crypto-key-m25-32bytes!")
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	reg, err := decoder.NewRegistry(db)
 	if err != nil {
 		t.Fatalf("NewRegistry 失败: %v", err)

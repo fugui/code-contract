@@ -4,17 +4,13 @@ import (
 	"context"
 	"testing"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 )
 
 func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := models.PlatformArchElement{Identifier: "M56_PROD", NameCn: "M56产品", NameEn: "M56_PROD", Type: models.ArchElemTypeProduct}
 	mustCreate(t, db, &prod)
@@ -182,10 +178,7 @@ func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *
 }
 
 func TestBindingRecommendations_OnlyMine_Confirm_Ignore_And_Inbox(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	mkUser := func(name string) *models.User {
 		u := &models.User{Username: name, Name: name, Email: name + "@example.com", Password: "x", Roles: datatypes.JSON(`["developer"]`)}
 		mustCreate(t, db, u)

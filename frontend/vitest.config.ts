@@ -6,6 +6,15 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    pool: 'threads',
+    deps: {
+      optimizer: {
+        ssr: {
+          enabled: true,
+          include: ['lucide-react', '@xyflow/react', 'react-router-dom'],
+        },
+      },
+    },
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
@@ -13,4 +22,3 @@ export default defineConfig({
     },
   },
 });
-

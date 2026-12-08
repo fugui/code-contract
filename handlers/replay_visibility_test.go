@@ -9,17 +9,14 @@ import (
 	"testing"
 
 	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
-	"code-common/backend/testdb"
 	"gorm.io/datatypes"
 )
 
 func TestReplayVisibility_CIGateReadOnlyForNonAdmin_CancelRediff403(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	userAlice, aliceToken := createTestUser(t, db, "alice_m47_vis", "developer")

@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
@@ -491,10 +490,7 @@ func TestCallGraph_ParameterLineage_AndEntityLifecycleChains(t *testing.T) {
 
 // AC-01: 树构建水合透传真实 db 实例，断言 Record.SrcModuleName 与 DstModuleName 正确填充
 func TestBuildCallChains_WithDBHydration(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	// 1. 创建平台产品树（产品 -> 子系统 -> 功能组 -> 模块）
 	prod := models.PlatformArchElement{Identifier: "PROD_HYDRATE", NameCn: "水合产品", NameEn: "PROD_HYDRATE", Type: models.ArchElemTypeProduct}
@@ -863,10 +859,7 @@ func TestCallGraph_NoiseFiltering_Folding_SelfExec_AndExceptionOverride(t *testi
 }
 
 func TestBuildCallChainSequenceWithOptions_HidesNoiseParticipants(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	tBase := int64(1700000000000000000)
 	lat := int64(5000)
@@ -1235,10 +1228,7 @@ func TestBuildCallChainSequence_StitchedDedup(t *testing.T) {
 		ReqCapturedAtNs: tBase + 200_000, RspCapturedAtNs: &c1RspT, LatencyUs: &c1Lat,
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	sess := models.RecordingSession{SessionNo: "S-LINEAGE-01", Name: "lineage-test", Scope: "PRIVATE", Status: "COMPLETED"}
 	if err := db.Create(&sess).Error; err != nil {
 		t.Fatalf("创建会话失败: %v", err)
@@ -1304,10 +1294,7 @@ func TestBuildCallChainSequence_StitchedDedup(t *testing.T) {
 // ADR-36: 当平台 architecture_elements 中某模块被删除而 contract_arch_profiles 仍保留快照时，
 // callgraph/hydrate 应回退渲染 "<CachedName> (已移除)"。
 func TestHydrateRecords_DeletedPlatformArchElementRendersRemovedSuffix(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	tree, err := models.SeedTestProductTree(db, "HYDRATE_DETACHED", nil)
 	if err != nil {

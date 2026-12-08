@@ -8,19 +8,16 @@ import (
 	"strconv"
 	"testing"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
 
 func TestAgentEnvironments_MultiTenantProxy_AntiIDOR403_AndGateEvaluateRouting_ADR37(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	handlers.ResetGlobalHubManager(hub.NewManager(db, &config.AppConfig))
 	t.Cleanup(func() { handlers.ResetGlobalHubManager(nil) })
 	r, _ := setupGoldenSuiteTestServer(t, db)

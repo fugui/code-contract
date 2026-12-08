@@ -12,9 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -26,10 +25,7 @@ func TestMRGate_LiveImpactExcludesPrivateEnvironments(t *testing.T) {
 	}
 	t.Setenv("CONTRACT_CRYPTO_KEY", "m32-mr-impact-crypto-key-32bytes")
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	if err := db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "outbound_trusted_cidrs").
 		Update("setting_val", "127.0.0.1/32").Error; err != nil {
 		t.Fatalf("设置 outbound_trusted_cidrs 失败: %v", err)

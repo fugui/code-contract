@@ -8,8 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -20,10 +19,7 @@ func TestNotificationHandler_ListUnreadReadAll_AndAntiIDOR403(t *testing.T) {
 		t.Skip("TEST_DB_DSN 未配置，跳过数据库隔离测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	userA, tokenA := createTestUser(t, db, "notif_user_a", "member")

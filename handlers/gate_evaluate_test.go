@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -23,10 +23,7 @@ import (
 
 // 核心用例 1: CI 机器 Token 生成轮换、SHA-256 常量时间鉴权、拒绝 URL Query 传参与吊销
 func TestCITokenRotate_ConstantTimeAuth_RejectQueryToken_AndRevoke(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	_, adminToken := createTestUser(t, db, "admin_user", config.AdminRole)
@@ -165,10 +162,7 @@ func TestCITokenRotate_ConstantTimeAuth_RejectQueryToken_AndRevoke(t *testing.T)
 
 // 核心用例 2: 第一关架构防漂移强阻断，实测出站边包含未报备调用返回 422 GATED_VIOLATION
 func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "admin_eval_1", config.AdminRole)
 
@@ -355,10 +349,7 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 
 // 核心用例 3: 第二关黄金套件防劣化强阻断，契约 Diff 失败返回 422 GATED_BREAKING_DIFF
 func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "admin_eval_2", config.AdminRole)
 
@@ -490,10 +481,7 @@ func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
 
 // 核心用例 4: 多流水线并发排他锁平滑排队与超时返回 503 GATED_ENV_BUSY / GATED_ENV_NOT_READY
 func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "admin_eval_3", config.AdminRole)
 
@@ -655,10 +643,7 @@ func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *t
 
 // 核心用例 5: SC-10 CI/CD 质量门禁端到端评估、并发锁排队与自动化绿牌准出
 func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "admin_sc10", config.AdminRole)
 

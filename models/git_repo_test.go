@@ -20,10 +20,7 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 
 	t.Setenv("CONTRACT_CRYPTO_KEY", "test-contract-crypto-key-m25-32bytes!")
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := setupContractModelTestDB(t)
 
 	// 1. 校验 7 张 Git/Proto 实体表存在及 contract_ 前缀隔离
 	for _, m := range []tabler{

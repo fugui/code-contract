@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	agentserver "code-contract/internal/agent/server"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -149,10 +149,7 @@ func TestGateEvaluate_MockServerSandbox_SubAuditAndZeroLeak(t *testing.T) {
 		t.Skip("TEST_DB_DSN 未配置，跳过隔离集成测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "admin_mock_gate", config.AdminRole)
 
@@ -361,10 +358,7 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 		t.Skip("TEST_DB_DSN 未配置，跳过隔离集成测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	// Real loopback SUT server answering valid CROS RPC + proto3 payload OrderRsp{ok: "true"}
 	reqPayload := []byte{0x0a, 0x05, 'o', 'r', 'd', '-', '1'}

@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/diff"
 	"code-contract/internal/server/recorder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -106,10 +106,7 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 		t.Skip("TEST_DB_DSN 未配置，跳过隔离集成测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "admin_sc18_user", config.AdminRole)
 

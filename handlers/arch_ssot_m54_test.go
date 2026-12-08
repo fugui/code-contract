@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 )
 
@@ -18,10 +18,7 @@ import (
 //  2. 当平台共享表 architecture_elements 中节点被删除后，GET /api/arch/elements/tree 触发惰性对账，
 //     将对应 contract_arch_profiles 置为 DETACHED、通过 detached_profiles 返回并写入 ARCH_ELEMENT_DETACHED 站内通知。
 func TestArchSSOT_ElementsTree_MixedHierarchy_And_LazyDetachedReconcile(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "m54_tree_admin", config.AdminRole)
 
@@ -171,10 +168,7 @@ func TestArchSSOT_ElementsTree_MixedHierarchy_And_LazyDetachedReconcile(t *testi
 // 3) 非法切换 CONTRACT_LIB（已绑进程）或破坏层级约束返回 409；
 // 4) 跨产品元素返回 404。
 func TestArchSSOT_UpsertArchProfile_RBAC_Validation_LayerGuard_And_CrossProduct(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "m54_prof_admin", config.AdminRole)
 	_, devToken := createTestUser(t, db, "m54_prof_dev", "developer")
@@ -308,10 +302,7 @@ func TestArchSSOT_UpsertArchProfile_RBAC_Validation_LayerGuard_And_CrossProduct(
 
 // TestArchSSOT_DeprecatedWriteRoutes_Return404 验证 ADR-36 已废止的逻辑架构写接口与历史占位迁移接口一律返回 404。
 func TestArchSSOT_DeprecatedWriteRoutes_Return404(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "m54_depr_admin", config.AdminRole)
 	prod, _, _ := seedPlatformProductTree(t, db, "m54-depr", "M54废弃校验")
@@ -338,10 +329,7 @@ func TestArchSSOT_DeprecatedWriteRoutes_Return404(t *testing.T) {
 // - 父级子系统负责人认领下属模块服务成功 (200)；
 // - 无关普通非管理员用户认领返回 403。
 func TestArchSSOT_ServiceClaim_AncestorChainOwnerRBAC(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	subOwner, subOwnerToken := createTestUser(t, db, "m54_sub_owner", "developer")

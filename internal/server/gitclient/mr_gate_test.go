@@ -12,9 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -24,10 +23,7 @@ func TestMRVirtualTree_BaselineMerge_DeleteAndRename(t *testing.T) {
 	if os.Getenv("TEST_DB_DSN") == "" {
 		t.Skip("TEST_DB_DSN 未配置，跳过数据库隔离测试")
 	}
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	repo := models.GitRepo{
 		Name:           "vt-repo",
@@ -160,10 +156,7 @@ func TestMRRunner_FourInOneGate_BotCommentInPlaceUpsert_AndMergeAutoCompile(t *t
 	}
 	t.Setenv("CONTRACT_CRYPTO_KEY", "m26-mr-runner-crypto-key-32bytes")
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	if err := db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "outbound_trusted_cidrs").
 		Update("setting_val", "127.0.0.1/32").Error; err != nil {
 		t.Fatalf("设置 outbound_trusted_cidrs 失败: %v", err)

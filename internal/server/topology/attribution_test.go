@@ -7,9 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -99,10 +98,7 @@ func buildTestReqFrame(t *testing.T, serviceName, opName string, pbPayload []byt
 }
 
 func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	privOwner := uint(77)
 	agent1 := models.Agent{Name: "s1-shared-1", Endpoint: "http://10.1.0.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}

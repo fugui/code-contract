@@ -5,9 +5,11 @@
 ## 1. 验证命令
 ```bash
 make lint-arch                                                                                 # 架构隔离、模型前缀、RBAC 路由、术语与前端契约门禁
-make lint                                                                                      # tsc + eslint + overlay-guard + lint-arch
+make lint                                                                                      # 增量 tsc + eslint + overlay-guard + lint-arch
+make test-unit                                                                                 # 纯单测快速回归（跳过需要数据库的集成用例）
 TEST_DB_DSN="host=127.0.0.1 port=5432 user=postgres password=PWD dbname=postgres sslmode=disable" make test  # 物理隔离库全量单测
-make build && make clean
+make test-db-gc                                                                                # 清理异常中断残留的孤儿测试库
+make build && make clean-bin                                                                   # 构建并仅清理二进制（保留 frontend/dist 供增量复用）
 ```
 
 ## 2. 自动化无法捕捉的判断准则

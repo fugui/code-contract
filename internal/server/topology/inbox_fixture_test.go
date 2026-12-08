@@ -4,8 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -31,10 +30,7 @@ type inboxEnv struct {
 
 func newInboxEnv(t *testing.T) *inboxEnv {
 	t.Helper()
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	e := &inboxEnv{db: db}
 	mkUser := func(name string) *models.User {
 		u := &models.User{Username: name, Name: name, Email: name + "@example.com", Password: "x", Roles: datatypes.JSON(`["developer"]`)}

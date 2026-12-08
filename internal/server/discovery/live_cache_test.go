@@ -11,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
@@ -178,10 +177,7 @@ func TestAggregateProcessCentric_MultiPIDFold_PureClient_AndRemoteLDCSeparation(
 }
 
 func TestLiveDiscovery_SingleflightTTLCache_RefreshRateLimit_AndOfflineFallbackSnapshot(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	agent := models.Agent{
 		Name:     "live-cache-agent",
@@ -397,10 +393,7 @@ func TestAggregateProcessCentric_FiltersUnrelatedHostProcessesAndInfersClientTra
 }
 
 func TestAggregateProcessCentric_RetainsEnrolledProcessWithoutCSGActivity(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	agent := models.Agent{
 		Name:     "filter-test-agent",
@@ -466,10 +459,7 @@ func TestAggregateProcessCentric_RetainsEnrolledProcessWithoutCSGActivity(t *tes
 }
 
 func TestFallbackFromSnapshot_NormalizesLegacyNullSlices(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	agent := models.Agent{
 		Name:     "offline-legacy-snap-agent",
@@ -595,10 +585,7 @@ func TestAggregateProcessCentric_MultiEnvRootPathIsolation(t *testing.T) {
 }
 
 func TestAggregateProcessCentric_FourTierProtoMatchAndConflictCandidates(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	schema := models.ProtoSchema{
 		Name:            "live_four_tier",

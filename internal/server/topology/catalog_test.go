@@ -6,18 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
 func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	// 1. 构造激活态 ProtoSchema 与 ProtoOperation 字典
 	schema := models.ProtoSchema{
@@ -184,10 +180,7 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 }
 
 func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := seedTestProduct(t, db, "RADAR_PROD")
 	privOwner := uint(88)
@@ -285,10 +278,7 @@ func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
 }
 
 func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := seedTestProduct(t, db, "CAT_GOLD_PROD")
 	sub := seedTestSubsystem(t, db, prod.ID, "SUB_CAT_GOLD", "目录黄金子系统", nil, nil)
@@ -404,10 +394,7 @@ func TestCatalogCoverage_InstancePriorityAndRadarShortNameExactConvergence(t *te
 	}
 
 	// 2. 验证短名自动 EXACT 确认后，五态雷达同时消除 SHADOW_LIVE 与 PHANTOM_PROTO
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	agent := models.Agent{Name: "radar-short-shared", Endpoint: "http://127.0.0.1:19411", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agent).Error
 	grp := models.ArchProcessGroup{Code: "PGRP_SHORT", Name: "短名组"}

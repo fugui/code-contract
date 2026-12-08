@@ -11,10 +11,8 @@ import (
 )
 
 func TestPlatformArchElement_ReadOnlyAndResolveProductID(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v1", models.SetupWithDB)
+	models.DB = db
 
 	// 1. 验证 PlatformArchElement 不在 OwnModels 中，但在 SharedModels 中
 	for _, m := range models.OwnModels() {
@@ -80,10 +78,8 @@ func TestPlatformArchElement_ReadOnlyAndResolveProductID(t *testing.T) {
 }
 
 func TestProductIsolation_MultiProductSameNamesAndUniqueIndexes(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v1", models.SetupWithDB)
+	models.DB = db
 
 	treeA, err := models.SeedTestProductTree(db, "PROD_A", nil)
 	if err != nil {

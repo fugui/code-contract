@@ -9,20 +9,17 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/noise"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
 )
 
 func TestNoiseRulesEndpoints_AndRpcRecordFiltering(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	normalUser, userToken := createTestUser(t, db, "noise_user", "member")
 	_, adminToken := createTestUser(t, db, "noise_admin", config.AdminRole)
@@ -172,10 +169,7 @@ func TestNoiseRulesEndpoints_AndRpcRecordFiltering(t *testing.T) {
 }
 
 func TestRecordingSession_SyncExcludeRulesAndFilteredCount(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "rec_noise_admin", config.AdminRole)
 	_, _ = noise.AppendGlobalNoiseRule(t.Context(), db, "*MonitorService*", "admin")

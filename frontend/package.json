@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 5181",
-    "build": "tsc && vite build",
-    "lint": "tsc --noEmit && eslint . --ext ts,tsx --report-unused-disable-directives",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile node_modules/.tmp/tsconfig.tsbuildinfo",
+    "lint": "tsc --noEmit --incremental --tsBuildInfoFile node_modules/.tmp/tsconfig.tsbuildinfo && eslint . --ext ts,tsx --report-unused-disable-directives",
     "test": "vitest run",
     "preview": "vite preview"
   },

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -55,10 +55,7 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 		t.Fatalf("BusinessTableNames() 顺序错误: cgr=%d, gs=%d, rt=%d (%v)", cgrIdx, gsIdx, rtIdx, tables)
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "cgr_admin", config.AdminRole)
 	ownerUser, ownerToken := createTestUser(t, db, "cgr_owner", "developer")

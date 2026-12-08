@@ -6,18 +6,15 @@ import (
 	"net/http"
 	"testing"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 )
 
 func TestArchBindingHTTP_NM_RBAC_IDOR_A09_And_DeprecatedRoute(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	adminUser, adminToken := createTestUser(t, db, "m55_http_admin", config.AdminRole)
@@ -158,10 +155,7 @@ func TestArchBindingHTTP_NM_RBAC_IDOR_A09_And_DeprecatedRoute(t *testing.T) {
 }
 
 func TestClaimServicesHTTP_AutoBindProcess_And_TopologyGroupMode(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "m55_topo_admin", config.AdminRole)
 
@@ -259,10 +253,7 @@ func TestClaimServicesHTTP_AutoBindProcess_And_TopologyGroupMode(t *testing.T) {
 }
 
 func TestArchProcessHTTP_NullableGroupID_CreateUpdateListAndTree(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "m55_proc_admin", config.AdminRole)
 

@@ -4,9 +4,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"code-common/backend/testdb"
-	"code-contract/config"
 )
 
 func TestADR29ModelsConstraintsAndAllowedSources(t *testing.T) {
@@ -23,10 +20,7 @@ func TestADR29ModelsConstraintsAndAllowedSources(t *testing.T) {
 		t.Skip("TEST_DB_DSN 未配置，跳过数据库隔离测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := setupContractModelTestDB(t)
 
 	// 验证 R3_AUTO 写入 contract_proto_import_owners
 	owner := ProtoImportOwner{

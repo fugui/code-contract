@@ -6,18 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
 func TestCleanupModuleContractRefsTx_DepReferenced409_RollbackUnclaimed_AndMergeMultiImpl(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := seedTestProduct(t, db, "DEL_PROD")
 	sub := seedTestSubsystem(t, db, prod.ID, "DEL_SUB", "删除测试子系统", nil, nil)

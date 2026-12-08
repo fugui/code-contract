@@ -15,11 +15,11 @@ import (
 
 	"code-contract/config"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -30,10 +30,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 	if dsn == "" {
 		t.Skip("TEST_DB_DSN 未配置，跳过 Hub 隔离数据库集成测试")
 	}
-	db := testdb.SetupIsolatedDB(t, "contract_hub_test")
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("初始化数据库结构失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	return db
 }
 

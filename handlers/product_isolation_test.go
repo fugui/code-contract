@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -78,10 +78,7 @@ func doProdReq(r http.Handler, method, path, token string, productID uint, body 
 
 // TestProductContextMiddleware_And_GetArchProducts 验证 GET /api/arch/products 与 ProductContextMiddleware 全分支。
 func TestProductContextMiddleware_And_GetArchProducts(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "prod_ctx_admin", config.AdminRole)
 
@@ -183,10 +180,7 @@ func TestProductContextMiddleware_And_GetArchProducts(t *testing.T) {
 
 // TestCrossProduct_SameNameCreation_And_AntiIDOR 验证跨产品同名创建无冲突 + 全域跨产品防 IDOR 熔断。
 func TestCrossProduct_SameNameCreation_And_AntiIDOR(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "idor_admin", config.AdminRole)
 
@@ -314,10 +308,7 @@ func TestCrossProduct_SameNameCreation_And_AntiIDOR(t *testing.T) {
 
 // TestPerProductCIToken_Isolation_Rotate_And_Revoke 验证分产品 CI Token 隔离、轮换、越界拒止与独立吊销。
 func TestPerProductCIToken_Isolation_Rotate_And_Revoke(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "ci_iso_admin", config.AdminRole)
 
@@ -387,10 +378,7 @@ func TestPerProductCIToken_Isolation_Rotate_And_Revoke(t *testing.T) {
 
 // TestProductIsolation_NoiseRules_Dashboard_And_SSE 验证分产品噪音规则覆写、大盘统计与 SSE 广播隔离。
 func TestProductIsolation_NoiseRules_Dashboard_And_SSE(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "nd_iso_admin", config.AdminRole)
 

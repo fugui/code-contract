@@ -11,8 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/crosrpc"
 	"google.golang.org/protobuf/proto"
@@ -26,10 +25,7 @@ import (
 
 func setupIsolatedDecoderDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	return db
 }
 
@@ -1463,10 +1459,7 @@ service SvcA { rpc DoA(ReqDup) returns (ReqDup); }
 }
 
 func TestDecoderRegistry_ProductIsolation(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	treeA, err := models.SeedTestProductTree(db, "ISO_A", nil)
 	if err != nil {
 		t.Fatalf("SeedTestProductTree A 失败: %v", err)

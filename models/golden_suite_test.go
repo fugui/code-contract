@@ -13,10 +13,8 @@ import (
 )
 
 func TestGoldenSuiteModelsSchemaConstraintsAndDecoupling(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v1", models.SetupWithDB)
+	models.DB = db
 
 	// 1. 验证表名前缀
 	suite := models.GoldenSuite{}

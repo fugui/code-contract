@@ -3,16 +3,10 @@ package models
 import (
 	"testing"
 	"time"
-
-	"code-common/backend/testdb"
-	"code-contract/config"
 )
 
 func TestRpcRecord_ArchProcessPartitionIndexesAttachedConcurrently(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := setupContractModelTestDB(t)
 
 	pm := &PartitionManager{}
 	day1 := time.Now().UTC()

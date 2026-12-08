@@ -16,13 +16,13 @@ import (
 	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/diff"
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -42,10 +42,7 @@ func setupE2EEnvironment(t *testing.T) (*gin.Engine, *gorm.DB) {
 	gin.SetMode(gin.TestMode)
 
 	// 1. 物理隔离测试数据库
-	db := testdb.SetupIsolatedDB(t, "contract_e2e_test")
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	if err := db.AutoMigrate(&commonModels.SysAuditLog{}); err != nil {
 		t.Fatalf("迁移审计表失败: %v", err)
 	}

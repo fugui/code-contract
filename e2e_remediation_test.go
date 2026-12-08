@@ -14,12 +14,12 @@ import (
 	"time"
 
 	commonAuth "code-common/backend/auth"
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/dashboard"
 	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/remediation"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -27,10 +27,7 @@ import (
 )
 
 func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	origDB := models.DB
 	origCfg := config.AppConfig
@@ -356,10 +353,7 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 }
 
 func TestE2E_GeneratePlans_AfterAlignPlatformRepositories(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	origDB := models.DB
 	origCfg := config.AppConfig

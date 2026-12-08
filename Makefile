@@ -15,7 +15,7 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all build install frontend backend agent clean run test lint lint-arch reset-db
+.PHONY: all build install frontend backend agent clean clean-bin run test test-unit test-db-gc lint lint-arch reset-db
 
 # 默认运行目标
 all: build
@@ -41,7 +41,6 @@ $(DIST_DIR): $(NODE_MODULES) $(FRONTEND_SRCS)
 backend: $(BINARY)
 
 $(BINARY): $(BACKEND_SRCS) $(DIST_DIR)
-	go mod tidy
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/server
 
 # 编译数据面 Agent 单二进制
@@ -50,9 +49,21 @@ agent: $(AGENT_BINARY)
 $(AGENT_BINARY): $(BACKEND_SRCS)
 	go build -ldflags "$(LDFLAGS)" -o $(AGENT_BINARY) ./cmd/agent
 
-# 清理构建产物
+# 清理全部构建产物
 clean:
 	rm -rf $(DIST_DIR) $(BINARY) $(AGENT_BINARY) $(FRONTEND_DIR)/coverage coverage.out
+
+# 仅清理 Go 二进制产物，保留 frontend/dist 供增量构建复用
+clean-bin:
+	rm -f $(BINARY) $(AGENT_BINARY)
+
+# 仅运行纯单测（跳过需要 PostgreSQL 的隔离库测试）
+test-unit:
+	env TEST_DB_DSN= $(MAKE) test
+
+# 清理因单测异常中断残留的孤儿临时测试库（code_test_*）
+test-db-gc:
+	@bash ../code-common/scripts/test-db-gc.sh
 
 # 运行 Go 单元测试（支持在未构建 frontend/dist 前独立执行，自动过滤 node_modules 下的无关文件）
 test:

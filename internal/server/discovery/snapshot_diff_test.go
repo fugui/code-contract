@@ -8,8 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 )
 
@@ -84,10 +83,7 @@ func TestSnapshot_ContentHashStableAcrossPIDAndDynamicPortChanges(t *testing.T) 
 }
 
 func TestSnapshot_FIFORetentionSkipsPinned_AndEnforcesPinLimit20(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	agent := models.Agent{
 		Name:     "fifo-agent",

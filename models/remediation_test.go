@@ -11,10 +11,8 @@ import (
 )
 
 func TestRemediationModels_AndGuard(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v1", models.SetupWithDB)
+	models.DB = db
 
 	tree, err := models.SeedTestProductTree(db, "REM_PROD", nil)
 	if err != nil {

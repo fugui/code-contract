@@ -15,10 +15,10 @@ import (
 	"time"
 
 	commonAudit "code-common/backend/audit"
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/protodoc"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -30,10 +30,7 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	}
 	t.Setenv("CONTRACT_CRYPTO_KEY", "m26-mr-handler-crypto-key-32byte")
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	_ = commonAudit.Close(context.Background())
 	commonAudit.Init(db, commonAudit.InitOptions{

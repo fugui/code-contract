@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 )
@@ -211,10 +211,7 @@ func TestLocalizeManualFindingsZH_LegacyEnglishRecords(t *testing.T) {
 }
 
 func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	tree, err := models.SeedTestProductTree(db, "GEN_PROD", nil)
 	if err != nil {
 		t.Fatalf("SeedTestProductTree 失败: %v", err)

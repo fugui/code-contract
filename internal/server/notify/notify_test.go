@@ -12,10 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/security"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 )
 
@@ -25,10 +24,7 @@ func TestDispatcher_TargetedSSE_CodeNotifierPayloadAndFailureDegradation(t *test
 	}
 	t.Setenv("CONTRACT_CRYPTO_KEY", "m26-notify-test-crypto-key-32byt!")
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	// 创建两个测试用户：UserA (目标收件人) 与 UserB (旁观者，严禁收到 UserA 的 SSE 通知)
 	userA := models.User{

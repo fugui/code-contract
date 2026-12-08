@@ -10,8 +10,7 @@ import (
 	"testing"
 
 	"code-common/backend/gitsync"
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -33,10 +32,7 @@ func setupAttrGitRepoAndDB(t *testing.T, repoSuffix string) (*gorm.DB, string, s
 		t.Skip("TEST_DB_DSN 未配置，跳过数据库隔离测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	codesDir := t.TempDir()
 	repoURL := "https://git.internal.corp/arch/" + repoSuffix + ".git"

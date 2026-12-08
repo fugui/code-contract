@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/internal/server/gitclient"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 )
 
@@ -349,10 +349,7 @@ func TestSeedSandboxDB_ProductIsolation_Artifacts_And_OptionalBindings(t *testin
 	if os.Getenv("TEST_DB_DSN") == "" {
 		t.Skip("TEST_DB_DSN 未配置，跳过沙箱数据库集成测试")
 	}
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	// 另造一个独立产品验证 CleanSandboxDB 不会误删其他产品数据
 	otherProd := models.PlatformArchElement{Identifier: "KEEP_OTHER_PROD", NameCn: "保留产品", NameEn: "KEEP_OTHER_PROD", Type: models.ArchElemTypeProduct}

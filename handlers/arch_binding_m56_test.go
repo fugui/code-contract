@@ -5,18 +5,15 @@ import (
 	"net/http"
 	"testing"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 )
 
 func TestArchBindingRecommendationsHTTP_ThreeChannels_OnlyMine_Confirm_And_Ignore(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	adminUser, adminToken := createTestUser(t, db, "m56_rec_admin", config.AdminRole)

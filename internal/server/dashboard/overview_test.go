@@ -5,17 +5,13 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 )
 
 func TestGetOverview_ShortNameClaimRatioAndSubsystemNoDoubleCount_G13(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := models.PlatformArchElement{Identifier: "PROD_OV_G13", NameCn: "支付大盘产品", NameEn: "PROD_OV_G13", Type: models.ArchElemTypeProduct}
 	if err := db.Create(&prod).Error; err != nil {
@@ -117,10 +113,7 @@ func TestGetOverview_ShortNameClaimRatioAndSubsystemNoDoubleCount_G13(t *testing
 }
 
 func TestGetOverview_RemediationConvergence_ProductIsolation_AndUnchangedHealthScore(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	treeA, err := models.SeedTestProductTree(db, "DASH_REM_A", nil)
 	if err != nil {
 		t.Fatalf("SeedTestProductTree A 失败: %v", err)

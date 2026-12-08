@@ -6,8 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
@@ -16,10 +15,7 @@ import (
 
 func setupIsolatedConsistencyDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	return db
 }
 

@@ -6,16 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 )
 
 func TestNotifier_AncestorOwnerRecipientsAndDeepLinks(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prodOwner := models.User{Username: "n_prod_owner", Email: "n_prod@example.com", Name: "产品负责人", IsActive: true}
 	subOwner := models.User{Username: "n_sub_owner", Email: "n_sub@example.com", Name: "子系统负责人", IsActive: true}

@@ -13,10 +13,10 @@ import (
 	"time"
 
 	commonAuth "code-common/backend/auth"
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/remediation"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -24,10 +24,7 @@ import (
 )
 
 func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	origDB := models.DB
 	origCfg := config.AppConfig

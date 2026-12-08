@@ -7,9 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -86,10 +85,7 @@ func buildTestOrderFDS(t *testing.T) []byte {
 
 // T-M13-04: 慢轨解码落盘与发起序单调自增、连接级 MNG 对端身份与业务错误提取
 func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	dec, err := decoder.NewRegistry(db)
 	if err != nil {
@@ -323,10 +319,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 }
 
 func TestExchangeAssembler_PersistsTransportProto4Mesh_ZeroDDL(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	cfg := &AssemblerConfig{
 		WorkerShards:    1,

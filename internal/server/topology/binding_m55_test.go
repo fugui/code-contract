@@ -8,9 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -18,10 +17,7 @@ import (
 )
 
 func TestModuleProcessBinding_NM_RBAC_Isolation_And_A09(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	mkUser := func(name string) *models.User {
 		u := &models.User{Username: name, Name: name, Email: name + "@example.com", Password: "x", Roles: datatypes.JSON(`["developer"]`)}
@@ -376,10 +372,7 @@ func TestTopologyGraph_M55_HybridProcessEdges_And_PhysicalClustering(t *testing.
 }
 
 func TestStage2Attribution_M55_NM_MultiImpl_And_AmbiguousSource(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := models.PlatformArchElement{Identifier: "M55_ATTR_PROD", NameCn: "M55归因产品", NameEn: "M55_ATTR_PROD", Type: models.ArchElemTypeProduct}
 	mustCreate(t, db, &prod)

@@ -4,9 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
@@ -17,10 +16,7 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 		t.Skip("TEST_DB_DSN 未配置，跳过隔离数据库测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := models.PlatformArchElement{Identifier: "CSG_PROD", NameCn: "CSG产品", NameEn: "CSG_PROD", Type: models.ArchElemTypeProduct}
 	if err := db.Create(&prod).Error; err != nil {
@@ -209,10 +205,7 @@ func TestReconcileLiveCSGWithSSOT_MeshServiceZeroTCPListenPort(t *testing.T) {
 		t.Skip("TEST_DB_DSN 未配置，跳过隔离数据库测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := models.PlatformArchElement{Identifier: "MESH_PROD", NameCn: "Mesh产品", NameEn: "MESH_PROD", Type: models.ArchElemTypeProduct}
 	if err := db.Create(&prod).Error; err != nil {

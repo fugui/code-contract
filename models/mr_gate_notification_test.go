@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"gorm.io/datatypes"
 )
@@ -17,10 +16,7 @@ func TestM26_All30CoreTablesPlusSettings_MRDedupAndNotifications(t *testing.T) {
 		t.Skip("TEST_DB_DSN 未配置，跳过数据库隔离测试")
 	}
 
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := setupContractModelTestDB(t)
 
 	// 1. 验证核心业务表 + contract_settings 全部带 contract_ 前缀且已迁移 (ADR-36 取代旧三表)
 	allModels := []tabler{

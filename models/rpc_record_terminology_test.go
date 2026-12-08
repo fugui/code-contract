@@ -3,9 +3,6 @@ package models
 import (
 	"testing"
 	"time"
-
-	"code-common/backend/testdb"
-	"code-contract/config"
 )
 
 func TestRpcRecordTerminology_ConstantsAndSchema(t *testing.T) {
@@ -30,10 +27,7 @@ func TestRpcRecordTerminology_ConstantsAndSchema(t *testing.T) {
 	}
 
 	t.Run("IsolatedDB_SchemaAndCheck", func(t *testing.T) {
-		db := testdb.SetupIsolatedDB(t, config.ServiceName)
-		if err := SetupWithDB(db); err != nil {
-			t.Fatalf("SetupWithDB failed: %v", err)
-		}
+		db := setupContractModelTestDB(t)
 
 		for _, regName := range []string{"contract_rpc_records", "contract_rpc_records_id_seq"} {
 			var resolved *string

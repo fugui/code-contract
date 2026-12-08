@@ -6,17 +6,13 @@ import (
 	"errors"
 	"testing"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 )
 
 func TestBuildProductElementsTree_DirectModuleAndDetached(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	prod := models.PlatformArchElement{
 		Identifier: "TREE_PROD",
@@ -114,10 +110,7 @@ func TestBuildProductElementsTree_DirectModuleAndDetached(t *testing.T) {
 }
 
 func TestUpsertArchProfile_LayerAndContractLibGuards(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	tree, err := models.SeedTestProductTree(db, "PROF_GUARD", nil)
 	if err != nil {
@@ -253,10 +246,7 @@ func TestUpsertArchProfile_LayerAndContractLibGuards(t *testing.T) {
 }
 
 func TestArchElementSyncReconciler_DetachedAndSelfHeal(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	admin := models.User{Username: "reconcile_admin", Name: "RecAdmin", Email: "rec_admin@test.local", Password: "x", IsActive: true, Roles: datatypes.JSON(`["contract_admin"]`)}
 	if err := db.Create(&admin).Error; err != nil {
@@ -355,10 +345,7 @@ func TestArchElementSyncReconciler_DetachedAndSelfHeal(t *testing.T) {
 }
 
 func TestIsUserElementStakeholder_AncestorChainAndRelatedDevelopers(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	subOwner := models.User{Username: "st_sub_owner", Name: "SubOwner", Email: "sub@test.local", Password: "x", IsActive: true, Roles: datatypes.JSON(`["developer"]`)}
 	relDev := models.User{Username: "st_rel_dev", Name: "RelDev", Email: "dev@test.local", Password: "x", IsActive: true, Roles: datatypes.JSON(`["developer"]`)}

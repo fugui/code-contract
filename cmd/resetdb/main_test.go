@@ -5,8 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -88,10 +87,7 @@ func TestValidateResetTarget_LocalAndRemoteGuard(t *testing.T) {
 }
 
 func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	// 1. 准备待保留的 5 张平台共享表（users / departments / repositories / architecture_elements / sys_audit_logs）、
 	// 自定义 ModuleSetting，以及各类待清空业务数据与本地 protos/codes 目录
@@ -338,10 +334,7 @@ func TestResetLocalData_TruncatesBusinessPreservesSettingsAndRestoresBuiltins(t 
 }
 
 func TestResetLocalData_ResetSettingsFlag(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 
 	if err := db.Model(&models.ModuleSetting{}).
 		Where("setting_key = ?", "rpc_record_retention_days").

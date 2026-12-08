@@ -69,10 +69,7 @@ func TestAll14ModelsTablePrefixAndMigration(t *testing.T) {
 }
 
 func TestU64NumericMaxUint64RoundTrip(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := setupContractModelTestDB(t)
 
 	now := time.Now().UTC()
 	pm := &PartitionManager{}
@@ -143,10 +140,7 @@ func TestU64NumericMaxUint64RoundTrip(t *testing.T) {
 }
 
 func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := setupContractModelTestDB(t)
 
 	// 准备平台逻辑架构树基线数据 (ADR-36)
 	tree, err := SeedTestProductTree(db, "PARTIAL_IDX", nil)
@@ -285,10 +279,7 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 }
 
 func TestRpcRecordsRangePartitionAndDropPurge(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := setupContractModelTestDB(t)
 
 	pm := &PartitionManager{}
 	now := time.Now().UTC()
@@ -681,10 +672,7 @@ func TestProtoSchemaConstraints_16MBSize_CategoryEnum_AndBackfillCounts(t *testi
 }
 
 func TestMultiTenantProcessMountsAndCrossTenantPortReuse_ADR37(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := setupContractModelTestDB(t)
 
 	var user User
 	if err := db.First(&user).Error; err != nil {

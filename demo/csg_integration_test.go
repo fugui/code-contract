@@ -18,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-contract/config"
 	"code-contract/demo/pkg/crosframe"
 	"code-contract/demo/pkg/payment"
 	"code-contract/demo/pkg/proto/accountpb"
@@ -30,6 +28,7 @@ import (
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/diff"
 	"code-contract/internal/server/discovery"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -1022,10 +1021,7 @@ func TestDemoCSG_ADR37_P1_MultiTenantMountReconcileAndExecute(t *testing.T) {
 	defer agentSrv.Close()
 
 	// 3. 初始化隔离库、Agent、逻辑 ArchProcess 与双租户 Enroll + Reconcile
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB failed: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	var adminUser models.User
 	if err := db.First(&adminUser).Error; err != nil {
 		t.Fatalf("load seed user failed: %v", err)

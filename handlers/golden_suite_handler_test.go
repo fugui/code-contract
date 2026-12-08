@@ -11,11 +11,11 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/diff"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -80,10 +80,7 @@ func createTestUser(t *testing.T, db *gorm.DB, username, role string) (*commonMo
 
 // 核心用例 1: 物理删除源 Session 与分区表后，套件回放依然 100% PASS
 func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	// 1. 初始化标准用户与管理员
@@ -338,10 +335,7 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 
 // 核心用例 2: Anti-IDOR 越权阻断、跨进程混入拦截与动态掩码忽略
 func TestCurateCallChain_AntiIDOR_AndMaskRulesDiffIgnore(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	// 1. 初始化普通用户 A 与普通用户 B
@@ -456,10 +450,7 @@ func TestCurateCallChain_AntiIDOR_AndMaskRulesDiffIgnore(t *testing.T) {
 
 // 核心用例 3: 删除标准架构进程时，存在关联 GoldenSuite 必须 409 Conflict 阻断
 func TestDeleteArchProcess_BlockedWhenGoldenSuiteExists409(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	adminUser, adminToken := createTestUser(t, db, "gs_admin3", config.AdminRole)
@@ -503,10 +494,7 @@ func TestDeleteArchProcess_BlockedWhenGoldenSuiteExists409(t *testing.T) {
 }
 
 func TestListGoldenSuites_FilterByServiceName(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, token := createTestUser(t, db, "dev_gs_filter", "developer")
 
@@ -587,10 +575,7 @@ func TestListGoldenSuites_FilterByServiceName(t *testing.T) {
 }
 
 func TestListGoldenSuites_ProtoServiceExpansion_ADR34(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ServiceName)
-	if err := models.SetupWithDB(db); err != nil {
-		t.Fatalf("SetupWithDB 失败: %v", err)
-	}
+	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, token := createTestUser(t, db, "dev_gs_expand", "developer")
 

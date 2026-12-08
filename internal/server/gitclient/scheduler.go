@@ -83,7 +83,6 @@ func (s *SyncScheduler) TriggerRepoSync(ctx context.Context, repoID uint64, opts
 		if err := s.db.WithContext(ctx).First(&repo, repoID).Error; err != nil {
 			return nil, err
 		}
-		s.throttleByHost(ctx, repo.RepoURL)
 
 		if opts.ProductID == 0 && repo.ProductID != nil {
 			opts.ProductID = *repo.ProductID
@@ -98,6 +97,11 @@ func (s *SyncScheduler) TriggerRepoSync(ctx context.Context, repoID uint64, opts
 			opts.SharedWriteEnabled = s.cfg.Storage.SharedWriteEnabled
 		}
 		opts.TriggerBlastRadius = true
+
+		// 仅在实际需要联网拉取远端 Git 时按主机限速，纯本地缓存扫描不触发限速排队
+		if _, strategy, resolveErr := ResolveEffectiveRepoLocalPathWithPolicy(&repo, opts.CodesDir, opts.CachePolicy, opts.SharedWriteEnabled); resolveErr != nil || strategy != models.GitSyncStrategyLocalCacheOnly {
+			s.throttleByHost(ctx, repo.RepoURL)
+		}
 
 		// 统一走共享缓存四段式流水线
 		return RunFourStagePipeline(ctx, s.db, s.reg, s.broadcaster, repoID, opts)
