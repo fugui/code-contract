@@ -181,6 +181,13 @@ func (m ModuleService) ModuleIDVal() uint64 {
 
 func (ModuleService) TableName() string { return config.TablePrefix + "module_services" }
 
+// ModuleDependency 逻辑依赖来源常量 (ADR-38 M66)
+const (
+	DepSourceManual       = "MANUAL"
+	DepSourceAutoCSGSynth = "AUTO_CSG_SYNTH"
+	DepSourceAutoRPCAttr  = "AUTO_RPC_ATTR"
+)
+
 // ModuleDependency 模块间服务依赖关系表 (contract_module_dependencies, ADR-36 软引用 architecture_elements)
 type ModuleDependency struct {
 	ID                uint64              `gorm:"primaryKey;autoIncrement" json:"id"`
@@ -196,6 +203,7 @@ type ModuleDependency struct {
 	Contract          *ServiceContract    `gorm:"foreignKey:ContractID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"contract,omitempty"`
 	ProviderElementID *uint               `gorm:"column:provider_element_id;index:idx_contract_dep_provider" json:"provider_module_id,omitempty"`
 	ProviderModule    *ArchElementSummary `gorm:"-" json:"provider_module,omitempty"`
+	DepSource         string              `gorm:"size:24;not null;default:'MANUAL'" json:"dep_source"`
 	Description       string              `gorm:"type:text" json:"description"`
 	CreatedBy         uint                `gorm:"not null;default:0" json:"created_by"`
 	CreatedAt         time.Time           `json:"created_at"`

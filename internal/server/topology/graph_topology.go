@@ -70,13 +70,14 @@ type EdgeServiceItem struct {
 	ServiceName  string  `json:"service_name"`
 	InstanceName string  `json:"instance_name,omitempty"`
 	DependencyID uint64  `json:"dependency_id,omitempty"`
+	DepSource    string  `json:"dep_source,omitempty"`
 	Description  string  `json:"description,omitempty"`
 }
 
 // GraphEdge 原子叶子依赖边传输对象
 type GraphEdge struct {
 	ID               string            `json:"id"`                      // 如 "edge_mod_101_mod_102" 或 "edge_mod_101_ext_sys_WeChatPay"
-	Kind             string            `json:"kind"`                    // CROSS_PROCESS | INTRA_PROCESS | EXTERNAL_UNREGISTERED | UNDEPLOYED | REALIZATION
+	Kind             string            `json:"kind"`                    // CROSS_PROCESS | INTRA_PROCESS | EXTERNAL_UNREGISTERED | UNDEPLOYED | REALIZATION | SCHEMA_IMPORT
 	SourceNodeID     string            `json:"source_node_id"`          // 源叶子节点 ID ("mod_101" 或 "proc_7")
 	TargetNodeID     string            `json:"target_node_id"`          // 目标叶子节点 ID ("mod_102" / "ext_sys_WeChatPay" / "ext_ep_10.0.0.8:3306")
 	SrcModuleID      uint64            `json:"src_module_id,omitempty"` // 关联源功能模块 ID
@@ -87,6 +88,8 @@ type GraphEdge struct {
 	ContractID       *uint64           `json:"contract_id,omitempty"`
 	ImplKey          string            `json:"impl_key,omitempty"`
 	DefinerModuleID  *uint64           `json:"definer_module_id,omitempty"`
+	DepSource        string            `json:"dep_source,omitempty"`
+	DecisionLocked   bool              `json:"decision_locked,omitempty"`
 	Services         []EdgeServiceItem `json:"services"` // 聚合的底层服务调用清单
 	ExternalSystem   string            `json:"external_system,omitempty"`
 }
@@ -653,6 +656,8 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 					}
 					edgeMap[expKey] = expEdge
 				}
+				depSrc := normalizeDepSource(dep.DepSource)
+				mergeEdgeDepSource(expEdge, depSrc)
 				implSvcID := impl.ID
 				expEdge.Services = append(expEdge.Services, EdgeServiceItem{
 					ServiceID:    &implSvcID,
@@ -661,6 +666,7 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 					ServiceName:  impl.ServiceName,
 					InstanceName: agentproto.ParseRuntimeServiceName(impl.ServiceName).InstanceName,
 					DependencyID: dep.ID,
+					DepSource:    depSrc,
 					Description:  dep.Description,
 				})
 			}
@@ -737,6 +743,8 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 		if dep.ContractID == nil && svcName != "" {
 			edgeInstName = agentproto.ParseRuntimeServiceName(svcName).InstanceName
 		}
+		depSrc := normalizeDepSource(dep.DepSource)
+		mergeEdgeDepSource(edge, depSrc)
 		edge.Services = append(edge.Services, EdgeServiceItem{
 			ServiceID:    dep.ServiceID,
 			ContractID:   depContractID,
@@ -744,6 +752,7 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 			ServiceName:  svcName,
 			InstanceName: edgeInstName,
 			DependencyID: dep.ID,
+			DepSource:    depSrc,
 			Description:  dep.Description,
 		})
 	}
@@ -753,6 +762,29 @@ func buildLogicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDT
 	}
 
 	return nil
+}
+
+func normalizeDepSource(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return models.DepSourceManual
+	}
+	return s
+}
+
+func mergeEdgeDepSource(edge *GraphEdge, itemSource string) {
+	if edge == nil || itemSource == "" {
+		return
+	}
+	if edge.DepSource == "" {
+		edge.DepSource = itemSource
+		edge.DecisionLocked = itemSource == models.DepSourceManual
+		return
+	}
+	if itemSource == models.DepSourceManual {
+		edge.DepSource = models.DepSourceManual
+		edge.DecisionLocked = true
+	}
 }
 
 // buildPhysicalTopologyGraph 物理进程架构蓝图去 Agent 拓扑与可选环境端点叠加 (F-04, ADR-09, ADR-24 M30b V2, ADR-36 M55)

@@ -234,6 +234,7 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			"GET /api/proto-ownership/duplicate-supplies",
 			"POST /api/proto-ownership/duplicate-supplies/exempt",
 			"POST /api/proto-ownership/duplicate-supplies/remediate",
+			"GET /api/topology/schema-imports",
 		} {
 			if !registered[want] {
 				t.Errorf("expected ADR-36 route %s to be registered", want)
@@ -258,6 +259,7 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodGet, "/api/proto-ownership/duplicate-supplies"},
 			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/exempt"},
 			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/remediate"},
+			{http.MethodGet, "/api/topology/schema-imports"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

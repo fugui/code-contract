@@ -173,6 +173,9 @@ func (r *ArchElementSyncReconciler) ReconcileProduct(ctx context.Context, produc
 	if _, convErr := AutoConvergeHighConfProcessBindings(ctx, r.db, productID, 0); convErr != nil {
 		log.Printf("[ArchReconciler] 警告: ADR-38 高置信进程绑定自动收敛失败 (product=%d): %v", productID, convErr)
 	}
+	if _, depErr := AutoSynthesizeSingleModuleDependencies(ctx, r.db, productID, 0); depErr != nil {
+		log.Printf("[ArchReconciler] 警告: ADR-38 单模块逻辑依赖自动合成失败 (product=%d): %v", productID, depErr)
+	}
 	return summary, nil
 }
 

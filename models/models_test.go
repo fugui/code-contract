@@ -932,3 +932,59 @@ func TestModuleServiceAutoClaimAndLockFields_ADR38(t *testing.T) {
 		t.Fatalf("expected unclaimed with claim_locked=true, got %+v", locked)
 	}
 }
+
+func TestModuleDependencySourceConstraint_ADR38(t *testing.T) {
+	db := setupContractModelTestDB(t)
+	if len(OwnModels()) != 47 {
+		t.Fatalf("expected OwnModels == 47, got %d", len(OwnModels()))
+	}
+
+	svc := ModuleService{
+		ProductID:       1,
+		ModuleElementID: UintPtr(9101),
+		ServiceName:     "dep.v1.ProviderSvc",
+		Source:          ServiceSourceManual,
+	}
+	if err := db.Create(&svc).Error; err != nil {
+		t.Fatalf("create ModuleService failed: %v", err)
+	}
+
+	depManual := ModuleDependency{
+		ProductID:         1,
+		ConsumerElementID: 9102,
+		ServiceID:         &svc.ID,
+		ProviderElementID: UintPtr(9101),
+	}
+	if err := db.Create(&depManual).Error; err != nil {
+		t.Fatalf("create default ModuleDependency failed: %v", err)
+	}
+	if depManual.DepSource != DepSourceManual {
+		t.Fatalf("expected default dep_source=MANUAL, got %q", depManual.DepSource)
+	}
+
+	depAuto := ModuleDependency{
+		ProductID:         1,
+		ConsumerElementID: 9103,
+		ServiceID:         &svc.ID,
+		ProviderElementID: UintPtr(9101),
+		DepSource:         DepSourceAutoCSGSynth,
+	}
+	if err := db.Create(&depAuto).Error; err != nil {
+		t.Fatalf("create AUTO_CSG_SYNTH ModuleDependency failed: %v", err)
+	}
+
+	depRPC := ModuleDependency{
+		ProductID:         1,
+		ConsumerElementID: 9104,
+		ServiceID:         &svc.ID,
+		ProviderElementID: UintPtr(9101),
+		DepSource:         DepSourceAutoRPCAttr,
+	}
+	if err := db.Create(&depRPC).Error; err != nil {
+		t.Fatalf("create AUTO_RPC_ATTR ModuleDependency failed: %v", err)
+	}
+
+	if err := db.Exec(`UPDATE contract_module_dependencies SET dep_source = 'BAD_SRC' WHERE id = ?`, depAuto.ID).Error; err == nil {
+		t.Fatalf("expected chk_contract_dep_source to reject BAD_SRC")
+	}
+}

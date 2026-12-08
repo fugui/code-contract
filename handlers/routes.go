@@ -169,6 +169,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 
 			prod.GET("/arch/topology/graph", GzipMiddleware(), GetTopologyGraph)
 			prod.GET("/arch/topology/static", GetStaticTopology)
+			prod.GET("/topology/schema-imports", GetTopologySchemaImportsHandler)
 
 			// 4.2 拓扑画布双层布局与个人视图书签域 (F-04.3, ADR-15)
 			prod.GET("/arch/topology/layouts", ListTopologyLayouts)

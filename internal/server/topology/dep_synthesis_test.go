@@ -348,3 +348,139 @@ func TestDecideDependencySuggestion_DispatchScopeUpgrade(t *testing.T) {
 		t.Fatalf("DISPATCH 重复批准应幂等: err=%v res2=%+v", err, res2)
 	}
 }
+
+func TestAutoSynthesizeDependencies_SingleModule_LayerGuard_AndIgnoredViolationLock(t *testing.T) {
+	e := newInboxEnv(t)
+	ctx := context.Background()
+	admin := e.op(e.adminUser, true)
+
+	// 1. 构造层次与服务：modA (ap1) 消费 svcB (modB), 同时构造循环 svcC (modA) 被 modB(proc2) 消费但 modB layer 禁止或环路守卫
+	// 先确保 ap1 只绑定 modA，ap2 绑定 modC（已默认绑定）+ modC2（多模块进程）
+	e.bindMod(t, e.modA.ID, e.ap1.ID)
+	svcB := e.newClaimedSvc(t, "auto.v1.ServiceB", e.modB.ID)
+	e.place(t, svcB.ID, e.proc2.ID, models.PlacementStatusActive)
+	svcLayer := e.newClaimedSvc(t, "auto.v1.ServiceLocked", e.modB.ID)
+	e.place(t, svcLayer.ID, e.proc2.ID, models.PlacementStatusActive)
+
+	// proc1 (单模块 modA) 订阅 svcB（可自动合成）与 svcLayer（预先锁定 IGNORED）
+	e.subscribe(t, e.proc1.ID, svcB.ID, svcB.ServiceName, models.PlacementStatusActive)
+	e.subscribe(t, e.proc1.ID, svcLayer.ID, svcLayer.ServiceName, models.PlacementStatusActive)
+
+	// proc1 同时订阅 svcInverse（由低层 modLow 消费高层 modA -> 违反 layer_level 守卫，必须跳过）
+	modLow := models.PlatformArchElement{
+		Identifier: "M66_MOD_LOW", NameCn: "底层模块", NameEn: "M66_MOD_LOW",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID),
+	}
+	mustCreate(t, e.db, &modLow)
+	e.db.Model(&models.ArchProfile{}).Create(&models.ArchProfile{
+		ProductID: e.product.ID, ArchElementID: modLow.ID, ElementType: models.ArchElemTypeModule,
+		Status: models.ArchProfileStatusActive, LayerLevel: 1,
+	})
+	e.db.Model(&models.ArchProfile{}).Create(&models.ArchProfile{
+		ProductID: e.product.ID, ArchElementID: e.modA.ID, ElementType: models.ArchElemTypeModule,
+		Status: models.ArchProfileStatusActive, LayerLevel: 2,
+	})
+	apLow := models.ArchProcess{ProductID: e.product.ID, Code: "ap-low", Name: "LowProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	mustCreate(t, e.db, &apLow)
+	e.bindMod(t, modLow.ID, apLow.ID)
+	procLow := models.Process{AgentID: e.sharedAgent.ID, ArchProcessID: apLow.ID}
+	mustCreate(t, e.db, &procLow)
+	svcFromHigh := e.newClaimedSvc(t, "auto.v1.HighToLowViolation", e.modA.ID)
+	e.place(t, svcFromHigh.ID, e.proc1.ID, models.PlacementStatusActive)
+	e.subscribe(t, procLow.ID, svcFromHigh.ID, svcFromHigh.ServiceName, models.PlacementStatusActive)
+
+	// proc2 额外绑一个 modC2 变成多模块进程，订阅 svcMulti -> 跳过自动合成
+	modC2 := models.PlatformArchElement{
+		Identifier: "M66_MOD_C2", NameCn: "模块C2", NameEn: "M66_MOD_C2",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(e.fg.ID),
+	}
+	mustCreate(t, e.db, &modC2)
+	e.bindMod(t, modC2.ID, e.ap2.ID)
+	svcMulti := e.newClaimedSvc(t, "auto.v1.MultiSkip", e.modB.ID)
+	e.place(t, svcMulti.ID, e.proc2.ID, models.PlacementStatusActive)
+	e.subscribe(t, e.proc2.ID, svcMulti.ID, svcMulti.ServiceName, models.PlacementStatusActive)
+
+	// 预先对 svcLayer 写入 IGNORED 决策锁
+	if _, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{
+		ConsumerArchProcessID: e.ap1.ID,
+		ServiceID:             svcLayer.ID,
+		Decision:              DecisionIgnore,
+		Rationale:             "误报忽略锁",
+	}); err != nil {
+		t.Fatalf("预置 IGNORED 决策锁失败: %v", err)
+	}
+
+	// 2. 配置默认 auto_synthesize_single_module_dep=false -> 零自动合成
+	offRes, err := AutoSynthesizeSingleModuleDependencies(ctx, e.db, e.product.ID, admin.UserID)
+	if err != nil || offRes.CreatedCount != 0 {
+		t.Fatalf("开关默认关闭时期望 CreatedCount=0，实际 res=%+v err=%v", offRes, err)
+	}
+
+	// 3. 开启 auto_synthesize_single_module_dep=true -> 仅合成 svcB (AUTO_CSG_SYNTH)
+	mustCreate(t, e.db, &models.ProtoGovernanceConfig{
+		ProductID:    e.product.ID,
+		Revision:     1,
+		ConfigSHA256: "m66-auto-dep-on",
+		IsActive:     true,
+		ConfigJSON:   datatypes.JSON(`{"version":"v2","global":{"ownership_attribution":{"auto_synthesize_single_module_dep":true}}}`),
+	})
+	onRes, err := AutoSynthesizeSingleModuleDependencies(ctx, e.db, e.product.ID, admin.UserID)
+	if err != nil {
+		t.Fatalf("AutoSynthesizeSingleModuleDependencies 失败: %v", err)
+	}
+	if onRes.CreatedCount != 1 || onRes.SkippedLockedCount != 1 || onRes.SkippedGuardCount != 1 || onRes.SkippedMultiModuleCount < 1 {
+		t.Fatalf("期望 Created=1, SkippedLocked=1, SkippedGuard=1, SkippedMulti>=1, 实际 %+v", onRes)
+	}
+
+	var autoDep models.ModuleDependency
+	if err := e.db.First(&autoDep, onRes.CreatedDepIDs[0]).Error; err != nil {
+		t.Fatalf("查询自动合成依赖失败: %v", err)
+	}
+	if autoDep.DepSource != models.DepSourceAutoCSGSynth || autoDep.ConsumerElementID != e.modA.ID || *autoDep.ServiceID != svcB.ID {
+		t.Fatalf("自动合成依赖属性不符: %+v", autoDep)
+	}
+
+	// 4. 验证 BuildTopologyGraphForProduct 透出 dep_source=AUTO_CSG_SYNTH 与 decision_locked=false
+	graph, err := BuildTopologyGraphForProduct(e.db, e.product.ID, TopologyViewLogical)
+	if err != nil {
+		t.Fatalf("BuildTopologyGraph 失败: %v", err)
+	}
+	foundAutoEdge := false
+	for _, ed := range graph.Edges {
+		if ed.SrcModuleID == uint64(e.modA.ID) && ed.DstModuleID != nil && *ed.DstModuleID == uint64(e.modB.ID) {
+			if ed.DepSource != models.DepSourceAutoCSGSynth || ed.DecisionLocked {
+				t.Fatalf("期望拓扑边 dep_source=AUTO_CSG_SYNTH 且 decision_locked=false, 实际 %+v", ed)
+			}
+			if len(ed.Services) == 0 || ed.Services[0].DepSource != models.DepSourceAutoCSGSynth {
+				t.Fatalf("期望服务明细透出 dep_source, 实际 %+v", ed.Services)
+			}
+			foundAutoEdge = true
+		}
+	}
+	if !foundAutoEdge {
+		t.Fatalf("拓扑图未找到自动合成边 modA -> modB: %+v", graph.Edges)
+	}
+
+	// 5. 逻辑拓扑原地改判 VIOLATION（consumer_arch_process_id=0, consumer_module_id=modA）-> 删除自动边且永久不复活
+	if _, err := DecideDependencySuggestion(ctx, e.db, admin, DecideInput{
+		ConsumerArchProcessID: 0,
+		ConsumerModuleID:      uint64(e.modA.ID),
+		ServiceID:             svcB.ID,
+		Decision:              DecisionViolation,
+		Rationale:             "架构禁止跨模块直调",
+	}); err != nil {
+		t.Fatalf("原地 VIOLATION 改判失败: %v", err)
+	}
+	var remCnt int64
+	e.db.Model(&models.ModuleDependency{}).Where("id = ?", autoDep.ID).Count(&remCnt)
+	if remCnt != 0 {
+		t.Fatalf("原地改判 VIOLATION 后应立即删除 AUTO_CSG_SYNTH 依赖边，剩余=%d", remCnt)
+	}
+	reRes, err := AutoSynthesizeSingleModuleDependencies(ctx, e.db, e.product.ID, admin.UserID)
+	if err != nil {
+		t.Fatalf("重跑自动合成失败: %v", err)
+	}
+	if reRes.CreatedCount != 0 || reRes.SkippedLockedCount != 2 {
+		t.Fatalf("VIOLATION/IGNORED 锁定边永久不得复活 (Created=0, Locked=2)，实际 %+v", reRes)
+	}
+}

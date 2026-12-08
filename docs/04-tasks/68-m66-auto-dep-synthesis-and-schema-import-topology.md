@@ -3,7 +3,7 @@
 - **里程碑编号**：`M66`（`ADR-38` P2）
 - **对应 ADR**：[`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md) & [`ADR-17` v1.0.0](../05-adr/17-topology-single-layer-drilldown-and-layout-ux-adr.md)
 - **关联特性**：`F-04`、`F-05`、`F-60`（端到端场景 `SC-39`）
-- **状态**：`📋 待实施`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M64`（P0）、`M65`（P1）全部验收通过；本阶段严格**零新增物理表**（维持 `48` 张 `contract_*` 自有表），仅对 `contract_module_dependencies` 幂等扩展 1 列 `dep_source`；明确不实施 `TODO-1`（跨 Agent 多机依赖解析）与 `TODO-2`（源码侧 C++ 消费者静态扫描）。
 
 ---
@@ -39,3 +39,11 @@ make clean-bin
 2. 人工标注 `IGNORED` 或 `VIOLATION` 的边（`contract_dependency_decisions`）在后续重复 `Enroll` / `AutoSynthesize` 中永久不被覆盖复活。
 3. Proto `import` 跨模块引用通过 `/api/topology/schema-imports` 与独立叠加图层隔离呈现，100% 不污染 `contract_module_dependencies` 及分层合规审计。
 4. `SC-39` 端到端用例与全仓 `make test`、`make lint`、`make build` 全部零警告通过。
+
+## 4. 实测验收记录 (2026-12-08)
+
+- `66.1`：`TEST_DB_DSN="..." go test -v ./models -run 'TestModuleDependencySourceConstraint_ADR38|TestArchitectureGuard'` 全绿（`OwnModels == 47`，`chk_contract_dep_source` 生效）。
+- `66.2`：`TEST_DB_DSN="..." go test -v ./internal/server/topology -run 'TestAutoSynthesizeDependencies|TestDepSynthesis|TestBuildTopologyGraph'` 全绿（单模块 `AUTO_CSG_SYNTH` 合成、`layer_guard` 跳过、多模块跳过、`IGNORED`/`VIOLATION` 决策锁与 `GraphEdge.dep_source`/`decision_locked` 透出）。
+- `66.3`：`TEST_DB_DSN="..." go test -v ./internal/server/topology ./handlers -run 'TestSchemaImports|TestArchitectureGuard'` 全绿（`GET /api/topology/schema-imports` 仅聚合跨模块 `ImportsJSON` 且零写入 `contract_module_dependencies`）。
+- `66.4`：`cd frontend && npx vitest run src/__tests__/TopologyAutomationM66.test.tsx` 4/4 通过（`SCHEMA_IMPORT` 虚线青色样式、环路隔离、工具栏开关与管理员原地改判动作）。
+- `66.5`：`TEST_DB_DSN="..." go test -v . -run TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd` 通过；`go vet ./...`、`make lint`（0 errors，`lint-arch` 全绿）、`TEST_DB_DSN="..." make test`（后端全包 + 前端 61 文件 / 326 项 Vitest 全绿）及 `make build && make clean-bin` 全绿。

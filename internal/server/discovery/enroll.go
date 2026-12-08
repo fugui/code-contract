@@ -91,16 +91,17 @@ type EnrolledProcessDTO struct {
 
 // EnrollResult 批量物理纳管响应载体
 type EnrollResult struct {
-	AgentID               uint64               `json:"agent_id"`
-	Enrolled              []EnrolledProcessDTO `json:"enrolled"`
-	PlacementsCount       int                  `json:"placements_count"`
-	DependenciesCount     int                  `json:"dependencies_count"`
-	CorrelatedExactCount  int                  `json:"correlated_exact_count,omitempty"`
-	DisambiguatedCount    int                  `json:"disambiguated_count,omitempty"`
-	AutoClaimedCount      int                  `json:"auto_claimed_count,omitempty"`
-	AutoBoundProcessCount int                  `json:"auto_bound_process_count,omitempty"`
-	DecoderReloaded       bool                 `json:"-"`
-	SnapshotID            *uint64              `json:"snapshot_id,omitempty"`
+	AgentID                  uint64               `json:"agent_id"`
+	Enrolled                 []EnrolledProcessDTO `json:"enrolled"`
+	PlacementsCount          int                  `json:"placements_count"`
+	DependenciesCount        int                  `json:"dependencies_count"`
+	CorrelatedExactCount     int                  `json:"correlated_exact_count,omitempty"`
+	DisambiguatedCount       int                  `json:"disambiguated_count,omitempty"`
+	AutoClaimedCount         int                  `json:"auto_claimed_count,omitempty"`
+	AutoBoundProcessCount    int                  `json:"auto_bound_process_count,omitempty"`
+	AutoSynthesizedDepsCount int                  `json:"auto_synthesized_deps_count,omitempty"`
+	DecoderReloaded          bool                 `json:"-"`
+	SnapshotID               *uint64              `json:"snapshot_id,omitempty"`
 }
 
 type enrollRateKey struct {
@@ -801,6 +802,9 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 	}
 	if convRes, convErr := topology.AutoConvergeHighConfProcessBindings(ctx, db, agent.ProductID, in.OperatorID); convErr == nil && convRes != nil {
 		res.AutoBoundProcessCount = convRes.CreatedCount
+	}
+	if depRes, depErr := topology.AutoSynthesizeSingleModuleDependencies(ctx, db, agent.ProductID, in.OperatorID); depErr == nil && depRes != nil {
+		res.AutoSynthesizedDepsCount = depRes.CreatedCount
 	}
 
 	// 事务提交成功后立即失效缓存并刷新 AUTO 快照（同步执行，避免并发读脏与单测删库竞争）

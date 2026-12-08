@@ -70,6 +70,7 @@ export interface EdgeServiceItem {
   contract_id?: number;
   impl_key?: string;
   dependency_id?: number;
+  dep_source?: string;
   description?: string;
 }
 
@@ -79,7 +80,8 @@ export type EdgeKind =
   | 'HYBRID_PROCESS'
   | 'EXTERNAL_UNREGISTERED'
   | 'UNDEPLOYED'
-  | 'REALIZATION';
+  | 'REALIZATION'
+  | 'SCHEMA_IMPORT';
 
 export interface GraphEdge {
   id: string;
@@ -94,8 +96,32 @@ export interface GraphEdge {
   contract_id?: number;
   impl_key?: string;
   definer_module_id?: number;
+  dep_source?: string;
+  decision_locked?: boolean;
   services: EdgeServiceItem[];
   external_system?: string;
+}
+
+export interface SchemaImportEdgeDTO {
+  source_module_id: number;
+  source_module_code: string;
+  source_module_name: string;
+  source_subsystem_id?: number;
+  target_module_id: number;
+  target_module_code: string;
+  target_module_name: string;
+  target_subsystem_id?: number;
+  import_paths: string[];
+  file_count: number;
+}
+
+export interface SchemaImportsResponseDTO {
+  product_id: number;
+  edges: SchemaImportEdgeDTO[];
+  summary: {
+    edge_count: number;
+    file_count: number;
+  };
 }
 
 export interface TopologyGraphDTO {

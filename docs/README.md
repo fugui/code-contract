@@ -89,7 +89,7 @@ docs/
 │   ├── 62-m60-remediation-dashboard-notifications-and-e2e.md        # 【M60 作战卡 | ✅ 已交付】大盘收敛率卡片、站内通知联动与全链路验收 (ADR-35)
 │   ├── 66-m64-proto-ownership-materialization-and-duplicate-closure.md # 【M64 作战卡 | ✅ 已交付】设计期 Proto 归属物化、子系统回退与重复供给闭环 (ADR-38 P0)
 │   ├── 67-m65-tier1c-supply-hint-auto-claim-and-process-binding.md   # 【M65 作战卡 | ✅ 已交付】Tier 1c 供给消歧、服务自动认领与进程高置信自动绑定 (ADR-38 P1)
-│   └── 68-m66-auto-dep-synthesis-and-schema-import-topology.md      # 【M66 作战卡 | 📋 待实施】逻辑依赖自动合成、SCHEMA_IMPORT 分层图层与拓扑自动生长 (ADR-38 P2)
+│   └── 68-m66-auto-dep-synthesis-and-schema-import-topology.md      # 【M66 作战卡 | ✅ 已交付】逻辑依赖自动合成、SCHEMA_IMPORT 分层图层与拓扑自动生长 (ADR-38 P2)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦

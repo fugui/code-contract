@@ -304,12 +304,20 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 		return nil, ErrDecideInvalidInput
 	}
 
-	var ap models.ArchProcess
-	if err := db.WithContext(ctx).First(&ap, in.ConsumerArchProcessID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrArchProcessNotFound
+	var productID uint
+	if in.ConsumerArchProcessID > 0 {
+		var ap models.ArchProcess
+		if err := db.WithContext(ctx).First(&ap, in.ConsumerArchProcessID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrArchProcessNotFound
+			}
+			return nil, err
 		}
-		return nil, err
+		productID = ap.ProductID
+	} else if (rawDec == DecisionIgnore || rawDec == DecisionViolation) && in.ConsumerModuleID > 0 {
+		productID = 0
+	} else {
+		return nil, ErrArchProcessNotFound
 	}
 
 	var svc models.ModuleService
@@ -322,29 +330,39 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 	if !svc.IsClaimed() {
 		return nil, ErrModuleServiceNotFound
 	}
-	if ap.ProductID != svc.ProductID {
+	if productID > 0 && productID != svc.ProductID {
 		return nil, ErrArchProcessNotFound
 	}
+	productID = svc.ProductID
 
-	snap, err := LoadProductArchSnapshot(db.WithContext(ctx), ap.ProductID)
+	snap, err := LoadProductArchSnapshot(db.WithContext(ctx), productID)
 	if err != nil {
 		return nil, err
 	}
 	apModIDs := make([]uint64, 0)
 	apModSet := make(map[uint64]bool)
-	for _, b := range snap.BindingsByProcID[in.ConsumerArchProcessID] {
-		if snap.ModuleKind(b.ModuleElementID) != models.ModuleKindBusiness {
-			continue
+	if in.ConsumerArchProcessID > 0 {
+		for _, b := range snap.BindingsByProcID[in.ConsumerArchProcessID] {
+			if snap.ModuleKind(b.ModuleElementID) != models.ModuleKindBusiness {
+				continue
+			}
+			mID := uint64(b.ModuleElementID)
+			if !apModSet[mID] {
+				apModSet[mID] = true
+				apModIDs = append(apModIDs, mID)
+			}
 		}
-		mID := uint64(b.ModuleElementID)
-		if !apModSet[mID] {
-			apModSet[mID] = true
-			apModIDs = append(apModIDs, mID)
+		sort.Slice(apModIDs, func(i, j int) bool { return apModIDs[i] < apModIDs[j] })
+		if len(apModIDs) == 0 {
+			return nil, ErrModuleNotFound
 		}
-	}
-	sort.Slice(apModIDs, func(i, j int) bool { return apModIDs[i] < apModIDs[j] })
-	if len(apModIDs) == 0 {
-		return nil, ErrModuleNotFound
+	} else {
+		el, ok := snap.ElementsByID[uint(in.ConsumerModuleID)]
+		if !ok || el.Type != models.ArchElemTypeModule {
+			return nil, ErrModuleNotFound
+		}
+		apModSet[in.ConsumerModuleID] = true
+		apModIDs = []uint64{in.ConsumerModuleID}
 	}
 
 	if rawDec == DecisionApprove {
@@ -499,6 +517,12 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 			}).Create(&row).Error; err != nil {
 				return err
 			}
+			// 原地改判为 IGNORED / VIOLATION 时，清理同元组自动合成依赖边（绝不删除 MANUAL 边）
+			if err := tx.Where("consumer_element_id = ? AND service_id = ? AND dep_source <> ?",
+				uint(mID), svc.ID, models.DepSourceManual).
+				Delete(&models.ModuleDependency{}).Error; err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -507,4 +531,199 @@ func DecideDependencySuggestion(ctx context.Context, db *gorm.DB, op Operator, i
 	}
 
 	return &DecideResult{Decision: dbDecision}, nil
+}
+
+// AutoSynthesizeDepsResult 汇总单模块高置信 CSG 依赖自动合成统计 (ADR-38 M66)。
+type AutoSynthesizeDepsResult struct {
+	CreatedCount            int      `json:"created_count"`
+	SkippedLockedCount      int      `json:"skipped_locked_count"`
+	SkippedGuardCount       int      `json:"skipped_guard_count"`
+	SkippedMultiModuleCount int      `json:"skipped_multi_module_count"`
+	CreatedDepIDs           []uint64 `json:"created_dep_ids,omitempty"`
+}
+
+func isDepGuardRejectedErr(err error) bool {
+	var layerErr *LayerViolationError
+	var cycErr *CyclicDependencyError
+	return errors.As(err, &layerErr) ||
+		errors.As(err, &cycErr) ||
+		errors.Is(err, ErrSelfDependency) ||
+		errors.Is(err, ErrDuplicateDependency) ||
+		errors.Is(err, ErrDuplicateContractDependency)
+}
+
+// AutoSynthesizeSingleModuleDependencies 将单业务模块宿主进程的高置信 CSG ProcessDependency 自动合成为
+// dep_source='AUTO_CSG_SYNTH' 的逻辑依赖，严格执行分层/环路守卫与 IGNORED/VIOLATION 决策锁定保护 (O-4)。
+func AutoSynthesizeSingleModuleDependencies(
+	ctx context.Context,
+	db *gorm.DB,
+	productID uint,
+	operatorID uint,
+) (*AutoSynthesizeDepsResult, error) {
+	out := &AutoSynthesizeDepsResult{}
+	if db == nil {
+		return out, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	ownCfg := LoadProductOwnershipConfig(ctx, db, productID)
+	if !ownCfg.EffectiveAutoSynthesizeSingleModuleDep() {
+		return out, nil
+	}
+
+	var procDeps []models.ProcessDependency
+	pdQ := db.WithContext(ctx).
+		Preload("Agent").
+		Preload("ConsumerArchProcess").
+		Preload("Service").
+		Joins("JOIN contract_agents a ON a.id = contract_process_dependencies.agent_id").
+		Where("contract_process_dependencies.status <> ? AND contract_process_dependencies.service_id IS NOT NULL", models.PlacementStatusRetired)
+	if productID > 0 {
+		pdQ = pdQ.Where("a.product_id = ?", productID)
+	}
+	if err := pdQ.
+		Order("contract_process_dependencies.consumer_arch_process_id ASC, contract_process_dependencies.service_id ASC").
+		Find(&procDeps).Error; err != nil {
+		return nil, err
+	}
+	if len(procDeps) == 0 {
+		return out, nil
+	}
+
+	snap, err := LoadProductArchSnapshot(db.WithContext(ctx), productID)
+	if err != nil {
+		return nil, err
+	}
+	modsByAP := make(map[uint64][]*models.ArchElementSummary)
+	for apID, bindings := range snap.BindingsByProcID {
+		seenMod := make(map[uint]bool, len(bindings))
+		for _, b := range bindings {
+			if seenMod[b.ModuleElementID] || snap.ModuleKind(b.ModuleElementID) != models.ModuleKindBusiness {
+				continue
+			}
+			if summary := snap.ModuleSummary(b.ModuleElementID); summary != nil {
+				seenMod[b.ModuleElementID] = true
+				modsByAP[apID] = append(modsByAP[apID], summary)
+			}
+		}
+		sort.Slice(modsByAP[apID], func(i, j int) bool { return modsByAP[apID][i].ID < modsByAP[apID][j].ID })
+	}
+
+	var existingDeps []models.ModuleDependency
+	depQ := db.WithContext(ctx)
+	if productID > 0 {
+		depQ = depQ.Where("product_id = ?", productID)
+	}
+	if err := depQ.Find(&existingDeps).Error; err != nil {
+		return nil, err
+	}
+	depByModSvc := make(map[[2]uint64]bool, len(existingDeps))
+	depByModContract := make(map[[2]uint64]bool)
+	for _, d := range existingDeps {
+		cid := uint64(d.ConsumerElementID)
+		if d.ServiceID != nil {
+			depByModSvc[[2]uint64{cid, *d.ServiceID}] = true
+		}
+		if d.ContractID != nil {
+			depByModContract[[2]uint64{cid, *d.ContractID}] = true
+		}
+	}
+
+	var decisions []models.DependencyDecision
+	decQ := db.WithContext(ctx)
+	if productID > 0 {
+		decQ = decQ.Where("product_id = ?", productID)
+	}
+	if err := decQ.Find(&decisions).Error; err != nil {
+		return nil, err
+	}
+	lockedByModSvc := make(map[[2]uint64]bool, len(decisions))
+	for _, dd := range decisions {
+		if dd.Decision == models.DepDecisionIgnored || dd.Decision == models.DepDecisionViolation {
+			lockedByModSvc[[2]uint64{uint64(dd.ConsumerElementID), dd.ServiceID}] = true
+		}
+	}
+
+	type edgeKey struct {
+		consumerAPID uint64
+		serviceID    uint64
+	}
+	seenEdges := make(map[edgeKey]bool)
+
+	for _, pd := range procDeps {
+		if pd.Agent == nil || pd.Agent.Scope != models.ScopeShared {
+			continue
+		}
+		if pd.ConsumerArchProcess == nil || pd.ConsumerArchProcess.Lifecycle != models.ArchProcLifecycleConfirmed {
+			continue
+		}
+		if pd.Service == nil || !pd.Service.IsClaimed() {
+			continue
+		}
+		ek := edgeKey{consumerAPID: pd.ConsumerArchProcessID, serviceID: pd.Service.ID}
+		if seenEdges[ek] {
+			continue
+		}
+		seenEdges[ek] = true
+
+		apMods := modsByAP[pd.ConsumerArchProcessID]
+		if len(apMods) == 0 {
+			continue
+		}
+		if len(apMods) > 1 {
+			out.SkippedMultiModuleCount++
+			continue
+		}
+
+		consumerModID := apMods[0].ID
+		provModID := pd.Service.ModuleElementIDVal()
+		if uint64(consumerModID) == uint64(provModID) {
+			continue
+		}
+
+		pair := [2]uint64{uint64(consumerModID), pd.Service.ID}
+		if depByModSvc[pair] {
+			continue
+		}
+		if pd.Service.ContractID != nil && depByModContract[[2]uint64{uint64(consumerModID), *pd.Service.ContractID}] {
+			continue
+		}
+		if lockedByModSvc[pair] {
+			out.SkippedLockedCount++
+			continue
+		}
+
+		svcID := pd.Service.ID
+		provIDCopy := provModID
+		dep := models.ModuleDependency{
+			ProductID:         pd.Service.ProductID,
+			ConsumerElementID: consumerModID,
+			ServiceID:         &svcID,
+			ProviderElementID: &provIDCopy,
+			DepSource:         models.DepSourceAutoCSGSynth,
+			Description:       "ADR-38 单模块进程 CSG 订阅自动合成",
+			CreatedBy:         operatorID,
+		}
+		txErr := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&dep).Error; err != nil {
+				return err
+			}
+			return ValidateDependencyGuard(tx, &dep)
+		})
+		if txErr != nil {
+			if isDepGuardRejectedErr(txErr) {
+				out.SkippedGuardCount++
+				continue
+			}
+			return nil, txErr
+		}
+
+		depByModSvc[pair] = true
+		out.CreatedCount++
+		out.CreatedDepIDs = append(out.CreatedDepIDs, dep.ID)
+	}
+
+	return out, nil
 }

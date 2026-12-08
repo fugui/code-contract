@@ -3,7 +3,7 @@
 - **文档编号**：`38-proto-ownership-materialization-and-automated-topology-adr.md`
 - **文档版本**：`v0.2.1`
 - **日期**：`2026-12-08`
-- **状态**：✅ Accepted（已拍板定稿，待排期实施 —— `Q1~Q5` 全部按建议方案闭环，并吸纳评审补充的 4 项机制）
+- **状态**：✅ Implemented（已全量实施交付：M64 ~ M66，通过全量门禁与 SC-39 端到端闭环；TODO-1/TODO-2 严守不实施边界）
 - **关联特性**：`F-01`（平台逻辑架构映射）、`F-02`（模块服务契约）、`F-04`（分层复合架构拓扑）、`F-05`（实测调用拓扑还原）、`F-18`（活体参考文档与契约血缘）、`F-26`（MR 破坏性变更影响面）、`F-33`（CSG 现网服务自动发现）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：

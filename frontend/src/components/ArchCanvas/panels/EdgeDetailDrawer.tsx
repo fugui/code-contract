@@ -1,15 +1,24 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Drawer } from '@code/common';
 import type { GraphNode, RollupEdgeModel } from '../../../types/topology_graph';
 import { ArrowDown, AlertTriangle, FileText, Info, Target } from 'lucide-react';
+
+export interface EdgeOverridePayload {
+  consumer_module_id: number;
+  service_id: number;
+  consumer_arch_process_id?: number;
+  decision: 'IGNORE' | 'VIOLATION';
+}
 
 export interface EdgeDetailDrawerProps {
   open: boolean;
   onClose: () => void;
   edge: RollupEdgeModel | null;
   nodeMap?: ReadonlyMap<string, GraphNode> | Record<string, GraphNode>;
+  isAdmin?: boolean;
   onFocusScope?: (scopeId: string) => void;
   onViewRpcRecord?: (recordId: string) => void;
+  onOverrideAutoDep?: (payload: EdgeOverridePayload) => Promise<void>;
 }
 
 const NODE_TYPE_ZH_LABEL: Record<string, string> = {
@@ -104,14 +113,43 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
   onClose,
   edge,
   nodeMap,
+  isAdmin = false,
   onFocusScope,
   onViewRpcRecord,
+  onOverrideAutoDep,
 }) => {
+  const [overridingKey, setOverridingKey] = useState<string | null>(null);
   if (!edge) return null;
 
   const totalCalls = edge.totalCalls || 0;
   const sourceEp = resolveEndpointDisplay(edge.source, nodeMap);
   const targetEp = resolveEndpointDisplay(edge.target, nodeMap);
+  const isSchemaImport = edge.kind === 'SCHEMA_IMPORT';
+  const rawEdges = edge.rawEdges || [];
+  const hasManualLock = rawEdges.some(
+    (re) => re.decision_locked || re.dep_source === 'MANUAL'
+  );
+  const hasAutoDep = rawEdges.some(
+    (re) => re.dep_source === 'AUTO_CSG_SYNTH' || re.dep_source === 'AUTO_RPC_ATTR'
+  );
+  const srcModIdNum = rawEdges.find((re) => Boolean(re.src_module_id))?.src_module_id ?? 0;
+  const srcProcIdNum = rawEdges.find((re) => Boolean(re.src_process_id))?.src_process_id;
+
+  const handleOverride = async (serviceId: number, decision: 'IGNORE' | 'VIOLATION') => {
+    if (!onOverrideAutoDep || !srcModIdNum || !serviceId) return;
+    const key = `${serviceId}:${decision}`;
+    setOverridingKey(key);
+    try {
+      await onOverrideAutoDep({
+        consumer_module_id: srcModIdNum,
+        service_id: serviceId,
+        consumer_arch_process_id: srcProcIdNum,
+        decision,
+      });
+    } finally {
+      setOverridingKey(null);
+    }
+  };
 
   return (
     <Drawer
@@ -182,9 +220,37 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
           <div className="code-edge-detail__row">
             <span className="code-edge-detail__label">连线分类:</span>
             <span className="code-edge-detail__value">
-              {edge.kind === 'HYBRID_PROCESS' ? 'HYBRID_PROCESS (混合同/跨进程)' : edge.kind}
+              {isSchemaImport
+                ? 'SCHEMA_IMPORT (Proto 模型只读引用)'
+                : edge.kind === 'HYBRID_PROCESS'
+                ? 'HYBRID_PROCESS (混合同/跨进程)'
+                : edge.kind}
             </span>
+            {!isSchemaImport && hasAutoDep && !hasManualLock && (
+              <span
+                className="code-arch-badge code-arch-badge--consume"
+                data-testid="edge-dep-source-auto"
+              >
+                自动推导
+              </span>
+            )}
+            {!isSchemaImport && hasManualLock && (
+              <span
+                className="code-arch-badge code-arch-badge--provide"
+                data-testid="edge-dep-source-manual"
+              >
+                人工锁定
+              </span>
+            )}
           </div>
+          {isSchemaImport && (
+            <div className="code-edge-detail__info-alert" data-testid="edge-schema-import-readonly-banner">
+              <Info size={14} />
+              <span>
+                只读 Proto 模型引用图层（跨模块 .proto import 关系，不计入运行期 RPC 依赖与分层合规告警）。
+              </span>
+            </div>
+          )}
           {edge.kind === 'HYBRID_PROCESS' && (() => {
             const sharedIds = Array.from(
               new Set((edge.rawEdges || []).flatMap((re) => re.shared_process_ids || []))
@@ -257,19 +323,69 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
               <tr>
                 <th>序号</th>
                 <th>服务契约名称</th>
+                <th>来源</th>
                 <th>描述说明</th>
               </tr>
             </thead>
             <tbody>
-              {edge.services.map((svc, idx) => (
-                <tr key={`${svc.service_name}-${idx}`}>
-                  <td>{idx + 1}</td>
-                  <td>
-                    <code className="font-mono text-xs">{svc.service_name}</code>
-                  </td>
-                  <td>{svc.description || '-'}</td>
-                </tr>
-              ))}
+              {edge.services.map((svc, idx) => {
+                const isAutoSvc =
+                  !isSchemaImport &&
+                  Boolean(svc.dep_source) &&
+                  svc.dep_source !== 'MANUAL';
+                const canOverride =
+                  isAdmin &&
+                  Boolean(onOverrideAutoDep) &&
+                  isAutoSvc &&
+                  Boolean(svc.service_id) &&
+                  srcModIdNum > 0;
+                return (
+                  <tr key={`${svc.service_name}-${idx}`}>
+                    <td>{idx + 1}</td>
+                    <td>
+                      <code className="font-mono text-xs">{svc.service_name}</code>
+                    </td>
+                    <td>
+                      {isSchemaImport ? (
+                        <span className="code-arch-badge">模型引用</span>
+                      ) : isAutoSvc ? (
+                        <span className="code-arch-badge code-arch-badge--consume">
+                          自动推导
+                        </span>
+                      ) : (
+                        <span className="code-arch-badge code-arch-badge--provide">
+                          人工锁定
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <div>{svc.description || '-'}</div>
+                      {canOverride && svc.service_id && (
+                        <div style={{ display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="code-btn code-btn--secondary code-btn--xs"
+                            data-testid={`edge-override-ignore-${svc.service_id}`}
+                            disabled={overridingKey !== null}
+                            onClick={() => void handleOverride(svc.service_id!, 'IGNORE')}
+                          >
+                            忽略 (IGNORED)
+                          </button>
+                          <button
+                            type="button"
+                            className="code-btn code-btn--secondary code-btn--xs"
+                            data-testid={`edge-override-violation-${svc.service_id}`}
+                            disabled={overridingKey !== null}
+                            onClick={() => void handleOverride(svc.service_id!, 'VIOLATION')}
+                          >
+                            标记违规 (VIOLATION)
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

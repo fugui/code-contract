@@ -584,6 +584,17 @@ END $$;
 	if err := ensureADR38ProtoOwnershipConstraints(DB); err != nil {
 		return fmt.Errorf("初始化 ADR-38 Proto 归属物化约束失败: %w", err)
 	}
+	depSourceSQL := `
+UPDATE contract_module_dependencies SET dep_source = 'MANUAL' WHERE dep_source IS NULL OR dep_source = '';
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_dep_source') THEN
+        ALTER TABLE contract_module_dependencies ADD CONSTRAINT chk_contract_dep_source CHECK (dep_source IN ('MANUAL','AUTO_CSG_SYNTH','AUTO_RPC_ATTR'));
+    END IF;
+END $$;`
+	if err := DB.Exec(depSourceSQL).Error; err != nil {
+		return fmt.Errorf("初始化 ADR-38 ModuleDependency.dep_source 约束失败: %w", err)
+	}
 	if err := pm.EnsureArchProcessPartitionIndexes(DB); err != nil {
 		return fmt.Errorf("初始化 M30b RPC 记录分区物理归因索引失败: %w", err)
 	}

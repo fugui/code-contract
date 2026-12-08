@@ -94,6 +94,8 @@ export interface ArchCanvasToolbarProps {
   onToggleFoldHubEdges?: (enabled: boolean) => void;
   showRealization?: boolean;
   onToggleShowRealization?: (show: boolean) => void;
+  showSchemaImports?: boolean;
+  onToggleShowSchemaImports?: (show: boolean) => void;
   contractMode?: 'AGG' | 'EXPAND';
   onContractModeChange?: (mode: 'AGG' | 'EXPAND') => void;
   hasUnsavedDraft?: boolean;
@@ -157,6 +159,8 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
   onToggleFoldHubEdges,
   showRealization = true,
   onToggleShowRealization,
+  showSchemaImports = false,
+  onToggleShowSchemaImports,
   contractMode = 'AGG',
   onContractModeChange,
   hasUnsavedDraft = false,
@@ -211,6 +215,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
     if (hideIsolated) count += 1;
     if (!foldHubEdges) count += 1;
     if (view === 'LOGICAL' && !showRealization) count += 1;
+    if (view === 'LOGICAL' && showSchemaImports) count += 1;
     if (view === 'LOGICAL' && contractMode === 'EXPAND') count += 1;
     return count;
   }, [
@@ -222,6 +227,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
     foldHubEdges,
     view,
     showRealization,
+    showSchemaImports,
     contractMode,
   ]);
 
@@ -314,6 +320,14 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
         key: 'hide-realization',
         label: '已隐藏实现虚线',
         onRemove: () => onToggleShowRealization(true),
+      });
+    }
+
+    if (view === 'LOGICAL' && showSchemaImports && onToggleShowSchemaImports) {
+      chips.push({
+        key: 'show-schema-imports',
+        label: '图层: Proto 模型引用',
+        onRemove: () => onToggleShowSchemaImports(false),
       });
     }
 
@@ -656,7 +670,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
               )}
             </div>
 
-            {view === 'LOGICAL' && (onToggleShowRealization || onContractModeChange) && (
+            {view === 'LOGICAL' && (onToggleShowRealization || onToggleShowSchemaImports || onContractModeChange) && (
               <div className="code-arch-filter-popover__section">
                 <span className="code-arch-filter-popover__title">接口与实现图层</span>
                 {onToggleShowRealization && (
@@ -668,6 +682,18 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
                       data-testid="toggle-realization"
                     />
                     <span>◁⋯ 显示接口实现关系</span>
+                  </label>
+                )}
+
+                {onToggleShowSchemaImports && (
+                  <label className="code-arch-toolbar__checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={showSchemaImports}
+                      onChange={(e) => onToggleShowSchemaImports(e.target.checked)}
+                      data-testid="toggle-schema-imports"
+                    />
+                    <span>◇⋯ 显示 Proto 模型引用 (SCHEMA_IMPORT)</span>
                   </label>
                 )}
 

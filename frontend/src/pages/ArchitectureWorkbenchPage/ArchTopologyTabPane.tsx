@@ -6,6 +6,8 @@ import { useModuleUser } from '../../context/ModuleUserContext';
 import { useProductContext } from '../../context/ProductContext';
 import * as archApi from '../../api/arch';
 import * as recordingApi from '../../api/recording';
+import * as topologyApi from '../../api/topology';
+import type { SchemaImportEdgeDTO } from '../../types/topology_graph';
 import * as agentApi from '../../api/agent';
 import type { Agent } from '../../types';
 import {
@@ -71,7 +73,7 @@ import {
   type NodeInspectTab,
 } from '../../components/ArchCanvas/panels/NodeInspectDrawer';
 import { computeNodeRelations } from '../../components/ArchCanvas/model/noiseReduction';
-import { EdgeDetailDrawer } from '../../components/ArchCanvas/panels/EdgeDetailDrawer';
+import { EdgeDetailDrawer, type EdgeOverridePayload } from '../../components/ArchCanvas/panels/EdgeDetailDrawer';
 import { VisibilityGuardDialog } from '../../components/ArchCanvas/panels/VisibilityGuardDialog';
 import { TopologyBookmarkDrawer } from '../../components/ArchCanvas/panels/TopologyBookmarkDrawer';
 import { PacketAnatomyDrawer } from '../../components/PacketAnatomyDrawer/PacketAnatomyDrawer';
@@ -330,6 +332,8 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
   const [hideIsolated, setHideIsolated] = useState<boolean>(initialUrlState.hideIsolated);
   const [foldHubEdges, setFoldHubEdges] = useState<boolean>(initialUrlState.foldHubEdges);
   const [showRealization, setShowRealization] = useState<boolean>(initialUrlState.showRealization);
+  const [showSchemaImports, setShowSchemaImports] = useState<boolean>(false);
+  const [schemaImportEdges, setSchemaImportEdges] = useState<SchemaImportEdgeDTO[]>([]);
   const [contractMode, setContractMode] = useState<'AGG' | 'EXPAND'>(initialUrlState.contractMode);
   const [expandedHubNodeIds, setExpandedHubNodeIds] = useState<Set<string>>(new Set());
 
@@ -1202,6 +1206,83 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     [focusScope, expandState, applyVisibilityChange]
   );
 
+  const loadSchemaImports = useCallback(
+    async (_productId?: number | null) => {
+      void _productId;
+      try {
+        const res = await topologyApi.getTopologySchemaImports();
+        setSchemaImportEdges(res.edges || []);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '加载跨模块 Proto 引用图层失败');
+      }
+    },
+    [toast]
+  );
+
+  useEffect(() => {
+    if (view === 'LOGICAL' && showSchemaImports) {
+      void loadSchemaImports(activeProductId);
+    } else if (!showSchemaImports) {
+      setSchemaImportEdges([]);
+    }
+  }, [view, showSchemaImports, loadSchemaImports, activeProductId]);
+
+  const combinedEdges = useMemo<GraphEdge[]>(() => {
+    const base = graphData?.edges ?? [];
+    if (view !== 'LOGICAL' || !showSchemaImports || schemaImportEdges.length === 0) {
+      return base;
+    }
+    const nodeIds = new Set((graphData?.nodes ?? []).map((n) => n.id));
+    const extra: GraphEdge[] = [];
+    for (const se of schemaImportEdges) {
+      const sourceNodeId = `mod_${se.source_module_id}`;
+      const targetNodeId = `mod_${se.target_module_id}`;
+      if (!nodeIds.has(sourceNodeId) || !nodeIds.has(targetNodeId)) {
+        continue;
+      }
+      extra.push({
+        id: `schema_import_${se.source_module_id}_${se.target_module_id}`,
+        kind: 'SCHEMA_IMPORT',
+        source_node_id: sourceNodeId,
+        target_node_id: targetNodeId,
+        src_module_id: se.source_module_id,
+        dst_module_id: se.target_module_id,
+        services: se.import_paths.map((p) => ({
+          service_name: p,
+          description: `Proto 模型引用 (${se.file_count} 文件)`,
+        })),
+      });
+    }
+    return [...base, ...extra];
+  }, [graphData?.edges, graphData?.nodes, view, showSchemaImports, schemaImportEdges]);
+
+  const handleOverrideAutoDep = useCallback(
+    async (payload: EdgeOverridePayload) => {
+      try {
+        await archApi.decideDependencySuggestion({
+          consumer_arch_process_id: payload.consumer_arch_process_id ?? 0,
+          service_id: payload.service_id,
+          consumer_module_id: payload.consumer_module_id,
+          decision: payload.decision,
+          rationale:
+            payload.decision === 'IGNORE'
+              ? '拓扑画布原地标记为忽略并锁定'
+              : '拓扑画布原地标记为架构违规并锁定',
+        });
+        toast.success(
+          payload.decision === 'IGNORE'
+            ? '已将该自动推导依赖标记为忽略并永久锁定'
+            : '已将该自动推导依赖标记为架构违规并永久锁定'
+        );
+        setIsEdgeDrawerOpen(false);
+        await loadGraph(view, envAgentId, physicalGroupMode);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '原地改判自动推导依赖失败');
+      }
+    },
+    [toast, loadGraph, view, envAgentId, physicalGroupMode]
+  );
+
   // 搜索候选点选后自动跨层切换 focusScope 并飞跃定位 + 2s 脉冲高亮
   const handleSelectSearchCandidate = useCallback(
     (candidate: GraphNode) => {
@@ -1425,6 +1506,8 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           setShowRealization(show);
           updateUrlParams(buildTopoUrlParams({ showRealization: show }));
         }}
+        showSchemaImports={showSchemaImports}
+        onToggleShowSchemaImports={(show) => setShowSchemaImports(show)}
         contractMode={contractMode}
         onContractModeChange={(mode) => {
           setContractMode(mode);
@@ -1560,7 +1643,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
 
         <ArchCanvas
           nodes={graphData?.nodes ?? []}
-          edges={graphData?.edges ?? []}
+          edges={combinedEdges}
           expandState={expandState}
           onToggleExpand={handleToggleExpand}
           onSelectNode={handleSelectNode}
@@ -1686,11 +1769,13 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         onClose={() => setIsEdgeDrawerOpen(false)}
         edge={selectedEdge}
         nodeMap={graphNodeMap}
+        isAdmin={isAdmin}
         onFocusScope={(targetScope) => {
           setIsEdgeDrawerOpen(false);
           handleFocusScopeChange(targetScope);
         }}
         onViewRpcRecord={handleViewRpcRecord}
+        onOverrideAutoDep={handleOverrideAutoDep}
       />
 
       {/* 采样报文四段解剖抽屉 */}

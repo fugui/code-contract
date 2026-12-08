@@ -93,6 +93,8 @@ export const RollupEdge: React.FC<EdgeProps<ArchCanvasEdge>> = ({
   );
   const labelText = isHubSummary
     ? `+${foldedPeerCount} 个节点`
+    : data?.kind === 'SCHEMA_IMPORT'
+    ? `引用 · ${contractCount} 文件`
     : data?.totalCalls && data.totalCalls > 0
     ? `∑ ${data.totalCalls.toLocaleString()}`
     : data?.kind === 'HYBRID_PROCESS'
