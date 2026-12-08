@@ -1,10 +1,10 @@
 # 架构与活体契约治理 (`code-contract`) HTTP / SSE 与主从通信接口契约规范
 
 - **文档编号**：`01-http-api-contract.md`
-- **文档版本**：v1.20.0
-- **更新日期**：2026-12-07
+- **文档版本**：v1.21.0
+- **更新日期**：2026-12-08
 - **归属阶段**：阶段三：接口与数据契约冻结 (`03-api`)
-- **状态**：M1~M62 接口全量交付 (`✅ 已交付`)；**依据 `ADR-37` (`M63` P2) 新增多租户环境健康状态、漂移事件流接口及 `409 AMBIGUOUS_TARGET` 候选重试契约**
+- **状态**：M1~M63 接口全量交付 (`✅ 已交付`)；**依据 `ADR-38` (`M64 ~ M66`) 冻结 Proto 归属物化、缺口导出、重复供给闭环与 `SCHEMA_IMPORT` 只读图层接口契约**
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.21.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-37`](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)
 
 ### 修订记录
@@ -617,3 +617,57 @@
 | `POST` | `/api/remediation/plans/:plan_id/decisions` | `ElementOwnerOrAdmin` + `ProductCtx` | Body: `{ decisions: [{ item_id, decision: "APPROVED"\|"REJECTED"\|"DEFERRED", reject_reason?, add_repo_exempt?, exempt_scope? }] }` | `200`: 校验祖先链 `owner_id` 与冻结不可变性（已冻结返 `409`）；`REJECTED` 必填理由，支持沉淀 `ExemptFiles`/`DisabledRules` |
 | `POST` | `/api/remediation/plans/:plan_id/confirm` | `ElementOwnerOrAdmin` + `ProductCtx` | 无 | `200`: 校验至少 1 条 `APPROVED` 可自动修复项，重算逐文件 `expected_final_blob_sha` 与 `checksum_sha256` 并冻结为不可变 `APPROVED` / `PARTIALLY_APPROVED`（`expires_at = +14d`） |
 | `POST` | `/api/remediation/plans/:plan_id/executions` | `RemediationAuthGuard` (`executor` or `Admin`) | Body: `ExecutionReport v1` JSON（`schema_version: "proto-remediation-execution/v1"`） | `200`: 按 `(plan_id, execution_id)` 幂等落库执行回执，更新条目 `verify_status` 与计划 MR 摘要；`NO_OP_COMPLIANT` 自动推进至 `VERIFIED`；普通用户返 `403` |
+
+---
+
+## 19. Proto 归属物化、缺口治理、重复供给闭环与 Schema 引用图层 API (`ADR-38` / `M64 ~ M66`)
+
+### 19.1 新增控制面接口契约
+
+所有接口均严格受 `RejectQueryTokenMiddleware` + `BuildAuthMiddleware`（未登录返 `401`）与 `ProductContextMiddleware`（多产品未传 `X-Product-Id`/`?product_id=` 返 `400 PRODUCT_CONTEXT_REQUIRED`，跨产品资源访问返 `403`/`404`）保护；管理员路由严格将 `requireAdmin` 置于 `ProductContextMiddleware` 之前（普通用户一律返 `403`）。
+
+| 方法 | 路径 | 权限 | 请求参数 / 载荷 | 响应与错误码 |
+| :--- | :--- | :---: | :--- | :--- |
+| `POST` | `/api/proto-ownership/reconcile` | `AdminOnly` + `ProductCtx` | 可选 Body: `{ git_repo_ids?: uint64[] }` | `200`: 手动触发当前产品（或指定仓库）全量/增量归属物化重算，返回 `{ product_id, processed_count, status_counts: Record<OwnerMatchStatus, int>, duration_ms }`（跳过 `owner_manual_override = true` 行，写 `P2` 审计） |
+| `GET` | `/api/proto-ownership/gaps` | `JWT` + `ProductCtx` | Query: `subsystem_id?`, `gap_reason?` (`NO_REPO_MODULE`\|`NO_SUBDIR`\|`AMBIGUOUS`), `format?` (`json`\|`csv`, 默认 `json`) | `200`: 按「产品 → 子系统 → 仓库」聚合归属覆盖率及缺口明细（含 `MATCHED_SUBSYSTEM_FALLBACK` 的正交 `owner_gap_reason`、`UNMATCHED_*`、`AMBIGUOUS`）；`format=csv` 附 `Content-Disposition: attachment` 与 `X-Content-Type-Options: nosniff` 供直接作为工单附件回流 `code-bench` |
+| `PUT` | `/api/proto-files/:id/ownership` | `ElementOwnerOrAdmin` + `ProductCtx` | Path: `id`; Body: `{ owner_element_id?: uint\|null, reset_auto?: bool, rationale?: string }` | `200`: 人工裁决 `AMBIGUOUS` 或修正特例，校验目标模块属于当前产品且 `type = 'module'`，置 `owner_manual_override = true` 并同步更新 `owner_subsystem_element_id`；`reset_auto = true` 时清除人工锁定并立即重算该文件归属；无权操作返 `403`，跨产品或文件不存在返 `404`，非法模块/非模块元素返 `400`/`422`（写 `P1` 审计） |
+| `GET` | `/api/proto-ownership/duplicate-supplies` | `JWT` + `ProductCtx` | Query: `content_identical?` (`true`\|`false`), `include_resolved?` (`bool`, 默认 `false`) | `200`: 返回当前产品未豁免跨仓重复供给（`distinct(git_repo_id) > 1`）侦测列表 `{ total, items: [{ logical_path, repo_count, content_identical, symbol_diff, has_manual_owner, recommended_action, candidates: [{ proto_file_id, git_repo_id, platform_repo_id, repo_name, repo_file_path, clean_rel_path, content_sha256, is_winner }] }] }` |
+| `POST` | `/api/proto-ownership/duplicate-supplies/exempt` | `AdminOnly` + `ProductCtx` | Body: `{ glob_pattern?: string, logical_paths?: string[] }` | `200`: 校验路径规则安全（禁止绝对路径/反斜杠/`..` 穿越，非法返 `400`），将新模式幂等追加至 `global.ownership_attribution.exempt_globs` 并自动触发 `ReconcileProtoFileOwnership`，返回 `{ added_globs, exempt_globs, reconcile_summary }`（写 `P1` 审计） |
+| `POST` | `/api/proto-ownership/duplicate-supplies/remediate` | `AdminOnly` + `ProductCtx` | Body: `{ logical_paths: string[], target_git_repo_ids?: uint64[] }` | `200` / `400`: 为选中的未豁免重复供给（分叉或冗余拷贝）生成或关联 ADR-35 `RemediationPlan`（标注重复拷贝清理建议），返回 `{ plans[], skipped_unassigned_repo_ids[], created_count, reused_count }`（写 `P1` 审计） |
+| `GET` | `/api/topology/schema-imports` | `JWT` + `ProductCtx` | Query: `subsystem_id?`, `include_base_lib?` (`bool`, 默认 `false`) | `200`: 按当前产品返回跨模块 `ProtoFile.ImportsJSON` 只读模型引用边 `{ edges: [{ source_module_id, source_module_code, source_module_name, target_module_id, target_module_code, target_module_name, import_paths[], file_count }], summary: { edge_count, file_count } }`（仅含模块归属已确定且跨不同模块的非外部副本文件，严禁写入 `contract_module_dependencies`） |
+
+#### 核心载荷与状态枚举补充说明
+
+- **`POST /api/proto-ownership/reconcile` 响应示例**：
+```json
+{
+  "product_id": 12,
+  "processed_count": 4103,
+  "status_counts": {
+    "PENDING": 0,
+    "MATCHED_EXACT": 1908,
+    "MATCHED_REPO_ROOT": 42,
+    "MATCHED_SUBSYSTEM_FALLBACK": 2196,
+    "AMBIGUOUS": 14,
+    "EXEMPT_SHARED_BASE": 380,
+    "EXTERNAL_COPY": 94,
+    "UNMATCHED_NO_REPO_MODULE": 18,
+    "UNMATCHED_NO_SUBDIR": 7
+  },
+  "duration_ms": 145
+}
+```
+- **`PUT /api/proto-files/:id/ownership` 参数互斥规则**：`reset_auto = true` 时忽略 `owner_element_id`，清空锁定标志并恢复自动推导；`reset_auto = false` 时要求提供合法 `owner_element_id`（`> 0` 且为同产品 `type = 'module'` 节点）或显式指定清除归属。
+
+### 19.2 既有接口向后兼容扩展字段 (`M64 ~ M66`)
+
+为保持现有前端工作台与第三方消费者平滑升级，以下既有接口仅做增量只读扩展或配置化自动收敛增强，**不破坏既有字段契约**：
+
+1. **`GET /api/catalog/services` & `GET /api/arch/proto-services/claimable`**（`M64`）：新增设计期归属透出字段 `design_owner_element_id`、`design_owner_module_code`、`design_owner_module_name`、`design_owner_subsystem_id`、`design_owner_subsystem_name`、`owner_match_status`、`owner_gap_reason`（当模块未命中且落入 `MATCHED_SUBSYSTEM_FALLBACK` 时仅填充子系统字段）。
+2. **`GET /api/proto-docs/tree`**（`M64`）：服务/文件树节点透出 `owner_source`（`RUNTIME_CLAIMED` | `DESIGN_MODULE` | `SUBSYSTEM_FALLBACK` | `UNASSIGNED`）、`owner_module_id`、`owner_subsystem_id` 与轻量化 `owner_gap_reason`。
+3. **`GET /api/dashboard/overview`**（`M64`）：在 `contract_assets` 下新增只读补充字段 `design_module_owned_services`、`design_subsystem_covered_services`、`design_coverage_ratio`，**严格保持既有 `health_score`（`40+30+30`）计算公式零变更**。
+4. **`GET /api/arch/inbox`**（`M64 ~ M66`）：新增 `ambiguous_proto_files[]`（待裁决 `AMBIGUOUS` 文件及候选集）、`duplicate_supply_count` 与 `ownership_gap_summary`；高置信自动认领/自动绑定收敛后不再向常规收件箱输出重复确认噪音。
+5. **`POST /api/discovery/enroll`**（`M65`）：当 `global.ownership_attribution.auto_claim_on_enroll = true` 时，为每个进程构造 `ProtoMatchSupplyHint` 并调用 `MatchWithHint`，仅在命中 `EXACT`、目标 `ProtoFile.owner_match_status == MATCHED_EXACT`、目标模块为 `BUSINESS`、`!claim_locked` 且满足 `I4'` 时同步自动认领服务（置 `auto_claimed = true`）并按需补绑宿主进程；返回新增 `auto_claimed_services` 计数。
+6. **`POST /api/arch/services/unclaim`**（`M65`）：人工取消认领时同步置 `claim_locked = true`（可选参数 `lock_auto_claim?: bool`，默认 `true`），防止后续自动重覆写。
+7. **`GET /api/arch/topology/graph`**（`M66`）：`edges[]` 新增 `dep_source`（`MANUAL` | `AUTO_CSG_SYNTH` | `AUTO_RPC_ATTR`）与 `decision_locked` 标记；`contract_module_dependencies` 仍只包含运行期 RPC 依赖，模型 `import` 边独立走 `GET /api/topology/schema-imports`。
+

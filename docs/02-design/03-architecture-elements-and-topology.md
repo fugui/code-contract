@@ -1,10 +1,10 @@
 # 架构与活体契约治理 (`code-contract`) 架构元素建模与拓扑一致性验证设计
 
 - **文档编号**：`03-architecture-elements-and-topology.md`
-- **文档版本**：v1.15.0
-- **更新日期**：2026-12-06
+- **文档版本**：v1.16.0
+- **更新日期**：2026-12-08
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M52 已交付 (`✅ 已交付`)；依据 `ADR-36` 演进逻辑架构归口 `code-bench`、N:M 绑定与三通道智能推荐 (`M53 ~ M57`)
+- **状态**：M1~M63 已交付 (`✅ 已交付`)；依据 `ADR-38` 规划基于 `(repo_id, subdirectory)` 物化的 Proto 归属推导与拓扑自动生长 (`M64 ~ M66`)
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.34.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.16.0)、[`ADR-09`](../05-adr/09-arch-process-ssot-and-ebpf-premount-standby-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 - **关联工程作战卡**：[`55-m53` ~ `59-m57`](../04-tasks/55-m53-product-isolation-and-proto-pipeline.md)（M53~M57）及既往 [`21-m20`](../04-tasks/21-m20-multi-implementation-service-contract.md)、[`31-m30a` ~ `34-m32`](../04-tasks/31-m30a-discovery-workbench-and-snapshot-diff.md)
 
@@ -1025,3 +1025,35 @@ func ComputeIdentityFingerprint(cmdline, exeName string) (fp string, entryToken 
 3. **Discovery v2 默认转正与三通道智能推荐引擎**：
    - `discovery.v2_enabled` 默认置为 `true`，下线 v1 `import-blueprint`，`ArchProcess.GroupID` 改为可空 (`*uint64`)。
    - `BindingRecommendationService` 综合 `ARTIFACT_MATCH`（`artifacts` vs `ObservedExePath`/`ArchProcess.Code`）、`SO_MAP_MATCH`（Agent `/proc/<pid>/maps` 非系统 `.so` basename vs `artifacts`）与 `PROTO_INFERRED`（64B 服务 ➔ 四级撮合 ➔ `ProtoFile` ➔ `(repo_id, subdirectory)` 最长前缀）推送推荐绑定与服务认领建议；**严格只推荐、不静默落库**，支持 `only_mine` 过滤与一键批量确认/忽略。
+
+---
+
+## 9. 基于 `(repo_id, subdirectory)` 连接键物化的 Proto 归属推导与拓扑自动生长 (`ADR-38` / `M64 ~ M66`)
+
+为贯通「`code-bench` 模块 `(repo_id, subdirectory)` → `ProtoFile` → `ProtoService` → `ModuleService` / `ModuleProcessBinding` → `ModuleDependency`」全自动链路，依据 [`ADR-38`](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md) 对 §8 的推荐与认领策略进行演进（正式修订 `ADR-36` D5：由「只推荐、不落库」升级为「高置信全自动收敛 + 人工纠偏锁定 + 低置信/歧义进收件箱」）：
+
+1. **设计期归属物化引擎 (`ReconcileProtoFileOwnership`)（`M64`）**：
+   - **四步幂等归属算法**（仅针对 `is_deleted = false` 且 `owner_manual_override = false` 的 `ProtoFile`）：
+     1. **步骤 1（路径归一化与显式共享基座豁免，先于副本判定）**：若 `IsHarvestedBase`、`Category == BASE_LIB`、`PlatformRepoID == 0` / 系统共享基座虚拟仓，或规范化路径 `posixClean(firstNonEmpty(RepoFilePath, CleanRelPath, FilePath))` 命中 `global.ownership_attribution.exempt_globs`（如 `**/extpg/**`、`**/intpg/**`、`**/include/**`、`**/third_party/**`），直接落 **`EXEMPT_SHARED_BASE`**（`owner_element_id = NULL`, `owner_subsystem_element_id = NULL`, `owner_gap_reason = ''`）；
+     2. **步骤 2（未豁免外部副本隔离，不变量 `O-1`）**：若 `IsExternalCopy == true`，落 **`EXTERNAL_COPY`**（`owner_element_id = NULL`，保留 `owner_subsystem_element_id = GitRepo.SubsystemElementID`），严禁参与服务供给归属，并转交 D9 重复供给侦测；
+     3. **步骤 3（仓内段边界最长前缀匹配与防吞噬护栏）**：检索当前 `product_id` 下 `type = 'module' AND repo_id == PlatformRepoID` 的活跃 `PlatformArchElement`（允许 `BUSINESS` 与 `CONTRACT_LIB` 参与设计期归属）；
+        - 若无模块：确定 `gapReason = 'NO_REPO_MODULE'`；
+        - 先仅比对 `subDir := posixClean(mod.Subdirectory) != ""`，按段边界 `repoRelPath == subDir || strings.HasPrefix(repoRelPath, subDir + "/")` 取最长 `len(subDir)` 集合 `bestMods`：`len == 1` → **`MATCHED_EXACT`**（`owner_element_id` + 祖先推导 `owner_subsystem_element_id` + `owner_matched_subdir = subDir`）；`len > 1` → **`AMBIGUOUS`**（序列化候选集至 `owner_candidates_json`，保留 `owner_subsystem_element_id`）；
+        - 若非空子目录均未命中，仅当 `allow_repo_root_fallback == true` 且全仓有且仅有 1 个模块且其 `subDir == ""` 时落 **`MATCHED_REPO_ROOT`**（Monorepo 存在带子目录模块时严禁空 `subdirectory` 吞噬全仓），否则确定 `gapReason = 'NO_SUBDIR'`；
+     4. **步骤 4（子系统级只读回退归因，不变量 `O-5`）**：若产生 `gapReason ∈ {'NO_REPO_MODULE', 'NO_SUBDIR'}` 且 `GitRepo.SubsystemElementID > 0`，落 **`MATCHED_SUBSYSTEM_FALLBACK`**（`owner_element_id = NULL`，`owner_subsystem_element_id = *GitRepo.SubsystemElementID`，**正交保留 `owner_gap_reason = gapReason`**）；否则落 **`UNMATCHED_NO_REPO_MODULE`** 或 **`UNMATCHED_NO_SUBDIR`**。
+   - **三触发幂等机制与人工锁保护**：由 ① Stage C+ 全池协调 / Stage ④ 单仓发布末尾、② `ArchElementSyncReconciler` 检测 `architecture_elements.(repo_id, subdirectory)` 或 `GitRepo.SubsystemElementID` 变更、③ `POST /api/proto-ownership/reconcile` 手动触发；连续重算保证零漂移，且严格跳过 `owner_manual_override = true` 行（`O-4`）。
+2. **重复供给侦测与双出口运营闭环（`D9` / `M64`）**：
+   - 在 Stage C+ `RECONCILE` 阶段基于 R3 `PoolConflictEntry` 过滤已命中 `exempt_globs` 与已有 `ProtoImportOwner(source = 'MANUAL')` 裁决的路径，筛出 `distinct(git_repo_id) > 1` 的跨仓重复供给条目：
+     - **分叉重复供给**（`ContentIdentical == false`）：透出两侧仓、路径与 `SymbolDiff`，默认推荐「转入 ADR-35 源码整改」；
+     - **等价重复供给**（`ContentIdentical == true`）：提供双操作出口——「确认为共享基座 → 追加路径模式至 `exempt_globs` 并自动重算归属」或「确认为冗余拷贝 → 转入 ADR-35 整改」。
+3. **`ADR-34` Tier 1c 供给消歧 `MatchWithHint`（`D8` / `M65`）**：
+   - 扩展 `ProtoMatchIndex` 索引候选契约对应权威 `ProtoFile`（`is_deleted = false AND is_external_copy = false`）的 `(owner_element_id, owner_match_status, platform_repo_id)`，新增 `MatchWithHint(serviceName string, recOps map[string]bool, hint *ProtoMatchSupplyHint)`；
+   - `ProtoMatchSupplyHint`（`ConfidentModuleIDs`、`ConfidentRepoIDs`）仅从已确认 `ModuleProcessBinding`、通道 2 `SO_MAP_MATCH`、通道 1 精确 `ARTIFACT_MATCH` 收集（**严禁使用 4 字符模糊前缀，严禁包含 `MATCHED_SUBSYSTEM_FALLBACK`**）；
+   - 当 Tier 1c 命中多包同名短名冲突（`len(matches) > 1`）时依次执行：① **模块级交集**（仅匹配 `owner_match_status == 'MATCHED_EXACT'` 的 `owner_element_id ∈ ConfidentModuleIDs`），`len == 1` 即升格 `EXACT`（`DisambiguationSource = "SUPPLY_HINT_MODULE"`）；② **仓级交集**（匹配 `platform_repo_id ∈ ConfidentRepoIDs`），`len == 1` 即升格 `EXACT`（`DisambiguationSource = "SUPPLY_HINT_REPO"`）；③ 交集为 `0` 或 `> 1` 时安全回落原有 `FINGERPRINT`（$\ge 80\%$ 方法指纹）或 `ConflictCandidates`（`O-6`）。
+4. **双层台账与高置信运行期自动收敛（`D4` / `D5` / `M65`）**：
+   - **服务双层台账与 `Enroll` 自动认领**：`274` 设计期服务由已物化 `ProtoOperation + ProtoFile` 直接呈现；`contract_module_services` 严守 `ADR-34` 线网 `<ShortServiceName>-<InstanceName>` 规范。当 `auto_claim_on_enroll = true` 且 `Enroll` 经 `MatchWithHint` 命中 `EXACT`、目标 `ProtoFile.owner_match_status == MATCHED_EXACT`、目标模块 `ModuleKind == BUSINESS`、未置 `claim_locked = true` 且满足 `I4'`（含可选安全补绑宿主进程）时，**同步自动认领并置 `auto_claimed = true`**；遇 `CONTRACT_LIB`（`O-2`）、`MATCHED_SUBSYSTEM_FALLBACK`（`O-5`）或 `AMBIGUOUS` 一律拦截退回（`CONTRACT_LIB` 引导多实现契约流程）；用户人工 `Unclaim` 后置 `claim_locked = true` 防止再次自动认领（`O-4`）。
+   - **三通道高置信进程绑定自动收敛**：重构 `binding_recommendation.go` 通道 3 `PROTO_INFERRED`，彻底删除现场联查重算逻辑，改为直读 `ProtoFile.owner_element_id`（仅消费 `MATCHED_EXACT`，严禁消费 `MATCHED_SUBSYSTEM_FALLBACK`）；当 `auto_bind_process_high_conf = true` 时，对通道 1/2/3 任一唯一 `HIGH` 置信且无跨通道矛盾、目标非 `CONTRACT_LIB`、且未在 `product.<id>.ignored_binding_recs` 中的进程↔模块对自动写入 `ModuleProcessBinding`（人工删绑同步写入 `ignored_binding_recs`）。
+5. **逻辑依赖自动合成与 `SCHEMA_IMPORT` 图层解耦（`D6` / `M66`）**：
+   - 在 `dep_synthesis.go` 中，当 `auto_synthesize_single_module_dep = true` 时，对 `SHARED + CONFIRMED` 环境下消费进程仅绑定 1 个 `BUSINESS` 模块且存在活跃 `ProcessDependency`（`CSG_SUB` + 已模块级认领 `Service`）的边缘，自动合成 `ModuleDependency(dep_source = 'AUTO_CSG_SYNTH')`，严格遵守分层防倒挂守卫并跳过 `contract_dependency_decisions` 中已有 `IGNORED` 或 `VIOLATION` 裁决的元组（`O-4`）；多模块消费进程继续结合 Stage 2 RPC 调用链归因推荐。
+   - **语义隔离与暂不实施边界**：`contract_module_dependencies` 严格只表达运行期 RPC 调用依赖；跨模块 `ProtoFile.ImportsJSON` 仅通过独立只读接口 `GET /api/topology/schema-imports` 作为可选叠加图层 `SCHEMA_IMPORT` 展示（`Q4`）。[`ADR-38` §7.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md#71-未来演进与当前不实施范围-future-todo--out-of-scope) 明确的 **`TODO-1`（跨 Agent 多机/跨 LDC 依赖解析）** 与 **`TODO-2`（源码侧 C++ 消费者静态扫描）** 当前不纳入 `M64 ~ M66` 实施范围。
+

@@ -1,10 +1,10 @@
 # 架构与活体契约治理 (`code-contract`) 数据库物理模型与 GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.17.0
-- **更新日期**：2026-12-07
+- **文档版本**：v1.18.0
+- **更新日期**：2026-12-08
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M61 已交付 (`✅ 已交付`)；依据 `ADR-35` (`M58 ~ M60`) 演进至 **`48` 张 `contract_*` 自有表**；**依据 `ADR-37` P1 (`M62`) 完成同机多租户 `contract_processes` 索引与 `contract_replay_tasks` 解析快照提升列演进**
+- **状态**：M1~M63 已交付 (`✅ 已交付`)；依据 `ADR-35` (`M58 ~ M60`) 演进至 **`48` 张 `contract_*` 自有表**；**依据 `ADR-38` (`M64 ~ M66`) 规划 `contract_proto_files` 8 列归属物化及 `contract_module_services` / `contract_module_dependencies` 自动化溯源列演进**
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
@@ -1803,6 +1803,40 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
    - **`contract_remediation_executions` (`models.RemediationExecution`, #48)**：
      - 字段：`id` (`bigserial PK`)、`plan_record_id` (`bigint NOT NULL`, FK `contract_remediation_plans(id) ON DELETE CASCADE`)、`plan_id` (`varchar(64) NOT NULL`)、`execution_id` (`varchar(128) NOT NULL`, 复合唯一 `uk_contract_rem_exec_idem (plan_id, execution_id)`)、`plan_version` (`int`)、`executor_name` / `executor_version` / `executor_run_url`、`status` (`varchar(24) CHECK IN ('MR_CREATED','NO_OP_COMPLIANT','ABORTED_DRIFT','ABORTED_EXPIRED','FAILED')`)、`head_commit_sha_at_run`、`git_branch` / `commit_sha` / `mr_url` / `mr_id`、`applied_count` / `already_compliant_count` / `skipped_drift_count` / `failed_count`、`started_at` / `finished_at`、`report_json` (`jsonb`)。
 3. **`BusinessTableNames()` 外键倒序顺序**：`contract_remediation_executions` ➔ `contract_remediation_items` ➔ `contract_remediation_plans` ➔ `contract_product_remediation_tokens`（均位于 `contract_git_repos` 之前）。
+
+---
+
+## 15. ADR-38 Proto 归属物化与拓扑自动化溯源列演进（零新增物理表，维持 `48` 张自有表）(`M64 ~ M66`)
+
+严格遵守 [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) §3.1 跨库隔离铁律与 [`ADR-38`](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md) `D1 ~ D9`：**零新增物理表**（维持 `OwnModels` 47 张 + 分区表 `contract_rpc_records` = `48` 张 `contract_*` 自有表），**严禁向共享表 `architecture_elements` 建立物理外键**，仅通过 `GORM AutoMigrate` 与幂等 DDL 扩展既有表轻量溯源列与约束。
+
+1. **`contract_proto_files` (`models.ProtoFile`, #22) 归属物化扩展 8 列（`M64`）**：
+   - `owner_element_id` (`INTEGER NULL`, 索引 `idx_contract_pfile_owner`)：软引用 `architecture_elements.id`（`type = 'module'`，允许 `BUSINESS` 与 `CONTRACT_LIB`）；`MATCHED_SUBSYSTEM_FALLBACK`、未匹配、豁免或外部副本时**必须为 `NULL`**。
+   - `owner_subsystem_element_id` (`INTEGER NULL`, 索引 `idx_contract_pfile_sub_owner`)：软引用 `architecture_elements.id`（`type = 'subsystem'`）；模块命中时沿模块祖先链推导填充，模块未命中时回退取 `GitRepo.SubsystemElementID`。
+   - `owner_match_status` (`VARCHAR(32) NOT NULL DEFAULT 'PENDING'`, 索引 `idx_contract_pfile_owner_status`)：9 态 MECE 状态机，CHECK 约束 `chk_contract_pfile_owner_status` 严格限定为 `'PENDING' | 'MATCHED_EXACT' | 'MATCHED_REPO_ROOT' | 'MATCHED_SUBSYSTEM_FALLBACK' | 'AMBIGUOUS' | 'EXEMPT_SHARED_BASE' | 'EXTERNAL_COPY' | 'UNMATCHED_NO_REPO_MODULE' | 'UNMATCHED_NO_SUBDIR'`。
+   - `owner_gap_reason` (`VARCHAR(32) NOT NULL DEFAULT ''`)：正交缺口原因，CHECK 约束 `chk_contract_pfile_owner_gap_reason` 限定为 `'' | 'NO_REPO_MODULE' | 'NO_SUBDIR'`；当状态落入 `MATCHED_SUBSYSTEM_FALLBACK` 时仍精确保留缺模块 `repo_id` 还是缺 `subdirectory`，确保 `code-bench` 派单不失真。
+   - `owner_matched_subdir` (`VARCHAR(512) NOT NULL DEFAULT ''`)：命中的规范化 POSIX 子目录前缀（审计与展示归属证据）。
+   - `owner_candidates_json` (`JSONB NOT NULL DEFAULT '[]'`)：当 `owner_match_status = 'AMBIGUOUS'` 时记录并列候选模块快照 `[{module_id, identifier, name, subdirectory, module_kind}]`。
+   - `owner_manual_override` (`BOOLEAN NOT NULL DEFAULT false`)：人工指定或清除归属后置 `true`，免疫 `ReconcileProtoFileOwnership` 自动重算覆盖。
+   - `owner_resolved_at` (`TIMESTAMPTZ NULL`)：最近一次归属计算或人工锁定时间戳。
+   - **一致性不变量（`O-1`~`O-5`）**：
+     - `is_external_copy = true`（未命中 `exempt_globs`）的文件落为 `EXTERNAL_COPY`，`owner_element_id IS NULL`（`O-1`）；
+     - `owner_match_status IN ('MATCHED_EXACT','MATCHED_REPO_ROOT')` 时 `owner_element_id IS NOT NULL`；
+     - `owner_match_status = 'MATCHED_SUBSYSTEM_FALLBACK'` 时 `owner_element_id IS NULL` 且 `owner_subsystem_element_id IS NOT NULL`，严禁参与服务自动认领、进程自动绑定、Tier 1c 模块交集与依赖自动合成（`O-5`）；
+     - **不冗余扩展 `contract_proto_operations`**：`ProtoOperation` 已通过 `schema_id -> ProtoSchema.git_repo_id` 与 `proto_file` 关联，查询与构索引时批量映射 `contract_proto_files` 即可零写放大透出模块与子系统归属。
+2. **`contract_module_services` (`models.ModuleService`, #5) 自动认领与人工锁定扩展 2 列（`M65`）**：
+   - `auto_claimed` (`BOOLEAN NOT NULL DEFAULT false`)：标识该运行期服务认领是否由 `Enroll` 高置信自动完成。
+   - `claim_locked` (`BOOLEAN NOT NULL DEFAULT false`)：用户人工 `Unclaim` 或手工改认领后置 `true`，后续 `Enroll` 或对账任务严禁自动覆写（`O-4`）。
+3. **`contract_module_dependencies` (`models.ModuleDependency`, #6) 自动化来源扩展 1 列（`M66`）**：
+   - `dep_source` (`VARCHAR(24) NOT NULL DEFAULT 'MANUAL'`)：CHECK 约束 `chk_contract_dep_source` 限定为 `'MANUAL' | 'AUTO_CSG_SYNTH' | 'AUTO_RPC_ATTR'`；自动合成严格跳过 `contract_dependency_decisions` 中已有 `IGNORED` 或 `VIOLATION` 的 `(consumer_element_id, service_id)` 元组（`O-4`）。
+4. **`proto-governance/v1` (`contract_proto_governance_configs.config_json`) 新增 `ownership_attribution` 配置节（`M64 ~ M66`）**：
+   - 在 `GovernanceConfigDoc.Global` 下新增 `ownership_attribution` 对象（JSONB 存储，无 DDL 变更），包含：
+     - `exempt_globs` (`[]string`，默认 `["**/extpg/**", "**/intpg/**", "**/include/**", "**/third_party/**"]`)；
+     - `allow_repo_root_fallback` (`bool`，默认 `true`)；
+     - `auto_claim_on_enroll` (`bool`，默认 `true`，P1/M65 启用)；
+     - `auto_bind_process_high_conf` (`bool`，默认 `true`，P1/M65 启用)；
+     - `auto_synthesize_single_module_dep` (`bool`，默认 `false`，P2/M66 按环境逐步启用)。
+
 
 
 

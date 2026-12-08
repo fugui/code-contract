@@ -1,10 +1,10 @@
 # 架构与活体契约治理 (`code-contract`) 管理面服务、微前端控制台与回归断言设计
 
 - **文档编号**：`04-control-plane-and-web-console.md`
-- **文档版本**：v1.21.0
-- **更新日期**：2026-12-07
+- **文档版本**：v1.22.0
+- **更新日期**：2026-12-08
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M57 已交付 (`✅ 已交付`)；依据 `ADR-35` 规划业务仓 Proto 源码源头整改工作台 (`/proto-remediation`) 与自动核销闭环 (`M58 ~ M60`)
+- **状态**：M1~M63 已交付 (`✅ 已交付`)；依据 `ADR-38` 规划归属物化消费面与自动化控制台工作台演进 (`M64 ~ M66`)
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 
 ### 修订记录
@@ -1665,6 +1665,9 @@ export interface DiscoveryProcessGroupDTO {
 | 租用空闲的 `SHARED` Agent 或本人的 `PRIVATE` Agent **启动/停止录制** | `401` | **允许**（若目标 Agent 已被占用返 `409 Conflict`） | **允许**（同样遵守动态排他租约 `409` 互斥） |
 | 查看 `SHARED` 录制素材及**本人的 `PRIVATE` 录制素材**；将本人 `PRIVATE` 素材发布为 `SHARED` 或删除本人 `PRIVATE` 素材 | `401` | **允许**（访问或删除他人 `PRIVATE` 素材返 `403`；删除公共 `SHARED` 素材返 `403`） | **允许**（全团队 `SHARED` 与所有用户的 `PRIVATE` 录制素材均可见与审计；可治理并删除无引用的素材） |
 | **跨 Agent 同构离线重放（含 CSG 多模式仿真策略 `PASSTHROUGH \| CLIENT_INJECT \| PUB_STUB \| MOCK_SERVER`）**：选用有权限的 `SHARED` 或本人 `PRIVATE` 素材，投递至空闲 `SHARED` 或本人 `PRIVATE` Agent 的同构挂载进程 | `401` | **允许**（支持投递至本人私有或空闲共享环境，架构进程/模块不匹配返 `400`，Agent 被占用或 `PUB_STUB` 冲突返 `409`，纯 Mesh 仿真返 `422`） | **允许**（具备跨公私域同构调度与故障恢复特权） |
+| **Proto 归属人工裁决 (`PUT /api/proto-files/:id/ownership`)** | `401` | **对应模块/子系统负责人允许裁决本人负责模块**；非负责人返 `403` | **允许** |
+| **全量归属重算、重复供给加豁免/转整改 (`POST /api/proto-ownership/*`)** | `401` | `403` | **允许** |
+| **归属缺口清单/重复供给侦测/Schema 引用图层只读查询 (`GET /api/proto-ownership/*`, `GET /api/topology/schema-imports`)** | `401` | **允许**（按 `product_id` 隔离只读浏览与 CSV/JSON 导出） | **允许** |
 | 修改模块全局治理参数 (`/api/admin/settings`) | `401` | `403` | **允许** |
 
 ### 5.2 `commonAudit` 字段级 Diff 与操作事件审计埋点字典
@@ -1826,3 +1829,24 @@ export interface DiscoveryProcessGroupDTO {
 | :--- | :--- | :---: | :--- |
 | `remediation` | `generate_plans` / `update_decisions` / `confirm_plan` / `record_execution` | `P2` (`generate`/`decisions`/`execution`) / `P1` (`confirm_plan`) | 记录 `plan_id`、波次、操作人、审批数量摘要、豁免沉淀项与 MR 链接 |
 | `module_settings` | `rotate_remediation_token` / `revoke_remediation_token` | `P1` | 仅记录 `product_id` 与脱敏 `token_hint`，严禁写入明文 Token 或 `token_sha256` |
+| `proto_ownership` | `reconcile_ownership` / `override_proto_file_ownership` / `exempt_duplicate_supply` / `remediate_duplicate_supply` | `P2` (`reconcile`) / `P1` (`override`/`exempt`/`remediate`) | 记录 `product_id`、文件/路径标识、9 态与 `owner_element_id` 变更前后快照、追加的 `exempt_globs` 或关联生成的 `plan_id` 列表 |
+
+---
+
+## 6. ADR-38 归属物化消费面与自动化控制台工作台演进 (`M64 ~ M66`)
+
+1. **后端消费面全链路联动改造（`M64 ~ M66`）**：
+   - **`internal/server/topology/catalog.go`**：`ListCatalogServices` / `ListClaimableProtoServices` 融合「设计期归属（优先 `ProtoFile.owner_element_id`，模块缺失时只读回退 `ProtoFile.owner_subsystem_element_id` 并附 `owner_match_status` / `owner_gap_reason`）」与「运行期实例状态」，使 `274` 设计期服务即时呈现模块或子系统归属。
+   - **`internal/server/protodoc/extractor_service.go`**：`resolveSubsystemMap` 升级为三级只读回退——① 运行期已认领 `ModuleService` → ② `ProtoFile.owner_element_id` 祖先子系统 → ③ `ProtoFile.owner_subsystem_element_id`（`MATCHED_SUBSYSTEM_FALLBACK`），消除 68 仓 2,196 文件在文档树中的“无归属”真空。
+   - **`internal/server/decoder/breaking.go`**：`FindAffectedDependentsForProduct` 针对未上线或未认领变更 `.proto`，直接依据 `ProtoFile.owner_element_id` / `owner_subsystem_element_id` 定位受影响模块/子系统及对应负责人。
+   - **`internal/server/dashboard/overview.go`**：`GetDashboardOverview` 在保留原 `40+30+30` 健康分计算兼容性前提下，细化透出「设计期模块归属率」「子系统托底覆盖率」与「运行期实例认领覆盖率」。
+   - **`internal/server/remediation/`**：提供从 D9 重复供给侦测清单直接生成或关联 `ADR-35` `RemediationPlan`（标注重复拷贝清理条目）的快捷入口。
+2. **微前端控制台四大工作台体验升级**：
+   - **统一契约目录（`/proto-catalog`）与活体文档（`/proto-docs`）**：模块详情页自动并列呈现「设计期供给服务 + 运行期实例状态」；对 `MATCHED_SUBSYSTEM_FALLBACK` 资产按子系统归类展示，并附轻量化 `子系统托底 · 待补模块` 徽标与引导提示。
+   - **架构收件箱（`/architecture`）瘦身与治理闭环**：常规 `MATCHED_EXACT` 自动收敛后不再入箱，收件箱聚焦处理 `AMBIGUOUS` 歧义裁决（调用 `PUT /api/proto-files/:id/ownership`）、`CONTRACT_LIB` 多实现分流、多模块进程 RPC 归因、D9「重复供给」双出口处置（一键加入 `exempt_globs` 或转入 `ADR-35` 整改），以及按「子系统 → 仓库」聚合缺口并导出 CSV/JSON 工单给 `code-bench` 补数。
+   - **服务与绑定溯源标示（`/architecture` / `/proto-catalog`）**：展示 `auto_claimed`（「自动认领」）与 `claim_locked`（「已人工锁定」）标记，显式支持重新锁定或恢复自动。
+   - **分层拓扑画布（`/topology`）**：逻辑与物理拓扑自动生长渲染，支持边来源徽章（`自动推导` `AUTO_CSG_SYNTH` / `人工锁定` `MANUAL`）、右键原地改判 `忽略` / `违规`（永久防覆写），以及独立的 `显示 Proto 模型引用 (SCHEMA_IMPORT)` 图层切换开关（调用 `GET /api/topology/schema-imports`）。
+3. **新增接口鉴权与审计约束**：
+   - `POST /api/proto-ownership/reconcile`、`POST /api/proto-ownership/duplicate-supplies/exempt`、`POST /api/proto-ownership/duplicate-supplies/remediate` 严格走 `prodAdmin`（`requireAdmin` 先于 `ProductContextMiddleware`）；
+   - `PUT /api/proto-files/:id/ownership` 走 `ElementOwnerOrAdmin`（校验目标模块或文件所属子系统负责人 / `contract_admin`）+ `ProductCtx`；
+   - `GET /api/proto-ownership/gaps`、`GET /api/proto-ownership/duplicate-supplies`、`GET /api/topology/schema-imports` 走 `JWT` + `ProductCtx`；所有写操作均通过 `commonAudit.SetAuditContext` 记录 `proto_ownership` 模块审计日志。
