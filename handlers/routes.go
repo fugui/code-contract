@@ -211,6 +211,14 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/proto-files/:id/diff", GetProtoFileDiff)
 			prod.GET("/proto-services", ListProtoServices)
 
+			// ADR-38 M64: Proto 设计期归属物化、缺口派单与重复供给治理闭环
+			prodAdmin.POST("/proto-ownership/reconcile", ReconcileProtoOwnershipHandler)
+			prod.GET("/proto-ownership/gaps", GetProtoOwnershipGapsHandler)
+			prod.PUT("/proto-files/:id/ownership", OverrideProtoFileOwnershipHandler)
+			prod.GET("/proto-ownership/duplicate-supplies", ListDuplicateSuppliesHandler)
+			prodAdmin.POST("/proto-ownership/duplicate-supplies/exempt", ExemptDuplicateSuppliesHandler)
+			prodAdmin.POST("/proto-ownership/duplicate-supplies/remediate", RemediateDuplicateSuppliesHandler)
+
 			// ADR-26: 跨仓导入权威归属与符号冲突仲裁
 			prod.GET("/proto-import-owners", ListProtoImportOwnersHandler)
 			prodAdmin.PUT("/proto-import-owners", UpsertProtoImportOwnerHandler)

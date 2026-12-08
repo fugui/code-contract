@@ -105,6 +105,10 @@ func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *
 		FilePath: "demo/order/order.proto", RepoFilePath: "services/order/proto/order.proto",
 	}
 	mustCreate(t, db, &pf)
+	// ADR-38 M64: 通道 3 直读已物化的 ProtoFile 归属列，构建推荐前先完成物化
+	if _, err := ReconcileProtoFileOwnership(context.Background(), db, ReconcileOwnershipOptions{ProductID: prod.ID}); err != nil {
+		t.Fatalf("ReconcileProtoFileOwnership failed: %v", err)
+	}
 	sc := models.ProtoSchema{
 		ProductID: prod.ID, Name: "order_bundle", Version: 1, GitRepoID: &gr.ID,
 		SourceType: models.ProtoSourceGitPipeline, FileName: "order.pb", FileSHA256: "abc", FileSize: 16,
@@ -174,6 +178,51 @@ func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *
 	db.Model(&models.ModuleService{}).Where("module_element_id IS NOT NULL").Count(&claimedCnt)
 	if bindCnt != 0 || claimedCnt != 0 {
 		t.Fatalf("推荐计算严禁静默落库: bindings=%d claimed=%d", bindCnt, claimedCnt)
+	}
+}
+
+func TestBindingRecommendations_Channel3ReadsMaterializedOwner_IgnoresFallbackAndCopy_ADR38(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	prod := models.PlatformArchElement{Identifier: "BR_ADR38_PROD", NameCn: "推荐产品", NameEn: "BR_ADR38_PROD", Type: models.ArchElemTypeProduct}
+	mustCreate(t, db, &prod)
+	sub := seedTestSubsystem(t, db, prod.ID, "BR_ADR38_SUB", "推荐子系统", nil, nil)
+	mod := models.PlatformArchElement{Identifier: "BR_ADR38_MOD", NameCn: "目标模块", NameEn: "BR_ADR38_MOD", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID)}
+	mustCreate(t, db, &mod)
+
+	pid := prod.ID
+	subID := sub.ID
+	gr := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "br-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/br.git", PlatformRepoID: 6501, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	mustCreate(t, db, &gr)
+	bun := models.GitProtoBundle{ProductID: pid, GitRepoID: gr.ID, BundleName: "b1", TargetSchemaName: "br-s1"}
+	mustCreate(t, db, &bun)
+
+	// 1. 子系统回退 (MATCHED_SUBSYSTEM_FALLBACK) 严禁进入通道 3
+	mustCreate(t, db, &models.ProtoFile{
+		GitRepoID: gr.ID, BundleID: bun.ID, TargetSchemaName: "br-s1",
+		FilePath: "fb/fb.proto", OwnerElementID: nil, OwnerSubsystemElementID: &subID,
+		OwnerMatchStatus: models.OwnerMatchStatusMatchedSubsystemFallback,
+	})
+	// 2. 外部副本 (is_external_copy=true) 即使有遗留字段也严禁进入通道 3
+	modID := mod.ID
+	mustCreate(t, db, &models.ProtoFile{
+		GitRepoID: gr.ID, BundleID: bun.ID, TargetSchemaName: "br-s1",
+		FilePath: "copy/copy.proto", IsExternalCopy: true, OwnerElementID: &modID,
+		OwnerMatchStatus: models.OwnerMatchStatusExternalCopy,
+	})
+
+	sc := models.ProtoSchema{ProductID: pid, Name: "br-s1", Version: 1, GitRepoID: &gr.ID, SourceBundleID: &bun.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "br.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
+	mustCreate(t, db, &sc)
+	mustCreate(t, db, &models.ProtoOperation{ProductID: pid, SchemaID: sc.ID, ProtoFile: "fb/fb.proto", ProtoPackage: "fb.v1", ProtoService: "FallbackOnlySvc", ServiceName: "fb.v1.FallbackOnlySvc", Operation: "Op", IsActive: true})
+	mustCreate(t, db, &models.ProtoOperation{ProductID: pid, SchemaID: sc.ID, ProtoFile: "copy/copy.proto", ProtoPackage: "copy.v1", ProtoService: "CopyOnlySvc", ServiceName: "copy.v1.CopyOnlySvc", Operation: "Op", IsActive: true})
+	mustCreate(t, db, &models.ModuleService{ProductID: pid, ServiceName: "FallbackOnlySvc-Main", Source: models.ServiceSourceCSGDiscovered})
+	mustCreate(t, db, &models.ModuleService{ProductID: pid, ServiceName: "CopyOnlySvc-Main", Source: models.ServiceSourceCSGDiscovered})
+
+	resp, err := BuildBindingRecommendations(context.Background(), db, BindingRecommendationQuery{ProductID: pid})
+	if err != nil {
+		t.Fatalf("BuildBindingRecommendations failed: %v", err)
+	}
+	if len(resp.ServiceClaimRecs) != 0 {
+		t.Fatalf("expected 0 service claim recs for MATCHED_SUBSYSTEM_FALLBACK & EXTERNAL_COPY, got %+v", resp.ServiceClaimRecs)
 	}
 }
 

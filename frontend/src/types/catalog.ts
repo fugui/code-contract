@@ -50,6 +50,13 @@ export interface UnifiedServiceCatalogDTO {
   golden_item_count?: number;
   golden_method_coverage?: number;
   latest_regression_status?: string;
+  design_owner_element_id?: number;
+  design_owner_module_code?: string;
+  design_owner_module_name?: string;
+  design_owner_subsystem_id?: number;
+  design_owner_subsystem_name?: string;
+  owner_match_status?: string;
+  owner_gap_reason?: string;
 }
 
 export type CatalogGoldenFilter = 'UNPROTECTED_CLAIMED' | 'PROTECTED' | 'UNPROTECTED' | '';

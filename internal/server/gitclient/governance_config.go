@@ -232,18 +232,44 @@ type RegexRewriteRule struct {
 
 // GlobalGovernanceSection 为 proto-governance/v1 的全局规则段。
 type GlobalGovernanceSection struct {
-	CollectGlobs          []string               `json:"collect_globs,omitempty"`
-	ExcludeSubsystems     []string               `json:"exclude_subsystems,omitempty"`
-	ExcludeRepoPatterns   []string               `json:"exclude_repo_patterns,omitempty"`
-	ExcludeGlobs          []string               `json:"exclude_globs,omitempty"`
-	EnabledRules          []string               `json:"enabled_rules,omitempty"`
-	DefaultSyntax         string                 `json:"default_syntax,omitempty"` // auto | proto2 | proto3
-	StripPGSegment        *bool                  `json:"strip_pg_segment,omitempty"`
-	ImplicitSymbolImports map[string]string      `json:"implicit_symbol_imports,omitempty"`
-	SharedBaseSources     []SharedBaseSourceSpec `json:"shared_base_sources,omitempty"`
-	PoolReconcile         *PoolReconcileConfig   `json:"pool_reconcile,omitempty"`
-	ImportRewrites        map[string]string      `json:"import_rewrites,omitempty"`
-	RegexRewrites         []RegexRewriteRule     `json:"regex_rewrites,omitempty"`
+	CollectGlobs          []string                           `json:"collect_globs,omitempty"`
+	ExcludeSubsystems     []string                           `json:"exclude_subsystems,omitempty"`
+	ExcludeRepoPatterns   []string                           `json:"exclude_repo_patterns,omitempty"`
+	ExcludeGlobs          []string                           `json:"exclude_globs,omitempty"`
+	EnabledRules          []string                           `json:"enabled_rules,omitempty"`
+	DefaultSyntax         string                             `json:"default_syntax,omitempty"` // auto | proto2 | proto3
+	StripPGSegment        *bool                              `json:"strip_pg_segment,omitempty"`
+	ImplicitSymbolImports map[string]string                  `json:"implicit_symbol_imports,omitempty"`
+	SharedBaseSources     []SharedBaseSourceSpec             `json:"shared_base_sources,omitempty"`
+	PoolReconcile         *PoolReconcileConfig               `json:"pool_reconcile,omitempty"`
+	OwnershipAttribution  *models.OwnershipAttributionConfig `json:"ownership_attribution,omitempty"`
+	ImportRewrites        map[string]string                  `json:"import_rewrites,omitempty"`
+	RegexRewrites         []RegexRewriteRule                 `json:"regex_rewrites,omitempty"`
+}
+
+// EffectiveOwnershipAttribution 返回带默认值的 ADR-38 归属物化与自动化治理配置。
+func (g GlobalGovernanceSection) EffectiveOwnershipAttribution() models.OwnershipAttributionConfig {
+	def := models.DefaultOwnershipAttributionConfig()
+	if g.OwnershipAttribution == nil {
+		return def
+	}
+	out := *g.OwnershipAttribution
+	if out.ExemptGlobs == nil {
+		out.ExemptGlobs = append([]string(nil), def.ExemptGlobs...)
+	}
+	if out.AllowRepoRootFallback == nil {
+		out.AllowRepoRootFallback = def.AllowRepoRootFallback
+	}
+	if out.AutoClaimOnEnroll == nil {
+		out.AutoClaimOnEnroll = def.AutoClaimOnEnroll
+	}
+	if out.AutoBindProcessHighConf == nil {
+		out.AutoBindProcessHighConf = def.AutoBindProcessHighConf
+	}
+	if out.AutoSynthesizeSingleModuleDep == nil {
+		out.AutoSynthesizeSingleModuleDep = def.AutoSynthesizeSingleModuleDep
+	}
+	return out
 }
 
 // EffectiveStripPGSegment 返回全池逻辑坐标系及 clean/ 默认是否去除独立 /pg 目录段（默认 true）。
@@ -362,6 +388,10 @@ func DefaultGovernanceConfig() GovernanceConfigDoc {
 				PerClosureCompile:           &perClosure,
 				EnableUnusedImportStrip:     &unusedStrip,
 			},
+			OwnershipAttribution: func() *models.OwnershipAttributionConfig {
+				def := models.DefaultOwnershipAttributionConfig()
+				return &def
+			}(),
 			ImportRewrites: map[string]string{},
 			RegexRewrites:  []RegexRewriteRule{},
 		},
@@ -489,6 +519,13 @@ func ValidateGovernanceConfig(doc *GovernanceConfigDoc) error {
 		}
 		if doc.Global.PoolReconcile.MaxR8Rounds < 0 || doc.Global.PoolReconcile.MaxR8Rounds > 1000 {
 			return fmt.Errorf("%w: pool_reconcile.max_r8_rounds 范围须在 [0, 1000]", ErrGovernanceValidation)
+		}
+	}
+	if doc.Global.OwnershipAttribution != nil {
+		for _, g := range doc.Global.OwnershipAttribution.ExemptGlobs {
+			if err := validateRelRewriteToken(g, false); err != nil {
+				return fmt.Errorf("%w: ownership_attribution.exempt_globs 非法路径模式 %q", ErrGovernanceValidation, g)
+			}
 		}
 	}
 

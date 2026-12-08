@@ -833,7 +833,7 @@ func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []
 		}
 	}
 
-	if len(svcSet) == 0 {
+	if len(svcSet) == 0 && len(zeroSvcFileSet) == 0 {
 		return []AffectedDependent{}
 	}
 
@@ -918,7 +918,9 @@ func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []
 
 	// 1. 查找服务列表对应的 ModuleService 与 ServiceContract（同时覆盖运行期 service_name 与 .pb proto_service_name）
 	var modSvcs []models.ModuleService
-	_ = db.Where("product_id = ? AND (service_name IN ? OR proto_service_name IN ?)", productID, services, services).Find(&modSvcs).Error
+	if len(services) > 0 {
+		_ = db.Where("product_id = ? AND (service_name IN ? OR proto_service_name IN ?)", productID, services, services).Find(&modSvcs).Error
+	}
 
 	// 若由 0-Service (如 BASE_LIB) 反向 import 闭包穿透而来，其服务提供方模块亦直接受影响
 	for _, ms := range modSvcs {
@@ -930,7 +932,9 @@ func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []
 	}
 
 	var contracts []models.ServiceContract
-	_ = db.Where("product_id = ? AND service_name IN ?", productID, services).Find(&contracts).Error
+	if len(services) > 0 {
+		_ = db.Where("product_id = ? AND service_name IN ?", productID, services).Find(&contracts).Error
+	}
 
 	contractIDSet := make(map[uint64]struct{})
 	for _, c := range contracts {
@@ -986,6 +990,47 @@ func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []
 		if err := db.Where("product_id = ? AND service_id IN ?", productID, svcIDs).Find(&deps).Error; err == nil {
 			for _, dep := range deps {
 				addModuleIDToDedup(dep.ConsumerElementID)
+			}
+		}
+	}
+
+	// 4. ADR-38 M64：对未上线/未认领变更 .proto，直接依据 ProtoFile.owner_element_id / owner_subsystem_element_id 定位归属与负责人
+	violationFiles := make([]string, 0)
+	seenVFile := make(map[string]bool)
+	for _, v := range violations {
+		cleaned := models.CleanProtoRelPath(v.ProtoFile)
+		if cleaned != "" && !seenVFile[cleaned] {
+			seenVFile[cleaned] = true
+			violationFiles = append(violationFiles, cleaned)
+		}
+	}
+	if len(violationFiles) > 0 {
+		var repos []models.GitRepo
+		rq := db.Select("id").Where("sync_enabled = true")
+		if productID > 0 {
+			rq = rq.Where("product_id = ?", productID)
+		}
+		if err := rq.Find(&repos).Error; err == nil && len(repos) > 0 {
+			rids := make([]uint64, 0, len(repos))
+			for _, r := range repos {
+				rids = append(rids, r.ID)
+			}
+			var pfiles []models.ProtoFile
+			if err := db.Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", rids).Find(&pfiles).Error; err == nil {
+				pfLookup := models.BuildProtoFileLookupMap(pfiles)
+				for _, rid := range rids {
+					for _, vf := range violationFiles {
+						pf, ok := pfLookup[fmt.Sprintf("%d|%s", rid, vf)]
+						if !ok {
+							continue
+						}
+						if pf.OwnerElementID != nil && *pf.OwnerElementID > 0 {
+							addModuleIDToDedup(*pf.OwnerElementID)
+						} else if pf.OwnerSubsystemElementID != nil && *pf.OwnerSubsystemElementID > 0 {
+							addModuleIDToDedup(*pf.OwnerSubsystemElementID)
+						}
+					}
+				}
 			}
 		}
 	}

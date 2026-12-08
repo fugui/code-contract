@@ -21,7 +21,7 @@ import (
 
 const (
 	// SystemSharedBasePlatformRepoID 为 R4 共享基座收割器在 contract_git_repos 中使用的固定系统保留平台 ID（免疫平台仓自动停用）。
-	SystemSharedBasePlatformRepoID uint64 = 9000000001
+	SystemSharedBasePlatformRepoID uint64 = models.SystemSharedBasePlatformRepoID
 	// SystemSharedBaseRepoName 为 R4 按需收割基座的平台系统仓名称。
 	SystemSharedBaseRepoName = "_shared_base_harvested"
 	// SystemSharedBaseBundleName 为 R4 系统基座仓下默认 BASE_LIB Bundle 名称。

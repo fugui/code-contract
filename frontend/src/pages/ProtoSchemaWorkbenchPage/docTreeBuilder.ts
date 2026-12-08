@@ -13,6 +13,9 @@ export interface DocServiceLeaf {
   summary?: string;
   isDeprecated: boolean;
   methodCount: number;
+  ownerSource?: string;
+  ownerModuleId?: number;
+  ownerGapReason?: string;
 }
 
 export interface DocPackageBranch {
@@ -73,6 +76,9 @@ function toServiceLeaf(
     summary: node.summary,
     isDeprecated: Boolean(node.is_deprecated),
     methodCount: node.method_count ?? 0,
+    ownerSource: node.owner_source,
+    ownerModuleId: node.owner_module_id,
+    ownerGapReason: node.owner_gap_reason,
   };
 }
 

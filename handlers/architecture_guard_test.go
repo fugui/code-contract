@@ -165,6 +165,9 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodDelete, "/api/arch/processes/1"},
 			{http.MethodPut, "/api/arch/topology/layouts/canonical"},
 			{http.MethodDelete, "/api/arch/topology/layouts/canonical"},
+			{http.MethodPost, "/api/proto-ownership/reconcile"},
+			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/exempt"},
+			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/remediate"},
 		}
 		for _, tc := range adminProtectedRoutes {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
@@ -225,6 +228,12 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			"POST /api/arch/binding-recommendations/ignore",
 			"GET /api/agents/:id/environments",
 			"GET /api/agents/:id/drift-events",
+			"POST /api/proto-ownership/reconcile",
+			"GET /api/proto-ownership/gaps",
+			"PUT /api/proto-files/:id/ownership",
+			"GET /api/proto-ownership/duplicate-supplies",
+			"POST /api/proto-ownership/duplicate-supplies/exempt",
+			"POST /api/proto-ownership/duplicate-supplies/remediate",
 		} {
 			if !registered[want] {
 				t.Errorf("expected ADR-36 route %s to be registered", want)
@@ -243,6 +252,12 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/arch/binding-recommendations/ignore"},
 			{http.MethodGet, "/api/agents/1/environments"},
 			{http.MethodGet, "/api/agents/1/drift-events"},
+			{http.MethodPost, "/api/proto-ownership/reconcile"},
+			{http.MethodGet, "/api/proto-ownership/gaps"},
+			{http.MethodPut, "/api/proto-files/1/ownership"},
+			{http.MethodGet, "/api/proto-ownership/duplicate-supplies"},
+			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/exempt"},
+			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/remediate"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

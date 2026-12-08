@@ -53,13 +53,16 @@ type DriftRadarDTO struct {
 
 // ContractAssetsDTO 契约资产认领看板
 type ContractAssetsDTO struct {
-	TotalActiveServices    int                    `json:"total_active_services"`
-	ClaimedServices        int                    `json:"claimed_services"`
-	OrphanServices         int                    `json:"orphan_services"`
-	ClaimedRatio           float64                `json:"claimed_ratio"`
-	TopOrphanServices      []OrphanServiceSummary `json:"top_orphan_services"`
-	MultiImplContractCount int                    `json:"multi_impl_contract_count"`
-	MultiImplServiceCount  int                    `json:"multi_impl_service_count"`
+	TotalActiveServices            int                    `json:"total_active_services"`
+	ClaimedServices                int                    `json:"claimed_services"`
+	OrphanServices                 int                    `json:"orphan_services"`
+	ClaimedRatio                   float64                `json:"claimed_ratio"`
+	DesignModuleOwnedServices      int                    `json:"design_module_owned_services"`
+	DesignSubsystemCoveredServices int                    `json:"design_subsystem_covered_services"`
+	DesignCoverageRatio            float64                `json:"design_coverage_ratio"`
+	TopOrphanServices              []OrphanServiceSummary `json:"top_orphan_services"`
+	MultiImplContractCount         int                    `json:"multi_impl_contract_count"`
+	MultiImplServiceCount          int                    `json:"multi_impl_service_count"`
 }
 
 // RegressionDefenseDTO 防劣化回归防线
@@ -372,6 +375,7 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 		serviceName    string
 		schemaID       uint64
 		schemaName     string
+		protoFile      string
 		operationCount int
 	}
 
@@ -395,12 +399,56 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 					serviceName:    op.ServiceName,
 					schemaID:       op.SchemaID,
 					schemaName:     schName,
+					protoFile:      op.ProtoFile,
 					operationCount: 0,
 				}
 				activeServicesMap[op.ServiceName] = svc
 			}
 			svc.operationCount++
 		}
+	}
+
+	// ADR-38 M64: 批量映射设计期模块归属率与子系统托底覆盖率（不改变主 HealthScore 40+30+30 公式）
+	if len(activeServicesMap) > 0 {
+		repoIDSet := make(map[uint64]bool)
+		schemaRepoByID := make(map[uint64]uint64, len(activeSchemas))
+		for _, sc := range activeSchemas {
+			if sc.GitRepoID != nil && *sc.GitRepoID > 0 {
+				schemaRepoByID[sc.ID] = *sc.GitRepoID
+				repoIDSet[*sc.GitRepoID] = true
+			}
+		}
+		var pfLookup map[string]models.ProtoFile
+		if len(repoIDSet) > 0 {
+			rids := make([]uint64, 0, len(repoIDSet))
+			for rid := range repoIDSet {
+				rids = append(rids, rid)
+			}
+			var pfiles []models.ProtoFile
+			if err := db.WithContext(ctx).Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", rids).Find(&pfiles).Error; err == nil {
+				pfLookup = models.BuildProtoFileLookupMap(pfiles)
+			}
+		}
+		modOwned := 0
+		subCovered := 0
+		for _, info := range activeServicesMap {
+			gitRepoID := schemaRepoByID[info.schemaID]
+			cleaned := models.CleanProtoRelPath(info.protoFile)
+			if gitRepoID == 0 || cleaned == "" || len(pfLookup) == 0 {
+				continue
+			}
+			if pf, ok := pfLookup[fmt.Sprintf("%d|%s", gitRepoID, cleaned)]; ok {
+				if pf.OwnerElementID != nil && *pf.OwnerElementID > 0 {
+					modOwned++
+					subCovered++
+				} else if pf.OwnerSubsystemElementID != nil && *pf.OwnerSubsystemElementID > 0 {
+					subCovered++
+				}
+			}
+		}
+		overview.ContractAssets.DesignModuleOwnedServices = modOwned
+		overview.ContractAssets.DesignSubsystemCoveredServices = subCovered
+		overview.ContractAssets.DesignCoverageRatio = math.Round((float64(modOwned)/float64(len(activeServicesMap)))*10000) / 10000
 	}
 
 	// 查询已被 FM 认领的 ModuleService

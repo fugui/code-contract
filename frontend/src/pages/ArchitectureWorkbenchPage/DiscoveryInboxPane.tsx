@@ -25,6 +25,7 @@ import {
   InboxProcessGroupList,
   InboxSummaryBar,
 } from './DiscoveryInboxParts';
+import { ProtoOwnershipGovernanceSection } from './ProtoOwnershipGovernanceSection';
 import {
   ClaimMultiInstanceFormRow,
   defaultConsumerModuleId,
@@ -832,6 +833,17 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
             </div>
           ))}
         </section>
+      )}
+
+      {kindFilter === 'ALL' && (
+        <ProtoOwnershipGovernanceSection
+          isAdmin={isAdmin}
+          modules={modules}
+          onGovernanceChanged={() => {
+            void loadInbox();
+            onGovernanceChanged?.();
+          }}
+        />
       )}
 
       {data.total > 0 && (

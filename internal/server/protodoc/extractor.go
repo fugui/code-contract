@@ -228,6 +228,9 @@ type ProtoDocTreeNodeDTO struct {
 	MethodCount     int                   `json:"method_count,omitempty"`
 	DeprecatedCount int                   `json:"deprecated_count,omitempty"`
 	HasSourceInfo   bool                  `json:"has_source_info"`
+	OwnerSource     string                `json:"owner_source,omitempty"` // RUNTIME_CLAIMED | DESIGN_MODULE | SUBSYSTEM_FALLBACK
+	OwnerModuleID   *uint64               `json:"owner_module_id,omitempty"`
+	OwnerGapReason  string                `json:"owner_gap_reason,omitempty"`
 	Children        []ProtoDocTreeNodeDTO `json:"children,omitempty"`
 }
 

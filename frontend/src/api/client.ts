@@ -7,7 +7,7 @@ import { getActiveProductId } from '../context/productStore';
  * - 当嵌入在 CodeBench 宿主内运行时（window.__POWERED_BY_PORTAL__ === true），请求走 /<module_key>/api，由宿主网关反代并剥离前缀；
  * - 当本地独立调试运行时，直接请求 /api。
  */
-const getBaseUrl = (): string => {
+export const getBaseUrl = (): string => {
   if (typeof window !== 'undefined' && Boolean(window.__POWERED_BY_PORTAL__)) {
     return `${MODULE_BASE_PATH}/api`;
   }
@@ -28,7 +28,7 @@ export class ApiRequestError extends Error {
   }
 }
 
-function buildProductHeaders(incoming?: HeadersInit): Record<string, string> {
+export function buildProductHeaders(incoming?: HeadersInit): Record<string, string> {
   const headers: Record<string, string> = {};
   if (incoming) {
     new Headers(incoming).forEach((val, key) => {

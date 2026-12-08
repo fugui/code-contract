@@ -74,8 +74,11 @@ func EnsureSymbolsForSchema(db *gorm.DB, schema *models.ProtoSchema) {
 }
 
 type serviceSubsystemInfo struct {
-	SubsystemID   uint64
-	SubsystemName string
+	SubsystemID    uint64
+	SubsystemName  string
+	OwnerSource    string // RUNTIME_CLAIMED | DESIGN_MODULE | SUBSYSTEM_FALLBACK
+	OwnerModuleID  *uint64
+	OwnerGapReason string
 }
 
 type protodocArchIndex struct {
@@ -242,18 +245,24 @@ func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[str
 			}
 			if _, needed := svcNamesSet[ms.ServiceName]; needed {
 				if _, exists := out[ms.ServiceName]; !exists {
+					modID64 := uint64(*ms.ModuleElementID)
 					out[ms.ServiceName] = serviceSubsystemInfo{
 						SubsystemID:   subID,
 						SubsystemName: subName,
+						OwnerSource:   "RUNTIME_CLAIMED",
+						OwnerModuleID: &modID64,
 					}
 				}
 			}
 			if protoSvc := strings.TrimSpace(ms.ProtoServiceName); protoSvc != "" {
 				if _, needed := svcNamesSet[protoSvc]; needed {
 					if _, exists := out[protoSvc]; !exists {
+						modID64 := uint64(*ms.ModuleElementID)
 						out[protoSvc] = serviceSubsystemInfo{
 							SubsystemID:   subID,
 							SubsystemName: subName,
+							OwnerSource:   "RUNTIME_CLAIMED",
+							OwnerModuleID: &modID64,
 						}
 					}
 				}
@@ -276,9 +285,119 @@ func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[str
 			}
 			subID, subName := idx.subsystemOf(sc.DefinerElementID)
 			if subID > 0 {
+				modID64 := uint64(sc.DefinerElementID)
 				out[sc.ServiceName] = serviceSubsystemInfo{
 					SubsystemID:   subID,
 					SubsystemName: subName,
+					OwnerSource:   "RUNTIME_CLAIMED",
+					OwnerModuleID: &modID64,
+				}
+			}
+		}
+	}
+
+	// 3. ADR-38 M64 三级只读回退：ProtoFile.owner_element_id (DESIGN_MODULE) -> ProtoFile.owner_subsystem_element_id (SUBSYSTEM_FALLBACK)
+	missingNames := make([]string, 0)
+	for name := range svcNamesSet {
+		if _, exists := out[name]; !exists {
+			missingNames = append(missingNames, name)
+		}
+	}
+	if len(missingNames) > 0 {
+		type svcFileRow struct {
+			ServiceName string
+			SchemaID    uint64
+			ProtoFile   string
+		}
+		var rows []svcFileRow
+		_ = db.Model(&models.ProtoDocSymbol{}).
+			Select("full_name AS service_name, schema_id, proto_file").
+			Where("symbol_kind = ? AND full_name IN ?", models.DocSymbolService, missingNames).
+			Find(&rows).Error
+		var ops []models.ProtoOperation
+		_ = db.Select("service_name, schema_id, proto_file").
+			Where("product_id = ? AND is_active = true AND service_name IN ?", productID, missingNames).
+			Find(&ops).Error
+		for _, op := range ops {
+			rows = append(rows, svcFileRow{ServiceName: op.ServiceName, SchemaID: op.SchemaID, ProtoFile: op.ProtoFile})
+		}
+
+		schemaIDSet := make(map[uint64]bool)
+		for _, r := range rows {
+			if r.SchemaID > 0 {
+				schemaIDSet[r.SchemaID] = true
+			}
+		}
+		if len(schemaIDSet) > 0 {
+			sids := make([]uint64, 0, len(schemaIDSet))
+			for id := range schemaIDSet {
+				sids = append(sids, id)
+			}
+			var schemas []models.ProtoSchema
+			_ = db.Select("id, product_id, git_repo_id").Where("id IN ? AND product_id = ?", sids, productID).Find(&schemas).Error
+			schemaRepo := make(map[uint64]uint64, len(schemas))
+			repoIDSet := make(map[uint64]bool)
+			for _, sc := range schemas {
+				if sc.GitRepoID != nil && *sc.GitRepoID > 0 {
+					schemaRepo[sc.ID] = *sc.GitRepoID
+					repoIDSet[*sc.GitRepoID] = true
+				}
+			}
+			if len(repoIDSet) > 0 {
+				rids := make([]uint64, 0, len(repoIDSet))
+				for rid := range repoIDSet {
+					rids = append(rids, rid)
+				}
+				var pfiles []models.ProtoFile
+				_ = db.Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", rids).Find(&pfiles).Error
+				pfLookup := models.BuildProtoFileLookupMap(pfiles)
+
+				for _, r := range rows {
+					if _, exists := out[r.ServiceName]; exists {
+						continue
+					}
+					gitRepoID := schemaRepo[r.SchemaID]
+					cleaned := models.CleanProtoRelPath(r.ProtoFile)
+					if gitRepoID == 0 || cleaned == "" {
+						continue
+					}
+					pf, ok := pfLookup[fmt.Sprintf("%d|%s", gitRepoID, cleaned)]
+					if !ok {
+						continue
+					}
+					if pf.OwnerElementID != nil && *pf.OwnerElementID > 0 {
+						subID, subName := idx.subsystemOf(*pf.OwnerElementID)
+						if subID == 0 && pf.OwnerSubsystemElementID != nil && *pf.OwnerSubsystemElementID > 0 {
+							subID = uint64(*pf.OwnerSubsystemElementID)
+							if el, ok := idx.elemByID[*pf.OwnerSubsystemElementID]; ok {
+								subName = el.DisplayName()
+							}
+						}
+						if subID > 0 {
+							modID64 := uint64(*pf.OwnerElementID)
+							out[r.ServiceName] = serviceSubsystemInfo{
+								SubsystemID:   subID,
+								SubsystemName: subName,
+								OwnerSource:   "DESIGN_MODULE",
+								OwnerModuleID: &modID64,
+							}
+						}
+					} else if pf.OwnerSubsystemElementID != nil && *pf.OwnerSubsystemElementID > 0 {
+						subID := uint64(*pf.OwnerSubsystemElementID)
+						subName := ""
+						if el, ok := idx.elemByID[*pf.OwnerSubsystemElementID]; ok {
+							subName = el.DisplayName()
+						}
+						if subName == "" {
+							subName = fmt.Sprintf("子系统 #%d", subID)
+						}
+						out[r.ServiceName] = serviceSubsystemInfo{
+							SubsystemID:    subID,
+							SubsystemName:  subName,
+							OwnerSource:    "SUBSYSTEM_FALLBACK",
+							OwnerGapReason: pf.OwnerGapReason,
+						}
+					}
 				}
 			}
 		}
@@ -645,6 +764,11 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 				pkgName = "default"
 			}
 
+			var ownerMeta *serviceSubsystemInfo
+			if info, ok := subMap[svc.FullName]; ok {
+				cp := info
+				ownerMeta = &cp
+			}
 			if query.ExcludeMethods {
 				agg := methodAggBySvcKey[svcKey]
 				depMethodCnt := agg.DeprecatedCount
@@ -663,7 +787,7 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 					resp.DeprecatedCount++
 				}
 				resp.DeprecatedCount += depMethodCnt
-				schBucket.addServiceSummary(pkgName, svc, visibleMethodCnt, nodeDepCnt)
+				schBucket.addServiceSummary(pkgName, svc, visibleMethodCnt, nodeDepCnt, ownerMeta)
 				continue
 			}
 
@@ -687,7 +811,7 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 			}
 			resp.DeprecatedCount += depMethodCnt
 
-			schBucket.addService(pkgName, svc, filteredMethods)
+			schBucket.addService(pkgName, svc, filteredMethods, ownerMeta)
 		}
 	}
 
@@ -774,9 +898,9 @@ func (b *schemaBucket) addEmptyPackageIfNeeded(pkg string) {
 	}
 }
 
-func (b *schemaBucket) addServiceSummary(pkg string, svc models.ProtoDocSymbol, methodCount int, depMethodCount int) {
+func (b *schemaBucket) addServiceSummary(pkg string, svc models.ProtoDocSymbol, methodCount int, depMethodCount int, ownerMeta *serviceSubsystemInfo) {
 	scID := b.Schema.ID
-	b.Packages[pkg] = append(b.Packages[pkg], ProtoDocTreeNodeDTO{
+	node := ProtoDocTreeNodeDTO{
 		NodeKey:         fmt.Sprintf("svc:%d:%s", scID, svc.FullName),
 		NodeType:        "SERVICE",
 		Label:           svc.ShortName,
@@ -789,10 +913,16 @@ func (b *schemaBucket) addServiceSummary(pkg string, svc models.ProtoDocSymbol, 
 		MethodCount:     methodCount,
 		DeprecatedCount: depMethodCount,
 		HasSourceInfo:   b.HasSourceInfo,
-	})
+	}
+	if ownerMeta != nil {
+		node.OwnerSource = ownerMeta.OwnerSource
+		node.OwnerModuleID = ownerMeta.OwnerModuleID
+		node.OwnerGapReason = ownerMeta.OwnerGapReason
+	}
+	b.Packages[pkg] = append(b.Packages[pkg], node)
 }
 
-func (b *schemaBucket) addService(pkg string, svc models.ProtoDocSymbol, methods []models.ProtoDocSymbol) {
+func (b *schemaBucket) addService(pkg string, svc models.ProtoDocSymbol, methods []models.ProtoDocSymbol, ownerMeta *serviceSubsystemInfo) {
 	scID := b.Schema.ID
 	mNodes := make([]ProtoDocTreeNodeDTO, 0, len(methods))
 	depCnt := 0
@@ -813,7 +943,7 @@ func (b *schemaBucket) addService(pkg string, svc models.ProtoDocSymbol, methods
 			HasSourceInfo: b.HasSourceInfo,
 		})
 	}
-	b.Packages[pkg] = append(b.Packages[pkg], ProtoDocTreeNodeDTO{
+	node := ProtoDocTreeNodeDTO{
 		NodeKey:         fmt.Sprintf("svc:%d:%s", scID, svc.FullName),
 		NodeType:        "SERVICE",
 		Label:           svc.ShortName,
@@ -827,7 +957,13 @@ func (b *schemaBucket) addService(pkg string, svc models.ProtoDocSymbol, methods
 		DeprecatedCount: depCnt,
 		HasSourceInfo:   b.HasSourceInfo,
 		Children:        mNodes,
-	})
+	}
+	if ownerMeta != nil {
+		node.OwnerSource = ownerMeta.OwnerSource
+		node.OwnerModuleID = ownerMeta.OwnerModuleID
+		node.OwnerGapReason = ownerMeta.OwnerGapReason
+	}
+	b.Packages[pkg] = append(b.Packages[pkg], node)
 }
 
 func (b *schemaBucket) toDTO() ProtoDocTreeNodeDTO {

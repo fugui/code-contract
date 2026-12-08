@@ -1025,3 +1025,68 @@ service AccountService { rpc GetAccount(GetReq) returns (GetRsp); }
 		t.Fatalf("expected InstanceName=LocalAccountService, got %+v", lineage.Implementations[0])
 	}
 }
+
+func TestProtoDoc_ThreeTierOwnershipFallback_ADR38(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	prod := models.PlatformArchElement{Identifier: "DOC_ADR38_PROD", NameCn: "文档产品", NameEn: "DOC_ADR38_PROD", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "DOC_ADR38_SUB", NameCn: "设计期子系统", NameEn: "DOC_ADR38_SUB", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
+	_ = db.Create(&sub).Error
+	mod := models.PlatformArchElement{Identifier: "DOC_ADR38_MOD", NameCn: "设计期模块", NameEn: "DOC_ADR38_MOD", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID)}
+	_ = db.Create(&mod).Error
+
+	pid := prod.ID
+	subID := sub.ID
+	modID := mod.ID
+	repo := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "doc-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/doc.git", PlatformRepoID: 6201, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	_ = db.Create(&repo).Error
+	bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "doc-s1"}
+	_ = db.Create(&bundle).Error
+
+	_ = db.Create(&models.ProtoFile{
+		GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
+		FilePath: "mod/svc.proto", RepoFilePath: "services/mod/svc.proto",
+		OwnerElementID: &modID, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedExact,
+	}).Error
+	_ = db.Create(&models.ProtoFile{
+		GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
+		FilePath: "fb/fb.proto", RepoFilePath: "legacy/fb.proto",
+		OwnerElementID: nil, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedSubsystemFallback,
+		OwnerGapReason: models.OwnerGapReasonNoSubdir,
+	}).Error
+
+	sc := models.ProtoSchema{ProductID: pid, Name: "doc-s1", Version: 1, GitRepoID: &repo.ID, SourceBundleID: &bundle.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "doc.pb", FileSize: 64, DescriptorBytes: []byte{1}, IsActive: true}
+	_ = db.Create(&sc).Error
+	_ = db.Create(&models.ProtoDocSymbol{SchemaID: sc.ID, SymbolKind: models.DocSymbolService, FullName: "mod.v1.ModSvc", ShortName: "ModSvc", PackageName: "mod.v1", ProtoFile: "mod/svc.proto", StartLine: 1}).Error
+	_ = db.Create(&models.ProtoDocSymbol{SchemaID: sc.ID, SymbolKind: models.DocSymbolMethod, FullName: "mod.v1.ModSvc.Do", ShortName: "Do", PackageName: "mod.v1", ProtoFile: "mod/svc.proto", StartLine: 2}).Error
+	_ = db.Create(&models.ProtoDocSymbol{SchemaID: sc.ID, SymbolKind: models.DocSymbolService, FullName: "fb.v1.FallbackSvc", ShortName: "FallbackSvc", PackageName: "fb.v1", ProtoFile: "fb/fb.proto", StartLine: 1}).Error
+	_ = db.Create(&models.ProtoDocSymbol{SchemaID: sc.ID, SymbolKind: models.DocSymbolMethod, FullName: "fb.v1.FallbackSvc.Ping", ShortName: "Ping", PackageName: "fb.v1", ProtoFile: "fb/fb.proto", StartLine: 2}).Error
+
+	tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{ProductID: pid})
+	if err != nil {
+		t.Fatalf("BuildDocTree failed: %v", err)
+	}
+	if len(tree.Items) != 1 || tree.Items[0].Label != "设计期子系统" {
+		t.Fatalf("expected both services under subsystem '设计期子系统', got %+v", tree.Items)
+	}
+	// 校验服务节点携带 OwnerSource / OwnerGapReason
+	var foundMod, foundFB bool
+	var walk func(nodes []protodoc.ProtoDocTreeNodeDTO)
+	walk = func(nodes []protodoc.ProtoDocTreeNodeDTO) {
+		for _, n := range nodes {
+			if n.NodeType == "SERVICE" {
+				if n.ServiceName == "mod.v1.ModSvc" && n.OwnerSource == "DESIGN_MODULE" && n.OwnerModuleID != nil && *n.OwnerModuleID == uint64(mod.ID) {
+					foundMod = true
+				}
+				if n.ServiceName == "fb.v1.FallbackSvc" && n.OwnerSource == "SUBSYSTEM_FALLBACK" && n.OwnerModuleID == nil && n.OwnerGapReason == models.OwnerGapReasonNoSubdir {
+					foundFB = true
+				}
+			}
+			walk(n.Children)
+		}
+	}
+	walk(tree.Items)
+	if !foundMod || !foundFB {
+		t.Fatalf("expected DESIGN_MODULE and SUBSYSTEM_FALLBACK service metadata, foundMod=%v foundFB=%v tree=%+v", foundMod, foundFB, tree.Items)
+	}
+}

@@ -3,7 +3,7 @@
 - **里程碑编号**：`M64`（`ADR-38` P0）
 - **对应 ADR**：[`ADR-38` v0.2.1（基于 `(repo_id, subdirectory)` 连接键物化的 Proto 归属自动推导与架构拓扑自动生成架构决策）](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)
 - **关联特性**：`F-01`、`F-02`、`F-18`、`F-26`、`F-60`
-- **状态**：`📋 待实施`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M1 ~ M63` 已全部交付；本阶段严格**零新增物理表**（维持 `OwnModels` 47 张 + 1 张分区表 = `48` 张 `contract_*` 自有表，严禁向 `architecture_elements` 建物理外键）。
 
 ---
@@ -40,3 +40,13 @@ make clean-bin
 2. `ReconcileProtoFileOwnership` 严格遵循不变量 `O-1`、`O-2`、`O-4`、`O-5`：外部副本绝缘、Monorepo 根路径防吞噬、子系统回退 `owner_element_id IS NULL` 且保留正交 `owner_gap_reason`、`owner_manual_override = true` 永不覆写、`SQL-5` 连续重算 Diff == `0`。
 3. Stage C+ 重复供给侦测准确分离 `EXEMPT_SHARED_BASE` 与 `EXTERNAL_COPY`，未豁免双仓重复供给可通过 `/api/proto-ownership/duplicate-supplies/{exempt,remediate}` 完成双出口闭环。
 4. `catalog`、`protodoc`、`breaking`、`dashboard` 与 `binding_recommendation` 通道 3 全部切换为消费已物化归属列，`274` 服务归属与 68 仓子系统托底可观测且与运行期认领隔离边界清晰。
+
+---
+
+## 4. 交付与验证记录
+
+- **物理表合规**：`models.OwnModels()` 严格维持 47 张 + 1 张分区表（`contract_rpc_records`）= `48` 张 `contract_*` 自有表；`ProtoFile` 扩展 8 列与 `chk_contract_pfile_owner_status` / `chk_contract_pfile_owner_gap_reason` 约束及索引已幂等生效，零跨库物理外键。
+- **全量验证**：
+  - `make lint`（`tsc --noEmit`、`eslint`、OverlayGuard、`make lint-arch`、TerminologyGuard、ModuleRouteGuard）：零错误通过；
+  - `TEST_DB_DSN="host=127.0.0.1 port=5432 user=postgres password=CodeShield618! dbname=postgres sslmode=disable" make test`：Go 全部包（物理隔离 PostgreSQL 库，含 `TestProtoOwnership_AppendixASQL1To5_Baseline_ADR38`、`TestProtoOwnershipAPI_RBAC_GapsCSV_ManualOverride_AndDuplicateSupplyDualExit` 等）与前端 Vitest 全部 59 文件 / 319 用例（含 `ProtoOwnershipM64.test.tsx`）100% 通过；
+  - `make build && make clean-bin`：前后端完整编译并构建 `code-contract-server` 与 `code-contract-agent` 成功。

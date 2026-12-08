@@ -427,3 +427,80 @@ func TestCatalogCoverage_InstancePriorityAndRadarShortNameExactConvergence(t *te
 		t.Fatalf("短名 EXACT 撮合后应消除 ShadowLive/PhantomProto，实际 radar=%+v", radar)
 	}
 }
+
+func TestCatalog_DesignOwnershipAndSubsystemFallback_ADR38(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	ctx := context.Background()
+
+	prod := models.PlatformArchElement{Identifier: "CAT_ADR38_PROD", NameCn: "目录产品", NameEn: "CAT_ADR38_PROD", Type: models.ArchElemTypeProduct}
+	mustCreate(t, db, &prod)
+	sub := seedTestSubsystem(t, db, prod.ID, "CAT_SUB", "目录子系统", nil, nil)
+	repoModID := uint(6101)
+	repoSubOnlyID := uint(6102)
+	mod := models.PlatformArchElement{
+		Identifier: "CAT_MOD", NameCn: "订单服务模块", NameEn: "CAT_MOD",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		RepoID: &repoModID, Subdirectory: "services/order",
+	}
+	mustCreate(t, db, &mod)
+
+	pidCopy := prod.ID
+	subIDCopy := sub.ID
+	r1 := models.GitRepo{ProductID: &pidCopy, SubsystemElementID: &subIDCopy, Name: "cat-r1", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/r1.git", PlatformRepoID: uint64(repoModID), SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	r2 := models.GitRepo{ProductID: &pidCopy, SubsystemElementID: &subIDCopy, Name: "cat-r2", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/r2.git", PlatformRepoID: uint64(repoSubOnlyID), SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	mustCreate(t, db, &r1)
+	mustCreate(t, db, &r2)
+	b1 := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: r1.ID, BundleName: "b1", TargetSchemaName: "cat-s1"}
+	b2 := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: r2.ID, BundleName: "b2", TargetSchemaName: "cat-s2"}
+	mustCreate(t, db, &b1)
+	mustCreate(t, db, &b2)
+
+	mustCreate(t, db, &models.ProtoFile{
+		GitRepoID: r1.ID, BundleID: b1.ID, TargetSchemaName: b1.TargetSchemaName,
+		FilePath: "order/v1/svc.proto", RepoFilePath: "services/order/svc.proto", CleanRelPath: "order/v1/svc.proto",
+	})
+	mustCreate(t, db, &models.ProtoFile{
+		GitRepoID: r2.ID, BundleID: b2.ID, TargetSchemaName: b2.TargetSchemaName,
+		FilePath: "legacy/fb.proto", RepoFilePath: "proto/legacy/fb.proto", CleanRelPath: "legacy/fb.proto",
+	})
+	if _, err := ReconcileProtoFileOwnership(ctx, db, ReconcileOwnershipOptions{ProductID: prod.ID}); err != nil {
+		t.Fatalf("ReconcileProtoFileOwnership failed: %v", err)
+	}
+
+	sc1 := models.ProtoSchema{ProductID: prod.ID, Name: b1.TargetSchemaName, Version: 1, GitRepoID: &r1.ID, SourceBundleID: &b1.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "s1.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
+	sc2 := models.ProtoSchema{ProductID: prod.ID, Name: b2.TargetSchemaName, Version: 1, GitRepoID: &r2.ID, SourceBundleID: &b2.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "s2.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
+	mustCreate(t, db, &sc1)
+	mustCreate(t, db, &sc2)
+	mustCreate(t, db, &models.ProtoOperation{ProductID: prod.ID, SchemaID: sc1.ID, ProtoFile: "order/v1/svc.proto", ProtoPackage: "order.v1", ProtoService: "OrderSvc", ServiceName: "order.v1.OrderSvc", Operation: "Get", IsActive: true})
+	mustCreate(t, db, &models.ProtoOperation{ProductID: prod.ID, SchemaID: sc2.ID, ProtoFile: "legacy/fb.proto", ProtoPackage: "legacy.v1", ProtoService: "LegacySvc", ServiceName: "legacy.v1.LegacySvc", Operation: "Ping", IsActive: true})
+
+	claimables, err := ListClaimableProtoServices(db, prod.ID)
+	if err != nil {
+		t.Fatalf("ListClaimableProtoServices failed: %v", err)
+	}
+	byName := map[string]ClaimableProtoServiceDTO{}
+	for _, c := range claimables {
+		byName[c.ServiceName] = c
+	}
+	if got := byName["order.v1.OrderSvc"]; got.DesignOwnerElementID == nil || *got.DesignOwnerElementID != mod.ID || got.OwnerMatchStatus != models.OwnerMatchStatusMatchedExact {
+		t.Fatalf("expected OrderSvc design owner=%d MATCHED_EXACT, got %+v", mod.ID, got)
+	}
+	if got := byName["legacy.v1.LegacySvc"]; got.DesignOwnerElementID != nil || got.DesignOwnerSubsystemID == nil || *got.DesignOwnerSubsystemID != sub.ID || got.OwnerMatchStatus != models.OwnerMatchStatusMatchedSubsystemFallback || got.OwnerGapReason != models.OwnerGapReasonNoRepoModule {
+		t.Fatalf("expected LegacySvc subsystem fallback=%d with nil module, got %+v", sub.ID, got)
+	}
+
+	catResp, err := ListUnifiedCatalogServices(ctx, db, CatalogServicesQuery{ProductID: prod.ID, Page: 1, PageSize: 25}, 1, true)
+	if err != nil {
+		t.Fatalf("ListUnifiedCatalogServices failed: %v", err)
+	}
+	uByName := map[string]UnifiedServiceCatalogDTO{}
+	for _, it := range catResp.Items {
+		uByName[it.ServiceName] = it
+	}
+	if got := uByName["order.v1.OrderSvc"]; got.DesignOwnerElementID == nil || *got.DesignOwnerElementID != mod.ID {
+		t.Fatalf("expected catalog OrderSvc design owner=%d, got %+v", mod.ID, got)
+	}
+	if got := uByName["legacy.v1.LegacySvc"]; got.DesignOwnerElementID != nil || got.DesignOwnerSubsystemID == nil || *got.DesignOwnerSubsystemID != sub.ID {
+		t.Fatalf("expected catalog LegacySvc subsystem fallback=%d, got %+v", sub.ID, got)
+	}
+}

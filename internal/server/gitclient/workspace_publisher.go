@@ -985,6 +985,14 @@ func PublishWorkspaceBundles(
 	if err := db.WithContext(ctx).Save(&run).Error; err != nil {
 		return nil, &details, err
 	}
+
+	// ADR-38 M64 触发器 ①：Stage ④ 单仓发布完成后同步刷新 ProtoFile 设计期归属物化
+	if _, ownErr := topology.ReconcileProtoFileOwnership(ctx, db, topology.ReconcileOwnershipOptions{
+		ProductID: opts.ProductID,
+	}); ownErr != nil {
+		log.Printf("[WorkspacePublisher] 警告: ADR-38 归属物化重算未完成: %v", ownErr)
+	}
+
 	emit("COMPLETED", fmt.Sprintf("阶段 ④ 发布完成（生效 %d，跳过 %d，破坏性审计 %d，等待上游 %d，失败 %d）",
 		run.PublishedCount, run.SkippedCount, details.BreakingAuditCount, run.PendingUpstreamCount, run.FailedCount), processedCount)
 

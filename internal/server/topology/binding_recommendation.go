@@ -225,13 +225,7 @@ func confidenceRank(conf string) int {
 }
 
 func posixCleanRelPath(raw string) string {
-	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
-	s = strings.TrimPrefix(s, "./")
-	s = strings.Trim(s, "/")
-	if s == "." {
-		return ""
-	}
-	return path.Clean(s)
+	return models.CleanProtoRelPath(raw)
 }
 
 // BuildBindingRecommendations 基于三通道（构建产物、运行期 .so、Proto 源码路径）只读推导推荐绑定清单，严禁静默写库。
@@ -489,14 +483,14 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 		}
 	}
 
-	// 通道 3：PROTO_INFERRED（未认领服务 -> ADR-34 四级撮合 -> ProtoOperation/ProtoFile -> (repo_id, subdirectory) 最长前缀）
+	// 通道 3：PROTO_INFERRED（ADR-38 M64：直读已物化的 ProtoFile.owner_element_id，严禁现场扫表重算，严禁消费 MATCHED_SUBSYSTEM_FALLBACK 与外部副本）
 	serviceClaimRecs := make([]ServiceClaimRecommendationDTO, 0)
 	var activeOps []models.ProtoOperation
 	opQ := db.WithContext(ctx).Where("is_active = ?", true)
 	if query.ProductID > 0 {
 		opQ = opQ.Where("product_id = ?", query.ProductID)
 	}
-	if err := opQ.Order("id ASC").Find(&activeOps).Error; err == nil && len(activeOps) > 0 && len(modsByRepoID) > 0 {
+	if err := opQ.Order("id ASC").Find(&activeOps).Error; err == nil && len(activeOps) > 0 {
 		protoMatchIdx := BuildProtoMatchIndex(activeOps)
 
 		opByService := make(map[string]models.ProtoOperation)
@@ -533,33 +527,14 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 			}
 		}
 
-		platformRepoByGitRepo := make(map[uint64]uint64)
-		protoFilePathByRepoAndClean := make(map[string]string)
+		var pfLookup map[string]models.ProtoFile
 		if len(gitRepoIDs) > 0 {
-			var gitRepos []models.GitRepo
-			if db.WithContext(ctx).Select("id, platform_repo_id").Where("id IN ?", gitRepoIDs).Find(&gitRepos).Error == nil {
-				for _, gr := range gitRepos {
-					if gr.PlatformRepoID > 0 {
-						platformRepoByGitRepo[gr.ID] = gr.PlatformRepoID
-					}
-				}
-			}
 			var protoFiles []models.ProtoFile
-			if db.WithContext(ctx).Select("git_repo_id, file_path, clean_rel_path, repo_file_path").Where("git_repo_id IN ?", gitRepoIDs).Find(&protoFiles).Error == nil {
-				for _, pf := range protoFiles {
-					repoPath := posixCleanRelPath(firstNonEmptyString(pf.RepoFilePath, pf.CleanRelPath, pf.FilePath))
-					if repoPath == "" {
-						continue
-					}
-					for _, keyPath := range []string{posixCleanRelPath(pf.FilePath), posixCleanRelPath(pf.CleanRelPath), repoPath} {
-						if keyPath != "" {
-							mapKey := fmt.Sprintf("%d|%s", pf.GitRepoID, keyPath)
-							if _, exists := protoFilePathByRepoAndClean[mapKey]; !exists {
-								protoFilePathByRepoAndClean[mapKey] = repoPath
-							}
-						}
-					}
-				}
+			if db.WithContext(ctx).
+				Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false AND owner_element_id IS NOT NULL AND owner_match_status IN ?",
+					gitRepoIDs, []string{models.OwnerMatchStatusMatchedExact, models.OwnerMatchStatusMatchedRepoRoot}).
+				Find(&protoFiles).Error == nil {
+				pfLookup = models.BuildProtoFileLookupMap(protoFiles)
 			}
 		}
 
@@ -568,7 +543,7 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 		if query.ProductID > 0 {
 			usQ = usQ.Where("product_id = ?", query.ProductID)
 		}
-		if err := usQ.Order("id ASC").Find(&unclaimedSvcs).Error; err == nil && len(unclaimedSvcs) > 0 {
+		if err := usQ.Order("id ASC").Find(&unclaimedSvcs).Error; err == nil && len(unclaimedSvcs) > 0 && len(pfLookup) > 0 {
 			svcIDs := make([]uint64, 0, len(unclaimedSvcs))
 			for _, s := range unclaimedSvcs {
 				svcIDs = append(svcIDs, s.ID)
@@ -615,51 +590,26 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 				if gitRepoID == 0 {
 					continue
 				}
-				platformRepoID := platformRepoByGitRepo[gitRepoID]
-				if platformRepoID == 0 {
+				pf, ok := lookupProtoFileForOp(pfLookup, gitRepoID, op.ProtoFile)
+				if !ok || pf.OwnerElementID == nil || *pf.OwnerElementID == 0 {
 					continue
 				}
-				candidates := modsByRepoID[uint(platformRepoID)]
-				if len(candidates) == 0 {
+				if pf.OwnerMatchStatus != models.OwnerMatchStatusMatchedExact && pf.OwnerMatchStatus != models.OwnerMatchStatusMatchedRepoRoot {
 					continue
 				}
-
-				opCleanPath := posixCleanRelPath(op.ProtoFile)
-				repoRelPath := protoFilePathByRepoAndClean[fmt.Sprintf("%d|%s", gitRepoID, opCleanPath)]
-				if repoRelPath == "" {
-					repoRelPath = opCleanPath
-				}
-
-				bestLen := -1
-				bestMods := make([]models.PlatformArchElement, 0)
-				for _, mod := range candidates {
-					subDir := posixCleanRelPath(mod.Subdirectory)
-					prefixLen := -1
-					if subDir == "" {
-						prefixLen = 0
-					} else if repoRelPath == subDir || strings.HasPrefix(repoRelPath, subDir+"/") {
-						prefixLen = len(subDir)
-					}
-					if prefixLen < 0 {
-						continue
-					}
-					if prefixLen > bestLen {
-						bestLen = prefixLen
-						bestMods = []models.PlatformArchElement{mod}
-					} else if prefixLen == bestLen {
-						bestMods = append(bestMods, mod)
-					}
-				}
-				if len(bestMods) == 0 {
+				chosenMod, modExists := snap.ElementsByID[*pf.OwnerElementID]
+				if !modExists || chosenMod.Type != models.ArchElemTypeModule {
 					continue
 				}
-				sort.Slice(bestMods, func(i, j int) bool { return bestMods[i].ID < bestMods[j].ID })
+				if snap.ProfileStatus(chosenMod.ID) == models.ArchProfileStatusDetached || snap.ModuleKind(chosenMod.ID) != models.ModuleKindBusiness {
+					continue
+				}
 
 				recConf := models.BindingConfidenceMedium
-				if len(bestMods) == 1 && bestLen > 0 && matchConf == models.ProtoMatchConfExact {
+				if pf.OwnerMatchStatus == models.OwnerMatchStatusMatchedExact && matchConf == models.ProtoMatchConfExact {
 					recConf = models.BindingConfidenceHigh
 				}
-				chosenMod := bestMods[0]
+				repoRelPath := posixCleanRelPath(firstNonEmptyString(pf.RepoFilePath, pf.CleanRelPath, pf.FilePath))
 				var subID *uint
 				var subName string
 				if sum := snap.ModuleSummary(chosenMod.ID); sum != nil {
@@ -671,11 +621,8 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 				}
 				hostAPIDs := activeAPsBySvc[svc.ID]
 				recKey := fmt.Sprintf("svc:%d:mod:%d", svc.ID, chosenMod.ID)
-				evidence := fmt.Sprintf("通道 3 (PROTO_INFERRED): 服务 %s 撮合至契约 %s (%s)，最长目录前缀命中模块 %s (repo=%d, subdir=%q)",
-					svc.ServiceName, matchedProtoName, repoRelPath, chosenMod.Identifier, platformRepoID, chosenMod.Subdirectory)
-				if len(bestMods) > 1 {
-					evidence += fmt.Sprintf("（同级目录存在 %d 个候选模块）", len(bestMods))
-				}
+				evidence := fmt.Sprintf("通道 3 (PROTO_INFERRED): 服务 %s 撮合至契约 %s (%s)，物化归属命中模块 %s (status=%s, subdir=%q)",
+					svc.ServiceName, matchedProtoName, repoRelPath, chosenMod.Identifier, pf.OwnerMatchStatus, pf.OwnerMatchedSubdir)
 
 				serviceClaimRecs = append(serviceClaimRecs, ServiceClaimRecommendationDTO{
 					RecKey:           recKey,

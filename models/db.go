@@ -581,6 +581,9 @@ END $$;
 	if err := ensureADR26SchemaAndBackfill(DB); err != nil {
 		return fmt.Errorf("初始化 ADR-26 跨仓流水线约束与存量回填失败: %w", err)
 	}
+	if err := ensureADR38ProtoOwnershipConstraints(DB); err != nil {
+		return fmt.Errorf("初始化 ADR-38 Proto 归属物化约束失败: %w", err)
+	}
 	if err := pm.EnsureArchProcessPartitionIndexes(DB); err != nil {
 		return fmt.Errorf("初始化 M30b RPC 记录分区物理归因索引失败: %w", err)
 	}

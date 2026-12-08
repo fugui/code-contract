@@ -781,3 +781,93 @@ func TestMultiTenantProcessMountsAndCrossTenantPortReuse_ADR37(t *testing.T) {
 		t.Fatalf("unexpected queried ReplayTask D5 fields: %+v", queried)
 	}
 }
+
+func TestProtoFileOwnershipSchemaAndConstraints_ADR38(t *testing.T) {
+	db := setupContractModelTestDB(t)
+
+	if got := len(OwnModels()); got != 47 {
+		t.Fatalf("ADR-38 must add zero tables: expected 47 OwnModels, got %d", got)
+	}
+
+	repo := GitRepo{
+		Name:           "ownership-schema-repo",
+		Provider:       GitProviderGitLab,
+		RepoURL:        "https://git.example.com/team/ownership-schema-repo.git",
+		PlatformRepoID: 8801,
+		SourceMode:     GitSourceModePlatformShared,
+	}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatalf("create GitRepo failed: %v", err)
+	}
+	bundle := GitProtoBundle{
+		GitRepoID:        repo.ID,
+		BundleName:       "default",
+		TargetSchemaName: "ownership-schema-bundle",
+	}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatalf("create GitProtoBundle failed: %v", err)
+	}
+
+	modID := uint(123)
+	subID := uint(45)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	pf := ProtoFile{
+		GitRepoID:               repo.ID,
+		BundleID:                bundle.ID,
+		TargetSchemaName:        bundle.TargetSchemaName,
+		FilePath:                "order/v1/order.proto",
+		RepoFilePath:            "services/order/pg/v1/order.proto",
+		OwnerElementID:          &modID,
+		OwnerSubsystemElementID: &subID,
+		OwnerMatchStatus:        OwnerMatchStatusMatchedExact,
+		OwnerGapReason:          OwnerGapReasonNone,
+		OwnerMatchedSubdir:      "services/order",
+		OwnerCandidatesJSON:     datatypes.JSON([]byte(`[]`)),
+		OwnerManualOverride:     true,
+		OwnerResolvedAt:         &now,
+	}
+	if err := db.Create(&pf).Error; err != nil {
+		t.Fatalf("create ProtoFile with ADR-38 columns failed: %v", err)
+	}
+
+	var got ProtoFile
+	if err := db.First(&got, pf.ID).Error; err != nil {
+		t.Fatalf("reload ProtoFile failed: %v", err)
+	}
+	if got.OwnerElementID == nil || *got.OwnerElementID != modID || got.OwnerSubsystemElementID == nil || *got.OwnerSubsystemElementID != subID {
+		t.Fatalf("unexpected owner ids: %+v", got)
+	}
+	if got.OwnerMatchStatus != OwnerMatchStatusMatchedExact || got.OwnerMatchedSubdir != "services/order" || !got.OwnerManualOverride || got.OwnerResolvedAt == nil {
+		t.Fatalf("unexpected owner metadata: %+v", got)
+	}
+
+	// 验证默认状态为 PENDING
+	pfDefault := ProtoFile{
+		GitRepoID:        repo.ID,
+		BundleID:         bundle.ID,
+		TargetSchemaName: bundle.TargetSchemaName,
+		FilePath:         "order/v1/default.proto",
+	}
+	if err := db.Create(&pfDefault).Error; err != nil {
+		t.Fatalf("create default ProtoFile failed: %v", err)
+	}
+	if pfDefault.OwnerMatchStatus != OwnerMatchStatusPending {
+		t.Fatalf("expected default owner_match_status PENDING, got %q", pfDefault.OwnerMatchStatus)
+	}
+
+	// 验证 CHECK 约束拦截非法 owner_match_status 与 owner_gap_reason
+	if err := db.Exec(`UPDATE contract_proto_files SET owner_match_status = 'INVALID_STATE' WHERE id = ?`, pfDefault.ID).Error; err == nil {
+		t.Fatalf("expected chk_contract_pfile_owner_status to reject INVALID_STATE")
+	}
+	if err := db.Exec(`UPDATE contract_proto_files SET owner_gap_reason = 'BAD_REASON' WHERE id = ?`, pfDefault.ID).Error; err == nil {
+		t.Fatalf("expected chk_contract_pfile_owner_gap_reason to reject BAD_REASON")
+	}
+
+	// 验证 3 个索引存在
+	for _, idxName := range []string{"idx_contract_pfile_owner", "idx_contract_pfile_sub_owner", "idx_contract_pfile_owner_status"} {
+		var cnt int64
+		if err := db.Raw(`SELECT COUNT(*) FROM pg_indexes WHERE tablename = 'contract_proto_files' AND indexname = ?`, idxName).Scan(&cnt).Error; err != nil || cnt == 0 {
+			t.Fatalf("expected index %s on contract_proto_files (cnt=%d, err=%v)", idxName, cnt, err)
+		}
+	}
+}

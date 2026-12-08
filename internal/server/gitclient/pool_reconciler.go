@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path"
 	"sort"
 	"strings"
 	"time"
 
 	"code-contract/config"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -1859,6 +1861,13 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 			return nil, nil, failPoolRun(ctx, db, &run, startedAt, wErr)
 		}
 		workspaceVer = ver
+	}
+
+	// ADR-38 M64 触发器 ①：Stage C+ 全池仲裁落库后自动执行 ProtoFile 设计期归属物化重算
+	if _, ownErr := topology.ReconcileProtoFileOwnership(ctx, db, topology.ReconcileOwnershipOptions{
+		ProductID: opts.ProductID,
+	}); ownErr != nil {
+		log.Printf("[PoolReconciler] 警告: ADR-38 归属物化重算未完成: %v", ownErr)
 	}
 
 	fin := time.Now().UTC()

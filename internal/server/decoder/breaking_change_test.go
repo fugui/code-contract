@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -865,5 +866,54 @@ func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 	}
 	if !foundMod[uint64(modAccount.ID)] || !foundMod[uint64(modOrder.ID)] {
 		t.Fatalf("BASE_LIB 闭包应穿透 proto_service_name 命中提供方与消费方，实际: %+v", affectedClosure)
+	}
+}
+
+func TestBreaking_UnclaimedDesignOwnershipFallback_ADR38(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	owner := models.User{Username: "brk_owner", Name: "张三", Email: "zs@example.com", Password: "x"}
+	_ = db.Create(&owner).Error
+	prod := models.PlatformArchElement{Identifier: "BRK_ADR38_PROD", NameCn: "破坏产品", NameEn: "BRK_ADR38_PROD", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "BRK_ADR38_SUB", NameCn: "破坏子系统", NameEn: "BRK_ADR38_SUB", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID), OwnerID: &owner.ID}
+	_ = db.Create(&sub).Error
+	mod := models.PlatformArchElement{Identifier: "BRK_ADR38_MOD", NameCn: "破坏模块", NameEn: "BRK_ADR38_MOD", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID), OwnerID: &owner.ID}
+	_ = db.Create(&mod).Error
+
+	pid := prod.ID
+	subID := sub.ID
+	modID := mod.ID
+	repo := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "brk-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/brk.git", PlatformRepoID: 6301, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	_ = db.Create(&repo).Error
+	bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "brk-s1"}
+	_ = db.Create(&bundle).Error
+
+	_ = db.Create(&models.ProtoFile{
+		GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
+		FilePath: "unclaimed/mod.proto", RepoFilePath: "services/brk/mod.proto",
+		OwnerElementID: &modID, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedExact,
+	}).Error
+	_ = db.Create(&models.ProtoFile{
+		GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
+		FilePath: "unclaimed/subonly.proto", RepoFilePath: "legacy/subonly.proto",
+		OwnerElementID: nil, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedSubsystemFallback,
+	}).Error
+
+	affected := FindAffectedDependentsForProduct(db, pid, []BreakingRuleViolation{
+		{Rule: RuleMethodSignatureChanged, ProtoFile: "unclaimed/mod.proto", ServiceName: "unclaimed.v1.UnclaimedSvc", Symbol: "unclaimed.v1.UnclaimedSvc.Call"},
+		{Rule: RuleTagMutation, ProtoFile: "unclaimed/subonly.proto", Symbol: "unclaimed.v1.SubOnlyReq.id"},
+	})
+	foundMod := false
+	foundSub := false
+	for _, a := range affected {
+		if a.ModuleID == uint64(mod.ID) && a.OwnerName == "张三" {
+			foundMod = true
+		}
+		if a.ModuleID == uint64(sub.ID) && a.OwnerName == "张三" {
+			foundSub = true
+		}
+	}
+	if !foundMod || !foundSub {
+		t.Fatalf("expected breaking attribution to resolve unclaimed design module & subsystem fallback, got %+v", affected)
 	}
 }

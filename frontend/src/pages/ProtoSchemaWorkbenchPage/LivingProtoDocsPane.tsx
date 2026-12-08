@@ -513,6 +513,15 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
         <span className="pgit-tree-row__main">
           <FileCode2 size={13} />
           <span className="pgit-tree-row__label">{leaf.label}</span>
+          {leaf.ownerSource === 'SUBSYSTEM_FALLBACK' && (
+            <span
+              className="ucat-badge ucat-badge--warning"
+              data-testid={`doc-subsystem-fallback-${leaf.serviceName}`}
+              title={leaf.ownerGapReason ? `归属缺口: ${leaf.ownerGapReason}` : '已归属子系统目录树，待补充模块归属'}
+            >
+              子系统托底 · 待补模块
+            </span>
+          )}
         </span>
         <span className="pgit-tree-count">{leaf.methodCount}</span>
       </button>

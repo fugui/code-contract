@@ -3,6 +3,7 @@ package topology
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -51,6 +52,7 @@ func (r *ArchElementSyncReconciler) ReconcileProduct(ctx context.Context, produc
 		return nil, err
 	}
 	if len(profiles) == 0 {
+		r.reconcileProtoOwnershipIfNeeded(ctx, productID)
 		return summary, nil
 	}
 
@@ -167,7 +169,33 @@ func (r *ArchElementSyncReconciler) ReconcileProduct(ctx context.Context, produc
 		}
 	}
 
+	r.reconcileProtoOwnershipIfNeeded(ctx, productID)
 	return summary, nil
+}
+
+func (r *ArchElementSyncReconciler) reconcileProtoOwnershipIfNeeded(ctx context.Context, productID uint) {
+	if r == nil || r.db == nil {
+		return
+	}
+	fp, hasPending, err := computeOwnershipTriggerFingerprint(ctx, r.db, productID)
+	if err != nil {
+		return
+	}
+	globalOwnershipFPCache.mu.Lock()
+	prev, exists := globalOwnershipFPCache.byID[productID]
+	changed := !exists || prev != fp
+	if changed {
+		globalOwnershipFPCache.byID[productID] = fp
+	}
+	globalOwnershipFPCache.mu.Unlock()
+
+	if changed || hasPending {
+		if _, recErr := ReconcileProtoFileOwnership(ctx, r.db, ReconcileOwnershipOptions{
+			ProductID: productID,
+		}); recErr != nil {
+			log.Printf("[ArchReconciler] 警告: ADR-38 归属自动重算失败 (product=%d): %v", productID, recErr)
+		}
+	}
 }
 
 func (r *ArchElementSyncReconciler) notifyDetached(ctx context.Context, prof models.ArchProfile, reason string) {

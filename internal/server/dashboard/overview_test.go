@@ -194,3 +194,50 @@ func TestGetOverview_RemediationConvergence_ProductIsolation_AndUnchangedHealthS
 		t.Fatalf("产品 B 收敛率统计异常: %+v", rcB)
 	}
 }
+
+func TestDashboardOverview_DesignCoverageMetrics_ADR38(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	prod := models.PlatformArchElement{Identifier: "DASH_ADR38", NameCn: "大盘产品", NameEn: "DASH_ADR38", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	sub := models.PlatformArchElement{Identifier: "DASH_ADR38_SUB", NameCn: "大盘子系统", NameEn: "DASH_ADR38_SUB", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
+	_ = db.Create(&sub).Error
+	mod := models.PlatformArchElement{Identifier: "DASH_ADR38_MOD", NameCn: "大盘模块", NameEn: "DASH_ADR38_MOD", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID)}
+	_ = db.Create(&mod).Error
+
+	pid := prod.ID
+	subID := sub.ID
+	modID := mod.ID
+	repo := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "dash-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/dash.git", PlatformRepoID: 6401, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	_ = db.Create(&repo).Error
+	bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "dash-s1"}
+	_ = db.Create(&bundle).Error
+
+	_ = db.Create(&models.ProtoFile{
+		GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
+		FilePath: "a/a.proto", OwnerElementID: &modID, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedExact,
+	}).Error
+	_ = db.Create(&models.ProtoFile{
+		GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
+		FilePath: "b/b.proto", OwnerElementID: nil, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedSubsystemFallback,
+	}).Error
+
+	sc := models.ProtoSchema{ProductID: pid, Name: "dash-s1", Version: 1, GitRepoID: &repo.ID, SourceBundleID: &bundle.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "dash.pb", FileSize: 64, DescriptorBytes: []byte{1}, IsActive: true}
+	_ = db.Create(&sc).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: pid, SchemaID: sc.ID, ProtoFile: "a/a.proto", ServiceName: "a.v1.SvcA", ProtoPackage: "a.v1", ProtoService: "SvcA", Operation: "Op", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: pid, SchemaID: sc.ID, ProtoFile: "b/b.proto", ServiceName: "b.v1.SvcB", ProtoPackage: "b.v1", ProtoService: "SvcB", Operation: "Op", IsActive: true}).Error
+
+	ov, err := GetOverviewForProduct(context.Background(), db, pid, nil)
+	if err != nil {
+		t.Fatalf("GetOverviewForProduct failed: %v", err)
+	}
+	if ov.ContractAssets.TotalActiveServices != 2 ||
+		ov.ContractAssets.DesignModuleOwnedServices != 1 ||
+		ov.ContractAssets.DesignSubsystemCoveredServices != 2 ||
+		ov.ContractAssets.DesignCoverageRatio != 0.5 {
+		t.Fatalf("unexpected ADR-38 design coverage metrics: %+v", ov.ContractAssets)
+	}
+	// 主健康分 40+30+30 公式零破坏
+	if ov.HealthScore.Total != ov.HealthScore.ArchSubScore+ov.HealthScore.AssetSubScore+ov.HealthScore.RegressionSubScore {
+		t.Fatalf("HealthScore 40+30+30 formula broken: %+v", ov.HealthScore)
+	}
+}

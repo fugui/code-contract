@@ -188,6 +188,59 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
     }
   };
 
+  const renderOwnershipCell = (item: UnifiedServiceCatalogDTO) => {
+    const claimMeta = getClaimStatusMeta(item.claim_status);
+    const isSubsystemFallback = item.owner_match_status === 'MATCHED_SUBSYSTEM_FALLBACK';
+    const fallbackTitle = [
+      item.design_owner_subsystem_name ? `所属子系统: ${item.design_owner_subsystem_name}` : '',
+      item.owner_gap_reason ? `缺口原因: ${item.owner_gap_reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return (
+      <td>
+        <div className="ucat-badge-group">
+          <span
+            className={`ucat-badge ucat-badge--${claimMeta.tone}`}
+            title={claimMeta.desc}
+          >
+            {claimMeta.label}
+          </span>
+          {item.claim_status !== 'CLAIMED' && item.design_owner_module_name && (
+            <span
+              className="ucat-badge ucat-badge--info"
+              data-testid={`catalog-design-owner-${item.id}`}
+              title={`设计期 Proto 归属模块: ${item.design_owner_module_name}${
+                item.design_owner_module_code ? ` (${item.design_owner_module_code})` : ''
+              }`}
+            >
+              设计期归属: {item.design_owner_module_name}
+            </span>
+          )}
+          {isSubsystemFallback && (
+            <span
+              className="ucat-badge ucat-badge--warning"
+              data-testid={`catalog-subsystem-fallback-${item.id}`}
+              title={fallbackTitle || '已命中所属子系统仓库，待补充模块 subdir 归属规则'}
+            >
+              子系统托底 · 待补模块
+            </span>
+          )}
+        </div>
+        {item.module_name && (
+          <div className="ucat-subtext">
+            {item.module_name}
+            {item.module_code ? ` (${item.module_code})` : ''}
+          </div>
+        )}
+        {!item.module_name && item.design_owner_subsystem_name && (
+          <div className="ucat-subtext">子系统: {item.design_owner_subsystem_name}</div>
+        )}
+      </td>
+    );
+  };
+
   const items = useMemo(() => data?.items ?? [], [data]);
   const groupedContracts = useMemo(() => {
     const map = new Map<string, UnifiedServiceCatalogDTO[]>();
@@ -439,7 +492,6 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                           item.proto_status === 'SUGGESTED' &&
                           Boolean(item.proto_suggested_name) &&
                           (item.claim_status !== 'CLAIMED' || isAdmin);
-                        const claimMeta = getClaimStatusMeta(item.claim_status);
                         const protoMeta = getProtoStatusMeta(item.proto_status);
                         const radarMeta = getRadarStateMeta(item.radar_state);
                         const extraStates = (item.radar_states ?? []).filter(
@@ -477,20 +529,7 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                                 <div className="ucat-subtext">近期调用 {item.recent_rpc_count} 条</div>
                               )}
                             </td>
-                            <td>
-                              <span
-                                className={`ucat-badge ucat-badge--${claimMeta.tone}`}
-                                title={claimMeta.desc}
-                              >
-                                {claimMeta.label}
-                              </span>
-                              {item.module_name && (
-                                <div className="ucat-subtext">
-                                  {item.module_name}
-                                  {item.module_code ? ` (${item.module_code})` : ''}
-                                </div>
-                              )}
-                            </td>
+                            {renderOwnershipCell(item)}
                             <td>
                               {hasConflict ? (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -636,7 +675,6 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                   item.proto_status === 'SUGGESTED' &&
                   Boolean(item.proto_suggested_name) &&
                   (item.claim_status !== 'CLAIMED' || isAdmin);
-                const claimMeta = getClaimStatusMeta(item.claim_status);
                 const protoMeta = getProtoStatusMeta(item.proto_status);
                 const radarMeta = getRadarStateMeta(item.radar_state);
                 const extraStates = (item.radar_states ?? []).filter(
@@ -674,20 +712,7 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                         <div className="ucat-subtext">近期调用 {item.recent_rpc_count} 条</div>
                       )}
                     </td>
-                    <td>
-                      <span
-                        className={`ucat-badge ucat-badge--${claimMeta.tone}`}
-                        title={claimMeta.desc}
-                      >
-                        {claimMeta.label}
-                      </span>
-                      {item.module_name && (
-                        <div className="ucat-subtext">
-                          {item.module_name}
-                          {item.module_code ? ` (${item.module_code})` : ''}
-                        </div>
-                      )}
-                    </td>
+                    {renderOwnershipCell(item)}
                     <td>
                       {hasConflict ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>

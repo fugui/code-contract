@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -113,7 +114,96 @@ const (
 	PipelineTriggerManual   = "MANUAL"
 	PipelineTriggerMRMerge  = "MR_MERGE"
 	PipelineTriggerSchedule = "SCHEDULE"
+
+	// SystemSharedBasePlatformRepoID 为 R4 共享基座收割器在 contract_git_repos 中使用的固定系统保留平台 ID。
+	SystemSharedBasePlatformRepoID uint64 = 9000000001
+
+	// ADR-38: contract_proto_files 设计期归属状态机（9 态 MECE）
+	OwnerMatchStatusPending                  = "PENDING"
+	OwnerMatchStatusMatchedExact             = "MATCHED_EXACT"
+	OwnerMatchStatusMatchedRepoRoot          = "MATCHED_REPO_ROOT"
+	OwnerMatchStatusMatchedSubsystemFallback = "MATCHED_SUBSYSTEM_FALLBACK"
+	OwnerMatchStatusAmbiguous                = "AMBIGUOUS"
+	OwnerMatchStatusExemptSharedBase         = "EXEMPT_SHARED_BASE"
+	OwnerMatchStatusExternalCopy             = "EXTERNAL_COPY"
+	OwnerMatchStatusUnmatchedNoRepoModule    = "UNMATCHED_NO_REPO_MODULE"
+	OwnerMatchStatusUnmatchedNoSubdir        = "UNMATCHED_NO_SUBDIR"
+
+	// ADR-38: 正交缺口原因枚举
+	OwnerGapReasonNone         = ""
+	OwnerGapReasonNoRepoModule = "NO_REPO_MODULE"
+	OwnerGapReasonNoSubdir     = "NO_SUBDIR"
 )
+
+// ProtoOwnerCandidate 描述 AMBIGUOUS 状态下记录的候选模块快照（不带 gorm 标签，序列化至 owner_candidates_json）。
+type ProtoOwnerCandidate struct {
+	ModuleID     uint   `json:"module_id"`
+	Identifier   string `json:"identifier"`
+	Name         string `json:"name"`
+	Subdirectory string `json:"subdirectory"`
+	ModuleKind   string `json:"module_kind"`
+}
+
+// OwnershipAttributionConfig 控制 ADR-38 设计期归属物化豁免与各阶段自动化收敛开关。
+type OwnershipAttributionConfig struct {
+	ExemptGlobs                   []string `json:"exempt_globs,omitempty"`
+	AllowRepoRootFallback         *bool    `json:"allow_repo_root_fallback,omitempty"`
+	AutoClaimOnEnroll             *bool    `json:"auto_claim_on_enroll,omitempty"`
+	AutoBindProcessHighConf       *bool    `json:"auto_bind_process_high_conf,omitempty"`
+	AutoSynthesizeSingleModuleDep *bool    `json:"auto_synthesize_single_module_dep,omitempty"`
+}
+
+// DefaultOwnershipAttributionConfig 返回 ADR-38 默认归属物化与自动化治理配置。
+func DefaultOwnershipAttributionConfig() OwnershipAttributionConfig {
+	allowRoot := true
+	autoClaim := true
+	autoBind := true
+	autoSynth := false
+	return OwnershipAttributionConfig{
+		ExemptGlobs: []string{
+			"**/extpg/**",
+			"**/intpg/**",
+			"**/include/**",
+			"**/third_party/**",
+		},
+		AllowRepoRootFallback:         &allowRoot,
+		AutoClaimOnEnroll:             &autoClaim,
+		AutoBindProcessHighConf:       &autoBind,
+		AutoSynthesizeSingleModuleDep: &autoSynth,
+	}
+}
+
+// EffectiveAllowRepoRootFallback 返回是否允许单模块仓空 subdirectory 兜底（默认 true）。
+func (c OwnershipAttributionConfig) EffectiveAllowRepoRootFallback() bool {
+	if c.AllowRepoRootFallback == nil {
+		return true
+	}
+	return *c.AllowRepoRootFallback
+}
+
+// EffectiveAutoClaimOnEnroll 返回 Enroll 时是否允许高置信自动认领（默认 true）。
+func (c OwnershipAttributionConfig) EffectiveAutoClaimOnEnroll() bool {
+	if c.AutoClaimOnEnroll == nil {
+		return true
+	}
+	return *c.AutoClaimOnEnroll
+}
+
+// EffectiveAutoBindProcessHighConf 返回是否开启三通道唯一 HIGH 置信自动进程绑定（默认 true）。
+func (c OwnershipAttributionConfig) EffectiveAutoBindProcessHighConf() bool {
+	if c.AutoBindProcessHighConf == nil {
+		return true
+	}
+	return *c.AutoBindProcessHighConf
+}
+
+// EffectiveAutoSynthesizeSingleModuleDep 返回是否允许单模块高置信自动合成逻辑依赖（默认 false）。
+func (c OwnershipAttributionConfig) EffectiveAutoSynthesizeSingleModuleDep() bool {
+	if c.AutoSynthesizeSingleModuleDep == nil {
+		return false
+	}
+	return *c.AutoSynthesizeSingleModuleDep
+}
 
 // GitRepo 实体 #20：公共 repositories 的 1:1 契约治理扩展表（code-bench 为唯一真值源）
 type GitRepo struct {
@@ -448,40 +538,84 @@ func (b GitProtoBundle) ExcludeGlobs() []string {
 
 // ProtoFile 实体 #22：Git 同步后的只读 Proto 源文件实体（严禁任何悲观写锁或 Web 编辑字段）
 type ProtoFile struct {
-	ID                uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
-	GitRepoID         uint64         `gorm:"not null;index:idx_contract_pfile_repo" json:"git_repo_id"`
-	BundleID          uint64         `gorm:"not null;index:idx_contract_pfile_bundle" json:"bundle_id"`
-	TargetSchemaName  string         `gorm:"size:128;not null;index:idx_contract_pfile_target_schema" json:"target_schema_name"`
-	Category          string         `gorm:"size:32;not null;default:'BUSINESS'" json:"category"`                      // BASE_LIB | BUSINESS | GATEWAY
-	FilePath          string         `gorm:"size:512;not null" json:"file_path"`                                       // 逻辑导入路径（由 Stage C/C+ 填充，统一去 /pg 坐标系）
-	RepoFilePath      string         `gorm:"size:768;not null;default:''" json:"repo_file_path"`                       // 相对于 Git 仓库根目录的 POSIX 路径（raw/ 保留）
-	CleanRelPath      string         `gorm:"column:clean_rel_path;size:512;not null;default:''" json:"clean_rel_path"` // clean/ 仓级导出相对路径（默认去 /pg）
-	PackageName       string         `gorm:"size:255;not null;default:''" json:"package_name"`
-	RawBlobSHA        string         `gorm:"column:raw_blob_sha;size:64;not null;default:''" json:"raw_blob_sha"`
-	NormalizerVersion string         `gorm:"column:normalizer_version;size:64;not null;default:''" json:"normalizer_version"`
-	PipelineStatus    string         `gorm:"column:pipeline_status;size:24;not null;default:'NORMALIZED';index:idx_contract_pfile_pipeline_status" json:"pipeline_status"` // COLLECTED | NORMALIZED | QUARANTINED
-	QuarantineStage   string         `gorm:"column:quarantine_stage;size:24;not null;default:''" json:"quarantine_stage"`                                                  // '' | COLLECT | NORMALIZE | RECONCILE_R8
-	StatusReason      string         `gorm:"column:status_reason;type:text;not null;default:''" json:"status_reason"`
-	LineMapJSON       datatypes.JSON `gorm:"column:line_map_json;type:jsonb" json:"line_map_json,omitempty"`
-	IsExternalCopy    bool           `gorm:"column:is_external_copy;not null;default:false" json:"is_external_copy"`
-	IsUServiceSource  bool           `gorm:"column:is_uservice_source;not null;default:false" json:"is_uservice_source"`
-	InServiceClosure  bool           `gorm:"column:in_service_closure;not null;default:false" json:"in_service_closure"`
-	IsHarvestedBase   bool           `gorm:"column:is_harvested_base;not null;default:false" json:"is_harvested_base"`
-	AutoFixCount      int            `gorm:"column:auto_fix_count;not null;default:0" json:"auto_fix_count"`
-	ImportsJSON       datatypes.JSON `gorm:"column:imports_json;type:jsonb;not null;default:'[]'" json:"imports_json"`
-	SymbolsJSON       datatypes.JSON `gorm:"column:symbols_json;type:jsonb;not null;default:'[]'" json:"symbols_json"`
-	ContentSHA256     string         `gorm:"column:content_sha256;size:64;not null;default:''" json:"content_sha256"` // 清理后内容哈希
-	LineCount         int            `gorm:"not null;default:0" json:"line_count"`
-	LatestVersionID   *uint64        `gorm:"index:idx_contract_pfile_latest_ver" json:"latest_version_id,omitempty"`
-	LatestVersionNum  int            `gorm:"not null;default:0" json:"latest_version"`
-	LatestCommitSHA   string         `gorm:"size:64;not null;default:''" json:"latest_commit_sha"`
-	IsDeleted         bool           `gorm:"not null;default:false;index:idx_contract_pfile_deleted" json:"is_deleted"`
-	CreatedAt         time.Time      `gorm:"autoCreateTime" json:"created_at"`
-	UpdatedAt         time.Time      `gorm:"autoUpdateTime" json:"updated_at"`
+	ID                      uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	GitRepoID               uint64         `gorm:"not null;index:idx_contract_pfile_repo" json:"git_repo_id"`
+	BundleID                uint64         `gorm:"not null;index:idx_contract_pfile_bundle" json:"bundle_id"`
+	TargetSchemaName        string         `gorm:"size:128;not null;index:idx_contract_pfile_target_schema" json:"target_schema_name"`
+	Category                string         `gorm:"size:32;not null;default:'BUSINESS'" json:"category"`                      // BASE_LIB | BUSINESS | GATEWAY
+	FilePath                string         `gorm:"size:512;not null" json:"file_path"`                                       // 逻辑导入路径（由 Stage C/C+ 填充，统一去 /pg 坐标系）
+	RepoFilePath            string         `gorm:"size:768;not null;default:''" json:"repo_file_path"`                       // 相对于 Git 仓库根目录的 POSIX 路径（raw/ 保留）
+	CleanRelPath            string         `gorm:"column:clean_rel_path;size:512;not null;default:''" json:"clean_rel_path"` // clean/ 仓级导出相对路径（默认去 /pg）
+	PackageName             string         `gorm:"size:255;not null;default:''" json:"package_name"`
+	RawBlobSHA              string         `gorm:"column:raw_blob_sha;size:64;not null;default:''" json:"raw_blob_sha"`
+	NormalizerVersion       string         `gorm:"column:normalizer_version;size:64;not null;default:''" json:"normalizer_version"`
+	PipelineStatus          string         `gorm:"column:pipeline_status;size:24;not null;default:'NORMALIZED';index:idx_contract_pfile_pipeline_status" json:"pipeline_status"` // COLLECTED | NORMALIZED | QUARANTINED
+	QuarantineStage         string         `gorm:"column:quarantine_stage;size:24;not null;default:''" json:"quarantine_stage"`                                                  // '' | COLLECT | NORMALIZE | RECONCILE_R8
+	StatusReason            string         `gorm:"column:status_reason;type:text;not null;default:''" json:"status_reason"`
+	LineMapJSON             datatypes.JSON `gorm:"column:line_map_json;type:jsonb" json:"line_map_json,omitempty"`
+	IsExternalCopy          bool           `gorm:"column:is_external_copy;not null;default:false" json:"is_external_copy"`
+	IsUServiceSource        bool           `gorm:"column:is_uservice_source;not null;default:false" json:"is_uservice_source"`
+	InServiceClosure        bool           `gorm:"column:in_service_closure;not null;default:false" json:"in_service_closure"`
+	IsHarvestedBase         bool           `gorm:"column:is_harvested_base;not null;default:false" json:"is_harvested_base"`
+	AutoFixCount            int            `gorm:"column:auto_fix_count;not null;default:0" json:"auto_fix_count"`
+	ImportsJSON             datatypes.JSON `gorm:"column:imports_json;type:jsonb;not null;default:'[]'" json:"imports_json"`
+	SymbolsJSON             datatypes.JSON `gorm:"column:symbols_json;type:jsonb;not null;default:'[]'" json:"symbols_json"`
+	ContentSHA256           string         `gorm:"column:content_sha256;size:64;not null;default:''" json:"content_sha256"` // 清理后内容哈希
+	LineCount               int            `gorm:"not null;default:0" json:"line_count"`
+	LatestVersionID         *uint64        `gorm:"index:idx_contract_pfile_latest_ver" json:"latest_version_id,omitempty"`
+	LatestVersionNum        int            `gorm:"not null;default:0" json:"latest_version"`
+	LatestCommitSHA         string         `gorm:"size:64;not null;default:''" json:"latest_commit_sha"`
+	IsDeleted               bool           `gorm:"not null;default:false;index:idx_contract_pfile_deleted" json:"is_deleted"`
+	OwnerElementID          *uint          `gorm:"column:owner_element_id;index:idx_contract_pfile_owner" json:"owner_element_id,omitempty"`
+	OwnerSubsystemElementID *uint          `gorm:"column:owner_subsystem_element_id;index:idx_contract_pfile_sub_owner" json:"owner_subsystem_element_id,omitempty"`
+	OwnerMatchStatus        string         `gorm:"column:owner_match_status;size:32;not null;default:'PENDING';index:idx_contract_pfile_owner_status" json:"owner_match_status"`
+	OwnerGapReason          string         `gorm:"column:owner_gap_reason;size:32;not null;default:''" json:"owner_gap_reason"`
+	OwnerMatchedSubdir      string         `gorm:"column:owner_matched_subdir;size:512;not null;default:''" json:"owner_matched_subdir"`
+	OwnerCandidatesJSON     datatypes.JSON `gorm:"column:owner_candidates_json;type:jsonb;not null;default:'[]'" json:"owner_candidates_json"`
+	OwnerManualOverride     bool           `gorm:"column:owner_manual_override;not null;default:false" json:"owner_manual_override"`
+	OwnerResolvedAt         *time.Time     `gorm:"column:owner_resolved_at" json:"owner_resolved_at,omitempty"`
+	CreatedAt               time.Time      `gorm:"autoCreateTime" json:"created_at"`
+	UpdatedAt               time.Time      `gorm:"autoUpdateTime" json:"updated_at"`
 }
 
 func (ProtoFile) TableName() string {
 	return config.TablePrefix + "proto_files"
+}
+
+// CleanProtoRelPath 将仓库/逻辑路径归一化为无前导 ./ 或 / 的 POSIX 相对路径（空路径返回 ""）。
+func CleanProtoRelPath(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
+	s = strings.Trim(s, "/")
+	if s == "" || s == "." {
+		return ""
+	}
+	cleaned := path.Clean(s)
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+// BuildProtoFileLookupMap 按 "<git_repo_id>|<rel_path>" 构建活跃非外部副本 ProtoFile 快速索引（供消费面 O(1) 映射归属）。
+func BuildProtoFileLookupMap(files []ProtoFile) map[string]ProtoFile {
+	out := make(map[string]ProtoFile, len(files)*3)
+	for _, pf := range files {
+		if pf.IsDeleted || pf.IsExternalCopy {
+			continue
+		}
+		for _, raw := range []string{pf.FilePath, pf.CleanRelPath, pf.RepoFilePath} {
+			if cleaned := CleanProtoRelPath(raw); cleaned != "" {
+				key := fmt.Sprintf("%d|%s", pf.GitRepoID, cleaned)
+				if _, exists := out[key]; !exists {
+					out[key] = pf
+				}
+			}
+		}
+	}
+	return out
 }
 
 // ProtoFileVersion 实体 #23：只读 Proto 源文件的 Commit 不可变历史快照表
@@ -897,5 +1031,29 @@ WHERE r.id = cgr.platform_repo_id
 		}
 	}
 
+	return nil
+}
+
+// ensureADR38ProtoOwnershipConstraints 幂等创建 contract_proto_files 归属物化约束与索引 (ADR-38 M64)。
+func ensureADR38ProtoOwnershipConstraints(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	stmts := []string{
+		`CREATE INDEX IF NOT EXISTS idx_contract_pfile_owner ON contract_proto_files (owner_element_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_contract_pfile_sub_owner ON contract_proto_files (owner_subsystem_element_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_contract_pfile_owner_status ON contract_proto_files (owner_match_status);`,
+		`UPDATE contract_proto_files SET owner_match_status = 'PENDING' WHERE owner_match_status = '' OR owner_match_status IS NULL;`,
+		`UPDATE contract_proto_files SET owner_gap_reason = '' WHERE owner_gap_reason IS NULL;`,
+		`ALTER TABLE contract_proto_files DROP CONSTRAINT IF EXISTS chk_contract_pfile_owner_status;`,
+		`ALTER TABLE contract_proto_files ADD CONSTRAINT chk_contract_pfile_owner_status CHECK (owner_match_status IN ('PENDING','MATCHED_EXACT','MATCHED_REPO_ROOT','MATCHED_SUBSYSTEM_FALLBACK','AMBIGUOUS','EXEMPT_SHARED_BASE','EXTERNAL_COPY','UNMATCHED_NO_REPO_MODULE','UNMATCHED_NO_SUBDIR'));`,
+		`ALTER TABLE contract_proto_files DROP CONSTRAINT IF EXISTS chk_contract_pfile_owner_gap_reason;`,
+		`ALTER TABLE contract_proto_files ADD CONSTRAINT chk_contract_pfile_owner_gap_reason CHECK (owner_gap_reason IN ('','NO_REPO_MODULE','NO_SUBDIR'));`,
+	}
+	for _, stmt := range stmts {
+		if err := db.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
 	return nil
 }

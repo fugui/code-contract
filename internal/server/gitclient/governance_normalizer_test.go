@@ -322,3 +322,28 @@ message PingReq {
 		t.Fatalf("expected LinePreserving=true after commenting duplicate imports in-place, got false (lineMap=%v)", res.LineMap)
 	}
 }
+
+func TestGovernanceConfig_OwnershipAttributionValidation(t *testing.T) {
+	cfg := DefaultGovernanceConfig()
+	eff := cfg.Global.EffectiveOwnershipAttribution()
+	if len(eff.ExemptGlobs) != 4 {
+		t.Fatalf("expected 4 default exempt_globs, got %v", eff.ExemptGlobs)
+	}
+	if !eff.EffectiveAllowRepoRootFallback() || !eff.EffectiveAutoClaimOnEnroll() || !eff.EffectiveAutoBindProcessHighConf() || eff.EffectiveAutoSynthesizeSingleModuleDep() {
+		t.Fatalf("unexpected default ownership_attribution flags: %+v", eff)
+	}
+
+	if err := ValidateGovernanceConfig(&cfg); err != nil {
+		t.Fatalf("expected DefaultGovernanceConfig to validate, got %v", err)
+	}
+
+	for _, badGlob := range []string{"/extpg/**", "../secret/**", `foo\bar/**`, ""} {
+		bad := DefaultGovernanceConfig()
+		bad.Global.OwnershipAttribution = &models.OwnershipAttributionConfig{
+			ExemptGlobs: []string{badGlob},
+		}
+		if err := ValidateGovernanceConfig(&bad); err == nil {
+			t.Fatalf("expected ValidateGovernanceConfig to reject unsafe exempt_glob %q", badGlob)
+		}
+	}
+}

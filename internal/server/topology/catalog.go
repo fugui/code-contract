@@ -26,18 +26,25 @@ type ClaimedModuleDTO struct {
 
 // ClaimableProtoServiceDTO 可认领 Proto 服务 DTO
 type ClaimableProtoServiceDTO struct {
-	ServiceName     string            `json:"service_name"`
-	ProtoPackage    string            `json:"proto_package"`
-	ProtoService    string            `json:"proto_service"`
-	SchemaID        uint64            `json:"schema_id"`
-	SchemaName      string            `json:"schema_name"`
-	OperationCount  int               `json:"operation_count"`
-	Operations      []string          `json:"operations"`
-	IsClaimed       bool              `json:"is_claimed"`
-	ClaimedByModule *ClaimedModuleDTO `json:"claimed_by_module"`
-	IsMultiImpl     bool              `json:"is_multi_impl"`
-	ContractID      *uint64           `json:"contract_id,omitempty"`
-	ImplKeyLabel    string            `json:"impl_key_label,omitempty"`
+	ServiceName              string            `json:"service_name"`
+	ProtoPackage             string            `json:"proto_package"`
+	ProtoService             string            `json:"proto_service"`
+	SchemaID                 uint64            `json:"schema_id"`
+	SchemaName               string            `json:"schema_name"`
+	OperationCount           int               `json:"operation_count"`
+	Operations               []string          `json:"operations"`
+	IsClaimed                bool              `json:"is_claimed"`
+	ClaimedByModule          *ClaimedModuleDTO `json:"claimed_by_module"`
+	IsMultiImpl              bool              `json:"is_multi_impl"`
+	ContractID               *uint64           `json:"contract_id,omitempty"`
+	ImplKeyLabel             string            `json:"impl_key_label,omitempty"`
+	DesignOwnerElementID     *uint             `json:"design_owner_element_id,omitempty"`
+	DesignOwnerModuleCode    string            `json:"design_owner_module_code,omitempty"`
+	DesignOwnerModuleName    string            `json:"design_owner_module_name,omitempty"`
+	DesignOwnerSubsystemID   *uint             `json:"design_owner_subsystem_id,omitempty"`
+	DesignOwnerSubsystemName string            `json:"design_owner_subsystem_name,omitempty"`
+	OwnerMatchStatus         string            `json:"owner_match_status,omitempty"`
+	OwnerGapReason           string            `json:"owner_gap_reason,omitempty"`
 }
 
 func resolveOptionalProductID(productID ...uint) uint {
@@ -69,6 +76,8 @@ func ListClaimableProtoServices(db *gorm.DB, productID ...uint) ([]ClaimableProt
 	}
 
 	schemaNameMap := make(map[uint64]string)
+	schemaRepoMap := make(map[uint64]uint64)
+	gitRepoIDSet := make(map[uint64]bool)
 	if len(schemaIDs) > 0 {
 		var schemas []models.ProtoSchema
 		if err := db.Where("id IN ? AND product_id = ?", schemaIDs, pid).Find(&schemas).Error; err != nil {
@@ -80,10 +89,25 @@ func ListClaimableProtoServices(db *gorm.DB, productID ...uint) ([]ClaimableProt
 				name = s.FileName
 			}
 			schemaNameMap[s.ID] = name
+			if s.GitRepoID != nil && *s.GitRepoID > 0 {
+				schemaRepoMap[s.ID] = *s.GitRepoID
+				gitRepoIDSet[*s.GitRepoID] = true
+			}
 		}
 	}
 
 	snap, _ := LoadProductArchSnapshot(db, pid)
+	var pfLookup map[string]models.ProtoFile
+	if len(gitRepoIDSet) > 0 {
+		repoIDs := make([]uint64, 0, len(gitRepoIDSet))
+		for rid := range gitRepoIDSet {
+			repoIDs = append(repoIDs, rid)
+		}
+		var pfiles []models.ProtoFile
+		if err := db.Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", repoIDs).Find(&pfiles).Error; err == nil {
+			pfLookup = models.BuildProtoFileLookupMap(pfiles)
+		}
+	}
 
 	var modSvcs []models.ModuleService
 	if err := db.Where("product_id = ?", pid).Find(&modSvcs).Error; err != nil {
@@ -117,8 +141,9 @@ func ListClaimableProtoServices(db *gorm.DB, productID ...uint) ([]ClaimableProt
 	}
 
 	type serviceAgg struct {
-		dto   ClaimableProtoServiceDTO
-		opSet map[string]bool
+		dto       ClaimableProtoServiceDTO
+		opSet     map[string]bool
+		protoFile string
 	}
 	aggMap := make(map[string]*serviceAgg)
 	var orderList []string
@@ -137,7 +162,11 @@ func ListClaimableProtoServices(db *gorm.DB, productID ...uint) ([]ClaimableProt
 					SchemaName:   schName,
 					Operations:   make([]string, 0),
 				},
-				opSet: make(map[string]bool),
+				opSet:     make(map[string]bool),
+				protoFile: op.ProtoFile,
+			}
+			if pf, ok := lookupProtoFileForOp(pfLookup, schemaRepoMap[op.SchemaID], op.ProtoFile); ok {
+				applyDesignOwnershipToClaimable(&agg.dto, pf, snap)
 			}
 			aggMap[svcName] = agg
 			orderList = append(orderList, svcName)
@@ -573,34 +602,41 @@ type FiveStateRadarDTO struct {
 
 // UnifiedServiceCatalogDTO 统一契约服务目录行项目（融合 L1 物理放置、L2 逻辑认领、.pb 撮合与五态健康标签）
 type UnifiedServiceCatalogDTO struct {
-	ID                      uint64   `json:"id"`
-	ServiceName             string   `json:"service_name"`
-	BaseServiceName         string   `json:"base_service_name,omitempty"`
-	InstanceName            string   `json:"instance_name,omitempty"`
-	IsDefaultInstance       bool     `json:"is_default_instance,omitempty"`
-	Source                  string   `json:"source"`
-	ClaimStatus             string   `json:"claim_status"` // CLAIMED | UNCLAIMED | PHANTOM_ONLY
-	ModuleID                *uint64  `json:"module_id,omitempty"`
-	ModuleCode              string   `json:"module_code,omitempty"`
-	ModuleName              string   `json:"module_name,omitempty"`
-	ContractID              *uint64  `json:"contract_id,omitempty"`
-	ImplKey                 string   `json:"impl_key,omitempty"`
-	ProtoServiceName        string   `json:"proto_service_name,omitempty"`
-	ProtoSuggestedName      string   `json:"proto_suggested_name,omitempty"`
-	ProtoMatchConfidence    string   `json:"proto_match_confidence"`
-	ProtoConflictCandidates []string `json:"proto_conflict_candidates,omitempty"`
-	ProtoStatus             string   `json:"proto_status"` // CONFIRMED | SUGGESTED | UNMATCHED
-	OperationCount          int      `json:"operation_count"`
-	SharedPlacementCount    int      `json:"shared_placement_count"`
-	ActiveArchProcessIDs    []uint64 `json:"active_arch_process_ids,omitempty"`
-	Transports              []string `json:"transports,omitempty"`
-	RecentRpcCount          int64    `json:"recent_rpc_count"`
-	RadarState              string   `json:"radar_state"`
-	RadarStates             []string `json:"radar_states,omitempty"`
-	GoldenSuiteCount        int      `json:"golden_suite_count"`
-	GoldenItemCount         int      `json:"golden_item_count"`
-	GoldenMethodCoverage    float64  `json:"golden_method_coverage"`
-	LatestRegressionStatus  string   `json:"latest_regression_status,omitempty"`
+	ID                       uint64   `json:"id"`
+	ServiceName              string   `json:"service_name"`
+	BaseServiceName          string   `json:"base_service_name,omitempty"`
+	InstanceName             string   `json:"instance_name,omitempty"`
+	IsDefaultInstance        bool     `json:"is_default_instance,omitempty"`
+	Source                   string   `json:"source"`
+	ClaimStatus              string   `json:"claim_status"` // CLAIMED | UNCLAIMED | PHANTOM_ONLY
+	ModuleID                 *uint64  `json:"module_id,omitempty"`
+	ModuleCode               string   `json:"module_code,omitempty"`
+	ModuleName               string   `json:"module_name,omitempty"`
+	ContractID               *uint64  `json:"contract_id,omitempty"`
+	ImplKey                  string   `json:"impl_key,omitempty"`
+	ProtoServiceName         string   `json:"proto_service_name,omitempty"`
+	ProtoSuggestedName       string   `json:"proto_suggested_name,omitempty"`
+	ProtoMatchConfidence     string   `json:"proto_match_confidence"`
+	ProtoConflictCandidates  []string `json:"proto_conflict_candidates,omitempty"`
+	ProtoStatus              string   `json:"proto_status"` // CONFIRMED | SUGGESTED | UNMATCHED
+	OperationCount           int      `json:"operation_count"`
+	SharedPlacementCount     int      `json:"shared_placement_count"`
+	ActiveArchProcessIDs     []uint64 `json:"active_arch_process_ids,omitempty"`
+	Transports               []string `json:"transports,omitempty"`
+	RecentRpcCount           int64    `json:"recent_rpc_count"`
+	RadarState               string   `json:"radar_state"`
+	RadarStates              []string `json:"radar_states,omitempty"`
+	GoldenSuiteCount         int      `json:"golden_suite_count"`
+	GoldenItemCount          int      `json:"golden_item_count"`
+	GoldenMethodCoverage     float64  `json:"golden_method_coverage"`
+	LatestRegressionStatus   string   `json:"latest_regression_status,omitempty"`
+	DesignOwnerElementID     *uint    `json:"design_owner_element_id,omitempty"`
+	DesignOwnerModuleCode    string   `json:"design_owner_module_code,omitempty"`
+	DesignOwnerModuleName    string   `json:"design_owner_module_name,omitempty"`
+	DesignOwnerSubsystemID   *uint    `json:"design_owner_subsystem_id,omitempty"`
+	DesignOwnerSubsystemName string   `json:"design_owner_subsystem_name,omitempty"`
+	OwnerMatchStatus         string   `json:"owner_match_status,omitempty"`
+	OwnerGapReason           string   `json:"owner_gap_reason,omitempty"`
 }
 
 // CatalogServicesQuery 统一契约服务目录检索条件
@@ -667,14 +703,57 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, u
 		return nil, err
 	}
 
-	// 4. 查询当前产品已激活 ProtoOperation
+	// 4. 查询当前产品已激活 ProtoOperation 及对应设计期 ProtoFile 归属 (ADR-38 M64)
 	var activeOps []models.ProtoOperation
 	if err := db.WithContext(ctx).Where("product_id = ? AND is_active = true", productID).Find(&activeOps).Error; err != nil {
 		return nil, err
 	}
 	activeProtoOpCount := make(map[string]int)
-	for _, op := range activeOps {
-		activeProtoOpCount[op.ServiceName]++
+	designOwnerByProtoSvc := make(map[string]designServiceOwnerInfo)
+	schemaRepoByID := make(map[uint64]uint64)
+	if len(activeOps) > 0 {
+		schemaIDs := make([]uint64, 0)
+		seenSchema := make(map[uint64]bool)
+		for _, op := range activeOps {
+			activeProtoOpCount[op.ServiceName]++
+			if op.SchemaID > 0 && !seenSchema[op.SchemaID] {
+				seenSchema[op.SchemaID] = true
+				schemaIDs = append(schemaIDs, op.SchemaID)
+			}
+		}
+		var activeSchemas []models.ProtoSchema
+		if len(schemaIDs) > 0 {
+			_ = db.WithContext(ctx).Select("id, git_repo_id").Where("id IN ?", schemaIDs).Find(&activeSchemas).Error
+		}
+		repoIDSet := make(map[uint64]bool)
+		for _, sc := range activeSchemas {
+			if sc.GitRepoID != nil && *sc.GitRepoID > 0 {
+				schemaRepoByID[sc.ID] = *sc.GitRepoID
+				repoIDSet[*sc.GitRepoID] = true
+			}
+		}
+		if len(repoIDSet) > 0 {
+			repoIDs := make([]uint64, 0, len(repoIDSet))
+			for rid := range repoIDSet {
+				repoIDs = append(repoIDs, rid)
+			}
+			var pfiles []models.ProtoFile
+			if err := db.WithContext(ctx).Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", repoIDs).Find(&pfiles).Error; err == nil {
+				pfLookup := models.BuildProtoFileLookupMap(pfiles)
+				for _, op := range activeOps {
+					if _, exists := designOwnerByProtoSvc[op.ServiceName]; exists {
+						continue
+					}
+					if pf, ok := lookupProtoFileForOp(pfLookup, schemaRepoByID[op.SchemaID], op.ProtoFile); ok {
+						designOwnerByProtoSvc[op.ServiceName] = buildDesignServiceOwnerInfo(pf, snap)
+					}
+				}
+			}
+		}
+	} else {
+		for _, op := range activeOps {
+			activeProtoOpCount[op.ServiceName]++
+		}
 	}
 	matchIdx := BuildProtoMatchIndex(activeOps)
 
@@ -949,6 +1028,25 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, u
 	}
 
 	radar.TotalCatalogServices = len(items)
+	for idx := range items {
+		it := &items[idx]
+		lookupName := strings.TrimSpace(it.ProtoServiceName)
+		if lookupName == "" {
+			lookupName = strings.TrimSpace(it.ProtoSuggestedName)
+		}
+		if lookupName == "" {
+			lookupName = strings.TrimSpace(it.ServiceName)
+		}
+		if info, ok := designOwnerByProtoSvc[lookupName]; ok {
+			it.DesignOwnerElementID = info.ModuleID
+			it.DesignOwnerModuleCode = info.ModuleCode
+			it.DesignOwnerModuleName = info.ModuleName
+			it.DesignOwnerSubsystemID = info.SubsystemID
+			it.DesignOwnerSubsystemName = info.SubsystemName
+			it.OwnerMatchStatus = info.Status
+			it.OwnerGapReason = info.GapReason
+		}
+	}
 	if covMap, covErr := aggregateCatalogGoldenCoverage(ctx, db, productID); covErr == nil {
 		for idx := range items {
 			it := &items[idx]
@@ -1377,4 +1475,72 @@ func ConfirmCatalogServiceProtoForProduct(
 		}
 	}
 	return &ms, auditLevel, nil
+}
+
+type designServiceOwnerInfo struct {
+	ModuleID      *uint
+	ModuleCode    string
+	ModuleName    string
+	SubsystemID   *uint
+	SubsystemName string
+	Status        string
+	GapReason     string
+}
+
+func lookupProtoFileForOp(pfLookup map[string]models.ProtoFile, gitRepoID uint64, protoFile string) (models.ProtoFile, bool) {
+	if len(pfLookup) == 0 || gitRepoID == 0 {
+		return models.ProtoFile{}, false
+	}
+	cleaned := models.CleanProtoRelPath(protoFile)
+	if cleaned == "" {
+		return models.ProtoFile{}, false
+	}
+	pf, ok := pfLookup[fmt.Sprintf("%d|%s", gitRepoID, cleaned)]
+	return pf, ok
+}
+
+func buildDesignServiceOwnerInfo(pf models.ProtoFile, snap *ProductArchSnapshot) designServiceOwnerInfo {
+	info := designServiceOwnerInfo{
+		Status:    pf.OwnerMatchStatus,
+		GapReason: pf.OwnerGapReason,
+	}
+	if pf.OwnerElementID != nil && *pf.OwnerElementID > 0 {
+		mid := *pf.OwnerElementID
+		info.ModuleID = &mid
+		if snap != nil {
+			if ms := snap.ModuleSummary(mid); ms != nil {
+				info.ModuleCode = ms.Code
+				info.ModuleName = ms.Name
+				if ms.SubsystemID > 0 {
+					sid := ms.SubsystemID
+					info.SubsystemID = &sid
+					info.SubsystemName = ms.SubsystemName
+				}
+			}
+		}
+	}
+	if info.SubsystemID == nil && pf.OwnerSubsystemElementID != nil && *pf.OwnerSubsystemElementID > 0 {
+		sid := *pf.OwnerSubsystemElementID
+		info.SubsystemID = &sid
+		if snap != nil {
+			if subEl, ok := snap.ElementsByID[sid]; ok {
+				info.SubsystemName = subEl.DisplayName()
+			}
+		}
+	}
+	return info
+}
+
+func applyDesignOwnershipToClaimable(dto *ClaimableProtoServiceDTO, pf models.ProtoFile, snap *ProductArchSnapshot) {
+	if dto == nil {
+		return
+	}
+	info := buildDesignServiceOwnerInfo(pf, snap)
+	dto.DesignOwnerElementID = info.ModuleID
+	dto.DesignOwnerModuleCode = info.ModuleCode
+	dto.DesignOwnerModuleName = info.ModuleName
+	dto.DesignOwnerSubsystemID = info.SubsystemID
+	dto.DesignOwnerSubsystemName = info.SubsystemName
+	dto.OwnerMatchStatus = info.Status
+	dto.OwnerGapReason = info.GapReason
 }

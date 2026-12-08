@@ -40,6 +40,9 @@ export interface ContractAssetsDTO {
   claimed_ratio: number;
   multi_impl_contract_count?: number;
   multi_impl_service_count?: number;
+  design_module_owned_services?: number;
+  design_subsystem_covered_services?: number;
+  design_coverage_ratio?: number;
   top_orphan_services: OrphanServiceSummary[];
 }
 

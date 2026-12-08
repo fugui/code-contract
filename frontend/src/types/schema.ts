@@ -344,6 +344,9 @@ export interface ProtoDocTreeNodeDTO {
   method_count?: number;
   deprecated_count?: number;
   has_source_info: boolean;
+  owner_source?: 'RUNTIME_CLAIMED' | 'DESIGN_MODULE' | 'SUBSYSTEM_FALLBACK' | string;
+  owner_module_id?: number;
+  owner_gap_reason?: string;
   children?: ProtoDocTreeNodeDTO[];
 }
 
