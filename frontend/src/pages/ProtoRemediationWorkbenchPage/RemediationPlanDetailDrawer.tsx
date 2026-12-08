@@ -22,6 +22,7 @@ import {
 import { useToast } from '../../utils/toast';
 import { ProtoCommitDiffView } from '../ProtoSchemaWorkbenchPage/ProtoCommitDiffView';
 import {
+  REMEDIATION_RISK_LEVEL_LABELS,
   REMEDIATION_RULE_NAMES,
   type RemediationChangeItem,
   type RemediationDecisionInput,
@@ -495,6 +496,11 @@ export const RemediationPlanDetailDrawer: React.FC<RemediationPlanDetailDrawerPr
                         <tr key={mf.finding_id}>
                           <td>
                             <div className="prem-mono">{mf.rule_id}</div>
+                            {REMEDIATION_RULE_NAMES[mf.rule_id] && (
+                              <div className="text-secondary" style={{ fontSize: 12, marginTop: 2 }}>
+                                {REMEDIATION_RULE_NAMES[mf.rule_id]}
+                              </div>
+                            )}
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
                               <span
                                 className={`code-badge ${
@@ -509,7 +515,9 @@ export const RemediationPlanDetailDrawer: React.FC<RemediationPlanDetailDrawerPr
                             </div>
                           </td>
                           <td>
-                            <span className="code-badge code-badge--warning">{mf.risk_level}</span>
+                            <span className="code-badge code-badge--warning">
+                              {REMEDIATION_RISK_LEVEL_LABELS[mf.risk_level] ?? mf.risk_level}
+                            </span>
                           </td>
                           <td>
                             <div className="prem-mono">

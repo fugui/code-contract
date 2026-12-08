@@ -394,6 +394,7 @@ func buildPlanV1Payload(plan models.RemediationPlan, items []models.RemediationI
 
 	var manualFindings []ManualFindingDTO
 	_ = json.Unmarshal(plan.ManualFindingsJSON, &manualFindings)
+	manualFindings = LocalizeManualFindingsZH(manualFindings)
 
 	var subID uint
 	if plan.SubsystemElementID != nil {
@@ -674,9 +675,10 @@ func ExportPlanMarkdown(plan RemediationPlanV1) string {
 		}
 	}
 
-	if len(plan.ManualFindings) > 0 {
+	localizedManual := LocalizeManualFindingsZH(plan.ManualFindings)
+	if len(localizedManual) > 0 {
 		sb.WriteString("## 二、L2/L3 人工待办清单（禁止自动化脚本修改）\n\n")
-		for _, mf := range plan.ManualFindings {
+		for _, mf := range localizedManual {
 			loc := fmt.Sprintf("`%s`", mf.FilePath)
 			if mf.Line > 0 {
 				loc = fmt.Sprintf("`%s:%d`", mf.FilePath, mf.Line)

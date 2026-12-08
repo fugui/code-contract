@@ -337,7 +337,7 @@ func GetRemediationPlanHandler(c *gin.Context) {
 		"summary":                 dto.Summary,
 		"file_targets":            dto.FileTargets,
 		"items":                   dto.Items,
-		"manual_findings":         dto.ManualFindings,
+		"manual_findings":         remediation.LocalizeManualFindingsZH(dto.ManualFindings),
 		"executions":              executions,
 		"item_verify_statuses":    verifyMap,
 		"verified_count":          planRec.VerifiedCount,

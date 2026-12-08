@@ -249,4 +249,15 @@ export const REMEDIATION_RULE_NAMES: Record<string, string> = {
   'REM-L1-005': 'import 路径分隔符归一化',
   'REM-L1-006': '同文件重复 import 去重',
   'REM-L1-007': '同文件完全一致重复 package 去重',
+  'NORM-003_INVALID_PACKAGE': '包名含非法字符',
+  'NORM-003_PACKAGE_CONFLICT': '同文件包名声明冲突',
+  'R8_QUARANTINE': '流水线编译隔离',
+  'L3_SYNTAX_PRECHECK_FAILED': '单文件语法预检失败',
+  'SPEC-FIELD_CASE_INSENSITIVE_UNIQUE': '字段忽略大小写重名',
+};
+
+export const REMEDIATION_RISK_LEVEL_LABELS: Record<RemediationRiskLevel, string> = {
+  L1_HYGIENE: 'L1 · 源码卫生',
+  L2_BUILD_IMPACT: 'L2 · 构建影响',
+  L3_MANUAL_ONLY: 'L3 · 人工处理',
 };

@@ -180,13 +180,7 @@ func EvaluateFileWave1(
 	// uService DSL 与 C/C++ 预处理/DOPHI 宏文件属内部构建约定，整文件静默跳过 L1 与单文件语法预检（仅保留真实隔离项）
 	if isSilentSkipSource(rawBytes, isUServiceDBFlag) {
 		if q := strings.TrimSpace(quarantineReason); q != "" {
-			res.ManualFindings = append(res.ManualFindings, ManualFindingDTO{
-				FindingID: ComputeManualFindingID(gitRepoID, "R8_QUARANTINE", filePath, q),
-				RuleID:    "R8_QUARANTINE",
-				RiskLevel: models.RemediationRiskL3ManualOnly,
-				FilePath:  filePath,
-				Message:   q,
-			})
+			res.ManualFindings = append(res.ManualFindings, BuildQuarantineFinding(gitRepoID, filePath, q))
 		}
 		return res
 	}
@@ -228,13 +222,7 @@ func EvaluateFileWave1(
 	if len(generated) > 0 {
 		// 第一道质量门禁：全量应用本文件 L1 建议后必须通过单文件 protocompile/parser 语法校验
 		if ok, syntaxErr := CheckProtoSyntaxSingleFile(filePath, cur); !ok {
-			res.ManualFindings = append(res.ManualFindings, ManualFindingDTO{
-				FindingID: ComputeManualFindingID(gitRepoID, "L3_SYNTAX_PRECHECK_FAILED", filePath, syntaxErr),
-				RuleID:    "L3_SYNTAX_PRECHECK_FAILED",
-				RiskLevel: models.RemediationRiskL3ManualOnly,
-				FilePath:  filePath,
-				Message:   fmt.Sprintf("文件包含无法通过自动卫生修复解决的语法或非标扩展错误（%s），已转为人工处理", syntaxErr),
-			})
+			res.ManualFindings = append(res.ManualFindings, BuildSyntaxPrecheckFinding(gitRepoID, filePath, syntaxErr))
 			return res
 		}
 		res.Items = generated
@@ -790,30 +778,30 @@ func collectManualFindings(gitRepoID uint64, filePath string, rawBytes []byte, q
 
 	if hasInvalidPkg {
 		out = append(out, ManualFindingDTO{
-			FindingID: ComputeManualFindingID(gitRepoID, "NORM-003_INVALID_PACKAGE", filePath, "invalid_pkg"),
-			RuleID:    "NORM-003_INVALID_PACKAGE",
-			RiskLevel: models.RemediationRiskL2BuildImpact,
-			FilePath:  filePath,
-			Message:   "package 标识符含非法字符（如 - 或 /），修改会影响 C++ namespace 与协议全名，请业务评估重构（Wave 3）",
+			FindingID:    ComputeManualFindingID(gitRepoID, "NORM-003_INVALID_PACKAGE", filePath, "invalid_pkg"),
+			RuleID:       "NORM-003_INVALID_PACKAGE",
+			RiskLevel:    models.RemediationRiskL2BuildImpact,
+			FilePath:     filePath,
+			Message:      "package 标识符含非法字符（如 - 或 /），修改会影响 C++ 命名空间与协议全名，请业务评估重构",
+			Suggestion:   defaultInvalidPkgSuggestion,
+			Source:       ManualFindingSourcePipeline,
+			VerifyStatus: models.RemediationVerifyUnverified,
 		})
 	}
 	if hasPkgConflict {
 		out = append(out, ManualFindingDTO{
-			FindingID: ComputeManualFindingID(gitRepoID, "NORM-003_PACKAGE_CONFLICT", filePath, "pkg_conflict"),
-			RuleID:    "NORM-003_PACKAGE_CONFLICT",
-			RiskLevel: models.RemediationRiskL3ManualOnly,
-			FilePath:  filePath,
-			Message:   "同文件存在多个相互冲突的 package 声明，无法自动去重，需人工核对保留权威包名",
+			FindingID:    ComputeManualFindingID(gitRepoID, "NORM-003_PACKAGE_CONFLICT", filePath, "pkg_conflict"),
+			RuleID:       "NORM-003_PACKAGE_CONFLICT",
+			RiskLevel:    models.RemediationRiskL3ManualOnly,
+			FilePath:     filePath,
+			Message:      "同文件存在多个相互冲突的 package 声明，无法自动去重，需人工核对保留权威包名",
+			Suggestion:   defaultPkgConflictSuggestion,
+			Source:       ManualFindingSourcePipeline,
+			VerifyStatus: models.RemediationVerifyUnverified,
 		})
 	}
 	if q := strings.TrimSpace(quarantineReason); q != "" {
-		out = append(out, ManualFindingDTO{
-			FindingID: ComputeManualFindingID(gitRepoID, "R8_QUARANTINE", filePath, q),
-			RuleID:    "R8_QUARANTINE",
-			RiskLevel: models.RemediationRiskL3ManualOnly,
-			FilePath:  filePath,
-			Message:   q,
-		})
+		out = append(out, BuildQuarantineFinding(gitRepoID, filePath, q))
 	}
 	return out
 }

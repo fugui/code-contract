@@ -340,6 +340,8 @@ describe('ProtoRemediationWorkbenchPage', () => {
     ).replace(/<!-- -->/g, '');
 
     expect(html).toContain('SPEC-FIELD_CASE_INSENSITIVE_UNIQUE');
+    expect(html).toContain('字段忽略大小写重名');
+    expect(html).toContain('L2 · 构建影响');
     expect(html).toContain('内部规范');
     expect(html).toContain('po/motion/MotionMsg.proto:12');
     expect(html).toContain('共 2 处');

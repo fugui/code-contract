@@ -90,10 +90,13 @@ func TestRulesL1_Guardrails_UService_InvalidPkg_Preprocessor_AndSyntaxPrecheck(t
 	if len(evUSvc.Items) != 0 || len(evUSvc.ManualFindings) != 0 {
 		t.Fatalf("uService 文件应静默跳过，实得 items=%+v manual=%+v", evUSvc.Items, evUSvc.ManualFindings)
 	}
-	// 若 uService 文件在流水线发生真实 R8 编译隔离，仅保留 R8_QUARANTINE
+	// 若 uService 文件在流水线发生真实 R8 编译隔离，仅保留 R8_QUARANTINE，且内容为简体中文
 	evUSvcQ := EvaluateFileWave1(102, "pg/demo_q.proto", []byte(uSvcRaw), true, "genuinely-missing", parseRepoNormalizeFilter(nil))
 	if len(evUSvcQ.Items) != 0 || len(evUSvcQ.ManualFindings) != 1 || evUSvcQ.ManualFindings[0].RuleID != "R8_QUARANTINE" {
 		t.Fatalf("带 R8 隔离的 uService 文件仅应保留 R8_QUARANTINE，实得 items=%+v manual=%+v", evUSvcQ.Items, evUSvcQ.ManualFindings)
+	}
+	if strings.Contains(evUSvcQ.ManualFindings[0].Message, "genuinely-missing") || !strings.Contains(evUSvcQ.ManualFindings[0].Message, "依赖文件缺失") || evUSvcQ.ManualFindings[0].Suggestion == "" {
+		t.Fatalf("R8_QUARANTINE 应输出简体中文描述与处置建议，实得: %+v", evUSvcQ.ManualFindings[0])
 	}
 
 	// 2. 含 #include / DOPHI 宏文件：整文件静默跳过（无 L1、无 NORM-004、无 L3_SYNTAX_PRECHECK_FAILED）
@@ -125,12 +128,24 @@ func TestRulesL1_Guardrails_UService_InvalidPkg_Preprocessor_AndSyntaxPrecheck(t
 		switch mf.RuleID {
 		case "NORM-003_INVALID_PACKAGE":
 			gotInvalidPkg = true
+			if strings.Contains(mf.Message, "C++ namespace") || mf.Suggestion == "" {
+				t.Fatalf("NORM-003_INVALID_PACKAGE 应使用简体中文与明确建议: %+v", mf)
+			}
 		case "NORM-003_PACKAGE_CONFLICT":
 			gotConflict = true
+			if mf.Suggestion == "" {
+				t.Fatalf("NORM-003_PACKAGE_CONFLICT 应包含处置建议: %+v", mf)
+			}
 		case "R8_QUARANTINE":
 			gotR8 = true
+			if strings.Contains(mf.Message, "shadow-symbol-collision") || !strings.Contains(mf.Message, "影子副本符号冲突") || mf.Suggestion == "" {
+				t.Fatalf("R8_QUARANTINE 应使用简体中文描述与建议: %+v", mf)
+			}
 		case "L3_SYNTAX_PRECHECK_FAILED":
 			gotSyntaxErr = true
+			if strings.Contains(mf.Message, "syntax error") || !strings.Contains(mf.Message, "第") || mf.Suggestion == "" {
+				t.Fatalf("L3_SYNTAX_PRECHECK_FAILED 应输出简体中文语法错误与建议: %+v", mf)
+			}
 		case "NORM-004_DIRECTIVE_MACRO", "NORM-006_USERVICE_DSL", "NORM-007_PG_FLATTEN":
 			t.Fatalf("已取消/静默规则不应出现在 manual_findings: %+v", mf)
 		}
@@ -138,6 +153,60 @@ func TestRulesL1_Guardrails_UService_InvalidPkg_Preprocessor_AndSyntaxPrecheck(t
 	if !gotInvalidPkg || !gotConflict || !gotR8 || !gotSyntaxErr {
 		t.Fatalf("manual_findings 覆盖不全: invalidPkg=%v conflict=%v r8=%v syntaxErr=%v (%+v)",
 			gotInvalidPkg, gotConflict, gotR8, gotSyntaxErr, evPkg.ManualFindings)
+	}
+}
+
+func TestLocalizeManualFindingsZH_LegacyEnglishRecords(t *testing.T) {
+	orig := []ManualFindingDTO{
+		{
+			FindingID: "manf_1",
+			RuleID:    "R8_QUARANTINE",
+			RiskLevel: models.RemediationRiskL3ManualOnly,
+			FilePath:  "pg/a.proto",
+			Message:   "cascade-victim (dep: app/Root.proto, root_reason: genuinely-missing (file does not exist in any repo): sw/Missing.proto)",
+		},
+		{
+			FindingID: "manf_2",
+			RuleID:    "R8_QUARANTINE",
+			RiskLevel: models.RemediationRiskL3ManualOnly,
+			FilePath:  "pg/b.proto",
+			Message:   "PARSE_FAILED: L3:10 syntax error: unexpected ';', expecting '}'",
+		},
+		{
+			FindingID: "manf_3",
+			RuleID:    "L3_SYNTAX_PRECHECK_FAILED",
+			RiskLevel: models.RemediationRiskL3ManualOnly,
+			FilePath:  "pg/c.proto",
+			Message:   "文件包含无法通过自动卫生修复解决的语法或非标扩展错误（L10:1 syntax error: unexpected EOF），已转为人工处理",
+		},
+		{
+			FindingID: "manf_4",
+			RuleID:    "NORM-003_INVALID_PACKAGE",
+			RiskLevel: models.RemediationRiskL2BuildImpact,
+			FilePath:  "pg/d.proto",
+			Message:   "package 标识符含非法字符（如 - 或 /），修改会影响 C++ namespace 与协议全名，请业务评估重构（Wave 3）",
+		},
+	}
+
+	got := LocalizeManualFindingsZH(orig)
+	if len(got) != len(orig) {
+		t.Fatalf("返回切片长度异常: %d", len(got))
+	}
+	// 不得原地篡改输入切片
+	if !strings.Contains(orig[0].Message, "cascade-victim") {
+		t.Fatalf("LocalizeManualFindingsZH 不应原地修改原切片")
+	}
+	if !strings.Contains(got[0].Message, "受上游依赖连带隔离") || !strings.Contains(got[0].Message, "依赖文件缺失") || got[0].Suggestion == "" {
+		t.Fatalf("历史 cascade-victim 翻译失败: %+v", got[0])
+	}
+	if !strings.Contains(got[1].Message, "语法解析失败：第 3 行第 10 列：语法错误") || got[1].Suggestion == "" {
+		t.Fatalf("历史 PARSE_FAILED 翻译失败: %+v", got[1])
+	}
+	if !strings.Contains(got[2].Message, "单文件语法预检未通过（第 10 行第 1 列：语法错误：文件意外结束（EOF））") || got[2].Suggestion == "" {
+		t.Fatalf("历史 L3_SYNTAX_PRECHECK_FAILED 翻译失败: %+v", got[2])
+	}
+	if strings.Contains(got[3].Message, "C++ namespace") || strings.Contains(got[3].Message, "Wave 3") || got[3].Suggestion == "" {
+		t.Fatalf("历史 NORM-003_INVALID_PACKAGE 规范化失败: %+v", got[3])
 	}
 }
 
