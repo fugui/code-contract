@@ -91,13 +91,16 @@ type EnrolledProcessDTO struct {
 
 // EnrollResult 批量物理纳管响应载体
 type EnrollResult struct {
-	AgentID              uint64               `json:"agent_id"`
-	Enrolled             []EnrolledProcessDTO `json:"enrolled"`
-	PlacementsCount      int                  `json:"placements_count"`
-	DependenciesCount    int                  `json:"dependencies_count"`
-	CorrelatedExactCount int                  `json:"correlated_exact_count,omitempty"`
-	DecoderReloaded      bool                 `json:"-"`
-	SnapshotID           *uint64              `json:"snapshot_id,omitempty"`
+	AgentID               uint64               `json:"agent_id"`
+	Enrolled              []EnrolledProcessDTO `json:"enrolled"`
+	PlacementsCount       int                  `json:"placements_count"`
+	DependenciesCount     int                  `json:"dependencies_count"`
+	CorrelatedExactCount  int                  `json:"correlated_exact_count,omitempty"`
+	DisambiguatedCount    int                  `json:"disambiguated_count,omitempty"`
+	AutoClaimedCount      int                  `json:"auto_claimed_count,omitempty"`
+	AutoBoundProcessCount int                  `json:"auto_bound_process_count,omitempty"`
+	DecoderReloaded       bool                 `json:"-"`
+	SnapshotID            *uint64              `json:"snapshot_id,omitempty"`
 }
 
 type enrollRateKey struct {
@@ -610,7 +613,7 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 		var newPlcsToCreate []models.ServicePlacement
 		for _, pp := range pendingPlacements {
 			ms, _ := pickModuleServiceFromCache(existingSvcsByName[pp.svcName], pp.archID, modArchMap)
-			if ms.ID > 0 && strings.TrimSpace(ms.ProtoServiceName) == "" {
+			if ms.ID > 0 && (strings.TrimSpace(ms.ProtoServiceName) == "" || (!ms.IsClaimed() && !ms.ClaimLocked)) {
 				addCorrelateID(ms.ID)
 			}
 			endpointsJSON, _ := json.Marshal(pp.svcDTO.Endpoints)
@@ -787,12 +790,17 @@ func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in 
 		return nil, err
 	}
 
-	// 事务提交成功后、刷新缓存与保存 AUTO 快照前同步执行四级 .pb 轻撮合，消除纳管瞬态无契约空窗 (G-11)
+	// 事务提交成功后、刷新缓存与保存 AUTO 快照前同步执行 Tier 1c 消歧 .pb 撮合与高置信自动认领 (G-11 / ADR-38 M65)
 	if len(correlateIDs) > 0 {
-		if corrRes, corrErr := topology.CorrelateCatalogServicesForProduct(ctx, db, agent.ProductID, correlateIDs); corrErr == nil && corrRes != nil {
+		if corrRes, corrErr := topology.CorrelateAndAutoClaimServicesForProduct(ctx, db, agent.ProductID, correlateIDs, in.OperatorID); corrErr == nil && corrRes != nil {
 			res.CorrelatedExactCount = corrRes.ExactMatched
+			res.DisambiguatedCount = corrRes.DisambiguatedCount
+			res.AutoClaimedCount = corrRes.AutoClaimedCount
 			res.DecoderReloaded = corrRes.Reloaded
 		}
+	}
+	if convRes, convErr := topology.AutoConvergeHighConfProcessBindings(ctx, db, agent.ProductID, in.OperatorID); convErr == nil && convRes != nil {
+		res.AutoBoundProcessCount = convRes.CreatedCount
 	}
 
 	// 事务提交成功后立即失效缓存并刷新 AUTO 快照（同步执行，避免并发读脏与单测删库竞争）

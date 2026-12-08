@@ -12,6 +12,8 @@ export interface InboxCountsDTO {
   multi_instance_count: number;
   detached_count?: number;
   recommendation_count?: number;
+  auto_claimed_count?: number;
+  auto_bound_process_count?: number;
   total_pending: number;
 }
 

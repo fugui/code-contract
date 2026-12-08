@@ -612,6 +612,8 @@ type UnifiedServiceCatalogDTO struct {
 	ModuleID                 *uint64  `json:"module_id,omitempty"`
 	ModuleCode               string   `json:"module_code,omitempty"`
 	ModuleName               string   `json:"module_name,omitempty"`
+	AutoClaimed              bool     `json:"auto_claimed,omitempty"`
+	ClaimLocked              bool     `json:"claim_locked,omitempty"`
 	ContractID               *uint64  `json:"contract_id,omitempty"`
 	ImplKey                  string   `json:"impl_key,omitempty"`
 	ProtoServiceName         string   `json:"proto_service_name,omitempty"`
@@ -964,6 +966,8 @@ func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, u
 			Source:                  ms.Source,
 			ClaimStatus:             claimStatus,
 			ModuleID:                modIDPtr,
+			AutoClaimed:             ms.AutoClaimed,
+			ClaimLocked:             ms.ClaimLocked,
 			ContractID:              ms.ContractID,
 			ImplKey:                 ms.ImplKey,
 			ProtoServiceName:        ms.ProtoServiceName,
@@ -1301,89 +1305,15 @@ func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uin
 
 // CorrelateCatalogServicesForProduct 按 product_id 隔离执行统一契约服务目录三级 .pb 撮合
 func CorrelateCatalogServicesForProduct(ctx context.Context, db *gorm.DB, productID uint, serviceIDs []uint64) (*CatalogCorrelateResult, error) {
-	if db == nil {
-		return nil, errors.New("catalog: nil db")
-	}
-
-	var activeOps []models.ProtoOperation
-	if err := db.WithContext(ctx).Where("product_id = ? AND is_active = true", productID).Find(&activeOps).Error; err != nil {
+	coreRes, err := correlateServicesCore(ctx, db, productID, serviceIDs, false, 0)
+	if err != nil {
 		return nil, err
 	}
-	if len(activeOps) == 0 {
-		return &CatalogCorrelateResult{}, nil
-	}
-
-	matchIdx := BuildProtoMatchIndex(activeOps)
-
-	var svcs []models.ModuleService
-	q := db.WithContext(ctx).Where("product_id = ?", productID).Order("id ASC")
-	if len(serviceIDs) > 0 {
-		q = q.Where("id IN ?", serviceIDs)
-	}
-	if err := q.Find(&svcs).Error; err != nil {
-		return nil, err
-	}
-
-	// 预加载当前产品录制 RPC 记录中观测到的方法集合（避免在循环内 N+1 查询）
-	type recOpRow struct {
-		ServiceName string
-		Operation   string
-	}
-	var recOps []recOpRow
-	_ = db.WithContext(ctx).
-		Model(&models.RpcRecord{}).
-		Select("DISTINCT service_name, operation").
-		Where("product_id = ? AND service_name <> '' AND operation <> ''", productID).
-		Scan(&recOps).Error
-	recordedOpsBySvc := make(map[string]map[string]bool)
-	for _, r := range recOps {
-		for _, k := range []string{r.ServiceName, StripCSGPIDSuffix(r.ServiceName)} {
-			if k == "" {
-				continue
-			}
-			if recordedOpsBySvc[k] == nil {
-				recordedOpsBySvc[k] = make(map[string]bool)
-			}
-			recordedOpsBySvc[k][r.Operation] = true
-		}
-	}
-
-	res := &CatalogCorrelateResult{}
-
-	for _, ms := range svcs {
-		if strings.TrimSpace(ms.ProtoServiceName) != "" {
-			continue
-		}
-		norm := StripCSGPIDSuffix(ms.ServiceName)
-		recSet := recordedOpsBySvc[ms.ServiceName]
-		if len(recSet) == 0 {
-			recSet = recordedOpsBySvc[norm]
-		}
-
-		match := matchIdx.Match(ms.ServiceName, recSet)
-		switch {
-		case match.Confidence == models.ProtoMatchConfExact && match.MatchedName != "":
-			if err := db.WithContext(ctx).Model(&models.ModuleService{}).Where("id = ?", ms.ID).Updates(map[string]interface{}{
-				"proto_service_name":     match.MatchedName,
-				"proto_suggested_name":   "",
-				"proto_match_confidence": models.ProtoMatchConfExact,
-			}).Error; err != nil {
-				return nil, err
-			}
-			res.ExactMatched++
-			res.Reloaded = true
-		case match.SuggestedName != "":
-			if err := db.WithContext(ctx).Model(&models.ModuleService{}).Where("id = ?", ms.ID).Updates(map[string]interface{}{
-				"proto_suggested_name":   match.SuggestedName,
-				"proto_match_confidence": match.Confidence,
-			}).Error; err != nil {
-				return nil, err
-			}
-			res.SuggestedCount++
-		}
-	}
-
-	return res, nil
+	return &CatalogCorrelateResult{
+		ExactMatched:   coreRes.ExactMatched,
+		SuggestedCount: coreRes.SuggestedCount,
+		Reloaded:       coreRes.Reloaded,
+	}, nil
 }
 
 // ConfirmCatalogServiceProto 确认采纳推荐或人工绑定的 .pb 服务全名并校验层级权限：

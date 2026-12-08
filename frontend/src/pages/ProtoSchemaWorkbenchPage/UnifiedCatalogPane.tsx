@@ -207,6 +207,24 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
           >
             {claimMeta.label}
           </span>
+          {item.auto_claimed && (
+            <span
+              className="ucat-badge ucat-badge--success"
+              data-testid={`catalog-auto-claimed-${item.id}`}
+              title="基于设计期 Proto 归属与宿主供给线索高置信自动认领 (ADR-38)"
+            >
+              自动认领
+            </span>
+          )}
+          {item.claim_locked && (
+            <span
+              className="ucat-badge ucat-badge--neutral"
+              data-testid={`catalog-claim-locked-${item.id}`}
+              title="已人工裁决/取消认领锁定，免疫后续自动认领覆盖 (ADR-38)"
+            >
+              人工锁定
+            </span>
+          )}
           {item.claim_status !== 'CLAIMED' && item.design_owner_module_name && (
             <span
               className="ucat-badge ucat-badge--info"

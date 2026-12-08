@@ -71,6 +71,13 @@ export const InboxSummaryBar: React.FC<InboxSummaryBarProps> = ({
           <span className="code-inbox-filter-pill__count">{summary.detached_count}</span>
         </span>
       )}
+      {((summary.auto_claimed_count ?? 0) > 0 || (summary.auto_bound_process_count ?? 0) > 0) && (
+        <span className="code-inbox-filter-pill" data-testid="inbox-auto-converged-chip">
+          <span>
+            已自动收敛: {summary.auto_claimed_count ?? 0} 服务 / {summary.auto_bound_process_count ?? 0} 进程绑定
+          </span>
+        </span>
+      )}
     </div>
   );
 };

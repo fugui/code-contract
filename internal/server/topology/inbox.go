@@ -39,14 +39,16 @@ type InboxQuery struct {
 
 // InboxCountsDTO 收件箱各类待治理计数摘要
 type InboxCountsDTO struct {
-	UnclaimedCount      int `json:"unclaimed_count"`
-	MultiHostCount      int `json:"multi_host_count"`
-	PlacementDriftCount int `json:"placement_drift_count"`
-	DepSuggestionCount  int `json:"dep_suggestion_count"`
-	MultiInstanceCount  int `json:"multi_instance_count"`
-	DetachedCount       int `json:"detached_count,omitempty"`
-	RecommendationCount int `json:"recommendation_count,omitempty"`
-	TotalPending        int `json:"total_pending"`
+	UnclaimedCount        int `json:"unclaimed_count"`
+	MultiHostCount        int `json:"multi_host_count"`
+	PlacementDriftCount   int `json:"placement_drift_count"`
+	DepSuggestionCount    int `json:"dep_suggestion_count"`
+	MultiInstanceCount    int `json:"multi_instance_count"`
+	DetachedCount         int `json:"detached_count,omitempty"`
+	RecommendationCount   int `json:"recommendation_count,omitempty"`
+	AutoClaimedCount      int `json:"auto_claimed_count,omitempty"`
+	AutoBoundProcessCount int `json:"auto_bound_process_count,omitempty"`
+	TotalPending          int `json:"total_pending"`
 }
 
 // InboxPlacementDTO 收件箱展示的单条权威环境物理放置详情
@@ -473,6 +475,16 @@ func BuildArchInbox(ctx context.Context, db *gorm.DB, q InboxQuery) (*ArchInboxR
 	for _, s := range allSvcs {
 		if s.ModuleElementID != nil {
 			svcCountByMod[*s.ModuleElementID]++
+			if s.AutoClaimed {
+				summary.AutoClaimedCount++
+			}
+		}
+	}
+	for _, binds := range snap.BindingsByModID {
+		for _, b := range binds {
+			if b.BindingSource != "" && b.BindingSource != models.BindingSourceManual {
+				summary.AutoBoundProcessCount++
+			}
 		}
 	}
 	detached := make([]DetachedArchProfileDTO, 0)

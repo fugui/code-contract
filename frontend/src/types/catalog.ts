@@ -32,6 +32,8 @@ export interface UnifiedServiceCatalogDTO {
   module_id?: number;
   module_code?: string;
   module_name?: string;
+  auto_claimed?: boolean;
+  claim_locked?: boolean;
   contract_id?: number;
   impl_key?: string;
   proto_service_name?: string;

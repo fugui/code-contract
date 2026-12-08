@@ -850,3 +850,103 @@ func firstNonEmptyString(values ...string) string {
 	}
 	return ""
 }
+
+// AutoConvergeBindingsResult 汇总三通道唯一 HIGH 置信进程绑定的自动收敛结果 (ADR-38 D8)。
+type AutoConvergeBindingsResult struct {
+	CreatedCount         int          `json:"created_count"`
+	SkippedConflictCount int          `json:"skipped_conflict_count"`
+	SkippedIgnoredCount  int          `json:"skipped_ignored_count"`
+	CreatedBindings      []BindingDTO `json:"created_bindings,omitempty"`
+}
+
+// AutoConvergeHighConfProcessBindings 对未人工忽略且跨三通道唯一 HIGH 置信的「进程 <-> 业务模块」推荐执行自动绑定收敛。
+func AutoConvergeHighConfProcessBindings(
+	ctx context.Context,
+	db *gorm.DB,
+	productID uint,
+	operatorID uint,
+) (*AutoConvergeBindingsResult, error) {
+	out := &AutoConvergeBindingsResult{}
+	if db == nil {
+		return out, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	ownCfg := LoadProductOwnershipConfig(ctx, db, productID)
+	if !ownCfg.EffectiveAutoBindProcessHighConf() {
+		return out, nil
+	}
+
+	recResp, err := BuildBindingRecommendations(ctx, db, BindingRecommendationQuery{
+		ProductID: productID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out.SkippedIgnoredCount = recResp.IgnoredCount
+
+	highByAP := make(map[uint64][]ProcessModuleRecommendationDTO)
+	for _, rec := range recResp.ProcessModuleRecs {
+		if rec.Confidence != models.BindingConfidenceHigh || rec.ArchProcessID == 0 || rec.ModuleElementID == 0 {
+			continue
+		}
+		highByAP[rec.ArchProcessID] = append(highByAP[rec.ArchProcessID], rec)
+	}
+
+	apIDs := make([]uint64, 0, len(highByAP))
+	for apID := range highByAP {
+		apIDs = append(apIDs, apID)
+	}
+	sort.Slice(apIDs, func(i, j int) bool { return apIDs[i] < apIDs[j] })
+
+	var createdRows []models.ModuleProcessBinding
+	for _, apID := range apIDs {
+		cands := highByAP[apID]
+		distinctMods := make(map[uint]bool, len(cands))
+		for _, c := range cands {
+			distinctMods[c.ModuleElementID] = true
+		}
+		if len(distinctMods) != 1 {
+			out.SkippedConflictCount++
+			continue
+		}
+		chosen := cands[0]
+		apCopy := chosen.ArchProcessID
+		if err := AssertContractImplProcessDisjoint(db.WithContext(ctx), uint64(chosen.ModuleElementID), nil, &apCopy); err != nil {
+			out.SkippedConflictCount++
+			continue
+		}
+
+		row := models.ModuleProcessBinding{
+			ProductID:       productID,
+			ModuleElementID: chosen.ModuleElementID,
+			ArchProcessID:   chosen.ArchProcessID,
+			BindingSource:   chosen.BindingSource,
+			Confidence:      models.BindingConfidenceHigh,
+			ArtifactHint:    chosen.ArtifactHint,
+			CreatedBy:       operatorID,
+		}
+		txRes := db.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "module_element_id"}, {Name: "arch_process_id"}},
+			DoNothing: true,
+		}).Create(&row)
+		if txRes.Error != nil {
+			return nil, txRes.Error
+		}
+		if txRes.RowsAffected > 0 {
+			createdRows = append(createdRows, row)
+		}
+	}
+
+	out.CreatedCount = len(createdRows)
+	if len(createdRows) > 0 {
+		dtos, err := hydrateBindings(db.WithContext(ctx), productID, createdRows)
+		if err != nil {
+			return nil, err
+		}
+		out.CreatedBindings = dtos
+	}
+	return out, nil
+}

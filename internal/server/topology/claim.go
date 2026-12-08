@@ -345,6 +345,8 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 				"module_element_id": mi.elem.ID,
 				"claimed_at":        &now,
 				"claimed_by":        op.UserID,
+				"auto_claimed":      false,
+				"claim_locked":      true,
 			}).Error; err != nil {
 				return err
 			}
@@ -676,6 +678,12 @@ func UnclaimService(ctx context.Context, db *gorm.DB, op Operator, serviceID uin
 			if err := mergeServiceIntoUnclaimedTx(tx, &svc, &existingUnclaimed); err != nil {
 				return err
 			}
+			if err := tx.Model(&models.ModuleService{}).Where("id = ?", existingUnclaimed.ID).Updates(map[string]interface{}{
+				"auto_claimed": false,
+				"claim_locked": true,
+			}).Error; err != nil {
+				return err
+			}
 			res = UnclaimResult{Action: UnclaimActionMerged, ServiceID: existingUnclaimed.ID}
 			return nil
 		} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
@@ -690,6 +698,8 @@ func UnclaimService(ctx context.Context, db *gorm.DB, op Operator, serviceID uin
 			"source":                 models.ServiceSourceMigrated,
 			"claimed_at":             nil,
 			"claimed_by":             0,
+			"auto_claimed":           false,
+			"claim_locked":           true,
 		}).Error; err != nil {
 			return err
 		}

@@ -41,6 +41,10 @@ import {
 } from './inboxLogic';
 import './DiscoveryInbox.css';
 
+export function buildUnclaimConfirmContent(serviceName: string): string {
+  return `确定将服务 "${serviceName}" 退回未认领状态？取消认领后将锁定不再自动认领；若仍被下游模块依赖引用将阻断操作。`;
+}
+
 export interface DiscoveryInboxPaneProps {
   isAdmin: boolean;
   modules: Module[];
@@ -428,7 +432,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
   const handleUnclaim = async (item: InboxServiceItemDTO) => {
     const ok = await confirmDialog({
       title: '确认取消认领',
-      content: `确定将服务 "${item.service_name}" 退回未认领状态？若仍被下游模块依赖引用将阻断操作。`,
+      content: buildUnclaimConfirmContent(item.service_name),
       confirmText: '确认取消认领',
       cancelText: '取消',
       type: 'danger',

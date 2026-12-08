@@ -10,23 +10,57 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	// DisambiguationSourceSupplyHintModule 表示 Tier 1c 通过模块级所有权交集完成消歧。
+	DisambiguationSourceSupplyHintModule = "SUPPLY_HINT_MODULE"
+	// DisambiguationSourceSupplyHintRepo 表示 Tier 1c 通过仓库级绑定交集完成消歧。
+	DisambiguationSourceSupplyHintRepo = "SUPPLY_HINT_REPO"
+)
+
+// ProtoServiceOwnershipMeta 记录激活 ProtoOperation 关联的设计期归属与仓库元数据（M65 Tier 1c 消歧与自动认领依据）。
+type ProtoServiceOwnershipMeta struct {
+	OwnerElementID          *uint
+	OwnerSubsystemElementID *uint
+	OwnerMatchStatus        string
+	OwnerMatchedSubdir      string
+	PlatformRepoID          uint64
+	GitRepoID               uint64
+	ProtoFilePath           string
+}
+
+// ProtoMatchSupplyHint 描述运行期宿主进程的高置信供给线索（M65 ADR-38 D4）。
+type ProtoMatchSupplyHint struct {
+	ConfidentModuleIDs []uint
+	ConfidentRepoIDs   []uint
+}
+
 // ProtoMatchResult 描述统一四级 .pb 契约撮合的单次判定结果
 type ProtoMatchResult struct {
-	MatchedName        string
-	SuggestedName      string
-	Confidence         string   // EXACT | HEURISTIC | FINGERPRINT | NONE
-	ConflictCandidates []string // 多包同名短名冲突候选列表（已排序）
+	MatchedName          string
+	SuggestedName        string
+	Confidence           string   // EXACT | HEURISTIC | FINGERPRINT | NONE
+	ConflictCandidates   []string // 多包同名短名冲突候选列表（已排序）
+	DisambiguationSource string   // "" | SUPPLY_HINT_MODULE | SUPPLY_HINT_REPO
 }
 
 // ProtoMatchIndex 面向目录批量撮合与现网实时发现的只读内存索引
 type ProtoMatchIndex struct {
-	exactSet        map[string]bool
-	shortToServices map[string][]string
-	protoOpSets     map[string]map[string]bool
+	exactSet           map[string]bool
+	shortToServices    map[string][]string
+	protoOpSets        map[string]map[string]bool
+	ownershipByService map[string]ProtoServiceOwnershipMeta
 }
 
 // BuildProtoMatchIndex 根据已激活的 ProtoOperation 构建四级撮合索引
 func BuildProtoMatchIndex(activeOps []models.ProtoOperation) *ProtoMatchIndex {
+	return BuildProtoMatchIndexWithOwnership(activeOps, nil)
+}
+
+// BuildProtoMatchIndexWithOwnership 构建携带设计期归属元数据的四级撮合索引（ADR-38 M65）。
+func BuildProtoMatchIndexWithOwnership(
+	activeOps []models.ProtoOperation,
+	ownershipByService map[string]ProtoServiceOwnershipMeta,
+) *ProtoMatchIndex {
 	exactSet := make(map[string]bool)
 	shortSets := make(map[string]map[string]bool)
 	protoOpSets := make(map[string]map[string]bool)
@@ -71,11 +105,118 @@ func BuildProtoMatchIndex(activeOps []models.ProtoOperation) *ProtoMatchIndex {
 		shortToServices[short] = list
 	}
 
-	return &ProtoMatchIndex{
-		exactSet:        exactSet,
-		shortToServices: shortToServices,
-		protoOpSets:     protoOpSets,
+	ownCopy := make(map[string]ProtoServiceOwnershipMeta, len(ownershipByService))
+	for k, v := range ownershipByService {
+		trimmed := strings.TrimSpace(k)
+		if trimmed != "" {
+			ownCopy[trimmed] = v
+		}
 	}
+
+	return &ProtoMatchIndex{
+		exactSet:           exactSet,
+		shortToServices:    shortToServices,
+		protoOpSets:        protoOpSets,
+		ownershipByService: ownCopy,
+	}
+}
+
+// BuildProductProtoMatchIndexWithOwnership 从数据库批量装载激活 ProtoOperation 关联的 ProtoFile 归属与平台仓库索引。
+func BuildProductProtoMatchIndexWithOwnership(
+	ctx context.Context,
+	db *gorm.DB,
+	productID uint,
+	activeOps []models.ProtoOperation,
+) (*ProtoMatchIndex, map[string]ProtoServiceOwnershipMeta, error) {
+	if len(activeOps) == 0 || db == nil {
+		emptyMeta := map[string]ProtoServiceOwnershipMeta{}
+		return BuildProtoMatchIndexWithOwnership(activeOps, emptyMeta), emptyMeta, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	schemaIDs := make([]uint64, 0)
+	seenSchema := make(map[uint64]bool)
+	for _, op := range activeOps {
+		if op.SchemaID > 0 && !seenSchema[op.SchemaID] {
+			seenSchema[op.SchemaID] = true
+			schemaIDs = append(schemaIDs, op.SchemaID)
+		}
+	}
+
+	schemaRepoByID := make(map[uint64]uint64)
+	gitRepoIDs := make([]uint64, 0)
+	if len(schemaIDs) > 0 {
+		var schemas []models.ProtoSchema
+		if err := db.WithContext(ctx).
+			Select("id, git_repo_id").
+			Where("id IN ? AND product_id = ?", schemaIDs, productID).
+			Find(&schemas).Error; err != nil {
+			return nil, nil, err
+		}
+		seenRepo := make(map[uint64]bool)
+		for _, sc := range schemas {
+			if sc.GitRepoID != nil && *sc.GitRepoID > 0 {
+				schemaRepoByID[sc.ID] = *sc.GitRepoID
+				if !seenRepo[*sc.GitRepoID] {
+					seenRepo[*sc.GitRepoID] = true
+					gitRepoIDs = append(gitRepoIDs, *sc.GitRepoID)
+				}
+			}
+		}
+	}
+
+	platformRepoByGitRepo := make(map[uint64]uint64)
+	var pfLookup map[string]models.ProtoFile
+	if len(gitRepoIDs) > 0 {
+		var repos []models.GitRepo
+		if err := db.WithContext(ctx).
+			Select("id, platform_repo_id").
+			Where("id IN ?", gitRepoIDs).
+			Find(&repos).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, r := range repos {
+			platformRepoByGitRepo[r.ID] = r.PlatformRepoID
+		}
+
+		var pfiles []models.ProtoFile
+		if err := db.WithContext(ctx).
+			Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", gitRepoIDs).
+			Find(&pfiles).Error; err != nil {
+			return nil, nil, err
+		}
+		pfLookup = models.BuildProtoFileLookupMap(pfiles)
+	}
+
+	ownershipByService := make(map[string]ProtoServiceOwnershipMeta)
+	for _, op := range activeOps {
+		svc := strings.TrimSpace(op.ServiceName)
+		if svc == "" {
+			continue
+		}
+		if _, exists := ownershipByService[svc]; exists {
+			continue
+		}
+		gitRepoID := schemaRepoByID[op.SchemaID]
+		meta := ProtoServiceOwnershipMeta{
+			GitRepoID:      gitRepoID,
+			PlatformRepoID: platformRepoByGitRepo[gitRepoID],
+		}
+		if pf, ok := lookupProtoFileForOp(pfLookup, gitRepoID, op.ProtoFile); ok {
+			meta.OwnerElementID = pf.OwnerElementID
+			meta.OwnerSubsystemElementID = pf.OwnerSubsystemElementID
+			meta.OwnerMatchStatus = pf.OwnerMatchStatus
+			meta.OwnerMatchedSubdir = pf.OwnerMatchedSubdir
+			meta.ProtoFilePath = firstNonEmptyString(pf.RepoFilePath, pf.CleanRelPath, pf.FilePath)
+		}
+		if meta.GitRepoID > 0 || meta.OwnerMatchStatus != "" {
+			ownershipByService[svc] = meta
+		}
+	}
+
+	return BuildProtoMatchIndexWithOwnership(activeOps, ownershipByService), ownershipByService, nil
 }
 
 // Match 按 ADR-34 四级规则执行运行期服务名到 .pb 全限定契约名的撮合：
@@ -85,6 +226,11 @@ func BuildProtoMatchIndex(activeOps []models.ProtoOperation) *ProtoMatchIndex {
 // Tier 2 DOPRA 31B 截断前缀唯一匹配 (HEURISTIC)
 // Tier 3 方法指纹 >= 80% 唯一命中 (FINGERPRINT)
 func (idx *ProtoMatchIndex) Match(serviceName string, recOps map[string]bool) ProtoMatchResult {
+	return idx.MatchWithHint(serviceName, recOps, nil)
+}
+
+// MatchWithHint 在 Match 的基础上引入 Tier 1c 高置信供给线索分层交集消歧 (ADR-38 §5.2)。
+func (idx *ProtoMatchIndex) MatchWithHint(serviceName string, recOps map[string]bool, hint *ProtoMatchSupplyHint) ProtoMatchResult {
 	if idx == nil {
 		return ProtoMatchResult{Confidence: models.ProtoMatchConfNone}
 	}
@@ -116,7 +262,7 @@ func (idx *ProtoMatchIndex) Match(serviceName string, recOps map[string]bool) Pr
 		}
 	}
 
-	// Tier 1c: 无 package 短名唯一直中 & 多包同名短名冲突护栏
+	// Tier 1c: 无 package 短名唯一直中 & 多包同名短名 SupplyHint 分层交集消歧
 	if !parsed.IsFullProtoFormat && parsed.BaseServiceName != "" {
 		matches := idx.shortToServices[parsed.BaseServiceName]
 		if len(matches) == 1 {
@@ -126,6 +272,14 @@ func (idx *ProtoMatchIndex) Match(serviceName string, recOps map[string]bool) Pr
 			}
 		}
 		if len(matches) > 1 {
+			if disambig, src := idx.disambiguateTier1cWithHint(matches, hint); disambig != "" {
+				return ProtoMatchResult{
+					MatchedName:          disambig,
+					Confidence:           models.ProtoMatchConfExact,
+					DisambiguationSource: src,
+				}
+			}
+
 			candidates := append([]string(nil), matches...)
 			if len(recOps) > 0 {
 				subsetOpSets := make(map[string]map[string]bool, len(matches))
@@ -203,6 +357,69 @@ func matchFingerprintProtoService(recOps map[string]bool, protoOpSets map[string
 		return hits[0]
 	}
 	return ""
+}
+
+func (idx *ProtoMatchIndex) disambiguateTier1cWithHint(matches []string, hint *ProtoMatchSupplyHint) (string, string) {
+	if idx == nil || hint == nil || len(idx.ownershipByService) == 0 || len(matches) <= 1 {
+		return "", ""
+	}
+
+	if len(hint.ConfidentModuleIDs) > 0 {
+		modSet := make(map[uint]bool, len(hint.ConfidentModuleIDs))
+		for _, id := range hint.ConfidentModuleIDs {
+			if id > 0 {
+				modSet[id] = true
+			}
+		}
+		if len(modSet) > 0 {
+			var modHits []string
+			for _, candidate := range matches {
+				meta, ok := idx.ownershipByService[candidate]
+				if !ok || meta.OwnerMatchStatus != models.OwnerMatchStatusMatchedExact || meta.OwnerElementID == nil || *meta.OwnerElementID == 0 {
+					continue
+				}
+				if modSet[*meta.OwnerElementID] {
+					modHits = append(modHits, candidate)
+				}
+			}
+			if len(modHits) == 1 {
+				return modHits[0], DisambiguationSourceSupplyHintModule
+			}
+			if len(modHits) > 1 {
+				// 模块级交集已经多于 1 个候选，严禁继续放宽到仓级消歧
+				return "", ""
+			}
+		}
+	}
+
+	if len(hint.ConfidentRepoIDs) > 0 {
+		repoSet := make(map[uint]bool, len(hint.ConfidentRepoIDs))
+		for _, rid := range hint.ConfidentRepoIDs {
+			if rid > 0 {
+				repoSet[rid] = true
+			}
+		}
+		if len(repoSet) > 0 {
+			var repoHits []string
+			for _, candidate := range matches {
+				meta, ok := idx.ownershipByService[candidate]
+				if !ok || meta.PlatformRepoID == 0 {
+					continue
+				}
+				if meta.OwnerMatchStatus == models.OwnerMatchStatusExternalCopy || meta.OwnerMatchStatus == models.OwnerMatchStatusExemptSharedBase {
+					continue
+				}
+				if repoSet[uint(meta.PlatformRepoID)] {
+					repoHits = append(repoHits, candidate)
+				}
+			}
+			if len(repoHits) == 1 {
+				return repoHits[0], DisambiguationSourceSupplyHintRepo
+			}
+		}
+	}
+
+	return "", ""
 }
 
 // ExpandProtoToRuntimeServiceNames 将输入的 .pb 全限定契约名或服务名展开为关联的运行期实例服务名集合 (ADR-34 G-16/G-17)

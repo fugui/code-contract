@@ -360,5 +360,9 @@ func DeleteModuleProcessBinding(db *gorm.DB, productID uint, bindingID uint64, o
 	if err := db.Delete(&models.ModuleProcessBinding{}, row.ID).Error; err != nil {
 		return nil, err
 	}
+	ignoreKey := fmt.Sprintf("proc:%d:mod:%d", row.ArchProcessID, row.ModuleElementID)
+	if _, igErr := IgnoreBindingRecommendations(db, productID, []string{ignoreKey}, op.UserID); igErr != nil {
+		return nil, igErr
+	}
 	return &dtos[0], nil
 }

@@ -1813,6 +1813,28 @@ export const ModuleContractDetailPane: React.FC<ModuleContractDetailPaneProps> =
                               🔇 噪音/忽略
                             </span>
                           )}
+                          {(svc.auto_claimed || svc.claim_locked) && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
+                              {svc.auto_claimed && (
+                                <span
+                                  className="code-badge code-badge--success"
+                                  data-testid={`badge-service-auto-claimed-${svc.id}`}
+                                  title="Enroll 期间由高置信归属线索自动认领 (ADR-38)"
+                                >
+                                  自动认领
+                                </span>
+                              )}
+                              {svc.claim_locked && (
+                                <span
+                                  className="code-badge code-badge--secondary"
+                                  data-testid={`badge-service-claim-locked-${svc.id}`}
+                                  title="已人工锁定归属决策，不会再被自动认领覆盖"
+                                >
+                                  人工锁定
+                                </span>
+                              )}
+                            </div>
+                          )}
                           {isContractImpl && (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
                               <span

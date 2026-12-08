@@ -373,3 +373,104 @@ func jsonMarshalUintSlice(vals []uint) datatypes.JSON {
 	b = append(b, ']')
 	return datatypes.JSON(b)
 }
+
+func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLock(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	ctx := context.Background()
+
+	prod := models.PlatformArchElement{Identifier: "M65_BIND_PROD", NameCn: "M65自动绑定产品", NameEn: "M65_BIND_PROD", Type: models.ArchElemTypeProduct}
+	mustCreate(t, db, &prod)
+	sub := seedTestSubsystem(t, db, prod.ID, "M65_BIND_SUB", "M65子系统", nil, nil)
+
+	modHigh := models.PlatformArchElement{
+		Identifier: "MOD_HIGH", NameCn: "高置信唯一模块", NameEn: "MOD_HIGH",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "high_svr",
+	}
+	modConfA := models.PlatformArchElement{
+		Identifier: "MOD_CONF_A", NameCn: "冲突模块A", NameEn: "MOD_CONF_A",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "conf_svr",
+	}
+	modConfB := models.PlatformArchElement{
+		Identifier: "MOD_CONF_B", NameCn: "冲突模块B", NameEn: "MOD_CONF_B",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "libconflict.so",
+	}
+	modLib := models.PlatformArchElement{
+		Identifier: "MOD_LIB_IGNORE", NameCn: "接口库", NameEn: "MOD_LIB_IGNORE",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		Artifacts: "lib_svr",
+	}
+	mustCreate(t, db, &modHigh)
+	mustCreate(t, db, &modConfA)
+	mustCreate(t, db, &modConfB)
+	mustCreate(t, db, &modLib)
+	mustCreate(t, db, &models.ArchProfile{
+		ProductID: prod.ID, ArchElementID: modLib.ID, ElementType: models.ArchElemTypeModule,
+		ModuleKind: models.ModuleKindContractLib, Status: models.ArchProfileStatusActive,
+	})
+
+	agent := models.Agent{ProductID: prod.ID, Name: "m65-bind-ag", Endpoint: "127.0.0.1:18651", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	mustCreate(t, db, &agent)
+
+	apHigh := models.ArchProcess{ProductID: prod.ID, Code: "high_svr", Name: "HighProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apConf := models.ArchProcess{ProductID: prod.ID, Code: "conf_svr", Name: "ConfProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apLib := models.ArchProcess{ProductID: prod.ID, Code: "lib_svr", Name: "LibProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	mustCreate(t, db, &apHigh)
+	mustCreate(t, db, &apConf)
+	mustCreate(t, db, &apLib)
+
+	// conf_svr 在通道 1 命中 modConfA (HIGH)，又在通道 2 .so 命中 modConfB (HIGH) -> 跨通道冲突应跳过
+	mustCreate(t, db, &models.Process{
+		AgentID: agent.ID, ArchProcessID: apConf.ID,
+		ObservedExePath:    "/opt/bin/conf_svr",
+		ObservedLoadedLibs: datatypes.JSON(`["/opt/lib/libconflict.so"]`),
+	})
+
+	// 1. 开关关闭时不自动绑定
+	mustCreate(t, db, &models.ProtoGovernanceConfig{
+		ProductID:    prod.ID,
+		Revision:     1,
+		ConfigSHA256: "sha-off",
+		IsActive:     true,
+		ConfigJSON:   datatypes.JSON(`{"version":"v2","global":{"ownership_attribution":{"auto_bind_process_high_conf":false}}}`),
+	})
+	offRes, err := AutoConvergeHighConfProcessBindings(ctx, db, prod.ID, 1)
+	if err != nil || offRes.CreatedCount != 0 {
+		t.Fatalf("expected 0 bindings when auto_bind_process_high_conf=false, got res=%+v err=%v", offRes, err)
+	}
+
+	// 2. 开关开启：apHigh 唯一 HIGH 自动绑定，apConf 跨通道冲突拦截，modLib 忽略
+	mustCreate(t, db, &models.ProtoGovernanceConfig{
+		ProductID:    prod.ID,
+		Revision:     2,
+		ConfigSHA256: "sha-on",
+		IsActive:     true,
+		ConfigJSON:   datatypes.JSON(`{"version":"v2","global":{"ownership_attribution":{"auto_bind_process_high_conf":true}}}`),
+	})
+	db.Model(&models.ProtoGovernanceConfig{}).Where("product_id = ? AND revision = 1", prod.ID).Update("is_active", false)
+
+	onRes, err := AutoConvergeHighConfProcessBindings(ctx, db, prod.ID, 1)
+	if err != nil {
+		t.Fatalf("AutoConvergeHighConfProcessBindings failed: %v", err)
+	}
+	if onRes.CreatedCount != 1 || onRes.SkippedConflictCount != 1 {
+		t.Fatalf("expected CreatedCount=1 and SkippedConflictCount=1, got %+v", onRes)
+	}
+	if onRes.CreatedBindings[0].ModuleElementID != modHigh.ID || onRes.CreatedBindings[0].ArchProcessID != apHigh.ID {
+		t.Fatalf("unexpected bound pair: %+v", onRes.CreatedBindings[0])
+	}
+
+	// 3. 人工 DeleteModuleProcessBinding 自动将推荐键写入 ignored_binding_recs，再次收敛零重绑
+	if _, delErr := DeleteModuleProcessBinding(db, prod.ID, onRes.CreatedBindings[0].ID, Operator{UserID: 1, IsAdmin: true}); delErr != nil {
+		t.Fatalf("DeleteModuleProcessBinding failed: %v", delErr)
+	}
+	reRes, err := AutoConvergeHighConfProcessBindings(ctx, db, prod.ID, 1)
+	if err != nil {
+		t.Fatalf("re-converge failed: %v", err)
+	}
+	if reRes.CreatedCount != 0 || reRes.SkippedIgnoredCount < 1 {
+		t.Fatalf("expected deleted binding locked in ignored_binding_recs (Created=0, SkippedIgnored>=1), got %+v", reRes)
+	}
+}

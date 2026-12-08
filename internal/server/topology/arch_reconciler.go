@@ -170,6 +170,9 @@ func (r *ArchElementSyncReconciler) ReconcileProduct(ctx context.Context, produc
 	}
 
 	r.reconcileProtoOwnershipIfNeeded(ctx, productID)
+	if _, convErr := AutoConvergeHighConfProcessBindings(ctx, r.db, productID, 0); convErr != nil {
+		log.Printf("[ArchReconciler] 警告: ADR-38 高置信进程绑定自动收敛失败 (product=%d): %v", productID, convErr)
+	}
 	return summary, nil
 }
 

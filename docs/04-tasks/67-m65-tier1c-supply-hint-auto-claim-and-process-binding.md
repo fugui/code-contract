@@ -3,7 +3,7 @@
 - **里程碑编号**：`M65`（`ADR-38` P1）
 - **对应 ADR**：[`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md) & [`ADR-34` v1.1.0](../05-adr/34-runtime-service-instance-naming-convention-adr.md) & [`ADR-36` D5 修订](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
 - **关联特性**：`F-02`、`F-33`、`F-60`
-- **状态**：`📋 待实施`
+- **状态**：`✅ 已交付`
 - **前置依赖**：`M64`（P0）全部验收通过；本阶段严格**零新增物理表**（维持 `48` 张 `contract_*` 自有表），仅对 `contract_module_services` 幂等扩展 2 个布尔溯源列。
 
 ---
@@ -39,3 +39,14 @@ make clean-bin
 1. **Tier 1c 消歧精准无误**：多包同名短名且进程归属模块/仓唯一命中时 `MatchWithHint` 直接返回 `EXACT`（标记 `SUPPLY_HINT_MODULE` / `SUPPLY_HINT_REPO`）；交集为 0 或 $>1$ 时绝不升格 `EXACT`，安全回落 `FINGERPRINT` / `ConflictCandidates`。
 2. **高置信自动认领与边界零失守**：CSG `Enroll` 命中 `MATCHED_EXACT + BUSINESS` 时同步自动认领并补绑宿主进程，`SQL-4` 已补数仓覆盖率 $>95\%$；`MATCHED_SUBSYSTEM_FALLBACK` 与 `CONTRACT_LIB` 零误入运行期 `PROVIDE`。
 3. **人工纠偏永久生效**：`Unclaim` 置 `claim_locked = true`，删绑写入 `ignored_binding_recs`，连续重跑 `Enroll` 与自动绑定对账均不会覆写人工选择。
+
+---
+
+## 4. 交付与验证记录
+
+- **物理表合规**：严格维持 `OwnModels() == 47` + 1 张分区表 = `48` 张 `contract_*` 自有表；`ModuleService` 扩展 `auto_claimed` / `claim_locked` 零破坏既有约束与索引。
+- **全量验证**：
+  - `go vet ./...`：零错误零警告；
+  - `make lint`（`tsc --noEmit`、`eslint`、OverlayGuard、`make lint-arch`、TerminologyGuard、ModuleRouteGuard）：零错误，新增/修改文件零警告；
+  - `TEST_DB_DSN="host=127.0.0.1 port=5432 user=postgres password=CodeShield618! dbname=postgres sslmode=disable" make test`：Go 全量隔离库测试（含 `TestModuleServiceAutoClaimAndLockFields_ADR38`、`TestProtoMatchWithHint_ModuleAndRepoIntersection_ZeroFalsePromotion`、`TestEnroll_AutoClaimWithSupplyHint_ContractLibGuard_AndClaimLock`、`TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLock`、`TestM65_Tier1cSupplyHint_AutoClaim_AndBindingConvergence_ADR38` 等）与前端 Vitest 60 文件 / 322 用例（含 `AutoClaimAndBindingM65.test.tsx`）100% 通过；
+  - `make build && make clean-bin`：前后端完整构建成功。

@@ -147,6 +147,8 @@ type ModuleService struct {
 	ProtoSuggestedName   string               `gorm:"size:128;not null;default:''" json:"proto_suggested_name"`
 	ClaimedAt            *time.Time           `json:"claimed_at,omitempty"`
 	ClaimedBy            uint                 `gorm:"not null;default:0" json:"claimed_by"`
+	AutoClaimed          bool                 `gorm:"not null;default:false" json:"auto_claimed"`
+	ClaimLocked          bool                 `gorm:"not null;default:false" json:"claim_locked"`
 	ContractServiceName  string               `gorm:"-" json:"contract_service_name,omitempty"`
 	DiffIgnorePaths      datatypes.JSON       `gorm:"type:jsonb;not null;default:'[]'" json:"diff_ignore_paths"`
 	IsNoiseService       bool                 `gorm:"not null;default:false;index:idx_contract_mod_svc_noise" json:"is_noise_service"`

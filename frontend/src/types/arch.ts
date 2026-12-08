@@ -111,6 +111,8 @@ export interface ModuleService {
   contract_id?: string | number | null;
   impl_key?: string | null;
   is_custom_service_name?: boolean;
+  auto_claimed?: boolean;
+  claim_locked?: boolean;
   contract_service_name?: string;
   contract?: ServiceContract;
   diff_ignore_paths?: string[];

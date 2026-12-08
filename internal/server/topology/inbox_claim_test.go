@@ -351,8 +351,11 @@ func TestUnclaim_InvariantI6_DepReferenced409_AndI7Merge(t *testing.T) {
 	if back.IsClaimed() || back.ContractID != nil || back.ImplKey != "" || back.Source != models.ServiceSourceMigrated || back.ClaimedAt != nil || back.ClaimedBy != 0 {
 		t.Fatalf("I7 回退字段不符: %+v", back)
 	}
+	if !back.ClaimLocked || back.AutoClaimed {
+		t.Fatalf("Unclaim 后必须置 claim_locked=true 且 auto_claimed=false: %+v", back)
+	}
 
-	// I7 合并：MULTI_IMPL 实现行回退时，已存在同名未认领身份 -> 放置并入既有行，回退行删除
+	// I7 合并：MULTI_IMPL 实现行回退时，已存在同名未认领身份 -> 放置并入既有行，回退行删除并置 claim_locked=true
 	contract := models.ServiceContract{ProductID: e.product.ID, ServiceName: "unc.v1.MultiSvc", DefinerElementID: e.libMod.ID, ProvideMode: models.ContractProvideModeMultiImpl}
 	mustCreate(t, e.db, &contract)
 	impl := models.ModuleService{ProductID: e.product.ID, ModuleElementID: models.UintPtr(e.modB.ID), ContractID: &contract.ID, ImplKey: "b", ServiceName: "unc.v1.MultiSvc", Source: models.ServiceSourceCSGDiscovered}
@@ -367,6 +370,11 @@ func TestUnclaim_InvariantI6_DepReferenced409_AndI7Merge(t *testing.T) {
 	}
 	if res.Action != UnclaimActionMerged || res.ServiceID != existing.ID {
 		t.Fatalf("期望 MERGED 到既有身份 %d，实际: %+v", existing.ID, res)
+	}
+	var existingAfter models.ModuleService
+	_ = e.db.First(&existingAfter, existing.ID).Error
+	if !existingAfter.ClaimLocked || existingAfter.AutoClaimed {
+		t.Fatalf("合并取消认领后既有身份必须置 claim_locked=true: %+v", existingAfter)
 	}
 	var plCnt, implCnt int64
 	e.db.Model(&models.ServicePlacement{}).Where("module_service_id = ?", existing.ID).Count(&plCnt)

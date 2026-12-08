@@ -871,3 +871,64 @@ func TestProtoFileOwnershipSchemaAndConstraints_ADR38(t *testing.T) {
 		}
 	}
 }
+
+func TestModuleServiceAutoClaimAndLockFields_ADR38(t *testing.T) {
+	db := setupContractModelTestDB(t)
+	if len(OwnModels()) != 47 {
+		t.Fatalf("expected OwnModels == 47, got %d", len(OwnModels()))
+	}
+
+	modID := uint(8101)
+	now := time.Now().UTC()
+	msDefault := ModuleService{
+		ProductID:   1,
+		ServiceName: "order.v1.DefaultSvc",
+		Source:      ServiceSourceCSGDiscovered,
+	}
+	if err := db.Create(&msDefault).Error; err != nil {
+		t.Fatalf("create default unclaimed ModuleService failed: %v", err)
+	}
+	if msDefault.AutoClaimed || msDefault.ClaimLocked {
+		t.Fatalf("expected default auto_claimed=false and claim_locked=false, got %+v", msDefault)
+	}
+
+	msAuto := ModuleService{
+		ProductID:       1,
+		ModuleElementID: &modID,
+		ServiceName:     "order.v1.AutoSvc",
+		Source:          ServiceSourceCSGDiscovered,
+		ClaimedAt:       &now,
+		ClaimedBy:       7,
+		AutoClaimed:     true,
+		ClaimLocked:     false,
+	}
+	if err := db.Create(&msAuto).Error; err != nil {
+		t.Fatalf("create auto_claimed ModuleService failed: %v", err)
+	}
+
+	var got ModuleService
+	if err := db.First(&got, msAuto.ID).Error; err != nil {
+		t.Fatalf("reload ModuleService failed: %v", err)
+	}
+	if !got.AutoClaimed || got.ClaimLocked {
+		t.Fatalf("expected auto_claimed=true, claim_locked=false, got %+v", got)
+	}
+
+	if err := db.Model(&ModuleService{}).Where("id = ?", got.ID).Updates(map[string]any{
+		"module_element_id": nil,
+		"claimed_at":        nil,
+		"claimed_by":        0,
+		"source":            ServiceSourceMigrated,
+		"auto_claimed":      false,
+		"claim_locked":      true,
+	}).Error; err != nil {
+		t.Fatalf("update claim_locked failed: %v", err)
+	}
+	var locked ModuleService
+	if err := db.First(&locked, got.ID).Error; err != nil {
+		t.Fatalf("reload locked ModuleService failed: %v", err)
+	}
+	if locked.AutoClaimed || !locked.ClaimLocked || locked.IsClaimed() {
+		t.Fatalf("expected unclaimed with claim_locked=true, got %+v", locked)
+	}
+}
