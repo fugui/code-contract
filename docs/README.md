@@ -21,7 +21,8 @@ docs/
 │   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、ProductContextMiddleware、分产品流水线/缓存/SSE、绑定工作台、源码整改工作台与 reset-db 契约 (v1.21.0)
 │   ├── 05-database-schema.md                      # 【数据模型篇】48 张自有 contract_* 表 GORM 字典、产品域强隔离、源码整改 C/D 表与分区并发索引 (v1.16.0)
 │   ├── 06-agent-observability-and-self-healing-design.md # 【运维可观测与自愈篇】Agent 探针特权感知、体检诊断与全链路闭环自愈设计
-│   └── 07-proto-source-remediation-rules-policy.md # 【源码整改规则篇】源码整改低打扰策略、L1/L2/L3 生效规则、静默跳过与 SPEC-* 白名单规范 (v1.0.0)
+│   ├── 07-proto-source-remediation-rules-policy.md # 【源码整改规则篇】源码整改低打扰策略、L1/L2/L3 生效规则、静默跳过与 SPEC-* 白名单规范 (v1.0.0)
+│   └── 08-adr38-domain-model-uml.md               # 【领域模型 UML 篇】ADR-38 代码仓、服务供给、逻辑架构与物理进程领域模型全景 UML 图解 (v1.0.0)
 ├── 03-api/          # 接口与数据契约：RESTful / SSE API 签名、主从信道契约、RBAC 权限与审计规范
 │   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含产品上下文协议、N:M 绑定/推荐接口、源码整改与 X-Remediation-Token 接口）、主从 HTTP/WS 与已下线路由清单 (v1.17.0)
 ├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~60 依赖拓扑、任务作战卡与自动化验收标准 (AC)
@@ -128,7 +129,7 @@ docs/
 │   ├── 35-proto-source-remediation-and-plan-apply-governance-adr.md  # ADR-35：[已实施] 业务仓 Proto 源码源头整改（Plan → Approve → Apply）、界面/协作边界与 RemediationPlan/ExecutionReport 契约 (v1.1.0，M58~M60 已交付)
 │   ├── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[已实施] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.2.0，M53~M57 已交付)
 │   ├── 37-tenant-environment-binding-and-live-dial-target-adr.md     # ADR-37：[草案待评审] 同机多租户环境归属与重放目标运行时自动发现适配架构决策 (v0.4.0)
-│   └── 38-proto-ownership-materialization-and-automated-topology-adr.md # ADR-38：[实施中] 基于 (repo_id, subdirectory) 连接键物化的 Proto 归属自动推导与架构拓扑自动生成架构决策 (v0.2.1)
+│   └── 38-proto-ownership-materialization-and-automated-topology-adr.md # ADR-38：[已实施] 基于 (repo_id, subdirectory) 连接键物化的 Proto 归属自动推导与架构拓扑自动生成架构决策 (v0.2.1)
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
 │   ├── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告
