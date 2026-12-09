@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, ExternalLink } from 'lucide-react';
 import * as schemaApi from '../../api/schema';
 import { subscribeServerEvents } from '../../api/sse';
 import { useModuleUser } from '../../context/ModuleUserContext';
@@ -18,6 +18,7 @@ import { StageCollectPane } from './StageCollectPane';
 import { StageNormalizePane } from './StageNormalizePane';
 import { StageReconcilePane } from './StageReconcilePane';
 import { StagePublishPane } from './StagePublishPane';
+import { UnassignedReposDrawer } from './UnassignedReposDrawer';
 import './ProtoPipelineWorkbenchPage.css';
 
 function normalizeStageParam(raw: string | null): PipelineStageKey {
@@ -34,10 +35,12 @@ function normalizeStageParam(raw: string | null): PipelineStageKey {
 
 export interface ProtoPipelineWorkbenchPageProps {
   initialOverview?: PipelineOverviewDTO | null;
+  initialUnassignedRepoCount?: number;
 }
 
 export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProps> = ({
   initialOverview = null,
+  initialUnassignedRepoCount = 0,
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useModuleUser();
@@ -55,7 +58,8 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
   };
 
   const [overview, setOverview] = useState<PipelineOverviewDTO | null>(initialOverview);
-  const [unassignedRepoCount, setUnassignedRepoCount] = useState<number>(0);
+  const [unassignedRepoCount, setUnassignedRepoCount] = useState<number>(initialUnassignedRepoCount);
+  const [unassignedDrawerOpen, setUnassignedDrawerOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [fromStage, setFromStage] = useState<'COLLECT_NORMALIZE' | 'RECONCILE' | 'PUBLISH'>(
     'COLLECT_NORMALIZE'
@@ -168,14 +172,34 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
     <div className="ppipe-page" data-testid="proto-pipeline-workbench-page">
       {unassignedRepoCount > 0 && (
         <div
-          className="code-alert-banner code-alert-banner--warning"
+          className="code-alert-banner code-alert-banner--warning ppipe-unassigned-banner"
           data-testid="unassigned-repos-warning-banner"
-          style={{ marginBottom: '0.75rem', padding: '0.65rem 1rem', display: 'flex', alignItems: 'center', gap: 8 }}
         >
-          <AlertTriangle size={16} />
-          <span>
-            检测到平台中有 <strong>{unassignedRepoCount}</strong> 个 Git 仓库尚未归属任何子系统/产品（subsystem_id IS NULL），它们不会进入当前产品的 Proto 同步流水线，请先在 CodeBench 平台补齐仓库归属。
-          </span>
+          <div className="ppipe-unassigned-banner__msg">
+            <AlertTriangle size={16} />
+            <span>
+              检测到平台中有 <strong>{unassignedRepoCount}</strong> 个 Git 仓库尚未归属任何子系统/产品（subsystem_id IS NULL），它们不会进入当前产品的 Proto 同步流水线，请先在 CodeBench 平台补齐仓库归属。
+            </span>
+          </div>
+          <div className="ppipe-actions-row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              data-testid="view-unassigned-repos-btn"
+              onClick={() => setUnassignedDrawerOpen(true)}
+            >
+              查看这 {unassignedRepoCount} 个仓库
+            </button>
+            <a
+              href="/admin/teams/repositories"
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-secondary btn-xs"
+              data-testid="goto-codebench-repos-link"
+            >
+              前往 CodeBench 仓库管理 <ExternalLink size={12} />
+            </a>
+          </div>
         </div>
       )}
       <PipelineStepperHeader
@@ -230,6 +254,12 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
           onRefresh={() => void loadOverview()}
         />
       )}
+
+      <UnassignedReposDrawer
+        open={unassignedDrawerOpen}
+        onClose={() => setUnassignedDrawerOpen(false)}
+        onAlignedRefresh={loadOverview}
+      />
     </div>
   );
 };

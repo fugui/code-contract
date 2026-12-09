@@ -10,6 +10,7 @@ import {
   StageNormalizePane,
   StageReconcilePane,
   StagePublishPane,
+  UnassignedReposDrawerContent,
 } from '../index';
 import { formatCommitDate } from '../StageCollectPane';
 import { GlobalGovernanceConfigDrawer } from '../../ProtoSchemaWorkbenchPage/GlobalGovernanceConfigDrawer';
@@ -682,5 +683,89 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(formatCommitDate(undefined)).toBe('');
     expect(formatCommitDate('')).toBe('');
     expect(formatCommitDate('not-a-valid-date')).toBe('');
+  });
+
+  it('renders unassigned repos warning banner with drawer trigger and CodeBench link', () => {
+    const html = renderToString(
+      <MemoryRouter initialEntries={['/proto-pipeline?stage=publish']}>
+        <ModuleUserProvider
+          value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
+        >
+          <ConfirmProvider>
+            <ProtoPipelineWorkbenchPage initialOverview={sampleOverview} initialUnassignedRepoCount={6} />
+          </ConfirmProvider>
+        </ModuleUserProvider>
+      </MemoryRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(html).toContain('data-testid="unassigned-repos-warning-banner"');
+    expect(html).toContain('data-testid="view-unassigned-repos-btn"');
+    expect(html).toContain('查看这 6 个仓库');
+    expect(html).toContain('data-testid="goto-codebench-repos-link"');
+    expect(html).toContain('href="/admin/teams/repositories"');
+  });
+
+  it('renders UnassignedReposDrawerContent table with CodeBench deep links and empty state', () => {
+    const unassignedRepos: GitRepoDTO[] = [
+      {
+        id: 31,
+        platform_repo_id: 501,
+        name: 'legacy-pay-svc',
+        provider: 'GITLAB',
+        repo_url: 'https://git.example.com/pay/legacy-pay-svc.git',
+        api_base_url: 'https://git.example.com',
+        default_branch: 'master',
+        resolved_branch: 'main',
+        auth_type: 'NONE',
+        credential_hint: '',
+        proto_status: 'HAS_PROTO',
+        service_group: 'pay-legacy',
+        department_name: '支付研发部',
+        owner_name: 'zhangsan',
+        sync_enabled: true,
+        last_sync_commit: 'abc1234',
+        has_credentials: false,
+        has_webhook_secret: false,
+        sync_mode: 'POLL',
+        poll_interval_sec: 300,
+        auto_compile: true,
+        auto_activate: false,
+        lint_on_sync: true,
+        last_sync_status: 'SUCCESS',
+        last_sync_error: '',
+        description: '',
+        created_by: 1,
+        created_at: '',
+        updated_at: '',
+        bundles: [],
+      },
+    ];
+
+    const listHtml = renderToString(
+      <MemoryRouter>
+        <UnassignedReposDrawerContent initialRepos={unassignedRepos} initialTotal={1} />
+      </MemoryRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(listHtml).toContain('data-testid="unassigned-repos-table"');
+    expect(listHtml).toContain('legacy-pay-svc');
+    expect(listHtml).toContain('https://git.example.com/pay/legacy-pay-svc.git');
+    expect(listHtml).toContain('支付研发部');
+    expect(listHtml).toContain('zhangsan');
+    expect(listHtml).toContain('原分组: pay-legacy');
+    expect(listHtml).toContain('含 Proto');
+    expect(listHtml).toContain('data-testid="unassigned-repo-codebench-link-501"');
+    expect(listHtml).toContain('href="/admin/teams/repositories?repo_id=501"');
+    expect(listHtml).toContain('data-testid="unassigned-repos-realign-btn"');
+    expect(listHtml).toContain('重新对齐并刷新');
+
+    const emptyHtml = renderToString(
+      <MemoryRouter>
+        <UnassignedReposDrawerContent initialRepos={[]} initialTotal={0} />
+      </MemoryRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(emptyHtml).toContain('暂无未归属子系统/产品的 Git 仓库');
+    expect(emptyHtml).not.toContain('data-testid="unassigned-repos-table"');
   });
 });
