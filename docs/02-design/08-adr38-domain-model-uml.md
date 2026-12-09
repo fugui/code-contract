@@ -34,7 +34,7 @@ flowchart LR
         GR["GitRepo (contract_git_repos)<br/>platform_repo_id + subsystem_element_id"]
         GPB["GitProtoBundle"]
         PF["ProtoFile (contract_proto_files)<br/>★ 物化 8 列: owner_element_id / owner_subsystem_element_id<br/>owner_match_status (9 态) / owner_gap_reason"]
-        PS["ProtoSchema → ProtoOperation<br/>274 个设计期服务 ({pkg}.{Svc})"]
+        PS["ProtoSchema → ProtoOperation<br/>274 个设计期服务 (pkg.Svc)"]
         GR -. "软引用" .-> REPO
         GR --> GPB --> PF
         PS --> PF
@@ -43,7 +43,7 @@ flowchart LR
     subgraph DOMAIN_C["域 C：服务供给与逻辑拓扑"]
         direction TB
         SC["ServiceContract (MULTI_IMPL)<br/>definer_element_id = CONTRACT_LIB"]
-        MS["ModuleService (contract_module_services)<br/>线网 &lt;ShortSvc&gt;-&lt;Instance&gt;<br/>auto_claimed / claim_locked"]
+        MS["ModuleService (contract_module_services)<br/>线网 ShortSvc-Instance<br/>auto_claimed / claim_locked"]
         MD["ModuleDependency (contract_module_dependencies)<br/>dep_source: MANUAL / AUTO_CSG_SYNTH / AUTO_RPC_ATTR"]
         DD["DependencyDecision (IGNORED / VIOLATION)"]
         MS --> SC
@@ -54,7 +54,7 @@ flowchart LR
     subgraph DOMAIN_D["域 D：物理环境与运行期发现"]
         direction TB
         AG["Agent (SHARED / PRIVATE)"]
-        APG["ArchProcessGroup → ArchProcess (标准蓝图)"]
+        APG["ArchProcessGroup (进程分组)"]
         PROC["Process (contract_processes)<br/>observed_exe_path / observed_loaded_libs (.so)"]
         MPB["ModuleProcessBinding (N:M 桥表)<br/>ARTIFACT_MATCH / SO_MAP_MATCH / PROTO_INFERRED"]
         SP["ServicePlacement (物理放置事实)"]
@@ -161,7 +161,7 @@ classDiagram
             +bool is_external_copy
             +bool is_harvested_base
             +jsonb imports_json "仅用于 SCHEMA_IMPORT 图层"
-            +uint? owner_element_id "ADR-38: 模块归属(可为CONTRACT_LIB)"
+            +uint? owner_element_id "ADR-38 模块归属 可为 CONTRACT_LIB"
             +uint? owner_subsystem_element_id "ADR-38: 子系统回退归属"
             +string owner_match_status "9态 MECE 状态机"
             +string owner_gap_reason "NO_REPO_MODULE | NO_SUBDIR"
@@ -196,7 +196,7 @@ classDiagram
             +string proto_file
             +string proto_package
             +string proto_service "短名 e.g. AccountService"
-            +string service_name "{package}.{serviceName}"
+            +string service_name "package.serviceName"
             +string operation
             +bool is_active
         }
@@ -207,7 +207,7 @@ classDiagram
             <<contract_table: contract_service_contracts>>
             +uint64 id PK
             +uint product_id
-            +string service_name "{package}.{serviceName}"
+            +string service_name "package.serviceName"
             +uint definer_element_id "CONTRACT_LIB 模块"
             +string provide_mode "MULTI_IMPL"
             +string impl_key_label
@@ -364,7 +364,7 @@ classDiagram
     ArchProcess "1" *-- "0..*" Process : arch_process_id
     Agent "1" *-- "0..*" DiscoverySnapshot : agent_id
     ModuleProcessBinding "0..*" ..> "1" PlatformArchElement : module_element_id (BUSINESS)
-    ModuleProcessBinding "0..*" --> "1" ArchProcess : arch_process_id (N:M)
+    ModuleProcessBinding "0..*" --> "1" ArchProcess : arch_process_id 多对多
 
     %% 6. 运行期服务放置与物理依赖
     ModuleService "1" *-- "0..*" ServicePlacement : module_service_id
@@ -446,7 +446,7 @@ classDiagram
         +uint64 id
         +uint64 schema_id
         +string proto_file
-        +string service_name "{pkg}.{Svc}"
+        +string service_name "pkg.Svc"
         +string operation
     }
     class ServiceContract {
@@ -511,12 +511,12 @@ classDiagram
         +string confidence "HIGH | MEDIUM | LOW"
     }
     class ProtoMatchSupplyHint {
-        <<runtime_dto: proto_match.go>>
+        <<runtime_dto>>
         +uint[] ConfidentModuleIDs
         +uint[] ConfidentRepoIDs
     }
     class ProtoMatchIndex {
-        <<runtime_index: proto_match.go>>
+        <<runtime_index>>
         +MatchWithHint(svcName, recOps, hint)
         +string DisambiguationSource "SUPPLY_HINT_MODULE | SUPPLY_HINT_REPO"
     }
@@ -533,7 +533,7 @@ classDiagram
         +uint64 id
         +uint? module_element_id
         +string service_name "ShortSvc-Instance"
-        +string proto_service_name "{pkg}.{Svc}"
+        +string proto_service_name "pkg.Svc"
         +string proto_match_confidence "EXACT | FINGERPRINT | HEURISTIC | NONE"
         +bool auto_claimed
         +bool claim_locked
@@ -547,7 +547,7 @@ classDiagram
     ModuleProcessBinding ..> ProtoMatchSupplyHint : 贡献 ConfidentModuleIDs / RepoIDs
     Process ..> ProtoMatchSupplyHint : 贡献 SO_MAP / ARTIFACT 精确信号
     ProtoMatchSupplyHint ..> ProtoMatchIndex : Tier 1c 模块/仓交集消歧
-    ProtoMatchIndex ..> ModuleService : EXACT 且 MATCHED_EXACT & BUSINESS -> auto_claimed=true
+    ProtoMatchIndex ..> ModuleService : EXACT 且 MATCHED_EXACT & BUSINESS → auto_claimed=true
 ```
 
 ---
@@ -608,15 +608,15 @@ classDiagram
         +jsonb imports_json
     }
     class SchemaImportGraph {
-        <<readonly_view: GET /api/topology/schema-imports>>
+        <<readonly_view>>
         +uint source_module_id
         +uint target_module_id
         +string import_path
     }
 
     ProcessDependency "0..*" --> "0..1" ModuleService : service_id (已认领)
-    ProcessDependency ..> ModuleProcessBinding : consumer_arch_process_id -> 消费方模块集合
-    ModuleProcessBinding ..> ModuleDependency : 1 个业务模块 -> AUTO_CSG_SYNTH
+    ProcessDependency ..> ModuleProcessBinding : consumer_arch_process_id → 消费方模块集合
+    ModuleProcessBinding ..> ModuleDependency : 1 个业务模块 → AUTO_CSG_SYNTH
     ModuleService "0..1" <-- "0..*" ModuleDependency : service_id
     DependencyDecision "0..*" --> "1" ModuleService : 拦截已裁决 IGNORED / VIOLATION
     ProtoFile ..> SchemaImportGraph : 仅跨模块 imports_json 独立只读图层
@@ -635,24 +635,24 @@ stateDiagram-v2
     PENDING --> MANUAL_LOCKED : owner_manual_override = true
     state "人工锁定态 (免疫自动重算)" as MANUAL_LOCKED
 
-    PENDING --> EXEMPT_SHARED_BASE : 步骤1: IsHarvestedBase / BASE_LIB\n或命中 exempt_globs (如 **/extpg/**)
-    PENDING --> EXTERNAL_COPY : 步骤2: 未豁免且 is_external_copy = true\n(Stage C+ R3 落败副本)
+    PENDING --> EXEMPT_SHARED_BASE : 步骤1 - IsHarvestedBase / BASE_LIB<br/>或命中 exempt_globs (如 **/extpg/**)
+    PENDING --> EXTERNAL_COPY : 步骤2 - 未豁免且 is_external_copy = true<br/>(Stage C+ R3 落败副本)
 
-    state "步骤3: 仓内模块 (repo_id) 段边界最长前缀匹配" as STEP3 {
-        [*] --> MATCHED_EXACT : 命中唯一非空 subdirectory\nowner_element_id = module.id
-        [*] --> AMBIGUOUS : 最长前缀命中 >= 2 个模块\n写入 owner_candidates_json
-        [*] --> MATCHED_REPO_ROOT : 无非空匹配且全仓仅 1 个模块\n(subdirectory == "" & allow_repo_root_fallback)
-        [*] --> GAP_CHECK : 未命中任何模块\n设定 owner_gap_reason (NO_REPO_MODULE / NO_SUBDIR)
+    state "步骤3 - 仓内模块 (repo_id) 段边界最长前缀匹配" as STEP3 {
+        [*] --> MATCHED_EXACT : 命中唯一非空 subdirectory<br/>owner_element_id = module.id
+        [*] --> AMBIGUOUS : 最长前缀命中 >= 2 个模块<br/>写入 owner_candidates_json
+        [*] --> MATCHED_REPO_ROOT : 无非空匹配且全仓仅 1 个模块<br/>(subdirectory 为空 & allow_repo_root_fallback)
+        [*] --> GAP_CHECK : 未命中任何模块<br/>设定 owner_gap_reason (NO_REPO_MODULE / NO_SUBDIR)
     }
 
     PENDING --> STEP3 : 步骤1 & 步骤2 均未命中
 
-    GAP_CHECK --> MATCHED_SUBSYSTEM_FALLBACK : 步骤4a: GitRepo.SubsystemElementID != NULL\nowner_element_id = NULL\nowner_subsystem_element_id = 仓子系统ID
-    GAP_CHECK --> UNMATCHED_NO_REPO_MODULE : 步骤4b: 仓未绑子系统\ngap_reason = NO_REPO_MODULE
-    GAP_CHECK --> UNMATCHED_NO_SUBDIR : 步骤4c: 仓未绑子系统\ngap_reason = NO_SUBDIR
+    GAP_CHECK --> MATCHED_SUBSYSTEM_FALLBACK : 步骤4a - GitRepo.SubsystemElementID != NULL<br/>owner_element_id = NULL<br/>owner_subsystem_element_id = 仓子系统ID
+    GAP_CHECK --> UNMATCHED_NO_REPO_MODULE : 步骤4b - 仓未绑子系统<br/>gap_reason = NO_REPO_MODULE
+    GAP_CHECK --> UNMATCHED_NO_SUBDIR : 步骤4c - 仓未绑子系统<br/>gap_reason = NO_SUBDIR
 
     note right of MATCHED_EXACT
-        唯一全自动准入态 (当 ModuleKind == BUSINESS):
+        唯一全自动准入态 (当 ModuleKind == BUSINESS) -
         1. 允许 Enroll 自动认领 ModuleService
         2. 允许三通道 PROTO_INFERRED 自动进程绑定
         3. 允许 Tier 1c SupplyHint 消歧
@@ -660,17 +660,17 @@ stateDiagram-v2
     end note
 
     note right of MATCHED_SUBSYSTEM_FALLBACK
-        只读展示托底红线 (不变量 O-5):
+        只读展示托底红线 (不变量 O-5) -
         - 活体文档 / 目录 / 大盘正常归属到子系统
         - 保留 owner_gap_reason 供 code-bench 派单补数
         - 严禁用于自动认领、进程绑定与依赖合成
     end note
 
     note right of EXTERNAL_COPY
-        不变量 O-1 + D9 运营闭环:
+        不变量 O-1 + D9 运营闭环 -
         触发「重复供给侦测工单」
-        出口1: 确认为基座 -> 追加 exempt_globs
-        出口2: 确认为拷贝 -> 转 ADR-35 源码整改
+        出口1 - 确认为基座 → 追加 exempt_globs
+        出口2 - 确认为拷贝 → 转 ADR-35 源码整改
     end note
 ```
 
@@ -692,12 +692,12 @@ sequenceDiagram
 
     rect rgb(238, 245, 255)
         Note over CB,Own: 阶段一：设计期归属物化（三处幂等触发，P0 / M64）
-        alt 触发 1: Git Sync Stage C+ / Stage ④ 发布末尾
+        alt 触发 1 - Git Sync Stage C+ / Stage ④ 发布末尾
             Pipe->>Own: ReconcileProtoFileOwnership(product_id)
-        else 触发 2: code-bench 补录 repo_id / subdirectory
+        else 触发 2 - code-bench 补录 repo_id / subdirectory
             CB-->>Pipe: ArchElementSyncReconciler 检测到变更指纹变化
             Pipe->>Own: 自动增量触发 ReconcileProtoFileOwnership
-        else 触发 3: 手动对账
+        else 触发 3 - 手动对账
             Admin->>Own: POST /api/proto-ownership/reconcile
         end
         Own->>Own: 跳过 owner_manual_override=true<br/>按 9 态 MECE 落库 owner_element_id & owner_subsystem_element_id
@@ -707,7 +707,7 @@ sequenceDiagram
     rect rgb(240, 253, 244)
         Note over Agent,Enroll: 阶段二：运行期发现、Tier 1c 消歧与双层自动收敛（P1 / M65）
         Agent->>Enroll: 上报运行进程、exe 路径、.so 列表、CSG PUB/SUB
-        Enroll->>Enroll: 创建/刷新 ArchProcess, Process, ServicePlacement<br/>写入线网 ModuleService (<ShortSvc>-<Inst>)
+        Enroll->>Enroll: 创建/刷新 ArchProcess, Process, ServicePlacement<br/>写入线网 ModuleService (ShortSvc-Inst)
         Enroll->>Enroll: BuildProcessSupplyHints()<br/>(确认绑定 > SO_MAP > 精确 ARTIFACT，禁模糊前缀)
         Enroll->>Enroll: ProtoMatchIndex.MatchWithHint(svcName, recOps, hint)
         alt Tier 1c 短名冲突但模块/仓交集唯一 (len == 1)
