@@ -279,7 +279,7 @@ func loadSanitizedUsersMap(ids []uint) map[uint]*models.User {
 		return out
 	}
 	var users []models.User
-	if err := models.DB.Select("id", "username", "name", "role").Where("id IN ?", ids).Find(&users).Error; err == nil {
+	if err := models.DB.Select("id", "username", "name", "roles").Where("id IN ?", ids).Find(&users).Error; err == nil {
 		for i := range users {
 			u := users[i]
 			out[u.ID] = &u

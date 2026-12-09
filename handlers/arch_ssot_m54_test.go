@@ -444,3 +444,96 @@ func TestArchSSOT_ServiceClaim_AncestorChainOwnerRBAC(t *testing.T) {
 		t.Fatalf("expected service claimed by module %d, got %+v", mod.ID, updatedSvc.ModuleElementID)
 	}
 }
+
+// TestArchSSOT_CompatListSubsystemsAndModules_LoadsSanitizedOwner 验证 compat 只读入口
+// ListSubsystems / ListModules 能正确加载 owner（使用 users.roles 而非不存在的 users.role），并对敏感字段脱敏。
+func TestArchSSOT_CompatListSubsystemsAndModules_LoadsSanitizedOwner(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	r, _ := setupGoldenSuiteTestServer(t, db)
+	owner, token := createTestUser(t, db, "m54_compat_owner", config.AdminRole)
+
+	prod := models.PlatformArchElement{
+		Identifier: "M54_COMPAT_PROD",
+		NameCn:     "兼容测试产品",
+		NameEn:     "M54_COMPAT_PROD",
+		Type:       models.ArchElemTypeProduct,
+		OwnerID:    &owner.ID,
+	}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create prod failed: %v", err)
+	}
+	sub := models.PlatformArchElement{
+		Identifier: "M54_COMPAT_SUB",
+		NameCn:     "兼容测试子系统",
+		NameEn:     "M54_COMPAT_SUB",
+		Type:       models.ArchElemTypeSubsystem,
+		ParentID:   &prod.ID,
+		OwnerID:    &owner.ID,
+	}
+	if err := db.Create(&sub).Error; err != nil {
+		t.Fatalf("create sub failed: %v", err)
+	}
+	mod := models.PlatformArchElement{
+		Identifier: "M54_COMPAT_MOD",
+		NameCn:     "兼容测试模块",
+		NameEn:     "M54_COMPAT_MOD",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &sub.ID,
+		OwnerID:    &owner.ID,
+	}
+	if err := db.Create(&mod).Error; err != nil {
+		t.Fatalf("create mod failed: %v", err)
+	}
+
+	assertOwnerSanitized := func(t *testing.T, ownerObj *models.User) {
+		t.Helper()
+		if ownerObj == nil {
+			t.Fatalf("expected owner to be populated, got nil")
+		}
+		if ownerObj.ID != owner.ID || ownerObj.Username != owner.Username {
+			t.Fatalf("unexpected owner identity: got %+v, want id=%d username=%s", ownerObj, owner.ID, owner.Username)
+		}
+		if ownerObj.Email != "" {
+			t.Fatalf("expected owner email to be sanitized, got %q", ownerObj.Email)
+		}
+		if len(ownerObj.GetRoles()) == 0 {
+			t.Fatalf("expected owner roles to be loaded, got %s", string(ownerObj.Roles))
+		}
+	}
+
+	wSub := doProdReq(r, http.MethodGet, "/api/arch/subsystems", token, prod.ID, nil)
+	if wSub.Code != http.StatusOK {
+		t.Fatalf("GET /api/arch/subsystems failed: %d %s", wSub.Code, wSub.Body.String())
+	}
+	var subResp struct {
+		Items []struct {
+			ID    uint         `json:"id"`
+			Owner *models.User `json:"owner"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(wSub.Body.Bytes(), &subResp); err != nil {
+		t.Fatalf("unmarshal subsystems failed: %v", err)
+	}
+	if len(subResp.Items) != 1 {
+		t.Fatalf("expected 1 subsystem, got %d", len(subResp.Items))
+	}
+	assertOwnerSanitized(t, subResp.Items[0].Owner)
+
+	wMod := doProdReq(r, http.MethodGet, "/api/arch/modules", token, prod.ID, nil)
+	if wMod.Code != http.StatusOK {
+		t.Fatalf("GET /api/arch/modules failed: %d %s", wMod.Code, wMod.Body.String())
+	}
+	var modResp struct {
+		Items []struct {
+			ID    uint         `json:"id"`
+			Owner *models.User `json:"owner"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(wMod.Body.Bytes(), &modResp); err != nil {
+		t.Fatalf("unmarshal modules failed: %v", err)
+	}
+	if len(modResp.Items) != 1 {
+		t.Fatalf("expected 1 module, got %d", len(modResp.Items))
+	}
+	assertOwnerSanitized(t, modResp.Items[0].Owner)
+}
