@@ -5,6 +5,12 @@ export type ProtoFieldKind =
   | 'BOOL' | 'ENUM' | 'STRING' | 'BYTES'
   | 'FLOAT' | 'DOUBLE' | 'MESSAGE';
 
+export interface ProtoEnumValueDTO {
+  name: string;
+  number: number;
+  comments?: string;
+}
+
 export interface ProtoFieldNodeDTO {
   name: string;                // Proto 原名字段，如 "server_time"
   jsonName?: string;           // JSON 序列化键，如 "serverTime"
@@ -17,6 +23,20 @@ export interface ProtoFieldNodeDTO {
   cardinality: 'OPTIONAL' | 'REQUIRED' | 'REPEATED' | string;
   isMap: boolean;              // 是否为 map<K, V> 映射
   is_map?: boolean;
+  enumValues?: ProtoEnumValueDTO[];
+  enum_values?: ProtoEnumValueDTO[];
+  oneofGroup?: string;
+  oneof_group?: string;
+  mapKeyKind?: ProtoFieldKind | string;
+  map_key_kind?: ProtoFieldKind | string;
+  mapValueKind?: ProtoFieldKind | string;
+  map_value_kind?: ProtoFieldKind | string;
+  mapValueEnumValues?: ProtoEnumValueDTO[];
+  map_value_enum_values?: ProtoEnumValueDTO[];
+  protoSyntax?: string;
+  proto_syntax?: string;
+  isExplicitOptional?: boolean;
+  is_explicit_optional?: boolean;
   comments?: string;           // 提取自 SourceCodeInfo 的注释
   fieldPath: string;           // 自动计算的规范点分/数组通配路径，如 "header.server_time", "items[*].id"
   field_path?: string;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   X,
   Sparkles,
@@ -9,9 +9,12 @@ import {
   Plus,
   Shield,
   Layers,
+  GitBranch,
+  Copy,
 } from 'lucide-react';
 import { Drawer, Modal } from '@code/common';
 import type { GoldenSuite, GoldenSuiteItemSummary, MaskRule } from '../../types';
+import { CaseMutationWorkbenchDrawer } from '../../components/CaseMutationWorkbench';
 import {
   fetchGoldenSuite,
   updateGoldenSuite,
@@ -19,6 +22,243 @@ import {
   deleteGoldenSuiteItem,
 } from '../../api/golden_suite';
 import { useToast } from '../../utils/toast';
+
+export interface SuiteItemTreeNode {
+  item: GoldenSuiteItemSummary;
+  depth: number;
+}
+
+export function organizeSuiteItemTree(items: GoldenSuiteItemSummary[]): SuiteItemTreeNode[] {
+  const sorted = [...items].sort((a, b) => a.order_no - b.order_no);
+  const byId = new Map<number, GoldenSuiteItemSummary>();
+  const childrenByParent = new Map<number, GoldenSuiteItemSummary[]>();
+  for (const it of sorted) {
+    byId.set(it.id, it);
+  }
+  const roots: GoldenSuiteItemSummary[] = [];
+  for (const it of sorted) {
+    if (it.parent_item_id && byId.has(it.parent_item_id)) {
+      const list = childrenByParent.get(it.parent_item_id) ?? [];
+      list.push(it);
+      childrenByParent.set(it.parent_item_id, list);
+    } else {
+      roots.push(it);
+    }
+  }
+  const result: SuiteItemTreeNode[] = [];
+  const visited = new Set<number>();
+  const walk = (node: GoldenSuiteItemSummary, depth: number) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    result.push({ item: node, depth });
+    const kids = childrenByParent.get(node.id) ?? [];
+    for (const child of kids) {
+      walk(child, depth + 1);
+    }
+  };
+  for (const root of roots) {
+    walk(root, 0);
+  }
+  return result;
+}
+
+export interface SuiteItemTreeCardProps {
+  item: GoldenSuiteItemSummary;
+  depth: number;
+  isEditingMask: boolean;
+  onToggleMask: () => void;
+  onDelete: () => void;
+  onCloneMutate: () => void;
+  onEditMutation: () => void;
+  children?: React.ReactNode;
+}
+
+export const SuiteItemTreeCard: React.FC<SuiteItemTreeCardProps> = ({
+  item,
+  depth,
+  isEditingMask,
+  onToggleMask,
+  onDelete,
+  onCloneMutate,
+  onEditMutation,
+  children,
+}) => {
+  const isMutated = item.origin_type === 'MUTATED';
+  const isDraft = item.item_status === 'DRAFT';
+  const isDisabled = item.item_status === 'DISABLED';
+  const indentPx = Math.min(depth, 3) * 24;
+
+  return (
+    <div
+      data-testid={depth > 0 ? `suite-item-child-${item.id}` : `suite-item-root-${item.id}`}
+      style={{
+        marginLeft: `${indentPx}px`,
+        border: '1px solid var(--color-border)',
+        borderLeft: depth > 0 ? '3px solid var(--color-primary)' : '1px solid var(--color-border)',
+        borderRadius: '8px',
+        backgroundColor: 'var(--color-bg-primary)',
+        padding: '14px',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: '8px',
+          marginBottom: '8px',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+          {depth > 0 && <GitBranch size={13} color="var(--color-primary)" />}
+          <span className="code-badge code-badge--primary">#{item.order_no}</span>
+          <span
+            style={{
+              fontSize: '14px',
+              fontWeight: 600,
+              color: 'var(--color-text-primary)',
+            }}
+          >
+            {item.name || item.operation}
+          </span>
+          <span
+            className={`code-badge ${isMutated ? 'code-badge--info' : 'code-badge--neutral'}`}
+            data-testid={`origin-badge-${item.id}`}
+          >
+            {isMutated ? '变异派生' : '原生录制'}
+          </span>
+          {isDraft && <span className="code-badge code-badge--warning">草稿</span>}
+          {isDisabled && <span className="code-badge code-badge--neutral">已停用</span>}
+          {item.verification_mode === 'ASSERTION_ONLY' && (
+            <span className="code-badge code-badge--info">ASSERTION_ONLY</span>
+          )}
+          <span
+            className={`code-badge ${
+              item.baseline_status === '0' || item.baseline_status === 'SUCCESS'
+                ? 'code-badge--success'
+                : 'code-badge--warning'
+            }`}
+          >
+            基准: {item.baseline_status}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="code-btn code-btn--secondary code-btn--sm"
+            data-testid={`btn-clone-mutate-${item.id}`}
+            onClick={onCloneMutate}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+          >
+            <Copy size={12} />
+            克隆并改参
+          </button>
+          {isMutated && (
+            <button
+              type="button"
+              className="code-btn code-btn--secondary code-btn--sm"
+              data-testid={`btn-edit-mutation-${item.id}`}
+              onClick={onEditMutation}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+            >
+              <Edit2 size={12} />
+              编辑变异
+            </button>
+          )}
+          <button
+            type="button"
+            className="code-btn code-btn--secondary code-btn--sm"
+            onClick={onToggleMask}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+          >
+            <Shield size={12} />
+            {isEditingMask ? '关闭掩码' : '字段掩码'}
+          </button>
+          <button
+            type="button"
+            className="code-btn code-btn--danger code-btn--sm"
+            onClick={onDelete}
+            title="从套件中移除该用例"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              color: 'var(--color-danger)',
+            }}
+          >
+            <Trash2 size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '16px',
+          fontSize: '12px',
+          color: 'var(--color-text-secondary)',
+          marginBottom: '8px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div>
+          服务接口:{' '}
+          <span style={{ fontFamily: 'monospace', color: 'var(--color-text-primary)' }}>
+            {item.service_name}::{item.operation}
+          </span>
+        </div>
+        <div>
+          报文大小: {item.raw_req_len}B / {item.raw_rsp_len}B ({item.rsp_seg_count} 段)
+        </div>
+        <div>
+          专属 Mock:{' '}
+          <span
+            style={{
+              color: item.scoped_mock_count > 0 ? 'var(--color-primary)' : 'var(--color-text-secondary)',
+              fontWeight: item.scoped_mock_count > 0 ? 600 : 400,
+            }}
+          >
+            {item.scoped_mock_count} 组规约
+          </span>
+        </div>
+      </div>
+
+      {item.mutation_patch_json && item.mutation_patch_json.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            flexWrap: 'wrap',
+            marginBottom: '6px',
+          }}
+        >
+          <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>变更摘要:</span>
+          {item.mutation_patch_json.map((p, idx) => (
+            <span
+              key={`${p.field_path}-${idx}`}
+              style={{
+                fontSize: '11px',
+                fontFamily: 'monospace',
+                padding: '1px 6px',
+                borderRadius: '4px',
+                backgroundColor: 'var(--color-primary-bg)',
+                color: 'var(--color-primary)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              {p.field_path}: {String(p.old_value ?? '∅')} &rarr; {String(p.new_value ?? '∅')}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {children}
+    </div>
+  );
+};
 
 interface GoldenSuiteDetailDrawerProps {
   open: boolean;
@@ -60,6 +300,14 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
   // 删除确认模态窗状态（防误触，零原生 alert/confirm）
   const [deleteConfirmItem, setDeleteConfirmItem] = useState<GoldenSuiteItemSummary | null>(null);
   const [deletingItem, setDeletingItem] = useState<boolean>(false);
+
+  // ADR-39 用例变异工坊抽屉状态 (入口 B)
+  const [mutationTarget, setMutationTarget] = useState<{
+    mode: 'clone_suite_item' | 'edit_mutated_item';
+    item: GoldenSuiteItemSummary;
+  } | null>(null);
+
+  const organizedItems = useMemo(() => organizeSuiteItemTree(items), [items]);
 
   const loadDetail = useCallback(async () => {
     if (!suiteId) return;
@@ -513,140 +761,25 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    {items.map((item) => {
+                    {organizedItems.map(({ item, depth }) => {
                       const isEditingThis = editingItemId === item.id;
                       return (
-                        <div
+                        <SuiteItemTreeCard
                           key={item.id}
-                          style={{
-                            border: '1px solid var(--color-border, #e2e8f0)',
-                            borderRadius: '8px',
-                            backgroundColor: 'var(--color-bg-primary, #ffffff)',
-                            padding: '14px',
-                            boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
-                          }}
+                          item={item}
+                          depth={depth}
+                          isEditingMask={isEditingThis}
+                          onToggleMask={() =>
+                            isEditingThis ? setEditingItemId(null) : startEditItemMask(item)
+                          }
+                          onDelete={() => setDeleteConfirmItem(item)}
+                          onCloneMutate={() =>
+                            setMutationTarget({ mode: 'clone_suite_item', item })
+                          }
+                          onEditMutation={() =>
+                            setMutationTarget({ mode: 'edit_mutated_item', item })
+                          }
                         >
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'flex-start',
-                              justifyContent: 'space-between',
-                              marginBottom: '8px',
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                              <span
-                                style={{
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  color: 'var(--color-primary, #2563eb)',
-                                  backgroundColor: 'var(--color-primary-bg, #eff6ff)',
-                                  padding: '2px 8px',
-                                  borderRadius: '4px',
-                                }}
-                              >
-                                #{item.order_no}
-                              </span>
-                              <span
-                                style={{
-                                  fontSize: '14px',
-                                  fontWeight: 600,
-                                  color: 'var(--color-text-primary, #0f172a)',
-                                }}
-                              >
-                                {item.name || item.operation}
-                              </span>
-                              <span
-                                style={{
-                                  fontSize: '11px',
-                                  padding: '2px 6px',
-                                  borderRadius: '4px',
-                                  backgroundColor:
-                                    item.baseline_status === '0' || item.baseline_status === 'SUCCESS'
-                                      ? 'var(--color-success-bg, #ecfdf5)'
-                                      : 'var(--color-warning-bg, #fffbeb)',
-                                  color:
-                                    item.baseline_status === '0' || item.baseline_status === 'SUCCESS'
-                                      ? 'var(--color-success-text, #059669)'
-                                      : 'var(--color-warning-text, #b45309)',
-                                  fontWeight: 600,
-                                }}
-                              >
-                                基准: {item.baseline_status}
-                              </span>
-                            </div>
-
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                              <button
-                                type="button"
-                                className="code-btn code-btn--secondary code-btn--sm"
-                                onClick={() =>
-                                  isEditingThis
-                                    ? setEditingItemId(null)
-                                    : startEditItemMask(item)
-                                }
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                              >
-                                <Shield size={12} />
-                                {isEditingThis ? '关闭掩码' : '字段掩码'}
-                              </button>
-                              <button
-                                type="button"
-                                className="code-btn code-btn--danger code-btn--sm"
-                                onClick={() => setDeleteConfirmItem(item)}
-                                title="从套件中移除该用例"
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '4px',
-                                  color: 'var(--color-danger, #ef4444)',
-                                }}
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* 详细指标与下游 Mock 标签 */}
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '16px',
-                              fontSize: '12px',
-                              color: 'var(--color-text-secondary, #64748b)',
-                              marginBottom: '8px',
-                            }}
-                          >
-                            <div>
-                              服务接口:{' '}
-                              <span
-                                style={{
-                                  fontFamily: 'monospace',
-                                  color: 'var(--color-text-primary, #0f172a)',
-                                }}
-                              >
-                                {item.service_name}::{item.operation}
-                              </span>
-                            </div>
-                            <div>
-                              报文大小: {item.raw_req_len}B / {item.raw_rsp_len}B ({item.rsp_seg_count} 段)
-                            </div>
-                            <div>
-                              专属 Mock:{' '}
-                              <span
-                                style={{
-                                  color:
-                                    item.scoped_mock_count > 0
-                                      ? 'var(--color-primary, #2563eb)'
-                                      : 'var(--color-text-secondary)',
-                                  fontWeight: item.scoped_mock_count > 0 ? 600 : 400,
-                                }}
-                              >
-                                {item.scoped_mock_count} 组规约
-                              </span>
-                            </div>
-                          </div>
 
                           {/* 字段掩码规则预览 */}
                           {item.mask_rules_json && item.mask_rules_json.length > 0 && (
@@ -815,7 +948,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                               </div>
                             </div>
                           )}
-                        </div>
+                        </SuiteItemTreeCard>
                       );
                     })}
                   </div>
@@ -865,6 +998,20 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
             </div>
           </Modal>
         )}
+
+        {/* 用例变异工坊抽屉 (ADR-39 入口 B: 克隆并改参 / 编辑变异) */}
+        <CaseMutationWorkbenchDrawer
+          open={Boolean(mutationTarget)}
+          onClose={() => setMutationTarget(null)}
+          mode={mutationTarget?.mode ?? 'clone_suite_item'}
+          sourceType="SUITE_ITEM"
+          sourceId={mutationTarget ? mutationTarget.item.id : null}
+          suiteId={suite?.id ?? null}
+          onSaved={() => {
+            void loadDetail();
+            if (onSuiteUpdated) onSuiteUpdated();
+          }}
+        />
     </Drawer>
   );
 };

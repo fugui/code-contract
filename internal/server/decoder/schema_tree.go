@@ -10,27 +10,48 @@ import (
 
 const MaxFieldTreeDepth = 12
 
+// ProtoEnumValueDTO 枚举项元数据 (ADR-39)
+type ProtoEnumValueDTO struct {
+	Name     string `json:"name"`
+	Number   int32  `json:"number"`
+	Comments string `json:"comments,omitempty"`
+}
+
 // ProtoFieldNodeDTO 参数字段字典树节点契约
 type ProtoFieldNodeDTO struct {
-	Name            string              `json:"name"`
-	JSONName        string              `json:"jsonName"`
-	JSONNameSnake   string              `json:"json_name,omitempty"`
-	TagNumber       int                 `json:"tagNumber"`
-	TagNumberSnake  int                 `json:"tag_number,omitempty"`
-	Kind            string              `json:"kind"`
-	TypeName        string              `json:"typeName,omitempty"`
-	TypeNameSnake   string              `json:"type_name,omitempty"`
-	Cardinality     string              `json:"cardinality"`
-	IsMap           bool                `json:"isMap"`
-	IsMapSnake      bool                `json:"is_map,omitempty"`
-	Comments        string              `json:"comments"`
-	FieldPath       string              `json:"fieldPath"`
-	FieldPathSnake  string              `json:"field_path,omitempty"`
-	IsIgnoredInDiff bool                `json:"isIgnoredInDiff"`
-	IsIgnoredSnake  bool                `json:"is_ignored_in_diff,omitempty"`
-	IsTruncated     bool                `json:"isTruncated,omitempty"`
-	IsTruncatedSnk  bool                `json:"is_truncated,omitempty"`
-	Children        []ProtoFieldNodeDTO `json:"children,omitempty"`
+	Name                    string              `json:"name"`
+	JSONName                string              `json:"jsonName"`
+	JSONNameSnake           string              `json:"json_name,omitempty"`
+	TagNumber               int                 `json:"tagNumber"`
+	TagNumberSnake          int                 `json:"tag_number,omitempty"`
+	Kind                    string              `json:"kind"`
+	TypeName                string              `json:"typeName,omitempty"`
+	TypeNameSnake           string              `json:"type_name,omitempty"`
+	Cardinality             string              `json:"cardinality"`
+	IsMap                   bool                `json:"isMap"`
+	IsMapSnake              bool                `json:"is_map,omitempty"`
+	Comments                string              `json:"comments"`
+	FieldPath               string              `json:"fieldPath"`
+	FieldPathSnake          string              `json:"field_path,omitempty"`
+	IsIgnoredInDiff         bool                `json:"isIgnoredInDiff"`
+	IsIgnoredSnake          bool                `json:"is_ignored_in_diff,omitempty"`
+	IsTruncated             bool                `json:"isTruncated,omitempty"`
+	IsTruncatedSnk          bool                `json:"is_truncated,omitempty"`
+	EnumValues              []ProtoEnumValueDTO `json:"enumValues,omitempty"`
+	EnumValuesSnake         []ProtoEnumValueDTO `json:"enum_values,omitempty"`
+	OneofGroup              string              `json:"oneofGroup,omitempty"`
+	OneofGroupSnake         string              `json:"oneof_group,omitempty"`
+	MapKeyKind              string              `json:"mapKeyKind,omitempty"`
+	MapKeyKindSnake         string              `json:"map_key_kind,omitempty"`
+	MapValueKind            string              `json:"mapValueKind,omitempty"`
+	MapValueKindSnake       string              `json:"map_value_kind,omitempty"`
+	MapValueEnumValues      []ProtoEnumValueDTO `json:"mapValueEnumValues,omitempty"`
+	MapValueEnumValuesSnake []ProtoEnumValueDTO `json:"map_value_enum_values,omitempty"`
+	ProtoSyntax             string              `json:"protoSyntax,omitempty"`
+	ProtoSyntaxSnake        string              `json:"proto_syntax,omitempty"`
+	IsExplicitOptional      bool                `json:"isExplicitOptional,omitempty"`
+	IsExplicitOptionalSnake bool                `json:"is_explicit_optional,omitempty"`
+	Children                []ProtoFieldNodeDTO `json:"children,omitempty"`
 }
 
 // MessageSubTreeDTO 消息体根级 DTO
@@ -102,33 +123,46 @@ func extractMessageFieldsInternal(
 
 		isMap := fd.IsMap()
 		typeName := ""
+		var enumValues []ProtoEnumValueDTO
+		var mapKeyKind, mapValueKind string
+		var mapValueEnumValues []ProtoEnumValueDTO
+
 		if fd.Kind() == protoreflect.EnumKind && fd.Enum() != nil {
 			typeName = string(fd.Enum().FullName())
+			enumValues = extractEnumValuesDTO(fd.Enum())
 		} else if fd.Kind() == protoreflect.MessageKind && fd.Message() != nil {
 			if isMap {
-				mapKeyKind := mapFieldKindToString(fd.MapKey().Kind())
-				mapValKind := mapFieldKindToString(fd.MapValue().Kind())
-				if fd.MapValue().Kind() == protoreflect.MessageKind && fd.MapValue().Message() != nil {
-					mapValKind = string(fd.MapValue().Message().FullName())
+				mapKeyKind = mapFieldKindToString(fd.MapKey().Kind())
+				mapValFd := fd.MapValue()
+				mapValueKind = mapFieldKindToString(mapValFd.Kind())
+				if mapValFd.Kind() == protoreflect.EnumKind && mapValFd.Enum() != nil {
+					mapValueEnumValues = extractEnumValuesDTO(mapValFd.Enum())
 				}
-				typeName = fmt.Sprintf("map<%s, %s>", mapKeyKind, mapValKind)
+				mapValTypeStr := mapValueKind
+				if mapValFd.Kind() == protoreflect.MessageKind && mapValFd.Message() != nil {
+					mapValTypeStr = string(mapValFd.Message().FullName())
+				} else if mapValFd.Kind() == protoreflect.EnumKind && mapValFd.Enum() != nil {
+					mapValTypeStr = string(mapValFd.Enum().FullName())
+				}
+				typeName = fmt.Sprintf("map<%s, %s>", mapKeyKind, mapValTypeStr)
 			} else {
 				typeName = string(fd.Message().FullName())
 			}
 		}
 
-		// 提取 SourceCodeInfo 注释
-		comments := ""
-		if parentFile := fd.ParentFile(); parentFile != nil {
-			loc := parentFile.SourceLocations().ByDescriptor(fd)
-			lead := strings.TrimSpace(loc.LeadingComments)
-			trail := strings.TrimSpace(loc.TrailingComments)
-			if lead != "" {
-				comments = lead
-			} else {
-				comments = trail
-			}
+		oneofGroup := ""
+		if oo := fd.ContainingOneof(); oo != nil && !oo.IsSynthetic() {
+			oneofGroup = string(oo.Name())
 		}
+
+		protoSyntax := "proto3"
+		if pf := fd.ParentFile(); pf != nil && pf.Syntax() == protoreflect.Proto2 {
+			protoSyntax = "proto2"
+		}
+		isExplicitOptional := fd.HasPresence() && !fd.IsList() && !isMap
+
+		// 提取 SourceCodeInfo 注释
+		comments := extractDescriptorComment(fd)
 
 		// 计算字段路径 fieldPath
 		var fieldPath string
@@ -167,22 +201,36 @@ func extractMessageFieldsInternal(
 		isIgnored := checkPathIgnored(fieldPath, ignorePaths)
 
 		node := ProtoFieldNodeDTO{
-			Name:            fieldName,
-			JSONName:        jsonName,
-			JSONNameSnake:   jsonName,
-			TagNumber:       tagNumber,
-			TagNumberSnake:  tagNumber,
-			Kind:            kindStr,
-			TypeName:        typeName,
-			TypeNameSnake:   typeName,
-			Cardinality:     cardinalityStr,
-			IsMap:           isMap,
-			IsMapSnake:      isMap,
-			Comments:        comments,
-			FieldPath:       fieldPath,
-			FieldPathSnake:  fieldPath,
-			IsIgnoredInDiff: isIgnored,
-			IsIgnoredSnake:  isIgnored,
+			Name:                    fieldName,
+			JSONName:                jsonName,
+			JSONNameSnake:           jsonName,
+			TagNumber:               tagNumber,
+			TagNumberSnake:          tagNumber,
+			Kind:                    kindStr,
+			TypeName:                typeName,
+			TypeNameSnake:           typeName,
+			Cardinality:             cardinalityStr,
+			IsMap:                   isMap,
+			IsMapSnake:              isMap,
+			Comments:                comments,
+			FieldPath:               fieldPath,
+			FieldPathSnake:          fieldPath,
+			IsIgnoredInDiff:         isIgnored,
+			IsIgnoredSnake:          isIgnored,
+			EnumValues:              enumValues,
+			EnumValuesSnake:         enumValues,
+			OneofGroup:              oneofGroup,
+			OneofGroupSnake:         oneofGroup,
+			MapKeyKind:              mapKeyKind,
+			MapKeyKindSnake:         mapKeyKind,
+			MapValueKind:            mapValueKind,
+			MapValueKindSnake:       mapValueKind,
+			MapValueEnumValues:      mapValueEnumValues,
+			MapValueEnumValuesSnake: mapValueEnumValues,
+			ProtoSyntax:             protoSyntax,
+			ProtoSyntaxSnake:        protoSyntax,
+			IsExplicitOptional:      isExplicitOptional,
+			IsExplicitOptionalSnake: isExplicitOptional,
 		}
 
 		// 针对子 Message 递归
@@ -206,6 +254,38 @@ func extractMessageFieldsInternal(
 	}
 
 	return nodes
+}
+
+func extractDescriptorComment(d protoreflect.Descriptor) string {
+	if d == nil {
+		return ""
+	}
+	pf := d.ParentFile()
+	if pf == nil {
+		return ""
+	}
+	loc := pf.SourceLocations().ByDescriptor(d)
+	if lead := strings.TrimSpace(loc.LeadingComments); lead != "" {
+		return lead
+	}
+	return strings.TrimSpace(loc.TrailingComments)
+}
+
+func extractEnumValuesDTO(ed protoreflect.EnumDescriptor) []ProtoEnumValueDTO {
+	if ed == nil {
+		return nil
+	}
+	vals := ed.Values()
+	out := make([]ProtoEnumValueDTO, 0, vals.Len())
+	for i := 0; i < vals.Len(); i++ {
+		ev := vals.Get(i)
+		out = append(out, ProtoEnumValueDTO{
+			Name:     string(ev.Name()),
+			Number:   int32(ev.Number()),
+			Comments: extractDescriptorComment(ev),
+		})
+	}
+	return out
 }
 
 func mapFieldKindToString(k protoreflect.Kind) string {

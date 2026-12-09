@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // GoldenSuiteDTO 带有最近一次回归状态摘要的套件传输对象
@@ -366,12 +367,7 @@ func CurateGoldenSuite(c *gin.Context) {
 		itemCSGSnapshots = datatypes.JSON(copied)
 	}
 
-	// 5. 组装并批量创建 GoldenSuiteItem 快照
-	var maxOrder int
-	models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuiteItem{}).
-		Where("suite_id = ?", suite.ID).
-		Select("COALESCE(MAX(order_no), 0)").Scan(&maxOrder)
-
+	// 5. 在套件行锁事务内分配连续 order_no 并创建 GoldenSuiteItem 快照 (ADR-39 D1.3)
 	maskBytes, _ := json.Marshal(req.MaskRulesJSON)
 	if len(maskBytes) == 0 {
 		maskBytes = []byte("[]")
@@ -379,88 +375,111 @@ func CurateGoldenSuite(c *gin.Context) {
 
 	sessID := req.SessionID
 	var newItems []models.GoldenSuiteItem
-
-	for _, rec := range records {
-		maxOrder++
-		recID := rec.ID
-
-		// 匹配针对此请求的下游 EGRESS 调用闭包
-		var matchedEgress []models.RpcRecord
-		for _, eg := range egressRecords {
-			if rec.TraceID != "" && rec.TraceID != "0" && eg.TraceID == rec.TraceID {
-				matchedEgress = append(matchedEgress, eg)
-			} else if eg.ReqCapturedAtNs >= rec.ReqCapturedAtNs {
-				rEnd := rec.ReqCapturedAtNs + 500_000_000
-				if rec.RspCapturedAtNs != nil {
-					rEnd = *rec.RspCapturedAtNs + 10_000_000
-				}
-				if eg.ReqCapturedAtNs <= rEnd {
-					matchedEgress = append(matchedEgress, eg)
-				}
-			}
+	txErr := models.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var lockedSuite models.GoldenSuite
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedSuite, suite.ID).Error; err != nil {
+			return err
 		}
 
-		scopedMocks := callgraph.BuildScopedMockRules(matchedEgress)
-		scopedMocksJSON, _ := json.Marshal(scopedMocks)
+		var maxOrder int
+		if err := tx.Model(&models.GoldenSuiteItem{}).
+			Where("suite_id = ?", suite.ID).
+			Select("COALESCE(MAX(order_no), 0)").Scan(&maxOrder).Error; err != nil {
+			return err
+		}
 
-		var egressEndpoints []agentproto.DownstreamEndpoint
-		seenEP := make(map[string]bool)
-		for _, eg := range matchedEgress {
-			if eg.DstAddr != "" {
-				host, portStr, err := net.SplitHostPort(strings.TrimSpace(eg.DstAddr))
-				if err == nil {
-					if port, pErr := strconv.Atoi(portStr); pErr == nil && port > 0 && port <= 65535 {
-						key := fmt.Sprintf("%s:%d", host, port)
-						if !seenEP[key] {
-							seenEP[key] = true
-							egressEndpoints = append(egressEndpoints, agentproto.DownstreamEndpoint{
-								IP:   host,
-								Port: uint16(port),
-							})
+		for _, rec := range records {
+			maxOrder++
+			recID := rec.ID
+
+			// 匹配针对此请求的下游 EGRESS 调用闭包
+			var matchedEgress []models.RpcRecord
+			for _, eg := range egressRecords {
+				if rec.TraceID != "" && rec.TraceID != "0" && eg.TraceID == rec.TraceID {
+					matchedEgress = append(matchedEgress, eg)
+				} else if eg.ReqCapturedAtNs >= rec.ReqCapturedAtNs {
+					rEnd := rec.ReqCapturedAtNs + 500_000_000
+					if rec.RspCapturedAtNs != nil {
+						rEnd = *rec.RspCapturedAtNs + 10_000_000
+					}
+					if eg.ReqCapturedAtNs <= rEnd {
+						matchedEgress = append(matchedEgress, eg)
+					}
+				}
+			}
+
+			scopedMocks := callgraph.BuildScopedMockRules(matchedEgress)
+			scopedMocksJSON, _ := json.Marshal(scopedMocks)
+
+			var egressEndpoints []agentproto.DownstreamEndpoint
+			seenEP := make(map[string]bool)
+			for _, eg := range matchedEgress {
+				if eg.DstAddr != "" {
+					host, portStr, err := net.SplitHostPort(strings.TrimSpace(eg.DstAddr))
+					if err == nil {
+						if port, pErr := strconv.Atoi(portStr); pErr == nil && port > 0 && port <= 65535 {
+							key := fmt.Sprintf("%s:%d", host, port)
+							if !seenEP[key] {
+								seenEP[key] = true
+								egressEndpoints = append(egressEndpoints, agentproto.DownstreamEndpoint{
+									IP:   host,
+									Port: uint16(port),
+								})
+							}
 						}
 					}
 				}
 			}
-		}
-		egressEndpointsJSON, _ := json.Marshal(egressEndpoints)
+			egressEndpointsJSON, _ := json.Marshal(egressEndpoints)
 
-		item := models.GoldenSuiteItem{
-			SuiteID:         suite.ID,
-			OrderNo:         maxOrder,
-			Name:            fmt.Sprintf("%s.%s#%d", rec.ServiceName, rec.Operation, rec.SeqNo),
-			SourceSessionID: &sessID,
-			SourceRecordID:  &recID,
-			ServiceName:     rec.ServiceName,
-			Operation:       rec.Operation,
-			BaselineStatus:  rec.StatusCode,
-			RspSegCount:     rec.RspSegCount,
-			RawReqPacket:    rec.RawReqPacket,
-			RawRspPacket:    rec.RawRspPacket,
-			ScopedMocks:     datatypes.JSON(scopedMocksJSON),
-			EgressEndpoints: datatypes.JSON(egressEndpointsJSON),
-			CSGSnapshots:    itemCSGSnapshots,
-			MaskRulesJSON:   datatypes.JSON(maskBytes),
-			CreatedBy:       userID,
-			CreatedAt:       time.Now(),
-			UpdatedAt:       time.Now(),
+			item := models.GoldenSuiteItem{
+				SuiteID:         suite.ID,
+				OrderNo:         maxOrder,
+				Name:            fmt.Sprintf("%s.%s#%d", rec.ServiceName, rec.Operation, rec.SeqNo),
+				SourceSessionID: &sessID,
+				SourceRecordID:  &recID,
+				ServiceName:     rec.ServiceName,
+				Operation:       rec.Operation,
+				BaselineStatus:  rec.StatusCode,
+				RspSegCount:     rec.RspSegCount,
+				RawReqPacket:    rec.RawReqPacket,
+				RawRspPacket:    rec.RawRspPacket,
+				ScopedMocks:     datatypes.JSON(scopedMocksJSON),
+				EgressEndpoints: datatypes.JSON(egressEndpointsJSON),
+				CSGSnapshots:    itemCSGSnapshots,
+				MaskRulesJSON:   datatypes.JSON(maskBytes),
+				OriginType:      models.GoldenItemOriginRecorded,
+				ItemStatus:      models.GoldenItemStatusActive,
+				CreatedBy:       userID,
+				CreatedAt:       time.Now(),
+				UpdatedAt:       time.Now(),
+			}
+			if item.RspSegCount <= 0 {
+				item.RspSegCount = 1
+			}
+			newItems = append(newItems, item)
 		}
-		if item.RspSegCount <= 0 {
-			item.RspSegCount = 1
-		}
-		newItems = append(newItems, item)
-	}
 
-	if err := models.DB.WithContext(c.Request.Context()).Create(&newItems).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "持久化自包含黄金用例失败: " + err.Error()})
+		if err := tx.Create(&newItems).Error; err != nil {
+			return err
+		}
+
+		var activeCount int64
+		if err := tx.Model(&models.GoldenSuiteItem{}).
+			Where("suite_id = ? AND item_status = ?", suite.ID, models.GoldenItemStatusActive).
+			Count(&activeCount).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&suite).Update("item_count", int(activeCount)).Error; err != nil {
+			return err
+		}
+		suite.ItemCount = int(activeCount)
+		return nil
+	})
+	if txErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "持久化自包含黄金用例失败: " + txErr.Error()})
 		return
 	}
-
-	// 维护冗余用例数
-	var totalItemCount int64
-	models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuiteItem{}).
-		Where("suite_id = ?", suite.ID).Count(&totalItemCount)
-	models.DB.WithContext(c.Request.Context()).Model(&suite).Update("item_count", totalItemCount)
-	suite.ItemCount = int(totalItemCount)
 
 	recordAudit(c, "curate", commonModels.AuditLevelP2,
 		fmt.Sprintf("沉淀黄金契约用例: suite=%s, count=%d", suite.Code, len(newItems)),

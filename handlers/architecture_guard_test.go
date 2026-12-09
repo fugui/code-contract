@@ -235,6 +235,13 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			"POST /api/proto-ownership/duplicate-supplies/exempt",
 			"POST /api/proto-ownership/duplicate-supplies/remediate",
 			"GET /api/topology/schema-imports",
+			"GET /api/rpc-records/:id/mutation-context",
+			"GET /api/golden-suites/:id/items/:itemId/mutation-context",
+			"GET /api/proto-operations/schema-tree/by-method",
+			"POST /api/mutation-workbench/preview",
+			"POST /api/replay-tasks/mutate-debug",
+			"POST /api/golden-suites/mutate",
+			"PUT /api/golden-suites/:id/items/:itemId/mutation",
 		} {
 			if !registered[want] {
 				t.Errorf("expected ADR-36 route %s to be registered", want)
@@ -260,6 +267,13 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/exempt"},
 			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/remediate"},
 			{http.MethodGet, "/api/topology/schema-imports"},
+			{http.MethodGet, "/api/rpc-records/1/mutation-context"},
+			{http.MethodGet, "/api/golden-suites/1/items/1/mutation-context"},
+			{http.MethodGet, "/api/proto-operations/schema-tree/by-method"},
+			{http.MethodPost, "/api/mutation-workbench/preview"},
+			{http.MethodPost, "/api/replay-tasks/mutate-debug"},
+			{http.MethodPost, "/api/golden-suites/mutate"},
+			{http.MethodPut, "/api/golden-suites/1/items/1/mutation"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

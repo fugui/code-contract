@@ -42,6 +42,7 @@ export interface SinglePacketReplayContentProps {
   initialAmbiguousTarget?: AmbiguousTargetErrorPayload | null;
   onDismissAmbiguousTarget?: () => void;
   onOpenSequenceWithTask?: (rootRecordId: string, replayTaskId: string) => void;
+  onOpenMutationWorkbench?: (record: RpcRecordSummary) => void;
 }
 
 export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps> = ({
@@ -58,6 +59,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   initialAmbiguousTarget = null,
   onDismissAmbiguousTarget,
   onOpenSequenceWithTask,
+  onOpenMutationWorkbench,
 }) => {
   const effectiveAmbiguousTarget = ambiguousTarget ?? initialAmbiguousTarget;
   const [selectedProcessId, setSelectedProcessId] = useState<string>('');
@@ -186,7 +188,19 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
       <div className="code-anatomy-card">
         <div className="code-anatomy-card__header">
           <span className="code-anatomy-card__title">待验证入站报文基线 (INGRESS)</span>
-          <span className="code-badge code-badge--primary">{record.direction}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {onOpenMutationWorkbench && record.direction === 'INGRESS' && record.is_replayable && (
+              <button
+                type="button"
+                className="code-btn code-btn--secondary code-btn--sm"
+                data-testid="btn-open-mutation-from-replay"
+                onClick={() => onOpenMutationWorkbench(record)}
+              >
+                改参派生用例
+              </button>
+            )}
+            <span className="code-badge code-badge--primary">{record.direction}</span>
+          </div>
         </div>
         <div className="code-anatomy-card__body">
           <div className="code-meta-grid">
@@ -486,6 +500,7 @@ export interface SinglePacketReplayDrawerProps {
   allAgents: Agent[];
   currentUserId?: number;
   onOpenSequenceWithTask?: (rootRecordId: string, replayTaskId: string) => void;
+  onOpenMutationWorkbench?: (record: RpcRecordSummary) => void;
 }
 
 export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> = ({
@@ -496,6 +511,7 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
   allAgents,
   currentUserId,
   onOpenSequenceWithTask,
+  onOpenMutationWorkbench,
 }) => {
   const toast = useToast();
   const [executing, setExecuting] = useState(false);
@@ -613,6 +629,7 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
         ambiguousTarget={ambiguousTarget}
         onDismissAmbiguousTarget={() => setAmbiguousTarget(null)}
         onOpenSequenceWithTask={onOpenSequenceWithTask}
+        onOpenMutationWorkbench={onOpenMutationWorkbench}
       />
     </Drawer>
   );

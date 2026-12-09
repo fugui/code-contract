@@ -119,15 +119,20 @@ func (e *SchemaBrokenDependentsError) Unwrap() error {
 
 // CompiledOperation 编译后的单接口动态编解码元数据
 type CompiledOperation struct {
-	SchemaID           uint64
-	SchemaName         string
-	SchemaVersion      int
-	ServiceName        string
-	Operation          string
-	ReqDesc            protoreflect.MessageDescriptor
-	RspDesc            protoreflect.MessageDescriptor
-	DiffIgnorePaths    []string // 方法级忽略规则 (Operation.DiffIgnorePaths)
-	ServiceIgnorePaths []string // 服务级默认忽略规则 (ModuleService.DiffIgnorePaths)
+	OperationID         uint64
+	SchemaID            uint64
+	SchemaName          string
+	SchemaVersion       int
+	ProtoFile           string
+	ServiceName         string
+	ContractServiceName string
+	Operation           string
+	ClientStreaming     bool
+	ServerStreaming     bool
+	ReqDesc             protoreflect.MessageDescriptor
+	RspDesc             protoreflect.MessageDescriptor
+	DiffIgnorePaths     []string // 方法级忽略规则 (Operation.DiffIgnorePaths)
+	ServiceIgnorePaths  []string // 服务级默认忽略规则 (ModuleService.DiffIgnorePaths)
 }
 
 // CompiledRegistry 不可变无锁内存注册表快照
@@ -275,6 +280,17 @@ func NewRegistry(db *gorm.DB) (*Registry, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+// NewRegistryWithCompiled 构建仅含内存编译快照的 Registry（用于单测或无 DB 场景）
+func NewRegistryWithCompiled(productID uint, compiled *CompiledRegistry) *Registry {
+	r := &Registry{
+		pools: make(map[uint]*atomic.Pointer[CompiledRegistry]),
+	}
+	ptr := &atomic.Pointer[CompiledRegistry]{}
+	ptr.Store(compiled)
+	r.pools[productID] = ptr
+	return r
 }
 
 // findWKTFileDescriptor 获取标准库内置 google/protobuf/ Well-Known Type 描述
@@ -870,15 +886,20 @@ func (r *Registry) reloadProductLocked(productID uint) error {
 			}
 
 			compiledOp := &CompiledOperation{
-				SchemaID:           s.ID,
-				SchemaName:         s.Name,
-				SchemaVersion:      s.Version,
-				ServiceName:        op.ServiceName,
-				Operation:          op.Operation,
-				ReqDesc:            reqDesc,
-				RspDesc:            rspDesc,
-				DiffIgnorePaths:    ignorePaths,
-				ServiceIgnorePaths: svcIgnoresMap[op.ServiceName],
+				OperationID:         op.ID,
+				SchemaID:            s.ID,
+				SchemaName:          s.Name,
+				SchemaVersion:       s.Version,
+				ProtoFile:           op.ProtoFile,
+				ServiceName:         op.ServiceName,
+				ContractServiceName: op.ServiceName,
+				Operation:           op.Operation,
+				ClientStreaming:     op.ClientStreaming,
+				ServerStreaming:     op.ServerStreaming,
+				ReqDesc:             reqDesc,
+				RspDesc:             rspDesc,
+				DiffIgnorePaths:     ignorePaths,
+				ServiceIgnorePaths:  svcIgnoresMap[op.ServiceName],
 			}
 			opsMap[key] = compiledOp
 

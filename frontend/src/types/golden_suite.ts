@@ -6,11 +6,59 @@ export interface MaskRule {
   pattern?: string;
 }
 
+export type GoldenItemOriginType = 'RECORDED' | 'MUTATED';
+export type GoldenItemStatus = 'ACTIVE' | 'DRAFT' | 'DISABLED';
+export type VerificationMode = 'BASELINE_DIFF' | 'ASSERTION_ONLY';
+
+export interface MutationPatch {
+  target_scope: 'REQ' | 'MOCK_RSP' | string;
+  mock_index?: number;
+  field_path: string;
+  action: 'SET' | 'ADD_ITEM' | 'REMOVE_ITEM' | 'CLEAR' | 'ADD_MOCK' | 'REMOVE_MOCK' | string;
+  old_value?: unknown;
+  new_value?: unknown;
+}
+
+export type AssertionRuleTarget = 'STATUS_CODE' | 'RSP_FIELD';
+export type AssertionRuleOperator =
+  | 'EQ'
+  | 'NE'
+  | 'GT'
+  | 'GTE'
+  | 'LT'
+  | 'LTE'
+  | 'IN'
+  | 'CONTAINS'
+  | 'NOT_CONTAINS'
+  | 'PREFIX'
+  | 'REGEX'
+  | 'LEN_EQ'
+  | 'LEN_GT'
+  | 'LEN_LT'
+  | 'EMPTY'
+  | 'NOT_EMPTY'
+  | 'EXISTS'
+  | 'NOT_EXISTS';
+
+export interface AssertionRule {
+  target: AssertionRuleTarget;
+  path?: string;
+  operator: AssertionRuleOperator;
+  expected?: unknown;
+}
+
 export interface GoldenSuiteItemSummary {
   id: number;
   suite_id: number;
   order_no: number;
   name: string;
+  origin_type?: GoldenItemOriginType;
+  item_status?: GoldenItemStatus;
+  parent_item_id?: number;
+  mutation_patch_json?: MutationPatch[];
+  verification_mode?: VerificationMode;
+  assertion_rules_json?: AssertionRule[];
+  strict_mock_match?: boolean;
   source_session_id?: number;
   source_record_id?: number;
   service_name: string;
@@ -37,6 +85,7 @@ export interface GoldenSuite {
   status: 'ACTIVE' | 'ARCHIVED';
   extra_ignore_paths?: string[];
   item_count: number;
+  draft_item_count?: number;
   description?: string;
   items?: GoldenSuiteItemSummary[];
   created_by?: number;

@@ -988,3 +988,148 @@ func TestModuleDependencySourceConstraint_ADR38(t *testing.T) {
 		t.Fatalf("expected chk_contract_dep_source to reject BAD_SRC")
 	}
 }
+
+func TestADR39GoldenSuiteAndReplaySchemaConstraints(t *testing.T) {
+	db := setupContractModelTestDB(t)
+	if len(OwnModels()) != 47 {
+		t.Fatalf("expected OwnModels == 47, got %d", len(OwnModels()))
+	}
+
+	ap := ArchProcess{
+		ProductID:         1,
+		Code:              "proc-adr39",
+		Name:              "ADR39 Process",
+		DefaultCmdPattern: "adr39_svc",
+		DefaultListenPort: 19001,
+	}
+	if err := db.Create(&ap).Error; err != nil {
+		t.Fatalf("create ArchProcess failed: %v", err)
+	}
+	suite := GoldenSuite{
+		ProductID:     1,
+		Code:          "GS_ADR39",
+		Name:          "ADR39 Suite",
+		ArchProcessID: ap.ID,
+	}
+	if err := db.Create(&suite).Error; err != nil {
+		t.Fatalf("create GoldenSuite failed: %v", err)
+	}
+
+	parent := GoldenSuiteItem{
+		SuiteID:      suite.ID,
+		OrderNo:      1,
+		Name:         "parent-recorded",
+		ServiceName:  "order.v1.OrderService",
+		Operation:    "CreateOrder",
+		RawReqPacket: []byte("req-bytes"),
+		RawRspPacket: []byte("rsp-bytes"),
+	}
+	if err := db.Create(&parent).Error; err != nil {
+		t.Fatalf("create parent GoldenSuiteItem failed: %v", err)
+	}
+	var reloadedParent GoldenSuiteItem
+	if err := db.First(&reloadedParent, parent.ID).Error; err != nil {
+		t.Fatalf("reload parent failed: %v", err)
+	}
+	if reloadedParent.OriginType != GoldenItemOriginRecorded ||
+		reloadedParent.ItemStatus != GoldenItemStatusActive ||
+		reloadedParent.VerificationMode != VerificationModeBaselineDiff ||
+		reloadedParent.StrictMockMatch {
+		t.Fatalf("unexpected default fields on RECORDED item: %+v", reloadedParent)
+	}
+	summary := reloadedParent.ToSummary()
+	if summary.OriginType != GoldenItemOriginRecorded || summary.ItemStatus != GoldenItemStatusActive || summary.VerificationMode != VerificationModeBaselineDiff {
+		t.Fatalf("unexpected ToSummary defaults: %+v", summary)
+	}
+
+	child := GoldenSuiteItem{
+		SuiteID:            suite.ID,
+		OrderNo:            2,
+		Name:               "child-mutated",
+		OriginType:         GoldenItemOriginMutated,
+		ItemStatus:         GoldenItemStatusDraft,
+		ParentItemID:       &parent.ID,
+		MutationPatchJSON:  datatypes.JSON(`[{"target_scope":"REQ","field_path":"amount","action":"SET","old_value":100,"new_value":-1}]`),
+		VerificationMode:   VerificationModeAssertionOnly,
+		AssertionRulesJSON: datatypes.JSON(`[{"target":"STATUS_CODE","operator":"EQ","expected":4001}]`),
+		StrictMockMatch:    true,
+		ServiceName:        "order.v1.OrderService",
+		Operation:          "CreateOrder",
+		RawReqPacket:       []byte("mutated-req"),
+		RawRspPacket:       []byte{},
+	}
+	if err := db.Create(&child).Error; err != nil {
+		t.Fatalf("create child mutated GoldenSuiteItem failed: %v", err)
+	}
+	childSummary := child.ToSummary()
+	if childSummary.OriginType != GoldenItemOriginMutated ||
+		childSummary.ItemStatus != GoldenItemStatusDraft ||
+		childSummary.ParentItemID == nil || *childSummary.ParentItemID != parent.ID ||
+		childSummary.VerificationMode != VerificationModeAssertionOnly ||
+		!childSummary.StrictMockMatch {
+		t.Fatalf("ToSummary did not expose ADR-39 fields properly: %+v", childSummary)
+	}
+
+	// CHECK constraints must reject invalid enum values
+	if err := db.Exec(`UPDATE contract_golden_suite_items SET origin_type = 'INVALID' WHERE id = ?`, child.ID).Error; err == nil {
+		t.Fatalf("expected chk_contract_golden_item_origin to reject INVALID")
+	}
+	if err := db.Exec(`UPDATE contract_golden_suite_items SET item_status = 'INVALID' WHERE id = ?`, child.ID).Error; err == nil {
+		t.Fatalf("expected chk_contract_golden_item_status to reject INVALID")
+	}
+	if err := db.Exec(`UPDATE contract_golden_suite_items SET verification_mode = 'INVALID' WHERE id = ?`, child.ID).Error; err == nil {
+		t.Fatalf("expected chk_contract_golden_item_verify_mode to reject INVALID")
+	}
+
+	// Deleting parent must ON DELETE SET NULL on child.parent_item_id while keeping child self-contained
+	if err := db.Delete(&parent).Error; err != nil {
+		t.Fatalf("delete parent item failed: %v", err)
+	}
+	var reloadedChild GoldenSuiteItem
+	if err := db.First(&reloadedChild, child.ID).Error; err != nil {
+		t.Fatalf("child item should survive parent delete, got err: %v", err)
+	}
+	if reloadedChild.ParentItemID != nil {
+		t.Fatalf("expected child parent_item_id == nil after parent delete, got %v", *reloadedChild.ParentItemID)
+	}
+
+	// Verify ReplayItem ADR-39 columns
+	agent := Agent{ProductID: 1, Name: "ag-adr39", Endpoint: "127.0.0.1:19091", Scope: ScopeShared, Status: "ONLINE"}
+	if err := db.Create(&agent).Error; err != nil {
+		t.Fatalf("create agent failed: %v", err)
+	}
+	task := ReplayTask{
+		ProductID:     1,
+		TaskNo:        "TASK_ADR39_SCHEMA",
+		Name:          "schema-test",
+		TriggerSource: TriggerSourceSingleDebug,
+		OwnerID:       1,
+		ArchProcessID: ap.ID,
+		AgentID:       agent.ID,
+	}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatalf("create ReplayTask failed: %v", err)
+	}
+	rItem := ReplayItem{
+		TaskID:            task.ID,
+		SuiteItemID:       &child.ID,
+		SeqNo:             1,
+		ServiceName:       child.ServiceName,
+		Operation:         child.Operation,
+		ResultStatus:      ReplayResultPass,
+		ReqFingerprint:    "abc123",
+		VerificationMode:  VerificationModeAssertionOnly,
+		AssertionResults:  datatypes.JSON(`[{"rule_index":0,"target":"SCHEMA","operator":"VALID","passed":true}]`),
+		MockMatchWarnings: datatypes.JSON(`[{"code":"SCOPED_SEQ_FALLBACK_ON_MUTATED","service_name":"svc","operation":"op","tier":"SCOPED_SEQ_HIT","message":"warn"}]`),
+	}
+	if err := db.Create(&rItem).Error; err != nil {
+		t.Fatalf("create ReplayItem with ADR-39 fields failed: %v", err)
+	}
+	var gotRItem ReplayItem
+	if err := db.First(&gotRItem, rItem.ID).Error; err != nil {
+		t.Fatalf("reload ReplayItem failed: %v", err)
+	}
+	if gotRItem.ReqFingerprint != "abc123" || gotRItem.VerificationMode != VerificationModeAssertionOnly {
+		t.Fatalf("unexpected ReplayItem ADR-39 fields: %+v", gotRItem)
+	}
+}

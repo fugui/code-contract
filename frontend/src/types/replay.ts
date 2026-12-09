@@ -152,6 +152,26 @@ export interface ReplayTask {
   updated_at?: string;
 }
 
+export interface AssertionEvalResult {
+  rule_index: number;
+  target: string;
+  path?: string;
+  operator: string;
+  expected?: unknown;
+  actual?: unknown;
+  passed: boolean;
+  message?: string;
+}
+
+export interface MockMatchWarning {
+  service_name: string;
+  operation: string;
+  tier: string;
+  hit_kind: string;
+  code: string;
+  message: string;
+}
+
 export interface ReplayItem {
   id: string;
   task_id: string;
@@ -170,6 +190,10 @@ export interface ReplayItem {
   field_diffs?: FieldDiff[];
   actual_payload?: Record<string, unknown> | unknown;
   mock_trace?: MockTraceEvent[] | MockTraceEvent;
+  req_fingerprint?: string;
+  verification_mode?: 'BASELINE_DIFF' | 'ASSERTION_ONLY' | string;
+  assertion_results?: AssertionEvalResult[];
+  mock_match_warnings?: MockMatchWarning[];
   error_message?: string;
   created_at?: string;
 }

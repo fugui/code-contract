@@ -91,8 +91,8 @@ docs/
 │   ├── 66-m64-proto-ownership-materialization-and-duplicate-closure.md # 【M64 作战卡 | ✅ 已交付】设计期 Proto 归属物化、子系统回退与重复供给闭环 (ADR-38 P0)
 │   ├── 67-m65-tier1c-supply-hint-auto-claim-and-process-binding.md   # 【M65 作战卡 | ✅ 已交付】Tier 1c 供给消歧、服务自动认领与进程高置信自动绑定 (ADR-38 P1)
 │   ├── 68-m66-auto-dep-synthesis-and-schema-import-topology.md      # 【M66 作战卡 | ✅ 已交付】逻辑依赖自动合成、SCHEMA_IMPORT 分层图层与拓扑自动生长 (ADR-38 P2)
-│   ├── 69-m67-mutation-workbench-mvp-and-strict-codec.md            # 【M67 作战卡 | 🚧 进行中】用例变异工坊 MVP、严格 Schema 编解码与试跑定基线 (ADR-39 P1)
-│   ├── 70-m68-assertion-oracle-downstream-mock-and-strict-match.md  # 【M68 作战卡 | ⏳ 待启动】声明式断言预言机、下游 Mock 变异与双端严格匹配 (ADR-39 P2)
+│   ├── 69-m67-mutation-workbench-mvp-and-strict-codec.md            # 【M67 作战卡 | ✅ 已交付】用例变异工坊 MVP、严格 Schema 编解码与试跑定基线 (ADR-39 P1)
+│   ├── 70-m68-assertion-oracle-downstream-mock-and-strict-match.md  # 【M68 作战卡 | 🚧 进行中】声明式断言预言机、下游 Mock 变异与双端严格匹配 (ADR-39 P2)
 │   └── 71-m69-draft-isolation-boundary-generation-and-e2e.md        # 【M69 作战卡 | ⏳ 待启动】草稿态隔离、边界裂变转正与 SC-40 端到端闭环 (ADR-39 P3)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略

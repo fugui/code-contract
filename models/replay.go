@@ -71,6 +71,27 @@ type ReplayTask struct {
 
 func (ReplayTask) TableName() string { return config.TablePrefix + "replay_tasks" }
 
+// AssertionEvalResult 单条声明式断言（含 Rule #0）评估明细 (ADR-39)
+type AssertionEvalResult struct {
+	RuleIndex int    `json:"rule_index"` // 0 为内置不可移除 Schema 解码底线 (Rule #0)
+	Target    string `json:"target"`     // "SCHEMA" | "STATUS_CODE" | "RSP_FIELD"
+	Path      string `json:"path,omitempty"`
+	Operator  string `json:"operator"`
+	Expected  any    `json:"expected,omitempty"`
+	Actual    any    `json:"actual,omitempty"`
+	Passed    bool   `json:"passed"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// MockMatchWarning 派生变异用例 Mock 兜底命中告警 (ADR-39)
+type MockMatchWarning struct {
+	Code        string `json:"code"` // "SCOPED_SEQ_FALLBACK_ON_MUTATED" | "GLOBAL_FALLBACK_ON_MUTATED"
+	ServiceName string `json:"service_name"`
+	Operation   string `json:"operation"`
+	Tier        string `json:"tier"`
+	Message     string `json:"message"`
+}
+
 // 15. ReplayItem 重放任务单请求独立执行结果与双层 Diff 明细表 (contract_replay_items)
 // 规范化拆解原 JSONB 大字段，支持明细项并发流式更新、分页检索与实际响应切片归档
 type ReplayItem struct {
@@ -88,6 +109,10 @@ type ReplayItem struct {
 	ActualStatus       U64Numeric       `gorm:"type:numeric(20,0);not null;default:0" json:"actual_status,string"`
 	BaselineStatus     U64Numeric       `gorm:"type:numeric(20,0);not null;default:0" json:"baseline_status,string"`
 	FailedLayer        int              `gorm:"not null;default:0" json:"failed_layer"`
+	ReqFingerprint     string           `gorm:"size:64;not null;default:''" json:"req_fingerprint"`
+	VerificationMode   string           `gorm:"size:24;not null;default:'BASELINE_DIFF'" json:"verification_mode"`
+	AssertionResults   datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"assertion_results"`
+	MockMatchWarnings  datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"mock_match_warnings"`
 	SNO                string           `gorm:"-" json:"sno,omitempty"`
 	HeaderDiffPassed   bool             `gorm:"-" json:"header_diff_passed"`
 	ActualStatusCode   uint64           `gorm:"-" json:"actual_status_code"`

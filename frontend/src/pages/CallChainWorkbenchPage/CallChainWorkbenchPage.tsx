@@ -24,6 +24,7 @@ import { CallChainSequenceDrawer } from './CallChainSequenceDrawer';
 import { SinglePacketReplayDrawer } from './SinglePacketReplayDrawer';
 import { GoldenCurateDrawer } from './GoldenCurateDrawer';
 import { PacketAnatomyDrawer } from '../../components/PacketAnatomyDrawer';
+import { CaseMutationWorkbenchDrawer } from '../../components/CaseMutationWorkbench';
 import './CallChainWorkbenchPage.css';
 
 export const CallChainWorkbenchPage: React.FC = () => {
@@ -93,6 +94,10 @@ export const CallChainWorkbenchPage: React.FC = () => {
   const [curateDrawerOpen, setCurateDrawerOpen] = useState(false);
   const [recordForCurate, setRecordForCurate] = useState<RpcRecordSummary | null>(null);
   const [curateRelatedIds, setCurateRelatedIds] = useState<number[]>([]);
+
+  // 用例变异工坊抽屉 (ADR-39 入口 A)
+  const [mutationDrawerOpen, setMutationDrawerOpen] = useState(false);
+  const [recordForMutation, setRecordForMutation] = useState<RpcRecordSummary | null>(null);
 
   // 1. 初始化拉取录制批次
   useEffect(() => {
@@ -366,6 +371,11 @@ export const CallChainWorkbenchPage: React.FC = () => {
     setSequenceDrawerOpen(true);
   };
 
+  const handleOpenMutationFromRecord = (record: RpcRecordSummary) => {
+    setRecordForMutation(record);
+    setMutationDrawerOpen(true);
+  };
+
   return (
     <div className="code-workbench-page code-call-chain-workbench" data-testid="call-chain-workbench-page">
       <div className="code-workbench-header">
@@ -518,17 +528,30 @@ export const CallChainWorkbenchPage: React.FC = () => {
         extraActions={
           selectedRecordForAnatomy?.direction === 'INGRESS' &&
           selectedRecordForAnatomy?.is_replayable ? (
-            <button
-              type="button"
-              className="code-btn code-btn--primary code-btn--sm"
-              onClick={() => {
-                setAnatomyDrawerOpen(false);
-                handleOpenSingleReplay(selectedRecordForAnatomy);
-              }}
-              data-testid="btn-drawer-single-replay"
-            >
-              调用链闭包重放 &rarr;
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                type="button"
+                className="code-btn code-btn--secondary code-btn--sm"
+                onClick={() => {
+                  setAnatomyDrawerOpen(false);
+                  handleOpenMutationFromRecord(selectedRecordForAnatomy);
+                }}
+                data-testid="btn-drawer-mutate-record"
+              >
+                改参派生用例
+              </button>
+              <button
+                type="button"
+                className="code-btn code-btn--primary code-btn--sm"
+                onClick={() => {
+                  setAnatomyDrawerOpen(false);
+                  handleOpenSingleReplay(selectedRecordForAnatomy);
+                }}
+                data-testid="btn-drawer-single-replay"
+              >
+                调用链闭包重放 &rarr;
+              </button>
+            </div>
           ) : null
         }
       />
@@ -542,6 +565,10 @@ export const CallChainWorkbenchPage: React.FC = () => {
         allAgents={allAgents}
         currentUserId={user?.id}
         onOpenSequenceWithTask={handleOpenSequenceWithTask}
+        onOpenMutationWorkbench={(rec) => {
+          setSingleReplayDrawerOpen(false);
+          handleOpenMutationFromRecord(rec);
+        }}
       />
 
       {/* 黄金契约自包含快照沉淀抽屉 */}
@@ -552,6 +579,17 @@ export const CallChainWorkbenchPage: React.FC = () => {
         sessionId={Number(selectedSessionId)}
         allProcesses={allProcesses}
         relatedRecordIds={curateRelatedIds}
+      />
+
+      {/* 用例变异工坊抽屉 (ADR-39 入口 A) */}
+      <CaseMutationWorkbenchDrawer
+        open={mutationDrawerOpen}
+        onClose={() => setMutationDrawerOpen(false)}
+        mode="create_from_record"
+        sourceType="RECORD"
+        sourceId={recordForMutation ? Number(recordForMutation.id) : null}
+        allProcesses={allProcesses}
+        allAgents={allAgents}
       />
     </div>
   );

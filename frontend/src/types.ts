@@ -10,6 +10,7 @@ export * from './types/replay';
 export * from './types/golden_suite';
 export * from './types/ci_gate';
 export * from './types/proto_ownership';
+export * from './types/mutation';
 
 export interface PaginatedResponse<T> {
   items: T[];

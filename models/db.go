@@ -584,6 +584,9 @@ END $$;
 	if err := ensureADR38ProtoOwnershipConstraints(DB); err != nil {
 		return fmt.Errorf("初始化 ADR-38 Proto 归属物化约束失败: %w", err)
 	}
+	if err := ensureADR39CaseMutationConstraints(DB); err != nil {
+		return fmt.Errorf("初始化 ADR-39 用例变异与断言约束失败: %w", err)
+	}
 	depSourceSQL := `
 UPDATE contract_module_dependencies SET dep_source = 'MANUAL' WHERE dep_source IS NULL OR dep_source = '';
 DO $$
