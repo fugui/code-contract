@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) TDD 工程实施路线图与质量门禁
 
 - **文档编号**：`01-roadmap.md`
-- **文档版本**：v1.29.0
-- **更新日期**：2026-12-08
+- **文档版本**：v1.30.0
+- **更新日期**：2026-12-09
 - **归属阶段**：阶段三/四：TDD 实施路线图与全局门禁 (`04-tasks`)
-- **状态**：M1~M66 已交付 (`✅ 已交付`)；`ADR-38` 全量里程碑（`M64~M66`）已闭环交付
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.16.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.22.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.18.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.21.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-38`](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)
+- **状态**：M1~M66 已交付 (`✅ 已交付`)；**启动 `ADR-39` 里程碑（`M67 ~ M69`）**
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.13.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.16.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.23.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.19.0)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.22.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.30.0`** | **2026-12-09** | **Architecture Team** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) 规划基于录制 RPC 变异派生黄金用例与双栏交互工坊里程碑 `M67 ~ M69`（`F-61`, `SC-40`）**：`M67`（Phase 1 MVP：零新增物理表、`GoldenSuiteItem` 7 列/`ReplayItem` 4 列、`ProtoFieldNodeDTO` 枚举/`oneof`/`map` 元数据、`RebuildReqFrame` + `protojson` 严格编解码、`mutate-debug` + `req_fingerprint` 防篡改、D6 RBAC 与双栏工坊 MVP）、`M68`（Phase 2：`ASSERTION_ONLY` 含 Rule #0 引擎 + `RediffTask` 双轨分流、`RebuildRspFrame`/`SynthesizeMockPair`、双端 `strict_mock_match` 与去混池 `EgressMocks`、Tab 2 下游 Mock 与报告告警展示）、`M69`（Phase 3：全栈 6 处 `item_status = 'ACTIVE'` 隔离、`generate-drafts`/`execute-drafts`/`batch-status` 与 `SC-40` 端到端闭环） |
 | **`v1.29.0`** | **2026-12-08** | **Architecture Team** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md) 规划 Proto 归属物化与自动化拓扑生成里程碑 `M64 ~ M66`（同步更新 `M1~M63` 交付态）**：`M64`（P0 零新增物理表：`ProtoFile` 8 列 9 态归属物化 + 子系统回退 + 重复供给侦测与双出口闭环 + 消费面切换 + `SQL-1~5` 基线）、`M65`（P1 Tier 1c `SupplyHint` 消歧 + `Enroll` 高置信同步自动认领 + 三通道高置信进程自动绑定 + `claim_locked` 护栏）、`M66`（P2 单模块逻辑依赖自动合成 `AUTO_CSG_SYNTH` + `SCHEMA_IMPORT` 只读图层 + `SC-39` 全链路验收；明确不实施 `TODO-1`/`TODO-2`） |
 | **`v1.28.0`** | **2026-12-07** | **Architecture Team** | **依据 [`ADR-37` v0.4.0](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md) 规划同机多租户环境归属与运行时目标解析里程碑 `M61 ~ M63`**：`M61`（P0 热修复零 DDL：G-9/G-10 发现隔离、D1 四级解析管线、D2 IP/传输双适配与 K7 `422` 统一拦截、D4 eBPF `target_pids_map` 防外泄门禁、D5 `CSGSandboxReport` 快照落库与 `SysAuditLog`）、`M62`（P1 Clean Cutover 环境贯通：解除 `Process` 表 1:1 约束并演进唯一索引、全仓去 1:1 适配、环境下拉代理接口）、`M63`（P2 体验增强：环境健康徽标、发现分组视图与多实例候选 UI） |
 | **`v1.27.0`** | **2026-12-07** | **Architecture Team** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md) 新增里程碑 `M58 ~ M60`（`60-m58` ~ `62-m60`，`ADR-36` 全量交付后正式启动）**：新增 C/D 类 4 张表（总计 `48` 张自有表）、Wave 1 L1 整改引擎、分产品 `X-Remediation-Token`、`/proto-remediation` 审阅工作台、合入后自动核销闭环、大盘收敛率、站内通知联动及 `F-59`/`SC-38` |
@@ -165,6 +166,12 @@ flowchart LR
     M65["M65 (ADR-38 P1): Tier1c供给消歧、自动认领与进程自动绑定<br/>(MatchWithHint + Enroll自认领 + 高置信收敛 + 人工锁定)"]
     M65 ==> M66
     M66["M66 (ADR-38 P2): 逻辑依赖自动合成与SCHEMA_IMPORT拓扑图层<br/>(AUTO_CSG_SYNTH + 跨模块import只读图层 + SC-39)"]
+    M66 ==> M67
+    M67["M67 (ADR-39 P1): 用例变异工坊MVP与严格编解码<br/>(7列+4列 + RebuildReqFrame + req_fingerprint + 双栏工坊)"]
+    M67 ==> M68
+    M68["M68 (ADR-39 P2): 声明式断言、下游Mock与严格匹配<br/>(ASSERTION_ONLY + RebuildRsp/Synthesize + strict_mock_match)"]
+    M68 ==> M69
+    M69["M69 (ADR-39 P3): 草稿隔离、边界裂变与SC-40闭环<br/>(6处ACTIVE检查点 + generate/execute/batch + SC-40)"]
 ```
 
 | 里程碑 | 状态 | 作战卡文档 | 核心职责与交付边界 | 准出质量门禁 (Exit Gate) |
@@ -236,12 +243,15 @@ flowchart LR
 | **M64** | ✅ 已交付 | [`66-m64-proto-ownership-materialization-and-duplicate-closure.md`](./66-m64-proto-ownership-materialization-and-duplicate-closure.md) | **ADR-38 P0 设计期 Proto 归属物化、子系统回退与重复供给闭环**（`ADR-38 v0.2.1`，零新增物理表）：`ProtoFile` 扩展 8 列与 9 态约束、`ownership_attribution` 治理配置、`ReconcileProtoFileOwnership` 三触发引擎、归属/缺口/重复供给 6 个 API、`catalog`/`protodoc`/`breaking`/`dashboard`/`binding_recommendation` 消费面切换及前端目录/文档/收件箱闭环 | `models_test.go`、`proto_ownership_test.go`、`proto_ownership_handler_test.go`、`proto_ownership_sql_baseline_test.go`、`ProtoOwnershipM64.test.tsx` & 全量 `make lint && TEST_DB_DSN=... make test` 全绿 |
 | **M65** | ✅ 已交付 | [`67-m65-tier1c-supply-hint-auto-claim-and-process-binding.md`](./67-m65-tier1c-supply-hint-auto-claim-and-process-binding.md) | **ADR-38 P1 Tier 1c 供给消歧、自动认领与进程高置信自动绑定**（`ADR-38 v0.2.1`，零新增物理表）：`ModuleService` 扩展 `auto_claimed`/`claim_locked`、`proto_match.go` `MatchWithHint` 模块/仓分层交集消歧、`Enroll` 同步高置信自动认领与 `Unclaim` 锁定保护、三通道唯一 `HIGH` 置信进程绑定自动收敛（删绑写入 `ignored_binding_recs`）及收件箱例外聚焦 UI | `proto_match_adr38_test.go`、`enroll_adr38_test.go`、`binding_recommendation_test.go`、`discovery_m65_adr38_test.go`、`AutoClaimAndBindingM65.test.tsx` & 全量 `make lint && TEST_DB_DSN=... make test` 全绿 |
 | **M66** | ✅ 已交付 | [`68-m66-auto-dep-synthesis-and-schema-import-topology.md`](./68-m66-auto-dep-synthesis-and-schema-import-topology.md) | **ADR-38 P2 逻辑依赖自动合成、`SCHEMA_IMPORT` 分层图层与拓扑自动生长**（`ADR-38 v0.2.1`，零新增物理表）：`ModuleDependency.dep_source`、`dep_synthesis` 单模块高置信 `AUTO_CSG_SYNTH` 自动合成（尊重 `IGNORED`/`VIOLATION` 决策锁）、`GET /api/topology/schema-imports` 跨模块引用图层、前端画布自动/锁定徽章、右键原地改判与 `SCHEMA_IMPORT` 开关及 `SC-39` 端到端回归（明确不实施 `TODO-1`/`TODO-2`） | `dep_synthesis_test.go`、`schema_imports_test.go`、`TopologyAutomationM66.test.tsx`、`e2e_adr38_topology_test.go` & 全量 `make build && make lint && TEST_DB_DSN=... make test` 全绿 |
+| **M67** | 🚧 进行中 | [`69-m67-mutation-workbench-mvp-and-strict-codec.md`](./69-m67-mutation-workbench-mvp-and-strict-codec.md) | **ADR-39 P1 用例变异工坊 MVP、严格 Schema 编解码与试跑定基线**（`ADR-39 v0.2.0`，零新增物理表）：`GoldenSuiteItem` 7 列 + `ReplayItem` 4 列、`ProtoFieldNodeDTO` 枚举/`oneof`/`map` 元数据、`pkg/crosrpc` `RebuildReqFrame`、`decoder` `protojson` 严格编解码与 `field_errors`、`MutateDebug` + `req_fingerprint` 防篡改、Phase 1 7 个 API（含 D6 RBAC 与 `SELECT FOR UPDATE`）及双栏 `CaseMutationWorkbenchDrawer` MVP | `models_test.go`、`pkg/crosrpc/rebuilder_test.go`、`mutation_codec_test.go`、`mutate_debug_test.go`、`mutation_workbench_handler_test.go`、`CaseMutationWorkbenchM67.test.tsx` & 全量门禁全绿 |
+| **M68** | ⏳ 待启动 | [`70-m68-assertion-oracle-downstream-mock-and-strict-match.md`](./70-m68-assertion-oracle-downstream-mock-and-strict-match.md) | **ADR-39 P2 声明式断言预言机、下游 Mock 变异与双端严格匹配**（`ADR-39 v0.2.0`）：`ASSERTION_ONLY`（Rule #0 + 操作符矩阵）与 `RediffTask` 双轨分流、`RebuildRspFrame` + `SynthesizeMockPair`、双端 `strict_mock_match` + 去 `EgressMocks` 混池 + 旧 Agent Fail-Closed 兜底及前端 Tab 2/断言构建器/`ReplayReportDrawer` 展示 | `assertion_test.go`、`rebuilder_test.go`、`matcher_test.go`、`scheduler_test.go`、`MutationPhase2M68.test.tsx` & `deps_test.go` 全绿 |
+| **M69** | ⏳ 待启动 | [`71-m69-draft-isolation-boundary-generation-and-e2e.md`](./71-m69-draft-isolation-boundary-generation-and-e2e.md) | **ADR-39 P3 草稿态隔离、边界裂变转正与 `SC-40` 端到端闭环**（`ADR-39 v0.2.0`）：全栈 6 处 `item_status = 'ACTIVE'` 检查点、`generate-drafts` / `execute-drafts` (`SINGLE_DEBUG`) / `batch-status` (D6 RBAC + D3 完整性)、前端草稿箱与 `e2e_adr39_mutation_test.go` `SC-40` 全链路闭环 | `mutation_drafts_handler_test.go`、`MutationDraftsM69.test.tsx`、`e2e_adr39_mutation_test.go` & 全量 `make lint && TEST_DB_DSN=... make test && make build` 全绿 |
 
 ---
 
-## 3. 特性矩阵 (`F-01`~`F-60`) 与验收场景 (`SC-01`~`SC-39`) 落位映射表
+## 3. 特性矩阵 (`F-01`~`F-61`) 与验收场景 (`SC-01`~`SC-40`) 落位映射表
 
-### 3.1 核心特性 (`F-01` ~ `F-60`) TDD 落位追踪
+### 3.1 核心特性 (`F-01` ~ `F-61`) TDD 落位追踪
 
 | 特性编号 | 特性名称 | 落位里程碑 | 目标测试文件 | 关键先行测试函数 |
 | :--- | :--- | :---: | :--- | :--- |
@@ -319,8 +329,9 @@ flowchart LR
 | **F-58** | 运行态 CI 门禁台账 (`contract_ci_gate_runs`)、重启对账与 `/ci-gates` 控制台 (`ADR-32`) | M49 | `handlers/ci_gate_run_handler_test.go`<br>`handlers/gate_evaluate_test.go`<br>`frontend/src/pages/CIGatesWorkbenchPage/__tests__/CIGatesWorkbenchPage.test.tsx`<br>`frontend/src/__tests__/ReplayWorkbenchADR31.test.tsx` | `TestEvaluateGate_PersistsPrecheckAndTerminalRuns_ZeroCompatBreak`<br>`TestCIGateRuns_PrivateRejectAntiIDOR_AndStartupReconcile`<br>`testCIGatesWorkbench_DrawerAndReplayDeepLink` |
 | **F-59** | 业务仓 Proto 源码源头整改（Plan → Approve → Apply → Verify）与跨团队契约治理 (`ADR-35`) | M58, M59, M60 | `models/remediation_test.go`<br>`internal/server/remediation/{remediation_test.go,verifier_test.go}`<br>`handlers/remediation_handler_test.go`<br>`frontend/src/__tests__/ProtoRemediationWorkbench.test.tsx`<br>`e2e_remediation_test.go` | `TestRemediationModels_AndGuard`<br>`TestRulesL1_AndReplayChecksumDeterminism`<br>`TestRemediationAPI_TokenAndOwnerChainRBAC`<br>`TestVerifyPlansForRepo_AutoVerified`<br>`TestSC38_ProtoRemediationEndToEnd` |
 | **F-60** | Proto 归属物化与自动化架构拓扑生成（9 态物化、子系统托底、重复供给闭环、Tier 1c `SupplyHint` 消歧、高置信自动认领/绑定/依赖合成与 `SCHEMA_IMPORT` 图层）(`ADR-38`) | M64, M65, M66 | `internal/server/topology/{proto_ownership_test.go,proto_ownership_sql_baseline_test.go,proto_match_adr38_test.go,dep_synthesis_test.go,schema_imports_test.go}`<br>`internal/server/discovery/enroll_adr38_test.go`<br>`handlers/{proto_ownership_handler_test.go,discovery_m65_adr38_test.go}`<br>`frontend/src/__tests__/{ProtoOwnershipM64,AutoClaimAndBindingM65,TopologyAutomationM66}.test.tsx`<br>`e2e_adr38_topology_test.go` | `TestReconcileProtoFileOwnership_NineStates_AntiSwallow_ManualLock_AndIdempotency`<br>`TestProtoOwnership_AppendixASQL1To5_Baseline_ADR38`<br>`TestProtoMatchWithHint_ModuleAndRepoIntersection_ZeroFalsePromotion`<br>`TestEnroll_AutoClaimWithSupplyHint_ContractLibGuard_AndClaimLock`<br>`TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd` |
+| **F-61** | 基于录制 RPC 的 Schema 约束变异、派生黄金用例与双栏交互工坊（严格编解码重封包、试跑定基线、`ASSERTION_ONLY`、下游 Mock 变异、双端 `strict_mock_match` 与 6 处 `DRAFT` 隔离）(`ADR-39`) | M67, M68, M69 | `models/models_test.go`<br>`pkg/crosrpc/rebuilder_test.go`<br>`pkg/replay/matcher_test.go`<br>`internal/server/decoder/mutation_codec_test.go`<br>`internal/server/diff/{mutate_debug_test.go,assertion_test.go,scheduler_test.go}`<br>`handlers/{mutation_workbench_handler_test.go,mutation_drafts_handler_test.go,architecture_guard_test.go}`<br>`frontend/src/__tests__/{CaseMutationWorkbenchM67,MutationPhase2M68,MutationDraftsM69}.test.tsx`<br>`e2e_adr39_mutation_test.go` | `TestADR39GoldenSuiteAndReplaySchemaConstraints`<br>`TestRebuildReqFrame_V1V5_ExtendHeads_AndRejects`<br>`TestSchemaTreeMetadata_EnumOneofMap_AndStrictEncode`<br>`TestMutateDebug_FingerprintAndReferenceDiff`<br>`TestAssertionEngine_Rule0AndOperatorMatrix`<br>`TestScopedMockMatcher_StrictMatch`<br>`TestDraftIsolation_SixCheckpoints_ZeroPollution`<br>`TestSC40_RecordedRpcMutationToDraftPromotionEndToEnd` |
 
-### 3.2 端到端业务验收场景 (`SC-01` ~ `SC-39`) 追踪矩阵
+### 3.2 端到端业务验收场景 (`SC-01` ~ `SC-40`) 追踪矩阵
 
 | 场景编号 | 场景名称 | 落位里程碑 | 自动化验收测试入口 |
 | :--- | :--- | :--- | :--- |
@@ -363,6 +374,7 @@ flowchart LR
 | **SC-37** | 运行态 CI 门禁台账 (`contract_ci_gate_runs`)、重启对账与双闸门穿透（`ADR-32 / M49`） | M49 | `handlers/ci_gate_run_handler_test.go`；`handlers/gate_evaluate_test.go`；`frontend/src/pages/CIGatesWorkbenchPage/__tests__/CIGatesWorkbenchPage.test.tsx`；`frontend/src/__tests__/{MenuAndLegacyRoutes,ReplayWorkbenchADR31}.test.tsx` |
 | **SC-38** | 业务仓 Proto 源码源头整改（Plan → Approve → Apply → Verify）全链路闭环（`ADR-35 / M58~M60`） | M58, M59, M60 | `e2e_remediation_test.go`: `TestSC38_ProtoRemediationEndToEnd`；`internal/server/remediation/{remediation_test.go,verifier_test.go}`；`handlers/remediation_handler_test.go`；`frontend/src/__tests__/ProtoRemediationWorkbench.test.tsx` |
 | **SC-39** | 基于 `(repo_id, subdirectory)` 物化的 Proto 归属推导、Tier 1c 消歧、高置信自动收敛与拓扑自动生长全链路闭环（`ADR-38 / M64~M66`） | M64, M65, M66 | `e2e_adr38_topology_test.go`: `TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd`；`internal/server/topology/{proto_ownership_sql_baseline_test.go,proto_match_adr38_test.go,schema_imports_test.go}`；`internal/server/discovery/enroll_adr38_test.go`；`handlers/{proto_ownership_handler_test.go,discovery_m65_adr38_test.go}`；`frontend/src/__tests__/{ProtoOwnershipM64,AutoClaimAndBindingM65,TopologyAutomationM66}.test.tsx` |
+| **SC-40** | 基于录制 RPC 的 Schema 约束变异、双轨预言机与草稿隔离全链路闭环（`ADR-39 / M67~M69`） | M67, M68, M69 | `e2e_adr39_mutation_test.go`: `TestSC40_RecordedRpcMutationToDraftPromotionEndToEnd`；`internal/server/decoder/mutation_codec_test.go`；`internal/server/diff/{mutate_debug_test.go,assertion_test.go}`；`handlers/{mutation_workbench_handler_test.go,mutation_drafts_handler_test.go}`；`frontend/src/__tests__/{CaseMutationWorkbenchM67,MutationPhase2M68,MutationDraftsM69}.test.tsx` |
 | **ADR-33 §6.3** | 全仓业务术语正名（`RpcRecord` / `CallChain`）残留归零门禁 1~5（无新增 `F-xx`） | M50 | `models/rpc_record_terminology_test.go`；`handlers/sse_rpc_record_event_test.go`；`handlers/{gate_evaluate,rpc_record_callgraph}_test.go`；`frontend/src/__tests__/{MenuAndLegacyRoutes,RecordingWorkbench}.test.tsx`；`ADR-33 §6.3` 门禁 1~5 |
 
 ---

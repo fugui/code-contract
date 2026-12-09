@@ -1,16 +1,18 @@
 # 架构与活体契约治理 (`code-contract`) 管理面服务、微前端控制台与回归断言设计
 
 - **文档编号**：`04-control-plane-and-web-console.md`
-- **文档版本**：v1.22.0
-- **更新日期**：2026-12-08
+- **文档版本**：v1.23.0
+- **更新日期**：2026-12-09
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M63 已交付 (`✅ 已交付`)；依据 `ADR-38` 规划归属物化消费面与自动化控制台工作台演进 (`M64 ~ M66`)
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.15.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
+- **状态**：M1~M66 已交付 (`✅ 已交付`)；依据 `ADR-39` 规划基于录制 RPC 变异派生黄金用例与双栏交互工坊演进 (`M67 ~ M69`)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.13.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.23.0`** | **2026-12-09** | **Architecture Team** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M69`）新增 §7 用例变异工坊、双轨预言机、指纹防篡改与草稿隔离设计**：补齐 `decoder` `ProtoFieldNodeDTO` 枚举/`oneof`/`map` 元数据与 `EncodeJSONToProtoPayload` 严格编解码、`mutate-debug` 异步调度与 `req_fingerprint` 校验、`ASSERTION_ONLY`（Rule #0 + 操作符矩阵）与 `RediffTask` 双轨分流、`buildSuiteExecReq` 去 `EgressMocks` 混池污染与旧 Agent `MOCK_MISS` 兜底降级、全栈 6 处 `item_status = 'ACTIVE'` 检查点、D6 模块负责人/管理员 RBAC 及双栏 `CaseMutationWorkbenchDrawer` |
+| **`v1.22.0`** | **2026-12-08** | **Architecture Team** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)（`M64 ~ M66`）新增 §6 归属物化消费面与自动化控制台工作台演进** |
 | **`v1.21.0`** | **2026-12-07** | **Architecture Team** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §4.22 源码整改工作台 (`/proto-remediation`) 与跨工作台联动设计**：在「开发合规」分组新增第 16 个菜单项 `/proto-remediation`，补齐仓级总览、按规则分组 Diff 审阅、豁免沉淀、不可变冻结导出、`X-Remediation-Token` 管理、合入后自动核销及与 `/proto-pipeline`、`/dashboard`、`NotificationBell` 的三处联动 |
 | **`v1.20.0`** | **2026-12-06** | **Architecture Team** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §4.21 全产品域强隔离运行底座、前端顶栏产品切换器与绑定工作台重塑设计**：补齐 `ProductContextMiddleware`、分产品 `ProductDecoderPool`/`protodoc` 缓存/`SSEBroker`/AST 查重/Pipeline 锁与去抖/`contract_product_ci_tokens`/分产品噪音规则/`Dashboard`、顶栏全局产品切换器与 `/architecture` 绑定治理台、及 `cmd/resetdb` 保留 5 张共享表与清理 `data/protos/` 洁净重建契约 |
 | **`v1.19.0`** | **2026-11-29** | **Architecture Team** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步控制面与前端术语正名**：保留期配置键统一为 `rpc_record_retention_days`、移除旧深链重定向并统一前端工作台目录/组件/路由为 `CallChainWorkbenchPage` (`/call-chains`) 与 `RpcRecordTable`，精确区分调用链与数据库事务 |
@@ -1850,3 +1852,20 @@ export interface DiscoveryProcessGroupDTO {
    - `POST /api/proto-ownership/reconcile`、`POST /api/proto-ownership/duplicate-supplies/exempt`、`POST /api/proto-ownership/duplicate-supplies/remediate` 严格走 `prodAdmin`（`requireAdmin` 先于 `ProductContextMiddleware`）；
    - `PUT /api/proto-files/:id/ownership` 走 `ElementOwnerOrAdmin`（校验目标模块或文件所属子系统负责人 / `contract_admin`）+ `ProductCtx`；
    - `GET /api/proto-ownership/gaps`、`GET /api/proto-ownership/duplicate-supplies`、`GET /api/topology/schema-imports` 走 `JWT` + `ProductCtx`；所有写操作均通过 `commonAudit.SetAuditContext` 记录 `proto_ownership` 模块审计日志。
+
+---
+
+## 7. ADR-39 用例变异工坊、双轨预言机与全栈草稿隔离 (`M67 ~ M69`)
+
+1. **严格编解码与方法反查 (`internal/server/decoder`)**：
+   - `ProtoFieldNodeDTO` 按 camelCase + snake_case 双字段惯例扩展 `enumValues`/`oneofGroup`/`mapKeyKind`/`mapValueKind`/`mapValueEnumValues`/`protoSyntax`/`isExplicitOptional`。
+   - 编解码统一遵循 `protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: false}` 与 `protojson.UnmarshalOptions{DiscardUnknown: false, AllowPartial: false}`；64 位整型一律以十进制字符串校验与传输；对类型越界、未知字段、`oneof` 冲突、proto2 `REQUIRED` 缺失等返回精确蛇形 `field_path` 的 `[]FieldValidationError`（`422`）；提供 `GetOperationSchemaTreeByMethodForProduct`（按 `ADR-34` 映射运行期服务名）及未知字段/Schema 漂移检测。
+2. **试跑防篡改 (`req_fingerprint`)、双轨预言机与旧 Agent 兜底 (`internal/server/diff`)**：
+   - **`mutate-debug` 异步调度**：复用 `ReplayScheduler` 租约与 CSG 拨号管线执行 `TriggerSource = 'SINGLE_DEBUG'` 单包试跑，计算并落库 `req_fingerprint = SHA-256(mutatedReqPayload || 0x00 || canonicalScopedMocksDigest)`；收到有效应答且无 `MOCK_MISS`/`TIMEOUT`/`ERROR` 时 `ReplayItem.ResultStatus = 'PASS'`（与原种子差异仅作非阻断参考 Diff）。采纳保存 `BASELINE_DIFF` 时强制核验 4 项一致性（`product_id` & 权限、`PASS` & 非空、`ServiceName`/`Operation`/`ArchProcessID` 一致、`req_fingerprint` 精确匹配），并在事务内对 `GoldenSuite` 加 `SELECT ... FOR UPDATE` 行锁后分配 `order_no`。
+   - **`ASSERTION_ONLY` 引擎 (`assertion.go`)**：强制执行不可移除的 **Rule #0**（应答包非空、CROS 解析合法且 `proto.Unmarshal` 到 `op.RspDesc` 成功）+ 全量「字段类型 × 操作符」校验与精确评估（RE2 正则长度 `<= 256`、`EXISTS` 判 `msg.Has(fd)`）；`RediffTask` 按 `VerificationMode` 双轨分流，对 `ASSERTION_ONLY` 跳过 `DiffLayer1Header` 并重算断言。
+   - **去混池污染与严格匹配兜底**：`buildSuiteExecReq` 在存在 `ScopedEgressMocks` 时不再填充旧字段 `EgressMocks`，并透传 `StrictMockMatch`；`evaluateReplayItemForProduct` 对 `MUTATED` 用例命中 `SCOPED_SEQ_HIT`/`GLOBAL_FALLBACK_HIT` 写入 `mock_match_warnings`，并在 `strict_mock_match = true` 时执行服务端 Fail-Closed 强降级为 `MOCK_MISS`。
+3. **全栈 6 处 `item_status = 'ACTIVE'` 隔离与 D6 RBAC**：
+   - 在 `ExecuteGoldenSuiteWithOptions`、`ExecuteGoldenSuiteSyncWithOptions`、`handlers/gate_handler.go:EvaluateGate`、`dashboard/overview.go`、`topology/catalog.go:aggregateCatalogGoldenCoverage` 及 `handlers/golden_suite_handler.go` 冗余 `ItemCount`（另透出 `draft_item_count`）全部强制过滤 `item_status = 'ACTIVE'`。
+   - 探索、预览、试跑与 `DRAFT` 草稿编辑对同产品认证用户开放（仍受 `RecordingSession`/`Agent` Anti-IDOR 与单机租约校验）；保存/修改 `ACTIVE`/`DISABLED` 或 `batch-status` 转正仅限套件 `ArchProcessID` 关联模块/子系统负责人（`topology.IsUserElementStakeholder`）或 `contract_admin`，越权返 `403` 并写 `P2` 审计。
+4. **双栏交互工坊 (`CaseMutationWorkbenchDrawer`)**：
+   - 从 `/call-chains`（`INGRESS` 且 `is_replayable && !is_truncated`）与 `GoldenSuiteDetailDrawer` 接入「变异调试」「克隆并变异」「编辑变异」；采用 `@code/common` `Drawer`（`min(94vw, 1320px)`）左 55%/右 45% 分栏，左栏提供强约束类型控件（`BigInt` 64 位、枚举下拉、`oneof` 互斥、`map` 重复键拦截、`BYTES` Base64/UTF-8、`⚡` 边界芯片、Dirty Tracking 与表单/JSON 双视图）及 Tab 2「下游 Mock 覆写/合成」+ Tab 3「协议头只读」；右栏集成 `AgentEnvironmentSelect`、`AmbiguousTargetCandidatePicker`、四模 `CSGStrategy`、三色 Mock 状态条（红标 `MOCK_MISS` 一键跳 Tab 2 合成离线 Mock）与 `BASELINE_DIFF`/`ASSERTION_ONLY` 采纳门禁；Phase 3 扩展批量生成边界草稿、草稿试跑与批量转正工作流。

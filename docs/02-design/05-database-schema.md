@@ -1,16 +1,18 @@
 # 架构与活体契约治理 (`code-contract`) 数据库物理模型与 GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.18.0
-- **更新日期**：2026-12-08
+- **文档版本**：v1.19.0
+- **更新日期**：2026-12-09
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M63 已交付 (`✅ 已交付`)；依据 `ADR-35` (`M58 ~ M60`) 演进至 **`48` 张 `contract_*` 自有表**；**依据 `ADR-38` (`M64 ~ M66`) 规划 `contract_proto_files` 8 列归属物化及 `contract_module_services` / `contract_module_dependencies` 自动化溯源列演进**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
+- **状态**：M1~M66 已交付 (`✅ 已交付`)；维持 **`48` 张 `contract_*` 自有表**（零新增物理表）；**依据 `ADR-39` (`M67 ~ M69`) 规划 `contract_golden_suite_items` 增量 7 列与 `contract_replay_items` 增量 4 列**
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.19.0** | **2026-12-09** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M69`，零新增物理表，维持 `48` 张自有表）演进用例变异血缘、草稿态与双轨断言列**：1. `contract_golden_suite_items`（表 #17）新增 7 列（`origin_type`、`item_status`、`parent_item_id`、`mutation_patch_json`、`verification_mode`、`assertion_rules_json`、`strict_mock_match`）及 3 项枚举 `CHECK` 约束与自关联弱外键（`ON DELETE SET NULL`）；2. `contract_replay_items`（表 #15）新增 4 列（`req_fingerprint`、`verification_mode`、`assertion_results`、`mock_match_warnings`） |
+| **v1.18.0** | **2026-12-08** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)（`M64 ~ M66`，零新增物理表，维持 `48` 张自有表）新增 §15 归属物化与自动化溯源列演进** |
 | **v1.17.0** | **2026-12-07** | **依据 [`ADR-37` v0.4.0](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)（`M62` P1 Clean Cutover，零新增物理表，维持 `48` 张自有表）演进多租户环境缓存与重放审计列**：1. `contract_processes` 新增 `csg_endpoint`（`varchar(128) NOT NULL DEFAULT ''`）与 `listen_ip`（`varchar(64) NOT NULL DEFAULT ''`），将 `uk_contract_proc_agent_arch` 演进为 `UNIQUE (agent_id, csg_endpoint, arch_process_id)`，将 `uk_contract_proc_agent_port` 演进为 `UNIQUE (agent_id, csg_endpoint, effective_listen_port) WHERE effective_listen_port > 0`；2. `contract_replay_tasks` 提升 D5 结构化解析列（`resolved_csg_endpoint`、`resolve_source`、`resolved_dial_addr`、`resolved_transport`、`resolved_pid`、`registered_dial_addr`、`dial_target_adapted`）；3. 不建独立环境实体表（Q2 拍板） |
 | **v1.16.0** | **2026-12-07** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §14 业务仓源码整改控制面模型（自有表扩展至 `48` 张）**：新增 C 类 `contract_remediation_plans`、`contract_product_remediation_tokens` 与 D 类 `contract_remediation_items`、`contract_remediation_executions`，严禁向 `architecture_elements` 建物理外键并全部纳入 `BusinessTableNames()` 与 `models/architecture_guard_test.go` |
 | **v1.15.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）新增 §13 全产品域隔离、逻辑架构归口与 N:M 物理绑定模型演进**：1. 新增只读共享模型 `PlatformArchElement`（`architecture_elements`，仅入 `SharedModels()`，严禁入 `OwnModels()`）；2. 彻底废除 `contract_subsystems`、`contract_functional_groups`、`contract_modules`、`contract_mig_backups` 4 张旧表；3. 新增 `contract_arch_profiles`、`contract_module_process_bindings` 与 `contract_product_ci_tokens` 3 张表（全库保持 **`44` 张 `contract_*` 自有表**）；4. 28 张 C 类表补齐 `product_id` 与 `(product_id, ...)` 复合唯一索引，跨系统关联统一切换为 `*_element_id` 软引用，废止跨库物理外键并放开 `contract_arch_processes.group_id` 可空 |
@@ -1840,3 +1842,23 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 
 
 
+---
+
+## 16. ADR-39 用例变异血缘、草稿隔离与双轨断言增量列演进（零新增物理表，维持 `48` 张自有表）(`M67 ~ M69`)
+
+严格维持 `OwnModels()` 47 张 + 分区表 `contract_rpc_records` = `48` 张 `contract_*` 自有表，全部增量列均带向后兼容默认值（存量记录自动归类为 `RECORDED` + `ACTIVE` + `BASELINE_DIFF`）：
+
+1. **`contract_golden_suite_items` (`models.GoldenSuiteItem`, #17) 增量 7 列与约束（`M67`）**：
+   - `origin_type` (`varchar(16) NOT NULL DEFAULT 'RECORDED'`)：`CHECK chk_contract_golden_item_origin` 限定 `'RECORDED' | 'MUTATED'`。
+   - `item_status` (`varchar(16) NOT NULL DEFAULT 'ACTIVE'`, 索引 `idx_contract_golden_item_status`)：`CHECK chk_contract_golden_item_status` 限定 `'ACTIVE' | 'DRAFT' | 'DISABLED'`。
+   - `parent_item_id` (`bigint NULL`, 索引 `idx_contract_golden_item_parent`, 自关联外键 `fk_contract_golden_item_parent REFERENCES contract_golden_suite_items(id) ON DELETE SET NULL`)：父用例删除后派生用例保持自包含可独立重放。
+   - `mutation_patch_json` (`jsonb NOT NULL DEFAULT '[]'`)：存储 `[]MutationPatch`（`target_scope`, `mock_index?`, `field_path`, `action`, `old_value?`, `new_value?`）。
+   - `verification_mode` (`varchar(24) NOT NULL DEFAULT 'BASELINE_DIFF'`)：`CHECK chk_contract_golden_item_verify_mode` 限定 `'BASELINE_DIFF' | 'ASSERTION_ONLY'`（`ASSERTION_ONLY` 与未试跑 `DRAFT` 落库时 `RawRspPacket` 传空非 nil 切片 `[]byte{}` 满足 `bytea NOT NULL`）。
+   - `assertion_rules_json` (`jsonb NOT NULL DEFAULT '[]'`)：存储 `[]AssertionRule`（`target`, `path?`, `operator`, `expected?`）。
+   - `strict_mock_match` (`boolean NOT NULL DEFAULT false`)：为 `true` 时双端禁用 `seqQueue` 顺序兜底与 `globalFallback`。
+   - `GoldenSuiteItemSummary` DTO 同步透出上述 7 个字段（严禁透出 `raw_*_packet`）。
+2. **`contract_replay_items` (`models.ReplayItem`, #15) 增量 4 列（`M67 ~ M68`）**：
+   - `req_fingerprint` (`varchar(64) NOT NULL DEFAULT ''`)：规范请求载荷与 `ScopedMocks` 组合 SHA-256 指纹，供 `BASELINE_DIFF` 采纳保存防篡改一致性校验。
+   - `verification_mode` (`varchar(24) NOT NULL DEFAULT 'BASELINE_DIFF'`)：快照记录本次评估采用的预言机模式。
+   - `assertion_results` (`jsonb NOT NULL DEFAULT '[]'`)：存储 `[]AssertionEvalResult`（含 Rule #0 与逐条规则的 `passed`/`actual`/`reason`）。
+   - `mock_match_warnings` (`jsonb NOT NULL DEFAULT '[]'`)：存储 `[]MockMatchWarning`（如 `SCOPED_SEQ_FALLBACK_ON_MUTATED`、`GLOBAL_FALLBACK_ON_MUTATED`）。

@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 数据面引擎与 CROS RPC 协议栈设计
 
 - **文档编号**：`02-data-plane-and-cros-rpc-engine.md`
-- **文档版本**：v1.12.0
-- **更新日期**：2026-11-28
+- **文档版本**：v1.13.0
+- **更新日期**：2026-12-09
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
-- **状态**：M1~M45 全量交付 (`✅ 已交付`)；**M46 (`ADR-31`) 数据面重放生产就绪扩展设计已冻结**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.33.0)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.15.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md) (v2.0.0)、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md) (v1.1.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)
+- **状态**：M1~M66 已交付 (`✅ 已交付`)；**依据 `ADR-39` (`M67 ~ M69`) 新增 CROS 帧无损重封包与双端 `strict_mock_match` 契约**
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md) (v2.0.0)、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md) (v1.1.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 与 [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) (v0.2.0)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.13.0** | **2026-12-09** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M68`）补齐数据面无损重封包与双端严格 Mock 匹配契约**：1. 新增 §9 `pkg/crosrpc/rebuilder.go`（`RebuildReqFrame`、`RebuildRspFrame` V1~V4 状态码布局与多分片收敛、`SynthesizeMockPair` 精确字节规范），严格维持 `pkg/crosrpc` 零 `.pb` 依赖；2. 新增 §10 `agentproto.ReplayIngressItem.StrictMockMatch` 与 `ScopedMockMatcher.SetRecordStrictMatch` 按 `RecordID` 禁用 `seqQueue`/`globalFallback` 契约 |
 | **v1.12.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）校准传输层与控制信封术语边界**：保留 L0 字节/带宽语义「流量」，将降噪章节中的帧级用词校准为「源头 RPC 帧降噪」与「非采集控制信封」 |
 | **v1.11.0** | **2026-11-28** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）补齐 Agent 数据面重放契约与探针守卫 (`D1` / `D5-2` / `P2-1`)**：1. §3.1/§3.2 正式定义结构化 `MockTraceEvent`、`ReplayItemDetail`（`RecordID`、`SeqNo`、`SNO`、`Status`、`LatencyUs`、`ActualRspHex`、`MockTrace`、`Error`）与 `ReplayTaskResultResp.Items`/`MockEvents`；2. §3.1 新增 `MsgTypeRspSeg` 多分片合并读取、单条 `TIMEOUT`/`EOF` 故障隔离与 TCP 注入连接重连重建，确保超时/取消/错误退出时仍完整返回已采集明细与 `ObservedEgressCalls`；3. 新增 `ebpf.Manager.IsProcessArmed` / `HasCapabilities` 探针就绪预检接口，缺口场景返回 `409 PROCESS_NOT_ARMED` 阻断无防护外泄重放 |
 | v1.5.0 | 2026-11-04 | 依据 ADR-11 / ADR-12 对齐全出站透明代理、`StreamFramer` SIMD 紧缩、首字节定戳与 `ScopedMockMatcher` 因果池设计 |
@@ -850,3 +851,34 @@ struct {
      - **永不拦截** `ucMsgType ∈ {5, 6, 7}` (`MNG` 管理帧，保留对端 `acProcName` 学习) 与非采集控制信封（`0x02..0x08`）；
      - 命中规则的 `REQ` 记录有界 `(connTuple, SNO)` 集合，使后续对应 `RSP / RSP_SEG`（含未填充 `ServiceName` 的分片应答）同步成对丢弃；
    - 被丢弃帧**不进入 `BoundedSessionBuffer`、不消耗 `MaxFrames` 配额**，停录时通过 `StopMonitorResp.FilteredNoiseFrames` 回传主控累计入库。
+
+---
+
+## 9. CROS RPC 帧无损重封包与 Mock 合成 (`pkg/crosrpc/rebuilder.go`, `ADR-39`)
+
+在保持 `pkg/crosrpc` 零 `.pb` / 零 `protobuf` / 零 `models` 依赖前提下，提供控制面变异载荷封包能力（注意 `RPC_COMM_HEAD_S` 24B 公共头**无校验和/CRC 字段**）：
+
+1. **`RebuildReqFrame(seedRawReq, newPayload []byte, newSNO uint64, refreshSendTime bool) ([]byte, error)`**：
+   - 调用 `ParsePacket(seedRawReq)` 校验 `!parsed.IsTruncated` 且 `parsed.Comm.MsgType == MsgTypeReq`（截断返 `ErrSeedFrameTruncated`，非 REQ 返 `ErrUnsupportedMsgType`）；
+   - 校验 `len(newPayload) <= MaxPayloadLen`；
+   - 原样拷贝源帧头部 `[0 : CommHeadLen+int(parsed.Comm.HeadLen)]`（完整保留 `ReqHead` V1~V5 及所有 8 字节对齐 `ExtendHeads`）；
+   - 重写 `CommHead.Length = uint32(parsed.Comm.HeadLen) + uint32(len(newPayload))`（偏移 `16:20` 大端）；若 `newSNO > 0` 则重写 `SNO`（偏移 `8:16` 大端）；若 `refreshSendTime && parsed.Req.ReqHeadLen >= 256` 则刷新 `SendTimeStamp`（偏移 `24+248 : 24+256`）；
+   - 拼接 `newPayload` 并调用 `ParsePacket` + `ValidateCommHead` 自检。
+2. **`RebuildRspFrame(seedRawRsp []byte, newStatusCode uint64, newPayload []byte) ([]byte, error)`**：
+   - 若 `seedRawRsp` 为多分片帧（`SplitFrames` > 1），取终结帧模板的 `[0 : CommHeadLen+int(Comm.HeadLen)]`；
+   - 按 `LookupRspLayout(rspSessionLen)` 定位 V1(156B)/V2(164B)/V3(188B)/V4(200B)：V1~V3 将 `uint32(newStatusCode)` 写入会话头偏移 `4:8`（溢出 `math.MaxUint32` 返 `ErrStatusCodeOverflow`），V4 将 `uint64(newStatusCode)` 写入 `layout.StatusCode64Offset`（`184:192`）；
+   - 置 `CommHead.MsgType = MsgTypeRsp (3)`、清零 `RspHead.RspMsgNo`、重算 `CommHead.Length = uint32(HeadLen) + uint32(len(newPayload))`，拼接 `newPayload` 后自检。
+3. **`SynthesizeMockPair(serviceName, operation string, reqPayload, rspPayload []byte, statusCode uint64, dstTag string) (agentproto.MockRuleDownstream, error)`**：
+   - 注意：`pkg/crosrpc` 仅输出原始双帧切片 `BuildSynthesizedReqFrame` / `BuildSynthesizedRspFrame`（或由无依赖上层组装为 `agentproto.MockRuleDownstream`，确保 `pkg/agentproto` 与 `pkg/crosrpc` 零循环依赖）；
+   - 构造最小合法 `CommHead(24B)` + `ReqHead V1(160B)` + `reqPayload` 与 `CommHead(24B)` + `RspHead V4(200B)` + `rspPayload` 并经 `ParsePacket` 双帧校验。
+
+---
+
+## 10. Agent 侧双端 `strict_mock_match` 严格匹配隔离 (`ADR-39`)
+
+1. **协议扩展 (`pkg/agentproto/protocol.go`)**：`ReplayIngressItem` 新增 `StrictMockMatch bool`（`json:"strict_mock_match,omitempty"`）。
+2. **局部池严格模式 (`pkg/replay/matcher.go`)**：
+   - `ScopedMockMatcher` 新增 `strictRecords map[uint64]bool` 与 `SetRecordStrictMatch(recordID uint64, strict bool)`；
+   - `matchInPool(..., strict bool, ...)` 当 `strict == true` 时禁止消费 `seqQueue` / `anySeqQueue`（`ORDER_FALLBACK`）；
+   - `MatchAndHealWithDstTag` 检查 `m.strictRecords[m.activeRecordID]`：若为 `true`，局部池精确哈希未命中时**跳过 `m.globalFallback`**，直接判定 `MOCK_MISS` 并保持静默零外泄。
+3. **执行器注入 (`pkg/replay/executor.go` & `internal/agent/server/http_server.go`)**：在构造 `matcher` 时遍历 `req.IngressItems`，凡 `it.StrictMockMatch == true` 即注册 `matcher.SetRecordStrictMatch(it.RecordID, true)`；同时澄清 `CSGStrategy` 四种策略下出站连接均受 `EgressProxy` `REPLAY_MOCK` 接管，严禁任何“跳过沙箱直连真实下游”开关。

@@ -1,16 +1,18 @@
 # 架构与活体契约治理 (`code-contract`) HTTP / SSE 与主从通信接口契约规范
 
 - **文档编号**：`01-http-api-contract.md`
-- **文档版本**：v1.21.0
-- **更新日期**：2026-12-08
+- **文档版本**：v1.22.0
+- **更新日期**：2026-12-09
 - **归属阶段**：阶段三：接口与数据契约冻结 (`03-api`)
-- **状态**：M1~M63 接口全量交付 (`✅ 已交付`)；**依据 `ADR-38` (`M64 ~ M66`) 冻结 Proto 归属物化、缺口导出、重复供给闭环与 `SCHEMA_IMPORT` 只读图层接口契约**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.12.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.15.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.21.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-37`](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)
+- **状态**：M1~M66 接口全量交付 (`✅ 已交付`)；**依据 `ADR-39` (`M67 ~ M69`) 冻结用例变异工坊 10 个 HTTP 端点与增量 DTO 契约**
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.13.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.16.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.23.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.19.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.22.0** | **2026-12-09** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M69`）新增 §20 用例变异工坊、单包变异试跑、声明式断言与草稿流转接口契约**：冻结 10 个新端点、422 字段级校验信封（`field_errors`）及 `GoldenSuiteDTO`/`GoldenSuiteItemSummary`/`ReplayItem`/`ProtoFieldNodeDTO`/`ReplayIngressItem` 增量契约 |
+| **v1.21.0** | **2026-12-08** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)（`M64 ~ M66`）新增 §19 Proto 归属物化、缺口导出、重复供给闭环与 `SCHEMA_IMPORT` 只读图层接口契约** |
 | **v1.20.0** | **2026-12-07** | **依据 [`ADR-37` v0.4.0](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)（`M63` P2 体验增强，严格零 DDL）扩展多租户环境健康与消歧接口**：1. §2.4 扩展 `GET /api/agents/:id/environments`：单环境新增 `health_status`（`HEALTHY\|DRIFTED\|DEGRADED\|OFFLINE`）、`ready_process_count`、`stale_process_count`、`drift_count`、`last_drift_at`，顶层附带 `recent_drift_events`；2. §2.4 新增 `GET /api/agents/:id/drift-events`（支持 `?csg_endpoint=` 与 `?limit=`，严格执行 `SHARED`/`PRIVATE` Anti-IDOR `403`）；3. §2.6/§2.8 明确 `409 AMBIGUOUS_TARGET` 返回结构化 `candidates: []DialTargetCandidate` 与前端一键选定 `explicit_dial_addr` 重试契约 |
 | **v1.18.0** | **2026-12-07** | **依据 [`ADR-37` v0.4.0](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)（`M61` P0）更新重放与门禁契约**：1. §1.3 修正 `422 CSG_DATAPLANE_MESH_UNSUPPORTED` 口径为全策略统一拦截并直接引导修复 K7 `cros_tcpadapter`（移除误导的切换 `MOCK_SERVER` 提示），新增 `409 DIAL_TARGET_DRIFT`、`409 AMBIGUOUS_TARGET`、`404 SERVICE_NOT_PUBLISHED`、`409 PROCESS_NOT_ARMED`；2. §2.6/§2.8/§3 补充可选 `explicit_dial_addr`、`strict_dial_target` 及 `CSGSandboxReport` D5 解析快照字段 |
 | **v1.17.0** | **2026-12-07** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §18 业务仓 Proto 源码整改与分产品 `X-Remediation-Token` 契约接口**：冻结 `RemediationPlan v1`、`ExecutionReport v1`、6 个 `/api/remediation/*` 控制面接口与 `/api/admin/remediation-token/*` 机器凭据接口 |
@@ -670,4 +672,31 @@
 5. **`POST /api/discovery/enroll`**（`M65`）：当 `global.ownership_attribution.auto_claim_on_enroll = true` 时，为每个进程构造 `ProtoMatchSupplyHint` 并调用 `MatchWithHint`，仅在命中 `EXACT`、目标 `ProtoFile.owner_match_status == MATCHED_EXACT`、目标模块为 `BUSINESS`、`!claim_locked` 且满足 `I4'` 时同步自动认领服务（置 `auto_claimed = true`）并按需补绑宿主进程；返回新增 `auto_claimed_services` 计数。
 6. **`POST /api/arch/services/unclaim`**（`M65`）：人工取消认领时同步置 `claim_locked = true`（可选参数 `lock_auto_claim?: bool`，默认 `true`），防止后续自动重覆写。
 7. **`GET /api/arch/topology/graph`**（`M66`）：`edges[]` 新增 `dep_source`（`MANUAL` | `AUTO_CSG_SYNTH` | `AUTO_RPC_ATTR`）与 `decision_locked` 标记；`contract_module_dependencies` 仍只包含运行期 RPC 依赖，模型 `import` 边独立走 `GET /api/topology/schema-imports`。
+
+---
+
+## 20. 用例变异工坊、单包试跑、双轨断言与草稿隔离 API (`ADR-39` / `M67 ~ M69`)
+
+所有新增路由均挂载于 `prod` 分组（`RejectQueryTokenMiddleware` + `BuildAuthMiddleware` 未登录返 `401` + `ProductContextMiddleware`），严格校检 `product_id`、源会话/Agent `SHARED`/`PRIVATE` Anti-IDOR（越权返 `403`）及 Agent 单机排他租约（争抢返 `409`）。
+
+### 20.1 控制面 HTTP 接口清单
+
+| 方法 | 路径 | 权限 | 核心入参 / 出参契约 | 错误码边界 |
+| :--- | :--- | :---: | :--- | :--- |
+| `GET` | `/api/rpc-records/:id/mutation-context` | `ScopeReadGuard` + `ProductCtx` | **入口 A 上下文**：仅放行 `INGRESS && IsReplayable && !IsTruncated`；返回 `seed_meta`, `req_payload_json`（`UseProtoNames: true`）, `rsp_payload_json`, `baseline_status`, `req_head_summary`, `scoped_mocks[]`, `schema_tree`, `seed_has_unknown_fields`, `eligible`, `ineligible_reason` | 跨产品/不存在 `404`；私有会话越权 `403` |
+| `GET` | `/api/golden-suites/:id/items/:itemId/mutation-context` | `JWT` + `ProductCtx` | **入口 B 上下文**：仅读自包含快照（不回查 `contract_rpc_records`），额外返回 `item_summary`, `mutation_patch_json`, `verification_mode`, `assertion_rules_json`, `strict_mock_match`, `schema_drifted_paths` | `404` |
+| `GET` | `/api/proto-operations/schema-tree/by-method` | `JWT` + `ProductCtx` | Query: `service_name`, `operation`；经 `Registry.LookupOperationForProduct` 按 `ADR-34` 映射返回 `OperationSchemaTreeDTO` | 缺失参数 `400`；未找到 `404` |
+| `POST` | `/api/mutation-workbench/preview` | `ScopeReadGuard` + `ProductCtx` | Body: `{ source_type: "RECORD"\|"SUITE_ITEM", source_id, req_payload_json, scoped_mock_overrides? }`；返回 `200`: `{ req_payload_bytes, req_payload_sha256, req_fingerprint, mutation_patches, scoped_mocks }` | `422` 含 `code` + `field_errors: []FieldValidationError` |
+| `POST` | `/api/replay-tasks/mutate-debug` | `ScopeReadGuard` + `ProductCtx` | Body: `{ source_type, source_id, target_process_id, csg_strategy, csg_addr?, explicit_dial_addr?, strict_dial_target?, req_payload_json, scoped_mock_overrides?, strict_mock_match?, timeout_ms? }`；返回 `201 Created`: `{ task, req_fingerprint, mutation_patches }` | `403` / `404` / `409`（租约 / `AMBIGUOUS_TARGET` / `DIAL_TARGET_DRIFT` / `PROCESS_NOT_ARMED`） / `422`（`CSG_DATAPLANE_MESH_UNSUPPORTED` / 校验错误） |
+| `POST` | `/api/golden-suites/mutate` | `JWT`（`DRAFT`） / `ElementOwnerOrAdmin`（`ACTIVE`/`DISABLED`） | Body: `{ suite_id?, new_suite?, source_type, source_id, name, item_status?, verification_mode, adopted_replay_item_id?, assertion_rules_json?, req_payload_json, scoped_mock_overrides?, strict_mock_match?, mask_rules_json? }`；在 `SELECT ... FOR UPDATE` 套件行锁下分配 `order_no` 并落库 | 非负责人写 `ACTIVE` 返 `403`；`BASELINE_DIFF` 无匹配 `req_fingerprint` 试跑或断言非法返 `422` |
+| `PUT` | `/api/golden-suites/:id/items/:itemId/mutation` | `JWT`（本人 `DRAFT`） / `ElementOwnerOrAdmin`（`ACTIVE`/`DISABLED`） | **二次编辑已有 `MUTATED` 用例**：同 `mutate` 校验规则；严禁编辑 `RECORDED` 用例 | 编辑 `RECORDED` 返 `422`；越权返 `403` |
+| `POST` | `/api/golden-suites/:id/items/:itemId/generate-drafts` | `JWT` + `ProductCtx` | Body: `{ field_paths?: string[], max_drafts?: int }`；分析整型/串/数组边界与套件未覆盖枚举，生成合法二进制帧的 `DRAFT` 用例清单（不计入 `GoldenSuite.item_count`） | `404` / `422` |
+| `POST` | `/api/golden-suites/:id/execute-drafts` | `ScopeReadGuard` + `ProductCtx` | Body: `{ env_agent_id, item_ids: uint64[], csg_strategy?, csg_addr?, explicit_dial_addr?, strict_dial_target?, timeout_ms? }`；强制以 `TriggerSource = 'SINGLE_DEBUG'` 异步试跑选定 `DRAFT` 用例并回写 `req_fingerprint` | `400`（无匹配草稿） / `403` / `409` / `422` |
+| `PATCH` | `/api/golden-suites/:id/items/batch-status` | `ElementOwnerOrAdmin`（目标为 `ACTIVE`/`DISABLED`） | Body: `{ item_ids: uint64[], target_status: "ACTIVE"\|"DISABLED"\|"DRAFT", adopt_replay_task_id?: uint64 }`；转正为 `ACTIVE` 时执行 D3 完整性检查并重算 `item_count` | 非负责人转正/停用返 `403`；缺基线且非合法断言返 `422` |
+
+### 20.2 前置 `422` 拒收错误码与增量 DTO 契约
+
+1. **前置 `422` 校验错误码**：`SEED_FRAME_TRUNCATED`、`UNSUPPORTED_MSG_TYPE`、`STREAMING_UNSUPPORTED`、`SCHEMA_NOT_FOUND`、`ONEWAY_MUTATION_UNSUPPORTED`、`PAYLOAD_TOO_LARGE`、`FINGERPRINT_MISMATCH`、`SCHEMA_VALIDATION_FAILED`（附 `field_errors: [{ field_path, code, message }]`）。
+2. **`GoldenSuiteDTO` & `GoldenSuiteItemSummary`**：`GoldenSuiteDTO` 新增 `draft_item_count`（`ItemCount` 仅统计 `item_status = 'ACTIVE'`）；`GoldenSuiteItemSummary` 同步透出 `origin_type`、`item_status`、`parent_item_id`、`mutation_patch_json`、`verification_mode`、`assertion_rules_json`、`strict_mock_match`。
+3. **`ReplayItem` & `ProtoFieldNodeDTO` & `ReplayIngressItem`**：`ReplayItem` 新增 `req_fingerprint`、`verification_mode`、`assertion_results`、`mock_match_warnings`；`ProtoFieldNodeDTO` 双命名新增 `enumValues`/`oneofGroup`/`mapKeyKind`/`mapValueKind`/`mapValueEnumValues`/`protoSyntax`/`isExplicitOptional`；Agent 协议 `ReplayIngressItem` 新增 `strict_mock_match`。
 

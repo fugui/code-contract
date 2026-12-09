@@ -12,21 +12,21 @@
 ```text
 docs/
 ├── 01-features/     # 特性与需求边界：特性清单矩阵 (Feature Matrix)、系统理念文章、P0~P2 优先级与 Non-Goals
-│   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-59) 与验收场景 (SC-01~SC-38) (v2.35.0)
+│   ├── 01-feature-matrix.md                       # 阶段一：需求范围、五大能力主线、核心特性矩阵 (F-01~F-61) 与验收场景 (SC-01~SC-40) (v2.36.0)
 │   └── 02-living-contract-philosophy.md           # 系统理念：《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》
 ├── 02-design/       # 系统技术架构 (SDD)：双子系统边界、数据面引擎、业务拓扑与数据模型
 │   ├── 01-system-architecture.md                  # 【总览篇】系统总体架构、6 组 16 项双模拓扑、五线映射、产品域隔离、共享 Git 流水线与源码整改闭环 (v1.17.0)
-│   ├── 02-data-plane-and-cros-rpc-engine.md       # 【数据面篇】CROS RPC 协议栈、Agent eBPF 采集、结构化 ReplayResult/RspSeg 重放引擎与探针就绪守卫 (v1.12.0)
+│   ├── 02-data-plane-and-cros-rpc-engine.md       # 【数据面篇】CROS RPC 协议栈、帧重封包、Agent eBPF 采集、结构化重放与双端 strict_mock_match (v1.13.0)
 │   ├── 03-architecture-elements-and-topology.md   # 【业务篇】架构元素只读 SSOT (code-bench)、N:M 物理绑定、统一目录 (/proto-catalog) 五态雷达、三通道推荐与单层平铺拓扑 (v1.15.0)
-│   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、ProductContextMiddleware、分产品流水线/缓存/SSE、绑定工作台、源码整改工作台与 reset-db 契约 (v1.21.0)
-│   ├── 05-database-schema.md                      # 【数据模型篇】48 张自有 contract_* 表 GORM 字典、产品域强隔离、源码整改 C/D 表与分区并发索引 (v1.16.0)
+│   ├── 04-control-plane-and-web-console.md        # 【管理面篇】Server 控制面、ProductContextMiddleware、用例变异工坊与双轨预言机、绑定工作台与 reset-db 契约 (v1.23.0)
+│   ├── 05-database-schema.md                      # 【数据模型篇】48 张自有 contract_* 表 GORM 字典、产品域强隔离、ADR-38/39 增量列与分区并发索引 (v1.19.0)
 │   ├── 06-agent-observability-and-self-healing-design.md # 【运维可观测与自愈篇】Agent 探针特权感知、体检诊断与全链路闭环自愈设计
 │   ├── 07-proto-source-remediation-rules-policy.md # 【源码整改规则篇】源码整改低打扰策略、L1/L2/L3 生效规则、静默跳过与 SPEC-* 白名单规范 (v1.0.0)
 │   └── 08-adr38-domain-model-uml.md               # 【领域模型 UML 篇】ADR-38 代码仓、服务供给、逻辑架构与物理进程领域模型全景 UML 图解 (v1.0.0)
 ├── 03-api/          # 接口与数据契约：RESTful / SSE API 签名、主从信道契约、RBAC 权限与审计规范
-│   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含产品上下文协议、N:M 绑定/推荐接口、源码整改与 X-Remediation-Token 接口）、主从 HTTP/WS 与已下线路由清单 (v1.17.0)
-├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~60 依赖拓扑、任务作战卡与自动化验收标准 (AC)
-│   ├── 01-roadmap.md                              # 【工程路线图】M1~M60 交付规划、DAG 拓扑、F-01~F-59 / SC-01~SC-38 覆盖矩阵与安全质量门禁 (v1.27.0)
+│   └── 01-http-api-contract.md                    # 【API 契约】控制面 REST/SSE 字典（含产品上下文、归属物化、用例变异工坊 10 端点）、主从 HTTP/WS 与已下线路由清单 (v1.22.0)
+├── 04-tasks/        # TDD 实施规划与验收：Milestone 1~69 依赖拓扑、任务作战卡与自动化验收标准 (AC)
+│   ├── 01-roadmap.md                              # 【工程路线图】M1~M69 交付规划、DAG 拓扑、F-01~F-61 / SC-01~SC-40 覆盖矩阵与安全质量门禁 (v1.30.0)
 │   ├── 02-m1-crosrpc-and-domain-models.md         # 【M1 作战卡】协议栈 (pkg/crosrpc)、信封协议与 13 张表/分区管理器
 │   ├── 03-m2-arch-proto-and-agent-control.md      # 【M2 作战卡】三级架构元素、.pb 动态编解码与公私域 Agent 排他租约管控
 │   ├── 04-m3-agent-dataplane-ebpf-and-replay.md   # 【M3 作战卡】数据面 Agent 信道、cilium/ebpf 采集与零 .pb 二进制自愈重放
@@ -90,7 +90,10 @@ docs/
 │   ├── 62-m60-remediation-dashboard-notifications-and-e2e.md        # 【M60 作战卡 | ✅ 已交付】大盘收敛率卡片、站内通知联动与全链路验收 (ADR-35)
 │   ├── 66-m64-proto-ownership-materialization-and-duplicate-closure.md # 【M64 作战卡 | ✅ 已交付】设计期 Proto 归属物化、子系统回退与重复供给闭环 (ADR-38 P0)
 │   ├── 67-m65-tier1c-supply-hint-auto-claim-and-process-binding.md   # 【M65 作战卡 | ✅ 已交付】Tier 1c 供给消歧、服务自动认领与进程高置信自动绑定 (ADR-38 P1)
-│   └── 68-m66-auto-dep-synthesis-and-schema-import-topology.md      # 【M66 作战卡 | ✅ 已交付】逻辑依赖自动合成、SCHEMA_IMPORT 分层图层与拓扑自动生长 (ADR-38 P2)
+│   ├── 68-m66-auto-dep-synthesis-and-schema-import-topology.md      # 【M66 作战卡 | ✅ 已交付】逻辑依赖自动合成、SCHEMA_IMPORT 分层图层与拓扑自动生长 (ADR-38 P2)
+│   ├── 69-m67-mutation-workbench-mvp-and-strict-codec.md            # 【M67 作战卡 | 🚧 进行中】用例变异工坊 MVP、严格 Schema 编解码与试跑定基线 (ADR-39 P1)
+│   ├── 70-m68-assertion-oracle-downstream-mock-and-strict-match.md  # 【M68 作战卡 | ⏳ 待启动】声明式断言预言机、下游 Mock 变异与双端严格匹配 (ADR-39 P2)
+│   └── 71-m69-draft-isolation-boundary-generation-and-e2e.md        # 【M69 作战卡 | ⏳ 待启动】草稿态隔离、边界裂变转正与 SC-40 端到端闭环 (ADR-39 P3)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦
@@ -130,7 +133,7 @@ docs/
 │   ├── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[已实施] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.2.0，M53~M57 已交付)
 │   ├── 37-tenant-environment-binding-and-live-dial-target-adr.md     # ADR-37：[草案待评审] 同机多租户环境归属与重放目标运行时自动发现适配架构决策 (v0.4.0)
 │   ├── 38-proto-ownership-materialization-and-automated-topology-adr.md # ADR-38：[已实施] 基于 (repo_id, subdirectory) 连接键物化的 Proto 归属自动推导与架构拓扑自动生成架构决策 (v0.2.1)
-│   └── 39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md # ADR-39：[草案待评审] 基于录制 RPC 请求的 Schema 约束变异、派生黄金用例与双栏交互工坊架构决策 (v0.1.0)
+│   └── 39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md # ADR-39：[实施中] 基于录制 RPC 请求的 Schema 约束变异、派生黄金用例与双栏交互工坊架构决策 (v0.2.0)
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
 │   ├── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告
