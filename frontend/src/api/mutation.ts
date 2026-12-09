@@ -9,6 +9,7 @@ import type {
   MutationSeedSourceType,
   OperationSchemaTreeDTO,
   ScopedMockRuleDTO,
+  StructuredMockMutation,
   UpdateMutatedItemPayload,
 } from '../types';
 
@@ -45,6 +46,7 @@ export async function previewMutationWorkbench(payload: {
   source_id: number;
   req_payload_json: Record<string, unknown>;
   scoped_mock_overrides?: ScopedMockRuleDTO[];
+  scoped_mock_mutations?: StructuredMockMutation[];
 }): Promise<MutationPreviewResponse> {
   return apiRequestWithErrorPayload<MutationPreviewResponse>('/mutation-workbench/preview', {
     method: 'POST',

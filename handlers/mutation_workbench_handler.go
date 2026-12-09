@@ -477,6 +477,7 @@ func GetRpcRecordMutationContext(c *gin.Context) {
 		"baseline_status":         rec.StatusCode,
 		"req_head_summary":        buildReqHeadSummary(rec.RawReqPacket),
 		"scoped_mocks":            snap.ScopedMocks,
+		"decoded_scoped_mocks":    diff.DecodeScopedMocksForContext(dec, effPID, snap.ScopedMocks),
 		"schema_tree":             tree,
 		"seed_has_unknown_fields": snap.SeedHasUnknown,
 		"eligible":                eligible,
@@ -573,6 +574,7 @@ func GetGoldenSuiteItemMutationContext(c *gin.Context) {
 		"baseline_status":         item.BaselineStatus,
 		"req_head_summary":        buildReqHeadSummary(item.RawReqPacket),
 		"scoped_mocks":            snap.ScopedMocks,
+		"decoded_scoped_mocks":    diff.DecodeScopedMocksForContext(dec, effPID, snap.ScopedMocks),
 		"schema_tree":             tree,
 		"seed_has_unknown_fields": snap.SeedHasUnknown,
 		"mutation_patch_json":     snap.MutationPatches,
@@ -617,6 +619,7 @@ func PreviewMutationWorkbench(c *gin.Context) {
 		SourceID            uint64                          `json:"source_id" binding:"required"`
 		ReqPayloadJSON      json.RawMessage                 `json:"req_payload_json" binding:"required"`
 		ScopedMockOverrides []agentproto.MockRuleDownstream `json:"scoped_mock_overrides"`
+		ScopedMockMutations []diff.StructuredMockMutation   `json:"scoped_mock_mutations"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数校验失败: " + err.Error()})
@@ -661,14 +664,25 @@ func PreviewMutationWorkbench(c *gin.Context) {
 	if req.ScopedMockOverrides != nil {
 		effectiveMocks = req.ScopedMockOverrides
 	}
+	allPatches := append([]models.MutationPatch{}, built.Patches...)
+	if len(req.ScopedMockMutations) > 0 {
+		mutMocks, mockPatches, mErr := diff.ApplyStructuredMockMutations(dec, effPID, effectiveMocks, req.ScopedMockMutations)
+		if mErr != nil {
+			writeMutationErrorResponse(c, mErr)
+			return
+		}
+		effectiveMocks = mutMocks
+		allPatches = append(allPatches, mockPatches...)
+	}
 	fingerprint := diff.ComputeMutationReqFingerprint(built.MutatedPayload, effectiveMocks)
 
 	c.JSON(http.StatusOK, gin.H{
-		"req_payload_bytes":  len(built.MutatedPayload),
-		"req_payload_sha256": built.MutatedPayloadSHA256,
-		"req_fingerprint":    fingerprint,
-		"mutation_patches":   built.Patches,
-		"scoped_mocks":       effectiveMocks,
+		"req_payload_bytes":    len(built.MutatedPayload),
+		"req_payload_sha256":   built.MutatedPayloadSHA256,
+		"req_fingerprint":      fingerprint,
+		"mutation_patches":     allPatches,
+		"scoped_mocks":         effectiveMocks,
+		"decoded_scoped_mocks": diff.DecodeScopedMocksForContext(dec, effPID, effectiveMocks),
 	})
 }
 
@@ -719,6 +733,7 @@ type mutateGoldenItemReq struct {
 	AssertionRulesJSON  []models.AssertionRule          `json:"assertion_rules_json"`
 	ReqPayloadJSON      json.RawMessage                 `json:"req_payload_json" binding:"required"`
 	ScopedMockOverrides []agentproto.MockRuleDownstream `json:"scoped_mock_overrides"`
+	ScopedMockMutations []diff.StructuredMockMutation   `json:"scoped_mock_mutations"`
 	StrictMockMatch     bool                            `json:"strict_mock_match"`
 	MaskRulesJSON       []models.MaskRule               `json:"mask_rules_json"`
 }
@@ -833,6 +848,16 @@ func MutateGoldenSuite(c *gin.Context) {
 	if req.ScopedMockOverrides != nil {
 		effectiveMocks = req.ScopedMockOverrides
 	}
+	allPatches := append([]models.MutationPatch{}, built.Patches...)
+	if len(req.ScopedMockMutations) > 0 {
+		mutMocks, mockPatches, mErr := diff.ApplyStructuredMockMutations(dec, effPID, effectiveMocks, req.ScopedMockMutations)
+		if mErr != nil {
+			writeMutationErrorResponse(c, mErr)
+			return
+		}
+		effectiveMocks = mutMocks
+		allPatches = append(allPatches, mockPatches...)
+	}
 	reqFingerprint := diff.ComputeMutationReqFingerprint(built.MutatedPayload, effectiveMocks)
 
 	rawRspPacket, baselineStatus, rspSegCount, oracleErr := resolveMutationOracleForSave(
@@ -869,8 +894,8 @@ func MutateGoldenSuite(c *gin.Context) {
 	if err != nil || len(snap.CSGSnapshots) == 0 {
 		csgSnapsJSON = []byte("[]")
 	}
-	patchesJSON, err := json.Marshal(built.Patches)
-	if err != nil || len(built.Patches) == 0 {
+	patchesJSON, err := json.Marshal(allPatches)
+	if err != nil || len(allPatches) == 0 {
 		patchesJSON = []byte("[]")
 	}
 	assertionsJSON, err := json.Marshal(req.AssertionRulesJSON)
@@ -1017,6 +1042,7 @@ func UpdateGoldenSuiteItemMutation(c *gin.Context) {
 		AssertionRulesJSON  []models.AssertionRule          `json:"assertion_rules_json"`
 		ReqPayloadJSON      json.RawMessage                 `json:"req_payload_json" binding:"required"`
 		ScopedMockOverrides []agentproto.MockRuleDownstream `json:"scoped_mock_overrides"`
+		ScopedMockMutations []diff.StructuredMockMutation   `json:"scoped_mock_mutations"`
 		StrictMockMatch     *bool                           `json:"strict_mock_match"`
 		MaskRulesJSON       []models.MaskRule               `json:"mask_rules_json"`
 	}
@@ -1094,6 +1120,15 @@ func UpdateGoldenSuiteItemMutation(c *gin.Context) {
 	if req.ScopedMockOverrides != nil {
 		effectiveMocks = req.ScopedMockOverrides
 	}
+	if len(req.ScopedMockMutations) > 0 {
+		mutMocks, mockPatches, mErr := diff.ApplyStructuredMockMutations(dec, effPID, effectiveMocks, req.ScopedMockMutations)
+		if mErr != nil {
+			writeMutationErrorResponse(c, mErr)
+			return
+		}
+		effectiveMocks = mutMocks
+		patches = append(patches, mockPatches...)
+	}
 	newFingerprint := diff.ComputeMutationReqFingerprint(built.MutatedPayload, effectiveMocks)
 
 	var prevPayload []byte
@@ -1153,7 +1188,7 @@ func UpdateGoldenSuiteItemMutation(c *gin.Context) {
 				rules = nil
 			}
 		}
-		if vErr := validateBasicAssertionRules(dec, effPID, item.ServiceName, item.Operation, rules); vErr != nil {
+		if vErr := diff.ValidateAssertionRules(dec, effPID, item.ServiceName, item.Operation, rules); vErr != nil {
 			writeMutationErrorResponse(c, vErr)
 			return
 		}
@@ -1268,7 +1303,7 @@ func resolveMutationOracleForSave(
 		return verifyAndAdoptReplayItem(ctx, db, productID, archProcID, serviceName, operation, expectedFingerprint, *adoptedReplayItemID, userID, isAdmin)
 
 	case models.VerificationModeAssertionOnly:
-		if err := validateBasicAssertionRules(dec, productID, serviceName, operation, assertionRules); err != nil {
+		if err := diff.ValidateAssertionRules(dec, productID, serviceName, operation, assertionRules); err != nil {
 			return nil, 0, 1, err
 		}
 		return []byte{}, 0, 1, nil
@@ -1340,44 +1375,6 @@ func verifyAndAdoptReplayItem(
 		segCount = len(frames)
 	}
 	return copied, uint64(rItem.ActualStatus), segCount, nil
-}
-
-func validateBasicAssertionRules(dec *decoder.Registry, productID uint, serviceName, operation string, rules []models.AssertionRule) error {
-	if len(rules) == 0 {
-		return &diff.MutationValidationError{
-			Code:    diff.ErrCodeSchemaValidationFailed,
-			Message: "ASSERTION_ONLY 模式至少需要 1 条业务断言规则",
-		}
-	}
-	if dec == nil {
-		return &diff.MutationValidationError{
-			Code:    diff.ErrCodeSchemaNotFound,
-			Message: "Schema 解码注册表未就绪",
-		}
-	}
-	op := dec.LookupOperationForProduct(productID, serviceName, operation)
-	if op == nil || op.RspDesc == nil {
-		return &diff.MutationValidationError{
-			Code:    diff.ErrCodeSchemaNotFound,
-			Message: fmt.Sprintf("未找到方法 [%s.%s] 的响应 Output Schema，无法配置断言", serviceName, operation),
-		}
-	}
-	for _, r := range rules {
-		target := strings.ToUpper(strings.TrimSpace(r.Target))
-		if target != "STATUS_CODE" && target != "RSP_FIELD" {
-			return &diff.MutationValidationError{
-				Code:    diff.ErrCodeSchemaValidationFailed,
-				Message: fmt.Sprintf("非法的断言目标 %q", r.Target),
-			}
-		}
-		if strings.TrimSpace(r.Operator) == "" {
-			return &diff.MutationValidationError{
-				Code:    diff.ErrCodeSchemaValidationFailed,
-				Message: "断言规则 operator 不能为空",
-			}
-		}
-	}
-	return nil
 }
 
 func writeMutationErrorResponse(c *gin.Context, err error) {

@@ -182,3 +182,66 @@ func TestAgentBinaryZeroDBAndZeroPBDependency(t *testing.T) {
 		}
 	}
 }
+
+func TestScopedMockMatcher_StrictMockMatch_BlocksSeqAndGlobalFallback(t *testing.T) {
+	matcher := NewScopedMockMatcher()
+	matcher.SetActiveRecordID(501)
+	matcher.SetRecordStrictMatch(501, true)
+
+	traceBuff := [16]byte{9, 8, 7}
+	scopedReq := buildTestReqPacket(1, "dophi.stock.StockService", "Deduct", crosrpc.ReqTypeSync, traceBuff, 1000, []byte(`{"qty":1}`))
+	scopedRsp := buildTestRspPacket(1, crosrpc.MsgTypeRsp, 156, "dophi.stock.StockService", "Deduct", 0, []byte("scoped-ok"))
+	if err := matcher.RegisterScopedDownstreamRule(501, agentproto.MockRuleDownstream{
+		ReqPacket:  scopedReq,
+		RspPackets: [][]byte{scopedRsp},
+	}); err != nil {
+		t.Fatalf("RegisterScopedDownstreamRule failed: %v", err)
+	}
+
+	globalReq := buildTestReqPacket(2, "dophi.stock.StockService", "Deduct", crosrpc.ReqTypeSync, traceBuff, 1000, []byte(`{"qty":99}`))
+	globalRsp := buildTestRspPacket(2, crosrpc.MsgTypeRsp, 156, "dophi.stock.StockService", "Deduct", 0, []byte("global-rsp"))
+	if err := matcher.RegisterGlobalFallbackRule(agentproto.MockRuleDownstream{
+		ReqPacket:  globalReq,
+		RspPackets: [][]byte{globalRsp},
+	}); err != nil {
+		t.Fatalf("RegisterGlobalFallbackRule failed: %v", err)
+	}
+
+	// 1. Live request with exact payload {"qty":1} -> MatchHitScoped
+	exactLive := buildTestReqPacket(10, "dophi.stock.StockService", "Deduct", crosrpc.ReqTypeSync, traceBuff, 2000, []byte(`{"qty":1}`))
+	resExact, err := matcher.MatchAndHealWithDst(exactLive, "")
+	if err != nil || resExact.Result != MatchHitScoped {
+		t.Fatalf("expected MatchHitScoped for exact payload, got res=%+v err=%v", resExact, err)
+	}
+
+	// 2. Re-register exact rule under record 502 (strict=true), live request with {"qty":99} ->
+	// must NOT hit seqQueue OR globalFallback, must return MatchMiss!
+	matcher.SetActiveRecordID(502)
+	matcher.SetRecordStrictMatch(502, true)
+	if err := matcher.RegisterScopedDownstreamRule(502, agentproto.MockRuleDownstream{
+		ReqPacket:  scopedReq,
+		RspPackets: [][]byte{scopedRsp},
+	}); err != nil {
+		t.Fatalf("RegisterScopedDownstreamRule 502 failed: %v", err)
+	}
+
+	missLive := buildTestReqPacket(11, "dophi.stock.StockService", "Deduct", crosrpc.ReqTypeSync, traceBuff, 2000, []byte(`{"qty":99}`))
+	resMiss, err := matcher.MatchAndHealWithDst(missLive, "")
+	if err != nil || resMiss.Result != MatchMiss {
+		t.Fatalf("expected MatchMiss under StrictMockMatch=true even when seqQueue & globalFallback have entries, got res=%+v err=%v", resMiss, err)
+	}
+
+	// 3. Compare with record 503 (strict=false) -> falls back to seqQueue as before
+	matcher.SetActiveRecordID(503)
+	matcher.SetRecordStrictMatch(503, false)
+	if err := matcher.RegisterScopedDownstreamRule(503, agentproto.MockRuleDownstream{
+		ReqPacket:  scopedReq,
+		RspPackets: [][]byte{scopedRsp},
+	}); err != nil {
+		t.Fatalf("RegisterScopedDownstreamRule 503 failed: %v", err)
+	}
+	resSeq, err := matcher.MatchAndHealWithDst(missLive, "")
+	if err != nil || resSeq.Result != MatchHitScopedSeq {
+		t.Fatalf("expected MatchHitScopedSeq when StrictMockMatch=false, got res=%+v err=%v", resSeq, err)
+	}
+}

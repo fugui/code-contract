@@ -19,6 +19,7 @@ import (
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/crosrpc"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -813,6 +814,8 @@ func (s *ReplayScheduler) RediffTask(
 		var exchangeType string
 		var itemIgnorePaths []string
 		itemIgnorePaths = append(itemIgnorePaths, baseIgnorePaths...)
+		verMode := item.VerificationMode
+		var assertionRules []models.AssertionRule
 
 		if item.RecordID != nil {
 			var baseRec models.RpcRecord
@@ -826,6 +829,20 @@ func (s *ReplayScheduler) RediffTask(
 			if err := s.db.WithContext(ctx).Where("id = ?", *item.SuiteItemID).First(&suiteItem).Error; err == nil {
 				baseReq = suiteItem.RawReqPacket
 				baseRsp = suiteItem.RawRspPacket
+				if suiteItem.VerificationMode != "" {
+					verMode = suiteItem.VerificationMode
+				}
+				if len(suiteItem.AssertionRulesJSON) > 0 {
+					if uErr := json.Unmarshal(suiteItem.AssertionRulesJSON, &assertionRules); uErr != nil {
+						s.db.WithContext(ctx).Model(&models.ReplayItem{}).Where("id = ?", item.ID).Updates(map[string]interface{}{
+							"result_status": models.ReplayResultError,
+							"failed_layer":  1,
+							"error_message": fmt.Sprintf("解析用例断言规则失败: %v", uErr),
+						})
+						itemStatuses = append(itemStatuses, models.ReplayResultError)
+						continue
+					}
+				}
 				if len(suiteItem.MaskRulesJSON) > 0 {
 					var masks []models.MaskRule
 					if json.Unmarshal(suiteItem.MaskRulesJSON, &masks) == nil {
@@ -862,29 +879,67 @@ func (s *ReplayScheduler) RediffTask(
 		}
 
 		itemStatus := models.ReplayResultPass
-		diffRes, fieldDiffs, failedLayer, errMsg := diffHeadersAndPayloadsForProduct(
-			s.dec, task.ProductID, item.ServiceName, item.Operation, baseRsp, item.RawActualPacket, itemIgnorePaths,
-		)
-		if failedLayer > 0 {
-			itemStatus = models.ReplayResultFailed
+		var failedLayer int
+		var fieldDiffs []FieldDiff
+		var errMsg string
+		var actualStatus uint64
+		var assertionResBytes []byte
+
+		if verMode == models.VerificationModeAssertionOnly {
+			passed, evalResults, reason := EvaluateAssertionRules(s.dec, task.ProductID, item.ServiceName, item.Operation, item.RawActualPacket, assertionRules)
+			if parsed, pErr := crosrpc.ParsePacket(item.RawActualPacket); pErr == nil && parsed != nil && parsed.Rsp != nil {
+				actualStatus = parsed.Rsp.StatusCode
+			}
+			if !passed {
+				itemStatus = models.ReplayResultFailed
+				if len(evalResults) > 0 && !evalResults[0].Passed {
+					failedLayer = 1
+				} else {
+					failedLayer = 2
+				}
+				errMsg = reason
+			} else {
+				passedCount++
+			}
+			var marshalErr error
+			assertionResBytes, marshalErr = json.Marshal(evalResults)
+			if marshalErr != nil {
+				assertionResBytes = []byte("[]")
+			}
 		} else {
-			passedCount++
+			verMode = models.VerificationModeBaselineDiff
+			diffRes, fDiffs, fLayer, fErr := diffHeadersAndPayloadsForProduct(
+				s.dec, task.ProductID, item.ServiceName, item.Operation, baseRsp, item.RawActualPacket, itemIgnorePaths,
+			)
+			fieldDiffs = fDiffs
+			failedLayer = fLayer
+			errMsg = fErr
+			if failedLayer > 0 {
+				itemStatus = models.ReplayResultFailed
+			} else {
+				passedCount++
+			}
+			if diffRes != nil {
+				actualStatus = diffRes.ActualStatus
+			}
 		}
 		itemStatuses = append(itemStatuses, itemStatus)
 
 		actualPayload := decodeActualPayloadJSONForProduct(s.dec, task.ProductID, item.ServiceName, item.Operation, item.RawActualPacket)
 		diffBytes, _ := json.Marshal(fieldDiffs)
 		upd := map[string]interface{}{
-			"result_status": itemStatus,
-			"failed_layer":  failedLayer,
-			"field_diffs":   datatypes.JSON(diffBytes),
-			"error_message": errMsg,
+			"result_status":     itemStatus,
+			"failed_layer":      failedLayer,
+			"field_diffs":       datatypes.JSON(diffBytes),
+			"error_message":     errMsg,
+			"actual_status":     models.U64Numeric(actualStatus),
+			"verification_mode": verMode,
+		}
+		if len(assertionResBytes) > 0 {
+			upd["assertion_results"] = datatypes.JSON(assertionResBytes)
 		}
 		if len(actualPayload) > 0 {
 			upd["actual_payload"] = actualPayload
-		}
-		if diffRes != nil {
-			upd["actual_status"] = models.U64Numeric(diffRes.ActualStatus)
 		}
 		s.db.WithContext(ctx).Model(&models.ReplayItem{}).Where("id = ?", item.ID).Updates(upd)
 	}
@@ -1513,29 +1568,20 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 	scopedEgressMocks := make(map[uint64][]agentproto.MockRuleDownstream)
 	var historyEgressEndpoints []agentproto.DownstreamEndpoint
 	seenHistoryEP := make(map[string]bool)
-	var egressMocks [][]byte
 
 	for _, item := range items {
 		ingressRequests = append(ingressRequests, item.RawReqPacket)
 		ingressSvcs = append(ingressSvcs, item.ServiceName)
 		ingressItems = append(ingressItems, agentproto.ReplayIngressItem{
-			RecordID: item.ID,
-			RawReq:   item.RawReqPacket,
+			RecordID:        item.ID,
+			RawReq:          item.RawReqPacket,
+			StrictMockMatch: item.StrictMockMatch,
 		})
 
 		if len(item.ScopedMocks) > 0 {
 			var mocks []agentproto.MockRuleDownstream
 			if err := json.Unmarshal(item.ScopedMocks, &mocks); err == nil && len(mocks) > 0 {
 				scopedEgressMocks[item.ID] = mocks
-				for _, m := range mocks {
-					if len(m.RspPackets) > 0 {
-						for _, rp := range m.RspPackets {
-							egressMocks = append(egressMocks, rp)
-						}
-					} else if len(m.ReqPacket) > 0 {
-						egressMocks = append(egressMocks, m.ReqPacket)
-					}
-				}
 			}
 		}
 
@@ -1598,7 +1644,6 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 		CSGSnapshots:      csgSnaps,
 		TargetServices:    targetSvcs,
 		IngressRequests:   ingressRequests,
-		EgressMocks:       egressMocks,
 		IngressItems:      ingressItems,
 		ScopedEgressMocks: scopedEgressMocks,
 	}
@@ -1743,14 +1788,10 @@ EVALUATE_SUITE:
 			}
 		}
 
-		eval := evaluateReplayItemForProduct(
+		eval := evaluateGoldenItemForProduct(
 			s.dec,
 			task.ProductID,
-			item.ServiceName,
-			item.Operation,
-			"",
-			item.RawReqPacket,
-			item.RawRspPacket,
+			item,
 			detailPtr,
 			hasDetail,
 			resultFallback,
@@ -1760,25 +1801,40 @@ EVALUATE_SUITE:
 		itemStatuses = append(itemStatuses, eval.ResultStatus)
 		diffBytes, _ := json.Marshal(eval.FieldDiffs)
 		mockTraceBytes, _ := json.Marshal(eval.MockTrace)
+		assertionBytes, _ := json.Marshal(eval.AssertionResults)
+		if len(eval.AssertionResults) == 0 {
+			assertionBytes = []byte("[]")
+		}
+		warningBytes, _ := json.Marshal(eval.MockMatchWarnings)
+		if len(eval.MockMatchWarnings) == 0 {
+			warningBytes = []byte("[]")
+		}
+		verMode := eval.VerificationMode
+		if verMode == "" {
+			verMode = models.VerificationModeBaselineDiff
+		}
 		curItemID := item.ID
 		replayItem := models.ReplayItem{
-			TaskID:          task.ID,
-			SuiteItemID:     &curItemID,
-			RecordID:        nil,
-			SeqNo:           int64(i + 1),
-			ServiceName:     item.ServiceName,
-			Operation:       item.Operation,
-			ResultStatus:    eval.ResultStatus,
-			LatencyUs:       eval.LatencyUs,
-			ActualStatus:    models.U64Numeric(eval.ActualStatus),
-			BaselineStatus:  item.BaselineStatus,
-			FailedLayer:     eval.FailedLayer,
-			FieldDiffs:      datatypes.JSON(diffBytes),
-			ActualPayload:   eval.ActualPayload,
-			RawActualPacket: eval.RawActualPacket,
-			MockTrace:       datatypes.JSON(mockTraceBytes),
-			ErrorMessage:    eval.ErrorMessage,
-			CreatedAt:       time.Now(),
+			TaskID:            task.ID,
+			SuiteItemID:       &curItemID,
+			RecordID:          nil,
+			SeqNo:             int64(i + 1),
+			ServiceName:       item.ServiceName,
+			Operation:         item.Operation,
+			ResultStatus:      eval.ResultStatus,
+			LatencyUs:         eval.LatencyUs,
+			ActualStatus:      models.U64Numeric(eval.ActualStatus),
+			BaselineStatus:    item.BaselineStatus,
+			FailedLayer:       eval.FailedLayer,
+			VerificationMode:  verMode,
+			AssertionResults:  datatypes.JSON(assertionBytes),
+			MockMatchWarnings: datatypes.JSON(warningBytes),
+			FieldDiffs:        datatypes.JSON(diffBytes),
+			ActualPayload:     eval.ActualPayload,
+			RawActualPacket:   eval.RawActualPacket,
+			MockTrace:         datatypes.JSON(mockTraceBytes),
+			ErrorMessage:      eval.ErrorMessage,
+			CreatedAt:         time.Now(),
 		}
 		if createErr := s.db.Create(&replayItem).Error; createErr == nil {
 			hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, curItemID, replayItem.ResultStatus, replayItem.LatencyUs)

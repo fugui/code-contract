@@ -621,4 +621,101 @@ func TestMutationWorkbench_M67_EndToEndAPIs_D1D3D6_AndConcurrency(t *testing.T) 
 	for msg := range errCh {
 		t.Fatalf("concurrent mutate failed: %s", msg)
 	}
+
+	// 12. M68: ASSERTION_ONLY 验证（非法规则返 422；合法规则保存非 nil 空 RawRspPacket + MOCK_RSP 合成与改包）
+	wBadAssertion := doAuthedJSONReq(r, http.MethodPost, "/api/golden-suites/mutate", ownerToken, prod.ID, map[string]any{
+		"suite_id":          curateBody.Suite.ID,
+		"source_type":       "SUITE_ITEM",
+		"source_id":         recordedItem.ID,
+		"name":              "bad-assertion",
+		"item_status":       "ACTIVE",
+		"verification_mode": "ASSERTION_ONLY",
+		"assertion_rules_json": []map[string]any{
+			{"target": "RSP_FIELD", "path": "nonexistent_field", "operator": "EQ", "expected": 1},
+		},
+		"req_payload_json": mutPayloadObj,
+	})
+	if wBadAssertion.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for invalid assertion rule path, got %d: %s", wBadAssertion.Code, wBadAssertion.Body.String())
+	}
+
+	// ADD 下游离线 Mock（SynthesizeMockPair）+ strict_mock_match=true + ASSERTION_ONLY 保存
+	wAddMockSave := doAuthedJSONReq(r, http.MethodPost, "/api/golden-suites/mutate", ownerToken, prod.ID, map[string]any{
+		"suite_id":          curateBody.Suite.ID,
+		"source_type":       "SUITE_ITEM",
+		"source_id":         recordedItem.ID,
+		"name":              "assertion-with-synthesized-mock",
+		"item_status":       "ACTIVE",
+		"verification_mode": "ASSERTION_ONLY",
+		"strict_mock_match": true,
+		"assertion_rules_json": []map[string]any{
+			{"target": "STATUS_CODE", "operator": "EQ", "expected": 0},
+			{"target": "RSP_FIELD", "path": "total_amount", "operator": "GT", "expected": "0"},
+		},
+		"req_payload_json": mutPayloadObj,
+		"scoped_mock_mutations": []map[string]any{
+			{
+				"action":           "ADD",
+				"service_name":     "dophi.trade.TradeService",
+				"operation":        "PlaceOrder",
+				"dst_tag":          "mock_sub",
+				"status_code":      503,
+				"req_payload_json": mutPayloadObj,
+				"rsp_payload_json": map[string]any{"trade_id": "TR-MOCK-503", "total_amount": "0"},
+			},
+		},
+	})
+	if wAddMockSave.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for ASSERTION_ONLY + ADD mock, got %d: %s", wAddMockSave.Code, wAddMockSave.Body.String())
+	}
+	var addMockResp struct {
+		Item models.GoldenSuiteItemSummary `json:"item"`
+	}
+	_ = json.Unmarshal(wAddMockSave.Body.Bytes(), &addMockResp)
+	if !addMockResp.Item.StrictMockMatch || addMockResp.Item.VerificationMode != models.VerificationModeAssertionOnly || addMockResp.Item.ScopedMockCount != 1 {
+		t.Fatalf("unexpected M68 item summary: %+v", addMockResp.Item)
+	}
+
+	// Entry B 上下文应透出 decoded_scoped_mocks，并可用 UPDATE Mutation 重封包下游 Mock 应答状态码与载荷
+	wCtxBMock := doAuthedJSONReq(r, http.MethodGet, fmt.Sprintf("/api/golden-suites/%d/items/%d/mutation-context", curateBody.Suite.ID, addMockResp.Item.ID), ownerToken, prod.ID, nil)
+	if wCtxBMock.Code != http.StatusOK {
+		t.Fatalf("Entry B context got %d: %s", wCtxBMock.Code, wCtxBMock.Body.String())
+	}
+	var ctxBMockBody struct {
+		DecodedScopedMocks []diff.DecodedScopedMockDTO `json:"decoded_scoped_mocks"`
+	}
+	_ = json.Unmarshal(wCtxBMock.Body.Bytes(), &ctxBMockBody)
+	if len(ctxBMockBody.DecodedScopedMocks) != 1 || ctxBMockBody.DecodedScopedMocks[0].StatusCode != 503 {
+		t.Fatalf("expected 1 decoded scoped mock with status 503, got %+v", ctxBMockBody.DecodedScopedMocks)
+	}
+
+	wUpdMock := doAuthedJSONReq(r, http.MethodPut, fmt.Sprintf("/api/golden-suites/%d/items/%d/mutation", curateBody.Suite.ID, addMockResp.Item.ID), ownerToken, prod.ID, map[string]any{
+		"verification_mode": "ASSERTION_ONLY",
+		"req_payload_json":  mutPayloadObj,
+		"scoped_mock_mutations": []map[string]any{
+			{
+				"action":           "UPDATE",
+				"index":            0,
+				"status_code":      429,
+				"rsp_payload_json": map[string]any{"trade_id": "TR-MOCK-429", "total_amount": "123"},
+			},
+		},
+	})
+	if wUpdMock.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating MOCK_RSP on ASSERTION_ONLY item, got %d: %s", wUpdMock.Code, wUpdMock.Body.String())
+	}
+	var updatedMockItem models.GoldenSuiteItem
+	db.First(&updatedMockItem, addMockResp.Item.ID)
+	var updatedPatches []models.MutationPatch
+	_ = json.Unmarshal(updatedMockItem.MutationPatchJSON, &updatedPatches)
+	hasMockPatch := false
+	for _, p := range updatedPatches {
+		if p.TargetScope == "MOCK_RSP" {
+			hasMockPatch = true
+			break
+		}
+	}
+	if !hasMockPatch {
+		t.Fatalf("expected MOCK_RSP patch recorded after mock mutation, got %+v", updatedPatches)
+	}
 }

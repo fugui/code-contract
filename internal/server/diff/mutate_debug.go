@@ -66,6 +66,29 @@ type MutatedSeedBuildResult struct {
 	Patches              []models.MutationPatch
 }
 
+// DecodedScopedMockDTO 供工坊 Tab 2 编辑下游 Mock 应答使用的解码摘要 (ADR-39 D4)
+type DecodedScopedMockDTO struct {
+	Index          int             `json:"index"`
+	DstTag         string          `json:"dst_tag,omitempty"`
+	ServiceName    string          `json:"service_name"`
+	Operation      string          `json:"operation"`
+	StatusCode     uint64          `json:"status_code"`
+	ReqPayloadJSON json.RawMessage `json:"req_payload_json"`
+	RspPayloadJSON json.RawMessage `json:"rsp_payload_json"`
+}
+
+// StructuredMockMutation 声明从工坊 Tab 2 发起的结构化下游 Mock 增改删操作
+type StructuredMockMutation struct {
+	Action         string          `json:"action"` // "UPDATE" | "ADD" | "REMOVE"
+	Index          *int            `json:"index,omitempty"`
+	ServiceName    string          `json:"service_name"`
+	Operation      string          `json:"operation"`
+	DstTag         string          `json:"dst_tag,omitempty"`
+	StatusCode     *uint64         `json:"status_code,omitempty"`
+	ReqPayloadJSON json.RawMessage `json:"req_payload_json,omitempty"`
+	RspPayloadJSON json.RawMessage `json:"rsp_payload_json,omitempty"`
+}
+
 // MutateDebugReq 单包变异试跑请求 (ADR-39 §4)
 type MutateDebugReq struct {
 	ProductID           uint                            `json:"-"`
@@ -79,6 +102,7 @@ type MutateDebugReq struct {
 	StrictDialTarget    *bool                           `json:"strict_dial_target"`
 	ReqPayloadJSON      json.RawMessage                 `json:"req_payload_json"`
 	ScopedMockOverrides []agentproto.MockRuleDownstream `json:"scoped_mock_overrides"`
+	ScopedMockMutations []StructuredMockMutation        `json:"scoped_mock_mutations"`
 	StrictMockMatch     bool                            `json:"strict_mock_match"`
 	ExtraIgnorePaths    []string                        `json:"extra_ignore_paths"`
 	TimeoutMs           int                             `json:"timeout_ms"`
@@ -487,6 +511,15 @@ func (s *ReplayScheduler) MutateDebug(
 	if req.ScopedMockOverrides != nil {
 		effectiveMocks = req.ScopedMockOverrides
 	}
+	allPatches := append([]models.MutationPatch{}, built.Patches...)
+	if len(req.ScopedMockMutations) > 0 {
+		mutMocks, mockPatches, mErr := ApplyStructuredMockMutations(s.dec, taskPID, effectiveMocks, req.ScopedMockMutations)
+		if mErr != nil {
+			return nil, mErr
+		}
+		effectiveMocks = mutMocks
+		allPatches = append(allPatches, mockPatches...)
+	}
 	fingerprint := ComputeMutationReqFingerprint(built.MutatedPayload, effectiveMocks)
 
 	timeoutMs := req.TimeoutMs
@@ -597,7 +630,7 @@ func (s *ReplayScheduler) MutateDebug(
 	return &MutateDebugResp{
 		Task:            task,
 		ReqFingerprint:  fingerprint,
-		MutationPatches: built.Patches,
+		MutationPatches: allPatches,
 	}, nil
 }
 
@@ -668,8 +701,9 @@ func (s *ReplayScheduler) buildMutateDebugExecReq(
 		},
 		// 严禁填充 EgressMocks，防止全局兜底跨用例混池污染 (ADR-39 D4)
 		IngressItems: []agentproto.ReplayIngressItem{{
-			RecordID: seed.SyntheticKey,
-			RawReq:   rebuiltReq,
+			RecordID:        seed.SyntheticKey,
+			RawReq:          rebuiltReq,
+			StrictMockMatch: strictMock,
 		}},
 		ScopedEgressMocks: scopedMap,
 	}
@@ -910,4 +944,333 @@ func evaluateMutateDebugItem(
 		out.FieldDiffs = diffs
 	}
 	return out
+}
+
+// SynthesizeMockPair 为缺失的下游调用严格编码入参/应答 JSON 并合成合法成对 MockRuleDownstream (ADR-39 D4)
+func SynthesizeMockPair(
+	dec *decoder.Registry,
+	productID uint,
+	serviceName, operation, dstTag string,
+	reqJSON, rspJSON json.RawMessage,
+	statusCode uint64,
+) (agentproto.MockRuleDownstream, error) {
+	if dec == nil {
+		return agentproto.MockRuleDownstream{}, &MutationValidationError{
+			Code:    ErrCodeSchemaNotFound,
+			Message: "Schema 解码注册表未就绪",
+		}
+	}
+	svc := strings.TrimSpace(serviceName)
+	opName := strings.TrimSpace(operation)
+	if svc == "" || opName == "" {
+		return agentproto.MockRuleDownstream{}, &MutationValidationError{
+			Code:    ErrCodeSchemaValidationFailed,
+			Message: "合成下游 Mock 必须指定 service_name 与 operation",
+		}
+	}
+
+	reqPl, reqErrs, rErr := dec.EncodeJSONToProtoPayloadForProduct(productID, svc, opName, crosrpc.MsgTypeReq, reqJSON)
+	if rErr != nil {
+		if errors.Is(rErr, decoder.ErrSchemaNotFound) {
+			return agentproto.MockRuleDownstream{}, &MutationValidationError{
+				Code:    ErrCodeSchemaNotFound,
+				Message: fmt.Sprintf("未找到下游方法 [%s.%s] 的请求 Schema", svc, opName),
+			}
+		}
+		return agentproto.MockRuleDownstream{}, &MutationValidationError{
+			Code:        ErrCodeSchemaValidationFailed,
+			Message:     rErr.Error(),
+			FieldErrors: reqErrs,
+		}
+	}
+
+	rspPl, rspErrs, pErr := dec.EncodeJSONToProtoPayloadForProduct(productID, svc, opName, crosrpc.MsgTypeRsp, rspJSON)
+	if pErr != nil {
+		if errors.Is(pErr, decoder.ErrSchemaNotFound) {
+			return agentproto.MockRuleDownstream{}, &MutationValidationError{
+				Code:    ErrCodeSchemaNotFound,
+				Message: fmt.Sprintf("未找到下游方法 [%s.%s] 的应答 Schema", svc, opName),
+			}
+		}
+		return agentproto.MockRuleDownstream{}, &MutationValidationError{
+			Code:        ErrCodeSchemaValidationFailed,
+			Message:     pErr.Error(),
+			FieldErrors: rspErrs,
+		}
+	}
+
+	reqFrame, rspFrame, bErr := crosrpc.BuildSynthesizedMockPairFrames(svc, opName, reqPl, rspPl, statusCode)
+	if bErr != nil {
+		if errors.Is(bErr, crosrpc.ErrLengthTooLarge) {
+			return agentproto.MockRuleDownstream{}, &MutationValidationError{Code: ErrCodePayloadTooLarge, Message: bErr.Error()}
+		}
+		return agentproto.MockRuleDownstream{}, &MutationValidationError{Code: ErrCodeSchemaValidationFailed, Message: bErr.Error()}
+	}
+
+	return agentproto.MockRuleDownstream{
+		DstTag:     strings.TrimSpace(dstTag),
+		ReqPacket:  reqFrame,
+		RspPackets: [][]byte{rspFrame},
+	}, nil
+}
+
+// DecodeScopedMocksForContext 将二进制 ScopedMocks 切片解码为供 Tab 2 编辑的 DTO 列表
+func DecodeScopedMocksForContext(dec *decoder.Registry, productID uint, mocks []agentproto.MockRuleDownstream) []DecodedScopedMockDTO {
+	out := make([]DecodedScopedMockDTO, 0, len(mocks))
+	for idx, m := range mocks {
+		dto := DecodedScopedMockDTO{
+			Index:          idx,
+			DstTag:         m.DstTag,
+			ReqPayloadJSON: json.RawMessage(`{}`),
+			RspPayloadJSON: json.RawMessage(`{}`),
+		}
+		if parsedReq, err := crosrpc.ParsePacket(m.ReqPacket); err == nil && parsedReq != nil && parsedReq.Req != nil {
+			dto.ServiceName = parsedReq.Req.ServiceName
+			dto.Operation = parsedReq.Req.Operation
+			if dec != nil && len(m.ReqPacket) >= parsedReq.PayloadOffset {
+				reqDec, _ := dec.DecodePayloadWithUnknownCheckForProduct(productID, dto.ServiceName, dto.Operation, crosrpc.MsgTypeReq, m.ReqPacket[parsedReq.PayloadOffset:])
+				if len(reqDec.JSONBytes) > 0 && json.Valid(reqDec.JSONBytes) {
+					dto.ReqPayloadJSON = json.RawMessage(reqDec.JSONBytes)
+				}
+			}
+		}
+		if len(m.RspPackets) > 0 {
+			combined := make([]byte, 0)
+			for _, rp := range m.RspPackets {
+				combined = append(combined, rp...)
+			}
+			var mergedPl []byte
+			if frames, sErr := crosrpc.SplitFrames(combined); sErr == nil && len(frames) > 0 {
+				for _, fr := range frames {
+					if parsedRsp, pErr := crosrpc.ParsePacket(fr); pErr == nil && parsedRsp != nil {
+						if parsedRsp.Rsp != nil {
+							dto.StatusCode = parsedRsp.Rsp.StatusCode
+							if dto.ServiceName == "" {
+								dto.ServiceName = parsedRsp.Rsp.ServiceName
+							}
+							if dto.Operation == "" {
+								dto.Operation = parsedRsp.Rsp.Operation
+							}
+						}
+						if len(fr) >= parsedRsp.PayloadOffset {
+							mergedPl = append(mergedPl, fr[parsedRsp.PayloadOffset:]...)
+						}
+					}
+				}
+			}
+			if dec != nil && dto.ServiceName != "" && dto.Operation != "" {
+				rspDec, _ := dec.DecodePayloadWithUnknownCheckForProduct(productID, dto.ServiceName, dto.Operation, crosrpc.MsgTypeRsp, mergedPl)
+				if len(rspDec.JSONBytes) > 0 && json.Valid(rspDec.JSONBytes) {
+					dto.RspPayloadJSON = json.RawMessage(rspDec.JSONBytes)
+				}
+			}
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
+// ApplyStructuredMockMutations 按结构化增改删操作重封包下游 Mock 应答帧并生成 MOCK_RSP 变更摘要
+func ApplyStructuredMockMutations(
+	dec *decoder.Registry,
+	productID uint,
+	baseMocks []agentproto.MockRuleDownstream,
+	mutations []StructuredMockMutation,
+) ([]agentproto.MockRuleDownstream, []models.MutationPatch, error) {
+	working := make([]agentproto.MockRuleDownstream, len(baseMocks))
+	for i, m := range baseMocks {
+		reqCopy := append([]byte(nil), m.ReqPacket...)
+		rspCopy := make([][]byte, len(m.RspPackets))
+		for j, rp := range m.RspPackets {
+			rspCopy[j] = append([]byte(nil), rp...)
+		}
+		working[i] = agentproto.MockRuleDownstream{
+			DstTag:     m.DstTag,
+			ReqPacket:  reqCopy,
+			RspPackets: rspCopy,
+		}
+	}
+
+	var patches []models.MutationPatch
+	removeIndices := make(map[int]bool)
+
+	for _, mut := range mutations {
+		action := strings.ToUpper(strings.TrimSpace(mut.Action))
+		switch action {
+		case "ADD":
+			var st uint64
+			if mut.StatusCode != nil {
+				st = *mut.StatusCode
+			}
+			pair, err := SynthesizeMockPair(dec, productID, mut.ServiceName, mut.Operation, mut.DstTag, mut.ReqPayloadJSON, mut.RspPayloadJSON, st)
+			if err != nil {
+				return nil, nil, err
+			}
+			newIdx := len(working)
+			working = append(working, pair)
+			idxCopy := newIdx
+			patches = append(patches, models.MutationPatch{
+				TargetScope: "MOCK_RSP",
+				MockIndex:   &idxCopy,
+				FieldPath:   fmt.Sprintf("%s.%s", mut.ServiceName, mut.Operation),
+				Action:      "ADD_MOCK",
+				NewValue:    st,
+			})
+
+		case "REMOVE":
+			if mut.Index == nil || *mut.Index < 0 || *mut.Index >= len(working) {
+				return nil, nil, &MutationValidationError{
+					Code:    ErrCodeSchemaValidationFailed,
+					Message: "REMOVE 下游 Mock 时缺少有效 index",
+				}
+			}
+			idx := *mut.Index
+			removeIndices[idx] = true
+			svc, opName := mut.ServiceName, mut.Operation
+			if parsed, pErr := crosrpc.ParsePacket(working[idx].ReqPacket); pErr == nil && parsed != nil && parsed.Req != nil {
+				if svc == "" {
+					svc = parsed.Req.ServiceName
+				}
+				if opName == "" {
+					opName = parsed.Req.Operation
+				}
+			}
+			patches = append(patches, models.MutationPatch{
+				TargetScope: "MOCK_RSP",
+				MockIndex:   &idx,
+				FieldPath:   fmt.Sprintf("%s.%s", svc, opName),
+				Action:      "REMOVE_MOCK",
+			})
+
+		case "UPDATE":
+			if mut.Index == nil || *mut.Index < 0 || *mut.Index >= len(working) {
+				return nil, nil, &MutationValidationError{
+					Code:    ErrCodeSchemaValidationFailed,
+					Message: "UPDATE 下游 Mock 时缺少有效 index",
+				}
+			}
+			idx := *mut.Index
+			targetRule := &working[idx]
+			if mut.DstTag != "" {
+				targetRule.DstTag = strings.TrimSpace(mut.DstTag)
+			}
+
+			svc := strings.TrimSpace(mut.ServiceName)
+			opName := strings.TrimSpace(mut.Operation)
+			if parsedReq, err := crosrpc.ParsePacket(targetRule.ReqPacket); err == nil && parsedReq != nil && parsedReq.Req != nil {
+				if svc == "" {
+					svc = parsedReq.Req.ServiceName
+				}
+				if opName == "" {
+					opName = parsedReq.Req.Operation
+				}
+			}
+			if svc == "" || opName == "" {
+				return nil, nil, &MutationValidationError{
+					Code:    ErrCodeSchemaValidationFailed,
+					Message: "无法解析下游 Mock 规则的方法名",
+				}
+			}
+
+			var combinedSeedRsp []byte
+			for _, rp := range targetRule.RspPackets {
+				combinedSeedRsp = append(combinedSeedRsp, rp...)
+			}
+			var oldStatus uint64
+			var oldRspJSON []byte
+			if len(combinedSeedRsp) > 0 {
+				var mergedSeedPl []byte
+				if frames, sErr := crosrpc.SplitFrames(combinedSeedRsp); sErr == nil && len(frames) > 0 {
+					for _, fr := range frames {
+						if p, pErr := crosrpc.ParsePacket(fr); pErr == nil && p != nil {
+							if p.Rsp != nil {
+								oldStatus = p.Rsp.StatusCode
+							}
+							if len(fr) >= p.PayloadOffset {
+								mergedSeedPl = append(mergedSeedPl, fr[p.PayloadOffset:]...)
+							}
+						}
+					}
+				}
+				if dec != nil {
+					decRes, _ := dec.DecodePayloadWithUnknownCheckForProduct(productID, svc, opName, crosrpc.MsgTypeRsp, mergedSeedPl)
+					oldRspJSON = decRes.JSONBytes
+				}
+			}
+
+			newStatus := oldStatus
+			if mut.StatusCode != nil {
+				newStatus = *mut.StatusCode
+			}
+			if dec == nil {
+				return nil, nil, &MutationValidationError{Code: ErrCodeSchemaNotFound, Message: "Schema 解码注册表未就绪"}
+			}
+			rspJSONToEncode := mut.RspPayloadJSON
+			if len(rspJSONToEncode) == 0 && len(oldRspJSON) > 0 {
+				rspJSONToEncode = oldRspJSON
+			}
+			newRspPl, fieldErrs, encErr := dec.EncodeJSONToProtoPayloadForProduct(productID, svc, opName, crosrpc.MsgTypeRsp, rspJSONToEncode)
+			if encErr != nil {
+				return nil, nil, &MutationValidationError{
+					Code:        ErrCodeSchemaValidationFailed,
+					Message:     encErr.Error(),
+					FieldErrors: fieldErrs,
+				}
+			}
+
+			var rebuiltRsp []byte
+			var rebErr error
+			if len(combinedSeedRsp) > 0 {
+				rebuiltRsp, rebErr = crosrpc.RebuildRspFrame(combinedSeedRsp, newStatus, newRspPl)
+			} else {
+				var reqPl []byte
+				if pReq, pErr := crosrpc.ParsePacket(targetRule.ReqPacket); pErr == nil && pReq != nil && len(targetRule.ReqPacket) >= pReq.PayloadOffset {
+					reqPl = targetRule.ReqPacket[pReq.PayloadOffset:]
+				}
+				_, rebuiltRsp, rebErr = crosrpc.BuildSynthesizedMockPairFrames(svc, opName, reqPl, newRspPl, newStatus)
+			}
+			if rebErr != nil {
+				return nil, nil, &MutationValidationError{Code: ErrCodeSchemaValidationFailed, Message: rebErr.Error()}
+			}
+			targetRule.RspPackets = [][]byte{rebuiltRsp}
+
+			if newStatus != oldStatus {
+				idxCopy := idx
+				patches = append(patches, models.MutationPatch{
+					TargetScope: "MOCK_RSP",
+					MockIndex:   &idxCopy,
+					FieldPath:   "status_code",
+					Action:      "SET",
+					OldValue:    oldStatus,
+					NewValue:    newStatus,
+				})
+			}
+			if len(rspJSONToEncode) > 0 {
+				rspPatches := decoder.ComputeMutationPatches(oldRspJSON, rspJSONToEncode)
+				for _, rp := range rspPatches {
+					idxCopy := idx
+					rp.TargetScope = "MOCK_RSP"
+					rp.MockIndex = &idxCopy
+					patches = append(patches, rp)
+				}
+			}
+
+		default:
+			return nil, nil, &MutationValidationError{
+				Code:    ErrCodeSchemaValidationFailed,
+				Message: fmt.Sprintf("未知的下游 Mock 操作 %q (仅支持 UPDATE / ADD / REMOVE)", mut.Action),
+			}
+		}
+	}
+
+	if len(removeIndices) > 0 {
+		filtered := make([]agentproto.MockRuleDownstream, 0, len(working))
+		for i, item := range working {
+			if !removeIndices[i] {
+				filtered = append(filtered, item)
+			}
+		}
+		working = filtered
+	}
+	return working, patches, nil
 }

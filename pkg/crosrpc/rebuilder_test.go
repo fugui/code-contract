@@ -137,3 +137,93 @@ func TestRebuildReqFrame_V1V5_ExtendHeads_AndRejects(t *testing.T) {
 		}
 	})
 }
+
+func buildTestRspFrameWithHeadLen(headLen int, msgType uint8, msgNo uint16, statusCode uint64, svcName, opName string, payload []byte) []byte {
+	layout, err := LookupRspLayout(headLen)
+	if err != nil {
+		panic(err)
+	}
+	totalLen := CommHeadLen + headLen + len(payload)
+	buf := make([]byte, totalLen)
+	copy(buf[0:7], []byte(MagicPrefix))
+	buf[7] = TransportTCP
+	binary.BigEndian.PutUint64(buf[8:16], 9001)
+	binary.BigEndian.PutUint32(buf[16:20], uint32(headLen)+uint32(len(payload)))
+	binary.BigEndian.PutUint16(buf[20:22], uint16(headLen))
+	buf[22] = msgType
+	buf[23] = 1
+
+	rspSlice := buf[CommHeadLen : CommHeadLen+headLen]
+	binary.BigEndian.PutUint16(rspSlice[0:2], 4)
+	binary.BigEndian.PutUint16(rspSlice[2:4], uint16(headLen))
+	copy(rspSlice[layout.ServiceNameOffset:layout.ServiceNameOffset+ServiceNameMaxLen], svcName)
+	copy(rspSlice[layout.OperationOffset:layout.OperationOffset+OperationMaxLen], opName)
+	binary.BigEndian.PutUint16(rspSlice[layout.RspMsgNoOffset:layout.RspMsgNoOffset+2], msgNo)
+	if layout.StatusCode64Offset > 0 {
+		binary.BigEndian.PutUint64(rspSlice[layout.StatusCode64Offset:layout.StatusCode64Offset+8], statusCode)
+	} else {
+		binary.BigEndian.PutUint32(rspSlice[4:8], uint32(statusCode))
+	}
+	copy(buf[CommHeadLen+headLen:], payload)
+	return buf
+}
+
+func TestRebuildRspFrame_And_BuildSynthesizedMockPairFrames(t *testing.T) {
+	t.Run("V1V2V3_RebuildStatusAndOverflowCheck", func(t *testing.T) {
+		for _, hl := range []int{156, 164, 188} {
+			seed := buildTestRspFrameWithHeadLen(hl, MsgTypeRsp, 0, 0, "dophi.stock.Stock", "Deduct", []byte("old"))
+			rebuilt, err := RebuildRspFrame(seed, 503, []byte("new-rsp-body"))
+			if err != nil {
+				t.Fatalf("RebuildRspFrame headLen=%d failed: %v", hl, err)
+			}
+			parsed, err := ParsePacket(rebuilt)
+			if err != nil || parsed.Rsp == nil || parsed.Rsp.StatusCode != 503 {
+				t.Fatalf("headLen=%d unexpected rebuilt parsed=%+v err=%v", hl, parsed, err)
+			}
+			if !bytes.Equal(rebuilt[parsed.PayloadOffset:], []byte("new-rsp-body")) {
+				t.Fatalf("headLen=%d payload mismatch", hl)
+			}
+			// uint32 overflow on V1-V3
+			if _, err := RebuildRspFrame(seed, uint64(1)<<33, []byte("ok")); !errors.Is(err, ErrStatusCodeOverflow) {
+				t.Fatalf("headLen=%d expected ErrStatusCodeOverflow, got %v", hl, err)
+			}
+		}
+	})
+
+	t.Run("V4_And_MultiSegConvergence_Support64BitStatus", func(t *testing.T) {
+		seg1 := buildTestRspFrameWithHeadLen(200, MsgTypeRspSeg, 1, 0, "dophi.stock.Stock", "Deduct", []byte("part1"))
+		seg2 := buildTestRspFrameWithHeadLen(200, MsgTypeRsp, 2, 0, "dophi.stock.Stock", "Deduct", []byte("part2"))
+		multiSeg := append(seg1, seg2...)
+
+		status64 := uint64(1)<<34 + 99
+		rebuilt, err := RebuildRspFrame(multiSeg, status64, []byte("converged-rsp"))
+		if err != nil {
+			t.Fatalf("RebuildRspFrame V4 multi-seg failed: %v", err)
+		}
+		parsed, err := ParsePacket(rebuilt)
+		if err != nil || parsed.Rsp == nil {
+			t.Fatalf("ParsePacket failed: %v", err)
+		}
+		if parsed.Comm.MsgType != MsgTypeRsp || parsed.Rsp.RspMsgNo != 0 || parsed.Rsp.StatusCode != status64 {
+			t.Fatalf("expected MsgTypeRsp RspMsgNo=0 Status=%d, got type=%d no=%d st=%d", status64, parsed.Comm.MsgType, parsed.Rsp.RspMsgNo, parsed.Rsp.StatusCode)
+		}
+		if !bytes.Equal(rebuilt[parsed.PayloadOffset:], []byte("converged-rsp")) {
+			t.Fatalf("converged payload mismatch")
+		}
+	})
+
+	t.Run("BuildSynthesizedMockPairFrames", func(t *testing.T) {
+		reqPkt, rspPkt, err := BuildSynthesizedMockPairFrames("dophi.pay.PayService", "Charge", []byte{0x08, 0x01}, []byte{0x10, 0x02}, 4290000001)
+		if err != nil {
+			t.Fatalf("BuildSynthesizedMockPairFrames failed: %v", err)
+		}
+		pReq, err := ParsePacket(reqPkt)
+		if err != nil || pReq.Req == nil || pReq.Req.ServiceName != "dophi.pay.PayService" || pReq.Req.Operation != "Charge" || pReq.Comm.TransportProto != TransportTCP {
+			t.Fatalf("unexpected synthesized req parsed=%+v err=%v", pReq, err)
+		}
+		pRsp, err := ParsePacket(rspPkt)
+		if err != nil || pRsp.Rsp == nil || pRsp.Rsp.StatusCode != 4290000001 || pRsp.Rsp.ServiceName != "dophi.pay.PayService" {
+			t.Fatalf("unexpected synthesized rsp parsed=%+v err=%v", pRsp, err)
+		}
+	})
+}

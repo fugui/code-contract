@@ -142,6 +142,9 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 				_ = matcher.RegisterScopedDownstreamRule(recID, rule)
 			}
 		}
+		for _, ingItem := range req.IngressItems {
+			matcher.SetRecordStrictMatch(ingItem.RecordID, ingItem.StrictMockMatch)
+		}
 		for _, rule := range req.GlobalFallbackMocks {
 			_ = matcher.RegisterGlobalFallbackRule(rule)
 		}

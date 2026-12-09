@@ -16,9 +16,12 @@ import * as mutationApi from '../../api/mutation';
 import * as replayApi from '../../api/replay';
 import { ApiRequestError } from '../../api/client';
 import { useToast } from '../../utils/toast';
+import { ModuleLink } from '../ModuleLink';
 import type {
   Agent,
+  AssertionRule,
   CSGReplayStrategy,
+  DecodedScopedMockDTO,
   FieldValidationError,
   GoldenItemStatus,
   GoldenSuite,
@@ -26,27 +29,36 @@ import type {
   MutationContextResponse,
   MutationPreviewResponse,
   MutationSeedSourceType,
+  OperationSchemaTreeDTO,
   Process,
   ReplayItem,
   ReplayTask,
+  StructuredMockMutation,
+  VerificationMode,
 } from '../../types';
+import { AssertionRuleBuilder } from './AssertionRuleBuilder';
 import { ProtoFormFieldEditor } from './ProtoFormFieldEditor';
+import { ScopedMockEditorTab } from './ScopedMockEditorTab';
 import './CaseMutationWorkbench.css';
 
 export interface CanSaveMutationCaseInput {
   eligible: boolean;
-  verificationMode: 'BASELINE_DIFF' | 'ASSERTION_ONLY';
+  verificationMode: VerificationMode;
   itemStatus: GoldenItemStatus;
   currentFingerprint: string;
   trialFingerprint: string;
   trialStatus?: string;
   adoptedReplayItemId?: string | number;
   caseName: string;
+  assertionRuleCount?: number;
 }
 
 export function canSaveMutationCase(input: CanSaveMutationCaseInput): boolean {
   if (!input.eligible || !input.caseName.trim()) {
     return false;
+  }
+  if (input.verificationMode === 'ASSERTION_ONLY') {
+    return (input.assertionRuleCount ?? 0) >= 1;
   }
   if (input.verificationMode === 'BASELINE_DIFF' && input.itemStatus === 'ACTIVE') {
     if (input.trialStatus !== 'PASS' || !input.adoptedReplayItemId) {
@@ -82,6 +94,7 @@ export interface CaseMutationWorkbenchContentProps {
   reqPayload: Record<string, unknown>;
   rawJsonText: string;
   editMode: 'form' | 'json';
+  activeLeftTab?: 'req' | 'mock';
   fieldErrors: Record<string, string>;
   preview: MutationPreviewResponse | null;
   previewLoading: boolean;
@@ -102,8 +115,15 @@ export interface CaseMutationWorkbenchContentProps {
   newSuiteName: string;
   caseName: string;
   itemStatus: GoldenItemStatus;
+  verificationMode?: VerificationMode;
+  assertionRules?: AssertionRule[];
+  decodedMocks?: DecodedScopedMockDTO[];
+  strictMockMatch?: boolean;
+  mockSchemas?: Record<string, OperationSchemaTreeDTO>;
+  prefillMissTarget?: { service_name: string; operation: string; dst_tag?: string } | null;
   saving: boolean;
   onSwitchEditMode: (next: 'form' | 'json') => void;
+  onSwitchLeftTab?: (next: 'req' | 'mock') => void;
   onChangeReqPayload: (next: Record<string, unknown>) => void;
   onChangeRawJsonText: (next: string) => void;
   onRunPreview: () => void;
@@ -117,6 +137,24 @@ export interface CaseMutationWorkbenchContentProps {
   onChangeNewSuiteName: (v: string) => void;
   onChangeCaseName: (v: string) => void;
   onChangeItemStatus: (s: GoldenItemStatus) => void;
+  onChangeVerificationMode?: (mode: VerificationMode) => void;
+  onChangeAssertionRules?: (rules: AssertionRule[]) => void;
+  onToggleStrictMockMatch?: () => void;
+  onLoadMockSchema?: (serviceName: string, operation: string) => void;
+  onUpdateMock?: (
+    index: number,
+    patch: { status_code?: number; rsp_payload_json?: Record<string, unknown>; dst_tag?: string }
+  ) => void;
+  onRemoveMock?: (index: number) => void;
+  onAddSynthesizedMock?: (input: {
+    service_name: string;
+    operation: string;
+    dst_tag?: string;
+    status_code: number;
+    req_payload_json: Record<string, unknown>;
+    rsp_payload_json: Record<string, unknown>;
+  }) => void;
+  onQuickSynthesizeMiss?: (serviceName: string, operation: string, dstTag?: string) => void;
   onSaveCase: () => void;
 }
 
@@ -126,6 +164,7 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
   reqPayload,
   rawJsonText,
   editMode,
+  activeLeftTab = 'req',
   fieldErrors,
   preview,
   previewLoading,
@@ -146,8 +185,15 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
   newSuiteName,
   caseName,
   itemStatus,
+  verificationMode = 'BASELINE_DIFF',
+  assertionRules = [],
+  decodedMocks,
+  strictMockMatch = false,
+  mockSchemas = {},
+  prefillMissTarget = null,
   saving,
   onSwitchEditMode,
+  onSwitchLeftTab,
   onChangeReqPayload,
   onChangeRawJsonText,
   onRunPreview,
@@ -161,20 +207,37 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
   onChangeNewSuiteName,
   onChangeCaseName,
   onChangeItemStatus,
+  onChangeVerificationMode,
+  onChangeAssertionRules,
+  onToggleStrictMockMatch,
+  onLoadMockSchema,
+  onUpdateMock,
+  onRemoveMock,
+  onAddSynthesizedMock,
+  onQuickSynthesizeMiss,
   onSaveCase,
 }) => {
   const reqFields =
     context.schema_tree?.reqMessage?.fields ?? context.schema_tree?.req_message?.fields ?? [];
+  const rspFields =
+    context.schema_tree?.rspMessage?.fields ?? context.schema_tree?.rsp_message?.fields ?? [];
+  const effectiveDecodedMocks = decodedMocks ?? context.decoded_scoped_mocks ?? [];
   const driftedPaths = context.schema_drifted_paths ?? [];
+  const mockTraceList = trialItem?.mock_trace
+    ? Array.isArray(trialItem.mock_trace)
+      ? trialItem.mock_trace
+      : [trialItem.mock_trace]
+    : [];
   const saveAllowed = canSaveMutationCase({
     eligible: context.eligible,
-    verificationMode: 'BASELINE_DIFF',
+    verificationMode,
     itemStatus,
     currentFingerprint,
     trialFingerprint,
     trialStatus: trialItem?.result_status,
     adoptedReplayItemId: trialItem?.id,
     caseName,
+    assertionRuleCount: assertionRules.length,
   });
 
   return (
@@ -204,79 +267,115 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
       </div>
 
       <div className="code-mutation-workbench__split">
-        {/* 左栏：Schema 强约束参数编辑 + 规范 JSON 视图 */}
+        {/* 左栏：Tab1 Schema 入参编辑 / Tab2 下游 Mock 与 strict_mock_match */}
         <div className="code-mutation-workbench__pane">
           <div className="code-mutation-workbench__card">
-            <div className="code-mutation-workbench__card-header">
-              <span className="code-mutation-workbench__card-title">
-                <Layers size={15} />
-                入参 Schema 编辑器 ({context.seed_meta.service_name}::{context.seed_meta.operation})
-              </span>
-              <div style={{ display: 'flex', gap: '6px' }}>
-                <button
-                  type="button"
-                  className={`code-btn code-btn--sm ${editMode === 'form' ? 'code-btn--primary' : 'code-btn--secondary'}`}
-                  onClick={() => onSwitchEditMode('form')}
-                >
-                  结构化表单
-                </button>
-                <button
-                  type="button"
-                  className={`code-btn code-btn--sm ${editMode === 'json' ? 'code-btn--primary' : 'code-btn--secondary'}`}
-                  onClick={() => onSwitchEditMode('json')}
-                >
-                  <Code2 size={12} /> 规范 JSON
-                </button>
-              </div>
-            </div>
-
-            {editMode === 'form' ? (
-              reqFields.length > 0 ? (
-                <ProtoFormFieldEditor
-                  fields={reqFields}
-                  value={reqPayload}
-                  onChange={onChangeReqPayload}
-                  fieldErrors={fieldErrors}
-                />
-              ) : (
-                <div className="code-alert-banner code-alert-banner--info">
-                  当前入参为空消息或无字段定义，可切换「规范 JSON」查看。
-                </div>
-              )
-            ) : (
-              <textarea
-                className="code-mutation-workbench__json-editor"
-                data-testid="mutation-raw-json-editor"
-                value={rawJsonText}
-                onChange={(e) => onChangeRawJsonText(e.target.value)}
-              />
-            )}
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px' }}>
-              <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                {preview
-                  ? `编码摘要: ${preview.req_payload_bytes}B · 指纹 ${preview.req_fingerprint.slice(0, 12)}`
-                  : '字段键名遵循 UseProtoNames: true 规范'}
-              </span>
+            <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', borderBottom: '1px solid var(--color-border)', paddingBottom: '8px' }}>
               <button
                 type="button"
-                className="code-btn code-btn--secondary code-btn--sm"
-                data-testid="btn-preview-mutation"
-                disabled={previewLoading || !context.eligible}
-                onClick={onRunPreview}
+                className={`code-btn code-btn--sm ${activeLeftTab === 'req' ? 'code-btn--primary' : 'code-btn--secondary'}`}
+                data-testid="tab-mutation-req"
+                onClick={() => onSwitchLeftTab?.('req')}
               >
-                {previewLoading ? '校验编码中...' : '校验与编码预览'}
+                {`入参 Schema (${context.seed_meta.operation})`}
+              </button>
+              <button
+                type="button"
+                className={`code-btn code-btn--sm ${activeLeftTab === 'mock' ? 'code-btn--primary' : 'code-btn--secondary'}`}
+                data-testid="tab-mutation-mock"
+                onClick={() => onSwitchLeftTab?.('mock')}
+              >
+                {`下游 Mock (${effectiveDecodedMocks.length})`}
               </button>
             </div>
 
-            {preview && preview.mutation_patches && preview.mutation_patches.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '10px' }}>
-                {preview.mutation_patches.map((p, idx) => (
-                  <span key={`${p.field_path}-${idx}`} className="code-mutation-patch-pill">
-                    {p.field_path}: {String(p.old_value ?? '∅')} &rarr; {String(p.new_value ?? '∅')}
+            {activeLeftTab === 'mock' ? (
+              <ScopedMockEditorTab
+                decodedMocks={effectiveDecodedMocks}
+                strictMockMatch={strictMockMatch}
+                mockSchemas={mockSchemas}
+                prefillMissTarget={prefillMissTarget}
+                disabled={!context.eligible}
+                onToggleStrictMockMatch={onToggleStrictMockMatch ?? (() => {})}
+                onLoadMockSchema={onLoadMockSchema ?? (() => {})}
+                onUpdateMock={onUpdateMock ?? (() => {})}
+                onRemoveMock={onRemoveMock ?? (() => {})}
+                onAddSynthesizedMock={onAddSynthesizedMock ?? (() => {})}
+              />
+            ) : (
+              <>
+                <div className="code-mutation-workbench__card-header">
+                  <span className="code-mutation-workbench__card-title">
+                    <Layers size={15} />
+                    入参 Schema 编辑器 ({context.seed_meta.service_name}::{context.seed_meta.operation})
                   </span>
-                ))}
-              </div>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button
+                      type="button"
+                      className={`code-btn code-btn--sm ${editMode === 'form' ? 'code-btn--primary' : 'code-btn--secondary'}`}
+                      onClick={() => onSwitchEditMode('form')}
+                    >
+                      结构化表单
+                    </button>
+                    <button
+                      type="button"
+                      className={`code-btn code-btn--sm ${editMode === 'json' ? 'code-btn--primary' : 'code-btn--secondary'}`}
+                      onClick={() => onSwitchEditMode('json')}
+                    >
+                      <Code2 size={12} /> 规范 JSON
+                    </button>
+                  </div>
+                </div>
+
+                {editMode === 'form' ? (
+                  reqFields.length > 0 ? (
+                    <ProtoFormFieldEditor
+                      fields={reqFields}
+                      value={reqPayload}
+                      onChange={onChangeReqPayload}
+                      fieldErrors={fieldErrors}
+                    />
+                  ) : (
+                    <div className="code-alert-banner code-alert-banner--info">
+                      当前入参为空消息或无字段定义，可切换「规范 JSON」查看。
+                    </div>
+                  )
+                ) : (
+                  <textarea
+                    className="code-mutation-workbench__json-editor"
+                    data-testid="mutation-raw-json-editor"
+                    value={rawJsonText}
+                    onChange={(e) => onChangeRawJsonText(e.target.value)}
+                  />
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px' }}>
+                  <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                    {preview
+                      ? `编码摘要: ${preview.req_payload_bytes}B · 指纹 ${preview.req_fingerprint.slice(0, 12)}`
+                      : '字段键名遵循 UseProtoNames: true 规范'}
+                  </span>
+                  <button
+                    type="button"
+                    className="code-btn code-btn--secondary code-btn--sm"
+                    data-testid="btn-preview-mutation"
+                    disabled={previewLoading || !context.eligible}
+                    onClick={onRunPreview}
+                  >
+                    {previewLoading ? '校验编码中...' : '校验与编码预览'}
+                  </button>
+                </div>
+
+                {preview && preview.mutation_patches && preview.mutation_patches.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '10px' }}>
+                    {preview.mutation_patches.map((p, idx) => (
+                      <span key={`${p.field_path}-${idx}`} className="code-mutation-patch-pill">
+                        {`${p.target_scope ?? 'REQ'}:${p.field_path}: ${String(p.old_value ?? '∅')} → ${String(p.new_value ?? '∅')}`}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -379,6 +478,97 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
                     {trialItem.field_diffs.map((d) => d.field_path).join(', ')}
                   </div>
                 )}
+
+                {/* M68: 三色下游 Mock 命中/兜底/MISS 告警与一键合成 CTA */}
+                {mockTraceList.length > 0 && (
+                  <div
+                    style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}
+                    data-testid="trial-mock-trace-alerts"
+                  >
+                    <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--color-text-secondary)' }}>
+                      下游 Mock 命中明细:
+                    </div>
+                    {mockTraceList.map((ev, evIdx) => {
+                      const isMiss = ev.is_miss || ev.tier === 'MOCK_MISS';
+                      const isFallback =
+                        !isMiss &&
+                        (ev.tier === 'SCOPED_SEQ_HIT' || ev.tier === 'GLOBAL_FALLBACK_HIT');
+                      const bannerCls = isMiss
+                        ? 'code-alert-banner code-alert-banner--danger'
+                        : isFallback
+                          ? 'code-alert-banner code-alert-banner--warning'
+                          : 'code-alert-banner code-alert-banner--success';
+
+                      return (
+                        <div
+                          key={`${ev.sno}-${ev.service_name}-${evIdx}`}
+                          className={bannerCls}
+                          style={{
+                            fontSize: '11px',
+                            flexDirection: 'column',
+                            alignItems: 'stretch',
+                            gap: '4px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                            <strong>{`#${ev.sno} ${ev.service_name}::${ev.operation}`}</strong>
+                            <span>{`${ev.tier} (${ev.hit_kind})`}</span>
+                          </div>
+                          {isFallback && (
+                            <div>
+                              触发非精确兜底命中，建议开启 strict_mock_match 或收紧该下游 Mock 参数规则。
+                            </div>
+                          )}
+                          {isMiss && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="code-btn code-btn--secondary code-btn--sm"
+                                data-testid={`btn-quick-synthesize-miss-${evIdx}`}
+                                onClick={() =>
+                                  onQuickSynthesizeMiss?.(ev.service_name, ev.operation, ev.peer_addr)
+                                }
+                              >
+                                为该 MISS 接口合成离线 Mock
+                              </button>
+                              <ModuleLink
+                                to="/recording"
+                                style={{ fontSize: '11px', textDecoration: 'underline', color: 'inherit' }}
+                              >
+                                前往录制工作台补充真实下游录包
+                              </ModuleLink>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {trialItem?.mock_match_warnings && trialItem.mock_match_warnings.length > 0 && (
+                  <div className="code-alert-banner code-alert-banner--warning" style={{ fontSize: '11px', flexDirection: 'column', alignItems: 'flex-start' }}>
+                    {trialItem.mock_match_warnings.map((w, wi) => (
+                      <div key={`${w.code}-${wi}`}>
+                        {`[${w.code}] ${w.service_name}::${w.operation} — ${w.message}`}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {trialItem?.assertion_results && trialItem.assertion_results.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {trialItem.assertion_results.map((ar) => (
+                      <div
+                        key={ar.rule_index}
+                        className={`code-alert-banner ${ar.passed ? 'code-alert-banner--success' : 'code-alert-banner--danger'}`}
+                        style={{ fontSize: '11px', justifyContent: 'space-between' }}
+                      >
+                        <span>{`Rule #${ar.rule_index} (${ar.target}${ar.path ? `.${ar.path}` : ''} ${ar.operator})`}</span>
+                        <span>{ar.reason || (ar.passed ? 'PASS' : 'FAILED')}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -388,7 +578,7 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
             <div className="code-mutation-workbench__card-header">
               <span className="code-mutation-workbench__card-title">
                 <Sparkles size={15} />
-                固化为派生黄金用例 (BASELINE_DIFF)
+                {`固化为派生黄金用例 (${verificationMode})`}
               </span>
               {trialItem?.result_status === 'PASS' && trialFingerprint === currentFingerprint && (
                 <span className="code-badge code-badge--success" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -398,6 +588,28 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div>
+                <label className="code-field-label">验证预言机模式 (Verification Mode):</label>
+                <select
+                  className="code-select"
+                  data-testid="select-verification-mode"
+                  value={verificationMode}
+                  onChange={(e) => onChangeVerificationMode?.(e.target.value as VerificationMode)}
+                >
+                  <option value="BASELINE_DIFF">BASELINE_DIFF (采纳真实响应为新基线 Diff)</option>
+                  <option value="ASSERTION_ONLY">ASSERTION_ONLY (声明式断言规则，无需真实下游基线)</option>
+                </select>
+              </div>
+
+              {verificationMode === 'ASSERTION_ONLY' && (
+                <AssertionRuleBuilder
+                  rspFields={rspFields}
+                  rules={assertionRules}
+                  onChange={onChangeAssertionRules ?? (() => {})}
+                  disabled={!context.eligible}
+                />
+              )}
+
               <div>
                 <label className="code-field-label">用例名称:</label>
                 <input
@@ -469,9 +681,15 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
                 </select>
               </div>
 
-              {!saveAllowed && context.eligible && itemStatus === 'ACTIVE' && (
+              {!saveAllowed && context.eligible && verificationMode === 'BASELINE_DIFF' && itemStatus === 'ACTIVE' && (
                 <div className="code-alert-banner code-alert-banner--info" style={{ fontSize: '11px' }}>
                   需先对当前入参完成一次 PASS 试跑，方可采纳响应并固化为 ACTIVE 基线用例。
+                </div>
+              )}
+
+              {!saveAllowed && context.eligible && verificationMode === 'ASSERTION_ONLY' && (
+                <div className="code-alert-banner code-alert-banner--warning" style={{ fontSize: '11px' }}>
+                  ASSERTION_ONLY 模式至少需要配置 1 条有效断言规则并填写用例名称。
                 </div>
               )}
 
@@ -485,9 +703,11 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
                 <Save size={14} />
                 {saving
                   ? '保存中...'
-                  : mode === 'edit_mutated_item'
-                    ? '更新派生黄金用例'
-                    : '采纳真实响应为新基线并保存'}
+                  : verificationMode === 'ASSERTION_ONLY'
+                    ? '保存声明式断言用例'
+                    : mode === 'edit_mutated_item'
+                      ? '更新派生黄金用例'
+                      : '采纳真实响应为新基线并保存'}
               </button>
             </div>
           </div>
@@ -551,6 +771,18 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
   const [newSuiteName, setNewSuiteName] = useState('');
   const [caseName, setCaseName] = useState('');
   const [itemStatus, setItemStatus] = useState<GoldenItemStatus>('ACTIVE');
+  const [activeLeftTab, setActiveLeftTab] = useState<'req' | 'mock'>('req');
+  const [verificationMode, setVerificationMode] = useState<VerificationMode>('BASELINE_DIFF');
+  const [assertionRules, setAssertionRules] = useState<AssertionRule[]>([]);
+  const [decodedMocks, setDecodedMocks] = useState<DecodedScopedMockDTO[]>([]);
+  const [mockMutations, setMockMutations] = useState<StructuredMockMutation[]>([]);
+  const [strictMockMatch, setStrictMockMatch] = useState<boolean>(false);
+  const [mockSchemas, setMockSchemas] = useState<Record<string, OperationSchemaTreeDTO>>({});
+  const [prefillMissTarget, setPrefillMissTarget] = useState<{
+    service_name: string;
+    operation: string;
+    dst_tag?: string;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
 
   const loadBootstrap = useCallback(async () => {
@@ -560,6 +792,9 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
     setTrialTask(null);
     setTrialItem(null);
     setTrialFingerprint('');
+    setActiveLeftTab('req');
+    setMockMutations([]);
+    setPrefillMissTarget(null);
     try {
       const ctxPromise =
         sourceType === 'SUITE_ITEM' && suiteId
@@ -580,6 +815,10 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
       const basePayload = ctx.req_payload_json ?? {};
       setReqPayload(basePayload);
       setRawJsonText(JSON.stringify(basePayload, null, 2));
+      setDecodedMocks(ctx.decoded_scoped_mocks ?? []);
+      setStrictMockMatch(Boolean(ctx.item_summary?.strict_mock_match));
+      setVerificationMode(ctx.item_summary?.verification_mode ?? 'BASELINE_DIFF');
+      setAssertionRules(ctx.item_summary?.assertion_rules_json ?? []);
       setProcesses(procList);
       setAgents(agtList);
 
@@ -682,6 +921,79 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
     }
   };
 
+  const handleLoadMockSchema = async (serviceName: string, operation: string) => {
+    const key = `${serviceName}::${operation}`;
+    if (mockSchemas[key]) return;
+    try {
+      const tree = await mutationApi.getOperationSchemaTreeByMethod(serviceName, operation);
+      setMockSchemas((prev) => ({ ...prev, [key]: tree }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `未找到 ${key} 下游契约 Schema`);
+    }
+  };
+
+  const handleUpdateMock = (
+    index: number,
+    patch: { status_code?: number; rsp_payload_json?: Record<string, unknown>; dst_tag?: string }
+  ) => {
+    setDecodedMocks((prev) =>
+      prev.map((m) =>
+        m.index === index
+          ? {
+              ...m,
+              ...(patch.status_code !== undefined ? { status_code: patch.status_code } : {}),
+              ...(patch.rsp_payload_json !== undefined ? { rsp_payload_json: patch.rsp_payload_json } : {}),
+              ...(patch.dst_tag !== undefined ? { dst_tag: patch.dst_tag } : {}),
+            }
+          : m
+      )
+    );
+    setMockMutations((prev) => {
+      const filtered = prev.filter((m) => !(m.action === 'UPDATE' && m.index === index));
+      return [...filtered, { action: 'UPDATE', index, ...patch }];
+    });
+    setCurrentFingerprint(`dirty-${Date.now()}`);
+  };
+
+  const handleRemoveMock = (index: number) => {
+    setDecodedMocks((prev) => prev.filter((m) => m.index !== index));
+    setMockMutations((prev) => [...prev, { action: 'REMOVE', index }]);
+    setCurrentFingerprint(`dirty-${Date.now()}`);
+  };
+
+  const handleAddSynthesizedMock = (input: {
+    service_name: string;
+    operation: string;
+    dst_tag?: string;
+    status_code: number;
+    req_payload_json: Record<string, unknown>;
+    rsp_payload_json: Record<string, unknown>;
+  }) => {
+    const nextIdx = decodedMocks.length;
+    setDecodedMocks((prev) => [
+      ...prev,
+      {
+        index: nextIdx,
+        dst_tag: input.dst_tag,
+        service_name: input.service_name,
+        operation: input.operation,
+        status_code: input.status_code,
+        req_payload_json: input.req_payload_json,
+        rsp_payload_json: input.rsp_payload_json,
+      },
+    ]);
+    setMockMutations((prev) => [...prev, { action: 'ADD', ...input }]);
+    setPrefillMissTarget(null);
+    setCurrentFingerprint(`dirty-${Date.now()}`);
+    toast.success(`已追加离线 Mock: ${input.service_name}::${input.operation}`);
+  };
+
+  const handleQuickSynthesizeMiss = (serviceName: string, operation: string, dstTag?: string) => {
+    setPrefillMissTarget({ service_name: serviceName, operation, dst_tag: dstTag });
+    setActiveLeftTab('mock');
+    void handleLoadMockSchema(serviceName, operation);
+  };
+
   const handleRunPreview = async () => {
     if (!sourceId) return;
     const payloadObj = parseActivePayload();
@@ -693,8 +1005,12 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
         source_type: sourceType,
         source_id: sourceId,
         req_payload_json: payloadObj,
+        ...(mockMutations.length > 0 ? { scoped_mock_mutations: mockMutations } : {}),
       });
       setPreview(res);
+      if (res.decoded_scoped_mocks) {
+        setDecodedMocks(res.decoded_scoped_mocks);
+      }
       setCurrentFingerprint(res.req_fingerprint);
       toast.success(`编码校验通过 (${res.req_payload_bytes}B)`);
     } catch (err) {
@@ -720,7 +1036,9 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
         target_process_id: Number(selectedProcessId),
         csg_strategy: csgStrategy,
         csg_addr: csgAddr.trim() || undefined,
+        strict_mock_match: strictMockMatch,
         req_payload_json: payloadObj,
+        ...(mockMutations.length > 0 ? { scoped_mock_mutations: mockMutations } : {}),
       });
       setTrialTask(started.task);
       setCurrentFingerprint(started.req_fingerprint);
@@ -766,13 +1084,23 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
     setFieldErrors({});
     try {
       let resp: MutateGoldenSuiteResponse;
+      const assertionPayload =
+        verificationMode === 'ASSERTION_ONLY' ? { assertion_rules_json: assertionRules } : {};
+      const mockPayload =
+        mockMutations.length > 0 ? { scoped_mock_mutations: mockMutations } : {};
+
       if (mode === 'edit_mutated_item' && suiteId) {
         resp = await mutationApi.updateMutatedGoldenSuiteItem(suiteId, sourceId, {
           name: caseName.trim(),
           item_status: itemStatus,
-          verification_mode: 'BASELINE_DIFF',
-          ...(trialItem?.id ? { adopted_replay_item_id: Number(trialItem.id) } : {}),
+          verification_mode: verificationMode,
+          strict_mock_match: strictMockMatch,
+          ...(verificationMode === 'BASELINE_DIFF' && trialItem?.id
+            ? { adopted_replay_item_id: Number(trialItem.id) }
+            : {}),
           req_payload_json: payloadObj,
+          ...assertionPayload,
+          ...mockPayload,
         });
       } else {
         resp = await mutationApi.saveMutatedGoldenSuiteItem({
@@ -789,9 +1117,14 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
           source_id: sourceId,
           name: caseName.trim(),
           item_status: itemStatus,
-          verification_mode: 'BASELINE_DIFF',
-          ...(trialItem?.id ? { adopted_replay_item_id: Number(trialItem.id) } : {}),
+          verification_mode: verificationMode,
+          strict_mock_match: strictMockMatch,
+          ...(verificationMode === 'BASELINE_DIFF' && trialItem?.id
+            ? { adopted_replay_item_id: Number(trialItem.id) }
+            : {}),
           req_payload_json: payloadObj,
+          ...assertionPayload,
+          ...mockPayload,
         });
       }
       toast.success('派生黄金用例已保存');
@@ -847,6 +1180,7 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
           reqPayload={reqPayload}
           rawJsonText={rawJsonText}
           editMode={editMode}
+          activeLeftTab={activeLeftTab}
           fieldErrors={fieldErrors}
           preview={preview}
           previewLoading={previewLoading}
@@ -871,6 +1205,12 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
           newSuiteName={newSuiteName}
           caseName={caseName}
           itemStatus={itemStatus}
+          verificationMode={verificationMode}
+          assertionRules={assertionRules}
+          decodedMocks={decodedMocks}
+          strictMockMatch={strictMockMatch}
+          mockSchemas={mockSchemas}
+          prefillMissTarget={prefillMissTarget}
           saving={saving}
           onSwitchEditMode={(next) => {
             if (next === 'form') {
@@ -881,6 +1221,7 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
             }
             setEditMode(next);
           }}
+          onSwitchLeftTab={setActiveLeftTab}
           onChangeReqPayload={handlePayloadMutated}
           onChangeRawJsonText={handleRawJsonChange}
           onRunPreview={() => void handleRunPreview()}
@@ -894,6 +1235,17 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
           onChangeNewSuiteName={setNewSuiteName}
           onChangeCaseName={setCaseName}
           onChangeItemStatus={setItemStatus}
+          onChangeVerificationMode={setVerificationMode}
+          onChangeAssertionRules={setAssertionRules}
+          onToggleStrictMockMatch={() => {
+            setStrictMockMatch((prev) => !prev);
+            setCurrentFingerprint(`dirty-${Date.now()}`);
+          }}
+          onLoadMockSchema={(svc, op) => void handleLoadMockSchema(svc, op)}
+          onUpdateMock={handleUpdateMock}
+          onRemoveMock={handleRemoveMock}
+          onAddSynthesizedMock={handleAddSynthesizedMock}
+          onQuickSynthesizeMiss={handleQuickSynthesizeMiss}
           onSaveCase={() => void handleSaveCase()}
         />
       )}

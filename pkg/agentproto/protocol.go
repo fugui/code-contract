@@ -242,8 +242,9 @@ type StopMonitorResp struct {
 
 // ReplayIngressItem 带原始 RecordID 的入站重放请求项
 type ReplayIngressItem struct {
-	RecordID uint64 `json:"record_id"`
-	RawReq   []byte `json:"raw_req"`
+	RecordID        uint64 `json:"record_id"`
+	RawReq          []byte `json:"raw_req"`
+	StrictMockMatch bool   `json:"strict_mock_match,omitempty"`
 }
 
 // MockRuleDownstream 下游出站 Mock 成对规则（同时携带出站请求帧与应答帧列表，彻底消除下游 Mock 仅带应答帧导致的精确匹配失效与并发参数错配）

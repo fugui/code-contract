@@ -19,15 +19,18 @@ import (
 )
 
 type evaluatedReplayItem struct {
-	ResultStatus    string
-	FailedLayer     int
-	FieldDiffs      []FieldDiff
-	ActualStatus    uint64
-	ActualPayload   datatypes.JSON
-	RawActualPacket []byte
-	MockTrace       []agentproto.MockTraceEvent
-	LatencyUs       int64
-	ErrorMessage    string
+	ResultStatus      string
+	FailedLayer       int
+	FieldDiffs        []FieldDiff
+	ActualStatus      uint64
+	ActualPayload     datatypes.JSON
+	RawActualPacket   []byte
+	MockTrace         []agentproto.MockTraceEvent
+	VerificationMode  string
+	AssertionResults  []models.AssertionEvalResult
+	MockMatchWarnings []models.MockMatchWarning
+	LatencyUs         int64
+	ErrorMessage      string
 }
 
 // extractReplayItemDetails 优先读取结构化 Items 字段，并向后兼容反序列化 Details JSON 数组
@@ -285,6 +288,136 @@ func evaluateReplayItemForProduct(
 	}
 
 	diffRes, diffs, layer, errMsg := diffHeadersAndPayloadsForProduct(dec, productID, serviceName, operation, expectedRsp, out.RawActualPacket, ignorePaths)
+	if diffRes != nil {
+		out.ActualStatus = diffRes.ActualStatus
+	}
+	if layer > 0 {
+		out.ResultStatus = models.ReplayResultFailed
+		out.FailedLayer = layer
+		out.FieldDiffs = diffs
+		if out.ErrorMessage == "" {
+			out.ErrorMessage = errMsg
+		}
+	}
+	return out
+}
+
+// evaluateGoldenItemForProduct 评估黄金套件条目：支持 BASELINE_DIFF 与 ASSERTION_ONLY (Rule #0 + 规则矩阵)，
+// 并在 MUTATED 派生用例上执行 Mock 兜底告警与服务端 Fail-Closed strict_mock_match 兜底拦截 (ADR-39 D3/D4)。
+func evaluateGoldenItemForProduct(
+	dec *decoder.Registry,
+	productID uint,
+	item models.GoldenSuiteItem,
+	detail *agentproto.ReplayItemDetail,
+	hasDetail bool,
+	resultFallbackStatus string,
+	ignorePaths []string,
+) evaluatedReplayItem {
+	verMode := item.VerificationMode
+	if verMode == "" {
+		verMode = models.VerificationModeBaselineDiff
+	}
+
+	out := evaluatedReplayItem{
+		ResultStatus:     models.ReplayResultPass,
+		VerificationMode: verMode,
+		LatencyUs:        1,
+	}
+	if detail != nil {
+		if detail.LatencyUs > 0 {
+			out.LatencyUs = detail.LatencyUs
+		}
+		out.MockTrace = detail.MockTrace
+		out.ErrorMessage = detail.ErrorMessage
+	}
+
+	warnings, strictViolated := AnalyzeMutatedMockTraceWarnings(item.OriginType, item.StrictMockMatch, out.MockTrace)
+	out.MockMatchWarnings = warnings
+
+	if hasDetail && detail != nil && len(detail.ActualRspHex) > 0 {
+		if hBytes, hErr := hex.DecodeString(detail.ActualRspHex); hErr == nil && len(hBytes) > 0 {
+			out.RawActualPacket = hBytes
+			out.ActualPayload = decodeActualPayloadJSONForProduct(dec, productID, item.ServiceName, item.Operation, hBytes)
+			if parsed, pErr := crosrpc.ParsePacket(hBytes); pErr == nil && parsed != nil && parsed.Rsp != nil {
+				out.ActualStatus = parsed.Rsp.StatusCode
+			}
+		} else if hErr != nil {
+			out.ErrorMessage = fmt.Sprintf("actual_rsp_hex 十六进制解码失败: %v", hErr)
+		}
+	}
+
+	if isOnewayRequestFrame(item.RawReqPacket) {
+		if hasDetail && detail != nil && (detail.Status == models.ReplayResultMockMiss || detail.Status == models.ReplayResultTimeout || detail.Status == models.ReplayResultError) {
+			out.ResultStatus = detail.Status
+			out.FailedLayer = 1
+		}
+		return out
+	}
+
+	if !hasDetail || detail == nil {
+		if resultFallbackStatus == models.ReplayResultMockMiss || resultFallbackStatus == models.ReplayResultTimeout {
+			out.ResultStatus = resultFallbackStatus
+		} else {
+			out.ResultStatus = models.ReplayResultError
+		}
+		out.FailedLayer = 1
+		if out.ErrorMessage == "" {
+			out.ErrorMessage = "Agent 未返回该条请求的重放执行明细 (Fail-Closed)"
+		}
+		return out
+	}
+
+	if detail.Status == models.ReplayResultMockMiss || detail.Status == models.ReplayResultTimeout || detail.Status == models.ReplayResultError {
+		out.ResultStatus = detail.Status
+		out.FailedLayer = 1
+		if out.ErrorMessage == "" {
+			out.ErrorMessage = fmt.Sprintf("Agent 上报重放异常状态: %s", detail.Status)
+		}
+		return out
+	}
+
+	// 服务端 Fail-Closed 兜底拦截：若开启 strict_mock_match 但 Agent（含未升级旧版 Agent）触发了顺序或全局兜底命中，直接判定 MOCK_MISS
+	if strictViolated {
+		out.ResultStatus = models.ReplayResultMockMiss
+		out.FailedLayer = 1
+		out.ErrorMessage = "strict_mock_match 已启用，检测到禁止的顺序/全局兜底命中 (Fail-Closed 判定 MOCK_MISS)"
+		return out
+	}
+
+	if len(out.RawActualPacket) == 0 {
+		out.ResultStatus = models.ReplayResultError
+		out.FailedLayer = 1
+		if out.ErrorMessage == "" {
+			out.ErrorMessage = "未捕获到实际应答报文 (actual_rsp_hex 为空，已禁止空包伪绿)"
+		}
+		return out
+	}
+
+	if verMode == models.VerificationModeAssertionOnly {
+		var rules []models.AssertionRule
+		if len(item.AssertionRulesJSON) > 0 {
+			if err := json.Unmarshal(item.AssertionRulesJSON, &rules); err != nil {
+				out.ResultStatus = models.ReplayResultError
+				out.FailedLayer = 2
+				out.ErrorMessage = fmt.Sprintf("反序列化断言规则失败: %v", err)
+				return out
+			}
+		}
+		passed, evalResults, reason := EvaluateAssertionRules(dec, productID, item.ServiceName, item.Operation, out.RawActualPacket, rules)
+		out.AssertionResults = evalResults
+		if !passed {
+			out.ResultStatus = models.ReplayResultFailed
+			if len(evalResults) > 0 && !evalResults[0].Passed {
+				out.FailedLayer = 1
+			} else {
+				out.FailedLayer = 2
+			}
+			out.ErrorMessage = reason
+		}
+		return out
+	}
+
+	diffRes, diffs, layer, errMsg := diffHeadersAndPayloadsForProduct(dec, productID, item.ServiceName, item.Operation, item.RawRspPacket, out.RawActualPacket, ignorePaths)
 	if diffRes != nil {
 		out.ActualStatus = diffRes.ActualStatus
 	}

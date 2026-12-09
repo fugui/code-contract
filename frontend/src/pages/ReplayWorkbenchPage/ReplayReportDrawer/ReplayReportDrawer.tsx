@@ -7,6 +7,68 @@ import { HeaderAssertionCard } from './HeaderAssertionCard';
 import { ProtoFieldDiffTable } from './ProtoFieldDiffTable';
 import { MockHitMissTimeline } from './MockHitMissTimeline';
 
+export const ReplayAssertionAndWarningsSection: React.FC<{ item: ReplayItem }> = ({ item }) => {
+  const hasAssertions = Boolean(item.assertion_results && item.assertion_results.length > 0);
+  const hasWarnings = Boolean(item.mock_match_warnings && item.mock_match_warnings.length > 0);
+  if (!hasAssertions && !hasWarnings && item.verification_mode !== 'ASSERTION_ONLY') {
+    return null;
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }} data-testid="replay-assertion-warnings-section">
+      {item.verification_mode && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span className="code-text-xs code-color-muted">验证模式:</span>
+          <span className="code-badge code-badge--neutral">{item.verification_mode}</span>
+        </div>
+      )}
+
+      {hasWarnings && (
+        <div
+          className="code-alert-banner code-alert-banner--warning"
+          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px', fontSize: '12px' }}
+          data-testid="replay-mock-match-warnings"
+        >
+          <strong>Mock 匹配漂移告警:</strong>
+          {item.mock_match_warnings!.map((w, idx) => (
+            <div key={`${w.code}-${idx}`}>
+              {`[${w.code}] ${w.service_name}::${w.operation} (${w.tier}) — ${w.message}`}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {hasAssertions && (
+        <div className="code-anatomy-card" data-testid="replay-assertion-results-card">
+          <div className="code-anatomy-card__header">
+            <span className="code-anatomy-card__title">声明式断言预言机判定明细 (Rule #0 + 自定义规则)</span>
+          </div>
+          <div className="code-anatomy-card__body" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            {item.assertion_results!.map((ar) => (
+              <div
+                key={ar.rule_index}
+                className={`code-alert-banner ${ar.passed ? 'code-alert-banner--success' : 'code-alert-banner--danger'}`}
+                style={{ justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}
+              >
+                <div>
+                  <strong>{`Rule #${ar.rule_index} · ${ar.target}${ar.path ? `.${ar.path}` : ''} ${ar.operator}`}</strong>
+                  {ar.expected !== undefined && (
+                    <span style={{ marginLeft: '8px' }}>{`期望: ${String(ar.expected)}`}</span>
+                  )}
+                  {ar.actual !== undefined && (
+                    <span style={{ marginLeft: '8px' }}>{`实测: ${ar.actual}`}</span>
+                  )}
+                </div>
+                <span>{ar.reason || (ar.passed ? '通过' : '未通过')}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export interface ReplayReportDrawerProps {
   open: boolean;
   onClose: () => void;
@@ -379,6 +441,9 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
             return (
               <div className="code-replay-item-detail code-mt-md">
                 <HeaderAssertionCard item={activeItem} />
+                <div className="code-mt-sm">
+                  <ReplayAssertionAndWarningsSection item={activeItem} />
+                </div>
                 <div className="code-mt-sm">
                   <ProtoFieldDiffTable fieldDiffs={activeItem.field_diffs} />
                 </div>

@@ -8,6 +8,10 @@ export type {
   CaseMutationWorkbenchContentProps,
   CanSaveMutationCaseInput,
 } from './CaseMutationWorkbenchDrawer';
+export { AssertionRuleBuilder } from './AssertionRuleBuilder';
+export type { AssertionRuleBuilderProps } from './AssertionRuleBuilder';
+export { ScopedMockEditorTab } from './ScopedMockEditorTab';
+export type { ScopedMockEditorTabProps } from './ScopedMockEditorTab';
 export {
   ProtoFormFieldEditor,
   validateInt64DecimalString,

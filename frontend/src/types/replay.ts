@@ -160,7 +160,7 @@ export interface AssertionEvalResult {
   expected?: unknown;
   actual?: unknown;
   passed: boolean;
-  message?: string;
+  reason?: string;
 }
 
 export interface MockMatchWarning {

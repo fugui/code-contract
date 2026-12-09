@@ -112,6 +112,7 @@ func matchInPool(
 	pool *scopedPool,
 	dstTag, taggedExactKey, baseExactKey, taggedMethodKey, baseMethodKey string,
 	allowStubFallback bool,
+	strictMode bool,
 	exactHit, seqHit MatchResultType,
 ) ([][]byte, MatchResultType, string) {
 	if pool == nil {
@@ -129,6 +130,9 @@ func matchInPool(
 		if rsps, found := popFromMap(pool.anyExactMap, baseExactKey); found {
 			return rsps, exactHit, "EXACT_HASH"
 		}
+	}
+	if strictMode {
+		return nil, "", ""
 	}
 	if dstTag != "" {
 		if rsps, found := popFromMap(pool.seqQueue, taggedMethodKey); found {
@@ -158,6 +162,7 @@ type ScopedMockMatcher struct {
 	mu             sync.Mutex
 	activeRecordID uint64
 	scopedMocks    map[uint64]*scopedPool
+	strictRecords  map[uint64]bool
 	globalFallback *scopedPool
 	mngMocks       map[uint8][]byte  // msgType -> raw mng packet
 	endpointTags   map[string]string // "IP:Port" -> DstTag
@@ -174,6 +179,7 @@ type ScopedMockMatcher struct {
 func NewScopedMockMatcher() *ScopedMockMatcher {
 	return &ScopedMockMatcher{
 		scopedMocks:    make(map[uint64]*scopedPool),
+		strictRecords:  make(map[uint64]bool),
 		globalFallback: newScopedPool(),
 		mngMocks:       make(map[uint8][]byte),
 		endpointTags:   make(map[string]string),
@@ -210,6 +216,20 @@ func (m *ScopedMockMatcher) SetActiveRecordID(recordID uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.activeRecordID = recordID
+}
+
+// SetRecordStrictMatch 设定指定入站请求是否启用严格下游载荷匹配（禁用顺序兜底与全局兜底，ADR-39 D4）
+func (m *ScopedMockMatcher) SetRecordStrictMatch(recordID uint64, strict bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.strictRecords == nil {
+		m.strictRecords = make(map[uint64]bool)
+	}
+	if strict {
+		m.strictRecords[recordID] = true
+	} else {
+		delete(m.strictRecords, recordID)
+	}
 }
 
 // AddScopedMock 录入专属局部 Mock
@@ -428,20 +448,24 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 
 	snoStr := strconv.FormatUint(binary.BigEndian.Uint64(liveReq[8:16]), 10)
 
+	strictMode := m.strictRecords != nil && m.strictRecords[m.activeRecordID]
+
 	// 3. 检查专属局部池
 	matchedRsps, hitType, hitKind := matchInPool(
 		m.scopedMocks[m.activeRecordID],
 		dstTag, taggedExactKey, baseExactKey, taggedMethodKey, baseMethodKey,
 		allowStubFallback,
+		strictMode,
 		MatchHitScoped, MatchHitScopedSeq,
 	)
 
-	// 4. 专属池未命中，检查全局兜底池
-	if matchedRsps == nil {
+	// 4. 专属池未命中时：strict_mock_match=true 严禁回退全局兜底，直接落入 MOCK_MISS
+	if matchedRsps == nil && !strictMode {
 		matchedRsps, hitType, hitKind = matchInPool(
 			m.globalFallback,
 			dstTag, taggedExactKey, baseExactKey, taggedMethodKey, baseMethodKey,
 			allowStubFallback,
+			false,
 			MatchHitGlobal, MatchHitGlobal,
 		)
 	}

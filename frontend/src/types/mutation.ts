@@ -65,6 +65,27 @@ export interface ScopedMockRuleDTO {
   rsp_packets: string[];
 }
 
+export interface DecodedScopedMockDTO {
+  index: number;
+  dst_tag?: string;
+  service_name: string;
+  operation: string;
+  status_code: number;
+  req_payload_json: Record<string, unknown>;
+  rsp_payload_json: Record<string, unknown>;
+}
+
+export interface StructuredMockMutation {
+  action: 'UPDATE' | 'ADD' | 'REMOVE';
+  index?: number;
+  service_name?: string;
+  operation?: string;
+  dst_tag?: string;
+  status_code?: number;
+  req_payload_json?: Record<string, unknown>;
+  rsp_payload_json?: Record<string, unknown>;
+}
+
 export interface MutationContextResponse {
   seed_meta: MutationSeedMeta;
   item_summary?: GoldenSuiteItemSummary;
@@ -73,6 +94,7 @@ export interface MutationContextResponse {
   baseline_status?: number | string;
   req_head_summary?: ReqHeadSummaryDTO;
   scoped_mocks: ScopedMockRuleDTO[];
+  decoded_scoped_mocks?: DecodedScopedMockDTO[];
   schema_tree?: OperationSchemaTreeDTO;
   seed_has_unknown_fields: boolean;
   mutation_patch_json?: MutationPatch[];
@@ -90,6 +112,7 @@ export interface MutationPreviewResponse {
   req_fingerprint: string;
   mutation_patches: MutationPatch[];
   scoped_mocks: ScopedMockRuleDTO[];
+  decoded_scoped_mocks?: DecodedScopedMockDTO[];
 }
 
 export interface MutateDebugPayload {
@@ -103,6 +126,7 @@ export interface MutateDebugPayload {
   strict_dial_target?: boolean;
   req_payload_json: Record<string, unknown>;
   scoped_mock_overrides?: ScopedMockRuleDTO[];
+  scoped_mock_mutations?: StructuredMockMutation[];
   strict_mock_match?: boolean;
   extra_ignore_paths?: string[];
   timeout_ms?: number;
@@ -133,6 +157,7 @@ export interface MutateGoldenSuitePayload {
   assertion_rules_json?: AssertionRule[];
   req_payload_json: Record<string, unknown>;
   scoped_mock_overrides?: ScopedMockRuleDTO[];
+  scoped_mock_mutations?: StructuredMockMutation[];
   strict_mock_match?: boolean;
   mask_rules_json?: MaskRule[];
 }
@@ -150,6 +175,7 @@ export interface UpdateMutatedItemPayload {
   assertion_rules_json?: AssertionRule[];
   req_payload_json: Record<string, unknown>;
   scoped_mock_overrides?: ScopedMockRuleDTO[];
+  scoped_mock_mutations?: StructuredMockMutation[];
   strict_mock_match?: boolean;
   mask_rules_json?: MaskRule[];
 }
