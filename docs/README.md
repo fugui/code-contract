@@ -93,7 +93,7 @@ docs/
 │   ├── 68-m66-auto-dep-synthesis-and-schema-import-topology.md      # 【M66 作战卡 | ✅ 已交付】逻辑依赖自动合成、SCHEMA_IMPORT 分层图层与拓扑自动生长 (ADR-38 P2)
 │   ├── 69-m67-mutation-workbench-mvp-and-strict-codec.md            # 【M67 作战卡 | ✅ 已交付】用例变异工坊 MVP、严格 Schema 编解码与试跑定基线 (ADR-39 P1)
 │   ├── 70-m68-assertion-oracle-downstream-mock-and-strict-match.md  # 【M68 作战卡 | ✅ 已交付】声明式断言预言机、下游 Mock 变异与双端严格匹配 (ADR-39 P2)
-│   └── 71-m69-draft-isolation-boundary-generation-and-e2e.md        # 【M69 作战卡 | 🚧 进行中】草稿态隔离、边界裂变转正与 SC-40 端到端闭环 (ADR-39 P3)
+│   └── 71-m69-draft-isolation-boundary-generation-and-e2e.md        # 【M69 作战卡 | ✅ 已交付】草稿态隔离、边界裂变转正与 SC-40 端到端闭环 (ADR-39 P3)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md                  # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-ebpf-hook-and-dual-subsystem-adr.md                          # ADR-02：eBPF 入站旁路钩子、Cookie 原目的还原与无 Schema 数据面解耦
@@ -133,7 +133,7 @@ docs/
 │   ├── 36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md # ADR-36：[已实施] 逻辑架构归口 code-bench、全产品域隔离、现网发现驱动物理架构与 N:M 物理绑定架构决策 (v1.2.0，M53~M57 已交付)
 │   ├── 37-tenant-environment-binding-and-live-dial-target-adr.md     # ADR-37：[草案待评审] 同机多租户环境归属与重放目标运行时自动发现适配架构决策 (v0.4.0)
 │   ├── 38-proto-ownership-materialization-and-automated-topology-adr.md # ADR-38：[已实施] 基于 (repo_id, subdirectory) 连接键物化的 Proto 归属自动推导与架构拓扑自动生成架构决策 (v0.2.1)
-│   └── 39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md # ADR-39：[实施中] 基于录制 RPC 请求的 Schema 约束变异、派生黄金用例与双栏交互工坊架构决策 (v0.2.0)
+│   └── 39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md # ADR-39：[已实施] 基于录制 RPC 请求的 Schema 约束变异、派生黄金用例与双栏交互工坊架构决策 (v0.2.0)
 ├── 06-ops/          # 交付与验证：双模联调、物理隔离数据库测试与生产环境单二进制部署手册
 │   ├── 01-verification-and-deployment-guide.md    # 联调验证、自动化回归测试与生产部署操作指南
 │   ├── 02-e2e-browser-test-and-ux-review.md       # E2E 浏览器实测走查与产品体验优化报告

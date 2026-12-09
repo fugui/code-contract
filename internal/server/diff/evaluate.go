@@ -417,6 +417,11 @@ func evaluateGoldenItemForProduct(
 		return out
 	}
 
+	// DRAFT 草稿试跑尚未固化基线应答时，在通过连通性、Mock 匹配与非空应答校验后直接返回 PASS 供批量转正采纳
+	if item.ItemStatus == models.GoldenItemStatusDraft && len(item.RawRspPacket) == 0 {
+		return out
+	}
+
 	diffRes, diffs, layer, errMsg := diffHeadersAndPayloadsForProduct(dec, productID, item.ServiceName, item.Operation, item.RawRspPacket, out.RawActualPacket, ignorePaths)
 	if diffRes != nil {
 		out.ActualStatus = diffRes.ActualStatus

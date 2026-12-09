@@ -1,5 +1,11 @@
 import { apiRequest, apiRequestWithErrorPayload } from './client';
 import type {
+  BatchUpdateGoldenSuiteItemStatusPayload,
+  BatchUpdateGoldenSuiteItemStatusResponse,
+  ExecuteGoldenSuiteDraftsPayload,
+  ExecuteGoldenSuiteDraftsResponse,
+  GenerateMutationDraftsPayload,
+  GenerateMutationDraftsResponse,
   MutateDebugPayload,
   MutateDebugResponse,
   MutateGoldenSuitePayload,
@@ -81,6 +87,46 @@ export async function updateMutatedGoldenSuiteItem(
     `/golden-suites/${suiteId}/items/${itemId}/mutation`,
     {
       method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function generateMutationDrafts(
+  suiteId: number,
+  itemId: number,
+  payload: GenerateMutationDraftsPayload = {}
+): Promise<GenerateMutationDraftsResponse> {
+  return apiRequestWithErrorPayload<GenerateMutationDraftsResponse>(
+    `/golden-suites/${suiteId}/items/${itemId}/generate-drafts`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function executeGoldenSuiteDrafts(
+  suiteId: number,
+  payload: ExecuteGoldenSuiteDraftsPayload
+): Promise<ExecuteGoldenSuiteDraftsResponse> {
+  return apiRequestWithErrorPayload<ExecuteGoldenSuiteDraftsResponse>(
+    `/golden-suites/${suiteId}/execute-drafts`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function batchUpdateGoldenSuiteItemStatus(
+  suiteId: number,
+  payload: BatchUpdateGoldenSuiteItemStatusPayload
+): Promise<BatchUpdateGoldenSuiteItemStatusResponse> {
+  return apiRequestWithErrorPayload<BatchUpdateGoldenSuiteItemStatusResponse>(
+    `/golden-suites/${suiteId}/items/batch-status`,
+    {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     }
   );

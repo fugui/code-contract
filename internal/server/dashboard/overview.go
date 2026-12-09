@@ -618,7 +618,7 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 	var gdAgg goldenDashAgg
 	goldenSQL := db.WithContext(ctx).Table("contract_golden_suites AS s").
 		Select("COUNT(DISTINCT s.id) AS active_suites, COUNT(DISTINCT NULLIF(i.service_name, '')) AS covered_services").
-		Joins("LEFT JOIN contract_golden_suite_items AS i ON i.suite_id = s.id").
+		Joins("LEFT JOIN contract_golden_suite_items AS i ON i.suite_id = s.id AND i.item_status = ?", models.GoldenItemStatusActive).
 		Where("s.product_id = ? AND s.status = ?", productID, models.GoldenSuiteStatusActive)
 	if subsystemID != nil && *subsystemID > 0 {
 		archProcIDs := make([]uint64, 0, len(targetArchProcIDMap))

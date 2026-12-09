@@ -179,3 +179,41 @@ export interface UpdateMutatedItemPayload {
   strict_mock_match?: boolean;
   mask_rules_json?: MaskRule[];
 }
+
+export interface GenerateMutationDraftsPayload {
+  field_paths?: string[];
+  max_drafts?: number;
+}
+
+export interface GenerateMutationDraftsResponse {
+  created_count: number;
+  items: GoldenSuiteItemSummary[];
+}
+
+export interface ExecuteGoldenSuiteDraftsPayload {
+  env_agent_id: number;
+  item_ids: number[];
+  csg_strategy?: CSGReplayStrategy;
+  csg_addr?: string;
+  explicit_dial_addr?: string;
+  strict_dial_target?: boolean;
+  timeout_ms?: number;
+}
+
+export interface ExecuteGoldenSuiteDraftsResponse {
+  task: ReplayTask;
+  item_count: number;
+}
+
+export interface BatchUpdateGoldenSuiteItemStatusPayload {
+  item_ids: number[];
+  target_status: GoldenItemStatus;
+  adopt_replay_task_id?: number;
+}
+
+export interface BatchUpdateGoldenSuiteItemStatusResponse {
+  updated_count: number;
+  item_count: number;
+  draft_item_count: number;
+  items: GoldenSuiteItemSummary[];
+}

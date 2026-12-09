@@ -1122,7 +1122,7 @@ func aggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB, productID 
 		       COUNT(DISTINCT i.operation) AS covered_methods
 		FROM contract_golden_suite_items AS i
 		JOIN contract_golden_suites AS s ON s.id = i.suite_id
-		WHERE s.product_id = ? AND s.status = 'ACTIVE' AND i.service_name <> ''
+		WHERE s.product_id = ? AND s.status = 'ACTIVE' AND i.item_status = 'ACTIVE' AND i.service_name <> ''
 		GROUP BY i.service_name
 	`, productID).Scan(&suiteRows).Error; err != nil {
 		return nil, err

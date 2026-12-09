@@ -242,6 +242,9 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			"POST /api/replay-tasks/mutate-debug",
 			"POST /api/golden-suites/mutate",
 			"PUT /api/golden-suites/:id/items/:itemId/mutation",
+			"POST /api/golden-suites/:id/items/:itemId/generate-drafts",
+			"POST /api/golden-suites/:id/execute-drafts",
+			"PATCH /api/golden-suites/:id/items/batch-status",
 		} {
 			if !registered[want] {
 				t.Errorf("expected ADR-36 route %s to be registered", want)
@@ -274,6 +277,9 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/replay-tasks/mutate-debug"},
 			{http.MethodPost, "/api/golden-suites/mutate"},
 			{http.MethodPut, "/api/golden-suites/1/items/1/mutation"},
+			{http.MethodPost, "/api/golden-suites/1/items/1/generate-drafts"},
+			{http.MethodPost, "/api/golden-suites/1/execute-drafts"},
+			{http.MethodPatch, "/api/golden-suites/1/items/batch-status"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

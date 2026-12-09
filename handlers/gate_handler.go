@@ -319,7 +319,9 @@ func EvaluateGate(c *gin.Context) {
 	finalState.GoldenSuiteID = &suiteIDCopy
 
 	var itemCount int64
-	models.DB.Model(&models.GoldenSuiteItem{}).Where("suite_id = ?", suite.ID).Count(&itemCount)
+	models.DB.Model(&models.GoldenSuiteItem{}).
+		Where("suite_id = ? AND item_status = ?", suite.ID, models.GoldenItemStatusActive).
+		Count(&itemCount)
 	if itemCount == 0 {
 		finalState.GateStatus = models.CIGateStatusRejected
 		finalState.RejectCode = models.CIGateRejectSuiteEmpty

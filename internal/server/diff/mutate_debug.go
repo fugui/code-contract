@@ -25,6 +25,7 @@ import (
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const (
@@ -1273,4 +1274,190 @@ func ApplyStructuredMockMutations(
 		working = filtered
 	}
 	return working, patches, nil
+}
+
+// ExecuteDraftsReq 批量试跑 DRAFT 草稿用例请求 (ADR-39 §4 / Phase 3)
+type ExecuteDraftsReq struct {
+	ProductID        uint     `json:"-"`
+	SuiteID          uint64   `json:"-"`
+	EnvAgentID       uint64   `json:"env_agent_id" binding:"required"`
+	ItemIDs          []uint64 `json:"item_ids" binding:"required"`
+	CSGStrategy      string   `json:"csg_strategy"`
+	CSGAddr          string   `json:"csg_addr"`
+	ExplicitDialAddr string   `json:"explicit_dial_addr"`
+	StrictDialTarget *bool    `json:"strict_dial_target"`
+	TimeoutMs        int      `json:"timeout_ms"`
+}
+
+// ComputeGoldenItemFingerprint 计算既有用例的规范请求+Mock指纹（用于 execute-drafts 与 batch-status 转正防篡改）
+func ComputeGoldenItemFingerprint(item models.GoldenSuiteItem) string {
+	var reqPl []byte
+	if parsed, err := crosrpc.ParsePacket(item.RawReqPacket); err == nil && parsed != nil && len(item.RawReqPacket) >= parsed.PayloadOffset {
+		reqPl = item.RawReqPacket[parsed.PayloadOffset:]
+	} else {
+		reqPl = item.RawReqPacket
+	}
+	var mocks []agentproto.MockRuleDownstream
+	if len(item.ScopedMocks) > 0 {
+		if err := json.Unmarshal(item.ScopedMocks, &mocks); err != nil {
+			mocks = nil
+		}
+	}
+	return ComputeMutationReqFingerprint(reqPl, mocks)
+}
+
+// ExecuteGoldenSuiteDrafts 仅触发选定 DRAFT 用例试跑，强制 TriggerSource=SINGLE_DEBUG 以零污染大盘统计 (ADR-39 D5)
+func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
+	ctx context.Context,
+	req ExecuteDraftsReq,
+	userID uint,
+	isAdmin bool,
+) (*models.ReplayTask, int, error) {
+	if req.SuiteID == 0 || req.EnvAgentID == 0 || len(req.ItemIDs) == 0 {
+		return nil, 0, errors.New("400 Bad Request: suite_id、env_agent_id 与 item_ids 均不能为空")
+	}
+	strategy, sErr := parseCSGStrategyOrErr(req.CSGStrategy)
+	if sErr != nil {
+		return nil, 0, sErr
+	}
+
+	var suite models.GoldenSuite
+	suiteQ := s.db.WithContext(ctx).Preload("ArchProcess").Where("id = ?", req.SuiteID)
+	if req.ProductID > 0 {
+		suiteQ = suiteQ.Where("product_id = ?", req.ProductID)
+	}
+	if err := suiteQ.First(&suite).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, 0, errors.New("404 Not Found: 黄金契约套件不存在")
+		}
+		return nil, 0, fmt.Errorf("查询黄金套件失败: %w", err)
+	}
+
+	var draftItems []models.GoldenSuiteItem
+	if err := s.db.WithContext(ctx).
+		Where("suite_id = ? AND id IN ? AND item_status = ?", req.SuiteID, req.ItemIDs, models.GoldenItemStatusDraft).
+		Order("order_no ASC").
+		Find(&draftItems).Error; err != nil {
+		return nil, 0, fmt.Errorf("查询草稿用例失败: %w", err)
+	}
+	if len(draftItems) == 0 {
+		return nil, 0, errors.New("400 Bad Request: 未找到匹配的 DRAFT 状态草稿用例")
+	}
+
+	var agent models.Agent
+	if err := s.db.WithContext(ctx).Where("id = ?", req.EnvAgentID).First(&agent).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, 0, errors.New("404 Not Found: 目标环境 Agent 不存在")
+		}
+		return nil, 0, fmt.Errorf("查询目标 Agent 失败: %w", err)
+	}
+	if agent.Scope == models.ScopePrivate && (agent.OwnerID == nil || *agent.OwnerID != userID) && !isAdmin {
+		return nil, 0, ErrForbiddenPrivateAgent
+	}
+	if agent.ProductID != suite.ProductID {
+		return nil, 0, errors.New("403 Forbidden: 黄金套件与目标 Agent 不属于同一产品")
+	}
+
+	foundTargetProc, findErr := FindTargetProcessForEnv(s.db.WithContext(ctx), req.EnvAgentID, suite.ArchProcessID, req.CSGAddr)
+	if findErr != nil {
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			return nil, 0, errors.New("400 Bad Request: 目标环境 Agent 未挂载该黄金套件对应的标准架构进程")
+		}
+		return nil, 0, fmt.Errorf("查询目标进程失败: %w", findErr)
+	}
+	targetProc := *foundTargetProc
+	targetProc.Agent = &agent
+
+	timeoutMs := req.TimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = 15000
+	}
+
+	selIDs := make([]uint64, 0, len(draftItems))
+	for _, it := range draftItems {
+		selIDs = append(selIDs, it.ID)
+	}
+	selIDsBytes, sMarshErr := json.Marshal(selIDs)
+	if sMarshErr != nil {
+		selIDsBytes = []byte("[]")
+	}
+
+	tgtPID := targetProc.ID
+	now := time.Now()
+	taskNo := fmt.Sprintf("DRAFT-RPL-%d", now.UnixNano())
+	suiteIDCopy := suite.ID
+	task := &models.ReplayTask{
+		ProductID:         suite.ProductID,
+		TaskNo:            taskNo,
+		Name:              fmt.Sprintf("草稿批量试跑: %s (%d条)", suite.Name, len(draftItems)),
+		SessionID:         nil,
+		GoldenSuiteID:     &suiteIDCopy,
+		ArchProcessID:     suite.ArchProcessID,
+		TargetProcessID:   &tgtPID,
+		AgentID:           agent.ID,
+		SelectedRecordIDs: datatypes.JSON(selIDsBytes),
+		ExtraIgnorePaths:  datatypes.JSON([]byte("[]")),
+		CSGStrategy:       string(strategy),
+		TriggerSource:     models.TriggerSourceSingleDebug,
+		LifecycleState:    "ARMED",
+		TotalRequests:     len(draftItems),
+		OwnerID:           userID,
+		TimeoutMs:         timeoutMs,
+		CreatedBy:         userID,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := s.db.WithContext(ctx).Create(task).Error; err != nil {
+		return nil, 0, fmt.Errorf("创建草稿试跑任务失败: %w", err)
+	}
+
+	leaseTTL := time.Duration(timeoutMs/1000+120) * time.Second
+	if err := hub.AcquireAgentLeases(ctx, s.db, []uint64{agent.ID}, models.AgentLeaseReplay, task.ID, userID, leaseTTL); err != nil {
+		s.db.Model(task).Updates(map[string]interface{}{
+			"lifecycle_state": "FAILED",
+			"result_status":   models.ReplayResultError,
+			"error_message":   "租约锁定失败: " + err.Error(),
+		})
+		return nil, 0, err
+	}
+
+	strictPin, strictOverridden := resolveStrictDialTarget(models.TriggerSourceSingleDebug, req.StrictDialTarget)
+	execReq := s.buildSuiteExecReq(task, &targetProc, draftItems, req.CSGAddr)
+	execReq.ExplicitDialAddr = strings.TrimSpace(req.ExplicitDialAddr)
+	execReq.StrictDialTarget = strictPin
+	initialReport, pErr := postExecuteReplayToAgent(ctx, s.httpClient, targetProc.Agent, execReq)
+	if initialReport != nil && strictOverridden {
+		initialReport.StrictPinOverridden = true
+	}
+	if pErr != nil {
+		if relErr := hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID); relErr != nil {
+			log.Printf("[ExecuteDrafts] release agent lease task=%d failed: %v", task.ID, relErr)
+		}
+		s.markTaskFailedWithReport(task.ID, pErr.Error(), initialReport)
+		var driftErr *CSGConflictError
+		if errors.As(pErr, &driftErr) && driftErr.Code == agentproto.ErrCodeDialTargetDrift {
+			recordDialTargetAudit(task, initialReport, driftErr, strictOverridden, userID)
+		}
+		return nil, 0, pErr
+	}
+	if initialReport != nil {
+		reportUpdates := map[string]interface{}{}
+		applySandboxReportToTaskUpdates(reportUpdates, task, initialReport)
+		if len(reportUpdates) > 0 {
+			if uErr := s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Updates(reportUpdates).Error; uErr != nil {
+				log.Printf("[ExecuteDrafts] save sandbox report task=%d failed: %v", task.ID, uErr)
+			}
+		}
+		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
+	}
+
+	go func(t *models.ReplayTask, tp models.Process, su models.GoldenSuite, items []models.GoldenSuiteItem, ir *agentproto.CSGSandboxReport) {
+		bgCtx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs+5000)*time.Millisecond)
+		defer cancel()
+		if pErr := s.pollAndEvaluateSuiteReplay(bgCtx, t, &tp, &su, items, ir); pErr != nil {
+			log.Printf("[ExecuteDrafts] pollAndEvaluateSuiteReplay task=%d failed: %v", t.ID, pErr)
+		}
+	}(task, targetProc, suite, draftItems, initialReport)
+
+	return task, len(draftItems), nil
 }

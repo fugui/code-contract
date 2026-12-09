@@ -27,6 +27,7 @@ import (
 // GoldenSuiteDTO 带有最近一次回归状态摘要的套件传输对象
 type GoldenSuiteDTO struct {
 	models.GoldenSuite
+	DraftItemCount   int        `json:"draft_item_count"`
 	LastReplayStatus *string    `json:"last_replay_status,omitempty"`
 	LastReplayAt     *time.Time `json:"last_replay_at,omitempty"`
 }
@@ -59,13 +60,13 @@ func ListGoldenSuites(c *gin.Context) {
 		expanded, expErr := topology.ExpandProtoToRuntimeServiceNamesForProduct(c.Request.Context(), models.DB, productID, serviceName)
 		if expErr == nil && len(expanded) > 0 {
 			db = db.Where(
-				"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.service_name IN ?)",
-				expanded,
+				"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.item_status = ? AND i.service_name IN ?)",
+				models.GoldenItemStatusActive, expanded,
 			)
 		} else {
 			db = db.Where(
-				"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.service_name = ?)",
-				serviceName,
+				"EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id = contract_golden_suites.id AND i.item_status = ? AND i.service_name = ?)",
+				models.GoldenItemStatusActive, serviceName,
 			)
 		}
 	}
@@ -117,8 +118,27 @@ func ListGoldenSuites(c *gin.Context) {
 			taskMap[t.GoldenSuiteID] = t
 		}
 
+		type DraftCountRow struct {
+			SuiteID uint64
+			Cnt     int
+		}
+		var draftRows []DraftCountRow
+		models.DB.WithContext(c.Request.Context()).
+			Table("contract_golden_suite_items").
+			Select("suite_id, COUNT(*) AS cnt").
+			Where("suite_id IN ? AND item_status = ?", suiteIDs, models.GoldenItemStatusDraft).
+			Group("suite_id").
+			Scan(&draftRows)
+		draftCountMap := make(map[uint64]int, len(draftRows))
+		for _, dr := range draftRows {
+			draftCountMap[dr.SuiteID] = dr.Cnt
+		}
+
 		for _, s := range suites {
-			dto := GoldenSuiteDTO{GoldenSuite: s}
+			dto := GoldenSuiteDTO{
+				GoldenSuite:    s,
+				DraftItemCount: draftCountMap[s.ID],
+			}
 			if t, ok := taskMap[s.ID]; ok {
 				status := t.ResultStatus
 				createdAt := t.CreatedAt
@@ -167,13 +187,22 @@ func GetGoldenSuite(c *gin.Context) {
 	}
 
 	summaries := make([]models.GoldenSuiteItemSummary, 0, len(items))
+	draftCount := 0
 	for _, it := range items {
 		summaries = append(summaries, it.ToSummary())
+		if it.ItemStatus == models.GoldenItemStatusDraft {
+			draftCount++
+		}
 	}
 
+	suiteDTO := GoldenSuiteDTO{
+		GoldenSuite:    suite,
+		DraftItemCount: draftCount,
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"suite": suite,
-		"items": summaries,
+		"suite":            suiteDTO,
+		"items":            summaries,
+		"draft_item_count": draftCount,
 	})
 }
 
@@ -663,10 +692,10 @@ func DeleteGoldenSuiteItem(c *gin.Context) {
 		return
 	}
 
-	// 维护冗余用例数
+	// 维护冗余生效用例数 (ADR-39 D5: 仅计 ACTIVE)
 	var count int64
 	models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuiteItem{}).
-		Where("suite_id = ?", id).Count(&count)
+		Where("suite_id = ? AND item_status = ?", id, models.GoldenItemStatusActive).Count(&count)
 	models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuite{}).
 		Where("id = ?", id).Update("item_count", count)
 

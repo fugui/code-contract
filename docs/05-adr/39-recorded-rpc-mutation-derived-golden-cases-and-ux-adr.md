@@ -3,7 +3,7 @@
 - **文档编号**：`39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md`
 - **文档版本**：`v0.2.0`
 - **日期**：`2026-12-09`
-- **状态**：🚧 In Progress（SDD 规范与 M67~M69 作战卡已冻结，实施 M67 ~ M69）
+- **状态**：✅ Implemented（`M67 ~ M69` 已全量交付并通过 `SC-40` 端到端验收）
 - **关联特性**：`F-14`（双层语义比对）、`F-25`（黄金契约套件）、`F-27`（CI/CD 回归门禁）、`F-33`（CSG 服务发现与仿真重放）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：

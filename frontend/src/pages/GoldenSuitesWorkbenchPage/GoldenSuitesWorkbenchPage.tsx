@@ -492,15 +492,26 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
                         </span>
                       </td>
                       <td style={{ textAlign: 'center' }}>
-                        <span
-                          style={{
-                            fontSize: '12px',
-                            fontWeight: 700,
-                            color: 'var(--color-primary, #2563eb)',
-                          }}
-                        >
-                          {suite.item_count} 条
-                        </span>
+                        <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                          <span
+                            style={{
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              color: 'var(--color-primary)',
+                            }}
+                          >
+                            {`${suite.item_count} 条`}
+                          </span>
+                          {(suite.draft_item_count ?? 0) > 0 && (
+                            <span
+                              className="code-badge code-badge--warning"
+                              data-testid={`suite-draft-count-${suite.id}`}
+                              style={{ fontSize: '11px' }}
+                            >
+                              {`${suite.draft_item_count} 条待审草稿`}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td style={{ textAlign: 'center' }}>
                         {renderReplayStatusBadge(suite.last_replay_status)}

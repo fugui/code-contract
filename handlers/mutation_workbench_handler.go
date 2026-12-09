@@ -1435,3 +1435,568 @@ func writeMutationErrorResponse(c *gin.Context, err error) {
 	}
 	c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 }
+
+// ---------- ADR-39 Phase 3 (M69): 边界草稿批量生成、草稿试跑与批量转正 ----------
+
+type generateDraftsReq struct {
+	FieldPaths []string `json:"field_paths"`
+	MaxDrafts  int      `json:"max_drafts"`
+}
+
+type boundaryDraftSpec struct {
+	FieldPath string
+	NewVal    interface{}
+	Label     string
+}
+
+func cloneJSONObject(src map[string]interface{}) map[string]interface{} {
+	if len(src) == 0 {
+		return map[string]interface{}{}
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		return map[string]interface{}{}
+	}
+	var dst map[string]interface{}
+	if err := json.Unmarshal(raw, &dst); err != nil || dst == nil {
+		return map[string]interface{}{}
+	}
+	return dst
+}
+
+func setNestedJSONValue(root map[string]interface{}, fieldPath string, val interface{}) {
+	parts := strings.Split(strings.TrimSpace(fieldPath), ".")
+	if len(parts) == 0 {
+		return
+	}
+	cur := root
+	for i := 0; i < len(parts)-1; i++ {
+		p := parts[i]
+		nextMap, ok := cur[p].(map[string]interface{})
+		if !ok || nextMap == nil {
+			nextMap = map[string]interface{}{}
+			cur[p] = nextMap
+		}
+		cur = nextMap
+	}
+	cur[parts[len(parts)-1]] = val
+}
+
+func getNestedJSONValue(root map[string]interface{}, fieldPath string) interface{} {
+	parts := strings.Split(strings.TrimSpace(fieldPath), ".")
+	var cur interface{} = root
+	for _, p := range parts {
+		m, ok := cur.(map[string]interface{})
+		if !ok || m == nil {
+			return nil
+		}
+		cur = m[p]
+	}
+	return cur
+}
+
+func collectBoundarySpecs(
+	fields []decoder.ProtoFieldNodeDTO,
+	coveredEnums map[string]map[string]bool,
+	filterSet map[string]bool,
+) []boundaryDraftSpec {
+	var specs []boundaryDraftSpec
+	var walk func(list []decoder.ProtoFieldNodeDTO)
+	walk = func(list []decoder.ProtoFieldNodeDTO) {
+		for _, f := range list {
+			fp := strings.TrimSpace(f.FieldPath)
+			if fp == "" {
+				fp = f.Name
+			}
+			if f.Kind == "MESSAGE" && f.Cardinality != "REPEATED" && len(f.Children) > 0 {
+				walk(f.Children)
+				continue
+			}
+			if len(filterSet) > 0 && !filterSet[fp] {
+				continue
+			}
+			if f.IsMap {
+				continue
+			}
+			if f.Cardinality == "REPEATED" {
+				specs = append(specs, boundaryDraftSpec{FieldPath: fp, NewVal: []interface{}{}, Label: "empty-list"})
+				continue
+			}
+			switch f.Kind {
+			case "INT32", "SINT32", "SFIXED32":
+				specs = append(specs,
+					boundaryDraftSpec{FieldPath: fp, NewVal: 0, Label: "0"},
+					boundaryDraftSpec{FieldPath: fp, NewVal: -1, Label: "-1"},
+				)
+			case "INT64", "SINT64", "SFIXED64":
+				specs = append(specs,
+					boundaryDraftSpec{FieldPath: fp, NewVal: "0", Label: "0"},
+					boundaryDraftSpec{FieldPath: fp, NewVal: "-1", Label: "-1"},
+				)
+			case "UINT32", "FIXED32":
+				specs = append(specs, boundaryDraftSpec{FieldPath: fp, NewVal: 0, Label: "0"})
+			case "UINT64", "FIXED64":
+				specs = append(specs, boundaryDraftSpec{FieldPath: fp, NewVal: "0", Label: "0"})
+			case "FLOAT", "DOUBLE":
+				specs = append(specs, boundaryDraftSpec{FieldPath: fp, NewVal: 0, Label: "0"})
+			case "STRING":
+				specs = append(specs, boundaryDraftSpec{FieldPath: fp, NewVal: "", Label: "empty"})
+			case "ENUM":
+				cov := coveredEnums[fp]
+				for _, ev := range f.EnumValues {
+					numKey := fmt.Sprintf("%d", ev.Number)
+					if cov != nil && (cov[ev.Name] || cov[numKey]) {
+						continue
+					}
+					specs = append(specs, boundaryDraftSpec{FieldPath: fp, NewVal: ev.Name, Label: ev.Name})
+				}
+			}
+		}
+	}
+	walk(fields)
+	return specs
+}
+
+// GenerateMutationDrafts POST /api/golden-suites/:id/items/:itemId/generate-drafts
+func GenerateMutationDrafts(c *gin.Context) {
+	suiteID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的套件 ID"})
+		return
+	}
+	itemID, err := strconv.ParseUint(c.Param("itemId"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的用例 ID"})
+		return
+	}
+
+	var req generateDraftsReq
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误: " + err.Error()})
+			return
+		}
+	}
+	maxDrafts := req.MaxDrafts
+	if maxDrafts <= 0 {
+		maxDrafts = 20
+	}
+	if maxDrafts > 50 {
+		maxDrafts = 50
+	}
+
+	productID := GetProductID(c)
+	ctx := c.Request.Context()
+	suite, findErr := findGoldenSuiteInProduct(models.DB.WithContext(ctx), productID, suiteID)
+	if findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "黄金契约套件不存在"})
+		return
+	}
+
+	var seedItem models.GoldenSuiteItem
+	if err := models.DB.WithContext(ctx).Where("suite_id = ? AND id = ?", suite.ID, itemID).First(&seedItem).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "种子黄金用例不存在"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询种子用例失败: " + err.Error()})
+		return
+	}
+
+	parsedSeed, pErr := crosrpc.ParsePacket(seedItem.RawReqPacket)
+	if pErr != nil || parsedSeed == nil || parsedSeed.Req == nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": diff.ErrCodeSeedFrameTruncated, "error": "种子请求帧无法解析"})
+		return
+	}
+	if parsedSeed.Req.ReqType == crosrpc.ReqTypeOneway {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": diff.ErrCodeOnewayUnsupported, "error": "单向接口不支持生成变异草稿"})
+		return
+	}
+
+	reg := GlobalDecoderRegistry
+	if reg == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Schema 解码注册表未就绪"})
+		return
+	}
+	tree, foundOp, tErr := reg.GetOperationSchemaTreeByMethodForProduct(productID, seedItem.ServiceName, seedItem.Operation)
+	if tErr != nil || tree == nil || tree.ReqMessage == nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": diff.ErrCodeSchemaNotFound, "error": "未找到目标接口的请求 Schema 定义"})
+		return
+	}
+	if foundOp != nil && (foundOp.ClientStreaming || foundOp.ServerStreaming) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": diff.ErrCodeStreamingUnsupported, "error": "流式接口不支持生成变异草稿"})
+		return
+	}
+
+	seedPayloadBytes := seedItem.RawReqPacket[parsedSeed.PayloadOffset:]
+	decRes, _ := reg.DecodePayloadWithUnknownCheckForProduct(productID, seedItem.ServiceName, seedItem.Operation, crosrpc.MsgTypeReq, seedPayloadBytes)
+	var seedMap map[string]interface{}
+	if len(decRes.JSONBytes) > 0 {
+		if uErr := json.Unmarshal(decRes.JSONBytes, &seedMap); uErr != nil {
+			seedMap = map[string]interface{}{}
+		}
+	}
+	if seedMap == nil {
+		seedMap = map[string]interface{}{}
+	}
+
+	// 统计同接口既有套件用例已覆盖的枚举值，优先裂变未覆盖枚举
+	var sameOpItems []models.GoldenSuiteItem
+	models.DB.WithContext(ctx).
+		Where("suite_id = ? AND service_name = ? AND operation = ?", suite.ID, seedItem.ServiceName, seedItem.Operation).
+		Find(&sameOpItems)
+	coveredEnums := make(map[string]map[string]bool)
+	for _, it := range sameOpItems {
+		pIt, err := crosrpc.ParsePacket(it.RawReqPacket)
+		if err != nil || pIt == nil || len(it.RawReqPacket) < pIt.PayloadOffset {
+			continue
+		}
+		dIt, _ := reg.DecodePayloadWithUnknownCheckForProduct(productID, it.ServiceName, it.Operation, crosrpc.MsgTypeReq, it.RawReqPacket[pIt.PayloadOffset:])
+		if len(dIt.JSONBytes) == 0 {
+			continue
+		}
+		var mIt map[string]interface{}
+		if json.Unmarshal(dIt.JSONBytes, &mIt) != nil || mIt == nil {
+			continue
+		}
+		for _, f := range tree.ReqMessage.Fields {
+			if f.Kind != "ENUM" {
+				continue
+			}
+			fp := strings.TrimSpace(f.FieldPath)
+			if fp == "" {
+				fp = f.Name
+			}
+			if val := getNestedJSONValue(mIt, fp); val != nil {
+				if coveredEnums[fp] == nil {
+					coveredEnums[fp] = make(map[string]bool)
+				}
+				coveredEnums[fp][fmt.Sprintf("%v", val)] = true
+			}
+		}
+	}
+
+	filterSet := make(map[string]bool, len(req.FieldPaths))
+	for _, p := range req.FieldPaths {
+		if tp := strings.TrimSpace(p); tp != "" {
+			filterSet[tp] = true
+		}
+	}
+
+	var existingMocks []agentproto.MockRuleDownstream
+	if len(seedItem.ScopedMocks) > 0 {
+		if uErr := json.Unmarshal(seedItem.ScopedMocks, &existingMocks); uErr != nil {
+			existingMocks = nil
+		}
+	}
+	seedFP := diff.ComputeMutationReqFingerprint(seedPayloadBytes, existingMocks)
+	seenFPs := map[string]bool{seedFP: true}
+
+	specs := collectBoundarySpecs(tree.ReqMessage.Fields, coveredEnums, filterSet)
+
+	type preparedDraft struct {
+		Name      string
+		ReqFrame  []byte
+		PatchJSON datatypes.JSON
+	}
+	var toCreate []preparedDraft
+	for _, spec := range specs {
+		if len(toCreate) >= maxDrafts {
+			break
+		}
+		candMap := cloneJSONObject(seedMap)
+		oldVal := getNestedJSONValue(seedMap, spec.FieldPath)
+		setNestedJSONValue(candMap, spec.FieldPath, spec.NewVal)
+		candJSONBytes, mErr := json.Marshal(candMap)
+		if mErr != nil {
+			continue
+		}
+		pbPayload, _, eErr := reg.EncodeJSONToProtoPayloadForProduct(productID, seedItem.ServiceName, seedItem.Operation, crosrpc.MsgTypeReq, candJSONBytes)
+		if eErr != nil {
+			continue
+		}
+		fp := diff.ComputeMutationReqFingerprint(pbPayload, existingMocks)
+		if seenFPs[fp] {
+			continue
+		}
+		seenFPs[fp] = true
+
+		rebuiltFrame, fErr := crosrpc.RebuildReqFrame(seedItem.RawReqPacket, pbPayload, 0, true)
+		if fErr != nil {
+			continue
+		}
+		patches := []models.MutationPatch{{
+			TargetScope: "REQ",
+			FieldPath:   spec.FieldPath,
+			Action:      "SET",
+			OldValue:    oldVal,
+			NewValue:    spec.NewVal,
+		}}
+		patchRaw, _ := json.Marshal(patches)
+		toCreate = append(toCreate, preparedDraft{
+			Name:      fmt.Sprintf("%s [边界:%s=%s]", seedItem.Name, spec.FieldPath, spec.Label),
+			ReqFrame:  rebuiltFrame,
+			PatchJSON: datatypes.JSON(patchRaw),
+		})
+	}
+
+	if len(toCreate) == 0 {
+		c.JSON(http.StatusCreated, gin.H{
+			"created_count": 0,
+			"items":         []models.GoldenSuiteItemSummary{},
+		})
+		return
+	}
+
+	var createdItems []models.GoldenSuiteItem
+	if txErr := models.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		nextOrder, ordErr := allocateNextOrderNoLocked(tx, suite.ID)
+		if ordErr != nil {
+			return ordErr
+		}
+		for i, pd := range toCreate {
+			parentID := seedItem.ID
+			rec := models.GoldenSuiteItem{
+				SuiteID:           suite.ID,
+				OrderNo:           nextOrder + i,
+				Name:              pd.Name,
+				OriginType:        models.GoldenItemOriginMutated,
+				ItemStatus:        models.GoldenItemStatusDraft,
+				ParentItemID:      &parentID,
+				MutationPatchJSON: pd.PatchJSON,
+				VerificationMode:  models.VerificationModeBaselineDiff,
+				StrictMockMatch:   seedItem.StrictMockMatch,
+				SourceSessionID:   seedItem.SourceSessionID,
+				SourceRecordID:    seedItem.SourceRecordID,
+				ServiceName:       seedItem.ServiceName,
+				Operation:         seedItem.Operation,
+				RawReqPacket:      pd.ReqFrame,
+				RawRspPacket:      []byte{},
+				BaselineStatus:    0,
+				RspSegCount:       1,
+				ScopedMocks:       seedItem.ScopedMocks,
+				EgressEndpoints:   seedItem.EgressEndpoints,
+				MaskRulesJSON:     seedItem.MaskRulesJSON,
+			}
+			if cErr := tx.Create(&rec).Error; cErr != nil {
+				return cErr
+			}
+			createdItems = append(createdItems, rec)
+		}
+		// D5: 仅写 DRAFT 用例，绝对不递增 GoldenSuite.ItemCount
+		return nil
+	}); txErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "持久化边界草稿用例失败: " + txErr.Error()})
+		return
+	}
+
+	summaries := make([]models.GoldenSuiteItemSummary, 0, len(createdItems))
+	for _, it := range createdItems {
+		summaries = append(summaries, it.ToSummary())
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"created_count": len(summaries),
+		"items":         summaries,
+	})
+}
+
+// ExecuteGoldenSuiteDrafts POST /api/golden-suites/:id/execute-drafts
+func ExecuteGoldenSuiteDrafts(c *gin.Context) {
+	suiteID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的套件 ID"})
+		return
+	}
+	var req diff.ExecuteDraftsReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误: " + err.Error()})
+		return
+	}
+	req.ProductID = GetProductID(c)
+	req.SuiteID = suiteID
+
+	uc := commonAuth.GetUserContext(c)
+	userID := uint(0)
+	isAdmin := isCurrentUserAdmin(uc)
+	if uc != nil {
+		userID = uc.UserID
+	}
+
+	sched := GetGlobalReplayScheduler()
+	if sched == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "重放调度器未初始化"})
+		return
+	}
+	task, count, execErr := sched.ExecuteGoldenSuiteDrafts(c.Request.Context(), req, userID, isAdmin)
+	if execErr != nil {
+		writeMutationErrorResponse(c, execErr)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"task":       task,
+		"item_count": count,
+	})
+}
+
+type batchStatusReq struct {
+	ItemIDs           []uint64 `json:"item_ids" binding:"required"`
+	TargetStatus      string   `json:"target_status" binding:"required"`
+	AdoptReplayTaskID *uint64  `json:"adopt_replay_task_id"`
+}
+
+// BatchUpdateGoldenSuiteItemStatus PATCH /api/golden-suites/:id/items/batch-status
+func BatchUpdateGoldenSuiteItemStatus(c *gin.Context) {
+	suiteID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的套件 ID"})
+		return
+	}
+	var req batchStatusReq
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.ItemIDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请指定有效的 item_ids 与 target_status"})
+		return
+	}
+	targetStatus := strings.ToUpper(strings.TrimSpace(req.TargetStatus))
+	if targetStatus != models.GoldenItemStatusActive &&
+		targetStatus != models.GoldenItemStatusDraft &&
+		targetStatus != models.GoldenItemStatusDisabled {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("非法的目标状态 %s", req.TargetStatus)})
+		return
+	}
+
+	uc := commonAuth.GetUserContext(c)
+	productID := GetProductID(c)
+	ctx := c.Request.Context()
+
+	suite, findErr := findGoldenSuiteInProduct(models.DB.WithContext(ctx), productID, suiteID)
+	if findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "黄金契约套件不存在"})
+		return
+	}
+
+	// D6 RBAC: 仅模块/子系统负责人或 contract_admin 允许将用例批量转正为 ACTIVE 或置为 DISABLED
+	if targetStatus == models.GoldenItemStatusActive || targetStatus == models.GoldenItemStatusDisabled {
+		if !canManageGoldenSuiteActiveItems(ctx, models.DB, suite.ArchProcessID, uc) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "仅所属模块/子系统负责人或管理员可执行黄金用例转正或停用操作"})
+			return
+		}
+	}
+
+	var updatedItems []models.GoldenSuiteItem
+	var newActiveCount, newDraftCount int
+	txErr := models.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var lockedSuite models.GoldenSuite
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedSuite, suite.ID).Error; err != nil {
+			return err
+		}
+
+		var items []models.GoldenSuiteItem
+		if err := tx.Where("suite_id = ? AND id IN ?", suite.ID, req.ItemIDs).Find(&items).Error; err != nil {
+			return err
+		}
+		if len(items) == 0 {
+			return errors.New("400 Bad Request: 未找到匹配的套件用例")
+		}
+
+		for i := range items {
+			it := &items[i]
+			if targetStatus == models.GoldenItemStatusActive {
+				verMode := it.VerificationMode
+				if verMode == "" {
+					verMode = models.VerificationModeBaselineDiff
+				}
+				switch verMode {
+				case models.VerificationModeAssertionOnly:
+					var rules []models.AssertionRule
+					if len(it.AssertionRulesJSON) > 0 {
+						if uErr := json.Unmarshal(it.AssertionRulesJSON, &rules); uErr != nil {
+							return &diff.MutationValidationError{Code: diff.ErrCodeSchemaValidationFailed, Message: "断言规则 JSON 非法"}
+						}
+					}
+					if vErr := diff.ValidateAssertionRules(GlobalDecoderRegistry, productID, it.ServiceName, it.Operation, rules); vErr != nil {
+						return vErr
+					}
+				case models.VerificationModeBaselineDiff:
+					if len(it.RawRspPacket) > 0 {
+						// 已有合法基线应答，可直接转正
+					} else if req.AdoptReplayTaskID != nil && *req.AdoptReplayTaskID > 0 {
+						var rItem models.ReplayItem
+						if findRErr := tx.Where("task_id = ? AND suite_item_id = ?", *req.AdoptReplayTaskID, it.ID).First(&rItem).Error; findRErr != nil {
+							return &diff.MutationValidationError{
+								Code:    diff.ErrCodeFingerprintMismatch,
+								Message: fmt.Sprintf("草稿 [%s] 在试跑任务 #%d 中无执行记录，禁止转正为 ACTIVE", it.Name, *req.AdoptReplayTaskID),
+							}
+						}
+						if rItem.ResultStatus != models.ReplayResultPass || len(rItem.RawActualPacket) == 0 {
+							return &diff.MutationValidationError{
+								Code:    diff.ErrCodeFingerprintMismatch,
+								Message: fmt.Sprintf("草稿 [%s] 试跑结果非 PASS 或缺少应答包 (状态: %s)", it.Name, rItem.ResultStatus),
+							}
+						}
+						expectedFP := diff.ComputeGoldenItemFingerprint(*it)
+						if rItem.ReqFingerprint == "" || rItem.ReqFingerprint != expectedFP {
+							return &diff.MutationValidationError{
+								Code:    diff.ErrCodeFingerprintMismatch,
+								Message: fmt.Sprintf("草稿 [%s] 入参或 Mock 指纹与试跑记录不一致，请重新试跑", it.Name),
+							}
+						}
+						copied := make([]byte, len(rItem.RawActualPacket))
+						copy(copied, rItem.RawActualPacket)
+						segCount := 1
+						if frames, fErr := crosrpc.SplitFrames(copied); fErr == nil && len(frames) > 1 {
+							segCount = len(frames)
+						}
+						it.RawRspPacket = copied
+						it.BaselineStatus = rItem.ActualStatus
+						it.RspSegCount = segCount
+					} else {
+						return &diff.MutationValidationError{
+							Code:    diff.ErrCodeFingerprintMismatch,
+							Message: fmt.Sprintf("草稿 [%s] 缺少有效基线响应，请先批量试跑并传入 adopt_replay_task_id 或改用 ASSERTION_ONLY", it.Name),
+						}
+					}
+				}
+			}
+
+			it.ItemStatus = targetStatus
+			if uErr := tx.Save(it).Error; uErr != nil {
+				return uErr
+			}
+			updatedItems = append(updatedItems, *it)
+		}
+
+		cnt, cntErr := refreshSuiteActiveItemCountTx(tx, suite.ID)
+		if cntErr != nil {
+			return cntErr
+		}
+		newActiveCount = cnt
+		var draftCnt int64
+		if err := tx.Model(&models.GoldenSuiteItem{}).
+			Where("suite_id = ? AND item_status = ?", suite.ID, models.GoldenItemStatusDraft).
+			Count(&draftCnt).Error; err != nil {
+			return err
+		}
+		newDraftCount = int(draftCnt)
+		return nil
+	})
+	if txErr != nil {
+		writeMutationErrorResponse(c, txErr)
+		return
+	}
+
+	summaries := make([]models.GoldenSuiteItemSummary, 0, len(updatedItems))
+	for _, it := range updatedItems {
+		summaries = append(summaries, it.ToSummary())
+	}
+
+	recordAudit(c, "batch_status_golden_items", commonModels.AuditLevelP2,
+		fmt.Sprintf("批量变更黄金套件 #%d 的 %d 条用例状态为 %s (生效=%d, 草稿=%d)", suite.ID, len(summaries), targetStatus, newActiveCount, newDraftCount),
+		"golden_suite", suite.ID, suite.Name, nil, gin.H{"target_status": targetStatus, "item_ids": req.ItemIDs})
+
+	c.JSON(http.StatusOK, gin.H{
+		"updated_count":    len(summaries),
+		"item_count":       newActiveCount,
+		"draft_item_count": newDraftCount,
+		"items":            summaries,
+	})
+}

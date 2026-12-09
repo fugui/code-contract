@@ -1185,10 +1185,10 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	if sErr != nil {
 		return nil, sErr
 	}
-	// 1. 加载套件及用例
+	// 1. 加载套件及仅生效中用例 (ADR-39 D5: DRAFT/DISABLED 严禁进入标准回归与 CI_GATE)
 	var suite models.GoldenSuite
 	suiteQ := s.db.WithContext(ctx).Preload("ArchProcess").Preload("Items", func(db *gorm.DB) *gorm.DB {
-		return db.Order("order_no ASC")
+		return db.Where("item_status = ?", models.GoldenItemStatusActive).Order("order_no ASC")
 	}).Where("id = ?", suiteID)
 	if opts.ProductID > 0 {
 		suiteQ = suiteQ.Where("product_id = ?", opts.ProductID)
@@ -1385,10 +1385,10 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	if sErr != nil {
 		return nil, sErr
 	}
-	// 1. 加载套件及用例
+	// 1. 加载套件及仅生效中用例 (ADR-39 D5: DRAFT/DISABLED 严禁进入标准回归与 CI_GATE)
 	var suite models.GoldenSuite
 	suiteQ := s.db.WithContext(ctx).Preload("ArchProcess").Preload("Items", func(db *gorm.DB) *gorm.DB {
-		return db.Order("order_no ASC")
+		return db.Where("item_status = ?", models.GoldenItemStatusActive).Order("order_no ASC")
 	}).Where("id = ?", suiteID)
 	if opts.ProductID > 0 {
 		suiteQ = suiteQ.Where("product_id = ?", opts.ProductID)
@@ -1451,6 +1451,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	tgtPID := targetProc.ID
 
 	task := &models.ReplayTask{
+		ProductID:         suite.ProductID,
 		TaskNo:            taskNo,
 		Name:              fmt.Sprintf("[CI/CD Gate] %s 脱机回归", suite.Name),
 		TriggerSource:     triggerSource,
@@ -1814,6 +1815,10 @@ EVALUATE_SUITE:
 			verMode = models.VerificationModeBaselineDiff
 		}
 		curItemID := item.ID
+		reqFP := ""
+		if item.ItemStatus == models.GoldenItemStatusDraft {
+			reqFP = ComputeGoldenItemFingerprint(item)
+		}
 		replayItem := models.ReplayItem{
 			TaskID:            task.ID,
 			SuiteItemID:       &curItemID,
@@ -1827,6 +1832,7 @@ EVALUATE_SUITE:
 			BaselineStatus:    item.BaselineStatus,
 			FailedLayer:       eval.FailedLayer,
 			VerificationMode:  verMode,
+			ReqFingerprint:    reqFP,
 			AssertionResults:  datatypes.JSON(assertionBytes),
 			MockMatchWarnings: datatypes.JSON(warningBytes),
 			FieldDiffs:        datatypes.JSON(diffBytes),
