@@ -834,3 +834,43 @@ func TestDiscoverAndFuse_MultiTenantL1IsolationNoCrossStamp(t *testing.T) {
 		t.Fatalf("expected unrelated system proc PID 99999 CSGEndpoint='', got %q", epByPID[99999])
 	}
 }
+
+func TestLocateCSGEndpoints_TCP6(t *testing.T) {
+	// 198.51.100.10 -> 0A6433C6, 31806 -> 7C3E, 31800 -> 7C38
+	procRoot := t.TempDir()
+	netDir := filepath.Join(procRoot, "net")
+	_ = os.MkdirAll(netDir, 0o755)
+	_ = os.WriteFile(filepath.Join(netDir, "tcp"), []byte("  sl  local_address rem_address st\n"), 0o644)
+	fakeTCP6 := strings.Join([]string{
+		"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 0000000000000000FFFF00000A6433C6:7C3E 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 30001",
+		"   1: 00000000000000000000000000000000:7C38 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 30002",
+	}, "\n") + "\n"
+	_ = os.WriteFile(filepath.Join(netDir, "tcp6"), []byte(fakeTCP6), 0o644)
+
+	mkDophi := func(pid, inode, home string) {
+		pDir := filepath.Join(procRoot, pid)
+		_ = os.MkdirAll(filepath.Join(pDir, "fd"), 0o755)
+		_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte("DophiServer\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte(home+"/SW/bin/DophiServer"), 0o644)
+		_ = os.Symlink(home+"/SW/bin/DophiServer", filepath.Join(pDir, "exe"))
+		_ = os.Symlink(home+"/SW", filepath.Join(pDir, "cwd"))
+		_ = os.Symlink("socket:["+inode+"]", filepath.Join(pDir, "fd", "3"))
+	}
+	mkDophi("20300", "30001", "/home/tenant-a")
+	mkDophi("20100", "30002", "/home/root")
+
+	eps, err := csg.LocateCSGEndpoints(csg.LocateOptions{ProcRoot: procRoot})
+	if err != nil {
+		t.Fatalf("LocateCSGEndpoints tcp6 failed: %v", err)
+	}
+	if len(eps) != 2 {
+		t.Fatalf("expected 2 tcp6 endpoints, got %d: %+v", len(eps), eps)
+	}
+	if eps[0].Addr() != "127.0.0.1:31800" || eps[0].PID != 20100 {
+		t.Fatalf("expected 127.0.0.1:31800 PID=20100, got %+v", eps[0])
+	}
+	if eps[1].Addr() != "198.51.100.10:31806" || eps[1].PID != 20300 {
+		t.Fatalf("expected 198.51.100.10:31806 PID=20300, got %+v", eps[1])
+	}
+}

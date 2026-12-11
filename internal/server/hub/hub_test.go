@@ -818,3 +818,366 @@ func TestAutoRearmAgent_PureMeshProcessNormalizesNeedReconnectToReady(t *testing
 			fresh.ProbeStatus, fresh.NeedReconnect, fresh.EstablishedConns)
 	}
 }
+
+func TestAutoRearmAgent_PortDriftAutoAdapt_DiscoveryProcess(t *testing.T) {
+	db := setupTestDB(t)
+
+	group := models.ArchProcessGroup{Code: "PG_WAL_DRIFT", Name: "WAL 进程组"}
+	_ = db.Create(&group).Error
+	archProc := models.ArchProcess{
+		GroupID:           models.Uint64Ptr(group.ID),
+		Code:              "wal-proc",
+		Name:              "WAL",
+		DefaultListenPort: 0,
+		DefaultCmdPattern: "WAL",
+	}
+	if err := db.Create(&archProc).Error; err != nil {
+		t.Fatalf("create archProc failed: %v", err)
+	}
+
+	var armCalls atomic.Int32
+	var seenPorts []uint16
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent/v1/monitors/arm" {
+			http.NotFound(w, r)
+			return
+		}
+		var req agentproto.ArmStandbyReq
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		callNo := armCalls.Add(1)
+		seenPorts = append(seenPorts, req.Processes[0].ListenPort)
+
+		w.Header().Set("Content-Type", "application/json")
+		if callNo == 1 {
+			// 第一次收到旧端口 17290，回报 PORT_DRIFT(17295)
+			_ = json.NewEncoder(w).Encode(agentproto.ArmStandbyResp{
+				Revision:    req.Revision,
+				ArmedDigest: agentproto.ComputeArmedDigest(req.Processes),
+				Diagnostics: []agentproto.ProcessDiagStatus{
+					{
+						ProcessID:          req.Processes[0].ProcessID,
+						Status:             "PORT_DRIFT",
+						ResolvedPID:        3301,
+						ResolvedPIDs:       []uint32{3301},
+						ObservedListenIP:   "10.29.92.80",
+						ObservedListenPort: 17295,
+						ObservedPorts:      []uint16{17295},
+						Message:            "检测到端口漂移 (PORT_DRIFT): 特征进程 [WAL] (PID=[3301]) 实际监听端口 17295 ≠ 配置端口 17290",
+					},
+				},
+			})
+			return
+		}
+		// 第二次收到自动适配后的新端口 17295，返回 MONITORING
+		_ = json.NewEncoder(w).Encode(agentproto.ArmStandbyResp{
+			Revision:    req.Revision,
+			ArmedDigest: agentproto.ComputeArmedDigest(req.Processes),
+			Diagnostics: []agentproto.ProcessDiagStatus{
+				{
+					ProcessID:    req.Processes[0].ProcessID,
+					Status:       "MONITORING",
+					ResolvedPID:  3301,
+					ResolvedPIDs: []uint32{3301},
+				},
+			},
+		})
+	}))
+	defer agentSrv.Close()
+
+	agent := models.Agent{
+		Name:           "DriftAgent",
+		Endpoint:       agentSrv.URL,
+		Scope:          models.ScopeShared,
+		Status:         models.AgentStatusOnline,
+		MountsRevision: 2,
+	}
+	_ = db.Create(&agent).Error
+
+	proc := models.Process{
+		AgentID:             agent.ID,
+		CSGEndpoint:         "10.29.92.80:31806",
+		ArchProcessID:       archProc.ID,
+		EnrollSource:        models.EnrollSourceDiscovery,
+		EffectiveListenPort: 17290,
+		ListenIP:            "10.29.92.80",
+		ObservedPIDs:        datatypes.JSON(`[2200]`),
+		ProbeDesiredState:   models.ProbeDesiredStateArmed,
+		ProbeStatus:         models.ProbeStatusWaitingProc,
+	}
+	if err := db.Create(&proc).Error; err != nil {
+		t.Fatalf("create proc failed: %v", err)
+	}
+
+	mgr := hub.NewManager(db, &config.Config{})
+	resp, err := mgr.AutoRearmAgent(context.Background(), agent.ID)
+	if err != nil {
+		t.Fatalf("AutoRearmAgent failed: %v", err)
+	}
+	if armCalls.Load() != 2 || len(seenPorts) != 2 || seenPorts[0] != 17290 || seenPorts[1] != 17295 {
+		t.Fatalf("expected 2 arm calls [17290, 17295], got calls=%d ports=%v", armCalls.Load(), seenPorts)
+	}
+	if resp.Revision != 3 {
+		t.Fatalf("expected Revision incremented to 3, got %d", resp.Revision)
+	}
+
+	var freshProc models.Process
+	_ = db.First(&freshProc, proc.ID).Error
+	if freshProc.EffectiveListenPort != 17295 || freshProc.ProbeStatus != models.ProbeStatusReady || freshProc.ResolvedPID != 3301 {
+		t.Fatalf("expected port adapted to 17295 and READY, got %+v", freshProc)
+	}
+	if !strings.Contains(freshProc.DiagMessage, "17290") || !strings.Contains(freshProc.DiagMessage, "17295") {
+		t.Fatalf("expected adaptation note in diag_message, got %q", freshProc.DiagMessage)
+	}
+
+	var freshAgent models.Agent
+	_ = db.First(&freshAgent, agent.ID).Error
+	if freshAgent.MountsRevision != 3 || freshAgent.ArmedDigest == "" || freshAgent.ArmedDigest != freshAgent.ExpectedArmedDigest {
+		t.Fatalf("expected MountsRevision=3 and synced digests, got %+v", freshAgent)
+	}
+}
+
+func TestAutoRearmAgent_PortDriftBlocked_ManualOverrideOrAmbiguousOrConflict(t *testing.T) {
+	db := setupTestDB(t)
+
+	group := models.ArchProcessGroup{Code: "PG_DRIFT_BLK", Name: "阻塞组"}
+	_ = db.Create(&group).Error
+	ap1 := models.ArchProcess{GroupID: models.Uint64Ptr(group.ID), Code: "blk-1", Name: "锁定进程", DefaultCmdPattern: "blk1"}
+	ap2 := models.ArchProcess{GroupID: models.Uint64Ptr(group.ID), Code: "blk-2", Name: "歧义进程", DefaultCmdPattern: "blk2"}
+	ap3 := models.ArchProcess{GroupID: models.Uint64Ptr(group.ID), Code: "blk-3", Name: "冲突进程", DefaultCmdPattern: "blk3"}
+	ap4 := models.ArchProcess{GroupID: models.Uint64Ptr(group.ID), Code: "blk-4", Name: "占坑进程", DefaultCmdPattern: "blk4"}
+	_ = db.Create(&ap1).Error
+	_ = db.Create(&ap2).Error
+	_ = db.Create(&ap3).Error
+	_ = db.Create(&ap4).Error
+
+	var armCalls atomic.Int32
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req agentproto.ArmStandbyReq
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		armCalls.Add(1)
+		diags := make([]agentproto.ProcessDiagStatus, 0, len(req.Processes))
+		for _, sp := range req.Processes {
+			switch sp.CmdPattern {
+			case "blk1":
+				diags = append(diags, agentproto.ProcessDiagStatus{
+					ProcessID: sp.ProcessID, Status: "PORT_DRIFT", ResolvedPID: 401,
+					ObservedListenPort: 17295, ObservedPorts: []uint16{17295},
+					Message: "检测到端口漂移 (PORT_DRIFT): 17295 ≠ 17290",
+				})
+			case "blk2":
+				diags = append(diags, agentproto.ProcessDiagStatus{
+					ProcessID: sp.ProcessID, Status: "PORT_DRIFT", ResolvedPID: 402,
+					ObservedListenPort: 0, ObservedPorts: []uint16{17296, 17297},
+					Message: "检测到端口漂移 (PORT_DRIFT): 多端口 [17296 17297]",
+				})
+			case "blk3":
+				diags = append(diags, agentproto.ProcessDiagStatus{
+					ProcessID: sp.ProcessID, Status: "PORT_DRIFT", ResolvedPID: 403,
+					ObservedListenPort: 17299, ObservedPorts: []uint16{17299},
+					Message: "检测到端口漂移 (PORT_DRIFT): 17299 ≠ 17292",
+				})
+			default:
+				diags = append(diags, agentproto.ProcessDiagStatus{
+					ProcessID: sp.ProcessID, Status: "MONITORING", ResolvedPID: 404,
+				})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(agentproto.ArmStandbyResp{
+			Revision:    req.Revision,
+			ArmedDigest: agentproto.ComputeArmedDigest(req.Processes),
+			Diagnostics: diags,
+		})
+	}))
+	defer agentSrv.Close()
+
+	agent := models.Agent{Name: "BlockedDriftAgent", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline, MountsRevision: 1}
+	_ = db.Create(&agent).Error
+
+	ov := 17290
+	pOverride := models.Process{
+		AgentID: agent.ID, CSGEndpoint: "10.29.92.80:31806", ArchProcessID: ap1.ID,
+		EnrollSource: models.EnrollSourceDiscovery, OverrideListenPort: &ov, EffectiveListenPort: 17290,
+		ProbeDesiredState: models.ProbeDesiredStateArmed, ProbeStatus: models.ProbeStatusArmed,
+	}
+	pAmbig := models.Process{
+		AgentID: agent.ID, CSGEndpoint: "10.29.92.80:31806", ArchProcessID: ap2.ID,
+		EnrollSource: models.EnrollSourceDiscovery, EffectiveListenPort: 17291,
+		ProbeDesiredState: models.ProbeDesiredStateArmed, ProbeStatus: models.ProbeStatusArmed,
+	}
+	pConflict := models.Process{
+		AgentID: agent.ID, CSGEndpoint: "10.29.92.80:31806", ArchProcessID: ap3.ID,
+		EnrollSource: models.EnrollSourceDiscovery, EffectiveListenPort: 17292,
+		ProbeDesiredState: models.ProbeDesiredStateArmed, ProbeStatus: models.ProbeStatusArmed,
+	}
+	pHolder := models.Process{
+		AgentID: agent.ID, CSGEndpoint: "10.29.92.80:31806", ArchProcessID: ap4.ID,
+		EnrollSource: models.EnrollSourceDiscovery, EffectiveListenPort: 17299,
+		ProbeDesiredState: models.ProbeDesiredStateArmed, ProbeStatus: models.ProbeStatusArmed,
+	}
+	_ = db.Create(&pOverride).Error
+	_ = db.Create(&pAmbig).Error
+	_ = db.Create(&pConflict).Error
+	_ = db.Create(&pHolder).Error
+
+	mgr := hub.NewManager(db, &config.Config{})
+	if _, err := mgr.AutoRearmAgent(context.Background(), agent.ID); err != nil {
+		t.Fatalf("AutoRearmAgent failed: %v", err)
+	}
+	if armCalls.Load() != 1 {
+		t.Fatalf("expected only 1 arm call when all PORT_DRIFT blocked, got %d", armCalls.Load())
+	}
+
+	var f1, f2, f3 models.Process
+	_ = db.First(&f1, pOverride.ID).Error
+	_ = db.First(&f2, pAmbig.ID).Error
+	_ = db.First(&f3, pConflict.ID).Error
+	if f1.EffectiveListenPort != 17290 || f1.ProbeStatus != models.ProbeStatusWaitingProc || !strings.Contains(f1.DiagMessage, "覆盖端口") {
+		t.Fatalf("override proc should not auto-adapt: %+v", f1)
+	}
+	if f2.EffectiveListenPort != 17291 || f2.ProbeStatus != models.ProbeStatusWaitingProc || !strings.Contains(f2.DiagMessage, "多个候选") {
+		t.Fatalf("ambiguous proc should not auto-adapt: %+v", f2)
+	}
+	if f3.EffectiveListenPort != 17292 || f3.ProbeStatus != models.ProbeStatusWaitingProc || !strings.Contains(f3.DiagMessage, "占用") {
+		t.Fatalf("conflicting proc should not auto-adapt: %+v", f3)
+	}
+}
+
+func TestAutoRearmAgent_DigestMismatchBackoff(t *testing.T) {
+	db := setupTestDB(t)
+
+	group := models.ArchProcessGroup{Code: "PG_DIGEST", Name: "摘要组"}
+	_ = db.Create(&group).Error
+	ap := models.ArchProcess{GroupID: models.Uint64Ptr(group.ID), Code: "dig-proc", Name: "DigProc", DefaultListenPort: 17290}
+	_ = db.Create(&ap).Error
+
+	var calls atomic.Int32
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req agentproto.ArmStandbyReq
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(agentproto.ArmStandbyResp{
+			Revision:    req.Revision,
+			ArmedDigest: "legacy-mismatched-digest",
+			Diagnostics: []agentproto.ProcessDiagStatus{
+				{ProcessID: req.Processes[0].ProcessID, Status: "MONITORING", ResolvedPID: 501},
+			},
+		})
+	}))
+	defer agentSrv.Close()
+
+	agent := models.Agent{Name: "DigestMismatchAgent", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline, MountsRevision: 1}
+	_ = db.Create(&agent).Error
+	proc := models.Process{AgentID: agent.ID, ArchProcessID: ap.ID, EffectiveListenPort: 17290, ProbeDesiredState: models.ProbeDesiredStateArmed}
+	_ = db.Create(&proc).Error
+
+	mgr := hub.NewManager(db, &config.Config{})
+	if _, err := mgr.AutoRearmAgent(context.Background(), agent.ID); err != nil {
+		t.Fatalf("first AutoRearmAgent failed: %v", err)
+	}
+	if _, err := mgr.AutoRearmAgent(context.Background(), agent.ID); err == nil || !strings.Contains(err.Error(), "退避") {
+		t.Fatalf("expected second AutoRearmAgent blocked by backoff after digest mismatch, got %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected only 1 HTTP call before backoff, got %d", calls.Load())
+	}
+}
+
+func TestProbeAgentOnce_HasProcessDriftTriggersRearm(t *testing.T) {
+	db := setupTestDB(t)
+
+	group := models.ArchProcessGroup{Code: "PG_HB_DRIFT", Name: "心跳漂移组"}
+	_ = db.Create(&group).Error
+	ap := models.ArchProcess{GroupID: models.Uint64Ptr(group.ID), Code: "hb-wal", Name: "WAL", DefaultCmdPattern: "WAL"}
+	_ = db.Create(&ap).Error
+
+	var armDone atomic.Bool
+	var armCalls atomic.Int32
+	var seenPorts []uint16
+	var mu sync.Mutex
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/agent/v1/health":
+			_ = json.NewEncoder(w).Encode(agentproto.HandshakeResp{
+				ProtocolVersion: "1.0",
+				BootID:          "boot-stable",
+				HasEbpfCap:      true,
+				ArmedDigest:     "same-digest",
+				HasProcessDrift: !armDone.Load(),
+			})
+		case "/agent/v1/monitors/arm":
+			var req agentproto.ArmStandbyReq
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			c := armCalls.Add(1)
+			mu.Lock()
+			seenPorts = append(seenPorts, req.Processes[0].ListenPort)
+			mu.Unlock()
+			if c == 1 {
+				_ = json.NewEncoder(w).Encode(agentproto.ArmStandbyResp{
+					Revision:    req.Revision,
+					ArmedDigest: agentproto.ComputeArmedDigest(req.Processes),
+					Diagnostics: []agentproto.ProcessDiagStatus{{
+						ProcessID: req.Processes[0].ProcessID, Status: "PORT_DRIFT",
+						ResolvedPID: 701, ResolvedPIDs: []uint32{701},
+						ObservedListenPort: 17295, ObservedPorts: []uint16{17295},
+						Message: "检测到端口漂移 (PORT_DRIFT): 17295 ≠ 17290",
+					}},
+				})
+				return
+			}
+			armDone.Store(true)
+			_ = json.NewEncoder(w).Encode(agentproto.ArmStandbyResp{
+				Revision:    req.Revision,
+				ArmedDigest: agentproto.ComputeArmedDigest(req.Processes),
+				Diagnostics: []agentproto.ProcessDiagStatus{{
+					ProcessID: req.Processes[0].ProcessID, Status: "MONITORING",
+					ResolvedPID: 701, ResolvedPIDs: []uint32{701},
+				}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer agentSrv.Close()
+
+	agent := models.Agent{
+		Name:                "HBDriftAgent",
+		Endpoint:            agentSrv.URL,
+		Scope:               models.ScopeShared,
+		Status:              models.AgentStatusOnline,
+		BootID:              "boot-stable",
+		ArmedDigest:         "same-digest",
+		ExpectedArmedDigest: "same-digest",
+		MountsRevision:      1,
+	}
+	_ = db.Create(&agent).Error
+	proc := models.Process{
+		AgentID: agent.ID, CSGEndpoint: "10.29.92.80:31806", ArchProcessID: ap.ID,
+		EnrollSource: models.EnrollSourceDiscovery, EffectiveListenPort: 17290,
+		ProbeDesiredState: models.ProbeDesiredStateArmed, ProbeStatus: models.ProbeStatusReady,
+	}
+	_ = db.Create(&proc).Error
+
+	mgr := hub.NewManager(db, &config.Config{})
+	if err := mgr.ProbeAgentOnce(context.Background(), agent.ID); err != nil {
+		t.Fatalf("ProbeAgentOnce failed: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if armDone.Load() {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !armDone.Load() {
+		t.Fatalf("expected ProbeAgentOnce HasProcessDrift to trigger async AutoRearmAgent")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenPorts) != 2 || seenPorts[0] != 17290 || seenPorts[1] != 17295 {
+		t.Fatalf("expected async auto-adapt [17290, 17295], got %v", seenPorts)
+	}
+}

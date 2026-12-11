@@ -29,13 +29,14 @@ const (
 
 	DriftEventTypeAdapted      = "DIAL_TARGET_ADAPTED"
 	DriftEventTypeDrift        = "DIAL_TARGET_DRIFT"
+	DriftEventTypePortDrift    = "PORT_DRIFT"
 	DriftEventTypeProcessStale = "PROCESS_STALE"
 )
 
 // AgentEnvDriftEventDTO 描述某多租户环境的拨号漂移、门禁拦截或进程失联告警事件 (ADR-37 P2)
 type AgentEnvDriftEventDTO struct {
 	EventID            string `json:"event_id"`
-	EventType          string `json:"event_type"` // DIAL_TARGET_ADAPTED | DIAL_TARGET_DRIFT | PROCESS_STALE
+	EventType          string `json:"event_type"` // DIAL_TARGET_ADAPTED | DIAL_TARGET_DRIFT | PORT_DRIFT | PROCESS_STALE
 	CSGEndpoint        string `json:"csg_endpoint"`
 	TaskID             uint64 `json:"task_id,omitempty"`
 	TaskNo             string `json:"task_no,omitempty"`
@@ -279,7 +280,7 @@ func ListAgentEnvironments(c *gin.Context) {
 	driftCountByEnv := make(map[string]int)
 	lastDriftAtByEnv := make(map[string]string)
 	for _, ev := range driftEvents {
-		if ev.EventType == DriftEventTypeAdapted || ev.EventType == DriftEventTypeDrift {
+		if ev.EventType == DriftEventTypeAdapted || ev.EventType == DriftEventTypeDrift || ev.EventType == DriftEventTypePortDrift {
 			ep := strings.TrimSpace(ev.CSGEndpoint)
 			driftCountByEnv[ep]++
 			if lastDriftAtByEnv[ep] == "" || ev.OccurredAt > lastDriftAtByEnv[ep] {
@@ -564,11 +565,15 @@ func loadAgentDriftEvents(db *gorm.DB, agentID uint64, csgEndpoint string, limit
 		if strings.TrimSpace(p.DiagMessage) != "" {
 			reasonParts = append(reasonParts, strings.TrimSpace(p.DiagMessage))
 		}
+		evType := DriftEventTypeProcessStale
+		if strings.Contains(p.DiagMessage, "PORT_DRIFT") {
+			evType = DriftEventTypePortDrift
+		}
 		collected = append(collected, timedEvent{
 			ts: p.UpdatedAt,
 			dto: AgentEnvDriftEventDTO{
 				EventID:     fmt.Sprintf("proc-%d", p.ID),
-				EventType:   DriftEventTypeProcessStale,
+				EventType:   evType,
 				CSGEndpoint: strings.TrimSpace(p.CSGEndpoint),
 				ProcessID:   p.ID,
 				ProcessName: procName,

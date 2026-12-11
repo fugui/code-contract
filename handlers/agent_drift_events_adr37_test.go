@@ -267,4 +267,30 @@ func TestAgentDriftEvents_EnvHealthBadges_AntiIDOR403_AndAmbiguousTarget409_ADR3
 	if receivedExplicitDial != "198.51.100.10:17279" {
 		t.Fatalf("expected Agent to receive explicit_dial_addr=198.51.100.10:17279, got %q", receivedExplicitDial)
 	}
+
+	// 4. 验证带有 PORT_DRIFT 诊断信息的 WAITING_PROC 进程在 drift-events 中归类为 PORT_DRIFT 且计入环境漂移计数
+	db.Model(&models.Process{}).Where("id = ?", procTenantA.ID).Updates(map[string]any{
+		"probe_status": models.ProbeStatusWaitingProc,
+		"diag_message": "检测到端口漂移 (PORT_DRIFT): 特征进程 [BizProc] (PID=[20309]) 实际监听端口 17295 ≠ 配置端口 17278",
+	})
+	reqPortDrift := httptest.NewRequest(http.MethodGet, "/api/agents/"+strconv.FormatUint(sharedAgent.ID, 10)+"/drift-events?csg_endpoint=198.51.100.10:31806", nil)
+	reqPortDrift.Header.Set("Authorization", "Bearer "+userAToken)
+	wPortDrift := httptest.NewRecorder()
+	r.ServeHTTP(wPortDrift, reqPortDrift)
+	if wPortDrift.Code != http.StatusOK {
+		t.Fatalf("GET /api/agents/:id/drift-events failed: %d body=%s", wPortDrift.Code, wPortDrift.Body.String())
+	}
+	var pdResp handlers.AgentDriftEventsResp
+	if err := json.Unmarshal(wPortDrift.Body.Bytes(), &pdResp); err != nil {
+		t.Fatalf("unmarshal pdResp: %v", err)
+	}
+	foundPortDrift := false
+	for _, ev := range pdResp.Events {
+		if ev.ProcessID == procTenantA.ID && ev.EventType == handlers.DriftEventTypePortDrift {
+			foundPortDrift = true
+		}
+	}
+	if !foundPortDrift {
+		t.Fatalf("expected PORT_DRIFT event in drift-events response, got %+v", pdResp.Events)
+	}
 }

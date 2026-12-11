@@ -6,17 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	commonAudit "code-common/backend/audit"
 	"code-contract/config"
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"golang.org/x/sync/singleflight"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -681,8 +684,8 @@ func (m *Manager) ProbeAgentOnce(ctx context.Context, agentID uint64) error {
 		return err
 	}
 
-	// 检查待命状态对账: 若 Agent 发生重启，或其实际 ArmedDigest 与预期 ExpectedArmedDigest 不一致，触发 Single-Flight 自动对账
-	if isRebooted || (agent.ExpectedArmedDigest != "" && handshake.ArmedDigest != agent.ExpectedArmedDigest) {
+	// 检查待命状态对账: 若 Agent 发生重启、存在待同步进程端口漂移，或其实际 ArmedDigest 与预期 ExpectedArmedDigest 不一致，触发 Single-Flight 自动对账
+	if isRebooted || handshake.HasProcessDrift || (agent.ExpectedArmedDigest != "" && handshake.ArmedDigest != agent.ExpectedArmedDigest) {
 		go func(aid uint64) {
 			_, _ = m.AutoRearmAgent(context.Background(), aid)
 		}(agentID)
@@ -827,217 +830,366 @@ func (m *Manager) AutoRearmAgent(ctx context.Context, agentID uint64) (*agentpro
 
 	// Single-Flight 并发防重暴风锁
 	res, err, _ := m.rearmGroup.Do(fmt.Sprintf("rearm:%d", agentID), func() (interface{}, error) {
-		var agent models.Agent
-		if err := m.db.Preload("Processes.ArchProcess").First(&agent, agentID).Error; err != nil {
-			return nil, err
-		}
-
-		if agent.Status == models.AgentStatusOffline || agent.Endpoint == "" {
-			return nil, fmt.Errorf("Agent %d 离线，跳过待命对账", agentID)
-		}
-
-		// 编译当前待命规格
-		specs := make([]agentproto.ProcessMonitorSpec, 0, len(agent.Processes))
-		transportsByProc := make(map[uint64][]string, len(agent.Processes))
-		for _, p := range agent.Processes {
-			var obsTransports []string
-			if len(p.ObservedTransports) > 0 {
-				_ = json.Unmarshal(p.ObservedTransports, &obsTransports)
-			}
-			transportsByProc[p.ID] = obsTransports
-
-			if p.ProbeDesiredState == models.ProbeDesiredStateDisarmed {
-				continue
-			}
-			var obsPIDs []uint32
-			if len(p.ObservedPIDs) > 0 {
-				_ = json.Unmarshal(p.ObservedPIDs, &obsPIDs)
-			}
-			downstreams, _ := topology.CompileProcessDownstreams(m.db, p.ID, nil, nil)
-			p.FillFromArchProcess()
-			specs = append(specs, agentproto.ProcessMonitorSpec{
-				ProcessID:   p.ID,
-				ListenIP:    p.EffectiveListenIP(),
-				ListenPort:  uint16(p.EffectiveListenPort),
-				CmdPattern:  p.EffectiveCmdPattern(),
-				RootPath:    p.EffectiveRootPath(),
-				CSGAddr:     strings.TrimSpace(p.CSGEndpoint),
-				TargetPIDs:  obsPIDs,
-				Transports:  obsTransports,
-				Downstreams: downstreams,
-			})
-		}
-
-		expectedDigest := agentproto.ComputeArmedDigest(specs)
-		armReq := agentproto.ArmStandbyReq{
-			Revision:  agent.MountsRevision,
-			Processes: specs,
-		}
-
-		// 提前固化期望摘要到 Agent，保证即便本次网络/权限失败，后续心跳仍能感知意图并自动自愈
-		_ = m.db.Model(&models.Agent{}).Where("id = ?", agentID).Update("expected_armed_digest", expectedDigest).Error
-
-		reqBytes, _ := json.Marshal(armReq)
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, agent.Endpoint+"/agent/v1/monitors/arm", bytes.NewReader(reqBytes))
-		if err != nil {
-			return nil, err
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		if agent.ClaimCode != "" {
-			httpReq.Header.Set(agentproto.HeaderClaimCode, agent.ClaimCode)
-		}
-
-		httpResp, doErr := m.httpClient.Do(httpReq)
-		if doErr != nil || (httpResp != nil && httpResp.StatusCode != http.StatusOK) {
-			// 对账失败：指数退避推进 (10s -> 30s -> 60s -> 300s)
-			idx := 0
-			if val, ok := m.rearmBackoffs.Load(agentID); ok {
-				idx = val.(*rearmBackoffState).backoffIdx + 1
-				if idx >= len(rearmBackoffIntervals) {
-					idx = len(rearmBackoffIntervals) - 1
-				}
-			}
-			backoffDur := rearmBackoffIntervals[idx]
-			m.rearmBackoffs.Store(agentID, &rearmBackoffState{
-				nextAllowed: time.Now().Add(backoffDur),
-				backoffIdx:  idx,
-			})
-
-			errMsg := "对账网络通信失败"
-			isCapDenied := false
-			var capMsg string
-
-			if doErr != nil {
-				errMsg = doErr.Error()
-			} else if httpResp != nil {
-				errMsg = fmt.Sprintf("HTTP 状态码 %d", httpResp.StatusCode)
-				if httpResp.StatusCode == http.StatusServiceUnavailable {
-					type armErrResp struct {
-						Error       string                         `json:"error"`
-						Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
-					}
-					var errPayload armErrResp
-					if decErr := json.NewDecoder(httpResp.Body).Decode(&errPayload); decErr == nil {
-						if errPayload.Error != "" {
-							errMsg = errPayload.Error
-						}
-						for _, d := range errPayload.Diagnostics {
-							if d.Status == "CAP_DENIED" {
-								isCapDenied = true
-								if d.Message != "" {
-									capMsg = d.Message
-								}
-								break
-							}
-						}
-						if strings.Contains(errPayload.Error, "特权") || strings.Contains(errPayload.Error, "CAP_") {
-							isCapDenied = true
-						}
-					}
-				}
-				_ = httpResp.Body.Close()
-			}
-
-			// 标记进程异常状态：若检测到特权缺失，精准标记为 CAP_DENIED，否则标记为 ERROR_FAILED
-			failedStatus := models.ProbeStatusErrorFailed
-			finalDiag := "自动对账待命失败: " + errMsg
-			if isCapDenied {
-				failedStatus = models.ProbeStatusCapDenied
-				if capMsg != "" {
-					finalDiag = capMsg
-				} else {
-					finalDiag = "缺少必要的 eBPF 内核特权 (CAP_BPF / CAP_NET_ADMIN)，请使用 sudo 启动 Agent"
-				}
-			}
-
-			_ = m.db.Model(&models.Process{}).Where("agent_id = ? AND probe_desired_state != ?", agentID, models.ProbeDesiredStateDisarmed).
-				Updates(map[string]interface{}{
-					"probe_status": failedStatus,
-					"diag_message": finalDiag,
-				}).Error
-
-			return nil, fmt.Errorf("Agent %d 自动对账失败: %s", agentID, errMsg)
-		}
-
-		defer httpResp.Body.Close()
-		var armResp agentproto.ArmStandbyResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&armResp); err != nil {
-			return nil, err
-		}
-
-		// 成功：清除退避状态
-		m.rearmBackoffs.Delete(agentID)
-
-		// 更新数据库持久化
-		diagMap := make(map[uint64]agentproto.ProcessDiagStatus)
-		for _, d := range armResp.Diagnostics {
-			diagMap[d.ProcessID] = d
-		}
-
-		nowDiag := time.Now()
-		_ = m.db.Transaction(func(tx *gorm.DB) error {
-			// 更新 Agent 实际与期望摘要
-			if err := tx.Model(&models.Agent{}).Where("id = ?", agentID).Updates(map[string]interface{}{
-				"armed_digest":          armResp.ArmedDigest,
-				"expected_armed_digest": expectedDigest,
-			}).Error; err != nil {
-				return err
-			}
-
-			// 逐一根据最新诊断结果推进各进程 ProbeStatus
-			for _, p := range agent.Processes {
-				if p.ProbeDesiredState == models.ProbeDesiredStateDisarmed {
-					_ = tx.Model(&models.Process{}).Where("id = ?", p.ID).Updates(map[string]interface{}{
-						"probe_status": models.ProbeStatusDisarmed,
-						"diag_message": "",
-					}).Error
-					continue
-				}
-
-				diag, ok := diagMap[p.ID]
-				if !ok {
-					continue
-				}
-
-				needReconnect := diag.NeedReconnect
-				diagMsg := diag.Message
-				estConns := diag.EstablishedConns
-				if agentproto.IsPureMeshTransports(transportsByProc[p.ID]) && needReconnect {
-					needReconnect = false
-					estConns = 0
-					diagMsg = "dophi_mesh 共享内存环进程就绪（按需 uprobe 旁路采集，无需 TCP 重连）"
-				}
-
-				probeStatus := models.ProbeStatusArmed
-				if diag.Status == "NOT_FOUND" {
-					probeStatus = models.ProbeStatusWaitingProc
-				} else if needReconnect {
-					probeStatus = models.ProbeStatusNeedReconnect
-				} else if diag.Status == "CAP_DENIED" {
-					probeStatus = models.ProbeStatusCapDenied
-				} else if diag.Status != "MONITORING" {
-					probeStatus = models.ProbeStatusErrorFailed
-				}
-
-				_ = tx.Model(&models.Process{}).Where("id = ?", p.ID).Updates(map[string]interface{}{
-					"probe_status":      probeStatus,
-					"resolved_p_id":     diag.ResolvedPID,
-					"established_conns": estConns,
-					"need_reconnect":    needReconnect,
-					"diag_message":      diagMsg,
-					"last_diag_at":      &nowDiag,
-				}).Error
-			}
-			return nil
-		})
-
-		return &armResp, nil
+		return m.executeArmStandby(ctx, agentID, true, nil)
 	})
 
 	if err != nil {
 		return nil, err
 	}
 	return res.(*agentproto.ArmStandbyResp), nil
+}
+
+func (m *Manager) advanceRearmBackoff(agentID uint64) time.Duration {
+	idx := 0
+	if val, ok := m.rearmBackoffs.Load(agentID); ok {
+		idx = val.(*rearmBackoffState).backoffIdx + 1
+		if idx >= len(rearmBackoffIntervals) {
+			idx = len(rearmBackoffIntervals) - 1
+		}
+	}
+	backoffDur := rearmBackoffIntervals[idx]
+	m.rearmBackoffs.Store(agentID, &rearmBackoffState{
+		nextAllowed: time.Now().Add(backoffDur),
+		backoffIdx:  idx,
+	})
+	return backoffDur
+}
+
+func (m *Manager) executeArmStandby(ctx context.Context, agentID uint64, allowPortDriftAdapt bool, adaptedNotes map[uint64]string) (*agentproto.ArmStandbyResp, error) {
+	var agent models.Agent
+	if err := m.db.Preload("Processes.ArchProcess").First(&agent, agentID).Error; err != nil {
+		return nil, err
+	}
+
+	if agent.Status == models.AgentStatusOffline || agent.Endpoint == "" {
+		return nil, fmt.Errorf("Agent %d 离线，跳过待命对账", agentID)
+	}
+
+	// 编译当前待命规格
+	specs := make([]agentproto.ProcessMonitorSpec, 0, len(agent.Processes))
+	transportsByProc := make(map[uint64][]string, len(agent.Processes))
+	for _, p := range agent.Processes {
+		var obsTransports []string
+		if len(p.ObservedTransports) > 0 {
+			_ = json.Unmarshal(p.ObservedTransports, &obsTransports)
+		}
+		transportsByProc[p.ID] = obsTransports
+
+		if p.ProbeDesiredState == models.ProbeDesiredStateDisarmed {
+			continue
+		}
+		var obsPIDs []uint32
+		if len(p.ObservedPIDs) > 0 {
+			_ = json.Unmarshal(p.ObservedPIDs, &obsPIDs)
+		}
+		downstreams, _ := topology.CompileProcessDownstreams(m.db, p.ID, nil, nil)
+		p.FillFromArchProcess()
+		specs = append(specs, agentproto.ProcessMonitorSpec{
+			ProcessID:   p.ID,
+			ListenIP:    p.EffectiveListenIP(),
+			ListenPort:  uint16(p.EffectiveListenPort),
+			CmdPattern:  p.EffectiveCmdPattern(),
+			RootPath:    p.EffectiveRootPath(),
+			CSGAddr:     strings.TrimSpace(p.CSGEndpoint),
+			TargetPIDs:  obsPIDs,
+			Transports:  obsTransports,
+			Downstreams: downstreams,
+		})
+	}
+
+	expectedDigest := agentproto.ComputeArmedDigest(specs)
+	armReq := agentproto.ArmStandbyReq{
+		Revision:  agent.MountsRevision,
+		Processes: specs,
+	}
+
+	// 提前固化期望摘要到 Agent，保证即便本次网络/权限失败，后续心跳仍能感知意图并自动自愈
+	_ = m.db.Model(&models.Agent{}).Where("id = ?", agentID).Update("expected_armed_digest", expectedDigest).Error
+
+	reqBytes, _ := json.Marshal(armReq)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, agent.Endpoint+"/agent/v1/monitors/arm", bytes.NewReader(reqBytes))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if agent.ClaimCode != "" {
+		httpReq.Header.Set(agentproto.HeaderClaimCode, agent.ClaimCode)
+	}
+
+	httpResp, doErr := m.httpClient.Do(httpReq)
+	if doErr != nil || (httpResp != nil && httpResp.StatusCode != http.StatusOK) {
+		// 对账失败：指数退避推进 (10s -> 30s -> 60s -> 300s)
+		_ = m.advanceRearmBackoff(agentID)
+
+		errMsg := "对账网络通信失败"
+		isCapDenied := false
+		var capMsg string
+
+		if doErr != nil {
+			errMsg = doErr.Error()
+		} else if httpResp != nil {
+			errMsg = fmt.Sprintf("HTTP 状态码 %d", httpResp.StatusCode)
+			if httpResp.StatusCode == http.StatusServiceUnavailable {
+				type armErrResp struct {
+					Error       string                         `json:"error"`
+					Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
+				}
+				var errPayload armErrResp
+				if decErr := json.NewDecoder(httpResp.Body).Decode(&errPayload); decErr == nil {
+					if errPayload.Error != "" {
+						errMsg = errPayload.Error
+					}
+					for _, d := range errPayload.Diagnostics {
+						if d.Status == "CAP_DENIED" {
+							isCapDenied = true
+							if d.Message != "" {
+								capMsg = d.Message
+							}
+							break
+						}
+					}
+					if strings.Contains(errPayload.Error, "特权") || strings.Contains(errPayload.Error, "CAP_") {
+						isCapDenied = true
+					}
+				}
+			}
+			_ = httpResp.Body.Close()
+		}
+
+		// 标记进程异常状态：若检测到特权缺失，精准标记为 CAP_DENIED，否则标记为 ERROR_FAILED
+		failedStatus := models.ProbeStatusErrorFailed
+		finalDiag := "自动对账待命失败: " + errMsg
+		if isCapDenied {
+			failedStatus = models.ProbeStatusCapDenied
+			if capMsg != "" {
+				finalDiag = capMsg
+			} else {
+				finalDiag = "缺少必要的 eBPF 内核特权 (CAP_BPF / CAP_NET_ADMIN)，请使用 sudo 启动 Agent"
+			}
+		}
+
+		_ = m.db.Model(&models.Process{}).Where("agent_id = ? AND probe_desired_state != ?", agentID, models.ProbeDesiredStateDisarmed).
+			Updates(map[string]interface{}{
+				"probe_status": failedStatus,
+				"diag_message": finalDiag,
+			}).Error
+
+		return nil, fmt.Errorf("Agent %d 自动对账失败: %s", agentID, errMsg)
+	}
+
+	defer httpResp.Body.Close()
+	var armResp agentproto.ArmStandbyResp
+	if err := json.NewDecoder(httpResp.Body).Decode(&armResp); err != nil {
+		return nil, err
+	}
+
+	diagMap := make(map[uint64]agentproto.ProcessDiagStatus, len(armResp.Diagnostics))
+	for _, d := range armResp.Diagnostics {
+		diagMap[d.ProcessID] = d
+	}
+
+	// 处理 PORT_DRIFT：若未手工锁定 OverrideListenPort、为 DISCOVERY 纳管且唯一命中新端口且同环境无冲突，自动适配并二次下发
+	type portEnvKey struct {
+		csgEndpoint string
+		port        int
+	}
+	type portAdaptPlan struct {
+		proc    models.Process
+		oldPort int
+		newPort int
+		newIP   string
+		newPIDs []uint32
+	}
+	usedPortsByEnv := make(map[portEnvKey]uint64, len(agent.Processes))
+	for _, p := range agent.Processes {
+		if p.EffectiveListenPort > 0 {
+			usedPortsByEnv[portEnvKey{csgEndpoint: strings.TrimSpace(p.CSGEndpoint), port: p.EffectiveListenPort}] = p.ID
+		}
+	}
+
+	var adaptPlans []portAdaptPlan
+	blockedReasons := make(map[uint64]string)
+	for _, p := range agent.Processes {
+		if p.ProbeDesiredState == models.ProbeDesiredStateDisarmed {
+			continue
+		}
+		diag, ok := diagMap[p.ID]
+		if !ok || diag.Status != "PORT_DRIFT" {
+			continue
+		}
+		if !allowPortDriftAdapt {
+			continue
+		}
+		if p.EnrollSource != models.EnrollSourceDiscovery {
+			blockedReasons[p.ID] = "非自动发现纳管进程，未自动改写端口"
+			continue
+		}
+		if p.OverrideListenPort != nil {
+			blockedReasons[p.ID] = "已手工配置覆盖端口，未自动改写"
+			continue
+		}
+		if diag.ObservedListenPort == 0 || len(diag.ObservedPorts) > 1 {
+			blockedReasons[p.ID] = "检测到多个候选监听端口，未自动改写"
+			continue
+		}
+		newPort := int(diag.ObservedListenPort)
+		if newPort == p.EffectiveListenPort {
+			continue
+		}
+		epKey := portEnvKey{csgEndpoint: strings.TrimSpace(p.CSGEndpoint), port: newPort}
+		if holderID, occupied := usedPortsByEnv[epKey]; occupied && holderID != p.ID {
+			blockedReasons[p.ID] = fmt.Sprintf("新端口 %d 已被同环境其他进程占用，未自动改写", newPort)
+			continue
+		}
+		if p.EffectiveListenPort > 0 {
+			oldKey := portEnvKey{csgEndpoint: strings.TrimSpace(p.CSGEndpoint), port: p.EffectiveListenPort}
+			if usedPortsByEnv[oldKey] == p.ID {
+				delete(usedPortsByEnv, oldKey)
+			}
+		}
+		usedPortsByEnv[epKey] = p.ID
+		adaptPlans = append(adaptPlans, portAdaptPlan{
+			proc:    p,
+			oldPort: p.EffectiveListenPort,
+			newPort: newPort,
+			newIP:   strings.TrimSpace(diag.ObservedListenIP),
+			newPIDs: diag.ResolvedPIDs,
+		})
+	}
+
+	if len(adaptPlans) > 0 {
+		nowAdapt := time.Now()
+		nextNotes := make(map[uint64]string, len(adaptPlans)+len(adaptedNotes))
+		for k, v := range adaptedNotes {
+			nextNotes[k] = v
+		}
+		if err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, plan := range adaptPlans {
+				updates := map[string]interface{}{
+					"effective_listen_port": plan.newPort,
+					"last_observed_at":      &nowAdapt,
+				}
+				if len(plan.newPIDs) > 0 {
+					if pidsBytes, mErr := json.Marshal(plan.newPIDs); mErr == nil {
+						updates["observed_pids"] = datatypes.JSON(pidsBytes)
+					}
+				}
+				if plan.newIP != "" && plan.newIP != "0.0.0.0" && plan.newIP != "::" {
+					updates["listen_ip"] = plan.newIP
+				}
+				if err := tx.Model(&models.Process{}).Where("id = ?", plan.proc.ID).Updates(updates).Error; err != nil {
+					return err
+				}
+				nextNotes[plan.proc.ID] = fmt.Sprintf("端口漂移已自动适配 (%d ➔ %d)", plan.oldPort, plan.newPort)
+			}
+			return tx.Model(&models.Agent{}).Where("id = ?", agentID).
+				Update("mounts_revision", gorm.Expr("mounts_revision + 1")).Error
+		}); err != nil {
+			return nil, fmt.Errorf("Agent %d 自动适配漂移端口落库失败: %w", agentID, err)
+		}
+
+		for _, plan := range adaptPlans {
+			commonAudit.Push(&models.SysAuditLog{
+				CreatedAt:  nowAdapt,
+				Service:    config.ServiceName,
+				Module:     config.ModuleKey,
+				Action:     "probe_port_drift_adapted",
+				Level:      "P2",
+				Summary:    fmt.Sprintf("探针端口漂移自动适配: Agent=%s(#%d), Process=#%d, %d -> %d (pids=%v)", agent.Name, agent.ID, plan.proc.ID, plan.oldPort, plan.newPort, plan.newPIDs),
+				TargetType: "agent",
+				TargetID:   fmt.Sprintf("%d", agent.ID),
+				StatusCode: http.StatusOK,
+			})
+		}
+
+		m.BroadcastEvent(AgentEvent{
+			Type:      "STATUS_CHANGE",
+			AgentID:   agentID,
+			Timestamp: nowAdapt.Unix(),
+			Data:      map[string]interface{}{"reason": "PORT_DRIFT_ADAPTED"},
+		})
+		return m.executeArmStandby(ctx, agentID, false, nextNotes)
+	}
+
+	// 摘要一致性校验：若 Agent 返回的 ArmedDigest 与期望不一致（如版本差异），进入退避防止心跳高频重发 arm
+	if expectedDigest != "" && armResp.ArmedDigest != "" && armResp.ArmedDigest != expectedDigest {
+		backoffDur := m.advanceRearmBackoff(agentID)
+		log.Printf("[Hub] Agent %d ArmedDigest 失配 (expected=%s, actual=%s)，已进入指数退避 (%v) 防止心跳高频重试",
+			agentID, expectedDigest, armResp.ArmedDigest, backoffDur)
+	} else {
+		// 成功：清除退避状态
+		m.rearmBackoffs.Delete(agentID)
+	}
+
+	nowDiag := time.Now()
+	_ = m.db.Transaction(func(tx *gorm.DB) error {
+		// 更新 Agent 实际与期望摘要
+		if err := tx.Model(&models.Agent{}).Where("id = ?", agentID).Updates(map[string]interface{}{
+			"armed_digest":          armResp.ArmedDigest,
+			"expected_armed_digest": expectedDigest,
+		}).Error; err != nil {
+			return err
+		}
+
+		// 逐一根据最新诊断结果推进各进程 ProbeStatus
+		for _, p := range agent.Processes {
+			if p.ProbeDesiredState == models.ProbeDesiredStateDisarmed {
+				_ = tx.Model(&models.Process{}).Where("id = ?", p.ID).Updates(map[string]interface{}{
+					"probe_status": models.ProbeStatusDisarmed,
+					"diag_message": "",
+				}).Error
+				continue
+			}
+
+			diag, ok := diagMap[p.ID]
+			if !ok {
+				continue
+			}
+
+			needReconnect := diag.NeedReconnect
+			diagMsg := diag.Message
+			estConns := diag.EstablishedConns
+			if agentproto.IsPureMeshTransports(transportsByProc[p.ID]) && needReconnect {
+				needReconnect = false
+				estConns = 0
+				diagMsg = "dophi_mesh 共享内存环进程就绪（按需 uprobe 旁路采集，无需 TCP 重连）"
+			}
+
+			probeStatus := models.ProbeStatusArmed
+			if diag.Status == "NOT_FOUND" || diag.Status == "PORT_DRIFT" {
+				probeStatus = models.ProbeStatusWaitingProc
+				if reason := blockedReasons[p.ID]; reason != "" && !strings.Contains(diagMsg, reason) {
+					diagMsg = diagMsg + "（" + reason + "）"
+				}
+			} else if needReconnect {
+				probeStatus = models.ProbeStatusNeedReconnect
+			} else if diag.Status == "CAP_DENIED" {
+				probeStatus = models.ProbeStatusCapDenied
+			} else if diag.Status != "MONITORING" {
+				probeStatus = models.ProbeStatusErrorFailed
+			}
+
+			if note := adaptedNotes[p.ID]; note != "" {
+				if diagMsg == "" {
+					diagMsg = note + "，探针就绪"
+				} else {
+					diagMsg = note + "；" + diagMsg
+				}
+			}
+
+			_ = tx.Model(&models.Process{}).Where("id = ?", p.ID).Updates(map[string]interface{}{
+				"probe_status":      probeStatus,
+				"resolved_p_id":     diag.ResolvedPID,
+				"established_conns": estConns,
+				"need_reconnect":    needReconnect,
+				"diag_message":      diagMsg,
+				"last_diag_at":      &nowDiag,
+			}).Error
+		}
+		return nil
+	})
+
+	return &armResp, nil
 }
 
 // RearmAgentProbes 强制清除退避并立即对 Agent 触发一次探针预挂载对账 (自愈重试)

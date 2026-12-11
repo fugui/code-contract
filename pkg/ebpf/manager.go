@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,13 +117,105 @@ type ManagerConfig struct {
 
 // MonitoredProc 内部维护的目标进程状态
 type MonitoredProc struct {
-	Spec              agentproto.ProcessMonitorSpec
-	CurrentPID        uint32
-	CurrentPIDs       []uint32
-	EffectiveRootPath string
-	DiagStatus        string
-	EstablishedConns  int
-	NeedReconnect     bool
+	Spec                 agentproto.ProcessMonitorSpec
+	CurrentPID           uint32
+	CurrentPIDs          []uint32
+	EffectiveRootPath    string
+	DiagStatus           string
+	ObservedListenIP     string
+	ObservedListenPort   uint16
+	ObservedPorts        []uint16
+	LastReportedDriftSig string
+	PendingSync          bool
+	EstablishedConns     int
+	NeedReconnect        bool
+}
+
+func driftSignature(status string, obsPort uint16, candPorts []uint16) string {
+	var b strings.Builder
+	b.WriteString(status)
+	b.WriteByte(':')
+	b.WriteString(strconv.FormatUint(uint64(obsPort), 10))
+	b.WriteByte(':')
+	for i, p := range candPorts {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatUint(uint64(p), 10))
+	}
+	return b.String()
+}
+
+func (m *Manager) detectPortDriftLocked(spec agentproto.ProcessMonitorSpec, effectiveRoot string) (pids []uint32, observedIP string, observedPort uint16, candidatePorts []uint16, drifted bool) {
+	if m == nil || m.scanner == nil || spec.ListenPort == 0 || strings.TrimSpace(spec.CmdPattern) == "" {
+		return nil, "", 0, nil, false
+	}
+	matchedPIDs, err := m.scanner.FindAllPIDsByCmdInRoot(spec.CmdPattern, effectiveRoot)
+	if err != nil || len(matchedPIDs) == 0 {
+		return nil, "", 0, nil, false
+	}
+	proxyPort := uint16(0)
+	if m.egressProxy != nil {
+		proxyPort = m.egressProxy.ProxyPort()
+	}
+
+	portIPs := make(map[uint16][]string)
+	var driftPIDs []uint32
+	for _, pid := range matchedPIDs {
+		socks, sErr := m.scanner.ScanProcessListenSockets(pid)
+		if sErr != nil || len(socks) == 0 {
+			continue
+		}
+		pidHasCandidate := false
+		for _, sock := range socks {
+			if sock.Port == 0 || sock.Port == spec.ListenPort {
+				continue
+			}
+			// 排除 CSG 控制面端口 (31800..31900) 与代理/Mock 内部端口
+			if sock.Port >= 31800 && sock.Port <= 31900 {
+				continue
+			}
+			if (proxyPort > 0 && sock.Port == proxyPort) || (m.mockPort > 0 && sock.Port == m.mockPort) {
+				continue
+			}
+			pidHasCandidate = true
+			portIPs[sock.Port] = append(portIPs[sock.Port], sock.IP)
+		}
+		if pidHasCandidate {
+			driftPIDs = append(driftPIDs, pid)
+		}
+	}
+	if len(portIPs) == 0 {
+		return nil, "", 0, nil, false
+	}
+
+	candidatePorts = make([]uint16, 0, len(portIPs))
+	for p := range portIPs {
+		candidatePorts = append(candidatePorts, p)
+	}
+	sort.Slice(candidatePorts, func(i, j int) bool { return candidatePorts[i] < candidatePorts[j] })
+
+	if len(candidatePorts) == 1 {
+		observedPort = candidatePorts[0]
+		ips := portIPs[observedPort]
+		for _, ip := range ips {
+			if !isWildcardIP(ip) {
+				observedIP = ip
+				break
+			}
+		}
+		if observedIP == "" && len(ips) > 0 {
+			observedIP = ips[0]
+		}
+	}
+	return driftPIDs, observedIP, observedPort, candidatePorts, true
+}
+
+func formatPortDriftMessage(cmdPattern string, driftPIDs []uint32, obsPort uint16, candPorts []uint16, expectedPort uint16) string {
+	if obsPort > 0 {
+		return fmt.Sprintf("检测到端口漂移 (PORT_DRIFT): 特征进程 [%s] (PID=%v) 实际监听端口 %d ≠ 配置端口 %d", cmdPattern, driftPIDs, obsPort, expectedPort)
+	}
+	return fmt.Sprintf("检测到端口漂移 (PORT_DRIFT): 特征进程 [%s] (PID=%v) 发现多个候选监听端口 %v ≠ 配置端口 %d，请人工确认", cmdPattern, driftPIDs, candPorts, expectedPort)
 }
 
 func (p *MonitoredProc) effectivePIDs() []uint32 {
@@ -531,13 +624,31 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 		msg := ""
 		estConns := 0
 		needRec := false
+		diagPID := pid
+		diagPIDs := pids
+		var obsListenIP string
+		var obsListenPort uint16
+		var obsPorts []uint16
 
 		if err != nil || pid == 0 {
-			status = "NOT_FOUND"
-			if spec.ListenPort == 0 {
-				msg = fmt.Sprintf("未在特征 [%s] 下检测到运行中的客户端进程", spec.CmdPattern)
-			} else {
-				msg = fmt.Sprintf("未在端口 %d 检测到符合特征的业务进程", spec.ListenPort)
+			if err == nil && pid == 0 {
+				if driftPIDs, dIP, dPort, dPorts, drifted := m.detectPortDriftLocked(spec, effectiveRoot); drifted {
+					status = "PORT_DRIFT"
+					diagPID = driftPIDs[0]
+					diagPIDs = driftPIDs
+					obsListenIP = dIP
+					obsListenPort = dPort
+					obsPorts = dPorts
+					msg = formatPortDriftMessage(spec.CmdPattern, driftPIDs, dPort, dPorts, spec.ListenPort)
+				}
+			}
+			if status != "PORT_DRIFT" {
+				status = "NOT_FOUND"
+				if spec.ListenPort == 0 {
+					msg = fmt.Sprintf("未在特征 [%s] 下检测到运行中的客户端进程", spec.CmdPattern)
+				} else {
+					msg = fmt.Sprintf("未在端口 %d 检测到符合特征的业务进程", spec.ListenPort)
+				}
 			}
 		} else {
 			if spec.IsPureMesh() {
@@ -621,24 +732,32 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 		}
 
 		diag := agentproto.ProcessDiagStatus{
-			ProcessID:        spec.ProcessID,
-			Status:           status,
-			ResolvedPID:      pid,
-			ResolvedPIDs:     pids,
-			EstablishedConns: estConns,
-			NeedReconnect:    needRec,
-			Message:          msg,
+			ProcessID:          spec.ProcessID,
+			Status:             status,
+			ResolvedPID:        diagPID,
+			ResolvedPIDs:       diagPIDs,
+			ObservedListenIP:   obsListenIP,
+			ObservedListenPort: obsListenPort,
+			ObservedPorts:      obsPorts,
+			EstablishedConns:   estConns,
+			NeedReconnect:      needRec,
+			Message:            msg,
 		}
 		diags = append(diags, diag)
 
 		activeProcMap[spec.ProcessID] = &MonitoredProc{
-			Spec:              spec,
-			CurrentPID:        pid,
-			CurrentPIDs:       pids,
-			EffectiveRootPath: effectiveRoot,
-			DiagStatus:        status,
-			EstablishedConns:  estConns,
-			NeedReconnect:     needRec,
+			Spec:                 spec,
+			CurrentPID:           pid,
+			CurrentPIDs:          pids,
+			EffectiveRootPath:    effectiveRoot,
+			DiagStatus:           status,
+			ObservedListenIP:     obsListenIP,
+			ObservedListenPort:   obsListenPort,
+			ObservedPorts:        obsPorts,
+			LastReportedDriftSig: driftSignature(status, obsListenPort, obsPorts),
+			PendingSync:          false,
+			EstablishedConns:     estConns,
+			NeedReconnect:        needRec,
 		}
 	}
 
@@ -690,13 +809,31 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 		msg := ""
 		estConns := 0
 		needRec := false
+		diagPID := pid
+		diagPIDs := pids
+		var obsListenIP string
+		var obsListenPort uint16
+		var obsPorts []uint16
 
 		if err != nil || pid == 0 {
-			status = "NOT_FOUND"
-			if spec.ListenPort == 0 {
-				msg = fmt.Sprintf("未在特征 [%s] 下检测到运行中的客户端进程", spec.CmdPattern)
-			} else {
-				msg = fmt.Sprintf("未在端口 %d 检测到符合特征的业务进程", spec.ListenPort)
+			if err == nil && pid == 0 {
+				if driftPIDs, dIP, dPort, dPorts, drifted := m.detectPortDriftLocked(spec, effectiveRoot); drifted {
+					status = "PORT_DRIFT"
+					diagPID = driftPIDs[0]
+					diagPIDs = driftPIDs
+					obsListenIP = dIP
+					obsListenPort = dPort
+					obsPorts = dPorts
+					msg = formatPortDriftMessage(spec.CmdPattern, driftPIDs, dPort, dPorts, spec.ListenPort)
+				}
+			}
+			if status != "PORT_DRIFT" {
+				status = "NOT_FOUND"
+				if spec.ListenPort == 0 {
+					msg = fmt.Sprintf("未在特征 [%s] 下检测到运行中的客户端进程", spec.CmdPattern)
+				} else {
+					msg = fmt.Sprintf("未在端口 %d 检测到符合特征的业务进程", spec.ListenPort)
+				}
 			}
 		} else {
 			if spec.IsPureMesh() {
@@ -754,24 +891,32 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 		}
 
 		diag := agentproto.ProcessDiagStatus{
-			ProcessID:        spec.ProcessID,
-			Status:           status,
-			ResolvedPID:      pid,
-			ResolvedPIDs:     pids,
-			EstablishedConns: estConns,
-			NeedReconnect:    needRec,
-			Message:          msg,
+			ProcessID:          spec.ProcessID,
+			Status:             status,
+			ResolvedPID:        diagPID,
+			ResolvedPIDs:       diagPIDs,
+			ObservedListenIP:   obsListenIP,
+			ObservedListenPort: obsListenPort,
+			ObservedPorts:      obsPorts,
+			EstablishedConns:   estConns,
+			NeedReconnect:      needRec,
+			Message:            msg,
 		}
 		diags = append(diags, diag)
 
 		activeProcMap[spec.ProcessID] = &MonitoredProc{
-			Spec:              spec,
-			CurrentPID:        pid,
-			CurrentPIDs:       pids,
-			EffectiveRootPath: effectiveRoot,
-			DiagStatus:        status,
-			EstablishedConns:  estConns,
-			NeedReconnect:     needRec,
+			Spec:                 spec,
+			CurrentPID:           pid,
+			CurrentPIDs:          pids,
+			EffectiveRootPath:    effectiveRoot,
+			DiagStatus:           status,
+			ObservedListenIP:     obsListenIP,
+			ObservedListenPort:   obsListenPort,
+			ObservedPorts:        obsPorts,
+			LastReportedDriftSig: driftSignature(status, obsListenPort, obsPorts),
+			PendingSync:          false,
+			EstablishedConns:     estConns,
+			NeedReconnect:        needRec,
 		}
 	}
 
@@ -1446,58 +1591,91 @@ func (m *Manager) checkProcessesRestart() {
 			}
 		}
 
-		if samePIDSet(oldPIDs, newPIDs) {
-			continue
-		}
-
-		oldSet := make(map[uint32]struct{}, len(oldPIDs))
-		for _, op := range oldPIDs {
-			oldSet[op] = struct{}{}
-		}
-		newSet := make(map[uint32]struct{}, len(newPIDs))
-		for _, np := range newPIDs {
-			newSet[np] = struct{}{}
-		}
-
-		if m.objs != nil {
-			for op := range oldSet {
-				if _, stillAlive := newSet[op]; !stillAlive {
-					if err := m.objs.TargetPidsMap.Delete(op); err != nil {
-						log.Printf("[eBPF] TargetPidsMap.Delete (oldPID=%d) 警告: %v", op, err)
-					}
-				}
+		if !samePIDSet(oldPIDs, newPIDs) {
+			oldSet := make(map[uint32]struct{}, len(oldPIDs))
+			for _, op := range oldPIDs {
+				oldSet[op] = struct{}{}
 			}
-			tp := cros_probeTargetProc{
-				SessionId:  sessionID,
-				ProcessId:  proc.Spec.ProcessID,
-				ListenPort: proc.Spec.ListenPort,
-				Mode:       0,
-			}
+			newSet := make(map[uint32]struct{}, len(newPIDs))
 			for _, np := range newPIDs {
-				if _, existed := oldSet[np]; !existed {
-					if err := m.objs.TargetPidsMap.Put(np, tp); err != nil {
-						log.Printf("[eBPF] TargetPidsMap.Put (newPID=%d) 警告: %v", np, err)
+				newSet[np] = struct{}{}
+			}
+
+			if m.objs != nil {
+				for op := range oldSet {
+					if _, stillAlive := newSet[op]; !stillAlive {
+						if err := m.objs.TargetPidsMap.Delete(op); err != nil {
+							log.Printf("[eBPF] TargetPidsMap.Delete (oldPID=%d) 警告: %v", op, err)
+						}
+					}
+				}
+				tp := cros_probeTargetProc{
+					SessionId:  sessionID,
+					ProcessId:  proc.Spec.ProcessID,
+					ListenPort: proc.Spec.ListenPort,
+					Mode:       0,
+				}
+				for _, np := range newPIDs {
+					if _, existed := oldSet[np]; !existed {
+						if err := m.objs.TargetPidsMap.Put(np, tp); err != nil {
+							log.Printf("[eBPF] TargetPidsMap.Put (newPID=%d) 警告: %v", np, err)
+						}
 					}
 				}
 			}
+
+			oldMainPID := proc.CurrentPID
+			newMainPID := uint32(0)
+			if len(newPIDs) > 0 {
+				newMainPID = newPIDs[0]
+			}
+			proc.CurrentPID = newMainPID
+			proc.CurrentPIDs = append([]uint32(nil), newPIDs...)
+
+			changesToNotify = append(changesToNotify, pidChange{
+				processID: proc.Spec.ProcessID,
+				pids:      append([]uint32(nil), newPIDs...),
+			})
+
+			if newMainPID > 0 && newMainPID != oldMainPID {
+				eventData := []byte(fmt.Sprintf(`{"process_id":%d,"old_pid":%d,"new_pid":%d,"event":"PROCESS_RESTARTED"}`, proc.Spec.ProcessID, oldMainPID, newMainPID))
+				eventsToEmit = append(eventsToEmit, eventData)
+			}
 		}
 
-		oldMainPID := proc.CurrentPID
-		newMainPID := uint32(0)
-		if len(newPIDs) > 0 {
-			newMainPID = newPIDs[0]
-		}
-		proc.CurrentPID = newMainPID
-		proc.CurrentPIDs = append([]uint32(nil), newPIDs...)
-
-		changesToNotify = append(changesToNotify, pidChange{
-			processID: proc.Spec.ProcessID,
-			pids:      append([]uint32(nil), newPIDs...),
-		})
-
-		if newMainPID > 0 && newMainPID != oldMainPID {
-			eventData := []byte(fmt.Sprintf(`{"process_id":%d,"old_pid":%d,"new_pid":%d,"event":"PROCESS_RESTARTED"}`, proc.Spec.ProcessID, oldMainPID, newMainPID))
-			eventsToEmit = append(eventsToEmit, eventData)
+		if len(newPIDs) == 0 {
+			if proc.Spec.ListenPort > 0 && strings.TrimSpace(proc.Spec.CmdPattern) != "" {
+				_, dIP, dPort, dPorts, drifted := m.detectPortDriftLocked(proc.Spec, proc.EffectiveRootPath)
+				if drifted {
+					sig := driftSignature("PORT_DRIFT", dPort, dPorts)
+					proc.DiagStatus = "PORT_DRIFT"
+					proc.ObservedListenIP = dIP
+					proc.ObservedListenPort = dPort
+					proc.ObservedPorts = dPorts
+					proc.PendingSync = (sig != proc.LastReportedDriftSig)
+				} else {
+					proc.DiagStatus = "NOT_FOUND"
+					proc.ObservedListenIP = ""
+					proc.ObservedListenPort = 0
+					proc.ObservedPorts = nil
+					sig := driftSignature("NOT_FOUND", 0, nil)
+					proc.PendingSync = (sig != proc.LastReportedDriftSig)
+				}
+			} else if proc.DiagStatus == "MONITORING" {
+				proc.DiagStatus = "NOT_FOUND"
+				proc.ObservedListenIP = ""
+				proc.ObservedListenPort = 0
+				proc.ObservedPorts = nil
+				sig := driftSignature("NOT_FOUND", 0, nil)
+				proc.PendingSync = (sig != proc.LastReportedDriftSig)
+			}
+		} else if proc.DiagStatus == "NOT_FOUND" || proc.DiagStatus == "PORT_DRIFT" {
+			proc.DiagStatus = "MONITORING"
+			proc.ObservedListenIP = ""
+			proc.ObservedListenPort = 0
+			proc.ObservedPorts = nil
+			sig := driftSignature("MONITORING", 0, nil)
+			proc.PendingSync = (sig != proc.LastReportedDriftSig)
 		}
 	}
 	m.mu.Unlock()
@@ -1512,6 +1690,23 @@ func (m *Manager) checkProcessesRestart() {
 			m.cfg.PIDsChangedSink(sessionID, ch.processID, ch.pids)
 		}
 	}
+}
+
+// PendingDriftProcessIDs 返回 2s 巡检中已发生端口漂移/状态跃迁且尚未同步给主控的进程 ID 列表（升序）
+func (m *Manager) PendingDriftProcessIDs() []uint64 {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var ids []uint64
+	for procID, proc := range m.monitoredProcs {
+		if proc != nil && proc.PendingSync {
+			ids = append(ids, procID)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }
 
 // GetStats 获取内核统计指标

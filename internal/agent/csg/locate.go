@@ -215,13 +215,6 @@ type procMeta struct {
 }
 
 func scanProcNetTCPForCSG(procRoot string, portMin, portMax uint16) ([]agentproto.CSGEndpointInfo, []agentproto.CSGEndpointInfo, error) {
-	tcpPath := filepath.Join(procRoot, "net", "tcp")
-	f, err := os.Open(tcpPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open %s: %w", tcpPath, err)
-	}
-	defer func() { _ = f.Close() }()
-
 	type pendingSock struct {
 		ip     string
 		port   uint16
@@ -231,50 +224,69 @@ func scanProcNetTCPForCSG(procRoot string, portMin, portMax uint16) ([]agentprot
 
 	var pending []pendingSock
 	neededInodes := make(map[string]struct{})
+	var firstErr error
+	openedAny := false
 
-	scanner := bufio.NewScanner(f)
-	first := true
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if first {
-			first = false
+	for _, proto := range []string{"tcp", "tcp6"} {
+		tcpPath := filepath.Join(procRoot, "net", proto)
+		f, err := os.Open(tcpPath)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("open %s: %w", tcpPath, err)
+			}
 			continue
 		}
-		if line == "" {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 10 {
-			continue
-		}
-		localAddr, remAddr, state, inode := fields[1], fields[2], fields[3], fields[9]
-		switch state {
-		case "01": // TCP_ESTABLISHED -> remote address in [portMin, portMax] indicates CSG server
-			ip, port, ok := parseProcHexAddr(remAddr)
-			if ok && port >= portMin && port <= portMax {
-				if ip == "0.0.0.0" {
-					ip = "127.0.0.1"
+		openedAny = true
+
+		scanner := bufio.NewScanner(f)
+		first := true
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if first {
+				first = false
+				continue
+			}
+			if line == "" {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 10 {
+				continue
+			}
+			localAddr, remAddr, state, inode := fields[1], fields[2], fields[3], fields[9]
+			switch state {
+			case "01": // TCP_ESTABLISHED -> remote address in [portMin, portMax] indicates CSG server
+				ip, port, ok := parseProcHexAddr(remAddr)
+				if ok && port >= portMin && port <= portMax {
+					if ip == "0.0.0.0" || ip == "::" {
+						ip = "127.0.0.1"
+					}
+					pending = append(pending, pendingSock{ip: ip, port: port, inode: inode, listen: false})
+					if inode != "" && inode != "0" {
+						neededInodes[inode] = struct{}{}
+					}
 				}
-				pending = append(pending, pendingSock{ip: ip, port: port, inode: inode, listen: false})
-				if inode != "" && inode != "0" {
-					neededInodes[inode] = struct{}{}
+			case "0A": // TCP_LISTEN -> local CSG port in [portMin, portMax]
+				ip, port, ok := parseProcHexAddr(localAddr)
+				if ok && port >= portMin && port <= portMax {
+					if ip == "0.0.0.0" || ip == "::" {
+						ip = "127.0.0.1"
+					}
+					pending = append(pending, pendingSock{ip: ip, port: port, inode: inode, listen: true})
+					if inode != "" && inode != "0" {
+						neededInodes[inode] = struct{}{}
+					}
 				}
 			}
-		case "0A": // TCP_LISTEN -> local CSG port in [portMin, portMax]
-			ip, port, ok := parseProcHexAddr(localAddr)
-			if ok && port >= portMin && port <= portMax {
-				if ip == "0.0.0.0" {
-					ip = "127.0.0.1"
-				}
-				pending = append(pending, pendingSock{ip: ip, port: port, inode: inode, listen: true})
-				if inode != "" && inode != "0" {
-					neededInodes[inode] = struct{}{}
-				}
-			}
+		}
+		scanErr := scanner.Err()
+		_ = f.Close()
+		if scanErr != nil {
+			return nil, nil, fmt.Errorf("scan %s: %w", tcpPath, scanErr)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, nil, fmt.Errorf("scan %s: %w", tcpPath, err)
+	if !openedAny && firstErr != nil {
+		return nil, nil, firstErr
 	}
 
 	inodeOwners := mapInodesToProcs(procRoot, neededInodes)
@@ -509,14 +521,37 @@ func parseProcHexAddr(hexAddr string) (string, uint16, bool) {
 		return "", 0, false
 	}
 	ipRaw, err := hex.DecodeString(parts[0])
-	if err != nil || len(ipRaw) != 4 {
+	if err != nil {
 		return "", 0, false
 	}
 	port64, err := strconv.ParseUint(parts[1], 16, 16)
 	if err != nil || port64 == 0 {
 		return "", 0, false
 	}
-	// /proc/net/tcp encodes IPv4 as little-endian 32-bit word.
-	ip := net.IPv4(ipRaw[3], ipRaw[2], ipRaw[1], ipRaw[0]).String()
-	return ip, uint16(port64), true
+	switch len(ipRaw) {
+	case 4:
+		// /proc/net/tcp encodes IPv4 as little-endian 32-bit word.
+		ip := net.IPv4(ipRaw[3], ipRaw[2], ipRaw[1], ipRaw[0]).String()
+		return ip, uint16(port64), true
+	case 16:
+		// /proc/net/tcp6 encodes IPv6 as 4 little-endian 32-bit words.
+		beBytes := make([]byte, 16)
+		for w := 0; w < 4; w++ {
+			off := w * 4
+			beBytes[off+0] = ipRaw[off+3]
+			beBytes[off+1] = ipRaw[off+2]
+			beBytes[off+2] = ipRaw[off+1]
+			beBytes[off+3] = ipRaw[off+0]
+		}
+		ip := net.IP(beBytes)
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String(), uint16(port64), true
+		}
+		if ip.IsUnspecified() {
+			return "::", uint16(port64), true
+		}
+		return ip.String(), uint16(port64), true
+	default:
+		return "", 0, false
+	}
 }

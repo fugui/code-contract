@@ -509,6 +509,11 @@ func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
 	activeRefID := s.activeRefID
 	s.mu.Unlock()
 
+	var driftedIDs []uint64
+	if s.ebpfMgr != nil {
+		driftedIDs = s.ebpfMgr.PendingDriftProcessIDs()
+	}
+
 	csgEps := s.locateCSGEndpoints()
 
 	var transDrivers []agentproto.TransportDriverCapability
@@ -532,6 +537,8 @@ func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
 		RootPath:          s.cfg.RootPath,
 		CSGEndpoints:      csgEps,
 		TransportDrivers:  transDrivers,
+		HasProcessDrift:   len(driftedIDs) > 0,
+		DriftedProcessIDs: driftedIDs,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1212,7 +1219,7 @@ func (s *AgentServer) logDiagDetails(stage string, diags []agentproto.ProcessDia
 		if s.cfg.Verbose {
 			s.logf("[Agent][%s] ProcessID=%d Status=%s PIDs=%v ListenPort=%d Cmd=%q Conns=%d NeedReconnect=%v Msg=%q",
 				stage, d.ProcessID, d.Status, d.ResolvedPIDs, sp.ListenPort, sp.CmdPattern, d.EstablishedConns, d.NeedReconnect, d.Message)
-		} else if d.Status == "NOT_FOUND" || d.NeedReconnect {
+		} else if d.Status == "NOT_FOUND" || d.Status == "PORT_DRIFT" || d.NeedReconnect {
 			s.logf("[Agent][%s][⚠️] ProcessID=%d Status=%s ListenPort=%d NeedReconnect=%v Msg=%q",
 				stage, d.ProcessID, d.Status, sp.ListenPort, d.NeedReconnect, d.Message)
 		}

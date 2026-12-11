@@ -120,7 +120,11 @@ func main() {
 		log.Printf("[%s] 主控恢复流水线执行警告: %v", config.ServiceName, recErr)
 	}
 	hubMgr.StartHeartbeatLoop(rootCtx)
-	discovery.NewPhysicalReconciler(models.DB, handlers.GetDiscoveryService()).Start(rootCtx)
+	reconciler := discovery.NewPhysicalReconciler(models.DB, handlers.GetDiscoveryService())
+	reconciler.SetRearmHook(func(ctx context.Context, agentID uint64) {
+		_, _ = hubMgr.AutoRearmAgent(ctx, agentID)
+	})
+	reconciler.Start(rootCtx)
 	topology.NewArchElementSyncReconciler(models.DB, nil).StartPeriodicReconciler(rootCtx, 5*time.Minute)
 	attrWorker := handlers.InitGlobalAttributionJobWorker(models.DB, decoderReg, handlers.GetGlobalSSEBroker())
 	attrWorker.Start(rootCtx)

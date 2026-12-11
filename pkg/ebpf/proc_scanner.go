@@ -113,7 +113,45 @@ func (s *ProcScanner) ReadProcessMeta(pid uint32) (exePath, workDir, cmdline str
 	return exePath, workDir, cmdline
 }
 
-// ScanProcessListenSockets 读取 /proc/<pid>/fd 与 /proc/<pid>/net/tcp（回退 /proc/net/tcp）返回该进程自有的 TCP_LISTEN 套接字
+// isWildcardIP 判断是否为通配监听地址（空、"0.0.0.0" 或 "::"）
+func isWildcardIP(ip string) bool {
+	trimmed := strings.TrimSpace(ip)
+	return trimmed == "" || trimmed == "0.0.0.0" || trimmed == "::"
+}
+
+// openProcNetPair 打开进程级或全局 /proc/net/<proto> 文件列表（兼容 IPv4 tcp 与 IPv6 tcp6）
+func (s *ProcScanner) openProcNetFiles(pid uint32, protos ...string) ([]*os.File, error) {
+	var files []*os.File
+	var firstErr error
+	for _, proto := range protos {
+		var f *os.File
+		var err error
+		if pid > 0 {
+			pidPath := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "net", proto)
+			f, err = os.Open(pidPath)
+			if err != nil {
+				globalPath := filepath.Join(s.root, "net", proto)
+				f, err = os.Open(globalPath)
+			}
+		} else {
+			globalPath := filepath.Join(s.root, "net", proto)
+			f, err = os.Open(globalPath)
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		files = append(files, f)
+	}
+	if len(files) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return files, nil
+}
+
+// ScanProcessListenSockets 读取 /proc/<pid>/fd 与 /proc/<pid>/net/{tcp,tcp6}（回退 /proc/net/{tcp,tcp6}）返回该进程自有的 TCP_LISTEN 套接字
 func (s *ProcScanner) ScanProcessListenSockets(pid uint32) ([]ListenSocket, error) {
 	if s == nil || pid == 0 {
 		return nil, nil
@@ -141,49 +179,55 @@ func (s *ProcScanner) ScanProcessListenSockets(pid uint32) ([]ListenSocket, erro
 		return nil, nil
 	}
 
-	tcpPath := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "net", "tcp")
-	f, err := os.Open(tcpPath)
+	files, err := s.openProcNetFiles(pid, "tcp", "tcp6")
 	if err != nil {
-		tcpPath = filepath.Join(s.root, "net", "tcp")
-		f, err = os.Open(tcpPath)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
-	defer f.Close()
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
 
 	var sockets []ListenSocket
-	scanner := bufio.NewScanner(f)
-	if scanner.Scan() {
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			fields := strings.Fields(line)
-			if len(fields) < 10 || fields[3] != "0A" {
-				continue
+	seenInodes := make(map[string]struct{})
+	for _, f := range files {
+		scanner := bufio.NewScanner(f)
+		if scanner.Scan() {
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				fields := strings.Fields(line)
+				if len(fields) < 10 || fields[3] != "0A" {
+					continue
+				}
+				inode := fields[9]
+				if _, ok := inodes[inode]; !ok {
+					continue
+				}
+				if _, dup := seenInodes[inode]; dup {
+					continue
+				}
+				localIP, localPort, pErr := parseHexAddr(fields[1])
+				if pErr != nil || localPort == 0 {
+					continue
+				}
+				seenInodes[inode] = struct{}{}
+				sockets = append(sockets, ListenSocket{
+					IP:    localIP,
+					Port:  localPort,
+					Inode: inode,
+				})
 			}
-			inode := fields[9]
-			if _, ok := inodes[inode]; !ok {
-				continue
-			}
-			localIP, localPort, pErr := parseHexAddr(fields[1])
-			if pErr != nil || localPort == 0 {
-				continue
-			}
-			sockets = append(sockets, ListenSocket{
-				IP:    localIP,
-				Port:  localPort,
-				Inode: inode,
-			})
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
+		if err := scanner.Err(); err != nil {
+			return nil, err
+		}
 	}
 	return sockets, nil
 }
 
-// PIDListensOn 核验目标 PID 是否确有监听 targetPort（若 targetIP 非空且 socket 非 0.0.0.0 则要求 IP 匹配）。
-// readable 为 false 表示 /proc/<pid>/fd 或 net/tcp 不可读（如无权限或测试最小化伪造 proc），调用方可按需降级。
+// PIDListensOn 核验目标 PID 是否确有监听 targetPort（若 targetIP 非空且 socket 非通配 0.0.0.0/:: 则要求 IP 匹配）。
+// readable 为 false 表示 /proc/<pid>/fd 或 net/{tcp,tcp6} 不可读（如无权限或测试最小化伪造 proc），调用方可按需降级。
 func (s *ProcScanner) PIDListensOn(pid uint32, targetIP string, targetPort uint16) (matchedIP string, matched bool, readable bool) {
 	if s == nil || pid == 0 || targetPort == 0 {
 		return "", false, false
@@ -192,48 +236,62 @@ func (s *ProcScanner) PIDListensOn(pid uint32, targetIP string, targetPort uint1
 	if err != nil {
 		return "", false, false
 	}
-	// 若 pid/net/tcp 与 /proc/net/tcp 均无任何内容，仅当 fd 目录存在时视为可读
+	// 若 pid/net/{tcp,tcp6} 与 /proc/net/{tcp,tcp6} 均无任何内容，仅当 fd 目录存在且存在至少一个 net 文件时视为可读
 	if len(socks) == 0 {
-		// 检查是否存在至少一个 net/tcp 文件
-		pidNetTCP := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "net", "tcp")
-		globalNetTCP := filepath.Join(s.root, "net", "tcp")
-		if _, err1 := os.Stat(pidNetTCP); err1 != nil {
-			if _, err2 := os.Stat(globalNetTCP); err2 != nil {
-				return "", false, false
+		hasNetFile := false
+		for _, proto := range []string{"tcp", "tcp6"} {
+			pidNet := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "net", proto)
+			globalNet := filepath.Join(s.root, "net", proto)
+			if _, err1 := os.Stat(pidNet); err1 == nil {
+				hasNetFile = true
+				break
 			}
+			if _, err2 := os.Stat(globalNet); err2 == nil {
+				hasNetFile = true
+				break
+			}
+		}
+		if !hasNetFile {
+			return "", false, false
 		}
 		return "", false, true
 	}
 
 	targetIP = strings.TrimSpace(targetIP)
-	wildcardMatch := false
+	wildcardMatchIP := ""
 	for _, sock := range socks {
 		if sock.Port != targetPort {
 			continue
 		}
-		if sock.IP == "0.0.0.0" {
-			wildcardMatch = true
+		if isWildcardIP(sock.IP) {
+			if wildcardMatchIP == "" {
+				wildcardMatchIP = sock.IP
+			}
 			continue
 		}
-		if targetIP == "" || targetIP == "0.0.0.0" || sock.IP == targetIP {
+		if isWildcardIP(targetIP) || sock.IP == targetIP {
 			return sock.IP, true, true
 		}
 	}
-	if wildcardMatch {
-		return "0.0.0.0", true, true
+	if wildcardMatchIP != "" {
+		return wildcardMatchIP, true, true
 	}
 	return "", false, true
 }
 
-// ScanListenProcesses 扫描当前宿主机所有处于 TCP_LISTEN 状态的进程
+// ScanListenProcesses 扫描当前宿主机所有处于 TCP_LISTEN 状态的进程（同时覆盖 IPv4 /proc/net/tcp 与 IPv6 /proc/net/tcp6）
 func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, error) {
-	// 1. 读取 /proc/net/tcp
-	tcpPath := filepath.Join(s.root, "net", "tcp")
-	f, err := os.Open(tcpPath)
+	// 1. 读取 /proc/net/tcp 与 /proc/net/tcp6
+	files, err := s.openProcNetFiles(0, "tcp", "tcp6")
 	if err != nil {
+		tcpPath := filepath.Join(s.root, "net", "tcp")
 		return nil, fmt.Errorf("打开 %s 失败: %w", tcpPath, err)
 	}
-	defer f.Close()
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
 
 	type listenEndpoint struct {
 		ip   string
@@ -241,30 +299,32 @@ func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, err
 	}
 	// inode -> listenEndpoint
 	listenInodes := make(map[string]listenEndpoint)
-	scanner := bufio.NewScanner(f)
-	// 跳过第一行标题
-	if scanner.Scan() {
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			fields := strings.Fields(line)
-			if len(fields) < 10 {
-				continue
+	for _, f := range files {
+		scanner := bufio.NewScanner(f)
+		// 跳过第一行标题
+		if scanner.Scan() {
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				fields := strings.Fields(line)
+				if len(fields) < 10 {
+					continue
+				}
+				// fields[3] 为连接状态，0A 表示 TCP_LISTEN
+				if fields[3] != "0A" {
+					continue
+				}
+				// fields[1] 为 local_address, 格式为 HEX_IP:HEX_PORT
+				ip, port, err := parseHexAddr(fields[1])
+				if err != nil || port == 0 {
+					continue
+				}
+				inode := fields[9]
+				listenInodes[inode] = listenEndpoint{ip: ip, port: port}
 			}
-			// fields[3] 为连接状态，0A 表示 TCP_LISTEN
-			if fields[3] != "0A" {
-				continue
-			}
-			// fields[1] 为 local_address, 格式为 HEX_IP:HEX_PORT
-			ip, port, err := parseHexAddr(fields[1])
-			if err != nil || port == 0 {
-				continue
-			}
-			inode := fields[9]
-			listenInodes[inode] = listenEndpoint{ip: ip, port: port}
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("读取 %s 失败: %w", tcpPath, err)
+		if err := scanner.Err(); err != nil {
+			return nil, fmt.Errorf("读取 %s 失败: %w", f.Name(), err)
+		}
 	}
 
 	if len(listenInodes) == 0 {
@@ -308,10 +368,10 @@ func (s *ProcScanner) ScanListenProcesses() ([]agentproto.DiscoveredProcess, err
 					dedupKey := fmt.Sprintf("%d:%d", pid, ep.port)
 					if idx, dup := seenPIDPort[dedupKey]; dup {
 						// 同 PID 同端口有多个 socket 时优先保留非通配具体网卡 IP
-						if results[idx].ListenIP == "" || results[idx].ListenIP == "0.0.0.0" {
-							if ep.ip != "" && ep.ip != "0.0.0.0" {
-								results[idx].ListenIP = ep.ip
-							}
+						if isWildcardIP(results[idx].ListenIP) && !isWildcardIP(ep.ip) {
+							results[idx].ListenIP = ep.ip
+						} else if results[idx].ListenIP == "" && ep.ip != "" {
+							results[idx].ListenIP = ep.ip
 						}
 						continue
 					}
@@ -546,54 +606,60 @@ func (s *ProcScanner) ScanProcessEstablishedSockets(pid uint32) ([]EstablishedSo
 		return nil, nil
 	}
 
-	tcpPath := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "net", "tcp")
-	f, err := os.Open(tcpPath)
+	files, err := s.openProcNetFiles(pid, "tcp", "tcp6")
 	if err != nil {
-		tcpPath = filepath.Join(s.root, "net", "tcp")
-		f, err = os.Open(tcpPath)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
-	defer f.Close()
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
 
 	var sockets []EstablishedSocket
-	scanner := bufio.NewScanner(f)
-	if scanner.Scan() { // 跳过标题行
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			fields := strings.Fields(line)
-			if len(fields) < 10 {
-				continue
+	seenInodes := make(map[string]struct{})
+	for _, f := range files {
+		scanner := bufio.NewScanner(f)
+		if scanner.Scan() { // 跳过标题行
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				fields := strings.Fields(line)
+				if len(fields) < 10 {
+					continue
+				}
+				if fields[3] != "01" { // 仅关注 TCP_ESTABLISHED
+					continue
+				}
+				inode := fields[9]
+				fd, ok := inodeToFD[inode]
+				if !ok {
+					continue // 必须存在于目标进程 /proc/<pid>/fd 中
+				}
+				if _, dup := seenInodes[inode]; dup {
+					continue
+				}
+				localIP, localPort, err := parseHexAddr(fields[1])
+				if err != nil {
+					continue
+				}
+				remIP, remPort, err := parseHexAddr(fields[2])
+				if err != nil {
+					continue
+				}
+				seenInodes[inode] = struct{}{}
+				sockets = append(sockets, EstablishedSocket{
+					FD:        fd,
+					Inode:     inode,
+					LocalIP:   localIP,
+					LocalPort: localPort,
+					RemIP:     remIP,
+					RemPort:   remPort,
+				})
 			}
-			if fields[3] != "01" { // 仅关注 TCP_ESTABLISHED
-				continue
-			}
-			inode := fields[9]
-			fd, ok := inodeToFD[inode]
-			if !ok {
-				continue // 必须存在于目标进程 /proc/<pid>/fd 中
-			}
-			localIP, localPort, err := parseHexAddr(fields[1])
-			if err != nil {
-				continue
-			}
-			remIP, remPort, err := parseHexAddr(fields[2])
-			if err != nil {
-				continue
-			}
-			sockets = append(sockets, EstablishedSocket{
-				FD:        fd,
-				Inode:     inode,
-				LocalIP:   localIP,
-				LocalPort: localPort,
-				RemIP:     remIP,
-				RemPort:   remPort,
-			})
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
+		if err := scanner.Err(); err != nil {
+			return nil, err
+		}
 	}
 	return sockets, nil
 }
@@ -666,26 +732,34 @@ func (s *ProcScanner) DiagnoseEstablishedConns(pid uint32, downstreams []agentpr
 
 // FindPeerPIDForLocalPort 给定本地连接对端临时端口，反查宿主机上所属同机进程 PID
 func (s *ProcScanner) FindPeerPIDForLocalPort(localPort uint16) (uint32, error) {
-	tcpPath := filepath.Join(s.root, "net", "tcp")
-	f, err := os.Open(tcpPath)
+	files, err := s.openProcNetFiles(0, "tcp", "tcp6")
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
 
 	var targetInode string
-	scanner := bufio.NewScanner(f)
-	if scanner.Scan() {
-		for scanner.Scan() {
-			fields := strings.Fields(scanner.Text())
-			if len(fields) < 10 {
-				continue
+	for _, f := range files {
+		scanner := bufio.NewScanner(f)
+		if scanner.Scan() {
+			for scanner.Scan() {
+				fields := strings.Fields(scanner.Text())
+				if len(fields) < 10 {
+					continue
+				}
+				port, err := parseHexPort(fields[1])
+				if err == nil && port == localPort {
+					targetInode = fields[9]
+					break
+				}
 			}
-			port, err := parseHexPort(fields[1])
-			if err == nil && port == localPort {
-				targetInode = fields[9]
-				break
-			}
+		}
+		if targetInode != "" && targetInode != "0" {
+			break
 		}
 	}
 
@@ -797,7 +871,7 @@ func parseHexPort(addrStr string) (uint16, error) {
 	return uint16(p), nil
 }
 
-// parseHexAddr 从 "0100007F:1F90" 提取 IP 和 端口
+// parseHexAddr 从 "0100007F:1F90" (IPv4) 或 "0000000000000000FFFF0000505C1D0A:438A" (IPv6) 提取 IP 和 端口
 func parseHexAddr(addrStr string) (string, uint16, error) {
 	parts := strings.Split(addrStr, ":")
 	if len(parts) != 2 {
@@ -810,13 +884,36 @@ func parseHexAddr(addrStr string) (string, uint16, error) {
 	}
 
 	ipBytes, err := hex.DecodeString(parts[0])
-	if err != nil || len(ipBytes) != 4 {
+	if err != nil {
 		return "", 0, fmt.Errorf("解码 IP 失败: %s", parts[0])
 	}
 
-	// /proc/net/tcp 中 IPv4 为小端序 (Little-Endian)
-	ip := net.IPv4(ipBytes[3], ipBytes[2], ipBytes[1], ipBytes[0]).String()
-	return ip, uint16(port), nil
+	switch len(ipBytes) {
+	case 4:
+		// /proc/net/tcp 中 IPv4 为小端序 (Little-Endian)
+		ip := net.IPv4(ipBytes[3], ipBytes[2], ipBytes[1], ipBytes[0]).String()
+		return ip, uint16(port), nil
+	case 16:
+		// /proc/net/tcp6 为 4 个 32-bit 小端整数（每 4 字节单独字节序反转）
+		beBytes := make([]byte, 16)
+		for w := 0; w < 4; w++ {
+			off := w * 4
+			beBytes[off+0] = ipBytes[off+3]
+			beBytes[off+1] = ipBytes[off+2]
+			beBytes[off+2] = ipBytes[off+1]
+			beBytes[off+3] = ipBytes[off+0]
+		}
+		ip := net.IP(beBytes)
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String(), uint16(port), nil
+		}
+		if ip.IsUnspecified() {
+			return "::", uint16(port), nil
+		}
+		return ip.String(), uint16(port), nil
+	default:
+		return "", 0, fmt.Errorf("解码 IP 失败: %s", parts[0])
+	}
 }
 
 // Ensure interface check or helper exports

@@ -56,6 +56,7 @@ const ENV_HEALTH_META: Record<
 const DRIFT_EVENT_META: Record<string, { label: string; badgeClass: string }> = {
   DIAL_TARGET_ADAPTED: { label: '自动适配', badgeClass: 'code-badge code-badge--warning' },
   DIAL_TARGET_DRIFT: { label: '门禁漂移拦截', badgeClass: 'code-badge code-badge--danger' },
+  PORT_DRIFT: { label: '端口漂移', badgeClass: 'code-badge code-badge--warning' },
   PROCESS_STALE: { label: '进程失联', badgeClass: 'code-badge code-badge--secondary' },
 };
 

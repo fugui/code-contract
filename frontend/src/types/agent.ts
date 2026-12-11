@@ -135,7 +135,7 @@ export type AgentEnvHealthStatus = 'HEALTHY' | 'DRIFTED' | 'DEGRADED' | 'OFFLINE
 
 export interface AgentEnvDriftEvent {
   event_id: string;
-  event_type: 'DIAL_TARGET_ADAPTED' | 'DIAL_TARGET_DRIFT' | 'PROCESS_STALE' | string;
+  event_type: 'DIAL_TARGET_ADAPTED' | 'DIAL_TARGET_DRIFT' | 'PORT_DRIFT' | 'PROCESS_STALE' | string;
   csg_endpoint: string;
   task_id?: number;
   task_no?: string;

@@ -40,6 +40,7 @@ type GCResult struct {
 type PhysicalReconciler struct {
 	db               *gorm.DB
 	liveSvc          *LiveDiscoveryService
+	rearmHook        func(ctx context.Context, agentID uint64)
 	GCDailyDeleteCap int
 	MaxConcurrency   int
 }
@@ -52,6 +53,14 @@ func NewPhysicalReconciler(db *gorm.DB, liveSvc *LiveDiscoveryService) *Physical
 		GCDailyDeleteCap: DefaultGCDailyDeleteCap,
 		MaxConcurrency:   DefaultReconcileConcurrency,
 	}
+}
+
+// SetRearmHook 注入观测到已启用探针进程发生端口/PID/路径变化时的自动对账回调
+func (r *PhysicalReconciler) SetRearmHook(fn func(ctx context.Context, agentID uint64)) {
+	if r == nil {
+		return
+	}
+	r.rearmHook = fn
 }
 
 // Start 启动后台周期巡检与每日受限 GC 协程（随 ctx 取消优雅退出）
@@ -183,15 +192,39 @@ func (r *PhysicalReconciler) ReconcileAgent(ctx context.Context, agentID uint64)
 	staleHours := ReadIntSetting(r.db, "discovery.stale_hours", DefaultStaleHours)
 	retireDays := ReadIntSetting(r.db, "discovery.retire_days", DefaultRetireDays)
 
+	anyNeedsRearm := false
 	for _, ep := range endpoints {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := r.reconcileEndpointBucket(ctx, agentID, ep, procsByEp[ep], now, staleMiss, staleHours, retireDays); err != nil {
+		epNeedsRearm, err := r.reconcileEndpointBucket(ctx, agentID, ep, procsByEp[ep], now, staleMiss, staleHours, retireDays)
+		if err != nil {
 			return err
 		}
+		if epNeedsRearm {
+			anyNeedsRearm = true
+		}
+	}
+	if anyNeedsRearm && r.rearmHook != nil {
+		r.rearmHook(ctx, agentID)
 	}
 	return nil
+}
+
+func sameUint32Slice(a, b []uint32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	setA := make(map[uint32]struct{}, len(a))
+	for _, v := range a {
+		setA[v] = struct{}{}
+	}
+	for _, v := range b {
+		if _, ok := setA[v]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *PhysicalReconciler) reconcileEndpointBucket(
@@ -201,14 +234,14 @@ func (r *PhysicalReconciler) reconcileEndpointBucket(
 	epProcs []models.Process,
 	now time.Time,
 	staleMiss, staleHours, retireDays int,
-) error {
+) (bool, error) {
 	if len(epProcs) == 0 {
-		return nil
+		return false, nil
 	}
 	live, err := r.liveSvc.GetLiveDiscovery(ctx, agentID, csgEndpoint, false, 0, true)
 	if err != nil || live == nil || live.Stale {
 		// 单端点探测失败或回落到旧快照（Stale=true）时仅冻结本端点桶，避免误退役
-		return nil
+		return false, nil
 	}
 
 	epProcIDs := make([]uint64, 0, len(epProcs))
@@ -216,6 +249,7 @@ func (r *PhysicalReconciler) reconcileEndpointBucket(
 		epProcIDs = append(epProcIDs, p.ID)
 	}
 
+	needsRearm := false
 	if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var procs []models.Process
 		if err := tx.Where("id IN ?", epProcIDs).Find(&procs).Error; err != nil {
@@ -274,7 +308,8 @@ func (r *PhysicalReconciler) reconcileEndpointBucket(
 			if lip := strings.TrimSpace(lp.ListenIP); lip != "" && lip != "0.0.0.0" && lip != "::" {
 				procUpdates["listen_ip"] = lip
 			}
-			if proc.EnrollSource == models.EnrollSourceDiscovery && len(lp.ListenPorts) > 0 && lp.ListenPorts[0] > 0 {
+			portChanged := false
+			if proc.EnrollSource == models.EnrollSourceDiscovery && proc.OverrideListenPort == nil && len(lp.ListenPorts) > 0 && lp.ListenPorts[0] > 0 {
 				obsPort := int(lp.ListenPorts[0])
 				if obsPort != proc.EffectiveListenPort {
 					if holder, occupied := usedPorts[obsPort]; !occupied || holder == proc.ID {
@@ -283,7 +318,22 @@ func (r *PhysicalReconciler) reconcileEndpointBucket(
 						}
 						usedPorts[obsPort] = proc.ID
 						procUpdates["effective_listen_port"] = obsPort
+						portChanged = true
 					}
+				}
+			}
+			if proc.ProbeDesiredState == models.ProbeDesiredStateArmed {
+				exePathChanged := false
+				if nextPath, ok := procUpdates["observed_exe_path"].(string); ok && nextPath != proc.ObservedExePath {
+					exePathChanged = true
+				}
+				var oldPIDs []uint32
+				if len(proc.ObservedPIDs) > 0 {
+					_ = json.Unmarshal(proc.ObservedPIDs, &oldPIDs)
+				}
+				pidsChanged := !sameUint32Slice(oldPIDs, lp.PIDs)
+				if portChanged || exePathChanged || (pidsChanged && proc.ProbeStatus != models.ProbeStatusReady) {
+					needsRearm = true
 				}
 			}
 			if err := tx.Model(&models.Process{}).Where("id = ?", proc.ID).Updates(procUpdates).Error; err != nil {
@@ -422,7 +472,7 @@ func (r *PhysicalReconciler) reconcileEndpointBucket(
 
 		return nil
 	}); err != nil {
-		return err
+		return false, err
 	}
 
 	// 若内容哈希变更则按端点写入 SCHEDULED 持久化快照
@@ -434,7 +484,7 @@ func (r *PhysicalReconciler) reconcileEndpointBucket(
 		IsAdmin:     true,
 		Live:        live,
 	})
-	return nil
+	return needsRearm, nil
 }
 
 func computeDecayedState(curStatus string, curMiss int, lastSeenAt, now time.Time, staleMiss, staleHours, retireDays int) (string, int) {
