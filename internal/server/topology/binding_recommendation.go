@@ -177,18 +177,6 @@ func NormalizeArtifactToken(raw string) (canonical string, isSharedLib bool) {
 	return base, isSharedLib
 }
 
-func artifactLibAliases(raw string) (fullCanon string, noLibCanon string, isSharedLib bool) {
-	canon, isSo := NormalizeArtifactToken(raw)
-	if canon == "" {
-		return "", "", isSo
-	}
-	noLib := canon
-	if strings.HasPrefix(noLib, "lib") && len(noLib) > 3 {
-		noLib = strings.TrimLeft(strings.TrimPrefix(noLib, "lib"), "_")
-	}
-	return canon, noLib, isSo
-}
-
 func recommendationPriority(source, confidence string) int {
 	base := 0
 	switch confidence {
@@ -228,7 +216,8 @@ func posixCleanRelPath(raw string) string {
 	return models.CleanProtoRelPath(raw)
 }
 
-// BuildBindingRecommendations 基于三通道（构建产物、运行期 .so、Proto 源码路径）只读推导推荐绑定清单，严禁静默写库。
+// BuildBindingRecommendations 基于双通道（通道 1 构建可执行产物、通道 3 Provider 服务 Proto 源码归属溯源）只读推导推荐绑定清单，严禁静默写库。
+// 已停用通道 2 (SO_MAP_MATCH)，避免进程动态链接的客户端 SDK / 公共依赖 .so 误推为宿主承载 FM。
 func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query BindingRecommendationQuery) (*BindingRecommendationsResponseDTO, error) {
 	if db == nil {
 		return &BindingRecommendationsResponseDTO{
@@ -247,13 +236,11 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 
 	ignoredKeys := loadIgnoredBindingRecKeys(db.WithContext(ctx), query.ProductID)
 
-	// 1. 收集当前产品活跃、非 CONTRACT_LIB 的业务模块及构建产物/仓子目录索引
+	// 1. 收集当前产品活跃、非 CONTRACT_LIB 的业务模块及非 .so 构建可执行产物索引
 	type modArtifactEntry struct {
-		mod      models.PlatformArchElement
-		rawArt   string
-		canon    string
-		noLib    string
-		isShared bool
+		mod    models.PlatformArchElement
+		rawArt string
+		canon  string
 	}
 	bizMods := make(map[uint]models.PlatformArchElement)
 	modsByExactCanon := make(map[string]map[uint]modArtifactEntry)
@@ -275,16 +262,14 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 			modsByRepoID[*el.RepoID] = append(modsByRepoID[*el.RepoID], el)
 		}
 		for _, rawArt := range ParseElementArtifacts(el.Artifacts) {
-			canon, noLib, isSo := artifactLibAliases(rawArt)
-			if canon == "" {
+			canon, isSo := NormalizeArtifactToken(rawArt)
+			if canon == "" || isSo {
 				continue
 			}
 			ent := modArtifactEntry{
-				mod:      el,
-				rawArt:   rawArt,
-				canon:    canon,
-				noLib:    noLib,
-				isShared: isSo,
+				mod:    el,
+				rawArt: rawArt,
+				canon:  canon,
 			}
 			allArtifactEntries = append(allArtifactEntries, ent)
 			if modsByExactCanon[canon] == nil {
@@ -294,7 +279,7 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 		}
 	}
 
-	// 2. 加载当前产品 CONFIRMED 标准进程及各环境 Agent 挂载物理进程元数据（ObservedExePath / ObservedLoadedLibs）
+	// 2. 加载当前产品 CONFIRMED 标准进程及各环境 Agent 挂载物理进程元数据（ObservedExePath）
 	var archProcs []models.ArchProcess
 	apQ := db.WithContext(ctx).Where("lifecycle = ?", models.ArchProcLifecycleConfirmed)
 	if query.ProductID > 0 {
@@ -324,9 +309,7 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 	}
 
 	exeTokensByAP := make(map[uint64][]string)
-	loadedLibsByAP := make(map[uint64][]string)
 	seenTokenByAP := make(map[uint64]map[string]bool)
-	seenLibByAP := make(map[uint64]map[string]bool)
 
 	addAPExeToken := func(apID uint64, raw string) {
 		trimmed := strings.TrimSpace(raw)
@@ -354,21 +337,6 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 	for _, mp := range mountedProcs {
 		if mp.ObservedExePath != "" {
 			addAPExeToken(mp.ArchProcessID, path.Base(strings.ReplaceAll(mp.ObservedExePath, "\\", "/")))
-		}
-		if len(mp.ObservedLoadedLibs) > 0 {
-			var libs []string
-			if json.Unmarshal(mp.ObservedLoadedLibs, &libs) == nil {
-				if seenLibByAP[mp.ArchProcessID] == nil {
-					seenLibByAP[mp.ArchProcessID] = make(map[string]bool)
-				}
-				for _, lib := range libs {
-					trimmed := strings.TrimSpace(lib)
-					if trimmed != "" && !seenLibByAP[mp.ArchProcessID][trimmed] {
-						seenLibByAP[mp.ArchProcessID][trimmed] = true
-						loadedLibsByAP[mp.ArchProcessID] = append(loadedLibsByAP[mp.ArchProcessID], trimmed)
-					}
-				}
-			}
 		}
 	}
 
@@ -449,7 +417,7 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 			// 前缀/模糊匹配（>= 4 字符防止过短噪声误报）
 			if len(tokCanon) >= 4 {
 				for _, ent := range allArtifactEntries {
-					if ent.isShared || len(ent.canon) < 4 {
+					if len(ent.canon) < 4 {
 						continue
 					}
 					if strings.HasPrefix(tokCanon, ent.canon) || strings.HasPrefix(ent.canon, tokCanon) {
@@ -457,28 +425,6 @@ func BuildBindingRecommendations(ctx context.Context, db *gorm.DB, query Binding
 						upsertProcRec(buildProcRec(ap, ent.mod, models.BindingSourceArtifactMatch, models.BindingConfidenceMedium, ent.rawArt, evidence))
 					}
 				}
-			}
-		}
-	}
-
-	// 通道 2：SO_MAP_MATCH（Agent /proc/<pid>/maps 非系统 .so vs 模块 artifacts）
-	for _, ap := range archProcs {
-		libs := loadedLibsByAP[ap.ID]
-		for _, lib := range libs {
-			libCanon, libNoLib, _ := artifactLibAliases(lib)
-			if libCanon == "" {
-				continue
-			}
-			for _, ent := range allArtifactEntries {
-				matched := false
-				if ent.canon == libCanon || (libNoLib != "" && ent.noLib == libNoLib && (ent.isShared || strings.HasPrefix(strings.ToLower(lib), "lib"))) {
-					matched = true
-				}
-				if !matched {
-					continue
-				}
-				evidence := fmt.Sprintf("通道 2 (SO_MAP_MATCH): 进程运行期加载动态库 %q 精确命中模块产物 %q", lib, ent.rawArt)
-				upsertProcRec(buildProcRec(ap, ent.mod, models.BindingSourceSoMapMatch, models.BindingConfidenceHigh, lib, evidence))
 			}
 		}
 	}

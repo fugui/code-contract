@@ -26,7 +26,7 @@ type AutoClaimResult struct {
 }
 
 // BuildProcessSupplyHints 按 ADR-38 D4 为指定标准进程集合构造高置信供给线索（Module / Repo IDs）。
-// 严格仅采信：① 已确认 ModuleProcessBinding；② 精确 SO_MAP_MATCH；③ 唯一模块精确 ARTIFACT_MATCH；
+// 严格仅采信：① 已确认 ModuleProcessBinding；② 唯一模块精确可执行产物 ARTIFACT_MATCH（不采信 SO_MAP_MATCH，避免依赖库 .so 污染供给线索）；
 // 严禁 4 字符模糊前缀，严禁纳入 CONTRACT_LIB。
 func BuildProcessSupplyHints(
 	ctx context.Context,
@@ -47,15 +47,8 @@ func BuildProcessSupplyHints(
 		return nil, err
 	}
 
-	type artModEntry struct {
-		mod      models.PlatformArchElement
-		canon    string
-		noLib    string
-		isShared bool
-	}
 	bizMods := make(map[uint]models.PlatformArchElement)
-	modsByExactCanon := make(map[string]map[uint]artModEntry)
-	allArtEntries := make([]artModEntry, 0)
+	modsByExactCanon := make(map[string]map[uint]models.PlatformArchElement)
 
 	for _, el := range snap.Elements {
 		if el.Type != models.ArchElemTypeModule {
@@ -69,16 +62,14 @@ func BuildProcessSupplyHints(
 		}
 		bizMods[el.ID] = el
 		for _, rawArt := range ParseElementArtifacts(el.Artifacts) {
-			canon, noLib, isSo := artifactLibAliases(rawArt)
-			if canon == "" {
+			canon, isSo := NormalizeArtifactToken(rawArt)
+			if canon == "" || isSo {
 				continue
 			}
-			ent := artModEntry{mod: el, canon: canon, noLib: noLib, isShared: isSo}
-			allArtEntries = append(allArtEntries, ent)
 			if modsByExactCanon[canon] == nil {
-				modsByExactCanon[canon] = make(map[uint]artModEntry)
+				modsByExactCanon[canon] = make(map[uint]models.PlatformArchElement)
 			}
-			modsByExactCanon[canon][el.ID] = ent
+			modsByExactCanon[canon][el.ID] = el
 		}
 	}
 
@@ -129,26 +120,9 @@ func BuildProcessSupplyHints(
 		}
 	}
 
-	libsByAP := make(map[uint64][]string)
-	seenLibByAP := make(map[uint64]map[string]bool)
 	for _, p := range procs {
 		if p.ObservedExePath != "" {
 			addExeTok(p.ArchProcessID, path.Base(strings.ReplaceAll(p.ObservedExePath, "\\", "/")))
-		}
-		if len(p.ObservedLoadedLibs) > 0 {
-			var libs []string
-			if json.Unmarshal(p.ObservedLoadedLibs, &libs) == nil {
-				if seenLibByAP[p.ArchProcessID] == nil {
-					seenLibByAP[p.ArchProcessID] = make(map[string]bool)
-				}
-				for _, lib := range libs {
-					trimmed := strings.TrimSpace(lib)
-					if trimmed != "" && !seenLibByAP[p.ArchProcessID][trimmed] {
-						seenLibByAP[p.ArchProcessID][trimmed] = true
-						libsByAP[p.ArchProcessID] = append(libsByAP[p.ArchProcessID], trimmed)
-					}
-				}
-			}
 		}
 	}
 
@@ -173,20 +147,7 @@ func BuildProcessSupplyHints(
 			modSet[modID] = true
 		}
 
-		// 来源 2：精确 SO_MAP_MATCH
-		for _, lib := range libsByAP[apID] {
-			libCanon, libNoLib, _ := artifactLibAliases(lib)
-			if libCanon == "" {
-				continue
-			}
-			for _, ent := range allArtEntries {
-				if ent.canon == libCanon || (libNoLib != "" && ent.noLib == libNoLib && (ent.isShared || strings.HasPrefix(strings.ToLower(lib), "lib"))) {
-					modSet[ent.mod.ID] = true
-				}
-			}
-		}
-
-		// 来源 3：唯一精确 ARTIFACT_MATCH（绝不采信 4 字符模糊前缀或跨多模块同名产物）
+		// 来源 2：唯一精确可执行产物 ARTIFACT_MATCH（绝不采信 .so 依赖库、4 字符模糊前缀或跨多模块同名产物）
 		for _, tok := range exeTokensByAP[apID] {
 			tokCanon, _ := NormalizeArtifactToken(tok)
 			if tokCanon == "" {

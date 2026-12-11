@@ -140,6 +140,9 @@ func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *
 		if r.ModuleElementID == modLib.ID || r.ModuleElementID == modDet.ID {
 			t.Fatalf("CONTRACT_LIB/DETACHED 模块绝不应出现在推荐中: %+v", r)
 		}
+		if r.BindingSource == models.BindingSourceSoMapMatch {
+			t.Fatalf("已停用的 SO_MAP_MATCH 不应出现在推荐结果中: %+v", r)
+		}
 	}
 
 	// 1. 通道 1 HIGH: apOrder <-> modOrder (ARTIFACT_MATCH HIGH)
@@ -154,12 +157,12 @@ func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *
 		t.Fatalf("同产物命中多模块期望降级 MEDIUM，实际: r1=%+v r2=%+v", rDup1, rDup2)
 	}
 
-	// 2. 通道 2 HIGH: apOrder 同时加载 libcommon_auth.so & libcommon_metrics.so -> 1 进程推荐 2 个公共模块
-	rSo1, okSo1 := procRecsByKey[recKeyProc(apOrder.ID, modCommonAuth.ID)]
-	rSo2, okSo2 := procRecsByKey[recKeyProc(apOrder.ID, modCommonMetrics.ID)]
-	if !okSo1 || !okSo2 || rSo1.BindingSource != models.BindingSourceSoMapMatch || rSo1.Confidence != models.BindingConfidenceHigh ||
-		rSo2.BindingSource != models.BindingSourceSoMapMatch || rSo2.Confidence != models.BindingConfidenceHigh {
-		t.Fatalf("期望通道 2 为 apOrder 推荐 2 个 SO_MAP_MATCH HIGH 模块，实际: so1=%+v(%v) so2=%+v(%v)", rSo1, okSo1, rSo2, okSo2)
+	// 2. 通道 2 已停用: 进程加载 libcommon_auth.so & libcommon_metrics.so 不应推荐绑定对应模块
+	if rSo1, okSo1 := procRecsByKey[recKeyProc(apOrder.ID, modCommonAuth.ID)]; okSo1 {
+		t.Fatalf("加载的 .so 依赖库不应推荐绑定模块 modCommonAuth，实际: %+v", rSo1)
+	}
+	if rSo2, okSo2 := procRecsByKey[recKeyProc(apOrder.ID, modCommonMetrics.ID)]; okSo2 {
+		t.Fatalf("加载的 .so 依赖库不应推荐绑定模块 modCommonMetrics，实际: %+v", rSo2)
 	}
 
 	// 3. 通道 3 最长前缀 HIGH: svcUnclaimed -> modOrder + 反向补充 apProtoOnly <-> modOrder
@@ -382,6 +385,7 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 	mustCreate(t, db, &prod)
 	sub := seedTestSubsystem(t, db, prod.ID, "M65_BIND_SUB", "M65子系统", nil, nil)
 
+	repoConfID := uint(6502)
 	modHigh := models.PlatformArchElement{
 		Identifier: "MOD_HIGH", NameCn: "高置信唯一模块", NameEn: "MOD_HIGH",
 		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
@@ -395,6 +399,11 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 	modConfB := models.PlatformArchElement{
 		Identifier: "MOD_CONF_B", NameCn: "冲突模块B", NameEn: "MOD_CONF_B",
 		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		RepoID: &repoConfID, Subdirectory: "services/conf_b",
+	}
+	modConfSo := models.PlatformArchElement{
+		Identifier: "MOD_CONF_SO", NameCn: "仅SO依赖模块", NameEn: "MOD_CONF_SO",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
 		Artifacts: "libconflict.so",
 	}
 	modLib := models.PlatformArchElement{
@@ -405,6 +414,7 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 	mustCreate(t, db, &modHigh)
 	mustCreate(t, db, &modConfA)
 	mustCreate(t, db, &modConfB)
+	mustCreate(t, db, &modConfSo)
 	mustCreate(t, db, &modLib)
 	mustCreate(t, db, &models.ArchProfile{
 		ProductID: prod.ID, ArchElementID: modLib.ID, ElementType: models.ArchElemTypeModule,
@@ -421,12 +431,48 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 	mustCreate(t, db, &apConf)
 	mustCreate(t, db, &apLib)
 
-	// conf_svr 在通道 1 命中 modConfA (HIGH)，又在通道 2 .so 命中 modConfB (HIGH) -> 跨通道冲突应跳过
+	// high_svr 加载 libconflict.so (命中 modConfSo 产物) 不应造成冲突，仍唯一自动绑定 modHigh
 	mustCreate(t, db, &models.Process{
-		AgentID: agent.ID, ArchProcessID: apConf.ID,
-		ObservedExePath:    "/opt/bin/conf_svr",
+		AgentID: agent.ID, ArchProcessID: apHigh.ID,
+		ObservedExePath:    "/opt/bin/high_svr",
 		ObservedLoadedLibs: datatypes.JSON(`["/opt/lib/libconflict.so"]`),
 	})
+
+	// conf_svr 在通道 1 命中 modConfA (HIGH)，又在通道 3 PROTO_INFERRED 命中 modConfB (HIGH) -> 跨通道冲突应跳过
+	pConf := models.Process{
+		AgentID: agent.ID, ArchProcessID: apConf.ID,
+		ObservedExePath: "/opt/bin/conf_svr",
+	}
+	mustCreate(t, db, &pConf)
+	grConf := models.GitRepo{
+		ProductID: &prod.ID, PlatformRepoID: uint64(repoConfID), Name: "m65-conf-repo",
+		RepoURL: "file:///tmp/m65-conf-repo", DefaultBranch: "main",
+	}
+	mustCreate(t, db, &grConf)
+	bunConf := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: grConf.ID, BundleName: "conf_bundle", TargetSchemaName: "conf_bundle", SubdirPath: "."}
+	mustCreate(t, db, &bunConf)
+	mustCreate(t, db, &models.ProtoFile{
+		GitRepoID: grConf.ID, BundleID: bunConf.ID, TargetSchemaName: "conf_bundle",
+		FilePath: "services/conf_b/conf.proto", RepoFilePath: "services/conf_b/conf.proto", CleanRelPath: "services/conf_b/conf.proto",
+		OwnerElementID: models.UintPtr(modConfB.ID), OwnerSubsystemElementID: models.UintPtr(sub.ID),
+		OwnerMatchStatus: models.OwnerMatchStatusMatchedExact, OwnerMatchedSubdir: "services/conf_b",
+	})
+	scConf := models.ProtoSchema{
+		ProductID: prod.ID, Name: "conf_bundle", Version: 1, GitRepoID: &grConf.ID,
+		SourceType: models.ProtoSourceGitPipeline, FileName: "conf.pb", FileSHA256: "conf", FileSize: 16,
+		DescriptorBytes: []byte{1}, IsActive: true,
+	}
+	mustCreate(t, db, &scConf)
+	mustCreate(t, db, &models.ProtoOperation{
+		ProductID: prod.ID, SchemaID: scConf.ID, ProtoFile: "services/conf_b/conf.proto",
+		ProtoPackage: "conf.v1", ProtoService: "ConfConflictService",
+		ServiceName: "conf.v1.ConfConflictService", Operation: "Ping", IsActive: true,
+	})
+	svcConf := models.ModuleService{
+		ProductID: prod.ID, ModuleElementID: nil, ServiceName: "ConfConflictService-Main", Source: models.ServiceSourceCSGDiscovered,
+	}
+	mustCreate(t, db, &svcConf)
+	mustCreate(t, db, &models.ServicePlacement{ModuleServiceID: svcConf.ID, ProcessID: pConf.ID, Status: models.PlacementStatusActive})
 
 	// 1. 开关关闭时不自动绑定
 	mustCreate(t, db, &models.ProtoGovernanceConfig{
@@ -472,5 +518,61 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 	}
 	if reRes.CreatedCount != 0 || reRes.SkippedIgnoredCount < 1 {
 		t.Fatalf("expected deleted binding locked in ignored_binding_recs (Created=0, SkippedIgnored>=1), got %+v", reRes)
+	}
+}
+
+func TestBuildProcessSupplyHints_IgnoresLoadedSoLibs(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	ctx := context.Background()
+
+	prod := models.PlatformArchElement{Identifier: "SUPPLY_NO_SO_PROD", NameCn: "供给线索去SO产品", NameEn: "SUPPLY_NO_SO_PROD", Type: models.ArchElemTypeProduct}
+	mustCreate(t, db, &prod)
+	sub := seedTestSubsystem(t, db, prod.ID, "SUPPLY_NO_SO_SUB", "子系统", nil, nil)
+
+	repoClient := uint(7101)
+	repoDep := uint(7102)
+	modClient := models.PlatformArchElement{
+		Identifier: "MOD_CLIENT_HOST", NameCn: "客户端宿主模块", NameEn: "MOD_CLIENT_HOST",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		RepoID: &repoClient, Artifacts: "client_svr",
+	}
+	modDep := models.PlatformArchElement{
+		Identifier: "MOD_DEP_SDK", NameCn: "下游依赖SDK模块", NameEn: "MOD_DEP_SDK",
+		Type: models.ArchElemTypeModule, ParentID: models.UintPtr(sub.ID),
+		RepoID: &repoDep, Artifacts: "libdep_sdk.so",
+	}
+	mustCreate(t, db, &modClient)
+	mustCreate(t, db, &modDep)
+
+	agent := models.Agent{ProductID: prod.ID, Name: "supply-no-so-ag", Endpoint: "127.0.0.1:18710", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	mustCreate(t, db, &agent)
+
+	apClient := models.ArchProcess{ProductID: prod.ID, Code: "client_svr", Name: "ClientProc", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPureLib := models.ArchProcess{ProductID: prod.ID, Code: "unknown_consumer", Name: "UnknownConsumer", Lifecycle: models.ArchProcLifecycleConfirmed}
+	mustCreate(t, db, &apClient)
+	mustCreate(t, db, &apPureLib)
+
+	mustCreate(t, db, &models.Process{
+		AgentID: agent.ID, ArchProcessID: apClient.ID,
+		ObservedExePath:    "/opt/bin/client_svr",
+		ObservedLoadedLibs: datatypes.JSON(`["/opt/lib/libdep_sdk.so"]`),
+	})
+	mustCreate(t, db, &models.Process{
+		AgentID: agent.ID, ArchProcessID: apPureLib.ID,
+		ObservedExePath:    "/opt/bin/unknown_consumer",
+		ObservedLoadedLibs: datatypes.JSON(`["/opt/lib/libdep_sdk.so"]`),
+	})
+
+	hints, err := BuildProcessSupplyHints(ctx, db, prod.ID, []uint64{apClient.ID, apPureLib.ID})
+	if err != nil {
+		t.Fatalf("BuildProcessSupplyHints failed: %v", err)
+	}
+
+	hClient, ok := hints[apClient.ID]
+	if !ok || len(hClient.ConfidentModuleIDs) != 1 || hClient.ConfidentModuleIDs[0] != modClient.ID {
+		t.Fatalf("期望 apClient 仅命中自身可执行产物模块 modClient(%d)，不应包含依赖 .so 模块 modDep(%d)，实际: %+v ok=%v", modClient.ID, modDep.ID, hClient, ok)
+	}
+	if hPure, exists := hints[apPureLib.ID]; exists {
+		t.Fatalf("期望仅加载依赖 .so 的 apPureLib 不产出任何供给线索，实际: %+v", hPure)
 	}
 }

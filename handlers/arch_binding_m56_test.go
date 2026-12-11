@@ -75,8 +75,9 @@ func TestArchBindingRecommendationsHTTP_ThreeChannels_OnlyMine_Confirm_And_Ignor
 	var mineResp topology.BindingRecommendationsResponseDTO
 	_ = json.Unmarshal(wMine.Body.Bytes(), &mineResp)
 	if len(mineResp.ProcessModuleRecs) != 1 || mineResp.ProcessModuleRecs[0].ModuleElementID != modMine.ID ||
-		mineResp.ProcessModuleRecs[0].BindingSource != models.BindingSourceSoMapMatch {
-		t.Fatalf("only_mine 期望仅返回 modMine (SO_MAP_MATCH HIGH)，实际: %+v", mineResp.ProcessModuleRecs)
+		mineResp.ProcessModuleRecs[0].BindingSource != models.BindingSourceArtifactMatch ||
+		mineResp.ProcessModuleRecs[0].Confidence != models.BindingConfidenceHigh {
+		t.Fatalf("only_mine 期望仅返回 modMine (ARTIFACT_MATCH HIGH)，实际: %+v", mineResp.ProcessModuleRecs)
 	}
 
 	// 2. GET /api/arch/inbox?only_mine=true 透出推荐摘要
@@ -97,9 +98,9 @@ func TestArchBindingRecommendationsHTTP_ThreeChannels_OnlyMine_Confirm_And_Ignor
 				"kind":              topology.RecKindProcessModule,
 				"module_element_id": modMine.ID,
 				"arch_process_id":   apPay.ID,
-				"binding_source":    models.BindingSourceSoMapMatch,
+				"binding_source":    models.BindingSourceArtifactMatch,
 				"confidence":        models.BindingConfidenceHigh,
-				"artifact_hint":     "libpay_so.so",
+				"artifact_hint":     "pay-svr",
 			},
 			{
 				"kind":              topology.RecKindServiceClaim,
