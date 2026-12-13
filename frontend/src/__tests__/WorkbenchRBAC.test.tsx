@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { AgentLeaseStatusBadge } from '../pages/AgentManagementPage/AgentLeaseStatusBadge';
 import { SubsystemGroupTreePanel } from '../pages/ArchitectureWorkbenchPage/SubsystemGroupTreePanel';
 import { ProcessModuleBinderContent } from '../pages/AgentManagementPage/ProcessModuleBinderModal';
@@ -172,7 +172,7 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
   // 2. 断言 AgentManagementPage RBAC 边界控制
   // 2.1 普通用户操作本人 PRIVATE Agent: 允许挂载业务进程、修改与注销
   const normalUserPrivateAgentHtml = renderToString(
-    <MemoryRouter initialEntries={['/agents?scope=PRIVATE']}>
+    <StaticRouter location="/agents?scope=PRIVATE">
       <ModuleUserProvider
         value={{
           user: normalUser,
@@ -183,7 +183,7 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
       >
         <AgentManagementPage />
       </ModuleUserProvider>
-    </MemoryRouter>
+    </StaticRouter>
   );
   expect(normalUserPrivateAgentHtml).toContain('我的私有 Agent');
   expect(normalUserPrivateAgentHtml).toContain('data-testid="register-agent-btn"');
@@ -191,7 +191,7 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
 
   // 2.2 普通用户切换到公共 SHARED Agent: 禁绝新增/修改/注销等写入口
   const normalUserSharedAgentHtml = renderToString(
-    <MemoryRouter initialEntries={['/agents?scope=SHARED']}>
+    <StaticRouter location="/agents?scope=SHARED">
       <ModuleUserProvider
         value={{
           user: normalUser,
@@ -202,7 +202,7 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
       >
         <AgentManagementPage />
       </ModuleUserProvider>
-    </MemoryRouter>
+    </StaticRouter>
   );
   // 普通用户在公共 SHARED Agent 下不能登记公共 Agent
   expect(normalUserSharedAgentHtml).not.toContain('+ 登记 公共 Agent');
@@ -210,7 +210,7 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
 
   // 2.3 管理员在公共 SHARED Agent 下: 享有完整写权限
   const adminSharedAgentHtml = renderToString(
-    <MemoryRouter initialEntries={['/agents?scope=SHARED']}>
+    <StaticRouter location="/agents?scope=SHARED">
       <ModuleUserProvider
         value={{
           user: adminUser,
@@ -221,14 +221,14 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
       >
         <AgentManagementPage />
       </ModuleUserProvider>
-    </MemoryRouter>
+    </StaticRouter>
   );
   expect(adminSharedAgentHtml).toContain('+ 登记 公共 Agent');
   expect(adminSharedAgentHtml).toContain('data-testid="register-agent-btn"');
 
   // 2.4 管理员在私有 PRIVATE Agent 下: 默认“我的私有 Agent”，且具备“全量同事视角”开关
   const adminPrivateAgentHtml = renderToString(
-    <MemoryRouter initialEntries={['/agents?scope=PRIVATE']}>
+    <StaticRouter location="/agents?scope=PRIVATE">
       <ModuleUserProvider
         value={{
           user: adminUser,
@@ -239,14 +239,14 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
       >
         <AgentManagementPage />
       </ModuleUserProvider>
-    </MemoryRouter>
+    </StaticRouter>
   );
   expect(adminPrivateAgentHtml).toContain('我的私有 Agent');
   expect(adminPrivateAgentHtml).toContain('data-testid="toggle-all-owners-checkbox"');
 
   // 2.5 管理员携带 all_owners=true: 标题呈现“全量私有 Agent (管理员视角)”
   const adminAllOwnersHtml = renderToString(
-    <MemoryRouter initialEntries={['/agents?scope=PRIVATE&all_owners=true']}>
+    <StaticRouter location="/agents?scope=PRIVATE&all_owners=true">
       <ModuleUserProvider
         value={{
           user: adminUser,
@@ -257,7 +257,7 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
       >
         <AgentManagementPage />
       </ModuleUserProvider>
-    </MemoryRouter>
+    </StaticRouter>
   );
   expect(adminAllOwnersHtml).toContain('全量私有 Agent (管理员视角)');
 }

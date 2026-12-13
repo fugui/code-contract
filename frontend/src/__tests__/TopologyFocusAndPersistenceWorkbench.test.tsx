@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ReactFlowProvider } from '@xyflow/react';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -159,11 +159,11 @@ describe('M19-P5 & M19-P6: TopologyFocusAndPersistenceWorkbench Suite', () => {
 
     // 验证外部上下文摘要卡渲染与聚焦切换回调
     const cardHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ReactFlowProvider>
           <ExternalContextNode {...(extNodeProps as unknown as React.ComponentProps<typeof ExternalContextNode>)} />
         </ReactFlowProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(cardHtml).toContain('code-arch-ext-ctx');
     expect(cardHtml).toContain('风控子系统');
@@ -176,7 +176,7 @@ describe('M19-P5 & M19-P6: TopologyFocusAndPersistenceWorkbench Suite', () => {
 
     // 验证工具栏顶置单层面包屑导航条渲染 (L0 全局 > L1 交易子系统 > L2 订单组)
     const toolbarHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ArchCanvasToolbar
           view="LOGICAL"
           onViewChange={() => {}}
@@ -194,7 +194,7 @@ describe('M19-P5 & M19-P6: TopologyFocusAndPersistenceWorkbench Suite', () => {
           ]}
           onFocusScopeChange={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(toolbarHtml).toContain('code-arch-breadcrumb');
     expect(toolbarHtml).toContain('返回上一级');
@@ -767,7 +767,7 @@ describe('M19-P5 & M19-P6: TopologyFocusAndPersistenceWorkbench Suite', () => {
   // M21-P4-1: 工具栏 4 组结构、状态三态切换、Filter Popover 与 Filter Chips
   it('testToolbarGroups_StatusSegmented_FilterPopover_AndFilterChips', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ArchCanvasToolbar
           view="LOGICAL"
           onViewChange={() => {}}
@@ -794,7 +794,7 @@ describe('M19-P5 & M19-P6: TopologyFocusAndPersistenceWorkbench Suite', () => {
           contractMode="EXPAND"
           onContractModeChange={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('data-testid="toolbar-group-view"');

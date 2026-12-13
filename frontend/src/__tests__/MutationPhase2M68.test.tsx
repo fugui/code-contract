@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ToastProvider } from '@code/common';
 import {
   AssertionRuleBuilder,
@@ -184,7 +184,7 @@ describe('Mutation Phase 2 M68: ASSERTION_ONLY, ScopedMockEditorTab & ReplayRepo
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ToastProvider>
           <CaseMutationWorkbenchContent
             mode="create_from_record"
@@ -258,7 +258,7 @@ describe('Mutation Phase 2 M68: ASSERTION_ONLY, ScopedMockEditorTab & ReplayRepo
             onSaveCase={() => {}}
           />
         </ToastProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('为该 MISS 接口合成离线 Mock');

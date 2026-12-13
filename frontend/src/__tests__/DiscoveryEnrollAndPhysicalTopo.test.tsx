@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfirmProvider, ToastProvider } from '@code/common';
@@ -18,7 +18,7 @@ import type { TopologyGraphDTO } from '../types/topology_graph';
 
 const wrap = (ui: JSX.Element) =>
   renderToString(
-    <MemoryRouter>
+    <StaticRouter location="/">
       <ToastProvider>
         <ConfirmProvider>
           <ModuleUserProvider
@@ -41,7 +41,7 @@ const wrap = (ui: JSX.Element) =>
           </ModuleUserProvider>
         </ConfirmProvider>
       </ToastProvider>
-    </MemoryRouter>
+    </StaticRouter>
   );
 
 describe('M30b Discovery Enroll & Physical Topology V2 UI', () => {

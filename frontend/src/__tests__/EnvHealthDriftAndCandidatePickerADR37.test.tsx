@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ConfirmProvider, ToastProvider } from '@code/common';
 
 vi.mock('@code/common', async () => {
@@ -180,7 +180,7 @@ describe('ADR-37 Phase 2 (M63): 环境健康徽标、漂移事件流、快照环
       ],
     };
     const replayModalHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ToastProvider>
           <ReplayTaskCreatorModal
             open={true}
@@ -193,7 +193,7 @@ describe('ADR-37 Phase 2 (M63): 环境健康徽标、漂移事件流、快照环
             initialAmbiguousTarget={ambigPayload}
           />
         </ToastProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(replayModalHtml).toContain('data-testid="ambiguous-target-picker"');
     expect(replayModalHtml).toContain('198.51.100.10:17278');
@@ -280,7 +280,7 @@ describe('ADR-37 Phase 2 (M63): 环境健康徽标、漂移事件流、快照环
     ];
 
     const html = renderToString(
-      <MemoryRouter initialEntries={['/agents?agent_id=10']}>
+      <StaticRouter location="/agents?agent_id=10">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -298,7 +298,7 @@ describe('ADR-37 Phase 2 (M63): 环境健康徽标、漂移事件流、快照环
             />
           </ToastProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('data-testid="agent-env-health-bar"');

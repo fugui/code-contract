@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ReplayTaskTable } from '../pages/ReplayWorkbenchPage/ReplayTaskTable';
 import { ReplayWorkbenchPage } from '../pages/ReplayWorkbenchPage/ReplayWorkbenchPage';
 import type { ReplayTask } from '../types';
@@ -66,9 +66,9 @@ describe('ADR-32 ReplayWorkbench & ReplayTaskTable CI_GATE Visibility', () => {
 
   it('ReplayWorkbenchPage renders trigger_source filter selector synced with URL params', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/replay?trigger_source=CI_GATE']}>
+      <StaticRouter location="/replay?trigger_source=CI_GATE">
         <ReplayWorkbenchPage />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(html).toContain('replay-trigger-source-filter');
     expect(html).toContain('CI_GATE');
@@ -96,9 +96,9 @@ describe('ADR-32 ReplayWorkbench & ReplayTaskTable CI_GATE Visibility', () => {
     };
 
     const html = renderToString(
-      <MemoryRouter initialEntries={['/replay?trigger_source=CI_GATE&task_id=42']}>
+      <StaticRouter location="/replay?trigger_source=CI_GATE&task_id=42">
         <ReplayWorkbenchPage initialTasks={[deepTask]} />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(html).toContain('mock-replay-drawer');
     expect(html).toContain('REP_CIG_42');

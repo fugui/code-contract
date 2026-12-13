@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import { DiscoveryBatchActionBar } from '../pages/DiscoveryWorkbenchPage/DiscoveryBatchActionBar';
 import { DiscoveryProcessTreeTable } from '../pages/DiscoveryWorkbenchPage/DiscoveryProcessTreeTable';
@@ -139,7 +139,7 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
       ],
     };
     const catalogHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -150,7 +150,7 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
         >
           <UnifiedCatalogPane initialData={catalogData} initialState="PHANTOM_PROTO" isAdmin={true} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(catalogHtml).toContain('catalog-correlate-btn');
     expect(catalogHtml).toContain('一键匹配 .pb 契约');
@@ -219,7 +219,7 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
       ],
     };
     const conflictHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -230,7 +230,7 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
         >
           <UnifiedCatalogPane initialData={conflictCatalogData} isAdmin={true} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
     expect(conflictHtml).toContain('LocalAccountService');
     expect(conflictHtml).toContain('同名冲突 (2 候选)');

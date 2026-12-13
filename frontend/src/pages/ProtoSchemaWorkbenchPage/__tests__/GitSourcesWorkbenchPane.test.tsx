@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { GitSourcesWorkbenchPane } from '../GitSourcesWorkbenchPane';
 import { SchemaAssetLedgerTable } from '../SchemaAssetLedgerTable';
 import { ServiceReferenceDocView } from '../ServiceReferenceDocView';
@@ -270,7 +270,7 @@ const sampleConsistency: GitConsistencyReportDTO = {
 describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
   it('testGitSourcesPane_MonorepoBundles_ConsistencyAndCommitDiff: 只读源码、#L42高亮、Violation叠加与脱敏仓库抽屉', () => {
     const htmlCode = renderToString(
-      <MemoryRouter initialEntries={['/schemas?tab=sources&file_id=501#L42']}>
+      <StaticRouter location="/schemas?tab=sources&file_id=501#L42">
         <GitSourcesWorkbenchPane
           isAdmin
           initialGitRepos={[sampleGitRepo]}
@@ -284,7 +284,7 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
           initialVersions={sampleVersions}
           initialManageOpen
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // Monorepo 仓库与 1:N Bundles 渲染及凭据脱敏检查
@@ -309,7 +309,7 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
 
     // Commit Diff 模式与只读 SHA256 一致性对账抽屉
     const htmlDiffAndConsistency = renderToString(
-      <MemoryRouter initialEntries={['/schemas?tab=sources&file_id=501']}>
+      <StaticRouter location="/schemas?tab=sources&file_id=501">
         <GitSourcesWorkbenchPane
           isAdmin
           initialGitRepos={[sampleGitRepo]}
@@ -324,7 +324,7 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
           initialConsistencyOpen
           initialConsistencyReport={sampleConsistency}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(htmlDiffAndConsistency).toContain('pdoc-diff-row--add');
@@ -393,7 +393,7 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
     ];
 
     const tableHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <SchemaAssetLedgerTable
           schemas={ledgerItems}
           loading={false}
@@ -417,7 +417,7 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
           onInspect={vi.fn()}
           onUploadNewVersion={vi.fn()}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(tableHtml).toContain('归档上传 (.pb)');
@@ -457,9 +457,9 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
     };
 
     const docHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ServiceReferenceDocView detail={detail} onJumpToSource={vi.fn()} />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(docHtml).toContain('/proto-docs?docs_view=sources&amp;file_id=501#L42');

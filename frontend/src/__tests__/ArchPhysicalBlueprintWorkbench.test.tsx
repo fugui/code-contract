@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ArchProcessTreePanel } from '../pages/ArchitectureWorkbenchPage/ArchProcessTreePanel';
 import { ArchProcessDetailPane } from '../pages/ArchitectureWorkbenchPage/ArchProcessDetailPane';
 import { ModuleContractDetailPane } from '../pages/ArchitectureWorkbenchPage/ModuleContractDetailPane';
@@ -211,7 +211,7 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
 
   it('renders quick group switcher only for admin when onQuickChangeGroup is provided', () => {
     const adminHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ArchProcessDetailPane
           archProcess={dummyArchProcess}
           processGroups={dummyGroups}
@@ -226,13 +226,13 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
           onQuickChangeGroup={async () => {}}
           onQuickCreateGroupAndMove={async () => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(adminHtml).toContain('data-testid="quick-group-switcher-trigger"');
     expect(adminHtml).toContain('核心服务组');
 
     const viewerHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ArchProcessDetailPane
           archProcess={dummyArchProcess}
           processGroups={dummyGroups}
@@ -246,7 +246,7 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
           onDeleteProcess={() => {}}
           onQuickChangeGroup={async () => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(viewerHtml).not.toContain('data-testid="quick-group-switcher-trigger"');
     expect(viewerHtml).toContain('所属组:');
@@ -255,7 +255,7 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
 
   it('renders ArchProcessDetailPane with modules, contracts, multi-env agent mounts and auto-pin warning banner', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ArchProcessDetailPane
           archProcess={dummyArchProcess}
           modules={dummyModules}
@@ -270,7 +270,7 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
           onBindModule={async () => {}}
           onUnbindModule={async () => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // Header info
@@ -301,7 +301,7 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
 
   it('renders ModuleContractDetailPane with bound architecture process and 1-click link to physical tree', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleContractDetailPane
           modules={dummyModules}
           selectedModuleId="m1"
@@ -322,7 +322,7 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
           onDeleteDependency={async () => {}}
           onBindProcess={async () => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('标准架构进程:');
@@ -335,7 +335,7 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
 
   it('renders ArchitectureWorkbenchPage with segmented control and dual-view switcher', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/architecture?tree=physical']}>
+      <StaticRouter location="/architecture?tree=physical">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -346,7 +346,7 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
         >
           <ArchitectureWorkbenchPage />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('data-testid="arch-tree-view-segmented"');

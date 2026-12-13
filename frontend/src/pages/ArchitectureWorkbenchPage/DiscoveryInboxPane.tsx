@@ -225,11 +225,11 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [archProcessIdFilter, kindFilter, onlyMine, onPendingCountChange, page, pageSize, searchTerm, toast, activeProductId]);
+  }, [archProcessIdFilter, kindFilter, onlyMine, onPendingCountChange, page, pageSize, searchTerm, toast]);
 
   useEffect(() => {
     void loadInbox();
-  }, [loadInbox]);
+  }, [loadInbox, activeProductId]);
 
   // 订阅 SSE attribution_job.updated 实时刷新进度
   useEffect(() => {

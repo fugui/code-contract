@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { MRGateWorkbenchPane, canOverrideMRRun } from '../MRGateWorkbenchPane';
 import { ProtoGovernanceWorkbenchPage } from '../ProtoGovernanceWorkbenchPage';
 import { SchemasRouteWrapper } from '../../../App';
@@ -133,12 +133,12 @@ const breakingCompiledRun: MRCheckRunDetailDTO = {
 describe('MRGateWorkbenchPane & /proto-governance Test Suite', () => {
   it('TC-MRGATE-01: 访问 /proto-governance 渲染 4 个独立治理页签与内联静态规范面板，并无损兼容 /schemas?tab=mr-gates', () => {
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/proto-governance?gov_tab=mr-gates']}>
+      <StaticRouter location="/proto-governance?gov_tab=mr-gates">
         <ProtoGovernanceWorkbenchPage
           initialRuns={[compileFailedRun, breakingCompiledRun]}
           initialTotal={2}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('Git MR 门禁流水');
@@ -150,33 +150,33 @@ describe('MRGateWorkbenchPane & /proto-governance Test Suite', () => {
     expect(html).not.toContain('上传描述集 (.pb)');
 
     const rulesHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/proto-governance?gov_tab=rules']}>
+      <StaticRouter location="/proto-governance?gov_tab=rules">
         <ProtoGovernanceWorkbenchPage initialRules={[]} initialRulesTotal={0} />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(rulesHtml).toContain('data-testid="lint-rule-vocab-panel"');
     expect(rulesHtml).toContain('plint-drawer--embedded');
 
     const vocabHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/proto-governance?gov_tab=vocab']}>
+      <StaticRouter location="/proto-governance?gov_tab=vocab">
         <ProtoGovernanceWorkbenchPage initialVocab={[]} initialVocabTotal={0} />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(vocabHtml).toContain('plint-drawer--embedded');
     expect(vocabHtml).toContain('领域标准词库');
 
     const reportHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/proto-governance?gov_tab=report']}>
+      <StaticRouter location="/proto-governance?gov_tab=report">
         <ProtoGovernanceWorkbenchPage initialReport={null} />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(reportHtml).toContain('plint-drawer--embedded');
     expect(reportHtml).toContain('体检报告与 AST 重复簇');
 
     const redirectHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/schemas?tab=mr-gates&runId=102']}>
+      <StaticRouter location="/schemas?tab=mr-gates&runId=102">
         <SchemasRouteWrapper />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(redirectHtml).toContain(
       'data-target="/proto-governance?runId=102&amp;gov_tab=mr-gates"'
@@ -189,14 +189,14 @@ describe('MRGateWorkbenchPane & /proto-governance Test Suite', () => {
     expect(canOverrideMRRun(breakingCompiledRun, false)).toBe(false);
 
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/schemas?tab=mr-gates']}>
+      <StaticRouter location="/schemas?tab=mr-gates">
         <MRGateWorkbenchPane
           isAdmin
           initialRuns={[compileFailedRun, breakingCompiledRun]}
           initialTotal={2}
           initialDetail={breakingCompiledRun}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('fix: broken syntax in order.proto');

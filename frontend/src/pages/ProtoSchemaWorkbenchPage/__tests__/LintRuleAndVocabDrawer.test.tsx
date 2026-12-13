@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import LintRuleAndVocabDrawer from '../LintRuleAndVocabDrawer';
 import type { CheckReportDTO, CheckRuleDTO, VocabularyTermDTO } from '../../../types/schema';
 
@@ -129,7 +129,7 @@ const SAMPLE_REPORT: CheckReportDTO = {
 describe('LintRuleAndVocabDrawer M24 UI', () => {
   it('应渲染规则矩阵与内置保护标识（COMMENT_REQUIRED 默认 WARNING）', () => {
     const html = renderToStaticMarkup(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <LintRuleAndVocabDrawer
           open
           isAdmin
@@ -138,7 +138,7 @@ describe('LintRuleAndVocabDrawer M24 UI', () => {
           initialRulesTotal={3}
           onClose={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('PKG_NAMING');
@@ -151,7 +151,7 @@ describe('LintRuleAndVocabDrawer M24 UI', () => {
 
   it('应渲染标准词库并展示 LLM_SUGGESTED 一键纳为标准操作按钮', () => {
     const html = renderToStaticMarkup(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <LintRuleAndVocabDrawer
           open
           isAdmin
@@ -160,7 +160,7 @@ describe('LintRuleAndVocabDrawer M24 UI', () => {
           initialVocabTotal={2}
           onClose={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('amt');
@@ -172,7 +172,7 @@ describe('LintRuleAndVocabDrawer M24 UI', () => {
 
   it('应渲染体检报告、TIMEOUT_FALLBACK 提示与 AST 重复簇对比卡片', () => {
     const html = renderToStaticMarkup(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <LintRuleAndVocabDrawer
           open
           isAdmin={false}
@@ -180,7 +180,7 @@ describe('LintRuleAndVocabDrawer M24 UI', () => {
           initialReport={SAMPLE_REPORT}
           onClose={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('TIMEOUT_FALLBACK');

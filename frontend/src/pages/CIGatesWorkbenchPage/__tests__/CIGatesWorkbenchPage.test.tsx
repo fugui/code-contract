@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { CIGatesWorkbenchPage } from '../CIGatesWorkbenchPage';
 import type { CIGateRunDTO } from '../../../types';
 
@@ -78,13 +78,13 @@ const rejectedRun: CIGateRunDTO = {
 describe('CIGatesWorkbenchPage (/ci-gates) Suite', () => {
   it('renders CI gate runs, reject codes, caller context, detail drawer markdown report and replay deep-link', () => {
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/ci-gates']}>
+      <StaticRouter location="/ci-gates">
         <CIGatesWorkbenchPage
           initialRuns={[blockedRun, rejectedRun]}
           initialTotal={2}
           initialDetail={blockedRun}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('CI 自动化回归门禁台账');

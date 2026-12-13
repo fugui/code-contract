@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import {
   NotificationBell,
   NotificationInboxDrawer,
@@ -48,13 +48,13 @@ const sampleNotif: NotificationDTO = {
 describe('NotificationBell Dual-Mode & SSE Incremental State Test Suite', () => {
   it('TC-NOTIF-01: 铃铛渲染未读角标、Popover、收件箱 Drawer 安全 Markdown 与邮件状态', () => {
     const htmlPopover = renderToStaticMarkup(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <NotificationBell
           initialUnreadCount={3}
           initialRecentItems={[sampleNotif]}
           initialPopoverOpen
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(htmlPopover).toContain('notification-bell-button');
@@ -64,7 +64,7 @@ describe('NotificationBell Dual-Mode & SSE Incremental State Test Suite', () => 
     expect(htmlPopover).toContain('查看全部收件箱');
 
     const htmlDrawer = renderToStaticMarkup(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <NotificationInboxDrawer
           open
           onClose={() => undefined}
@@ -74,7 +74,7 @@ describe('NotificationBell Dual-Mode & SSE Incremental State Test Suite', () => 
           initialItems={[sampleNotif]}
           initialTotal={1}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(htmlDrawer).toContain('站内治理通知收件箱');
@@ -104,19 +104,19 @@ describe('NotificationBell Dual-Mode & SSE Incremental State Test Suite', () => 
 
   it('TC-NOTIF-03: 嵌入门户态 (WorkspaceUtilityHeader) 与独立运行态 (StandaloneShell) 均挂载 NotificationBell', () => {
     const embeddedHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={[`${MODULE_BASE_PATH}/dashboard`]}>
+      <StaticRouter location={`${MODULE_BASE_PATH}/dashboard`}>
         <ModuleUserProvider
           value={{ user: null, loadingUser: false, isEmbedded: true, reloadUser: async () => undefined }}
         >
           <EmbeddedRoutes />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(embeddedHtml).toContain('workspace-utility-header');
     expect(embeddedHtml).toContain('notification-bell-button');
 
     const standaloneHtml = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/dashboard']}>
+      <StaticRouter location="/dashboard">
         <ModuleUserProvider
           value={{
             user: {
@@ -135,7 +135,7 @@ describe('NotificationBell Dual-Mode & SSE Incremental State Test Suite', () => 
         >
           <StandaloneShell onLogout={() => undefined} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(standaloneHtml).toContain('code-tpl-topbar-actions');
     expect(standaloneHtml).toContain('notification-bell-button');

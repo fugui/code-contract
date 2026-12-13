@@ -3,7 +3,10 @@ import { Modal } from '@code/common';
 import type {
   DiscoveryProcessGroupDTO,
   EnrollValidationErrorPayload,
+  ProcessCandidateDTO,
 } from '../../types';
+
+const EMPTY_CANDIDATES: readonly ProcessCandidateDTO[] = [];
 
 export interface IdentityDisambiguationModalProps {
   payload: EnrollValidationErrorPayload | null;
@@ -23,15 +26,11 @@ export const IdentityDisambiguationModal: React.FC<IdentityDisambiguationModalPr
   onConfirmLowConfidence,
 }) => {
   const [selectedCandidateId, setSelectedCandidateId] = useState<number>(0);
-  const candidates = payload?.candidates ?? processGroup?.candidates ?? [];
+  const candidates = payload?.candidates ?? processGroup?.candidates ?? EMPTY_CANDIDATES;
 
   useEffect(() => {
-    if (candidates.length > 0) {
-      setSelectedCandidateId(candidates[0].arch_process_id);
-    } else {
-      setSelectedCandidateId(0);
-    }
-  }, [candidates, payload?.process_key]);
+    setSelectedCandidateId(candidates[0]?.arch_process_id ?? 0);
+  }, [candidates, payload?.process_key, processGroup?.process_key]);
 
   if (!payload) {
     return null;

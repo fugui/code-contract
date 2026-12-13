@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { buildCleanDirTree, buildCleanSubsystemTree } from '../cleanTreeBuilder';
 import { GitSourcesWorkbenchPane, resolveAutoRevealTarget } from '../GitSourcesWorkbenchPane';
 import type {
@@ -209,7 +209,7 @@ describe('cleanTreeBuilder & GitSourcesWorkbenchPane readOnlyConsumer layout', (
     };
 
     const html = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?docs_view=sources']}>
+      <StaticRouter location="/proto-docs?docs_view=sources">
         <GitSourcesWorkbenchPane
           readOnlyConsumer
           isAdmin
@@ -234,7 +234,7 @@ describe('cleanTreeBuilder & GitSourcesWorkbenchPane readOnlyConsumer layout', (
             },
           ]}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('pgit-split-shell');

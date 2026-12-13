@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { SchemaPoolSummaryBar } from '../pages/ProtoSchemaWorkbenchPage/SchemaPoolSummaryBar';
 import { SchemaAssetLedgerTable } from '../pages/ProtoSchemaWorkbenchPage/SchemaAssetLedgerTable';
 import { SchemaConflictContent } from '../pages/ProtoSchemaWorkbenchPage/SchemaConflictModal';
@@ -200,7 +200,7 @@ describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
 
   it('renders SchemaAssetLedgerTable category tabs, badges and operations', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <SchemaAssetLedgerTable
           schemas={mockLedgerItems}
           total={3}
@@ -224,7 +224,7 @@ describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
           onDelete={vi.fn()}
           onDownload={vi.fn()}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 1. 验证分类胶囊

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import type { Module, ModuleService, Subsystem, FunctionalGroupTreeNode } from '../types';
 import { ModuleContractDetailPane } from '../pages/ArchitectureWorkbenchPage/ModuleContractDetailPane';
 
@@ -73,7 +73,7 @@ describe('ModuleServiceDownstreamAndDeletion Test Suite (P0 UX Optimization)', (
 
   it('renders downstream consumers with names, subsystem labels, and non-disabled clickable delete button', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleContractDetailPane
           modules={[dummyModule]}
           selectedModuleId={dummyModule.id}
@@ -95,7 +95,7 @@ describe('ModuleServiceDownstreamAndDeletion Test Suite (P0 UX Optimization)', (
           onDeleteDependency={async () => {}}
           onBindProcess={async () => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 1. 验证被依赖的服务显示带有 warning 状态的 1 个消费方 Badge

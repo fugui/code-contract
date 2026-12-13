@@ -311,7 +311,12 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
   );
   const initialUrlState = parseTopoUrlParams(searchParams);
 
-  const [graphData, setGraphData] = useState<TopologyGraphDTO | null>(initialGraphData);
+  // 只用当前产品和视图的图数据恢复布局，切换时等待新图返回。
+  const [loadedGraph, setLoadedGraph] = useState({ productId: activeProductId, view, data: initialGraphData });
+  const graphData = loadedGraph.productId === activeProductId && loadedGraph.view === view
+    ? loadedGraph.data
+    : null;
+  const graphRequestId = useRef(0);
   const [loadingGraph, setLoadingGraph] = useState(false);
   const [expandState, setExpandState] = useState<ExpandStateMap>({});
   const [depthLevel, setDepthLevel] = useState<number>(0);
@@ -537,6 +542,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
       targetEnvAgentId?: string | null,
       targetGroupMode?: 'SUBSYSTEM' | 'PROCESS_GROUP'
     ) => {
+      const requestId = ++graphRequestId.current;
       setLoadingGraph(true);
       try {
         const res = await archApi.getTopologyGraph(
@@ -544,18 +550,20 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           targetEnvAgentId,
           targetView === 'PHYSICAL' ? targetGroupMode : undefined
         );
-        setGraphData(res);
+        if (requestId !== graphRequestId.current) return;
+        setLoadedGraph({ productId: activeProductId, view: targetView, data: res });
         if (targetView === 'PHYSICAL' && res?.default_collapsed) {
           setExpandState({});
           setDepthLevel(0);
         }
       } catch (err) {
+        if (requestId !== graphRequestId.current) return;
         toast.error(err instanceof Error ? err.message : '加载全系统架构拓扑图失败');
       } finally {
-        setLoadingGraph(false);
+        if (requestId === graphRequestId.current) setLoadingGraph(false);
       }
     },
-    [toast]
+    [activeProductId, toast]
   );
 
   useEffect(() => {
@@ -564,7 +572,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
       view === 'PHYSICAL' ? envAgentId : null,
       view === 'PHYSICAL' ? physicalGroupMode : undefined
     );
-  }, [view, envAgentId, physicalGroupMode, activeProductId, loadGraph]);
+  }, [view, envAgentId, physicalGroupMode, loadGraph]);
 
   // 加载布局书签列表并按 5 级优先级恢复初始布局
   const applyLoadedSnapshot = useCallback(
@@ -618,16 +626,26 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     [applyVisibilityChange]
   );
 
-  const loadLayoutsAndResolveInitial = useCallback(
-    async (targetView: 'LOGICAL' | 'PHYSICAL', graph: TopologyGraphDTO) => {
+  // 切换书签和筛选项会更新交互状态，不能因此重新加载初始布局。
+  const layoutContext = useRef({ activeLayoutId, applyLoadedSnapshot });
+  useEffect(() => {
+    layoutContext.current = { activeLayoutId, applyLoadedSnapshot };
+  }, [activeLayoutId, applyLoadedSnapshot]);
+
+  useEffect(() => {
+    if (!graphData?.nodes) return;
+    let cancelled = false;
+    const bookmarkId = layoutContext.current.activeLayoutId;
+    void (async () => {
       try {
-        const res = await archApi.listTopologyLayouts(targetView);
+        const res = await archApi.listTopologyLayouts(view);
+        if (cancelled) return;
         setLayoutList(res);
 
         let urlBookmark: TopologyLayoutDetailDTO | null = null;
-        if (activeLayoutId != null) {
+        if (bookmarkId != null) {
           try {
-            urlBookmark = await archApi.getPersonalTopologyLayout(activeLayoutId);
+            urlBookmark = await archApi.getPersonalTopologyLayout(bookmarkId);
           } catch {
             urlBookmark = null;
           }
@@ -643,7 +661,8 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           }
         }
 
-        const draft = loadTopologyDraft(currentUserId, targetView, activeProductId);
+        if (cancelled || bookmarkId !== layoutContext.current.activeLayoutId) return;
+        const draft = loadTopologyDraft(currentUserId, view, activeProductId);
         const resolved = resolveInitialLayout({
           urlBookmark,
           draft,
@@ -653,20 +672,16 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
 
         setHasUnsavedDraft(resolved.source === 'LOCAL_DRAFT');
         if (resolved.layout) {
-          applyLoadedSnapshot(resolved.layout, graph.nodes || [], graph.edges || []);
+          layoutContext.current.applyLoadedSnapshot(resolved.layout, graphData.nodes, graphData.edges || []);
         }
       } catch {
         // 布局接口非阻断，失败时自动回退冷启动 ELK L0
       }
-    },
-    [activeLayoutId, currentUserId, applyLoadedSnapshot]
-  );
-
-  useEffect(() => {
-    if (!graphData || !graphData.nodes) return;
-    void loadLayoutsAndResolveInitial(view, graphData);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graphData, view]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [graphData, view, currentUserId, activeProductId]);
 
   // 自动将本地会话偏移防抖写入 localStorage 草稿
   const scheduleSaveDraft = useCallback(
@@ -961,13 +976,17 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     });
   }, []);
 
+  const clearCurrentDraft = useCallback(() => {
+    clearTopologyDraft(currentUserId, view, activeProductId);
+    setHasUnsavedDraft(false);
+  }, [currentUserId, view, activeProductId]);
+
   // 自动整理：仅清除当前作用域未钉住节点位移并重跑 ELK 正交排版（保留 pinned 与其他作用域记忆）
   const handleAutoRelayout = useCallback(() => {
     setSavedPositions((prev) => {
       const cleaned = clearUnpinnedInScope(prev || {}, focusScope, pinnedNodeIds);
       if (Object.keys(cleaned).length === 0) {
-        clearTopologyDraft(currentUserId, view, activeProductId);
-        setHasUnsavedDraft(false);
+        clearCurrentDraft();
         return null;
       }
       scheduleSaveDraft(cleaned);
@@ -976,18 +995,17 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     setExpandedHubNodeIds(new Set());
     setResetKey((k) => k + 1);
     toast.success('已保留固定节点并重排当前作用域正交布局');
-  }, [focusScope, pinnedNodeIds, currentUserId, view, scheduleSaveDraft, toast]);
+  }, [focusScope, pinnedNodeIds, clearCurrentDraft, scheduleSaveDraft, toast]);
 
   // 完全重置布局并清除本地草稿
   const handleResetLayout = useCallback(() => {
-    clearTopologyDraft(currentUserId, view, activeProductId);
-    setHasUnsavedDraft(false);
+    clearCurrentDraft();
     setSavedPositions(null);
     setPinnedNodeIds(new Set());
     setExpandedHubNodeIds(new Set());
     setResetKey((k) => k + 1);
     toast.success('已重置手动拖拽位移并恢复最优正交排版');
-  }, [currentUserId, view, toast]);
+  }, [clearCurrentDraft, toast]);
 
   // 书签与团队基准 CRUD 处理
   const refreshLayoutList = useCallback(async () => {
@@ -1045,8 +1063,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         expected_revision: layoutList?.canonical?.revision ?? null,
         ...snap,
       });
-      clearTopologyDraft(currentUserId, view, activeProductId);
-      setHasUnsavedDraft(false);
+      clearCurrentDraft();
       await refreshLayoutList();
       toast.success(`已发布团队基准布局 (v${updated.revision})`);
     } catch (err) {
@@ -1056,7 +1073,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
       }
       toast.error(msg);
     }
-  }, [buildCurrentSnapshotPayload, view, layoutList, currentUserId, refreshLayoutList, toast]);
+  }, [buildCurrentSnapshotPayload, view, layoutList, clearCurrentDraft, refreshLayoutList, toast]);
 
   const handleResetCanonical = useCallback(async () => {
     try {
@@ -1070,13 +1087,12 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
 
   const handleApplyCanonical = useCallback(() => {
     if (!layoutList?.canonical || !graphData) return;
-    clearTopologyDraft(currentUserId, view, activeProductId);
-    setHasUnsavedDraft(false);
+    clearCurrentDraft();
     setActiveLayoutId(null);
     updateUrlParams({ topo_layout_id: null });
     applyLoadedSnapshot(layoutList.canonical, graphData.nodes || [], graphData.edges || []);
     toast.success('已恢复团队共享基准视图');
-  }, [layoutList, graphData, currentUserId, view, updateUrlParams, applyLoadedSnapshot, toast]);
+  }, [layoutList, graphData, clearCurrentDraft, updateUrlParams, applyLoadedSnapshot, toast]);
 
   const handleCreatePersonal = useCallback(
     async (data: { name: string; description: string; is_default: boolean }) => {
@@ -1090,8 +1106,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           is_default: data.is_default,
           ...snap,
         });
-        clearTopologyDraft(currentUserId, view, activeProductId);
-        setHasUnsavedDraft(false);
+        clearCurrentDraft();
         setActiveLayoutId(created.id);
         updateUrlParams({ topo_layout_id: String(created.id) });
         await refreshLayoutList();
@@ -1100,7 +1115,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         toast.error(err instanceof Error ? err.message : '保存个人书签失败');
       }
     },
-    [buildCurrentSnapshotPayload, view, focusScope, currentUserId, updateUrlParams, refreshLayoutList, toast]
+    [buildCurrentSnapshotPayload, view, focusScope, clearCurrentDraft, updateUrlParams, refreshLayoutList, toast]
   );
 
   const handleApplyPersonal = useCallback(
@@ -1108,8 +1123,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
       if (!graphData) return;
       try {
         const detail = await archApi.getPersonalTopologyLayout(id);
-        clearTopologyDraft(currentUserId, view, activeProductId);
-        setHasUnsavedDraft(false);
+        clearCurrentDraft();
         setActiveLayoutId(detail.id);
         updateUrlParams({ topo_layout_id: String(detail.id) });
         applyLoadedSnapshot(detail, graphData.nodes || [], graphData.edges || []);
@@ -1118,7 +1132,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         toast.error(err instanceof Error ? err.message : '加载个人书签失败');
       }
     },
-    [graphData, currentUserId, view, updateUrlParams, applyLoadedSnapshot, toast]
+    [graphData, clearCurrentDraft, updateUrlParams, applyLoadedSnapshot, toast]
   );
 
   const handleUpdatePersonal = useCallback(
@@ -1139,8 +1153,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           ...(snap || {}),
         });
         if (data.updateSnapshot) {
-          clearTopologyDraft(currentUserId, view, activeProductId);
-          setHasUnsavedDraft(false);
+          clearCurrentDraft();
         }
         await refreshLayoutList();
         toast.success('已更新个人书签');
@@ -1152,7 +1165,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         toast.error(msg);
       }
     },
-    [layoutList, buildCurrentSnapshotPayload, focusScope, currentUserId, view, refreshLayoutList, toast]
+    [layoutList, buildCurrentSnapshotPayload, focusScope, clearCurrentDraft, refreshLayoutList, toast]
   );
 
   const handleDeletePersonal = useCallback(

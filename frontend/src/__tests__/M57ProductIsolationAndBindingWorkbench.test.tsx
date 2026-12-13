@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ConfirmProvider, ToastProvider } from '@code/common';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import { ProductProvider } from '../context/ProductContext';
@@ -22,6 +22,7 @@ import {
   setCachedDocTree,
 } from '../pages/ProtoSchemaWorkbenchPage/docClientCache';
 import {
+  clearTopologyDraft,
   getDraftStorageKey,
   loadTopologyDraft,
   saveTopologyDraft,
@@ -190,11 +191,15 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
       101
     );
     expect(loadTopologyDraft(42, 'PHYSICAL', 202)).toBeNull();
+    clearTopologyDraft(42, 'PHYSICAL', 202);
+    expect(loadTopologyDraft(42, 'PHYSICAL', 101)?.structure_version).toBe('v1');
+    clearTopologyDraft(42, 'PHYSICAL', 101);
+    expect(loadTopologyDraft(42, 'PHYSICAL', 101)).toBeNull();
   });
 
   it('renders ProductSwitcher in single-product badge mode and multi-product selector mode', () => {
     const singleHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
         >
@@ -206,7 +211,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
             <ProductSwitcher />
           </ProductProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(singleHtml).toContain('data-testid="product-switcher-single"');
     expect(singleHtml).toContain('核心交易产品');
@@ -214,7 +219,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
     expect(singleHtml).not.toContain('data-testid="product-switcher-select"');
 
     const multiHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
         >
@@ -226,7 +231,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
             <ProductSwitcher />
           </ProductProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(multiHtml).toContain('data-testid="product-switcher-multi"');
     expect(multiHtml).toContain('data-testid="product-switcher-select"');
@@ -392,7 +397,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
     ];
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleContractDetailPane
           modules={[selectedModule]}
           selectedModuleId="2001"
@@ -410,7 +415,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
           onCreateDependency={async () => {}}
           onDeleteDependency={async () => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('data-testid="codebench-readonly-metadata"');
@@ -435,7 +440,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
     expect(parseOnlyMineQueryParam(new URLSearchParams('only_mine=false'))).toBe(false);
 
     const html = renderToString(
-      <MemoryRouter initialEntries={['/architecture?tree=inbox&only_mine=true']}>
+      <StaticRouter location="/architecture?tree=inbox&only_mine=true">
         <ToastProvider>
           <ConfirmProvider>
             <ProductProvider
@@ -447,7 +452,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
             </ProductProvider>
           </ConfirmProvider>
         </ToastProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('data-testid="inbox-only-mine-toggle"');
@@ -541,7 +546,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
     };
 
     const bellHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
         >
@@ -559,7 +564,7 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
             </ProductProvider>
           </ToastProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(bellHtml).toContain('data-testid="notification-product-badge-77"');
     expect(bellHtml).toContain('风控合规平台');

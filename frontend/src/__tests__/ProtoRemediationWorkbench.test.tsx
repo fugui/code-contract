@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { formatGenerateRemediationSummary } from '../api/remediation';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import {
@@ -179,7 +179,7 @@ const sampleDetail: RemediationPlanDetail = {
 describe('ProtoRemediationWorkbenchPage', () => {
   it('renders remediation overview list, stale commit warning, and read-only boundary notice', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/proto-remediation']}>
+      <StaticRouter location="/proto-remediation">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -190,7 +190,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
         >
           <ProtoRemediationWorkbenchPage initialPlans={[sampleListItem]} initialTotal={1} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('proto-remediation-workbench-page');
@@ -203,7 +203,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
 
   it('hides admin generate action for non-admin repo owner while rendering detail drawer controls', () => {
     const pageHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-remediation']}>
+      <StaticRouter location="/proto-remediation">
         <ModuleUserProvider
           value={{
             user: ownerUser,
@@ -218,7 +218,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
             initialDetail={{ ...sampleDetail, status: 'DRAFT', checksum_sha256: '' }}
           />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(pageHtml).not.toContain('生成 / 刷新整改计划');
@@ -233,7 +233,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
 
   it('renders JSON/Markdown export actions for frozen confirmed plans', () => {
     const drawerHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <RemediationPlanDetailDrawer
           open
           plan={sampleDetail}
@@ -241,7 +241,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
           onClose={() => {}}
           onUpdated={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     const normalizedDrawerHtml = drawerHtml.replace(/<!-- -->/g, '');
@@ -329,7 +329,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <RemediationPlanDetailDrawer
           open
           plan={specOnlyDetail}
@@ -337,7 +337,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
           onClose={() => {}}
           onUpdated={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
     expect(html).toContain('SPEC-FIELD_CASE_INSENSITIVE_UNIQUE');

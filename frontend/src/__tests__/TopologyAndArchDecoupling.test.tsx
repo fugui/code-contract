@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import type { Subsystem, FunctionalGroupTreeNode, Module, ModuleService, Process } from '../types';
 import { ModuleContractDetailPane } from '../pages/ArchitectureWorkbenchPage/ModuleContractDetailPane';
 import { SubsystemGroupTreePanel } from '../pages/ArchitectureWorkbenchPage/SubsystemGroupTreePanel';
@@ -78,7 +78,7 @@ export function testArchWorkbench_PureLogicalAndBloodlineLinks(): void {
 
   // 1. 断言瘦身后的架构工作台 ModuleContractDetailPane：双向血缘深链精确定位
   const detailHtml = renderToString(
-    <MemoryRouter>
+    <StaticRouter location="/">
       <ModuleContractDetailPane
         modules={[dummyModule]}
         selectedModuleId={dummyModule.id}
@@ -100,7 +100,7 @@ export function testArchWorkbench_PureLogicalAndBloodlineLinks(): void {
         onDeleteDependency={async () => {}}
         onBindProcess={async () => {}}
       />
-    </MemoryRouter>
+    </StaticRouter>
   );
 
   // 1.1 断言服务契约深链指向 /schemas?active_only=true&search=...
@@ -115,7 +115,7 @@ export function testArchWorkbench_PureLogicalAndBloodlineLinks(): void {
 
   // 2. 断言纯逻辑树 SubsystemGroupTreePanel 零物理切换按钮与零物理进程写按钮
   const treeHtml = renderToString(
-    <MemoryRouter>
+    <StaticRouter location="/">
       <SubsystemGroupTreePanel
         subsystems={[dummySubsystem]}
         selectedSubsystemId={dummySubsystem.id}
@@ -134,7 +134,7 @@ export function testArchWorkbench_PureLogicalAndBloodlineLinks(): void {
         onMoveGroup={() => {}}
         onDeleteGroup={() => {}}
       />
-    </MemoryRouter>
+    </StaticRouter>
   );
 
   // 确保没有物理树切换 Tab 或进程添加按钮
@@ -145,9 +145,9 @@ export function testArchWorkbench_PureLogicalAndBloodlineLinks(): void {
 
   // 3. 断言整个 ArchitectureWorkbenchPage 页面：零顶部胶囊 Tab、零拓扑画布内嵌
   const workbenchHtml = renderToString(
-    <MemoryRouter initialEntries={['/architecture']}>
+    <StaticRouter location="/architecture">
       <ArchitectureWorkbenchPage />
-    </MemoryRouter>
+    </StaticRouter>
   );
 
   expect(workbenchHtml).toContain('逻辑架构');
@@ -158,9 +158,9 @@ export function testArchWorkbench_PureLogicalAndBloodlineLinks(): void {
 
   // 4. 断言独立拓扑页面 TopologyWorkbenchPage 独立承载拓扑工作台
   const topologyHtml = renderToString(
-    <MemoryRouter initialEntries={['/topology']}>
+    <StaticRouter location="/topology">
       <TopologyWorkbenchPage />
-    </MemoryRouter>
+    </StaticRouter>
   );
 
   expect(topologyHtml).toContain('code-topology-workbench');

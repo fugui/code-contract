@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 
 vi.mock('@code/common', async () => {
   const actual = await vi.importActual<typeof import('@code/common')>('@code/common');
@@ -169,7 +169,7 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
     ];
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ReplayTaskCreatorModal
           open={true}
           onClose={() => {}}
@@ -181,7 +181,7 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
           defaultTargetProcessId="201"
           defaultStrategy="MOCK_SERVER"
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('select-source-process');

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfirmProvider, ToastProvider, filterAndPaginateItems } from '@code/common';
@@ -82,7 +82,7 @@ const baseOverview: PipelineOverviewDTO = {
 
 function renderWithProviders(ui: React.ReactNode): string {
   return renderToString(
-    <MemoryRouter>
+    <StaticRouter location="/">
       <ModuleUserProvider
         value={{
           user: adminUser,
@@ -95,7 +95,7 @@ function renderWithProviders(ui: React.ReactNode): string {
           <ConfirmProvider>{ui}</ConfirmProvider>
         </ToastProvider>
       </ModuleUserProvider>
-    </MemoryRouter>
+    </StaticRouter>
   ).replace(/<!-- -->/g, '');
 }
 

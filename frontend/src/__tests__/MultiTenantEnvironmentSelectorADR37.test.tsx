@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ToastProvider } from '@code/common';
 
 vi.mock('@code/common', async () => {
@@ -210,7 +210,7 @@ describe('ADR-37 Phase 1 (M62): 多租户环境模型、下拉选择与 D5 提�
     };
 
     const html = renderToString(
-      <MemoryRouter initialEntries={['/agents?agent_id=10']}>
+      <StaticRouter location="/agents?agent_id=10">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -226,7 +226,7 @@ describe('ADR-37 Phase 1 (M62): 多租户环境模型、下拉选择与 D5 提�
             />
           </ToastProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('data-testid="proc-csg-env-101"');

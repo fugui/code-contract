@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ConfirmProvider } from '@code/common';
 import { ModuleUserProvider } from '../../../context/ModuleUserContext';
 import {
@@ -210,7 +210,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
       },
     };
     const html = renderToString(
-      <MemoryRouter initialEntries={['/proto-pipeline?stage=publish']}>
+      <StaticRouter location="/proto-pipeline?stage=publish">
         <ModuleUserProvider
           value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
         >
@@ -218,7 +218,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
             <ProtoPipelineWorkbenchPage initialOverview={lockedOverview} />
           </ConfirmProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('仓库拉取');
@@ -237,7 +237,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
 
   it('hides write triggers for non-admin viewer users (RBAC read-only)', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{ user: viewerUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
         >
@@ -267,15 +267,17 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
             locked={false}
             onRefresh={vi.fn()}
           />
-          <StageReconcilePane
-            overview={sampleOverview}
-            isAdmin={false}
-            locked={false}
-            poolProgress={null}
-            onRefresh={vi.fn()}
-          />
+          <ConfirmProvider>
+            <StageReconcilePane
+              overview={sampleOverview}
+              isAdmin={false}
+              locked={false}
+              poolProgress={null}
+              onRefresh={vi.fn()}
+            />
+          </ConfirmProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).not.toContain('一键执行流水线');
@@ -286,7 +288,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
 
   it('renders StagePublishPane PREVIEW_READY confirm banner, non-blocking breaking audit notice & archived migration', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ConfirmProvider>
           <StagePublishPane
             overview={sampleOverview}
@@ -299,7 +301,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
             initialArchivedSchemas={sampleArchived}
           />
         </ConfirmProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     const cleanHtml = html.replace(/<!-- -->/g, '');
@@ -399,7 +401,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     ];
 
     const collectHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <StageCollectPane
           overview={sampleOverview}
           isAdmin={true}
@@ -409,7 +411,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
           initialRepos={repos}
           initialTotal={2}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(collectHtml).toContain('stage-collect-repos-table');
     expect(collectHtml).toContain('clean-repo');
@@ -424,7 +426,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(collectHtml).not.toContain('repo-commit-date-2');
 
     const normalizeHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <StageNormalizePane
           overview={sampleOverview}
           isAdmin={true}
@@ -433,7 +435,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
           initialRepos={repos}
           initialTotal={2}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(normalizeHtml).toContain('stage-normalize-repos-table');
     expect(normalizeHtml).toContain('clean/pay/broken-repo');
@@ -533,16 +535,18 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     };
 
     const adminHtml = renderToString(
-      <MemoryRouter>
-        <StageReconcilePane
-          overview={sampleOverview}
-          isAdmin={true}
-          locked={false}
-          poolProgress={null}
-          onRefresh={vi.fn()}
-          initialReconcileResp={reconcileResp}
-        />
-      </MemoryRouter>
+      <StaticRouter location="/">
+        <ConfirmProvider>
+          <StageReconcilePane
+            overview={sampleOverview}
+            isAdmin={true}
+            locked={false}
+            poolProgress={null}
+            onRefresh={vi.fn()}
+            initialReconcileResp={reconcileResp}
+          />
+        </ConfirmProvider>
+      </StaticRouter>
     );
     const cleanAdminHtml = adminHtml.replace(/<!-- -->/g, '');
     expect(cleanAdminHtml).toContain('共享基座收割 (1)');
@@ -552,16 +556,18 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(cleanAdminHtml).toContain('设为权威提供方');
 
     const viewerHtml = renderToString(
-      <MemoryRouter>
-        <StageReconcilePane
-          overview={sampleOverview}
-          isAdmin={false}
-          locked={false}
-          poolProgress={null}
-          onRefresh={vi.fn()}
-          initialReconcileResp={reconcileResp}
-        />
-      </MemoryRouter>
+      <StaticRouter location="/">
+        <ConfirmProvider>
+          <StageReconcilePane
+            overview={sampleOverview}
+            isAdmin={false}
+            locked={false}
+            poolProgress={null}
+            onRefresh={vi.fn()}
+            initialReconcileResp={reconcileResp}
+          />
+        </ConfirmProvider>
+      </StaticRouter>
     );
     expect(viewerHtml).not.toContain('设为权威提供方');
 
@@ -603,17 +609,19 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
       },
     };
     const staleQuarantinedHtml = renderToString(
-      <MemoryRouter>
-        <StageReconcilePane
-          overview={staleOverview}
-          isAdmin={true}
-          locked={false}
-          poolProgress={null}
-          onRefresh={vi.fn()}
-          initialReconcileResp={staleQuarantinedResp}
-          initialSubTab="quarantined"
-        />
-      </MemoryRouter>
+      <StaticRouter location="/">
+        <ConfirmProvider>
+          <StageReconcilePane
+            overview={staleOverview}
+            isAdmin={true}
+            locked={false}
+            poolProgress={null}
+            onRefresh={vi.fn()}
+            initialReconcileResp={staleQuarantinedResp}
+            initialSubTab="quarantined"
+          />
+        </ConfirmProvider>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
     expect(staleQuarantinedHtml).toContain('stage-reconcile-quarantine-stale-hint');
     expect(staleQuarantinedHtml).toContain('库内实时 R8 隔离数为 0 条');
@@ -654,7 +662,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     ];
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ConfirmProvider>
           <StagePublishPane
             overview={sampleOverview}
@@ -666,7 +674,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
             initialLedgerSchemas={ledgerItems}
           />
         </ConfirmProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('stage4-schema-ledger-panel');
@@ -687,7 +695,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
 
   it('renders unassigned repos warning banner with drawer trigger and CodeBench link', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/proto-pipeline?stage=publish']}>
+      <StaticRouter location="/proto-pipeline?stage=publish">
         <ModuleUserProvider
           value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
         >
@@ -695,7 +703,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
             <ProtoPipelineWorkbenchPage initialOverview={sampleOverview} initialUnassignedRepoCount={6} />
           </ConfirmProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
     expect(html).toContain('data-testid="unassigned-repos-warning-banner"');
@@ -742,9 +750,9 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     ];
 
     const listHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <UnassignedReposDrawerContent initialRepos={unassignedRepos} initialTotal={1} />
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
     expect(listHtml).toContain('data-testid="unassigned-repos-table"');
@@ -760,9 +768,9 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(listHtml).toContain('重新对齐并刷新');
 
     const emptyHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <UnassignedReposDrawerContent initialRepos={[]} initialTotal={0} />
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
     expect(emptyHtml).toContain('暂无未归属子系统/产品的 Git 仓库');

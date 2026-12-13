@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import {
   ProtoDependenciesGraphPane,
   SOURCE_TYPE_LABEL,
@@ -163,12 +163,12 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
 
   it('renders graph view toolbar with category filters and graph stage container', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/schemas?tab=graph']}>
+      <StaticRouter location="/schemas?tab=graph">
         <ProtoDependenciesGraphPane
           initialGraph={sampleGraph}
           onNavigateToSchemaAsset={vi.fn()}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('proto-graph-pane');
@@ -202,7 +202,7 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
       },
     ];
     const tableHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <SchemaAssetLedgerTable
           schemas={ledgerItems}
           total={1}
@@ -229,7 +229,7 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
           onDelete={vi.fn()}
           onDownload={vi.fn()}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(tableHtml).toContain('归档直编');
     expect(tableHtml).toContain('data-schema-id="20"');
@@ -379,9 +379,9 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
 
   it('renders graph toolbar controls (layout, zoom, minimap, export, fullscreen) and page viewport shell class', () => {
     const graphHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?docs_view=graph']}>
+      <StaticRouter location="/proto-docs?docs_view=graph">
         <ProtoDependenciesGraphPane initialGraph={sampleGraph} />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(graphHtml).toContain('纵向');
     expect(graphHtml).toContain('横向');
@@ -394,18 +394,18 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
     expect(graphHtml).toContain('proto-graph-hint');
 
     const docsGraphHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?docs_view=graph']}>
+      <StaticRouter location="/proto-docs?docs_view=graph">
         <ProtoDocsWorkbenchPage />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(docsGraphHtml).toContain('pdoc-page-shell--graph');
 
     const docsRefHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?docs_view=reference']}>
+      <StaticRouter location="/proto-docs?docs_view=reference">
         <ProtoDocsWorkbenchPage
           initialTree={{ items: [], total_services: 0, total_methods: 0, deprecated_count: 0 }}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(docsRefHtml).not.toContain('pdoc-page-shell--graph');
   });

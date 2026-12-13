@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ConfirmProvider, ToastProvider } from '@code/common';
 import type {
   ArchInboxResponseDTO,
@@ -392,17 +392,13 @@ describe('testDiscoveryInboxPane_ClaimSplitDecideAndProgress', () => {
     });
 
     const html = renderToString(
-      <MemoryRouter
-        initialEntries={[
-          '/architecture?tree=inbox&kind=UNCLAIMED&arch_process_id=11&search=OrderService',
-        ]}
-      >
+      <StaticRouter location="/architecture?tree=inbox&kind=UNCLAIMED&arch_process_id=11&search=OrderService">
         <ToastProvider>
           <ConfirmProvider>
             <DiscoveryInboxPane isAdmin modules={bizModules} />
           </ConfirmProvider>
         </ToastProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(html).toContain('data-testid="inbox-process-filter-chip"');
     expect(html).toContain('进程 #11');

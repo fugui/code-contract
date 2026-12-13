@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfirmProvider, ToastProvider } from '@code/common';
@@ -225,7 +225,7 @@ export function testDiscoveryWorkbench_ProcessTree_PureClient_LDC_LiveGraph_AndS
 
   const wrap = (node: JSX.Element) =>
     renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user,
@@ -238,7 +238,7 @@ export function testDiscoveryWorkbench_ProcessTree_PureClient_LDC_LiveGraph_AndS
             <ConfirmProvider>{node}</ConfirmProvider>
           </ToastProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
   // 1. Tree mode + search auto-expand + PRIVATE badge + stale + PROC_ONLY + multi-PID + CLIENT_ONLY
@@ -489,7 +489,7 @@ describe('DiscoveryWorkbench Test Suite', () => {
 
     const renderPage = (agent: Agent, resp: DiscoveryLiveRespDTO) =>
       renderToString(
-        <MemoryRouter>
+        <StaticRouter location="/">
           <ModuleUserProvider
             value={{
               user,
@@ -510,7 +510,7 @@ describe('DiscoveryWorkbench Test Suite', () => {
               </ConfirmProvider>
             </ToastProvider>
           </ModuleUserProvider>
-        </MemoryRouter>
+        </StaticRouter>
       );
 
     const sharedHtml = renderPage(sharedAgent, enrolledLive);
@@ -662,7 +662,7 @@ describe('DiscoveryWorkbench Test Suite', () => {
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user,
@@ -683,7 +683,7 @@ describe('DiscoveryWorkbench Test Suite', () => {
             </ConfirmProvider>
           </ToastProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(html).toContain('已匹配 (demo.AccountService)');
     expect(html).toContain('同名冲突 (2 候选)');
@@ -694,7 +694,7 @@ describe('DiscoveryWorkbench Test Suite', () => {
 
   it('DiscoveryProcessTreeTable resolves /contract prefix automatically via ModuleUserContext without resolvePath prop', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: null,
@@ -750,7 +750,7 @@ describe('DiscoveryWorkbench Test Suite', () => {
             agentScope="SHARED"
           />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain(

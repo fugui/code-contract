@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import { UnifiedCatalogPane } from '../pages/ProtoSchemaWorkbenchPage/UnifiedCatalogPane';
 import { LivingProtoDocsPane } from '../pages/ProtoSchemaWorkbenchPage/LivingProtoDocsPane';
@@ -103,7 +103,7 @@ describe('ProtoOwnershipM64 (ADR-38)', () => {
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -114,7 +114,7 @@ describe('ProtoOwnershipM64 (ADR-38)', () => {
         >
           <UnifiedCatalogPane initialData={catalogData} isAdmin={true} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
     expect(html).toContain('data-testid="catalog-design-owner-101"');

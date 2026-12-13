@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ConfirmProvider } from '@code/common';
 import * as schemaApi from '../../../api/schema';
 import {
@@ -304,7 +304,7 @@ describe('ADR-28 Frontend Controls & Pool Reconcile Flows', () => {
     const files: ProtoFileDTO[] = [contentResp.file];
     const paneHtml = stripComments(
       renderToString(
-        <MemoryRouter>
+        <StaticRouter location="/">
           <GitSourcesWorkbenchPane
             initialGitRepos={[]}
             initialFiles={files}
@@ -312,7 +312,7 @@ describe('ADR-28 Frontend Controls & Pool Reconcile Flows', () => {
             initialSelectedFileId={501}
             initialContent={contentResp}
           />
-        </MemoryRouter>
+        </StaticRouter>
       )
     );
     expect(paneHtml).toContain('仅看服务闭包');

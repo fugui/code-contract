@@ -1,8 +1,19 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
+import { ConfirmProvider } from '@code/common';
 import { contractMenuConfig, DEFAULT_ENTRY_PATH, DEFAULT_STANDALONE_PATH } from '../menu';
 import { EmbeddedRoutes, ProtoDocsRouteWrapper, ProtoSourcesRouteWrapper, SchemasRouteWrapper } from '../App';
+
+function renderEmbeddedRoute(location: string): string {
+  return renderToString(
+    <StaticRouter location={location}>
+      <ConfirmProvider>
+        <EmbeddedRoutes />
+      </ConfirmProvider>
+    </StaticRouter>
+  );
+}
 
 function getRedirectTarget(html: string): string | null {
   const match = html.match(/data-testid="legacy-redirect"[^>]*data-target="([^"]+)"/);
@@ -75,41 +86,25 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
 export function testLegacyDeepLinks_LosslessRedirect(): void {
   // 1. /call-chains?session_id=s1 直接渲染调用链分析工作台（无重定向垫片）
   {
-    const html = renderToString(
-      <MemoryRouter initialEntries={['/call-chains?session_id=s1']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const html = renderEmbeddedRoute('/call-chains?session_id=s1');
     expect(getRedirectTarget(html)).toBeNull();
   }
 
   // 2. /architecture?tab=physical&session_id=s1 重定向至 /topology?view=PHYSICAL&session_id=s1
   {
-    const html = renderToString(
-      <MemoryRouter initialEntries={['/architecture?tab=physical&session_id=s1']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const html = renderEmbeddedRoute('/architecture?tab=physical&session_id=s1');
     expect(getRedirectTarget(html)).toBe('/contract/topology?session_id=s1&view=PHYSICAL');
   }
 
   // 3. / 自动落地至 /dashboard (嵌入模式下为 /contract/dashboard)
   {
-    const html = renderToString(
-      <MemoryRouter initialEntries={['/']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const html = renderEmbeddedRoute('/');
     expect(getRedirectTarget(html)).toBe('/contract/dashboard');
   }
 
   // 4. /sessions?page=1 自动落地至 /record (保留 query 参数)
   {
-    const html = renderToString(
-      <MemoryRouter initialEntries={['/sessions?page=1']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const html = renderEmbeddedRoute('/sessions?page=1');
     expect(getRedirectTarget(html)).toBe('/contract/record?page=1');
   }
 
@@ -178,98 +173,70 @@ export function testLegacyDeepLinks_LosslessRedirect(): void {
   ];
 
   for (const testCase of schemaRedirectCases) {
-    const html = renderToString(
-      <MemoryRouter initialEntries={[testCase.from]}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const html = renderEmbeddedRoute(testCase.from);
     expect(getRedirectTarget(html)).toBe(testCase.expectedEmbeddedTarget);
   }
 
   // 6. Standalone 模式下的包装器同样保持无损跳转
   {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/schemas?tab=sources&file_id=88#L19']}>
+      <StaticRouter location="/schemas?tab=sources&file_id=88#L19">
         <SchemasRouteWrapper />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(getRedirectTarget(html)).toBe('/proto-docs?file_id=88&docs_view=sources#L19');
 
     const srcHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-sources?repo_id=7']}>
+      <StaticRouter location="/proto-sources?repo_id=7">
         <ProtoSourcesRouteWrapper />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(getRedirectTarget(srcHtml)).toBe('/proto-docs?repo_id=7&docs_view=sources');
 
     const docsCatHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?docs_view=catalog-ops&claimed_status=UNCLAIMED']}>
+      <StaticRouter location="/proto-docs?docs_view=catalog-ops&claimed_status=UNCLAIMED">
         <ProtoDocsRouteWrapper />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(getRedirectTarget(docsCatHtml)).toBe('/proto-catalog?claimed_status=UNCLAIMED');
 
     const assetsHtml = renderToString(
-      <MemoryRouter initialEntries={['/schemas?tab=assets&schema_id=12']}>
+      <StaticRouter location="/schemas?tab=assets&schema_id=12">
         <SchemasRouteWrapper />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(getRedirectTarget(assetsHtml)).toBe('/proto-pipeline?schema_id=12&stage=publish');
   }
 
   // 7. /proto-pipeline 与 /proto-catalog 直达工作台挂载校验
   {
-    const pipelineHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-pipeline']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const pipelineHtml = renderEmbeddedRoute('/proto-pipeline');
     expect(getRedirectTarget(pipelineHtml)).toBeNull();
     expect(pipelineHtml).toContain('proto-pipeline-workbench-page');
     expect(pipelineHtml).not.toContain('上传描述集 (.pb)');
 
-    const catalogHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-catalog']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const catalogHtml = renderEmbeddedRoute('/proto-catalog');
     expect(getRedirectTarget(catalogHtml)).toBeNull();
     expect(catalogHtml).toContain('proto-catalog-workbench-page');
   }
 
   // 8. 独立路由 /proto-docs、/proto-governance 正常直达，且不再渲染全局 .pb 上传按钮
   {
-    const docsHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const docsHtml = renderEmbeddedRoute('/proto-docs');
     expect(getRedirectTarget(docsHtml)).toBeNull();
     expect(docsHtml).toContain('proto-docs-workbench-page');
     expect(docsHtml).not.toContain('上传描述集 (.pb)');
 
-    const govHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-governance']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const govHtml = renderEmbeddedRoute('/proto-governance');
     expect(getRedirectTarget(govHtml)).toBeNull();
     expect(govHtml).toContain('proto-governance-workbench-page');
     expect(govHtml).not.toContain('上传描述集 (.pb)');
 
-    const remHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-remediation']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const remHtml = renderEmbeddedRoute('/proto-remediation');
     expect(getRedirectTarget(remHtml)).toBeNull();
     expect(remHtml).toContain('proto-remediation-workbench-page');
 
-    const discHtml = renderToString(
-      <MemoryRouter initialEntries={['/discovery']}>
-        <EmbeddedRoutes />
-      </MemoryRouter>
-    );
+    const discHtml = renderEmbeddedRoute('/discovery');
     expect(getRedirectTarget(discHtml)).toBeNull();
     expect(discHtml).toContain('discovery-workbench-page');
   }
@@ -281,6 +248,15 @@ describe('MenuAndLegacyRoutes Test Suite', () => {
   });
 
   it('TC-MENU-02: 历史旧路由、/proto-sources 与 /schemas?tab=* 带参及 Hash 无损平滑重定向校验', () => {
-    testLegacyDeepLinks_LosslessRedirect();
+    const warn = vi.spyOn(console, 'warn');
+    const error = vi.spyOn(console, 'error');
+    try {
+      testLegacyDeepLinks_LosslessRedirect();
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
   });
 });

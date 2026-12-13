@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { BreakingAuditWorkbenchPane } from '../BreakingAuditWorkbenchPane';
 import { ProtoGovernanceWorkbenchPage } from '../ProtoGovernanceWorkbenchPage';
 import type { BreakingChangeEventDTO } from '../../../types';
@@ -104,7 +104,7 @@ const ackedEvent: BreakingChangeEventDTO = {
 describe('BreakingAuditWorkbenchPane & ProtoGovernanceWorkbenchPage Suite', () => {
   it('renders breaking-audit tab inside ProtoGovernanceWorkbenchPage', () => {
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/proto-governance?gov_tab=breaking-audit']}>
+      <StaticRouter location="/proto-governance?gov_tab=breaking-audit">
         <ProtoGovernanceWorkbenchPage
           initialTab="breaking-audit"
           initialBreakingEvents={[openEvent, ackedEvent]}
@@ -112,7 +112,7 @@ describe('BreakingAuditWorkbenchPane & ProtoGovernanceWorkbenchPage Suite', () =
           initialBreakingOpenCount={1}
           initialBreakingDetail={openEvent}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('破坏性变更审计');
@@ -123,7 +123,7 @@ describe('BreakingAuditWorkbenchPane & ProtoGovernanceWorkbenchPage Suite', () =
 
   it('renders admin acknowledge controls, detail rules and affected dependents', () => {
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/proto-governance?gov_tab=breaking-audit']}>
+      <StaticRouter location="/proto-governance?gov_tab=breaking-audit">
         <BreakingAuditWorkbenchPane
           isAdmin
           initialEvents={[openEvent, ackedEvent]}
@@ -131,7 +131,7 @@ describe('BreakingAuditWorkbenchPane & ProtoGovernanceWorkbenchPage Suite', () =
           initialOpenCount={1}
           initialDetail={openEvent}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('v2 → v3');
@@ -150,7 +150,7 @@ describe('BreakingAuditWorkbenchPane & ProtoGovernanceWorkbenchPage Suite', () =
 
   it('hides admin acknowledge actions when rendered for non-admin users', () => {
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/proto-governance?gov_tab=breaking-audit']}>
+      <StaticRouter location="/proto-governance?gov_tab=breaking-audit">
         <BreakingAuditWorkbenchPane
           isAdmin={false}
           initialEvents={[openEvent]}
@@ -158,7 +158,7 @@ describe('BreakingAuditWorkbenchPane & ProtoGovernanceWorkbenchPage Suite', () =
           initialOpenCount={1}
           initialDetail={openEvent}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).not.toContain('ack-breaking-audit-11');

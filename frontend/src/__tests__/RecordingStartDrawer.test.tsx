@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import type { Agent, Process } from '../types';
 import {
   RecordingStartContent,
@@ -245,7 +245,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
 
     // 3. 抽屉内容渲染验证：1..5 个进程时底部直接显示已选 4 个（mockProcesses 中 agent-1 有 4 个进程）
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <RecordingStartContent
           onClose={vi.fn()}
           onSuccess={vi.fn()}
@@ -253,7 +253,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
           allAgents={mockAgents}
           isAdmin={true}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(html).toContain('已选');
     expect(html).toContain('本次采集目标进程（从已挂载进程中圈定范围 · 默认同时录制入口 INGRESS 与出口 EGRESS）');
@@ -275,7 +275,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
     expect(sel).toEqual([]);
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <RecordingStartContent
           onClose={vi.fn()}
           onSuccess={vi.fn()}
@@ -283,7 +283,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
           allAgents={mockAgents}
           isAdmin={true}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('probe-badge-disarmed');
@@ -294,7 +294,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
 
   it('TC-REC-DRAWER-09: 空挂载进程 Agent 渲染引导卡片与 [前往挂载架构进程 →] 深链按钮', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <RecordingStartContent
           onClose={vi.fn()}
           onSuccess={vi.fn()}
@@ -302,7 +302,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
           allAgents={mockAgents}
           isAdmin={true}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('data-testid="empty-processes-guide"');
@@ -313,7 +313,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
 
   it('TC-REC-DRAWER-10: 工具栏 [全选可用]、[仅选就绪]、[🔗 勾选关联下游] 与 [清空]', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <RecordingStartContent
           onClose={vi.fn()}
           onSuccess={vi.fn()}
@@ -321,7 +321,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
           allAgents={mockAgents}
           isAdmin={true}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('data-testid="select-all-available-btn"');
@@ -393,7 +393,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
 
     // 6. URL ?agent_id=2 配合数值 ID 的 Agent/Process 列表渲染时正确选中第二个 Agent 并只展示其进程
     const html = renderToString(
-      <MemoryRouter initialEntries={['/record?agent_id=2']}>
+      <StaticRouter location="/record?agent_id=2">
         <RecordingStartContent
           onClose={vi.fn()}
           onSuccess={vi.fn()}
@@ -401,7 +401,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
           allAgents={numericAgents}
           isAdmin={true}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('svc-env2');

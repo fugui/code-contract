@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { AgentProcessMountContent } from '../pages/AgentManagementPage/AgentProcessMountDrawer';
 import { AgentManagementPage } from '../pages/AgentManagementPage/AgentManagementPage';
 import { RecordingStartContent } from '../pages/RecordingWorkbenchPage/RecordingStartDrawer';
@@ -149,7 +149,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
 
   it('renders AgentManagementPage with mounts_revision, fallback_agent, batch mount button and 7-state badges', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/agents?scope=SHARED&agent_id=agent-101']}>
+      <StaticRouter location="/agents?scope=SHARED&agent_id=agent-101">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -160,7 +160,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
         >
           <AgentManagementPage initialAgent={dummyAgent} initialProcesses={dummyProcesses} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // Header actions & right pane details
@@ -197,7 +197,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     ];
 
     const htmlReady = renderToString(
-      <MemoryRouter initialEntries={['/record?agent_id=agent-101&auto_start=1&session_no=REC-TEST-001']}>
+      <StaticRouter location="/record?agent_id=agent-101&auto_start=1&session_no=REC-TEST-001">
         <RecordingStartContent
           allProcesses={readyProcesses}
           allAgents={[dummyAgent]}
@@ -205,7 +205,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
           onClose={() => {}}
           onSuccess={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(htmlReady).toContain('data-testid="zero-restart-ready-banner"');
@@ -232,7 +232,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     ];
 
     const htmlMixed = renderToString(
-      <MemoryRouter initialEntries={['/record?agent_id=agent-101&auto_start=1&session_no=REC-TEST-002']}>
+      <StaticRouter location="/record?agent_id=agent-101&auto_start=1&session_no=REC-TEST-002">
         <RecordingStartContent
           allProcesses={mixedProcesses}
           allAgents={[dummyAgent]}
@@ -240,7 +240,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
           onClose={() => {}}
           onSuccess={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(htmlMixed).toContain('data-testid="need-reconnect-warning"');
@@ -252,7 +252,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
   it('testTwoWorkbenches_SmartDefaultSelection_CascadeDownstream_AndBidirectionalDeepLinks', () => {
     // 1. /agents 页面渲染常驻待命消歧文案与 [🎬 发起录制] 按钮
     const agentHtml = renderToString(
-      <MemoryRouter initialEntries={['/agents?scope=SHARED&agent_id=agent-101']}>
+      <StaticRouter location="/agents?scope=SHARED&agent_id=agent-101">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -263,7 +263,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
         >
           <AgentManagementPage initialAgent={dummyAgent} initialProcesses={dummyProcesses} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(agentHtml).toContain('环境进程部署映射与常驻待命探针（配置一次 · 零损耗待命）');
@@ -282,7 +282,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     ];
 
     const drawerHtml = renderToString(
-      <MemoryRouter initialEntries={['/record?agent_id=agent-101&auto_start=1&session_no=REC-M12-01']}>
+      <StaticRouter location="/record?agent_id=agent-101&auto_start=1&session_no=REC-M12-01">
         <RecordingStartContent
           allProcesses={singleProc}
           allAgents={[dummyAgent]}
@@ -290,7 +290,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
           onClose={() => {}}
           onSuccess={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(drawerHtml).toContain('本次采集目标进程（从已挂载进程中圈定范围 · 默认同时录制入口 INGRESS 与出口 EGRESS）');
@@ -310,7 +310,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     ];
 
     const largeDrawerHtml = renderToString(
-      <MemoryRouter initialEntries={['/record?agent_id=agent-101&auto_start=1']}>
+      <StaticRouter location="/record?agent_id=agent-101&auto_start=1">
         <RecordingStartContent
           allProcesses={largeEnvProcs}
           allAgents={[dummyAgent]}
@@ -318,7 +318,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
           onClose={() => {}}
           onSuccess={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 默认仅选中 p1, p3, p6 (3 个 READY 探针)
@@ -329,7 +329,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
 
     // 4. 空挂载态点击引导按钮验证跳转链接指示
     const emptyDrawerHtml = renderToString(
-      <MemoryRouter initialEntries={['/record?agent_id=agent-101&auto_start=1']}>
+      <StaticRouter location="/record?agent_id=agent-101&auto_start=1">
         <RecordingStartContent
           allProcesses={[]}
           allAgents={[dummyAgent]}
@@ -337,7 +337,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
           onClose={() => {}}
           onSuccess={() => {}}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(emptyDrawerHtml).toContain('data-testid="empty-processes-guide"');
@@ -356,7 +356,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     };
 
     const disarmedHtml = renderToString(
-      <MemoryRouter initialEntries={['/agents?scope=SHARED&agent_id=agent-101']}>
+      <StaticRouter location="/agents?scope=SHARED&agent_id=agent-101">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -367,7 +367,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
         >
           <AgentManagementPage initialAgent={dummyAgent} initialProcesses={[disarmedProc]} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 验证当期望状态为 DISARMED 时：行内渲染 [激活探针] 按钮，且顶部渲染 [⚡ 一键激活全部探针]
@@ -380,7 +380,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
 
   it('renders AgentScopeTabs with SHARED, PRIVATE, and INSTALL tabs', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/agents?scope=INSTALL']}>
+      <StaticRouter location="/agents?scope=INSTALL">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -391,7 +391,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
         >
           <AgentManagementPage />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 验证 3 个 Tab 均正确渲染
@@ -437,7 +437,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
 
   it('renders empty guide card in PRIVATE scope when no agents are registered (Plan B联动)', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/agents?scope=PRIVATE']}>
+      <StaticRouter location="/agents?scope=PRIVATE">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -448,7 +448,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
         >
           <AgentManagementPage />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 验证私有 Agent 空状态引导卡片
@@ -492,7 +492,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -506,7 +506,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
             initialProcesses={[meshProc, needReconnectProc]}
           />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('dophi_mesh (内存环)');

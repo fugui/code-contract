@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { AdminSettingsPage } from '../pages/AdminSettingsPage';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import type { CurrentUserProfile } from '../types';
@@ -28,7 +28,7 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
 
   it('renders permission empty state when accessed by non-admin user', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: normalUser,
@@ -39,7 +39,7 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
         >
           <AdminSettingsPage />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('需要模块管理员权限');
@@ -48,7 +48,7 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
 
   it('renders CI/CD gate token card and settings form for admin user', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -59,7 +59,7 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
         >
           <AdminSettingsPage />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 必须包含 CI/CD 自动化门禁凭据 + ADR-35 源码整改执行器凭据卡片与安全出向/LLM 治理表单
@@ -85,7 +85,7 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
 
   it('renders Discovery V2 governance settings without legacy v2_enabled or CSG migration controls for admin', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -96,7 +96,7 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
         >
           <AdminSettingsPage />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('现网发现与物理资产 (Discovery V2)');

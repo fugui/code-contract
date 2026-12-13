@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ToastProvider } from '@code/common';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import type {
@@ -214,9 +214,9 @@ export function testGoldenSuiteDetailDrawer_LedgerAndMasks(): void {
 
 export function testGoldenSuitesWorkbenchPage_Layout(): void {
   const html = renderToString(
-    <MemoryRouter initialEntries={['/golden-suites?service_name=dophi.order.v1.OrderService']}>
+    <StaticRouter location="/golden-suites?service_name=dophi.order.v1.OrderService">
       <GoldenSuitesWorkbenchPage />
-    </MemoryRouter>
+    </StaticRouter>
   );
 
   expect(html).toContain('golden-suites-workbench');
@@ -252,7 +252,7 @@ describe('GoldenSuiteWorkbench Test Suite (M15)', () => {
     goldenNavigateSpy.mockClear();
     capturedOnExecuted = undefined;
     renderToString(
-      <MemoryRouter initialEntries={['/contract/golden-suites']}>
+      <StaticRouter location="/contract/golden-suites">
         <ModuleUserProvider
           value={{
             user: null,
@@ -265,7 +265,7 @@ describe('GoldenSuiteWorkbench Test Suite (M15)', () => {
             <GoldenSuitesWorkbenchPage />
           </ToastProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(capturedOnExecuted).toBeDefined();
     capturedOnExecuted!(fakeTask);
@@ -275,7 +275,7 @@ describe('GoldenSuiteWorkbench Test Suite (M15)', () => {
     goldenNavigateSpy.mockClear();
     capturedOnExecuted = undefined;
     renderToString(
-      <MemoryRouter initialEntries={['/golden-suites']}>
+      <StaticRouter location="/golden-suites">
         <ModuleUserProvider
           value={{
             user: null,
@@ -288,7 +288,7 @@ describe('GoldenSuiteWorkbench Test Suite (M15)', () => {
             <GoldenSuitesWorkbenchPage />
           </ToastProvider>
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(capturedOnExecuted).toBeDefined();
     capturedOnExecuted!(fakeTask);

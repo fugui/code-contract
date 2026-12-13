@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ToastProvider } from '@code/common';
 import {
   CaseMutationWorkbenchContent,
@@ -169,7 +169,7 @@ describe('CaseMutationWorkbench M67 MVP', () => {
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ToastProvider>
           <CaseMutationWorkbenchContent
               mode="create_from_record"
@@ -215,7 +215,7 @@ describe('CaseMutationWorkbench M67 MVP', () => {
               onSaveCase={() => {}}
             />
         </ToastProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('种子报文包含当前 .pb 未定义字段，重新编码将丢弃未知字段');

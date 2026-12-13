@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import type { ProtoOperation } from '../types';
 import { rollupServices, OperationMappingTable } from '../pages/ProtoSchemaWorkbenchPage/OperationMappingTable';
 
@@ -222,13 +222,13 @@ describe('ProtoNestedTable Suite (M7-P2)', () => {
 
     // 5. 渲染组件默认处于折叠态 (不包含子方法详细行)
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <OperationMappingTable
           operations={ops}
           onSelectOperation={() => {}}
           claimMap={claimMap}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 包含 3 个服务名
@@ -246,13 +246,13 @@ describe('ProtoNestedTable Suite (M7-P2)', () => {
 
     // 1. 搜索 DeductBalance (属于 dophi.account.AccountService)
     const htmlWithSearch = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <OperationMappingTable
           operations={ops}
           onSelectOperation={noop}
           searchKeyword="DeductBalance"
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 包含高亮标记

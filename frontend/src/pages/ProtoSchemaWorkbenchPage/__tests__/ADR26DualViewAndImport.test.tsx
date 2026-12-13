@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { GitSourcesWorkbenchPane } from '../GitSourcesWorkbenchPane';
 import { GitRepoConfigDrawer } from '../GitRepoConfigDrawer';
 import { GlobalGovernanceConfigDrawer } from '../GlobalGovernanceConfigDrawer';
@@ -147,7 +147,7 @@ const sampleContent: ProtoFileContentResponse = {
 describe('ADR-26 Platform Shared Repo, Dual View, Raw/Clean LineMap & Conflict Arbitration UI', () => {
   it('GitSourcesWorkbenchPane renders dual-view toggle, stale/shared badges, quarantine/copy pills and Raw/Clean viewer', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/schemas?tab=sources']}>
+      <StaticRouter location="/schemas?tab=sources">
         <GitSourcesWorkbenchPane
           isAdmin
           initialGitRepos={[sharedRepo]}
@@ -157,7 +157,7 @@ describe('ADR-26 Platform Shared Repo, Dual View, Raw/Clean LineMap & Conflict A
           initialSelectedFileId={901}
           initialContent={sampleContent}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('PLATFORM_SHARED');

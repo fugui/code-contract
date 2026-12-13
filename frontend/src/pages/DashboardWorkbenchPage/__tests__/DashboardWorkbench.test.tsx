@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { DashboardWorkbenchPage } from '../DashboardWorkbenchPage';
 import type { DashboardOverviewDTO } from '../../../types/dashboard';
 
@@ -54,12 +54,12 @@ export function testDashboard_RendersHealthSubScores_DriftRadar_AndOrphanDeepLin
   ];
 
   const html = renderToString(
-    <MemoryRouter initialEntries={['/dashboard']}>
+    <StaticRouter location="/dashboard">
       <DashboardWorkbenchPage
         initialData={mockOverview}
         initialSubsystems={subsystems}
       />
-    </MemoryRouter>
+    </StaticRouter>
   );
 
   // 1. 标题与子系统选择器
@@ -128,9 +128,9 @@ export function testDashboard_F24_RendersStaticComplianceCardWithoutAlteringMain
   };
 
   const html = renderToStaticMarkup(
-    <MemoryRouter initialEntries={['/dashboard']}>
+    <StaticRouter location="/dashboard">
       <DashboardWorkbenchPage initialData={overviewWithStatic} initialSubsystems={[]} />
-    </MemoryRouter>
+    </StaticRouter>
   );
 
   // 主健康分公式（40 + 0 + 30 = 70）保持严格不变
@@ -183,9 +183,9 @@ describe('DashboardWorkbenchPage Test Suite', () => {
       },
     };
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={['/dashboard']}>
+      <StaticRouter location="/dashboard">
         <DashboardWorkbenchPage initialData={zeroEvalOverview} initialSubsystems={[]} />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(html).toContain('暂无评估');
     expect(html).toContain('未验证');

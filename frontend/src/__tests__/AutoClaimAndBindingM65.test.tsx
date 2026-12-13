@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import { UnifiedCatalogPane } from '../pages/ProtoSchemaWorkbenchPage/UnifiedCatalogPane';
 import { ModuleContractDetailPane } from '../pages/ArchitectureWorkbenchPage/ModuleContractDetailPane';
@@ -82,7 +82,7 @@ describe('AutoClaimAndBindingM65 (ADR-38)', () => {
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: adminUser,
@@ -93,7 +93,7 @@ describe('AutoClaimAndBindingM65 (ADR-38)', () => {
         >
           <UnifiedCatalogPane initialData={catalogData} isAdmin={true} />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
     expect(html).toContain('data-testid="catalog-auto-claimed-501"');
@@ -131,7 +131,7 @@ describe('AutoClaimAndBindingM65 (ADR-38)', () => {
     const noopAsync = async () => {};
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleContractDetailPane
           modules={[mod]}
           onSelectModule={noop}
@@ -146,7 +146,7 @@ describe('AutoClaimAndBindingM65 (ADR-38)', () => {
           onCreateDependency={noopAsync}
           onDeleteDependency={noopAsync}
         />
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
     expect(html).toContain('data-testid="badge-service-auto-claimed-601"');

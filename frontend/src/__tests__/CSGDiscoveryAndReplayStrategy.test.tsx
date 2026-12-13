@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 
 vi.mock('@code/common', async () => {
   const actual = await vi.importActual<typeof import('@code/common')>('@code/common');
@@ -65,7 +65,7 @@ describe('M28 3-Mode Simulation Console (CSG Replay Strategy & Sandbox Report)',
     ];
 
     const replayModalHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ReplayTaskCreatorModal
           open={true}
           onClose={() => { }}
@@ -73,7 +73,7 @@ describe('M28 3-Mode Simulation Console (CSG Replay Strategy & Sandbox Report)',
           processes={dummyProcesses}
           onSuccess={() => { }}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(replayModalHtml).toContain('select-csg-strategy');
@@ -139,9 +139,9 @@ describe('M28 3-Mode Simulation Console (CSG Replay Strategy & Sandbox Report)',
     };
 
     const drawerHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ReplayReportDrawer open={true} onClose={() => { }} task={task} />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(drawerHtml).toContain('csg-sandbox-report-card');

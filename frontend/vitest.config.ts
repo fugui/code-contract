@@ -11,7 +11,7 @@ export default defineConfig({
       optimizer: {
         ssr: {
           enabled: true,
-          include: ['lucide-react', '@xyflow/react', 'react-router-dom'],
+          include: ['lucide-react', '@xyflow/react', 'react-router-dom', 'react-router-dom/server'],
         },
       },
     },

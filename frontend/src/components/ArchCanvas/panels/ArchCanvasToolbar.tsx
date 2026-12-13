@@ -254,7 +254,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
   );
 
   // 构建可独立叉掉的 Filter Chips
-  const filterChips = useMemo(() => {
+  function buildFilterChips() {
     const chips: Array<{ key: string; label: string; onRemove: () => void }> = [];
 
     if (effectiveStatusFilter !== 'ALL') {
@@ -340,21 +340,9 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
     }
 
     return chips;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    effectiveStatusFilter,
-    subsystemIds,
-    subsystemOptions,
-    onlyMyScope,
-    neighborhoodHop,
-    neighborhoodDirection,
-    ownerId,
-    ownerOptions,
-    hideIsolated,
-    view,
-    showRealization,
-    contractMode,
-  ]);
+  }
+
+  const filterChips = buildFilterChips();
 
   return (
     <div className="code-arch-toolbar-stack">

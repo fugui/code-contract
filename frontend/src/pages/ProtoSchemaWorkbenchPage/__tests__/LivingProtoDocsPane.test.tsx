@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import {
   LivingProtoDocsPane,
   AUTO_COLLAPSE_SERVICE_THRESHOLD,
@@ -273,13 +273,13 @@ const mockDetail: ProtoServiceDocDetailDTO = {
 describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs)', () => {
   it('testLivingDocsPane_SearchNav_ContractLineage_AndJumpToSourceLine', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?service_name=demo.billing.v1.BillingService']}>
+      <StaticRouter location="/proto-docs?service_name=demo.billing.v1.BillingService">
         <LivingProtoDocsPane
           initialTree={mockTree}
           initialDetail={mockDetail}
           onJumpToSource={vi.fn()}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('计费结算子系统');
@@ -384,7 +384,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     };
 
     const subModeHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <LivingProtoDocsPane
           initialTree={multiPkgTree}
           initialServiceName="fab.motion.StageMotionService"
@@ -392,7 +392,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
           initialViewMode="subsystem"
           onJumpToSource={vi.fn()}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(subModeHtml).toContain('sandbox-fab');
     expect(subModeHtml).toContain('fab-suite (v1)');
@@ -403,7 +403,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(subModeHtml).toContain('OpticsAlignService');
 
     const pkgModeHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <LivingProtoDocsPane
           initialTree={multiPkgTree}
           initialServiceName="fab.motion.StageMotionService"
@@ -411,7 +411,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
           initialViewMode="package"
           onJumpToSource={vi.fn()}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(pkgModeHtml).not.toContain('sandbox-fab');
     expect(pkgModeHtml).not.toContain('fab-suite (v1)');
@@ -422,9 +422,9 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
 
   it('mounts ProtoDocsWorkbenchPage (契约库 3-tab), ProtoCatalogWorkbenchPage & lossless legacy redirects', () => {
     const docsPageHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?service_name=demo.billing.v1.BillingService']}>
+      <StaticRouter location="/proto-docs?service_name=demo.billing.v1.BillingService">
         <ProtoDocsWorkbenchPage initialTree={mockTree} initialDetail={mockDetail} />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(docsPageHtml).toContain('契约库');
@@ -436,25 +436,25 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(docsPageHtml).not.toContain('描述集资产台账');
 
     const sourcesTabHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?docs_view=sources']}>
+      <StaticRouter location="/proto-docs?docs_view=sources">
         <ProtoDocsWorkbenchPage />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(sourcesTabHtml).toContain('git-sources-workbench');
     expect(sourcesTabHtml).toContain('在流水线中治理');
     expect(sourcesTabHtml).not.toContain('冲突仲裁');
 
     const graphPageHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?docs_view=graph']}>
+      <StaticRouter location="/proto-docs?docs_view=graph">
         <ProtoDocsWorkbenchPage />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(graphPageHtml).toContain('跨包依赖关系图');
 
     const catalogRadarHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-catalog']}>
+      <StaticRouter location="/proto-catalog">
         <ProtoCatalogWorkbenchPage initialRadarData={{ radar: { shadow_live_count: 1, unclaimed_orphan_count: 2, phantom_proto_count: 0, vanished_claimed_count: 0, placement_drift_count: 0, total_catalog_services: 3, authority_scope_only: true }, total: 0, page: 1, page_size: 25, items: [] }} />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(catalogRadarHtml).toContain('proto-catalog-workbench-page');
     expect(catalogRadarHtml).toContain('五态健康雷达');
@@ -462,23 +462,23 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(catalogRadarHtml).toContain('unified-catalog-pane');
 
     const catalogMethodsHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-catalog?claimed_status=UNCLAIMED']}>
+      <StaticRouter location="/proto-catalog?claimed_status=UNCLAIMED">
         <ProtoCatalogWorkbenchPage initialCatalogGroups={[]} initialCatalogTotal={0} />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(catalogMethodsHtml).toContain('服务方法认领目录');
 
     const docsRedirectHtml = renderToString(
-      <MemoryRouter initialEntries={['/proto-docs?docs_view=catalog-ops&claimed_status=UNCLAIMED']}>
+      <StaticRouter location="/proto-docs?docs_view=catalog-ops&claimed_status=UNCLAIMED">
         <ProtoDocsRouteWrapper />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(docsRedirectHtml).toContain('data-target="/proto-catalog?claimed_status=UNCLAIMED"');
 
     const redirectHtml = renderToString(
-      <MemoryRouter initialEntries={['/schemas?tab=catalog&service_name=demo.billing.v1.BillingService']}>
+      <StaticRouter location="/schemas?tab=catalog&service_name=demo.billing.v1.BillingService">
         <SchemasRouteWrapper />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(redirectHtml).toContain(
       'data-target="/proto-catalog?service_name=demo.billing.v1.BillingService"'
@@ -628,14 +628,14 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(Array.from(expandedPkgKeys)).toEqual(['doc-pkg:demo.sub4']);
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <LivingProtoDocsPane
           initialTree={largeTree}
           initialServiceName="demo.sub3.Svc3_5"
           initialSchemaId={503}
           onJumpToSource={vi.fn()}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(html).toContain('子系统-1');
     expect(html).toContain('子系统-3');
@@ -646,7 +646,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
 
   it('renders /contract prefixed deep links when ModuleUserContext.isEmbedded is true without portal global flag', () => {
     const html = renderToString(
-      <MemoryRouter initialEntries={['/contract/proto-docs?service_name=demo.billing.v1.BillingService']}>
+      <StaticRouter location="/contract/proto-docs?service_name=demo.billing.v1.BillingService">
         <ModuleUserProvider
           value={{
             user: null,
@@ -661,7 +661,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
             onJumpToSource={vi.fn()}
           />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     expect(html).toContain('href="/contract/proto-docs?docs_view=sources&amp;file_id=777#L42"');

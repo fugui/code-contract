@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import type { RecordingSession } from '../types';
 import { ActiveRecordingBanner } from '../pages/RecordingWorkbenchPage/ActiveRecordingBanner';
 import { RecordingSessionTable } from '../pages/RecordingWorkbenchPage/RecordingSessionTable';
@@ -81,9 +81,9 @@ export function testSessionLedger_ActionsAndCrossWorkbenchLinks(): void {
 
   // 1. 顶部 ActiveRecordingBanner 展示活跃批次帧数与【实时跟流调试】链接（指向 /call-chains?session_id=active&live=1）
   const bannerHtml = renderToString(
-    <MemoryRouter>
+    <StaticRouter location="/">
       <ActiveRecordingBanner session={activeSession} onStop={asyncNoop} />
-    </MemoryRouter>
+    </StaticRouter>
   );
   expect(bannerHtml).toContain('8888 帧');
   expect(bannerHtml).toContain('/call-chains?session_id=active-1&amp;live=1');
@@ -95,7 +95,7 @@ export function testSessionLedger_ActionsAndCrossWorkbenchLinks(): void {
 
   // 2. 台账行 [去调试]、[发起重放]、[架构验证] 链接格式断言
   const tableHtml = renderToString(
-    <MemoryRouter>
+    <StaticRouter location="/">
       <RecordingSessionTable
         sessions={stoppedSessions}
         total={3}
@@ -112,7 +112,7 @@ export function testSessionLedger_ActionsAndCrossWorkbenchLinks(): void {
         onPublish={asyncNoop}
         onDelete={asyncNoop}
       />
-    </MemoryRouter>
+    </StaticRouter>
   );
 
   // 校验跨工作台跳转链接
@@ -154,7 +154,7 @@ export function testSessionLedger_EmbeddedModulePrefixLinks(): void {
     <ModuleUserProvider
       value={{ user: null, loadingUser: false, isEmbedded: true, reloadUser: asyncNoop }}
     >
-      <MemoryRouter>
+      <StaticRouter location="/">
         <RecordingSessionTable
           sessions={[session]}
           total={1}
@@ -171,7 +171,7 @@ export function testSessionLedger_EmbeddedModulePrefixLinks(): void {
           onPublish={asyncNoop}
           onDelete={asyncNoop}
         />
-      </MemoryRouter>
+      </StaticRouter>
     </ModuleUserProvider>
   );
 
@@ -220,7 +220,7 @@ describe('RecordingWorkbench Test Suite', () => {
     const asyncNoop = async () => {};
 
     const tableHtml = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <RecordingSessionTable
           sessions={[recordingSession]}
           total={1}
@@ -237,7 +237,7 @@ describe('RecordingWorkbench Test Suite', () => {
           onPublish={asyncNoop}
           onDelete={asyncNoop}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(tableHtml.replace(/<!-- -->/g, '')).toContain('128 帧');
 

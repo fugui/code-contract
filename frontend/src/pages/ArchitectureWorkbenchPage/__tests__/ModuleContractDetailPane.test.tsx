@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import type {
   Module,
   ModuleService,
@@ -72,7 +72,7 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleContractDetailPane
           modules={[contractLibModule]}
           selectedModule={contractLibModule}
@@ -93,7 +93,7 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
           onDeleteDependency={noopAsync}
           onBindProcess={noopAsync}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 1. CONTRACT_LIB 专属特性卡片
@@ -167,7 +167,7 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
     ];
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleContractDetailPane
           modules={[businessModule]}
           selectedModule={businessModule}
@@ -188,7 +188,7 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
           onDeleteDependency={noopAsync}
           onBindProcess={noopAsync}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     // 1. 物理进程装配与普通双表展示
@@ -261,7 +261,7 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleContractDetailPane
           modules={[businessModule]}
           selectedModule={businessModule}
@@ -282,7 +282,7 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
           onDeleteDependency={noopAsync}
           onBindProcess={noopAsync}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
 
     const normalizedHtml = html.replace(/<!-- -->/g, '');
@@ -428,7 +428,7 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
     };
 
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleContractDetailPane
           modules={[bizModule]}
           selectedModule={bizModule}
@@ -449,7 +449,7 @@ describe('AC-M20-04 ModuleContractDetailPane Multi-Implementation Tests', () => 
           onDeleteDependency={noopAsync}
           onBindProcess={noopAsync}
         />
-      </MemoryRouter>
+      </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
     expect(html).toContain('AccountService-LocalAccountService');

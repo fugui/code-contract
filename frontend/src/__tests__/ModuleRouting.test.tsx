@@ -1,7 +1,8 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter, type NavigateFunction } from 'react-router-dom';
+import type { NavigateFunction } from 'react-router-dom';
+import { StaticRouter } from 'react-router-dom/server';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import { ModuleLink } from '../components/ModuleLink';
 import { normalizeNotificationLink } from '../components/NotificationBell';
@@ -76,7 +77,7 @@ describe('ModuleRouting & Prefix Isolation', () => {
   it('ModuleLink 根据 ModuleUserContext.isEmbedded 渲染双模 href', () => {
     const renderLink = (isEmbedded: boolean, to: string) =>
       renderToString(
-        <MemoryRouter>
+        <StaticRouter location="/">
           <ModuleUserProvider
             value={{
               user: null,
@@ -87,7 +88,7 @@ describe('ModuleRouting & Prefix Isolation', () => {
           >
             <ModuleLink to={to}>跳转</ModuleLink>
           </ModuleUserProvider>
-        </MemoryRouter>
+        </StaticRouter>
       );
 
     expect(renderLink(true, '/replay?task_id=42')).toContain('href="/contract/replay?task_id=42"');
@@ -107,7 +108,7 @@ describe('ModuleRouting & Prefix Isolation', () => {
 
     navigateSpy.mockClear();
     renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: null,
@@ -118,7 +119,7 @@ describe('ModuleRouting & Prefix Isolation', () => {
         >
           <Probe />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(capturedNav).toBeDefined();
     capturedNav!('/replay?task_id=99');
@@ -133,7 +134,7 @@ describe('ModuleRouting & Prefix Isolation', () => {
 
     navigateSpy.mockClear();
     renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <ModuleUserProvider
           value={{
             user: null,
@@ -144,7 +145,7 @@ describe('ModuleRouting & Prefix Isolation', () => {
         >
           <Probe />
         </ModuleUserProvider>
-      </MemoryRouter>
+      </StaticRouter>
     );
     capturedNav!('/replay?task_id=99');
     expect(navigateSpy).toHaveBeenLastCalledWith('/replay?task_id=99', undefined);

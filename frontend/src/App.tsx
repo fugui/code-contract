@@ -76,6 +76,16 @@ export interface AppProps {
   isEmbedded?: boolean;
 }
 
+// 服务端只输出重定向目标，浏览器接管后再替换历史记录。
+function RouteRedirect({ target }: { target: string }) {
+  return (
+    <>
+      <div hidden data-testid="legacy-redirect" data-target={target} />
+      {typeof window !== 'undefined' && <Navigate to={target} replace />}
+    </>
+  );
+}
+
 /**
  * 历史路由无损重定向组件：完整保留所有 Query 参数，平滑跳转至新路由
  */
@@ -83,12 +93,7 @@ export const LegacyRouteRedirect: React.FC<{ to: string }> = ({ to }) => {
   const location = useLocation();
   const search = location.search || '';
   const target = `${to}${search}`;
-  return (
-    <>
-      <div data-testid="legacy-redirect" data-target={target} style={{ display: 'none' }} />
-      <Navigate to={target} replace />
-    </>
-  );
+  return <RouteRedirect target={target} />;
 };
 
 /**
@@ -111,12 +116,7 @@ export const ArchitectureRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ i
     }
     const qs = nextParams.toString();
     const target = resolveModulePath(`/topology${qs ? `?${qs}` : ''}`, Boolean(isEmbedded));
-    return (
-      <>
-        <div data-testid="legacy-redirect" data-target={target} style={{ display: 'none' }} />
-        <Navigate to={target} replace />
-      </>
-    );
+    return <RouteRedirect target={target} />;
   }
   return <ArchitectureWorkbenchPage />;
 };
@@ -163,12 +163,7 @@ export const ProtoDocsRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ isEm
     nextParams.delete('tab');
     const qs = nextParams.toString();
     const target = `${resolveModulePath(`/proto-catalog${qs ? `?${qs}` : ''}`, Boolean(isEmbedded))}${location.hash || ''}`;
-    return (
-      <>
-        <div data-testid="legacy-redirect" data-target={target} style={{ display: 'none' }} />
-        <Navigate to={target} replace />
-      </>
-    );
+    return <RouteRedirect target={target} />;
   }
   return <ProtoDocsWorkbenchPage />;
 };
@@ -188,12 +183,7 @@ export const ProtoSourcesRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ i
     nextParams.delete('view');
     const qs = nextParams.toString();
     const target = `${resolveModulePath(`/proto-pipeline${qs ? `?${qs}` : ''}`, Boolean(isEmbedded))}${hash}`;
-    return (
-      <>
-        <div data-testid="legacy-redirect" data-target={target} style={{ display: 'none' }} />
-        <Navigate to={target} replace />
-      </>
-    );
+    return <RouteRedirect target={target} />;
   }
 
   nextParams.delete('view');
@@ -201,12 +191,7 @@ export const ProtoSourcesRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ i
   nextParams.set('docs_view', 'sources');
   const qs = nextParams.toString();
   const target = `${resolveModulePath(`/proto-docs${qs ? `?${qs}` : ''}`, Boolean(isEmbedded))}${hash}`;
-  return (
-    <>
-      <div data-testid="legacy-redirect" data-target={target} style={{ display: 'none' }} />
-      <Navigate to={target} replace />
-    </>
-  );
+  return <RouteRedirect target={target} />;
 };
 
 /**
@@ -254,12 +239,7 @@ export const SchemasRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ isEmbe
 
   const qs = nextParams.toString();
   const target = `${resolveModulePath(`${baseRedirectPath}${qs ? `?${qs}` : ''}`, Boolean(isEmbedded))}${hash}`;
-  return (
-    <>
-      <div data-testid="legacy-redirect" data-target={target} style={{ display: 'none' }} />
-      <Navigate to={target} replace />
-    </>
-  );
+  return <RouteRedirect target={target} />;
 };
 
 const renderNavIcon = (path: string) => {
@@ -362,7 +342,7 @@ export const EmbeddedRoutes: React.FC = () => {
       <Route path="/admin/settings" element={<AdminSettingsPage />} />
       <Route path={`${MODULE_BASE_PATH}/admin/settings`} element={<AdminSettingsPage />} />
 
-      <Route path="*" element={<Navigate to={defaultTarget} replace />} />
+      <Route path="*" element={<RouteRedirect target={defaultTarget} />} />
       </Routes>
       </React.Fragment>
     </div>
@@ -509,7 +489,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             <Route path="/schemas" element={<SchemasRouteWrapper />} />
             <Route path="/agents" element={<AgentManagementPage />} />
             <Route path="/admin/settings" element={<AdminSettingsPage />} />
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            <Route path="*" element={<RouteRedirect target="/dashboard" />} />
           </Routes>
           </React.Fragment>
         </div>
