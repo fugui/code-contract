@@ -2634,6 +2634,42 @@ body {
   max-width: 900px;
 }
 
+.code-guide-notice-box {
+  background: var(--color-warning-subtle);
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-md);
+  padding: 1rem 1.25rem;
+}
+
+.code-guide-notice-box__header {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.code-guide-notice-box__title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-guide-notice-box__list {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.825rem;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.code-guide-notice-box__list strong {
+  color: var(--color-text-primary);
+}
+
 .code-guide-steps-grid {
   display: flex;
   flex-direction: column;

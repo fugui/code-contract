@@ -40,9 +40,31 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
         </div>
         <h3 className="code-guide-header__title">code-contract-agent 部署与快速接入</h3>
         <p className="code-guide-header__desc">
-          <code>code-contract-agent</code> 是部署在业务宿主机或测试虚机上的无状态常驻探针。基于 Linux 内核 eBPF 技术，实现免重启的进程RPC 报文捕获、精准套接字追踪与排他录制重放。
+          <code>code-contract-agent</code> 是部署在业务宿主机或测试虚机上的无状态常驻探针。基于 Linux 内核 eBPF 技术，实现内核级进程 RPC 报文捕获、精准套接字追踪与排他录制重放。
           只需完成以下 4 个步骤，即可将您的私有开发机或测试环境纳管至平台。
         </p>
+      </div>
+
+      {/* 部署前提与运行须知 */}
+      <div className="code-guide-notice-box" data-testid="guide-runtime-notice">
+        <div className="code-guide-notice-box__header">
+          <span className="code-badge code-badge--warning">部署前提与运行须知</span>
+          <span className="code-guide-notice-box__title">接入前请确认以下内核与进程运行边界</span>
+        </div>
+        <ul className="code-guide-notice-box__list">
+          <li>
+            <strong>宿主机需启用 Cgroup v2：</strong>出站连接拦截（<code>cgroup/connect4</code> 与 <code>sock_ops</code>）依赖宿主机启用 cgroup v2（通常挂载于 <code>/sys/fs/cgroup</code>）；未启用时 <code>--doctor</code> 第 <code>[5/5]</code> 项将报错，预挂载探针会返回 <code>ERROR</code> 而非静默降级。
+          </li>
+          <li>
+            <strong>首次重连与重启 0ms 接管边界：</strong>Agent 纳管前已建立的存量 TCP 长连接会提示 <code>NEED_RECONNECT</code>，需重启一次业务进程以切入 eBPF 代理通道；此后再次重启进程，内核将在启动瞬间 0ms 自动接管，不再反复提示重连。
+          </li>
+          <li>
+            <strong>进程类型与协议栈范围：</strong>原生编译二进制（如 C++/Go，<code>/proc/&lt;pid&gt;/comm</code> 为自身程序名）重启时享受内核 0ms 自动接管；通用解释器进程（<code>java</code>/<code>python</code>/<code>node</code>/<code>bash</code> 等）为防误劫持同机其他进程，回退至 2 秒周期扫描。当前出站代理拦截面向 <strong>IPv4 (<code>AF_INET</code>)</strong> TCP 连接。
+          </li>
+          <li>
+            <strong>版本同步与 <code>setcap</code> 维护：</strong>平台服务端升级若涉及探针变更，请在目标主机重新拉取最新二进制并重启 Agent；若采用 <code>setcap</code> 免 <code>sudo</code> 运行，每次替换二进制文件后需重新执行一次 <code>setcap</code> 授权。
+          </li>
+        </ul>
       </div>
 
       <div className="code-guide-steps-grid">
@@ -66,7 +88,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
               >
                 📥 浏览器直接下载 (Linux amd64)
               </a>
-              <span className="code-text-muted code-text-xs">单二进制约 12MB，无外部运行依赖</span>
+              <span className="code-text-muted code-text-xs">单二进制约 14MB，无外部运行依赖</span>
             </div>
 
             <div className="code-cmd-block code-mt-sm">
@@ -94,13 +116,13 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
             <span className="code-step-number">2</span>
             <div className="code-step-title-group">
               <h4 className="code-step-title">环境与内核特权就绪诊断 (Doctor)</h4>
-              <span className="code-step-subtitle">验证 Linux 内核版本 (&ge; 5.8) 及 eBPF 探针特权完整性</span>
+              <span className="code-step-subtitle">验证 Linux 内核版本 (&ge; 5.8)、eBPF 特权及 Cgroup v2 挂载完整性</span>
             </div>
           </div>
 
           <div className="code-guide-step-card__body">
             <p className="code-step-p">
-              在首次启动前，建议运行 <code>--doctor</code> 诊断模式。Agent 将自动体检内核支持情况、Capabilities 权限与 <code>/sys/fs/bpf</code> 挂载状态：
+              在首次启动前，建议运行 <code>--doctor</code> 诊断模式。Agent 将自动体检内核支持情况、Capabilities 权限、<code>/sys/fs/bpf</code> 与 Cgroup v2 挂载状态：
             </p>
 
             <div className="code-cmd-block">
@@ -123,19 +145,23 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
             <div className="code-guide-doctor-items code-mt-sm">
               <div className="code-doctor-pill">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[1/4] Linux 操作系统支持</span>
+                <span>[1/5] Linux 操作系统支持</span>
               </div>
               <div className="code-doctor-pill">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[2/4] 内核版本 &ge; 5.8 (BPF RingBuf)</span>
+                <span>[2/5] 内核版本 &ge; 5.8 (BPF RingBuf)</span>
               </div>
               <div className="code-doctor-pill">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[3/4] CAP_BPF / sudo 权限完整</span>
+                <span>[3/5] CAP_BPF / sudo 权限完整</span>
               </div>
               <div className="code-doctor-pill">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[4/4] /proc 与 /sys/fs/bpf 虚拟挂载</span>
+                <span>[4/5] /proc 与 /sys/fs/bpf 虚拟挂载</span>
+              </div>
+              <div className="code-doctor-pill" data-testid="doctor-pill-cgroupv2">
+                <span className="code-status-dot code-status-dot--online" />
+                <span>[5/5] Cgroup v2 挂载路径探测 (出站劫持必需)</span>
               </div>
             </div>
           </div>
@@ -194,6 +220,11 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
                     <td>预设私有认领码（留空将自动在控制台打印一次性认领凭证）</td>
                     <td>选填</td>
                   </tr>
+                  <tr>
+                    <td><code>--root-path</code></td>
+                    <td>可选工作目录前缀过滤（同机多套环境时用于进程与 CSG 隔离）</td>
+                    <td>选填（同机多环境推荐）</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -201,11 +232,11 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
             <div className="code-log-preview-box code-mt-sm">
               <span className="code-log-preview-box__title">💡 终端启动日志示例（请关注认领码 ClaimCode）：</span>
               <pre className="code-log-preview-box__content code-font-mono">
-{`[Agent] 启动 code-contract-agent 版本: v0.3.0 (GitCommit: dev, BuildTime: 2026-11-16)
+{`[Agent] 启动 code-contract-agent 版本: v0.x.x (GitCommit: ..., BuildTime: ...)
 [Agent] 监听地址: 0.0.0.0:9091, 白名单: [${host} 127.0.0.1]
 [Agent] 认领码 (ClaimCode): c7a8b9f2e1
 [Agent] 实例 BootID: e702ba7c-728b-4a55-a226-c116c49ce3ea
-[Agent] [✓] 内核特权检测通过: CAP_BPF, CAP_NET_ADMIN, CAP_SYS_ADMIN 均就绪`}
+[Agent] [✓] 内核特权检测通过: EUID=0 (Full root privileges)`}
               </pre>
             </div>
 

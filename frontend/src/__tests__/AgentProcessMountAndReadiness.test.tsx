@@ -406,13 +406,23 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     // 验证 INSTALL Tab 内容面板
     expect(html).toContain('data-testid="agent-install-guide-pane"');
     expect(html).toContain('code-contract-agent 部署与快速接入');
+    expect(html).toContain('data-testid="guide-runtime-notice"');
+    expect(html).toContain('Cgroup v2');
+    expect(html).toContain('NEED_RECONNECT');
+    expect(html).toContain('0ms');
+    expect(html).toContain('IPv4');
+    expect(html).toContain('setcap');
     expect(html).toContain('data-testid="guide-step-download"');
     expect(html).toContain('data-testid="direct-download-btn"');
     expect(html).toContain('data-testid="copy-curl-btn"');
     expect(html).toContain('curl -fsSL');
     expect(html).toContain('data-testid="guide-step-doctor"');
     expect(html).toContain('sudo ./code-contract-agent --doctor');
+    expect(html).toContain('[1/5]');
+    expect(html).toContain('[5/5]');
+    expect(html).toContain('data-testid="doctor-pill-cgroupv2"');
     expect(html).toContain('data-testid="guide-step-start"');
+    expect(html).toContain('--root-path');
     expect(html).toContain('sudo ./code-contract-agent --listen 0.0.0.0:9091');
     expect(html).toContain('data-testid="guide-advance-setcap"');
     expect(html).toContain('配置 Linux Capabilities 实现普通用户免 sudo 运行');
