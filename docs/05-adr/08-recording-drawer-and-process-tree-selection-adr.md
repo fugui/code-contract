@@ -1,7 +1,9 @@
 # ADR-08: 协同录制抽屉重构与进程树选择器设计 (Recording Drawer & Process Tree Selection)
 
 ## 1. 状态 (Status)
-**已采纳 (Accepted)** - 2026-11-01
+- **决策状态**：`Partially Superseded`
+- **条款调整**　选择器保留，双工作台录制流程见 [ADR-11](./11-single-process-bidirectional-capture-and-recording-ux-adr.md)。
+- **日期**：2026-11-01
 
 ## 2. 背景与问题定义 (Context & Problem Statement)
 在流量录制工作台（`RecordingWorkbenchPage`）中，用户点击「发起协同录制」时，原界面采用居中模态对话框（`Modal width="lg"`），在实际研发展开与可用性评审中暴露出以下三项严重痛点：

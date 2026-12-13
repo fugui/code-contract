@@ -3,7 +3,8 @@
 - **文档编号**：`16-multi-implementation-service-contract-adr.md`
 - **文档版本**：v2.0.0
 - **日期**：2026-11-13
-- **状态**：已采纳 (Accepted)，M20 已实施并迭代升级（支持自定义运行期发布名）
+- **决策状态**：`Partially Superseded`
+- **条款调整**　保留接口库归属与实现进程互异约束。发布名见 [ADR-34](./34-runtime-service-instance-naming-convention-adr.md)，绑定校验见 [ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)。
 - **关联特性**：`F-01`（三级架构元素建模）、`F-02`（物理进程蓝图与模块服务契约）、`F-04`（分层复合架构拓扑）、`F-05`（实测调用拓扑还原与一致性验证）、`F-12`（重放与 Mock）
 - **关联设计**：[`docs/02-design/03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) §1–§5、[`docs/02-design/05-database-schema.md`](../02-design/05-database-schema.md)
 - **演进关系**：**修订 A-05（全局唯一 PROVIDE）**，将其收窄为「独占契约 (`EXCLUSIVE`) 及自定义唯一发布名实现 (`ALIASED`) 全局唯一供给」，同名共享实现按 `(contract_id, impl_key)` 唯一并受 `A-09` 进程互斥约束；保持 A-03、A-04 对业务模块的约束不变。

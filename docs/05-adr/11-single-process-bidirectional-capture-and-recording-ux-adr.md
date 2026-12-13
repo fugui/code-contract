@@ -3,10 +3,11 @@
 - **文档编号**：`11-single-process-bidirectional-capture-and-recording-ux-adr.md`
 - **文档版本**：v1.0.0
 - **日期**：2026-11-03
-- **状态**：已提议待检视 (Proposed for M12) — **局部修订 [`ADR-02`](./02-ebpf-hook-and-dual-subsystem-adr.md)、[`ADR-08`](./08-recording-drawer-and-process-tree-selection-adr.md) 与 [`ADR-09`](./09-arch-process-ssot-and-ebpf-premount-standby-adr.md)**
+- **决策状态**：`Accepted`
+- **修订范围**　双向采集与协同录制调整了 [ADR-02](./02-ebpf-hook-and-dual-subsystem-adr.md)、[ADR-08](./08-recording-drawer-and-process-tree-selection-adr.md)、[ADR-09](./09-arch-process-ssot-and-ebpf-premount-standby-adr.md) 的相关条款。
 - **关联特性**：`F-08`（自动预挂载与精准存量连接诊断）、`F-09`（目标 PID 默认全出站透明代理与按需入站预热）、`F-10`（`StreamFramer` SIMD 滑窗紧缩）、`F-11`（单/多进程开箱即用双录与会话归属闭环）、`F-12`（历史 `EGRESS` 端点并集重放与写前魔术字零外泄守卫）、`F-15.4`（智能默认预勾选与文案消歧）、`F-15.5`（`/agents` 挂载台账修复与跨页双向深链）
 - **关联设计**：[`01-system-architecture.md` §4.2~§4.3](../02-design/01-system-architecture.md)、[`02-data-plane-and-cros-rpc-engine.md` §1~§3](../02-design/02-data-plane-and-cros-rpc-engine.md)、[`04-control-plane-and-web-console.md` §1.2~§1.3 & §4.5](../02-design/04-control-plane-and-web-console.md)
-- **关联契约与作战卡**：[`01-http-api-contract.md` §2.4 & §3](../03-api/01-http-api-contract.md)、[`13-m12-bidirectional-capture-and-agent-recording-ux.md`](../04-tasks/13-m12-bidirectional-capture-and-agent-recording-ux.md) (M12)
+- **关联契约与交付记录**：[`01-http-api-contract.md` §2.4 & §3](../03-api/01-http-api-contract.md)、[M12](../04-tasks/02-archive/02-m6-m13-recording.md#m12)
 
 ---
 

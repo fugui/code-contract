@@ -1,7 +1,7 @@
 # CSG 端口绑定协议（GET_BIND_ADDR / FREE_BIND_ADDR）实测与源码参考
 
 > 数据来源：DOPRA vendor drop（`DOPRA DDM/DOPRA_DDM_DEV/`）源码逐行核验 + 2026-11-30 两台现网 `DophiServer` 环境（`192.4.4.48:31805` `userId=5` 与 `10.29.92.80:31806` `userId=6`）逐字节抓包/短连接探测实测验证。  
-> 对应实现：[`pkg/csgdlink/protocol.go`](../../pkg/csgdlink/protocol.go)、[`pkg/csgmock/mockserver.go`](../../pkg/csgmock/mockserver.go)、[`demo/cmd/csgserver/main.go`](../../demo/cmd/csgserver/main.go)（里程碑 [`M51`](../04-tasks/53-m51-csgmock-bind-addr-and-replay-closure.md)）。
+> 对应实现：[`pkg/csgdlink/protocol.go`](../../pkg/csgdlink/protocol.go)、[`pkg/csgmock/mockserver.go`](../../pkg/csgmock/mockserver.go)、[`demo/cmd/csgserver/main.go`](../../demo/cmd/csgserver/main.go)（里程碑 [M51](../04-tasks/02-archive/07-m46-m52-replay.md#m51)）。
 
 ---
 

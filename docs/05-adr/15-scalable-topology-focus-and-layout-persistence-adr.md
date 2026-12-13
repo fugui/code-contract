@@ -3,10 +3,11 @@
 - **文档编号**：`15-scalable-topology-focus-and-layout-persistence-adr.md`
 - **文档版本**：v1.3.0（经架构深度检视加固，且多级框中框展开部分已由 ADR-17 演进升级）
 - **日期**：2026-11-13
-- **状态**：已采纳 (Accepted)（局部渲染交互已由 [`ADR-17`](./17-topology-single-layer-drilldown-and-layout-ux-adr.md) 演进替代）
+- **决策状态**：`Partially Superseded`
+- **条款调整**　保留作用域位置记忆，框中框交互由 [ADR-17](./17-topology-single-layer-drilldown-and-layout-ux-adr.md) 替代。
 - **关联特性**：`F-04`（分层复合架构拓扑与一致性画布）、`F-04.1`（C4 渐进式钻取、容器下钻聚焦与 N-Hop 邻域视图）、`F-04.2`（多维切片过滤、聚光灯降噪、高扇入折叠与搜索飞跃）、`F-04.3`（位置记忆混合布局引擎与公私双层布局持久化）、`SC-11`（大规模拓扑端到端验收）
 - **关联设计**：[`docs/02-design/03-architecture-elements-and-topology.md` §6](../02-design/03-architecture-elements-and-topology.md)、[`docs/02-design/05-database-schema.md` §3.7](../02-design/05-database-schema.md)、[`docs/03-api/01-http-api-contract.md` §2.2](../03-api/01-http-api-contract.md)
-- **关联作战卡**：[`docs/04-tasks/20-m19-scalable-topology-focus-and-layout-persistence.md`](../04-tasks/20-m19-scalable-topology-focus-and-layout-persistence.md)（M19）、[`docs/04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md`](../04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md)（M21）
+- **关联交付记录**：[M19](../04-tasks/02-archive/03-m14-m21-governance.md#m19)、[M21](../04-tasks/02-archive/03-m14-m21-governance.md#m21)
 - **演进关系**：保留 [`ADR-05`](./05-hierarchical-topology-canvas-redesign.md) 的分层模型与边上卷底座，**正式修正并取代 ADR-05 §2 决策项 #3（“手动拖动后的排版不保存”）**；本 ADR 中的「同屏多级框中框嵌套展开（`INCLUDE_CHILDREN`、全局深度滑杆 `L0~Ln`、`全展` 按钮、滚轮语义展开）」部分自 **M21 起已由 [`ADR-17`](./17-topology-single-layer-drilldown-and-layout-ux-adr.md) 演进升级为「单层平铺逐级下钻（Scoped Flat Canvas）」**，其余五段式纯函数管线、LCA 外部邻居代表、有向 N-Hop 邻域、聚光灯、Hub 插头折叠及 `traefik_topology_layouts` 双层持久化底座继续沿用。
 
 ### 修订记录

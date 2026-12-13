@@ -2,7 +2,8 @@
 
 - **文档编号**：`02-ebpf-hook-and-dual-subsystem-adr.md`
 - **日期**：2026-10-29
-- **状态**：已采纳 (Accepted)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　双向采集见 [ADR-11](./11-single-process-bidirectional-capture-and-recording-ux-adr.md)，传输驱动与 Mesh 见 [ADR-22](./22-pluggable-transport-driver-and-mesh-capture-adr.md)、[ADR-23](./23-dophi-mesh-uprobe-bypass-capture-adr.md)。
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)
 
 ---

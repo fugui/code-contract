@@ -15,7 +15,7 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all build install frontend backend agent clean clean-bin run test test-unit test-db-gc lint lint-arch reset-db
+.PHONY: all build install frontend backend agent clean clean-bin run test test-unit test-db-gc lint lint-arch lint-docs reset-db
 
 # 默认运行目标
 all: build
@@ -83,10 +83,13 @@ run: build
 	./$(BINARY)
 
 # 执行前端静态代码检查与类型校验
-lint: $(NODE_MODULES)
+lint: $(NODE_MODULES) lint-docs
 	cd $(FRONTEND_DIR) && npm run lint
 	node ../code-common/scripts/check-overlay-guard.mjs $(FRONTEND_DIR)/src
 	$(MAKE) lint-arch
+
+lint-docs:
+	node scripts/check-docs.mjs
 
 # 架构边界、模型前缀、RBAC 路由与 ADR-33 术语自动化门禁（零 DB 依赖）
 lint-arch:

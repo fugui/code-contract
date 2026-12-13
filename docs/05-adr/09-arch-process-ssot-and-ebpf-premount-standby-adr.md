@@ -3,10 +3,11 @@
 - **文档编号**：`09-arch-process-ssot-and-ebpf-premount-standby-adr.md`
 - **文档版本**：v1.1.0（按架构检视与多公共环境边界修订）
 - **日期**：2026-11-02
-- **状态**：已批准待实施 (Approved for M10) — **局部修订 [`ADR-07`](./07-console-ia-restructuring-and-workflow-workbench-adr.md) 决策项 #5**
+- **决策状态**：`Partially Superseded`
+- **条款调整**　纳管默认状态 `DISARMED` 见 [ADR-24](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)，多对多绑定见 [ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)，多环境挂载见 [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md)。
 - **关联特性**：`F-02`（架构物理进程蓝图、模块装载与多环境 `1:1` 挂载覆盖）、`F-04`（物理部署拓扑去 Agent 化直推与可选环境端点叠加）、`F-08`（多进程预挂载供给、PID 定位与存量连接前置就绪诊断）、`F-09`（eBPF 按需入站钩子、出站三态代理闸门与优雅排水）、`F-11`（免重连亚秒级协同录制与架构快照）、`F-12`/`F-13`（既有代理长连接重放帧级 Mock 接管与零外泄门禁）、`F-15.3` ~ `F-15.5`（三工作台统一分组进程树）
 - **关联设计**：[`01-system-architecture.md` §3~§5](../02-design/01-system-architecture.md)、[`02-data-plane-and-cros-rpc-engine.md` §2~§3](../02-design/02-data-plane-and-cros-rpc-engine.md)、[`03-architecture-elements-and-topology.md` §3~§4](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md` §1 & §4](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md` §3~§5](../02-design/05-database-schema.md)
-- **关联契约与作战卡**：[`01-http-api-contract.md` §2.2 / §2.4~§2.6 / §3](../03-api/01-http-api-contract.md)、[`11-m10-arch-process-blueprint-and-premount-workflow.md`](../04-tasks/11-m10-arch-process-blueprint-and-premount-workflow.md) (M10)
+- **关联契约与交付记录**：[`01-http-api-contract.md` §2.2 / §2.4~§2.6 / §3](../03-api/01-http-api-contract.md)、[M10](../04-tasks/02-archive/02-m6-m13-recording.md#m10)
 
 ---
 

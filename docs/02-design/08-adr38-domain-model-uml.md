@@ -56,7 +56,7 @@ flowchart LR
         AG["Agent (SHARED / PRIVATE)"]
         APG["ArchProcessGroup (进程分组)"]
         PROC["Process (contract_processes)<br/>observed_exe_path / observed_loaded_libs (.so)"]
-        MPB["ModuleProcessBinding (N:M 桥表)<br/>ARTIFACT_MATCH / SO_MAP_MATCH / PROTO_INFERRED"]
+        MPB["ModuleProcessBinding (N:M 桥表)<br/>ARTIFACT_MATCH / PROTO_INFERRED"]
         SP["ServicePlacement (物理放置事实)"]
         PD["ProcessDependency (CSG_SUB / RPC_OBSERVED)"]
         AG --> PROC
@@ -70,7 +70,7 @@ flowchart LR
     PAE == "桥 1：设计期归属物化<br/>(repo_id, subdirectory) 最长前缀匹配<br/>+ GitRepo.subsystem_element_id 回退" ==> PF
     GR -. "subsystem_element_id 回退" .-> PAE
     PS == "桥 2：ADR-34 四级撮合 + Tier 1c SupplyHint<br/>MATCHED_EXACT & BUSINESS → 自动认领" ==> MS
-    PAE == "桥 3：N:M 逻辑↔物理桥<br/>三通道高置信自动绑定" ==> MPB
+    PAE == "桥 3：N:M 逻辑↔物理桥<br/>双通道高置信自动绑定" ==> MPB
     PD == "桥 4：dep_synthesis 自动升维<br/>单模块进程直落 / 多模块 RPC 归因" ==> MD
     PF -. "ImportsJSON (仅只读 SCHEMA_IMPORT 图层<br/>严禁混入 ModuleDependency)" .-> MD
     SP --> MS
@@ -80,7 +80,7 @@ flowchart LR
 
 1. **桥 1（设计期归属物化）**：`code-bench` 的 `(repo_id, subdirectory)` 本质上就是代码仓目录到模块的所有权声明；把算出的归属直接物化到 `contract_proto_files`（含 `owner_subsystem_element_id` 回退），`4,103` 个 Proto 与 `274` 个服务立刻知道自己属于哪个模块或子系统。
 2. **桥 2（双层台账 + Tier 1c `SupplyHint`）**：坚持设计期 `{package}.{Service}` 与运行期 `<ShortServiceName>-<InstanceName>`（`ADR-34`）双层分离；在 `Enroll` 时用宿主进程的模块/仓线索去消歧多包同名短名冲突，高置信唯一命中即自动认领 `ModuleService`。
-3. **桥 3（逻辑↔物理 N:M 自动化）**：通过 `ARTIFACT_MATCH`、`SO_MAP_MATCH`、`PROTO_INFERRED` 三通道高置信收敛 `ModuleProcessBinding`，并把已知的模块/仓绑定反过来喂给桥 2 做 `SupplyHint` 消歧，形成正反馈飞轮。
+3. **桥 3（逻辑↔物理 N:M 自动化）**：通过 `ARTIFACT_MATCH` 和 `PROTO_INFERRED` 双通道高置信收敛 `ModuleProcessBinding`，并把已知的模块/仓绑定反过来喂给桥 2 做 `SupplyHint` 消歧，形成正反馈飞轮。
 4. **桥 4（物理→逻辑依赖自动合成 + Schema 分层隔离）**：认领与进程绑定到位后，`dep_synthesis` 自动把运行期 `ProcessDependency` 合成为模块间 `ModuleDependency`；同时 `ProtoFile.imports_json` 只在独立只读图层 `SCHEMA_IMPORT` 展示，绝不污染 RPC 调用依赖。
 
 ---
@@ -292,7 +292,7 @@ classDiagram
             +uint product_id
             +uint module_element_id
             +uint64 arch_process_id FK
-            +string binding_source "MANUAL|ARTIFACT_MATCH|SO_MAP_MATCH|PROTO_INFERRED|CLAIM_AUTO"
+            +string binding_source "MANUAL|ARTIFACT_MATCH|PROTO_INFERRED|CLAIM_AUTO"
             +string confidence "HIGH | MEDIUM | LOW"
             +string artifact_hint
         }
@@ -469,12 +469,12 @@ classDiagram
 
 ---
 
-### 3.2 第二页：运行期收敛链（三通道绑进程 + `Tier 1c SupplyHint` + 双层服务自动认领）
+### 3.2 第二页：运行期收敛链（双通道绑进程 + `Tier 1c SupplyHint` + 双层服务自动认领）
 
 **讲解要点**：
 - **双层台账（拍板 `Q1`）**：`ProtoOperation` 管设计期 `{package}.{Service}`；`contract_module_services` 严守 `ADR-34` 线网真实名 `<ShortServiceName>-<InstanceName>`（如 `AccountService-LocalAccountService`），绝不在编译期盲插假服务。
 - **飞轮闭环（`D8` + `D4`）**：
-  1. 进程可以通过通道 1（可执行产物 `ARTIFACT_MATCH`）、通道 2（动态库 `.so` `SO_MAP_MATCH`）或通道 3（已归属 `ProtoFile` 反推 `PROTO_INFERRED`）高置信绑定到模块；
+  1. 进程可以通过通道 1（可执行产物 `ARTIFACT_MATCH`）或通道 3（已归属 `ProtoFile` 反推 `PROTO_INFERRED`）高置信绑定到模块；
   2. 多包同名短名冲突（`Tier 1c`）时，用进程已高置信归属的模块/仓集合构造 `ProtoMatchSupplyHint`，与候选 `.proto` 的 `(owner_element_id, platform_repo_id)` 做**模块级 → 仓级分层交集**，唯一命中直接升格 `EXACT`；
   3. 当 `ProtoFile.owner_match_status == MATCHED_EXACT` 且 `ModuleKind == BUSINESS` 时，`Enroll` 自动落定 `ModuleService(auto_claimed=true)` 并反向补全 `ModuleProcessBinding(CLAIM_AUTO)`。
 
@@ -507,7 +507,7 @@ classDiagram
         +uint64 id
         +uint module_element_id
         +uint64 arch_process_id
-        +string binding_source "ARTIFACT | SO_MAP | PROTO_INFERRED | CLAIM_AUTO"
+        +string binding_source "MANUAL | ARTIFACT_MATCH | PROTO_INFERRED | CLAIM_AUTO"
         +string confidence "HIGH | MEDIUM | LOW"
     }
     class ProtoMatchSupplyHint {
@@ -545,7 +545,7 @@ classDiagram
     Process "1" *-- "0..*" ServicePlacement : process_id
     ModuleService "1" *-- "0..*" ServicePlacement : module_service_id
     ModuleProcessBinding ..> ProtoMatchSupplyHint : 贡献 ConfidentModuleIDs / RepoIDs
-    Process ..> ProtoMatchSupplyHint : 贡献 SO_MAP / ARTIFACT 精确信号
+    Process ..> ProtoMatchSupplyHint : 贡献唯一模块的精确可执行产物匹配
     ProtoMatchSupplyHint ..> ProtoMatchIndex : Tier 1c 模块/仓交集消歧
     ProtoMatchIndex ..> ModuleService : EXACT 且 MATCHED_EXACT & BUSINESS → auto_claimed=true
 ```
@@ -654,7 +654,7 @@ stateDiagram-v2
     note right of MATCHED_EXACT
         唯一全自动准入态 (当 ModuleKind == BUSINESS) -
         1. 允许 Enroll 自动认领 ModuleService
-        2. 允许三通道 PROTO_INFERRED 自动进程绑定
+        2. 允许通道 3 PROTO_INFERRED 自动进程绑定
         3. 允许 Tier 1c SupplyHint 消歧
         (若为 CONTRACT_LIB 则分流至 ServiceContract)
     end note
@@ -708,7 +708,7 @@ sequenceDiagram
         Note over Agent,Enroll: 阶段二：运行期发现、Tier 1c 消歧与双层自动收敛（P1 / M65）
         Agent->>Enroll: 上报运行进程、exe 路径、.so 列表、CSG PUB/SUB
         Enroll->>Enroll: 创建/刷新 ArchProcess, Process, ServicePlacement<br/>写入线网 ModuleService (ShortSvc-Inst)
-        Enroll->>Enroll: BuildProcessSupplyHints()<br/>(确认绑定 > SO_MAP > 精确 ARTIFACT，禁模糊前缀)
+        Enroll->>Enroll: BuildProcessSupplyHints()<br/>(确认绑定、唯一模块精确 ARTIFACT，禁模糊前缀)
         Enroll->>Enroll: ProtoMatchIndex.MatchWithHint(svcName, recOps, hint)
         alt Tier 1c 短名冲突但模块/仓交集唯一 (len == 1)
             Enroll->>Enroll: 升格 Confidence = EXACT (SUPPLY_HINT_MODULE / REPO)
@@ -774,7 +774,7 @@ sequenceDiagram
 | **`O-3` 物理一致性 `I4'`** | 自动认领服务严格同步校验并补齐宿主进程的 `ModuleProcessBinding`；若与高置信信号冲突则退回收件箱 | `enroll.go` / `auto_claim.go` |
 | **`O-4` 人工优先于自动** | **4 道防覆盖锁**：① `ProtoFile.owner_manual_override = true`；② `ModuleService.claim_locked = true`；③ `ignored_binding_recs` 列表；④ `DependencyDecision` (`IGNORED`/`VIOLATION`) | 全链路自动算子 |
 | **`O-5` 子系统回退红线** | `MATCHED_SUBSYSTEM_FALLBACK` 时 `owner_element_id` 必为 `NULL`，**严禁**被 `Enroll` 自动认领、自动进程绑定、`Tier 1c` 模块交集及 `dep_synthesis` 引用 | [`proto_ownership.go`](../../internal/server/topology/proto_ownership.go)、[`schema_imports.go`](../../internal/server/topology/schema_imports.go) |
-| **`O-6` `SupplyHint` 严禁模糊** | `MatchWithHint` 仅允许使用确认绑定、`SO_MAP_MATCH` 与精确 `ARTIFACT_MATCH`（严禁 4 字符模糊匹配），且交集必须 `len == 1` 才升格 `EXACT` | [`proto_match.go`](../../internal/server/topology/proto_match.go)、[`auto_claim.go`](../../internal/server/topology/auto_claim.go) |
+| **`O-6` `SupplyHint` 严禁模糊** | `MatchWithHint` 仅允许使用确认绑定与唯一模块的精确 `ARTIFACT_MATCH`（严禁 4 字符模糊匹配），且交集必须 `len == 1` 才升格 `EXACT` | [`proto_match.go`](../../internal/server/topology/proto_match.go)、[`auto_claim.go`](../../internal/server/topology/auto_claim.go) |
 
 ---
 

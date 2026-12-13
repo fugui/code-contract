@@ -1,6 +1,7 @@
 # ADR-12：报文时序因果树、内联甘特瀑布、全链路时序泳道与事务闭包重放架构决策
 
-- **状态**：已批准 (Accepted)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　元数据修复见 [ADR-13](./13-traffic-debug-tree-metadata-hydration-and-ux-repair-adr.md)，调用链术语见 [ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)。
 - **日期**：2026-11-04
 - **决策者**：CodeBench 架构委员会 / `code-traefik` 核心研发组
 - **文档版本**：v1.0.0

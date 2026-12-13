@@ -3,7 +3,9 @@
 - **文档编号**：`24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md`
 - **文档版本**：v1.1.0
 - **日期**：2026-11-25
-- **状态**：✅ 修订定稿待实施 (Accepted — v1.1.0，经架构检视修订 6 项阻断问题，按 M30a / M30b / M31 / M32 分期落地)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　契约匹配见 [ADR-34](./34-runtime-service-instance-naming-convention-adr.md)，物理绑定见 [ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)，环境归属见 [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md)，自动认领见 [ADR-38](./38-proto-ownership-materialization-and-automated-topology-adr.md)。
+- **关联交付记录**　[M30a～M32](../04-tasks/02-archive/05-m28-m32-discovery.md#m30a)
 - **关联特性**：`F-02`（物理进程蓝图与模块服务契约）、`F-05`（实测调用拓扑还原与一致性验证）、`F-08`（进程树选择与就绪诊断）、`F-15`（控制台信息架构）、`F-18`（活体参考文档与契约认领）、`F-28` / `F-31`（Git/MR 门禁与影响面分析）、`F-33`（CSG 现网服务与依赖双层自动发现及蓝图导入）、`F-34`（CSG 三模仿真测试）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **关联 ADR**：[`ADR-09`](./09-arch-process-ssot-and-ebpf-premount-standby-adr.md)、[`ADR-16`](./16-multi-implementation-service-contract-adr.md)、[`ADR-17`](./17-topology-single-layer-drilldown-and-layout-ux-adr.md)、[`ADR-18`](./18-proto-full-lifecycle-and-git-mr-governance-adr.md)、[`ADR-19`](./19-proto-contract-ia-unbundling-and-four-workbenches-adr.md)、[`ADR-21`](./21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-22`](./22-pluggable-transport-driver-and-mesh-capture-adr.md)、[`ADR-23`](./23-dophi-mesh-uprobe-bypass-capture-adr.md)
@@ -31,8 +33,8 @@
 
 1. **极高的冷启动门槛与价值倒挂**：用户安装好 Agent 后面对数百个线上进程与服务；若想发起一次录制或查看物理依赖拓扑，必须先手工创建 `Subsystem` → `FunctionalGroup` → `Module` → `ArchProcessGroup` → `ArchProcess` → 绑定端口 → 挂载 `Process`。
 2. **现网发现隐藏过深且视角倒置（平铺服务列表 vs 进程主轴事实）**：入口深埋于 `Agent 与进程 → 选中单台 Agent → 打开抽屉`，主表以 64B `ServiceName` 平铺（可达数百行）。运行期客观实体是**操作系统进程 (`procName` + `PID`)**，平铺列表既淹没了“机器上有哪些进程、谁是纯客户端进程”，又制造了大量重复宿主进程噪音。
-3. **现行「一键导入」以假模块污染逻辑架构**：[`models/arch.go`](../../models/arch.go) 中 `ModuleService.ModuleID` 与 `ModuleDependency.ConsumerModuleID` 强绑定 `NOT NULL`，导致 [`ImportCSGBlueprint`](../../internal/server/topology/csg_reconcile.go) 被迫要求必选 `Subsystem`，自动创建 `CSG_DISCOVERED` 功能组与 1:1 占位模块 `MOD_<procName>`。而**逻辑架构是人工设计产物，不可能通过端口和进程自动发现**；单物理进程常承载多个逻辑模块（`1 进程 : N 模块`），强行 1:1 造假模块只会污染逻辑树并增加拆分返工成本。
-4. **“静态端口中心论”与“双套孤立认领流”**：仍以 `DefaultListenPort == 0` 隐式代表纯客户端进程，但在 CSG 动态端口与 `dophi_mesh://` 时代服务端也常见 `ListenPort == 0`；同时存在两套割裂的认领/对账逻辑（[`ListClaimableProtoServices`](../../internal/server/topology/claimable_service.go) 与 [`ReconcileLiveCSGWithSSOT`](../../internal/server/topology/csg_reconcile.go)），无法自动回答“哪些现网服务缺 `.proto`、哪些 `.pb` 无人认领、哪些 `.proto` 现网根本没跑”。
+3. **原「一键导入」以假模块污染逻辑架构**：[`models/arch.go`](../../models/arch.go) 中 `ModuleService.ModuleID` 与 `ModuleDependency.ConsumerModuleID` 强绑定 `NOT NULL`，导致 `ImportCSGBlueprint` 被迫要求必选 `Subsystem`，自动创建 `CSG_DISCOVERED` 功能组与 1:1 占位模块 `MOD_<procName>`。而**逻辑架构是人工设计产物，不可能通过端口和进程自动发现**；单物理进程常承载多个逻辑模块（`1 进程 : N 模块`），强行 1:1 造假模块只会污染逻辑树并增加拆分返工成本。
+4. **“静态端口中心论”与“双套孤立认领流”**：仍以 `DefaultListenPort == 0` 隐式代表纯客户端进程，但在 CSG 动态端口与 `dophi_mesh://` 时代服务端也常见 `ListenPort == 0`；同时存在两套割裂的认领/对账逻辑（`ListClaimableProtoServices` 与 `ReconcileLiveCSGWithSSOT`），无法自动回答“哪些现网服务缺 `.proto`、哪些 `.pb` 无人认领、哪些 `.proto` 现网根本没跑”。
 
 ### 1.2 战略反转：以「现网发现」为中心的活体契约流水线 (Discovery-First)
 
@@ -83,7 +85,7 @@ flowchart LR
 | **D6** | **稳定身份锚定与声明/观测分离画像** | 1. **分层身份指纹**：`P1 CmdPattern ➔ P2 identity_fingerprint（exeBase + 入口特征 + 规范化稳定参数，带 fingerprint_version，不含服务名）➔ P3 procName（低置信，需确认）`；多候选不自动绑定；<br>2. **画像分离**：`ArchProcess.declared_role`（人工声明，缺省 `UNKNOWN`）与 `Process.observed_role` / `observed_transports` / `observed_pids`（实例观测） | 跨重启稳定、跨环境可对齐；终结 `DefaultListenPort == 0` 歧义且不再出现跨环境画像互相覆盖 |
 | **D7** | **快照持久化、双模 Diff 与 L1 生命周期对账** | 1. 新增 **`contract_discovery_snapshots`**（`content_hash` 去重、`is_pinned` 基准锁定、留存滚动、入库前脱敏、可见性继承 Agent）；同环境时间轴 Diff 与跨环境 Diff；<br>2. 控制面 **`PhysicalReconciler`** 周期刷新已纳管实例的观测字段，按 `ACTIVE ➔ STALE ➔ RETIRED` 衰减，Agent 离线冻结衰减，对无主身份与孤立 `PROVISIONAL` 进程执行受限 GC | 瞬态探测升级为可追溯资产时间线；L1 不会随时间腐化为过期蓝图 |
 | **D8** | **发现即录制、发现驱动仿真与两阶段渐进归因** | 1. **一键直录 Saga**：纳管事务独立提交 ➔ 抢占租约 ➔ 创建会话 ➔ 下发 Agent，失败按步补偿，带幂等键；录制规格携带 `target_pids[]` 覆盖多实例；<br>2. **发现驱动仿真编排**：基于订阅在线状态推荐 `CLIENT_INJECT` / `PUB_STUB` / `MOCK_SERVER`；<br>3. **两阶段归因**：Stage 1 物理进程级归因（对端优先级：会话 `CSGSnapshots` ➔ 同环境放置端点 ➔ 权威环境唯一放置 ➔ 否则标记 `AMBIGUOUS`）+ `.pb` 解码；Stage 2 逻辑模块级归因，认领后经可续跑的归因任务回补历史 | 未做任何逻辑建模也能获得完整物理调用链与结构化报文；多宿主场景不误归因 |
-| **D9** | **统一契约目录、五态雷达与架构收件箱** | 1. 合并 `claimable_service.go` 与 `csg_reconcile.go` 为**统一契约服务目录**，三级撮合（精确 ➔ DOPRA 规则 ➔ 方法指纹），仅 `EXACT` 自动落定，其余写建议待确认；<br>2. **五态雷达**：现网裸奔 / 无主孤儿 / 纸面僵尸 / 认领后消失 / 放置漂移；<br>3. `/architecture` 新增**架构收件箱**：单宿主认领、多宿主裁决（冗余部署或 `MULTI_IMPL` 拆分）、逻辑依赖反向合成（消费方多模块时给出候选）、MR 门禁现网影响面 | `.proto` 治理与现网事实咬合，消除双轨认领，实现自底向上治理闭环 |
+| **D9** | **统一契约目录、五态雷达与架构收件箱** | 1. 合并 `claimable_service.go` 与 `csg_reconcile.go`（现见 [catalog.go](../../internal/server/topology/catalog.go)）为**统一契约服务目录**，三级撮合（精确 ➔ DOPRA 规则 ➔ 方法指纹），仅 `EXACT` 自动落定，其余写建议待确认；<br>2. **五态雷达**：现网裸奔 / 无主孤儿 / 纸面僵尸 / 认领后消失 / 放置漂移；<br>3. `/architecture` 新增**架构收件箱**：单宿主认领、多宿主裁决（冗余部署或 `MULTI_IMPL` 拆分）、逻辑依赖反向合成（消费方多模块时给出候选）、MR 门禁现网影响面 | `.proto` 治理与现网事实咬合，消除双轨认领，实现自底向上治理闭环 |
 | **D10** | **存量迁移、特性开关与可回滚交付** | 1. 一次性幂等迁移 `MigrateCSGPlaceholderModules` 清理存量 `CSG_DISCOVERED` / `MOD_*`（dry-run 报告、阻断清单、备份可回滚）；<br>2. `ModuleSetting` 特性开关 `discovery.v2_enabled` 控制所有新写路径；<br>3. 旧 `import-blueprint` 委托 `Enroll` 且不再造假模块，连续 14 天零调用后下线 | 逻辑架构“0 假模块”验收可达成；新能力可灰度、可功能回滚 |
 
 ---
@@ -538,7 +540,7 @@ stateDiagram-v2
 
 ### 5.10 统一契约服务目录、五态雷达与架构收件箱
 
-合并 [`claimable_service.go`](../../internal/server/topology/claimable_service.go) 与 [`csg_reconcile.go`](../../internal/server/topology/csg_reconcile.go)，构建**统一契约服务目录**：
+合并 `claimable_service.go` 与 `csg_reconcile.go`，构建**统一契约服务目录**：
 
 1. **三级自动匹配（64B 运行期名 ⇄ `.pb` Service）**：
    - **`EXACT`**：命中 `ProtoOperation.ServiceName` 或既有 `ModuleService.ProtoServiceName` ➔ 自动写入 `proto_service_name`；

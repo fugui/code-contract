@@ -3,7 +3,7 @@
 - **文档编号**：`33-rpc-record-and-call-chain-terminology-unification-adr.md`
 - **文档版本**：v1.1.0
 - **日期**：`2026-11-29`
-- **状态**：✅ 已实施（Implemented —— `M50` 全量交付，五道归零门禁与本地清库重建全部通过）
+- **决策状态**：`Accepted`
 - **关联与演进**：
   - 演进 [`ADR-04`](./04-traffic-storage-partitioning-and-relational-normalization.md)（`contract_traffic_records` 分区表命名）、[`ADR-07`](./07-console-ia-restructuring-and-workflow-workbench-adr.md) / [`ADR-30`](./30-contract-library-and-three-lines-ia-adr.md) / [`ADR-32`](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)（菜单与五线主线命名）、[`ADR-12`](./12-packet-causality-call-tree-and-sequence-ux-adr.md) / [`ADR-13`](./13-traffic-debug-tree-metadata-hydration-and-ux-repair-adr.md)（事务调用树与时序泳道）、[`ADR-25`](./25-noise-service-filtering-and-traffic-denoising-adr.md)（「事务分析折叠」）；
   - 沿用 [`ADR-20`](./20-module-rebranding-code-traefik-to-code-contract-adr.md) 的「零现网包袱干净切换」与「历史文档冻结」原则；
@@ -216,7 +216,7 @@ DROP SEQUENCE IF EXISTS contract_traffic_records_id_seq;
 
 ### 5.3 历史文档冻结
 - `ADR-01` ~ `ADR-32` 与 `docs/04-tasks/02` ~ `51` 属于工程演进历史快照，**不回改正文**；只在直接受影响的 `ADR-04`、`ADR-07`、`ADR-12`、`ADR-13`、`ADR-25`、`ADR-30`、`ADR-32` 顶部元数据区各追加一行：`> 术语演进：本文中的「流量记录 / contract_traffic_records / 事务」已由 ADR-33 统一更名为「RPC 记录 / contract_rpc_records / 调用链」。`
-- 全部改动收口于**活跃基线文档**：`README.md`、`AGENTS.md`（§1.1 术语边界表追加本 ADR 用词铁律，§2 红线 3 改为 `contract_rpc_records`）、`docs/README.md`、`docs/00-prompt/*`、`docs/01-features/*`、`docs/02-design/*`、`docs/03-api/*`、`docs/04-tasks/01-roadmap.md`、`docs/06-ops/*`、`demo/README.md`、`demo/docs/*`；新增作战卡 `docs/04-tasks/52-m50-rpc-record-and-call-chain-terminology.md`。
+- 全部改动收口于**活跃基线文档**：`README.md`、`AGENTS.md`（§1.1 术语边界表追加本 ADR 用词铁律，§2 红线 3 改为 `contract_rpc_records`）、`docs/README.md`、`docs/00-prompt/*`、`docs/01-features/*`、`docs/02-design/*`、`docs/03-api/*`、`docs/04-tasks/01-roadmap.md`、`docs/06-ops/*`、`demo/README.md`、`demo/docs/*`；原任务卡现归入 [M50 交付记录](../04-tasks/02-archive/07-m46-m52-replay.md#m50)。
 
 ---
 

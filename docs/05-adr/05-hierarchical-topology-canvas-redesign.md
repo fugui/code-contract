@@ -3,10 +3,11 @@
 - **文档编号**：`05-hierarchical-topology-canvas-redesign.md`
 - **文档版本**：v1.1.0
 - **日期**：2026-10-31
-- **状态**：已采纳 (Accepted)；**§2 决策项 #3「布局持久化策略」已被 [`ADR-15`](./15-scalable-topology-focus-and-layout-persistence-adr.md) (v1.1.0) 取代**，其余决策继续有效
+- **决策状态**：`Partially Superseded`
+- **条款调整**　布局持久化见 [ADR-15](./15-scalable-topology-focus-and-layout-persistence-adr.md)，单层平铺见 [ADR-17](./17-topology-single-layer-drilldown-and-layout-ux-adr.md)。
 - **关联特性**：`F-04`（静态架构拓扑视图）、`F-05`（实测调用拓扑还原与架构一致性验证）
 - **关联设计**：[`docs/02-design/03-architecture-elements-and-topology.md` §4~§5](../02-design/03-architecture-elements-and-topology.md)、[`docs/02-design/04-control-plane-and-web-console.md` §4](../02-design/04-control-plane-and-web-console.md)
-- **关联作战卡**：[`docs/04-tasks/07-m6-hierarchical-topology-canvas.md`](../04-tasks/07-m6-hierarchical-topology-canvas.md) (M6)
+- **关联交付记录**：[M6](../04-tasks/02-archive/02-m6-m13-recording.md#m6)
 
 ---
 
@@ -175,7 +176,7 @@ flowchart TD
 
 ## 8. 渐进式实施里程碑拆解 (M6 四阶段路线)
 
-详见作战卡 [`07-m6-hierarchical-topology-canvas.md`](../04-tasks/07-m6-hierarchical-topology-canvas.md)：
+详见交付记录 [M6](../04-tasks/02-archive/02-m6-m13-recording.md#m6)：
 - **M6-P1（后端 Graph API 与强 ETag 门禁）**：实现 `graph_topology.go`（零 Agent 物理树、`EffectiveIP` 回退、内容 `SHA-256` `ETag`）与 `GET /api/arch/topology/graph` 路由及隔离库单测；
 - **M6-P2（前端 Vitest 基建与纯函数模型库）**：引入并配置 `vitest` + `@xyflow/react` + `elkjs`，兼容既有前端断言脚本，实现 `hierarchy.ts`、`rollup.ts`（含动态 `VIOLATION` 合成与 `UNATTRIBUTED` LCA 归属）、`metrics.ts`（Tarjan SCC），达成 `>= 90%` 覆盖率；
 - **M6-P3（ELK Inline Worker 与 React Flow v12 复合画布底座）**：实现 `elk.worker.ts`、`useElkLayout.ts`（父先于子排序、跨层拐点全局坐标换算、锚点保持、拖拽动态退化）、嵌套容器/模块/折线边组件、双击下钻与 `L0~Ln` 层级滑杆；

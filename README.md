@@ -140,32 +140,13 @@ code-contract/
 
 ---
 
-## 4. SDD + TDD 研发路线图 (Lifecycle Checklist)
+## 4. 研发与文档
 
-- [x] **阶段一：理念、特性清单与边界明确** (`docs/01-features/`)
-  - [x] [`01-feature-matrix.md`](./docs/01-features/01-feature-matrix.md)（活体契约愿景、五大能力主线、特性矩阵 `F-01~F-54`、验收场景 `SC-01~SC-33` 与 `Non-Goals`）
-  - [x] [`02-living-contract-philosophy.md`](./docs/01-features/02-living-contract-philosophy.md)（系统理念专文：《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》）
-- [x] **阶段二：系统架构与模型设计** (`docs/02-design/`)
-  - [x] [`01-system-architecture.md`](./docs/02-design/01-system-architecture.md)（主从协同、双模运行架构、五线映射、Discovery-First 与共享 Git 四阶段流水线）
-  - [x] [`02-data-plane-and-cros-rpc-engine.md`](./docs/02-design/02-data-plane-and-cros-rpc-engine.md)（CROS RPC 协议栈、纯 Go `pkg/transport` 双驱动与 `dophi_mesh` 全双工 uprobe、Agent 源头降噪、纯 Go `CrosTCP`/`CrosMesh` 监控与二进制 Mock 引擎）
-  - [x] [`03-architecture-elements-and-topology.md`](./docs/02-design/03-architecture-elements-and-topology.md)（三级架构模型 SSOT、多实现服务契约、L0/L1/L2 双态对齐、统一目录五态雷达、架构收件箱与单层平铺拓扑核验）
-  - [x] [`04-control-plane-and-web-console.md`](./docs/02-design/04-control-plane-and-web-console.md)（控制面调度、6 组 15 项控制台 IA、四阶段可视化流水线、只读契约库、静态规范/MR 门禁与非阻断破坏性审计台）
-  - [x] [`05-database-schema.md`](./docs/02-design/05-database-schema.md)（44 张核心 `contract_*` 业务表 + `contract_settings` 配置表、黄金套件与按日范围分区设计）
-  - [x] [`06-agent-observability-and-self-healing-design.md`](./docs/02-design/06-agent-observability-and-self-healing-design.md)（Agent 探针特权感知、体检诊断与全链路闭环自愈设计）
-- [x] **阶段三：接口契约与 TDD 任务分解** (`docs/03-api/`, `docs/04-tasks/`)
-  - [x] [`01-http-api-contract.md`](./docs/03-api/01-http-api-contract.md)（REST/SSE 契约、发现/纳管/四阶段流水线/降噪/破坏性审计、CI/MR 门禁鉴权、主从 HTTP/WS 信道协议与 RBAC 权限矩阵）
-  - [x] [`01-roadmap.md`](./docs/04-tasks/01-roadmap.md)（Milestone 1~45 DAG 拓扑、特性覆盖矩阵与全局质量门禁）
-  - [x] **M1~M45 作战卡全量交付 (100% Completed)**：
-    - **M1~M14 · 协议底座、架构孪生、双向双录、因果树与治理大盘**：[`M1`](./docs/04-tasks/02-m1-crosrpc-and-domain-models.md) · [`M2`](./docs/04-tasks/03-m2-arch-proto-and-agent-control.md) · [`M3`](./docs/04-tasks/04-m3-agent-dataplane-ebpf-and-replay.md) · [`M4`](./docs/04-tasks/05-m4-recording-topology-and-diff-engine.md) · [`M5`](./docs/04-tasks/06-m5-microfrontend-and-e2e-delivery.md) · [`M6`](./docs/04-tasks/07-m6-hierarchical-topology-canvas.md) · [`M7`](./docs/04-tasks/08-m7-proto-schema-deepening-and-nested-contract-workbench.md) · [`M8`](./docs/04-tasks/09-m8-console-ia-restructuring-and-debug-workflow.md) · [`M9`](./docs/04-tasks/10-m9-recording-drawer-and-process-tree-selection.md) · [`M10`](./docs/04-tasks/11-m10-arch-process-blueprint-and-premount-workflow.md) · [`M11`](./docs/04-tasks/12-m11-enhanced-proto-schema-asset-management.md) · [`M12`](./docs/04-tasks/13-m12-bidirectional-capture-and-agent-recording-ux.md) · [`M13`](./docs/04-tasks/14-m13-packet-causality-call-tree-and-sequence-workbench.md) · [`M14`](./docs/04-tasks/15-m14-governance-dashboard-and-ia-restructuring.md)
-    - **M15~M27 · 黄金套件、MR 门禁、单层拓扑、多实现契约与 Proto 活体文档**：[`M15`](./docs/04-tasks/16-m15-golden-contract-suites-and-curation-workbench.md) · [`M16`](./docs/04-tasks/17-m16-design-time-breaking-change-radar.md) · [`M17`](./docs/04-tasks/18-m17-ci-cd-quality-gate-and-automated-enforcement.md) · [`M18`](./docs/04-tasks/19-m18-business-centric-packet-inspector-redesign.md) · [`M19`](./docs/04-tasks/20-m19-scalable-topology-focus-and-layout-persistence.md) · [`M20`](./docs/04-tasks/21-m20-multi-implementation-service-contract.md) · [`M21`](./docs/04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md) · [`M22`](./docs/04-tasks/23-m22-protocompile-layering-and-dependency-graph.md) · [`M23`](./docs/04-tasks/24-m23-living-proto-docs-and-readonly-sources.md) · [`M24`](./docs/04-tasks/25-m24-static-lint-vocabulary-and-duplicate-ast.md) · [`M25`](./docs/04-tasks/26-m25-git-sync-and-monorepo-bundles.md) · [`M26`](./docs/04-tasks/27-m26-mr-gates-notifications-and-compliance-dashboard.md) · [`M27`](./docs/04-tasks/28-m27-proto-ia-unbundling-and-four-workbenches.md)
-    - **M28~M32 · CSG 自动发现、纯 Go Mesh 传输与 Discovery-First 架构对齐**：[`M28`](./docs/04-tasks/29-m28-csg-service-discovery-and-multi-mode-simulation.md) · [`M29`](./docs/04-tasks/30-m29-pluggable-transport-and-mesh-uprobe-capture.md) · [`M30a`](./docs/04-tasks/31-m30a-discovery-workbench-and-snapshot-diff.md) · [`M30b`](./docs/04-tasks/32-m30b-physical-logical-decoupling-and-migration.md) · [`M31`](./docs/04-tasks/33-m31-quick-record-two-stage-attribution-and-catalog-radar.md) · [`M32`](./docs/04-tasks/34-m32-architecture-inbox-dependency-synthesis-and-mr-impact.md)
-    - **M33~M45 · 500+ 平台仓共享缓存、`uService` 全池收敛与四阶段流水线闭环**：[`M33`](./docs/04-tasks/35-m33-shared-git-cache-foundation.md) · [`M34`](./docs/04-tasks/36-m34-platform-repos-pg-collect-and-normalizer.md) · [`M35`](./docs/04-tasks/37-m35-analyze-compile-clean-tree-and-dual-view.md) · [`M36`](./docs/04-tasks/38-m36-conflict-arbitration-blast-radius-and-memfs-retirement.md) · [`M37`](./docs/04-tasks/39-m37-ssot-and-bulk-sync-engine.md) · [`M38`](./docs/04-tasks/40-m38-export-dir-governance-and-stage-b-normalizer.md) · [`M39`](./docs/04-tasks/41-m39-dual-subtab-ia-and-governance-ledger.md) · [`M40`](./docs/04-tasks/42-m40-uservice-normalizer-v2-and-pg-flattening.md) · [`M41`](./docs/04-tasks/43-m41-shared-base-harvest-and-pool-stage-c-plus.md) · [`M42`](./docs/04-tasks/44-m42-protocompile-r7-r8-workspace-and-console-closure.md) · [`M43`](./docs/04-tasks/45-m43-workspace-topology-publish-and-pipeline-closure.md) · [`M44`](./docs/04-tasks/46-m44-proto-pipeline-four-stage-workbench.md) · [`M45`](./docs/04-tasks/47-m45-four-menu-ia-consumer-consolidation-and-e2e.md)
-- [x] **阶段四：工程实施、架构决策、参考基线与运维验证** (`docs/05-adr/`, `docs/06-ops/`, `docs/07-references/`)
-  - [x] [`docs/05-adr/`](./docs/05-adr/)（`ADR-01` ~ `ADR-30` 架构决策全景记录）
-  - [x] [`01-verification-and-deployment-guide.md`](./docs/06-ops/01-verification-and-deployment-guide.md)（联调测试与生产部署手册）
-  - [x] [`02-e2e-browser-test-and-ux-review.md`](./docs/06-ops/02-e2e-browser-test-and-ux-review.md)（E2E 黑盒走查与交互走查记录）
-  - [x] [`03-rpc-replay-operations-guide.md`](./docs/06-ops/03-rpc-replay-operations-guide.md)（RPC 离线回放与 CSG / `dophi_mesh` 跨传输回归操作指南）
-  - [x] [`docs/07-references/`](./docs/07-references/)（[`01-cros-rpc-protocol-spec.md`](./docs/07-references/01-cros-rpc-protocol-spec.md) & [`02-drt-uprobe-abi-reference.md`](./docs/07-references/02-drt-uprobe-abi-reference.md)）
+按[特性与验收场景](./docs/01-features/01-feature-matrix.md)、[系统设计](./docs/02-design/01-system-architecture.md)、[接口契约](./docs/03-api/01-http-api-contract.md)和任务拆分的顺序明确范围，再以测试驱动实施。
+
+- [工程路线图](./docs/04-tasks/01-roadmap.md)汇总进度、交付记录和对应测试。
+- [架构决策索引](./docs/05-adr/00-index.md)按领域整理决策理由及后续变更。
+- [验证与部署手册](./docs/06-ops/01-verification-and-deployment-guide.md)说明联调步骤与运行环境。
 
 ---
 

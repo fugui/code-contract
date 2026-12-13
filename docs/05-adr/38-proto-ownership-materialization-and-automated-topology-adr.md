@@ -3,7 +3,9 @@
 - **文档编号**：`38-proto-ownership-materialization-and-automated-topology-adr.md`
 - **文档版本**：`v0.2.1`
 - **日期**：`2026-12-08`
-- **状态**：✅ Implemented（已全量实施交付：M64 ~ M66，通过全量门禁与 SC-39 端到端闭环；TODO-1/TODO-2 严守不实施边界）
+- **决策状态**：`Partially Superseded`
+- **条款调整**　保留归属物化和人工锁定。提交 `f7b0340` 停用 `SO_MAP_MATCH`，当前推荐和供给线索见[架构设计 §8～9](../02-design/03-architecture-elements-and-topology.md)。
+- **关联交付记录**　[M64～M66](../04-tasks/02-archive/10-m64-m66-ownership.md#m64)
 - **关联特性**：`F-01`（平台逻辑架构映射）、`F-02`（模块服务契约）、`F-04`（分层复合架构拓扑）、`F-05`（实测调用拓扑还原）、`F-18`（活体参考文档与契约血缘）、`F-26`（MR 破坏性变更影响面）、`F-33`（CSG 现网服务自动发现）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：
@@ -85,7 +87,7 @@ flowchart LR
 | **`G-02`** | [`internal/server/topology/binding_recommendation.go`](../../internal/server/topology/binding_recommendation.go#L492-L709)（通道 3 `PROTO_INFERRED`） | 每次请求现场全量扫表倒推，返回 DTO 后即丢弃；且存在 **3 处隐患**：① 查 `ProtoFile` 未过滤 `is_deleted = false AND is_external_copy = false`（可能拿副本路径乱匹配）；② `subDir == ""` 时赋 `prefixLen = 0`（在 Monorepo 部分模块缺 `repo_id` 时会错误吞噬全仓 Proto）；③ 同深度多模块平票时静默取 `bestMods[0]` | 重算开销大、结果不可复用、无法产出缺口审计，且在 Monorepo 缺数据时误匹配风险高 |
 | **`G-03`** | [`internal/server/topology/dep_synthesis.go`](../../internal/server/topology/dep_synthesis.go#L157) | 第 157 行硬性拦截 `if pd.Service == nil \|\| !pd.Service.IsClaimed() { continue }` | 服务台账只有 4 条已认领，导致运行期观测到的 `ProcessDependency` 几乎全被丢弃，无法自动合成逻辑依赖拓扑 |
 | **`G-04`** | [`catalog.go`](../../internal/server/topology/catalog.go#L88-L110) / [`overview.go`](../../internal/server/dashboard/overview.go#L406-L446)<br>[`extractor_service.go`](../../internal/server/protodoc/extractor_service.go#L88-L125) / [`breaking.go`](../../internal/server/decoder/breaking.go#L796-L801) | 统一服务目录、大盘健康分、活体文档子系统归属及 MR 破坏性变更影响面全部强依赖 `contract_module_services.module_element_id IS NOT NULL`；且未利用 `GitRepo.SubsystemElementID` 做展示层托底 | 270 个已供给服务在目录和文档中呈「未认领/无归属」，68 仓 2,196 个文件本可知晓所属子系统却全部显示“无归属” |
-| **`G-05`** | [`ADR-36`](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md#L99) D5 策略约束 | 规定三通道推理「只推荐、不静默落库」，强制所有服务认领与进程绑定必须经人工在收件箱逐批确认 | 即使准确率高达 `99.66%` 仍要求海量手工点击，难以实现“零手工拓扑生成” |
+| **`G-05`** | [`ADR-36`](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) D5 策略约束 | 规定三通道推理「只推荐、不静默落库」，强制所有服务认领与进程绑定必须经人工在收件箱逐批确认 | 即使准确率高达 `99.66%` 仍要求海量手工点击，难以实现“零手工拓扑生成” |
 | **`G-06`** | 上游数据缺失与共享目录冲突 | 无专门的数据缺口聚合报表；`extpg/` 等共享基座目录缺少归属豁免策略 | 无法精准向 `code-bench` 开工单回流补齐 `repo_id`，共享目录文件会反复污染候选匹配 |
 | **`G-07`** | [`internal/server/topology/proto_match.go`](../../internal/server/topology/proto_match.go#L119-L150)（ADR-34 Tier 1c） | 多包同名短名冲突时仅能返回 `ConflictCandidates`，无从利用“进程所属仓/模块 ↔ `.proto` 供给仓/模块”交集消歧 | 在无 RPC 调用记录计算 `FINGERPRINT` 前无法拿到 `EXACT`，直接卡住 `Enroll` 自动认领 |
 | **`G-08`** | [`internal/server/gitclient/pool_reconciler.go`](../../internal/server/gitclient/pool_reconciler.go#L838-L869)（R3 仲裁） | 虽已在内部生成 `PoolConflictEntry`，但未在归属层对「显式豁免基座」与「未豁免跨仓重复供给副本」做区分与工单闭环 | 新增的未豁免跨仓拷贝或分叉 `.proto`（如 94 条双仓路径）可能静默穿过，既不归属也不告警 |

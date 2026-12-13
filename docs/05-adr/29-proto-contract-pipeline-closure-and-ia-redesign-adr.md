@@ -1,7 +1,8 @@
 # ADR-29：「Proto 契约治理」四阶段可视化流水线闭环与四菜单信息架构重构决策
 
 - **文档编号**：`29-proto-contract-pipeline-closure-and-ia-redesign-adr.md`
-- **状态**：Implemented（r4，2026-11-27 评审确认，M43~M45 已交付）
+- **决策状态**：`Partially Superseded`
+- **条款调整**　发布机制保留。菜单和工作台布局见 [ADR-30](./30-contract-library-and-three-lines-ia-adr.md)、[ADR-32](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)。
 - **日期**：`2026-11-27`
 - **修订记录**：
   - r1：初稿，确立「接口文档与目录 / Proto 源码库 / 契约同步与发布 / 规范与 MR 门禁」四菜单与四阶段可视化流水线，提出阶段 ④ 单仓拓扑编译发布引擎。

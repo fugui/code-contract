@@ -585,7 +585,7 @@
 | `POST` | `/api/arch/bindings` | `ElementOwnerOrAdmin` + `ProductCtx` | Body: `{ module_element_id, arch_process_id, binding_source?, confidence?, artifact_hint? }` | `201`/`200`: 校验同产品、`ACTIVE` 且非 `CONTRACT_LIB`，幂等写入绑定 |
 | `POST` | `/api/arch/bindings/batch` | `ElementOwnerOrAdmin` + `ProductCtx` | Body: `{ items: [{ module_element_id, arch_process_id, ... }] }` | `200`: 批量事务写入并返回创建/幂等跳过统计 |
 | `DELETE` | `/api/arch/bindings/:id` | `ElementOwnerOrAdmin` + `ProductCtx` | Path: `id` | `200`: 校验同产品与权限后删除绑定；不存在或跨产品返 `404`/`403` |
-| `GET` | `/api/arch/binding-recommendations` | `JWT` + `ProductCtx` | Query: `only_mine?`, `arch_process_id?`, `module_element_id?` | `200`: 返回三通道推荐清单（`process_module_recs[]` 与 `service_claim_recs[]`，只计算不写库） |
+| `GET` | `/api/arch/binding-recommendations` | `JWT` + `ProductCtx` | Query: `only_mine?`, `arch_process_id?`, `module_element_id?` | `200`: 返回基于可执行产物和 Proto 归属的推荐清单（`process_module_recs[]` 与 `service_claim_recs[]`，只计算不写库） |
 | `POST` | `/api/arch/binding-recommendations/confirm` | `ElementOwnerOrAdmin` + `ProductCtx` | Body: `{ items: [{ kind, module_element_id, arch_process_id?, service_id?, binding_source?, confidence?, artifact_hint? }] }` | `200`: 一键批量确认进程绑定与/或服务认领 |
 | `POST` | `/api/arch/binding-recommendations/ignore` | `JWT` + `ProductCtx` | Body: `{ keys: string[] }` | `200`: 将忽略键持久化至 `product.<id>.ignored_binding_recs` |
 | `GET` | `/api/arch/inbox` | `JWT` + `ProductCtx` | Query: `only_mine?` | `200`: 扩展返回 `detached_profiles[]` 与智能推荐绑定摘要 |

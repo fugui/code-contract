@@ -1,6 +1,7 @@
 # ADR-25: 低关注/噪音服务全链路降噪治理（双源 SSOT + Agent 源头丢弃 + 事务分析折叠）
 
-- **状态**: Accepted (实施中)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　匹配时的运行期短名解析见 [ADR-34](./34-runtime-service-instance-naming-convention-adr.md)，术语见 [ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)。
 - **日期**: 2026-11-26
 - **关联**: [ADR-12](12-packet-causality-call-tree-and-sequence-ux-adr.md) · [ADR-16](16-multi-implementation-service-contract-adr.md) · [ADR-21](21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) · [ADR-22](22-pluggable-transport-driver-and-mesh-capture-adr.md)
 

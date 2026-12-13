@@ -1,6 +1,7 @@
 # ADR-19: Proto 契约控制台信息架构拆解与四工作台解耦决策 (Proto IA Unbundling & Four Workbenches)
 
-* **状态**: ✅ 已采纳与交付 (M27)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　工作台职责延续，入口整合见 [ADR-29](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md)、[ADR-30](./30-contract-library-and-three-lines-ia-adr.md)。
 * **日期**: 2026-11-15
 * **关联特性**: `F-15`, `F-18`, `F-25`, `F-28`, `F-29`, `F-30`, `F-31`, `F-32`
 * **替代/演进关系**: 继承并演进 `ADR-07`（控制台 IA 重构）与 `ADR-18`（Proto 全生命周期与 Git MR 门禁治理）

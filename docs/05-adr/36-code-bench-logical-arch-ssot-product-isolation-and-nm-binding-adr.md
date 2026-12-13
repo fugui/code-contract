@@ -3,7 +3,9 @@
 - **文档编号**：`36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md`
 - **文档版本**：v1.2.0
 - **日期**：`2026-12-06`
-- **状态**：✅ Implemented（M53~M57 全部交付验收 —— 经架构审定按 §11 推荐方案 A 落地，优先于 ADR-35 完成）
+- **决策状态**：`Partially Superseded`
+- **条款调整**　逻辑树归口 code-bench。归属物化与自动认领见 [ADR-38](./38-proto-ownership-materialization-and-automated-topology-adr.md)，提交 `f7b0340` 停用 `SO_MAP_MATCH`，当前推荐和供给线索见[架构设计 §8～9](../02-design/03-architecture-elements-and-topology.md)。
+- **关联交付记录**　[M53～M57](../04-tasks/02-archive/08-m53-m57-binding.md#m53)
 - **关联特性**：`F-01`~`F-05`、`F-08`、`F-14`、`F-15`、`F-18`、`F-24`~`F-34`、`F-39`、`F-44`~`F-49`
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **关联外部基线**：[`code-bench ADR-01：架构元素四级层级演进（引入产品/系统层）与工程构建/职能域元数据扩展`](../../../code-bench/docs/05-adr/01-arch-element-product-tier-and-metadata-extension.md)

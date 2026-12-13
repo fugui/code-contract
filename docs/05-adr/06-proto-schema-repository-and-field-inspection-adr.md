@@ -3,10 +3,11 @@
 - **文档编号**：`06-proto-schema-repository-and-field-inspection-adr.md`
 - **文档版本**：v1.0.0
 - **日期**：2026-10-31
-- **状态**：已采纳 (Accepted)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　资产与跨集依赖见 [ADR-10](./10-enhanced-proto-schema-file-management-adr.md)，源码治理见 [ADR-18](./18-proto-full-lifecycle-and-git-mr-governance-adr.md)。
 - **关联特性**：`F-03`（Protobuf 描述集注册与接口映射）、`F-03.1`（两级嵌套折叠契约表）、`F-03.2`（消息体参数定义字典树）、`F-03.3`（可视化 Diff 忽略规则与继承）、`F-03.4`（描述集资产库与架构认领血缘）
 - **关联设计**：[`docs/02-design/04-control-plane-and-web-console.md` §2.3~§2.4 & §4.4](../02-design/04-control-plane-and-web-console.md)、[`docs/02-design/05-database-schema.md` §3.4](../02-design/05-database-schema.md)、[`docs/03-api/01-http-api-contract.md` §2.3](../03-api/01-http-api-contract.md)
-- **关联作战卡**：[`docs/04-tasks/08-m7-proto-schema-deepening-and-nested-contract-workbench.md`](../04-tasks/08-m7-proto-schema-deepening-and-nested-contract-workbench.md) (M7)
+- **关联交付记录**：[M7](../04-tasks/02-archive/02-m6-m13-recording.md#m7)
 
 ---
 

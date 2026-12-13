@@ -3,7 +3,8 @@
 - **文档编号**：`35-proto-source-remediation-and-plan-apply-governance-adr.md`
 - **文档版本**：v1.2.0
 - **日期**：`2026-12-07`
-- **状态**：✅ 已实施（`M58 ~ M60` 已全量交付，并通过全库单测、`make lint` 与 `SC-38` E2E 验收）
+- **决策状态**：`Accepted`
+- **关联交付记录**　[M58～M60](../04-tasks/02-archive/09-m58-m63-environments.md#m58)
 - **关联特性**：`F-24`（开发静态规范检查与合标率）、`F-26`（MR 破坏性变更与影响面分析）、`F-32`（分层编译与依赖图）、`F-44`~`F-49`（共享 Git 缓存、Stage B 清理整顿、全池协调与四阶段契约流水线）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：

@@ -1,6 +1,7 @@
 # ADR-14：契约治理全景大盘、黄金用例套件与 CI/CD 发布强阻断门禁架构决策
 
-- **状态**：已批准 (Accepted)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　鉴权头见 [ADR-20](./20-module-rebranding-code-traefik-to-code-contract-adr.md)，门禁台账见 [ADR-32](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md)，派生用例见 [ADR-39](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)。
 - **日期**：2026-11-05
 - **决策者**：CodeBench 架构委员会 / `code-traefik` 核心研发组
 - **文档版本**：v1.1.0（经架构深度检视加固修订）
@@ -168,8 +169,8 @@
 * **架构自洽性**：黄金套件与 30 天流量物理分区彻底解耦，单次重放同时闭环“架构漂移 `Violation` 核验 + 双层语义 `Diff` 断言”，多流水线并发共享环境平稳排队零误报；
 * **治理刚柔并济**：常态化死守 AST Breaking 与 CI 门禁红线，紧急回滚与架构大版本重构具备受 P1 审计监管的管理员逃生通道。
 
-### 3.2 任务作战卡规划
-- **M14**（[`15-m14-governance-dashboard-and-ia-restructuring.md`](../04-tasks/15-m14-governance-dashboard-and-ia-restructuring.md)）：4 组 9 项信息架构升维、`/dashboard` 治理大盘与三维封顶健康分引擎；
-- **M15**（[`16-m15-golden-contract-suites-and-curation-workbench.md`](../04-tasks/16-m15-golden-contract-suites-and-curation-workbench.md)）：黄金契约套件自包含快照建模（17 表升级）、事务固化抽屉、双源重放解耦与 `/golden-suites` 工作台（补齐第 10 项菜单）；
-- **M16**（[`17-m16-design-time-breaking-change-radar.md`](../04-tasks/17-m16-design-time-breaking-change-radar.md)）：Protobuf AST 全维度破坏性变更检测引擎、下游消费者血缘推导与 `allow_breaking` 审计逃生舱；
-- **M17**（[`18-m17-ci-cd-quality-gate-and-automated-enforcement.md`](../04-tasks/18-m17-ci-cd-quality-gate-and-automated-enforcement.md)）：Agent 重放实测出站边回传、`X-Traefik-CI-Token` 机器鉴权、排他锁有界排队与 `POST /api/gates/evaluate` 自动化门禁交付。
+### 3.2 交付记录
+- [M14](../04-tasks/02-archive/03-m14-m21-governance.md#m14)：4 组 9 项信息架构升维、`/dashboard` 治理大盘与三维封顶健康分引擎；
+- [M15](../04-tasks/02-archive/03-m14-m21-governance.md#m15)：黄金契约套件自包含快照建模（17 表升级）、事务固化抽屉、双源重放解耦与 `/golden-suites` 工作台（补齐第 10 项菜单）；
+- [M16](../04-tasks/02-archive/03-m14-m21-governance.md#m16)：Protobuf AST 全维度破坏性变更检测引擎、下游消费者血缘推导与 `allow_breaking` 审计逃生舱；
+- [M17](../04-tasks/02-archive/03-m14-m21-governance.md#m17)：Agent 重放实测出站边回传、`X-Traefik-CI-Token` 机器鉴权、排他锁有界排队与 `POST /api/gates/evaluate` 自动化门禁交付。

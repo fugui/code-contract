@@ -2,7 +2,7 @@
 
 - **文档编号**：`03-control-plane-state-recovery-and-lease-reconciliation.md`
 - **日期**：2026-10-29
-- **状态**：已采纳 (Accepted)
+- **决策状态**：`Accepted`
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)
 
 ---

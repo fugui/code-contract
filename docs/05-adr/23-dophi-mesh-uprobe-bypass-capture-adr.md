@@ -3,7 +3,7 @@
 - **文档编号**：`23-dophi-mesh-uprobe-bypass-capture-adr.md`
 - **文档版本**：v1.2.0
 - **日期**：2026-11-28
-- **状态**：✅ 已采纳 (Accepted — v1.2.0，补齐读侧 `DRT_ReadNoCheckLen` 全双工 `uprobe + uretprobe`)
+- **决策状态**：`Accepted`
 - **关联特性**：`F-09`（数据面按需旁路采集）、`F-11`（出站代理与多底座采集）、`F-35`（Agent 纯 Go 可插拔传输驱动架构与 `dophi_mesh` 采集 ➔ TCP 重放跨传输闭环，见 [`ADR-22`](./22-pluggable-transport-driver-and-mesh-capture-adr.md)）
 - **关联设计**：[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`01-system-architecture.md`](../02-design/01-system-architecture.md)
 - **关联 ADR**：[`ADR-21`](./21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-22`](./22-pluggable-transport-driver-and-mesh-capture-adr.md)

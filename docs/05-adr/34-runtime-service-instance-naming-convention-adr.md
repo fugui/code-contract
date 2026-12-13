@@ -3,7 +3,9 @@
 - **文档编号**：`34-runtime-service-instance-naming-convention-adr.md`
 - **文档版本**：v1.1.0
 - **日期**：`2026-12-05`
-- **状态**：✅ 已定稿待实施（Accepted —— 已完成 3 项关键决策拍板、全仓 `ServiceName` 拉网审计与架构检视修订，暂不实施、待排期启动）
+- **决策状态**：`Partially Superseded`
+- **条款调整**　保留服务短名匹配规则。多包同名冲突的供给线索消歧见 [ADR-38](./38-proto-ownership-materialization-and-automated-topology-adr.md)。
+- **关联交付记录**　[M52](../04-tasks/02-archive/07-m46-m52-replay.md#m52)
 - **关联特性**：`F-02`（物理进程蓝图与模块服务契约）、`F-05`（实测调用拓扑还原与一致性验证）、`F-12`（同构重放编排）、`F-14`（字段级 Diff 与忽略规则）、`F-18`（活体参考文档与契约认领）、`F-26`（MR 破坏性变更与影响面分析）、`F-27`（CI 门禁与合规审计）、`F-33`（CSG 现网服务自动发现）、`F-34`（CSG 三模仿真测试）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)
 - **演进关系**：
@@ -41,8 +43,8 @@
 
 回顾平台既有设计文档与 Demo 实现，共有三处结构性错位叠加导致了当前“现网有流量、雷达报裸奔、纸面报未上线”的割裂现象：
 
-1. **ADR-16 v2.0 对自定义发布名的前缀假设**：[`16-multi-implementation-service-contract-adr.md`](16-multi-implementation-service-contract-adr.md#L44) 假设多实现实例名以 `{impl_key}_{Service}` 前缀形式构造（例如 `DH_SyncService`、`ALIPAY_PaymentService`），前端 [`ModuleContractDetailPane.tsx`](../../frontend/src/pages/ArchitectureWorkbenchPage/ModuleContractDetailPane.tsx#L329-L338) 也以此公式辅助生成服务名；
-2. **ADR-21 §3.3 对 `-` 前后段语义倒置**：[`21-csg-aware-agent-service-discovery-and-replay-mock-adr.md`](21-csg-aware-agent-service-discovery-and-replay-mock-adr.md#L194) 与解码单测 [`csg_alias_test.go`](../../internal/server/decoder/csg_alias_test.go#L49-L55) 将 `-` 解析假设为 `<ClassName>-<svrName>`（前段为实现类、后段为服务名，如 `OrderServiceImpl-OrderService`），与现网真实的 **`<服务名>-<实例名>`** 恰好相反；
+1. **ADR-16 v2.0 对自定义发布名的前缀假设**：[`16-multi-implementation-service-contract-adr.md`](16-multi-implementation-service-contract-adr.md) 假设多实现实例名以 `{impl_key}_{Service}` 前缀形式构造（例如 `DH_SyncService`、`ALIPAY_PaymentService`），前端 [`ModuleContractDetailPane.tsx`](../../frontend/src/pages/ArchitectureWorkbenchPage/ModuleContractDetailPane.tsx#L329-L338) 也以此公式辅助生成服务名；
+2. **ADR-21 §3.3 对 `-` 前后段语义倒置**：[`21-csg-aware-agent-service-discovery-and-replay-mock-adr.md`](21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) 与解码单测 [`csg_alias_test.go`](../../internal/server/decoder/csg_alias_test.go#L49-L55) 将 `-` 解析假设为 `<ClassName>-<svrName>`（前段为实现类、后段为服务名，如 `OrderServiceImpl-OrderService`），与现网真实的 **`<服务名>-<实例名>`** 恰好相反；
 3. **Demo 集群与沙箱的“双标”失真**：
    - `sut-order`、`backend-account`、`backend-inventory` 在 Demo 中直接向 CSG `PUB` 了带包名但无 `-<实例名>` 后缀的裸契约名（如 `demo.account.AccountService`）；
    - `backend-payment` 则按早期前缀假设发布下划线名 `demo.payment.ALIPAY_PaymentService` 与 `demo.payment.WECHAT_PaymentService`（见 [`demo/pkg/payment/service.go`](../../demo/pkg/payment/service.go#L58-L61)）。

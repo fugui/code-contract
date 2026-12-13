@@ -1,7 +1,8 @@
 # ADR-31：RPC 离线自愈重放端到端代码审计、生产就绪修复决策与用户操作规范
 
 - **文档编号**：`31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md`
-- **状态**：Implemented（2026-11-28 全量落地 M46 Phase 1~3 并通过端到端验收）
+- **决策状态**：`Partially Superseded`
+- **条款调整**　保留真实回包、失败处理和重放隔离。拨号目标改为运行时解析，见 [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md)。
 - **日期**：`2026-11-28`
 - **关联与演进**：[`ADR-02`](./02-ebpf-hook-and-dual-subsystem-adr.md)、[`ADR-09`](./09-arch-process-ssot-and-ebpf-premount-standby-adr.md)、[`ADR-12`](./12-packet-causality-call-tree-and-sequence-ux-adr.md)、[`ADR-14`](./14-governance-dashboard-golden-suite-and-ci-gate-adr.md)、[`ADR-16`](./16-multi-implementation-service-contract-adr.md)、[`ADR-21`](./21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-22`](./22-pluggable-transport-driver-and-mesh-capture-adr.md)、[`ADR-23`](./23-dophi-mesh-uprobe-bypass-capture-adr.md)、[`ADR-24`](./24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md)、[`ADR-25`](./25-noise-service-filtering-and-traffic-denoising-adr.md)
 
@@ -79,10 +80,10 @@ flowchart LR
   - 连带真实 `AgentServer` 的端到端测试中，SUT 被测服务恰好返回了与基线完全相同的应答载荷，恰好掩盖了 `actualRsp` 未采用真实回包的逻辑漏洞。
 
 #### P0-2：「事务分析」单条报文闭包重放入口前端不可用
-- **候选目标进程过滤条件过期**（[`SinglePacketReplayDrawer.tsx`](../../frontend/src/pages/TrafficDebugWorkbenchPage/SinglePacketReplayDrawer.tsx#L82-L90)）：
+- **候选目标进程过滤条件过期**（[`SinglePacketReplayDrawer.tsx`](../../frontend/src/pages/CallChainWorkbenchPage/SinglePacketReplayDrawer.tsx)）：
   - `candidateProcesses` 强校验 `const pModules = p.process_modules ?? []; if (pModules.length === 0) return false;`。
   - 自 `ADR-09` 重构引入 `ArchProcess` 蓝图后，[`models/agent.go`](../../models/agent.go#L75-L115) 与 [`handlers/process_handler.go`](../../handlers/process_handler.go#L46-L99) 已不再定义及返回 `process_modules` 嵌套字段。因此前端候选列表**恒为空**，提示“未检测到挂载了同构模块且 `listen_port > 0` 的可用服务端业务进程”，按钮永久禁用。
-- **异步建单后未轮询终态且缺失 CSG 参数**（[`SinglePacketReplayDrawer.tsx`](../../frontend/src/pages/TrafficDebugWorkbenchPage/SinglePacketReplayDrawer.tsx#L413-L428)）：
+- **异步建单后未轮询终态且缺失 CSG 参数**（[`SinglePacketReplayDrawer.tsx`](../../frontend/src/pages/CallChainWorkbenchPage/SinglePacketReplayDrawer.tsx)）：
   - `POST /api/replay-tasks` 创建任务后立即返回 `LifecycleState="ARMED"` 并异步执行，但组件在 `createReplayTask` 返回后直接请求 `listReplayItems(created.id, { page_size: 1 })`，此时尚无落盘明细；即使延后拉取，`page_size: 1` 也只拿到 `seq_no = 1`，勾选了前置依赖链时首条是前序事务（如“下单”），不是当前调试的记录，应按 `record_id` 精确定位；此外 toast 写的是“已投递并执行完毕”，与实际的异步语义不符，且抽屉也未提供 `csg_strategy` / `csg_addr` 选择。
 - **既有测试未暴露原因**：
   - 前端单测 [`SinglePacketReplay.test.tsx`](../../frontend/src/__tests__/SinglePacketReplay.test.tsx#L80-L116) 的 Mock 进程仍手工注入 `process_modules`，而 [`types/agent.ts`](../../frontend/src/types/agent.ts#L93) 仍保留该可选字段，TypeScript 编译发现不了后端已不再返回它。
@@ -187,7 +188,7 @@ flowchart LR
 2. **同步修正 [`frontend/src/types/replay.ts`](../../frontend/src/types/replay.ts)、[`ReplayTaskTable.tsx`](../../frontend/src/pages/ReplayWorkbenchPage/ReplayTaskTable.tsx)、[`ReplayReportDrawer.tsx`](../../frontend/src/pages/ReplayWorkbenchPage/ReplayReportDrawer/ReplayReportDrawer.tsx)、[`HeaderAssertionCard.tsx`](../../frontend/src/pages/ReplayWorkbenchPage/ReplayReportDrawer/HeaderAssertionCard.tsx) 与 [`MockHitMissTimeline.tsx`](../../frontend/src/pages/ReplayWorkbenchPage/ReplayReportDrawer/MockHitMissTimeline.tsx)**，确保卡片与表格真实反映实际断言结果，并将前端类型与 D1 对齐（`mock_trace: MockTraceEvent[]`、`hit_kind` 使用 `MatchResultType`、地址字段使用 `dst_addr`）。
 
 ### 决策 D4：打通单条闭包重放与跨进程创建工作流
-1. **修复 `SinglePacketReplayDrawer`**（[`SinglePacketReplayDrawer.tsx`](../../frontend/src/pages/TrafficDebugWorkbenchPage/SinglePacketReplayDrawer.tsx)）：
+1. **修复 `SinglePacketReplayDrawer`**（[`SinglePacketReplayDrawer.tsx`](../../frontend/src/pages/CallChainWorkbenchPage/SinglePacketReplayDrawer.tsx)）：
    - 候选目标进程匹配从已废弃的 `p.process_modules` 迁移为基于 **`ArchProcessID` 同构匹配**（结合 `record.process_id` 对应的 `arch_process_id`，或后端 `ListProcesses` 补齐 `arch_process_id` 与所属模块 ID/服务列表）；仍保留 `listen_port > 0`（除非选择 `CLIENT_INJECT`）过滤与个人 `PRIVATE` + `ONLINE` + 空闲租约优先排序。
    - 抽屉内提供 `csg_strategy` 与 `csg_addr` 选择器，并在 `createReplayTask` 后通过轮询 `getReplayTask`（或订阅 SSE）直到 `lifecycle_state` 进入 `COMPLETED` / `FAILED` / `CANCELLED`，再拉取明细并按 `record_id` 精确定位当前调试记录，原地渲染真实 `HeaderAssertionCard`、`ProtoFieldDiffTable` 与 `MockHitMissTimeline`。
 2. **修复 `ReplayTaskCreatorModal` 跨进程选单**（[`ReplayTaskCreatorModal.tsx`](../../frontend/src/pages/ReplayWorkbenchPage/ReplayTaskCreatorModal.tsx)）：
@@ -264,7 +265,7 @@ flowchart LR
 
 | 阶段 | 涵盖修复项 | 核心目标 | 涉及主要文件 |
 | :--- | :--- | :--- | :--- |
-| **Phase 1（P0 核心阻断清零）** | D1 + D2（含 P1-4 Rediff 口径统一）+ D4-1（`SinglePacketReplayDrawer` 核心修复） | 打通 Agent 真实回包/耗时回传、主控 Fail-Closed 真实 Diff 落盘，消除取消态覆写与 Rediff 翻转，以及单条闭包重放可用性 | `pkg/agentproto/protocol.go`、`pkg/replay/executor.go`、`pkg/replay/matcher.go`、`internal/server/diff/scheduler.go`、`frontend/src/pages/TrafficDebugWorkbenchPage/SinglePacketReplayDrawer.tsx` |
+| **Phase 1（P0 核心阻断清零）** | D1 + D2（含 P1-4 Rediff 口径统一）+ D4-1（`SinglePacketReplayDrawer` 核心修复） | 打通 Agent 真实回包/耗时回传、主控 Fail-Closed 真实 Diff 落盘，消除取消态覆写与 Rediff 翻转，以及单条闭包重放可用性 | `pkg/agentproto/protocol.go`、`pkg/replay/executor.go`、`pkg/replay/matcher.go`、`internal/server/diff/scheduler.go`、`frontend/src/pages/CallChainWorkbenchPage/SinglePacketReplayDrawer.tsx` |
 | **Phase 2（P1 契约对齐与体验闭环）** | D3 + D4-2/D4-3 + P1-1 Mock 轨迹契约对齐 | 消除前后端字段失配与误红提示，打通跨进程创建与实时进度感知 | `models/replay.go`、`frontend/src/types/replay.ts`、`frontend/src/types/agent.ts`、`ReplayTaskTable.tsx`、`ReplayReportDrawer.tsx`、`HeaderAssertionCard.tsx`、`MockHitMissTimeline.tsx`、`ReplayTaskCreatorModal.tsx`、`ReplayWorkbenchPage.tsx` |
 | **Phase 3（P2 健壮性与靶场全真演练）** | P2-1 + D5 | 支持 `MsgTypeRspSeg` 多分片应答聚合、单条超时隔离、eBPF 预挂防呆诊断，并在 `demo/` 靶场完成全套故障注入验收 | `pkg/replay/executor.go`、`pkg/ebpf/manager.go`、`internal/agent/server/http_server.go`、`handlers/*_test.go` |
 

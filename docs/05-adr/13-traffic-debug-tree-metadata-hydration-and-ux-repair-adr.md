@@ -1,10 +1,11 @@
 # ADR-13：独立流量调试台因果树元数据水合缺陷与链路展示降级修复决策
 
-- **状态**：已批准 (Accepted)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　保留缺失数据降级，工作台路径和术语见 [ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)。
 - **日期**：2026-11-05
 - **决策者**：CodeBench 架构委员会 / `code-traefik` 核心研发组
 - **文档版本**：v1.1.0
-- **关联基线**：[`12-packet-causality-call-tree-and-sequence-ux-adr.md`](./12-packet-causality-call-tree-and-sequence-ux-adr.md) (ADR-12)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`14-m13-packet-causality-call-tree-and-sequence-workbench.md`](../04-tasks/14-m13-packet-causality-call-tree-and-sequence-workbench.md)
+- **关联基线**：[`12-packet-causality-call-tree-and-sequence-ux-adr.md`](./12-packet-causality-call-tree-and-sequence-ux-adr.md) (ADR-12)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[M13](../04-tasks/02-archive/02-m6-m13-recording.md#m13)
 
 > 术语演进：本文中的「流量记录 / contract_traffic_records / 事务」已由 ADR-33 统一更名为「RPC 记录 / contract_rpc_records / 调用链」。
 ---

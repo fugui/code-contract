@@ -3,10 +3,10 @@
 - **文档编号**：`17-topology-single-layer-drilldown-and-layout-ux-adr.md`
 - **文档版本**：v1.1.0（经架构深度检视加固）
 - **日期**：2026-11-13
-- **状态**：已采纳 (Accepted)，待 M21 实施
+- **决策状态**：`Accepted`
 - **关联特性**：`F-04`（分层复合架构拓扑与一致性画布）、`F-04.1`（单层平铺逐级下钻与外部传送门卡）、`F-04.2`（多维切片过滤、聚光灯与 Hub 插头折叠）、`F-04.3`（按作用域隔离的位置记忆与双层布局持久化）、`F-04.4`（多实现契约拓扑表达）、`SC-11`（大规模拓扑端到端验收）
 - **关联设计**：[`docs/02-design/03-architecture-elements-and-topology.md` §4 & §6](../02-design/03-architecture-elements-and-topology.md)、[`docs/02-design/04-control-plane-and-web-console.md` §4.1, §4.2 & §4.9](../02-design/04-control-plane-and-web-console.md)、[`docs/02-design/05-database-schema.md` §3.7](../02-design/05-database-schema.md)、[`docs/03-api/01-http-api-contract.md` §2.2](../03-api/01-http-api-contract.md)
-- **关联作战卡**：[`docs/04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md`](../04-tasks/22-m21-topology-single-layer-drilldown-and-layout-ux.md)（M21）
+- **关联交付记录**：[M21](../04-tasks/02-archive/03-m14-m21-governance.md#m21)
 - **演进关系**：保留 [`ADR-15`](./15-scalable-topology-focus-and-layout-persistence-adr.md) 的五段式渲染管线、LCA 外部邻居代表、有向 N-Hop 邻域、1-Hop 聚光灯、Hub 插头折叠与 `traefik_topology_layouts` 双层持久化底座；**正式演进并替代 `ADR-15` 中的「同屏多级框中框嵌套展开（`INCLUDE_CHILDREN`、全局深度滑杆 `L0~Ln`、全展按钮、滚轮语义展开）」方案，切换为「单层平铺逐级下钻（Single-Layer Progressive Drill-Down / Scoped Flat Canvas）」范式**。
 
 ### 修订记录

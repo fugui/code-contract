@@ -2,7 +2,8 @@
 
 - **文档编号**：`04-traffic-storage-partitioning-and-relational-normalization.md`
 - **日期**：2026-10-29
-- **状态**：已采纳 (Accepted)
+- **决策状态**：`Partially Superseded`
+- **条款调整**　分区保留。记录表改名见 [ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)，产品域见 [ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)。
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)
 
 > 术语演进：本文中的「流量记录 / contract_traffic_records / 事务」已由 ADR-33 统一更名为「RPC 记录 / contract_rpc_records / 调用链」。

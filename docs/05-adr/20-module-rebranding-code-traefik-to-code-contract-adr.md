@@ -3,7 +3,7 @@
 - **文档编号**：`20-module-rebranding-code-traefik-to-code-contract-adr.md`
 - **文档版本**：v1.2.0
 - **日期**：2026-11-15
-- **状态**：📋 提议中 (Proposed — 仅完成方案定稿与影响面盘点，**暂不实施**)
+- **决策状态**：`Accepted`
 - **关联特性**：全系统全局标识（涉及 `F-01`~`F-32`、微前端契约、数据库表前缀、CI/CD 门禁、Demo 集群与 Seed 演示基线）
 - **演进与替代关系**：
   - 替代并演进 [`ADR-01`](./01-microfrontend-and-table-prefix-isolation.md) 中关于 `ModuleKey = "traefik"`、`traefik_` 表前缀与 `base: '/traefik/'` 的初始命名约定；
@@ -195,9 +195,9 @@
 
 ---
 
-## 5. 分阶段实施路线图与验收门禁 (Execution Roadmap & DoD — 待批复后启动)
+## 5. 分阶段实施路线图与验收门禁
 
-本 ADR 当前仅作架构决策记录与范围冻结，**暂不实施**。后续确认启动实施时，按以下三阶段一次性闭环交付：
+本仓更名已在提交 `6d70773` 中完成。下列步骤为迁移时的计划，外部工具和个人环境清单供旧环境迁移时核对。
 
 ### 5.1 替换执行顺序规范
 
@@ -246,7 +246,6 @@
 | **共享库残留 `traefik_*` 或孤儿 `sys_audit_logs`** | `code_shield` 库中两套前缀表混存 | 执行 `06-ops` 中的一次性运维清库 SQL（含清理 `traefik_*` 表、序列及可选清理 `sys_audit_logs` 中 `traefik_git:%` 测试日志） |
 | **GORM 标签/原生 SQL 漏改** | 运行时查询报错 `relation "traefik_*" does not exist` | 执行 §5.2 `git grep -i traefik` 残留归零门禁，并跑通物理隔离库全量单测 |
 | **跨仓与本地 `config.yaml` 不同步导致白屏** | `code-bench` 仍请求 `/traefik/assets/remoteEntry.js` | 跨仓联动提交并在阶段二实测 `http://192.168.56.18:8000/contract/assets/remoteEntry.js` 与 `run_portal_e2e.js` |
-| **未批复前误实施** | 打断当前稳定基线 | 本 ADR 状态严格锁定为 `Proposed`；在用户明确下达实施指令前，**严禁修改任何运行代码、数据库前缀、配置或仓库目录** |
 
 ---
 
