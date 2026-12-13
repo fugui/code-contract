@@ -200,3 +200,209 @@ func TestManager_ArmStandby_PortDriftAndWatcher(t *testing.T) {
 		t.Fatalf("expected PendingDriftProcessIDs=[101] when process recovered on 17290, got %v", pending)
 	}
 }
+
+func TestDiagnoseEstablishedConnsDetail_MultiListenSelfConnectAndPeers(t *testing.T) {
+	// 10.29.92.80 -> 505C1D0A, 127.0.0.1 -> 0100007F
+	// listen1=17295 (0x438F), listen2=19001 (0x4A39), proxy=39999 (0x9C3F), outbound=18080 (0x46A0)
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "net"), 0o755)
+	tcpContent := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		// 监听 socket：17295 和 19001
+		"   0: 505C1D0A:438F 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 90001",
+		"   1: 505C1D0A:4A39 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 90002",
+		// 入站到第二监听端口 19001 -> 应被排除
+		"   2: 505C1D0A:4A39 505C1D0A:C101 01 00000000:00000000 00:00000000 00000000  1000        0 90003",
+		// 自连目的端口 17295 -> 应被排除
+		"   3: 505C1D0A:C102 505C1D0A:438F 01 00000000:00000000 00:00000000 00000000  1000        0 90004",
+		// 已走 EgressProxy (127.0.0.1:39999) -> 应被排除
+		"   4: 0100007F:C103 0100007F:9C3F 01 00000000:00000000 00:00000000 00000000  1000        0 90005",
+		// 真实未代理直连出站 10.29.92.80:18080 -> 应计数且进入 samplePeers
+		"   5: 505C1D0A:C104 505C1D0A:46A0 01 00000000:00000000 00:00000000 00000000  1000        0 90006",
+	}, "\n") + "\n"
+	_ = os.WriteFile(filepath.Join(root, "net", "tcp"), []byte(tcpContent), 0o644)
+
+	pDir := filepath.Join(root, "501")
+	_ = os.MkdirAll(filepath.Join(pDir, "fd"), 0o755)
+	for i, inode := range []string{"90001", "90002", "90003", "90004", "90005", "90006"} {
+		_ = os.Symlink("socket:["+inode+"]", filepath.Join(pDir, "fd", string(rune('3'+i))))
+	}
+
+	scanner := NewProcScanner(root)
+	cnt, needRec, peers, err := scanner.DiagnoseEstablishedConnsDetail(501, nil, 17295, 39999, 31806)
+	if err != nil {
+		t.Fatalf("DiagnoseEstablishedConnsDetail failed: %v", err)
+	}
+	if cnt != 1 || !needRec || !reflect.DeepEqual(peers, []string{"10.29.92.80:18080"}) {
+		t.Fatalf("expected count=1 needRec=true peers=[10.29.92.80:18080], got cnt=%d needRec=%v peers=%v", cnt, needRec, peers)
+	}
+
+	// 若移除真实直连 fd(8=90006)，仅剩多监听入站+自连+已代理，必须判定为 0 (READY)
+	_ = os.Remove(filepath.Join(pDir, "fd", "8"))
+	cnt2, needRec2, peers2, err := scanner.DiagnoseEstablishedConnsDetail(501, nil, 17295, 39999, 31806)
+	if err != nil {
+		t.Fatalf("DiagnoseEstablishedConnsDetail clean failed: %v", err)
+	}
+	if cnt2 != 0 || needRec2 || len(peers2) != 0 {
+		t.Fatalf("expected clean count=0 needRec=false peers=[], got cnt=%d needRec=%v peers=%v", cnt2, needRec2, peers2)
+	}
+}
+
+func TestInferCommAndUIDForSpec_AndGenericGuards(t *testing.T) {
+	root := t.TempDir()
+	mkProc := func(pid, comm, uidLine string) {
+		pDir := filepath.Join(root, pid)
+		_ = os.MkdirAll(pDir, 0o755)
+		_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte(comm+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(pDir, "status"), []byte("Name:\t"+comm+"\nUid:\t"+uidLine+"\t"+uidLine+"\t"+uidLine+"\t"+uidLine+"\n"), 0o644)
+	}
+	mkProc("101", "very_long_wal_process_name", "1008")
+	mkProc("102", "bash", "1008")
+	mkProc("103", "python3", "1008")
+	mkProc("104", "java", "1008")
+
+	scanner := NewProcScanner(root)
+
+	// 1. 存活业务 PID：截断至 15 字节并提取精确 UID
+	comm, uid, ok := scanner.InferCommAndUIDForSpec([]uint32{101}, agentproto.ProcessMonitorSpec{CmdPattern: "very_long"}, "")
+	if !ok || comm != "very_long_wal_p" || uid != 1008 {
+		t.Fatalf("expected (very_long_wal_p, 1008, true), got (%q, %d, %v)", comm, uid, ok)
+	}
+
+	// 2. 通用解释器与正则 CmdPattern 必须拒绝，绝不误匹配
+	for _, tc := range []struct {
+		pids []uint32
+		pat  string
+	}{
+		{[]uint32{102}, "bash"},
+		{[]uint32{103}, "python3"},
+		{[]uint32{104}, "java"},
+		{nil, "re:.*wal.*"},
+		{nil, "/bin/sh -c wal"},
+	} {
+		if c, _, gotOK := scanner.InferCommAndUIDForSpec(tc.pids, agentproto.ProcessMonitorSpec{CmdPattern: tc.pat}, ""); gotOK {
+			t.Fatalf("expected generic/regex spec (%v, %q) rejected, got comm=%q", tc.pids, tc.pat, c)
+		}
+	}
+
+	// 3. 进程尚未启动时，从 CmdPattern 回退推导 comm + 通配 UID
+	commOff, uidOff, okOff := scanner.InferCommAndUIDForSpec(nil, agentproto.ProcessMonitorSpec{CmdPattern: "/home/tenant-a/SW/bin/WAL --env=a"}, "")
+	if !okOff || commOff != "WAL" || uidOff != CommUIDWildcard {
+		t.Fatalf("expected offline fallback (WAL, wildcard, true), got (%q, %d, %v)", commOff, uidOff, okOff)
+	}
+}
+
+func TestManager_SamePortRestart_NeedReconnectAutoNotifiesMaster(t *testing.T) {
+	// 10.29.92.80 -> 505C1D0A, 127.0.0.1 -> 0100007F
+	// 17290 -> 0x438A, 18080 -> 0x46A0
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "net"), 0o755)
+	writeTCP := func(lines ...string) {
+		hdr := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode"
+		content := strings.Join(append([]string{hdr}, lines...), "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(root, "net", "tcp"), []byte(content), 0o644); err != nil {
+			t.Fatalf("write tcp failed: %v", err)
+		}
+	}
+	mkWAL := func(pid string, inodes ...string) {
+		pDir := filepath.Join(root, pid)
+		_ = os.MkdirAll(filepath.Join(pDir, "fd"), 0o755)
+		_ = os.WriteFile(filepath.Join(pDir, "comm"), []byte("WAL\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte("/home/tenant-a/SW/bin/WAL\x00--env=a\x00"), 0o644)
+		_ = os.Symlink("/home/tenant-a/SW/bin/WAL", filepath.Join(pDir, "exe"))
+		_ = os.Symlink("/home/tenant-a/SW", filepath.Join(pDir, "cwd"))
+		for idx, inode := range inodes {
+			_ = os.Symlink("socket:["+inode+"]", filepath.Join(pDir, "fd", string(rune('3'+idx))))
+		}
+	}
+
+	// 初始：PID 100 监听 17290，并有一条直连出站 10.29.92.80:18080 -> NEED_RECONNECT
+	writeTCP(
+		"   0: 505C1D0A:438A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 81001",
+		"   1: 505C1D0A:C201 505C1D0A:46A0 01 00000000:00000000 00:00000000 00000000  1000        0 81002",
+	)
+	mkWAL("100", "81001", "81002")
+
+	mgr := NewManager(ManagerConfig{
+		ProcRoot:          root,
+		CapabilityChecker: &mockCapabilityChecker{hasCaps: true, detail: "mock"},
+	})
+	if err := mgr.SeedArmedProcessForTest(agentproto.ProcessMonitorSpec{
+		ProcessID: 101, ListenPort: 17290, CmdPattern: "WAL", RootPath: "/home/tenant-a/SW",
+	}, []uint32{100}); err != nil {
+		t.Fatalf("SeedArmedProcessForTest failed: %v", err)
+	}
+	defer mgr.PurgeAllMonitors()
+	proxyPort := mgr.EgressProxy().ProxyPort()
+
+	diags, err := mgr.ArmStandby([]agentproto.ProcessMonitorSpec{
+		{ProcessID: 101, ListenPort: 17290, CmdPattern: "WAL", RootPath: "/home/tenant-a/SW"},
+	})
+	if err != nil || len(diags) != 1 || !diags[0].NeedReconnect {
+		t.Fatalf("expected NeedReconnect=true on PID 100, got diags=%+v err=%v", diags, err)
+	}
+	if !strings.Contains(diags[0].Message, "10.29.92.80:18080") {
+		t.Fatalf("expected sample peer in NeedReconnect diag message, got %q", diags[0].Message)
+	}
+	if pending := mgr.PendingDriftProcessIDs(); len(pending) != 0 {
+		t.Fatalf("expected no pending sync immediately after ArmStandby, got %v", pending)
+	}
+
+	// 同端口重启为 PID 200，若依然存在直连出站 -> NeedReconnect 仍为 true，PendingSync 保持 false（零风暴）
+	_ = os.RemoveAll(filepath.Join(root, "100"))
+	writeTCP(
+		"   0: 505C1D0A:438A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 81001",
+		"   1: 505C1D0A:C202 505C1D0A:46A0 01 00000000:00000000 00:00000000 00000000  1000        0 81003",
+	)
+	mkWAL("200", "81001", "81003")
+	mgr.checkProcessesRestart()
+	if pending := mgr.PendingDriftProcessIDs(); len(pending) != 0 {
+		t.Fatalf("expected PendingDriftProcessIDs empty when NeedReconnect unchanged, got %v", pending)
+	}
+
+	// 再次同端口重启为 PID 300，出站连接已被 EgressProxy (127.0.0.1:proxyPort) 接管 -> 自动通知主控刷新 READY
+	_ = os.RemoveAll(filepath.Join(root, "200"))
+	writeTCP(
+		"   0: 505C1D0A:438A 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 81001",
+		"   1: 0100007F:C203 0100007F:"+strings.ToUpper(strings.TrimSpace(strconvFormatHex16(proxyPort)))+" 01 00000000:00000000 00:00000000 00000000  1000        0 81004",
+	)
+	mkWAL("300", "81001", "81004")
+	mgr.checkProcessesRestart()
+	if pending := mgr.PendingDriftProcessIDs(); !reflect.DeepEqual(pending, []uint64{101}) {
+		t.Fatalf("expected PendingDriftProcessIDs=[101] when NeedReconnect cleared after same-port restart, got %v", pending)
+	}
+	proc := mgr.MonitoredProcs()[101]
+	if proc.NeedReconnect || proc.EstablishedConns != 0 || proc.CurrentPID != 300 {
+		t.Fatalf("expected PID=300 NeedReconnect=false EstablishedConns=0, got %+v", proc)
+	}
+}
+
+func strconvFormatHex16(p uint16) string {
+	const digits = "0123456789ABCDEF"
+	return string([]byte{
+		digits[(p>>12)&0xF],
+		digits[(p>>8)&0xF],
+		digits[(p>>4)&0xF],
+		digits[p&0xF],
+	})
+}
+
+func TestLoadCrosProbeSpec_TargetCommsMapAndSchedExec(t *testing.T) {
+	spec, err := loadCros_probe()
+	if err != nil {
+		t.Fatalf("loadCros_probe failed: %v", err)
+	}
+	commMap, ok := spec.Maps["target_comms_map"]
+	if !ok {
+		t.Fatalf("expected target_comms_map in BPF CollectionSpec")
+	}
+	if commMap.KeySize != 20 || commMap.ValueSize != 24 {
+		t.Fatalf("unexpected target_comms_map layout: key=%d value=%d, want key=20 value=24", commMap.KeySize, commMap.ValueSize)
+	}
+	if _, ok := spec.Programs["cros_sched_exec"]; !ok {
+		t.Fatalf("expected cros_sched_exec program in BPF CollectionSpec")
+	}
+	if _, ok := spec.Programs["cros_connect4"]; !ok {
+		t.Fatalf("expected cros_connect4 program in BPF CollectionSpec")
+	}
+}

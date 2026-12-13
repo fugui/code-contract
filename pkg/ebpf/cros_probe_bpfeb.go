@@ -131,6 +131,12 @@ type cros_probeRwArgs struct {
 	Pad    [3]uint8
 }
 
+type cros_probeTargetCommKey struct {
+	_    structs.HostLayout
+	Comm [16]int8
+	Uid  uint32
+}
+
 type cros_probeTargetProc struct {
 	_          structs.HostLayout
 	SessionId  uint64
@@ -156,6 +162,7 @@ const (
 	cros_probeMapIngConnMap               = "ing_conn_map"
 	cros_probeMapIngRingbuf               = "ing_ringbuf"
 	cros_probeMapNatTupleMap              = "nat_tuple_map"
+	cros_probeMapTargetCommsMap           = "target_comms_map"
 	cros_probeMapTargetPidsMap            = "target_pids_map"
 	cros_probeProgCrosConnect4            = "cros_connect4"
 	cros_probeProgCrosDrtReadNocheckEnter = "cros_drt_read_nocheck_enter"
@@ -177,6 +184,7 @@ const (
 	cros_probeVarUnusedCoe                = "__unused_coe"
 	cros_probeVarUnusedDue                = "__unused_due"
 	cros_probeVarUnusedIde                = "__unused_ide"
+	cros_probeVarUnusedTck                = "__unused_tck"
 )
 
 // loadCros_probe returns the embedded CollectionSpec for cros_probe.
@@ -255,6 +263,7 @@ type cros_probeMapSpecs struct {
 	IngConnMap            *ebpf.MapSpec `ebpf:"ing_conn_map"`
 	IngRingbuf            *ebpf.MapSpec `ebpf:"ing_ringbuf"`
 	NatTupleMap           *ebpf.MapSpec `ebpf:"nat_tuple_map"`
+	TargetCommsMap        *ebpf.MapSpec `ebpf:"target_comms_map"`
 	TargetPidsMap         *ebpf.MapSpec `ebpf:"target_pids_map"`
 }
 
@@ -265,6 +274,7 @@ type cros_probeVariableSpecs struct {
 	UnusedCoe *ebpf.VariableSpec `ebpf:"__unused_coe"`
 	UnusedDue *ebpf.VariableSpec `ebpf:"__unused_due"`
 	UnusedIde *ebpf.VariableSpec `ebpf:"__unused_ide"`
+	UnusedTck *ebpf.VariableSpec `ebpf:"__unused_tck"`
 }
 
 // cros_probeObjects contains all objects after they have been loaded into the kernel.
@@ -298,6 +308,7 @@ type cros_probeMaps struct {
 	IngConnMap            *ebpf.Map `ebpf:"ing_conn_map"`
 	IngRingbuf            *ebpf.Map `ebpf:"ing_ringbuf"`
 	NatTupleMap           *ebpf.Map `ebpf:"nat_tuple_map"`
+	TargetCommsMap        *ebpf.Map `ebpf:"target_comms_map"`
 	TargetPidsMap         *ebpf.Map `ebpf:"target_pids_map"`
 }
 
@@ -314,6 +325,7 @@ func (m *cros_probeMaps) Close() error {
 		m.IngConnMap,
 		m.IngRingbuf,
 		m.NatTupleMap,
+		m.TargetCommsMap,
 		m.TargetPidsMap,
 	)
 }
@@ -325,6 +337,7 @@ type cros_probeVariables struct {
 	UnusedCoe *ebpf.Variable `ebpf:"__unused_coe"`
 	UnusedDue *ebpf.Variable `ebpf:"__unused_due"`
 	UnusedIde *ebpf.Variable `ebpf:"__unused_ide"`
+	UnusedTck *ebpf.Variable `ebpf:"__unused_tck"`
 }
 
 // cros_probePrograms contains all programs after they have been loaded into the kernel.

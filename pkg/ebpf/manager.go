@@ -129,11 +129,18 @@ type MonitoredProc struct {
 	PendingSync          bool
 	EstablishedConns     int
 	NeedReconnect        bool
+	CommKey              *cros_probeTargetCommKey
 }
 
-func driftSignature(status string, obsPort uint16, candPorts []uint16) string {
+func driftSignature(status string, needReconnect bool, obsPort uint16, candPorts []uint16) string {
 	var b strings.Builder
 	b.WriteString(status)
+	b.WriteByte(':')
+	if needReconnect {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
 	b.WriteByte(':')
 	b.WriteString(strconv.FormatUint(uint64(obsPort), 10))
 	b.WriteByte(':')
@@ -144,6 +151,30 @@ func driftSignature(status string, obsPort uint16, candPorts []uint16) string {
 		b.WriteString(strconv.FormatUint(uint64(p), 10))
 	}
 	return b.String()
+}
+
+func makeTargetCommKey(comm string, uid uint32) cros_probeTargetCommKey {
+	var key cros_probeTargetCommKey
+	key.Uid = uid
+	n := len(comm)
+	if n > 15 {
+		n = 15
+	}
+	for i := 0; i < n; i++ {
+		key.Comm[i] = int8(comm[i])
+	}
+	return key
+}
+
+func commKeyString(k cros_probeTargetCommKey) string {
+	b := make([]byte, 0, len(k.Comm))
+	for _, c := range k.Comm {
+		if c == 0 {
+			break
+		}
+		b = append(b, byte(c))
+	}
+	return fmt.Sprintf("%s#%d", string(b), k.Uid)
 }
 
 func (m *Manager) detectPortDriftLocked(spec agentproto.ProcessMonitorSpec, effectiveRoot string) (pids []uint32, observedIP string, observedPort uint16, candidatePorts []uint16, drifted bool) {
@@ -304,6 +335,7 @@ type Manager struct {
 	mockPort            uint16
 	connect4Attached    bool
 	sockopsAttached     bool
+	replayMode          bool
 	effectiveCgroupPath string
 	cgroupFSType        string
 	kernelRelease       string
@@ -395,6 +427,11 @@ func resolveCgroupV2Path(configured string) (string, string) {
 		return "/sys/fs/cgroup", "unknown"
 	}
 	return parseCgroupV2Mount(string(data), configured)
+}
+
+// DetectCgroupV2Info 探测宿主机 cgroup v2 挂载路径及文件系统类型
+func DetectCgroupV2Info() (string, string) {
+	return resolveCgroupV2Path("")
 }
 
 func detectKernelRelease() string {
@@ -617,6 +654,7 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 	if m.egressProxy != nil {
 		proxyPort = m.egressProxy.ProxyPort()
 	}
+	hooksUnavailable := m.objs != nil && (!m.connect4Attached || !m.sockopsAttached)
 
 	for _, spec := range specs {
 		pid, pids, effectiveRoot, err := m.resolveTargetPIDsLocked(spec)
@@ -655,8 +693,10 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 				msg = "dophi_mesh 共享内存环进程就绪（按需 uprobe 旁路采集，无需 TCP 重连）"
 			} else {
 				csgPort := parsePortFromAddr(spec.CSGAddr)
+				var samplePeers []string
+				seenPeers := make(map[string]struct{})
 				for _, targetPID := range pids {
-					c, rec, diagErr := m.scanner.DiagnoseEstablishedConns(targetPID, spec.Downstreams, spec.ListenPort, proxyPort, csgPort)
+					c, rec, peers, diagErr := m.scanner.DiagnoseEstablishedConnsDetail(targetPID, spec.Downstreams, spec.ListenPort, proxyPort, csgPort)
 					if diagErr != nil {
 						log.Printf("[eBPF] 诊断存量连接 (pid=%d) 警告: %v", targetPID, diagErr)
 					}
@@ -664,9 +704,27 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 					if rec {
 						needRec = true
 					}
+					for _, peer := range peers {
+						if len(samplePeers) >= 3 {
+							break
+						}
+						if _, ok := seenPeers[peer]; !ok {
+							seenPeers[peer] = struct{}{}
+							samplePeers = append(samplePeers, peer)
+						}
+					}
 				}
-				if needRec {
-					msg = fmt.Sprintf("检测到 %d 条存量已建立长连接，需重启业务进程生效 (A-01)", estConns)
+				if hooksUnavailable {
+					status = "ERROR"
+					needRec = false
+					msg = fmt.Sprintf("eBPF 出站劫持钩子未就绪 (connect4=%v, sock_ops=%v, cgroup=%s, fstype=%s, kernel=%s)，重启进程无法接管出站连接，请检查宿主机 cgroup v2 挂载与权限",
+						m.connect4Attached, m.sockopsAttached, m.effectiveCgroupPath, m.cgroupFSType, m.kernelRelease)
+				} else if needRec {
+					if len(samplePeers) > 0 {
+						msg = fmt.Sprintf("检测到 %d 条存量已建立长连接 [%s]，需重启业务进程生效 (A-01)", estConns, strings.Join(samplePeers, ", "))
+					} else {
+						msg = fmt.Sprintf("检测到 %d 条存量已建立长连接，需重启业务进程生效 (A-01)", estConns)
+					}
 				}
 			}
 
@@ -754,7 +812,7 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 			ObservedListenIP:     obsListenIP,
 			ObservedListenPort:   obsListenPort,
 			ObservedPorts:        obsPorts,
-			LastReportedDriftSig: driftSignature(status, obsListenPort, obsPorts),
+			LastReportedDriftSig: driftSignature(status, needRec, obsListenPort, obsPorts),
 			PendingSync:          false,
 			EstablishedConns:     estConns,
 			NeedReconnect:        needRec,
@@ -762,6 +820,8 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 	}
 
 	m.monitoredProcs = activeProcMap
+	m.replayMode = false
+	m.syncTargetCommsMapLocked(sessionID, 0)
 	return diags, nil
 }
 
@@ -802,6 +862,7 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 	if m.egressProxy != nil {
 		proxyPort = m.egressProxy.ProxyPort()
 	}
+	hooksUnavailable := m.objs != nil && (!m.connect4Attached || !m.sockopsAttached)
 
 	for _, spec := range specs {
 		pid, pids, effectiveRoot, err := m.resolveTargetPIDsLocked(spec)
@@ -840,8 +901,10 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 				msg = "dophi_mesh 共享内存环进程就绪（按需 uprobe 旁路采集，无需 TCP 重连）"
 			} else {
 				csgPort := parsePortFromAddr(spec.CSGAddr)
+				var samplePeers []string
+				seenPeers := make(map[string]struct{})
 				for _, targetPID := range pids {
-					c, rec, diagErr := m.scanner.DiagnoseEstablishedConns(targetPID, spec.Downstreams, spec.ListenPort, proxyPort, csgPort)
+					c, rec, peers, diagErr := m.scanner.DiagnoseEstablishedConnsDetail(targetPID, spec.Downstreams, spec.ListenPort, proxyPort, csgPort)
 					if diagErr != nil {
 						log.Printf("[eBPF] ArmStandby 诊断存量连接 (pid=%d) 警告: %v", targetPID, diagErr)
 					}
@@ -849,9 +912,27 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 					if rec {
 						needRec = true
 					}
+					for _, peer := range peers {
+						if len(samplePeers) >= 3 {
+							break
+						}
+						if _, ok := seenPeers[peer]; !ok {
+							seenPeers[peer] = struct{}{}
+							samplePeers = append(samplePeers, peer)
+						}
+					}
 				}
-				if needRec {
-					msg = fmt.Sprintf("检测到 %d 条存量已建立长连接，需重启业务进程生效 (A-01)", estConns)
+				if hooksUnavailable {
+					status = "ERROR"
+					needRec = false
+					msg = fmt.Sprintf("eBPF 出站劫持钩子未就绪 (connect4=%v, sock_ops=%v, cgroup=%s, fstype=%s, kernel=%s)，重启进程无法接管出站连接，请检查宿主机 cgroup v2 挂载与权限",
+						m.connect4Attached, m.sockopsAttached, m.effectiveCgroupPath, m.cgroupFSType, m.kernelRelease)
+				} else if needRec {
+					if len(samplePeers) > 0 {
+						msg = fmt.Sprintf("检测到 %d 条存量已建立长连接 [%s]，需重启业务进程生效 (A-01)", estConns, strings.Join(samplePeers, ", "))
+					} else {
+						msg = fmt.Sprintf("检测到 %d 条存量已建立长连接，需重启业务进程生效 (A-01)", estConns)
+					}
 				}
 			}
 
@@ -913,7 +994,7 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 			ObservedListenIP:     obsListenIP,
 			ObservedListenPort:   obsListenPort,
 			ObservedPorts:        obsPorts,
-			LastReportedDriftSig: driftSignature(status, obsListenPort, obsPorts),
+			LastReportedDriftSig: driftSignature(status, needRec, obsListenPort, obsPorts),
 			PendingSync:          false,
 			EstablishedConns:     estConns,
 			NeedReconnect:        needRec,
@@ -921,6 +1002,8 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 	}
 
 	m.monitoredProcs = activeProcMap
+	m.replayMode = false
+	m.syncTargetCommsMapLocked(0, 0)
 	return diags, nil
 }
 
@@ -934,6 +1017,7 @@ func (m *Manager) StopCapture() {
 	}
 	m.detachCaptureTracepointsLocked()
 	m.sessionID = 0
+	m.replayMode = false
 
 	// 恢复 BPF Map 中目标进程模式为 MODE_RECORDING (0)
 	if m.objs != nil {
@@ -950,6 +1034,7 @@ func (m *Manager) StopCapture() {
 				}
 			}
 		}
+		m.syncTargetCommsMapLocked(0, 0)
 	}
 }
 
@@ -963,6 +1048,7 @@ func (m *Manager) SetReplayMock(taskID uint64, matcher *replay.ScopedMockMatcher
 		m.egressProxy.SetMockMatcher(matcher, mockEndpoints)
 		m.egressProxy.SetMode(ModeReplayMock)
 	}
+	m.replayMode = true
 
 	// 更新 BPF Map 中纳管目标进程为 MODE_REPLAY (1)
 	if m.objs != nil {
@@ -979,6 +1065,7 @@ func (m *Manager) SetReplayMock(taskID uint64, matcher *replay.ScopedMockMatcher
 				}
 			}
 		}
+		m.syncTargetCommsMapLocked(taskID, 1)
 	}
 }
 
@@ -994,6 +1081,7 @@ func (m *Manager) ResetPassthrough() {
 		m.egressProxy.SetMode(ModePassthrough)
 	}
 	m.sessionID = 0
+	m.replayMode = false
 
 	if m.objs != nil {
 		for _, proc := range m.monitoredProcs {
@@ -1009,6 +1097,7 @@ func (m *Manager) ResetPassthrough() {
 				}
 			}
 		}
+		m.syncTargetCommsMapLocked(0, 0)
 	}
 }
 
@@ -1172,9 +1261,113 @@ func (m *Manager) RemoveProcessMonitor(processID uint64) (remaining int, err err
 	// 若已无任何监控目标，自动卸载探针
 	if remaining == 0 {
 		m.purgeLocked()
+	} else {
+		mode := uint8(0)
+		if m.replayMode {
+			mode = 1
+		}
+		m.syncTargetCommsMapLocked(m.sessionID, mode)
 	}
 
 	return remaining, nil
+}
+
+func (m *Manager) syncTargetCommsMapLocked(sessionID uint64, mode uint8) {
+	if m == nil || m.objs == nil || m.objs.TargetCommsMap == nil || m.scanner == nil {
+		return
+	}
+
+	procIDs := make([]uint64, 0, len(m.monitoredProcs))
+	for pid := range m.monitoredProcs {
+		procIDs = append(procIDs, pid)
+	}
+	sort.Slice(procIDs, func(i, j int) bool { return procIDs[i] < procIDs[j] })
+
+	desired := make(map[cros_probeTargetCommKey]cros_probeTargetProc, len(procIDs))
+	for _, procID := range procIDs {
+		proc := m.monitoredProcs[procID]
+		if proc == nil {
+			continue
+		}
+		comm, uid, ok := m.scanner.InferCommAndUIDForSpec(proc.effectivePIDs(), proc.Spec, proc.EffectiveRootPath)
+		if !ok {
+			proc.CommKey = nil
+			continue
+		}
+		ckey := makeTargetCommKey(comm, uid)
+		proc.CommKey = &ckey
+		tp := cros_probeTargetProc{
+			SessionId:  sessionID,
+			ProcessId:  proc.Spec.ProcessID,
+			ListenPort: proc.Spec.ListenPort,
+			Mode:       mode,
+		}
+		if existing, dup := desired[ckey]; dup {
+			log.Printf("[eBPF] target_comms_map 键冲突 (%s): ProcessID %d 与 %d 共享相同 comm/uid，保留 ProcessID=%d",
+				commKeyString(ckey), existing.ProcessId, proc.Spec.ProcessID, existing.ProcessId)
+			continue
+		}
+		desired[ckey] = tp
+	}
+
+	var staleKeys []cros_probeTargetCommKey
+	var k cros_probeTargetCommKey
+	var v cros_probeTargetProc
+	iter := m.objs.TargetCommsMap.Iterate()
+	for iter.Next(&k, &v) {
+		if _, keep := desired[k]; !keep {
+			staleKeys = append(staleKeys, k)
+		}
+	}
+	for _, sk := range staleKeys {
+		if err := m.objs.TargetCommsMap.Delete(sk); err != nil {
+			log.Printf("[eBPF] TargetCommsMap.Delete (%s) 警告: %v", commKeyString(sk), err)
+		}
+	}
+
+	for dk, dv := range desired {
+		if err := m.objs.TargetCommsMap.Put(dk, dv); err != nil {
+			log.Printf("[eBPF] TargetCommsMap.Put (%s, proc=%d) 警告: %v", commKeyString(dk), dv.ProcessId, err)
+		}
+	}
+}
+
+func (m *Manager) cleanupStaleAutoEnrolledPIDsLocked() {
+	if m == nil || m.objs == nil || m.objs.TargetPidsMap == nil || m.scanner == nil {
+		return
+	}
+	activePIDs := make(map[uint32]bool)
+	for _, proc := range m.monitoredProcs {
+		if proc == nil {
+			continue
+		}
+		for _, pid := range proc.effectivePIDs() {
+			activePIDs[pid] = true
+		}
+	}
+
+	var stalePIDs []uint32
+	var pid uint32
+	var tp cros_probeTargetProc
+	iter := m.objs.TargetPidsMap.Iterate()
+	for iter.Next(&pid, &tp) {
+		if activePIDs[pid] {
+			continue
+		}
+		if !m.scanner.PIDExists(pid) {
+			stalePIDs = append(stalePIDs, pid)
+			continue
+		}
+		proc, ok := m.monitoredProcs[tp.ProcessId]
+		if !ok || proc == nil || !m.scanner.PIDMatchesCmdAndRoot(pid, proc.Spec.CmdPattern, proc.EffectiveRootPath) {
+			stalePIDs = append(stalePIDs, pid)
+		}
+	}
+	for _, spid := range stalePIDs {
+		if err := m.objs.TargetPidsMap.Delete(spid); err != nil {
+			log.Printf("[eBPF] TargetPidsMap 清理孤儿 PID=%d 警告: %v", spid, err)
+		}
+	}
 }
 
 // PurgeAllMonitors 彻底卸载全部探针、清空 Maps、关闭本地代理 (零内核残留)
@@ -1223,6 +1416,7 @@ func (m *Manager) purgeLocked() {
 	m.attached = false
 	m.connect4Attached = false
 	m.sockopsAttached = false
+	m.replayMode = false
 	m.sessionID = 0
 }
 
@@ -1573,6 +1767,16 @@ func (m *Manager) checkProcessesRestart() {
 		return
 	}
 	sessionID := m.sessionID
+	mode := uint8(0)
+	if m.replayMode {
+		mode = 1
+	}
+	proxyPort := uint16(0)
+	if m.egressProxy != nil {
+		proxyPort = m.egressProxy.ProxyPort()
+	}
+	hooksUnavailable := m.objs != nil && (!m.connect4Attached || !m.sockopsAttached)
+	anyPIDChanged := false
 	var eventsToEmit [][]byte
 	var changesToNotify []pidChange
 
@@ -1591,7 +1795,9 @@ func (m *Manager) checkProcessesRestart() {
 			}
 		}
 
-		if !samePIDSet(oldPIDs, newPIDs) {
+		pidChanged := !samePIDSet(oldPIDs, newPIDs)
+		if pidChanged {
+			anyPIDChanged = true
 			oldSet := make(map[uint32]struct{}, len(oldPIDs))
 			for _, op := range oldPIDs {
 				oldSet[op] = struct{}{}
@@ -1613,7 +1819,7 @@ func (m *Manager) checkProcessesRestart() {
 					SessionId:  sessionID,
 					ProcessId:  proc.Spec.ProcessID,
 					ListenPort: proc.Spec.ListenPort,
-					Mode:       0,
+					Mode:       mode,
 				}
 				for _, np := range newPIDs {
 					if _, existed := oldSet[np]; !existed {
@@ -1647,37 +1853,66 @@ func (m *Manager) checkProcessesRestart() {
 			if proc.Spec.ListenPort > 0 && strings.TrimSpace(proc.Spec.CmdPattern) != "" {
 				_, dIP, dPort, dPorts, drifted := m.detectPortDriftLocked(proc.Spec, proc.EffectiveRootPath)
 				if drifted {
-					sig := driftSignature("PORT_DRIFT", dPort, dPorts)
+					sig := driftSignature("PORT_DRIFT", false, dPort, dPorts)
 					proc.DiagStatus = "PORT_DRIFT"
+					proc.EstablishedConns = 0
+					proc.NeedReconnect = false
 					proc.ObservedListenIP = dIP
 					proc.ObservedListenPort = dPort
 					proc.ObservedPorts = dPorts
 					proc.PendingSync = (sig != proc.LastReportedDriftSig)
 				} else {
 					proc.DiagStatus = "NOT_FOUND"
+					proc.EstablishedConns = 0
+					proc.NeedReconnect = false
 					proc.ObservedListenIP = ""
 					proc.ObservedListenPort = 0
 					proc.ObservedPorts = nil
-					sig := driftSignature("NOT_FOUND", 0, nil)
+					sig := driftSignature("NOT_FOUND", false, 0, nil)
 					proc.PendingSync = (sig != proc.LastReportedDriftSig)
 				}
 			} else if proc.DiagStatus == "MONITORING" {
 				proc.DiagStatus = "NOT_FOUND"
+				proc.EstablishedConns = 0
+				proc.NeedReconnect = false
 				proc.ObservedListenIP = ""
 				proc.ObservedListenPort = 0
 				proc.ObservedPorts = nil
-				sig := driftSignature("NOT_FOUND", 0, nil)
+				sig := driftSignature("NOT_FOUND", false, 0, nil)
 				proc.PendingSync = (sig != proc.LastReportedDriftSig)
 			}
-		} else if proc.DiagStatus == "NOT_FOUND" || proc.DiagStatus == "PORT_DRIFT" {
+		} else if pidChanged || proc.NeedReconnect || proc.DiagStatus != "MONITORING" {
+			if hooksUnavailable && !proc.Spec.IsPureMesh() {
+				continue
+			}
+			estConns := 0
+			needRec := false
+			if !proc.Spec.IsPureMesh() {
+				csgPort := parsePortFromAddr(proc.Spec.CSGAddr)
+				for _, targetPID := range newPIDs {
+					c, rec, diagErr := m.scanner.DiagnoseEstablishedConns(targetPID, proc.Spec.Downstreams, proc.Spec.ListenPort, proxyPort, csgPort)
+					if diagErr == nil {
+						estConns += c
+						if rec {
+							needRec = true
+						}
+					}
+				}
+			}
 			proc.DiagStatus = "MONITORING"
+			proc.EstablishedConns = estConns
+			proc.NeedReconnect = needRec
 			proc.ObservedListenIP = ""
 			proc.ObservedListenPort = 0
 			proc.ObservedPorts = nil
-			sig := driftSignature("MONITORING", 0, nil)
+			sig := driftSignature("MONITORING", needRec, 0, nil)
 			proc.PendingSync = (sig != proc.LastReportedDriftSig)
 		}
 	}
+	if anyPIDChanged && m.objs != nil {
+		m.syncTargetCommsMapLocked(sessionID, mode)
+	}
+	m.cleanupStaleAutoEnrolledPIDsLocked()
 	m.mu.Unlock()
 
 	if m.cfg.LifecycleEventSink != nil {

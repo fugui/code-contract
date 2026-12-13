@@ -12,12 +12,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"code-contract/pkg/agentproto"
 )
 
 // DefaultProcRoot 默认 /proc 根目录
 const DefaultProcRoot = "/proc"
+
+// CommUIDWildcard 表示 target_comms_map 中不限 UID 的通配键
+const CommUIDWildcard uint32 = 0xFFFFFFFF
 
 // ProcScanner 负责以只读方式解析 /proc 文件系统 (零 os/exec 依赖)
 type ProcScanner struct {
@@ -552,6 +556,28 @@ func (s *ProcScanner) PIDMatchesRootPath(pid uint32, rootPath string) bool {
 	return true
 }
 
+// PIDMatchesCmdAndRoot 校验目标 PID 是否存活、满足环境 RootPath 边界且匹配 cmdPattern（若非空）
+func (s *ProcScanner) PIDMatchesCmdAndRoot(pid uint32, cmdPattern, rootPath string) bool {
+	if !s.PIDMatchesRootPath(pid, rootPath) {
+		return false
+	}
+	cmdPattern = strings.TrimSpace(cmdPattern)
+	if cmdPattern == "" {
+		return true
+	}
+	cmdline := s.readCmdline(pid)
+	exePath := s.readExePath(pid, cmdline)
+	exeName := s.readExeName(pid)
+	workDir := s.readWorkDir(pid)
+	commBytes, _ := os.ReadFile(filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "comm"))
+	commName := strings.TrimSpace(string(commBytes))
+	return strings.Contains(cmdline, cmdPattern) ||
+		strings.Contains(exePath, cmdPattern) ||
+		strings.Contains(exeName, cmdPattern) ||
+		strings.Contains(workDir, cmdPattern) ||
+		(commName != "" && strings.Contains(commName, cmdPattern))
+}
+
 // InferLaunchPathForPIDs 从一组已定位 PID 推导稳定的启动路径前缀，用于多环境隔离自动锚定
 func (s *ProcScanner) InferLaunchPathForPIDs(pids []uint32) string {
 	paths := make([]string, 0, len(pids))
@@ -665,9 +691,15 @@ func (s *ProcScanner) ScanProcessEstablishedSockets(pid uint32) ([]EstablishedSo
 }
 
 // DiagnoseEstablishedConns 诊断目标进程当前存量已建立长连接数 (A-01, F-08, ADR-11)
-// 基于 /proc/<pid>/fd 自有 Inode 精准诊断，排除入站监听端口与 127.0.0.1:proxyPort 已代理连接
+// 基于 /proc/<pid>/fd 自有 Inode 精准诊断，排除全部自有入站监听端口、自连豁免端口与 127.0.0.1:proxyPort 已代理连接
 // 若 downstreams 为空，统计该进程全部未代理直连出站连接；若指定 downstreams，按目标端点集精准匹配
 func (s *ProcScanner) DiagnoseEstablishedConns(pid uint32, downstreams []agentproto.DownstreamEndpoint, extra ...uint16) (int, bool, error) {
+	count, needRec, _, err := s.DiagnoseEstablishedConnsDetail(pid, downstreams, extra...)
+	return count, needRec, err
+}
+
+// DiagnoseEstablishedConnsDetail 在 DiagnoseEstablishedConns 基础上返回最多 3 个去重直连对端样例 (ip:port) 供排障透出
+func (s *ProcScanner) DiagnoseEstablishedConnsDetail(pid uint32, downstreams []agentproto.DownstreamEndpoint, extra ...uint16) (int, bool, []string, error) {
 	listenPort := uint16(0)
 	proxyPort := uint16(0)
 	csgPort := uint16(0)
@@ -683,7 +715,19 @@ func (s *ProcScanner) DiagnoseEstablishedConns(pid uint32, downstreams []agentpr
 
 	socks, err := s.ScanProcessEstablishedSockets(pid)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
+	}
+
+	ownListenPorts := make(map[uint16]bool)
+	if listenPort > 0 {
+		ownListenPorts[listenPort] = true
+	}
+	if listenSocks, lErr := s.ScanProcessListenSockets(pid); lErr == nil {
+		for _, ls := range listenSocks {
+			if ls.Port > 0 {
+				ownListenPorts[ls.Port] = true
+			}
+		}
 	}
 
 	matchMap := make(map[string]bool)
@@ -697,9 +741,27 @@ func (s *ProcScanner) DiagnoseEstablishedConns(pid uint32, downstreams []agentpr
 	}
 
 	count := 0
+	var samplePeers []string
+	seenPeers := make(map[string]struct{})
+	recordPeer := func(ip string, port uint16) {
+		if len(samplePeers) >= 3 {
+			return
+		}
+		peer := fmt.Sprintf("%s:%d", ip, port)
+		if _, exists := seenPeers[peer]; !exists {
+			seenPeers[peer] = struct{}{}
+			samplePeers = append(samplePeers, peer)
+		}
+	}
+
 	for _, sock := range socks {
-		// 1. 排除入站连接 (本地端口等于自身监听端口)
-		if listenPort > 0 && sock.LocalPort == listenPort {
+		// 1. 排除全部自有监听端口的入站连接（含未显式登记的管理/内部监听端口）
+		if ownListenPorts[sock.LocalPort] {
+			continue
+		}
+
+		// 1b. 与内核 cros_connect4 豁免规则对称：排除目的端口等于自身监听端口的自连连接
+		if listenPort > 0 && sock.RemPort == listenPort {
 			continue
 		}
 
@@ -719,15 +781,17 @@ func (s *ProcScanner) DiagnoseEstablishedConns(pid uint32, downstreams []agentpr
 				continue
 			}
 			count++
+			recordPeer(sock.RemIP, sock.RemPort)
 		} else {
 			key := fmt.Sprintf("%s:%d", sock.RemIP, sock.RemPort)
 			if matchMap[key] {
 				count++
+				recordPeer(sock.RemIP, sock.RemPort)
 			}
 		}
 	}
 
-	return count, count > 0, nil
+	return count, count > 0, samplePeers, nil
 }
 
 // FindPeerPIDForLocalPort 给定本地连接对端临时端口，反查宿主机上所属同机进程 PID
@@ -914,6 +978,113 @@ func parseHexAddr(addrStr string) (string, uint16, error) {
 	default:
 		return "", 0, fmt.Errorf("解码 IP 失败: %s", parts[0])
 	}
+}
+
+func truncateComm(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) > 15 {
+		s = s[:15]
+	}
+	return s
+}
+
+func isGenericComm(comm string) bool {
+	lower := strings.ToLower(strings.TrimSpace(comm))
+	if len(lower) < 2 {
+		return true
+	}
+	if strings.HasPrefix(lower, "python") {
+		return true
+	}
+	switch lower {
+	case "sh", "bash", "dash", "zsh", "ash", "ksh", "csh", "tcsh", "fish",
+		"java", "javaw", "node", "nodejs", "perl", "ruby", "env", "sudo", "su", "systemd":
+		return true
+	default:
+		return false
+	}
+}
+
+// ReadProcessCommAndUID 读取指定 PID 的内核 comm（最长 15 字节）与真实 UID
+func (s *ProcScanner) ReadProcessCommAndUID(pid uint32) (comm string, uid uint32, hasUID bool) {
+	if s == nil || pid == 0 {
+		return "", 0, false
+	}
+	pidStr := strconv.FormatUint(uint64(pid), 10)
+	if data, err := os.ReadFile(filepath.Join(s.root, pidStr, "comm")); err == nil {
+		comm = truncateComm(string(data))
+	}
+	if comm == "" {
+		comm = truncateComm(s.readExeName(pid))
+	}
+
+	if data, err := os.ReadFile(filepath.Join(s.root, pidStr, "status")); err == nil {
+		scanner := bufio.NewScanner(bytes.NewReader(data))
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "Uid:") {
+				fields := strings.Fields(strings.TrimPrefix(line, "Uid:"))
+				if len(fields) > 0 {
+					if v, pErr := strconv.ParseUint(fields[0], 10, 32); pErr == nil {
+						return comm, uint32(v), true
+					}
+				}
+				break
+			}
+		}
+	}
+	if info, err := os.Stat(filepath.Join(s.root, pidStr)); err == nil {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			return comm, st.Uid, true
+		}
+	}
+	return comm, 0, false
+}
+
+// InferCommAndUIDForSpec 为目标监控规格推导内核态 target_comms_map 使用的 (comm, uid) 键。
+// 对通用解释器（sh/bash/java/python 等）、正则 CmdPattern 或过短名称返回 ok=false，防止误劫持无关进程。
+func (s *ProcScanner) InferCommAndUIDForSpec(pids []uint32, spec agentproto.ProcessMonitorSpec, effectiveRoot string) (comm string, uid uint32, ok bool) {
+	for _, pid := range pids {
+		c, u, hasU := s.ReadProcessCommAndUID(pid)
+		if c != "" && !isGenericComm(c) {
+			if !hasU {
+				u = CommUIDWildcard
+			}
+			return c, u, true
+		}
+	}
+
+	uid = CommUIDWildcard
+	if effectiveRoot != "" {
+		if info, err := os.Stat(effectiveRoot); err == nil {
+			if st, stOK := info.Sys().(*syscall.Stat_t); stOK {
+				uid = st.Uid
+			}
+			if !info.IsDir() {
+				cand := truncateComm(filepath.Base(effectiveRoot))
+				if !isGenericComm(cand) {
+					return cand, uid, true
+				}
+			}
+		}
+	}
+
+	pat := strings.TrimSpace(spec.CmdPattern)
+	if pat == "" || strings.HasPrefix(pat, "re:") {
+		return "", 0, false
+	}
+	for _, tok := range strings.Fields(pat) {
+		cleaned := strings.Trim(tok, `"'`)
+		if cleaned == "" || strings.HasPrefix(cleaned, "-") {
+			continue
+		}
+		cand := truncateComm(filepath.Base(cleaned))
+		if !isGenericComm(cand) {
+			return cand, uid, true
+		}
+		break
+	}
+	return "", 0, false
 }
 
 // Ensure interface check or helper exports

@@ -13,6 +13,8 @@
 
 #define AF_INET 2
 #define IPPROTO_TCP 6
+#define TASK_COMM_LEN 16
+#define COMM_UID_WILDCARD 0xFFFFFFFFU
 
 #define MODE_RECORDING 0
 #define MODE_REPLAY    1
@@ -36,6 +38,11 @@ typedef struct {
     __u8 mode;
     __u8 pad;
 } target_proc;
+
+typedef struct {
+    char comm[TASK_COMM_LEN];
+    __u32 uid;
+} target_comm_key;
 
 typedef struct {
     __u64 buf_ptr;
@@ -150,6 +157,7 @@ typedef struct {
 const ing_data_event *__unused_ide __attribute__((unused));
 const conn_observe_event *__unused_coe __attribute__((unused));
 const drt_uprobe_event *__unused_due __attribute__((unused));
+const target_comm_key *__unused_tck __attribute__((unused));
 
 struct trace_event_raw_sys_enter {
     __u64 unused;
@@ -178,6 +186,13 @@ struct {
     __type(key, __u32);
     __type(value, target_proc);
 } target_pids_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1024);
+    __type(key, target_comm_key);
+    __type(value, target_proc);
+} target_comms_map SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -250,6 +265,38 @@ static __always_inline void incr_stat(__u32 idx) {
     }
 }
 
+static __always_inline target_proc *lookup_or_auto_enroll_pid(__u32 pid) {
+    target_proc *tp = bpf_map_lookup_elem(&target_pids_map, &pid);
+    if (tp) {
+        return tp;
+    }
+
+    target_comm_key ckey;
+    __builtin_memset(&ckey, 0, sizeof(ckey));
+    if (bpf_get_current_comm(&ckey.comm, sizeof(ckey.comm)) < 0) {
+        return 0;
+    }
+
+    __u32 uid = (__u32)(bpf_get_current_uid_gid() & 0xFFFFFFFFULL);
+    ckey.uid = uid;
+    tp = bpf_map_lookup_elem(&target_comms_map, &ckey);
+    if (!tp) {
+        ckey.uid = COMM_UID_WILDCARD;
+        tp = bpf_map_lookup_elem(&target_comms_map, &ckey);
+    }
+    if (!tp) {
+        return 0;
+    }
+
+    target_proc tp_copy = *tp;
+    bpf_map_update_elem(&target_pids_map, &pid, &tp_copy, BPF_NOEXIST);
+    target_proc *enrolled = bpf_map_lookup_elem(&target_pids_map, &pid);
+    if (enrolled) {
+        return enrolled;
+    }
+    return tp;
+}
+
 // --- Programs ---
 
 SEC("cgroup/connect4")
@@ -272,7 +319,7 @@ int cros_connect4(struct bpf_sock_addr *ctx) {
         return 1;
     }
 
-    target_proc *tp = bpf_map_lookup_elem(&target_pids_map, &pid);
+    target_proc *tp = lookup_or_auto_enroll_pid(pid);
     if (!tp) {
         return 1; // 非纳管目标进程，原样放行
     }
@@ -561,10 +608,21 @@ int trace_sys_enter_close(struct trace_event_raw_sys_enter *ctx) {
     return 0;
 }
 
-// 进程重启热更新 Tracepoint
+// 进程重启热更新 Tracepoint：在 execve 返回业务代码之前 0ms 自动注册新 PID 到 target_pids_map
 SEC("tracepoint/sched/sched_process_exec")
 int cros_sched_exec(void *ctx) {
-    // 捕获新进程启动，配合用户态 2s 巡检
+    __u32 zero = 0;
+    agent_cfg *cfg = bpf_map_lookup_elem(&agent_cfg_map, &zero);
+    if (!cfg) {
+        return 0;
+    }
+
+    __u32 pid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+    if (pid == 0 || pid == cfg->agent_pid) {
+        return 0;
+    }
+
+    (void)lookup_or_auto_enroll_pid(pid);
     return 0;
 }
 

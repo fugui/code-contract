@@ -62,7 +62,7 @@ func runDoctorCheck(procRoot string) int {
 	hasErrors := false
 
 	// 1. 操作系统与系统架构检查
-	fmt.Printf("[1/4] 操作系统与系统架构检查:\n")
+	fmt.Printf("[1/5] 操作系统与系统架构检查:\n")
 	fmt.Printf("      - 操作系统: %s\n", runtime.GOOS)
 	fmt.Printf("      - 系统架构: %s\n", runtime.GOARCH)
 	if runtime.GOOS != "linux" {
@@ -73,7 +73,7 @@ func runDoctorCheck(procRoot string) int {
 	}
 
 	// 2. Linux 内核版本预检
-	fmt.Printf("\n[2/4] Linux 内核版本预检:\n")
+	fmt.Printf("\n[2/5] Linux 内核版本预检:\n")
 	releaseBytes, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
 		fmt.Printf("      - [?] 无法读取 /proc/sys/kernel/osrelease: %v\n", err)
@@ -91,7 +91,7 @@ func runDoctorCheck(procRoot string) int {
 	}
 
 	// 3. 内核运行特权与 Linux Capabilities 探测
-	fmt.Printf("\n[3/4] 内核运行特权与 Capabilities 探测:\n")
+	fmt.Printf("\n[3/5] 内核运行特权与 Capabilities 探测:\n")
 	checker := ebpf.NewLinuxCapabilityChecker()
 	hasCaps, missing, detail := checker.CheckCapabilities()
 	fmt.Printf("      - 运行 UID: EUID=%d\n", os.Geteuid())
@@ -105,7 +105,7 @@ func runDoctorCheck(procRoot string) int {
 	}
 
 	// 4. 关键虚拟文件系统挂载探测 (/proc 与 /sys/fs/bpf)
-	fmt.Printf("\n[4/4] 关键虚拟文件系统挂载探测:\n")
+	fmt.Printf("\n[4/5] 关键虚拟文件系统挂载探测:\n")
 	if _, err := os.Stat(procRoot); err != nil {
 		fmt.Printf("      - [✗] Procfs 无法访问 (%s): %v\n", procRoot, err)
 		hasErrors = true
@@ -116,6 +116,17 @@ func runDoctorCheck(procRoot string) int {
 		fmt.Printf("      - [⚠️] 提示: /sys/fs/bpf 未挂载或不可直接访问: %v\n", err)
 	} else {
 		fmt.Printf("      - [✓] BPF 文件系统就绪 (/sys/fs/bpf)\n")
+	}
+
+	// 5. Cgroup v2 挂载路径探测 (connect4/sock_ops 出站劫持必需)
+	cgPath, cgFS := ebpf.DetectCgroupV2Info()
+	fmt.Printf("\n[5/5] Cgroup v2 挂载路径探测:\n")
+	fmt.Printf("      - 探测路径: %s (fstype=%s)\n", cgPath, cgFS)
+	if cgFS != "cgroup2" {
+		fmt.Printf("      - [✗] 警告: 未检测到 cgroup2 文件系统 (当前 fstype=%s)，eBPF connect4/sock_ops 出站劫持将无法挂载！\n", cgFS)
+		hasErrors = true
+	} else {
+		fmt.Printf("      - [✓] Cgroup v2 就绪\n")
 	}
 
 	fmt.Println("================================================================================")
