@@ -350,8 +350,8 @@ describe('ArchPhysicalBlueprintWorkbench Test Suite', () => {
     );
 
     expect(html).toContain('data-testid="arch-tree-view-segmented"');
-    expect(html).toContain('逻辑架构');
-    expect(html).toContain('物理架构');
+    expect(html).toContain('逻辑模块');
+    expect(html).toContain('标准进程');
     expect(html).toContain('data-testid="toggle-tree-logical"');
     expect(html).toContain('data-testid="toggle-tree-physical"');
     expect(html).not.toContain('三级逻辑架构台账');

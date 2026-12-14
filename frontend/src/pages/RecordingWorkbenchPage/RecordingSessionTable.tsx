@@ -167,7 +167,7 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                         </ModuleLink>
                       </td>
                       <td>
-                        <strong>{sess.name}</strong>
+                        <ModuleLink to={`/record?session_id=${sess.id}`}><strong>{sess.name}</strong></ModuleLink>
                         {sess.description && (
                           <div className="code-text-xs code-text-muted">{sess.description}</div>
                         )}

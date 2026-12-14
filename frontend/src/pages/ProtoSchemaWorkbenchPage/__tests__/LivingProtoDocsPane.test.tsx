@@ -294,14 +294,14 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(html).toContain('TX-GOLDEN-991');
     expect(html).toContain('billing/v1/billing.proto#L42');
     expect(html).toContain('LIB_BILLING_CONTRACT');
-    expect(html).toContain('/topology?focus=mod_22');
+    expect(html).toContain('/topology?topo_focus=mod_22');
     expect(html).toContain('/architecture?tree=logical&amp;module_id=22');
     expect(html).toContain('导出 Markdown');
     const cleanHtml = html.replace(/<!-- -->/g, '');
     expect(cleanHtml).toContain('service-ecology-links');
     expect(cleanHtml).toContain('已认领实现 (1)');
     expect(cleanHtml).toContain('查看实测调用链');
-    expect(cleanHtml).toContain('发起调用采集');
+    expect(cleanHtml).toContain('调用录制');
     expect(cleanHtml).toContain('关联黄金用例');
     expect(cleanHtml).toContain('/golden-suites?service_name=demo.billing.v1.BillingService');
     expect(cleanHtml).toContain('GS-BILLING-USD');
@@ -457,8 +457,8 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
       </StaticRouter>
     );
     expect(catalogRadarHtml).toContain('proto-catalog-workbench-page');
-    expect(catalogRadarHtml).toContain('五态健康雷达');
-    expect(catalogRadarHtml).toContain('服务方法认领目录');
+    expect(catalogRadarHtml).toContain('服务状态');
+    expect(catalogRadarHtml).toContain('服务方法');
     expect(catalogRadarHtml).toContain('unified-catalog-pane');
 
     const catalogMethodsHtml = renderToString(
@@ -466,7 +466,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
         <ProtoCatalogWorkbenchPage initialCatalogGroups={[]} initialCatalogTotal={0} />
       </StaticRouter>
     );
-    expect(catalogMethodsHtml).toContain('服务方法认领目录');
+    expect(catalogMethodsHtml).toContain('服务方法');
 
     const docsRedirectHtml = renderToString(
       <StaticRouter location="/proto-docs?docs_view=catalog-ops&claimed_status=UNCLAIMED">
@@ -670,14 +670,14 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
       'href="/contract/proto-catalog?service_name=demo.billing.v1.BillingService"'
     );
     expect(html).toContain(
-      'href="/contract/call-chains?search=demo.billing.v1.BillingService"'
+      'href="/contract/call-chains?service_name=demo.billing.v1.BillingService"'
     );
     expect(html).toContain('href="/contract/record"');
     expect(html).toContain(
       'href="/contract/golden-suites?service_name=demo.billing.v1.BillingService"'
     );
-    expect(html).toContain('href="/contract/topology?focus=mod_22"');
+    expect(html).toContain('href="/contract/topology?topo_focus=mod_22"');
     expect(html).toContain('href="/contract/architecture?tree=logical&amp;module_id=22"');
-    expect(html).toContain('href="/contract/topology?focus=mod_25"');
+    expect(html).toContain('href="/contract/topology?topo_focus=mod_25"');
   });
 });

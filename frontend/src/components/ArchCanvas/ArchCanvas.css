@@ -104,13 +104,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 8px 16px;
   background-color: var(--color-bg-surface);
   border-bottom: 1px solid var(--color-border-primary);
   min-height: 48px;
-  overflow-x: auto;
+
 }
 
 .code-arch-toolbar__left,
@@ -2040,6 +2040,8 @@
 /* 4 组工具栏与 Filter Popover + Chips */
 .code-arch-toolbar__group {
   display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;

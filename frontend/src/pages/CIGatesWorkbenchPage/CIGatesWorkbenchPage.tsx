@@ -181,11 +181,9 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
         <div className="code-workbench-title-group">
           <h2 className="code-workbench-title">
             <ShieldCheck size={18} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
-            <span>CI 自动化回归门禁台账</span>
+            <span>CI 回归门禁</span>
           </h2>
-          <span className="code-workbench-subtitle">
-            全量追踪运行态自动化回归门禁评估流水（含前置拒绝、架构违规阻断、契约破坏阻断与执行凭证），并与设计态 MR 门禁组成双闸门防线
-          </span>
+          <span className="code-workbench-subtitle">查看自动回归的评估结果。环境占用等前置拒绝也会在这里记录。</span>
         </div>
 
         <div className="code-header-actions">

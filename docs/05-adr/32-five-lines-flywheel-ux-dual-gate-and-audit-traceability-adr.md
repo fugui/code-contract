@@ -1,7 +1,8 @@
 # ADR-32：五线活体契约飞轮动线校准、双闸门可视拉通、破坏性变更 MR 溯源与黄金用例反向滋养架构决策
 
 - **文档编号**：`32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md`
-- **决策状态**：`Accepted`
+- **决策状态**：`Partially Superseded`
+- 菜单与工作台入口见 [ADR-40](./40-workbench.md)。
 - **日期**：`2026-11-28`
 - **修订**：`2026-11-28` 代码实证复核修订——补齐 `CI_GATE` 任务可见性断层、门禁前置拦截全集与 `RUNNING` 态、Squash/回滚/门禁漏检场景下的七态归因与异步化、零评估回归子分与在途任务口径。
 - **关联与演进**：`ADR-03`、`ADR-14`、`ADR-18`、`ADR-24`、`ADR-29`、`ADR-30`、`ADR-31`

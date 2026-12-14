@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CheckSquare, RefreshCw, X } from 'lucide-react';
-import { Modal, Pagination, useConfirm, usePaginationState } from '@code/common';
+import { useUrlPagination } from '../../hooks/useUrlPagination';
+import { Modal, Pagination, useConfirm } from '@code/common';
 import * as archApi from '../../api/arch';
 import { subscribeServerEvents } from '../../api/sse';
 import { useProductContext } from '../../context/ProductContext';
@@ -62,7 +63,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
   const confirmDialog = useConfirm();
   const { activeProductId } = useProductContext();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { page, pageSize, setPage, setPageSize, resetPage } = usePaginationState({
+  const { page, pageSize, setPage, setPageSize } = useUrlPagination({
     defaultPageSize: 25,
   });
 
@@ -84,6 +85,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
   const [autoBindProcess, setAutoBindProcess] = useState<boolean>(true);
   const [selectedRecKeys, setSelectedRecKeys] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<ArchInboxResponseDTO>({
     summary: {
@@ -177,6 +179,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
             apply('only_mine', patch.onlyMine ? 'true' : null);
           }
 
+          if (changed) next.delete('page');
           return changed ? next : prev;
         },
         { replace: true }
@@ -197,7 +200,16 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
     setOnlyMine((prev) => (prev === parsedOnlyMine ? prev : parsedOnlyMine));
   }, [searchParams]);
 
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setClaimTargets({});
+    setSelectedRecKeys(new Set());
+  }, [archProcessIdFilter, kindFilter, onlyMine, page, pageSize, searchTerm]);
+
+  const inboxRequest = useRef(0);
   const loadInbox = useCallback(async () => {
+    const serial = ++inboxRequest.current;
+    setFailed(false);
     setLoading(true);
     try {
       const res = await archApi.getArchInbox({
@@ -208,6 +220,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
         page,
         page_size: pageSize,
       });
+      if (serial !== inboxRequest.current) return;
       setData(res);
       onPendingCountChange?.(res.summary.total_pending);
       setDepConsumerTargets((prev) => {
@@ -221,9 +234,11 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
         return next;
       });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载架构收件箱失败');
+      if (serial !== inboxRequest.current) return;
+      setFailed(true);
+      toast.error(err instanceof Error ? err.message : '加载认领待办失败');
     } finally {
-      setLoading(false);
+      if (serial === inboxRequest.current) setLoading(false);
     }
   }, [archProcessIdFilter, kindFilter, onlyMine, onPendingCountChange, page, pageSize, searchTerm, toast]);
 
@@ -544,7 +559,6 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
           onChange={(k) => {
             setKindFilter(k);
             syncInboxUrlParams({ kind: k });
-            resetPage();
           }}
         />
 
@@ -560,7 +574,6 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
                 const nextVal = e.target.checked;
                 setOnlyMine(nextVal);
                 syncInboxUrlParams({ onlyMine: nextVal });
-                resetPage();
               }}
               data-testid="inbox-only-mine-toggle"
             />
@@ -589,7 +602,6 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
                 const nextSearch = searchInput.trim();
                 setSearchTerm(nextSearch);
                 syncInboxUrlParams({ search: nextSearch || null });
-                resetPage();
               }
             }}
             data-testid="inbox-search-input"
@@ -602,11 +614,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
               const nextSearch = searchInput.trim();
               setSearchTerm(nextSearch);
               syncInboxUrlParams({ search: nextSearch || null });
-              if (nextSearch !== searchTerm) {
-                resetPage();
-              } else {
-                void loadInbox();
-              }
+              if (nextSearch === searchTerm) void loadInbox();
             }}
             data-testid="inbox-refresh-btn"
           >
@@ -616,7 +624,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={busy || selectedIds.size === 0}
+            disabled={busy || loading || failed || selectedIds.size === 0}
             onClick={() => void handleBatchClaim()}
             data-testid="inbox-batch-claim-btn"
           >
@@ -643,7 +651,6 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
             onClick={() => {
               setArchProcessIdFilter(undefined);
               syncInboxUrlParams({ archProcessId: null });
-              resetPage();
             }}
           >
             <X size={12} />
@@ -654,6 +661,10 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
 
       {activeJob && <AttributionProgressBar job={activeJob} onCancel={(id) => void handleCancelJob(id)} />}
 
+      {loading && <p role="status">正在查询待办…</p>}
+      {failed && <div className="cc-context" role="alert">待办加载失败，请点击刷新重试。</div>}
+      {!loading && !failed && <>
+      {kindFilter === 'DEP_SUGGESTION' && !data.dep_suggestions.length && <p>当前筛选范围内没有依赖建议。</p>}
       {(kindFilter === 'ALL' ||
         kindFilter === 'UNCLAIMED' ||
         kindFilter === 'MULTI_HOST' ||
@@ -856,13 +867,12 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
           pageSize={pageSize}
           totalItems={data.total}
           onPageChange={setPage}
-          onPageSizeChange={(nextSize) => {
-            setPageSize(nextSize);
-            resetPage();
-          }}
+          onPageSizeChange={setPageSize}
           pageSizeOptions={[15, 25, 50, 100]}
         />
       )}
+
+      </>}
 
       <Modal
         open={splitTarget !== null}

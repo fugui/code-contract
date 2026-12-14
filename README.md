@@ -53,13 +53,13 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    subgraph Portal["CodeBench 微前端门户 (:8000 / :5181 · 6 组 15 项工作台)"]
-        UI_Dash["① 全局概览: 治理大盘 (/dashboard 默认落地 · 三维健康分 + 合标卡 + 五态雷达)"]
-        UI_Lib["② 契约库与构建: 契约入库流水线 (/proto-pipeline) · 契约库 (/proto-docs)"]
-        UI_Arch["③ 架构与契约对齐: 契约认领与雷达 (/proto-catalog) · 架构元素 (/architecture) · 现网发现 (/discovery) · 架构拓扑 (/topology)"]
-        UI_Flow["④ 调用核验与回归: 调用采集 (/record) · 调用链分析 (/call-chains) · 防劣化回归 (/replay) · 黄金用例库 (/golden-suites)"]
-        UI_Gov["⑤ 开发合规: 规范与 MR 门禁 (/proto-governance · MR 门禁 / 破坏性审计 / 规则 / 词库 / 体检报告)"]
-        UI_Env["⑥ 系统与环境: Agent 与进程 (/agents) · 模块参数配置 (/admin/settings)"]
+    subgraph Portal["CodeBench 微前端门户（6 组 16 项，普通用户 15 项）"]
+        UI_Dash["① 总览 · 工作台（/dashboard，常用任务与治理概览）"]
+        UI_Lib["② 接口与契约 · 契约库 (/proto-docs) · 契约入库流水线 (/proto-pipeline)"]
+        UI_Arch["③ 现网与架构 · 现网发现 (/discovery) · 服务对齐与认领 (/proto-catalog) · 架构模型 (/architecture) · 架构拓扑 (/topology)"]
+        UI_Flow["④ 调用与回归 · 调用录制 (/record) · 调用链分析 (/call-chains) · 黄金用例库 (/golden-suites) · 重放与回归 (/replay)"]
+        UI_Gov["⑤ 变更与门禁 · MR 门禁与规范 (/proto-governance) · CI 回归门禁 (/ci-gates) · 源码整改建议 (/proto-remediation)"]
+        UI_Env["⑥ 环境与设置 · Agent 与进程 (/agents) · 模块参数配置 (/admin/settings，仅管理员)"]
     end
 
     subgraph ControlPlane["code-contract-server 控制面 (:8091)"]
@@ -129,7 +129,7 @@ code-contract/
 ├── config/              # 配置加载与模块级元数据常量 (ModuleKey="contract", TablePrefix="contract_")
 ├── models/              # GORM 数据模型（44 张核心 contract_* 表 + contract_settings 物理前缀隔离）
 ├── handlers/            # HTTP 控制器、RBAC 权限守卫、审计 Diff、CI/MR 门禁与物理隔离单元测试
-├── frontend/            # React 18 + Vite 5 + Module Federation 微前端工程（6 组 15 项工作台）
+├── frontend/            # React 18 + Vite 5 + Module Federation 微前端工程（6 组 16 项，普通用户 15 项）
 ├── scripts/             # 自动化构建、多仓沙箱演练与辅助脚本
 ├── Makefile             # 标准构建、测试与代码检查入口
 ├── AGENTS.md            # AI Agent 协作准则与架构红线

@@ -179,7 +179,7 @@ export interface ParsedTopoUrlState {
 }
 
 export function parseTopoUrlParams(searchParams: URLSearchParams): ParsedTopoUrlState {
-  const focusScope = searchParams.get('topo_focus') || 'GLOBAL';
+  const focusScope = searchParams.get('topo_focus') || searchParams.get('focus') || 'GLOBAL';
   const rawHop = Number(searchParams.get('topo_hop') || 0);
   const neighborhoodHop = rawHop === 1 || rawHop === 2 ? rawHop : 0;
   const rawDir = (searchParams.get('topo_dir') || 'BOTH').toUpperCase();
@@ -310,6 +310,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     paramView === 'PHYSICAL' ? 'PHYSICAL' : 'LOGICAL'
   );
   const initialUrlState = parseTopoUrlParams(searchParams);
+  const landingView = useRef(initialUrlState.focusScope !== 'GLOBAL' || searchParams.has('topo_status') ? view : null);
 
   // 只用当前产品和视图的图数据恢复布局，切换时等待新图返回。
   const [loadedGraph, setLoadedGraph] = useState({ productId: activeProductId, view, data: initialGraphData });
@@ -398,9 +399,10 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
 
   // 同步 URL 参数助手
   const updateUrlParams = useCallback(
-    (params: Record<string, string | null>) => {
+    (params: Record<string, string | null>, replace = false) => {
       setSearchParams((prev) => {
         const next = new URLSearchParams(prev);
+        if ('topo_focus' in params) next.delete('focus');
         Object.entries(params).forEach(([key, val]) => {
           if (val === null || val === undefined || val === '') {
             next.delete(key);
@@ -409,7 +411,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
           }
         });
         return next;
-      });
+      }, { replace });
     },
     [setSearchParams]
   );
@@ -450,7 +452,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     (
       nextExpandState: ExpandStateMap,
       nextFocusScope: string = focusScope,
-      options?: { nextDepthLevel?: number; force?: boolean; nextHideIsolated?: boolean }
+      options?: { nextDepthLevel?: number; force?: boolean; nextHideIsolated?: boolean; replace?: boolean }
     ) => {
       const targetHideIsolated = options?.nextHideIsolated ?? hideIsolated;
       if (!graphData || !graphData.nodes) {
@@ -503,7 +505,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         buildTopoUrlParams({
           focusScope: nextFocusScope,
           hideIsolated: targetHideIsolated,
-        })
+        }), options?.replace
       );
     },
     [
@@ -585,7 +587,8 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         viewport: SavedViewport;
       },
       nodes: GraphNode[],
-      edges: GraphEdge[]
+      edges: GraphEdge[],
+      positionsOnly = false
     ) => {
       const diff = diffLayoutAgainstGraph(snapshot.node_positions || {}, nodes, edges);
       if (diff.driftCount > 0) {
@@ -602,6 +605,7 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         if (pos.pinned) pinned.add(nid);
       }
       setPinnedNodeIds(pinned);
+      if (positionsOnly) return;
 
       const restoredExpand = restoreExpandStateFromSaved(snapshot.expand_state, nodes);
       const normalizedFilter = normalizeSavedFilterState(snapshot.filter_state);
@@ -672,7 +676,9 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
 
         setHasUnsavedDraft(resolved.source === 'LOCAL_DRAFT');
         if (resolved.layout) {
-          layoutContext.current.applyLoadedSnapshot(resolved.layout, graphData.nodes, graphData.edges || []);
+          // 从服务或进程进入时，保留图钉和位置，避免草稿覆盖当前定位与筛选。
+          const positionsOnly = bookmarkId == null && landingView.current === view;
+          layoutContext.current.applyLoadedSnapshot(resolved.layout, graphData.nodes, graphData.edges || [], positionsOnly);
         }
       } catch {
         // 布局接口非阻断，失败时自动回退冷启动 ELK L0
@@ -1205,10 +1211,10 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
   }, []);
 
   const handleJumpToNode = useCallback(
-    (peerNode: GraphNode) => {
+    (peerNode: GraphNode, replace = false) => {
       const targetScope = peerNode.parent_id || 'GLOBAL';
       if (normalizeScopeKey(focusScope) !== normalizeScopeKey(targetScope)) {
-        applyVisibilityChange(expandState, targetScope);
+        applyVisibilityChange(expandState, targetScope, { replace });
       }
       setSelectedNode(peerNode);
       setPanToNodeRequest((prev) => ({
@@ -1311,6 +1317,23 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     }
     return map;
   }, [graphData?.nodes]);
+
+  // 末端节点没有下钻内容，进入父层后复用搜索的平移和高亮。
+  const lastTarget = useRef('');
+  useEffect(() => {
+    if (!/^(mod|proc)_\d+$/.test(focusScope)) {
+      lastTarget.current = '';
+      return;
+    }
+    if (!graphData || lastTarget.current === focusScope) return;
+    lastTarget.current = focusScope;
+    const node = graphNodeMap.get(focusScope);
+    if (node) handleJumpToNode(node, true);
+    else {
+      toast.warning('当前视图找不到指定节点，请检查产品和环境。');
+      updateUrlParams({ topo_focus: null }, true);
+    }
+  }, [focusScope, graphNodeMap, graphData, handleJumpToNode, toast, updateUrlParams]);
 
   const subsystemOptions: SubsystemFilterOption[] = useMemo(() => {
     if (!graphData?.nodes) return [];

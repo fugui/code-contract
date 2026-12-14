@@ -220,7 +220,7 @@ export function testGoldenSuitesWorkbenchPage_Layout(): void {
   );
 
   expect(html).toContain('golden-suites-workbench');
-  expect(html).toContain('黄金契约套件与脱机回归工作台');
+  expect(html).toContain('黄金用例库');
   expect(html).toContain('新建黄金契约套件');
   expect(html).toContain('全部架构进程 (ALL)');
   expect(html).toContain('全部状态 (ALL)');

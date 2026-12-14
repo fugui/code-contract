@@ -94,7 +94,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
       });
 
       toast.success(
-        `⚡ 成功下发黄金套件脱机回归任务 [${task.task_no}]！可在防劣化回归台透视进度。`
+        `⚡ 成功下发黄金套件脱机回归任务 [${task.task_no}]！可在「重放与回归」查看进度。`
       );
       if (onExecuted) {
         onExecuted(task);

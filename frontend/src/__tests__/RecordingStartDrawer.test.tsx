@@ -422,7 +422,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
 
     expect(html).toContain('recording-noise-filter-section');
     expect(html).toContain('toggle-recording-noise-filter');
-    expect(html).toContain('DROP_AT_AGENT');
+    expect(html).toContain('高级设置 · 噪音过滤、录制上限与备注');
     expect(html).toContain('checked=""');
     expect(html).toContain('btn-expand-noise-rules');
   });

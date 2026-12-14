@@ -557,3 +557,68 @@ func TestRpcRecordsAndCallChains_ProtoServiceExpansion_ADR34(t *testing.T) {
 		t.Fatalf("GetRecordingSessionCallChains 按 .pb 展开期望命中 1 条根调用，实际 %+v body=%s", cgRes, wCG.Body.String())
 	}
 }
+
+func TestWorkbenchSessionFilters(t *testing.T) {
+	r, db := setupRouterAndDB(t)
+	a := createTestUserInDB(t, db, "workbench_a", "operator")
+	b := createTestUserInDB(t, db, "workbench_b", "operator")
+	if err := db.Create(&models.ModuleService{ServiceName: "Order-NodeA", ProtoServiceName: "demo.Order", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var ids []uint64
+	for i, scope := range []string{models.ScopeShared, models.ScopePrivate, models.ScopePrivate, models.ScopeShared} {
+		s := models.RecordingSession{SessionNo: fmt.Sprintf("REC_WB_%d", i), Name: "测试", Scope: scope, OwnerID: a.ID, Status: "STOPPED", TargetProcessIDs: datatypes.JSON("[10]")}
+		if i == 2 {
+			s.OwnerID = b.ID
+		}
+		if err := db.Create(&s).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, s.ID)
+		if i == 3 {
+			continue
+		}
+		for j := 1; j <= 2; j++ {
+			rec := models.RpcRecord{SessionID: s.ID, SeqNo: int64(j), ProcessID: 10, Direction: "INGRESS", ExchangeType: models.ExchangeUnary, ServiceName: "Order-NodeA", Operation: "Submit", ReqCapturedAtNs: time.Now().UnixNano(), CreatedAt: time.Now()}
+			if err := db.Create(&rec).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		q             string
+		status, total int
+		first         uint64
+	}{
+		{"service_name=demo.Order&page_size=1", 200, 2, ids[1]},
+		{"service_name=Order-NodeA&page_size=1&page=2", 200, 2, ids[0]},
+		{"service_name=Unknown", 200, 0, 0},
+		{"service_name=Order%25", 200, 0, 0},
+		{fmt.Sprintf("session_id=%d", ids[2]), 200, 0, 0},
+		{fmt.Sprintf("session_id=%d", ids[3]), 200, 1, ids[3]},
+		{"session_id=0", 400, 0, 0}, {"session_id=-1", 400, 0, 0}, {"session_id=abc", 400, 0, 0},
+	} {
+		t.Run(tc.q, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/recording-sessions?"+tc.q, nil)
+			req.Header.Set("Authorization", "Bearer "+generateTestJWT(t, a))
+			r.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Fatalf("状态 %d，期望 %d", w.Code, tc.status)
+			}
+			if tc.status != 200 {
+				return
+			}
+			var got struct {
+				Total int
+				Items []models.RecordingSession
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Total != tc.total || (tc.first == 0 && len(got.Items) != 0) || (tc.first != 0 && (len(got.Items) != 1 || got.Items[0].ID != tc.first)) {
+				t.Fatalf("批次筛选错误 %d / %d", got.Total, len(got.Items))
+			}
+		})
+	}
+}

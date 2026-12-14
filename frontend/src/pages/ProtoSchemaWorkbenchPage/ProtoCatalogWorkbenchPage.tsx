@@ -1,7 +1,13 @@
+import { useProductContext } from '../../context/ProductContext';
+import { getArchElementsTree } from '../../api/arch';
+import { flattenElementsTree } from '../ArchitectureWorkbenchPage/elements';
+import { DiscoveryInboxPane } from '../ArchitectureWorkbenchPage/DiscoveryInboxPane';
+import { ModuleLink } from '../../components/ModuleLink';
+import type { Module } from '../../types';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ListTree, Radar } from 'lucide-react';
-import { usePaginationState } from '@code/common';
+import { Inbox, ListTree, Radar } from 'lucide-react';
+import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import { useModuleNavigate } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
@@ -20,7 +26,7 @@ import { OperationDocDrawer } from './OperationDocDrawer';
 import { SchemaAssetInspectDrawer } from './SchemaAssetInspectDrawer';
 import './ProtoDocsAndCodeViewer.css';
 
-export type ProtoCatalogViewMode = 'radar' | 'methods';
+export type ProtoCatalogViewMode = 'radar' | 'methods' | 'inbox';
 
 export interface ProtoCatalogWorkbenchPageProps {
   initialCatalogGroups?: ServiceContractGroupDTO[];
@@ -30,7 +36,7 @@ export interface ProtoCatalogWorkbenchPageProps {
 }
 
 /**
- * 契约认领与五态雷达工作台 (/proto-catalog)
+ * 服务对齐与认领工作台 (/proto-catalog)
  * 承接「架构与契约对齐」主线，统一核查契约库、架构元素与现网服务的对齐及认领状态。
  */
 export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps> = ({
@@ -60,22 +66,18 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
   const searchQueryParam = searchParams.get('search') || '';
 
   const catalogView: ProtoCatalogViewMode =
-    rawCatalogView === 'methods'
-      ? 'methods'
-      : rawCatalogView === 'radar'
-        ? 'radar'
-        : claimedStatusQuery === 'UNCLAIMED'
-          ? 'methods'
-          : 'radar';
+    rawCatalogView === 'methods' || rawCatalogView === 'inbox' || rawCatalogView === 'radar'
+      ? rawCatalogView : claimedStatusQuery === 'UNCLAIMED' ? 'methods' : 'radar';
 
   const setCatalogView = (mode: ProtoCatalogViewMode) => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
       next.set('catalog_view', mode);
-      if (mode !== 'radar') {
-        next.delete('state');
-      } else {
-        next.delete('claimed_status');
+      next.delete('page');
+      for (const k of ['kind', 'arch_process_id', 'only_mine', 'state', 'claimed_status', 'golden_filter', 'schema_id']) next.delete(k);
+      if (mode === 'inbox' && serviceNameQuery) {
+        next.set('search', serviceNameQuery);
+        next.delete('service_name');
       }
       return next;
     });
@@ -86,7 +88,7 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
     pageSize: catalogPageSize,
     setPage: setCatalogPage,
     setPageSize: setCatalogPageSize,
-  } = usePaginationState({ defaultPageSize: 25 });
+  } = useUrlPagination({ defaultPageSize: 25 });
 
   const [catalogGroups, setCatalogGroups] = useState<ServiceContractGroupDTO[]>(
     initialCatalogGroups ?? []
@@ -95,7 +97,7 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
     initialCatalogTotal ?? initialCatalogGroups?.length ?? 0
   );
   const [catalogLoading, setCatalogLoading] = useState(false);
-  const [orphanOnly, setOrphanOnly] = useState(claimedStatusQuery === 'UNCLAIMED');
+  const orphanOnly = claimedStatusQuery === 'UNCLAIMED';
   const [availableSchemas, setAvailableSchemas] = useState<ProtoSchemaLedgerItemDTO[]>(
     initialAvailableSchemas ?? []
   );
@@ -106,11 +108,20 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
   const [inspectDrawerOpen, setInspectDrawerOpen] = useState(false);
   const [inspectSchema, setInspectSchema] = useState<ProtoSchemaLedgerItemDTO | null>(null);
 
-  useEffect(() => {
-    setOrphanOnly(claimedStatusQuery === 'UNCLAIMED');
-  }, [claimedStatusQuery]);
+  const changeSearch = (search: string) => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      next.delete('service_name');
+      next.delete('page');
+      if (search) next.set('search', search);
+      else next.delete('search');
+      return next;
+    }, { replace: true });
+  };
 
+  const methodsRequest = React.useRef(0);
   const loadCatalogServices = useCallback(async () => {
+    const serial = ++methodsRequest.current;
     setCatalogLoading(true);
     try {
       const res = await schemaApi.listProtoServices({
@@ -121,12 +132,13 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
         page: catalogPage,
         page_size: catalogPageSize,
       });
+      if (serial !== methodsRequest.current) return;
       setCatalogGroups(res.items ?? []);
       setTotalCatalogServices(res.total ?? 0);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载服务方法认领目录失败');
+      if (serial === methodsRequest.current) toast.error(err instanceof Error ? err.message : '加载服务方法失败');
     } finally {
-      setCatalogLoading(false);
+      if (serial === methodsRequest.current) setCatalogLoading(false);
     }
   }, [schemaIdQuery, orphanOnly, serviceNameQuery, searchQueryParam, catalogPage, catalogPageSize, toast]);
 
@@ -199,14 +211,14 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
         <div className="pdoc-page-header__meta">
           <h2 className="pdoc-page-header__title">
             <Radar size={17} />
-            <span>契约认领与五态雷达</span>
+            <span>服务对齐与认领</span>
           </h2>
           <p className="pdoc-page-header__desc">
-            对齐「契约库 ↔ 架构元素 ↔ 现网发现」，集中排查无契约在线、已上线未认领等偏差并完成服务认领归属。
+            核对共享环境的服务、接口定义和所属模块，处理认领与部署偏差。
           </p>
         </div>
 
-        <div className="code-tab-pills" role="tablist" aria-label="契约认领与雷达视图切换">
+        <div className="code-tab-pills" role="tablist" aria-label="服务对齐与认领视图切换">
           <button
             type="button"
             role="tab"
@@ -215,7 +227,13 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
             className={`code-pill-btn ${catalogView === 'radar' ? 'code-pill-btn--active' : ''}`}
             onClick={() => setCatalogView('radar')}
           >
-            <Radar size={14} /> 五态健康雷达
+            <Radar size={14} /> 服务状态
+          </button>
+          <button type="button" role="tab" data-testid="pcatalog-tab-inbox"
+            aria-selected={catalogView === 'inbox'}
+            className={`code-pill-btn ${catalogView === 'inbox' ? 'code-pill-btn--active' : ''}`}
+            onClick={() => setCatalogView('inbox')}>
+            <Inbox size={14} />待办与认领
           </button>
           <button
             type="button"
@@ -225,22 +243,26 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
             className={`code-pill-btn ${catalogView === 'methods' ? 'code-pill-btn--active' : ''}`}
             onClick={() => setCatalogView('methods')}
           >
-            <ListTree size={14} /> 服务方法认领目录
+            <ListTree size={14} /> 服务方法
           </button>
         </div>
       </div>
 
-      {catalogView === 'radar' ? (
+      {catalogView === 'inbox' ? (
+        <ClaimInbox isAdmin={isAdmin} />
+      ) : catalogView === 'radar' ? (
         <UnifiedCatalogPane
           initialState={radarStateQuery}
           initialGoldenFilter={goldenFilterQuery}
           initialSearch={serviceNameQuery || searchQueryParam}
+          onSearchChange={changeSearch}
           initialData={initialRadarData}
           isAdmin={isAdmin}
           onStateChange={(nextState) => {
             setSearchParams((prev) => {
               const next = new URLSearchParams(prev);
               next.set('catalog_view', 'radar');
+              next.delete('page');
               if (nextState) next.set('state', nextState);
               else next.delete('state');
               return next;
@@ -250,6 +272,7 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
             setSearchParams((prev) => {
               const next = new URLSearchParams(prev);
               next.set('catalog_view', 'radar');
+              next.delete('page');
               if (nextFilter) next.set('golden_filter', nextFilter);
               else next.delete('golden_filter');
               return next;
@@ -264,7 +287,8 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
           pageSize={catalogPageSize}
           onPageChange={setCatalogPage}
           onPageSizeChange={setCatalogPageSize}
-          searchKeyword={searchQueryParam}
+          searchKeyword={serviceNameQuery || searchQueryParam}
+          onSearchChange={changeSearch}
           loading={catalogLoading}
           onSelectOperation={(op) => {
             setSelectedOp(op);
@@ -273,7 +297,6 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
           onInspectSchema={(sid) => void handleInspectSchemaById(sid)}
           orphanOnly={orphanOnly}
           onOrphanOnlyChange={(val) => {
-            setOrphanOnly(val);
             setSearchParams((prev) => {
               const next = new URLSearchParams(prev);
               next.set('catalog_view', 'methods');
@@ -282,7 +305,6 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
               next.set('page', '1');
               return next;
             });
-            setCatalogPage(1);
           }}
           selectedSchemaId={schemaIdQuery}
           onSelectSchemaId={(sid) => {
@@ -294,7 +316,6 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
               next.set('page', '1');
               return next;
             });
-            setCatalogPage(1);
           }}
           availableSchemas={availableSchemas}
         />
@@ -339,5 +360,32 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
     </div>
   );
 };
+
+function ClaimInbox({ isAdmin }: { isAdmin: boolean }) {
+  const { activeProductId } = useProductContext();
+  const [modules, setModules] = useState<Module[]>([]);
+  const [error, setError] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError(false);
+    setModules([]);
+    void getArchElementsTree().then(res => {
+      if (active) setModules(flattenElementsTree(res.items ?? []).modules);
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [revision, activeProductId]);
+  return <>
+    <div className="code-workbench-subtitle">
+      仅共享环境中已纳管的服务可以认领。请选择自己负责的模块或子系统，管理员可跨模块处理。
+      <ModuleLink to="/architecture">查看模块负责人</ModuleLink>
+      {' · '}<ModuleLink to="/discovery">核查运行环境</ModuleLink>
+    </div>
+    {error && <div role="alert">无法加载认领目标。
+      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRevision(r => r + 1)}>重新加载</button>
+    </div>}
+    <DiscoveryInboxPane key={activeProductId} isAdmin={isAdmin} modules={modules} onGovernanceChanged={() => setRevision(r => r + 1)} />
+  </>;
+}
 
 export default ProtoCatalogWorkbenchPage;

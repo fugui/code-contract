@@ -2,7 +2,6 @@ import React from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
-  BookCheck,
   FileSearch,
   GitPullRequest,
   ShieldAlert,
@@ -138,10 +137,10 @@ export const ProtoGovernanceWorkbenchPage: React.FC<ProtoGovernanceWorkbenchPage
         <div className="pdoc-page-header__meta">
           <h2 className="pdoc-page-header__title">
             <ShieldCheck size={17} />
-            <span>MR 门禁与 Proto 静态规范治理</span>
+            <span>MR 门禁与规范</span>
           </h2>
           <p className="pdoc-page-header__desc">
-            统筹 Git MR 事前四维门禁、契约上线破坏性变更审计、命名与注释规则矩阵、领域标准词库及 AST 重复结构体识别。
+            查看合并前检查、受影响的服务和需要修改的源码位置。
           </p>
         </div>
       </div>
@@ -156,7 +155,7 @@ export const ProtoGovernanceWorkbenchPage: React.FC<ProtoGovernanceWorkbenchPage
             className={`pdoc-top-tab ${activeTab === 'mr-gates' ? 'pdoc-top-tab--active' : ''}`}
           >
             <GitPullRequest size={15} />
-            <span>Git MR 门禁流水</span>
+            <span>MR 检查</span>
           </button>
 
           <button
@@ -173,35 +172,25 @@ export const ProtoGovernanceWorkbenchPage: React.FC<ProtoGovernanceWorkbenchPage
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'rules'}
-            onClick={() => setActiveTab('rules')}
-            className={`pdoc-top-tab ${activeTab === 'rules' ? 'pdoc-top-tab--active' : ''}`}
-          >
-            <ShieldAlert size={15} />
-            <span>静态检查规则</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'vocab'}
-            onClick={() => setActiveTab('vocab')}
-            className={`pdoc-top-tab ${activeTab === 'vocab' ? 'pdoc-top-tab--active' : ''}`}
-          >
-            <BookCheck size={15} />
-            <span>领域标准词库</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
             aria-selected={activeTab === 'report'}
             onClick={() => setActiveTab('report')}
             className={`pdoc-top-tab ${activeTab === 'report' ? 'pdoc-top-tab--active' : ''}`}
           >
             <FileSearch size={15} />
-            <span>体检报告与 AST 重复簇</span>
+            <span>检查报告</span>
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'rules' || activeTab === 'vocab'}
+            onClick={() => setActiveTab('rules')}
+            className={`pdoc-top-tab ${activeTab === 'rules' || activeTab === 'vocab' ? 'pdoc-top-tab--active' : ''}`}
+          >
+            <ShieldAlert size={15} />
+            <span>规范与词库</span>
+          </button>
+
         </div>
       </div>
 
@@ -224,6 +213,15 @@ export const ProtoGovernanceWorkbenchPage: React.FC<ProtoGovernanceWorkbenchPage
         />
       ) : (
         <div className="pgov-workbench-body">
+          {activeTab === 'report' ? <h3 className="code-workbench-title">体检报告与 AST 重复簇</h3> :
+            <div className="code-tab-pills" role="group" aria-label="规范与词库">
+              {(['rules', 'vocab'] as const).map(value =>
+                <button key={value} type="button" className={activeTab === value ? 'code-pill-btn code-pill-btn--active' : 'code-pill-btn'}
+                  aria-pressed={activeTab === value} onClick={() => setActiveTab(value)}>
+                  {value === 'rules' ? '静态检查规则' : '领域标准词库'}
+                </button>)}
+            </div>}
+
           <LintRuleAndVocabPanel
             embedded
             hideInternalTabs

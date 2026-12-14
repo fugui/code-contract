@@ -1,3 +1,5 @@
+import { useRecent } from '../../hooks/useRecent';
+import { ModuleLink } from '../../components/ModuleLink';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Pagination } from '@code/common';
@@ -55,7 +57,13 @@ export const CallChainWorkbenchPage: React.FC = () => {
   const isAdmin = Boolean(user?.is_super_admin || user?.is_module_admin);
 
   const [sessions, setSessions] = useState<RecordingSession[]>([]);
-  const [selectedSessionId, setSelectedSessionId] = useState<string>(urlSessionId);
+  const [sessionsState, setSessionsState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [attempt, setAttempt] = useState(0);
+  const selectedSessionId = urlSessionId
+    ? sessions.some(s => String(s.id) === urlSessionId) ? urlSessionId : ''
+    : String(sessions[0]?.id ?? '');
+  useRecent('chain', selectedSessionId);
+  const dataRequest = useRef(0);
   const [liveMode, setLiveMode] = useState<boolean>(urlLive);
   const [isPaused, setIsPaused] = useState<boolean>(false);
 
@@ -99,21 +107,42 @@ export const CallChainWorkbenchPage: React.FC = () => {
   const [mutationDrawerOpen, setMutationDrawerOpen] = useState(false);
   const [recordForMutation, setRecordForMutation] = useState<RpcRecordSummary | null>(null);
 
-  // 1. 初始化拉取录制批次
+  // 从接口进入时仅列出匹配该服务的批次，显式指定的历史批次可跨页定位。
   useEffect(() => {
+    let active = true;
+    setSessionsState('loading');
+    setSessions([]);
+    setLoading(false);
+    setHiddenNoiseCount(0);
+    setTreeGroups([]);
+    setRecords([]);
+    setEntityChains([]);
+    setTotalRecords(0);
+    dataRequest.current++;
     void (async () => {
       try {
-        const res = await recordingApi.listRecordingSessions({ page_size: 100 });
-        const items = res.items ?? [];
-        setSessions(items);
-        if (items.length > 0 && !urlSessionId) {
-          setSelectedSessionId(items[0].id);
+        const res = await recordingApi.listRecordingSessions({
+          page_size: 100, service_name: urlServiceName || undefined,
+        });
+        const items = [...(res.items ?? [])];
+        if (/^[1-9]\d*$/.test(urlSessionId) && !items.some(s => String(s.id) === urlSessionId)) {
+          const target = await recordingApi.listRecordingSessions({ session_id: urlSessionId, service_name: urlServiceName || undefined, page_size: 1 });
+          if (target.items?.length) items.unshift(target.items[0]);
         }
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : '加载录制批次失败');
+        if (active) {
+          setSessions(items);
+          setSessionsState('ready');
+        }
+      } catch {
+        if (active) setSessionsState('error');
       }
     })();
-  }, [urlSessionId, toast]);
+    return () => { active = false; };
+  }, [urlSessionId, urlServiceName, attempt]);
+
+  useEffect(() => {
+    setFilters(prev => ({ ...prev, service_name: urlServiceName || undefined, keyword: urlSearch || undefined, trace_id: urlTraceId || undefined }));
+  }, [urlServiceName, urlSearch, urlTraceId]);
 
   // 2. 初始化拉取进程与 Agent
   useEffect(() => {
@@ -134,6 +163,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
   // 3. 核心数据加载 (按 viewMode 切换树表或平铺表)
   const loadData = useCallback(async () => {
     if (!selectedSessionId) return;
+    const serial = ++dataRequest.current;
     setLoading(true);
 
     try {
@@ -154,6 +184,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
           page,
           page_size: pageSize,
         });
+        if (dataRequest.current !== serial) return;
         setTreeGroups(res.items ?? []);
         setTotalRecords(res.total ?? 0);
         setEntityChains(res.entity_chains ?? []);
@@ -176,14 +207,15 @@ export const CallChainWorkbenchPage: React.FC = () => {
           page,
           page_size: pageSize,
         });
+        if (dataRequest.current !== serial) return;
         setRecords(res.items ?? []);
         setTotalRecords(res.total ?? 0);
         setHiddenNoiseCount(res.hidden_noise_count ?? 0);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '检索 RPC 记录数据失败');
+      if (dataRequest.current === serial) toast.error(err instanceof Error ? err.message : '检索 RPC 记录数据失败');
     } finally {
-      setLoading(false);
+      if (dataRequest.current === serial) setLoading(false);
     }
   }, [selectedSessionId, viewMode, filters, selectedEntityKey, hideNoise, tempMutedServices, page, pageSize, toast]);
 
@@ -202,6 +234,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
     try {
       const fresh = await recordingApi.getRecordingSession(selectedSessionId);
       setSessions((prev) => {
+        if (!prev.some(s => String(s.id) === String(selectedSessionId))) return prev;
         const idx = prev.findIndex((s) => String(s.id) === String(fresh.id));
         if (idx < 0) return prev;
         const next = [...prev];
@@ -234,7 +267,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
 
   // URL 参数同步
   const handleSelectSession = (id: string) => {
-    setSelectedSessionId(id);
+    setTempMutedServices([]);
     setSelectedEntityKey(undefined);
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
@@ -285,6 +318,9 @@ export const CallChainWorkbenchPage: React.FC = () => {
       const next = new URLSearchParams(prev);
       next.delete('entity_key');
       next.delete('trace_id');
+      next.delete('service_name');
+      next.delete('search');
+      if (selectedSessionId) next.set('session_id', String(selectedSessionId));
       next.set('page', '1');
       return next;
     });
@@ -380,13 +416,23 @@ export const CallChainWorkbenchPage: React.FC = () => {
     <div className="code-workbench-page code-call-chain-workbench" data-testid="call-chain-workbench-page">
       <div className="code-workbench-header">
         <div className="code-workbench-title-group">
-          <h2 className="code-workbench-title">调用链分析台</h2>
-          <span className="code-workbench-subtitle">
-            基于 DOTR 权威因果构建报文时序树与甘特瀑布，贯通参数血缘与实体生命线，支持时序泳道透视与调用链闭包重放
-          </span>
+          <h2 className="code-workbench-title">调用链分析</h2>
+          <span className="code-workbench-subtitle">查看一次请求经过的服务、调用参数、耗时和异常位置。</span>
         </div>
       </div>
 
+      {sessionsState === 'error' && <div role="alert" className="cc-context">
+        无法加载录制批次。<button type="button" className="btn btn-secondary" onClick={() => setAttempt(n => n + 1)}>重试</button>
+      </div>}
+      {sessionsState === 'ready' && !selectedSessionId && <div className="cc-context">
+        {urlSessionId ? '指定的批次不可用。' : urlServiceName ? `没有包含 ${urlServiceName} 的可见录制批次。` : '尚无可分析的录制批次。'}
+        <ModuleLink to="/record">前往调用录制</ModuleLink>
+        <ModuleLink to="/record?scope=SHARED">查看共享批次</ModuleLink>
+        {(urlSessionId || urlServiceName) && <ModuleLink to="/call-chains">清除筛选</ModuleLink>}
+      </div>}
+      {urlServiceName && selectedSessionId && <div className="cc-context">
+        服务范围 · {urlServiceName} <button type="button" className="btn btn-secondary btn-sm" onClick={handleFilterReset}>清除筛选</button>
+      </div>}
       {/* 批次上下文导航条与视图切换 */}
       <DebugSessionContextBar
         currentSessionId={selectedSessionId}

@@ -36,7 +36,7 @@ export const RADAR_STATE_META: Record<RadarState, RadarStateMeta> = {
     label: '已上线未认领',
     summary: '现网正在运行且已有 .pb 契约，但尚未归属任何逻辑模块',
     detail:
-      '权威共享环境已观测到该服务运行并关联了 .pb 契约，但尚未在架构中心被逻辑模块认领，责任归属不明确。建议前往架构中心认领归属模块。',
+      '权威共享环境已观测到该服务运行并关联了 .pb 契约，但尚未在架构中心被逻辑模块认领，责任归属不明确。建议前往「待办与认领」确认所属模块。',
     badgeTone: 'info',
     radarTileTone: 'info',
   },
@@ -63,7 +63,7 @@ export const RADAR_STATE_META: Record<RadarState, RadarStateMeta> = {
     label: '实际部署漂移',
     summary: '实际运行的架构进程与逻辑模块认领的设计进程不一致',
     detail:
-      '该服务已被逻辑模块认领（架构设计指定了目标进程），但权威共享环境探测到它实际运行在其他架构进程中。请前往架构收件箱核查并修正部署归属或架构设计。',
+      '该服务已被逻辑模块认领（架构设计指定了目标进程），但权威共享环境探测到它实际运行在其他架构进程中。请前往「待办与认领」核查并修正部署归属或架构设计。',
     badgeTone: 'danger',
     radarTileTone: 'danger',
   },

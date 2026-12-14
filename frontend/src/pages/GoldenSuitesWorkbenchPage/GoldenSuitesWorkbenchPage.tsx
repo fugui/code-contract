@@ -1,3 +1,4 @@
+import { ModuleLink } from '../../components/ModuleLink';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useModuleNavigate } from '../../hooks/useModulePath';
@@ -52,8 +53,8 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
   const [executeModalOpen, setExecuteModalOpen] = useState<boolean>(false);
   const [executingSuite, setExecutingSuite] = useState<GoldenSuite | null>(null);
 
-  const [detailDrawerOpen, setDetailDrawerOpen] = useState<boolean>(false);
-  const [selectedSuiteId, setSelectedSuiteId] = useState<number | null>(null);
+  const suiteParam = Number(searchParams.get('suite_id'));
+  const selectedSuiteId = Number.isSafeInteger(suiteParam) && suiteParam > 0 ? suiteParam : null;
 
   // 删除确认模态窗状态（防误触，零原生 alert/confirm）
   const [deleteConfirmSuite, setDeleteConfirmSuite] = useState<GoldenSuite | null>(null);
@@ -149,9 +150,13 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
     setExecuteModalOpen(true);
   };
 
-  const openDetailDrawer = (suiteId: number) => {
-    setSelectedSuiteId(suiteId);
-    setDetailDrawerOpen(true);
+  const openDetailDrawer = (suiteId: number | null) => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      if (suiteId) next.set('suite_id', String(suiteId));
+      else next.delete('suite_id');
+      return next;
+    });
   };
 
   const renderReplayStatusBadge = (status?: string) => {
@@ -254,11 +259,9 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
         <div className="code-workbench-title-group">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Sparkles size={22} color="var(--color-warning, #d97706)" />
-            <h2 className="code-workbench-title">黄金契约套件与脱机回归工作台</h2>
+            <h2 className="code-workbench-title">黄金用例库</h2>
           </div>
-          <span className="code-workbench-subtitle">
-            将典型调用全景与调用链一键沉淀为自包含黄金用例快照，解耦原录制批次与物理分区，实现脱机全序回放与防劣化断言
-          </span>
+          <span className="code-workbench-subtitle">黄金用例是可重复验证的调用样本。将相关用例组成套件，按业务场景执行回归。</span>
         </div>
 
         <div className="code-header-actions">
@@ -390,7 +393,9 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
               暂无匹配的黄金契约套件
             </h4>
             <p style={{ margin: '0 0 16px', fontSize: '13px' }}>
-              您可以从顶部点击「新建黄金契约套件」，或者前往「调用全景与调用树」(/call-chains) 中点击「🌟 沉淀为黄金契约」抽屉一键固化。
+              {urlSearch || urlStatus || urlServiceName || urlArchProcessId || page > 1
+                ? <ModuleLink to="/golden-suites">清除筛选，查看全部套件</ModuleLink>
+                : <ModuleLink to="/call-chains">从已有调用中创建用例</ModuleLink>}
             </p>
             <button
               type="button"
@@ -630,14 +635,14 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
 
       {/* 套件详情抽屉 */}
       <GoldenSuiteDetailDrawer
-        open={detailDrawerOpen}
-        onClose={() => setDetailDrawerOpen(false)}
+        open={Boolean(selectedSuiteId)}
+        onClose={() => openDetailDrawer(null)}
         suiteId={selectedSuiteId}
         onSuiteUpdated={() => {
           void loadSuites();
         }}
         onExecuteSuite={(suite) => {
-          setDetailDrawerOpen(false);
+          openDetailDrawer(null);
           openExecuteModal(suite);
         }}
       />

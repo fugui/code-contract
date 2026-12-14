@@ -237,7 +237,7 @@ describe('ProtoNestedTable Suite (M7-P2)', () => {
     expect(html).toContain('dophi.inventory.InventoryService');
     // 包含认领徽章与孤儿徽章
     expect(html).toContain('MOD_ACCOUNT');
-    expect(html).toContain('未认领孤儿契约');
+    expect(html).toContain('未认领 · 核对服务状态');
   });
 
   it('testNestedTable_SearchPenetration: search keyword auto-expands matching service and highlights', () => {

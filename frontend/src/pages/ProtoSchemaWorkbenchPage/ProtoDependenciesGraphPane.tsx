@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ELK from 'elkjs/lib/elk.bundled.js';
+import type { ELK } from 'elkjs/lib/elk.bundled.js';
 import {
   Background,
   BackgroundVariant,
@@ -78,7 +78,7 @@ const NODE_WIDTH = 240;
 const NODE_HEIGHT = 104;
 const DEFAULT_FIT_PADDING = 0.14;
 
-const elkInstance = new ELK();
+let elkInstance: ELK | undefined;
 
 export const CATEGORY_META: Record<
   ProtoCategory,
@@ -259,6 +259,10 @@ export async function layoutProtoDependenciesGraph(
   const positionMap = new Map<string, { x: number; y: number }>();
 
   try {
+    if (!elkInstance) {
+      const { default: Engine } = await import('elkjs/lib/elk.bundled.js');
+      elkInstance ??= new Engine();
+    }
     const layouted = await elkInstance.layout({
       id: 'proto-graph-root',
       layoutOptions: {

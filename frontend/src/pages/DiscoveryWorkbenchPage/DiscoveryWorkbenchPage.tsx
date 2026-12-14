@@ -535,7 +535,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
           <div className="discovery-onboarding-header">
             <h3>尚未接入现网环境 Agent</h3>
             <p>
-              推荐先部署或注册一台测试环境 Agent 以自动发现运行态进程与 CSG 服务；若团队先推进静态契约梳理，也可直接前往目录雷达进行认领。
+              推荐先部署或注册一台测试环境 Agent 以自动发现运行态进程与 CSG 服务；若团队先推进静态契约梳理，也可先查看已入库的服务。
             </p>
           </div>
           <div className="discovery-onboarding-grid">
@@ -548,9 +548,9 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
             </div>
             <div className="discovery-onboarding-card">
               <h4>② 静态契约先行（无 Agent 兜底路径）</h4>
-              <p>跳过现网实例探测，直接前往契约认领与雷达浏览已入库的 .proto 服务并归属至逻辑模块。</p>
+              <p>先核对已入库的接口定义与模块归属。共享环境接入并纳管后，再处理在线服务认领。</p>
               <ModuleLink to="/proto-catalog" className="code-btn code-btn--secondary code-btn--sm">
-                前往「契约认领与雷达」静态认领
+                前往「服务对齐与认领」
               </ModuleLink>
             </div>
           </div>
@@ -585,7 +585,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
                   className="code-btn code-btn--primary code-btn--xs"
                   data-testid="discovery-quick-record-goto-session"
                 >
-                  前往录制工作台查看
+                  查看本次录制
                 </ModuleLink>
               </div>
               {quickRecordResult.coverage_warnings &&
@@ -824,7 +824,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
                 data-testid="sim-plan-goto-replay-btn"
                 onClick={() => setSimPlanModalOpen(false)}
               >
-                前往重放工作台执行 ({simPlanResult.recommended_strategy})
+                前往「重放与回归」 ({simPlanResult.recommended_strategy})
               </ModuleLink>
             )}
           </div>

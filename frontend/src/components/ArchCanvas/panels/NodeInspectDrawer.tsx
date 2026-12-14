@@ -1,3 +1,5 @@
+import { useInRouterContext } from 'react-router-dom';
+import { ModuleLink } from '../../ModuleLink';
 import React, { useState, useEffect } from 'react';
 import { Drawer } from '@code/common';
 import {
@@ -44,7 +46,12 @@ export const NodeInspectDrawer: React.FC<NodeInspectDrawerProps> = ({
     }
   }, [activeTab]);
 
+  const inRouter = useInRouterContext();
   if (!node) return null;
+  const modelLink = node.type === 'PROCESS' && /^proc_\d+$/.test(node.id)
+    ? '/architecture?tree=physical&process_id=' + node.id.slice(5)
+    : node.type === 'MODULE' && /^mod_\d+$/.test(node.id)
+      ? '/architecture?tree=logical&module_id=' + node.id.slice(4) : null;
 
   const currentTab: NodeInspectTab = activeTab ?? internalTab;
   const handleSelectTab = (tab: NodeInspectTab) => {
@@ -192,6 +199,7 @@ export const NodeInspectDrawer: React.FC<NodeInspectDrawerProps> = ({
             </button>
           </div>
 
+          {modelLink && inRouter && <ModuleLink to={modelLink} className="btn btn-secondary btn-sm">查看架构模型</ModuleLink>}
           {isContainer && onFocusScope && (
             <button
               type="button"

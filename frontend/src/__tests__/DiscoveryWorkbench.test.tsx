@@ -516,11 +516,11 @@ describe('DiscoveryWorkbench Test Suite', () => {
     const sharedHtml = renderPage(sharedAgent, enrolledLive);
     expect(sharedHtml).toContain('data-testid="discovery-claim-link-fp:backend-account"');
     expect(sharedHtml).toContain(
-      'href="/architecture?tree=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=301"'
+      'href="/proto-catalog?catalog_view=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=301"'
     );
     expect(sharedHtml).toContain('data-testid="discovery-service-claim-link-AccountSvc"');
     expect(sharedHtml).toContain(
-      'href="/architecture?tree=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=301&amp;search=AccountSvc"'
+      'href="/proto-catalog?catalog_view=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=301&amp;search=AccountSvc"'
     );
     expect(sharedHtml).toContain('data-testid="discovery-arm-link-fp:backend-account"');
     expect(sharedHtml).toContain('href="/agents?scope=SHARED&amp;agent_id=88&amp;process_id=401"');
@@ -533,7 +533,7 @@ describe('DiscoveryWorkbench Test Suite', () => {
     });
     expect(privateHtml).not.toContain('data-testid="discovery-claim-link-fp:backend-account"');
     expect(privateHtml).not.toContain('data-testid="discovery-service-claim-link-AccountSvc"');
-    expect(privateHtml).toContain('仅权威 SHARED 环境的已纳管进程进入架构收件箱认领');
+    expect(privateHtml).toContain('仅权威 SHARED 环境的已纳管进程进入待办与认领认领');
     expect(privateHtml).toContain('href="/agents?scope=PRIVATE&amp;agent_id=89&amp;process_id=401"');
   });
 
@@ -757,10 +757,10 @@ describe('DiscoveryWorkbench Test Suite', () => {
       'href="/contract/agents?scope=SHARED&amp;agent_id=99&amp;process_id=601"'
     );
     expect(html).toContain(
-      'href="/contract/architecture?tree=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=501"'
+      'href="/contract/proto-catalog?catalog_view=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=501"'
     );
     expect(html).toContain(
-      'href="/contract/architecture?tree=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=501&amp;search=OrderSvc"'
+      'href="/contract/proto-catalog?catalog_view=inbox&amp;kind=UNCLAIMED&amp;arch_process_id=501&amp;search=OrderSvc"'
     );
   });
 });

@@ -87,7 +87,7 @@ describe('CIGatesWorkbenchPage (/ci-gates) Suite', () => {
       </StaticRouter>
     );
 
-    expect(html).toContain('CI 自动化回归门禁台账');
+    expect(html).toContain('CI 回归门禁');
     expect(html).toContain('CGR-20261129-0088');
     expect(html).toContain('订单核心进程 (sut-order)');
     expect(html).toContain('arch/order-service');

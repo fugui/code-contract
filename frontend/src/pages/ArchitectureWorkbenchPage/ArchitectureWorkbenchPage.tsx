@@ -27,12 +27,12 @@ import { SubsystemGroupTreePanel } from './SubsystemGroupTreePanel';
 import { ModuleContractDetailPane } from './ModuleContractDetailPane';
 import { ArchProcessTreePanel } from './ArchProcessTreePanel';
 import { ArchProcessDetailPane } from './ArchProcessDetailPane';
-import { DiscoveryInboxPane } from './DiscoveryInboxPane';
+import { flattenElementsTree } from './elements';
+import { ModuleLink } from '../../components/ModuleLink';
 import { InboxCountBadge } from './DiscoveryInboxParts';
 
-function parseArchTreeViewParam(raw: string | null): 'logical' | 'physical' | 'inbox' {
+function parseArchTreeViewParam(raw: string | null): 'logical' | 'physical' {
   if (raw === 'physical') return 'physical';
-  if (raw === 'inbox') return 'inbox';
   return 'logical';
 }
 
@@ -49,81 +49,6 @@ function findGroupInTree(
     }
   }
   return null;
-}
-
-function flattenElementsTree(nodes: ArchElementTreeNode[]): {
-  subsystems: Subsystem[];
-  modules: Module[];
-  subMap: Map<string, Subsystem>;
-  groupMap: Map<string, FunctionalGroupTreeNode>;
-} {
-  const subsystems: Subsystem[] = [];
-  const modules: Module[] = [];
-  const subMap = new Map<string, Subsystem>();
-  const groupMap = new Map<string, FunctionalGroupTreeNode>();
-
-  const walk = (node: ArchElementTreeNode, currentSub?: Subsystem, currentGrp?: FunctionalGroupTreeNode) => {
-    if (node.type === 'subsystem') {
-      const sub: Subsystem = {
-        id: String(node.id),
-        code: node.code || node.identifier,
-        name: node.name,
-        owner_id: node.owner_id ? String(node.owner_id) : undefined,
-        owner_name: node.owner_name,
-        layer_level: node.layer_level,
-        description: node.description,
-      };
-      subsystems.push(sub);
-      subMap.set(String(sub.id), sub);
-      for (const ch of node.children || []) walk(ch, sub, undefined);
-      return;
-    }
-    if (node.type === 'group') {
-      const grp: FunctionalGroupTreeNode = {
-        id: String(node.id),
-        subsystem_id: currentSub?.id || String(node.subsystem_id || ''),
-        parent_id: node.parent_id ? String(node.parent_id) : null,
-        code: node.code || node.identifier,
-        name: node.name,
-        sort_order: 0,
-        level: 1,
-        path: '',
-        description: node.description,
-        module_count: (node.children || []).filter((c) => c.type === 'module').length,
-      };
-      groupMap.set(String(grp.id), grp);
-      for (const ch of node.children || []) walk(ch, currentSub, grp);
-      return;
-    }
-    if (node.type === 'module') {
-      modules.push({
-        id: String(node.id),
-        subsystem_id: currentSub?.id || String(node.subsystem_id || ''),
-        group_id: currentGrp?.id ?? null,
-        code: node.code || node.identifier,
-        name: node.name,
-        module_kind: node.module_kind || 'BUSINESS',
-        layer_level: node.layer_level,
-        effective_layer: node.effective_layer,
-        owner_id: node.owner_id ? String(node.owner_id) : undefined,
-        owner_name: node.owner_name,
-        status: node.status,
-        repo_id: node.repo_id,
-        subdirectory: node.subdirectory,
-        artifacts: node.artifacts,
-        fd_code: node.fd_code,
-        related_developers: node.related_developers,
-        bound_process_count: node.bound_process_count,
-        service_count: node.service_count,
-        recommendation_count: node.recommendation_count,
-        description: node.description,
-        subsystem: currentSub,
-      });
-    }
-  };
-
-  for (const root of nodes) walk(root);
-  return { subsystems, modules, subMap, groupMap };
 }
 
 const DEFAULT_TREE_WIDTH = 380;
@@ -179,9 +104,9 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
     module_kind: 'BUSINESS',
   });
   const [savingProfile, setSavingProfile] = useState(false);
-  // 视图模式: 逻辑架构 vs 物理进程 vs 架构收件箱 (URL 参数 ?tree=logical|physical|inbox)
+  // 视图模式: 逻辑模块与标准进程
   const initialTree = parseArchTreeViewParam(searchParams.get('tree'));
-  const [treeView, setTreeView] = useState<'logical' | 'physical' | 'inbox'>(initialTree);
+  const [treeView, setTreeView] = useState<'logical' | 'physical'>(initialTree);
   const [inboxPendingCount, setInboxPendingCount] = useState<number>(0);
 
   // 物理进程蓝图数据状态
@@ -1028,7 +953,7 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
           flexWrap: 'wrap',
         }}
       >
-        {/* 逻辑架构 | 物理架构 双视图 Segmented Control 切换器（居左与拓扑保持一致） */}
+        <h2 className="code-workbench-title">架构模型</h2>
         <div className="code-arch-segmented" role="tablist" data-testid="arch-tree-view-segmented">
           <button
             type="button"
@@ -1040,7 +965,7 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
             data-testid="toggle-tree-logical"
           >
             <Layers size={14} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            逻辑架构
+            逻辑模块
           </button>
           <button
             type="button"
@@ -1052,47 +977,22 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
             data-testid="toggle-tree-physical"
           >
             <Server size={14} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            物理架构
-          </button>
-          <button
-            type="button"
-            className={`code-arch-segmented__item ${treeView === 'inbox' ? 'code-arch-segmented__item--active' : ''}`}
-            onClick={() => {
-              setTreeView('inbox');
-              updateParams({ tree: 'inbox' });
-            }}
-            data-testid="toggle-tree-inbox"
-          >
-            <Inbox size={14} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            架构收件箱
-            {inboxPendingCount > 0 && <InboxCountBadge count={inboxPendingCount} />}
+            标准进程
           </button>
         </div>
-
-        <div className="code-arch-toolbar__divider" style={{ height: 20 }} />
-
-        <span className="code-workbench-subtitle" style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
-          {treeView === 'inbox'
-            ? '汇总权威 SHARED 环境未认领服务、多宿主裁决、放置漂移、智能绑定推荐与反向依赖审批'
-            : treeView === 'physical'
-            ? '维护标准物理进程、默认端口、特征命令行与多环境 Agent 探针挂载血缘（支持无分组直挂）'
-            : 'CodeBench 只读逻辑架构树、契约属性扩展 (layer / kind)、N:M 物理绑定与服务契约治理'}
+        <span className="code-workbench-subtitle">
+          {treeView === 'physical' ? '查看标准进程承载的模块和各环境的运行实例。' : '查看模块的负责人、服务、依赖和承载进程。'}
         </span>
+        {treeView === 'physical' && selectedArchProcessId &&
+          <ModuleLink className="btn btn-secondary btn-sm" to={`/topology?view=PHYSICAL&topo_focus=proc_${selectedArchProcessId}`}>在拓扑中查看</ModuleLink>}
+        <ModuleLink to="/proto-catalog?catalog_view=inbox" className="btn btn-secondary btn-sm" data-testid="toggle-tree-inbox">
+          <Inbox size={14} />待办与认领
+          {inboxPendingCount > 0 && <InboxCountBadge count={inboxPendingCount} />}
+        </ModuleLink>
       </div>
 
-      {/* 视图主体：纯双栏布局或架构收件箱（根据 treeView 切换） */}
       <div className="code-workbench-body">
-        {treeView === 'inbox' ? (
-          <DiscoveryInboxPane
-            isAdmin={isAdmin}
-            modules={subsystemModules}
-            onPendingCountChange={setInboxPendingCount}
-            onGovernanceChanged={() => {
-              void loadElementsTree();
-              void loadAllBindings();
-            }}
-          />
-        ) : treeView === 'physical' ? (
+        {treeView === 'physical' ? (
           <div className="code-arch-split-layout">
             <ArchProcessTreePanel
               panelWidth={treePanelWidth}

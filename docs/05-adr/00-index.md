@@ -9,7 +9,7 @@
 - **拓扑**　ADR-05 → ADR-15 → ADR-17。从嵌套画布演进为单层下钻，保留布局记忆。
 - **发现与归属**　ADR-21 → ADR-24 → ADR-36 → ADR-38。先区分物理观测和逻辑认领，再连接产品、进程和源码归属。
 - **源码发布**　ADR-26 → ADR-27 → ADR-28 → ADR-29。从共享缓存到导出、清洗、编译和发布。
-- **工作台**　ADR-07 → ADR-19 → ADR-30 → ADR-32。由调试入口扩展到契约库与双门禁追踪。
+- **工作台**　ADR-07 → ADR-19 → ADR-30 → ADR-32 → ADR-40。由调试入口扩展到契约库与双门禁追踪。
 
 ## 平台边界与产品隔离
 
@@ -73,4 +73,5 @@
 | [ADR-30](./30-contract-library-and-three-lines-ia-adr.md) | 契约库与菜单 | 保留契约库，导航和审计入口见 ADR-32。 |
 | [ADR-31](./31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) | 重放结果核验 | 保留真实回包、失败处理和重放隔离。拨号目标改为运行时解析，见 ADR-37。 |
 | [ADR-32](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) | 双门禁与审计追踪 | 关联 MR、破坏性变更和 CI 回归结果。 |
+| [ADR-40](./40-workbench.md) | 工作台与服务认领 | 六组菜单、任务视图、跨页定位与兼容。 |
 | [ADR-39](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) | 变异与派生黄金用例 | 严格编解码、断言、Mock 匹配和草稿隔离。 |

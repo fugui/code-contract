@@ -347,6 +347,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
   return (
     <div className="code-arch-toolbar-stack">
       <div className="code-arch-toolbar">
+        <h2 className="code-workbench-title">架构拓扑</h2>
         {/* 组 1: 视图与数据源 */}
         <div className="code-arch-toolbar__group" data-testid="toolbar-group-view">
           <div className="code-arch-segmented" role="tablist" data-testid="topology-view-segmented">
@@ -359,7 +360,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
               data-testid="toggle-topo-logical"
             >
               <Layers size={14} className="code-arch-toolbar__btn-icon" />
-              逻辑架构
+              逻辑拓扑
             </button>
             <button
               type="button"
@@ -370,7 +371,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
               data-testid="toggle-topo-physical"
             >
               <Server size={14} className="code-arch-toolbar__btn-icon" />
-              物理架构
+              物理拓扑
             </button>
           </div>
 
@@ -715,6 +716,8 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
         </div>
 
         {/* 组 4: 布局整理与视图书签 */}
+        <details className="cc-more">
+          <summary>更多 · 布局与导出{hasUnsavedDraft && '（有草稿）'}</summary>
         <div
           className="code-arch-toolbar__group code-arch-toolbar__right"
           data-testid="toolbar-group-layout"
@@ -798,6 +801,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
             </div>
           )}
         </div>
+        </details>
       </div>
 
       {/* 激活态过滤标签栏 (Filter Chips) */}

@@ -66,6 +66,14 @@ func ListRecordingSessions(c *gin.Context) {
 		return
 	}
 	query.ProductID = GetProductID(c)
+	if name := strings.TrimSpace(query.ServiceName); name != "" {
+		names, err := topology.ExpandProtoToRuntimeServiceNamesForProduct(c.Request.Context(), models.DB, query.ProductID, name)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取服务与运行实例映射失败"})
+			return
+		}
+		query.RuntimeNames = names
+	}
 
 	items, total, err := orch.ListSessions(c.Request.Context(), query, userID, isAdmin)
 	if err != nil {

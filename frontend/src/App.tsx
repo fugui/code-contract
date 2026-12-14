@@ -51,7 +51,7 @@ import RecordingWorkbenchPage from './pages/RecordingWorkbenchPage';
 import CallChainWorkbenchPage from './pages/CallChainWorkbenchPage';
 import ReplayWorkbenchPage from './pages/ReplayWorkbenchPage';
 import TopologyWorkbenchPage from './pages/TopologyWorkbenchPage';
-import ArchitectureWorkbenchPage from './pages/ArchitectureWorkbenchPage';
+import ArchitectureWorkbenchPage from './pages/ArchitectureWorkbenchPage/ArchitectureWorkbenchPage';
 import {
   ProtoDocsWorkbenchPage,
   ProtoCatalogWorkbenchPage,
@@ -106,6 +106,11 @@ export const ArchitectureRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ i
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
   const tab = searchParams.get('tab');
+  if (searchParams.get('tree') === 'inbox') {
+    searchParams.delete('tree');
+    searchParams.set('catalog_view', 'inbox');
+    return <RouteRedirect target={resolveModulePath(`/proto-catalog?${searchParams}${location.hash}`, Boolean(isEmbedded))} />;
+  }
   if (tab === 'topology' || tab === 'physical' || tab === 'verify') {
     const nextParams = new URLSearchParams(location.search);
     nextParams.delete('tab');
@@ -298,7 +303,7 @@ export const EmbeddedRoutes: React.FC = () => {
       <Route path={MODULE_BASE_PATH} element={<LegacyRouteRedirect to={defaultTarget} />} />
       <Route path={`${MODULE_BASE_PATH}/`} element={<LegacyRouteRedirect to={defaultTarget} />} />
 
-      {/* 4 组 9 项置顶概览大盘 */}
+      {/* 工作台 */}
       <Route path="/dashboard" element={<DashboardWorkbenchPage />} />
       <Route path={`${MODULE_BASE_PATH}/dashboard`} element={<DashboardWorkbenchPage />} />
 
@@ -457,7 +462,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             <span className="code-tpl-breadcrumb-parent">{MODULE_TITLE}</span>
             <span className="code-tpl-breadcrumb-sep">/</span>
             <span className="code-tpl-breadcrumb-current">
-              {currentMenuItem?.label || '治理大盘'}
+              {currentMenuItem?.label || '工作台'}
             </span>
           </div>
           <div className="code-tpl-topbar-actions">

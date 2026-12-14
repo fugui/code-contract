@@ -39,16 +39,17 @@ export const DebugSessionContextBar: React.FC<DebugSessionContextBarProps> = ({
     <div className="code-session-bar-wrap" data-testid="debug-session-context-bar">
       <div className="code-session-bar">
         <div className="code-session-bar__left">
-          <label className="code-field-label">调试目标批次:</label>
+          <label className="code-field-label">录制批次</label>
           <select
             className="code-select code-select--compact"
             value={currentSessionId}
             onChange={(e) => onSelectSession(e.target.value)}
             data-testid="select-debug-session"
           >
+            {!currentSession && sessions.length > 0 && <option value="">请选择批次</option>}
             {sessions.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.name} ({s.session_no}) [{s.scope}]
+                {s.name} ({s.session_no}) [{s.scope === 'SHARED' ? '团队共享' : '个人私有'}]
               </option>
             ))}
             {sessions.length === 0 && <option value="">暂无可选批次</option>}

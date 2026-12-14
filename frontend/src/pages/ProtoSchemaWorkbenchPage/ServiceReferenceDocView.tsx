@@ -1,3 +1,4 @@
+import { useRecent } from '../../hooks/useRecent';
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -355,6 +356,7 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
   onJumpToSource,
 }) => {
   const toast = useToast();
+  useRecent('doc', detail.service_name, detail.schema_id);
   const [exporting, setExporting] = useState(false);
 
   const handleExportMarkdown = async () => {
@@ -470,31 +472,33 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
 
         {/* 契约使用与生态联动栏（架构对齐 & 调用核验快捷入口） */}
         <div className="pdoc-ecology-bar" data-testid="service-ecology-links">
-          <span className="pdoc-ecology-bar__label">契约联动：</span>
+          <span className="pdoc-ecology-bar__label">架构归属</span>
           {detail.lineage.implementations.length > 0 ? (
-            <ModuleLink
-              to={`/proto-catalog?service_name=${encodeURIComponent(detail.service_name)}`}
-              className="pdoc-deep-link"
-            >
-              已认领实现 ({detail.lineage.implementations.length}) <ExternalLink size={12} />
-            </ModuleLink>
+            <a href="#service-implementations" className="pdoc-deep-link">
+              已认领实现 ({detail.lineage.implementations.length})
+            </a>
           ) : (
             <ModuleLink
-              to={`/proto-catalog?service_name=${encodeURIComponent(detail.service_name)}&claimed_status=UNCLAIMED`}
+              to={`/proto-catalog?catalog_view=inbox&search=${encodeURIComponent(detail.service_name)}`}
               className="pdoc-deep-link"
             >
-              去认领架构模块 <ExternalLink size={12} />
+              查看认领待办 <ExternalLink size={12} />
             </ModuleLink>
           )}
+          <ModuleLink to={`/proto-catalog?service_name=${encodeURIComponent(detail.service_name)}`} className="pdoc-deep-link">
+            核对现网状态
+          </ModuleLink>
+          <span className="pdoc-ecology-bar__label">实际调用</span>
           <ModuleLink
-            to={`/call-chains?search=${encodeURIComponent(detail.service_name)}`}
+            to={`/call-chains?service_name=${encodeURIComponent(detail.service_name)}`}
             className="pdoc-deep-link"
           >
             查看实测调用链 <ExternalLink size={12} />
           </ModuleLink>
           <ModuleLink to="/record" className="pdoc-deep-link">
-            发起调用采集 <ExternalLink size={12} />
+            调用录制 <ExternalLink size={12} />
           </ModuleLink>
+          <span className="pdoc-ecology-bar__label">回归保障</span>
           <ModuleLink
             to={`/golden-suites?service_name=${encodeURIComponent(detail.service_name)}`}
             className="pdoc-deep-link"
@@ -531,10 +535,10 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
       </div>
 
       {/* ADR-16 架构归属、契约定义方、多实现与下游消费方 */}
-      <div className="pdoc-card">
+      <div className="pdoc-card" id="service-implementations">
         <div className="pdoc-card__header">
           <span className="pdoc-section-title">
-            <GitBranch size={15} /> ADR-16 架构血缘、公共契约定义与多实现矩阵
+            <GitBranch size={15} /> 契约定义、实现模块与调用方
           </span>
           <span className="code-badge code-badge-info">
             状态：{formatLineageClaimStatus(detail.lineage.claim_status)}
@@ -576,7 +580,7 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
                   <td>
                     <div className="pdoc-lineage-links">
                       <ModuleLink
-                        to={`/topology?focus=mod_${impl.module_id}`}
+                        to={`/topology?topo_focus=mod_${impl.module_id}`}
                         className="pdoc-deep-link"
                       >
                         拓扑聚焦 <ExternalLink size={12} />
@@ -603,7 +607,7 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
             {detail.lineage.consumers.map((c) => (
               <ModuleLink
                 key={c.module_id}
-                to={`/topology?focus=mod_${c.module_id}`}
+                to={`/topology?topo_focus=mod_${c.module_id}`}
                 className="pdoc-deep-link"
               >
                 {c.module_code} ({c.dep_type})

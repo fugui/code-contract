@@ -535,7 +535,7 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
                                 to="/recording"
                                 style={{ fontSize: '11px', textDecoration: 'underline', color: 'inherit' }}
                               >
-                                前往录制工作台补充真实下游录包
+                                前往调用录制补充下游调用
                               </ModuleLink>
                             </div>
                           )}

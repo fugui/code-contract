@@ -335,9 +335,9 @@ export const MRGateWorkbenchPane: React.FC<MRGateWorkbenchPaneProps> = ({
       {/* 头部标题与跨页入口 */}
       <div className="pdoc-card__header pmrg-header">
         <div>
-          <h3 className="pdoc-card__title">Git MR / PR 四合一契约门禁雷达</h3>
+          <h3 className="pdoc-card__title">合并请求检查结果</h3>
           <p className="pdoc-card__subtitle">
-            针对合并请求执行「虚拟树增量编译 + 静态词汇合规 + AST Jaccard 防重 + 破坏性变更影响波及」四维审查，支持 Bot 原位评论与安全可控的 P1 审计豁免。
+            检查编译、命名规范、重复定义和破坏性变更。打开记录可查看阻断原因与受影响的接口。
           </p>
         </div>
         <div className="pmrg-header__actions">

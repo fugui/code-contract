@@ -1,3 +1,6 @@
+import { useSearchParams } from 'react-router-dom';
+import { preference, useWorkspaceKey } from '../../hooks/useRecent';
+import { TaskHome } from './TaskHome';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ShieldCheck,
@@ -69,7 +72,7 @@ export const HealthScoreCard: React.FC<HealthScoreCardProps> = ({
         <div className="dashboard-score-overview">
           <div className={`dashboard-score-gauge ${gaugeClass}`}>
             <span className="dashboard-score-value">{healthScore.total}</span>
-            <span className="dashboard-score-label">总健康分</span>
+            <span className="dashboard-score-label">总健康分{!hasEvaluations && ' · 回归未验证'}</span>
           </div>
 
           <div className="dashboard-score-meta">
@@ -102,11 +105,11 @@ export const HealthScoreCard: React.FC<HealthScoreCardProps> = ({
                 </div>
               </div>
 
-              {/* 防劣化回归子分 */}
+              {/* 回归子分 */}
               <div className="dashboard-subscore-item">
                 <div className="dashboard-subscore-header">
                   <span>
-                    防劣化回归子分 (权重 30)
+                    回归子分 (权重 30)
                     {!hasEvaluations && (
                       <span
                         className="dashboard-badge dashboard-badge--subhealth"
@@ -135,7 +138,7 @@ export const HealthScoreCard: React.FC<HealthScoreCardProps> = ({
           {healthScore.action_hints.length === 0 ? (
             <div className="dashboard-hint-box dashboard-hint-box--healthy">
               <CheckCircle2 size={16} />
-              <span>全系统架构与契约治理处于极佳状态，无活跃违规或未认领孤儿契约</span>
+              <span>{hasEvaluations ? '当前范围暂无整改建议' : '回归尚未验证'}</span>
             </div>
           ) : (
             healthScore.action_hints.map((hint, idx) => (
@@ -153,7 +156,7 @@ export const HealthScoreCard: React.FC<HealthScoreCardProps> = ({
 
 export interface DriftRadarCardProps {
   driftRadar: DriftRadarDTO;
-  onNavigateTopology: () => void;
+  onNavigateTopology: (id?: number) => void;
 }
 
 export const DriftRadarCard: React.FC<DriftRadarCardProps> = ({ driftRadar, onNavigateTopology }) => {
@@ -167,7 +170,7 @@ export const DriftRadarCard: React.FC<DriftRadarCardProps> = ({ driftRadar, onNa
         <button
           type="button"
           className="dashboard-link-btn"
-          onClick={onNavigateTopology}
+          onClick={() => onNavigateTopology()}
           title="穿透前往架构拓扑全景"
         >
           <span>前往拓扑全景</span>
@@ -207,7 +210,7 @@ export const DriftRadarCard: React.FC<DriftRadarCardProps> = ({ driftRadar, onNa
               {driftRadar.top_violated_processes.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="dashboard-table__empty">
-                    🎉 暂无实测架构漂移调用，所有进程调用均已声明 DEPEND 契约
+                    {driftRadar.verified_edges ? '已核验的调用未发现漂移' : '暂无核验数据，请先录制调用'}
                   </td>
                 </tr>
               ) : (
@@ -229,7 +232,7 @@ export const DriftRadarCard: React.FC<DriftRadarCardProps> = ({ driftRadar, onNa
                       <button
                         type="button"
                         className="dashboard-link-btn"
-                        onClick={onNavigateTopology}
+                        onClick={() => onNavigateTopology(proc.arch_process_id)}
                       >
                         排查调用拓扑
                       </button>
@@ -247,7 +250,7 @@ export const DriftRadarCard: React.FC<DriftRadarCardProps> = ({ driftRadar, onNa
 
 export interface ContractAssetsCardProps {
   contractAssets: ContractAssetsDTO;
-  onNavigateSchemas: () => void;
+  onNavigateSchemas: (name?: string) => void;
 }
 
 export const ContractAssetsCard: React.FC<ContractAssetsCardProps> = ({ contractAssets, onNavigateSchemas }) => {
@@ -261,7 +264,7 @@ export const ContractAssetsCard: React.FC<ContractAssetsCardProps> = ({ contract
         <button
           type="button"
           className="dashboard-link-btn"
-          onClick={onNavigateSchemas}
+          onClick={() => onNavigateSchemas()}
           title="直达未认领孤儿契约清单"
         >
           <span>认领孤儿契约</span>
@@ -325,7 +328,7 @@ export const ContractAssetsCard: React.FC<ContractAssetsCardProps> = ({ contract
               {contractAssets.top_orphan_services.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="dashboard-table__empty">
-                    ✅ 所有生效 RPC 服务均已绑定功能模块，无遗留孤儿契约
+                    {contractAssets.total_active_services ? '暂无未认领服务' : '暂无生效契约'}
                   </td>
                 </tr>
               ) : (
@@ -340,9 +343,9 @@ export const ContractAssetsCard: React.FC<ContractAssetsCardProps> = ({ contract
                       <button
                         type="button"
                         className="dashboard-link-btn"
-                        onClick={onNavigateSchemas}
+                        onClick={() => onNavigateSchemas(orphan.service_name)}
                       >
-                        前往认领
+                        核对服务状态
                       </button>
                     </td>
                   </tr>
@@ -358,9 +361,10 @@ export const ContractAssetsCard: React.FC<ContractAssetsCardProps> = ({ contract
 
 export interface RegressionDefenseCardProps {
   regressionDefense: RegressionDefenseDTO;
+  serviceTotal: number;
 }
 
-export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ regressionDefense }) => {
+export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ regressionDefense, serviceTotal }) => {
   const hasEvaluations =
     regressionDefense.has_evaluations_30d ?? regressionDefense.gate_evaluations_30d > 0;
   const activeSuiteCount = regressionDefense.active_golden_suite_count ?? 0;
@@ -371,18 +375,21 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
       <div className="dashboard-card__header">
         <h2 className="dashboard-card__title">
           <History size={18} />
-          <span>防劣化回归防线</span>
+          <span>重放与回归</span>
         </h2>
         <div className="dashboard-workbench__controls">
           <span className="dashboard-card__meta">
-            统计权威回归（黄金套件 + CI 门禁）(排除个人调试重放)
+            统计黄金套件和 CI 已完成的回归，排除个人调试
           </span>
+          <ModuleLink
+            to="/ci-gates" className="dashboard-link-btn">CI 门禁流水（含前置拒绝）</ModuleLink>
+          <ModuleLink to="/replay?trigger_source=GOLDEN_SUITE" className="dashboard-link-btn">黄金套件回归</ModuleLink>
           <ModuleLink
             to="/replay?trigger_source=CI_GATE"
             className="code-btn code-btn--secondary code-btn--xs"
             data-testid="dashboard-goto-ci-replays"
           >
-            查看 CI 门禁与权威回归流水 <ArrowUpRight size={12} />
+            CI 重放记录 <ArrowUpRight size={12} />
           </ModuleLink>
         </div>
       </div>
@@ -393,7 +400,7 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
             <span className="dashboard-stat-tile__value">
               {regressionDefense.gate_evaluations_30d}
             </span>
-            <span className="dashboard-stat-tile__label">近 30 天门禁评估</span>
+            <span className="dashboard-stat-tile__label">近 30 天回归评估</span>
           </div>
           <div className="dashboard-stat-tile">
             <span
@@ -401,7 +408,7 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
             >
               {regressionDefense.blocked_count_30d}
             </span>
-            <span className="dashboard-stat-tile__label">破坏性阻断次数</span>
+            <span className="dashboard-stat-tile__label">未通过次数</span>
           </div>
           <div className="dashboard-stat-tile">
             <span
@@ -411,7 +418,7 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
             >
               {hasEvaluations ? `${(regressionDefense.pass_rate_30d * 100).toFixed(1)}%` : '暂无评估'}
             </span>
-            <span className="dashboard-stat-tile__label">门禁通过率</span>
+            <span className="dashboard-stat-tile__label">回归通过率</span>
           </div>
           <div className="dashboard-stat-tile">
             <span
@@ -419,30 +426,34 @@ export const RegressionDefenseCard: React.FC<RegressionDefenseCardProps> = ({ re
             >
               {regressionDefense.unhealthy_suite_processes_7d}
             </span>
-            <span className="dashboard-stat-tile__label">近 7 天亚健康进程</span>
+            <span className="dashboard-stat-tile__label">近 7 天回归未通过的进程</span>
           </div>
           <div className="dashboard-stat-tile" data-testid="dashboard-golden-coverage-tile">
             <span className="dashboard-stat-tile__value">
-              {`${(coverageRatio * 100).toFixed(1)}%`}
+              {serviceTotal ? `${(coverageRatio * 100).toFixed(1)}%` : '暂无服务'}
             </span>
             <span className="dashboard-stat-tile__label">黄金套件服务覆盖率</span>
             <span className="dashboard-card__meta">
-              {`${coveredServices} / ${activeSuiteCount} 套件`}
+              {`${coveredServices} / ${serviceTotal} 个服务 · ${activeSuiteCount} 个生效套件`}
             </span>
           </div>
         </div>
 
         <div className="dashboard-hints-container" style={{ marginTop: '0.25rem' }}>
-          {regressionDefense.unhealthy_suite_processes_7d === 0 ? (
+          {!hasEvaluations ? (
+            <div className="dashboard-hint-box">近 30 天尚未验证回归。
+              <ModuleLink to="/golden-suites">选择黄金套件</ModuleLink>
+            </div>
+          ) : regressionDefense.blocked_count_30d === 0 && regressionDefense.unhealthy_suite_processes_7d === 0 ? (
             <div className="dashboard-hint-box dashboard-hint-box--healthy">
               <CheckCircle2 size={16} />
-              <span>黄金套件与 CI 门禁防线稳固，近期无破坏性回归缺陷或亚健康标准进程</span>
+              <span>近 30 天已完成的回归全部通过</span>
             </div>
           ) : (
             <div className="dashboard-hint-box">
               <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
               <span>
-                检测到近 7 天有 {regressionDefense.unhealthy_suite_processes_7d} 个标准架构进程的权威套件回归发生 FAILED 或阻塞，请排查破坏性变更
+                近 30 天有 {regressionDefense.blocked_count_30d} 次回归未通过，请查看对应重放报告
               </span>
             </div>
           )}
@@ -462,6 +473,18 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
   initialSubsystems,
 }) => {
   const navigate = useModuleNavigate();
+  const [params, setParams] = useSearchParams();
+  const storageKey = useWorkspaceKey();
+  const view = params.get('view') || (storageKey && preference(storageKey + '.tab'));
+  const overview = view === 'overview';
+  const changeView = (nextView: string) => {
+    if (storageKey) preference(storageKey + '.tab', nextView);
+    setParams(prev => {
+      const next = new URLSearchParams(prev);
+      next.set('view', nextView);
+      return next;
+    });
+  };
   const { activeProductId } = useProductContext();
 
   const [subsystems, setSubsystems] = useState<Subsystem[]>(initialSubsystems || []);
@@ -494,35 +517,38 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
   }, [activeProductId]);
 
   // 加载大盘聚合指标
+  const request = React.useRef(0);
   const loadOverview = useCallback(async (subsystemId?: number) => {
+    const serial = ++request.current;
     setLoading(true);
+    setData(null);
     setError(null);
     try {
       const resp = await fetchDashboardOverview(subsystemId);
-      setData(resp);
+      if (serial === request.current) setData(resp);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '获取治理大盘聚合数据失败');
+      if (serial === request.current) setError(err instanceof Error ? err.message : '加载治理概览失败');
     } finally {
-      setLoading(false);
+      if (serial === request.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (initialData && selectedSubsystemId === undefined) return;
-    void loadOverview(selectedSubsystemId);
-  }, [loadOverview, selectedSubsystemId, initialData, activeProductId]);
+    void loadOverview(overview ? selectedSubsystemId : undefined);
+  }, [loadOverview, overview, selectedSubsystemId, initialData, activeProductId]);
 
   const handleSubsystemChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;
     setSelectedSubsystemId(val ? Number(val) : undefined);
   };
 
-  const handleNavigateTopology = () => {
-    navigate('/topology');
+  const handleNavigateTopology = (id?: number) => {
+    navigate(id ? `/topology?view=PHYSICAL&topo_focus=proc_${id}` : '/topology');
   };
 
-  const handleNavigateSchemas = () => {
-    navigate('/proto-catalog?claimed_status=UNCLAIMED');
+  const handleNavigateSchemas = (name?: string) => {
+    navigate(name ? '/proto-catalog?service_name=' + encodeURIComponent(name) : '/proto-catalog?claimed_status=UNCLAIMED');
   };
 
   const handleNavigateMrGates = () => {
@@ -537,31 +563,36 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
     <div className="dashboard-workbench">
       <header className="dashboard-workbench__header">
         <div className="dashboard-workbench__title-group">
-          <h1 className="dashboard-workbench__title">平台级契约治理全景大盘</h1>
-          <p className="dashboard-workbench__subtitle">
-            基于真实 RPC 调用、Protobuf AST 与黄金用例套件驱动的三维封顶微服务健康度治理工作台
-          </p>
+          <h1 className="dashboard-workbench__title">工作台</h1>
+          <div className="code-tab-pills" role="group" aria-label="工作台视图">
+            {([['tasks', '常用任务'], ['overview', '治理概览']] as const).map(([value, label]) => {
+              const active = overview === (value === 'overview');
+              return <button type="button" key={value} aria-pressed={active}
+                className={active ? 'code-pill-btn code-pill-btn--active' : 'code-pill-btn'}
+                onClick={() => changeView(value)}>{label}</button>;
+            })}
+          </div>
         </div>
 
         <div className="dashboard-workbench__controls">
-          <select
+          {overview && <select
             className="dashboard-workbench__subsystem-select"
             value={selectedSubsystemId !== undefined ? String(selectedSubsystemId) : ''}
             onChange={handleSubsystemChange}
             aria-label="选择子系统过滤"
           >
-            <option value="">全系统 (全局视图)</option>
+            <option value="">当前产品 · 全部子系统</option>
             {subsystems.map((sub) => (
               <option key={sub.id} value={sub.id}>
                 {`${sub.name} (${sub.code})`}
               </option>
             ))}
-          </select>
+          </select>}
 
           <button
             type="button"
             className="code-tpl-btn code-tpl-btn--default"
-            onClick={() => void loadOverview(selectedSubsystemId)}
+            onClick={() => void loadOverview(overview ? selectedSubsystemId : undefined)}
             title="刷新大盘数据"
           >
             <RefreshCw size={14} />
@@ -584,14 +615,15 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
         </div>
       )}
 
-      {loading && !data && (
+      {overview && loading && !data && (
         <div className="dashboard-card" style={{ textAlign: 'center', padding: '3rem' }}>
           <div className="code-tpl-loading-spinner" />
-          <p style={{ marginTop: '1rem', color: 'var(--color-text-muted)' }}>正在聚合计算全系统治理指标...</p>
+          <p style={{ marginTop: '1rem', color: 'var(--color-text-muted)' }}>正在加载当前范围的数据…</p>
         </div>
       )}
 
-      {data && (
+      {!overview && <TaskHome key={storageKey} storageKey={storageKey} data={data} loading={loading} />}
+      {overview && data && (
         <div className="dashboard-workbench__grid">
           {/* 视窗一：健康指数与整改建议卡 */}
           <HealthScoreCard
@@ -614,8 +646,8 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
             onNavigateSchemas={handleNavigateSchemas}
           />
 
-          {/* 视窗四：防劣化回归防线 */}
-          <RegressionDefenseCard regressionDefense={data.regression_defense} />
+          {/* 视窗四：重放与回归 */}
+          <RegressionDefenseCard regressionDefense={data.regression_defense} serviceTotal={data.contract_assets.total_active_services} />
 
           {/* 视窗五 (F-24): .proto 静态治理合规大盘（独立展示，不改动 40+30+30 健康总分公式） */}
           {data.static_compliance && (

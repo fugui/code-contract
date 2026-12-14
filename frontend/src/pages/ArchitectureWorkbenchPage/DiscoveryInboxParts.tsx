@@ -1,3 +1,4 @@
+import { useModuleUser } from '../../context/ModuleUserContext';
 import React from 'react';
 import { AlertTriangle, Check, GitBranch, Layers, Server, Split, Undo2, XCircle } from 'lucide-react';
 import type {
@@ -117,12 +118,16 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
   onRepairPlacementDrift,
   onUnclaim,
 }) => {
+  const { user } = useModuleUser();
+  const canClaim = (mod: Module) => isAdmin || Boolean(user && (
+    String(user.id) === String(mod.owner_id) || String(user.id) === String(mod.subsystem?.owner_id)
+  ));
   const bizModules = modules.filter((m) => (m.module_kind || 'BUSINESS') === 'BUSINESS');
 
   if (groups.length === 0) {
     return (
       <div className="code-inbox-empty" data-testid="inbox-groups-empty">
-        暂无匹配的物理进程待治理项
+        没有匹配的进程待办。请检查筛选条件，或到现网发现确认服务已在共享环境纳管。
       </div>
     );
   }
@@ -157,6 +162,7 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
                   : !m.arch_process_id || Number(m.arch_process_id) === grp.arch_process_id
               );
               const selectList = candidateMods.length > 0 ? candidateMods : bizModules;
+              const readOnly = !selectList.some(canClaim);
 
               return (
                 <div
@@ -169,7 +175,7 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
                       <input
                         type="checkbox"
                         checked={isChecked}
-                        disabled={busy}
+                        disabled={busy || readOnly}
                         onChange={() => onToggle(item.service_id)}
                         data-testid={`inbox-check-${item.service_id}`}
                         aria-label={`选择服务 ${item.service_name}`}
@@ -243,10 +249,10 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
                         data-testid={`inbox-target-${item.service_id}`}
                         aria-label={`选择 ${item.service_name} 认领目标模块`}
                       >
-                        <option value="">选择认领目标模块...</option>
+                        <option value="">{readOnly ? '仅查看 · 展开查找负责人' : '选择认领目标模块…'}</option>
                         {selectList.map((m) => (
-                          <option key={String(m.id)} value={String(m.id)}>
-                            {m.name} ({m.code})
+                          <option key={String(m.id)} value={String(m.id)} disabled={!canClaim(m)}>
+                            {m.name} ({m.code}) · {m.owner_name || m.subsystem?.owner_name || '未指定负责人'}
                           </option>
                         ))}
                       </select>
@@ -266,8 +272,8 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
                             >
                               <option value="">归属多进程公共模块...</option>
                               {bizModules.map((m) => (
-                                <option key={String(m.id)} value={String(m.id)}>
-                                  {m.name} ({m.code})
+                                <option key={String(m.id)} value={String(m.id)} disabled={!canClaim(m)}>
+                                  {m.name} ({m.code}) · {m.owner_name || m.subsystem?.owner_name || '未指定负责人'}
                                 </option>
                               ))}
                             </select>

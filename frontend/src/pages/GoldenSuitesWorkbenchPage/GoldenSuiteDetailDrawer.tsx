@@ -1,3 +1,4 @@
+import { useRecent } from '../../hooks/useRecent';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   X,
@@ -412,6 +413,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
 }) => {
   const toast = useToast();
   const [suite, setSuite] = useState<GoldenSuite | null>(null);
+  useRecent('suite', open && suite?.id === suiteId ? suite.id : null);
   const [items, setItems] = useState<GoldenSuiteItemSummary[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
 

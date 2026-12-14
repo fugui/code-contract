@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModuleUserProvider } from '../../../context/ModuleUserContext';
 import { renderToString } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom/server';
 import { ConfirmProvider, ToastProvider } from '@code/common';
@@ -225,6 +226,25 @@ describe('testDiscoveryInboxPane_ClaimSplitDecideAndProgress', () => {
     expect(html).not.toContain('data-testid="inbox-check-103"');
     expect(html).toContain('data-testid="inbox-target-102"');
     expect(html).toContain('<option value="2" selected="">');
+  });
+
+  it('仅模块、子系统负责人可在普通用户视图选择认领目标', () => {
+    const render = (id: number) => renderToString(
+      <ModuleUserProvider value={{
+        user: { id, username: 'user', name: '成员', roles: [], is_super_admin: false, is_module_admin: false, required_ad_role: '' },
+        loadingUser: false, isEmbedded: false, reloadUser: async () => {},
+      }}>
+        <InboxProcessGroupList groups={inbox.process_groups}
+          modules={[{ ...bizModules[0], owner_id: '7', subsystem: { id: '3', code: 'S', name: '交易', owner_id: '8' } }]}
+          selected={new Set()} targets={{}} isAdmin={false} busy={false}
+          onToggle={() => {}} onTarget={() => {}} onSplit={() => {}} onUnclaim={() => {}} />
+      </ModuleUserProvider>
+    ).match(/<input[^>]*data-testid="inbox-check-101"[^>]*>/)?.[0];
+    expect(render(9)).toContain('disabled');
+    for (const id of [7, 8]) {
+      expect(render(id)).toBeDefined();
+      expect(render(id)).not.toContain('disabled');
+    }
   });
 
   it('claims selected services with different target modules as an items array', async () => {

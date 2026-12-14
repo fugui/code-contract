@@ -15,6 +15,7 @@ export interface OperationMappingTableProps {
   onPageSizeChange?: (s: number) => void;
   onSelectOperation: (op: ProtoOperation) => void;
   searchKeyword?: string;
+  onSearchChange?: (value: string) => void;
   claimMap?: Record<string, { id: string; code: string; name: string; subsystemName?: string }>;
   onInspectSchema?: (schemaId: string | number) => void;
   orphanOnly?: boolean;
@@ -106,6 +107,7 @@ export const OperationMappingTable: React.FC<OperationMappingTableProps> = ({
   onPageSizeChange,
   onSelectOperation,
   searchKeyword = '',
+  onSearchChange,
   claimMap,
   onInspectSchema,
   orphanOnly = false,
@@ -218,6 +220,10 @@ export const OperationMappingTable: React.FC<OperationMappingTableProps> = ({
             {searchKeyword && ` (当前匹配 ${filteredGroups.length} 个)`}
           </span>
 
+          {onSearchChange && (
+            <input className="code-input" type="search" value={searchKeyword} aria-label="搜索服务方法"
+              placeholder="服务或方法名" onChange={e => onSearchChange(e.target.value)} />
+          )}
           {onOrphanOnlyChange && (
             <button
               type="button"
@@ -225,7 +231,7 @@ export const OperationMappingTable: React.FC<OperationMappingTableProps> = ({
               onClick={() => onOrphanOnlyChange(!orphanOnly)}
               style={{ fontSize: '12px', padding: '3px 10px' }}
             >
-              <span>{orphanOnly ? '✓ 仅看未认领孤儿' : '仅看未认领孤儿'}</span>
+              <span>{orphanOnly ? '✓ 仅看未认领服务' : '仅看未认领服务'}</span>
             </button>
           )}
 

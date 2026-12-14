@@ -10,6 +10,22 @@ export default defineConfig({
   plugins: [
     react(),
     versionTrackerPlugin({ appName: 'code-contract' }),
+    {
+      name: 'contract-workbench-size',
+      apply: 'build',
+      generateBundle(_, bundle) {
+        // 首页和两份按需加载的排版代码分别计量，其余分包保留 500 kB 提醒。
+        for (const chunk of Object.values(bundle)) {
+          if (chunk.type !== 'chunk') continue;
+          const limit = chunk.name === '__federation_expose_App' ? 1300
+            : chunk.isDynamicEntry && chunk.name === 'ArchTopologyTabPane' ? 2200
+            : chunk.isDynamicEntry && chunk.name === 'elk.bundled' ? 1500
+            : 500;
+          const bytes = Buffer.byteLength(chunk.code);
+          if (bytes > limit * 1000) this.warn(`${chunk.fileName} 为 ${bytes} 字节，超过 ${limit} kB 限制`);
+        }
+      },
+    },
     federation({
       name: 'contract',
       filename: 'remoteEntry.js',
@@ -36,6 +52,8 @@ export default defineConfig({
     target: 'esnext',
     minify: 'esbuild',
     cssCodeSplit: false,
+    // 由 contract-workbench-size 细分提醒阈值，按 UTF-8 字节数计量。
+    chunkSizeWarningLimit: 2200,
   },
   server: {
     port: 5181,

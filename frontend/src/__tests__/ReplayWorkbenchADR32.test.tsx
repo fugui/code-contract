@@ -60,7 +60,7 @@ describe('ADR-32 ReplayWorkbench & ReplayTaskTable CI_GATE Visibility', () => {
 
     expect(html).toContain('触发来源');
     expect(html).toContain('CI 门禁');
-    expect(html).toContain('架构违规边');
+    expect(html).toContain('违规关系');
     expect(html).toContain('>3<');
   });
 

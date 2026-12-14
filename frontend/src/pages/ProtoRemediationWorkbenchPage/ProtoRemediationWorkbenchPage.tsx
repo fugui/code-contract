@@ -167,7 +167,7 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
             </span>
           </h1>
           <p className="prem-subtitle">
-            面向业务代码仓 Proto 源码的 Plan → Approve → Apply 治理台账：仅生成经责任人审批冻结的整改建议单，绝不直接向业务仓库推送变更。
+            查看仓库的契约整改建议和审批进度。平台不会直接修改业务仓库。
           </p>
         </div>
 

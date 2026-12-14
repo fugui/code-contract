@@ -3919,3 +3919,33 @@ body {
   margin-right: 0.35rem;
   vertical-align: -2px;
 }
+
+.cc-context {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  flex-wrap: wrap;
+  padding: .75rem 1rem;
+  margin-block: .5rem;
+  border-radius: .5rem;
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.cc-context a { color: var(--color-primary); }
+
+.cc-more > summary {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+  font-size: .85rem;
+  cursor: pointer;
+  padding: .55rem 0;
+}
+.cc-more[open] > summary, .cc-more > summary:hover { color: var(--color-primary); }
+.cc-inline-tools, .cc-more > .code-arch-toolbar__group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}

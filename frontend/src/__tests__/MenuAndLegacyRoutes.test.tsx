@@ -20,15 +20,15 @@ function getRedirectTarget(html: string): string | null {
   return match ? match[1].replace(/&amp;/g, '&') : null;
 }
 
-export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
-  // 1. 严格包含 全局概览、契约库与构建、架构与契约对齐、调用核验与回归、开发合规、系统与环境 6 个分组
+export function testMenuStructure_SixGroupsSixteenItems(): void {
+  // 1. 严格包含 总览、接口与契约、现网与架构、调用与回归、变更与门禁、环境与设置 6 个分组
   expect(contractMenuConfig.groups.length).toBe(6);
-  expect(contractMenuConfig.groups[0].title).toBe('全局概览');
-  expect(contractMenuConfig.groups[1].title).toBe('契约库与构建');
-  expect(contractMenuConfig.groups[2].title).toBe('架构与契约对齐');
-  expect(contractMenuConfig.groups[3].title).toBe('调用核验与回归');
-  expect(contractMenuConfig.groups[4].title).toBe('开发合规');
-  expect(contractMenuConfig.groups[5].title).toBe('系统与环境');
+  expect(contractMenuConfig.groups[0].title).toBe('总览');
+  expect(contractMenuConfig.groups[1].title).toBe('接口与契约');
+  expect(contractMenuConfig.groups[2].title).toBe('现网与架构');
+  expect(contractMenuConfig.groups[3].title).toBe('调用与回归');
+  expect(contractMenuConfig.groups[4].title).toBe('变更与门禁');
+  expect(contractMenuConfig.groups[5].title).toBe('环境与设置');
 
   const allItems = contractMenuConfig.groups.flatMap((g) => g.items);
   // 严格共 16 个子项 (ADR-32 M49 新增 /ci-gates，ADR-35 M59 新增 /proto-remediation)
@@ -36,32 +36,32 @@ export function testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA(): void {
 
   const group0Paths = contractMenuConfig.groups[0].items.map((i) => i.path);
   expect(group0Paths).toEqual(['/dashboard']);
-  expect(contractMenuConfig.groups[0].items[0].label).toBe('治理大盘');
+  expect(contractMenuConfig.groups[0].items[0].label).toBe('工作台');
 
   const group1Paths = contractMenuConfig.groups[1].items.map((i) => i.path);
-  expect(group1Paths).toEqual(['/proto-pipeline', '/proto-docs']);
-  expect(contractMenuConfig.groups[1].items[0].label).toBe('契约入库流水线');
-  expect(contractMenuConfig.groups[1].items[1].label).toBe('契约库');
+  expect(group1Paths).toEqual(['/proto-docs', '/proto-pipeline']);
+  expect(contractMenuConfig.groups[1].items[0].label).toBe('契约库');
+  expect(contractMenuConfig.groups[1].items[1].label).toBe('契约入库流水线');
 
   const group2Paths = contractMenuConfig.groups[2].items.map((i) => i.path);
   expect(group2Paths).toEqual(['/discovery', '/proto-catalog', '/architecture', '/topology']);
   expect(contractMenuConfig.groups[2].items[0].label).toBe('现网发现');
-  expect(contractMenuConfig.groups[2].items[1].label).toBe('契约认领与雷达');
-  expect(contractMenuConfig.groups[2].items[2].label).toBe('架构元素');
+  expect(contractMenuConfig.groups[2].items[1].label).toBe('服务对齐与认领');
+  expect(contractMenuConfig.groups[2].items[2].label).toBe('架构模型');
   expect(contractMenuConfig.groups[2].items[3].label).toBe('架构拓扑');
 
   const group3Paths = contractMenuConfig.groups[3].items.map((i) => i.path);
   expect(group3Paths).toEqual(['/record', '/call-chains', '/golden-suites', '/replay']);
-  expect(contractMenuConfig.groups[3].items[0].label).toBe('调用采集');
+  expect(contractMenuConfig.groups[3].items[0].label).toBe('调用录制');
   expect(contractMenuConfig.groups[3].items[1].label).toBe('调用链分析');
   expect(contractMenuConfig.groups[3].items[2].label).toBe('黄金用例库');
-  expect(contractMenuConfig.groups[3].items[3].label).toBe('防劣化回归');
+  expect(contractMenuConfig.groups[3].items[3].label).toBe('重放与回归');
 
   const group4Paths = contractMenuConfig.groups[4].items.map((i) => i.path);
-  expect(group4Paths).toEqual(['/proto-governance', '/proto-remediation', '/ci-gates']);
-  expect(contractMenuConfig.groups[4].items[0].label).toBe('规范与 MR 门禁');
-  expect(contractMenuConfig.groups[4].items[1].label).toBe('源码整改建议');
-  expect(contractMenuConfig.groups[4].items[2].label).toBe('CI 回归门禁');
+  expect(group4Paths).toEqual(['/proto-governance', '/ci-gates', '/proto-remediation']);
+  expect(contractMenuConfig.groups[4].items[0].label).toBe('MR 门禁与规范');
+  expect(contractMenuConfig.groups[4].items[1].label).toBe('CI 回归门禁');
+  expect(contractMenuConfig.groups[4].items[2].label).toBe('源码整改建议');
 
   const group5Paths = contractMenuConfig.groups[5].items.map((i) => i.path);
   expect(group5Paths).toEqual(['/agents', '/admin/settings']);
@@ -243,8 +243,8 @@ export function testLegacyDeepLinks_LosslessRedirect(): void {
 }
 
 describe('MenuAndLegacyRoutes Test Suite', () => {
-  it('TC-MENU-01: 六组十四项菜单结构（两条主线 + 开发合规线）与 /dashboard 默认落地路径校验', () => {
-    testMenuStructure_SixGroupsFourteenItems_ThreeLinesIA();
+  it('TC-MENU-01: 六组十四项菜单结构（两条主线 + 变更与门禁线）与 /dashboard 默认落地路径校验', () => {
+    testMenuStructure_SixGroupsSixteenItems();
   });
 
   it('TC-MENU-02: 历史旧路由、/proto-sources 与 /schemas?tab=* 带参及 Hash 无损平滑重定向校验', () => {

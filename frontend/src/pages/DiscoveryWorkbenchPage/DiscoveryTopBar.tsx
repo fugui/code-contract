@@ -69,7 +69,7 @@ export const DiscoveryTopBar: React.FC<DiscoveryTopBarProps> = ({
         <div className="discovery-topbar-env">
           <span className="discovery-title-group">
             <Compass size={17} style={{ color: 'var(--color-primary)' }} />
-            <span>现网发现工作台</span>
+            <span>现网发现</span>
           </span>
 
           <select

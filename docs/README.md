@@ -6,6 +6,7 @@
 
 | 想了解什么 | 从哪里开始 |
 | --- | --- |
+| 第一次使用工作台 | [使用场景](./01-features/03-workbench.md) · [页面组织](./02-design/09-workbench.md) · [定位参数](./03-api/02-workbench.md) · [验收](./04-tasks/03-workbench.md) |
 | 功能范围与验收场景 | [特性矩阵](./01-features/01-feature-matrix.md) |
 | 采集、协议与重放 | [数据面引擎](./02-design/02-data-plane-and-cros-rpc-engine.md) · [Agent 诊断与自愈](./02-design/06-agent-observability-and-self-healing-design.md) |
 | 模块归属、服务认领与进程绑定 | [架构元素与拓扑](./02-design/03-architecture-elements-and-topology.md) · [领域模型图](./02-design/08-adr38-domain-model-uml.md) |

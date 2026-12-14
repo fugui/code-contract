@@ -262,7 +262,7 @@ describe('Mutation Phase 2 M68: ASSERTION_ONLY, ScopedMockEditorTab & ReplayRepo
     );
 
     expect(html).toContain('为该 MISS 接口合成离线 Mock');
-    expect(html).toContain('前往录制工作台补充真实下游录包');
+    expect(html).toContain('前往调用录制补充下游调用');
     expect(html).toContain('SCOPED_SEQ_HIT');
     expect(html).toContain('Rule #0');
   });

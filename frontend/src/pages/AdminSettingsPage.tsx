@@ -339,7 +339,7 @@ export const AdminSettingsPage: React.FC = () => {
     <div className="code-tpl-workspace">
       <div className="code-tpl-page-header">
         <div>
-          <h1 className="code-tpl-page-title">系统参数与 CI/CD 门禁配置</h1>
+          <h1 className="code-tpl-page-title">模块参数配置</h1>
           <p className="code-tpl-page-subtitle">
             模块治理与质量门禁配置：管理系统运行时动态参数以及 CI/CD 自动化流水线阻断门禁机器凭据。
           </p>

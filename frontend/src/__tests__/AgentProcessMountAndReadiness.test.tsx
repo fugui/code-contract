@@ -164,7 +164,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     );
 
     // Header actions & right pane details
-    expect(html).toContain('公私域 Agent 纳管与排他租约控制台');
+    expect(html).toContain('Agent 与进程');
     expect(html).toContain('团队公共 Agent');
     expect(html).toContain('mounts-revision-badge');
     expect(html).toContain('fallback-agent-badge');
@@ -266,7 +266,7 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
       </StaticRouter>
     );
 
-    expect(agentHtml).toContain('环境进程部署映射与常驻待命探针（配置一次 · 零损耗待命）');
+    expect(agentHtml).toContain('探针管理');
     expect(agentHtml).toContain('data-testid="start-record-btn"');
     expect(agentHtml).toContain('🎬 发起录制');
 

@@ -33,10 +33,10 @@ export interface DiscoveryProcessTreeTableProps {
   resolvePath?: (path: string) => string;
 }
 
-/** 构造跳往「架构收件箱」认领待认领服务的路由地址 */
+/** 构造跳往「待办与认领」认领待认领服务的路由地址 */
 export function buildClaimInboxPath(archProcessId: number, serviceName?: string): string {
   const params = new URLSearchParams({
-    tree: 'inbox',
+    catalog_view: 'inbox',
     kind: 'UNCLAIMED',
     arch_process_id: String(archProcessId),
   });
@@ -44,7 +44,7 @@ export function buildClaimInboxPath(archProcessId: number, serviceName?: string)
   if (trimmed) {
     params.set('search', trimmed);
   }
-  return `/architecture?${params.toString()}`;
+  return `/proto-catalog?${params.toString()}`;
 }
 
 /** 构造跳往「Agent 与进程」为进程开启 ARMED 布防的路由地址 */
@@ -69,10 +69,10 @@ function getUnclaimDisabledHint(group: DiscoveryProcessGroupDTO, agentScope?: st
     return '跨板 LDC 远端节点仅供只读参考，请在所属环境纳管后认领';
   }
   if (group.enroll_status === 'UNENROLLED' || !group.arch_process_id) {
-    return '请先将该进程「纳管到物理蓝图」后，再前往架构收件箱认领';
+    return '请先将该进程「纳管到物理蓝图」后，再前往待办与认领认领';
   }
   if (agentScope !== 'SHARED') {
-    return '仅权威 SHARED 环境的已纳管进程进入架构收件箱认领';
+    return '仅权威 SHARED 环境的已纳管进程进入待办与认领认领';
   }
   return '暂不可直接跳转认领';
 }
@@ -633,7 +633,7 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                                 renderNavLink(
                                   resolve(buildClaimInboxPath(group.arch_process_id)),
                                   'discovery-inline-link',
-                                  '前往「架构收件箱」认领该进程的待认领服务',
+                                  '前往「待办与认领」认领该进程的待认领服务',
                                   `discovery-claim-link-${group.process_key}`,
                                   <>
                                     <span>{`${group.unclaimed_service_count} 待认领`}</span>
@@ -775,7 +775,7 @@ export const DiscoveryProcessTreeTable: React.FC<DiscoveryProcessTreeTableProps>
                                                 )
                                               ),
                                               'discovery-pill discovery-pill--neutral discovery-pill--link',
-                                              '前往「架构收件箱」认领此服务',
+                                              '前往「待办与认领」认领此服务',
                                               `discovery-service-claim-link-${svc.service_name}`,
                                               <>
                                                 <span>待认领</span>

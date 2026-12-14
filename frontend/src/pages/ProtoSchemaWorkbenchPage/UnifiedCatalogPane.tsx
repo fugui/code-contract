@@ -1,3 +1,4 @@
+import { ModuleLink } from '../../components/ModuleLink';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -12,7 +13,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { Pagination, usePaginationState } from '@code/common';
+import { useUrlPagination } from '../../hooks/useUrlPagination';
+import { Pagination } from '@code/common';
 import * as catalogApi from '../../api/catalog';
 import { parseRuntimeServiceName } from '../../utils/serviceName';
 import { useToast } from '../../utils/toast';
@@ -33,12 +35,31 @@ import type {
   UnifiedServiceCatalogDTO,
 } from '../../types/catalog';
 
+function ServiceAction({ item }: { item: UnifiedServiceCatalogDTO }) {
+  const name = encodeURIComponent(item.service_name);
+  const process = item.active_arch_process_ids?.length === 1 ? '&arch_process_id=' + item.active_arch_process_ids[0] : '';
+  const inbox = (kind: string) => `/proto-catalog?catalog_view=inbox&kind=${kind}&search=${name}${process}`;
+  const doc = '/proto-docs?service_name=' + encodeURIComponent(item.proto_service_name || item.service_name);
+  const model = item.module_id ? '/architecture?module_id=' + item.module_id : '/architecture';
+  const actions: Record<string, [string, string]> = {
+    UNCLAIMED_ORPHAN: [inbox((item.active_arch_process_ids?.length ?? 0) > 1 ? 'MULTI_HOST' : 'UNCLAIMED'), '查看认领待办'],
+    PLACEMENT_DRIFT: [inbox('PLACEMENT_DRIFT'), '核查部署'],
+    SHADOW_LIVE: ['/proto-pipeline?stage=publish', '检查契约发布'],
+    PHANTOM_PROTO: [doc, '核对接口定义'],
+    VANISHED_CLAIMED: ['/discovery?search=' + name, '检查运行环境'],
+    HEALTHY: [model, '查看架构模型'],
+  };
+  const [path, label] = actions[item.radar_state] || [model, '查看架构模型'];
+  return <ModuleLink className="pdoc-deep-link" to={path}>{label}</ModuleLink>;
+}
+
 export interface UnifiedCatalogPaneProps {
   initialState?: string;
   initialGoldenFilter?: CatalogGoldenFilter;
   initialSearch?: string;
   initialData?: CatalogServicesResponseDTO | null;
   isAdmin?: boolean;
+  onSearchChange?: (value: string) => void;
   onStateChange?: (nextState: string) => void;
   onGoldenFilterChange?: (nextFilter: CatalogGoldenFilter) => void;
 }
@@ -79,15 +100,17 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
   initialData = null,
   isAdmin = false,
   onStateChange,
+  onSearchChange,
   onGoldenFilterChange,
 }) => {
   const toast = useToast();
-  const { page, pageSize, setPage, setPageSize } = usePaginationState({ defaultPageSize: 25 });
+  const { page, pageSize, setPage, setPageSize } = useUrlPagination({ defaultPageSize: 25 });
 
   const [stateFilter, setStateFilter] = useState<string>(initialState);
   const [goldenFilter, setGoldenFilter] = useState<CatalogGoldenFilter>(initialGoldenFilter);
   const [searchKeyword, setSearchKeyword] = useState<string>(initialSearch);
   const [loading, setLoading] = useState<boolean>(false);
+  const [failed, setFailed] = useState(false);
   const [correlating, setCorrelating] = useState<boolean>(false);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
   const [showGlossary, setShowGlossary] = useState<boolean>(false);
@@ -108,7 +131,10 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
     setSearchKeyword(initialSearch);
   }, [initialSearch]);
 
+  const catalogRequest = React.useRef(0);
   const loadCatalog = useCallback(async () => {
+    const serial = ++catalogRequest.current;
+    setFailed(false);
     setLoading(true);
     try {
       const resp = await catalogApi.listCatalogServices({
@@ -118,11 +144,13 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
         page,
         page_size: pageSize,
       });
-      setData(resp);
+      if (serial === catalogRequest.current) setData(resp);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载统一契约目录失败');
+      if (serial !== catalogRequest.current) return;
+      setFailed(true);
+      toast.error(err instanceof Error ? err.message : '加载服务状态失败');
     } finally {
-      setLoading(false);
+      if (serial === catalogRequest.current) setLoading(false);
     }
   }, [stateFilter, goldenFilter, searchKeyword, page, pageSize, toast]);
 
@@ -296,8 +324,8 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                 className={`code-pill-btn ${active ? 'code-pill-btn--active' : ''}`}
                 onClick={() => {
                   setStateFilter(tab.key);
-                  setPage(1);
-                  onStateChange?.(tab.key);
+                  if (onStateChange) onStateChange(tab.key);
+                  else setPage(1);
                 }}
               >
                 <span>{tab.label}</span>
@@ -319,8 +347,8 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
               const next: CatalogGoldenFilter =
                 goldenFilter === 'UNPROTECTED_CLAIMED' ? '' : 'UNPROTECTED_CLAIMED';
               setGoldenFilter(next);
-              setPage(1);
-              onGoldenFilterChange?.(next);
+              if (onGoldenFilterChange) onGoldenFilterChange(next);
+              else setPage(1);
             }}
           >
             <ShieldAlert size={13} />
@@ -332,7 +360,8 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
             value={searchKeyword}
             onChange={(e) => {
               setSearchKeyword(e.target.value);
-              setPage(1);
+              if (onSearchChange) onSearchChange(e.target.value);
+              else setPage(1);
             }}
             placeholder="搜索现网服务名 / Proto / 模块..."
           />
@@ -456,10 +485,17 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                   正在加载统一契约服务目录...
                 </td>
               </tr>
+            ) : failed ? (
+              <tr><td colSpan={8} className="ucat-empty-cell" role="alert">
+                无法加载服务状态。
+                <button className="btn btn-secondary btn-sm" type="button" onClick={() => void loadCatalog()}>重试</button>
+              </td></tr>
             ) : items.length === 0 ? (
               <tr>
                 <td colSpan={8} className="ucat-empty-cell">
-                  当前筛选条件下暂无契约服务记录
+                  {stateFilter || goldenFilter || searchKeyword || page > 1
+                    ? <>没有匹配的服务。<ModuleLink to="/proto-catalog">清除筛选</ModuleLink></>
+                    : <>还没有服务。<ModuleLink to="/proto-pipeline">导入契约</ModuleLink> 或 <ModuleLink to="/discovery">发现现网服务</ModuleLink></>}
                 </td>
               </tr>
             ) : viewMode === 'BY_CONTRACT' ? (
@@ -671,7 +707,7 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                               ) : item.proto_status === 'SUGGESTED' ? (
                                 <span className="ucat-subtext">需模块主管/管理员确认</span>
                               ) : (
-                                <span className="ucat-subtext">-</span>
+                                <ServiceAction item={item} />
                               )}
                             </td>
                           </tr>
@@ -854,7 +890,7 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                       ) : item.proto_status === 'SUGGESTED' ? (
                         <span className="ucat-subtext">需模块主管/管理员确认</span>
                       ) : (
-                        <span className="ucat-subtext">-</span>
+                        <ServiceAction item={item} />
                       )}
                     </td>
                   </tr>
@@ -871,10 +907,7 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
               pageSize={pageSize}
               totalItems={total}
               onPageChange={setPage}
-              onPageSizeChange={(ps: number) => {
-                setPageSize(ps);
-                setPage(1);
-              }}
+              onPageSizeChange={setPageSize}
               pageSizeOptions={[15, 25, 50, 100]}
             />
           </div>

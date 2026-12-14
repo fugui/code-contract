@@ -633,6 +633,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
 
   const canSubmit =
     !submitting &&
+    Boolean(currentAgent) &&
     !isAgentOffline &&
     !isAgentLeased &&
     targetProcessIds.length > 0 &&
@@ -650,31 +651,9 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
 
   return (
     <div className="code-recording-start-drawer" data-testid="recording-start-drawer">
-      {/* 1. 基础配置区 */}
+      {/* 1. 选择录制环境与可见范围区 */}
       <section className="code-recording-drawer-section">
-        <div className="code-recording-drawer-section-title">1. 基础配置</div>
-
-        <div className="code-form-item">
-          <label className="code-form-label code-required">批次名称</label>
-          <div className="code-input-with-action">
-            <input
-              type="text"
-              className="code-input"
-              placeholder="例如：20261101-订单中心核心结算调用录制"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <button
-              type="button"
-              className="code-btn code-btn--secondary"
-              onClick={handleAutoGenerateName}
-              title="根据当前时间与 Agent 自动填充批次名称"
-            >
-              <Sparkles size={14} className="code-mr-xs" />
-              自动生成名称
-            </button>
-          </div>
-        </div>
+        <div className="code-recording-drawer-section-title">1. 选择录制环境与可见范围</div>
 
         <div className="code-form-item">
           <label className="code-form-label code-required">素材归属作用域</label>
@@ -724,12 +703,6 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
             )}
           </div>
         </div>
-      </section>
-
-      {/* 2. 目标运行环境与业务进程树 */}
-      <section className="code-recording-drawer-section">
-        <div className="code-recording-drawer-section-title">2. 目标运行环境与业务进程树</div>
-
         <div className="code-form-item">
           <label className="code-form-label code-required">目标宿主机 Agent</label>
           <div className="code-agent-selector-wrapper">
@@ -759,6 +732,8 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
               )}
             </select>
 
+            {!allAgents.length && navigate && <button type="button" className="btn btn-secondary btn-sm"
+              onClick={() => { onClose(); navigate('/agents'); }}>前往 Agent 与进程接入环境</button>}
             {/* 异常状态告警门禁 */}
             {isAgentOffline && (
               <div className="code-agent-alert">
@@ -778,6 +753,9 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
           </div>
         </div>
 
+      </section>
+      <section className="code-recording-drawer-section">
+        <div className="code-recording-drawer-section-title">2. 选择业务进程</div>
         <div className="code-form-item">
           <div className="code-form-label-row code-flex-between">
             <label className="code-form-label code-required">
@@ -1070,9 +1048,40 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
         </div>
       </section>
 
-      {/* 3. 噪音服务源头过滤 (DROP_AT_AGENT, ADR-25) */}
+      <section className="code-recording-drawer-section">
+        <div className="code-recording-drawer-section-title">3. 确认录制范围</div>
+        <div className="code-form-item">
+          <label className="code-form-label code-required">批次名称</label>
+          <div className="code-input-with-action">
+            <input
+              type="text"
+              className="code-input"
+              placeholder="例如：20261101-订单中心核心结算调用录制"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <button
+              type="button"
+              className="code-btn code-btn--secondary"
+              onClick={handleAutoGenerateName}
+              title="根据当前时间与 Agent 自动填充批次名称"
+            >
+              <Sparkles size={14} className="code-mr-xs" />
+              自动生成名称
+            </button>
+          </div>
+        </div>
+
+        <div className="cc-context">
+          <strong>{currentAgent?.name || '尚未选择环境'}</strong>
+          {scope === 'PRIVATE' ? '个人私有' : '团队共享'} · {targetProcessIds.length} 个进程 · 最多 {maxDurationSec} 秒 / {maxFrames} 帧
+          <span>{noiseFilterEnabled ? '已开启源头过滤，命中规则的调用将被丢弃' : '全量录制'}</span>
+        </div>
+      </section>
+      <details className="cc-more">
+        <summary>高级设置 · 噪音过滤、录制上限与备注</summary>
       <section className="code-recording-drawer-section" data-testid="recording-noise-filter-section">
-        <div className="code-recording-drawer-section-title">3. 噪音服务源头过滤 (DROP_AT_AGENT)</div>
+        <div className="code-recording-drawer-section-title">噪音服务源头过滤</div>
         <div className="code-noise-filter-card">
           <div className="code-noise-filter-card__head">
             <label className="code-noise-filter-toggle">
@@ -1142,7 +1151,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
                 </div>
               ) : (
                 <div className="code-noise-filter-empty">
-                  当前尚未配置全局噪音规则或台账标记（可在「管理设置 → noise_service_rules」或「架构台账 → 设为噪音」统一维护，或直接在下方临时填写）。
+                  当前尚未配置全局噪音规则或台账标记（可在「模块参数配置 → noise_service_rules」或「架构模型 → 设为噪音」统一维护，或直接在下方临时填写）。
                 </div>
               )}
 
@@ -1163,9 +1172,9 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
         </div>
       </section>
 
-      {/* 4. 录制阈值与备注区 */}
+      {/* 录制阈值与备注区 */}
       <section className="code-recording-drawer-section">
-        <div className="code-recording-drawer-section-title">4. 录制阈值与备注</div>
+        <div className="code-recording-drawer-section-title">录制阈值与备注</div>
 
         <div className="code-grid code-grid-2 code-gap-md">
           <div className="code-form-item">
@@ -1200,6 +1209,8 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
         </div>
       </section>
 
+      </details>
+
       {/* 底部操作区 (供直接渲染或吸底容器使用) */}
       <div className="code-recording-drawer-footer">
         <div className="code-drawer-footer-summary">
@@ -1225,12 +1236,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
             type="button"
             className="code-btn code-btn--primary"
             onClick={() => void handleStart()}
-            disabled={
-              submitting ||
-              isAgentOffline ||
-              isAgentLeased ||
-              targetProcessIds.length === 0
-            }
+            disabled={!canSubmit}
             data-testid="btn-confirm-start-recording"
           >
             {submitting ? '启动中...' : '立即启动录制'}
@@ -1276,7 +1282,7 @@ export const RecordingStartDrawer: React.FC<RecordingStartDrawerProps> = ({
       onClose={onClose}
       width={680}
       title="发起多进程协同录制"
-      subtitle="在指定 Agent 上下发 eBPF 探针租约，纳管微服务链路通信并聚合录制调用（默认同时录制入口 INGRESS 与出口 EGRESS）"
+      subtitle="录制期间将独占所选节点。结束后可分析调用链或发起重放。"
     >
       <RecordingStartContent
         allProcesses={allProcesses}

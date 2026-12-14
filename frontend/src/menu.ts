@@ -11,39 +11,39 @@ export const DEFAULT_ENTRY_PATH = `${MODULE_BASE_PATH}/dashboard`;
 export const DEFAULT_STANDALONE_PATH = '/dashboard';
 
 // 标准侧边栏菜单契约（由 CodeBench 宿主在运行时通过 remoteEntry.js -> ./menu 动态拉取）
-// 按「两条主线（契约库与构建、契约使用：架构对齐/调用核验）+ 独立开发合规线」演进为 6 组 15 项结构
+// ADR-40 六组十六项，模块参数配置仅管理员可见。
 export const contractMenuConfig: ContractMenuConfig = {
   moduleKey: MODULE_KEY,
   moduleName: MODULE_TITLE,
   defaultPath: DEFAULT_ENTRY_PATH,
   groups: [
     {
-      title: '全局概览',
+      title: '总览',
       items: [
         {
           path: '/dashboard',
-          label: '治理大盘',
+          label: '工作台',
           icon: 'M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z',
         },
       ],
     },
     {
-      title: '契约库与构建',
+      title: '接口与契约',
       items: [
-        {
-          path: '/proto-pipeline',
-          label: '契约入库流水线',
-          icon: 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4',
-        },
         {
           path: '/proto-docs',
           label: '契约库',
           icon: 'M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253',
         },
+        {
+          path: '/proto-pipeline',
+          label: '契约入库流水线',
+          icon: 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4',
+        },
       ],
     },
     {
-      title: '架构与契约对齐',
+      title: '现网与架构',
       items: [
         {
           path: '/discovery',
@@ -52,12 +52,12 @@ export const contractMenuConfig: ContractMenuConfig = {
         },
         {
           path: '/proto-catalog',
-          label: '契约认领与雷达',
+          label: '服务对齐与认领',
           icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4',
         },
         {
           path: '/architecture',
-          label: '架构元素',
+          label: '架构模型',
           icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10',
         },
         {
@@ -68,11 +68,11 @@ export const contractMenuConfig: ContractMenuConfig = {
       ],
     },
     {
-      title: '调用核验与回归',
+      title: '调用与回归',
       items: [
         {
           path: '/record',
-          label: '调用采集',
+          label: '调用录制',
           icon: 'M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z',
         },
         {
@@ -87,33 +87,33 @@ export const contractMenuConfig: ContractMenuConfig = {
         },
         {
           path: '/replay',
-          label: '防劣化回归',
+          label: '重放与回归',
           icon: 'M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15',
         },
       ],
     },
     {
-      title: '开发合规',
+      title: '变更与门禁',
       items: [
         {
           path: '/proto-governance',
-          label: '规范与 MR 门禁',
+          label: 'MR 门禁与规范',
           icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z',
-        },
-        {
-          path: '/proto-remediation',
-          label: '源码整改建议',
-          icon: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z',
         },
         {
           path: '/ci-gates',
           label: 'CI 回归门禁',
           icon: 'M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
         },
+        {
+          path: '/proto-remediation',
+          label: '源码整改建议',
+          icon: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z',
+        },
       ],
     },
     {
-      title: '系统与环境',
+      title: '环境与设置',
       items: [
         {
           path: '/agents',

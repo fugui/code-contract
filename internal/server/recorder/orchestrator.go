@@ -53,13 +53,16 @@ type StartSessionReq struct {
 
 // SessionListQuery 列表检索参数
 type SessionListQuery struct {
-	ProductID uint   `form:"-"`
-	Scope     string `form:"scope"`
-	Status    string `form:"status"`
-	ProcessID uint64 `form:"process_id"`
-	Search    string `form:"search"`
-	Page      int    `form:"page"`
-	PageSize  int    `form:"page_size"`
+	SessionID    *uint64  `form:"session_id" binding:"omitempty,gt=0"`
+	ServiceName  string   `form:"service_name" binding:"max=512"`
+	RuntimeNames []string `form:"-"`
+	ProductID    uint     `form:"-"`
+	Scope        string   `form:"scope"`
+	Status       string   `form:"status"`
+	ProcessID    uint64   `form:"process_id"`
+	Search       string   `form:"search"`
+	Page         int      `form:"page"`
+	PageSize     int      `form:"page_size"`
 }
 
 // Orchestrator 多进程协同录制中枢编排器
@@ -777,6 +780,17 @@ func (o *Orchestrator) ListSessions(
 		db = db.Where("scope = ? OR (scope = ? AND owner_id = ?)", models.ScopeShared, models.ScopePrivate, userID)
 	}
 
+	if query.SessionID != nil {
+		db = db.Where("id = ?", *query.SessionID)
+	}
+	if len(query.RuntimeNames) > 0 {
+		// 按批次关联，不展开报文，也不改变可见性、计数与分页。
+		sessions := models.RecordingSession{}.TableName()
+		records := o.db.WithContext(ctx).Model(&models.RpcRecord{}).Select("1").
+			Where("session_id = "+sessions+".id AND product_id = "+sessions+".product_id").
+			Where("service_name IN ?", query.RuntimeNames)
+		db = db.Where("EXISTS (?)", records)
+	}
 	if query.Scope != "" {
 		db = db.Where("scope = ?", query.Scope)
 	}

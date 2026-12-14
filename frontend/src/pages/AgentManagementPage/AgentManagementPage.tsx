@@ -575,10 +575,8 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     <div className="code-workbench-page code-agent-workbench" data-testid="agent-management-page">
       <div className="code-workbench-header">
         <div className="code-workbench-title-group">
-          <h2 className="code-workbench-title">公私域 Agent 纳管与排他租约控制台</h2>
-          <span className="code-workbench-subtitle">
-            纳管数据面 Agent、探查主机进程、挂载公共架构契约并保障单机单租约互斥安全 —— 环境进程部署映射与常驻待命探针（配置一次 · 零损耗待命）
-          </span>
+          <h2 className="code-workbench-title">Agent 与进程</h2>
+          <span className="code-workbench-subtitle">管理用于现网发现、调用录制和重放的节点与运行进程。</span>
         </div>
 
         <div className="code-header-actions">
@@ -906,10 +904,10 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                     )}
                   </div>
                   <span className="code-color-muted code-text-sm">
-                    环境进程部署映射与常驻待命探针（配置一次 · 零损耗待命） | 所属端点: {selectedAgent.endpoint} | 租约状态: {selectedAgent.lease_type || '空闲'}
+                    端点 {selectedAgent.endpoint} · {selectedAgent.lease_type ? '占用中 ' + selectedAgent.lease_type : '空闲'} · {processes.length} 个进程
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                <div className="cc-inline-tools">
                   <button
                     type="button"
                     className="code-btn code-btn--primary code-btn--xs"
@@ -934,6 +932,28 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                   </button>
                   {canWriteSelectedAgent && (
                     <>
+                      <button
+                        type="button"
+                        className="code-btn code-btn--secondary code-btn--xs"
+                        data-testid="open-discovery-workbench-link"
+                        onClick={() =>
+                          navigate(`/discovery?agent_id=${selectedAgent.id}`)
+                        }
+                        title="在全新一级「现网发现」工作台中查看进程主轴视图与快照 Diff"
+                      >
+                        现网发现
+                      </button>
+                      <button
+                        type="button"
+                        className="code-btn code-btn--primary code-btn--xs"
+                        data-testid="batch-mount-btn"
+                        onClick={() => setMountDrawerOpen(true)}
+                      >
+                        挂载进程
+                      </button>
+                      <details className="cc-more">
+                        <summary>探针管理</summary>
+                        <div className="cc-inline-tools">
                       {processes.length > 0 && processes.every((p) => p.probe_desired_state === 'DISARMED') ? (
                         <button
                           type="button"
@@ -965,25 +985,8 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                       >
                         🔄 探针立即对账
                       </button>
-                      <button
-                        type="button"
-                        className="code-btn code-btn--secondary code-btn--xs"
-                        data-testid="open-discovery-workbench-link"
-                        onClick={() =>
-                          navigate(`/discovery?agent_id=${selectedAgent.id}`)
-                        }
-                        title="在全新一级「现网发现」工作台中查看进程主轴视图与快照 Diff"
-                      >
-                        🧭 在现网发现中查看 →
-                      </button>
-                      <button
-                        type="button"
-                        className="code-btn code-btn--primary code-btn--xs"
-                        data-testid="batch-mount-btn"
-                        onClick={() => setMountDrawerOpen(true)}
-                      >
-                        ⚡ 批量挂载架构进程
-                      </button>
+                        </div>
+                      </details>
                     </>
                   )}
                 </div>
@@ -1391,7 +1394,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                       <tr>
                         <td colSpan={7} className="code-table-empty">
                           {(processes ?? []).length === 0
-                            ? '当前 Agent 尚未挂载任何业务进程，请点击上方「⚡ 批量挂载架构进程」'
+                            ? '当前 Agent 尚未挂载任何业务进程，请点击上方「挂载进程」'
                             : '当前筛选条件下无匹配的托管进程'}
                         </td>
                       </tr>

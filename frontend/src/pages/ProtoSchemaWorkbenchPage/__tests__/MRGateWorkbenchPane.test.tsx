@@ -141,11 +141,11 @@ describe('MRGateWorkbenchPane & /proto-governance Test Suite', () => {
       </StaticRouter>
     );
 
-    expect(html).toContain('Git MR 门禁流水');
-    expect(html).toContain('静态检查规则');
-    expect(html).toContain('领域标准词库');
-    expect(html).toContain('体检报告与 AST 重复簇');
-    expect(html).toContain('Git MR / PR 四合一契约门禁雷达');
+    expect(html).toContain('MR 检查');
+    expect(html).toContain('规范与词库');
+    expect(html).toContain('检查报告');
+    expect(html).toContain('破坏性变更审计');
+    expect(html).toContain('合并请求检查结果');
     expect(html).not.toContain('proto-mr-gates-placeholder');
     expect(html).not.toContain('上传描述集 (.pb)');
 
@@ -156,6 +156,7 @@ describe('MRGateWorkbenchPane & /proto-governance Test Suite', () => {
     );
     expect(rulesHtml).toContain('data-testid="lint-rule-vocab-panel"');
     expect(rulesHtml).toContain('plint-drawer--embedded');
+    expect(rulesHtml).toContain('静态检查规则');
 
     const vocabHtml = renderToStaticMarkup(
       <StaticRouter location="/proto-governance?gov_tab=vocab">

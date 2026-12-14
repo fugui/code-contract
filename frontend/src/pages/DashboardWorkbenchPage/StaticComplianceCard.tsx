@@ -33,7 +33,7 @@ export const StaticComplianceCard: React.FC<StaticComplianceCardProps> = ({
       <div className="dashboard-card__header">
         <h2 className="dashboard-card__title">
           <FileCode2 size={18} />
-          <span>视窗五 · .proto 静态治理合规大盘</span>
+          <span>契约规范检查</span>
         </h2>
         <div className="dashboard-compliance-actions">
           <span className="dashboard-card__meta">
@@ -44,7 +44,7 @@ export const StaticComplianceCard: React.FC<StaticComplianceCardProps> = ({
             className="dashboard-link-btn"
             onClick={onNavigateMrGates}
           >
-            前往 Git MR 四合一门禁 <ArrowUpRight size={13} />
+            查看 MR 检查 <ArrowUpRight size={13} />
           </button>
           <button
             type="button"
@@ -59,7 +59,7 @@ export const StaticComplianceCard: React.FC<StaticComplianceCardProps> = ({
               className="dashboard-link-btn"
               onClick={onNavigateRemediation}
             >
-              前往源码整改工作台 <ArrowUpRight size={13} />
+              查看源码整改建议 <ArrowUpRight size={13} />
             </button>
           )}
         </div>

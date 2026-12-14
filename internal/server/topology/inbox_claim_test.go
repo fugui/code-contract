@@ -703,3 +703,35 @@ func TestExpandProtoToRuntimeServiceNames_ADR34(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimServices_DeveloperAndGroupOwnerCannotClaim(t *testing.T) {
+	e := newInboxEnv(t)
+	s := e.newUnclaimedSvc(t, "rbac.v1.Restricted")
+	e.place(t, s.ID, e.proc1.ID, models.PlacementStatusActive)
+	ids, err := json.Marshal([]uint{e.otherUser.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Model(&e.modA).Update("related_developers", string(ids)).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkDenied := func() {
+		t.Helper()
+		_, err := ClaimServices(context.Background(), e.db, e.op(e.otherUser, false), []ClaimItem{{ServiceID: s.ID, ModuleID: uint64(e.modA.ID)}})
+		if !errors.Is(err, ErrClaimForbidden) {
+			t.Fatalf("非模块或子系统负责人应被拒绝，实际 %v", err)
+		}
+		var stored models.ModuleService
+		if err := e.db.First(&stored, s.ID).Error; err != nil || stored.IsClaimed() {
+			t.Fatalf("越权认领不得改变归属，实际 %+v，错误 %v", stored, err)
+		}
+	}
+	checkDenied()
+	if err := e.db.Model(&e.modA).Update("related_developers", "[]").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Model(&e.fg).Update("owner_id", e.otherUser.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkDenied()
+}

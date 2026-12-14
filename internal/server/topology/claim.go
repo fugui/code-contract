@@ -117,6 +117,25 @@ func canOperateModuleElement(db *gorm.DB, op Operator, moduleElemID uint) bool {
 	return IsUserElementStakeholder(db, moduleElemID, op.UserID, true)
 }
 
+// 普通认领只允许目标模块或所属子系统的负责人及管理员。绑定等操作仍使用通用权限。
+func canClaimModule(db *gorm.DB, op Operator, module *models.PlatformArchElement) bool {
+	if op.IsAdmin {
+		return true
+	}
+	if op.UserID == 0 {
+		return false
+	}
+	if module.OwnerID != nil && *module.OwnerID == op.UserID {
+		return true
+	}
+	_, subID, err := models.ResolveElementProductAndSubsystemID(db, module.ID)
+	if err != nil || subID == 0 {
+		return false
+	}
+	var sub models.PlatformArchElement
+	return db.Select("owner_id").First(&sub, subID).Error == nil && sub.OwnerID != nil && *sub.OwnerID == op.UserID
+}
+
 func queryBoundProcessIDsTx(tx *gorm.DB, moduleElemID uint) ([]uint64, error) {
 	var ids []uint64
 	if err := tx.Model(&models.ModuleProcessBinding{}).
@@ -260,6 +279,9 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 					}
 					return vErr
 				}
+				if !canClaimModule(tx, op, elem) {
+					return ErrClaimForbidden
+				}
 				boundAPs, bErr := queryBoundProcessIDsTx(tx, elem.ID)
 				if bErr != nil {
 					return bErr
@@ -269,9 +291,6 @@ func ClaimServices(ctx context.Context, db *gorm.DB, op Operator, items []ClaimI
 					prof:     prof,
 					boundAPs: boundAPs,
 				}
-			}
-			if !canOperateModuleElement(tx, op, uint(it.ModuleID)) {
-				return ErrClaimForbidden
 			}
 		}
 

@@ -693,7 +693,7 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 	if archLoss > 0 {
 		hints = append(hints, hintItem{
 			lostScore: archLoss,
-			hint:      fmt.Sprintf("检测到 %d 条架构漂移违规调用边，请前往【架构拓扑】或【调用采集】排查未声明依赖并补齐 DEPEND 契约", overview.DriftRadar.ActiveViolationEdges),
+			hint:      fmt.Sprintf("检测到 %d 条架构漂移违规调用边，请前往【架构拓扑】或【调用录制】排查未声明依赖并补齐 DEPEND 契约", overview.DriftRadar.ActiveViolationEdges),
 		})
 	}
 
@@ -701,7 +701,7 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 	if assetLoss > 0 {
 		hints = append(hints, hintItem{
 			lostScore: assetLoss,
-			hint:      fmt.Sprintf("存在 %d 个生效 Proto 服务契约未被功能模块认领（孤儿契约），请前往【Proto 契约】进行认领归属", overview.ContractAssets.OrphanServices),
+			hint:      fmt.Sprintf("存在 %d 个生效 Proto 服务契约未被功能模块认领（孤儿契约），请前往【服务对齐与认领】核查归属", overview.ContractAssets.OrphanServices),
 		})
 	}
 

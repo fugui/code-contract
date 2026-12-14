@@ -15,6 +15,8 @@ import type {
 export async function listRecordingSessions(params?: {
   scope?: 'SHARED' | 'PRIVATE';
   status?: string;
+  session_id?: string;
+  service_name?: string;
   process_id?: string;
   search?: string;
   page?: number;
@@ -22,6 +24,8 @@ export async function listRecordingSessions(params?: {
 }) {
   const query = new URLSearchParams();
   if (params?.scope) query.set('scope', params.scope);
+  if (params?.session_id) query.set('session_id', params.session_id);
+  if (params?.service_name) query.set('service_name', params.service_name);
   if (params?.status) query.set('status', params.status);
   if (params?.process_id) query.set('process_id', params.process_id);
   if (params?.search) query.set('search', params.search);

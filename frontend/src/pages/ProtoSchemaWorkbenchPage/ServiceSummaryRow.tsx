@@ -114,12 +114,8 @@ export const ServiceSummaryRow: React.FC<ServiceSummaryRowProps> = ({
             </span>
           </ModuleLink>
         ) : (
-          <span
-            className="code-badge code-badge--warning"
-            title="该 .pb 服务契约尚未被架构中心任何逻辑模块认领"
-          >
-            未认领孤儿契约
-          </span>
+          <ModuleLink to={`/proto-catalog?catalog_view=radar&service_name=${encodeURIComponent(serviceName)}`}
+            className="code-badge-link">未认领 · 核对服务状态</ModuleLink>
         )}
       </td>
 

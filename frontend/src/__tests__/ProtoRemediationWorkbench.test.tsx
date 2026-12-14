@@ -197,7 +197,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
     expect(html).toContain('order-service');
     expect(html).toContain('remp_demo_001');
     expect(html).toContain('基线已漂移');
-    expect(html).toContain('绝不直接向业务仓库推送变更');
+    expect(html).toContain('平台不会直接修改业务仓库');
     expect(html).toContain('生成 / 刷新整改计划');
   });
 

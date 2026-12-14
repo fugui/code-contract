@@ -63,7 +63,8 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
       />
     );
 
-    expect(html).toContain('TIMEOUT');
+    expect(html).toContain('已完成');
+    expect(html).toContain('超时 (TIMEOUT)');
     expect(html).toContain('超时 / 异常');
     expect(html).toContain('1 / 1');
   });

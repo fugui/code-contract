@@ -54,7 +54,7 @@ export function testDashboard_RendersHealthSubScores_DriftRadar_AndOrphanDeepLin
   ];
 
   const html = renderToString(
-    <StaticRouter location="/dashboard">
+    <StaticRouter location="/dashboard?view=overview">
       <DashboardWorkbenchPage
         initialData={mockOverview}
         initialSubsystems={subsystems}
@@ -63,8 +63,8 @@ export function testDashboard_RendersHealthSubScores_DriftRadar_AndOrphanDeepLin
   );
 
   // 1. 标题与子系统选择器
-  expect(html).toContain('平台级契约治理全景大盘');
-  expect(html).toContain('全系统 (全局视图)');
+  expect(html).toContain('治理概览');
+  expect(html).toContain('当前产品 · 全部子系统');
   expect(html).toContain('交易子系统 (SUB_TRADE)');
 
   // 2. 页面包含微前端四大视窗
@@ -76,7 +76,7 @@ export function testDashboard_RendersHealthSubScores_DriftRadar_AndOrphanDeepLin
   expect(html).toContain('40 / 40');
   expect(html).toContain('契约资产认领子分 (权重 30)');
   expect(html).toContain('0 / 30');
-  expect(html).toContain('防劣化回归子分 (权重 30)');
+  expect(html).toContain('回归子分 (权重 30)');
   expect(html).toContain('30 / 30');
   expect(html).toContain('存在 15 个生效 Proto 服务契约未被功能模块认领');
 
@@ -92,15 +92,15 @@ export function testDashboard_RendersHealthSubScores_DriftRadar_AndOrphanDeepLin
   expect(html).toContain('生效 Proto 服务总数');
   expect(html).toContain('未认领孤儿契约');
   expect(html).toContain('dophi.order.v1.OrderService');
-  expect(html).toContain('前往认领');
+  expect(html).toContain('核对服务状态');
 
-  // 视窗 4：防劣化回归防线
-  expect(html).toContain('防劣化回归防线');
-  expect(html).toContain('近 30 天门禁评估');
-  expect(html).toContain('破坏性阻断次数');
-  expect(html).toContain('门禁通过率');
-  expect(html).toContain('近 7 天亚健康进程');
-  expect(html).toContain('查看 CI 门禁与权威回归流水');
+  // 视窗 4：重放与回归
+  expect(html).toContain('重放与回归');
+  expect(html).toContain('近 30 天回归评估');
+  expect(html).toContain('未通过次数');
+  expect(html).toContain('回归通过率');
+  expect(html).toContain('近 7 天回归未通过的进程');
+  expect(html).toContain('CI 重放记录');
   expect(html).toContain('/replay?trigger_source=CI_GATE');
 }
 
@@ -128,7 +128,7 @@ export function testDashboard_F24_RendersStaticComplianceCardWithoutAlteringMain
   };
 
   const html = renderToStaticMarkup(
-    <StaticRouter location="/dashboard">
+    <StaticRouter location="/dashboard?view=overview">
       <DashboardWorkbenchPage initialData={overviewWithStatic} initialSubsystems={[]} />
     </StaticRouter>
   );
@@ -139,12 +139,12 @@ export function testDashboard_F24_RendersStaticComplianceCardWithoutAlteringMain
 
   // F-24 & ADR-35 独立静态合规与存量整改收敛指标正确渲染
   expect(html).toContain('static-compliance-card');
-  expect(html).toContain('视窗五 · .proto 静态治理合规大盘');
+  expect(html).toContain('契约规范检查');
   expect(html).toContain('88');
   expect(html).toContain('76.5%');
   expect(html).toContain('94.0%');
-  expect(html).toContain('前往 Git MR 四合一门禁');
-  expect(html).toContain('前往源码整改工作台');
+  expect(html).toContain('查看 MR 检查');
+  expect(html).toContain('查看源码整改建议');
   expect(html).toContain('80.0%');
   expect(html).toContain('存量源码整改收敛率 (2/4 仓已核销)');
   expect(html).toContain('纳入治理源文件：19 份');
@@ -162,6 +162,7 @@ describe('DashboardWorkbenchPage Test Suite', () => {
   it('TC-DASH-03 (ADR-32): 零评估时显示暂无评估与未验证满分标记，并展示黄金套件服务覆盖率', () => {
     const zeroEvalOverview: DashboardOverviewDTO = {
       ...mockOverview,
+      contract_assets: { ...mockOverview.contract_assets, total_active_services: 5 },
       health_score: {
         ...mockOverview.health_score,
         total: 100,
@@ -183,7 +184,7 @@ describe('DashboardWorkbenchPage Test Suite', () => {
       },
     };
     const html = renderToStaticMarkup(
-      <StaticRouter location="/dashboard">
+      <StaticRouter location="/dashboard?view=overview">
         <DashboardWorkbenchPage initialData={zeroEvalOverview} initialSubsystems={[]} />
       </StaticRouter>
     );
@@ -191,7 +192,26 @@ describe('DashboardWorkbenchPage Test Suite', () => {
     expect(html).toContain('未验证');
     expect(html).toContain('黄金套件服务覆盖率');
     expect(html).toContain('60.0%');
-    expect(html).toContain('3 / 2 套件');
+    expect(html).toContain('3 / 5 个服务 · 2 个生效套件');
+    expect(html).toContain('/ci-gates');
+    expect(html).toContain('尚未验证回归');
+    expect(html).not.toContain('全部通过');
     expect(html).not.toContain('>100.0%<');
   });
+});
+
+it('任务首页直接定位违规关系，未评估时给出验证入口', () => {
+  const html = renderToStaticMarkup(
+    <StaticRouter location="/dashboard?view=tasks">
+      <DashboardWorkbenchPage initialData={{
+        ...mockOverview,
+        drift_radar: { ...mockOverview.drift_radar, active_violation_edges: 2 },
+        regression_defense: { ...mockOverview.regression_defense, gate_evaluations_30d: 0 },
+      }} />
+    </StaticRouter>
+  );
+  expect(html).toContain('/topology?topo_status=VIOLATION_ONLY');
+  expect(html).toContain('近 30 天尚未验证回归');
+  expect(html).not.toContain('当前统计范围内暂无异常记录');
+  expect(html).not.toContain('微服务契约健康指数');
 });

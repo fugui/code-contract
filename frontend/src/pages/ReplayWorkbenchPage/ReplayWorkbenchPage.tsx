@@ -1,3 +1,5 @@
+import { useRecent } from '../../hooks/useRecent';
+import { ModuleLink } from '../../components/ModuleLink';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Pagination } from '@code/common';
@@ -66,6 +68,8 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
   const [creatorModalOpen, setCreatorModalOpen] = useState(false);
   const [reportDrawerOpen, setReportDrawerOpen] = useState(Boolean(resolvedInitialTask));
   const [selectedTask, setSelectedTask] = useState<ReplayTask | null>(resolvedInitialTask);
+
+  useRecent('replay', reportDrawerOpen ? selectedTask?.id : null);
 
   useEffect(() => {
     if (searchParams.get('auto_create') === '1' || (urlAgentId && urlArchProcessId && urlStrategy)) {
@@ -212,10 +216,8 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
     <div className="code-workbench-page code-replay-workbench" data-testid="replay-workbench">
       <div className="code-workbench-header">
         <div className="code-workbench-title-group">
-          <h2 className="code-workbench-title">跨 Agent 重放与回归断言工作台</h2>
-          <span className="code-workbench-subtitle">
-            选用公共或个人录制素材，向同构目标进程注入调用，依托 Agent 本地自愈与主控双层 Diff 检出业务突变与 Mock 漏网
-          </span>
+          <h2 className="code-workbench-title">重放与回归</h2>
+          <span className="code-workbench-subtitle">选择录制批次重放调用，查看手动调试、黄金套件和 CI 回归的结果差异。</span>
         </div>
 
         <div className="code-header-actions">
@@ -224,7 +226,7 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
             className="code-btn code-btn--primary"
             onClick={() => setCreatorModalOpen(true)}
           >
-            + 创建同构重放任务
+            + 创建重放任务
           </button>
         </div>
       </div>
@@ -281,6 +283,12 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
         </div>
       </div>
 
+      {!loading && !tasks.length && <div className="cc-context">
+        {urlSearch || urlStatus || urlTriggerSource || urlSessionId || urlAgentId || urlArchProcessId || urlTargetProcessId || page > 1
+          ? <ModuleLink to="/replay">清除筛选，查看全部任务</ModuleLink>
+          : <><ModuleLink to="/record">从录制批次重放</ModuleLink><ModuleLink to="/golden-suites">执行黄金套件</ModuleLink></>}
+        <ModuleLink to="/ci-gates">查看 CI 评估与前置拒绝</ModuleLink>
+      </div>}
       {/* 任务主表 */}
       <div className="code-mt-sm">
         {loading ? (
