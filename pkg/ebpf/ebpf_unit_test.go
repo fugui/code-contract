@@ -1461,3 +1461,91 @@ func TestADR37_ScanListenIP_PIDListensOn_AndIsPIDArmed(t *testing.T) {
 		t.Fatalf("expected cross-tenant PID 20301 NOT to be armed")
 	}
 }
+
+func TestGapAwareIngressReader_LargeInboundMultiChunk_NoGapAndFullReassembly(t *testing.T) {
+	reader := NewGapAwareIngressReader(nil, crosrpc.DefaultMaxCaptureBytes)
+	srcIP := net.IPv4(127, 0, 0, 1)
+	dstIP := net.IPv4(127, 0, 0, 1)
+
+	makePattern := func(n int, seed byte) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte((i + int(seed)) % 251)
+		}
+		return b
+	}
+
+	// 复现 Session 21 同连接双向交互：REQ1 (>4KB) + RSP1 (229B) + REQ2 (285B) + RSP2 (>64KB)
+	req1 := buildTestCrosFrame(crosrpc.TransportTCP, crosrpc.MsgTypeReq, 1, makePattern(12*1024, 1))
+	rsp1 := buildTestCrosFrame(crosrpc.TransportTCP, crosrpc.MsgTypeRsp, 1, makePattern(229-crosrpc.CommHeadLen-crosrpc.RspHeadMinLen, 2))
+	req2 := buildTestCrosFrame(crosrpc.TransportTCP, crosrpc.MsgTypeReq, 2, makePattern(285-crosrpc.CommHeadLen-crosrpc.ReqHeadMinLen, 3))
+	rsp2 := buildTestCrosFrame(crosrpc.TransportTCP, crosrpc.MsgTypeRsp, 2, makePattern(72*1024, 4))
+
+	feedChunks := func(dir uint8, startOff uint64, data []byte, chunkSize int) [][]byte {
+		var out [][]byte
+		for off := 0; off < len(data); off += chunkSize {
+			end := off + chunkSize
+			if end > len(data) {
+				end = len(data)
+			}
+			res, err := reader.FeedChunk(IngressChunk{
+				SessionID: 21,
+				ProcessID: 104,
+				PID:       10423,
+				Direction: dir,
+				SrcIP:     srcIP,
+				DstIP:     dstIP,
+				SrcPort:   0,
+				DstPort:   17282,
+				ConnSeq:   43,
+				StreamOff: startOff + uint64(off),
+				Data:      data[off:end],
+			})
+			if err != nil {
+				t.Fatalf("FeedChunk(dir=%d off=%d) failed: %v", dir, startOff+uint64(off), err)
+			}
+			if res.HasGap {
+				t.Fatalf("unexpected gap on continuous multi-chunk stream (dir=%d off=%d)", dir, startOff+uint64(off))
+			}
+			out = append(out, res.Frames...)
+		}
+		return out
+	}
+
+	rxFrames := feedChunks(1, 0, req1, 4096)
+	txFrames1 := feedChunks(2, 0, rsp1, 4096)
+	rxFrames = append(rxFrames, feedChunks(1, uint64(len(req1)), req2, 4096)...)
+	txFrames2 := feedChunks(2, uint64(len(rsp1)), rsp2, 32768)
+
+	allRx := rxFrames
+	allTx := append(txFrames1, txFrames2...)
+	if len(allRx) != 2 || len(allTx) != 2 {
+		t.Fatalf("expected 2 rx frames and 2 tx frames, got rx=%d tx=%d", len(allRx), len(allTx))
+	}
+
+	expected := [][]byte{req1, req2, rsp1, rsp2}
+	actual := append(allRx, allTx...)
+	for i, rawEnv := range actual {
+		env, payload, err := agentproto.UnmarshalEnvelope(rawEnv)
+		if err != nil {
+			t.Fatalf("UnmarshalEnvelope[%d] failed: %v", i, err)
+		}
+		if env.Direction != agentproto.DirectionIngress {
+			t.Errorf("frame[%d] expected DirectionIngress(1), got %d", i, env.Direction)
+		}
+		if env.Flags&agentproto.FlagIsTruncated != 0 || env.Flags&agentproto.FlagHasGap != 0 {
+			t.Errorf("frame[%d] unexpected flags: 0x%x", i, env.Flags)
+		}
+		if env.ConnSeq != 43 {
+			t.Errorf("frame[%d] expected ConnSeq=43, got %d", i, env.ConnSeq)
+		}
+		if !bytes.Equal(payload, expected[i]) {
+			t.Errorf("frame[%d] payload mismatch: got len=%d want len=%d", i, len(payload), len(expected[i]))
+		}
+	}
+
+	st := reader.Stats()
+	if st.GapCount != 0 || st.TruncatedFrames != 0 || st.ReqFrames != 2 || st.RspFrames != 2 {
+		t.Fatalf("unexpected IngressStats: %+v", st)
+	}
+}

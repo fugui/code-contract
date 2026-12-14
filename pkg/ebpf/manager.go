@@ -552,8 +552,8 @@ func (m *Manager) startRingbufConsumer(rb *ringbuf.Reader) {
 				continue
 			}
 
-			// 解析 ing_data_event
-			if len(record.RawSample) < 48 {
+			// 解析 ing_data_event (52B 定长头 + dataLen 载荷)
+			if len(record.RawSample) < 52 {
 				continue
 			}
 			b := record.RawSample
@@ -570,10 +570,10 @@ func (m *Manager) startRingbufConsumer(rb *ringbuf.Reader) {
 			streamOff := binary.LittleEndian.Uint64(b[40:48])
 			dataLen := binary.LittleEndian.Uint32(b[48:52])
 
-			var data []byte
-			if len(b) >= 52+int(dataLen) {
-				data = b[52 : 52+dataLen]
+			if len(b) < 52+int(dataLen) {
+				continue
 			}
+			data := b[52 : 52+dataLen]
 
 			chunk := IngressChunk{
 				SessionID: sessionID,

@@ -103,7 +103,7 @@ type cros_probeIngDataEvent struct {
 	ConnSeq   uint32
 	StreamOff uint64
 	DataLen   uint32
-	Data      [4096]uint8
+	Data      [32768]uint8
 	_         [4]byte
 }
 

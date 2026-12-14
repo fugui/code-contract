@@ -23,7 +23,10 @@
 #define STAT_RINGBUF_DROPS 1
 #define STAT_REDIRECTED    2
 
-#define MAX_CHUNK_SIZE 4096
+#define ING_SMALL_CHUNK_SIZE 4096
+#define MAX_CHUNK_SIZE 32768
+#define MAX_ING_CHUNKS 16
+#define MAX_ING_TOTAL_SIZE (MAX_CHUNK_SIZE * MAX_ING_CHUNKS)
 
 typedef struct {
     __u32 agent_pid;
@@ -108,6 +111,22 @@ typedef struct {
     __u32 data_len;
     __u8 data[MAX_CHUNK_SIZE];
 } ing_data_event;
+
+typedef struct {
+    __u64 session_id;
+    __u64 process_id;
+    __u32 pid;
+    __u8 direction; // 1=INGRESS_REQ, 2=INGRESS_RSP
+    __u8 pad[3];
+    __u32 src_ip;
+    __u32 dst_ip;
+    __u16 src_port;
+    __u16 dst_port;
+    __u32 conn_seq;
+    __u64 stream_off;
+    __u32 data_len;
+    __u8 data[ING_SMALL_CHUNK_SIZE];
+} ing_small_data_event;
 
 typedef struct {
     __u64 process_id;
@@ -231,7 +250,7 @@ struct {
 
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
-    __uint(max_entries, 16 * 1024 * 1024); // 16MB
+    __uint(max_entries, 32 * 1024 * 1024); // 32MB
 } ing_ringbuf SEC(".maps");
 
 struct {
@@ -435,33 +454,34 @@ static __always_inline void handle_rw_enter(void *buf, __s32 fd, __u8 is_read) {
 }
 
 static __always_inline void handle_rw_exit(long ret_bytes) {
-    if (ret_bytes <= 0) {
-        return;
-    }
-
     __u64 tgid_pid = bpf_get_current_pid_tgid();
     rw_args *args = bpf_map_lookup_elem(&active_rw_args_map, &tgid_pid);
     if (!args) {
         return;
     }
 
-    __u32 pid = (__u32)(tgid_pid >> 32);
-    target_proc *tp = bpf_map_lookup_elem(&target_pids_map, &pid);
-    if (!tp) {
-        bpf_map_delete_elem(&active_rw_args_map, &tgid_pid);
+    rw_args saved = *args;
+    bpf_map_delete_elem(&active_rw_args_map, &tgid_pid);
+
+    if (ret_bytes <= 0) {
         return;
     }
 
-    pid_fd pfd = { .pid = pid, .fd = args->fd };
+    __u32 pid = (__u32)(tgid_pid >> 32);
+    target_proc *tp = bpf_map_lookup_elem(&target_pids_map, &pid);
+    if (!tp) {
+        return;
+    }
+
+    pid_fd pfd = { .pid = pid, .fd = saved.fd };
     conn_tuple *conn = bpf_map_lookup_elem(&ing_conn_map, &pfd);
     if (!conn) {
-        bpf_map_delete_elem(&active_rw_args_map, &tgid_pid);
         return;
     }
 
     __u64 current_off;
     __u8 direction;
-    if (args->is_read) {
+    if (saved.is_read) {
         current_off = conn->stream_off_rx;
         conn->stream_off_rx += ret_bytes;
         direction = 1; // INGRESS_REQ
@@ -471,28 +491,86 @@ static __always_inline void handle_rw_exit(long ret_bytes) {
         direction = 2; // INGRESS_RSP
     }
 
-    __u32 chunk_len = ret_bytes > MAX_CHUNK_SIZE ? MAX_CHUNK_SIZE : (__u32)ret_bytes;
-    ing_data_event *evt = bpf_ringbuf_reserve(&ing_ringbuf, sizeof(*evt), 0);
-    if (evt) {
-        evt->session_id = tp->session_id;
-        evt->process_id = tp->process_id;
+    __u64 session_id = tp->session_id;
+    __u64 process_id = tp->process_id;
+    __u32 src_ip = conn->src_ip;
+    __u32 dst_ip = conn->dst_ip;
+    __u16 src_port = conn->src_port;
+    __u16 dst_port = conn->dst_port;
+    __u32 conn_seq = conn->conn_seq;
+
+    if (ret_bytes <= ING_SMALL_CHUNK_SIZE) {
+        ing_small_data_event *sevt = bpf_ringbuf_reserve(&ing_ringbuf, sizeof(*sevt), 0);
+        if (!sevt) {
+            incr_stat(STAT_RINGBUF_DROPS);
+            return;
+        }
+        __u32 small_len = (__u32)ret_bytes;
+        sevt->session_id = session_id;
+        sevt->process_id = process_id;
+        sevt->pid = pid;
+        sevt->direction = direction;
+        sevt->pad[0] = 0; sevt->pad[1] = 0; sevt->pad[2] = 0;
+        sevt->src_ip = src_ip;
+        sevt->dst_ip = dst_ip;
+        sevt->src_port = src_port;
+        sevt->dst_port = dst_port;
+        sevt->conn_seq = conn_seq;
+        sevt->stream_off = current_off;
+        sevt->data_len = small_len;
+        if (small_len == ING_SMALL_CHUNK_SIZE) {
+            bpf_probe_read_user(sevt->data, ING_SMALL_CHUNK_SIZE, (void *)saved.buf_ptr);
+        } else {
+            __u32 bounded_len = small_len & (ING_SMALL_CHUNK_SIZE - 1);
+            if (bounded_len > 0) {
+                bpf_probe_read_user(sevt->data, bounded_len, (void *)saved.buf_ptr);
+            }
+        }
+        bpf_ringbuf_submit(sevt, 0);
+        return;
+    }
+
+    __u32 total_to_capture = ret_bytes > MAX_ING_TOTAL_SIZE ? MAX_ING_TOTAL_SIZE : (__u32)ret_bytes;
+
+    #pragma unroll
+    for (int i = 0; i < MAX_ING_CHUNKS; i++) {
+        __u32 off = (__u32)i * MAX_CHUNK_SIZE;
+        if (off >= total_to_capture) {
+            break;
+        }
+        __u32 rem = total_to_capture - off;
+        __u32 chunk_len = rem > MAX_CHUNK_SIZE ? MAX_CHUNK_SIZE : rem;
+
+        ing_data_event *evt = bpf_ringbuf_reserve(&ing_ringbuf, sizeof(*evt), 0);
+        if (!evt) {
+            incr_stat(STAT_RINGBUF_DROPS);
+            break;
+        }
+
+        evt->session_id = session_id;
+        evt->process_id = process_id;
         evt->pid = pid;
         evt->direction = direction;
         evt->pad[0] = 0; evt->pad[1] = 0; evt->pad[2] = 0;
-        evt->src_ip = conn->src_ip;
-        evt->dst_ip = conn->dst_ip;
-        evt->src_port = conn->src_port;
-        evt->dst_port = conn->dst_port;
-        evt->conn_seq = conn->conn_seq;
-        evt->stream_off = current_off;
+        evt->src_ip = src_ip;
+        evt->dst_ip = dst_ip;
+        evt->src_port = src_port;
+        evt->dst_port = dst_port;
+        evt->conn_seq = conn_seq;
+        evt->stream_off = current_off + off;
         evt->data_len = chunk_len;
-        bpf_probe_read_user(evt->data, chunk_len, (void *)args->buf_ptr);
-        bpf_ringbuf_submit(evt, 0);
-    } else {
-        incr_stat(STAT_RINGBUF_DROPS);
-    }
 
-    bpf_map_delete_elem(&active_rw_args_map, &tgid_pid);
+        if (chunk_len == MAX_CHUNK_SIZE) {
+            bpf_probe_read_user(evt->data, MAX_CHUNK_SIZE, (void *)(saved.buf_ptr + off));
+        } else {
+            __u32 bounded_len = chunk_len & (MAX_CHUNK_SIZE - 1);
+            if (bounded_len > 0) {
+                bpf_probe_read_user(evt->data, bounded_len, (void *)(saved.buf_ptr + off));
+            }
+        }
+
+        bpf_ringbuf_submit(evt, 0);
+    }
 }
 
 // Syscall Tracepoints

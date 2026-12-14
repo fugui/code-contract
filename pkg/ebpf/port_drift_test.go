@@ -405,4 +405,20 @@ func TestLoadCrosProbeSpec_TargetCommsMapAndSchedExec(t *testing.T) {
 	if _, ok := spec.Programs["cros_connect4"]; !ok {
 		t.Fatalf("expected cros_connect4 program in BPF CollectionSpec")
 	}
+	ingRB, ok := spec.Maps["ing_ringbuf"]
+	if !ok {
+		t.Fatalf("expected ing_ringbuf in BPF CollectionSpec")
+	}
+	if ingRB.MaxEntries != 32*1024*1024 {
+		t.Fatalf("expected ing_ringbuf MaxEntries=32MB, got %d", ingRB.MaxEntries)
+	}
+	for _, progName := range []string{"trace_sys_exit_read", "trace_sys_exit_write", "trace_sys_exit_recvfrom", "trace_sys_exit_sendto"} {
+		if _, ok := spec.Programs[progName]; !ok {
+			t.Fatalf("expected %s program in BPF CollectionSpec", progName)
+		}
+	}
+	var evt cros_probeIngDataEvent
+	if len(evt.Data) != 32768 {
+		t.Fatalf("expected cros_probeIngDataEvent.Data len=32768, got %d", len(evt.Data))
+	}
 }
