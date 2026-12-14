@@ -245,3 +245,29 @@ echo "" > uprobe_events
 - **静态配置覆盖**：若特定环境带有固定长度私有报头 $N$（如 `16` 或 `24`），可通过 Agent 启动参数 `--drt-payload-offset=N` 显式固定；
 - **探针卫生保障**：待命期（`ARMED`）探针挂载数恒为 `0`；仅在开录时按目标 PID 挂载匿名 `perf_event_open`，停录、取消、异常退出（五出口）100% 幂等卸载，零 tracefs 残留。
 
+### 8.3 无 `bpftrace` 宿主机 `ftrace` 排障实操注意（现网实证）
+
+在未预装 `bpftrace` 的现网宿主机上进行只读诊断时，建议遵循以下已验证配方与卫生步骤：
+
+1. **DRT 写/读侧 `fetchargs` 正确寄存器配方（x86_64 SysV ABI）**：
+   - `DRT_WriteBulk(handle /*RDI*/, msgNum /*RSI*/, astMsg /*RDX*/)`：注意 `msgNum` 在 `%si`（而非 `%dx`）：
+     ```bash
+     W='num=%si e0=+0(%dx):x64 e0l=+8(%dx):u32 e1=+16(%dx):x64 e1l=+24(%dx):u32'
+     ```
+   - `DRT_ReadNoCheckLen(handle /*RDI*/, pcMsgBuf /*RSI*/, puiMsgLen /*RDX*/)`：入口校验 `cap` 并读取前 40B 头及紧随其后的 `"CSE.TCP"`：
+     ```bash
+     R='h0=+0(%si):x64 h40=+40(%si):string cap=+0(%dx):u32'
+     ```
+2. **动态 uprobe 使能与清理卫生**：
+   - 向 `/sys/kernel/tracing/uprobe_events` 写入新探针后**默认 `enable=0`**，必须显式执行 `echo 1 > events/uprobes/<name>/enable` 才会有事件输出，避免将未使能误判为“0 命中”；
+   - 清空 `uprobe_events`（`echo "" > uprobe_events`）前必须先逐个 `echo 0 > events/uprobes/<name>/enable`，否则内核返回 `Device or resource busy`。
+3. **同机多份 `libdopra.so` inode 处理**：
+   - 若宿主机存在多套路径或版本的 `libdopra.so`，必须先通过 `/proc/$PID/maps` 定位目标进程映射的精确 `.so` 路径并用 `readelf -W -s` 各自计算文件偏移，不可混用偏移。
+4. **入站 TCP 系统调用 Tracepoint 多线程过滤**：
+   - `ftrace` 的 `common_pid` 匹配的是内核线程 **TID** 而非进程 TGID；对多线程业务进程按 PID 过滤 `sys_exit_recvfrom` / `sys_exit_sendto` 等事件时，需遍历 `/proc/$PID/task` 拼接所有 TID：
+     ```bash
+     FILT=$(for t in $(ls /proc/$PID/task); do printf "common_pid==%s || " $t; done | sed 's/ || $//')
+     echo "$FILT" > /sys/kernel/tracing/events/syscalls/sys_exit_recvfrom/filter
+     echo 1 > /sys/kernel/tracing/events/syscalls/sys_exit_recvfrom/enable
+     ```
+

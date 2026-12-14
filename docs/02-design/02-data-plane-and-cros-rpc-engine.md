@@ -227,7 +227,7 @@ Agent 在进程内通过 `github.com/cilium/ebpf` 加载预编译的 CO-RE BPF �
 | `downstream_rules_map` | `HASH` | `struct ds_key { uint64 process_id; __be32 dst_ip; __be16 dst_port; uint16 pad; }` | `struct ds_target { __be16 redirect_port; uint8 is_replay; uint8 pad; }` | `4096` | 记录已声明下游参考集（`dst_ip` 为 `__be32` 内存四字节序 `ipv4ToBPFBe32`，`dst_port` 为 `htons(port)` 网络字节序 `__be16`），供录制期判定未声明连接观测事件 |
 | `cookie_orig_dst_map` | `LRU_HASH` | `uint64 sock_cookie` | `struct orig_dst { uint64 process_id; uint32 pid; __be32 orig_ip; __be16 orig_port; uint16 pad; }` | `65536` | `connect4` 阶段暂存 Socket Cookie 对应的原始下游目的地址（`orig_ip`/`orig_port` 保持内核网络字节序 `__be32`/`__be16`） |
 | `nat_tuple_map` | `LRU_HASH` | `struct client_addr { __be32 ip; uint16 port; uint16 pad; }` | `struct orig_dst` | `65536` | `sock_ops` 握手完成时按客户端地址（`ip` 为 `skops->local_ip4` `__be32`，`port` 为主机序 `uint16(skops->local_port)`）归档，供用户态 `EgressProxy` `Accept` 反查并通过 `bpfBe32ToIPv4` / `ntohs` 还原 |
-| `ing_ringbuf` | `RINGBUF` | - | 变长 `struct ing_data_event`（含 `rw_dir: 1=RX_READ, 2=TX_WRITE` 与 `stream_off` 累计偏移，单分片最大 32KB） | `16 MB` | `CAPTURING` 期间内核向用户态零拷贝异步投递入站收发字节流 |
+| `ing_ringbuf` | `RINGBUF` | - | 双档定长头事件：`ing_small_data_event`（`<=4KB` 快路径）与 `ing_data_event`（`>4KB` 多段投递，单分片最大 `32KB`，单 syscall 最多 `16` 段=`512KB`），含 `direction`（`1=INGRESS_REQ, 2=INGRESS_RSP`）与连续递增 `stream_off` | `32 MB` | `CAPTURING` 期间内核向用户态零拷贝异步投递入站收发字节流 |
 | `connect_observe_ringbuf` | `RINGBUF` | - | `struct conn_observe_event { uint64 process_id; uint32 pid; __be32 dst_ip; __be16 dst_port; }` | `1 MB` | `CAPTURING` 期间投递目标进程发起的未命中 `downstream_rules_map` 的出站连接观测事件（支撑 `VIOLATION` 检测） |
 | `lifecycle_ringbuf` | `RINGBUF` | - | `struct proc_lifecycle_event { uint32 pid; uint32 ppid; uint8 kind; }` | `256 KB` | 投递 `sched_process_exec` / `exit` 生命周期事件，驱动用户态即时匹配命令行与清理死 PID |
 | `ebpf_stats_map` | `PERCPU_ARRAY` | `uint32 stat_idx` | `uint64 counter` | `8` | 统计 `stat_bypassed_self`、`stat_ringbuf_drops`、`stat_redirected` |
@@ -243,7 +243,9 @@ Agent 在进程内通过 `github.com/cilium/ebpf` 加载预编译的 CO-RE BPF �
 2. **按需动态挂载读写钩子与精确旁路复制**：
    - 仅当存在活跃录制会话（`session_id > 0`）时，Agent 才挂载 `sys_enter/exit_read`、`sys_enter/exit_recvfrom`（`INGRESS REQ`）与 `sys_enter/exit_write`、`sys_enter/exit_sendto`（`INGRESS RSP`）；停止录制（`StopCapture`）时立即 `Close()` 卸载上述读写 `bpf_link`，使待命期保持 **0 读写钩子挂载**；
    - **进入钩子 (`sys_enter_*`)**：校验 `tp = bpf_map_lookup_elem(&target_pids_map, &pid)` 非空且 `tp->session_id > 0`，并进一步查表确认 `(pid, fd)` **已存在于 `ing_conn_map`** 后，才将缓冲区指针写入 `active_rw_args_map[tgid_pid]`；
-   - **退出钩子 (`sys_exit_*`)**：从 `active_rw_args_map` 取出暂存参数并清理条目；若返回值 `ret_bytes > 0`，提取流内累计偏移 `stream_off`（原子加 `ret_bytes`），按最大 `32KB` 块调用 `bpf_probe_read_user` 拷贝数据并写入 `ing_ringbuf`。
+   - **退出钩子 (`sys_exit_*`)**：`handle_rw_exit` **必须**先从 `active_rw_args_map` 查出暂存参数拷贝到栈上并**立即删除该条目**，随后再校验 `ret_bytes <= 0`（杜绝非阻塞 `-EAGAIN` 等错误返回残留脏条目，进而污染同线程后续无关 `fd` 的流偏移与载荷）；若 `ret_bytes > 0`，读取基线偏移 `current_off` 并原子推进 `stream_off` 全长 `ret_bytes`，再按长度分两档投递至 `ing_ringbuf`：
+     - `ret_bytes <= 4096`：走 `ing_small_data_event` 快路径单次投递（节省小包 RingBuf 空间）；
+     - `ret_bytes > 4096`（适配 `cros_rpctcpmsg.c` 单次 `recv`/`send` 读取或发送整条大消息体的行为）：以 `MAX_CHUNK_SIZE = 32768`、最多 `MAX_ING_CHUNKS = 16`（单次系统调用最高 `512KB`）展开循环多段连续投递，每段递增 `stream_off = current_off + off` 与 `buf_ptr + off`，保证用户态 `GapAwareIngressReader` 连续重组大帧而不误判 Gap 断流。
 3. **丢包感知、读写半流隔离与恒定 `DirectionIngress` 信封封装 (`Gap-Aware StreamFramer`, [`ADR-11`](../05-adr/11-single-process-bidirectional-capture-and-recording-ux-adr.md))**：
    - `struct ing_data_event` 明确包含 `uint8 rw_dir`（`1 = RX_READ` 上游请求流、`2 = TX_WRITE` 本地应答流）、`uint64 stream_off` 与 `uint32 data_len`；
    - 用户态 `ebpf.IngressReader` 按 `(pid, conn_seq, rw_dir)` 严格隔离收发两个方向的 `StreamFramer` 与 `expected_off`，但在输出 `agentproto.EnvelopeHeader` 时**统一设置 `Direction = agentproto.DirectionIngress (1)`**（将四元组固定为 `Src = 远端客户端, Dst = 本机监听端口`），确保入站 `REQ` 与入站 `RSP / RSP_SEG` 在慢轨 `ExchangeAssembler` 中落入同一分片键并按 `ullSNO` 准确配对；

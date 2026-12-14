@@ -103,3 +103,17 @@ uretprobe 同符号:
 - ftrace 原生 uprobe_events 取参上限 15 个（16 个 EINVAL）；
 - 若产品切到 `DRT_WriteBulkWithoutNotify`（免通知路径）或合并多消息 bulk，
   写侧条目索引会变，需按 `uiMsgNum` 解码多条目；读侧两符号语义不受影响。
+
+## 6. 现网多 inode 盲测复核与排雷结论（2026-12-15）
+
+在现网宿主机（包含 5 份不同 inode、两套不同版本且符号偏移各异的 `libdopra.so`）执行 45 秒全机无过滤 `ftrace uprobe` 盲测，确认如下生产事实与排雷边界：
+
+1. **真实 `dophi_mesh` CROS RPC 数据面 100% 命中现有挂载点**：
+   - 写侧 `DRT_WriteBulk`：全部真实业务线程（如 `SRMLF`、`OCPServiceA-*`、`RAIPL`、`RPCFnetmon`、`TICK`）稳定命中，`num=2, e0l=40, e1l=<payload_len>`，与第 3 节的 2-entry bulk 布局完全一致；
+   - 读侧 `DRT_ReadNoCheckLen`：全部业务进程的 `rpcMsgRecv-*` 接收线程稳定命中（与 `DRT_ReadLen` 成对出现），采样确认 `h0=0xffffffff2019aaaa`（40B `MESH_MSG_DATA_HEAD_S`）之后紧接 **`h40="CSE.TCP"`**，入口缓冲容量实测覆盖至 `66560B`（Agent 侧支持 `32KB × 8 = 256KB` 多段重组）。
+2. **DOTR 遥测通道排雷（严禁误替现有挂载点）**：
+   - 同机高频命中的 `DRT_Write`（100% 来自 `dotr_async_send-*`）与 `DRT_ReadForce` / `drtRead`（100% 来自 `dotr_factory-*`）属于 **DOTR 追踪遥测组件**专用裸环通道，与 `dophi_mesh` CROS RPC 数据面**零交集**；
+   - `DRT_Write(handle, pcMsg, uiMsgLen)` 的第 3 参数 `RDX` 为整数长度，与 `DRT_WriteBulk`（`RDX` 为 `DRT_MSG_S[]` 数组指针）ABI 完全不兼容，且 DOTR 载荷并非 `[40B MESH 头][CROS RPC]`；严禁将现有 `DRT_WriteBulk` / `DRT_ReadNoCheckLen` 挂载点替换为 `DRT_Write` / `drtRead`。
+3. **多 inode 动态解析与唤醒机理**：
+   - 同宿主机不同业务进程可能映射不同版本/不同偏移的 `libdopra.so`，Agent 必须按目标 PID 实时扫描 `/proc/<pid>/maps` 并由 `debug/elf` 动态解析 `.dynsym` / `.symtab` 文件偏移；
+   - `DRT_GetReaderPollFlag` 为 epoll 唤醒控制标志（CAS + `eventfd`，`mesh_sock_public.c`），并非忙轮询，与数据面采集无关。
