@@ -6,6 +6,8 @@ export interface SessionHeadDetailCardProps {
 }
 
 export const SessionHeadDetailCard: React.FC<SessionHeadDetailCardProps> = ({ sessionHead }) => {
+  const fields = sessionHead?.fields ?? [];
+
   return (
     <div className="code-anatomy-card">
       <div className="code-anatomy-card__header">
@@ -83,7 +85,7 @@ export const SessionHeadDetailCard: React.FC<SessionHeadDetailCardProps> = ({ se
         )}
 
         {/* 会话头详细字段表 */}
-        {sessionHead.fields.length > 0 && (
+        {fields.length > 0 && (
           <div className="code-table-wrapper code-mt-sm">
             <table className="code-table code-table--compact">
               <thead>
@@ -94,7 +96,7 @@ export const SessionHeadDetailCard: React.FC<SessionHeadDetailCardProps> = ({ se
                 </tr>
               </thead>
               <tbody>
-                {(sessionHead?.fields ?? []).map((f, idx) => (
+                {fields.map((f, idx) => (
                   <tr key={`${f.name}-${idx}`}>
                     <td className="code-font-mono">{f.name}</td>
                     <td className="code-font-mono code-color-muted">{f.offsetRange}</td>

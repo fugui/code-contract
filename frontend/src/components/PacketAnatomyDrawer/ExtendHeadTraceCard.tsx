@@ -7,13 +7,15 @@ export interface ExtendHeadTraceCardProps {
 }
 
 export const ExtendHeadTraceCard: React.FC<ExtendHeadTraceCardProps> = ({ extendHead, onFilterTrace }) => {
+  const items = extendHead?.items ?? [];
+
   return (
     <div className="code-anatomy-card">
       <div className="code-anatomy-card__header">
         <div className="code-anatomy-card__title">③ 扩展头链路与排队耗时 (ExtendHead)</div>
         <div className="code-anatomy-card__tags">
           <span className="code-badge code-badge--purple">{extendHead.totalExtendBytes} Bytes</span>
-          <span className="code-badge code-badge--secondary">{extendHead.items.length} 个扩展段</span>
+          <span className="code-badge code-badge--secondary">{items.length} 个扩展段</span>
         </div>
       </div>
 
@@ -55,7 +57,7 @@ export const ExtendHeadTraceCard: React.FC<ExtendHeadTraceCardProps> = ({ extend
         )}
 
         {/* 入队耗时 */}
-        {extendHead.queueWaitUs !== undefined && (
+        {extendHead.queueWaitUs != null && (
           <div className="code-timing-box code-mt-sm">
             <div className="code-timing-title">服务端入队等待指标</div>
             <div className="code-timing-bars">
@@ -74,7 +76,7 @@ export const ExtendHeadTraceCard: React.FC<ExtendHeadTraceCardProps> = ({ extend
         )}
 
         {/* 扩展头原始段列表 */}
-        {(extendHead?.items?.length ?? 0) > 0 && (
+        {items.length > 0 && (
           <div className="code-table-wrapper code-mt-sm">
             <table className="code-table code-table--compact">
               <thead>
@@ -86,7 +88,7 @@ export const ExtendHeadTraceCard: React.FC<ExtendHeadTraceCardProps> = ({ extend
                 </tr>
               </thead>
               <tbody>
-                {(extendHead?.items ?? []).map((item, idx) => (
+                {items.map((item, idx) => (
                   <tr key={`${item.ucType}-${idx}`}>
                     <td className="code-font-mono">{item.ucType}</td>
                     <td>{item.typeName}</td>

@@ -18,7 +18,7 @@ export interface CommHeadAnatomyDTO {
   ucMsgType: number;
   msgTypeName: string;
   isPacked: number;
-  segments: ByteSliceSegment[];
+  segments: ByteSliceSegment[] | null;
 }
 
 /** ② 第二段：多版本会话头明细与阶段耗时计算 */
@@ -40,7 +40,7 @@ export interface SessionHeadAnatomyDTO {
     queueWaitUs?: number;
     serverExecUs?: number;
   };
-  fields: Array<{ name: string; offsetRange: string; value: string }>;
+  fields: Array<{ name: string; offsetRange: string; value: string }> | null;
 }
 
 /** ③ 第三段：0..N 段扩展头（DOTR Trace 与入队时间戳） */
@@ -54,7 +54,7 @@ export interface ExtendHeadAnatomyDTO {
   };
   serverEnqueueTime?: string;
   queueWaitUs?: number;
-  items: Array<{ ucType: number; typeName: string; usHeadLen: number; rawHex: string }>;
+  items: Array<{ ucType: number; typeName: string; usHeadLen: number; rawHex: string }> | null;
 }
 
 /** ④ 第四段：Protobuf 动态 JSON 与 16B 对齐 Raw Hex 对照 */
@@ -73,7 +73,7 @@ export interface PayloadAnatomyDTO {
     hexCols: string;
     asciiCols: string;
     region: 'COMM_HEAD' | 'SESSION_HEAD' | 'EXTEND_HEAD' | 'PAYLOAD';
-  }>;
+  }> | null;
 }
 
 /** 单侧报文四段完整解剖结构 */

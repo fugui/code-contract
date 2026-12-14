@@ -381,4 +381,39 @@ describe('PacketAnatomyDrawer (M18 业务级视图与向后兼容性)', () => {
     const html = renderToString(<RpcLatencyWaterfallBar data={dtoOversizedStage} />);
     expect(html).toContain('1200 μs (1.20 ms)');
   });
+
+  it('gracefully handles null slice fields from legacy backend JSON without crashing', () => {
+    const dtoWithNullArrays: PacketAnatomyDrawerDTO = {
+      ...mockAnatomyDTO,
+      reqSide: {
+        ...mockAnatomyDTO.reqSide!,
+        commHead: {
+          ...mockAnatomyDTO.reqSide!.commHead,
+          segments: null,
+        },
+        sessionHead: {
+          ...mockAnatomyDTO.reqSide!.sessionHead,
+          fields: null,
+        },
+        extendHead: {
+          totalExtendBytes: 0,
+          items: null,
+        },
+        payload: {
+          ...mockAnatomyDTO.reqSide!.payload,
+          rawFrameHexLines: null,
+        },
+      },
+      rspSide: undefined,
+    };
+
+    const contentHtml = renderToString(<PacketAnatomyContent data={dtoWithNullArrays} />);
+    expect(contentHtml).toMatch(/0(?:<!-- -->)? 个扩展段/);
+    expect(contentHtml).toContain('本帧无 DOTR 链路追踪扩展头');
+
+    const drawerHtml = renderToString(
+      <PacketAnatomyDrawer open={true} onClose={() => {}} data={dtoWithNullArrays} />
+    );
+    expect(drawerHtml).toMatch(/0(?:<!-- -->)? 个扩展段/);
+  });
 });

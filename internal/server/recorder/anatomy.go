@@ -242,6 +242,7 @@ func buildSingleFrameSide(
 		USHeadLen:         int(comm.HeadLen),
 		UCMsgType:         int(comm.MsgType),
 		IsPacked:          int(comm.IsPacked),
+		Segments:          []ByteSliceSegment{},
 	}
 	switch comm.MsgType {
 	case crosrpc.MsgTypeReq:
@@ -269,6 +270,7 @@ func buildSingleFrameSide(
 	sessDTO := SessionHeadAnatomyDTO{
 		HeadKind:       "REQ",
 		SessionHeadLen: int(comm.HeadLen),
+		Fields:         []SessionHeadFieldDTO{},
 	}
 	if isRsp {
 		sessDTO.HeadKind = "RSP"
@@ -328,7 +330,9 @@ func buildSingleFrameSide(
 	}
 
 	// 3. ExtendHead
-	extendDTO := ExtendHeadAnatomyDTO{}
+	extendDTO := ExtendHeadAnatomyDTO{
+		Items: []ExtendHeadItemDTO{},
+	}
 	if parsed != nil {
 		for _, ext := range parsed.ExtendHeads {
 			extendDTO.TotalExtendBytes += int(ext.Len)
@@ -477,7 +481,7 @@ func computeTimingBreakdown(
 }
 
 func build16BAlignedHexLines(raw []byte, sessionHeadLen int, extendHeadLen int) []HexLineDTO {
-	var lines []HexLineDTO
+	lines := make([]HexLineDTO, 0, (len(raw)+15)/16)
 	n := len(raw)
 	sessionEnd := 24 + sessionHeadLen
 	extendEnd := sessionEnd + extendHeadLen
