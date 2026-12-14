@@ -86,6 +86,7 @@ export async function forceUnlockAgentLease(id: string, reason: string) {
 
 export async function listProcesses(params?: {
   agent_id?: string;
+  arch_process_id?: string;
   scope?: 'SHARED' | 'PRIVATE';
   module_id?: string;
   search?: string;
@@ -94,6 +95,7 @@ export async function listProcesses(params?: {
 }) {
   const query = new URLSearchParams();
   if (params?.agent_id) query.set('agent_id', params.agent_id);
+  if (params?.arch_process_id) query.set('arch_process_id', params.arch_process_id);
   if (params?.scope) query.set('scope', params.scope);
   if (params?.module_id) query.set('module_id', params.module_id);
   if (params?.search) query.set('search', params.search);
@@ -101,6 +103,15 @@ export async function listProcesses(params?: {
   if (params?.page_size) query.set('page_size', String(params.page_size));
   const qs = query.toString();
   return apiRequest<PaginatedResponse<Process>>(`/processes${qs ? `?${qs}` : ''}`);
+}
+
+export async function listReplayTargetProcesses(archProcessId: string): Promise<Process[]> {
+  const processes: Process[] = [];
+  for (let page = 1; ; page++) {
+    const { items, total } = await listProcesses({ arch_process_id: archProcessId, page, page_size: 100 });
+    processes.push(...items);
+    if (!items.length || processes.length >= total) return processes;
+  }
 }
 
 export async function createProcess(data: {

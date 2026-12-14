@@ -64,6 +64,14 @@ func ListProcesses(c *gin.Context) {
 	if csgEndpoint != "" {
 		query = query.Where("contract_processes.csg_endpoint = ?", csgEndpoint)
 	}
+	if raw := c.Query("arch_process_id"); raw != "" {
+		archID, err := strconv.ParseUint(raw, 10, 63)
+		if err != nil || archID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "非法的架构进程 ID"})
+			return
+		}
+		query = query.Where("contract_processes.arch_process_id = ?", archID)
+	}
 	if moduleIDStr != "" {
 		if mid, err := strconv.ParseUint(moduleIDStr, 10, 64); err == nil {
 			if _, _, mErr := validateModuleElementInProduct(models.DB, productID, mid); mErr == nil {

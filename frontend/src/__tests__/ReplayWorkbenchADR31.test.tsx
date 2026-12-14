@@ -2,6 +2,11 @@ import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom/server';
+import { apiRequest } from '../api/client';
+import { listReplayTargetProcesses } from '../api/agent';
+import { resolveReplaySource } from '../pages/ReplayWorkbenchPage/replaySource';
+
+vi.mock('../api/client', () => ({ apiRequest: vi.fn() }));
 
 vi.mock('@code/common', async () => {
   const actual = await vi.importActual<typeof import('@code/common')>('@code/common');
@@ -36,6 +41,62 @@ import type {
 } from '../types';
 
 describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness UX', () => {
+  const walSession: RecordingSession = {
+    id: '10', session_no: 'REC_WAL', name: 'WAL 录制', scope: 'SHARED', status: 'COMPLETED',
+    target_process_ids: ['178'], max_duration_sec: 300, max_frames: 1000, captured_frames: 2,
+    process_snapshots: [{ process_id: 178, arch_process_id: 49, name: 'WAL' }],
+  };
+
+  const renderTargets = (processes: Process[]) => renderToString(
+    <StaticRouter location="/">
+      <ReplayTaskCreatorModal open sessions={[walSession]} processes={processes}
+        onClose={() => {}} onSuccess={() => {}} />
+    </StaticRouter>
+  );
+
+  it('多进程快照默认选有入站记录的源，保留手动选择和链接预选', () => {
+    const session = {
+      ...walSession,
+      process_snapshots: [
+        { process_id: 177, arch_process_id: 48, name: '其他进程' },
+        { process_id: 178, name: 'WAL' },
+      ],
+    };
+    const records = ['280', '281'].map(id => ({ id, process_id: '178', arch_process_id: '49' }));
+    expect(resolveReplaySource(session, records, '').source).toMatchObject({
+      processId: '178', archProcessId: '49', name: 'WAL',
+    });
+    expect(resolveReplaySource(session, records, '', '48').source?.processId).toBe('177');
+    expect(resolveReplaySource(session, records, '177', '49').source?.processId).toBe('177');
+  });
+
+  it('按蓝图取完各页，首屏同构进程全部离线时仍能选中后续页的 WAL', async () => {
+    const request = vi.mocked(apiRequest);
+    request.mockReset();
+    request.mockResolvedValueOnce({
+      items: Array.from({ length: 100 }, (_, i) => ({
+        id: i + 1, name: '离线实例', arch_process_id: '49', agent: { status: 'OFFLINE' },
+      })),
+      total: 101, page: 1, page_size: 100,
+    }).mockResolvedValueOnce({
+      items: [{ id: 179, name: '目标 WAL', arch_process_id: 49, listen_port: 17286,
+        probe_status: 'READY', agent: { name: 'aohao', status: 'ONLINE' } }],
+      total: 101, page: 2, page_size: 100,
+    });
+    const html = renderTargets(await listReplayTargetProcesses('49'));
+    expect(request.mock.calls.map(([path]) => Object.fromEntries(new URLSearchParams(path.split('?')[1]))))
+      .toEqual(['1', '2'].map(page => ({ arch_process_id: '49', page, page_size: '100' })));
+    expect(html).toContain('目标 WAL');
+    expect(html).toContain('17286');
+    expect(html).not.toContain('离线实例');
+  });
+
+  it('无同构候选时提示蓝图并禁止提交', () => {
+    const html = renderTargets([{ id: '99', agent_id: '1', arch_process_id: 50, name: '其他进程', listen_port: 1234 }]);
+    expect(html).toContain('蓝图 #49 暂无可见的在线目标进程');
+    expect(html).toMatch(/disabled="">启动同构重放与双层断言/);
+  });
+
   it('ReplayTaskTable renders 5-state summary counts (PASS/FAILED/MOCK_MISS/TIMEOUT/ERROR)', () => {
     const task: ReplayTask = {
       id: '1',

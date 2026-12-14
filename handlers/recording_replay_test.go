@@ -583,25 +583,28 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 		t.Fatalf("解析重放任务响应失败: %v", err)
 	}
 
-	// 等待调度器异步执行完成（轮询数据库状态）
+	// 调度器写入 COMPLETED 后才在退出时释放租约，两步均完成后才能发起下一次重放。
 	var finalTask models.ReplayTask
+	var checkAgent2 models.Agent
 	for attempt := 0; attempt < 20; attempt++ {
 		time.Sleep(100 * time.Millisecond)
-		if err := db.First(&finalTask, replayTaskResp.ID).Error; err == nil {
-			if finalTask.LifecycleState == "COMPLETED" {
-				break
-			}
+		if err := db.First(&finalTask, replayTaskResp.ID).Error; err != nil {
+			t.Fatalf("查询重放任务失败: %v", err)
+		}
+		if finalTask.LifecycleState != "COMPLETED" {
+			continue
+		}
+		if err := db.First(&checkAgent2, agent2.ID).Error; err != nil {
+			t.Fatalf("查询 Agent 2 失败: %v", err)
+		}
+		if checkAgent2.LeaseType == "" {
+			break
 		}
 	}
 	if finalTask.LifecycleState != "COMPLETED" || finalTask.ResultStatus != models.ReplayResultPass {
 		t.Fatalf("重放任务状态不符合预期: state=%s, result=%s", finalTask.LifecycleState, finalTask.ResultStatus)
 	}
 
-	// 确认 Agent 2 租约在重放结束后已被释放
-	var checkAgent2 models.Agent
-	if err := db.First(&checkAgent2, agent2.ID).Error; err != nil {
-		t.Fatalf("查询 Agent 2 失败: %v", err)
-	}
 	if checkAgent2.LeaseType != "" {
 		t.Fatalf("重放结束后 Agent 2 租约期望释放为空，实际为: %s", checkAgent2.LeaseType)
 	}

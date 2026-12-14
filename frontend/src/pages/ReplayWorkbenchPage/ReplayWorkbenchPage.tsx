@@ -8,8 +8,7 @@ import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as replayApi from '../../api/replay';
 import * as recordingApi from '../../api/recording';
-import * as agentApi from '../../api/agent';
-import type { CSGReplayStrategy, ReplayTask, RecordingSession, Process } from '../../types';
+import type { CSGReplayStrategy, ReplayTask, RecordingSession } from '../../types';
 import { ReplayTaskTable } from './ReplayTaskTable';
 import { ReplayTaskCreatorModal } from './ReplayTaskCreatorModal';
 import { ReplayReportDrawer } from './ReplayReportDrawer';
@@ -62,7 +61,6 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
   const [loading, setLoading] = useState(false);
 
   const [sessions, setSessions] = useState<RecordingSession[]>([]);
-  const [processes, setProcesses] = useState<Process[]>([]);
 
   // 抽屉与弹窗状态
   const [creatorModalOpen, setCreatorModalOpen] = useState(false);
@@ -144,21 +142,19 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
     return () => window.clearInterval(timer);
   }, [tasks, loadTasks]);
 
-  // 加载可重放素材批次与目标进程
+  // 目标进程由弹窗按源录制进程的蓝图独立加载。
   useEffect(() => {
-    void (async () => {
-      try {
-        const [sessRes, procRes] = await Promise.all([
-          recordingApi.listRecordingSessions({ page_size: 100 }),
-          agentApi.listProcesses({ page_size: 100 }),
-        ]);
-        setSessions(sessRes.items);
-        setProcesses(procRes.items);
-      } catch {
-        // 静默
-      }
-    })();
-  }, []);
+    if (!creatorModalOpen) return;
+    let active = true;
+    void recordingApi.listRecordingSessions({ page_size: 100 })
+      .then(({ items }) => {
+        if (active) setSessions(items);
+      })
+      .catch((err) => {
+        if (active) toast.error(err instanceof Error ? err.message : '加载录制批次失败');
+      });
+    return () => { active = false; };
+  }, [creatorModalOpen, toast]);
 
   const handleCancelTask = async (taskId: string) => {
     try {
@@ -321,7 +317,6 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
         open={creatorModalOpen}
         onClose={() => setCreatorModalOpen(false)}
         sessions={sessions}
-        processes={processes}
         onSuccess={() => void loadTasks()}
         defaultSessionId={urlSessionId}
         defaultAgentId={urlAgentId}
