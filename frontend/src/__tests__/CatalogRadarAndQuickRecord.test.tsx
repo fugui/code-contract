@@ -157,7 +157,7 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
     expect(catalogHtml).toContain('catalog-glossary-toggle');
     expect(catalogHtml).toContain('状态说明');
     expect(catalogHtml).toContain('catalog-active-state-callout');
-    expect(catalogHtml).toContain('契约库中已激活该服务的 .pb 定义');
+    expect(catalogHtml).toContain('该服务的 .pb 定义已生效');
     expect(catalogHtml).toContain('confirm-proto-btn-901');
     expect(catalogHtml).toContain('确认采用建议');
     expect(catalogHtml).toContain('billing.v1.BillingService');

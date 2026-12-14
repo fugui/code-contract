@@ -420,17 +420,19 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
     expect(pkgModeHtml).toContain('StageMotionService');
   });
 
-  it('mounts ProtoDocsWorkbenchPage (契约库 3-tab), ProtoCatalogWorkbenchPage & lossless legacy redirects', () => {
+  it('mounts ProtoDocsWorkbenchPage (契约中心 3-tab), ProtoCatalogWorkbenchPage & lossless legacy redirects', () => {
     const docsPageHtml = renderToString(
       <StaticRouter location="/proto-docs?service_name=demo.billing.v1.BillingService">
         <ProtoDocsWorkbenchPage initialTree={mockTree} initialDetail={mockDetail} />
       </StaticRouter>
     );
 
-    expect(docsPageHtml).toContain('契约库');
-    expect(docsPageHtml).toContain('全注释参考文档');
-    expect(docsPageHtml).toContain('契约源码');
-    expect(docsPageHtml).toContain('跨包依赖关系图');
+    expect(docsPageHtml).toContain('<span>契约中心</span>');
+    expect(docsPageHtml).toContain('查阅服务接口、数据结构、实现归属、实际调用与回归保障。');
+    expect(docsPageHtml).toContain('data-testid="pdoc-tab-reference" aria-selected="true"');
+    expect(docsPageHtml).toContain('接口文档</button>');
+    expect(docsPageHtml).toContain('契约源码</button>');
+    expect(docsPageHtml).toContain('依赖关系</button>');
     expect(docsPageHtml).toContain('BillingService');
     expect(docsPageHtml).not.toContain('上传描述集 (.pb)');
     expect(docsPageHtml).not.toContain('描述集资产台账');
@@ -441,7 +443,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
       </StaticRouter>
     );
     expect(sourcesTabHtml).toContain('git-sources-workbench');
-    expect(sourcesTabHtml).toContain('在流水线中治理');
+    expect(sourcesTabHtml).toContain('前往契约入库');
     expect(sourcesTabHtml).not.toContain('冲突仲裁');
 
     const graphPageHtml = renderToString(
@@ -449,7 +451,7 @@ describe('M23-P3 / M27 LivingProtoDocsPane & ProtoDocsWorkbenchPage (/proto-docs
         <ProtoDocsWorkbenchPage />
       </StaticRouter>
     );
-    expect(graphPageHtml).toContain('跨包依赖关系图');
+    expect(graphPageHtml).toContain('data-testid="pdoc-tab-graph" aria-selected="true"');
 
     const catalogRadarHtml = renderToString(
       <StaticRouter location="/proto-catalog">

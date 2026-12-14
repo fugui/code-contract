@@ -37,7 +37,7 @@ export interface ProtoCatalogWorkbenchPageProps {
 
 /**
  * 服务对齐与认领工作台 (/proto-catalog)
- * 承接「架构与契约对齐」主线，统一核查契约库、架构元素与现网服务的对齐及认领状态。
+ * 核对契约定义、架构模型与现网服务的对齐及认领状态。
  */
 export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps> = ({
   initialCatalogGroups,

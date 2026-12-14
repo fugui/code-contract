@@ -138,7 +138,7 @@ const GOV_TAB_REDIRECT_MAP: Record<string, string> = {
 /**
  * /proto-docs 路由包装器：
  * 将历史上指向契约目录/五态雷达的查询参数（docs_view=catalog|catalog-ops|unified-catalog、tab=catalog、
- * 或携带 state / claimed_status=UNCLAIMED）无损重定向至 /proto-catalog；其余渲染「契约库」三视图。
+ * 或携带 state / claimed_status=UNCLAIMED）无损重定向至 /proto-catalog；其余渲染「契约中心」三视图。
  */
 export const ProtoDocsRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ isEmbedded }) => {
   const location = useLocation();
@@ -176,7 +176,7 @@ export const ProtoDocsRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ isEm
 /**
  * /proto-sources 路由包装器：
  * ?view=governance 无损重定向至 /proto-pipeline；
- * 其余请求全部无损收敛至契约库「契约源码」视图 (/proto-docs?docs_view=sources)，完整保留 file_id / repo_id / #L<n>。
+ * 其余请求全部无损收敛至契约中心「契约源码」视图 (/proto-docs?docs_view=sources)，完整保留 file_id / repo_id / #L<n>。
  */
 export const ProtoSourcesRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ isEmbedded }) => {
   const location = useLocation();

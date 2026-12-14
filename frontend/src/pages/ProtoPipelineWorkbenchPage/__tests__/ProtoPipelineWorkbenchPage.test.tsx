@@ -280,6 +280,8 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
       </StaticRouter>
     );
 
+    expect(html).toContain('<h2>契约入库</h2>');
+    expect(html).toContain('契约流水线四阶段');
     expect(html).not.toContain('一键执行流水线');
     expect(html).not.toContain('立即拉取全平台仓库');
     expect(html).not.toContain('按当前规则免网络重洗');
@@ -678,7 +680,9 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     );
 
     expect(html).toContain('stage4-schema-ledger-panel');
-    expect(html).toContain('生效契约库版本台账');
+    expect(html).toContain('生效契约版本');
+    expect(html).toContain('前往契约中心');
+    expect(html).toContain('href="/proto-docs"');
     expect(html).toContain('order-proto');
     expect(html).not.toContain('上传描述集 (.pb)');
     expect(html).not.toContain('⬆️ 新版');

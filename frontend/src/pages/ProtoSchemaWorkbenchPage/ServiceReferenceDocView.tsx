@@ -34,10 +34,10 @@ const SourceWorkbenchDeepLink: React.FC<{ fileId?: number; line: number }> = ({
     <ModuleLink
       to={`/proto-docs?docs_view=sources&file_id=${fileId}${hash}`}
       className="pdoc-source-link pdoc-source-link--workbench"
-      title="在契约库「契约源码」视图打开并定位行号"
+      title="在契约中心的「契约源码」中定位到对应行"
     >
       <ExternalLink size={12} />
-      契约库源码
+      查看契约源码
     </ModuleLink>
   );
 };

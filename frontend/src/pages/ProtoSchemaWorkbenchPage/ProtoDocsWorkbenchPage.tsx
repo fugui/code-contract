@@ -24,8 +24,8 @@ export interface ProtoDocsWorkbenchPageProps {
 }
 
 /**
- * 契约库工作台 (/proto-docs)
- * 聚焦「主线 2A：契约库本体消费」，以只读方式提供全注释参考文档、规范化契约源码与跨包依赖关系图。
+ * 契约中心工作台 (/proto-docs)
+ * 只读查看接口文档、契约源码和依赖关系。
  */
 export const ProtoDocsWorkbenchPage: React.FC<ProtoDocsWorkbenchPageProps> = ({
   initialTree,
@@ -128,14 +128,14 @@ export const ProtoDocsWorkbenchPage: React.FC<ProtoDocsWorkbenchPageProps> = ({
         <div className="pdoc-page-header__meta">
           <h2 className="pdoc-page-header__title">
             <BookOpen size={17} />
-            <span>契约库</span>
+            <span>契约中心</span>
           </h2>
           <p className="pdoc-page-header__desc">
-            全注释 RPC 接口参考文档、只读规范化 Proto 源码与跨包依赖关系图。
+            查阅服务接口、数据结构、实现归属、实际调用与回归保障。
           </p>
         </div>
 
-        <div className="code-tab-pills" role="tablist" aria-label="契约库视图切换">
+        <div className="code-tab-pills" role="tablist" aria-label="契约中心视图切换">
           <button
             type="button"
             role="tab"
@@ -144,7 +144,7 @@ export const ProtoDocsWorkbenchPage: React.FC<ProtoDocsWorkbenchPageProps> = ({
             className={`code-pill-btn ${docsView === 'reference' ? 'code-pill-btn--active' : ''}`}
             onClick={() => setDocsView('reference')}
           >
-            <BookOpen size={14} /> 全注释参考文档
+            <BookOpen size={14} /> 接口文档
           </button>
           <button
             type="button"
@@ -164,7 +164,7 @@ export const ProtoDocsWorkbenchPage: React.FC<ProtoDocsWorkbenchPageProps> = ({
             className={`code-pill-btn ${docsView === 'graph' ? 'code-pill-btn--active' : ''}`}
             onClick={() => setDocsView('graph')}
           >
-            <Network size={14} /> 跨包依赖关系图
+            <Network size={14} /> 依赖关系
           </button>
         </div>
       </div>

@@ -1423,7 +1423,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                 className="pdoc-deep-link"
                 data-testid="git-sources-pipeline-govern-link"
               >
-                在流水线中治理 <ExternalLink size={12} />
+                前往契约入库 <ExternalLink size={12} />
               </ModuleLink>
             </div>
           )}
@@ -1667,7 +1667,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                       )}
                       {readOnlyConsumer && (
                         <ModuleLink to={pipelineGovernPath} className="btn btn-secondary btn-xs">
-                          在流水线中治理 <ExternalLink size={12} />
+                          前往契约入库 <ExternalLink size={12} />
                         </ModuleLink>
                       )}
                     </div>

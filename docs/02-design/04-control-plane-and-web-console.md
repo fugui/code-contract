@@ -452,27 +452,28 @@ type FieldDiff struct {
 
 ## 4. 微前端控制台架构与组件设计 (`frontend/src/`)
 
-### 4.1 模块联邦导出契约、六组菜单与路由矩阵 (`ADR-24`, `ADR-29`, `ADR-30`, `ADR-32`)
+### 4.1 模块联邦导出契约、六组菜单与路由矩阵 (`ADR-24`, `ADR-29`, `ADR-30`, `ADR-32`, `ADR-40`)
 
-前端通过 `vite.config.ts` 固定 `base: '/contract/'`，向外暴露 `./App` 与 `./menu`（`contractMenuConfig`）。继 `ADR-19`、`ADR-24`、`ADR-29` 与 `ADR-30` 演进后，依据 [`ADR-32`](../05-adr/32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) 在 `M47` 将「架构与契约对齐」「调用核验与回归」顺位校准为严格因果链，并于 `M49` 在「开发合规」增设 `CI 回归门禁 (/ci-gates)` 形成 **6 组 15 项（`全局概览 ➔ 契约库与构建 ➔ 架构与契约对齐 ➔ 调用核验与回归 ➔ 开发合规 ➔ 系统与环境`）**；站内持久化通知挂载在页面右上角全局铃铛气泡与详情抽屉（`WorkspaceUtilityHeader` + `StandaloneShell`），`StandaloneShell` 直接消费 `contractMenuConfig` 保持单一真实源：
+前端通过 `vite.config.ts` 固定 `base: '/contract/'`，向外暴露 `./App` 与 `./menu`。独立与嵌入模式共用 `contractMenuConfig`，共 6 组 16 项，普通用户可见 15 项。当前布局见 [ADR-40](../05-adr/40-workbench.md)。
 
 | 菜单分组 | 菜单名称 | 子路由路径 (`MODULE_BASE_PATH = '/contract'`) | 页面组件 | 可见角色 | URL Search Params 状态同步项 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **全局概览** *(默认首页)* | **治理大盘** | `/dashboard` | `DashboardWorkbenchPage` | 全体登录用户 | `subsystem_id`（三维健康分 + **`F-24` 静态规范合标率卡片** + **`F-38` 五态服务雷达卡片** + `has_evaluations_30d`/黄金覆盖率） |
-| **契约库与构建** | **契约入库流水线** | `/proto-pipeline` | `ProtoPipelineWorkbenchPage` | 全体登录用户（写操作限 `Admin`） | `stage` (`collect` \| `normalize` \| `reconcile` \| `publish`), `repo_id`, `run_id`, `search` |
-| **契约库与构建** | **契约库** | `/proto-docs` | `ProtoDocsWorkbenchPage` | 全体登录用户 | `docs_view` (`reference` \| `sources` \| `graph`), `service_name`, `schema_id`, `repo_id`, `file_id`, `search`, `#L<n>` |
-| **架构与契约对齐** | **现网发现** | `/discovery` | `DiscoveryWorkbenchPage` | 全体登录用户（受 Agent 可见性守卫） | `agent_id`, `csg_addr`, `mode` (`tree` \| `graph`), `scope_tab` (`local` \| `ldc`), `search`, `diff_left`, `diff_right`（无 Agent 时展示 `/agents` + `/proto-catalog` 双引导卡片） |
-| **架构与契约对齐** | **契约认领与雷达** | `/proto-catalog` | `ProtoCatalogWorkbenchPage` | 全体登录用户 | `catalog_view` (`radar` \| `methods`), `state`, `service_name`, `golden_filter`, `schema_id`, `claimed_status`, `search`, `page`, `page_size` |
-| **架构与契约对齐** | **架构元素** | `/architecture` | `ArchitectureWorkbenchPage` | 全体登录用户 | `tree` (`logical` \| `physical` \| `inbox`), `subsystem_id`, `group_id`, `module_id`, `proc_group_id`, `arch_process_id` |
-| **架构与契约对齐** | **架构拓扑** | `/topology` | `TopologyWorkbenchPage` | 全体登录用户 | `view` (`LOGICAL` \| `PHYSICAL`), `env_agent_id`, `session_id`, `focus` / `topo_focus`, `topo_ego`, `topo_ego_hops`, `topo_subsystems`, `topo_my`, `topo_status`, `topo_hide_isolated`, `topo_hub_fold`, `topo_contract_mode` (`AGG` \| `EXPAND`), `topo_realization` (`1` \| `0`), `topo_layout_id`（支持高清 `PNG/SVG` 导出） |
-| **调用核验与回归** | **调用采集** | `/record` | `RecordingWorkbenchPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `status`, `search`, `auto_start` (`1`), `agent_id`, `page`, `page_size` |
-| **调用核验与回归** | **调用链分析** | `/call-chains` | `CallChainWorkbenchPage` | 全体登录用户 | `session_id`, `view` (`tree` \| `flat`, 默认 `tree`), `live` (`1`), `hide_noise`, `direction`, `exchange_type`, `service_name`, `operation`, `sno`, `trace_id`, `entity_key`, `has_error` (`true`), `is_replayable`, `keyword`, `seq_root_id`, `page`, `page_size` |
-| **调用核验与回归** | **黄金用例库** | `/golden-suites` | `GoldenSuitesWorkbenchPage` | 全体登录用户 | `arch_process_id`, `service_name`, `status`, `suite_id`, `search`, `page`, `page_size` |
-| **调用核验与回归** | **防劣化回归** | `/replay` | `ReplayWorkbenchPage` | 全体登录用户 | `trigger_source`, `task_id`, `session_id`, `auto_create` (`1`), `agent_id`, `arch_process_id`, `strategy`, `target_process_id`, `status`, `page`, `page_size` |
-| **开发合规** | **规范与 MR 门禁** | `/proto-governance` | `ProtoGovernanceWorkbenchPage` | 全体登录用户 | `gov_tab` (`mr-gates` \| `breaking-audit` \| `rules` \| `vocab` \| `report`), `runId`, `mr_page`, `mr_page_size`, `repo` |
-| **开发合规** *(M49)* | **CI 回归门禁** | `/ci-gates` | `CIGatesWorkbenchPage` | 全体登录用户 | `gate_status`, `arch_process_id`, `env_agent_id`, `search`, `page`, `page_size` |
-| **系统与环境** *(沉底低频)* | **Agent 与进程** | `/agents` | `AgentManagementPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `agent_id`, `process_id`, `open_mount` (`1`), `lease_state`, `status`, `page`, `page_size` |
-| **系统与环境** | **模块参数配置** | `/admin/settings` | `AdminSettingsPage` | `contract_admin` (`adminOnly`) | -（含 CI Token、LLM 建议、`outbound_trusted_cidrs` 信任白名单、`noise_service_rules` 与跨机 `code-notifier`/SMTP 参数脱敏配置） |
+| **总览** *(默认首页)* | **工作台** | `/dashboard` | `DashboardWorkbenchPage` | 全体登录用户 | `view` (`tasks` \| `overview`), `subsystem_id`（三维健康分 + **`F-24` 静态规范合标率卡片** + **`F-38` 五态服务雷达卡片** + `has_evaluations_30d`/黄金覆盖率） |
+| **接口与契约** | **契约中心** | `/proto-docs` | `ProtoDocsWorkbenchPage` | 全体登录用户 | `docs_view` (`reference` \| `sources` \| `graph`), `service_name`, `schema_id`, `repo_id`, `file_id`, `search`, `#L<n>` |
+| **接口与契约** | **契约入库** | `/proto-pipeline` | `ProtoPipelineWorkbenchPage` | 全体登录用户（写操作限 `Admin`） | `stage` (`collect` \| `normalize` \| `reconcile` \| `publish`), `repo_id`, `run_id`, `search` |
+| **现网与架构** | **现网发现** | `/discovery` | `DiscoveryWorkbenchPage` | 全体登录用户（受 Agent 可见性守卫） | `agent_id`, `csg_addr`, `mode` (`tree` \| `graph`), `scope_tab` (`local` \| `ldc`), `search`, `diff_left`, `diff_right`（无 Agent 时展示 `/agents` + `/proto-catalog` 双引导卡片） |
+| **现网与架构** | **服务对齐与认领** | `/proto-catalog` | `ProtoCatalogWorkbenchPage` | 全体登录用户 | `catalog_view` (`radar` \| `inbox` \| `methods`), `state`, `service_name`, `golden_filter`, `schema_id`, `claimed_status`, `search`, `page`, `page_size` |
+| **现网与架构** | **架构模型** | `/architecture` | `ArchitectureWorkbenchPage` | 全体登录用户 | `tree` (`logical` \| `physical`), `subsystem_id`, `group_id`, `module_id`, `proc_group_id`, `arch_process_id` |
+| **现网与架构** | **架构拓扑** | `/topology` | `TopologyWorkbenchPage` | 全体登录用户 | `view` (`LOGICAL` \| `PHYSICAL`), `env_agent_id`, `session_id`, `focus` / `topo_focus`, `topo_ego`, `topo_ego_hops`, `topo_subsystems`, `topo_my`, `topo_status`, `topo_hide_isolated`, `topo_hub_fold`, `topo_contract_mode` (`AGG` \| `EXPAND`), `topo_realization` (`1` \| `0`), `topo_layout_id`（支持高清 `PNG/SVG` 导出） |
+| **调用与回归** | **调用录制** | `/record` | `RecordingWorkbenchPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `status`, `search`, `auto_start` (`1`), `agent_id`, `page`, `page_size` |
+| **调用与回归** | **调用链分析** | `/call-chains` | `CallChainWorkbenchPage` | 全体登录用户 | `session_id`, `view` (`tree` \| `flat`, 默认 `tree`), `live` (`1`), `hide_noise`, `direction`, `exchange_type`, `service_name`, `operation`, `sno`, `trace_id`, `entity_key`, `has_error` (`true`), `is_replayable`, `keyword`, `seq_root_id`, `page`, `page_size` |
+| **调用与回归** | **黄金用例库** | `/golden-suites` | `GoldenSuitesWorkbenchPage` | 全体登录用户 | `arch_process_id`, `service_name`, `status`, `suite_id`, `search`, `page`, `page_size` |
+| **调用与回归** | **重放与回归** | `/replay` | `ReplayWorkbenchPage` | 全体登录用户 | `trigger_source`, `task_id`, `session_id`, `auto_create` (`1`), `agent_id`, `arch_process_id`, `strategy`, `target_process_id`, `status`, `page`, `page_size` |
+| **变更与门禁** | **MR 门禁与规范** | `/proto-governance` | `ProtoGovernanceWorkbenchPage` | 全体登录用户 | `gov_tab` (`mr-gates` \| `breaking-audit` \| `rules` \| `vocab` \| `report`), `runId`, `mr_page`, `mr_page_size`, `repo` |
+| **变更与门禁** *(M49)* | **CI 回归门禁** | `/ci-gates` | `CIGatesWorkbenchPage` | 全体登录用户 | `gate_status`, `arch_process_id`, `env_agent_id`, `search`, `page`, `page_size` |
+| **变更与门禁** | **源码整改建议** | `/proto-remediation` | `ProtoRemediationWorkbenchPage` | 全体登录用户 | `status`, `wave`, `keyword`, `plan_id` |
+| **环境与设置** *(沉底低频)* | **Agent 与进程** | `/agents` | `AgentManagementPage` | 全体登录用户 | `scope` (`SHARED` \| `PRIVATE`), `agent_id`, `process_id`, `open_mount` (`1`), `lease_state`, `status`, `page`, `page_size` |
+| **环境与设置** | **模块参数配置** | `/admin/settings` | `AdminSettingsPage` | `contract_admin` (`adminOnly`) | -（含 CI Token、LLM 建议、`outbound_trusted_cidrs` 信任白名单、`noise_service_rules` 与跨机 `code-notifier`/SMTP 参数脱敏配置） |
 
 * **历史深链与默认落地页平滑重定向契约（100% 无损保留 Query 参数与 `#hash`）**：
   - `/`、`/contract`、`/contract/` $\rightarrow$ `replace` 重定向至 `/dashboard`；`/sessions` $\rightarrow$ `replace` 重定向至 `/record`；

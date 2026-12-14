@@ -87,9 +87,9 @@ export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
     <div className="ppipe-header-card">
       <div className="ppipe-header-top">
         <div className="ppipe-title-wrap">
-          <h2>契约入库流水线</h2>
+          <h2>契约入库</h2>
           <p className="ppipe-subtitle">
-            查看代码仓中的契约是否已发布，定位失败的步骤。
+            从代码仓同步、编译和发布契约，查看流水线进度与失败原因。
           </p>
         </div>
 

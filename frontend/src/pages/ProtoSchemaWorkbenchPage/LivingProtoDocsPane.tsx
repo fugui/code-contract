@@ -319,7 +319,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
         }
       } catch (err) {
         if (cancelled || isAbortError(err)) return;
-        toastRef.current.error(err instanceof Error ? err.message : '加载接口参考文档树失败');
+        toastRef.current.error(err instanceof Error ? err.message : '加载接口文档目录失败');
       } finally {
         if (!cancelled) setLoadingTree(false);
       }
@@ -533,8 +533,8 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
       return (
         <EmptyState
           icon={<FileWarning size={28} />}
-          title="暂无匹配文档符号"
-          description="请上传/在线编译或激活描述集后自动生成全注释参考文档。"
+          title={searchInput.trim() ? '没有匹配的接口' : '暂无接口文档'}
+          description={searchInput.trim() ? '请更换关键词或清除搜索条件。' : '请到「契约入库」查看发布进度。契约生效后，系统会自动生成接口文档。'}
         />
       );
     }
@@ -629,8 +629,8 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
       return (
         <EmptyState
           icon={<FileWarning size={28} />}
-          title="暂无匹配文档符号"
-          description="请上传/在线编译或激活描述集后自动生成全注释参考文档。"
+          title={searchInput.trim() ? '没有匹配的接口' : '暂无接口文档'}
+          description={searchInput.trim() ? '请更换关键词或清除搜索条件。' : '请到「契约入库」查看发布进度。契约生效后，系统会自动生成接口文档。'}
         />
       );
     }
@@ -766,7 +766,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
           <div className="pdoc-card">
             <EmptyState
               icon={<BookOpen size={36} />}
-              title="请选择左侧 Service 查看活体接口参考文档"
+              title="从左侧选择服务，查看接口文档"
               description="支持 @owner、@deprecated、@error_code、AST 缺省示例、ACTIVE 黄金样本与离线 Markdown 一键导出。"
             />
           </div>

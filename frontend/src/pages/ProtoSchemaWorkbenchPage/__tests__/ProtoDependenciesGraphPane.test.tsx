@@ -292,13 +292,13 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
       />
     );
     expect(bizViewerHtml).toContain('流水线发布');
-    expect(bizViewerHtml).toContain('查看全注释参考文档');
+    expect(bizViewerHtml).toContain('查看接口文档');
     expect(bizViewerHtml).toContain('查看契约源码');
     expect(bizViewerHtml).toContain('trade.order.v1.OrderService');
     expect(bizViewerHtml).toContain('trade/order.proto');
     expect(bizViewerHtml).toContain('common-base');
     expect(bizViewerHtml).toContain('edge-bff');
-    expect(bizViewerHtml).not.toContain('前往入库流水线管理版本');
+    expect(bizViewerHtml).not.toContain('前往契约入库管理版本');
 
     const bizAdminHtml = renderToString(
       <ProtoGraphNodeInspectContent
@@ -313,7 +313,7 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
         onOpenPipeline={vi.fn()}
       />
     );
-    expect(bizAdminHtml).toContain('前往入库流水线管理版本');
+    expect(bizAdminHtml).toContain('前往契约入库管理版本');
 
     const baseSummary: ProtoSchemaSummaryDTO = {
       schema: {
@@ -344,7 +344,7 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
     );
     expect(baseHtml).toContain('该契约包不含 RPC Service，请在契约源码中查阅公共 Message / Enum 定义。');
     expect(baseHtml).toContain('查看契约源码');
-    expect(baseHtml).not.toContain('查看全注释参考文档');
+    expect(baseHtml).not.toContain('查看接口文档');
     expect(baseHtml).toContain('common/base.proto');
     expect(baseHtml).toContain('common/types.proto');
   });

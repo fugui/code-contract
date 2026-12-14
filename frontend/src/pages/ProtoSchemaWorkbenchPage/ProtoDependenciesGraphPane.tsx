@@ -869,7 +869,7 @@ export const ProtoDependenciesGraphPane: React.FC<ProtoDependenciesGraphPaneProp
         <div className="proto-graph-empty">
           <p className="proto-graph-empty__title">当前筛选条件下暂无描述集依赖关系节点</p>
           <p className="proto-graph-empty__desc">
-            点击任意节点可查看契约包详情并跳转参考文档或契约源码；可切换分类筛选依赖视图。
+            点击节点查看契约包详情，或跳转到接口文档和契约源码。可按分类筛选依赖关系。
           </p>
           <div className="proto-graph-empty__tags">
             {graph.nodes.map((n) => (

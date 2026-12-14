@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -473,6 +474,13 @@ service UncoveredSvc { rpc Ping(UReq) returns (URsp); }
 	sent1, err := RunArchivedSchemaReminderCheck(ctx, db, disp, time.Now().UTC(), 30)
 	if err != nil || sent1 != 1 {
 		t.Fatalf("首轮满 30 天归档提醒期望发送 1 条, got sent=%d err=%v", sent1, err)
+	}
+	var reminder models.Notification
+	if err := db.Where("category = ? AND source_id = ?", models.NotifCategoryArchiveReminder, uncovSchema.ID).First(&reminder).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reminder.BodyMarkdown, "[契约入库](/proto-pipeline?stage=publish)") {
+		t.Fatalf("归档提醒应使用当前菜单名并直达发布阶段，实际 %s", reminder.BodyMarkdown)
 	}
 	sent2, err := RunArchivedSchemaReminderCheck(ctx, db, disp, time.Now().UTC().Add(24*time.Hour), 30)
 	if err != nil || sent2 != 0 {

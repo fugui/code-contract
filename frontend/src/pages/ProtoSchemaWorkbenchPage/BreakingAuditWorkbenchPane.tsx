@@ -297,7 +297,7 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
         <div>
           <h3 className="pdoc-card__title">契约上线破坏性变更审计</h3>
           <p className="pdoc-card__subtitle">
-            契约入库流水线与版本激活优先保障契约真源及时上线，所有检出的 Wire 级不兼容演进及受波及下游模块自动归档于此，供合规复核与确认闭环。
+            契约入库和版本激活时，系统会在此记录 Wire 级不兼容变更及受影响的下游模块，供复核和确认。
           </p>
         </div>
         <div className="pmrg-header__actions">

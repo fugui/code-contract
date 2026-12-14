@@ -35,7 +35,7 @@ export function TaskHome({ data, storageKey, loading }: { data: DashboardOvervie
           const query = String(new FormData(e.currentTarget).get('search') || '').trim();
           navigate(query ? '/proto-docs?search=' + encodeURIComponent(query) : '/proto-docs');
         }}>
-          <input name="search" className="code-input" type="search" aria-label="搜索契约库" placeholder="服务名、方法名、字段或注释" />
+          <input name="search" className="code-input" type="search" aria-label="搜索契约中心" placeholder="服务名、方法名、字段或注释" />
           <button type="submit" className="btn btn-primary"><Search size={15} />查接口</button>
         </form>
         <div className="cc-home-shortcuts">

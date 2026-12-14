@@ -14,10 +14,11 @@ describe('工作台导航', () => {
     const html = visit('/dashboard');
     expect(html).toContain('常用任务');
     expect(html).toContain('查接口');
+    expect(html).toContain('aria-label="搜索契约中心"');
     expect(html).toContain('/record');
     expect(html).toContain('/ci-gates');
     expect(html).not.toContain('契约变更通知与 MR 门禁雷达');
-    expect(contractMenuConfig.groups[1].items[0].label).toBe('契约库');
+    expect(contractMenuConfig.groups[1].items[0].label).toBe('契约中心');
   });
   it('旧架构收件箱链接保留产品、进程、筛选与锚点', () => {
     expect(visit('/architecture?tree=inbox&arch_process_id=7&product_id=2&search=A#item').replace(/&amp;/g, '&'))

@@ -90,7 +90,7 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
   const [publishing, setPublishing] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  // 生效契约库版本台账状态
+  // 生效契约版本状态
   const {
     page: ledgerPage,
     pageSize: ledgerPageSize,
@@ -402,7 +402,7 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
         </h3>
         <div className="ppipe-actions-row">
           <ModuleLink to="/proto-docs" className="btn btn-secondary btn-sm">
-            进入契约库消费文档
+            前往契约中心
           </ModuleLink>
           <span className="pdoc-pill">
             发布模式：<strong>{overview?.publish_mode || 'AUTO'}</strong>
@@ -534,8 +534,8 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
         </div>
       )}
 
-      {/* 中部视图切换：本次拓扑发布结果 vs 生效契约库版本台账 */}
-      <div className="ppipe-subtabs" role="tablist" aria-label="阶段 ④ 发布与契约库版本视图">
+      {/* 中部视图切换：本次拓扑发布结果 vs 生效契约版本 */}
+      <div className="ppipe-subtabs" role="tablist" aria-label="阶段 ④ 发布与契约版本视图">
         <button
           type="button"
           role="tab"
@@ -554,7 +554,7 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
           className={`btn btn-sm ${subTab === 'ledger' ? 'btn-primary' : 'btn-secondary'}`}
           onClick={() => setSubTab('ledger')}
         >
-          <Layers size={14} /> 生效契约库版本台账
+          <Layers size={14} /> 生效契约版本
         </button>
       </div>
 

@@ -40,8 +40,8 @@ export function testMenuStructure_SixGroupsSixteenItems(): void {
 
   const group1Paths = contractMenuConfig.groups[1].items.map((i) => i.path);
   expect(group1Paths).toEqual(['/proto-docs', '/proto-pipeline']);
-  expect(contractMenuConfig.groups[1].items[0].label).toBe('契约库');
-  expect(contractMenuConfig.groups[1].items[1].label).toBe('契约入库流水线');
+  expect(contractMenuConfig.groups[1].items[0].label).toBe('契约中心');
+  expect(contractMenuConfig.groups[1].items[1].label).toBe('契约入库');
 
   const group2Paths = contractMenuConfig.groups[2].items.map((i) => i.path);
   expect(group2Paths).toEqual(['/discovery', '/proto-catalog', '/architecture', '/topology']);

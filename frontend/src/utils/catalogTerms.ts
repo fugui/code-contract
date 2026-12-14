@@ -45,7 +45,7 @@ export const RADAR_STATE_META: Record<RadarState, RadarStateMeta> = {
     label: '纸面未上线',
     summary: '已有 .pb 契约定义，但权威现网既无运行实例也无调用订阅',
     detail:
-      '契约库中已激活该服务的 .pb 定义，但在权威共享环境中既未探测到提供方实例，也无任何下游订阅调用（常见于尚未上线的新接口或已废弃的僵尸契约）。请核实是否待上线或可清理。',
+      '该服务的 .pb 定义已生效，但在权威共享环境中既未探测到提供方实例，也无任何下游订阅调用（常见于尚未上线的新接口或已废弃的僵尸契约）。请核实是否待上线或可清理。',
     badgeTone: 'danger',
     radarTileTone: 'danger',
   },
@@ -113,7 +113,7 @@ export const CLAIM_STATUS_META: Record<string, ClaimStatusMeta> = {
   PHANTOM_ONLY: {
     label: '仅契约定义',
     tone: 'neutral',
-    desc: '仅存在于 .pb 契约库，尚未在权威现网运行或被认领',
+    desc: '已有生效的 .pb 定义，尚未在权威现网运行或被认领',
   },
 };
 

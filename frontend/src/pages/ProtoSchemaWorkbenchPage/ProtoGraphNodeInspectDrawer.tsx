@@ -35,7 +35,7 @@ export interface ProtoGraphNodeInspectContentProps {
 }
 
 /**
- * 契约库跨包依赖图节点只读速览主体（抽离自 Drawer 以便 SSR 单元测试直渲染）
+ * 契约中心跨包依赖图节点只读速览主体（抽离自 Drawer 以便 SSR 单元测试直渲染）
  */
 export const ProtoGraphNodeInspectContent: React.FC<ProtoGraphNodeInspectContentProps> = ({
   node,
@@ -152,7 +152,7 @@ export const ProtoGraphNodeInspectContent: React.FC<ProtoGraphNodeInspectContent
                 onClick={() => onOpenDocs(node.id, firstServiceName)}
               >
                 <BookOpen size={14} />
-                <span>查看全注释参考文档</span>
+                <span>查看接口文档</span>
               </button>
               <button
                 type="button"
@@ -195,7 +195,7 @@ export const ProtoGraphNodeInspectContent: React.FC<ProtoGraphNodeInspectContent
                   type="button"
                   className="pggraph-inspect-list-item"
                   onClick={() => onOpenDocs(node.id, svc.service_name)}
-                  title={`在全注释参考文档中打开 ${svc.service_name}`}
+                  title={`在接口文档中打开 ${svc.service_name}`}
                 >
                   <div className="pggraph-inspect-list-item__main">
                     <span className="pggraph-inspect-list-item__name">{svc.service_name}</span>
@@ -211,13 +211,13 @@ export const ProtoGraphNodeInspectContent: React.FC<ProtoGraphNodeInspectContent
                     >
                       {svc.is_claimed ? svc.claimed_module_name || '已认领' : '未认领'}
                     </span>
-                    <span className="pggraph-inspect-link-hint">参考文档 →</span>
+                    <span className="pggraph-inspect-link-hint">接口文档 →</span>
                   </div>
                 </button>
               ))}
             </div>
           ) : (
-            <p className="pggraph-inspect-muted">暂无导出服务明细，可直接点击上方查看参考文档。</p>
+            <p className="pggraph-inspect-muted">暂无导出服务明细，可直接点击上方查看接口文档。</p>
           )}
         </section>
       )}
@@ -333,7 +333,7 @@ export const ProtoGraphNodeInspectContent: React.FC<ProtoGraphNodeInspectContent
             onClick={() => onOpenPipeline(node.id)}
           >
             <ExternalLink size={13} />
-            <span>前往入库流水线管理版本</span>
+            <span>前往契约入库管理版本</span>
           </button>
         </div>
       )}
