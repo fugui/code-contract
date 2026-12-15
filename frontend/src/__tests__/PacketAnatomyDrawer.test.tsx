@@ -218,6 +218,14 @@ export function TestPacketAnatomyDrawerFourSections(): void {
 }
 
 describe('PacketAnatomyDrawer (M18 业务级视图与向后兼容性)', () => {
+  it('可指定重解码版本并显示实际版本和只读提示', () => {
+    const data = { ...mockAnatomyDTO, version_id: 19, version_warning: '旧录制未保存版本，本次使用产品默认版本', redecoded: true };
+    const html = renderToString(<PacketAnatomyContent data={data} onRedecode={async () => {}} />);
+    expect(html).toContain('重解码目标版本');
+    expect(html).toContain('版本 #19');
+    expect(html).toContain('仅本次查看');
+    expect(html).toContain(data.version_warning);
+  });
   it('renders all four sections and escapes HTML (backward compatibility)', () => {
     TestPacketAnatomyDrawerFourSections();
   });

@@ -10,6 +10,7 @@ export interface TransportDriverCapability {
 }
 
 export interface Agent {
+  bound_version_id?: number | null;
   id: string;
   name: string;
   endpoint: string;

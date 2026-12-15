@@ -157,6 +157,10 @@ func StartRecordingSession(c *gin.Context) {
 
 	session, err := orch.StartSession(c.Request.Context(), req, userID, isAdmin)
 	if err != nil {
+		if errors.Is(err, models.ErrVersionConflict) || errors.Is(err, models.ErrPoolBusy) {
+			versionError(c, err)
+			return
+		}
 		if errors.Is(err, recorder.ErrForbiddenPrivateAgent) || strings.Contains(err.Error(), "403") {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 			return

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ContractVersionSelect } from '../ContractVersionSelect';
 import type { BusinessSummaryProps } from './types';
 import { getMngDisplayTitle, isMngAnatomyData } from './mngFormatters';
 
@@ -11,6 +12,8 @@ export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
   extraActions,
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [version, setVersion] = useState<number>();
+  const [error, setError] = useState('');
   const [redecoding, setRedecoding] = useState(false);
 
   const handleCopy = (text: string, key: string) => {
@@ -31,7 +34,10 @@ export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
     if (!onRedecode) return;
     setRedecoding(true);
     try {
-      await onRedecode(data.recordId);
+      setError('');
+      await onRedecode(data.recordId, version);
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setRedecoding(false);
     }
@@ -137,6 +143,9 @@ export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
         {/* 右侧动作区与模式切换 */}
         <div className="code-biz-summary-actions">
           {extraActions}
+          {error && <span role="alert">{error}</span>}
+          {onRedecode && !isMng && <ContractVersionSelect label="重解码目标版本" placeholder="录制所属版本（缺失时跟随默认）"
+            disabled={redecoding} value={version} onChange={setVersion} />}
           {onRedecode && !isMng && (
             <button
               type="button"

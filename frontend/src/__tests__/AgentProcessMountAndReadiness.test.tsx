@@ -163,6 +163,8 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
       </StaticRouter>
     );
 
+    expect(html).toContain('Agent 契约版本');
+    expect(html).toContain('跟随产品默认');
     // Header actions & right pane details
     expect(html).toContain('Agent 与进程');
     expect(html).toContain('团队公共 Agent');

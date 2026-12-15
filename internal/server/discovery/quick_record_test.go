@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/hub"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
@@ -45,7 +46,7 @@ func (m *mockMonitorSyncer) SyncMonitors(ctx context.Context, agt *models.Agent,
 	return out, nil
 }
 
-func (m *mockMonitorSyncer) AttachRecordingSession(ctx context.Context, session *models.RecordingSession, agt *models.Agent) {
+func (m *mockMonitorSyncer) AttachRecordingSession(ctx context.Context, session *models.RecordingSession, agt *models.Agent, pins decoder.RecordingDecoders) {
 	m.startedID = session.ID
 }
 

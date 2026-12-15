@@ -50,8 +50,9 @@ export async function registerAgent(data: {
 }
 
 export async function updateAgent(id: string, data: {
-  name: string;
-  endpoint: string;
+  bound_version_id?: number | null;
+  name?: string;
+  endpoint?: string;
   claim_code?: string;
   description?: string;
 }) {

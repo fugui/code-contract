@@ -506,6 +506,7 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 		SNO:           models.U64Numeric(sno),
 		RawReqPacket:  reqRaw,
 		RawRspPacket:  rspRaw,
+		PayloadJSON:   []byte(`{"req":{"stored":"original"},"rsp":{"stored":"answer"}}`),
 		SchemaID:      &s1.ID,
 		SchemaVersion: &s1.Version,
 		DecodeStatus:  decoder.DecodeStatusDecodedJSON,
@@ -570,6 +571,10 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 		t.Errorf("未手动重解码前历史 SchemaVersion 应保持为 1，实际: %v", recCheck.SchemaVersion)
 	}
 
+	viewed, err := BuildPacketAnatomy(&recCheck, reg)
+	if err != nil || fmt.Sprint(viewed.ReqSide.Payload.DecodedJSON) != "map[stored:original]" || fmt.Sprint(viewed.RspSide.Payload.DecodedJSON) != "map[stored:answer]" {
+		t.Error("查看录制不应使用最新描述集推断历史结果")
+	}
 	// 5. 显式调用 RedecodeRpcRecord
 	redecodeDTO, err := RedecodeRpcRecord(ctx, db, reg, rec.ID)
 	if err != nil {
@@ -583,8 +588,8 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 
 	var recAfter models.RpcRecord
 	db.Where("id = ?", rec.ID).First(&recAfter)
-	if recAfter.SchemaVersion == nil || *recAfter.SchemaVersion != s2.Version {
-		t.Errorf("数据库中更新后的 SchemaVersion 应为 %d，实际: %v", s2.Version, recAfter.SchemaVersion)
+	if recAfter.SchemaVersion == nil || *recAfter.SchemaVersion != s1.Version || string(recAfter.PayloadJSON) != string(recCheck.PayloadJSON) || recAfter.SchemaID == nil || *recAfter.SchemaID != s1.ID {
+		t.Error("重新解码不得改写已保存的载荷、版本或描述集")
 	}
 
 	// 6. 验证 MNG 帧调用 RedecodeRpcRecord 保持并收敛为 MNG_RAW，不会误写为 NO_SCHEMA_RAW_HEX
@@ -627,8 +632,8 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 	}
 	var mngAfter models.RpcRecord
 	db.Where("id = ?", mngRec.ID).First(&mngAfter)
-	if mngAfter.DecodeStatus != decoder.DecodeStatusMngRaw {
-		t.Errorf("数据库中 MNG 重解码后 DecodeStatus 应为 %s，实际: %q", decoder.DecodeStatusMngRaw, mngAfter.DecodeStatus)
+	if mngAfter.DecodeStatus != mngRec.DecodeStatus {
+		t.Error("重新解码不得覆盖管理帧原始状态")
 	}
 }
 
@@ -684,8 +689,10 @@ func TestOrchestrator_ProcessSnapshotHydration(t *testing.T) {
 	}
 	db.Create(&proc)
 
+	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
 	orch := NewOrchestrator(db, nil)
-
 	req := StartSessionReq{
 		Name:             "快照固化验证会话",
 		Scope:            models.ScopeShared,
@@ -697,7 +704,9 @@ func TestOrchestrator_ProcessSnapshotHydration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartSession 失败: %v", err)
 	}
-
+	if pin, err := session.AgentContract(agent.ID); err != nil || pin.VersionID == 0 {
+		t.Fatalf("录制未固定参与 Agent 的版本 %v %#v", err, pin)
+	}
 	var snapshots []models.ProcessSnapshotItem
 	if err := json.Unmarshal(session.ProcessSnapshots, &snapshots); err != nil {
 		t.Fatalf("反序列化 ProcessSnapshots 失败: %v", err)
@@ -972,7 +981,7 @@ func TestOrchestrator_StopSessionDrainsTrailingFramesOverWebSocketBeforeClosing(
 	defer assembler.Close()
 
 	orch := NewOrchestrator(db, assembler)
-	orch.AttachRecordingSession(ctx, &session, &agt)
+	orch.AttachRecordingSession(ctx, &session, &agt, nil)
 
 	select {
 	case <-wsConnected:
@@ -995,5 +1004,118 @@ func TestOrchestrator_StopSessionDrainsTrailingFramesOverWebSocketBeforeClosing(
 	db.Model(&models.RpcRecord{}).Where("session_id = ?", session.ID).Count(&dbCount)
 	if dbCount != 17 {
 		t.Fatalf("expected 17 RpcRecord rows in DB, got %d", dbCount)
+	}
+}
+
+// 两个 Agent 同时录制。默认 Agent 的契约被替换，另一个池没有任何契约。
+func TestRecordingContractSnapshot(t *testing.T) {
+	db := setupIsolatedRecorderDB(t)
+	tree, err := models.SeedTestProductTree(db, "REC_POOL", nil)
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	must(err)
+	pid := tree.Product.ID
+	must(models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }))
+	v, err := models.ResolveProductVersion(db, pid, 0, true)
+	must(err)
+	alt := models.ProductVersion{ProductID: pid, VersionCode: "FEATURE", TargetBranch: "feature", Name: "空池"}
+	must(db.Create(&alt).Error)
+	session := models.RecordingSession{ProductID: pid, Scope: models.ScopeShared, OwnerID: 1, SessionNo: "snapshot", Status: models.SessionStatusRecording}
+	must(db.Create(&session).Error)
+	main := models.Agent{ProductID: pid, Name: "main", Endpoint: "a:8001", LeaseType: models.AgentLeaseRecording, LeaseRefID: &session.ID}
+	feature := models.Agent{ProductID: pid, Name: "feature", Endpoint: "a:8002", BoundVersionID: &alt.ID, LeaseType: models.AgentLeaseRecording, LeaseRefID: &session.ID}
+	must(db.Create(&main).Error)
+	must(db.Create(&feature).Error)
+	svc := "dophi.order.v1.OrderService"
+	s := models.ProtoSchema{ProductID: pid, VersionID: v.ID, Version: 1, Name: "order", FileName: "order.pb", DescriptorBytes: buildOrderProtoDescriptorBytes(t, false), IsActive: true}
+	s.FileSize = len(s.DescriptorBytes)
+	must(db.Create(&s).Error)
+	op := models.ProtoOperation{ProductID: pid, VersionID: v.ID, SchemaID: s.ID, ProtoFile: "dophi/order/v1/order.proto", ServiceName: svc, Operation: "CreateOrder", ReqMessageFullName: svc + "Req", RspMessageFullName: svc + "Rsp", IsActive: true}
+	must(db.Create(&op).Error)
+	must(db.Model(&v).Update("active_fingerprint", "A").Error)
+	reg, err := decoder.NewRegistry(db)
+	must(err)
+	pins, err := decoder.PinRecording(db, &session, []uint64{main.ID, feature.ID})
+	must(err)
+	assembler := NewExchangeAssembler(db, nil, nil, nil, reg, &AssemblerConfig{WorkerShards: 1})
+	defer assembler.Close()
+	assembler.registerRecording(&session, pins)
+	var reloaded models.RecordingSession
+	must(db.First(&reloaded, session.ID).Error)
+	ref, err := reloaded.AgentContract(main.ID)
+	must(err)
+	if ref.VersionID != v.ID || ref.Fingerprint != "A" {
+		t.Fatalf("未持久化版本 %+v", ref)
+	}
+	must(db.Model(&v).Update("is_default", false).Error)
+	must(db.Model(&alt).Update("is_default", true).Error)
+	must(db.Delete(&op).Error)
+	must(db.Delete(&s).Error)
+	must(db.Model(&v).Update("active_fingerprint", "B").Error)
+	raw := buildCrosReqFrame(42, crosrpc.ReqTypeSync, svc, "CreateOrder", []byte{8, 123})
+	parsed, err := crosrpc.ParsePacket(raw)
+	must(err)
+	render := func(a *ExchangeAssembler, id uint64) *models.RpcRecord {
+		return a.workers[0].buildSingleRecord(id, agentproto.EnvelopeHeader{SessionOrTaskID: session.ID, ProcessID: id}, parsed.Comm, parsed, raw, false, models.ExchangeOneway)
+	}
+	if r := render(assembler, main.ID); r.DecodeStatus != decoder.DecodeStatusDecodedJSON || r.SchemaID == nil || *r.SchemaID != s.ID {
+		t.Fatalf("运行中换池或发布污染录制 %s %s", r.DecodeStatus, r.PayloadJSON)
+	}
+	if r := render(assembler, feature.ID); r.DecodeStatus != decoder.DecodeStatusNoSchemaRawHex || len(r.RawReqPacket) == 0 {
+		t.Fatalf("空池串用默认池 %s", r.DecodeStatus)
+	}
+	restart := NewExchangeAssembler(db, nil, nil, nil, reg, &AssemblerConfig{WorkerShards: 1})
+	defer restart.Close()
+	ids, _ := json.Marshal([]uint64{main.ID, feature.ID})
+	must(db.Model(&reloaded).Updates(map[string]any{"leased_agent_ids": datatypes.JSON(ids), "started_at": time.Now()}).Error)
+	must(db.Create(&models.RpcRecord{SessionID: session.ID, AgentID: main.ID, ProductID: pid, CreatedAt: time.Now(), SeqNo: 77, Direction: models.RpcDirIngress}).Error)
+	orch := NewOrchestrator(db, restart)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	must(orch.RestoreRecordings(ctx))
+	if restart.nextSeqNo(session.ID) != 78 {
+		t.Fatal("重启后必须续用原序号")
+	}
+	if _, ok := restart.sessionDecoders.Load(session.ID); !ok {
+		t.Fatal("重启未恢复原录制")
+	}
+	if r := render(restart, main.ID); r.DecodeStatus != decoder.DecodeStatusNoSchemaRawHex || len(r.RawReqPacket) == 0 || r.SchemaID != nil {
+		t.Error("重启时原解码器已丢失，必须保留原报文并标示未解码")
+	}
+	must(db.Model(&reloaded).Update("status", models.SessionStatusFailed).Error)
+	orch.releaseEndedRecordings(ctx)
+	if _, ok := restart.sessionDecoders.Load(session.ID); ok {
+		t.Fatal("外部结束录制未释放快照")
+	}
+	assembler.releaseRecording(session.ID)
+	if _, ok := assembler.sessionDecoders.Load(session.ID); ok {
+		t.Fatal("录制已结束却持有旧描述集")
+	}
+}
+
+func TestRecordingContractDrainIsolation(t *testing.T) {
+	a := NewExchangeAssembler(nil, nil, nil, nil, nil, &AssemblerConfig{WorkerShards: 1})
+	defer a.Close()
+	w := a.workers[0]
+	raw := buildCrosReqFrame(1, crosrpc.ReqTypeSync, "svc", "op", nil)
+	for _, sid := range []uint64{41, 42} {
+		w.processFrame(3, agentproto.EnvelopeHeader{SessionOrTaskID: sid, ProcessID: 99}, raw)
+	}
+	w.pendingMu.Lock()
+	count := len(w.pending)
+	w.pendingMu.Unlock()
+	if count != 2 {
+		t.Fatalf("不同录制的相同连接与序号互相覆盖，剩余 %d", count)
+	}
+	w.handleConnClosed(agentproto.EnvelopeHeader{SessionOrTaskID: 41, ProcessID: 99})
+	a.drainRecording(41)
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	if len(w.pending) != 1 {
+		t.Fatal("断连清理影响其他录制")
 	}
 }

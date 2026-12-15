@@ -11,7 +11,6 @@ import (
 	"code-contract/internal/server/decoder"
 	"code-contract/models"
 	"code-contract/pkg/crosrpc"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -145,6 +144,9 @@ type FrameSideAnatomyDTO struct {
 
 // PacketAnatomyDrawerDTO 四段式报文解剖完整 DTO
 type PacketAnatomyDrawerDTO struct {
+	models.ContractSnapshot
+	VersionWarning     string               `json:"version_warning,omitempty"`
+	DecodeStatus       string               `json:"decode_status"`
 	RecordID           string               `json:"recordId"`
 	SessionID          string               `json:"sessionId"`
 	Direction          string               `json:"direction"`
@@ -157,7 +159,19 @@ type PacketAnatomyDrawerDTO struct {
 }
 
 // BuildPacketAnatomy 组装单条 RpcRecord 的请求侧与应答侧四段解剖 DTO
-func BuildPacketAnatomy(record *models.RpcRecord, dec *decoder.Registry) (*PacketAnatomyDrawerDTO, error) {
+func BuildPacketAnatomy(record *models.RpcRecord, _ *decoder.Registry) (*PacketAnatomyDrawerDTO, error) {
+	return packetAnatomy(record, nil)
+}
+
+// BuildRedecodedAnatomy 只在调用方选定的快照上解码原报文，保留数据库记录。
+func BuildRedecodedAnatomy(record *models.RpcRecord, dec *decoder.Registry) (*PacketAnatomyDrawerDTO, error) {
+	if dec == nil {
+		return nil, fmt.Errorf("解码器未就绪")
+	}
+	return packetAnatomy(record, dec)
+}
+
+func packetAnatomy(record *models.RpcRecord, dec *decoder.Registry) (*PacketAnatomyDrawerDTO, error) {
 	if record == nil {
 		return nil, fmt.Errorf("record cannot be nil")
 	}
@@ -197,6 +211,32 @@ func BuildPacketAnatomy(record *models.RpcRecord, dec *decoder.Registry) (*Packe
 		}
 	}
 
+	if dec == nil {
+		dto.DecodeStatus = record.DecodeStatus
+		var payload map[string]any
+		_ = json.Unmarshal(record.PayloadJSON, &payload)
+		for key, side := range map[string]*FrameSideAnatomyDTO{"req": dto.ReqSide, "rsp": dto.RspSide} {
+			if side == nil {
+				continue
+			}
+			side.Payload.DecodedJSON = payload[key]
+			side.Payload.SchemaVersion = record.SchemaVersion
+			if record.DecodeStatus != "" {
+				side.Payload.DecodeStatus = record.DecodeStatus
+			}
+		}
+	} else {
+		dto.DecodeStatus = decoder.DecodeStatusNoSchemaRawHex
+		for _, side := range []*FrameSideAnatomyDTO{dto.ReqSide, dto.RspSide} {
+			if side == nil {
+				continue
+			}
+			dto.DecodeStatus = side.Payload.DecodeStatus
+			if dto.DecodeStatus != decoder.DecodeStatusDecodedJSON && dto.DecodeStatus != decoder.DecodeStatusSuccess {
+				break
+			}
+		}
+	}
 	return dto, nil
 }
 
@@ -608,85 +648,7 @@ func RedecodeRpcRecord(
 		return nil, fmt.Errorf("获取RPC 记录失败: %w", err)
 	}
 
-	payloadMap := make(map[string]interface{})
-	var newSchemaID *uint64
-	var newSchemaVer *int
-	decodeStatus := decoder.DecodeStatusNoSchemaRawHex
-
-	isMng := rec.ExchangeType == models.ExchangeMng
-	var parsedReq *crosrpc.ParsedPacket
-	if len(rec.RawReqPacket) > 0 {
-		if p, err := crosrpc.ParsePacket(rec.RawReqPacket); err == nil && p != nil {
-			parsedReq = p
-			if p.Mng != nil || crosrpc.IsMngMsgType(p.Comm.MsgType) {
-				isMng = true
-			}
-		} else if ch, cErr := crosrpc.ParseCommHead(rec.RawReqPacket); cErr == nil && crosrpc.IsMngMsgType(ch.MsgType) {
-			isMng = true
-		}
-	}
-
-	if isMng {
-		payloadMap["req"] = nil
-		payloadMap["rsp"] = nil
-		decodeStatus = decoder.DecodeStatusMngRaw
-		if rec.IsTruncated {
-			decodeStatus = decoder.DecodeStatusTruncated
-		}
-	} else {
-		if parsedReq != nil && parsedReq.Req != nil {
-			payloadBytes := rec.RawReqPacket[parsedReq.PayloadOffset:]
-			decRes := dec.DecodePayloadToJSONForProduct(rec.ProductID, parsedReq.Req.ServiceName, parsedReq.Req.Operation, crosrpc.MsgTypeReq, payloadBytes)
-			decodeStatus = decRes.DecodeStatus
-			newSchemaID = decRes.SchemaID
-			newSchemaVer = decRes.SchemaVersion
-			if len(decRes.JSONBytes) > 0 {
-				var obj interface{}
-				_ = json.Unmarshal(decRes.JSONBytes, &obj)
-				payloadMap["req"] = obj
-			}
-		}
-
-		if len(rec.RawRspPacket) > 0 {
-			parsedRsp, err := crosrpc.ParsePacket(rec.RawRspPacket)
-			if err == nil && parsedRsp != nil && parsedRsp.Rsp != nil {
-				payloadBytes := rec.RawRspPacket[parsedRsp.PayloadOffset:]
-				decRes := dec.DecodePayloadToJSONForProduct(rec.ProductID, parsedRsp.Rsp.ServiceName, parsedRsp.Rsp.Operation, crosrpc.MsgTypeRsp, payloadBytes)
-				if decodeStatus == decoder.DecodeStatusNoSchemaRawHex {
-					decodeStatus = decRes.DecodeStatus
-				}
-				if newSchemaID == nil {
-					newSchemaID = decRes.SchemaID
-					newSchemaVer = decRes.SchemaVersion
-				}
-				if len(decRes.JSONBytes) > 0 {
-					var obj interface{}
-					_ = json.Unmarshal(decRes.JSONBytes, &obj)
-					payloadMap["rsp"] = obj
-				}
-			}
-		}
-	}
-
-	pBytes, _ := json.Marshal(payloadMap)
-	rec.PayloadJSON = datatypes.JSON(pBytes)
-	rec.SchemaID = newSchemaID
-	rec.SchemaVersion = newSchemaVer
-	rec.DecodeStatus = decodeStatus
-
-	updates := map[string]interface{}{
-		"payload_json":   rec.PayloadJSON,
-		"schema_id":      rec.SchemaID,
-		"schema_version": rec.SchemaVersion,
-		"decode_status":  rec.DecodeStatus,
-	}
-	if err := db.WithContext(ctx).Model(&models.RpcRecord{}).
-		Where("id = ? AND created_at = ?", rec.ID, rec.CreatedAt).
-		Updates(updates).Error; err != nil {
-		return nil, fmt.Errorf("更新重解码结果失败: %w", err)
-	}
-
-	return BuildPacketAnatomy(&rec, dec)
+	return BuildRedecodedAnatomy(&rec, dec)
 }
 
 var _ = binary.BigEndian

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/noise"
 	"code-contract/internal/server/topology"
@@ -30,7 +31,7 @@ var (
 // AgentMonitorSyncer 抽象 Agent 录制下发与流挂载动作（生产环境由 Recorder Orchestrator 实现，单测可注入 Mock）
 type AgentMonitorSyncer interface {
 	SyncMonitors(ctx context.Context, agt *models.Agent, req agentproto.SyncMonitorReq) ([]agentproto.ProcessDiagStatus, error)
-	AttachRecordingSession(ctx context.Context, session *models.RecordingSession, agt *models.Agent)
+	AttachRecordingSession(ctx context.Context, session *models.RecordingSession, agt *models.Agent, pins decoder.RecordingDecoders)
 }
 
 // HTTPMonitorSyncer 默认基于 HTTP 的 Agent 监控下发实现（不挂载 WS 流，供无 Orchestrator 场景兜底）
@@ -76,7 +77,7 @@ func (s *HTTPMonitorSyncer) SyncMonitors(ctx context.Context, agt *models.Agent,
 	return out.Diagnostics, nil
 }
 
-func (s *HTTPMonitorSyncer) AttachRecordingSession(_ context.Context, _ *models.RecordingSession, _ *models.Agent) {
+func (s *HTTPMonitorSyncer) AttachRecordingSession(_ context.Context, _ *models.RecordingSession, _ *models.Agent, _ decoder.RecordingDecoders) {
 }
 
 // CoverageWarningDTO 直录覆盖度告警提示
@@ -476,7 +477,11 @@ func ExecuteQuickRecordSaga(
 		ExcludeRules:   effectiveNoiseRules,
 	}
 
-	diags, syncErr := syncer.SyncMonitors(ctx, &agent, syncReq)
+	pins, syncErr := decoder.PinRecording(db.WithContext(ctx), session, []uint64{agent.ID})
+	var diags []agentproto.ProcessDiagStatus
+	if syncErr == nil {
+		diags, syncErr = syncer.SyncMonitors(ctx, &agent, syncReq)
+	}
 	if syncErr != nil {
 		_ = db.WithContext(ctx).Model(session).Updates(map[string]interface{}{
 			"status":      models.SessionStatusFailed,
@@ -500,7 +505,7 @@ func ExecuteQuickRecordSaga(
 		return nil, fmt.Errorf("更新直录会话状态失败: %w", err)
 	}
 
-	syncer.AttachRecordingSession(ctx, session, &agent)
+	syncer.AttachRecordingSession(ctx, session, &agent, pins)
 
 	// 构建覆盖度告警
 	diagByProc := make(map[uint64]agentproto.ProcessDiagStatus, len(diags))

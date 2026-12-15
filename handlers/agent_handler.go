@@ -249,7 +249,8 @@ func UpdateAgent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法"})
 		return
 	}
-	if _, err := findAgentInProduct(models.DB, GetProductID(c), id); err != nil {
+	before, err := findAgentInProduct(models.DB, GetProductID(c), id)
+	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": hub.ErrAgentNotFound.Error()})
 		return
 	}
@@ -257,6 +258,10 @@ func UpdateAgent(c *gin.Context) {
 	mgr := GetHubManager()
 	updated, err := mgr.UpdateAgent(c.Request.Context(), id, req, uc.UserID, isAdmin)
 	if err != nil {
+		if errors.Is(err, models.ErrInvalidVersion) || errors.Is(err, models.ErrVersionConflict) || errors.Is(err, gorm.ErrRecordNotFound) {
+			versionError(c, err)
+			return
+		}
 		if errors.Is(err, hub.ErrAgentNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 			return
@@ -282,7 +287,7 @@ func UpdateAgent(c *gin.Context) {
 		return
 	}
 
-	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新 Agent [%s]", updated.Name), "agent", updated.ID, updated.Name, nil, updated)
+	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新 Agent [%s]", updated.Name), "agent", updated.ID, updated.Name, before, updated)
 	c.JSON(http.StatusOK, updated)
 }
 

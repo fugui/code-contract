@@ -102,6 +102,11 @@ export interface FrameSideAnatomyDTO {
 }
 
 export interface PacketAnatomyDrawerDTO {
+  version_id?: number;
+  fingerprint?: string;
+  version_warning?: string;
+  redecoded?: boolean;
+  decode_status?: string;
   recordId: string;
   sessionId: string;
   direction: 'INGRESS' | 'EGRESS';

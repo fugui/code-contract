@@ -2373,3 +2373,14 @@ func (r *Registry) UpdateOperationIgnorePaths(opID uint64, paths []string) (*mod
 
 	return &beforeOp, &op, nil
 }
+
+// LoadVersion 不加载其他产品或默认池，返回本次任务独占的只读视图。
+func LoadVersion(db *gorm.DB, pid, vid uint) (*Registry, error) {
+	return (&Registry{db: db}).ForVersion(pid, vid)
+}
+func (r *Registry) Snapshot(pid uint) models.ContractSnapshot {
+	if compiled := r.CurrentForProduct(pid); compiled != nil {
+		return models.ContractSnapshot{VersionID: compiled.VersionID, Fingerprint: compiled.Fingerprint}
+	}
+	return models.ContractSnapshot{}
+}

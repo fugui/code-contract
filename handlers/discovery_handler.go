@@ -13,6 +13,7 @@ import (
 	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
+	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/discovery"
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/protodoc"
@@ -661,8 +662,8 @@ func (s *orchestratorMonitorSyncer) SyncMonitors(ctx context.Context, agt *model
 	return s.orch.SyncAgentMonitors(ctx, agt, req)
 }
 
-func (s *orchestratorMonitorSyncer) AttachRecordingSession(ctx context.Context, session *models.RecordingSession, agt *models.Agent) {
-	s.orch.AttachRecordingSession(ctx, session, agt)
+func (s *orchestratorMonitorSyncer) AttachRecordingSession(ctx context.Context, session *models.RecordingSession, agt *models.Agent, pins decoder.RecordingDecoders) {
+	s.orch.AttachRecordingSession(ctx, session, agt, pins)
 }
 
 type simulationPlanReq struct {

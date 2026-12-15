@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type rearmBackoffState struct {
@@ -47,10 +48,11 @@ type AgentRegisterReq struct {
 
 // AgentUpdateReq 更新 Agent 请求
 type AgentUpdateReq struct {
-	Name        *string `json:"name,omitempty"`
-	Endpoint    *string `json:"endpoint,omitempty"`
-	ClaimCode   *string `json:"claim_code,omitempty"`
-	Description *string `json:"description,omitempty"`
+	BoundVersionID json.RawMessage `json:"bound_version_id"`
+	Name           *string         `json:"name,omitempty"`
+	Endpoint       *string         `json:"endpoint,omitempty"`
+	ClaimCode      *string         `json:"claim_code,omitempty"`
+	Description    *string         `json:"description,omitempty"`
 }
 
 // AgentListQuery 列表查询参数
@@ -239,8 +241,29 @@ func (m *Manager) RegisterAgent(ctx context.Context, req AgentRegisterReq, curre
 
 // UpdateAgent 更新 Agent 信息
 func (m *Manager) UpdateAgent(ctx context.Context, agentID uint64, req AgentUpdateReq, currentUserID uint, isAdmin bool) (*models.Agent, error) {
+	db := m.db.WithContext(ctx)
+	update := func(tx *gorm.DB) (*models.Agent, error) {
+		return m.updateAgent(tx, agentID, req, currentUserID, isAdmin)
+	}
+	if req.BoundVersionID == nil {
+		return update(db)
+	}
+	var row models.Agent
+	if err := db.Select("product_id").First(&row, agentID).Error; err != nil {
+		return nil, err
+	}
+	var result *models.Agent
+	err := models.WithProductLock(db, row.ProductID, func(tx *gorm.DB) error {
+		var err error
+		result, err = update(tx)
+		return err
+	})
+	return result, err
+}
+func (m *Manager) updateAgent(db *gorm.DB, agentID uint64, req AgentUpdateReq, currentUserID uint, isAdmin bool) (*models.Agent, error) {
+
 	var agent models.Agent
-	if err := m.db.First(&agent, agentID).Error; err != nil {
+	if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).First(&agent, agentID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrAgentNotFound
 		}
@@ -259,6 +282,29 @@ func (m *Manager) UpdateAgent(ctx context.Context, agentID uint64, req AgentUpda
 		"updated_by": currentUserID,
 	}
 
+	if req.BoundVersionID != nil {
+		if agent.LeaseType != models.AgentLeaseNone {
+			return nil, ErrAgentLeaseActive
+		}
+		var vid *uint
+		if err := json.Unmarshal(req.BoundVersionID, &vid); err != nil || vid != nil && (*vid == 0 || uint64(*vid) > 1<<63-1) {
+			return nil, models.ErrInvalidVersion
+		}
+		ready, err := models.PoolWritesReady(db)
+		if err != nil {
+			return nil, err
+		}
+		if !ready {
+			return nil, models.ErrVersionConflict
+		}
+		if vid != nil {
+			if _, err := models.ResolveProductVersion(db, agent.ProductID, *vid, true); err != nil {
+				return nil, err
+			}
+		}
+		updates["bound_version_id"] = vid
+		agent.BoundVersionID = vid
+	}
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if name == "" {
@@ -266,7 +312,7 @@ func (m *Manager) UpdateAgent(ctx context.Context, agentID uint64, req AgentUpda
 		}
 		if name != agent.Name {
 			var count int64
-			if err := m.db.Model(&models.Agent{}).Where("product_id = ? AND name = ? AND id != ?", agent.ProductID, name, agentID).Count(&count).Error; err != nil {
+			if err := db.Model(&models.Agent{}).Where("product_id = ? AND name = ? AND id != ?", agent.ProductID, name, agentID).Count(&count).Error; err != nil {
 				return nil, err
 			}
 			if count > 0 {
@@ -291,7 +337,7 @@ func (m *Manager) UpdateAgent(ctx context.Context, agentID uint64, req AgentUpda
 		}
 		if validEp != agent.Endpoint {
 			var count int64
-			if err := m.db.Model(&models.Agent{}).Where("endpoint = ? AND id != ?", validEp, agentID).Count(&count).Error; err != nil {
+			if err := db.Model(&models.Agent{}).Where("endpoint = ? AND id != ?", validEp, agentID).Count(&count).Error; err != nil {
 				return nil, err
 			}
 			if count > 0 {
@@ -311,7 +357,7 @@ func (m *Manager) UpdateAgent(ctx context.Context, agentID uint64, req AgentUpda
 		agent.Description = *req.Description
 	}
 
-	if err := m.db.Model(&models.Agent{}).Where("id = ?", agentID).Updates(updates).Error; err != nil {
+	if err := db.Model(&models.Agent{}).Where("id = ?", agentID).Updates(updates).Error; err != nil {
 		return nil, err
 	}
 

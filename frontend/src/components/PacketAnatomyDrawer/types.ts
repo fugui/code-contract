@@ -8,13 +8,13 @@ export interface BusinessSummaryProps {
   viewMode: PacketInspectorViewMode;
   onViewModeChange: (mode: PacketInspectorViewMode) => void;
   onFilterTrace?: (traceId: string) => void;
-  onRedecode?: (recordId: string) => Promise<void>;
+  onRedecode?: (recordId: string, versionId?: number) => Promise<void>;
   extraActions?: React.ReactNode;
 }
 
 export interface BusinessPayloadCompareProps {
   data: PacketAnatomyDrawerDTO;
-  onRedecode?: (recordId: string) => Promise<void>;
+  onRedecode?: (recordId: string, versionId?: number) => Promise<void>;
 }
 
 export interface RpcLatencyWaterfallProps {

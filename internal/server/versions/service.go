@@ -3,6 +3,7 @@ package versions
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -166,7 +167,11 @@ func checkArchivable(tx *gorm.DB, pid, id uint) error {
 	if err != nil {
 		return err
 	}
-	if agents+jobs > 0 {
+	var recordings int64
+	if err := tx.Model(&models.RecordingSession{}).Where("product_id=? AND status IN ? AND EXISTS (SELECT 1 FROM jsonb_each(contract_snapshots) AS snapshots WHERE snapshots.value->>'version_id'=?)", pid, []string{models.SessionStatusPending, models.SessionStatusRecording, models.SessionStatusStopping}, fmt.Sprint(id)).Count(&recordings).Error; err != nil {
+		return err
+	}
+	if agents+jobs+recordings > 0 {
 		return models.ErrPoolBusy
 	}
 	return nil

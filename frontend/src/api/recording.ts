@@ -169,10 +169,12 @@ export async function getRpcRecordAnatomy(recordId: string, sessionId?: string) 
   return apiRequest<PacketAnatomyDrawerDTO>(`/rpc-records/${recordId}/anatomy${qs ? `?${qs}` : ''}`);
 }
 
-export async function redecodeRpcRecord(recordId: string) {
-  return apiRequest<PacketAnatomyDrawerDTO>(`/rpc-records/${recordId}/redecode`, {
+export async function redecodeRpcRecord(recordId: string, versionId?: number) {
+  const dto = await apiRequest<PacketAnatomyDrawerDTO>(`/rpc-records/${recordId}/redecode`, {
     method: 'POST',
+    bodyData: versionId ? { version_id: versionId } : {},
   });
+  return { ...dto, redecoded: true };
 }
 
 export interface CallChainListParams {

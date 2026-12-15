@@ -9,6 +9,7 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	"code-contract/internal/server/callgraph"
+	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/noise"
 	"code-contract/internal/server/recorder"
 	"code-contract/internal/server/topology"
@@ -279,23 +280,40 @@ func GetRpcRecordAnatomy(c *gin.Context) {
 		return
 	}
 
-	// 权限检查
-	var session models.RecordingSession
-	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "scope", "owner_id").Where("id = ?", record.SessionID).First(&session).Error; err == nil {
-		if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
-			c.JSON(http.StatusForbidden, gin.H{"error": "无权查看该私有录制批次的报文解剖"})
-			return
-		}
+	session, ok := readableRecording(c, db, productID, record.SessionID, userID, isAdmin)
+	if !ok {
+		return
 	}
-
-	dec := GlobalDecoderRegistry
-	dto, err := recorder.BuildPacketAnatomy(&record, dec)
+	dto, err := recorder.BuildPacketAnatomy(&record, nil)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "组装四段报文解剖失败: " + err.Error()})
 		return
 	}
 
+	dto.ContractSnapshot, err = session.AgentContract(record.AgentID)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "录制版本信息损坏"})
+		return
+	}
 	c.JSON(http.StatusOK, dto)
+}
+
+func readableRecording(c *gin.Context, db *gorm.DB, productID uint, sessionID uint64, userID uint, isAdmin bool) (*models.RecordingSession, bool) {
+	var session models.RecordingSession
+	err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "scope", "owner_id", "contract_snapshots").Where("id=?", sessionID).First(&session).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(404, gin.H{"error": "录制批次不存在"})
+		} else {
+			c.JSON(500, gin.H{"error": "录制权限校验失败"})
+		}
+		return nil, false
+	}
+	if session.Scope != models.ScopeShared && session.OwnerID != userID && !isAdmin {
+		c.JSON(403, gin.H{"error": "无权访问该私有录制批次"})
+		return nil, false
+	}
+	return &session, true
 }
 
 // RedecodeRpcRecord 按需重新解码单条往返记录 (POST /api/rpc-records/:id/redecode)
@@ -322,7 +340,7 @@ func RedecodeRpcRecord(c *gin.Context) {
 	// 校验批次权限
 	productID := GetProductID(c)
 	var record models.RpcRecord
-	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "session_id").Where("id = ?", id).First(&record).Error; err != nil {
+	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Where("id = ?", id).First(&record).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "RPC 记录不存在"})
 			return
@@ -331,25 +349,53 @@ func RedecodeRpcRecord(c *gin.Context) {
 		return
 	}
 
-	var session models.RecordingSession
-	if err := applyProductScope(db.WithContext(c.Request.Context()), productID).Select("id", "scope", "owner_id").Where("id = ?", record.SessionID).First(&session).Error; err == nil {
-		if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
-			c.JSON(http.StatusForbidden, gin.H{"error": "无权操作该私有录制批次"})
-			return
-		}
-	}
-
-	dec := GlobalDecoderRegistry
-	dto, err := recorder.RedecodeRpcRecord(c.Request.Context(), db, dec, id)
-	if err != nil {
-		if strings.Contains(err.Error(), "无匹配") || strings.Contains(err.Error(), "not found") {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "按需重解码失败: " + err.Error()})
+	session, ok := readableRecording(c, db, productID, record.SessionID, userID, isAdmin)
+	if !ok {
 		return
 	}
-
+	vid, err := requestVersion(c)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	db = db.WithContext(c.Request.Context())
+	ready, err := models.PoolWritesReady(db)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	dec := GlobalDecoderRegistry
+	warning := ""
+	var target models.ContractSnapshot
+	if ready {
+		if vid == 0 {
+			snap, e := session.AgentContract(record.AgentID)
+			if e != nil {
+				c.JSON(500, gin.H{"error": "录制版本信息损坏"})
+				return
+			}
+			vid = snap.VersionID
+			if vid == 0 {
+				warning = "旧录制未保存版本，本次使用产品默认版本"
+			}
+		}
+		dec, err = decoder.LoadVersion(db, productID, vid)
+		if err != nil {
+			versionError(c, err)
+			return
+		}
+		target = dec.Snapshot(productID)
+	} else if vid != 0 {
+		versionError(c, models.ErrVersionConflict)
+		return
+	}
+	dto, err := recorder.BuildRedecodedAnatomy(&record, dec)
+	if err != nil {
+		c.JSON(503, gin.H{"error": err.Error()})
+		return
+	}
+	dto.VersionWarning = warning
+	dto.ContractSnapshot = target
 	c.JSON(http.StatusOK, dto)
 }
 

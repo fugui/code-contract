@@ -17,7 +17,7 @@ export interface PacketAnatomyDrawerProps {
   onClose: () => void;
   data: PacketAnatomyDrawerDTO | null;
   loading?: boolean;
-  onRedecode?: (recordId: string) => Promise<void>;
+  onRedecode?: (recordId: string, versionId?: number) => Promise<void>;
   onFilterTrace?: (traceId: string) => void;
   extraActions?: React.ReactNode;
 }
@@ -27,7 +27,7 @@ export interface PacketAnatomyDrawerProps {
  */
 export const PacketAnatomyContent: React.FC<{
   data: PacketAnatomyDrawerDTO;
-  onRedecode?: (recordId: string) => Promise<void>;
+  onRedecode?: (recordId: string, versionId?: number) => Promise<void>;
   onFilterTrace?: (traceId: string) => void;
   extraActions?: React.ReactNode;
 }> = ({ data, onRedecode, onFilterTrace, extraActions }) => {
@@ -39,8 +39,14 @@ export const PacketAnatomyContent: React.FC<{
 
   return (
     <div className="code-anatomy-content" data-testid="packet-anatomy-content">
+      <div role="status">
+        {data.redecoded ? '重解码结果，仅本次查看，原录制保持不变' : '录制时保存的结果'}
+        {data.version_id ? ' · 版本 #' + data.version_id : ' · 无录制版本信息'}
+        {data.fingerprint && ' · ' + data.fingerprint.slice(0, 12)}
+        {data.version_warning && <p>{data.version_warning}</p>}
+      </div>
       {/* 顶部业务总览 Bar */}
-      <BusinessSummaryBar
+      <BusinessSummaryBar key={data.recordId}
         data={data}
         viewMode={viewMode}
         onViewModeChange={setViewMode}

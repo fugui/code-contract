@@ -326,6 +326,13 @@ func (o *Orchestrator) StartSession(
 		return nil, err
 	}
 
+	pins, err := decoder.PinRecording(o.db.WithContext(ctx), session, agentIDs)
+	if err != nil {
+		_ = hub.ReleaseAgentLeases(context.Background(), o.db, agentIDs, models.AgentLeaseRecording, session.ID)
+		o.db.Model(session).Updates(map[string]any{"status": models.SessionStatusFailed, "stop_reason": err.Error()})
+		return nil, err
+	}
+
 	// 5. 并发向所有相关 Agent 下发 /agent/v1/monitors/sync
 	var allDiags []agentproto.ProcessDiagStatus
 	for agtID, agt := range agentMap {
@@ -378,28 +385,15 @@ func (o *Orchestrator) StartSession(
 		"started_at":          session.StartedAt,
 		"process_diagnostics": session.ProcessDiagnostics,
 	}).Error; err != nil {
+		_ = hub.ReleaseAgentLeases(context.Background(), o.db, agentIDs, models.AgentLeaseRecording, session.ID)
 		return nil, fmt.Errorf("更新录制会话状态失败: %w", err)
 	}
 
-	// 5.5 注册会话产品上下文并建立与各 Agent 的二进制 WebSocket 采集流
-	if o.assembler != nil {
-		o.assembler.RegisterSessionProduct(session.ID, session.ProductID)
+	agents := make([]models.Agent, 0, len(agentIDs))
+	for _, id := range agentIDs {
+		agents = append(agents, *agentMap[id])
 	}
-	streamCtx, streamCancel := context.WithCancel(context.Background())
-	o.streamCancels.Store(session.ID, streamCancel)
-	for _, agt := range agentMap {
-		go o.startAgentStream(streamCtx, session.ID, agt)
-	}
-
-	// 6. 注册汇聚器帧数上限与时长自动停录定时器
-	if o.assembler != nil {
-		o.assembler.SetSessionMaxFrames(session.ID, int64(session.MaxFrames))
-	}
-
-	timer := time.AfterFunc(time.Duration(session.MaxDurationSec)*time.Second, func() {
-		_, _ = o.StopSession(context.Background(), session.ID, 0, true, "COMPLETED_BY_LIMIT")
-	})
-	o.timers.Store(session.ID, timer)
+	o.attachStreams(context.Background(), session, agents, pins, 0)
 
 	// 7. 审计记录
 	commonAudit.Push(&models.SysAuditLog{
@@ -425,29 +419,10 @@ func (o *Orchestrator) SyncAgentMonitors(ctx context.Context, agt *models.Agent,
 }
 
 // AttachRecordingSession 为外部已启动的录制会话挂载 WebSocket 采集流、帧数上限与自动停录定时器
-func (o *Orchestrator) AttachRecordingSession(ctx context.Context, session *models.RecordingSession, agt *models.Agent) {
-	if session == nil || agt == nil {
-		return
+func (o *Orchestrator) AttachRecordingSession(ctx context.Context, session *models.RecordingSession, agt *models.Agent, pins decoder.RecordingDecoders) {
+	if session != nil && agt != nil {
+		o.attachStreams(context.Background(), session, []models.Agent{*agt}, pins, 0)
 	}
-	if o.assembler != nil {
-		o.assembler.RegisterSessionProduct(session.ID, session.ProductID)
-	}
-	streamCtx, streamCancel := context.WithCancel(context.Background())
-	o.streamCancels.Store(session.ID, streamCancel)
-	go o.startAgentStream(streamCtx, session.ID, agt)
-
-	if o.assembler != nil {
-		o.assembler.SetSessionMaxFrames(session.ID, int64(session.MaxFrames))
-	}
-
-	maxDur := session.MaxDurationSec
-	if maxDur <= 0 {
-		maxDur = 1800
-	}
-	timer := time.AfterFunc(time.Duration(maxDur)*time.Second, func() {
-		_, _ = o.StopSession(context.Background(), session.ID, 0, true, "COMPLETED_BY_LIMIT")
-	})
-	o.timers.Store(session.ID, timer)
 }
 
 // StopSession 停止协同录制并释放租约
@@ -520,9 +495,9 @@ func (o *Orchestrator) StopSession(
 
 	// 3. 刷空 ExchangeAssembler 挂起帧
 	if o.assembler != nil {
+		defer o.assembler.releaseRecording(sessionID)
 		o.assembler.RemoveSessionLimit(sessionID)
-		o.assembler.DrainAllAsReqOnly()
-		o.assembler.Flush()
+		o.assembler.drainRecording(sessionID)
 	}
 
 	// 4. 原子释放全部 Agent 排他租约
@@ -993,7 +968,7 @@ func (o *Orchestrator) readAgentStream(ctx context.Context, sessionID uint64, ag
 	}()
 
 	go func() {
-		<-ctx.Done()
+		<-pingCtx.Done()
 		_ = conn.Close()
 	}()
 

@@ -166,9 +166,9 @@ export const CallChainSequenceDrawer: React.FC<CallChainSequenceDrawerProps> = (
     setAnatomyOpen(true);
   };
 
-  const handleRedecode = async (recordId: string) => {
-    const updated = await redecodeRpcRecord(recordId);
-    setAnatomyData(updated);
+  const handleRedecode = async (recordId: string, versionId?: number) => {
+    const updated = await redecodeRpcRecord(recordId, versionId);
+    setAnatomyData((prev) => prev?.recordId === recordId ? updated : prev);
   };
 
   return (

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"time"
 
 	"code-contract/config"
@@ -30,8 +31,26 @@ type ProcessSnapshotItem struct {
 	ListenPort    int      `json:"listen_port"`
 }
 
+// ContractSnapshot 只记录任务开始时使用的版本和生效指纹。描述集不随任务保存。
+type ContractSnapshot struct {
+	VersionID   uint   `json:"version_id"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (s RecordingSession) AgentContract(agentID uint64) (ContractSnapshot, error) {
+	if len(s.ContractSnapshots) == 0 {
+		return ContractSnapshot{}, nil
+	}
+	var snapshots map[uint64]ContractSnapshot
+	if err := json.Unmarshal(s.ContractSnapshots, &snapshots); err != nil {
+		return ContractSnapshot{}, err
+	}
+	return snapshots[agentID], nil
+}
+
 // 12. RecordingSession 任务级多进程协同录制批次表 (contract_recording_sessions)
 type RecordingSession struct {
+	ContractSnapshots     datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"contract_snapshots"`
 	ID                    uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID             uint           `gorm:"not null;default:0;index:idx_contract_rec_product" json:"product_id"`
 	SessionNo             string         `gorm:"size:64;not null;uniqueIndex:uk_contract_rec_session_no" json:"session_no"`

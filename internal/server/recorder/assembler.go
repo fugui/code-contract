@@ -59,6 +59,7 @@ type AssemblerConfig struct {
 }
 
 type envelopeFrame struct {
+	drained chan struct{}
 	agentID uint64
 	header  agentproto.EnvelopeHeader
 	payload []byte
@@ -112,6 +113,8 @@ type ExchangeAssembler struct {
 	sessionLimits   sync.Map // sessionID (uint64) -> int64 (maxFrames)
 	sessionCounts   sync.Map // sessionID (uint64) -> *int64 (capturedCount)
 	sessionSeqs     sync.Map // sessionID (uint64) -> *atomic.Int64 (seq_no 单调自增)
+	sessionDecoders sync.Map // sessionID -> decoder.RecordingDecoders
+	versioned       bool
 	sessionProducts sync.Map // sessionID (uint64) -> uint (productID)
 
 	flushQueue chan *models.RpcRecord
@@ -175,6 +178,10 @@ func NewExchangeAssembler(
 		cancel:         cancel,
 	}
 
+	if db != nil && db.Dialector.Name() == "postgres" {
+		ready, err := models.PoolWritesReady(db)
+		a.versioned = ready || err != nil
+	}
 	a.workers = make([]*assemblerWorker, cfg.WorkerShards)
 	for i := 0; i < cfg.WorkerShards; i++ {
 		w := &assemblerWorker{
@@ -196,6 +203,30 @@ func NewExchangeAssembler(
 // Decoder 返回关联的 Protobuf 动态解码注册表
 func (a *ExchangeAssembler) Decoder() *decoder.Registry {
 	if a == nil {
+		return nil
+	}
+	return a.dec
+}
+
+func (a *ExchangeAssembler) registerRecording(s *models.RecordingSession, pins decoder.RecordingDecoders) {
+	a.RegisterSessionProduct(s.ID, s.ProductID)
+	if pins == nil && (a.versioned || len(s.ContractSnapshots) > 2) {
+		pins = decoder.RestoreRecording(a.db, s)
+	}
+	if pins != nil {
+		a.sessionDecoders.Store(s.ID, pins)
+	}
+}
+func (a *ExchangeAssembler) releaseRecording(id uint64) {
+	a.sessionDecoders.Delete(id)
+	a.sessionProducts.Delete(id)
+	a.sessionSeqs.Delete(id)
+}
+func (a *ExchangeAssembler) recordingDecoder(sessionID, agentID uint64) *decoder.Registry {
+	if pins, ok := a.sessionDecoders.Load(sessionID); ok {
+		return pins.(decoder.RecordingDecoders)[agentID]
+	}
+	if a.versioned {
 		return nil
 	}
 	return a.dec
@@ -422,6 +453,11 @@ func (w *assemblerWorker) run() {
 		case <-ticker.C:
 			w.cleanExpiredPending()
 		case item := <-w.ch:
+			if item.drained != nil {
+				w.drainSession(item.header.SessionOrTaskID)
+				close(item.drained)
+				continue
+			}
 			if item.header.EventType == agentproto.EventConnClosed {
 				w.handleConnClosed(item.header)
 			} else {
@@ -500,7 +536,7 @@ func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHe
 			isPeerProc := (env.Direction != agentproto.DirectionEgress && !mngHead.RspResult) ||
 				(env.Direction == agentproto.DirectionEgress && mngHead.RspResult)
 			if isPeerProc {
-				w.peerProcNames[connKey] = mngHead.ProcName
+				w.peerProcNames[fmt.Sprintf("%d#%s", env.SessionOrTaskID, connKey)] = mngHead.ProcName
 			}
 		}
 		record := w.buildSingleRecord(agentID, env, comm, parsed, frame, isTruncated, models.ExchangeMng)
@@ -508,7 +544,7 @@ func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHe
 		return
 	}
 
-	pendingKey := fmt.Sprintf("%d#%s#%d", env.ProcessID, connKey, comm.SNO)
+	pendingKey := fmt.Sprintf("%d#%d#%s#%d", env.SessionOrTaskID, env.ProcessID, connKey, comm.SNO)
 
 	// (b) 请求帧 MsgType == 2 (REQ)
 	if comm.MsgType == crosrpc.MsgTypeReq {
@@ -564,9 +600,10 @@ func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHe
 		var reqJSON interface{}
 		var schemaID *uint64
 		var schemaVersion *int
-		decodeStatus := ""
-		if w.parent.dec != nil && len(frame) > 0 {
-			decRes, err := w.parent.dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
+		decodeStatus := decoder.DecodeStatusNoSchemaRawHex
+		dec := w.parent.recordingDecoder(env.SessionOrTaskID, agentID)
+		if dec != nil && len(frame) > 0 {
+			decRes, err := dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
 			if err == nil {
 				if len(decRes.Decode.JSONBytes) > 0 {
 					var obj interface{}
@@ -662,7 +699,7 @@ func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHe
 
 func (w *assemblerWorker) handleConnClosed(env agentproto.EnvelopeHeader) {
 	connKey := calcConnKey(env.SrcIP(), env.SrcPort, env.DstIP(), env.DstPort, env.ConnSeq)
-	prefix := fmt.Sprintf("%d#%s#", env.ProcessID, connKey)
+	prefix := fmt.Sprintf("%d#%d#%s#", env.SessionOrTaskID, env.ProcessID, connKey)
 
 	w.pendingMu.Lock()
 	defer w.pendingMu.Unlock()
@@ -770,7 +807,7 @@ func (w *assemblerWorker) buildSingleRecord(
 		"biz_error":          false,
 		"biz_status_summary": "",
 	}
-	if peerProc, ok := w.peerProcNames[connKey]; ok && peerProc != "" {
+	if peerProc, ok := w.peerProcNames[fmt.Sprintf("%d#%s", env.SessionOrTaskID, connKey)]; ok && peerProc != "" {
 		meta["peer_proc_name"] = peerProc
 	}
 
@@ -804,9 +841,13 @@ func (w *assemblerWorker) buildSingleRecord(
 		}
 	}
 
-	if w.parent.dec != nil && len(frame) > 0 {
+	dec := w.parent.recordingDecoder(env.SessionOrTaskID, agentID)
+	if rec.DecodeStatus == "" {
+		rec.DecodeStatus = decoder.DecodeStatusNoSchemaRawHex
+	}
+	if dec != nil && len(frame) > 0 {
 		if exType == models.ExchangeOneway {
-			decRes, err := w.parent.dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
+			decRes, err := dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
 			if err == nil {
 				if len(decRes.Decode.JSONBytes) > 0 {
 					var obj interface{}
@@ -820,7 +861,7 @@ func (w *assemblerWorker) buildSingleRecord(
 				}
 			}
 		} else if exType == models.ExchangeRspOrphan {
-			decRes, err := w.parent.dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
+			decRes, err := dec.DecodeCrosFrameForProduct(pid, frame, isTruncated)
 			if err == nil {
 				if len(decRes.Decode.JSONBytes) > 0 {
 					var obj interface{}
@@ -891,7 +932,7 @@ func (w *assemblerWorker) pendingToRecord(item *pendingExchange, exType string) 
 		"biz_status_summary": "",
 		"consumed_entities":  consumed,
 	}
-	if peerProc, ok := w.peerProcNames[item.connKey]; ok && peerProc != "" {
+	if peerProc, ok := w.peerProcNames[fmt.Sprintf("%d#%s", item.sessionID, item.connKey)]; ok && peerProc != "" {
 		meta["peer_proc_name"] = peerProc
 	}
 	item.headersJSON["meta"] = meta
@@ -981,8 +1022,9 @@ func (w *assemblerWorker) assembleMatchedRecord(
 	}
 
 	var rspJSON interface{}
-	if w.parent.dec != nil && len(rawRsp) > 0 {
-		decRes, err := w.parent.dec.DecodeCrosFrameForProduct(item.productID, rawRsp, hasTruncated)
+	dec := w.parent.recordingDecoder(item.sessionID, item.agentID)
+	if dec != nil && len(rawRsp) > 0 {
+		decRes, err := dec.DecodeCrosFrameForProduct(item.productID, rawRsp, hasTruncated)
 		if err == nil {
 			if len(decRes.Decode.JSONBytes) > 0 {
 				var obj interface{}
@@ -1022,7 +1064,7 @@ func (w *assemblerWorker) assembleMatchedRecord(
 		"produced_entities":  produced,
 		"consumed_entities":  consumed,
 	}
-	if peerProc, ok := w.peerProcNames[item.connKey]; ok && peerProc != "" {
+	if peerProc, ok := w.peerProcNames[fmt.Sprintf("%d#%s", item.sessionID, item.connKey)]; ok && peerProc != "" {
 		meta["peer_proc_name"] = peerProc
 	}
 	item.headersJSON["meta"] = meta
@@ -1042,7 +1084,7 @@ func (a *ExchangeAssembler) checkFrameLimit(sessionID uint64) {
 			cur := atomic.AddInt64(countPtr.(*int64), 1)
 			if cur == maxFrames {
 				if a.onLimitReached != nil {
-					a.onLimitReached(sessionID, "COMPLETED_BY_LIMIT")
+					go a.onLimitReached(sessionID, "COMPLETED_BY_LIMIT")
 				}
 			}
 		}
@@ -1055,10 +1097,7 @@ func (a *ExchangeAssembler) enqueueRecord(record *models.RpcRecord) {
 	}
 	select {
 	case a.flushQueue <- record:
-	default:
-		go func(r *models.RpcRecord) {
-			a.flushQueue <- r
-		}(record)
+	case <-a.ctx.Done():
 	}
 }
 
@@ -1156,18 +1195,39 @@ func (a *ExchangeAssembler) Flush() {
 	}
 }
 
-// DrainAllAsReqOnly 停录时将当前全部连接内未匹配的 REQ 强制作为 REQ_ONLY 刷盘
-func (a *ExchangeAssembler) DrainAllAsReqOnly() {
+// 停录标记与帧进入同一队列，确保释放快照前各分片均已处理本次录制的尾帧。
+func (a *ExchangeAssembler) drainRecording(id uint64) {
 	for _, w := range a.workers {
-		w.pendingMu.Lock()
-		for k, item := range w.pending {
-			delete(w.pending, k)
-			record := w.pendingToRecord(item, models.ExchangeReqOnly)
-			a.enqueueRecord(record)
+		marker := &envelopeFrame{drained: make(chan struct{})}
+		marker.header.SessionOrTaskID = id
+		select {
+		case w.ch <- marker:
+		case <-a.ctx.Done():
+			return
 		}
-		w.pendingMu.Unlock()
+		select {
+		case <-marker.drained:
+		case <-a.ctx.Done():
+			return
+		}
 	}
 	a.Flush()
+}
+func (w *assemblerWorker) drainSession(id uint64) {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	for k, item := range w.pending {
+		if item.sessionID == id {
+			delete(w.pending, k)
+			w.parent.enqueueRecord(w.pendingToRecord(item, models.ExchangeReqOnly))
+		}
+	}
+	prefix := fmt.Sprintf("%d#", id)
+	for k := range w.peerProcNames {
+		if strings.HasPrefix(k, prefix) {
+			delete(w.peerProcNames, k)
+		}
+	}
 }
 
 // Close 关闭汇聚器
@@ -1176,6 +1236,7 @@ func (a *ExchangeAssembler) Close() {
 	for _, w := range a.workers {
 		close(w.stopCh)
 	}
+	a.sessionDecoders.Clear()
 }
 
 // resolveTransportProto 优先采用 EnvelopeHeader 声明的传输协议（如 4=MESH），缺省回退到 CommHead 或 TCP (1)

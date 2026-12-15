@@ -557,11 +557,10 @@ export const CallChainWorkbenchPage: React.FC = () => {
         onClose={() => setAnatomyDrawerOpen(false)}
         data={anatomyData}
         loading={loadingAnatomy}
-        onRedecode={async (recId) => {
+        onRedecode={async (recId, versionId) => {
           try {
-            const redecoded = await recordingApi.redecodeRpcRecord(recId);
-            setAnatomyData(redecoded);
-            toast.success('报文已按最新生效 Proto 重新解码');
+            const redecoded = await recordingApi.redecodeRpcRecord(recId, versionId);
+            setAnatomyData((prev) => prev?.recordId === recId ? redecoded : prev);
           } catch (err) {
             toast.error(err instanceof Error ? err.message : '重新解码失败');
           }

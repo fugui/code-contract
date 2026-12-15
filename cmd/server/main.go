@@ -94,7 +94,7 @@ func main() {
 	handlers.ResetGlobalHubManager(hubMgr)
 
 	// 5. 初始化协同录制双轨管道与双层 Diff 重放调度引擎
-	assembler, _, _ := handlers.InitRecorderAndDiff(models.DB, decoderReg)
+	assembler, orchestrator, _ := handlers.InitRecorderAndDiff(models.DB, decoderReg)
 
 	// 6. 执行主控启动恢复流水线与后台心跳探活 (ADR-03)
 	rootCtx, rootCancel := context.WithCancel(context.Background())
@@ -135,6 +135,10 @@ func main() {
 	if recErr := hubMgr.ServerRecoveryPipeline(rootCtx); recErr != nil {
 		log.Printf("[%s] 主控恢复流水线执行警告: %v", config.ServiceName, recErr)
 	}
+	if err := orchestrator.RestoreRecordings(rootCtx); err != nil {
+		log.Printf("[%s] 恢复录制失败: %v", config.ServiceName, err)
+	}
+	go orchestrator.WatchRecordings(rootCtx)
 	hubMgr.StartHeartbeatLoop(rootCtx)
 	reconciler := discovery.NewPhysicalReconciler(models.DB, handlers.GetDiscoveryService())
 	reconciler.SetRearmHook(func(ctx context.Context, agentID uint64) {

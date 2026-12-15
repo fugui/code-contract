@@ -4,6 +4,7 @@ import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
+import { ContractVersionSelect } from '../../components/ContractVersionSelect';
 import { useProductContext } from '../../context/ProductContext';
 import * as agentApi from '../../api/agent';
 import type {
@@ -234,6 +235,22 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   }, [loadAgents, activeProductId]);
 
   // 当选中的 Agent 变更时，加载该 Agent 详情、进程及多租户环境健康/漂移事件
+  const [binding, setBinding] = useState(false);
+  const bindVersion = async (version?: number) => {
+    if (!selectedAgent || !canWriteSelectedAgent || selectedAgent.lease_type || binding) return;
+    setBinding(true);
+    try {
+      const updated = await agentApi.updateAgent(selectedAgent.id, { bound_version_id: version ?? null });
+      setSelectedAgent((current) => current?.id === selectedAgent.id ? { ...current, bound_version_id: updated.bound_version_id } : current);
+      toast.success('已更新该 Agent 全部租户后续任务的契约版本');
+      await loadAgents();
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setBinding(false);
+    }
+  };
+
   const selectedAgentId = selectedAgent?.id;
   useEffect(() => {
     if (!selectedAgentId) return;
@@ -906,6 +923,10 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                   <span className="code-color-muted code-text-sm">
                     端点 {selectedAgent.endpoint} · {selectedAgent.lease_type ? '占用中 ' + selectedAgent.lease_type : '空闲'} · {processes.length} 个进程
                   </span>
+                  <ContractVersionSelect key={selectedAgent.id} label="Agent 契约版本" placeholder="跟随产品默认" activeOnly
+                    value={selectedAgent.bound_version_id} onChange={bindVersion}
+                    disabled={binding || !canWriteSelectedAgent || Boolean(selectedAgent.lease_type)} />
+                  <small>所有租户共用此版本，录制或重放占用期间不可修改。</small>
                 </div>
                 <div className="cc-inline-tools">
                   <button
