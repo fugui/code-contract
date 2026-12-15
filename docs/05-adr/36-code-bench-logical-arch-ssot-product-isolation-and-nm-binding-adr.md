@@ -4,7 +4,7 @@
 - **文档版本**：v1.2.0
 - **日期**：`2026-12-06`
 - **决策状态**：`Partially Superseded`
-- **条款调整**　逻辑树归口 code-bench。归属物化与自动认领见 [ADR-38](./38-proto-ownership-materialization-and-automated-topology-adr.md)，提交 `f7b0340` 停用 `SO_MAP_MATCH`，当前推荐和供给线索见[架构设计 §8～9](../02-design/03-architecture-elements-and-topology.md)。
+- **条款调整**　逻辑树归口 code-bench。归属物化与自动认领见 [ADR-38](./38-proto-ownership-materialization-and-automated-topology-adr.md)，提交 `f7b0340` 停用 `SO_MAP_MATCH`，当前推荐和供给线索见[架构设计 §8～9](../02-design/03-architecture-elements-and-topology.md)。契约入池改按产品树上的仓库绑定，版本隔离范围见 [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md)。
 - **关联交付记录**　[M53～M57](../04-tasks/02-archive/08-m53-m57-binding.md#m53)
 - **关联特性**：`F-01`~`F-05`、`F-08`、`F-14`、`F-15`、`F-18`、`F-24`~`F-34`、`F-39`、`F-44`~`F-49`
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)

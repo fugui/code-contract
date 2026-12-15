@@ -2,7 +2,7 @@
 
 - **文档编号**：`26-shared-git-cache-and-subsystem-proto-tree-adr.md`
 - **决策状态**：`Partially Superseded`
-- **条款调整**　平台仓与导出治理见 [ADR-27](./27-proto-export-directory-and-normalization-governance-adr.md)，清洗和编译见 [ADR-28](./28-uservice-normalization-pg-flattening-and-compile-closure-adr.md)。
+- **条款调整**　平台仓与导出治理见 [ADR-27](./27-proto-export-directory-and-normalization-governance-adr.md)，清洗和编译见 [ADR-28](./28-uservice-normalization-pg-flattening-and-compile-closure-adr.md)。共享仓的治理记录与私有引用权限见 [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md)。
 - **日期**：2026-11-27
 - **修订记录**：
   - r1：初稿，确立共享 `codes/` 缓存、无工作树直读、按子系统聚合目录树与两阶段编译。

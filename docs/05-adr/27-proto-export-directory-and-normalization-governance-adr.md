@@ -2,7 +2,7 @@
 
 - **文档编号**：`27-proto-export-directory-and-normalization-governance-adr.md`
 - **决策状态**：`Partially Superseded`
-- **条款调整**　清洗规则升级和目录扁平化见 [ADR-28](./28-uservice-normalization-pg-flattening-and-compile-closure-adr.md)。
+- **条款调整**　清洗规则升级和目录扁平化见 [ADR-28](./28-uservice-normalization-pg-flattening-and-compile-closure-adr.md)。按产品架构树确定同步范围见 [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md)。
 - **日期**：2026-11-27
 - **关联与演进关系**：
   - 承接并演进 [`ADR-26 (r4)`](./26-shared-git-cache-and-subsystem-proto-tree-adr.md)（共享宿主机 Git 缓存与四段式跨仓 Proto 流水线），正式落地其预留的「从 `raw/` 到 `clean/` 的清理整顿规则与辅助 `.json` 映射配置」；

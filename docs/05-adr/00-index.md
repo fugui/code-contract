@@ -8,7 +8,7 @@
 
 - **拓扑**　ADR-05 → ADR-15 → ADR-17。从嵌套画布演进为单层下钻，保留布局记忆。
 - **发现与归属**　ADR-21 → ADR-24 → ADR-36 → ADR-38。先区分物理观测和逻辑认领，再连接产品、进程和源码归属。
-- **源码发布**　ADR-26 → ADR-27 → ADR-28 → ADR-29 → ADR-41（提案）。从共享缓存到导出、清洗、编译、发布，演进至架构树按产品入池与多版本多分支契约。
+- **源码发布**　ADR-26 → ADR-27 → ADR-28 → ADR-29 → ADR-41。从共享缓存到导出、清洗、编译、发布，演进至架构树按产品入池与多版本多分支契约。
 - **工作台**　ADR-07 → ADR-19 → ADR-30 → ADR-32 → ADR-40。由调试入口扩展到契约库与双门禁追踪。
 
 ## 平台边界与产品隔离
@@ -21,7 +21,7 @@
 | [ADR-20](./20-module-rebranding-code-traefik-to-code-contract-adr.md) | 模块更名 | 模块统一为 code-contract，本仓更名提交为 `6d70773`。 |
 | [ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) | 逻辑架构与产品隔离 | 逻辑树归口 code-bench。归属物化见 ADR-38，动态库推荐已停用。 |
 | [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md) | 租户环境与在线拨号 | 同机环境、端点归属和目标歧义处理。 |
-| [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md) | 架构树按产品入池与多版本多分支契约 | `Proposed`（待评审）。以逻辑架构树界定产品入池范围，并引入多版本多分支并行契约池与环境绑定。 |
+| [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md) | 架构树按产品入池与多版本多分支契约 | `Accepted`。平台库与业务仓按产品树入池。code-contract 管理版本和单仓覆写，契约池按产品与版本隔离。 |
 
 ## 发现、采集与调用链
 

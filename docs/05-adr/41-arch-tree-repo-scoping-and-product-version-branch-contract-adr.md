@@ -1,172 +1,171 @@
-# ADR-41：基于逻辑架构元素树的按产品入池与产品多版本多分支契约拉取架构决策
+# ADR-41 按产品架构树入池与多版本多分支契约拉取
 
-- **文档编号**：`41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md`
-- **文档版本**：`v0.1.0`
-- **日期**：`2026-12-15`
-- **决策状态**：`Proposed`（待架构师评审拍板）
-- **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)
-- **演进关系**：
-  - **拟局部演进 [`ADR-26`](./26-shared-git-cache-and-subsystem-proto-tree-adr.md)**：保留宿主机共享 Git 缓存目录全平台单份物理复用与无工作树对象读取基线；打破 `contract_git_repos.platform_repo_id` 全局 `1:1` 唯一索引约束，使共享代码仓可按产品（及产品版本）独立入池治理；明确“写入私有 Ref（`refs/contract/heads/<branch>`）”与“修改工作树”权限解耦。
-  - **拟局部演进 [`ADR-29`](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md)**：保留四阶段（仓库拉取 → 清洗规范化 → 全池依赖收敛 → 拓扑编译与发布）流水线闭环，将流水线运行上下文、磁盘聚合树、契约资产表与拓扑发布快照由「产品单活单分支」升维为「`(product_id, version_id)` 多版本多分支并行」。
-  - **拟局部演进 [`ADR-36`](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)**：延续 `code-bench` 逻辑架构 SSOT 与跨库软引用边界；将代码仓按产品入池口径由单一 `repositories.subsystem_id` 演进为以“逻辑架构元素树（`architecture_elements.repo_id`）”为主口径；在保持 `architecture_elements`、`ArchProcess` 等架构主数据仅按 `product_id` 共享的同时，将 `DecoderRegistry` 升维至 `(product_id, version_id)`。
-  - **衔接 [`ADR-37`](./37-tenant-environment-binding-and-live-dial-target-adr.md)**：在多租户仿真/测试环境（`contract_agents`）上支持可选绑定 `bound_version_id`（默认指向当前产品的默认版本），实现现网版本与特性/开发版本并行录制、解码与拨号验证。
-  - **衔接 [`ADR-38`](./38-proto-ownership-materialization-and-automated-topology-adr.md)**：使阶段 ① 仓库入池口径与 `ADR-38` 依赖 `(repo_id, subdirectory)` 的设计期归属物化引擎对齐，消除“有树无仓”或“有仓无树”的口径割裂。
-  - **跨仓协同预案**：若 §6 中 `Q4` 评审决定将 `ProductVersion` 主数据下沉至 `code-bench` 作为全平台统一基线，将同步在 `code-bench` 新建 `ADR-04` 作为平台级 SSOT 契约，并由本 ADR 引用。
+- **文档编号**　`41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md`
+- **文档版本**　`v0.2.0`
+- **日期**　`2026-12-15`
+- **决策状态**：`Accepted`（Q1～Q4 已定稿，实施与验收见 §5）
+- **关联设计**　[系统架构](../02-design/01-system-architecture.md)、[架构元素与拓扑](../02-design/03-architecture-elements-and-topology.md)、[控制面与控制台](../02-design/04-control-plane-and-web-console.md)、[数据库](../02-design/05-database-schema.md)
+
+**架构树决定拉哪些仓，产品版本决定每仓读哪个 Git 引用。** 本决策以平台库和业务仓均已人工绑定架构元素为前提。产品只采集本产品树上绑定的活跃仓，同仓可被多个产品复用。`code-contract` 先管理版本与单仓覆写，`code-bench` 继续管理架构树和仓库。
+
+### 演进关系
+
+- [ADR-26](./26-shared-git-cache-and-subsystem-proto-tree-adr.md) 与 [ADR-27](./27-proto-export-directory-and-normalization-governance-adr.md) 保留共享 Git 缓存、两层锁和整仓白名单。将全平台一仓一条治理记录改为按产品、版本分别治理。
+- [ADR-29](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md) 保留采集、清洗、依赖收敛、编译发布四阶段，各版本独立运行和发布。
+- [ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) 的产品边界不变，入池依据改为树上的 `repo_id`。文件归属沿用 [ADR-38](./38-proto-ownership-materialization-and-automated-topology-adr.md)，环境寻址沿用 [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md)。
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
-| :--- | :--- | :--- |
-| `v0.1.0` | `2026-12-15` | 初稿（`Proposed`）：响应架构师关于“按逻辑架构元素树定产品拉取范围”与“按产品多版本切换对应分支拉取契约”两项核心建议，完成代码基线核查、架构决策矩阵（`D1`~`D6`）、否决方案（`R1`~`R4`）、数据模型演进草案与待拍板清单（`Q1`~`Q4`）。 |
+| --- | --- | --- |
+| `v0.1.0` | `2026-12-15` | 提出按树入池、按版本拉取分支的方案和四个开放问题。 |
+| `v0.2.0` | `2026-12-15` | 记录 §6 的评审结论，补齐仓库解绑、分支回退、版本隔离、存量迁移与验收边界。 |
 
----
+## 1. 背景与现状核查
 
-## 1. 背景、架构师建议与现状断点诊断
+同一产品的主干、发布分支和特性分支需要并行采集、编译和解码。以产品 A、B 共用一个平台库为例，A 的特性版本可以固定该库的 Tag，B 仍采集自己的目标分支。两者可以复用 Git 对象，但不能互相改变契约基线。
 
-### 1.1 架构师建议与核心诉求
+| 编号 | 现有实现 | 对决策的影响 |
+| --- | --- | --- |
+| G-01 | [同步任务](../../internal/server/gitclient/platform_sync_job.go)先全局对齐，随后按产品选仓。`GetSyncSummaryForProduct` 的活跃仓数和服务组仍查全平台。[采集页](../../frontend/src/pages/ProtoPipelineWorkbenchPage/StageCollectPane.tsx)写着“全平台”，[工作台](../../frontend/src/pages/ProtoPipelineWorkbenchPage/ProtoPipelineWorkbenchPage.tsx)用 `subsystem_id IS NULL` 提醒未归属。 | 已挂树的仓也可能被误报。需要同时调整统计、筛选、提醒和实际选仓。 |
+| G-02 | `AlignPlatformRepositories` 与[整改前的归属同步](../../handlers/remediation_handler.go)都按 `repositories.subsystem_id` 重写产品。[平台绑定入口](../../../code-bench/handlers/repo_sync.go)支持功能组和模块，[文件归属](../../internal/server/topology/proto_ownership.go)则按模块及路径匹配。 | 同仓可挂多个节点或产品。单一子系统字段无法表达该关系，遗漏任一写入口都可能改错产品。 |
+| G-03 | [仓库迁移](../../models/git_repo.go)会重建全局唯一的 `uk_contract_git_repo_platform`，还限制同产品仓名唯一。`ProtoImportOwner` 以产品和逻辑路径唯一。 | 仅改平台仓 ID 索引，同名仓仍无法跨版本并存，同路径导入裁决也会相互覆盖。 |
+| G-04 | [流水线锁](../../internal/server/gitclient/pipeline_lock.go)、[聚合目录](../../config/config.go)、[生效索引](../../models/db.go)与[解码池](../../internal/server/decoder/registry.go)只区分产品。[系统基座](../../internal/server/gitclient/base_harvester.go)按保留仓 ID 全局查找。 | 切换分支会覆盖同产品基线，共享基座的可变产物也可能串入另一版本。 |
+| G-05 | [采集器](../../internal/server/gitclient/collector.go)在 `CACHE_ONLY` 下依次读本地 `refs/remotes/origin/*` 和 `refs/contract/heads/*`。[gitsync](../../../code-common/backend/gitsync/objects.go) 的本地解析和远端拉取都可能隐式从 `master` 改选 `main`，`FetchBranchToRef` 仅拉分支。 | 本地缺引用无法证明远端缺分支。直接复用现有逻辑会绕过显式回退顺序，也无法精确固定 Tag。 |
 
-在多产品并行及同一产品多版本并行研发的背景下，架构师对当前「契约入库」阶段 ①（代码仓拉取与契约采集）提出两项明确建议：
+## 2. 核心架构决策
 
-1. **按产品与逻辑架构元素树界定拉取范围**：拉取代码仓不应表现为“拉全平台代码仓”，而应严格按当前选定产品，仅针对**“架构模型 → 逻辑架构元素树”中纳入管理的代码仓**拉取其中的 `.proto` 文件。
-2. **支持产品多版本对应多分支的契约拉取**：一个产品存在多个并行版本且对应不同 Git 分支（例如：默认版本 `master`、发布版本 `release/v1.0`、开发版本 `develop`、特性版本 `feature/big-feature` 等），契约入库应当支持按目标产品版本切换到对应分支拉取并形成对应版本的契约基线。
+### D1 按树选仓，按模块和路径判定文件归属
 
-### 1.2 现状代码核查与结构性断点 (`G-01` ~ `G-05`)
+1. 从选定 `product` 沿 [`architecture_elements.parent_id`](../../models/platform_arch.go) 取其子树中 `subsystem`、`group`、`module` 绑定的 `repo_id`，关联 `repositories.id`，保留 `is_active = true` 的仓并按 ID 去重。产品无绑定时返回空集，读取失败时中止对齐。`repositories.subsystem_id`、`service_group` 和版本覆写都不能扩大集合。
+2. 平台库沿用已有绑定。共享仓在 A、B 两棵树均有绑定时分别入池，只挂在 A 时不自动进入 B。`subsystem_id` 为空或指向别处均不影响选仓。无需兼容开关、批量新建 `CONTRACT_LIB` 节点或待挂载提醒。
+3. 每仓执行一次 `CollectGlobs` 白名单采集，保留仓顶层 `pg/`。`module.subdirectory` 用于 ADR-38 文件归属。只有功能组绑定也可采集，但不能据此认领模块。仅当本产品内所有绑定指向同一子系统才写入仓级 `subsystem_element_id`，有歧义时留空，保留各绑定供文件匹配。
+4. `module_kind` 由本仓 [`contract_arch_profiles`](../../models/arch_profile.go) 维护。按 [ADR-16](./16-multi-implementation-service-contract-adr.md)，`MULTI_IMPL` 仍由 `CONTRACT_LIB` 模块定义，各实现分属不同 `ArchProcess`。不根据仓库名称或“平台库”身份推断模块类型。
+5. [ADR-28 R4](./28-uservice-normalization-pg-flattening-and-compile-closure-adr.md) 的系统基座虚拟仓仅承载共享依赖，不计入平台 Git 仓数，也不授予树外普通仓拉取资格。对已挂树的同一份源码优先使用本次解析的提交，避免从共享工作树重复读入另一分支。
 
-逐一核查当前 `code-contract`、`code-bench` 与 `code-common` 代码实现后，确认现有系统存在以下 5 处结构性断点：
+### D2 共享物理缓存，分别维护治理记录
 
-| 编号 | 模块 / 代码位置 | 现状实现 | 存在问题与阻塞影响 |
-| :---: | :--- | :--- | :--- |
-| **`G-01`** | [`PipelineStepperHeader.tsx`](../../frontend/src/pages/ProtoPipelineWorkbenchPage/PipelineStepperHeader.tsx)<br>[`StageCollectPane.tsx`](../../frontend/src/pages/ProtoPipelineWorkbenchPage/StageCollectPane.tsx)<br>[`platform_sync_job.go`](../../internal/server/gitclient/platform_sync_job.go) | 后端 `RunSyncAllJob` 实际已按 `product_id` 过滤，但前端标题/按钮仍称“全平台 Git 仓同步 / 立即拉取全平台仓库”；`GetSyncSummaryForProduct` 中 `PlatformActiveTotal` 仍执行全表 `repositories WHERE is_active = true` 计数 | 切换至新产品（如 `B产品`）后，页面顶部显示未归属仓库告警且 KPI 仍展示全平台仓数（`14`），造成“按全平台拉取且未隔离”的直观误解 |
-| **`G-02`** | [`platform_sync_job.go`](../../internal/server/gitclient/platform_sync_job.go) (`AlignPlatformRepositories`)<br>[`proto_ownership.go`](../../internal/server/topology/proto_ownership.go) | `AlignPlatformRepositories` 仅依据 `repositories.subsystem_id -> architecture_elements(subsystem) -> product` 归属产品；而下游 `ADR-38` 归属物化引擎读取 `architecture_elements.repo_id`（`module` 绑定仓） | 入池口径与归属物化口径双轨割裂：逻辑架构树节点已绑定的仓若未同步维护 `repositories.subsystem_id` 则无法入池；跨产品共用的公共基础仓亦无法同时进入多个产品 |
-| **`G-03`** | [`git_repo.go`](../../models/git_repo.go) (`GitRepo` / `ensureADR26SchemaAndBackfill`) | `contract_git_repos` 建有全局唯一索引 `uk_contract_git_repo_platform (platform_repo_id)` | 强行限定 `1` 个平台物理仓全平台仅能 `1:1` 映射 `1` 条契约治理记录（归属单个 `product_id`），彻底封死了“同一公共仓被产品 A 与产品 B 的架构树同时引用并各自入池”的可能 |
-| **`G-04`** | [`proto_schema.go`](../../models/proto_schema.go)<br>[`git_repo.go`](../../models/git_repo.go)<br>[`registry.go`](../../internal/server/decoder/registry.go) | `GitProtoBundle`、`ProtoFile`、`ProtoSchema`、`ProtoOperation`、磁盘聚合目录（`data/protos/products/<product_id>/`）与内存 `DecoderRegistry` 均仅以 `product_id` 隔离，无版本维度；`GitRepo` 仅记录单个 `DefaultBranch` / `ResolvedBranch` | 无法做到 `master`、`release/v1.0`、`develop`、`feature/big-feature` 多版本契约并行生效、独立解码及跨版本差异对比；若直接切分支重拉会直接覆盖冲毁线上主干契约基线 |
-| **`G-05`** | [`collector.go`](../../internal/server/gitclient/collector.go)<br>[`objects.go`](../../../code-common/backend/gitsync/objects.go) | 底层已具备无工作树对象直读能力（`FetchBranchToRef` 拉取至 `refs/contract/heads/<branch>` + `ls-tree` + `cat-file --batch`）；但在现网只读模式 `shared_write_enabled=false`（`CACHE_ONLY`）下禁止一切网络 fetch，仅能读宿主机共享缓存中 `code-shield` 同步的默认分支 | 宿主机共享缓存目录默认仅含 `master` 等主干引用，缺失 `release/v1.0` / `feature/*` 分支对象，直接导致非默认分支在 `CACHE_ONLY` 模式下稳定命中 `NO_LOCAL_CACHE` 而无法采集 |
+`codes/` 下按仓库物理路径复用 Git 对象。P1 按产品和平台仓 ID 对齐，P2 再加入产品版本。手动同步、[定时巡检](../../internal/server/gitclient/scheduler.go)、单仓重试和 `SyncExistingRepoOwnershipFromPlatform` 共用 D1 口径。跨产品共享时新建各自记录，禁止原地改写另一产品记录的 `product_id`。
 
----
+只有完整读取目标产品的架构树后才能判定解绑。移除最后一个绑定时，仅停用该产品下的对应记录。平台仓全局停用时，各产品都停止同步该仓。两种情况都将旧产物移出下一次编译输入，并保留历史发布记录。
 
-## 2. 核心架构决策矩阵 (`D1` ~ `D6`)
+### D3 契约按产品和版本隔离，架构按产品共享
 
-| 编号 | 决策领域 | 选定方案 | 核心收益与边界约束 |
-| :---: | :--- | :--- | :--- |
-| **`D1`** | **产品入池范围：以逻辑架构元素树为主口径，保留整仓白名单采集** | 1. 某产品待拉取的代码仓集合，定义为该产品在 `architecture_elements` 子树（`subsystem`/`group`/`module`）下通过 `repo_id` 绑定的去重平台仓库集合（加上 `ADR-28` 系统共享基座配置，若启用）；<br>2. 纯公共契约仓（无业务进程对应）约定在产品架构树下以 `module_kind = CONTRACT_LIB` 的模块节点挂载 `repo_id`；<br>3. 单仓内的文件采集仍执行**整仓白名单**（`CollectGlobs`，如 `**/pg/**/*.proto`），而非仅限于 `module.subdirectory`；<br>4. 对 `repositories.subsystem_id` 属该产品但尚未挂树模块的仓，在 UI 提供“待挂载提醒”作为过渡引导 | 严格贴合架构树治理边界，避免未纳管仓噪声入池；整仓白名单保障 Monorepo 顶层 `pg/` 或共享 `common/` 目录不漏采，维持阶段 ③/④ 全池 `import` 闭包自洽；多模块同仓自动去重仅采集一次 |
-| **`D2`** | **物理缓存与治理视图解耦（打破全局 `1:1` 限制）** | 1. **磁盘物理共享缓存**：`codes/` 下各仓库仍按 `RepoURL` 全平台仅存 1 份，零磁盘冗余；<br>2. **契约治理视图（`contract_git_repos`）**：移除全局唯一索引 `uk_contract_git_repo_platform (platform_repo_id)`，演进为按作用域唯一——`P1` 演进为 `(COALESCE(product_id, 0), platform_repo_id)`，`P2` 演进为 `(COALESCE(product_id, 0), version_id, platform_repo_id)` | 同一个公共代码仓（如平台中间件或公共底座仓）可同时被产品 A、产品 B 以及同一产品的多个并行版本纳入契约治理，各自独立维护同步态、清洗规则与产出 |
-| **`D3`** | **产品多版本并行共存与明确隔离边界** | 引入 **`ProductVersion`（产品版本）** 一等维度，严格划分两层边界：<br>1. **按 `(product_id, version_id)` 并行隔离**：四阶段流水线任务锁与运行记录、`contract_git_repos`、`contract_git_proto_bundles`、`contract_proto_files`、`contract_proto_schemas`、`contract_proto_operations`、磁盘树 `data/protos/products/<pid>/versions/<vid>/` 与内存 `DecoderRegistry`；<br>2. **保持 `product_id` 共享（一期不分版本）**：逻辑架构树（`architecture_elements`）、物理进程蓝图（`ArchProcess`）、服务认领与依赖主拓扑；<br>3. **环境版本绑定**：`contract_agents` 新增 `bound_version_id`（空则回退产品默认版本 `is_default = true`） | `master`、`release/v1.0`、`develop`、`feature/big-feature` 四套契约池可同时在线生效互不覆盖；不同测试/仿真 Agent 可分别按绑定版本精确解码流量；天然支持跨版本契约 Diff 与 Breaking Change 预检；同时避免复制整棵架构树带来的极高维护成本 |
-| **`D4`** | **无工作树私有 Ref 多分支采集（严禁 `git checkout`）** | 1. 严禁在多服务共享的 `codes/` 目录执行 `git checkout` 切换工作树分支；<br>2. 复用 `code-common/backend/gitsync` 的 `FetchBranchToRef` + `ListTreeEntries` + `ReadBlobsBatch`，将目标分支拉入私有命名空间 `refs/contract/heads/<branch>` 并基于 Git 对象库直读 `.proto`；<br>3. 将“写入私有 Ref（仅新增 git objects，不改工作树、index 与 `refs/remotes/origin/*`）”从 `shared_write_enabled` 的工作树写保护中解耦（或配置独立只读对象 fetch 凭据/bare mirror） | 彻底免疫并发运行的 `code-shield` / `code-archdoc` 工作区干扰；打通 `release/*`、`develop`、`feature/*` 非默认分支拉取通道 |
-| **`D5`** | **多仓分支异构治理：回退链 + 单仓 Manifest 覆写** | 每个 `ProductVersion` 配置：<br>1. `target_branch`（首选目标分支，如 `feature/big-feature`）；<br>2. `fallback_branches`（有序回退链，如 `["develop", "master", "main"]`）；<br>3. 单仓级覆写清单 `VersionRepoOverride`（支持显式固定某仓的分支或 Tag，如 `common-proto -> v1.0.2`）。<br>阶段 ① 台账精确记录每仓最终命中的 `resolved_branch`、`resolved_commit` 及是否发生回退 | 解决特性版本仅在少数仓建分支、其余数十个仓仅有 `develop`/`master` 的客观事实，避免未建分支仓库拉取失败导致全池编译闭包断裂 |
-| **`D6`** | **P0 阶段先纠偏 UI 文案与产品级统计口径** | 立即将 `契约入库` 页面文案由“全平台”修订为“当前产品”，并将 `GetSyncSummaryForProduct` 的 `PlatformActiveTotal` 等统计按当前产品口径过滤（同步单独展示待挂载提醒计数） | 最小成本消除当前界面的“拉取全平台”误导，为后续 `P1`/`P2` 平滑铺路 |
+| 范围 | 行为 |
+| --- | --- |
+| `product_id` | 共享逻辑架构树、`ArchProcess`、服务认领与依赖主拓扑。版本发布只更新本版本的解析结果和发布快照。非默认版本的匹配结果不得自动改写共享认领、进程绑定或依赖关系。 |
+| `(product_id, version_id)` | 隔离四阶段任务、锁、运行记录、进度事件、导入裁决、契约资产、磁盘目录与 `DecoderRegistry`。同版本写任务互斥，不同版本可并行。Git 物理仓的锁仍跨产品、版本共享。 |
+| Agent 与任务 | `Agent.bound_version_id` 为空时取本产品当前默认版本。显式绑定只允许同产品的活跃版本，越界或已归档时拒绝绑定。缺少可用契约时保留原始录制并标示未解码，禁止静默改用其他版本。 |
 
----
+录制开始时按参与 Agent 固定有效版本和发布快照，保留 [RPC 记录的 `schema_id`](../../models/recording.go)。[重放任务](../../models/replay.go)分别记录源基线与目标 Agent 的有效版本和快照。切换默认版本、重新绑定或再次发布只影响新任务，历史数据仍可按原快照解析。一个 Agent 上的多个 CSG 租户共用该绑定，端点寻址和单机排他租约仍按 ADR-37 执行。
 
-## 3. 备选与否决方案记录 (`R1` ~ `R4`)
+### D4 精确读取 Git 引用
 
-| 被否决方案 | 核心做法 | 否决理由 |
-| :--- | :--- | :--- |
-| **`R1`：只采集 `module.subdirectory` 目录下的 `.proto`** | 仅扫描架构树模块节点声明的 `subdirectory` 子路径中的 `.proto` | 业务仓库常将 `module.subdirectory` 设为源码目录（如 `src/order`），而将契约集中在仓顶层 `pg/` 或 `idl/` 目录；限制扫描子目录会导致大面积漏采与编译闭包断裂 |
-| **`R2`：拉取前在本地共享仓执行 `git checkout <branch>`** | 直接在 `codes/<repo>` 工作区切换分支再扫描目录 | `codes/` 目录由 `code-shield`、`code-archdoc`、`code-contract` 共享复用；切换工作区分支会破坏并发静态扫描或文档反推任务，且产生严重磁盘锁竞争 |
-| **`R3`：产品内单槽位“切分支覆盖重拉”** | 不引入版本维度，每次在 UI 选一个分支覆盖重拉当前产品的契约表 | 后一次拉取直接覆盖前一次生效契约，导致 `master` 线网解码池、黄金用例校验与 MR 门禁基线被破坏，且产生大量伪 Breaking Change 告警，无法支撑多人并行开发 |
-| **`R4`：同步对 `architecture_elements` 逻辑树做多版本分叉** | 为每个产品版本复制一份独立逻辑架构树与物理进程蓝图 | 架构树与进程拓扑变更是低频演进资产，按版本多份拷贝会成倍放大维护成本与跨系统同步复杂度；一期仅需对契约池做版本并行隔离 |
+- `CACHE_ONLY` 始终离线，只读已有引用和对象。私有 Ref 拉取权限与工作树写权限分开，默认关闭。仅显式允许网络拉取且满足 ADR-26 两层锁与部署前提时，才可写入 Git 对象库及 `refs/contract/heads/*` 或 `refs/contract/tags/*`。禁止 `checkout`，不改已有工作树、索引和 `refs/remotes/origin/*`。
+- 对远端按类型精确查找 `refs/heads/<branch>` 或 `refs/tags/<tag>`，对本地只读对应类型的缓存引用。禁用底层隐式 `master → main`，需要时将 `main` 显式列入回退链。带注释 Tag 解引用到提交，拒绝不能解析为提交的引用。
+- 在物理仓锁保护下固定提交 SHA。拉取持独占锁，对象读取持共享锁。后续 `ls-tree` 和 `cat-file` 按固定提交及其对象读取，即使另一任务更新同名引用，也不能改变本次输入。
 
----
+### D5 单仓覆写优先，其次目标分支，最后有序回退
 
-## 4. 数据模型与隔离拓扑草案
+| 条件 | 处理 |
+| --- | --- |
+| 单仓明确排除 | 在 D1 范围内移出该版本的采集集合，仍需通过依赖闭包检查。 |
+| 单仓固定分支或 Tag | 仅使用指定引用，未命中即报错。关键仓可固定目标分支来关闭自动回退。 |
+| 无覆写 | 先查 `target_branch`。仅在确认分支不存在时，按 `fallback_branches` 顺序逐一查找。空链表示不回退。 |
+| 鉴权失败、网络错误、超时或对象损坏 | 终止该仓解析并记录原因，不能当作缺分支。仅本地缺缓存时报告 `NO_LOCAL_CACHE`，不能据此切向其他分支。 |
 
-### 4.1 多产品、多版本与无工作树拉取拓扑
+阶段 ① 按任务和仓保存请求引用、尝试顺序、命中来源 `branch_resolution_source`（`OVERRIDE`、`TARGET`、`FALLBACK`）、实际引用类型和名称、`resolved_commit` 与回退原因。台账保留分支的 `resolved_branch`，Tag 单独显示。后续阶段复用同一清单。必需仓解析失败时保留上一份生效快照，禁止拼入旧提交发布。
+
+### D6 当前产品统计与拉取范围一致
+
+P0 先将标题、按钮、提示和空态改为“当前产品”，`PlatformActiveTotal` 与服务组筛选沿用当前同步任务的产品范围，移除全平台未归属告警。P1 选仓和统计同时切到 D1，子系统筛选取自当前产品的绑定关系。P2 再按选定版本展示台账、最近任务与进度。区分“树上活跃仓数”和“本次拉取仓数”，后者只统计启用同步、通过治理规则且符合本次筛选条件的仓。
+
+## 3. 否决方案
+
+| 编号 | 备选方案 | 否决理由 |
+| --- | --- | --- |
+| R1 | 仅采集 `module.subdirectory` 下的文件 | 模块源码可能位于 `src/order/`，而契约位于仓顶层 `pg/`。只扫描前者会漏掉契约及其依赖。 |
+| R2 | 在共享仓执行 `git checkout` 后扫描 | 切换工作树会干扰 `code-shield` 和 `code-archdoc` 的并发任务。 |
+| R3 | 产品内切换分支，覆盖原契约池 | 特性分支发布会同时改变主干解码、黄金用例校验和 MR 门禁的基线。 |
+| R4 | 为每个版本复制架构树与进程蓝图 | 同一模块的归属或进程绑定需要多次维护。契约并行发布只需隔离编译输入与发布结果。 |
+
+## 4. 数据模型与隔离边界
+
+### 4.1 同一版本的多仓解析示例
+
+产品 A 的 `DEV` 版本目标为 `feature/x`，回退链为 `develop → master`。订单仓有目标分支，库存仓确认缺少目标分支，平台库固定为 `v1.0.2`。三份源码在同一次发布中共同编译。
 
 ```mermaid
 flowchart LR
-    subgraph Bench["code-bench 逻辑架构 SSOT"]
-        Prod["Product 产品域"]
-        Tree["逻辑架构元素树\nmodule.repo_id 与 CONTRACT_LIB"]
-        Prod --> Tree
-    end
-
-    subgraph VersionCfg["产品版本与分支策略"]
-        Ver["ProductVersion\n如 master / release-v1.0 / feature-x"]
-        Rule["target_branch + fallback_branches\n+ 单仓 Manifest 覆写"]
-        Ver --> Rule
-    end
-
-    subgraph SharedGit["宿主机共享 Git 对象缓存 (全平台 1 份)"]
-        RefM["refs/contract/heads/master"]
-        RefR["refs/contract/heads/release/v1.0"]
-        RefF["refs/contract/heads/feature/x"]
-    end
-
-    subgraph ContractPools["code-contract 按 product_id x version_id 隔离池"]
-        PoolM["默认版本契约池与 DecoderRegistry"]
-        PoolR["release/v1.0 契约池与 DecoderRegistry"]
-        PoolF["feature/x 契约池与 DecoderRegistry"]
-    end
-
-    subgraph Runtime["运行态环境绑定 (ADR-37)"]
-        Agent1["公共仿真 Agent\nbound_version = release/v1.0"]
-        Agent2["个人开发 Agent\nbound_version = feature/x"]
-    end
-
-    Tree -->|"确定产品入池仓集合"| Rule
-    Rule -->|"无工作树 FetchBranchToRef"| RefM & RefR & RefF
-    RefM -->|"git ls-tree / cat-file"| PoolM
-    RefR -->|"git ls-tree / cat-file"| PoolR
-    RefF -->|"git ls-tree / cat-file"| PoolF
-    Agent1 -.->|"按绑定版本解码/重放"| PoolR
-    Agent2 -.->|"按绑定版本解码/重放"| PoolF
+    Tree["code-bench<br/>产品 A 架构树"] --> Scope["按 repo_id 去重"]
+    Version["code-contract<br/>产品 A · DEV"] --> Rules["逐仓解析"]
+    Scope --> Rules
+    Rules --> Target["订单仓 · TARGET<br/>feature/x"]
+    Rules --> Fallback["库存仓 · FALLBACK<br/>develop"]
+    Rules --> Pin["平台库 · OVERRIDE<br/>Tag v1.0.2"]
+    Target --> Manifest["本次任务的提交清单"]
+    Fallback --> Manifest
+    Pin --> Manifest
+    Manifest --> Pool["A · DEV<br/>编译、发布与解码池"]
+    DevAgent["绑定 DEV 的 Agent"] -.-> Pool
+    DefaultAgent["未绑定的 Agent"] -.-> Default["A · 默认版本解码池"]
 ```
 
-### 4.2 核心新增实体与字段演进草案
+### 4.2 版本配置
 
-#### 新增模型草案：`ProductVersion` & `VersionRepoOverride`
+由 `code-contract` 在 [`models/db.go`](../../models/db.go) 注册两张自有表，对平台架构和仓库只做软引用。`version_id` 指产品版本，`ProtoSchema.version` 和 `ProtoFileVersion.version` 仍为各自的修订序号。
 
-| 模型 | 核心字段（草案） | 说明 |
-| :--- | :--- | :--- |
-| **`ProductVersion`** | `id`、`product_id`、`version_code`（如 `DEFAULT`、`V1_0`、`DEV`）、`name`、`target_branch`、`fallback_branches_json`、`is_default`（每产品唯一默认版本）、`status`（`ACTIVE` / `ARCHIVED`） | 产品级版本容器；唯一索引 `(product_id, version_code)` 及部分唯一索引 `(product_id) WHERE is_default = true` |
-| **`VersionRepoOverride`** | `id`、`product_id`、`version_id`、`platform_repo_id`、`branch_or_tag`、`ref_type`（`BRANCH` / `TAG`）、`enabled`（是否在该版本显式纳入或排除） | 单仓级分支/Tag 覆写清单（Manifest）；唯一索引 `(version_id, platform_repo_id)` |
+| 模型与表 | 字段与约束 |
+| --- | --- |
+| `ProductVersion` · `contract_product_versions` | `id`、`product_id`、`version_code`、`name`、`target_branch`、`fallback_branches_json`、`is_default`、`status`。`(product_id, version_code)` 唯一。`status` 取 `ACTIVE` 或 `ARCHIVED`。 |
+| `VersionRepoOverride` · `contract_version_repo_overrides` | `product_id`、`version_id`、`platform_repo_id`、`enabled`、`ref_type`、`branch_or_tag`。`(version_id, platform_repo_id)` 唯一。无记录时继承版本策略，`enabled=false` 表示显式排除，启用时必须指定 `BRANCH` 或 `TAG` 及其名称。 |
 
-#### 既有表维度与唯一索引演进
+每个已初始化产品恰有一个活跃默认版本。`(product_id) WHERE is_default = true` 的唯一索引仅保证至多一个，创建、切换和归档还需在产品级数据库事务内保证至少一个。默认版本须先切换再归档。仍有显式绑定或任务运行的版本不可归档。
 
-| 现有表 / 运行时组件 | 现状隔离键 / 唯一约束 | 演进目标（`P1` → `P2`） |
-| :--- | :--- | :--- |
-| `contract_git_repos` | `uk_contract_git_repo_platform (platform_repo_id)` | `P1`：`(COALESCE(product_id, 0), platform_repo_id)`；<br>`P2`：新增 `version_id`，唯一键 `(COALESCE(product_id, 0), version_id, platform_repo_id)`；记录 `branch_resolution_source`（`TARGET` / `FALLBACK` / `OVERRIDE`） |
-| `contract_git_proto_bundles` | `(product_id, target_schema_name)` | `P2`：新增 `version_id`，演进为 `(product_id, version_id, target_schema_name)` |
-| `contract_proto_files` | `(bundle_id, file_path)` + `product_id` 过滤 | 经 `bundle_id` / `git_repo_id` 继承版本归属，冗余或关联 `version_id` 便于按版本直查 |
-| `contract_proto_schemas` | `uk_contract_proto_name_ver (product_id, name, version)`、`uk_contract_proto_active_name (product_id, name) WHERE is_active = true` | `P2`：全部升维加入 `version_id`，允许同一产品下不同版本各自激活同包同服务的 `.pb` 描述集 |
-| `contract_proto_operations` | `uk_contract_proto_active_op (product_id, service_name, operation) WHERE is_active = true` | `P2`：升维至 `(product_id, version_id, service_name, operation) WHERE is_active = true` |
-| `data/protos/` 与 `DecoderRegistry` | `data/protos/products/<product_id>/` 与 `CompiledRegistry` Map 按 `product_id` 索引 | `P2`：目录升维为 `products/<pid>/versions/<vid>/`；`DecoderRegistry` 缓存键升级为 `(product_id, version_id)` |
-| `contract_agents` | `product_id` | `P2`：新增可空 `bound_version_id`（`NULL` 时默认解析为该产品 `is_default = true` 的版本），录制/重放解码优先路由至绑定版本 |
+服务端按可信产品上下文校验版本、仓库和 Agent 的归属，写入覆写与实际执行时都校验 D1 范围。版本配置写操作沿用 `contract_admin` 权限并记录字段级差异审计。Agent 绑定保留 `SHARED` / `PRIVATE` 所有权校验及排他租约，越权返回 `403`，争抢租约返回 `409`。
 
----
+### 4.3 既有表和运行时组件
 
-## 5. 分阶段实施路线图 (`P0` / `P1` / `P2`)
+下表的“池”指 `(product_id, version_id)`。正常产品池的两个 ID 均为正值，禁止以空版本充当默认版本。流水线和 CI 请求省略版本时，在入口解析一次默认版本。录制和重放按 D3 解析，后续步骤均透传确定的 ID。
 
-| 阶段 | 目标范围 | 关键交付项与验收标准 |
-| :---: | :--- | :--- |
-| **`P0`** | **口径止血与文案纠偏** | 1. 修正前端 `契约入库` 标题、按钮及提示文案（“全平台” → “当前产品”）；<br>2. 修正 `GetSyncSummaryForProduct` 的 `PlatformActiveTotal` 等统计口径为当前产品作用域，单独展示未绑定警告数。 |
-| **`P1`** | **逻辑架构元素树按产品入池（落地建议 1）** | 1. 重构 `AlignPlatformRepositories`：按产品读取 `architecture_elements` 子树绑定了 `repo_id` 的去重仓库集合入池（兼容未挂树但 `subsystem_id` 属该产品的仓库提示）；<br>2. 解除 `contract_git_repos.platform_repo_id` 全局 `1:1` 唯一索引，升级为 `(product_id, platform_repo_id)`，支持公共基础仓多产品共享；<br>3. 约定并验证公共契约仓通过 `CONTRACT_LIB` 节点挂树采集与 `ADR-38` 归属联动闭环。 |
-| **`P2`** | **产品多版本多分支契约池（落地建议 2）** | 1. 落地 `ProductVersion` 与 `VersionRepoOverride` 主数据及管理界面（含默认版本初始化回填）；<br>2. 升级四阶段流水线、契约表结构、磁盘目录与 `DecoderRegistry` 至 `(product_id, version_id)`；<br>3. 放开无工作树私有 Ref 多分支拉取权限并实现分支回退链逻辑；<br>4. 打通 `Agent` 版本绑定与跨版本契约 Diff 对比能力。 |
+| 对象 | 迁移与约束 |
+| --- | --- |
+| `contract_git_repos` | P1 将 `uk_contract_git_repo_platform` 改为 `(COALESCE(product_id, 0), platform_repo_id)`。P2 将其改为 `(COALESCE(product_id, 0), version_id, platform_repo_id)`，同步将 `uk_contract_git_repo_name` 改为 `(COALESCE(product_id, 0), version_id, name)`。保留单仓最近一次解析摘要，历史以任务清单为准。 |
+| `contract_git_proto_bundles`、`contract_proto_files` | `uk_contract_git_bundle_target` 改为池内 `target_schema_name` 唯一。文件经 `bundle_id`、`git_repo_id` 继承同一池，保留未删除文件的 `(bundle_id, file_path)` 唯一约束。 |
+| `contract_proto_import_owners` | `uk_contract_import_owner_path` 改为池内 `logical_path` 唯一。人工裁决及引用的仓、Bundle 必须同池。R4 虚拟仓及其产物按池维护，禁止按保留仓 ID 跨池并入。 |
+| `contract_proto_schemas`、`contract_proto_operations` | `uk_contract_proto_name_ver` 改为池内 `(name, version)` 唯一。`uk_contract_proto_active_name` 和 `uk_contract_active_proto_op` 分别约束池内生效的 `name` 与 `(service_name, operation)`，保留 `WHERE is_active = true`。 |
+| `ProtoSyncJob`、`ProtoPoolReconcileRun`、`ProtoPublishRun`、`ProtoPipelineRun` | 保存池标识，锁、进度推送、最近任务查询和重试使用相同标识。采集时记录本次使用的治理配置修订号，后续阶段校验输入同池。 |
+| 聚合目录与 `DecoderRegistry` | 目录使用 `data/protos/products/<pid>/versions/<vid>/`。发布、激活、回滚、重载和查找都按池执行。契约差异对比显式选取两份发布快照。 |
+| `contract_agents` | 新增可空 `bound_version_id`。任务按 D3 保存解析结果，避免运行中再次读取可变的默认版本。 |
 
----
+### 4.4 存量迁移
 
-## 6. 待架构师评审拍板清单 (`Q1` ~ `Q4`)
+1. P1 先核对现有仓与树上绑定的差集，切换到产品级唯一索引后再为新增产品引用独立建档。原产品仍有绑定时保留治理记录 ID。失去绑定的记录停用并保留历史。无法确定产品的旧记录留在隔离区，不参与正常产品的采集与发布。
+2. P2 为每个产品幂等创建 `DEFAULT`，逐仓保留原有效分支，分支不同的仓以单仓覆写表达，避免统一改成 `master`。将已有资产、导入裁决、运行记录和目录迁至各自默认版本，校验生效描述集与迁移前一致。
+3. P2 回填后校验唯一性，约束正常产品的 `version_id` 非空且属于同一产品，再切换索引和读写路径。同步调整 [ADR-26 迁移函数](../../models/git_repo.go)、模型索引声明与[启动建索引逻辑](../../models/db.go)。验证重复启动不会恢复旧索引或重复创建默认版本，再开放第二个版本。
 
-本 ADR 当前处于 **`Proposed`** 状态，需架构师针对以下 4 个关键设计点拍板定稿后，方可进入四阶段流水线（`01-features` → `02-design` → `03-api` & `04-tasks` → TDD）实施：
+## 5. 分阶段实施与验收
 
-1. **`Q1`（公共基础契约仓的入池规范）**：
-   - **提案**：纯公共 `.proto` 仓库（无业务进程绑定）统一在 `code-bench` 逻辑架构元素树中创建 `CONTRACT_LIB` 模块节点绑定 `repo_id`，以确保“按树入池”不丢失公共依赖；对仅在 `repositories.subsystem_id` 归属产品但未挂树的仓库，在契约入库页提供“待挂载架构模块”提醒而非静默拉取。
-   - **待确认**：是否认可该运营契约？是否需要保留短期灰度开关兼容历史仅靠 `subsystem_id` 入池的存量仓？
-2. **`Q2`（多仓分支异构解析策略）**：
-   - **提案**：采用“版本目标分支 + 有序回退链（如 `feature -> develop -> master`）+ 单仓分支/Tag 覆写清单（Manifest）”组合策略，并在阶段 ① 台账显式展示每仓命中的 `resolved_branch` 与回退标识。
-   - **待确认**：回退链机制是否满足团队研发分支模型（GitFlow / Trunk-Based / Release 分支）？是否允许对特定关键仓关闭自动回退（未命中目标分支直接标红告警）？
-3. **`Q3`（多版本隔离边界）**：
-   - **提案**：仅对「契约拉取流水线、契约资产表、磁盘聚合树与内存解码池」做 `(product_id, version_id)` 并行隔离；逻辑架构元素树（`architecture_elements`）与物理进程蓝图（`ArchProcess`）保持 `product_id` 共享；通过 `Agent.bound_version_id` 关联不同测试环境与对应版本契约池。
-   - **待确认**：一期不复制/不分叉逻辑架构树的边界是否可接受？
-4. **`Q4`（`ProductVersion` 主数据归属）**：
-   - **选项 A（平台级 SSOT 下沉 `code-bench`）**：在 `code-bench` 建立 `product_versions` 及单仓分支覆写表（同步立 `code-bench ADR-04`），供 `code-contract`、`code-shield`、`code-pipeline`、`code-archdoc` 未来统一消费。
-   - **选项 B（`code-contract` 先行试点）**：先在 `code-contract` 自建 `contract_product_versions` 与 `contract_version_repo_overrides` 快速闭环验证，后续跨子系统确定需要统一版本视图时再上移至 `code-bench`。
-   - **待确认**：架构师倾向选项 A 还是选项 B？
+本次定稿仅涉及架构决策。下列功能待按 `01-features` → `02-design` → `03-api` 与 `04-tasks` → TDD 实施和验收。
 
----
+| 阶段 | 交付内容 | 必测场景与预期 |
+| --- | --- | --- |
+| P0 | 统一采集页文案、统计与筛选 | 切换产品时不出现其他产品的服务组、仓数或告警。空产品显示零，未选择产品不得发起全平台拉取。 |
+| P1 | 按树对齐，调整唯一索引，覆盖后台任务和整改入口 | A 的两个模块和 B 的一个功能组绑定同一平台库，`subsystem_id` 为空。A、B 各采一次。A 移除一个绑定不影响同步，移除最后一个后只停 A。仅有 `subsystem_id` 的仓、停用仓和树外仓均不入池。 |
+| P2 · 版本与采集 | 本仓版本管理界面、迁移、单仓覆写与解析台账 | 重复迁移保留默认基线。验证 §4.1 的三种命中来源、分支与 Tag 同名、固定引用缺失、仅缓存缺失、鉴权失败与无隐式回退。共享仓工作树及已有远端跟踪引用保持不变。 |
+| P2 · 发布与运行 | 多版本隔离、Agent 绑定、历史解码及跨版本差异对比 | 同产品两版本用同名仓、同导入路径、同服务方法发布不同描述集。并发发布后各自解码，任一版本失败或回滚不改变另一池。切换默认版本后核对在途任务、历史记录与新任务。拒绝跨产品绑定、越权和租约争抢。 |
+
+## 6. 评审结论（Q1～Q4）
+
+| 问题 | 结论 | 对应决策 |
+| --- | --- | --- |
+| Q1 平台库和业务仓如何入池 | 已人工确保所有代码仓绑定架构元素。统一按当前产品树入池，平台库复用已有绑定。取消仅靠 `subsystem_id` 入池的过渡方案。 | D1、D2、D6 |
+| Q2 多仓分支不同如何解析 | 采纳目标分支、有序回退链及单仓分支或 Tag 覆写。关键仓可禁止回退，逐仓展示实际命中与提交。 | D4、D5 |
+| Q3 哪些数据按版本隔离 | 采纳契约池按产品和版本隔离、架构与进程蓝图按产品共享的方案。Agent 可绑定版本。 | D3 |
+| Q4 谁维护产品版本 | 采纳选项 B。先由 `code-contract` 维护 `ProductVersion` 和 `VersionRepoOverride`。其他子系统确需统一版本视图时再评估上移 `code-bench`。 | §4.2 |
 
 ## 7. 风险与缓解措施
 
-1. **私有 Ref 拉取与只读部署策略冲突风险**：若生产/测试环境出于安全合规限制完全禁止后端容器访问 Git 远端（无 SSH/Token 凭据），则即使解耦工作树写保护仍无法拉取非默认分支。**缓解**：支持双轨策略——优先放开 `code-contract` 写入私有 Ref 的只读拉取权限；若网络隔离禁止直连 Git，则协调平台仓库同步服务（`code-shield` / `code-pipeline` 同步器）配置多分支镜像拉取（同步 `release/*`、`develop` 等活跃分支至共享裸对象库）。
-2. **多版本并行导致的磁盘与内存膨胀风险**：产品版本过多（如大量短期 `feature/*` 分支未清理）会增加磁盘聚合目录与 `DecoderRegistry` 内存快照占用。**缓解**：支持版本生命周期归档（`ARCHIVED` 状态版本释放内存 `DecoderRegistry` 常驻快照，仅在按需查看历史报告时惰性加载；定期清理已合并特性版本）。
-3. **跨版本架构变更漂移风险**：若特性分支新增了尚未合入主干的新微服务模块，而一期逻辑架构树按 `product_id` 共享，可能出现“特性分支独有模块暂时挂在同一架构树上”的情况。**缓解**：`module` 在逻辑架构树中本就允许逐步演进，新增模块节点对 `master` 版本无副作用（`master` 分支无对应文件/服务即静默为空）；后续若确有架构树本身跨版本大幅重构诉求，再评估是否需要版本化架构快照。
+- **离线环境缺少目标分支。** 由平台同步器预置所需的分支、Tag 与对象，缺失时展示仓名和请求引用，保持 `CACHE_ONLY` 离线语义。
+- **版本增加导致常驻开销上升。** 归档后释放对应解码池的常驻内存。清理前检查任务和历史引用，保留可重建快照所需的描述集与提交清单。
+- **共享架构树先于分支演进。** 新增挂树仓会进入各版本的候选集合。仅特性版本使用的仓可在其他版本显式排除，依赖不完整时阻止发布。共享架构本身的版本化另行评估。
