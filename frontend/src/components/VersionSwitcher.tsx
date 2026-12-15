@@ -6,6 +6,7 @@ import { useProductContext } from '../context/ProductContext';
 import { useModuleUser } from '../context/ModuleUserContext';
 import { chooseVersion, versionParams, type ProductVersion, type VersionChange, type VersionList } from '../context/versionScope';
 import { useToast } from '../utils/toast';
+import { VersionOverrides } from './VersionOverrides';
 import './VersionSwitcher.css';
 
 interface FormProps {
@@ -87,6 +88,7 @@ function ProductVersions({ pid }: { pid: number }) {
   const [data, setData] = useState<VersionList>();
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [showOverrides, setShowOverrides] = useState(false);
   const [mode, setMode] = useState<'new' | 'edit'>();
   const selected = chooseVersion(data?.items ?? [], pid, params);
   const current = mode === 'edit' ? selected : undefined;
@@ -143,6 +145,12 @@ function ProductVersions({ pid }: { pid: number }) {
           </option>
         ))}
       </select>
+      {selected && <>
+        <button type="button" className="btn btn-secondary" onClick={() => setShowOverrides(true)}>分支预览</button>
+        <Drawer open={showOverrides} title={`单仓覆写与预览 · ${selected.version_code}`} width="min(94vw, 940px)" onClose={() => setShowOverrides(false)}>
+          {showOverrides && <VersionOverrides key={selected.id} version={selected} editable={!!canEdit && selected.status === 'ACTIVE'} onSave={() => setRefresh((n) => n + 1)} />}
+        </Drawer>
+      </>}
       {canEdit && <>
         <button type="button" className="btn btn-secondary" disabled={!selected} onClick={() => setMode('edit')}>版本设置</button>
         <button type="button" className="btn btn-secondary" onClick={() => setMode('new')}>新建版本</button>

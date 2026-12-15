@@ -405,3 +405,49 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 		}
 	}
 }
+
+func TestFixedTagOnlyDiagnostics(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	tree, err := models.SeedTestProductTree(db, "FIXED_TAG", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := tree.Product.ID
+	repo := models.GitRepo{ProductID: &pid, PlatformRepoID: 711, Name: "tagged", DefaultBranch: "main", LastSyncCommit: "old"}
+	testutil.BindGovernanceRepo(t, db, repo, tree.Subsystem.ID)
+	v, err := models.ResolveProductVersion(db, pid, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.VersionID = v.ID
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	bundle := models.GitProtoBundle{ProductID: pid, VersionID: v.ID, GitRepoID: repo.ID, BundleName: "default", TargetSchemaName: "tagged"}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatal(err)
+	}
+	file := models.ProtoFile{GitRepoID: repo.ID, BundleID: bundle.ID, FilePath: "x.proto", RepoFilePath: "x.proto"}
+	if err := db.Create(&file).Error; err != nil {
+		t.Fatal(err)
+	}
+	scope, err := models.LoadProductRepositories(db, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, _, err := groupRepoFiles(db, repo, scope[711], true)
+	if err != nil || len(groups) != 1 {
+		t.Fatal(groups, err)
+	}
+	plan := models.RemediationPlan{ProductID: pid, VersionID: v.ID, GitRepoID: repo.ID, PlatformRepoID: 711, TargetBranch: "main", BaseCommitSHA: "old", ResponsibilityElementID: groups[0].elementID, ResponsibilityFingerprint: groups[0].fingerprint}
+	if err := db.Create(&models.VersionRepoOverride{ProductID: pid, VersionID: v.ID, PlatformRepoID: 711, Enabled: true, RefType: "TAG", BranchOrTag: "main"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	groups, gaps, err := groupRepoFiles(db, repo, scope[711], true)
+	if err != nil || len(groups) != 0 || len(gaps) != 1 || !strings.Contains(gaps[0].Reason, "Tag") {
+		t.Fatal(groups, gaps, err)
+	}
+	if err := ValidatePlanScope(context.Background(), db, plan, false); err == nil {
+		t.Fatal("改为 Tag 后不得复用分支审批")
+	}
+}

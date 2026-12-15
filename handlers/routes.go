@@ -102,6 +102,9 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		prod.GET("/product-versions", ListProductVersions)
 		prodAdmin.POST("/product-versions", CreateProductVersion)
 		prodAdmin.PATCH("/product-versions/:id", PatchProductVersion)
+		prod.GET("/product-versions/:id/overrides", GetVersionOverrides)
+		prodAdmin.PUT("/product-versions/:id/overrides", PutVersionOverrides)
+		prod.POST("/product-versions/:id/preview", PreviewProductVersion)
 		{
 			// 2.1 产品级契约治理全景大盘 (F-24, ADR-14)
 			prod.GET("/dashboard/overview", GetDashboardOverview)

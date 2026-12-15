@@ -39,10 +39,11 @@ type AgentHubSection struct {
 
 // StorageSection 定义宿主机共享 Git 缓存与只读聚合 Proto 目录树存储配置 (ADR-26)
 type StorageSection struct {
-	Root               string `yaml:"root"`                 // 默认 ./data
-	CodesDir           string `yaml:"codes_dir"`            // 为空取 <root>/codes；同机部署可与 code-shield 共享
-	ProtosDir          string `yaml:"protos_dir"`           // 为空取 <root>/protos
-	SharedWriteEnabled bool   `yaml:"shared_write_enabled"` // code-shield 完成两层锁升级前保持 false
+	PrivateRefFetchEnabled bool   `yaml:"private_ref_fetch_enabled"` // 联网查引用和私有引用拉取，独立于工作树开关
+	Root                   string `yaml:"root"`                      // 默认 ./data
+	CodesDir               string `yaml:"codes_dir"`                 // 为空取 <root>/codes；同机部署可与 code-shield 共享
+	ProtosDir              string `yaml:"protos_dir"`                // 为空取 <root>/protos
+	SharedWriteEnabled     bool   `yaml:"shared_write_enabled"`      // code-shield 完成两层锁升级前保持 false
 }
 
 // GetCodesDir 返回共享 Git 缓存根目录（默认 <root>/codes）。

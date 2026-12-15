@@ -272,6 +272,12 @@ echo "" > uprobe_events
      ```
 
 
+## 私有引用与离线采集
+
+`storage.private_ref_fetch_enabled` 默认为 false，独立于工作树写入开关 `shared_write_enabled`。仅在共享缓存位于同一宿主机、各写入方均已采用 ADR-26 进程内锁和文件锁、Git 凭据具备读取权限时开启。联网预览只查询远端。采集不切换工作树，只拉取对象并写 `refs/contract/heads/*` 或 `refs/contract/tags/*`。
+
+离线采集只读与 origin 匹配的完整克隆。部分克隆可能按需联网，须由平台先补齐。缺目标引用时不自动回退。私有引用与平台跟踪引用冲突时请先在线核对或由平台同步，禁止按时间挑选。提交推进后需重新预览。固定 Tag 的问题仅供诊断。
+
 ## 契约池升级预检与恢复
 
 适用于从已完成 [ADR-41](../05-adr/41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md) 按树对齐的实例升级。先在隔离副本演练。多版本写入须在整池发布、读取与消费链路完成验证后统一切换。当前命令支持预检与回滚演练。

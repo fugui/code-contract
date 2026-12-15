@@ -254,6 +254,9 @@ func RunFullProtoPipeline(
 				pipeRun.SyncJobID = &idCopy
 				_ = db.WithContext(execCtx).Model(&pipeRun).Update("sync_job_id", idCopy).Error
 			}
+			if err := checkCollectionComplete(syncJob); err != nil {
+				return failPipe(err)
+			}
 		}
 
 		// 阶段 ③：全池 Stage C+ 收敛与导出 workspace/

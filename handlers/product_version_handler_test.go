@@ -167,3 +167,94 @@ func TestProductVersionsAPI(t *testing.T) {
 		t.Fatal("未记录默认值字段差异")
 	}
 }
+
+func TestVersionOverridesAndPreview(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+	admin := generateTestJWT(t, createTestUserInDB(t, db, "override-admin", config.AdminRole))
+	viewer := generateTestJWT(t, createTestUserInDB(t, db, "override-viewer", "viewer"))
+	a, err := models.SeedTestProductTree(db, "PREVIEW", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := models.SeedTestProductTree(db, "OTHER", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := a.Product.ID
+	repo := models.Repository{Name: "bound", URL: "https://example.org/bound.git", IsActive: true}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&a.Module).Update("repo_id", repo.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	v, err := models.ResolveProductVersion(db, pid, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := config.AppConfig.Storage
+	t.Cleanup(func() { config.AppConfig.Storage = storage })
+	config.AppConfig.Storage = config.StorageSection{CodesDir: t.TempDir(), SharedWriteEnabled: true}
+	path := fmt.Sprintf("/api/product-versions/%d/", v.ID)
+	check := func(method, action, token string, product uint, body any, want int) string {
+		t.Helper()
+		w := doProdReq(r, method, path+action, token, product, body)
+		if w.Code != want {
+			t.Fatalf("%s %s 得到 %d %s", method, action, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	type item = map[string]any
+	pin := item{"platform_repo_id": repo.ID, "ref_type": "TAG", "enabled": true, "branch_or_tag": "release"}
+	batch := func(xs ...item) item { return item{"items": xs} }
+	check("PUT", "overrides", viewer, pid, batch(pin), 403)
+	check("PUT", "overrides", admin, b.Product.ID, batch(pin), 404)
+	check("PUT", "overrides", admin, pid, batch(pin, pin), 400)
+	check("PUT", "overrides", admin, pid, batch(item{"platform_repo_id": repo.ID, "inherit": true, "enabled": false}), 400)
+	check("PUT", "overrides", admin, pid, batch(pin, item{"platform_repo_id": repo.ID + 1, "enabled": false}), 404)
+	check("PUT", "overrides", admin, pid, batch(item{"platform_repo_id": repo.ID, "enabled": true, "ref_type": "TAG", "branch_or_tag": "x..x"}), 400)
+	for _, token := range []string{admin, viewer} {
+		check("POST", "preview", token, pid, item{"cache_policy": "FETCH_MISSING"}, 403)
+	}
+	preview := batch(pin)
+	preview["cache_policy"] = "CACHE_ONLY"
+	got := check("POST", "preview", viewer, pid, preview, 200)
+	for _, want := range []string{"NO_LOCAL_CACHE", "OVERRIDE", "release", `"blocking_count":1`} {
+		if !strings.Contains(got, want) {
+			t.Fatal(got)
+		}
+	}
+	if got := check("GET", "overrides", viewer, pid, nil, 200); !strings.Contains(got, `"items":[]`) {
+		t.Fatal(got)
+	}
+	var n int64
+	if err := db.Model(&models.GitRepo{}).Where("product_id=?", pid).Count(&n).Error; err != nil || n != 0 {
+		t.Fatal("预览不应对齐仓", n, err)
+	}
+	check("PUT", "overrides", admin, pid, batch(pin), 200)
+	if got := check("GET", "overrides", viewer, pid, nil, 200); !strings.Contains(got, "release") {
+		t.Fatal(got)
+	}
+	check("PUT", "overrides", admin, pid, batch(item{"platform_repo_id": repo.ID, "enabled": false}), 200)
+	if got := check("POST", "preview", viewer, pid, item{"cache_policy": "CACHE_ONLY"}, 200); !strings.Contains(got, "EXCLUDED") || !strings.Contains(got, `"blocking_count":0`) {
+		t.Fatal(got)
+	}
+	check("PUT", "overrides", admin, pid, batch(item{"platform_repo_id": repo.ID, "inherit": true}), 200)
+	if got := check("GET", "overrides", viewer, pid, nil, 200); !strings.Contains(got, `"items":[]`) {
+		t.Fatal(got)
+	}
+	if err := commonAudit.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var logs []commonModels.SysAuditLog
+	if err := db.Where("action=?", "contract_version:overrides").Find(&logs).Error; err != nil || len(logs) != 3 {
+		t.Fatalf("只有三次成功的变更应落审计 %v %d", err, len(logs))
+	}
+	raw, err := json.Marshal(logs)
+	if err != nil || !strings.Contains(string(raw), "release") {
+		t.Fatalf("缺少引用变更值 %v", err)
+	}
+}

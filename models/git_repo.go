@@ -223,7 +223,8 @@ type GitRepo struct {
 	StripPrefixesJSON       datatypes.JSON `gorm:"column:strip_prefixes_json;type:jsonb" json:"strip_prefixes_json,omitempty"`
 	PathRewritesJSON        datatypes.JSON `gorm:"column:path_rewrites_json;type:jsonb" json:"path_rewrites_json,omitempty"`
 	RepoNormalizeConfigJSON datatypes.JSON `gorm:"column:repo_normalize_config_json;type:jsonb" json:"repo_normalize_config_json,omitempty"`
-	ResolvedBranch          string         `gorm:"column:resolved_branch;size:128;not null;default:''" json:"resolved_branch"`
+	ResolvedRefType         string         `gorm:"size:12;default:''" json:"resolved_ref_type"`
+	ResolvedBranch          string         `gorm:"column:resolved_branch;size:255;not null;default:''" json:"resolved_branch"`
 	CollectGlobsJSON        datatypes.JSON `gorm:"column:collect_globs_json;type:jsonb" json:"collect_globs_json,omitempty"`
 	ExcludeGlobsJSON        datatypes.JSON `gorm:"column:exclude_globs_json;type:jsonb" json:"exclude_globs_json,omitempty"`
 	LastFetchedAt           *time.Time     `gorm:"column:last_fetched_at" json:"last_fetched_at,omitempty"`

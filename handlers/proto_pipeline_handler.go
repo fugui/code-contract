@@ -105,7 +105,26 @@ func SyncAllGitReposHandler(c *gin.Context) {
 	broker := GetGlobalSSEBroker()
 	sched := EnsureSyncScheduler(models.DB, decReg, broker)
 
-	job, err := gitclient.RunSyncAllJob(c.Request.Context(), models.DB, sched, &config.AppConfig, req)
+	var job *models.ProtoSyncJob
+	ready, err := models.PoolWritesReady(models.DB)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	if ready || req.VersionID != 0 || req.InputFingerprint != "" {
+		job, err = gitclient.RunVersionCollection(c.Request.Context(), models.DB, config.AppConfig.Storage, req)
+		if err != nil && job == nil {
+			if !handlePipelineLockOrStaleError(c, err) {
+				versionError(c, err)
+			}
+			return
+		}
+		if job != nil && errors.Is(err, gitclient.ErrCollectionIncomplete) {
+			err = nil
+		}
+	} else {
+		job, err = gitclient.RunSyncAllJob(c.Request.Context(), models.DB, sched, &config.AppConfig, req)
+	}
 	if err != nil {
 		if handlePipelineLockOrStaleError(c, err) {
 			return

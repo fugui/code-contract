@@ -50,11 +50,40 @@ func planRef(r models.GitRepo) (string, string) {
 	return branch, commit
 }
 
+// 同名 Tag 与分支不可互换。既核对当前规则，也核对生效源码，直到新分支正式发布。
+func dispatchBlock(db *gorm.DB, r models.GitRepo) (string, error) {
+	if r.VersionID == 0 {
+		return "", nil
+	}
+	var pin models.VersionRepoOverride
+	if err := db.Where("product_id=? AND version_id=? AND platform_repo_id=?", r.ProductID, r.VersionID, r.PlatformRepoID).Limit(1).Find(&pin).Error; err != nil {
+		return "", err
+	}
+	if r.ResolvedRefType == models.RefTag || pin.RefType == models.RefTag {
+		return "固定 Tag 仅供诊断，无法派发分支整改", nil
+	}
+	if pin.ID != 0 && (!pin.Enabled || pin.BranchOrTag != r.ResolvedBranch) {
+		return "单仓覆写已变更，请重新发布后生成整改", nil
+	}
+	return "", nil
+}
+
 // groupRepoFiles 只解析整改责任，不写入服务认领或文件归属。
 func groupRepoFiles(db *gorm.DB, repo models.GitRepo, platform models.ProductRepository, allowRoot bool) ([]responsibilityGroup, []OwnershipGap, error) {
 	var files []models.ProtoFile
 	if err := db.Where("git_repo_id = ? AND NOT is_deleted", repo.ID).Order("repo_file_path,file_path,id").Find(&files).Error; err != nil {
 		return nil, nil, err
+	}
+	reason, err := dispatchBlock(db, repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	if reason != "" {
+		gaps := make([]OwnershipGap, 0, len(files))
+		for _, f := range files {
+			gaps = append(gaps, OwnershipGap{GitRepoID: repo.ID, FilePath: repoFilePath(f), Reason: reason})
+		}
+		return nil, gaps, nil
 	}
 	return groupFiles(files, repo, platform, allowRoot)
 }
@@ -150,6 +179,14 @@ func (g responsibilityGroup) create(tx *gorm.DB, repo models.GitRepo, plan *mode
 	if err := g.plans(tx, repo, plan.Wave).Where("status IN ?", []string{models.RemediationStatusDraft, models.RemediationStatusInReview}).Update("status", models.RemediationStatusSuperseded).Error; err != nil {
 		return err
 	}
+	reason, err := dispatchBlock(tx, repo)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return ErrPlanStale
+	}
+	plan.VersionID = repo.VersionID
 	plan.ResponsibilityElementID = g.elementID
 	plan.ResponsibilityFingerprint = g.fingerprint
 	plan.SubsystemElementID = &g.subsystemID
@@ -163,12 +200,13 @@ type PlanScope struct {
 	HeadSHA      string
 	branch       string
 	productID    uint
+	versionID    uint
 	platformID   uint64
 	fingerprints map[uint]string
 }
 
 func (s PlanScope) Matches(p models.RemediationPlan, verify bool) bool {
-	return s.productID == p.ProductID && s.platformID == p.PlatformRepoID && s.branch == p.TargetBranch &&
+	return s.versionID == p.VersionID && s.productID == p.ProductID && s.platformID == p.PlatformRepoID && s.branch == p.TargetBranch &&
 		(verify || s.HeadSHA == p.BaseCommitSHA) && p.ResponsibilityElementID != 0 && p.ResponsibilityFingerprint != "" &&
 		s.fingerprints[p.ResponsibilityElementID] == p.ResponsibilityFingerprint
 }
@@ -209,12 +247,17 @@ func LoadPlanScopes(ctx context.Context, db *gorm.DB, productID uint, plans []mo
 		if !ok {
 			continue
 		}
+		if reason, err := dispatchBlock(db, r); err != nil {
+			return nil, err
+		} else if reason != "" {
+			continue
+		}
 		groups, _, err := groupFiles(byRepo[r.ID], r, p, cfg.EffectiveAllowRepoRootFallback())
 		if err != nil {
 			return nil, err
 		}
 		branch, commit := planRef(r)
-		s := PlanScope{HeadSHA: commit, branch: branch, productID: productID, platformID: r.PlatformRepoID, fingerprints: map[uint]string{}}
+		s := PlanScope{HeadSHA: commit, branch: branch, productID: productID, versionID: r.VersionID, platformID: r.PlatformRepoID, fingerprints: map[uint]string{}}
 		for _, g := range groups {
 			s.fingerprints[g.elementID] = g.fingerprint
 		}

@@ -29,6 +29,7 @@ const lfsPointerPrefix = "version https://git-lfs.github.com/spec/v1"
 
 // CollectConfig 控制 Stage A pg 目录白名单采集参数。
 type CollectConfig struct {
+	PinnedCommit          string // 版本任务只允许读取已解析的完整 SHA
 	CodesDir              string
 	SharedWriteEnabled    bool
 	CachePolicy           string // CACHE_ONLY | FETCH_MISSING（为空时按仓库 SyncStrategy + SharedWriteEnabled 决定）
@@ -157,7 +158,12 @@ func CollectRepoStageA(ctx context.Context, repo *models.GitRepo, branch string,
 		resolvedBranch string
 		fullRef        string
 	)
-	if strategy == models.GitSyncStrategyLocalCacheOnly {
+	if cfg.PinnedCommit != "" {
+		if !validObjectID(cfg.PinnedCommit) {
+			return nil, ErrNotCommit
+		}
+		resolvedBranch, fullRef = branch, cfg.PinnedCommit
+	} else if strategy == models.GitSyncStrategyLocalCacheOnly {
 		if st, statErr := os.Stat(filepath.Join(localPath, ".git")); statErr != nil || !st.IsDir() {
 			return nil, fmt.Errorf("%w: %s", ErrLocalCacheMissing, localPath)
 		}
@@ -204,6 +210,11 @@ func CollectRepoStageA(ctx context.Context, repo *models.GitRepo, branch string,
 	}
 	defer releaseOnce()
 
+	if cfg.PinnedCommit != "" {
+		if err := verifyObjectCache(ctx, localPath, repo.RepoURL); err != nil {
+			return nil, err
+		}
+	}
 	meta, err := gitsync.ReadCommitMeta(ctx, localPath, fullRef)
 	if err != nil {
 		return nil, err

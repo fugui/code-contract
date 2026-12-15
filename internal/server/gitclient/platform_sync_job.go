@@ -79,18 +79,20 @@ type SyncJobBroadcaster func(evt SyncJobProgressEvent)
 
 // SyncAllRequest 描述全量/局部双按钮异步同步请求。
 type SyncAllRequest struct {
-	ProductID      uint     `json:"product_id"`
-	Scope          string   `json:"scope"`        // ALL | DEPARTMENT | SERVICE_GROUP | FAILED_ONLY | SELECTED
-	CachePolicy    string   `json:"cache_policy"` // CACHE_ONLY | FETCH_MISSING
-	DepartmentID   uint64   `json:"department_id"`
-	ServiceGroup   string   `json:"service_group"`
-	RepoIDs        []uint64 `json:"repo_ids"`
-	ForceRecompile bool     `json:"force_recompile"`
-	SkipCompile    *bool    `json:"skip_compile"` // ADR-29: 默认 true，仅执行 Stage A+B 采集清洗
-	OperatorID     uint     `json:"-"`
-	TriggeredBy    string   `json:"-"`
-	WaitSync       bool     `json:"sync"` // 仅测试或显式等待完成时设为 true
-	AlreadyLocked  bool     `json:"-"`    // 由 RunFullProtoPipeline 透传，避免重复加锁
+	VersionID        uint     `json:"version_id"`
+	InputFingerprint string   `json:"input_fingerprint"`
+	ProductID        uint     `json:"product_id"`
+	Scope            string   `json:"scope"`        // ALL | DEPARTMENT | SERVICE_GROUP | FAILED_ONLY | SELECTED
+	CachePolicy      string   `json:"cache_policy"` // CACHE_ONLY | FETCH_MISSING
+	DepartmentID     uint64   `json:"department_id"`
+	ServiceGroup     string   `json:"service_group"`
+	RepoIDs          []uint64 `json:"repo_ids"`
+	ForceRecompile   bool     `json:"force_recompile"`
+	SkipCompile      *bool    `json:"skip_compile"` // ADR-29: 默认 true，仅执行 Stage A+B 采集清洗
+	OperatorID       uint     `json:"-"`
+	TriggeredBy      string   `json:"-"`
+	WaitSync         bool     `json:"sync"` // 仅测试或显式等待完成时设为 true
+	AlreadyLocked    bool     `json:"-"`    // 由 RunFullProtoPipeline 透传，避免重复加锁
 }
 
 type SubsystemOption struct {

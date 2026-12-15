@@ -51,6 +51,7 @@ storage:
   root: "./data"
   codes_dir: ""               # 为空则取 <root>/codes；同机部署可指向 code-shield 的 codes 目录以复用缓存
   protos_dir: ""              # 为空则取 <root>/protos
+  private_ref_fetch_enabled: false # 仅同机共享目录已部署 ADR-26 两层锁后开启，允许查远端及写私有引用
   shared_write_enabled: false # code-shield 完成两层锁升级并上线前保持 false
 
 # ── Proto 跨仓采集、清理与调度配置 (ADR-26) ──

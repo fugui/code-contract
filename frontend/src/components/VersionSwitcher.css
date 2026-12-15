@@ -24,3 +24,22 @@
   margin: 0;
   color: var(--color-text-secondary);
 }
+
+.contract-version-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.contract-version-repo {
+  border-top: 1px solid var(--color-border-primary);
+  padding-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  align-items: start;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.contract-version-resolution {
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+}

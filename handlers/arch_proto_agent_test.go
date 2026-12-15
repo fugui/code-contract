@@ -59,6 +59,13 @@ func setupRouterAndDB(t *testing.T) (*gin.Engine, *gorm.DB) {
 		FlushPeriod: 20 * time.Millisecond,
 	})
 
+	// 先排空当前测试的异步审计队列，再由 testdb 销毁隔离库。
+	t.Cleanup(func() {
+		if err := commonAudit.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	// 初始化配置
 	config.AppConfig = config.Config{
 		Auth: config.AuthSection{

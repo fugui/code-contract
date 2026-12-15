@@ -9,6 +9,8 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
+	"code-contract/config"
+	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/versions"
 	"code-contract/models"
 	"github.com/gin-gonic/gin"
@@ -19,6 +21,10 @@ func versionError(c *gin.Context, err error) {
 	status, code, msg := http.StatusInternalServerError, "VERSION_ERROR", "读取或保存产品版本失败"
 	var state interface{ SQLState() string }
 	switch {
+	case errors.Is(err, gitclient.ErrFetchDisabled):
+		status, code, msg = 403, "REF_FETCH_DISABLED", err.Error()
+	case errors.Is(err, gitclient.ErrInputChanged):
+		status, code, msg = 409, "RECONCILE_STALE", err.Error()
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		status, code, msg = 404, "VERSION_NOT_FOUND", "当前产品中未找到该版本或仓库"
 	case errors.Is(err, models.ErrInvalidVersion):
@@ -110,4 +116,59 @@ func PatchProductVersion(c *gin.Context) {
 	if id, ok := parseVersionID(c); ok {
 		changeProductVersion(c, id)
 	}
+}
+
+func GetVersionOverrides(c *gin.Context) {
+	id, ok := parseVersionID(c)
+	if !ok {
+		return
+	}
+	items, err := versions.ListOverrides(models.DB.WithContext(c.Request.Context()), GetProductID(c), id)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+func PutVersionOverrides(c *gin.Context) {
+	id, ok := parseVersionID(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		Items []versions.OverrideChange `json:"items"`
+	}
+	if !bindVersionInput(c, &input) {
+		return
+	}
+	before, after, err := versions.SaveOverrides(models.DB.WithContext(c.Request.Context()), GetProductID(c), id, input.Items)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	recordAudit(c, "contract_version:overrides", commonModels.AuditLevelP1, "批量维护版本仓库覆写", "product_version", uint64(id), strconv.Itoa(int(id)), gin.H{"items": before}, gin.H{"items": after})
+	c.JSON(http.StatusOK, gin.H{"items": after})
+}
+func PreviewProductVersion(c *gin.Context) {
+	id, ok := parseVersionID(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		Items       []versions.OverrideChange `json:"items"`
+		CachePolicy string                    `json:"cache_policy"`
+	}
+	if !bindVersionInput(c, &input) {
+		return
+	}
+	if input.CachePolicy == models.SyncCachePolicyFetchMissing && !isCurrentUserAdmin(commonAuth.GetUserContext(c)) {
+		versionError(c, gitclient.ErrFetchDisabled)
+		return
+	}
+	m, err := gitclient.PreviewVersion(c.Request.Context(), models.DB, config.AppConfig.Storage, GetProductID(c), id, input.CachePolicy, input.Items)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, m)
 }
