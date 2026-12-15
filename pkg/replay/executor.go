@@ -91,6 +91,8 @@ func (e *ReplayExecutor) AttachCSGSandboxReport(taskID uint64, report *agentprot
 	if report == nil && errCode == "" {
 		return
 	}
+	sanitizeSandboxReport(report)
+	cleanErrCode := cleanReplayStr(errCode)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	res, ok := e.taskResults[taskID]
@@ -98,9 +100,20 @@ func (e *ReplayExecutor) AttachCSGSandboxReport(taskID uint64, report *agentprot
 		return
 	}
 	res.CSGSandboxReport = report
-	if errCode != "" {
-		res.ErrorCode = errCode
+	if cleanErrCode != "" {
+		res.ErrorCode = cleanErrCode
 	}
+}
+
+// SaveErrorResult 兜底写入失败结果，避免执行器 panic 或异常中断导致控制面轮询无限等待
+func (e *ReplayExecutor) SaveErrorResult(taskID uint64, errMsg string) {
+	msg := cleanReplayStr(errMsg)
+	e.saveResult(taskID, &agentproto.ReplayTaskResultResp{
+		TaskID:              taskID,
+		Status:              "ERROR",
+		ObservedEgressCalls: []agentproto.ObservedEgressCall{},
+		Details:             msg,
+	})
 }
 
 // Execute 执行重放任务
@@ -729,7 +742,94 @@ func (e *ReplayExecutor) GetResult(taskID uint64) (*agentproto.ReplayTaskResultR
 }
 
 func (e *ReplayExecutor) saveResult(taskID uint64, res *agentproto.ReplayTaskResultResp) {
+	SanitizeReplayTaskResult(res)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.taskResults[taskID] = res
+}
+
+// SanitizeReplayTaskResult 清洗重放任务结果中的所有字符串字段，清除 NUL 与非法 UTF-8 序列
+func SanitizeReplayTaskResult(res *agentproto.ReplayTaskResultResp) {
+	if res == nil {
+		return
+	}
+	res.Status = cleanReplayStr(res.Status)
+	res.Details = cleanReplayStr(res.Details)
+	res.ErrorCode = cleanReplayStr(res.ErrorCode)
+	for i := range res.Items {
+		res.Items[i].ServiceName = cleanReplayStr(res.Items[i].ServiceName)
+		res.Items[i].Operation = cleanReplayStr(res.Items[i].Operation)
+		res.Items[i].SNO = cleanReplayStr(res.Items[i].SNO)
+		res.Items[i].Status = cleanReplayStr(res.Items[i].Status)
+		res.Items[i].ActualRspHex = cleanReplayStr(res.Items[i].ActualRspHex)
+		res.Items[i].ErrorMessage = cleanReplayStr(res.Items[i].ErrorMessage)
+		for j := range res.Items[i].ActualRspSegsHex {
+			res.Items[i].ActualRspSegsHex[j] = cleanReplayStr(res.Items[i].ActualRspSegsHex[j])
+		}
+		sanitizeMockTraceEvents(res.Items[i].MockTrace)
+	}
+	sanitizeMockTraceEvents(res.MockEvents)
+	for i := range res.ObservedEgressCalls {
+		res.ObservedEgressCalls[i].ServiceName = cleanReplayStr(res.ObservedEgressCalls[i].ServiceName)
+		res.ObservedEgressCalls[i].Operation = cleanReplayStr(res.ObservedEgressCalls[i].Operation)
+		res.ObservedEgressCalls[i].DstAddr = cleanReplayStr(res.ObservedEgressCalls[i].DstAddr)
+		res.ObservedEgressCalls[i].MatchStatus = cleanReplayStr(res.ObservedEgressCalls[i].MatchStatus)
+	}
+	sanitizeSandboxReport(res.CSGSandboxReport)
+}
+
+func sanitizeMockTraceEvents(events []agentproto.MockTraceEvent) {
+	for i := range events {
+		events[i].SNO = cleanReplayStr(events[i].SNO)
+		events[i].ServiceName = cleanReplayStr(events[i].ServiceName)
+		events[i].Operation = cleanReplayStr(events[i].Operation)
+		events[i].Tier = cleanReplayStr(events[i].Tier)
+		events[i].HitKind = cleanReplayStr(events[i].HitKind)
+		events[i].PeerAddr = cleanReplayStr(events[i].PeerAddr)
+		events[i].ErrorMessage = cleanReplayStr(events[i].ErrorMessage)
+		for j := range events[i].HealedFields {
+			events[i].HealedFields[j] = cleanReplayStr(events[i].HealedFields[j])
+		}
+	}
+}
+
+func sanitizeSandboxReport(rep *agentproto.CSGSandboxReport) {
+	if rep == nil {
+		return
+	}
+	rep.Strategy = agentproto.CSGReplayStrategy(cleanReplayStr(string(rep.Strategy)))
+	rep.CSGAddr = cleanReplayStr(rep.CSGAddr)
+	rep.MockCSGAddr = cleanReplayStr(rep.MockCSGAddr)
+	rep.ErrorCode = cleanReplayStr(rep.ErrorCode)
+	rep.ErrorMessage = cleanReplayStr(rep.ErrorMessage)
+	rep.ResolvedDialAddr = cleanReplayStr(rep.ResolvedDialAddr)
+	rep.ResolvedTransport = cleanReplayStr(rep.ResolvedTransport)
+	rep.ResolvedCSGEndpoint = cleanReplayStr(rep.ResolvedCSGEndpoint)
+	rep.ResolvedTenantRoot = cleanReplayStr(rep.ResolvedTenantRoot)
+	rep.ResolveSource = cleanReplayStr(rep.ResolveSource)
+	rep.RegisteredDialAddr = cleanReplayStr(rep.RegisteredDialAddr)
+	rep.AdaptationNote = cleanReplayStr(rep.AdaptationNote)
+	for i := range rep.SandboxSubscribedSvcs {
+		rep.SandboxSubscribedSvcs[i] = cleanReplayStr(rep.SandboxSubscribedSvcs[i])
+	}
+	for i := range rep.SandboxPublishedSvcs {
+		rep.SandboxPublishedSvcs[i] = cleanReplayStr(rep.SandboxPublishedSvcs[i])
+	}
+	for i := range rep.UnpublishedStubs {
+		rep.UnpublishedStubs[i] = cleanReplayStr(rep.UnpublishedStubs[i])
+	}
+	for i := range rep.Resolutions {
+		rep.Resolutions[i].ServiceName = cleanReplayStr(rep.Resolutions[i].ServiceName)
+		rep.Resolutions[i].Strategy = cleanReplayStr(rep.Resolutions[i].Strategy)
+		rep.Resolutions[i].OriginalAddr = cleanReplayStr(rep.Resolutions[i].OriginalAddr)
+		rep.Resolutions[i].EffectiveAddr = cleanReplayStr(rep.Resolutions[i].EffectiveAddr)
+		rep.Resolutions[i].Note = cleanReplayStr(rep.Resolutions[i].Note)
+	}
+	for i := range rep.Candidates {
+		rep.Candidates[i].ServiceName = cleanReplayStr(rep.Candidates[i].ServiceName)
+		rep.Candidates[i].DialAddr = cleanReplayStr(rep.Candidates[i].DialAddr)
+		rep.Candidates[i].RawAddr = cleanReplayStr(rep.Candidates[i].RawAddr)
+		rep.Candidates[i].Transport = cleanReplayStr(rep.Candidates[i].Transport)
+		rep.Candidates[i].WorkDir = cleanReplayStr(rep.Candidates[i].WorkDir)
+	}
 }

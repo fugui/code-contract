@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -1058,7 +1059,13 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 	}
 
 	// 异步执行重放 (与 EgressProxy 共享同一 matcher 实例，退出时幂等卸载 CSG 桩并释放 REPLAY 租约)
+	itemCount := len(req.IngressItems)
+	if itemCount == 0 {
+		itemCount = len(req.IngressRequests)
+	}
 	go func() {
+		startAt := time.Now()
+		log.Printf("[Agent][Replay] start task_id=%d strategy=%s items=%d timeout_ms=%d", req.TaskID, req.CSGStrategy, itemCount, req.TimeoutMs)
 		defer func() {
 			s.finishCSGSim(simCtrl, req.TaskID)
 			s.mu.Lock()
@@ -1071,7 +1078,23 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 			s.mu.Unlock()
 			close(doneCh)
 		}()
-		_, _ = s.replayExec.ExecuteWithMatcher(context.Background(), req, matcher)
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[Agent][Replay] panic task_id=%d elapsed_ms=%d err=%v\n%s",
+					req.TaskID, time.Since(startAt).Milliseconds(), rec, string(debug.Stack()))
+				s.replayExec.SaveErrorResult(req.TaskID, fmt.Sprintf("replay executor panic: %v", rec))
+			}
+		}()
+		res, execErr := s.replayExec.ExecuteWithMatcher(context.Background(), req, matcher)
+		if execErr != nil && res == nil {
+			log.Printf("[Agent][Replay] failed task_id=%d elapsed_ms=%d err=%v", req.TaskID, time.Since(startAt).Milliseconds(), execErr)
+			s.replayExec.SaveErrorResult(req.TaskID, execErr.Error())
+			return
+		}
+		if res != nil {
+			log.Printf("[Agent][Replay] done task_id=%d status=%s elapsed_ms=%d mock_hit=%d mock_miss=%d",
+				req.TaskID, res.Status, time.Since(startAt).Milliseconds(), res.MockHitCount, res.MockMissCount)
+		}
 	}()
 
 	var initialReport *agentproto.CSGSandboxReport

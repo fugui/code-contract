@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -553,12 +554,26 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithCtx(
 	extraIgnorePaths []string,
 	initialReports ...*agentproto.CSGSandboxReport,
 ) {
+	startAt := time.Now()
+	persistedTerminal := false
 	defer func() {
 		// 释放租约
 		_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID)
 	}()
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[Replay] 任务 %d 评估阶段发生 panic: %v", task.ID, rec)
+			s.markTaskFailed(task.ID, fmt.Sprintf("重放结果评估异常: %v", rec))
+			persistedTerminal = true
+			return
+		}
+		if !persistedTerminal {
+			s.markTaskFailed(task.ID, "重放结果评估异常中止，已按失败收敛")
+		}
+	}()
 
 	if err := s.advanceReplay(task.ID, map[string]any{"lifecycle_state": "INJECTING", "started_at": time.Now()}); err != nil {
+		persistedTerminal = true
 		return
 	}
 
@@ -573,6 +588,7 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithCtx(
 		select {
 		case <-ctx.Done():
 			s.markTaskFailed(task.ID, "等待重放执行超时")
+			persistedTerminal = true
 			return
 		case <-ticker.C:
 			pReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
@@ -580,12 +596,16 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithCtx(
 				pReq.Header.Set(agentproto.HeaderClaimCode, targetProc.Agent.ClaimCode)
 			}
 			pResp, pErr := s.httpClient.Do(pReq)
-			if pErr == nil && pResp.StatusCode == http.StatusOK {
-				var res agentproto.ReplayTaskResultResp
-				if decErr := json.NewDecoder(pResp.Body).Decode(&res); decErr == nil {
-					_ = pResp.Body.Close()
-					result = &res
-					goto EVALUATE
+			if pErr == nil {
+				if pResp.StatusCode == http.StatusOK {
+					var res agentproto.ReplayTaskResultResp
+					if decErr := json.NewDecoder(pResp.Body).Decode(&res); decErr == nil {
+						_ = pResp.Body.Close()
+						result = &res
+						log.Printf("[Replay] 任务 %d 拉取执行结果成功: status=%s elapsed_ms=%d mock_hit=%d mock_miss=%d",
+							task.ID, res.Status, time.Since(startAt).Milliseconds(), res.MockHitCount, res.MockMissCount)
+						goto EVALUATE
+					}
 				}
 				_ = pResp.Body.Close()
 			}
@@ -636,25 +656,25 @@ EVALUATE:
 			TaskID:          task.ID,
 			RecordID:        &recID,
 			SeqNo:           int64(i + 1),
-			ServiceName:     rec.ServiceName,
-			Operation:       rec.Operation,
+			ServiceName:     SanitizeTextForPG(rec.ServiceName),
+			Operation:       SanitizeTextForPG(rec.Operation),
 			ResultStatus:    eval.ResultStatus,
 			LatencyUs:       eval.LatencyUs,
 			ActualStatus:    models.U64Numeric(eval.ActualStatus),
 			BaselineStatus:  rec.StatusCode,
 			FailedLayer:     eval.FailedLayer,
-			FieldDiffs:      datatypes.JSON(diffBytes),
-			ActualPayload:   eval.ActualPayload,
+			FieldDiffs:      SanitizeJSONBytesOrEmptyArray(diffBytes),
+			ActualPayload:   SanitizeNullableJSONBytes(eval.ActualPayload),
 			RawActualPacket: eval.RawActualPacket,
-			MockTrace:       datatypes.JSON(mockTraceBytes),
-			ErrorMessage:    eval.ErrorMessage,
+			MockTrace:       SanitizeJSONBytesOrEmptyArray(mockTraceBytes),
+			ErrorMessage:    SanitizeTextForPG(eval.ErrorMessage),
 			CreatedAt:       time.Now(),
 		}
 		if err := s.persistItem(&replayItem); err != nil {
+			persistedTerminal = true
 			return
-		} else {
-			hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, recID, replayItem.ResultStatus, replayItem.LatencyUs)
 		}
+		hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, recID, replayItem.ResultStatus, replayItem.LatencyUs)
 	}
 
 	// 4. 聚合最终状态并持久化 (带 CANCELLED 条件守卫)
@@ -697,27 +717,46 @@ EVALUATE:
 		"passed_requests":       passedCount,
 		"mock_hit_count":        mockHitCount,
 		"mock_miss_count":       mockMissCount,
-		"mock_events":           datatypes.JSON(mockEventsBytes),
+		"mock_events":           SanitizeJSONBytesOrEmptyArray(mockEventsBytes),
 		"violation_count":       violationCount,
-		"observed_egress_calls": datatypes.JSON(observedBytes),
+		"observed_egress_calls": SanitizeJSONBytesOrEmptyArray(observedBytes),
 		"finished_at":           &finishedAt,
 	}
 	if len(sandboxJSON) > 0 {
-		updates["csg_sandbox_report"] = datatypes.JSON(sandboxJSON)
+		if cleanSandbox := SanitizeNullableJSONBytes(sandboxJSON); len(cleanSandbox) > 0 {
+			updates["csg_sandbox_report"] = cleanSandbox
+		}
 	}
 	if result != nil && result.CSGSandboxReport != nil {
 		applySandboxReportToTaskUpdates(updates, nil, result.CSGSandboxReport)
 	}
-	if err := s.advanceReplay(task.ID, updates); err == nil {
+	err := s.advanceReplay(task.ID, updates)
+	persistedTerminal = true
+	if err == nil {
 		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(records), passedCount, mockHitCount, mockMissCount)
 	}
+}
+
+func sanitizeReplayItemForPG(item *models.ReplayItem) {
+	if item == nil {
+		return
+	}
+	item.ServiceName = SanitizeTextForPG(item.ServiceName)
+	item.Operation = SanitizeTextForPG(item.Operation)
+	item.ErrorMessage = SanitizeTextForPG(item.ErrorMessage)
+	item.FieldDiffs = SanitizeJSONBytesOrEmptyArray(item.FieldDiffs)
+	item.MockTrace = SanitizeJSONBytesOrEmptyArray(item.MockTrace)
+	item.AssertionResults = SanitizeJSONBytesOrEmptyArray(item.AssertionResults)
+	item.MockMatchWarnings = SanitizeJSONBytesOrEmptyArray(item.MockMatchWarnings)
+	item.ActualPayload = SanitizeNullableJSONBytes(item.ActualPayload)
 }
 
 // 迟到的结果不能覆盖终态。只有完整写入明细后才发布结论。
 func (s *ReplayScheduler) advanceReplay(id uint64, updates map[string]any) error {
 	tx := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", id).Updates(updates)
 	if tx.Error != nil {
-		s.markTaskFailed(id, "任务状态写入失败")
+		log.Printf("[Replay] 任务 %d 状态写入失败: %v", id, tx.Error)
+		s.markTaskFailed(id, "任务状态写入失败: "+tx.Error.Error())
 		return tx.Error
 	}
 	if tx.RowsAffected == 0 {
@@ -727,9 +766,11 @@ func (s *ReplayScheduler) advanceReplay(id uint64, updates map[string]any) error
 }
 
 func (s *ReplayScheduler) persistItem(item *models.ReplayItem) error {
+	sanitizeReplayItemForPG(item)
 	err := s.db.Create(item).Error
 	if err != nil {
-		s.markTaskFailed(item.TaskID, "重放明细写入失败")
+		log.Printf("[Replay] 任务 %d 明细 (seq=%d) 写入失败: %v", item.TaskID, item.SeqNo, err)
+		s.markTaskFailed(item.TaskID, "重放明细写入失败: "+err.Error())
 	}
 	return err
 }
@@ -740,14 +781,95 @@ func (s *ReplayScheduler) markTaskFailed(taskID uint64, msg string) {
 
 func (s *ReplayScheduler) markTaskFailedWithReport(taskID uint64, msg string, report *agentproto.CSGSandboxReport) {
 	finishedAt := time.Now()
+	cleanMsg := SanitizeTextForPG(msg)
 	updates := map[string]interface{}{
 		"lifecycle_state": "FAILED",
 		"result_status":   models.ReplayResultError,
-		"error_message":   msg,
+		"error_message":   cleanMsg,
 		"finished_at":     &finishedAt,
 	}
 	applySandboxReportToTaskUpdates(updates, nil, report)
-	s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", taskID).Updates(updates)
+	txRes := s.db.Model(&models.ReplayTask{}).
+		Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", taskID).
+		Updates(updates)
+	if txRes.Error != nil {
+		log.Printf("[Replay] 任务 %d 标记 FAILED 失败（尝试降级无报告更新）: %v", taskID, txRes.Error)
+		txRes = s.db.Model(&models.ReplayTask{}).
+			Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", taskID).
+			Updates(map[string]interface{}{
+				"lifecycle_state": "FAILED",
+				"result_status":   models.ReplayResultError,
+				"error_message":   cleanMsg,
+				"finished_at":     &finishedAt,
+			})
+		if txRes.Error != nil {
+			log.Printf("[Replay] 任务 %d 降级标记 FAILED 仍失败: %v", taskID, txRes.Error)
+			return
+		}
+	}
+	if txRes.RowsAffected > 0 {
+		var meta struct {
+			ProductID     uint
+			TotalRequests int
+		}
+		if err := s.db.Model(&models.ReplayTask{}).Select("product_id", "total_requests").Where("id = ?", taskID).Take(&meta).Error; err == nil {
+			hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(
+				meta.ProductID, taskID, "FAILED", models.ReplayResultError, meta.TotalRequests, 0, 0, 0,
+			)
+		}
+	}
+}
+
+// ReconcileStaleTasks 启动时对账：将超时未回收的 ARMED/INJECTING 滞留任务收敛为 FAILED，释放租约并广播 SSE
+func (s *ReplayScheduler) ReconcileStaleTasks(ctx context.Context) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	var candidates []models.ReplayTask
+	if err := s.db.WithContext(ctx).
+		Select("id", "product_id", "agent_id", "timeout_ms", "total_requests", "lifecycle_state", "updated_at").
+		Where("lifecycle_state IN ?", []string{"ARMED", "INJECTING"}).
+		Find(&candidates).Error; err != nil {
+		return 0, err
+	}
+	now := time.Now()
+	reconciled := 0
+	for _, t := range candidates {
+		timeoutMs := t.TimeoutMs
+		if timeoutMs <= 0 {
+			timeoutMs = 30000
+		}
+		staleAfter := time.Duration(timeoutMs)*time.Millisecond + 60*time.Second
+		if now.Sub(t.UpdatedAt) <= staleAfter {
+			continue
+		}
+		finishedAt := now
+		txRes := s.db.WithContext(ctx).Model(&models.ReplayTask{}).
+			Where("id = ? AND lifecycle_state IN ?", t.ID, []string{"ARMED", "INJECTING"}).
+			Updates(map[string]interface{}{
+				"lifecycle_state": "FAILED",
+				"result_status":   models.ReplayResultError,
+				"error_message":   "执行结果回收中断，已按失败收敛",
+				"finished_at":     &finishedAt,
+			})
+		if txRes.Error != nil {
+			log.Printf("[Replay] 启动对账收敛任务 %d 失败: %v", t.ID, txRes.Error)
+			continue
+		}
+		if txRes.RowsAffected > 0 {
+			reconciled++
+			if t.AgentID > 0 {
+				_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{t.AgentID}, models.AgentLeaseReplay, t.ID)
+			}
+			hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(
+				t.ProductID, t.ID, "FAILED", models.ReplayResultError, t.TotalRequests, 0, 0, 0,
+			)
+		}
+	}
+	if reconciled > 0 {
+		log.Printf("[Replay] 启动对账已收敛 %d 个滞留重放任务为 FAILED", reconciled)
+	}
+	return reconciled, nil
 }
 
 // CancelTask 取消正在执行的重放任务
@@ -1566,11 +1688,29 @@ func (s *ReplayScheduler) pollAndEvaluateSuiteReplay(
 	items []models.GoldenSuiteItem,
 	initialReports ...*agentproto.CSGSandboxReport,
 ) error {
+	startAt := time.Now()
+	persistedTerminal := false
 	defer func() {
 		_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID)
 	}()
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[Replay] 套件任务 %d 评估阶段发生 panic: %v", task.ID, rec)
+			s.markTaskFailed(task.ID, fmt.Sprintf("重放结果评估异常: %v", rec))
+			task.LifecycleState = "FAILED"
+			task.ResultStatus = models.ReplayResultError
+			persistedTerminal = true
+			return
+		}
+		if !persistedTerminal {
+			s.markTaskFailed(task.ID, "重放结果评估异常中止，已按失败收敛")
+			task.LifecycleState = "FAILED"
+			task.ResultStatus = models.ReplayResultError
+		}
+	}()
 
 	if err := s.advanceReplay(task.ID, map[string]any{"lifecycle_state": "INJECTING", "started_at": time.Now()}); err != nil {
+		persistedTerminal = true
 		return err
 	}
 
@@ -1584,6 +1724,9 @@ func (s *ReplayScheduler) pollAndEvaluateSuiteReplay(
 		select {
 		case <-ctx.Done():
 			s.markTaskFailed(task.ID, "等待重放执行超时")
+			task.LifecycleState = "FAILED"
+			task.ResultStatus = models.ReplayResultError
+			persistedTerminal = true
 			return ctx.Err()
 		case <-ticker.C:
 			pReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
@@ -1591,12 +1734,16 @@ func (s *ReplayScheduler) pollAndEvaluateSuiteReplay(
 				pReq.Header.Set(agentproto.HeaderClaimCode, targetProc.Agent.ClaimCode)
 			}
 			pResp, pErr := s.httpClient.Do(pReq)
-			if pErr == nil && pResp.StatusCode == http.StatusOK {
-				var res agentproto.ReplayTaskResultResp
-				if decErr := json.NewDecoder(pResp.Body).Decode(&res); decErr == nil {
-					_ = pResp.Body.Close()
-					result = &res
-					goto EVALUATE_SUITE
+			if pErr == nil {
+				if pResp.StatusCode == http.StatusOK {
+					var res agentproto.ReplayTaskResultResp
+					if decErr := json.NewDecoder(pResp.Body).Decode(&res); decErr == nil {
+						_ = pResp.Body.Close()
+						result = &res
+						log.Printf("[Replay] 套件任务 %d 拉取执行结果成功: status=%s elapsed_ms=%d mock_hit=%d mock_miss=%d",
+							task.ID, res.Status, time.Since(startAt).Milliseconds(), res.MockHitCount, res.MockMissCount)
+						goto EVALUATE_SUITE
+					}
 				}
 				_ = pResp.Body.Close()
 			}
@@ -1682,8 +1829,8 @@ EVALUATE_SUITE:
 			SuiteItemID:       &curItemID,
 			RecordID:          nil,
 			SeqNo:             int64(i + 1),
-			ServiceName:       item.ServiceName,
-			Operation:         item.Operation,
+			ServiceName:       SanitizeTextForPG(item.ServiceName),
+			Operation:         SanitizeTextForPG(item.Operation),
 			ResultStatus:      eval.ResultStatus,
 			LatencyUs:         eval.LatencyUs,
 			ActualStatus:      models.U64Numeric(eval.ActualStatus),
@@ -1691,20 +1838,22 @@ EVALUATE_SUITE:
 			FailedLayer:       eval.FailedLayer,
 			VerificationMode:  verMode,
 			ReqFingerprint:    reqFP,
-			AssertionResults:  datatypes.JSON(assertionBytes),
-			MockMatchWarnings: datatypes.JSON(warningBytes),
-			FieldDiffs:        datatypes.JSON(diffBytes),
-			ActualPayload:     eval.ActualPayload,
+			AssertionResults:  SanitizeJSONBytesOrEmptyArray(assertionBytes),
+			MockMatchWarnings: SanitizeJSONBytesOrEmptyArray(warningBytes),
+			FieldDiffs:        SanitizeJSONBytesOrEmptyArray(diffBytes),
+			ActualPayload:     SanitizeNullableJSONBytes(eval.ActualPayload),
 			RawActualPacket:   eval.RawActualPacket,
-			MockTrace:         datatypes.JSON(mockTraceBytes),
-			ErrorMessage:      eval.ErrorMessage,
+			MockTrace:         SanitizeJSONBytesOrEmptyArray(mockTraceBytes),
+			ErrorMessage:      SanitizeTextForPG(eval.ErrorMessage),
 			CreatedAt:         time.Now(),
 		}
 		if err := s.persistItem(&replayItem); err != nil {
+			task.LifecycleState = "FAILED"
+			task.ResultStatus = models.ReplayResultError
+			persistedTerminal = true
 			return err
-		} else {
-			hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, curItemID, replayItem.ResultStatus, replayItem.LatencyUs)
 		}
+		hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, curItemID, replayItem.ResultStatus, replayItem.LatencyUs)
 	}
 
 	finalStatus := AggregateReplayStatus(itemStatuses)
@@ -1740,19 +1889,9 @@ EVALUATE_SUITE:
 	sandboxJSON, violations, _ := verifyObservedWithSandbox(ctx, s.db, task.ArchProcessID, observedCalls, result)
 	violationCount := len(violations)
 
-	task.LifecycleState = "COMPLETED"
-	task.ResultStatus = finalStatus
-	task.FinishedAt = &finishedAt
-	task.TotalRequests = len(items)
-	task.PassedRequests = passedCount
-	task.MockHitCount = mockHitCount
-	task.MockMissCount = mockMissCount
-	task.MockEvents = datatypes.JSON(mockEventsBytes)
-	task.ViolationCount = violationCount
-	task.ObservedEgressCalls = datatypes.JSON(observedBytes)
-	if len(sandboxJSON) > 0 {
-		task.CSGSandboxReport = datatypes.JSON(sandboxJSON)
-	}
+	cleanMockEvents := SanitizeJSONBytesOrEmptyArray(mockEventsBytes)
+	cleanObserved := SanitizeJSONBytesOrEmptyArray(observedBytes)
+	cleanSandbox := SanitizeNullableJSONBytes(sandboxJSON)
 
 	updates := map[string]interface{}{
 		"lifecycle_state":       "COMPLETED",
@@ -1762,21 +1901,43 @@ EVALUATE_SUITE:
 		"passed_requests":       passedCount,
 		"mock_hit_count":        mockHitCount,
 		"mock_miss_count":       mockMissCount,
-		"mock_events":           datatypes.JSON(mockEventsBytes),
+		"mock_events":           cleanMockEvents,
 		"violation_count":       violationCount,
-		"observed_egress_calls": datatypes.JSON(observedBytes),
+		"observed_egress_calls": cleanObserved,
 	}
-	if len(sandboxJSON) > 0 {
-		updates["csg_sandbox_report"] = datatypes.JSON(sandboxJSON)
+	if len(cleanSandbox) > 0 {
+		updates["csg_sandbox_report"] = cleanSandbox
 	}
 	if result != nil && result.CSGSandboxReport != nil {
-		applySandboxReportToTaskUpdates(updates, task, result.CSGSandboxReport)
+		applySandboxReportToTaskUpdates(updates, nil, result.CSGSandboxReport)
 	}
-	if err := s.advanceReplay(task.ID, updates); err == nil {
-		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(items), passedCount, mockHitCount, mockMissCount)
-	} else {
+	err := s.advanceReplay(task.ID, updates)
+	persistedTerminal = true
+	if err != nil {
+		if !errors.Is(err, ErrTaskAlreadyDone) {
+			task.LifecycleState = "FAILED"
+			task.ResultStatus = models.ReplayResultError
+		}
 		return err
 	}
+
+	task.LifecycleState = "COMPLETED"
+	task.ResultStatus = finalStatus
+	task.FinishedAt = &finishedAt
+	task.TotalRequests = len(items)
+	task.PassedRequests = passedCount
+	task.MockHitCount = mockHitCount
+	task.MockMissCount = mockMissCount
+	task.MockEvents = cleanMockEvents
+	task.ViolationCount = violationCount
+	task.ObservedEgressCalls = cleanObserved
+	if len(cleanSandbox) > 0 {
+		task.CSGSandboxReport = cleanSandbox
+	}
+	if result != nil && result.CSGSandboxReport != nil {
+		applySandboxReportToTaskUpdates(nil, task, result.CSGSandboxReport)
+	}
+	hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(items), passedCount, mockHitCount, mockMissCount)
 
 	return nil
 }

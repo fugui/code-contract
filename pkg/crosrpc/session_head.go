@@ -1,8 +1,10 @@
 package crosrpc
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
+	"strings"
 )
 
 // ReqHead CROS RPC 请求会话头 (RPC_REQ_HEAD_S)
@@ -270,12 +272,15 @@ func MngTypeName(mngType uint16) string {
 	}
 }
 
+// CString 读取以 NUL 结尾的 C 定长字符数组：截断至首个 NUL，并将非法 UTF-8 序列替换为 U+FFFD
+func CString(b []byte) string {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		b = b[:i]
+	}
+	return strings.ToValidUTF8(string(b), "\uFFFD")
+}
+
 // cString 辅助读取以 null 结尾的 C 字符数组
 func cString(b []byte) string {
-	for i, c := range b {
-		if c == 0 {
-			return string(b[:i])
-		}
-	}
-	return string(b)
+	return CString(b)
 }

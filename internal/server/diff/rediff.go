@@ -184,10 +184,13 @@ func rediffItem(db *gorm.DB, dec *decoder.Registry, t *models.ReplayTask, it *mo
 		result.ResultStatus = models.ReplayResultError
 		result.ErrorMessage = "缺少原报文或黄金期望"
 	}
-	it.ResultStatus, it.ErrorMessage, it.FailedLayer = result.ResultStatus, result.ErrorMessage, result.FailedLayer
+	it.ResultStatus, it.ErrorMessage, it.FailedLayer = result.ResultStatus, SanitizeTextForPG(result.ErrorMessage), result.FailedLayer
 	it.ActualStatus = models.U64Numeric(result.ActualStatus)
-	it.ActualPayload = result.ActualPayload
-	it.FieldDiffs, _ = json.Marshal(result.FieldDiffs)
-	it.AssertionResults, _ = json.Marshal(result.AssertionResults)
+	it.ActualPayload = SanitizeNullableJSONBytes(result.ActualPayload)
+	fieldDiffsBytes, _ := json.Marshal(result.FieldDiffs)
+	it.FieldDiffs = SanitizeJSONBytesOrEmptyArray(fieldDiffsBytes)
+	assertionBytes, _ := json.Marshal(result.AssertionResults)
+	it.AssertionResults = SanitizeJSONBytesOrEmptyArray(assertionBytes)
+	sanitizeReplayItemForPG(it)
 	return nil
 }

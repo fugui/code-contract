@@ -2,6 +2,8 @@ package replay
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"os/exec"
 	"strings"
 	"testing"
@@ -243,5 +245,100 @@ func TestScopedMockMatcher_StrictMockMatch_BlocksSeqAndGlobalFallback(t *testing
 	resSeq, err := matcher.MatchAndHealWithDst(missLive, "")
 	if err != nil || resSeq.Result != MatchHitScopedSeq {
 		t.Fatalf("expected MatchHitScopedSeq when StrictMockMatch=false, got res=%+v err=%v", resSeq, err)
+	}
+}
+
+func TestScopedMockMatcher_DirtyNulAndGarbageInFixedBuffer(t *testing.T) {
+	dirtySvcBytes := []byte("SyncControlService-SCMA_MAIN_M\x0027:50.03429216] [EVENT] [wal] [20")
+	dirtyOpBytes := []byte("SCQueueActionA\x00clofData.cpp:1054] \xff\xfe[100] [7f2fa5a53f88")
+
+	injectDirtyHeader := func(pkt []byte) {
+		// 先填满非零脏字节，再写入带 NUL 尾巴的值，模拟 C++ 未清零栈/堆内存
+		for i := 24 + 8; i < 24+136; i++ {
+			pkt[i] = 0xAA
+		}
+		copy(pkt[24+8:24+72], dirtySvcBytes)
+		copy(pkt[24+72:24+136], dirtyOpBytes)
+	}
+
+	traceBuff := [16]byte{1, 2, 3, 4}
+	payload := []byte(`{"tick":1}`)
+
+	// 1. 干净 Mock 规则入池后，携带 NUL+脏尾巴的实时帧必须仍能命中（不能被脏串击穿为 MOCK_MISS）
+	matcher := NewScopedMockMatcher()
+	matcher.SetActiveRecordID(10)
+	cleanReq := buildTestReqPacket(1, "SyncControlService-SCMA_MAIN_M", "SCQueueActionA", crosrpc.ReqTypeSync, traceBuff, 1000, payload)
+	cleanRsp := buildTestRspPacket(1, crosrpc.MsgTypeRsp, 156, "SyncControlService-SCMA_MAIN_M", "SCQueueActionA", 0, []byte("ok-rsp"))
+	if err := matcher.RegisterScopedDownstreamRule(10, agentproto.MockRuleDownstream{
+		ReqPacket:  cleanReq,
+		RspPackets: [][]byte{cleanRsp},
+	}); err != nil {
+		t.Fatalf("RegisterScopedDownstreamRule failed: %v", err)
+	}
+
+	liveDirtyHit := buildTestReqPacket(101, "", "", crosrpc.ReqTypeSync, traceBuff, 2000, payload)
+	injectDirtyHeader(liveDirtyHit)
+
+	hitRes, err := matcher.MatchAndHealWithDst(liveDirtyHit, "10.29.92.80:17239")
+	if err != nil {
+		t.Fatalf("MatchAndHealWithDst hit failed: %v", err)
+	}
+	if hitRes.Result != MatchHitScoped {
+		t.Fatalf("expected MatchHitScoped despite dirty tail after NUL, got %s", hitRes.Result)
+	}
+	if hitRes.ServiceName != "SyncControlService-SCMA_MAIN_M" || hitRes.Operation != "SCQueueActionA" {
+		t.Fatalf("unexpected cleaned names: svc=%q op=%q", hitRes.ServiceName, hitRes.Operation)
+	}
+
+	// 2. 未命中分支 (MOCK_MISS) 产出的 MockEvents / ObservedEgressCalls / MissRecords 不得包含 \x00 或 \u0000
+	liveDirtyMiss := buildTestReqPacket(102, "", "", crosrpc.ReqTypeSync, traceBuff, 3000, []byte(`{"tick":2}`))
+	injectDirtyHeader(liveDirtyMiss)
+	missRes, err := matcher.MatchAndHealWithDst(liveDirtyMiss, "10.29.92.80:17239")
+	if err != nil || missRes.Result != MatchMiss {
+		t.Fatalf("expected MatchMiss, got res=%+v err=%v", missRes, err)
+	}
+	if missRes.ServiceName != "SyncControlService-SCMA_MAIN_M" || missRes.Operation != "SCQueueActionA" {
+		t.Fatalf("unexpected miss names: svc=%q op=%q", missRes.ServiceName, missRes.Operation)
+	}
+
+	// 3. Oneway 帧也必须截断至首个 NUL
+	liveDirtyOneway := buildTestReqPacket(103, "", "", crosrpc.ReqTypeOneway, traceBuff, 4000, []byte(`{"oneway":true}`))
+	injectDirtyHeader(liveDirtyOneway)
+	owRes, err := matcher.MatchAndHealWithDst(liveDirtyOneway, "10.29.92.80:17239")
+	if err != nil || owRes.Result != MatchOneway {
+		t.Fatalf("expected MatchOneway, got res=%+v err=%v", owRes, err)
+	}
+	if owRes.ServiceName != "SyncControlService-SCMA_MAIN_M" || owRes.Operation != "SCQueueActionA" {
+		t.Fatalf("unexpected oneway names: svc=%q op=%q", owRes.ServiceName, owRes.Operation)
+	}
+
+	// 4. 最小构造帧（非标准魔术字，触发 ParsePacket 回退分支）同样不得保留 NUL 脏尾巴
+	minDirty := make([]byte, len(liveDirtyMiss))
+	copy(minDirty, liveDirtyMiss)
+	copy(minDirty[0:7], []byte("BADMAGI"))
+	binary.BigEndian.PutUint16(minDirty[20:22], 256)
+	minRes, err := matcher.MatchAndHealWithDst(minDirty, "10.29.92.80:17239")
+	if err != nil || minRes.Result != MatchMiss {
+		t.Fatalf("expected MatchMiss on fallback frame, got res=%+v err=%v", minRes, err)
+	}
+	if minRes.ServiceName != "SyncControlService-SCMA_MAIN_M" || minRes.Operation != "SCQueueActionA" {
+		t.Fatalf("fallback path kept dirty tail: svc=%q op=%q", minRes.ServiceName, minRes.Operation)
+	}
+
+	eventsJSON, _ := json.Marshal(matcher.MockEvents())
+	observedJSON, _ := json.Marshal(matcher.ObservedEgressCalls())
+	missJSON, _ := json.Marshal(matcher.MissRecords())
+	for label, raw := range map[string][]byte{
+		"mock_events":           eventsJSON,
+		"observed_egress_calls": observedJSON,
+		"miss_records":          missJSON,
+	} {
+		s := string(raw)
+		if strings.Contains(s, `\u0000`) || strings.ContainsRune(s, 0) {
+			t.Fatalf("%s JSON contains NUL escape: %s", label, s)
+		}
+		if strings.Contains(s, "clofData.cpp") || strings.Contains(s, "27:50.03429216") {
+			t.Fatalf("%s JSON leaked dirty buffer tail: %s", label, s)
+		}
 	}
 }

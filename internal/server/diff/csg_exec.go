@@ -19,7 +19,6 @@ import (
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -469,23 +468,24 @@ func applySandboxReportToTaskUpdates(updates map[string]interface{}, task *model
 		return
 	}
 	if raw, err := json.Marshal(report); err == nil && len(raw) > 0 {
-		j := datatypes.JSON(raw)
-		if updates != nil {
-			updates["csg_sandbox_report"] = j
-		}
-		if task != nil {
-			task.CSGSandboxReport = j
+		if j := SanitizeNullableJSONBytes(raw); len(j) > 0 {
+			if updates != nil {
+				updates["csg_sandbox_report"] = j
+			}
+			if task != nil {
+				task.CSGSandboxReport = j
+			}
 		}
 	}
-	resolvedCSG := strings.TrimSpace(report.ResolvedCSGEndpoint)
+	resolvedCSG := SanitizeTextForPG(strings.TrimSpace(report.ResolvedCSGEndpoint))
 	if resolvedCSG == "" {
-		resolvedCSG = strings.TrimSpace(report.CSGAddr)
+		resolvedCSG = SanitizeTextForPG(strings.TrimSpace(report.CSGAddr))
 	}
-	resolveSource := strings.TrimSpace(report.ResolveSource)
-	resolvedDialAddr := strings.TrimSpace(report.ResolvedDialAddr)
-	resolvedTransport := strings.TrimSpace(report.ResolvedTransport)
+	resolveSource := SanitizeTextForPG(strings.TrimSpace(report.ResolveSource))
+	resolvedDialAddr := SanitizeTextForPG(strings.TrimSpace(report.ResolvedDialAddr))
+	resolvedTransport := SanitizeTextForPG(strings.TrimSpace(report.ResolvedTransport))
 	resolvedPID := report.ResolvedPID
-	registeredDialAddr := strings.TrimSpace(report.RegisteredDialAddr)
+	registeredDialAddr := SanitizeTextForPG(strings.TrimSpace(report.RegisteredDialAddr))
 	dialTargetAdapted := report.DialTargetAdapted
 
 	if updates != nil {
@@ -516,7 +516,7 @@ func extractSandboxInfo(result *agentproto.ReplayTaskResultResp) ([]byte, []stri
 	if err != nil {
 		return nil, result.CSGSandboxReport.SandboxSubscribedSvcs
 	}
-	return raw, result.CSGSandboxReport.SandboxSubscribedSvcs
+	return SanitizeNullableJSONBytes(raw), result.CSGSandboxReport.SandboxSubscribedSvcs
 }
 
 func verifyObservedWithSandbox(

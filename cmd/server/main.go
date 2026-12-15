@@ -100,7 +100,7 @@ func main() {
 	handlers.ResetGlobalHubManager(hubMgr)
 
 	// 5. 初始化协同录制双轨管道与双层 Diff 重放调度引擎
-	assembler, orchestrator, _ := handlers.InitRecorderAndDiff(models.DB, decoderReg)
+	assembler, orchestrator, replaySched := handlers.InitRecorderAndDiff(models.DB, decoderReg)
 
 	// 6. 执行主控启动恢复流水线与后台心跳探活 (ADR-03)
 	rootCtx, rootCancel := context.WithCancel(context.Background())
@@ -143,6 +143,13 @@ func main() {
 	}
 	if err := orchestrator.RestoreRecordings(rootCtx); err != nil {
 		log.Printf("[%s] 恢复录制失败: %v", config.ServiceName, err)
+	}
+	if replaySched != nil {
+		if reconciled, recErr := replaySched.ReconcileStaleTasks(rootCtx); recErr != nil {
+			log.Printf("[%s] 重放滞留任务启动对账失败: %v", config.ServiceName, recErr)
+		} else if reconciled > 0 {
+			log.Printf("[%s] 重放滞留任务启动对账收敛 %d 条", config.ServiceName, reconciled)
+		}
 	}
 	go orchestrator.WatchRecordings(rootCtx)
 	hubMgr.StartHeartbeatLoop(rootCtx)

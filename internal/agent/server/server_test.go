@@ -20,6 +20,7 @@ import (
 	"code-contract/pkg/crosrpc"
 	"code-contract/pkg/csgdlink"
 	"code-contract/pkg/csgmock"
+	"code-contract/pkg/replay"
 	"code-contract/pkg/transport"
 )
 
@@ -862,4 +863,80 @@ func TestHandleExecuteReplay_ADR37_G3WaitingProc_D4PIDGuard_DualTenantMeshAndDri
 		t.Fatalf("unexpected D5 csg_sandbox_report in 200 OK: %+v", okResp.CSGSandboxReport)
 	}
 	srv.PurgeAll()
+}
+
+func TestAgentReplayResultSanitizationAndPanicRecovery(t *testing.T) {
+	exec := replay.NewReplayExecutor()
+
+	// 1. 验证 SaveErrorResult 清除 NUL 与非法 UTF-8，且能产出干净 JSON
+	exec.SaveErrorResult(7701, "boom\x00tail\xff")
+	resErr, ok := exec.GetResult(7701)
+	if !ok || resErr == nil {
+		t.Fatalf("expected saved error result for task 7701")
+	}
+	if resErr.Status != "ERROR" || strings.ContainsRune(resErr.Details, 0) || !strings.Contains(resErr.Details, "\uFFFD") {
+		t.Fatalf("unexpected sanitized error result: %+v", resErr)
+	}
+
+	// 2. 验证 SanitizeReplayTaskResult + AttachCSGSandboxReport 彻底清除嵌套 NUL 与非法 UTF-8
+	sample := &agentproto.ReplayTaskResultResp{
+		TaskID:  7702,
+		Status:  "MOCK_MISS\x00x",
+		Details: "detail\x00y",
+		Items: []agentproto.ReplayItemDetail{
+			{
+				RecordID:     1,
+				ServiceName:  "Svc\x00Dirty",
+				Operation:    "Op\x00Dirty",
+				ErrorMessage: "err\x00tail\xfe",
+				MockTrace: []agentproto.MockTraceEvent{
+					{ServiceName: "Sub\x00Dirty", Operation: "Call\x00Tail", PeerAddr: "127.0.0.1:9000\x00"},
+				},
+			},
+		},
+		MockEvents: []agentproto.MockTraceEvent{
+			{ServiceName: "Sub\x00Dirty", Operation: "Call\x00Tail"},
+		},
+		ObservedEgressCalls: []agentproto.ObservedEgressCall{
+			{ServiceName: "Sub\x00Dirty", Operation: "Call\x00Tail", DstAddr: "10.0.0.1:80\x00"},
+		},
+	}
+	replay.SanitizeReplayTaskResult(sample)
+	rawBytes, err := json.Marshal(sample)
+	if err != nil {
+		t.Fatalf("marshal sanitized result failed: %v", err)
+	}
+	if strings.Contains(string(rawBytes), `\u0000`) || strings.ContainsRune(string(rawBytes), 0) {
+		t.Fatalf("sanitized ReplayTaskResultResp still contains NUL: %s", string(rawBytes))
+	}
+
+	// 3. 验证 handleGetReplayResult 返回清洗后的 AttachCSGSandboxReport 结果
+	srv, err := NewAgentServer(AgentServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		AllowIPs:   []string{"127.0.0.1/32"},
+		ClaimCode:  "test-claim",
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer failed: %v", err)
+	}
+	srv.replayExec.SaveErrorResult(7703, "ok\x00tail")
+	srv.replayExec.AttachCSGSandboxReport(7703, &agentproto.CSGSandboxReport{
+		Strategy:     agentproto.CSGStrategyPassthrough,
+		ErrorMessage: "report\x00dirty",
+		Candidates:   []agentproto.DialTargetCandidate{{ServiceName: "Svc\x00Tail", DialAddr: "127.0.0.1:1000\x00"}},
+	}, "ERR\x00CODE")
+
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+	req := httptest.NewRequest(http.MethodGet, "/agent/v1/replays/7703/result", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set(agentproto.HeaderClaimCode, "test-claim")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from handleGetReplayResult, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `\u0000`) {
+		t.Fatalf("HTTP result still contains NUL escape: %s", rec.Body.String())
+	}
 }

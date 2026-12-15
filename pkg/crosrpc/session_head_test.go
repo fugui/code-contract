@@ -87,3 +87,50 @@ func TestSessionHead_V03_V04_ServerTimingAndBackwardsCompatibility(t *testing.T)
 		t.Errorf("V02 expected ServerRecvTime and ServerSendTime == 0, got %d, %d", h02.ServerRecvTime, h02.ServerSendTime)
 	}
 }
+
+func TestCString(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []byte
+		want string
+	}{
+		{
+			name: "empty",
+			in:   nil,
+			want: "",
+		},
+		{
+			name: "clean trailing nuls",
+			in:   []byte("SyncControlService-SCMA_MAIN_M\x00\x00\x00\x00"),
+			want: "SyncControlService-SCMA_MAIN_M",
+		},
+		{
+			name: "nul followed by dirty C buffer tail",
+			in:   []byte("SyncControlService-SCMA_MAIN_M\x0027:50.03429216] [EVENT] [wal] [20"),
+			want: "SyncControlService-SCMA_MAIN_M",
+		},
+		{
+			name: "nul followed by binary garbage",
+			in:   []byte("SCQueueActionA\x00clofData.cpp:1054]\xff\xfe\x80"),
+			want: "SCQueueActionA",
+		},
+		{
+			name: "invalid utf8 before nul replaced with U+FFFD",
+			in:   []byte{'S', 'v', 'c', 0xff, 'A', 0x00, 't', 'a', 'i', 'l'},
+			want: "Svc\uFFFDA",
+		},
+		{
+			name: "full 64 bytes without nul",
+			in:   []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+			want: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CString(tc.in); got != tc.want {
+				t.Fatalf("CString(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

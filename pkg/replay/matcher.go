@@ -1,18 +1,25 @@
 package replay
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
 )
+
+func cleanReplayStr(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
+}
 
 var (
 	ErrInvalidFrame = errors.New("crosrpc invalid frame")
@@ -248,6 +255,9 @@ func (m *ScopedMockMatcher) AddScopedMockWithTag(recordID uint64, service, opera
 		m.scopedMocks[recordID] = pool
 	}
 
+	service = cleanReplayStr(service)
+	operation = cleanReplayStr(operation)
+	dstTag = cleanReplayStr(dstTag)
 	baseMethodKey := service + ":" + operation
 	methodKey := baseMethodKey
 	if dstTag != "" {
@@ -270,6 +280,9 @@ func (m *ScopedMockMatcher) AddGlobalFallbackWithTag(service, operation, dstTag 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	service = cleanReplayStr(service)
+	operation = cleanReplayStr(operation)
+	dstTag = cleanReplayStr(dstTag)
 	baseMethodKey := service + ":" + operation
 	methodKey := baseMethodKey
 	if dstTag != "" {
@@ -360,9 +373,11 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	dstAddr = cleanReplayStr(dstAddr)
+	dstTag = cleanReplayStr(dstTag)
 	if dstTag == "" && m.endpointTags != nil && dstAddr != "" {
 		if tag, ok := m.endpointTags[dstAddr]; ok {
-			dstTag = tag
+			dstTag = cleanReplayStr(tag)
 		}
 	}
 
@@ -396,17 +411,28 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 		return &MatchResult{Result: MatchMiss}, nil
 	}
 
-	// 提取请求类型
+	// 提取请求类型、ServiceName、Operation 与 Payload 偏移（优先走 crosrpc.ParsePacket 单一权威解析，失败时兼容最小帧并用 CString 截断）
 	var reqType uint8
-	if len(liveReq) > 24+136 {
-		reqType = liveReq[24+136]
-	}
-
-	// 提取 ServiceName 与 Operation
 	var serviceName, operation string
-	if len(liveReq) >= 24+136 {
-		serviceName = string(bytes.TrimRight(liveReq[24+8:24+72], "\x00"))
-		operation = string(bytes.TrimRight(liveReq[24+72:24+136], "\x00"))
+	var payloadOffset int
+	if parsed, pErr := crosrpc.ParsePacket(liveReq); pErr == nil && parsed != nil && parsed.Req != nil {
+		reqType = parsed.Req.ReqType
+		serviceName = cleanReplayStr(parsed.Req.ServiceName)
+		operation = cleanReplayStr(parsed.Req.Operation)
+		payloadOffset = parsed.PayloadOffset
+	} else {
+		if len(liveReq) > 24+136 {
+			reqType = liveReq[24+136]
+		}
+		if len(liveReq) >= 24+136 {
+			serviceName = crosrpc.CString(liveReq[24+8 : 24+72])
+			operation = crosrpc.CString(liveReq[24+72 : 24+136])
+		}
+		headLen := int(liveReq[20])<<8 | int(liveReq[21])
+		if headLen == 0 && len(liveReq) >= 28 {
+			headLen = int(liveReq[26])<<8 | int(liveReq[27])
+		}
+		payloadOffset = 24 + headLen
 	}
 	baseMethodKey := serviceName + ":" + operation
 
@@ -424,11 +450,6 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 	}
 
 	// 计算 Payload SHA256
-	headLen := int(liveReq[20])<<8 | int(liveReq[21])
-	if headLen == 0 && len(liveReq) >= 28 {
-		headLen = int(liveReq[26])<<8 | int(liveReq[27])
-	}
-	payloadOffset := 24 + headLen
 	var payload []byte
 	if len(liveReq) > payloadOffset {
 		payload = liveReq[payloadOffset:]
@@ -536,10 +557,10 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 
 func (m *ScopedMockMatcher) recordObservedCallLocked(serviceName, operation, dstAddr, matchStatus string) {
 	key := observedCallKey{
-		serviceName: serviceName,
-		operation:   operation,
-		dstAddr:     dstAddr,
-		matchStatus: matchStatus,
+		serviceName: cleanReplayStr(serviceName),
+		operation:   cleanReplayStr(operation),
+		dstAddr:     cleanReplayStr(dstAddr),
+		matchStatus: cleanReplayStr(matchStatus),
 	}
 	if _, exists := m.observedCalls[key]; !exists {
 		m.observedOrder = append(m.observedOrder, key)
