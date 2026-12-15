@@ -1,5 +1,7 @@
 # 架构与活体契约治理 (`code-contract`) 系统总体架构与主从协同设计
 
+[产品版本契约池设计](./10-product-contract-pools.md) 说明 ADR-41 涉及的范围、发布与恢复边界。
+
 - **文档编号**：`01-system-architecture.md`
 - **文档版本**：v1.17.0（M1~M57 已交付，依据 `ADR-35` 规划 `M58 ~ M60`：业务仓 Proto 源码源头整改 Plan → Approve → Apply → Verify 闭环，保持 `code-contract` 对业务仓只读边界、全产品域 `product_id` 强隔离与 `cmd/agent` 九包防腐红线不变）
 - **更新日期**：2026-12-07
