@@ -40,10 +40,10 @@
 
 ## M73 流水线、读取与下线
 
-- `POST /git-repos/sync-all`、`/git-repos/batch-sync`、`/git-repos/:id/sync`、`/proto-governance/reconcile-pool`、`/proto-pipeline/run`、`/proto-pipeline/publish` 返回有效产品、版本及任务 ID。续跑须指向原任务。`/proto-pipeline/publish-runs/:runId/approve-breaking` 和 `confirm` 绑定候选、输入指纹及生效基线。缺少完整候选或校验过期均拒绝。
+- `POST /git-repos/sync-all`、`/git-repos/batch-sync`、`/git-repos/:id/sync`、`/proto-governance/reconcile-pool`、`/proto-pipeline/run`、`/proto-pipeline/publish` 返回有效产品、版本及任务 ID。从收敛阶段续跑带 `sync_job_id`，从发布阶段续跑带 `pool_reconcile_run_id`。子集仅补本池候选，不能指定临时分支或单独激活其中一个 Bundle。`/proto-pipeline/publish-runs/:runId/approve-breaking` 和 `confirm` 绑定候选、输入指纹及生效基线。审批须提交全部受影响的 `schema_ids` 和至少八字的 `breaking_reason`。`POST /proto-pipeline/publish-runs/:runId/cancel` 可取消待审或预览候选。缺少完整候选或校验过期均拒绝。候选有效期 24 小时，运行中由池锁保护，启动及每 15 分钟对账清理。
 - 任务详情、最近任务、摘要、台账和 `GET /events` 的流水线事件携带同一 `product_id, version_id`。仓库区分最近尝试结果与当前生效提交。源码、契约、文档、搜索、依赖、治理、影响分析和整改均限定同池，按 ID 请求同样校验。
 - `GET /proto-files/:id/versions` 仅返回当前一项。`GET /proto-files/:id/content` 省略 `version` 或精确指定当前修订可读。`prev`、淘汰修订、`GET /proto-files/:id/diff` 返回 410。禁止将新内容作为旧修订返回。
-- 对已授权的旧客户端，`POST /proto-schemas/batch-activate`、`POST /proto-schemas/:id/activate`、`POST /proto-schemas/:id/deactivate`、`DELETE /proto-schemas/:id` 返回 410。单条元数据更新不得改变生效集合。
+- 对已授权的旧客户端，`POST /proto-schemas/batch-activate`、`POST /proto-schemas/:id/activate`、`POST /proto-schemas/:id/deactivate`、`DELETE /proto-schemas/:id` 返回 410。单条元数据更新不得改变生效集合。旧的 `POST /proto-governance/reconcile-runs/:id/rollback-auto-fixes` 直接还原正文的操作返回 410。调整治理规则后从采集阶段重新执行。
 
 ## M74～M75 录制、重放与比较
 

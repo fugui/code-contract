@@ -99,7 +99,11 @@ func BuildSharedBaseMemoryIndex(
 
 	// 挂树仓屏蔽整个工作树，包括未采集、已解绑和停用的仓。目录在工作树缺失时也要检索提交。
 	pinned := make(map[string]models.GitRepo)
+	pinnedOnly := false
 	for _, repo := range repos {
+		if repo.VersionID != 0 {
+			pinnedOnly = true
+		}
 		if repo.PlatformRepoID == SystemSharedBasePlatformRepoID || fallbackCodesDir == "" {
 			continue
 		}
@@ -110,6 +114,9 @@ func BuildSharedBaseMemoryIndex(
 		abs, err := filepath.Abs(local)
 		if err != nil {
 			return nil, err
+		}
+		if previous, exists := pinned[abs]; exists && repo.VersionID > 0 && previous.LastCollectedCommit != repo.LastCollectedCommit {
+			return nil, ErrRefConflict
 		}
 		pinned[abs] = repo
 	}
@@ -164,7 +171,21 @@ func BuildSharedBaseMemoryIndex(
 	}
 
 	// 通道 B 兜底基座目录（include / ltcommon / simulator 等），支持单层与 <Group>/<Repo> 两层目录，仅在显式根目录外补充扫描
-	if strings.TrimSpace(fallbackCodesDir) != "" {
+	if pinnedOnly {
+		// 版本池只能从清单中的提交收割，裸缓存和工作树必须产生相同结果。
+		var dirs []string
+		for dir := range pinned {
+			dirs = append(dirs, dir)
+		}
+		sort.Strings(dirs)
+		for i, dir := range dirs {
+			name := strings.ToLower(filepath.Base(dir))
+			if strings.Contains(name, "include") || strings.Contains(name, "ltcommon") || strings.Contains(name, "simulator") {
+				addRoot(filepath.Join(dir, "include"), 1000+2*i, false)
+				addRoot(dir, 1001+2*i, false)
+			}
+		}
+	} else if strings.TrimSpace(fallbackCodesDir) != "" {
 		absCodes, err := filepath.Abs(fallbackCodesDir)
 		if err == nil {
 			if entries, rErr := os.ReadDir(absCodes); rErr == nil {
@@ -237,7 +258,7 @@ func BuildSharedBaseMemoryIndex(
 			}
 			rawItems = append(rawItems, items...)
 		}
-		if _, ok := pinnedRoot(pinned, root.absDir); ok {
+		if _, ok := pinnedRoot(pinned, root.absDir); pinnedOnly || ok {
 			continue
 		}
 		err := filepath.WalkDir(root.absDir, func(p string, d fs.DirEntry, walkErr error) error {

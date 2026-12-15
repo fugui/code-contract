@@ -274,6 +274,7 @@ type GitRepoRedactedDTO struct {
 	StripPrefixes         []string          `json:"strip_prefixes,omitempty"`
 	PathRewrites          map[string]string `json:"path_rewrites,omitempty"`
 	RepoNormalizeConfig   datatypes.JSON    `json:"repo_normalize_config,omitempty"`
+	ResolvedRefType       string            `json:"resolved_ref_type"`
 	ResolvedBranch        string            `json:"resolved_branch"`
 	CollectGlobs          []string          `json:"collect_globs,omitempty"`
 	ExcludeGlobs          []string          `json:"exclude_globs,omitempty"`
@@ -417,6 +418,7 @@ func (g *GitRepo) ToRedactedDTO(bundles ...GitProtoBundle) GitRepoRedactedDTO {
 		StripPrefixes:         g.StripPrefixes(),
 		PathRewrites:          g.PathRewrites(),
 		RepoNormalizeConfig:   g.RepoNormalizeConfigJSON,
+		ResolvedRefType:       g.ResolvedRefType,
 		ResolvedBranch:        g.ResolvedBranch,
 		CollectGlobs:          g.CollectGlobs(),
 		ExcludeGlobs:          g.ExcludeGlobs(),
@@ -478,6 +480,7 @@ func (g GitRepo) PathRewrites() map[string]string {
 
 // GitProtoBundle 实体 #21：Monorepo 多独立 Proto 子目录 / 编译打包单元 (1:N 归属 GitRepo)
 type GitProtoBundle struct {
+	AutoDiscovered          bool           `gorm:"default:false" json:"-"`
 	VersionID               uint           `gorm:"default:0;index;uniqueIndex:uk_contract_git_bundle_target,priority:2" json:"version_id"`
 	ID                      uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID               uint           `gorm:"not null;default:0;uniqueIndex:uk_contract_git_bundle_target,priority:1;index:idx_contract_git_bundle_product" json:"product_id"`

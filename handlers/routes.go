@@ -205,6 +205,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/proto-pipeline/publish-runs/:runId", GetProtoPublishRunHandler)
 			prodAdmin.POST("/proto-pipeline/publish-runs/:runId/approve-breaking", ApproveBreakingPublishRunHandler)
 			prodAdmin.POST("/proto-pipeline/publish-runs/:runId/confirm", ConfirmPreviewPublishRunHandler)
+			prodAdmin.POST("/proto-pipeline/publish-runs/:runId/cancel", poolGone)
 			prod.GET("/proto-pipeline/archived-external-schemas", ListArchivedExternalSchemasHandler)
 			prodAdmin.POST("/proto-schemas/:id/deactivate", DeactivateProtoSchema)
 			prodAdmin.DELETE("/proto-schemas/:id", DeleteProtoSchema)

@@ -76,6 +76,9 @@ func main() {
 		log.Fatalf("[%s] 初始化数据库失败: %v", config.ServiceName, err)
 	}
 
+	if err := gitclient.RecoverVersionPools(context.Background(), models.DB, config.AppConfig.Storage); err != nil {
+		log.Fatalf("[%s] 恢复契约池失败: %v", config.ServiceName, err)
+	}
 	// 3. 初始化异步操作审计引擎
 	commonAudit.Init(models.DB)
 

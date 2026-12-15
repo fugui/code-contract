@@ -29,7 +29,7 @@ type PoolPreflight struct {
 	Missing, Detached                                                                       []uint64
 }
 
-var poolTables = []string{"git_repos", "git_proto_bundles", "proto_governance_configs", "proto_import_owners", "proto_schemas", "proto_operations", "proto_sync_jobs", "proto_pool_reconcile_runs", "proto_publish_runs", "proto_pipeline_runs", "remediation_plans", "check_reports", "breaking_change_events", "mr_check_runs", "ci_gate_runs"}
+var poolTables = []string{"git_repos", "git_proto_bundles", "proto_governance_configs", "proto_import_owners", "proto_schemas", "proto_operations", "proto_sync_jobs", "proto_pool_reconcile_runs", "proto_publish_runs", "proto_pipeline_runs", "remediation_plans", "check_reports", "breaking_change_events", "mr_check_runs", "ci_gate_runs", "pool_candidates"}
 var jobTables = []string{"proto_sync_jobs", "proto_pool_reconcile_runs", "proto_publish_runs", "proto_pipeline_runs", "mr_check_runs", "ci_gate_runs"}
 
 // InspectContractPools 只读预检，分支、导入归属与生效摘要可随升级备份核对。

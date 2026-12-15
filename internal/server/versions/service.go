@@ -124,6 +124,9 @@ func ChangeVersion(db *gorm.DB, pid, id uint, req Change) (before, after models.
 			if err := checkArchivable(tx, pid, id); err != nil {
 				return err
 			}
+			if err := tx.Delete(&models.ContractCandidate{}, "version_id=?", id).Error; err != nil {
+				return err
+			}
 		}
 		if after.IsDefault && current.ID != id {
 			if err := tx.Model(&current).Updates(map[string]any{"is_default": false, "config_revision": gorm.Expr("config_revision+1")}).Error; err != nil {

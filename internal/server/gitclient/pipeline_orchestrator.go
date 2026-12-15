@@ -498,6 +498,32 @@ func BuildPipelineOverviewForProduct(ctx context.Context, db *gorm.DB, cfg *conf
 		Where("product_id = ? AND is_active = true AND source_type IN ?", productID, []string{models.ProtoSourceUploadPB, models.ProtoSourceOnlineCompile}).
 		Count(&out.Stage4.ArchivedActiveCount).Error
 
+	if vid := models.PoolID(db); vid != 0 {
+		var candidate models.ContractCandidate
+		if err := db.Omit("data").Where("version_id=? AND expires_at>?", vid, time.Now()).Limit(1).Find(&candidate).Error; err != nil {
+			return nil, err
+		}
+		v, err := models.ResolveProductVersion(db, productID, vid, false)
+		if err != nil {
+			return nil, err
+		}
+		if candidate.VersionID != 0 {
+			if v.ConfigRevision != candidate.ConfigRevision || v.ActiveFingerprint != candidate.Baseline {
+				out.NormalizeStale = true
+				out.NormalizeStaleReasons = []string{"配置或生效指纹已更新，请从采集阶段重新执行"}
+			} else if candidate.ReconcileRunID == 0 {
+				out.ReconcileStale = true
+				out.ReconcileStaleReasons = []string{"本次候选尚未完成全池收敛"}
+			} else {
+				out.PublishStale = true
+				out.PublishStaleReasons = []string{"本次候选尚未生效"}
+				if candidate.PublishRunID == latestPub.ID {
+					out.Stage4.BreakingBlockedCount = int64(latestPub.BreakingBlockedCount)
+				}
+			}
+		}
+		return out, nil
+	}
 	// Stale 漂移判定（ADR-29 §2.2.1 5 条规则）
 	if out.GovernanceConfigSHA256 != "" {
 		if latestReconcile.ID > 0 && latestReconcile.ConfigSHA256 != "" && latestReconcile.ConfigSHA256 != out.GovernanceConfigSHA256 {

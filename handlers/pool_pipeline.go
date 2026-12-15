@@ -1,0 +1,266 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	commonModels "code-common/backend/models"
+	"code-contract/config"
+	"code-contract/internal/server/gitclient"
+	"code-contract/models"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+var versionActions = map[string]string{
+	"git-repos/sync-all": "COLLECT", "git-repos/batch-sync": "COLLECT", "git-repos/:id/sync": "COLLECT", "git-repos/:id/re-normalize": "COLLECT",
+	"proto-governance/apply-and-renormalize": "COLLECT", "proto-governance/reconcile-pool": "RECONCILE",
+	"proto-pipeline/run": "RUN", "proto-pipeline/publish": "PUBLISH",
+	"proto-pipeline/publish-runs/:runId/approve-breaking": "APPROVE", "proto-pipeline/publish-runs/:runId/confirm": "CONFIRM", "proto-pipeline/publish-runs/:runId/cancel": "CANCEL",
+}
+
+type poolPipelineRequest struct {
+	gitclient.SyncAllRequest
+	FromStage      string                         `json:"from_stage"`
+	PublishMode    string                         `json:"publish_mode"`
+	SyncJobID      uint64                         `json:"sync_job_id"`
+	ReconcileRunID uint64                         `json:"pool_reconcile_run_id"`
+	SourceRunID    uint64                         `json:"reconcile_run_id"`
+	SchemaIDs      []uint64                       `json:"schema_ids"`
+	BundleIDs      []uint64                       `json:"bundle_ids"`
+	BundleID       uint64                         `json:"bundle_id"`
+	Branch         string                         `json:"branch"`
+	BreakingReason string                         `json:"breaking_reason"`
+	Config         *gitclient.GovernanceConfigDoc `json:"config"`
+}
+
+func (p *poolPipelineRequest) source(db *gorm.DB, pid, vid uint) (uint, error) {
+	if p.SourceRunID != 0 {
+		if p.ReconcileRunID != 0 && p.ReconcileRunID != p.SourceRunID {
+			return 0, models.ErrInvalidVersion
+		}
+		p.ReconcileRunID = p.SourceRunID
+	}
+	for _, ref := range []struct {
+		model any
+		id    uint64
+	}{{&models.ProtoSyncJob{}, p.SyncJobID}, {&models.ProtoPoolReconcileRun{}, p.ReconcileRunID}} {
+		if ref.id == 0 {
+			continue
+		}
+		var row struct{ VersionID uint }
+		if err := db.Model(ref.model).Select("version_id").Where("product_id=? AND id=?", pid, ref.id).Take(&row).Error; err != nil {
+			return 0, err
+		}
+		if row.VersionID == 0 || vid != 0 && vid != row.VersionID {
+			return 0, gorm.ErrRecordNotFound
+		}
+		vid = row.VersionID
+	}
+	return vid, nil
+}
+
+// 在 RBAC 及资源归属校验后接管所有版本流水线写入口，长任务不复用 HTTP 事务。
+func handlePoolPipeline(c *gin.Context, db *gorm.DB, pid, vid uint, path, action string) {
+	var p poolPipelineRequest
+	if err := c.ShouldBindJSON(&p); err != nil && !errors.Is(err, io.EOF) {
+		versionError(c, models.ErrInvalidVersion)
+		return
+	}
+	if p.VersionID != 0 && vid != 0 && p.VersionID != vid {
+		versionError(c, gorm.ErrRecordNotFound)
+		return
+	}
+	if p.VersionID != 0 {
+		vid = p.VersionID
+	}
+	vid, err := p.source(db, pid, vid)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	v, err := models.ResolveProductVersion(db, pid, vid, true)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	c.Set(poolVersionKey, v)
+	p.ProductID = pid
+	p.VersionID = v.ID
+	p.OperatorID, p.TriggeredBy = currentOperatorName(c)
+	if p.Branch != "" {
+		c.JSON(400, gin.H{"error": "请在产品版本中设置分支或仓库覆写"})
+		return
+	}
+	if p.BundleID != 0 {
+		p.BundleIDs = append(p.BundleIDs, p.BundleID)
+	}
+	if len(p.BundleIDs) > 0 {
+		var count int64
+		q := db.Model(&models.GitProtoBundle{}).Where("version_id=? AND id IN ?", v.ID, p.BundleIDs)
+		if id := c.Param("id"); id != "" {
+			q = q.Where("git_repo_id=?", id)
+		}
+		if err := q.Count(&count).Error; err != nil {
+			versionError(c, err)
+			return
+		}
+		if count != int64(len(p.BundleIDs)) {
+			versionError(c, gorm.ErrRecordNotFound)
+			return
+		}
+	}
+	if id := c.Param("id"); id != "" {
+		n, _ := strconv.ParseUint(id, 10, 63)
+		p.RepoIDs = []uint64{n}
+	}
+	if len(p.RepoIDs) > 0 && action == "COLLECT" {
+		p.Scope = models.SyncJobScopeSelected
+	}
+	if path == "proto-governance/apply-and-renormalize" && p.Config != nil {
+		err = models.WithPool(db, pid, v.ID, func(tx *gorm.DB) error {
+			res := tx.Model(&models.ProductVersion{}).Where("id=? AND status=? AND config_revision=?", v.ID, models.VersionActive, v.ConfigRevision).Update("config_revision", gorm.Expr("config_revision+1"))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return gitclient.ErrInputChanged
+			}
+			_, _, _, err := gitclient.SaveGovernanceConfigForProduct(c.Request.Context(), tx, pid, *p.Config, p.TriggeredBy)
+			return err
+		})
+		if err != nil {
+			versionError(c, err)
+			return
+		}
+	}
+	runID, _ := strconv.ParseUint(c.Param("runId"), 10, 63)
+	if action == "APPROVE" {
+		if len([]rune(strings.TrimSpace(p.BreakingReason))) < 8 {
+			c.JSON(400, gin.H{"error": gitclient.ErrInvalidBreakingReason.Error()})
+			return
+		}
+		var pub models.ProtoPublishRun
+		if err = db.Where("version_id=?", v.ID).First(&pub, runID).Error; err != nil {
+			versionError(c, err)
+			return
+		}
+		var d gitclient.PublishRunDetails
+		if err = json.Unmarshal(pub.DetailsJSON, &d); err != nil {
+			versionError(c, err)
+			return
+		}
+		var expected []uint64
+		for _, item := range d.BreakingItems {
+			expected = append(expected, item.SchemaID)
+		}
+		slices.Sort(expected)
+		slices.Sort(p.SchemaIDs)
+		if len(expected) == 0 || !slices.Equal(expected, p.SchemaIDs) {
+			c.JSON(400, gin.H{"error": "须一次审批本次整池发布涉及的全部破坏性变更"})
+			return
+		}
+	}
+	req := gitclient.VersionRunRequest{
+		SyncAllRequest: p.SyncAllRequest,
+		Action:         action,
+		FromStage:      strings.ToUpper(strings.TrimSpace(p.FromStage)),
+		PublishMode:    p.PublishMode,
+		SyncJobID:      p.SyncJobID,
+		ReconcileRunID: p.ReconcileRunID,
+		PublishRunID:   runID,
+	}
+	async := !p.WaitSync && (action == "COLLECT" || action == "RUN" || action == "RECONCILE")
+	res, err := submitPoolRun(c.Request.Context(), models.DB, config.AppConfig.Storage, req, async)
+	if err != nil {
+		if handlePipelineLockOrStaleError(c, err) {
+			return
+		}
+		if errors.Is(err, gitclient.ErrCollectionIncomplete) {
+			c.JSON(409, gin.H{"error": err.Error(), "code": "COLLECTION_INCOMPLETE", "result": res})
+			return
+		}
+		versionError(c, err)
+		return
+	}
+	code := http.StatusOK
+	if async || action == "COLLECT" {
+		code = http.StatusAccepted
+	}
+	var id uint64
+	if res.Pipeline != nil {
+		id = res.Pipeline.ID
+	} else if res.Publish != nil {
+		id = res.Publish.ID
+	} else if res.Reconcile != nil {
+		id = res.Reconcile.ID
+	} else if res.Sync != nil {
+		id = res.Sync.ID
+	} else {
+		id = runID
+	}
+	recordAudit(c, "contract_proto_pipeline:"+strings.ToLower(action), commonModels.AuditLevelP1, fmt.Sprintf("管理员 [%s] 操作版本 #%d 整池任务 #%d %s %s", p.TriggeredBy, v.ID, id, action, p.BreakingReason), "product_version", uint64(v.ID), v.VersionCode, nil, gin.H{"job_id": id, "version_id": v.ID, "product_id": pid})
+	switch action {
+	case "COLLECT":
+		c.JSON(code, res.Sync)
+	case "RUN":
+		c.JSON(code, gin.H{"product_id": pid, "version_id": v.ID, "pipeline_run": res.Pipeline, "lock_holder": gitclient.GetActivePipelineLockHolder(pid, v.ID)})
+	case "RECONCILE":
+		c.JSON(code, gin.H{"product_id": pid, "version_id": v.ID, "run": res.Reconcile, "report": res.Reconcile.ReportJSON})
+	case "CANCEL":
+		c.JSON(code, gin.H{"product_id": pid, "version_id": v.ID, "run_id": runID})
+	default:
+		respondWithPublishRun(c, res.Publish)
+	}
+}
+
+// 异步请求在真正获得池锁并创建首个任务后才返回。只向请求线程传递独立副本。
+func submitPoolRun(ctx context.Context, db *gorm.DB, st config.StorageSection, req gitclient.VersionRunRequest, async bool) (*gitclient.VersionRunResult, error) {
+	if !async {
+		return gitclient.ExecuteVersionPipeline(ctx, db, st, req)
+	}
+	type response struct {
+		result *gitclient.VersionRunResult
+		err    error
+	}
+	ch := make(chan response, 1)
+	go func() {
+		bg, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		sent := false
+		progress := req.Progress
+		req.Progress = func(r gitclient.VersionRunResult) {
+			if progress != nil {
+				progress(r)
+			}
+			if sent || r.Sync == nil && r.Reconcile == nil && r.Publish == nil {
+				return
+			}
+			var copy gitclient.VersionRunResult
+			data, err := json.Marshal(r)
+			if err == nil {
+				err = json.Unmarshal(data, &copy)
+			}
+			sent = true
+			ch <- response{&copy, err}
+		}
+		res, err := gitclient.ExecuteVersionPipeline(bg, db, st, req)
+		if !sent {
+			ch <- response{res, err}
+		}
+	}()
+	select {
+	case r := <-ch:
+		return r.result, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}

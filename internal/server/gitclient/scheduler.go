@@ -70,6 +70,11 @@ func (s *SyncScheduler) TriggerRepoSync(ctx context.Context, repoID uint64, opts
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("SyncScheduler 未初始化")
 	}
+	if ready, err := models.PoolWritesReady(s.db); err != nil {
+		return nil, err
+	} else if ready {
+		return nil, models.ErrVersionConflict
+	}
 	key := fmt.Sprintf("product-%d-repo-%d-%s-%s-%v", opts.ProductID, repoID, strings.TrimSpace(opts.Branch), strings.TrimSpace(opts.CachePolicy), opts.ForceRecompile)
 	val, err, _ := s.sfGroup.Do(key, func() (any, error) {
 		select {
@@ -183,6 +188,15 @@ func (s *SyncScheduler) listReconcileProductIDs(ctx context.Context) ([]uint, er
 }
 
 func (s *SyncScheduler) runTreeReconcileCycle(ctx context.Context) {
+	if ready, err := models.PoolWritesReady(s.db); err != nil || ready {
+		if err == nil {
+			err = RecoverVersionPools(ctx, s.db, s.cfg.Storage)
+		}
+		if err != nil {
+			log.Printf("契约池目录恢复失败 %v", err)
+		}
+		return
+	}
 	pids, err := s.listReconcileProductIDs(ctx)
 	if err != nil {
 		log.Printf("[ProtoTreeReconciler] 查询产品列表失败: %v", err)
@@ -199,6 +213,9 @@ func (s *SyncScheduler) runTreeReconcileCycle(ctx context.Context) {
 }
 
 func (s *SyncScheduler) runPollCycle(ctx context.Context) {
+	if ready, err := models.PoolWritesReady(s.db); err != nil || ready {
+		return
+	}
 	if _, _, _, err := AlignPlatformRepositories(ctx, s.db); err != nil {
 		log.Printf("[SyncScheduler] 对齐平台 repositories 失败: %v", err)
 		return

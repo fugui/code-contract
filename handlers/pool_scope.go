@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"code-contract/config"
+	"code-contract/internal/server/gitclient"
 	"code-contract/models"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -169,7 +171,7 @@ func poolRoute(path string) bool {
 }
 
 func retiredPoolOperation(method, path string) bool {
-	return path == "proto-files/:id/diff" || path == "proto-schemas/batch-activate" || path == "proto-schemas/:id/activate" || path == "proto-schemas/:id/deactivate" || path == "proto-schemas/:id" && method == http.MethodDelete
+	return path == "proto-governance/reconcile-runs/:id/rollback-auto-fixes" || path == "proto-files/:id/diff" || path == "proto-schemas/batch-activate" || path == "proto-schemas/:id/activate" || path == "proto-schemas/:id/deactivate" || path == "proto-schemas/:id" && method == http.MethodDelete
 }
 
 func changesPoolConfig(path, method string) bool {
@@ -177,7 +179,7 @@ func changesPoolConfig(path, method string) bool {
 		return false
 	}
 	switch path {
-	case "git-repos/:id", "git-repos/:id/governance", "git-repos/:id/bundles", "git-repos/:id/bundles/:bundleId", "proto-governance/config", "proto-import-owners", "proto-import-owners/:id", "proto-conflicts/resolve", "proto-ownership/duplicate-supplies/exempt":
+	case "proto-governance/auto-fixes/promote", "git-repos/:id", "git-repos/:id/governance", "git-repos/:id/bundles", "git-repos/:id/bundles/:bundleId", "proto-governance/config", "proto-import-owners", "proto-import-owners/:id", "proto-conflicts/resolve", "proto-ownership/duplicate-supplies/exempt":
 		return true
 	}
 	return false
@@ -222,6 +224,11 @@ func poolScopeMiddleware(c *gin.Context) {
 		}
 		vid = rid
 	}
+	if action, ok := versionActions[path]; ok && c.Request.Method == http.MethodPost {
+		c.Abort()
+		handlePoolPipeline(c, db, pid, vid, path, action)
+		return
+	}
 	if retiredPoolOperation(c.Request.Method, path) {
 		poolGone(c)
 		return
@@ -236,14 +243,22 @@ func poolScopeMiddleware(c *gin.Context) {
 		return
 	}
 	c.Set(poolVersionKey, v)
-	if path == "git-repos/sync-all" {
-		c.Next()
-		return
-	}
+
 	writer := &poolResponse{ResponseWriter: c.Writer, code: 200}
 	rollback := errors.New("请求未通过校验")
 	err = models.WithPool(db, pid, v.ID, func(tx *gorm.DB) error {
-		if c.Request.Method != http.MethodGet {
+		if c.Request.Method == http.MethodGet {
+			// 发布切换在多次读取之间不能插入，确保正文、方法和索引始终属于同一指纹。
+			var snapshot models.ProductVersion
+			if err := tx.Raw("SELECT id,product_id,active_fingerprint,published_at FROM contract_product_versions WHERE id=? AND product_id=? FOR SHARE", v.ID, pid).Take(&snapshot).Error; err != nil {
+				return err
+			}
+			if strings.HasPrefix(path, "proto-files") || strings.HasPrefix(path, "proto-schemas") || strings.HasPrefix(path, "proto-doc") {
+				if err := gitclient.CheckVersionDir(config.AppConfig.Storage, snapshot); err != nil {
+					return err
+				}
+			}
+		} else {
 			// 配置与默认版本切换不能插入同一笔产品写入中。
 			var current models.ProductVersion
 			if err := tx.Raw("SELECT id,status,is_default FROM contract_product_versions WHERE id=? AND product_id=? FOR UPDATE", v.ID, pid).Scan(&current).Error; err != nil {

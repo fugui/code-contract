@@ -1867,7 +1867,7 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 
 [版本设计](./10-product-contract-pools.md) · [升级与演练](../06-ops/01-verification-and-deployment-guide.md#契约池升级预检与恢复)
 
-`OwnModels` 注册 49 项，连同分区表共 50 张自有表。版本配置使用 `contract_product_versions`，按产品与编码唯一。默认值使用每产品局部唯一索引，产品级事务串行化初始化、切换和归档，提交前校验活跃默认数。单仓覆写使用 `contract_version_repo_overrides`，按版本与平台仓 ID 唯一，通过产品、版本复合外键校验归属。平台仓与架构元素仍为软引用。
+`OwnModels` 注册 50 项，连同分区表共 51 张自有表。`contract_pool_candidates` 按版本主键暂存唯一候选，绑定产品、源任务、基线和有效期。压缩内容只用于续跑，替换、失败、超时、取消或发布后清除。版本配置使用 `contract_product_versions`，按产品与编码唯一。默认值使用每产品局部唯一索引，产品级事务串行化初始化、切换和归档，提交前校验活跃默认数。单仓覆写使用 `contract_version_repo_overrides`，按版本与平台仓 ID 唯一，通过产品、版本复合外键校验归属。平台仓与架构元素仍为软引用。
 
 迁移准备阶段允许既有数据暂时缺少版本。正式切换事务回填后，正常产品记录必须携带正版本 ID。仓、Bundle、导入裁决、描述集、方法、文档、检查报告、整改、治理与任务按池保存。文件从仓与 Bundle 继承池。原无归属记录单独隔离。只保留生效内容时，按显式描述集引用或唯一匹配的来源提交核对正文与哈希。歧义时中断升级。
 

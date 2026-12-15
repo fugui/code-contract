@@ -1,0 +1,459 @@
+package gitclient
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"code-contract/internal/server/decoder"
+	"code-contract/internal/server/protodoc"
+	"code-contract/models"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
+	"gorm.io/gorm"
+)
+
+type versionBuild struct {
+	bundles  map[uint64]models.GitProtoBundle
+	schemas  []models.ProtoSchema
+	ops      map[uint64][]models.ProtoOperation
+	commits  map[uint64]string
+	previous map[string]models.ProtoSchema
+	details  PublishRunDetails
+}
+
+func (x *versionRun) compile(ctx context.Context) (*versionBuild, error) {
+	m := x.manifest
+	build := &versionBuild{
+		bundles:  map[uint64]models.GitProtoBundle{},
+		ops:      map[uint64][]models.ProtoOperation{},
+		commits:  map[uint64]string{},
+		previous: map[string]models.ProtoSchema{},
+		details: PublishRunDetails{PublishMode: x.result.Publish.PublishMode,
+			PoolReconcileRunID: x.row.ReconcileRunID,
+			InputFingerprint:   m.InputFingerprint,
+			BlockOnConflict:    true,
+			BundleResults:      []PublishBundleResultItem{}},
+	}
+	for _, item := range m.Items {
+		if item.Status != models.GitRepoProtoStatusExcluded {
+			build.commits[item.RepoID] = item.Commit
+		}
+	}
+	var bundles []models.GitProtoBundle
+	if err := x.db.Where("version_id=?", m.VersionID).Order("id").Find(&bundles).Error; err != nil {
+		return nil, err
+	}
+	for _, b := range bundles {
+		build.bundles[b.ID] = b
+	}
+	provider := decoder.NewInMemoryProtoSourceProvider()
+	files := map[uint64]map[string]string{}
+	paths := map[string]bool{}
+	for _, f := range x.input.Files {
+		if f.IsExternalCopy || f.AliasOf != "" {
+			continue
+		}
+		if paths[f.LogicalPath] || build.bundles[f.BundleID].GitRepoID != f.GitRepoID {
+			return nil, fmt.Errorf("重复路径或 Bundle 归属不符 %s", f.LogicalPath)
+		}
+		paths[f.LogicalPath] = true
+		if err := provider.Put(f.LogicalPath, f.Category, []byte(f.Content)); err != nil {
+			return nil, err
+		}
+		if files[f.BundleID] == nil {
+			files[f.BundleID] = map[string]string{}
+		}
+		files[f.BundleID][f.LogicalPath] = f.Content
+	}
+	var active []models.ProtoSchema
+	if err := x.db.Where("version_id=? AND is_active", m.VersionID).Order("id").Find(&active).Error; err != nil {
+		return nil, err
+	}
+	for _, s := range active {
+		build.previous[s.Name] = s
+	}
+	var next []*descriptorpb.FileDescriptorProto
+	for _, b := range bundles {
+		if len(files[b.ID]) == 0 {
+			continue
+		}
+		out, err := decoder.CompileProtoBundle(ctx, nil, decoder.CompileProtoBundleInput{ProductID: m.ProductID, Name: b.TargetSchemaName, Category: b.Category, Files: files[b.ID], SourceProvider: provider})
+		if err != nil {
+			return nil, fmt.Errorf("%s 编译失败: %w", b.TargetSchemaName, err)
+		}
+		var fds descriptorpb.FileDescriptorSet
+		if err = proto.Unmarshal(out.DescriptorBytes, &fds); err != nil {
+			return nil, err
+		}
+		s := models.ProtoSchema{
+			ID:                 b.ID,
+			ProductID:          m.ProductID,
+			VersionID:          m.VersionID,
+			Name:               b.TargetSchemaName,
+			Version:            1,
+			Category:           b.Category,
+			SourceType:         "GIT_PIPELINE",
+			GitRepoID:          &b.GitRepoID,
+			SourceBundleID:     &b.ID,
+			SourceCommitSHA:    build.commits[b.GitRepoID],
+			CompileInputSHA256: m.InputFingerprint,
+			PublishRunID:       &x.result.Publish.ID,
+			FileName:           b.TargetSchemaName + ".pb",
+			FileSHA256:         fmt.Sprintf("%x", sha256.Sum256(out.DescriptorBytes)),
+			FileSize:           len(out.DescriptorBytes),
+			DescriptorBytes:    out.DescriptorBytes,
+			IsActive:           true,
+			ProtoFileCount:     len(out.OwnProtoFiles),
+			OperationCount:     len(out.Operations),
+			CreatedBy:          x.req.OperatorID,
+		}
+		if old, ok := build.previous[s.Name]; ok {
+			s.Version = old.Version
+			s.Description = old.Description
+			if old.FileSHA256 != s.FileSHA256 {
+				s.Version++
+			}
+		}
+		s.ProtoFiles, _ = json.Marshal(out.OwnProtoFiles)
+		s.ExternalImports, _ = json.Marshal(out.ExternalImports)
+		for _, f := range fds.File {
+			if slices.Contains(out.OwnProtoFiles, f.GetName()) {
+				next = append(next, f)
+				s.ServiceCount += len(f.Service)
+			}
+		}
+		build.schemas = append(build.schemas, s)
+		build.ops[b.ID] = out.Operations
+		build.details.BundleResults = append(build.details.BundleResults, PublishBundleResultItem{BundleID: b.ID, GitRepoID: b.GitRepoID, BundleName: b.BundleName, TargetSchemaName: s.Name, Category: b.Category, Status: models.BundlePublishStatusPending})
+	}
+	if err := (&decoder.Registry{}).CompileTrialPool(build.schemas, build.ops); err != nil {
+		return nil, err
+	}
+	for _, old := range active {
+		var fds descriptorpb.FileDescriptorSet
+		if err := proto.Unmarshal(old.DescriptorBytes, &fds); err != nil {
+			return nil, err
+		}
+		var own []string
+		if len(old.ProtoFiles) != 0 {
+			if err := json.Unmarshal(old.ProtoFiles, &own); err != nil {
+				return nil, err
+			}
+		}
+		var before []*descriptorpb.FileDescriptorProto
+		for _, f := range fds.File {
+			if len(own) == 0 || slices.Contains(own, f.GetName()) {
+				before = append(before, f)
+			}
+		}
+		if rules := decoder.DetectBreakingChanges(before, next); len(rules) > 0 {
+			var b models.GitProtoBundle
+			if old.SourceBundleID != nil {
+				b = build.bundles[*old.SourceBundleID]
+			}
+			build.details.BreakingItems = append(build.details.BreakingItems, PublishBreakingItem{BundleID: b.ID, BundleName: b.BundleName, TargetSchemaName: old.Name, SchemaID: old.ID, Version: old.Version, BreakingRules: rules})
+		}
+	}
+	return build, nil
+}
+
+func (x *versionRun) publish(ctx context.Context) error {
+	m := x.manifest
+	pub := x.result.Publish
+	resume := pub != nil
+	if !resume {
+		pub = &models.ProtoPublishRun{
+			VersionID:          m.VersionID,
+			ProductID:          m.ProductID,
+			InputFingerprint:   m.InputFingerprint,
+			ConfigRevision:     m.ConfigRevision,
+			PoolReconcileRunID: x.row.ReconcileRunID,
+			PublishMode:        x.req.PublishMode,
+			Status:             models.PublishRunStatusRunning,
+			StartedAt:          time.Now().UTC(),
+			TriggeredBy:        x.req.TriggeredBy,
+		}
+		if err := x.db.Create(pub).Error; err != nil {
+			return err
+		}
+		x.result.Publish = pub
+		x.row.PublishRunID = pub.ID
+	}
+	if err := x.progress(models.PipelineStagePublish); err != nil {
+		return err
+	}
+	build, err := x.compile(ctx)
+	if err != nil {
+		return err
+	}
+	pub.TotalBundles = len(build.schemas)
+	pub.BreakingBlockedCount = len(build.details.BreakingItems)
+	now := time.Now().UTC()
+	pub.DurationMs = now.Sub(pub.StartedAt).Milliseconds()
+	pub.FinishedAt = &now
+	if !resume && (pub.PublishMode == models.PublishModePreview || pub.BreakingBlockedCount > 0) {
+		pub.Status = models.PublishRunStatusPreviewReady
+		if pub.BreakingBlockedCount > 0 {
+			pub.Status = models.PublishRunStatusPartialBlocked
+		}
+		pub.DetailsJSON, _ = json.Marshal(build.details)
+		if err = x.db.Save(pub).Error; err != nil {
+			return err
+		}
+		return x.stage()
+	}
+	if pub.BreakingBlockedCount > 0 && x.req.Action != "APPROVE" {
+		return ErrInputChanged
+	}
+	latest, err := PreviewVersion(ctx, x.db, x.st, m.ProductID, m.VersionID, m.CachePolicy, nil)
+	if err != nil {
+		return err
+	}
+	if !x.matches(latest) || latest.BlockingCount != 0 {
+		return ErrInputChanged
+	}
+	if err = x.locked(func(tx *gorm.DB) error {
+		if resume {
+			var count int64
+			if err := tx.Model(&models.ContractCandidate{}).Where("publish_run_id=? AND expires_at>?", pub.ID, time.Now()).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != 1 {
+				return ErrInputChanged
+			}
+		}
+		if err := x.replace(tx, build); err != nil {
+			return err
+		}
+		pub.Status = models.PublishRunStatusCompleted
+		build.details.BreakingAuditCount = pub.BreakingBlockedCount
+		pub.BreakingBlockedCount = 0
+		pub.DetailsJSON, _ = json.Marshal(build.details)
+		if err := tx.Save(pub).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&models.ContractCandidate{}, "version_id=?", m.VersionID).Error; err != nil {
+			return err
+		}
+		if err := rejectReplacedPreviews(tx, m.VersionID); err != nil {
+			return err
+		}
+		manifest, err := json.Marshal(x.input.Manifest)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&models.ProductVersion{}).Where("id=?", m.VersionID).Updates(map[string]any{"current_manifest_json": string(manifest), "published_at": time.Now().UTC(), "active_fingerprint": m.InputFingerprint}).Error
+	}); err != nil {
+		return err
+	}
+	x.committed = true
+	protodoc.InvalidateDocCache(x.db)
+	if err := rebuildVersionDir(x.db.WithContext(context.Background()), x.st, m.ProductID, m.VersionID); err != nil {
+		return fmt.Errorf("%w: %w", ErrPoolUnavailable, err)
+	}
+	return nil
+}
+
+// 描述集字节变更必须使用新 ID，旧方法的忽略规则按池内服务和方法继承。
+func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
+	var ops []models.ProtoOperation
+	if err := tx.Find(&ops).Error; err != nil {
+		return err
+	}
+	ignored := map[[2]string][]byte{}
+	for _, o := range ops {
+		ignored[[2]string{o.ServiceName, o.Operation}] = o.DiffIgnorePaths
+	}
+	keep := map[uint64]bool{}
+	for _, s := range build.schemas {
+		if old := build.previous[s.Name]; old.ID != 0 && s.FileSHA256 == old.FileSHA256 && old.SourceBundleID != nil && *old.SourceBundleID == s.ID {
+			keep[old.ID] = true
+		}
+	}
+	for _, old := range build.previous {
+		if !keep[old.ID] {
+			if err := tx.Delete(&models.ProtoSchema{}, old.ID).Error; err != nil {
+				return err
+			}
+		}
+	}
+	pub := x.result.Publish
+	ids := map[uint64]uint64{}
+	if err := tx.Model(&models.GitProtoBundle{}).Where("version_id=?", pub.VersionID).Updates(map[string]any{"last_schema_id": nil, "pending_breaking_schema_id": nil, "last_sync_commit": "", "last_publish_status": models.BundlePublishStatusPending}).Error; err != nil {
+		return err
+	}
+	var added []models.ProtoSchema
+	for i, s := range build.schemas {
+		bid := s.ID
+		old := build.previous[s.Name]
+		result := &build.details.BundleResults[i]
+		if keep[old.ID] {
+			s.ID = old.ID
+			pub.SkippedCount++
+			result.Status = models.BundlePublishStatusSkippedUnchanged
+			if err := tx.Model(&s).Updates(map[string]any{"source_commit_sha": s.SourceCommitSHA, "compile_input_sha256": s.CompileInputSHA256, "publish_run_id": pub.ID, "category": s.Category}).Error; err != nil {
+				return err
+			}
+		} else {
+			s.ID = 0
+			if err := tx.Create(&s).Error; err != nil {
+				return err
+			}
+			for i := range build.ops[bid] {
+				o := &build.ops[bid][i]
+				o.SchemaID = s.ID
+				o.VersionID = s.VersionID
+				o.ProductID = s.ProductID
+				o.IsActive = true
+				if paths := ignored[[2]string{o.ServiceName, o.Operation}]; len(paths) > 0 {
+					o.DiffIgnorePaths = paths
+				}
+			}
+			if len(build.ops[bid]) > 0 {
+				if err := tx.CreateInBatches(build.ops[bid], 200).Error; err != nil {
+					return err
+				}
+			}
+			added = append(added, s)
+			pub.PublishedCount++
+			result.Status = models.BundlePublishStatusPublished
+		}
+		result.SchemaID = &s.ID
+		result.ActiveSchemaID = &s.ID
+		ids[bid] = s.ID
+		if err := tx.Model(&models.GitProtoBundle{}).Where("id=?", bid).Updates(map[string]any{"last_schema_id": s.ID, "last_sync_commit": s.SourceCommitSHA, "last_sync_at": time.Now(), "last_publish_status": result.Status, "last_publish_run_id": pub.ID}).Error; err != nil {
+			return err
+		}
+	}
+	if err := x.replaceFiles(tx, build, ids); err != nil {
+		return err
+	}
+	reg, err := decoder.NewRegistry(tx)
+	if err != nil {
+		return err
+	}
+	for _, s := range added {
+		symbols, _, err := protodoc.ExtractSymbols(&s, reg.CurrentForProduct(s.ProductID).Files)
+		if err != nil {
+			return err
+		}
+		if len(symbols) > 0 {
+			if err = tx.CreateInBatches(symbols, 200).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint64]uint64) error {
+	m := x.manifest
+	var files []models.ProtoFile
+	if err := tx.Find(&files).Error; err != nil {
+		return err
+	}
+	type fileKey struct {
+		id   uint64
+		path string
+	}
+	old := map[fileKey]models.ProtoFile{}
+	for _, f := range files {
+		if !f.IsDeleted {
+			old[fileKey{f.GitRepoID, f.RepoFilePath}] = f
+		}
+	}
+	if err := tx.Model(&models.ProtoFile{}).Where("NOT is_deleted").Update("is_deleted", true).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&models.GitRepo{}).Where("version_id=?", m.VersionID).Updates(map[string]any{"last_sync_commit": "", "resolved_branch": "", "resolved_ref_type": "", "ref_commit_time": nil}).Error; err != nil {
+		return err
+	}
+	norms := map[uint64]string{}
+	for _, item := range m.Items {
+		if item.Status == models.GitRepoProtoStatusExcluded {
+			continue
+		}
+		norms[item.RepoID] = ExpectedRepoNormalizerVersion(item.repo, &m.doc)
+		if err := tx.Model(&models.GitRepo{}).Where("id=?", item.RepoID).Updates(map[string]any{"last_sync_commit": item.Commit, "resolved_branch": item.Name, "resolved_ref_type": item.Kind, "ref_commit_time": item.CommitTime}).Error; err != nil {
+			return err
+		}
+	}
+	for _, f := range x.input.Files {
+		row := old[fileKey{f.GitRepoID, f.RepoFilePath}]
+		var v models.ProtoFileVersion
+		if row.LatestVersionID != nil {
+			if err := tx.First(&v, *row.LatestVersionID).Error; err != nil {
+				return err
+			}
+		}
+		if v.ID == 0 || v.ContentText != f.Content || v.StageBContentText != f.StageBContent || v.RawContentText != f.RawContent {
+			row.LatestVersionNum++
+		}
+		row.IsDeleted = false
+		row.GitRepoID = f.GitRepoID
+		row.BundleID = f.BundleID
+		row.TargetSchemaName = build.bundles[f.BundleID].TargetSchemaName
+		row.Category = f.Category
+		row.FilePath = f.LogicalPath
+		row.RepoFilePath = f.RepoFilePath
+		row.CleanRelPath = f.CleanRelPath
+		row.PackageName = f.PackageName
+		row.RawBlobSHA = f.RawBlobSHA
+		row.NormalizerVersion = norms[f.GitRepoID]
+		row.PipelineStatus = models.ProtoPipelineNormalized
+		row.QuarantineStage = ""
+		row.StatusReason = ""
+		row.LineMapJSON, _ = json.Marshal(f.LineMap)
+		row.ImportsJSON, _ = json.Marshal(f.Imports)
+		row.SymbolsJSON, _ = json.Marshal(f.Symbols)
+		row.IsExternalCopy = f.IsExternalCopy
+		row.IsUServiceSource = f.IsUServiceSource
+		row.InServiceClosure = f.InServiceClosure
+		row.IsHarvestedBase = f.IsHarvestedBase
+		row.AutoFixCount = f.AutoFixCount
+		row.ContentSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(f.Content)))
+		row.LineCount = countNormalizedLines(f.Content)
+		row.LatestCommitSHA = build.commits[f.GitRepoID]
+		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+		f.ProtoFileID = row.ID
+		v.ProtoFileID = row.ID
+		v.Version = row.LatestVersionNum
+		v.CommitSHA = row.LatestCommitSHA
+		v.RawContentText = f.RawContent
+		v.StageBContentText = f.StageBContent
+		v.ContentText = f.Content
+		v.ContentSHA256 = row.ContentSHA256
+		v.LineCount = row.LineCount
+		v.CommittedAt = time.Now().UTC()
+		v.SchemaID = nil
+		if sid := ids[f.BundleID]; sid != 0 && !f.IsExternalCopy {
+			v.SchemaID = &sid
+		}
+		if err := tx.Save(&v).Error; err != nil {
+			return err
+		}
+		if row.LatestVersionID == nil {
+			if err := tx.Model(&row).Update("latest_version_id", v.ID).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Delete(&models.ProtoFile{}, "is_deleted").Error; err != nil {
+		return err
+	}
+	var run models.ProtoPoolReconcileRun
+	if err := tx.First(&run, x.row.ReconcileRunID).Error; err != nil {
+		return err
+	}
+	out := &PoolReconcileOutput{ProductID: m.ProductID, Files: x.input.Files}
+	if err := json.Unmarshal(run.ReportJSON, &out.Report); err != nil {
+		return err
+	}
+	return syncR3WinnersToImportOwners(tx.Statement.Context, tx, out)
+}

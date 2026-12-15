@@ -1005,6 +1005,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 		return
 	}
 
+	existing.AutoDiscovered = false
 	existing.BundleName = built.BundleName
 	existing.TargetSchemaName = built.TargetSchemaName
 	existing.Category = built.Category

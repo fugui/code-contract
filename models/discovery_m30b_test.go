@@ -22,10 +22,10 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		t.Fatalf("二次幂等 SetupWithDB 失败: %v", err)
 	}
 
-	// 2. 验证核心业务表（ADR-41 M71: 49 张业务表 + contract_settings = 50 张自有表）全部注册且存在
+	// 2. 验证核心业务表（ADR-41 M73: 50 张业务表 + contract_settings = 51 张自有表）全部注册且存在
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 49 {
-		t.Fatalf("BusinessTableNames 期望 49 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
+	if len(bizTables) != 50 {
+		t.Fatalf("BusinessTableNames 期望 50 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
 	}
 
 	allModels := []tabler{

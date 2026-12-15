@@ -9,7 +9,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
-	"time"
 
 	"code-contract/config"
 	"code-contract/internal/server/versions"
@@ -34,10 +33,15 @@ type VersionInput struct {
 	RepoName       string `json:"repo_name"`
 	Status         string `json:"status"`
 	RepoResolution
-	repo    models.GitRepo
-	request ReferenceRequest
+	RepoID   uint64 `json:"git_repo_id"`
+	repo     models.GitRepo
+	inputs   []PoolFileInput
+	selected bool
+	request  ReferenceRequest
 }
 type VersionManifest struct {
+	doc              GovernanceConfigDoc
+	owners           map[string]uint64
 	ProductID        uint           `json:"product_id"`
 	VersionID        uint           `json:"version_id"`
 	ConfigRevision   int            `json:"config_revision"`
@@ -136,6 +140,15 @@ func PreviewVersion(ctx context.Context, db *gorm.DB, st config.StorageSection, 
 		return nil, err
 	}
 	m := &VersionManifest{ProductID: pid, VersionID: vid, ConfigRevision: v.ConfigRevision, Baseline: v.ActiveFingerprint, CachePolicy: policy, Items: []VersionInput{}}
+	m.doc = doc
+	m.owners = map[string]uint64{}
+	for _, o := range owners {
+		m.owners[o.LogicalPath] = o.OwnerBundleID
+	}
+	var bundles []models.GitProtoBundle
+	if err := db.Where("version_id=? AND NOT auto_discovered AND git_repo_id IN (?)", vid, db.Model(&models.GitRepo{}).Select("id").Where("version_id=? AND platform_repo_id<>?", vid, SystemSharedBasePlatformRepoID)).Select("id,git_repo_id,bundle_name,target_schema_name,category,subdir_path,include_dirs_json,entry_files_json,file_globs_json,exclude_globs_json").Order("id").Find(&bundles).Error; err != nil {
+		return nil, err
+	}
 	for _, id := range tree.IDs(0) {
 		p := tree[id]
 		r, ok := repos[id]
@@ -146,7 +159,7 @@ func PreviewVersion(ctx context.Context, db *gorm.DB, st config.StorageSection, 
 		if r.RepoURL == "" {
 			r.RepoURL = strings.TrimSpace(p.HTTPURL)
 		}
-		item := VersionInput{PlatformRepoID: id, RepoName: p.Name, repo: r, Status: models.GitRepoProtoStatusPending}
+		item := VersionInput{PlatformRepoID: id, RepoName: p.Name, RepoID: r.ID, repo: r, Status: models.GitRepoProtoStatusPending}
 		item.request = ReferenceRequest{CodesDir: st.GetCodesDir(), URL: r.RepoURL, Policy: policy, AllowFetch: st.PrivateRefFetchEnabled, Preview: true, Target: v.TargetBranch, Fallbacks: v.FallbackBranches}
 		if pin, ok := pins[id]; ok {
 			item.request.Pin = &pin
@@ -179,7 +192,7 @@ func PreviewVersion(ctx context.Context, db *gorm.DB, st config.StorageSection, 
 	}
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	if err := enc.Encode([]any{"contract-pool/v1", compilerVersions(), pid, vid, v.TargetBranch, v.FallbackBranches, policy, doc, owners, config.EffectiveCollectGlobs(), config.EffectiveExcludeGlobs()}); err != nil {
+	if err := enc.Encode([]any{"contract-pool/v1", compilerVersions(), pid, vid, v.TargetBranch, v.FallbackBranches, policy, doc, owners, bundles, config.EffectiveCollectGlobs(), config.EffectiveExcludeGlobs()}); err != nil {
 		return nil, err
 	}
 	for _, item := range m.Items {
@@ -233,99 +246,9 @@ func (item *VersionInput) collect(ctx context.Context) (*CollectResult, error) {
 
 // RunVersionCollection 在持久化任务前核验预览。失败时仅保存诊断，不修改生效内容。
 func RunVersionCollection(ctx context.Context, db *gorm.DB, st config.StorageSection, req SyncAllRequest) (*models.ProtoSyncJob, error) {
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
+	out, err := ExecuteVersionPipeline(ctx, db, st, VersionRunRequest{Action: "COLLECT", SyncAllRequest: req})
+	if out == nil {
 		return nil, err
 	}
-	if !ready {
-		return nil, models.ErrVersionConflict
-	}
-	if req.Scope != "" && req.Scope != models.SyncJobScopeAll {
-		return nil, models.ErrInvalidVersion
-	}
-	v, err := models.ResolveProductVersion(db, req.ProductID, req.VersionID, true)
-	if err != nil {
-		return nil, err
-	}
-	lk, err := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{ProductID: v.ProductID, VersionID: v.ID, JobType: "SYNC_ALL", Holder: req.TriggeredBy})
-	if err != nil {
-		return nil, err
-	}
-	defer lk.Release()
-	if req.CachePolicy == "" {
-		req.CachePolicy = models.SyncCachePolicyCacheOnly
-	}
-	m, err := PreviewVersion(ctx, db, st, v.ProductID, v.ID, req.CachePolicy, nil)
-	if err != nil {
-		return nil, err
-	}
-	if req.InputFingerprint != "" && req.InputFingerprint != m.InputFingerprint {
-		return nil, ErrInputChanged
-	}
-	job := &models.ProtoSyncJob{ProductID: v.ProductID, VersionID: v.ID, Scope: models.SyncJobScopeAll, CachePolicy: req.CachePolicy, InputFingerprint: m.InputFingerprint, ConfigRevision: m.ConfigRevision, Status: models.SyncJobStatusRunning, TotalRepos: m.TotalRepos, TriggeredBy: req.TriggeredBy, StartedAt: time.Now().UTC()}
-	if err := models.WithProductLock(db, v.ProductID, func(tx *gorm.DB) error {
-		current, e := models.ResolveProductVersion(tx, v.ProductID, v.ID, true)
-		if e != nil {
-			return e
-		}
-		if current.ConfigRevision != m.ConfigRevision || current.ActiveFingerprint != m.Baseline {
-			return ErrInputChanged
-		}
-		return tx.Create(job).Error
-	}); err != nil {
-		return nil, err
-	}
-	m.eachRequired(func(item *VersionInput) {
-		if item.Status != models.GitRepoProtoStatusPending {
-			return
-		}
-		result, e := item.collect(ctx)
-		if e != nil {
-			item.fail(e)
-			return
-		}
-		item.Status = models.GitRepoProtoStatusHasProto
-		if len(result.Files) == 0 {
-			item.Status = models.GitRepoProtoStatusNoProto
-		}
-	})
-	problems := []SyncJobErrorItem{}
-	for _, item := range m.Items {
-		switch item.Status {
-		case models.GitRepoProtoStatusExcluded:
-			continue
-		case models.GitRepoProtoStatusNoProto:
-			job.NoProtoCount++
-		case models.GitRepoProtoStatusHasProto:
-			job.HasProtoCount++
-		default:
-			if item.Status == models.GitRepoProtoStatusNoLocalCache {
-				job.NoCacheCount++
-			} else {
-				job.FailedCount++
-			}
-			problems = append(problems, SyncJobErrorItem{GitRepoID: item.repo.ID, RepoName: item.RepoName, Error: item.Reason})
-		}
-		job.ProcessedRepos++
-	}
-	m.BlockingCount = len(problems)
-	job.Status = models.SyncJobStatusCompleted
-	if m.BlockingCount > 0 {
-		job.Status = models.SyncJobStatusPartialFailed
-		if m.BlockingCount == m.TotalRepos {
-			job.Status = models.SyncJobStatusFailed
-		}
-	}
-	now := time.Now().UTC()
-	job.FinishedAt = &now
-	if job.FilterJSON, err = json.Marshal(m); err != nil {
-		return job, err
-	}
-	if job.ErrorSummaryJSON, err = json.Marshal(problems); err != nil {
-		return job, err
-	}
-	if err := db.Save(job).Error; err != nil {
-		return job, err
-	}
-	return job, checkCollectionComplete(job)
+	return out.Sync, err
 }

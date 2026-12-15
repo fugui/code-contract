@@ -137,6 +137,8 @@ type CompiledOperation struct {
 
 // CompiledRegistry 不可变无锁内存注册表快照
 type CompiledRegistry struct {
+	VersionID         uint
+	Fingerprint       string
 	Files             *protoregistry.Files
 	SchemaFiles       map[uint64]*protoregistry.Files
 	FileClosures      map[string]*protoregistry.Files
@@ -199,6 +201,7 @@ type DecodedFrameResult struct {
 
 // Registry 线程安全无锁 Protobuf 描述集与动态解码中心（支持按 product_id 分池隔离）
 type Registry struct {
+	versioned            bool
 	db                   *gorm.DB
 	compiled             atomic.Pointer[CompiledRegistry] // product_id == 0 快速镜像，兼容旧调用与测试
 	poolsMu              sync.RWMutex
@@ -228,7 +231,7 @@ func (r *Registry) storeCompiledForProduct(productID uint, cr *CompiledRegistry)
 	r.poolsMu.Unlock()
 }
 
-// CurrentForProduct 返回指定产品当前生效的只读 CompiledRegistry 快照（无锁原子读取）。
+// CurrentForProduct 对共享入口复核当前默认池，已固定的任务快照始终无锁读取。
 func (r *Registry) CurrentForProduct(productID uint) *CompiledRegistry {
 	if r == nil {
 		return nil
@@ -239,6 +242,23 @@ func (r *Registry) CurrentForProduct(productID uint) *CompiledRegistry {
 		ptr = r.pools[productID]
 	}
 	r.poolsMu.RUnlock()
+	if r.versioned && productID != 0 {
+		var v models.ProductVersion
+		if err := r.db.Select("id,active_fingerprint").Where("product_id=? AND is_default", productID).Take(&v).Error; err != nil {
+			return nil
+		}
+		if ptr != nil {
+			if cached := ptr.Load(); cached != nil && cached.VersionID == v.ID && cached.Fingerprint == v.ActiveFingerprint {
+				return cached
+			}
+		}
+		if err := r.ReloadProduct(productID); err != nil {
+			return nil
+		}
+		r.poolsMu.RLock()
+		ptr = r.pools[productID]
+		r.poolsMu.RUnlock()
+	}
 	if ptr != nil {
 		return ptr.Load()
 	}
@@ -275,6 +295,13 @@ func NewRegistry(db *gorm.DB) (*Registry, error) {
 	r := &Registry{
 		db:    db,
 		pools: make(map[uint]*atomic.Pointer[CompiledRegistry]),
+	}
+	if db != nil && models.PoolID(db) == 0 && db.Dialector.Name() == "postgres" {
+		ready, err := models.PoolWritesReady(db)
+		if err != nil {
+			return nil, err
+		}
+		r.versioned = ready
 	}
 	if err := r.Reload(); err != nil {
 		return nil, err
@@ -701,7 +728,57 @@ func (r *Registry) ReloadProduct(productID uint) error {
 	return r.reloadProductLocked(productID)
 }
 
+// ForVersion 固定单次任务的只读解码器。返回对象不持有事务或旧池的全局缓存。
+func (r *Registry) ForVersion(pid, vid uint) (*Registry, error) {
+	if r == nil || r.db == nil {
+		return nil, models.ErrInvalidVersion
+	}
+	v, err := models.ResolveProductVersion(r.db, pid, vid, false)
+	if err != nil {
+		return nil, err
+	}
+	var snapshot *CompiledRegistry
+	err = models.WithPool(r.db, pid, v.ID, func(tx *gorm.DB) error {
+		var locked models.ProductVersion
+		if err := tx.Raw("SELECT id,active_fingerprint FROM contract_product_versions WHERE id=? AND product_id=? FOR SHARE", v.ID, pid).Take(&locked).Error; err != nil {
+			return err
+		}
+		scoped := &Registry{db: tx}
+		if err := scoped.loadProduct(pid); err != nil {
+			return err
+		}
+		snapshot = scoped.CurrentForProduct(pid)
+		snapshot.VersionID = locked.ID
+		snapshot.Fingerprint = locked.ActiveFingerprint
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return NewRegistryWithCompiled(pid, snapshot), nil
+}
+
 func (r *Registry) reloadProductLocked(productID uint) error {
+	if productID != 0 && r.versioned {
+		var id uint
+		if err := r.db.Model(&models.ProductVersion{}).Where("product_id=? AND is_default", productID).Pluck("id", &id).Error; err != nil {
+			return err
+		}
+		if id == 0 {
+			r.storeCompiledForProduct(productID, &CompiledRegistry{})
+			return nil
+		}
+		pool, err := r.ForVersion(productID, id)
+		if err != nil {
+			return err
+		}
+		r.storeCompiledForProduct(productID, pool.CurrentForProduct(productID))
+		return nil
+	}
+	return r.loadProduct(productID)
+}
+
+func (r *Registry) loadProduct(productID uint) error {
 	var activeSchemas []models.ProtoSchema
 	if err := r.db.Where("product_id = ? AND is_active = true", productID).Order("id ASC").Find(&activeSchemas).Error; err != nil {
 		return err

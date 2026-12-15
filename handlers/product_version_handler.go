@@ -21,6 +21,8 @@ func versionError(c *gin.Context, err error) {
 	status, code, msg := http.StatusInternalServerError, "VERSION_ERROR", "读取或保存产品版本失败"
 	var state interface{ SQLState() string }
 	switch {
+	case errors.Is(err, gitclient.ErrPoolUnavailable):
+		status, code, msg = 503, "POOL_UNAVAILABLE", err.Error()
 	case errors.Is(err, gitclient.ErrFetchDisabled):
 		status, code, msg = 403, "REF_FETCH_DISABLED", err.Error()
 	case errors.Is(err, gitclient.ErrInputChanged):

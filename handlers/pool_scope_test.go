@@ -131,3 +131,57 @@ func TestPoolHTTP_IsolationAndRetiredAPIs(t *testing.T) {
 	}
 	call("POST", "git-repos/sync-all"+defaultParam, admin, map[string]any{"version_id": dev.ID}, 404)
 }
+
+func TestPoolHTTP_VersionStages(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+	admin := generateTestJWT(t, createTestUserInDB(t, db, "run-admin", config.AdminRole))
+	a, err := models.SeedTestProductTree(db, "POOLS", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := a.Product.ID
+	if err = models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	dev := models.ProductVersion{ProductID: pid, VersionCode: "DEV", Name: "开发", TargetBranch: "dev"}
+	if err = db.Create(&dev).Error; err != nil {
+		t.Fatal(err)
+	}
+	old := config.AppConfig.Storage
+	config.AppConfig.Storage = config.StorageSection{Root: t.TempDir()}
+	t.Cleanup(func() { config.AppConfig.Storage = old })
+	post := func(path string, params map[string]any, code int) {
+		t.Helper()
+		w := doProdReq(r, "POST", "/api/"+path, admin, pid, params)
+		if w.Code != code {
+			t.Fatalf("%s status=%d want=%d %s", path, w.Code, code, w.Body.String())
+		}
+	}
+	params := map[string]any{"version_id": dev.ID, "sync": true}
+	post("proto-pipeline/publish", params, 409)
+	post("git-repos/sync-all", params, 202)
+	var j models.ProtoSyncJob
+	if err = db.Where("version_id=?", dev.ID).First(&j).Error; err != nil {
+		t.Fatal(err)
+	}
+	post("proto-governance/reconcile-pool", map[string]any{"sync_job_id": j.ID, "sync": true}, 200)
+	var rec models.ProtoPoolReconcileRun
+	if err = db.Where("version_id=?", dev.ID).First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	post("proto-pipeline/publish", map[string]any{"pool_reconcile_run_id": rec.ID, "publish_mode": "PREVIEW"}, 200)
+	var pub models.ProtoPublishRun
+	if err = db.Where("version_id=? AND status='PREVIEW_READY'", dev.ID).First(&pub).Error; err != nil {
+		t.Fatal(err)
+	}
+	post(fmt.Sprintf("proto-pipeline/publish-runs/%d/confirm", pub.ID), nil, 200)
+	v, err := models.ResolveProductVersion(db, pid, dev.ID, false)
+	if err != nil || v.PublishedAt == nil {
+		t.Fatal(v, err)
+	}
+	post("proto-pipeline/run", params, 200)
+	def, err := models.ResolveProductVersion(db, pid, 0, false)
+	if err != nil || def.PublishedAt != nil {
+		t.Fatal(def, err)
+	}
+}

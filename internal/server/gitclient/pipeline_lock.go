@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"code-contract/models"
 	"gorm.io/gorm"
 )
 
@@ -100,6 +101,13 @@ func TryAcquirePipelineLock(ctx context.Context, db *gorm.DB, holder PipelineLoc
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if holder.VersionID == 0 {
+		if ready, err := models.PoolWritesReady(db); err != nil {
+			return nil, err
+		} else if ready {
+			return nil, models.ErrVersionConflict
+		}
 	}
 	sqlDB, err := db.DB()
 	if err != nil {

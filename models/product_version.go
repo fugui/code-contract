@@ -201,3 +201,19 @@ func ensureProductVersionConstraints(db *gorm.DB) error {
 	}
 	return nil
 }
+
+// ContractCandidate 仅保存可续跑的暂存输入，不向历史或正文接口暴露。
+type ContractCandidate struct {
+	VersionID        uint `gorm:"primaryKey;autoIncrement:false"`
+	ProductID        uint `gorm:"not null"`
+	SyncJobID        uint64
+	ReconcileRunID   uint64
+	PublishRunID     uint64
+	Baseline         string
+	InputFingerprint string
+	ConfigRevision   int
+	ExpiresAt        time.Time `gorm:"index;not null"`
+	Data             []byte    `gorm:"type:bytea;not null" json:"-"`
+}
+
+func (ContractCandidate) TableName() string { return config.TablePrefix + "pool_candidates" }
