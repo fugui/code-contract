@@ -1863,7 +1863,7 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
    - `assertion_results` (`jsonb NOT NULL DEFAULT '[]'`)：存储 `[]AssertionEvalResult`（含 Rule #0 与逐条规则的 `passed`/`actual`/`reason`）。
    - `mock_match_warnings` (`jsonb NOT NULL DEFAULT '[]'`)：存储 `[]MockMatchWarning`（如 `SCOPED_SEQ_FALLBACK_ON_MUTATED`、`GLOBAL_FALLBACK_ON_MUTATED`）。
 
-## 17. ADR-41 产品版本与单仓覆写（M71）
+## 17. ADR-41 产品版本、单仓覆写与契约池（M71～M75）
 
 [版本设计](./10-product-contract-pools.md) · [升级与演练](../06-ops/01-verification-and-deployment-guide.md#契约池升级预检与恢复)
 
@@ -1871,4 +1871,6 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 
 迁移准备阶段允许既有数据暂时缺少版本。正式切换事务回填后，正常产品记录必须携带正版本 ID。仓、Bundle、导入裁决、描述集、方法、文档、检查报告、整改、治理与任务按池保存。文件从仓与 Bundle 继承池。原无归属记录单独隔离。只保留生效内容时，按显式描述集引用或唯一匹配的来源提交核对正文与哈希。歧义时中断升级。
 
-切换后 `uk_contract_current_file` 限制每个文件只有一行正文，复合外键核对指针与文件 ID。无归属仓若还有重复正文，升级将中止，须核对来源。原表位于 `public`，`contract_pool` 模式只含可更新视图，升级账号需要创建模式及视图的权限。版本范围由 `models.WithPool` 在事务内设置，视图缺失时拒绝请求。共享表不经过这些视图。
+切换后 `uk_contract_current_file` 限制每个文件只有一行正文，复合外键核对指针与文件 ID。无归属仓若还有重复正文，升级将中止，须核对来源。原表位于 `public`，`contract_pool` 模式只含可更新视图，升级账号需要创建模式及视图的权限。版本范围由 `models.WithPool` 在事务内设置，视图缺失时拒绝请求。共享表不经过这些视图。数据库以检查约束及产品、版本复合外键阻止空产品引用正常池，也拒绝正常产品缺少版本。未归属旧记录仅在隔离区保留。
+
+`contract_agents.bound_version_id` 留空时跟随产品默认。录制在 `contract_recording_sessions.contract_snapshots` 按 Agent 保存版本与解码器指纹。重放和 CI 保存 `version_id`、`decoder_fingerprint`，离线重比通过 `rediff_of_task_id` 指向原任务。历史录制与重放不推测旧快照。MR 按治理仓、Bundle、阶段、双方提交、基线指纹、MR 编号和目标分支去重，重新发布后重新计算检查结论。

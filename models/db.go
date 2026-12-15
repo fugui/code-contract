@@ -698,7 +698,10 @@ func OpenDatabase() (*gorm.DB, error) {
 
 // PreparePoolSchema 在停写事务内升级契约池相关表，不触碰共享表。
 func PreparePoolSchema(db *gorm.DB) error {
-	return migratePoolSchema(db, []interface{}{&ProductVersion{}, &VersionRepoOverride{}, &ContractCandidate{}, &GitRepo{}, &GitProtoBundle{}, &ProtoImportOwner{}, &ProtoGovernanceConfig{}, &ProtoSyncJob{}, &ProtoPoolReconcileRun{}, &ProtoPublishRun{}, &ProtoPipelineRun{}, &ProtoSchema{}, &ProtoOperation{}, &ProtoDocSymbol{}, &RemediationPlan{}, &BreakingChangeEvent{}, &MRCheckRun{}, &CIGateRun{}, &CheckReport{}, &Agent{}})
+	if err := migratePoolSchema(db, []interface{}{&ProductVersion{}, &VersionRepoOverride{}, &ContractCandidate{}, &GitRepo{}, &GitProtoBundle{}, &ProtoImportOwner{}, &ProtoGovernanceConfig{}, &ProtoSyncJob{}, &ProtoPoolReconcileRun{}, &ProtoPublishRun{}, &ProtoPipelineRun{}, &ProtoSchema{}, &ProtoOperation{}, &ProtoDocSymbol{}, &RemediationPlan{}, &BreakingChangeEvent{}, &MRCheckRun{}, &CIGateRun{}, &CheckReport{}, &Agent{}, &RecordingSession{}, &ReplayTask{}}); err != nil {
+		return err
+	}
+	return ensureM26MRGateAndNotificationConstraints(db)
 }
 
 func migratePoolSchema(db *gorm.DB, modelsToMigrate []interface{}) error {

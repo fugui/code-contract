@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -53,7 +54,12 @@ func InspectContractPools(db *gorm.DB) (PoolPreflight, error) {
 	if err != nil {
 		return p, err
 	}
-	p.Running = running
+	var inFlight int64
+	if err := db.Raw(`SELECT (SELECT count(*) FROM contract_recording_sessions WHERE status IN ('PENDING','RECORDING','STOPPING'))
+ + (SELECT count(*) FROM contract_replay_tasks WHERE lifecycle_state NOT IN ('FAILED','CANCELLED','COMPLETED'))`).Scan(&inFlight).Error; err != nil {
+		return p, err
+	}
+	p.Running = running + inFlight
 	if err := db.Raw(`SELECT s.id,s.product_id,s.file_sha256,count(distinct o.service_name) services,count(o.id) operations
  FROM contract_proto_schemas s LEFT JOIN contract_proto_operations o ON o.schema_id=s.id AND o.is_active
  WHERE s.is_active GROUP BY s.id ORDER BY s.id`).Scan(&p.Active).Error; err != nil {
@@ -125,7 +131,7 @@ func UpgradeContractPools(db *gorm.DB, verify func(*gorm.DB, ProductVersion) err
 		return errors.New("升级必须提供逐池试加载校验")
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		for _, name := range append(append([]string{}, poolTables...), "proto_files", "proto_file_versions", "proto_doc_symbols", "product_versions", "version_repo_overrides") {
+		for _, name := range append(append([]string{}, poolTables...), "proto_files", "proto_file_versions", "proto_doc_symbols", "product_versions", "version_repo_overrides", "recording_sessions", "replay_tasks", "agents") {
 			if err := tx.Exec("LOCK TABLE contract_" + name + " IN SHARE ROW EXCLUSIVE MODE NOWAIT").Error; err != nil {
 				return fmt.Errorf("%w: %v", ErrPoolBusy, err)
 			}
@@ -150,13 +156,41 @@ func UpgradeContractPools(db *gorm.DB, verify func(*gorm.DB, ProductVersion) err
 				if err != nil {
 					return err
 				}
-				return upgradeProduct(locked, v, verify)
+				if err := upgradeProduct(locked, v, verify); err != nil {
+					return err
+				}
+				var other []ProductVersion
+				if err := locked.Where("product_id=? AND id<>?", pid, v.ID).Order("id").Find(&other).Error; err != nil {
+					return err
+				}
+				for _, pool := range other {
+					if err := verifyExistingPool(locked, pool, verify); err != nil {
+						return fmt.Errorf("版本 %d 校验失败: %w", pool.ID, err)
+					}
+				}
+				return nil
 			}); err != nil {
 				return fmt.Errorf("产品 %d 回填失败: %w", pid, err)
 			}
 		}
+		after, err := InspectContractPools(tx)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(report.Active, after.Active) || !slices.EqualFunc(report.ImportOwners, after.ImportOwners, func(a, b ProtoImportOwner) bool {
+			return a.ID == b.ID && a.ProductID == b.ProductID && a.LogicalPath == b.LogicalPath && a.OwnerGitRepoID == b.OwnerGitRepoID && a.OwnerBundleID == b.OwnerBundleID && a.Source == b.Source
+		}) {
+			return fmt.Errorf("%w: 迁移前后生效描述集、服务方法数量或导入归属发生变化", ErrUnknownSource)
+		}
 		return protectPoolWrites(tx)
 	})
+}
+
+func verifyExistingPool(tx *gorm.DB, v ProductVersion, verify func(*gorm.DB, ProductVersion) error) error {
+	if err := validatePoolRelations(tx, v); err != nil {
+		return err
+	}
+	return verify(tx, v)
 }
 
 func upgradeProduct(tx *gorm.DB, v ProductVersion, verify func(*gorm.DB, ProductVersion) error) error {
@@ -169,7 +203,7 @@ func upgradeProduct(tx *gorm.DB, v ProductVersion, verify func(*gorm.DB, Product
 		legacy += result.RowsAffected
 	}
 	if legacy == 0 {
-		return verify(tx, v)
+		return verifyExistingPool(tx, v, verify)
 	}
 	if err := tx.Exec(`UPDATE contract_proto_doc_symbols d SET version_id=s.version_id FROM contract_proto_schemas s WHERE d.schema_id=s.id AND s.version_id=?`, v.ID).Error; err != nil {
 		return err
@@ -308,11 +342,8 @@ func protectPoolWrites(tx *gorm.DB) error {
 		return err
 	}
 	for _, name := range poolTables {
-		stmt := fmt.Sprintf(`DO $$ BEGIN
-   IF NOT EXISTS(SELECT FROM pg_constraint WHERE conname='chk_pool_%[1]s') THEN
-    ALTER TABLE contract_%[1]s ADD CONSTRAINT chk_pool_%[1]s CHECK((COALESCE(product_id,0)=0 AND COALESCE(version_id,0)=0) OR (product_id>0 AND version_id IS NOT NULL AND version_id>0));
-   END IF;
-  END $$`, name)
+		stmt := fmt.Sprintf(`ALTER TABLE contract_%[1]s DROP CONSTRAINT IF EXISTS chk_pool_%[1]s,
+ ADD CONSTRAINT chk_pool_%[1]s CHECK((COALESCE(product_id,0)=0 AND COALESCE(version_id,0)=0) OR (COALESCE(product_id,0)>0 AND COALESCE(version_id,0)>0))`, name)
 		if err := tx.Exec(stmt).Error; err != nil {
 			return err
 		}

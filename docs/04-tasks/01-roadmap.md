@@ -21,7 +21,7 @@
 | [源码整改与多租户环境](./02-archive/09-m58-m63-environments.md) | 已交付 | [M58](./02-archive/09-m58-m63-environments.md#m58) · [M59](./02-archive/09-m58-m63-environments.md#m59) · [M60](./02-archive/09-m58-m63-environments.md#m60) · [M61](./02-archive/09-m58-m63-environments.md#m61) · [M62](./02-archive/09-m58-m63-environments.md#m62) · [M63](./02-archive/09-m58-m63-environments.md#m63) |
 | [契约归属物化与自动拓扑](./02-archive/10-m64-m66-ownership.md) | 已交付 | [M64](./02-archive/10-m64-m66-ownership.md#m64) · [M65](./02-archive/10-m64-m66-ownership.md#m65) · [M66](./02-archive/10-m64-m66-ownership.md#m66) |
 | [用例变异工坊与黄金用例](./02-archive/11-m67-m69-mutation.md) | 已交付 | [M67](./02-archive/11-m67-m69-mutation.md#m67) · [M68](./02-archive/11-m67-m69-mutation.md#m68) · [M69](./02-archive/11-m67-m69-mutation.md#m69) |
-| [产品版本契约池](./04-product-contract-pools.md) | M70～M74 已完成，M75 已完成比较、门禁与自动调度，下一步为端到端验收和升级入口 | M70～M75 |
+| [产品版本契约池](./02-archive/12-m70-m75-contract-pools.md) | 已交付 | [M70](./02-archive/12-m70-m75-contract-pools.md#m70) · [M71](./02-archive/12-m70-m75-contract-pools.md#m71) · [M72](./02-archive/12-m70-m75-contract-pools.md#m72) · [M73](./02-archive/12-m70-m75-contract-pools.md#m73) · [M74](./02-archive/12-m70-m75-contract-pools.md#m74) · [M75](./02-archive/12-m70-m75-contract-pools.md#m75) |
 
 M30 分为 M30a 和 M30b。§3 保留特性、场景和测试的对应关系，§4 列出通用门禁。要查归档前的任务拆分，可在仓库根目录运行 `git ls-tree --name-only 00072b6:docs/04-tasks`，再用 `git show 00072b6:docs/04-tasks/文件名` 查看原文。
 
@@ -150,9 +150,15 @@ flowchart LR
     M68["M68 (ADR-39 P2): 声明式断言、下游Mock与严格匹配<br/>(ASSERTION_ONLY + RebuildRsp/Synthesize + strict_mock_match)"]
     M68 ==> M69
     M69["M69 (ADR-39 P3): 草稿隔离、边界裂变与SC-40闭环<br/>(6处ACTIVE检查点 + generate/execute/batch + SC-40)"]
+    M69 ==> M70["M70 架构树选仓与文件整改责任"]
+    M70 ==> M71["M71 版本配置与迁移演练"]
+    M71 ==> M72["M72 引用预览与固定提交采集"]
+    M72 ==> M73["M73 整池发布与查询隔离"]
+    M73 ==> M74["M74 录制快照与重放"]
+    M74 ==> M75["M75 版本比较、门禁、调度与升级验收"]
 ```
 
-## 3. 特性矩阵 (`F-01`~`F-61`) 与验收场景 (`SC-01`~`SC-40`) 落位映射表
+## 3. 特性矩阵 (`F-01`~`F-61`) 与验收场景 (`SC-01`~`SC-46`) 落位映射表
 
 ### 3.1 核心特性 (`F-01` ~ `F-61`) TDD 落位追踪
 
@@ -234,7 +240,7 @@ flowchart LR
 | **F-60** | Proto 归属物化与自动化架构拓扑生成（9 态物化、子系统托底、重复供给闭环、Tier 1c `SupplyHint` 消歧、高置信自动认领/绑定/依赖合成与 `SCHEMA_IMPORT` 图层）(`ADR-38`) | M64, M65, M66 | `internal/server/topology/{proto_ownership_test.go,proto_ownership_sql_baseline_test.go,proto_match_adr38_test.go,dep_synthesis_test.go,schema_imports_test.go}`<br>`internal/server/discovery/enroll_adr38_test.go`<br>`handlers/{proto_ownership_handler_test.go,discovery_m65_adr38_test.go}`<br>`frontend/src/__tests__/{ProtoOwnershipM64,AutoClaimAndBindingM65,TopologyAutomationM66}.test.tsx`<br>`e2e_adr38_topology_test.go` | `TestReconcileProtoFileOwnership_NineStates_AntiSwallow_ManualLock_AndIdempotency`<br>`TestProtoOwnership_AppendixASQL1To5_Baseline_ADR38`<br>`TestProtoMatchWithHint_ModuleAndRepoIntersection_ZeroFalsePromotion`<br>`TestEnroll_AutoClaimWithSupplyHint_ContractLibGuard_AndClaimLock`<br>`TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd` |
 | **F-61** | 基于录制 RPC 的 Schema 约束变异、派生黄金用例与双栏交互工坊（严格编解码重封包、试跑定基线、`ASSERTION_ONLY`、下游 Mock 变异、双端 `strict_mock_match` 与 6 处 `DRAFT` 隔离）(`ADR-39`) | M67, M68, M69 | `models/models_test.go`<br>`pkg/crosrpc/rebuilder_test.go`<br>`pkg/replay/matcher_test.go`<br>`internal/server/decoder/mutation_codec_test.go`<br>`internal/server/diff/{mutate_debug_test.go,assertion_test.go,scheduler_test.go}`<br>`handlers/{mutation_workbench_handler_test.go,mutation_drafts_handler_test.go,architecture_guard_test.go}`<br>`frontend/src/__tests__/{CaseMutationWorkbenchM67,MutationPhase2M68,MutationDraftsM69}.test.tsx`<br>`e2e_adr39_mutation_test.go` | `TestADR39GoldenSuiteAndReplaySchemaConstraints`<br>`TestRebuildReqFrame_V1V5_ExtendHeads_AndRejects`<br>`TestSchemaTreeMetadata_EnumOneofMap_AndStrictEncode`<br>`TestMutateDebug_FingerprintAndReferenceDiff`<br>`TestAssertionEngine_Rule0AndOperatorMatrix`<br>`TestScopedMockMatcher_StrictMatch`<br>`TestDraftIsolation_SixCheckpoints_ZeroPollution`<br>`TestSC40_RecordedRpcMutationToDraftPromotionEndToEnd` |
 
-### 3.2 端到端业务验收场景 (`SC-01` ~ `SC-40`) 追踪矩阵
+### 3.2 端到端业务验收场景 (`SC-01` ~ `SC-46`) 追踪矩阵
 
 | 场景编号 | 场景名称 | 落位里程碑 | 自动化验收测试入口 |
 | :--- | :--- | :--- | :--- |
@@ -278,6 +284,12 @@ flowchart LR
 | **SC-38** | 业务仓 Proto 源码源头整改（Plan → Approve → Apply → Verify）全链路闭环（`ADR-35 / M58~M60`） | M58, M59, M60 | `e2e_remediation_test.go`: `TestSC38_ProtoRemediationEndToEnd`；`internal/server/remediation/{remediation_test.go,verifier_test.go}`；`handlers/remediation_handler_test.go`；`frontend/src/__tests__/ProtoRemediationWorkbench.test.tsx` |
 | **SC-39** | 基于 `(repo_id, subdirectory)` 物化的 Proto 归属推导、Tier 1c 消歧、高置信自动收敛与拓扑自动生长全链路闭环（`ADR-38 / M64~M66`） | M64, M65, M66 | `e2e_adr38_topology_test.go`: `TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd`；`internal/server/topology/{proto_ownership_sql_baseline_test.go,proto_match_adr38_test.go,schema_imports_test.go}`；`internal/server/discovery/enroll_adr38_test.go`；`handlers/{proto_ownership_handler_test.go,discovery_m65_adr38_test.go}`；`frontend/src/__tests__/{ProtoOwnershipM64,AutoClaimAndBindingM65,TopologyAutomationM66}.test.tsx` |
 | **SC-40** | 基于录制 RPC 的 Schema 约束变异、双轨预言机与草稿隔离全链路闭环（`ADR-39 / M67~M69`） | M67, M68, M69 | `e2e_adr39_mutation_test.go`: `TestSC40_RecordedRpcMutationToDraftPromotionEndToEnd`；`internal/server/decoder/mutation_codec_test.go`；`internal/server/diff/{mutate_debug_test.go,assertion_test.go}`；`handlers/{mutation_workbench_handler_test.go,mutation_drafts_handler_test.go}`；`frontend/src/__tests__/{CaseMutationWorkbenchM67,MutationPhase2M68,MutationDraftsM69}.test.tsx` |
+| **SC-41** | 架构树选仓、共享仓去重与文件责任 | M70 | `internal/server/gitclient/product_isolation_test.go`、`handlers/remediation_handler_test.go` |
+| **SC-42** | 版本管理、旧库回填及重启 | M71, M75 | `models/product_version_test.go`、`handlers/product_version_handler_test.go`、`internal/server/versions/upgrade_test.go` |
+| **SC-43** | 批量覆写、精确引用及采集指纹 | M72 | `internal/server/gitclient/{version_refs,version_manifest}_test.go`、`frontend/src/__tests__/VersionOverrides.test.tsx` |
+| **SC-44** | 整池发布、查询和恢复 | M73 | `models/pool_scope_test.go`、`internal/server/gitclient/version_publish_test.go`、`handlers/pool_scope_test.go`、`frontend/src/__tests__/PoolScope.test.ts` |
+| **SC-45** | Agent 绑定、录制、重解码与独立重比 | M74 | `handlers/recording_versions_test.go`、`internal/server/diff/task_versions_test.go` |
+| **SC-46** | 版本比较、门禁、自动调度及双池全链路 | M75 | `handlers/{version_diff,version_webhook,adr41_e2e}_test.go`、`internal/server/gitclient/version_schedule_test.go` |
 | **ADR-33 §6.3** | 全仓业务术语正名（`RpcRecord` / `CallChain`）残留归零门禁 1~5（无新增 `F-xx`） | M50 | `models/rpc_record_terminology_test.go`；`handlers/sse_rpc_record_event_test.go`；`handlers/{gate_evaluate,rpc_record_callgraph}_test.go`；`frontend/src/__tests__/{MenuAndLegacyRoutes,RecordingWorkbench}.test.tsx`；`ADR-33 §6.3` 门禁 1~5 |
 
 ---

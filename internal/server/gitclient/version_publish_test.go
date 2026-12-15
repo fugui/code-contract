@@ -319,6 +319,9 @@ func TestVersionRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = RecoverUpgradedPools(t.Context(), db, st); !errors.Is(err, ErrPipelineLocked) {
+		t.Errorf("停写验收不得跳过忙碌池 %v", err)
+	}
 	err = RecoverVersionPools(t.Context(), db, st)
 	lock.Release()
 	if err != nil {

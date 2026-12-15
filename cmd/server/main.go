@@ -43,7 +43,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 
 func main() {
 	configPath := flag.String("config", "config.yaml", "配置文件路径")
-	poolUpgrade := flag.String("pool-upgrade", "", "契约池升级预检 check 或事务演练 rehearse")
+	poolUpgrade := flag.String("pool-upgrade", "", "契约池停写升级，check 只读预检、rehearse 回滚演练、apply 正式切换")
 	showVersion := flag.Bool("version", false, "显示版本信息并退出")
 	flag.Parse()
 
@@ -66,7 +66,13 @@ func main() {
 			log.Fatalf("无法连接待检查的数据库 %v", err)
 		}
 		if err := versions.RunUpgrade(db, *poolUpgrade, os.Stdout); err != nil {
-			log.Fatalf("契约池升级检查失败 %v", err)
+			log.Fatalf("契约池升级失败 %v", err)
+		}
+		if *poolUpgrade == "apply" {
+			if err := gitclient.RecoverUpgradedPools(context.Background(), db, config.AppConfig.Storage); err != nil {
+				log.Fatalf("数据库已切换，目录或解码器校验失败。请保持停写，排障后重跑 apply。%v", err)
+			}
+			log.Print("数据库已切换，逐池目录与解码器校验通过。请核对预检清单与代表性报文后恢复写入")
 		}
 		return
 	}

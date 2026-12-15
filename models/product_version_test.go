@@ -120,6 +120,11 @@ func TestProductVersions_UpgradeAndRecovery(t *testing.T) {
 	if err := db.Model(&v).Updates(map[string]any{"schema_id": s.ID, "commit_sha": "commit-a"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := models.UpgradeContractPools(db, func(tx *gorm.DB, pool models.ProductVersion) error {
+		return tx.Model(&models.ProtoOperation{}).Where("schema_id=?", s.ID).Update("is_active", false).Error
+	}); !errors.Is(err, models.ErrUnknownSource) {
+		t.Fatalf("试加载后与预检数量不同，应回滚 %v", err)
+	}
 	for i := 0; i < 2; i++ {
 		if err := models.UpgradeContractPools(db, verify); err != nil {
 			t.Fatal(err)

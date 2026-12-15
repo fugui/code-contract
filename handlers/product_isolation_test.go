@@ -180,8 +180,7 @@ func TestProductContextMiddleware_And_GetArchProducts(t *testing.T) {
 
 // TestCrossProduct_SameNameCreation_And_AntiIDOR 验证跨产品同名创建无冲突 + 全域跨产品防 IDOR 熔断。
 func TestCrossProduct_SameNameCreation_And_AntiIDOR(t *testing.T) {
-	db := testutil.SetupContractDB(t)
-	r, _ := setupGoldenSuiteTestServer(t, db)
+	r, db := setupProtoDocRouterAndDB(t)
 	adminUser, adminToken := createTestUser(t, db, "idor_admin", config.AdminRole)
 
 	prodA, subA, modA := seedPlatformProductTree(t, db, "iso-a", "隔离产品A")
@@ -268,6 +267,10 @@ func TestCrossProduct_SameNameCreation_And_AntiIDOR(t *testing.T) {
 		t.Fatalf("create cgrA failed: %v", err)
 	}
 
+	// 先验证本产品可读，避免已关闭的录制数据库也返回 404，掩盖跨产品检查缺陷。
+	if w := doProdReq(r, http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d", sessA.ID), adminToken, prodA.ID, nil); w.Code != http.StatusOK {
+		t.Fatalf("产品 A 应能查看本产品录制 %d %s", w.Code, w.Body.String())
+	}
 	idorCases := []struct {
 		name   string
 		method string

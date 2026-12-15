@@ -399,7 +399,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 
 	// 13. CI/CD 自动化强阻断质量门禁评估 (F-27, ADR-14, SC-10)
 	gates := r.Group("/api/gates")
-	gates.Use(CIOrAdminGuard())
+	gates.Use(CIOrAdminGuard(), gateProductContext)
 	gates.Use(commonAudit.Middleware(config.ServiceName))
 	{
 		gates.POST("/evaluate", EvaluateGate)

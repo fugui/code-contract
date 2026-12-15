@@ -144,32 +144,6 @@ func CIOrAdminGuard() gin.HandlerFunc {
 				PreloadAssocs:   []string{"Department"},
 			})(c)
 
-			if c.IsAborted() {
-				return
-			}
-
-			uc := commonAuth.GetUserContext(c)
-			if uc == nil {
-				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未提供有效认证凭据"})
-				return
-			}
-
-			isAdmin := isCurrentUserAdmin(uc)
-			if !isAdmin {
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "权限不足：需要模块管理员或超级管理员权限"})
-				return
-			}
-
-			pid, ok := resolveProductContext(c)
-			if !ok {
-				return
-			}
-			SetProductID(c, pid)
-			c.Set("is_ci_token", false)
-			c.Set("operator", uc.Username)
-			c.Set("user_id", uc.UserID)
-			c.Set("user_name", uc.Name)
-			c.Next()
 			return
 		}
 
@@ -178,4 +152,34 @@ func CIOrAdminGuard() gin.HandlerFunc {
 			"error": "未提供认证凭据：需要 X-Contract-CI-Token 或管理员 Authorization 标头",
 		})
 	}
+}
+
+// 认证中间件会直接调用下一环，管理员权限和产品域必须先于审计与门禁处理。
+func gateProductContext(c *gin.Context) {
+	if c.GetBool("is_ci_token") {
+		c.Next()
+		return
+	}
+	uc := commonAuth.GetUserContext(c)
+	if uc == nil {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未提供有效认证凭据"})
+		return
+	}
+
+	isAdmin := isCurrentUserAdmin(uc)
+	if !isAdmin {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "权限不足：需要模块管理员或超级管理员权限"})
+		return
+	}
+
+	pid, ok := resolveProductContext(c)
+	if !ok {
+		return
+	}
+	SetProductID(c, pid)
+	c.Set("is_ci_token", false)
+	c.Set("operator", uc.Username)
+	c.Set("user_id", uc.UserID)
+	c.Set("user_name", uc.Name)
+	c.Next()
 }
