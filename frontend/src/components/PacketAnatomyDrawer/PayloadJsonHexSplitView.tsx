@@ -36,7 +36,15 @@ export const PayloadJsonHexSplitView: React.FC<PayloadJsonHexSplitViewProps> = (
       <div className="code-anatomy-card__header">
         <div className="code-anatomy-card__title">④ 载荷解析与 16B 对齐十六进制对照 (Payload)</div>
         <div className="code-anatomy-card__tags">
-          <span className={`code-badge ${payload.decodeStatus === 'DECODED_JSON' ? 'code-badge--success' : 'code-badge--warning'}`}>
+          <span
+            className={`code-badge ${
+              payload.decodeStatus === 'DECODED_JSON'
+                ? 'code-badge--success'
+                : payload.decodeStatus === 'MNG_RAW'
+                  ? 'code-badge--info'
+                  : 'code-badge--warning'
+            }`}
+          >
             {payload.decodeStatus}
           </span>
           {payload.schemaName && (
@@ -93,7 +101,11 @@ export const PayloadJsonHexSplitView: React.FC<PayloadJsonHexSplitViewProps> = (
               <pre className="code-code-block">{formattedJson}</pre>
             ) : (
               <div className="code-empty-pane">
-                {payload.decodeStatus === 'NO_SCHEMA_RAW_HEX' ? '未找到匹配的 Protobuf 描述集，保留原始字节流' : '无有效载荷数据'}
+                {payload.decodeStatus === 'MNG_RAW'
+                  ? '连接鉴权 / 管理控制帧，无业务 Protobuf 载荷；请查看上方会话头字段与右侧 16B Raw Hex'
+                  : payload.decodeStatus === 'NO_SCHEMA_RAW_HEX'
+                    ? '未找到匹配的 Protobuf 描述集，保留原始字节流'
+                    : '无有效载荷数据'}
               </div>
             )}
           </div>

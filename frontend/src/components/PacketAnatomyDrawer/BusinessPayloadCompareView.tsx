@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { BusinessPayloadCompareProps } from './types';
 import type { FrameSideAnatomyDTO } from '../../types';
+import { formatMngTypeLabel, isMngAnatomyData } from './mngFormatters';
 
 export const BusinessPayloadCompareView: React.FC<BusinessPayloadCompareProps> = ({
   data,
@@ -16,6 +17,8 @@ export const BusinessPayloadCompareView: React.FC<BusinessPayloadCompareProps> =
       return String(decoded);
     }
   };
+
+  const isMng = isMngAnatomyData(data);
 
   const reqJsonStr = useMemo(() => formatJson(data.reqSide?.payload.decodedJson), [data.reqSide?.payload.decodedJson]);
   const rspJsonStr = useMemo(() => formatJson(data.rspSide?.payload.decodedJson), [data.rspSide?.payload.decodedJson]);
@@ -52,6 +55,16 @@ export const BusinessPayloadCompareView: React.FC<BusinessPayloadCompareProps> =
           </div>
         );
       }
+      if (isMng) {
+        return (
+          <div className="code-payload-empty-box">
+            <span className="code-payload-empty-icon">🛡️</span>
+            <div className="code-payload-empty-text">
+              连接管理控制帧 (MNG) 按单帧采集，不执行业务 REQ/RSP 往返配对
+            </div>
+          </div>
+        );
+      }
       return (
         <div className="code-payload-empty-box">
           <span className="code-payload-empty-icon">⏳</span>
@@ -67,6 +80,25 @@ export const BusinessPayloadCompareView: React.FC<BusinessPayloadCompareProps> =
         <pre className="code-json-viewer-content code-font-mono" data-testid={`json-content-${side.toLowerCase()}`}>
           {jsonStr}
         </pre>
+      );
+    }
+
+    if (payload.decodeStatus === 'MNG_RAW') {
+      const mng = sideData.sessionHead.mng;
+      return (
+        <div className="code-payload-empty-box" data-testid="mng-raw-compare-box">
+          <span className="code-payload-empty-icon">🛡️</span>
+          <div className="code-payload-empty-title">连接鉴权 / 管理控制帧，无业务 Protobuf 载荷</div>
+          <div className="code-payload-empty-desc">
+            {mng ? (
+              <>
+                {`${formatMngTypeLabel(mng.typeName)} (${mng.typeName}) · ${mng.rspResult ? '应答帧' : '请求帧'} · 发送角色: ${mng.roleName} · 进程名 (acProcName): ${mng.procName || '-'} · 返回码 (uiProcRet): ${mng.procRet}`}
+              </>
+            ) : (
+              `当前帧属于 CROS RPC 控制通道 (${sideData.commHead.msgTypeName})，载荷长度 ${payload.payloadLength} Bytes，可在下方展开查看 88B 会话头与 16B Raw Hex。`
+            )}
+          </div>
+        </div>
       );
     }
 
@@ -121,8 +153,8 @@ export const BusinessPayloadCompareView: React.FC<BusinessPayloadCompareProps> =
       <div className="code-biz-compare-pane code-biz-compare-pane--req">
         <div className="code-biz-pane-header">
           <div className="code-biz-pane-title-group">
-            <span className="code-biz-pane-icon">📤</span>
-            <span className="code-biz-pane-title">业务请求参数 (Request)</span>
+            <span className="code-biz-pane-icon">{isMng ? '🛡️' : '📤'}</span>
+            <span className="code-biz-pane-title">{isMng ? '管理控制帧 (MNG)' : '业务请求参数 (Request)'}</span>
             {data.reqSide?.payload.payloadLength !== undefined && (
               <span className="code-badge code-badge--muted code-text-xs">
                 {data.reqSide.payload.payloadLength}B
@@ -157,7 +189,7 @@ export const BusinessPayloadCompareView: React.FC<BusinessPayloadCompareProps> =
         <div className="code-biz-pane-header">
           <div className="code-biz-pane-title-group">
             <span className="code-biz-pane-icon">📥</span>
-            <span className="code-biz-pane-title">业务返回结果 (Response)</span>
+            <span className="code-biz-pane-title">{isMng ? '应答配对说明 (Control)' : '业务返回结果 (Response)'}</span>
             {statusCode !== undefined && (
               <span className={`code-badge ${statusCode === 0 ? 'code-badge--success' : 'code-badge--danger'} code-text-xs`}>
                 Code: {statusCode}

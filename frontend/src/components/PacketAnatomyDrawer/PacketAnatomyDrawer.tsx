@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Drawer } from '@code/common';
 import type { PacketAnatomyDrawerDTO } from '../../types';
 import type { PacketInspectorViewMode } from './types';
+import { getMngDisplayTitle, isMngAnatomyData } from './mngFormatters';
 import { BusinessSummaryBar } from './BusinessSummaryBar';
 import { BusinessPayloadCompareView } from './BusinessPayloadCompareView';
 import { RpcLatencyWaterfallBar } from './RpcLatencyWaterfallBar';
@@ -32,6 +33,7 @@ export const PacketAnatomyContent: React.FC<{
 }> = ({ data, onRedecode, onFilterTrace, extraActions }) => {
   const [viewMode, setViewMode] = useState<PacketInspectorViewMode>('BUSINESS');
   const [activeSide, setActiveSide] = useState<'REQ' | 'RSP'>('REQ');
+  const isMng = isMngAnatomyData(data);
 
   const currentSideData = activeSide === 'REQ' ? data.reqSide : data.rspSide;
 
@@ -68,7 +70,7 @@ export const PacketAnatomyContent: React.FC<{
               disabled={!data.reqSide}
               onClick={() => setActiveSide('REQ')}
             >
-              请求帧 REQ {data.reqSide ? `(1 段)` : '(缺失/孤立应答)'}
+              {isMng ? `管理帧 MNG ${data.reqSide ? '(1 段)' : '(缺失)'}` : `请求帧 REQ ${data.reqSide ? '(1 段)' : '(缺失/孤立应答)'}`}
             </button>
             <button
               type="button"
@@ -76,7 +78,7 @@ export const PacketAnatomyContent: React.FC<{
               disabled={!data.rspSide}
               onClick={() => setActiveSide('RSP')}
             >
-              应答帧 RSP {data.rspSide ? `(${data.rspSide.segmentCount} 段)` : '(单向/未收到应答)'}
+              {isMng ? '应答帧 RSP (控制帧无配对应答)' : `应答帧 RSP ${data.rspSide ? `(${data.rspSide.segmentCount} 段)` : '(单向/未收到应答)'}`}
             </button>
           </div>
 
@@ -107,6 +109,8 @@ export const PacketAnatomyDrawer: React.FC<PacketAnatomyDrawerProps> = ({
   onFilterTrace,
   extraActions,
 }) => {
+  const isMng = isMngAnatomyData(data);
+  const mngInfo = data && isMng ? getMngDisplayTitle(data) : null;
   const serviceTitle =
     data?.reqSide?.sessionHead.serviceName ||
     data?.rspSide?.sessionHead.serviceName;
@@ -114,9 +118,11 @@ export const PacketAnatomyDrawer: React.FC<PacketAnatomyDrawerProps> = ({
     data?.reqSide?.sessionHead.operation ||
     data?.rspSide?.sessionHead.operation;
 
-  const drawerTitle = serviceTitle && opTitle
-    ? `RPC 调用透视 · ${opTitle}`
-    : 'CROS RPC 报文调用与深度解剖抽屉';
+  const drawerTitle = isMng && mngInfo
+    ? `CROS RPC 管理帧解剖 · ${mngInfo.title}`
+    : serviceTitle && opTitle
+      ? `RPC 调用透视 · ${opTitle}`
+      : 'CROS RPC 报文调用与深度解剖抽屉';
 
   return (
     <Drawer

@@ -1357,3 +1357,83 @@ func TestHydrateRecords_DeletedPlatformArchElementRendersRemovedSuffix(t *testin
 		t.Errorf("expected deleted DstModuleName %q, got %q", wantRemoved, hydrated[0].DstModuleName)
 	}
 }
+
+func TestBuildCallChainsWithStats_MngBuiltInNoiseAndIsolation(t *testing.T) {
+	tBase := int64(1700000000000000000)
+	lat := int64(500)
+	rspT := tBase + 500_000
+	rspResultFalse := false
+	rspResultTrue := true
+
+	records := []models.RpcRecord{
+		{
+			ID: 1, SessionID: 26, SeqNo: 1, ProcessID: 10, ConnKey: "c-wal", Direction: models.RpcDirIngress,
+			ExchangeType: models.ExchangeMng, SNO: models.U64Numeric(0),
+			HeadersJSON:     datatypes.JSON(`{"meta":{"mng_type_name":"CROS_AUTHORIZE_CONN","mng_proc_name":"WALST","mng_rsp_result":false}}`),
+			ReqCapturedAtNs: tBase, StatusCode: models.U64Numeric(0), CreatedAt: time.Now(),
+		},
+		{
+			ID: 2, SessionID: 26, SeqNo: 2, ProcessID: 10, ConnKey: "c-wal", Direction: models.RpcDirIngress,
+			ExchangeType: models.ExchangeMng, SNO: models.U64Numeric(0),
+			HeadersJSON:     datatypes.JSON(`{"meta":{"mng_type_name":"CROS_AUTHORIZE_CONN","mng_proc_name":"WAL","mng_rsp_result":true}}`),
+			ReqCapturedAtNs: tBase + 100_000, StatusCode: models.U64Numeric(0), CreatedAt: time.Now(),
+		},
+		{
+			ID: 3, SessionID: 26, SeqNo: 3, ProcessID: 10, ConnKey: "c-wal", Direction: models.RpcDirIngress,
+			ExchangeType: models.ExchangeUnary, SNO: models.U64Numeric(1),
+			ServiceName: "WALService-WALService", Operation: "WALRequestPeriodicScanA",
+			HeadersJSON:     datatypes.JSON(`{"meta":{"peer_proc_name":"WALST"}}`),
+			ReqCapturedAtNs: tBase + 200_000, RspCapturedAtNs: &rspT, LatencyUs: &lat,
+			StatusCode: models.U64Numeric(0), CreatedAt: time.Now(),
+		},
+		{
+			ID: 4, SessionID: 26, SeqNo: 4, ProcessID: 10, ConnKey: "c-wal-err", Direction: models.RpcDirIngress,
+			ExchangeType: models.ExchangeMng, SNO: models.U64Numeric(0),
+			HeadersJSON:     datatypes.JSON(`{"meta":{"mng_type_name":"CROS_AUTHORIZE_CONN","mng_proc_name":"BADCLI","mng_rsp_result":true}}`),
+			ReqCapturedAtNs: tBase + 10_000_000, StatusCode: models.U64Numeric(5001), CreatedAt: time.Now(),
+		},
+	}
+
+	// 1. 即使 NoiseMatcher 为 nil，HideNoise=true 也自动隐藏正常 MNG (1, 2)，破格展示鉴权失败 MNG (4) 与业务调用 (3)
+	resHide := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
+		HideNoise:    true,
+		NoiseMatcher: nil,
+	})
+	if resHide.HiddenNoiseRootCount != 2 || resHide.HiddenNoiseCount != 2 {
+		t.Fatalf("expected 2 hidden MNG roots, got root=%d total=%d", resHide.HiddenNoiseRootCount, resHide.HiddenNoiseCount)
+	}
+	if len(resHide.Groups) != 2 {
+		t.Fatalf("expected 2 visible groups (biz 3 + failed MNG 4), got %d", len(resHide.Groups))
+	}
+	if resHide.Groups[0].RootRecordID != "3" || len(resHide.Groups[0].Root.Children) != 0 {
+		t.Fatalf("expected biz record 3 as standalone root without MNG children, got %+v", resHide.Groups[0])
+	}
+	if resHide.Groups[1].RootRecordID != "4" || !resHide.Groups[1].Root.Record.IsNoise {
+		t.Fatalf("expected failed MNG 4 visible and marked IsNoise=true, got %+v", resHide.Groups[1])
+	}
+
+	// 2. HideNoise=false 显示全部 4 条，且正常 MNG 带上摘要字段与 IsNoise=true
+	resShow := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
+		HideNoise: false,
+	})
+	if len(resShow.Groups) != 4 {
+		t.Fatalf("expected 4 groups when HideNoise=false, got %d", len(resShow.Groups))
+	}
+	r0 := resShow.Groups[0].Root.Record
+	if !r0.IsNoise || r0.MngTypeName != "CROS_AUTHORIZE_CONN" || r0.MngProcName != "WALST" || r0.MngRspResult == nil || *r0.MngRspResult != rspResultFalse {
+		t.Fatalf("unexpected hydrated MNG summary on record 1: %+v", r0)
+	}
+	r1 := resShow.Groups[1].Root.Record
+	if r1.MngRspResult == nil || *r1.MngRspResult != rspResultTrue {
+		t.Fatalf("unexpected hydrated MNG rsp_result on record 2: %+v", r1)
+	}
+
+	// 3. HideNoise=true 但显式筛选 ExchangeType="MNG" 时放行全部 MNG
+	resFilterMng := BuildCallChainsWithStats(nil, records, nil, &TreeFilterOptions{
+		HideNoise:    true,
+		ExchangeType: models.ExchangeMng,
+	})
+	if len(resFilterMng.Groups) != 3 {
+		t.Fatalf("expected all 3 MNG groups when ExchangeType=MNG, got %d", len(resFilterMng.Groups))
+	}
+}

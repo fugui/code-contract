@@ -1023,4 +1023,76 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     expect(html).not.toContain('SELF_LOOP_DROP');
     expect(html).not.toContain('STITCHED_SELF_DROP');
   });
+
+  it('TC-MNG-LIST-01: 当显式显示 MNG 控制帧时，树视图与平铺表均展示可读管理帧摘要而非空白行', () => {
+    const mngRec: RpcRecordSummary = {
+      id: '278',
+      session_id: '26',
+      seq_no: 1,
+      process_id: '10',
+      process_name: 'wal-proc',
+      conn_key: 'c-wal',
+      conn_index: 1,
+      direction: 'INGRESS',
+      exchange_type: 'MNG',
+      src_addr: '10.0.0.1:41000',
+      dst_addr: '10.0.0.2:8090',
+      sno: '0',
+      service_name: '',
+      operation: '',
+      status_code: '0',
+      decode_status: 'MNG_RAW',
+      is_replayable: false,
+      is_noise: true,
+      mng_type_name: 'CROS_AUTHORIZE_CONN',
+      mng_proc_name: 'WALST',
+      mng_rsp_result: false,
+    };
+
+    const mngGroup: CallChainGroupDTO = {
+      root_record_id: '278',
+      trace_id: '',
+      total_node_count: 1,
+      truncated_children_count: 0,
+      total_duration_us: 1,
+      has_protocol_error: false,
+      has_biz_error: false,
+      has_compensation: false,
+      entity_tags: [],
+      root: {
+        record: mngRec,
+        depth: 0,
+        link_confidence: 'ROOT',
+        sibling_relation: 'ROOT',
+        waterfall_offset_pct: 0,
+        waterfall_width_pct: 100,
+        is_critical_path: false,
+        matched_filter: false,
+        children: [],
+      },
+    };
+
+    const treeHtml = renderToString(
+      <CallChainTreeTable
+        groups={[mngGroup]}
+        onSelectRecordForAnatomy={() => {}}
+        onOpenSequenceDrawer={() => {}}
+        onMuteServiceInView={() => {}}
+      />
+    );
+    expect(treeHtml).toContain('连接鉴权 (请求)');
+    expect(treeHtml).toContain('CROS_AUTHORIZE_CONN · 进程: WALST');
+    expect(treeHtml).toContain('🛡️ 控制帧');
+
+    const flatHtml = renderToString(
+      <RpcRecordTable
+        records={[mngRec]}
+        onSelectRecord={() => {}}
+        onMuteServiceInView={() => {}}
+      />
+    );
+    expect(flatHtml).toContain('连接鉴权 (请求)');
+    expect(flatHtml).toContain('CROS_AUTHORIZE_CONN · 进程: WALST');
+    expect(flatHtml).toContain('🛡️ 控制帧');
+  });
 });

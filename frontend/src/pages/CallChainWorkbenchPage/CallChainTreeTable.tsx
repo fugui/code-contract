@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { CallChainGroupDTO, CallChainNodeDTO, RpcRecordSummary } from '../../types';
 import { InlineWaterfallBar } from './InlineWaterfallBar';
 import { resolveTopologyEndpoints } from './topologyUtils';
+import { formatMngRecordLabels } from '../../components/PacketAnatomyDrawer/mngFormatters';
 
 interface CallChainTreeTableProps {
   groups: CallChainGroupDTO[];
@@ -283,23 +284,31 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
 
           {/* 3. 服务契约与接口方法 */}
           <td style={{ padding: '8px 12px', fontSize: '13px' }}>
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontWeight: 600, color: 'var(--color-text-primary, #1e293b)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span>{node.record.operation}</span>
-                {node.record.is_noise && (
-                  <span
-                    className="code-noise-inline-badge"
-                    data-testid={`badge-noise-node-${node.record.id}`}
-                    title="命中低关注/噪音服务规则"
-                  >
-                    🔇 噪音
+            {(() => {
+              const isMngRow = node.record.exchange_type === 'MNG' && !node.record.service_name && !node.record.operation;
+              const mngLabels = isMngRow ? formatMngRecordLabels(node.record) : null;
+              const primaryText = mngLabels ? mngLabels.primaryLabel : node.record.operation;
+              const secondaryText = mngLabels ? mngLabels.secondaryLabel : node.record.service_name;
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                  <span style={{ fontWeight: 600, color: 'var(--color-text-primary, #1e293b)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <span>{primaryText}</span>
+                    {node.record.is_noise && (
+                      <span
+                        className="code-noise-inline-badge"
+                        data-testid={`badge-noise-node-${node.record.id}`}
+                        title={isMngRow ? '连接管理控制帧（默认降噪隐藏）' : '命中低关注/噪音服务规则'}
+                      >
+                        {isMngRow ? '🛡️ 控制帧' : '🔇 噪音'}
+                      </span>
+                    )}
                   </span>
-                )}
-              </span>
-              <span style={{ fontSize: '11px', color: 'var(--color-text-secondary, #64748b)' }}>
-                {node.record.service_name}
-              </span>
-            </div>
+                  <span style={{ fontSize: '11px', color: 'var(--color-text-secondary, #64748b)' }}>
+                    {secondaryText}
+                  </span>
+                </div>
+              );
+            })()}
           </td>
 
           {/* 4. 方向与兄弟时序关系 */}

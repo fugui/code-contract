@@ -1,6 +1,7 @@
 import React from 'react';
 import type { RpcRecordSummary } from '../../types';
 import { resolveTopologyEndpoints } from './topologyUtils';
+import { formatMngRecordLabels } from '../../components/PacketAnatomyDrawer/mngFormatters';
 
 export interface RpcRecordTableProps {
   records: RpcRecordSummary[];
@@ -110,17 +111,25 @@ export const RpcRecordTable: React.FC<RpcRecordTableProps> = ({
                       </span>
                     </td>
                     <td>
-                      <div style={{ display: 'flex', flexDirection: 'column' }}>
-                        <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                          <span>{r.operation}</span>
-                          {r.is_noise && (
-                            <span className="code-noise-inline-badge" data-testid={`flat-noise-badge-${r.id}`}>
-                              🔇 噪音
+                      {(() => {
+                        const isMngRow = r.exchange_type === 'MNG' && !r.service_name && !r.operation;
+                        const mngLabels = isMngRow ? formatMngRecordLabels(r) : null;
+                        const primaryText = mngLabels ? mngLabels.primaryLabel : r.operation;
+                        const secondaryText = mngLabels ? mngLabels.secondaryLabel : r.service_name;
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column' }}>
+                            <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              <span>{primaryText}</span>
+                              {r.is_noise && (
+                                <span className="code-noise-inline-badge" data-testid={`flat-noise-badge-${r.id}`}>
+                                  {isMngRow ? '🛡️ 控制帧' : '🔇 噪音'}
+                                </span>
+                              )}
                             </span>
-                          )}
-                        </span>
-                        <span className="code-text-xs code-color-muted">{r.service_name}</span>
-                      </div>
+                            <span className="code-text-xs code-color-muted">{secondaryText}</span>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="code-font-mono">
                       {r.latency_us !== undefined && r.latency_us !== null ? `${r.latency_us} μs` : '-'}

@@ -279,6 +279,18 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 		t.Fatalf("未完整提取到 MNG、父 INGRESS 和子 EGRESS 记录")
 	}
 
+	if mngRec.DecodeStatus != decoder.DecodeStatusMngRaw {
+		t.Errorf("MNG 记录 DecodeStatus 期望 %s，实际为 %q", decoder.DecodeStatusMngRaw, mngRec.DecodeStatus)
+	}
+	var mngHeaders map[string]interface{}
+	if err := json.Unmarshal([]byte(mngRec.HeadersJSON), &mngHeaders); err != nil {
+		t.Fatalf("反序列化 MNG headers_json 失败: %v", err)
+	}
+	mngMeta, _ := mngHeaders["meta"].(map[string]interface{})
+	if mngMeta["mng_type_name"] != "CROS_AUTHORIZE_CONN" {
+		t.Errorf("mng_type_name 期望 CROS_AUTHORIZE_CONN，实际为 %v", mngMeta["mng_type_name"])
+	}
+
 	// 断言发起序: MNG (SeqNo=1) < 父 (SeqNo=2) < 子 (SeqNo=3)
 	if !(mngRec.SeqNo < parentRec.SeqNo && parentRec.SeqNo < childRec.SeqNo) {
 		t.Errorf("发起序未保持单调递增: mng=%d, parent=%d, child=%d", mngRec.SeqNo, parentRec.SeqNo, childRec.SeqNo)
@@ -418,5 +430,103 @@ func TestExchangeAssembler_PersistsTransportProto4Mesh_ZeroDDL(t *testing.T) {
 	}
 	if record.ExchangeType != models.ExchangeUnary {
 		t.Errorf("expected ExchangeUnary, got %s", record.ExchangeType)
+	}
+}
+
+func TestExchangeAssembler_BidirectionalMngDoesNotOverwritePeerProcName(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+
+	cfg := &AssemblerConfig{
+		WorkerShards:    1,
+		BatchSize:       10,
+		FlushInterval:   20 * time.Millisecond,
+		DefaultTimeout:  5 * time.Second,
+		MaxPendingLimit: 100,
+	}
+	assembler := NewExchangeAssembler(db, nil, nil, nil, nil, cfg)
+	defer assembler.Close()
+
+	sessionID := uint64(7003)
+	processID := uint64(30)
+	pid := uint32(65432)
+	srcIP := net.ParseIP("10.10.1.11").To4()
+	dstIP := net.ParseIP("10.10.1.22").To4()
+	srcPort := uint16(41000)
+	dstPort := uint16(8092)
+	connSeq := uint32(7)
+
+	buildMng := func(role uint16, mngType uint16, rspResult uint32, procName string) []byte {
+		sess := make([]byte, 88)
+		binary.BigEndian.PutUint16(sess[0:2], role)
+		binary.BigEndian.PutUint16(sess[2:4], mngType)
+		binary.BigEndian.PutUint32(sess[4:8], rspResult)
+		copy(sess[8:72], []byte(procName+"\x00"))
+		comm := crosrpc.CommHead{
+			TransportProto: crosrpc.TransportTCP,
+			SNO:            0,
+			Length:         88,
+			HeadLen:        88,
+			MsgType:        crosrpc.MsgTypeMng,
+			IsPacked:       0,
+		}
+		copy(comm.Magic[:], []byte(crosrpc.MagicPrefix))
+		return append(comm.Marshal(), sess...)
+	}
+
+	makeEnv := func(dir uint8, ts int64) agentproto.EnvelopeHeader {
+		env := agentproto.EnvelopeHeader{
+			Magic:           agentproto.EnvelopeMagic,
+			ProtoVer:        agentproto.EnvelopeProtoVer,
+			EventType:       agentproto.EventCaptureFrame,
+			SessionOrTaskID: sessionID,
+			ProcessID:       processID,
+			CapturedPID:     pid,
+			Direction:       dir,
+			CapturedAtNs:    ts,
+			SrcPort:         srcPort,
+			DstPort:         dstPort,
+			ConnSeq:         connSeq,
+		}
+		env.SetSrcIP(srcIP)
+		env.SetDstIP(dstIP)
+		return env
+	}
+
+	// 1. INGRESS 鉴权请求 (bRspResult=0, procName="WALST")
+	assembler.Feed(1, makeEnv(agentproto.DirectionIngress, 1_000_000), buildMng(crosrpc.MngRoleClient, crosrpc.MngAuthorizeConn, 0, "WALST"))
+	// 2. 同连接紧随的 INGRESS 鉴权应答 (bRspResult=1, procName="WAL"，本端自身名不应覆写 WALST)
+	assembler.Feed(1, makeEnv(agentproto.DirectionIngress, 1_500_000), buildMng(crosrpc.MngRoleServer, crosrpc.MngAuthorizeConn, 1, "WAL"))
+	// 3. 紧随的业务调用
+	reqPkt := buildCrosReqFrameWithDOTR(101, "WALService-WALService", "WALRequestPeriodicScanA", 1, 1, 0, []byte{0x08, 0x01})
+	rspPkt := buildCrosRspFrame(101, crosrpc.MsgTypeRsp, 1, 0, "WALService-WALService", "WALRequestPeriodicScanA", []byte{0x08, 0x00})
+	assembler.Feed(1, makeEnv(agentproto.DirectionIngress, 2_000_000), reqPkt)
+	assembler.Feed(1, makeEnv(agentproto.DirectionIngress, 3_000_000), rspPkt)
+
+	assembler.Flush()
+	time.Sleep(80 * time.Millisecond)
+
+	var records []models.RpcRecord
+	if err := db.Where("session_id = ?", sessionID).Order("seq_no ASC, id ASC").Find(&records).Error; err != nil {
+		t.Fatalf("查询 rpc_records 失败: %v", err)
+	}
+	if len(records) != 3 {
+		t.Fatalf("期望落盘 3 条记录，实际 %d 条", len(records))
+	}
+	for i := 0; i < 2; i++ {
+		if records[i].ExchangeType != models.ExchangeMng || records[i].DecodeStatus != decoder.DecodeStatusMngRaw {
+			t.Fatalf("MNG 记录 #%d 状态不符合预期: exchange=%s decode_status=%q", i, records[i].ExchangeType, records[i].DecodeStatus)
+		}
+		if records[i].ServiceName != "" || records[i].Operation != "" {
+			t.Fatalf("MNG 记录 #%d 不应写入伪造契约名: svc=%q op=%q", i, records[i].ServiceName, records[i].Operation)
+		}
+	}
+
+	var bizHeaders map[string]interface{}
+	if err := json.Unmarshal([]byte(records[2].HeadersJSON), &bizHeaders); err != nil {
+		t.Fatalf("解析业务记录 headers_json 失败: %v", err)
+	}
+	meta, _ := bizHeaders["meta"].(map[string]interface{})
+	if meta["peer_proc_name"] != "WALST" {
+		t.Fatalf("peer_proc_name 被本端应答覆写，期望 WALST，实际 %v", meta["peer_proc_name"])
 	}
 }

@@ -103,16 +103,18 @@ func BuildCallChainsWithStats(
 		}
 		// 检查是否有同进程时间包含窗的 INGRESS
 		hasParentIngress := false
-		for _, inID := range procRecords[r.ProcessID] {
-			inRec := recByID[inID]
-			if inRec.Direction == "INGRESS" && inRec.ID != r.ID {
-				inEnd := inRec.ReqCapturedAtNs
-				if inRec.RspCapturedAtNs != nil {
-					inEnd = *inRec.RspCapturedAtNs
-				}
-				if inRec.ReqCapturedAtNs-500_000 <= r.ReqCapturedAtNs && r.ReqCapturedAtNs <= inEnd+500_000 {
-					hasParentIngress = true
-					break
+		if r.ExchangeType != models.ExchangeMng {
+			for _, inID := range procRecords[r.ProcessID] {
+				inRec := recByID[inID]
+				if inRec.Direction == "INGRESS" && inRec.ExchangeType != models.ExchangeMng && inRec.ID != r.ID {
+					inEnd := inRec.ReqCapturedAtNs
+					if inRec.RspCapturedAtNs != nil {
+						inEnd = *inRec.RspCapturedAtNs
+					}
+					if inRec.ReqCapturedAtNs-500_000 <= r.ReqCapturedAtNs && r.ReqCapturedAtNs <= inEnd+500_000 {
+						hasParentIngress = true
+						break
+					}
 				}
 			}
 		}
@@ -181,19 +183,25 @@ func BuildCallChainsWithStats(
 		// 标记关键路径
 		markCriticalPath(&rootNode)
 
-		// 标注噪音属性并在需要时隐藏纯噪音根 / 折叠树内噪音子调用
-		if filter != nil && filter.NoiseMatcher != nil && !filter.NoiseMatcher.Empty() {
-			annotateNoiseFlags(&rootNode, filter.NoiseMatcher)
-			if filter.HideNoise {
-				if isPureHideableNoiseSubtree(&rootNode) {
-					res.HiddenNoiseRootCount++
-					res.HiddenNoiseCount += countNodes(&rootNode)
-					continue
-				}
-				foldedCount := foldNoiseChildren(&rootNode)
-				res.FoldedNoiseChildCount += foldedCount
-				res.HiddenNoiseCount += foldedCount
+		// 标注噪音属性并在需要时隐藏纯噪音根 / 折叠树内噪音子调用（含内置 MNG 握手降噪）
+		var matcher *agentproto.NoiseMatcher
+		hideNoise := false
+		keepMng := false
+		if filter != nil {
+			matcher = filter.NoiseMatcher
+			hideNoise = filter.HideNoise
+			keepMng = strings.EqualFold(strings.TrimSpace(filter.ExchangeType), models.ExchangeMng)
+		}
+		annotateNoiseFlags(&rootNode, matcher)
+		if hideNoise {
+			if isPureHideableNoiseSubtree(&rootNode, keepMng) {
+				res.HiddenNoiseRootCount++
+				res.HiddenNoiseCount += countNodes(&rootNode)
+				continue
 			}
+			foldedCount := foldNoiseChildren(&rootNode, keepMng)
+			res.FoldedNoiseChildCount += foldedCount
+			res.HiddenNoiseCount += foldedCount
 		}
 
 		// 统计节点信息（基于折叠后可见子树）
@@ -303,8 +311,8 @@ func buildSubtree(
 		}
 	}
 
-	// 2. 时间窗降级子节点: 同进程内无 Trace 或 Trace 不匹配的 EGRESS 属于该 INGRESS
-	if rec.Direction == "INGRESS" {
+	// 2. 时间窗降级子节点: 同进程内无 Trace 或 Trace 不匹配的 EGRESS 属于该 INGRESS（MNG 不参与业务父子挂载）
+	if rec.Direction == "INGRESS" && rec.ExchangeType != models.ExchangeMng {
 		inEnd := rec.ReqCapturedAtNs
 		if rec.RspCapturedAtNs != nil {
 			inEnd = *rec.RspCapturedAtNs
@@ -314,7 +322,7 @@ func buildSubtree(
 				continue
 			}
 			candRec := recByID[cid]
-			if candRec.Direction == "EGRESS" && (candRec.TraceID == "" || candRec.TraceID == "0" || candRec.TraceID == rec.TraceID) {
+			if candRec.Direction == "EGRESS" && candRec.ExchangeType != models.ExchangeMng && (candRec.TraceID == "" || candRec.TraceID == "0" || candRec.TraceID == rec.TraceID) {
 				if rec.ReqCapturedAtNs-500_000 <= candRec.ReqCapturedAtNs && candRec.ReqCapturedAtNs <= inEnd+500_000 {
 					seenCandidate[cid] = true
 					candidateIDs = append(candidateIDs, cid)
@@ -711,14 +719,28 @@ func isRecordAbnormal(r *RpcRecordSummary) bool {
 	return (r.StatusCode != "" && r.StatusCode != "0") || r.ExchangeType == "REQ_ONLY" || r.BizError
 }
 
-func isNodeNoise(node *CallChainNodeDTO) bool {
+func isMngRecord(r *RpcRecordSummary) bool {
+	return r != nil && strings.EqualFold(r.ExchangeType, models.ExchangeMng)
+}
+
+func isRecordHideableNoise(r *RpcRecordSummary, keepMng bool) bool {
+	if r == nil || !r.IsNoise {
+		return false
+	}
+	if keepMng && isMngRecord(r) {
+		return false
+	}
+	return true
+}
+
+func isNodeHideableNoise(node *CallChainNodeDTO, keepMng bool) bool {
 	if node == nil {
 		return false
 	}
-	if node.Record.IsNoise {
+	if isRecordHideableNoise(&node.Record, keepMng) {
 		return true
 	}
-	return node.StitchedIngressRecord != nil && node.StitchedIngressRecord.IsNoise
+	return node.StitchedIngressRecord != nil && isRecordHideableNoise(node.StitchedIngressRecord, keepMng)
 }
 
 func isNodeAbnormal(node *CallChainNodeDTO) bool {
@@ -732,31 +754,33 @@ func isNodeAbnormal(node *CallChainNodeDTO) bool {
 }
 
 func annotateNoiseFlags(node *CallChainNodeDTO, matcher *agentproto.NoiseMatcher) {
-	if node == nil || matcher == nil {
+	if node == nil {
 		return
 	}
-	node.Record.IsNoise = matcher.Match(node.Record.ServiceName, node.Record.Operation)
+	hasMatcher := matcher != nil && !matcher.Empty()
+	node.Record.IsNoise = isMngRecord(&node.Record) || (hasMatcher && matcher.Match(node.Record.ServiceName, node.Record.Operation))
 	if node.StitchedIngressRecord != nil {
-		node.StitchedIngressRecord.IsNoise = matcher.Match(node.StitchedIngressRecord.ServiceName, node.StitchedIngressRecord.Operation)
+		node.StitchedIngressRecord.IsNoise = isMngRecord(node.StitchedIngressRecord) ||
+			(hasMatcher && matcher.Match(node.StitchedIngressRecord.ServiceName, node.StitchedIngressRecord.Operation))
 	}
 	for i := range node.Children {
 		annotateNoiseFlags(&node.Children[i], matcher)
 	}
 }
 
-func isPureHideableNoiseSubtree(node *CallChainNodeDTO) bool {
-	if node == nil || !isNodeNoise(node) || isNodeAbnormal(node) {
+func isPureHideableNoiseSubtree(node *CallChainNodeDTO, keepMng bool) bool {
+	if node == nil || !isNodeHideableNoise(node, keepMng) || isNodeAbnormal(node) {
 		return false
 	}
 	for i := range node.Children {
-		if !isPureHideableNoiseSubtree(&node.Children[i]) {
+		if !isPureHideableNoiseSubtree(&node.Children[i], keepMng) {
 			return false
 		}
 	}
 	return true
 }
 
-func foldNoiseChildren(node *CallChainNodeDTO) int {
+func foldNoiseChildren(node *CallChainNodeDTO, keepMng bool) int {
 	if node == nil || len(node.Children) == 0 {
 		return 0
 	}
@@ -766,11 +790,11 @@ func foldNoiseChildren(node *CallChainNodeDTO) int {
 
 	for i := range node.Children {
 		child := &node.Children[i]
-		if isPureHideableNoiseSubtree(child) {
+		if isPureHideableNoiseSubtree(child, keepMng) {
 			folded = append(folded, *child)
 			totalFolded += countNodes(child)
 		} else {
-			totalFolded += foldNoiseChildren(child)
+			totalFolded += foldNoiseChildren(child, keepMng)
 			kept = append(kept, *child)
 		}
 	}

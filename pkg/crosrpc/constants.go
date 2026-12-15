@@ -62,6 +62,16 @@ const (
 	// 扩展头类型 RPC_EXTEND_HEAD_TYPE_E
 	ExtTypeTraceKey  = uint8(0) // RPC_EXTEND_HEAD_TYPE_TRACE_KEY
 	ExtTypeTimeStamp = uint8(1) // RPC_EXTEND_HEAD_TYPE_TIME_STAMP
+
+	// 管理消息发送者角色 CROS_ROLE_E
+	MngRoleClient = uint16(1) // CROS_ROLE_CLIENT
+	MngRoleServer = uint16(2) // CROS_ROLE_SERVER
+
+	// 管理消息子类型 CROS_MNG_MSG_TYPE_E
+	MngMsgBaseType   = uint16(0) // CROS_MNG_MSG_BASE_TYPE
+	MngAuthorizeConn = uint16(1) // CROS_AUTHORIZE_CONN
+	MngAuthorizeSvr  = uint16(2) // CROS_AUTHORIZE_SVRNAME
+	MngAuthorizeAPI  = uint16(3) // CROS_AUTHORIZE_API
 )
 
 var (

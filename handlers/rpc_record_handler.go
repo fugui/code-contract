@@ -163,9 +163,22 @@ func ListRpcRecords(c *gin.Context) {
 
 	hideNoise, noiseMatcher, effectiveRules := resolveRpcNoiseConfig(c.Request.Context(), db, productID, query.HideNoise, query.ExcludeServices)
 	var hiddenNoiseCount int64
-	if hideNoise && !noiseMatcher.Empty() {
-		if noiseClause, noiseArgs := noise.BuildNoiseSQLFilter(effectiveRules); noiseClause != "" {
-			hideCond := "(" + noiseClause + " AND status_code = 0 AND exchange_type <> ? AND ((headers_json->'meta'->>'biz_error') IS DISTINCT FROM 'true'))"
+	if hideNoise {
+		noiseParts := make([]string, 0, 2)
+		noiseArgs := make([]interface{}, 0, 8)
+		if !noiseMatcher.Empty() {
+			if noiseClause, clauseArgs := noise.BuildNoiseSQLFilter(effectiveRules); noiseClause != "" {
+				noiseParts = append(noiseParts, noiseClause)
+				noiseArgs = append(noiseArgs, clauseArgs...)
+			}
+		}
+		if !strings.EqualFold(strings.TrimSpace(query.ExchangeType), models.ExchangeMng) {
+			noiseParts = append(noiseParts, "exchange_type = ?")
+			noiseArgs = append(noiseArgs, models.ExchangeMng)
+		}
+		if len(noiseParts) > 0 {
+			combinedClause := "(" + strings.Join(noiseParts, " OR ") + ")"
+			hideCond := "(" + combinedClause + " AND status_code = 0 AND exchange_type <> ? AND ((headers_json->'meta'->>'biz_error') IS DISTINCT FROM 'true'))"
 			hideArgs := append(append([]interface{}{}, noiseArgs...), models.ExchangeReqOnly)
 			if cntErr := tx.Session(&gorm.Session{}).Where(hideCond, hideArgs...).Count(&hiddenNoiseCount).Error; cntErr == nil && hiddenNoiseCount > 0 {
 				tx = tx.Where("NOT "+hideCond, hideArgs...)
@@ -211,10 +224,10 @@ func ListRpcRecords(c *gin.Context) {
 		}
 	}
 	hydratedItems := callgraph.HydrateRecords(db, session, items)
-	if !noiseMatcher.Empty() {
-		for i := range hydratedItems {
-			hydratedItems[i].IsNoise = noiseMatcher.Match(hydratedItems[i].ServiceName, hydratedItems[i].Operation)
-		}
+	hasMatcher := !noiseMatcher.Empty()
+	for i := range hydratedItems {
+		hydratedItems[i].IsNoise = strings.EqualFold(hydratedItems[i].ExchangeType, models.ExchangeMng) ||
+			(hasMatcher && noiseMatcher.Match(hydratedItems[i].ServiceName, hydratedItems[i].Operation))
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -445,7 +458,7 @@ func GetRecordingSessionCallChains(c *gin.Context) {
 	treeRes := callgraph.BuildCallChainsWithStats(db.WithContext(c.Request.Context()), records, &session, filter)
 	trees := treeRes.Groups
 	chainSource := records
-	if hideNoise && !noiseMatcher.Empty() {
+	if hideNoise && (!noiseMatcher.Empty() || treeRes.HiddenNoiseCount > 0) {
 		chainSource = make([]models.RpcRecord, 0, len(treeRes.VisibleRecordIDs))
 		for _, r := range records {
 			if treeRes.VisibleRecordIDs[r.ID] {

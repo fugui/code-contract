@@ -59,11 +59,9 @@ func BuildCallChainSequenceWithOptions(
 	}
 
 	hiddenNoiseSteps := 0
-	if opts.NoiseMatcher != nil && !opts.NoiseMatcher.Empty() {
-		annotateNoiseFlags(&rootGroup.Root, opts.NoiseMatcher)
-		if opts.HideNoise {
-			hiddenNoiseSteps = foldNoiseChildren(&rootGroup.Root)
-		}
+	annotateNoiseFlags(&rootGroup.Root, opts.NoiseMatcher)
+	if opts.HideNoise {
+		hiddenNoiseSteps = foldNoiseChildren(&rootGroup.Root, false)
 	}
 
 	// 3. 收集该调用树中包含的全部记录

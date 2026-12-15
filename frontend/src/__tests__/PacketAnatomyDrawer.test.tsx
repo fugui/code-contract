@@ -416,4 +416,83 @@ describe('PacketAnatomyDrawer (M18 业务级视图与向后兼容性)', () => {
     );
     expect(drawerHtml).toMatch(/0(?:<!-- -->)? 个扩展段/);
   });
+
+  it('renders MNG handshake frames cleanly without false NO_SCHEMA or unknown service warnings', () => {
+    const mockMngAnatomyDTO: PacketAnatomyDrawerDTO = {
+      recordId: '278',
+      sessionId: '26',
+      direction: 'INGRESS',
+      exchangeType: 'MNG',
+      reqSide: {
+        segmentCount: 1,
+        commHead: {
+          magicAscii: 'CSE.TCP',
+          transportProtocol: 1,
+          transportName: 'RPC_TRANSPORT_TCP',
+          snoDec: '0',
+          snoHex: '0x0000000000000000',
+          uiLength: 88,
+          usHeadLen: 88,
+          ucMsgType: 5,
+          msgTypeName: 'RPC_MSG_TYPE_MNG',
+          isPacked: 0,
+          segments: [],
+        },
+        sessionHead: {
+          headKind: 'MNG',
+          detectedVersion: 'RPC_MNG_HEAD_S (88B)',
+          sessionHeadLen: 88,
+          serviceName: '',
+          operation: '',
+          mng: {
+            role: 2,
+            roleName: 'CROS_ROLE_SERVER',
+            type: 1,
+            typeName: 'CROS_AUTHORIZE_CONN',
+            rspResult: false,
+            procName: 'WALST',
+            procRet: 0,
+            svrAuthorize: false,
+            encryption: 0,
+            enIntegrity: 0,
+            cipherSuite: 0,
+          },
+          fields: [
+            { name: 'usRole', offsetRange: '24..25', value: '2 (CROS_ROLE_SERVER)' },
+            { name: 'usType', offsetRange: '26..27', value: '1 (CROS_AUTHORIZE_CONN)' },
+            { name: 'acProcName', offsetRange: '32..95', value: 'WALST' },
+          ],
+        },
+        extendHead: {
+          totalExtendBytes: 0,
+          items: [],
+        },
+        payload: {
+          payloadOffset: 112,
+          payloadLength: 0,
+          isTruncated: false,
+          isReplayable: false,
+          decodeStatus: 'MNG_RAW',
+          rawFrameHexLines: [],
+        },
+      },
+    };
+
+    const bizHtml = renderToString(
+      <PacketAnatomyContent data={mockMngAnatomyDTO} onRedecode={async () => {}} />
+    );
+    expect(bizHtml).toContain('连接管理帧 (MNG)');
+    expect(bizHtml).toContain('CROS_AUTHORIZE_CONN');
+    expect(bizHtml).toContain('WALST');
+    expect(bizHtml).toContain('MNG_RAW');
+    expect(bizHtml).toContain('连接鉴权 / 管理控制帧，无业务 Protobuf 载荷');
+    expect(bizHtml).toContain('连接管理控制帧 (MNG) 按单帧采集，不执行业务 REQ/RSP 往返配对');
+
+    expect(bizHtml).not.toContain('未知服务');
+    expect(bizHtml).not.toContain('未知方法');
+    expect(bizHtml).not.toContain('未匹配到 Proto 契约描述集');
+    expect(bizHtml).not.toContain('未找到匹配的 Protobuf 描述集');
+    expect(bizHtml).not.toContain('REQ_ONLY');
+    expect(bizHtml).not.toContain('按生效 .pb 重新解码');
+  });
 });

@@ -486,10 +486,20 @@ func (w *assemblerWorker) processFrame(agentID uint64, env agentproto.EnvelopeHe
 	// 4. 分流处理
 	// (a) 管理帧 MsgType >= 5
 	if comm.MsgType >= 5 {
-		if parsed != nil && parsed.Mng != nil && parsed.Mng.ProcName != "" {
-			w.peerProcNames[connKey] = parsed.Mng.ProcName
-		} else if len(frame) >= 24+88 {
-			if mngHead, mErr := crosrpc.ParseMngHead(frame[24:]); mErr == nil && mngHead.ProcName != "" {
+		var mngHead *crosrpc.MngHead
+		if parsed != nil && parsed.Mng != nil {
+			mngHead = parsed.Mng
+		} else if len(frame) >= crosrpc.CommHeadLen+crosrpc.MngHeadMinLen &&
+			(comm.MsgType == crosrpc.MsgTypeMng || comm.MsgType == crosrpc.MsgTypeMngReq || comm.MsgType == crosrpc.MsgTypeUUIDReq) {
+			if mh, mErr := crosrpc.ParseMngHead(frame[crosrpc.CommHeadLen:]); mErr == nil {
+				mngHead = mh
+			}
+		}
+		if mngHead != nil && mngHead.ProcName != "" {
+			// 仅采信对端自报进程名，避免同连接本端应答/请求帧覆写 peer_proc_name
+			isPeerProc := (env.Direction != agentproto.DirectionEgress && !mngHead.RspResult) ||
+				(env.Direction == agentproto.DirectionEgress && mngHead.RspResult)
+			if isPeerProc {
 				w.peerProcNames[connKey] = mngHead.ProcName
 			}
 		}
@@ -762,6 +772,36 @@ func (w *assemblerWorker) buildSingleRecord(
 	}
 	if peerProc, ok := w.peerProcNames[connKey]; ok && peerProc != "" {
 		meta["peer_proc_name"] = peerProc
+	}
+
+	if exType == models.ExchangeMng {
+		if isTruncated {
+			rec.DecodeStatus = decoder.DecodeStatusTruncated
+		} else {
+			rec.DecodeStatus = decoder.DecodeStatusMngRaw
+		}
+		meta["mng_msg_type"] = int(comm.MsgType)
+		meta["mng_msg_type_name"] = crosrpc.MsgTypeName(comm.MsgType)
+
+		var mngHead *crosrpc.MngHead
+		if parsed != nil && parsed.Mng != nil {
+			mngHead = parsed.Mng
+		} else if len(frame) >= crosrpc.CommHeadLen+crosrpc.MngHeadMinLen &&
+			(comm.MsgType == crosrpc.MsgTypeMng || comm.MsgType == crosrpc.MsgTypeMngReq || comm.MsgType == crosrpc.MsgTypeUUIDReq) {
+			if mh, mErr := crosrpc.ParseMngHead(frame[crosrpc.CommHeadLen:]); mErr == nil {
+				mngHead = mh
+			}
+		}
+		if mngHead != nil {
+			rec.StatusCode = models.U64Numeric(mngHead.ProcRet)
+			meta["mng_role"] = mngHead.Role
+			meta["mng_role_name"] = crosrpc.MngRoleName(mngHead.Role)
+			meta["mng_type"] = mngHead.Type
+			meta["mng_type_name"] = crosrpc.MngTypeName(mngHead.Type)
+			meta["mng_rsp_result"] = mngHead.RspResult
+			meta["mng_proc_name"] = mngHead.ProcName
+			meta["mng_proc_ret"] = mngHead.ProcRet
+		}
 	}
 
 	if w.parent.dec != nil && len(frame) > 0 {

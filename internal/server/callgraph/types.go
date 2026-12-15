@@ -62,6 +62,9 @@ type RpcRecordSummary struct {
 	IsTruncated      bool    `json:"is_truncated"`
 	IsReplayable     bool    `json:"is_replayable"`
 	IsNoise          bool    `json:"is_noise,omitempty"`
+	MngTypeName      string  `json:"mng_type_name,omitempty"`
+	MngProcName      string  `json:"mng_proc_name,omitempty"`
+	MngRspResult     *bool   `json:"mng_rsp_result,omitempty"`
 	CreatedAt        string  `json:"created_at"`
 }
 

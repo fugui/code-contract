@@ -95,6 +95,7 @@ export const LiveRpcFilterForm: React.FC<LiveRpcFilterFormProps> = ({
             <option value="ONEWAY">ONEWAY (单向请求)</option>
             <option value="REQ_ONLY">REQ_ONLY (孤立请求)</option>
             <option value="RSP_ORPHAN">RSP_ORPHAN (无头应答)</option>
+            <option value="MNG">MNG (连接管理/鉴权)</option>
           </select>
 
           <input

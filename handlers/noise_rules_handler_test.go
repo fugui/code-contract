@@ -107,6 +107,13 @@ func TestNoiseRulesEndpoints_AndRpcRecordFiltering(t *testing.T) {
 			ReqCapturedAtNs: tBase + 40_000_000, LatencyUs: &lat, ServiceName: "infra.LogService", Operation: "FlushErr",
 			TraceID: "tr3", SpanID: "sp4", FatherSpanID: "", StatusCode: models.U64Numeric(500), CreatedAt: time.Now(),
 		},
+		{
+			SessionID: sess.ID, SeqNo: 5, AgentID: 1, ProcessID: 1, ConnKey: "c4",
+			Direction: "INGRESS", ExchangeType: models.ExchangeMng, SrcAddr: "1.1.1.1:101", DstAddr: "1.1.1.2:8080",
+			ReqCapturedAtNs: tBase + 50_000_000, StatusCode: models.U64Numeric(0),
+			HeadersJSON: datatypes.JSON(`{"meta":{"mng_type_name":"CROS_AUTHORIZE_CONN","mng_proc_name":"WALST","mng_rsp_result":false}}`),
+			CreatedAt:   time.Now(),
+		},
 	}
 	for i := range recs {
 		if err := db.Create(&recs[i]).Error; err != nil {
@@ -131,11 +138,11 @@ func TestNoiseRulesEndpoints_AndRpcRecordFiltering(t *testing.T) {
 	if err := json.Unmarshal(wTx.Body.Bytes(), &txResp); err != nil {
 		t.Fatalf("decode transactions failed: %v", err)
 	}
-	if txResp.Total != 2 || txResp.HiddenNoiseRootCount != 1 || txResp.FoldedNoiseChildCount != 1 || txResp.HiddenNoiseCount != 2 {
+	if txResp.Total != 2 || txResp.HiddenNoiseRootCount != 2 || txResp.FoldedNoiseChildCount != 1 || txResp.HiddenNoiseCount != 3 {
 		t.Fatalf("unexpected transaction noise stats: %+v", txResp)
 	}
 
-	// 6. 平铺列表默认隐藏非异常噪音 (total=2: OrderSvc + LogService error)，并报告 hidden_noise_count=2
+	// 6. 平铺列表默认隐藏非异常噪音与正常 MNG (total=2: OrderSvc + LogService error)，并报告 hidden_noise_count=3
 	reqFlat := httptest.NewRequest(http.MethodGet, "/api/rpc-records?session_id="+strconv.FormatUint(sess.ID, 10), nil)
 	reqFlat.Header.Set("Authorization", "Bearer "+userToken)
 	wFlat := httptest.NewRecorder()
@@ -150,11 +157,24 @@ func TestNoiseRulesEndpoints_AndRpcRecordFiltering(t *testing.T) {
 	if err := json.Unmarshal(wFlat.Body.Bytes(), &flatResp); err != nil {
 		t.Fatalf("decode flat failed: %v", err)
 	}
-	if flatResp.Total != 2 || flatResp.HiddenNoiseCount != 2 {
-		t.Fatalf("expected flat total=2 hidden_noise_count=2, got %+v", flatResp)
+	if flatResp.Total != 2 || flatResp.HiddenNoiseCount != 3 {
+		t.Fatalf("expected flat total=2 hidden_noise_count=3, got %+v", flatResp)
 	}
 
-	// 7. 关闭 hide_noise=false 时全部 4 条可见
+	// 7. 显式筛 exchange_type=MNG 时放行 MNG 记录
+	reqFlatMng := httptest.NewRequest(http.MethodGet, "/api/rpc-records?session_id="+strconv.FormatUint(sess.ID, 10)+"&exchange_type=MNG", nil)
+	reqFlatMng.Header.Set("Authorization", "Bearer "+userToken)
+	wFlatMng := httptest.NewRecorder()
+	r.ServeHTTP(wFlatMng, reqFlatMng)
+	var flatMngResp struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(wFlatMng.Body.Bytes(), &flatMngResp)
+	if flatMngResp.Total != 1 {
+		t.Fatalf("expected flat total=1 when filtering exchange_type=MNG, got %d", flatMngResp.Total)
+	}
+
+	// 8. 关闭 hide_noise=false 时全部 5 条可见
 	reqFlatAll := httptest.NewRequest(http.MethodGet, "/api/rpc-records?session_id="+strconv.FormatUint(sess.ID, 10)+"&hide_noise=false", nil)
 	reqFlatAll.Header.Set("Authorization", "Bearer "+userToken)
 	wFlatAll := httptest.NewRecorder()
@@ -163,8 +183,8 @@ func TestNoiseRulesEndpoints_AndRpcRecordFiltering(t *testing.T) {
 		Total int `json:"total"`
 	}
 	_ = json.Unmarshal(wFlatAll.Body.Bytes(), &flatAllResp)
-	if flatAllResp.Total != 4 {
-		t.Fatalf("expected flat total=4 when hide_noise=false, got %d", flatAllResp.Total)
+	if flatAllResp.Total != 5 {
+		t.Fatalf("expected flat total=5 when hide_noise=false, got %d", flatAllResp.Total)
 	}
 }
 

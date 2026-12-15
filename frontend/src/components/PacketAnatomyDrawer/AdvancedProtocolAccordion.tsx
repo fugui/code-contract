@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { AdvancedProtocolAccordionProps } from './types';
+import { isMngAnatomyData } from './mngFormatters';
 import { CommHeadBitmapCard } from './CommHeadBitmapCard';
 import { SessionHeadDetailCard } from './SessionHeadDetailCard';
 import { ExtendHeadTraceCard } from './ExtendHeadTraceCard';
@@ -10,9 +11,11 @@ export const AdvancedProtocolAccordion: React.FC<AdvancedProtocolAccordionProps>
   defaultExpanded = false,
   onFilterTrace,
 }) => {
-  // 如果遇到未解码原始二进制，默认展开方便底层排查
+  const isMng = isMngAnatomyData(data);
+  // 如果遇到未解码原始二进制或 MNG 管理帧，默认展开方便底层排查
   const autoExpand =
     defaultExpanded ||
+    isMng ||
     data.reqSide?.payload.decodeStatus === 'NO_SCHEMA_RAW_HEX' ||
     data.rspSide?.payload.decodeStatus === 'NO_SCHEMA_RAW_HEX';
 
@@ -65,7 +68,7 @@ export const AdvancedProtocolAccordion: React.FC<AdvancedProtocolAccordionProps>
             disabled={!data.reqSide}
             onClick={() => setActiveSide('REQ')}
           >
-            请求帧 REQ {data.reqSide ? `(1 段)` : '(缺失/孤立应答)'}
+            {isMng ? `管理帧 MNG ${data.reqSide ? '(1 段)' : '(缺失)'}` : `请求帧 REQ ${data.reqSide ? '(1 段)' : '(缺失/孤立应答)'}`}
           </button>
           <button
             type="button"
@@ -73,7 +76,7 @@ export const AdvancedProtocolAccordion: React.FC<AdvancedProtocolAccordionProps>
             disabled={!data.rspSide}
             onClick={() => setActiveSide('RSP')}
           >
-            应答帧 RSP {data.rspSide ? `(${data.rspSide.segmentCount} 段)` : '(单向/未收到应答)'}
+            {isMng ? '应答帧 RSP (控制帧无配对应答)' : `应答帧 RSP ${data.rspSide ? `(${data.rspSide.segmentCount} 段)` : '(单向/未收到应答)'}`}
           </button>
         </div>
 

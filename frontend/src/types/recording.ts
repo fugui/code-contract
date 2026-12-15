@@ -21,6 +21,21 @@ export interface CommHeadAnatomyDTO {
   segments: ByteSliceSegment[] | null;
 }
 
+/** 管理会话头语义摘要 (RPC_MNG_HEAD_S) */
+export interface MngHeadSummaryDTO {
+  role: number;
+  roleName: string;
+  type: number;
+  typeName: string;
+  rspResult: boolean;
+  procName: string;
+  procRet: number;
+  svrAuthorize: boolean;
+  encryption: number;
+  enIntegrity: number;
+  cipherSuite: number;
+}
+
 /** ② 第二段：多版本会话头明细与阶段耗时计算 */
 export interface SessionHeadAnatomyDTO {
   headKind: 'REQ' | 'RSP' | 'MNG';
@@ -40,6 +55,7 @@ export interface SessionHeadAnatomyDTO {
     queueWaitUs?: number;
     serverExecUs?: number;
   };
+  mng?: MngHeadSummaryDTO;
   fields: Array<{ name: string; offsetRange: string; value: string }> | null;
 }
 
@@ -136,6 +152,9 @@ export interface RpcRecordSummary {
   is_truncated?: boolean;
   is_replayable: boolean;
   is_noise?: boolean;
+  mng_type_name?: string;
+  mng_proc_name?: string;
+  mng_rsp_result?: boolean;
   created_at?: string;
   captured_at?: string;
 }

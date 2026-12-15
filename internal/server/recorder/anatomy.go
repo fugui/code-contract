@@ -55,6 +55,21 @@ type TimingBreakdownUsDTO struct {
 	ServerExecUs        *int64 `json:"serverExecUs,omitempty"`
 }
 
+// MngHeadSummaryDTO 管理会话头语义摘要 (RPC_MNG_HEAD_S)
+type MngHeadSummaryDTO struct {
+	Role         uint16 `json:"role"`
+	RoleName     string `json:"roleName"`
+	Type         uint16 `json:"type"`
+	TypeName     string `json:"typeName"`
+	RspResult    bool   `json:"rspResult"`
+	ProcName     string `json:"procName"`
+	ProcRet      uint32 `json:"procRet"`
+	SvrAuthorize bool   `json:"svrAuthorize"`
+	EnCryption   uint8  `json:"encryption"`
+	EnIntegrity  uint8  `json:"enIntegrity"`
+	CipherSuite  uint8  `json:"cipherSuite"`
+}
+
 // SessionHeadAnatomyDTO ② 第二段：会话头明细与耗时
 type SessionHeadAnatomyDTO struct {
 	HeadKind          string                `json:"headKind"` // "REQ" | "RSP" | "MNG"
@@ -68,6 +83,7 @@ type SessionHeadAnatomyDTO struct {
 	RspMsgNo          *int                  `json:"rspMsgNo,omitempty"`
 	TraceBuffHex      string                `json:"traceBuffHex,omitempty"`
 	TimingBreakdownUs *TimingBreakdownUsDTO `json:"timingBreakdownUs,omitempty"`
+	Mng               *MngHeadSummaryDTO    `json:"mng,omitempty"`
 	Fields            []SessionHeadFieldDTO `json:"fields"`
 }
 
@@ -244,16 +260,7 @@ func buildSingleFrameSide(
 		IsPacked:          int(comm.IsPacked),
 		Segments:          []ByteSliceSegment{},
 	}
-	switch comm.MsgType {
-	case crosrpc.MsgTypeReq:
-		commHeadDTO.MsgTypeName = "RPC_MSG_TYPE_REQ"
-	case crosrpc.MsgTypeRsp:
-		commHeadDTO.MsgTypeName = "RPC_MSG_TYPE_RSP"
-	case crosrpc.MsgTypeRspSeg:
-		commHeadDTO.MsgTypeName = "RPC_MSG_TYPE_RSP_SEG"
-	default:
-		commHeadDTO.MsgTypeName = fmt.Sprintf("RPC_MSG_TYPE_%d", comm.MsgType)
-	}
+	commHeadDTO.MsgTypeName = crosrpc.MsgTypeName(comm.MsgType)
 
 	if len(raw) >= 24 {
 		commHeadDTO.Segments = []ByteSliceSegment{
@@ -266,6 +273,16 @@ func buildSingleFrameSide(
 		}
 	}
 
+	var mngHead *crosrpc.MngHead
+	if parsed != nil && parsed.Mng != nil {
+		mngHead = parsed.Mng
+	} else if crosrpc.IsMngMsgType(comm.MsgType) && len(raw) >= crosrpc.CommHeadLen+crosrpc.MngHeadMinLen &&
+		(comm.MsgType == crosrpc.MsgTypeMng || comm.MsgType == crosrpc.MsgTypeMngReq || comm.MsgType == crosrpc.MsgTypeUUIDReq) {
+		if mh, mErr := crosrpc.ParseMngHead(raw[crosrpc.CommHeadLen:]); mErr == nil {
+			mngHead = mh
+		}
+	}
+
 	// 2. SessionHead
 	sessDTO := SessionHeadAnatomyDTO{
 		HeadKind:       "REQ",
@@ -275,58 +292,88 @@ func buildSingleFrameSide(
 	if isRsp {
 		sessDTO.HeadKind = "RSP"
 	}
-	if parsed != nil {
-		if parsed.Req != nil {
-			sessDTO.DetectedVersion = fmt.Sprintf("V%02d (%dB)", parsed.Req.MsgStructVer, comm.HeadLen)
-			sessDTO.ServiceName = parsed.Req.ServiceName
-			sessDTO.Operation = parsed.Req.Operation
-			reqT := int(parsed.Req.ReqType)
-			sessDTO.ReqType = &reqT
-			sessDTO.Fields = []SessionHeadFieldDTO{
-				{Name: "usVersion", OffsetRange: "24..25", Value: fmt.Sprintf("%d", parsed.Req.MsgStructVer)},
-				{Name: "usHeadLen", OffsetRange: "26..27", Value: fmt.Sprintf("%d", parsed.Req.ReqHeadLen)},
-				{Name: "ascServiceName", OffsetRange: "32..95", Value: parsed.Req.ServiceName},
-				{Name: "ascOperation", OffsetRange: "96..159", Value: parsed.Req.Operation},
-				{Name: "ucReqType", OffsetRange: "160..160", Value: fmt.Sprintf("%d", parsed.Req.ReqType)},
-			}
-		} else if parsed.Rsp != nil {
-			sessDTO.DetectedVersion = fmt.Sprintf("V%02d (%dB)", parsed.Rsp.MsgStructVer, comm.HeadLen)
-			sessDTO.ServiceName = parsed.Rsp.ServiceName
-			sessDTO.Operation = parsed.Rsp.Operation
-			code := uint32(parsed.Rsp.StatusCode)
-			sessDTO.UIStatusCode = &code
-			ullCodeStr := fmt.Sprintf("%d", parsed.Rsp.StatusCode)
-			sessDTO.ULLStatusCode = &ullCodeStr
-			msgNo := int(parsed.Rsp.RspMsgNo)
-			sessDTO.RspMsgNo = &msgNo
-			sessDTO.TraceBuffHex = hex.EncodeToString(parsed.Rsp.TraceBuff[:])
-
-			sessDTO.TimingBreakdownUs = computeTimingBreakdown(parsed.Rsp, parsed.ServerEnqueue, roundTripLatencyUs)
-
-			sessDTO.Fields = []SessionHeadFieldDTO{
-				{Name: "usVersion", OffsetRange: "24..25", Value: fmt.Sprintf("%d", parsed.Rsp.MsgStructVer)},
-				{Name: "usHeadLen", OffsetRange: "26..27", Value: fmt.Sprintf("%d", parsed.Rsp.RspHeadLen)},
-				{Name: "uiStatusCode", OffsetRange: "28..31", Value: fmt.Sprintf("%d", parsed.Rsp.StatusCode)},
-				{Name: "ascServiceName", OffsetRange: "48..111", Value: parsed.Rsp.ServiceName},
-				{Name: "ascOperation", OffsetRange: "112..175", Value: parsed.Rsp.Operation},
-				{Name: "usRspMsgNo", OffsetRange: "176..177", Value: fmt.Sprintf("%d", parsed.Rsp.RspMsgNo)},
-			}
-			if parsed.Rsp.ClientSendTime != nil && *parsed.Rsp.ClientSendTime > 0 {
-				sessDTO.Fields = append(sessDTO.Fields, SessionHeadFieldDTO{
-					Name: "ullClientSendTime", OffsetRange: "32..39", Value: fmt.Sprintf("%d", *parsed.Rsp.ClientSendTime),
-				})
-			}
-			if parsed.Rsp.ServerRecvTime > 0 {
-				sessDTO.Fields = append(sessDTO.Fields, SessionHeadFieldDTO{
-					Name: "ullServerRecvTime", OffsetRange: "40..47", Value: fmt.Sprintf("%d", parsed.Rsp.ServerRecvTime),
-				})
-			}
-			if parsed.Rsp.ServerSendTime > 0 {
-				sessDTO.Fields = append(sessDTO.Fields, SessionHeadFieldDTO{
-					Name: "ullServerSendTime", OffsetRange: "48..55", Value: fmt.Sprintf("%d", parsed.Rsp.ServerSendTime),
-				})
-			}
+	if parsed != nil && parsed.Req != nil {
+		sessDTO.DetectedVersion = fmt.Sprintf("V%02d (%dB)", parsed.Req.MsgStructVer, comm.HeadLen)
+		sessDTO.ServiceName = parsed.Req.ServiceName
+		sessDTO.Operation = parsed.Req.Operation
+		reqT := int(parsed.Req.ReqType)
+		sessDTO.ReqType = &reqT
+		sessDTO.Fields = []SessionHeadFieldDTO{
+			{Name: "usVersion", OffsetRange: "24..25", Value: fmt.Sprintf("%d", parsed.Req.MsgStructVer)},
+			{Name: "usHeadLen", OffsetRange: "26..27", Value: fmt.Sprintf("%d", parsed.Req.ReqHeadLen)},
+			{Name: "ascServiceName", OffsetRange: "32..95", Value: parsed.Req.ServiceName},
+			{Name: "ascOperation", OffsetRange: "96..159", Value: parsed.Req.Operation},
+			{Name: "ucReqType", OffsetRange: "160..160", Value: fmt.Sprintf("%d", parsed.Req.ReqType)},
 		}
+	} else if parsed != nil && parsed.Rsp != nil {
+		sessDTO.DetectedVersion = fmt.Sprintf("V%02d (%dB)", parsed.Rsp.MsgStructVer, comm.HeadLen)
+		sessDTO.ServiceName = parsed.Rsp.ServiceName
+		sessDTO.Operation = parsed.Rsp.Operation
+		code := uint32(parsed.Rsp.StatusCode)
+		sessDTO.UIStatusCode = &code
+		ullCodeStr := fmt.Sprintf("%d", parsed.Rsp.StatusCode)
+		sessDTO.ULLStatusCode = &ullCodeStr
+		msgNo := int(parsed.Rsp.RspMsgNo)
+		sessDTO.RspMsgNo = &msgNo
+		sessDTO.TraceBuffHex = hex.EncodeToString(parsed.Rsp.TraceBuff[:])
+
+		sessDTO.TimingBreakdownUs = computeTimingBreakdown(parsed.Rsp, parsed.ServerEnqueue, roundTripLatencyUs)
+
+		sessDTO.Fields = []SessionHeadFieldDTO{
+			{Name: "usVersion", OffsetRange: "24..25", Value: fmt.Sprintf("%d", parsed.Rsp.MsgStructVer)},
+			{Name: "usHeadLen", OffsetRange: "26..27", Value: fmt.Sprintf("%d", parsed.Rsp.RspHeadLen)},
+			{Name: "uiStatusCode", OffsetRange: "28..31", Value: fmt.Sprintf("%d", parsed.Rsp.StatusCode)},
+			{Name: "ascServiceName", OffsetRange: "48..111", Value: parsed.Rsp.ServiceName},
+			{Name: "ascOperation", OffsetRange: "112..175", Value: parsed.Rsp.Operation},
+			{Name: "usRspMsgNo", OffsetRange: "176..177", Value: fmt.Sprintf("%d", parsed.Rsp.RspMsgNo)},
+		}
+		if parsed.Rsp.ClientSendTime != nil && *parsed.Rsp.ClientSendTime > 0 {
+			sessDTO.Fields = append(sessDTO.Fields, SessionHeadFieldDTO{
+				Name: "ullClientSendTime", OffsetRange: "32..39", Value: fmt.Sprintf("%d", *parsed.Rsp.ClientSendTime),
+			})
+		}
+		if parsed.Rsp.ServerRecvTime > 0 {
+			sessDTO.Fields = append(sessDTO.Fields, SessionHeadFieldDTO{
+				Name: "ullServerRecvTime", OffsetRange: "40..47", Value: fmt.Sprintf("%d", parsed.Rsp.ServerRecvTime),
+			})
+		}
+		if parsed.Rsp.ServerSendTime > 0 {
+			sessDTO.Fields = append(sessDTO.Fields, SessionHeadFieldDTO{
+				Name: "ullServerSendTime", OffsetRange: "48..55", Value: fmt.Sprintf("%d", parsed.Rsp.ServerSendTime),
+			})
+		}
+	} else if mngHead != nil {
+		roleName := crosrpc.MngRoleName(mngHead.Role)
+		typeName := crosrpc.MngTypeName(mngHead.Type)
+		sessDTO.HeadKind = "MNG"
+		sessDTO.DetectedVersion = fmt.Sprintf("RPC_MNG_HEAD_S (%dB)", crosrpc.MngHeadMinLen)
+		sessDTO.Mng = &MngHeadSummaryDTO{
+			Role:         mngHead.Role,
+			RoleName:     roleName,
+			Type:         mngHead.Type,
+			TypeName:     typeName,
+			RspResult:    mngHead.RspResult,
+			ProcName:     mngHead.ProcName,
+			ProcRet:      mngHead.ProcRet,
+			SvrAuthorize: mngHead.SvrAuthorize,
+			EnCryption:   mngHead.EnCryption,
+			EnIntegrity:  mngHead.EnIntegrity,
+			CipherSuite:  mngHead.CipherSuite,
+		}
+		sessDTO.Fields = []SessionHeadFieldDTO{
+			{Name: "usRole", OffsetRange: "24..25", Value: fmt.Sprintf("%d (%s)", mngHead.Role, roleName)},
+			{Name: "usType", OffsetRange: "26..27", Value: fmt.Sprintf("%d (%s)", mngHead.Type, typeName)},
+			{Name: "bRspResult", OffsetRange: "28..31", Value: fmt.Sprintf("%t", mngHead.RspResult)},
+			{Name: "acProcName", OffsetRange: "32..95", Value: mngHead.ProcName},
+			{Name: "uiProcRet", OffsetRange: "96..99", Value: fmt.Sprintf("%d", mngHead.ProcRet)},
+			{Name: "bSvrAuthorize", OffsetRange: "100..103", Value: fmt.Sprintf("%t", mngHead.SvrAuthorize)},
+			{Name: "ucEnCryption", OffsetRange: "104..104", Value: fmt.Sprintf("%d", mngHead.EnCryption)},
+			{Name: "ucEnIntegrity", OffsetRange: "105..105", Value: fmt.Sprintf("%d", mngHead.EnIntegrity)},
+			{Name: "ucCipherSuite", OffsetRange: "106..106", Value: fmt.Sprintf("%d", mngHead.CipherSuite)},
+		}
+	} else if crosrpc.IsMngMsgType(comm.MsgType) {
+		sessDTO.HeadKind = "MNG"
+		sessDTO.DetectedVersion = fmt.Sprintf("%s (%dB)", crosrpc.MsgTypeName(comm.MsgType), comm.HeadLen)
 	}
 
 	// 3. ExtendHead
@@ -379,6 +426,8 @@ func buildSingleFrameSide(
 
 	if isTruncated {
 		payloadDTO.DecodeStatus = decoder.DecodeStatusTruncated
+	} else if mngHead != nil || crosrpc.IsMngMsgType(comm.MsgType) {
+		payloadDTO.DecodeStatus = decoder.DecodeStatusMngRaw
 	} else if dec != nil && sessDTO.ServiceName != "" {
 		decRes := dec.DecodePayloadToJSONForProduct(productID, sessDTO.ServiceName, sessDTO.Operation, comm.MsgType, payloadBytes)
 		payloadDTO.DecodeStatus = decRes.DecodeStatus
@@ -564,9 +613,28 @@ func RedecodeRpcRecord(
 	var newSchemaVer *int
 	decodeStatus := decoder.DecodeStatusNoSchemaRawHex
 
+	isMng := rec.ExchangeType == models.ExchangeMng
+	var parsedReq *crosrpc.ParsedPacket
 	if len(rec.RawReqPacket) > 0 {
-		parsedReq, err := crosrpc.ParsePacket(rec.RawReqPacket)
-		if err == nil && parsedReq != nil && parsedReq.Req != nil {
+		if p, err := crosrpc.ParsePacket(rec.RawReqPacket); err == nil && p != nil {
+			parsedReq = p
+			if p.Mng != nil || crosrpc.IsMngMsgType(p.Comm.MsgType) {
+				isMng = true
+			}
+		} else if ch, cErr := crosrpc.ParseCommHead(rec.RawReqPacket); cErr == nil && crosrpc.IsMngMsgType(ch.MsgType) {
+			isMng = true
+		}
+	}
+
+	if isMng {
+		payloadMap["req"] = nil
+		payloadMap["rsp"] = nil
+		decodeStatus = decoder.DecodeStatusMngRaw
+		if rec.IsTruncated {
+			decodeStatus = decoder.DecodeStatusTruncated
+		}
+	} else {
+		if parsedReq != nil && parsedReq.Req != nil {
 			payloadBytes := rec.RawReqPacket[parsedReq.PayloadOffset:]
 			decRes := dec.DecodePayloadToJSONForProduct(rec.ProductID, parsedReq.Req.ServiceName, parsedReq.Req.Operation, crosrpc.MsgTypeReq, payloadBytes)
 			decodeStatus = decRes.DecodeStatus
@@ -578,24 +646,24 @@ func RedecodeRpcRecord(
 				payloadMap["req"] = obj
 			}
 		}
-	}
 
-	if len(rec.RawRspPacket) > 0 {
-		parsedRsp, err := crosrpc.ParsePacket(rec.RawRspPacket)
-		if err == nil && parsedRsp != nil && parsedRsp.Rsp != nil {
-			payloadBytes := rec.RawRspPacket[parsedRsp.PayloadOffset:]
-			decRes := dec.DecodePayloadToJSONForProduct(rec.ProductID, parsedRsp.Rsp.ServiceName, parsedRsp.Rsp.Operation, crosrpc.MsgTypeRsp, payloadBytes)
-			if decodeStatus == decoder.DecodeStatusNoSchemaRawHex {
-				decodeStatus = decRes.DecodeStatus
-			}
-			if newSchemaID == nil {
-				newSchemaID = decRes.SchemaID
-				newSchemaVer = decRes.SchemaVersion
-			}
-			if len(decRes.JSONBytes) > 0 {
-				var obj interface{}
-				_ = json.Unmarshal(decRes.JSONBytes, &obj)
-				payloadMap["rsp"] = obj
+		if len(rec.RawRspPacket) > 0 {
+			parsedRsp, err := crosrpc.ParsePacket(rec.RawRspPacket)
+			if err == nil && parsedRsp != nil && parsedRsp.Rsp != nil {
+				payloadBytes := rec.RawRspPacket[parsedRsp.PayloadOffset:]
+				decRes := dec.DecodePayloadToJSONForProduct(rec.ProductID, parsedRsp.Rsp.ServiceName, parsedRsp.Rsp.Operation, crosrpc.MsgTypeRsp, payloadBytes)
+				if decodeStatus == decoder.DecodeStatusNoSchemaRawHex {
+					decodeStatus = decRes.DecodeStatus
+				}
+				if newSchemaID == nil {
+					newSchemaID = decRes.SchemaID
+					newSchemaVer = decRes.SchemaVersion
+				}
+				if len(decRes.JSONBytes) > 0 {
+					var obj interface{}
+					_ = json.Unmarshal(decRes.JSONBytes, &obj)
+					payloadMap["rsp"] = obj
+				}
 			}
 		}
 	}

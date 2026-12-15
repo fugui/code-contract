@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { BusinessSummaryProps } from './types';
+import { getMngDisplayTitle, isMngAnatomyData } from './mngFormatters';
 
 export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
   data,
@@ -36,15 +37,20 @@ export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
     }
   };
 
-  // 提取服务与方法名（优先从请求侧获取，其次从应答侧）
-  const serviceName =
-    data.reqSide?.sessionHead.serviceName ||
-    data.rspSide?.sessionHead.serviceName ||
-    '未知服务';
-  const operation =
-    data.reqSide?.sessionHead.operation ||
-    data.rspSide?.sessionHead.operation ||
-    '未知方法';
+  const isMng = isMngAnatomyData(data);
+  const mngInfo = isMng ? getMngDisplayTitle(data) : null;
+
+  // 提取服务与方法名（MNG 展示管理帧语义标签，业务帧优先从请求侧获取，其次从应答侧）
+  const serviceName = isMng
+    ? mngInfo!.title
+    : data.reqSide?.sessionHead.serviceName ||
+      data.rspSide?.sessionHead.serviceName ||
+      '未知服务';
+  const operation = isMng
+    ? mngInfo!.subtitle
+    : data.reqSide?.sessionHead.operation ||
+      data.rspSide?.sessionHead.operation ||
+      '未知方法';
 
   // 状态判定
   const statusCode = data.rspSide?.sessionHead.uiStatusCode;
@@ -52,8 +58,9 @@ export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
   const isOneway = data.exchangeType === 'ONEWAY';
   const isReqOnly = data.exchangeType === 'REQ_ONLY';
   const isRspOrphan = data.exchangeType === 'RSP_ORPHAN';
-  const isSuccess = statusCode === 0;
-  const isBizError = statusCode !== undefined && statusCode !== 0;
+  const isMngFailed = isMng && mngInfo?.mng !== undefined && mngInfo.mng.procRet !== 0;
+  const isSuccess = !isMng && statusCode === 0;
+  const isBizError = !isMng && statusCode !== undefined && statusCode !== 0;
 
   // Trace 信息
   const traceId =
@@ -77,6 +84,16 @@ export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
       <div className="code-biz-summary-main">
         <div className="code-biz-summary-title-wrap">
           <div className="code-biz-summary-badges">
+            {isMng && (
+              <span className="code-badge code-badge--info" data-testid="status-mng-badge">
+                🛡️ 连接管理帧 (MNG)
+              </span>
+            )}
+            {isMngFailed && mngInfo?.mng && (
+              <span className="code-badge code-badge--danger" data-testid="status-mng-error-badge">
+                {`🔴 管理失败 (Ret: ${mngInfo.mng.procRet})`}
+              </span>
+            )}
             {isSuccess && (
               <span className="code-badge code-badge--success" data-testid="status-success-badge">
                 🟢 成功 (Code: 0)
@@ -120,7 +137,7 @@ export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
         {/* 右侧动作区与模式切换 */}
         <div className="code-biz-summary-actions">
           {extraActions}
-          {onRedecode && (
+          {onRedecode && !isMng && (
             <button
               type="button"
               className="code-btn code-btn--secondary code-btn--sm"

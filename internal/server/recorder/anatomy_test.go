@@ -1,9 +1,11 @@
 package recorder
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"testing"
 
+	"code-contract/internal/server/decoder"
 	"code-contract/models"
 	"code-contract/pkg/crosrpc"
 )
@@ -126,6 +128,102 @@ func TestBuildPacketAnatomy_EmptySlicesSerializeAsJSONArray(t *testing.T) {
 		}
 		if string(b) != "[]" {
 			t.Fatalf("expected JSON \"[]\", got %s", string(b))
+		}
+	})
+}
+
+func TestBuildPacketAnatomy_MngHandshakeAndControlFrames(t *testing.T) {
+	t.Run("RPC_MNG_HEAD_S 112B handshake frame sets MNG headKind and MNG_RAW status", func(t *testing.T) {
+		mngSess := make([]byte, 88)
+		binary.BigEndian.PutUint16(mngSess[0:2], crosrpc.MngRoleServer)
+		binary.BigEndian.PutUint16(mngSess[2:4], crosrpc.MngAuthorizeConn)
+		binary.BigEndian.PutUint32(mngSess[4:8], 0) // bRspResult = false
+		copy(mngSess[8:72], []byte("WALST\x00"))
+		binary.BigEndian.PutUint32(mngSess[72:76], 0)
+		binary.BigEndian.PutUint32(mngSess[76:80], 1)
+		mngSess[80] = 1
+		mngSess[81] = 2
+		mngSess[82] = 3
+
+		comm := crosrpc.CommHead{
+			TransportProto: crosrpc.TransportTCP,
+			SNO:            0,
+			Length:         88,
+			HeadLen:        88,
+			MsgType:        crosrpc.MsgTypeMng,
+			IsPacked:       0,
+		}
+		copy(comm.Magic[:], []byte(crosrpc.MagicPrefix))
+		rawMng := append(comm.Marshal(), mngSess...)
+
+		rec := &models.RpcRecord{
+			ID:           278,
+			SessionID:    26,
+			Direction:    models.RpcDirIngress,
+			ExchangeType: models.ExchangeMng,
+			RawReqPacket: rawMng,
+		}
+		dto, err := BuildPacketAnatomy(rec, nil)
+		if err != nil {
+			t.Fatalf("BuildPacketAnatomy failed: %v", err)
+		}
+		if dto.ReqSide == nil || dto.RspSide != nil {
+			t.Fatalf("expected ReqSide non-nil and RspSide nil, got req=%v rsp=%v", dto.ReqSide != nil, dto.RspSide != nil)
+		}
+		if dto.ReqSide.CommHead.MsgTypeName != "RPC_MSG_TYPE_MNG" {
+			t.Fatalf("expected MsgTypeName=RPC_MSG_TYPE_MNG, got %q", dto.ReqSide.CommHead.MsgTypeName)
+		}
+		sh := dto.ReqSide.SessionHead
+		if sh.HeadKind != "MNG" {
+			t.Fatalf("expected HeadKind=MNG, got %q", sh.HeadKind)
+		}
+		if sh.DetectedVersion != "RPC_MNG_HEAD_S (88B)" {
+			t.Fatalf("expected DetectedVersion=RPC_MNG_HEAD_S (88B), got %q", sh.DetectedVersion)
+		}
+		if sh.ServiceName != "" || sh.Operation != "" {
+			t.Fatalf("expected empty ServiceName/Operation for MNG, got %q/%q", sh.ServiceName, sh.Operation)
+		}
+		if sh.Mng == nil || sh.Mng.RoleName != "CROS_ROLE_SERVER" || sh.Mng.TypeName != "CROS_AUTHORIZE_CONN" || sh.Mng.ProcName != "WALST" || sh.Mng.RspResult {
+			t.Fatalf("unexpected Mng summary: %+v", sh.Mng)
+		}
+		if len(sh.Fields) != 9 {
+			t.Fatalf("expected 9 MNG fields, got %d", len(sh.Fields))
+		}
+		if sh.Fields[3].Name != "acProcName" || sh.Fields[3].OffsetRange != "32..95" || sh.Fields[3].Value != "WALST" {
+			t.Fatalf("unexpected acProcName field: %+v", sh.Fields[3])
+		}
+		if dto.ReqSide.Payload.DecodeStatus != decoder.DecodeStatusMngRaw {
+			t.Fatalf("expected DecodeStatus=%s, got %q", decoder.DecodeStatusMngRaw, dto.ReqSide.Payload.DecodeStatus)
+		}
+		if dto.ReqSide.Payload.PayloadLength != 0 {
+			t.Fatalf("expected PayloadLength=0, got %d", dto.ReqSide.Payload.PayloadLength)
+		}
+	})
+
+	t.Run("non-88B control frame MsgTypeDirectChanConnReq(13) sets MNG and MNG_RAW", func(t *testing.T) {
+		comm := crosrpc.CommHead{
+			TransportProto: crosrpc.TransportTCP,
+			SNO:            55,
+			Length:         32,
+			HeadLen:        32,
+			MsgType:        crosrpc.MsgTypeDirectChanConnReq,
+			IsPacked:       0,
+		}
+		copy(comm.Magic[:], []byte(crosrpc.MagicPrefix))
+		raw := append(comm.Marshal(), make([]byte, 32)...)
+
+		side, err := BuildSingleFrameSide(raw, false, false, false, 1, nil)
+		if err != nil {
+			t.Fatalf("BuildSingleFrameSide failed: %v", err)
+		}
+		if side.CommHead.MsgTypeName != "RPC_MSG_TYPE_DIRECT_CHAN_CONN_REQ" {
+			t.Fatalf("unexpected MsgTypeName: %q", side.CommHead.MsgTypeName)
+		}
+		if side.SessionHead.HeadKind != "MNG" {
+			t.Fatalf("expected HeadKind=MNG, got %q", side.SessionHead.HeadKind)
+		}
+		if side.Payload.DecodeStatus != decoder.DecodeStatusMngRaw {
+			t.Fatalf("expected DecodeStatus=%s, got %q", decoder.DecodeStatusMngRaw, side.Payload.DecodeStatus)
 		}
 	})
 }

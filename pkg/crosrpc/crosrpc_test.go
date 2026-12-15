@@ -588,3 +588,55 @@ func TestParsePacket_AndSplitFrames_MeshProtocol4(t *testing.T) {
 		t.Errorf("expected TransportMesh (4) in both frames, got %d and %d", frames[0][7], frames[1][7])
 	}
 }
+
+func TestMngAndMsgTypeNames(t *testing.T) {
+	msgCases := []struct {
+		msgType uint8
+		want    string
+		isMng   bool
+	}{
+		{MsgTypeReq, "RPC_MSG_TYPE_REQ", false},
+		{MsgTypeRsp, "RPC_MSG_TYPE_RSP", false},
+		{MsgTypeRspSeg, "RPC_MSG_TYPE_RSP_SEG", false},
+		{MsgTypeMng, "RPC_MSG_TYPE_MNG", true},
+		{MsgTypeMngReq, "RPC_MSG_TYPE_MNG_REQ", true},
+		{MsgTypeUUIDReq, "RPC_MSG_TYPE_UUID_REQ", true},
+		{MsgTypeDirectChanConnReq, "RPC_MSG_TYPE_DIRECT_CHAN_CONN_REQ", true},
+		{MsgTypeDirectChanConnRsp, "RPC_MSG_TYPE_DIRECT_CHAN_CONN_RSP", true},
+		{250, "RPC_MSG_TYPE_250", false},
+	}
+	for _, tc := range msgCases {
+		if got := MsgTypeName(tc.msgType); got != tc.want {
+			t.Errorf("MsgTypeName(%d) = %q, want %q", tc.msgType, got, tc.want)
+		}
+		if got := IsMngMsgType(tc.msgType); got != tc.isMng {
+			t.Errorf("IsMngMsgType(%d) = %v, want %v", tc.msgType, got, tc.isMng)
+		}
+	}
+
+	if got := MngRoleName(MngRoleClient); got != "CROS_ROLE_CLIENT" {
+		t.Errorf("MngRoleName(1) = %q", got)
+	}
+	if got := MngRoleName(MngRoleServer); got != "CROS_ROLE_SERVER" {
+		t.Errorf("MngRoleName(2) = %q", got)
+	}
+	if got := MngRoleName(9); got != "CROS_ROLE_9" {
+		t.Errorf("MngRoleName(9) = %q", got)
+	}
+
+	if got := MngTypeName(MngMsgBaseType); got != "CROS_MNG_MSG_BASE_TYPE" {
+		t.Errorf("MngTypeName(0) = %q", got)
+	}
+	if got := MngTypeName(MngAuthorizeConn); got != "CROS_AUTHORIZE_CONN" {
+		t.Errorf("MngTypeName(1) = %q", got)
+	}
+	if got := MngTypeName(MngAuthorizeSvr); got != "CROS_AUTHORIZE_SVRNAME" {
+		t.Errorf("MngTypeName(2) = %q", got)
+	}
+	if got := MngTypeName(MngAuthorizeAPI); got != "CROS_AUTHORIZE_API" {
+		t.Errorf("MngTypeName(3) = %q", got)
+	}
+	if got := MngTypeName(99); got != "CROS_MNG_TYPE_99" {
+		t.Errorf("MngTypeName(99) = %q", got)
+	}
+}

@@ -139,3 +139,32 @@ func TransportProtoShortLabel(proto uint8) string {
 		return fmt.Sprintf("UNKNOWN(%d)", proto)
 	}
 }
+
+var msgTypeNames = map[uint8]string{
+	MsgTypeReq:               "RPC_MSG_TYPE_REQ",
+	MsgTypeRsp:               "RPC_MSG_TYPE_RSP",
+	MsgTypeRspSeg:            "RPC_MSG_TYPE_RSP_SEG",
+	MsgTypeMng:               "RPC_MSG_TYPE_MNG",
+	MsgTypeMngReq:            "RPC_MSG_TYPE_MNG_REQ",
+	MsgTypeUUIDReq:           "RPC_MSG_TYPE_UUID_REQ",
+	MsgTypeTLSReq:            "RPC_MSG_TYPE_TLS_REQ",
+	MsgTypeTLSRsp:            "RPC_MSG_TYPE_TLS_RSP",
+	MsgTypeTLSRspSeg:         "RPC_MSG_TYPE_TLS_RSP_SEG",
+	MsgTypeFRPCReq:           "RPC_MSG_TYPE_FRPC_REQ",
+	MsgTypeFRPCDEl:           "RPC_MSG_TYPE_FRPC_DEL",
+	MsgTypeDirectChanConnReq: "RPC_MSG_TYPE_DIRECT_CHAN_CONN_REQ",
+	MsgTypeDirectChanConnRsp: "RPC_MSG_TYPE_DIRECT_CHAN_CONN_RSP",
+}
+
+// MsgTypeName 返回 CROS RPC 消息类型枚举名
+func MsgTypeName(msgType uint8) string {
+	if name, ok := msgTypeNames[msgType]; ok {
+		return name
+	}
+	return fmt.Sprintf("RPC_MSG_TYPE_%d", msgType)
+}
+
+// IsMngMsgType 判断消息类型是否为管理/控制帧 (5..14)
+func IsMngMsgType(msgType uint8) bool {
+	return msgType >= MsgTypeMng && msgType < MsgTypeButt
+}

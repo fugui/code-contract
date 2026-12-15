@@ -139,6 +139,10 @@ type headerMeta struct {
 	PeerProcName     string `json:"peer_proc_name"`
 	BizError         bool   `json:"biz_error"`
 	BizStatusSummary string `json:"biz_status_summary"`
+	MngTypeName      string `json:"mng_type_name"`
+	MngMsgTypeName   string `json:"mng_msg_type_name"`
+	MngProcName      string `json:"mng_proc_name"`
+	MngRspResult     *bool  `json:"mng_rsp_result"`
 }
 
 type headerWrapper struct {
@@ -196,6 +200,10 @@ func (c *HydrationCache) HydrateRecord(r *models.RpcRecord) RpcRecordSummary {
 
 	snoStr := r.SNO.String()
 	statusCodeStr := r.StatusCode.String()
+	mngTypeName := meta.MngTypeName
+	if mngTypeName == "" {
+		mngTypeName = meta.MngMsgTypeName
+	}
 
 	return RpcRecordSummary{
 		ID:               strconv.FormatUint(r.ID, 10),
@@ -231,6 +239,9 @@ func (c *HydrationCache) HydrateRecord(r *models.RpcRecord) RpcRecordSummary {
 		DecodeStatus:     r.DecodeStatus,
 		IsTruncated:      r.IsTruncated,
 		IsReplayable:     r.IsReplayable,
+		MngTypeName:      mngTypeName,
+		MngProcName:      meta.MngProcName,
+		MngRspResult:     meta.MngRspResult,
 		CreatedAt:        r.CreatedAt.Format(time.RFC3339),
 	}
 }

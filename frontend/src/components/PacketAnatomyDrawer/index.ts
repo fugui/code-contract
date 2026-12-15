@@ -1,4 +1,5 @@
 export * from './types';
+export * from './mngFormatters';
 export * from './BusinessSummaryBar';
 export * from './BusinessPayloadCompareView';
 export * from './RpcLatencyWaterfallBar';

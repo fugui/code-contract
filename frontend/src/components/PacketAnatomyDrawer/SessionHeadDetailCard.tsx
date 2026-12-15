@@ -1,5 +1,6 @@
 import React from 'react';
 import type { SessionHeadAnatomyDTO } from '../../types';
+import { formatMngTypeLabel } from './mngFormatters';
 
 export interface SessionHeadDetailCardProps {
   sessionHead: SessionHeadAnatomyDTO;
@@ -7,6 +8,8 @@ export interface SessionHeadDetailCardProps {
 
 export const SessionHeadDetailCard: React.FC<SessionHeadDetailCardProps> = ({ sessionHead }) => {
   const fields = sessionHead?.fields ?? [];
+  const isMng = sessionHead.headKind === 'MNG';
+  const mng = sessionHead.mng;
 
   return (
     <div className="code-anatomy-card">
@@ -20,30 +23,67 @@ export const SessionHeadDetailCard: React.FC<SessionHeadDetailCardProps> = ({ se
       </div>
 
       <div className="code-anatomy-card__body">
-        <div className="code-meta-grid">
-          <div className="code-meta-item">
-            <span className="code-meta-label">目标服务 (ServiceName):</span>
-            <span className="code-meta-val code-font-mono">{sessionHead.serviceName}</span>
-          </div>
-          <div className="code-meta-item">
-            <span className="code-meta-label">调用方法 (Operation):</span>
-            <span className="code-meta-val code-font-mono">{sessionHead.operation}</span>
-          </div>
-          {sessionHead.uiStatusCode !== undefined && (
+        {isMng ? (
+          <div className="code-meta-grid">
             <div className="code-meta-item">
-              <span className="code-meta-label">返回状态码 (StatusCode):</span>
-              <span className={`code-meta-val code-font-mono ${sessionHead.uiStatusCode === 0 ? 'code-color-success' : 'code-color-danger'}`}>
-                {sessionHead.uiStatusCode} {sessionHead.ullStatusCode ? `(${sessionHead.ullStatusCode})` : ''}
+              <span className="code-meta-label">管理帧类型 (usType):</span>
+              <span className="code-meta-val code-font-mono">
+                {mng ? `${formatMngTypeLabel(mng.typeName)} (${mng.typeName})` : '控制帧'}
               </span>
             </div>
-          )}
-          {sessionHead.rspMsgNo !== undefined && (
+            {mng && (
+              <>
+                <div className="code-meta-item">
+                  <span className="code-meta-label">发送角色 (usRole):</span>
+                  <span className="code-meta-val code-font-mono">{mng.roleName}</span>
+                </div>
+                <div className="code-meta-item">
+                  <span className="code-meta-label">帧性质 (bRspResult):</span>
+                  <span className="code-meta-val code-font-mono">{mng.rspResult ? '应答 (true)' : '请求 (false)'}</span>
+                </div>
+                <div className="code-meta-item">
+                  <span className="code-meta-label">进程名 (acProcName):</span>
+                  <span className="code-meta-val code-font-mono">{mng.procName || '-'}</span>
+                </div>
+                <div className="code-meta-item">
+                  <span className="code-meta-label">处理结果 (uiProcRet):</span>
+                  <span className={`code-meta-val code-font-mono ${mng.procRet === 0 ? 'code-color-success' : 'code-color-danger'}`}>
+                    {mng.procRet}
+                  </span>
+                </div>
+                <div className="code-meta-item">
+                  <span className="code-meta-label">服务级鉴权 (bSvrAuthorize):</span>
+                  <span className="code-meta-val code-font-mono">{mng.svrAuthorize ? '开启 (true)' : '关闭 (false)'}</span>
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="code-meta-grid">
             <div className="code-meta-item">
-              <span className="code-meta-label">应答分片序号 (usRspMsgNo):</span>
-              <span className="code-meta-val code-font-mono">{sessionHead.rspMsgNo}</span>
+              <span className="code-meta-label">目标服务 (ServiceName):</span>
+              <span className="code-meta-val code-font-mono">{sessionHead.serviceName}</span>
             </div>
-          )}
-        </div>
+            <div className="code-meta-item">
+              <span className="code-meta-label">调用方法 (Operation):</span>
+              <span className="code-meta-val code-font-mono">{sessionHead.operation}</span>
+            </div>
+            {sessionHead.uiStatusCode !== undefined && (
+              <div className="code-meta-item">
+                <span className="code-meta-label">返回状态码 (StatusCode):</span>
+                <span className={`code-meta-val code-font-mono ${sessionHead.uiStatusCode === 0 ? 'code-color-success' : 'code-color-danger'}`}>
+                  {sessionHead.uiStatusCode} {sessionHead.ullStatusCode ? `(${sessionHead.ullStatusCode})` : ''}
+                </span>
+              </div>
+            )}
+            {sessionHead.rspMsgNo !== undefined && (
+              <div className="code-meta-item">
+                <span className="code-meta-label">应答分片序号 (usRspMsgNo):</span>
+                <span className="code-meta-val code-font-mono">{sessionHead.rspMsgNo}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 耗时拆解 */}
         {sessionHead.timingBreakdownUs && (

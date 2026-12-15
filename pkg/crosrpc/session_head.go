@@ -2,6 +2,7 @@ package crosrpc
 
 import (
 	"encoding/binary"
+	"fmt"
 )
 
 // ReqHead CROS RPC 请求会话头 (RPC_REQ_HEAD_S)
@@ -239,6 +240,34 @@ func ParseMngHead(b []byte) (*MngHead, error) {
 		EnIntegrity:  b[81],
 		CipherSuite:  b[82],
 	}, nil
+}
+
+// MngRoleName 返回管理消息发送者角色枚举名
+func MngRoleName(role uint16) string {
+	switch role {
+	case MngRoleClient:
+		return "CROS_ROLE_CLIENT"
+	case MngRoleServer:
+		return "CROS_ROLE_SERVER"
+	default:
+		return fmt.Sprintf("CROS_ROLE_%d", role)
+	}
+}
+
+// MngTypeName 返回管理消息子类型枚举名
+func MngTypeName(mngType uint16) string {
+	switch mngType {
+	case MngMsgBaseType:
+		return "CROS_MNG_MSG_BASE_TYPE"
+	case MngAuthorizeConn:
+		return "CROS_AUTHORIZE_CONN"
+	case MngAuthorizeSvr:
+		return "CROS_AUTHORIZE_SVRNAME"
+	case MngAuthorizeAPI:
+		return "CROS_AUTHORIZE_API"
+	default:
+		return fmt.Sprintf("CROS_MNG_TYPE_%d", mngType)
+	}
 }
 
 // cString 辅助读取以 null 结尾的 C 字符数组

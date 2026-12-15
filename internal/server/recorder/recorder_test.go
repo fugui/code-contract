@@ -586,6 +586,50 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 	if recAfter.SchemaVersion == nil || *recAfter.SchemaVersion != s2.Version {
 		t.Errorf("数据库中更新后的 SchemaVersion 应为 %d，实际: %v", s2.Version, recAfter.SchemaVersion)
 	}
+
+	// 6. 验证 MNG 帧调用 RedecodeRpcRecord 保持并收敛为 MNG_RAW，不会误写为 NO_SCHEMA_RAW_HEX
+	mngSess := make([]byte, 88)
+	binary.BigEndian.PutUint16(mngSess[0:2], crosrpc.MngRoleServer)
+	binary.BigEndian.PutUint16(mngSess[2:4], crosrpc.MngAuthorizeConn)
+	copy(mngSess[8:72], []byte("WALST\x00"))
+	commMng := crosrpc.CommHead{
+		TransportProto: crosrpc.TransportTCP,
+		SNO:            0,
+		Length:         88,
+		HeadLen:        88,
+		MsgType:        crosrpc.MsgTypeMng,
+	}
+	copy(commMng.Magic[:], []byte(crosrpc.MagicPrefix))
+	mngRec := models.RpcRecord{
+		SessionID:       rec.SessionID,
+		SeqNo:           99,
+		AgentID:         1,
+		ProcessID:       1,
+		ConnKey:         "conn-mng-redecode",
+		Direction:       models.RpcDirIngress,
+		ExchangeType:    models.ExchangeMng,
+		SrcAddr:         "127.0.0.1:40001",
+		DstAddr:         "127.0.0.1:8080",
+		ReqCapturedAtNs: time.Now().UnixNano(),
+		RawReqPacket:    append(commMng.Marshal(), mngSess...),
+		DecodeStatus:    decoder.DecodeStatusNoSchemaRawHex,
+		CreatedAt:       time.Now(),
+	}
+	if err := db.Create(&mngRec).Error; err != nil {
+		t.Fatalf("创建测试 MNG 记录失败: %v", err)
+	}
+	mngDto, err := RedecodeRpcRecord(ctx, db, reg, mngRec.ID)
+	if err != nil {
+		t.Fatalf("RedecodeRpcRecord(MNG) 失败: %v", err)
+	}
+	if mngDto.ReqSide == nil || mngDto.ReqSide.Payload.DecodeStatus != decoder.DecodeStatusMngRaw {
+		t.Fatalf("MNG 重解码期望 DecodeStatus=%s，实际: %+v", decoder.DecodeStatusMngRaw, mngDto.ReqSide)
+	}
+	var mngAfter models.RpcRecord
+	db.Where("id = ?", mngRec.ID).First(&mngAfter)
+	if mngAfter.DecodeStatus != decoder.DecodeStatusMngRaw {
+		t.Errorf("数据库中 MNG 重解码后 DecodeStatus 应为 %s，实际: %q", decoder.DecodeStatusMngRaw, mngAfter.DecodeStatus)
+	}
 }
 
 // AC-02: 验证会话创建逻辑，断言固化到 ProcessSnapshots 中的每个条目其 Code 与 Name 必须非空
