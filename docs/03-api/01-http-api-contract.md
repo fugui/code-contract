@@ -1,5 +1,7 @@
 # 架构与活体契约治理 (`code-contract`) HTTP / SSE 与主从通信接口契约规范
 
+[产品版本与整池发布接口变更](./03-product-contract-pools.md) 按 M70～M75 标明 ADR-41 对既有接口的替换范围。
+
 工作台跳转和录制批次新增查询参数见[工作台导航与录制查询](./02-workbench.md)。
 
 - **文档编号**：`01-http-api-contract.md`

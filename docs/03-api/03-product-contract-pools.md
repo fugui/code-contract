@@ -1,0 +1,53 @@
+# 产品版本与整池发布接口变更
+
+[契约池设计](../02-design/10-product-contract-pools.md) · [通用 HTTP 契约](./01-http-api-contract.md)
+
+以下为 ADR-41 目标契约，路径相对 `/api`。M70 先按产品生效，M71～M75 引入版本维度。各条款生效后取代通用契约中同一操作的旧行为。
+
+## 范围、权限与错误
+
+沿用 `X-Product-Id` 或 `product_id` 和原有授权。版本列表、离线预览、只读查询和比较使用产品读权限，配置写入、联网预览和流水线控制限 `contract_admin`。CI 与整改机器凭据均限本产品。读请求用查询参数 `version_id`，新任务用 JSON 正整数 `version_id`。省略时解析一次活跃默认版本。资源详情、审批、确认和重试按原资源确定范围，显式参数须一致。录制和重放的选择规则见下文。
+
+| HTTP 状态 | 含义 |
+| --- | --- |
+| 400 | ID 非正整数、引用非法、策略冲突、比较同一版本 |
+| 403 | 管理权限、资源所有权、责任人或联网权限不足 |
+| 404 | 产品内找不到资源，或 ID 与显式范围冲突 |
+| 409 | 锁或租约冲突、绑定冲突、归档受限、基线缺失或输入过期。输入过期使用 `RECONCILE_STALE` 并说明重跑阶段 |
+| 410 | 已取消的历史操作或已淘汰的内容修订 |
+| 503 | 解码器或生效目录指纹不一致，等待重载 |
+
+返回沿用 `{error, code}`。未鉴权沿用 401。读取失败不能用空结果掩盖。
+
+## M70 统计、仓库与整改
+
+- `GET /git-repos/sync-summary` 的 `platform_active_total` 和 `service_groups` 取当前产品树上活跃仓，按平台 ID 去重。`aligned_total` 与六态计数限当前范围。任务的 `total_repos` 表示应用开关、治理和范围筛选后本次实际拉取的仓数。虚拟基座不计入。
+- `GET /git-repos?subsystem_id=...` 按产品内绑定并集过滤，仓级 `subsystem_element_id` 仅在唯一时填写。同步、重试、筛选均不能越过树边界。
+- `POST /remediation/plans/generate` 和 `POST /proto-ownership/duplicate-supplies/remediate` 保留原输入。结果按文件分派，计划增加 `responsibility_element_id`，歧义文件通过 `ownership_gaps[]` 返回治理仓 ID、路径和原因。子系统筛选只输出对应责任组。计划详情与列表的审批能力、`decisions`、`confirm` 和 `executions` 按具体计划校验。过期材料拒绝复用，跨组审批返回 403。
+
+## M71～M72 版本、覆写与预览
+
+| 方法与路径 | 契约 |
+| --- | --- |
+| GET /product-versions | 返回 `items[]`，包含 `id, product_id, version_code, name, target_branch, fallback_branches, is_default, status, active_fingerprint, published_at`。同时提供未绑定 Agent 的影响范围，按可见性过滤。首次发布前无生效指纹和时间 |
+| POST /product-versions | 提交产品内唯一的 `version_code`、`name`、`target_branch`、可选有序 `fallback_branches[]`、`is_default`。可指定同产品 `copy_from_version_id` 继承分支策略、覆写和治理配置。返回创建结果 |
+| PATCH /product-versions/:id | 部分更新名称、目标、回退链、默认及 `status`。置为默认时原默认同时取消。禁止单独取消唯一默认。归档前须切走默认并解除显式绑定、结束运行任务。状态限 `ACTIVE`、`ARCHIVED` |
+| GET /product-versions/:id/overrides | 返回已配置的 `items[]`。记录按 `platform_repo_id` 定位，未配置的仓继承版本策略 |
+| PUT /product-versions/:id/overrides | 批量提交 `items[]`。每项带平台仓 ID，`inherit=true` 删除覆写，`enabled=false` 排除，启用时必填 `ref_type`（BRANCH 或 TAG）和 `branch_or_tag`。未列仓保持不变。任一越界整批拒绝 |
+| POST /product-versions/:id/preview | 接受 `cache_policy`（CACHE_ONLY 或 FETCH_MISSING）与可选未保存 `items[]`。在线模式仅读远端引用。响应包含 `items[]`、`blocking_count`、预计采集数量与 `input_fingerprint` |
+
+预览和采集逐仓说明请求、尝试顺序、实际引用类型与名称、`resolved_branch`、`resolved_commit`、`branch_resolution_source`（OVERRIDE、TARGET、FALLBACK）、原因与缓存来源。离线展示提交时间。缺本地引用用 `NO_LOCAL_CACHE`，冲突与远端故障明确阻断。已扫描空仓用 `NO_PROTO`。仅从已保存配置启动，预览发起时带回 `input_fingerprint`。
+
+## M73 流水线、读取与下线
+
+- `POST /git-repos/sync-all`、`/git-repos/batch-sync`、`/git-repos/:id/sync`、`/proto-governance/reconcile-pool`、`/proto-pipeline/run`、`/proto-pipeline/publish` 返回有效产品、版本及任务 ID。续跑须指向原任务。`/proto-pipeline/publish-runs/:runId/approve-breaking` 和 `confirm` 绑定候选、输入指纹及生效基线。缺少完整候选或校验过期均拒绝。
+- 任务详情、最近任务、摘要、台账和 `GET /events` 的流水线事件携带同一 `product_id, version_id`。仓库区分最近尝试结果与当前生效提交。源码、契约、文档、搜索、依赖、治理、影响分析和整改均限定同池，按 ID 请求同样校验。
+- `GET /proto-files/:id/versions` 仅返回当前一项。`GET /proto-files/:id/content` 省略 `version` 或精确指定当前修订可读。`prev`、淘汰修订、`GET /proto-files/:id/diff` 返回 410。禁止将新内容作为旧修订返回。
+- 对已授权的旧客户端，`POST /proto-schemas/batch-activate`、`POST /proto-schemas/:id/activate`、`POST /proto-schemas/:id/deactivate`、`DELETE /proto-schemas/:id` 返回 410。单条元数据更新不得改变生效集合。
+
+## M74～M75 录制、重放与比较
+
+- `PUT /agents/:id` 的 `bound_version_id` 省略保持、显式 null 跟随默认、正整数绑定同产品活跃版本。沿用公私域写权限与单机排他租约。录制按 Agent 存有效版本和指纹。查看已存报文无需解析历史描述集。
+- `POST /rpc-records/:id/redecode` 先校验原录制读取权限。可传同产品目标 `version_id`，否则用录制时版本的当前契约。旧数据无版本时提示使用产品默认。返回实际版本、解码结果和状态，不修改原记录。
+- 重放以目标 Agent 版本为准，显式版本冲突拒绝。离线比对按选定版本。CI 记录实际版本和指纹，方法缺失或不兼容明确失败。MR 按目标分支返回逐池结论及汇总，无匹配单列。
+- `GET /product-versions/diff?left_version_id=1&right_version_id=2` 要求同产品不同版本且两侧已发布。返回两侧当前指纹及从左到右新增、删除、变更的服务与方法。已发布空池是有效基线。
