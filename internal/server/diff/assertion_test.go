@@ -383,6 +383,11 @@ func TestAssertionOnly_SuiteEval_Rediff_Warnings_AndStrictFallback(t *testing.T)
 	}
 	var refreshedItem0 models.ReplayItem
 	db.First(&refreshedItem0, rItems[0].ID)
+	if refreshedItem0.ResultStatus != rItems[0].ResultStatus {
+		t.Fatal("离线重比篡改了历史断言结论")
+	}
+	refreshedItem0 = models.ReplayItem{}
+	db.Where("task_id=? AND suite_item_id=?", rediffTask.ID, itemAssertion.ID).First(&refreshedItem0)
 	if refreshedItem0.ResultStatus != models.ReplayResultFailed {
 		t.Fatalf("expected RediffTask on ASSERTION_ONLY to flip status to FAILED, got %s (task=%s)", refreshedItem0.ResultStatus, rediffTask.ResultStatus)
 	}

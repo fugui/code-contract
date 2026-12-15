@@ -92,6 +92,7 @@ type StructuredMockMutation struct {
 
 // MutateDebugReq 单包变异试跑请求 (ADR-39 §4)
 type MutateDebugReq struct {
+	VersionID           uint                            `json:"version_id,omitempty"`
 	ProductID           uint                            `json:"-"`
 	SourceType          string                          `json:"source_type"`
 	SeedSourceID        uint64                          `json:"source_id"`
@@ -494,6 +495,14 @@ func (s *ReplayScheduler) MutateDebug(
 		return nil, fmt.Errorf("400 Bad Request: 架构同构校验失败，种子归属 ArchProcess(%d) 与目标实例 ArchProcess(%d) 不一致", seed.ArchProcessID, targetProc.ArchProcessID)
 	}
 
+	pinned, pinErr := s.ForAgent(ctx, targetProc.Agent, req.VersionID)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+	s = pinned
+	if err := s.validateBaseline(taskPID, seed.ServiceName, seed.Operation, seed.RawReqPacket, seed.RawRspPacket, len(seed.RawRspPacket) == 0); err != nil {
+		return nil, err
+	}
 	built, bErr := ValidateAndRebuildMutationSeed(
 		s.dec,
 		taskPID,
@@ -567,7 +576,7 @@ func (s *ReplayScheduler) MutateDebug(
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := s.db.WithContext(ctx).Create(task).Error; err != nil {
+	if err := s.createReplay(ctx, task); err != nil {
 		return nil, fmt.Errorf("创建单包试跑任务失败: %w", err)
 	}
 
@@ -580,6 +589,9 @@ func (s *ReplayScheduler) MutateDebug(
 		return nil, err
 	}
 
+	if err := s.verifyLease(ctx, task); err != nil {
+		return nil, err
+	}
 	procCopy := targetProc
 	execReq := s.buildMutateDebugExecReq(task, &procCopy, seed, built.RebuiltReqFrame, effectiveMocks, req.StrictMockMatch || seed.StrictMockDefault, req.CSGAddr)
 	execReq.ExplicitDialAddr = strings.TrimSpace(req.ExplicitDialAddr)
@@ -612,7 +624,8 @@ func (s *ReplayScheduler) MutateDebug(
 		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
 	}
 
-	go s.pollAndEvaluateMutateDebug(task, &procCopy, seed, fingerprint, req.ExtraIgnorePaths, initialReport)
+	taskCopy := *task
+	go s.pollAndEvaluateMutateDebug(&taskCopy, &procCopy, seed, fingerprint, req.ExtraIgnorePaths, initialReport)
 
 	commonAudit.Push(&models.SysAuditLog{
 		CreatedAt:  time.Now(),
@@ -726,11 +739,9 @@ func (s *ReplayScheduler) pollAndEvaluateMutateDebug(
 		}
 	}()
 
-	startedAt := time.Now()
-	s.db.Model(&models.ReplayTask{}).Where("id = ?", task.ID).Updates(map[string]interface{}{
-		"lifecycle_state": "INJECTING",
-		"started_at":      &startedAt,
-	})
+	if err := s.advanceReplay(task.ID, map[string]any{"lifecycle_state": "INJECTING", "started_at": time.Now()}); err != nil {
+		return
+	}
 
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
@@ -806,7 +817,9 @@ EVALUATE_MUTATE:
 		VerificationMode: models.VerificationModeBaselineDiff,
 		CreatedAt:        time.Now(),
 	}
-	if err := s.db.Create(&rItem).Error; err == nil {
+	if err := s.persistItem(&rItem); err != nil {
+		return
+	} else {
 		targetRefID := seed.SyntheticKey
 		hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, rItem.ID, targetRefID, rItem.ResultStatus, rItem.LatencyUs)
 	}
@@ -864,8 +877,7 @@ EVALUATE_MUTATE:
 	if result != nil && result.CSGSandboxReport != nil {
 		applySandboxReportToTaskUpdates(updates, nil, result.CSGSandboxReport)
 	}
-	txRes := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", task.ID, "CANCELLED").Updates(updates)
-	if txRes.RowsAffected > 0 {
+	if err := s.advanceReplay(task.ID, updates); err == nil {
 		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, 1, passedCount, mockHitCount, mockMissCount)
 	}
 }
@@ -936,6 +948,12 @@ func evaluateMutateDebugItem(
 		return out
 	}
 
+	if err := checkPacket(dec, productID, seed.ServiceName, seed.Operation, out.RawActualPacket, false); err != nil {
+		out.ResultStatus = models.ReplayResultError
+		out.FailedLayer = 2
+		out.ErrorMessage = err.Error()
+		return out
+	}
 	// 计算相对原始种子响应的非阻断参考差异，用于工坊右栏预览对比，不阻断 PASS 采纳态
 	if len(seed.RawRspPacket) > 0 {
 		diffRes, diffs, _, _ := diffHeadersAndPayloadsForProduct(dec, productID, seed.ServiceName, seed.Operation, seed.RawRspPacket, out.RawActualPacket, ignorePaths)
@@ -1278,6 +1296,7 @@ func ApplyStructuredMockMutations(
 
 // ExecuteDraftsReq 批量试跑 DRAFT 草稿用例请求 (ADR-39 §4 / Phase 3)
 type ExecuteDraftsReq struct {
+	VersionID        uint     `json:"version_id,omitempty"`
 	ProductID        uint     `json:"-"`
 	SuiteID          uint64   `json:"-"`
 	EnvAgentID       uint64   `json:"env_agent_id" binding:"required"`
@@ -1373,6 +1392,14 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		timeoutMs = 15000
 	}
 
+	pinned, pinErr := s.ForAgent(ctx, targetProc.Agent, req.VersionID)
+	if pinErr != nil {
+		return nil, 0, pinErr
+	}
+	s = pinned
+	if err := s.validateCases(suite.ProductID, draftItems); err != nil {
+		return nil, 0, err
+	}
 	selIDs := make([]uint64, 0, len(draftItems))
 	for _, it := range draftItems {
 		selIDs = append(selIDs, it.ID)
@@ -1407,7 +1434,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := s.db.WithContext(ctx).Create(task).Error; err != nil {
+	if err := s.createReplay(ctx, task); err != nil {
 		return nil, 0, fmt.Errorf("创建草稿试跑任务失败: %w", err)
 	}
 
@@ -1421,6 +1448,9 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		return nil, 0, err
 	}
 
+	if err := s.verifyLease(ctx, task); err != nil {
+		return nil, 0, err
+	}
 	strictPin, strictOverridden := resolveStrictDialTarget(models.TriggerSourceSingleDebug, req.StrictDialTarget)
 	execReq := s.buildSuiteExecReq(task, &targetProc, draftItems, req.CSGAddr)
 	execReq.ExplicitDialAddr = strings.TrimSpace(req.ExplicitDialAddr)
@@ -1451,13 +1481,14 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
 	}
 
+	taskCopy := *task
 	go func(t *models.ReplayTask, tp models.Process, su models.GoldenSuite, items []models.GoldenSuiteItem, ir *agentproto.CSGSandboxReport) {
 		bgCtx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs+5000)*time.Millisecond)
 		defer cancel()
 		if pErr := s.pollAndEvaluateSuiteReplay(bgCtx, t, &tp, &su, items, ir); pErr != nil {
 			log.Printf("[ExecuteDrafts] pollAndEvaluateSuiteReplay task=%d failed: %v", t.ID, pErr)
 		}
-	}(task, targetProc, suite, draftItems, initialReport)
+	}(&taskCopy, targetProc, suite, draftItems, initialReport)
 
 	return task, len(draftItems), nil
 }

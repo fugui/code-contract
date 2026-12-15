@@ -118,6 +118,11 @@ func diffHeadersAndPayloadsForProduct(
 	expectedRsp, actualRsp []byte,
 	ignorePaths []string,
 ) (diffResult *DiffResult, fieldDiffs []FieldDiff, failedLayer int, errMsg string) {
+	for _, raw := range [][]byte{expectedRsp, actualRsp} {
+		if err := checkPacket(dec, productID, serviceName, operation, raw, false); err != nil {
+			return nil, nil, 2, err.Error()
+		}
+	}
 	expHeadFrame := expectedRsp
 	actHeadFrame := actualRsp
 	var expMergedPayload, actMergedPayload []byte
@@ -394,6 +399,12 @@ func evaluateGoldenItemForProduct(
 	}
 
 	if verMode == models.VerificationModeAssertionOnly {
+		if err := checkPacket(dec, productID, item.ServiceName, item.Operation, out.RawActualPacket, false); err != nil {
+			out.ResultStatus = models.ReplayResultError
+			out.FailedLayer = 2
+			out.ErrorMessage = err.Error()
+			return out
+		}
 		var rules []models.AssertionRule
 		if len(item.AssertionRulesJSON) > 0 {
 			if err := json.Unmarshal(item.AssertionRulesJSON, &rules); err != nil {
@@ -419,6 +430,11 @@ func evaluateGoldenItemForProduct(
 
 	// DRAFT 草稿试跑尚未固化基线应答时，在通过连通性、Mock 匹配与非空应答校验后直接返回 PASS 供批量转正采纳
 	if item.ItemStatus == models.GoldenItemStatusDraft && len(item.RawRspPacket) == 0 {
+		if err := checkPacket(dec, productID, item.ServiceName, item.Operation, out.RawActualPacket, false); err != nil {
+			out.ResultStatus = models.ReplayResultError
+			out.FailedLayer = 2
+			out.ErrorMessage = err.Error()
+		}
 		return out
 	}
 

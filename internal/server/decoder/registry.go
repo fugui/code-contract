@@ -2384,3 +2384,11 @@ func (r *Registry) Snapshot(pid uint) models.ContractSnapshot {
 	}
 	return models.ContractSnapshot{}
 }
+
+// FrozenVersion 仅标识已脱离数据库的任务快照，避免评估中重新解析默认版本。
+func (r *Registry) FrozenVersion(pid uint) models.ContractSnapshot {
+	if r == nil || r.db != nil {
+		return models.ContractSnapshot{}
+	}
+	return r.Snapshot(pid)
+}

@@ -22,7 +22,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func buildOrderProtoDecoder(t *testing.T, db *gorm.DB) *decoder.Registry {
+func orderDescriptor(t *testing.T) []byte {
 	t.Helper()
 	fds := &descriptorpb.FileDescriptorSet{
 		File: []*descriptorpb.FileDescriptorProto{
@@ -64,6 +64,12 @@ func buildOrderProtoDecoder(t *testing.T, db *gorm.DB) *decoder.Registry {
 	if err != nil {
 		t.Fatalf("marshal fds failed: %v", err)
 	}
+	return rawFDS
+}
+
+func buildOrderProtoDecoder(t *testing.T, db *gorm.DB) *decoder.Registry {
+	t.Helper()
+	rawFDS := orderDescriptor(t)
 	reg, err := decoder.NewRegistry(db)
 	if err != nil {
 		t.Fatalf("decoder.NewRegistry failed: %v", err)
@@ -316,7 +322,10 @@ drainLoop:
 		t.Fatalf("expected RediffTask to preserve ERROR item[1] so task stays ERROR, got %s", rediffed.ResultStatus)
 	}
 	var afterItems []models.ReplayItem
-	db.Where("task_id = ?", task.ID).Order("seq_no ASC").Find(&afterItems)
+	if rediffed.ID == task.ID {
+		t.Fatal("离线重比覆盖了原任务")
+	}
+	db.Where("task_id = ?", rediffed.ID).Order("seq_no ASC").Find(&afterItems)
 	if afterItems[0].ResultStatus != models.ReplayResultPass {
 		t.Fatalf("expected item[0] to become PASS after ignoring trace_ts, got %s", afterItems[0].ResultStatus)
 	}

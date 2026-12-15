@@ -21,7 +21,7 @@
 | [源码整改与多租户环境](./02-archive/09-m58-m63-environments.md) | 已交付 | [M58](./02-archive/09-m58-m63-environments.md#m58) · [M59](./02-archive/09-m58-m63-environments.md#m59) · [M60](./02-archive/09-m58-m63-environments.md#m60) · [M61](./02-archive/09-m58-m63-environments.md#m61) · [M62](./02-archive/09-m58-m63-environments.md#m62) · [M63](./02-archive/09-m58-m63-environments.md#m63) |
 | [契约归属物化与自动拓扑](./02-archive/10-m64-m66-ownership.md) | 已交付 | [M64](./02-archive/10-m64-m66-ownership.md#m64) · [M65](./02-archive/10-m64-m66-ownership.md#m65) · [M66](./02-archive/10-m64-m66-ownership.md#m66) |
 | [用例变异工坊与黄金用例](./02-archive/11-m67-m69-mutation.md) | 已交付 | [M67](./02-archive/11-m67-m69-mutation.md#m67) · [M68](./02-archive/11-m67-m69-mutation.md#m68) · [M69](./02-archive/11-m67-m69-mutation.md#m69) |
-| [产品版本契约池](./04-product-contract-pools.md) | M70～M73 已完成，M74 已完成 Agent 绑定、录制快照与只读重解码，下一步为重放和离线重比 | M70～M75 |
+| [产品版本契约池](./04-product-contract-pools.md) | M70～M74 已完成，下一步为 M75 跨版本比较、门禁与端到端验收 | M70～M75 |
 
 M30 分为 M30a 和 M30b。§3 保留特性、场景和测试的对应关系，§4 列出通用门禁。要查归档前的任务拆分，可在仓库根目录运行 `git ls-tree --name-only 00072b6:docs/04-tasks`，再用 `git show 00072b6:docs/04-tasks/文件名` 查看原文。
 

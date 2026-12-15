@@ -139,3 +139,51 @@ func TestAgentContractVersionAndRedecode(t *testing.T) {
 	call("POST", uri, token, nil, 404)
 	call("GET", anatomy, token, nil, 404)
 }
+
+func TestReplayVersionAPI(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+	admin := createTestUserInDB(t, db, "replay-admin", config.AdminRole)
+	token := generateTestJWT(t, admin)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree, err := models.SeedTestProductTree(db, "REPLAY_VERSION", nil)
+	must(err)
+	pid := tree.Product.ID
+	must(models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }))
+	v, err := models.ResolveProductVersion(db, pid, 0, true)
+	must(err)
+	group := models.ArchProcessGroup{ProductID: pid, Name: "group", Code: "replay"}
+	must(db.Create(&group).Error)
+	arch := models.ArchProcess{GroupID: &group.ID, ProductID: pid, Name: "test", Code: "test", DefaultListenPort: 8100}
+	must(db.Create(&arch).Error)
+	agent := models.Agent{ProductID: pid, Name: "target", Endpoint: "http://127.0.0.1:0"}
+	must(db.Create(&agent).Error)
+	task := models.ReplayTask{ProductID: pid, Name: "history", TaskNo: "REDIFF", OwnerID: admin.ID, AgentID: agent.ID, ArchProcessID: arch.ID, LifecycleState: "COMPLETED", ResultStatus: "FAILED", TotalRequests: 1}
+	must(db.Create(&task).Error)
+	item := models.ReplayItem{TaskID: task.ID, ServiceName: "svc", Operation: "call", ResultStatus: models.ReplayResultTimeout}
+	must(db.Create(&item).Error)
+	call := func(vid uint, status int) models.ReplayTask {
+		t.Helper()
+		w := doProdReq(r, "POST", fmt.Sprintf("/api/replay-tasks/%d/rediff", task.ID), token, pid, map[string]uint{"version_id": vid})
+		if w.Code != status {
+			t.Fatalf("version %d expected %d got %d %s", vid, status, w.Code, w.Body.String())
+		}
+		var ret models.ReplayTask
+		if status == 200 {
+			must(json.Unmarshal(w.Body.Bytes(), &ret))
+		}
+		return ret
+	}
+	call(0, 400)
+	call(999999, 404)
+	call(v.ID, 409)
+	must(db.Model(&v).Update("active_fingerprint", "published").Error)
+	result := call(v.ID, 200)
+	if result.VersionID != v.ID || result.ID == task.ID || result.ResultStatus == models.ReplayResultPass {
+		t.Fatalf("丢失版本或覆盖历史 %+v", result)
+	}
+}

@@ -695,6 +695,11 @@ func MutateDebugReplay(c *gin.Context) {
 	}
 
 	var req diff.MutateDebugReq
+	vid, versionErr := requestVersion(c)
+	if versionErr != nil {
+		versionError(c, versionErr)
+		return
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的试跑请求体: " + err.Error()})
 		return
@@ -702,6 +707,9 @@ func MutateDebugReplay(c *gin.Context) {
 	if strings.TrimSpace(req.SourceType) == "" || req.SeedSourceID == 0 || req.TargetProcessID == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "source_type、source_id 与 target_process_id 为必填项"})
 		return
+	}
+	if vid != 0 {
+		req.VersionID = vid
 	}
 	req.ProductID = GetProductID(c)
 
@@ -1378,6 +1386,9 @@ func verifyAndAdoptReplayItem(
 }
 
 func writeMutationErrorResponse(c *gin.Context, err error) {
+	if replayVersionError(c, err) {
+		return
+	}
 	var valErr *diff.MutationValidationError
 	if errors.As(err, &valErr) {
 		payload := gin.H{
@@ -1808,9 +1819,17 @@ func ExecuteGoldenSuiteDrafts(c *gin.Context) {
 		return
 	}
 	var req diff.ExecuteDraftsReq
+	vid, versionErr := requestVersion(c)
+	if versionErr != nil {
+		versionError(c, versionErr)
+		return
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误: " + err.Error()})
 		return
+	}
+	if vid != 0 {
+		req.VersionID = vid
 	}
 	req.ProductID = GetProductID(c)
 	req.SuiteID = suiteID

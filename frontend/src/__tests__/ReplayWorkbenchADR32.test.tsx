@@ -78,6 +78,9 @@ describe('ADR-32 ReplayWorkbench & ReplayTaskTable CI_GATE Visibility', () => {
     const deepTask: ReplayTask = {
       id: '42',
       task_no: 'REP_CIG_42',
+      version_id: 17,
+      decoder_fingerprint: '1234abcd',
+      rediff_of_task_id: 21,
       name: 'CI 门禁深度穿透任务 #42',
       trigger_source: 'CI_GATE',
       violation_count: 1,
@@ -102,5 +105,8 @@ describe('ADR-32 ReplayWorkbench & ReplayTaskTable CI_GATE Visibility', () => {
     );
     expect(html).toContain('mock-replay-drawer');
     expect(html).toContain('REP_CIG_42');
+    expect(html).toContain('契约版本 #17');
+    expect(html).toContain('1234abcd');
+    expect(html).toContain('源任务 #21');
   });
 });

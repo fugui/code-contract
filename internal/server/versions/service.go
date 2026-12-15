@@ -171,7 +171,11 @@ func checkArchivable(tx *gorm.DB, pid, id uint) error {
 	if err := tx.Model(&models.RecordingSession{}).Where("product_id=? AND status IN ? AND EXISTS (SELECT 1 FROM jsonb_each(contract_snapshots) AS snapshots WHERE snapshots.value->>'version_id'=?)", pid, []string{models.SessionStatusPending, models.SessionStatusRecording, models.SessionStatusStopping}, fmt.Sprint(id)).Count(&recordings).Error; err != nil {
 		return err
 	}
-	if agents+jobs+recordings > 0 {
+	var replays int64
+	if err := tx.Model(&models.ReplayTask{}).Where("product_id=? AND version_id=? AND lifecycle_state NOT IN ?", pid, id, []string{"FAILED", "CANCELLED", "COMPLETED"}).Count(&replays).Error; err != nil {
+		return err
+	}
+	if agents+jobs+recordings+replays > 0 {
 		return models.ErrPoolBusy
 	}
 	return nil

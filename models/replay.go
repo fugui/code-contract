@@ -17,6 +17,9 @@ const (
 // 14. ReplayTask 跨 Agent 同构离线自愈重放任务头表 (contract_replay_tasks)
 // 支持「基于录制批次 (SessionID)」与「基于黄金契约套件 (GoldenSuiteID)」双源驱动 (ADR-14)
 type ReplayTask struct {
+	VersionID           uint              `gorm:"not null;default:0;index:idx_contract_replay_version" json:"version_id"`
+	DecoderFingerprint  string            `gorm:"size:64;not null;default:''" json:"decoder_fingerprint"`
+	RediffOfTaskID      *uint64           `gorm:"index" json:"rediff_of_task_id,omitempty"`
 	ID                  uint64            `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID           uint              `gorm:"not null;default:0;index:idx_contract_replay_product" json:"product_id"`
 	TaskNo              string            `gorm:"size:64;not null;uniqueIndex:uk_contract_replay_task_no" json:"task_no"`

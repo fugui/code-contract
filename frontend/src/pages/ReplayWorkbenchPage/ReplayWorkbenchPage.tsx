@@ -326,7 +326,7 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
       />
 
       {/* 双层 Diff 回归报告抽屉 */}
-      <ReplayReportDrawer
+      <ReplayReportDrawer key={selectedTask?.id}
         open={reportDrawerOpen}
         onClose={() => {
           setReportDrawerOpen(false);
@@ -340,16 +340,14 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
           }
         }}
         task={selectedTask}
-        onRefreshTask={() => {
+        onRefreshTask={(result) => {
+          setSelectedTask(result);
+          setSearchParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.set('task_id', String(result.id));
+            return next;
+          });
           void loadTasks();
-          if (selectedTask?.id) {
-            void replayApi
-              .getReplayTask(String(selectedTask.id))
-              .then((fresh) => {
-                if (fresh) setSelectedTask(fresh);
-              })
-              .catch(() => {});
-          }
         }}
       />
     </div>

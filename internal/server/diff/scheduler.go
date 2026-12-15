@@ -19,7 +19,6 @@ import (
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
-	"code-contract/pkg/crosrpc"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -34,6 +33,7 @@ var (
 
 // CreateReplayTaskReq 创建并下发重放任务请求
 type CreateReplayTaskReq struct {
+	VersionID         uint     `json:"version_id,omitempty"`
 	ProductID         uint     `json:"-"`
 	Name              string   `json:"name" binding:"required"`
 	SessionID         uint64   `json:"session_id" binding:"required"`
@@ -51,6 +51,7 @@ type CreateReplayTaskReq struct {
 
 // GoldenSuiteExecOptions 配置黄金契约套件执行与运行时拨号目标选项 (ADR-37)
 type GoldenSuiteExecOptions struct {
+	VersionID        uint `json:"version_id,omitempty"`
 	CSGStrategy      string
 	CSGAddr          string
 	ExplicitDialAddr string
@@ -109,9 +110,11 @@ type ReplayItemListQuery struct {
 
 // ReplayScheduler 跨 Agent 同构离线重放调度与双层回归断言中枢
 type ReplayScheduler struct {
-	db         *gorm.DB
-	dec        *decoder.Registry
-	httpClient *http.Client
+	targetAgent  uint64
+	boundVersion uint
+	db           *gorm.DB
+	dec          *decoder.Registry
+	httpClient   *http.Client
 }
 
 // NewReplayScheduler 构造调度器
@@ -250,6 +253,16 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		return nil, err
 	}
 
+	pinned, pinErr := s.ForAgent(ctx, targetProc.Agent, req.VersionID)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+	s = pinned
+	for _, r := range records {
+		if err := s.validateBaseline(session.ProductID, r.ServiceName, r.Operation, r.RawReqPacket, r.RawRspPacket, r.ExchangeType == models.ExchangeOneway); err != nil {
+			return nil, err
+		}
+	}
 	// 6. 创建初始 ReplayTask
 	now := time.Now()
 	taskNo := fmt.Sprintf("REP_%s_%d", time.Now().Format("20060102150405"), time.Now().UnixNano()%1000)
@@ -302,7 +315,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := s.db.WithContext(ctx).Create(task).Error; err != nil {
+	if err := s.createReplay(ctx, task); err != nil {
 		return nil, fmt.Errorf("创建重放任务失败: %w", err)
 	}
 
@@ -317,6 +330,9 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 
 	// 8. 组装 ScopedMocks 与下发执行 (全策略同步下发 /execute 预检以即时暴露 409/422 冲突，随后异步轮询)
+	if err := s.verifyLease(ctx, task); err != nil {
+		return nil, err
+	}
 	procCopy := targetProc
 	strictPin, strictOverridden := resolveStrictDialTarget(task.TriggerSource, req.StrictDialTarget)
 	execReq := s.buildSessionExecReq(task, &procCopy, records, req.CSGAddr)
@@ -343,7 +359,8 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		}
 		recordDialTargetAudit(task, initialReport, nil, strictOverridden, userID)
 	}
-	go s.pollAndEvaluateSessionReplayWithInitialReport(task, &procCopy, records, req.ExtraIgnorePaths, initialReport)
+	taskCopy := *task
+	go s.pollAndEvaluateSessionReplayWithInitialReport(&taskCopy, &procCopy, records, req.ExtraIgnorePaths, initialReport)
 
 	commonAudit.Push(&models.SysAuditLog{
 		CreatedAt:  time.Now(),
@@ -541,11 +558,9 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithCtx(
 		_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID)
 	}()
 
-	startedAt := time.Now()
-	s.db.Model(&models.ReplayTask{}).Where("id = ?", task.ID).Updates(map[string]interface{}{
-		"lifecycle_state": "INJECTING",
-		"started_at":      &startedAt,
-	})
+	if err := s.advanceReplay(task.ID, map[string]any{"lifecycle_state": "INJECTING", "started_at": time.Now()}); err != nil {
+		return
+	}
 
 	// 2. 轮询拉取结果
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -635,7 +650,9 @@ EVALUATE:
 			ErrorMessage:    eval.ErrorMessage,
 			CreatedAt:       time.Now(),
 		}
-		if createErr := s.db.Create(&replayItem).Error; createErr == nil {
+		if err := s.persistItem(&replayItem); err != nil {
+			return
+		} else {
 			hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, recID, replayItem.ResultStatus, replayItem.LatencyUs)
 		}
 	}
@@ -691,10 +708,30 @@ EVALUATE:
 	if result != nil && result.CSGSandboxReport != nil {
 		applySandboxReportToTaskUpdates(updates, nil, result.CSGSandboxReport)
 	}
-	txRes := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", task.ID, "CANCELLED").Updates(updates)
-	if txRes.RowsAffected > 0 {
+	if err := s.advanceReplay(task.ID, updates); err == nil {
 		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(records), passedCount, mockHitCount, mockMissCount)
 	}
+}
+
+// 迟到的结果不能覆盖终态。只有完整写入明细后才发布结论。
+func (s *ReplayScheduler) advanceReplay(id uint64, updates map[string]any) error {
+	tx := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", id).Updates(updates)
+	if tx.Error != nil {
+		s.markTaskFailed(id, "任务状态写入失败")
+		return tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		return ErrTaskAlreadyDone
+	}
+	return nil
+}
+
+func (s *ReplayScheduler) persistItem(item *models.ReplayItem) error {
+	err := s.db.Create(item).Error
+	if err != nil {
+		s.markTaskFailed(item.TaskID, "重放明细写入失败")
+	}
+	return err
 }
 
 func (s *ReplayScheduler) markTaskFailed(taskID uint64, msg string) {
@@ -710,7 +747,7 @@ func (s *ReplayScheduler) markTaskFailedWithReport(taskID uint64, msg string, re
 		"finished_at":     &finishedAt,
 	}
 	applySandboxReportToTaskUpdates(updates, nil, report)
-	s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", taskID, "CANCELLED").Updates(updates)
+	s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", taskID).Updates(updates)
 }
 
 // CancelTask 取消正在执行的重放任务
@@ -738,7 +775,10 @@ func (s *ReplayScheduler) CancelTask(
 
 	if task.Agent != nil {
 		url := fmt.Sprintf("%s/agent/v1/replays/%d/cancel", task.Agent.Endpoint, task.ID)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+		if err != nil {
+			return nil, err
+		}
 		if task.Agent.ClaimCode != "" {
 			req.Header.Set(agentproto.HeaderClaimCode, task.Agent.ClaimCode)
 		}
@@ -752,213 +792,13 @@ func (s *ReplayScheduler) CancelTask(
 	finishedAt := time.Now()
 	task.LifecycleState = "CANCELLED"
 	task.FinishedAt = &finishedAt
-	s.db.WithContext(ctx).Model(&task).Updates(map[string]interface{}{
+	if err := s.advanceReplay(task.ID, map[string]any{
 		"lifecycle_state": "CANCELLED",
-		"finished_at":     &finishedAt,
-	})
-
-	return &task, nil
-}
-
-// RediffTask 离线重算双层 Diff (F-14.4, ADR-31 P1-4)
-func (s *ReplayScheduler) RediffTask(
-	ctx context.Context,
-	taskID uint64,
-	extraIgnorePaths []string,
-	userID uint,
-	isAdmin bool,
-	productID ...uint,
-) (*models.ReplayTask, error) {
-	var task models.ReplayTask
-	q := s.db.WithContext(ctx).Preload("GoldenSuite").Where("id = ?", taskID)
-	if len(productID) > 0 && productID[0] > 0 {
-		q = q.Where("product_id = ?", productID[0])
-	}
-	if err := q.First(&task).Error; err != nil {
-		return nil, ErrTaskNotFound
-	}
-	if task.OwnerID != userID && !isAdmin {
-		return nil, errors.New("403 Forbidden: 无权操作他人重放任务")
-	}
-
-	var items []models.ReplayItem
-	if err := s.db.WithContext(ctx).Where("task_id = ?", task.ID).Order("seq_no ASC").Find(&items).Error; err != nil {
+		"finished_at":     finishedAt,
+	}); err != nil {
 		return nil, err
 	}
 
-	// 合并基础忽略路径：若未传入则沿用任务既有规则，同时叠加套件规则
-	effectiveTaskIgnore := extraIgnorePaths
-	if len(effectiveTaskIgnore) == 0 && len(task.ExtraIgnorePaths) > 0 {
-		_ = json.Unmarshal(task.ExtraIgnorePaths, &effectiveTaskIgnore)
-	}
-	var suiteIgnorePaths []string
-	if task.GoldenSuite != nil && len(task.GoldenSuite.ExtraIgnorePaths) > 0 {
-		_ = json.Unmarshal(task.GoldenSuite.ExtraIgnorePaths, &suiteIgnorePaths)
-	}
-	baseIgnorePaths := appendUniqueIgnorePaths(suiteIgnorePaths, effectiveTaskIgnore)
-
-	var itemStatuses []string
-	passedCount := 0
-
-	for _, item := range items {
-		// 严格保留既有执行期异常状态（TIMEOUT / MOCK_MISS / ERROR），绝不洗白
-		if item.ResultStatus == models.ReplayResultTimeout ||
-			item.ResultStatus == models.ReplayResultMockMiss ||
-			item.ResultStatus == models.ReplayResultError {
-			itemStatuses = append(itemStatuses, item.ResultStatus)
-			continue
-		}
-
-		// 查询关联 Baseline 记录或黄金用例自包含快照
-		var baseReq, baseRsp []byte
-		var exchangeType string
-		var itemIgnorePaths []string
-		itemIgnorePaths = append(itemIgnorePaths, baseIgnorePaths...)
-		verMode := item.VerificationMode
-		var assertionRules []models.AssertionRule
-
-		if item.RecordID != nil {
-			var baseRec models.RpcRecord
-			if err := s.db.WithContext(ctx).Where("id = ?", *item.RecordID).First(&baseRec).Error; err == nil {
-				baseReq = baseRec.RawReqPacket
-				baseRsp = baseRec.RawRspPacket
-				exchangeType = baseRec.ExchangeType
-			}
-		} else if item.SuiteItemID != nil {
-			var suiteItem models.GoldenSuiteItem
-			if err := s.db.WithContext(ctx).Where("id = ?", *item.SuiteItemID).First(&suiteItem).Error; err == nil {
-				baseReq = suiteItem.RawReqPacket
-				baseRsp = suiteItem.RawRspPacket
-				if suiteItem.VerificationMode != "" {
-					verMode = suiteItem.VerificationMode
-				}
-				if len(suiteItem.AssertionRulesJSON) > 0 {
-					if uErr := json.Unmarshal(suiteItem.AssertionRulesJSON, &assertionRules); uErr != nil {
-						s.db.WithContext(ctx).Model(&models.ReplayItem{}).Where("id = ?", item.ID).Updates(map[string]interface{}{
-							"result_status": models.ReplayResultError,
-							"failed_layer":  1,
-							"error_message": fmt.Sprintf("解析用例断言规则失败: %v", uErr),
-						})
-						itemStatuses = append(itemStatuses, models.ReplayResultError)
-						continue
-					}
-				}
-				if len(suiteItem.MaskRulesJSON) > 0 {
-					var masks []models.MaskRule
-					if json.Unmarshal(suiteItem.MaskRulesJSON, &masks) == nil {
-						var maskPaths []string
-						for _, mr := range masks {
-							p := strings.TrimSpace(mr.Path)
-							if p != "" {
-								maskPaths = append(maskPaths, p)
-								if strings.HasPrefix(p, "rsp.") {
-									maskPaths = append(maskPaths, strings.TrimPrefix(p, "rsp."))
-								}
-							}
-						}
-						itemIgnorePaths = appendUniqueIgnorePaths(itemIgnorePaths, maskPaths)
-					}
-				}
-			}
-		}
-
-		if exchangeType == models.ExchangeOneway || isOnewayRequestFrame(baseReq) {
-			itemStatuses = append(itemStatuses, models.ReplayResultPass)
-			passedCount++
-			continue
-		}
-
-		if len(item.RawActualPacket) == 0 {
-			itemStatuses = append(itemStatuses, models.ReplayResultError)
-			s.db.WithContext(ctx).Model(&models.ReplayItem{}).Where("id = ?", item.ID).Updates(map[string]interface{}{
-				"result_status": models.ReplayResultError,
-				"failed_layer":  1,
-				"error_message": "缺少实际应答切片，无法重算 Diff (Fail-Closed)",
-			})
-			continue
-		}
-
-		itemStatus := models.ReplayResultPass
-		var failedLayer int
-		var fieldDiffs []FieldDiff
-		var errMsg string
-		var actualStatus uint64
-		var assertionResBytes []byte
-
-		if verMode == models.VerificationModeAssertionOnly {
-			passed, evalResults, reason := EvaluateAssertionRules(s.dec, task.ProductID, item.ServiceName, item.Operation, item.RawActualPacket, assertionRules)
-			if parsed, pErr := crosrpc.ParsePacket(item.RawActualPacket); pErr == nil && parsed != nil && parsed.Rsp != nil {
-				actualStatus = parsed.Rsp.StatusCode
-			}
-			if !passed {
-				itemStatus = models.ReplayResultFailed
-				if len(evalResults) > 0 && !evalResults[0].Passed {
-					failedLayer = 1
-				} else {
-					failedLayer = 2
-				}
-				errMsg = reason
-			} else {
-				passedCount++
-			}
-			var marshalErr error
-			assertionResBytes, marshalErr = json.Marshal(evalResults)
-			if marshalErr != nil {
-				assertionResBytes = []byte("[]")
-			}
-		} else {
-			verMode = models.VerificationModeBaselineDiff
-			diffRes, fDiffs, fLayer, fErr := diffHeadersAndPayloadsForProduct(
-				s.dec, task.ProductID, item.ServiceName, item.Operation, baseRsp, item.RawActualPacket, itemIgnorePaths,
-			)
-			fieldDiffs = fDiffs
-			failedLayer = fLayer
-			errMsg = fErr
-			if failedLayer > 0 {
-				itemStatus = models.ReplayResultFailed
-			} else {
-				passedCount++
-			}
-			if diffRes != nil {
-				actualStatus = diffRes.ActualStatus
-			}
-		}
-		itemStatuses = append(itemStatuses, itemStatus)
-
-		actualPayload := decodeActualPayloadJSONForProduct(s.dec, task.ProductID, item.ServiceName, item.Operation, item.RawActualPacket)
-		diffBytes, _ := json.Marshal(fieldDiffs)
-		upd := map[string]interface{}{
-			"result_status":     itemStatus,
-			"failed_layer":      failedLayer,
-			"field_diffs":       datatypes.JSON(diffBytes),
-			"error_message":     errMsg,
-			"actual_status":     models.U64Numeric(actualStatus),
-			"verification_mode": verMode,
-		}
-		if len(assertionResBytes) > 0 {
-			upd["assertion_results"] = datatypes.JSON(assertionResBytes)
-		}
-		if len(actualPayload) > 0 {
-			upd["actual_payload"] = actualPayload
-		}
-		s.db.WithContext(ctx).Model(&models.ReplayItem{}).Where("id = ?", item.ID).Updates(upd)
-	}
-
-	finalStatus := AggregateReplayStatus(itemStatuses)
-	ignBytes, _ := json.Marshal(effectiveTaskIgnore)
-	task.ResultStatus = finalStatus
-	task.PassedRequests = passedCount
-	task.ExtraIgnorePaths = datatypes.JSON(ignBytes)
-
-	s.db.WithContext(ctx).Model(&task).Updates(map[string]interface{}{
-		"result_status":      finalStatus,
-		"passed_requests":    passedCount,
-		"extra_ignore_paths": task.ExtraIgnorePaths,
-	})
-
-	hydrated := []models.ReplayTask{task}
-	hydrateReplayTasks(ctx, s.db, hydrated)
-	task = hydrated[0]
 	return &task, nil
 }
 
@@ -1246,7 +1086,14 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	now := time.Now()
 	taskNo := fmt.Sprintf("REP_GS_%s_%d", now.Format("20060102150405"), now.UnixNano()%1000)
 	tgtPID := targetProc.ID
-
+	pinned, pinErr := s.ForAgent(ctx, targetProc.Agent, opts.VersionID)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+	s = pinned
+	if err := s.validateCases(suite.ProductID, suite.Items); err != nil {
+		return nil, err
+	}
 	task := &models.ReplayTask{
 		ProductID:         suite.ProductID,
 		TaskNo:            taskNo,
@@ -1269,7 +1116,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 		UpdatedAt:         now,
 	}
 
-	if err := s.db.WithContext(ctx).Create(task).Error; err != nil {
+	if err := s.createReplay(ctx, task); err != nil {
 		return nil, fmt.Errorf("创建脱机回归任务失败: %w", err)
 	}
 
@@ -1284,6 +1131,9 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	}
 
 	// 7. 执行重放与回归断言 (全策略同步发送预检请求以即时暴露 409/422 冲突)
+	if err := s.verifyLease(ctx, task); err != nil {
+		return nil, err
+	}
 	procCopy := targetProc
 	suiteCopy := suite
 	strictPin, strictOverridden := resolveStrictDialTarget(task.TriggerSource, opts.StrictDialTarget)
@@ -1449,7 +1299,14 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	now := time.Now()
 	taskNo := fmt.Sprintf("REP_GATE_%s_%d", now.Format("20060102150405"), now.UnixNano()%1000)
 	tgtPID := targetProc.ID
-
+	pinned, pinErr := s.ForAgent(ctx, targetProc.Agent, opts.VersionID)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+	s = pinned
+	if err := s.validateCases(suite.ProductID, suite.Items); err != nil {
+		return nil, err
+	}
 	task := &models.ReplayTask{
 		ProductID:         suite.ProductID,
 		TaskNo:            taskNo,
@@ -1472,7 +1329,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 		UpdatedAt:         now,
 	}
 
-	if err := s.db.WithContext(ctx).Create(task).Error; err != nil {
+	if err := s.createReplay(ctx, task); err != nil {
 		return nil, fmt.Errorf("创建门禁回归任务失败: %w", err)
 	}
 
@@ -1514,6 +1371,9 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	}
 
 	// 7. 同步执行重放与回归断言
+	if err := s.verifyLease(ctx, task); err != nil {
+		return nil, err
+	}
 	procCopy := targetProc
 	suiteCopy := suite
 	err := s.runGoldenSuiteReplayWithOptions(ctx, task, &procCopy, &suiteCopy, suite.Items, opts, userID)
@@ -1710,11 +1570,9 @@ func (s *ReplayScheduler) pollAndEvaluateSuiteReplay(
 		_ = hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID)
 	}()
 
-	startedAt := time.Now()
-	s.db.Model(&models.ReplayTask{}).Where("id = ?", task.ID).Updates(map[string]interface{}{
-		"lifecycle_state": "INJECTING",
-		"started_at":      &startedAt,
-	})
+	if err := s.advanceReplay(task.ID, map[string]any{"lifecycle_state": "INJECTING", "started_at": time.Now()}); err != nil {
+		return err
+	}
 
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
@@ -1842,7 +1700,9 @@ EVALUATE_SUITE:
 			ErrorMessage:      eval.ErrorMessage,
 			CreatedAt:         time.Now(),
 		}
-		if createErr := s.db.Create(&replayItem).Error; createErr == nil {
+		if err := s.persistItem(&replayItem); err != nil {
+			return err
+		} else {
 			hub.GetGlobalSSEBroker().BroadcastReplayItemDoneForProduct(task.ProductID, task.ID, replayItem.ID, curItemID, replayItem.ResultStatus, replayItem.LatencyUs)
 		}
 	}
@@ -1912,9 +1772,10 @@ EVALUATE_SUITE:
 	if result != nil && result.CSGSandboxReport != nil {
 		applySandboxReportToTaskUpdates(updates, task, result.CSGSandboxReport)
 	}
-	txRes := s.db.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state != ?", task.ID, "CANCELLED").Updates(updates)
-	if txRes.RowsAffected > 0 {
+	if err := s.advanceReplay(task.ID, updates); err == nil {
 		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(items), passedCount, mockHitCount, mockMissCount)
+	} else {
+		return err
 	}
 
 	return nil

@@ -39,6 +39,7 @@ export async function getReplayTask(id: string) {
 }
 
 export async function createReplayTask(data: {
+  version_id?: number;
   name: string;
   session_id: string | number;
   source_process_id: string | number;
@@ -101,9 +102,9 @@ export async function getReplayItemDetail(taskId: string, itemId: string) {
   return apiRequest<ReplayItemDetailDTO>(`/replay-tasks/${taskId}/items/${itemId}`);
 }
 
-export async function rediffReplayTask(taskId: string, extraIgnorePaths: string[]) {
+export async function rediffReplayTask(taskId: string, extraIgnorePaths: string[], versionId?: number) {
   return apiRequest<ReplayTask>(`/replay-tasks/${taskId}/rediff`, {
     method: 'POST',
-    body: JSON.stringify({ extra_ignore_paths: extraIgnorePaths }),
+    body: JSON.stringify({ extra_ignore_paths: extraIgnorePaths, version_id: versionId }),
   });
 }

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,11 +11,13 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
+	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/diff"
 	"code-contract/internal/server/recorder"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 var (
@@ -130,6 +133,20 @@ func GetReplayTask(c *gin.Context) {
 	c.JSON(http.StatusOK, task)
 }
 
+func replayVersionError(c *gin.Context, err error) bool {
+	switch {
+	case errors.Is(err, diff.ErrReplayContract):
+		c.JSON(409, gin.H{"code": "REPLAY_CONTRACT_INCOMPATIBLE", "error": err.Error()})
+	case errors.Is(err, models.ErrVersionConflict):
+		c.JSON(409, gin.H{"code": "VERSION_CONFLICT", "error": err.Error()})
+	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, models.ErrInvalidVersion):
+		versionError(c, err)
+	default:
+		return false
+	}
+	return true
+}
+
 // CreateReplayTask 创建并下发重放任务 (POST /api/replay-tasks)
 func CreateReplayTask(c *gin.Context) {
 	sched := GetGlobalReplayScheduler()
@@ -139,11 +156,19 @@ func CreateReplayTask(c *gin.Context) {
 	}
 
 	var req diff.CreateReplayTaskReq
+	vid, versionErr := requestVersion(c)
+	if versionErr != nil {
+		versionError(c, versionErr)
+		return
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数校验失败: " + err.Error()})
 		return
 	}
 	productID := GetProductID(c)
+	if vid != 0 {
+		req.VersionID = vid
+	}
 	req.ProductID = productID
 	if models.DB != nil {
 		if req.SessionID > 0 {
@@ -171,6 +196,10 @@ func CreateReplayTask(c *gin.Context) {
 
 	task, err := sched.CreateAndExecuteTask(c.Request.Context(), req, userID, isAdmin)
 	if err != nil {
+		if replayVersionError(c, err) {
+			return
+		}
+
 		var csgConflict *diff.CSGConflictError
 		if errors.As(err, &csgConflict) {
 			payload := gin.H{"code": csgConflict.Code, "error": csgConflict.Message}
@@ -381,8 +410,11 @@ func GetReplayItemDetail(c *gin.Context) {
 		return
 	}
 	productID := GetProductID(c)
+	var task *models.ReplayTask
 	if models.DB != nil {
-		if _, findErr := findReplayTaskInProduct(models.DB, productID, taskID); findErr != nil {
+		var findErr error
+		task, findErr = findReplayTaskInProduct(models.DB, productID, taskID)
+		if findErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": diff.ErrTaskNotFound.Error()})
 			return
 		}
@@ -395,7 +427,7 @@ func GetReplayItemDetail(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	item, err := sched.GetItem(c.Request.Context(), taskID, itemID, userID, isAdmin)
+	item, err := sched.GetItem(c.Request.Context(), taskID, itemID, userID, isAdmin, productID)
 	if err != nil {
 		if strings.Contains(err.Error(), "403") {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -413,7 +445,11 @@ func GetReplayItemDetail(c *gin.Context) {
 		Item: item,
 	}
 
+	// 历史报告展示任务已保存的解码结果。当前默认版本不能解释其他池的历史响应。
 	dec := GlobalDecoderRegistry
+	if task != nil && task.VersionID != 0 {
+		dec = nil
+	}
 	db := models.DB
 	if db != nil {
 		var baseRsp []byte
@@ -422,7 +458,7 @@ func GetReplayItemDetail(c *gin.Context) {
 
 		if item.RecordID != nil {
 			var baseRec models.RpcRecord
-			if err := db.WithContext(c.Request.Context()).Where("id = ?", *item.RecordID).First(&baseRec).Error; err == nil {
+			if err := db.WithContext(c.Request.Context()).Where("id = ? AND product_id=?", *item.RecordID, productID).First(&baseRec).Error; err == nil {
 				baseRsp = baseRec.RawRspPacket
 				segCount = baseRec.RspSegCount
 				isTruncated = baseRec.IsTruncated
@@ -430,7 +466,7 @@ func GetReplayItemDetail(c *gin.Context) {
 			}
 		} else if item.SuiteItemID != nil {
 			var suiteItem models.GoldenSuiteItem
-			if err := db.WithContext(c.Request.Context()).Where("id = ?", *item.SuiteItemID).First(&suiteItem).Error; err == nil {
+			if err := db.WithContext(c.Request.Context()).Where("id = ? AND suite_id IN (?)", *item.SuiteItemID, db.Model(&models.GoldenSuite{}).Select("id").Where("product_id=?", productID)).First(&suiteItem).Error; err == nil {
 				baseRsp = suiteItem.RawRspPacket
 				segCount = suiteItem.RspSegCount
 				isTruncated = false
@@ -452,6 +488,11 @@ func GetReplayItemDetail(c *gin.Context) {
 	if len(item.RawActualPacket) > 0 {
 		actAnatomy, aErr := recorder.BuildSingleFrameSideForProduct(productID, item.RawActualPacket, false, false, true, 1, dec)
 		if aErr == nil {
+			if dec == nil && len(item.ActualPayload) > 0 {
+				if err := json.Unmarshal(item.ActualPayload, &actAnatomy.Payload.DecodedJSON); err == nil && actAnatomy.Payload.DecodedJSON != nil {
+					actAnatomy.Payload.DecodeStatus = decoder.DecodeStatusDecodedJSON
+				}
+			}
 			resp.ActualRspAnatomy = actAnatomy
 		}
 	}
@@ -476,6 +517,11 @@ func RediffReplayTask(c *gin.Context) {
 	var req struct {
 		ExtraIgnorePaths []string `json:"extra_ignore_paths"`
 	}
+	vid, versionErr := requestVersion(c)
+	if versionErr != nil {
+		versionError(c, versionErr)
+		return
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数解析失败: " + err.Error()})
 		return
@@ -494,8 +540,12 @@ func RediffReplayTask(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	task, err := sched.RediffTask(c.Request.Context(), id, req.ExtraIgnorePaths, userID, isAdmin)
+	task, err := sched.RediffVersion(c.Request.Context(), id, req.ExtraIgnorePaths, userID, isAdmin, GetProductID(c), vid)
 	if err != nil {
+		if replayVersionError(c, err) {
+			return
+		}
+
 		if strings.Contains(err.Error(), "403") {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 			return

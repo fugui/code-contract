@@ -266,7 +266,7 @@ func ForceUnlockAgentLease(ctx context.Context, db *gorm.DB, agentID uint64, adm
 					"stop_reason": "管理员强制释放租约: " + reason,
 				}).Error
 		} else if agt.LeaseType == models.AgentLeaseReplay && agt.LeaseRefID != nil {
-			_ = tx.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state = 'RUNNING'", *agt.LeaseRefID).
+			_ = tx.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", *agt.LeaseRefID).
 				Updates(map[string]interface{}{
 					"lifecycle_state": models.SessionStatusFailed,
 					"error_message":   "管理员强制释放租约: " + reason,

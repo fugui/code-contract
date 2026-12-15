@@ -770,6 +770,11 @@ func ExecuteGoldenSuite(c *gin.Context) {
 		ExplicitDialAddr string `json:"explicit_dial_addr"`
 		StrictDialTarget *bool  `json:"strict_dial_target"`
 	}
+	vid, versionErr := requestVersion(c)
+	if versionErr != nil {
+		versionError(c, versionErr)
+		return
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数校验失败: " + err.Error()})
 		return
@@ -800,6 +805,7 @@ func ExecuteGoldenSuite(c *gin.Context) {
 		isAdmin,
 		req.TimeoutMs,
 		diff.GoldenSuiteExecOptions{
+			VersionID:        vid,
 			CSGStrategy:      req.CSGStrategy,
 			CSGAddr:          req.CSGAddr,
 			ExplicitDialAddr: req.ExplicitDialAddr,
@@ -808,6 +814,10 @@ func ExecuteGoldenSuite(c *gin.Context) {
 		},
 	)
 	if err != nil {
+		if replayVersionError(c, err) {
+			return
+		}
+
 		var csgConflict *diff.CSGConflictError
 		if errors.As(err, &csgConflict) {
 			payload := gin.H{"code": csgConflict.Code, "error": csgConflict.Message}

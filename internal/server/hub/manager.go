@@ -637,7 +637,7 @@ func (m *Manager) ProbeAgentOnce(ctx context.Context, agentID uint64) error {
 							"stop_reason": "Agent offline after 3 missed heartbeats",
 						}).Error
 				} else if agent.LeaseType == models.AgentLeaseReplay && agent.LeaseRefID != nil {
-					_ = tx.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state = 'RUNNING'", *agent.LeaseRefID).
+					_ = tx.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", *agent.LeaseRefID).
 						Updates(map[string]interface{}{
 							"lifecycle_state": models.SessionStatusFailed,
 							"error_message":   "Agent offline after 3 missed heartbeats",
@@ -699,7 +699,7 @@ func (m *Manager) ProbeAgentOnce(ctx context.Context, agentID uint64) error {
 						"stop_reason": "Agent 实例发生重启导致录制中断",
 					}).Error
 			} else if agent.LeaseType == models.AgentLeaseReplay && agent.LeaseRefID != nil {
-				_ = tx.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state = 'RUNNING'", *agent.LeaseRefID).
+				_ = tx.Model(&models.ReplayTask{}).Where("id = ? AND lifecycle_state NOT IN ('CANCELLED','FAILED','COMPLETED')", *agent.LeaseRefID).
 					Updates(map[string]interface{}{
 						"lifecycle_state": models.SessionStatusFailed,
 						"error_message":   "Agent 实例发生重启导致重放中断",
@@ -781,8 +781,16 @@ func (m *Manager) StartHeartbeatLoop(ctx context.Context) {
 	}()
 }
 
+// InterruptVersionReplays 主控重启丢失任务快照，中断旧任务，不能按新池继续断言。
+func InterruptVersionReplays(ctx context.Context, db *gorm.DB) error {
+	return db.WithContext(ctx).Model(&models.ReplayTask{}).Where("version_id>0 AND lifecycle_state NOT IN ?", []string{"FAILED", "CANCELLED", "COMPLETED"}).Updates(map[string]any{"lifecycle_state": "FAILED", "result_status": models.ReplayResultError, "error_message": "主控重启，任务解码器已释放，请重新发起", "finished_at": time.Now()}).Error
+}
+
 // ServerRecoveryPipeline 服务启动恢复流水线：修复因主控崩溃留下的孤儿任务与租约
 func (m *Manager) ServerRecoveryPipeline(ctx context.Context) error {
+	if err := InterruptVersionReplays(ctx, m.db); err != nil {
+		return err
+	}
 	// 查找所有持有活跃租约的 Agent
 	var leasedAgents []models.Agent
 	if err := m.db.Where("lease_type != ''").Find(&leasedAgents).Error; err != nil {

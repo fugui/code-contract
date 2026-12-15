@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Drawer, Pagination, TableToolbar } from '@code/common';
+import { ContractVersionSelect } from '../../../components/ContractVersionSelect';
 import { useToast } from '../../../utils/toast';
 import * as replayApi from '../../../api/replay';
 import type { ReplayTask, ReplayItem, ReplayItemDetailDTO } from '../../../types';
@@ -73,7 +74,7 @@ export interface ReplayReportDrawerProps {
   open: boolean;
   onClose: () => void;
   task: ReplayTask | null;
-  onRefreshTask?: () => void;
+  onRefreshTask?: (result: ReplayTask) => void;
 }
 
 export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
@@ -96,12 +97,15 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
   // 离线重算 Diff
   const [rediffModalOpen, setRediffModalOpen] = useState(false);
   const [extraIgnorePaths, setExtraIgnorePaths] = useState('');
+  const [rediffVersion, setRediffVersion] = useState<number>();
   const [rediffing, setRediffing] = useState(false);
 
   const taskId = task?.id;
 
   useEffect(() => {
     setItemsPage(1);
+    setRediffVersion(undefined);
+    setRediffModalOpen(false);
     setItemStatusFilter('ALL');
     setItemSearch('');
     setSelectedItemId('');
@@ -157,11 +161,10 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
       .filter(Boolean);
     setRediffing(true);
     try {
-      await replayApi.rediffReplayTask(task.id, paths);
-      toast.success('已基于保存的实际应答包离线重算双层 Diff');
+      const result = await replayApi.rediffReplayTask(task.id, paths, rediffVersion);
+      toast.success(`已生成重比任务 #${result.id}，原结论已保留`);
       setRediffModalOpen(false);
-      onRefreshTask?.();
-      await loadReplayItems();
+      onRefreshTask?.(result);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '离线重算 Diff 失败');
     } finally {
@@ -182,6 +185,7 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
         <button
           type="button"
           className="code-btn code-btn--secondary code-btn--sm"
+          disabled={task?.lifecycle_state !== 'COMPLETED'}
           onClick={() => {
             setExtraIgnorePaths((task?.extra_ignore_paths ?? []).join(', '));
             setRediffModalOpen(true);
@@ -197,6 +201,11 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
         <div className="code-empty-pane">未选择重放任务</div>
       ) : (
         <div className="code-replay-report-body">
+          <div className="cc-inline-tools">
+            {task.version_id ? '契约版本 #' + task.version_id : '历史任务未记录版本'}
+            {task.decoder_fingerprint && <code title={task.decoder_fingerprint}>{task.decoder_fingerprint.slice(0, 12)}</code>}
+            {task.rediff_of_task_id && <span>{'离线重比 · 源任务 #' + task.rediff_of_task_id}</span>}
+          </div>
           {/* 任务指标汇总 */}
           <div className="code-replay-summary-bar">
             <div className="code-meta-item">
@@ -482,7 +491,7 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
           {rediffModalOpen && (
             <div className="code-inline-modal code-mt-md">
               <div className="code-inline-modal__header">
-                <strong>追加临时忽略字段路径离线重算 Diff</strong>
+                <strong>使用当前契约离线重比</strong>
                 <button
                   type="button"
                   className="code-btn-text"
@@ -492,6 +501,8 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
                 </button>
               </div>
               <div className="code-form">
+                <ContractVersionSelect label="重比目标版本" placeholder="产品默认版本" value={rediffVersion} onChange={setRediffVersion} disabled={rediffing} />
+                <p>生成独立报告，保留源任务结论和黄金期望。重比不会向 Agent 发送报文。</p>
                 <div className="code-form-item">
                   <label className="code-form-label">
                     额外忽略字段路径 (支持点分与数组通配符，如 payload.server_time, items[*].token):
@@ -517,7 +528,7 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
                     disabled={rediffing}
                     onClick={() => void handleRediff()}
                   >
-                    {rediffing ? '计算中...' : '开始重算并更新全序状态'}
+                    {rediffing ? '计算中...' : '生成重比报告'}
                   </button>
                 </div>
               </div>

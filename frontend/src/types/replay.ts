@@ -115,6 +115,9 @@ export interface CSGSandboxReport {
 }
 
 export interface ReplayTask {
+  version_id?: number;
+  decoder_fingerprint?: string;
+  rediff_of_task_id?: number;
   id: string;
   task_no: string;
   name: string;
