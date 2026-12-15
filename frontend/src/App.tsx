@@ -44,6 +44,7 @@ import { ProductProvider, useProductContext } from './context/ProductContext';
 import { resolveModulePath } from './hooks/useModulePath';
 import { NotificationBell } from './components/NotificationBell';
 import { ProductSwitcher } from './components/ProductSwitcher';
+import { VersionSwitcher } from './components/VersionSwitcher';
 import { WorkspaceUtilityHeader } from './components/WorkspaceUtilityHeader';
 import { contractMenuConfig } from './menu';
 import DashboardWorkbenchPage from './pages/DashboardWorkbenchPage';
@@ -467,6 +468,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
           </div>
           <div className="code-tpl-topbar-actions">
             <ProductSwitcher />
+            <VersionSwitcher />
             <NotificationBell />
           </div>
         </header>

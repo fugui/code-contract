@@ -31,6 +31,7 @@ const (
 // 8. Agent 数据面宿主机守护进程纳管与动态排他租约表 (contract_agents)
 // 注：1 台 Agent 代表 1 套独立运行环境（支持多套 SHARED 公共测试环境与多套 PRIVATE 个人环境）
 type Agent struct {
+	BoundVersionID      *uint      `gorm:"index" json:"bound_version_id"`
 	ID                  uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID           uint       `gorm:"not null;default:0;uniqueIndex:uk_contract_agents_name,priority:1;index:idx_contract_agents_product" json:"product_id"`
 	Name                string     `gorm:"size:128;not null;uniqueIndex:uk_contract_agents_name,priority:2" json:"name"`

@@ -191,15 +191,15 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("OwnModels_ExactADR35TableCount_NoDeprecatedTables", func(t *testing.T) {
+	t.Run("OwnModels_ExactADR41TableCount_NoDeprecatedTables", func(t *testing.T) {
 		own := OwnModels()
 		biz := BusinessTableNames()
-		// ADR-36 + ADR-35: 47 OwnModels (含 ModuleSetting) + 1 分区表 (contract_rpc_records) = 48 张自有表
-		if len(own) != 47 {
-			t.Fatalf("expected 47 OwnModels (total 48 tables with RpcRecord), got %d", len(own))
+		// ADR-41: 49 OwnModels (含 ModuleSetting) + 1 分区表 (contract_rpc_records) = 50 张自有表
+		if len(own) != 49 {
+			t.Fatalf("expected 49 OwnModels (total 50 tables with RpcRecord), got %d", len(own))
 		}
-		if len(biz) != 47 {
-			t.Fatalf("expected 47 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
+		if len(biz) != 49 {
+			t.Fatalf("expected 49 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
 		}
 		deprecated := map[string]bool{
 			config.TablePrefix + "subsystems":        true,

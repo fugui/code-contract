@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { useInRouterContext, useSearchParams } from 'react-router-dom';
 import { AUTH_TOKEN_KEY } from '@code/common';
+import { productParams } from './versionScope';
 import * as archApi from '../api/arch';
 import { resetProductSSEStreams } from '../api/sse';
 import { clearProtoDocsClientCache } from '../pages/ProtoSchemaWorkbenchPage/docClientCache';
@@ -83,9 +84,7 @@ const RouterProductParamSync: React.FC<{
           if (parseValidProductId(prev.get('product_id')) === targetId) {
             return prev;
           }
-          const next = new URLSearchParams(prev);
-          next.set('product_id', String(targetId));
-          return next;
+          return productParams(prev, targetId);
         },
         { replace: true }
       );

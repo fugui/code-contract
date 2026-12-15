@@ -99,6 +99,9 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		// 管理员专属产品域路由：requireAdmin 必须在 ProductContextMiddleware 之前，确保非管理员一律返回 403
 		prodAdmin := protected.Group("")
 		prodAdmin.Use(requireAdmin, ProductContextMiddleware())
+		prod.GET("/product-versions", ListProductVersions)
+		prodAdmin.POST("/product-versions", CreateProductVersion)
+		prodAdmin.PATCH("/product-versions/:id", PatchProductVersion)
 		{
 			// 2.1 产品级契约治理全景大盘 (F-24, ADR-14)
 			prod.GET("/dashboard/overview", GetDashboardOverview)

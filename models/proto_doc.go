@@ -16,6 +16,7 @@ const (
 
 // 24. ProtoDocSymbol 活体接口参考文档符号与注释元数据表 (contract_proto_doc_symbols, F-18 / M23)
 type ProtoDocSymbol struct {
+	VersionID           uint           `gorm:"default:0;index" json:"version_id"`
 	ID                  uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	SchemaID            uint64         `gorm:"not null;uniqueIndex:uk_contract_pdoc_schema_kind_full,priority:1;index:idx_contract_pdoc_schema" json:"schema_id"`
 	Schema              *ProtoSchema   `gorm:"foreignKey:SchemaID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`

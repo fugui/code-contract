@@ -66,6 +66,8 @@ func BusinessTableNames() []string {
 		ProtoOperation{}.TableName(),
 		ProtoSchema{}.TableName(),
 		Agent{}.TableName(),
+		VersionRepoOverride{}.TableName(),
+		ProductVersion{}.TableName(),
 	}
 }
 
@@ -73,6 +75,8 @@ func BusinessTableNames() []string {
 func OwnModels() []interface{} {
 	return []interface{}{
 		&ModuleSetting{},
+		&ProductVersion{},
+		&VersionRepoOverride{},
 		&ArchProfile{},
 		&ArchProcessGroup{},
 		&ArchProcess{},
@@ -135,9 +139,7 @@ func SharedModels() []interface{} {
 
 // InitDB 连接 PostgreSQL 数据库并执行自有表结构迁移与种子数据初始化
 func InitDB() error {
-	db, err := gormdb.Connect(config.AppConfig.Database, gormdb.Options{
-		ServiceName: config.ServiceName,
-	})
+	db, err := OpenDatabase()
 	if err != nil {
 		return fmt.Errorf("连接数据库失败: %w", err)
 	}
@@ -167,17 +169,8 @@ func setupWithDB(db *gorm.DB, migrateShared bool) error {
 	if migrateShared {
 		modelsToMigrate = append(SharedModels(), modelsToMigrate...)
 	}
-	// 旧唯一键缺少责任元素，AutoMigrate 不会修改同名索引。
-	if err := DB.Exec(`DO $$ BEGIN
-	    IF EXISTS (SELECT FROM pg_indexes WHERE schemaname=current_schema() AND indexname='uk_contract_rem_plan_ver'
-	          AND indexdef NOT LIKE '%responsibility_element_id%') THEN
-	        DROP INDEX uk_contract_rem_plan_ver;
-	    END IF;
-	END $$;`).Error; err != nil {
-		return fmt.Errorf("升级整改计划唯一键失败: %w", err)
-	}
-	if err := DB.AutoMigrate(modelsToMigrate...); err != nil {
-		return fmt.Errorf("迁移数据表结构失败: %w", err)
+	if err := migratePoolSchema(DB, modelsToMigrate); err != nil {
+		return fmt.Errorf("迁移数据表及契约池索引失败: %w", err)
 	}
 
 	// 2. 初始化 contract_rpc_records 物理分区母表与近期按日分区
@@ -328,8 +321,7 @@ BEGIN
         END IF;
     END LOOP;
 END $$;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proto_active_name ON contract_proto_schemas (product_id, name) WHERE is_active = true;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_active_proto_op ON contract_proto_operations (product_id, service_name, operation) WHERE is_active = true;`,
+
 		`CREATE INDEX IF NOT EXISTS idx_contract_proto_schemas_cat_active ON contract_proto_schemas (product_id, category, is_active);`,
 		`DO $$
 DECLARE
@@ -695,4 +687,26 @@ func seedDefaultSettings(db *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// OpenDatabase 仅连接数据库，预检路径不得执行启动期迁移与种子写入。
+func OpenDatabase() (*gorm.DB, error) {
+	return gormdb.Connect(config.AppConfig.Database, gormdb.Options{ServiceName: config.ServiceName})
+}
+
+// PreparePoolSchema 在停写事务内升级契约池相关表，不触碰共享表。
+func PreparePoolSchema(db *gorm.DB) error {
+	return migratePoolSchema(db, []interface{}{&ProductVersion{}, &VersionRepoOverride{}, &GitRepo{}, &GitProtoBundle{}, &ProtoImportOwner{}, &ProtoGovernanceConfig{}, &ProtoSyncJob{}, &ProtoPoolReconcileRun{}, &ProtoPublishRun{}, &ProtoPipelineRun{}, &ProtoSchema{}, &ProtoOperation{}, &ProtoDocSymbol{}, &RemediationPlan{}, &BreakingChangeEvent{}, &MRCheckRun{}, &CIGateRun{}, &Agent{}})
+}
+
+func migratePoolSchema(db *gorm.DB, modelsToMigrate []interface{}) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := preparePoolIndexes(tx); err != nil {
+			return err
+		}
+		if err := tx.AutoMigrate(modelsToMigrate...); err != nil {
+			return err
+		}
+		return ensureProductVersionConstraints(tx)
+	})
 }

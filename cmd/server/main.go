@@ -19,6 +19,7 @@ import (
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/notify"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/server/versions"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -42,6 +43,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 
 func main() {
 	configPath := flag.String("config", "config.yaml", "配置文件路径")
+	poolUpgrade := flag.String("pool-upgrade", "", "契约池升级预检 check 或事务演练 rehearse")
 	showVersion := flag.Bool("version", false, "显示版本信息并退出")
 	flag.Parse()
 
@@ -56,6 +58,17 @@ func main() {
 	// 1. 加载配置
 	if err := config.LoadConfig(*configPath); err != nil {
 		log.Fatalf("[%s] 加载配置失败: %v", config.ServiceName, err)
+	}
+
+	if *poolUpgrade != "" {
+		db, err := models.OpenDatabase()
+		if err != nil {
+			log.Fatalf("无法连接待检查的数据库 %v", err)
+		}
+		if err := versions.RunUpgrade(db, *poolUpgrade, os.Stdout); err != nil {
+			log.Fatalf("契约池升级检查失败 %v", err)
+		}
+		return
 	}
 
 	// 2. 初始化数据库与模型自动迁移

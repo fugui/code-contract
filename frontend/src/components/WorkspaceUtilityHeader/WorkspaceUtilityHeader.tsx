@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { menuGroups } from '../../menu';
 import { NotificationBell } from '../NotificationBell';
 import { ProductSwitcher } from '../ProductSwitcher';
+import { VersionSwitcher } from '../VersionSwitcher';
 import { MODULE_TITLE } from '../../constants';
 
 export interface WorkspaceUtilityHeaderProps {
@@ -27,6 +28,7 @@ export const WorkspaceUtilityHeader: React.FC<WorkspaceUtilityHeaderProps> = ({ 
       </div>
       <div className="code-contract-utility-header__actions">
         <ProductSwitcher />
+        <VersionSwitcher />
         <NotificationBell />
       </div>
     </div>

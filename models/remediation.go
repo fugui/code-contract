@@ -58,22 +58,23 @@ const (
 
 // RemediationPlan C 类产品域隔离表：业务仓 Proto 源码整改计划与不可变确认单 (contract_remediation_plans, ADR-35)。
 type RemediationPlan struct {
+	VersionID                 uint           `gorm:"default:0;index;uniqueIndex:uk_contract_rem_plan_ver,priority:2" json:"version_id"`
 	ID                        uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID                 uint           `gorm:"not null;uniqueIndex:uk_contract_rem_plan_ver,priority:1;index:idx_contract_rem_plan_prod_status,priority:1" json:"product_id"`
 	ProductCode               string         `gorm:"size:128;not null;default:''" json:"product_code"`
 	SubsystemElementID        *uint          `gorm:"index:idx_contract_rem_plan_sub_elem" json:"subsystem_element_id,omitempty"`
 	SubsystemCode             string         `gorm:"size:128;not null;default:''" json:"subsystem_code"`
 	PlanID                    string         `gorm:"size:64;not null;uniqueIndex:uk_contract_rem_plan_id" json:"plan_id"`
-	GitRepoID                 uint64         `gorm:"not null;uniqueIndex:uk_contract_rem_plan_ver,priority:2;index:idx_contract_rem_plan_repo" json:"git_repo_id"`
+	GitRepoID                 uint64         `gorm:"not null;uniqueIndex:uk_contract_rem_plan_ver,priority:3;index:idx_contract_rem_plan_repo" json:"git_repo_id"`
 	GitRepo                   *GitRepo       `gorm:"foreignKey:GitRepoID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
 	PlatformRepoID            uint64         `gorm:"not null;default:0" json:"platform_repo_id"`
 	RepoName                  string         `gorm:"size:128;not null;default:''" json:"repo_name"`
 	RepoGitURL                string         `gorm:"size:512;not null;default:''" json:"repo_git_url"`
 	TargetBranch              string         `gorm:"size:128;not null;default:'main'" json:"target_branch"`
-	ResponsibilityElementID   uint           `gorm:"not null;default:0;uniqueIndex:uk_contract_rem_plan_ver,priority:4" json:"responsibility_element_id"`
+	ResponsibilityElementID   uint           `gorm:"not null;default:0;uniqueIndex:uk_contract_rem_plan_ver,priority:5" json:"responsibility_element_id"`
 	ResponsibilityFingerprint string         `gorm:"size:64;not null;default:''" json:"-"`
-	PlanVersion               int            `gorm:"not null;default:1;uniqueIndex:uk_contract_rem_plan_ver,priority:5" json:"plan_version"`
-	Wave                      string         `gorm:"size:16;not null;default:'WAVE_1';uniqueIndex:uk_contract_rem_plan_ver,priority:3" json:"wave"`
+	PlanVersion               int            `gorm:"not null;default:1;uniqueIndex:uk_contract_rem_plan_ver,priority:6" json:"plan_version"`
+	Wave                      string         `gorm:"size:16;not null;default:'WAVE_1';uniqueIndex:uk_contract_rem_plan_ver,priority:4" json:"wave"`
 	Status                    string         `gorm:"size:24;not null;default:'DRAFT';index:idx_contract_rem_plan_prod_status,priority:2" json:"status"`
 	BaseCommitSHA             string         `gorm:"size:64;not null;default:''" json:"base_commit_sha"`
 	ChecksumSHA256            string         `gorm:"size:64;not null;default:''" json:"checksum_sha256"`
