@@ -63,6 +63,9 @@ type ArchivedExternalSchemaDTO struct {
 
 // PipelineOverviewDTO 聚合四阶段实时状态、全局锁态、Stale 漂移标记与归档摘要。
 type PipelineOverviewDTO struct {
+	ActiveFingerprint      string                   `json:"active_fingerprint"`
+	PrivateRefFetchEnabled bool                     `json:"private_ref_fetch_enabled"`
+	PublishedAt            *time.Time               `json:"published_at"`
 	VersionID              uint                     `json:"version_id"`
 	ProductID              uint                     `json:"product_id"`
 	LockHolder             *PipelineLockHolder      `json:"lock_holder,omitempty"`
@@ -366,11 +369,12 @@ func BuildPipelineOverviewForProduct(ctx context.Context, db *gorm.DB, cfg *conf
 	}
 
 	out := &PipelineOverviewDTO{
-		VersionID:           models.PoolID(db),
-		ProductID:           productID,
-		LockHolder:          GetActivePipelineLockHolder(productID, models.PoolID(db)),
-		PublishMode:         cfg.ProtoPipeline.EffectivePublishMode(),
-		FanoutWarnThreshold: cfg.ProtoPipeline.FanoutWarnThreshold,
+		VersionID:              models.PoolID(db),
+		PrivateRefFetchEnabled: cfg.Storage.SharedWriteEnabled,
+		ProductID:              productID,
+		LockHolder:             GetActivePipelineLockHolder(productID, models.PoolID(db)),
+		PublishMode:            cfg.ProtoPipeline.EffectivePublishMode(),
+		FanoutWarnThreshold:    cfg.ProtoPipeline.FanoutWarnThreshold,
 		Stage1: PipelineStage1Summary{
 			PlatformActiveTotal: syncSum.PlatformActiveTotal,
 			HasProtoCount:       syncSum.HasProtoCount,
@@ -507,6 +511,9 @@ func BuildPipelineOverviewForProduct(ctx context.Context, db *gorm.DB, cfg *conf
 		if err != nil {
 			return nil, err
 		}
+		out.PrivateRefFetchEnabled = cfg.Storage.PrivateRefFetchEnabled
+		out.ActiveFingerprint = v.ActiveFingerprint
+		out.PublishedAt = v.PublishedAt
 		if candidate.VersionID != 0 {
 			if v.ConfigRevision != candidate.ConfigRevision || v.ActiveFingerprint != candidate.Baseline {
 				out.NormalizeStale = true

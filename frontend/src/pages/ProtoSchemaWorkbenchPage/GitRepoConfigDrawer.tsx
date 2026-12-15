@@ -261,9 +261,7 @@ export const GitRepoConfigDrawer: React.FC<GitRepoConfigDrawerProps> = ({
       if (renormalizeAfter) {
         const res = await schemaApi.reNormalizeGitRepo(repo.id, true);
         const refreshed = await schemaApi.getGitRepoDetail(repo.id);
-        toast.success(
-          `治理配置已保存并免网络重出树（通过 ${res.normalized_count} / 隔离 ${res.quarantined_count}）`
-        );
+        toast.success(schemaApi.normalizationMessage(res));
         onSaved(refreshed, false);
       } else {
         toast.success(`仓库 [${updated.name}] 导出与清洗治理配置已保存`);
@@ -801,7 +799,7 @@ export const GitRepoConfigDrawer: React.FC<GitRepoConfigDrawerProps> = ({
                   onClick={() => void handleSaveGovernance(true)}
                   disabled={submitting || dryRunLoading}
                 >
-                  <RefreshCw size={14} /> 保存并免网络重出树
+                  <RefreshCw size={14} /> 保存并离线重清洗
                 </button>
               </>
             )}

@@ -784,6 +784,7 @@ export interface GitRepoDTO {
   last_fetched_at?: string | null;
   ref_commit_time?: string | null;
   last_collected_commit?: string;
+  resolved_ref_type?: string;
   is_stale?: boolean;
   whitelist_count?: number;
   normalized_count?: number;
@@ -1530,6 +1531,7 @@ export interface PoolReconcileProgressEventPayload {
 }
 
 export interface TriggerPoolReconcilePayload {
+  sync_job_id?: number;
   closure_only?: boolean;
   enable_r7_auto_fix?: boolean;
   max_r7_rounds?: number;
@@ -1720,6 +1722,11 @@ export interface PipelineStage4SummaryDTO {
 }
 
 export interface PipelineOverviewDTO {
+  product_id?: number;
+  version_id?: number;
+  private_ref_fetch_enabled?: boolean;
+  active_fingerprint?: string;
+  published_at?: string | null;
   lock_holder?: PipelineLockHolderDTO | null;
   latest_pipeline_run?: ProtoPipelineRunDTO | null;
   publish_mode: 'AUTO' | 'PREVIEW' | string;
@@ -1784,6 +1791,8 @@ export interface ArchivedExternalSchemaDTO {
 }
 
 export interface RunProtoPipelinePayload {
+  sync_job_id?: number;
+  pool_reconcile_run_id?: number;
   from_stage?: 'COLLECT_NORMALIZE' | 'RECONCILE' | 'PUBLISH';
   cache_policy?: SyncCachePolicy;
   force_recompile?: boolean;
@@ -1791,9 +1800,9 @@ export interface RunProtoPipelinePayload {
 }
 
 export interface PublishProtoPipelinePayload {
+  pool_reconcile_run_id?: number;
   bundle_ids?: number[];
   subsystem?: string;
-  force_recompile?: boolean;
   publish_mode?: 'AUTO' | 'PREVIEW';
 }
 

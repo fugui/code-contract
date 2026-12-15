@@ -38,6 +38,13 @@ describe('工作台导航', () => {
 });
 
 describe('最近查看', () => {
+  it('同名接口保留原产品版本，拒绝非法版本链接', () => {
+    const doc = {type: 'doc' as const, id: 'demo.Order', version: '7'};
+    expect(recentLink(doc)).toBe('/proto-docs?service_name=demo.Order&version_id=7');
+    expect(mergeRecent([doc], { ...doc, version: '9' })).toHaveLength(2);
+    expect(parseRecent('[{"type":"doc","id":"demo.Order","version":"2&foo=x"}]')).toEqual([]);
+  });
+
   it('按用户和产品区分，只还原已知路由，忽略非法数据', () => {
     expect(workspaceKey(1, 1)).not.toBe(workspaceKey(2, 1));
     expect(workspaceKey(1, 1)).not.toBe(workspaceKey(1, 2));

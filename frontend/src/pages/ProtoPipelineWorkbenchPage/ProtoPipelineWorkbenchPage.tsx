@@ -70,6 +70,7 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
     try {
       const ov = await schemaApi.fetchProtoPipelineOverview();
       setOverview(ov);
+      if (!ov.lock_holder && ov.latest_pipeline_run?.status !== 'RUNNING') setRunning(false);
     } catch (err) {
       toast.error((err as Error).message || '加载契约流水线状态失败');
     }
@@ -97,12 +98,7 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
           const pub = evt.data as PublishProgressEventPayload | undefined;
           if (!pub) return;
           setPublishProgress(pub);
-          if (
-            pub.stage === 'COMPLETED' ||
-            pub.stage === 'FAILED' ||
-            pub.status === 'COMPLETED' ||
-            pub.status === 'PARTIAL_BLOCKED'
-          ) {
+          if (pub.status !== 'RUNNING') {
             void loadOverview();
           }
         } else if (evt.event === 'proto_pool_reconcile.progress') {
@@ -116,7 +112,7 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
           const sj = evt.data as SyncJobProgressEventPayload | undefined;
           if (!sj) return;
           setSyncProgress(sj);
-          if (sj.status === 'COMPLETED' || sj.status === 'FAILED') {
+          if (sj.status !== 'RUNNING') {
             void loadOverview();
           }
         }
@@ -127,12 +123,21 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
     };
   }, [loadOverview]);
 
+  // 断线或切换后重进时，即使未收到任务终态事件也能解除旧锁提示。
+  useEffect(() => {
+    if (!overview?.lock_holder && !running) return;
+    const timer = window.setInterval(() => void loadOverview(), 5000);
+    return () => window.clearInterval(timer);
+  }, [overview?.lock_holder, running, loadOverview]);
+
   const handleRunAll = async () => {
     if (!isAdmin || running || overview?.lock_holder) return;
     setRunning(true);
     try {
       const res = await schemaApi.runProtoPipeline({
         from_stage: fromStage,
+        sync_job_id: fromStage === 'RECONCILE' ? overview?.stage1.latest_sync_job?.id : undefined,
+        pool_reconcile_run_id: fromStage === 'PUBLISH' ? overview?.stage3.latest_run?.id : undefined,
       });
       toast.success(`已启动契约流水线 #${res.pipeline_run.id}（起始阶段: ${fromStage}）`);
       if (fromStage === 'RECONCILE') {
@@ -152,6 +157,11 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
 
   return (
     <div className="ppipe-page" data-testid="proto-pipeline-workbench-page">
+      {!!overview?.version_id && (
+        <div className="ppipe-commit-cell" role="status">
+          {overview.published_at ? <>当前生效指纹 <code title={overview.active_fingerprint}>{overview.active_fingerprint?.slice(0, 12)}</code> · {new Date(overview.published_at).toLocaleString()}</> : '当前版本尚未发布'}
+        </div>
+      )}
       <PipelineStepperHeader
         activeStage={activeStage}
         onSelectStage={setActiveStage}

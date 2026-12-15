@@ -453,6 +453,27 @@ func HandleEventsSSE(c *gin.Context) {
 		userID = uc.UserID
 	}
 	productID := GetProductID(c)
+	versionID, err := requestVersion(c)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	if productID > 0 && broker.db != nil {
+		db := broker.db.WithContext(c.Request.Context())
+		ready, err := models.PoolWritesReady(db)
+		if err != nil {
+			versionError(c, err)
+			return
+		}
+		if ready || versionID != 0 {
+			v, err := models.ResolveProductVersion(db, productID, versionID, false)
+			if err != nil {
+				versionError(c, err)
+				return
+			}
+			versionID = v.ID
+		}
+	}
 
 	var filterSessionID uint64
 	if sIDStr := c.Query("session_id"); sIDStr != "" {
@@ -514,7 +535,7 @@ func HandleEventsSSE(c *gin.Context) {
 	}
 
 	// 严格将当前连接绑定至认证用户 (userID, productID)，保障跨产品与跨用户零泄露
-	subID, eventCh := broker.SubscribeForUserAndProduct(userID, productID)
+	subID, eventCh := broker.ensureCore().SubscribeForPool(userID, productID, versionID)
 	defer broker.Unsubscribe(subID)
 
 	ticker := time.NewTicker(sseKeepAliveInterval)

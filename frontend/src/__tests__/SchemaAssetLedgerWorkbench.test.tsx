@@ -210,18 +210,10 @@ describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
           onPageSizeChange={vi.fn()}
           selectedCategory=""
           onCategoryChange={vi.fn()}
-          activeStatusFilter="ALL"
-          onStatusFilterChange={vi.fn()}
           searchKeyword=""
           onSearchChange={vi.fn()}
           loading={false}
-          isAdmin={true}
           onInspect={vi.fn()}
-          onUploadNewVersion={vi.fn()}
-          onActivate={vi.fn()}
-          onDeactivate={vi.fn()}
-          onBatchActivate={vi.fn()}
-          onDelete={vi.fn()}
           onDownload={vi.fn()}
         />
       </StaticRouter>
@@ -236,7 +228,8 @@ describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
     expect(html).toContain('common-base');
     expect(html).toContain('trade-service');
     expect(html).toContain('risk-gateway');
-    expect(html).toContain('(共 2 版)');
+    expect(html).not.toContain('(共 2 版)');
+    expect(html).not.toMatch(/批量激活|停用|删除描述集|草稿\/历史/);
 
     // 3. 验证跨包依赖胶囊
     expect(html).toContain('独立无外部依赖');
@@ -306,11 +299,6 @@ describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
     const html = renderToString(
       <SchemaAssetInspectContent
         schema={mockLedgerItems[1]}
-        isAdmin={true}
-        onActivate={vi.fn()}
-        onDeactivate={vi.fn()}
-        onDelete={vi.fn()}
-        onUploadNewVersion={vi.fn()}
         onNavigateToCatalog={vi.fn()}
       />
     );
@@ -322,7 +310,7 @@ describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
     // 2. 验证三个子面板 Tab
     expect(html).toContain('包含源文件与服务');
     expect(html).toContain('跨包依赖关系');
-    expect(html).toContain('历史版本与回滚');
+    expect(html).not.toContain('历史版本与回滚');
 
     // 3. 验证源文件列表
     expect(html).toContain('trade/order.proto');

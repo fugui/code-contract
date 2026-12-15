@@ -123,6 +123,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   // 订阅 SSE 定向事件 notification.created：实时更新未读角标与最近消息（按 activeProductId 隔离流）
   useEffect(() => {
     const unsubscribe = subscribeServerEvents({
+      productOnly: true,
       productId: activeProductId,
       onMessage: (evt) => {
         if (evt.event !== 'notification.created') {

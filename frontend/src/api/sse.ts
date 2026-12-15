@@ -1,4 +1,5 @@
 import { AUTH_TOKEN_KEY } from '@code/common';
+import { currentPool } from '../context/poolStore';
 import { MODULE_BASE_PATH } from '../constants';
 import { getActiveProductId, parseValidProductId } from '../context/productStore';
 
@@ -10,6 +11,7 @@ export interface SSEMessageEvent<T = unknown> {
 export type SSEEventListener<T = unknown> = (event: SSEMessageEvent<T>) => void;
 
 export interface SSESubscribeOptions {
+  productOnly?: boolean;
   sessionId?: string;
   taskId?: string;
   productId?: number | string | null;
@@ -28,6 +30,8 @@ interface ListenerEntry {
 interface SharedSSEStream {
   key: string;
   fullUrl: string;
+  pool: ReturnType<typeof currentPool>;
+  detachPool?: () => void;
   token: string;
   listeners: Set<ListenerEntry>;
   controller: AbortController | null;
@@ -67,6 +71,8 @@ export function buildSSEUrl(options: SSESubscribeOptions = {}): string {
       : getActiveProductId();
   if (resolvedProductId !== null) {
     params.set('product_id', String(resolvedProductId));
+    const pool = currentPool(resolvedProductId);
+    if (!options.productOnly && !options.taskId && !options.sessionId && pool) params.set('version_id', String(pool.versionId));
   }
 
   const queryStr = params.toString();
@@ -76,6 +82,7 @@ export function buildSSEUrl(options: SSESubscribeOptions = {}): string {
 function cleanupStream(stream: SharedSSEStream): void {
   if (stream.closed) return;
   stream.closed = true;
+  stream.detachPool?.();
   stream.isOpen = false;
   if (stream.reconnectTimer !== null) {
     clearTimeout(stream.reconnectTimer);
@@ -157,6 +164,12 @@ function dispatchSSEBlock(stream: SharedSSEStream, block: string): void {
     parsed = JSON.parse(dataStr);
   } catch {
     // fallback raw string
+  }
+
+  if (stream.closed || stream.pool?.signal.aborted) return;
+  if (stream.pool && /^(?:git_sync|proto_sync_job|proto_pool_reconcile|proto_publish|proto_pipeline|mr_gate)\./.test(eventType)) {
+    const scope = parsed as { product_id?: number; version_id?: number } | null;
+    if (scope?.product_id !== stream.pool.productId || scope?.version_id !== stream.pool.versionId) return;
   }
 
   const evt: SSEMessageEvent = { event: eventType, data: parsed };
@@ -298,6 +311,7 @@ export function subscribeServerEvents(options: SSESubscribeOptions): () => void 
     stream = {
       key,
       fullUrl,
+      pool: options.productOnly || options.sessionId || options.taskId ? null : currentPool(resolvedProductId),
       token,
       listeners: new Set([entry]),
       controller: null,
@@ -306,6 +320,13 @@ export function subscribeServerEvents(options: SSESubscribeOptions): () => void 
       isOpen: false,
       closed: false,
     };
+    if (stream.pool) {
+      const current = stream;
+      const { signal } = stream.pool;
+      const release = () => cleanupStream(current);
+      signal.addEventListener('abort', release, { once: true });
+      stream.detachPool = () => signal.removeEventListener('abort', release);
+    }
     sharedStreams.set(key, stream);
     void startStreamLoop(stream);
   } else {

@@ -1,3 +1,4 @@
+import { poolDownload } from '../context/poolStore';
 import { AUTH_TOKEN_KEY } from '@code/common';
 import { MODULE_BASE_PATH } from '../constants';
 import { getActiveProductId } from '../context/productStore';
@@ -141,7 +142,7 @@ export async function downloadRemediationPlanMarkdown(planId: string): Promise<v
   if (token) headers.Authorization = `Bearer ${token}`;
   if (productId && productId > 0) headers['X-Product-Id'] = String(productId);
 
-  const resp = await fetch(
+  const resp = await poolDownload(
     `${baseUrl}/remediation/plans/${encodeURIComponent(planId)}?format=markdown`,
     { headers }
   );

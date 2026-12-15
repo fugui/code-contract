@@ -14,7 +14,6 @@ import {
 import { formatCommitDate } from '../StageCollectPane';
 import { GlobalGovernanceConfigDrawer } from '../../ProtoSchemaWorkbenchPage/GlobalGovernanceConfigDrawer';
 import type {
-  ArchivedExternalSchemaDTO,
   CurrentUserProfile,
   GitRepoDTO,
   PipelineOverviewDTO,
@@ -181,22 +180,6 @@ const samplePublishRun: ProtoPublishRunDTO = {
   started_at: '2026-11-27T10:00:00Z',
 };
 
-const sampleArchived: ArchivedExternalSchemaDTO[] = [
-  {
-    schema_id: 501,
-    name: 'legacy-order-pb',
-    version: 1,
-    source_type: 'UPLOAD_PB',
-    category: 'BUSINESS',
-    is_active: true,
-    created_at: '2026-10-01T00:00:00Z',
-    total_services: 2,
-    covered_services: 1,
-    coverage_ratio: 0.5,
-    uncovered_names: ['legacy.v1.OrderSvc'],
-  },
-];
-
 describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
   it('renders 4-stage stepper with stale badges, lock banner, and one-click pipeline control', () => {
     const lockedOverview: PipelineOverviewDTO = {
@@ -288,7 +271,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(html).not.toContain('立即执行全池收敛');
   });
 
-  it('renders StagePublishPane PREVIEW_READY confirm banner, non-blocking breaking audit notice & archived migration', () => {
+  it('预览仅确认整池，破坏性变更需另行审批', () => {
     const html = renderToString(
       <StaticRouter location="/">
         <ConfirmProvider>
@@ -300,7 +283,6 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
             onRefresh={vi.fn()}
             initialPublishRun={samplePublishRun}
             initialPublishDetails={sampleBreakingDetails}
-            initialArchivedSchemas={sampleArchived}
           />
         </ConfirmProvider>
       </StaticRouter>
@@ -314,8 +296,20 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(cleanHtml).toContain('breaking-audit-notice');
     expect(cleanHtml).toContain('/proto-governance?gov_tab=breaking-audit');
     expect(cleanHtml).toContain('待确认破坏性审计');
-    expect(cleanHtml).toContain('历史归档外部来源迁移清单');
-    expect(cleanHtml).toContain('生效中 1');
+    expect(cleanHtml).not.toContain('历史归档外部来源迁移清单');
+  });
+
+  it('阻断时列出整池审批和取消入口，不能仅发布部分契约包', () => {
+    const html = renderToString(
+      <StaticRouter location="/"><ConfirmProvider>
+        <StagePublishPane overview={sampleOverview} isAdmin locked={false} publishProgress={null}
+          onRefresh={vi.fn()} initialPublishRun={{ ...samplePublishRun, status: 'PARTIAL_BLOCKED', breaking_blocked_count: 1 }}
+          initialPublishDetails={sampleBreakingDetails} />
+      </ConfirmProvider></StaticRouter>
+    );
+    expect(html).toContain('批准整池发布');
+    expect(html).toContain('取消候选');
+    expect(html).not.toContain('确认切入生效池');
   });
 
   it('renders block_on_unresolved_conflict toggle inside GlobalGovernanceConfigDrawer', () => {
@@ -423,6 +417,8 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(collectHtml).toContain('role="tab" aria-selected="true" class="code-pill-btn code-pill-btn--active">含 Proto</button>');
     expect(collectHtml).toContain('role="tab" aria-selected="false" class="code-pill-btn ">全部仓库</button>');
     expect(collectHtml).toContain('1122334');
+    expect(collectHtml).toContain('当前生效提交');
+    expect(collectHtml).toContain('最近尝试结果');
     expect(collectHtml).toContain('repo-commit-date-1');
     expect(collectHtml).toContain(formatCommitDate('2026-11-20T08:30:00Z'));
     expect(collectHtml).not.toContain('repo-commit-date-2');
@@ -680,6 +676,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     );
 
     expect(html).toContain('stage4-schema-ledger-panel');
+    expect(html).not.toMatch(/激活选中项|停用契约|删除描述集/);
     expect(html).toContain('生效契约版本');
     expect(html).toContain('前往契约中心');
     expect(html).toContain('href="/proto-docs"');

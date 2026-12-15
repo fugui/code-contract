@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Pagination } from '@code/common';
 import type { ProtoCategory, ProtoSchemaLedgerItemDTO, ProtoSourceType } from '../../types';
 
@@ -19,21 +19,13 @@ export interface SchemaAssetLedgerTableProps {
   onPageSizeChange: (newPageSize: number) => void;
   selectedCategory: string;
   onCategoryChange: (cat: string) => void;
-  activeStatusFilter: string;
-  onStatusFilterChange: (status: string) => void;
   sourceTypeFilter?: string;
   onSourceTypeFilterChange?: (sourceType: string) => void;
   highlightedSchemaId?: string | number | null;
   searchKeyword: string;
   onSearchChange: (keyword: string) => void;
   loading: boolean;
-  isAdmin: boolean;
   onInspect: (schema: ProtoSchemaLedgerItemDTO) => void;
-  onUploadNewVersion?: (schema: ProtoSchemaLedgerItemDTO) => void;
-  onActivate: (schema: ProtoSchemaLedgerItemDTO) => void;
-  onDeactivate: (schema: ProtoSchemaLedgerItemDTO) => void;
-  onBatchActivate: (selectedIds: (string | number)[]) => void;
-  onDelete: (schema: ProtoSchemaLedgerItemDTO) => void;
   onDownload: (schema: ProtoSchemaLedgerItemDTO) => void;
 }
 
@@ -46,40 +38,15 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
   onPageSizeChange,
   selectedCategory,
   onCategoryChange,
-  activeStatusFilter,
-  onStatusFilterChange,
   sourceTypeFilter = '',
   onSourceTypeFilterChange,
   highlightedSchemaId = null,
   searchKeyword,
   onSearchChange,
   loading,
-  isAdmin,
   onInspect,
-  onActivate,
-  onDeactivate,
-  onBatchActivate,
-  onDelete,
   onDownload,
 }) => {
-  const [selectedIds, setSelectedIds] = useState<(string | number)[]>([]);
-
-  const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.checked) {
-      setSelectedIds(schemas.map((s) => s.id));
-    } else {
-      setSelectedIds([]);
-    }
-  };
-
-  const handleToggleSelect = (id: string | number) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
-  };
-
-  const isAllSelected = schemas.length > 0 && selectedIds.length === schemas.length;
-
   const renderSourceTypeBadge = (sourceType?: ProtoSourceType) => {
     const key: ProtoSourceType = sourceType && sourceType in SOURCE_TYPE_META ? sourceType : 'UPLOAD_PB';
     const meta = SOURCE_TYPE_META[key];
@@ -270,24 +237,6 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
             ))}
           </div>
 
-          {/* 状态筛选下拉 */}
-          <select
-            value={activeStatusFilter}
-            onChange={(e) => onStatusFilterChange(e.target.value)}
-            style={{
-              padding: '6px 10px',
-              borderRadius: '6px',
-              border: '1px solid var(--color-border-primary)',
-              background: 'var(--color-bg-surface)',
-              color: 'var(--color-text-primary)',
-              fontSize: '12px',
-            }}
-          >
-            <option value="ALL">全部状态</option>
-            <option value="ACTIVE">🟢 已生效</option>
-            <option value="INACTIVE">⚪ 未生效 (草稿/历史)</option>
-          </select>
-
           {onSourceTypeFilterChange && (
             <select
               aria-label="按来源筛选"
@@ -328,24 +277,6 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
           />
         </div>
 
-        {/* 批量操作 */}
-        {isAdmin && selectedIds.length > 0 && (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => onBatchActivate(selectedIds)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 14px',
-              fontSize: '12px',
-            }}
-          >
-            <span>⚡</span>
-            <span>批量激活选中项 ({selectedIds.length})</span>
-          </button>
-        )}
       </div>
 
       {/* 描述集台账表格 */}
@@ -368,15 +299,6 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
                   textAlign: 'left',
                 }}
               >
-                {isAdmin && (
-                  <th style={{ width: '36px', padding: '10px 12px' }}>
-                    <input
-                      type="checkbox"
-                      checked={isAllSelected}
-                      onChange={handleSelectAll}
-                    />
-                  </th>
-                )}
                 <th style={{ padding: '10px 12px' }}>描述集名称与版本</th>
                 <th style={{ padding: '10px 12px' }}>类型</th>
                 <th style={{ padding: '10px 12px' }}>生效态</th>
@@ -392,7 +314,7 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
               {loading ? (
                 <tr>
                   <td
-                    colSpan={isAdmin ? 10 : 9}
+                    colSpan={9}
                     style={{ padding: '36px', textAlign: 'center', color: 'var(--color-text-secondary)' }}
                   >
                     加载描述集台账中...
@@ -401,7 +323,7 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
               ) : schemas.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={isAdmin ? 10 : 9}
+                    colSpan={9}
                     style={{ padding: '48px', textAlign: 'center', color: 'var(--color-text-secondary)' }}
                   >
                     暂无匹配的 Protobuf 描述集文件资产
@@ -409,7 +331,6 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
                 </tr>
               ) : (
                 schemas.map((s, idx) => {
-                  const isChecked = selectedIds.includes(s.id);
                   const isHighlighted = highlightedSchemaId !== null && highlightedSchemaId !== undefined && String(s.id) === String(highlightedSchemaId);
                   const isLast = idx === schemas.length - 1;
                   const claimedPct = Math.round((s.claimed_ratio || 0) * 100);
@@ -422,22 +343,11 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
                         borderBottom: isLast ? 'none' : '1px solid var(--color-border-primary)',
                         background: isHighlighted
                           ? 'var(--color-bg-hover)'
-                          : isChecked
-                            ? 'var(--color-bg-muted)'
-                            : 'transparent',
+                          : 'transparent',
                         boxShadow: isHighlighted ? 'inset 3px 0 0 var(--color-primary)' : undefined,
                         transition: 'background 0.15s ease',
                       }}
                     >
-                      {isAdmin && (
-                        <td style={{ padding: '10px 12px' }}>
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => handleToggleSelect(s.id)}
-                          />
-                        </td>
-                      )}
 
                       <td style={{ padding: '10px 12px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -470,16 +380,6 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
                             >
                               {s.source_commit_sha.slice(0, 7)}
                             </code>
-                          )}
-                          {s.version_count > 1 && (
-                            <span
-                              style={{
-                                fontSize: '11px',
-                                color: 'var(--color-text-secondary)',
-                              }}
-                            >
-                              {`(共 ${s.version_count} 版)`}
-                            </span>
                           )}
                         </div>
                         {s.version_tag && (
@@ -572,28 +472,6 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
                             🔍 透视
                           </button>
 
-                          {isAdmin && !s.is_active && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => onActivate(s)}
-                              style={{ fontSize: '11px', padding: '3px 8px', color: 'var(--color-success, #10b981)' }}
-                            >
-                              激活
-                            </button>
-                          )}
-
-                          {isAdmin && s.is_active && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => onDeactivate(s)}
-                              style={{ fontSize: '11px', padding: '3px 8px', color: 'var(--color-warning, #f59e0b)' }}
-                            >
-                              停用
-                            </button>
-                          )}
-
                           <button
                             type="button"
                             className="btn btn-secondary"
@@ -603,16 +481,6 @@ export const SchemaAssetLedgerTable: React.FC<SchemaAssetLedgerTableProps> = ({
                             ⬇️
                           </button>
 
-                          {isAdmin && !s.is_active && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => onDelete(s)}
-                              style={{ fontSize: '11px', padding: '3px 8px', color: 'var(--color-danger, #ef4444)' }}
-                            >
-                              🗑️
-                            </button>
-                          )}
                         </div>
                       </td>
                     </tr>

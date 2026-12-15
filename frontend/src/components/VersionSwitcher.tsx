@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { useLocation, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useScopeParams } from '../hooks/useModulePath';
+import { useLocation } from 'react-router-dom';
 import { Drawer, useConfirm } from '@code/common';
 import { listVersions, saveVersion } from '../api/versions';
 import { useProductContext } from '../context/ProductContext';
 import { useModuleUser } from '../context/ModuleUserContext';
 import { chooseVersion, versionParams, type ProductVersion, type VersionChange, type VersionList } from '../context/versionScope';
+import { isContractPage } from '../context/poolStore';
 import { useToast } from '../utils/toast';
 import { VersionOverrides } from './VersionOverrides';
 import './VersionSwitcher.css';
@@ -84,12 +86,14 @@ function ProductVersions({ pid }: { pid: number }) {
   const { user } = useModuleUser();
   const toast = useToast();
   const confirmDialog = useConfirm();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = useScopeParams();
   const [data, setData] = useState<VersionList>();
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [showOverrides, setShowOverrides] = useState(false);
   const [mode, setMode] = useState<'new' | 'edit'>();
+  const requestEpoch = useRef(0);
+  useEffect(() => () => { requestEpoch.current++; }, [params]);
   const selected = chooseVersion(data?.items ?? [], pid, params);
   const current = mode === 'edit' ? selected : undefined;
 
@@ -116,19 +120,22 @@ function ProductVersions({ pid }: { pid: number }) {
   if (!data) return null;
   const canEdit = data.writable && (user?.is_super_admin || user?.is_module_admin);
   const save = async (input: VersionChange) => {
+    const epoch = requestEpoch.current;
     if (input.is_default && !(await confirmDialog({
       title: '切换默认版本',
       content: `当前可见的 ${data.unbound_agents.length} 台未绑定 Agent 将在后续任务中使用该版本。运行中的任务继续使用原版本。`,
       confirmText: '确认切换',
     }))) return;
     try {
+      if (epoch !== requestEpoch.current) return;
       const version = await saveVersion(pid, input, current?.id);
+      if (epoch !== requestEpoch.current) return;
       setMode(undefined);
       setRefresh((n) => n + 1);
       setParams(versionParams(params, version));
       toast.success('版本配置已保存');
     } catch (error) {
-      toast.error((error as Error).message);
+      if (epoch === requestEpoch.current) toast.error((error as Error).message);
     }
   };
 
@@ -165,6 +172,6 @@ function ProductVersions({ pid }: { pid: number }) {
 export function VersionSwitcher() {
   const { activeProductId } = useProductContext();
   const { pathname } = useLocation();
-  if (!activeProductId || !/\/(?:proto-(?:docs|catalog|sources|pipeline|governance|remediation)|schemas)(?:\/|$)/.test(pathname)) return null;
+  if (!activeProductId || !isContractPage(pathname)) return null;
   return <ProductVersions key={activeProductId} pid={activeProductId} />;
 }

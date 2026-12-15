@@ -9,8 +9,6 @@ import type {
   GitRepoDTO,
   ProtoFileContentResponse,
   ProtoFileDTO,
-  ProtoFileDiffResponse,
-  ProtoFileVersionSummaryDTO,
   ProtoSchemaLedgerItemDTO,
   ProtoServiceDocDetailDTO,
 } from '../../../types';
@@ -161,63 +159,6 @@ const sampleContentResp: ProtoFileContentResponse = {
   ],
 };
 
-const sampleVersions: ProtoFileVersionSummaryDTO[] = [
-  {
-    id: 902,
-    proto_file_id: 501,
-    schema_id: 88,
-    version: 2,
-    version_tag: 'git-1a2b3c4',
-    commit_sha: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b',
-    commit_message: 'feat: add CancelOrder method',
-    content_sha256: 'sha2',
-    source_type: 'GIT_SYNC',
-    author_name: 'Alice',
-    summary: 'feat: add CancelOrder method',
-    is_active: true,
-    created_at: '2026-11-14T08:00:00Z',
-  },
-  {
-    id: 901,
-    proto_file_id: 501,
-    schema_id: 87,
-    version: 1,
-    version_tag: 'git-0011223',
-    commit_sha: '00112233445566778899aabbccddeeff00112233',
-    commit_message: 'feat: init OrderService',
-    content_sha256: 'sha1',
-    source_type: 'GIT_SYNC',
-    author_name: 'Bob',
-    summary: 'feat: init OrderService',
-    is_active: false,
-    created_at: '2026-11-13T08:00:00Z',
-  },
-];
-
-const sampleDiff: ProtoFileDiffResponse = {
-  file: sampleFile,
-  from_version: {
-    ...sampleContentResp.version,
-    id: 901,
-    version: 1,
-    version_tag: 'git-0011223',
-    commit_sha: '00112233445566778899aabbccddeeff00112233',
-    author_name: 'Bob',
-  },
-  to_version: sampleContentResp.version,
-  unified_diff: [
-    '--- a/v1/order.proto@v1',
-    '+++ b/v1/order.proto@v2',
-    '@@ -41,3 +41,4 @@',
-    ' service OrderService {',
-    '   rpc CreateOrder (CreateOrderReq) returns (CreateOrderRsp);',
-    '+  rpc CancelOrder (CancelOrderReq) returns (CancelOrderRsp);',
-    ' }',
-  ].join('\n'),
-  added_lines: 1,
-  deleted_lines: 0,
-};
-
 const sampleConsistency: GitConsistencyReportDTO = {
   repo_id: 11,
   repo_name: 'dophi-monorepo',
@@ -268,7 +209,7 @@ const sampleConsistency: GitConsistencyReportDTO = {
 };
 
 describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
-  it('testGitSourcesPane_MonorepoBundles_ConsistencyAndCommitDiff: 只读源码、#L42高亮、Violation叠加与脱敏仓库抽屉', () => {
+  it('testGitSourcesPane_MonorepoBundles_ConsistencyAndCurrentSource: 只读源码、#L42高亮、Violation叠加与脱敏仓库抽屉', () => {
     const htmlCode = renderToString(
       <StaticRouter location="/schemas?tab=sources&file_id=501#L42">
         <GitSourcesWorkbenchPane
@@ -281,7 +222,6 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
           initialSelectedFileId={501}
           initialHighlightLine={42}
           initialContent={sampleContentResp}
-          initialVersions={sampleVersions}
           initialManageOpen
         />
       </StaticRouter>
@@ -307,7 +247,7 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
     expect(htmlCode).not.toContain('锁定文件');
     expect(htmlCode).not.toContain('解锁文件');
 
-    // Commit Diff 模式与只读 SHA256 一致性对账抽屉
+    // 保留只读对账，淘汰修订不可选。
     const htmlDiffAndConsistency = renderToString(
       <StaticRouter location="/schemas?tab=sources&file_id=501">
         <GitSourcesWorkbenchPane
@@ -318,17 +258,14 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
           initialTotal={1}
           initialSelectedFileId={501}
           initialContent={sampleContentResp}
-          initialVersions={sampleVersions}
-          initialViewMode="diff"
-          initialDiff={sampleDiff}
           initialConsistencyOpen
           initialConsistencyReport={sampleConsistency}
         />
       </StaticRouter>
     );
 
-    expect(htmlDiffAndConsistency).toContain('pdoc-diff-row--add');
-    expect(htmlDiffAndConsistency).toContain('rpc CancelOrder (CancelOrderReq) returns (CancelOrderRsp);');
+    expect(htmlDiffAndConsistency).not.toContain('pdoc-diff-row--add');
+    expect(htmlDiffAndConsistency).not.toContain('对比版本变更');
     expect(htmlDiffAndConsistency).toContain('v1/refund.proto');
     expect(htmlDiffAndConsistency).toContain('9988776');
     expect(htmlDiffAndConsistency).toContain('内容差异 (modified)');
@@ -400,22 +337,14 @@ describe('M25 GitSourcesWorkbenchPane & DeepLink & Source Badges', () => {
           total={2}
           page={1}
           pageSize={25}
-          isAdmin={false}
           selectedCategory=""
-          activeStatusFilter="ALL"
           searchKeyword=""
           onCategoryChange={vi.fn()}
-          onStatusFilterChange={vi.fn()}
           onSearchChange={vi.fn()}
           onPageChange={vi.fn()}
           onPageSizeChange={vi.fn()}
-          onActivate={vi.fn()}
-          onDeactivate={vi.fn()}
-          onBatchActivate={vi.fn()}
-          onDelete={vi.fn()}
           onDownload={vi.fn()}
           onInspect={vi.fn()}
-          onUploadNewVersion={vi.fn()}
         />
       </StaticRouter>
     );

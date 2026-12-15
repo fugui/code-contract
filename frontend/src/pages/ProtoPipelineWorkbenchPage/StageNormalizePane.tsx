@@ -93,12 +93,8 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
     if (!isAdmin || locked) return;
     setRunning(true);
     try {
-      const res = await schemaApi.applyAndRenormalizeGovernance({
-        force_recompile: false,
-      });
-      toast.success(
-        `免网络重清洗完成（配置修订 rev=${res.revision}）：成功 ${res.succeeded_count}/${res.processed_count} 仓`
-      );
+      const res = await schemaApi.applyAndRenormalizeGovernance();
+      toast.success(schemaApi.normalizationMessage(res));
       await loadRepos();
       onRefresh();
     } catch (err) {
@@ -113,9 +109,7 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
     setRenormalizingRepoId(repo.id);
     try {
       const res = await schemaApi.reNormalizeGitRepo(repo.id, true);
-      toast.success(
-        `已完成 [${res.repo_name}] 免网络重洗：通过 ${res.normalized_count} / 隔离 ${res.quarantined_count}`
-      );
+      toast.success(schemaApi.normalizationMessage(res));
       await loadRepos();
       onRefresh();
     } catch (err) {

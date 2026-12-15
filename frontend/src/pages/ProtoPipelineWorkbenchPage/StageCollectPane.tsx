@@ -139,7 +139,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
     if (initialRepos === undefined) {
       void loadRepos();
     }
-  }, [initialRepos, loadRepos]);
+  }, [initialRepos, loadRepos, syncProgress?.status]);
 
   const handleTriggerSyncAll = async () => {
     if (!isAdmin || locked) return;
@@ -164,7 +164,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
     if (!isAdmin || locked) return;
     setOperatingRepoId(repo.id);
     try {
-      await schemaApi.triggerGitRepoSync(repo.id);
+      await schemaApi.triggerGitRepoSync(repo.id, { cache_policy: cachePolicy });
       toast.success(`已触发代码仓 [${repo.name}] 拉取同步`);
       await loadRepos();
       onRefresh();
@@ -208,7 +208,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
                 disabled={submitting || locked}
               >
                 <option value="CACHE_ONLY">仅使用本地缓存 (CACHE_ONLY)</option>
-                <option value="FETCH_MISSING">缺失缓存时自动拉取 (FETCH_MISSING)</option>
+                <option value="FETCH_MISSING" disabled={overview?.private_ref_fetch_enabled === false}>联网解析并拉取 (FETCH_MISSING)</option>
               </select>
               <button
                 type="button"
@@ -262,9 +262,9 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
         </div>
       )}
 
-      {!stage1?.shared_write_enabled && (
+      {!(overview?.private_ref_fetch_enabled ?? stage1?.shared_write_enabled) && (
         <div className="ppipe-alert ppipe-alert--warning">
-          <span>当前部署处于只读共享模式（shared_write_enabled=false），拉取仅允许使用本地缓存。</span>
+          <span>当前部署未开启联网拉取，仅允许使用本地缓存。</span>
         </div>
       )}
 
@@ -342,7 +342,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
               <tr>
                 <th>平台代码仓</th>
                 <th>缓存与探测状态</th>
-                <th>最近同步 Commit</th>
+                <th>当前生效提交</th>
                 <th>拉取操作</th>
               </tr>
             </thead>
@@ -397,8 +397,11 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
                             )}
                           </div>
                         ) : (
-                          <span>-</span>
+                          <span>尚未发布</span>
                         )}
+                        <div className="ppipe-commit-date" title={repo.last_sync_error || repo.last_collected_commit}>
+                          最近尝试结果 · {repo.last_sync_status === 'FAILED' ? '失败' : repo.last_sync_status === 'RUNNING' ? '采集中' : repo.last_sync_status === 'SUCCESS' ? '成功 ' + (repo.last_collected_commit?.slice(0, 7) || '') : '未尝试'}
+                        </div>
                       </td>
                       <td>
                         <div className="ppipe-actions-row">

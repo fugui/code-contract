@@ -1,3 +1,4 @@
+import { poolDownload } from '../context/poolStore';
 import { AUTH_TOKEN_KEY } from '@code/common';
 import { apiRequest } from './client';
 import { MODULE_BASE_PATH } from '../constants';
@@ -27,7 +28,6 @@ import type {
   ProtoFileDTO,
   ProtoFileContentResponse,
   ProtoFileVersionSummaryDTO,
-  ProtoFileDiffResponse,
   GitRepoDTO,
   GitProtoBundleDTO,
   UpdateGitRepoPayload,
@@ -98,58 +98,6 @@ export async function updateProtoSchema(
   return apiRequest<ProtoSchemaLedgerItemDTO>(`/proto-schemas/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(data),
-  });
-}
-
-export interface ActivateOptions {
-  allow_breaking?: boolean;
-  breaking_reason?: string;
-}
-
-export async function activateProtoSchema(id: string | number, options?: ActivateOptions) {
-  return apiRequest<{
-    schema: ProtoSchemaLedgerItemDTO;
-    activated_operations: number;
-    forced_breaking?: boolean;
-    breaking_warnings?: import('../types').BreakingRuleViolation[];
-    breaking_event_count?: number;
-  }>(
-    `/proto-schemas/${id}/activate`,
-    {
-      method: 'POST',
-      body: options ? JSON.stringify(options) : undefined,
-    }
-  );
-}
-
-export async function deactivateProtoSchema(id: string | number) {
-  return apiRequest<{ schema: ProtoSchemaLedgerItemDTO; deactivated_operations: number }>(
-    `/proto-schemas/${id}/deactivate`,
-    {
-      method: 'POST',
-    }
-  );
-}
-
-export async function batchActivateProtoSchemas(ids: (string | number)[], options?: ActivateOptions) {
-  return apiRequest<{
-    message?: string;
-    activated_count: number;
-    forced_breaking?: boolean;
-    breaking_warnings?: import('../types').BreakingRuleViolation[];
-    breaking_event_count?: number;
-  }>(`/proto-schemas/batch-activate`, {
-    method: 'POST',
-    body: JSON.stringify({
-      schema_ids: ids.map((id) => Number(id)),
-      ...(options || {}),
-    }),
-  });
-}
-
-export async function deleteProtoSchema(id: string | number) {
-  return apiRequest<{ message: string }>(`/proto-schemas/${id}`, {
-    method: 'DELETE',
   });
 }
 
@@ -231,7 +179,7 @@ export async function downloadProtoSchema(id: string | number, fallbackFileName?
     ? `${MODULE_BASE_PATH}/api/proto-schemas/${id}/download`
     : `/api/proto-schemas/${id}/download`;
 
-  const res = await fetch(baseUrl, {
+  const res = await poolDownload(baseUrl, {
     method: 'GET',
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -335,7 +283,7 @@ export async function exportProtoDocsMarkdown(params: {
     ? `${MODULE_BASE_PATH}/api/proto-docs/export?${qs.toString()}`
     : `/api/proto-docs/export?${qs.toString()}`;
 
-  const res = await fetch(url, {
+  const res = await poolDownload(url, {
     method: 'GET',
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -434,17 +382,6 @@ export async function listProtoFileVersions(
   return apiRequest<PaginatedResponse<ProtoFileVersionSummaryDTO>>(
     `/proto-files/${fileId}/versions${query ? `?${query}` : ''}`
   );
-}
-
-export async function getProtoFileDiff(
-  fileId: number | string,
-  fromVersion: number | 'prev',
-  toVersion: number | 'latest' = 'latest'
-) {
-  const qs = new URLSearchParams();
-  qs.set('from_version', String(fromVersion));
-  qs.set('to_version', String(toVersion));
-  return apiRequest<ProtoFileDiffResponse>(`/proto-files/${fileId}/diff?${qs.toString()}`);
 }
 
 export async function listCheckRules(params?: {
@@ -624,7 +561,7 @@ export async function deleteGitRepoBundle(repoId: number | string, bundleId: num
 
 export async function triggerGitRepoSync(
   repoId: number | string,
-  payload?: { bundle_id?: number; branch?: string; force_recompile?: boolean }
+  payload?: { bundle_id?: number; cache_policy?: import('../types').SyncCachePolicy; force_recompile?: boolean }
 ) {
   return apiRequest<TriggerGitSyncResponse>(`/git-repos/${repoId}/sync`, {
     method: 'POST',
@@ -758,14 +695,22 @@ export async function dryRunProtoGovernance(payload: {
   });
 }
 
+type SingleNormalization = { repo_id: number; repo_name: string; normalized_count: number; quarantined_count: number };
+
+export function normalizationMessage(result: ProtoSyncJobDTO | ApplyGovernanceResponse | SingleNormalization) {
+  if ('id' in result) return `已提交离线重清洗任务 #${result.id}，整池发布后生效。`;
+  if ('revision' in result) return `重清洗完成（配置修订 rev=${result.revision}），成功 ${result.succeeded_count}/${result.processed_count} 仓`;
+  return `已完成 [${result.repo_name}] 重清洗，通过 ${result.normalized_count} 个，隔离 ${result.quarantined_count} 个。`;
+}
+
 export async function applyAndRenormalizeGovernance(payload?: {
   config?: GovernanceConfigDocDTO;
   repo_ids?: number[];
   force_recompile?: boolean;
 }) {
-  return apiRequest<ApplyGovernanceResponse>('/proto-governance/apply-and-renormalize', {
+  return apiRequest<ApplyGovernanceResponse | ProtoSyncJobDTO>('/proto-governance/apply-and-renormalize', {
     method: 'POST',
-    body: JSON.stringify(payload ?? {}),
+    body: JSON.stringify({ ...payload, cache_policy: 'CACHE_ONLY' }),
   });
 }
 
@@ -781,11 +726,11 @@ export async function batchSyncGitRepos(payload?: {
 }
 
 export async function reNormalizeGitRepo(repoId: number | string, force = true) {
-  return apiRequest<{ repo_id: number; repo_name: string; normalized_count: number; quarantined_count: number }>(
+  return apiRequest<SingleNormalization | ProtoSyncJobDTO>(
     `/git-repos/${repoId}/re-normalize`,
     {
       method: 'POST',
-      body: JSON.stringify({ force }),
+      body: JSON.stringify({ force, cache_policy: 'CACHE_ONLY' }),
     }
   );
 }
@@ -964,13 +909,17 @@ export async function approvePublishRunBreaking(
   runId: number | string,
   payload: { schema_ids: number[]; breaking_reason: string }
 ) {
-  return apiRequest<import('../types').ApproveBreakingResponse>(
+  return apiRequest<{ run: import('../types').ProtoPublishRunDTO; details: import('../types').PublishRunDetailsDTO }>(
     `/proto-pipeline/publish-runs/${runId}/approve-breaking`,
     {
       method: 'POST',
       body: JSON.stringify(payload),
     }
   );
+}
+
+export async function cancelPublishCandidate(id: number) {
+  return apiRequest(`/proto-pipeline/publish-runs/${id}/cancel`, { method: 'POST' });
 }
 
 export async function confirmPreviewPublishRun(runId: number | string) {

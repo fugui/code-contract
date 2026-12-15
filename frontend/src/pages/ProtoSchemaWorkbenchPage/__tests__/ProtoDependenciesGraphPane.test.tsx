@@ -212,21 +212,13 @@ describe('M22-P3 ProtoDependenciesGraphPane (/schemas?tab=graph)', () => {
           onPageSizeChange={vi.fn()}
           selectedCategory=""
           onCategoryChange={vi.fn()}
-          activeStatusFilter="ALL"
-          onStatusFilterChange={vi.fn()}
           sourceTypeFilter="ONLINE_COMPILE"
           onSourceTypeFilterChange={vi.fn()}
           highlightedSchemaId={20}
           searchKeyword=""
           onSearchChange={vi.fn()}
           loading={false}
-          isAdmin={true}
           onInspect={vi.fn()}
-          onUploadNewVersion={vi.fn()}
-          onActivate={vi.fn()}
-          onDeactivate={vi.fn()}
-          onBatchActivate={vi.fn()}
-          onDelete={vi.fn()}
           onDownload={vi.fn()}
         />
       </StaticRouter>

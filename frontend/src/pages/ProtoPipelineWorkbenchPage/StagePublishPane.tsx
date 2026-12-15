@@ -1,14 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Layers,
   Play,
   ShieldCheck,
-  Trash2,
 } from 'lucide-react';
 import { Pagination, TableToolbar, useClientTable, useConfirm, usePaginationState } from '@code/common';
 import * as schemaApi from '../../api/schema';
@@ -17,10 +13,7 @@ import { useModuleNavigate } from '../../hooks/useModulePath';
 import { useToast } from '../../utils/toast';
 import { SchemaAssetLedgerTable } from '../ProtoSchemaWorkbenchPage/SchemaAssetLedgerTable';
 import { SchemaAssetInspectDrawer } from '../ProtoSchemaWorkbenchPage/SchemaAssetInspectDrawer';
-import { SchemaConflictModal } from '../ProtoSchemaWorkbenchPage/SchemaConflictModal';
 import type {
-  ArchivedExternalSchemaDTO,
-  ConflictOrBrokenResponse,
   PipelineOverviewDTO,
   ProtoPublishRunDTO,
   ProtoSchemaLedgerItemDTO,
@@ -36,7 +29,6 @@ export interface StagePublishPaneProps {
   onRefresh: () => void;
   initialPublishRun?: ProtoPublishRunDTO | null;
   initialPublishDetails?: PublishRunDetailsDTO | null;
-  initialArchivedSchemas?: ArchivedExternalSchemaDTO[];
   initialSubTab?: 'results' | 'ledger';
   initialLedgerSchemas?: ProtoSchemaLedgerItemDTO[];
 }
@@ -68,7 +60,6 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
   onRefresh,
   initialPublishRun = null,
   initialPublishDetails = null,
-  initialArchivedSchemas = [],
   initialSubTab = 'results',
   initialLedgerSchemas,
 }) => {
@@ -81,12 +72,8 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
   const [publishDetails, setPublishDetails] = useState<PublishRunDetailsDTO | null>(
     initialPublishDetails
   );
-  const [archivedSchemas, setArchivedSchemas] = useState<ArchivedExternalSchemaDTO[]>(
-    initialArchivedSchemas
-  );
-  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [reason, setReason] = useState('');
 
-  const [forceRecompile, setForceRecompile] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
@@ -103,23 +90,16 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
   const [ledgerTotal, setLedgerTotal] = useState<number>(initialLedgerSchemas?.length ?? 0);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState('');
-  const [activeStatusFilter, setActiveStatusFilter] = useState('ALL');
   const [sourceTypeFilter, setSourceTypeFilter] = useState('');
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [inspectDrawerOpen, setInspectDrawerOpen] = useState(false);
   const [inspectSchema, setInspectSchema] = useState<ProtoSchemaLedgerItemDTO | null>(null);
-  const [conflictModalOpen, setConflictModalOpen] = useState(false);
-  const [conflictData, setConflictData] = useState<ConflictOrBrokenResponse | null>(null);
 
   const loadPublishState = useCallback(async () => {
     try {
-      const [latestRes, archRes] = await Promise.all([
-        schemaApi.fetchLatestProtoPublishRun(),
-        schemaApi.fetchArchivedExternalSchemas(),
-      ]);
+      const latestRes = await schemaApi.fetchLatestProtoPublishRun();
       setPublishRun(latestRes.run);
       setPublishDetails(latestRes.details);
-      setArchivedSchemas(archRes.items || []);
     } catch {
       // 忽略初次无发布记录情形
     }
@@ -130,12 +110,7 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
     try {
       const res = await schemaApi.listProtoSchemas({
         category: selectedCategory || undefined,
-        active_only:
-          activeStatusFilter === 'ACTIVE'
-            ? true
-            : activeStatusFilter === 'INACTIVE'
-              ? false
-              : undefined,
+        active_only: true,
         source_type: sourceTypeFilter || undefined,
         search: ledgerSearch || undefined,
         latest_only: true,
@@ -149,41 +124,33 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
     } finally {
       setLedgerLoading(false);
     }
-  }, [selectedCategory, activeStatusFilter, sourceTypeFilter, ledgerSearch, ledgerPage, ledgerPageSize, toast]);
+  }, [selectedCategory, sourceTypeFilter, ledgerSearch, ledgerPage, ledgerPageSize, toast]);
 
   useEffect(() => {
     if (initialPublishRun !== null || initialPublishDetails !== null) return;
     void loadPublishState();
-  }, [loadPublishState, initialPublishRun, initialPublishDetails, overview?.stage4.latest_run?.id]);
+  }, [loadPublishState, initialPublishRun, initialPublishDetails, overview?.stage4.latest_run?.id, overview?.stage4.latest_run?.status]);
 
   useEffect(() => {
     if (subTab !== 'ledger' || initialLedgerSchemas !== undefined) return;
     void loadLedgerSchemas();
-  }, [subTab, initialLedgerSchemas, loadLedgerSchemas]);
+  }, [subTab, initialLedgerSchemas, loadLedgerSchemas, overview?.active_fingerprint]);
 
   const handlePublishNow = async () => {
     if (!isAdmin || locked) return;
     setPublishing(true);
     try {
       const res = await schemaApi.publishProtoPipeline({
-        force_recompile: forceRecompile,
+        pool_reconcile_run_id: overview?.stage3.latest_run?.id,
       });
       setPublishRun(res.run);
       setPublishDetails(res.details);
       if (res.run.status === 'PREVIEW_READY') {
         toast.info('已完成 PREVIEW 模式预编译，请审核下方报告后点击「确认切入生效池」');
       } else if (res.run.status === 'PARTIAL_BLOCKED') {
-        toast.warning(
-          `部分契约包受阻：已生效 ${res.run.published_count}，冲突阻断 ${res.run.conflict_blocked_count}，等待上游 ${res.run.pending_upstream_count}`
-        );
+        toast.warning('整池发布受阻，当前契约保持不变。请核对变更后再操作。');
       } else {
-        const auditHint =
-          res.details?.breaking_audit_count && res.details.breaking_audit_count > 0
-            ? `，其中 ${res.details.breaking_audit_count} 个含破坏性变更已归档至「规范与 MR 门禁」审计`
-            : '';
-        toast.success(
-          `发布完成：新生效 ${res.run.published_count} 个契约包，跳过无变更 ${res.run.skipped_count} 个${auditHint}`
-        );
+        toast.success(`发布完成，更新 ${res.run.published_count} 个契约包，${res.run.skipped_count} 个无变化。`);
       }
       await loadPublishState();
       if (subTab === 'ledger') {
@@ -221,130 +188,34 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
     }
   };
 
-  const handleDeactivateArchived = async (item: ArchivedExternalSchemaDTO) => {
-    if (!isAdmin) return;
+  const handleCandidate = async (approve: boolean) => {
+    if (!publishRun || !isAdmin || locked || confirming) return;
     const ok = await confirmDialog({
-      title: '确认停用历史归档资产',
-      content: `确定停用归档资产「${item.name} v${item.version}」（${item.source_type}）吗？停用后该版本仍保留于历史记录中。`,
-      confirmText: '确认停用',
-      cancelText: '取消',
+      title: approve ? '批准整池发布' : '取消本次候选',
+      content: approve ? '全部列出的变更将同时生效。依赖已移除接口的调用可能失败。' : '将清理本次候选，保留当前契约。',
+      confirmText: approve ? '批准并发布' : '清理候选',
     });
     if (!ok) return;
+    setConfirming(true);
     try {
-      await schemaApi.deactivateProtoSchema(item.schema_id);
-      toast.success(`已停用归档资产 ${item.name} v${item.version}`);
+      if (approve) {
+        await schemaApi.approvePublishRunBreaking(publishRun.id, {
+          schema_ids: breakingItems.map((item) => item.schema_id),
+          breaking_reason: reason.trim(),
+        });
+      } else {
+        await schemaApi.cancelPublishCandidate(publishRun.id);
+      }
+      setReason('');
+      toast.success(approve ? '整池契约已更新' : '已取消候选');
       await loadPublishState();
       onRefresh();
-    } catch (err) {
-      toast.error((err as Error).message || '停用失败');
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setConfirming(false);
     }
   };
-
-  const handleDeleteArchived = async (item: ArchivedExternalSchemaDTO) => {
-    if (!isAdmin) return;
-    const ok = await confirmDialog({
-      title: '确认物理删除历史归档资产',
-      content: `确定彻底删除未生效的历史归档资产「${item.name} v${item.version}」吗？该操作不可恢复。`,
-      confirmText: '确认删除',
-      cancelText: '取消',
-    });
-    if (!ok) return;
-    try {
-      await schemaApi.deleteProtoSchema(item.schema_id);
-      toast.success(`已删除归档资产 ${item.name} v${item.version}`);
-      await loadPublishState();
-      onRefresh();
-    } catch (err) {
-      toast.error((err as Error).message || '删除失败');
-    }
-  };
-
-  const handleActivateLedgerSchema = async (s: ProtoSchemaLedgerItemDTO) => {
-    try {
-      const res = await schemaApi.activateProtoSchema(s.id);
-      const auditHint =
-        res.breaking_event_count && res.breaking_event_count > 0
-          ? '（含破坏性变更，已归档至规范与 MR 门禁审计）'
-          : '';
-      toast.success(
-        `描述集 [${s.name} v${s.version}] 激活成功，生效 ${res.activated_operations} 个服务契约${auditHint}`
-      );
-      await loadLedgerSchemas();
-      if (inspectDrawerOpen && inspectSchema?.name === s.name) {
-        setInspectSchema(res.schema);
-      }
-      onRefresh();
-    } catch (err: unknown) {
-      const respData = (err as unknown as { responseData?: ConflictOrBrokenResponse })?.responseData;
-      if (respData && (respData.conflicts || respData.broken_dependents)) {
-        setConflictData(respData);
-        setConflictModalOpen(true);
-        return;
-      }
-      toast.error(err instanceof Error ? err.message : '激活描述集失败');
-    }
-  };
-
-  const handleDeactivateLedgerSchema = async (s: ProtoSchemaLedgerItemDTO) => {
-    try {
-      const res = await schemaApi.deactivateProtoSchema(s.id);
-      toast.success(`描述集 [${s.name} v${s.version}] 已停用`);
-      await loadLedgerSchemas();
-      if (inspectDrawerOpen && inspectSchema?.name === s.name) {
-        setInspectSchema(res.schema);
-      }
-      onRefresh();
-    } catch (err: unknown) {
-      const respData = (err as unknown as { responseData?: ConflictOrBrokenResponse })?.responseData;
-      if (respData && (respData.conflicts || respData.broken_dependents)) {
-        setConflictData(respData);
-        setConflictModalOpen(true);
-        return;
-      }
-      toast.error(err instanceof Error ? err.message : '停用描述集失败');
-    }
-  };
-
-  const handleBatchActivateLedger = async (selectedIds: (string | number)[]) => {
-    try {
-      const res = await schemaApi.batchActivateProtoSchemas(selectedIds);
-      const auditHint =
-        res.breaking_event_count && res.breaking_event_count > 0
-          ? `（其中 ${res.breaking_event_count} 个含破坏性变更已归档至规范与 MR 门禁审计）`
-          : '';
-      toast.success((res.message || `成功批量激活 ${res.activated_count} 个描述集`) + auditHint);
-      await loadLedgerSchemas();
-      onRefresh();
-    } catch (err: unknown) {
-      const respData = (err as unknown as { responseData?: ConflictOrBrokenResponse })?.responseData;
-      if (respData && (respData.conflicts || respData.broken_dependents)) {
-        setConflictData(respData);
-        setConflictModalOpen(true);
-        return;
-      }
-      toast.error(err instanceof Error ? err.message : '批量激活失败');
-    }
-  };
-
-  const handleDeleteLedgerSchema = async (s: ProtoSchemaLedgerItemDTO) => {
-    const ok = await confirmDialog({
-      title: '确认物理删除描述集',
-      content: `确定彻底删除描述集「${s.name} v${s.version}」吗？仅未激活的资产允许删除。`,
-      confirmText: '确认删除',
-      cancelText: '取消',
-    });
-    if (!ok) return;
-    try {
-      await schemaApi.deleteProtoSchema(s.id);
-      toast.success(`已删除描述集 ${s.name} v${s.version}`);
-      setInspectDrawerOpen(false);
-      await loadLedgerSchemas();
-      onRefresh();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '删除描述集失败');
-    }
-  };
-
   const stage4 = overview?.stage4;
   const breakingItems = publishDetails?.breaking_items || [];
   const conflictRisks = publishDetails?.conflict_risks || [];
@@ -381,24 +252,12 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
     },
   });
 
-  const archivedTable = useClientTable(archivedSchemas, {
-    defaultPageSize: 15,
-    defaultFilters: { status: 'ALL' },
-    searchFields: (arch) => [
-      arch.name,
-      arch.source_type,
-      ...(arch.uncovered_names ?? []),
-    ],
-    filterPredicates: {
-      status: (arch, val) => (val === 'ACTIVE' ? arch.is_active : !arch.is_active),
-    },
-  });
 
   return (
     <div className="ppipe-panel-card" data-testid="stage-publish-pane">
       <div className="ppipe-panel-header">
         <h3>
-          <ShieldCheck size={17} /> 阶段 ④：单仓拓扑编译与分级发布
+          <ShieldCheck size={17} /> 阶段 ④ · 整池编译与发布
         </h3>
         <div className="ppipe-actions-row">
           <ModuleLink to="/proto-docs" className="btn btn-secondary btn-sm">
@@ -409,15 +268,6 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
           </span>
           {isAdmin && (
             <>
-              <label className="ppipe-inline-check">
-                <input
-                  type="checkbox"
-                  checked={forceRecompile}
-                  onChange={(e) => setForceRecompile(e.target.checked)}
-                  disabled={publishing || locked}
-                />
-                <span>忽略指纹强制重编</span>
-              </label>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -516,22 +366,34 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
 
       {breakingItems.length > 0 && (
         <div className="ppipe-alert ppipe-alert--warning" data-testid="breaking-audit-notice">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1 }}>
-            <AlertTriangle size={16} />
-            <span>
-              {publishRun?.status === 'PREVIEW_READY'
-                ? `预览检测发现 ${breakingItems.length} 个契约包存在破坏性变更，确认切入生效池后将自动归档至「规范与 MR 门禁」进行合规审计。`
-                : `本次发布已正常推进，共检出 ${breakingItems.length} 个契约包存在破坏性变更，已自动归档至「规范与 MR 门禁」进行合规审计。`}
-            </span>
+          <div>
+            <strong>检测到破坏性变更，涉及 {breakingItems.length} 个契约包</strong>
+            {breakingItems.map((item) => (
+              <details key={item.schema_id}>
+                <summary>{item.target_schema_name} · {item.breaking_rules.length} 项</summary>
+                <ul>{item.breaking_rules.map((rule, index) => (
+                  <li key={index}>{rule.symbol} · {rule.message}</li>
+                ))}</ul>
+              </details>
+            ))}
+            {publishRun?.status === 'PARTIAL_BLOCKED' && (
+              <>
+                <p>整池尚未切换。确认已处理所有受影响的调用后再批准发布。</p>
+                {isAdmin && <>
+                  <label>放行原因（至少 8 字）
+                    <textarea value={reason} onChange={(event) => setReason(event.target.value)} />
+                  </label>
+                  <button type="button" className="btn btn-primary" disabled={locked || confirming || [...reason.trim()].length < 8}
+                    onClick={() => void handleCandidate(true)}>批准整池发布</button>
+                </>}
+              </>
+            )}
           </div>
-          <ModuleLink
-            to="/proto-governance?gov_tab=breaking-audit"
-            className="btn btn-secondary btn-sm"
-            data-testid="goto-breaking-audit-btn"
-          >
-            查看破坏性变更审计
-          </ModuleLink>
         </div>
+      )}
+      {isAdmin && (publishRun?.status === 'PREVIEW_READY' || publishRun?.status === 'PARTIAL_BLOCKED') && (
+        <button type="button" className="btn btn-secondary" disabled={locked || confirming}
+          onClick={() => void handleCandidate(false)}>取消候选</button>
       )}
 
       {/* 中部视图切换：本次拓扑发布结果 vs 生效契约版本 */}
@@ -675,11 +537,6 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
               setSelectedCategory(cat);
               setLedgerPage(1);
             }}
-            activeStatusFilter={activeStatusFilter}
-            onStatusFilterChange={(st) => {
-              setActiveStatusFilter(st);
-              setLedgerPage(1);
-            }}
             sourceTypeFilter={sourceTypeFilter}
             onSourceTypeFilterChange={(src) => {
               setSourceTypeFilter(src);
@@ -691,143 +548,14 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
               setLedgerPage(1);
             }}
             loading={ledgerLoading}
-            isAdmin={isAdmin}
             onInspect={(s) => {
               setInspectSchema(s);
               setInspectDrawerOpen(true);
             }}
-            onActivate={(s) => void handleActivateLedgerSchema(s)}
-            onDeactivate={(s) => void handleDeactivateLedgerSchema(s)}
-            onBatchActivate={(ids) => void handleBatchActivateLedger(ids)}
-            onDelete={(s) => void handleDeleteLedgerSchema(s)}
             onDownload={(s) => void schemaApi.downloadProtoSchema(s.id, s.file_name)}
           />
         </div>
       )}
-
-      <div style={{ borderTop: '1px solid var(--color-border-primary)', paddingTop: '12px' }}>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          data-testid="toggle-archived-migration-btn"
-          onClick={() => setArchiveOpen((prev) => !prev)}
-        >
-          {archiveOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          <Archive size={14} />
-          <span>
-            历史归档外部来源迁移清单（{archivedSchemas.length} 项 · 生效中{' '}
-            {archivedSchemas.filter((a) => a.is_active).length}）
-          </span>
-        </button>
-
-        {archiveOpen && (
-          <div style={{ marginTop: '10px' }} data-testid="archived-migration-table">
-            <TableToolbar
-              compact
-              search={archivedTable.search}
-              onSearchChange={archivedTable.setSearch}
-              searchPlaceholder="搜索历史描述集、来源或未覆盖服务..."
-              filters={[
-                {
-                  key: 'status',
-                  ariaLabel: '按归档状态筛选',
-                  value: archivedTable.filters.status,
-                  onChange: (val) => archivedTable.setFilter('status', val),
-                  options: [
-                    { value: 'ALL', label: '全部状态' },
-                    { value: 'ACTIVE', label: '生效中（待迁出）' },
-                    { value: 'INACTIVE', label: '已停用' },
-                  ],
-                },
-              ]}
-              totalCount={archivedTable.totalItems}
-              filteredCount={archivedTable.filteredTotal}
-              hasActiveFilter={archivedTable.hasActiveFilter}
-              onReset={archivedTable.resetFilters}
-            />
-            <div className="ppipe-table-wrap">
-              <table className="ppipe-table">
-                <thead>
-                  <tr>
-                    <th>历史描述集</th>
-                    <th>原始来源</th>
-                    <th>当前状态</th>
-                    <th>Git 覆盖进度</th>
-                    <th>未覆盖服务</th>
-                    <th>只读治理操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {archivedTable.pageItems.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                        {archivedSchemas.length === 0
-                          ? '当前无历史遗留的 UPLOAD_PB / ONLINE_COMPILE 资产'
-                          : '当前筛选条件下无匹配归档资产'}
-                      </td>
-                    </tr>
-                  ) : (
-                    archivedTable.pageItems.map((arch) => (
-                      <tr key={arch.schema_id}>
-                        <td>
-                          <strong>{arch.name}</strong> v{arch.version}
-                        </td>
-                        <td>
-                          <span className="code-badge code-badge-neutral">{arch.source_type}</span>
-                        </td>
-                        <td>
-                          {arch.is_active ? (
-                            <span className="code-badge code-badge-warning">生效中（待迁出）</span>
-                          ) : (
-                            <span className="code-badge code-badge-neutral">已停用</span>
-                          )}
-                        </td>
-                        <td>
-                          {arch.covered_services}/{arch.total_services} (
-                          {Math.round(arch.coverage_ratio * 100)}%)
-                        </td>
-                        <td>
-                          {arch.uncovered_names && arch.uncovered_names.length > 0
-                            ? arch.uncovered_names.join(', ')
-                            : '已全部覆盖'}
-                        </td>
-                        <td>
-                          {isAdmin ? (
-                            arch.is_active ? (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => void handleDeactivateArchived(arch)}
-                              >
-                                停用
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn-danger btn-sm"
-                                onClick={() => void handleDeleteArchived(arch)}
-                              >
-                                <Trash2 size={12} /> 删除
-                              </button>
-                            )
-                          ) : (
-                            '-'
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-            {archivedTable.filteredTotal > 0 && (
-              <div className="ppipe-pagination-wrap">
-                <Pagination {...archivedTable.paginationProps} />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
 
       <SchemaAssetInspectDrawer
         open={inspectDrawerOpen}
@@ -836,24 +564,12 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
           setInspectSchema(null);
         }}
         schema={inspectSchema}
-        isAdmin={isAdmin}
-        onActivate={handleActivateLedgerSchema}
-        onDeactivate={handleDeactivateLedgerSchema}
-        onDelete={handleDeleteLedgerSchema}
         onNavigateToCatalog={(sid) => {
           setInspectDrawerOpen(false);
           navigate(`/proto-docs?docs_view=reference&schema_id=${sid}`);
         }}
       />
 
-      <SchemaConflictModal
-        open={conflictModalOpen}
-        onClose={() => {
-          setConflictModalOpen(false);
-          setConflictData(null);
-        }}
-        conflictData={conflictData}
-      />
     </div>
   );
 };

@@ -1,3 +1,4 @@
+import { poolDownload } from '../context/poolStore';
 import { AUTH_TOKEN_KEY } from '@code/common';
 import { apiRequest, buildProductHeaders, getBaseUrl } from './client';
 import type {
@@ -58,7 +59,7 @@ export async function exportProtoOwnershipGapsCSV(params?: {
     ...params,
     format: 'csv',
   })}`;
-  const res = await fetch(url, { method: 'GET', headers });
+  const res = await poolDownload(url, { method: 'GET', headers });
   if (!res.ok) {
     throw new Error(`导出归属缺口 CSV 失败 (${res.status})`);
   }

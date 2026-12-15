@@ -13,7 +13,7 @@ export interface GitConsistencyDrawerProps {
   selectedBundleId?: number | null;
   initialReport?: GitConsistencyReportDTO | null;
   onClose: () => void;
-  onTriggerSync?: (branch: string, bundleId?: number | null) => Promise<void> | void;
+  onTriggerSync?: (bundleId?: number | null) => Promise<void> | void;
 }
 
 function renderStatusBadge(status: string) {
@@ -152,8 +152,8 @@ export const GitConsistencyDrawer: React.FC<GitConsistencyDrawerProps> = ({
     if (!repo || !onTriggerSync) return;
     setSyncing(true);
     try {
-      await onTriggerSync(branch.trim() || repo.default_branch || 'main', bundleId);
-      toast.success('已发起异步同步任务，完成后列表与对账结果将自动刷新');
+      await onTriggerSync(bundleId);
+      toast.success('已发起采集，分支与标签由版本配置决定。');
     } catch (err) {
       toast.error((err as Error).message || '触发同步失败');
     } finally {
@@ -233,7 +233,7 @@ export const GitConsistencyDrawer: React.FC<GitConsistencyDrawerProps> = ({
                 onClick={() => void handleTriggerSync()}
               >
                 <FileDiff size={14} />
-                {syncing ? '已派发...' : '立即同步对齐远端'}
+                {syncing ? '已派发...' : '按版本策略采集'}
               </button>
             )}
           </div>

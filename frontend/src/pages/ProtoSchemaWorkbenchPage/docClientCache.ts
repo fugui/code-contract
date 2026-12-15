@@ -1,4 +1,5 @@
 import type { ProtoDocTreeResponse, ProtoServiceDocDetailDTO } from '../../types';
+import { currentPool } from '../../context/poolStore';
 import { getActiveProductId } from '../../context/productStore';
 
 const CLIENT_CACHE_TTL_MS = 60_000;
@@ -22,6 +23,7 @@ export function buildDocTreeClientCacheKey(params: {
   const pid = params.productId !== undefined ? (params.productId ?? 0) : (getActiveProductId() ?? 0);
   return JSON.stringify([
     pid,
+    currentPool(pid)?.versionId ?? 0,
     params.category || '',
     params.includeDeprecated,
     params.schemaId ?? 0,
@@ -34,7 +36,8 @@ export function buildServiceDetailClientCacheKey(
   productId?: number | null
 ): string {
   const pid = productId !== undefined ? (productId ?? 0) : (getActiveProductId() ?? 0);
-  return `${pid}::${schemaId !== undefined && schemaId !== '' ? String(schemaId) : 'active'}::${serviceName}`;
+  const version = currentPool(pid)?.versionId;
+  return `${pid}::${version ? version + "::" : ""}${schemaId !== undefined && schemaId !== '' ? String(schemaId) : 'active'}::${serviceName}`;
 }
 
 export function getCachedDocTree(key: string): ProtoDocTreeResponse | null {

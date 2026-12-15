@@ -1,5 +1,6 @@
 import { AUTH_TOKEN_KEY, createApiClient, type ApiFetchOptions } from '@code/common';
 import { MODULE_BASE_PATH } from '../constants';
+import { scopeRequest } from '../context/poolStore';
 import { getActiveProductId } from '../context/productStore';
 
 /**
@@ -51,11 +52,13 @@ export function buildProductHeaders(incoming?: HeadersInit): Record<string, stri
  * 类型安全的模块内部 API 请求封装（自动注入 X-Product-Id 产品域上下文请求头）
  */
 export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions = {}): Promise<T> {
-  const mergedHeaders = buildProductHeaders(options.headers);
-  return (await client.apiFetch(endpoint, {
-    ...options,
-    headers: mergedHeaders,
-  })) as T;
+  const scoped = scopeRequest(endpoint, options);
+  const result = await client.apiFetch(scoped.endpoint, {
+    ...scoped.options,
+    headers: buildProductHeaders(scoped.options.headers),
+  });
+  scoped.scope?.throwIfAborted();
+  return result as T;
 }
 
 /**
@@ -65,6 +68,9 @@ export async function apiRequestWithErrorPayload<T>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
+  const scoped = scopeRequest(endpoint, options);
+  options = scoped.options;
+  endpoint = scoped.endpoint;
   const token = typeof localStorage !== 'undefined' ? localStorage.getItem(AUTH_TOKEN_KEY) : null;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -73,10 +79,12 @@ export async function apiRequestWithErrorPayload<T>(
   };
   const url = endpoint.startsWith('http') ? endpoint : `${getBaseUrl()}${endpoint}`;
   const res = await fetch(url, { ...options, headers });
+  scoped.scope?.throwIfAborted();
   if (res.status === 204) {
     return undefined as T;
   }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  scoped.scope?.throwIfAborted();
   if (!res.ok) {
     const errMsg = typeof data.error === 'string' ? data.error : `请求失败 (${res.status})`;
     throw new ApiRequestError(errMsg, res.status, data);

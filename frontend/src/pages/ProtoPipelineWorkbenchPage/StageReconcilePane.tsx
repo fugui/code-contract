@@ -74,13 +74,13 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
   useEffect(() => {
     if (initialReconcileResp !== null) return;
     void loadLatestRun();
-  }, [initialReconcileResp, overview?.stage3.latest_run?.id]);
+  }, [initialReconcileResp, overview?.stage3.latest_run?.id, overview?.stage3.latest_run?.status]);
 
   const handleRunReconcile = async () => {
     if (!isAdmin || locked) return;
     setRunning(true);
     try {
-      await schemaApi.triggerPoolReconcile({ sync: true });
+      await schemaApi.triggerPoolReconcile({ sync: true, sync_job_id: overview?.stage1.latest_sync_job?.id });
       toast.success('阶段 ③ 全池依赖收敛与工作区导出完成');
       await loadLatestRun();
       onRefresh();

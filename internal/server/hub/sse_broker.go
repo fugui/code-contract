@@ -20,6 +20,7 @@ type sseClient struct {
 	id        uint64
 	userID    uint
 	productID uint
+	versionID uint
 	ch        chan UserSSEEvent
 }
 
@@ -28,6 +29,7 @@ type UserSSEEvent struct {
 	Event            string
 	Data             any
 	ProductID        uint
+	VersionID        uint
 	SessionID        uint64
 	TaskID           uint64
 	RecipientUserIDs []uint
@@ -87,6 +89,10 @@ func (b *SSEBroker) SubscribeForUser(userID uint) (uint64, <-chan UserSSEEvent) 
 
 // SubscribeForUserAndProduct 注册绑定指定认证用户与产品域的 SSE 订阅客户端
 func (b *SSEBroker) SubscribeForUserAndProduct(userID, productID uint) (uint64, <-chan UserSSEEvent) {
+	return b.SubscribeForPool(userID, productID, 0)
+}
+
+func (b *SSEBroker) SubscribeForPool(userID, productID, versionID uint) (uint64, <-chan UserSSEEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.nextID++
@@ -96,6 +102,7 @@ func (b *SSEBroker) SubscribeForUserAndProduct(userID, productID uint) (uint64, 
 		id:        id,
 		userID:    userID,
 		productID: productID,
+		versionID: versionID,
 		ch:        ch,
 	}
 	return id, ch
@@ -132,6 +139,9 @@ func (b *SSEBroker) Dispatch(evt UserSSEEvent) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	for _, cli := range b.clients {
+		if evt.VersionID != 0 && (evt.ProductID == 0 || evt.VersionID != cli.versionID) {
+			continue
+		}
 		if evt.ProductID > 0 && cli.productID != evt.ProductID {
 			continue
 		}

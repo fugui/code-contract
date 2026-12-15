@@ -200,11 +200,6 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
     }
   };
 
-  const navigateToAssetManager = (schemaId: string | number) => {
-    setInspectDrawerOpen(false);
-    navigate(`/proto-pipeline?stage=publish&schema_id=${schemaId}`);
-  };
-
   return (
     <div className="pdoc-page-shell" data-testid="proto-catalog-workbench-page">
       <div className="pdoc-page-header">
@@ -348,10 +343,6 @@ export const ProtoCatalogWorkbenchPage: React.FC<ProtoCatalogWorkbenchPageProps>
           setInspectSchema(null);
         }}
         schema={inspectSchema}
-        isAdmin={isAdmin}
-        onActivate={async (s) => navigateToAssetManager(s.id)}
-        onDeactivate={async (s) => navigateToAssetManager(s.id)}
-        onDelete={async (s) => navigateToAssetManager(s.id)}
         onNavigateToCatalog={(sid) => {
           setInspectDrawerOpen(false);
           navigate(`/proto-docs?docs_view=reference&schema_id=${sid}`);

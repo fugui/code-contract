@@ -7,8 +7,10 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useInRouterContext, useSearchParams } from 'react-router-dom';
+import { useScopeParams } from '../hooks/useModulePath';
+import { useInRouterContext } from 'react-router-dom';
 import { AUTH_TOKEN_KEY } from '@code/common';
+import { activatePool } from './poolStore';
 import { productParams } from './versionScope';
 import * as archApi from '../api/arch';
 import { resetProductSSEStreams } from '../api/sse';
@@ -52,7 +54,7 @@ const RouterProductParamSync: React.FC<{
   activeProductId: number | null;
   onUrlProductDetected: (productId: number) => boolean;
 }> = ({ activeProductId, onUrlProductDetected }) => {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useScopeParams();
   const urlPid = parseValidProductId(searchParams.get('product_id'));
 
   const initializedRef = useRef(false);
@@ -79,15 +81,7 @@ const RouterProductParamSync: React.FC<{
 
     const writeUrlProductId = (targetId: number) => {
       pendingUrlPidRef.current = targetId;
-      setSearchParams(
-        (prev) => {
-          if (parseValidProductId(prev.get('product_id')) === targetId) {
-            return prev;
-          }
-          return productParams(prev, targetId);
-        },
-        { replace: true }
-      );
+      setSearchParams(productParams(searchParams, targetId), { replace: true });
     };
 
     if (action.type === 'sync_state_from_url') {
@@ -101,7 +95,7 @@ const RouterProductParamSync: React.FC<{
     if (action.type === 'sync_url_from_state') {
       writeUrlProductId(action.productId);
     }
-  }, [activeProductId, urlPid, onUrlProductDetected, setSearchParams]);
+  }, [activeProductId, urlPid, onUrlProductDetected, searchParams, setSearchParams]);
 
   return null;
 };
@@ -157,6 +151,7 @@ export const ProductProvider: React.FC<ProductProviderProps> = ({
     if (bumpRevision && prevId !== null && normalized !== null) {
       archApi.clearTopologyGraphCache();
       clearProtoDocsClientCache();
+      activatePool(null);
       resetProductSSEStreams();
       setProductRevision((r) => r + 1);
     }

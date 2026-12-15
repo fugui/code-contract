@@ -22,10 +22,12 @@ export type VersionChange = Partial<Pick<ProductVersion,
   'version_code' | 'name' | 'target_branch' | 'fallback_branches' | 'is_default' | 'status'
 >> & { copy_from_version_id?: number };
 
+const resourceKeys = ['schema_id', 'repo_id', 'file_id', 'bundle_id', 'operation_id', 'run_id', 'plan_id'];
+
 export function productParams(params: URLSearchParams, productId: number) {
   const next = new URLSearchParams(params);
   if (params.has('product_id') && params.get('product_id') !== String(productId)) {
-    for (const key of ['version_id', 'subsystem_id', 'service_group', 'page']) next.delete(key);
+    for (const key of ['version_id', 'subsystem_id', 'service_group', 'page', ...resourceKeys]) next.delete(key);
   }
   next.set('product_id', String(productId));
   return next;
@@ -41,7 +43,12 @@ export function chooseVersion(items: ProductVersion[], pid: number, params: URLS
 
 export function versionParams(params: URLSearchParams, version: ProductVersion) {
   const next = productParams(params, version.product_id);
-  if (next.get('version_id') !== String(version.id)) next.delete('page');
+  if (next.get('version_id') !== String(version.id)) {
+    next.delete('page');
+    if (params.has('version_id')) {
+      for (const key of resourceKeys) next.delete(key);
+    }
+  }
   next.set('version_id', String(version.id));
   return next;
 }

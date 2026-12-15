@@ -330,15 +330,12 @@ export const GlobalGovernanceConfigDrawer: React.FC<GlobalGovernanceConfigDrawer
     if (!doc) return;
     setBusy(true);
     try {
-      const res = await schemaApi.applyAndRenormalizeGovernance({
-        config: doc,
-        force_recompile: true,
-      });
-      setRevision(res.revision);
-      setConfigSHA(res.config_sha256);
-      toast.success(
-        `已应用配置 (rev=${res.revision}) 并免网络重清洗 ${res.succeeded_count}/${res.processed_count} 仓`
-      );
+      const res = await schemaApi.applyAndRenormalizeGovernance({ config: doc });
+      if ('revision' in res) {
+        setRevision(res.revision);
+        setConfigSHA(res.config_sha256);
+      }
+      toast.success(schemaApi.normalizationMessage(res));
       onApplied?.();
       onClose();
     } catch (err) {
@@ -635,7 +632,7 @@ export const GlobalGovernanceConfigDrawer: React.FC<GlobalGovernanceConfigDrawer
                 onClick={() => void handleApplyAndRenormalize()}
                 disabled={loading || busy}
               >
-                <RefreshCw size={14} /> 保存并免网络重出树
+                <RefreshCw size={14} /> 保存并离线重清洗
               </button>
             </>
           )}

@@ -32,9 +32,7 @@ import type {
   GitSyncCompletedEventPayload,
   ProtoFileContentResponse,
   ProtoFileDTO,
-  ProtoFileDiffResponse,
   ProtoFilesTreeResponse,
-  ProtoFileVersionSummaryDTO,
 } from '../../types';
 import {
   buildCleanSubsystemTree,
@@ -43,7 +41,6 @@ import {
   type CleanFileNode,
   type CleanFolderNode,
 } from './cleanTreeBuilder';
-import { ProtoCommitDiffView } from './ProtoCommitDiffView';
 import { ProtoReadOnlyCodeViewer } from './ProtoReadOnlyCodeViewer';
 import { GitConsistencyDrawer } from './GitConsistencyDrawer';
 import { GitRepoConfigDrawer } from './GitRepoConfigDrawer';
@@ -65,10 +62,7 @@ export interface GitSourcesWorkbenchPaneProps {
   initialTotal?: number;
   initialSelectedFileId?: number | null;
   initialContent?: ProtoFileContentResponse | null;
-  initialVersions?: ProtoFileVersionSummaryDTO[];
   initialManageOpen?: boolean;
-  initialViewMode?: 'code' | 'diff';
-  initialDiff?: ProtoFileDiffResponse | null;
   initialConsistencyOpen?: boolean;
   initialConsistencyReport?: GitConsistencyReportDTO | null;
   initialTree?: ProtoFilesTreeResponse | null;
@@ -206,10 +200,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
   initialFiles,
   initialSelectedFileId,
   initialContent,
-  initialVersions,
   initialManageOpen = false,
-  initialViewMode = 'code',
-  initialDiff = null,
   initialConsistencyOpen = false,
   initialConsistencyReport = null,
   initialTree,
@@ -254,7 +245,6 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
   const [loadingPackage, setLoadingPackage] = useState<string | null>(null);
 
   const [searchText, setSearchText] = useState<string>(initialSchemaName);
-  const [includeDeleted, setIncludeDeleted] = useState<boolean>(false);
   const [closureOnly, setClosureOnly] = useState<boolean>(false);
   const [subsystemFilter, setSubsystemFilter] = useState<string>('');
 
@@ -304,24 +294,9 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     initialContent ?? null
   );
   const [contentLoading, setContentLoading] = useState<boolean>(false);
-  const [versions, setVersions] = useState<ProtoFileVersionSummaryDTO[]>(initialVersions ?? []);
-  const [selectedVersion, setSelectedVersion] = useState<number | undefined>(
-    initialContent?.version?.version
-  );
-
-  const [viewMode, setViewMode] = useState<'code' | 'diff'>(initialViewMode);
   const [sourceStageMode, setSourceStageMode] = useState<'clean' | 'raw' | 'split'>('clean');
   const [infoExpanded, setInfoExpanded] = useState<boolean>(false);
 
-  const [fromVersion, setFromVersion] = useState<number>(
-    initialDiff?.from_version?.version ??
-      (initialVersions && initialVersions.length > 1 ? initialVersions[1].version : 1)
-  );
-  const [toVersion, setToVersion] = useState<number>(
-    initialDiff?.to_version?.version ?? (initialVersions?.[0]?.version ?? 1)
-  );
-  const [diffData, setDiffData] = useState<ProtoFileDiffResponse | null>(initialDiff);
-  const [diffLoading, setDiffLoading] = useState<boolean>(false);
 
   // 4. 抽屉与同步运行状态
   const [manageDrawerOpen, setManageDrawerOpen] = useState<boolean>(initialManageOpen);
@@ -425,10 +400,9 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
       subsystem: !readOnlyConsumer ? subsystemFilter || undefined : undefined,
       git_repo_id: !readOnlyConsumer ? (selectedRepoId ?? undefined) : undefined,
       in_service_closure: closureOnly ? true : undefined,
-      include_deleted: includeDeleted,
       search: searchText.trim() || undefined,
     }),
-    [readOnlyConsumer, subsystemFilter, selectedRepoId, closureOnly, includeDeleted, searchText]
+    [readOnlyConsumer, subsystemFilter, selectedRepoId, closureOnly, searchText]
   );
 
   const expandRepoFiles = useCallback(
@@ -631,24 +605,10 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
   );
 
   const loadFileDetail = useCallback(
-    async (fileId: number, versionOverride?: number) => {
+    async (fileId: number) => {
       setContentLoading(true);
       try {
-        const [contentResp, versionsResp] = await Promise.all([
-          schemaApi.getProtoFileContent(fileId, versionOverride),
-          schemaApi.listProtoFileVersions(fileId),
-        ]);
-        setContentData(contentResp);
-        const verItems = versionsResp.items ?? [];
-        setVersions(verItems);
-        setSelectedVersion(contentResp.version?.version ?? versionOverride);
-        if (verItems.length >= 2) {
-          setToVersion(verItems[0].version);
-          setFromVersion(verItems[1].version);
-        } else if (verItems.length === 1) {
-          setToVersion(verItems[0].version);
-          setFromVersion(verItems[0].version);
-        }
+        setContentData(await schemaApi.getProtoFileContent(fileId));
       } catch (err) {
         toast.error((err as Error).message || '加载源码与版本明细失败');
       } finally {
@@ -682,8 +642,8 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
       skipInitialContentFetchRef.current = false;
       return;
     }
-    void loadFileDetail(selectedFileId, selectedVersion);
-  }, [selectedFileId, selectedVersion, loadFileDetail]);
+    void loadFileDetail(selectedFileId);
+  }, [selectedFileId, loadFileDetail]);
 
   // 深链进入或首次加载文件时，若选中文件所属仓库尚未定位过，自动定位展开并按需懒加载（仅定位一次，允许用户后续手动收起）
   useEffect(() => {
@@ -713,41 +673,6 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     }
   }, [contentData?.file?.id, contentData?.file?.git_repo_id, treeData, expandRepoFiles]);
 
-  useEffect(() => {
-    if (viewMode !== 'diff' || !selectedFileId || fromVersion <= 0 || toVersion <= 0) {
-      return;
-    }
-    if (
-      initialDiff &&
-      fromVersion === initialDiff.from_version.version &&
-      toVersion === initialDiff.to_version.version &&
-      selectedFileId === initialDiff.file.id
-    ) {
-      return;
-    }
-    let cancelled = false;
-    const runDiff = async () => {
-      setDiffLoading(true);
-      try {
-        const resp = await schemaApi.getProtoFileDiff(selectedFileId, fromVersion, toVersion);
-        if (!cancelled) {
-          setDiffData(resp);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          toast.error((err as Error).message || '加载 Commit Diff 失败');
-        }
-      } finally {
-        if (!cancelled) {
-          setDiffLoading(false);
-        }
-      }
-    };
-    void runDiff();
-    return () => {
-      cancelled = true;
-    };
-  }, [viewMode, selectedFileId, fromVersion, toVersion, initialDiff, toast]);
 
   // 订阅 /api/events SSE git_sync.completed 事件
   useEffect(() => {
@@ -756,6 +681,11 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     }
     const unsubscribe = subscribeServerEvents({
       onMessage: (evt) => {
+        if (evt.event === 'proto_sync_job.progress') {
+          const job = evt.data as { status: string };
+          if (job.status !== 'RUNNING') void loadGitRepos();
+          return;
+        }
         if (evt.event !== 'git_sync.completed') {
           return;
         }
@@ -773,7 +703,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
         void loadGitRepos();
         void loadTreeSummary(treeViewMode);
         if (selectedFileId) {
-          void loadFileDetail(selectedFileId, undefined);
+          void loadFileDetail(selectedFileId);
         }
       },
     });
@@ -809,10 +739,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
   const handleSelectFile = (file: ProtoFileDTO) => {
     skipInitialContentFetchRef.current = false;
     setSelectedFileId(file.id);
-    setSelectedVersion(undefined);
     setHighlightLine(1);
-    setDiffData(null);
-    setViewMode('code');
     setSourceStageMode('clean');
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
@@ -877,19 +804,18 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     }
   };
 
-  const handleTriggerSync = async (branchOverride?: string, bundleOverride?: number | null) => {
+  const handleTriggerSync = async (bundleOverride?: number | null) => {
     const targetRepo = activeRepo ?? selectedRepo;
     if (!targetRepo || !isAdmin) return;
     setSyncDispatching(true);
     try {
-      const res = await schemaApi.triggerGitRepoSync(targetRepo.id, {
+      await schemaApi.triggerGitRepoSync(targetRepo.id, {
         bundle_id:
           bundleOverride !== undefined
             ? (bundleOverride ?? undefined)
             : (selectedBundleId ?? undefined),
-        branch: branchOverride || targetRepo.default_branch || 'main',
       });
-      toast.info(`已发起分支 [${res.branch}] 异步契约同步，请稍候 SSE 自动刷新`);
+      toast.info('已发起当前版本的单仓采集，整池发布后生效。');
       setGitRepos((prev) =>
         prev.map((r) => (r.id === targetRepo.id ? { ...r, last_sync_status: 'RUNNING' } : r))
       );
@@ -905,12 +831,10 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     setSyncDispatching(true);
     try {
       const res = await schemaApi.reNormalizeGitRepo(selectedRepo.id, true);
-      toast.success(
-        `已完成 [${res.repo_name}] 免网络重清洗：${res.normalized_count} 个通过，${res.quarantined_count} 个隔离`
-      );
+      toast.success(schemaApi.normalizationMessage(res));
       await loadTreeSummary(treeViewMode);
     } catch (err) {
-      toast.error((err as Error).message || '重跑 Stage B~D 失败');
+      toast.error((err as Error).message || '离线重清洗失败');
     } finally {
       setSyncDispatching(false);
     }
@@ -939,7 +863,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
     return buildCleanSubsystemTree(groups);
   }, [treeData, readOnlyConsumer, selectedBundleId]);
 
-  const activeFilterCount = (closureOnly ? 1 : 0) + (includeDeleted ? 1 : 0);
+  const activeFilterCount = closureOnly ? 1 : 0;
   const hasRawVariant = Boolean(contentData?.raw_content && contentData.raw_content.length > 0);
   const cleanRelDisplay = activeFileMeta ? resolveCleanRelativePath(activeFileMeta) : '';
 
@@ -1275,17 +1199,6 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                     />
                     仅看服务闭包
                   </label>
-                  <label className="pgit-check">
-                    <input
-                      type="checkbox"
-                      checked={includeDeleted}
-                      onChange={(e) => {
-                        skipInitialTreeFetchRef.current = false;
-                        setIncludeDeleted(e.target.checked);
-                      }}
-                    />
-                    包含仓库已删除归档文件
-                  </label>
                 </div>
               </details>
             </div>
@@ -1437,7 +1350,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
           ) : !contentData && !activeFileMeta ? (
             <div className="pdoc-card">
               <p className="pdoc-card__subtitle">
-                请在左侧选择任意 .proto 文件以查看规范化源码、行号锚点 (#L)、规则告警与历史 Commit Diff。
+                选择左侧 .proto 文件查看当前契约源码、行号和规则告警。
               </p>
             </div>
           ) : (
@@ -1490,34 +1403,16 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                 </div>
 
                 <div className="pgit-file-header__actions">
-                  {versions.length > 0 && (
-                    <select
-                      className="pgit-input"
-                      aria-label="切换历史版本"
-                      value={selectedVersion ?? versions[0].version}
-                      onChange={(e) => {
-                        skipInitialContentFetchRef.current = false;
-                        setSelectedVersion(Number(e.target.value));
-                      }}
-                    >
-                      {versions.map((ver) => (
-                        <option key={ver.version} value={ver.version}>
-                          v{ver.version} · {ver.commit_sha?.slice(0, 7) || ver.version_tag || 'snap'}
-                        </option>
-                      ))}
-                    </select>
-                  )}
 
                   <div className="code-tab-pills" role="group" aria-label="源码视图切换">
                     <button
                       type="button"
                       className={`code-pill-btn ${
-                        viewMode === 'code' && sourceStageMode === 'clean'
+                        sourceStageMode === 'clean'
                           ? 'code-pill-btn--active'
                           : ''
                       }`}
                       onClick={() => {
-                        setViewMode('code');
                         setSourceStageMode('clean');
                       }}
                     >
@@ -1528,12 +1423,11 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                         <button
                           type="button"
                           className={`code-pill-btn ${
-                            viewMode === 'code' && sourceStageMode === 'raw'
+                            sourceStageMode === 'raw'
                               ? 'code-pill-btn--active'
                               : ''
                           }`}
                           onClick={() => {
-                            setViewMode('code');
                             setSourceStageMode('raw');
                           }}
                         >
@@ -1542,12 +1436,11 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                         <button
                           type="button"
                           className={`code-pill-btn ${
-                            viewMode === 'code' && sourceStageMode === 'split'
+                            sourceStageMode === 'split'
                               ? 'code-pill-btn--active'
                               : ''
                           }`}
                           onClick={() => {
-                            setViewMode('code');
                             setSourceStageMode('split');
                           }}
                         >
@@ -1555,19 +1448,6 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                         </button>
                       </>
                     )}
-                    <button
-                      type="button"
-                      className={`code-pill-btn ${viewMode === 'diff' ? 'code-pill-btn--active' : ''}`}
-                      disabled={versions.length < 2}
-                      title={
-                        versions.length < 2
-                          ? '当前文件仅存在单个快照版本'
-                          : `对比版本变更 (${versions.length})`
-                      }
-                      onClick={() => setViewMode('diff')}
-                    >
-                      Diff
-                    </button>
                   </div>
 
                   <button
@@ -1675,7 +1555,7 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                 </div>
               )}
 
-              {viewMode === 'code' && contentData && (
+              {contentData && (
                 <ProtoReadOnlyCodeViewer
                   filePath={contentData.file.file_path}
                   cleanRelPath={contentData.file.clean_rel_path}
@@ -1705,71 +1585,6 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
                 />
               )}
 
-              {viewMode === 'diff' && (
-                <div className="pgit-diff-wrap">
-                  {versions.length >= 2 && (
-                    <div className="pgit-diff-selectors">
-                      <label className="pgit-inline-field">
-                        <span>基准旧版本 (From)</span>
-                        <select
-                          className="pgit-input"
-                          value={fromVersion}
-                          onChange={(e) => setFromVersion(Number(e.target.value))}
-                        >
-                          {versions.map((v) => (
-                            <option key={`from-${v.version}`} value={v.version}>
-                              v{v.version} ({v.commit_sha?.slice(0, 7) || v.version_tag})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="pgit-inline-field">
-                        <span>目标新版本 (To)</span>
-                        <select
-                          className="pgit-input"
-                          value={toVersion}
-                          onChange={(e) => setToVersion(Number(e.target.value))}
-                        >
-                          {versions.map((v) => (
-                            <option key={`to-${v.version}`} value={v.version}>
-                              v{v.version} ({v.commit_sha?.slice(0, 7) || v.version_tag})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                  )}
-
-                  {diffLoading ? (
-                    <div className="pdoc-empty">正在计算版本间 Commit Diff...</div>
-                  ) : diffData ? (
-                    <ProtoCommitDiffView
-                      filePath={diffData.file.file_path}
-                      fromVersionLabel={`v${diffData.from_version.version} (${
-                        diffData.from_version.commit_sha?.slice(0, 7) ||
-                        diffData.from_version.version_tag ||
-                        'snap'
-                      })`}
-                      toVersionLabel={`v${diffData.to_version.version} (${
-                        diffData.to_version.commit_sha?.slice(0, 7) ||
-                        diffData.to_version.version_tag ||
-                        'snap'
-                      })`}
-                      unifiedDiff={diffData.unified_diff}
-                      addedLines={diffData.added_lines}
-                      deletedLines={diffData.deleted_lines}
-                      commitSummary={
-                        diffData.to_version.commit_message || diffData.to_version.summary
-                      }
-                      authorName={diffData.to_version.author_name}
-                    />
-                  ) : (
-                    <div className="pdoc-empty">
-                      当前文件仅存在单个快照版本，暂无法对比历史 Diff。
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
         </section>

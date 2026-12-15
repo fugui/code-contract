@@ -180,6 +180,10 @@ func TestPoolHTTP_VersionStages(t *testing.T) {
 		t.Fatal(v, err)
 	}
 	post("proto-pipeline/run", params, 200)
+	overview := doProdReq(r, "GET", fmt.Sprintf("/api/proto-pipeline/overview?version_id=%d", dev.ID), admin, pid, nil)
+	if overview.Code != 200 || !strings.Contains(overview.Body.String(), `"private_ref_fetch_enabled":false`) || !strings.Contains(overview.Body.String(), `"active_fingerprint":"`+v.ActiveFingerprint+`"`) {
+		t.Fatal("概览缺少生效指纹或联网开关", overview.Code, overview.Body.String())
+	}
 	def, err := models.ResolveProductVersion(db, pid, 0, false)
 	if err != nil || def.PublishedAt != nil {
 		t.Fatal(def, err)

@@ -41,9 +41,10 @@ import {
 } from './constants';
 import { ModuleUserProvider, useModuleUser } from './context/ModuleUserContext';
 import { ProductProvider, useProductContext } from './context/ProductContext';
-import { resolveModulePath } from './hooks/useModulePath';
+import { resolveModulePath, standaloneLink } from './hooks/useModulePath';
 import { NotificationBell } from './components/NotificationBell';
 import { ProductSwitcher } from './components/ProductSwitcher';
+import { PoolBoundary } from './components/PoolBoundary';
 import { VersionSwitcher } from './components/VersionSwitcher';
 import { WorkspaceUtilityHeader } from './components/WorkspaceUtilityHeader';
 import { contractMenuConfig } from './menu';
@@ -171,7 +172,7 @@ export const ProtoDocsRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ isEm
     const target = `${resolveModulePath(`/proto-catalog${qs ? `?${qs}` : ''}`, Boolean(isEmbedded))}${location.hash || ''}`;
     return <RouteRedirect target={target} />;
   }
-  return <ProtoDocsWorkbenchPage />;
+  return <PoolBoundary><ProtoDocsWorkbenchPage /></PoolBoundary>;
 };
 
 /**
@@ -329,16 +330,16 @@ export const EmbeddedRoutes: React.FC = () => {
       <Route path={`${MODULE_BASE_PATH}/architecture`} element={<ArchitectureRouteWrapper isEmbedded />} />
       <Route path="/proto-docs" element={<ProtoDocsRouteWrapper isEmbedded />} />
       <Route path={`${MODULE_BASE_PATH}/proto-docs`} element={<ProtoDocsRouteWrapper isEmbedded />} />
-      <Route path="/proto-catalog" element={<ProtoCatalogWorkbenchPage />} />
-      <Route path={`${MODULE_BASE_PATH}/proto-catalog`} element={<ProtoCatalogWorkbenchPage />} />
+      <Route path="/proto-catalog" element={<PoolBoundary><ProtoCatalogWorkbenchPage /></PoolBoundary>} />
+      <Route path={`${MODULE_BASE_PATH}/proto-catalog`} element={<PoolBoundary><ProtoCatalogWorkbenchPage /></PoolBoundary>} />
       <Route path="/proto-sources" element={<ProtoSourcesRouteWrapper isEmbedded />} />
       <Route path={`${MODULE_BASE_PATH}/proto-sources`} element={<ProtoSourcesRouteWrapper isEmbedded />} />
-      <Route path="/proto-pipeline" element={<ProtoPipelineWorkbenchPage />} />
-      <Route path={`${MODULE_BASE_PATH}/proto-pipeline`} element={<ProtoPipelineWorkbenchPage />} />
-      <Route path="/proto-governance" element={<ProtoGovernanceWorkbenchPage />} />
-      <Route path={`${MODULE_BASE_PATH}/proto-governance`} element={<ProtoGovernanceWorkbenchPage />} />
-      <Route path="/proto-remediation" element={<ProtoRemediationWorkbenchPage />} />
-      <Route path={`${MODULE_BASE_PATH}/proto-remediation`} element={<ProtoRemediationWorkbenchPage />} />
+      <Route path="/proto-pipeline" element={<PoolBoundary><ProtoPipelineWorkbenchPage /></PoolBoundary>} />
+      <Route path={`${MODULE_BASE_PATH}/proto-pipeline`} element={<PoolBoundary><ProtoPipelineWorkbenchPage /></PoolBoundary>} />
+      <Route path="/proto-governance" element={<PoolBoundary><ProtoGovernanceWorkbenchPage /></PoolBoundary>} />
+      <Route path={`${MODULE_BASE_PATH}/proto-governance`} element={<PoolBoundary><ProtoGovernanceWorkbenchPage /></PoolBoundary>} />
+      <Route path="/proto-remediation" element={<PoolBoundary><ProtoRemediationWorkbenchPage /></PoolBoundary>} />
+      <Route path={`${MODULE_BASE_PATH}/proto-remediation`} element={<PoolBoundary><ProtoRemediationWorkbenchPage /></PoolBoundary>} />
       <Route path="/ci-gates" element={<CIGatesWorkbenchPage />} />
       <Route path={`${MODULE_BASE_PATH}/ci-gates`} element={<CIGatesWorkbenchPage />} />
       <Route path="/schemas" element={<SchemasRouteWrapper isEmbedded />} />
@@ -416,7 +417,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
                   return (
                     <Link
                       key={item.path}
-                      to={item.path}
+                      to={standaloneLink(item.path, location.search)}
                       className={`code-tpl-nav-link ${isActive ? 'code-tpl-nav-link--active' : ''}`}
                     >
                       {renderNavIcon(item.path)}
@@ -487,11 +488,11 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             <Route path="/topology" element={<TopologyWorkbenchPage />} />
             <Route path="/architecture" element={<ArchitectureRouteWrapper />} />
             <Route path="/proto-docs" element={<ProtoDocsRouteWrapper />} />
-            <Route path="/proto-catalog" element={<ProtoCatalogWorkbenchPage />} />
+            <Route path="/proto-catalog" element={<PoolBoundary><ProtoCatalogWorkbenchPage /></PoolBoundary>} />
             <Route path="/proto-sources" element={<ProtoSourcesRouteWrapper />} />
-            <Route path="/proto-pipeline" element={<ProtoPipelineWorkbenchPage />} />
-            <Route path="/proto-governance" element={<ProtoGovernanceWorkbenchPage />} />
-            <Route path="/proto-remediation" element={<ProtoRemediationWorkbenchPage />} />
+            <Route path="/proto-pipeline" element={<PoolBoundary><ProtoPipelineWorkbenchPage /></PoolBoundary>} />
+            <Route path="/proto-governance" element={<PoolBoundary><ProtoGovernanceWorkbenchPage /></PoolBoundary>} />
+            <Route path="/proto-remediation" element={<PoolBoundary><ProtoRemediationWorkbenchPage /></PoolBoundary>} />
             <Route path="/ci-gates" element={<CIGatesWorkbenchPage />} />
             <Route path="/schemas" element={<SchemasRouteWrapper />} />
             <Route path="/agents" element={<AgentManagementPage />} />

@@ -217,22 +217,6 @@ describe('cleanTreeBuilder & GitSourcesWorkbenchPane readOnlyConsumer layout', (
           initialTree={tree}
           initialSelectedFileId={701}
           initialContent={content}
-          initialVersions={[
-            {
-              id: 1,
-              proto_file_id: 701,
-              schema_id: 1,
-              version: 1,
-              version_tag: 'git-0b90fc3',
-              commit_sha: '0b90fc3123456789',
-              content_sha256: 'abc',
-              source_type: 'GIT_SYNC',
-              author_name: 'Sandbox Bot',
-              summary: 'init',
-              is_active: true,
-              created_at: '2026-11-27T08:00:00Z',
-            },
-          ]}
         />
       </StaticRouter>
     );

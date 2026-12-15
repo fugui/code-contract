@@ -73,7 +73,7 @@ export function TaskHome({ data, storageKey, loading }: { data: DashboardOvervie
           {recent.map(item => (
             <ModuleLink key={recentLink(item)} className="cc-home-action" to={recentLink(item)}>
               <span>{recentLabels[item.type]} {item.type === 'doc' ? item.id : '#' + item.id}
-                {item.schema && ' · 契约集 #' + item.schema}</span><ChevronRight size={15} />
+                {item.version && ' · 版本 #' + item.version}{item.schema && ' · 契约集 #' + item.schema}</span><ChevronRight size={15} />
             </ModuleLink>
           ))}
         </section>

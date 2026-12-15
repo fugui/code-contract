@@ -178,6 +178,7 @@ func handlePoolPipeline(c *gin.Context, db *gorm.DB, pid, vid uint, path, action
 		ReconcileRunID: p.ReconcileRunID,
 		PublishRunID:   runID,
 	}
+	req.Progress = poolProgress(GetGlobalSSEBroker(), pid, v.ID)
 	async := !p.WaitSync && (action == "COLLECT" || action == "RUN" || action == "RECONCILE")
 	res, err := submitPoolRun(c.Request.Context(), models.DB, config.AppConfig.Storage, req, async)
 	if err != nil {
@@ -262,5 +263,41 @@ func submitPoolRun(ctx context.Context, db *gorm.DB, st config.StorageSection, r
 		return r.result, r.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+// 将运行状态复制为独立的进度摘要。异步投递不持有数据库模型、错误明细或候选正文。
+func poolProgress(b *SSEBroker, pid, vid uint) func(gitclient.VersionRunResult) {
+	if b == nil {
+		return nil
+	}
+	return func(r gitclient.VersionRunResult) {
+		send := func(name string, data gin.H) {
+			data["product_id"] = pid
+			data["version_id"] = vid
+			b.BroadcastEvent(SSEEvent{Event: name, ProductID: pid, VersionID: vid, Data: data})
+		}
+		if j := r.Sync; j != nil {
+			send("proto_sync_job.progress", gin.H{"job_id": j.ID, "scope": j.Scope, "cache_policy": j.CachePolicy, "status": j.Status, "total_repos": j.TotalRepos, "processed_repos": j.ProcessedRepos, "has_proto_count": j.HasProtoCount, "no_proto_count": j.NoProtoCount, "no_cache_count": j.NoCacheCount, "failed_count": j.FailedCount, "started_at": j.StartedAt, "finished_at": j.FinishedAt})
+		}
+		if v := r.Reconcile; v != nil {
+			send("proto_pool_reconcile.progress", gin.H{"run_id": v.ID, "status": v.Status, "stage": "RECONCILE", "service_count": v.ServiceCount, "closure_count": v.ClosureFileCount, "auto_fix_count": v.AutoFixCount, "conflict_count": v.ConflictCount, "quarantined_count": v.QuarantinedCount})
+		}
+		if v := r.Publish; v != nil {
+			send("proto_publish.progress", gin.H{"run_id": v.ID, "status": v.Status, "stage": "PUBLISH", "total_bundles": v.TotalBundles, "processed_bundles": v.PublishedCount + v.SkippedCount, "published_count": v.PublishedCount, "skipped_count": v.SkippedCount, "breaking_blocked_count": v.BreakingBlockedCount, "failed_count": v.FailedCount})
+		}
+		if p := r.Pipeline; p != nil {
+			data := gin.H{"pipeline_run_id": p.ID, "from_stage": p.FromStage, "current_stage": p.CurrentStage, "status": p.Status, "trigger_source": p.TriggerSource, "started_at": p.StartedAt, "finished_at": p.FinishedAt}
+			if p.SyncJobID != nil {
+				data["sync_job_id"] = *p.SyncJobID
+			}
+			if p.ReconcileRunID != nil {
+				data["reconcile_run_id"] = *p.ReconcileRunID
+			}
+			if p.PublishRunID != nil {
+				data["publish_run_id"] = *p.PublishRunID
+			}
+			send("proto_pipeline.progress", data)
+		}
 	}
 }
