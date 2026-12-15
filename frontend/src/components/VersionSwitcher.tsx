@@ -8,6 +8,7 @@ import { useModuleUser } from '../context/ModuleUserContext';
 import { chooseVersion, versionParams, type ProductVersion, type VersionChange, type VersionList } from '../context/versionScope';
 import { isContractPage } from '../context/poolStore';
 import { useToast } from '../utils/toast';
+import { VersionComparison } from './VersionComparison';
 import { VersionOverrides } from './VersionOverrides';
 import './VersionSwitcher.css';
 
@@ -90,6 +91,7 @@ function ProductVersions({ pid }: { pid: number }) {
   const [data, setData] = useState<VersionList>();
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [comparing, setComparing] = useState(false);
   const [showOverrides, setShowOverrides] = useState(false);
   const [mode, setMode] = useState<'new' | 'edit'>();
   const requestEpoch = useRef(0);
@@ -156,6 +158,12 @@ function ProductVersions({ pid }: { pid: number }) {
         <button type="button" className="btn btn-secondary" onClick={() => setShowOverrides(true)}>分支预览</button>
         <Drawer open={showOverrides} title={`单仓覆写与预览 · ${selected.version_code}`} width="min(94vw, 940px)" onClose={() => setShowOverrides(false)}>
           {showOverrides && <VersionOverrides key={selected.id} version={selected} editable={!!canEdit && selected.status === 'ACTIVE'} onSave={() => setRefresh((n) => n + 1)} />}
+        </Drawer>
+      </>}
+      {selected && data.writable && <>
+        <button type="button" className="btn btn-secondary" onClick={() => { setRefresh((n) => n + 1); setComparing(true); }}>比较版本</button>
+        <Drawer open={comparing} title="比较当前发布的契约" width="min(92vw, 760px)" onClose={() => setComparing(false)}>
+          {comparing && <VersionComparison current={selected} key={selected.id} items={data.items} />}
         </Drawer>
       </>}
       {canEdit && <>

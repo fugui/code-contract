@@ -280,6 +280,7 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
                       >
                         {run.gate_run_no}
                       </button>
+                      {run.version_id && <div className="cgr-muted">契约版本 #{run.version_id}</div>}
                       <div className="cgr-muted">
                         策略: {run.csg_strategy || 'PASSTHROUGH'} · HTTP {run.http_status || '-'}
                       </div>
@@ -439,6 +440,10 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
             )}
 
             <div className="cgr-meta-grid">
+              <div className="cgr-meta-item">
+                <span className="cgr-meta-item__label">契约版本与解码指纹</span>
+                <span>{selectedDetail.version_id ? '#' + selectedDetail.version_id : '历史流水'} · <code>{selectedDetail.decoder_fingerprint || '无指纹'}</code></span>
+              </div>
               <div className="cgr-meta-item">
                 <span className="cgr-meta-item__label">目标标准进程</span>
                 <span>

@@ -61,3 +61,26 @@ export function overrideApi(version: Pick<ProductVersion, 'id' | 'product_id'>, 
     }),
   };
 }
+
+export interface ContractChange {
+  service_name: string;
+  operation?: string;
+  change: 'ADDED' | 'REMOVED' | 'MODIFIED';
+  request_changed?: boolean;
+  response_changed?: boolean;
+  streaming_changed?: boolean;
+}
+type PublishedVersion = { version_id: number; fingerprint: string };
+export interface Comparison {
+  left: PublishedVersion;
+  right: PublishedVersion;
+  services: ContractChange[];
+  methods: ContractChange[];
+}
+
+export function compareVersions(left: ProductVersion, rightId: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ left_version_id: String(left.id), right_version_id: String(rightId) });
+  return apiRequest<Comparison>('/product-versions/diff?' + query, {
+    signal, headers: { 'X-Product-Id': String(left.product_id) },
+  });
+}

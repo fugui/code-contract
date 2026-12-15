@@ -113,6 +113,8 @@ func resourceVersion(c *gin.Context, db *gorm.DB, pid uint, path string) (uint, 
 		row, key, param = &models.RemediationPlan{}, "plan_id", "plan_id"
 	case strings.HasPrefix(path, "breaking-change-events/:"):
 		row = &models.BreakingChangeEvent{}
+	case strings.HasPrefix(path, "ci-gate-runs/:"):
+		row = &models.CIGateRun{}
 	case strings.HasPrefix(path, "mr-check-runs/:"):
 		row = &models.MRCheckRun{}
 	default:
@@ -167,7 +169,7 @@ func (w *poolResponse) Flush()      {}
 
 func poolRoute(path string) bool {
 	group, _, _ := strings.Cut(path, "/")
-	return strings.HasPrefix(group, "proto-") || group == "git-repos" || group == "check-reports" || path == "dashboard/overview" || path == "arch/proto-services/claimable" || strings.HasPrefix(path, "arch/binding-recommendations") || group == "catalog" || group == "remediation" || group == "breaking-change-events" || group == "mr-check-runs" || path == "topology/schema-imports"
+	return strings.HasPrefix(group, "proto-") || group == "git-repos" || group == "check-reports" || path == "dashboard/overview" || path == "arch/proto-services/claimable" || strings.HasPrefix(path, "arch/binding-recommendations") || group == "catalog" || group == "remediation" || group == "breaking-change-events" || group == "ci-gate-runs" || group == "mr-check-runs" || path == "topology/schema-imports"
 }
 
 func retiredPoolOperation(method, path string) bool {

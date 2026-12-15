@@ -13,6 +13,8 @@ export type CIGateStatus =
 export interface CIGateRunDTO {
   id: number;
   gate_run_no: string;
+  version_id?: number;
+  decoder_fingerprint?: string;
   arch_process_id: number;
   env_agent_id: number;
   arch_process_name: string;

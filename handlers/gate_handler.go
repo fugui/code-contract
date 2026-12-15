@@ -28,6 +28,7 @@ var ciGateRunSeq atomic.Uint64
 
 // GateEvaluateReq CI/CD 自动化门禁评估入参 (ADR-14, M17, F-27, ADR-32 M49)
 type GateEvaluateReq struct {
+	VersionID           uint    `json:"version_id,omitempty"`
 	TargetArchProcessID uint64  `json:"target_arch_process_id" binding:"required"`
 	EnvAgentID          uint64  `json:"env_agent_id" binding:"required"`
 	GoldenSuiteID       *uint64 `json:"golden_suite_id,omitempty"`
@@ -58,14 +59,16 @@ type GateFailedItemDTO struct {
 
 // GateEvaluateResp 门禁评估响应报文
 type GateEvaluateResp struct {
-	GateStatus     string                          `json:"gate_status"`
-	TaskID         uint64                          `json:"task_id"`
-	ViolationCount int                             `json:"violation_count"`
-	PassedRequests int                             `json:"passed_requests"`
-	TotalRequests  int                             `json:"total_requests"`
-	Violations     []topology.ObservedViolationDTO `json:"violations,omitempty"`
-	FailedItems    []GateFailedItemDTO             `json:"failed_items,omitempty"`
-	MarkdownReport string                          `json:"markdown_report"`
+	VersionID          uint                            `json:"version_id,omitempty"`
+	DecoderFingerprint string                          `json:"decoder_fingerprint,omitempty"`
+	GateStatus         string                          `json:"gate_status"`
+	TaskID             uint64                          `json:"task_id"`
+	ViolationCount     int                             `json:"violation_count"`
+	PassedRequests     int                             `json:"passed_requests"`
+	TotalRequests      int                             `json:"total_requests"`
+	Violations         []topology.ObservedViolationDTO `json:"violations,omitempty"`
+	FailedItems        []GateFailedItemDTO             `json:"failed_items,omitempty"`
+	MarkdownReport     string                          `json:"markdown_report"`
 }
 
 func truncateGateField(val string, maxLen int) string {
@@ -78,6 +81,11 @@ func truncateGateField(val string, maxLen int) string {
 
 // EvaluateGate 同步阻塞式自动化强阻断门禁评估 POST /api/gates/evaluate (CIOrAdminGuard)
 func EvaluateGate(c *gin.Context) {
+	vid, err := requestVersion(c)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
 	var req GateEvaluateReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误: " + err.Error()})
@@ -117,13 +125,15 @@ func EvaluateGate(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
+	if vid == 0 {
+		vid = req.VersionID
+	}
 	// M49: 入参基本合法后立即持久化 RUNNING 流水记录，defer 确保全部前置拦截与终态必落库
 	gateRun := models.CIGateRun{
 		ProductID:       productID,
 		GateRunNo:       fmt.Sprintf("CGR-%d-%d", startedAt.UnixMilli(), ciGateRunSeq.Add(1)),
 		ArchProcessID:   req.TargetArchProcessID,
 		EnvAgentID:      req.EnvAgentID,
-		GoldenSuiteID:   req.GoldenSuiteID,
 		AgentScope:      models.ScopeShared,
 		CSGStrategy:     truncateGateField(csgStrategy, 24),
 		CSGAddr:         truncateGateField(req.CSGAddr, 255),
@@ -136,13 +146,13 @@ func EvaluateGate(c *gin.Context) {
 		IsCIToken:       isCIToken,
 		StartedAt:       startedAt,
 	}
-	gateRunCreated := false
-	if models.DB != nil {
-		if err := models.DB.WithContext(c.Request.Context()).Create(&gateRun).Error; err == nil {
-			gateRunCreated = true
-		}
+	selected, err := startGate(models.DB.WithContext(c.Request.Context()), vid, &gateRun)
+	if err != nil {
+		versionError(c, err)
+		return
 	}
-
+	buffered := &poolResponse{ResponseWriter: c.Writer, code: 200}
+	c.Writer = buffered
 	type gateFinalState struct {
 		GateStatus      string
 		RejectCode      string
@@ -160,15 +170,12 @@ func EvaluateGate(c *gin.Context) {
 		MarkdownReport  string
 	}
 	finalState := gateFinalState{
-		GateStatus:    models.CIGateStatusError,
-		HTTPStatus:    http.StatusInternalServerError,
-		AgentScope:    models.ScopeShared,
-		GoldenSuiteID: req.GoldenSuiteID,
+		GateStatus: models.CIGateStatusError,
+		HTTPStatus: http.StatusInternalServerError,
+		AgentScope: gateRun.AgentScope, AgentOwnerID: gateRun.AgentOwnerID,
 	}
 	defer func() {
-		if !gateRunCreated || models.DB == nil {
-			return
-		}
+		c.Writer = buffered.ResponseWriter
 		finishedAt := time.Now()
 		durationMs := finishedAt.Sub(startedAt).Milliseconds()
 		if durationMs < 0 {
@@ -176,8 +183,8 @@ func EvaluateGate(c *gin.Context) {
 		}
 		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = models.DB.WithContext(saveCtx).Model(&models.CIGateRun{}).
-			Where("id = ?", gateRun.ID).
+		result := models.DB.WithContext(saveCtx).Model(&models.CIGateRun{}).
+			Where("id = ? AND gate_status=? AND version_id=?", gateRun.ID, models.CIGateStatusRunning, gateRun.VersionID).
 			Updates(map[string]interface{}{
 				"gate_status":       finalState.GateStatus,
 				"reject_code":       finalState.RejectCode,
@@ -196,8 +203,38 @@ func EvaluateGate(c *gin.Context) {
 				"markdown_report":   finalState.MarkdownReport,
 				"finished_at":       &finishedAt,
 				"updated_at":        finishedAt,
-			}).Error
+			})
+		if result.Error != nil || result.RowsAffected != 1 {
+			if result.Error != nil {
+				c.Error(result.Error)
+				// 终态报告或关联资源不可写时，仅保留最小失败信息，由启动对账兜底。
+				if e := models.DB.WithContext(saveCtx).Model(&models.CIGateRun{}).Where("id=? AND version_id=? AND gate_status=?", gateRun.ID, gateRun.VersionID, models.CIGateStatusRunning).Updates(map[string]any{
+					"gate_status": models.CIGateStatusError, "http_status": 500, "error_message": "门禁结论写入失败", "finished_at": finishedAt,
+				}).Error; e != nil {
+					c.Error(e)
+				}
+			}
+			c.JSON(500, gin.H{"error": "门禁结论写入失败，请重新评估"})
+			return
+		}
+		if !buffered.Written() {
+			return
+		}
+		c.Writer.WriteHeader(buffered.code)
+		if _, err := buffered.body.WriteTo(c.Writer); err != nil {
+			c.Error(err)
+		}
 	}()
+	rejectVersion := func(err error) {
+		finalState.GateStatus = models.CIGateStatusRejected
+		finalState.HTTPStatus = 409
+		finalState.RejectCode = "VERSION_CONFLICT"
+		if errors.Is(err, diff.ErrReplayContract) {
+			finalState.RejectCode = "REPLAY_CONTRACT_INCOMPATIBLE"
+		}
+		finalState.ErrorMessage = err.Error()
+		c.JSON(409, gin.H{"gate_status": finalState.GateStatus, "code": finalState.RejectCode, "error": err.Error(), "version_id": selected.ID, "decoder_fingerprint": selected.ActiveFingerprint})
+	}
 
 	// 1. 校验目标标准架构进程是否存在
 	var archProc models.ArchProcess
@@ -252,6 +289,19 @@ func EvaluateGate(c *gin.Context) {
 		return
 	}
 
+	sched := GetGlobalReplayScheduler()
+	if selected.ID != 0 && sched != nil {
+		sched, err = sched.ForGate(c.Request.Context(), &agent, selected)
+		if err != nil {
+			if errors.Is(err, models.ErrVersionConflict) || errors.Is(err, diff.ErrReplayContract) {
+				rejectVersion(err)
+				return
+			}
+			finalState.ErrorMessage = "门禁解码器加载失败"
+			c.JSON(500, gin.H{"error": finalState.ErrorMessage})
+			return
+		}
+	}
 	if agent.Status != models.AgentStatusOnline {
 		finalState.GateStatus = models.CIGateStatusGatedEnvNotReady
 		finalState.HTTPStatus = http.StatusServiceUnavailable
@@ -298,7 +348,7 @@ func EvaluateGate(c *gin.Context) {
 	// 4. 解析或定位黄金契约套件
 	var suite models.GoldenSuite
 	if req.GoldenSuiteID != nil && *req.GoldenSuiteID > 0 {
-		if err := applyProductScope(models.DB, productID).Where("id = ?", *req.GoldenSuiteID).First(&suite).Error; err != nil {
+		if err := applyProductScope(models.DB, productID).Where("id = ? AND arch_process_id=? AND status=?", *req.GoldenSuiteID, req.TargetArchProcessID, models.GoldenSuiteStatusActive).First(&suite).Error; err != nil {
 			finalState.GateStatus = models.CIGateStatusSuiteNotFound
 			finalState.HTTPStatus = http.StatusNotFound
 			finalState.ErrorMessage = "指定的黄金契约套件不存在"
@@ -319,9 +369,13 @@ func EvaluateGate(c *gin.Context) {
 	finalState.GoldenSuiteID = &suiteIDCopy
 
 	var itemCount int64
-	models.DB.Model(&models.GoldenSuiteItem{}).
+	if err := models.DB.Model(&models.GoldenSuiteItem{}).
 		Where("suite_id = ? AND item_status = ?", suite.ID, models.GoldenItemStatusActive).
-		Count(&itemCount)
+		Count(&itemCount).Error; err != nil {
+		finalState.ErrorMessage = "读取黄金套件用例失败"
+		c.JSON(500, gin.H{"error": finalState.ErrorMessage})
+		return
+	}
 	if itemCount == 0 {
 		finalState.GateStatus = models.CIGateStatusRejected
 		finalState.RejectCode = models.CIGateRejectSuiteEmpty
@@ -354,7 +408,6 @@ func EvaluateGate(c *gin.Context) {
 		waitLeaseSec = 300
 	}
 
-	sched := GetGlobalReplayScheduler()
 	if sched == nil {
 		finalState.GateStatus = models.CIGateStatusError
 		finalState.RejectCode = models.CIGateRejectSchedulerNotReady
@@ -375,6 +428,7 @@ func EvaluateGate(c *gin.Context) {
 		timeoutSec*1000,
 		waitLeaseSec,
 		diff.GoldenSuiteExecOptions{
+			VersionID:        selected.ID,
 			CSGStrategy:      req.CSGStrategy,
 			CSGAddr:          req.CSGAddr,
 			ExplicitDialAddr: req.ExplicitDialAddr,
@@ -389,6 +443,10 @@ func EvaluateGate(c *gin.Context) {
 		finalState.TotalRequests = task.TotalRequests
 	}
 	if err != nil {
+		if errors.Is(err, models.ErrVersionConflict) || errors.Is(err, diff.ErrReplayContract) {
+			rejectVersion(err)
+			return
+		}
 		var csgConflict *diff.CSGConflictError
 		if errors.As(err, &csgConflict) {
 			finalState.GateStatus = models.CIGateStatusRejected
@@ -492,7 +550,12 @@ func EvaluateGate(c *gin.Context) {
 			sandboxSubs = sbReport.SandboxSubscribedSvcs
 		}
 	}
-	violations, _ := topology.VerifyProcessObservedCallsWithSandbox(c.Request.Context(), models.DB, req.TargetArchProcessID, observedCalls, sandboxSubs)
+	violations, verifyErr := topology.VerifyProcessObservedCallsWithSandbox(c.Request.Context(), models.DB, req.TargetArchProcessID, observedCalls, sandboxSubs)
+	if verifyErr != nil {
+		finalState.ErrorMessage = "架构一致性核验未完成"
+		c.JSON(500, gin.H{"error": finalState.ErrorMessage})
+		return
+	}
 
 	host := c.Request.Host
 	if host == "" {
@@ -518,6 +581,7 @@ func EvaluateGate(c *gin.Context) {
 			map[string]interface{}{"gate_status": "GATED_VIOLATION", "task_id": task.ID, "violations": len(violations)},
 		)
 		c.JSON(http.StatusUnprocessableEntity, GateEvaluateResp{
+			VersionID: task.VersionID, DecoderFingerprint: task.DecoderFingerprint,
 			GateStatus:     "GATED_VIOLATION",
 			TaskID:         task.ID,
 			ViolationCount: len(violations),
@@ -533,8 +597,12 @@ func EvaluateGate(c *gin.Context) {
 	// 第二关：黄金契约套件防劣化强阻断 (422 GATED_BREAKING_DIFF)
 	if task.ResultStatus != models.ReplayResultPass {
 		var replayItems []models.ReplayItem
-		_ = models.DB.Where("task_id = ? AND result_status <> ?", task.ID, models.ReplayResultPass).
-			Order("seq_no ASC").Find(&replayItems).Error
+		if err := models.DB.Where("task_id = ? AND result_status <> ?", task.ID, models.ReplayResultPass).
+			Order("seq_no ASC").Find(&replayItems).Error; err != nil {
+			finalState.ErrorMessage = "无法读取门禁回归明细"
+			c.JSON(500, gin.H{"error": finalState.ErrorMessage})
+			return
+		}
 
 		var failedItems []GateFailedItemDTO
 		for _, it := range replayItems {
@@ -550,7 +618,7 @@ func EvaluateGate(c *gin.Context) {
 				ResultStatus:   it.ResultStatus,
 				BaselineStatus: uint64(it.BaselineStatus),
 				ActualStatus:   uint64(it.ActualStatus),
-				FieldDiffs:     fds,
+				FieldDiffs:     fds, ErrorMessage: it.ErrorMessage,
 			})
 		}
 
@@ -571,6 +639,7 @@ func EvaluateGate(c *gin.Context) {
 			map[string]interface{}{"gate_status": "GATED_BREAKING_DIFF", "task_id": task.ID, "failed_items": len(failedItems)},
 		)
 		c.JSON(http.StatusUnprocessableEntity, GateEvaluateResp{
+			VersionID: task.VersionID, DecoderFingerprint: task.DecoderFingerprint,
 			GateStatus:     "GATED_BREAKING_DIFF",
 			TaskID:         task.ID,
 			ViolationCount: 0,
@@ -601,6 +670,7 @@ func EvaluateGate(c *gin.Context) {
 		map[string]interface{}{"gate_status": "PASSED", "task_id": task.ID, "total_requests": task.TotalRequests},
 	)
 	c.JSON(http.StatusOK, GateEvaluateResp{
+		VersionID: task.VersionID, DecoderFingerprint: task.DecoderFingerprint,
 		GateStatus:     "PASSED",
 		TaskID:         task.ID,
 		ViolationCount: 0,
@@ -666,5 +736,47 @@ func renderMarkdownReport(
 		sb.WriteString(fmt.Sprintf("> 🔗 [点击直达 Code-Contract 调用链分析台排查根因](%s)\n", callChainURL))
 	}
 
+	if task.VersionID > 0 {
+		fmt.Fprintf(&sb, "\n契约版本 #%d · 解码指纹 `%s`\n", task.VersionID, task.DecoderFingerprint)
+	}
 	return sb.String()
+}
+
+// startGate 在产品锁内登记任务，归档检查和默认切换可立即看见已固定的版本。
+// 不写入尚未验证的套件外键。环境为私有时，连运行中的流水也仅限所有者和管理员可见。
+func startGate(db *gorm.DB, requested uint, run *models.CIGateRun) (v models.ProductVersion, err error) {
+	ready, err := models.PoolWritesReady(db)
+	if err != nil {
+		return v, err
+	}
+	create := func(tx *gorm.DB) error {
+		if ready {
+			selected, e := models.ResolveProductVersion(tx, run.ProductID, requested, true)
+			if e != nil {
+				return e
+			}
+			v = selected
+			run.VersionID = v.ID
+			run.DecoderFingerprint = v.ActiveFingerprint
+		} else if requested != 0 {
+			return models.ErrVersionConflict
+		}
+		var agent models.Agent
+		if e := tx.Select("scope,owner_id").Where("id=? AND product_id=?", run.EnvAgentID, run.ProductID).Limit(1).Find(&agent).Error; e != nil {
+			return e
+		}
+		if agent.Scope == models.ScopePrivate {
+			run.AgentScope = models.ScopePrivate
+			if agent.OwnerID != nil {
+				run.AgentOwnerID = *agent.OwnerID
+			}
+		}
+		return tx.Create(run).Error
+	}
+	if ready {
+		err = models.WithProductLock(db, run.ProductID, create)
+	} else {
+		err = create(db)
+	}
+	return v, err
 }

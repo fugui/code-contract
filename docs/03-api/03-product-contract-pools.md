@@ -51,5 +51,6 @@
 - `POST /rpc-records/:id/redecode` 先校验原录制读取权限。可传同产品目标 `version_id`，否则用录制时版本的当前契约。旧数据无版本时提示使用产品默认。返回实际版本、解码结果和状态，不修改原记录。
 - `POST /replay-tasks`、`/replay-tasks/mutate-debug`、`/golden-suites/:id/execute` 与 `/golden-suites/:id/execute-drafts` 按目标 Agent 固定契约，返回 `version_id` 和 `decoder_fingerprint`。显式目标冲突、预检发现方法缺失或报文不兼容返回 409，执行中不兼容按失败记录。
 - `POST /replay-tasks/:id/rediff` 以指定 `version_id` 的当前契约重比，省略使用产品默认。返回独立任务，`rediff_of_task_id` 指向原任务。无须占用 Agent，不修改原任务、原报文或黄金期望。
-- CI 记录实际版本和指纹，方法缺失或不兼容明确失败。MR 按目标分支返回逐池结论及汇总，无匹配单列。
-- `GET /product-versions/diff?left_version_id=1&right_version_id=2` 要求同产品不同版本且两侧已发布。返回两侧当前指纹及从左到右新增、删除、变更的服务与方法。已发布空池是有效基线。
+- `POST /gates/evaluate` 的 `version_id` 省略使用凭据所属产品默认。CI 只允许共享 Agent，所选版本与 Agent 的有效版本不符返回 409。结果与 `GET /ci-gate-runs` 台账包含 `version_id`、`decoder_fingerprint`，方法缺失或不兼容明确失败。详情按流水 ID 确定所属池，显式冲突返回 404。
+- MR 按目标分支返回逐池结论及汇总，无匹配单列。
+- `GET /product-versions/diff?left_version_id=1&right_version_id=2` 要求同产品不同版本且两侧已发布。返回两侧当前指纹及从左到右新增、删除、变更的服务与方法。已发布空池是有效基线。`left`、`right` 各含 `version_id` 和 `fingerprint`。`services` 和 `methods` 以 `service_name`、`operation` 标识，`change` 取 `ADDED`、`REMOVED` 或 `MODIFIED`。同版本或缺少参数返回 400，跨产品返回 404，未发布返回 409。

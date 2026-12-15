@@ -174,3 +174,26 @@ func PreviewProductVersion(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, m)
 }
+
+func CompareProductVersions(c *gin.Context) {
+	var ids [2]uint
+	for i, key := range []string{"left_version_id", "right_version_id"} {
+		values := c.QueryArray(key)
+		if len(values) != 1 {
+			versionError(c, models.ErrInvalidVersion)
+			return
+		}
+		n, err := strconv.ParseUint(values[0], 10, 63)
+		if err != nil || n == 0 {
+			versionError(c, models.ErrInvalidVersion)
+			return
+		}
+		ids[i] = uint(n)
+	}
+	out, err := versions.Compare(models.DB.WithContext(c.Request.Context()), GetProductID(c), ids[0], ids[1])
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}

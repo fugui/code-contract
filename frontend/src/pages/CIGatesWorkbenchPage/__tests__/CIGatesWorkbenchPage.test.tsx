@@ -28,7 +28,7 @@ vi.mock('@code/common', async () => {
 });
 
 const blockedRun: CIGateRunDTO = {
-  id: 88,
+  id: 88, version_id: 12, decoder_fingerprint: 'dev-contract-011',
   gate_run_no: 'CGR-20261129-0088',
   arch_process_id: 12,
   env_agent_id: 5,
@@ -88,6 +88,8 @@ describe('CIGatesWorkbenchPage (/ci-gates) Suite', () => {
     );
 
     expect(html).toContain('CI 回归门禁');
+    expect(html).toContain('契约版本 #12');
+    expect(html).toContain('dev-contract-011');
     expect(html).toContain('CGR-20261129-0088');
     expect(html).toContain('订单核心进程 (sut-order)');
     expect(html).toContain('arch/order-service');

@@ -100,6 +100,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		prodAdmin := protected.Group("")
 		prodAdmin.Use(requireAdmin, ProductContextMiddleware(), poolScopeMiddleware)
 		prod.GET("/product-versions", ListProductVersions)
+		prod.GET("/product-versions/diff", CompareProductVersions)
 		prodAdmin.POST("/product-versions", CreateProductVersion)
 		prodAdmin.PATCH("/product-versions/:id", PatchProductVersion)
 		prod.GET("/product-versions/:id/overrides", GetVersionOverrides)

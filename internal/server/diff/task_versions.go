@@ -44,6 +44,23 @@ func (s *ReplayScheduler) ForAgent(ctx context.Context, agent *models.Agent, req
 	if err != nil {
 		return nil, err
 	}
+	return s.freezeForAgent(db, agent, v)
+}
+
+// ForGate 复用门禁入口已确定的默认版本，避免等候期间切换默认后改用另一池。
+func (s *ReplayScheduler) ForGate(ctx context.Context, agent *models.Agent, v models.ProductVersion) (*ReplayScheduler, error) {
+	if agent == nil || agent.Scope != models.ScopeShared || agent.ProductID != v.ProductID || v.ID == 0 || v.Status != models.VersionActive ||
+		(agent.BoundVersionID == nil && !v.IsDefault) || (agent.BoundVersionID != nil && *agent.BoundVersionID != v.ID) {
+		return nil, fmt.Errorf("所选版本与目标 Agent 不一致: %w", models.ErrVersionConflict)
+	}
+	pinned, err := s.freezeForAgent(s.db.WithContext(ctx), agent, v)
+	if err == nil && pinned.TaskContract(agent.ProductID).Fingerprint != v.ActiveFingerprint {
+		return nil, fmt.Errorf("门禁启动期间发生发布，请重试: %w", models.ErrVersionConflict)
+	}
+	return pinned, err
+}
+
+func (s *ReplayScheduler) freezeForAgent(db *gorm.DB, agent *models.Agent, v models.ProductVersion) (*ReplayScheduler, error) {
 	frozen, err := decoder.LoadVersion(db, agent.ProductID, v.ID)
 	if err != nil {
 		return nil, err
