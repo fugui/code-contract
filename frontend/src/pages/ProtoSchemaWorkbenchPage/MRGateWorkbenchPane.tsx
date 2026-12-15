@@ -516,6 +516,7 @@ export const MRGateWorkbenchPane: React.FC<MRGateWorkbenchPaneProps> = ({
                           <span>
                             {run.source_branch} → {run.target_branch}
                           </span>
+                          {!!run.version_id && <span title={run.baseline_fingerprint}>契约版本 #{run.version_id}</span>}
                           <code className="pgit-commit-pill">{run.head_commit_sha.slice(0, 8)}</code>
                           <span>作者: {run.author_username || '-'}</span>
                         </div>
@@ -677,6 +678,7 @@ export const MRGateWorkbenchPane: React.FC<MRGateWorkbenchPaneProps> = ({
                 </span>
                 <span className="code-badge code-badge-neutral">{selectedDetail.event_phase}</span>
                 <code className="pgit-commit-pill">head: {selectedDetail.head_commit_sha.slice(0, 10)}</code>
+                {!!selectedDetail.version_id && <span>契约版本 #{selectedDetail.version_id} · 基线 <code>{selectedDetail.baseline_fingerprint || '尚未发布'}</code></span>}
                 {selectedDetail.remote_comment_id && (
                   <span className="pgit-muted">远端 Bot 原位评论 ID: {selectedDetail.remote_comment_id}</span>
                 )}

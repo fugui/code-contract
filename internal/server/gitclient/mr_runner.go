@@ -102,6 +102,16 @@ func (r *MRGateRunner) broadcastMREvent(productID uint, eventType string, data a
 	if r == nil || r.broadcaster == nil {
 		return
 	}
+	if vid := models.PoolID(r.db); vid != 0 {
+		evt := hub.UserSSEEvent{Event: eventType, ProductID: productID, VersionID: vid, Data: data}
+		switch b := r.broadcaster.(type) {
+		case interface{ BroadcastEvent(hub.UserSSEEvent) }:
+			b.BroadcastEvent(evt)
+		case *hub.SSEBroker:
+			b.Dispatch(evt)
+		}
+		return
+	}
 	if pb, ok := r.broadcaster.(hub.ProductEventBroadcaster); ok {
 		pb.BroadcastForProduct(productID, eventType, data)
 		return
@@ -150,10 +160,27 @@ func (r *MRGateRunner) CreateOrGetCheckRun(ctx context.Context, in MRExecuteInpu
 	}
 
 	var existing models.MRCheckRun
-	findErr := r.db.WithContext(ctx).
-		Where("git_repo_id = ? AND COALESCE(bundle_id, 0) = ? AND event_phase = ? AND head_commit_sha = ? AND target_head_sha = ?",
-			in.Repo.ID, bundleIDOrZero, phase, headSHA, targetSHA).
-		First(&existing).Error
+	var baseline string
+	vid := models.PoolID(r.db)
+	if vid != 0 {
+		if in.Repo.VersionID != vid {
+			return nil, false, models.ErrVersionConflict
+		}
+		if err := r.db.WithContext(ctx).Model(&models.ProductVersion{}).Where("id=?", vid).Select("active_fingerprint").Take(&baseline).Error; err != nil {
+			return nil, false, err
+		}
+	}
+	lookup := func(out *models.MRCheckRun) error {
+		q := r.db.WithContext(ctx).Where("git_repo_id=? AND COALESCE(bundle_id,0)=? AND event_phase=? AND head_commit_sha=? AND target_head_sha=?", in.Repo.ID, bundleIDOrZero, phase, headSHA, targetSHA)
+		if vid != 0 {
+			q = q.Where("mr_iid=? AND target_branch=? AND baseline_fingerprint=?", in.MRIID, in.TargetBranch, baseline)
+		}
+		return q.First(out).Error
+	}
+	findErr := lookup(&existing)
+	if findErr != nil && !errors.Is(findErr, gorm.ErrRecordNotFound) {
+		return nil, false, findErr
+	}
 	if findErr == nil && existing.ID > 0 {
 		return &existing, true, nil
 	}
@@ -185,6 +212,7 @@ func (r *MRGateRunner) CreateOrGetCheckRun(ctx context.Context, in MRExecuteInpu
 
 	pid := resolveMRProductID(in.Repo, in.Bundle, nil)
 	run := &models.MRCheckRun{
+		BaselineFingerprint:   baseline,
 		ProductID:             pid,
 		GitRepoID:             in.Repo.ID,
 		BundleID:              bundleIDPtr,
@@ -209,10 +237,7 @@ func (r *MRGateRunner) CreateOrGetCheckRun(ctx context.Context, in MRExecuteInpu
 	if createErr := r.db.WithContext(ctx).Create(run).Error; createErr != nil {
 		// 并发竞态下若已被另一个 worker 插入，重新查询返回既有记录
 		var raced models.MRCheckRun
-		if qErr := r.db.WithContext(ctx).
-			Where("git_repo_id = ? AND COALESCE(bundle_id, 0) = ? AND event_phase = ? AND head_commit_sha = ? AND target_head_sha = ?",
-				in.Repo.ID, bundleIDOrZero, phase, headSHA, targetSHA).
-			First(&raced).Error; qErr == nil && raced.ID > 0 {
+		if qErr := lookup(&raced); qErr == nil && raced.ID > 0 {
 			return &raced, true, nil
 		}
 		return nil, false, createErr
@@ -231,6 +256,23 @@ func (r *MRGateRunner) CreateAndExecuteBundleRun(ctx context.Context, in MRExecu
 		return run, nil
 	}
 	return r.ExecuteCheckRun(ctx, run.ID, in.PatchFiles, false)
+}
+
+func (r *MRGateRunner) checkBaseline(ctx context.Context, run *models.MRCheckRun) error {
+	if run.VersionID == 0 {
+		return nil
+	}
+	if models.PoolID(r.db) != run.VersionID {
+		return models.ErrVersionConflict
+	}
+	var n int64
+	if err := r.db.WithContext(ctx).Model(&models.ProductVersion{}).Where("id=? AND product_id=? AND status=? AND active_fingerprint=?", run.VersionID, run.ProductID, models.VersionActive, run.BaselineFingerprint).Count(&n).Error; err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("MR 契约基线已切换，请重新触发检查: %w", models.ErrVersionConflict)
+	}
+	return nil
 }
 
 // ExecuteCheckRun 执行指定 MRCheckRun 的四合一流水线：
@@ -259,6 +301,9 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 		return nil, ErrGitRepoNotFound
 	}
 
+	if err := r.checkBaseline(ctx, &run); err != nil {
+		return nil, err
+	}
 	pid := resolveMRProductID(&repo, nil, &run)
 	var bundle models.GitProtoBundle
 	if run.BundleID != nil && *run.BundleID > 0 {
@@ -316,6 +361,16 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 	}
 
 	// Step 1: 合并 DB 目标分支活跃基线 + MR 变更补丁生成完整内存虚拟树
+	if run.VersionID != 0 {
+		if len(effectivePatches) == 0 {
+			return r.failRunWithCompileError(ctx, &run, &repo, &bundle, startedAt, nil, "未取得 MR 提交内容，无法检查")
+		}
+		for _, p := range effectivePatches {
+			if !strings.EqualFold(p.ChangeType, MRChangeDeleted) && strings.HasSuffix(p.effectiveNewPath(), ".proto") && strings.TrimSpace(p.Content) == "" {
+				return r.failRunWithCompileError(ctx, &run, &repo, &bundle, startedAt, nil, "MR 变更缺少 Proto 正文")
+			}
+		}
+	}
 	virtualTree, changedFiles, vtErr := BuildMRVirtualTree(r.db, &bundle, effectivePatches)
 	if vtErr != nil {
 		return r.failRunWithCompileError(ctx, &run, &repo, &bundle, startedAt, nil, vtErr.Error())
@@ -416,6 +471,9 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 			IncludeDuplicates: true,
 			IncludeLLM:        true,
 		})
+		if run.VersionID != 0 && (scanErr != nil || report == nil) {
+			return nil, fmt.Errorf("门禁扫描失败: %w", scanErr)
+		}
 		if scanErr == nil && report != nil {
 			checkReport = report
 			lintErrCnt = report.ErrorCount
@@ -431,10 +489,13 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 	var breakingViolations []decoder.BreakingRuleViolation
 	var affectedDependents []decoder.AffectedDependent
 	var liveImpacts []MRLiveImpactItem
-	if compilePassed && compiled != nil {
+	if compilePassed && (compiled != nil || run.VersionID != 0 && len(changedFiles) > 0) {
 		oldOwnFiles := r.loadBaselineDescriptorFiles(ctx, &bundle)
 		if len(oldOwnFiles) > 0 {
-			newOwnFiles := extractOwnDescriptorFiles(compiled.DescriptorBytes, compiled.OwnProtoFiles)
+			var newOwnFiles []*descriptorpb.FileDescriptorProto
+			if compiled != nil {
+				newOwnFiles = extractOwnDescriptorFiles(compiled.DescriptorBytes, compiled.OwnProtoFiles)
+			}
 			breakingViolations = decoder.DetectBreakingChanges(oldOwnFiles, newOwnFiles)
 		}
 		if len(breakingViolations) > 0 {
@@ -512,7 +573,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 
 	// Step 8: 若处于 MAIN_MERGE 合入主干阶段且编译通过，自动同步源文件并编译生成 GIT_MR_AUTO ProtoSchema
 	var publishedSchema *models.ProtoSchema
-	if run.EventPhase == models.MREventPhaseMainMerge && compilePassed && bundle.ID > 0 && len(virtualTree) > 0 {
+	if run.VersionID == 0 && run.EventPhase == models.MREventPhaseMainMerge && compilePassed && bundle.ID > 0 && len(virtualTree) > 0 {
 		publishedSchema = r.syncAndPublishMergedBundle(ctx, &repo, &bundle, &run, virtualTree)
 	}
 
@@ -544,6 +605,9 @@ func (r *MRGateRunner) ApplyAdminOverride(
 		return nil, models.MRCheckRun{}, err
 	}
 	beforeSnapshot := run
+	if err := r.checkBaseline(ctx, &run); err != nil {
+		return nil, beforeSnapshot, err
+	}
 
 	// 核心红线：Normalizer 语法清洗失败 (normalize_failed == true) 或编译链接失败 (compile_passed == false) 绝不允许豁免！
 	if run.NormalizeFailed || !run.CompilePassed {
@@ -1212,6 +1276,9 @@ func (r *MRGateRunner) postRemoteCommitStatus(
 	contextName := "code-contract/proto-mr-gate"
 	if bundle != nil && bundle.BundleName != "" {
 		contextName = "code-contract/proto-mr-gate/" + bundle.BundleName
+	}
+	if repo.VersionID != 0 {
+		contextName += fmt.Sprintf("/version-%d", repo.VersionID)
 	}
 
 	var statusURL string

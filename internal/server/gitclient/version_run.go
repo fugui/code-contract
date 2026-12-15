@@ -18,6 +18,7 @@ type VersionRunRequest struct {
 	Action, FromStage, TriggerSource, PublishMode string
 	SyncJobID, ReconcileRunID, PublishRunID       uint64
 	Progress                                      func(VersionRunResult)
+	automatic                                     bool
 }
 type VersionRunResult struct {
 	Sync      *models.ProtoSyncJob          `json:"sync_job,omitempty"`
@@ -251,6 +252,11 @@ func (x *versionRun) run(ctx context.Context) error {
 		return err
 	}
 	x.manifest = m
+	// 定时轮询和重复事件不能替换同一输入的待审候选或重复发布。
+	if req.automatic && first && m.BlockingCount == 0 && (m.InputFingerprint == m.Baseline ||
+		prev != nil && row.PublishRunID != 0 && x.matches(&prev.Manifest)) {
+		return nil
+	}
 	if req.InputFingerprint != "" && req.InputFingerprint != m.InputFingerprint || !first && !x.matches(&prev.Manifest) {
 		return ErrInputChanged
 	}

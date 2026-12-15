@@ -29,7 +29,7 @@ vi.mock('@code/common', async () => {
 });
 
 const compileFailedRun: MRCheckRunDTO = {
-  id: 101,
+  id: 101, version_id: 12, baseline_fingerprint: 'contract-baseline-dev',
   git_repo_id: 1,
   git_repo_name: 'trade-core-proto',
   provider: 'GITLAB',
@@ -201,6 +201,8 @@ describe('MRGateWorkbenchPane & /proto-governance Test Suite', () => {
     );
 
     expect(html).toContain('fix: broken syntax in order.proto');
+    expect(html).toContain('契约版本 #12');
+    expect(html).toContain('contract-baseline-dev');
     expect(html).toContain('编译失败');
     expect(html).toContain('不可豁免');
     expect(html).toContain('feat!: remove legacy fee_type field');

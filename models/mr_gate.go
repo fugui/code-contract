@@ -22,6 +22,7 @@ const (
 
 // 29. MRCheckRun Git Merge Request / Pull Request 质量门禁检查流水表 (contract_mr_check_runs)
 type MRCheckRun struct {
+	BaselineFingerprint   string          `gorm:"size:128;not null;default:''" json:"baseline_fingerprint"`
 	VersionID             uint            `gorm:"default:0;index" json:"version_id"`
 	ID                    uint64          `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID             uint            `gorm:"not null;default:0;index:idx_contract_mr_product" json:"product_id"`
@@ -73,8 +74,14 @@ func ensureM26MRGateAndNotificationConstraints(db *gorm.DB) error {
 		return nil
 	}
 	stmts := []string{
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mr_dedup
-			ON contract_mr_check_runs (git_repo_id, COALESCE(bundle_id, 0), event_phase, head_commit_sha, target_head_sha)`,
+		`DO $$ BEGIN
+ IF EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='uk_contract_mr_dedup' AND indexdef NOT LIKE '%baseline_fingerprint%') THEN
+ DROP INDEX uk_contract_mr_dedup;
+ END IF;
+ CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mr_dedup ON contract_mr_check_runs
+ (git_repo_id,COALESCE(bundle_id,0),event_phase,head_commit_sha,target_head_sha,baseline_fingerprint,
+ (CASE WHEN version_id>0 THEN mr_iid ELSE 0 END),(CASE WHEN version_id>0 THEN target_branch ELSE '' END));
+ END $$`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_mr_repo_iid
 			ON contract_mr_check_runs (git_repo_id, mr_iid)`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_mr_status

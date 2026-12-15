@@ -52,5 +52,6 @@
 - `POST /replay-tasks`、`/replay-tasks/mutate-debug`、`/golden-suites/:id/execute` 与 `/golden-suites/:id/execute-drafts` 按目标 Agent 固定契约，返回 `version_id` 和 `decoder_fingerprint`。显式目标冲突、预检发现方法缺失或报文不兼容返回 409，执行中不兼容按失败记录。
 - `POST /replay-tasks/:id/rediff` 以指定 `version_id` 的当前契约重比，省略使用产品默认。返回独立任务，`rediff_of_task_id` 指向原任务。无须占用 Agent，不修改原任务、原报文或黄金期望。
 - `POST /gates/evaluate` 的 `version_id` 省略使用凭据所属产品默认。CI 只允许共享 Agent，所选版本与 Agent 的有效版本不符返回 409。结果与 `GET /ci-gate-runs` 台账包含 `version_id`、`decoder_fingerprint`，方法缺失或不兼容明确失败。详情按流水 ID 确定所属池，显式冲突返回 404。
-- MR 按目标分支返回逐池结论及汇总，无匹配单列。
+- `POST /webhooks/git-sync/:repoId` 使用原仓密钥验签。按该仓产品、平台仓 ID 和 `ref`（`refs/heads/...` 或 `refs/tags/...`，分支也可传 `branch`）匹配活跃池。新建、更新、删除共用入口，返回 `pools`。同一平台仓跨产品需分别配置签名回调。合并重复通知，执行时重新解析优先级与提交，不按推送中的 SHA 发布。未开启私有引用联网权限时仅使用缓存。
+- `POST /webhooks/git-mr/:repoId` 或 `POST /webhooks/git-mr` 采用同一签名范围，按目标分支、固定分支或当前生效的回退分支检查。返回各池 `pools`、明细 `runs` 与汇总 `summary`，无匹配为 `NO_MATCH`，无受影响 Bundle 为 `SKIPPED`。异步请求先返回 `PENDING`，用 `check_run_ids` 查询终态。去重包含 MR、目标分支、双方提交和 `baseline_fingerprint`，重新发布后旧结论不可豁免。合入只调度重新采集和整池发布。
 - `GET /product-versions/diff?left_version_id=1&right_version_id=2` 要求同产品不同版本且两侧已发布。返回两侧当前指纹及从左到右新增、删除、变更的服务与方法。已发布空池是有效基线。`left`、`right` 各含 `version_id` 和 `fingerprint`。`services` 和 `methods` 以 `service_name`、`operation` 标识，`change` 取 `ADDED`、`REMOVED` 或 `MODIFIED`。同版本或缺少参数返回 400，跨产品返回 404，未发布返回 409。

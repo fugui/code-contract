@@ -182,6 +182,10 @@ func recoverLockedPool(db *gorm.DB, st config.StorageSection, v models.ProductVe
 		if err := rejectReplacedPreviews(tx, v.ID); err != nil {
 			return err
 		}
+		// MR 检查持有版本行锁。超时后仍处于等待状态的记录来自中断的异步派发。
+		if err := tx.Model(&models.MRCheckRun{}).Where("status IN ? AND updated_at<?", []string{models.MRCheckStatusPending, models.MRCheckStatusRunning}, now.Add(-3*time.Minute)).Updates(map[string]any{"status": models.MRCheckStatusFailed, "completed_at": now, "compile_error_text": "主控中断，请重跑 MR 检查"}).Error; err != nil {
+			return err
+		}
 		// 发布状态与生效内容同事务提交，外层编排可能尚未来得及收尾。
 		if err := tx.Exec(`UPDATE contract_proto_pipeline_runs p SET
  status=CASE WHEN b.status='PARTIAL_BLOCKED' THEN 'PARTIAL_BLOCKED' ELSE 'COMPLETED' END,

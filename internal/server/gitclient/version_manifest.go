@@ -37,6 +37,7 @@ type VersionInput struct {
 	repo     models.GitRepo
 	inputs   []PoolFileInput
 	selected bool
+	stale    bool
 	request  ReferenceRequest
 }
 type VersionManifest struct {

@@ -34,6 +34,9 @@ const maxWebhookBodyBytes = 4 * 1024 * 1024 // 4MB
 
 // MRCheckRunDTO MR 质量门禁检查标准化输出 DTO
 type MRCheckRunDTO struct {
+	BaselineFingerprint  string                          `json:"baseline_fingerprint"`
+	ProductID            uint                            `json:"product_id"`
+	VersionID            uint                            `json:"version_id"`
 	ID                   uint64                          `json:"id"`
 	GitRepoID            uint64                          `json:"git_repo_id"`
 	GitRepoName          string                          `json:"git_repo_name"`
@@ -163,6 +166,13 @@ func HandleGitMRWebhook(c *gin.Context) {
 		return
 	}
 
+	if ready, e := models.PoolWritesReady(db); e != nil {
+		versionError(c, e)
+		return
+	} else if ready {
+		handleVersionMR(c, repo, parsed, reg)
+		return
+	}
 	var bundles []models.GitProtoBundle
 	q := db.Where("git_repo_id = ?", repo.ID)
 	if parsed.BundleID != nil && *parsed.BundleID > 0 {
@@ -201,21 +211,7 @@ func HandleGitMRWebhook(c *gin.Context) {
 
 	for i := range affectedBundles {
 		b := affectedBundles[i]
-		execIn := gitclient.MRExecuteInput{
-			Repo:           repo,
-			Bundle:         &b,
-			MRIID:          parsed.MRIID,
-			EventPhase:     parsed.EventPhase,
-			MRTitle:        parsed.MRTitle,
-			MRURL:          parsed.MRURL,
-			SourceBranch:   parsed.SourceBranch,
-			TargetBranch:   parsed.TargetBranch,
-			HeadCommitSHA:  parsed.HeadCommitSHA,
-			TargetHeadSHA:  parsed.TargetHeadSHA,
-			AuthorUsername: parsed.AuthorUsername,
-			AuthorEmail:    parsed.AuthorEmail,
-			PatchFiles:     parsed.PatchFiles,
-		}
+		execIn := parsed.input(repo, &b)
 
 		run, existed, createErr := runner.CreateOrGetCheckRun(c.Request.Context(), execIn)
 		if createErr != nil {
@@ -415,6 +411,8 @@ func OverrideMRCheckRun(c *gin.Context) {
 	updatedRun, beforeRun, overrideErr := runner.ApplyAdminOverride(c.Request.Context(), id, operatorID, operatorName, reason)
 	if overrideErr != nil {
 		switch {
+		case errors.Is(overrideErr, models.ErrVersionConflict):
+			versionError(c, overrideErr)
 		case errors.Is(overrideErr, gitclient.ErrMRCheckRunNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": overrideErr.Error()})
 		case errors.Is(overrideErr, gitclient.ErrMROverrideForbiddenCompileFailed):
@@ -484,6 +482,10 @@ func RerunMRCheckRun(c *gin.Context) {
 	runner := gitclient.NewMRGateRunner(db, reg, GetGlobalSSEBroker())
 	updatedRun, rerunErr := runner.ExecuteCheckRun(c.Request.Context(), id, nil, true)
 	if rerunErr != nil {
+		if errors.Is(rerunErr, models.ErrVersionConflict) {
+			versionError(c, rerunErr)
+			return
+		}
 		if errors.Is(rerunErr, gitclient.ErrMRCheckRunNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": rerunErr.Error()})
 			return
@@ -867,6 +869,8 @@ func toMRCheckRunDTO(db *gorm.DB, run models.MRCheckRun, repo *models.GitRepo, b
 	}
 
 	return MRCheckRunDTO{
+		BaselineFingerprint: run.BaselineFingerprint,
+		ProductID:           run.ProductID, VersionID: run.VersionID,
 		ID:                   run.ID,
 		GitRepoID:            run.GitRepoID,
 		GitRepoName:          repoName,

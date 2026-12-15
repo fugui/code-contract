@@ -909,6 +909,9 @@ export type MREventPhase = 'MR_GATE' | 'MAIN_MERGE';
 export type MRCheckStatus = 'PENDING' | 'RUNNING' | 'PASSED' | 'WARN' | 'FAILED' | 'OVERRIDDEN';
 
 export interface MRCheckRunDTO {
+  product_id?: number;
+  version_id?: number;
+  baseline_fingerprint?: string;
   id: number;
   git_repo_id: number;
   git_repo_name?: string;

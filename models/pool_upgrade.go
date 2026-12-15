@@ -99,7 +99,11 @@ func CountPoolJobs(db *gorm.DB, pid, vid uint) (int64, error) {
 		if name == "ci_gate_runs" {
 			status = "gate_status"
 		}
-		q := db.Table("contract_" + name).Where(status + " = 'RUNNING'")
+		states := []string{"RUNNING"}
+		if name == "mr_check_runs" {
+			states = append(states, "PENDING")
+		}
+		q := db.Table("contract_"+name).Where(status+" IN ?", states)
 		if pid != 0 {
 			q = q.Where("product_id=?", pid)
 		}

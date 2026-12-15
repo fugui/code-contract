@@ -60,6 +60,9 @@ func MakeSyncJobProgressBroadcaster(broker *SSEBroker) gitclient.SyncJobBroadcas
 func InitGlobalSyncScheduler(sched *gitclient.SyncScheduler) {
 	globalSyncSchedulerMu.Lock()
 	defer globalSyncSchedulerMu.Unlock()
+	if sched != nil {
+		configureScheduledProgress(sched)
+	}
 	globalSyncScheduler = sched
 }
 
@@ -82,6 +85,7 @@ func EnsureSyncScheduler(db *gorm.DB, reg *decoder.Registry, broker *SSEBroker) 
 	defer globalSyncSchedulerMu.Unlock()
 	if globalSyncScheduler == nil {
 		globalSyncScheduler = gitclient.NewSyncScheduler(db, reg, MakeSSEEventBroadcaster(broker), &config.AppConfig)
+		configureScheduledProgress(globalSyncScheduler)
 	}
 	if broker != nil {
 		globalSyncScheduler.SetJobBroadcaster(MakeSyncJobProgressBroadcaster(broker))
@@ -814,6 +818,13 @@ func HandleGitSyncWebhook(c *gin.Context) {
 		return
 	}
 
+	if ready, e := models.PoolWritesReady(models.DB); e != nil {
+		versionError(c, e)
+		return
+	} else if ready {
+		handleVersionPush(c, &repo, rawBody)
+		return
+	}
 	var bodyPayload struct {
 		Branch string `json:"branch"`
 		Ref    string `json:"ref"`

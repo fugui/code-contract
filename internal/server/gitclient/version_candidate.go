@@ -340,6 +340,8 @@ func (x *versionRun) collect(ctx context.Context, prev *candidateInput) error {
 		}
 		res, err := item.collect(ctx)
 		if err != nil {
+			// 预览后目标推进或消失，保留类型给调度器补跑，避免把普通缺仓误判为可重试。
+			item.stale = errors.Is(err, ErrInputChanged) || errors.Is(err, ErrRefMissing)
 			item.fail(err)
 			return
 		}
@@ -406,6 +408,9 @@ func (x *versionRun) collect(ctx context.Context, prev *candidateInput) error {
 	}
 	x.input.Manifest = *m
 	if err := checkCollectionComplete(job); err != nil {
+		if slices.ContainsFunc(m.Items, func(i VersionInput) bool { return i.stale }) {
+			return errors.Join(err, ErrInputChanged)
+		}
 		if len(problems) == 0 {
 			return err
 		}

@@ -30,6 +30,10 @@ type SyncScheduler struct {
 	jobBroadcaster SyncJobBroadcaster
 	cfg            *config.Config
 
+	queueMu     sync.Mutex
+	pending     map[uint]*versionWork
+	root        context.Context
+	progress    func(uint, uint) func(VersionRunResult)
 	sfGroup     singleflight.Group
 	sem         chan struct{}
 	hostMu      sync.Mutex
@@ -55,7 +59,8 @@ func NewSyncScheduler(db *gorm.DB, reg *decoder.Registry, broadcaster EventBroad
 		conc = 4
 	}
 	return &SyncScheduler{
-		db:          db,
+		db:      db,
+		pending: map[uint]*versionWork{}, root: context.Background(),
 		reg:         reg,
 		broadcaster: broadcaster,
 		cfg:         cfg,
@@ -146,6 +151,9 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 	if s == nil || s.db == nil {
 		return
 	}
+	s.queueMu.Lock()
+	s.root = ctx
+	s.queueMu.Unlock()
 	interval := parseCronIntervalFallback(s.cfg.ProtoCollect.SyncCron)
 	go func() {
 		ticker := time.NewTicker(interval)
@@ -213,7 +221,11 @@ func (s *SyncScheduler) runTreeReconcileCycle(ctx context.Context) {
 }
 
 func (s *SyncScheduler) runPollCycle(ctx context.Context) {
-	if ready, err := models.PoolWritesReady(s.db); err != nil || ready {
+	if ready, err := models.PoolWritesReady(s.db); err != nil {
+		log.Printf("定时任务读取契约池状态失败 %v", err)
+		return
+	} else if ready {
+		s.pollVersions(ctx)
 		return
 	}
 	if _, _, _, err := AlignPlatformRepositories(ctx, s.db); err != nil {
