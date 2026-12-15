@@ -3,7 +3,8 @@
 - **文档编号**：`35-proto-source-remediation-and-plan-apply-governance-adr.md`
 - **文档版本**：v1.2.0
 - **日期**：`2026-12-07`
-- **决策状态**：`Accepted`
+- **决策状态**：`Partially Superseded`
+- **条款调整**　保留审批、外部执行和核销流程。共享仓按文件确定整改责任，涉及多个子系统时分组生成计划，见 [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md)。
 - **关联交付记录**　[M58～M60](../04-tasks/02-archive/09-m58-m63-environments.md#m58)
 - **关联特性**：`F-24`（开发静态规范检查与合标率）、`F-26`（MR 破坏性变更与影响面分析）、`F-32`（分层编译与依赖图）、`F-44`~`F-49`（共享 Git 缓存、Stage B 清理整顿、全池协调与四阶段契约流水线）
 - **关联设计**：[`01-system-architecture.md`](../02-design/01-system-architecture.md)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md)、[`05-database-schema.md`](../02-design/05-database-schema.md)、[`01-http-api-contract.md`](../03-api/01-http-api-contract.md)

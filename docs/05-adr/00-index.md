@@ -21,7 +21,7 @@
 | [ADR-20](./20-module-rebranding-code-traefik-to-code-contract-adr.md) | 模块更名 | 模块统一为 code-contract，本仓更名提交为 `6d70773`。 |
 | [ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) | 逻辑架构与产品隔离 | 逻辑树归口 code-bench。归属物化见 ADR-38，动态库推荐已停用。 |
 | [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md) | 租户环境与在线拨号 | 同机环境、端点归属和目标歧义处理。 |
-| [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md) | 架构树按产品入池与多版本多分支契约 | `Accepted`。平台库与业务仓按产品树入池。code-contract 管理版本和单仓覆写，契约池按产品与版本隔离。 |
+| [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md) | 架构树按产品入池与多版本多分支契约 | `Accepted`。平台库与业务仓按产品树入池。code-contract 管理版本与分支，同一产品版本只保留最新成功发布的一套契约。 |
 
 ## 发现、采集与调用链
 
@@ -61,8 +61,8 @@
 | [ADR-26](./26-shared-git-cache-and-subsystem-proto-tree-adr.md) | 共享缓存与源码树 | 平台仓与导出治理见 ADR-27，清洗和编译见 ADR-28。 |
 | [ADR-27](./27-proto-export-directory-and-normalization-governance-adr.md) | 导出目录与清洗规则 | 清洗规则升级和目录扁平化见 ADR-28。 |
 | [ADR-28](./28-uservice-normalization-pg-flattening-and-compile-closure-adr.md) | 规范化与编译闭包 | 处理 uService、共享基座和跨仓导入。 |
-| [ADR-29](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md) | 四阶段流水线 | 发布机制保留。菜单和工作台布局见 ADR-30、ADR-32。 |
-| [ADR-35](./35-proto-source-remediation-and-plan-apply-governance-adr.md) | 源码整改 | 区分预演、应用与合入后核销。 |
+| [ADR-29](./29-proto-contract-pipeline-closure-and-ia-redesign-adr.md) | 四阶段流水线 | 保留四阶段与破坏性变更审批，整池替换见 ADR-41。菜单和工作台布局见 ADR-30、ADR-32。 |
+| [ADR-35](./35-proto-source-remediation-and-plan-apply-governance-adr.md) | 源码整改 | 区分预演、应用与合入后核销。同仓跨子系统的整改责任见 ADR-41。 |
 
 ## 工作台、回归与门禁
 
