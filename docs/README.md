@@ -8,6 +8,7 @@
 | --- | --- |
 | 第一次使用工作台 | [使用场景](./01-features/03-workbench.md) · [页面组织](./02-design/09-workbench.md) · [定位参数](./03-api/02-workbench.md) · [验收](./04-tasks/03-workbench.md) |
 | 功能范围与验收场景 | [特性矩阵](./01-features/01-feature-matrix.md) |
+| 按产品架构树选仓、按版本发布和解码 | [使用与验收场景](./01-features/04-product-contract-pools.md) |
 | 采集、协议与重放 | [数据面引擎](./02-design/02-data-plane-and-cros-rpc-engine.md) · [Agent 诊断与自愈](./02-design/06-agent-observability-and-self-healing-design.md) |
 | 模块归属、服务认领与进程绑定 | [架构元素与拓扑](./02-design/03-architecture-elements-and-topology.md) · [领域模型图](./02-design/08-adr38-domain-model-uml.md) |
 | 工作台、存储与源码整改 | [控制面](./02-design/04-control-plane-and-web-console.md) · [数据库设计](./02-design/05-database-schema.md) · [整改规则](./02-design/07-proto-source-remediation-rules-policy.md) |

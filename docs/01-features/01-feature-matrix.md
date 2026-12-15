@@ -1,5 +1,7 @@
 # 架构与活体契约治理 (`code-contract`) 特性清单与需求范围界定规范 (Feature Matrix & Scope)
 
+[按架构树采集与多版本契约验收场景 SC-41～SC-46](./04-product-contract-pools.md) 覆盖 ADR-41 涉及的特性变更。
+
 - **文档编号**：`01-feature-matrix.md`
 - **文档版本**：v2.36.0
 - **更新日期**：2026-12-09
