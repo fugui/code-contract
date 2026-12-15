@@ -48,6 +48,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 		LastSyncCommit:     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		SyncEnabled:        true,
 	}
+	testutil.BindGovernanceRepo(t, db, repo1, tree.Subsystem.ID)
 	if err := db.Create(&repo1).Error; err != nil {
 		t.Fatalf("创建 repo1 失败: %v", err)
 	}
@@ -129,6 +130,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 		LastSyncCommit:     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 		SyncEnabled:        true,
 	}
+	testutil.BindGovernanceRepo(t, db, repo2, tree.Group.ID)
 	if err := db.Create(&repo2).Error; err != nil {
 		t.Fatalf("创建 repo2 失败: %v", err)
 	}
@@ -167,6 +169,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 		LastSyncCommit:     "dddddddddddddddddddddddddddddddddddddddd",
 		SyncEnabled:        true,
 	}
+	testutil.BindGovernanceRepo(t, db, repo3, tree.Module.ID)
 	if err := db.Create(&repo3).Error; err != nil {
 		t.Fatalf("创建 repo3 失败: %v", err)
 	}

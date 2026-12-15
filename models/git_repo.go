@@ -205,16 +205,17 @@ func (c OwnershipAttributionConfig) EffectiveAutoSynthesizeSingleModuleDep() boo
 	return *c.AutoSynthesizeSingleModuleDep
 }
 
-// GitRepo 实体 #20：公共 repositories 的 1:1 契约治理扩展表（code-bench 为唯一真值源）
+// GitRepo 实体 #20：公共 repositories 按产品独立维护的治理记录（code-bench 为唯一真值源）
 type GitRepo struct {
 	ID                      uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID               *uint          `gorm:"column:product_id;index:idx_contract_git_repo_product" json:"product_id,omitempty"`
 	SubsystemElementID      *uint          `gorm:"column:subsystem_element_id;index:idx_contract_git_repo_sub_elem" json:"subsystem_element_id,omitempty"`
-	PlatformRepoID          uint64         `gorm:"column:platform_repo_id;not null" json:"platform_repo_id"` // 关联公共 repositories.id（NOT NULL 唯一索引）
+	PlatformRepoID          uint64         `gorm:"column:platform_repo_id;not null" json:"platform_repo_id"` // 关联公共 repositories.id（产品内唯一）
 	SourceMode              string         `gorm:"column:source_mode;size:32;not null;default:'PLATFORM_SHARED'" json:"source_mode"`
 	SyncStrategy            string         `gorm:"column:sync_strategy;size:32;not null;default:'LOCAL_CACHE_ONLY'" json:"sync_strategy"`
 	ProtoStatus             string         `gorm:"column:proto_status;size:32;not null;default:'PENDING';index:idx_contract_git_repo_proto_status" json:"proto_status"`
 	SyncEnabled             bool           `gorm:"column:sync_enabled;not null;default:true;index:idx_contract_git_repo_sync_enabled" json:"sync_enabled"`
+	ResumeOnRebind          bool           `gorm:"not null;default:false" json:"-"` // 仅平台解绑或停用造成的暂停可自动恢复
 	SubsystemSlug           string         `gorm:"column:subsystem_slug;size:128;not null;default:''" json:"subsystem_slug"`
 	ExportTargetSubsystem   string         `gorm:"column:export_target_subsystem;size:128;not null;default:''" json:"export_target_subsystem"`
 	ExportTargetRepoDir     string         `gorm:"column:export_target_repo_dir;size:128;not null;default:''" json:"export_target_repo_dir"`
@@ -798,7 +799,6 @@ func PreMigrateADR26R4Orphans(db *gorm.DB) error {
 	}
 	// 先放宽旧版 source_mode CHECK 约束，避免升级写入 PLATFORM_SHARED 冲突
 	_ = db.Exec(`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_source_mode;`).Error
-	_ = db.Exec(`DROP INDEX IF EXISTS uk_contract_git_repo_platform;`).Error
 
 	return migrateLegacyGitReposToPlatformShared(db)
 }
@@ -929,10 +929,17 @@ func ensureADR26SchemaAndBackfill(db *gorm.DB) error {
 
 	stmts := []string{
 		`ALTER TABLE contract_git_repos ALTER COLUMN platform_repo_id SET NOT NULL;`,
-		`DROP INDEX IF EXISTS uk_contract_git_repo_platform;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_platform ON contract_git_repos (platform_repo_id);`,
-		`DROP INDEX IF EXISTS uk_contract_git_repo_name;`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_name ON contract_git_repos (COALESCE(product_id, 0), name);`,
+		`DO $$
+ BEGIN
+  IF pg_get_indexdef(to_regclass('uk_contract_git_repo_platform')) NOT LIKE '%product_id%' THEN
+   DROP INDEX uk_contract_git_repo_platform;
+  END IF;
+  CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_platform ON contract_git_repos (COALESCE(product_id, 0), platform_repo_id);
+  IF pg_get_indexdef(to_regclass('uk_contract_git_repo_name')) NOT LIKE '%product_id%' THEN
+   DROP INDEX uk_contract_git_repo_name;
+  END IF;
+  CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_name ON contract_git_repos (COALESCE(product_id, 0), name);
+ END $$;`,
 		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_source_mode;`,
 		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_platform_id;`,
 		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_proto_status;`,
@@ -1012,21 +1019,6 @@ END $$;`,
 	}
 	for _, stmt := range stmts {
 		if err := db.Exec(stmt).Error; err != nil {
-			return err
-		}
-	}
-
-	// 启动期幂等回填存量已对齐但缺失 subsystem_element_id 的仓（校验目标为 subsystem 且不覆盖已有值）
-	if db.Migrator().HasTable("repositories") && db.Migrator().HasTable("architecture_elements") {
-		backfillSubSQL := `
-UPDATE contract_git_repos cgr
-SET subsystem_element_id = ae.id
-FROM repositories r
-JOIN architecture_elements ae
-  ON ae.id = r.subsystem_id AND ae.type = 'subsystem'
-WHERE r.id = cgr.platform_repo_id
-  AND cgr.subsystem_element_id IS NULL;`
-		if err := db.Exec(backfillSubSQL).Error; err != nil {
 			return err
 		}
 	}

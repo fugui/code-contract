@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"code-common/backend/gitsync"
 	"code-contract/models"
 )
 
@@ -325,6 +326,55 @@ message ShadowHeader { optional int32 bad = 1; }
 	for _, c := range idx.Candidates {
 		if strings.Contains(c.RelPath, "testbench") {
 			t.Fatalf("Channel B two-level scan must skip testbench, got %+v", c)
+		}
+	}
+}
+
+func TestBaseHarvester_UsesCollectedCommit(t *testing.T) {
+	ctx := context.Background()
+	codes := t.TempDir()
+	repo := models.GitRepo{ID: 17, PlatformRepoID: 23, Name: "ltcommon", RepoURL: "https://example.org/team/ltcommon.git", DefaultBranch: "main", SyncEnabled: true}
+	local, err := gitsync.ResolveRepoLocalPath(codes, repo.RepoURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const file = "include/common/dep.proto"
+	const want = `syntax = "proto3"; message Pinned {}`
+	remote := createBareGitRepoWithCommits(t, "main", []map[string]string{{file: want}, {file: `syntax = "proto3"; message Next {}`}})
+	if err := os.MkdirAll(local, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGitFixtureCmd(t, local, "init")
+	runGitFixtureCmd(t, local, "fetch", remote, "refs/heads/main:refs/contract/heads/main")
+	repo.LastCollectedCommit = strings.TrimSpace(runGitFixtureCmd(t, local, "rev-parse", "refs/contract/heads/main^"))
+	if err := os.MkdirAll(filepath.Join(local, "include/common"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(local, file), []byte(`syntax = "proto3"; message Dirty {}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	h := NewPassiveRepoHarvester(codes, []models.GitRepo{repo}, nil)
+	deps := h.HarvestOnDemandByImport(ctx, "common/dep.proto", nil)
+	if len(deps) != 1 || string(deps[0].RawBytes) != want {
+		t.Errorf("按需读取应固定于采集提交 %+v", deps)
+	}
+	sources := []SharedBaseSourceSpec{{PathHint: filepath.Join(local, "include")}}
+	idx, err := BuildSharedBaseMemoryIndex(ctx, sources, codes, nil, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps = idx.CollectChannelABases(ctx, nil)
+	if len(deps) != 1 || string(deps[0].RawBytes) != want {
+		t.Errorf("显式目录不能用工作树替换提交 %+v", deps)
+	}
+}
+
+func TestSharedBaseByProduct(t *testing.T) {
+	db, _ := setupGitClientTestDB(t)
+	for _, pid := range []uint{20, 21, 20} {
+		repo, bundle, err := EnsureSystemSharedBaseRepoAndBundle(context.Background(), db, pid)
+		if err != nil || repo.ProductID == nil || *repo.ProductID != pid || bundle.ProductID != pid {
+			t.Fatalf("产品 %d 的 R4 仓及 Bundle 必须独立 %+v %v", pid, repo, err)
 		}
 	}
 }

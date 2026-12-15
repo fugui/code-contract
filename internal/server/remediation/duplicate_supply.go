@@ -125,17 +125,11 @@ func GenerateDuplicateSupplyRemediationPlans(ctx context.Context, db *gorm.DB, r
 		return result, nil
 	}
 
-	elems, err := models.LoadProductArchElements(db.WithContext(ctx), req.ProductID)
+	scope, err := models.LoadProductRepositories(db.WithContext(ctx), req.ProductID)
 	if err != nil {
 		return nil, err
 	}
-	subMap := make(map[uint]models.PlatformArchElement)
-	for _, el := range elems {
-		if el.Type == models.ArchElemTypeSubsystem {
-			subMap[el.ID] = el
-		}
-	}
-
+	ownership := topology.LoadProductOwnershipConfig(ctx, db, req.ProductID)
 	repoIDs := make([]uint64, 0, len(targetsByRepo))
 	for rid := range targetsByRepo {
 		repoIDs = append(repoIDs, rid)
@@ -143,139 +137,125 @@ func GenerateDuplicateSupplyRemediationPlans(ctx context.Context, db *gorm.DB, r
 	sort.Slice(repoIDs, func(i, j int) bool { return repoIDs[i] < repoIDs[j] })
 
 	var repos []models.GitRepo
-	if err := db.WithContext(ctx).Where("id IN ?", repoIDs).Order("id ASC").Find(&repos).Error; err != nil {
+	if err := db.WithContext(ctx).Where("product_id = ? AND id IN ? AND platform_repo_id IN ? AND sync_enabled", req.ProductID, repoIDs, scope.IDs(0)).Order("id ASC").Find(&repos).Error; err != nil {
 		return nil, err
 	}
 
 	now := time.Now().UTC()
 	for _, repo := range repos {
 		result.TotalCandidateRepos++
-		if repo.ProductID == nil || *repo.ProductID != req.ProductID || repo.SubsystemElementID == nil || *repo.SubsystemElementID == 0 {
-			result.SkippedUnassignedRepoIDs = append(result.SkippedUnassignedRepoIDs, repo.ID)
-			continue
+		groups, gaps, err := groupRepoFiles(db.WithContext(ctx), repo, scope[repo.PlatformRepoID], ownership.EffectiveAllowRepoRootFallback())
+		if err != nil {
+			return nil, err
 		}
-
-		subCode := repo.SubsystemSlug
-		if subEl, ok := subMap[*repo.SubsystemElementID]; ok && strings.TrimSpace(subEl.Identifier) != "" {
-			subCode = subEl.Identifier
+		selected := make(map[string][]duplicateSupplyTarget)
+		for _, t := range targetsByRepo[repo.ID] {
+			k := normalizeRepoRelPath(t.RepoFilePath)
+			selected[k] = append(selected[k], t)
 		}
-		targets := targetsByRepo[repo.ID]
-		sort.Slice(targets, func(i, j int) bool { return targets[i].LogicalPath < targets[j].LogicalPath })
-
-		var existingActive models.RemediationPlan
-		findErr := db.WithContext(ctx).
-			Where("product_id = ? AND git_repo_id = ? AND wave = ? AND status IN ?",
-				req.ProductID, repo.ID, models.RemediationWave1,
-				[]string{models.RemediationStatusDraft, models.RemediationStatusInReview}).
-			Order("plan_version DESC").
-			First(&existingActive).Error
-		if findErr == nil {
-			added := 0
-			err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				for idx, tgt := range targets {
-					itemID := buildDupSupplyItemID(repo.ID, tgt.LogicalPath)
-					var cnt int64
-					if err := tx.Model(&models.RemediationItem{}).
-						Where("plan_id = ? AND item_id = ?", existingActive.PlanID, itemID).
-						Count(&cnt).Error; err != nil {
-						return err
-					}
-					if cnt > 0 {
-						continue
-					}
-					rec := buildDuplicateSupplyItem(existingActive.ID, existingActive.PlanID, itemID, idx+1, tgt)
-					if err := tx.Create(&rec).Error; err != nil {
-						return err
-					}
-					added++
-				}
-				if added > 0 {
-					return tx.Model(&models.RemediationPlan{}).Where("id = ?", existingActive.ID).Updates(map[string]any{
-						"total_items":       existingActive.TotalItems + added,
-						"l3_count":          existingActive.L3Count + added,
-						"manual_only_count": existingActive.ManualOnlyCount + added,
-					}).Error
-				}
-				return nil
-			})
+		for _, gap := range gaps {
+			if len(selected[gap.FilePath]) > 0 {
+				result.OwnershipGaps = append(result.OwnershipGaps, gap)
+			}
+		}
+		for _, g := range groups {
+			var targets []duplicateSupplyTarget
+			for _, f := range g.files {
+				targets = append(targets, selected[repoFilePath(f)]...)
+			}
+			if len(targets) == 0 {
+				continue
+			}
+			existingActive, err := g.draft(db.WithContext(ctx), repo, models.RemediationWave1)
 			if err != nil {
 				return nil, err
 			}
-			_ = db.WithContext(ctx).First(&existingActive, existingActive.ID).Error
-			result.ReusedCount++
-			result.Plans = append(result.Plans, existingActive)
-			continue
-		}
-
-		var maxVer int
-		_ = db.WithContext(ctx).Model(&models.RemediationPlan{}).
-			Where("product_id = ? AND git_repo_id = ? AND wave = ?", req.ProductID, repo.ID, models.RemediationWave1).
-			Select("COALESCE(MAX(plan_version), 0)").
-			Scan(&maxVer).Error
-
-		baseCommit := strings.TrimSpace(repo.LastSyncCommit)
-		if baseCommit == "" {
-			baseCommit = strings.TrimSpace(repo.LastCollectedCommit)
-		}
-		targetBranch := strings.TrimSpace(repo.ResolvedBranch)
-		if targetBranch == "" {
-			targetBranch = strings.TrimSpace(repo.DefaultBranch)
-		}
-		if targetBranch == "" {
-			targetBranch = "main"
-		}
-
-		policy := PlanPolicy{
-			BranchPrefix:          DefaultBranchPrefix,
-			DriftAbortRatio:       DefaultDriftAbortRatio,
-			RequireSyntaxCheck:    true,
-			CommitMessageTemplate: DefaultCommitMsgTemplate,
-		}
-		policyBytes, _ := json.Marshal(policy)
-		subID := *repo.SubsystemElementID
-
-		planRec := models.RemediationPlan{
-			ProductID:          req.ProductID,
-			ProductCode:        prod.Identifier,
-			SubsystemElementID: &subID,
-			SubsystemCode:      subCode,
-			PlanID:             newPlanID(),
-			GitRepoID:          repo.ID,
-			PlatformRepoID:     repo.PlatformRepoID,
-			RepoName:           repo.Name,
-			RepoGitURL:         repo.RepoURL,
-			TargetBranch:       targetBranch,
-			PlanVersion:        maxVer + 1,
-			Wave:               models.RemediationWave1,
-			Status:             models.RemediationStatusDraft,
-			BaseCommitSHA:      baseCommit,
-			TotalItems:         len(targets),
-			L3Count:            len(targets),
-			ManualOnlyCount:    len(targets),
-			GeneratedBy:        strings.TrimSpace(req.GeneratedBy),
-			GeneratedAt:        now,
-			ExpiresAt:          now.Add(DefaultPlanExpiryDays * 24 * time.Hour),
-			PolicyJSON:         datatypes.JSON(policyBytes),
-			FileTargetsJSON:    datatypes.JSON("[]"),
-			ManualFindingsJSON: datatypes.JSON("[]"),
-			PlanSnapshotJSON:   datatypes.JSON("{}"),
-		}
-
-		if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if cErr := tx.Create(&planRec).Error; cErr != nil {
-				return cErr
+			if existingActive.ID != 0 {
+				added := 0
+				err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+					for idx, tgt := range targets {
+						itemID := buildDupSupplyItemID(repo.ID, tgt.LogicalPath)
+						var cnt int64
+						if err := tx.Model(&models.RemediationItem{}).
+							Where("plan_id = ? AND item_id = ?", existingActive.PlanID, itemID).
+							Count(&cnt).Error; err != nil {
+							return err
+						}
+						if cnt > 0 {
+							continue
+						}
+						rec := buildDuplicateSupplyItem(existingActive.ID, existingActive.PlanID, itemID, idx+1, tgt)
+						if err := tx.Create(&rec).Error; err != nil {
+							return err
+						}
+						added++
+					}
+					if added > 0 {
+						return tx.Model(&models.RemediationPlan{}).Where("id = ?", existingActive.ID).Updates(map[string]any{
+							"total_items":       existingActive.TotalItems + added,
+							"l3_count":          existingActive.L3Count + added,
+							"manual_only_count": existingActive.ManualOnlyCount + added,
+						}).Error
+					}
+					return nil
+				})
+				if err != nil {
+					return nil, err
+				}
+				if err := db.WithContext(ctx).First(&existingActive, existingActive.ID).Error; err != nil {
+					return nil, err
+				}
+				result.ReusedCount++
+				result.Plans = append(result.Plans, existingActive)
+				continue
 			}
-			dbItems := make([]models.RemediationItem, 0, len(targets))
-			for idx, tgt := range targets {
-				itemID := buildDupSupplyItemID(repo.ID, tgt.LogicalPath)
-				dbItems = append(dbItems, buildDuplicateSupplyItem(planRec.ID, planRec.PlanID, itemID, idx+1, tgt))
+
+			policy := PlanPolicy{
+				BranchPrefix:          DefaultBranchPrefix,
+				DriftAbortRatio:       DefaultDriftAbortRatio,
+				RequireSyntaxCheck:    true,
+				CommitMessageTemplate: DefaultCommitMsgTemplate,
 			}
-			return tx.Create(&dbItems).Error
-		}); err != nil {
-			return nil, err
+			policyBytes, _ := json.Marshal(policy)
+
+			planRec := models.RemediationPlan{
+				ProductID:          req.ProductID,
+				ProductCode:        prod.Identifier,
+				PlanID:             newPlanID(),
+				GitRepoID:          repo.ID,
+				PlatformRepoID:     repo.PlatformRepoID,
+				RepoName:           repo.Name,
+				RepoGitURL:         repo.RepoURL,
+				Wave:               models.RemediationWave1,
+				Status:             models.RemediationStatusDraft,
+				TotalItems:         len(targets),
+				L3Count:            len(targets),
+				ManualOnlyCount:    len(targets),
+				GeneratedBy:        strings.TrimSpace(req.GeneratedBy),
+				GeneratedAt:        now,
+				ExpiresAt:          now.Add(DefaultPlanExpiryDays * 24 * time.Hour),
+				PolicyJSON:         datatypes.JSON(policyBytes),
+				FileTargetsJSON:    datatypes.JSON("[]"),
+				ManualFindingsJSON: datatypes.JSON("[]"),
+				PlanSnapshotJSON:   datatypes.JSON("{}"),
+			}
+
+			if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				if cErr := g.create(tx, repo, &planRec); cErr != nil {
+					return cErr
+				}
+				dbItems := make([]models.RemediationItem, 0, len(targets))
+				for idx, tgt := range targets {
+					itemID := buildDupSupplyItemID(repo.ID, tgt.LogicalPath)
+					dbItems = append(dbItems, buildDuplicateSupplyItem(planRec.ID, planRec.PlanID, itemID, idx+1, tgt))
+				}
+				return tx.Create(&dbItems).Error
+			}); err != nil {
+				return nil, err
+			}
+			result.CreatedCount++
+			result.Plans = append(result.Plans, planRec)
 		}
-		result.CreatedCount++
-		result.Plans = append(result.Plans, planRec)
 	}
 
 	return result, nil

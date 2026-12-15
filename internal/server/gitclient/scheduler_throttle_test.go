@@ -8,6 +8,7 @@ import (
 
 	commonModels "code-common/backend/models"
 	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 )
 
@@ -42,7 +43,8 @@ func TestScheduler_ThrottleOnlyWhenFetchingRemote(t *testing.T) {
 		if err := db.Create(&plat).Error; err != nil {
 			t.Fatalf("create platform repo failed: %v", err)
 		}
-		repo := models.GitRepo{
+		pid := testutil.BindPlatformRepos(t, db, plat)
+		repo := models.GitRepo{ProductID: &pid,
 			PlatformRepoID: uint64(plat.ID),
 			Name:           name,
 			RepoURL:        url,

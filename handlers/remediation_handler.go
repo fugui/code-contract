@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"code-contract/config"
 	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/remediation"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
@@ -40,8 +40,9 @@ func GenerateRemediationPlansHandler(c *gin.Context) {
 	productID := GetProductID(c)
 	_, operator := currentOperatorName(c)
 
-	if _, syncErr := gitclient.SyncExistingRepoOwnershipFromPlatform(c.Request.Context(), models.DB); syncErr != nil {
-		log.Printf("[remediation] 生成整改计划前同步平台仓归属失败（继续使用当前归属）: %v", syncErr)
+	if _, syncErr := gitclient.SyncExistingRepoOwnershipFromPlatform(c.Request.Context(), models.DB, productID); syncErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": syncErr.Error()})
+		return
 	}
 
 	res, err := remediation.GeneratePlans(c.Request.Context(), models.DB, remediation.GenerateRequest{
@@ -63,13 +64,13 @@ func GenerateRemediationPlansHandler(c *gin.Context) {
 		"remediation:generate_plans",
 		commonModels.AuditLevelP2,
 		fmt.Sprintf(
-			"产品 #%d 生成源码整改计划 %d 份（新生成 %d 份、复用 %d 份，候选仓 %d 个：跳过未归属 %d 个、无 Proto %d 个、已合标 %d 个）",
+			"产品 #%d 生成源码整改计划 %d 份（新生成 %d 份、复用 %d 份，候选仓 %d 个，待裁决文件 %d 个、无 Proto %d 个、已合标 %d 个）",
 			productID,
 			len(res.Plans),
 			res.CreatedCount,
 			res.ReusedCount,
 			res.TotalCandidateRepos,
-			len(res.SkippedUnassignedRepoIDs),
+			len(res.OwnershipGaps),
 			res.SkippedNoProtoCount,
 			res.SkippedCleanCount,
 		),
@@ -85,7 +86,7 @@ func GenerateRemediationPlansHandler(c *gin.Context) {
 			"reused_count":           res.ReusedCount,
 			"skipped_no_proto_count": res.SkippedNoProtoCount,
 			"skipped_clean_count":    res.SkippedCleanCount,
-			"skipped_unassigned":     res.SkippedUnassignedRepoIDs,
+			"ownership_gap_count":    len(res.OwnershipGaps),
 		},
 	)
 
@@ -192,48 +193,58 @@ func ListRemediationPlansHandler(c *gin.Context) {
 	}
 
 	var total int64
-	if err := q.Count(&total).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询整改计划总数失败"})
-		return
+	if !isExecutor {
+		if err := q.Count(&total).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "查询整改计划总数失败"})
+			return
+		}
+		q = q.Offset((page - 1) * pageSize).Limit(pageSize)
 	}
-
 	var plans []models.RemediationPlan
-	if err := q.Order("created_at DESC, id DESC").
-		Offset((page - 1) * pageSize).
-		Limit(pageSize).
-		Find(&plans).Error; err != nil {
+	if err := q.Order("created_at DESC, id DESC").Find(&plans).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询整改计划列表失败"})
 		return
 	}
-
-	repoIDs := make([]uint64, 0, len(plans))
-	for _, p := range plans {
-		repoIDs = append(repoIDs, p.GitRepoID)
+	scopes, err := remediation.LoadPlanScopes(c.Request.Context(), models.DB, productID, plans)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "校验整改计划归属失败"})
+		return
 	}
-	repoHeadMap := make(map[uint64]string, len(repoIDs))
-	if len(repoIDs) > 0 {
-		var repos []models.GitRepo
-		if err := models.DB.WithContext(c.Request.Context()).Select("id, last_sync_commit").Where("id IN ?", repoIDs).Find(&repos).Error; err == nil {
-			for _, r := range repos {
-				repoHeadMap[r.ID] = strings.TrimSpace(r.LastSyncCommit)
-			}
-		}
-	}
-
 	var uc *commonAuth.UserContext
+	var arch *topology.ProductArchSnapshot
 	var isAdmin bool
 	if !isExecutor {
 		uc = commonAuth.GetUserContext(c)
 		isAdmin = isCurrentUserAdmin(uc)
+		if !isAdmin {
+			arch, err = topology.LoadProductArchSnapshot(models.DB.WithContext(c.Request.Context()), productID)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "查询责任元素失败"})
+				return
+			}
+		}
 	}
-
-	items := make([]remediationPlanListItemDTO, 0, len(plans))
+	items := make([]remediationPlanListItemDTO, 0, min(pageSize, len(plans)))
 	for _, p := range plans {
-		headSHA := repoHeadMap[p.GitRepoID]
-		stale := headSHA != "" && p.BaseCommitSHA != "" && headSHA != p.BaseCommitSHA
+		scope := scopes[p.GitRepoID]
+		headSHA := scope.HeadSHA
+		stale := !scope.Matches(p, false)
+		if isExecutor {
+			if stale {
+				continue
+			}
+			total++
+			if total <= int64(page-1)*int64(pageSize) || len(items) >= pageSize {
+				continue
+			}
+		}
 		canApprove := false
-		if !isExecutor && uc != nil {
-			canApprove = isAdmin || isUserRepoRemediationOwner(models.DB.WithContext(c.Request.Context()), productID, p, uc.UserID)
+		if !isExecutor && uc != nil && !stale {
+			canApprove = isAdmin
+			if !isAdmin {
+				owner := arch.EffectiveOwnerID(p.ResponsibilityElementID)
+				canApprove = owner != nil && *owner == uc.UserID
+			}
 		}
 		items = append(items, remediationPlanListItemDTO{
 			RemediationPlan:      p,
@@ -275,6 +286,17 @@ func GetRemediationPlanHandler(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "自动化修复凭据仅允许拉取已冻结（APPROVED / PARTIALLY_APPROVED）确认单"})
 		return
 	}
+	scopes, err := remediation.LoadPlanScopes(c.Request.Context(), models.DB, productID, []models.RemediationPlan{*planRec})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "校验整改计划归属失败"})
+		return
+	}
+	scope := scopes[planRec.GitRepoID]
+	stale := !scope.Matches(*planRec, false)
+	if stale && isExecutor {
+		c.JSON(http.StatusConflict, gin.H{"error": remediation.ErrPlanStale.Error(), "code": "PLAN_STALE"})
+		return
+	}
 
 	format := strings.ToLower(strings.TrimSpace(c.Query("format")))
 	if format == "markdown" || format == "md" {
@@ -309,11 +331,7 @@ func GetRemediationPlanHandler(c *gin.Context) {
 		verifyMap[it.ItemID] = it.VerifyStatus
 	}
 
-	headSHA := ""
-	var repo models.GitRepo
-	if err := models.DB.WithContext(c.Request.Context()).Select("id, last_sync_commit").First(&repo, planRec.GitRepoID).Error; err == nil {
-		headSHA = strings.TrimSpace(repo.LastSyncCommit)
-	}
+	headSHA := scope.HeadSHA
 	uc := commonAuth.GetUserContext(c)
 	canApprove := false
 	if uc != nil {
@@ -321,29 +339,30 @@ func GetRemediationPlanHandler(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"schema_version":          dto.SchemaVersion,
-		"product_id":              dto.ProductID,
-		"plan_id":                 dto.PlanID,
-		"plan_version":            dto.PlanVersion,
-		"wave":                    dto.Wave,
-		"status":                  dto.Status,
-		"checksum_sha256":         dto.ChecksumSHA256,
-		"generated_at":            dto.GeneratedAt,
-		"confirmed_at":            dto.ConfirmedAt,
-		"confirmed_by":            dto.ConfirmedBy,
-		"expires_at":              dto.ExpiresAt,
-		"repo":                    dto.Repo,
-		"policy":                  dto.Policy,
-		"summary":                 dto.Summary,
-		"file_targets":            dto.FileTargets,
-		"items":                   dto.Items,
-		"manual_findings":         remediation.LocalizeManualFindingsZH(dto.ManualFindings),
-		"executions":              executions,
-		"item_verify_statuses":    verifyMap,
-		"verified_count":          planRec.VerifiedCount,
-		"current_head_commit_sha": headSHA,
-		"is_base_commit_stale":    headSHA != "" && planRec.BaseCommitSHA != "" && headSHA != planRec.BaseCommitSHA,
-		"can_approve":             canApprove,
+		"schema_version":            dto.SchemaVersion,
+		"product_id":                dto.ProductID,
+		"plan_id":                   dto.PlanID,
+		"plan_version":              dto.PlanVersion,
+		"responsibility_element_id": planRec.ResponsibilityElementID,
+		"wave":                      dto.Wave,
+		"status":                    dto.Status,
+		"checksum_sha256":           dto.ChecksumSHA256,
+		"generated_at":              dto.GeneratedAt,
+		"confirmed_at":              dto.ConfirmedAt,
+		"confirmed_by":              dto.ConfirmedBy,
+		"expires_at":                dto.ExpiresAt,
+		"repo":                      dto.Repo,
+		"policy":                    dto.Policy,
+		"summary":                   dto.Summary,
+		"file_targets":              dto.FileTargets,
+		"items":                     dto.Items,
+		"manual_findings":           remediation.LocalizeManualFindingsZH(dto.ManualFindings),
+		"executions":                executions,
+		"item_verify_statuses":      verifyMap,
+		"verified_count":            planRec.VerifiedCount,
+		"current_head_commit_sha":   headSHA,
+		"is_base_commit_stale":      stale,
+		"can_approve":               canApprove && !stale,
 	})
 }
 
@@ -374,7 +393,7 @@ func UpdateRemediationDecisionsHandler(c *gin.Context) {
 	isAdmin := isCurrentUserAdmin(uc)
 	isOwner := isUserRepoRemediationOwner(models.DB.WithContext(c.Request.Context()), productID, plan, uc.UserID)
 	if !isAdmin && !isOwner {
-		c.JSON(http.StatusForbidden, gin.H{"error": "权限不足：仅业务仓/子系统/产品负责人或管理员可审阅该仓整改建议"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "权限不足：仅计划责任元素的负责人或管理员可审阅该仓整改建议"})
 		return
 	}
 
@@ -391,6 +410,8 @@ func UpdateRemediationDecisionsHandler(c *gin.Context) {
 	updated, err := remediation.UpdateDecisions(c.Request.Context(), models.DB, productID, planID, operator, adminOnly, req.Decisions)
 	if err != nil {
 		switch {
+		case errors.Is(err, remediation.ErrPlanStale):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error(), "code": "PLAN_STALE"})
 		case errors.Is(err, remediation.ErrPlanNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		case errors.Is(err, remediation.ErrPlanFrozen):
@@ -452,7 +473,7 @@ func ConfirmRemediationPlanHandler(c *gin.Context) {
 	isAdmin := isCurrentUserAdmin(uc)
 	isOwner := isUserRepoRemediationOwner(models.DB.WithContext(c.Request.Context()), productID, plan, uc.UserID)
 	if !isAdmin && !isOwner {
-		c.JSON(http.StatusForbidden, gin.H{"error": "权限不足：仅业务仓/子系统/产品负责人或管理员可确认冻结整改方案"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "权限不足：仅计划责任元素的负责人或管理员可确认冻结整改方案"})
 		return
 	}
 
@@ -460,6 +481,8 @@ func ConfirmRemediationPlanHandler(c *gin.Context) {
 	confirmedPlan, snapshot, err := remediation.ConfirmPlan(c.Request.Context(), models.DB, &config.AppConfig, productID, planID, operator, uid)
 	if err != nil {
 		switch {
+		case errors.Is(err, remediation.ErrPlanStale):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error(), "code": "PLAN_STALE"})
 		case errors.Is(err, remediation.ErrPlanNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		case errors.Is(err, remediation.ErrPlanFrozen):
@@ -518,8 +541,12 @@ func ReportRemediationExecutionHandler(c *gin.Context) {
 	res, err := remediation.RecordExecution(c.Request.Context(), models.DB, productID, planID, report)
 	if err != nil {
 		switch {
+		case errors.Is(err, remediation.ErrPlanStale):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error(), "code": "PLAN_STALE"})
 		case errors.Is(err, remediation.ErrPlanNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		case errors.Is(err, remediation.ErrPlanFrozen):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error(), "code": "PLAN_FROZEN"})
 		case errors.Is(err, remediation.ErrInvalidExecReport):
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		default:

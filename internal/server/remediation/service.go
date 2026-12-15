@@ -108,6 +108,9 @@ func UpdateDecisions(
 	}
 
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := ValidatePlanScope(ctx, tx, plan, false); err != nil {
+			return err
+		}
 		for i := range items {
 			if err := tx.Model(&models.RemediationItem{}).
 				Where("id = ?", items[i].ID).
@@ -244,6 +247,9 @@ func ConfirmPlan(
 		return nil, nil, ErrPlanFrozen
 	}
 
+	if err := ValidatePlanScope(ctx, db, plan, false); err != nil {
+		return nil, nil, err
+	}
 	var items []models.RemediationItem
 	if err := db.WithContext(ctx).Where("plan_record_id = ?", plan.ID).Order("file_path ASC, apply_order ASC, id ASC").Find(&items).Error; err != nil {
 		return nil, nil, err
@@ -452,11 +458,11 @@ func buildPlanV1Payload(plan models.RemediationPlan, items []models.RemediationI
 			Name:               plan.RepoName,
 			ProductID:          plan.ProductID,
 			ProductCode:        plan.ProductCode,
-			SubsystemElementID: subID,
-			SubsystemCode:      plan.SubsystemCode,
-			GitURL:             plan.RepoGitURL,
-			TargetBranch:       plan.TargetBranch,
-			BaseCommitSHA:      plan.BaseCommitSHA,
+			SubsystemElementID: subID, ResponsibilityElementID: plan.ResponsibilityElementID,
+			SubsystemCode: plan.SubsystemCode,
+			GitURL:        plan.RepoGitURL,
+			TargetBranch:  plan.TargetBranch,
+			BaseCommitSHA: plan.BaseCommitSHA,
 		},
 		Policy: policy,
 		Summary: PlanSummary{
@@ -523,6 +529,9 @@ func RecordExecution(
 		return nil, ErrPlanNotFound
 	}
 
+	if report.PlanVersion != plan.PlanVersion {
+		return nil, fmt.Errorf("%w: 计划版本不匹配", ErrInvalidExecReport)
+	}
 	// 按 (plan_id, execution_id) 幂等去重
 	var existing models.RemediationExecution
 	if err := db.WithContext(ctx).
@@ -536,6 +545,26 @@ func RecordExecution(
 	}
 
 	reportBytes, _ := json.Marshal(report)
+	if plan.Status != models.RemediationStatusApproved && plan.Status != models.RemediationStatusPartiallyApproved {
+		return nil, ErrPlanFrozen
+	}
+	if err := ValidatePlanScope(ctx, db, plan, false); err != nil {
+		return nil, err
+	}
+	var items []models.RemediationItem
+	if err := db.WithContext(ctx).Select("item_id,file_path").Where("plan_record_id = ?", plan.ID).Find(&items).Error; err != nil {
+		return nil, err
+	}
+	paths := make(map[string]string, len(items))
+	for _, item := range items {
+		paths[item.ItemID] = item.FilePath
+	}
+	for _, result := range report.ItemResults {
+		if path, ok := paths[result.ItemID]; !ok || path != result.FilePath {
+			return nil, fmt.Errorf("%w: 回执条目或文件不属于本计划", ErrInvalidExecReport)
+		}
+		delete(paths, result.ItemID)
+	}
 	execRec := models.RemediationExecution{
 		PlanRecordID:          plan.ID,
 		PlanID:                plan.PlanID,

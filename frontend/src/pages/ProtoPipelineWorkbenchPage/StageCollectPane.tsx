@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { DownloadCloud, ExternalLink, FolderGit2, RefreshCw, Search } from 'lucide-react';
 import { Pagination, usePaginationState } from '@code/common';
 import * as schemaApi from '../../api/schema';
@@ -83,7 +84,16 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
   const [total, setTotal] = useState<number>(initialTotal ?? (initialRepos?.length ?? 0));
   const [loadingRepos, setLoadingRepos] = useState<boolean>(initialRepos === undefined);
   const [statusFilter, setStatusFilter] = useState<'' | GitRepoProtoStatus>('HAS_PROTO');
-  const [serviceGroupFilter, setServiceGroupFilter] = useState('');
+  const [params, setParams] = useSearchParams();
+  const serviceGroupFilter = params.get('service_group') || '';
+  const subsystemFilter = params.get('subsystem_id') || '';
+  const changeFilter = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    next.delete('page');
+    setParams(next, { replace: true });
+  };
   const [searchInput, setSearchInput] = useState('');
   const [searchText, setSearchText] = useState('');
   const [operatingRepoId, setOperatingRepoId] = useState<number | null>(null);
@@ -104,6 +114,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
     try {
       const resp = await schemaApi.listGitRepos({
         proto_status: statusFilter || undefined,
+        subsystem_id: Number(subsystemFilter) || undefined,
         service_group: serviceGroupFilter || undefined,
         search: searchText || undefined,
         page,
@@ -116,7 +127,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
     } finally {
       setLoadingRepos(false);
     }
-  }, [statusFilter, serviceGroupFilter, searchText, page, pageSize, toast]);
+  }, [statusFilter, serviceGroupFilter, subsystemFilter, searchText, page, pageSize, toast]);
 
   useEffect(() => {
     if (initialSummary === undefined) {
@@ -288,12 +299,22 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
           >
             <select
               className="pgit-input"
+              aria-label="子系统筛选"
+              value={subsystemFilter}
+              onChange={(e) => changeFilter('subsystem_id', e.target.value)}
+            >
+              <option value="">全部子系统</option>
+              {(summary?.subsystems || []).map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.identifier}
+                </option>
+              ))}
+            </select>
+            <select
+              className="pgit-input"
               aria-label="服务组筛选"
               value={serviceGroupFilter}
-              onChange={(e) => {
-                setServiceGroupFilter(e.target.value);
-                resetPage();
-              }}
+              onChange={(e) => changeFilter('service_group', e.target.value)}
             >
               <option value="">全部服务组</option>
               {(summary?.service_groups || []).map((sg) => (

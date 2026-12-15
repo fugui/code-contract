@@ -167,6 +167,15 @@ func setupWithDB(db *gorm.DB, migrateShared bool) error {
 	if migrateShared {
 		modelsToMigrate = append(SharedModels(), modelsToMigrate...)
 	}
+	// 旧唯一键缺少责任元素，AutoMigrate 不会修改同名索引。
+	if err := DB.Exec(`DO $$ BEGIN
+	    IF EXISTS (SELECT FROM pg_indexes WHERE schemaname=current_schema() AND indexname='uk_contract_rem_plan_ver'
+	          AND indexdef NOT LIKE '%responsibility_element_id%') THEN
+	        DROP INDEX uk_contract_rem_plan_ver;
+	    END IF;
+	END $$;`).Error; err != nil {
+		return fmt.Errorf("升级整改计划唯一键失败: %w", err)
+	}
 	if err := DB.AutoMigrate(modelsToMigrate...); err != nil {
 		return fmt.Errorf("迁移数据表结构失败: %w", err)
 	}

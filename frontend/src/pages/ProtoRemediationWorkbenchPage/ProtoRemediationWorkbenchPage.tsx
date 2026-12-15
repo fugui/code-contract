@@ -13,6 +13,7 @@ import { useProductContext } from '../../context/ProductContext';
 import { useToast } from '../../utils/toast';
 import { RemediationPlanDetailDrawer } from './RemediationPlanDetailDrawer';
 import type {
+  GenerateRemediationPlansResponse,
   RemediationPlanDetail,
   RemediationPlanListItem,
   RemediationWave,
@@ -68,6 +69,11 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
   const [detailPlan, setDetailPlan] = useState<RemediationPlanDetail | null>(initialDetail);
 
   // 管理员生成整改计划弹窗
+  const [diagnostic, setDiagnostic] = useState<{
+    productId: typeof activeProductId;
+    gaps: GenerateRemediationPlansResponse['ownership_gaps'];
+  }>();
+  const gaps = diagnostic?.productId === activeProductId ? diagnostic?.gaps : undefined;
   const [generateModalOpen, setGenerateModalOpen] = useState(false);
   const [generateWave, setGenerateWave] = useState<RemediationWave>('WAVE_1');
   const [forceRefresh, setForceRefresh] = useState(false);
@@ -145,6 +151,7 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
         wave: generateWave,
         force_refresh: forceRefresh,
       });
+      setDiagnostic({ productId: activeProductId, gaps: res.ownership_gaps });
       toast.success(formatGenerateRemediationSummary(res));
       setGenerateModalOpen(false);
       await loadPlans();
@@ -191,6 +198,19 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
           )}
         </div>
       </div>
+
+      {!!gaps?.length && (
+        <details className="code-card">
+          <summary>待裁决文件 {gaps.length} 个</summary>
+          <ul>
+            {gaps.map((gap) => (
+              <li key={`${gap.git_repo_id}/${gap.file_path}`}>
+                仓 #{gap.git_repo_id} · <code>{gap.file_path}</code> · {gap.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       <div className="code-card prem-toolbar">
         <div className="prem-filters">
@@ -252,7 +272,7 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
         ) : plans.length === 0 ? (
           <EmptyState
             title="暂无源码整改计划"
-            description="当前产品域下暂无已生成的整改计划；管理员可点击右上角「生成 / 刷新整改计划」针对已归属子系统的代码仓分析 Wave 1 建议。"
+            description="当前产品暂无匹配的整改计划。管理员可生成计划，查看按责任元素分组的建议和待裁决文件。"
           />
         ) : (
           <div className="prem-table-wrap">
@@ -274,7 +294,9 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
                     <td>
                       <div style={{ fontWeight: 600 }}>{p.repo_name}</div>
                       <div className="text-secondary" style={{ fontSize: '0.8rem' }}>
-                        {p.subsystem_code || '-'} · <span className="prem-mono">{p.plan_id}</span>
+                        {p.subsystem_code || '-'} ·{' '}
+                        {p.responsibility_element_id ? `责任元素 #${p.responsibility_element_id} · ` : ''}
+                        <span className="prem-mono">{p.plan_id}</span>
                       </div>
                     </td>
                     <td>

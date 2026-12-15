@@ -179,7 +179,7 @@ func ComputeBlastRadiusForProduct(ctx context.Context, db *gorm.DB, productID ui
 		Joins("JOIN contract_git_repos r ON r.id = contract_proto_files.git_repo_id").
 		Where("contract_proto_files.is_deleted = false AND contract_proto_files.pipeline_status = ? AND contract_proto_files.is_external_copy = false", models.ProtoPipelineNormalized)
 	if productID > 0 {
-		q = applyGitRepoProductFilterWithBase(q, "r", productID)
+		q = applyGitRepoProductFilter(q, "r", productID)
 	}
 	if err := q.Find(&allFiles).Error; err != nil {
 		return nil, err
@@ -239,6 +239,7 @@ func ComputeBlastRadiusForProduct(ctx context.Context, db *gorm.DB, productID ui
 
 // PipelineOptions 控制四段式流水线运行。
 type PipelineOptions struct {
+	collectionScope       models.ProductRepositories
 	ProductID             uint
 	Branch                string
 	OperatorID            uint
@@ -254,6 +255,23 @@ type PipelineOptions struct {
 	ProtosDir             string
 	SharedWriteEnabled    bool
 	TriggerBlastRadius    bool
+}
+
+func (opts *PipelineOptions) checkScope(ctx context.Context, db *gorm.DB, repo models.GitRepo) error {
+	if opts.ProductID == 0 || repo.ProductID == nil || *repo.ProductID != opts.ProductID || !repo.SyncEnabled {
+		return gorm.ErrRecordNotFound
+	}
+	if opts.collectionScope == nil {
+		scope, err := LoadCollectionScope(ctx, db, opts.ProductID)
+		if err != nil {
+			return err
+		}
+		opts.collectionScope = scope
+	}
+	if _, ok := opts.collectionScope[repo.PlatformRepoID]; !ok {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // PipelineRunResult 为四段式流水线的完整产出摘要。
@@ -290,9 +308,9 @@ func RunFourStagePipeline(
 	}
 	if !opts.AlreadyLocked {
 		lk, lErr := AcquirePipelineLockWithTimeout(ctx, db, PipelineLockHolder{
-			JobType: "REPO_SYNC",
-			JobID:   repoID,
-			Holder:  fmt.Sprintf("user-%d", opts.OperatorID),
+			ProductID: opts.ProductID, JobType: "REPO_SYNC",
+			JobID:  repoID,
+			Holder: fmt.Sprintf("user-%d", opts.OperatorID),
 		}, 10*time.Minute)
 		if lErr != nil {
 			return nil, lErr
@@ -308,6 +326,11 @@ func RunFourStagePipeline(
 		pid = *repo.ProductID
 	}
 	opts.ProductID = pid
+	if pid != 0 {
+		if err := opts.checkScope(ctx, db, repo); err != nil {
+			return nil, err
+		}
+	}
 	// PLATFORM_SHARED 实时引用公共 repositories 的 URL/分支/子系统
 	var platRepo *models.Repository
 	if repo.PlatformRepoID > 0 {
@@ -561,6 +584,11 @@ func ReNormalizeRepo(
 		pid = *repo.ProductID
 	}
 	opts.ProductID = pid
+	if pid != 0 {
+		if err := opts.checkScope(ctx, db, repo); err != nil {
+			return nil, err
+		}
+	}
 	var platRepo *models.Repository
 	if repo.PlatformRepoID > 0 {
 		var pr models.Repository
@@ -699,7 +727,9 @@ func executeStagesBToD(
 		pid = *repo.ProductID
 	}
 	subName := ""
-	if platRepo != nil {
+	if pid > 0 && repo.SubsystemSlug != "" {
+		subName = repo.SubsystemSlug
+	} else if platRepo != nil {
 		subName = platRepo.ServiceGroup
 	} else if repo.SubsystemSlug != "" && repo.SubsystemSlug != UnassignedSubsystemSlug {
 		subName = repo.SubsystemSlug

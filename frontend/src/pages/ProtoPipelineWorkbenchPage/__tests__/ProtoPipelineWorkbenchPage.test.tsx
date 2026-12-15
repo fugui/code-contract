@@ -283,6 +283,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(html).toContain('契约流水线四阶段');
     expect(html).not.toContain('一键执行流水线');
     expect(html).not.toContain('立即拉取当前产品仓库');
+    expect(html).not.toContain('未归属子系统');
     expect(html).not.toContain('按当前规则免网络重洗');
     expect(html).not.toContain('立即执行全池收敛');
   });
@@ -727,6 +728,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(empty).toMatch(/当前产品活跃仓数<\/div><div class="ppipe-kpi-value">10</);
     expect(empty).toMatch(/本次拉取仓数<\/div><div class="ppipe-kpi-value">4</);
     expect(empty).toContain('aria-label="服务组筛选"');
+    expect(empty).toContain('aria-label="子系统筛选"');
     expect(html).not.toContain('全平台');
     expect(html).not.toContain('unassigned-repos-warning-banner');
   });

@@ -58,48 +58,50 @@ const (
 
 // RemediationPlan C 类产品域隔离表：业务仓 Proto 源码整改计划与不可变确认单 (contract_remediation_plans, ADR-35)。
 type RemediationPlan struct {
-	ID                    uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
-	ProductID             uint           `gorm:"not null;uniqueIndex:uk_contract_rem_plan_ver,priority:1;index:idx_contract_rem_plan_prod_status,priority:1" json:"product_id"`
-	ProductCode           string         `gorm:"size:128;not null;default:''" json:"product_code"`
-	SubsystemElementID    *uint          `gorm:"index:idx_contract_rem_plan_sub_elem" json:"subsystem_element_id,omitempty"`
-	SubsystemCode         string         `gorm:"size:128;not null;default:''" json:"subsystem_code"`
-	PlanID                string         `gorm:"size:64;not null;uniqueIndex:uk_contract_rem_plan_id" json:"plan_id"`
-	GitRepoID             uint64         `gorm:"not null;uniqueIndex:uk_contract_rem_plan_ver,priority:2;index:idx_contract_rem_plan_repo" json:"git_repo_id"`
-	GitRepo               *GitRepo       `gorm:"foreignKey:GitRepoID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
-	PlatformRepoID        uint64         `gorm:"not null;default:0" json:"platform_repo_id"`
-	RepoName              string         `gorm:"size:128;not null;default:''" json:"repo_name"`
-	RepoGitURL            string         `gorm:"size:512;not null;default:''" json:"repo_git_url"`
-	TargetBranch          string         `gorm:"size:128;not null;default:'main'" json:"target_branch"`
-	PlanVersion           int            `gorm:"not null;default:1;uniqueIndex:uk_contract_rem_plan_ver,priority:4" json:"plan_version"`
-	Wave                  string         `gorm:"size:16;not null;default:'WAVE_1';uniqueIndex:uk_contract_rem_plan_ver,priority:3" json:"wave"`
-	Status                string         `gorm:"size:24;not null;default:'DRAFT';index:idx_contract_rem_plan_prod_status,priority:2" json:"status"`
-	BaseCommitSHA         string         `gorm:"size:64;not null;default:''" json:"base_commit_sha"`
-	ChecksumSHA256        string         `gorm:"size:64;not null;default:''" json:"checksum_sha256"`
-	TotalItems            int            `gorm:"not null;default:0" json:"total_items"`
-	L1Count               int            `gorm:"not null;default:0" json:"l1_count"`
-	L2Count               int            `gorm:"not null;default:0" json:"l2_count"`
-	L3Count               int            `gorm:"not null;default:0" json:"l3_count"`
-	ApprovedAutoFixCount  int            `gorm:"not null;default:0" json:"approved_auto_fix_count"`
-	RejectedCount         int            `gorm:"not null;default:0" json:"rejected_count"`
-	DeferredCount         int            `gorm:"not null;default:0" json:"deferred_count"`
-	ManualOnlyCount       int            `gorm:"not null;default:0" json:"manual_only_count"`
-	VerifiedCount         int            `gorm:"not null;default:0" json:"verified_count"`
-	LatestExecutionStatus string         `gorm:"size:32;not null;default:''" json:"latest_execution_status"`
-	LatestMRURL           string         `gorm:"size:512;not null;default:''" json:"latest_mr_url"`
-	LatestMRID            string         `gorm:"size:64;not null;default:''" json:"latest_mr_id"`
-	LatestGitBranch       string         `gorm:"size:255;not null;default:''" json:"latest_git_branch"`
-	GeneratedBy           string         `gorm:"size:128;not null;default:''" json:"generated_by"`
-	GeneratedAt           time.Time      `gorm:"not null" json:"generated_at"`
-	ConfirmedBy           string         `gorm:"size:128;not null;default:''" json:"confirmed_by"`
-	ConfirmedByUserID     uint           `gorm:"not null;default:0" json:"confirmed_by_user_id"`
-	ConfirmedAt           *time.Time     `json:"confirmed_at,omitempty"`
-	ExpiresAt             time.Time      `gorm:"not null" json:"expires_at"`
-	PolicyJSON            datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"policy_json"`
-	FileTargetsJSON       datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"file_targets_json"`
-	ManualFindingsJSON    datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"manual_findings_json"`
-	PlanSnapshotJSON      datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"plan_snapshot_json"`
-	CreatedAt             time.Time      `gorm:"autoCreateTime" json:"created_at"`
-	UpdatedAt             time.Time      `gorm:"autoUpdateTime" json:"updated_at"`
+	ID                        uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID                 uint           `gorm:"not null;uniqueIndex:uk_contract_rem_plan_ver,priority:1;index:idx_contract_rem_plan_prod_status,priority:1" json:"product_id"`
+	ProductCode               string         `gorm:"size:128;not null;default:''" json:"product_code"`
+	SubsystemElementID        *uint          `gorm:"index:idx_contract_rem_plan_sub_elem" json:"subsystem_element_id,omitempty"`
+	SubsystemCode             string         `gorm:"size:128;not null;default:''" json:"subsystem_code"`
+	PlanID                    string         `gorm:"size:64;not null;uniqueIndex:uk_contract_rem_plan_id" json:"plan_id"`
+	GitRepoID                 uint64         `gorm:"not null;uniqueIndex:uk_contract_rem_plan_ver,priority:2;index:idx_contract_rem_plan_repo" json:"git_repo_id"`
+	GitRepo                   *GitRepo       `gorm:"foreignKey:GitRepoID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
+	PlatformRepoID            uint64         `gorm:"not null;default:0" json:"platform_repo_id"`
+	RepoName                  string         `gorm:"size:128;not null;default:''" json:"repo_name"`
+	RepoGitURL                string         `gorm:"size:512;not null;default:''" json:"repo_git_url"`
+	TargetBranch              string         `gorm:"size:128;not null;default:'main'" json:"target_branch"`
+	ResponsibilityElementID   uint           `gorm:"not null;default:0;uniqueIndex:uk_contract_rem_plan_ver,priority:4" json:"responsibility_element_id"`
+	ResponsibilityFingerprint string         `gorm:"size:64;not null;default:''" json:"-"`
+	PlanVersion               int            `gorm:"not null;default:1;uniqueIndex:uk_contract_rem_plan_ver,priority:5" json:"plan_version"`
+	Wave                      string         `gorm:"size:16;not null;default:'WAVE_1';uniqueIndex:uk_contract_rem_plan_ver,priority:3" json:"wave"`
+	Status                    string         `gorm:"size:24;not null;default:'DRAFT';index:idx_contract_rem_plan_prod_status,priority:2" json:"status"`
+	BaseCommitSHA             string         `gorm:"size:64;not null;default:''" json:"base_commit_sha"`
+	ChecksumSHA256            string         `gorm:"size:64;not null;default:''" json:"checksum_sha256"`
+	TotalItems                int            `gorm:"not null;default:0" json:"total_items"`
+	L1Count                   int            `gorm:"not null;default:0" json:"l1_count"`
+	L2Count                   int            `gorm:"not null;default:0" json:"l2_count"`
+	L3Count                   int            `gorm:"not null;default:0" json:"l3_count"`
+	ApprovedAutoFixCount      int            `gorm:"not null;default:0" json:"approved_auto_fix_count"`
+	RejectedCount             int            `gorm:"not null;default:0" json:"rejected_count"`
+	DeferredCount             int            `gorm:"not null;default:0" json:"deferred_count"`
+	ManualOnlyCount           int            `gorm:"not null;default:0" json:"manual_only_count"`
+	VerifiedCount             int            `gorm:"not null;default:0" json:"verified_count"`
+	LatestExecutionStatus     string         `gorm:"size:32;not null;default:''" json:"latest_execution_status"`
+	LatestMRURL               string         `gorm:"size:512;not null;default:''" json:"latest_mr_url"`
+	LatestMRID                string         `gorm:"size:64;not null;default:''" json:"latest_mr_id"`
+	LatestGitBranch           string         `gorm:"size:255;not null;default:''" json:"latest_git_branch"`
+	GeneratedBy               string         `gorm:"size:128;not null;default:''" json:"generated_by"`
+	GeneratedAt               time.Time      `gorm:"not null" json:"generated_at"`
+	ConfirmedBy               string         `gorm:"size:128;not null;default:''" json:"confirmed_by"`
+	ConfirmedByUserID         uint           `gorm:"not null;default:0" json:"confirmed_by_user_id"`
+	ConfirmedAt               *time.Time     `json:"confirmed_at,omitempty"`
+	ExpiresAt                 time.Time      `gorm:"not null" json:"expires_at"`
+	PolicyJSON                datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"policy_json"`
+	FileTargetsJSON           datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"file_targets_json"`
+	ManualFindingsJSON        datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"manual_findings_json"`
+	PlanSnapshotJSON          datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"plan_snapshot_json"`
+	CreatedAt                 time.Time      `gorm:"autoCreateTime" json:"created_at"`
+	UpdatedAt                 time.Time      `gorm:"autoUpdateTime" json:"updated_at"`
 }
 
 func (RemediationPlan) TableName() string {

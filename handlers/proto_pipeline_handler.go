@@ -131,7 +131,10 @@ func SyncAllGitReposHandler(c *gin.Context) {
 // GetGitReposSyncSummaryHandler 返回 500+ 平台仓 6 态统计汇总与最近任务状态 (GET /api/git-repos/sync-summary)。
 func GetGitReposSyncSummaryHandler(c *gin.Context) {
 	if strings.EqualFold(strings.TrimSpace(c.Query("align")), "true") {
-		_, _, _, _ = gitclient.AlignPlatformRepositories(c.Request.Context(), models.DB)
+		if _, _, _, err := gitclient.AlignProductRepositories(c.Request.Context(), models.DB, GetProductID(c)); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
 	}
 	summary, err := gitclient.GetSyncSummaryForProduct(c.Request.Context(), models.DB, config.AppConfig.Storage.SharedWriteEnabled, GetProductID(c))
 	if err != nil {
@@ -181,26 +184,23 @@ func BatchSyncGitReposHandler(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	repoIDs := req.RepoIDs
-	if len(repoIDs) == 0 {
-		var rows []models.GitRepo
-		if err := applyGitRepoProductScope(models.DB, productID).Order("id ASC").Find(&rows).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		for _, r := range rows {
-			repoIDs = append(repoIDs, r.ID)
-		}
-	} else {
-		var count int64
-		if err := applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}), productID).Where("id IN ?", repoIDs).Count(&count).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		if int(count) != len(repoIDs) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "存在不属于当前产品或未找到的仓库 ID"})
-			return
-		}
+	scope, err := gitclient.LoadCollectionScope(c.Request.Context(), models.DB, productID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	q := models.DB.Model(&models.GitRepo{}).Where("product_id = ? AND platform_repo_id IN ? AND sync_enabled", productID, scope.IDs(0))
+	if len(req.RepoIDs) > 0 {
+		q = q.Where("id IN ?", req.RepoIDs)
+	}
+	var repoIDs []uint64
+	if err := q.Order("id").Pluck("id", &repoIDs).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if len(req.RepoIDs) > 0 && len(req.RepoIDs) != len(repoIDs) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "存在不可采集的仓库 ID"})
+		return
 	}
 
 	uid, opName := currentOperatorName(c)
@@ -807,20 +807,13 @@ func HandleGitSyncWebhook(c *gin.Context) {
 		branch = repo.DefaultBranch
 	}
 
-	var repoProductID uint
-	if repo.ProductID != nil && *repo.ProductID > 0 {
-		repoProductID = *repo.ProductID
-	} else {
-		var prodCount int64
-		if cntErr := models.DB.Model(&models.PlatformArchElement{}).
-			Where("type = ?", models.ArchElemTypeProduct).
-			Count(&prodCount).Error; cntErr == nil && prodCount > 0 {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{
-				"err_code": "UNASSIGNED_REPO_PRODUCT",
-				"error":    "仓库尚未在 code-bench 绑定 subsystem_id（归属 UNASSIGNED 隔离池），请先补全产品归属再触发同步",
-			})
-			return
-		}
+	if repo.ProductID == nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"err_code": "UNASSIGNED_REPO_PRODUCT", "error": "仓库未绑定产品架构树"})
+		return
+	}
+	repoProductID := *repo.ProductID
+	if !checkSyncRepoScope(c, repoProductID, repo) {
+		return
 	}
 
 	decReg, _ := GetDecoderRegistry()
@@ -858,4 +851,18 @@ func HandleGitSyncWebhook(c *gin.Context) {
 		"repo_id": repo.ID,
 		"branch":  branch,
 	})
+}
+
+// checkSyncRepoScope 在派发异步任务前校验当前树，避免向已解绑仓返回成功受理。
+func checkSyncRepoScope(c *gin.Context, productID uint, repo models.GitRepo) bool {
+	scope, err := gitclient.LoadCollectionScope(c.Request.Context(), models.DB, productID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return false
+	}
+	if _, ok := scope[repo.PlatformRepoID]; !ok || !repo.SyncEnabled || repo.ProductID == nil || *repo.ProductID != productID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "当前产品没有可采集的目标仓库"})
+		return false
+	}
+	return true
 }

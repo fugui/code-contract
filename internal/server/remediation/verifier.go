@@ -208,6 +208,15 @@ func VerifyPlansForRepo(
 	// 3. 逐个计划对已批准自动修复项执行核销判定
 	for i := range frozenPlans {
 		plan := frozenPlans[i]
+		if err := ValidatePlanScope(ctx, db, plan, true); err != nil {
+			if !errors.Is(err, ErrPlanStale) {
+				return nil, err
+			}
+			if err := db.WithContext(ctx).Model(&plan).Update("status", models.RemediationStatusSuperseded).Error; err != nil {
+				return nil, err
+			}
+			continue
+		}
 		var items []models.RemediationItem
 		if err := db.WithContext(ctx).
 			Where("plan_record_id = ?", plan.ID).

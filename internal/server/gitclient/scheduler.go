@@ -70,7 +70,7 @@ func (s *SyncScheduler) TriggerRepoSync(ctx context.Context, repoID uint64, opts
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("SyncScheduler 未初始化")
 	}
-	key := fmt.Sprintf("repo-%d-%s-%s-%v", repoID, strings.TrimSpace(opts.Branch), strings.TrimSpace(opts.CachePolicy), opts.ForceRecompile)
+	key := fmt.Sprintf("product-%d-repo-%d-%s-%s-%v", opts.ProductID, repoID, strings.TrimSpace(opts.Branch), strings.TrimSpace(opts.CachePolicy), opts.ForceRecompile)
 	val, err, _ := s.sfGroup.Do(key, func() (any, error) {
 		select {
 		case s.sem <- struct{}{}:
@@ -86,6 +86,9 @@ func (s *SyncScheduler) TriggerRepoSync(ctx context.Context, repoID uint64, opts
 
 		if opts.ProductID == 0 && repo.ProductID != nil {
 			opts.ProductID = *repo.ProductID
+		}
+		if err := opts.checkScope(ctx, s.db, repo); err != nil {
+			return nil, err
 		}
 		if opts.CodesDir == "" {
 			opts.CodesDir = s.cfg.Storage.GetCodesDir()
@@ -198,18 +201,32 @@ func (s *SyncScheduler) runTreeReconcileCycle(ctx context.Context) {
 func (s *SyncScheduler) runPollCycle(ctx context.Context) {
 	if _, _, _, err := AlignPlatformRepositories(ctx, s.db); err != nil {
 		log.Printf("[SyncScheduler] 对齐平台 repositories 失败: %v", err)
+		return
 	}
 
 	var repos []models.GitRepo
 	if err := s.db.WithContext(ctx).
-		Where("sync_enabled = true").
+		Where("product_id > 0 AND sync_enabled AND platform_repo_id <> ?", SystemSharedBasePlatformRepoID).
 		Order("id ASC").
 		Find(&repos).Error; err != nil {
 		return
 	}
 	var toSync []uint64
 	codesDir := s.cfg.Storage.GetCodesDir()
+	scopes := map[uint]models.ProductRepositories{}
 	for _, r := range repos {
+		pid := *r.ProductID
+		if _, ok := scopes[pid]; !ok {
+			scope, err := LoadCollectionScope(ctx, s.db, pid)
+			if err != nil {
+				log.Printf("[SyncScheduler] 产品 %d 加载采集范围失败 %v", pid, err)
+				return
+			}
+			scopes[pid] = scope
+		}
+		if _, ok := scopes[pid][r.PlatformRepoID]; !ok {
+			continue
+		}
 		// 定时巡检默认仅同步已有缓存（CACHE_ONLY），避免缺失/无权限仓引发拉取风暴
 		changed, err := s.hasLocalCacheCommitChanged(ctx, &r, codesDir)
 		if err != nil {

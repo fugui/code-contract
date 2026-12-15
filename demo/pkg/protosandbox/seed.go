@@ -128,14 +128,14 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 		}
 	}
 
-	// 2. 对齐 contract_git_repos 并自动归入 SANDBOX_DEMO 产品域
-	if _, _, _, alignErr := gitclient.AlignPlatformRepositories(ctx, db); alignErr != nil {
-		return nil, fmt.Errorf("对齐 contract_git_repos 失败: %w", alignErr)
-	}
-
-	// 3. 播种逻辑模块（含直挂子系统样本、公共 N:M 模块与 artifacts/repo_id 元数据）、服务、依赖及可选物理绑定
+	// 2. 播种逻辑模块（含直挂子系统样本、公共 N:M 模块与 artifacts/repo_id 元数据）、服务、依赖及可选物理绑定
 	if err := seedSandboxArchitecture(ctx, db, user.ID, productEl, subByCode, fgBySubCode, repoIDByName, opts.SeedBindings, summary); err != nil {
 		return nil, err
+	}
+
+	// 3. 对齐 contract_git_repos 并自动归入 SANDBOX_DEMO 产品域
+	if _, _, _, alignErr := gitclient.AlignProductRepositories(ctx, db, productEl.ID); alignErr != nil {
+		return nil, fmt.Errorf("对齐 contract_git_repos 失败: %w", alignErr)
 	}
 
 	// 4. 播种标准词库（SANDBOX_DEMO 领域）

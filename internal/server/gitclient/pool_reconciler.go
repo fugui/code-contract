@@ -1720,18 +1720,21 @@ func RunPoolReconcile(ctx context.Context, db *gorm.DB, opts PoolReconcileOption
 
 	emit("INDEXING", "正在构建共享基座内存索引与加载全池快照...", nil)
 
-	if opts.BaseIndex == nil {
-		baseIdx, bErr := BuildSharedBaseMemoryIndex(ctx, govDoc.Global.SharedBaseSources, opts.CodesDir, &govDoc)
-		if bErr == nil {
-			opts.BaseIndex = baseIdx
-		}
-	}
-
 	// 加载当前产品启用仓库的非删除 ProtoFile 与最新源码（保留系统基座仓）
 	var repos []models.GitRepo
-	repoQ := applyGitRepoProductFilterWithBase(db.WithContext(ctx), "", opts.ProductID).Order("id ASC")
+	repoQ := applyGitRepoProductFilter(db.WithContext(ctx), "", opts.ProductID).Order("id ASC")
 	if err := repoQ.Find(&repos).Error; err != nil {
 		return nil, nil, failPoolRun(ctx, db, &run, startedAt, err)
+	}
+	if err := filterPoolRepos(ctx, db, opts.ProductID, repos); err != nil {
+		return nil, nil, failPoolRun(ctx, db, &run, startedAt, err)
+	}
+	if opts.BaseIndex == nil {
+		idx, err := BuildSharedBaseMemoryIndex(ctx, govDoc.Global.SharedBaseSources, opts.CodesDir, &govDoc, repos...)
+		if err != nil {
+			return nil, nil, failPoolRun(ctx, db, &run, startedAt, err)
+		}
+		opts.BaseIndex = idx
 	}
 	repoByID := make(map[uint64]models.GitRepo, len(repos))
 	repoIDs := make([]uint64, 0, len(repos))
@@ -1937,7 +1940,7 @@ func persistPoolReconcileOutputWithGov(ctx context.Context, db *gorm.DB, out *Po
 	}
 	if needSysRepo {
 		var err error
-		sysRepo, sysBundle, err = EnsureSystemSharedBaseRepoAndBundle(ctx, db)
+		sysRepo, sysBundle, err = EnsureSystemSharedBaseRepoAndBundle(ctx, db, out.ProductID)
 		if err != nil {
 			return err
 		}
@@ -2334,10 +2337,13 @@ func ComputePoolInputFingerprint(ctx context.Context, db *gorm.DB, productID ...
 		Select("f.id, f.file_path, f.content_sha256, f.pipeline_status").
 		Joins("JOIN contract_git_repos AS r ON r.id = f.git_repo_id").
 		Where("f.is_deleted = false AND (r.sync_enabled = true OR r.platform_repo_id = ?)", SystemSharedBasePlatformRepoID)
+	q = applyGitRepoProductFilter(q, "r", pid)
 	if pid > 0 {
-		q = q.Where("(r.product_id = ? OR r.platform_repo_id = ?)", pid, SystemSharedBasePlatformRepoID)
-	} else {
-		q = q.Where("(r.product_id IS NULL OR r.product_id = 0 OR r.platform_repo_id = ?)", SystemSharedBasePlatformRepoID)
+		scope, err := LoadCollectionScope(ctx, db, pid)
+		if err != nil {
+			return "", err
+		}
+		q = q.Where("r.platform_repo_id IN ?", append(scope.IDs(0), SystemSharedBasePlatformRepoID))
 	}
 	if err := q.Order("f.id ASC").Scan(&rows).Error; err != nil {
 		return "", err

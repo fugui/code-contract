@@ -285,7 +285,7 @@ func ReconcileProtoFileOwnership(ctx context.Context, db *gorm.DB, opts Reconcil
 	if len(opts.GitRepoIDs) > 0 {
 		repoQ = repoQ.Where("id IN ?", opts.GitRepoIDs)
 	} else if opts.ProductID > 0 {
-		repoQ = repoQ.Where("product_id = ? OR platform_repo_id = ?", opts.ProductID, models.SystemSharedBasePlatformRepoID)
+		repoQ = repoQ.Where("product_id = ?", opts.ProductID)
 	}
 	if err := repoQ.Order("id ASC").Find(&repos).Error; err != nil {
 		return nil, err
@@ -463,25 +463,7 @@ func computeProtoFileOwnership(
 	if len(candidates) == 0 {
 		gapReason = models.OwnerGapReasonNoRepoModule
 	} else {
-		bestLen := 0
-		var bestMods []models.PlatformArchElement
-		var emptySubdirMods []models.PlatformArchElement
-		for _, mod := range candidates {
-			subDir := posixCleanRelPath(mod.Subdirectory)
-			if subDir == "" {
-				emptySubdirMods = append(emptySubdirMods, mod)
-				continue
-			}
-			if repoRelPath == subDir || strings.HasPrefix(repoRelPath, subDir+"/") {
-				if len(subDir) > bestLen {
-					bestLen = len(subDir)
-					bestMods = []models.PlatformArchElement{mod}
-				} else if len(subDir) == bestLen {
-					bestMods = append(bestMods, mod)
-				}
-			}
-		}
-
+		bestMods := MatchRepoModulePaths(repoRelPath, candidates)
 		if len(bestMods) == 1 {
 			chosen := bestMods[0]
 			modID := chosen.ID
@@ -517,8 +499,8 @@ func computeProtoFileOwnership(
 		}
 
 		// 防 Monorepo 吞噬护栏：仅当全仓仅有 1 个模块且其 subdirectory 为空时才允许 MATCHED_REPO_ROOT
-		if cfg.EffectiveAllowRepoRootFallback() && len(candidates) == 1 && len(emptySubdirMods) == 1 {
-			chosen := emptySubdirMods[0]
+		if cfg.EffectiveAllowRepoRootFallback() && len(candidates) == 1 && IsRepoRootModule(candidates[0]) {
+			chosen := candidates[0]
 			modID := chosen.ID
 			subID := resolveSubsystemIDForModule(chosen, snap, repoSubID)
 			return computedOwnership{
@@ -677,6 +659,9 @@ func OverrideProtoFileOwnership(ctx context.Context, db *gorm.DB, in OverrideOwn
 	}
 	if in.ProductID > 0 && elProdID != in.ProductID {
 		return nil, ErrElementNotFound
+	}
+	if el.RepoID == nil || uint64(*el.RepoID) != repo.PlatformRepoID {
+		return nil, ErrInvalidOwnershipInput
 	}
 
 	var subPtr *uint
@@ -1249,4 +1234,32 @@ func computeOwnershipTriggerFingerprint(ctx context.Context, db *gorm.DB, produc
 		fmt.Fprintf(&b, "r:%d:%d|", r.ID, sid)
 	}
 	return b.String(), pendingCount > 0, nil
+}
+
+// IsRepoRootModule 统一路径清理后判断是否可作为整仓回退。
+func IsRepoRootModule(m models.PlatformArchElement) bool {
+	return posixCleanRelPath(m.Subdirectory) == ""
+}
+
+// MatchRepoModulePaths 按 ADR-38 段边界取最长匹配，保留同长度候选供调用方消歧。
+func MatchRepoModulePaths(repoRelPath string, candidates []models.PlatformArchElement) []models.PlatformArchElement {
+	repoRelPath = posixCleanRelPath(repoRelPath)
+	bestLen := 0
+	var bestMods []models.PlatformArchElement
+	for _, mod := range candidates {
+		subDir := posixCleanRelPath(mod.Subdirectory)
+		if subDir == "" {
+			continue
+		}
+		if repoRelPath == subDir || strings.HasPrefix(repoRelPath, subDir+"/") {
+			if len(subDir) > bestLen {
+				bestLen = len(subDir)
+				bestMods = []models.PlatformArchElement{mod}
+			} else if len(subDir) == bestLen {
+				bestMods = append(bestMods, mod)
+			}
+		}
+	}
+
+	return bestMods
 }

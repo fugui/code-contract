@@ -182,9 +182,14 @@ func syncSelectedSandboxRepos(ctx context.Context, db *gorm.DB, cfg *config.Conf
 	if len(repoIDs) == 0 {
 		return nil, nil
 	}
+	var product models.PlatformArchElement
+	if err := db.WithContext(ctx).Where("identifier = ? AND type = ?", "SANDBOX_DEMO", models.ArchElemTypeProduct).First(&product).Error; err != nil {
+		return nil, err
+	}
 	reg, _ := decoder.NewRegistry(db)
 	sched := gitclient.NewSyncScheduler(db, reg, nil, cfg)
 	return gitclient.RunSyncAllJob(ctx, db, sched, cfg, gitclient.SyncAllRequest{
+		ProductID:   product.ID,
 		Scope:       models.SyncJobScopeSelected,
 		CachePolicy: models.SyncCachePolicyCacheOnly,
 		RepoIDs:     repoIDs,
@@ -217,7 +222,7 @@ func syncSandboxBaseline(
 	}
 
 	job, err := syncSelectedSandboxRepos(ctx, db, cfg, repoIDs)
-	if err != nil {
+	if err != nil || job == nil {
 		return nil, nil, nil, err
 	}
 
@@ -226,8 +231,9 @@ func syncSandboxBaseline(
 	markSandboxBundleCategory(ctx, db, "sandbox-order-gateway", models.ProtoCategoryGateway)
 
 	reconRun, reconReport, reconErr := gitclient.RunPoolReconcile(ctx, db, gitclient.PoolReconcileOptions{
+		ProductID:   job.ProductID,
 		CodesDir:    cfg.Storage.GetCodesDir(),
-		ProtosDir:   cfg.Storage.GetProtosDir(),
+		ProtosDir:   cfg.Storage.GetProductProtosDir(job.ProductID),
 		TriggeredBy: "proto-sandbox",
 	})
 	if reconErr != nil {

@@ -48,6 +48,8 @@ func TestVerifyPlansForRepo_PartialFullExpiryAndIsolation(t *testing.T) {
 	if err := db.Create(&repoB).Error; err != nil {
 		t.Fatalf("创建 repoB 失败: %v", err)
 	}
+	testutil.BindGovernanceRepo(t, db, repoA, treeA.Module.ID)
+	testutil.BindGovernanceRepo(t, db, repoB, treeB.Module.ID)
 	bundleA := models.GitProtoBundle{ProductID: pidA, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "svc-a"}
 	bundleB := models.GitProtoBundle{ProductID: pidB, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "svc-b"}
 	db.Create(&bundleA)

@@ -15,6 +15,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/handlers"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 )
 
@@ -127,6 +128,7 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 		t.Fatalf("create platRepo2: %v", err)
 	}
 
+	testutil.BindPlatformRepos(t, db, platRepo1, platRepo2)
 	// 1. 验证已下线端点的 404 退场契约
 	for _, tc := range []struct {
 		method string
@@ -505,6 +507,7 @@ func TestProtoFilesTree_LazySummaryAndExpand(t *testing.T) {
 	_ = db.Create(&p2).Error
 	_ = db.Create(&p3).Error
 
+	testutil.BindPlatformRepos(t, db, p1, p2, p3)
 	// Sync all
 	syncReq := httptest.NewRequest(http.MethodPost, "/api/git-repos/sync-all", bytes.NewReader([]byte(`{"scope":"ALL","cache_policy":"FETCH_MISSING","sync":true}`)))
 	syncReq.Header.Set("Content-Type", "application/json")

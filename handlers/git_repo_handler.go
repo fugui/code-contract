@@ -542,8 +542,22 @@ func loadRepoWithBundles(db *gorm.DB, productID uint, repoID uint64) (*models.Gi
 func ListGitRepos(c *gin.Context) {
 	page, pageSize := parseStandardPagination(c)
 	productID := GetProductID(c)
+	var subID uint64
+	if raw := strings.TrimSpace(c.Query("subsystem_id")); raw != "" {
+		var err error
+		subID, err = strconv.ParseUint(raw, 10, 64)
+		if err != nil || subID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 subsystem_id 参数"})
+			return
+		}
+	}
+	scope, err := models.LoadProductRepositories(models.DB.WithContext(c.Request.Context()), productID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	q := applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}), productID).
-		Where("contract_git_repos.platform_repo_id <> ?", gitclient.SystemSharedBasePlatformRepoID)
+		Where("contract_git_repos.platform_repo_id IN ?", scope.IDs(uint(subID)))
 
 	if provider := strings.TrimSpace(c.Query("provider")); provider != "" {
 		q = q.Where("contract_git_repos.provider = ?", strings.ToUpper(provider))
@@ -592,13 +606,6 @@ func ListGitRepos(c *gin.Context) {
 		q = q.Where("contract_git_repos.name ILIKE ? OR contract_git_repos.repo_url ILIKE ? OR contract_git_repos.description ILIKE ? OR contract_git_repos.export_target_subsystem ILIKE ? OR contract_git_repos.export_target_repo_dir ILIKE ?",
 			like, like, like, like, like)
 	}
-	if subIDRaw := strings.TrimSpace(c.Query("subsystem_id")); subIDRaw != "" {
-		if _, err := strconv.ParseUint(subIDRaw, 10, 64); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 subsystem_id 参数"})
-			return
-		}
-	}
-
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -774,6 +781,7 @@ func UpdateGitRepo(c *gin.Context) {
 		repo.SyncStrategy = st
 	}
 	if req.SyncEnabled != nil {
+		repo.ResumeOnRebind = false
 		repo.SyncEnabled = *req.SyncEnabled
 		if !repo.SyncEnabled {
 			repo.ProtoStatus = models.GitRepoProtoStatusExcluded
@@ -1107,6 +1115,9 @@ func TriggerGitRepoSync(c *gin.Context) {
 		return
 	}
 
+	if !checkSyncRepoScope(c, productID, repo) {
+		return
+	}
 	var req triggerGitSyncRequest
 	if c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {

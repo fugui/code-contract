@@ -52,32 +52,10 @@ func ResolvePlanOwnerRecipientIDs(ctx context.Context, db *gorm.DB, plan models.
 		}
 	}
 
-	if plan.SubsystemElementID != nil && *plan.SubsystemElementID > 0 {
+	if plan.ResponsibilityElementID != 0 {
+		walkAncestors(plan.ResponsibilityElementID)
+	} else if plan.SubsystemElementID != nil {
 		walkAncestors(*plan.SubsystemElementID)
-	}
-
-	if plan.PlatformRepoID > 0 {
-		var boundElems []models.PlatformArchElement
-		if err := db.WithContext(ctx).
-			Select("id, owner_id, parent_id").
-			Where("repo_id = ?", plan.PlatformRepoID).
-			Find(&boundElems).Error; err == nil {
-			for _, el := range boundElems {
-				walkAncestors(el.ID)
-			}
-		}
-
-		var repo models.Repository
-		if err := db.WithContext(ctx).
-			Select("id, owner_id, subsystem_id").
-			First(&repo, plan.PlatformRepoID).Error; err == nil {
-			if repo.OwnerID > 0 {
-				seen[repo.OwnerID] = struct{}{}
-			}
-			if repo.SubsystemID != nil && *repo.SubsystemID > 0 {
-				walkAncestors(*repo.SubsystemID)
-			}
-		}
 	}
 
 	if len(seen) == 0 {

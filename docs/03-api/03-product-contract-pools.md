@@ -22,7 +22,7 @@
 ## M70 统计、仓库与整改
 
 - `GET /git-repos/sync-summary` 的 `platform_active_total` 和 `service_groups` 取当前产品树上活跃仓，按平台 ID 去重。`aligned_total` 与六态计数限当前范围。任务的 `total_repos` 表示应用开关、治理和范围筛选后本次实际拉取的仓数。虚拟基座不计入。
-- `GET /git-repos?subsystem_id=...` 按产品内绑定并集过滤，仓级 `subsystem_element_id` 仅在唯一时填写。同步、重试、筛选均不能越过树边界。
+- `GET /git-repos?subsystem_id=...` 按产品内绑定并集过滤，汇总的 `subsystems` 以 `id` 和 `identifier` 提供去重筛选项。仓级 `subsystem_element_id` 仅在唯一时填写。同步、重试、筛选均不能越过树边界。
 - `POST /remediation/plans/generate` 和 `POST /proto-ownership/duplicate-supplies/remediate` 保留原输入。结果按文件分派，计划增加 `responsibility_element_id`，歧义文件通过 `ownership_gaps[]` 返回治理仓 ID、路径和原因。子系统筛选只输出对应责任组。计划详情与列表的审批能力、`decisions`、`confirm` 和 `executions` 按具体计划校验。过期材料拒绝复用，跨组审批返回 403。
 
 ## M71～M72 版本、覆写与预览

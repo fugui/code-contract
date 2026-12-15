@@ -15,6 +15,7 @@ import (
 	"code-common/backend/models"
 	"code-contract/config"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	contractModels "code-contract/models"
 
 	"gorm.io/datatypes"
@@ -765,8 +766,9 @@ func TestSyncScheduler_SingleflightAndLocalCacheOnly(t *testing.T) {
 	if err := db.Create(&platRepo).Error; err != nil {
 		t.Fatalf("create platRepo: %v", err)
 	}
+	pid := testutil.BindPlatformRepos(t, db, platRepo)
 	platID := uint64(platRepo.ID)
-	gitRepo := contractModels.GitRepo{
+	gitRepo := contractModels.GitRepo{ProductID: &pid,
 		Name:           "shared-cache",
 		Provider:       contractModels.GitProviderGitLab,
 		RepoURL:        platURL,

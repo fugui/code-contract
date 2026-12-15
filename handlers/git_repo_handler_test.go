@@ -18,6 +18,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/handlers"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/gorm/clause"
@@ -265,7 +266,8 @@ service OrderService {
 	if err := db.Create(&platRepo).Error; err != nil {
 		t.Fatalf("创建平台 Repository 失败: %v", err)
 	}
-	storedRepo := models.GitRepo{
+	pid := testutil.BindPlatformRepos(t, db, platRepo)
+	storedRepo := models.GitRepo{ProductID: &pid,
 		PlatformRepoID:  uint64(platRepo.ID),
 		SourceMode:      models.GitSourceModePlatformShared,
 		SyncStrategy:    models.GitSyncStrategyFetchAndRead,
@@ -456,7 +458,7 @@ service OrderService {
 	}
 
 	// 6. 订阅 SSE 并按 Bundle 触发 POST /api/git-repos/:id/sync，断言 202 与 SSE git_sync.completed 事件
-	subID, sseCh := handlers.GetGlobalSSEBroker().Subscribe()
+	subID, sseCh := handlers.GetGlobalSSEBroker().SubscribeForUserAndProduct(adminUser.ID, pid)
 	defer handlers.GetGlobalSSEBroker().Unsubscribe(subID)
 
 	for _, bID := range []uint64{commonBundleID, orderBundleID} {
@@ -661,7 +663,8 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 		t.Fatalf("创建 platClean 失败: %v", err)
 	}
 
-	repoWithQ := models.GitRepo{
+	pid := testutil.BindPlatformRepos(t, db, platQ, platClean)
+	repoWithQ := models.GitRepo{ProductID: &pid,
 		PlatformRepoID: uint64(platQ.ID),
 		SourceMode:     models.GitSourceModePlatformShared,
 		ProtoStatus:    models.GitRepoProtoStatusHasProto,
@@ -670,7 +673,7 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 		Provider:       models.GitProviderGitLab,
 		RepoURL:        "http://127.0.0.1/repo-q.git",
 	}
-	repoClean := models.GitRepo{
+	repoClean := models.GitRepo{ProductID: &pid,
 		PlatformRepoID: uint64(platClean.ID),
 		SourceMode:     models.GitSourceModePlatformShared,
 		ProtoStatus:    models.GitRepoProtoStatusHasProto,
@@ -804,5 +807,57 @@ func TestListGitRepos_LegacyUnassignedCannotEscapeProduct(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "orphan") || !strings.Contains(w.Body.String(), `"name":"bound"`) {
 		t.Fatalf("旧筛选参数越过产品范围或遗漏已绑定仓，HTTP %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRepoTree_SubsystemUnionAndDetachedRetry(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+	admin := createTestUserInDB(t, db, "repo_admin", "contract_admin")
+	jwt := generateTestJWT(t, admin)
+	tree, err := models.SeedTestProductTree(db, "UNION", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plat := models.Repository{Name: "shared", URL: "https://example.org/shared.git", IsActive: true}
+	if err := db.Create(&plat).Error; err != nil {
+		t.Fatal(err)
+	}
+	second := models.PlatformArchElement{Type: models.ArchElemTypeSubsystem, Identifier: "OTHER", ParentID: &tree.Product.ID, RepoID: &plat.ID}
+	if err := db.Create(&second).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&tree.Group).Update("repo_id", plat.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := models.GitRepo{Name: plat.Name, RepoURL: plat.URL, ProductID: &tree.Product.ID, PlatformRepoID: uint64(plat.ID)}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/git-repos"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+jwt)
+		req.Header.Set("X-Product-Id", strconv.Itoa(int(tree.Product.ID)))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	for _, tc := range []struct {
+		sub           uint
+		status, total int
+	}{{tree.Subsystem.ID, 200, 1}, {second.ID, 200, 1}, {98765, 200, 0}, {0, 400, 0}} {
+		w := call(http.MethodGet, "?subsystem_id="+strconv.Itoa(int(tc.sub)))
+		var out struct{ Total int }
+		if w.Code != tc.status || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Total != tc.total {
+			t.Errorf("子系统 %d 过滤错误 %d，返回 %d 仓", tc.sub, w.Code, out.Total)
+		}
+	}
+	if err := db.Model(&models.PlatformArchElement{}).Where("repo_id = ?", plat.ID).Update("repo_id", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := call(http.MethodGet, ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"total":0`) {
+		t.Errorf("解绑仓不应出现在台账")
+	}
+	if w := call(http.MethodPost, "/"+strconv.FormatUint(repo.ID, 10)+"/sync"); w.Code != 404 {
+		t.Errorf("解绑仓同步应拒绝，实际 %d %s", w.Code, w.Body.String())
 	}
 }

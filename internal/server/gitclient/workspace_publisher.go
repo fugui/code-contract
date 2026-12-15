@@ -264,9 +264,15 @@ func PublishWorkspaceBundles(
 		Find(&repos).Error; err != nil {
 		return failRun(err)
 	}
+	if err := filterPoolRepos(ctx, db, opts.ProductID, repos); err != nil {
+		return failRun(err)
+	}
 	repoByID := make(map[uint64]models.GitRepo, len(repos))
 	repoIDs := make([]uint64, 0, len(repos))
 	for _, r := range repos {
+		if !r.SyncEnabled && r.PlatformRepoID != SystemSharedBasePlatformRepoID {
+			continue
+		}
 		repoByID[r.ID] = r
 		repoIDs = append(repoIDs, r.ID)
 	}

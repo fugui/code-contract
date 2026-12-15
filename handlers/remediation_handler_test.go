@@ -79,7 +79,7 @@ func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *t
 	if err != nil {
 		t.Fatalf("SeedTestProductTree A 失败: %v", err)
 	}
-	// 清空 subA 的直属 OwnerID，专门测试沿祖先链向上命中 prodA.OwnerID
+	// 清空 subA 的直属 OwnerID，验证仅按模块责任人授权
 	db.Model(&models.PlatformArchElement{}).Where("id = ?", treeA.Subsystem.ID).Update("owner_id", nil)
 
 	treeB, err := models.SeedTestProductTree(db, "PROD_B", &ownerBID)
@@ -106,6 +106,8 @@ func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *t
 	if err := db.Create(&repoB).Error; err != nil {
 		t.Fatalf("创建 repoB 失败: %v", err)
 	}
+	testutil.BindGovernanceRepo(t, db, repoA, treeA.Module.ID)
+	testutil.BindGovernanceRepo(t, db, repoB, treeB.Module.ID)
 	bundleA := models.GitProtoBundle{ProductID: pidA, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "svc-a"}
 	bundleB := models.GitProtoBundle{ProductID: pidB, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "svc-b"}
 	db.Create(&bundleA)
@@ -186,7 +188,7 @@ func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *t
 	_ = json.Unmarshal(wGenB.Body.Bytes(), &genBResp)
 	planB := genBResp.Plans[0]
 
-	// 5. 局外人审批或冻结应返 403；祖先链负责人 ownerA 可批复并冻结，非确认单冻结前执行器 Token 无权拉取
+	// 5. 局外人审批或冻结应返 403；模块负责人 ownerA 可批复并冻结，非确认单冻结前执行器 Token 无权拉取
 	wGetPlanA := doProdReq(r, http.MethodGet, "/api/remediation/plans/"+planA.PlanID, ownerAJWT, pidA, nil)
 	if wGetPlanA.Code != http.StatusOK {
 		t.Fatalf("ownerA 读取计划详情失败: %d %s", wGetPlanA.Code, wGetPlanA.Body.String())
@@ -251,6 +253,18 @@ func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *t
 		t.Fatalf("Token 跨产品读取 planB 应返 404，实得 %d", wTokCross.Code)
 	}
 
+	priorHead := repoA.LastSyncCommit
+	if err := db.Model(&repoA).Update("last_sync_commit", "changed").Error; err != nil {
+		t.Fatal(err)
+	}
+	expired := httptest.NewRecorder()
+	r.ServeHTTP(expired, reqTokList.Clone(reqTokList.Context()))
+	if expired.Code != http.StatusOK || !strings.Contains(expired.Body.String(), `"total":0`) {
+		t.Errorf("失效计划须在执行器分页前排除 %s", expired.Body.String())
+	}
+	if err := db.Model(&repoA).Update("last_sync_commit", priorHead).Error; err != nil {
+		t.Fatal(err)
+	}
 	// 7. Markdown 导出验证
 	wMD := doProdReq(r, http.MethodGet, "/api/remediation/plans/"+planA.PlanID+"?format=markdown", ownerAJWT, pidA, nil)
 	if wMD.Code != http.StatusOK || !strings.Contains(wMD.Body.String(), "Proto 源码整改审阅报告") {
@@ -294,6 +308,17 @@ func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *t
 		r.ServeHTTP(w, req)
 		return w
 	}
+	execPayload.PlanVersion++
+	if got := sendExec(); got.Code != http.StatusBadRequest {
+		t.Fatalf("错误计划版本不能核销，实际 %d", got.Code)
+	}
+	execPayload.PlanVersion--
+	originalPath := execPayload.ItemResults[0].FilePath
+	execPayload.ItemResults[0].FilePath = "other-group/other.proto"
+	if got := sendExec(); got.Code != http.StatusBadRequest {
+		t.Fatalf("回执不能核销其他责任文件，实际 %d", got.Code)
+	}
+	execPayload.ItemResults[0].FilePath = originalPath
 	wExec1 := sendExec()
 	if wExec1.Code != http.StatusOK || !strings.Contains(wExec1.Body.String(), `"auto_verified":true`) {
 		t.Fatalf("首次 ExecutionReport 上报失败或未自动核销: %d %s", wExec1.Code, wExec1.Body.String())
@@ -315,4 +340,125 @@ func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *t
 	if wAfterRev.Code != http.StatusUnauthorized {
 		t.Fatalf("吊销后 Token 访问应返 401，实得 %d", wAfterRev.Code)
 	}
+}
+
+func TestRemediationAPI_SharedRepoPerFileResponsibility(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+	admin := createTestUserInDB(t, db, "split_admin", config.AdminRole)
+	left := createTestUserInDB(t, db, "left_owner", "viewer")
+	right := createTestUserInDB(t, db, "right_owner", "viewer")
+	tree, err := models.SeedTestProductTree(db, "SHARED_REMEDIATION", &left.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := tree.Product.ID
+	plat := models.Repository{Name: "split", URL: "https://example.org/split.git", Branch: "main", OwnerID: left.ID, IsActive: true}
+	if err := db.Create(&plat).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&tree.Module).Updates(map[string]any{"repo_id": plat.ID, "subdirectory": "pg/left"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	sub := models.PlatformArchElement{Identifier: "RIGHT", Type: models.ArchElemTypeSubsystem, ParentID: &pid, OwnerID: &right.ID}
+	if err := db.Create(&sub).Error; err != nil {
+		t.Fatal(err)
+	}
+	mod := models.PlatformArchElement{Identifier: "RIGHT_MOD", Type: models.ArchElemTypeModule, ParentID: &sub.ID, OwnerID: &right.ID, RepoID: &plat.ID, Subdirectory: "pg/right"}
+	if err := db.Create(&mod).Error; err != nil {
+		t.Fatal(err)
+	}
+	gr := models.GitRepo{ProductID: &pid, PlatformRepoID: uint64(plat.ID), Name: plat.Name, RepoURL: plat.URL, DefaultBranch: "main", ResolvedBranch: "main", LastSyncCommit: strings.Repeat("a", 40)}
+	if err := db.Create(&gr).Error; err != nil {
+		t.Fatal(err)
+	}
+	bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: gr.ID, BundleName: "default", TargetSchemaName: "split"}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"pg/left/a.proto", "pg/right/b.proto", "pg/common.proto"} {
+		file := models.ProtoFile{GitRepoID: gr.ID, BundleID: bundle.ID, RepoFilePath: path, FilePath: path, TargetSchemaName: "split"}
+		if err := db.Create(&file).Error; err != nil {
+			t.Fatal(err)
+		}
+		version := models.ProtoFileVersion{ProtoFileID: file.ID, Version: 1, RawContentText: "\xEF\xBB\xBFsyntax = \"proto3\";\nmessage Msg {}\n"}
+		if err := db.Create(&version).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&file).Update("latest_version_id", version.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	type result struct {
+		Plans []struct {
+			Plan    string `json:"plan_id"`
+			Owner   uint   `json:"responsibility_element_id"`
+			Version int    `json:"plan_version"`
+		} `json:"plans"`
+		Gaps []struct {
+			Path string `json:"file_path"`
+		} `json:"ownership_gaps"`
+		Total  int `json:"total_candidate_repos"`
+		Reused int `json:"reused_count"`
+	}
+	generate := func(filter map[string]any) result {
+		t.Helper()
+		w := doProdReq(r, http.MethodPost, "/api/remediation/plans/generate", generateTestJWT(t, admin), pid, filter)
+		var out result
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("生成计划失败 %d %s", w.Code, w.Body.String())
+		}
+		return out
+	}
+	res := generate(map[string]any{})
+	if res.Total != 1 || len(res.Plans) != 2 || len(res.Gaps) != 1 || res.Gaps[0].Path != "pg/common.proto" {
+		t.Fatalf("应按文件生成两组计划和一个归属缺口 %+v", res)
+	}
+	owners := map[uint]string{tree.Module.ID: "pg/left/a.proto", mod.ID: "pg/right/b.proto"}
+	var rightPlan string
+	for _, plan := range res.Plans {
+		var items []models.RemediationItem
+		if err := db.Where("plan_id = ?", plan.Plan).Find(&items).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 || plan.Version != 1 || items[0].FilePath != owners[plan.Owner] {
+			t.Fatalf("计划混入其他责任组或错误序号 %+v %+v", plan, items)
+		}
+		if plan.Owner == mod.ID {
+			rightPlan = plan.Plan
+		}
+	}
+	filtered := generate(map[string]any{"subsystem_element_id": sub.ID})
+	if len(filtered.Plans) != 1 || filtered.Plans[0].Plan != rightPlan || filtered.Reused != 1 {
+		t.Fatalf("子系统筛选错误 %+v", filtered)
+	}
+	confirm := func(token string, want int) {
+		t.Helper()
+		w := doProdReq(r, http.MethodPost, "/api/remediation/plans/"+rightPlan+"/confirm", token, pid, nil)
+		if w.Code != want {
+			t.Fatalf("确认应返回 %d 实际 %d %s", want, w.Code, w.Body.String())
+		}
+	}
+	confirm(generateTestJWT(t, left), 403)
+	if err := db.Model(&models.ProtoFile{}).Where("git_repo_id = ? AND repo_file_path IN ?", gr.ID, []string{"pg/right/b.proto", "pg/common.proto"}).Updates(map[string]any{"owner_manual_override": true, "owner_element_id": tree.Module.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	confirm(generateTestJWT(t, right), 409)
+	res = generate(map[string]any{})
+	if len(res.Plans) != 1 || res.Plans[0].Owner != tree.Module.ID || res.Plans[0].Version != 2 || len(res.Gaps) != 0 {
+		t.Fatalf("人工裁决应重新分派，旧计划不可复用 %+v", res)
+	}
+	rightPlan = res.Plans[0].Plan
+	if err := db.Model(&plat).Update("branch", "release").Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := doProdReq(r, http.MethodGet, "/api/remediation/plans/"+rightPlan, generateTestJWT(t, left), pid, nil); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"is_base_commit_stale":true`) {
+		t.Error("平台分支刚切换时旧审批也要立即失效")
+	}
+	if err := db.Model(&plat).Update("branch", "main").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&gr).Update("resolved_branch", "develop").Error; err != nil {
+		t.Fatal(err)
+	}
+	confirm(generateTestJWT(t, left), 409)
 }

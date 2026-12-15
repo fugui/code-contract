@@ -41,6 +41,7 @@ export interface RemediationPlanRepoMeta {
   product_code: string;
   subsystem_element_id: number;
   subsystem_code: string;
+  responsibility_element_id?: number;
   git_url: string;
   target_branch: string;
   base_commit_sha: string;
@@ -140,6 +141,7 @@ export interface RemediationPlanRecord {
   product_code: string;
   subsystem_element_id?: number;
   subsystem_code: string;
+  responsibility_element_id?: number;
   plan_id: string;
   git_repo_id: number;
   platform_repo_id: number;
@@ -233,6 +235,7 @@ export interface GenerateRemediationPlansRequest {
 
 export interface GenerateRemediationPlansResponse {
   plans: RemediationPlanRecord[];
+  ownership_gaps?: { git_repo_id: number; file_path: string; reason: string }[];
   skipped_unassigned_repo_ids?: number[];
   total_candidate_repos?: number;
   created_count?: number;

@@ -5,7 +5,11 @@ import (
 	"errors"
 	"testing"
 
+	"code-common/backend/gitsync"
+	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
+	"gorm.io/gorm"
 )
 
 func TestPipelineLock_PerProductIsolation(t *testing.T) {
@@ -46,223 +50,185 @@ func TestPipelineLock_PerProductIsolation(t *testing.T) {
 	}
 }
 
-func TestAlignPlatformRepositories_ResolvesProductAndUnassigned(t *testing.T) {
+func TestAlignPlatformRepositories_SharedTreeBindings(t *testing.T) {
 	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
-
-	treeA, err := models.SeedTestProductTree(db, "PROD_ALIGN_A", nil)
+	a, err := models.SeedTestProductTree(db, "TREE_A", nil)
 	if err != nil {
-		t.Fatalf("SeedTestProductTree failed: %v", err)
+		t.Fatal(err)
 	}
-	subID := treeA.Subsystem.ID
-
-	repoWithSub := models.Repository{
-		Name:         "svc-with-sub",
-		URL:          "http://git.example.com/org/svc-with-sub.git",
-		Branch:       "main",
-		ServiceGroup: "sub-a",
-		SubsystemID:  &subID,
-		IsActive:     true,
+	b, err := models.SeedTestProductTree(db, "TREE_B", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := db.Create(&repoWithSub).Error; err != nil {
-		t.Fatalf("create repoWithSub failed: %v", err)
+	empty, err := models.SeedTestProductTree(db, "EMPTY", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	repoUnassigned := models.Repository{
-		Name:         "svc-unassigned",
-		URL:          "http://git.example.com/org/svc-unassigned.git",
-		Branch:       "main",
-		ServiceGroup: "legacy",
-		SubsystemID:  nil,
-		IsActive:     true,
+	shared := models.Repository{SubsystemID: &b.Subsystem.ID, Name: "shared", URL: "https://example.org/shared.git", IsActive: true, ServiceGroup: "common"}
+	legacy := models.Repository{Name: "legacy", URL: "https://example.org/legacy.git", IsActive: true, SubsystemID: &a.Subsystem.ID}
+	disabled := models.Repository{Name: "off", URL: "https://example.org/off.git", IsActive: true}
+	for _, p := range []*models.Repository{&shared, &legacy, &disabled} {
+		if err := db.Create(p).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := db.Create(&repoUnassigned).Error; err != nil {
-		t.Fatalf("create repoUnassigned failed: %v", err)
+	if err := db.Model(&disabled).Update("is_active", false).Error; err != nil {
+		t.Fatal(err)
 	}
-
+	if err := db.Model(&b.Module).Update("repo_id", disabled.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	other := models.PlatformArchElement{Type: models.ArchElemTypeSubsystem, Identifier: "OTHER_A", ParentID: &a.Product.ID, RepoID: &shared.ID}
+	if err := db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []*models.PlatformArchElement{&a.Module, &a.Subsystem, &b.Group} {
+		if err := db.Model(node).Update("repo_id", shared.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct {
+		pid  uint
+		want int64
+	}{{a.Product.ID, 1}, {b.Product.ID, 1}, {empty.Product.ID, 0}} {
+		sum, err := GetSyncSummaryForProduct(ctx, db, false, item.pid)
+		if err == nil && item.pid == a.Product.ID && (len(sum.Subsystems) != 2 || sum.Subsystems[0].ID != a.Subsystem.ID || sum.Subsystems[1].Identifier != other.Identifier) {
+			t.Errorf("子系统筛选项未按绑定去重 %+v", sum.Subsystems)
+		}
+		if err != nil || sum.PlatformActiveTotal != item.want || sum.AlignedTotal != 0 {
+			t.Errorf("首次对齐前的树上活跃数错误，产品 %d %+v %v", item.pid, sum, err)
+		}
+	}
 	created, _, _, err := AlignPlatformRepositories(ctx, db)
-	if err != nil {
-		t.Fatalf("AlignPlatformRepositories failed: %v", err)
+	if err != nil || created != 2 {
+		t.Fatalf("同一仓应分别在 A B 建档一次，实际 %d %v", created, err)
 	}
-	if created != 2 {
-		t.Fatalf("expected 2 created repos, got %d", created)
+	load := func(pid uint) models.GitRepo {
+		t.Helper()
+		var rows []models.GitRepo
+		if err := db.Where("product_id = ?", pid).Find(&rows).Error; err != nil || len(rows) != 1 || rows[0].PlatformRepoID != uint64(shared.ID) {
+			t.Fatalf("产品 %d 选仓错误 %+v %v", pid, rows, err)
+		}
+		return rows[0]
 	}
-
-	var grAssigned models.GitRepo
-	if err := db.Where("platform_repo_id = ?", repoWithSub.ID).First(&grAssigned).Error; err != nil {
-		t.Fatalf("query assigned GitRepo failed: %v", err)
+	ra, rb := load(a.Product.ID), load(b.Product.ID)
+	if ra.SubsystemElementID != nil || rb.SubsystemElementID == nil || *rb.SubsystemElementID != b.Subsystem.ID || ra.ID == rb.ID || ra.Name != rb.Name {
+		t.Fatalf("跨产品记录或仓级子系统错误 %+v %+v", ra, rb)
 	}
-	if grAssigned.ProductID == nil || *grAssigned.ProductID != treeA.Product.ID {
-		t.Fatalf("expected ProductID=%d, got %v", treeA.Product.ID, grAssigned.ProductID)
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatalf("重复启动时不应重建全局唯一索引 %v", err)
 	}
-	if grAssigned.SubsystemElementID == nil || *grAssigned.SubsystemElementID != treeA.Subsystem.ID {
-		t.Fatalf("expected SubsystemElementID=%d, got %v", treeA.Subsystem.ID, grAssigned.SubsystemElementID)
+	if load(a.Product.ID).SubsystemElementID != nil {
+		t.Error("重启不得用其他产品的旧子系统字段覆盖多挂载归属")
 	}
-
-	var grUnassigned models.GitRepo
-	if err := db.Where("platform_repo_id = ?", repoUnassigned.ID).First(&grUnassigned).Error; err != nil {
-		t.Fatalf("query unassigned GitRepo failed: %v", err)
+	if err := db.Model(&ra).Updates(map[string]any{"sync_enabled": false, "last_collected_commit": "stale"}).Error; err != nil {
+		t.Fatal(err)
 	}
-	if grUnassigned.ProductID != nil {
-		t.Fatalf("expected nil ProductID for unassigned repo, got %d", *grUnassigned.ProductID)
+	if err := db.Model(&models.PlatformArchElement{}).Where("id IN ?", []uint{a.Subsystem.ID, a.Module.ID, other.ID}).Update("repo_id", nil).Error; err != nil {
+		t.Fatal(err)
 	}
-	if grUnassigned.SubsystemElementID != nil {
-		t.Fatalf("expected nil SubsystemElementID for unassigned repo, got %d", *grUnassigned.SubsystemElementID)
+	if _, err := SyncExistingRepoOwnershipFromPlatform(ctx, db, a.Product.ID); err != nil {
+		t.Fatal(err)
+	}
+	if row := load(a.Product.ID); row.SyncEnabled || row.ProtoStatus != models.GitRepoProtoStatusExcluded {
+		t.Fatalf("解绑后必须停用 A %v", row)
+	}
+	if row := load(b.Product.ID); !row.SyncEnabled || row.ID != rb.ID {
+		t.Fatal("解绑 A 不得改变 B")
+	}
+	if err := db.Model(&a.Module).Update("repo_id", shared.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := AlignPlatformRepositories(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if row := load(a.Product.ID); row.ID != ra.ID || row.SyncEnabled || row.LastCollectedCommit != "" || row.SubsystemElementID == nil || *row.SubsystemElementID != a.Subsystem.ID {
+		t.Fatalf("重挂应复用 ID、保留人工禁用并失效输入 %+v", row)
+	}
+	for _, active := range []bool{false, true} {
+		if err := db.Model(&shared).Update("is_active", active).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := AlignPlatformRepositories(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		if load(a.Product.ID).SyncEnabled || load(b.Product.ID).SyncEnabled != active {
+			t.Fatal("平台启停不能覆盖人工选择")
+		}
+	}
+	if err := db.Migrator().DropTable(&models.PlatformArchElement{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := AlignPlatformRepositories(ctx, db); err == nil || !load(b.Product.ID).SyncEnabled {
+		t.Fatal("读树失败必须中止，不能当成解绑")
 	}
 }
 
-func TestAlignPlatformRepositories_UpdatesAndClearsSubsystemElementID(t *testing.T) {
-	db, _ := setupGitClientTestDB(t)
+func TestProductSync_DeduplicatesTreeAndRejectsDetachedRetry(t *testing.T) {
+	db, reg := setupGitClientTestDB(t)
+	a, err := models.SeedTestProductTree(db, "SYNC_TREE", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := models.Repository{Name: "tree", URL: "https://example.org/tree.git", IsActive: true, Branch: "main"}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&models.PlatformArchElement{}).Where("id IN ?", []uint{a.Group.ID, a.Module.ID}).Updates(map[string]any{"repo_id": repo.ID, "subdirectory": "src/order"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
-
-	treeA, err := models.SeedTestProductTree(db, "PROD_UPD_A", nil)
+	cfg := config.AppConfig
+	cfg.Storage.CodesDir = t.TempDir()
+	cfg.Storage.ProtosDir = t.TempDir()
+	source := createBareGitRepoWithCommits(t, "main", []map[string]string{{"pg/root.proto": `syntax = "proto3"; message Root {}`}})
+	dir, err := gitsync.ResolveRepoLocalPath(cfg.Storage.CodesDir, repo.URL)
 	if err != nil {
-		t.Fatalf("SeedTestProductTree A failed: %v", err)
+		t.Fatal(err)
 	}
-	treeB, err := models.SeedTestProductTree(db, "PROD_UPD_B", nil)
-	if err != nil {
-		t.Fatalf("SeedTestProductTree B failed: %v", err)
+	if _, _, err := gitsync.FetchBranchToRef(ctx, cfg.Storage.CodesDir, dir, source, "main", "refs/contract/heads"); err != nil {
+		t.Fatal(err)
 	}
-
-	subAID := treeA.Subsystem.ID
-	initSubID := subAID
-	platRepo := models.Repository{
-		Name:         "svc-mutable",
-		URL:          "http://git.example.com/org/svc-mutable.git",
-		Branch:       "main",
-		ServiceGroup: "sub-a",
-		SubsystemID:  &initSubID,
-		IsActive:     true,
-	}
-	if err := db.Create(&platRepo).Error; err != nil {
-		t.Fatalf("create platRepo failed: %v", err)
-	}
-
-	if _, _, _, err := AlignPlatformRepositories(ctx, db); err != nil {
-		t.Fatalf("initial AlignPlatformRepositories failed: %v", err)
-	}
-
-	// 1. 切换至子系统 B
-	subBID := treeB.Subsystem.ID
-	if err := db.Model(&models.Repository{}).Where("id = ?", platRepo.ID).Update("subsystem_id", subBID).Error; err != nil {
-		t.Fatalf("update subsystem_id to B failed: %v", err)
-	}
-	if _, updated, _, err := AlignPlatformRepositories(ctx, db); err != nil || updated != 1 {
-		t.Fatalf("AlignPlatformRepositories switch B failed: updated=%d err=%v", updated, err)
+	sched := NewSyncScheduler(db, reg, nil, &cfg)
+	job, err := RunSyncAllJob(ctx, db, sched, &cfg, SyncAllRequest{ProductID: a.Product.ID, WaitSync: true})
+	if err != nil || job.TotalRepos != 1 || job.HasProtoCount != 1 {
+		t.Fatalf("只采一次且应包含顶层 pg %+v %v", job, err)
 	}
 	var gr models.GitRepo
-	if err := db.Where("platform_repo_id = ?", platRepo.ID).First(&gr).Error; err != nil {
-		t.Fatalf("query GitRepo failed: %v", err)
+	if err := db.Where("product_id = ?", a.Product.ID).First(&gr).Error; err != nil {
+		t.Fatal(err)
 	}
-	if gr.ProductID == nil || *gr.ProductID != treeB.Product.ID || gr.SubsystemElementID == nil || *gr.SubsystemElementID != subBID {
-		t.Fatalf("expected switch to productB=%d subB=%d, got product=%v sub=%v", treeB.Product.ID, subBID, gr.ProductID, gr.SubsystemElementID)
+	gov := models.ProtoGovernanceConfig{ProductID: a.Product.ID, Revision: 1, IsActive: true, ConfigJSON: []byte(`{"global":{"exclude_repo_patterns":["^tree$"]}}`)}
+	if err := db.Create(&gov).Error; err != nil {
+		t.Fatal(err)
 	}
-
-	// 2. 指向非 subsystem 类型节点（如 Group）时，两列均应清空，防止半游离状态
-	grpAID := treeA.Group.ID
-	if err := db.Model(&models.Repository{}).Where("id = ?", platRepo.ID).Update("subsystem_id", grpAID).Error; err != nil {
-		t.Fatalf("update subsystem_id to group failed: %v", err)
+	if _, err := sched.TriggerRepoSync(ctx, gr.ID, PipelineOptions{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly}); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Errorf("重试不可绕过治理排除 %v", err)
 	}
-	if _, updated, _, err := AlignPlatformRepositories(ctx, db); err != nil || updated != 1 {
-		t.Fatalf("AlignPlatformRepositories non-subsystem failed: updated=%d err=%v", updated, err)
+	job, err = RunSyncAllJob(ctx, db, sched, &cfg, SyncAllRequest{ProductID: a.Product.ID, WaitSync: true})
+	if err != nil || job.TotalRepos != 0 {
+		t.Errorf("治理排除后任务应为空 %+v %v", job, err)
 	}
-	if err := db.Where("platform_repo_id = ?", platRepo.ID).First(&gr).Error; err != nil {
-		t.Fatalf("query GitRepo failed: %v", err)
+	if err := db.First(&gr, gr.ID).Error; err != nil || !gr.SyncEnabled {
+		t.Errorf("临时治理排除不能覆盖人工开关 %v", err)
 	}
-	if gr.ProductID != nil || gr.SubsystemElementID != nil {
-		t.Fatalf("expected nil ProductID and SubsystemElementID for non-subsystem element, got product=%v sub=%v", gr.ProductID, gr.SubsystemElementID)
-	}
-
-	// 3. 重新绑定回子系统 A 后再清空为 NULL
-	if err := db.Model(&models.Repository{}).Where("id = ?", platRepo.ID).Update("subsystem_id", subAID).Error; err != nil {
-		t.Fatalf("restore subsystem_id to A failed: %v", err)
-	}
-	if _, updated, _, err := AlignPlatformRepositories(ctx, db); err != nil || updated != 1 {
-		t.Fatalf("AlignPlatformRepositories restore A failed: updated=%d err=%v", updated, err)
-	}
-	if err := db.Model(&models.Repository{}).Where("id = ?", platRepo.ID).Update("subsystem_id", nil).Error; err != nil {
-		t.Fatalf("clear subsystem_id failed: %v", err)
-	}
-	if _, updated, _, err := AlignPlatformRepositories(ctx, db); err != nil || updated != 1 {
-		t.Fatalf("AlignPlatformRepositories clear failed: updated=%d err=%v", updated, err)
-	}
-	if err := db.Where("platform_repo_id = ?", platRepo.ID).First(&gr).Error; err != nil {
-		t.Fatalf("query GitRepo failed: %v", err)
-	}
-	if gr.ProductID != nil || gr.SubsystemElementID != nil {
-		t.Fatalf("expected nil ProductID and SubsystemElementID after clear, got product=%v sub=%v", gr.ProductID, gr.SubsystemElementID)
-	}
-}
-
-func TestSyncExistingRepoOwnershipFromPlatform_BackfillsWithoutDeactivating(t *testing.T) {
-	db, _ := setupGitClientTestDB(t)
-	ctx := context.Background()
-
-	treeA, err := models.SeedTestProductTree(db, "PROD_SYNC_OWN", nil)
-	if err != nil {
-		t.Fatalf("SeedTestProductTree failed: %v", err)
-	}
-	subID := treeA.Subsystem.ID
-	pid := treeA.Product.ID
-
-	platRepo := models.Repository{
-		Name:        "svc-backfill",
-		URL:         "http://git.example.com/org/svc-backfill.git",
-		Branch:      "main",
-		SubsystemID: &subID,
-		IsActive:    true,
-	}
-	if err := db.Create(&platRepo).Error; err != nil {
-		t.Fatalf("create platRepo failed: %v", err)
+	if err := db.Delete(&gov).Error; err != nil {
+		t.Fatal(err)
 	}
 
-	// 模拟线上存量状态：有 product_id 但 subsystem_element_id IS NULL
-	grNeedBackfill := models.GitRepo{
-		ProductID:          &pid,
-		SubsystemElementID: nil,
-		PlatformRepoID:     uint64(platRepo.ID),
-		Name:               "svc-backfill",
-		RepoURL:            platRepo.URL,
-		SyncEnabled:        true,
+	if err := db.Model(&models.PlatformArchElement{}).Where("repo_id = ?", repo.ID).Update("repo_id", nil).Error; err != nil {
+		t.Fatal(err)
 	}
-	// 模拟无对应 repositories 记录的既有仓（不应被停用）
-	grOrphan := models.GitRepo{
-		ProductID:          &pid,
-		SubsystemElementID: &subID,
-		PlatformRepoID:     999999,
-		Name:               "svc-orphan",
-		RepoURL:            "http://git.example.com/org/svc-orphan.git",
-		SyncEnabled:        true,
+	if _, report, err := RunPoolReconcile(ctx, db, PoolReconcileOptions{ProductID: a.Product.ID, CodesDir: cfg.Storage.CodesDir, ProtosDir: cfg.Storage.ProtosDir}); err != nil || report.Stats.TotalFiles != 0 {
+		t.Errorf("解绑仓不得参与下一次收敛 %+v %v", report, err)
 	}
-	if err := db.Create(&grNeedBackfill).Error; err != nil {
-		t.Fatalf("create grNeedBackfill failed: %v", err)
+	if _, err := sched.TriggerRepoSync(ctx, gr.ID, PipelineOptions{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly}); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("单仓重试不能采集已解绑仓 %v", err)
 	}
-	if err := db.Create(&grOrphan).Error; err != nil {
-		t.Fatalf("create grOrphan failed: %v", err)
-	}
-
-	updated, err := SyncExistingRepoOwnershipFromPlatform(ctx, db)
-	if err != nil {
-		t.Fatalf("SyncExistingRepoOwnershipFromPlatform failed: %v", err)
-	}
-	if updated != 1 {
-		t.Fatalf("expected 1 updated repo, got %d", updated)
-	}
-
-	var reloaded models.GitRepo
-	if err := db.First(&reloaded, grNeedBackfill.ID).Error; err != nil {
-		t.Fatalf("reload grNeedBackfill failed: %v", err)
-	}
-	if reloaded.SubsystemElementID == nil || *reloaded.SubsystemElementID != subID {
-		t.Fatalf("expected SubsystemElementID=%d, got %v", subID, reloaded.SubsystemElementID)
-	}
-
-	var reloadedOrphan models.GitRepo
-	if err := db.First(&reloadedOrphan, grOrphan.ID).Error; err != nil {
-		t.Fatalf("reload grOrphan failed: %v", err)
-	}
-	if !reloadedOrphan.SyncEnabled {
-		t.Fatalf("expected grOrphan SyncEnabled to remain true")
+	job, err = RunSyncAllJob(ctx, db, sched, &cfg, SyncAllRequest{ProductID: a.Product.ID, WaitSync: true})
+	if err != nil || job.TotalRepos != 0 {
+		t.Fatalf("空树应为零仓 %+v %v", job, err)
 	}
 }
 
@@ -272,7 +238,16 @@ func TestPoolReconcile_AndFingerprint_PerProductIsolation(t *testing.T) {
 	ctx := context.Background()
 
 	createForProduct := func(pid uint, name string, platID uint64, filePath string) {
-		_, b, pf := createPoolRepoBundleFile(t, db, name, platID, "sub", name+"-bundle", name+"-schema", models.ProtoCategoryBusiness, filePath, "syntax = \"proto2\";\npackage demo;\nmessage M { optional int32 id = 1; }\n", nil)
+		product := models.PlatformArchElement{ID: pid, Type: "product", Identifier: name}
+		sub := models.PlatformArchElement{ID: pid + 100, ParentID: &pid, Type: "subsystem", Identifier: name + "-sub"}
+		if err := db.Create(&product).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&sub).Error; err != nil {
+			t.Fatal(err)
+		}
+		gr, b, pf := createPoolRepoBundleFile(t, db, name, platID, "sub", name+"-bundle", name+"-schema", models.ProtoCategoryBusiness, filePath, "syntax = \"proto2\";\npackage demo;\nmessage M { optional int32 id = 1; }\n", nil)
+		testutil.BindGovernanceRepo(t, db, gr, sub.ID)
 		_ = db.Model(&models.GitRepo{}).Where("id = ?", pf.GitRepoID).Update("product_id", pid).Error
 		_ = db.Model(&models.GitProtoBundle{}).Where("id = ?", b.ID).Update("product_id", pid).Error
 	}

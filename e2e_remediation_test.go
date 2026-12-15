@@ -80,7 +80,7 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SeedTestProductTree A 失败: %v", err)
 	}
-	// 清空 subA 的 owner_id 专门检验沿产品祖先链继承责任人
+	// 清空 subA 的 owner_id 验证按模块负责人授权
 	db.Model(&models.PlatformArchElement{}).Where("id = ?", treeA.Subsystem.ID).Update("owner_id", nil)
 
 	treeB, err := models.SeedTestProductTree(db, "SC38_B", &ownerBID)
@@ -109,6 +109,8 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	db.Create(&repoUnassigned)
 	db.Create(&repoB)
 
+	testutil.BindGovernanceRepo(t, db, repoA, treeA.Module.ID)
+	testutil.BindGovernanceRepo(t, db, repoB, treeB.Module.ID)
 	bA := models.GitProtoBundle{ProductID: pidA, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "order-svc"}
 	bU := models.GitProtoBundle{ProductID: pidA, GitRepoID: repoUnassigned.ID, BundleName: "default", TargetSchemaName: "unassigned-svc"}
 	bB := models.GitProtoBundle{ProductID: pidB, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "pay-svc"}
@@ -177,7 +179,7 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	}
 	var genAResp remediation.GenerateResult
 	_ = json.Unmarshal(wGenA.Body.Bytes(), &genAResp)
-	if len(genAResp.Plans) != 1 || len(genAResp.SkippedUnassignedRepoIDs) != 1 || genAResp.SkippedUnassignedRepoIDs[0] != repoUnassigned.ID {
+	if len(genAResp.Plans) != 1 || len(genAResp.SkippedUnassignedRepoIDs) != 0 || genAResp.TotalCandidateRepos != 1 {
 		t.Fatalf("产品 A 生成结果或跳过未归属仓异常: %+v", genAResp)
 	}
 	planA := genAResp.Plans[0]
@@ -201,7 +203,7 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 		t.Fatalf("通知深链不符: got=%s want=%s", genNotif.LinkURL, expectedLink)
 	}
 
-	// 3. 局外人审阅被拒 403；祖先链负责人 ownerA 部分批准 (001+003) 并拒绝+豁免 (002)，冻结确认单
+	// 3. 局外人审阅被拒 403；模块负责人 ownerA 部分批准 (001+003) 并拒绝+豁免 (002)，冻结确认单
 	wDet := doReq(http.MethodGet, "/api/remediation/plans/"+planA.PlanID, ownerAJWT, "", pidA, nil)
 	if wDet.Code != http.StatusOK {
 		t.Fatalf("ownerA 拉取计划详情失败: %d %s", wDet.Code, wDet.Body.String())
@@ -395,13 +397,18 @@ func TestE2E_GeneratePlans_AfterAlignPlatformRepositories(t *testing.T) {
 		}
 	}
 
+	for nodeID, repoID := range map[uint]uint{tree.Subsystem.ID: plat1.ID, tree.Group.ID: plat2.ID, tree.Module.ID: plat3.ID} {
+		if err := db.Model(&models.PlatformArchElement{}).Where("id = ?", nodeID).Update("repo_id", repoID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx := context.Background()
 	created, _, _, err := gitclient.AlignPlatformRepositories(ctx, db)
 	if err != nil {
 		t.Fatalf("AlignPlatformRepositories 失败: %v", err)
 	}
-	if created != 4 {
-		t.Fatalf("预期对齐创建 4 仓，实得 %d", created)
+	if created != 3 {
+		t.Fatalf("预期只对齐树上 3 仓，实得 %d", created)
 	}
 
 	var grDirty, grClean models.GitRepo

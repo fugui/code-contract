@@ -1070,6 +1070,7 @@ export interface GitReposSyncSummaryDTO {
   sync_failed_count: number;
   shared_write_enabled: boolean;
   service_groups: string[];
+  subsystems?: { id: number; identifier: string }[];
   latest_job?: ProtoSyncJobDTO | null;
 }
 

@@ -246,6 +246,7 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 		LastSyncCommit:     "1111111111111111111111111111111111111111",
 		SyncEnabled:        true,
 	}
+	testutil.BindGovernanceRepo(t, db, repoAssigned, tree.Subsystem.ID)
 	if err := db.Create(&repoAssigned).Error; err != nil {
 		t.Fatalf("创建 repoAssigned 失败: %v", err)
 	}
@@ -291,10 +292,10 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GeneratePlans 失败: %v", err)
 	}
-	if len(genRes.Plans) != 1 || len(genRes.SkippedUnassignedRepoIDs) != 1 || genRes.SkippedUnassignedRepoIDs[0] != repoUnassigned.ID {
+	if len(genRes.Plans) != 1 || len(genRes.SkippedUnassignedRepoIDs) != 0 {
 		t.Fatalf("UNASSIGNED 过滤或计划生成异常: plans=%d skipped=%v", len(genRes.Plans), genRes.SkippedUnassignedRepoIDs)
 	}
-	if genRes.TotalCandidateRepos != 2 || genRes.CreatedCount != 1 || genRes.ReusedCount != 0 || genRes.SkippedNoProtoCount != 0 || genRes.SkippedCleanCount != 0 {
+	if genRes.TotalCandidateRepos != 1 || genRes.CreatedCount != 1 || genRes.ReusedCount != 0 || genRes.SkippedNoProtoCount != 0 || genRes.SkippedCleanCount != 0 {
 		t.Fatalf("GenerateResult 分项统计异常: %+v", genRes)
 	}
 	plan := genRes.Plans[0]
@@ -393,7 +394,7 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 	if len(regenRes.Plans) != 1 {
 		t.Fatalf("预期重生成 1 份计划，实得 %d", len(regenRes.Plans))
 	}
-	if regenRes.TotalCandidateRepos != 2 || regenRes.CreatedCount != 1 || regenRes.ReusedCount != 0 || regenRes.SkippedNoProtoCount != 0 || regenRes.SkippedCleanCount != 0 {
+	if regenRes.TotalCandidateRepos != 1 || regenRes.CreatedCount != 1 || regenRes.ReusedCount != 0 || regenRes.SkippedNoProtoCount != 0 || regenRes.SkippedCleanCount != 0 {
 		t.Fatalf("重生成 GenerateResult 分项统计异常: %+v", regenRes)
 	}
 	var regenItems []models.RemediationItem

@@ -1126,9 +1126,10 @@ func LoadActiveGovernanceConfigForProduct(ctx context.Context, db *gorm.DB, prod
 		err := db.WithContext(ctx).Where("product_id = ? AND is_active = true", productID).Order("revision DESC, id DESC").First(&rec).Error
 		if err == nil {
 			var parsed GovernanceConfigDoc
-			if uErr := json.Unmarshal(rec.ConfigJSON, &parsed); uErr == nil {
-				doc = parsed
+			if err := json.Unmarshal(rec.ConfigJSON, &parsed); err != nil {
+				return nil, err
 			}
+			doc = parsed
 			doc.Revision = rec.Revision
 			_, canonicalSHA, _ := MarshalGovernanceConfigCanonical(doc)
 			if rec.ConfigSHA256 != "" {
@@ -1243,7 +1244,8 @@ func SaveGovernanceConfigForProduct(
 				continue
 			}
 			updates := make(map[string]any)
-			if spec.SyncEnabled != nil && *spec.SyncEnabled != r.SyncEnabled {
+			if spec.SyncEnabled != nil && (*spec.SyncEnabled != r.SyncEnabled || r.ResumeOnRebind) {
+				updates["resume_on_rebind"] = false
 				updates["sync_enabled"] = *spec.SyncEnabled
 				r.SyncEnabled = *spec.SyncEnabled
 				if !*spec.SyncEnabled {

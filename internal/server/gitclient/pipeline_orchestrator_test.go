@@ -49,7 +49,7 @@ func TestBuildPipelineOverview_NormalizeStaleDetection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sysRepo, sysBundle, err := EnsureSystemSharedBaseRepoAndBundle(ctx, db)
+	sysRepo, sysBundle, err := EnsureSystemSharedBaseRepoAndBundle(ctx, db, 0)
 	if err != nil {
 		t.Fatalf("EnsureSystemSharedBaseRepoAndBundle failed: %v", err)
 	}

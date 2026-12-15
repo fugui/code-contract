@@ -72,6 +72,7 @@ func BuildSharedBaseMemoryIndex(
 	baseSources []SharedBaseSourceSpec,
 	fallbackCodesDir string,
 	govDoc *GovernanceConfigDoc,
+	repos ...models.GitRepo,
 ) (*SharedBaseMemoryIndex, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -96,6 +97,22 @@ func BuildSharedBaseMemoryIndex(
 	}
 	auxJSON := BuildEffectiveRepoAuxJSON(dummyRepo, &baseCfg)
 
+	// 挂树仓屏蔽整个工作树，包括未采集、已解绑和停用的仓。目录在工作树缺失时也要检索提交。
+	pinned := make(map[string]models.GitRepo)
+	for _, repo := range repos {
+		if repo.PlatformRepoID == SystemSharedBasePlatformRepoID || fallbackCodesDir == "" {
+			continue
+		}
+		local, err := gitsync.ResolveRepoLocalPath(fallbackCodesDir, repo.RepoURL)
+		if err != nil {
+			continue
+		}
+		abs, err := filepath.Abs(local)
+		if err != nil {
+			return nil, err
+		}
+		pinned[abs] = repo
+	}
 	var roots []baseWalkRoot
 	seenRoot := make(map[string]struct{})
 	addRoot := func(dir string, prio int, channelA bool) {
@@ -114,7 +131,9 @@ func BuildSharedBaseMemoryIndex(
 			}
 			st, sErr := os.Stat(abs)
 			if sErr != nil || !st.IsDir() {
-				continue
+				if _, found := pinnedRoot(pinned, abs); !found {
+					continue
+				}
 			}
 			if _, ok := seenRoot[abs]; ok {
 				return
@@ -205,9 +224,31 @@ func BuildSharedBaseMemoryIndex(
 	var rawItems []SharedBaseSourceCandidate
 	seenAbs := make(map[string]struct{})
 	for _, root := range roots {
-		_ = filepath.WalkDir(root.absDir, func(p string, d fs.DirEntry, walkErr error) error {
+		for dir, repo := range pinned {
+			if !isWithinBase(root.absDir, dir) && !isWithinBase(dir, root.absDir) {
+				continue
+			}
+			if !repo.SyncEnabled || repo.LastCollectedCommit == "" || ShouldExcludeRepoByR0(repo.SubsystemSlug, repo.Name, govDoc.Global) {
+				continue
+			}
+			items, err := readPinnedBase(ctx, fallbackCodesDir, dir, repo.LastCollectedCommit, root, seenAbs, stripPG)
+			if err != nil {
+				return nil, err
+			}
+			rawItems = append(rawItems, items...)
+		}
+		if _, ok := pinnedRoot(pinned, root.absDir); ok {
+			continue
+		}
+		err := filepath.WalkDir(root.absDir, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
+				return walkErr
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
 				return nil
+			}
+			if _, ok := pinned[p]; ok {
+				return filepath.SkipDir
 			}
 			if d.IsDir() {
 				nameLower := strings.ToLower(d.Name())
@@ -254,6 +295,9 @@ func BuildSharedBaseMemoryIndex(
 			})
 			return nil
 		})
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	sort.Slice(rawItems, func(i, j int) bool {
@@ -452,17 +496,18 @@ func (idx *SharedBaseMemoryIndex) HarvestOnDemandBySymbol(symName string, alread
 }
 
 // EnsureSystemSharedBaseRepoAndBundle 确保平台系统基座仓与 BASE_LIB Bundle 幂等存在，用于持久化 R4 收割资产。
-func EnsureSystemSharedBaseRepoAndBundle(ctx context.Context, db *gorm.DB) (*models.GitRepo, *models.GitProtoBundle, error) {
+func EnsureSystemSharedBaseRepoAndBundle(ctx context.Context, db *gorm.DB, productID uint) (*models.GitRepo, *models.GitProtoBundle, error) {
 	if db == nil {
 		return nil, nil, errors.New("db 不能为空")
 	}
 	var repo models.GitRepo
-	err := db.WithContext(ctx).Where("platform_repo_id = ?", SystemSharedBasePlatformRepoID).Limit(1).Find(&repo).Error
+	err := applyGitRepoProductFilter(db.WithContext(ctx), "", productID).Where("platform_repo_id = ?", SystemSharedBasePlatformRepoID).Limit(1).Find(&repo).Error
 	if err != nil {
 		return nil, nil, err
 	}
 	if repo.ID == 0 {
 		repo = models.GitRepo{
+			ProductID:       &productID,
 			PlatformRepoID:  SystemSharedBasePlatformRepoID,
 			SourceMode:      models.GitSourceModePlatformShared,
 			SyncStrategy:    models.GitSyncStrategyLocalCacheOnly,
@@ -485,10 +530,12 @@ func EnsureSystemSharedBaseRepoAndBundle(ctx context.Context, db *gorm.DB) (*mod
 			return nil, nil, cErr
 		}
 	} else if !repo.SyncEnabled || repo.ProtoStatus != models.GitRepoProtoStatusHasProto {
-		_ = db.WithContext(ctx).Model(&repo).Updates(map[string]any{
+		if err := db.WithContext(ctx).Model(&repo).Updates(map[string]any{
 			"sync_enabled": true,
 			"proto_status": models.GitRepoProtoStatusHasProto,
-		}).Error
+		}).Error; err != nil {
+			return nil, nil, err
+		}
 		repo.SyncEnabled = true
 		repo.ProtoStatus = models.GitRepoProtoStatusHasProto
 	}
@@ -499,6 +546,7 @@ func EnsureSystemSharedBaseRepoAndBundle(ctx context.Context, db *gorm.DB) (*mod
 	}
 	if bundle.ID == 0 {
 		bundle = models.GitProtoBundle{
+			ProductID:        productID,
 			GitRepoID:        repo.ID,
 			BundleName:       SystemSharedBaseBundleName,
 			TargetSchemaName: SystemSharedBaseSchemaName,
@@ -617,6 +665,9 @@ func (h *PassiveRepoHarvester) repoEntries(ctx context.Context, repo models.GitR
 		}
 		_ = filepath.WalkDir(absDir, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
+				return walkErr
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
 				return nil
 			}
 			if d.IsDir() {
@@ -680,16 +731,10 @@ func (h *PassiveRepoHarvester) repoEntries(ctx context.Context, repo models.GitR
 	}
 	defer func() { _ = lk.Release() }()
 
-	branch := gitsync.ResolveBranchDefault(strings.TrimSpace(repo.DefaultBranch))
-	_, fullRef, err := gitsync.ResolveLocalRef(ctx, localPath, "refs/remotes/origin", branch)
-	if err != nil {
-		_, fullRef, err = gitsync.ResolveLocalRef(ctx, localPath, "refs/contract/heads", branch)
-		if err != nil {
-			h.failedRepos[repo.ID] = true
-			return nil
-		}
+	fullRef := repo.LastCollectedCommit
+	if fullRef == "" {
+		return nil
 	}
-
 	treeEntries, err := gitsync.ListTreeEntries(ctx, localPath, fullRef, true, false)
 	if err != nil {
 		h.failedRepos[repo.ID] = true
@@ -893,4 +938,77 @@ func (h *PassiveRepoHarvester) HarvestOnDemandByImport(ctx context.Context, miss
 		return out[i].AbsPath < out[j].AbsPath
 	})
 	return out
+}
+
+func isWithinBase(root, dir string) bool {
+	return dir == root || strings.HasPrefix(dir, root+string(filepath.Separator))
+}
+
+func pinnedRoot(pinned map[string]models.GitRepo, dir string) (models.GitRepo, bool) {
+	for {
+		if repo, ok := pinned[dir]; ok {
+			return repo, true
+		}
+		parent := filepath.Dir(dir)
+		if dir == parent {
+			return models.GitRepo{}, false
+		}
+		dir = parent
+	}
+}
+
+// readPinnedBase 以同一次采集的对象构建 R4 候选，缺失时禁止退回工作树。
+func readPinnedBase(ctx context.Context, codes, dir, sha string, root baseWalkRoot, seen map[string]struct{}, stripPG bool) ([]SharedBaseSourceCandidate, error) {
+	lock, err := gitsync.AcquireRepoLock(ctx, codes, dir, gitsync.LockShared)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+	entries, err := gitsync.ListTreeEntries(ctx, dir, sha, true, false)
+	if err != nil {
+		return nil, err
+	}
+	var items []SharedBaseSourceCandidate
+	var ids []string
+	for _, entry := range entries {
+		if entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755") || !strings.HasSuffix(entry.Path, ".proto") {
+			continue
+		}
+		clean, err := decoder.SanitizeProtoRelPath(entry.Path, true)
+		if err != nil {
+			return nil, err
+		}
+		abs := filepath.Join(dir, filepath.FromSlash(clean))
+		if !isWithinBase(root.absDir, abs) {
+			continue
+		}
+		if _, ok := seen[abs]; ok {
+			continue
+		}
+		rel, err := filepath.Rel(root.absDir, abs)
+		if err != nil {
+			return nil, err
+		}
+		rel = filepath.ToSlash(rel)
+		if !root.isChannelA && matchAnyDoublestar([]string{"**/testbench/**", "**/lt_include/**", "**/testdata/**", "**/mock/**", "**/mocks/**"}, strings.ToLower(rel)) {
+			continue
+		}
+		seen[abs] = struct{}{}
+		ids = append(ids, entry.SHA)
+		items = append(items, SharedBaseSourceCandidate{AbsPath: abs, RelPath: rel, NormPath: NormalizeLogicalPath(rel, stripPG), Basename: path.Base(rel), Priority: root.priority, IsChannelA: root.isChannelA})
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	blobs, failures, err := gitsync.ReadBlobsBatch(ctx, dir, ids, 2*1024*1024)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		if err := failures[id]; err != nil {
+			return nil, err
+		}
+		items[i].RawBytes = blobs[id]
+	}
+	return items, nil
 }

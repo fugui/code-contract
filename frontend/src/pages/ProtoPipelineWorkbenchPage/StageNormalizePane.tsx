@@ -25,11 +25,7 @@ export interface StageNormalizePaneProps {
   initialTotal?: number;
 }
 
-type NormalizeFilterMode = 'all_proto' | 'quarantined' | 'unassigned';
-
-function isUnassignedRepo(repo: GitRepoDTO): boolean {
-  return !repo.service_group || repo.subsystem_slug === '_unassigned';
-}
+type NormalizeFilterMode = 'all_proto' | 'quarantined';
 
 export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
   overview,
@@ -63,7 +59,6 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
     try {
       const resp = await schemaApi.listGitRepos({
         proto_status: 'HAS_PROTO',
-        service_group: filterMode === 'unassigned' ? '_unassigned' : undefined,
         has_quarantined: filterMode === 'quarantined' ? true : undefined,
         search: searchText || undefined,
         page,
@@ -84,11 +79,11 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
     }
   }, [initialRepos, loadRepos]);
 
-  // 异常优先置顶：含隔离文件或未归属子系统的仓库排在前面
+  // 异常优先置顶：含隔离文件的仓库排在前面
   const displayedRepos = useMemo(() => {
     return [...repos].sort((a, b) => {
-      const qa = (a.quarantined_count ?? 0) > 0 ? 2 : isUnassignedRepo(a) ? 1 : 0;
-      const qb = (b.quarantined_count ?? 0) > 0 ? 2 : isUnassignedRepo(b) ? 1 : 0;
+      const qa = (a.quarantined_count ?? 0) > 0 ? 1 : 0;
+      const qb = (b.quarantined_count ?? 0) > 0 ? 1 : 0;
       if (qa !== qb) return qb - qa;
       return (b.quarantined_count ?? 0) - (a.quarantined_count ?? 0);
     });
@@ -215,10 +210,6 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
           <div className="ppipe-kpi-label">微服务定义源码</div>
           <div className="ppipe-kpi-value">{stage2?.uservice_count ?? 0}</div>
         </div>
-        <div className="ppipe-kpi-item">
-          <div className="ppipe-kpi-label">未归属子系统仓</div>
-          <div className="ppipe-kpi-value">{stage2?.unassigned_repos ?? 0}</div>
-        </div>
       </div>
 
       {/* 内嵌：仓库清洗与目录映射台账（异常优先置顶） */}
@@ -244,16 +235,6 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
               }}
             >
               含隔离文件
-            </button>
-            <button
-              type="button"
-              className={`code-pill-btn ${filterMode === 'unassigned' ? 'code-pill-btn--active' : ''}`}
-              onClick={() => {
-                setFilterMode('unassigned');
-                resetPage();
-              }}
-            >
-              未归属子系统
             </button>
           </div>
 
@@ -315,12 +296,7 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
                       <td>
                         <strong>{repo.name}</strong>
                         <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                          {repo.service_group || '未归属子系统'}
-                          {isUnassignedRepo(repo) && (
-                            <span className="code-badge code-badge-warning" style={{ marginLeft: '6px' }}>
-                              未归属
-                            </span>
-                          )}
+                          {repo.service_group || repo.subsystem_slug || '未设置服务组'}
                         </div>
                       </td>
                       <td>

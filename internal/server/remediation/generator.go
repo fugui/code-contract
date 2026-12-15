@@ -16,6 +16,7 @@ import (
 
 	"code-contract/config"
 	"code-contract/internal/server/linter"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -35,6 +36,7 @@ type GenerateRequest struct {
 
 // GenerateResult 返回本次生成的计划清单、未归属跳过 ID 及分项统计。
 type GenerateResult struct {
+	OwnershipGaps            []OwnershipGap           `json:"ownership_gaps"`
 	Plans                    []models.RemediationPlan `json:"plans"`
 	SkippedUnassignedRepoIDs []uint64                 `json:"skipped_unassigned_repo_ids,omitempty"`
 	TotalCandidateRepos      int                      `json:"total_candidate_repos"`
@@ -60,8 +62,7 @@ func resolveProductProtosDir(cfg *config.Config, productID uint) string {
 	return cfg.Storage.GetProtosDir()
 }
 
-// GeneratePlans 在指定 product_id 产品域内为已绑定 subsystem_id 的代码仓生成 Wave 整改建议。
-// 严格遵循 ADR-35/36：跳过 UNASSIGNED 隔离仓（subsystem_element_id IS NULL），读取分产品聚合目录 raw 树并回退 DB RawContentText。
+// GeneratePlans 在当前产品树内按责任元素分别生成整改计划。
 func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*GenerateResult, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
@@ -85,24 +86,19 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 		return nil, fmt.Errorf("产品不存在: %w", err)
 	}
 
-	// 加载产品下全部子系统编码映射
-	elems, err := models.LoadProductArchElements(db.WithContext(ctx), req.ProductID)
+	scope, err := models.LoadProductRepositories(db.WithContext(ctx), req.ProductID)
 	if err != nil {
 		return nil, err
 	}
-	subMap := make(map[uint]models.PlatformArchElement)
-	for _, el := range elems {
-		if el.Type == models.ArchElemTypeSubsystem {
-			subMap[el.ID] = el
-		}
+	ownership := topology.LoadProductOwnershipConfig(ctx, db, req.ProductID)
+	var subsystemID uint
+	if req.SubsystemElementID != nil {
+		subsystemID = *req.SubsystemElementID
 	}
-
 	var repos []models.GitRepo
-	q := db.WithContext(ctx).Where("sync_enabled = true").Order("id ASC")
+	q := db.WithContext(ctx).Where("product_id = ? AND platform_repo_id IN ? AND sync_enabled", req.ProductID, scope.IDs(subsystemID)).Order("id")
 	if len(req.GitRepoIDs) > 0 {
 		q = q.Where("id IN ?", req.GitRepoIDs)
-	} else {
-		q = q.Where("product_id = ?", req.ProductID)
 	}
 	if err := q.Find(&repos).Error; err != nil {
 		return nil, err
@@ -116,230 +112,187 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 	now := time.Now().UTC()
 
 	for _, repo := range repos {
-		// 跳过未归属隔离仓 (UNASSIGNED) 与非本产品仓
-		if repo.ProductID == nil || *repo.ProductID != req.ProductID || repo.SubsystemElementID == nil || *repo.SubsystemElementID == 0 {
-			result.TotalCandidateRepos++
-			result.SkippedUnassignedRepoIDs = append(result.SkippedUnassignedRepoIDs, repo.ID)
-			continue
-		}
-		if req.SubsystemElementID != nil && *req.SubsystemElementID > 0 && *repo.SubsystemElementID != *req.SubsystemElementID {
-			continue
-		}
 		result.TotalCandidateRepos++
-
-		subCode := repo.SubsystemSlug
-		if subEl, ok := subMap[*repo.SubsystemElementID]; ok && strings.TrimSpace(subEl.Identifier) != "" {
-			subCode = subEl.Identifier
-		}
-
-		var pfiles []models.ProtoFile
-		if err := db.WithContext(ctx).
-			Where("git_repo_id = ? AND is_deleted = false", repo.ID).
-			Order("repo_file_path ASC, file_path ASC, id ASC").
-			Find(&pfiles).Error; err != nil {
-			return nil, err
-		}
-		if len(pfiles) == 0 {
-			result.SkippedNoProtoCount++
-			continue
-		}
-
-		// 检查是否已有最新基线的未完成草稿（若非 force_refresh 且 base_commit_sha 未变则复用）
-		var existingActive models.RemediationPlan
-		findErr := db.WithContext(ctx).
-			Where("product_id = ? AND git_repo_id = ? AND wave = ? AND status IN ?",
-				req.ProductID, repo.ID, wave,
-				[]string{models.RemediationStatusDraft, models.RemediationStatusInReview}).
-			Order("plan_version DESC").
-			First(&existingActive).Error
-		if findErr == nil && !req.ForceRefresh && existingActive.BaseCommitSHA == repo.LastSyncCommit {
-			result.ReusedCount++
-			result.Plans = append(result.Plans, existingActive)
-			continue
-		}
-
-		rawFiles, fileMetaByPath, err := LoadRepoRawProtoFiles(ctx, db, protosDir, repo, pfiles)
+		groups, gaps, err := groupRepoFiles(db.WithContext(ctx), repo, scope[repo.PlatformRepoID], ownership.EffectiveAllowRepoRootFallback())
 		if err != nil {
 			return nil, err
 		}
-		if len(rawFiles) == 0 {
+		if subsystemID == 0 {
+			result.OwnershipGaps = append(result.OwnershipGaps, gaps...)
+		}
+		if len(groups) == 0 && len(gaps) == 0 {
 			result.SkippedNoProtoCount++
 			continue
 		}
-
-		filter := parseRepoNormalizeFilter(repo.RepoNormalizeConfigJSON)
-		filePaths := make([]string, 0, len(rawFiles))
-		for fp := range rawFiles {
-			filePaths = append(filePaths, fp)
-		}
-		sort.Strings(filePaths)
-
-		var allItems []ChangeItemDTO
-		var allManual []ManualFindingDTO
-		specSources := make([]linter.SourceInput, 0, len(filePaths))
-		for _, fp := range filePaths {
-			meta := fileMetaByPath[fp]
-			ev := EvaluateFileWave1(repo.ID, fp, rawFiles[fp], meta.isUService, meta.quarantineReason, filter)
-			allItems = append(allItems, ev.Items...)
-			allManual = append(allManual, ev.ManualFindings...)
-
-			if !isSilentSkipSource(rawFiles[fp], meta.isUService) && !filter.isFileExempt(fp) {
-				srcBytes := ev.FinalBytes
-				if len(srcBytes) == 0 {
-					srcBytes = rawFiles[fp]
-				}
-				cat := meta.category
-				if cat == "" {
-					cat = "BUSINESS"
-				}
-				specSources = append(specSources, linter.SourceInput{
-					ProtoFile: fp,
-					Content:   normalizeProtoBytesForLinter(srcBytes),
-					Category:  cat,
-				})
+		before := len(result.Plans)
+		hasRaw := false
+		for _, g := range groups {
+			if subsystemID != 0 && g.subsystemID != subsystemID {
+				continue
 			}
-		}
-
-		if len(specSources) > 0 {
-			specFindings, specErr := EvaluateProtoSpecManualFindings(ctx, db, repo.ID, specSources, filter)
-			if specErr != nil {
-				return nil, specErr
+			existingActive, err := g.draft(db.WithContext(ctx), repo, wave)
+			if err != nil {
+				return nil, err
 			}
-			allManual = append(allManual, specFindings...)
-		}
-
-		// 若没有任何 L1 可整改项且没有任何人工待办项，则无需创建空计划
-		if len(allItems) == 0 && len(allManual) == 0 {
-			result.SkippedCleanCount++
-			continue
-		}
-
-		var maxVer int
-		_ = db.WithContext(ctx).Model(&models.RemediationPlan{}).
-			Where("product_id = ? AND git_repo_id = ? AND wave = ?", req.ProductID, repo.ID, wave).
-			Select("COALESCE(MAX(plan_version), 0)").
-			Scan(&maxVer).Error
-		nextVer := maxVer + 1
-
-		baseCommit := strings.TrimSpace(repo.LastSyncCommit)
-		if baseCommit == "" {
-			baseCommit = strings.TrimSpace(repo.LastCollectedCommit)
-		}
-		targetBranch := strings.TrimSpace(repo.ResolvedBranch)
-		if targetBranch == "" {
-			targetBranch = strings.TrimSpace(repo.DefaultBranch)
-		}
-		if targetBranch == "" {
-			targetBranch = "main"
-		}
-
-		policy := PlanPolicy{
-			BranchPrefix:          DefaultBranchPrefix,
-			DriftAbortRatio:       DefaultDriftAbortRatio,
-			RequireSyntaxCheck:    true,
-			CommitMessageTemplate: DefaultCommitMsgTemplate,
-		}
-		policyBytes, _ := json.Marshal(policy)
-		manualBytes, _ := json.Marshal(allManual)
-		if len(allManual) == 0 {
-			manualBytes = []byte("[]")
-		}
-
-		planID := newPlanID()
-		expiresAt := now.Add(DefaultPlanExpiryDays * 24 * time.Hour)
-		subID := *repo.SubsystemElementID
-
-		planRec := models.RemediationPlan{
-			ProductID:          req.ProductID,
-			ProductCode:        prod.Identifier,
-			SubsystemElementID: &subID,
-			SubsystemCode:      subCode,
-			PlanID:             planID,
-			GitRepoID:          repo.ID,
-			PlatformRepoID:     repo.PlatformRepoID,
-			RepoName:           repo.Name,
-			RepoGitURL:         repo.RepoURL,
-			TargetBranch:       targetBranch,
-			PlanVersion:        nextVer,
-			Wave:               wave,
-			Status:             models.RemediationStatusDraft,
-			BaseCommitSHA:      baseCommit,
-			TotalItems:         len(allItems),
-			L1Count:            len(allItems),
-			ManualOnlyCount:    len(allManual),
-			GeneratedBy:        strings.TrimSpace(req.GeneratedBy),
-			GeneratedAt:        now,
-			ExpiresAt:          expiresAt,
-			PolicyJSON:         datatypes.JSON(policyBytes),
-			FileTargetsJSON:    datatypes.JSON("[]"),
-			ManualFindingsJSON: datatypes.JSON(manualBytes),
-			PlanSnapshotJSON:   datatypes.JSON("{}"),
-		}
-		for _, mf := range allManual {
-			if mf.RiskLevel == models.RemediationRiskL2BuildImpact {
-				planRec.L2Count++
-			} else {
-				planRec.L3Count++
+			if existingActive.ID != 0 && !req.ForceRefresh {
+				result.ReusedCount++
+				result.Plans = append(result.Plans, existingActive)
+				continue
 			}
-		}
-
-		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			// 旧活跃草稿或未完成计划标记为 SUPERSEDED
-			if uErr := tx.Model(&models.RemediationPlan{}).
-				Where("product_id = ? AND git_repo_id = ? AND wave = ? AND status IN ?",
-					req.ProductID, repo.ID, wave,
-					[]string{models.RemediationStatusDraft, models.RemediationStatusInReview}).
-				Update("status", models.RemediationStatusSuperseded).Error; uErr != nil {
-				return uErr
+			rawFiles, fileMetaByPath, err := LoadRepoRawProtoFiles(ctx, db, protosDir, repo, g.files)
+			if err != nil {
+				return nil, err
 			}
-
-			if cErr := tx.Create(&planRec).Error; cErr != nil {
-				return cErr
+			if len(rawFiles) == 0 {
+				continue
 			}
+			hasRaw = true
 
-			if len(allItems) > 0 {
-				dbItems := make([]models.RemediationItem, 0, len(allItems))
-				for _, dto := range allItems {
-					ruleOpBytes := []byte("{}")
-					if dto.RuleOp != nil {
-						ruleOpBytes, _ = json.Marshal(dto.RuleOp)
+			filter := parseRepoNormalizeFilter(repo.RepoNormalizeConfigJSON)
+			filePaths := make([]string, 0, len(rawFiles))
+			for fp := range rawFiles {
+				filePaths = append(filePaths, fp)
+			}
+			sort.Strings(filePaths)
+
+			var allItems []ChangeItemDTO
+			var allManual []ManualFindingDTO
+			specSources := make([]linter.SourceInput, 0, len(filePaths))
+			for _, fp := range filePaths {
+				meta := fileMetaByPath[fp]
+				ev := EvaluateFileWave1(repo.ID, fp, rawFiles[fp], meta.isUService, meta.quarantineReason, filter)
+				allItems = append(allItems, ev.Items...)
+				allManual = append(allManual, ev.ManualFindings...)
+
+				if !isSilentSkipSource(rawFiles[fp], meta.isUService) && !filter.isFileExempt(fp) {
+					srcBytes := ev.FinalBytes
+					if len(srcBytes) == 0 {
+						srcBytes = rawFiles[fp]
 					}
-					ls, le := 1, 1
-					if dto.LineRange != nil {
-						ls = dto.LineRange.Start
-						le = dto.LineRange.End
+					cat := meta.category
+					if cat == "" {
+						cat = "BUSINESS"
 					}
-					dbItems = append(dbItems, models.RemediationItem{
-						PlanRecordID: planRec.ID,
-						PlanID:       planRec.PlanID,
-						ItemID:       dto.ItemID,
-						RuleID:       dto.RuleID,
-						RiskLevel:    dto.RiskLevel,
-						AutoFixable:  dto.AutoFixable,
-						FilePath:     dto.FilePath,
-						FileBlobSHA:  dto.FileBlobSHA,
-						ApplyOrder:   dto.ApplyOrder,
-						LineStart:    ls,
-						LineEnd:      le,
-						Reason:       dto.Reason,
-						PatchFormat:  dto.PatchFormat,
-						UnifiedDiff:  dto.UnifiedDiff,
-						RuleOpJSON:   datatypes.JSON(ruleOpBytes),
-						Decision:     models.RemediationDecisionPending,
-						VerifyStatus: models.RemediationVerifyUnverified,
+					specSources = append(specSources, linter.SourceInput{
+						ProtoFile: fp,
+						Content:   normalizeProtoBytesForLinter(srcBytes),
+						Category:  cat,
 					})
 				}
-				if cErr := tx.Create(&dbItems).Error; cErr != nil {
-					return cErr
+			}
+
+			if len(specSources) > 0 {
+				specFindings, specErr := EvaluateProtoSpecManualFindings(ctx, db, repo.ID, specSources, filter)
+				if specErr != nil {
+					return nil, specErr
+				}
+				allManual = append(allManual, specFindings...)
+			}
+
+			// 若没有任何 L1 可整改项且没有任何人工待办项，则无需创建空计划
+			if len(allItems) == 0 && len(allManual) == 0 {
+				continue
+			}
+
+			policy := PlanPolicy{
+				BranchPrefix:          DefaultBranchPrefix,
+				DriftAbortRatio:       DefaultDriftAbortRatio,
+				RequireSyntaxCheck:    true,
+				CommitMessageTemplate: DefaultCommitMsgTemplate,
+			}
+			policyBytes, _ := json.Marshal(policy)
+			manualBytes, _ := json.Marshal(allManual)
+			if len(allManual) == 0 {
+				manualBytes = []byte("[]")
+			}
+
+			planID := newPlanID()
+			expiresAt := now.Add(DefaultPlanExpiryDays * 24 * time.Hour)
+
+			planRec := models.RemediationPlan{
+				ProductID:          req.ProductID,
+				ProductCode:        prod.Identifier,
+				PlanID:             planID,
+				GitRepoID:          repo.ID,
+				PlatformRepoID:     repo.PlatformRepoID,
+				RepoName:           repo.Name,
+				RepoGitURL:         repo.RepoURL,
+				Wave:               wave,
+				Status:             models.RemediationStatusDraft,
+				TotalItems:         len(allItems),
+				L1Count:            len(allItems),
+				ManualOnlyCount:    len(allManual),
+				GeneratedBy:        strings.TrimSpace(req.GeneratedBy),
+				GeneratedAt:        now,
+				ExpiresAt:          expiresAt,
+				PolicyJSON:         datatypes.JSON(policyBytes),
+				FileTargetsJSON:    datatypes.JSON("[]"),
+				ManualFindingsJSON: datatypes.JSON(manualBytes),
+				PlanSnapshotJSON:   datatypes.JSON("{}"),
+			}
+			for _, mf := range allManual {
+				if mf.RiskLevel == models.RemediationRiskL2BuildImpact {
+					planRec.L2Count++
+				} else {
+					planRec.L3Count++
 				}
 			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+
+			err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				if cErr := g.create(tx, repo, &planRec); cErr != nil {
+					return cErr
+				}
+				if len(allItems) > 0 {
+					dbItems := make([]models.RemediationItem, 0, len(allItems))
+					for _, dto := range allItems {
+						ruleOpBytes := []byte("{}")
+						if dto.RuleOp != nil {
+							ruleOpBytes, _ = json.Marshal(dto.RuleOp)
+						}
+						ls, le := 1, 1
+						if dto.LineRange != nil {
+							ls = dto.LineRange.Start
+							le = dto.LineRange.End
+						}
+						dbItems = append(dbItems, models.RemediationItem{
+							PlanRecordID: planRec.ID,
+							PlanID:       planRec.PlanID,
+							ItemID:       dto.ItemID,
+							RuleID:       dto.RuleID,
+							RiskLevel:    dto.RiskLevel,
+							AutoFixable:  dto.AutoFixable,
+							FilePath:     dto.FilePath,
+							FileBlobSHA:  dto.FileBlobSHA,
+							ApplyOrder:   dto.ApplyOrder,
+							LineStart:    ls,
+							LineEnd:      le,
+							Reason:       dto.Reason,
+							PatchFormat:  dto.PatchFormat,
+							UnifiedDiff:  dto.UnifiedDiff,
+							RuleOpJSON:   datatypes.JSON(ruleOpBytes),
+							Decision:     models.RemediationDecisionPending,
+							VerifyStatus: models.RemediationVerifyUnverified,
+						})
+					}
+					if cErr := tx.Create(&dbItems).Error; cErr != nil {
+						return cErr
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			result.CreatedCount++
+			result.Plans = append(result.Plans, planRec)
 		}
-		result.CreatedCount++
-		result.Plans = append(result.Plans, planRec)
+		if len(result.Plans) == before && len(gaps) == 0 {
+			if hasRaw {
+				result.SkippedCleanCount++
+			} else {
+				result.SkippedNoProtoCount++
+			}
+		}
 	}
 
 	return result, nil

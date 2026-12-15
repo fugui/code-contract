@@ -150,15 +150,16 @@ type RemediationPlanV1 struct {
 }
 
 type PlanRepoMeta struct {
-	PlatformRepoID     uint64 `json:"platform_repo_id"`
-	Name               string `json:"name"`
-	ProductID          uint   `json:"product_id"`
-	ProductCode        string `json:"product_code"`
-	SubsystemElementID uint   `json:"subsystem_element_id"`
-	SubsystemCode      string `json:"subsystem_code"`
-	GitURL             string `json:"git_url"`
-	TargetBranch       string `json:"target_branch"`
-	BaseCommitSHA      string `json:"base_commit_sha"`
+	PlatformRepoID          uint64 `json:"platform_repo_id"`
+	Name                    string `json:"name"`
+	ProductID               uint   `json:"product_id"`
+	ProductCode             string `json:"product_code"`
+	ResponsibilityElementID uint   `json:"responsibility_element_id"`
+	SubsystemElementID      uint   `json:"subsystem_element_id"`
+	SubsystemCode           string `json:"subsystem_code"`
+	GitURL                  string `json:"git_url"`
+	TargetBranch            string `json:"target_branch"`
+	BaseCommitSHA           string `json:"base_commit_sha"`
 }
 
 type PlanPolicy struct {

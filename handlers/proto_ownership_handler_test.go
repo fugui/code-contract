@@ -70,16 +70,18 @@ func TestProtoOwnershipAPI_RBAC_GapsCSV_ManualOverride_AndDuplicateSupplyDualExi
 	subIDCopy := sub.ID
 	gr1 := models.GitRepo{
 		ProductID: &pidCopy, SubsystemElementID: &subIDCopy,
-		Name: "own-repo-1", Provider: models.GitProviderGitLab,
+		Name: "own-repo-1", LastSyncCommit: strings.Repeat("1", 40), Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/own1.git", PlatformRepoID: uint64(repo1PlatID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
 	}
 	gr2 := models.GitRepo{
 		ProductID: &pidCopy, SubsystemElementID: &subIDCopy,
-		Name: "own-repo-2", Provider: models.GitProviderGitLab,
+		Name: "own-repo-2", LastSyncCommit: strings.Repeat("2", 40), Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/own2.git", PlatformRepoID: uint64(repo2PlatID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
 	}
+	testutil.BindGovernanceRepo(t, db, gr1, 0)
+	testutil.BindGovernanceRepo(t, db, gr2, sub.ID)
 	if err := db.Create(&gr1).Error; err != nil {
 		t.Fatalf("create gr1: %v", err)
 	}
@@ -205,6 +207,17 @@ func TestProtoOwnershipAPI_RBAC_GapsCSV_ManualOverride_AndDuplicateSupplyDualExi
 		t.Fatalf("expected pfDupLose status EXEMPT_SHARED_BASE after exempt, got %s", gotDupLose.OwnerMatchStatus)
 	}
 
+	otherSub := models.PlatformArchElement{Identifier: "OTHER_SUB", Type: "subsystem", ParentID: &prod.ID}
+	if err := db.Create(&otherSub).Error; err != nil {
+		t.Fatal(err)
+	}
+	ownerMod := models.PlatformArchElement{Identifier: "OTHER_MOD", Type: "module", ParentID: &otherSub.ID, RepoID: &repo2PlatID, Subdirectory: "proto/biz"}
+	if err := db.Create(&ownerMod).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := doReq(http.MethodPut, overridePath, adminToken, map[string]any{"owner_element_id": ownerMod.ID}); w.Code != http.StatusBadRequest {
+		t.Errorf("不能人工裁决给另一仓模块，实际返回 %d", w.Code)
+	}
 	// 4b. 管理员将分叉重复供给 biz/copy.proto 转入 ADR-35 源码整改计划
 	wRem := doReq(http.MethodPost, "/api/proto-ownership/duplicate-supplies/remediate", adminToken, map[string]any{
 		"logical_paths": []string{"biz/copy.proto"},
@@ -216,5 +229,15 @@ func TestProtoOwnershipAPI_RBAC_GapsCSV_ManualOverride_AndDuplicateSupplyDualExi
 	_ = db.Model(&models.RemediationItem{}).Where("rule_id = ?", "REM-DUP-001").Count(&remItemCount).Error
 	if remItemCount == 0 {
 		t.Fatalf("expected at least 1 REM-DUP-001 RemediationItem created")
+	}
+	for i := 0; i < 2; i++ {
+		got := doReq(http.MethodPost, "/api/proto-ownership/duplicate-supplies/remediate", adminToken, map[string]any{"logical_paths": []string{"biz/copy.proto"}, "target_git_repo_ids": []uint64{gr2.ID}})
+		if got.Code != http.StatusOK {
+			t.Fatal(got.Body.String())
+		}
+		var plans []models.RemediationPlan
+		if err := db.Where("git_repo_id = ?", gr2.ID).Find(&plans).Error; err != nil || len(plans) != 1 || plans[0].ResponsibilityElementID != ownerMod.ID || plans[0].TotalItems != 1 {
+			t.Fatalf("重复供给需按文件责任分派并幂等复用 %+v %v", plans, err)
+		}
 	}
 }

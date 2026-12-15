@@ -561,6 +561,7 @@ export async function listGitRepos(params?: {
   provider?: string;
   proto_status?: string;
   service_group?: string;
+  subsystem_id?: number;
   sync_enabled?: boolean;
   has_quarantined?: boolean;
   last_sync_status?: string;
@@ -571,6 +572,7 @@ export async function listGitRepos(params?: {
   const qs = new URLSearchParams();
   if (params?.provider) qs.set('provider', params.provider);
   if (params?.proto_status) qs.set('proto_status', params.proto_status);
+  if (params?.subsystem_id) qs.set('subsystem_id', String(params.subsystem_id));
   if (params?.service_group) qs.set('service_group', params.service_group);
   if (params?.sync_enabled !== undefined) qs.set('sync_enabled', String(params.sync_enabled));
   if (params?.has_quarantined !== undefined) qs.set('has_quarantined', String(params.has_quarantined));

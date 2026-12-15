@@ -74,6 +74,9 @@ export function formatGenerateRemediationSummary(
   const skippedUnassigned = res.skipped_unassigned_repo_ids?.length ?? 0;
   const skippedNoProto = res.skipped_no_proto_count ?? 0;
   const skippedClean = res.skipped_clean_count ?? 0;
+  if (res.ownership_gaps?.length) {
+    skippedDetails.push(`待裁决文件 ${res.ownership_gaps.length} 个`);
+  }
   if (skippedUnassigned > 0) {
     skippedDetails.push(`跳过未归属子系统仓 ${skippedUnassigned} 个`);
   }

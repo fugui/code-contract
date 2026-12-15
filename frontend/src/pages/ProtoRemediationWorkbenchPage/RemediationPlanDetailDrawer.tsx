@@ -235,7 +235,9 @@ export const RemediationPlanDetailDrawer: React.FC<RemediationPlanDetailDrawerPr
             <div>
               <div className="prem-meta-label">归属子系统与分支</div>
               <div className="prem-meta-value">
-                {plan.repo.subsystem_code || '-'} · {plan.repo.target_branch}
+                {plan.repo.subsystem_code || '-'} ·{' '}
+                {plan.repo.responsibility_element_id ? `责任元素 #${plan.repo.responsibility_element_id} · ` : ''}
+                {plan.repo.target_branch}
               </div>
             </div>
             <div>

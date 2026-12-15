@@ -141,47 +141,15 @@ func isRemediationExecutorRequest(c *gin.Context) bool {
 	return b
 }
 
-// isUserRepoRemediationOwner 沿 code-bench architecture_elements 祖先链及共享 repositories 校验用户是否为业务仓负责人。
+// isUserRepoRemediationOwner 仅沿计划的责任元素取当前有效负责人，禁止通过同仓其他绑定授权。
 func isUserRepoRemediationOwner(db *gorm.DB, productID uint, plan models.RemediationPlan, userID uint) bool {
-	if db == nil || userID == 0 {
+	if db == nil || userID == 0 || plan.ProductID != productID || plan.ResponsibilityElementID == 0 {
 		return false
 	}
-
-	// 1. 若关联子系统节点存在，沿祖先链检查 owner_id（覆盖子系统 Owner 与产品 Owner）
-	if plan.SubsystemElementID != nil && *plan.SubsystemElementID > 0 {
-		if topology.IsUserElementStakeholder(db, *plan.SubsystemElementID, userID, false) {
-			return true
-		}
+	snap, err := topology.LoadProductArchSnapshot(db, productID)
+	if err != nil {
+		return false
 	}
-
-	// 2. 若平台架构元素中存在绑定该 platform_repo_id 的模块或子系统节点，沿其祖先链检查 owner_id
-	if plan.PlatformRepoID > 0 {
-		var elems []models.PlatformArchElement
-		if err := db.Select("id, owner_id").Where("repo_id = ?", plan.PlatformRepoID).Find(&elems).Error; err == nil {
-			for _, el := range elems {
-				if el.OwnerID != nil && *el.OwnerID == userID {
-					return true
-				}
-				if topology.IsUserElementStakeholder(db, el.ID, userID, false) {
-					return true
-				}
-			}
-		}
-
-		// 3. 回退检查共享 repositories.owner_id
-		var repo models.Repository
-		if err := db.Select("id, owner_id, subsystem_id").First(&repo, plan.PlatformRepoID).Error; err == nil {
-			if repo.OwnerID == userID {
-				return true
-			}
-			if repo.SubsystemID != nil && *repo.SubsystemID > 0 {
-				if topology.IsUserElementStakeholder(db, *repo.SubsystemID, userID, false) {
-					return true
-				}
-			}
-		}
-	}
-
-	_ = productID
-	return false
+	owner := snap.EffectiveOwnerID(plan.ResponsibilityElementID)
+	return owner != nil && *owner == userID
 }

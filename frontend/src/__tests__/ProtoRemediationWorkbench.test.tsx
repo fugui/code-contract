@@ -34,6 +34,7 @@ const sampleListItem: RemediationPlanListItem = {
   id: 11,
   product_id: 1,
   product_code: 'TRADE',
+  responsibility_element_id: 42,
   subsystem_element_id: 2,
   subsystem_code: 'TRADE_CORE',
   plan_id: 'remp_demo_001',
@@ -195,6 +196,7 @@ describe('ProtoRemediationWorkbenchPage', () => {
 
     expect(html).toContain('proto-remediation-workbench-page');
     expect(html).toContain('order-service');
+    expect(html.replace(/<!-- -->/g, '')).toContain('责任元素 #42');
     expect(html).toContain('remp_demo_001');
     expect(html).toContain('基线已漂移');
     expect(html).toContain('平台不会直接修改业务仓库');
@@ -253,6 +255,13 @@ describe('ProtoRemediationWorkbenchPage', () => {
     expect(normalizedDrawerHtml).toContain('自动整改建议 (2)');
     expect(normalizedDrawerHtml).toContain('人工待办 (1)');
     expect(normalizedDrawerHtml).toContain('执行回执 (1)');
+  });
+
+  it('逐文件提示归属缺口', () => {
+    expect(formatGenerateRemediationSummary({
+      plans: [sampleListItem],
+      ownership_gaps: [{ git_repo_id: 20, file_path: 'pg/common.proto', reason: '责任不明' }],
+    })).toContain('待裁决文件 1 个');
   });
 
   it('formats generate remediation summary across unassigned, mixed, and legacy payloads', () => {
