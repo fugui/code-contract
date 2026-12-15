@@ -746,15 +746,22 @@ func GetSyncSummaryForProduct(ctx context.Context, db *gorm.DB, sharedWriteEnabl
 		ServiceGroups:      []string{},
 	}
 
-	_ = db.WithContext(ctx).Model(&models.Repository{}).Where("is_active = true").Count(&summary.PlatformActiveTotal).Error
-	_ = applyGitRepoProductFilter(db.WithContext(ctx).Model(&models.GitRepo{}), "", productID).Count(&summary.AlignedTotal).Error
+	active := func() *gorm.DB {
+		return applyGitRepoProductFilter(db.WithContext(ctx).Model(&models.GitRepo{}), "contract_git_repos", productID).
+			Joins("JOIN repositories r ON r.id = contract_git_repos.platform_repo_id").
+			Where("r.is_active AND r.id <> ?", SystemSharedBasePlatformRepoID)
+	}
+	if err := active().Count(&summary.AlignedTotal).Error; err != nil {
+		return nil, err
+	}
+	summary.PlatformActiveTotal = summary.AlignedTotal
 
 	type statusCount struct {
 		ProtoStatus string
 		Cnt         int64
 	}
 	var counts []statusCount
-	if err := applyGitRepoProductFilter(db.WithContext(ctx).Model(&models.GitRepo{}), "", productID).
+	if err := active().
 		Select("proto_status, COUNT(*) AS cnt").
 		Group("proto_status").
 		Scan(&counts).Error; err != nil {
@@ -777,17 +784,17 @@ func GetSyncSummaryForProduct(ctx context.Context, db *gorm.DB, sharedWriteEnabl
 		}
 	}
 
-	var groups []string
-	if err := db.WithContext(ctx).Model(&models.Repository{}).
-		Where("is_active = true AND service_group <> ''").
-		Distinct("service_group").
-		Pluck("service_group", &groups).Error; err == nil {
-		sort.Strings(groups)
-		summary.ServiceGroups = groups
+	if err := active().Where("r.service_group <> ''").Distinct("r.service_group").
+		Pluck("r.service_group", &summary.ServiceGroups).Error; err != nil {
+		return nil, err
 	}
+	sort.Strings(summary.ServiceGroups)
 
 	var latest models.ProtoSyncJob
-	if err := db.WithContext(ctx).Where("product_id = ?", productID).Order("id DESC").Limit(1).Find(&latest).Error; err == nil && latest.ID > 0 {
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).Order("id DESC").Limit(1).Find(&latest).Error; err != nil {
+		return nil, err
+	}
+	if latest.ID > 0 {
 		summary.LatestJob = &latest
 	}
 	return summary, nil

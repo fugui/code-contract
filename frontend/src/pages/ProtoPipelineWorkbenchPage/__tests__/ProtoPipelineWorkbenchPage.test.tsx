@@ -10,7 +10,6 @@ import {
   StageNormalizePane,
   StageReconcilePane,
   StagePublishPane,
-  UnassignedReposDrawerContent,
 } from '../index';
 import { formatCommitDate } from '../StageCollectPane';
 import { GlobalGovernanceConfigDrawer } from '../../ProtoSchemaWorkbenchPage/GlobalGovernanceConfigDrawer';
@@ -283,7 +282,7 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(html).toContain('<h2>契约入库</h2>');
     expect(html).toContain('契约流水线四阶段');
     expect(html).not.toContain('一键执行流水线');
-    expect(html).not.toContain('立即拉取全平台仓库');
+    expect(html).not.toContain('立即拉取当前产品仓库');
     expect(html).not.toContain('按当前规则免网络重洗');
     expect(html).not.toContain('立即执行全池收敛');
   });
@@ -697,87 +696,38 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(formatCommitDate('not-a-valid-date')).toBe('');
   });
 
-  it('renders unassigned repos warning banner with drawer trigger and CodeBench link', () => {
+  it('只展示当前产品的采集范围和拉取数量', () => {
     const html = renderToString(
-      <StaticRouter location="/proto-pipeline?stage=publish">
+      <StaticRouter location="/proto-pipeline?stage=collect">
         <ModuleUserProvider
           value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
         >
           <ConfirmProvider>
-            <ProtoPipelineWorkbenchPage initialOverview={sampleOverview} initialUnassignedRepoCount={6} />
+            <ProtoPipelineWorkbenchPage initialOverview={sampleOverview} />
           </ConfirmProvider>
         </ModuleUserProvider>
       </StaticRouter>
     ).replace(/<!-- -->/g, '');
 
-    expect(html).toContain('data-testid="unassigned-repos-warning-banner"');
-    expect(html).toContain('data-testid="view-unassigned-repos-btn"');
-    expect(html).toContain('查看这 6 个仓库');
-    expect(html).toContain('data-testid="goto-codebench-repos-link"');
-    expect(html).toContain('href="/admin/teams/repositories"');
-  });
-
-  it('renders UnassignedReposDrawerContent table with CodeBench deep links and empty state', () => {
-    const unassignedRepos: GitRepoDTO[] = [
-      {
-        id: 31,
-        platform_repo_id: 501,
-        name: 'legacy-pay-svc',
-        provider: 'GITLAB',
-        repo_url: 'https://git.example.com/pay/legacy-pay-svc.git',
-        api_base_url: 'https://git.example.com',
-        default_branch: 'master',
-        resolved_branch: 'main',
-        auth_type: 'NONE',
-        credential_hint: '',
-        proto_status: 'HAS_PROTO',
-        service_group: 'pay-legacy',
-        department_name: '支付研发部',
-        owner_name: 'zhangsan',
-        sync_enabled: true,
-        last_sync_commit: 'abc1234',
-        has_credentials: false,
-        has_webhook_secret: false,
-        sync_mode: 'POLL',
-        poll_interval_sec: 300,
-        auto_compile: true,
-        auto_activate: false,
-        lint_on_sync: true,
-        last_sync_status: 'SUCCESS',
-        last_sync_error: '',
-        description: '',
-        created_by: 1,
-        created_at: '',
-        updated_at: '',
-        bundles: [],
-      },
-    ];
-
-    const listHtml = renderToString(
+    expect(html).toContain('立即拉取当前产品仓库');
+    expect(html).toContain('当前产品活跃仓数');
+    expect(html).toContain('本次拉取仓数');
+    const empty = renderToString(
       <StaticRouter location="/">
-        <UnassignedReposDrawerContent initialRepos={unassignedRepos} initialTotal={1} />
+        <StageCollectPane overview={sampleOverview} isAdmin={false} locked={false}
+          syncProgress={{
+            job_id: 23, scope: 'ALL', cache_policy: 'CACHE_ONLY', status: 'RUNNING',
+            total_repos: 4, processed_repos: 1, has_proto_count: 1, no_proto_count: 0,
+            no_cache_count: 0, failed_count: 0, skipped_unchanged_count: 0, started_at: '',
+          }}
+          onRefresh={vi.fn()} initialRepos={[]} />
       </StaticRouter>
-    ).replace(/<!-- -->/g, '');
-
-    expect(listHtml).toContain('data-testid="unassigned-repos-table"');
-    expect(listHtml).toContain('legacy-pay-svc');
-    expect(listHtml).toContain('https://git.example.com/pay/legacy-pay-svc.git');
-    expect(listHtml).toContain('支付研发部');
-    expect(listHtml).toContain('zhangsan');
-    expect(listHtml).toContain('原分组: pay-legacy');
-    expect(listHtml).toContain('含 Proto');
-    expect(listHtml).toContain('data-testid="unassigned-repo-codebench-link-501"');
-    expect(listHtml).toContain('href="/admin/teams/repositories?repo_id=501"');
-    expect(listHtml).toContain('data-testid="unassigned-repos-realign-btn"');
-    expect(listHtml).toContain('重新对齐并刷新');
-
-    const emptyHtml = renderToString(
-      <StaticRouter location="/">
-        <UnassignedReposDrawerContent initialRepos={[]} initialTotal={0} />
-      </StaticRouter>
-    ).replace(/<!-- -->/g, '');
-
-    expect(emptyHtml).toContain('暂无未归属子系统/产品的 Git 仓库');
-    expect(emptyHtml).not.toContain('data-testid="unassigned-repos-table"');
+    );
+    expect(empty).toContain('当前产品暂无匹配的代码仓');
+    expect(empty).toMatch(/当前产品活跃仓数<\/div><div class="ppipe-kpi-value">10</);
+    expect(empty).toMatch(/本次拉取仓数<\/div><div class="ppipe-kpi-value">4</);
+    expect(empty).toContain('aria-label="服务组筛选"');
+    expect(html).not.toContain('全平台');
+    expect(html).not.toContain('unassigned-repos-warning-banner');
   });
 });

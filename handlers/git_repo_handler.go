@@ -542,12 +542,8 @@ func loadRepoWithBundles(db *gorm.DB, productID uint, repoID uint64) (*models.Gi
 func ListGitRepos(c *gin.Context) {
 	page, pageSize := parseStandardPagination(c)
 	productID := GetProductID(c)
-	q := models.DB.Model(&models.GitRepo{})
-	if strings.EqualFold(strings.TrimSpace(c.Query("unassigned")), "true") {
-		q = q.Where("contract_git_repos.product_id IS NULL AND contract_git_repos.platform_repo_id <> ?", gitclient.SystemSharedBasePlatformRepoID)
-	} else {
-		q = applyGitRepoProductScope(q, productID)
-	}
+	q := applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}), productID).
+		Where("contract_git_repos.platform_repo_id <> ?", gitclient.SystemSharedBasePlatformRepoID)
 
 	if provider := strings.TrimSpace(c.Query("provider")); provider != "" {
 		q = q.Where("contract_git_repos.provider = ?", strings.ToUpper(provider))

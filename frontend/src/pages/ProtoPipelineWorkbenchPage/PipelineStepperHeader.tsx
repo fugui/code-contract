@@ -32,7 +32,7 @@ const STAGE_ITEMS: Array<{
     key: 'collect',
     num: '阶段 ①',
     title: '仓库拉取',
-    desc: '全平台 Git 仓同步与增量采集',
+    desc: '当前产品 Git 仓同步与增量采集',
   },
   {
     key: 'normalize',

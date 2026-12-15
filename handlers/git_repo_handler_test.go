@@ -775,3 +775,34 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestListGitRepos_LegacyUnassignedCannotEscapeProduct(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+	user := createTestUserInDB(t, db, "scope_viewer", "viewer")
+	tree, err := models.SeedTestProductTree(db, "REPO_SCOPE", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := models.Repository{Name: "bound", URL: "https://example.org/bound.git", ServiceGroup: "bound", IsActive: true}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&tree.Group).Update("repo_id", repo.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows := []models.GitRepo{
+		{PlatformRepoID: uint64(repo.ID), ProductID: &tree.Product.ID, Name: "bound", RepoURL: repo.URL},
+		{PlatformRepoID: 98765, Name: "orphan", RepoURL: "https://example.org/orphan.git"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/git-repos?unassigned=true", nil)
+	req.Header.Set("Authorization", "Bearer "+generateTestJWT(t, user))
+	req.Header.Set("X-Product-Id", strconv.Itoa(int(tree.Product.ID)))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "orphan") || !strings.Contains(w.Body.String(), `"name":"bound"`) {
+		t.Fatalf("旧筛选参数越过产品范围或遗漏已绑定仓，HTTP %d %s", w.Code, w.Body.String())
+	}
+}

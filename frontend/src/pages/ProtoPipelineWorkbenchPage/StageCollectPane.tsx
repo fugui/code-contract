@@ -139,11 +139,11 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
         cache_policy: cachePolicy,
         skip_compile: true,
       });
-      toast.success(`已触发全平台代码仓拉取任务 #${job.id}（仅执行阶段 ①~②，跳过单仓盲编）`);
+      toast.success(`已启动当前产品拉取任务 #${job.id}，共 ${job.total_repos} 仓，本次仅采集和清洗`);
       onRefresh();
       await loadRepos();
     } catch (err) {
-      toast.error((err as Error).message || '触发全平台拉取失败');
+      toast.error((err as Error).message || '触发当前产品拉取失败');
     } finally {
       setSubmitting(false);
     }
@@ -184,7 +184,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
     <div className="ppipe-panel-card" data-testid="stage-collect-pane">
       <div className="ppipe-panel-header">
         <h3>
-          <FolderGit2 size={17} /> 阶段 ①：全平台 Git 代码仓拉取
+          <FolderGit2 size={17} /> 阶段 ①：当前产品 Git 代码仓拉取
         </h3>
         <div className="ppipe-actions-row">
           {isAdmin && (
@@ -205,7 +205,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
                 onClick={() => void handleTriggerSyncAll()}
                 disabled={submitting || locked}
               >
-                <DownloadCloud size={14} /> {submitting ? '正在调度...' : '立即拉取全平台仓库'}
+                <DownloadCloud size={14} /> {submitting ? '正在调度...' : '立即拉取当前产品仓库'}
               </button>
             </>
           )}
@@ -214,8 +214,14 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
 
       <div className="ppipe-kpi-grid">
         <div className="ppipe-kpi-item">
-          <div className="ppipe-kpi-label">平台活跃代码仓</div>
+          <div className="ppipe-kpi-label">当前产品活跃仓数</div>
           <div className="ppipe-kpi-value">{stage1?.platform_active_total ?? 0}</div>
+        </div>
+        <div className="ppipe-kpi-item">
+          <div className="ppipe-kpi-label">本次拉取仓数</div>
+          <div className="ppipe-kpi-value">
+            {syncProgress?.total_repos ?? stage1?.latest_sync_job?.total_repos ?? '—'}
+          </div>
         </div>
         <div className="ppipe-kpi-item">
           <div className="ppipe-kpi-label">含契约源码仓</div>
@@ -238,7 +244,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
       {syncProgress && (
         <div className="ppipe-progress-banner">
           <span>
-            全量拉取进度 #{syncProgress.job_id}：{syncProgress.processed_repos}/
+            当前产品拉取进度 #{syncProgress.job_id}：{syncProgress.processed_repos}/
             {syncProgress.total_repos} 仓（含 Proto {syncProgress.has_proto_count}，失败{' '}
             {syncProgress.failed_count}）· {syncProgress.status}
           </span>
@@ -251,7 +257,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
         </div>
       )}
 
-      {/* 内嵌：全平台代码仓拉取台账 */}
+      {/* 内嵌：当前产品代码仓拉取台账 */}
       <div className="ppipe-ledger-section" data-testid="stage-collect-ledger">
         <div className="ppipe-ledger-toolbar">
           <div className="ppipe-filter-pills" role="tablist" aria-label="拉取状态筛选">
@@ -282,14 +288,14 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
           >
             <select
               className="pgit-input"
-              aria-label="子系统筛选"
+              aria-label="服务组筛选"
               value={serviceGroupFilter}
               onChange={(e) => {
                 setServiceGroupFilter(e.target.value);
                 resetPage();
               }}
             >
-              <option value="">全部子系统分组</option>
+              <option value="">全部服务组</option>
               {(summary?.service_groups || []).map((sg) => (
                 <option key={sg} value={sg}>
                   {sg}
@@ -329,7 +335,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
               ) : repos.length === 0 ? (
                 <tr>
                   <td colSpan={4} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                    暂无匹配的代码仓记录，可点击右上角「立即拉取全平台仓库」扫描缓存
+                    当前产品暂无匹配的代码仓，请检查筛选条件和架构树绑定
                   </td>
                 </tr>
               ) : (
@@ -341,7 +347,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
                       <td>
                         <strong>{repo.name}</strong>
                         <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                          {repo.service_group || repo.subsystem_slug || '未归属子系统'} ·{' '}
+                          {repo.service_group || repo.subsystem_slug || '未设置服务组'} ·{' '}
                           <code>{repo.resolved_branch || repo.default_branch}</code>
                         </div>
                       </td>

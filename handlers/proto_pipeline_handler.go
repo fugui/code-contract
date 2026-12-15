@@ -122,7 +122,7 @@ func SyncAllGitReposHandler(c *gin.Context) {
 	}
 
 	recordAudit(c, "contract_git:sync_all_repos", commonModels.AuditLevelP2,
-		fmt.Sprintf("管理员 [%s] 发起全量平台仓同步任务 #%d (%s / %s，共 %d 仓)", opName, job.ID, job.Scope, job.CachePolicy, job.TotalRepos),
+		fmt.Sprintf("管理员 [%s] 发起当前产品仓库同步任务 #%d (%s / %s，共 %d 仓)", opName, job.ID, job.Scope, job.CachePolicy, job.TotalRepos),
 		"proto_sync_job", job.ID, fmt.Sprintf("job-%d", job.ID), nil, job)
 
 	c.JSON(http.StatusAccepted, job)

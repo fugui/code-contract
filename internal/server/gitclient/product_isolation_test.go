@@ -319,3 +319,39 @@ func TestPoolReconcile_AndFingerprint_PerProductIsolation(t *testing.T) {
 		t.Fatalf("expected product 12 reconcile total_files=1, got product=%d stats=%+v", run12.ProductID, rep12.Stats)
 	}
 }
+
+func TestSyncSummary_CurrentProductOnly(t *testing.T) {
+	db, _ := setupGitClientTestDB(t)
+	ctx := context.Background()
+	a, err := models.SeedTestProductTree(db, "SUMMARY_A", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := models.SeedTestProductTree(db, "SUMMARY_B", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tree := range []models.TestProductTreeFixtures{a, b} {
+		name := tree.Product.Identifier
+		repo := models.Repository{Name: name, URL: "https://example.org/" + name + ".git", IsActive: true, ServiceGroup: name}
+		if err := db.Create(&repo).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&tree.Module).Update("repo_id", repo.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&models.GitRepo{ProductID: &tree.Product.ID, PlatformRepoID: uint64(repo.ID), Name: name, RepoURL: repo.URL}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&models.GitRepo{ProductID: &a.Product.ID, PlatformRepoID: SystemSharedBasePlatformRepoID, Name: "R4"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	sum, err := GetSyncSummaryForProduct(ctx, db, false, a.Product.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.PlatformActiveTotal != 1 || sum.AlignedTotal != 1 || sum.PendingCount != 1 || len(sum.ServiceGroups) != 1 || sum.ServiceGroups[0] != a.Product.Identifier {
+		t.Fatalf("统计必须仅包含当前产品的活跃平台仓，实际 %+v", sum)
+	}
+}
