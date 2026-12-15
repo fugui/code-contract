@@ -52,11 +52,14 @@ func newPlanID() string {
 	return "remp_" + hex.EncodeToString(b)
 }
 
-func resolveProductProtosDir(cfg *config.Config, productID uint) string {
+func resolveProductProtosDir(cfg *config.Config, productID uint, versionID ...uint) string {
 	if cfg == nil {
 		cfg = &config.AppConfig
 	}
 	if productID > 0 {
+		if len(versionID) > 0 {
+			return cfg.Storage.GetVersionProtosDir(productID, versionID[0])
+		}
 		return cfg.Storage.GetProductProtosDir(productID)
 	}
 	return cfg.Storage.GetProtosDir()
@@ -108,7 +111,7 @@ func GeneratePlans(ctx context.Context, db *gorm.DB, req GenerateRequest) (*Gene
 		Plans: make([]models.RemediationPlan, 0),
 	}
 
-	protosDir := resolveProductProtosDir(req.Config, req.ProductID)
+	protosDir := resolveProductProtosDir(req.Config, req.ProductID, models.PoolID(db))
 	now := time.Now().UTC()
 
 	for _, repo := range repos {

@@ -75,6 +75,14 @@ func (s StorageSection) GetProductProtosDir(productID uint) string {
 	return filepath.Join(s.GetProtosDir(), "products", strconv.FormatUint(uint64(productID), 10))
 }
 
+// GetVersionProtosDir 返回当前契约池的独立目录，升级前仍使用产品目录。
+func (s StorageSection) GetVersionProtosDir(pid, vid uint) string {
+	if vid == 0 {
+		return s.GetProductProtosDir(pid)
+	}
+	return filepath.Join(s.GetProductProtosDir(pid), "versions", strconv.FormatUint(uint64(vid), 10))
+}
+
 // ArchSection 定义多产品逻辑架构上下文配置 (ADR-36)。
 type ArchSection struct {
 	AutoSelectSingleProduct *bool `yaml:"auto_select_single_product"` // nil 或 true 表示单产品自动兜底选中

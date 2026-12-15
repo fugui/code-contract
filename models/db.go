@@ -696,17 +696,27 @@ func OpenDatabase() (*gorm.DB, error) {
 
 // PreparePoolSchema 在停写事务内升级契约池相关表，不触碰共享表。
 func PreparePoolSchema(db *gorm.DB) error {
-	return migratePoolSchema(db, []interface{}{&ProductVersion{}, &VersionRepoOverride{}, &GitRepo{}, &GitProtoBundle{}, &ProtoImportOwner{}, &ProtoGovernanceConfig{}, &ProtoSyncJob{}, &ProtoPoolReconcileRun{}, &ProtoPublishRun{}, &ProtoPipelineRun{}, &ProtoSchema{}, &ProtoOperation{}, &ProtoDocSymbol{}, &RemediationPlan{}, &BreakingChangeEvent{}, &MRCheckRun{}, &CIGateRun{}, &Agent{}})
+	return migratePoolSchema(db, []interface{}{&ProductVersion{}, &VersionRepoOverride{}, &GitRepo{}, &GitProtoBundle{}, &ProtoImportOwner{}, &ProtoGovernanceConfig{}, &ProtoSyncJob{}, &ProtoPoolReconcileRun{}, &ProtoPublishRun{}, &ProtoPipelineRun{}, &ProtoSchema{}, &ProtoOperation{}, &ProtoDocSymbol{}, &RemediationPlan{}, &BreakingChangeEvent{}, &MRCheckRun{}, &CIGateRun{}, &CheckReport{}, &Agent{}})
 }
 
 func migratePoolSchema(db *gorm.DB, modelsToMigrate []interface{}) error {
 	return db.Transaction(func(tx *gorm.DB) error {
+		installed, err := suspendPoolViews(tx)
+		if err != nil {
+			return err
+		}
 		if err := preparePoolIndexes(tx); err != nil {
 			return err
 		}
 		if err := tx.AutoMigrate(modelsToMigrate...); err != nil {
 			return err
 		}
-		return ensureProductVersionConstraints(tx)
+		if err := ensureProductVersionConstraints(tx); err != nil {
+			return err
+		}
+		if installed {
+			return installPoolViews(tx)
+		}
+		return nil
 	})
 }

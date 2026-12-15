@@ -49,6 +49,13 @@ func GetDecoderRegistry() (*decoder.Registry, error) {
 	return GlobalDecoderRegistry, nil
 }
 
+func requestDecoder(c *gin.Context) (*decoder.Registry, error) {
+	if poolVersion(c).ID != 0 {
+		return decoder.NewRegistry(poolDB(c))
+	}
+	return GetDecoderRegistry()
+}
+
 // ResetGlobalDecoderRegistry 供测试重置全局编解码注册中心
 func ResetGlobalDecoderRegistry(r *decoder.Registry) {
 	GlobalDecoderRegistry = r
@@ -271,7 +278,7 @@ func ListProtoSchemas(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	poolSummary := buildPoolSummary(models.DB, productID)
+	poolSummary := buildPoolSummary(poolDB(c), productID)
 
 	baseFilter := func(tx *gorm.DB) *gorm.DB {
 		tx = applyProductScope(tx, productID)
@@ -308,7 +315,7 @@ func ListProtoSchemas(c *gin.Context) {
 
 	if latestOnly {
 		// 按 name 聚合分组
-		countQuery := baseFilter(models.DB.Model(&models.ProtoSchema{}))
+		countQuery := baseFilter(poolDB(c).Model(&models.ProtoSchema{}))
 		if err := countQuery.Select("COUNT(DISTINCT name)").Scan(&total).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "统计描述集台账失败"})
 			return
@@ -325,12 +332,12 @@ func ListProtoSchemas(c *gin.Context) {
 			return
 		}
 
-		subQuery := baseFilter(models.DB.Model(&models.ProtoSchema{})).
+		subQuery := baseFilter(poolDB(c).Model(&models.ProtoSchema{})).
 			Select("DISTINCT ON (name) id, name, is_active, version, updated_at, created_at, file_size, service_count, operation_count").
 			Order("name ASC, is_active DESC, version DESC")
 
 		var chosenIDs []uint64
-		wrapQuery := models.DB.Table("(?) AS chosen", subQuery).
+		wrapQuery := poolDB(c).Table("(?) AS chosen", subQuery).
 			Order(fmt.Sprintf("%s %s, id DESC", sortByCol, sortDir)).
 			Offset((page - 1) * pageSize).Limit(pageSize)
 
@@ -341,7 +348,7 @@ func ListProtoSchemas(c *gin.Context) {
 
 		if len(chosenIDs) > 0 {
 			var fetched []models.ProtoSchema
-			_ = models.DB.Model(&models.ProtoSchema{}).Omit("descriptor_bytes").Where("id IN ?", chosenIDs).Find(&fetched).Error
+			_ = poolDB(c).Model(&models.ProtoSchema{}).Omit("descriptor_bytes").Where("id IN ?", chosenIDs).Find(&fetched).Error
 			// 恢复 chosenIDs 排序
 			fetchedMap := make(map[uint64]models.ProtoSchema, len(fetched))
 			for _, item := range fetched {
@@ -355,7 +362,7 @@ func ListProtoSchemas(c *gin.Context) {
 		}
 	} else {
 		// 平铺查询全量版本
-		query := baseFilter(models.DB.Model(&models.ProtoSchema{})).Omit("descriptor_bytes")
+		query := baseFilter(poolDB(c).Model(&models.ProtoSchema{})).Omit("descriptor_bytes")
 		countQuery := query.Session(&gorm.Session{})
 		if err := countQuery.Count(&total).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "统计描述集失败"})
@@ -400,7 +407,7 @@ func ListProtoSchemas(c *gin.Context) {
 	nameStatsMap := make(map[string]nameStats)
 	if len(names) > 0 {
 		var stats []nameStats
-		_ = applyProductScope(models.DB.Model(&models.ProtoSchema{}), productID).
+		_ = applyProductScope(poolDB(c).Model(&models.ProtoSchema{}), productID).
 			Select("name, COUNT(*) AS ver_count, MAX(version) AS max_ver, MAX(CASE WHEN is_active THEN version ELSE NULL END) AS act_ver").
 			Where("name IN ?", names).
 			Group("name").Scan(&stats).Error
@@ -413,7 +420,7 @@ func ListProtoSchemas(c *gin.Context) {
 	userMap := make(map[uint]string)
 	if len(userIDs) > 0 {
 		var users []models.User
-		_ = models.DB.Where("id IN ?", userIDs).Find(&users).Error
+		_ = poolDB(c).Where("id IN ?", userIDs).Find(&users).Error
 		for _, u := range users {
 			userMap[u.ID] = u.Name
 			if userMap[u.ID] == "" {
@@ -431,7 +438,7 @@ func ListProtoSchemas(c *gin.Context) {
 			ServiceName string
 		}
 		var opSvcs []opSvc
-		_ = models.DB.Model(&models.ProtoOperation{}).
+		_ = poolDB(c).Model(&models.ProtoOperation{}).
 			Select("DISTINCT schema_id, service_name").
 			Where("schema_id IN ?", schemaIDs).
 			Scan(&opSvcs).Error
@@ -454,7 +461,7 @@ func ListProtoSchemas(c *gin.Context) {
 				ServiceName      string
 				ProtoServiceName string
 			}
-			_ = applyProductScope(models.DB.Model(&models.ModuleService{}), productID).
+			_ = applyProductScope(poolDB(c).Model(&models.ModuleService{}), productID).
 				Select("service_name, proto_service_name").
 				Where("(service_name IN ? OR proto_service_name IN ?) AND module_element_id IS NOT NULL", allSvcNames, allSvcNames).
 				Scan(&claimedRows).Error
@@ -484,7 +491,7 @@ func ListProtoSchemas(c *gin.Context) {
 	}
 
 	// 4. 批量解析依赖状态 (resolved_dependencies)
-	activeProtosLookup := buildActiveProtoLookup(models.DB, productID)
+	activeProtosLookup := buildActiveProtoLookup(poolDB(c), productID)
 
 	items := make([]ProtoSchemaLedgerItemDTO, 0, len(schemas))
 	for _, s := range schemas {
@@ -751,7 +758,7 @@ func UpdateProtoSchema(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var schema models.ProtoSchema
-	if err := applyProductScope(models.DB, productID).First(&schema, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c), productID).First(&schema, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "描述集版本不存在"})
 			return
@@ -776,11 +783,11 @@ func UpdateProtoSchema(c *gin.Context) {
 	}
 
 	if len(updates) > 0 {
-		if err := models.DB.Model(&schema).Updates(updates).Error; err != nil {
+		if err := poolDB(c).Model(&schema).Updates(updates).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "更新描述集元数据失败"})
 			return
 		}
-		protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+		protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 	}
 
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("编辑描述集 [%s] 版本 %d 元数据", schema.Name, schema.Version), "proto_schema", schema.ID, schema.Name, before, schema)
@@ -803,7 +810,7 @@ func ActivateProtoSchema(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var targetSchema models.ProtoSchema
-	if findErr := applyProductScope(models.DB, productID).Omit("descriptor_bytes").First(&targetSchema, id).Error; findErr != nil {
+	if findErr := applyProductScope(poolDB(c), productID).Omit("descriptor_bytes").First(&targetSchema, id).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "描述集版本不存在"})
 			return
@@ -812,7 +819,7 @@ func ActivateProtoSchema(c *gin.Context) {
 		return
 	}
 
-	reg, err := GetDecoderRegistry()
+	reg, err := requestDecoder(c)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -838,7 +845,7 @@ func ActivateProtoSchema(c *gin.Context) {
 	}
 
 	docCount := rebuildProtoDocSymbolsForSchema(activatedSchema)
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 
 	var breakingWarnings []decoder.BreakingRuleViolation
 	for _, obs := range observations {
@@ -873,7 +880,7 @@ func DeactivateProtoSchema(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var targetSchema models.ProtoSchema
-	if findErr := applyProductScope(models.DB, productID).Omit("descriptor_bytes").First(&targetSchema, id).Error; findErr != nil {
+	if findErr := applyProductScope(poolDB(c), productID).Omit("descriptor_bytes").First(&targetSchema, id).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "描述集版本不存在"})
 			return
@@ -882,7 +889,7 @@ func DeactivateProtoSchema(c *gin.Context) {
 		return
 	}
 
-	reg, err := GetDecoderRegistry()
+	reg, err := requestDecoder(c)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -910,7 +917,7 @@ func DeactivateProtoSchema(c *gin.Context) {
 		return
 	}
 
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 	recordAudit(c, "deactivate", commonModels.AuditLevelP1, fmt.Sprintf("停用描述集 [%s] 版本 %d", deactivated.Name, deactivated.Version), "proto_schema", deactivated.ID, deactivated.Name, deactivated, nil)
 	c.JSON(http.StatusOK, gin.H{
 		"schema":                 deactivated,
@@ -940,7 +947,7 @@ func BatchActivateProtoSchemas(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var ownedSchemas []models.ProtoSchema
-	if findErr := applyProductScope(models.DB, productID).Select("id").Where("id IN ?", req.SchemaIDs).Find(&ownedSchemas).Error; findErr != nil {
+	if findErr := applyProductScope(poolDB(c), productID).Select("id").Where("id IN ?", req.SchemaIDs).Find(&ownedSchemas).Error; findErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
@@ -955,7 +962,7 @@ func BatchActivateProtoSchemas(c *gin.Context) {
 		}
 	}
 
-	reg, err := GetDecoderRegistry()
+	reg, err := requestDecoder(c)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -988,7 +995,7 @@ func BatchActivateProtoSchemas(c *gin.Context) {
 	for i := range schemas {
 		totalDocSymbols += rebuildProtoDocSymbolsForSchema(&schemas[i])
 	}
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 
 	var breakingWarnings []decoder.BreakingRuleViolation
 	for _, obs := range observations {
@@ -1020,7 +1027,7 @@ func GetProtoDependenciesGraph(c *gin.Context) {
 	activeOnly := c.Query("active_only") != "false"
 
 	var schemas []models.ProtoSchema
-	q := applyProductScope(models.DB.Model(&models.ProtoSchema{}).Omit("descriptor_bytes"), productID)
+	q := applyProductScope(poolDB(c).Model(&models.ProtoSchema{}).Omit("descriptor_bytes"), productID)
 	if activeOnly {
 		q = q.Where("is_active = true")
 	}
@@ -1101,7 +1108,7 @@ func GetProtoDependenciesGraph(c *gin.Context) {
 		edges = append(edges, *e)
 	}
 
-	poolSummary := buildPoolSummary(models.DB, productID)
+	poolSummary := buildPoolSummary(poolDB(c), productID)
 
 	c.JSON(http.StatusOK, gin.H{
 		"pool_summary": poolSummary,
@@ -1120,7 +1127,7 @@ func DeleteProtoSchema(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var targetSchema models.ProtoSchema
-	if findErr := applyProductScope(models.DB, productID).Omit("descriptor_bytes").First(&targetSchema, id).Error; findErr != nil {
+	if findErr := applyProductScope(poolDB(c), productID).Omit("descriptor_bytes").First(&targetSchema, id).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "描述集版本不存在"})
 			return
@@ -1129,7 +1136,7 @@ func DeleteProtoSchema(c *gin.Context) {
 		return
 	}
 
-	reg, err := GetDecoderRegistry()
+	reg, err := requestDecoder(c)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1149,7 +1156,7 @@ func DeleteProtoSchema(c *gin.Context) {
 		return
 	}
 
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除描述集 [%s] 版本 %d", deleted.Name, deleted.Version), "proto_schema", deleted.ID, deleted.Name, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "描述集版本已删除"})
 }
@@ -1163,7 +1170,7 @@ func DownloadProtoSchema(c *gin.Context) {
 	}
 
 	var schema models.ProtoSchema
-	if err := applyProductScope(models.DB, GetProductID(c)).First(&schema, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c), GetProductID(c)).First(&schema, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "描述集不存在"})
 			return
@@ -1225,7 +1232,7 @@ func ListProtoServices(c *gin.Context) {
 
 	productID := GetProductID(c)
 	// 1. 构建针对 service_name 聚合的查询
-	baseQuery := models.DB.Table("contract_proto_operations AS po").
+	baseQuery := poolDB(c).Table("contract_proto_operations AS po").
 		Joins("JOIN contract_proto_schemas AS ps ON ps.id = po.schema_id").
 		Where("ps.product_id = ?", productID)
 
@@ -1296,7 +1303,7 @@ func ListProtoServices(c *gin.Context) {
 	}
 
 	// 批量拉取当前页所有方法映射
-	opsQuery := models.DB.Model(&models.ProtoOperation{}).
+	opsQuery := poolDB(c).Model(&models.ProtoOperation{}).
 		Preload("Schema").
 		Where("service_name IN ? AND EXISTS (SELECT 1 FROM contract_proto_schemas ps WHERE ps.id = contract_proto_operations.schema_id AND ps.product_id = ?)", pageServices, productID)
 
@@ -1317,11 +1324,11 @@ func ListProtoServices(c *gin.Context) {
 
 	// 批量查询架构认领情况（同时匹配 service_name 与 proto_service_name）
 	var moduleSvcs []models.ModuleService
-	_ = applyProductScope(models.DB, productID).
+	_ = applyProductScope(poolDB(c), productID).
 		Where("(service_name IN ? OR proto_service_name IN ?) AND module_element_id IS NOT NULL", pageServices, pageServices).
 		Order("id ASC").
 		Find(&moduleSvcs).Error
-	archSnap, _ := topology.LoadProductArchSnapshot(models.DB, productID)
+	archSnap, _ := topology.LoadProductArchSnapshot(poolDB(c), productID)
 	claimedMap := make(map[string]*ClaimedModuleDTO)
 	for _, ms := range moduleSvcs {
 		if ms.ModuleElementID != nil && *ms.ModuleElementID > 0 {
@@ -1421,7 +1428,7 @@ func ListProtoOperations(c *gin.Context) {
 	search := strings.TrimSpace(c.Query("search"))
 
 	productID := GetProductID(c)
-	query := models.DB.Model(&models.ProtoOperation{}).
+	query := poolDB(c).Model(&models.ProtoOperation{}).
 		Where("EXISTS (SELECT 1 FROM contract_proto_schemas ps WHERE ps.id = contract_proto_operations.schema_id AND ps.product_id = ?)", productID)
 	if schemaIDStr != "" {
 		if sid, err := strconv.ParseUint(schemaIDStr, 10, 64); err == nil {
@@ -1473,7 +1480,7 @@ func GetOperationSchemaTree(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var opCount int64
-	if err := models.DB.Table("contract_proto_operations AS po").
+	if err := poolDB(c).Table("contract_proto_operations AS po").
 		Joins("JOIN contract_proto_schemas AS ps ON ps.id = po.schema_id").
 		Where("po.id = ? AND ps.product_id = ?", id, productID).
 		Count(&opCount).Error; err != nil || opCount == 0 {
@@ -1481,7 +1488,7 @@ func GetOperationSchemaTree(c *gin.Context) {
 		return
 	}
 
-	reg, err := GetDecoderRegistry()
+	reg, err := requestDecoder(c)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1514,7 +1521,7 @@ func UpdateOperationIgnorePaths(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var opCount int64
-	if err := models.DB.Table("contract_proto_operations AS po").
+	if err := poolDB(c).Table("contract_proto_operations AS po").
 		Joins("JOIN contract_proto_schemas AS ps ON ps.id = po.schema_id").
 		Where("po.id = ? AND ps.product_id = ?", id, productID).
 		Count(&opCount).Error; err != nil || opCount == 0 {
@@ -1522,7 +1529,7 @@ func UpdateOperationIgnorePaths(c *gin.Context) {
 		return
 	}
 
-	reg, err := GetDecoderRegistry()
+	reg, err := requestDecoder(c)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1570,7 +1577,7 @@ func GetProtoSchemaSummary(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var schema models.ProtoSchema
-	if err := applyProductScope(models.DB.Omit("descriptor_bytes"), productID).First(&schema, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c).Omit("descriptor_bytes"), productID).First(&schema, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "描述集不存在"})
 			return
@@ -1580,7 +1587,7 @@ func GetProtoSchemaSummary(c *gin.Context) {
 	}
 
 	var ops []models.ProtoOperation
-	if err := models.DB.Where("schema_id = ?", id).Order("service_name ASC, operation ASC").Find(&ops).Error; err != nil {
+	if err := poolDB(c).Where("schema_id = ?", id).Order("service_name ASC, operation ASC").Find(&ops).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询方法列表失败"})
 		return
 	}
@@ -1610,9 +1617,9 @@ func GetProtoSchemaSummary(c *gin.Context) {
 
 	var moduleSvcs []models.ModuleService
 	if len(orderedSvcNames) > 0 {
-		_ = applyProductScope(models.DB, productID).Where("service_name IN ? AND module_element_id IS NOT NULL", orderedSvcNames).Find(&moduleSvcs).Error
+		_ = applyProductScope(poolDB(c), productID).Where("service_name IN ? AND module_element_id IS NOT NULL", orderedSvcNames).Find(&moduleSvcs).Error
 	}
-	archSnap, _ := topology.LoadProductArchSnapshot(models.DB, productID)
+	archSnap, _ := topology.LoadProductArchSnapshot(poolDB(c), productID)
 
 	claimedCount := 0
 	claimedModMap := make(map[string]*models.ModuleService)

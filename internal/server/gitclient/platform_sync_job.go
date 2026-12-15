@@ -102,19 +102,21 @@ type SubsystemOption struct {
 
 // SyncSummaryDTO 汇总平台活跃仓、6 态数量与最近同步任务。
 type SyncSummaryDTO struct {
-	ProductID           uint                 `json:"product_id"`
-	PlatformActiveTotal int64                `json:"platform_active_total"`
-	AlignedTotal        int64                `json:"aligned_total"`
-	PendingCount        int64                `json:"pending_count"`
-	HasProtoCount       int64                `json:"has_proto_count"`
-	NoProtoCount        int64                `json:"no_proto_count"`
-	NoLocalCacheCount   int64                `json:"no_local_cache_count"`
-	ExcludedCount       int64                `json:"excluded_count"`
-	SyncFailedCount     int64                `json:"sync_failed_count"`
-	SharedWriteEnabled  bool                 `json:"shared_write_enabled"`
-	Subsystems          []SubsystemOption    `json:"subsystems"`
-	ServiceGroups       []string             `json:"service_groups"`
-	LatestJob           *models.ProtoSyncJob `json:"latest_job,omitempty"`
+	VersionID              uint                 `json:"version_id"`
+	PrivateRefFetchEnabled bool                 `json:"private_ref_fetch_enabled"`
+	ProductID              uint                 `json:"product_id"`
+	PlatformActiveTotal    int64                `json:"platform_active_total"`
+	AlignedTotal           int64                `json:"aligned_total"`
+	PendingCount           int64                `json:"pending_count"`
+	HasProtoCount          int64                `json:"has_proto_count"`
+	NoProtoCount           int64                `json:"no_proto_count"`
+	NoLocalCacheCount      int64                `json:"no_local_cache_count"`
+	ExcludedCount          int64                `json:"excluded_count"`
+	SyncFailedCount        int64                `json:"sync_failed_count"`
+	SharedWriteEnabled     bool                 `json:"shared_write_enabled"`
+	Subsystems             []SubsystemOption    `json:"subsystems"`
+	ServiceGroups          []string             `json:"service_groups"`
+	LatestJob              *models.ProtoSyncJob `json:"latest_job,omitempty"`
 }
 
 func equalUintPtr(a, b *uint) bool {
@@ -158,6 +160,15 @@ func LoadCollectionScope(ctx context.Context, db *gorm.DB, productID uint) (mode
 	if err != nil {
 		return nil, err
 	}
+	if vid := models.PoolID(db); vid != 0 {
+		var excluded []uint64
+		if err := db.WithContext(ctx).Model(&models.VersionRepoOverride{}).Where("product_id=? AND version_id=? AND NOT enabled", productID, vid).Pluck("platform_repo_id", &excluded).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range excluded {
+			delete(repos, id)
+		}
+	}
 	for id, r := range repos {
 		if ShouldExcludeRepoByR0(r.ServiceGroup, r.Name, snap.Doc.Global) {
 			delete(repos, id)
@@ -189,7 +200,11 @@ func AlignProductRepositories(ctx context.Context, db *gorm.DB, productID uint) 
 		return 0, 0, 0, gorm.ErrRecordNotFound
 	}
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if e := tx.Exec("SELECT pg_advisory_xact_lock(?, ?)", int32(0x41524131), int32(productID)).Error; e != nil {
+		domain, key := int32(0x41524131), int32(productID)
+		if vid := models.PoolID(db); vid != 0 {
+			domain, key = 0x41524132, int32(vid)
+		}
+		if e := tx.Exec("SELECT pg_advisory_xact_lock(?, ?)", domain, key).Error; e != nil {
 			return e
 		}
 		scope, e := models.LoadProductRepositories(tx, productID)
@@ -258,7 +273,7 @@ func AlignProductRepositories(ctx context.Context, db *gorm.DB, productID uint) 
 				continue
 			}
 			changes := make(map[string]any)
-			if r.RepoURL != url || r.DefaultBranch != branch {
+			if models.PoolID(db) == 0 && (r.RepoURL != url || r.DefaultBranch != branch) {
 				changes["last_sync_commit"] = ""
 				changes["resolved_branch"] = ""
 			}
@@ -621,6 +636,7 @@ func GetSyncSummaryForProduct(ctx context.Context, db *gorm.DB, sharedWriteEnabl
 	}
 
 	summary := &SyncSummaryDTO{
+		VersionID: models.PoolID(db), PrivateRefFetchEnabled: config.AppConfig.Storage.PrivateRefFetchEnabled,
 		ProductID:          productID,
 		SharedWriteEnabled: sharedWriteEnabled,
 		ServiceGroups:      []string{},
@@ -650,19 +666,26 @@ func GetSyncSummaryForProduct(ctx context.Context, db *gorm.DB, sharedWriteEnabl
 	sort.Slice(summary.Subsystems, func(i, j int) bool { return summary.Subsystems[i].ID < summary.Subsystems[j].ID })
 
 	type statusCount struct {
-		ProtoStatus string
-		Cnt         int64
+		EffectiveStatus string
+		Cnt             int64
 	}
 	var counts []statusCount
-	if err := db.WithContext(ctx).Model(&models.GitRepo{}).Where("product_id = ? AND platform_repo_id IN ?", productID, scope.IDs(0)).
-		Select("proto_status, COUNT(*) AS cnt").
-		Group("proto_status").
-		Scan(&counts).Error; err != nil {
+	q := db.WithContext(ctx).Model(&models.GitRepo{}).Where("product_id=? AND platform_repo_id IN ?", productID, scope.IDs(0))
+	if models.PoolID(db) > 0 {
+		eligible, err := LoadCollectionScope(ctx, db, productID)
+		if err != nil {
+			return nil, err
+		}
+		q = q.Select("CASE WHEN sync_enabled AND platform_repo_id IN ? THEN proto_status ELSE 'EXCLUDED' END AS effective_status, COUNT(*) AS cnt", eligible.IDs(0))
+	} else {
+		q = q.Select("proto_status AS effective_status, COUNT(*) AS cnt")
+	}
+	if err := q.Group("effective_status").Scan(&counts).Error; err != nil {
 		return nil, err
 	}
 	for _, sc := range counts {
 		summary.AlignedTotal += sc.Cnt
-		switch sc.ProtoStatus {
+		switch sc.EffectiveStatus {
 		case models.GitRepoProtoStatusPending:
 			summary.PendingCount += sc.Cnt
 		case models.GitRepoProtoStatusHasProto:

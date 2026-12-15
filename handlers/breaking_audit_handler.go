@@ -122,7 +122,7 @@ func ListBreakingChangeEventsHandler(c *gin.Context) {
 	q := strings.TrimSpace(c.Query("q"))
 
 	productID := GetProductID(c)
-	db := models.DB.WithContext(c.Request.Context())
+	db := poolDB(c).WithContext(c.Request.Context())
 	query := applyProductScope(db.Model(&models.BreakingChangeEvent{}), productID)
 	if status == models.BreakingAuditStatusOpen || status == models.BreakingAuditStatusAcknowledged {
 		query = query.Where("status = ?", status)
@@ -186,7 +186,7 @@ func GetBreakingChangeEventDetailHandler(c *gin.Context) {
 		return
 	}
 	var ev models.BreakingChangeEvent
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&ev, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()), GetProductID(c)).First(&ev, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的破坏性变更审计事件"})
 			return
@@ -210,7 +210,7 @@ func AcknowledgeBreakingChangeEventHandler(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 
 	var ev models.BreakingChangeEvent
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&ev, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()), GetProductID(c)).First(&ev, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的破坏性变更审计事件"})
 			return
@@ -230,11 +230,11 @@ func AcknowledgeBreakingChangeEventHandler(c *gin.Context) {
 		"acknowledge_note":     note,
 		"acknowledged_at":      &now,
 	}
-	if err := models.DB.WithContext(c.Request.Context()).Model(&ev).Updates(updates).Error; err != nil {
+	if err := poolDB(c).WithContext(c.Request.Context()).Model(&ev).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "确认审计事件失败: " + err.Error()})
 		return
 	}
-	_ = models.DB.WithContext(c.Request.Context()).First(&ev, id).Error
+	_ = poolDB(c).WithContext(c.Request.Context()).First(&ev, id).Error
 
 	recordAudit(c, "breaking_change_event:acknowledge", commonModels.AuditLevelP1,
 		fmt.Sprintf("管理员 [%s] 确认破坏性变更审计事件 #%d (%s v%d -> v%d)", opName, ev.ID, ev.SchemaName, ev.FromVersion, ev.ToVersion),
@@ -265,7 +265,7 @@ func BatchAcknowledgeBreakingChangeEventsHandler(c *gin.Context) {
 	uid, opName := currentOperatorName(c)
 	now := time.Now().UTC()
 	note := strings.TrimSpace(req.Note)
-	res := applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.BreakingChangeEvent{}), GetProductID(c)).
+	res := applyProductScope(poolDB(c).WithContext(c.Request.Context()).Model(&models.BreakingChangeEvent{}), GetProductID(c)).
 		Where("id IN ? AND status = ?", req.IDs, models.BreakingAuditStatusOpen).
 		Updates(map[string]any{
 			"status":               models.BreakingAuditStatusAcknowledged,
@@ -296,7 +296,7 @@ func ReattributeBreakingChangeEventHandler(c *gin.Context) {
 		return
 	}
 	var before models.BreakingChangeEvent
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&before, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()), GetProductID(c)).First(&before, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的破坏性变更审计事件"})
 			return
@@ -306,7 +306,7 @@ func ReattributeBreakingChangeEventHandler(c *gin.Context) {
 	}
 
 	attributor := gitclient.NewBreakingAttributor(
-		models.DB,
+		poolDB(c),
 		config.AppConfig.Storage.GetCodesDir(),
 		config.AppConfig.Storage.SharedWriteEnabled,
 	)
@@ -316,7 +316,7 @@ func ReattributeBreakingChangeEventHandler(c *gin.Context) {
 	}
 
 	var after models.BreakingChangeEvent
-	if err := models.DB.WithContext(c.Request.Context()).First(&after, id).Error; err != nil {
+	if err := poolDB(c).WithContext(c.Request.Context()).First(&after, id).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -337,7 +337,7 @@ func BatchReattributeBreakingChangeEventsHandler(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 
 	productID := GetProductID(c)
-	db := models.DB.WithContext(c.Request.Context())
+	db := poolDB(c).WithContext(c.Request.Context())
 	var targetIDs []uint64
 	if len(req.IDs) > 0 {
 		if len(req.IDs) > 100 {
@@ -364,7 +364,7 @@ func BatchReattributeBreakingChangeEventsHandler(c *gin.Context) {
 	}
 
 	attributor := gitclient.NewBreakingAttributor(
-		models.DB,
+		poolDB(c),
 		config.AppConfig.Storage.GetCodesDir(),
 		config.AppConfig.Storage.SharedWriteEnabled,
 	)

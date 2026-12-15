@@ -237,7 +237,7 @@ func GetBindingRecommendations(c *gin.Context) {
 		modElemID = uint(v)
 	}
 
-	res, err := topology.BuildBindingRecommendations(c.Request.Context(), models.DB, topology.BindingRecommendationQuery{
+	res, err := topology.BuildBindingRecommendations(c.Request.Context(), poolDB(c), topology.BindingRecommendationQuery{
 		ProductID:       productID,
 		UserID:          op.UserID,
 		OnlyMine:        onlyMine,
@@ -281,7 +281,7 @@ func ConfirmBindingRecommendations(c *gin.Context) {
 			ArtifactHint:    it.ArtifactHint,
 		})
 	}
-	res, err := topology.ConfirmBindingRecommendations(c.Request.Context(), models.DB, productID, op, items)
+	res, err := topology.ConfirmBindingRecommendations(c.Request.Context(), poolDB(c), productID, op, items)
 	if err != nil {
 		writeBindingError(c, err)
 		return
@@ -309,7 +309,7 @@ func IgnoreBindingRecommendations(c *gin.Context) {
 	}
 	productID := GetProductID(c)
 	op, _ := currentTopologyOperator(c)
-	keys, err := topology.IgnoreBindingRecommendations(models.DB, productID, req.Keys, op.UserID)
+	keys, err := topology.IgnoreBindingRecommendations(poolDB(c), productID, req.Keys, op.UserID)
 	if err != nil {
 		writeBindingError(c, err)
 		return

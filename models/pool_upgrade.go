@@ -29,7 +29,7 @@ type PoolPreflight struct {
 	Missing, Detached                                                                       []uint64
 }
 
-var poolTables = []string{"git_repos", "git_proto_bundles", "proto_governance_configs", "proto_import_owners", "proto_schemas", "proto_operations", "proto_sync_jobs", "proto_pool_reconcile_runs", "proto_publish_runs", "proto_pipeline_runs", "remediation_plans", "breaking_change_events", "mr_check_runs", "ci_gate_runs"}
+var poolTables = []string{"git_repos", "git_proto_bundles", "proto_governance_configs", "proto_import_owners", "proto_schemas", "proto_operations", "proto_sync_jobs", "proto_pool_reconcile_runs", "proto_publish_runs", "proto_pipeline_runs", "remediation_plans", "check_reports", "breaking_change_events", "mr_check_runs", "ci_gate_runs"}
 var jobTables = []string{"proto_sync_jobs", "proto_pool_reconcile_runs", "proto_publish_runs", "proto_pipeline_runs", "mr_check_runs", "ci_gate_runs"}
 
 // InspectContractPools 只读预检，分支、导入归属与生效摘要可随升级备份核对。
@@ -313,13 +313,16 @@ func protectPoolWrites(tx *gorm.DB) error {
 			return err
 		}
 	}
-	return enforcePoolRelations(tx)
+	if err := enforcePoolRelations(tx); err != nil {
+		return err
+	}
+	return installPoolViews(tx)
 }
 
 // PoolWritesReady 在离线切换提交前禁止多版本配置写入。
 func PoolWritesReady(db *gorm.DB) (bool, error) {
 	var ready bool
-	err := db.Raw("SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='contract_git_repos'::regclass AND conname='uk_contract_git_repo_platform')").Scan(&ready).Error
+	err := db.Raw("SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.contract_git_repos') AND conname='uk_contract_git_repo_platform')").Scan(&ready).Error
 	return ready, err
 }
 
@@ -338,6 +341,8 @@ func enforcePoolRelations(tx *gorm.DB) error {
 		}
 	}
 	for _, stmt := range []string{
+		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_current_file ON contract_proto_file_versions(proto_file_id)",
+		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_current_content_ref ON contract_proto_file_versions(id,proto_file_id)",
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_repo_version_ref ON contract_git_repos(id,version_id)",
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_bundle_version_ref ON contract_git_proto_bundles(id,git_repo_id,version_id)",
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_file_bundle_ref ON contract_git_proto_bundles(id,git_repo_id)",
@@ -345,7 +350,10 @@ func enforcePoolRelations(tx *gorm.DB) error {
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_schema_current ON contract_proto_schemas(product_id,version_id,name) WHERE version_id>0",
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_pgov_current ON contract_proto_governance_configs(product_id,version_id) WHERE is_active AND version_id>0",
 		`DO $$ BEGIN
-   IF NOT EXISTS(SELECT FROM pg_constraint WHERE conname='fk_contract_repo_bundle_pool') THEN
+   IF NOT EXISTS(SELECT FROM pg_constraint WHERE conname='fk_contract_content_pointer') THEN
+ ALTER TABLE contract_proto_files ADD CONSTRAINT fk_contract_content_pointer FOREIGN KEY(latest_version_id,id) REFERENCES contract_proto_file_versions(id,proto_file_id) DEFERRABLE INITIALLY DEFERRED;
+ END IF;
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conname='fk_contract_repo_bundle_pool') THEN
     ALTER TABLE contract_git_proto_bundles ADD CONSTRAINT fk_contract_repo_bundle_pool FOREIGN KEY(git_repo_id,version_id) REFERENCES contract_git_repos(id,version_id) DEFERRABLE INITIALLY DEFERRED;
     ALTER TABLE contract_proto_files ADD CONSTRAINT fk_contract_repo_file_pool FOREIGN KEY(bundle_id,git_repo_id) REFERENCES contract_git_proto_bundles(id,git_repo_id) DEFERRABLE INITIALLY DEFERRED;
     ALTER TABLE contract_proto_import_owners ADD CONSTRAINT fk_contract_owner_bundle_pool FOREIGN KEY(owner_bundle_id,owner_git_repo_id,version_id) REFERENCES contract_git_proto_bundles(id,git_repo_id,version_id) DEFERRABLE INITIALLY DEFERRED;

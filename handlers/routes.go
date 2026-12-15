@@ -95,10 +95,10 @@ func RegisterAPIRoutes(r *gin.Engine) {
 
 		// 以下全部为严格按 product_id 隔离的产品域业务路由 (ADR-36 §3.2)
 		prod := protected.Group("")
-		prod.Use(ProductContextMiddleware())
+		prod.Use(ProductContextMiddleware(), poolScopeMiddleware)
 		// 管理员专属产品域路由：requireAdmin 必须在 ProductContextMiddleware 之前，确保非管理员一律返回 403
 		prodAdmin := protected.Group("")
-		prodAdmin.Use(requireAdmin, ProductContextMiddleware())
+		prodAdmin.Use(requireAdmin, ProductContextMiddleware(), poolScopeMiddleware)
 		prod.GET("/product-versions", ListProductVersions)
 		prodAdmin.POST("/product-versions", CreateProductVersion)
 		prodAdmin.PATCH("/product-versions/:id", PatchProductVersion)
@@ -407,7 +407,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 	remediationGroup := r.Group("/api/remediation")
 	remediationGroup.Use(RejectQueryTokenMiddleware())
 	remediationGroup.Use(RemediationAuthGuard())
-	remediationGroup.Use(RemediationProductContextMiddleware())
+	remediationGroup.Use(RemediationProductContextMiddleware(), poolScopeMiddleware)
 	remediationGroup.Use(commonAudit.Middleware(config.ServiceName))
 	{
 		remediationGroup.GET("/plans", ListRemediationPlansHandler)

@@ -239,7 +239,7 @@ func GetProtoDocsTree(c *gin.Context) {
 		includeMethods = parsed
 	}
 
-	cached, err := protodoc.GetCachedDocTree(models.DB, protodoc.DocTreeQuery{
+	cached, err := protodoc.GetCachedDocTree(poolDB(c), protodoc.DocTreeQuery{
 		ProductID:         GetProductID(c),
 		SubsystemID:       subID,
 		Category:          strings.TrimSpace(c.Query("category")),
@@ -278,7 +278,7 @@ func GetProtoServiceDocDetail(c *gin.Context) {
 		return
 	}
 
-	detail, err := protodoc.GetServiceDocDetailForProduct(models.DB, GetProductID(c), serviceName, schemaID)
+	detail, err := protodoc.GetServiceDocDetailForProduct(poolDB(c), GetProductID(c), serviceName, schemaID)
 	if err != nil {
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -304,7 +304,7 @@ func ExportProtoDocs(c *gin.Context) {
 		return
 	}
 
-	filename, mdContent, err := protodoc.ExportMarkdown(models.DB, protodoc.ExportMarkdownRequest{
+	filename, mdContent, err := protodoc.ExportMarkdown(poolDB(c), protodoc.ExportMarkdownRequest{
 		ProductID:   GetProductID(c),
 		ServiceName: strings.TrimSpace(c.Query("service_name")),
 		SchemaID:    schemaID,
@@ -339,7 +339,7 @@ func GetProtoSchemaSources(c *gin.Context) {
 	}
 
 	var schema models.ProtoSchema
-	if err := applyProductScope(models.DB, GetProductID(c)).First(&schema, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c), GetProductID(c)).First(&schema, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标 ProtoSchema"})
 			return
@@ -348,9 +348,9 @@ func GetProtoSchemaSources(c *gin.Context) {
 		return
 	}
 
-	protodoc.EnsureSymbolsForSchema(models.DB, &schema)
+	protodoc.EnsureSymbolsForSchema(poolDB(c), &schema)
 	var syms []models.ProtoDocSymbol
-	if findErr := models.DB.Where("schema_id = ?", schema.ID).Find(&syms).Error; findErr != nil {
+	if findErr := poolDB(c).Where("schema_id = ?", schema.ID).Find(&syms).Error; findErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
 	}
@@ -512,7 +512,7 @@ func listVirtualProtoFileDTOs(db *gorm.DB, productID uint, targetSchema, package
 // getVirtualProtoFileContent 虚拟 Schema 只读文件正文适配器
 func getVirtualProtoFileContent(c *gin.Context, fileID uint64) {
 	productID := GetProductID(c)
-	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, productID, fileID)
+	baseSchema, baseFile, err := resolveVirtualFileByID(poolDB(c), productID, fileID)
 	if err != nil {
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标只读 Proto 文件"})
@@ -525,13 +525,21 @@ func getVirtualProtoFileContent(c *gin.Context, fileID uint64) {
 	targetSchema := *baseSchema
 	targetFile := *baseFile
 	if verRaw := strings.TrimSpace(c.Query("version")); verRaw != "" {
+		if poolVersion(c).ID != 0 && verRaw == "prev" {
+			poolGone(c)
+			return
+		}
 		verNum, parseErr := strconv.Atoi(verRaw)
 		if parseErr != nil || verNum <= 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 version 版本号参数"})
 			return
 		}
+		if poolVersion(c).ID != 0 && verNum != baseSchema.Version {
+			poolGone(c)
+			return
+		}
 		var verSchema models.ProtoSchema
-		if findErr := applyProductScope(models.DB, productID).Where("name = ? AND version = ?", baseSchema.Name, verNum).First(&verSchema).Error; findErr != nil {
+		if findErr := applyProductScope(poolDB(c), productID).Where("name = ? AND version = ?", baseSchema.Name, verNum).First(&verSchema).Error; findErr != nil {
 			if errors.Is(findErr, gorm.ErrRecordNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "指定版本文件不存在"})
 				return
@@ -539,7 +547,7 @@ func getVirtualProtoFileContent(c *gin.Context, fileID uint64) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 			return
 		}
-		vFiles, vErr := loadVirtualFilesForSchema(models.DB, &verSchema)
+		vFiles, vErr := loadVirtualFilesForSchema(poolDB(c), &verSchema)
 		if vErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": vErr.Error()})
 			return
@@ -559,7 +567,7 @@ func getVirtualProtoFileContent(c *gin.Context, fileID uint64) {
 		}
 	}
 
-	authors := resolveCreatorNameMap(models.DB, []models.ProtoSchema{targetSchema})
+	authors := resolveCreatorNameMap(poolDB(c), []models.ProtoSchema{targetSchema})
 	c.JSON(http.StatusOK, gin.H{
 		"file":           buildFileDTO(*baseSchema, *baseFile),
 		"version":        buildVersionDTO(targetSchema, targetFile, authors),
@@ -597,7 +605,7 @@ func loadAllVersionsForVirtualFile(db *gorm.DB, baseSchema *models.ProtoSchema, 
 
 // listVirtualProtoFileVersions 虚拟 Schema 只读版本列表适配器
 func listVirtualProtoFileVersions(c *gin.Context, fileID uint64, page, pageSize int) {
-	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, GetProductID(c), fileID)
+	baseSchema, baseFile, err := resolveVirtualFileByID(poolDB(c), GetProductID(c), fileID)
 	if err != nil {
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标只读 Proto 文件"})
@@ -607,7 +615,7 @@ func listVirtualProtoFileVersions(c *gin.Context, fileID uint64, page, pageSize 
 		return
 	}
 
-	history, err := loadAllVersionsForVirtualFile(models.DB, baseSchema, baseFile.FilePath)
+	history, err := loadAllVersionsForVirtualFile(poolDB(c), baseSchema, baseFile.FilePath)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -616,7 +624,7 @@ func listVirtualProtoFileVersions(c *gin.Context, fileID uint64, page, pageSize 
 	for _, h := range history {
 		schemasOnly = append(schemasOnly, h.Schema)
 	}
-	authors := resolveCreatorNameMap(models.DB, schemasOnly)
+	authors := resolveCreatorNameMap(poolDB(c), schemasOnly)
 
 	items := make([]ProtoFileVersionSummaryDTO, 0, len(history))
 	for _, h := range history {
@@ -655,7 +663,7 @@ func listVirtualProtoFileVersions(c *gin.Context, fileID uint64, page, pageSize 
 
 // getVirtualProtoFileDiff 虚拟 Schema 只读 Diff 适配器
 func getVirtualProtoFileDiff(c *gin.Context, fileID uint64, fromParam, toParam string) {
-	baseSchema, baseFile, err := resolveVirtualFileByID(models.DB, GetProductID(c), fileID)
+	baseSchema, baseFile, err := resolveVirtualFileByID(poolDB(c), GetProductID(c), fileID)
 	if err != nil {
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标只读 Proto 文件"})
@@ -665,7 +673,7 @@ func getVirtualProtoFileDiff(c *gin.Context, fileID uint64, fromParam, toParam s
 		return
 	}
 
-	history, err := loadAllVersionsForVirtualFile(models.DB, baseSchema, baseFile.FilePath)
+	history, err := loadAllVersionsForVirtualFile(poolDB(c), baseSchema, baseFile.FilePath)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -724,7 +732,7 @@ func getVirtualProtoFileDiff(c *gin.Context, fileID uint64, fromParam, toParam s
 
 	fromEntry := history[fromIdx]
 	toEntry := history[toIdx]
-	authors := resolveCreatorNameMap(models.DB, []models.ProtoSchema{fromEntry.Schema, toEntry.Schema})
+	authors := resolveCreatorNameMap(poolDB(c), []models.ProtoSchema{fromEntry.Schema, toEntry.Schema})
 	unifiedDiff, added, deleted := computeUnifiedDiff(
 		fmt.Sprintf("%s@v%d", baseFile.FilePath, fromEntry.Schema.Version),
 		fmt.Sprintf("%s@v%d", baseFile.FilePath, toEntry.Schema.Version),

@@ -98,6 +98,9 @@ func SyncAllGitReposHandler(c *gin.Context) {
 	}
 	uid, opName := currentOperatorName(c)
 	req.ProductID = GetProductID(c)
+	if v := poolVersion(c); v.ID != 0 {
+		req.VersionID = v.ID
+	}
 	req.OperatorID = uid
 	req.TriggeredBy = opName
 
@@ -106,13 +109,13 @@ func SyncAllGitReposHandler(c *gin.Context) {
 	sched := EnsureSyncScheduler(models.DB, decReg, broker)
 
 	var job *models.ProtoSyncJob
-	ready, err := models.PoolWritesReady(models.DB)
+	ready, err := models.PoolWritesReady(poolDB(c))
 	if err != nil {
 		versionError(c, err)
 		return
 	}
 	if ready || req.VersionID != 0 || req.InputFingerprint != "" {
-		job, err = gitclient.RunVersionCollection(c.Request.Context(), models.DB, config.AppConfig.Storage, req)
+		job, err = gitclient.RunVersionCollection(c.Request.Context(), poolDB(c), config.AppConfig.Storage, req)
 		if err != nil && job == nil {
 			if !handlePipelineLockOrStaleError(c, err) {
 				versionError(c, err)
@@ -123,7 +126,7 @@ func SyncAllGitReposHandler(c *gin.Context) {
 			err = nil
 		}
 	} else {
-		job, err = gitclient.RunSyncAllJob(c.Request.Context(), models.DB, sched, &config.AppConfig, req)
+		job, err = gitclient.RunSyncAllJob(c.Request.Context(), poolDB(c), sched, &config.AppConfig, req)
 	}
 	if err != nil {
 		if handlePipelineLockOrStaleError(c, err) {
@@ -149,13 +152,13 @@ func SyncAllGitReposHandler(c *gin.Context) {
 
 // GetGitReposSyncSummaryHandler 返回 500+ 平台仓 6 态统计汇总与最近任务状态 (GET /api/git-repos/sync-summary)。
 func GetGitReposSyncSummaryHandler(c *gin.Context) {
-	if strings.EqualFold(strings.TrimSpace(c.Query("align")), "true") {
-		if _, _, _, err := gitclient.AlignProductRepositories(c.Request.Context(), models.DB, GetProductID(c)); err != nil {
+	if strings.EqualFold(strings.TrimSpace(c.Query("align")), "true") && poolVersion(c).Status != models.VersionArchived {
+		if _, _, _, err := gitclient.AlignProductRepositories(c.Request.Context(), poolDB(c), GetProductID(c)); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 	}
-	summary, err := gitclient.GetSyncSummaryForProduct(c.Request.Context(), models.DB, config.AppConfig.Storage.SharedWriteEnabled, GetProductID(c))
+	summary, err := gitclient.GetSyncSummaryForProduct(c.Request.Context(), poolDB(c), config.AppConfig.Storage.SharedWriteEnabled, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -171,7 +174,7 @@ func GetProtoSyncJobHandler(c *gin.Context) {
 		return
 	}
 	var job models.ProtoSyncJob
-	if err := applyProductScope(models.DB, GetProductID(c)).First(&job, jobID).Error; err != nil {
+	if err := applyProductScope(poolDB(c), GetProductID(c)).First(&job, jobID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的同步任务"})
 			return
@@ -203,12 +206,12 @@ func BatchSyncGitReposHandler(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	scope, err := gitclient.LoadCollectionScope(c.Request.Context(), models.DB, productID)
+	scope, err := gitclient.LoadCollectionScope(c.Request.Context(), poolDB(c), productID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	q := models.DB.Model(&models.GitRepo{}).Where("product_id = ? AND platform_repo_id IN ? AND sync_enabled", productID, scope.IDs(0))
+	q := poolDB(c).Model(&models.GitRepo{}).Where("product_id = ? AND platform_repo_id IN ? AND sync_enabled", productID, scope.IDs(0))
 	if len(req.RepoIDs) > 0 {
 		q = q.Where("id IN ?", req.RepoIDs)
 	}
@@ -224,7 +227,7 @@ func BatchSyncGitReposHandler(c *gin.Context) {
 
 	uid, opName := currentOperatorName(c)
 	decReg, _ := GetDecoderRegistry()
-	db := models.DB
+	db := poolDB(c)
 	broker := GetGlobalSSEBroker()
 	sched := EnsureSyncScheduler(db, decReg, broker)
 
@@ -285,7 +288,7 @@ func ReNormalizeGitRepoHandler(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repoCheck models.GitRepo
-	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
+	if findErr := applyGitRepoProductScope(poolDB(c), productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -298,7 +301,7 @@ func ReNormalizeGitRepoHandler(c *gin.Context) {
 	decReg, _ := GetDecoderRegistry()
 	res, err := gitclient.ReNormalizeRepo(
 		c.Request.Context(),
-		models.DB,
+		poolDB(c),
 		decReg,
 		MakeSSEEventBroadcaster(GetGlobalSSEBroker()),
 		repoID,
@@ -332,7 +335,7 @@ func ReNormalizeGitRepoHandler(c *gin.Context) {
 
 // GetGitReposBaselineReportHandler 输出全平台共享仓采集与基线试编译报告 (GET /api/git-repos/baseline-report)。
 func GetGitReposBaselineReportHandler(c *gin.Context) {
-	report, err := gitclient.GenerateBaselineReportForProduct(c.Request.Context(), models.DB, GetProductID(c))
+	report, err := gitclient.GenerateBaselineReportForProduct(c.Request.Context(), poolDB(c), GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -342,7 +345,7 @@ func GetGitReposBaselineReportHandler(c *gin.Context) {
 
 // GetGitReposArchSuggestionsHandler 输出平台仓与架构 Subsystem/Module 推荐绑定清单 (GET /api/git-repos/arch-suggestions)。
 func GetGitReposArchSuggestionsHandler(c *gin.Context) {
-	items, err := gitclient.SuggestArchAssignmentsForProduct(c.Request.Context(), models.DB, GetProductID(c))
+	items, err := gitclient.SuggestArchAssignmentsForProduct(c.Request.Context(), poolDB(c), GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -397,7 +400,7 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repos []models.GitRepo
-	_ = applyGitRepoProductScope(models.DB, productID).Order("id ASC").Find(&repos).Error
+	_ = applyGitRepoProductScope(poolDB(c), productID).Order("id ASC").Find(&repos).Error
 	repoByID := make(map[uint64]models.GitRepo, len(repos))
 	productRepoIDs := make([]uint64, 0, len(repos))
 	disabledRepoIDs := make([]uint64, 0)
@@ -427,7 +430,7 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 		return
 	}
 
-	q := models.DB.Model(&models.ProtoFile{}).Where("git_repo_id IN ?", productRepoIDs)
+	q := poolDB(c).Model(&models.ProtoFile{}).Where("git_repo_id IN ?", productRepoIDs)
 	if strings.TrimSpace(c.Query("include_deleted")) != "true" {
 		q = q.Where("is_deleted = false")
 	}
@@ -480,7 +483,7 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, files)
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, files)
 	dtos := make([]ProtoFileDTO, 0, len(files))
 	for _, f := range files {
 		dtos = append(dtos, buildGitProtoFileDTO(f, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName))
@@ -612,7 +615,7 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 // ListProtoImportOwnersHandler 分页返回跨仓导入路径权威归属表 (GET /api/proto-import-owners)。
 func ListProtoImportOwnersHandler(c *gin.Context) {
 	page, pageSize := parseStandardPagination(c)
-	q := applyProductScope(models.DB.Model(&models.ProtoImportOwner{}), GetProductID(c))
+	q := applyProductScope(poolDB(c).Model(&models.ProtoImportOwner{}), GetProductID(c))
 	if src := strings.ToUpper(strings.TrimSpace(c.Query("source"))); src != "" {
 		q = q.Where("source = ?", src)
 	}
@@ -657,7 +660,7 @@ func UpsertProtoImportOwnerHandler(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repoCheck models.GitRepo
-	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, req.OwnerGitRepoID).Error; findErr != nil {
+	if findErr := applyGitRepoProductScope(poolDB(c), productID).Select("id").First(&repoCheck, req.OwnerGitRepoID).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -668,9 +671,9 @@ func UpsertProtoImportOwnerHandler(c *gin.Context) {
 
 	_, opName := currentOperatorName(c)
 	var before models.ProtoImportOwner
-	_ = applyProductScope(models.DB, productID).Where("logical_path = ?", cleanedPath).Limit(1).Find(&before).Error
+	_ = applyProductScope(poolDB(c), productID).Where("logical_path = ?", cleanedPath).Limit(1).Find(&before).Error
 
-	owners, err := gitclient.ResolveProtoConflict(c.Request.Context(), models.DB, opName, gitclient.ResolveConflictInput{
+	owners, err := gitclient.ResolveProtoConflict(c.Request.Context(), poolDB(c), opName, gitclient.ResolveConflictInput{
 		Kind:           "IMPORT",
 		LogicalPath:    cleanedPath,
 		OwnerGitRepoID: req.OwnerGitRepoID,
@@ -700,7 +703,7 @@ func DeleteProtoImportOwnerHandler(c *gin.Context) {
 		return
 	}
 	var existing models.ProtoImportOwner
-	if err := applyProductScope(models.DB, GetProductID(c)).First(&existing, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c), GetProductID(c)).First(&existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "权威归属记录不存在"})
 			return
@@ -708,7 +711,7 @@ func DeleteProtoImportOwnerHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	if err := models.DB.Delete(&existing).Error; err != nil {
+	if err := poolDB(c).Delete(&existing).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -722,7 +725,7 @@ func DeleteProtoImportOwnerHandler(c *gin.Context) {
 
 // ListProtoConflictsHandler 返回跨仓导入路径歧义与符号冲突报告 (GET /api/proto-conflicts)。
 func ListProtoConflictsHandler(c *gin.Context) {
-	report, err := gitclient.DetectConflictsAndMarkExternalCopiesForProduct(c.Request.Context(), models.DB, GetProductID(c))
+	report, err := gitclient.DetectConflictsAndMarkExternalCopiesForProduct(c.Request.Context(), poolDB(c), GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -739,7 +742,7 @@ func ResolveProtoConflictHandler(c *gin.Context) {
 	}
 	productID := GetProductID(c)
 	var repoCheck models.GitRepo
-	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, req.OwnerGitRepoID).Error; findErr != nil {
+	if findErr := applyGitRepoProductScope(poolDB(c), productID).Select("id").First(&repoCheck, req.OwnerGitRepoID).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -748,7 +751,7 @@ func ResolveProtoConflictHandler(c *gin.Context) {
 		return
 	}
 	_, opName := currentOperatorName(c)
-	owners, err := gitclient.ResolveProtoConflict(c.Request.Context(), models.DB, opName, req)
+	owners, err := gitclient.ResolveProtoConflict(c.Request.Context(), poolDB(c), opName, req)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -874,7 +877,7 @@ func HandleGitSyncWebhook(c *gin.Context) {
 
 // checkSyncRepoScope 在派发异步任务前校验当前树，避免向已解绑仓返回成功受理。
 func checkSyncRepoScope(c *gin.Context, productID uint, repo models.GitRepo) bool {
-	scope, err := gitclient.LoadCollectionScope(c.Request.Context(), models.DB, productID)
+	scope, err := gitclient.LoadCollectionScope(c.Request.Context(), poolDB(c), productID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return false

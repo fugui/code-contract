@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"code-contract/internal/server/dashboard"
-	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
 )
@@ -20,7 +19,7 @@ func GetDashboardOverview(c *gin.Context) {
 		}
 	}
 
-	overview, err := dashboard.GetOverviewForProduct(c.Request.Context(), models.DB, GetProductID(c), subsystemID)
+	overview, err := dashboard.GetOverviewForProduct(c.Request.Context(), poolDB(c), GetProductID(c), subsystemID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取治理大盘聚合数据失败: " + err.Error()})
 		return

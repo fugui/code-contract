@@ -247,7 +247,7 @@ func RunVersionCollection(ctx context.Context, db *gorm.DB, st config.StorageSec
 	if err != nil {
 		return nil, err
 	}
-	lk, err := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{ProductID: v.ProductID, JobType: "SYNC_ALL", Holder: req.TriggeredBy})
+	lk, err := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{ProductID: v.ProductID, VersionID: v.ID, JobType: "SYNC_ALL", Holder: req.TriggeredBy})
 	if err != nil {
 		return nil, err
 	}

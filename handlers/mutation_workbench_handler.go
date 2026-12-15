@@ -595,8 +595,8 @@ func GetOperationSchemaTreeByMethod(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "必须提供 service_name 与 operation 查询参数"})
 		return
 	}
-	dec := GlobalDecoderRegistry
-	if dec == nil {
+	dec, err := requestDecoder(c)
+	if err != nil || dec == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Protobuf 解码注册表未就绪"})
 		return
 	}

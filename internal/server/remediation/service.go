@@ -276,7 +276,7 @@ func ConfirmPlan(
 	if err := db.WithContext(ctx).First(&repo, plan.GitRepoID).Error; err != nil {
 		return nil, nil, err
 	}
-	protosDir := resolveProductProtosDir(cfg, productID)
+	protosDir := resolveProductProtosDir(cfg, productID, models.PoolID(db))
 	rawFiles, _, err := LoadRepoRawProtoFiles(ctx, db, protosDir, repo, nil)
 	if err != nil {
 		return nil, nil, err

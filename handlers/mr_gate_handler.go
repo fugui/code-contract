@@ -107,7 +107,7 @@ func ensureDecoderRegistry(db *gorm.DB) *decoder.Registry {
 // HandleGitMRWebhook 接收 GitLab / GitHub / Gitea Merge Request 或 Pull Request Webhook
 // POST /api/webhooks/git-mr/:repoId 与兼容路由 POST /api/webhooks/git-mr
 func HandleGitMRWebhook(c *gin.Context) {
-	db := models.DB
+	db := poolDB(c)
 	reg := ensureDecoderRegistry(db)
 	// 机器高频 Webhook 豁免通用操作审计表刷屏
 	commonAudit.Skip(c)
@@ -269,7 +269,7 @@ func HandleGitMRWebhook(c *gin.Context) {
 
 // ListMRCheckRuns 分页查询 MR 质量门禁检查流水列表 (GET /api/mr-check-runs)
 func ListMRCheckRuns(c *gin.Context) {
-	db := models.DB
+	db := poolDB(c)
 	page, pageSize := parseMRPageParams(c)
 	q := applyProductScope(db.Model(&models.MRCheckRun{}), GetProductID(c)).Preload("GitRepo").Preload("Bundle")
 
@@ -328,7 +328,7 @@ func ListMRCheckRuns(c *gin.Context) {
 
 // GetMRCheckRunDetail 查询单次 MR 质量门禁检查详情 (GET /api/mr-check-runs/:id)
 func GetMRCheckRunDetail(c *gin.Context) {
-	db := models.DB
+	db := poolDB(c)
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的检查记录 ID"})
@@ -365,7 +365,7 @@ func GetMRCheckRunDetail(c *gin.Context) {
 // OverrideMRCheckRun 管理员强制豁免放行 MR 门禁 (POST /api/mr-check-runs/:id/override, AdminOnly)
 // 强制红线：compile_passed == false 时返回 409 ERR_MR_OVERRIDE_FORBIDDEN_COMPILE_FAILED，成功豁免时记录 P1 级操作审计！
 func OverrideMRCheckRun(c *gin.Context) {
-	db := models.DB
+	db := poolDB(c)
 	reg := ensureDecoderRegistry(db)
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
@@ -463,7 +463,7 @@ func OverrideMRCheckRun(c *gin.Context) {
 
 // RerunMRCheckRun 管理员手动重跑 MR 四合一质量门禁 (POST /api/mr-check-runs/:id/rerun, AdminOnly)
 func RerunMRCheckRun(c *gin.Context) {
-	db := models.DB
+	db := poolDB(c)
 	reg := ensureDecoderRegistry(db)
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {

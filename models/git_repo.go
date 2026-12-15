@@ -622,7 +622,7 @@ func BuildProtoFileLookupMap(files []ProtoFile) map[string]ProtoFile {
 	return out
 }
 
-// ProtoFileVersion 实体 #23：只读 Proto 源文件的 Commit 不可变历史快照表
+// ProtoFileVersion 实体 #23：Proto 源文件正文。ADR-41 切换后每个文件只有一行，正文变更时递增修订号
 type ProtoFileVersion struct {
 	ID                uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProtoFileID       uint64    `gorm:"not null;uniqueIndex:uk_contract_pfile_ver_num;index:idx_contract_pfv_file" json:"proto_file_id"`

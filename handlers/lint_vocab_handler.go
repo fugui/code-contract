@@ -710,38 +710,38 @@ func TriggerCheckReportScan(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	if models.DB != nil {
+	if poolDB(c) != nil {
 		if req.GitRepoID != nil && *req.GitRepoID > 0 {
 			var repo models.GitRepo
-			if err := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repo, *req.GitRepoID).Error; err != nil {
+			if err := applyGitRepoProductScope(poolDB(c), productID).Select("id").First(&repo, *req.GitRepoID).Error; err != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": "目标 Git 仓库不存在或不属于当前产品"})
 				return
 			}
 		}
 		if req.BundleID != nil && *req.BundleID > 0 {
 			var b models.GitProtoBundle
-			if err := applyProductScope(models.DB, productID).Select("id").First(&b, *req.BundleID).Error; err != nil {
+			if err := applyProductScope(poolDB(c), productID).Select("id").First(&b, *req.BundleID).Error; err != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": "目标 Proto Bundle 不存在或不属于当前产品"})
 				return
 			}
 		}
 		if req.SchemaID != nil && *req.SchemaID > 0 {
 			var s models.ProtoSchema
-			if err := applyProductScope(models.DB, productID).Select("id").First(&s, *req.SchemaID).Error; err != nil {
+			if err := applyProductScope(poolDB(c), productID).Select("id").First(&s, *req.SchemaID).Error; err != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": "目标 Proto Schema 不存在或不属于当前产品"})
 				return
 			}
 		}
 		if len(req.SchemaIDs) > 0 {
 			var cnt int64
-			if err := applyProductScope(models.DB.Model(&models.ProtoSchema{}), productID).Where("id IN ?", req.SchemaIDs).Count(&cnt).Error; err != nil || int(cnt) != len(req.SchemaIDs) {
+			if err := applyProductScope(poolDB(c).Model(&models.ProtoSchema{}), productID).Where("id IN ?", req.SchemaIDs).Count(&cnt).Error; err != nil || int(cnt) != len(req.SchemaIDs) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "部分指定的 Proto Schema 不存在或不属于当前产品"})
 				return
 			}
 		}
 		if req.ProtoFileID != nil && *req.ProtoFileID > 0 {
 			var pf models.ProtoFile
-			q := models.DB.Table("contract_proto_files f").
+			q := poolDB(c).Table("contract_proto_files f").
 				Joins("JOIN contract_git_repos r ON r.id = f.git_repo_id").
 				Where("f.id = ?", *req.ProtoFileID)
 			if productID == 0 {
@@ -758,8 +758,35 @@ func TriggerCheckReportScan(c *gin.Context) {
 
 	schemaIDs := append([]uint64{}, req.SchemaIDs...)
 	realProtoFileCount := int64(0)
-	if len(req.ProtoFileIDs) > 0 && models.DB != nil {
-		q := models.DB.Table("contract_proto_files f").
+	if len(req.ProtoFileIDs) > 0 && poolVersion(c).ID != 0 {
+		// 每个 ID 先核对真实文件，避免将其他池的实体回退成同号虚拟文件。
+		var actual []struct {
+			ID                   uint64
+			ProductID, VersionID uint
+		}
+		if err := models.DB.Table("contract_proto_files f").Select("f.id,r.product_id,r.version_id").Joins("JOIN contract_git_repos r ON r.id=f.git_repo_id").Where("f.id IN ?", req.ProtoFileIDs).Scan(&actual).Error; err != nil {
+			versionError(c, err)
+			return
+		}
+		found := make(map[uint64]bool, len(actual))
+		for _, f := range actual {
+			if f.ProductID != productID || f.VersionID != poolVersion(c).ID {
+				versionError(c, gorm.ErrRecordNotFound)
+				return
+			}
+			found[f.ID] = true
+		}
+		for _, id := range req.ProtoFileIDs {
+			if !found[id] {
+				if _, _, err := resolveVirtualFileByID(poolDB(c), productID, id); err != nil {
+					versionError(c, gorm.ErrRecordNotFound)
+					return
+				}
+				schemaIDs = append(schemaIDs, id/1000)
+			}
+		}
+	} else if len(req.ProtoFileIDs) > 0 && poolDB(c) != nil {
+		q := poolDB(c).Table("contract_proto_files f").
 			Joins("JOIN contract_git_repos r ON r.id = f.git_repo_id").
 			Where("f.id IN ?", req.ProtoFileIDs)
 		if productID == 0 {
@@ -769,7 +796,7 @@ func TriggerCheckReportScan(c *gin.Context) {
 		}
 		_ = q.Count(&realProtoFileCount).Error
 	}
-	if realProtoFileCount == 0 {
+	if realProtoFileCount == 0 && poolVersion(c).ID == 0 {
 		for _, fid := range req.ProtoFileIDs {
 			if fid >= 1000 {
 				schemaIDs = append(schemaIDs, fid/1000)
@@ -784,7 +811,7 @@ func TriggerCheckReportScan(c *gin.Context) {
 
 	uid, opName := currentOperatorName(c)
 	report, err := linter.RunAndPersistScan(c.Request.Context(), linter.ScanRequest{
-		DB:                models.DB,
+		DB:                poolDB(c),
 		ProductID:         productID,
 		TriggerSource:     models.TriggerSourceManual,
 		TriggeredBy:       uid,
@@ -828,7 +855,7 @@ func TriggerCheckReportScan(c *gin.Context) {
 // ListCheckReports 分页查询静态检查历史报告 GET /api/check-reports (JWT)
 func ListCheckReports(c *gin.Context) {
 	page, pageSize := parseStandardPagination(c)
-	query := applyProductScope(models.DB.Model(&models.CheckReport{}), GetProductID(c))
+	query := applyProductScope(poolDB(c).Model(&models.CheckReport{}), GetProductID(c))
 
 	if sidRaw := strings.TrimSpace(c.Query("schema_id")); sidRaw != "" {
 		if sid, err := strconv.ParseUint(sidRaw, 10, 64); err == nil && sid > 0 {
@@ -872,7 +899,7 @@ func GetCheckReportDetail(c *gin.Context) {
 	}
 
 	var report models.CheckReport
-	if err := applyProductScope(models.DB, GetProductID(c)).First(&report, id).Error; err != nil {
+	if err := applyProductScope(poolDB(c), GetProductID(c)).First(&report, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标静态检查报告"})
 			return
@@ -882,7 +909,7 @@ func GetCheckReportDetail(c *gin.Context) {
 	}
 
 	var violations []models.CheckViolation
-	if err := models.DB.Where("report_id = ?", report.ID).Order("severity ASC, proto_file ASC, file_line ASC, id ASC").Find(&violations).Error; err != nil {
+	if err := poolDB(c).Where("report_id = ?", report.ID).Order("severity ASC, proto_file ASC, file_line ASC, id ASC").Find(&violations).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询报告违规明细失败"})
 		return
 	}

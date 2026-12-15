@@ -148,7 +148,7 @@ func relocateAffectedRepoTrees(protosDir string, repos []models.GitRepo) {
 
 // GetProtoGovernanceConfigHandler GET /api/proto-governance/config
 func GetProtoGovernanceConfigHandler(c *gin.Context) {
-	snap, err := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, GetProductID(c))
+	snap, err := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -169,10 +169,10 @@ func UpdateProtoGovernanceConfigHandler(c *gin.Context) {
 		return
 	}
 	productID := GetProductID(c)
-	beforeSnap, _ := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID)
+	beforeSnap, _ := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID)
 	_, opName := currentOperatorName(c)
 
-	snap, affectedRepos, cols, err := gitclient.SaveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID, doc, opName)
+	snap, affectedRepos, cols, err := gitclient.SaveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID, doc, opName)
 	if err != nil {
 		if errors.Is(err, gitclient.ErrExportTargetConflict) {
 			c.JSON(http.StatusConflict, gin.H{
@@ -190,7 +190,9 @@ func UpdateProtoGovernanceConfigHandler(c *gin.Context) {
 		return
 	}
 
-	relocateAffectedRepoTrees(gitclient.ResolveProductProtosDir(&config.AppConfig, productID), affectedRepos)
+	if poolVersion(c).ID == 0 {
+		relocateAffectedRepoTrees(gitclient.ResolveProductProtosDir(&config.AppConfig, productID), affectedRepos)
+	}
 
 	var beforeDoc any
 	if beforeSnap != nil {
@@ -235,7 +237,7 @@ func DryRunProtoGovernanceHandler(c *gin.Context) {
 			repoIDs = wrapper.RepoIDs
 		}
 	} else {
-		snap, lErr := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID)
+		snap, lErr := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID)
 		if lErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": lErr.Error()})
 			return
@@ -255,7 +257,7 @@ func DryRunProtoGovernanceHandler(c *gin.Context) {
 	}
 
 	var repos []models.GitRepo
-	q := applyGitRepoProductScope(models.DB.WithContext(c.Request.Context()), productID).Order("id ASC")
+	q := applyGitRepoProductScope(poolDB(c).WithContext(c.Request.Context()), productID).Order("id ASC")
 	if len(repoIDs) > 0 {
 		q = q.Where("id IN ?", repoIDs)
 	}
@@ -295,13 +297,13 @@ func DryRunProtoGovernanceHandler(c *gin.Context) {
 		targetRepos = repos[:limit]
 	}
 
-	if cols, _ := gitclient.CheckGlobalExportTargetCollisions(c.Request.Context(), models.DB, overrides, productID); len(cols) > 0 {
+	if cols, _ := gitclient.CheckGlobalExportTargetCollisions(c.Request.Context(), poolDB(c), overrides, productID); len(cols) > 0 {
 		out.GlobalCollisions = cols
 	}
 	var poolPathCandidates []gitclient.PoolPathCandidate
 	for _, r := range targetRepos {
 		ov := overrides[r.ID]
-		dr, drErr := gitclient.DryRunRepoGovernance(c.Request.Context(), models.DB, r, ov, &doc)
+		dr, drErr := gitclient.DryRunRepoGovernance(c.Request.Context(), poolDB(c), r, ov, &doc)
 		if drErr == nil && dr != nil {
 			out.AffectedRepos = append(out.AffectedRepos, *dr)
 			for _, fm := range dr.Files {
@@ -347,7 +349,7 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 		affectedRepos []models.GitRepo
 	)
 	if req.Config != nil {
-		s, aff, cols, err := gitclient.SaveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID, *req.Config, opName)
+		s, aff, cols, err := gitclient.SaveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID, *req.Config, opName)
 		if err != nil {
 			if errors.Is(err, gitclient.ErrExportTargetConflict) {
 				c.JSON(http.StatusConflict, gin.H{
@@ -365,7 +367,7 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 		relocateAffectedRepoTrees(protosDir, affectedRepos)
 	} else {
 		var err error
-		snap, err = gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID)
+		snap, err = gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -374,13 +376,13 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 
 	targetIDs := append([]uint64(nil), req.RepoIDs...)
 	if len(targetIDs) == 0 {
-		_ = applyGitRepoProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.GitRepo{}), productID).
+		_ = applyGitRepoProductScope(poolDB(c).WithContext(c.Request.Context()).Model(&models.GitRepo{}), productID).
 			Where("sync_enabled = true AND proto_status = ?", models.GitRepoProtoStatusHasProto).
 			Order("id ASC").
 			Pluck("id", &targetIDs).Error
 	} else {
 		var cnt int64
-		if cntErr := applyGitRepoProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.GitRepo{}), productID).
+		if cntErr := applyGitRepoProductScope(poolDB(c).WithContext(c.Request.Context()).Model(&models.GitRepo{}), productID).
 			Where("id IN ?", targetIDs).Count(&cnt).Error; cntErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": cntErr.Error()})
 			return
@@ -394,7 +396,7 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 	decReg, _ := GetDecoderRegistry()
 	broker := GetGlobalSSEBroker()
 
-	lockLease, lockErr := gitclient.TryAcquirePipelineLock(c.Request.Context(), models.DB, gitclient.PipelineLockHolder{
+	lockLease, lockErr := gitclient.TryAcquirePipelineLock(c.Request.Context(), poolDB(c), gitclient.PipelineLockHolder{
 		ProductID: productID,
 		JobType:   "RENORMALIZE",
 		Holder:    opName,
@@ -411,7 +413,7 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 	results := make([]*gitclient.PipelineRunResult, 0, len(targetIDs))
 	errs := make(map[string]string)
 	for _, rid := range targetIDs {
-		res, rErr := gitclient.ReNormalizeRepo(c.Request.Context(), models.DB, decReg, MakeSSEEventBroadcaster(broker), rid, gitclient.PipelineOptions{
+		res, rErr := gitclient.ReNormalizeRepo(c.Request.Context(), poolDB(c), decReg, MakeSSEEventBroadcaster(broker), rid, gitclient.PipelineOptions{
 			ProductID:          productID,
 			OperatorID:         uid,
 			ForceRecompile:     req.ForceRecompile,
@@ -457,7 +459,7 @@ func UpdateGitRepoGovernanceHandler(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	repo, bundles, err := loadRepoWithBundles(models.DB, productID, id)
+	repo, bundles, err := loadRepoWithBundles(poolDB(c), productID, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
@@ -480,7 +482,7 @@ func UpdateGitRepoGovernanceHandler(c *gin.Context) {
 	}
 
 	overrides := map[uint64]*gitclient.RepoGovernanceSpec{repo.ID: &spec}
-	if cols, cErr := gitclient.CheckGlobalExportTargetCollisions(c.Request.Context(), models.DB, overrides, productID); cErr != nil {
+	if cols, cErr := gitclient.CheckGlobalExportTargetCollisions(c.Request.Context(), poolDB(c), overrides, productID); cErr != nil {
 		c.JSON(http.StatusConflict, gin.H{
 			"err_code":   "EXPORT_TARGET_CONFLICT",
 			"error":      cErr.Error(),
@@ -490,12 +492,12 @@ func UpdateGitRepoGovernanceHandler(c *gin.Context) {
 	}
 
 	var existingPaths []string
-	_ = models.DB.WithContext(c.Request.Context()).Model(&models.ProtoFile{}).
+	_ = poolDB(c).WithContext(c.Request.Context()).Model(&models.ProtoFile{}).
 		Where("git_repo_id = ? AND is_deleted = false", repo.ID).
 		Pluck("repo_file_path", &existingPaths).Error
 	if len(existingPaths) > 0 {
 		stripPG := true
-		if snap, gErr := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID); gErr == nil && snap != nil {
+		if snap, gErr := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID); gErr == nil && snap != nil {
 			stripPG = snap.Doc.Global.EffectiveStripPGSegment()
 		}
 		if _, pCols, pErr := gitclient.MapAndValidateIntraRepoPathsWithPG(existingPaths, spec.StripPrefixes, spec.PathRewrites, stripPG && !spec.DisableStripPGSegment); pErr != nil {
@@ -551,18 +553,20 @@ func UpdateGitRepoGovernanceHandler(c *gin.Context) {
 		repo.RepoNormalizeConfigJSON = datatypes.JSON(b)
 	}
 
-	if err := models.DB.WithContext(c.Request.Context()).Save(repo).Error; err != nil {
+	if err := poolDB(c).WithContext(c.Request.Context()).Save(repo).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	relocateAffectedRepoTrees(gitclient.ResolveProductProtosDir(&config.AppConfig, productID), []models.GitRepo{*repo})
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	if poolVersion(c).ID == 0 {
+		relocateAffectedRepoTrees(gitclient.ResolveProductProtosDir(&config.AppConfig, productID), []models.GitRepo{*repo})
+	}
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 
 	afterDTO := toGitRepoResponseDTO(*repo, bundles)
 	if repo.PlatformRepoID > 0 {
 		var p models.Repository
-		if err := models.DB.Preload("Department").Preload("Owner").First(&p, repo.PlatformRepoID).Error; err == nil {
+		if err := poolDB(c).Preload("Department").Preload("Owner").First(&p, repo.PlatformRepoID).Error; err == nil {
 			afterDTO.ServiceGroup = p.ServiceGroup
 			if p.DepartmentID != nil {
 				afterDTO.DepartmentID = *p.DepartmentID
@@ -593,7 +597,7 @@ func DryRunGitRepoGovernanceHandler(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := applyGitRepoProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&repo, id).Error; err != nil {
+	if err := applyGitRepoProductScope(poolDB(c).WithContext(c.Request.Context()), productID).First(&repo, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -619,11 +623,11 @@ func DryRunGitRepoGovernanceHandler(c *gin.Context) {
 	}
 
 	var globalDoc *gitclient.GovernanceConfigDoc
-	if snap, sErr := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID); sErr == nil && snap != nil {
+	if snap, sErr := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID); sErr == nil && snap != nil {
 		globalDoc = &snap.Doc
 	}
 
-	res, err := gitclient.DryRunRepoGovernance(c.Request.Context(), models.DB, repo, specPtr, globalDoc)
+	res, err := gitclient.DryRunRepoGovernance(c.Request.Context(), poolDB(c), repo, specPtr, globalDoc)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

@@ -49,7 +49,7 @@ func ReconcileProtoOwnershipHandler(c *gin.Context) {
 		}
 	}
 	productID := GetProductID(c)
-	res, err := topology.ReconcileProtoFileOwnership(c.Request.Context(), models.DB, topology.ReconcileOwnershipOptions{
+	res, err := topology.ReconcileProtoFileOwnership(c.Request.Context(), poolDB(c), topology.ReconcileOwnershipOptions{
 		ProductID:  productID,
 		GitRepoIDs: req.GitRepoIDs,
 	})
@@ -84,7 +84,7 @@ func GetProtoOwnershipGapsHandler(c *gin.Context) {
 		return
 	}
 
-	resp, err := topology.BuildProtoOwnershipGaps(c.Request.Context(), models.DB, topology.ProtoOwnershipGapsQuery{
+	resp, err := topology.BuildProtoOwnershipGaps(c.Request.Context(), poolDB(c), topology.ProtoOwnershipGapsQuery{
 		ProductID:   productID,
 		SubsystemID: subsystemID,
 		GapReason:   gapReason,
@@ -125,7 +125,7 @@ func OverrideProtoFileOwnershipHandler(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var beforePF models.ProtoFile
-	if err := models.DB.WithContext(c.Request.Context()).Where("id = ? AND is_deleted = false", pfID).First(&beforePF).Error; err != nil {
+	if err := poolDB(c).WithContext(c.Request.Context()).Where("id = ? AND is_deleted = false", pfID).First(&beforePF).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrProtoFileNotFound.Error()})
 			return
@@ -134,7 +134,7 @@ func OverrideProtoFileOwnershipHandler(c *gin.Context) {
 		return
 	}
 	var repo models.GitRepo
-	if err := models.DB.WithContext(c.Request.Context()).First(&repo, beforePF.GitRepoID).Error; err != nil {
+	if err := poolDB(c).WithContext(c.Request.Context()).First(&repo, beforePF.GitRepoID).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrProtoFileNotFound.Error()})
 		return
 	}
@@ -164,7 +164,7 @@ func OverrideProtoFileOwnershipHandler(c *gin.Context) {
 			checkIDs = append(checkIDs, *repo.SubsystemElementID)
 		}
 		for _, eid := range checkIDs {
-			if topology.IsUserElementStakeholder(models.DB.WithContext(c.Request.Context()), eid, uc.UserID, true) {
+			if topology.IsUserElementStakeholder(poolDB(c).WithContext(c.Request.Context()), eid, uc.UserID, true) {
 				authorized = true
 				break
 			}
@@ -175,7 +175,7 @@ func OverrideProtoFileOwnershipHandler(c *gin.Context) {
 		}
 	}
 
-	updated, err := topology.OverrideProtoFileOwnership(c.Request.Context(), models.DB, topology.OverrideOwnershipInput{
+	updated, err := topology.OverrideProtoFileOwnership(c.Request.Context(), poolDB(c), topology.OverrideOwnershipInput{
 		ProtoFileID:    pfID,
 		ProductID:      productID,
 		OwnerElementID: req.OwnerElementID,
@@ -218,7 +218,7 @@ func ListDuplicateSuppliesHandler(c *gin.Context) {
 	}
 	includeResolved := strings.EqualFold(strings.TrimSpace(c.Query("include_resolved")), "true") || strings.TrimSpace(c.Query("include_resolved")) == "1"
 
-	resp, err := topology.ListDuplicateSupplies(c.Request.Context(), models.DB, topology.DuplicateSupplyQuery{
+	resp, err := topology.ListDuplicateSupplies(c.Request.Context(), poolDB(c), topology.DuplicateSupplyQuery{
 		ProductID:        productID,
 		ContentIdentical: identicalPtr,
 		IncludeResolved:  includeResolved,
@@ -252,7 +252,7 @@ func ExemptDuplicateSuppliesHandler(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	snap, err := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID)
+	snap, err := gitclient.LoadActiveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "加载治理配置失败: " + err.Error()})
 		return
@@ -278,7 +278,7 @@ func ExemptDuplicateSuppliesHandler(c *gin.Context) {
 	if uc := commonAuth.GetUserContext(c); uc != nil && uc.Username != "" {
 		opName = uc.Username
 	}
-	if _, _, cols, sErr := gitclient.SaveGovernanceConfigForProduct(c.Request.Context(), models.DB, productID, doc, opName); sErr != nil {
+	if _, _, cols, sErr := gitclient.SaveGovernanceConfigForProduct(c.Request.Context(), poolDB(c), productID, doc, opName); sErr != nil {
 		if errors.Is(sErr, gitclient.ErrExportTargetConflict) {
 			c.JSON(http.StatusConflict, gin.H{"err_code": "EXPORT_TARGET_CONFLICT", "error": sErr.Error(), "collisions": cols})
 			return
@@ -291,7 +291,7 @@ func ExemptDuplicateSuppliesHandler(c *gin.Context) {
 		return
 	}
 
-	reconcileRes, rErr := topology.ReconcileProtoFileOwnership(c.Request.Context(), models.DB, topology.ReconcileOwnershipOptions{
+	reconcileRes, rErr := topology.ReconcileProtoFileOwnership(c.Request.Context(), poolDB(c), topology.ReconcileOwnershipOptions{
 		ProductID: productID,
 	})
 	if rErr != nil {
@@ -329,7 +329,7 @@ func RemediateDuplicateSuppliesHandler(c *gin.Context) {
 	if uc := commonAuth.GetUserContext(c); uc != nil && uc.Username != "" {
 		opName = uc.Username
 	}
-	res, err := remediation.GenerateDuplicateSupplyRemediationPlans(c.Request.Context(), models.DB, remediation.DuplicateSupplyRemediationRequest{
+	res, err := remediation.GenerateDuplicateSupplyRemediationPlans(c.Request.Context(), poolDB(c), remediation.DuplicateSupplyRemediationRequest{
 		ProductID:        productID,
 		LogicalPaths:     req.LogicalPaths,
 		TargetGitRepoIDs: req.TargetGitRepoIDs,

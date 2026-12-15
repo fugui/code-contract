@@ -235,8 +235,8 @@ func ListProtoFiles(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	q := models.DB.Model(&models.ProtoFile{}).
-		Where("git_repo_id IN (?)", applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}).Select("id"), productID))
+	q := poolDB(c).Model(&models.ProtoFile{}).
+		Where("git_repo_id IN (?)", applyGitRepoProductScope(poolDB(c).Model(&models.GitRepo{}).Select("id"), productID))
 	if gitRepoID != nil {
 		q = q.Where("git_repo_id = ?", *gitRepoID)
 	}
@@ -285,7 +285,7 @@ func ListProtoFiles(c *gin.Context) {
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, realFiles)
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, realFiles)
 	allItems := make([]ProtoFileDTO, 0, len(realFiles))
 	coveredSchemas := make(map[string]struct{})
 	for _, rf := range realFiles {
@@ -295,7 +295,7 @@ func ListProtoFiles(c *gin.Context) {
 
 	storageMode := "M25_GIT_SNAPSHOTS"
 	if gitRepoID == nil && bundleID == nil && !includeDeleted {
-		virtualDTOs, vErr := listVirtualProtoFileDTOs(models.DB, productID, targetSchema, packageFilter, searchLower, coveredSchemas)
+		virtualDTOs, vErr := listVirtualProtoFileDTOs(poolDB(c), productID, targetSchema, packageFilter, searchLower, coveredSchemas)
 		if vErr == nil && len(virtualDTOs) > 0 {
 			if len(allItems) == 0 {
 				storageMode = "M23_DESCRIPTOR_VIRTUAL"
@@ -443,11 +443,11 @@ func GetProtoFileContent(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var pf models.ProtoFile
-	if err := models.DB.Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
+	if err := poolDB(c).Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(poolDB(c).Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// 先确认是否为其他产品的实体 IDOR 访问，避免落入 virtual lookup
 			var otherCount int64
-			if cErr := models.DB.Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
+			if cErr := poolDB(c).Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
 				c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标 Proto 文件"})
 				return
 			}
@@ -460,12 +460,20 @@ func GetProtoFileContent(c *gin.Context) {
 
 	var ver models.ProtoFileVersion
 	if verRaw := strings.TrimSpace(c.Query("version")); verRaw != "" {
+		if poolVersion(c).ID != 0 && verRaw == "prev" {
+			poolGone(c)
+			return
+		}
 		verNum, parseErr := strconv.Atoi(verRaw)
 		if parseErr != nil || verNum <= 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 version 版本号参数"})
 			return
 		}
-		if findErr := models.DB.Where("proto_file_id = ? AND version = ?", pf.ID, verNum).First(&ver).Error; findErr != nil {
+		if poolVersion(c).ID != 0 && verNum != pf.LatestVersionNum {
+			poolGone(c)
+			return
+		}
+		if findErr := poolDB(c).Where("proto_file_id = ? AND version = ?", pf.ID, verNum).First(&ver).Error; findErr != nil {
 			if errors.Is(findErr, gorm.ErrRecordNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "指定版本文件不存在"})
 				return
@@ -475,9 +483,9 @@ func GetProtoFileContent(c *gin.Context) {
 		}
 	} else {
 		if pf.LatestVersionID != nil && *pf.LatestVersionID > 0 {
-			err = models.DB.First(&ver, *pf.LatestVersionID).Error
+			err = poolDB(c).First(&ver, *pf.LatestVersionID).Error
 		} else {
-			err = models.DB.Where("proto_file_id = ?", pf.ID).Order("version DESC").First(&ver).Error
+			err = poolDB(c).Where("proto_file_id = ?", pf.ID).Order("version DESC").First(&ver).Error
 		}
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -489,7 +497,7 @@ func GetProtoFileContent(c *gin.Context) {
 		}
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, []models.ProtoFile{pf})
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
 	fileDTO := buildGitProtoFileDTO(pf, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName)
 
 	var targetSchemaID uint64
@@ -503,8 +511,8 @@ func GetProtoFileContent(c *gin.Context) {
 		activeSchemaID = sc.ID
 	}
 
-	violations := loadProtoFileViolationOverlay(models.DB, pf, targetSchemaID)
-	anchors := loadProtoFileSymbolAnchors(models.DB, pf, targetSchemaID)
+	violations := loadProtoFileViolationOverlay(poolDB(c), pf, targetSchemaID)
+	anchors := loadProtoFileSymbolAnchors(poolDB(c), pf, targetSchemaID)
 	var lineMap map[string]int
 	if len(pf.LineMapJSON) > 0 && string(pf.LineMapJSON) != "null" {
 		_ = json.Unmarshal(pf.LineMapJSON, &lineMap)
@@ -533,10 +541,10 @@ func ListProtoFileVersions(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var pf models.ProtoFile
-	if err := models.DB.Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
+	if err := poolDB(c).Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(poolDB(c).Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			var otherCount int64
-			if cErr := models.DB.Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
+			if cErr := poolDB(c).Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
 				c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标 Proto 文件"})
 				return
 			}
@@ -548,7 +556,7 @@ func ListProtoFileVersions(c *gin.Context) {
 	}
 
 	var total int64
-	q := models.DB.Model(&models.ProtoFileVersion{}).Where("proto_file_id = ?", pf.ID)
+	q := poolDB(c).Model(&models.ProtoFileVersion{}).Where("proto_file_id = ?", pf.ID)
 	if err := q.Count(&total).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -561,7 +569,7 @@ func ListProtoFileVersions(c *gin.Context) {
 		return
 	}
 
-	_, _, _, _, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, []models.ProtoFile{pf})
+	_, _, _, _, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
 	var activeSchemaID uint64
 	if sc, ok := activeSchemaByName[pf.TargetSchemaName]; ok {
 		activeSchemaID = sc.ID
@@ -615,10 +623,10 @@ func GetProtoFileDiff(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var pf models.ProtoFile
-	if err := models.DB.Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
+	if err := poolDB(c).Where("id = ? AND git_repo_id IN (?)", fileID, applyGitRepoProductScope(poolDB(c).Model(&models.GitRepo{}).Select("id"), productID)).First(&pf).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			var otherCount int64
-			if cErr := models.DB.Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
+			if cErr := poolDB(c).Model(&models.ProtoFile{}).Where("id = ?", fileID).Count(&otherCount).Error; cErr == nil && otherCount > 0 {
 				c.JSON(http.StatusNotFound, gin.H{"error": "未找到目标 Proto 文件"})
 				return
 			}
@@ -630,7 +638,7 @@ func GetProtoFileDiff(c *gin.Context) {
 	}
 
 	var metas []models.ProtoFileVersion
-	if err := models.DB.Omit("content_text", "raw_content_text", "stage_b_content_text").
+	if err := poolDB(c).Omit("content_text", "raw_content_text", "stage_b_content_text").
 		Where("proto_file_id = ?", pf.ID).
 		Order("version DESC").
 		Find(&metas).Error; err != nil {
@@ -690,18 +698,18 @@ func GetProtoFileDiff(c *gin.Context) {
 	}
 
 	var fromVerFull, toVerFull models.ProtoFileVersion
-	if err := models.DB.First(&fromVerFull, metas[fromIdx].ID).Error; err != nil {
+	if err := poolDB(c).First(&fromVerFull, metas[fromIdx].ID).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	if metas[toIdx].ID == metas[fromIdx].ID {
 		toVerFull = fromVerFull
-	} else if err := models.DB.First(&toVerFull, metas[toIdx].ID).Error; err != nil {
+	} else if err := poolDB(c).First(&toVerFull, metas[toIdx].ID).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(models.DB, productID, []models.ProtoFile{pf})
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
 	var activeSchemaID uint64
 	if sc, ok := activeSchemaByName[pf.TargetSchemaName]; ok {
 		activeSchemaID = sc.ID

@@ -12,7 +12,6 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/internal/server/protodoc"
 	"code-contract/internal/server/topology"
-	"code-contract/models"
 	"github.com/gin-gonic/gin"
 )
 
@@ -36,7 +35,7 @@ func ListCatalogServices(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	resp, err := topology.ListUnifiedCatalogServices(c.Request.Context(), models.DB, topology.CatalogServicesQuery{
+	resp, err := topology.ListUnifiedCatalogServices(c.Request.Context(), poolDB(c), topology.CatalogServicesQuery{
 		ProductID:     GetProductID(c),
 		State:         strings.TrimSpace(c.Query("state")),
 		ProtoStatus:   strings.TrimSpace(c.Query("proto_status")),
@@ -68,7 +67,7 @@ func CorrelateCatalogServicesHandler(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	res, err := topology.CorrelateCatalogServicesForProduct(c.Request.Context(), models.DB, productID, req.ServiceIDs)
+	res, err := topology.CorrelateCatalogServicesForProduct(c.Request.Context(), poolDB(c), productID, req.ServiceIDs)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -79,7 +78,7 @@ func CorrelateCatalogServicesHandler(c *gin.Context) {
 			_ = reg.ReloadProduct(productID)
 		}
 	}
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 
 	uc := commonAuth.GetUserContext(c)
 	operator := "system"
@@ -130,7 +129,7 @@ func ConfirmCatalogServiceProtoHandler(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	ms, auditLevel, err := topology.ConfirmCatalogServiceProtoForProduct(c.Request.Context(), models.DB, productID, id, req.ProtoServiceName, userID, isAdmin)
+	ms, auditLevel, err := topology.ConfirmCatalogServiceProtoForProduct(c.Request.Context(), poolDB(c), productID, id, req.ProtoServiceName, userID, isAdmin)
 	if err != nil {
 		switch {
 		case errors.Is(err, topology.ErrInvalidProtoServiceNameFormat):
@@ -148,7 +147,7 @@ func ConfirmCatalogServiceProtoHandler(c *gin.Context) {
 	if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
 		_ = reg.ReloadProduct(productID)
 	}
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 
 	lvl := commonModels.AuditLevelP2
 	if auditLevel == "P1" {

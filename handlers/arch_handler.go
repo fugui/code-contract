@@ -1434,7 +1434,7 @@ func GetStaticTopology(c *gin.Context) {
 
 // ListClaimableProtoServices GET /api/arch/proto-services/claimable
 func ListClaimableProtoServices(c *gin.Context) {
-	items, err := topology.ListClaimableProtoServices(models.DB, GetProductID(c))
+	items, err := topology.ListClaimableProtoServices(poolDB(c), GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询可认领 Proto 服务列表失败: " + err.Error()})
 		return

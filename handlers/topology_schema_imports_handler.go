@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"code-contract/internal/server/topology"
-	"code-contract/models"
 	"github.com/gin-gonic/gin"
 )
 
@@ -34,7 +33,7 @@ func GetTopologySchemaImportsHandler(c *gin.Context) {
 		includeBaseLib = b
 	}
 
-	resp, err := topology.BuildSchemaImportGraph(c.Request.Context(), models.DB, productID, subsystemID, includeBaseLib)
+	resp, err := topology.BuildSchemaImportGraph(c.Request.Context(), poolDB(c), productID, subsystemID, includeBaseLib)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "构建跨模块 Proto 引用图失败: " + err.Error()})
 		return

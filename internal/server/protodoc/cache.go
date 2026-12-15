@@ -34,6 +34,7 @@ type CachedDocTree struct {
 }
 
 type docTreeCacheKey struct {
+	versionID         uint
 	dbPtr             uintptr
 	productID         uint
 	subsystemID       uint64
@@ -46,6 +47,7 @@ type docTreeCacheKey struct {
 }
 
 type dbProductCacheKey struct {
+	versionID uint
 	dbPtr     uintptr
 	productID uint
 }
@@ -134,6 +136,7 @@ func GetCachedDocTree(db *gorm.DB, query DocTreeQuery) (*CachedDocTree, error) {
 
 	dbPtr := dbCacheKey(db)
 	key := makeDocTreeCacheKey(dbPtr, query)
+	key.versionID = models.PoolID(db)
 	now := time.Now()
 
 	docTreeMu.RLock()
@@ -145,7 +148,7 @@ func GetCachedDocTree(db *gorm.DB, query DocTreeQuery) (*CachedDocTree, error) {
 
 	sfKey := strings.Join([]string{
 		stringFromUintptr(dbPtr),
-		stringFromUint64(uint64(key.productID)),
+		stringFromUint64(uint64(key.productID)), stringFromUint64(uint64(key.versionID)),
 		stringFromBool(key.hasSubsystem),
 		stringFromUint64(key.subsystemID),
 		key.category,
@@ -260,7 +263,7 @@ func loadCachedActiveFiles(db *gorm.DB, excludeSchemaID uint64, productID ...uin
 		return nil
 	}
 
-	bucketKey := dbProductCacheKey{dbPtr: dbCacheKey(db), productID: pid}
+	bucketKey := dbProductCacheKey{versionID: models.PoolID(db), dbPtr: dbCacheKey(db), productID: pid}
 	missingIDs := make([]uint64, 0)
 	activeSet := make(map[uint64]struct{}, len(metaRows))
 
@@ -360,7 +363,7 @@ func isEmptySymbolChecked(db *gorm.DB, schemaID uint64, fileSHA256 string, produ
 	if len(productID) > 0 {
 		pid = productID[0]
 	}
-	bk := dbProductCacheKey{dbPtr: dbCacheKey(db), productID: pid}
+	bk := dbProductCacheKey{versionID: models.PoolID(db), dbPtr: dbCacheKey(db), productID: pid}
 	emptySymMu.RLock()
 	defer emptySymMu.RUnlock()
 	bucket := emptySymCache[bk]
@@ -379,7 +382,7 @@ func markEmptySymbolChecked(db *gorm.DB, schemaID uint64, fileSHA256 string, pro
 	if len(productID) > 0 {
 		pid = productID[0]
 	}
-	bk := dbProductCacheKey{dbPtr: dbCacheKey(db), productID: pid}
+	bk := dbProductCacheKey{versionID: models.PoolID(db), dbPtr: dbCacheKey(db), productID: pid}
 	emptySymMu.Lock()
 	defer emptySymMu.Unlock()
 	if emptySymCache[bk] == nil {
@@ -446,11 +449,11 @@ func InvalidateDocCacheForProduct(db *gorm.DB, productID uint) {
 		return
 	}
 	dbPtr := dbCacheKey(db)
-	bk := dbProductCacheKey{dbPtr: dbPtr, productID: productID}
+	bk := dbProductCacheKey{dbPtr: dbPtr, productID: productID, versionID: models.PoolID(db)}
 
 	docTreeMu.Lock()
 	for k := range docTreeCache {
-		if k.dbPtr == dbPtr && k.productID == productID {
+		if k.dbPtr == dbPtr && k.productID == productID && (bk.versionID == 0 || k.versionID == bk.versionID) {
 			delete(docTreeCache, k)
 		}
 	}

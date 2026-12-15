@@ -55,6 +55,8 @@ type GitProtoBundleDTO struct {
 
 // GitRepoResponseDTO 严格脱敏后的 GitRepo 接口输出模型（融合只读 code-bench 平台元数据与契约治理字段）
 type GitRepoResponseDTO struct {
+	VersionID             uint                `json:"version_id"`
+	ResolvedRefType       string              `json:"resolved_ref_type"`
 	ID                    uint64              `json:"id"`
 	PlatformRepoID        uint64              `json:"platform_repo_id"`
 	SourceMode            string              `json:"source_mode"`
@@ -218,6 +220,7 @@ func toGitRepoResponseDTO(repo models.GitRepo, bundles []models.GitProtoBundle) 
 		len(redacted.PathRewrites) > 0
 
 	return GitRepoResponseDTO{
+		VersionID: repo.VersionID, ResolvedRefType: repo.ResolvedRefType,
 		ID:                    redacted.ID,
 		PlatformRepoID:        redacted.PlatformRepoID,
 		SourceMode:            redacted.SourceMode,
@@ -551,14 +554,22 @@ func ListGitRepos(c *gin.Context) {
 			return
 		}
 	}
-	scope, err := models.LoadProductRepositories(models.DB.WithContext(c.Request.Context()), productID)
+	scope, err := models.LoadProductRepositories(poolDB(c).WithContext(c.Request.Context()), productID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	q := applyGitRepoProductScope(models.DB.Model(&models.GitRepo{}), productID).
+	q := applyGitRepoProductScope(poolDB(c).Model(&models.GitRepo{}), productID).
 		Where("contract_git_repos.platform_repo_id IN ?", scope.IDs(uint(subID)))
 
+	var eligible models.ProductRepositories
+	if poolVersion(c).ID != 0 {
+		eligible, err = gitclient.LoadCollectionScope(c.Request.Context(), poolDB(c), productID)
+		if err != nil {
+			versionError(c, err)
+			return
+		}
+	}
 	if provider := strings.TrimSpace(c.Query("provider")); provider != "" {
 		q = q.Where("contract_git_repos.provider = ?", strings.ToUpper(provider))
 	}
@@ -566,7 +577,11 @@ func ListGitRepos(c *gin.Context) {
 		q = q.Where("contract_git_repos.last_sync_status = ?", strings.ToUpper(syncStatus))
 	}
 	if protoStatus := strings.TrimSpace(c.Query("proto_status")); protoStatus != "" {
-		q = q.Where("contract_git_repos.proto_status = ?", strings.ToUpper(protoStatus))
+		if eligible != nil {
+			q = q.Where("CASE WHEN sync_enabled AND platform_repo_id IN ? THEN proto_status ELSE 'EXCLUDED' END = ?", eligible.IDs(0), strings.ToUpper(protoStatus))
+		} else {
+			q = q.Where("contract_git_repos.proto_status = ?", strings.ToUpper(protoStatus))
+		}
 	}
 	if rawEnabled := strings.TrimSpace(c.Query("sync_enabled")); rawEnabled != "" {
 		if parsed, err := strconv.ParseBool(rawEnabled); err == nil {
@@ -639,14 +654,14 @@ func ListGitRepos(c *gin.Context) {
 		}
 		if len(platIDs) > 0 {
 			var plats []models.Repository
-			if err := models.DB.Preload("Department").Preload("Owner").Where("id IN ?", platIDs).Find(&plats).Error; err == nil {
+			if err := poolDB(c).Preload("Department").Preload("Owner").Where("id IN ?", platIDs).Find(&plats).Error; err == nil {
 				for _, p := range plats {
 					platByID[uint64(p.ID)] = p
 				}
 			}
 		}
 		var allBundles []models.GitProtoBundle
-		if err := models.DB.Where("git_repo_id IN ?", repoIDs).Order("id ASC").Find(&allBundles).Error; err != nil {
+		if err := poolDB(c).Where("git_repo_id IN ?", repoIDs).Order("id ASC").Find(&allBundles).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -658,7 +673,7 @@ func ListGitRepos(c *gin.Context) {
 			PipelineStatus string
 			IsExternalCopy bool
 		}
-		if err := models.DB.Table("contract_proto_files").
+		if err := poolDB(c).Table("contract_proto_files").
 			Select("git_repo_id, pipeline_status, is_external_copy").
 			Where("git_repo_id IN ? AND is_deleted = false", repoIDs).
 			Scan(&fileRows).Error; err == nil {
@@ -685,6 +700,9 @@ func ListGitRepos(c *gin.Context) {
 	items := make([]GitRepoResponseDTO, 0, len(repos))
 	for _, repo := range repos {
 		dto := toGitRepoResponseDTO(repo, bundlesByRepo[repo.ID])
+		if _, ok := eligible[repo.PlatformRepoID]; eligible != nil && (!ok || !repo.SyncEnabled) {
+			dto.ProtoStatus = models.GitRepoProtoStatusExcluded
+		}
 		if p, ok := platByID[repo.PlatformRepoID]; ok {
 			dto.ServiceGroup = p.ServiceGroup
 			if p.DepartmentID != nil {
@@ -744,7 +762,7 @@ func UpdateGitRepo(c *gin.Context) {
 	}
 
 	productID := GetProductID(c)
-	repo, bundles, err := loadRepoWithBundles(models.DB, productID, id)
+	repo, bundles, err := loadRepoWithBundles(poolDB(c), productID, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
@@ -813,13 +831,13 @@ func UpdateGitRepo(c *gin.Context) {
 		repo.Description = strings.TrimSpace(*req.Description)
 	}
 
-	if err := models.DB.Save(repo).Error; err != nil {
+	if err := poolDB(c).Save(repo).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 
-	if !repo.SyncEnabled {
+	if poolVersion(c).ID == 0 && !repo.SyncEnabled {
 		gitclient.NewProtoTreeManager(gitclient.ResolveProductProtosDir(&config.AppConfig, productID)).RemoveRepoTree(gitclient.TreeKindClean, repo.ID)
 	}
 
@@ -842,7 +860,7 @@ func CreateGitRepoBundle(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := applyGitRepoProductScope(models.DB, productID).First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(poolDB(c), productID).First(&repo, repoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -867,7 +885,7 @@ func CreateGitRepoBundle(c *gin.Context) {
 	}
 
 	var dupName int64
-	if err := models.DB.Model(&models.GitProtoBundle{}).
+	if err := poolDB(c).Model(&models.GitProtoBundle{}).
 		Where("git_repo_id = ? AND bundle_name = ?", repo.ID, bundle.BundleName).
 		Count(&dupName).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -879,7 +897,7 @@ func CreateGitRepoBundle(c *gin.Context) {
 	}
 
 	var dupTarget int64
-	if err := applyProductScope(models.DB.Model(&models.GitProtoBundle{}), bundle.ProductID).
+	if err := applyProductScope(poolDB(c).Model(&models.GitProtoBundle{}), bundle.ProductID).
 		Where("target_schema_name = ?", bundle.TargetSchemaName).
 		Count(&dupTarget).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -890,7 +908,7 @@ func CreateGitRepoBundle(c *gin.Context) {
 		return
 	}
 
-	if err := models.DB.Create(bundle).Error; err != nil {
+	if err := poolDB(c).Create(bundle).Error; err != nil {
 		if isUniqueConstraintErr(err) {
 			c.JSON(http.StatusConflict, gin.H{"error": "bundle_name 或 target_schema_name 唯一键冲突"})
 			return
@@ -923,7 +941,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := applyGitRepoProductScope(models.DB, productID).First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(poolDB(c), productID).First(&repo, repoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -933,7 +951,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 	}
 
 	var existing models.GitProtoBundle
-	if err := models.DB.Where("id = ? AND git_repo_id = ?", bundleID, repoID).First(&existing).Error; err != nil {
+	if err := poolDB(c).Where("id = ? AND git_repo_id = ?", bundleID, repoID).First(&existing).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitBundleNotFound.Error()})
 			return
@@ -965,7 +983,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 	}
 
 	var dupName int64
-	if err := models.DB.Model(&models.GitProtoBundle{}).
+	if err := poolDB(c).Model(&models.GitProtoBundle{}).
 		Where("git_repo_id = ? AND bundle_name = ? AND id <> ?", repo.ID, built.BundleName, existing.ID).
 		Count(&dupName).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -976,7 +994,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 		return
 	}
 	var dupTarget int64
-	if err := applyProductScope(models.DB.Model(&models.GitProtoBundle{}), productID).
+	if err := applyProductScope(poolDB(c).Model(&models.GitProtoBundle{}), productID).
 		Where("target_schema_name = ? AND id <> ?", built.TargetSchemaName, existing.ID).
 		Count(&dupTarget).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -1001,7 +1019,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 	existing.LintOnSync = built.LintOnSync
 	existing.Description = built.Description
 
-	if err := models.DB.Save(&existing).Error; err != nil {
+	if err := poolDB(c).Save(&existing).Error; err != nil {
 		if isUniqueConstraintErr(err) {
 			c.JSON(http.StatusConflict, gin.H{"error": "bundle_name 或 target_schema_name 唯一键冲突"})
 			return
@@ -1009,7 +1027,7 @@ func UpdateGitRepoBundle(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 
 	afterDTO := toGitProtoBundleDTO(existing)
 	recordAudit(c, "contract_git:upsert_bundle", commonModels.AuditLevelP2,
@@ -1035,7 +1053,7 @@ func DeleteGitRepoBundle(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repoCheck models.GitRepo
-	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
+	if findErr := applyGitRepoProductScope(poolDB(c), productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -1045,7 +1063,7 @@ func DeleteGitRepoBundle(c *gin.Context) {
 	}
 
 	var existing models.GitProtoBundle
-	if err := models.DB.Where("id = ? AND git_repo_id = ?", bundleID, repoID).First(&existing).Error; err != nil {
+	if err := poolDB(c).Where("id = ? AND git_repo_id = ?", bundleID, repoID).First(&existing).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitBundleNotFound.Error()})
 			return
@@ -1062,8 +1080,19 @@ func DeleteGitRepoBundle(c *gin.Context) {
 		return
 	}
 
+	if poolVersion(c).ID != 0 {
+		var count int64
+		if err := poolDB(c).Model(&models.ProtoFile{}).Where("bundle_id=?", existing.ID).Count(&count).Error; err != nil {
+			versionError(c, err)
+			return
+		}
+		if count > 0 || existing.LastSchemaID != nil {
+			c.JSON(409, gin.H{"code": "BUNDLE_IN_USE", "error": "该 Bundle 仍有生效契约，请先排除相应输入并完成发布"})
+			return
+		}
+	}
 	beforeDTO := toGitProtoBundleDTO(existing)
-	if txErr := models.DB.Transaction(func(tx *gorm.DB) error {
+	if txErr := poolDB(c).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&models.ProtoSchema{}).
 			Where("source_bundle_id = ?", existing.ID).
 			Update("source_bundle_id", nil).Error; err != nil {
@@ -1086,7 +1115,7 @@ func DeleteGitRepoBundle(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": txErr.Error()})
 		return
 	}
-	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
 
 	recordAudit(c, "contract_git:upsert_bundle", commonModels.AuditLevelP2,
 		fmt.Sprintf("删除 Monorepo Bundle [%s -> %s]（已入池 Schema 已保留归档）", existing.BundleName, existing.TargetSchemaName),
@@ -1106,7 +1135,7 @@ func TriggerGitRepoSync(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := applyGitRepoProductScope(models.DB, productID).First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(poolDB(c), productID).First(&repo, repoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -1128,7 +1157,7 @@ func TriggerGitRepoSync(c *gin.Context) {
 
 	if req.BundleID != nil && *req.BundleID > 0 {
 		var b models.GitProtoBundle
-		if err := models.DB.Where("id = ? AND git_repo_id = ?", *req.BundleID, repo.ID).First(&b).Error; err != nil {
+		if err := poolDB(c).Where("id = ? AND git_repo_id = ?", *req.BundleID, repo.ID).First(&b).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitBundleNotFound.Error()})
 				return
@@ -1147,7 +1176,7 @@ func TriggerGitRepoSync(c *gin.Context) {
 	}
 
 	// SSRF 快速预检，非法 URL 不进入后台直接返回 400
-	dialer, dErr := loadSafeDialerFromSettings(models.DB)
+	dialer, dErr := loadSafeDialerFromSettings(poolDB(c))
 	if dErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": dErr.Error()})
 		return
@@ -1177,7 +1206,7 @@ func TriggerGitRepoSync(c *gin.Context) {
 		}
 	}
 
-	if err := models.DB.Model(&repo).Updates(map[string]any{
+	if err := poolDB(c).Model(&repo).Updates(map[string]any{
 		"last_sync_status": models.GitSyncStatusRunning,
 		"last_sync_error":  "",
 	}).Error; err != nil {
@@ -1188,7 +1217,7 @@ func TriggerGitRepoSync(c *gin.Context) {
 
 	uid, _ := currentOperatorName(c)
 	decReg, _ := GetDecoderRegistry()
-	db := models.DB
+	db := poolDB(c)
 	broker := GetGlobalSSEBroker()
 	repoSnapshot := repo
 
@@ -1296,7 +1325,7 @@ func GetGitRepoConsistency(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repoCheck models.GitRepo
-	if findErr := applyGitRepoProductScope(models.DB, productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
+	if findErr := applyGitRepoProductScope(poolDB(c), productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -1305,7 +1334,7 @@ func GetGitRepoConsistency(c *gin.Context) {
 		return
 	}
 
-	syncSvc := gitclient.NewSyncService(models.DB, nil, nil)
+	syncSvc := gitclient.NewSyncService(poolDB(c), nil, nil)
 	report, err := syncSvc.ComputeConsistency(c.Request.Context(), repoID, bundleID, branch)
 	if err != nil {
 		switch {
@@ -1366,7 +1395,7 @@ func ListGitRepoBranches(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var repo models.GitRepo
-	if err := applyGitRepoProductScope(models.DB, productID).First(&repo, repoID).Error; err != nil {
+	if err := applyGitRepoProductScope(poolDB(c), productID).First(&repo, repoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
 			return
@@ -1375,7 +1404,7 @@ func ListGitRepoBranches(c *gin.Context) {
 		return
 	}
 
-	syncSvc := gitclient.NewSyncService(models.DB, nil, nil)
+	syncSvc := gitclient.NewSyncService(poolDB(c), nil, nil)
 	branches, err := syncSvc.ListBranches(c.Request.Context(), repoID)
 	if err != nil {
 		if errors.Is(err, gitclient.ErrGitRepoNotFound) {

@@ -197,7 +197,7 @@ func SyncImportOwnersForRepo(ctx context.Context, tx *gorm.DB, repoID uint64) er
 	sort.Strings(logicalPaths)
 
 	for _, lp := range logicalPaths {
-		if lockErr := tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(hashtext(?))", fmt.Sprintf("contract_import_owner:%d:%s", productID, lp)).Error; lockErr != nil {
+		if lockErr := tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(hashtext(?))", fmt.Sprintf("contract_import_owner:%d:%d:%s", productID, models.PoolID(tx), lp)).Error; lockErr != nil {
 			return lockErr
 		}
 		var existingOwner models.ProtoImportOwner
@@ -434,10 +434,12 @@ func DetectConflictsAndMarkExternalCopiesForProduct(ctx context.Context, db *gor
 	}
 
 	if len(externalUpdates) > 0 {
-		for fid, isExt := range externalUpdates {
-			if err := db.WithContext(ctx).Model(&models.ProtoFile{}).Where("id = ?", fid).
-				Update("is_external_copy", isExt).Error; err != nil {
-				return nil, err
+		if models.PoolID(db) == 0 {
+			for fid, isExt := range externalUpdates {
+				if err := db.WithContext(ctx).Model(&models.ProtoFile{}).Where("id = ?", fid).
+					Update("is_external_copy", isExt).Error; err != nil {
+					return nil, err
+				}
 			}
 		}
 		// 刷新内存中的 IsExternalCopy 标记
@@ -618,6 +620,9 @@ func ResolveProtoConflict(ctx context.Context, db *gorm.DB, operator string, in 
 				}
 			}
 			updatedOwners = append(updatedOwners, ow)
+			if models.PoolID(db) > 0 {
+				continue
+			}
 
 			// 仅将本产品非权威的同路径/同符号候选文件标为 is_external_copy=true
 			if len(prodRepoIDs) > 0 {

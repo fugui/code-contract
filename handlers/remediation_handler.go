@@ -22,7 +22,7 @@ import (
 
 // GenerateRemediationPlansHandler POST /api/remediation/plans/generate (AdminOnly + ProductCtx)
 func GenerateRemediationPlansHandler(c *gin.Context) {
-	if models.DB == nil {
+	if poolDB(c) == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库连接未就绪"})
 		return
 	}
@@ -40,12 +40,12 @@ func GenerateRemediationPlansHandler(c *gin.Context) {
 	productID := GetProductID(c)
 	_, operator := currentOperatorName(c)
 
-	if _, syncErr := gitclient.SyncExistingRepoOwnershipFromPlatform(c.Request.Context(), models.DB, productID); syncErr != nil {
+	if _, syncErr := gitclient.SyncExistingRepoOwnershipFromPlatform(c.Request.Context(), poolDB(c), productID); syncErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": syncErr.Error()})
 		return
 	}
 
-	res, err := remediation.GeneratePlans(c.Request.Context(), models.DB, remediation.GenerateRequest{
+	res, err := remediation.GeneratePlans(c.Request.Context(), poolDB(c), remediation.GenerateRequest{
 		ProductID:          productID,
 		Wave:               req.Wave,
 		SubsystemElementID: req.SubsystemElementID,
@@ -92,7 +92,7 @@ func GenerateRemediationPlansHandler(c *gin.Context) {
 
 	for _, p := range res.Plans {
 		if p.Status == models.RemediationStatusDraft {
-			_ = remediation.NotifyPlanGenerated(c.Request.Context(), models.DB, nil, p)
+			_ = remediation.NotifyPlanGenerated(c.Request.Context(), poolDB(c), nil, p)
 		}
 	}
 
@@ -108,7 +108,7 @@ type remediationPlanListItemDTO struct {
 
 // ListRemediationPlansHandler GET /api/remediation/plans (RemediationAuthGuard)
 func ListRemediationPlansHandler(c *gin.Context) {
-	if models.DB == nil {
+	if poolDB(c) == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库连接未就绪"})
 		return
 	}
@@ -126,7 +126,7 @@ func ListRemediationPlansHandler(c *gin.Context) {
 		pageSize = 25
 	}
 
-	q := models.DB.WithContext(c.Request.Context()).Model(&models.RemediationPlan{}).Where("product_id = ?", productID)
+	q := poolDB(c).WithContext(c.Request.Context()).Model(&models.RemediationPlan{}).Where("product_id = ?", productID)
 
 	if wave := strings.ToUpper(strings.TrimSpace(c.Query("wave"))); wave != "" {
 		q = q.Where("wave = ?", wave)
@@ -205,7 +205,7 @@ func ListRemediationPlansHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询整改计划列表失败"})
 		return
 	}
-	scopes, err := remediation.LoadPlanScopes(c.Request.Context(), models.DB, productID, plans)
+	scopes, err := remediation.LoadPlanScopes(c.Request.Context(), poolDB(c), productID, plans)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "校验整改计划归属失败"})
 		return
@@ -217,7 +217,7 @@ func ListRemediationPlansHandler(c *gin.Context) {
 		uc = commonAuth.GetUserContext(c)
 		isAdmin = isCurrentUserAdmin(uc)
 		if !isAdmin {
-			arch, err = topology.LoadProductArchSnapshot(models.DB.WithContext(c.Request.Context()), productID)
+			arch, err = topology.LoadProductArchSnapshot(poolDB(c).WithContext(c.Request.Context()), productID)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "查询责任元素失败"})
 				return
@@ -264,7 +264,7 @@ func ListRemediationPlansHandler(c *gin.Context) {
 
 // GetRemediationPlanHandler GET /api/remediation/plans/:plan_id (RemediationAuthGuard)
 func GetRemediationPlanHandler(c *gin.Context) {
-	if models.DB == nil {
+	if poolDB(c) == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库连接未就绪"})
 		return
 	}
@@ -272,7 +272,7 @@ func GetRemediationPlanHandler(c *gin.Context) {
 	planID := strings.TrimSpace(c.Param("plan_id"))
 	isExecutor := isRemediationExecutorRequest(c)
 
-	planRec, dto, err := remediation.BuildPlanV1FromDB(c.Request.Context(), models.DB, productID, planID)
+	planRec, dto, err := remediation.BuildPlanV1FromDB(c.Request.Context(), poolDB(c), productID, planID)
 	if err != nil {
 		if errors.Is(err, remediation.ErrPlanNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -286,7 +286,7 @@ func GetRemediationPlanHandler(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "自动化修复凭据仅允许拉取已冻结（APPROVED / PARTIALLY_APPROVED）确认单"})
 		return
 	}
-	scopes, err := remediation.LoadPlanScopes(c.Request.Context(), models.DB, productID, []models.RemediationPlan{*planRec})
+	scopes, err := remediation.LoadPlanScopes(c.Request.Context(), poolDB(c), productID, []models.RemediationPlan{*planRec})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "校验整改计划归属失败"})
 		return
@@ -316,13 +316,13 @@ func GetRemediationPlanHandler(c *gin.Context) {
 
 	// 控制面 JWT 查询补充实时核销映射、执行回执历史、基线漂移与审批权标记（不污染冻结快照字段）
 	var executions []models.RemediationExecution
-	_ = models.DB.WithContext(c.Request.Context()).
+	_ = poolDB(c).WithContext(c.Request.Context()).
 		Where("plan_record_id = ?", planRec.ID).
 		Order("created_at DESC, id DESC").
 		Find(&executions).Error
 
 	var dbItems []models.RemediationItem
-	_ = models.DB.WithContext(c.Request.Context()).
+	_ = poolDB(c).WithContext(c.Request.Context()).
 		Select("item_id, verify_status").
 		Where("plan_record_id = ?", planRec.ID).
 		Find(&dbItems).Error
@@ -335,7 +335,7 @@ func GetRemediationPlanHandler(c *gin.Context) {
 	uc := commonAuth.GetUserContext(c)
 	canApprove := false
 	if uc != nil {
-		canApprove = isCurrentUserAdmin(uc) || isUserRepoRemediationOwner(models.DB.WithContext(c.Request.Context()), productID, *planRec, uc.UserID)
+		canApprove = isCurrentUserAdmin(uc) || isUserRepoRemediationOwner(poolDB(c).WithContext(c.Request.Context()), productID, *planRec, uc.UserID)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -368,7 +368,7 @@ func GetRemediationPlanHandler(c *gin.Context) {
 
 // UpdateRemediationDecisionsHandler POST /api/remediation/plans/:plan_id/decisions (OwnerOrAdmin + ProductCtx)
 func UpdateRemediationDecisionsHandler(c *gin.Context) {
-	if models.DB == nil {
+	if poolDB(c) == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库连接未就绪"})
 		return
 	}
@@ -376,7 +376,7 @@ func UpdateRemediationDecisionsHandler(c *gin.Context) {
 	planID := strings.TrimSpace(c.Param("plan_id"))
 
 	var plan models.RemediationPlan
-	if err := models.DB.WithContext(c.Request.Context()).Where("plan_id = ? AND product_id = ?", planID, productID).First(&plan).Error; err != nil {
+	if err := poolDB(c).WithContext(c.Request.Context()).Where("plan_id = ? AND product_id = ?", planID, productID).First(&plan).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": remediation.ErrPlanNotFound.Error()})
 			return
@@ -391,7 +391,7 @@ func UpdateRemediationDecisionsHandler(c *gin.Context) {
 		return
 	}
 	isAdmin := isCurrentUserAdmin(uc)
-	isOwner := isUserRepoRemediationOwner(models.DB.WithContext(c.Request.Context()), productID, plan, uc.UserID)
+	isOwner := isUserRepoRemediationOwner(poolDB(c).WithContext(c.Request.Context()), productID, plan, uc.UserID)
 	if !isAdmin && !isOwner {
 		c.JSON(http.StatusForbidden, gin.H{"error": "权限不足：仅计划责任元素的负责人或管理员可审阅该仓整改建议"})
 		return
@@ -407,7 +407,7 @@ func UpdateRemediationDecisionsHandler(c *gin.Context) {
 
 	_, operator := currentOperatorName(c)
 	adminOnly := isAdmin && !isOwner
-	updated, err := remediation.UpdateDecisions(c.Request.Context(), models.DB, productID, planID, operator, adminOnly, req.Decisions)
+	updated, err := remediation.UpdateDecisions(c.Request.Context(), poolDB(c), productID, planID, operator, adminOnly, req.Decisions)
 	if err != nil {
 		switch {
 		case errors.Is(err, remediation.ErrPlanStale):
@@ -448,7 +448,7 @@ func UpdateRemediationDecisionsHandler(c *gin.Context) {
 
 // ConfirmRemediationPlanHandler POST /api/remediation/plans/:plan_id/confirm (OwnerOrAdmin + ProductCtx)
 func ConfirmRemediationPlanHandler(c *gin.Context) {
-	if models.DB == nil {
+	if poolDB(c) == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库连接未就绪"})
 		return
 	}
@@ -456,7 +456,7 @@ func ConfirmRemediationPlanHandler(c *gin.Context) {
 	planID := strings.TrimSpace(c.Param("plan_id"))
 
 	var plan models.RemediationPlan
-	if err := models.DB.WithContext(c.Request.Context()).Where("plan_id = ? AND product_id = ?", planID, productID).First(&plan).Error; err != nil {
+	if err := poolDB(c).WithContext(c.Request.Context()).Where("plan_id = ? AND product_id = ?", planID, productID).First(&plan).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": remediation.ErrPlanNotFound.Error()})
 			return
@@ -471,14 +471,14 @@ func ConfirmRemediationPlanHandler(c *gin.Context) {
 		return
 	}
 	isAdmin := isCurrentUserAdmin(uc)
-	isOwner := isUserRepoRemediationOwner(models.DB.WithContext(c.Request.Context()), productID, plan, uc.UserID)
+	isOwner := isUserRepoRemediationOwner(poolDB(c).WithContext(c.Request.Context()), productID, plan, uc.UserID)
 	if !isAdmin && !isOwner {
 		c.JSON(http.StatusForbidden, gin.H{"error": "权限不足：仅计划责任元素的负责人或管理员可确认冻结整改方案"})
 		return
 	}
 
 	uid, operator := currentOperatorName(c)
-	confirmedPlan, snapshot, err := remediation.ConfirmPlan(c.Request.Context(), models.DB, &config.AppConfig, productID, planID, operator, uid)
+	confirmedPlan, snapshot, err := remediation.ConfirmPlan(c.Request.Context(), poolDB(c), &config.AppConfig, productID, planID, operator, uid)
 	if err != nil {
 		switch {
 		case errors.Is(err, remediation.ErrPlanStale):
@@ -516,7 +516,7 @@ func ConfirmRemediationPlanHandler(c *gin.Context) {
 
 // ReportRemediationExecutionHandler POST /api/remediation/plans/:plan_id/executions (RemediationAuthGuard: executor or Admin)
 func ReportRemediationExecutionHandler(c *gin.Context) {
-	if models.DB == nil {
+	if poolDB(c) == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库连接未就绪"})
 		return
 	}
@@ -538,7 +538,7 @@ func ReportRemediationExecutionHandler(c *gin.Context) {
 		return
 	}
 
-	res, err := remediation.RecordExecution(c.Request.Context(), models.DB, productID, planID, report)
+	res, err := remediation.RecordExecution(c.Request.Context(), poolDB(c), productID, planID, report)
 	if err != nil {
 		switch {
 		case errors.Is(err, remediation.ErrPlanStale):
@@ -573,7 +573,7 @@ func ReportRemediationExecutionHandler(c *gin.Context) {
 	)
 
 	if res.AutoVerified && res.Plan != nil {
-		_ = remediation.NotifyPlanVerified(c.Request.Context(), models.DB, nil, *res.Plan)
+		_ = remediation.NotifyPlanVerified(c.Request.Context(), poolDB(c), nil, *res.Plan)
 	}
 
 	c.JSON(http.StatusOK, res)

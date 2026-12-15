@@ -51,7 +51,7 @@ func handlePipelineLockOrStaleError(c *gin.Context, err error) bool {
 
 // GetProtoPipelineOverviewHandler GET /api/proto-pipeline/overview
 func GetProtoPipelineOverviewHandler(c *gin.Context) {
-	overview, err := gitclient.BuildPipelineOverviewForProduct(c.Request.Context(), models.DB, &config.AppConfig, GetProductID(c))
+	overview, err := gitclient.BuildPipelineOverviewForProduct(c.Request.Context(), poolDB(c), &config.AppConfig, GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询四阶段流水线概览失败: " + err.Error()})
 		return
@@ -118,7 +118,7 @@ func RunProtoPipelineHandler(c *gin.Context) {
 		},
 	}
 
-	run, runErr := gitclient.RunFullProtoPipeline(c.Request.Context(), models.DB, sched, decReg, &config.AppConfig, runReq)
+	run, runErr := gitclient.RunFullProtoPipeline(c.Request.Context(), poolDB(c), sched, decReg, &config.AppConfig, runReq)
 	if runErr != nil {
 		if handlePipelineLockOrStaleError(c, runErr) {
 			return
@@ -144,7 +144,7 @@ func RunProtoPipelineHandler(c *gin.Context) {
 	}
 	c.JSON(statusCode, gin.H{
 		"pipeline_run": run,
-		"lock_holder":  gitclient.GetActivePipelineLockHolder(productID),
+		"lock_holder":  gitclient.GetActivePipelineLockHolder(productID, poolVersion(c).ID),
 	})
 }
 
@@ -157,7 +157,7 @@ func GetProtoPipelineRunHandler(c *gin.Context) {
 	}
 	productID := GetProductID(c)
 	var run models.ProtoPipelineRun
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&run, runID).Error; err != nil {
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()), productID).First(&run, runID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "未找到指定的流水线运行记录"})
 			return
@@ -168,23 +168,23 @@ func GetProtoPipelineRunHandler(c *gin.Context) {
 
 	resp := gin.H{
 		"pipeline_run": run,
-		"lock_holder":  gitclient.GetActivePipelineLockHolder(productID),
+		"lock_holder":  gitclient.GetActivePipelineLockHolder(productID, poolVersion(c).ID),
 	}
 	if run.SyncJobID != nil && *run.SyncJobID > 0 {
 		var sj models.ProtoSyncJob
-		if err := models.DB.WithContext(c.Request.Context()).First(&sj, *run.SyncJobID).Error; err == nil {
+		if err := poolDB(c).WithContext(c.Request.Context()).First(&sj, *run.SyncJobID).Error; err == nil {
 			resp["sync_job"] = sj
 		}
 	}
 	if run.ReconcileRunID != nil && *run.ReconcileRunID > 0 {
 		var rr models.ProtoPoolReconcileRun
-		if err := models.DB.WithContext(c.Request.Context()).First(&rr, *run.ReconcileRunID).Error; err == nil {
+		if err := poolDB(c).WithContext(c.Request.Context()).First(&rr, *run.ReconcileRunID).Error; err == nil {
 			resp["reconcile_run"] = rr
 		}
 	}
 	if run.PublishRunID != nil && *run.PublishRunID > 0 {
 		var pr models.ProtoPublishRun
-		if err := models.DB.WithContext(c.Request.Context()).First(&pr, *run.PublishRunID).Error; err == nil {
+		if err := poolDB(c).WithContext(c.Request.Context()).First(&pr, *run.PublishRunID).Error; err == nil {
 			resp["publish_run"] = pr
 			if len(pr.DetailsJSON) > 0 {
 				var details gitclient.PublishRunDetails
@@ -212,7 +212,7 @@ func PublishProtoPipelineHandler(c *gin.Context) {
 	productID := GetProductID(c)
 	if len(req.BundleIDs) > 0 {
 		var ownedCnt int64
-		if cntErr := applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.GitProtoBundle{}), productID).
+		if cntErr := applyProductScope(poolDB(c).WithContext(c.Request.Context()).Model(&models.GitProtoBundle{}), productID).
 			Where("id IN ?", req.BundleIDs).Count(&ownedCnt).Error; cntErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": cntErr.Error()})
 			return
@@ -230,7 +230,7 @@ func PublishProtoPipelineHandler(c *gin.Context) {
 		return
 	}
 	broker := GetGlobalSSEBroker()
-	run, details, pubErr := gitclient.PublishWorkspaceBundles(c.Request.Context(), models.DB, decReg, &config.AppConfig, gitclient.PublishWorkspaceOptions{
+	run, details, pubErr := gitclient.PublishWorkspaceBundles(c.Request.Context(), poolDB(c), decReg, &config.AppConfig, gitclient.PublishWorkspaceOptions{
 		ProductID:      productID,
 		BundleIDs:      req.BundleIDs,
 		Subsystem:      strings.TrimSpace(req.Subsystem),
@@ -277,7 +277,7 @@ func respondWithPublishRun(c *gin.Context, run *models.ProtoPublishRun) {
 // GetLatestProtoPublishRunHandler GET /api/proto-pipeline/publish-runs/latest
 func GetLatestProtoPublishRunHandler(c *gin.Context) {
 	var run models.ProtoPublishRun
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).Order("id DESC").First(&run).Error; err != nil {
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()), GetProductID(c)).Order("id DESC").First(&run).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusOK, gin.H{"run": nil, "details": nil})
 			return
@@ -296,7 +296,7 @@ func GetProtoPublishRunHandler(c *gin.Context) {
 		return
 	}
 	var run models.ProtoPublishRun
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&run, runID).Error; err != nil {
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()), GetProductID(c)).First(&run, runID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrPublishRunNotFound.Error()})
 			return
@@ -333,7 +333,7 @@ func ApproveBreakingPublishRunHandler(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var runCheck models.ProtoPublishRun
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&runCheck, runID).Error; err != nil {
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()), productID).First(&runCheck, runID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrPublishRunNotFound.Error()})
 			return
@@ -342,7 +342,7 @@ func ApproveBreakingPublishRunHandler(c *gin.Context) {
 		return
 	}
 	var ownedSchemas int64
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.ProtoSchema{}), productID).
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()).Model(&models.ProtoSchema{}), productID).
 		Where("id IN ?", req.SchemaIDs).Count(&ownedSchemas).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -361,7 +361,7 @@ func ApproveBreakingPublishRunHandler(c *gin.Context) {
 
 	res, aErr := gitclient.ApproveBreakingSchemas(
 		c.Request.Context(),
-		models.DB,
+		poolDB(c),
 		decReg,
 		&config.AppConfig,
 		runID,
@@ -402,7 +402,7 @@ func ConfirmPreviewPublishRunHandler(c *gin.Context) {
 		return
 	}
 	var runCheck models.ProtoPublishRun
-	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), GetProductID(c)).First(&runCheck, runID).Error; err != nil {
+	if err := applyProductScope(poolDB(c).WithContext(c.Request.Context()), GetProductID(c)).First(&runCheck, runID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrPublishRunNotFound.Error()})
 			return
@@ -417,7 +417,7 @@ func ConfirmPreviewPublishRunHandler(c *gin.Context) {
 		return
 	}
 
-	run, details, cErr := gitclient.ConfirmPreviewPublishRun(c.Request.Context(), models.DB, decReg, &config.AppConfig, runID, opName, uid)
+	run, details, cErr := gitclient.ConfirmPreviewPublishRun(c.Request.Context(), poolDB(c), decReg, &config.AppConfig, runID, opName, uid)
 	if cErr != nil {
 		if handlePipelineLockOrStaleError(c, cErr) {
 			return
@@ -446,7 +446,7 @@ func ConfirmPreviewPublishRunHandler(c *gin.Context) {
 
 // ListArchivedExternalSchemasHandler GET /api/proto-pipeline/archived-external-schemas
 func ListArchivedExternalSchemasHandler(c *gin.Context) {
-	items, err := gitclient.ListArchivedExternalSchemasForProduct(c.Request.Context(), models.DB, GetProductID(c))
+	items, err := gitclient.ListArchivedExternalSchemasForProduct(c.Request.Context(), poolDB(c), GetProductID(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询历史归档外部来源 Schema 失败: " + err.Error()})
 		return
