@@ -264,16 +264,18 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
         </span>
       </div>
 
-      <div className="code-card">
+      <div className="code-card code-page-main-card">
         {loading ? (
-          <div className="text-secondary" style={{ padding: 24 }}>
+          <div className="code-page-state">
             正在加载整改计划...
           </div>
         ) : plans.length === 0 ? (
-          <EmptyState
-            title="暂无源码整改计划"
-            description="当前产品暂无匹配的整改计划。管理员可生成计划，查看按责任元素分组的建议和待裁决文件。"
-          />
+          <div className="code-page-state">
+            <EmptyState
+              title="暂无源码整改计划"
+              description="当前产品暂无匹配的整改计划。管理员可生成计划，查看按责任元素分组的建议和待裁决文件。"
+            />
+          </div>
         ) : (
           <div className="prem-table-wrap">
             <table className="prem-table">
@@ -338,7 +340,7 @@ export const ProtoRemediationWorkbenchPage: React.FC<ProtoRemediationWorkbenchPa
         )}
 
         {total > 0 && (
-          <div className="prem-pagination-wrap">
+          <div className="prem-pagination-wrap code-page-pagination">
             <Pagination
               page={page}
               pageSize={pageSize}

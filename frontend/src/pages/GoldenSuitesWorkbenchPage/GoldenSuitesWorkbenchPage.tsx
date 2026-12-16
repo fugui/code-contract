@@ -372,20 +372,18 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
       </div>
 
       {/* 套件主表 */}
-      <div className="code-mt-sm">
+      <div className="code-mt-sm code-page-main-card">
         {loading ? (
-          <div className="code-tpl-loading-screen" style={{ padding: '40px', textAlign: 'center' }}>
+          <div className="code-page-state">
             正在加载黄金契约套件清单...
           </div>
         ) : suites.length === 0 ? (
           <div
+            className="code-page-main-card code-page-state"
             style={{
-              padding: '60px 20px',
-              textAlign: 'center',
-              backgroundColor: 'var(--color-bg-primary, #ffffff)',
+              backgroundColor: 'var(--color-bg-surface)',
               borderRadius: '8px',
-              border: '1px dashed var(--color-border, #cbd5e1)',
-              color: 'var(--color-text-secondary, #64748b)',
+              border: '1px dashed var(--color-border-primary)',
             }}
           >
             <Sparkles size={32} color="var(--color-warning, #d97706)" style={{ margin: '0 auto 12px' }} />
@@ -406,7 +404,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="code-table-container">
+          <div className="code-table-container code-table-wrapper code-page-main-card">
             <table className="code-table" data-testid="golden-suites-table">
               <thead>
                 <tr>
@@ -596,7 +594,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
 
         {/* 分页组件 */}
         {total > 0 && (
-          <div className="code-mt-sm code-flex-end">
+          <div className="code-page-pagination code-flex-end">
             <Pagination
               page={page}
               pageSize={pageSize}

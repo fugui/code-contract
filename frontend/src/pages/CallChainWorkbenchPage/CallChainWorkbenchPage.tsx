@@ -502,7 +502,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
       )}
 
       {/* 主表格：根据 viewMode 默认展示调用树或时序平铺 */}
-      <div className="code-mt-sm">
+      <div className="code-mt-sm code-page-main-card">
         {viewMode === 'tree' ? (
           <CallChainTreeTable
             groups={treeGroups}
@@ -529,7 +529,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
           />
         )}
 
-        <div className="code-mt-md">
+        <div className="code-page-pagination">
           <Pagination
             totalItems={totalRecords}
             page={page}

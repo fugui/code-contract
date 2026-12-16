@@ -212,8 +212,8 @@ export const OperationMappingTable: React.FC<OperationMappingTableProps> = ({
   };
 
   return (
-    <div className="code-operation-mapping-pane">
-      <div className="code-operation-mapping-toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+    <div className="code-operation-mapping-pane code-page-main-card">
+      <div className="code-operation-mapping-toolbar code-page-toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <span className="code-text-sm code-color-muted">
             聚合服务: <strong>{totalServices !== undefined ? totalServices : filteredGroups.length}</strong> 个
@@ -276,7 +276,7 @@ export const OperationMappingTable: React.FC<OperationMappingTableProps> = ({
         </div>
       </div>
 
-      <div style={{ border: '1px solid var(--color-border-primary)', borderRadius: '8px', overflow: 'hidden', background: 'var(--color-bg-surface)' }}>
+      <div className="code-page-main-card" style={{ border: '1px solid var(--color-border-primary)', borderRadius: '8px', overflow: 'hidden', background: 'var(--color-bg-surface)' }}>
         <table className="code-table code-nested-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
             <tr style={{ background: 'var(--color-bg-muted)', borderBottom: '1px solid var(--color-border-primary)', textAlign: 'left' }}>
@@ -395,7 +395,7 @@ export const OperationMappingTable: React.FC<OperationMappingTableProps> = ({
         </table>
 
         {totalServices !== undefined && totalServices > 0 && page !== undefined && pageSize !== undefined && onPageChange && onPageSizeChange && (
-          <div style={{ padding: '12px 16px', borderTop: '1px solid var(--color-border-primary)', display: 'flex', justifyContent: 'flex-end' }}>
+          <div className="code-page-pagination" style={{ padding: '12px 16px', borderTop: '1px solid var(--color-border-primary)', display: 'flex', justifyContent: 'flex-end' }}>
             <Pagination
               page={page}
               pageSize={pageSize}

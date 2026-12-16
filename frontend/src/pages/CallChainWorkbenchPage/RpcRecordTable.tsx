@@ -25,9 +25,9 @@ export const RpcRecordTable: React.FC<RpcRecordTableProps> = ({
   onAddGlobalNoiseRule,
 }) => {
   return (
-    <div className="code-table-wrapper" data-testid="rpc-record-table">
+    <div className="code-table-wrapper code-page-main-card" data-testid="rpc-record-table">
       {loading ? (
-        <div className="code-tpl-loading-screen">正在检索报文流水记录...</div>
+        <div className="code-page-state">正在检索报文流水记录...</div>
       ) : (
         <table className="code-table">
           <thead>

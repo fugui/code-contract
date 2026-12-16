@@ -250,7 +250,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
       />}
 
       {/* 录制素材台账表格 */}
-      <div className="code-mt-md">
+      <div className="code-mt-md code-page-main-card">
         {!sessionError && <RecordingSessionTable
           sessions={sessions}
           total={totalSessions}

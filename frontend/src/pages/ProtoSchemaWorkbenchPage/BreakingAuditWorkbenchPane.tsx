@@ -415,13 +415,17 @@ export const BreakingAuditWorkbenchPane: React.FC<BreakingAuditWorkbenchPaneProp
       </form>
 
       {loading && events.length === 0 ? (
-        <EmptyState compact title="正在加载破坏性变更审计记录..." />
+        <div className="code-page-state">
+          <EmptyState compact title="正在加载破坏性变更审计记录..." />
+        </div>
       ) : events.length === 0 ? (
-        <EmptyState
-          compact
-          title="暂无破坏性变更审计记录"
-          description="当流水线发布或手动激活新版本契约并检出 Wire 级不兼容变更时，系统会自动在此记录并归档波及下游模块。"
-        />
+        <div className="code-page-state">
+          <EmptyState
+            compact
+            title="暂无破坏性变更审计记录"
+            description="当流水线发布或手动激活新版本契约并检出 Wire 级不兼容变更时，系统会自动在此记录并归档波及下游模块。"
+          />
+        </div>
       ) : (
         <div className="pmrg-table-wrap">
           <table className="pmrg-table" data-testid="breaking-audit-table">

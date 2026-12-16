@@ -446,13 +446,17 @@ export const MRGateWorkbenchPane: React.FC<MRGateWorkbenchPaneProps> = ({
 
       {/* MR 四合一门禁列表 */}
       {loading && runs.length === 0 ? (
-        <EmptyState compact title="正在加载 Git MR 四合一门禁流水..." />
+        <div className="code-page-state">
+          <EmptyState compact title="正在加载 Git MR 四合一门禁流水..." />
+        </div>
       ) : runs.length === 0 ? (
-        <EmptyState
-          compact
-          title="暂无 Git MR 门禁检查记录"
-          description="配置 GitLab / GitHub / Gitea Webhook 指向 /api/webhooks/git-mr/:repoId 后，每次提交 MR/PR 与合入主干都将自动生成四合一合规检查流水。"
-        />
+        <div className="code-page-state">
+          <EmptyState
+            compact
+            title="暂无 Git MR 门禁检查记录"
+            description="配置 GitLab / GitHub / Gitea Webhook 指向 /api/webhooks/git-mr/:repoId 后，每次提交 MR/PR 与合入主干都将自动生成四合一合规检查流水。"
+          />
+        </div>
       ) : (
         <div className="pmrg-table-wrap">
           <table className="pmrg-table">

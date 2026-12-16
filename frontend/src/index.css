@@ -15,10 +15,63 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ── 独立调试外壳布局 ── */
-.code-tpl-standalone-shell {
+/* ── 独立调试外壳与嵌入态外壳布局 ── */
+.code-contract-embedded-shell {
+  --contract-utility-header-height: 42px;
+  --contract-page-pad-y: 20px;
+  --contract-page-pad-x: 24px;
   display: flex;
-  min-height: 100vh;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100%;
+  box-sizing: border-box;
+}
+
+.code-contract-embedded-shell:has(
+  .pdoc-workbench,
+  .pgit-split-shell,
+  .pdoc-page-shell--graph,
+  .code-arch-split-layout,
+  .code-agent-layout,
+  .code-topology-workbench
+) {
+  height: 100%;
+  overflow: hidden;
+}
+
+.code-contract-utility-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px var(--contract-page-pad-x, 24px);
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+}
+
+.code-contract-utility-header__brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.code-contract-utility-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.code-tpl-standalone-shell {
+  --contract-page-pad-y: 20px;
+  --contract-page-pad-x: 24px;
+  display: flex;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
   background: var(--color-bg-app);
   color: var(--color-text-primary);
 }
@@ -28,6 +81,7 @@ body {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
   background: var(--color-bg-surface);
   border-right: 1px solid var(--color-border-subtle);
 }
@@ -120,14 +174,37 @@ body {
   font-weight: 600;
 }
 
-.code-tpl-main-area {
+.code-tpl-main-area,
+.code-tpl-standalone-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.code-tpl-content-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
 
+.code-tpl-content-scroll:has(
+  .pdoc-workbench,
+  .pgit-split-shell,
+  .pdoc-page-shell--graph,
+  .code-arch-split-layout,
+  .code-agent-layout,
+  .code-topology-workbench
+) {
+  overflow: hidden;
+}
+
 .code-tpl-topbar {
+  flex-shrink: 0;
   height: 64px;
   padding: 0 2rem;
   display: flex;
@@ -152,11 +229,11 @@ body {
 
 /* ── 嵌入态与独立态共用内容工作区 ── */
 .code-tpl-workspace {
-  padding: 2rem 2.5rem;
-  max-width: 1440px;
+  flex: 1 0 auto;
+  padding: var(--contract-page-pad-y, 20px) var(--contract-page-pad-x, 24px);
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
@@ -419,37 +496,27 @@ body {
   width: 260px;
 }
 
-@media (max-width: 768px) {
-  .code-tpl-workspace {
-    padding: 1.25rem;
-  }
-
-  .code-tpl-kv-list,
-  .code-tpl-form-row {
-    grid-template-columns: 1fr;
-  }
-
-  .code-tpl-standalone-shell {
-    flex-direction: column;
-  }
-
-  .code-tpl-sidebar {
-    width: 100%;
-    border-right: none;
-    border-bottom: 1px solid var(--color-border-subtle);
-  }
-}
-
 /* ==========================================================================
    Code-Contract 五大工作台与报文四段解剖样式 (纯 --color-* Token 驱动)
    ========================================================================== */
 
 .code-workbench-page {
-  padding: 1.5rem;
+  flex: 1 0 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--contract-page-pad-y, 20px) var(--contract-page-pad-x, 24px);
   display: flex;
   flex-direction: column;
   gap: 1rem;
   box-sizing: border-box;
+}
+
+.code-workbench-page:has(.code-arch-split-layout, .code-agent-layout) {
+  flex: 1 1 0%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .code-workbench-body {
@@ -460,6 +527,7 @@ body {
 }
 
 .code-workbench-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -899,6 +967,8 @@ body {
   border: 1px solid var(--color-border-primary);
   border-radius: var(--radius-md);
   overflow-x: auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .code-table {
@@ -1719,7 +1789,9 @@ body {
 /* 架构中心一体化分割布局 */
 .code-arch-split-layout {
   display: flex;
-  min-height: 640px;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   background: var(--color-bg-surface);
   border: 1px solid var(--color-border-primary);
   border-radius: var(--radius-lg);
@@ -1730,6 +1802,9 @@ body {
 .code-tree-panel {
   width: 380px;
   flex-shrink: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   border-right: 1px solid var(--color-border-primary);
   padding: 1.25rem 0.875rem;
   display: flex;
@@ -1854,11 +1929,11 @@ body {
 /* 树列表容器 */
 .code-tree-list-container {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  max-height: calc(100vh - var(--portal-header-height, 0px) - 280px);
   padding-left: 0;
   padding-right: 0.25rem;
   margin-left: 0;
@@ -2217,6 +2292,8 @@ body {
 .code-module-pane {
   flex: 1;
   min-width: 0;
+  height: 100%;
+  min-height: 0;
   background: transparent;
   border: none;
   border-radius: 0;
@@ -2225,6 +2302,7 @@ body {
   flex-direction: column;
   gap: 1.25rem;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .code-module-breadcrumb-bar {
@@ -2435,6 +2513,7 @@ body {
 
 /* Agent 管理与卡片 */
 .code-scope-tabs {
+  flex-shrink: 0;
   display: flex;
   gap: 0.5rem;
   border-bottom: 1px solid var(--color-border-subtle);
@@ -2468,13 +2547,22 @@ body {
 }
 
 .code-agent-layout {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   display: grid;
-  grid-template-columns: 360px 1fr;
+  grid-template-columns: 360px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 1.25rem;
+  margin-top: 0;
 }
 
 .code-agent-list-pane,
 .code-agent-detail-pane {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--color-bg-surface);
   border: 1px solid var(--color-border-primary);
   border-radius: var(--radius-lg);
@@ -3948,4 +4036,87 @@ body {
   align-items: center;
   flex-wrap: wrap;
   gap: .5rem;
+}
+
+@media (max-width: 1024px) {
+  .code-contract-embedded-shell:has(
+    .pdoc-workbench,
+    .pgit-split-shell,
+    .code-arch-split-layout,
+    .code-agent-layout
+  ) {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+  }
+
+  .code-tpl-content-scroll:has(
+    .pdoc-workbench,
+    .pgit-split-shell,
+    .code-arch-split-layout,
+    .code-agent-layout
+  ) {
+    overflow-y: auto;
+  }
+
+  .code-workbench-page:has(.code-arch-split-layout, .code-agent-layout) {
+    height: auto;
+    overflow: visible;
+  }
+
+  .code-arch-split-layout {
+    flex-direction: column;
+    height: auto;
+    overflow: visible;
+  }
+
+  .code-arch-split-layout .code-tree-panel {
+    width: 100%;
+    height: auto;
+    max-height: 380px;
+    border-right: none;
+    border-bottom: 1px solid var(--color-border-primary);
+  }
+
+  .code-agent-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    height: auto;
+  }
+
+  .code-agent-list-pane,
+  .code-agent-detail-pane {
+    height: auto;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 768px) {
+  .code-tpl-workspace,
+  .code-workbench-page {
+    padding: 1.25rem;
+  }
+
+  .code-tpl-kv-list,
+  .code-tpl-form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .code-tpl-standalone-shell {
+    flex-direction: column;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
+  .code-tpl-standalone-main,
+  .code-tpl-content-scroll {
+    overflow: visible;
+  }
+
+  .code-tpl-sidebar {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
 }

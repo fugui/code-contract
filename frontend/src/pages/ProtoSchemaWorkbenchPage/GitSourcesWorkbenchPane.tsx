@@ -1344,11 +1344,11 @@ export const GitSourcesWorkbenchPane: React.FC<GitSourcesWorkbenchPaneProps> = (
 
         <section className="pdoc-main-panel">
           {contentLoading ? (
-            <div className="pdoc-card">
+            <div className="pdoc-card pdoc-card--full-state">
               <p className="pdoc-card__subtitle">正在读取只读契约版本快照...</p>
             </div>
           ) : !contentData && !activeFileMeta ? (
-            <div className="pdoc-card">
+            <div className="pdoc-card pdoc-card--full-state">
               <p className="pdoc-card__subtitle">
                 选择左侧 .proto 文件查看当前契约源码、行号和规则告警。
               </p>

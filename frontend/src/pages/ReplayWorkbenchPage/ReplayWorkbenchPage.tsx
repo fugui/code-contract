@@ -286,9 +286,9 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
         <ModuleLink to="/ci-gates">查看 CI 评估与前置拒绝</ModuleLink>
       </div>}
       {/* 任务主表 */}
-      <div className="code-mt-sm">
+      <div className="code-mt-sm code-page-main-card">
         {loading ? (
-          <div className="code-tpl-loading-screen">正在加载重放任务...</div>
+          <div className="code-page-state">正在加载重放任务...</div>
         ) : (
           <ReplayTaskTable
             tasks={tasks}
@@ -301,7 +301,7 @@ export const ReplayWorkbenchPage: React.FC<ReplayWorkbenchPageProps> = ({
           />
         )}
 
-        <div className="code-mt-md">
+        <div className="code-page-pagination">
           <Pagination
             totalItems={totalTasks}
             page={page}

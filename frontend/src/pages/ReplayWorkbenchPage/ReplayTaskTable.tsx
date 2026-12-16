@@ -49,7 +49,7 @@ export const ReplayTaskTable: React.FC<ReplayTaskTableProps> = ({
   };
 
   return (
-    <div className="code-table-wrapper">
+    <div className="code-table-wrapper code-page-main-card">
       <table className="code-table">
         <thead>
           <tr>

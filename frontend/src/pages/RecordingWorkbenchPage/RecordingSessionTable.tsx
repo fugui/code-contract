@@ -80,9 +80,9 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
   };
 
   return (
-    <div className="code-recording-ledger" data-testid="recording-session-table">
+    <div className="code-recording-ledger code-page-main-card" data-testid="recording-session-table">
       {/* 顶部过滤工具条 */}
-      <div className="code-pane-header">
+      <div className="code-pane-header code-page-toolbar">
         <div className="code-scope-tabs">
           <button
             type="button"
@@ -119,9 +119,9 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
       </div>
 
       {/* 台账数据表格 */}
-      <div className="code-table-wrapper code-mt-sm">
+      <div className="code-table-wrapper code-page-main-card code-mt-sm">
         {loading ? (
-          <div className="code-tpl-loading-screen">正在加载录制素材台账...</div>
+          <div className="code-page-state">正在加载录制素材台账...</div>
         ) : (
           <table className="code-table">
             <thead>
@@ -250,7 +250,7 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
       </div>
 
       {/* 分页栏 */}
-      <div className="code-mt-md">
+      <div className="code-page-pagination">
         <Pagination
           totalItems={total}
           page={page}

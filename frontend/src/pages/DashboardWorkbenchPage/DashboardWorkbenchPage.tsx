@@ -616,7 +616,7 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
       )}
 
       {overview && loading && !data && (
-        <div className="dashboard-card" style={{ textAlign: 'center', padding: '3rem' }}>
+        <div className="dashboard-card code-page-main-card code-page-state">
           <div className="code-tpl-loading-spinner" />
           <p style={{ marginTop: '1rem', color: 'var(--color-text-muted)' }}>正在加载当前范围的数据…</p>
         </div>

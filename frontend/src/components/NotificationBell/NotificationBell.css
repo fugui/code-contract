@@ -198,35 +198,3 @@
   align-items: center;
   gap: 8px;
 }
-
-.code-contract-embedded-shell {
-  --contract-utility-header-height: 42px;
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-}
-
-.code-contract-utility-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 2rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-  background: var(--color-bg-surface);
-}
-
-.code-contract-utility-header__brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-.code-contract-utility-header__actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}

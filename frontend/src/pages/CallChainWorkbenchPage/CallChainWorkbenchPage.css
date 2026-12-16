@@ -7,6 +7,7 @@
 }
 
 .code-tree-table-wrapper {
+  flex: 1 0 auto;
   background-color: var(--color-bg-primary, #ffffff);
   border: 1px solid var(--color-border, #e2e8f0);
   border-radius: 8px;

@@ -510,7 +510,7 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
 
   if (loading) {
     return (
-      <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-secondary, #64748b)' }}>
+      <div className="code-tree-table-wrapper code-page-main-card code-page-state">
         正在组装报文因果树...
       </div>
     );
@@ -518,7 +518,7 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
 
   if (!groups || groups.length === 0) {
     return (
-      <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-secondary, #64748b)' }}>
+      <div className="code-tree-table-wrapper code-page-main-card code-page-state">
         暂无符合筛选条件的调用树
       </div>
     );

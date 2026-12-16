@@ -1,14 +1,19 @@
 .dashboard-workbench {
-  padding: 1.5rem;
+  flex: 1 0 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--contract-page-pad-y, 20px) var(--contract-page-pad-x, 24px);
   background: var(--color-bg-app);
   color: var(--color-text-primary);
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
-  min-height: calc(100vh - 64px);
+  box-sizing: border-box;
 }
 
 .dashboard-workbench__header {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -56,8 +61,10 @@
 }
 
 .dashboard-workbench__grid {
+  flex: 1 0 auto;
   display: grid;
   grid-template-columns: repeat(2, 1fr);
+  align-content: stretch;
   gap: 1.5rem;
 }
 

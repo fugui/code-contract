@@ -639,7 +639,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
         </div>
       ) : (
         /* Agent 列表与进程映射双栏 */
-        <div className="code-agent-layout code-mt-md">
+        <div className="code-agent-layout">
           {/* 左栏：Agent 列表 */}
           <div className="code-agent-list-pane">
             <div className="code-pane-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -685,7 +685,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
             </div>
 
             {loading ? (
-              <div className="code-tpl-loading-screen">正在加载 Agent 列表...</div>
+              <div className="code-page-state">正在加载 Agent 列表...</div>
             ) : agents.length === 0 ? (
               scopeParam === 'PRIVATE' ? (
                 <div className="code-agent-empty-guide-card code-p-lg" data-testid="private-agent-empty-guide">
@@ -723,7 +723,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="code-empty-pane code-p-xl">当前作用域下暂无已登记的 Agent</div>
+                <div className="code-page-state">当前作用域下暂无已登记的 Agent</div>
               )
             ) : (
             <div className="code-agent-cards-grid">
@@ -845,7 +845,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
             </div>
           )}
 
-          <div className="code-mt-md">
+          <div className="code-page-pagination">
             <Pagination
               totalItems={totalAgents}
               page={page}
@@ -1430,7 +1430,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
               )}
             </div>
           ) : (
-            <div className="code-empty-pane code-p-xl">请在左侧选择一个 Agent 查看进程映射</div>
+            <div className="code-page-state">请在左侧选择一个 Agent 查看进程映射</div>
           )}
         </div>
       </div>

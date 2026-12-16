@@ -324,7 +324,7 @@ export const AdminSettingsPage: React.FC = () => {
   if (!loadingUser && !isAdmin) {
     return (
       <div className="code-tpl-workspace">
-        <div className="code-card code-tpl-panel">
+        <div className="code-card code-tpl-panel code-page-main-card code-page-state">
           <EmptyState
             type="permission"
             title="需要模块管理员权限"

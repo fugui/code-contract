@@ -244,15 +244,19 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
         </div>
       </form>
 
-      <div className="code-table-wrapper">
+      <div className="code-table-wrapper code-page-main-card">
         {loading && runs.length === 0 ? (
-          <EmptyState compact title="正在加载 CI 回归门禁台账..." />
+          <div className="code-page-state">
+            <EmptyState compact title="正在加载 CI 回归门禁台账..." />
+          </div>
         ) : runs.length === 0 ? (
-          <EmptyState
-            compact
-            title="暂无 CI 回归门禁评估流水"
-            description="当外部流水线或管理员调用 POST /api/gates/evaluate 时，所有评估与前置拦截记录都会在此自动归档。"
-          />
+          <div className="code-page-state">
+            <EmptyState
+              compact
+              title="暂无 CI 回归门禁评估流水"
+              description="当外部流水线或管理员调用 POST /api/gates/evaluate 时，所有评估与前置拦截记录都会在此自动归档。"
+            />
+          </div>
         ) : (
           <table className="code-table" data-testid="ci-gates-table">
             <thead>
@@ -364,7 +368,7 @@ export const CIGatesWorkbenchPage: React.FC<CIGatesWorkbenchPageProps> = ({
         )}
 
         {total > 0 && (
-          <div className="code-mt-md">
+          <div className="code-page-pagination code-page-pagination--framed">
             <Pagination
               page={page}
               pageSize={pageSize}

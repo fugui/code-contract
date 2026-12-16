@@ -757,13 +757,13 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
 
       <main ref={detailRef} className="pdoc-detail">
         {loadingDetail ? (
-          <div className="pdoc-card">
+          <div className="pdoc-card pdoc-card--full-state">
             <p className="pdoc-card__subtitle">正在解码服务契约详情、Enum 字典与黄金样本...</p>
           </div>
         ) : detail ? (
           <ServiceReferenceDocView detail={detail} onJumpToSource={onJumpToSource} />
         ) : (
-          <div className="pdoc-card">
+          <div className="pdoc-card pdoc-card--full-state">
             <EmptyState
               icon={<BookOpen size={36} />}
               title="从左侧选择服务，查看接口文档"

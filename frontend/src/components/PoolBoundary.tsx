@@ -40,6 +40,6 @@ export function PoolBoundary({ children }: { children: ReactNode }) {
 
   // 静态渲染不执行查询效果，仍提供页面骨架及深链内容。
   if (!scoped || typeof window === 'undefined') return children;
-  if (!key || key !== mounted) return <div role="status">正在定位契约版本…</div>;
+  if (!key || key !== mounted) return <div role="status" className="code-page-state">正在定位契约版本…</div>;
   return <Fragment key={key + '/' + revision}>{children}</Fragment>;
 }
