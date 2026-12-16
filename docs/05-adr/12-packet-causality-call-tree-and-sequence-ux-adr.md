@@ -46,7 +46,7 @@
 3. **慢轨解码器接入真实 `payload_json` 落盘、单调序号 (`SeqNo`) 与连接级 `MNG.acProcName` 身份缓存 (`ExchangeAssembler`)**：
    - 为 `ExchangeAssembler` 注入 `dec *decoder.Registry`（通过 `handlers/common.go` 构造注入）：在慢轨聚合生成记录时调用 `dec.DecodePayloadToJSON` 完成请求与应答双向载荷解析，真实落盘 `payload_json: {"req": {...}, "rsp": {...}}`，彻底根治既有代码中 `reqJSON` 未赋值导致 `payload_json` 恒为 `null` 的文档与实现脱节问题；基于已解码 JSON 载荷提取顶层业务软错误（`code != 0` 或 `success == false`）与实体键值（如 `order_id`）写入 `headers_json.meta`；
    - `ExchangeAssembler` 为每个录制批次维护原子递增序号器 `sessionSeq`：**在收到 `REQ` 首帧创建挂起项瞬间（以及 `ONEWAY` / `MNG` / `RSP_ORPHAN` 到达瞬间）立即分配 `SeqNo = sessionSeq.Add(1)`**，而非等到 `RSP` 完成落盘时分配；所有查询默认按 `ORDER BY req_captured_at_ns ASC, seq_no ASC, id ASC` 排序，彻底根治后序倒挂；
-   - 当连接捕获到 `ucMsgType ∈ {5, 6, 7}` (`MNG`) 握手管理帧且 `acProcName` 非空时，在连接上下文中缓存对端自报进程名并随同连接后续记录写入 `headers_json.meta.peer_proc_name`，为未纳管外部上游补齐可读身份标识。
+   - 当连接捕获到 `ucMsgType ∈ {5, 6, 7}` (`MNG`) 握手管理帧且 `acProcName` 非空时，在连接上下文中缓存对端自报进程名并随同连接后续记录写入 `headers_json.meta.peer_proc_name`，为未纳管外部上游补齐可读身份标识。**（2026-12-15 修订补充：仅在满足 `(Direction != EGRESS && !bRspResult) || (Direction == EGRESS && bRspResult)` 时采信对端自报进程名，防止同连接本端握手帧覆写 `peer_proc_name`。）**
 
 ### 2.2 决策二：基于 DOTR `TraceKey` 的权威因果树、跨进程跳点缝合与双层数据流血缘引擎 (`internal/server/callgraph`)
 
@@ -63,7 +63,7 @@ flowchart LR
 
 1. **DOTR 权威父子建树与无 Trace 时间窗优雅降级**：
    - **主路径 (`DOTR_EXACT`)**：以 `RPC_EXTEND_HEAD_TYPE_TRACE_KEY` 的 `TraceID` 聚合同一分布式事务，按 `node.FatherSpanID == parent.SpanID`（兼容同进程内入口 `INGRESS` 与其直接触发的 `EGRESS` 共享上下文或挂载于同进程活跃入口 Span）构建有向无环调用树，内置 `visited` 破环保护与最大递归深度硬上限 `max_depth = 16`；
-   - **降级兜底 (`TEMPORAL_INFERRED`)**：针对极少数未携带 `TraceID` 的 `EGRESS` 记录或 `MNG` 帧，在同 `(session_id, process_id)` 内匹配满足 `[Parent.ReqNs - 500μs, Parent.RspNs + 500μs]` 的最内层入口 `INGRESS` 节点挂载；仍无归属的记录作为独立单节点根事务输出，确保全量报文 100% 可见、零遗漏。
+   - **降级兜底 (`TEMPORAL_INFERRED`)**：针对极少数未携带 `TraceID` 的 `EGRESS` 记录或 `MNG` 帧，在同 `(session_id, process_id)` 内匹配满足 `[Parent.ReqNs - 500μs, Parent.RspNs + 500μs]` 的最内层入口 `INGRESS` 节点挂载；仍无归属的记录作为独立单节点根事务输出，确保全量报文 100% 可见、零遗漏。**（2026-12-15 修订补充：纯 `MNG` 握手帧不参与业务时间窗父子挂载，并在 `hide_noise = true` 时作为内置噪音默认隐藏，仅在显式筛选 `exchange_type=MNG` 或关闭 `hide_noise` 时保留可见。）**
 2. **多进程协同录制下的跨跳缝合 (`Cross-Process Hop Stitching`)**：
    - 由于 `EgressProxy` 代拨下游时会使用新的本地临时端口，上游进程 $P_1$ 的 `EGRESS` 与下游进程 $P_2$ 的 `INGRESS` 四元组不同；
    - 引擎优先按 **`(TraceID, SpanID / FatherSpanID, ServiceName, Operation)`** 精确配对跨进程同跳记录（无 Trace 时回退按 `(ServiceName, Operation, ReqPayloadSHA256, DstPort, |ΔReqNs| <= 50ms)` 配对），合并为复合跨跳节点 `[P1 ➔ P2]` 并自动算出单跳网络开销 `net_hop_us = max(0, e.latency_us - i.latency_us)`，同时支持在树表或解剖抽屉中一键切换查看客户端侧 `EGRESS` 与服务端侧 `INGRESS` 原始帧。

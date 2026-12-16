@@ -1,8 +1,8 @@
 # CROS RPC 协议包格式说明 (CROS RPC Protocol Specification)
 
 - **文档编号**：`01-cros-rpc-protocol-spec.md`
-- **文档版本**：v1.0.0
-- **编制日期**：2026-10-28
+- **文档版本**：v1.1.0
+- **编制日期**：2026-10-28（2026-12-16 修订：补充 `RPC_MNG_HEAD_S` 枚举语义与 C 定长字符串零终止解析规则）
 - **协议基线**：DOPHI 平台 `cros_rpccore.ph` / `cros_rpctcp` 网络通信规范
 - **归属阶段**：参考资料与上位契约基准 (References)
 - **状态**：已冻结 (Frozen)
@@ -128,6 +128,11 @@ CROS RPC 是 DOPHI 平台提供的远程过程调用框架，支持多种通信�
 
 会话头紧跟公共头，类型由 `ucMsgType` 决定，三者以 union `RPC_SESSION_HEAD_U` 描述。会话头长度计入公共头的 `usHeadLen`。
 
+> [!IMPORTANT]
+> **C 定长字符数组解析红线（禁止 `TrimRight` 截断）**：
+> 现网 DOPHI C++ 组包填充 `CHAR[64]` 定长字符数组（`ascServiceName`、`ascOperation`、`acProcName` 等）时**不会预清零整个缓冲区**，在线路字节中常见「合法名 + `\x00` + 未初始化栈/堆残留脏字节（历史日志片段、二进制垃圾或非法 UTF-8）」。
+> 解析侧**必须截断至首个 `\x00` 字节**（`bytes.IndexByte(b, 0)`，见 `pkg/crosrpc.CString`），**严禁使用 `bytes.TrimRight(..., "\x00")`**；否则首个 `\x00` 之后的脏字节会被保留进 Go 字符串，经 `json.Marshal` 编码为 `\u0000` 后触发 PostgreSQL `jsonb`/`text` 列 `SQLSTATE 22P05` 拒写。
+
 ### 6.1 请求头 RPC_REQ_HEAD_S
 
 用于 `ucMsgType = RPC_MSG_TYPE_REQ` 的消息。
@@ -189,6 +194,16 @@ CROS RPC 是 DOPHI 平台提供的远程过程调用框架，支持多种通信�
 | ucEnIntegrity  | UINT8    | 是否使能完整性（0=不使能）                      |
 | ucCipherSuite  | UINT8    | 算法套（0=缺省）                                |
 | aucReserved[5] | UINT8[5] | 预留                                            |
+
+厂商 SDK（`cros_rpccore.ph` / `itest_cros_rpctcp.h`）关键枚举与握手语义：
+
+- **`CROS_ROLE_E`（`usRole`）**：`1 = CROS_ROLE_CLIENT`（客户端）、`2 = CROS_ROLE_SERVER`（服务端）。
+- **`CROS_MNG_MSG_TYPE_E`（`usType`）**：
+  - `0 = CROS_MNG_MSG_BASE_TYPE`：基础类型，兼容性预留；
+  - `1 = CROS_AUTHORIZE_CONN`：连接鉴权，用于建立安全连接；
+  - `2 = CROS_AUTHORIZE_SVRNAME`：服务级鉴权；
+  - `3 = CROS_AUTHORIZE_API`：API 级鉴权。
+- **连接鉴权握手语义（`ucMsgType = 5` 且 `usType = 1`）**：TCP 建链阶段的连接鉴权请求（`bRspResult = 0`）与应答（`bRspResult = 1`），**业务载荷为 `0` 字节、无业务服务名（`ascServiceName`）与方法名（`ascOperation`）、非 Protobuf 业务报文**。解码与四段式解剖链路应将其识别为 `MNG` / `MNG_RAW`，不得因服务名为空而降级报「未找到匹配的 Protobuf 描述集 / 未知服务」。此外，双向握手均会在各自报文中填写发送方 `acProcName`，提取对端进程名时必须结合传输方向与 `bRspResult` 过滤，避免同连接本端帧覆写对端身份。
 
 ---
 

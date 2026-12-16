@@ -3,16 +3,17 @@
 当前菜单与操作入口见[工作台与页面组织](./09-workbench.md)。
 
 - **文档编号**：`04-control-plane-and-web-console.md`
-- **文档版本**：v1.23.0
-- **更新日期**：2026-12-09
+- **文档版本**：v1.24.0
+- **更新日期**：2026-12-16
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M66 已交付 (`✅ 已交付`)；依据 `ADR-39` 规划基于录制 RPC 变异派生黄金用例与双栏交互工坊演进 (`M67 ~ M69`)
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.13.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.14.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
 
 ### 修订记录
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **`v1.24.0`** | **2026-12-16** | **Architecture Team** | **沉淀 CROS `MNG` 握手全链路对齐与重放持久化 NUL 防御契约**：1. 更新 §1.2 `ExchangeAssembler` `MNG.acProcName` 方向+`bRspResult` 对端过滤及 `MNG_RAW` 元数据写入规则；2. 更新 §1.3 补充 PostgreSQL `jsonb`/`text` `SQLSTATE 22P05` NUL 防御（`SanitizeTextForPG` / `SanitizeJSONForJSONB`）、持久化失败 Fail-Closed（`markTaskFailed` + `defer` 守卫）与 `ReconcileStaleTasks` 滞留任务启动对账；3. 更新 §1.5 明确纯 `MNG` 握手不参与业务时间窗挂载且默认作为内置噪音隐藏；4. 更新 §4.3 补齐 `MngHeadSummaryDTO` 与 `BuildPacketAnatomy` 对 `MNG` / `MNG_RAW` 的分型渲染契约 |
 | **`v1.23.0`** | **2026-12-09** | **Architecture Team** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M69`）新增 §7 用例变异工坊、双轨预言机、指纹防篡改与草稿隔离设计**：补齐 `decoder` `ProtoFieldNodeDTO` 枚举/`oneof`/`map` 元数据与 `EncodeJSONToProtoPayload` 严格编解码、`mutate-debug` 异步调度与 `req_fingerprint` 校验、`ASSERTION_ONLY`（Rule #0 + 操作符矩阵）与 `RediffTask` 双轨分流、`buildSuiteExecReq` 去 `EgressMocks` 混池污染与旧 Agent `MOCK_MISS` 兜底降级、全栈 6 处 `item_status = 'ACTIVE'` 检查点、D6 模块负责人/管理员 RBAC 及双栏 `CaseMutationWorkbenchDrawer` |
 | **`v1.22.0`** | **2026-12-08** | **Architecture Team** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)（`M64 ~ M66`）新增 §6 归属物化消费面与自动化控制台工作台演进** |
 | **`v1.21.0`** | **2026-12-07** | **Architecture Team** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §4.22 源码整改工作台 (`/proto-remediation`) 与跨工作台联动设计**：在「开发合规」分组新增第 16 个菜单项 `/proto-remediation`，补齐仓级总览、按规则分组 Diff 审阅、豁免沉淀、不可变冻结导出、`X-Remediation-Token` 管理、合入后自动核销及与 `/proto-pipeline`、`/dashboard`、`NotificationBell` 的三处联动 |
@@ -147,7 +148,7 @@ flowchart LR
    - **无锁分片亲和**：按 `(session_id, process_id, direction, conn_key)` 哈希路由至固定 Worker，保证同一 TCP 连接上的 `REQ`、`RSP_SEG` 与 `RSP` 100% 由同一协程串行处理；
    - **单行往返聚合与发起序锚定规则（Exchange-per-Row，目标吞吐 `>= 2000 帧/s`，[`ADR-12`](../05-adr/12-packet-causality-call-tree-and-sequence-ux-adr.md)）**：
      - **请求到达瞬间原子分配发起序号 (`SeqNo`)**：每个活跃录制批次维护 `atomic.Int64` 序号器 `sessionSeq`；收到任意 `REQ` 首帧创建挂起项瞬间（以及 `ONEWAY`、`MNG`、`RSP_ORPHAN` 到达瞬间）立即执行 `seqNo = sessionSeq.Add(1)` 绑定至挂起上下文，彻底根治因下游 `EGRESS RSP` 先于父 `INGRESS RSP` 完成落盘而导致的列表父子倒挂；
-     - **连接级 `MNG.acProcName` 对端身份缓存**：当某 `(session_id, process_id, conn_key)` 捕获到 `ucMsgType ∈ {5, 6, 7}` (`MNG`) 握手管理帧且 `MngHead.ProcName` 非空时，在 Worker 本地连接字典 `connPeerProc[connKey]` 中记忆对端自报进程名，并注入同连接后续往返记录的 `headers_json.meta.peer_proc_name`；
+     - **连接级 `MNG.acProcName` 对端身份缓存与 `MNG_RAW` 语义落盘**：当某 `(session_id, process_id, conn_key)` 捕获到 `ucMsgType ∈ {5, 6, 7}` (`MNG`) 握手管理帧且 `MngHead.ProcName` 非空时，**仅在满足对端自报条件 `(Direction != EGRESS && !bRspResult) || (Direction == EGRESS && bRspResult)` 时**写入 Worker 本地字典 `connPeerProc[connKey]`，避免同连接本端握手帧覆写 `peer_proc_name`；`MNG` 记录落盘时固定设 `decode_status = 'MNG_RAW'`（截断时为 `'TRUNCATED'`），并将 `mng_msg_type`、`mng_role / mng_role_name`、`mng_type / mng_type_name`、`mng_rsp_result`、`mng_proc_name`、`mng_proc_ret` 写入 `headers_json.meta`；
      - **`ONEWAY` 单向请求**（`ucMsgType == 2 && ucReqType == 3`）：无需等待应答，直接组装 `raw_req_packet = frame`、`raw_rsp_packet = nil`、`payload_json = {"req": reqObj, "rsp": null}`；
      - **标准 `UNARY` 与多段流式 `STREAM_RSP`**：收到 `REQ` 时携带已分配的 `seqNo` 暂存至 Worker 本地 `pendingMap[(process_id, direction, conn_key, sno)]`；后续收到 `ucMsgType == 4 (RSP_SEG)` 时按序追加分片字节至 `rspBuf` 并递增 `rsp_seg_count`；收到终结帧 `ucMsgType == 3 (RSP)` 时弹出配对项，无损拼接 `raw_rsp_packet`（可通过 `crosrpc.SplitFrames` 零歧义逐片还原），组装 `payload_json = {"req": reqObj, "rsp": rspObjOrSegArray}`，提取轻量调用图摘要 `headers_json.meta`（含 `peer_proc_name`、`biz_error`、`biz_status_summary` 及顶层实体主键摘要 `produced_entities / consumed_entities`），并精确计算微秒级往返耗时 `latency_us = (rspCapturedAtNs - reqCapturedAtNs) / 1000`；
      - **自适应配对超时与孤立帧兜底**：
@@ -174,6 +175,7 @@ flowchart LR
      - **Fail-Closed 回收与共享评估管线 (`D2` / `ADR-31`)**：主控优先读取 `ReplayTaskResultResp.Items`（向后兼容旧 `Details` JSON 数组）。**严禁在缺失 `actual_rsp_hex` 或响应切片为空时回退 `rec.RawRspPacket` / `item.ExpectedRspPacket` 执行“自比较伪绿”**——当目标 Agent 判定非 `ONEWAY` 入口条目的 `ActualRspHex` 缺失或分帧/解析失败时，强制 Fail-Closed 判定为 `ERROR`（`failed_layer = 1`）。录制批次重放、黄金套件重放与 `RediffTask` 统一收口于共享函数 `evaluateReplayItem`（`ONEWAY` 跳过 Layer 1，`ActualPayload` 解码持久化，`FailedLayer` 持久化，`lifecycle_state != 'CANCELLED'` 防并发覆写守卫，`csg_exec` `409 Conflict` 结构化错误包透传，`RediffTask` 合并 `ExtraIgnorePaths`/`MaskRulesJSON` 并保留 `TIMEOUT`/`MOCK_MISS`/`ERROR` 且刷新 `MockTrace`）；
      - `ReplayTaskResultResp.CSGSandboxReport`（`MOCK_SERVER` 下由 `MockCSGServer.Snapshot()` 导出）完整持久化至 `contract_replay_tasks.csg_sandbox_report`，并作为 `POST /api/gates/evaluate`（`F-27`）校验被测进程沙箱期 `SUB` 合规性的权威依据；
      - 每条请求重放回收的实际原始应答帧（`actual_rsp_packet` bytea）、`actual_payload`、`failed_layer` 及双层比对结果独立持久化至 **`contract_replay_items`** 表，支持前端标准服务端分页查询（含 `?record_id=` 过滤与 Anti-IDOR 校验）及 `ReplayTask`/`ReplayItem` 派生汇总计数实时水合！
+     - **PostgreSQL JSONB/TEXT NUL 防御、持久化 Fail-Closed 与滞留任务启动对账**：Go `json.Marshal` 会将非法 UTF-8 替换为合法 `\uFFFD`，但会原样保留 `\u0000`，而 PostgreSQL `jsonb` 与 `text` 列均以 `SQLSTATE 22P05` 拒写 NUL。因此写入 `contract_replay_items` 与 `contract_replay_tasks` 前统一经 `internal/server/diff/sanitize.go`（`SanitizeTextForPG`、`SanitizeJSONForJSONB` 配合 `json.Decoder.UseNumber()` 保留 64 位整数精度）递归清洗 `mock_events`、`observed_egress_calls`、`csg_sandbox_report`、`mock_trace`、`field_diffs`、`actual_payload` 等全部文本与 JSONB 列；**严禁吞掉 `Create`/`Updates` 写库错误**，任意持久化失败必须写日志并调用 `markTaskFailed`（含降级无报告更新兜底）收敛为 `FAILED` 并广播 SSE；轮询评估协程退出前通过 `defer` 守卫（含 `recover()`）保证未达终态的任务强制按 `FAILED` 收敛；控制面启动恢复流水线（`cmd/server/main.go`）调用 `ReplayScheduler.ReconcileStaleTasks`，将 `lifecycle_state IN ('ARMED', 'INJECTING')` 且超过 `timeout_ms + 60s` 未更新的滞留任务自动收敛为 `FAILED`、释放租约并广播 SSE。
 3. **多请求状态聚合优先级定律**：
    单条请求及整包重放任务的最终 `result_status` 严格遵循以下全序优先级取最高异常级别：
 
@@ -195,7 +197,7 @@ flowchart LR
    - **一级权威匹配 (`DOTR_EXACT`)**：在同一非空 `TraceID` 内，将满足 `i.Direction == INGRESS && i.ProcessID != e.ProcessID && (i.SpanID == e.SpanID || i.FatherSpanID == e.SpanID) && i.ServiceName == e.ServiceName && i.Operation == e.Operation` 且时间距离最近的单条未配对入站记录与出站记录 $e$ 双向缝合（记录 `linked_peer_record_id` 并估算单跳网络传输耗时 `net_hop_us = max(0, e.latency_us - i.latency_us)`）；
    - **二级指纹兜底 (`FINGERPRINT_INFERRED`)**：针对无 `TraceID` 报文，按 `(ServiceName, Operation, ReqPayloadSHA256, DstPort)` 相等且 `|i.ReqCapturedAtNs - e.ReqCapturedAtNs| <= 50ms` 缝合。
 3. **DOTR 主路径调用树构建、同层兄弟分类与甘特坐标归一化 (`BuildCallChains`)**：
-   - **父子挂载与安全边界**：优先在同一 `TraceID` 内依据 `child.FatherSpanID == parent.SpanID`（兼容同进程内 `EGRESS` 继承入口 `INGRESS` 上下文）挂载子孙节点；无 `TraceID` 的孤儿 `EGRESS` 回退在同 `(session_id, process_id)` 内寻找满足 `[parent.ReqNs - 500μs, parent.RspNs + 500μs]` 的最内层入口 `INGRESS` 挂载（标记 `TEMPORAL_INFERRED`）；强制执行 `visited` 破环保护、最大树深 `max_depth = 16` 与单根调用返回子节点上限 `max_children = 200`；
+   - **父子挂载与安全边界**：优先在同一 `TraceID` 内依据 `child.FatherSpanID == parent.SpanID`（兼容同进程内 `EGRESS` 继承入口 `INGRESS` 上下文）挂载子孙节点；无 `TraceID` 的孤儿 `EGRESS` 回退在同 `(session_id, process_id)` 内寻找满足 `[parent.ReqNs - 500μs, parent.RspNs + 500μs]` 的最内层入口 `INGRESS` 挂载（标记 `TEMPORAL_INFERRED`）；**`exchange_type = 'MNG'` 的握手帧严禁参与业务时间窗父子挂载（既不作为子调用挂入业务 `INGRESS`，也不作为父节点挂载 `EGRESS`），并在 `hide_noise = true` 时作为内置可隐藏噪音过滤（仅显式筛选 `exchange_type=MNG` 或关闭 `hide_noise` 时展示）**；强制执行 `visited` 破环保护、最大树深 `max_depth = 16` 与单根调用返回子节点上限 `max_children = 200`；
    - **兄弟时序关系与软错误标记**：同父节点下按发起序比较相邻子调用区间，自动标注 `PARALLEL`（重叠 `> 50μs`）、`COMPENSATION`（位于前序异常或 `biz_error` 之后且方法名匹配 `Cancel* / Release* / Rollback* / Refund* / Unlock* / Compensate* / Revert*`）与 `SEQUENTIAL`；以根调用 `[rootStartNs, rootEndNs]` 为基准计算每个节点的 `waterfall_offset_pct (0..100)`、`waterfall_width_pct (0.5..100)`、净自身执行耗时 `self_exec_us` 与 `is_critical_path`；
    - **筛选保树语义**：当用户在 `/call-chains` 传入方法名、异常或关键字过滤命中深层子节点时，引擎自动保留其所属根调用及完整祖先链路（非命中兄弟可折叠或标记弱化），并严格以**根调用**为单位进行分页切片，确保同一调用链绝不跨页割裂。
 4. **单条调用链参数数据流血缘提取 (`ExtractParameterLineage`)**：
@@ -637,6 +639,21 @@ export interface CommHeadAnatomyDTO {
   segments: ByteSliceSegment[]; // 精确覆盖偏移 0..23 的 6 个位图色块
 }
 
+/** 管理会话头语义摘要 (RPC_MNG_HEAD_S) */
+export interface MngHeadSummaryDTO {
+  role: number;
+  roleName: string;
+  type: number;
+  typeName: string;
+  rspResult: boolean;
+  procName: string;
+  procRet: number;
+  svrAuthorize: boolean;
+  encryption: number;
+  enIntegrity: number;
+  cipherSuite: number;
+}
+
 /** ② 第二段：多版本会话头明细与阶段耗时计算 */
 export interface SessionHeadAnatomyDTO {
   headKind: 'REQ' | 'RSP' | 'MNG';
@@ -656,6 +673,7 @@ export interface SessionHeadAnatomyDTO {
     serverExecUs?: number;        // ullServerSendTime - ullServerEnqueueTime
     serverProcessUs?: number;     // ullServerSendTime - ullServerRecvTime (服务端总驻留)
   };
+  mng?: MngHeadSummaryDTO;
   fields: Array<{ name: string; offsetRange: string; value: string }>;
 }
 
@@ -679,7 +697,7 @@ export interface PayloadAnatomyDTO {
   payloadLength: number;
   isTruncated: boolean;
   isReplayable: boolean;
-  decodeStatus: 'DECODED_JSON' | 'NO_SCHEMA_RAW_HEX' | 'DECODE_ERR_RAW_HEX' | 'TRUNCATED' | 'MNG_RAW';
+  decodeStatus: 'DECODED_JSON' | 'NO_SCHEMA_RAW_HEX' | 'DECODE_ERR_RAW_HEX' | 'TRUNCATED' | 'MNG_RAW'; // BuildPacketAnatomy 对 parsed.Mng != nil 须与 DecodeCrosFrameForProduct 对齐置 MNG_RAW（headKind='MNG' 且填充 mng 摘要与 fields），前端按管理帧分型渲染（「连接鉴权 / 管理帧，无业务载荷」），严禁因 serviceName 为空退化为 NO_SCHEMA_RAW_HEX 误报缺描述集
   schemaName?: string;
   schemaVersion?: number;
   messageFullName?: string;

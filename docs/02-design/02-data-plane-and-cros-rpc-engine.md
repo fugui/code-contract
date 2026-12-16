@@ -1,16 +1,17 @@
 # 架构与活体契约治理 (`code-contract`) 数据面引擎与 CROS RPC 协议栈设计
 
 - **文档编号**：`02-data-plane-and-cros-rpc-engine.md`
-- **文档版本**：v1.13.0
-- **更新日期**：2026-12-09
+- **文档版本**：v1.14.0
+- **更新日期**：2026-12-16
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M66 已交付 (`✅ 已交付`)；**依据 `ADR-39` (`M67 ~ M69`) 新增 CROS 帧无损重封包与双端 `strict_mock_match` 契约**
-- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md) (v2.0.0)、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md) (v1.1.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 与 [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) (v0.2.0)
+- **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.1.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md) (v2.0.0)、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md) (v1.1.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 与 [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) (v0.2.0)
 
 ### 修订记录
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.14.0** | **2026-12-16** | **沉淀 CROS RPC `MNG` 握手枚举与 C 定长字符串 NUL 防御契约**：1. §1.3.3 补齐 `RPC_MNG_HEAD_S` 的 `CROS_ROLE_E` / `CROS_MNG_MSG_TYPE_E` 枚举、辅助映射函数与 0 字节载荷语义；2. §1.4 导出 `crosrpc.CString`（首个 `\x00` 截断 + 非法 UTF-8 替换），明确全仓库严禁使用 `bytes.TrimRight(..., "\x00")`；3. §3.2 补齐 `ScopedMockMatcher` 优先走 `crosrpc.ParsePacket`、`SanitizeReplayTaskResult` 字符串清洗、`/execute` `defer recover()` + `SaveErrorResult` 与起止结构化日志契约 |
 | **v1.13.0** | **2026-12-09** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M68`）补齐数据面无损重封包与双端严格 Mock 匹配契约**：1. 新增 §9 `pkg/crosrpc/rebuilder.go`（`RebuildReqFrame`、`RebuildRspFrame` V1~V4 状态码布局与多分片收敛、`SynthesizeMockPair` 精确字节规范），严格维持 `pkg/crosrpc` 零 `.pb` 依赖；2. 新增 §10 `agentproto.ReplayIngressItem.StrictMockMatch` 与 `ScopedMockMatcher.SetRecordStrictMatch` 按 `RecordID` 禁用 `seqQueue`/`globalFallback` 契约 |
 | **v1.12.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）校准传输层与控制信封术语边界**：保留 L0 字节/带宽语义「流量」，将降噪章节中的帧级用词校准为「源头 RPC 帧降噪」与「非采集控制信封」 |
 | **v1.11.0** | **2026-11-28** | **依据 [`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)（`M46`）补齐 Agent 数据面重放契约与探针守卫 (`D1` / `D5-2` / `P2-1`)**：1. §3.1/§3.2 正式定义结构化 `MockTraceEvent`、`ReplayItemDetail`（`RecordID`、`SeqNo`、`SNO`、`Status`、`LatencyUs`、`ActualRspHex`、`MockTrace`、`Error`）与 `ReplayTaskResultResp.Items`/`MockEvents`；2. §3.1 新增 `MsgTypeRspSeg` 多分片合并读取、单条 `TIMEOUT`/`EOF` 故障隔离与 TCP 注入连接重连重建，确保超时/取消/错误退出时仍完整返回已采集明细与 `ObservedEgressCalls`；3. 新增 `ebpf.Manager.IsProcessArmed` / `HasCapabilities` 探针就绪预检接口，缺口场景返回 `409 PROCESS_NOT_ARMED` 阻断无防护外泄重放 |
@@ -150,6 +151,9 @@ stateDiagram-v2
 
 相对于偏移 `24`：`usRole` (`0..1`)、`usType` (`2..3`)、`bRspResult` (`4..7`, 4B `BOOL`)、`acProcName[64]` (`8..71`)、`uiProcRet` (`72..75`)、`bSvrAuthorize` (`76..79`, 4B `BOOL`)、`ucEnCryption` (`80`)、`ucEnIntegrity` (`81`)、`ucCipherSuite` (`82`)、`aucReserved[5]` (`83..87`)。
 
+- **语义枚举与辅助映射**：`usRole` 对应 `CROS_ROLE_E`（`1 = CROS_ROLE_CLIENT`、`2 = CROS_ROLE_SERVER`）；`usType` 对应 `CROS_MNG_MSG_TYPE_E`（`0 = CROS_MNG_MSG_BASE_TYPE`、`1 = CROS_AUTHORIZE_CONN` 连接鉴权、`2 = CROS_AUTHORIZE_SVRNAME` 服务级鉴权、`3 = CROS_AUTHORIZE_API` API 级鉴权）。`pkg/crosrpc` 统一导出 `MsgTypeName(uint8)`、`MngRoleName(uint16)`、`MngTypeName(uint16)`；
+- **0 字节业务载荷契约**：`ucMsgType = 5 (RPC_MSG_TYPE_MNG)` 且 `usType = 1 (CROS_AUTHORIZE_CONN)` 为 TCP 连接鉴权握手帧（请求 `bRspResult = false`、应答 `bRspResult = true`），业务载荷恒为 0 字节且无 `ServiceName`/`Operation`，非 Protobuf 业务报文，下游解码/解剖须归类为 `MNG` / `MNG_RAW`。
+
 #### 1.3.4 扩展头链式解析器 (`24 + sessionHeadLen .. 24 + commHead.HeadLen`)
 
 当 `commHead.HeadLen > sessionHeadLen` 时，对剩余头部切片循环读取：
@@ -198,7 +202,12 @@ type ParsedPacket struct {
 
 // SplitFrames 按 CROS RPC 24B 公共头 ("CSE.TCP" + 24 + uiLength) 无损切分连续拼接的多段帧切片
 func SplitFrames(concatenated []byte) ([][]byte, error)
+
+// CString 读取以 NUL 结尾的 C 定长字符数组：截断至首个 \x00，并将非法 UTF-8 序列替换为 U+FFFD
+func CString(b []byte) string
 ```
+
+* **`CString` 零终止截断与全仓库红线**：现网 DOPHI C++ 组包填充定长 `CHAR[64]`（如 `ascServiceName`、`ascOperation`、`acProcName`）时不会预清零数组，`\x00` 后常残留历史栈/日志脏字节；全仓库所有从 CROS 帧读取定长字符数组的路径**必须统一调用 `crosrpc.CString`**（基于 `bytes.IndexByte(b, 0)` 截断至首个 NUL 并清理非法 UTF-8），**严禁使用 `bytes.TrimRight(..., "\x00")`**（会保留首个 NUL 后的脏字节并将 `\u0000` 带入 JSON，触发 PostgreSQL `SQLSTATE 22P05`）。
 
 * **`StreamFramer` SIMD 滑窗扫描与原地缓冲紧缩（[`ADR-11`](../05-adr/11-single-process-bidirectional-capture-and-recording-ux-adr.md)）**：
   在全出站透明代理模式下，`StreamFramer` 可能旁路扫描完全不含 CROS RPC 报文的非目标 TCP 流（如 PostgreSQL/MySQL/Redis/HTTP）。`Write` 状态机采用 `bytes.Index(f.buf, magicPrefixBytes)` SIMD 加速定位 `"CSE.TCP"`：若未命中，仅保留末尾最多 `6` 字节潜在前缀片段并调用 `copy(f.buf, tail); f.buf = f.buf[:len(tail)]` 原地紧缩（当底层 `cap(f.buf) > 8192` 且 `len(f.buf) <= 6` 时重新收敛回 `8KB` 切片，彻底杜绝 `f.buf = f.buf[1:]` 逐字节递进导致的底层数组钉死与 CPU 空转）。
@@ -471,6 +480,11 @@ flowchart TD
     ConsumeGlobal --> Heal
     Heal --> Send["写回 Mock 连接并记录 MockHit 明细"]
 ```
+
+2. **解析一致性、结果字符串清洗与执行器 Panic 兜底**：
+   - `ScopedMockMatcher.MatchAndHealWithDstTag` 必须优先调用 `crosrpc.ParsePacket(liveReq)` 单一权威解析提取 `reqType`、`ServiceName`、`Operation` 与 `PayloadOffset`（仅在兼容非标最小帧的回退路径中使用 `crosrpc.CString` 截断）；
+   - Agent `ReplayExecutor.GetResult` 统一执行 `SanitizeReplayTaskResult`，递归清除 `Items`、`MockEvents`、`ObservedEgressCalls`、`CSGSandboxReport` 等所有字符串字段中的 `\x00` 及非法 UTF-8 序列，确保跨版本组合（新 Agent + 旧 Server 或反之）下发/上报均不携带 NUL；
+   - Agent `/agent/v1/replays/execute` 异步执行协程必须包裹 `defer recover()`，一旦发生 panic 或未捕获错误立即调用 `ReplayExecutor.SaveErrorResult` 写入 `ERROR` 终态，并在入口与出口打印含 `task_id`、`strategy`、`elapsed_ms`、`mock_hit`、`mock_miss` 的结构化日志，防止执行器异常退出导致控制面轮询无限挂起。
 
 ### 3.3 基于 `RspLayout` 表驱动的原地二进制自愈覆写 (`HealResponseFrames`)
 

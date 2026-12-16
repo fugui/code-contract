@@ -1,8 +1,8 @@
 # RPC 离线回放实操指南
 
 - **文档编号**：`03-rpc-replay-operations-guide.md`
-- **文档版本**：v2.0.0
-- **编制日期**：2026-12-08
+- **文档版本**：v2.1.0
+- **编制日期**：2026-12-08（2026-12-16 修订：补充噪音过滤导致 `MOCK_MISS` 与任务滞留 `INJECTING` 的排查方法）
 - **归属阶段**：阶段四：交付验证与运维指南
 - **关联基线**：[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)、[`ADR-34`](../05-adr/34-runtime-service-instance-naming-convention-adr.md)、[`ADR-37`](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)、[`03-csg-bind-addr-protocol-reference.md`](../07-references/03-csg-bind-addr-protocol-reference.md)
 
@@ -225,7 +225,8 @@ export SWP_CSG_TRANSPORT=tcp
 | **`409 WAITING_PROC`** | Agent 在验证机上没匹配到运行中的目标进程。 | 确认被测进程已启动，且在 **「Agent 与进程」** 中配置的进程名、命令行特征或租户路径无误。 |
 | **`409 CSG_SERVICE_ALREADY_PUBLISHED`** | 使用 `PUB_STUB` 时，真实 `csg_server` 上仍有在线下游实例。 | 停掉真实下游进程使在线实例数为 0，或改用 `MOCK_SERVER` 策略。 |
 | **`409 AMBIGUOUS_TARGET`** | 目标环境下匹配到多个同前缀服务实例。 | 在弹窗下方自动展开的候选实例列表中直接点选目标实例并一键重试。 |
-| **`MOCK_MISS` / 下游调用超时** | 录制批次缺少对应 `EGRESS` 记录，或本次请求参数变更未命中规则。 | 确认录制批次内含同批 `EGRESS` 基线；打开报告抽屉中的 MockTrace 查看未命中的服务、方法及参数差异。 |
+| **`MOCK_MISS` / 下游调用超时** | 录制批次缺少对应 `EGRESS` 记录，或开启噪音过滤规则（`noise_exclude_rules`）把该下游服务的 `EGRESS` 记录全量滤除（`EGRESS = 0`），或本次请求参数变更未命中规则。 | 确认录制批次内含同批 `EGRESS` 基线；检查录制会话的噪音过滤规则是否误滤该必须下游（如有需要请取消排除后重录）；打开报告抽屉中的 MockTrace 查看未命中的服务、方法及参数差异。 |
+| **重放任务长期停留在 `INJECTING` 无结果 / 前端持续转圈** | 可能是 Agent 执行器仍在运行、发生未捕获异常，或旧版 Agent/Server 未清洗 C++ 定长字段 `\x00` 尾字节导致控制面写入 PostgreSQL `jsonb`/`text` 触发 `SQLSTATE 22P05`（`\u0000 cannot be converted to text`）失败。 | 1. 在验证机执行 `curl http://127.0.0.1:<agent_port>/agent/v1/replays/<task_id>/result` 确认 Agent 侧是否已产出结果；<br>2. 检查控制面数据库日志（如 `slow_sql.log`）是否出现 `22P05` 报错，若出现则升级 Agent 与 Server（含 `crosrpc.CString` 首 NUL 截断与双端 JSONB 清洗 + fail-closed 收敛）；<br>3. 重启 Server 时会自动通过 `ReconcileStaleTasks` 将超过 `timeout_ms + 60s` 的滞留 `ARMED`/`INJECTING` 任务收敛为 `FAILED` 并释放租约。 |
 | **Agent 找不到 `csg_server`** | 环境的 `csg_server` 不在默认 `31800~31900` 端口段。 | 启动 Agent 时显式加上 `--csg-addr <ip>:<port>`（或环境变量 `CONTRACT_AGENT_CSG_ADDR`）。 |
 
 ---
