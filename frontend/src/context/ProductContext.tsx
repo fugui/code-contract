@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { useScopeParams } from '../hooks/useModulePath';
-import { useInRouterContext } from 'react-router-dom';
+import { useInRouterContext, useLocation } from 'react-router-dom';
 import { AUTH_TOKEN_KEY } from '@code/common';
 import { activatePool } from './poolStore';
 import { productParams } from './versionScope';
@@ -55,6 +55,7 @@ const RouterProductParamSync: React.FC<{
   onUrlProductDetected: (productId: number) => boolean;
 }> = ({ activeProductId, onUrlProductDetected }) => {
   const [searchParams, setSearchParams] = useScopeParams();
+  const { pathname, key: locationKey } = useLocation();
   const urlPid = parseValidProductId(searchParams.get('product_id'));
 
   const initializedRef = useRef(false);
@@ -95,7 +96,7 @@ const RouterProductParamSync: React.FC<{
     if (action.type === 'sync_url_from_state') {
       writeUrlProductId(action.productId);
     }
-  }, [activeProductId, urlPid, onUrlProductDetected, searchParams, setSearchParams]);
+  }, [pathname, locationKey, activeProductId, urlPid, onUrlProductDetected, searchParams, setSearchParams]);
 
   return null;
 };

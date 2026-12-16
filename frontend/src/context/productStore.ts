@@ -85,6 +85,10 @@ export function resolveProductParamSyncAction(
       : { type: 'noop' };
   }
 
+  if (urlProductId === null && activeProductId !== null) {
+    return { type: 'sync_url_from_state', productId: activeProductId };
+  }
+
   return { type: 'noop' };
 }
 

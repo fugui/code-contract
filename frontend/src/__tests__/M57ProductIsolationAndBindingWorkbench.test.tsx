@@ -723,5 +723,28 @@ describe('M57 Product Isolation, Read-Only CodeBench SSOT & N:M Binding Workbenc
         pendingUrlProductId: null,
       })
     ).toEqual({ type: 'noop' });
+
+    // 7. 路由重定向或无参数导航后 URL 仍缺失 product_id（prevUrlProductId=null, urlProductId=null）时必须持续回填，避免契约页卡死
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 5,
+        prevUrlProductId: null,
+        urlProductId: null,
+        pendingUrlProductId: 5,
+      })
+    ).toEqual({ type: 'sync_url_from_state', productId: 5 });
+
+    expect(
+      resolveProductParamSyncAction({
+        initialized: true,
+        prevActiveProductId: 5,
+        activeProductId: 5,
+        prevUrlProductId: null,
+        urlProductId: null,
+        pendingUrlProductId: null,
+      })
+    ).toEqual({ type: 'sync_url_from_state', productId: 5 });
   });
 });

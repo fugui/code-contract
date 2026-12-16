@@ -88,6 +88,7 @@ function ProductVersions({ pid }: { pid: number }) {
   const toast = useToast();
   const confirmDialog = useConfirm();
   const [params, setParams] = useScopeParams();
+  const { pathname, key: locationKey } = useLocation();
   const [data, setData] = useState<VersionList>();
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -116,7 +117,7 @@ function ProductVersions({ pid }: { pid: number }) {
     if (selected && params.has('product_id') && !params.has('version_id')) {
       setParams(versionParams(params, selected), { replace: true });
     }
-  }, [params, setParams, selected]);
+  }, [pathname, locationKey, params, setParams, selected]);
 
   if (failed) return <button type="button" className="btn btn-secondary" onClick={() => setRefresh(refresh + 1)}>重试加载版本</button>;
   if (!data) return null;
