@@ -32,6 +32,10 @@ export interface StageReconcilePaneProps {
   isAdmin: boolean;
   locked: boolean;
   poolProgress: PoolReconcileProgressEventPayload | null;
+  focusSubTab?: {
+    subTab: 'conflicts' | 'auto_fixes' | 'quarantined' | 'harvested';
+    seq: number;
+  } | null;
   onRefresh: () => void;
   initialReconcileResp?: PoolReconcileResponse | null;
   initialSubTab?: 'conflicts' | 'auto_fixes' | 'quarantined' | 'harvested';
@@ -42,6 +46,7 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
   isAdmin,
   locked,
   poolProgress,
+  focusSubTab,
   onRefresh,
   initialReconcileResp = null,
   initialSubTab = 'conflicts',
@@ -72,9 +77,20 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
   };
 
   useEffect(() => {
+    if (!focusSubTab) return;
+    setSubTab(focusSubTab.subTab);
+  }, [focusSubTab]);
+
+  useEffect(() => {
     if (initialReconcileResp !== null) return;
     void loadLatestRun();
-  }, [initialReconcileResp, overview?.stage3.latest_run?.id, overview?.stage3.latest_run?.status]);
+  }, [
+    initialReconcileResp,
+    overview?.stage3.latest_run?.id,
+    overview?.stage3.latest_run?.status,
+    overview?.latest_pipeline_run?.id,
+    overview?.latest_pipeline_run?.status,
+  ]);
 
   const handleRunReconcile = async () => {
     if (!isAdmin || locked) return;
@@ -296,6 +312,39 @@ export const StageReconcilePane: React.FC<StageReconcilePaneProps> = ({
           </span>
         </div>
       )}
+
+      {reconcileResp?.run &&
+        (reconcileResp.run.status === 'FAILED' ||
+          Boolean(reconcileResp.run.error_message) ||
+          quarantined.length > 0) && (
+          <div
+            className={`ppipe-alert ${
+              reconcileResp.run.status === 'FAILED' ? 'ppipe-alert--danger' : 'ppipe-alert--warning'
+            }`}
+            data-testid="stage3-reconcile-status-banner"
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertTriangle size={15} />
+              <span>
+                {reconcileResp.run.status === 'FAILED'
+                  ? `全池收敛失败 #${reconcileResp.run.id}：${
+                      reconcileResp.run.error_message || '无可用可编译文件'
+                    }`
+                  : reconcileResp.run.error_message ||
+                    `本次全池收敛已隔离 ${quarantined.length} 个异常文件，其余文件继续进入阶段 ④ 编译发布。`}
+              </span>
+            </div>
+            {quarantined.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setSubTab('quarantined')}
+              >
+                查看异常隔离清单 ({quarantined.length})
+              </button>
+            )}
+          </div>
+        )}
 
       <div className="ppipe-kpi-grid">
         <div className="ppipe-kpi-item">

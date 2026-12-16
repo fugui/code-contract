@@ -115,7 +115,7 @@ func rebuildVersionDir(db *gorm.DB, st config.StorageSection, pid, vid uint) err
 				if err := write(filepath.Join("clean", sub, slug), clean, f.StageBContentText); err != nil {
 					return err
 				}
-				if !f.IsExternalCopy {
+				if !f.IsExternalCopy && f.PipelineStatus != models.ProtoPipelineQuarantined {
 					if err := write("workspace", f.FilePath, f.ContentText); err != nil {
 						return err
 					}

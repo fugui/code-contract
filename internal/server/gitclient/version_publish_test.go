@@ -397,3 +397,168 @@ service Other {rpc Use(example.Req) returns (example.Rsp);}`}})
 		t.Fatal(count, err)
 	}
 }
+
+func TestVersionBestEffort_SkipMissingRepo(t *testing.T) {
+	db, st, req, remote := versionFixture(t)
+	runGitFixtureCmd(t, remote, "update-ref", "refs/heads/target", "main~3")
+
+	var group models.PlatformArchElement
+	if err := db.Where("type=?", models.ArchElemTypeGroup).First(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	missingRepo := models.Repository{
+		Name:     "missing-git",
+		URL:      filepath.Join(t.TempDir(), "does-not-exist.git"),
+		IsActive: true,
+		Branch:   "target",
+	}
+	if err := db.Create(&missingRepo).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&group).Update("repo_id", missingRepo.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ExecuteVersionPipeline(t.Context(), db, st, req)
+	if err != nil {
+		t.Fatalf("预期跳过缺失 Git 仓后其余仓编译成功，实际失败: %v", err)
+	}
+	if res.Pipeline == nil || res.Pipeline.Status != models.PipelineRunStatusCompleted {
+		t.Fatalf("expected COMPLETED pipeline, got %+v", res.Pipeline)
+	}
+	if !strings.Contains(res.Pipeline.ErrorMessage, "阶段 ① 跳过 1 个异常仓库") {
+		t.Fatalf("expected pipeline warning about skipped repo, got %q", res.Pipeline.ErrorMessage)
+	}
+	if res.Sync == nil || res.Sync.Status != models.SyncJobStatusPartialFailed || res.Sync.HasProtoCount != 1 || res.Sync.FailedCount != 1 {
+		t.Fatalf("unexpected sync job metrics: %+v", res.Sync)
+	}
+	if res.Publish == nil || res.Publish.PublishedCount != 1 {
+		t.Fatalf("expected 1 published bundle, got %+v", res.Publish)
+	}
+	var opCnt int64
+	if err := db.Model(&models.ProtoOperation{}).Where("version_id = ? AND is_active = true", req.VersionID).Count(&opCnt).Error; err != nil || opCnt != 1 {
+		t.Fatalf("expected 1 active operation, got %d err=%v", opCnt, err)
+	}
+}
+
+func TestVersionBestEffort_QuarantineBadFilesAndKeepHealthy(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	a, err := models.SeedTestProductTree(db, "BESTEFFORT", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const goodProto = `syntax="proto3"; package good.v1;
+message GoodReq { string name=1; }
+message GoodRsp { bool ok=1; }
+service GoodSvc { rpc Ping(GoodReq) returns(GoodRsp); }`
+	remote := createBareGitRepoWithCommits(t, "target", []map[string]string{
+		{
+			"pg/good.proto":       goodProto,
+			"pg/bad_syntax.proto": "syntax=;",
+			"pg/bad_import.proto": `syntax="proto3"; import "missing_dep.proto"; message Broken { Missing m=1; }`,
+		},
+	})
+	p := models.Repository{Name: "mixed", URL: remote, IsActive: true, Branch: "target"}
+	if err = db.Create(&p).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Model(&a.Module).Update("repo_id", p.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	v, err := models.ResolveProductVersion(db, a.Product.ID, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Model(&v).Update("target_branch", "target").Error; err != nil {
+		t.Fatal(err)
+	}
+	st := config.StorageSection{Root: t.TempDir(), PrivateRefFetchEnabled: true}
+	req := VersionRunRequest{
+		SyncAllRequest: SyncAllRequest{ProductID: a.Product.ID, VersionID: v.ID, CachePolicy: "FETCH_MISSING", TriggeredBy: "tester"},
+		Action:         "RUN",
+	}
+
+	res, err := ExecuteVersionPipeline(t.Context(), db, st, req)
+	if err != nil {
+		t.Fatalf("预期隔离坏文件后健康契约发布成功，实际失败: %v", err)
+	}
+	if res.Pipeline == nil || res.Pipeline.Status != models.PipelineRunStatusCompleted {
+		t.Fatalf("expected COMPLETED pipeline, got %+v", res.Pipeline)
+	}
+	if !strings.Contains(res.Pipeline.ErrorMessage, "阶段 ② 隔离") || !strings.Contains(res.Pipeline.ErrorMessage, "阶段 ③ 收敛跳过异常继续") {
+		t.Fatalf("expected stage 2 & 3 warnings, got %q", res.Pipeline.ErrorMessage)
+	}
+	if res.Publish == nil || res.Publish.PublishedCount != 1 {
+		t.Fatalf("expected 1 published bundle, got %+v", res.Publish)
+	}
+
+	var files []models.ProtoFile
+	if err = db.Where("is_deleted = false").Order("repo_file_path ASC").Find(&files).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 3 {
+		t.Fatalf("expected 3 proto files persisted, got %d", len(files))
+	}
+	statusByPath := map[string]models.ProtoFile{}
+	for _, f := range files {
+		statusByPath[f.RepoFilePath] = f
+	}
+	if statusByPath["pg/good.proto"].PipelineStatus != models.ProtoPipelineNormalized {
+		t.Fatalf("expected pg/good.proto NORMALIZED, got %+v", statusByPath["pg/good.proto"])
+	}
+	if statusByPath["pg/bad_syntax.proto"].PipelineStatus != models.ProtoPipelineQuarantined || statusByPath["pg/bad_syntax.proto"].QuarantineStage != models.ProtoQuarantineStageNormalize {
+		t.Fatalf("expected pg/bad_syntax.proto QUARANTINED at NORMALIZE, got %+v", statusByPath["pg/bad_syntax.proto"])
+	}
+	if statusByPath["pg/bad_import.proto"].PipelineStatus != models.ProtoPipelineQuarantined || statusByPath["pg/bad_import.proto"].QuarantineStage != models.ProtoQuarantineStageReconcileR8 {
+		t.Fatalf("expected pg/bad_import.proto QUARANTINED at RECONCILE_R8, got %+v", statusByPath["pg/bad_import.proto"])
+	}
+
+	poolDir := st.GetVersionProtosDir(a.Product.ID, v.ID)
+	if _, statErr := os.Stat(filepath.Join(poolDir, "workspace", statusByPath["pg/good.proto"].FilePath)); statErr != nil {
+		t.Fatalf("expected good.proto in workspace: %v", statErr)
+	}
+	for _, bad := range []string{"pg/bad_syntax.proto", "pg/bad_import.proto"} {
+		if _, statErr := os.Stat(filepath.Join(poolDir, "workspace", statusByPath[bad].FilePath)); !os.IsNotExist(statErr) {
+			t.Fatalf("quarantined file %s must not be exported to workspace", bad)
+		}
+	}
+}
+
+func TestVersionBestEffort_AllFailedPreservesActivePool(t *testing.T) {
+	db, st, req, remote := versionFixture(t)
+	runGitFixtureCmd(t, remote, "update-ref", "refs/heads/target", "main~3")
+	res, err := ExecuteVersionPipeline(t.Context(), db, st, req)
+	if err != nil || res.Publish == nil || res.Publish.PublishedCount != 1 {
+		t.Fatalf("initial publish failed: %v %+v", err, res)
+	}
+	vBefore, err := models.ResolveProductVersion(db, req.ProductID, req.VersionID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 所有文件语法错误
+	runGitFixtureCmd(t, remote, "update-ref", "refs/heads/target", "main")
+	if _, err := ExecuteVersionPipeline(t.Context(), db, st, req); err == nil {
+		t.Fatal("expected failure when all files are quarantined")
+	}
+
+	// 所有仓库不存在
+	if err := db.Model(&models.Repository{}).Where("id > 0").Update("url", filepath.Join(t.TempDir(), "missing.git")).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecuteVersionPipeline(t.Context(), db, st, req); err == nil {
+		t.Fatal("expected failure when all repos fail collection")
+	}
+
+	vAfter, err := models.ResolveProductVersion(db, req.ProductID, req.VersionID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vAfter.ActiveFingerprint != vBefore.ActiveFingerprint {
+		t.Fatalf("active fingerprint changed on total failure: %s -> %s", vBefore.ActiveFingerprint, vAfter.ActiveFingerprint)
+	}
+	var opCnt int64
+	if err := db.Model(&models.ProtoOperation{}).Where("version_id = ? AND is_active = true", req.VersionID).Count(&opCnt).Error; err != nil || opCnt != 1 {
+		t.Fatalf("expected active operation preserved, got %d err=%v", opCnt, err)
+	}
+}

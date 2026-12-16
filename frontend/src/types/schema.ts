@@ -1526,6 +1526,7 @@ export interface PoolReconcileProgressEventPayload {
   stage: string;
   status: string;
   message: string;
+  error_message?: string;
   service_count: number;
   closure_count: number;
   auto_fix_count: number;
@@ -1769,6 +1770,7 @@ export interface PublishProgressEventPayload {
   stage: string;
   status: string;
   message: string;
+  error_message?: string;
   total_bundles: number;
   processed_bundles: number;
   published_count: number;

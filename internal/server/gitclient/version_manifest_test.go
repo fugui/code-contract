@@ -71,8 +71,8 @@ func TestVersionManifest(t *testing.T) {
 	req.CachePolicy = "CACHE_ONLY"
 	req.InputFingerprint = ""
 	job, err = RunVersionCollection(ctx, db, st, req)
-	if err == nil || job.NoCacheCount != 1 || job.Status == "COMPLETED" {
-		t.Fatalf("不能离线回退 %+v %v", job, err)
+	if err != nil || job.NoCacheCount != 1 || job.Status != models.SyncJobStatusPartialFailed {
+		t.Fatalf("预期部分无缓存跳过并标记 PARTIAL_FAILED %+v %v", job, err)
 	}
 }
 func TestCollectionCompleteness(t *testing.T) {

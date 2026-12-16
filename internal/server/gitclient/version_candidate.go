@@ -178,42 +178,40 @@ func (x *versionRun) normalize(ctx context.Context, item *VersionInput, res *Col
 	raw := map[string][]byte{}
 	var paths []string
 	for _, f := range res.Files {
+		if f.Status == models.ProtoPipelineQuarantined {
+			continue
+		}
 		paths = append(paths, f.RepoFilePath)
 		raw[f.RepoFilePath] = f.Content
 	}
 	doc := &x.manifest.doc
 	norm := NewRuleBasedNormalizer(doc)
 	rules := norm.resolveRepoRules(repo)
-	mapped, collisions, err := MapAndValidateIntraRepoPathsWithPG(paths, rules.stripPrefixes, rules.pathRewrites, rules.stripPGSegment)
-	if err != nil {
-		return err
-	}
-	if len(collisions) != 0 {
-		return errors.New("清洗路径冲突")
-	}
-	out, err := norm.Normalize(ctx, NormalizeInput{Repo: repo, Files: raw, AuxConfigJSON: BuildEffectiveRepoAuxJSON(repo, doc)})
-	if err != nil {
-		return err
+	mapped := map[string]string{}
+	collidingPaths := map[string]string{}
+	var out NormalizeOutput
+	if len(paths) > 0 {
+		var collisions []IntraRepoPathCollision
+		var err error
+		mapped, collisions, err = MapAndValidateIntraRepoPathsWithPG(paths, rules.stripPrefixes, rules.pathRewrites, rules.stripPGSegment)
+		if err != nil {
+			return err
+		}
+		for _, col := range collisions {
+			for _, sp := range col.SourcePaths {
+				collidingPaths[sp] = fmt.Sprintf("INTRA_REPO_PATH_CONFLICT: 映射路径 %s 冲突", col.MappedPath)
+			}
+		}
+		out, err = norm.Normalize(ctx, NormalizeInput{Repo: repo, Files: raw, AuxConfigJSON: BuildEffectiveRepoAuxJSON(repo, doc)})
+		if err != nil {
+			return err
+		}
 	}
 	var imports []string
 	grouped := map[uint64][]AnalyzedInputFile{}
 	explicit := len(rules.stripPrefixes) > 0 || len(rules.pathRewrites) > 0
 	for _, f := range res.Files {
 		p := f.RepoFilePath
-		nf, ok := out.Files[p]
-		if !ok {
-			return fmt.Errorf("%s 未清洗", p)
-		}
-		for _, d := range nf.Diagnostics {
-			if d.Severity == "ERROR" {
-				return fmt.Errorf("%s 清洗失败 %s", p, d.RuleID)
-			}
-		}
-		gate := ParseProtoSyntaxOnly(p, nf.CleanContent)
-		if !gate.Passed {
-			return fmt.Errorf("%s 语法校验失败", p)
-		}
-		imports = append(imports, gate.Imports...)
 		var b models.GitProtoBundle
 		for i := range bundles {
 			_, match, err := MatchBundleForRepoPath(&bundles[i], p)
@@ -224,9 +222,90 @@ func (x *versionRun) normalize(ctx context.Context, item *VersionInput, res *Col
 				b = bundles[i]
 			}
 		}
-		if b.ID == 0 {
-			return fmt.Errorf("%s 未匹配 Bundle", p)
+		quarantineInput := func(stage, reason string, cleanBytes []byte, cleanSHA string, lineMap map[int]int, isUSvc bool, cleanRel string) {
+			if cleanRel == "" {
+				cleanRel = mapped[p]
+			}
+			if cleanRel == "" {
+				cleanRel = NormalizeLogicalPath(p, rules.stripPGSegment)
+			}
+			logicalPath := p
+			if explicit && cleanRel != "" {
+				logicalPath = cleanRel
+			}
+			logicalPath = NormalizeLogicalPath(logicalPath, rules.stripPGSegment)
+			item.inputs = append(item.inputs, PoolFileInput{
+				GitRepoID:          repo.ID,
+				RepoName:           repo.Name,
+				SubsystemSlug:      repo.SubsystemSlug,
+				BundleID:           b.ID,
+				Category:           b.Category,
+				RepoFilePath:       p,
+				CleanRelPath:       cleanRel,
+				LogicalPath:        logicalPath,
+				HasExplicitMapping: explicit,
+				Content:            string(cleanBytes),
+				StageBContent:      string(cleanBytes),
+				RawContent:         string(f.Content),
+				ContentSHA256:      cleanSHA,
+				RawBlobSHA:         f.RawBlobSHA,
+				LineMap:            lineMap,
+				IsUServiceSource:   isUSvc,
+				PipelineStatus:     models.ProtoPipelineQuarantined,
+				QuarantineStage:    stage,
+				StatusReason:       reason,
+			})
 		}
+
+		if f.Status == models.ProtoPipelineQuarantined {
+			stage := f.QuarantineStage
+			if stage == "" {
+				stage = models.ProtoQuarantineStageCollect
+			}
+			reason := f.StatusReason
+			if reason == "" {
+				reason = "COLLECT_QUARANTINED: 采集阶段隔离"
+			}
+			quarantineInput(stage, reason, f.Content, "", nil, false, "")
+			continue
+		}
+		if reason, collided := collidingPaths[p]; collided {
+			quarantineInput(models.ProtoQuarantineStageNormalize, reason, f.Content, "", nil, false, "")
+			continue
+		}
+		var nf *NormalizedFileResult
+		if found, ok := out.Files[p]; ok {
+			nf = &found
+		}
+		if nf == nil {
+			quarantineInput(models.ProtoQuarantineStageNormalize, fmt.Sprintf("FILE_QUARANTINED: %s 未产出清洗结果", p), f.Content, "", nil, false, "")
+			continue
+		}
+		var normErrReason string
+		for _, d := range nf.Diagnostics {
+			if d.Severity == "ERROR" {
+				normErrReason = fmt.Sprintf("FILE_QUARANTINED: %s (%s)", d.RuleID, d.Message)
+				break
+			}
+		}
+		if normErrReason != "" {
+			quarantineInput(models.ProtoQuarantineStageNormalize, normErrReason, nf.CleanContent, nf.CleanSHA256, nf.LineMap, nf.IsUServiceSource, nf.CleanRelPath)
+			continue
+		}
+		gate := ParseProtoSyntaxOnly(p, nf.CleanContent)
+		if !gate.Passed {
+			reason := gate.ErrorSummary
+			if reason == "" {
+				reason = "语法校验失败"
+			}
+			quarantineInput(models.ProtoQuarantineStageNormalize, "PARSE_FAILED: "+reason, nf.CleanContent, nf.CleanSHA256, nf.LineMap, nf.IsUServiceSource, nf.CleanRelPath)
+			continue
+		}
+		if b.ID == 0 {
+			quarantineInput(models.ProtoQuarantineStageNormalize, fmt.Sprintf("BUNDLE_UNMATCHED: %s 未匹配契约包", p), nf.CleanContent, nf.CleanSHA256, nf.LineMap, nf.IsUServiceSource, nf.CleanRelPath)
+			continue
+		}
+		imports = append(imports, gate.Imports...)
 		clean := nf.CleanRelPath
 		if clean == "" {
 			clean = mapped[p]
@@ -265,7 +344,7 @@ func (x *versionRun) normalize(ctx context.Context, item *VersionInput, res *Col
 		mapping, _ := InferLogicalPathsAndIncludeDirs(b, grouped[b.ID], imports)
 		for i := range item.inputs {
 			f := &item.inputs[i]
-			if f.BundleID != b.ID {
+			if f.PipelineStatus == models.ProtoPipelineQuarantined || f.BundleID != b.ID {
 				continue
 			}
 			if path := mapping[f.LogicalPath]; path != "" {
@@ -407,6 +486,15 @@ func (x *versionRun) collect(ctx context.Context, prev *candidateInput) error {
 		return err
 	}
 	x.input.Manifest = *m
+	stage2Quarantined := 0
+	for _, in := range x.input.Inputs {
+		if in.PipelineStatus == models.ProtoPipelineQuarantined {
+			stage2Quarantined++
+		}
+	}
+	if stage2Quarantined > 0 {
+		x.warn(fmt.Sprintf("阶段 ② 隔离 %d 个语法/清洗异常文件，其余文件继续参与编译", stage2Quarantined))
+	}
 	if err := checkCollectionComplete(job); err != nil {
 		if slices.ContainsFunc(m.Items, func(i VersionInput) bool { return i.stale }) {
 			return errors.Join(err, ErrInputChanged)
@@ -414,7 +502,11 @@ func (x *versionRun) collect(ctx context.Context, prev *candidateInput) error {
 		if len(problems) == 0 {
 			return err
 		}
-		return fmt.Errorf("%w: %s", err, problems[0].Error)
+		if job.TotalRepos > 0 && job.HasProtoCount == 0 && job.NoProtoCount == 0 && len(x.input.Inputs) == 0 {
+			return fmt.Errorf("%w: 全部 %d 个仓库无法采集（%s: %s）", err, job.TotalRepos, problems[0].RepoName, problems[0].Error)
+		}
+		x.warn(fmt.Sprintf("阶段 ① 跳过 %d 个异常仓库（缺少缓存 %d，失败 %d，示例：%s: %s）",
+			len(problems), job.NoCacheCount, job.FailedCount, problems[0].RepoName, problems[0].Error))
 	}
 	return nil
 }

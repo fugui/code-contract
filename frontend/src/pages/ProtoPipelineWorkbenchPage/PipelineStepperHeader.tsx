@@ -1,6 +1,7 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Lock, Play, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Lock, Play, RefreshCw, XCircle } from 'lucide-react';
 import type {
+  GitRepoProtoStatus,
   PipelineLockHolderDTO,
   PipelineOverviewDTO,
   PipelineProgressEventPayload,
@@ -8,9 +9,16 @@ import type {
 
 export type PipelineStageKey = 'collect' | 'normalize' | 'reconcile' | 'publish';
 
+export interface PipelineJumpOptions {
+  collectStatus?: '' | GitRepoProtoStatus;
+  reconcileSubTab?: 'conflicts' | 'auto_fixes' | 'quarantined' | 'harvested';
+  publishStatusFilter?: string;
+}
+
 export interface PipelineStepperHeaderProps {
   activeStage: PipelineStageKey;
   onSelectStage: (stage: PipelineStageKey) => void;
+  onJumpToStage?: (stage: PipelineStageKey, opts?: PipelineJumpOptions) => void;
   overview: PipelineOverviewDTO | null;
   lockHolder: PipelineLockHolderDTO | null;
   pipelineProgress: PipelineProgressEventPayload | null;
@@ -54,9 +62,35 @@ const STAGE_ITEMS: Array<{
   },
 ];
 
+function mapCurrentStageToStep(currentStage?: string): PipelineStageKey {
+  switch (currentStage) {
+    case 'COLLECT_NORMALIZE':
+      return 'collect';
+    case 'RECONCILE':
+      return 'reconcile';
+    case 'PUBLISH':
+    default:
+      return 'publish';
+  }
+}
+
+function formatCurrentStageLabel(currentStage?: string): string {
+  switch (currentStage) {
+    case 'COLLECT_NORMALIZE':
+      return '阶段 ①/② 仓库拉取与清洗';
+    case 'RECONCILE':
+      return '阶段 ③ 全池依赖收敛';
+    case 'PUBLISH':
+      return '阶段 ④ 拓扑编译与发布';
+    default:
+      return currentStage || '流水线执行';
+  }
+}
+
 export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
   activeStage,
   onSelectStage,
+  onJumpToStage,
   overview,
   lockHolder,
   pipelineProgress,
@@ -82,6 +116,62 @@ export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
   };
 
   const locked = Boolean(lockHolder);
+
+  const latestRun = React.useMemo(() => {
+    const ovRun = overview?.latest_pipeline_run;
+    if (pipelineProgress && pipelineProgress.pipeline_run_id >= (ovRun?.id ?? 0)) {
+      return {
+        id: pipelineProgress.pipeline_run_id,
+        status: pipelineProgress.status,
+        current_stage: pipelineProgress.current_stage,
+        error_message: pipelineProgress.error_message,
+        message: pipelineProgress.message,
+      };
+    }
+    if (ovRun) {
+      return {
+        id: ovRun.id,
+        status: ovRun.status,
+        current_stage: ovRun.current_stage,
+        error_message: ovRun.error_message,
+        message: undefined,
+      };
+    }
+    return null;
+  }, [overview?.latest_pipeline_run, pipelineProgress]);
+
+  const noCacheCount = overview?.stage1.no_local_cache_count ?? 0;
+  const syncFailedCount = overview?.stage1.sync_failed_count ?? 0;
+  const skippedRepoCount = noCacheCount + syncFailedCount;
+  const stage2QuarantinedCount = overview?.stage2.quarantined_count ?? 0;
+  const stage3QuarantinedCount = overview?.stage3.quarantined_count ?? 0;
+  const stage4FailedCount = overview?.stage4.latest_run?.failed_count ?? 0;
+
+  const isFailedRun = latestRun?.status === 'FAILED';
+  const hasPartialWarnings = Boolean(
+    latestRun &&
+      (latestRun.status === 'COMPLETED' || latestRun.status === 'PARTIAL_BLOCKED') &&
+      (latestRun.error_message ||
+        skippedRepoCount > 0 ||
+        stage3QuarantinedCount > 0 ||
+        stage4FailedCount > 0)
+  );
+
+  const handleLocateFailure = (stageKey: PipelineStageKey) => {
+    if (onJumpToStage) {
+      if (stageKey === 'collect') {
+        onJumpToStage('collect', {
+          collectStatus: syncFailedCount > 0 ? 'SYNC_FAILED' : 'NO_LOCAL_CACHE',
+        });
+      } else if (stageKey === 'reconcile') {
+        onJumpToStage('reconcile', { reconcileSubTab: 'quarantined' });
+      } else {
+        onJumpToStage('publish', { publishStatusFilter: 'FAILED' });
+      }
+      return;
+    }
+    onSelectStage(stageKey);
+  };
 
   return (
     <div className="ppipe-header-card">
@@ -160,10 +250,131 @@ export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
         </div>
       )}
 
+      {isFailedRun && latestRun && (
+        <div
+          className="ppipe-alert ppipe-alert--danger"
+          role="alert"
+          data-testid="pipeline-result-banner"
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', flex: 1 }}>
+            <XCircle size={16} style={{ color: 'var(--color-danger)', flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <div>
+                <strong>流水线 #{latestRun.id} 执行失败</strong>（
+                {formatCurrentStageLabel(latestRun.current_stage)}）
+              </div>
+              <div style={{ marginTop: 2, color: 'var(--color-text-secondary)' }}>
+                {latestRun.error_message || latestRun.message || '执行中断，请前往对应阶段排查。'}
+              </div>
+            </div>
+          </div>
+          <div className="ppipe-actions-row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => handleLocateFailure(mapCurrentStageToStep(latestRun.current_stage))}
+            >
+              前往排查
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!isFailedRun && hasPartialWarnings && latestRun && (
+        <div
+          className="ppipe-alert ppipe-alert--warning"
+          role="status"
+          data-testid="pipeline-result-banner"
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', flex: 1 }}>
+            <AlertTriangle size={16} style={{ color: 'var(--color-warning)', flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <div>
+                <strong>流水线 #{latestRun.id} 已完成（部分异常已跳过）</strong>
+              </div>
+              <div style={{ marginTop: 2, color: 'var(--color-text-secondary)' }}>
+                {latestRun.error_message ||
+                  [
+                    skippedRepoCount > 0 ? `跳过异常仓库 ${skippedRepoCount} 个` : '',
+                    stage3QuarantinedCount > 0 ? `隔离异常文件 ${stage3QuarantinedCount} 个` : '',
+                    stage4FailedCount > 0 ? `跳过失败契约包 ${stage4FailedCount} 个` : '',
+                  ]
+                    .filter(Boolean)
+                    .join('；')}
+              </div>
+            </div>
+          </div>
+          <div className="ppipe-actions-row">
+            {skippedRepoCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() =>
+                  onJumpToStage
+                    ? onJumpToStage('collect', {
+                        collectStatus: syncFailedCount > 0 ? 'SYNC_FAILED' : 'NO_LOCAL_CACHE',
+                      })
+                    : onSelectStage('collect')
+                }
+              >
+                查看异常仓库 ({skippedRepoCount})
+              </button>
+            )}
+            {stage3QuarantinedCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() =>
+                  onJumpToStage
+                    ? onJumpToStage('reconcile', { reconcileSubTab: 'quarantined' })
+                    : onSelectStage('reconcile')
+                }
+              >
+                查看隔离文件 ({stage3QuarantinedCount})
+              </button>
+            )}
+            {stage4FailedCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() =>
+                  onJumpToStage
+                    ? onJumpToStage('publish', { publishStatusFilter: 'FAILED' })
+                    : onSelectStage('publish')
+                }
+              >
+                查看失败契约包 ({stage4FailedCount})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="ppipe-stepper" role="tablist" aria-label="契约流水线四阶段">
         {STAGE_ITEMS.map((item) => {
           const isActive = activeStage === item.key;
           const { stale, reasons } = getStaleInfo(item.key);
+          const isStageFailed =
+            isFailedRun && latestRun && mapCurrentStageToStep(latestRun.current_stage) === item.key;
+
+          let warningPillText = '';
+          if (item.key === 'collect' && skippedRepoCount > 0) {
+            warningPillText = `跳过 ${skippedRepoCount} 仓`;
+          } else if (item.key === 'normalize' && stage2QuarantinedCount > 0) {
+            warningPillText = `隔离 ${stage2QuarantinedCount} 文件`;
+          } else if (
+            item.key === 'reconcile' &&
+            (stage3QuarantinedCount > 0 || (overview?.stage3.unresolved_conflict_count ?? 0) > 0)
+          ) {
+            warningPillText = '含异常项';
+          } else if (item.key === 'publish') {
+            if (stage4FailedCount > 0) {
+              warningPillText = `失败 ${stage4FailedCount} 包`;
+            } else if ((overview?.stage4.breaking_blocked_count ?? 0) > 0) {
+              warningPillText = '待审阻断';
+            }
+          }
+
           return (
             <button
               key={item.key}
@@ -177,9 +388,17 @@ export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
             >
               <div className="ppipe-step-btn__top">
                 <span className="ppipe-step-num">{item.num}</span>
-                {stale ? (
+                {isStageFailed ? (
+                  <span className="ppipe-danger-pill" data-testid={`failed-badge-${item.key}`}>
+                    <XCircle size={11} /> 执行失败
+                  </span>
+                ) : stale ? (
                   <span className="ppipe-stale-pill" data-testid={`stale-badge-${item.key}`}>
                     <AlertTriangle size={11} /> 需重跑
+                  </span>
+                ) : warningPillText ? (
+                  <span className="ppipe-stale-pill">
+                    <AlertTriangle size={11} /> {warningPillText}
                   </span>
                 ) : (
                   <span className="ppipe-ok-pill">

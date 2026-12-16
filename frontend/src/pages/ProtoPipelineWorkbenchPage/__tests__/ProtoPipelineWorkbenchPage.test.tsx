@@ -729,4 +729,242 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(html).not.toContain('全平台');
     expect(html).not.toContain('unassigned-repos-warning-banner');
   });
+
+  it('renders pipeline-result-banner for FAILED and best-effort COMPLETED runs, plus stage error/warning details', () => {
+    const failedOverview: PipelineOverviewDTO = {
+      ...sampleOverview,
+      normalize_stale: false,
+      reconcile_stale: false,
+      publish_stale: false,
+      latest_pipeline_run: {
+        id: 501,
+        from_stage: 'COLLECT_NORMALIZE',
+        current_stage: 'PUBLISH',
+        status: 'FAILED',
+        trigger_source: 'MANUAL',
+        error_message: '全部 2 个契约包编译失败，生效池保持不变',
+        duration_ms: 420,
+        started_at: '2026-12-16T08:00:00Z',
+      },
+    };
+    const failedHtml = renderToString(
+      <StaticRouter location="/proto-pipeline?stage=publish">
+        <ModuleUserProvider
+          value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
+        >
+          <ConfirmProvider>
+            <ProtoPipelineWorkbenchPage initialOverview={failedOverview} />
+          </ConfirmProvider>
+        </ModuleUserProvider>
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(failedHtml).toContain('pipeline-result-banner');
+    expect(failedHtml).toContain('流水线 #501 执行失败');
+    expect(failedHtml).toContain('全部 2 个契约包编译失败，生效池保持不变');
+    expect(failedHtml).toContain('failed-badge-publish');
+
+    const bestEffortOverview: PipelineOverviewDTO = {
+      ...sampleOverview,
+      normalize_stale: false,
+      reconcile_stale: false,
+      publish_stale: false,
+      latest_pipeline_run: {
+        id: 502,
+        from_stage: 'COLLECT_NORMALIZE',
+        current_stage: 'PUBLISH',
+        status: 'COMPLETED',
+        trigger_source: 'MANUAL',
+        error_message: '阶段 ① 跳过 1 个异常仓库；阶段 ④ 跳过 1 个编译失败的契约包',
+        duration_ms: 820,
+        started_at: '2026-12-16T08:05:00Z',
+      },
+      stage4: {
+        ...sampleOverview.stage4,
+        latest_run: {
+          ...samplePublishRun,
+          status: 'COMPLETED',
+          failed_count: 1,
+          breaking_blocked_count: 0,
+        },
+      },
+    };
+    const warnHtml = renderToString(
+      <StaticRouter location="/proto-pipeline?stage=publish">
+        <ModuleUserProvider
+          value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
+        >
+          <ConfirmProvider>
+            <ProtoPipelineWorkbenchPage initialOverview={bestEffortOverview} />
+          </ConfirmProvider>
+        </ModuleUserProvider>
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(warnHtml).toContain('pipeline-result-banner');
+    expect(warnHtml).toContain('流水线 #502 已完成（部分异常已跳过）');
+    expect(warnHtml).toContain('查看异常仓库 (1)');
+    expect(warnHtml).toContain('查看隔离文件 (1)');
+    expect(warnHtml).toContain('查看失败契约包 (1)');
+
+    const collectHtml = renderToString(
+      <StaticRouter location="/">
+        <StageCollectPane
+          overview={bestEffortOverview}
+          isAdmin={true}
+          locked={false}
+          syncProgress={null}
+          onRefresh={vi.fn()}
+          initialRepos={[
+            {
+              id: 9,
+              platform_repo_id: 109,
+              name: 'bad-git-repo',
+              provider: 'GITLAB',
+              repo_url: 'https://git.example.com/missing.git',
+              api_base_url: 'https://git.example.com',
+              default_branch: 'main',
+              auth_type: 'NONE',
+              credential_hint: '',
+              proto_status: 'SYNC_FAILED',
+              sync_enabled: true,
+              last_sync_commit: '',
+              has_credentials: false,
+              has_webhook_secret: false,
+              sync_mode: 'POLL',
+              poll_interval_sec: 300,
+              auto_compile: true,
+              auto_activate: false,
+              lint_on_sync: true,
+              last_sync_status: 'FAILED',
+              last_sync_error: '远端仓库访问或鉴权失败',
+              description: '',
+              created_by: 1,
+              created_at: '',
+              updated_at: '',
+              bundles: [],
+            },
+          ]}
+        />
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(collectHtml).toContain('stage1-skipped-repos-banner');
+    expect(collectHtml).toContain('repo-sync-error-9');
+    expect(collectHtml).toContain('远端仓库访问或鉴权失败');
+
+    const reconcileHtml = renderToString(
+      <StaticRouter location="/">
+        <ConfirmProvider>
+          <StageReconcilePane
+            overview={bestEffortOverview}
+            isAdmin={true}
+            locked={false}
+            poolProgress={null}
+            onRefresh={vi.fn()}
+            initialReconcileResp={{
+              run: {
+                id: 33,
+                status: 'COMPLETED',
+                triggered_by: 'admin',
+                config_revision: 1,
+                config_sha256: 'abc',
+                strip_pg_segment: true,
+                closure_only: false,
+                total_files: 10,
+                service_count: 2,
+                closure_file_count: 8,
+                harvested_base_count: 0,
+                logical_path_count: 8,
+                conflict_count: 0,
+                auto_fix_count: 0,
+                quarantined_count: 2,
+                bare_import_expanded_count: 0,
+                post_strip_collision_count: 0,
+                workspace_version: 'v1',
+                error_message: '阶段 ③ 收敛跳过异常继续（隔离 2 个异常文件）',
+                duration_ms: 120,
+                started_at: '',
+              },
+              report: null,
+            }}
+          />
+        </ConfirmProvider>
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+    expect(reconcileHtml).toContain('stage3-reconcile-status-banner');
+    expect(reconcileHtml).toContain('阶段 ③ 收敛跳过异常继续（隔离 2 个异常文件）');
+
+    const publishFailHtml = renderToString(
+      <StaticRouter location="/">
+        <ConfirmProvider>
+          <StagePublishPane
+            overview={bestEffortOverview}
+            isAdmin={true}
+            locked={false}
+            publishProgress={null}
+            onRefresh={vi.fn()}
+            initialPublishRun={{
+              ...samplePublishRun,
+              status: 'COMPLETED',
+              failed_count: 1,
+              breaking_blocked_count: 0,
+              error_message: '阶段 ④ 跳过 1 个编译失败的契约包',
+            }}
+            initialPublishDetails={{
+              ...sampleBreakingDetails,
+              breaking_items: [],
+              conflict_risks: [],
+              bundle_results: [
+                {
+                  bundle_id: 77,
+                  git_repo_id: 107,
+                  repo_name: 'bad-repo',
+                  subsystem_slug: 'order',
+                  bundle_name: 'bad-bundle',
+                  target_schema_name: 'schema-bad',
+                  category: 'BUSINESS',
+                  layer: 1,
+                  status: 'FAILED',
+                  reason: 'schema-bad 编译失败: missing dep',
+                },
+              ],
+            }}
+          />
+        </ConfirmProvider>
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+    expect(publishFailHtml).toContain('stage4-publish-warning-banner');
+    expect(publishFailHtml).toContain('阶段 ④ 跳过 1 个编译失败的契约包');
+    expect(publishFailHtml).toContain('编译失败');
+
+    const publishAllFailHtml = renderToString(
+      <StaticRouter location="/">
+        <ConfirmProvider>
+          <StagePublishPane
+            overview={failedOverview}
+            isAdmin={true}
+            locked={false}
+            publishProgress={null}
+            onRefresh={vi.fn()}
+            initialPublishRun={{
+              ...samplePublishRun,
+              status: 'FAILED',
+              failed_count: 2,
+              breaking_blocked_count: 0,
+              error_message: '全部 2 个契约包编译失败，生效池保持不变',
+            }}
+            initialPublishDetails={{
+              ...sampleBreakingDetails,
+              breaking_items: [],
+              conflict_risks: [],
+              bundle_results: [],
+            }}
+          />
+        </ConfirmProvider>
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+    expect(publishAllFailHtml).toContain('stage4-publish-error-banner');
+    expect(publishAllFailHtml).toContain('全部 2 个契约包编译失败，生效池保持不变');
+  });
 });

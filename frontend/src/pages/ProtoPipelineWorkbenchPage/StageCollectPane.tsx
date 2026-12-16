@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { DownloadCloud, ExternalLink, FolderGit2, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, DownloadCloud, ExternalLink, FolderGit2, RefreshCw, Search } from 'lucide-react';
 import { Pagination, usePaginationState } from '@code/common';
 import * as schemaApi from '../../api/schema';
 import { ModuleLink } from '../../components/ModuleLink';
@@ -19,6 +19,7 @@ export interface StageCollectPaneProps {
   isAdmin: boolean;
   locked: boolean;
   syncProgress: SyncJobProgressEventPayload | null;
+  focusStatus?: { status: '' | GitRepoProtoStatus; seq: number } | null;
   onRefresh: () => void;
   initialRepos?: GitRepoDTO[];
   initialTotal?: number;
@@ -67,6 +68,7 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
   isAdmin,
   locked,
   syncProgress,
+  focusStatus,
   onRefresh,
   initialRepos,
   initialTotal,
@@ -130,16 +132,34 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
   }, [statusFilter, serviceGroupFilter, subsystemFilter, searchText, page, pageSize, toast]);
 
   useEffect(() => {
+    if (!focusStatus) return;
+    setStatusFilter(focusStatus.status);
+    resetPage();
+  }, [focusStatus, resetPage]);
+
+  useEffect(() => {
     if (initialSummary === undefined) {
       void loadSummary();
     }
-  }, [initialSummary, loadSummary]);
+  }, [
+    initialSummary,
+    loadSummary,
+    overview?.latest_pipeline_run?.id,
+    overview?.stage1.latest_sync_job?.id,
+  ]);
 
   useEffect(() => {
     if (initialRepos === undefined) {
       void loadRepos();
     }
-  }, [initialRepos, loadRepos, syncProgress?.status]);
+  }, [
+    initialRepos,
+    loadRepos,
+    syncProgress?.status,
+    overview?.latest_pipeline_run?.id,
+    overview?.latest_pipeline_run?.status,
+    overview?.stage1.latest_sync_job?.id,
+  ]);
 
   const handleTriggerSyncAll = async () => {
     if (!isAdmin || locked) return;
@@ -265,6 +285,44 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
       {!(overview?.private_ref_fetch_enabled ?? stage1?.shared_write_enabled) && (
         <div className="ppipe-alert ppipe-alert--warning">
           <span>当前部署未开启联网拉取，仅允许使用本地缓存。</span>
+        </div>
+      )}
+
+      {((stage1?.no_local_cache_count ?? 0) + (stage1?.sync_failed_count ?? 0)) > 0 && (
+        <div className="ppipe-alert ppipe-alert--warning" data-testid="stage1-skipped-repos-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertTriangle size={15} style={{ color: 'var(--color-warning)', flexShrink: 0 }} />
+            <span>
+              存在 {(stage1?.no_local_cache_count ?? 0) + (stage1?.sync_failed_count ?? 0)} 个异常仓库已被跳过（本地未缓存{' '}
+              {stage1?.no_local_cache_count ?? 0} 个，同步失败 {stage1?.sync_failed_count ?? 0} 个），其余可用仓库继续参与后续编译。
+            </span>
+          </div>
+          <div className="ppipe-actions-row">
+            {(stage1?.no_local_cache_count ?? 0) > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => {
+                  setStatusFilter('NO_LOCAL_CACHE');
+                  resetPage();
+                }}
+              >
+                仅看本地未缓存 ({stage1?.no_local_cache_count ?? 0})
+              </button>
+            )}
+            {(stage1?.sync_failed_count ?? 0) > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => {
+                  setStatusFilter('SYNC_FAILED');
+                  resetPage();
+                }}
+              >
+                仅看同步失败 ({stage1?.sync_failed_count ?? 0})
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -402,6 +460,11 @@ export const StageCollectPane: React.FC<StageCollectPaneProps> = ({
                         <div className="ppipe-commit-date" title={repo.last_sync_error || repo.last_collected_commit}>
                           最近尝试结果 · {repo.last_sync_status === 'FAILED' ? '失败' : repo.last_sync_status === 'RUNNING' ? '采集中' : repo.last_sync_status === 'SUCCESS' ? '成功 ' + (repo.last_collected_commit?.slice(0, 7) || '') : '未尝试'}
                         </div>
+                        {repo.last_sync_error && (
+                          <div className="ppipe-error-inline" data-testid={`repo-sync-error-${repo.id}`}>
+                            {repo.last_sync_error}
+                          </div>
+                        )}
                       </td>
                       <td>
                         <div className="ppipe-actions-row">

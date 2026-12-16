@@ -237,11 +237,6 @@ func (item *VersionInput) collect(ctx context.Context) (*CollectResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range res.Files {
-		if f.Status == "QUARANTINED" {
-			return nil, ErrRepoCorrupt
-		}
-	}
 	return res, nil
 }
 

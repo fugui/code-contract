@@ -171,7 +171,7 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 		t.Fatalf("expected ErrFetchDisabled when PrivateRefFetchEnabled=false, got %v", err)
 	}
 
-	// 3. 执行 500 仓 CACHE_ONLY 批处理扫描（零网络拉取）
+	// 3. 执行 500 仓 CACHE_ONLY 批处理扫描（零网络拉取：部分有缓存成功，缺失缓存跳过）
 	runRes, err := ExecuteVersionPipeline(ctx, db, config.AppConfig.Storage, VersionRunRequest{
 		Action:   "COLLECT",
 		Progress: progressFn,
@@ -183,8 +183,8 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 			TriggeredBy: "scale-test",
 		},
 	})
-	if !errors.Is(err, ErrCollectionIncomplete) {
-		t.Fatalf("expected ErrCollectionIncomplete with 450 uncached repos, got %v", err)
+	if err != nil {
+		t.Fatalf("expected best-effort partial collection to succeed with 50 cached repos, got %v", err)
 	}
 	job := runRes.Sync
 	if job == nil ||

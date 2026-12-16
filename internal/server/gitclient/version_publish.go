@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,12 +19,13 @@ import (
 )
 
 type versionBuild struct {
-	bundles  map[uint64]models.GitProtoBundle
-	schemas  []models.ProtoSchema
-	ops      map[uint64][]models.ProtoOperation
-	commits  map[uint64]string
-	previous map[string]models.ProtoSchema
-	details  PublishRunDetails
+	bundles     map[uint64]models.GitProtoBundle
+	schemas     []models.ProtoSchema
+	ops         map[uint64][]models.ProtoOperation
+	commits     map[uint64]string
+	previous    map[string]models.ProtoSchema
+	details     PublishRunDetails
+	failedCount int
 }
 
 func (x *versionRun) compile(ctx context.Context) (*versionBuild, error) {
@@ -39,7 +41,11 @@ func (x *versionRun) compile(ctx context.Context) (*versionBuild, error) {
 			BlockOnConflict:    true,
 			BundleResults:      []PublishBundleResultItem{}},
 	}
+	repoNames := make(map[uint64]string, len(m.Items))
 	for _, item := range m.Items {
+		if item.RepoID > 0 {
+			repoNames[item.RepoID] = item.RepoName
+		}
 		if item.Status != models.GitRepoProtoStatusExcluded {
 			build.commits[item.RepoID] = item.Commit
 		}
@@ -55,7 +61,7 @@ func (x *versionRun) compile(ctx context.Context) (*versionBuild, error) {
 	files := map[uint64]map[string]string{}
 	paths := map[string]bool{}
 	for _, f := range x.input.Files {
-		if f.IsExternalCopy || f.AliasOf != "" {
+		if f.IsExternalCopy || f.AliasOf != "" || f.PipelineStatus == models.ProtoPipelineQuarantined {
 			continue
 		}
 		if paths[f.LogicalPath] || build.bundles[f.BundleID].GitRepoID != f.GitRepoID {
@@ -77,18 +83,33 @@ func (x *versionRun) compile(ctx context.Context) (*versionBuild, error) {
 	for _, s := range active {
 		build.previous[s.Name] = s
 	}
-	var next []*descriptorpb.FileDescriptorProto
+	schemaOwnFiles := make(map[uint64][]*descriptorpb.FileDescriptorProto)
 	for _, b := range bundles {
 		if len(files[b.ID]) == 0 {
 			continue
 		}
+		repoName := repoNames[b.GitRepoID]
+		appendFailed := func(reason string) {
+			build.details.BundleResults = append(build.details.BundleResults, PublishBundleResultItem{
+				BundleID:         b.ID,
+				GitRepoID:        b.GitRepoID,
+				RepoName:         repoName,
+				BundleName:       b.BundleName,
+				TargetSchemaName: b.TargetSchemaName,
+				Category:         b.Category,
+				Status:           models.BundlePublishStatusFailed,
+				Reason:           reason,
+			})
+		}
 		out, err := decoder.CompileProtoBundle(ctx, nil, decoder.CompileProtoBundleInput{ProductID: m.ProductID, Name: b.TargetSchemaName, Category: b.Category, Files: files[b.ID], SourceProvider: provider})
 		if err != nil {
-			return nil, fmt.Errorf("%s 编译失败: %w", b.TargetSchemaName, err)
+			appendFailed(fmt.Sprintf("%s 编译失败: %v", b.TargetSchemaName, err))
+			continue
 		}
 		var fds descriptorpb.FileDescriptorSet
 		if err = proto.Unmarshal(out.DescriptorBytes, &fds); err != nil {
-			return nil, err
+			appendFailed(fmt.Sprintf("%s 描述集解析失败: %v", b.TargetSchemaName, err))
+			continue
 		}
 		s := models.ProtoSchema{
 			ID:                 b.ID,
@@ -123,16 +144,95 @@ func (x *versionRun) compile(ctx context.Context) (*versionBuild, error) {
 		s.ExternalImports, _ = json.Marshal(out.ExternalImports)
 		for _, f := range fds.File {
 			if slices.Contains(out.OwnProtoFiles, f.GetName()) {
-				next = append(next, f)
+				schemaOwnFiles[b.ID] = append(schemaOwnFiles[b.ID], f)
 				s.ServiceCount += len(f.Service)
 			}
 		}
 		build.schemas = append(build.schemas, s)
 		build.ops[b.ID] = out.Operations
-		build.details.BundleResults = append(build.details.BundleResults, PublishBundleResultItem{BundleID: b.ID, GitRepoID: b.GitRepoID, BundleName: b.BundleName, TargetSchemaName: s.Name, Category: b.Category, Status: models.BundlePublishStatusPending})
+		build.details.BundleResults = append(build.details.BundleResults, PublishBundleResultItem{BundleID: b.ID, GitRepoID: b.GitRepoID, RepoName: repoName, BundleName: b.BundleName, TargetSchemaName: s.Name, Category: b.Category, Status: models.BundlePublishStatusPending})
 	}
-	if err := (&decoder.Registry{}).CompileTrialPool(build.schemas, build.ops); err != nil {
-		return nil, err
+	resultIdxByBundle := make(map[uint64]int, len(build.details.BundleResults))
+	for i := range build.details.BundleResults {
+		resultIdxByBundle[build.details.BundleResults[i].BundleID] = i
+	}
+	stripSchemas := func(removeIDs map[uint64]string) bool {
+		if len(removeIDs) == 0 {
+			return false
+		}
+		kept := build.schemas[:0]
+		removedAny := false
+		for _, s := range build.schemas {
+			if reason, bad := removeIDs[s.ID]; bad {
+				removedAny = true
+				delete(build.ops, s.ID)
+				if idx, ok := resultIdxByBundle[s.ID]; ok {
+					build.details.BundleResults[idx].Status = models.BundlePublishStatusFailed
+					build.details.BundleResults[idx].Reason = reason
+				}
+				continue
+			}
+			kept = append(kept, s)
+		}
+		build.schemas = kept
+		return removedAny
+	}
+	maxTrialRounds := len(build.schemas)
+	for round := 0; round < maxTrialRounds && len(build.schemas) > 0; round++ {
+		trialErr := (&decoder.Registry{}).CompileTrialPool(build.schemas, build.ops)
+		if trialErr == nil {
+			break
+		}
+		var brokenErr *decoder.SchemaBrokenDependentsError
+		if errors.As(trialErr, &brokenErr) {
+			removeIDs := make(map[uint64]string)
+			for _, item := range brokenErr.BrokenDependents {
+				if item.SchemaID > 0 {
+					reason := item.Reason
+					if reason == "" && len(item.MissingProtos) > 0 {
+						reason = fmt.Sprintf("缺失外部依赖文件: %v", item.MissingProtos)
+					}
+					if reason == "" {
+						reason = "依赖闭包不自洽"
+					}
+					removeIDs[item.SchemaID] = reason
+				}
+			}
+			if stripSchemas(removeIDs) {
+				continue
+			}
+			return nil, trialErr
+		}
+		var conflictErr *decoder.SchemaConflictError
+		if errors.As(trialErr, &conflictErr) {
+			conflictPairs := make(map[string]decoder.OperationConflictItem, len(conflictErr.Conflicts))
+			for _, c := range conflictErr.Conflicts {
+				conflictPairs[c.ServiceName+":"+c.Operation] = c
+			}
+			removeIDs := make(map[uint64]string)
+			for _, s := range build.schemas {
+				for _, op := range build.ops[s.ID] {
+					if c, hit := conflictPairs[op.ServiceName+":"+op.Operation]; hit && s.ID != c.ConflictSchemaID {
+						removeIDs[s.ID] = fmt.Sprintf("接口 [%s:%s] 与 [%s] 冲突", c.ServiceName, c.Operation, c.ConflictSchemaName)
+						break
+					}
+				}
+			}
+			if stripSchemas(removeIDs) {
+				continue
+			}
+			return nil, trialErr
+		}
+		return nil, trialErr
+	}
+	for _, br := range build.details.BundleResults {
+		if br.Status == models.BundlePublishStatusFailed {
+			build.failedCount++
+		}
+	}
+	var next []*descriptorpb.FileDescriptorProto
+	for _, s := range build.schemas {
+		next = append(next, schemaOwnFiles[s.ID]...)
 	}
 	for _, old := range active {
 		var fds descriptorpb.FileDescriptorSet
@@ -191,11 +291,21 @@ func (x *versionRun) publish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pub.TotalBundles = len(build.schemas)
+	pub.TotalBundles = len(build.details.BundleResults)
+	pub.FailedCount = build.failedCount
 	pub.BreakingBlockedCount = len(build.details.BreakingItems)
 	now := time.Now().UTC()
 	pub.DurationMs = now.Sub(pub.StartedAt).Milliseconds()
 	pub.FinishedAt = &now
+	if len(build.schemas) == 0 && build.failedCount > 0 {
+		pub.DetailsJSON, _ = json.Marshal(build.details)
+		return fmt.Errorf("全部 %d 个契约包编译失败，生效池保持不变", build.failedCount)
+	}
+	if build.failedCount > 0 {
+		warnMsg := fmt.Sprintf("阶段 ④ 跳过 %d 个编译失败的契约包（%d 个已编译通过）", build.failedCount, len(build.schemas))
+		pub.ErrorMessage = warnMsg
+		x.warn(warnMsg)
+	}
 	if !resume && (pub.PublishMode == models.PublishModePreview || pub.BreakingBlockedCount > 0) {
 		pub.Status = models.PublishRunStatusPreviewReady
 		if pub.BreakingBlockedCount > 0 {
@@ -214,7 +324,7 @@ func (x *versionRun) publish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !x.matches(latest) || latest.BlockingCount != 0 {
+	if !x.matches(latest) {
 		return ErrInputChanged
 	}
 	if err = x.locked(func(tx *gorm.DB) error {
@@ -289,14 +399,28 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 	}
 	var added []models.ProtoSchema
 	schemaByName := make(map[string]models.ProtoSchema, len(build.schemas))
-	for i, s := range build.schemas {
+	resultByBundle := make(map[uint64]*PublishBundleResultItem, len(build.details.BundleResults))
+	for i := range build.details.BundleResults {
+		br := &build.details.BundleResults[i]
+		resultByBundle[br.BundleID] = br
+		if br.Status == models.BundlePublishStatusFailed {
+			if err := tx.Model(&models.GitProtoBundle{}).Where("id=?", br.BundleID).Updates(map[string]any{
+				"last_publish_status": models.BundlePublishStatusFailed,
+				"last_publish_run_id": pub.ID,
+			}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	for _, s := range build.schemas {
 		bid := s.ID
 		old := build.previous[s.Name]
-		result := &build.details.BundleResults[i]
+		result := resultByBundle[bid]
+		var pubStatus string
 		if keep[old.ID] {
 			s.ID = old.ID
 			pub.SkippedCount++
-			result.Status = models.BundlePublishStatusSkippedUnchanged
+			pubStatus = models.BundlePublishStatusSkippedUnchanged
 			if err := tx.Model(&s).Updates(map[string]any{"source_commit_sha": s.SourceCommitSHA, "compile_input_sha256": s.CompileInputSHA256, "publish_run_id": pub.ID, "category": s.Category}).Error; err != nil {
 				return err
 			}
@@ -322,13 +446,16 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 			}
 			added = append(added, s)
 			pub.PublishedCount++
-			result.Status = models.BundlePublishStatusPublished
+			pubStatus = models.BundlePublishStatusPublished
 		}
 		schemaByName[s.Name] = s
-		result.SchemaID = &s.ID
-		result.ActiveSchemaID = &s.ID
+		if result != nil {
+			result.Status = pubStatus
+			result.SchemaID = &s.ID
+			result.ActiveSchemaID = &s.ID
+		}
 		ids[bid] = s.ID
-		if err := tx.Model(&models.GitProtoBundle{}).Where("id=?", bid).Updates(map[string]any{"last_schema_id": s.ID, "last_sync_commit": s.SourceCommitSHA, "last_sync_at": time.Now(), "last_publish_status": result.Status, "last_publish_run_id": pub.ID}).Error; err != nil {
+		if err := tx.Model(&models.GitProtoBundle{}).Where("id=?", bid).Updates(map[string]any{"last_schema_id": s.ID, "last_sync_commit": s.SourceCommitSHA, "last_sync_at": time.Now(), "last_publish_status": pubStatus, "last_publish_run_id": pub.ID}).Error; err != nil {
 			return err
 		}
 	}
@@ -439,7 +566,7 @@ func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint
 	}
 	norms := map[uint64]string{}
 	for _, item := range m.Items {
-		if item.Status == models.GitRepoProtoStatusExcluded {
+		if item.Status != models.GitRepoProtoStatusHasProto && item.Status != models.GitRepoProtoStatusNoProto {
 			continue
 		}
 		norms[item.RepoID] = ExpectedRepoNormalizerVersion(item.repo, &m.doc)
@@ -469,9 +596,19 @@ func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint
 		row.PackageName = f.PackageName
 		row.RawBlobSHA = f.RawBlobSHA
 		row.NormalizerVersion = norms[f.GitRepoID]
-		row.PipelineStatus = models.ProtoPipelineNormalized
-		row.QuarantineStage = ""
-		row.StatusReason = ""
+		if f.PipelineStatus == models.ProtoPipelineQuarantined {
+			row.PipelineStatus = models.ProtoPipelineQuarantined
+			stage := f.QuarantineStage
+			if stage == "" {
+				stage = models.ProtoQuarantineStageReconcileR8
+			}
+			row.QuarantineStage = stage
+			row.StatusReason = f.StatusReason
+		} else {
+			row.PipelineStatus = models.ProtoPipelineNormalized
+			row.QuarantineStage = ""
+			row.StatusReason = ""
+		}
 		row.LineMapJSON, _ = json.Marshal(f.LineMap)
 		row.ImportsJSON, _ = json.Marshal(f.Imports)
 		row.SymbolsJSON, _ = json.Marshal(f.Symbols)
@@ -497,7 +634,7 @@ func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint
 		v.LineCount = row.LineCount
 		v.CommittedAt = time.Now().UTC()
 		v.SchemaID = nil
-		if sid := ids[f.BundleID]; sid != 0 && !f.IsExternalCopy {
+		if sid := ids[f.BundleID]; sid != 0 && !f.IsExternalCopy && f.PipelineStatus != models.ProtoPipelineQuarantined {
 			v.SchemaID = &sid
 		}
 		if err := tx.Save(&v).Error; err != nil {

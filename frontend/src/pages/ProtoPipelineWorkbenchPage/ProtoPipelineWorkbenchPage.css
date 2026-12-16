@@ -167,6 +167,27 @@
   border: 1px solid var(--color-success);
 }
 
+.ppipe-danger-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--color-bg-surface);
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger);
+}
+
+.ppipe-error-inline {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-danger);
+  word-break: break-word;
+  white-space: normal;
+}
+
 .ppipe-panel-card {
   flex: 1 0 auto;
   background: var(--color-bg-surface);

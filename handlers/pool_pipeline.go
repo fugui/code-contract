@@ -281,13 +281,103 @@ func poolProgress(b *SSEBroker, pid, vid uint) func(gitclient.VersionRunResult) 
 			send("proto_sync_job.progress", gin.H{"job_id": j.ID, "scope": j.Scope, "cache_policy": j.CachePolicy, "status": j.Status, "total_repos": j.TotalRepos, "processed_repos": j.ProcessedRepos, "has_proto_count": j.HasProtoCount, "no_proto_count": j.NoProtoCount, "no_cache_count": j.NoCacheCount, "failed_count": j.FailedCount, "started_at": j.StartedAt, "finished_at": j.FinishedAt})
 		}
 		if v := r.Reconcile; v != nil {
-			send("proto_pool_reconcile.progress", gin.H{"run_id": v.ID, "status": v.Status, "stage": "RECONCILE", "service_count": v.ServiceCount, "closure_count": v.ClosureFileCount, "auto_fix_count": v.AutoFixCount, "conflict_count": v.ConflictCount, "quarantined_count": v.QuarantinedCount})
+			msg := "正在执行全池依赖收敛..."
+			if v.Status == models.PoolReconcileStatusCompleted {
+				msg = fmt.Sprintf("全池依赖收敛完成（闭包 %d 文件，自愈 %d，隔离 %d）", v.ClosureFileCount, v.AutoFixCount, v.QuarantinedCount)
+				if v.ErrorMessage != "" {
+					msg = v.ErrorMessage
+				}
+			} else if v.Status == models.PoolReconcileStatusFailed {
+				msg = v.ErrorMessage
+				if msg == "" {
+					msg = "全池依赖收敛失败"
+				}
+			}
+			send("proto_pool_reconcile.progress", gin.H{
+				"run_id":            v.ID,
+				"status":            v.Status,
+				"stage":             "RECONCILE",
+				"message":           msg,
+				"error_message":     v.ErrorMessage,
+				"service_count":     v.ServiceCount,
+				"closure_count":     v.ClosureFileCount,
+				"auto_fix_count":    v.AutoFixCount,
+				"conflict_count":    v.ConflictCount,
+				"quarantined_count": v.QuarantinedCount,
+			})
 		}
 		if v := r.Publish; v != nil {
-			send("proto_publish.progress", gin.H{"run_id": v.ID, "status": v.Status, "stage": "PUBLISH", "total_bundles": v.TotalBundles, "processed_bundles": v.PublishedCount + v.SkippedCount, "published_count": v.PublishedCount, "skipped_count": v.SkippedCount, "breaking_blocked_count": v.BreakingBlockedCount, "failed_count": v.FailedCount})
+			msg := fmt.Sprintf("正在编译发布契约包（共 %d 个）...", v.TotalBundles)
+			switch v.Status {
+			case models.PublishRunStatusCompleted:
+				msg = fmt.Sprintf("发布完成：更新 %d 个，无变更 %d 个", v.PublishedCount, v.SkippedCount)
+				if v.FailedCount > 0 {
+					msg += fmt.Sprintf("，跳过失败 %d 个", v.FailedCount)
+				}
+			case models.PublishRunStatusPreviewReady:
+				msg = fmt.Sprintf("预览预编译完成：共 %d 个契约包待确认生效", v.TotalBundles)
+			case models.PublishRunStatusPartialBlocked:
+				msg = fmt.Sprintf("存在 %d 个待审破坏性变更契约包", v.BreakingBlockedCount)
+			case models.PublishRunStatusFailed, models.PublishRunStatusRejectedStale:
+				msg = v.ErrorMessage
+				if msg == "" {
+					msg = "拓扑编译发布失败"
+				}
+			}
+			send("proto_publish.progress", gin.H{
+				"run_id":                 v.ID,
+				"status":                 v.Status,
+				"stage":                  "PUBLISH",
+				"message":                msg,
+				"error_message":          v.ErrorMessage,
+				"total_bundles":          v.TotalBundles,
+				"processed_bundles":      v.PublishedCount + v.SkippedCount,
+				"published_count":        v.PublishedCount,
+				"skipped_count":          v.SkippedCount,
+				"breaking_blocked_count": v.BreakingBlockedCount,
+				"failed_count":           v.FailedCount,
+			})
 		}
 		if p := r.Pipeline; p != nil {
-			data := gin.H{"pipeline_run_id": p.ID, "from_stage": p.FromStage, "current_stage": p.CurrentStage, "status": p.Status, "trigger_source": p.TriggerSource, "started_at": p.StartedAt, "finished_at": p.FinishedAt}
+			msg := "流水线执行中..."
+			switch p.Status {
+			case models.PipelineRunStatusRunning:
+				switch p.CurrentStage {
+				case models.PipelineStageCollectNormalize:
+					msg = "阶段 ①/② 正在拉取并清洗代码仓..."
+				case models.PipelineStageReconcile:
+					msg = "阶段 ③ 正在执行全池依赖收敛与自愈..."
+				case models.PipelineStagePublish:
+					msg = "阶段 ④ 正在执行单仓拓扑编译与发布..."
+				}
+			case models.PipelineRunStatusCompleted:
+				if p.ErrorMessage != "" {
+					msg = "流水线执行完成（部分异常已跳过）：" + p.ErrorMessage
+				} else {
+					msg = "四阶段契约流水线执行完成"
+				}
+			case models.PipelineRunStatusPartialBlocked:
+				msg = "流水线执行完成，存在待审核破坏性变更"
+				if p.ErrorMessage != "" {
+					msg += "（" + p.ErrorMessage + "）"
+				}
+			case models.PipelineRunStatusFailed:
+				msg = p.ErrorMessage
+				if msg == "" {
+					msg = "流水线执行失败"
+				}
+			}
+			data := gin.H{
+				"pipeline_run_id": p.ID,
+				"from_stage":      p.FromStage,
+				"current_stage":   p.CurrentStage,
+				"status":          p.Status,
+				"trigger_source":  p.TriggerSource,
+				"message":         msg,
+				"error_message":   p.ErrorMessage,
+				"started_at":      p.StartedAt,
+				"finished_at":     p.FinishedAt,
+			}
 			if p.SyncJobID != nil {
 				data["sync_job_id"] = *p.SyncJobID
 			}

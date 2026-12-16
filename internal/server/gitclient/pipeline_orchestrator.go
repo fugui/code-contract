@@ -232,6 +232,8 @@ func RunFullProtoPipeline(
 			return cause
 		}
 
+		var pipeWarnings []string
+
 		// 阶段 ① + ②：采集与清洗 (skip_compile = true)
 		if fromStage == models.PipelineStageCollectNormalize {
 			pipeRun.CurrentStage = models.PipelineStageCollectNormalize
@@ -259,7 +261,14 @@ func RunFullProtoPipeline(
 				_ = db.WithContext(execCtx).Model(&pipeRun).Update("sync_job_id", idCopy).Error
 			}
 			if err := checkCollectionComplete(syncJob); err != nil {
-				return failPipe(err)
+				if syncJob != nil && syncJob.TotalRepos > 0 && syncJob.HasProtoCount == 0 && syncJob.NoProtoCount == 0 {
+					return failPipe(err)
+				}
+				if syncJob != nil && (syncJob.NoCacheCount > 0 || syncJob.FailedCount > 0) {
+					msg := fmt.Sprintf("阶段 ① 跳过 %d 个异常仓库（缺少缓存 %d，失败 %d）", syncJob.NoCacheCount+syncJob.FailedCount, syncJob.NoCacheCount, syncJob.FailedCount)
+					pipeWarnings = append(pipeWarnings, msg)
+					emit(msg + "，继续执行后续阶段...")
+				}
 			}
 		}
 
@@ -323,11 +332,18 @@ func RunFullProtoPipeline(
 		} else {
 			pipeRun.Status = models.PipelineRunStatusCompleted
 		}
+		if len(pipeWarnings) > 0 {
+			pipeRun.ErrorMessage = strings.Join(pipeWarnings, "；")
+		}
 		pipeRun.FinishedAt = &fin
 		if err := db.WithContext(execCtx).Save(&pipeRun).Error; err != nil {
 			return err
 		}
-		emit("四阶段契约流水线执行完成")
+		if len(pipeWarnings) > 0 {
+			emit("四阶段契约流水线执行完成（" + pipeRun.ErrorMessage + "）")
+		} else {
+			emit("四阶段契约流水线执行完成")
+		}
 		return nil
 	}
 

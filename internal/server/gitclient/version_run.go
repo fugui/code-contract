@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"code-contract/config"
@@ -35,6 +38,29 @@ type versionRun struct {
 	manifest  *VersionManifest
 	result    *VersionRunResult
 	committed bool
+	warnMu    sync.Mutex
+	warnings  []string
+}
+
+func (x *versionRun) warn(msg string) {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return
+	}
+	x.warnMu.Lock()
+	defer x.warnMu.Unlock()
+	if !slices.Contains(x.warnings, trimmed) {
+		x.warnings = append(x.warnings, trimmed)
+	}
+}
+
+func (x *versionRun) warningSummary() string {
+	x.warnMu.Lock()
+	defer x.warnMu.Unlock()
+	if len(x.warnings) == 0 {
+		return ""
+	}
+	return strings.Join(x.warnings, "；")
 }
 
 func (x *versionRun) matches(m *VersionManifest) bool {
@@ -127,11 +153,17 @@ func (x *versionRun) finish(err error) error {
 		if r.Publish != nil && r.Publish.Status == models.PublishRunStatusPartialBlocked {
 			p.Status = models.PipelineRunStatusPartialBlocked
 		}
+		warnText := x.warningSummary()
 		if err != nil {
 			p.ErrorMessage = err.Error()
+			if warnText != "" && !strings.Contains(p.ErrorMessage, warnText) {
+				p.ErrorMessage = p.ErrorMessage + "（前置跳过：" + warnText + "）"
+			}
 			if !x.committed {
 				p.Status = models.PipelineRunStatusFailed
 			}
+		} else if warnText != "" {
+			p.ErrorMessage = warnText
 		}
 		cleanup = errors.Join(cleanup, db.Save(p).Error)
 	}
@@ -246,7 +278,7 @@ func (x *versionRun) run(ctx context.Context) error {
 	}
 	x.manifest = m
 	// 定时轮询和重复事件不能替换同一输入的待审候选或重复发布。
-	if req.automatic && first && m.BlockingCount == 0 && (m.InputFingerprint == m.Baseline ||
+	if req.automatic && first && (m.InputFingerprint == m.Baseline ||
 		prev != nil && row.PublishRunID != 0 && x.matches(&prev.Manifest)) {
 		return nil
 	}
@@ -279,9 +311,6 @@ func (x *versionRun) run(ctx context.Context) error {
 			return x.stage()
 		}
 	}
-	if x.input.Manifest.BlockingCount != 0 {
-		return ErrCollectionIncomplete
-	}
 	if req.FromStage != models.PipelineStagePublish {
 		x.row.PublishRunID = 0
 		if err = x.reconcile(ctx); err != nil {
@@ -307,6 +336,8 @@ func (x *versionRun) reconcile(ctx context.Context) error {
 		StripPGSegment:              doc.Global.EffectiveStripPGSegment(),
 		EnableR7AutoFix:             pr.EffectiveEnableR7(),
 		MaxR7Rounds:                 pr.EffectiveMaxR7Rounds(),
+		EnableR8Quarantine:          pr.EffectiveEnableR8(),
+		MaxR8Rounds:                 pr.EffectiveMaxR8Rounds(),
 		EnableUniqueBasenameRewrite: &rewrite,
 	}
 	_, hash, err := MarshalGovernanceConfigCanonical(*doc)
@@ -373,8 +404,33 @@ func (x *versionRun) reconcile(ctx context.Context) error {
 			unresolved++
 		}
 	}
-	if stats.QuarantinedCount != 0 || stats.CompileErrorCount != 0 || unresolved != 0 {
-		return fmt.Errorf("整池收敛失败，隔离 %d，编译错误 %d，冲突 %d", stats.QuarantinedCount, stats.CompileErrorCount, stats.ConflictCount)
+	normalCount := 0
+	for _, f := range out.Files {
+		if f.PipelineStatus != models.ProtoPipelineQuarantined && !f.IsExternalCopy && f.AliasOf == "" {
+			normalCount++
+		}
+	}
+	if len(x.input.Inputs) > 0 && normalCount == 0 {
+		now := time.Now().UTC()
+		run.FinishedAt = &now
+		run.DurationMs = now.Sub(run.StartedAt).Milliseconds()
+		_ = x.db.Save(run).Error
+		return fmt.Errorf("全池无任何可编译契约文件（共隔离 %d 个文件，编译错误 %d）", stats.QuarantinedCount, stats.CompileErrorCount)
+	}
+	if stats.QuarantinedCount > 0 || stats.CompileErrorCount > 0 || unresolved > 0 {
+		var parts []string
+		if stats.QuarantinedCount > 0 {
+			parts = append(parts, fmt.Sprintf("隔离 %d 个异常文件", stats.QuarantinedCount))
+		}
+		if stats.CompileErrorCount > 0 {
+			parts = append(parts, fmt.Sprintf("残余编译错误 %d 项", stats.CompileErrorCount))
+		}
+		if unresolved > 0 {
+			parts = append(parts, fmt.Sprintf("未人工裁决冲突 %d 项", unresolved))
+		}
+		warnMsg := "阶段 ③ 收敛跳过异常继续（" + strings.Join(parts, "，") + "）"
+		run.ErrorMessage = warnMsg
+		x.warn(warnMsg)
 	}
 	var base *models.GitProtoBundle
 	for _, f := range out.Files {

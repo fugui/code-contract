@@ -26,6 +26,7 @@ export interface StagePublishPaneProps {
   isAdmin: boolean;
   locked: boolean;
   publishProgress: PublishProgressEventPayload | null;
+  focusStatusFilter?: { status: string; seq: number } | null;
   onRefresh: () => void;
   initialPublishRun?: ProtoPublishRunDTO | null;
   initialPublishDetails?: PublishRunDetailsDTO | null;
@@ -47,6 +48,8 @@ function renderBundleStatusBadge(status: string) {
       return <span className="code-badge code-badge-warning">等待上游放行</span>;
     case 'PENDING':
       return <span className="code-badge code-badge-info">待确认生效</span>;
+    case 'FAILED':
+      return <span className="code-badge code-badge-danger">编译失败</span>;
     default:
       return <span className="code-badge code-badge-danger">{status}</span>;
   }
@@ -57,6 +60,7 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
   isAdmin,
   locked,
   publishProgress,
+  focusStatusFilter,
   onRefresh,
   initialPublishRun = null,
   initialPublishDetails = null,
@@ -129,7 +133,15 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
   useEffect(() => {
     if (initialPublishRun !== null || initialPublishDetails !== null) return;
     void loadPublishState();
-  }, [loadPublishState, initialPublishRun, initialPublishDetails, overview?.stage4.latest_run?.id, overview?.stage4.latest_run?.status]);
+  }, [
+    loadPublishState,
+    initialPublishRun,
+    initialPublishDetails,
+    overview?.stage4.latest_run?.id,
+    overview?.stage4.latest_run?.status,
+    overview?.latest_pipeline_run?.id,
+    overview?.latest_pipeline_run?.status,
+  ]);
 
   useEffect(() => {
     if (subTab !== 'ledger' || initialLedgerSchemas !== undefined) return;
@@ -252,6 +264,13 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
     },
   });
 
+  const { setFilter: setResultsFilter } = resultsTable;
+  useEffect(() => {
+    if (!focusStatusFilter) return;
+    setSubTab('results');
+    setResultsFilter('status', focusStatusFilter.status);
+  }, [focusStatusFilter, setResultsFilter]);
+
 
   return (
     <div className="ppipe-panel-card" data-testid="stage-publish-pane">
@@ -332,6 +351,56 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
           <div className="ppipe-kpi-value">{stage4?.pending_upstream_count ?? 0}</div>
         </div>
       </div>
+
+      {publishRun?.status === 'FAILED' && (
+        <div className="ppipe-alert ppipe-alert--danger" role="alert" data-testid="stage4-publish-error-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertTriangle size={15} />
+            <span>
+              发布批次 <strong>#{publishRun.id}</strong> 编译发布失败：
+              {publishRun.error_message || '拓扑编译或试验池校验失败'}
+            </span>
+          </div>
+          {bundleResults.some((br) => br.status === 'FAILED') && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => {
+                setSubTab('results');
+                resultsTable.setFilter('status', 'FAILED');
+              }}
+            >
+              仅看失败契约包
+            </button>
+          )}
+        </div>
+      )}
+
+      {publishRun &&
+        publishRun.status !== 'FAILED' &&
+        (publishRun.failed_count > 0 || Boolean(publishRun.error_message)) && (
+          <div className="ppipe-alert ppipe-alert--warning" data-testid="stage4-publish-warning-banner">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertTriangle size={15} />
+              <span>
+                {publishRun.error_message ||
+                  `本次发布已跳过 ${publishRun.failed_count} 个编译失败的契约包，其余契约包已继续发布。`}
+              </span>
+            </div>
+            {(publishRun.failed_count > 0 || bundleResults.some((br) => br.status === 'FAILED')) && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => {
+                  setSubTab('results');
+                  resultsTable.setFilter('status', 'FAILED');
+                }}
+              >
+                仅看失败契约包 ({publishRun.failed_count})
+              </button>
+            )}
+          </div>
+        )}
 
       {publishRun?.status === 'PREVIEW_READY' && (
         <div className="ppipe-alert ppipe-alert--success" data-testid="preview-confirm-banner">
@@ -458,6 +527,7 @@ export const StagePublishPane: React.FC<StagePublishPaneProps> = ({
                   { value: 'BLOCKED_CONFLICT', label: '未裁决冲突阻断' },
                   { value: 'PENDING_UPSTREAM', label: '等待上游放行' },
                   { value: 'PENDING', label: '待确认生效' },
+                  { value: 'FAILED', label: '编译失败' },
                 ],
                 testId: 'stage4-results-status-filter',
               },
