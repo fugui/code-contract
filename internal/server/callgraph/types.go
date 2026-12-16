@@ -220,6 +220,7 @@ type ReplayClosurePreviewDTO struct {
 	ScopedEgressMocks    []ReplayClosureMockItemDTO     `json:"scoped_egress_mocks"`
 	PrerequisiteChain    []ReplayClosurePrerequisiteDTO `json:"prerequisite_chain"`
 	RecommendedRecordIDs []string                       `json:"recommended_record_ids"`
+	NoiseFilterWarnings  []string                       `json:"noise_filter_warnings,omitempty"`
 }
 
 // TreeFilterOptions 树过滤条件

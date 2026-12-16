@@ -2,7 +2,23 @@ import React, { useState } from 'react';
 import { Bug, Network, RotateCcw, Share2, Trash2, type LucideIcon } from 'lucide-react';
 import { Modal, Pagination } from '@code/common';
 import { ModuleLink } from '../../components/ModuleLink';
-import type { RecordingSession } from '../../types';
+import type { FilteredNoiseEntry, RecordingSession } from '../../types';
+
+function parseFilteredNoiseSummary(raw: unknown): FilteredNoiseEntry[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw as FilteredNoiseEntry[];
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '[]') return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      return Array.isArray(parsed) ? (parsed as FilteredNoiseEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
 
 const callChainPath = (sessionId: string) => `/call-chains?session_id=${encodeURIComponent(sessionId)}`;
 
@@ -195,6 +211,24 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                             {`🔇 已源头过滤 ${sess.filtered_noise_frames} 帧`}
                           </div>
                         )}
+                        {(() => {
+                          const syncEgress = parseFilteredNoiseSummary(sess.filtered_noise_summary).filter(
+                            (entry) => entry.direction === 'EGRESS' && entry.req_type !== 'ONEWAY'
+                          );
+                          if (syncEgress.length === 0) return null;
+                          const totalFiltered = syncEgress.reduce((sum, e) => sum + (e.count || 0), 0);
+                          const svcNames = Array.from(new Set(syncEgress.map((e) => e.service_name))).slice(0, 3).join(', ');
+                          return (
+                            <div
+                              className="code-text-xs"
+                              style={{ color: 'var(--color-warning, #b45309)', marginTop: '2px' }}
+                              data-testid={`session-filtered-sync-egress-${sess.id}`}
+                              title="以下同步出站调用在录制时被噪音规则过滤，未保留桩数据，重放时若被测进程发起对应请求可能触发 MOCK_MISS"
+                            >
+                              {`含 ${totalFiltered} 条已过滤同步 EGRESS (${svcNames}${syncEgress.length > 3 ? ' 等' : ''})，重放可能 MOCK_MISS`}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td>{sess.owner_name || `用户#${sess.owner_id ?? '-'}`}</td>
                       <td className="code-text-xs code-font-mono">

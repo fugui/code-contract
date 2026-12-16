@@ -12,16 +12,19 @@ import {
 } from 'lucide-react';
 import { EmptyState, Modal } from '@code/common';
 import { useToast } from '../utils/toast';
-import { apiRequest } from '../api/client';
+import { ApiRequestError, apiRequest, apiRequestWithErrorPayload } from '../api/client';
 import { getNoiseRulesConfig } from '../api/recording';
+import { createInfraMock, deleteInfraMock, listInfraMocks, updateInfraMock } from '../api/replay';
 import { revokeRemediationToken, rotateRemediationToken } from '../api/remediation';
 import { ADMIN_ROLE } from '../constants';
 import { useModuleUser } from '../context/ModuleUserContext';
 import { useProductContext } from '../context/ProductContext';
 import type {
   CITokenRotateResponse,
+  InfraMockFixtureDTO,
   ModuleSettingItem,
   ModuleSettingsResponse,
+  NoiseDependencyConflictDTO,
   NoiseRulesConfigDTO,
 } from '../types';
 
@@ -80,6 +83,22 @@ export const AdminSettingsPage: React.FC = () => {
   const [remCopied, setRemCopied] = useState<boolean>(false);
 
   const [noiseConfig, setNoiseConfig] = useState<NoiseRulesConfigDTO | null>(null);
+  const [noiseConflicts, setNoiseConflicts] = useState<NoiseDependencyConflictDTO[]>([]);
+  const [showNoiseConflictModal, setShowNoiseConflictModal] = useState<boolean>(false);
+
+  // P2: 产品级基础设施公共兜底 Mock 库
+  const [infraMocks, setInfraMocks] = useState<InfraMockFixtureDTO[]>([]);
+  const [loadingInfraMocks, setLoadingInfraMocks] = useState<boolean>(false);
+  const [showInfraMockModal, setShowInfraMockModal] = useState<boolean>(false);
+  const [creatingInfraMock, setCreatingInfraMock] = useState<boolean>(false);
+  const [deletingInfraMock, setDeletingInfraMock] = useState<InfraMockFixtureDTO | null>(null);
+  const [infraMockForm, setInfraMockForm] = useState({
+    service_name: '',
+    operation: '',
+    status_code: '0',
+    rsp_payload_json: '{}',
+    description: '',
+  });
 
   const isAdmin = Boolean(user?.is_super_admin || user?.is_module_admin);
 
@@ -136,6 +155,13 @@ export const AdminSettingsPage: React.FC = () => {
       getNoiseRulesConfig()
         .then((cfg) => setNoiseConfig(cfg))
         .catch(() => {});
+      if (typeof listInfraMocks === 'function') {
+        setLoadingInfraMocks(true);
+        listInfraMocks()
+          .then((res) => setInfraMocks(res.items ?? []))
+          .catch(() => setInfraMocks([]))
+          .finally(() => setLoadingInfraMocks(false));
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '读取模块参数失败';
       showToast(msg, 'error');
@@ -184,8 +210,7 @@ export const AdminSettingsPage: React.FC = () => {
     );
   };
 
-  const handleSaveAll = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveAllSettings = async (confirmDependencyConflict: boolean) => {
     setSaving(true);
     try {
       const itemsToSave: ModuleSettingItem[] = settings.filter((item) => !isInternalSecretKey(item.setting_key));
@@ -211,20 +236,110 @@ export const AdminSettingsPage: React.FC = () => {
         });
       }
 
-      const resp = await apiRequest<ModuleSettingsResponse>('/admin/settings', {
+      const resp = await apiRequestWithErrorPayload<ModuleSettingsResponse>('/admin/settings', {
         method: 'PUT',
-        bodyData: { items: itemsToSave },
+        body: JSON.stringify({
+          items: itemsToSave,
+          ...(confirmDependencyConflict ? { confirm_dependency_conflict: true } : {}),
+        }),
       });
       applySettingsResponse(resp);
       setDraftLlmApiKey('');
       setDraftNotifierToken('');
       setDraftSmtpPassword('');
+      setShowNoiseConflictModal(false);
+      setNoiseConflicts([]);
       showToast('模块运行参数已保存并记入审计日志（敏感字段已 AES-GCM 加密与审计脱敏）', 'success');
     } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 409 && err.data && typeof err.data === 'object') {
+        const payload = err.data as { code?: string; conflicts?: NoiseDependencyConflictDTO[] };
+        if (payload.code === 'NOISE_RULE_DEPENDENCY_CONFLICT' && Array.isArray(payload.conflicts)) {
+          setNoiseConflicts(payload.conflicts);
+          setShowNoiseConflictModal(true);
+          return;
+        }
+      }
       const msg = err instanceof Error ? err.message : '保存模块参数失败';
       showToast(msg, 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveAll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveAllSettings(false);
+  };
+
+  const refreshInfraMocks = async () => {
+    if (typeof listInfraMocks !== 'function') return;
+    setLoadingInfraMocks(true);
+    try {
+      const res = await listInfraMocks();
+      setInfraMocks(res.items ?? []);
+    } catch {
+      // ignore refresh error
+    } finally {
+      setLoadingInfraMocks(false);
+    }
+  };
+
+  const handleCreateInfraMock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    let parsedPayload: Record<string, unknown> = {};
+    try {
+      const obj = JSON.parse(infraMockForm.rsp_payload_json || '{}');
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsedPayload = obj as Record<string, unknown>;
+      } else {
+        showToast('响应体基准 JSON 必须为对象', 'error');
+        return;
+      }
+    } catch {
+      showToast('响应体基准 JSON 格式不合法', 'error');
+      return;
+    }
+
+    setCreatingInfraMock(true);
+    try {
+      await createInfraMock({
+        service_name: infraMockForm.service_name.trim(),
+        operation: infraMockForm.operation.trim(),
+        status_code: Number(infraMockForm.status_code) || 0,
+        rsp_payload_json: parsedPayload,
+        enabled: true,
+        description: infraMockForm.description.trim(),
+      });
+      showToast('产品级公共兜底 Mock 已创建', 'success');
+      setShowInfraMockModal(false);
+      setInfraMockForm({ service_name: '', operation: '', status_code: '0', rsp_payload_json: '{}', description: '' });
+      await refreshInfraMocks();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '创建公共兜底 Mock 失败', 'error');
+    } finally {
+      setCreatingInfraMock(false);
+    }
+  };
+
+  const handleToggleInfraMock = async (item: InfraMockFixtureDTO) => {
+    try {
+      await updateInfraMock(item.id, { enabled: !item.enabled });
+      showToast(!item.enabled ? `已启用 [${item.service_name}.${item.operation}]` : `已停用 [${item.service_name}.${item.operation}]`, 'success');
+      await refreshInfraMocks();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '切换兜底 Mock 状态失败', 'error');
+    }
+  };
+
+  const handleConfirmDeleteInfraMock = async () => {
+    if (!deletingInfraMock) return;
+    try {
+      await deleteInfraMock(deletingInfraMock.id);
+      showToast(`已删除公共兜底 Mock [${deletingInfraMock.service_name}.${deletingInfraMock.operation}]`, 'success');
+      setDeletingInfraMock(null);
+      await refreshInfraMocks();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '删除公共兜底 Mock 失败', 'error');
     }
   };
 
@@ -853,6 +968,217 @@ export const AdminSettingsPage: React.FC = () => {
           </div>
         )}
       </form>
+
+      {/* P2: 产品级基础设施公共兜底 Mock 库 */}
+      <div className="code-card code-mt-md" data-testid="admin-infra-mocks-section">
+        <div
+          className="code-card__header"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
+        >
+          <div>
+            <h3 className="code-tpl-panel-title" style={{ margin: 0 }}>
+              产品级基础设施公共兜底 Mock 库 (INFRA_FALLBACK_HIT)
+            </h3>
+            <p className="text-secondary" style={{ fontSize: '0.8125rem', margin: '4px 0 0' }}>
+              当录制批次未命中专属 ScopedMock 或历史遗漏了通用同步基础设施依赖（如配置中心、鉴权、ID 生成器）时，可在重放时按产品级可复用应答兜底，避免 MOCK_MISS 且严禁透传真实下游。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            data-testid="btn-open-create-infra-mock"
+            onClick={() => setShowInfraMockModal(true)}
+          >
+            新增公共兜底 Mock
+          </button>
+        </div>
+        <div className="code-card__body">
+          {loadingInfraMocks ? (
+            <EmptyState compact title="正在加载产品公共兜底 Mock..." />
+          ) : infraMocks.length === 0 ? (
+            <EmptyState compact title="暂无公共兜底 Mock" description="可点击右上角新增或从已知录制帧补充产品级通用应答" />
+          ) : (
+            <div className="code-table-wrapper">
+              <table className="code-table code-table--compact">
+                <thead>
+                  <tr>
+                    <th>服务契约 (Service)</th>
+                    <th>接口方法 (Operation)</th>
+                    <th>返回码</th>
+                    <th>说明</th>
+                    <th>状态</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {infraMocks.map((item) => (
+                    <tr key={item.id}>
+                      <td className="code-font-mono">{item.service_name}</td>
+                      <td className="code-font-mono">{item.operation}</td>
+                      <td className="code-font-mono">{item.status_code}</td>
+                      <td>{item.description || '-'}</td>
+                      <td>
+                        <span className={`code-badge ${item.enabled ? 'code-badge--success' : 'code-badge--muted'}`}>
+                          {item.enabled ? '已启用' : '已停用'}
+                        </span>
+                      </td>
+                      <td style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-xs"
+                          onClick={() => void handleToggleInfraMock(item)}
+                        >
+                          {item.enabled ? '停用' : '启用'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-xs"
+                          onClick={() => setDeletingInfraMock(item)}
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 对话框 0: 噪音规则静态依赖冲突二次确认 */}
+      <Modal
+        open={showNoiseConflictModal}
+        onClose={() => setShowNoiseConflictModal(false)}
+        title="检测到静态依赖冲突"
+        width="md"
+        footer={null}
+      >
+        <div data-testid="noise-conflict-confirm-modal" style={{ padding: '8px 0' }}>
+          <p style={{ fontSize: '0.875rem', marginBottom: 12 }}>
+            以下噪音过滤规则命中了当前产品架构拓扑中的活跃静态服务依赖；若录制期被过滤，重放时对应同步调用将缺少桩数据而触发 MOCK_MISS：
+          </p>
+          <ul style={{ fontSize: '0.8125rem', paddingLeft: 18, marginBottom: 16 }}>
+            {noiseConflicts.map((c, idx) => (
+              <li key={idx}>
+                规则 <code>{c.rule}</code> 命中服务 <code>{c.service_name}</code>（{c.consumer_count} 个上游静态依赖）
+              </li>
+            ))}
+          </ul>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setShowNoiseConflictModal(false)}
+              disabled={saving}
+            >
+              返回修改
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              data-testid="btn-confirm-noise-conflict"
+              onClick={() => void saveAllSettings(true)}
+              disabled={saving}
+            >
+              {saving ? '强制保存中...' : '确认仍写入规则'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 新增产品级公共兜底 Mock 对话框 */}
+      <Modal
+        open={showInfraMockModal}
+        onClose={() => setShowInfraMockModal(false)}
+        title="新增产品级公共兜底 Mock"
+        width="md"
+        footer={null}
+      >
+        <form data-testid="infra-mock-create-modal" onSubmit={(e) => void handleCreateInfraMock(e)} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="code-form-item">
+            <label className="code-form-label">服务契约名 (service_name):</label>
+            <input
+              type="text"
+              className="code-input"
+              required
+              value={infraMockForm.service_name}
+              onChange={(e) => setInfraMockForm({ ...infraMockForm, service_name: e.target.value })}
+              placeholder="如 GlobalConfigService-global"
+            />
+          </div>
+          <div className="code-form-item">
+            <label className="code-form-label">接口方法 (operation):</label>
+            <input
+              type="text"
+              className="code-input"
+              required
+              value={infraMockForm.operation}
+              onChange={(e) => setInfraMockForm({ ...infraMockForm, operation: e.target.value })}
+              placeholder="如 GetFeatureFlags"
+            />
+          </div>
+          <div className="code-form-item">
+            <label className="code-form-label">返回状态码 (status_code):</label>
+            <input
+              type="number"
+              className="code-input"
+              value={infraMockForm.status_code}
+              onChange={(e) => setInfraMockForm({ ...infraMockForm, status_code: e.target.value })}
+            />
+          </div>
+          <div className="code-form-item">
+            <label className="code-form-label">响应体基准 JSON (rsp_payload_json):</label>
+            <textarea
+              className="code-textarea code-font-mono"
+              rows={4}
+              value={infraMockForm.rsp_payload_json}
+              onChange={(e) => setInfraMockForm({ ...infraMockForm, rsp_payload_json: e.target.value })}
+            />
+          </div>
+          <div className="code-form-item">
+            <label className="code-form-label">说明:</label>
+            <input
+              type="text"
+              className="code-input"
+              value={infraMockForm.description}
+              onChange={(e) => setInfraMockForm({ ...infraMockForm, description: e.target.value })}
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button type="button" className="btn btn-secondary" onClick={() => setShowInfraMockModal(false)} disabled={creatingInfraMock}>
+              取消
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={creatingInfraMock}>
+              {creatingInfraMock ? '提交中...' : '保存兜底规则'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* 删除公共兜底 Mock 确认对话框 */}
+      <Modal
+        open={Boolean(deletingInfraMock)}
+        onClose={() => setDeletingInfraMock(null)}
+        title="确认删除公共兜底 Mock"
+        width="sm"
+        footer={null}
+      >
+        <div data-testid="infra-mock-delete-modal" style={{ padding: '8px 0' }}>
+          <p style={{ fontSize: '0.875rem', marginBottom: 16 }}>
+            确认删除 <code>{deletingInfraMock?.service_name}.{deletingInfraMock?.operation}</code> 吗？删除后重放将不再从该公共兜底规则命中应答。
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button type="button" className="btn btn-secondary" onClick={() => setDeletingInfraMock(null)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-danger" onClick={() => void handleConfirmDeleteInfraMock()}>
+              确认删除
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* 对话框 1: 生成/轮换 CI Token 成功后展示 */}
       <Modal

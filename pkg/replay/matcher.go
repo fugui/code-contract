@@ -32,6 +32,7 @@ const (
 	MatchHitScoped    MatchResultType = "SCOPED_HIT"
 	MatchHitScopedSeq MatchResultType = "SCOPED_SEQ_HIT"
 	MatchHitGlobal    MatchResultType = "GLOBAL_FALLBACK_HIT"
+	MatchHitInfra     MatchResultType = "INFRA_FALLBACK_HIT"
 	MatchHitMng       MatchResultType = "MNG_HIT"
 	MatchOneway       MatchResultType = "ONEWAY_HIT"
 	MatchMiss         MatchResultType = "MOCK_MISS"
@@ -56,6 +57,7 @@ type MockMissRecord struct {
 
 type mockEntry struct {
 	consumed  bool
+	reusable  bool
 	exactKey  string
 	methodKey string
 	dstTag    string
@@ -78,8 +80,9 @@ func newScopedPool() *scopedPool {
 	}
 }
 
-func (p *scopedPool) add(exactKey, methodKey, baseExactKey, baseMethodKey, dstTag string, rsps [][]byte) {
+func (p *scopedPool) add(exactKey, methodKey, baseExactKey, baseMethodKey, dstTag string, rsps [][]byte, reusable bool) {
 	entry := &mockEntry{
+		reusable:  reusable,
 		exactKey:  exactKey,
 		methodKey: methodKey,
 		dstTag:    dstTag,
@@ -97,6 +100,9 @@ func popFromMap(m map[string][]*mockEntry, key string) ([][]byte, bool) {
 	entries := m[key]
 	for i, entry := range entries {
 		if !entry.consumed {
+			if entry.reusable {
+				return entry.rsps, true
+			}
 			entry.consumed = true
 			m[key] = cleanUnconsumed(entries[i+1:])
 			return entry.rsps, true
@@ -171,6 +177,7 @@ type ScopedMockMatcher struct {
 	scopedMocks    map[uint64]*scopedPool
 	strictRecords  map[uint64]bool
 	globalFallback *scopedPool
+	infraFallback  *scopedPool
 	mngMocks       map[uint8][]byte  // msgType -> raw mng packet
 	endpointTags   map[string]string // "IP:Port" -> DstTag
 	stubEndpoints  map[string]bool   // ephemeral stub endpoints (e.g. PUB_STUB MockPort)
@@ -188,6 +195,7 @@ func NewScopedMockMatcher() *ScopedMockMatcher {
 		scopedMocks:    make(map[uint64]*scopedPool),
 		strictRecords:  make(map[uint64]bool),
 		globalFallback: newScopedPool(),
+		infraFallback:  newScopedPool(),
 		mngMocks:       make(map[uint8][]byte),
 		endpointTags:   make(map[string]string),
 		stubEndpoints:  make(map[string]bool),
@@ -267,7 +275,7 @@ func (m *ScopedMockMatcher) AddScopedMockWithTag(recordID uint64, service, opera
 	hashHex := hex.EncodeToString(hash[:])
 	baseExactKey := baseMethodKey + ":" + hashHex
 	exactKey := methodKey + ":" + hashHex
-	pool.add(exactKey, methodKey, baseExactKey, baseMethodKey, dstTag, rsps)
+	pool.add(exactKey, methodKey, baseExactKey, baseMethodKey, dstTag, rsps, false)
 }
 
 // AddGlobalFallback 录入全局兜底 Mock
@@ -277,6 +285,20 @@ func (m *ScopedMockMatcher) AddGlobalFallback(service, operation string, reqPayl
 
 // AddGlobalFallbackWithTag 录入带 DstTag 隔离标签的全局兜底 Mock (M20)
 func (m *ScopedMockMatcher) AddGlobalFallbackWithTag(service, operation, dstTag string, reqPayload []byte, rsps [][]byte) {
+	m.addPoolRule(m.globalFallback, service, operation, dstTag, reqPayload, rsps, false)
+}
+
+// AddInfraFallbackWithTag 录入基础设施公共兜底 Mock（支持可复用多次命中）
+func (m *ScopedMockMatcher) AddInfraFallbackWithTag(service, operation, dstTag string, reqPayload []byte, rsps [][]byte, reusable bool) {
+	m.mu.Lock()
+	if m.infraFallback == nil {
+		m.infraFallback = newScopedPool()
+	}
+	m.mu.Unlock()
+	m.addPoolRule(m.infraFallback, service, operation, dstTag, reqPayload, rsps, reusable)
+}
+
+func (m *ScopedMockMatcher) addPoolRule(pool *scopedPool, service, operation, dstTag string, reqPayload []byte, rsps [][]byte, reusable bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -292,7 +314,7 @@ func (m *ScopedMockMatcher) AddGlobalFallbackWithTag(service, operation, dstTag 
 	hashHex := hex.EncodeToString(hash[:])
 	baseExactKey := baseMethodKey + ":" + hashHex
 	exactKey := methodKey + ":" + hashHex
-	m.globalFallback.add(exactKey, methodKey, baseExactKey, baseMethodKey, dstTag, rsps)
+	pool.add(exactKey, methodKey, baseExactKey, baseMethodKey, dstTag, rsps, reusable)
 }
 
 // RegisterScopedDownstreamRule 解析出站请求帧与应答帧列表，注册到指定 RecordID 的专属局部作用域 (ADR-12, M13, M20)
@@ -323,16 +345,37 @@ func (m *ScopedMockMatcher) RegisterScopedDownstreamRule(recordID uint64, rule a
 	return nil
 }
 
-// RegisterGlobalFallbackRule 解析出站请求帧与应答帧列表，注册到全局兜底作用域 (ADR-12, M13, M20)
+// RegisterGlobalFallbackRule 解析出站请求帧与应答帧列表，注册到全局兜底作用域（或基础设施公共兜底作用域）(ADR-12, M13, M20)
 func (m *ScopedMockMatcher) RegisterGlobalFallbackRule(rule agentproto.MockRuleDownstream) error {
-	if len(rule.ReqPacket) < crosrpc.CommHeadLen {
-		return ErrFrameTooShort
+	if rule.IsInfraFallback {
+		return m.RegisterInfraFallbackRule(rule)
 	}
-	parsed, err := crosrpc.ParsePacket(rule.ReqPacket)
+	svc, op, payload, err := parseMockRulePacket(rule.ReqPacket)
 	if err != nil {
 		return err
 	}
-	svc, op := "", ""
+	m.addPoolRule(m.globalFallback, svc, op, rule.DstTag, payload, rule.RspPackets, rule.Reusable)
+	return nil
+}
+
+// RegisterInfraFallbackRule 解析并注册产品级基础设施公共兜底 Mock 规则
+func (m *ScopedMockMatcher) RegisterInfraFallbackRule(rule agentproto.MockRuleDownstream) error {
+	svc, op, payload, err := parseMockRulePacket(rule.ReqPacket)
+	if err != nil {
+		return err
+	}
+	m.AddInfraFallbackWithTag(svc, op, rule.DstTag, payload, rule.RspPackets, rule.Reusable)
+	return nil
+}
+
+func parseMockRulePacket(reqPacket []byte) (svc, op string, payload []byte, err error) {
+	if len(reqPacket) < crosrpc.CommHeadLen {
+		return "", "", nil, ErrFrameTooShort
+	}
+	parsed, err := crosrpc.ParsePacket(reqPacket)
+	if err != nil {
+		return "", "", nil, err
+	}
 	if parsed.Req != nil {
 		svc = parsed.Req.ServiceName
 		op = parsed.Req.Operation
@@ -341,14 +384,12 @@ func (m *ScopedMockMatcher) RegisterGlobalFallbackRule(rule agentproto.MockRuleD
 		op = parsed.Rsp.Operation
 	}
 	if svc == "" {
-		return ErrInvalidFrame
+		return "", "", nil, ErrInvalidFrame
 	}
-	var payload []byte
-	if len(rule.ReqPacket) > parsed.PayloadOffset {
-		payload = rule.ReqPacket[parsed.PayloadOffset:]
+	if len(reqPacket) > parsed.PayloadOffset {
+		payload = reqPacket[parsed.PayloadOffset:]
 	}
-	m.AddGlobalFallbackWithTag(svc, op, rule.DstTag, payload, rule.RspPackets)
-	return nil
+	return svc, op, payload, nil
 }
 
 // AddMngMock 录入管理类消息
@@ -489,6 +530,20 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 			false,
 			MatchHitGlobal, MatchHitGlobal,
 		)
+	}
+
+	// 4.5 基础设施公共兜底池：仅对显式登记的产品级冷路径规则生效（支持可复用重试），严禁穿透 strict_mock_match
+	if matchedRsps == nil && !strictMode && m.infraFallback != nil {
+		matchedRsps, hitType, hitKind = matchInPool(
+			m.infraFallback,
+			dstTag, taggedExactKey, baseExactKey, taggedMethodKey, baseMethodKey,
+			true,
+			false,
+			MatchHitInfra, MatchHitInfra,
+		)
+		if matchedRsps != nil {
+			hitKind = "INFRA_FALLBACK"
+		}
 	}
 
 	// 5. 命中处理：自愈头部并返回

@@ -1,0 +1,234 @@
+package diff
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"code-contract/models"
+	"code-contract/pkg/agentproto"
+)
+
+// ReplayPreflightWarning 回放前风险预检告警项
+type ReplayPreflightWarning struct {
+	Code        string `json:"code"`     // "FILTERED_SYNC_EGRESS" | "STATIC_DEP_FILTERED_BY_NOISE"
+	Severity    string `json:"severity"` // "HIGH" | "MEDIUM"
+	ServiceName string `json:"service_name"`
+	Operation   string `json:"operation,omitempty"`
+	Count       int64  `json:"count,omitempty"`
+	Message     string `json:"message"`
+}
+
+// ReplayPreflightResp 回放前精准风险预检响应 DTO（提示风险，不误杀合法局部重放）
+type ReplayPreflightResp struct {
+	SessionID          uint64                          `json:"session_id"`
+	HasHighRisk        bool                            `json:"has_high_risk"`
+	Warnings           []ReplayPreflightWarning        `json:"warnings"`
+	FilteredSyncEgress []agentproto.FilteredNoiseEntry `json:"filtered_sync_egress"`
+	InfraMockCount     int                             `json:"infra_mock_count"`
+	StatefulReplayNote string                          `json:"stateful_replay_note"`
+}
+
+const defaultStatefulReplayNote = "提示：向活体业务进程重放写类或带状态机契约时，目标进程残留状态（如结果缓存定时器）可能触发异常分支；建议优先验证只读契约，或在「改参派生用例」中变异唯一键后再回放。"
+
+// PreflightSessionReplay 执行基于录制摘要与静态依赖的回放前精准风险预检
+func (s *ReplayScheduler) PreflightSessionReplay(
+	ctx context.Context,
+	productID, sessionID, sourceProcessID, targetProcessID uint64,
+	userID uint,
+	isAdmin bool,
+) (*ReplayPreflightResp, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("503 Service Unavailable: 数据库未就绪")
+	}
+	var session models.RecordingSession
+	q := s.db.WithContext(ctx).Where("id = ?", sessionID)
+	if productID > 0 {
+		q = q.Where("product_id = ?", productID)
+	}
+	if err := q.First(&session).Error; err != nil {
+		return nil, errors.New("404 Not Found: 录制批次不存在")
+	}
+	if session.Scope == models.ScopePrivate && session.OwnerID != userID && !isAdmin {
+		return nil, ErrForbiddenPrivateSession
+	}
+
+	resp := &ReplayPreflightResp{
+		SessionID:          session.ID,
+		Warnings:           []ReplayPreflightWarning{},
+		FilteredSyncEgress: []agentproto.FilteredNoiseEntry{},
+		StatefulReplayNote: defaultStatefulReplayNote,
+	}
+
+	// 1. 解析录制停录时落库的噪音过滤摘要，精确定位“同步 EGRESS 被丢弃”的高危缺口
+	warnedSyncSvcs := make(map[string]bool)
+	if len(session.FilteredNoiseSummary) > 0 {
+		var entries []agentproto.FilteredNoiseEntry
+		if err := json.Unmarshal(session.FilteredNoiseSummary, &entries); err == nil {
+			for _, entry := range entries {
+				if strings.EqualFold(entry.Direction, "EGRESS") && !strings.EqualFold(entry.ReqType, "ONEWAY") {
+					resp.FilteredSyncEgress = append(resp.FilteredSyncEgress, entry)
+					resp.HasHighRisk = true
+					warnedSyncSvcs[strings.ToLower(strings.TrimSpace(entry.ServiceName))] = true
+					opLabel := entry.Operation
+					if opLabel == "" {
+						opLabel = "*"
+					}
+					resp.Warnings = append(resp.Warnings, ReplayPreflightWarning{
+						Code:        "FILTERED_SYNC_EGRESS",
+						Severity:    "HIGH",
+						ServiceName: entry.ServiceName,
+						Operation:   entry.Operation,
+						Count:       entry.Count,
+						Message: fmt.Sprintf(
+							"录制期源头噪音过滤丢弃了 %d 帧同步出站调用 %s:%s，回放将缺失该依赖的 Mock 规则（可能触发 MOCK_MISS）；建议关闭噪音过滤或从规则移除该服务后重新录制。",
+							entry.Count, entry.ServiceName, opLabel,
+						),
+					})
+				}
+			}
+		}
+	}
+
+	// 2. 结合目标/源进程 ArchProcess 静态依赖 ∩ 本批次噪音规则，补充历史未上报摘要批次的风险告警
+	var rules []string
+	if session.NoiseFilterEnabled && len(session.NoiseExcludeRules) > 0 {
+		_ = json.Unmarshal(session.NoiseExcludeRules, &rules)
+	}
+	if len(rules) > 0 {
+		archProcID := s.resolvePreflightArchProcessID(ctx, &session, sourceProcessID, targetProcessID)
+		if archProcID > 0 {
+			depSvcNames := s.loadArchProcessStaticDependencyServices(ctx, session.ProductID, archProcID)
+			if len(depSvcNames) > 0 {
+				matcher := agentproto.NewNoiseMatcher(rules)
+				recordedEgressSvcs := s.loadSessionUsableEgressServices(ctx, session.ID)
+				for _, svcName := range depSvcNames {
+					key := strings.ToLower(strings.TrimSpace(svcName))
+					if key == "" || warnedSyncSvcs[key] {
+						continue
+					}
+					if !matcher.Match(svcName, "") {
+						continue
+					}
+					if recordedEgressSvcs[key] {
+						continue
+					}
+					resp.HasHighRisk = true
+					warnedSyncSvcs[key] = true
+					resp.Warnings = append(resp.Warnings, ReplayPreflightWarning{
+						Code:        "STATIC_DEP_FILTERED_BY_NOISE",
+						Severity:    "HIGH",
+						ServiceName: svcName,
+						Message: fmt.Sprintf(
+							"静态架构依赖 %s 命中了本录制批次的噪音过滤规则且会话内无可用 EGRESS 记录；若被测调用链走同步调用该服务，回放将触发 MOCK_MISS。",
+							svcName,
+						),
+					})
+				}
+			}
+		}
+	}
+
+	// 3. 查询本产品启用的基础设施公共兜底 Mock 数量
+	effProdID := uint(productID)
+	if effProdID == 0 {
+		effProdID = session.ProductID
+	}
+	if s.db.Migrator().HasTable(&models.InfraMockFixture{}) {
+		var infraCnt int64
+		if err := s.db.WithContext(ctx).Model(&models.InfraMockFixture{}).
+			Where("product_id = ? AND enabled = ?", effProdID, true).
+			Count(&infraCnt).Error; err == nil {
+			resp.InfraMockCount = int(infraCnt)
+		}
+	}
+
+	return resp, nil
+}
+
+func (s *ReplayScheduler) resolvePreflightArchProcessID(
+	ctx context.Context,
+	session *models.RecordingSession,
+	sourceProcessID, targetProcessID uint64,
+) uint64 {
+	for _, pid := range []uint64{targetProcessID, sourceProcessID} {
+		if pid == 0 {
+			continue
+		}
+		var proc models.Process
+		if err := s.db.WithContext(ctx).Select("id, arch_process_id").Where("id = ?", pid).First(&proc).Error; err == nil && proc.ArchProcessID > 0 {
+			return proc.ArchProcessID
+		}
+	}
+	if session != nil && len(session.ProcessSnapshots) > 0 {
+		var snaps []models.ProcessSnapshotItem
+		if err := json.Unmarshal(session.ProcessSnapshots, &snaps); err == nil {
+			for _, sn := range snaps {
+				if (sourceProcessID == 0 || sn.ProcessID == sourceProcessID) && sn.ArchProcessID > 0 {
+					return sn.ArchProcessID
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func (s *ReplayScheduler) loadArchProcessStaticDependencyServices(ctx context.Context, productID uint, archProcID uint64) []string {
+	var bindings []models.ModuleProcessBinding
+	if err := s.db.WithContext(ctx).Where("arch_process_id = ?", archProcID).Find(&bindings).Error; err != nil || len(bindings) == 0 {
+		return nil
+	}
+	modIDs := make([]uint, 0, len(bindings))
+	for _, b := range bindings {
+		modIDs = append(modIDs, b.ModuleElementID)
+	}
+	var deps []models.ModuleDependency
+	q := s.db.WithContext(ctx).Preload("Service").Preload("Contract").Where("consumer_element_id IN ?", modIDs)
+	if productID > 0 {
+		q = q.Where("product_id = ?", productID)
+	}
+	if err := q.Find(&deps).Error; err != nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(name string) {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	for _, d := range deps {
+		if d.Service != nil {
+			add(d.Service.ServiceName)
+			add(d.Service.ProtoServiceName)
+		}
+		if d.Contract != nil {
+			add(d.Contract.ServiceName)
+		}
+	}
+	return out
+}
+
+func (s *ReplayScheduler) loadSessionUsableEgressServices(ctx context.Context, sessionID uint64) map[string]bool {
+	res := make(map[string]bool)
+	var svcs []string
+	if err := s.db.WithContext(ctx).Model(&models.RpcRecord{}).
+		Where("session_id = ? AND direction = ? AND is_truncated = ? AND exchange_type != ?", sessionID, models.RpcDirEgress, false, "REQ_ONLY").
+		Distinct("service_name").
+		Pluck("service_name", &svcs).Error; err == nil {
+		for _, svc := range svcs {
+			if k := strings.ToLower(strings.TrimSpace(svc)); k != "" {
+				res[k] = true
+			}
+		}
+	}
+	return res
+}

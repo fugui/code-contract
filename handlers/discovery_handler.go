@@ -545,6 +545,8 @@ type quickRecordDiscoveryReq struct {
 	RequestID            string            `json:"request_id" binding:"required"`
 	IdentityOverrides    map[string]uint64 `json:"identity_overrides"`
 	ConfirmLowConfidence bool              `json:"confirm_low_confidence"`
+	NoiseFilterEnabled   *bool             `json:"noise_filter_enabled,omitempty"`
+	NoiseExcludeRules    []string          `json:"noise_exclude_rules,omitempty"`
 }
 
 // QuickRecordDiscovery handles POST /api/discovery/quick-record (M31 4-step Saga).
@@ -601,6 +603,8 @@ func QuickRecordDiscovery(c *gin.Context) {
 		RequestID:            strings.TrimSpace(req.RequestID),
 		IdentityOverrides:    req.IdentityOverrides,
 		ConfirmLowConfidence: req.ConfirmLowConfidence,
+		NoiseFilterEnabled:   req.NoiseFilterEnabled,
+		NoiseExcludeRules:    req.NoiseExcludeRules,
 		OperatorID:           userID,
 		IsAdmin:              isAdmin,
 	})
@@ -622,7 +626,7 @@ func QuickRecordDiscovery(c *gin.Context) {
 			})
 			return
 		}
-		if errors.Is(err, discovery.ErrQuickRecordTargetsEmpty) || errors.Is(err, discovery.ErrQuickRecordRequestIDEmpty) {
+		if errors.Is(err, discovery.ErrQuickRecordTargetsEmpty) || errors.Is(err, discovery.ErrQuickRecordRequestIDEmpty) || strings.Contains(err.Error(), "400 Bad Request") {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}

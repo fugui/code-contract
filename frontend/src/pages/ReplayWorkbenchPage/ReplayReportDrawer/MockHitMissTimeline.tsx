@@ -44,10 +44,25 @@ export const MockHitMissTimeline: React.FC<MockHitMissTimelineProps> = ({
                 {(events ?? []).map((evt, idx) => (
                   <tr key={`${evt.sno}-${idx}`}>
                     <td className="code-font-mono">{evt.sno}</td>
-                    <td className="code-font-mono code-color-primary">{evt.service_name}</td>
+                    <td className="code-font-mono">
+                      <div className="code-color-primary">{evt.service_name}</div>
+                      {evt.peer_addr && (
+                        <div className="code-text-xs code-color-muted">{evt.peer_addr}</div>
+                      )}
+                    </td>
                     <td className="code-font-mono">{evt.operation}</td>
                     <td>
-                      <span className={`code-badge ${evt.hit_kind === 'EXACT_HASH' ? 'code-badge--success' : evt.hit_kind === 'ORDER_FALLBACK' ? 'code-badge--warning' : 'code-badge--danger'}`}>
+                      <span
+                        className={`code-badge ${
+                          evt.hit_kind === 'EXACT_HASH'
+                            ? 'code-badge--success'
+                            : evt.hit_kind === 'INFRA_FALLBACK'
+                              ? 'code-badge--info'
+                              : evt.hit_kind === 'ORDER_FALLBACK'
+                                ? 'code-badge--warning'
+                                : 'code-badge--danger'
+                        }`}
+                      >
                         {evt.hit_kind}
                       </span>
                     </td>
@@ -66,6 +81,10 @@ export const MockHitMissTimeline: React.FC<MockHitMissTimelineProps> = ({
                     <td>
                       {evt.is_miss ? (
                         <span className="code-badge code-badge--danger">MOCK_MISS (Fail-Closed)</span>
+                      ) : evt.tier === 'INFRA_FALLBACK_HIT' ? (
+                        <span className="code-badge code-badge--info" data-testid="infra-fallback-hit-badge">
+                          INFRA_FALLBACK_HIT
+                        </span>
                       ) : (
                         <span className="code-badge code-badge--success">MOCK_HIT</span>
                       )}

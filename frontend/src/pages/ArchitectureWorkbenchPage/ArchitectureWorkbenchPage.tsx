@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Inbox, Layers, Server } from 'lucide-react';
-import { Drawer } from '@code/common';
+import { Drawer, Modal } from '@code/common';
+import { ApiRequestError } from '../../api/client';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import { useProductContext } from '../../context/ProductContext';
@@ -22,6 +23,7 @@ import type {
   ArchProcess,
   ArchProcessDetailDTO,
   AutoPinnedOverride,
+  NoiseDependencyConflictDTO,
 } from '../../types';
 import { SubsystemGroupTreePanel } from './SubsystemGroupTreePanel';
 import { ModuleContractDetailPane } from './ModuleContractDetailPane';
@@ -123,6 +125,20 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
     targetGroupName: string;
     processName: string;
   } | null>(null);
+  const [archNoiseConflict, setArchNoiseConflict] = useState<{
+    mode: 'create' | 'update';
+    service?: ModuleService;
+    payload: {
+      service_name?: string;
+      contract_id?: string | number | null;
+      impl_key?: string | null;
+      diff_ignore_paths?: string[];
+      is_noise_service?: boolean;
+      description?: string;
+    };
+    conflicts: NoiseDependencyConflictDTO[];
+  } | null>(null);
+  const [confirmingArchConflict, setConfirmingArchConflict] = useState(false);
 
   useEffect(() => {
     if (!quickMoveUndo) return;
@@ -844,6 +860,13 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
       toast.success(`对外服务 [${data.service_name}] 声明成功`);
       await refreshCurrentModule(selectedModuleId);
     } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 409 && err.data && typeof err.data === 'object') {
+        const payload = err.data as { code?: string; conflicts?: NoiseDependencyConflictDTO[] };
+        if (payload.code === 'NOISE_RULE_DEPENDENCY_CONFLICT' && Array.isArray(payload.conflicts)) {
+          setArchNoiseConflict({ mode: 'create', payload: data, conflicts: payload.conflicts });
+          return;
+        }
+      }
       toast.error(err instanceof Error ? err.message : '声明服务失败');
       throw err;
     }
@@ -852,12 +875,13 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
   const handleToggleServiceNoise = async (svc: ModuleService) => {
     if (!selectedModuleId) return;
     const nextNoise = !svc.is_noise_service;
+    const reqBody = {
+      diff_ignore_paths: svc.diff_ignore_paths ?? [],
+      description: svc.description ?? '',
+      is_noise_service: nextNoise,
+    };
     try {
-      await archApi.updateModuleService(svc.id, {
-        diff_ignore_paths: svc.diff_ignore_paths ?? [],
-        description: svc.description ?? '',
-        is_noise_service: nextNoise,
-      });
+      await archApi.updateModuleService(svc.id, reqBody);
       toast.success(
         nextNoise
           ? `已将 [${svc.service_name}] 标记为低关注/噪音服务`
@@ -865,8 +889,48 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
       );
       await refreshCurrentModule(selectedModuleId);
     } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 409 && err.data && typeof err.data === 'object') {
+        const payload = err.data as { code?: string; conflicts?: NoiseDependencyConflictDTO[] };
+        if (payload.code === 'NOISE_RULE_DEPENDENCY_CONFLICT' && Array.isArray(payload.conflicts)) {
+          setArchNoiseConflict({ mode: 'update', service: svc, payload: reqBody, conflicts: payload.conflicts });
+          return;
+        }
+      }
       toast.error(err instanceof Error ? err.message : '更新服务噪音标记失败');
       throw err;
+    }
+  };
+
+  const handleConfirmArchNoiseConflict = async () => {
+    if (!selectedModuleId || !archNoiseConflict) return;
+    setConfirmingArchConflict(true);
+    try {
+      if (archNoiseConflict.mode === 'create') {
+        await archApi.createModuleService(selectedModuleId, {
+          service_name: archNoiseConflict.payload.service_name ?? '',
+          contract_id: archNoiseConflict.payload.contract_id,
+          impl_key: archNoiseConflict.payload.impl_key,
+          diff_ignore_paths: archNoiseConflict.payload.diff_ignore_paths,
+          is_noise_service: archNoiseConflict.payload.is_noise_service,
+          description: archNoiseConflict.payload.description,
+          confirm_dependency_conflict: true,
+        });
+        toast.success(`对外服务 [${archNoiseConflict.payload.service_name}] 已强制声明并写入噪音标记`);
+      } else if (archNoiseConflict.service) {
+        await archApi.updateModuleService(archNoiseConflict.service.id, {
+          diff_ignore_paths: archNoiseConflict.payload.diff_ignore_paths ?? [],
+          description: archNoiseConflict.payload.description ?? '',
+          is_noise_service: Boolean(archNoiseConflict.payload.is_noise_service),
+          confirm_dependency_conflict: true,
+        });
+        toast.success(`已将 [${archNoiseConflict.service.service_name}] 强制标记为低关注/噪音服务`);
+      }
+      setArchNoiseConflict(null);
+      await refreshCurrentModule(selectedModuleId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '确认标记噪音服务失败');
+    } finally {
+      setConfirmingArchConflict(false);
     }
   };
 
@@ -1646,6 +1710,45 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
           </div>
         </div>
       </Drawer>
+
+      <Modal
+        open={Boolean(archNoiseConflict)}
+        onClose={() => setArchNoiseConflict(null)}
+        title="静态依赖冲突二次确认"
+        width="md"
+        footer={null}
+      >
+        <div data-testid="arch-noise-conflict-modal" style={{ padding: '8px 0' }}>
+          <p style={{ fontSize: '0.875rem', marginBottom: 12 }}>
+            将该服务标记为低关注/噪音服务会使其同步 EGRESS 调用在录制期间被源头过滤，可能影响以下现有静态依赖链的重放 Mock 完整性：
+          </p>
+          <ul style={{ fontSize: '0.8125rem', paddingLeft: 18, marginBottom: 16 }}>
+            {(archNoiseConflict?.conflicts ?? []).map((c, idx) => (
+              <li key={idx}>
+                <code>{c.service_name}</code>（{c.consumer_count} 个上游消费模块依赖）
+              </li>
+            ))}
+          </ul>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setArchNoiseConflict(null)}
+              disabled={confirmingArchConflict}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void handleConfirmArchNoiseConflict()}
+              disabled={confirmingArchConflict}
+            >
+              {confirmingArchConflict ? '确认保存中...' : '确认仍标记为噪音服务'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

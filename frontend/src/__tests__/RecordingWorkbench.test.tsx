@@ -260,4 +260,61 @@ describe('RecordingWorkbench Test Suite', () => {
     expect(debugBarHtml.replace(/<!-- -->/g, '')).toContain('总帧数: 128');
     expect(debugBarHtml).toContain('录制中实时流');
   });
+
+  it('TC-RECORD-05: 过滤同步 EGRESS 时渲染 MOCK_MISS 风险提示，仅 ONEWAY 时不显示', () => {
+    const syncFilteredSession: RecordingSession = {
+      id: 'sess-sync-filtered',
+      session_no: 'REC_SYNC_NOISE',
+      name: '含同步噪音过滤批次',
+      scope: 'SHARED',
+      status: 'COMPLETED',
+      target_process_ids: ['1'],
+      max_duration_sec: 300,
+      max_frames: 1000,
+      captured_frames: 10,
+      filtered_noise_frames: 5,
+      filtered_noise_summary: [
+        { direction: 'EGRESS', service_name: 'AuthService-global', operation: 'VerifyToken', req_type: 'SYNC', count: 3 },
+        { direction: 'EGRESS', service_name: 'LogService-global', operation: 'WriteLog', req_type: 'ONEWAY', count: 2 },
+      ],
+    };
+    const onewayOnlySession: RecordingSession = {
+      ...syncFilteredSession,
+      id: 'sess-oneway-only',
+      session_no: 'REC_ONEWAY_ONLY',
+      filtered_noise_frames: 2,
+      filtered_noise_summary: [
+        { direction: 'EGRESS', service_name: 'LogService-global', operation: 'WriteLog', req_type: 'ONEWAY', count: 2 },
+      ],
+    };
+    const noop = () => {};
+    const asyncNoop = async () => {};
+
+    const html = renderToString(
+      <StaticRouter location="/">
+        <RecordingSessionTable
+          sessions={[syncFilteredSession, onewayOnlySession]}
+          total={2}
+          page={1}
+          pageSize={25}
+          onPageChange={noop}
+          onPageSizeChange={noop}
+          scopeFilter=""
+          onScopeFilterChange={noop}
+          search=""
+          onSearchChange={noop}
+          currentUserId={1}
+          isAdmin={true}
+          onPublish={asyncNoop}
+          onDelete={asyncNoop}
+        />
+      </StaticRouter>
+    );
+    const clean = html.replace(/<!-- -->/g, '');
+    expect(clean).toContain('🔇 已源头过滤 5 帧');
+    expect(clean).toContain('data-testid="session-filtered-sync-egress-sess-sync-filtered"');
+    expect(clean).toContain('AuthService-global');
+    expect(clean).toContain('含 3 条已过滤同步 EGRESS');
+    expect(clean).not.toContain('data-testid="session-filtered-sync-egress-sess-oneway-only"');
+  });
 });

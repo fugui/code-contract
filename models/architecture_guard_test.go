@@ -194,12 +194,12 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 	t.Run("OwnModels_ExactADR41TableCount_NoDeprecatedTables", func(t *testing.T) {
 		own := OwnModels()
 		biz := BusinessTableNames()
-		// ADR-41: 50 OwnModels (含 ModuleSetting) + 1 分区表 (contract_rpc_records) = 51 张自有表
-		if len(own) != 50 {
-			t.Fatalf("expected 50 OwnModels (total 51 tables with RpcRecord), got %d", len(own))
+		// 51 OwnModels (含 ModuleSetting 与 InfraMockFixture) + 1 分区表 (contract_rpc_records) = 52 张自有表
+		if len(own) != 51 {
+			t.Fatalf("expected 51 OwnModels (total 52 tables with RpcRecord), got %d", len(own))
 		}
-		if len(biz) != 50 {
-			t.Fatalf("expected 50 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
+		if len(biz) != 51 {
+			t.Fatalf("expected 51 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
 		}
 		deprecated := map[string]bool{
 			config.TablePrefix + "subsystems":        true,
@@ -248,7 +248,7 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 			BreakingChangeEvent{}, RecordingSession{}, RpcRecord{}, ReplayTask{},
 			GoldenSuite{}, CIGateRun{}, CheckReport{}, MRCheckRun{},
 			Notification{}, AttributionJob{}, ProductCIToken{},
-			RemediationPlan{}, ProductRemediationToken{},
+			RemediationPlan{}, ProductRemediationToken{}, InfraMockFixture{},
 		}
 		for _, m := range cClassModels {
 			typ := reflect.TypeOf(m)

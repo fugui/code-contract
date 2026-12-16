@@ -1549,3 +1549,272 @@ func TestGapAwareIngressReader_LargeInboundMultiChunk_NoGapAndFullReassembly(t *
 		t.Fatalf("unexpected IngressStats: %+v", st)
 	}
 }
+
+func TestEgressProxy_ExitReplayMock_ClosesMockOnlyConnAndRestoresCapture(t *testing.T) {
+	var backendReceived atomic.Int64
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen backend failed: %v", err)
+	}
+	defer backendLn.Close()
+	backendPort := uint16(backendLn.Addr().(*net.TCPAddr).Port)
+
+	go func() {
+		for {
+			c, err := backendLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 4096)
+				for {
+					n, err := conn.Read(buf)
+					if n > 0 {
+						backendReceived.Add(int64(n))
+						_, _ = conn.Write(buf[:n])
+					}
+					if err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	var capturedMu sync.Mutex
+	var capturedCount int
+	proxy, err := NewEgressProxy(
+		func(clientPort uint16) (uint64, uint32, net.IP, uint16, bool) {
+			return 1, 1001, net.ParseIP("127.0.0.1"), backendPort, true
+		},
+		func(_ []byte) {
+			capturedMu.Lock()
+			capturedCount++
+			capturedMu.Unlock()
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewEgressProxy failed: %v", err)
+	}
+	defer proxy.Close()
+
+	reqPkt, rspPkt, err := crosrpc.BuildSynthesizedMockPairFrames("SyncControlService-SCMA_MAIN_M", "SCQueueActionA", []byte("req1"), []byte("rsp1"), 0)
+	if err != nil {
+		t.Fatalf("BuildSynthesizedMockPairFrames failed: %v", err)
+	}
+	matcher := replay.NewScopedMockMatcher()
+	matcher.AddGlobalFallback("SyncControlService-SCMA_MAIN_M", "SCQueueActionA", []byte("req1"), [][]byte{rspPkt})
+
+	proxy.SetMockMatcher(matcher, []agentproto.DownstreamEndpoint{{IP: "127.0.0.1", Port: backendPort}})
+	proxy.SetMode(ModeReplayMock)
+
+	// 1. 回放期建立的连接进入 handleMockConnection，验证命中 Mock 且真实下游零字节泄漏
+	mockConn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", proxy.ProxyPort()))
+	if err != nil {
+		t.Fatalf("dial mockConn failed: %v", err)
+	}
+	defer mockConn.Close()
+
+	if _, err := mockConn.Write(reqPkt); err != nil {
+		t.Fatalf("write reqPkt to mockConn failed: %v", err)
+	}
+	rspBuf := make([]byte, len(rspPkt))
+	if _, err := io.ReadFull(mockConn, rspBuf); err != nil {
+		t.Fatalf("read mock response failed: %v", err)
+	}
+	if got := backendReceived.Load(); got != 0 {
+		t.Fatalf("expected 0 bytes to backend during REPLAY_MOCK, got %d", got)
+	}
+
+	// 2. 退出回放模式，验证被 Mock 接管的连接被立即主动关闭，不再滞留静默黑洞
+	proxy.ExitReplayMock()
+	_ = mockConn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	drainBuf := make([]byte, 64)
+	if _, rErr := mockConn.Read(drainBuf); rErr == nil {
+		t.Fatalf("expected mockConn to be closed after ExitReplayMock")
+	}
+
+	// 3. 切入 CAPTURING 后新建连接发送请求，验证真实后端收包且 frameSink 正常捕获
+	proxy.StartCapture(99)
+	capConn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", proxy.ProxyPort()))
+	if err != nil {
+		t.Fatalf("dial capConn failed: %v", err)
+	}
+	defer capConn.Close()
+
+	if _, err := capConn.Write(reqPkt); err != nil {
+		t.Fatalf("write reqPkt to capConn failed: %v", err)
+	}
+	echoBuf := make([]byte, len(reqPkt))
+	if _, err := io.ReadFull(capConn, echoBuf); err != nil {
+		t.Fatalf("read echoed reqPkt in capture mode failed: %v", err)
+	}
+	if got := backendReceived.Load(); got != int64(len(reqPkt)) {
+		t.Fatalf("expected backend to receive %d bytes after ExitReplayMock, got %d", len(reqPkt), got)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		capturedMu.Lock()
+		cnt := capturedCount
+		capturedMu.Unlock()
+		if cnt > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	capturedMu.Lock()
+	defer capturedMu.Unlock()
+	if capturedCount == 0 {
+		t.Fatalf("expected frameSink to capture frames after ExitReplayMock")
+	}
+}
+
+func TestEgressProxy_ExitReplayMock_ClosesHijackedRelayButKeepsUntouchedConn(t *testing.T) {
+	mockLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mockLn failed: %v", err)
+	}
+	defer mockLn.Close()
+	portMock := uint16(mockLn.Addr().(*net.TCPAddr).Port)
+
+	dbLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen dbLn failed: %v", err)
+	}
+	defer dbLn.Close()
+	portDB := uint16(dbLn.Addr().(*net.TCPAddr).Port)
+
+	go func() {
+		for {
+			c, err := dbLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 4096)
+				for {
+					n, err := conn.Read(buf)
+					if n > 0 {
+						_, _ = conn.Write(buf[:n])
+					}
+					if err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+	mockAccepted := make(chan struct{}, 4)
+	go func() {
+		for {
+			c, err := mockLn.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case mockAccepted <- struct{}{}:
+			default:
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 4096)
+				for {
+					if _, err := conn.Read(buf); err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	var routeMu sync.Mutex
+	portByClient := make(map[uint16]uint16)
+	proxy, err := NewEgressProxy(
+		func(clientPort uint16) (uint64, uint32, net.IP, uint16, bool) {
+			routeMu.Lock()
+			target := portByClient[clientPort]
+			routeMu.Unlock()
+			if target == 0 {
+				return 0, 0, nil, 0, false
+			}
+			return 1, 1002, net.ParseIP("127.0.0.1"), target, true
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("NewEgressProxy failed: %v", err)
+	}
+	defer proxy.Close()
+
+	dialWithPort := func(target uint16) net.Conn {
+		routeMu.Lock()
+		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", proxy.ProxyPort()))
+		if err != nil {
+			routeMu.Unlock()
+			t.Fatalf("dial proxy failed: %v", err)
+		}
+		cp := uint16(c.LocalAddr().(*net.TCPAddr).Port)
+		portByClient[cp] = target
+		routeMu.Unlock()
+		return c
+	}
+
+	// 1. PASSTHROUGH 阶段先建两条存量连接：connA(Mock目标) 与 connB(DB非Mock目标)
+	connA := dialWithPort(portMock)
+	defer connA.Close()
+	select {
+	case <-mockAccepted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for connA upstream accept in PASSTHROUGH mode")
+	}
+	connB := dialWithPort(portDB)
+	defer connB.Close()
+	// 等待 connB accept+dial 完成
+	sqlHello := []byte("SELECT 1;")
+	if _, err := connB.Write(sqlHello); err != nil {
+		t.Fatalf("write hello on connB failed: %v", err)
+	}
+	echo := make([]byte, len(sqlHello))
+	if _, err := io.ReadFull(connB, echo); err != nil {
+		t.Fatalf("read hello echo on connB failed: %v", err)
+	}
+
+	// 2. 切入 REPLAY_MOCK：在 connA 发送 CROS 请求触发 dst.Close() 接管
+	reqPkt, rspPkt, err := crosrpc.BuildSynthesizedMockPairFrames("SyncControlService-SCMA_MAIN_M", "SCQueueActionA", []byte("reqA"), []byte("rspA"), 0)
+	if err != nil {
+		t.Fatalf("BuildSynthesizedMockPairFrames failed: %v", err)
+	}
+	matcher := replay.NewScopedMockMatcher()
+	matcher.AddGlobalFallback("SyncControlService-SCMA_MAIN_M", "SCQueueActionA", []byte("reqA"), [][]byte{rspPkt})
+	proxy.SetMockMatcher(matcher, []agentproto.DownstreamEndpoint{{IP: "127.0.0.1", Port: portMock}})
+	proxy.SetMode(ModeReplayMock)
+
+	if _, err := connA.Write(reqPkt); err != nil {
+		t.Fatalf("write reqPkt on connA failed: %v", err)
+	}
+	rspBuf := make([]byte, len(rspPkt))
+	if _, err := io.ReadFull(connA, rspBuf); err != nil {
+		t.Fatalf("read mock rsp on connA failed: %v", err)
+	}
+
+	// 3. 退出回放：connA 应立即被关闭，而未受污染的 connB 必须保持存活并可继续收发 SQL
+	proxy.ExitReplayMock()
+	_ = connA.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, rErr := connA.Read(make([]byte, 32)); rErr == nil {
+		t.Fatalf("expected hijacked relay connA to be closed after ExitReplayMock")
+	}
+
+	sqlAfter := []byte("SELECT 2;")
+	if _, err := connB.Write(sqlAfter); err != nil {
+		t.Fatalf("expected untouched connB to remain writable after ExitReplayMock: %v", err)
+	}
+	echoAfter := make([]byte, len(sqlAfter))
+	if _, err := io.ReadFull(connB, echoAfter); err != nil {
+		t.Fatalf("expected untouched connB to remain readable after ExitReplayMock: %v", err)
+	}
+	if !bytes.Equal(echoAfter, sqlAfter) {
+		t.Fatalf("unexpected connB echo %q", string(echoAfter))
+	}
+}

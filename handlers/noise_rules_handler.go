@@ -36,8 +36,9 @@ func AppendGlobalNoiseRuleHandler(c *gin.Context) {
 	}
 
 	var req struct {
-		Rule  string `json:"rule" binding:"required"`
-		Scope string `json:"scope"`
+		Rule                      string `json:"rule" binding:"required"`
+		Scope                     string `json:"scope"`
+		ConfirmDependencyConflict bool   `json:"confirm_dependency_conflict"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求载荷格式错误，rule 不能为空"})
@@ -55,6 +56,22 @@ func AppendGlobalNoiseRuleHandler(c *gin.Context) {
 	targetPID := GetProductID(c)
 	if strings.EqualFold(strings.TrimSpace(req.Scope), "global") {
 		targetPID = 0
+	}
+
+	if !req.ConfirmDependencyConflict {
+		conflicts, cErr := noise.DetectNoiseRuleDependencyConflicts(c.Request.Context(), models.DB, targetPID, []string{req.Rule})
+		if cErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": cErr.Error()})
+			return
+		}
+		if len(conflicts) > 0 {
+			c.JSON(http.StatusConflict, gin.H{
+				"code":      "NOISE_RULE_DEPENDENCY_CONFLICT",
+				"error":     "噪音规则命中活跃静态架构依赖，过滤同步出站调用将导致重放 MOCK_MISS，请二次确认",
+				"conflicts": conflicts,
+			})
+			return
+		}
 	}
 
 	beforeCfg, _ := noise.LoadEffectiveNoiseConfigForProduct(c.Request.Context(), models.DB, targetPID)

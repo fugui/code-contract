@@ -269,6 +269,7 @@ export function testSinglePacketReplay_ArchProcessMatchingAndStrategy(): void {
   expect(html).not.toContain('P-Order-DynPort');
   expect(html).toContain('select-csg-strategy');
   expect(html).toContain('CLIENT_INJECT');
+  expect(html).toContain('single-replay-stateful-advisory');
 }
 
 describe('SinglePacketReplay Test Suite', () => {

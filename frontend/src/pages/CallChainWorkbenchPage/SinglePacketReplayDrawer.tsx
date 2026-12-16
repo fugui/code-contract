@@ -221,8 +221,36 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
               <span className="code-meta-val code-font-mono">{record.latency_us} μs</span>
             </div>
           </div>
+          <div
+            className="code-text-xs"
+            data-testid="single-replay-stateful-advisory"
+            style={{
+              marginTop: '8px',
+              padding: '6px 10px',
+              borderRadius: '6px',
+              background: 'var(--color-bg-subtle, #f8fafc)',
+              color: 'var(--color-text-secondary, #475569)',
+            }}
+          >
+            有状态目标提示：对包含状态机/幂等键或全局序列写入的接口，单包重放可能因服务端已存在旧状态返回业务错误，必要时请勾选下方前置调用链或改参派生用例。
+          </div>
         </div>
       </div>
+
+      {closure && (closure.noise_filter_warnings ?? []).length > 0 && (
+        <div
+          className="code-alert-banner code-alert-banner--warning code-mt-md"
+          data-testid="single-replay-noise-warning"
+          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}
+        >
+          <strong>噪音过滤重放风险提示</strong>
+          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px' }}>
+            {(closure.noise_filter_warnings ?? []).map((w, idx) => (
+              <li key={idx}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* 调用链下游专属 ScopedMock 闭包预览 */}
       <div className="code-anatomy-card code-mt-md" data-testid="scoped-mocks-card">

@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -9,19 +11,31 @@ import (
 	"code-contract/pkg/crosrpc"
 )
 
-const maxTrackedDroppedSNOs = 8192
+const (
+	maxTrackedDroppedSNOs      = 8192
+	maxTrackedNoiseSummaryKeys = 256
+)
+
+type noiseSummaryKey struct {
+	direction   string
+	serviceName string
+	operation   string
+	reqType     string
+}
 
 type sessionNoiseFilter struct {
 	matcher       *agentproto.NoiseMatcher
 	filteredCount atomic.Int64
 	mu            sync.Mutex
 	droppedSNOs   map[string]struct{}
+	summary       map[noiseSummaryKey]int64
 }
 
 func newSessionNoiseFilter(rules []string) *sessionNoiseFilter {
 	return &sessionNoiseFilter{
 		matcher:     agentproto.NewNoiseMatcher(rules),
 		droppedSNOs: make(map[string]struct{}),
+		summary:     make(map[noiseSummaryKey]int64),
 	}
 }
 
@@ -34,6 +48,70 @@ func (f *sessionNoiseFilter) FilteredCount() int64 {
 		return 0
 	}
 	return f.filteredCount.Load()
+}
+
+func (f *sessionNoiseFilter) Summary() []agentproto.FilteredNoiseEntry {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	out := make([]agentproto.FilteredNoiseEntry, 0, len(f.summary))
+	for k, cnt := range f.summary {
+		out = append(out, agentproto.FilteredNoiseEntry{
+			Direction:   k.direction,
+			ServiceName: k.serviceName,
+			Operation:   k.operation,
+			ReqType:     k.reqType,
+			Count:       cnt,
+		})
+	}
+	f.mu.Unlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		if out[i].Direction != out[j].Direction {
+			return out[i].Direction < out[j].Direction
+		}
+		if out[i].ServiceName != out[j].ServiceName {
+			return out[i].ServiceName < out[j].ServiceName
+		}
+		return out[i].Operation < out[j].Operation
+	})
+	return out
+}
+
+func noiseDirectionName(dir uint8) string {
+	if dir == agentproto.DirectionEgress {
+		return "EGRESS"
+	}
+	return "INGRESS"
+}
+
+func noiseReqTypeName(reqType uint8) string {
+	switch reqType {
+	case crosrpc.ReqTypeOneway:
+		return "ONEWAY"
+	case crosrpc.ReqTypeSync:
+		return "SYNC"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+func (f *sessionNoiseFilter) recordSummary(direction, serviceName, operation, reqType string) {
+	k := noiseSummaryKey{
+		direction:   direction,
+		serviceName: strings.TrimSpace(serviceName),
+		operation:   strings.TrimSpace(operation),
+		reqType:     reqType,
+	}
+	f.mu.Lock()
+	if _, exists := f.summary[k]; exists || len(f.summary) < maxTrackedNoiseSummaryKeys {
+		f.summary[k]++
+	}
+	f.mu.Unlock()
 }
 
 func noiseConnSNOKey(h agentproto.EnvelopeHeader, sno uint64) string {
@@ -92,6 +170,7 @@ func (f *sessionNoiseFilter) ShouldDrop(h agentproto.EnvelopeHeader, payload []b
 		}
 		if f.matcher.Match(reqHead.ServiceName, reqHead.Operation) {
 			f.markDroppedSNO(noiseConnSNOKey(h, comm.SNO))
+			f.recordSummary(noiseDirectionName(h.Direction), reqHead.ServiceName, reqHead.Operation, noiseReqTypeName(reqHead.ReqType))
 			f.filteredCount.Add(1)
 			return true
 		}
@@ -108,6 +187,7 @@ func (f *sessionNoiseFilter) ShouldDrop(h agentproto.EnvelopeHeader, payload []b
 		}
 		rspHead, parseErr := crosrpc.ParseRspHead(payload[crosrpc.CommHeadLen:], int(comm.HeadLen))
 		if parseErr == nil && f.matcher.Match(rspHead.ServiceName, rspHead.Operation) {
+			f.recordSummary(noiseDirectionName(h.Direction), rspHead.ServiceName, rspHead.Operation, "UNKNOWN")
 			f.filteredCount.Add(1)
 			return true
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -174,7 +175,56 @@ func TestAgentServer_NoiseFilterSyncAndStopStats(t *testing.T) {
 	if resp.FilteredNoiseFrames != 1 {
 		t.Fatalf("expected FilteredNoiseFrames=1, got %d", resp.FilteredNoiseFrames)
 	}
+	if len(resp.FilteredNoiseSummary) != 1 || resp.FilteredNoiseSummary[0].ServiceName != "infra.LogService" || resp.FilteredNoiseSummary[0].ReqType != "ONEWAY" || resp.FilteredNoiseSummary[0].Count != 1 {
+		t.Fatalf("unexpected FilteredNoiseSummary: %+v", resp.FilteredNoiseSummary)
+	}
 	if srv.currentFilteredNoiseFrames() != 0 {
 		t.Fatalf("expected noise filter reset after stop")
+	}
+}
+
+func TestSessionNoiseFilter_SummaryBoundedAndSyncClassified(t *testing.T) {
+	f := newSessionNoiseFilter([]string{"*"})
+	buildSyncReq := func(sno uint64, svc, op string) []byte {
+		pkt := buildTestReqPacket(sno, svc, op)
+		pkt[24+136] = crosrpc.ReqTypeSync
+		return pkt
+	}
+	envEgress := agentproto.EnvelopeHeader{
+		Magic:     agentproto.EnvelopeMagic,
+		ProtoVer:  agentproto.EnvelopeProtoVer,
+		EventType: agentproto.EventCaptureFrame,
+		Direction: agentproto.DirectionEgress,
+	}
+	envIngress := envEgress
+	envIngress.Direction = agentproto.DirectionIngress
+
+	if !f.ShouldDrop(envEgress, buildSyncReq(1, "SyncControlService-SCMA_MAIN_M", "SCQueueActionA")) {
+		t.Fatal("expected sync egress drop")
+	}
+	if !f.ShouldDrop(envEgress, buildSyncReq(2, "SyncControlService-SCMA_MAIN_M", "SCQueueActionA")) {
+		t.Fatal("expected second sync egress drop")
+	}
+	if !f.ShouldDrop(envIngress, buildTestReqPacket(3, "infra.LogService", "Write")) {
+		t.Fatal("expected oneway ingress drop")
+	}
+
+	// 验证超过 256 个不同 key 时不发生无界膨胀
+	for i := 0; i < 300; i++ {
+		f.ShouldDrop(envEgress, buildSyncReq(uint64(100+i), fmt.Sprintf("Svc-%d", i), "Op"))
+	}
+	summary := f.Summary()
+	if len(summary) != maxTrackedNoiseSummaryKeys {
+		t.Fatalf("expected bounded summary len=%d, got %d", maxTrackedNoiseSummaryKeys, len(summary))
+	}
+	foundSCMA := false
+	for _, entry := range summary {
+		if entry.ServiceName == "SyncControlService-SCMA_MAIN_M" && entry.Operation == "SCQueueActionA" &&
+			entry.Direction == "EGRESS" && entry.ReqType == "SYNC" && entry.Count == 2 {
+			foundSCMA = true
+		}
+	}
+	if !foundSCMA {
+		t.Fatalf("expected SyncControlService-SCMA_MAIN_M EGRESS SYNC count=2 in summary, got %+v", summary[:5])
 	}
 }

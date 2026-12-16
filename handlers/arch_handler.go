@@ -9,6 +9,7 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
+	"code-contract/internal/server/noise"
 	"code-contract/internal/server/protodoc"
 	"code-contract/internal/server/topology"
 	"code-contract/models"
@@ -25,23 +26,25 @@ type ArchProfileUpsertReq struct {
 
 // ModuleServiceReq 创建供给服务请求体
 type ModuleServiceReq struct {
-	ServiceName      string      `json:"service_name"`
-	ProtoServiceName string      `json:"proto_service_name"`
-	ContractID       *FlexUint64 `json:"contract_id"`
-	ImplKey          string      `json:"impl_key"`
-	DiffIgnorePaths  []string    `json:"diff_ignore_paths"`
-	IsNoiseService   bool        `json:"is_noise_service"`
-	Description      string      `json:"description"`
+	ServiceName               string      `json:"service_name"`
+	ProtoServiceName          string      `json:"proto_service_name"`
+	ContractID                *FlexUint64 `json:"contract_id"`
+	ImplKey                   string      `json:"impl_key"`
+	DiffIgnorePaths           []string    `json:"diff_ignore_paths"`
+	IsNoiseService            bool        `json:"is_noise_service"`
+	ConfirmDependencyConflict bool        `json:"confirm_dependency_conflict"`
+	Description               string      `json:"description"`
 }
 
 // UpdateModuleServiceReq 更新供给服务请求体 (ADR-16 v2.0 支持调整运行期服务名与 impl_key)
 type UpdateModuleServiceReq struct {
-	ServiceName      *string  `json:"service_name"`
-	ProtoServiceName *string  `json:"proto_service_name"`
-	ImplKey          *string  `json:"impl_key"`
-	DiffIgnorePaths  []string `json:"diff_ignore_paths"`
-	IsNoiseService   *bool    `json:"is_noise_service"`
-	Description      string   `json:"description"`
+	ServiceName               *string  `json:"service_name"`
+	ProtoServiceName          *string  `json:"proto_service_name"`
+	ImplKey                   *string  `json:"impl_key"`
+	DiffIgnorePaths           []string `json:"diff_ignore_paths"`
+	IsNoiseService            *bool    `json:"is_noise_service"`
+	ConfirmDependencyConflict bool     `json:"confirm_dependency_conflict"`
+	Description               string   `json:"description"`
 }
 
 // ModuleDependencyReq 创建服务依赖请求体
@@ -727,6 +730,31 @@ func CreateModuleService(c *gin.Context) {
 		}
 	}
 
+	if req.IsNoiseService && !req.ConfirmDependencyConflict {
+		var checkRules []string
+		if strings.TrimSpace(req.ServiceName) != "" {
+			checkRules = append(checkRules, strings.TrimSpace(req.ServiceName))
+		}
+		if strings.TrimSpace(req.ProtoServiceName) != "" {
+			checkRules = append(checkRules, strings.TrimSpace(req.ProtoServiceName))
+		}
+		if len(checkRules) > 0 {
+			conflicts, cErr := noise.DetectNoiseRuleDependencyConflicts(c.Request.Context(), models.DB, productID, checkRules)
+			if cErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": cErr.Error()})
+				return
+			}
+			if len(conflicts) > 0 {
+				c.JSON(http.StatusConflict, gin.H{
+					"code":      "NOISE_RULE_DEPENDENCY_CONFLICT",
+					"error":     "该服务存在活跃静态架构依赖，标记为噪音服务将导致录制丢帧与重放 MOCK_MISS，请二次确认",
+					"conflicts": conflicts,
+				})
+				return
+			}
+		}
+	}
+
 	item, err := topology.CreateModuleService(models.DB, topology.ModuleServiceInput{
 		ModuleID:         moduleID,
 		ServiceName:      req.ServiceName,
@@ -793,13 +821,46 @@ func UpdateModuleService(c *gin.Context) {
 
 	productID := GetProductID(c)
 	var svcCheck models.ModuleService
-	if findErr := applyProductScope(models.DB, productID).Select("id").First(&svcCheck, serviceID).Error; findErr != nil {
+	if findErr := applyProductScope(models.DB, productID).Select("id", "service_name", "proto_service_name", "is_noise_service").First(&svcCheck, serviceID).Error; findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": topology.ErrModuleServiceNotFound.Error()})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
 		return
+	}
+
+	if req.IsNoiseService != nil && *req.IsNoiseService && !svcCheck.IsNoiseService && !req.ConfirmDependencyConflict {
+		svcName := svcCheck.ServiceName
+		if req.ServiceName != nil && strings.TrimSpace(*req.ServiceName) != "" {
+			svcName = strings.TrimSpace(*req.ServiceName)
+		}
+		protoSvcName := svcCheck.ProtoServiceName
+		if req.ProtoServiceName != nil {
+			protoSvcName = strings.TrimSpace(*req.ProtoServiceName)
+		}
+		var checkRules []string
+		if svcName != "" {
+			checkRules = append(checkRules, svcName)
+		}
+		if protoSvcName != "" {
+			checkRules = append(checkRules, protoSvcName)
+		}
+		if len(checkRules) > 0 {
+			conflicts, cErr := noise.DetectNoiseRuleDependencyConflicts(c.Request.Context(), models.DB, productID, checkRules)
+			if cErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": cErr.Error()})
+				return
+			}
+			if len(conflicts) > 0 {
+				c.JSON(http.StatusConflict, gin.H{
+					"code":      "NOISE_RULE_DEPENDENCY_CONFLICT",
+					"error":     "该服务存在活跃静态架构依赖，标记为噪音服务将导致录制丢帧与重放 MOCK_MISS，请二次确认",
+					"conflicts": conflicts,
+				})
+				return
+			}
+		}
 	}
 
 	before, after, err := topology.UpdateModuleServiceWithOptions(models.DB, topology.UpdateModuleServiceInput{

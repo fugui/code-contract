@@ -161,6 +161,15 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
           hit_kind: 'MISS',
           is_miss: true,
         },
+        {
+          sno: '999003',
+          service_name: 'GlobalConfigService-global',
+          operation: 'GetFlags',
+          hit_kind: 'INFRA_FALLBACK',
+          tier: 'INFRA_FALLBACK_HIT',
+          peer_addr: '10.0.0.12:8080',
+          is_miss: false,
+        },
       ],
     };
 
@@ -177,6 +186,9 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
     expect(html).toContain('dophi.stock.StockService');
     expect(html).toContain('dophi.coupon.CouponService');
     expect(html).toContain('MOCK_MISS (Fail-Closed)');
+    expect(html).toContain('INFRA_FALLBACK');
+    expect(html).toContain('INFRA_FALLBACK_HIT');
+    expect(html).toContain('10.0.0.12:8080');
   });
 
   it('ReplayTaskCreatorModal decouples source vs target process and alerts unready target probe', () => {
@@ -251,6 +263,36 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
     expect(html).toContain('订单中心-UAT目标');
     expect(html).not.toContain('支付中心-异构干扰进程');
     expect(html).toContain('probe-readiness-alert');
+    expect(html).toContain('replay-stateful-advisory');
+  });
+
+  it('ReplayTaskCreatorModal renders local sync EGRESS preflight alert when filtered_noise_summary contains sync EGRESS', () => {
+    const syncFilteredSession: RecordingSession = {
+      ...walSession,
+      id: '11',
+      filtered_noise_frames: 4,
+      filtered_noise_summary: [
+        { direction: 'EGRESS', service_name: 'AuthService-global', operation: 'Verify', req_type: 'SYNC', count: 4 },
+      ],
+    };
+    const processes: Process[] = [
+      { id: '179', agent_id: '1', arch_process_id: '49', name: '目标 WAL', listen_port: 17286, probe_status: 'READY' },
+    ];
+    const html = renderToString(
+      <StaticRouter location="/">
+        <ReplayTaskCreatorModal
+          open={true}
+          onClose={() => {}}
+          sessions={[syncFilteredSession]}
+          processes={processes}
+          onSuccess={() => {}}
+          defaultSessionId="11"
+        />
+      </StaticRouter>
+    );
+    expect(html).toContain('replay-noise-preflight-alert');
+    expect(html).toContain('AuthService-global.Verify');
+    expect(html).toContain('replay-stateful-advisory');
   });
 
   it('GoldenSuiteExecuteModal renders probe readiness warning banner when target process is WAITING_PROC/DISARMED', () => {

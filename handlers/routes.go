@@ -349,6 +349,10 @@ func RegisterAPIRoutes(r *gin.Engine) {
 
 			// 9. RPC 记录检索与解剖域 (F-03, F-11)
 			prod.GET("/noise-rules", GetNoiseRulesHandler)
+			prod.GET("/infra-mocks", ListInfraMockFixtures)
+			prodAdmin.POST("/infra-mocks", CreateInfraMockFixture)
+			prodAdmin.PUT("/infra-mocks/:id", UpdateInfraMockFixture)
+			prodAdmin.DELETE("/infra-mocks/:id", DeleteInfraMockFixture)
 			prod.GET("/rpc-records", ListRpcRecords)
 			prod.GET("/rpc-records/:id/anatomy", GetRpcRecordAnatomy)
 			prod.GET("/rpc-records/:id/mutation-context", GetRpcRecordMutationContext)
@@ -356,6 +360,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.POST("/rpc-records/:id/redecode", RedecodeRpcRecord)
 
 			// 10. 跨 Agent 同构离线重放与双层回归 Diff 域 (F-12, F-14)
+			prod.GET("/replay-tasks/preflight", PreflightReplayTask)
 			prod.GET("/replay-tasks", ListReplayTasks)
 			prod.GET("/replay-tasks/:id", GetReplayTask)
 			prod.POST("/replay-tasks", CreateReplayTask)

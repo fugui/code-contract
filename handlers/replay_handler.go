@@ -572,3 +572,53 @@ func RediffReplayTask(c *gin.Context) {
 
 	c.JSON(http.StatusOK, task)
 }
+
+// PreflightReplayTask 回放前精准风险预检 (GET /api/replay-tasks/preflight)
+func PreflightReplayTask(c *gin.Context) {
+	sched := GetGlobalReplayScheduler()
+	if sched == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
+		return
+	}
+
+	sessionIDStr := strings.TrimSpace(c.Query("session_id"))
+	if sessionIDStr == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "session_id 不能为空"})
+		return
+	}
+	sessionID, err := strconv.ParseUint(sessionIDStr, 10, 64)
+	if err != nil || sessionID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 session_id"})
+		return
+	}
+	var sourceProcID, targetProcID uint64
+	if raw := strings.TrimSpace(c.Query("source_process_id")); raw != "" {
+		sourceProcID, _ = strconv.ParseUint(raw, 10, 64)
+	}
+	if raw := strings.TrimSpace(c.Query("target_process_id")); raw != "" {
+		targetProcID, _ = strconv.ParseUint(raw, 10, 64)
+	}
+
+	uc := commonAuth.GetUserContext(c)
+	isAdmin := isCurrentUserAdmin(uc)
+	userID := uint(0)
+	if uc != nil {
+		userID = uc.UserID
+	}
+
+	resp, err := sched.PreflightSessionReplay(c.Request.Context(), uint64(GetProductID(c)), sessionID, sourceProcID, targetProcID, userID, isAdmin)
+	if err != nil {
+		if strings.Contains(err.Error(), "403") {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		if strings.Contains(err.Error(), "404") {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, resp)
+}

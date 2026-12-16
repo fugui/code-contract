@@ -103,6 +103,8 @@ type QuickRecordInput struct {
 	RequestID            string
 	IdentityOverrides    map[string]uint64
 	ConfirmLowConfidence bool
+	NoiseFilterEnabled   *bool
+	NoiseExcludeRules    []string
 	OperatorID           uint
 	IsAdmin              bool
 	beforeStep3Hook      func() error
@@ -375,9 +377,22 @@ func ExecuteQuickRecordSaga(
 
 	leasedBytes, _ := json.Marshal([]uint64{agent.ID})
 	targetProcBytes, _ := json.Marshal(enrolledProcIDs)
+	noiseEnabled := true
+	if in.NoiseFilterEnabled != nil {
+		noiseEnabled = *in.NoiseFilterEnabled
+	}
 	effectiveNoiseRules := []string{}
-	if noiseCfg, cfgErr := noise.LoadEffectiveNoiseConfigForProduct(ctx, db, agent.ProductID); cfgErr == nil && noiseCfg != nil && len(noiseCfg.EffectiveRules) > 0 {
-		effectiveNoiseRules = noiseCfg.EffectiveRules
+	if noiseEnabled {
+		if in.NoiseExcludeRules != nil {
+			normalized := agentproto.NormalizeNoiseRules(in.NoiseExcludeRules)
+			if err := agentproto.ValidateNoiseRules(normalized); err != nil {
+				releaseTempLease()
+				return nil, fmt.Errorf("400 Bad Request: %w", err)
+			}
+			effectiveNoiseRules = normalized
+		} else if noiseCfg, cfgErr := noise.LoadEffectiveNoiseConfigForProduct(ctx, db, agent.ProductID); cfgErr == nil && noiseCfg != nil && len(noiseCfg.EffectiveRules) > 0 {
+			effectiveNoiseRules = noiseCfg.EffectiveRules
+		}
 	}
 	noiseRulesBytes, _ := json.Marshal(effectiveNoiseRules)
 	if len(effectiveNoiseRules) == 0 {
@@ -400,7 +415,7 @@ func ExecuteQuickRecordSaga(
 		MaxDurationSec:     maxDur,
 		MaxFrames:          maxFrames,
 		MaxFrameBytes:      maxBytes,
-		NoiseFilterEnabled: true,
+		NoiseFilterEnabled: noiseEnabled,
 		NoiseExcludeRules:  datatypes.JSON(noiseRulesBytes),
 		CreatedBy:          in.OperatorID,
 		CreatedAt:          now,

@@ -180,11 +180,31 @@ func BuildReplayClosurePreview(
 		prereqs = []ReplayClosurePrerequisiteDTO{}
 	}
 
+	var noiseWarnings []string
+	if len(session.FilteredNoiseSummary) > 0 {
+		var entries []agentproto.FilteredNoiseEntry
+		if err := json.Unmarshal(session.FilteredNoiseSummary, &entries); err == nil {
+			for _, e := range entries {
+				if strings.EqualFold(e.Direction, "EGRESS") && !strings.EqualFold(e.ReqType, "ONEWAY") {
+					opLabel := e.Operation
+					if opLabel == "" {
+						opLabel = "*"
+					}
+					noiseWarnings = append(noiseWarnings, fmt.Sprintf(
+						"所属录制批次在源头噪音过滤期间丢弃了 %d 帧同步出站调用 %s:%s，闭包中将缺失该依赖 Mock（若被调用将触发 MOCK_MISS）",
+						e.Count, e.ServiceName, opLabel,
+					))
+				}
+			}
+		}
+	}
+
 	return &ReplayClosurePreviewDTO{
 		IngressRecord:        ingressSummary,
 		ScopedEgressMocks:    scopedMocks,
 		PrerequisiteChain:    prereqs,
 		RecommendedRecordIDs: recommendedIDs,
+		NoiseFilterWarnings:  noiseWarnings,
 	}, nil
 }
 

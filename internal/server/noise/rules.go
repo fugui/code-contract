@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"code-contract/models"
@@ -307,4 +308,114 @@ func BuildNoiseSQLFilter(rules []string) (string, []interface{}) {
 		return "", nil
 	}
 	return "(" + strings.Join(clauses, " OR ") + ")", args
+}
+
+// NoiseDependencyConflictDTO 噪音规则与活跃静态架构依赖的冲突描述
+type NoiseDependencyConflictDTO struct {
+	Rule             string `json:"rule"`
+	ServiceName      string `json:"service_name"`
+	ProtoServiceName string `json:"proto_service_name,omitempty"`
+	ConsumerCount    int64  `json:"consumer_count"`
+}
+
+// DetectNoiseRuleDependencyConflicts 校验给定噪音规则是否命中当前产品（或全局）的活跃静态架构依赖服务
+func DetectNoiseRuleDependencyConflicts(ctx context.Context, db *gorm.DB, productID uint, rules []string) ([]NoiseDependencyConflictDTO, error) {
+	normalized := agentproto.NormalizeNoiseRules(rules)
+	if db == nil || len(normalized) == 0 {
+		return nil, nil
+	}
+
+	var deps []models.ModuleDependency
+	q := db.WithContext(ctx).
+		Preload("Service").
+		Preload("Contract").
+		Where("service_id IS NOT NULL OR contract_id IS NOT NULL")
+	if productID > 0 {
+		q = q.Where("product_id = ?", productID)
+	}
+	if err := q.Find(&deps).Error; err != nil {
+		return nil, fmt.Errorf("查询静态架构依赖失败: %w", err)
+	}
+	if len(deps) == 0 {
+		return nil, nil
+	}
+
+	type depTarget struct {
+		serviceName      string
+		protoServiceName string
+		consumers        map[uint]struct{}
+	}
+	targets := make(map[string]*depTarget)
+	addTarget := func(svcName, protoName string, consumerID uint) {
+		trimmed := strings.TrimSpace(svcName)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		t, ok := targets[key]
+		if !ok {
+			t = &depTarget{
+				serviceName:      trimmed,
+				protoServiceName: strings.TrimSpace(protoName),
+				consumers:        make(map[uint]struct{}),
+			}
+			targets[key] = t
+		} else if t.protoServiceName == "" && strings.TrimSpace(protoName) != "" {
+			t.protoServiceName = strings.TrimSpace(protoName)
+		}
+		t.consumers[consumerID] = struct{}{}
+	}
+
+	for _, d := range deps {
+		if d.Service != nil {
+			addTarget(d.Service.ServiceName, d.Service.ProtoServiceName, d.ConsumerElementID)
+		}
+		if d.Contract != nil {
+			addTarget(d.Contract.ServiceName, "", d.ConsumerElementID)
+		}
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+
+	type conflictKey struct {
+		rule    string
+		svcName string
+	}
+	seen := make(map[conflictKey]struct{})
+	var conflicts []NoiseDependencyConflictDTO
+	for _, rule := range normalized {
+		matcher := agentproto.NewNoiseMatcher([]string{rule})
+		if matcher.Empty() {
+			continue
+		}
+		for _, tgt := range targets {
+			matched := matcher.Match(tgt.serviceName, "") || (tgt.protoServiceName != "" && matcher.Match(tgt.protoServiceName, ""))
+			if !matched {
+				continue
+			}
+			ck := conflictKey{rule: rule, svcName: strings.ToLower(tgt.serviceName)}
+			if _, exists := seen[ck]; exists {
+				continue
+			}
+			seen[ck] = struct{}{}
+			conflicts = append(conflicts, NoiseDependencyConflictDTO{
+				Rule:             rule,
+				ServiceName:      tgt.serviceName,
+				ProtoServiceName: tgt.protoServiceName,
+				ConsumerCount:    int64(len(tgt.consumers)),
+			})
+		}
+	}
+
+	sort.Slice(conflicts, func(i, j int) bool {
+		if conflicts[i].ConsumerCount != conflicts[j].ConsumerCount {
+			return conflicts[i].ConsumerCount > conflicts[j].ConsumerCount
+		}
+		if conflicts[i].ServiceName != conflicts[j].ServiceName {
+			return conflicts[i].ServiceName < conflicts[j].ServiceName
+		}
+		return conflicts[i].Rule < conflicts[j].Rule
+	})
+	return conflicts, nil
 }

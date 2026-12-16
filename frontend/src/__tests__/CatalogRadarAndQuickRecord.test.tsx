@@ -31,6 +31,8 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
         selectedCount={2}
         enrolling={false}
         quickRecording={false}
+        noiseFilterEnabled={true}
+        onToggleNoiseFilter={() => {}}
         onClearSelection={() => {}}
         onOpenEnrollModal={() => {}}
         onQuickRecord={() => {}}
@@ -38,6 +40,8 @@ describe('CatalogRadarAndQuickRecord (M31)', () => {
     );
     expect(actionBarHtml).toContain('discovery-quick-record-btn');
     expect(actionBarHtml).toContain('一键立即录制');
+    expect(actionBarHtml).toContain('discovery-quick-record-noise-toggle');
+    expect(actionBarHtml).toContain('源头过滤噪音');
     expect(actionBarHtml).toContain('discovery-batch-enroll-btn');
     expect(actionBarHtml).toContain('批量纳管（不布防）');
 

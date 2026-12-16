@@ -1076,9 +1076,7 @@ func (m *Manager) ResetPassthrough() {
 
 	m.detachCaptureTracepointsLocked()
 	if m.egressProxy != nil {
-		m.egressProxy.SetMockMatcher(nil, nil)
-		m.egressProxy.SetCSGHandler(nil, nil)
-		m.egressProxy.SetMode(ModePassthrough)
+		m.egressProxy.ExitReplayMock()
 	}
 	m.sessionID = 0
 	m.replayMode = false

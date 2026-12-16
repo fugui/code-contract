@@ -19,6 +19,7 @@ var DB *gorm.DB
 // 供 cmd/resetdb 与 scripts/seed-large-topology 等清表工具共用，作为单一真实源。
 func BusinessTableNames() []string {
 	return []string{
+		InfraMockFixture{}.TableName(),
 		ProductRemediationToken{}.TableName(),
 		RemediationExecution{}.TableName(),
 		RemediationItem{}.TableName(),
@@ -125,6 +126,7 @@ func OwnModels() []interface{} {
 		&ProductRemediationToken{},
 		&RemediationItem{},
 		&RemediationExecution{},
+		&InfraMockFixture{},
 	}
 }
 

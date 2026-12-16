@@ -140,6 +140,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
     Record<number, ProcessModuleRecommendationDTO[]>
   >({});
   const [confirmingRecKey, setConfirmingRecKey] = useState<string | null>(null);
+  const [quickRecordNoiseFilter, setQuickRecordNoiseFilter] = useState<boolean>(true);
 
   const loadProcessRecommendations = useCallback(async () => {
     if (typeof archApi.getBindingRecommendations !== 'function') return;
@@ -420,6 +421,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
         csg_addr: selectedCsgAddr || undefined,
         process_keys: Array.from(selectedKeys),
         request_id: reqId,
+        noise_filter_enabled: quickRecordNoiseFilter,
       });
       setQuickRecordResult(res);
       toast.success(`已启动一键直录会话 #${res.session.id}`);
@@ -447,7 +449,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
     } finally {
       setQuickRecording(false);
     }
-  }, [selectedAgentId, selectedCsgAddr, selectedKeys, quickRecording, toast]);
+  }, [selectedAgentId, selectedCsgAddr, selectedKeys, quickRecording, quickRecordNoiseFilter, toast]);
 
   const handleOpenSimulationPlan = useCallback(
     async (group: DiscoveryProcessGroupDTO) => {
@@ -562,6 +564,8 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
               selectedCount={selectedKeys.size}
               enrolling={enrolling}
               quickRecording={quickRecording}
+              noiseFilterEnabled={quickRecordNoiseFilter}
+              onToggleNoiseFilter={setQuickRecordNoiseFilter}
               onClearSelection={() => setSelectedKeys(new Set())}
               onOpenEnrollModal={() => setEnrollModalOpen(true)}
               onQuickRecord={() => void handleQuickRecord()}

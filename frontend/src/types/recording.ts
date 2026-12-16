@@ -323,6 +323,7 @@ export interface ReplayClosurePreviewDTO {
   scoped_egress_mocks?: ReplayClosureMockItemDTO[] | null;
   prerequisite_chain?: ReplayClosurePrerequisiteDTO[] | null;
   recommended_record_ids?: string[] | null;
+  noise_filter_warnings?: string[] | null;
 }
 
 export interface ProcessDiagnostic {
@@ -345,6 +346,14 @@ export interface ProcessSnapshotItem {
   module_ids?: Array<number | string>;
 }
 
+export interface FilteredNoiseEntry {
+  direction: 'INGRESS' | 'EGRESS' | string;
+  service_name: string;
+  operation: string;
+  req_type?: 'SYNC' | 'ONEWAY' | 'UNKNOWN' | string;
+  count: number;
+}
+
 export interface RecordingSession {
   id: string;
   session_no: string;
@@ -362,6 +371,7 @@ export interface RecordingSession {
   noise_filter_enabled?: boolean;
   noise_exclude_rules?: string[];
   filtered_noise_frames?: number;
+  filtered_noise_summary?: FilteredNoiseEntry[];
   process_diagnostics?: ProcessDiagnostic[];
   description?: string;
   created_at?: string;

@@ -523,6 +523,7 @@ func (s *ReplayScheduler) buildSessionExecReq(
 		}
 	}
 	globalFallbackMocks := callgraph.BuildScopedMockRulesWithDstTags(egressRecords, modArchCodes)
+	globalFallbackMocks = append(globalFallbackMocks, s.loadProductInfraFallbackMocks(task.ProductID)...)
 
 	strat := agentproto.CSGReplayStrategy(task.CSGStrategy)
 	csgSnaps := loadSessionCSGSnapshots(s.db, task.SessionID)
@@ -1617,19 +1618,46 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 	targetSvcs := collectReplayTargetServices(s.db, strat, task.ArchProcessID, ingressSvcs, nil, scopedEgressMocks, csgSnaps)
 
 	return agentproto.ExecuteReplayReq{
-		TaskID:            task.ID,
-		ProcessSpec:       spec,
-		TimeoutMs:         task.TimeoutMs,
-		TriggerSource:     task.TriggerSource,
-		CSGStrategy:       strat,
-		CSGAddr:           effectiveCSG,
-		FallbackHostIP:    fallbackHostIP,
-		CSGSnapshots:      csgSnaps,
-		TargetServices:    targetSvcs,
-		IngressRequests:   ingressRequests,
-		IngressItems:      ingressItems,
-		ScopedEgressMocks: scopedEgressMocks,
+		TaskID:              task.ID,
+		ProcessSpec:         spec,
+		TimeoutMs:           task.TimeoutMs,
+		TriggerSource:       task.TriggerSource,
+		CSGStrategy:         strat,
+		CSGAddr:             effectiveCSG,
+		FallbackHostIP:      fallbackHostIP,
+		CSGSnapshots:        csgSnaps,
+		TargetServices:      targetSvcs,
+		IngressRequests:     ingressRequests,
+		IngressItems:        ingressItems,
+		ScopedEgressMocks:   scopedEgressMocks,
+		GlobalFallbackMocks: s.loadProductInfraFallbackMocks(task.ProductID),
 	}
+}
+
+func (s *ReplayScheduler) loadProductInfraFallbackMocks(productID uint) []agentproto.MockRuleDownstream {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if !s.db.Migrator().HasTable(&models.InfraMockFixture{}) {
+		return nil
+	}
+	var fixtures []models.InfraMockFixture
+	if err := s.db.Where("product_id = ? AND enabled = ?", productID, true).Order("id ASC").Find(&fixtures).Error; err != nil {
+		return nil
+	}
+	var rules []agentproto.MockRuleDownstream
+	for _, f := range fixtures {
+		if len(f.RawReqPacket) == 0 || len(f.RawRspPacket) == 0 {
+			continue
+		}
+		rules = append(rules, agentproto.MockRuleDownstream{
+			ReqPacket:       f.RawReqPacket,
+			RspPackets:      [][]byte{f.RawRspPacket},
+			Reusable:        true,
+			IsInfraFallback: true,
+		})
+	}
+	return rules
 }
 
 func (s *ReplayScheduler) runGoldenSuiteReplay(

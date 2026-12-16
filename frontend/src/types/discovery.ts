@@ -316,6 +316,8 @@ export interface QuickRecordReqInput {
   request_id: string;
   identity_overrides?: Record<string, number>;
   confirm_low_confidence?: boolean;
+  noise_filter_enabled?: boolean;
+  noise_exclude_rules?: string[];
 }
 
 export interface QuickRecordResultDTO {

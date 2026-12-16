@@ -18,6 +18,7 @@ import (
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
 	"code-contract/config"
+	"code-contract/internal/server/noise"
 	"code-contract/internal/server/security"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
@@ -212,6 +213,7 @@ func UpdateModuleSettings(c *gin.Context) {
 			SettingVal  string `json:"setting_val"`
 			Description string `json:"description"`
 		} `json:"items" binding:"required"`
+		ConfirmDependencyConflict bool `json:"confirm_dependency_conflict"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求载荷格式错误"})
@@ -251,8 +253,9 @@ func UpdateModuleSettings(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": dErr.Error()})
 			return
 		}
+		isNoiseKey, noiseProductID := isNoiseServiceRulesSettingKey(key)
 		maxLen := 512
-		if key == SettingKeyOutboundTrustedCIDRs || key == SettingKeyNoiseServiceRules {
+		if key == SettingKeyOutboundTrustedCIDRs || isNoiseKey {
 			maxLen = 4096
 		}
 		if utf8.RuneCountInString(val) > maxLen {
@@ -265,10 +268,26 @@ func UpdateModuleSettings(c *gin.Context) {
 				return
 			}
 		}
-		if key == SettingKeyNoiseServiceRules {
-			if ruleErr := agentproto.ValidateNoiseRules(agentproto.ParseNoiseRulesText(val)); ruleErr != nil {
+		if isNoiseKey {
+			parsedRules := agentproto.ParseNoiseRulesText(val)
+			if ruleErr := agentproto.ValidateNoiseRules(parsedRules); ruleErr != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": ruleErr.Error()})
 				return
+			}
+			if !req.ConfirmDependencyConflict && len(parsedRules) > 0 {
+				conflicts, cErr := noise.DetectNoiseRuleDependencyConflicts(c.Request.Context(), models.DB, noiseProductID, parsedRules)
+				if cErr != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": cErr.Error()})
+					return
+				}
+				if len(conflicts) > 0 {
+					c.JSON(http.StatusConflict, gin.H{
+						"code":      "NOISE_RULE_DEPENDENCY_CONFLICT",
+						"error":     "噪音规则命中活跃静态架构依赖，过滤同步出站调用将导致重放 MOCK_MISS，请二次确认",
+						"conflicts": conflicts,
+					})
+					return
+				}
 			}
 		}
 		if key == "llm_timeout_ms" && val != "" {
@@ -623,4 +642,20 @@ func RevokeRemediationToken(c *gin.Context) {
 		"product_id": productID,
 		"message":    "源码整改执行器凭据已吊销",
 	})
+}
+
+func isNoiseServiceRulesSettingKey(key string) (bool, uint) {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == SettingKeyNoiseServiceRules {
+		return true, 0
+	}
+	const prefix = "product."
+	const suffix = "." + SettingKeyNoiseServiceRules
+	if strings.HasPrefix(trimmed, prefix) && strings.HasSuffix(trimmed, suffix) {
+		mid := strings.TrimSuffix(strings.TrimPrefix(trimmed, prefix), suffix)
+		if id, err := strconv.ParseUint(mid, 10, 64); err == nil && id > 0 {
+			return true, uint(id)
+		}
+	}
+	return false, 0
 }

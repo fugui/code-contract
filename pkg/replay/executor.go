@@ -524,6 +524,11 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 			itemDetail.MockTrace = traces
 			if hasMiss {
 				itemDetail.Status = "MOCK_MISS"
+				if summary := formatMockMissSummary(traces); summary != "" {
+					itemDetail.ErrorMessage = "下游 Mock 未命中: " + summary
+				} else {
+					itemDetail.ErrorMessage = "下游 Mock 未命中"
+				}
 			} else {
 				passed++
 			}
@@ -594,7 +599,11 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 			framer = nil
 			if hasMiss {
 				itemDetail.Status = "MOCK_MISS"
-				itemDetail.ErrorMessage = "下游 Mock 未命中导致上游超时: " + readErrMsg
+				if summary := formatMockMissSummary(traces); summary != "" {
+					itemDetail.ErrorMessage = fmt.Sprintf("下游 Mock 未命中导致上游超时: %s (%s)", readErrMsg, summary)
+				} else {
+					itemDetail.ErrorMessage = "下游 Mock 未命中导致上游超时: " + readErrMsg
+				}
 			} else {
 				itemDetail.Status = "TIMEOUT"
 				itemDetail.ErrorMessage = readErrMsg
@@ -607,6 +616,11 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 			itemDetail.ActualRspHex = hex.EncodeToString(actualRspBytes)
 			if hasMiss {
 				itemDetail.Status = "MOCK_MISS"
+				if summary := formatMockMissSummary(traces); summary != "" {
+					itemDetail.ErrorMessage = "上游已返回应答，但存在下游 Mock 未命中: " + summary
+				} else {
+					itemDetail.ErrorMessage = "上游已返回应答，但存在下游 Mock 未命中"
+				}
 			} else {
 				itemDetail.Status = "PASS"
 				passed++
@@ -616,13 +630,19 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 			targetConn = nil
 			framer = nil
 			itemDetail.Status = "ERROR"
+			baseMsg := readErrMsg
+			if baseMsg == "" {
+				baseMsg = "未捕获到有效 CROS RPC 应答帧"
+			}
 			if hasMiss {
 				itemDetail.Status = "MOCK_MISS"
-			}
-			if readErrMsg != "" {
-				itemDetail.ErrorMessage = readErrMsg
+				if summary := formatMockMissSummary(traces); summary != "" {
+					itemDetail.ErrorMessage = fmt.Sprintf("%s (%s)", baseMsg, summary)
+				} else {
+					itemDetail.ErrorMessage = baseMsg
+				}
 			} else {
-				itemDetail.ErrorMessage = "未捕获到有效 CROS RPC 应答帧"
+				itemDetail.ErrorMessage = baseMsg
 			}
 		}
 		itemDetails = append(itemDetails, itemDetail)
@@ -655,6 +675,56 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 	result := buildResult(status)
 	e.saveResult(req.TaskID, result)
 	return result, nil
+}
+
+func formatMockMissSummary(traces []agentproto.MockTraceEvent) string {
+	type missKey struct {
+		service string
+		op      string
+		peer    string
+	}
+	var order []missKey
+	counts := make(map[missKey]int)
+	hitCount := 0
+	for _, ev := range traces {
+		if !ev.IsMiss {
+			hitCount++
+			continue
+		}
+		k := missKey{
+			service: strings.TrimSpace(ev.ServiceName),
+			op:      strings.TrimSpace(ev.Operation),
+			peer:    strings.TrimSpace(ev.PeerAddr),
+		}
+		if _, exists := counts[k]; !exists {
+			order = append(order, k)
+		}
+		counts[k]++
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(order))
+	for _, k := range order {
+		svc := k.service
+		if svc == "" {
+			svc = "<unknown>"
+		}
+		op := k.op
+		if op == "" {
+			op = "<unknown>"
+		}
+		target := svc + "/" + op
+		if k.peer != "" {
+			target += "@" + k.peer
+		}
+		parts = append(parts, fmt.Sprintf("%s ×%d", target, counts[k]))
+	}
+	summary := "未命中: " + strings.Join(parts, ", ")
+	if hitCount > 0 {
+		summary = fmt.Sprintf("命中 %d 次; %s", hitCount, summary)
+	}
+	return summary
 }
 
 func extractReqFrameMeta(rawReq []byte) (serviceName, operation, sno string) {

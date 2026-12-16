@@ -172,3 +172,54 @@ func TestBuildNoiseSQLFilter_MatchesNoiseMatcherParity(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectNoiseRuleDependencyConflicts(t *testing.T) {
+	db := setupNoiseTestDB(t)
+	ctx := context.Background()
+
+	prod := models.PlatformArchElement{Identifier: "PROD_DEP", NameCn: "依赖测试产品", NameEn: "PROD_DEP", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create prod: %v", err)
+	}
+	sub := models.PlatformArchElement{Identifier: "SUB_DEP", NameCn: "子系统", NameEn: "SUB_DEP", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
+	_ = db.Create(&sub).Error
+	fg := models.PlatformArchElement{Identifier: "FG_DEP", NameCn: "组", NameEn: "FG_DEP", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
+	_ = db.Create(&fg).Error
+	modA := models.PlatformArchElement{Identifier: "MOD_A", NameCn: "调用方", NameEn: "MOD_A", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
+	modB := models.PlatformArchElement{Identifier: "MOD_B", NameCn: "提供方", NameEn: "MOD_B", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
+	_ = db.Create(&modA).Error
+	_ = db.Create(&modB).Error
+
+	svc := models.ModuleService{
+		ProductID:        prod.ID,
+		ModuleElementID:  models.UintPtr(modB.ID),
+		ServiceName:      "SyncControlService-SCMA_MAIN_M",
+		ProtoServiceName: "dophi.sc.SyncControlService",
+		DiffIgnorePaths:  datatypes.JSON("[]"),
+	}
+	if err := db.Create(&svc).Error; err != nil {
+		t.Fatalf("create svc: %v", err)
+	}
+	dep := models.ModuleDependency{
+		ProductID:         prod.ID,
+		ConsumerElementID: modA.ID,
+		ServiceID:         &svc.ID,
+		ProviderElementID: &modB.ID,
+	}
+	if err := db.Create(&dep).Error; err != nil {
+		t.Fatalf("create dep: %v", err)
+	}
+
+	conflicts, err := DetectNoiseRuleDependencyConflicts(ctx, db, prod.ID, []string{"*LogService*", "*SyncControlService*"})
+	if err != nil {
+		t.Fatalf("DetectNoiseRuleDependencyConflicts failed: %v", err)
+	}
+	if len(conflicts) != 1 || conflicts[0].ServiceName != "SyncControlService-SCMA_MAIN_M" || conflicts[0].ConsumerCount != 1 {
+		t.Fatalf("unexpected conflicts: %+v", conflicts)
+	}
+
+	none, err := DetectNoiseRuleDependencyConflicts(ctx, db, prod.ID, []string{"*LogService*"})
+	if err != nil || len(none) != 0 {
+		t.Fatalf("expected 0 conflicts for *LogService*, got %+v err=%v", none, err)
+	}
+}

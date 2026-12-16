@@ -13,8 +13,8 @@ export interface MockTraceEvent {
   sno: string;
   service_name: string;
   operation: string;
-  tier?: string;
-  hit_kind: 'EXACT_HASH' | 'ORDER_FALLBACK' | 'MISS' | string;
+  tier?: string; // SCOPED_HIT | SCOPED_SEQ_HIT | GLOBAL_FALLBACK_HIT | INFRA_FALLBACK_HIT | MNG_HIT | ONEWAY_HIT | MOCK_MISS
+  hit_kind: 'EXACT_HASH' | 'ORDER_FALLBACK' | 'INFRA_FALLBACK' | 'MISS' | string;
   healed_fields?: string[];
   is_miss: boolean;
   hit?: boolean;
@@ -205,4 +205,51 @@ export interface ReplayItemDetailDTO {
   item: ReplayItem;
   baseline_rsp_anatomy: FrameSideAnatomyDTO;
   actual_rsp_anatomy?: FrameSideAnatomyDTO;
+}
+
+export interface ReplayPreflightWarning {
+  code: 'FILTERED_SYNC_EGRESS' | 'STATIC_DEP_FILTERED_BY_NOISE' | string;
+  severity: 'HIGH' | 'MEDIUM' | string;
+  service_name: string;
+  operation?: string;
+  count?: number;
+  message: string;
+}
+
+export interface ReplayPreflightResp {
+  session_id: number | string;
+  has_high_risk: boolean;
+  warnings: ReplayPreflightWarning[];
+  filtered_sync_egress: Array<{
+    direction: string;
+    service_name: string;
+    operation: string;
+    req_type?: string;
+    count: number;
+  }>;
+  infra_mock_count: number;
+  stateful_replay_note: string;
+}
+
+export interface InfraMockFixtureDTO {
+  id: number | string;
+  product_id: number;
+  service_name: string;
+  operation: string;
+  status_code: string | number;
+  rsp_payload_json: Record<string, unknown> | unknown;
+  source_record_id?: number | string | null;
+  enabled: boolean;
+  description?: string;
+  created_by?: string;
+  updated_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface NoiseDependencyConflictDTO {
+  rule: string;
+  service_name: string;
+  proto_service_name?: string;
+  consumer_count: number;
 }

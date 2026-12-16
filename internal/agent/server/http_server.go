@@ -805,6 +805,7 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 
 	_, dropped, total := s.buffer.Stats()
 	filteredNoise := s.currentFilteredNoiseFrames()
+	filteredSummary := s.currentFilteredNoiseSummary()
 	s.setNoiseFilter(nil)
 	var bypassed int64
 	if s.ebpfMgr != nil {
@@ -816,10 +817,11 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 		finalSnap.drt.ValidFrames, finalSnap.drt.WriteEvents, finalSnap.drt.ReadEvents, finalSnap.drt.TruncatedFrames, finalSnap.drt.DroppedEvents, finalSnap.wsSent)
 
 	resp := agentproto.StopMonitorResp{
-		CapturedFrames:      total,
-		DroppedFrames:       dropped,
-		BypassedSelfCount:   bypassed,
-		FilteredNoiseFrames: filteredNoise,
+		CapturedFrames:       total,
+		DroppedFrames:        dropped,
+		BypassedSelfCount:    bypassed,
+		FilteredNoiseFrames:  filteredNoise,
+		FilteredNoiseSummary: filteredSummary,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1293,6 +1295,16 @@ func (s *AgentServer) currentFilteredNoiseFrames() int64 {
 		return 0
 	}
 	return nf.FilteredCount()
+}
+
+func (s *AgentServer) currentFilteredNoiseSummary() []agentproto.FilteredNoiseEntry {
+	s.noiseFilterMu.RLock()
+	nf := s.noiseFilter
+	s.noiseFilterMu.RUnlock()
+	if nf == nil {
+		return nil
+	}
+	return nf.Summary()
 }
 
 type statsSnapshot struct {

@@ -12,10 +12,28 @@ import {
   extractAmbiguousTargetPayload,
   type AmbiguousTargetErrorPayload,
   type CSGReplayStrategy,
+  type FilteredNoiseEntry,
   type RecordingSession,
+  type ReplayPreflightResp,
   type RpcRecordSummary,
   type Process,
 } from '../../types';
+
+function parseSessionNoiseSummary(raw: unknown): FilteredNoiseEntry[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw as FilteredNoiseEntry[];
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '[]') return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      return Array.isArray(parsed) ? (parsed as FilteredNoiseEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
 
 export interface ReplayTaskCreatorModalProps {
   open: boolean;
@@ -57,6 +75,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const [ingressRecords, setIngressRecords] = useState<RpcRecordSummary[]>([]);
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [loadedSessionId, setLoadedSessionId] = useState('');
+  const [preflight, setPreflight] = useState<ReplayPreflightResp | null>(null);
   const [targetResult, setTargetResult] = useState<{
     archProcessId: string;
     items: Process[];
@@ -201,6 +220,46 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     })();
     return () => { active = false; };
   }, [effectiveSessionId, open, toast]);
+
+  useEffect(() => {
+    if (!effectiveSessionId || !open || typeof replayApi.getReplayPreflight !== 'function') {
+      setPreflight(null);
+      return;
+    }
+    let active = true;
+    void replayApi
+      .getReplayPreflight({
+        session_id: effectiveSessionId,
+        source_process_id: effectiveSourceProcessId || undefined,
+        target_process_id: selectedTargetProcessId || undefined,
+      })
+      .then((res) => {
+        if (active) setPreflight(res);
+      })
+      .catch(() => {
+        if (active) setPreflight(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [effectiveSessionId, effectiveSourceProcessId, selectedTargetProcessId, open]);
+
+  const localSyncEgressWarnings = useMemo(() => {
+    const entries = parseSessionNoiseSummary(selectedSession?.filtered_noise_summary);
+    return entries
+      .filter((e) => e.direction === 'EGRESS' && e.req_type !== 'ONEWAY')
+      .map(
+        (e) =>
+          `同步下游 ${e.service_name}${e.operation ? '.' + e.operation : ''} 在录制期被源头过滤 ${e.count} 帧，重放期间如发起该同步调用且未命中兜底 Mock 将触发 MOCK_MISS。`
+      );
+  }, [selectedSession]);
+
+  const preflightWarnings = useMemo(() => {
+    if (preflight?.warnings && preflight.warnings.length > 0) {
+      return preflight.warnings.map((w) => w.message);
+    }
+    return localSyncEgressWarnings;
+  }, [preflight, localSyncEgressWarnings]);
 
   const toggleRecord = (recId: string) => {
     setSelectedRecordIds((prev) => {
@@ -412,6 +471,34 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
             </select>
             {targets?.error && <div role="alert" className="code-text-xs">{targets.error}</div>}
           </div>
+        </div>
+
+        {preflightWarnings.length > 0 && (
+          <div
+            className="code-alert-banner code-alert-banner--warning"
+            data-testid="replay-noise-preflight-alert"
+            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}
+          >
+            <strong>重放预检告警：检测到录制期同步出站依赖曾被噪音规则过滤</strong>
+            <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px' }}>
+              {preflightWarnings.slice(0, 5).map((w, idx) => (
+                <li key={idx}>{w}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div
+          className="code-alert-banner code-alert-banner--info"
+          data-testid="replay-stateful-advisory"
+          style={{ fontSize: '12px' }}
+        >
+          <span>
+            {preflight && preflight.infra_mock_count > 0
+              ? `当前产品已配置 ${preflight.infra_mock_count} 条产品级公共兜底 Mock（INFRA_FALLBACK_HIT 可复用）。`
+              : ''}
+            有状态写入/幂等校验接口若复用旧基线直连或反复重放，可能触发状态冲突或重复键错误；建议优先开启 Mock 隔离或检查前置状态。
+          </span>
         </div>
 
         {targetUnready && activeTargetProc && (

@@ -470,11 +470,56 @@ func (o *Orchestrator) StopSession(
 	// 2. 向所有相关 Agent 发送 /stop（触发内核/驱动排空并投递 EventSessionDrained）
 	var totalFilteredNoiseFrames int64
 	var totalAgentDroppedFrames int64
+	type noiseAggKey struct {
+		direction string
+		service   string
+		operation string
+		reqType   string
+	}
+	noiseAgg := make(map[noiseAggKey]int64)
 	for _, agt := range agents {
 		if stopResp, stopErr := o.callAgentStop(ctx, &agt, session.ID); stopErr == nil && stopResp != nil {
 			totalFilteredNoiseFrames += stopResp.FilteredNoiseFrames
 			totalAgentDroppedFrames += stopResp.DroppedFrames
+			for _, entry := range stopResp.FilteredNoiseSummary {
+				k := noiseAggKey{
+					direction: entry.Direction,
+					service:   entry.ServiceName,
+					operation: entry.Operation,
+					reqType:   entry.ReqType,
+				}
+				noiseAgg[k] += entry.Count
+			}
 		}
+	}
+	mergedNoiseSummary := make([]agentproto.FilteredNoiseEntry, 0, len(noiseAgg))
+	for k, cnt := range noiseAgg {
+		mergedNoiseSummary = append(mergedNoiseSummary, agentproto.FilteredNoiseEntry{
+			Direction:   k.direction,
+			ServiceName: k.service,
+			Operation:   k.operation,
+			ReqType:     k.reqType,
+			Count:       cnt,
+		})
+	}
+	sort.Slice(mergedNoiseSummary, func(i, j int) bool {
+		if mergedNoiseSummary[i].Count != mergedNoiseSummary[j].Count {
+			return mergedNoiseSummary[i].Count > mergedNoiseSummary[j].Count
+		}
+		if mergedNoiseSummary[i].Direction != mergedNoiseSummary[j].Direction {
+			return mergedNoiseSummary[i].Direction < mergedNoiseSummary[j].Direction
+		}
+		if mergedNoiseSummary[i].ServiceName != mergedNoiseSummary[j].ServiceName {
+			return mergedNoiseSummary[i].ServiceName < mergedNoiseSummary[j].ServiceName
+		}
+		return mergedNoiseSummary[i].Operation < mergedNoiseSummary[j].Operation
+	})
+	if len(mergedNoiseSummary) > 256 {
+		mergedNoiseSummary = mergedNoiseSummary[:256]
+	}
+	filteredNoiseSummaryBytes, _ := json.Marshal(mergedNoiseSummary)
+	if len(mergedNoiseSummary) == 0 {
+		filteredNoiseSummaryBytes = []byte("[]")
 	}
 
 	// 2.5 等待所有已连接的 Agent WebSocket 流收到 EventSessionDrained（兜底超时 2s）
@@ -523,11 +568,12 @@ func (o *Orchestrator) StopSession(
 	stoppedAt := time.Now()
 
 	updates := map[string]interface{}{
-		"status":                finalStatus,
-		"stopped_at":            &stoppedAt,
-		"stop_reason":           reason,
-		"captured_frames":       capturedCount,
-		"filtered_noise_frames": totalFilteredNoiseFrames,
+		"status":                 finalStatus,
+		"stopped_at":             &stoppedAt,
+		"stop_reason":            reason,
+		"captured_frames":        capturedCount,
+		"filtered_noise_frames":  totalFilteredNoiseFrames,
+		"filtered_noise_summary": datatypes.JSON(filteredNoiseSummaryBytes),
 	}
 	if totalAgentDroppedFrames > session.DroppedFrames {
 		updates["dropped_frames"] = totalAgentDroppedFrames
@@ -542,6 +588,7 @@ func (o *Orchestrator) StopSession(
 	session.StopReason = reason
 	session.CapturedFrames = capturedCount
 	session.FilteredNoiseFrames = totalFilteredNoiseFrames
+	session.FilteredNoiseSummary = datatypes.JSON(filteredNoiseSummaryBytes)
 
 	// 6. 审计日志
 	commonAudit.Push(&models.SysAuditLog{

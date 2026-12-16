@@ -1,5 +1,13 @@
 import { apiRequest, apiRequestWithErrorPayload } from './client';
-import type { CSGReplayStrategy, ReplayTask, ReplayItem, ReplayItemDetailDTO, PaginatedResponse } from '../types';
+import type {
+  CSGReplayStrategy,
+  InfraMockFixtureDTO,
+  PaginatedResponse,
+  ReplayItem,
+  ReplayItemDetailDTO,
+  ReplayPreflightResp,
+  ReplayTask,
+} from '../types';
 
 export async function listReplayTasks(params?: {
   session_id?: string;
@@ -106,5 +114,57 @@ export async function rediffReplayTask(taskId: string, extraIgnorePaths: string[
   return apiRequest<ReplayTask>(`/replay-tasks/${taskId}/rediff`, {
     method: 'POST',
     body: JSON.stringify({ extra_ignore_paths: extraIgnorePaths, version_id: versionId }),
+  });
+}
+
+export async function getReplayPreflight(params: {
+  session_id: string | number;
+  source_process_id?: string | number;
+  target_process_id?: string | number;
+}) {
+  const query = new URLSearchParams();
+  query.set('session_id', String(params.session_id));
+  if (params.source_process_id) query.set('source_process_id', String(params.source_process_id));
+  if (params.target_process_id) query.set('target_process_id', String(params.target_process_id));
+  return apiRequest<ReplayPreflightResp>(`/replay-tasks/preflight?${query.toString()}`);
+}
+
+export async function listInfraMocks() {
+  return apiRequest<{ items: InfraMockFixtureDTO[]; total: number }>('/infra-mocks');
+}
+
+export async function createInfraMock(data: {
+  service_name?: string;
+  operation?: string;
+  status_code?: number;
+  rsp_payload_json?: Record<string, unknown>;
+  source_record_id?: number | string;
+  enabled?: boolean;
+  description?: string;
+}) {
+  return apiRequest<InfraMockFixtureDTO>('/infra-mocks', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateInfraMock(
+  id: number | string,
+  data: {
+    status_code?: number;
+    rsp_payload_json?: Record<string, unknown>;
+    enabled?: boolean;
+    description?: string;
+  }
+) {
+  return apiRequest<InfraMockFixtureDTO>(`/infra-mocks/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteInfraMock(id: number | string) {
+  return apiRequest<{ deleted: boolean }>(`/infra-mocks/${id}`, {
+    method: 'DELETE',
   });
 }

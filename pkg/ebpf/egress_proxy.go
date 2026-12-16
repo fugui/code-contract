@@ -89,6 +89,7 @@ type EgressProxy struct {
 	natMissDiag       NatMissDiagFunc
 	frameSink         FrameSinkFunc
 	activeConns       sync.Map // net.Conn -> bool
+	mockHijackedConns sync.Map // net.Conn -> struct{} (被 Mock 接管或已切断真实下游的客户端连接)
 	connSeqGen        uint32
 	closed            chan struct{}
 	statCaptured      int64
@@ -238,6 +239,32 @@ func (p *EgressProxy) SetMockMatcher(matcher *replay.ScopedMockMatcher, mockEndp
 	for _, ep := range mockEndpoints {
 		p.mockEndpoints[fmt.Sprintf("%s:%d", ep.IP, ep.Port)] = true
 	}
+}
+
+// ExitReplayMock 原子退出回放 Mock 模式：先切回透传模式并清空匹配器，再主动关闭被 Mock 接管/切断真实后端的客户端连接触发干净重连
+func (p *EgressProxy) ExitReplayMock() {
+	if p == nil {
+		return
+	}
+	// 1. 先切为透传模式，防止先清 matcher 再切模式产生瞬态丢帧窗口
+	p.SetMode(ModePassthrough)
+
+	// 2. 清空 Mock 匹配器与 CSG 沙箱回调
+	p.mu.Lock()
+	p.mockMatcher = nil
+	p.mockEndpoints = make(map[string]bool)
+	p.csgMatchFn = nil
+	p.csgServeFn = nil
+	p.mu.Unlock()
+
+	// 3. 主动关闭被 Mock 接管或切断过真实后端的连接，促使客户端 SDK 重建连接并重新完成 MNG 握手
+	p.mockHijackedConns.Range(func(key, _ interface{}) bool {
+		p.mockHijackedConns.Delete(key)
+		if c, ok := key.(io.Closer); ok {
+			_ = c.Close()
+		}
+		return true
+	})
 }
 
 // StartCapture 开启录制并原子注入 sessionID (F-09, ADR-11)
@@ -557,6 +584,12 @@ func (p *EgressProxy) relayBidirectional(
 
 	var framer *crosrpc.StreamFramer
 	magicPrefixBytes := []byte(crosrpc.MagicPrefix)
+	hijacked := false
+	defer func() {
+		if hijacked {
+			p.mockHijackedConns.Delete(src)
+		}
+	}()
 
 	for {
 		select {
@@ -581,7 +614,11 @@ func (p *EgressProxy) relayBidirectional(
 						return
 					}
 
-					// 物理切断向真实下游的连接，严守 0 字节外泄
+					// 物理切断向真实下游的连接，严守 0 字节外泄；登记以便退出回放时主动关闭客户端连接促其重连
+					if !hijacked {
+						hijacked = true
+						p.mockHijackedConns.Store(src, struct{}{})
+					}
 					_ = dst.Close()
 
 					p.mu.RLock()
@@ -697,6 +734,12 @@ func (p *EgressProxy) relayBidirectional(
 
 // handleMockConnection 在回放 Mock 模式下接管客户端长连接 (真实后端 0 连接 0 字节外泄)
 func (p *EgressProxy) handleMockConnection(clientConn net.Conn, origIP net.IP, origPort uint16) {
+	if p.Mode() != ModeReplayMock {
+		return
+	}
+	p.mockHijackedConns.Store(clientConn, struct{}{})
+	defer p.mockHijackedConns.Delete(clientConn)
+
 	bufPtr := proxyBufPool.Get().(*[]byte)
 	defer proxyBufPool.Put(bufPtr)
 	buf := *bufPtr
@@ -709,9 +752,15 @@ func (p *EgressProxy) handleMockConnection(clientConn net.Conn, origIP net.IP, o
 			return
 		default:
 		}
+		if p.Mode() != ModeReplayMock {
+			return
+		}
 
 		n, err := clientConn.Read(buf)
 		if n > 0 {
+			if p.Mode() != ModeReplayMock {
+				return
+			}
 			frames, fErr := framer.Feed(buf[:n])
 			if fErr == nil && len(frames) > 0 {
 				p.mu.RLock()

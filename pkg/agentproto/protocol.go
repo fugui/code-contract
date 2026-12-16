@@ -237,12 +237,22 @@ type SyncMonitorReq struct {
 	ExcludeRules   []string             `json:"exclude_rules,omitempty"`
 }
 
+// FilteredNoiseEntry 录制期源头丢弃的噪音服务聚合摘要（零 .pb 依赖）
+type FilteredNoiseEntry struct {
+	Direction   string `json:"direction"` // "INGRESS" | "EGRESS"
+	ServiceName string `json:"service_name"`
+	Operation   string `json:"operation"`
+	ReqType     string `json:"req_type,omitempty"` // "SYNC" | "ONEWAY" | "UNKNOWN"
+	Count       int64  `json:"count"`
+}
+
 // StopMonitorResp 停止会话累计统计
 type StopMonitorResp struct {
-	CapturedFrames      int64 `json:"captured_frames"`
-	DroppedFrames       int64 `json:"dropped_frames"`
-	BypassedSelfCount   int64 `json:"bypassed_self_count"`
-	FilteredNoiseFrames int64 `json:"filtered_noise_frames,omitempty"`
+	CapturedFrames       int64                `json:"captured_frames"`
+	DroppedFrames        int64                `json:"dropped_frames"`
+	BypassedSelfCount    int64                `json:"bypassed_self_count"`
+	FilteredNoiseFrames  int64                `json:"filtered_noise_frames,omitempty"`
+	FilteredNoiseSummary []FilteredNoiseEntry `json:"filtered_noise_summary,omitempty"`
 }
 
 // ReplayIngressItem 带原始 RecordID 的入站重放请求项
@@ -254,9 +264,11 @@ type ReplayIngressItem struct {
 
 // MockRuleDownstream 下游出站 Mock 成对规则（同时携带出站请求帧与应答帧列表，彻底消除下游 Mock 仅带应答帧导致的精确匹配失效与并发参数错配）
 type MockRuleDownstream struct {
-	DstTag     string   `json:"dst_tag,omitempty"` // 目标进程编码/标识隔离标签 (如 "b_proc")
-	ReqPacket  []byte   `json:"req_packet"`
-	RspPackets [][]byte `json:"rsp_packets"`
+	DstTag          string   `json:"dst_tag,omitempty"` // 目标进程编码/标识隔离标签 (如 "b_proc")
+	ReqPacket       []byte   `json:"req_packet"`
+	RspPackets      [][]byte `json:"rsp_packets"`
+	Reusable        bool     `json:"reusable,omitempty"`          // 允许同一规则在多次重试/多条调用中被重复消费
+	IsInfraFallback bool     `json:"is_infra_fallback,omitempty"` // 归入基础设施公共兜底层级 (INFRA_FALLBACK_HIT)
 }
 
 // ExecuteReplayReq 下发重放执行规格
@@ -291,8 +303,8 @@ type MockTraceEvent struct {
 	SNO          string   `json:"sno"`
 	ServiceName  string   `json:"service_name"`
 	Operation    string   `json:"operation"`
-	Tier         string   `json:"tier,omitempty"` // SCOPED_HIT | SCOPED_SEQ_HIT | GLOBAL_FALLBACK_HIT | MNG_HIT | ONEWAY_HIT | MOCK_MISS
-	HitKind      string   `json:"hit_kind"`       // EXACT_HASH | ORDER_FALLBACK | MISS
+	Tier         string   `json:"tier,omitempty"` // SCOPED_HIT | SCOPED_SEQ_HIT | GLOBAL_FALLBACK_HIT | INFRA_FALLBACK_HIT | MNG_HIT | ONEWAY_HIT | MOCK_MISS
+	HitKind      string   `json:"hit_kind"`       // EXACT_HASH | ORDER_FALLBACK | INFRA_FALLBACK | MISS
 	HealedFields []string `json:"healed_fields,omitempty"`
 	IsMiss       bool     `json:"is_miss"`
 	PeerAddr     string   `json:"peer_addr,omitempty"`

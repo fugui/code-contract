@@ -19,6 +19,7 @@ import (
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/discovery"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/server/noise"
 	"code-contract/internal/server/recorder"
 	"code-contract/internal/server/topology"
 	"code-contract/internal/testutil"
@@ -557,5 +558,84 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 		if s == "sc21.v1.PrivateOnlyShadow" {
 			t.Fatalf("PRIVATE service leaked into FiveStateRadar")
 		}
+	}
+}
+
+func TestQuickRecordDiscovery_NoiseFilterToggleAndOverride(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	r, _ := setupGoldenSuiteTestServer(t, db)
+	_, token1 := createTestUser(t, db, "qr_noise_user", "developer")
+	tree, _ := testutil.SeedDefaultPool(t, db, "QR_NOISE")
+	prod := tree.Product
+
+	discovery.ResetQuickRecordIdempotencyCache()
+	_, _ = noise.AppendNoiseRuleForProduct(t.Context(), db, prod.ID, "*LogService*", "admin")
+
+	var capturedSync agentproto.SyncMonitorReq
+	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == http.MethodPut && req.URL.Path == "/agent/v1/monitors/sync" {
+			_ = json.NewDecoder(req.Body).Decode(&capturedSync)
+			_ = json.NewEncoder(w).Encode(map[string]any{"diagnostics": []agentproto.ProcessDiagStatus{}})
+			return
+		}
+		if req.URL.Path == "/agent/v1/csg/topology" {
+			_ = json.NewEncoder(w).Encode(agentproto.CSGTopologyReport{
+				DiscoveryMode: "CROSTCP_RPCMON",
+				Services: []agentproto.CSGServiceInfo{
+					{ServiceName: "OrderService-MAIN", Addr: "tcp://127.0.0.1:28001", Transport: "TCP", HostIP: "127.0.0.1", Port: 28001, ServerPID: 6101, ServerProc: "order_svr", IsLocal: true},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockAgent.Close()
+
+	agt := models.Agent{ProductID: prod.ID, Name: "qr-noise-agent", Endpoint: mockAgent.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline, ClaimCode: "qr-c"}
+	if err := db.Create(&agt).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	decReg, _ := handlers.GetDecoderRegistry()
+	orch := recorder.NewOrchestrator(db, recorder.NewExchangeAssembler(db, nil, nil, nil, decReg, nil))
+	handlers.InitGlobalOrchestrator(orch)
+	defer handlers.ResetGlobalOrchestrator(nil)
+
+	reqLive := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/discovery/live?agent_id=%d", agt.ID), nil)
+	reqLive.Header.Set("Authorization", "Bearer "+token1)
+	wLive := httptest.NewRecorder()
+	r.ServeHTTP(wLive, reqLive)
+	if wLive.Code != http.StatusOK {
+		t.Fatalf("live want 200, got %d body=%s", wLive.Code, wLive.Body.String())
+	}
+	var liveDTO discovery.DiscoveryLiveRespDTO
+	_ = json.Unmarshal(wLive.Body.Bytes(), &liveDTO)
+	if len(liveDTO.Processes) == 0 {
+		t.Fatalf("expected live processes")
+	}
+
+	// 1. 显式关闭源头噪音过滤 (noise_filter_enabled=false)
+	disabled := false
+	bodyOff, _ := json.Marshal(map[string]any{
+		"agent_id":             agt.ID,
+		"process_keys":         []string{liveDTO.Processes[0].ProcessKey},
+		"request_id":           "qr-noise-off-1",
+		"noise_filter_enabled": disabled,
+	})
+	reqOff := httptest.NewRequest(http.MethodPost, "/api/discovery/quick-record", bytes.NewReader(bodyOff))
+	reqOff.Header.Set("Authorization", "Bearer "+token1)
+	reqOff.Header.Set("Content-Type", "application/json")
+	wOff := httptest.NewRecorder()
+	r.ServeHTTP(wOff, reqOff)
+	if wOff.Code != http.StatusCreated {
+		t.Fatalf("quick-record off want 201, got %d body=%s", wOff.Code, wOff.Body.String())
+	}
+	var resOff discovery.QuickRecordResult
+	_ = json.Unmarshal(wOff.Body.Bytes(), &resOff)
+	if resOff.Session == nil || resOff.Session.NoiseFilterEnabled {
+		t.Fatalf("expected NoiseFilterEnabled=false, got %+v", resOff.Session)
+	}
+	if len(capturedSync.ExcludeRules) != 0 {
+		t.Fatalf("expected empty ExcludeRules when noise filter disabled, got %v", capturedSync.ExcludeRules)
 	}
 }

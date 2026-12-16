@@ -211,6 +211,9 @@ func TestRecordingSession_SyncExcludeRulesAndFilteredCount(t *testing.T) {
 				CapturedFrames:      12,
 				DroppedFrames:       0,
 				FilteredNoiseFrames: 345,
+				FilteredNoiseSummary: []agentproto.FilteredNoiseEntry{
+					{Direction: "EGRESS", ServiceName: "SyncControlService-SCMA_MAIN_M", Operation: "SCQueueActionA", ReqType: "SYNC", Count: 4},
+				},
 			})
 		default:
 			w.WriteHeader(http.StatusOK)
@@ -284,5 +287,102 @@ func TestRecordingSession_SyncExcludeRulesAndFilteredCount(t *testing.T) {
 	_ = json.Unmarshal(wStop.Body.Bytes(), &stopped)
 	if stopped.FilteredNoiseFrames != 345 {
 		t.Fatalf("expected FilteredNoiseFrames=345 persisted on stop, got %d", stopped.FilteredNoiseFrames)
+	}
+	var persistedSummary []agentproto.FilteredNoiseEntry
+	if err := json.Unmarshal(stopped.FilteredNoiseSummary, &persistedSummary); err != nil || len(persistedSummary) != 1 || persistedSummary[0].ServiceName != "SyncControlService-SCMA_MAIN_M" {
+		t.Fatalf("expected FilteredNoiseSummary persisted on stop, got %s (err=%v)", string(stopped.FilteredNoiseSummary), err)
+	}
+}
+
+func TestNoiseRule_DependencyConflictGuard_409AndConfirm(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	r, _ := setupGoldenSuiteTestServer(t, db)
+	_, adminToken := createTestUser(t, db, "noise_conf_admin", config.AdminRole)
+	tree, _ := testutil.SeedDefaultPool(t, db, "NOISE_CONF")
+	prod := tree.Product
+
+	sub := models.PlatformArchElement{Identifier: "NC_SUB", NameCn: "子系统", NameEn: "NC_SUB", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
+	_ = db.Create(&sub).Error
+	fg := models.PlatformArchElement{Identifier: "NC_FG", NameCn: "组", NameEn: "NC_FG", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
+	_ = db.Create(&fg).Error
+	modA := models.PlatformArchElement{Identifier: "NC_MOD_A", NameCn: "消费方", NameEn: "NC_MOD_A", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
+	modB := models.PlatformArchElement{Identifier: "NC_MOD_B", NameCn: "提供方", NameEn: "NC_MOD_B", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
+	_ = db.Create(&modA).Error
+	_ = db.Create(&modB).Error
+	svc := models.ModuleService{
+		ProductID:       prod.ID,
+		ModuleElementID: models.UintPtr(modB.ID),
+		ServiceName:     "SyncControlService-SCMA_MAIN_M",
+		DiffIgnorePaths: datatypes.JSON("[]"),
+	}
+	if err := db.Create(&svc).Error; err != nil {
+		t.Fatalf("create svc: %v", err)
+	}
+	if err := db.Create(&models.ModuleDependency{
+		ProductID: prod.ID, ConsumerElementID: modA.ID, ServiceID: &svc.ID, ProviderElementID: &modB.ID,
+	}).Error; err != nil {
+		t.Fatalf("create dep: %v", err)
+	}
+
+	// 1. 未确认时追加冲突规则返回 409 NOISE_RULE_DEPENDENCY_CONFLICT
+	body1, _ := json.Marshal(map[string]any{"rule": "SyncControlService-SCMA_MAIN_M"})
+	req1 := httptest.NewRequest(http.MethodPost, "/api/admin/noise-rules/append", bytes.NewReader(body1))
+	req1.Header.Set("Authorization", "Bearer "+adminToken)
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("X-Product-Id", strconv.FormatUint(uint64(prod.ID), 10))
+	w1 := httptest.NewRecorder()
+	r.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusConflict {
+		t.Fatalf("expected 409 conflict on active static dependency rule, got %d body=%s", w1.Code, w1.Body.String())
+	}
+	var errResp struct {
+		Code      string                             `json:"code"`
+		Conflicts []noise.NoiseDependencyConflictDTO `json:"conflicts"`
+	}
+	_ = json.Unmarshal(w1.Body.Bytes(), &errResp)
+	if errResp.Code != "NOISE_RULE_DEPENDENCY_CONFLICT" || len(errResp.Conflicts) != 1 {
+		t.Fatalf("unexpected 409 body: %s", w1.Body.String())
+	}
+
+	// 2. 携带 confirm_dependency_conflict=true 时放行 200
+	body2, _ := json.Marshal(map[string]any{"rule": "SyncControlService-SCMA_MAIN_M", "confirm_dependency_conflict": true})
+	req2 := httptest.NewRequest(http.MethodPost, "/api/admin/noise-rules/append", bytes.NewReader(body2))
+	req2.Header.Set("Authorization", "Bearer "+adminToken)
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Product-Id", strconv.FormatUint(uint64(prod.ID), 10))
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("expected 200 with confirm_dependency_conflict=true, got %d body=%s", w2.Code, w2.Body.String())
+	}
+
+	// 3. PUT /api/admin/settings 写入产品噪音规则同样触发 409 并支持二次确认
+	setBody1, _ := json.Marshal(map[string]any{
+		"items": []map[string]string{
+			{"setting_key": noise.ProductNoiseSettingKey(prod.ID), "setting_val": "*SyncControlService*"},
+		},
+	})
+	reqSet1 := httptest.NewRequest(http.MethodPut, "/api/admin/settings", bytes.NewReader(setBody1))
+	reqSet1.Header.Set("Authorization", "Bearer "+adminToken)
+	reqSet1.Header.Set("Content-Type", "application/json")
+	wSet1 := httptest.NewRecorder()
+	r.ServeHTTP(wSet1, reqSet1)
+	if wSet1.Code != http.StatusConflict {
+		t.Fatalf("expected 409 from PUT /api/admin/settings without confirm, got %d body=%s", wSet1.Code, wSet1.Body.String())
+	}
+
+	setBody2, _ := json.Marshal(map[string]any{
+		"confirm_dependency_conflict": true,
+		"items": []map[string]string{
+			{"setting_key": noise.ProductNoiseSettingKey(prod.ID), "setting_val": "*SyncControlService*"},
+		},
+	})
+	reqSet2 := httptest.NewRequest(http.MethodPut, "/api/admin/settings", bytes.NewReader(setBody2))
+	reqSet2.Header.Set("Authorization", "Bearer "+adminToken)
+	reqSet2.Header.Set("Content-Type", "application/json")
+	wSet2 := httptest.NewRecorder()
+	r.ServeHTTP(wSet2, reqSet2)
+	if wSet2.Code != http.StatusOK {
+		t.Fatalf("expected 200 from PUT /api/admin/settings with confirm, got %d body=%s", wSet2.Code, wSet2.Body.String())
 	}
 }

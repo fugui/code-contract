@@ -44,6 +44,7 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
 
     expect(html).toContain('需要模块管理员权限');
     expect(html).not.toContain('CI/CD 自动化门禁凭据');
+    expect(html).not.toContain('admin-infra-mocks-section');
   });
 
   it('renders CI/CD gate token card and settings form for admin user', () => {
@@ -113,6 +114,8 @@ describe('AdminSettingsPage CI Gate Token Governance', () => {
     expect(html).toContain('noise_service_rules');
     expect(html).toContain('admin-noise-rules-section');
     expect(html).toContain('btn-noise-preset-logging');
+    expect(html).toContain('admin-infra-mocks-section');
+    expect(html).toContain('btn-open-create-infra-mock');
 
     // ADR-36 已彻底下线 discovery.v2_enabled 与 CSG 占位模块迁移面板
     expect(html).not.toContain('discovery.v2_enabled');

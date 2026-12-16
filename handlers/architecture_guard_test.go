@@ -168,6 +168,9 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/proto-ownership/reconcile"},
 			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/exempt"},
 			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/remediate"},
+			{http.MethodPost, "/api/infra-mocks"},
+			{http.MethodPut, "/api/infra-mocks/1"},
+			{http.MethodDelete, "/api/infra-mocks/1"},
 		}
 		for _, tc := range adminProtectedRoutes {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
@@ -235,6 +238,11 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			"POST /api/proto-ownership/duplicate-supplies/exempt",
 			"POST /api/proto-ownership/duplicate-supplies/remediate",
 			"GET /api/topology/schema-imports",
+			"GET /api/replay-tasks/preflight",
+			"GET /api/infra-mocks",
+			"POST /api/infra-mocks",
+			"PUT /api/infra-mocks/:id",
+			"DELETE /api/infra-mocks/:id",
 			"GET /api/rpc-records/:id/mutation-context",
 			"GET /api/golden-suites/:id/items/:itemId/mutation-context",
 			"GET /api/proto-operations/schema-tree/by-method",
@@ -270,6 +278,11 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/exempt"},
 			{http.MethodPost, "/api/proto-ownership/duplicate-supplies/remediate"},
 			{http.MethodGet, "/api/topology/schema-imports"},
+			{http.MethodGet, "/api/replay-tasks/preflight?session_id=1"},
+			{http.MethodGet, "/api/infra-mocks"},
+			{http.MethodPost, "/api/infra-mocks"},
+			{http.MethodPut, "/api/infra-mocks/1"},
+			{http.MethodDelete, "/api/infra-mocks/1"},
 			{http.MethodGet, "/api/rpc-records/1/mutation-context"},
 			{http.MethodGet, "/api/golden-suites/1/items/1/mutation-context"},
 			{http.MethodGet, "/api/proto-operations/schema-tree/by-method"},

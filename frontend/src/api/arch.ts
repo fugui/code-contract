@@ -1,4 +1,4 @@
-import { apiRequest } from './client';
+import { apiRequest, apiRequestWithErrorPayload } from './client';
 import { AUTH_TOKEN_KEY } from '@code/common';
 import { MODULE_BASE_PATH } from '../constants';
 import { getActiveProductId } from '../context/productStore';
@@ -208,9 +208,10 @@ export async function createModuleService(moduleId: string, data: {
   impl_key?: string | null;
   diff_ignore_paths?: string[];
   is_noise_service?: boolean;
+  confirm_dependency_conflict?: boolean;
   description?: string;
 }) {
-  return apiRequest<ModuleService>(`/arch/modules/${moduleId}/services`, {
+  return apiRequestWithErrorPayload<ModuleService>(`/arch/modules/${moduleId}/services`, {
     method: 'POST',
     body: JSON.stringify({
       ...data,
@@ -224,9 +225,10 @@ export async function updateModuleService(serviceId: string, data: {
   impl_key?: string;
   diff_ignore_paths: string[];
   is_noise_service?: boolean;
+  confirm_dependency_conflict?: boolean;
   description?: string;
 }) {
-  return apiRequest<ModuleService>(`/arch/module-services/${serviceId}`, {
+  return apiRequestWithErrorPayload<ModuleService>(`/arch/module-services/${serviceId}`, {
     method: 'PUT',
     body: JSON.stringify(data),
   });
