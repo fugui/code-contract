@@ -56,8 +56,11 @@ func StandardFixtures() []RepoFixture {
 			IsGroupA:     true,
 			Description:  "电商核心领域公共基础库 (BASE_LIB: demo.common) 与多实现支付契约接口库 (demo.payment)",
 			Files: map[string][]byte{
-				"pg/demo/proto/common.proto":  []byte(protoEcomCommon),
-				"pg/demo/proto/payment.proto": []byte(protoEcomPayment),
+				// 版本流水线仅从已选定的 Git 提交读取共享依赖。
+				"include/ltcommon/OptionsExtensions.proto": []byte(protoOptionsExtensions),
+				"include/sw/BasicTypeMsg.proto":            []byte(protoBasicTypeMsg),
+				"pg/demo/proto/common.proto":               []byte(protoEcomCommon),
+				"pg/demo/proto/payment.proto":              []byte(protoEcomPayment),
 			},
 		},
 		{

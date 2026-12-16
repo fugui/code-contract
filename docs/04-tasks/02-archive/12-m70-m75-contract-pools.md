@@ -16,9 +16,9 @@ SC-41 · F-41、F-59、F-60 · ADR-41 D1、D2、D6
 
 SC-42 · F-03、F-29 · ADR-41 D3、§4.2～4.4
 
-- 交付版本管理、默认切换、归档、配置复制、前端选择及停写预检与回滚演练。升级保留各仓实际分支和可验证的生效内容。
-- `TestProductVersions_ConcurrentDefault`、`TestProductVersions_UpgradeAndRecovery` 和 `TestProductVersionsAPI` 覆盖并发、复制、旧程序误启动、来源歧义和待审内容隔离。界面验证见 `ProductVersions.test.tsx`。
-- 仅在 M75 的正式切换事务提交后开放多版本写入。升级前排空任务并备份，升级后禁止旧版本并行启动。
+- 交付版本管理、默认切换、归档、配置复制和前端选择。建表即启用多版本写入约束和隔离视图。
+- `TestProductVersions_ConcurrentDefault`、`TestProductVersions_PoolConstraintsAndIdempotentSetup` 和 `TestProductVersionsAPI` 覆盖并发、版本复制、同池约束及重复启动。界面验证见 `ProductVersions.test.tsx`。
+- `TestResetLocalData_BeforePoolConstraints` 和 `TestResetLocalData_EmptyDatabase` 覆盖含旧记录的本地库和空库重置。
 
 ## M72
 
@@ -48,7 +48,7 @@ SC-45 · F-12、F-14、F-15.1、F-25 · ADR-41 D3、D8
 
 SC-46 · F-27、F-29、F-31、F-58 · ADR-41 D3、D7、D8、§4.4
 
-- 分三批交付跨版本比较与 CI、MR 与引用变动调度、双池验收与停写切换。按产品密钥匹配目标池，运行中收到的通知合并后重新解析实际提交。
+- 分三批交付跨版本比较与 CI、MR 与引用变动调度、双池验收。按产品密钥匹配目标池，运行中收到的通知合并后重新解析实际提交。
 - `TestVersionComparisonAndGate`、`TestVersionWebhooks`、`TestVersionSchedule` 和 `TestVersionAdvanceDuringCollection` 覆盖未发布、空池、过期门禁、重复通知和采集中分支推进。
 - `TestSC46_ProductContractPools` 使用本地 Git 和模拟 Agent，经 WebSocket 发送 CROS RPC 请求、响应与会话排空信号，串联预览、发布、搜索、文档、整改、录制、重解码、CI 与恢复。`TestCrossProduct_SameNameCreation_And_AntiIDOR` 同时验证本产品可读和跨产品拒绝。检视发现并修复管理员 JWT 的产品域校验顺序，普通用户在创建流水前即被拒绝。
-- `TestPoolUpgradeRehearsal`、`TestPoolUpgradeRequiresDrainedTasks` 与 `TestVersionRecovery` 核验结构回滚、正式切换、幂等重跑、非默认池损坏、未排空任务与忙碌池。数据库提交后仍须核对恢复结果及代表性报文再开放业务写入。
+- `TestProductVersions_MigrationRollbackPreservesViews` 验证建表约束安装失败后保留原有视图。`TestVersionRecovery` 验证非默认池损坏和忙碌池的恢复边界。

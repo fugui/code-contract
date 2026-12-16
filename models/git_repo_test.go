@@ -395,12 +395,13 @@ func TestADR26R4_MigrationAndUniquePlatformRepoID(t *testing.T) {
 		t.Fatalf("create plat repo: %v", err)
 	}
 
+	treeOrphan, verOrphan := seedModelDefaultPool(t, db, "ADR26_ORPHAN")
 	if err := db.Exec(`
-		INSERT INTO contract_git_repos (platform_repo_id, source_mode, sync_strategy, name, provider, repo_url, default_branch, auth_type, credentials_enc, credential_hint, sync_mode, poll_interval_sec, auto_compile, auto_activate, lint_on_sync, last_sync_status, description, created_by, created_at, updated_at)
+		INSERT INTO contract_git_repos (product_id, version_id, platform_repo_id, source_mode, sync_strategy, name, provider, repo_url, default_branch, auth_type, credentials_enc, credential_hint, sync_mode, poll_interval_sec, auto_compile, auto_activate, lint_on_sync, last_sync_status, description, created_by, created_at, updated_at)
 		VALUES
-		(NULL, 'EXTERNAL_STANDALONE', 'FETCH_AND_READ', 'legacy-matched', 'GITLAB', 'https://git.internal.local/team/order-core', 'master', 'TOKEN', 'enc-secret', 'glpa****1234', 'MANUAL', 300, true, false, true, 'IDLE', '', 1, NOW(), NOW()),
-		(NULL, 'EXTERNAL_STANDALONE', 'FETCH_AND_READ', 'legacy-orphan', 'GITLAB', 'https://git.internal.local/team/ghost-orphan.git', 'main', 'TOKEN', 'enc-orphan', 'glpa****9999', 'MANUAL', 300, true, false, true, 'IDLE', '', 1, NOW(), NOW())
-	`).Error; err != nil {
+		(?, ?, NULL, 'EXTERNAL_STANDALONE', 'FETCH_AND_READ', 'legacy-matched', 'GITLAB', 'https://git.internal.local/team/order-core', 'master', 'TOKEN', 'enc-secret', 'glpa****1234', 'MANUAL', 300, true, false, true, 'IDLE', '', 1, NOW(), NOW()),
+		(?, ?, NULL, 'EXTERNAL_STANDALONE', 'FETCH_AND_READ', 'legacy-orphan', 'GITLAB', 'https://git.internal.local/team/ghost-orphan.git', 'main', 'TOKEN', 'enc-orphan', 'glpa****9999', 'MANUAL', 300, true, false, true, 'IDLE', '', 1, NOW(), NOW())
+	`, treeOrphan.Product.ID, verOrphan.ID, treeOrphan.Product.ID, verOrphan.ID).Error; err != nil {
 		t.Fatalf("insert legacy rows failed: %v", err)
 	}
 
@@ -408,7 +409,6 @@ func TestADR26R4_MigrationAndUniquePlatformRepoID(t *testing.T) {
 	_ = db.Table("contract_git_repos").Select("id").Where("name = ?", "legacy-matched").Scan(&matchedID).Error
 	_ = db.Table("contract_git_repos").Select("id").Where("name = ?", "legacy-orphan").Scan(&orphanID).Error
 
-	treeOrphan, verOrphan := seedModelDefaultPool(t, db, "ADR26_ORPHAN")
 	sc := ProtoSchema{
 		ProductID:       treeOrphan.Product.ID,
 		VersionID:       verOrphan.ID,
@@ -422,9 +422,6 @@ func TestADR26R4_MigrationAndUniquePlatformRepoID(t *testing.T) {
 		FileSHA256:      "abc",
 		FileSize:        2,
 		DescriptorBytes: []byte{0x0a, 0x00},
-	}
-	if err := db.Exec(`UPDATE contract_git_repos SET product_id = ?, version_id = ? WHERE id = ?`, treeOrphan.Product.ID, verOrphan.ID, orphanID).Error; err != nil {
-		t.Fatalf("assign orphan repo pool: %v", err)
 	}
 	if err := db.Create(&sc).Error; err != nil {
 		t.Fatalf("create orphan schema: %v", err)

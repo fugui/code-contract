@@ -2,13 +2,13 @@ package protosandbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"code-contract/config"
 	"code-contract/internal/server/gitclient"
 	"code-contract/models"
 
@@ -111,6 +111,9 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 		} else if findErr != nil {
 			return nil, fmt.Errorf("查询平台仓 %s 失败: %w", fx.Name, findErr)
 		} else {
+			if existing.URL != fx.RepoURL() {
+				return nil, fmt.Errorf("平台已有同名非沙箱仓库 %s", fx.Name)
+			}
 			if uErr := db.WithContext(ctx).Model(&existing).Updates(map[string]any{
 				"department_id": dept.ID,
 				"subsystem_id":  subIDPtr,
@@ -630,16 +633,17 @@ func mergeSandboxGovernanceConfig(ctx context.Context, db *gorm.DB, productID ui
 			doc.Repos = map[string]gitclient.RepoGovernanceSpec{}
 		}
 
+		const pinnedBase = SandboxCacheSubdir + "/ecom/sandbox-common-base/include"
 		hasBase := false
 		for _, s := range doc.Global.SharedBaseSources {
-			if strings.TrimSpace(s.PathHint) == SandboxSharedBaseRel {
+			if strings.TrimSpace(s.PathHint) == pinnedBase {
 				hasBase = true
 				break
 			}
 		}
 		if !hasBase {
 			doc.Global.SharedBaseSources = append(doc.Global.SharedBaseSources, gitclient.SharedBaseSourceSpec{
-				PathHint: SandboxSharedBaseRel,
+				PathHint: pinnedBase,
 				Priority: 1,
 			})
 		}
@@ -672,51 +676,27 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 	}
 	summary := &CleanSummary{}
 
-	var platRepos []models.Repository
-	if err := db.WithContext(ctx).Where("url LIKE ? OR name LIKE ?", SandboxURLPrefix+"%", "sandbox-%").Find(&platRepos).Error; err != nil {
+	var sbxProduct models.PlatformArchElement
+	if err := db.WithContext(ctx).Where("type = ? AND identifier = ?", models.ArchElemTypeProduct, "SANDBOX_DEMO").Limit(1).Find(&sbxProduct).Error; err != nil {
 		return nil, err
 	}
-	platIDs := make([]uint64, 0, len(platRepos))
-	for _, r := range platRepos {
-		platIDs = append(platIDs, uint64(r.ID))
+	var platIDs, gitRepoIDs, bundleIDs, schemaIDs []uint64
+	if err := db.WithContext(ctx).Model(&models.Repository{}).Where("url LIKE ?", SandboxURLPrefix+"%").Pluck("id", &platIDs).Error; err != nil {
+		return nil, err
 	}
-
-	var gitRepos []models.GitRepo
-	if len(platIDs) > 0 {
-		_ = db.WithContext(ctx).Where("platform_repo_id IN ? OR name LIKE ?", platIDs, "sandbox-%").Find(&gitRepos).Error
-	} else {
-		_ = db.WithContext(ctx).Where("name LIKE ?", "sandbox-%").Find(&gitRepos).Error
-	}
-	gitRepoIDs := make([]uint64, 0, len(gitRepos))
-	for _, gr := range gitRepos {
-		gitRepoIDs = append(gitRepoIDs, gr.ID)
-	}
-
-	var bundles []models.GitProtoBundle
-	if len(gitRepoIDs) > 0 {
-		_ = db.WithContext(ctx).Where("git_repo_id IN ?", gitRepoIDs).Find(&bundles).Error
-	}
-	bundleIDs := make([]uint64, 0, len(bundles))
-	schemaIDSet := make(map[uint64]struct{})
-	for _, b := range bundles {
-		bundleIDs = append(bundleIDs, b.ID)
-		if b.LastSchemaID != nil && *b.LastSchemaID > 0 {
-			schemaIDSet[*b.LastSchemaID] = struct{}{}
+	if sbxProduct.ID != 0 {
+		for _, item := range []struct {
+			model any
+			ids   *[]uint64
+		}{
+			{&models.GitRepo{}, &gitRepoIDs},
+			{&models.GitProtoBundle{}, &bundleIDs},
+			{&models.ProtoSchema{}, &schemaIDs},
+		} {
+			if err := db.WithContext(ctx).Model(item.model).Where("product_id = ?", sbxProduct.ID).Pluck("id", item.ids).Error; err != nil {
+				return nil, err
+			}
 		}
-	}
-
-	var linkedSchemas []models.ProtoSchema
-	if len(gitRepoIDs) > 0 {
-		_ = db.WithContext(ctx).Select("id").Where("git_repo_id IN ? OR name LIKE ?", gitRepoIDs, "sandbox-%").Find(&linkedSchemas).Error
-	} else {
-		_ = db.WithContext(ctx).Select("id").Where("name LIKE ?", "sandbox-%").Find(&linkedSchemas).Error
-	}
-	for _, sc := range linkedSchemas {
-		schemaIDSet[sc.ID] = struct{}{}
-	}
-	schemaIDs := make([]uint64, 0, len(schemaIDSet))
-	for id := range schemaIDSet {
-		schemaIDs = append(schemaIDs, id)
 	}
 
 	var mrRunIDs []uint64
@@ -838,8 +818,7 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 		}
 
 		// 清理沙箱架构与产物绑定实体 (SANDBOX_DEMO / SBX_* / sbx-*)，严禁越界影响其他产品
-		var sbxProduct models.PlatformArchElement
-		if pErr := tx.Where("type = ? AND identifier = ?", models.ArchElemTypeProduct, "SANDBOX_DEMO").First(&sbxProduct).Error; pErr == nil && sbxProduct.ID > 0 {
+		if sbxProduct.ID > 0 {
 			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.AttributionJob{}).Error
 			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ProductCIToken{}).Error
 			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.Notification{}).Error
@@ -981,11 +960,10 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 			}
 		}
 	}
-	if strings.TrimSpace(protosDir) != "" {
-		treeMgr := gitclient.NewProtoTreeManager(protosDir)
-		for _, gid := range gitRepoIDs {
-			treeMgr.RemoveRepoTree(gitclient.TreeKindRaw, gid)
-			treeMgr.RemoveRepoTree(gitclient.TreeKindClean, gid)
+	if sbxProduct.ID != 0 && strings.TrimSpace(protosDir) != "" {
+		dir := (config.StorageSection{ProtosDir: protosDir}).GetProductProtosDir(sbxProduct.ID)
+		if err := os.RemoveAll(dir); err != nil {
+			return nil, err
 		}
 	}
 	return summary, nil
@@ -999,5 +977,3 @@ func appendUniqueStr(slice []string, item string) []string {
 	}
 	return append(slice, item)
 }
-
-var _ = json.Marshal

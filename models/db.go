@@ -143,28 +143,39 @@ func SharedModels() []interface{} {
 
 // InitDB 连接 PostgreSQL 数据库并执行自有表结构迁移与种子数据初始化
 func InitDB() error {
-	db, err := gormdb.Connect(config.AppConfig.Database, gormdb.Options{ServiceName: config.ServiceName})
+	db, err := OpenDatabase()
 	if err != nil {
 		return fmt.Errorf("连接数据库失败: %w", err)
 	}
-	return setupWithDB(db, false)
+	DB = db
+	return setupWithDB(db, false, true)
 }
 
 // SetupWithDB 使用外部注入的 *gorm.DB 完成全量表迁移与默认种子初始化（仅供单元测试与种子脚本复用）
 func SetupWithDB(db *gorm.DB) error {
-	return setupWithDB(db, true)
+	DB = db
+	return setupWithDB(db, true, true)
 }
 
-func setupWithDB(db *gorm.DB, migrateShared bool) error {
-	DB = db
+// SetupAfterReset 在清空业务数据的事务内恢复自有表和内置数据，不迁移或写入平台共享表。
+func SetupAfterReset(db *gorm.DB) error {
+	return setupWithDB(db, false, false)
+}
+
+func setupWithDB(db *gorm.DB, migrateShared, seedAdmin bool) error {
+	if !migrateShared {
+		// 只迁移自有模型，避免 GORM 沿关联字段创建平台共享表。
+		db = db.Session(&gorm.Session{})
+		db.IgnoreRelationshipsWhenMigrating = true
+	}
 
 	// 0. ADR-36 §8.1: 幂等清理已废止的 4 张历史旧表（逻辑架构已归口 code-bench architecture_elements）
-	if err := DB.Exec(`DROP TABLE IF EXISTS contract_modules, contract_functional_groups, contract_subsystems, contract_mig_backups CASCADE;`).Error; err != nil {
+	if err := db.Exec(`DROP TABLE IF EXISTS contract_modules, contract_functional_groups, contract_subsystems, contract_mig_backups CASCADE;`).Error; err != nil {
 		return fmt.Errorf("清理已废止历史表失败: %w", err)
 	}
 
 	// 0.1 ADR-26 (r4): AutoMigrate 收口 platform_repo_id NOT NULL 前先归并存量手工仓并归档孤儿记录
-	if err := PreMigrateADR26R4Orphans(DB); err != nil {
+	if err := PreMigrateADR26R4Orphans(db); err != nil {
 		return fmt.Errorf("预迁移存量 Git 仓库失败: %w", err)
 	}
 
@@ -173,17 +184,17 @@ func setupWithDB(db *gorm.DB, migrateShared bool) error {
 	if migrateShared {
 		modelsToMigrate = append(SharedModels(), modelsToMigrate...)
 	}
-	if err := migratePoolSchema(DB, modelsToMigrate); err != nil {
+	if err := migratePoolSchema(db, modelsToMigrate); err != nil {
 		return fmt.Errorf("迁移数据表及契约池索引失败: %w", err)
 	}
 
 	// 2. 初始化 contract_rpc_records 物理分区母表与近期按日分区
 	pm := &PartitionManager{}
-	if err := pm.EnsureParentTable(DB); err != nil {
+	if err := pm.EnsureParentTable(db); err != nil {
 		return fmt.Errorf("初始化 RPC 记录分区母表失败: %w", err)
 	}
 	now := time.Now()
-	if _, err := pm.EnsurePartitionsRange(DB, now.AddDate(0, 0, -1), now.AddDate(0, 0, 7)); err != nil {
+	if _, err := pm.EnsurePartitionsRange(db, now.AddDate(0, 0, -1), now.AddDate(0, 0, 7)); err != nil {
 		return fmt.Errorf("预建日常 RPC 记录分区子表失败: %w", err)
 	}
 
@@ -211,7 +222,7 @@ BEGIN
         ALTER TABLE contract_processes ADD CONSTRAINT chk_contract_proc_desired CHECK (probe_desired_state IN ('ARMED','DISARMED'));
     END IF;
 END $$;`
-	if err := DB.Exec(procConstraintSQL).Error; err != nil {
+	if err := db.Exec(procConstraintSQL).Error; err != nil {
 		return fmt.Errorf("更新进程端口检查约束失败: %w", err)
 	}
 
@@ -258,7 +269,7 @@ BEGIN
             CHECK (symbol_kind IN ('SERVICE','METHOD','MESSAGE','ENUM'));
     END IF;
 END $$;`
-	if err := DB.Exec(protoConstraintSQL).Error; err != nil {
+	if err := db.Exec(protoConstraintSQL).Error; err != nil {
 		return fmt.Errorf("更新描述集检查约束失败: %w", err)
 	}
 
@@ -291,7 +302,7 @@ BEGIN
     WHERE ms.contract_id = sc.id
       AND ms.is_custom_service_name IS DISTINCT FROM (ms.service_name <> sc.service_name);
 END $$;`
-	if err := DB.Exec(contractConstraintSQL).Error; err != nil {
+	if err := db.Exec(contractConstraintSQL).Error; err != nil {
 		return fmt.Errorf("更新多实现服务契约检查约束失败: %w", err)
 	}
 
@@ -402,7 +413,7 @@ BEGIN
 END $$;`,
 	}
 	for _, idxSQL := range partialIndexes {
-		if err := DB.Exec(idxSQL).Error; err != nil {
+		if err := db.Exec(idxSQL).Error; err != nil {
 			return fmt.Errorf("创建部分唯一索引失败: %w", err)
 		}
 	}
@@ -426,12 +437,12 @@ FROM (
 WHERE contract_proto_schemas.id = sub.schema_id 
   AND contract_proto_schemas.service_count = 0;
 `
-	if err := DB.Exec(backfillSQL).Error; err != nil {
+	if err := db.Exec(backfillSQL).Error; err != nil {
 		return fmt.Errorf("回填描述集统计计数失败: %w", err)
 	}
 
 	// 幂等补齐复合索引 idx_contract_rr_session_req_ns (ADR-12, M13)
-	if err := DB.Exec(`CREATE INDEX IF NOT EXISTS idx_contract_rr_session_req_ns ON contract_rpc_records (session_id, req_captured_at_ns, id)`).Error; err != nil {
+	if err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_contract_rr_session_req_ns ON contract_rpc_records (session_id, req_captured_at_ns, id)`).Error; err != nil {
 		log.Printf("[models] 提示: 创建复合索引 idx_contract_rr_session_req_ns: %v", err)
 	}
 
@@ -543,53 +554,53 @@ BEGIN
     END IF;
 END $$;
 `
-	if err := DB.Exec(fkSQL).Error; err != nil {
+	if err := db.Exec(fkSQL).Error; err != nil {
 		return fmt.Errorf("创建外键完整性约束失败: %w", err)
 	}
 
 	// 5. 确保独立运行模式下至少存在一个默认管理员账号（生产不迁移共享 users 表时若存在则检查）
-	if DB.Migrator().HasTable(&User{}) {
-		if err := commonAuth.EnsureSeedAdmin(DB, config.AdminRole); err != nil {
+	if seedAdmin && db.Migrator().HasTable(&User{}) {
+		if err := commonAuth.EnsureSeedAdmin(db, config.AdminRole); err != nil {
 			log.Printf("[%s] 提示: 初始化默认管理员账号未完成: %v", config.ServiceName, err)
 		}
 	}
 
 	// 6. 初始化治理参数种子数据
-	if err := seedDefaultSettings(DB); err != nil {
+	if err := seedDefaultSettings(db); err != nil {
 		log.Printf("[%s] 提示: 初始化模块配置参数种子未完成: %v", config.ServiceName, err)
 	}
 
-	if err := ensureLinterConstraints(DB); err != nil {
+	if err := ensureLinterConstraints(db); err != nil {
 		return fmt.Errorf("初始化静态检查约束失败: %w", err)
 	}
-	if err := ensureM26MRGateAndNotificationConstraints(DB); err != nil {
+	if err := ensureM26MRGateAndNotificationConstraints(db); err != nil {
 		return fmt.Errorf("初始化 M26 MR 门禁与通知约束失败: %w", err)
 	}
-	if err := ensureBreakingChangeEventConstraints(DB); err != nil {
+	if err := ensureBreakingChangeEventConstraints(db); err != nil {
 		return fmt.Errorf("初始化破坏性变更审计约束失败: %w", err)
 	}
-	if err := ensureCIGateRunConstraints(DB); err != nil {
+	if err := ensureCIGateRunConstraints(db); err != nil {
 		return fmt.Errorf("初始化 CI 门禁流水约束失败: %w", err)
 	}
-	if err := ensureM30aDiscoveryConstraints(DB); err != nil {
+	if err := ensureM30aDiscoveryConstraints(db); err != nil {
 		return fmt.Errorf("初始化 M30a 现网发现快照约束失败: %w", err)
 	}
-	if err := ensureM30bSchemaAndConstraints(DB); err != nil {
+	if err := ensureM30bSchemaAndConstraints(db); err != nil {
 		return fmt.Errorf("初始化 M30b 物理/逻辑双态约束失败: %w", err)
 	}
-	if err := ensureADR36ArchProfileConstraints(DB); err != nil {
+	if err := ensureADR36ArchProfileConstraints(db); err != nil {
 		return fmt.Errorf("初始化 ADR-36 架构扩展与 N:M 绑定约束失败: %w", err)
 	}
-	if err := ensureADR35RemediationConstraints(DB); err != nil {
+	if err := ensureADR35RemediationConstraints(db); err != nil {
 		return fmt.Errorf("初始化 ADR-35 业务仓源码整改控制面约束失败: %w", err)
 	}
-	if err := ensureADR26SchemaAndBackfill(DB); err != nil {
+	if err := ensureADR26SchemaAndBackfill(db); err != nil {
 		return fmt.Errorf("初始化 ADR-26 跨仓流水线约束与存量回填失败: %w", err)
 	}
-	if err := ensureADR38ProtoOwnershipConstraints(DB); err != nil {
+	if err := ensureADR38ProtoOwnershipConstraints(db); err != nil {
 		return fmt.Errorf("初始化 ADR-38 Proto 归属物化约束失败: %w", err)
 	}
-	if err := ensureADR39CaseMutationConstraints(DB); err != nil {
+	if err := ensureADR39CaseMutationConstraints(db); err != nil {
 		return fmt.Errorf("初始化 ADR-39 用例变异与断言约束失败: %w", err)
 	}
 	depSourceSQL := `
@@ -600,30 +611,26 @@ BEGIN
         ALTER TABLE contract_module_dependencies ADD CONSTRAINT chk_contract_dep_source CHECK (dep_source IN ('MANUAL','AUTO_CSG_SYNTH','AUTO_RPC_ATTR'));
     END IF;
 END $$;`
-	if err := DB.Exec(depSourceSQL).Error; err != nil {
+	if err := db.Exec(depSourceSQL).Error; err != nil {
 		return fmt.Errorf("初始化 ADR-38 ModuleDependency.dep_source 约束失败: %w", err)
 	}
-	if err := pm.EnsureArchProcessPartitionIndexes(DB); err != nil {
+	if err := pm.EnsureArchProcessPartitionIndexes(db); err != nil {
 		return fmt.Errorf("初始化 M30b RPC 记录分区物理归因索引失败: %w", err)
 	}
-	if err := EnsureBuiltinCheckRules(DB); err != nil {
+	if err := EnsureBuiltinCheckRules(db); err != nil {
 		return fmt.Errorf("初始化内置静态检查规则失败: %w", err)
 	}
-	if err := EnsureBuiltinVocabularyTerms(DB); err != nil {
+	if err := EnsureBuiltinVocabularyTerms(db); err != nil {
 		return fmt.Errorf("初始化基础标准词库失败: %w", err)
 	}
-	if err := ensureM24DefaultSettings(DB); err != nil {
+	if err := ensureM24DefaultSettings(db); err != nil {
 		log.Printf("[%s] 提示: 初始化 M24 安全/LLM 默认参数未完成: %v", config.ServiceName, err)
 	}
-	if err := ensureM30aDefaultSettings(DB); err != nil {
+	if err := ensureM30aDefaultSettings(db); err != nil {
 		log.Printf("[%s] 提示: 初始化 M30a 现网发现默认参数未完成: %v", config.ServiceName, err)
 	}
-	if err := ensureM30bDefaultSettings(DB); err != nil {
+	if err := ensureM30bDefaultSettings(db); err != nil {
 		log.Printf("[%s] 提示: 初始化 M30b 物理/逻辑解耦默认参数未完成: %v", config.ServiceName, err)
-	}
-
-	if err := DB.Transaction(protectPoolWrites); err != nil {
-		return fmt.Errorf("安装多版本契约池约束与隔离视图失败: %w", err)
 	}
 
 	return nil
@@ -697,6 +704,11 @@ func seedDefaultSettings(db *gorm.DB) error {
 	return nil
 }
 
+// OpenDatabase 仅连接数据库，允许本地重置先清空旧数据再初始化自有表。
+func OpenDatabase() (*gorm.DB, error) {
+	return gormdb.Connect(config.AppConfig.Database, gormdb.Options{ServiceName: config.ServiceName})
+}
+
 func migratePoolSchema(db *gorm.DB, modelsToMigrate []interface{}) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := suspendPoolViews(tx); err != nil {
@@ -708,6 +720,12 @@ func migratePoolSchema(db *gorm.DB, modelsToMigrate []interface{}) error {
 		if err := tx.AutoMigrate(modelsToMigrate...); err != nil {
 			return err
 		}
-		return ensureProductVersionConstraints(tx)
+		if err := ensureProductVersionConstraints(tx); err != nil {
+			return err
+		}
+		if err := enforcePoolRelations(tx); err != nil {
+			return fmt.Errorf("安装契约池约束失败，请检查是否存在未分配版本的旧数据: %w", err)
+		}
+		return installPoolViews(tx)
 	})
 }

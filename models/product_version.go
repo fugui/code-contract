@@ -152,24 +152,28 @@ func preparePoolIndexes(db *gorm.DB) error {
 
 func ensureProductVersionConstraints(db *gorm.DB) error {
 	for _, stmt := range []string{
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_pool_platform_coalesce ON contract_git_repos (COALESCE(product_id, 0), version_id, platform_repo_id)`,
+		`DO $$ BEGIN
+   IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='contract_git_repos'::regclass AND conname='uk_contract_git_repo_platform') THEN
+   DROP INDEX IF EXISTS uk_contract_git_repo_platform;
+   ALTER TABLE contract_git_repos ADD CONSTRAINT uk_contract_git_repo_platform UNIQUE(product_id,version_id,platform_repo_id);
+   END IF;
+   END $$`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_name ON contract_git_repos (COALESCE(product_id, 0), version_id, name)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proto_active_name ON contract_proto_schemas (product_id,version_id, name) WHERE is_active = true;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_active_proto_op ON contract_proto_operations (product_id,version_id, service_name, operation) WHERE is_active = true;`,
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_product_default ON contract_product_versions(product_id) WHERE is_default",
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_product_version_id ON contract_product_versions(product_id,id)",
-		`DO $$ BEGIN
-   IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conname='fk_contract_override_pool') THEN
-   ALTER TABLE contract_version_repo_overrides ADD CONSTRAINT fk_contract_override_pool FOREIGN KEY(product_id,version_id) REFERENCES contract_product_versions(product_id,id);
-   ALTER TABLE contract_version_repo_overrides ADD CONSTRAINT chk_contract_override_ref CHECK(platform_repo_id>0 AND ((NOT enabled AND ref_type='' AND branch_or_tag='') OR (enabled AND ref_type IN ('BRANCH','TAG') AND branch_or_tag<>'')));
-   END IF;
-  END $$`,
 	} {
 		if err := db.Exec(stmt).Error; err != nil {
 			return fmt.Errorf("产品版本约束 %w", err)
 		}
 	}
-	return nil
+	if err := ensurePoolConstraint(db, "version_repo_overrides", "fk_contract_override_pool",
+		"FOREIGN KEY(product_id,version_id) REFERENCES contract_product_versions(product_id,id)"); err != nil {
+		return err
+	}
+	return ensurePoolConstraint(db, "version_repo_overrides", "chk_contract_override_ref",
+		"CHECK(platform_repo_id>0 AND ((NOT enabled AND ref_type='' AND branch_or_tag='') OR (enabled AND ref_type IN ('BRANCH','TAG') AND branch_or_tag<>'')))")
 }
 
 // ContractCandidate 仅保存可续跑的暂存输入，不向历史或正文接口暴露。

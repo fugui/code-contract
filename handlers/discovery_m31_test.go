@@ -562,14 +562,15 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 }
 
 func TestQuickRecordDiscovery_NoiseFilterToggleAndOverride(t *testing.T) {
-	db := testutil.SetupContractDB(t)
-	r, _ := setupGoldenSuiteTestServer(t, db)
+	r, db := setupRouterAndDB(t)
 	_, token1 := createTestUser(t, db, "qr_noise_user", "developer")
 	tree, _ := testutil.SeedDefaultPool(t, db, "QR_NOISE")
 	prod := tree.Product
 
 	discovery.ResetQuickRecordIdempotencyCache()
-	_, _ = noise.AppendNoiseRuleForProduct(t.Context(), db, prod.ID, "*LogService*", "admin")
+	if _, err := noise.AppendNoiseRuleForProduct(t.Context(), db, prod.ID, "*LogService*", "admin"); err != nil {
+		t.Fatal(err)
+	}
 
 	var capturedSync agentproto.SyncMonitorReq
 	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -577,6 +578,13 @@ func TestQuickRecordDiscovery_NoiseFilterToggleAndOverride(t *testing.T) {
 		if req.Method == http.MethodPut && req.URL.Path == "/agent/v1/monitors/sync" {
 			_ = json.NewDecoder(req.Body).Decode(&capturedSync)
 			_ = json.NewEncoder(w).Encode(map[string]any{"diagnostics": []agentproto.ProcessDiagStatus{}})
+			return
+		}
+		if req.URL.Path == "/agent/v1/processes/discover" {
+			items := []agentproto.DiscoveredProcess{
+				{PID: 6101, ListenPort: 28001, ExeName: "/opt/bin/order_svr", Cmdline: "/opt/bin/order_svr --port=28001", Transports: []string{"TCP"}},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 			return
 		}
 		if req.URL.Path == "/agent/v1/csg/topology" {
@@ -596,9 +604,6 @@ func TestQuickRecordDiscovery_NoiseFilterToggleAndOverride(t *testing.T) {
 	if err := db.Create(&agt).Error; err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-	decReg, _ := handlers.GetDecoderRegistry()
-	orch := recorder.NewOrchestrator(db, recorder.NewExchangeAssembler(db, nil, nil, nil, decReg, nil))
-	handlers.InitGlobalOrchestrator(orch)
 	defer handlers.ResetGlobalOrchestrator(nil)
 
 	reqLive := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/discovery/live?agent_id=%d", agt.ID), nil)
@@ -632,7 +637,15 @@ func TestQuickRecordDiscovery_NoiseFilterToggleAndOverride(t *testing.T) {
 	}
 	var resOff discovery.QuickRecordResult
 	_ = json.Unmarshal(wOff.Body.Bytes(), &resOff)
-	if resOff.Session == nil || resOff.Session.NoiseFilterEnabled {
+	if resOff.Session == nil {
+		t.Fatal("直录未创建会话")
+	}
+	defer func() {
+		if _, err := handlers.GetGlobalOrchestrator().StopSession(t.Context(), resOff.Session.ID, resOff.Session.OwnerID, false, "测试结束"); err != nil {
+			t.Errorf("结束沙箱直录失败 %v", err)
+		}
+	}()
+	if resOff.Session.NoiseFilterEnabled {
 		t.Fatalf("expected NoiseFilterEnabled=false, got %+v", resOff.Session)
 	}
 	if len(capturedSync.ExcludeRules) != 0 {

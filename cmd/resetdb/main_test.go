@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"code-common/backend/testdb"
+	"code-contract/config"
 	"code-contract/internal/testutil"
 	"code-contract/models"
 
@@ -370,5 +372,92 @@ func TestResetLocalData_ResetSettingsFlag(t *testing.T) {
 	}
 	if retention.SettingVal != "30" {
 		t.Fatalf("rpc_record_retention_days=%q，期望恢复为 \"30\"", retention.SettingVal)
+	}
+}
+
+// 模拟本地已有未分配版本的治理仓，且部分新版表尚未创建。
+func TestResetLocalData_BeforePoolConstraints(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	tree, err := models.SeedTestProductTree(db, "RESET", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := tree.Product.ID
+	for _, stmt := range []string{
+		"ALTER TABLE contract_git_repos DROP CONSTRAINT chk_pool_git_repos, DROP CONSTRAINT IF EXISTS fk_pool_git_repos",
+		"DROP TABLE contract_version_repo_overrides",
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&models.GitRepo{ProductID: &pid, Name: "old", PlatformRepoID: 17}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resetLocalData(db, ResetOptions{ProtosDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasTable(&models.VersionRepoOverride{}) {
+		t.Fatal("未补建版本覆写表")
+	}
+	var n int64
+	if err := db.Model(&models.GitRepo{}).Count(&n).Error; err != nil || n != 0 {
+		t.Fatalf("重置后仍有旧仓库 %d, %v", n, err)
+	}
+	v, err := models.ResolveProductVersion(db, pid, 0, true)
+	if err != nil || !v.IsDefault {
+		t.Fatalf("重置后默认版本 %+v %v", v, err)
+	}
+	if err := db.Create(&models.GitRepo{ProductID: &pid, Name: "bad", PlatformRepoID: 18}).Error; err == nil {
+		t.Fatal("重置后未启用契约池约束")
+	}
+	if err := db.Create(&models.GitRepo{Name: "unassigned", PlatformRepoID: 19}).Error; err == nil {
+		t.Fatal("重置后仍允许无归属的记录")
+	}
+}
+
+func TestResetLocalData_EmptyDatabase(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ServiceName)
+	res, err := resetLocalData(db, ResetOptions{})
+	if err != nil || res.TruncatedTables != 0 || res.RestoredCheckRules == 0 || res.RestoredVocabTerms == 0 {
+		t.Fatalf("空库重置 %+v %v", res, err)
+	}
+	for _, shared := range models.SharedModels() {
+		if db.Migrator().HasTable(shared) {
+			t.Fatalf("重置创建了共享表 %T", shared)
+		}
+	}
+	if !db.Migrator().HasTable(&models.ProductVersion{}) {
+		t.Fatal("缺少产品版本表")
+	}
+}
+
+// 在清表后让重建失败，验证旧数据、隔离视图和产物均保留。
+func TestResetLocalData_RollbackOnSchemaFailure(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	tree, v := testutil.SeedDefaultPool(t, db, "RESET_ROLLBACK")
+	repo := models.GitRepo{ProductID: &tree.Product.ID, VersionID: v.ID, Name: "preserve", PlatformRepoID: 42}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE VIEW reset_dependency AS SELECT id FROM contract_pool.contract_git_repos").Error; err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "keep.proto")
+	if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resetLocalData(db, ResetOptions{ProtosDir: dir}); err == nil {
+		t.Fatal("外部视图依赖应阻止重建")
+	}
+	if err := db.First(&repo, repo.ID).Error; err != nil {
+		t.Fatalf("重建失败后丢失原始记录 %v", err)
+	}
+	if err := db.Exec("SELECT 1 FROM reset_dependency LIMIT 1").Error; err != nil {
+		t.Fatalf("重建失败后丢失原始视图 %v", err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
+		t.Fatalf("重建失败后不应清空产物 %v", err)
 	}
 }

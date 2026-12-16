@@ -415,3 +415,62 @@ func TestSeedSandboxDB_ProductIsolation_Artifacts_And_OptionalBindings(t *testin
 		t.Fatalf("CleanSandboxDB 产品隔离异常: keep=%d sbx=%d", keepCnt, sbxCnt)
 	}
 }
+
+// 验证真实的沙箱初始化可以在严格版本约束下发布，并可安全清理。
+func TestSandboxVersionPipeline(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	cfg := &config.Config{Storage: config.StorageSection{Root: t.TempDir()}}
+	// 其他产品可以使用同名治理仓，不能被沙箱查询、变更或清理。
+	tree, v := testutil.SeedDefaultPool(t, db, "OTHER")
+	other := models.GitRepo{ProductID: &tree.Product.ID, VersionID: v.ID, Name: "sandbox-order-gateway", PlatformRepoID: 99999}
+	if err := db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	up, err := Up(t.Context(), db, cfg, UpOptions{RunSync: true, ActivateGroupA: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up.SyncJob == nil || up.SyncJob.VersionID == 0 || up.ReconcileRun == nil || up.ReconcileRun.VersionID != up.SyncJob.VersionID || len(up.ActivatedSchemas) == 0 {
+		t.Fatalf("沙箱未发布 %v %+v", up.Warnings, up.SyncJob)
+	}
+	// 自动采集的共享依赖是虚拟仓，不计入沙箱 Git 缓存。
+	var count int64
+	if err := db.Model(&models.GitRepo{}).Where("version_id=? AND name LIKE ?", up.SyncJob.VersionID, "sandbox-%").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	status, err := Status(t.Context(), db, cfg)
+	if err != nil || int64(status.TotalRepos) != count || status.ActiveSchemas < len(up.ActivatedSchemas) {
+		t.Errorf("沙箱状态与发布结果不符 %+v %v, 预期仓库数 %d", status, err, count)
+	}
+	run, err := Mutate(t.Context(), db, cfg, "breaking", false)
+	if err != nil || run.MRCheckRunID == 0 {
+		t.Errorf("沙箱 MR 检查失败 %v %+v", err, run)
+	} else {
+		var mr models.MRCheckRun
+		if err := db.First(&mr, run.MRCheckRunID).Error; err != nil || mr.VersionID != up.SyncJob.VersionID {
+			t.Errorf("MR 和沙箱发布版本不一致 %d %v", mr.VersionID, err)
+		}
+	}
+	if _, err := Down(t.Context(), db, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&other, other.ID).Error; err != nil {
+		t.Errorf("其他产品的同名治理仓被误删 %v", err)
+	}
+	if _, err := os.Stat(cfg.Storage.GetVersionProtosDir(up.SyncJob.ProductID, up.SyncJob.VersionID)); !os.IsNotExist(err) {
+		t.Fatalf("沙箱版本目录未清理 %v", err)
+	}
+}
+
+func TestSandboxSyncWithoutActivation(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	cfg := &config.Config{Storage: config.StorageSection{Root: t.TempDir()}}
+	up, err := Up(t.Context(), db, cfg, UpOptions{RunSync: true})
+	if err != nil || up.SyncJob == nil || up.ReconcileRun == nil {
+		t.Fatalf("未完成同步与协调 %+v %v", up, err)
+	}
+	var n int64
+	if err := db.Model(&models.ProtoSchema{}).Where("version_id=? AND is_active", up.SyncJob.VersionID).Count(&n).Error; err != nil || n != 0 {
+		t.Fatalf("未启用激活时意外发布 %d 个描述集 %v", n, err)
+	}
+}

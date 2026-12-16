@@ -155,7 +155,7 @@ flowchart LR
     M71 ==> M72["M72 引用预览与固定提交采集"]
     M72 ==> M73["M73 整池发布与查询隔离"]
     M73 ==> M74["M74 录制快照与重放"]
-    M74 ==> M75["M75 版本比较、门禁、调度与升级验收"]
+    M74 ==> M75["M75 版本比较、门禁、调度与双池验收"]
 ```
 
 ## 3. 特性矩阵 (`F-01`~`F-61`) 与验收场景 (`SC-01`~`SC-46`) 落位映射表
@@ -285,7 +285,7 @@ flowchart LR
 | **SC-39** | 基于 `(repo_id, subdirectory)` 物化的 Proto 归属推导、Tier 1c 消歧、高置信自动收敛与拓扑自动生长全链路闭环（`ADR-38 / M64~M66`） | M64, M65, M66 | `e2e_adr38_topology_test.go`: `TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd`；`internal/server/topology/{proto_ownership_sql_baseline_test.go,proto_match_adr38_test.go,schema_imports_test.go}`；`internal/server/discovery/enroll_adr38_test.go`；`handlers/{proto_ownership_handler_test.go,discovery_m65_adr38_test.go}`；`frontend/src/__tests__/{ProtoOwnershipM64,AutoClaimAndBindingM65,TopologyAutomationM66}.test.tsx` |
 | **SC-40** | 基于录制 RPC 的 Schema 约束变异、双轨预言机与草稿隔离全链路闭环（`ADR-39 / M67~M69`） | M67, M68, M69 | `e2e_adr39_mutation_test.go`: `TestSC40_RecordedRpcMutationToDraftPromotionEndToEnd`；`internal/server/decoder/mutation_codec_test.go`；`internal/server/diff/{mutate_debug_test.go,assertion_test.go}`；`handlers/{mutation_workbench_handler_test.go,mutation_drafts_handler_test.go}`；`frontend/src/__tests__/{CaseMutationWorkbenchM67,MutationPhase2M68,MutationDraftsM69}.test.tsx` |
 | **SC-41** | 架构树选仓、共享仓去重与文件责任 | M70 | `internal/server/gitclient/product_isolation_test.go`、`handlers/remediation_handler_test.go` |
-| **SC-42** | 版本管理、旧库回填及重启 | M71, M75 | `models/product_version_test.go`、`handlers/product_version_handler_test.go`、`internal/server/versions/upgrade_test.go` |
+| **SC-42** | 版本管理、冷启动、本地重置及重启 | M71, M75 | `models/product_version_test.go`、`handlers/product_version_handler_test.go`、`cmd/resetdb/main_test.go` |
 | **SC-43** | 批量覆写、精确引用及采集指纹 | M72 | `internal/server/gitclient/{version_refs,version_manifest}_test.go`、`frontend/src/__tests__/VersionOverrides.test.tsx` |
 | **SC-44** | 整池发布、查询和恢复 | M73 | `models/pool_scope_test.go`、`internal/server/gitclient/version_publish_test.go`、`handlers/pool_scope_test.go`、`frontend/src/__tests__/PoolScope.test.ts` |
 | **SC-45** | Agent 绑定、录制、重解码与独立重比 | M74 | `handlers/recording_versions_test.go`、`internal/server/diff/task_versions_test.go` |

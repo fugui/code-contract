@@ -848,9 +848,10 @@ func TestListGitRepos_LegacyUnassignedCannotEscapeProduct(t *testing.T) {
 		t.Fatal(err)
 	}
 	ver := testutil.EnsureDefaultVersion(t, db, tree.Product.ID)
+	other, otherVersion := testutil.SeedDefaultPool(t, db, "OTHER_SCOPE")
 	rows := []models.GitRepo{
 		{PlatformRepoID: uint64(repo.ID), ProductID: &tree.Product.ID, VersionID: ver.ID, Name: "bound", RepoURL: repo.URL},
-		{PlatformRepoID: 98765, Name: "orphan", RepoURL: "https://example.org/orphan.git"},
+		{PlatformRepoID: uint64(repo.ID), ProductID: &other.Product.ID, VersionID: otherVersion.ID, Name: "other-product", RepoURL: repo.URL},
 	}
 	if err := db.Create(&rows).Error; err != nil {
 		t.Fatal(err)
@@ -860,7 +861,7 @@ func TestListGitRepos_LegacyUnassignedCannotEscapeProduct(t *testing.T) {
 	req.Header.Set("X-Product-Id", strconv.Itoa(int(tree.Product.ID)))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "orphan") || !strings.Contains(w.Body.String(), `"name":"bound"`) {
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "other-product") || !strings.Contains(w.Body.String(), `"name":"bound"`) {
 		t.Fatalf("旧筛选参数越过产品范围或遗漏已绑定仓，HTTP %d %s", w.Code, w.Body.String())
 	}
 }

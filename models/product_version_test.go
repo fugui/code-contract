@@ -74,7 +74,44 @@ func TestProductVersions_PoolConstraintsAndIdempotentSetup(t *testing.T) {
 	if err := db.Create(&models.GitRepo{ProductID: &pid, Name: "legacy", PlatformRepoID: 1100}).Error; err == nil {
 		t.Fatal("禁止写入缺少版本 ID 的产品仓")
 	}
+	if err := db.Create(&models.GitRepo{Name: "unassigned", PlatformRepoID: 1101}).Error; err == nil {
+		t.Error("禁止写入同时缺少产品和版本的仓库")
+	}
+	if err := db.Exec("ALTER TABLE contract_proto_import_owners DROP CONSTRAINT fk_contract_owner_bundle_pool").Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := models.SetupWithDB(db); err != nil {
 		t.Fatalf("二次幂等 SetupWithDB 失败: %v", err)
+	}
+	if !db.Migrator().HasConstraint(&models.ProtoImportOwner{}, "fk_contract_owner_bundle_pool") {
+		t.Fatal("重启未修复单独缺失的同池外键")
+	}
+}
+
+func TestProductVersions_MigrationRollbackPreservesViews(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	tree, v := testutil.SeedDefaultPool(t, db, "POOL_ROLLBACK")
+	pid := tree.Product.ID
+	if err := db.Exec("ALTER TABLE contract_git_repos DROP CONSTRAINT chk_pool_git_repos, DROP CONSTRAINT fk_pool_git_repos").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.GitRepo{ProductID: &pid, Name: "old", PlatformRepoID: 112}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := models.SetupWithDB(db); err == nil {
+		t.Fatal("正常启动应拒绝无版本的旧记录")
+	}
+	// WithPool 会检查全部视图，并且不应读到无版本记录。
+	if err := models.WithPool(db, pid, v.ID, func(tx *gorm.DB) error {
+		var n int64
+		if err := tx.Model(&models.GitRepo{}).Count(&n).Error; err != nil {
+			return err
+		}
+		if n != 0 {
+			return errors.New("无版本记录进入了隔离视图")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("迁移失败后原有隔离视图不可用 %v", err)
 	}
 }

@@ -141,21 +141,14 @@ WHERE p.relname = ? AND tbl.relname = ? AND ci.indisvalid
 				return err
 			}
 			if idxExists == 0 {
-				createSQL := fmt.Sprintf("CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s (%s)", partIdxName, partName, sp.col)
-				created := false
-				if sqlDB, sqlErr := db.DB(); sqlErr == nil && sqlDB != nil {
-					if _, execErr := sqlDB.Exec(createSQL); execErr == nil {
-						created = true
-					}
+				// 重置在事务内建表，不能用另一个连接访问尚未提交的分区。
+				concurrently := "CONCURRENTLY "
+				if _, inTx := db.Statement.ConnPool.(gorm.TxCommitter); inTx {
+					concurrently = ""
 				}
-				if !created {
-					if err := db.Exec(createSQL).Error; err != nil {
-						// 若调用方处于事务内导致 CONCURRENTLY 不可用，则退化为普通索引创建以保证测试/迁移健壮性
-						fallbackSQL := fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)", partIdxName, partName, sp.col)
-						if fbErr := db.Exec(fallbackSQL).Error; fbErr != nil {
-							return fmt.Errorf("创建分区索引 [%s] 失败: %w", partIdxName, fbErr)
-						}
-					}
+				createSQL := fmt.Sprintf("CREATE INDEX %sIF NOT EXISTS %s ON %s (%s)", concurrently, partIdxName, partName, sp.col)
+				if err := db.Exec(createSQL).Error; err != nil {
+					return fmt.Errorf("创建分区索引 [%s] 失败: %w", partIdxName, err)
 				}
 			}
 			attachSQL := fmt.Sprintf("ALTER INDEX %s ATTACH PARTITION %s", sp.parentIdx, partIdxName)

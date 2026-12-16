@@ -383,14 +383,12 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 	}
 
 	// Step 1.5 (ADR-26 / ADR-27): 加载激活治理配置并使用 RuleBasedNormalizer 执行清洗 + 语法门禁（失败标记 normalize_failed=true，严禁 Override）
-	var mrNorm Normalizer = NewRuleBasedNormalizer(nil)
-	var mrAuxJSON []byte
-	if snap, gErr := LoadActiveGovernanceConfig(ctx, r.db); gErr == nil && snap != nil {
-		mrNorm = NewRuleBasedNormalizer(&snap.Doc)
-		mrAuxJSON = BuildEffectiveRepoAuxJSON(repo, &snap.Doc)
-	} else {
-		mrAuxJSON = BuildEffectiveRepoAuxJSON(repo, nil)
+	snap, err := LoadActiveGovernanceConfigForProduct(ctx, r.db, pid)
+	if err != nil {
+		return r.failRunWithNormalizeError(ctx, &run, &repo, &bundle, startedAt, changedFiles, "NORMALIZE_FAILED: 加载产品治理配置失败: "+err.Error())
 	}
+	mrNorm := NewRuleBasedNormalizer(&snap.Doc)
+	mrAuxJSON := BuildEffectiveRepoAuxJSON(repo, &snap.Doc)
 	normReport, normErr := NormalizeAndValidateMRTree(ctx, &repo, &bundle, virtualTree, changedFiles, mrNorm, mrAuxJSON)
 	if normErr != nil {
 		return r.failRunWithNormalizeError(ctx, &run, &repo, &bundle, startedAt, changedFiles, "NORMALIZE_FAILED: "+normErr.Error())
@@ -548,6 +546,7 @@ func (r *MRGateRunner) ExecuteCheckRun(ctx context.Context, runID uint64, patchF
 	// Step 7: 持久化 MRCheckRun 结果
 	finalUpdates := map[string]any{
 		"status":                 finalStatus,
+		"normalize_failed":       false,
 		"compile_passed":         compilePassed,
 		"lint_error_count":       lintErrCnt,
 		"lint_warning_count":     lintWarnCnt,

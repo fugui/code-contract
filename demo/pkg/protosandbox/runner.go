@@ -2,6 +2,7 @@ package protosandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,9 +10,7 @@ import (
 
 	"code-common/backend/gitsync"
 	"code-contract/config"
-	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/gitclient"
-	"code-contract/internal/server/protodoc"
 	"code-contract/models"
 
 	"gorm.io/gorm"
@@ -93,17 +92,18 @@ func Up(ctx context.Context, db *gorm.DB, cfg *config.Config, opts UpOptions) (*
 	}
 
 	if opts.RunSync || opts.ActivateGroupA {
-		job, reconRun, reconReport, syncErr := syncSandboxBaseline(ctx, db, cfg)
+		job, reconRun, reconReport, syncErr := syncSandboxBaseline(ctx, db, cfg, opts.ActivateGroupA)
 		if syncErr != nil {
-			res.Warnings = append(res.Warnings, syncErr.Error())
+			return nil, fmt.Errorf("运行沙箱版本流水线失败: %w", syncErr)
 		}
 		res.SyncJob = job
 		res.ReconcileRun = reconRun
 		res.ReconcileReport = reconReport
 		if opts.ActivateGroupA {
-			activated, actWarnings := activateGroupASchemas(ctx, db)
-			res.ActivatedSchemas = activated
-			res.Warnings = append(res.Warnings, actWarnings...)
+			res.ActivatedSchemas, err = activeGroupASchemas(ctx, db, job)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -126,6 +126,13 @@ func Reset(ctx context.Context, db *gorm.DB, cfg *config.Config, opts UpOptions)
 	return Up(ctx, db, cfg, opts)
 }
 
+// sandboxRepos 只查询沙箱产品的默认版本，其他产品或版本可使用完全相同的仓名。
+func sandboxRepos(ctx context.Context, db *gorm.DB) *gorm.DB {
+	product := db.Model(&models.PlatformArchElement{}).Select("id").Where("identifier = ? AND type = ?", "SANDBOX_DEMO", models.ArchElemTypeProduct)
+	v := db.Model(&models.ProductVersion{}).Select("id").Where("product_id IN (?) AND is_default", product)
+	return db.WithContext(ctx).Where("version_id IN (?) AND repo_url LIKE ?", v, SandboxURLPrefix+"%")
+}
+
 // Status 查询当前沙箱仓库、缓存、编译描述集与活体文档状态。
 func Status(ctx context.Context, db *gorm.DB, cfg *config.Config) (*SandboxStatus, error) {
 	if db == nil {
@@ -140,7 +147,7 @@ func Status(ctx context.Context, db *gorm.DB, cfg *config.Config) (*SandboxStatu
 
 	codesDir := cfg.Storage.GetCodesDir()
 	var gitRepos []models.GitRepo
-	if err := db.WithContext(ctx).Where("name LIKE ?", "sandbox-%").Find(&gitRepos).Error; err != nil {
+	if err := sandboxRepos(ctx, db).Find(&gitRepos).Error; err != nil {
 		return nil, err
 	}
 
@@ -178,159 +185,69 @@ func Status(ctx context.Context, db *gorm.DB, cfg *config.Config) (*SandboxStatu
 	return st, nil
 }
 
-func syncSelectedSandboxRepos(ctx context.Context, db *gorm.DB, cfg *config.Config, repoIDs []uint64) (*models.ProtoSyncJob, error) {
-	if len(repoIDs) == 0 {
-		return nil, nil
-	}
+func runSandboxPipeline(ctx context.Context, db *gorm.DB, cfg *config.Config, repoIDs []uint64, activate bool) (*gitclient.VersionRunResult, error) {
 	var product models.PlatformArchElement
 	if err := db.WithContext(ctx).Where("identifier = ? AND type = ?", "SANDBOX_DEMO", models.ArchElemTypeProduct).First(&product).Error; err != nil {
 		return nil, err
 	}
-	reg, _ := decoder.NewRegistry(db)
-	sched := gitclient.NewSyncScheduler(db, reg, nil, cfg)
-	return gitclient.RunSyncAllJob(ctx, db, sched, cfg, gitclient.SyncAllRequest{
-		ProductID:   product.ID,
-		Scope:       models.SyncJobScopeSelected,
-		CachePolicy: models.SyncCachePolicyCacheOnly,
-		RepoIDs:     repoIDs,
-		TriggeredBy: "proto-sandbox",
-		WaitSync:    true,
-	})
-}
-
-func syncAndActivateGroupABaseline(ctx context.Context, db *gorm.DB, cfg *config.Config) (*models.ProtoSyncJob, *models.ProtoPoolReconcileRun, error) {
-	job, run, _, err := syncSandboxBaseline(ctx, db, cfg)
-	if err != nil {
-		return job, run, err
+	req := gitclient.SyncAllRequest{ProductID: product.ID, Scope: models.SyncJobScopeAll, CachePolicy: models.SyncCachePolicyCacheOnly, TriggeredBy: "proto-sandbox"}
+	if len(repoIDs) > 0 {
+		req.Scope = models.SyncJobScopeSelected
+		req.RepoIDs = repoIDs
 	}
-	_, _ = activateGroupASchemas(ctx, db)
-	return job, run, nil
+	mode := models.PublishModePreview
+	if activate {
+		mode = models.PublishModeAuto
+	}
+	return gitclient.ExecuteVersionPipeline(ctx, db, cfg.Storage, gitclient.VersionRunRequest{Action: "RUN", SyncAllRequest: req, PublishMode: mode})
 }
 
-func syncSandboxBaseline(
-	ctx context.Context,
-	db *gorm.DB,
-	cfg *config.Config,
-) (*models.ProtoSyncJob, *models.ProtoPoolReconcileRun, *gitclient.PoolReconcileReport, error) {
-	var sandboxRepos []models.GitRepo
-	if err := db.WithContext(ctx).Where("name LIKE ?", "sandbox-%").Order("id ASC").Find(&sandboxRepos).Error; err != nil {
+func syncSelectedSandboxRepos(ctx context.Context, db *gorm.DB, cfg *config.Config, repoIDs []uint64) (*models.ProtoSyncJob, error) {
+	if len(repoIDs) == 0 {
+		return nil, nil
+	}
+	r, err := runSandboxPipeline(ctx, db, cfg, repoIDs, true)
+	if r == nil {
+		return nil, err
+	}
+	return r.Sync, err
+}
+
+func syncSandboxBaseline(ctx context.Context, db *gorm.DB, cfg *config.Config, activate bool) (*models.ProtoSyncJob, *models.ProtoPoolReconcileRun, *gitclient.PoolReconcileReport, error) {
+	result, err := runSandboxPipeline(ctx, db, cfg, nil, activate)
+	if result == nil {
 		return nil, nil, nil, err
 	}
-	repoIDs := make([]uint64, 0, len(sandboxRepos))
-	for _, r := range sandboxRepos {
-		repoIDs = append(repoIDs, r.ID)
+	var report *gitclient.PoolReconcileReport
+	if result.Reconcile != nil && len(result.Reconcile.ReportJSON) > 0 {
+		if e := json.Unmarshal(result.Reconcile.ReportJSON, &report); e != nil {
+			return result.Sync, result.Reconcile, nil, e
+		}
 	}
+	return result.Sync, result.Reconcile, report, err
+}
 
-	job, err := syncSelectedSandboxRepos(ctx, db, cfg, repoIDs)
-	if err != nil || job == nil {
-		return nil, nil, nil, err
+// 发布切换由版本流水线统一完成，只读取本次发布后已生效的 A 组契约。
+func activeGroupASchemas(ctx context.Context, db *gorm.DB, job *models.ProtoSyncJob) ([]string, error) {
+	if job == nil {
+		return nil, errors.New("缺少沙箱同步记录")
 	}
-
-	// 将 sandbox-common-base 标记为 BASE_LIB，sandbox-order-gateway 标记为 GATEWAY
-	markSandboxBundleCategory(ctx, db, "sandbox-common-base", models.ProtoCategoryBaseLib)
-	markSandboxBundleCategory(ctx, db, "sandbox-order-gateway", models.ProtoCategoryGateway)
-
-	reconRun, reconReport, reconErr := gitclient.RunPoolReconcile(ctx, db, gitclient.PoolReconcileOptions{
-		ProductID:   job.ProductID,
-		CodesDir:    cfg.Storage.GetCodesDir(),
-		ProtosDir:   cfg.Storage.GetProductProtosDir(job.ProductID),
-		TriggeredBy: "proto-sandbox",
+	var groupANames []string
+	for _, fx := range StandardFixtures() {
+		if fx.IsGroupA {
+			groupANames = append(groupANames, fx.Name)
+		}
+	}
+	var names []string
+	err := models.WithPool(db.WithContext(ctx), job.ProductID, job.VersionID, func(tx *gorm.DB) error {
+		repos := tx.Model(&models.GitRepo{}).Select("id").Where("name IN ?", groupANames)
+		return tx.Model(&models.ProtoSchema{}).Where("is_active AND git_repo_id IN (?)", repos).Order("name").Pluck("name", &names).Error
 	})
-	if reconErr != nil {
-		return job, reconRun, reconReport, reconErr
-	}
-
-	// 全池协调后再执行一次二次同步以确保 Stage D 编译使用协调后完整的跨仓坐标并生成最新 Schema
-	_, _ = syncSelectedSandboxRepos(ctx, db, cfg, repoIDs)
-	markSandboxBundleCategory(ctx, db, "sandbox-common-base", models.ProtoCategoryBaseLib)
-	markSandboxBundleCategory(ctx, db, "sandbox-order-gateway", models.ProtoCategoryGateway)
-
-	return job, reconRun, reconReport, nil
-}
-
-func markSandboxBundleCategory(ctx context.Context, db *gorm.DB, repoName, category string) {
-	var repo models.GitRepo
-	if err := db.WithContext(ctx).Where("name = ?", repoName).First(&repo).Error; err != nil {
-		return
-	}
-	_ = db.WithContext(ctx).Model(&models.GitProtoBundle{}).Where("git_repo_id = ?", repo.ID).Update("category", category).Error
-	_ = db.WithContext(ctx).Model(&models.ProtoFile{}).Where("git_repo_id = ?", repo.ID).Update("category", category).Error
-	_ = db.WithContext(ctx).Model(&models.ProtoSchema{}).Where("git_repo_id = ?", repo.ID).Update("category", category).Error
-}
-
-func activateGroupASchemas(ctx context.Context, db *gorm.DB) ([]string, []string) {
-	groupANames := []string{
-		"sandbox-common-base",
-		"sandbox-account-svc",
-		"sandbox-inventory-svc",
-		"sandbox-order-gateway",
-		"sandbox-payment-alipay",
-		"sandbox-payment-wechat",
-	}
-	var repos []models.GitRepo
-	if err := db.WithContext(ctx).Where("name IN ?", groupANames).Find(&repos).Error; err != nil {
-		return nil, []string{err.Error()}
-	}
-	repoByName := make(map[string]models.GitRepo, len(repos))
-	for _, r := range repos {
-		repoByName[r.Name] = r
-	}
-
-	var orderedSchemaIDs []uint64
-	for _, name := range groupANames {
-		r, ok := repoByName[name]
-		if !ok {
-			continue
-		}
-		var b models.GitProtoBundle
-		if err := db.WithContext(ctx).Where("git_repo_id = ?", r.ID).Order("id ASC").First(&b).Error; err == nil && b.LastSchemaID != nil && *b.LastSchemaID > 0 {
-			orderedSchemaIDs = append(orderedSchemaIDs, *b.LastSchemaID)
-			continue
-		}
-		var sc models.ProtoSchema
-		if err := db.WithContext(ctx).Where("git_repo_id = ?", r.ID).Order("version DESC, id DESC").First(&sc).Error; err == nil && sc.ID > 0 {
-			orderedSchemaIDs = append(orderedSchemaIDs, sc.ID)
-		}
-	}
-	if len(orderedSchemaIDs) == 0 {
-		return nil, []string{"Group A 尚未编译出可激活的 ProtoSchema"}
-	}
-
-	reg, err := decoder.NewRegistry(db)
 	if err != nil {
-		return nil, []string{fmt.Sprintf("初始化 DecoderRegistry 失败: %v", err)}
+		return nil, err
 	}
-
-	var activatedNames []string
-	var warnings []string
-
-	// 先尝试批量激活（按依赖顺序）；若遇手工上传 demo.pb 的服务名冲突，逐个兜底激活未冲突的 Schema
-	schemas, _, batchErr := reg.BatchActivate(orderedSchemaIDs, decoder.BatchActivateOptions{
-		AllowBreaking:  true,
-		BreakingReason: "proto-sandbox initial group A activation",
-	})
-	if batchErr == nil {
-		for i := range schemas {
-			_, _ = protodoc.RebuildForSchema(db, &schemas[i])
-			activatedNames = append(activatedNames, schemas[i].Name)
-		}
-		return activatedNames, nil
+	if len(names) == 0 {
+		return nil, errors.New("沙箱版本未激活任何 Group A 描述集")
 	}
-
-	warnings = append(warnings, fmt.Sprintf("批量激活遇到冲突 (%v)，切换为逐个安全激活", batchErr))
-	for _, sid := range orderedSchemaIDs {
-		_, actSchema, _, actErr := reg.ActivateSchemaVersion(sid, decoder.BatchActivateOptions{
-			AllowBreaking:  true,
-			BreakingReason: "proto-sandbox initial group A activation",
-		})
-		if actErr != nil {
-			warnings = append(warnings, fmt.Sprintf("跳过激活 schema#%d: %v", sid, actErr))
-			continue
-		}
-		if actSchema != nil {
-			_, _ = protodoc.RebuildForSchema(db, actSchema)
-			activatedNames = append(activatedNames, actSchema.Name)
-		}
-	}
-	return activatedNames, warnings
+	return names, nil
 }

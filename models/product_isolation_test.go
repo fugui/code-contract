@@ -155,7 +155,7 @@ func TestProductIsolation_MultiProductSameNamesAndUniqueIndexes(t *testing.T) {
 		t.Fatalf("跨产品创建同名 ProtoOperation 失败: %v", err)
 	}
 
-	// 5. 同名 TopologyLayout (SHARED) 与 GoldenSuite 与 GitRepo（含 ProductID=nil）可并存
+	// 5. 不同产品可使用同名共享布局和治理仓，治理仓必须归属具体产品版本
 	if err := db.Create(&models.TopologyLayout{ProductID: pA, Scope: models.ScopeShared, View: "LOGICAL", Name: "基准", FocusScope: "GLOBAL", IsDefault: false}).Error; err != nil {
 		t.Fatalf("创建产品 A TopologyLayout 失败: %v", err)
 	}
@@ -168,8 +168,8 @@ func TestProductIsolation_MultiProductSameNamesAndUniqueIndexes(t *testing.T) {
 	if err := db.Create(&models.GitRepo{ProductID: &pB, VersionID: verB.ID, PlatformRepoID: 102, Name: "common-repo", RepoURL: "https://git.local/b/common.git"}).Error; err != nil {
 		t.Fatalf("跨产品创建同名 GitRepo 失败: %v", err)
 	}
-	if err := db.Create(&models.GitRepo{ProductID: nil, PlatformRepoID: 103, Name: "unassigned-repo", RepoURL: "https://git.local/u/unassigned.git"}).Error; err != nil {
-		t.Fatalf("创建 UNASSIGNED GitRepo 失败: %v", err)
+	if err := db.Create(&models.GitRepo{ProductID: nil, PlatformRepoID: 103, Name: "unassigned-repo", RepoURL: "https://git.local/u/unassigned.git"}).Error; err == nil {
+		t.Fatal("不应允许创建无归属治理仓")
 	}
 
 	// 6. ProductCIToken 单产品唯一性与哈希唯一性

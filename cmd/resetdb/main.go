@@ -52,12 +52,13 @@ func main() {
 	log.Printf(" 开始清空本地 Code-Contract 业务数据 (目标库: %s:%s/%s)", host, port, dbname)
 	log.Println("==========================================================")
 
-	if err := models.InitDB(); err != nil {
+	db, err := models.OpenDatabase()
+	if err != nil {
 		log.Fatalf("初始化数据库连接失败: %v", err)
 	}
 
 	protosDir := config.AppConfig.Storage.GetProtosDir()
-	res, err := resetLocalData(models.DB, ResetOptions{
+	res, err := resetLocalData(db, ResetOptions{
 		ResetSettings: *resetSettings,
 		ProtosDir:     protosDir,
 	})
@@ -97,36 +98,28 @@ func resetLocalData(db *gorm.DB, opts ResetOptions) (*ResetResult, error) {
 	}
 
 	res := &ResetResult{
-		TruncatedTables: len(tables),
-		SettingsReset:   opts.ResetSettings,
+		SettingsReset: opts.ResetSettings,
 	}
 
 	err := db.Transaction(func(tx *gorm.DB) error {
-		// 幂等清理 ADR-36 M54 已废弃的 4 张自建逻辑架构及历史迁移备份表
-		if err := tx.Exec("DROP TABLE IF EXISTS contract_modules, contract_functional_groups, contract_subsystems, contract_mig_backups CASCADE;").Error; err != nil {
-			return fmt.Errorf("清理已废弃历史表失败: %w", err)
+		// 仅处理已存在的自有表。约束安装必须晚于清空，否则无版本的旧数据会阻止重置。
+		var existing []string
+		if err := tx.Raw("SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND tablename IN ? ORDER BY tablename", tables).Scan(&existing).Error; err != nil {
+			return err
 		}
-
-		truncateSQL := fmt.Sprintf("TRUNCATE TABLE %s RESTART IDENTITY CASCADE;", strings.Join(tables, ", "))
-		if err := tx.Exec(truncateSQL).Error; err != nil {
-			return fmt.Errorf("清空业务数据表失败: %w", err)
-		}
-
-		if opts.ResetSettings {
-			settingsTable := (models.ModuleSetting{}).TableName()
-			if err := tx.Exec(fmt.Sprintf("TRUNCATE TABLE %s RESTART IDENTITY CASCADE;", settingsTable)).Error; err != nil {
-				return fmt.Errorf("清空配置表 %s 失败: %w", settingsTable, err)
-			}
-			if err := models.EnsureDefaultSettings(tx); err != nil {
-				return fmt.Errorf("恢复默认治理参数失败: %w", err)
+		res.TruncatedTables = len(existing)
+		if len(existing) > 0 {
+			if err := tx.Exec("TRUNCATE TABLE " + strings.Join(existing, ", ") + " RESTART IDENTITY").Error; err != nil {
+				return fmt.Errorf("清空业务数据表失败: %w", err)
 			}
 		}
-
-		if err := models.EnsureBuiltinCheckRules(tx); err != nil {
-			return fmt.Errorf("恢复内置静态检查规则失败: %w", err)
+		if opts.ResetSettings && tx.Migrator().HasTable(&models.ModuleSetting{}) {
+			if err := tx.Exec("TRUNCATE TABLE " + (models.ModuleSetting{}).TableName() + " RESTART IDENTITY").Error; err != nil {
+				return fmt.Errorf("清空配置表失败: %w", err)
+			}
 		}
-		if err := models.EnsureBuiltinVocabularyTerms(tx); err != nil {
-			return fmt.Errorf("恢复基础标准词根库失败: %w", err)
+		if err := models.SetupAfterReset(tx); err != nil {
+			return fmt.Errorf("重建业务表及内置数据失败: %w", err)
 		}
 
 		if err := tx.Model(&models.CheckRule{}).Count(&res.RestoredCheckRules).Error; err != nil {

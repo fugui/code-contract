@@ -59,29 +59,41 @@ func Mutate(ctx context.Context, db *gorm.DB, cfg *config.Config, scenario strin
 	}
 }
 
-func ensureOrderGatewayBaseline(ctx context.Context, db *gorm.DB, cfg *config.Config) (*models.GitRepo, *models.GitProtoBundle, *decoder.Registry, error) {
+func ensureOrderGatewayBaseline(ctx context.Context, db *gorm.DB, cfg *config.Config) (*models.GitRepo, *models.GitProtoBundle, error) {
 	var orderRepo models.GitRepo
-	if err := db.WithContext(ctx).Where("name = ?", "sandbox-order-gateway").First(&orderRepo).Error; err != nil {
-		return nil, nil, nil, fmt.Errorf("未找到 sandbox-order-gateway，请先运行 proto-sandbox up --sync --activate: %w", err)
+	if err := sandboxRepos(ctx, db).Where("name = ?", "sandbox-order-gateway").First(&orderRepo).Error; err != nil {
+		return nil, nil, fmt.Errorf("未找到 sandbox-order-gateway，请先运行 proto-sandbox up --sync --activate: %w", err)
 	}
 	var bundle models.GitProtoBundle
 	if err := db.WithContext(ctx).Where("git_repo_id = ?", orderRepo.ID).Order("id ASC").First(&bundle).Error; err != nil || bundle.LastSchemaID == nil {
-		if _, _, err := syncAndActivateGroupABaseline(ctx, db, cfg); err != nil {
-			return nil, nil, nil, err
+		if _, _, _, err := syncSandboxBaseline(ctx, db, cfg, true); err != nil {
+			return nil, nil, err
 		}
 		if err := db.WithContext(ctx).Where("git_repo_id = ?", orderRepo.ID).Order("id ASC").First(&bundle).Error; err != nil {
-			return nil, nil, nil, fmt.Errorf("sandbox-order-gateway 尚未生成编译 Bundle: %w", err)
+			return nil, nil, fmt.Errorf("sandbox-order-gateway 尚未生成编译 Bundle: %w", err)
 		}
 	}
-	reg, err := decoder.NewRegistry(db)
-	if err != nil {
-		return nil, nil, nil, err
+	return &orderRepo, &bundle, nil
+}
+
+func checkSandboxMR(ctx context.Context, db *gorm.DB, input gitclient.MRExecuteInput) (*models.MRCheckRun, error) {
+	if input.Repo == nil || input.Repo.ProductID == nil {
+		return nil, models.ErrInvalidVersion
 	}
-	return &orderRepo, &bundle, reg, nil
+	var run *models.MRCheckRun
+	err := models.WithPool(db, *input.Repo.ProductID, input.Repo.VersionID, func(tx *gorm.DB) error {
+		reg, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		run, err = gitclient.NewMRGateRunner(tx, reg, nil).CreateAndExecuteBundleRun(ctx, input)
+		return err
+	})
+	return run, err
 }
 
 func mutateBreaking(ctx context.Context, db *gorm.DB, cfg *config.Config, codesDir string) (*MutateResult, error) {
-	orderRepo, bundle, reg, err := ensureOrderGatewayBaseline(ctx, db, cfg)
+	orderRepo, bundle, err := ensureOrderGatewayBaseline(ctx, db, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -104,8 +116,7 @@ func mutateBreaking(ctx context.Context, db *gorm.DB, cfg *config.Config, codesD
 		return nil, err
 	}
 
-	runner := gitclient.NewMRGateRunner(db, reg, nil)
-	run, err := runner.CreateAndExecuteBundleRun(ctx, gitclient.MRExecuteInput{
+	run, err := checkSandboxMR(ctx, db, gitclient.MRExecuteInput{
 		Repo:           orderRepo,
 		Bundle:         bundle,
 		MRIID:          101,
@@ -141,7 +152,7 @@ func mutateBreaking(ctx context.Context, db *gorm.DB, cfg *config.Config, codesD
 }
 
 func mutateLintAndDup(ctx context.Context, db *gorm.DB, cfg *config.Config, codesDir string) (*MutateResult, error) {
-	orderRepo, bundle, reg, err := ensureOrderGatewayBaseline(ctx, db, cfg)
+	orderRepo, bundle, err := ensureOrderGatewayBaseline(ctx, db, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -168,8 +179,7 @@ message order_settlement_audit_bad {
 		return nil, err
 	}
 
-	runner := gitclient.NewMRGateRunner(db, reg, nil)
-	run, err := runner.CreateAndExecuteBundleRun(ctx, gitclient.MRExecuteInput{
+	run, err := checkSandboxMR(ctx, db, gitclient.MRExecuteInput{
 		Repo:           orderRepo,
 		Bundle:         bundle,
 		MRIID:          102,
@@ -207,7 +217,7 @@ message order_settlement_audit_bad {
 
 func mutatePromoteNoProto(ctx context.Context, db *gorm.DB, cfg *config.Config, codesDir string, runSync bool) (*MutateResult, error) {
 	var repo models.GitRepo
-	if err := db.WithContext(ctx).Where("name = ?", "sandbox-no-proto-app").First(&repo).Error; err != nil {
+	if err := sandboxRepos(ctx, db).Where("name = ?", "sandbox-no-proto-app").First(&repo).Error; err != nil {
 		return nil, fmt.Errorf("未找到 sandbox-no-proto-app，请先运行 proto-sandbox up: %w", err)
 	}
 	localPath, err := gitsync.ResolveRepoLocalPath(codesDir, repo.RepoURL)
@@ -261,7 +271,7 @@ message SendNoticeRsp {
 
 func mutateDocUpdate(ctx context.Context, db *gorm.DB, cfg *config.Config, codesDir string, runSync bool) (*MutateResult, error) {
 	var repo models.GitRepo
-	if err := db.WithContext(ctx).Where("name = ?", "sandbox-order-gateway").First(&repo).Error; err != nil {
+	if err := sandboxRepos(ctx, db).Where("name = ?", "sandbox-order-gateway").First(&repo).Error; err != nil {
 		return nil, fmt.Errorf("未找到 sandbox-order-gateway，请先运行 proto-sandbox up: %w", err)
 	}
 	localPath, err := gitsync.ResolveRepoLocalPath(codesDir, repo.RepoURL)
@@ -300,7 +310,6 @@ message BatchOrderStatusRsp {
 		if _, sErr := syncSelectedSandboxRepos(ctx, db, cfg, []uint64{repo.ID}); sErr != nil {
 			return nil, sErr
 		}
-		_, _ = activateGroupASchemas(ctx, db)
 		msg = "已完成 sandbox-order-gateway 增量同步、编译并刷新 /proto-docs 活体文档索引"
 	}
 	return &MutateResult{
@@ -318,7 +327,7 @@ func mutateRollback(ctx context.Context, db *gorm.DB, cfg *config.Config, codesD
 	var lastSHA string
 	for _, name := range targets {
 		var repo models.GitRepo
-		if err := db.WithContext(ctx).Where("name = ?", name).First(&repo).Error; err != nil {
+		if err := sandboxRepos(ctx, db).Where("name = ?", name).First(&repo).Error; err != nil {
 			continue
 		}
 		localPath, err := gitsync.ResolveRepoLocalPath(codesDir, repo.RepoURL)
@@ -337,7 +346,9 @@ func mutateRollback(ctx context.Context, db *gorm.DB, cfg *config.Config, codesD
 		return nil, errors.New("未找到可回滚的沙箱仓库，请先运行 proto-sandbox up")
 	}
 	if runSync && len(repoIDs) > 0 {
-		_, _ = syncSelectedSandboxRepos(ctx, db, cfg, repoIDs)
+		if _, err := syncSelectedSandboxRepos(ctx, db, cfg, repoIDs); err != nil {
+			return nil, err
+		}
 	}
 	return &MutateResult{
 		Scenario:  "rollback",

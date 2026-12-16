@@ -38,33 +38,27 @@ func CountPoolJobs(db *gorm.DB, pid, vid uint) (int64, error) {
 	return total, nil
 }
 
-// protectPoolWrites 确保多版本契约池的唯一约束、表级检查约束、外键约束及隔离视图在建表与重启后始终就绪。
-func protectPoolWrites(tx *gorm.DB) error {
-	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_pool_platform_coalesce ON contract_git_repos (COALESCE(product_id, 0), version_id, platform_repo_id)`).Error; err != nil {
-		return err
-	}
-	if err := tx.Exec(`DO $$ BEGIN
- IF NOT EXISTS(SELECT FROM pg_constraint WHERE conname='uk_contract_git_repo_platform') THEN
-  DROP INDEX IF EXISTS uk_contract_git_repo_platform;
-  ALTER TABLE contract_git_repos ADD CONSTRAINT uk_contract_git_repo_platform UNIQUE(product_id,version_id,platform_repo_id);
- END IF;
- END $$`).Error; err != nil {
-		return err
-	}
-	for _, name := range poolTables {
-		stmt := fmt.Sprintf(`ALTER TABLE contract_%[1]s DROP CONSTRAINT IF EXISTS chk_pool_%[1]s,
- ADD CONSTRAINT chk_pool_%[1]s CHECK((COALESCE(product_id,0)=0 AND COALESCE(version_id,0)=0) OR (COALESCE(product_id,0)>0 AND COALESCE(version_id,0)>0))`, name)
-		if err := tx.Exec(stmt).Error; err != nil {
-			return err
-		}
-	}
-	if err := enforcePoolRelations(tx); err != nil {
-		return err
-	}
-	return installPoolViews(tx)
+// 所有表名、约束名及定义均来自本模块的固定清单。按表检查，重建缺失表时也能补全相关外键。
+func ensurePoolConstraint(tx *gorm.DB, table, name, definition string) error {
+	return tx.Exec(fmt.Sprintf(`DO $$ BEGIN
+        IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='contract_%[1]s'::regclass AND conname='%[2]s') THEN
+            ALTER TABLE contract_%[1]s ADD CONSTRAINT %[2]s %[3]s;
+        END IF;
+    END $$`, table, name, definition)).Error
 }
 
 func enforcePoolRelations(tx *gorm.DB) error {
+	for _, table := range poolTables {
+		// 复合外键会放行含 NULL 的记录，必须另行要求两个字段均为正值。
+		stmt := fmt.Sprintf(`ALTER TABLE contract_%[1]s DROP CONSTRAINT IF EXISTS chk_pool_%[1]s,
+ ADD CONSTRAINT chk_pool_%[1]s CHECK (COALESCE(product_id,0)>0 AND COALESCE(version_id,0)>0)`, table)
+		if err := tx.Exec(stmt).Error; err != nil {
+			return err
+		}
+		if err := ensurePoolConstraint(tx, table, "fk_pool_"+table, "FOREIGN KEY(product_id,version_id) REFERENCES contract_product_versions(product_id,id)"); err != nil {
+			return err
+		}
+	}
 	for _, stmt := range []string{
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_current_file ON contract_proto_file_versions(proto_file_id)",
 		"CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_current_content_ref ON contract_proto_file_versions(id,proto_file_id)",
@@ -79,32 +73,24 @@ func enforcePoolRelations(tx *gorm.DB) error {
 			return err
 		}
 	}
-	for _, table := range poolTables {
-		// 仅在首次安装 fk_pool_* 时将无归属的历史记录 version_id 置为 NULL，避免已挂触发器的表在二次启动时触发 55006。
-		if err := tx.Exec(fmt.Sprintf(`DO $$ BEGIN
-   IF NOT EXISTS(SELECT FROM pg_constraint WHERE conname='fk_pool_%[1]s') THEN
-    UPDATE contract_%[1]s SET version_id=NULL WHERE COALESCE(product_id,0)=0 AND version_id=0;
-    ALTER TABLE contract_%[1]s ADD CONSTRAINT fk_pool_%[1]s FOREIGN KEY(product_id,version_id) REFERENCES contract_product_versions(product_id,id);
-   END IF;
-   END $$`, table)).Error; err != nil {
+	// 单次发布会同时改写文件指针、正文和关联对象，相关外键在提交时统一校验。
+	const deferred = " DEFERRABLE INITIALLY DEFERRED"
+	for _, ref := range []struct{ table, name, definition string }{
+		{"proto_files", "fk_contract_content_pointer", "FOREIGN KEY(latest_version_id,id) REFERENCES contract_proto_file_versions(id,proto_file_id)" + deferred},
+		{"git_proto_bundles", "fk_contract_repo_bundle_pool", "FOREIGN KEY(git_repo_id,version_id) REFERENCES contract_git_repos(id,version_id)" + deferred},
+		{"proto_files", "fk_contract_repo_file_pool", "FOREIGN KEY(bundle_id,git_repo_id) REFERENCES contract_git_proto_bundles(id,git_repo_id)" + deferred},
+		{"proto_import_owners", "fk_contract_owner_bundle_pool", "FOREIGN KEY(owner_bundle_id,owner_git_repo_id,version_id) REFERENCES contract_git_proto_bundles(id,git_repo_id,version_id)" + deferred},
+		{"proto_schemas", "fk_contract_source_bundle_pool", "FOREIGN KEY(source_bundle_id,git_repo_id,version_id) REFERENCES contract_git_proto_bundles(id,git_repo_id,version_id)" + deferred},
+		{"proto_operations", "fk_contract_operation_pool", "FOREIGN KEY(schema_id,version_id) REFERENCES contract_proto_schemas(id,version_id)" + deferred},
+		{"proto_doc_symbols", "fk_contract_doc_pool", "FOREIGN KEY(schema_id,version_id) REFERENCES contract_proto_schemas(id,version_id)" + deferred},
+		{"remediation_plans", "fk_contract_plan_repo_pool", "FOREIGN KEY(git_repo_id,version_id) REFERENCES contract_git_repos(id,version_id)" + deferred},
+		{"agents", "fk_contract_agent_pool", "FOREIGN KEY(product_id,bound_version_id) REFERENCES contract_product_versions(product_id,id)"},
+	} {
+		if err := ensurePoolConstraint(tx, ref.table, ref.name, ref.definition); err != nil {
 			return err
 		}
 	}
-	return tx.Exec(`DO $$ BEGIN
-   IF NOT EXISTS(SELECT FROM pg_constraint WHERE conname='fk_contract_content_pointer') THEN
- ALTER TABLE contract_proto_files ADD CONSTRAINT fk_contract_content_pointer FOREIGN KEY(latest_version_id,id) REFERENCES contract_proto_file_versions(id,proto_file_id) DEFERRABLE INITIALLY DEFERRED;
- END IF;
- IF NOT EXISTS(SELECT FROM pg_constraint WHERE conname='fk_contract_repo_bundle_pool') THEN
-    ALTER TABLE contract_git_proto_bundles ADD CONSTRAINT fk_contract_repo_bundle_pool FOREIGN KEY(git_repo_id,version_id) REFERENCES contract_git_repos(id,version_id) DEFERRABLE INITIALLY DEFERRED;
-    ALTER TABLE contract_proto_files ADD CONSTRAINT fk_contract_repo_file_pool FOREIGN KEY(bundle_id,git_repo_id) REFERENCES contract_git_proto_bundles(id,git_repo_id) DEFERRABLE INITIALLY DEFERRED;
-    ALTER TABLE contract_proto_import_owners ADD CONSTRAINT fk_contract_owner_bundle_pool FOREIGN KEY(owner_bundle_id,owner_git_repo_id,version_id) REFERENCES contract_git_proto_bundles(id,git_repo_id,version_id) DEFERRABLE INITIALLY DEFERRED;
-    ALTER TABLE contract_proto_schemas ADD CONSTRAINT fk_contract_source_bundle_pool FOREIGN KEY(source_bundle_id,git_repo_id,version_id) REFERENCES contract_git_proto_bundles(id,git_repo_id,version_id) DEFERRABLE INITIALLY DEFERRED;
-    ALTER TABLE contract_proto_operations ADD CONSTRAINT fk_contract_operation_pool FOREIGN KEY(schema_id,version_id) REFERENCES contract_proto_schemas(id,version_id) DEFERRABLE INITIALLY DEFERRED;
-    ALTER TABLE contract_proto_doc_symbols ADD CONSTRAINT fk_contract_doc_pool FOREIGN KEY(schema_id,version_id) REFERENCES contract_proto_schemas(id,version_id) DEFERRABLE INITIALLY DEFERRED;
-    ALTER TABLE contract_remediation_plans ADD CONSTRAINT fk_contract_plan_repo_pool FOREIGN KEY(git_repo_id,version_id) REFERENCES contract_git_repos(id,version_id) DEFERRABLE INITIALLY DEFERRED;
-    ALTER TABLE contract_agents ADD CONSTRAINT fk_contract_agent_pool FOREIGN KEY(product_id,bound_version_id) REFERENCES contract_product_versions(product_id,id);
-   END IF;
-  END $$`).Error
+	return nil
 }
 
 const scopeKey = "code-contract:version"
@@ -188,10 +174,10 @@ func installPoolViews(db *gorm.DB) error {
 	return nil
 }
 
-// suspendPoolViews 在迁移变更表结构前暂挂 contract_pool 视图，迁移完成后由 protectPoolWrites 重新安装。
+// suspendPoolViews 在迁移变更表结构前暂挂 contract_pool 视图，在同一事务内恢复。
 func suspendPoolViews(tx *gorm.DB) error {
 	var installed bool
-	if err := tx.Raw("SELECT to_regclass('contract_pool.contract_git_repos') IS NOT NULL").Scan(&installed).Error; err != nil || !installed {
+	if err := tx.Raw("SELECT to_regnamespace('contract_pool') IS NOT NULL").Scan(&installed).Error; err != nil || !installed {
 		return err
 	}
 	views := poolViews()

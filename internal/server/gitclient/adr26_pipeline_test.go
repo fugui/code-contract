@@ -815,13 +815,14 @@ func TestMRGate_NormalizerConsistency(t *testing.T) {
 		}
 
 		runner := NewMRGateRunner(tx, txReg, nil)
-		checked, err := runner.ExecuteCheckRun(ctx, run.ID, []MRPatchFile{
+		patches := []MRPatchFile{
 			{
 				ChangeType: MRChangeAdded,
 				NewPath:    "pg/order/broken.proto",
 				Content:    "syntax = \"proto3\";\npackage acme.order;\nmessage Bad {\n  int32 oops = 1\n}\n",
 			},
-		}, false)
+		}
+		checked, err := runner.ExecuteCheckRun(ctx, run.ID, patches, false)
 		if err != nil {
 			t.Fatalf("ExecuteCheckRun error: %v", err)
 		}
@@ -835,6 +836,19 @@ func TestMRGate_NormalizerConsistency(t *testing.T) {
 
 		if _, _, ovErr := runner.ApplyAdminOverride(ctx, checked.ID, 1, "admin", "attempt override normalize error"); !errors.Is(ovErr, ErrMROverrideForbiddenCompileFailed) {
 			t.Fatalf("expected ErrMROverrideForbiddenCompileFailed, got %v", ovErr)
+		}
+		// 在当前产品版本启用修复规则后，同一份补丁应能通过清洗和编译。
+		doc := DefaultGovernanceConfig()
+		doc.Global.RegexRewrites = []RegexRewriteRule{{ID: "fix-field", Pattern: "int32 oops = 1", Replacement: "int32 oops = 1;"}}
+		if _, _, _, err := SaveGovernanceConfigForProduct(ctx, tx, pid, doc, "admin"); err != nil {
+			return err
+		}
+		checked, err = runner.ExecuteCheckRun(ctx, run.ID, patches, true)
+		if err != nil {
+			return err
+		}
+		if checked.NormalizeFailed || !checked.CompilePassed {
+			t.Fatalf("MR 未应用当前产品版本的清洗规则 %s", checked.CompileErrorText)
 		}
 		return nil
 	}); err != nil {
