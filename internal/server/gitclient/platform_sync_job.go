@@ -553,7 +553,7 @@ func RunSyncAllJob(
 					return
 				}
 				res, sErr := sched.TriggerRepoSync(runCtx, repo.ID, PipelineOptions{
-					collectionScope:       allowed,
+					CollectionScope:       allowed,
 					ProductID:             req.ProductID,
 					ProtosDir:             ResolveProductProtosDir(cfg, req.ProductID),
 					OperatorID:            req.OperatorID,
@@ -561,6 +561,7 @@ func RunSyncAllJob(
 					SkipIfCommitUnchanged: !req.ForceRecompile,
 					ForceRecompile:        req.ForceRecompile,
 					SkipCompile:           skipCompile,
+					SkipConflictDetect:    skipCompile,
 					AlreadyLocked:         true,
 					CodesDir:              cfg.Storage.GetCodesDir(),
 					SharedWriteEnabled:    cfg.Storage.SharedWriteEnabled,
@@ -608,6 +609,10 @@ func RunSyncAllJob(
 			go worker()
 		}
 		wg.Wait()
+
+		if skipCompile && runCtx.Err() == nil && len(targets) > 0 {
+			_, _ = DetectConflictsAndMarkExternalCopiesForProduct(runCtx, db, req.ProductID)
+		}
 
 		mu.Lock()
 		flushJob(true)

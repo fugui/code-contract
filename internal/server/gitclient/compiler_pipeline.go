@@ -239,7 +239,7 @@ func ComputeBlastRadiusForProduct(ctx context.Context, db *gorm.DB, productID ui
 
 // PipelineOptions 控制四段式流水线运行。
 type PipelineOptions struct {
-	collectionScope       models.ProductRepositories
+	CollectionScope       models.ProductRepositories
 	ProductID             uint
 	Branch                string
 	OperatorID            uint
@@ -248,8 +248,10 @@ type PipelineOptions struct {
 	ForceRecompile        bool
 	ForceRenormalize      bool
 	SkipCompile           bool // ADR-29: 为 true 时仅运行 Stage A+B 采集清洗落库，不触发单仓盲编
+	SkipConflictDetect    bool // 批量重洗/同步时跳过单仓全池冲突扫描，由调用方在批次末尾统一执行一次
 	AlreadyLocked         bool // ADR-29: 由外部（如 RunSyncAllJob / RunFullProtoPipeline）已持有全局锁
 	Normalizer            Normalizer
+	GovernanceDoc         *GovernanceConfigDoc // 可选预加载治理配置，避免批处理逐仓重复查询 DB
 	AuxConfigJSON         []byte
 	CodesDir              string
 	ProtosDir             string
@@ -261,14 +263,14 @@ func (opts *PipelineOptions) checkScope(ctx context.Context, db *gorm.DB, repo m
 	if opts.ProductID == 0 || repo.ProductID == nil || *repo.ProductID != opts.ProductID || !repo.SyncEnabled {
 		return gorm.ErrRecordNotFound
 	}
-	if opts.collectionScope == nil {
+	if opts.CollectionScope == nil {
 		scope, err := LoadCollectionScope(ctx, db, opts.ProductID)
 		if err != nil {
 			return err
 		}
-		opts.collectionScope = scope
+		opts.CollectionScope = scope
 	}
-	if _, ok := opts.collectionScope[repo.PlatformRepoID]; !ok {
+	if _, ok := opts.CollectionScope[repo.PlatformRepoID]; !ok {
 		return gorm.ErrRecordNotFound
 	}
 	return nil
@@ -305,6 +307,9 @@ func RunFourStagePipeline(
 ) (*PipelineRunResult, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !opts.AlreadyLocked {
 		lk, lErr := AcquirePipelineLockWithTimeout(ctx, db, PipelineLockHolder{
@@ -351,7 +356,10 @@ func RunFourStagePipeline(
 	}
 
 	var govDoc *GovernanceConfigDoc
-	if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, pid); gErr == nil && snap != nil {
+	if opts.GovernanceDoc != nil {
+		d := *opts.GovernanceDoc
+		govDoc = &d
+	} else if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, pid); gErr == nil && snap != nil {
 		d := snap.Doc
 		govDoc = &d
 	}
@@ -564,6 +572,9 @@ func ReNormalizeRepo(
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !opts.AlreadyLocked {
 		lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
 			JobType: "RENORMALIZE",
@@ -685,7 +696,10 @@ func ReNormalizeRepo(
 	}
 
 	var govDoc *GovernanceConfigDoc
-	if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, pid); gErr == nil && snap != nil {
+	if opts.GovernanceDoc != nil {
+		d := *opts.GovernanceDoc
+		govDoc = &d
+	} else if snap, gErr := LoadActiveGovernanceConfigForProduct(ctx, db, pid); gErr == nil && snap != nil {
 		d := snap.Doc
 		govDoc = &d
 	}
@@ -1537,11 +1551,15 @@ func executeStagesBToD(
 	}
 
 	// Stage C 后置：跨仓符号冲突预检与同哈希外部副本自动标记
-	_, _ = DetectConflictsAndMarkExternalCopiesForProduct(ctx, db, pid)
+	if !opts.SkipConflictDetect && ctx.Err() == nil {
+		_, _ = DetectConflictsAndMarkExternalCopiesForProduct(ctx, db, pid)
+	}
 
 	// 读取最新 DB 状态（含外部副本标记），进入 Stage D 按 Bundle 分仓编译
 	var refreshedFiles []models.ProtoFile
-	_ = db.WithContext(ctx).Where("git_repo_id = ? AND is_deleted = false", repo.ID).Find(&refreshedFiles).Error
+	if ctx.Err() == nil {
+		_ = db.WithContext(ctx).Where("git_repo_id = ? AND is_deleted = false", repo.ID).Find(&refreshedFiles).Error
+	}
 	extCopyCount := 0
 	refreshedByBundle := make(map[uint64][]models.ProtoFile)
 	for _, rf := range refreshedFiles {
@@ -1624,7 +1642,7 @@ func executeStagesBToD(
 			}
 		}
 
-		if b.LintOnSync && len(lintSources) > 0 {
+		if b.LintOnSync && len(lintSources) > 0 && ctx.Err() == nil {
 			var scPtr *uint64
 			if st.CompiledSchemaID != nil {
 				scPtr = st.CompiledSchemaID
@@ -1711,17 +1729,19 @@ func executeStagesBToD(
 	}
 
 	// ADR-35 Phase 2：单仓同步入库后以 best-effort 方式自动复检核销已冻结源码整改计划（失败不阻断流水线）
-	if verRes, verErr := remediation.VerifyPlansForRepo(ctx, db, pid, repo.ID, commitSHA, rawFilesMap); verErr != nil {
-		log.Printf("[Remediation] 同步后自动复检核销失败 repo_id=%d err=%v", repo.ID, verErr)
-	} else if verRes != nil && len(verRes.VerifiedPlans) > 0 {
-		verifiedIDs := make([]string, 0, len(verRes.VerifiedPlans))
-		for _, vp := range verRes.VerifiedPlans {
-			verifiedIDs = append(verifiedIDs, vp.PlanID)
-			if nErr := remediation.NotifyPlanVerified(ctx, db, nil, vp); nErr != nil {
-				log.Printf("[Remediation] 推送核销完成通知失败 plan_id=%s err=%v", vp.PlanID, nErr)
+	if ctx.Err() == nil {
+		if verRes, verErr := remediation.VerifyPlansForRepo(ctx, db, pid, repo.ID, commitSHA, rawFilesMap); verErr != nil {
+			log.Printf("[Remediation] 同步后自动复检核销失败 repo_id=%d err=%v", repo.ID, verErr)
+		} else if verRes != nil && len(verRes.VerifiedPlans) > 0 {
+			verifiedIDs := make([]string, 0, len(verRes.VerifiedPlans))
+			for _, vp := range verRes.VerifiedPlans {
+				verifiedIDs = append(verifiedIDs, vp.PlanID)
+				if nErr := remediation.NotifyPlanVerified(ctx, db, nil, vp); nErr != nil {
+					log.Printf("[Remediation] 推送核销完成通知失败 plan_id=%s err=%v", vp.PlanID, nErr)
+				}
 			}
+			out.VerifiedRemediationPlanIDs = verifiedIDs
 		}
-		out.VerifiedRemediationPlanIDs = verifiedIDs
 	}
 
 	return out, nil

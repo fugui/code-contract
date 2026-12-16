@@ -321,4 +321,50 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 	if len(auditLogs) < 3 {
 		t.Fatalf("expected >= 3 governance audit logs, got %d", len(auditLogs))
 	}
+
+	// 6. Multi-repo concurrent apply-and-renormalize (repo_ids omitted, force_recompile=false) preserves deterministic order
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/apply-and-renormalize", bytes.NewReader([]byte(`{"force_recompile":false}`)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", strconv.Itoa(int(pid)))
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST /apply-and-renormalize multi-repo expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			ProcessedCount int `json:"processed_count"`
+			SucceededCount int `json:"succeeded_count"`
+			FailedCount    int `json:"failed_count"`
+			Results        []struct {
+				RepoID uint64 `json:"repo_id"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal multi-repo apply-and-renormalize response: %v", err)
+		}
+		if resp.ProcessedCount != 2 || resp.SucceededCount != 2 || resp.FailedCount != 0 || len(resp.Results) != 2 {
+			t.Fatalf("unexpected multi-repo counts/results: %+v (%s)", resp, w.Body.String())
+		}
+		if resp.Results[0].RepoID != repoAlpha.ID || resp.Results[1].RepoID != repoBeta.ID {
+			t.Fatalf("expected deterministic ascending results [%d, %d], got [%d, %d]",
+				repoAlpha.ID, repoBeta.ID, resp.Results[0].RepoID, resp.Results[1].RepoID)
+		}
+	}
+
+	// 7. Pre-canceled request context aborts cleanly without spamming per-repo errors
+	{
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/apply-and-renormalize", bytes.NewReader([]byte(`{"force_recompile":false}`))).WithContext(canceledCtx)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", strconv.Itoa(int(pid)))
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if strings.Contains(w.Body.String(), `"errors":{"`) {
+			t.Fatalf("canceled request should not populate per-repo error map, got: %s", w.Body.String())
+		}
+	}
 }

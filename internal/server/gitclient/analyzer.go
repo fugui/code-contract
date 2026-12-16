@@ -324,6 +324,9 @@ func DetectConflictsAndMarkExternalCopiesForProduct(ctx context.Context, db *gor
 	if db == nil {
 		return nil, errors.New("db 不能为空")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	var files []models.ProtoFile
 	fq := applyGitRepoProductFilter(
@@ -435,11 +438,45 @@ func DetectConflictsAndMarkExternalCopiesForProduct(ctx context.Context, db *gor
 
 	if len(externalUpdates) > 0 {
 		if models.PoolID(db) == 0 {
+			currentExt := make(map[uint64]bool, len(files))
+			for _, f := range files {
+				currentExt[f.ID] = f.IsExternalCopy
+			}
+			var markTrueIDs, markFalseIDs []uint64
 			for fid, isExt := range externalUpdates {
-				if err := db.WithContext(ctx).Model(&models.ProtoFile{}).Where("id = ?", fid).
-					Update("is_external_copy", isExt).Error; err != nil {
-					return nil, err
+				if currentExt[fid] == isExt {
+					continue
 				}
+				if isExt {
+					markTrueIDs = append(markTrueIDs, fid)
+				} else {
+					markFalseIDs = append(markFalseIDs, fid)
+				}
+			}
+			const chunkSize = 500
+			bulkUpdateExternal := func(ids []uint64, val bool) error {
+				if len(ids) == 0 {
+					return nil
+				}
+				sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+				for start := 0; start < len(ids); start += chunkSize {
+					end := start + chunkSize
+					if end > len(ids) {
+						end = len(ids)
+					}
+					if err := db.WithContext(ctx).Model(&models.ProtoFile{}).
+						Where("id IN ?", ids[start:end]).
+						Update("is_external_copy", val).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			if err := bulkUpdateExternal(markFalseIDs, false); err != nil {
+				return nil, err
+			}
+			if err := bulkUpdateExternal(markTrueIDs, true); err != nil {
+				return nil, err
 			}
 		}
 		// 刷新内存中的 IsExternalCopy 标记

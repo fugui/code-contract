@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	commonModels "code-common/backend/models"
 	"code-contract/config"
@@ -410,23 +412,102 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 	}
 	defer lockLease.Release()
 
+	ctx := c.Request.Context()
+	db := poolDB(c)
 	results := make([]*gitclient.PipelineRunResult, 0, len(targetIDs))
 	errs := make(map[string]string)
-	for _, rid := range targetIDs {
-		res, rErr := gitclient.ReNormalizeRepo(c.Request.Context(), poolDB(c), decReg, MakeSSEEventBroadcaster(broker), rid, gitclient.PipelineOptions{
-			ProductID:          productID,
-			OperatorID:         uid,
-			ForceRecompile:     req.ForceRecompile,
-			ForceRenormalize:   true,
-			SkipCompile:        !req.ForceRecompile,
-			AlreadyLocked:      true,
-			ProtosDir:          protosDir,
-			TriggerBlastRadius: true,
-		})
-		if rErr != nil {
-			errs[strconv.FormatUint(rid, 10)] = rErr.Error()
-		} else if res != nil {
-			results = append(results, res)
+
+	if len(targetIDs) > 0 {
+		collectionScope, scopeErr := gitclient.LoadCollectionScope(ctx, db, productID)
+		if scopeErr != nil {
+			if ctx.Err() != nil {
+				log.Printf("[ProtoGovernance] apply-and-renormalize 请求已取消 (product=%d, completed=0/%d): %v",
+					productID, len(targetIDs), ctx.Err())
+				return
+			}
+			c.JSON(http.StatusInternalServerError, gin.H{"error": scopeErr.Error()})
+			return
+		}
+
+		govDoc := snap.Doc
+		skipConflictDetect := !req.ForceRecompile
+		broadcaster := MakeSSEEventBroadcaster(broker)
+
+		conc := 1
+		if !req.ForceRecompile && models.PoolID(db) == 0 && len(targetIDs) > 1 {
+			conc = config.AppConfig.ProtoCollect.SyncConcurrency
+			if conc <= 0 {
+				conc = 4
+			}
+			if conc > len(targetIDs) {
+				conc = len(targetIDs)
+			}
+		}
+
+		type repoTask struct {
+			idx int
+			rid uint64
+		}
+		tasks := make(chan repoTask, len(targetIDs))
+		for i, rid := range targetIDs {
+			tasks <- repoTask{idx: i, rid: rid}
+		}
+		close(tasks)
+
+		orderedResults := make([]*gitclient.PipelineRunResult, len(targetIDs))
+		var errsMu sync.Mutex
+		var wg sync.WaitGroup
+		worker := func() {
+			defer wg.Done()
+			for item := range tasks {
+				if ctx.Err() != nil {
+					return
+				}
+				res, rErr := gitclient.ReNormalizeRepo(ctx, db, decReg, broadcaster, item.rid, gitclient.PipelineOptions{
+					ProductID:          productID,
+					OperatorID:         uid,
+					ForceRecompile:     req.ForceRecompile,
+					ForceRenormalize:   true,
+					SkipCompile:        !req.ForceRecompile,
+					SkipConflictDetect: skipConflictDetect,
+					AlreadyLocked:      true,
+					CollectionScope:    collectionScope,
+					GovernanceDoc:      &govDoc,
+					ProtosDir:          protosDir,
+					TriggerBlastRadius: true,
+				})
+				if rErr != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					errsMu.Lock()
+					errs[strconv.FormatUint(item.rid, 10)] = rErr.Error()
+					errsMu.Unlock()
+				} else if res != nil {
+					orderedResults[item.idx] = res
+				}
+			}
+		}
+		wg.Add(conc)
+		for i := 0; i < conc; i++ {
+			go worker()
+		}
+		wg.Wait()
+
+		for _, res := range orderedResults {
+			if res != nil {
+				results = append(results, res)
+			}
+		}
+
+		if ctx.Err() != nil {
+			log.Printf("[ProtoGovernance] apply-and-renormalize 请求已取消 (product=%d, completed=%d/%d): %v",
+				productID, len(results), len(targetIDs), ctx.Err())
+			return
+		}
+
+		if skipConflictDetect {
+			_, _ = gitclient.DetectConflictsAndMarkExternalCopiesForProduct(ctx, db, productID)
 		}
 	}
 
