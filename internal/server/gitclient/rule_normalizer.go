@@ -309,22 +309,15 @@ func (n *RuleBasedNormalizer) normalizeSingleFile(rp string, raw []byte, rules e
 		strippedCount := 0
 		inBlockComment := false
 		for _, tl := range lines {
-			trimmed := strings.TrimSpace(tl.text)
-			if inBlockComment {
-				if strings.Contains(trimmed, "*/") {
-					inBlockComment = false
-				}
+			prevInBlk := inBlockComment
+			code, nextInBlk := stripLineCommentsAndTrackBlock(tl.text, prevInBlk)
+			inBlockComment = nextInBlk
+			trimmedCode := strings.TrimSpace(code)
+			if trimmedCode == "" {
 				filtered = append(filtered, tl)
 				continue
 			}
-			if strings.HasPrefix(trimmed, "/*") {
-				if !strings.Contains(trimmed, "*/") {
-					inBlockComment = true
-				}
-				filtered = append(filtered, tl)
-				continue
-			}
-			if !strings.HasPrefix(trimmed, "//") && (preprocessorRegex.MatchString(tl.text) || dophiMacroLineRe.MatchString(tl.text)) {
+			if !prevInBlk && !nextInBlk && (preprocessorRegex.MatchString(trimmedCode) || dophiMacroLineRe.MatchString(trimmedCode)) {
 				strippedCount++
 				continue
 			}
@@ -661,23 +654,12 @@ func hasProto2SyntaxTokens(lines []trackedLine) bool {
 func hasSyntaxDeclaration(lines []trackedLine) bool {
 	inBlockComment := false
 	for _, tl := range lines {
-		trimmed := strings.TrimSpace(tl.text)
-		if inBlockComment {
-			if strings.Contains(trimmed, "*/") {
-				inBlockComment = false
-			}
+		code, nextInBlk := stripLineCommentsAndTrackBlock(tl.text, inBlockComment)
+		inBlockComment = nextInBlk
+		if strings.TrimSpace(code) == "" {
 			continue
 		}
-		if strings.HasPrefix(trimmed, "/*") {
-			if !strings.Contains(trimmed, "*/") {
-				inBlockComment = true
-			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "//") {
-			continue
-		}
-		if syntaxDeclRegex.MatchString(tl.text) {
+		if syntaxDeclRegex.MatchString(code) {
 			return true
 		}
 	}
@@ -687,24 +669,14 @@ func hasSyntaxDeclaration(lines []trackedLine) bool {
 func findHeaderInsertIndex(lines []trackedLine) int {
 	inBlockComment := false
 	for i, tl := range lines {
-		trimmed := strings.TrimSpace(tl.text)
-		if trimmed == "" {
+		prevInBlk := inBlockComment
+		code, nextInBlk := stripLineCommentsAndTrackBlock(tl.text, prevInBlk)
+		inBlockComment = nextInBlk
+		if strings.TrimSpace(code) == "" {
 			continue
 		}
-		if inBlockComment {
-			if strings.Contains(trimmed, "*/") {
-				inBlockComment = false
-			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "/*") {
-			if !strings.Contains(trimmed, "*/") {
-				inBlockComment = true
-			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "//") {
-			continue
+		if prevInBlk {
+			return 0
 		}
 		return i
 	}

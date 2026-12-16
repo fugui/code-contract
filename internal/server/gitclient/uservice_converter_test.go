@@ -332,3 +332,229 @@ uService DemoRpc {
 		t.Fatalf("consumer DemoRpc.proto must still inject sw/BasicTypeMsg.proto, got:\n%s", consumerClean)
 	}
 }
+
+func TestUServiceConverter_MultilineBlockComments(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultGovernanceConfig()
+	cfg.Global.DefaultSyntax = "auto"
+	norm := NewRuleBasedNormalizer(&cfg)
+	repo := models.GitRepo{
+		ID:             120,
+		Name:           "sync-scphf",
+		PlatformRepoID: 1200,
+		SourceMode:     models.GitSourceModePlatformShared,
+	}
+	aux := BuildEffectiveRepoAuxJSON(repo, &cfg)
+
+	t.Run("field_incident_SyncControlPhyFacilityService", func(t *testing.T) {
+		raw := `import "sync/scphf/pg/SyncControlPhyFacilityServiceMsg.proto"
+
+uService SyncControlPhyFacilityService {
+    interface SCPHFSsa(SCPHFSsaReq) return (SCPHFSsaRep);                                         // SSA动作执行接口
+    interface SCPHFQueueSsa (SCPHFQueueSsaReq) return (SCPHFQueueSsaRep) (timeout:5);            // QSSA动作排队接口
+    interface SCPHFGetActionResult (SCPHFGetActionResultReq) return (SCPHFGetActionResultRep) (timeout:5);     /* 获取动作结果，用于QSSA动作和
+                                                                                               计算型子系统的SCAN动作 */
+    interface SCPHFCalcScanTime (SCPHFCalcScanTimeReq) return (SCPHFCalcScanTimeRep) (timeout:5); // 计算扫描时间
+    interface SCPHFWaitUntilIdle (SCPHFWaitUntilIdleReq) return (SCPHFWaitUntilIdleRep) (timeout:6);           // 等待子系统状态变为IDLE
+}
+`
+		out, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          repo,
+			Files:         map[string][]byte{"scphf/pg/SyncControlPhyFacilityService.proto": []byte(raw)},
+			AuxConfigJSON: aux,
+		})
+		if err != nil {
+			t.Fatalf("Normalize failed: %v", err)
+		}
+		res := out.Files["scphf/pg/SyncControlPhyFacilityService.proto"]
+		if !res.IsUServiceSource {
+			t.Fatalf("expected IsUServiceSource=true")
+		}
+		clean := string(res.CleanContent)
+		gate := ParseProtoSyntaxOnly(res.CleanRelPath, res.CleanContent)
+		if !gate.Passed {
+			t.Fatalf("expected ParseProtoSyntaxOnly to pass, got %s\nclean:\n%s", gate.ErrorSummary, clean)
+		}
+		for _, expected := range []string{
+			`import "sync/scphf/SyncControlPhyFacilityServiceMsg.proto";`,
+			`service SyncControlPhyFacilityService {`,
+			`rpc SCPHFSsa(SCPHFSsaReq) returns (SCPHFSsaRep);`,
+			`rpc SCPHFQueueSsa(SCPHFQueueSsaReq) returns (SCPHFQueueSsaRep); // @uservice: timeout:5`,
+			`rpc SCPHFGetActionResult(SCPHFGetActionResultReq) returns (SCPHFGetActionResultRep); // @uservice: timeout:5`,
+			`// 计算型子系统的SCAN动作 */`,
+			`rpc SCPHFCalcScanTime(SCPHFCalcScanTimeReq) returns (SCPHFCalcScanTimeRep); // @uservice: timeout:5`,
+			`rpc SCPHFWaitUntilIdle(SCPHFWaitUntilIdleReq) returns (SCPHFWaitUntilIdleRep); // @uservice: timeout:6`,
+		} {
+			if !strings.Contains(clean, expected) {
+				t.Fatalf("expected %q in clean output:\n%s", expected, clean)
+			}
+		}
+
+		rawLines := strings.Split(raw, "\n")
+		cleanLines := strings.Split(clean, "\n")
+		findLine := func(lines []string, substr string) int {
+			for idx, l := range lines {
+				if strings.Contains(l, substr) {
+					return idx + 1
+				}
+			}
+			return 0
+		}
+		rawGetLine := findLine(rawLines, "interface SCPHFGetActionResult")
+		cleanGetLine := findLine(cleanLines, "rpc SCPHFGetActionResult")
+		rawCalcLine := findLine(rawLines, "interface SCPHFCalcScanTime")
+		cleanCalcLine := findLine(cleanLines, "rpc SCPHFCalcScanTime")
+		if rawGetLine == 0 || cleanGetLine == 0 || res.LineMap[cleanGetLine] != rawGetLine {
+			t.Fatalf("expected LineMap[%d]==%d for SCPHFGetActionResult, got %d (LineMap=%v)", cleanGetLine, rawGetLine, res.LineMap[cleanGetLine], res.LineMap)
+		}
+		if rawCalcLine == 0 || cleanCalcLine == 0 || res.LineMap[cleanCalcLine] != rawCalcLine {
+			t.Fatalf("expected LineMap[%d]==%d for SCPHFCalcScanTime, got %d (LineMap=%v)", cleanCalcLine, rawCalcLine, res.LineMap[cleanCalcLine], res.LineMap)
+		}
+	})
+
+	t.Run("interface_trailing_3plus_lines_with_blank", func(t *testing.T) {
+		raw := `package demo.v1;
+uService LongCommentSvc {
+    interface Ping(PingReq) return (PingRep); /* 第一行说明
+
+       第二行空行后的续行
+       第三行结尾 */
+    interface Pong(PongReq) return (PongRep);
+}
+`
+		out, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          repo,
+			Files:         map[string][]byte{"demo/pg/LongCommentSvc.proto": []byte(raw)},
+			AuxConfigJSON: aux,
+		})
+		if err != nil {
+			t.Fatalf("Normalize failed: %v", err)
+		}
+		res := out.Files["demo/pg/LongCommentSvc.proto"]
+		clean := string(res.CleanContent)
+		if gate := ParseProtoSyntaxOnly(res.CleanRelPath, res.CleanContent); !gate.Passed {
+			t.Fatalf("ParseProtoSyntaxOnly failed: %s\nclean:\n%s", gate.ErrorSummary, clean)
+		}
+		for _, expected := range []string{
+			`rpc Ping(PingReq) returns (PingRep);`,
+			`       // 第二行空行后的续行`,
+			`       // 第三行结尾 */`,
+			`rpc Pong(PongReq) returns (PongRep);`,
+		} {
+			if !strings.Contains(clean, expected) {
+				t.Fatalf("expected %q in clean output:\n%s", expected, clean)
+			}
+		}
+	})
+
+	t.Run("header_import_close_brace_trailing_multiline_blocks", func(t *testing.T) {
+		raw := `package demo.v2;
+uService BraceSvc { /* 块首注释第一行
+    块首注释第二行 */
+    import "common/pg/Types.proto"; /* 块内 import 注释第一行
+    块内 import 注释第二行 */
+    interface Run(RunReq) return (RunRep);
+} /* 块尾注释第一行
+   块尾注释第二行 */
+
+uService SplitHeaderSvc /* 头注释第一行
+   头注释第二行 */
+{
+    interface Check(CheckReq) return (CheckRep);
+} /* 块尾注释紧接 message
+   续行结束 */ message AfterMsg { optional int32 id = 1; }
+`
+		out, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          repo,
+			Files:         map[string][]byte{"demo/pg/BraceSvc.proto": []byte(raw)},
+			AuxConfigJSON: aux,
+		})
+		if err != nil {
+			t.Fatalf("Normalize failed: %v", err)
+		}
+		res := out.Files["demo/pg/BraceSvc.proto"]
+		clean := string(res.CleanContent)
+		if gate := ParseProtoSyntaxOnly(res.CleanRelPath, res.CleanContent); !gate.Passed {
+			t.Fatalf("ParseProtoSyntaxOnly failed: %s\nclean:\n%s", gate.ErrorSummary, clean)
+		}
+		for _, expected := range []string{
+			`import "common/Types.proto";`,
+			`service BraceSvc {`,
+			`rpc Run(RunReq) returns (RunRep);`,
+			`service SplitHeaderSvc`,
+			`rpc Check(CheckReq) returns (CheckRep);`,
+			`message AfterMsg { optional int32 id = 1; }`,
+		} {
+			if !strings.Contains(clean, expected) {
+				t.Fatalf("expected %q in clean output:\n%s", expected, clean)
+			}
+		}
+	})
+
+	t.Run("reverse_and_compound_multiline_blocks", func(t *testing.T) {
+		raw := `package demo.v3;
+/* 反向注释第一行
+   反向注释第二行 */ uService ReverseSvc {
+    /* 块内反向第一行
+       块内反向第二行 */ import "extra/pg/Dep.proto";
+    /* 接口前第一行
+       接口前第二行 */ interface Foo(FooReq) return (FooRep);
+    /* 复合前第一行
+       复合前第二行 */ interface Bar(BarReq) return (BarRep); /* 复合后第一行
+       复合后第二行 */
+    interface Baz(BazReq) return (BazRep); /* 连续一
+       连续一结束 */ /* 连续二
+       连续二结束 */
+}
+`
+		out, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          repo,
+			Files:         map[string][]byte{"demo/pg/ReverseSvc.proto": []byte(raw)},
+			AuxConfigJSON: aux,
+		})
+		if err != nil {
+			t.Fatalf("Normalize failed: %v", err)
+		}
+		res := out.Files["demo/pg/ReverseSvc.proto"]
+		clean := string(res.CleanContent)
+		if gate := ParseProtoSyntaxOnly(res.CleanRelPath, res.CleanContent); !gate.Passed {
+			t.Fatalf("ParseProtoSyntaxOnly failed: %s\nclean:\n%s", gate.ErrorSummary, clean)
+		}
+		for _, expected := range []string{
+			`import "extra/Dep.proto";`,
+			`service ReverseSvc {`,
+			`rpc Foo(FooReq) returns (FooRep);`,
+			`rpc Bar(BarReq) returns (BarRep);`,
+			`rpc Baz(BazReq) returns (BazRep);`,
+		} {
+			if !strings.Contains(clean, expected) {
+				t.Fatalf("expected %q in clean output:\n%s", expected, clean)
+			}
+		}
+	})
+
+	t.Run("header_block_comment_before_package_syntax_insertion", func(t *testing.T) {
+		raw := `/* file header line 1
+   file header line 2 */ package demo.v4;
+message Msg {
+    optional string name = 1;
+}
+`
+		out, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          repo,
+			Files:         map[string][]byte{"demo/pg/HeaderMsg.proto": []byte(raw)},
+			AuxConfigJSON: aux,
+		})
+		if err != nil {
+			t.Fatalf("Normalize failed: %v", err)
+		}
+		res := out.Files["demo/pg/HeaderMsg.proto"]
+		clean := string(res.CleanContent)
+		if gate := ParseProtoSyntaxOnly(res.CleanRelPath, res.CleanContent); !gate.Passed {
+			t.Fatalf("ParseProtoSyntaxOnly failed: %s\nclean:\n%s", gate.ErrorSummary, clean)
+		}
+		if !strings.HasPrefix(clean, `syntax = "proto3";`) {
+			t.Fatalf("expected syntax = \"proto3\"; inserted before multiline header block comment, got:\n%s", clean)
+		}
+	})
+}

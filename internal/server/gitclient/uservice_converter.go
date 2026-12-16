@@ -90,6 +90,25 @@ func stripLineCommentsAndTrackBlock(line string, inBlockComment bool) (code stri
 	return b.String(), inBlockComment
 }
 
+func commentOutOrphanBlockLine(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	indentLen := 0
+	for indentLen < len(text) && (text[indentLen] == ' ' || text[indentLen] == '\t') {
+		indentLen++
+	}
+	return text[:indentLen] + "// " + text[indentLen:]
+}
+
+func splitBlockCommentClose(text string) (prefixThroughClose string, rest string, found bool) {
+	idx := strings.Index(text, "*/")
+	if idx < 0 {
+		return text, "", false
+	}
+	return text[:idx+2], text[idx+2:], true
+}
+
 // containsSymbolOutsideStrings 在纯代码片段中按词边界判断符号是否出现（避免子串误匹配）。
 func containsSymbolOutsideStrings(code string, sym string) bool {
 	if sym == "" || code == "" {
@@ -167,6 +186,7 @@ func convertUServiceLines(
 	out = make([]trackedLine, 0, len(lines)+4)
 
 	inBlockComment := false
+	outInBlockComment := false
 	inUServiceHeader := false
 	inUServiceBlock := false
 	braceDepth := 0
@@ -176,6 +196,50 @@ func convertUServiceLines(
 	var hoistedImports []hoistedImportItem
 	usedEmpty := false
 	convertedIfaceCount := 0
+
+	emitPassthrough := func(tl trackedLine, prevInBlk, nextInBlk bool, trimmedCode string) {
+		if prevInBlk && !outInBlockComment {
+			if trimmedCode == "" {
+				out = append(out, trackedLine{
+					text:    commentOutOrphanBlockLine(tl.text),
+					rawLine: tl.rawLine,
+				})
+				return
+			}
+			_, rest, found := splitBlockCommentClose(tl.text)
+			text := tl.text
+			if found {
+				text = strings.TrimLeft(rest, " \t")
+			}
+			out = append(out, trackedLine{
+				text:    text,
+				rawLine: tl.rawLine,
+			})
+			outInBlockComment = nextInBlk
+			return
+		}
+		out = append(out, tl)
+		outInBlockComment = nextInBlk
+	}
+
+	closeOutputBlockIfNeeded := func(tl trackedLine) {
+		if !outInBlockComment {
+			return
+		}
+		prefix, _, found := splitBlockCommentClose(tl.text)
+		if found {
+			out = append(out, trackedLine{
+				text:    prefix,
+				rawLine: tl.rawLine,
+			})
+		} else {
+			out = append(out, trackedLine{
+				text:    "*/",
+				rawLine: tl.rawLine,
+			})
+		}
+		outInBlockComment = false
+	}
 
 	flushUnconverted := func(text string, rawLine int) {
 		trimmed := strings.TrimSpace(text)
@@ -223,7 +287,8 @@ func convertUServiceLines(
 	}
 
 	for _, tl := range lines {
-		code, nextInBlock := stripLineCommentsAndTrackBlock(tl.text, inBlockComment)
+		prevInBlock := inBlockComment
+		code, nextInBlock := stripLineCommentsAndTrackBlock(tl.text, prevInBlock)
 		inBlockComment = nextInBlock
 		trimmedCode := strings.TrimSpace(code)
 
@@ -231,7 +296,7 @@ func convertUServiceLines(
 			if !inUServiceBlock && uServiceDeclRe.MatchString(trimmedCode) {
 				isUService = true
 			}
-			out = append(out, tl)
+			emitPassthrough(tl, prevInBlock, nextInBlock, trimmedCode)
 			continue
 		}
 
@@ -240,10 +305,11 @@ func convertUServiceLines(
 				inUServiceHeader = false
 				inUServiceBlock = true
 				braceDepth = 1
-				out = append(out, tl)
+				emitPassthrough(tl, prevInBlock, nextInBlock, trimmedCode)
 				continue
 			}
 			if strings.HasPrefix(trimmedCode, "{") {
+				closeOutputBlockIfNeeded(tl)
 				inUServiceHeader = false
 				inUServiceBlock = true
 				braceDepth = 1
@@ -255,13 +321,14 @@ func convertUServiceLines(
 				}
 				trimmedCode = rest
 			} else {
-				out = append(out, tl)
+				emitPassthrough(tl, prevInBlock, nextInBlock, trimmedCode)
 				continue
 			}
 		}
 
 		if !inUServiceBlock {
 			if m := uServiceDeclRe.FindStringSubmatch(trimmedCode); len(m) == 3 {
+				closeOutputBlockIfNeeded(tl)
 				isUService = true
 				svcName := m[1]
 				hasBrace := m[2] == "{"
@@ -281,7 +348,7 @@ func convertUServiceLines(
 				}
 				continue
 			}
-			out = append(out, tl)
+			emitPassthrough(tl, prevInBlock, nextInBlock, trimmedCode)
 			continue
 		}
 
@@ -291,6 +358,7 @@ func convertUServiceLines(
 			if trimmedCode == "" {
 				continue
 			}
+			closeOutputBlockIfNeeded(tl)
 			ifaceBuf.WriteByte(' ')
 			ifaceBuf.WriteString(trimmedCode)
 			curStmt := ifaceBuf.String()
@@ -306,12 +374,13 @@ func convertUServiceLines(
 
 		// 纯注释行或空行原样保留
 		if trimmedCode == "" {
-			out = append(out, tl)
+			emitPassthrough(tl, prevInBlock, nextInBlock, trimmedCode)
 			continue
 		}
 
 		// 2. 块内 import 语句 -> 提升到文件头部
 		if impM := uServiceBlockImp.FindStringSubmatch(trimmedCode); len(impM) == 3 {
+			closeOutputBlockIfNeeded(tl)
 			hoistedImports = append(hoistedImports, hoistedImportItem{
 				modifier: strings.TrimSpace(impM[1]),
 				path:     strings.TrimSpace(impM[2]),
@@ -322,6 +391,7 @@ func convertUServiceLines(
 
 		// 3. 块结束大括号处理
 		if trimmedCode == "}" || trimmedCode == "};" {
+			closeOutputBlockIfNeeded(tl)
 			braceDepth--
 			out = append(out, trackedLine{text: "}", rawLine: tl.rawLine})
 			if braceDepth <= 0 {
@@ -333,6 +403,7 @@ func convertUServiceLines(
 
 		// 4. interface 声明（单行或多行）
 		if strings.HasPrefix(trimmedCode, "interface ") || strings.HasPrefix(trimmedCode, "interface\t") || trimmedCode == "interface" {
+			closeOutputBlockIfNeeded(tl)
 			if strings.Contains(trimmedCode, ";") {
 				if !emitInterface(trimmedCode, tl.rawLine) {
 					flushUnconverted(trimmedCode, tl.rawLine)
@@ -346,6 +417,7 @@ func convertUServiceLines(
 		}
 
 		// 跟踪其他花括号以免嵌套大括号提前退出 service 块
+		closeOutputBlockIfNeeded(tl)
 		opens := strings.Count(trimmedCode, "{")
 		closes := strings.Count(trimmedCode, "}")
 		if opens > 0 || closes > 0 {
