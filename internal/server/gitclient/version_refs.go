@@ -16,13 +16,14 @@ import (
 )
 
 var (
-	ErrFetchDisabled = errors.New("未启用私有引用联网权限")
-	ErrRefMissing    = errors.New("远端不存在指定引用")
-	ErrRefConflict   = errors.New("同名本地缓存引用不一致")
-	ErrNotCommit     = errors.New("引用无法解析为提交")
-	ErrInputChanged  = errors.New("契约池输入已变化，请重新预览")
-	ErrRepoAccess    = errors.New("远端仓库访问或鉴权失败")
-	ErrRepoCorrupt   = errors.New("仓库引用或对象损坏")
+	ErrFetchDisabled  = errors.New("未启用私有引用联网权限")
+	ErrRefMissing     = errors.New("远端不存在指定引用")
+	ErrRefConflict    = errors.New("同名本地缓存引用不一致")
+	ErrNotCommit      = errors.New("引用无法解析为提交")
+	ErrInputChanged   = errors.New("契约池输入已变化，请重新预览")
+	ErrRepoAccess     = errors.New("远端仓库访问或鉴权失败")
+	ErrRepoCorrupt    = errors.New("仓库引用或对象损坏")
+	ErrNoTargetBranch = errors.New("平台仓未配置默认分支且未设置回退分支")
 )
 
 type ReferenceRequest struct {
@@ -212,14 +213,23 @@ func fetchPrivateRef(ctx context.Context, local, url, ref, oid, want string) err
 
 // ResolveRepoReference 每个仓仅在同一物理锁内固定对象。预览从不初始化或更新共享仓。
 func ResolveRepoReference(ctx context.Context, req ReferenceRequest) (RepoResolution, error) {
+	hasTarget := req.Target != ""
 	hit := RepoResolution{Kind: models.RefBranch, Source: "TARGET", Requested: req.Target}
-	names := append([]string{req.Target}, req.Fallbacks...)
-	if req.Pin != nil {
+	var names []string
+	switch {
+	case req.Pin != nil:
 		if !req.Pin.Enabled || (req.Pin.RefType != models.RefBranch && req.Pin.RefType != models.RefTag) {
 			return hit, models.ErrInvalidVersion
 		}
 		hit.Kind, hit.Source, hit.Requested = req.Pin.RefType, "OVERRIDE", req.Pin.BranchOrTag
 		names = []string{hit.Requested}
+	case hasTarget:
+		names = append([]string{req.Target}, req.Fallbacks...)
+	case len(req.Fallbacks) > 0:
+		hit.Source, hit.Requested = "FALLBACK", req.Fallbacks[0]
+		names = append([]string(nil), req.Fallbacks...)
+	default:
+		return hit, ErrNoTargetBranch
 	}
 	for _, name := range names {
 		if !versions.ValidRef(name) {
@@ -274,6 +284,10 @@ func ResolveRepoReference(ctx context.Context, req ReferenceRequest) (RepoResolu
 			if err := readCachedRef(ctx, local, ref, &hit); err != nil {
 				return hit, err
 			}
+			if req.Pin == nil && !hasTarget {
+				hit.Source = "FALLBACK"
+				hit.Reason = "平台仓未配置默认分支"
+			}
 		} else {
 			oid, sha, err := remoteObject(ctx, req.URL, ref)
 			if errors.Is(err, ErrRefMissing) && i+1 < len(names) {
@@ -282,7 +296,14 @@ func ResolveRepoReference(ctx context.Context, req ReferenceRequest) (RepoResolu
 			if err != nil {
 				return hit, err
 			}
-			if i > 0 {
+			if req.Pin == nil && !hasTarget {
+				hit.Source = "FALLBACK"
+				if i == 0 {
+					hit.Reason = "平台仓未配置默认分支"
+				} else {
+					hit.Reason = "平台仓未配置默认分支，且远端缺少 " + strings.Join(names[:i], "、")
+				}
+			} else if i > 0 {
 				hit.Source = "FALLBACK"
 				hit.Reason = "远端缺少 " + strings.Join(names[:i], "、")
 			}

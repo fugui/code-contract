@@ -58,7 +58,7 @@ func (item *VersionInput) fail(err error) {
 	item.Status = models.GitRepoProtoStatusSyncFailed
 	// 不将 Git 输出、认证 URL 或宿主机路径写入响应和任务。
 	item.Reason = "访问远端或读取 Git 对象失败"
-	for _, cause := range []error{ErrLocalCacheMissing, ErrRefMissing, ErrRefConflict, ErrNotCommit, ErrInputChanged, ErrRepoAccess, ErrRepoCorrupt, models.ErrInvalidVersion, context.DeadlineExceeded, context.Canceled, ErrMaxFilesPerRepoExceeded} {
+	for _, cause := range []error{ErrLocalCacheMissing, ErrRefMissing, ErrRefConflict, ErrNotCommit, ErrInputChanged, ErrRepoAccess, ErrRepoCorrupt, ErrNoTargetBranch, models.ErrInvalidVersion, context.DeadlineExceeded, context.Canceled, ErrMaxFilesPerRepoExceeded} {
 		if errors.Is(err, cause) {
 			item.Reason = cause.Error()
 			break
@@ -160,8 +160,9 @@ func PreviewVersion(ctx context.Context, db *gorm.DB, st config.StorageSection, 
 		if r.RepoURL == "" {
 			r.RepoURL = strings.TrimSpace(p.HTTPURL)
 		}
+		target, fallbacks := v.ResolveBranchChain(p.Branch)
 		item := VersionInput{PlatformRepoID: id, RepoName: p.Name, RepoID: r.ID, repo: r, Status: models.GitRepoProtoStatusPending}
-		item.request = ReferenceRequest{CodesDir: st.GetCodesDir(), URL: r.RepoURL, Policy: policy, AllowFetch: st.PrivateRefFetchEnabled, Preview: true, Target: v.TargetBranch, Fallbacks: v.FallbackBranches}
+		item.request = ReferenceRequest{CodesDir: st.GetCodesDir(), URL: r.RepoURL, Policy: policy, AllowFetch: st.PrivateRefFetchEnabled, Preview: true, Target: target, Fallbacks: fallbacks}
 		if pin, ok := pins[id]; ok {
 			item.request.Pin = &pin
 			if !pin.Enabled {
@@ -202,7 +203,7 @@ func PreviewVersion(ctx context.Context, db *gorm.DB, st config.StorageSection, 
 		}
 		r := item.repo
 		p := tree[item.PlatformRepoID]
-		if err := enc.Encode([]any{item.PlatformRepoID, p.Name, p.ServiceGroup, p.Bindings, r.RepoURL, r.CollectGlobs(), r.ExcludeGlobs(), ExpectedRepoNormalizerVersion(r, &doc), item.Status, item.Requested, item.Attempts, item.Kind, item.Name, item.Source, item.Commit}); err != nil {
+		if err := enc.Encode([]any{item.PlatformRepoID, p.Name, strings.TrimSpace(p.Branch), p.ServiceGroup, p.Bindings, r.RepoURL, r.CollectGlobs(), r.ExcludeGlobs(), ExpectedRepoNormalizerVersion(r, &doc), item.Status, item.Requested, item.Attempts, item.Kind, item.Name, item.Source, item.Commit}); err != nil {
 			return nil, err
 		}
 	}

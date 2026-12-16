@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 )
@@ -123,5 +124,41 @@ func TestVersionAdvanceDuringCollection(t *testing.T) {
 	}
 	if repo.LastSyncCommit != runGitFixtureCmd(t, remote, "rev-parse", "main~1") {
 		t.Fatalf("采集中推进没有补跑 %s", repo.LastSyncCommit)
+	}
+}
+
+func TestVersionSchedule_DefaultFollowsRepoBranch(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	tree, err := models.SeedTestProductTree(db, "SCH_DEF", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := models.Repository{Name: "api", URL: "https://example.org/api.git", IsActive: true, Branch: "develop"}
+	if err := db.Create(&p).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&tree.Module).Update("repo_id", p.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	def, err := models.ResolveProductVersion(db, tree.Product.ID, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, branch := range []string{"develop", "master", "main"} {
+		hits, err := MatchVersionRefs(ctx, db, tree.Product.ID, uint64(p.ID), models.RefBranch, branch, false)
+		if err != nil || len(hits) != 1 || hits[0].VersionID != def.ID {
+			t.Fatalf("push 分支 %s 未匹配默认版本: hits=%+v err=%v", branch, hits, err)
+		}
+	}
+	// 仓库当前未激活回退分支时，MR 门禁只匹配仓库自身默认分支 develop。
+	if hits, err := MatchVersionRefs(ctx, db, tree.Product.ID, uint64(p.ID), models.RefBranch, "develop", true); err != nil || len(hits) != 1 {
+		t.Fatalf("MR 门禁应匹配平台仓默认分支: hits=%+v err=%v", hits, err)
+	}
+	if hits, err := MatchVersionRefs(ctx, db, tree.Product.ID, uint64(p.ID), models.RefBranch, "main", true); err != nil || len(hits) != 0 {
+		t.Fatalf("未生效的回退分支不应触发 MR 门禁: hits=%+v err=%v", hits, err)
+	}
+	if hits, err := MatchVersionRefs(ctx, db, tree.Product.ID, uint64(p.ID), models.RefBranch, "other", false); err != nil || len(hits) != 0 {
+		t.Fatalf("无关分支不应匹配: hits=%+v err=%v", hits, err)
 	}
 }

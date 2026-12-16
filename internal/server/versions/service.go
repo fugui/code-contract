@@ -44,10 +44,13 @@ func ValidRef(name string) bool {
 }
 
 func validate(v models.ProductVersion) error {
-	if !codePattern.MatchString(v.VersionCode) || v.Name == "" || utf8.RuneCountInString(v.Name) > 128 || !ValidRef(v.TargetBranch) || (v.Status != models.VersionActive && v.Status != models.VersionArchived) {
+	if !codePattern.MatchString(v.VersionCode) || v.Name == "" || utf8.RuneCountInString(v.Name) > 128 || (v.TargetBranch != "" && !ValidRef(v.TargetBranch)) || (v.Status != models.VersionActive && v.Status != models.VersionArchived) {
 		return models.ErrInvalidVersion
 	}
-	seen := map[string]bool{v.TargetBranch: true}
+	seen := map[string]bool{}
+	if v.TargetBranch != "" {
+		seen[v.TargetBranch] = true
+	}
 	for _, r := range v.FallbackBranches {
 		if !ValidRef(r) || seen[r] {
 			return models.ErrInvalidVersion

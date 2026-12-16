@@ -61,9 +61,13 @@ func TestProductVersionsAPI(t *testing.T) {
 		t.Fatalf("初始版本/可见范围 %+v %v", list, err)
 	}
 	original := list.Items[0]
+	if original.TargetBranch != "" || strings.Join(original.FallbackBranches, ",") != "master,main" {
+		t.Fatalf("默认版本初始策略不符 %+v", original)
+	}
 	for _, branch := range []string{"../x", "feat a", "x.lock", "refs/heads/dev", "-bad", "x//y", "foo@{1}", "main"} {
 		call("POST", "", admin, pid, map[string]any{"version_code": "BAD", "name": "错误", "target_branch": branch, "fallback_branches": []string{"main"}}, 400)
 	}
+	call("PATCH", fmt.Sprintf("/%d", original.ID), admin, pid, map[string]any{"target_branch": "", "fallback_branches": []string{"master", "main"}}, 200)
 	create := func(body any) models.ProductVersion {
 		t.Helper()
 		var v models.ProductVersion
@@ -87,6 +91,10 @@ func TestProductVersionsAPI(t *testing.T) {
 	save(&models.GitRepo{ProductID: &pid, VersionID: dev.ID, Name: repo.Name, PlatformRepoID: uint64(repo.ID), LastSyncCommit: "dev", ExportTargetRepoDir: "custom"})
 	if err := db.Model(&dev).Update("active_fingerprint", "live").Error; err != nil {
 		t.Fatal(err)
+	}
+	copyFromDefault := create(map[string]any{"version_code": "DEF_COPY", "name": "继承默认", "copy_from_version_id": original.ID})
+	if copyFromDefault.TargetBranch != "" || strings.Join(copyFromDefault.FallbackBranches, ",") != "master,main" {
+		t.Fatalf("复制默认版本应保留空目标分支与回退链 %+v", copyFromDefault)
 	}
 	copyBody := map[string]any{"version_code": "QA", "name": "验收", "copy_from_version_id": dev.ID}
 	call("POST", "", admin, b.Product.ID, copyBody, 404)

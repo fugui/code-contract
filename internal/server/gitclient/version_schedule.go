@@ -26,6 +26,14 @@ func MatchVersionRefs(ctx context.Context, db *gorm.DB, pid uint, platform uint6
 		return nil, models.ErrInvalidVersion
 	}
 	db = db.WithContext(ctx)
+	tree, err := models.LoadProductRepositories(db, pid)
+	if err != nil {
+		return nil, err
+	}
+	platformRepo, ok := tree[platform]
+	if !ok {
+		return []VersionTarget{}, nil
+	}
 	var active []models.ProductVersion
 	if err := db.Omit("current_manifest_json").Where("product_id=? AND status=?", pid, models.VersionActive).Order("product_id,id").Find(&active).Error; err != nil {
 		return nil, err
@@ -40,11 +48,12 @@ func MatchVersionRefs(ctx context.Context, db *gorm.DB, pid uint, platform uint6
 	}
 	found := []VersionTarget{}
 	for _, v := range active {
+		target, fallbacks := v.ResolveBranchChain(platformRepo.Branch)
 		if pin, ok := byID[v.ID]; ok {
 			if !pin.Enabled || pin.RefType != kind || pin.BranchOrTag != name {
 				continue
 			}
-		} else if kind != models.RefBranch || v.TargetBranch != name && !slices.Contains(v.FallbackBranches, name) {
+		} else if kind != models.RefBranch || (target != name && !slices.Contains(fallbacks, name)) {
 			continue
 		}
 		err := models.WithPool(db, v.ProductID, v.ID, func(tx *gorm.DB) error {
@@ -63,7 +72,7 @@ func MatchVersionRefs(ctx context.Context, db *gorm.DB, pid uint, platform uint6
 				return nil
 			}
 			// 推送需要重算全部回退项，MR 只对目标、固定分支或当前生效的回退分支检查。
-			if _, pinned := byID[v.ID]; gate && !pinned && name != v.TargetBranch && (r.ResolvedBranch != name || r.ResolvedRefType == models.RefTag) {
+			if _, pinned := byID[v.ID]; gate && !pinned && name != target && (r.ResolvedBranch != name || r.ResolvedRefType == models.RefTag) {
 				return nil
 			}
 			found = append(found, VersionTarget{ProductID: v.ProductID, VersionID: v.ID, PlatformRepoID: platform, RepoID: r.ID})

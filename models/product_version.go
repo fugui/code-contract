@@ -3,7 +3,6 @@ package models
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +43,33 @@ type ProductVersion struct {
 
 func (ProductVersion) TableName() string { return config.TablePrefix + "product_versions" }
 
+// UsesRepoDefaultBranch 返回是否以各平台仓库自身配置的默认分支为准。
+func (v ProductVersion) UsesRepoDefaultBranch() bool {
+	return strings.TrimSpace(v.TargetBranch) == ""
+}
+
+// ResolveBranchChain 按版本策略与平台仓默认分支解析目标分支及有序回退分支列表（去重保序）。
+func (v ProductVersion) ResolveBranchChain(repoBranch string) (string, []string) {
+	target := strings.TrimSpace(v.TargetBranch)
+	if target == "" {
+		target = strings.TrimSpace(repoBranch)
+	}
+	seen := map[string]bool{}
+	if target != "" {
+		seen[target] = true
+	}
+	fallbacks := make([]string, 0, len(v.FallbackBranches))
+	for _, item := range v.FallbackBranches {
+		branch := strings.TrimSpace(item)
+		if branch == "" || seen[branch] {
+			continue
+		}
+		seen[branch] = true
+		fallbacks = append(fallbacks, branch)
+	}
+	return target, fallbacks
+}
+
 type VersionRepoOverride struct {
 	ID             uint64    `gorm:"primaryKey" json:"id"`
 	ProductID      uint      `gorm:"not null;index" json:"product_id"`
@@ -78,36 +104,21 @@ func WithProductLock(db *gorm.DB, pid uint, fn func(*gorm.DB) error) error {
 	})
 }
 
-// initDefaultVersion 要求持有产品锁。以产品树仓最常用的平台分支为目标，同票按名称排序。
+// initDefaultVersion 要求持有产品锁。默认版本留空 target_branch 以跟随各平台仓默认分支，并按序回退 master、main。
 func initDefaultVersion(tx *gorm.DB, pid uint) (ProductVersion, error) {
 	var v ProductVersion
 	if err := tx.Where("product_id=? AND is_default", pid).Take(&v).Error; err == nil || !errors.Is(err, gorm.ErrRecordNotFound) {
 		return v, err
 	}
-	scope, err := LoadProductRepositories(tx, pid)
-	if err != nil {
-		return v, err
+	v = ProductVersion{
+		ProductID:        pid,
+		VersionCode:      "DEFAULT",
+		Name:             "默认版本",
+		Status:           VersionActive,
+		TargetBranch:     "",
+		FallbackBranches: []string{"master", "main"},
+		IsDefault:        true,
 	}
-	counts := map[string]int{}
-	for _, r := range scope {
-		if b := strings.TrimSpace(r.Branch); b != "" {
-			counts[b]++
-		}
-	}
-	branches := make([]string, 0, len(counts))
-	for name := range counts {
-		branches = append(branches, name)
-	}
-	sort.Strings(branches)
-	target := "main"
-	best := 0
-	for _, name := range branches {
-		if counts[name] > best {
-			target = name
-			best = counts[name]
-		}
-	}
-	v = ProductVersion{ProductID: pid, VersionCode: "DEFAULT", Name: "默认版本", Status: VersionActive, TargetBranch: target, FallbackBranches: []string{}, IsDefault: true}
 	if err := tx.Create(&v).Error; err != nil {
 		return v, err
 	}

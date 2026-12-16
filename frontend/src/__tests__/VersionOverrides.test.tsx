@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { overrideChange, canCollect, Resolution } from '../components/VersionOverrides';
+import { overrideChange, canCollect, Resolution, VersionOverrides } from '../components/VersionOverrides';
 
 describe('批量覆写', () => {
   it('只提交变更项并清除互斥字段', () => {
@@ -20,5 +20,17 @@ describe('批量覆写', () => {
       branch_resolution_source: 'FALLBACK', ref_type: 'BRANCH', attempts: ['dev', 'main'],
       resolved_ref: 'main', resolved_commit: '123456789abc', cache_source: 'REMOTE', reason: '目标分支不存在' }} />);
     for (const text of ['dev → main', '回退', '123456789abc', 'REMOTE', '目标分支不存在']) expect(html).toContain(text);
+  });
+  it('默认版本空目标分支显示跟随各代码仓默认分支', () => {
+    const html = renderToStaticMarkup(<VersionOverrides
+      version={{
+        id: 1, product_id: 1, version_code: 'DEFAULT', name: '默认版本',
+        target_branch: '', fallback_branches: ['master', 'main'],
+        is_default: true, status: 'ACTIVE', config_revision: 1, active_fingerprint: '', published_at: null,
+      }}
+      editable={false}
+      onSave={() => {}}
+    />);
+    expect(html).toContain('各代码仓默认分支 → master → main');
   });
 });

@@ -85,7 +85,11 @@ func TestSC46_ProductContractPools(t *testing.T) {
 		var preview gitclient.VersionManifest
 		raw := call("POST", fmt.Sprintf("product-versions/%d/preview", v.ID), map[string]any{"cache_policy": "FETCH_MISSING"}, 200)
 		must(json.Unmarshal(raw, &preview))
-		if preview.TotalRepos != 1 || preview.InputFingerprint == "" || preview.Items[0].Name != v.TargetBranch {
+		expectedBranch := v.TargetBranch
+		if expectedBranch == "" {
+			expectedBranch = platform.Branch
+		}
+		if preview.TotalRepos != 1 || preview.InputFingerprint == "" || preview.Items[0].Name != expectedBranch {
 			t.Fatalf("预览 %s", raw)
 		}
 		call("POST", "proto-pipeline/run", map[string]any{"version_id": v.ID, "cache_policy": "FETCH_MISSING", "sync": true, "input_fingerprint": preview.InputFingerprint}, 200)

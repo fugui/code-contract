@@ -59,6 +59,7 @@ export function VersionOverrides({ version, editable, onSave }: Props) {
 
   const items = Object.values(changes);
   const dirty = items.length > 0;
+  const branchChain = [version.target_branch || '各代码仓默认分支', ...version.fallback_branches].join(' → ');
   const run = async (action: 'save' | 'preview' | 'collect') => {
     const req = controller.current;
     if (!req || busy) return;
@@ -99,7 +100,7 @@ export function VersionOverrides({ version, editable, onSave }: Props) {
 
   return (
     <div className="contract-version-form">
-      <p>目标与回退顺序为 {[version.target_branch, ...version.fallback_branches].join(' → ')}。离线仅查本地引用，缺缓存时不能自动回退。固定 Tag 仅供诊断，不派发整改。</p>
+      <p>目标与回退顺序为 {branchChain}。离线仅查本地引用，缺缓存时不能自动回退。固定 Tag 仅供诊断，不派发整改。</p>
       <div className="contract-version-actions">
         {editable && <label><input type="checkbox" disabled={busy} checked={policy === 'FETCH_MISSING'} onChange={(e) => {
           setPolicy(e.target.checked ? 'FETCH_MISSING' : 'CACHE_ONLY');

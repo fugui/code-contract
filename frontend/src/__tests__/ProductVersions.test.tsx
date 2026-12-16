@@ -39,6 +39,11 @@ describe('契约版本选择', () => {
     expect(create).toContain('复制来源');
     expect(create).toContain('分支策略、单仓覆写和治理配置');
     expect(create).not.toContain('live');
+    const defBase: ProductVersion = { ...base, target_branch: '', fallback_branches: ['master', 'main'] };
+    const editDefault = renderToStaticMarkup(<VersionForm items={[defBase, dev]} agents={[]} current={defBase} onSave={async () => {}} />);
+    expect(editDefault).toContain('留空则以 code-bench 各代码仓默认分支为准');
+    expect(editDefault).toContain('value="master, main"');
+    expect(editDefault).not.toContain('name="target" required');
   });
 });
 

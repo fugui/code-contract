@@ -182,3 +182,18 @@ func TestVersionRefs_RejectUnsafeCacheAndAuthFailure(t *testing.T) {
 		t.Fatal(hit, err)
 	}
 }
+
+func TestVersionRefs_EmptyTargetUsesFallbacksOrErrors(t *testing.T) {
+	req, _, _, latest := newRefFixture(t)
+	ctx := context.Background()
+	req.Target = ""
+	req.Fallbacks = []string{"master", "main"}
+	hit, err := ResolveRepoReference(ctx, req)
+	if err != nil || hit.Commit != latest || hit.Name != "main" || hit.Source != "FALLBACK" || len(hit.Attempts) != 2 || hit.Reason == "" {
+		t.Fatalf("空目标分支应按回退链解析 main: %+v %v", hit, err)
+	}
+	req.Fallbacks = nil
+	if _, err := ResolveRepoReference(ctx, req); !errors.Is(err, ErrNoTargetBranch) {
+		t.Fatalf("无目标分支且无回退链应返回 ErrNoTargetBranch: %v", err)
+	}
+}

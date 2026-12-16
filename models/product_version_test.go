@@ -2,6 +2,7 @@ package models_test
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestProductVersions_PoolConstraintsAndIdempotentSetup(t *testing.T) {
 		}
 	}
 	pool, err := models.ResolveProductVersion(db, pid, 0, false)
-	if err != nil || pool.TargetBranch != "main" {
+	if err != nil || pool.TargetBranch != "" || !slices.Equal(pool.FallbackBranches, []string{"master", "main"}) || !pool.UsesRepoDefaultBranch() {
 		t.Fatalf("默认池 %+v %v", pool, err)
 	}
 	repo := models.GitRepo{ProductID: &pid, VersionID: pool.ID, PlatformRepoID: 900, Name: "main-repo", DefaultBranch: "main"}
@@ -113,5 +114,35 @@ func TestProductVersions_MigrationRollbackPreservesViews(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("迁移失败后原有隔离视图不可用 %v", err)
+	}
+}
+
+func TestProductVersion_ResolveBranchChain(t *testing.T) {
+	def := models.ProductVersion{TargetBranch: "", FallbackBranches: []string{"master", "main"}}
+	if !def.UsesRepoDefaultBranch() {
+		t.Fatal("空目标分支应视为跟随平台仓默认分支")
+	}
+	for _, tc := range []struct {
+		repoBranch    string
+		wantTarget    string
+		wantFallbacks []string
+	}{
+		{repoBranch: "develop", wantTarget: "develop", wantFallbacks: []string{"master", "main"}},
+		{repoBranch: "master", wantTarget: "master", wantFallbacks: []string{"main"}},
+		{repoBranch: "main", wantTarget: "main", wantFallbacks: []string{"master"}},
+		{repoBranch: "  ", wantTarget: "", wantFallbacks: []string{"master", "main"}},
+	} {
+		target, fallbacks := def.ResolveBranchChain(tc.repoBranch)
+		if target != tc.wantTarget || !slices.Equal(fallbacks, tc.wantFallbacks) {
+			t.Fatalf("repo=%q target=%q fallbacks=%v want=(%q, %v)", tc.repoBranch, target, fallbacks, tc.wantTarget, tc.wantFallbacks)
+		}
+	}
+	fixed := models.ProductVersion{TargetBranch: "feature/x", FallbackBranches: []string{"feature/x", "master", "main", "master", ""}}
+	if fixed.UsesRepoDefaultBranch() {
+		t.Fatal("固定目标分支不应视为跟随仓默认分支")
+	}
+	target, fallbacks := fixed.ResolveBranchChain("develop")
+	if target != "feature/x" || !slices.Equal(fallbacks, []string{"master", "main"}) {
+		t.Fatalf("固定分支去重失败 target=%q fallbacks=%v", target, fallbacks)
 	}
 }

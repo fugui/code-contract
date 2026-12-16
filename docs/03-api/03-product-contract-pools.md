@@ -30,7 +30,7 @@
 | 方法与路径 | 契约 |
 | --- | --- |
 | GET /product-versions | 返回 `items[]`，包含 `id, product_id, version_code, name, target_branch, fallback_branches, is_default, status, active_fingerprint, published_at`。同时提供未绑定 Agent 的影响范围，按可见性过滤。首次发布前无生效指纹和时间 |
-| POST /product-versions | 提交产品内唯一的 `version_code`、`name`、`target_branch`、可选有序 `fallback_branches[]`、`is_default`。可指定同产品 `copy_from_version_id` 继承分支策略、覆写和治理配置。返回创建结果 |
+| POST /product-versions | 提交产品内唯一的 `version_code`、`name`、`target_branch`（可留空，表示跟随 `code-bench` 各代码仓默认分支）、可选有序 `fallback_branches[]`、`is_default`。可指定同产品 `copy_from_version_id` 继承分支策略、覆写和治理配置。返回创建结果 |
 | PATCH /product-versions/:id | 部分更新名称、目标、回退链、默认及 `status`。置为默认时原默认同时取消。禁止单独取消唯一默认。归档前须切走默认并解除显式绑定、结束运行任务。状态限 `ACTIVE`、`ARCHIVED` |
 | GET /product-versions/:id/overrides | 返回已配置的 `items[]`。记录按 `platform_repo_id` 定位，未配置的仓继承版本策略 |
 | PUT /product-versions/:id/overrides | 批量提交 `items[]`。每项带平台仓 ID，`inherit=true` 删除覆写，`enabled=false` 排除，启用时必填 `ref_type`（BRANCH 或 TAG）和 `branch_or_tag`。未列仓保持不变。任一越界整批拒绝 |
