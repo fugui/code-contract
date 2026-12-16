@@ -40,32 +40,23 @@ func (s *ReplayScheduler) RediffVersion(ctx context.Context, id uint64, paths []
 		return nil, errors.New("403 Forbidden: 无权操作他人重放任务")
 	}
 	pid = task.ProductID
-	ready, err := models.PoolWritesReady(db)
+	if task.LifecycleState != "COMPLETED" {
+		return nil, fmt.Errorf("只能重比已完成任务: %w", models.ErrVersionConflict)
+	}
+	dec, err := decoder.LoadVersion(db, pid, vid)
 	if err != nil {
 		return nil, err
 	}
-	dec := s.dec
-	if ready {
-		if task.LifecycleState != "COMPLETED" {
-			return nil, fmt.Errorf("只能重比已完成任务: %w", models.ErrVersionConflict)
-		}
-		dec, err = decoder.LoadVersion(db, pid, vid)
-		if err != nil {
-			return nil, err
-		}
-		ref := dec.Snapshot(pid)
-		if ref.Fingerprint == "" {
-			return nil, fmt.Errorf("%w: 所选版本尚未发布", ErrReplayContract)
-		}
-		task.VersionID, task.DecoderFingerprint = ref.VersionID, ref.Fingerprint
-	} else if vid != 0 {
-		return nil, models.ErrVersionConflict
+	ref := dec.Snapshot(pid)
+	if ref.Fingerprint == "" {
+		return nil, fmt.Errorf("%w: 所选版本尚未发布", ErrReplayContract)
 	}
+	task.VersionID, task.DecoderFingerprint = ref.VersionID, ref.Fingerprint
 	var items []models.ReplayItem
 	if err := db.Where("task_id=?", id).Order("seq_no").Find(&items).Error; err != nil {
 		return nil, err
 	}
-	if ready && (len(items) == 0 || len(items) != task.TotalRequests) {
+	if len(items) == 0 || len(items) != task.TotalRequests {
 		return nil, fmt.Errorf("%w: 原任务条目不完整", ErrReplayContract)
 	}
 	if len(paths) == 0 {

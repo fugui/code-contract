@@ -12,6 +12,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/internal/server/protodoc"
 	"code-contract/internal/server/topology"
+	"code-contract/models"
 	"github.com/gin-gonic/gin"
 )
 
@@ -73,12 +74,14 @@ func CorrelateCatalogServicesHandler(c *gin.Context) {
 		return
 	}
 
-	if res.Reloaded {
-		if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
-			_ = reg.ReloadProduct(productID)
+	afterPoolCommit(c, func() {
+		if res.Reloaded {
+			if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
+				_ = reg.ReloadProduct(productID)
+			}
 		}
-	}
-	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
+		protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	})
 
 	uc := commonAuth.GetUserContext(c)
 	operator := "system"
@@ -144,10 +147,12 @@ func ConfirmCatalogServiceProtoHandler(c *gin.Context) {
 		return
 	}
 
-	if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
-		_ = reg.ReloadProduct(productID)
-	}
-	protodoc.InvalidateDocCacheForProduct(poolDB(c), productID)
+	afterPoolCommit(c, func() {
+		if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
+			_ = reg.ReloadProduct(productID)
+		}
+		protodoc.InvalidateDocCacheForProduct(models.DB, productID)
+	})
 
 	lvl := commonModels.AuditLevelP2
 	if auditLevel == "P1" {

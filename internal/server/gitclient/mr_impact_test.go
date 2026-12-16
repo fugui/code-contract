@@ -17,6 +17,7 @@ import (
 	"code-contract/models"
 
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestMRGate_LiveImpactExcludesPrivateEnvironments(t *testing.T) {
@@ -26,6 +27,8 @@ func TestMRGate_LiveImpactExcludesPrivateEnvironments(t *testing.T) {
 	t.Setenv("CONTRACT_CRYPTO_KEY", "m32-mr-impact-crypto-key-32bytes")
 
 	db := testutil.SetupContractDB(t)
+	tree, verPool := testutil.SeedDefaultPool(t, db, "MR_IMPACT")
+	pid := tree.Product.ID
 	if err := db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "outbound_trusted_cidrs").
 		Update("setting_val", "127.0.0.1/32").Error; err != nil {
 		t.Fatalf("设置 outbound_trusted_cidrs 失败: %v", err)
@@ -63,11 +66,13 @@ func TestMRGate_LiveImpactExcludesPrivateEnvironments(t *testing.T) {
 	apCons1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-mr-cons1", Name: "MR消费1", Lifecycle: models.ArchProcLifecycleConfirmed}
 	apCons2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-mr-cons2", Name: "MR消费2", Lifecycle: models.ArchProcLifecycleConfirmed}
 	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "prv-mr-secret", Name: "MR私有发布", Lifecycle: models.ArchProcLifecycleProvisional}
+	apPrivCons := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "prv-mr-cons", Name: "MR私有消费", Lifecycle: models.ArchProcLifecycleProvisional}
 	_ = db.Create(&apProv1).Error
 	_ = db.Create(&apProv2).Error
 	_ = db.Create(&apCons1).Error
 	_ = db.Create(&apCons2).Error
 	_ = db.Create(&apPriv).Error
+	_ = db.Create(&apPrivCons).Error
 
 	sharedA := models.Agent{Name: "mr-shared-sit", Endpoint: "http://10.60.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	sharedB := models.Agent{Name: "mr-shared-uat", Endpoint: "http://10.60.2.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
@@ -90,9 +95,10 @@ func TestMRGate_LiveImpactExcludesPrivateEnvironments(t *testing.T) {
 	pSharedCons1 := mkProc(sharedA.ID, apCons1.ID, 32011)
 	pSharedCons2 := mkProc(sharedB.ID, apCons2.ID, 32012)
 	pPrivProv := mkProc(privA.ID, apPriv.ID, 32091)
-	pPrivCons := mkProc(privA.ID, apPriv.ID, 32092)
+	pPrivCons := mkProc(privA.ID, apPrivCons.ID, 32092)
 
 	svc := models.ModuleService{
+		ProductID:        pid,
 		ServiceName:      "PayImpl-PayService",
 		ProtoServiceName: "fin.pay.v1.PayService",
 		Source:           models.ServiceSourceCSGDiscovered,
@@ -130,53 +136,60 @@ func TestMRGate_LiveImpactExcludesPrivateEnvironments(t *testing.T) {
 	mkSub(pPrivCons.ID, models.PlacementStatusActive)
 
 	// 2. 初始化 GitRepo + Bundle + 基线 Schema，并执行含破坏性变更的 MR 检查
-	repo := models.GitRepo{
-		Name: "mr-impact-repo", Provider: models.GitProviderGitLab,
-		RepoURL: mockGitLab.URL + "/fin/mr-impact.git", APIBaseURL: mockGitLab.URL + "/api/v4",
-		DefaultBranch: "main", AuthType: models.GitAuthToken, SyncMode: models.GitSyncWebhook,
-		PlatformRepoID: 1, SourceMode: models.GitSourceModePlatformShared,
-	}
-	_ = repo.SetCredentials("token")
-	_ = db.Create(&repo).Error
-	bundle := models.GitProtoBundle{
-		GitRepoID: repo.ID, BundleName: "pay", TargetSchemaName: "pay-impact-schema",
-		Category: models.ProtoCategoryBusiness, SubdirPath: "proto", IncludeDirsJSON: datatypes.JSON(`["."]`),
-	}
-	_ = db.Create(&bundle).Error
+	var run *models.MRCheckRun
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		repo := models.GitRepo{
+			ProductID: &pid, Name: "mr-impact-repo", Provider: models.GitProviderGitLab,
+			RepoURL: mockGitLab.URL + "/fin/mr-impact.git", APIBaseURL: mockGitLab.URL + "/api/v4",
+			DefaultBranch: "main", AuthType: models.GitAuthToken, SyncMode: models.GitSyncWebhook,
+			PlatformRepoID: 1, SourceMode: models.GitSourceModePlatformShared,
+		}
+		_ = repo.SetCredentials("token")
+		if err := tx.Create(&repo).Error; err != nil {
+			t.Fatalf("create repo: %v", err)
+		}
+		bundle := models.GitProtoBundle{
+			ProductID: pid, GitRepoID: repo.ID, BundleName: "pay", TargetSchemaName: "pay-impact-schema",
+			Category: models.ProtoCategoryBusiness, SubdirPath: "proto", IncludeDirsJSON: datatypes.JSON(`["."]`),
+		}
+		if err := tx.Create(&bundle).Error; err != nil {
+			t.Fatalf("create bundle: %v", err)
+		}
 
-	reg, err := decoder.NewRegistry(db)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	baselineProto := `syntax = "proto3";
+		txReg, err := decoder.NewRegistry(tx)
+		if err != nil {
+			t.Fatalf("NewRegistry: %v", err)
+		}
+		baselineProto := `syntax = "proto3";
 package fin.pay.v1;
 service PayService { rpc CreatePayment (PaymentReq) returns (PaymentRsp); }
 message PaymentReq { int64 order_id = 1; }
 message PaymentRsp { int64 pay_id = 1; }
 `
-	baseSchema, _, _, err := reg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
-		Name: bundle.TargetSchemaName, Category: bundle.Category, VersionTag: "v1",
-		Files: map[string]string{"pay.proto": baselineProto}, ProtoIncludeDirs: []string{"."},
-		AutoActivate: true, SourceType: models.ProtoSourceGitSync,
-	})
-	if err != nil {
-		t.Fatalf("CompileAndSaveSchema: %v", err)
-	}
-	_ = db.Model(&bundle).Update("last_schema_id", baseSchema.ID).Error
+		baseSchema, _, _, err := txReg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
+			ProductID: pid, Name: bundle.TargetSchemaName, Category: bundle.Category, VersionTag: "v1",
+			Files: map[string]string{"pay.proto": baselineProto}, ProtoIncludeDirs: []string{"."},
+			AutoActivate: true, SourceType: models.ProtoSourceGitSync,
+		})
+		if err != nil {
+			t.Fatalf("CompileAndSaveSchema: %v", err)
+		}
+		_ = tx.Model(&bundle).Update("last_schema_id", baseSchema.ID).Error
 
-	breakingProto := `syntax = "proto3";
+		breakingProto := `syntax = "proto3";
 package fin.pay.v1;
 service PayService { rpc CreatePayment (PaymentReq) returns (PaymentRsp); }
 message PaymentReq { string order_id = 1; }
 message PaymentRsp { int64 pay_id = 1; }
 `
-	runner := NewMRGateRunner(db, reg, nil)
-	run, err := runner.CreateAndExecuteBundleRun(context.Background(), MRExecuteInput{
-		Repo: &repo, Bundle: &bundle, MRIID: 88, EventPhase: models.MREventPhaseGate,
-		MRTitle: "breaking change", SourceBranch: "feat/pay", TargetBranch: "main", HeadCommitSHA: "abc12345",
-		PatchFiles: []MRPatchFile{{ChangeType: MRChangeModified, NewPath: "proto/pay.proto", Content: breakingProto}},
-	})
-	if err != nil {
+		runner := NewMRGateRunner(tx, txReg, nil)
+		run, err = runner.CreateAndExecuteBundleRun(context.Background(), MRExecuteInput{
+			Repo: &repo, Bundle: &bundle, MRIID: 88, EventPhase: models.MREventPhaseGate,
+			MRTitle: "breaking change", SourceBranch: "feat/pay", TargetBranch: "main", HeadCommitSHA: "abc12345",
+			PatchFiles: []MRPatchFile{{ChangeType: MRChangeModified, NewPath: "proto/pay.proto", Content: breakingProto}},
+		})
+		return err
+	}); err != nil {
 		t.Fatalf("CreateAndExecuteBundleRun: %v", err)
 	}
 	if run.Status != models.MRCheckStatusFailed {

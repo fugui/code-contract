@@ -22,6 +22,7 @@ import (
 	"code-contract/internal/server/diff"
 	"code-contract/internal/server/recorder"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -157,12 +158,17 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	alice := createTestUserInDB(t, db, "alice_m4", "operator")
 	aliceToken := generateTestJWT(t, alice)
 
+	tree, ver := testutil.SeedDefaultPool(t, db, "SC05")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+
 	// 2. 构造三级架构模型 (Order 与 Stock 模块, ADR-36 PlatformArchElement)
 	subsystem := models.PlatformArchElement{
 		Identifier:  "COMMERCE",
 		NameCn:      "电商交易核心子系统",
 		NameEn:      "COMMERCE",
 		Type:        models.ArchElemTypeSubsystem,
+		ParentID:    &pid,
 		Description: "测试子系统",
 	}
 	if err := db.Create(&subsystem).Error; err != nil {
@@ -204,6 +210,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 
 	// 接口契约：Mod_Order PROVIDE OrderService, DEPEND StockService
 	svcProvide := models.ModuleService{
+		ProductID:       pid,
 		ModuleElementID: models.UintPtr(modOrder.ID),
 		ServiceName:     "OrderService",
 	}
@@ -212,6 +219,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	}
 
 	depStock := models.ModuleDependency{
+		ProductID:         pid,
 		ConsumerElementID: modOrder.ID,
 		IsExternal:        true,
 		ExternalService:   "StockService",
@@ -223,6 +231,8 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	// 激活 Proto 描述集
 	pbBytes := buildTestProtoDescriptor(t)
 	schema := models.ProtoSchema{
+		ProductID:       pid,
+		VersionID:       ver.ID,
 		Name:            "order_service",
 		Version:         1,
 		FileSize:        len(pbBytes),
@@ -233,6 +243,8 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 		t.Fatalf("创建 ProtoSchema 失败: %v", err)
 	}
 	opOrder := models.ProtoOperation{
+		ProductID:          pid,
+		VersionID:          ver.ID,
 		SchemaID:           schema.ID,
 		ProtoFile:          "order_service.proto",
 		ProtoPackage:       "order",
@@ -301,6 +313,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	// 注册 Agent 模型
 	now := time.Now()
 	agent1 := models.Agent{
+		ProductID:       pid,
 		Name:            "agent_source_prod",
 		Endpoint:        agent1Server.URL,
 		Scope:           models.ScopeShared,
@@ -313,6 +326,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	}
 
 	agent2 := models.Agent{
+		ProductID:       pid,
 		Name:            "agent_target_test",
 		Endpoint:        agent2Server.URL,
 		Scope:           models.ScopeShared,
@@ -325,10 +339,10 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	}
 
 	// 注册架构进程蓝图与挂载实例
-	pgrp := models.ArchProcessGroup{Code: "PGRP_REC", Name: "录制组"}
+	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PGRP_REC", Name: "录制组"}
 	db.Create(&pgrp)
-	archOrder := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ORDER", Name: "order_service", DefaultListenPort: 8081}
-	archStock := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_STOCK", Name: "stock_service", DefaultListenPort: 8082}
+	archOrder := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ORDER", Name: "order_service", DefaultListenPort: 8081}
+	archStock := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_STOCK", Name: "stock_service", DefaultListenPort: 8082}
 	db.Create(&archOrder)
 	db.Create(&archStock)
 
@@ -436,12 +450,12 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 
 	// 注入同连接两笔往返事务
 	// 事务 1: SNO=1001, UNARY 成功往返
-	reqPkt1 := buildTestCrosReqFrame(1001, crosrpc.ReqTypeSync, "OrderService", "CreateOrder", []byte("req_payload_001"))
-	rspPkt1 := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "CreateOrder", []byte("rsp_payload_001"))
+	reqPkt1 := buildTestCrosReqFrame(1001, crosrpc.ReqTypeSync, "OrderService", "CreateOrder", nil)
+	rspPkt1 := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "CreateOrder", nil)
 
 	// 事务 2: SNO=1002, UNARY 成功往返
-	reqPkt2 := buildTestCrosReqFrame(1002, crosrpc.ReqTypeSync, "OrderService", "CreateOrder", []byte("req_payload_002"))
-	rspPkt2 := buildTestCrosRspFrame(1002, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "CreateOrder", []byte("rsp_payload_002"))
+	reqPkt2 := buildTestCrosReqFrame(1002, crosrpc.ReqTypeSync, "OrderService", "CreateOrder", nil)
+	rspPkt2 := buildTestCrosRspFrame(1002, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "CreateOrder", nil)
 
 	// 取得全局 assembler 并 Feed
 	glbAssembler := handlers.GetGlobalOrchestrator().Assembler()
@@ -614,7 +628,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	// -------------------------------------------------------------------------
 	t.Log("===> Step 8: 创建包含突变应答与 MockMiss 的重放任务并验证全序聚合")
 	// 构造一笔突变报文 (篡改状态码为 5001)
-	mutatedRsp := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 5001, "OrderService", "CreateOrder", []byte("rsp_payload_001"))
+	mutatedRsp := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 5001, "OrderService", "CreateOrder", nil)
 
 	replayResultResp = agentproto.ReplayTaskResultResp{
 		TaskID:         2,
@@ -896,6 +910,15 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 	adminUser := createTestUserInDB(t, db, "admin_m12_replay", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
+	tree, _ := testutil.SeedDefaultPool(t, db, "M12_ZERO")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "m12_zero_order", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package order; message PlaceOrderReq {} message PlaceOrderRsp {} service OrderService { rpc PlaceOrder (PlaceOrderReq) returns (PlaceOrderRsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
+
 	var (
 		agentStopHit       atomic.Bool
 		agentStopSessionID atomic.Uint64
@@ -934,7 +957,7 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ARMED"})
 		case strings.HasPrefix(path, "/agent/v1/replays/") && strings.HasSuffix(path, "/result"):
 			recID := replayRecordID.Load()
-			ingRsp := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "PlaceOrder", []byte("ing_rsp_data"))
+			ingRsp := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "PlaceOrder", nil)
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{
 				Status:         "PASS",
@@ -960,6 +983,7 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 	// 1. 创建固定 Agent ID = 7
 	agent7 := &models.Agent{
 		ID:             7,
+		ProductID:      pid,
 		Name:           "agent_zero_topology_7",
 		Endpoint:       mockAgent.URL,
 		Scope:          models.ScopeShared,
@@ -974,6 +998,7 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 
 	// 2. 挂载单进程 sut-order (端口 9001, 无 ModuleDependency, 无 extra_downstreams)
 	grp := &models.ArchProcessGroup{
+		ProductID: pid,
 		Code:      "sut_group",
 		Name:      "SUT进程组",
 		CreatedBy: adminUser.ID,
@@ -984,6 +1009,7 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 	}
 
 	archProc := &models.ArchProcess{
+		ProductID:         pid,
 		GroupID:           models.Uint64Ptr(grp.ID),
 		Code:              "sut_order",
 		Name:              "订单服务SUT",
@@ -1029,11 +1055,11 @@ func TestSingleProcessZeroTopology_BidirectionalCapture_StopRelease_AndZeroLeakR
 	_ = json.Unmarshal(w.Body.Bytes(), &sessionResp)
 
 	// 4. 模拟外部入站调用 (INGRESS: 外部 -> sut-order:9001) 与出站调用 (EGRESS: sut-order:9001 -> downstream:9002)
-	ingReq := buildTestCrosReqFrame(2001, crosrpc.ReqTypeSync, "OrderService", "PlaceOrder", []byte("ing_req_data"))
-	ingRsp := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "PlaceOrder", []byte("ing_rsp_data"))
+	ingReq := buildTestCrosReqFrame(2001, crosrpc.ReqTypeSync, "OrderService", "PlaceOrder", nil)
+	ingRsp := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "OrderService", "PlaceOrder", nil)
 
-	egReq := buildTestCrosReqFrame(3001, crosrpc.ReqTypeSync, "DownstreamPayment", "Charge", []byte("eg_req_data"))
-	egRsp := buildTestCrosRspFrame(3001, crosrpc.MsgTypeRsp, 1, 0, "DownstreamPayment", "Charge", []byte("eg_rsp_data"))
+	egReq := buildTestCrosReqFrame(3001, crosrpc.ReqTypeSync, "DownstreamPayment", "Charge", nil)
+	egRsp := buildTestCrosRspFrame(3001, crosrpc.MsgTypeRsp, 1, 0, "DownstreamPayment", "Charge", nil)
 
 	glbAssembler := handlers.GetGlobalOrchestrator().Assembler()
 

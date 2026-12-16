@@ -19,8 +19,10 @@ import (
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *testing.T) {
@@ -276,8 +278,10 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	}))
 	defer mockGit.Close()
 
+	ver := testutil.PublishDefaultVersion(t, db, prod.ID, "")
 	repo := models.GitRepo{
 		ProductID: models.UintPtr(prod.ID),
+		VersionID: ver.ID,
 		Name:      "sc22-repo", Provider: models.GitProviderGitLab,
 		RepoURL: mockGit.URL + "/sc22/repo.git", APIBaseURL: mockGit.URL + "/api/v4",
 		DefaultBranch: "main", AuthType: models.GitAuthToken, SyncMode: models.GitSyncWebhook,
@@ -287,12 +291,12 @@ func TestSC22_DiscoveryInbox_1ProcNModules_DepSynthesis_Backfill_AndMRImpact(t *
 	_ = db.Create(&repo).Error
 	bundle := models.GitProtoBundle{
 		ProductID: prod.ID,
+		VersionID: ver.ID,
 		GitRepoID: repo.ID, BundleName: "sc22", TargetSchemaName: "sc22-schema",
 		Category: models.ProtoCategoryBusiness, SubdirPath: "proto", IncludeDirsJSON: datatypes.JSON(`["."]`),
 	}
 	_ = db.Create(&bundle).Error
 
-	reg, _ := decoder.NewRegistry(db)
 	v1 := `syntax = "proto3"; package sc22.v1;
 service OrderSvc { rpc Create (Req) returns (Rsp); }
 message Req { int64 id = 1; }
@@ -301,23 +305,34 @@ message Rsp { bool ok = 1; }`
 service OrderSvc { rpc Create (Req) returns (Rsp); }
 message Req { string id = 1; }
 message Rsp { bool ok = 1; }`
-	sc, _, _, err := reg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
-		ProductID: prod.ID,
-		Name:      bundle.TargetSchemaName, Category: bundle.Category, VersionTag: "v1",
-		Files: map[string]string{"order.proto": v1}, ProtoIncludeDirs: []string{"."}, AutoActivate: true,
-	})
-	if err != nil {
-		t.Fatalf("CompileAndSaveSchema: %v", err)
-	}
-	_ = db.Model(&bundle).Update("last_schema_id", sc.ID).Error
-
-	runner := gitclient.NewMRGateRunner(db, reg, nil)
-	if _, err := runner.CreateAndExecuteBundleRun(context.Background(), gitclient.MRExecuteInput{
-		Repo: &repo, Bundle: &bundle, MRIID: 22, EventPhase: models.MREventPhaseGate,
-		MRTitle: "sc22 break", SourceBranch: "feat", TargetBranch: "main", HeadCommitSHA: "sc22sha",
-		PatchFiles: []gitclient.MRPatchFile{{ChangeType: gitclient.MRChangeModified, NewPath: "proto/order.proto", Content: v2}},
+	if err := models.WithPool(db, prod.ID, ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		sc, _, _, cErr := scopedReg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
+			ProductID: prod.ID,
+			Name:      bundle.TargetSchemaName, Category: bundle.Category, VersionTag: "v1",
+			Files: map[string]string{"order.proto": v1}, ProtoIncludeDirs: []string{"."}, AutoActivate: true,
+		})
+		if cErr != nil {
+			return fmt.Errorf("CompileAndSaveSchema: %w", cErr)
+		}
+		if uErr := tx.Model(&bundle).Update("last_schema_id", sc.ID).Error; uErr != nil {
+			return uErr
+		}
+		runner := gitclient.NewMRGateRunner(tx, scopedReg, nil)
+		_, mErr := runner.CreateAndExecuteBundleRun(context.Background(), gitclient.MRExecuteInput{
+			Repo: &repo, Bundle: &bundle, MRIID: 22, EventPhase: models.MREventPhaseGate,
+			MRTitle: "sc22 break", SourceBranch: "feat", TargetBranch: "main", HeadCommitSHA: "sc22sha",
+			PatchFiles: []gitclient.MRPatchFile{{ChangeType: gitclient.MRChangeModified, NewPath: "proto/order.proto", Content: v2}},
+		})
+		if mErr != nil {
+			return fmt.Errorf("MRGateRunner: %w", mErr)
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("MRGateRunner: %v", err)
+		t.Fatal(err)
 	}
 
 	mu.Lock()

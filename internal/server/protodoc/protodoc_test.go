@@ -398,7 +398,10 @@ service TreeService {
 	}
 
 	db := setupIsolatedProtoDocDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "PDOC_TREE")
 	schema.ID = 0
+	schema.ProductID = verPool.ProductID
+	schema.VersionID = verPool.ID
 	if err := db.Create(schema).Error; err != nil {
 		t.Fatalf("插入 ProtoSchema 失败: %v", err)
 	}
@@ -425,22 +428,24 @@ service TreeService {
 	dynRsp.Set(rspMsgDesc.Fields().ByName("summary"), protoreflect.ValueOfString("黄金样本命中"))
 	rawRspPayload, _ := proto.Marshal(dynRsp)
 
-	pg := models.ArchProcessGroup{Code: "PG_DOC_TEST", Name: "文档测试进程组"}
+	pg := models.ArchProcessGroup{ProductID: verPool.ProductID, Code: "PG_DOC_TEST", Name: "文档测试进程组"}
 	if err := db.Create(&pg).Error; err != nil {
 		t.Fatalf("创建 ArchProcessGroup 失败: %v", err)
 	}
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "sut-doc-proc", Name: "文档测试进程"}
+	archProc := models.ArchProcess{ProductID: verPool.ProductID, GroupID: models.Uint64Ptr(pg.ID), Code: "sut-doc-proc", Name: "文档测试进程"}
 	if err := db.Create(&archProc).Error; err != nil {
 		t.Fatalf("创建 ArchProcess 失败: %v", err)
 	}
 
 	activeSuite := models.GoldenSuite{
+		ProductID:     verPool.ProductID,
 		Code:          "GOLDEN-ACTIVE-01",
 		Name:          "现网核心黄金集",
 		ArchProcessID: archProc.ID,
 		Status:        models.GoldenSuiteStatusActive,
 	}
 	archivedSuite := models.GoldenSuite{
+		ProductID:     verPool.ProductID,
 		Code:          "GOLDEN-ARCHIVED-02",
 		Name:          "已归档基线集",
 		ArchProcessID: archProc.ID,
@@ -478,7 +483,7 @@ service TreeService {
 		t.Fatalf("创建 ARCHIVED GoldenSuiteItem 失败: %v", err)
 	}
 
-	detail, err := protodoc.GetServiceDocDetail(db, "demo.tree.v1.TreeService", &schema.ID)
+	detail, err := protodoc.GetServiceDocDetailForProduct(db, verPool.ProductID, "demo.tree.v1.TreeService", &schema.ID)
 	if err != nil {
 		t.Fatalf("GetServiceDocDetail 失败: %v", err)
 	}
@@ -499,6 +504,7 @@ service TreeService {
 
 func TestServiceDocGoldenCoverage_O1QueriesAndZeroBytea(t *testing.T) {
 	db := setupIsolatedProtoDocDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "PDOC_COV")
 
 	// 构造含 2 个方法的服务（Walk 已覆盖，List 未覆盖）
 	treeProto := `syntax = "proto3";
@@ -513,19 +519,21 @@ service CovService {
 		"cov/v1/cov.proto": treeProto,
 	})
 	schema.ID = 0
+	schema.ProductID = verPool.ProductID
+	schema.VersionID = verPool.ID
 	if err := db.Create(schema).Error; err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
 
-	grp := models.ArchProcessGroup{Code: "GRP_COV", Name: "Cov 组"}
+	grp := models.ArchProcessGroup{ProductID: verPool.ProductID, Code: "GRP_COV", Name: "Cov 组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_COV", Name: "Cov 进程", DefaultListenPort: 19301}
+	ap := models.ArchProcess{ProductID: verPool.ProductID, GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_COV", Name: "Cov 进程", DefaultListenPort: 19301}
 	_ = db.Create(&ap).Error
-	agt := models.Agent{Name: "Agt-Cov", Endpoint: "http://127.0.0.1:19302", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agt := models.Agent{ProductID: verPool.ProductID, Name: "Agt-Cov", Endpoint: "http://127.0.0.1:19302", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agt).Error
 
-	activeSuite := models.GoldenSuite{Code: "GS-COV-ACTIVE", Name: "生效套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
-	archivedSuite := models.GoldenSuite{Code: "GS-COV-ARCH", Name: "归档套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusArchived, ItemCount: 1}
+	activeSuite := models.GoldenSuite{ProductID: verPool.ProductID, Code: "GS-COV-ACTIVE", Name: "生效套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	archivedSuite := models.GoldenSuite{ProductID: verPool.ProductID, Code: "GS-COV-ARCH", Name: "归档套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusArchived, ItemCount: 1}
 	_ = db.Create(&activeSuite).Error
 	_ = db.Create(&archivedSuite).Error
 
@@ -533,11 +541,11 @@ service CovService {
 	_ = db.Create(&models.GoldenSuiteItem{SuiteID: archivedSuite.ID, OrderNo: 1, ServiceName: "demo.cov.v1.CovService", Operation: "List", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}}).Error
 
 	// 权威终态任务 (GOLDEN_SUITE) + 在途任务 (result_status='') + SINGLE_DEBUG 噪音
-	authTask := models.ReplayTask{TaskNo: "T_COV_1", Name: "权威回归", TriggerSource: models.TriggerSourceGoldenSuite, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultPass}
+	authTask := models.ReplayTask{ProductID: verPool.ProductID, TaskNo: "T_COV_1", Name: "权威回归", TriggerSource: models.TriggerSourceGoldenSuite, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultPass}
 	_ = db.Create(&authTask).Error
 	_ = db.Create(&models.ReplayItem{TaskID: authTask.ID, SeqNo: 1, ServiceName: "demo.cov.v1.CovService", Operation: "Walk", ResultStatus: models.ReplayResultPass}).Error
 
-	debugTask := models.ReplayTask{TaskNo: "T_COV_DBG", Name: "单包噪音", TriggerSource: models.TriggerSourceSingleDebug, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultFailed}
+	debugTask := models.ReplayTask{ProductID: verPool.ProductID, TaskNo: "T_COV_DBG", Name: "单包噪音", TriggerSource: models.TriggerSourceSingleDebug, ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultFailed}
 	_ = db.Create(&debugTask).Error
 	_ = db.Create(&models.ReplayItem{TaskID: debugTask.ID, SeqNo: 1, ServiceName: "demo.cov.v1.CovService", Operation: "List", ResultStatus: models.ReplayResultFailed}).Error
 
@@ -556,7 +564,7 @@ service CovService {
 		_ = db.Callback().Query().Remove(cbName)
 	}()
 
-	cov, methodStatus, err := protodoc.AggregateServiceGoldenCoverage(db, "demo.cov.v1.CovService", 2)
+	cov, methodStatus, err := protodoc.AggregateServiceGoldenCoverageForProduct(db, verPool.ProductID, "demo.cov.v1.CovService", 2)
 	if err != nil {
 		t.Fatalf("AggregateServiceGoldenCoverage failed: %v", err)
 	}
@@ -576,7 +584,7 @@ service CovService {
 		t.Fatalf("期望 Walk=PASS, List='' (排除 SINGLE_DEBUG)，实际 %+v", methodStatus)
 	}
 
-	detail, err := protodoc.GetServiceDocDetail(db, "demo.cov.v1.CovService", &schema.ID)
+	detail, err := protodoc.GetServiceDocDetailForProduct(db, verPool.ProductID, "demo.cov.v1.CovService", &schema.ID)
 	if err != nil {
 		t.Fatalf("GetServiceDocDetail failed: %v", err)
 	}
@@ -587,6 +595,7 @@ service CovService {
 
 func TestExportProtoDocsMarkdown_HeadersAndSections(t *testing.T) {
 	db := setupIsolatedProtoDocDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "PDOC_EXP")
 
 	payProto := `syntax = "proto3";
 package demo.pay.v1;
@@ -618,6 +627,8 @@ service PaymentService {
 		"pay.proto": payProto,
 	})
 	schema.ID = 0
+	schema.ProductID = verPool.ProductID
+	schema.VersionID = verPool.ID
 	if err := db.Create(schema).Error; err != nil {
 		t.Fatalf("创建 ProtoSchema 失败: %v", err)
 	}
@@ -626,6 +637,7 @@ service PaymentService {
 	}
 
 	filename, md, err := protodoc.ExportMarkdown(db, protodoc.ExportMarkdownRequest{
+		ProductID:   verPool.ProductID,
 		ServiceName: "demo.pay.v1.PaymentService",
 		SchemaID:    &schema.ID,
 		Format:      "markdown",
@@ -723,16 +735,19 @@ func TestBuildDocTree_GitRepoSubsystemFallbackAndOrdering(t *testing.T) {
 	if err := db.Create(&mod).Error; err != nil {
 		t.Fatalf("创建 Module 失败: %v", err)
 	}
-	_, _ = models.EnsureArchProfile(db, 0, mod, 1)
+	_, _ = models.EnsureArchProfile(db, prod.ID, mod, 1)
 	if err := db.Create(&models.ModuleService{
-		ProductID:       0,
+		ProductID:       prod.ID,
 		ModuleElementID: models.UintPtr(mod.ID),
 		ServiceName:     "demo.order.v1.OrderCoreService",
 	}).Error; err != nil {
 		t.Fatalf("创建 ModuleService 失败: %v", err)
 	}
 
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	repoWithSlug := models.GitRepo{
+		ProductID:             &prod.ID,
+		VersionID:             verPool.ID,
 		PlatformRepoID:        9001,
 		Name:                  "sandbox-account-svc",
 		RepoURL:               "https://git.example.com/sandbox/account.git",
@@ -740,6 +755,8 @@ func TestBuildDocTree_GitRepoSubsystemFallbackAndOrdering(t *testing.T) {
 		ExportTargetSubsystem: "sandbox-domain",
 	}
 	repoUnassigned := models.GitRepo{
+		ProductID:      &prod.ID,
+		VersionID:      verPool.ID,
 		PlatformRepoID: 9002,
 		Name:           "sandbox-misc-svc",
 		RepoURL:        "https://git.example.com/sandbox/misc.git",
@@ -756,6 +773,8 @@ func TestBuildDocTree_GitRepoSubsystemFallbackAndOrdering(t *testing.T) {
 		src := "syntax = \"proto3\";\npackage " + pkg + ";\nmessage Req { string id = 1; }\nmessage Rsp { bool ok = 1; }\nservice " + svc + " { rpc Ping(Req) returns (Rsp); }\n"
 		sc, _ := compileTestProtoSchema(t, name, map[string]string{svc + ".proto": src})
 		sc.ID = 0
+		sc.ProductID = prod.ID
+		sc.VersionID = verPool.ID
 		sc.GitRepoID = gitRepoID
 		if err := db.Create(sc).Error; err != nil {
 			t.Fatalf("创建 Schema %s 失败: %v", name, err)
@@ -770,7 +789,7 @@ func TestBuildDocTree_GitRepoSubsystemFallbackAndOrdering(t *testing.T) {
 	makeSchema("account-pb", "demo.account.v1", "AccountService", &repoWithSlug.ID)
 	makeSchema("misc-pb", "demo.misc.v1", "MiscService", &repoUnassigned.ID)
 
-	tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{IncludeDeprecated: true})
+	tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{ProductID: prod.ID, IncludeDeprecated: true})
 	if err != nil {
 		t.Fatalf("BuildDocTree 失败: %v", err)
 	}
@@ -788,6 +807,7 @@ func TestBuildDocTree_GitRepoSubsystemFallbackAndOrdering(t *testing.T) {
 	}
 
 	searchTree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{
+		ProductID:         prod.ID,
 		IncludeDeprecated: true,
 		Search:            "sandbox-domain",
 	})
@@ -801,6 +821,7 @@ func TestBuildDocTree_GitRepoSubsystemFallbackAndOrdering(t *testing.T) {
 
 func TestBuildDocTree_ExcludeMethodsConsistency(t *testing.T) {
 	db := setupIsolatedProtoDocDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "PDOC_EXCL")
 
 	src := `syntax = "proto3";
 package demo.perf.v1;
@@ -817,6 +838,8 @@ service PerfService {
 `
 	sc, _ := compileTestProtoSchema(t, "perf-suite", map[string]string{"perf.proto": src})
 	sc.ID = 0
+	sc.ProductID = verPool.ProductID
+	sc.VersionID = verPool.ID
 	if err := db.Create(sc).Error; err != nil {
 		t.Fatalf("创建 Schema 失败: %v", err)
 	}
@@ -826,6 +849,7 @@ service PerfService {
 
 	for _, incDep := range []bool{true, false} {
 		fullTree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{
+			ProductID:         verPool.ProductID,
 			IncludeDeprecated: incDep,
 			ExcludeMethods:    false,
 		})
@@ -833,6 +857,7 @@ service PerfService {
 			t.Fatalf("BuildDocTree(ExcludeMethods=false, incDep=%v) 失败: %v", incDep, err)
 		}
 		liteTree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{
+			ProductID:         verPool.ProductID,
 			IncludeDeprecated: incDep,
 			ExcludeMethods:    true,
 		})
@@ -859,6 +884,7 @@ service PerfService {
 func TestDocTreeCache_HitInvalidationAndDBIsolation(t *testing.T) {
 	db1 := setupIsolatedProtoDocDB(t)
 	db2 := setupIsolatedProtoDocDB(t)
+	_, ver1 := testutil.SeedDefaultPool(t, db1, "PDOC_CACHE1")
 
 	src1 := `syntax = "proto3";
 package demo.cache.v1;
@@ -868,6 +894,8 @@ service CacheAlphaService { rpc Get(Req) returns (Rsp); }
 `
 	sc1, _ := compileTestProtoSchema(t, "cache-alpha", map[string]string{"alpha.proto": src1})
 	sc1.ID = 0
+	sc1.ProductID = ver1.ProductID
+	sc1.VersionID = ver1.ID
 	if err := db1.Create(sc1).Error; err != nil {
 		t.Fatalf("创建 sc1 失败: %v", err)
 	}
@@ -875,7 +903,7 @@ service CacheAlphaService { rpc Get(Req) returns (Rsp); }
 		t.Fatalf("RebuildForSchema sc1 失败: %v", err)
 	}
 
-	q := protodoc.DocTreeQuery{IncludeDeprecated: true, ExcludeMethods: true}
+	q := protodoc.DocTreeQuery{ProductID: ver1.ProductID, IncludeDeprecated: true, ExcludeMethods: true}
 	entry1, err := protodoc.GetCachedDocTree(db1, q)
 	if err != nil {
 		t.Fatalf("首次 GetCachedDocTree 失败: %v", err)
@@ -928,6 +956,7 @@ service CacheAlphaService {
 
 func TestLoadExtraActiveFiles_CacheReuseAndRefresh(t *testing.T) {
 	db := setupIsolatedProtoDocDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "PDOC_EXTRA")
 
 	srcA := `syntax = "proto3";
 package demo.pool.v1;
@@ -937,12 +966,14 @@ service PoolService { rpc Call(PoolReq) returns (PoolRsp); }
 `
 	scA, _ := compileTestProtoSchema(t, "pool-base", map[string]string{"pool.proto": srcA})
 	scA.ID = 0
+	scA.ProductID = verPool.ProductID
+	scA.VersionID = verPool.ID
 	if err := db.Create(scA).Error; err != nil {
 		t.Fatalf("创建 scA 失败: %v", err)
 	}
 
-	files1 := protodoc.LoadExtraActiveFiles(db, 0)
-	files2 := protodoc.LoadExtraActiveFiles(db, 0)
+	files1 := protodoc.LoadExtraActiveFilesForProduct(db, verPool.ProductID, 0)
+	files2 := protodoc.LoadExtraActiveFilesForProduct(db, verPool.ProductID, 0)
 	if len(files1) != 1 || len(files2) != 1 || files1[0] != files2[0] {
 		t.Fatalf("预期 LoadExtraActiveFiles 复用缓存中的 *protoregistry.Files 指针: len1=%d len2=%d", len(files1), len(files2))
 	}
@@ -956,7 +987,7 @@ service PoolService { rpc Call(PoolReq) returns (PoolRsp); }
 		t.Fatalf("更新 scA 失败: %v", err)
 	}
 
-	files3 := protodoc.LoadExtraActiveFiles(db, 0)
+	files3 := protodoc.LoadExtraActiveFilesForProduct(db, verPool.ProductID, 0)
 	if len(files3) != 1 || files3[0] == files1[0] {
 		t.Fatalf("预期 Schema 版本变化后 LoadExtraActiveFiles 刷新 *protoregistry.Files 实例")
 	}
@@ -964,6 +995,8 @@ service PoolService { rpc Call(PoolReq) returns (PoolRsp); }
 
 func TestProtoDoc_ShortNameClaim_SubsystemAndLineage_G09(t *testing.T) {
 	db := setupIsolatedProtoDocDB(t)
+	prodTree, verPool := testutil.SeedDefaultPool(t, db, "PROD_ACC_DOC")
+	prod, sub, fg, mod := prodTree.Product, prodTree.Subsystem, prodTree.Group, prodTree.Module
 
 	src := `syntax = "proto3";
 package demo.account;
@@ -973,51 +1006,47 @@ service AccountService { rpc GetAccount(GetReq) returns (GetRsp); }
 `
 	sc, out := compileTestProtoSchema(t, "acc-doc-g09", map[string]string{"account.proto": src})
 	sc.ID = 0
+	sc.ProductID = prod.ID
+	sc.VersionID = verPool.ID
 	if err := db.Create(sc).Error; err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
 	for i := range out.Operations {
 		op := out.Operations[i]
+		op.ProductID = prod.ID
+		op.VersionID = verPool.ID
 		op.SchemaID = sc.ID
 		_ = db.Create(&op).Error
 	}
 	if _, err := protodoc.RebuildForSchema(db, sc); err != nil {
 		t.Fatalf("RebuildForSchema: %v", err)
 	}
-
-	prod := models.PlatformArchElement{Identifier: "PROD_ACC_DOC", NameCn: "账户域产品", NameEn: "PROD_ACC_DOC", Type: models.ArchElemTypeProduct}
-	_ = db.Create(&prod).Error
-	sub := models.PlatformArchElement{Identifier: "SUB_ACC_DOC", NameCn: "账户域子系统", NameEn: "SUB_ACC_DOC", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
-	_ = db.Create(&sub).Error
-	fg := models.PlatformArchElement{Identifier: "FG_ACC_DOC", NameCn: "账户组", NameEn: "FG_ACC_DOC", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
-	_ = db.Create(&fg).Error
-	mod := models.PlatformArchElement{Identifier: "MOD_ACC_DOC", NameCn: "账户核心模块", NameEn: "MOD_ACC_DOC", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(fg.ID)}
-	_ = db.Create(&mod).Error
-	_, _ = models.EnsureArchProfile(db, 0, mod, 1)
+	_ = fg
+	_, _ = models.EnsureArchProfile(db, prod.ID, mod, 1)
 
 	// 以短名运行期实例认领，通过 ProtoServiceName 映射 demo.account.AccountService
 	_ = db.Create(&models.ModuleService{
-		ProductID:        0,
+		ProductID:        prod.ID,
 		ModuleElementID:  models.UintPtr(mod.ID),
 		ServiceName:      "AccountService-LocalAccountService",
 		ProtoServiceName: "demo.account.AccountService",
 	}).Error
 
-	tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{})
+	tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{ProductID: prod.ID})
 	if err != nil {
 		t.Fatalf("BuildDocTree: %v", err)
 	}
 	foundSub := false
 	for _, node := range tree.Items {
-		if node.NodeType == "SUBSYSTEM" && node.Label == "账户域子系统" {
+		if node.NodeType == "SUBSYSTEM" && node.Label == sub.NameCn {
 			foundSub = true
 		}
 	}
 	if !foundSub {
-		t.Fatalf("expected subsystem '账户域子系统' in doc tree via proto_service_name, got %+v", tree.Items)
+		t.Fatalf("expected subsystem %q in doc tree via proto_service_name, got %+v", sub.NameCn, tree.Items)
 	}
 
-	lineage := protodoc.ResolveServiceLineage(db, "demo.account.AccountService")
+	lineage := protodoc.ResolveServiceLineageForProduct(db, prod.ID, "demo.account.AccountService")
 	if lineage.ClaimStatus != "SINGLE_IMPL" || len(lineage.Implementations) != 1 {
 		t.Fatalf("expected SINGLE_IMPL with 1 implementation, got %+v", lineage)
 	}
@@ -1036,11 +1065,12 @@ func TestProtoDoc_ThreeTierOwnershipFallback_ADR38(t *testing.T) {
 	_ = db.Create(&mod).Error
 
 	pid := prod.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pid)
 	subID := sub.ID
 	modID := mod.ID
-	repo := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "doc-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/doc.git", PlatformRepoID: 6201, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	repo := models.GitRepo{ProductID: &pid, VersionID: verPool.ID, SubsystemElementID: &subID, Name: "doc-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/doc.git", PlatformRepoID: 6201, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
 	_ = db.Create(&repo).Error
-	bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "doc-s1"}
+	bundle := models.GitProtoBundle{ProductID: pid, VersionID: verPool.ID, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "doc-s1"}
 	_ = db.Create(&bundle).Error
 
 	_ = db.Create(&models.ProtoFile{
@@ -1055,12 +1085,12 @@ func TestProtoDoc_ThreeTierOwnershipFallback_ADR38(t *testing.T) {
 		OwnerGapReason: models.OwnerGapReasonNoSubdir,
 	}).Error
 
-	sc := models.ProtoSchema{ProductID: pid, Name: "doc-s1", Version: 1, GitRepoID: &repo.ID, SourceBundleID: &bundle.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "doc.pb", FileSize: 64, DescriptorBytes: []byte{1}, IsActive: true}
+	sc := models.ProtoSchema{ProductID: pid, VersionID: verPool.ID, Name: "doc-s1", Version: 1, GitRepoID: &repo.ID, SourceBundleID: &bundle.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "doc.pb", FileSize: 64, DescriptorBytes: []byte{1}, IsActive: true}
 	_ = db.Create(&sc).Error
-	_ = db.Create(&models.ProtoDocSymbol{SchemaID: sc.ID, SymbolKind: models.DocSymbolService, FullName: "mod.v1.ModSvc", ShortName: "ModSvc", PackageName: "mod.v1", ProtoFile: "mod/svc.proto", StartLine: 1}).Error
-	_ = db.Create(&models.ProtoDocSymbol{SchemaID: sc.ID, SymbolKind: models.DocSymbolMethod, FullName: "mod.v1.ModSvc.Do", ShortName: "Do", PackageName: "mod.v1", ProtoFile: "mod/svc.proto", StartLine: 2}).Error
-	_ = db.Create(&models.ProtoDocSymbol{SchemaID: sc.ID, SymbolKind: models.DocSymbolService, FullName: "fb.v1.FallbackSvc", ShortName: "FallbackSvc", PackageName: "fb.v1", ProtoFile: "fb/fb.proto", StartLine: 1}).Error
-	_ = db.Create(&models.ProtoDocSymbol{SchemaID: sc.ID, SymbolKind: models.DocSymbolMethod, FullName: "fb.v1.FallbackSvc.Ping", ShortName: "Ping", PackageName: "fb.v1", ProtoFile: "fb/fb.proto", StartLine: 2}).Error
+	_ = db.Create(&models.ProtoDocSymbol{VersionID: verPool.ID, SchemaID: sc.ID, SymbolKind: models.DocSymbolService, FullName: "mod.v1.ModSvc", ShortName: "ModSvc", PackageName: "mod.v1", ProtoFile: "mod/svc.proto", StartLine: 1}).Error
+	_ = db.Create(&models.ProtoDocSymbol{VersionID: verPool.ID, SchemaID: sc.ID, SymbolKind: models.DocSymbolMethod, FullName: "mod.v1.ModSvc.Do", ShortName: "Do", PackageName: "mod.v1", ProtoFile: "mod/svc.proto", StartLine: 2}).Error
+	_ = db.Create(&models.ProtoDocSymbol{VersionID: verPool.ID, SchemaID: sc.ID, SymbolKind: models.DocSymbolService, FullName: "fb.v1.FallbackSvc", ShortName: "FallbackSvc", PackageName: "fb.v1", ProtoFile: "fb/fb.proto", StartLine: 1}).Error
+	_ = db.Create(&models.ProtoDocSymbol{VersionID: verPool.ID, SchemaID: sc.ID, SymbolKind: models.DocSymbolMethod, FullName: "fb.v1.FallbackSvc.Ping", ShortName: "Ping", PackageName: "fb.v1", ProtoFile: "fb/fb.proto", StartLine: 2}).Error
 
 	tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{ProductID: pid})
 	if err != nil {

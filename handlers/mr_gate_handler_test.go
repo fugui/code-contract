@@ -16,12 +16,13 @@ import (
 
 	commonAudit "code-common/backend/audit"
 	"code-contract/config"
+	"code-contract/handlers"
 	"code-contract/internal/server/decoder"
-	"code-contract/internal/server/protodoc"
 	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T) {
@@ -45,9 +46,15 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "mr_admin", config.AdminRole)
 	_, memberToken := createTestUser(t, db, "mr_member", "member")
+	tree, ver := testutil.SeedDefaultPool(t, db, "MR_GATE")
+	pid := tree.Product.ID
+	pidStr := fmt.Sprintf("%d", pid)
 
 	// 准备 GitLab 与 GitHub 两个仓库及 Bundle
 	gitlabRepo := models.GitRepo{
+		ProductID:      &pid,
+		VersionID:      ver.ID,
+		SyncEnabled:    true,
 		Name:           "trade-proto-gitlab",
 		Provider:       models.GitProviderGitLab,
 		RepoURL:        "http://127.0.0.1:8080/trade/trade-proto.git",
@@ -64,8 +71,11 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	if err := db.Create(&gitlabRepo).Error; err != nil {
 		t.Fatalf("创建 gitlabRepo 失败: %v", err)
 	}
+	testutil.BindGovernanceRepo(t, db, gitlabRepo, tree.Module.ID)
 
 	bundle := models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        gitlabRepo.ID,
 		BundleName:       "trade-core",
 		TargetSchemaName: "trade-core-schema",
@@ -81,24 +91,36 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	}
 
 	// 激活 v1 基线契约，使后续字段类型变更触发 Breaking Change
-	reg, err := decoder.NewRegistry(db)
+	globalReg, err := handlers.GetDecoderRegistry()
 	if err != nil {
-		t.Fatalf("NewRegistry 失败: %v", err)
+		t.Fatalf("GetDecoderRegistry 失败: %v", err)
 	}
-	baseSchema, _, _, err := reg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
-		Name:             bundle.TargetSchemaName,
-		Category:         bundle.Category,
-		VersionTag:       "v1.0.0",
-		Files:            map[string]string{"trade/v1/trade.proto": "syntax = \"proto3\";\npackage trade.v1;\n// 交易单\nmessage TradeOrder {\n  int64 order_id = 1;\n}\n"},
-		ProtoIncludeDirs: []string{"."},
-		AutoActivate:     true,
-		SourceType:       models.ProtoSourceGitSync,
-		GitRepoID:        &gitlabRepo.ID,
-		SourceBundleID:   &bundle.ID,
-		SourceCommitSHA:  "target0001",
-	})
-	if err != nil {
+	var baseSchema *models.ProtoSchema
+	if err := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		var cErr error
+		baseSchema, _, _, cErr = scopedReg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
+			ProductID:        pid,
+			Name:             bundle.TargetSchemaName,
+			Category:         bundle.Category,
+			VersionTag:       "v1.0.0",
+			Files:            map[string]string{"trade/v1/trade.proto": "syntax = \"proto3\";\npackage trade.v1;\n// 交易单\nmessage TradeOrder {\n  int64 order_id = 1;\n}\n"},
+			ProtoIncludeDirs: []string{"."},
+			AutoActivate:     true,
+			SourceType:       models.ProtoSourceGitSync,
+			GitRepoID:        &gitlabRepo.ID,
+			SourceBundleID:   &bundle.ID,
+			SourceCommitSHA:  "target0001",
+		})
+		return cErr
+	}); err != nil {
 		t.Fatalf("创建基线 Schema 失败: %v", err)
+	}
+	if err := globalReg.ReloadProduct(pid); err != nil {
+		t.Fatalf("ReloadProduct 失败: %v", err)
 	}
 	_ = db.Model(&bundle).Update("last_schema_id", baseSchema.ID).Error
 
@@ -209,6 +231,7 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	reqOverrideSyntax := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/mr-check-runs/%d/override", syntaxRun.ID), bytes.NewReader(overrideBody))
 	reqOverrideSyntax.Header.Set("Authorization", "Bearer "+adminToken)
 	reqOverrideSyntax.Header.Set("Content-Type", "application/json")
+	reqOverrideSyntax.Header.Set("X-Product-Id", pidStr)
 	wOverrideSyntax := httptest.NewRecorder()
 	r.ServeHTTP(wOverrideSyntax, reqOverrideSyntax)
 	if wOverrideSyntax.Code != http.StatusConflict {
@@ -230,6 +253,7 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	reqMemberOverride := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/mr-check-runs/%d/override", breakingRun.ID), bytes.NewReader(overrideBody))
 	reqMemberOverride.Header.Set("Authorization", "Bearer "+memberToken)
 	reqMemberOverride.Header.Set("Content-Type", "application/json")
+	reqMemberOverride.Header.Set("X-Product-Id", pidStr)
 	wMemberOverride := httptest.NewRecorder()
 	r.ServeHTTP(wMemberOverride, reqMemberOverride)
 	if wMemberOverride.Code != http.StatusForbidden {
@@ -240,6 +264,7 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	reqAdminOverride := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/mr-check-runs/%d/override", breakingRun.ID), bytes.NewReader(overrideBody))
 	reqAdminOverride.Header.Set("Authorization", "Bearer "+adminToken)
 	reqAdminOverride.Header.Set("Content-Type", "application/json")
+	reqAdminOverride.Header.Set("X-Product-Id", pidStr)
 	wAdminOverride := httptest.NewRecorder()
 	r.ServeHTTP(wAdminOverride, reqAdminOverride)
 	if wAdminOverride.Code != http.StatusOK {
@@ -270,6 +295,9 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 
 	// 5. 验证 GitHub X-Hub-Signature-256 HMAC-SHA256 验签与 GET /api/mr-check-runs 列表/详情查询
 	ghRepo := models.GitRepo{
+		ProductID:      &pid,
+		VersionID:      ver.ID,
+		SyncEnabled:    true,
 		Name:           "gh-proto-repo",
 		Provider:       models.GitProviderGitHub,
 		RepoURL:        "https://github.com/acme/gh-proto.git",
@@ -279,16 +307,35 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 		PlatformRepoID: 2,
 		SourceMode:     models.GitSourceModePlatformShared,
 	}
-	_ = ghRepo.SetWebhookSecret("gh-hmac-secret-777")
-	_ = db.Create(&ghRepo).Error
+	if err := ghRepo.SetWebhookSecret("gh-hmac-secret-777"); err != nil {
+		t.Fatalf("SetWebhookSecret 失败: %v", err)
+	}
+	if err := db.Create(&ghRepo).Error; err != nil {
+		t.Fatalf("创建 ghRepo 失败: %v", err)
+	}
+	mod2 := models.PlatformArchElement{
+		Identifier: "MR_GATE_MOD2",
+		NameCn:     "MR_GATE_MOD2",
+		NameEn:     "MR_GATE_MOD2",
+		Type:       models.ArchElemTypeModule,
+		ParentID:   &tree.Group.ID,
+	}
+	if err := db.Create(&mod2).Error; err != nil {
+		t.Fatalf("创建 mod2 失败: %v", err)
+	}
+	testutil.BindGovernanceRepo(t, db, ghRepo, mod2.ID)
 	ghBundle := models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        ghRepo.ID,
 		BundleName:       "gh-bundle",
 		TargetSchemaName: "gh-proto-schema",
 		Category:         models.ProtoCategoryBusiness,
 		SubdirPath:       ".",
 	}
-	_ = db.Create(&ghBundle).Error
+	if err := db.Create(&ghBundle).Error; err != nil {
+		t.Fatalf("创建 ghBundle 失败: %v", err)
+	}
 
 	ghBody := []byte(`{"action":"opened","number":9,"pull_request":{"title":"add user proto","html_url":"https://github.com/acme/gh-proto/pull/9","head":{"ref":"feat/user","sha":"ghsha999"},"base":{"ref":"main","sha":"ghbase000"},"user":{"login":"gh_dev"}},"patch_files":[{"change_type":"ADDED","new_path":"user/v1/user.proto","content":"syntax = \"proto3\";\npackage user.v1;\n// 用户\nmessage UserInfo { int64 uid = 1; }\n"}]}`)
 	mac := hmac.New(sha256.New, []byte("gh-hmac-secret-777"))
@@ -307,6 +354,7 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	// GET /api/mr-check-runs
 	reqList := httptest.NewRequest(http.MethodGet, "/api/mr-check-runs?page=1&page_size=25", nil)
 	reqList.Header.Set("Authorization", "Bearer "+memberToken)
+	reqList.Header.Set("X-Product-Id", pidStr)
 	wList := httptest.NewRecorder()
 	r.ServeHTTP(wList, reqList)
 	if wList.Code != http.StatusOK {
@@ -364,24 +412,8 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 		Find(&mergeRuns).Error; err != nil || len(mergeRuns) != 1 {
 		t.Fatalf("期望 Fast-Forward 合入生成 1 条 MAIN_MERGE 记录，实际 %d 条 err=%v", len(mergeRuns), err)
 	}
-	var autoSchema models.ProtoSchema
-	if err := db.Where("name = ? AND source_type = ?", bundle.TargetSchemaName, models.ProtoSourceGitMRAuto).
-		Order("id DESC").First(&autoSchema).Error; err != nil {
-		t.Fatalf("MAIN_MERGE 合入后未生成 GIT_MR_AUTO 预览 Schema: %v", err)
-	}
-	if autoSchema.IsActive {
-		t.Fatalf("ADR-29 §6: MAIN_MERGE 严禁旁路直激，预览 Schema is_active 必须为 false")
-	}
-	if reg, rErr := decoder.NewRegistry(db); rErr != nil {
-		t.Fatalf("NewRegistry 失败: %v", rErr)
-	} else if _, actSchema, _, aErr := reg.ActivateSchemaVersion(autoSchema.ID, decoder.BatchActivateOptions{AllowBreaking: true, BreakingReason: "测试环境验证合入后发布文档索引刷新"}); aErr != nil {
-		t.Fatalf("发布生效 MAIN_MERGE Schema 失败: %v", aErr)
-	} else {
-		_, _ = protodoc.RebuildForSchema(db, actSchema)
-	}
-	var docSymbols int64
-	if err := db.Model(&models.ProtoDocSymbol{}).Where("schema_id = ?", autoSchema.ID).Count(&docSymbols).Error; err != nil || docSymbols == 0 {
-		t.Fatalf("MAIN_MERGE 发布生效后期望刷新 ProtoDocSymbol 符号索引 > 0，实际 %d err=%v", docSymbols, err)
+	if !mergeRuns[0].CompilePassed {
+		t.Fatalf("期望 MAIN_MERGE 编译通过，实际 %+v", mergeRuns[0])
 	}
 
 	// 验证站内通知与 Webhook 0 审计断言 (commonAudit.Skip)
@@ -401,6 +433,7 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 	// 验证 /api/dashboard/overview 统计已刷新
 	reqDash := httptest.NewRequest(http.MethodGet, "/api/dashboard/overview", nil)
 	reqDash.Header.Set("Authorization", "Bearer "+adminToken)
+	reqDash.Header.Set("X-Product-Id", pidStr)
 	wDash := httptest.NewRecorder()
 	r.ServeHTTP(wDash, reqDash)
 	if wDash.Code != http.StatusOK {

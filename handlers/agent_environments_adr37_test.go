@@ -14,6 +14,7 @@ import (
 	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/crosrpc"
 )
 
 func TestAgentEnvironments_MultiTenantProxy_AntiIDOR403_AndGateEvaluateRouting_ADR37(t *testing.T) {
@@ -25,6 +26,21 @@ func TestAgentEnvironments_MultiTenantProxy_AntiIDOR403_AndGateEvaluateRouting_A
 	admin, adminToken := createTestUser(t, db, "adr37_admin", config.AdminRole)
 	userA, userAToken := createTestUser(t, db, "adr37_userA", "developer")
 	_, userBToken := createTestUser(t, db, "adr37_userB", "developer")
+
+	tree, _ := testutil.SeedDefaultPool(t, db, "ADR37_ENV")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "adr37_env_biz", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"biz.proto": `syntax = "proto3"; package biz.v1; message EchoReq {} message EchoRsp {} service BizService { rpc Echo (EchoReq) returns (EchoRsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
+	_ = db.Create(&models.ModuleService{
+		ProductID:        pid,
+		ModuleElementID:  models.UintPtr(tree.Module.ID),
+		ServiceName:      "BizService-BizService",
+		ProtoServiceName: "biz.v1.BizService",
+	}).Error
 
 	var gateReqCSG string
 	var gateReqPort uint16
@@ -84,7 +100,7 @@ func TestAgentEnvironments_MultiTenantProxy_AntiIDOR403_AndGateEvaluateRouting_A
 	defer mockAgent.Close()
 
 	sharedAgent := models.Agent{
-		Name: "host-a-shared", Endpoint: mockAgent.URL, Scope: models.ScopeShared,
+		ProductID: pid, Name: "host-a-shared", Endpoint: mockAgent.URL, Scope: models.ScopeShared,
 		Status: models.AgentStatusOnline, CreatedBy: admin.ID, UpdatedBy: admin.ID,
 	}
 	if err := db.Create(&sharedAgent).Error; err != nil {
@@ -92,16 +108,16 @@ func TestAgentEnvironments_MultiTenantProxy_AntiIDOR403_AndGateEvaluateRouting_A
 	}
 	ownerUID := userA.ID
 	privAgent := models.Agent{
-		Name: "host-a-priv-userA", Endpoint: mockAgent.URL + "#priv", Scope: models.ScopePrivate,
+		ProductID: pid, Name: "host-a-priv-userA", Endpoint: mockAgent.URL + "#priv", Scope: models.ScopePrivate,
 		OwnerID: &ownerUID, Status: models.AgentStatusOffline, CreatedBy: userA.ID, UpdatedBy: userA.ID,
 	}
 	if err := db.Create(&privAgent).Error; err != nil {
 		t.Fatalf("create privAgent: %v", err)
 	}
 
-	grp := models.ArchProcessGroup{Code: "PG_ENV_37", Name: "环境组"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "PG_ENV_37", Name: "环境组"}
 	_ = db.Create(&grp).Error
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "BizProc", Name: "业务进程", DefaultListenPort: 10053}
+	archProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(grp.ID), Code: "BizProc", Name: "业务进程", DefaultListenPort: 10053}
 	_ = db.Create(&archProc).Error
 
 	procRoot := models.Process{
@@ -167,13 +183,14 @@ func TestAgentEnvironments_MultiTenantProxy_AntiIDOR403_AndGateEvaluateRouting_A
 
 	// 4. POST /api/gates/evaluate 指定 csg_addr=198.51.100.10:31806 在双环境共存时精准路由到 17278
 	suite := models.GoldenSuite{
-		Code: "SUITE_GATE_37", Name: "门禁多租户套件", ArchProcessID: archProc.ID,
+		ProductID: pid, Code: "SUITE_GATE_37", Name: "门禁多租户套件", ArchProcessID: archProc.ID,
 		Status: models.GoldenSuiteStatusActive, ItemCount: 1, CreatedBy: admin.ID, UpdatedBy: admin.ID,
 	}
 	db.Create(&suite)
 	db.Create(&models.GoldenSuiteItem{
 		SuiteID: suite.ID, OrderNo: 1, Name: "BizGate", ServiceName: "BizService-BizService", Operation: "Echo",
-		RawReqPacket: []byte("gate-req"), RawRspPacket: []byte("gate-rsp"),
+		RawReqPacket: buildTestCrosReqFrame(1, crosrpc.ReqTypeSync, "BizService-BizService", "Echo", nil),
+		RawRspPacket: buildTestCrosRspFrame(1, crosrpc.MsgTypeRsp, 1, 0, "BizService-BizService", "Echo", nil),
 	})
 
 	gatePayload, _ := json.Marshal(map[string]any{

@@ -419,6 +419,7 @@ func TestAutoSynthesizeDependencies_SingleModule_LayerGuard_AndIgnoredViolationL
 	// 3. 开启 auto_synthesize_single_module_dep=true -> 仅合成 svcB (AUTO_CSG_SYNTH)
 	mustCreate(t, e.db, &models.ProtoGovernanceConfig{
 		ProductID:    e.product.ID,
+		VersionID:    e.verPool.ID,
 		Revision:     1,
 		ConfigSHA256: "m66-auto-dep-on",
 		IsActive:     true,

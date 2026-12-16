@@ -128,14 +128,8 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 		}
 	}
 	pid := session.ProductID
-	// 切换后归因只计算归属。缺少原快照的旧录制也不允许事后补写解码结果。
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
-		return err
-	}
-	if ready {
-		dec = nil
-	}
+	// 归因只计算归属，缺少原快照的旧录制不允许事后补写解码结果。
+	dec = nil
 
 	// 1. 加载同产品契约与服务解析器 (支持独占服务与多实现契约解析)
 	resolver, err := LoadContractResolverForProduct(ctx, db, pid)
@@ -402,20 +396,11 @@ func OfflineBatchAttributionWithDecoder(ctx context.Context, db *gorm.DB, sessio
 			"src_arch_process_id":      rec.SrcArchProcessID,
 			"dst_arch_process_id":      rec.DstArchProcessID,
 			"headers_json":             rec.HeadersJSON,
-			"payload_json":             rec.PayloadJSON,
-			"decode_status":            rec.DecodeStatus,
-			"schema_id":                rec.SchemaID,
-			"schema_version":           rec.SchemaVersion,
 			"dst_module_id":            rec.DstModuleID,
 			"dst_contract_id":          rec.DstContractID,
 			"src_module_id":            rec.SrcModuleID,
 			"src_attribution_mode":     rec.SrcAttributionMode,
 			"src_candidate_module_ids": rec.SrcCandidateModuleIDs,
-		}
-		if ready {
-			for _, k := range []string{"payload_json", "decode_status", "schema_id", "schema_version"} {
-				delete(updates, k)
-			}
 		}
 		if err := db.WithContext(ctx).Model(&models.RpcRecord{}).
 			Where("id = ? AND created_at = ?", rec.ID, rec.CreatedAt).

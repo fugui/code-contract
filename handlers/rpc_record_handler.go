@@ -359,36 +359,24 @@ func RedecodeRpcRecord(c *gin.Context) {
 		return
 	}
 	db = db.WithContext(c.Request.Context())
-	ready, err := models.PoolWritesReady(db)
+	warning := ""
+	if vid == 0 {
+		snap, e := session.AgentContract(record.AgentID)
+		if e != nil {
+			c.JSON(500, gin.H{"error": "录制版本信息损坏"})
+			return
+		}
+		vid = snap.VersionID
+		if vid == 0 {
+			warning = "旧录制未保存版本，本次使用产品默认版本"
+		}
+	}
+	dec, err := decoder.LoadVersion(db, productID, vid)
 	if err != nil {
 		versionError(c, err)
 		return
 	}
-	dec := GlobalDecoderRegistry
-	warning := ""
-	var target models.ContractSnapshot
-	if ready {
-		if vid == 0 {
-			snap, e := session.AgentContract(record.AgentID)
-			if e != nil {
-				c.JSON(500, gin.H{"error": "录制版本信息损坏"})
-				return
-			}
-			vid = snap.VersionID
-			if vid == 0 {
-				warning = "旧录制未保存版本，本次使用产品默认版本"
-			}
-		}
-		dec, err = decoder.LoadVersion(db, productID, vid)
-		if err != nil {
-			versionError(c, err)
-			return
-		}
-		target = dec.Snapshot(productID)
-	} else if vid != 0 {
-		versionError(c, models.ErrVersionConflict)
-		return
-	}
+	target := dec.Snapshot(productID)
 	dto, err := recorder.BuildRedecodedAnatomy(&record, dec)
 	if err != nil {
 		c.JSON(503, gin.H{"error": err.Error()})

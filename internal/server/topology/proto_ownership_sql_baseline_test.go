@@ -27,15 +27,16 @@ func TestProtoOwnership_AppendixASQL1To5_Baseline_ADR38(t *testing.T) {
 	mustCreate(t, db, &mod)
 
 	pidCopy := prod.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pidCopy)
 	subIDCopy := sub.ID
 	r1 := models.GitRepo{
-		ProductID: &pidCopy, SubsystemElementID: &subIDCopy,
+		ProductID: &pidCopy, VersionID: verPool.ID, SubsystemElementID: &subIDCopy,
 		Name: "pay-repo", Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/pay.git", PlatformRepoID: uint64(repoModID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
 	}
 	r2 := models.GitRepo{
-		ProductID: &pidCopy, SubsystemElementID: &subIDCopy,
+		ProductID: &pidCopy, VersionID: verPool.ID, SubsystemElementID: &subIDCopy,
 		Name: "legacy-sub-only", Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/legacy-sub.git", PlatformRepoID: uint64(repoSubOnlyID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
@@ -43,8 +44,8 @@ func TestProtoOwnership_AppendixASQL1To5_Baseline_ADR38(t *testing.T) {
 	mustCreate(t, db, &r1)
 	mustCreate(t, db, &r2)
 
-	b1 := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: r1.ID, BundleName: "pay", TargetSchemaName: "pay-schema"}
-	b2 := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: r2.ID, BundleName: "legacy", TargetSchemaName: "legacy-schema"}
+	b1 := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: r1.ID, BundleName: "pay", TargetSchemaName: "pay-schema"}
+	b2 := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: r2.ID, BundleName: "legacy", TargetSchemaName: "legacy-schema"}
 	mustCreate(t, db, &b1)
 	mustCreate(t, db, &b2)
 
@@ -79,14 +80,14 @@ func TestProtoOwnership_AppendixASQL1To5_Baseline_ADR38(t *testing.T) {
 
 	// 激活 Schema + ProtoOperation 用于 SQL-4
 	schema := models.ProtoSchema{
-		ProductID: prod.ID, Name: b1.TargetSchemaName, Version: 1,
+		ProductID: prod.ID, VersionID: verPool.ID, Name: b1.TargetSchemaName, Version: 1,
 		FileName: "pay.pb", FileSHA256: "pb-sha-1", FileSize: 1024,
 		DescriptorBytes: []byte{0x08, 0x01}, IsActive: true,
 		GitRepoID: &r1.ID, SourceBundleID: &b1.ID, SourceType: models.ProtoSourceGitPipeline,
 	}
 	mustCreate(t, db, &schema)
 	mustCreate(t, db, &models.ProtoOperation{
-		ProductID: prod.ID, SchemaID: schema.ID,
+		ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID,
 		ServiceName: "pay.v1.PayService", ProtoPackage: "pay.v1", ProtoService: "PayService",
 		Operation: "CreateOrder", ProtoFile: "pay/v1/pay.proto", IsActive: true,
 	})

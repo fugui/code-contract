@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -158,16 +159,19 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 		}
 	}
 
-	// 2. 预置 ADR-16 契约定义方 + 多实现模块 + 下游消费方 (ADR-36: PlatformArchElement + ArchProfile + ModuleProcessBinding)
-	sub := models.PlatformArchElement{Identifier: "SUB_FIN", NameCn: "计费结算子系统", NameEn: "SUB_FIN", Type: models.ArchElemTypeSubsystem}
+	// 2. 预置产品默认池与 ADR-16 契约定义方 + 多实现模块 + 下游消费方 (ADR-36: PlatformArchElement + ArchProfile + ModuleProcessBinding)
+	sc14Tree, _ := testutil.SeedDefaultPool(t, db, "SC14")
+	sc14PID := sc14Tree.Product.ID
+	sc14PIDHeader := strconv.FormatUint(uint64(sc14PID), 10)
+	sub := models.PlatformArchElement{Identifier: "SUB_FIN", NameCn: "计费结算子系统", NameEn: "SUB_FIN", Type: models.ArchElemTypeSubsystem, ParentID: &sc14PID}
 	db.Create(&sub)
 	grp := models.PlatformArchElement{Identifier: "GRP_FIN", NameCn: "账单组", NameEn: "GRP_FIN", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	db.Create(&grp)
-	pg := models.ArchProcessGroup{Code: "PG_FIN", Name: "计费进程组", CreatedBy: adminUser.ID}
+	pg := models.ArchProcessGroup{ProductID: sc14PID, Code: "PG_FIN", Name: "计费进程组", CreatedBy: adminUser.ID}
 	db.Create(&pg)
-	procA := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "billing-core-a", Name: "计费实例 A", CreatedBy: adminUser.ID}
-	procB := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "billing-core-b", Name: "计费实例 B", CreatedBy: adminUser.ID}
-	procCons := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "order-gateway", Name: "订单网关", CreatedBy: adminUser.ID}
+	procA := models.ArchProcess{ProductID: sc14PID, GroupID: models.Uint64Ptr(pg.ID), Code: "billing-core-a", Name: "计费实例 A", CreatedBy: adminUser.ID}
+	procB := models.ArchProcess{ProductID: sc14PID, GroupID: models.Uint64Ptr(pg.ID), Code: "billing-core-b", Name: "计费实例 B", CreatedBy: adminUser.ID}
+	procCons := models.ArchProcess{ProductID: sc14PID, GroupID: models.Uint64Ptr(pg.ID), Code: "order-gateway", Name: "订单网关", CreatedBy: adminUser.ID}
 	db.Create(&procA)
 	db.Create(&procB)
 	db.Create(&procCons)
@@ -207,6 +211,7 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 	db.Create(&modImplB)
 	db.Create(&modCons)
 	db.Create(&models.ArchProfile{
+		ProductID:        sc14PID,
 		ArchElementID:    modContract.ID,
 		ElementType:      models.ArchElemTypeModule,
 		ModuleKind:       models.ModuleKindContractLib,
@@ -217,11 +222,12 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 		CreatedBy:        adminUser.ID,
 		UpdatedBy:        adminUser.ID,
 	})
-	db.Create(&models.ModuleProcessBinding{ModuleElementID: modImplA.ID, ArchProcessID: procA.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
-	db.Create(&models.ModuleProcessBinding{ModuleElementID: modImplB.ID, ArchProcessID: procB.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
-	db.Create(&models.ModuleProcessBinding{ModuleElementID: modCons.ID, ArchProcessID: procCons.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
+	db.Create(&models.ModuleProcessBinding{ProductID: sc14PID, ModuleElementID: modImplA.ID, ArchProcessID: procA.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
+	db.Create(&models.ModuleProcessBinding{ProductID: sc14PID, ModuleElementID: modImplB.ID, ArchProcessID: procB.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
+	db.Create(&models.ModuleProcessBinding{ProductID: sc14PID, ModuleElementID: modCons.ID, ArchProcessID: procCons.ID, BindingSource: models.BindingSourceManual, CreatedBy: adminUser.ID})
 
 	contract := models.ServiceContract{
+		ProductID:        sc14PID,
 		ServiceName:      "demo.billing.v1.BillingService",
 		DefinerElementID: modContract.ID,
 		ProvideMode:      models.ContractProvideModeMultiImpl,
@@ -230,6 +236,7 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 	}
 	db.Create(&contract)
 	db.Create(&models.ModuleService{
+		ProductID:       sc14PID,
 		ModuleElementID: models.UintPtr(modImplA.ID),
 		ContractID:      &contract.ID,
 		ServiceName:     "demo.billing.v1.BillingService",
@@ -237,6 +244,7 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 		CreatedBy:       adminUser.ID,
 	})
 	db.Create(&models.ModuleService{
+		ProductID:       sc14PID,
 		ModuleElementID: models.UintPtr(modImplB.ID),
 		ContractID:      &contract.ID,
 		ServiceName:     "demo.billing.v1.BillingService",
@@ -244,6 +252,7 @@ func TestSC14_LivingProtoDocsGoldenSamplesAndMarkdownExport(t *testing.T) {
 		CreatedBy:       adminUser.ID,
 	})
 	db.Create(&models.ModuleDependency{
+		ProductID:         sc14PID,
 		ConsumerElementID: modCons.ID,
 		ContractID:        &contract.ID,
 		CreatedBy:         adminUser.ID,
@@ -281,7 +290,7 @@ service BillingService {
 }
 `
 	// 3. 通过 Git 来源注册表编译并激活真实 Proto（ADR-29 已废止在线 compile HTTP 入口）
-	compiledSchema, _, docCount, cErr := compileTestProtoSchema(t, db, "billing-service-pb", models.ProtoCategoryBusiness, "", map[string]string{
+	compiledSchema, _, docCount, cErr := compileTestProtoSchemaForProduct(t, db, sc14PID, "billing-service-pb", models.ProtoCategoryBusiness, "", map[string]string{
 		"billing/v1/billing.proto": billingProto,
 	}, true, false, "")
 	if cErr != nil {
@@ -318,6 +327,7 @@ service BillingService {
 	rawRspPayload, _ := proto.Marshal(dynRsp)
 
 	gSuite := models.GoldenSuite{
+		ProductID:     sc14PID,
 		Code:          "GS-BILLING-PROD",
 		Name:          "计费黄金基准集",
 		ArchProcessID: procA.ID,
@@ -337,6 +347,7 @@ service BillingService {
 	// 5. GET /api/proto-docs/tree 验证中文搜索及 SQL 注入参数化安全
 	tReq := httptest.NewRequest(http.MethodGet, "/api/proto-docs/tree?search=%E8%AE%A1%E8%B4%B9", nil)
 	tReq.Header.Set("Authorization", "Bearer "+viewerToken)
+	tReq.Header.Set("X-Product-Id", sc14PIDHeader)
 	tResp := httptest.NewRecorder()
 	r.ServeHTTP(tResp, tReq)
 	if tResp.Code != http.StatusOK {
@@ -366,6 +377,7 @@ service BillingService {
 	// 6. GET /api/proto-docs/services/:serviceName 验证详情 + Enum 字典 + 黄金样本 + ADR-16 血缘
 	dReq := httptest.NewRequest(http.MethodGet, "/api/proto-docs/services/demo.billing.v1.BillingService", nil)
 	dReq.Header.Set("Authorization", "Bearer "+viewerToken)
+	dReq.Header.Set("X-Product-Id", sc14PIDHeader)
 	dResp := httptest.NewRecorder()
 	r.ServeHTTP(dResp, dReq)
 	if dResp.Code != http.StatusOK {
@@ -401,6 +413,7 @@ service BillingService {
 	// 7. GET /api/proto-docs/export 验证离线 Markdown 导出及安全响应头
 	eReq := httptest.NewRequest(http.MethodGet, "/api/proto-docs/export?service_name=demo.billing.v1.BillingService&format=markdown", nil)
 	eReq.Header.Set("Authorization", "Bearer "+viewerToken)
+	eReq.Header.Set("X-Product-Id", sc14PIDHeader)
 	eResp := httptest.NewRecorder()
 	r.ServeHTTP(eResp, eReq)
 	if eResp.Code != http.StatusOK {
@@ -471,11 +484,10 @@ service UserProfileService {
 		return sc.ID
 	}
 
-	_ = compileVersion("v1.0.0", "")
-	s2ID := compileVersion("v2.0.0", "  string avatar_url = 2; // 头像地址")
+	sID := compileVersion("v1.0.0", "  string avatar_url = 2; // 头像地址")
 
 	// 1. 测试 M23 过渡只读源码适配器 GET /api/proto-schemas/:id/sources
-	sReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/proto-schemas/%d/sources", s2ID), nil)
+	sReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/proto-schemas/%d/sources", sID), nil)
 	sReq.Header.Set("Authorization", "Bearer "+adminToken)
 	sResp := httptest.NewRecorder()
 	r.ServeHTTP(sResp, sReq)
@@ -532,8 +544,8 @@ service UserProfileService {
 	diffReq.Header.Set("Authorization", "Bearer "+adminToken)
 	diffResp := httptest.NewRecorder()
 	r.ServeHTTP(diffResp, diffReq)
-	if diffResp.Code != http.StatusOK || !strings.Contains(diffResp.Body.String(), "+") || !strings.Contains(diffResp.Body.String(), "avatar_url") {
-		t.Fatalf("GET /diff 失败 (%d): %s", diffResp.Code, diffResp.Body.String())
+	if diffResp.Code != http.StatusGone || !strings.Contains(diffResp.Body.String(), "CONTRACT_HISTORY_REMOVED") {
+		t.Fatalf("已退役的 GET /diff 期望返回 410 CONTRACT_HISTORY_REMOVED，实测 (%d): %s", diffResp.Code, diffResp.Body.String())
 	}
 }
 
@@ -545,8 +557,11 @@ func TestGetProtoDocsTree_GzipETag304AndMutationInvalidation(t *testing.T) {
 	r, db := setupProtoDocRouterAndDB(t)
 	adminUser := createTestUserInDB(t, db, "admin_etag_tree", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
+	etagTree, _ := testutil.SeedDefaultPool(t, db, "ETAG_TREE")
+	etagPID := etagTree.Product.ID
+	etagPIDHeader := strconv.FormatUint(uint64(etagPID), 10)
 
-	sub := models.PlatformArchElement{Identifier: "SUB_ETAG_TREE", NameCn: "缓存初始子系统", NameEn: "SUB_ETAG_TREE", Type: models.ArchElemTypeSubsystem}
+	sub := models.PlatformArchElement{Identifier: "SUB_ETAG_TREE", NameCn: "缓存初始子系统", NameEn: "SUB_ETAG_TREE", Type: models.ArchElemTypeSubsystem, ParentID: &etagPID}
 	if err := db.Create(&sub).Error; err != nil {
 		t.Fatalf("创建子系统失败: %v", err)
 	}
@@ -559,6 +574,7 @@ func TestGetProtoDocsTree_GzipETag304AndMutationInvalidation(t *testing.T) {
 		t.Fatalf("创建模块失败: %v", err)
 	}
 	if err := db.Create(&models.ModuleService{
+		ProductID:       etagPID,
 		ModuleElementID: models.UintPtr(mod.ID),
 		ServiceName:     "demo.etag.v1.EtagService",
 	}).Error; err != nil {
@@ -571,7 +587,7 @@ message PingReq { string id = 1; }
 message PingRsp { bool ok = 1; }
 service EtagService { rpc Ping(PingReq) returns (PingRsp); }
 `
-	if _, _, _, err := compileTestProtoSchema(t, db, "etag-pb", models.ProtoCategoryBusiness, "v1.0.0", map[string]string{
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, etagPID, "etag-pb", models.ProtoCategoryBusiness, "v1.0.0", map[string]string{
 		"etag.proto": src,
 	}, true, false, ""); err != nil {
 		t.Fatalf("编译测试 Schema 失败: %v", err)
@@ -581,6 +597,7 @@ service EtagService { rpc Ping(PingReq) returns (PingRsp); }
 	req1 := httptest.NewRequest(http.MethodGet, "/api/proto-docs/tree?include_methods=false", nil)
 	req1.Header.Set("Authorization", "Bearer "+adminToken)
 	req1.Header.Set("Accept-Encoding", "gzip")
+	req1.Header.Set("X-Product-Id", etagPIDHeader)
 	w1 := httptest.NewRecorder()
 	r.ServeHTTP(w1, req1)
 	if w1.Code != http.StatusOK {
@@ -618,6 +635,7 @@ service EtagService { rpc Ping(PingReq) returns (PingRsp); }
 	req2 := httptest.NewRequest(http.MethodGet, "/api/proto-docs/tree?include_methods=false", nil)
 	req2.Header.Set("Authorization", "Bearer "+adminToken)
 	req2.Header.Set("Accept-Encoding", "gzip")
+	req2.Header.Set("X-Product-Id", etagPIDHeader)
 	req2.Header.Set("If-None-Match", etag1)
 	w2 := httptest.NewRecorder()
 	r.ServeHTTP(w2, req2)
@@ -636,6 +654,7 @@ service EtagService { rpc Ping(PingReq) returns (PingRsp); }
 	updReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/arch/profiles/%d", sub.ID), updBody)
 	updReq.Header.Set("Authorization", "Bearer "+adminToken)
 	updReq.Header.Set("Content-Type", "application/json")
+	updReq.Header.Set("X-Product-Id", etagPIDHeader)
 	updW := httptest.NewRecorder()
 	r.ServeHTTP(updW, updReq)
 	if updW.Code != http.StatusOK {
@@ -644,6 +663,7 @@ service EtagService { rpc Ping(PingReq) returns (PingRsp); }
 
 	req3 := httptest.NewRequest(http.MethodGet, "/api/proto-docs/tree?include_methods=false", nil)
 	req3.Header.Set("Authorization", "Bearer "+adminToken)
+	req3.Header.Set("X-Product-Id", etagPIDHeader)
 	req3.Header.Set("If-None-Match", etag1)
 	w3 := httptest.NewRecorder()
 	r.ServeHTTP(w3, req3)

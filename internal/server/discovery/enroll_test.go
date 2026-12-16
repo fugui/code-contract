@@ -538,12 +538,14 @@ func TestVisibility_PrivateProvisionalHiddenFromOthersAndGlobal_SharedAutoPromot
 func TestEnroll_SyncCorrelatesShortNameExactAndPopulatesProtoServiceName(t *testing.T) {
 	db := setupEnrollBaseDB(t)
 
-	agent := models.Agent{Name: "env-corr-sync", Endpoint: "127.0.0.1:18090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	_, verPool := testutil.SeedDefaultPool(t, db, "ENROLL_SYNC")
+	agent := models.Agent{ProductID: verPool.ProductID, Name: "env-corr-sync", Endpoint: "127.0.0.1:18090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-
 	schema := models.ProtoSchema{
+		ProductID:       verPool.ProductID,
+		VersionID:       verPool.ID,
 		Name:            "enroll_sync_pb",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -555,8 +557,8 @@ func TestEnroll_SyncCorrelatesShortNameExactAndPopulatesProtoServiceName(t *test
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.account.AccountService", ProtoPackage: "demo.account", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: verPool.ProductID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: verPool.ProductID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "demo.account.AccountService", ProtoPackage: "demo.account", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true}).Error
 
 	report := &agentproto.CSGTopologyReport{
 		DiscoveryMode: "CROSTCP_RPCMON",

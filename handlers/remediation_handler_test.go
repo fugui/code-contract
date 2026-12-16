@@ -89,14 +89,16 @@ func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *t
 
 	pidA, subA := treeA.Product.ID, treeA.Subsystem.ID
 	pidB, subB := treeB.Product.ID, treeB.Subsystem.ID
+	verA := testutil.EnsureDefaultVersion(t, db, pidA)
+	verB := testutil.EnsureDefaultVersion(t, db, pidB)
 
 	repoA := models.GitRepo{
-		ProductID: &pidA, SubsystemElementID: &subA, PlatformRepoID: 3001,
+		ProductID: &pidA, VersionID: verA.ID, SubsystemElementID: &subA, PlatformRepoID: 3001,
 		SubsystemSlug: "sub-a", Name: "svc-a", RepoURL: "https://git.example.internal/a/svc-a.git",
 		DefaultBranch: "main", LastSyncCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SyncEnabled: true,
 	}
 	repoB := models.GitRepo{
-		ProductID: &pidB, SubsystemElementID: &subB, PlatformRepoID: 3002,
+		ProductID: &pidB, VersionID: verB.ID, SubsystemElementID: &subB, PlatformRepoID: 3002,
 		SubsystemSlug: "sub-b", Name: "svc-b", RepoURL: "https://git.example.internal/b/svc-b.git",
 		DefaultBranch: "main", LastSyncCommit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", SyncEnabled: true,
 	}
@@ -108,21 +110,33 @@ func TestRemediationAPI_TokenIsolation_OwnerChainRBAC_AndExecutionLifecycle(t *t
 	}
 	testutil.BindGovernanceRepo(t, db, repoA, treeA.Module.ID)
 	testutil.BindGovernanceRepo(t, db, repoB, treeB.Module.ID)
-	bundleA := models.GitProtoBundle{ProductID: pidA, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "svc-a"}
-	bundleB := models.GitProtoBundle{ProductID: pidB, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "svc-b"}
+	bundleA := models.GitProtoBundle{ProductID: pidA, VersionID: verA.ID, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "svc-a"}
+	bundleB := models.GitProtoBundle{ProductID: pidB, VersionID: verB.ID, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "svc-b"}
 	db.Create(&bundleA)
 	db.Create(&bundleB)
-	db.Create(&models.ProtoFile{GitRepoID: repoA.ID, BundleID: bundleA.ID, TargetSchemaName: "svc-a", FilePath: "a.proto", RepoFilePath: "a.proto"})
-	db.Create(&models.ProtoFile{GitRepoID: repoB.ID, BundleID: bundleB.ID, TargetSchemaName: "svc-b", FilePath: "b.proto", RepoFilePath: "b.proto"})
+	if err := db.Create(&models.ProtoFile{GitRepoID: repoA.ID, BundleID: bundleA.ID, TargetSchemaName: "svc-a", FilePath: "a.proto", RepoFilePath: "a.proto"}).Error; err != nil {
+		t.Fatalf("创建 ProtoFile A 失败: %v", err)
+	}
+	if err := db.Create(&models.ProtoFile{GitRepoID: repoB.ID, BundleID: bundleB.ID, TargetSchemaName: "svc-b", FilePath: "b.proto", RepoFilePath: "b.proto"}).Error; err != nil {
+		t.Fatalf("创建 ProtoFile B 失败: %v", err)
+	}
 
 	rawA := "\xEF\xBB\xBFpackage a.v1;\nmessage A { optional int32 id = 1; }\n"
 	rawB := "package b.v1;\r\nmessage B { optional int32 id = 1; }\r\n"
-	pathA := filepath.Join(config.AppConfig.Storage.GetProductProtosDir(pidA), "raw", "sub-a", "svc-a", "a.proto")
-	pathB := filepath.Join(config.AppConfig.Storage.GetProductProtosDir(pidB), "raw", "sub-b", "svc-b", "b.proto")
-	_ = os.MkdirAll(filepath.Dir(pathA), 0755)
-	_ = os.MkdirAll(filepath.Dir(pathB), 0755)
-	_ = os.WriteFile(pathA, []byte(rawA), 0644)
-	_ = os.WriteFile(pathB, []byte(rawB), 0644)
+	pathA := filepath.Join(config.AppConfig.Storage.GetVersionProtosDir(pidA, verA.ID), "raw", "sub-a", "svc-a", "a.proto")
+	pathB := filepath.Join(config.AppConfig.Storage.GetVersionProtosDir(pidB, verB.ID), "raw", "sub-b", "svc-b", "b.proto")
+	if err := os.MkdirAll(filepath.Dir(pathA), 0755); err != nil {
+		t.Fatalf("mkdir pathA: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(pathB), 0755); err != nil {
+		t.Fatalf("mkdir pathB: %v", err)
+	}
+	if err := os.WriteFile(pathA, []byte(rawA), 0644); err != nil {
+		t.Fatalf("write pathA: %v", err)
+	}
+	if err := os.WriteFile(pathB, []byte(rawB), 0644); err != nil {
+		t.Fatalf("write pathB: %v", err)
+	}
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -367,11 +381,12 @@ func TestRemediationAPI_SharedRepoPerFileResponsibility(t *testing.T) {
 	if err := db.Create(&mod).Error; err != nil {
 		t.Fatal(err)
 	}
-	gr := models.GitRepo{ProductID: &pid, PlatformRepoID: uint64(plat.ID), Name: plat.Name, RepoURL: plat.URL, DefaultBranch: "main", ResolvedBranch: "main", LastSyncCommit: strings.Repeat("a", 40)}
+	ver := testutil.EnsureDefaultVersion(t, db, pid)
+	gr := models.GitRepo{ProductID: &pid, VersionID: ver.ID, PlatformRepoID: uint64(plat.ID), Name: plat.Name, RepoURL: plat.URL, DefaultBranch: "main", ResolvedBranch: "main", LastSyncCommit: strings.Repeat("a", 40)}
 	if err := db.Create(&gr).Error; err != nil {
 		t.Fatal(err)
 	}
-	bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: gr.ID, BundleName: "default", TargetSchemaName: "split"}
+	bundle := models.GitProtoBundle{ProductID: pid, VersionID: ver.ID, GitRepoID: gr.ID, BundleName: "default", TargetSchemaName: "split"}
 	if err := db.Create(&bundle).Error; err != nil {
 		t.Fatal(err)
 	}

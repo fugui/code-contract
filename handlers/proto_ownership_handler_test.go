@@ -68,14 +68,15 @@ func TestProtoOwnershipAPI_RBAC_GapsCSV_ManualOverride_AndDuplicateSupplyDualExi
 
 	pidCopy := prod.ID
 	subIDCopy := sub.ID
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	gr1 := models.GitRepo{
-		ProductID: &pidCopy, SubsystemElementID: &subIDCopy,
+		ProductID: &pidCopy, VersionID: ver.ID, SubsystemElementID: &subIDCopy,
 		Name: "own-repo-1", LastSyncCommit: strings.Repeat("1", 40), Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/own1.git", PlatformRepoID: uint64(repo1PlatID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
 	}
 	gr2 := models.GitRepo{
-		ProductID: &pidCopy, SubsystemElementID: &subIDCopy,
+		ProductID: &pidCopy, VersionID: ver.ID, SubsystemElementID: &subIDCopy,
 		Name: "own-repo-2", LastSyncCommit: strings.Repeat("2", 40), Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/own2.git", PlatformRepoID: uint64(repo2PlatID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
@@ -88,8 +89,8 @@ func TestProtoOwnershipAPI_RBAC_GapsCSV_ManualOverride_AndDuplicateSupplyDualExi
 	if err := db.Create(&gr2).Error; err != nil {
 		t.Fatalf("create gr2: %v", err)
 	}
-	b1 := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: gr1.ID, BundleName: "b1", TargetSchemaName: "own-b1"}
-	b2 := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: gr2.ID, BundleName: "b2", TargetSchemaName: "own-b2"}
+	b1 := models.GitProtoBundle{ProductID: prod.ID, VersionID: ver.ID, GitRepoID: gr1.ID, BundleName: "b1", TargetSchemaName: "own-b1"}
+	b2 := models.GitProtoBundle{ProductID: prod.ID, VersionID: ver.ID, GitRepoID: gr2.ID, BundleName: "b2", TargetSchemaName: "own-b2"}
 	if err := db.Create(&b1).Error; err != nil {
 		t.Fatalf("create b1: %v", err)
 	}

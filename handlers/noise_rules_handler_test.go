@@ -192,6 +192,7 @@ func TestRecordingSession_SyncExcludeRulesAndFilteredCount(t *testing.T) {
 	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "rec_noise_admin", config.AdminRole)
+	tree, _ := testutil.SeedDefaultPool(t, db, "NOISE_EXCL")
 	_, _ = noise.AppendGlobalNoiseRule(t.Context(), db, "*MonitorService*", "admin")
 
 	var capturedExclude []string
@@ -225,18 +226,18 @@ func TestRecordingSession_SyncExcludeRulesAndFilteredCount(t *testing.T) {
 	}()
 
 	agt := models.Agent{
-		Name: "noise-agent", Endpoint: mockAgent.URL,
+		ProductID: tree.Product.ID, Name: "noise-agent", Endpoint: mockAgent.URL,
 		Scope: models.ScopeShared, Status: models.AgentStatusOnline, ClaimCode: "c1",
 	}
 	if err := db.Create(&agt).Error; err != nil {
 		t.Fatalf("create agent failed: %v", err)
 	}
-	apGrp := models.ArchProcessGroup{Code: "NOISE_GRP", Name: "NoiseGrp"}
+	apGrp := models.ArchProcessGroup{ProductID: tree.Product.ID, Code: "NOISE_GRP", Name: "NoiseGrp"}
 	if err := db.Create(&apGrp).Error; err != nil {
 		t.Fatalf("create arch process group failed: %v", err)
 	}
 	ap := models.ArchProcess{
-		GroupID: models.Uint64Ptr(apGrp.ID), Code: "noise-proc-1", Name: "noise-proc-1",
+		ProductID: tree.Product.ID, GroupID: models.Uint64Ptr(apGrp.ID), Code: "noise-proc-1", Name: "noise-proc-1",
 		DefaultListenPort: 9001, DefaultCmdPattern: "noise-proc-1",
 	}
 	if err := db.Create(&ap).Error; err != nil {

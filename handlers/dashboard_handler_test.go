@@ -11,6 +11,7 @@ import (
 
 	"code-contract/config"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
@@ -78,6 +79,7 @@ func TestGetDashboardOverview_PerfectScore100_AndEmptyState(t *testing.T) {
 
 	user := createTestUserInDB(t, db, "user_empty_dash", "developer")
 	token := generateTestJWT(t, user)
+	_, _ = testutil.SeedDefaultPool(t, db, "DASH_EMPTY")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/dashboard/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -152,9 +154,12 @@ func TestGetDashboardOverview_SubScoreCaps_30OrphansOnlyCapsAssetSubScore(t *tes
 
 	admin := createTestUserInDB(t, db, "admin_orphan_dash", config.AdminRole)
 	adminToken := generateTestJWT(t, admin)
+	tree, ver := testutil.SeedDefaultPool(t, db, "DASH_ORPHAN")
 
 	// 创建已激活的 Proto 描述集
 	schema := models.ProtoSchema{
+		ProductID:       tree.Product.ID,
+		VersionID:       ver.ID,
 		Name:            "ecommerce_contracts",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -174,6 +179,8 @@ func TestGetDashboardOverview_SubScoreCaps_30OrphansOnlyCapsAssetSubScore(t *tes
 	for i := 1; i <= 30; i++ {
 		svcName := fmt.Sprintf("dophi.orphan.Service%02d", i)
 		op := models.ProtoOperation{
+			ProductID:          tree.Product.ID,
+			VersionID:          ver.ID,
 			SchemaID:           schema.ID,
 			ProtoFile:          "orphan.proto",
 			ProtoPackage:       "dophi.orphan",
@@ -254,6 +261,7 @@ func TestGetDashboardOverview_ExcludesPrivateSessionsAndSingleDebugReplays(t *te
 	alice := createTestUserInDB(t, db, "alice_private", "developer")
 	bob := createTestUserInDB(t, db, "bob_reader", "developer")
 	bobToken := generateTestJWT(t, bob)
+	tree, _ := testutil.SeedDefaultPool(t, db, "DASH_EXCL")
 
 	now := time.Now()
 
@@ -273,6 +281,7 @@ func TestGetDashboardOverview_ExcludesPrivateSessionsAndSingleDebugReplays(t *te
 	privReportJSON, _ := json.Marshal(privReport)
 
 	privSession := models.RecordingSession{
+		ProductID:             tree.Product.ID,
 		SessionNo:             "REC_PRIV_NOISE_01",
 		Name:                  "Alice 本地私人录制",
 		Scope:                 models.ScopePrivate,
@@ -290,12 +299,13 @@ func TestGetDashboardOverview_ExcludesPrivateSessionsAndSingleDebugReplays(t *te
 	}
 
 	// 2. 创建一个标准进程与一个 SINGLE_DEBUG 调试重放失败任务
-	group := &models.ArchProcessGroup{Code: "GRP_DEBUG_TEST", Name: "调试测试组"}
+	group := &models.ArchProcessGroup{ProductID: tree.Product.ID, Code: "GRP_DEBUG_TEST", Name: "调试测试组"}
 	_ = db.Create(group).Error
-	archProc := &models.ArchProcess{GroupID: models.Uint64Ptr(group.ID), Code: "PROC_DEBUG_TEST", Name: "调试进程"}
+	archProc := &models.ArchProcess{ProductID: tree.Product.ID, GroupID: models.Uint64Ptr(group.ID), Code: "PROC_DEBUG_TEST", Name: "调试进程"}
 	_ = db.Create(archProc).Error
 
 	agent := &models.Agent{
+		ProductID: tree.Product.ID,
 		Name:      "Agent-01",
 		Endpoint:  "127.0.0.1:8092",
 		Scope:     models.ScopeShared,
@@ -305,6 +315,7 @@ func TestGetDashboardOverview_ExcludesPrivateSessionsAndSingleDebugReplays(t *te
 	_ = db.Create(agent).Error
 
 	debugTask := models.ReplayTask{
+		ProductID:         tree.Product.ID,
 		TaskNo:            "TASK_DEBUG_NOISE_01",
 		Name:              "Alice 单包临时调试重放",
 		TriggerSource:     models.TriggerSourceSingleDebug,
@@ -537,8 +548,12 @@ func TestGetDashboardOverview_M26_StaticComplianceAndUnchangedHealthScore(t *tes
 
 	admin := createTestUserInDB(t, db, "admin_m26_dash", config.AdminRole)
 	adminToken := generateTestJWT(t, admin)
+	tree, ver := testutil.SeedDefaultPool(t, db, "DASH_M26")
+	pid := tree.Product.ID
 
 	repo := models.GitRepo{
+		ProductID:      &pid,
+		VersionID:      ver.ID,
 		Name:           "order-contracts",
 		Provider:       models.GitProviderGitLab,
 		RepoURL:        "https://git.internal.corp/arch/order-contracts.git",
@@ -554,6 +569,8 @@ func TestGetDashboardOverview_M26_StaticComplianceAndUnchangedHealthScore(t *tes
 	}
 
 	bundle := models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        repo.ID,
 		BundleName:       "order-bundle",
 		TargetSchemaName: "order_contracts",
@@ -593,6 +610,8 @@ func TestGetDashboardOverview_M26_StaticComplianceAndUnchangedHealthScore(t *tes
 	}
 
 	report := models.CheckReport{
+		ProductID:           pid,
+		VersionID:           ver.ID,
 		GitRepoID:           &repo.ID,
 		TriggerSource:       "MR_WEBHOOK",
 		Status:              "FAILED",
@@ -606,6 +625,8 @@ func TestGetDashboardOverview_M26_StaticComplianceAndUnchangedHealthScore(t *tes
 
 	now := time.Now().UTC()
 	mrPassed := models.MRCheckRun{
+		ProductID:     pid,
+		VersionID:     ver.ID,
 		GitRepoID:     repo.ID,
 		MRIID:         10,
 		MRTitle:       "feat: add field",
@@ -618,6 +639,8 @@ func TestGetDashboardOverview_M26_StaticComplianceAndUnchangedHealthScore(t *tes
 		CompletedAt:   &now,
 	}
 	mrFailed := models.MRCheckRun{
+		ProductID:           pid,
+		VersionID:           ver.ID,
 		GitRepoID:           repo.ID,
 		MRIID:               11,
 		MRTitle:             "feat: break field",
@@ -683,21 +706,25 @@ func TestGetDashboardOverview_InFlightTasksExcludedAndGoldenCoverageMetrics(t *t
 	r, db := setupRouterAndDB(t)
 	admin := createTestUserInDB(t, db, "admin_inflight_dash", config.AdminRole)
 	adminToken := generateTestJWT(t, admin)
+	tree, ver := testutil.SeedDefaultPool(t, db, "DASH_INFLIGHT")
+	pid := tree.Product.ID
 
-	grp := models.ArchProcessGroup{Code: "GRP_DASH_INFLIGHT", Name: "大盘口径组"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_DASH_INFLIGHT", Name: "大盘口径组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "AP_DASH_INFLIGHT", Name: "大盘口径进程", DefaultListenPort: 19501}
+	ap := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(grp.ID), Code: "AP_DASH_INFLIGHT", Name: "大盘口径进程", DefaultListenPort: 19501}
 	_ = db.Create(&ap).Error
-	agt := models.Agent{Name: "Agt-Dash", Endpoint: "http://127.0.0.1:19502", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agt := models.Agent{ProductID: pid, Name: "Agt-Dash", Endpoint: "http://127.0.0.1:19502", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agt).Error
 
 	// 1. 构造在途 INJECTING (result_status='') 与 CANCELLED 任务 -> 绝不计入评估或阻断
 	inFlight := models.ReplayTask{
-		TaskNo: "T_INFLIGHT_1", Name: "在途 CI 任务", TriggerSource: models.TriggerSourceCIGate,
+		ProductID: pid,
+		TaskNo:    "T_INFLIGHT_1", Name: "在途 CI 任务", TriggerSource: models.TriggerSourceCIGate,
 		ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "INJECTING", ResultStatus: "",
 	}
 	cancelled := models.ReplayTask{
-		TaskNo: "T_CANCEL_1", Name: "取消套件任务", TriggerSource: models.TriggerSourceGoldenSuite,
+		ProductID: pid,
+		TaskNo:    "T_CANCEL_1", Name: "取消套件任务", TriggerSource: models.TriggerSourceGoldenSuite,
 		ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "CANCELLED", ResultStatus: models.ReplayResultError,
 	}
 	_ = db.Create(&inFlight).Error
@@ -721,6 +748,8 @@ func TestGetDashboardOverview_InFlightTasksExcludedAndGoldenCoverageMetrics(t *t
 
 	// 2. 增加 2 个生效 Proto 服务与 1 个 ACTIVE 黄金套件（覆盖其中 1 个服务），再增加 1 个 PASS 与 1 个 FAILED 终态任务
 	sc := models.ProtoSchema{
+		ProductID:       pid,
+		VersionID:       ver.ID,
 		Name:            "dash_cov",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -733,19 +762,21 @@ func TestGetDashboardOverview_InFlightTasksExcludedAndGoldenCoverageMetrics(t *t
 	if err := db.Create(&sc).Error; err != nil {
 		t.Fatalf("create sc: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{SchemaID: sc.ID, ServiceName: "dash.v1.SvcA", ProtoPackage: "dash.v1", ProtoService: "SvcA", Operation: "OpA", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: sc.ID, ServiceName: "dash.v1.SvcB", ProtoPackage: "dash.v1", ProtoService: "SvcB", Operation: "OpB", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: pid, VersionID: ver.ID, SchemaID: sc.ID, ServiceName: "dash.v1.SvcA", ProtoPackage: "dash.v1", ProtoService: "SvcA", Operation: "OpA", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: pid, VersionID: ver.ID, SchemaID: sc.ID, ServiceName: "dash.v1.SvcB", ProtoPackage: "dash.v1", ProtoService: "SvcB", Operation: "OpB", IsActive: true}).Error
 
-	gs := models.GoldenSuite{Code: "GS-DASH-1", Name: "大盘黄金套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
+	gs := models.GoldenSuite{ProductID: pid, Code: "GS-DASH-1", Name: "大盘黄金套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive, ItemCount: 1}
 	_ = db.Create(&gs).Error
 	_ = db.Create(&models.GoldenSuiteItem{SuiteID: gs.ID, OrderNo: 1, ServiceName: "dash.v1.SvcA", Operation: "OpA", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}}).Error
 
 	_ = db.Create(&models.ReplayTask{
-		TaskNo: "T_TERM_PASS", Name: "终态通过", TriggerSource: models.TriggerSourceCIGate,
+		ProductID: pid,
+		TaskNo:    "T_TERM_PASS", Name: "终态通过", TriggerSource: models.TriggerSourceCIGate,
 		ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultPass,
 	}).Error
 	_ = db.Create(&models.ReplayTask{
-		TaskNo: "T_TERM_FAIL", Name: "终态失败", TriggerSource: models.TriggerSourceGoldenSuite,
+		ProductID: pid,
+		TaskNo:    "T_TERM_FAIL", Name: "终态失败", TriggerSource: models.TriggerSourceGoldenSuite,
 		ArchProcessID: ap.ID, AgentID: agt.ID, LifecycleState: "COMPLETED", ResultStatus: models.ReplayResultFailed,
 	}).Error
 

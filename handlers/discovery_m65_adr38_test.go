@@ -11,6 +11,7 @@ import (
 	"code-contract/config"
 	"code-contract/internal/server/discovery"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
@@ -66,25 +67,26 @@ func TestM65_Tier1cSupplyHint_AutoClaim_AndBindingConvergence_ADR38(t *testing.T
 	}
 
 	// 2. 构建 GitRepo / Bundle / Schema / 20 个 Alpha 业务服务（验证 >95% SQL-4 自动认领率）+ 同名冲突 + Lib + Fallback
-	grAlpha := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: uint64(platAlpha), Name: "alpha-repo", SubsystemElementID: models.UintPtr(sub.ID)}
-	grBeta := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: uint64(platBeta), Name: "beta-repo", SubsystemElementID: models.UintPtr(sub.ID)}
-	grFb := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: uint64(platFb), Name: "fb-repo", SubsystemElementID: models.UintPtr(sub.ID)}
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
+	grAlpha := models.GitRepo{ProductID: &prod.ID, VersionID: ver.ID, PlatformRepoID: uint64(platAlpha), Name: "alpha-repo", SubsystemElementID: models.UintPtr(sub.ID)}
+	grBeta := models.GitRepo{ProductID: &prod.ID, VersionID: ver.ID, PlatformRepoID: uint64(platBeta), Name: "beta-repo", SubsystemElementID: models.UintPtr(sub.ID)}
+	grFb := models.GitRepo{ProductID: &prod.ID, VersionID: ver.ID, PlatformRepoID: uint64(platFb), Name: "fb-repo", SubsystemElementID: models.UintPtr(sub.ID)}
 	for _, gr := range []*models.GitRepo{&grAlpha, &grBeta, &grFb} {
 		if err := db.Create(gr).Error; err != nil {
 			t.Fatalf("create git repo %s: %v", gr.Name, err)
 		}
 	}
-	bdAlpha := models.GitProtoBundle{GitRepoID: grAlpha.ID, BundleName: "alpha", TargetSchemaName: "alpha-e2e", Category: models.ProtoCategoryBusiness}
-	bdBeta := models.GitProtoBundle{GitRepoID: grBeta.ID, BundleName: "beta", TargetSchemaName: "beta-e2e", Category: models.ProtoCategoryBusiness}
-	bdFb := models.GitProtoBundle{GitRepoID: grFb.ID, BundleName: "fb", TargetSchemaName: "fb-e2e", Category: models.ProtoCategoryBusiness}
+	bdAlpha := models.GitProtoBundle{ProductID: prod.ID, VersionID: ver.ID, GitRepoID: grAlpha.ID, BundleName: "alpha", TargetSchemaName: "alpha-e2e", Category: models.ProtoCategoryBusiness}
+	bdBeta := models.GitProtoBundle{ProductID: prod.ID, VersionID: ver.ID, GitRepoID: grBeta.ID, BundleName: "beta", TargetSchemaName: "beta-e2e", Category: models.ProtoCategoryBusiness}
+	bdFb := models.GitProtoBundle{ProductID: prod.ID, VersionID: ver.ID, GitRepoID: grFb.ID, BundleName: "fb", TargetSchemaName: "fb-e2e", Category: models.ProtoCategoryBusiness}
 	for _, bd := range []*models.GitProtoBundle{&bdAlpha, &bdBeta, &bdFb} {
 		if err := db.Create(bd).Error; err != nil {
 			t.Fatalf("create bundle %s: %v", bd.BundleName, err)
 		}
 	}
-	scAlpha := models.ProtoSchema{ProductID: prod.ID, GitRepoID: &grAlpha.ID, SourceBundleID: &bdAlpha.ID, Name: "alpha-e2e", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "alpha.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
-	scBeta := models.ProtoSchema{ProductID: prod.ID, GitRepoID: &grBeta.ID, SourceBundleID: &bdBeta.ID, Name: "beta-e2e", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "beta.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
-	scFb := models.ProtoSchema{ProductID: prod.ID, GitRepoID: &grFb.ID, SourceBundleID: &bdFb.ID, Name: "fb-e2e", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "fb.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	scAlpha := models.ProtoSchema{ProductID: prod.ID, VersionID: ver.ID, GitRepoID: &grAlpha.ID, SourceBundleID: &bdAlpha.ID, Name: "alpha-e2e", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "alpha.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	scBeta := models.ProtoSchema{ProductID: prod.ID, VersionID: ver.ID, GitRepoID: &grBeta.ID, SourceBundleID: &bdBeta.ID, Name: "beta-e2e", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "beta.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	scFb := models.ProtoSchema{ProductID: prod.ID, VersionID: ver.ID, GitRepoID: &grFb.ID, SourceBundleID: &bdFb.ID, Name: "fb-e2e", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "fb.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
 	for _, sc := range []*models.ProtoSchema{&scAlpha, &scBeta, &scFb} {
 		if err := db.Create(sc).Error; err != nil {
 			t.Fatalf("create schema %s: %v", sc.Name, err)
@@ -100,7 +102,7 @@ func TestM65_Tier1cSupplyHint_AutoClaim_AndBindingConvergence_ADR38(t *testing.T
 		fullAlpha := fmt.Sprintf("alpha.v1.%s", shortName)
 		relPath := fmt.Sprintf("services/alpha/svc_%02d.proto", i)
 		_ = db.Create(&models.ProtoOperation{
-			ProductID: prod.ID, SchemaID: scAlpha.ID, ProtoFile: relPath,
+			ProductID: prod.ID, VersionID: ver.ID, SchemaID: scAlpha.ID, ProtoFile: relPath,
 			ProtoPackage: "alpha.v1", ProtoService: shortName, ServiceName: fullAlpha, Operation: "DoWork", IsActive: true,
 		}).Error
 		_ = db.Create(&models.ProtoFile{
@@ -121,7 +123,7 @@ func TestM65_Tier1cSupplyHint_AutoClaim_AndBindingConvergence_ADR38(t *testing.T
 
 	// 同名短名 SharedDupNameService 在 beta 存在冲突定义
 	_ = db.Create(&models.ProtoOperation{
-		ProductID: prod.ID, SchemaID: scBeta.ID, ProtoFile: "services/beta/dup.proto",
+		ProductID: prod.ID, VersionID: ver.ID, SchemaID: scBeta.ID, ProtoFile: "services/beta/dup.proto",
 		ProtoPackage: "beta.v1", ProtoService: "SharedDupNameService", ServiceName: "beta.v1.SharedDupNameService", Operation: "DoWork", IsActive: true,
 	}).Error
 	_ = db.Create(&models.ProtoFile{
@@ -133,7 +135,7 @@ func TestM65_Tier1cSupplyHint_AutoClaim_AndBindingConvergence_ADR38(t *testing.T
 
 	// CONTRACT_LIB 与 MATCHED_SUBSYSTEM_FALLBACK 护栏对象
 	_ = db.Create(&models.ProtoOperation{
-		ProductID: prod.ID, SchemaID: scAlpha.ID, ProtoFile: "services/lib/lib_api.proto",
+		ProductID: prod.ID, VersionID: ver.ID, SchemaID: scAlpha.ID, ProtoFile: "services/lib/lib_api.proto",
 		ProtoPackage: "lib.v1", ProtoService: "LibOnlyService", ServiceName: "lib.v1.LibOnlyService", Operation: "Call", IsActive: true,
 	}).Error
 	_ = db.Create(&models.ProtoFile{
@@ -144,7 +146,7 @@ func TestM65_Tier1cSupplyHint_AutoClaim_AndBindingConvergence_ADR38(t *testing.T
 	}).Error
 
 	_ = db.Create(&models.ProtoOperation{
-		ProductID: prod.ID, SchemaID: scFb.ID, ProtoFile: "legacy/fb_only.proto",
+		ProductID: prod.ID, VersionID: ver.ID, SchemaID: scFb.ID, ProtoFile: "legacy/fb_only.proto",
 		ProtoPackage: "fb.v1", ProtoService: "SubFallbackOnlyService", ServiceName: "fb.v1.SubFallbackOnlyService", Operation: "Ping", IsActive: true,
 	}).Error
 	_ = db.Create(&models.ProtoFile{

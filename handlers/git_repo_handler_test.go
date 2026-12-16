@@ -18,9 +18,12 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/handlers"
+	"code-contract/internal/server/decoder"
+	"code-contract/internal/server/gitclient"
 	"code-contract/internal/testutil"
 	"code-contract/models"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -267,7 +270,9 @@ service OrderService {
 		t.Fatalf("创建平台 Repository 失败: %v", err)
 	}
 	pid := testutil.BindPlatformRepos(t, db, platRepo)
+	ver := testutil.EnsureDefaultVersion(t, db, pid)
 	storedRepo := models.GitRepo{ProductID: &pid,
+		VersionID:       ver.ID,
 		PlatformRepoID:  uint64(platRepo.ID),
 		SourceMode:      models.GitSourceModePlatformShared,
 		SyncStrategy:    models.GitSyncStrategyFetchAndRead,
@@ -457,31 +462,51 @@ service OrderService {
 		}
 	}
 
-	// 6. 订阅 SSE 并按 Bundle 触发 POST /api/git-repos/:id/sync，断言 202 与 SSE git_sync.completed 事件
-	subID, sseCh := handlers.GetGlobalSSEBroker().SubscribeForUserAndProduct(adminUser.ID, pid)
-	defer handlers.GetGlobalSSEBroker().Unsubscribe(subID)
-
-	for _, bID := range []uint64{commonBundleID, orderBundleID} {
+	// 6. 验证 POST /api/git-repos/:id/sync 拒绝请求体中的 branch 覆写（需在产品版本设置），并通过池内 SyncService 按 Bundle 同步并广播 SSE
+	{
 		syncBody, _ := json.Marshal(map[string]any{
 			"branch":    "main",
-			"bundle_id": bID,
+			"bundle_id": commonBundleID,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/git-repos/"+strconv.FormatUint(repoID, 10)+"/sync", bytes.NewReader(syncBody))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusAccepted {
-			t.Fatalf("POST /api/git-repos/:id/sync 期望 202 Accepted，实际 %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "请在产品版本中设置分支或仓库覆写") {
+			t.Fatalf("POST /api/git-repos/:id/sync 携带 branch 期望 400，实际 %d: %s", w.Code, w.Body.String())
 		}
-		var syncAck struct {
-			RepoID uint64 `json:"repo_id"`
-			Branch string `json:"branch"`
-			Status string `json:"status"`
+	}
+
+	subID, sseCh := handlers.GetGlobalSSEBroker().SubscribeForUserAndProduct(adminUser.ID, pid)
+	defer handlers.GetGlobalSSEBroker().Unsubscribe(subID)
+
+	globalReg, err := handlers.GetDecoderRegistry()
+	if err != nil {
+		t.Fatalf("GetDecoderRegistry 失败: %v", err)
+	}
+	broadcaster := func(evt gitclient.GitSyncEventPayload) {
+		handlers.GetGlobalSSEBroker().BroadcastGitSyncCompletedForProduct(pid, evt)
+	}
+	for _, bID := range []uint64{commonBundleID, orderBundleID} {
+		syncErr := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+			scopedReg, rErr := decoder.NewRegistry(tx)
+			if rErr != nil {
+				return rErr
+			}
+			syncSvc := gitclient.NewSyncService(tx, scopedReg, broadcaster)
+			_, sErr := syncSvc.SyncBundle(context.Background(), bID, gitclient.SyncOptions{
+				Branch:       "main",
+				ForceCompile: true,
+				Broadcaster:  broadcaster,
+			})
+			return sErr
+		})
+		if syncErr != nil {
+			t.Fatalf("SyncRepo Bundle %d 失败: %v", bID, syncErr)
 		}
-		_ = json.Unmarshal(w.Body.Bytes(), &syncAck)
-		if syncAck.RepoID != repoID || syncAck.Status != models.GitSyncStatusRunning {
-			t.Fatalf("同步 202 响应异常: %+v", syncAck)
+		if rErr := globalReg.ReloadProduct(pid); rErr != nil {
+			t.Fatalf("ReloadProduct 失败: %v", rErr)
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -600,14 +625,36 @@ service OrderService {
 		t.Fatalf("SysAuditLog 绝对不能记录明文凭据: %s", string(auditRaw))
 	}
 
-	// 8. 删除单个 Bundle 与整个仓库，验证历史 ProtoSchema 安全保留并 ON DELETE SET NULL
+	// 8. 删除单个 Bundle（先验证仍在使用的 Bundle 返 409 BUNDLE_IN_USE，清理关联文件/引用后验证 200 及 ON DELETE SET NULL）与整个仓库 404
 	{
+		inUseReq := httptest.NewRequest(http.MethodDelete, "/api/git-repos/"+strconv.FormatUint(repoID, 10)+"/bundles/"+strconv.FormatUint(orderBundleID, 10), nil)
+		inUseReq.Header.Set("Authorization", "Bearer "+adminJWT)
+		inUseW := httptest.NewRecorder()
+		r.ServeHTTP(inUseW, inUseReq)
+		if inUseW.Code != http.StatusConflict || !strings.Contains(inUseW.Body.String(), "BUNDLE_IN_USE") {
+			t.Fatalf("仍有文件/Schema 的 Bundle DELETE 期望 409 BUNDLE_IN_USE，实际 %d: %s", inUseW.Code, inUseW.Body.String())
+		}
+
+		// 模拟排除该 Bundle 输入后重发解耦：清理其 ProtoFile 并置空 last_schema_id，验证可安全删除且历史 ProtoSchema.SourceBundleID 置 NULL
+		if err := db.Model(&models.ProtoFile{}).Where("bundle_id = ?", orderBundleID).Update("latest_version_id", nil).Error; err != nil {
+			t.Fatalf("清空 latest_version_id 失败: %v", err)
+		}
+		if err := db.Where("proto_file_id IN (SELECT id FROM contract_proto_files WHERE bundle_id = ?)", orderBundleID).Delete(&models.ProtoFileVersion{}).Error; err != nil {
+			t.Fatalf("清理 ProtoFileVersion 失败: %v", err)
+		}
+		if err := db.Where("bundle_id = ?", orderBundleID).Delete(&models.ProtoFile{}).Error; err != nil {
+			t.Fatalf("清理 ProtoFile 失败: %v", err)
+		}
+		if err := db.Model(&models.GitProtoBundle{}).Where("id = ?", orderBundleID).Update("last_schema_id", nil).Error; err != nil {
+			t.Fatalf("清空 last_schema_id 失败: %v", err)
+		}
+
 		req := httptest.NewRequest(http.MethodDelete, "/api/git-repos/"+strconv.FormatUint(repoID, 10)+"/bundles/"+strconv.FormatUint(orderBundleID, 10), nil)
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
-			t.Fatalf("DELETE bundle 期望 200，实际 %d: %s", w.Code, w.Body.String())
+			t.Fatalf("解耦后 DELETE bundle 期望 200，实际 %d: %s", w.Code, w.Body.String())
 		}
 		var orderSchema models.ProtoSchema
 		if err := db.Where("name = ?", "order-proto").First(&orderSchema).Error; err != nil {
@@ -664,7 +711,9 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 	}
 
 	pid := testutil.BindPlatformRepos(t, db, platQ, platClean)
+	ver := testutil.EnsureDefaultVersion(t, db, pid)
 	repoWithQ := models.GitRepo{ProductID: &pid,
+		VersionID:      ver.ID,
 		PlatformRepoID: uint64(platQ.ID),
 		SourceMode:     models.GitSourceModePlatformShared,
 		ProtoStatus:    models.GitRepoProtoStatusHasProto,
@@ -674,6 +723,7 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 		RepoURL:        "http://127.0.0.1/repo-q.git",
 	}
 	repoClean := models.GitRepo{ProductID: &pid,
+		VersionID:      ver.ID,
 		PlatformRepoID: uint64(platClean.ID),
 		SourceMode:     models.GitSourceModePlatformShared,
 		ProtoStatus:    models.GitRepoProtoStatusHasProto,
@@ -690,6 +740,8 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 	}
 
 	bundleQ := models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        repoWithQ.ID,
 		BundleName:       "default",
 		SubdirPath:       ".",
@@ -697,6 +749,8 @@ func TestListGitRepos_HasQuarantinedFilter(t *testing.T) {
 		Category:         models.ProtoCategoryBusiness,
 	}
 	bundleClean := models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        repoClean.ID,
 		BundleName:       "default",
 		SubdirPath:       ".",
@@ -793,8 +847,9 @@ func TestListGitRepos_LegacyUnassignedCannotEscapeProduct(t *testing.T) {
 	if err := db.Model(&tree.Group).Update("repo_id", repo.ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	ver := testutil.EnsureDefaultVersion(t, db, tree.Product.ID)
 	rows := []models.GitRepo{
-		{PlatformRepoID: uint64(repo.ID), ProductID: &tree.Product.ID, Name: "bound", RepoURL: repo.URL},
+		{PlatformRepoID: uint64(repo.ID), ProductID: &tree.Product.ID, VersionID: ver.ID, Name: "bound", RepoURL: repo.URL},
 		{PlatformRepoID: 98765, Name: "orphan", RepoURL: "https://example.org/orphan.git"},
 	}
 	if err := db.Create(&rows).Error; err != nil {
@@ -829,7 +884,8 @@ func TestRepoTree_SubsystemUnionAndDetachedRetry(t *testing.T) {
 	if err := db.Model(&tree.Group).Update("repo_id", plat.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	repo := models.GitRepo{Name: plat.Name, RepoURL: plat.URL, ProductID: &tree.Product.ID, PlatformRepoID: uint64(plat.ID)}
+	ver := testutil.EnsureDefaultVersion(t, db, tree.Product.ID)
+	repo := models.GitRepo{Name: plat.Name, RepoURL: plat.URL, ProductID: &tree.Product.ID, VersionID: ver.ID, PlatformRepoID: uint64(plat.ID)}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -807,24 +807,33 @@ func TestSC02_ArchProtoAndTopologyFlows(t *testing.T) {
 		t.Fatalf("预期返回 2 条依赖，实际返回: %d", len(depsResp.Items))
 	}
 
-	// 6. 通过 Git 来源注册描述集 (ADR-29 废止手动 POST /api/proto-schemas 上传，改由测试助手工装并绑定至当前产品)
+	// 6. 通过 Git 来源注册描述集 (ADR-29 废止手动 POST /api/proto-schemas 上传，改由测试助手工装并绑定至当前产品版本池)
 	pbBytes := buildTestFDS("dophi.risk.v1", "RiskService", "VerifyRisk")
 	decReg, regErr := handlers.GetDecoderRegistry()
 	if regErr != nil {
 		t.Fatalf("获取 DecoderRegistry 失败: %v", regErr)
 	}
-	if _, _, _, uErr := decReg.UploadSchema(decoder.UploadSchemaInput{
-		ProductID:    prod.ID,
-		Name:         "risk_v1.pb",
-		FileName:     "risk_v1.pb",
-		Category:     models.ProtoCategoryBusiness,
-		RawBytes:     pbBytes,
-		AutoActivate: true,
-		SourceType:   models.ProtoSourceGitSync,
-		OperatorID:   admin.ID,
-	}); uErr != nil {
-		t.Fatalf("上传并激活描述集失败: %v", uErr)
+	sc02Ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
+	if err := models.WithPool(db, prod.ID, sc02Ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		_, _, _, uErr := scopedReg.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    prod.ID,
+			Name:         "risk_v1.pb",
+			FileName:     "risk_v1.pb",
+			Category:     models.ProtoCategoryBusiness,
+			RawBytes:     pbBytes,
+			AutoActivate: true,
+			SourceType:   models.ProtoSourceGitSync,
+			OperatorID:   admin.ID,
+		})
+		return uErr
+	}); err != nil {
+		t.Fatalf("上传并激活描述集失败: %v", err)
 	}
+	_ = decReg.ReloadProduct(prod.ID)
 
 	// 6.1 验证 GET /api/arch/proto-services/claimable 能够查到已激活且已被认领的 dophi.risk.v1.RiskService
 	reqClaim := httptest.NewRequest(http.MethodGet, "/api/arch/proto-services/claimable", nil)
@@ -1127,6 +1136,7 @@ func TestDownloadProtoSchemaBinary_Integrity(t *testing.T) {
 
 	prod := models.PlatformArchElement{Identifier: "PROD_DL", NameCn: "下载产品", NameEn: "PROD_DL", Type: models.ArchElemTypeProduct}
 	_ = db.Create(&prod).Error
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
 
 	rawBytes := []byte{0x0a, 0x05, 0x74, 0x65, 0x73, 0x74, 0x2e, 0x70, 0x62, 0x12, 0x34}
 	shaBytes := sha256.Sum256(rawBytes)
@@ -1134,6 +1144,7 @@ func TestDownloadProtoSchemaBinary_Integrity(t *testing.T) {
 
 	schema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       ver.ID,
 		Name:            "demo_download_schema",
 		Version:         1,
 		FileName:        "demo_download.pb",
@@ -1182,9 +1193,11 @@ func TestUpdateOperationIgnorePaths_ValidationAndAudit(t *testing.T) {
 
 	prod := models.PlatformArchElement{Identifier: "PROD_IGN", NameCn: "忽略路径产品", NameEn: "PROD_IGN", Type: models.ArchElemTypeProduct}
 	_ = db.Create(&prod).Error
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
 
 	schema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       ver.ID,
 		Name:            "test_ignore_schema",
 		Version:         1,
 		FileName:        "test.pb",
@@ -1198,6 +1211,7 @@ func TestUpdateOperationIgnorePaths_ValidationAndAudit(t *testing.T) {
 
 	op := models.ProtoOperation{
 		ProductID:       prod.ID,
+		VersionID:       ver.ID,
 		SchemaID:        schema.ID,
 		ProtoFile:       "order.proto",
 		ProtoPackage:    "dophi.order",
@@ -1325,9 +1339,11 @@ func TestGetOperationSchemaTree_SuccessAndNotFound(t *testing.T) {
 
 	prod := models.PlatformArchElement{Identifier: "PROD_TREE", NameCn: "字典树产品", NameEn: "PROD_TREE", Type: models.ArchElemTypeProduct}
 	_ = db.Create(&prod).Error
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
 
 	schema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       ver.ID,
 		Name:            "demo_tree_schema",
 		Version:         1,
 		FileName:        "demo_tree.pb",
@@ -1342,6 +1358,7 @@ func TestGetOperationSchemaTree_SuccessAndNotFound(t *testing.T) {
 
 	op := models.ProtoOperation{
 		ProductID:          prod.ID,
+		VersionID:          ver.ID,
 		SchemaID:           schema.ID,
 		ProtoFile:          "demo/order.proto",
 		ProtoPackage:       "demo.order",
@@ -1396,9 +1413,11 @@ func TestProtoSchemaSummary_BloodlineAndOrphanServices(t *testing.T) {
 
 	prod := models.PlatformArchElement{Identifier: "PROD_SUM", NameCn: "摘要产品", NameEn: "PROD_SUM", Type: models.ArchElemTypeProduct}
 	_ = db.Create(&prod).Error
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
 
 	schema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       ver.ID,
 		Name:            "summary_schema",
 		Version:         1,
 		FileName:        "summary.pb",
@@ -1414,6 +1433,7 @@ func TestProtoSchemaSummary_BloodlineAndOrphanServices(t *testing.T) {
 	// 创建 2 个不同服务的 Operation
 	op1 := models.ProtoOperation{
 		ProductID:    prod.ID,
+		VersionID:    ver.ID,
 		SchemaID:     schema.ID,
 		ProtoFile:    "s1.proto",
 		ProtoPackage: "demo",
@@ -1423,6 +1443,7 @@ func TestProtoSchemaSummary_BloodlineAndOrphanServices(t *testing.T) {
 	}
 	op2 := models.ProtoOperation{
 		ProductID:    prod.ID,
+		VersionID:    ver.ID,
 		SchemaID:     schema.ID,
 		ProtoFile:    "s2.proto",
 		ProtoPackage: "demo",
@@ -2172,53 +2193,40 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	adminUser := createTestUserInDB(t, db, "admin_ledger", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
-	baseV1Bytes := buildTestBaseLibDescriptorBytes(t, true)
-	baseV2Bytes := buildTestBaseLibDescriptorBytes(t, true)
-	orderV1Bytes := buildTestOrderWithBaseDescriptorBytes(t, false)
-	orderV2Bytes := buildTestOrderWithBaseDescriptorBytes(t, true)
+	baseBytes := buildTestBaseLibDescriptorBytes(t, true)
+	orderBytes := buildTestOrderWithBaseDescriptorBytes(t, true)
 
-	// 1. 构造产品与 base v1 (未生效), base v2 (生效), order v1 (生效), order v2 (草稿)
+	// 1. 构造产品、默认契约池版本及单版本终态记录 base / order (uk_contract_schema_current)
 	prod := models.PlatformArchElement{Identifier: "PROD_LEDGER", NameCn: "台账产品", NameEn: "PROD_LEDGER", Type: models.ArchElemTypeProduct}
 	_ = db.Create(&prod).Error
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
 
-	baseV1 := models.ProtoSchema{
+	baseSchema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       ver.ID,
 		Name:            "base",
 		Version:         1,
 		Category:        models.ProtoCategoryBaseLib,
 		SourceType:      models.ProtoSourceGitSync,
-		FileName:        "base_v1.pb",
+		FileName:        "base.pb",
 		FileSHA256:      "sha_base_v1",
-		FileSize:        len(baseV1Bytes),
-		DescriptorBytes: baseV1Bytes,
-		IsActive:        false,
-		ProtoFiles:      datatypes.JSON(`["common/base.proto"]`),
-		ProtoFileCount:  1,
-	}
-	baseV2 := models.ProtoSchema{
-		ProductID:       prod.ID,
-		Name:            "base",
-		Version:         2,
-		Category:        models.ProtoCategoryBaseLib,
-		SourceType:      models.ProtoSourceGitSync,
-		FileName:        "base_v2.pb",
-		FileSHA256:      "sha_base_v2",
-		FileSize:        len(baseV2Bytes),
-		DescriptorBytes: baseV2Bytes,
+		FileSize:        len(baseBytes),
+		DescriptorBytes: baseBytes,
 		IsActive:        true,
 		ProtoFiles:      datatypes.JSON(`["common/base.proto"]`),
 		ProtoFileCount:  1,
 	}
-	orderV1 := models.ProtoSchema{
+	orderSchema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       ver.ID,
 		Name:            "order",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
 		SourceType:      models.ProtoSourceGitSync,
-		FileName:        "order_v1.pb",
+		FileName:        "order.pb",
 		FileSHA256:      "sha_order_v1",
-		FileSize:        len(orderV1Bytes),
-		DescriptorBytes: orderV1Bytes,
+		FileSize:        len(orderBytes),
+		DescriptorBytes: orderBytes,
 		IsActive:        true,
 		ProtoFiles:      datatypes.JSON(`["order/order.proto"]`),
 		ExternalImports: datatypes.JSON(`["common/base.proto"]`),
@@ -2226,31 +2234,17 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		ServiceCount:    1,
 		OperationCount:  1,
 	}
-	orderV2 := models.ProtoSchema{
-		ProductID:       prod.ID,
-		Name:            "order",
-		Version:         2,
-		Category:        models.ProtoCategoryBusiness,
-		SourceType:      models.ProtoSourceGitSync,
-		FileName:        "order_v2.pb",
-		FileSHA256:      "sha_order_v2",
-		FileSize:        len(orderV2Bytes),
-		DescriptorBytes: orderV2Bytes,
-		IsActive:        false,
-		ProtoFiles:      datatypes.JSON(`["order/order.proto"]`),
-		ExternalImports: datatypes.JSON(`["common/base.proto"]`),
-		ProtoFileCount:  1,
-		ServiceCount:    1,
-		OperationCount:  1,
+	if err := db.Create(&baseSchema).Error; err != nil {
+		t.Fatalf("create baseSchema: %v", err)
 	}
-	_ = db.Create(&baseV1).Error
-	_ = db.Create(&baseV2).Error
-	_ = db.Create(&orderV1).Error
-	_ = db.Create(&orderV2).Error
+	if err := db.Create(&orderSchema).Error; err != nil {
+		t.Fatalf("create orderSchema: %v", err)
+	}
 
 	opOrder := models.ProtoOperation{
 		ProductID:          prod.ID,
-		SchemaID:           orderV1.ID,
+		VersionID:          ver.ID,
+		SchemaID:           orderSchema.ID,
 		ProtoFile:          "order/order.proto",
 		ProtoPackage:       "order",
 		ProtoService:       "OrderService",
@@ -2260,21 +2254,9 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		RspMessageFullName: "order.CreateOrderRsp",
 		IsActive:           true,
 	}
-	_ = db.Create(&opOrder).Error
-
-	opOrder2 := models.ProtoOperation{
-		ProductID:          prod.ID,
-		SchemaID:           orderV2.ID,
-		ProtoFile:          "order/order.proto",
-		ProtoPackage:       "order",
-		ProtoService:       "OrderService",
-		ServiceName:        "order.OrderService",
-		Operation:          "CreateOrder",
-		ReqMessageFullName: "order.CreateOrderReq",
-		RspMessageFullName: "order.CreateOrderRsp",
-		IsActive:           false,
+	if err := db.Create(&opOrder).Error; err != nil {
+		t.Fatalf("create opOrder: %v", err)
 	}
-	_ = db.Create(&opOrder2).Error
 
 	// 重置全局编解码中心（从包含激活 Schema 的数据库重新拉取）
 	reg, err := decoder.NewRegistry(db)
@@ -2293,7 +2275,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	ms := models.ModuleService{ProductID: prod.ID, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "order.OrderService"}
 	_ = db.Create(&ms).Error
 
-	// (A) 测试 GET /api/proto-schemas (默认 latest_only=true)
+	// (A) 测试 GET /api/proto-schemas
 	req := httptest.NewRequest(http.MethodGet, "/api/proto-schemas", nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	w := httptest.NewRecorder()
@@ -2311,7 +2293,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		t.Fatalf("反序列化台账响应失败: %v", err)
 	}
 	if res.Total != 2 || len(res.Items) != 2 {
-		t.Fatalf("latest_only=true 期望返回 2 条代表版本，实际 total=%d, len=%d", res.Total, len(res.Items))
+		t.Fatalf("期望返回 2 条契约池 Schema，实际 total=%d, len=%d", res.Total, len(res.Items))
 	}
 	if res.PoolSummary.ActiveSchemaCount != 2 || res.PoolSummary.ActiveBaseLibCount != 1 {
 		t.Fatalf("PoolSummary 统计不符: %+v", res.PoolSummary)
@@ -2319,12 +2301,12 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 
 	for _, item := range res.Items {
 		if item.Name == "base" {
-			if item.Version != 2 || !item.IsActive || item.VersionCount != 2 {
-				t.Errorf("base 代表版本期望 v2 且 version_count=2, 实际: %+v", item)
+			if item.Version != 1 || !item.IsActive || item.VersionCount != 1 {
+				t.Errorf("base 期望 v1 且 version_count=1, 实际: %+v", item)
 			}
 		} else if item.Name == "order" {
-			if item.Version != 1 || !item.IsActive || item.VersionCount != 2 {
-				t.Errorf("order 代表版本期望 v1(active) 且 version_count=2, 实际: %+v", item)
+			if item.Version != 1 || !item.IsActive || item.VersionCount != 1 {
+				t.Errorf("order 期望 v1(active) 且 version_count=1, 实际: %+v", item)
 			}
 			if item.ClaimedRatio < 0.99 {
 				t.Errorf("order 认领率期望 1.0, 实际: %f", item.ClaimedRatio)
@@ -2335,7 +2317,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		}
 	}
 
-	// (B) 测试 latest_only=false&name=base 拉取完整版本栈
+	// (B) 测试 latest_only=false&name=base 仍返回单池唯一版本
 	req = httptest.NewRequest(http.MethodGet, "/api/proto-schemas?latest_only=false&name=base", nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	w = httptest.NewRecorder()
@@ -2348,13 +2330,13 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		Total int64                               `json:"total"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &resBaseHist)
-	if resBaseHist.Total != 2 {
-		t.Fatalf("base 历史版本数量期望 2，实际: %d", resBaseHist.Total)
+	if resBaseHist.Total != 1 {
+		t.Fatalf("单池仅允许同 name 1 条记录，期望 total=1，实际: %d", resBaseHist.Total)
 	}
 
 	// (C) 测试 PATCH /api/proto-schemas/:id 更新元数据
 	patchBody := `{"description":"订单微服务最新定义","version_tag":"v1.1.0"}`
-	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/proto-schemas/%d", orderV2.ID), strings.NewReader(patchBody))
+	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/proto-schemas/%d", orderSchema.ID), strings.NewReader(patchBody))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
@@ -2363,34 +2345,24 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 		t.Fatalf("PATCH 描述集元数据期望 200，实际: %d (body: %s)", w.Code, w.Body.String())
 	}
 
-	// (D) 测试 POST /api/proto-schemas/:id/deactivate
-	// 先停用 orderV1
-	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/proto-schemas/%d/deactivate", orderV1.ID), nil)
+	// (D) 已退役路由 POST /api/proto-schemas/:id/deactivate 应返回 410 Gone
+	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/proto-schemas/%d/deactivate", orderSchema.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("停用 orderV1 期望 200，实际: %d (body: %s)", w.Code, w.Body.String())
+	if w.Code != http.StatusGone {
+		t.Fatalf("退役路由 deactivate 期望 410 Gone，实际: %d (body: %s)", w.Code, w.Body.String())
 	}
 
-	// 再停用 baseV2
-	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/proto-schemas/%d/deactivate", baseV2.ID), nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("停用 baseV2 期望 200，实际: %d (body: %s)", w.Code, w.Body.String())
-	}
-
-	// (E) 测试 POST /api/proto-schemas/batch-activate 批量激活 [baseV2, orderV2]
-	batchBody := fmt.Sprintf(`{"schema_ids":[%d,%d]}`, baseV2.ID, orderV2.ID)
+	// (E) 已退役路由 POST /api/proto-schemas/batch-activate 应返回 410 Gone
+	batchBody := fmt.Sprintf(`{"schema_ids":[%d,%d]}`, baseSchema.ID, orderSchema.ID)
 	req = httptest.NewRequest(http.MethodPost, "/api/proto-schemas/batch-activate", strings.NewReader(batchBody))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("批量激活期望 200，实际: %d (body: %s)", w.Code, w.Body.String())
+	if w.Code != http.StatusGone {
+		t.Fatalf("退役路由 batch-activate 期望 410 Gone，实际: %d (body: %s)", w.Code, w.Body.String())
 	}
 
 	// (F) 测试 GET /api/proto-schemas/dependencies-graph
@@ -2416,7 +2388,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	if len(graphRes.Nodes) != 2 {
 		t.Fatalf("依赖图节点期望 2，实际: %d", len(graphRes.Nodes))
 	}
-	if len(graphRes.Edges) != 1 || graphRes.Edges[0].FromSchemaID != orderV2.ID || graphRes.Edges[0].ToSchemaID != baseV2.ID {
+	if len(graphRes.Edges) != 1 || graphRes.Edges[0].FromSchemaID != orderSchema.ID || graphRes.Edges[0].ToSchemaID != baseSchema.ID {
 		t.Errorf("依赖图有向边不符合预期: %+v", graphRes.Edges)
 	}
 
@@ -2438,7 +2410,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	}
 
 	// (H) 测试 GET /api/proto-schemas/:id/download 安全头
-	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/proto-schemas/%d/download", baseV2.ID), nil)
+	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/proto-schemas/%d/download", baseSchema.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -2451,7 +2423,7 @@ func TestProtoSchemaLedgerAPI_LatestOnlyGrouping_BatchActivate_Deactivate_GraphA
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("期望 Cache-Control: no-store，实际为 %q", w.Header().Get("Cache-Control"))
 	}
-	if !strings.Contains(w.Header().Get("Content-Disposition"), "attachment; filename=\"base_v2.pb\"") {
+	if !strings.Contains(w.Header().Get("Content-Disposition"), "attachment; filename=\"base.pb\"") {
 		t.Errorf("Content-Disposition 响应头不符: %q", w.Header().Get("Content-Disposition"))
 	}
 }
@@ -2464,9 +2436,11 @@ func TestListProtoServices_ServiceLevelPagination_SourceSchemaBadge_AndUnclaimed
 
 	prod := models.PlatformArchElement{Identifier: "PROD_SVC_LIST", NameCn: "服务目录产品", NameEn: "PROD_SVC_LIST", Type: models.ArchElemTypeProduct}
 	_ = db.Create(&prod).Error
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
 
 	schema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       ver.ID,
 		Name:            "svc_schema",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -2486,6 +2460,7 @@ func TestListProtoServices_ServiceLevelPagination_SourceSchemaBadge_AndUnclaimed
 		for i := 1; i <= 3; i++ {
 			op := models.ProtoOperation{
 				ProductID:          prod.ID,
+				VersionID:          ver.ID,
 				SchemaID:           schema.ID,
 				ProtoFile:          "test/service.proto",
 				ProtoPackage:       "test",

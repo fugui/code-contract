@@ -21,12 +21,36 @@ func TestADR29ModelsConstraintsAndAllowedSources(t *testing.T) {
 	}
 
 	db := setupContractModelTestDB(t)
+	tree, verPool := seedModelDefaultPool(t, db, "ADR29_PIPE")
+	pid := tree.Product.ID
+	repo := GitRepo{
+		ProductID:      &pid,
+		VersionID:      verPool.ID,
+		PlatformRepoID: 1,
+		Name:           "adr29-repo",
+		RepoURL:        "https://git.local/adr29.git",
+	}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatalf("创建 GitRepo 失败: %v", err)
+	}
+	bundle := GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        verPool.ID,
+		GitRepoID:        repo.ID,
+		BundleName:       "trade",
+		TargetSchemaName: "trade-order",
+	}
+	if err := db.Create(&bundle).Error; err != nil {
+		t.Fatalf("创建 GitProtoBundle 失败: %v", err)
+	}
 
 	// 验证 R3_AUTO 写入 contract_proto_import_owners
 	owner := ProtoImportOwner{
+		ProductID:      pid,
+		VersionID:      verPool.ID,
 		LogicalPath:    "trade/order.proto",
-		OwnerGitRepoID: 1,
-		OwnerBundleID:  10,
+		OwnerGitRepoID: repo.ID,
+		OwnerBundleID:  bundle.ID,
 		Source:         ImportOwnerSourceR3Auto,
 		UpdatedBy:      "pool_reconciler",
 	}
@@ -36,6 +60,8 @@ func TestADR29ModelsConstraintsAndAllowedSources(t *testing.T) {
 
 	// 验证 GIT_PIPELINE 写入 contract_proto_schemas
 	sc := ProtoSchema{
+		ProductID:          pid,
+		VersionID:          verPool.ID,
 		Name:               "trade-order",
 		Version:            1,
 		Category:           ProtoCategoryBusiness,
@@ -52,6 +78,8 @@ func TestADR29ModelsConstraintsAndAllowedSources(t *testing.T) {
 
 	// 验证 ProtoPublishRun 与 ProtoPipelineRun 表与约束
 	pubRun := ProtoPublishRun{
+		ProductID:          pid,
+		VersionID:          verPool.ID,
 		PoolReconcileRunID: 1,
 		PublishMode:        PublishModeAuto,
 		Status:             PublishRunStatusCompleted,
@@ -63,6 +91,8 @@ func TestADR29ModelsConstraintsAndAllowedSources(t *testing.T) {
 		t.Fatalf("创建 ProtoPublishRun 失败: %v", err)
 	}
 	if err := db.Create(&ProtoPublishRun{
+		ProductID:          pid,
+		VersionID:          verPool.ID,
 		PoolReconcileRunID: 1,
 		PublishMode:        "BAD_MODE",
 		Status:             PublishRunStatusCompleted,
@@ -72,6 +102,8 @@ func TestADR29ModelsConstraintsAndAllowedSources(t *testing.T) {
 	}
 
 	pipeRun := ProtoPipelineRun{
+		ProductID:     pid,
+		VersionID:     verPool.ID,
 		FromStage:     PipelineStageCollectNormalize,
 		CurrentStage:  PipelineStagePublish,
 		Status:        PipelineRunStatusCompleted,
@@ -83,6 +115,8 @@ func TestADR29ModelsConstraintsAndAllowedSources(t *testing.T) {
 		t.Fatalf("创建 ProtoPipelineRun 失败: %v", err)
 	}
 	if err := db.Create(&ProtoPipelineRun{
+		ProductID:     pid,
+		VersionID:     verPool.ID,
 		FromStage:     "UNKNOWN",
 		CurrentStage:  "UNKNOWN",
 		Status:        PipelineRunStatusRunning,

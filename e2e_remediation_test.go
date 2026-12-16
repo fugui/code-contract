@@ -24,6 +24,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
@@ -89,34 +90,48 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	}
 	pidA, subA := treeA.Product.ID, treeA.Subsystem.ID
 	pidB, subB := treeB.Product.ID, treeB.Subsystem.ID
+	verA := testutil.EnsureDefaultVersion(t, db, pidA)
+	verB := testutil.EnsureDefaultVersion(t, db, pidB)
 
 	repoA := models.GitRepo{
-		ProductID: &pidA, SubsystemElementID: &subA, PlatformRepoID: 5001,
+		VersionID: verA.ID, ProductID: &pidA, SubsystemElementID: &subA, PlatformRepoID: 5001,
 		SubsystemSlug: "sub-a", Name: "order-svc", RepoURL: "https://git.example.internal/a/order-svc.git",
 		DefaultBranch: "main", LastSyncCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SyncEnabled: true,
 	}
 	repoUnassigned := models.GitRepo{
-		ProductID: &pidA, SubsystemElementID: nil, PlatformRepoID: 5002,
+		VersionID: verA.ID, ProductID: &pidA, SubsystemElementID: nil, PlatformRepoID: 5002,
 		SubsystemSlug: "_unassigned", Name: "unassigned-svc", RepoURL: "https://git.example.internal/a/unassigned-svc.git",
 		DefaultBranch: "main", LastSyncCommit: "cccccccccccccccccccccccccccccccccccccccc", SyncEnabled: true,
 	}
 	repoB := models.GitRepo{
-		ProductID: &pidB, SubsystemElementID: &subB, PlatformRepoID: 5003,
+		VersionID: verB.ID, ProductID: &pidB, SubsystemElementID: &subB, PlatformRepoID: 5003,
 		SubsystemSlug: "sub-b", Name: "pay-svc", RepoURL: "https://git.example.internal/b/pay-svc.git",
 		DefaultBranch: "main", LastSyncCommit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", SyncEnabled: true,
 	}
-	db.Create(&repoA)
-	db.Create(&repoUnassigned)
-	db.Create(&repoB)
+	if err := db.Create(&repoA).Error; err != nil {
+		t.Fatalf("创建 repoA 失败: %v", err)
+	}
+	if err := db.Create(&repoUnassigned).Error; err != nil {
+		t.Fatalf("创建 repoUnassigned 失败: %v", err)
+	}
+	if err := db.Create(&repoB).Error; err != nil {
+		t.Fatalf("创建 repoB 失败: %v", err)
+	}
 
 	testutil.BindGovernanceRepo(t, db, repoA, treeA.Module.ID)
 	testutil.BindGovernanceRepo(t, db, repoB, treeB.Module.ID)
-	bA := models.GitProtoBundle{ProductID: pidA, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "order-svc"}
-	bU := models.GitProtoBundle{ProductID: pidA, GitRepoID: repoUnassigned.ID, BundleName: "default", TargetSchemaName: "unassigned-svc"}
-	bB := models.GitProtoBundle{ProductID: pidB, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "pay-svc"}
-	db.Create(&bA)
-	db.Create(&bU)
-	db.Create(&bB)
+	bA := models.GitProtoBundle{VersionID: verA.ID, ProductID: pidA, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "order-svc"}
+	bU := models.GitProtoBundle{VersionID: verA.ID, ProductID: pidA, GitRepoID: repoUnassigned.ID, BundleName: "default", TargetSchemaName: "unassigned-svc"}
+	bB := models.GitProtoBundle{VersionID: verB.ID, ProductID: pidB, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "pay-svc"}
+	if err := db.Create(&bA).Error; err != nil {
+		t.Fatalf("创建 bA 失败: %v", err)
+	}
+	if err := db.Create(&bU).Error; err != nil {
+		t.Fatalf("创建 bU 失败: %v", err)
+	}
+	if err := db.Create(&bB).Error; err != nil {
+		t.Fatalf("创建 bB 失败: %v", err)
+	}
 
 	db.Create(&models.ProtoFile{GitRepoID: repoA.ID, BundleID: bA.ID, TargetSchemaName: "order-svc", FilePath: "OrderMsg.proto", RepoFilePath: "OrderMsg.proto"})
 	db.Create(&models.ProtoFile{GitRepoID: repoUnassigned.ID, BundleID: bU.ID, TargetSchemaName: "unassigned-svc", FilePath: "UnassignedMsg.proto", RepoFilePath: "UnassignedMsg.proto"})
@@ -124,14 +139,18 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 
 	// OrderMsg.proto 同时触发 REM-L1-001 (BOM) + REM-L1-002 (CRLF) + REM-L1-003 (缺失 syntax)
 	origOrderBytes := []byte("\xEF\xBB\xBFpackage po.order.core;\r\n// 订单消息\r\nmessage Order { optional int32 id = 1; }\r\n")
-	writeRaw := func(pid uint, sub, repoName, rel string, data []byte) {
-		p := filepath.Join(config.AppConfig.Storage.GetProductProtosDir(pid), "raw", sub, repoName, rel)
-		_ = os.MkdirAll(filepath.Dir(p), 0755)
-		_ = os.WriteFile(p, data, 0644)
+	writeRaw := func(pid, vid uint, sub, repoName, rel string, data []byte) {
+		p := filepath.Join(config.AppConfig.Storage.GetVersionProtosDir(pid, vid), "raw", sub, repoName, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatalf("创建目录失败 %s: %v", filepath.Dir(p), err)
+		}
+		if err := os.WriteFile(p, data, 0644); err != nil {
+			t.Fatalf("写入文件失败 %s: %v", p, err)
+		}
 	}
-	writeRaw(pidA, "sub-a", "order-svc", "OrderMsg.proto", origOrderBytes)
-	writeRaw(pidA, "_unassigned", "unassigned-svc", "UnassignedMsg.proto", origOrderBytes)
-	writeRaw(pidB, "sub-b", "pay-svc", "PayMsg.proto", []byte("package po.pay.core;\r\n// 支付消息\r\nmessage Pay { optional int32 id = 1; }\r\n"))
+	writeRaw(pidA, verA.ID, "sub-a", "order-svc", "OrderMsg.proto", origOrderBytes)
+	writeRaw(pidA, verA.ID, "_unassigned", "unassigned-svc", "UnassignedMsg.proto", origOrderBytes)
+	writeRaw(pidB, verB.ID, "sub-b", "pay-svc", "PayMsg.proto", []byte("package po.pay.core;\r\n// 支付消息\r\nmessage Pay { optional int32 id = 1; }\r\n"))
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -334,14 +353,19 @@ func TestE2E_SC38_ProtoSourceRemediation_PlanApproveApplyVerify(t *testing.T) {
 	}
 
 	// 6. 将仓库源码同步更新为已修复版本后再次 force_refresh 生成计划 -> 被豁免的 CRLF (002) 不再重复生成建议
-	writeRaw(pidA, "sub-a", "order-svc", "OrderMsg.proto", patchedBytes)
+	writeRaw(pidA, verA.ID, "sub-a", "order-svc", "OrderMsg.proto", patchedBytes)
 	db.Model(&models.GitRepo{}).Where("id = ?", repoA.ID).Update("last_sync_commit", mergeCommit)
-	reGen, err := remediation.GeneratePlans(context.Background(), db, remediation.GenerateRequest{
-		ProductID:    pidA,
-		Wave:         models.RemediationWave1,
-		GitRepoIDs:   []uint64{repoA.ID},
-		ForceRefresh: true,
-		Config:       &config.AppConfig,
+	var reGen *remediation.GenerateResult
+	err = models.WithPool(db, pidA, verA.ID, func(tx *gorm.DB) error {
+		var genErr error
+		reGen, genErr = remediation.GeneratePlans(context.Background(), tx, remediation.GenerateRequest{
+			ProductID:    pidA,
+			Wave:         models.RemediationWave1,
+			GitRepoIDs:   []uint64{repoA.ID},
+			ForceRefresh: true,
+			Config:       &config.AppConfig,
+		})
+		return genErr
 	})
 	if err != nil {
 		t.Fatalf("重生成计划失败: %v", err)
@@ -381,6 +405,7 @@ func TestE2E_GeneratePlans_AfterAlignPlatformRepositories(t *testing.T) {
 	}
 	pid := tree.Product.ID
 	subID := tree.Subsystem.ID
+	ver := testutil.EnsureDefaultVersion(t, db, pid)
 
 	// 1. 往平台 repositories 插入 4 个活跃仓：
 	//    - repo1: 绑定子系统，含 L1 违规 proto
@@ -425,10 +450,14 @@ func TestE2E_GeneratePlans_AfterAlignPlatformRepositories(t *testing.T) {
 	db.Model(&models.GitRepo{}).Where("id = ?", grDirty.ID).Update("last_sync_commit", "1111111111111111111111111111111111111111")
 	db.Model(&models.GitRepo{}).Where("id = ?", grClean.ID).Update("last_sync_commit", "2222222222222222222222222222222222222222")
 
-	bDirty := models.GitProtoBundle{ProductID: pid, GitRepoID: grDirty.ID, BundleName: "default", TargetSchemaName: "e2e-dirty-repo"}
-	bClean := models.GitProtoBundle{ProductID: pid, GitRepoID: grClean.ID, BundleName: "default", TargetSchemaName: "e2e-clean-repo"}
-	db.Create(&bDirty)
-	db.Create(&bClean)
+	bDirty := models.GitProtoBundle{VersionID: ver.ID, ProductID: pid, GitRepoID: grDirty.ID, BundleName: "default", TargetSchemaName: "e2e-dirty-repo"}
+	bClean := models.GitProtoBundle{VersionID: ver.ID, ProductID: pid, GitRepoID: grClean.ID, BundleName: "default", TargetSchemaName: "e2e-clean-repo"}
+	if err := db.Create(&bDirty).Error; err != nil {
+		t.Fatalf("创建 bDirty 失败: %v", err)
+	}
+	if err := db.Create(&bClean).Error; err != nil {
+		t.Fatalf("创建 bClean 失败: %v", err)
+	}
 
 	pfDirty := models.ProtoFile{
 		GitRepoID: grDirty.ID, BundleID: bDirty.ID, TargetSchemaName: "e2e-dirty-repo",

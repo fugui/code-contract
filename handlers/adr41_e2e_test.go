@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,7 +21,6 @@ import (
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/recorder"
-	"code-contract/internal/server/versions"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -67,10 +65,7 @@ func TestSC46_ProductContractPools(t *testing.T) {
 	oldStorage := config.AppConfig.Storage
 	t.Cleanup(func() { config.AppConfig.Storage = oldStorage })
 	config.AppConfig.Storage = st
-	must(versions.RunUpgrade(db, "check", io.Discard))
-	must(versions.RunUpgrade(db, "rehearse", io.Discard))
-	must(versions.RunUpgrade(db, "apply", io.Discard))
-	must(gitclient.RecoverUpgradedPools(ctx, db, st))
+	must(gitclient.RecoverVersionPools(ctx, db, st))
 	call := func(method, path string, body any, want int) []byte {
 		t.Helper()
 		w := doProdReq(r, method, "/api/"+path, token, pid, body)
@@ -248,7 +243,7 @@ func TestSC46_ProductContractPools(t *testing.T) {
 	// 模拟进程重启，验证目录与解码器均由当前数据库重建。
 	dir := st.GetVersionProtosDir(pid, dev.ID)
 	must(os.Remove(dir))
-	must(gitclient.RecoverUpgradedPools(ctx, db, st))
+	must(gitclient.RecoverVersionPools(ctx, db, st))
 	must(gitclient.CheckVersionDir(st, dev))
 	recovered, err := decoder.LoadVersion(db, pid, dev.ID)
 	must(err)

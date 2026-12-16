@@ -22,7 +22,6 @@ const (
 var (
 	ErrPoolBusy        = errors.New("版本仍有显式绑定或运行中的任务")
 	ErrVersionConflict = errors.New("版本状态冲突，产品必须保留一个活跃默认版本")
-	ErrUnknownSource   = errors.New("无法确认生效契约的对应源码，请核对或重新采集")
 	ErrInvalidVersion  = errors.New("版本编码、名称或引用策略无效")
 )
 
@@ -79,23 +78,10 @@ func WithProductLock(db *gorm.DB, pid uint, fn func(*gorm.DB) error) error {
 	})
 }
 
-func actualBranch(repo GitRepo) string {
-	for _, branch := range []string{repo.ResolvedBranch, repo.DefaultBranch} {
-		if s := strings.TrimSpace(branch); s != "" {
-			return s
-		}
-	}
-	return "main"
-}
-
-// initDefaultVersion 要求持有产品锁。以现有仓最常用的分支为目标，同票按名称排序。
+// initDefaultVersion 要求持有产品锁。以产品树仓最常用的平台分支为目标，同票按名称排序。
 func initDefaultVersion(tx *gorm.DB, pid uint) (ProductVersion, error) {
 	var v ProductVersion
 	if err := tx.Where("product_id=? AND is_default", pid).Take(&v).Error; err == nil || !errors.Is(err, gorm.ErrRecordNotFound) {
-		return v, err
-	}
-	var repos []GitRepo
-	if err := tx.Where("product_id=? AND COALESCE(version_id,0)=0 AND platform_repo_id<>?", pid, SystemSharedBasePlatformRepoID).Order("platform_repo_id").Find(&repos).Error; err != nil {
 		return v, err
 	}
 	scope, err := LoadProductRepositories(tx, pid)
@@ -103,16 +89,9 @@ func initDefaultVersion(tx *gorm.DB, pid uint) (ProductVersion, error) {
 		return v, err
 	}
 	counts := map[string]int{}
-	for _, repo := range repos {
-		if _, ok := scope[repo.PlatformRepoID]; ok {
-			counts[actualBranch(repo)]++
-		}
-	}
-	if len(counts) == 0 {
-		for _, r := range scope {
-			if b := strings.TrimSpace(r.Branch); b != "" {
-				counts[b]++
-			}
+	for _, r := range scope {
+		if b := strings.TrimSpace(r.Branch); b != "" {
+			counts[b]++
 		}
 	}
 	branches := make([]string, 0, len(counts))
@@ -131,15 +110,6 @@ func initDefaultVersion(tx *gorm.DB, pid uint) (ProductVersion, error) {
 	v = ProductVersion{ProductID: pid, VersionCode: "DEFAULT", Name: "默认版本", Status: VersionActive, TargetBranch: target, FallbackBranches: []string{}, IsDefault: true}
 	if err := tx.Create(&v).Error; err != nil {
 		return v, err
-	}
-	for _, repo := range repos {
-		if _, ok := scope[repo.PlatformRepoID]; !ok || actualBranch(repo) == target {
-			continue
-		}
-		o := VersionRepoOverride{ProductID: pid, VersionID: v.ID, PlatformRepoID: repo.PlatformRepoID, Enabled: true, RefType: RefBranch, BranchOrTag: actualBranch(repo)}
-		if err := tx.Create(&o).Error; err != nil {
-			return v, err
-		}
 	}
 	return v, nil
 }
@@ -182,7 +152,7 @@ func preparePoolIndexes(db *gorm.DB) error {
 
 func ensureProductVersionConstraints(db *gorm.DB) error {
 	for _, stmt := range []string{
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_platform ON contract_git_repos (COALESCE(product_id, 0), version_id, platform_repo_id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_pool_platform_coalesce ON contract_git_repos (COALESCE(product_id, 0), version_id, platform_repo_id)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_git_repo_name ON contract_git_repos (COALESCE(product_id, 0), version_id, name)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_proto_active_name ON contract_proto_schemas (product_id,version_id, name) WHERE is_active = true;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_active_proto_op ON contract_proto_operations (product_id,version_id, service_name, operation) WHERE is_active = true;`,

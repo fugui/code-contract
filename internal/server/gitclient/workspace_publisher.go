@@ -953,14 +953,7 @@ func PublishWorkspaceBundles(
 			autoDeactivatedAll = appendUniqueUint64(autoDeactivatedAll, postDeact...)
 		}
 		details.AutoDeactivatedIDs = autoDeactivatedAll
-		prodCopy := opts.ProductID
-		go func() {
-			corrCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			if _, cErr := topology.CorrelateCatalogServicesForProduct(corrCtx, db, prodCopy, nil); cErr != nil {
-				log.Printf("[WorkspacePublisher] 异步刷新统一目录撮合失败: %v", cErr)
-			}
-		}()
+		correlateCatalogServicesAfterPublish(ctx, db, opts.ProductID)
 	}
 
 	for _, bid := range targetBundleIDs {
@@ -1044,6 +1037,7 @@ func ApproveBreakingSchemas(
 
 	lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
 		ProductID: pubRun.ProductID,
+		VersionID: pubRun.VersionID,
 		JobType:   "APPROVE_BREAKING",
 		JobID:     runID,
 		Holder:    strings.TrimSpace(operatorName),
@@ -1112,12 +1106,7 @@ func ApproveBreakingSchemas(
 			log.Printf("[ApproveBreaking] 自动补发下游失败: %v", dErr)
 		}
 	} else {
-		prodCopy := pubRun.ProductID
-		go func() {
-			corrCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			_, _ = topology.CorrelateCatalogServicesForProduct(corrCtx, db, prodCopy, nil)
-		}()
+		correlateCatalogServicesAfterPublish(ctx, db, pubRun.ProductID)
 	}
 
 	return &ApproveBreakingResult{
@@ -1157,6 +1146,7 @@ func ConfirmPreviewPublishRun(
 
 	lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
 		ProductID: pubRun.ProductID,
+		VersionID: pubRun.VersionID,
 		JobType:   "CONFIRM_PREVIEW",
 		JobID:     runID,
 		Holder:    strings.TrimSpace(operatorName),
@@ -1242,12 +1232,7 @@ func ConfirmPreviewPublishRun(
 			deactIDs = appendUniqueUint64(deactIDs, post...)
 		}
 		details.AutoDeactivatedIDs = appendUniqueUint64(details.AutoDeactivatedIDs, deactIDs...)
-		prodCopy := pubRun.ProductID
-		go func() {
-			corrCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			_, _ = topology.CorrelateCatalogServicesForProduct(corrCtx, db, prodCopy, nil)
-		}()
+		correlateCatalogServicesAfterPublish(ctx, db, pubRun.ProductID)
 	}
 
 	if len(observedBySchema) > 0 {
@@ -1455,4 +1440,24 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// correlateCatalogServicesAfterPublish 在事务/池上下文中同步刷新目录撮合，避免并发复用 *sql.Tx；非池连接下保留异步刷新。
+func correlateCatalogServicesAfterPublish(ctx context.Context, db *gorm.DB, productID uint) {
+	if db == nil {
+		return
+	}
+	if models.PoolID(db) != 0 {
+		if _, cErr := topology.CorrelateCatalogServicesForProduct(ctx, db, productID, nil); cErr != nil {
+			log.Printf("[WorkspacePublisher] 同步刷新统一目录撮合失败: %v", cErr)
+		}
+		return
+	}
+	go func() {
+		corrCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if _, cErr := topology.CorrelateCatalogServicesForProduct(corrCtx, db, productID, nil); cErr != nil {
+			log.Printf("[WorkspacePublisher] 异步刷新统一目录撮合失败: %v", cErr)
+		}
+	}()
 }

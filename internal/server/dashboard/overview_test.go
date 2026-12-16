@@ -41,8 +41,10 @@ func TestGetOverview_ShortNameClaimRatioAndSubsystemNoDoubleCount_G13(t *testing
 	_, _ = models.EnsureArchProfile(db, prod.ID, modPayA, 1)
 	_, _ = models.EnsureArchProfile(db, prod.ID, modPayB, 1)
 
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	schema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       verPool.ID,
 		Name:            "ov_g13_pb",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -52,8 +54,8 @@ func TestGetOverview_ShortNameClaimRatioAndSubsystemNoDoubleCount_G13(t *testing
 		IsActive:        true,
 	}
 	_ = db.Create(&schema).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "demo.order.OrderService", ProtoPackage: "demo.order", ProtoService: "OrderService", Operation: "Create", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "demo.order.OrderService", ProtoPackage: "demo.order", ProtoService: "OrderService", Operation: "Create", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
 
 	contract := models.ServiceContract{ProductID: prod.ID, ServiceName: "demo.payment.PaymentService", DefinerElementID: modLib.ID, ProvideMode: models.ContractProvideModeMultiImpl}
 	_ = db.Create(&contract).Error
@@ -124,17 +126,19 @@ func TestGetOverview_RemediationConvergence_ProductIsolation_AndUnchangedHealthS
 	}
 	pidA, subA := treeA.Product.ID, treeA.Subsystem.ID
 	pidB, subB := treeB.Product.ID, treeB.Subsystem.ID
+	verA := testutil.EnsureDefaultVersion(t, db, pidA)
+	verB := testutil.EnsureDefaultVersion(t, db, pidB)
 
 	repoA1 := models.GitRepo{
-		ProductID: &pidA, SubsystemElementID: &subA, PlatformRepoID: 8001,
+		ProductID: &pidA, VersionID: verA.ID, SubsystemElementID: &subA, PlatformRepoID: 8001,
 		Name: "rem-svc-a1", RepoURL: "https://git.example.internal/a/1.git",
 	}
 	repoA2 := models.GitRepo{
-		ProductID: &pidA, SubsystemElementID: &subA, PlatformRepoID: 8002,
+		ProductID: &pidA, VersionID: verA.ID, SubsystemElementID: &subA, PlatformRepoID: 8002,
 		Name: "rem-svc-a2", RepoURL: "https://git.example.internal/a/2.git",
 	}
 	repoB1 := models.GitRepo{
-		ProductID: &pidB, SubsystemElementID: &subB, PlatformRepoID: 8003,
+		ProductID: &pidB, VersionID: verB.ID, SubsystemElementID: &subB, PlatformRepoID: 8003,
 		Name: "rem-svc-b1", RepoURL: "https://git.example.internal/b/1.git",
 	}
 	db.Create(&repoA1)
@@ -146,24 +150,24 @@ func TestGetOverview_RemediationConvergence_ProductIsolation_AndUnchangedHealthS
 
 	// repoA1: 已被替代 v1 + 已核销 v2 (2/2 核销)
 	db.Create(&models.RemediationPlan{
-		ProductID: pidA, SubsystemElementID: &subA, PlanID: "remp_dash_a1_v1", GitRepoID: repoA1.ID,
+		ProductID: pidA, VersionID: verA.ID, SubsystemElementID: &subA, PlanID: "remp_dash_a1_v1", GitRepoID: repoA1.ID,
 		RepoName: "rem-svc-a1", PlanVersion: 1, Wave: "WAVE_1", Status: models.RemediationStatusSuperseded,
 		L1Count: 5, ApprovedAutoFixCount: 5, VerifiedCount: 0, GeneratedAt: now, ExpiresAt: exp,
 	})
 	db.Create(&models.RemediationPlan{
-		ProductID: pidA, SubsystemElementID: &subA, PlanID: "remp_dash_a1_v2", GitRepoID: repoA1.ID,
+		ProductID: pidA, VersionID: verA.ID, SubsystemElementID: &subA, PlanID: "remp_dash_a1_v2", GitRepoID: repoA1.ID,
 		RepoName: "rem-svc-a1", PlanVersion: 2, Wave: "WAVE_1", Status: models.RemediationStatusVerified,
 		L1Count: 2, ApprovedAutoFixCount: 2, VerifiedCount: 2, GeneratedAt: now, ExpiresAt: exp,
 	})
 	// repoA2: 已批准待合入 (2 项待核销)
 	db.Create(&models.RemediationPlan{
-		ProductID: pidA, SubsystemElementID: &subA, PlanID: "remp_dash_a2_v1", GitRepoID: repoA2.ID,
+		ProductID: pidA, VersionID: verA.ID, SubsystemElementID: &subA, PlanID: "remp_dash_a2_v1", GitRepoID: repoA2.ID,
 		RepoName: "rem-svc-a2", PlanVersion: 1, Wave: "WAVE_1", Status: models.RemediationStatusApproved,
 		L1Count: 2, ApprovedAutoFixCount: 2, VerifiedCount: 0, GeneratedAt: now, ExpiresAt: exp,
 	})
 	// repoB1: 另一产品待审阅（不得混入产品 A）
 	db.Create(&models.RemediationPlan{
-		ProductID: pidB, SubsystemElementID: &subB, PlanID: "remp_dash_b1_v1", GitRepoID: repoB1.ID,
+		ProductID: pidB, VersionID: verB.ID, SubsystemElementID: &subB, PlanID: "remp_dash_b1_v1", GitRepoID: repoB1.ID,
 		RepoName: "rem-svc-b1", PlanVersion: 1, Wave: "WAVE_1", Status: models.RemediationStatusDraft,
 		L1Count: 4, ApprovedAutoFixCount: 0, VerifiedCount: 0, GeneratedAt: now, ExpiresAt: exp,
 	})
@@ -205,11 +209,12 @@ func TestDashboardOverview_DesignCoverageMetrics_ADR38(t *testing.T) {
 	_ = db.Create(&mod).Error
 
 	pid := prod.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pid)
 	subID := sub.ID
 	modID := mod.ID
-	repo := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "dash-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/dash.git", PlatformRepoID: 6401, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	repo := models.GitRepo{ProductID: &pid, VersionID: verPool.ID, SubsystemElementID: &subID, Name: "dash-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/dash.git", PlatformRepoID: 6401, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
 	_ = db.Create(&repo).Error
-	bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "dash-s1"}
+	bundle := models.GitProtoBundle{ProductID: pid, VersionID: verPool.ID, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "dash-s1"}
 	_ = db.Create(&bundle).Error
 
 	_ = db.Create(&models.ProtoFile{
@@ -221,10 +226,10 @@ func TestDashboardOverview_DesignCoverageMetrics_ADR38(t *testing.T) {
 		FilePath: "b/b.proto", OwnerElementID: nil, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedSubsystemFallback,
 	}).Error
 
-	sc := models.ProtoSchema{ProductID: pid, Name: "dash-s1", Version: 1, GitRepoID: &repo.ID, SourceBundleID: &bundle.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "dash.pb", FileSize: 64, DescriptorBytes: []byte{1}, IsActive: true}
+	sc := models.ProtoSchema{ProductID: pid, VersionID: verPool.ID, Name: "dash-s1", Version: 1, GitRepoID: &repo.ID, SourceBundleID: &bundle.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "dash.pb", FileSize: 64, DescriptorBytes: []byte{1}, IsActive: true}
 	_ = db.Create(&sc).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: pid, SchemaID: sc.ID, ProtoFile: "a/a.proto", ServiceName: "a.v1.SvcA", ProtoPackage: "a.v1", ProtoService: "SvcA", Operation: "Op", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: pid, SchemaID: sc.ID, ProtoFile: "b/b.proto", ServiceName: "b.v1.SvcB", ProtoPackage: "b.v1", ProtoService: "SvcB", Operation: "Op", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: pid, VersionID: verPool.ID, SchemaID: sc.ID, ProtoFile: "a/a.proto", ServiceName: "a.v1.SvcA", ProtoPackage: "a.v1", ProtoService: "SvcA", Operation: "Op", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: pid, VersionID: verPool.ID, SchemaID: sc.ID, ProtoFile: "b/b.proto", ServiceName: "b.v1.SvcB", ProtoPackage: "b.v1", ProtoService: "SvcB", Operation: "Op", IsActive: true}).Error
 
 	ov, err := GetOverviewForProduct(context.Background(), db, pid, nil)
 	if err != nil {

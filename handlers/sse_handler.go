@@ -87,6 +87,11 @@ func (b *SSEBroker) SubscribeForUserAndProduct(userID, productID uint) (uint64, 
 	return b.ensureCore().SubscribeForUserAndProduct(userID, productID)
 }
 
+// SubscribeForPool 注册绑定指定认证用户、产品域与契约版本池的 SSE 订阅客户端
+func (b *SSEBroker) SubscribeForPool(userID, productID, versionID uint) (uint64, <-chan SSEEvent) {
+	return b.ensureCore().SubscribeForPool(userID, productID, versionID)
+}
+
 // Unsubscribe 注销订阅客户端
 func (b *SSEBroker) Unsubscribe(id uint64) {
 	if b == nil {
@@ -460,19 +465,12 @@ func HandleEventsSSE(c *gin.Context) {
 	}
 	if productID > 0 && broker.db != nil {
 		db := broker.db.WithContext(c.Request.Context())
-		ready, err := models.PoolWritesReady(db)
+		v, err := models.ResolveProductVersion(db, productID, versionID, false)
 		if err != nil {
 			versionError(c, err)
 			return
 		}
-		if ready || versionID != 0 {
-			v, err := models.ResolveProductVersion(db, productID, versionID, false)
-			if err != nil {
-				versionError(c, err)
-				return
-			}
-			versionID = v.ID
-		}
+		versionID = v.ID
 	}
 
 	var filterSessionID uint64

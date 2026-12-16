@@ -166,6 +166,15 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "admin_eval_1", config.AdminRole)
 
+	tree, _ := testutil.SeedDefaultPool(t, db, "GATE_VIOL")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "gate_viol_order", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package com.demo; message Req {} message Rsp {} service OrderService { rpc CreateOrder (Req) returns (Rsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
+
 	// 1. 生成 CI 机器凭据
 	reqRotate := httptest.NewRequest(http.MethodPost, "/api/admin/ci-token/rotate", bytes.NewReader([]byte("{}")))
 	reqRotate.Header.Set("Authorization", "Bearer "+adminToken)
@@ -178,14 +187,15 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	ciToken := rot.CIToken
 
 	// 2. 初始化标准架构进程与功能模块 (ADR-36: PlatformArchElement + ModuleProcessBinding)
-	subsys := models.PlatformArchElement{Identifier: "SUB_ORDER_1", NameCn: "Order Subsys", NameEn: "SUB_ORDER_1", Type: models.ArchElemTypeSubsystem}
+	subsys := models.PlatformArchElement{Identifier: "SUB_ORDER_1", NameCn: "Order Subsys", NameEn: "SUB_ORDER_1", Type: models.ArchElemTypeSubsystem, ParentID: &pid}
 	db.Create(&subsys)
 	fg := models.PlatformArchElement{Identifier: "FG_ORDER_1", NameCn: "Order FG", NameEn: "FG_ORDER_1", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	db.Create(&fg)
 
-	grp := models.ArchProcessGroup{Code: "GRP_ORDER_1", Name: "Order Group"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_ORDER_1", Name: "Order Group"}
 	db.Create(&grp)
 	archProc := models.ArchProcess{
+		ProductID:         pid,
 		Code:              "sut-order-viol",
 		Name:              "订单服务进程-架构漂移",
 		GroupID:           models.Uint64Ptr(grp.ID),
@@ -202,6 +212,7 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	}
 	db.Create(&mod)
 	db.Create(&models.ModuleProcessBinding{
+		ProductID:       pid,
 		ModuleElementID: mod.ID,
 		ArchProcessID:   archProc.ID,
 		BindingSource:   models.BindingSourceManual,
@@ -217,11 +228,13 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	}
 	db.Create(&targetMod)
 	paySvc := models.ModuleService{
+		ProductID:       pid,
 		ModuleElementID: models.UintPtr(targetMod.ID),
 		ServiceName:     "com.demo.PaymentService",
 	}
 	db.Create(&paySvc)
 	dep := models.ModuleDependency{
+		ProductID:         pid,
 		ConsumerElementID: mod.ID,
 		ServiceID:         &paySvc.ID,
 		ProviderElementID: models.UintPtr(targetMod.ID),
@@ -230,6 +243,7 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 
 	// 3. 创建黄金套件及用例
 	suite := models.GoldenSuite{
+		ProductID:     pid,
 		Code:          "SUITE_ORDER_VIOL",
 		Name:          "订单回归套件-漂移拦截",
 		ArchProcessID: archProc.ID,
@@ -237,8 +251,8 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	}
 	db.Create(&suite)
 
-	reqPkt := buildTestCrosReqFrame(1001, crosrpc.ReqTypeSync, "com.demo.OrderService", "CreateOrder", []byte("in_data"))
-	rspPkt := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "CreateOrder", []byte("out_data"))
+	reqPkt := buildTestCrosReqFrame(1001, crosrpc.ReqTypeSync, "com.demo.OrderService", "CreateOrder", nil)
+	rspPkt := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "CreateOrder", nil)
 	item := models.GoldenSuiteItem{
 		SuiteID:        suite.ID,
 		OrderNo:        1,
@@ -288,6 +302,7 @@ func TestGateEvaluate_ObservedEgressCallsBlocksViolationWith422(t *testing.T) {
 	defer agentServer.Close()
 
 	agent := models.Agent{
+		ProductID: pid,
 		Name:      "AGENT_EVAL_SHARED_01",
 		Endpoint:  agentServer.URL,
 		Scope:     models.ScopeShared,
@@ -353,6 +368,15 @@ func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "admin_eval_2", config.AdminRole)
 
+	tree, _ := testutil.SeedDefaultPool(t, db, "GATE_DIFF")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "gate_diff_order", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package com.demo; message Req {} message Rsp {} service OrderService { rpc SubmitOrder (Req) returns (Rsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
+
 	// 1. 生成 CI 机器凭据
 	reqRotate := httptest.NewRequest(http.MethodPost, "/api/admin/ci-token/rotate", bytes.NewReader([]byte("{}")))
 	reqRotate.Header.Set("Authorization", "Bearer "+adminToken)
@@ -365,9 +389,10 @@ func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
 	ciToken := rot.CIToken
 
 	// 2. 初始化标准架构进程
-	grp := models.ArchProcessGroup{Code: "GRP_ORDER_2", Name: "Order Group 2"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_ORDER_2", Name: "Order Group 2"}
 	db.Create(&grp)
 	archProc := models.ArchProcess{
+		ProductID:         pid,
 		Code:              "sut-order-diff",
 		Name:              "订单服务进程-回归劣化",
 		GroupID:           models.Uint64Ptr(grp.ID),
@@ -375,8 +400,9 @@ func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
 	}
 	db.Create(&archProc)
 
-	// 3. 创建黄金套件及用例 (基线期望状态码为 0 且 payload="expected_ok")
+	// 3. 创建黄金套件及用例 (基线期望状态码为 0)
 	suite := models.GoldenSuite{
+		ProductID:     pid,
 		Code:          "SUITE_ORDER_DIFF",
 		Name:          "订单回归套件-破坏性变更拦截",
 		ArchProcessID: archProc.ID,
@@ -384,10 +410,10 @@ func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
 	}
 	db.Create(&suite)
 
-	reqPkt := buildTestCrosReqFrame(2001, crosrpc.ReqTypeSync, "com.demo.OrderService", "SubmitOrder", []byte("req_payload"))
-	expRspPkt := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "SubmitOrder", []byte("expected_ok"))
+	reqPkt := buildTestCrosReqFrame(2001, crosrpc.ReqTypeSync, "com.demo.OrderService", "SubmitOrder", nil)
+	expRspPkt := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "SubmitOrder", nil)
 	// 实际返回状态码为 500 (发生劣化异常)
-	actRspPkt := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 500, "com.demo.OrderService", "SubmitOrder", []byte("internal_err"))
+	actRspPkt := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 500, "com.demo.OrderService", "SubmitOrder", nil)
 
 	item := models.GoldenSuiteItem{
 		SuiteID:        suite.ID,
@@ -423,6 +449,7 @@ func TestGateEvaluate_BlocksBreakingDiffWith422(t *testing.T) {
 	defer agentServer.Close()
 
 	agent := models.Agent{
+		ProductID: pid,
 		Name:      "AGENT_EVAL_SHARED_02",
 		Endpoint:  agentServer.URL,
 		Scope:     models.ScopeShared,
@@ -485,6 +512,15 @@ func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *t
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "admin_eval_3", config.AdminRole)
 
+	tree, _ := testutil.SeedDefaultPool(t, db, "GATE_QUEUE")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "gate_queue_order", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package com.demo; message Req {} message Rsp {} service OrderService { rpc QueueOrder (Req) returns (Rsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
+
 	// 1. 生成 CI 机器凭据
 	reqRotate := httptest.NewRequest(http.MethodPost, "/api/admin/ci-token/rotate", bytes.NewReader([]byte("{}")))
 	reqRotate.Header.Set("Authorization", "Bearer "+adminToken)
@@ -497,9 +533,10 @@ func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *t
 	ciToken := rot.CIToken
 
 	// 2. 初始化标准架构进程与测试环境
-	grp := models.ArchProcessGroup{Code: "GRP_ORDER_3", Name: "Order Group 3"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_ORDER_3", Name: "Order Group 3"}
 	db.Create(&grp)
 	archProc := models.ArchProcess{
+		ProductID:         pid,
 		Code:              "sut-order-queue",
 		Name:              "订单服务进程-排队测试",
 		GroupID:           models.Uint64Ptr(grp.ID),
@@ -508,6 +545,7 @@ func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *t
 	db.Create(&archProc)
 
 	suite := models.GoldenSuite{
+		ProductID:     pid,
 		Code:          "SUITE_ORDER_QUEUE",
 		Name:          "订单回归套件-并发排队",
 		ArchProcessID: archProc.ID,
@@ -515,8 +553,8 @@ func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *t
 	}
 	db.Create(&suite)
 
-	reqPkt := buildTestCrosReqFrame(3001, crosrpc.ReqTypeSync, "com.demo.OrderService", "QueueOrder", []byte("data"))
-	rspPkt := buildTestCrosRspFrame(3001, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "QueueOrder", []byte("ok"))
+	reqPkt := buildTestCrosReqFrame(3001, crosrpc.ReqTypeSync, "com.demo.OrderService", "QueueOrder", nil)
+	rspPkt := buildTestCrosRspFrame(3001, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "QueueOrder", nil)
 	item := models.GoldenSuiteItem{
 		SuiteID:        suite.ID,
 		OrderNo:        1,
@@ -549,6 +587,7 @@ func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *t
 	defer agentServer.Close()
 
 	agent := models.Agent{
+		ProductID: pid,
 		Name:      "AGENT_EVAL_SHARED_03",
 		Endpoint:  agentServer.URL,
 		Scope:     models.ScopeShared,
@@ -647,6 +686,15 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	_, adminToken := createTestUser(t, db, "admin_sc10", config.AdminRole)
 
+	tree, _ := testutil.SeedDefaultPool(t, db, "GATE_SC10")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "gate_sc10_order", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package com.demo; message Req {} message Rsp {} service OrderService { rpc CreateOrder (Req) returns (Rsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
+
 	// 1. 生成 CI 凭据
 	reqRotate := httptest.NewRequest(http.MethodPost, "/api/admin/ci-token/rotate", bytes.NewReader([]byte("{}")))
 	reqRotate.Header.Set("Authorization", "Bearer "+adminToken)
@@ -659,14 +707,15 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	ciToken := rot.CIToken
 
 	// 2. 初始化标准架构进程与模块 (ADR-36: PlatformArchElement + ModuleProcessBinding)
-	subsys := models.PlatformArchElement{Identifier: "SUB_SC10", NameCn: "SC10 Subsys", NameEn: "SUB_SC10", Type: models.ArchElemTypeSubsystem}
+	subsys := models.PlatformArchElement{Identifier: "SUB_SC10", NameCn: "SC10 Subsys", NameEn: "SUB_SC10", Type: models.ArchElemTypeSubsystem, ParentID: &pid}
 	db.Create(&subsys)
 	fg := models.PlatformArchElement{Identifier: "FG_SC10", NameCn: "SC10 FG", NameEn: "FG_SC10", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	db.Create(&fg)
 
-	grp := models.ArchProcessGroup{Code: "GRP_SC10", Name: "SC10 Group"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_SC10", Name: "SC10 Group"}
 	db.Create(&grp)
 	archProc := models.ArchProcess{
+		ProductID:         pid,
 		Code:              "sut-order-sc10",
 		Name:              "订单服务进程-SC10",
 		GroupID:           models.Uint64Ptr(grp.ID),
@@ -683,6 +732,7 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	}
 	db.Create(&mod)
 	db.Create(&models.ModuleProcessBinding{
+		ProductID:       pid,
 		ModuleElementID: mod.ID,
 		ArchProcessID:   archProc.ID,
 		BindingSource:   models.BindingSourceManual,
@@ -698,11 +748,13 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	}
 	db.Create(&invMod)
 	invSvc := models.ModuleService{
+		ProductID:       pid,
 		ModuleElementID: models.UintPtr(invMod.ID),
 		ServiceName:     "com.demo.InventoryService",
 	}
 	db.Create(&invSvc)
 	db.Create(&models.ModuleDependency{
+		ProductID:         pid,
 		ConsumerElementID: mod.ID,
 		ServiceID:         &invSvc.ID,
 		ProviderElementID: models.UintPtr(invMod.ID),
@@ -710,6 +762,7 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 
 	// 3. 创建黄金套件 (不传 golden_suite_id 时自动选取该 ArchProcess 最新的 ACTIVE 套件)
 	suite := models.GoldenSuite{
+		ProductID:     pid,
 		Code:          "SUITE_SC10_GOLDEN",
 		Name:          "SC10 权威基线套件 v1.0.0",
 		ArchProcessID: archProc.ID,
@@ -717,8 +770,8 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	}
 	db.Create(&suite)
 
-	reqPkt := buildTestCrosReqFrame(4001, crosrpc.ReqTypeSync, "com.demo.OrderService", "CreateOrder", []byte("good_req"))
-	rspPkt := buildTestCrosRspFrame(4001, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "CreateOrder", []byte("good_rsp"))
+	reqPkt := buildTestCrosReqFrame(4001, crosrpc.ReqTypeSync, "com.demo.OrderService", "CreateOrder", nil)
+	rspPkt := buildTestCrosRspFrame(4001, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "CreateOrder", nil)
 	item := models.GoldenSuiteItem{
 		SuiteID:        suite.ID,
 		OrderNo:        1,
@@ -761,6 +814,7 @@ func TestSC10_CICDQualityGateHardEvaluationAndReport(t *testing.T) {
 	defer agentServer.Close()
 
 	agent := models.Agent{
+		ProductID: pid,
 		Name:      "AGENT_SC10_SHARED",
 		Endpoint:  agentServer.URL,
 		Scope:     models.ScopeShared,

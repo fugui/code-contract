@@ -98,27 +98,28 @@ func TestReconcileProtoFileOwnership_NineStates_AntiSwallow_ManualLock_AndIdempo
 	sub1IDCopy := sub1.ID
 	sub2IDCopy := sub2.ID
 	pidCopy := prod.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pidCopy)
 
 	repoMono := models.GitRepo{
-		ProductID: &pidCopy, SubsystemElementID: &sub1IDCopy,
+		ProductID: &pidCopy, VersionID: verPool.ID, SubsystemElementID: &sub1IDCopy,
 		Name: "mono-repo", Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/mono.git", PlatformRepoID: uint64(repoMonoID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
 	}
 	repoRootSingle := models.GitRepo{
-		ProductID: &pidCopy, SubsystemElementID: &sub2IDCopy,
+		ProductID: &pidCopy, VersionID: verPool.ID, SubsystemElementID: &sub2IDCopy,
 		Name: "single-root-repo", Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/single-root.git", PlatformRepoID: uint64(repoRootSingleID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
 	}
 	repoSubOnly := models.GitRepo{
-		ProductID: &pidCopy, SubsystemElementID: &sub2IDCopy,
+		ProductID: &pidCopy, VersionID: verPool.ID, SubsystemElementID: &sub2IDCopy,
 		Name: "sub-only-repo", Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/sub-only.git", PlatformRepoID: uint64(repoSubOnlyID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
 	}
 	repoNoSub := models.GitRepo{
-		ProductID: &pidCopy, SubsystemElementID: nil,
+		ProductID: &pidCopy, VersionID: verPool.ID, SubsystemElementID: nil,
 		Name: "no-sub-repo", Provider: models.GitProviderGitLab,
 		RepoURL: "https://git.example.com/no-sub.git", PlatformRepoID: uint64(repoNoSubID),
 		SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true,
@@ -130,7 +131,7 @@ func TestReconcileProtoFileOwnership_NineStates_AntiSwallow_ManualLock_AndIdempo
 
 	mkBundle := func(r models.GitRepo, target string) models.GitProtoBundle {
 		b := models.GitProtoBundle{
-			ProductID: prod.ID, GitRepoID: r.ID,
+			ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: r.ID,
 			BundleName: "default", TargetSchemaName: target,
 		}
 		mustCreate(t, db, &b)

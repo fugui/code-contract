@@ -22,6 +22,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 		t.Fatalf("SeedTestProductTree 失败: %v", err)
 	}
 	pid := tree.Product.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pid)
 	subID := tree.Subsystem.ID
 
 	// 为白名单规则 FIELD_CASE_INSENSITIVE_UNIQUE 写入 hsi/ 路径级豁免，验证规则级豁免在桥接中同样生效
@@ -39,6 +40,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	// Repo 1: 混合 L1 卫生问题 + 忽略大小写重名(白名单 L2) + 非白名单风格问题(应忽略) + hsi/ 豁免 + uService/宏静默跳过
 	repo1 := models.GitRepo{
 		ProductID:          &pid,
+		VersionID:          verPool.ID,
 		SubsystemElementID: &subID,
 		PlatformRepoID:     4001,
 		SubsystemSlug:      "motion-sub",
@@ -54,6 +56,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	}
 	bundle1 := models.GitProtoBundle{
 		ProductID:        pid,
+		VersionID:        verPool.ID,
 		GitRepoID:        repo1.ID,
 		BundleName:       "default",
 		TargetSchemaName: "motion-svc",
@@ -121,6 +124,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	// Repo 2: 零 L1 卫生问题，仅存在白名单规则 SPEC-FIELD_CASE_INSENSITIVE_UNIQUE，验证仍能生成 Wave 1 整改单
 	repo2 := models.GitRepo{
 		ProductID:          &pid,
+		VersionID:          verPool.ID,
 		SubsystemElementID: &subID,
 		PlatformRepoID:     4002,
 		SubsystemSlug:      "motion-sub",
@@ -136,6 +140,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	}
 	bundle2 := models.GitProtoBundle{
 		ProductID:        pid,
+		VersionID:        verPool.ID,
 		GitRepoID:        repo2.ID,
 		BundleName:       "default",
 		TargetSchemaName: "spec-only-svc",
@@ -160,6 +165,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	// Repo 3: 仅有非白名单规范问题（如 snake_case / 缺注释 / 文件命名），方案 A 下应跳过生成（SkippedCleanCount++）
 	repo3 := models.GitRepo{
 		ProductID:          &pid,
+		VersionID:          verPool.ID,
 		SubsystemElementID: &subID,
 		PlatformRepoID:     4003,
 		SubsystemSlug:      "motion-sub",
@@ -175,6 +181,7 @@ func TestProtoSpecBridge_Wave1ManualFindings_Exemptions_AndAutoVerify(t *testing
 	}
 	bundle3 := models.GitProtoBundle{
 		ProductID:        pid,
+		VersionID:        verPool.ID,
 		GitRepoID:        repo3.ID,
 		BundleName:       "default",
 		TargetSchemaName: "noise-free-svc",

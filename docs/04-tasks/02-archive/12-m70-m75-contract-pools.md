@@ -1,6 +1,6 @@
 # M70～M75 产品版本契约池
 
-[验收场景](../../01-features/04-product-contract-pools.md) · [设计](../../02-design/10-product-contract-pools.md) · [接口](../../03-api/03-product-contract-pools.md) · [ADR-41](../../05-adr/41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md) · [升级指南](../../06-ops/01-verification-and-deployment-guide.md#契约池升级预检与恢复) · [路线图](../01-roadmap.md)
+[验收场景](../../01-features/04-product-contract-pools.md) · [设计](../../02-design/10-product-contract-pools.md) · [接口](../../03-api/03-product-contract-pools.md) · [ADR-41](../../05-adr/41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md) · [路线图](../01-roadmap.md)
 
 原始分解见提交 `527cc06`。各实施批次先用失败测试复现缺口，再修正实现、检视边界与回归。数据库用例经 `testdb` 建物理隔离库。批次验收运行 `make test`、`make lint`、`make build` 与 `make clean-bin`，核对推送结果后再进入下一批。
 

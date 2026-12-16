@@ -61,13 +61,6 @@ func validate(v models.ProductVersion) error {
 }
 
 func ChangeVersion(db *gorm.DB, pid, id uint, req Change) (before, after models.ProductVersion, err error) {
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
-		return before, after, err
-	}
-	if !ready {
-		return before, after, models.ErrVersionConflict
-	}
 	err = models.WithProductLock(db, pid, func(tx *gorm.DB) error {
 		current, e := models.ResolveProductVersion(tx, pid, 0, false)
 		if e != nil {

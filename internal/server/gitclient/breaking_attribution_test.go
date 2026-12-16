@@ -26,13 +26,15 @@ func runGitFixtureCmd(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func setupAttrGitRepoAndDB(t *testing.T, repoSuffix string) (*gorm.DB, string, string, *models.GitRepo, *models.GitProtoBundle) {
+func setupAttrGitRepoAndDB(t *testing.T, repoSuffix string) (*gorm.DB, uint, models.ProductVersion, string, string, *models.GitRepo, *models.GitProtoBundle) {
 	t.Helper()
 	if os.Getenv("TEST_DB_DSN") == "" {
 		t.Skip("TEST_DB_DSN 未配置，跳过数据库隔离测试")
 	}
 
 	db := testutil.SetupContractDB(t)
+	tree, verPool := testutil.SeedDefaultPool(t, db, "ATTR_"+repoSuffix)
+	pid := tree.Product.ID
 
 	codesDir := t.TempDir()
 	repoURL := "https://git.internal.corp/arch/" + repoSuffix + ".git"
@@ -48,30 +50,39 @@ func setupAttrGitRepoAndDB(t *testing.T, repoSuffix string) (*gorm.DB, string, s
 	runGitFixtureCmd(t, localPath, "config", "user.email", "ci@example.com")
 	runGitFixtureCmd(t, localPath, "config", "user.name", "CI Bot")
 
-	repo := &models.GitRepo{
-		Name:           repoSuffix,
-		Provider:       models.GitProviderGitLab,
-		RepoURL:        repoURL,
-		DefaultBranch:  "main",
-		AuthType:       models.GitAuthNone,
-		SyncMode:       models.GitSyncWebhook,
-		PlatformRepoID: 1001,
-		SourceMode:     models.GitSourceModePlatformShared,
+	var repo *models.GitRepo
+	var bundle *models.GitProtoBundle
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		repo = &models.GitRepo{
+			ProductID:      &pid,
+			Name:           repoSuffix,
+			Provider:       models.GitProviderGitLab,
+			RepoURL:        repoURL,
+			DefaultBranch:  "main",
+			AuthType:       models.GitAuthNone,
+			SyncMode:       models.GitSyncWebhook,
+			PlatformRepoID: 1001,
+			SourceMode:     models.GitSourceModePlatformShared,
+		}
+		if err := tx.Create(repo).Error; err != nil {
+			t.Fatalf("create repo: %v", err)
+		}
+		bundle = &models.GitProtoBundle{
+			ProductID:        pid,
+			GitRepoID:        repo.ID,
+			BundleName:       "order-bundle",
+			TargetSchemaName: "order_schema",
+			Category:         models.ProtoCategoryBusiness,
+			SubdirPath:       "proto",
+		}
+		if err := tx.Create(bundle).Error; err != nil {
+			t.Fatalf("create bundle: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithPool setup failed: %v", err)
 	}
-	if err := db.Create(repo).Error; err != nil {
-		t.Fatalf("create repo: %v", err)
-	}
-	bundle := &models.GitProtoBundle{
-		GitRepoID:        repo.ID,
-		BundleName:       "order-bundle",
-		TargetSchemaName: "order_schema",
-		Category:         models.ProtoCategoryBusiness,
-		SubdirPath:       "proto",
-	}
-	if err := db.Create(bundle).Error; err != nil {
-		t.Fatalf("create bundle: %v", err)
-	}
-	return db, codesDir, localPath, repo, bundle
+	return db, pid, verPool, codesDir, localPath, repo, bundle
 }
 
 func commitRepoFile(t *testing.T, localPath, relPath, content, message string) string {
@@ -91,6 +102,8 @@ func commitRepoFile(t *testing.T, localPath, relPath, content, message string) s
 func createBreakingEventFixture(
 	t *testing.T,
 	db *gorm.DB,
+	pid uint,
+	verPool models.ProductVersion,
 	repo *models.GitRepo,
 	bundle *models.GitProtoBundle,
 	fromSHA string,
@@ -111,75 +124,86 @@ func createBreakingEventFixture(
 		bundleName = bundle.BundleName
 	}
 
-	var maxVer int
-	_ = db.Model(&models.ProtoSchema{}).Where("name = ?", "order_schema").Select("COALESCE(MAX(version), 0)").Scan(&maxVer).Error
-	_ = db.Model(&models.ProtoSchema{}).Where("name = ? AND is_active = ?", "order_schema", true).Update("is_active", false).Error
-	v1, v2 := maxVer+1, maxVer+2
+	var ev *models.BreakingChangeEvent
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		var cnt int64
+		_ = tx.Model(&models.ProtoSchema{}).Count(&cnt).Error
+		seq := int(cnt) + 1
+		s1Name := fmt.Sprintf("order_schema_from_%d", seq)
+		s2Name := fmt.Sprintf("order_schema_to_%d", seq)
 
-	s1 := models.ProtoSchema{
-		Name:            "order_schema",
-		Version:         v1,
-		Category:        models.ProtoCategoryBusiness,
-		GitRepoID:       repoIDPtr,
-		SourceBundleID:  bundleIDPtr,
-		SourceCommitSHA: fromSHA,
-		FileName:        fmt.Sprintf("order_v%d.pb", v1),
-		FileSHA256:      fmt.Sprintf("%s_v%d", fromSHA, v1),
-		FileSize:        2,
-		DescriptorBytes: []byte{0x0a, 0x00},
-	}
-	if err := db.Create(&s1).Error; err != nil {
-		t.Fatalf("create s1: %v", err)
-	}
-	s2 := models.ProtoSchema{
-		Name:            "order_schema",
-		Version:         v2,
-		Category:        models.ProtoCategoryBusiness,
-		GitRepoID:       repoIDPtr,
-		SourceBundleID:  bundleIDPtr,
-		SourceCommitSHA: toSHA,
-		SourceMRIID:     toMRIID,
-		IsActive:        true,
-		FileName:        fmt.Sprintf("order_v%d.pb", v2),
-		FileSHA256:      fmt.Sprintf("%s_v%d", toSHA, v2),
-		FileSize:        2,
-		DescriptorBytes: []byte{0x0a, 0x00},
-	}
-	if err := db.Create(&s2).Error; err != nil {
-		t.Fatalf("create s2: %v", err)
-	}
-	ev := &models.BreakingChangeEvent{
-		Source:                 models.BreakingSourcePipelinePublish,
-		GitRepoID:              repoIDPtr,
-		BundleID:               bundleIDPtr,
-		BundleName:             bundleName,
-		SchemaName:             "order_schema",
-		FromSchemaID:           &s1.ID,
-		FromVersion:            v1,
-		ToSchemaID:             s2.ID,
-		ToVersion:              v2,
-		BreakingCount:          1,
-		BreakingRulesJSON:      datatypes.JSON(`[{"rule":"FIELD_REMOVED","proto_file":"order.proto","symbol":"Order.id","message":"removed"}]`),
-		AffectedDependentsJSON: datatypes.JSON(`[]`),
-		Status:                 models.BreakingAuditStatusOpen,
-		FromCommitSHA:          fromSHA,
-		ToCommitSHA:            toSHA,
-		AttributionStatus:      models.BreakingAttrUnattributed,
-	}
-	if err := db.Create(ev).Error; err != nil {
-		t.Fatalf("create breaking event: %v", err)
+		s1 := models.ProtoSchema{
+			ProductID:       pid,
+			Name:            s1Name,
+			Version:         1,
+			Category:        models.ProtoCategoryBusiness,
+			GitRepoID:       repoIDPtr,
+			SourceBundleID:  bundleIDPtr,
+			SourceCommitSHA: fromSHA,
+			FileName:        fmt.Sprintf("order_from_%d.pb", seq),
+			FileSHA256:      fmt.Sprintf("%s_from_%d", fromSHA, seq),
+			FileSize:        2,
+			DescriptorBytes: []byte{0x0a, 0x00},
+		}
+		if err := tx.Create(&s1).Error; err != nil {
+			t.Fatalf("create s1: %v", err)
+		}
+		s2 := models.ProtoSchema{
+			ProductID:       pid,
+			Name:            s2Name,
+			Version:         1,
+			Category:        models.ProtoCategoryBusiness,
+			GitRepoID:       repoIDPtr,
+			SourceBundleID:  bundleIDPtr,
+			SourceCommitSHA: toSHA,
+			SourceMRIID:     toMRIID,
+			IsActive:        true,
+			FileName:        fmt.Sprintf("order_to_%d.pb", seq),
+			FileSHA256:      fmt.Sprintf("%s_to_%d", toSHA, seq),
+			FileSize:        2,
+			DescriptorBytes: []byte{0x0a, 0x00},
+		}
+		if err := tx.Create(&s2).Error; err != nil {
+			t.Fatalf("create s2: %v", err)
+		}
+		ev = &models.BreakingChangeEvent{
+			ProductID:              pid,
+			Source:                 models.BreakingSourcePipelinePublish,
+			GitRepoID:              repoIDPtr,
+			BundleID:               bundleIDPtr,
+			BundleName:             bundleName,
+			SchemaName:             "order_schema",
+			FromSchemaID:           &s1.ID,
+			FromVersion:            1,
+			ToSchemaID:             s2.ID,
+			ToVersion:              2,
+			BreakingCount:          1,
+			BreakingRulesJSON:      datatypes.JSON(`[{"rule":"FIELD_REMOVED","proto_file":"order.proto","symbol":"Order.id","message":"removed"}]`),
+			AffectedDependentsJSON: datatypes.JSON(`[]`),
+			Status:                 models.BreakingAuditStatusOpen,
+			FromCommitSHA:          fromSHA,
+			ToCommitSHA:            toSHA,
+			AttributionStatus:      models.BreakingAttrUnattributed,
+		}
+		if err := tx.Create(ev).Error; err != nil {
+			t.Fatalf("create breaking event: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithPool createBreakingEventFixture failed: %v", err)
 	}
 	return ev
 }
 
 func TestBreakingAttribution_SquashMerge_And_MergeCommit(t *testing.T) {
-	db, codesDir, localPath, repo, bundle := setupAttrGitRepoAndDB(t, "order-squash-merge")
+	db, pid, verPool, codesDir, localPath, repo, bundle := setupAttrGitRepoAndDB(t, "order-squash-merge")
 	baseSHA := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { string id = 1; }\n", "chore: init proto")
 
 	// Case 1: Squash Merge — 特性分支 SHA F1 不在主干祖先链中，主干 Squash 提交 S1 携带 GitLab MR 引用 !42
 	runGitFixtureCmd(t, localPath, "checkout", "-b", "feat/squash-42", baseSHA)
 	featSHA := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { int64 id = 1; }\n", "feat: break id type")
 	mr42 := models.MRCheckRun{
+		ProductID:     pid,
 		GitRepoID:     repo.ID,
 		BundleID:      &bundle.ID,
 		MRIID:         42,
@@ -191,7 +215,9 @@ func TestBreakingAttribution_SquashMerge_And_MergeCommit(t *testing.T) {
 		EventPhase:    models.MREventPhaseGate,
 		Status:        models.MRCheckStatusOverridden,
 	}
-	if err := db.Create(&mr42).Error; err != nil {
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		return tx.Create(&mr42).Error
+	}); err != nil {
 		t.Fatalf("create mr42: %v", err)
 	}
 
@@ -203,10 +229,12 @@ func TestBreakingAttribution_SquashMerge_And_MergeCommit(t *testing.T) {
 		"syntax = \"proto3\";\nmessage Order { int64 id = 1; }\n",
 		"feat: squash breaking change\n\nSee merge request arch/order-squash-merge!42",
 	)
-	evSquash := createBreakingEventFixture(t, db, repo, bundle, baseSHA, squashSHA, nil)
+	evSquash := createBreakingEventFixture(t, db, pid, verPool, repo, bundle, baseSHA, squashSHA, nil)
 
-	attr := NewBreakingAttributor(db, codesDir, false)
-	if err := attr.AttributeEvent(context.Background(), evSquash.ID); err != nil {
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		attr := NewBreakingAttributor(tx, codesDir, false)
+		return attr.AttributeEvent(context.Background(), evSquash.ID)
+	}); err != nil {
 		t.Fatalf("AttributeEvent squash failed: %v", err)
 	}
 	var updatedSquash models.BreakingChangeEvent
@@ -231,6 +259,7 @@ func TestBreakingAttribution_SquashMerge_And_MergeCommit(t *testing.T) {
 	_ = commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { int64 uid = 1; }\n", "wip: step 1")
 	f2SHA := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { int64 order_uid = 1; }\n", "feat: step 2")
 	mr43 := models.MRCheckRun{
+		ProductID:     pid,
 		GitRepoID:     repo.ID,
 		BundleID:      &bundle.ID,
 		MRIID:         43,
@@ -242,15 +271,20 @@ func TestBreakingAttribution_SquashMerge_And_MergeCommit(t *testing.T) {
 		EventPhase:    models.MREventPhaseGate,
 		Status:        models.MRCheckStatusOverridden,
 	}
-	if err := db.Create(&mr43).Error; err != nil {
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		return tx.Create(&mr43).Error
+	}); err != nil {
 		t.Fatalf("create mr43: %v", err)
 	}
 	runGitFixtureCmd(t, localPath, "checkout", "main")
 	runGitFixtureCmd(t, localPath, "merge", "--no-ff", "-m", "Merge branch feat/merge-43 into main", "feat/merge-43")
 	mergeSHA := runGitFixtureCmd(t, localPath, "rev-parse", "HEAD")
 
-	evMerge := createBreakingEventFixture(t, db, repo, bundle, squashSHA, mergeSHA, nil)
-	if err := attr.AttributeEvent(context.Background(), evMerge.ID); err != nil {
+	evMerge := createBreakingEventFixture(t, db, pid, verPool, repo, bundle, squashSHA, mergeSHA, nil)
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		attr := NewBreakingAttributor(tx, codesDir, false)
+		return attr.AttributeEvent(context.Background(), evMerge.ID)
+	}); err != nil {
 		t.Fatalf("AttributeEvent merge failed: %v", err)
 	}
 	var updatedMerge models.BreakingChangeEvent
@@ -266,14 +300,18 @@ func TestBreakingAttribution_SquashMerge_And_MergeCommit(t *testing.T) {
 }
 
 func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(t *testing.T) {
-	db, codesDir, localPath, repo, bundle := setupAttrGitRepoAndDB(t, "order-all-states")
+	db, pid, verPool, codesDir, localPath, repo, bundle := setupAttrGitRepoAndDB(t, "order-all-states")
 	c1 := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { string id = 1; }\n", "chore: c1")
 	c2NonProto := commitRepoFile(t, localPath, "README.md", "# docs only\n", "docs: update readme")
-	attr := NewBreakingAttributor(db, codesDir, false)
+	runAttr := func(evID uint64) error {
+		return models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+			return NewBreakingAttributor(tx, codesDir, false).AttributeEvent(context.Background(), evID)
+		})
+	}
 
 	// 1. PIPELINE_OR_DEP_CHANGE (同 SHA)
-	evSame := createBreakingEventFixture(t, db, repo, bundle, c1, c1, nil)
-	if err := attr.AttributeEvent(context.Background(), evSame.ID); err != nil {
+	evSame := createBreakingEventFixture(t, db, pid, verPool, repo, bundle, c1, c1, nil)
+	if err := runAttr(evSame.ID); err != nil {
 		t.Fatalf("same sha attr error: %v", err)
 	}
 	var gotSame models.BreakingChangeEvent
@@ -283,8 +321,8 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 	}
 
 	// 2. PIPELINE_OR_DEP_CHANGE (区间提交未触及 Bundle proto 路径)
-	evNonProto := createBreakingEventFixture(t, db, repo, bundle, c1, c2NonProto, nil)
-	if err := attr.AttributeEvent(context.Background(), evNonProto.ID); err != nil {
+	evNonProto := createBreakingEventFixture(t, db, pid, verPool, repo, bundle, c1, c2NonProto, nil)
+	if err := runAttr(evNonProto.ID); err != nil {
 		t.Fatalf("non-proto attr error: %v", err)
 	}
 	var gotNonProto models.BreakingChangeEvent
@@ -295,8 +333,8 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 
 	// 3. MANUAL_ROLLBACK (to_sha 为 from_sha 严格祖先)
 	c3Proto := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { int64 id = 1; }\n", "feat: c3")
-	evRollback := createBreakingEventFixture(t, db, repo, bundle, c3Proto, c1, nil)
-	if err := attr.AttributeEvent(context.Background(), evRollback.ID); err != nil {
+	evRollback := createBreakingEventFixture(t, db, pid, verPool, repo, bundle, c3Proto, c1, nil)
+	if err := runAttr(evRollback.ID); err != nil {
 		t.Fatalf("rollback attr error: %v", err)
 	}
 	var gotRollback models.BreakingChangeEvent
@@ -308,6 +346,7 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 	// 4. MR_PASSED_UNDETECTED (区间内 MR 均为 PASSED)
 	c4Passed := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { int64 id = 2; }\n", "feat: c4\n\nSee merge request arch/order-all-states!51")
 	mr51 := models.MRCheckRun{
+		ProductID:     pid,
 		GitRepoID:     repo.ID,
 		BundleID:      &bundle.ID,
 		MRIID:         51,
@@ -318,9 +357,9 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 		EventPhase:    models.MREventPhaseGate,
 		Status:        models.MRCheckStatusPassed,
 	}
-	_ = db.Create(&mr51).Error
-	evPassed := createBreakingEventFixture(t, db, repo, bundle, c3Proto, c4Passed, nil)
-	_ = attr.AttributeEvent(context.Background(), evPassed.ID)
+	_ = models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error { return tx.Create(&mr51).Error })
+	evPassed := createBreakingEventFixture(t, db, pid, verPool, repo, bundle, c3Proto, c4Passed, nil)
+	_ = runAttr(evPassed.ID)
 	var gotPassed models.BreakingChangeEvent
 	_ = db.First(&gotPassed, evPassed.ID).Error
 	if gotPassed.AttributionStatus != models.BreakingAttrMRPassedUndetected {
@@ -330,6 +369,7 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 	// 5. DIRECT_PUSH_SUSPECTED + MR_FAILED_MERGED 多 MR 优先级: MR_FAILED_MERGED > DIRECT_PUSH_SUSPECTED > MR_OVERRIDDEN
 	c5Overridden := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { string v = 2; }\n", "feat: c5\n\nSee merge request arch/order-all-states!52")
 	mr52 := models.MRCheckRun{
+		ProductID:     pid,
 		GitRepoID:     repo.ID,
 		BundleID:      &bundle.ID,
 		MRIID:         52,
@@ -340,10 +380,10 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 		EventPhase:    models.MREventPhaseGate,
 		Status:        models.MRCheckStatusOverridden,
 	}
-	_ = db.Create(&mr52).Error
+	_ = models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error { return tx.Create(&mr52).Error })
 	c6Direct := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { string v = 3; }\n", "hotfix: direct push without MR")
-	evDirect := createBreakingEventFixture(t, db, repo, bundle, c4Passed, c6Direct, nil)
-	_ = attr.AttributeEvent(context.Background(), evDirect.ID)
+	evDirect := createBreakingEventFixture(t, db, pid, verPool, repo, bundle, c4Passed, c6Direct, nil)
+	_ = runAttr(evDirect.ID)
 	var gotDirect models.BreakingChangeEvent
 	_ = db.First(&gotDirect, evDirect.ID).Error
 	if gotDirect.AttributionStatus != models.BreakingAttrDirectPushSuspected {
@@ -353,6 +393,7 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 	// 追加 FAILED MR (!53) 后再对区间 c4Passed..c7Failed 归因，应优先判 MR_FAILED_MERGED
 	c7Failed := commitRepoFile(t, localPath, "proto/order.proto", "syntax = \"proto3\";\nmessage Order { bytes v = 3; }\n", "feat: c7\n\nSee merge request arch/order-all-states!53")
 	mr53 := models.MRCheckRun{
+		ProductID:     pid,
 		GitRepoID:     repo.ID,
 		BundleID:      &bundle.ID,
 		MRIID:         53,
@@ -363,10 +404,10 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 		EventPhase:    models.MREventPhaseGate,
 		Status:        models.MRCheckStatusFailed,
 	}
-	_ = db.Create(&mr53).Error
+	_ = models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error { return tx.Create(&mr53).Error })
 	_ = c5Overridden
-	evFailed := createBreakingEventFixture(t, db, repo, bundle, c4Passed, c7Failed, nil)
-	_ = attr.AttributeEvent(context.Background(), evFailed.ID)
+	evFailed := createBreakingEventFixture(t, db, pid, verPool, repo, bundle, c4Passed, c7Failed, nil)
+	_ = runAttr(evFailed.ID)
 	var gotFailed models.BreakingChangeEvent
 	_ = db.First(&gotFailed, evFailed.ID).Error
 	if gotFailed.AttributionStatus != models.BreakingAttrMRFailedMerged {
@@ -380,8 +421,8 @@ func TestBreakingAttribution_PipelineDep_Rollback_Priorities_And_FaultTolerance(
 	}
 
 	// 6. UNATTRIBUTED 缓存缺失容错
-	evNoRepo := createBreakingEventFixture(t, db, nil, nil, "", "", nil)
-	if err := attr.AttributeEvent(context.Background(), evNoRepo.ID); err != nil {
+	evNoRepo := createBreakingEventFixture(t, db, pid, verPool, nil, nil, "", "", nil)
+	if err := runAttr(evNoRepo.ID); err != nil {
 		t.Fatalf("无仓库元数据不应报错: %v", err)
 	}
 	var gotNoRepo models.BreakingChangeEvent

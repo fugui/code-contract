@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func buildStage1DescriptorBytes(t *testing.T, pkgName, svcName, methodName string) []byte {
@@ -99,24 +100,26 @@ func buildTestReqFrame(t *testing.T, serviceName, opName string, pbPayload []byt
 
 func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.T) {
 	db := testutil.SetupContractDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "STAGE1_ATTR")
+	pid := verPool.ProductID
 
 	privOwner := uint(77)
-	agent1 := models.Agent{Name: "s1-shared-1", Endpoint: "http://10.1.0.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	agent2 := models.Agent{Name: "s1-shared-2", Endpoint: "http://10.2.0.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	agentPriv := models.Agent{Name: "s1-priv", Endpoint: "http://10.9.0.1:19001", Scope: models.ScopePrivate, OwnerID: &privOwner, Status: models.AgentStatusOnline}
+	agent1 := models.Agent{ProductID: pid, Name: "s1-shared-1", Endpoint: "http://10.1.0.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agent2 := models.Agent{ProductID: pid, Name: "s1-shared-2", Endpoint: "http://10.2.0.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agentPriv := models.Agent{ProductID: pid, Name: "s1-priv", Endpoint: "http://10.9.0.1:19001", Scope: models.ScopePrivate, OwnerID: &privOwner, Status: models.AgentStatusOnline}
 	_ = db.Create(&agent1).Error
 	_ = db.Create(&agent2).Error
 	_ = db.Create(&agentPriv).Error
 
-	pgrp := models.ArchProcessGroup{Code: "PGRP_S1", Name: "Stage1组"}
+	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PGRP_S1", Name: "Stage1组"}
 	_ = db.Create(&pgrp).Error
-	apCaller := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-caller", Name: "Caller", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apTier1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier1", Name: "Tier1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apTier2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier2", Name: "Tier2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apTier3 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier3", Name: "Tier3", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apMulti1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-multi1", Name: "Multi1", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apMulti2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-multi2", Name: "Multi2", Lifecycle: models.ArchProcLifecycleConfirmed}
-	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-priv", Name: "Priv", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &agentPriv.ID}
+	apCaller := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-caller", Name: "Caller", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apTier1 := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier1", Name: "Tier1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apTier2 := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier2", Name: "Tier2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apTier3 := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-tier3", Name: "Tier3", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apMulti1 := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-multi1", Name: "Multi1", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apMulti2 := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-multi2", Name: "Multi2", Lifecycle: models.ArchProcLifecycleConfirmed}
+	apPriv := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ap-priv", Name: "Priv", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &agentPriv.ID}
 	for _, ap := range []*models.ArchProcess{&apCaller, &apTier1, &apTier2, &apTier3, &apMulti1, &apMulti2, &apPriv} {
 		if err := db.Create(ap).Error; err != nil {
 			t.Fatalf("create arch process %s: %v", ap.Code, err)
@@ -137,10 +140,10 @@ func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.
 	}
 
 	// 全部使用未认领服务身份（0 逻辑模块）验证 Stage 1 归因
-	svcTier1 := models.ModuleService{ServiceName: "SnapSvc-SnapSvc", ProtoServiceName: "stage1.v1.SnapSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcTier2 := models.ModuleService{ServiceName: "stage1.v1.EndpointSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcTier3 := models.ModuleService{ServiceName: "stage1.v1.SharedUniqueSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcTier4 := models.ModuleService{ServiceName: "stage1.v1.AmbiguousSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier1 := models.ModuleService{ProductID: pid, ServiceName: "SnapSvc-SnapSvc", ProtoServiceName: "stage1.v1.SnapSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier2 := models.ModuleService{ProductID: pid, ServiceName: "stage1.v1.EndpointSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier3 := models.ModuleService{ProductID: pid, ServiceName: "stage1.v1.SharedUniqueSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier4 := models.ModuleService{ProductID: pid, ServiceName: "stage1.v1.AmbiguousSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 	for _, s := range []*models.ModuleService{&svcTier1, &svcTier2, &svcTier3, &svcTier4} {
 		if err := db.Create(s).Error; err != nil {
 			t.Fatalf("create module service %s: %v", s.ServiceName, err)
@@ -169,22 +172,30 @@ func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.
 	}
 
 	// 上传并激活 stage1.v1.SnapSvc .pb 契约以验证 Stage 1 同步解码
+	descBytes := buildStage1DescriptorBytes(t, "stage1.v1", "SnapSvc", "CreateOrder")
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		scopedReg, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		_, _, _, err = scopedReg.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    pid,
+			Name:         "stage1_snap",
+			Category:     models.ProtoCategoryBusiness,
+			VersionTag:   "v1.0.0",
+			FileName:     "stage1.pb",
+			RawBytes:     descBytes,
+			AutoActivate: true,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("UploadSchema: %v", err)
+	}
 	decReg, err := decoder.NewRegistry(db)
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	descBytes := buildStage1DescriptorBytes(t, "stage1.v1", "SnapSvc", "CreateOrder")
-	if _, _, _, err := decReg.UploadSchema(decoder.UploadSchemaInput{
-		Name:         "stage1_snap",
-		Category:     models.ProtoCategoryBusiness,
-		VersionTag:   "v1.0.0",
-		FileName:     "stage1.pb",
-		RawBytes:     descBytes,
-		AutoActivate: true,
-	}); err != nil {
-		t.Fatalf("UploadSchema: %v", err)
-	}
-	_ = decReg.Reload()
+	_ = decReg.ReloadProduct(pid)
 
 	// 构造真实 protobuf 请求帧字节
 	var fds descriptorpb.FileDescriptorSet
@@ -209,6 +220,7 @@ func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.
 		},
 	})
 	sess := models.RecordingSession{
+		ProductID:        pid,
 		SessionNo:        "S1_TEST_01",
 		Name:             "Stage1Test",
 		Scope:            models.ScopeShared,
@@ -277,15 +289,15 @@ func TestStage1Attribution_FourTierPriority_AndAmbiguousNeverGuesses(t *testing.
 		t.Fatalf("expected 5 records, got %d", len(out))
 	}
 
-	// Record 1: Tier 1 (CSGSnapshots) + .pb 解码成功
+	// Record 1: Tier 1 (CSGSnapshots) 且不事后覆盖未解码状态
 	if out[0].SrcArchProcessID == nil || *out[0].SrcArchProcessID != apCaller.ID {
 		t.Fatalf("rec1 SrcArchProcessID want %d, got %v", apCaller.ID, out[0].SrcArchProcessID)
 	}
 	if out[0].DstArchProcessID == nil || *out[0].DstArchProcessID != apTier1.ID {
 		t.Fatalf("rec1 DstArchProcessID (Tier 1) want %d, got %v", apTier1.ID, out[0].DstArchProcessID)
 	}
-	if out[0].DecodeStatus != decoder.DecodeStatusDecodedJSON && out[0].DecodeStatus != decoder.DecodeStatusSuccess {
-		t.Fatalf("rec1 expected DecodeStatus=%s, got %s", decoder.DecodeStatusDecodedJSON, out[0].DecodeStatus)
+	if out[0].DecodeStatus != decoder.DecodeStatusNoSchemaRawHex {
+		t.Fatalf("rec1 expected DecodeStatus unchanged (%s), got %s", decoder.DecodeStatusNoSchemaRawHex, out[0].DecodeStatus)
 	}
 
 	// Record 2: Tier 2 (ServicePlacement.endpoints)

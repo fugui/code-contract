@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,10 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/handlers"
+	"code-contract/internal/server/gitclient"
+	"code-contract/internal/testutil"
 	"code-contract/models"
+	"gorm.io/gorm"
 )
 
 func testHandlerSHA256Hex(s string) string {
@@ -42,6 +46,8 @@ func TestPoolReconcileAPI_RBAC_SSE_AndPromoteAutoFix(t *testing.T) {
 	tmpRoot := t.TempDir()
 	config.AppConfig.Storage.CodesDir = filepath.Join(tmpRoot, "codes")
 	config.AppConfig.Storage.ProtosDir = filepath.Join(tmpRoot, "protos")
+	config.AppConfig.Storage.SharedWriteEnabled = true
+	config.AppConfig.Storage.PrivateRefFetchEnabled = true
 	defer func() {
 		config.AppConfig = oldCfg
 	}()
@@ -51,24 +57,86 @@ func TestPoolReconcileAPI_RBAC_SSE_AndPromoteAutoFix(t *testing.T) {
 	normalJWT := generateTestJWT(t, normalUser)
 	adminJWT := generateTestJWT(t, adminUser)
 
-	// 1. Seed repositories, bundles and proto files for fix(a) & variant_swap
-	repo1 := models.GitRepo{
-		Name:             "app-reconcile-api",
-		PlatformRepoID:   801,
-		SourceMode:       models.GitSourceModePlatformShared,
-		SyncStrategy:     models.GitSyncStrategyLocalCacheOnly,
-		Provider:         models.GitProviderGitLab,
-		RepoURL:          "http://mock/app-reconcile-api.git",
-		DefaultBranch:    "main",
-		SubsystemSlug:    "app",
-		PathRewritesJSON: []byte(`{"pg/DemoApiSvc.proto":"app/DemoApiSvc.proto","pg/HelperMsg.proto":"app/HelperMsg.proto"}`),
-		ProtoStatus:      models.GitRepoProtoStatusHasProto,
-		SyncEnabled:      true,
+	svcSrc := `syntax = "proto2";
+package app.api;
+import "wrong/dir/HelperMsg.proto";
+uService DemoApiSvc {
+  interface Call(app.api.HelperMsg) return (app.api.HelperMsg);
+}
+`
+	helperSrc := `syntax = "proto2";
+package app.api;
+message HelperMsg { optional string ok = 1; }
+`
+	altSrc := `syntax = "proto2";
+package shared.alt;
+message AltMsg { optional string id = 1; }
+`
+	bare1 := initTestBareRepoForHandler(t, map[string]string{
+		"pg/DemoApiSvc.proto": svcSrc,
+		"pg/HelperMsg.proto":  helperSrc,
+	})
+	bare2 := initTestBareRepoForHandler(t, map[string]string{
+		"shared/pg/AltCommon.proto": altSrc,
+	})
+	plat1 := commonModels.Repository{
+		Name:         "app-reconcile-api",
+		URL:          bare1,
+		HTTPURL:      bare1,
+		OwnerID:      adminUser.ID,
+		Branch:       "main",
+		ServiceGroup: "app",
+		IsActive:     true,
 	}
-	if err := db.Create(&repo1).Error; err != nil {
+	plat2 := commonModels.Repository{
+		Name:         "alt-variant-repo",
+		URL:          bare2,
+		HTTPURL:      bare2,
+		OwnerID:      adminUser.ID,
+		Branch:       "main",
+		ServiceGroup: "shared",
+		IsActive:     true,
+	}
+	if err := db.Create(&plat1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&plat2).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	pid := testutil.BindPlatformRepos(t, db, plat1, plat2)
+	ver := testutil.EnsureDefaultVersion(t, db, pid)
+	if err := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+		_, _, _, err := gitclient.AlignProductRepositories(context.Background(), tx, pid)
+		return err
+	}); err != nil {
+		t.Fatalf("AlignProductRepositories: %v", err)
+	}
+	pidHeader := strconv.FormatUint(uint64(pid), 10)
+
+	var repo1, repo2 models.GitRepo
+	if err := db.Where("version_id = ? AND platform_repo_id = ?", ver.ID, plat1.ID).First(&repo1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version_id = ? AND platform_repo_id = ?", ver.ID, plat2.ID).First(&repo2).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&repo1).Updates(map[string]any{
+		"subsystem_slug":     "app",
+		"path_rewrites_json": `{"pg/DemoApiSvc.proto":"app/DemoApiSvc.proto","pg/HelperMsg.proto":"app/HelperMsg.proto"}`,
+		"sync_enabled":       true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&repo2).Updates(map[string]any{
+		"subsystem_slug": "shared",
+		"sync_enabled":   true,
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	bundle1 := models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        repo1.ID,
 		BundleName:       "app-main",
 		Category:         models.ProtoCategoryBusiness,
@@ -79,23 +147,9 @@ func TestPoolReconcileAPI_RBAC_SSE_AndPromoteAutoFix(t *testing.T) {
 	if err := db.Create(&bundle1).Error; err != nil {
 		t.Fatal(err)
 	}
-
-	repo2 := models.GitRepo{
-		Name:           "alt-variant-repo",
-		PlatformRepoID: 802,
-		SourceMode:     models.GitSourceModePlatformShared,
-		SyncStrategy:   models.GitSyncStrategyLocalCacheOnly,
-		Provider:       models.GitProviderGitLab,
-		RepoURL:        "http://mock/alt-variant.git",
-		DefaultBranch:  "main",
-		SubsystemSlug:  "shared",
-		ProtoStatus:    models.GitRepoProtoStatusHasProto,
-		SyncEnabled:    true,
-	}
-	if err := db.Create(&repo2).Error; err != nil {
-		t.Fatal(err)
-	}
 	bundle2 := models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        repo2.ID,
 		BundleName:       "shared-alt",
 		Category:         models.ProtoCategoryBaseLib,
@@ -107,73 +161,12 @@ func TestPoolReconcileAPI_RBAC_SSE_AndPromoteAutoFix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svcSrc := `syntax = "proto2";
-package app.api;
-import "wrong/dir/HelperMsg.proto";
-service DemoApiSvc {
-  rpc Call(app.api.HelperMsg) returns (app.api.HelperMsg);
-}
-`
-	helperSrc := `syntax = "proto2";
-package app.api;
-message HelperMsg { optional string ok = 1; }
-`
-	seedFile := func(repoID, bundleID uint64, schema, filePath, repoPath, cleanPath, pkg, content, imps, syms string, isUSvc bool) uint64 {
-		pf := models.ProtoFile{
-			GitRepoID:         repoID,
-			BundleID:          bundleID,
-			TargetSchemaName:  schema,
-			Category:          models.ProtoCategoryBusiness,
-			FilePath:          filePath,
-			RepoFilePath:      repoPath,
-			CleanRelPath:      cleanPath,
-			PackageName:       pkg,
-			NormalizerVersion: "rule-normalizer/v2",
-			PipelineStatus:    models.ProtoPipelineNormalized,
-			IsUServiceSource:  isUSvc,
-			ImportsJSON:       []byte(imps),
-			SymbolsJSON:       []byte(syms),
-			ContentSHA256:     testHandlerSHA256Hex(content),
-			LineCount:         4,
-			LatestVersionNum:  1,
-			LatestCommitSHA:   "c1",
-		}
-		if err := db.Create(&pf).Error; err != nil {
-			t.Fatal(err)
-		}
-		ver := models.ProtoFileVersion{
-			ProtoFileID:    pf.ID,
-			Version:        1,
-			VersionTag:     "v1",
-			SourceType:     models.ProtoSourceGitSync,
-			CommitSHA:      "c1",
-			ContentText:    content,
-			RawContentText: content,
-			ContentSHA256:  pf.ContentSHA256,
-			LineCount:      4,
-			CommittedAt:    time.Now().UTC(),
-		}
-		if err := db.Create(&ver).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Model(&pf).Update("latest_version_id", ver.ID).Error; err != nil {
-			t.Fatal(err)
-		}
-		return pf.ID
-	}
-
-	_ = seedFile(repo1.ID, bundle1.ID, bundle1.TargetSchemaName,
-		"app/DemoApiSvc.proto", "pg/DemoApiSvc.proto", "app/DemoApiSvc.proto", "app.api",
-		svcSrc, `["wrong/dir/HelperMsg.proto"]`, `[{"kind":"SERVICE","full_name":"app.api.DemoApiSvc"}]`, true)
-	_ = seedFile(repo1.ID, bundle1.ID, bundle1.TargetSchemaName,
-		"app/HelperMsg.proto", "pg/HelperMsg.proto", "app/HelperMsg.proto", "app.api",
-		helperSrc, `[]`, `[{"kind":"MESSAGE","full_name":"app.api.HelperMsg"}]`, false)
-
 	// 2. Non-admin RBAC -> 403
 	{
 		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/reconcile-pool", strings.NewReader(`{"sync":true}`))
 		req.Header.Set("Authorization", "Bearer "+normalJWT)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -184,6 +177,7 @@ message HelperMsg { optional string ok = 1; }
 		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/auto-fixes/promote", strings.NewReader(`{"fixes":[{"file_path":"a.proto","fix_kind":"fix(a)","old_import":"x","new_import":"y"}]}`))
 		req.Header.Set("Authorization", "Bearer "+normalJWT)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -195,6 +189,7 @@ message HelperMsg { optional string ok = 1; }
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-governance/reconcile-runs/latest", nil)
 		req.Header.Set("Authorization", "Bearer "+normalJWT)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"run":null`) {
@@ -202,15 +197,35 @@ message HelperMsg { optional string ok = 1; }
 		}
 	}
 
-	// 4. Subscribe SSE & Admin POST /reconcile-pool (sync=true)
-	subID, sseCh := handlers.GetGlobalSSEBroker().Subscribe()
+	// 4. Subscribe SSE & Admin POST /sync-all -> POST /reconcile-pool -> POST /publish
+	subID, sseCh := handlers.GetGlobalSSEBroker().SubscribeForPool(adminUser.ID, pid, ver.ID)
 	defer handlers.GetGlobalSSEBroker().Unsubscribe(subID)
+
+	var syncJobID uint64
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/git-repos/sync-all", strings.NewReader(`{"scope":"ALL","cache_policy":"FETCH_MISSING","sync":true}`))
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", pidHeader)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 on sync-all, got %d %s", w.Code, w.Body.String())
+		}
+		var syncJob models.ProtoSyncJob
+		if err := json.Unmarshal(w.Body.Bytes(), &syncJob); err != nil || syncJob.ID == 0 {
+			t.Fatalf("unmarshal syncJob failed: err=%v body=%s", err, w.Body.String())
+		}
+		syncJobID = syncJob.ID
+	}
 
 	var runID uint64
 	{
-		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/reconcile-pool", strings.NewReader(`{"sync":true,"closure_only":true,"enable_r7_auto_fix":true}`))
+		reconcileBody := `{"sync":true,"sync_job_id":` + strconv.FormatUint(syncJobID, 10) + `,"closure_only":true,"enable_r7_auto_fix":true}`
+		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/reconcile-pool", strings.NewReader(reconcileBody))
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -238,22 +253,34 @@ message HelperMsg { optional string ok = 1; }
 			t.Fatalf("unexpected sync reconcile response: %+v", resp)
 		}
 		runID = resp.Run.ID
-		// Verify workspace symlink + .clean-report.json exported!
-		wsReport := filepath.Join(config.AppConfig.Storage.ProtosDir, "workspace", ".clean-report.json")
-		if _, err := os.Stat(wsReport); err != nil {
-			t.Fatalf("expected workspace .clean-report.json at %s: %v", wsReport, err)
+	}
+	{
+		pubBody := `{"reconcile_run_id":` + strconv.FormatUint(runID, 10) + `,"publish_mode":"AUTO"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/proto-pipeline/publish", strings.NewReader(pubBody))
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", pidHeader)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 on publish, got %d %s", w.Code, w.Body.String())
+		}
+		wsFile := filepath.Join(config.AppConfig.Storage.GetVersionProtosDir(pid, ver.ID), "workspace", "app", "DemoApiSvc.proto")
+		if _, err := os.Stat(wsFile); err != nil {
+			t.Fatalf("expected published workspace file at %s: %v", wsFile, err)
 		}
 	}
 
 	// Verify SSE received proto_pool_reconcile.progress
 	sawSSE := false
-	for i := 0; i < 4; i++ {
+	for draining := true; draining; {
 		select {
 		case evt := <-sseCh:
 			if evt.Event == "proto_pool_reconcile.progress" {
 				sawSSE = true
 			}
 		default:
+			draining = false
 		}
 	}
 	if !sawSSE {
@@ -264,6 +291,7 @@ message HelperMsg { optional string ok = 1; }
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-governance/reconcile-runs/latest", nil)
 		req.Header.Set("Authorization", "Bearer "+normalJWT)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"auto_fixes"`) {
@@ -272,6 +300,7 @@ message HelperMsg { optional string ok = 1; }
 
 		req2 := httptest.NewRequest(http.MethodGet, "/api/proto-governance/reconcile-runs/999999", nil)
 		req2.Header.Set("Authorization", "Bearer "+normalJWT)
+		req2.Header.Set("X-Product-Id", pidHeader)
 		w2 := httptest.NewRecorder()
 		r.ServeHTTP(w2, req2)
 		if w2.Code != http.StatusNotFound {
@@ -302,6 +331,7 @@ message HelperMsg { optional string ok = 1; }
 		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/auto-fixes/promote", bytes.NewReader(promoteBody))
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -338,6 +368,7 @@ message HelperMsg { optional string ok = 1; }
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-files?in_service_closure=true&is_uservice_source=true", nil)
 		req.Header.Set("Authorization", "Bearer "+normalJWT)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "DemoApiSvc.proto") || strings.Contains(w.Body.String(), "HelperMsg.proto") {
@@ -362,8 +393,13 @@ func TestPoolReconcileAPI_RollbackAutoFixes_DryRun_PrefixFilter_AndStrategies(t 
 	adminUser := createTestUserInDB(t, db, "rb_admin", config.AdminRole)
 	normalJWT := generateTestJWT(t, normalUser)
 	adminJWT := generateTestJWT(t, adminUser)
+	tree, ver := testutil.SeedDefaultPool(t, db, "POOL_RB")
+	pid := tree.Product.ID
+	pidHeader := strconv.FormatUint(uint64(pid), 10)
 
 	repo := models.GitRepo{
+		ProductID:      &pid,
+		VersionID:      ver.ID,
 		Name:           "rb-repo",
 		PlatformRepoID: 9501,
 		SourceMode:     models.GitSourceModePlatformShared,
@@ -378,7 +414,10 @@ func TestPoolReconcileAPI_RollbackAutoFixes_DryRun_PrefixFilter_AndStrategies(t 
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
+	testutil.BindGovernanceRepo(t, db, repo, tree.Module.ID)
 	bundle := models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        repo.ID,
 		BundleName:       "rb-bundle",
 		Category:         models.ProtoCategoryBusiness,
@@ -390,100 +429,36 @@ func TestPoolReconcileAPI_RollbackAutoFixes_DryRun_PrefixFilter_AndStrategies(t 
 		t.Fatal(err)
 	}
 
-	cleanA := "syntax = \"proto2\";\npackage app.rb;\nimport \"sw/BasicTypeMsg.proto\";\nmessage MsgA { optional string id = 1; }\n"
 	pollutedA := "syntax = \"proto2\";\npackage app.rb;\nimport \"testbench/lt_include/sw/BasicTypeMsg.proto\";\nmessage MsgA { optional string id = 1; }\n"
-
-	cleanB := "syntax = \"proto2\";\npackage app.rb;\nimport \"sw/CommonType.proto\";\nmessage MsgB { optional string id = 1; }\n"
-	pollutedB := "syntax = \"proto2\";\npackage app.rb;\nimport \"devbench/sw/CommonType.proto\";\nmessage MsgB { optional string id = 1; }\n"
-
-	cleanC := "syntax = \"proto2\";\npackage app.rb;\nimport \"sw/OptionsExtensions.proto\";\nmessage MsgC { optional string id = 1; }\n"
-	pollutedC := "syntax = \"proto2\";\npackage app.rb;\nimport \"other/OptionsExtensions.proto\";\nmessage MsgC { optional string id = 1; }\n"
-
-	seedPolluted := func(fp, rp, stageB, raw, current string) (models.ProtoFile, models.ProtoFileVersion) {
-		pf := models.ProtoFile{
-			GitRepoID:         repo.ID,
-			BundleID:          bundle.ID,
-			TargetSchemaName:  bundle.TargetSchemaName,
-			Category:          bundle.Category,
-			FilePath:          fp,
-			RepoFilePath:      rp,
-			CleanRelPath:      fp,
-			PackageName:       "app.rb",
-			NormalizerVersion: "rule-normalizer/v2",
-			PipelineStatus:    models.ProtoPipelineNormalized,
-			AutoFixCount:      1,
-			ImportsJSON:       []byte(`[]`),
-			SymbolsJSON:       []byte(`[]`),
-			ContentSHA256:     testHandlerSHA256Hex(current),
-			LineCount:         4,
-			LatestVersionNum:  1,
-			LatestCommitSHA:   "c1",
-		}
-		if err := db.Create(&pf).Error; err != nil {
-			t.Fatal(err)
-		}
-		ver := models.ProtoFileVersion{
-			ProtoFileID:       pf.ID,
-			Version:           1,
-			VersionTag:        "v1",
-			SourceType:        models.ProtoSourceGitSync,
-			CommitSHA:         "c1",
-			RawContentText:    raw,
-			StageBContentText: stageB,
-			ContentText:       current,
-			ContentSHA256:     testHandlerSHA256Hex(current),
-			LineCount:         4,
-			CommittedAt:       time.Now().UTC(),
-		}
-		if err := db.Create(&ver).Error; err != nil {
-			t.Fatal(err)
-		}
-		_ = db.Model(&pf).Update("latest_version_id", ver.ID).Error
-		return pf, ver
+	pf := models.ProtoFile{
+		GitRepoID:         repo.ID,
+		BundleID:          bundle.ID,
+		TargetSchemaName:  bundle.TargetSchemaName,
+		Category:          bundle.Category,
+		FilePath:          "app/MsgA.proto",
+		RepoFilePath:      "pg/MsgA.proto",
+		CleanRelPath:      "app/MsgA.proto",
+		PackageName:       "app.rb",
+		NormalizerVersion: "rule-normalizer/v2",
+		PipelineStatus:    models.ProtoPipelineNormalized,
+		AutoFixCount:      1,
+		ImportsJSON:       []byte(`[]`),
+		SymbolsJSON:       []byte(`[]`),
+		ContentSHA256:     testHandlerSHA256Hex(pollutedA),
+		LineCount:         4,
+		LatestVersionNum:  1,
+		LatestCommitSHA:   "c1",
+	}
+	if err := db.Create(&pf).Error; err != nil {
+		t.Fatal(err)
 	}
 
-	// File A: STAGE_B_BASELINE
-	pfA, verA := seedPolluted("app/MsgA.proto", "pg/MsgA.proto", cleanA, cleanA, pollutedA)
-	// File B: RAW_RENORMALIZE (empty StageBContentText, non-empty RawContentText)
-	pfB, verB := seedPolluted("app/MsgB.proto", "pg/MsgB.proto", "", cleanB, pollutedB)
-	// File C: REVERSE_REPLAY (empty StageBContentText and RawContentText, filtered out by prefix first)
-	pfC, verC := seedPolluted("app/MsgC.proto", "pg/MsgC.proto", "", "", pollutedC)
-
 	reportJSON, _ := json.Marshal(map[string]any{
-		"auto_fixes": []map[string]any{
-			{
-				"file_path":  "app/MsgA.proto",
-				"repo_name":  repo.Name,
-				"fix_kind":   "fix(a)",
-				"old_import": "sw/BasicTypeMsg.proto",
-				"new_import": "testbench/lt_include/sw/BasicTypeMsg.proto",
-				"round":      1,
-				"repo_id":    repo.ID,
-				"bundle_id":  bundle.ID,
-			},
-			{
-				"file_path":  "app/MsgB.proto",
-				"repo_name":  repo.Name,
-				"fix_kind":   "fix(a)",
-				"old_import": "sw/CommonType.proto",
-				"new_import": "devbench/sw/CommonType.proto",
-				"round":      1,
-				"repo_id":    repo.ID,
-				"bundle_id":  bundle.ID,
-			},
-			{
-				"file_path":  "app/MsgC.proto",
-				"repo_name":  repo.Name,
-				"fix_kind":   "fix(a)",
-				"old_import": "sw/OptionsExtensions.proto",
-				"new_import": "other/OptionsExtensions.proto",
-				"round":      1,
-				"repo_id":    repo.ID,
-				"bundle_id":  bundle.ID,
-			},
-		},
+		"auto_fixes": []map[string]any{},
 	})
 	run := models.ProtoPoolReconcileRun{
+		ProductID:  pid,
+		VersionID:  ver.ID,
 		Status:     models.PoolReconcileStatusCompleted,
 		ReportJSON: reportJSON,
 		StartedAt:  time.Now().UTC(),
@@ -499,6 +474,7 @@ func TestPoolReconcileAPI_RollbackAutoFixes_DryRun_PrefixFilter_AndStrategies(t 
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"dry_run":true}`))
 		req.Header.Set("Authorization", "Bearer "+normalJWT)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -506,90 +482,17 @@ func TestPoolReconcileAPI_RollbackAutoFixes_DryRun_PrefixFilter_AndStrategies(t 
 		}
 	}
 
-	// 2. Dry-run with new_import_prefixes filter ("testbench/", "devbench/") -> matches 2 files, leaves DB untouched!
+	// 2. 已退役的回滚接口对管理员返回 410 Gone (CONTRACT_HISTORY_REMOVED)
 	{
-		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"fix_kinds":["fix(a)"],"new_import_prefixes":["testbench/","devbench/"],"dry_run":true}`))
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"dry_run":true}`))
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("expected 200 on dry_run rollback, got %d %s", w.Code, w.Body.String())
+		if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "CONTRACT_HISTORY_REMOVED") {
+			t.Fatalf("已退役的 rollback-auto-fixes 期望 410 CONTRACT_HISTORY_REMOVED，实测 %d %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(w.Body.String(), `"matched_entry_count":2`) || !strings.Contains(w.Body.String(), `"restored_file_count":2`) {
-			t.Fatalf("unexpected dry_run response: %s", w.Body.String())
-		}
-		var checkVer models.ProtoFileVersion
-		_ = db.First(&checkVer, verA.ID).Error
-		if checkVer.ContentText != pollutedA {
-			t.Fatalf("dry_run must not modify DB content")
-		}
-	}
-
-	// 3. Execute rollback with prefix filter -> restores A (STAGE_B_BASELINE) & B (RAW_RENORMALIZE), keeps C untouched!
-	{
-		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"fix_kinds":["fix(a)"],"new_import_prefixes":["testbench/","devbench/"]}`))
-		req.Header.Set("Authorization", "Bearer "+adminJWT)
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("expected 200 on rollback, got %d %s", w.Code, w.Body.String())
-		}
-		if !strings.Contains(w.Body.String(), `"STAGE_B_BASELINE"`) || !strings.Contains(w.Body.String(), `"RAW_RENORMALIZE"`) {
-			t.Fatalf("expected STAGE_B_BASELINE and RAW_RENORMALIZE strategies, got: %s", w.Body.String())
-		}
-
-		var gotA, gotB, gotC models.ProtoFileVersion
-		_ = db.First(&gotA, verA.ID).Error
-		_ = db.First(&gotB, verB.ID).Error
-		_ = db.First(&gotC, verC.ID).Error
-		if gotA.ContentText != cleanA || gotB.ContentText != cleanB {
-			t.Fatalf("expected A and B restored, got A=%q B=%q", gotA.ContentText, gotB.ContentText)
-		}
-		if gotB.StageBContentText != cleanB {
-			t.Fatalf("expected StageBContentText backfilled on B, got %q", gotB.StageBContentText)
-		}
-		if gotC.ContentText != pollutedC {
-			t.Fatalf("expected C untouched when filtered by prefix, got %q", gotC.ContentText)
-		}
-		var pfAUpdated models.ProtoFile
-		_ = db.First(&pfAUpdated, pfA.ID).Error
-		if pfAUpdated.AutoFixCount != 0 {
-			t.Fatalf("expected AutoFixCount reset to 0 on A, got %d", pfAUpdated.AutoFixCount)
-		}
-		_ = pfB
-		_ = pfC
-	}
-
-	// 4. Execute rollback without prefix filter -> restores C via REVERSE_REPLAY + verify P1 audit log
-	{
-		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"fix_kinds":["fix(a)"]}`))
-		req.Header.Set("Authorization", "Bearer "+adminJWT)
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"REVERSE_REPLAY"`) {
-			t.Fatalf("expected REVERSE_REPLAY for C, got %d %s", w.Code, w.Body.String())
-		}
-		var gotC models.ProtoFileVersion
-		_ = db.First(&gotC, verC.ID).Error
-		if gotC.ContentText != cleanC {
-			t.Fatalf("expected C restored via REVERSE_REPLAY, got:\n%s", gotC.ContentText)
-		}
-	}
-
-	var rbAuditCnt int64
-	rbDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(rbDeadline) {
-		_ = db.Model(&commonModels.SysAuditLog{}).Where("action = ?", "contract_git:rollback_auto_fixes").Count(&rbAuditCnt).Error
-		if rbAuditCnt >= 1 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if rbAuditCnt < 1 {
-		t.Fatalf("expected P1 audit log contract_git:rollback_auto_fixes")
 	}
 }
 
@@ -599,6 +502,9 @@ func TestPoolReconcileRunAPI_PopulatesReasonZHForLegacyReport(t *testing.T) {
 
 	normalUser := createTestUserInDB(t, db, "legacy_zh_user", "member")
 	normalJWT := generateTestJWT(t, normalUser)
+	tree, ver := testutil.SeedDefaultPool(t, db, "LEGACY_ZH")
+	pid := tree.Product.ID
+	pidHeader := strconv.FormatUint(uint64(pid), 10)
 
 	reportJSON, _ := json.Marshal(map[string]any{
 		"quarantined": []map[string]any{
@@ -613,6 +519,8 @@ func TestPoolReconcileRunAPI_PopulatesReasonZHForLegacyReport(t *testing.T) {
 		},
 	})
 	run := models.ProtoPoolReconcileRun{
+		ProductID:  pid,
+		VersionID:  ver.ID,
 		Status:     models.PoolReconcileStatusCompleted,
 		ReportJSON: reportJSON,
 		StartedAt:  time.Now().UTC(),
@@ -623,6 +531,7 @@ func TestPoolReconcileRunAPI_PopulatesReasonZHForLegacyReport(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/proto-governance/reconcile-runs/latest", nil)
 	req.Header.Set("Authorization", "Bearer "+normalJWT)
+	req.Header.Set("X-Product-Id", pidHeader)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {

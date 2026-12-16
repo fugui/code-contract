@@ -144,7 +144,7 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 	}
 
 	// 5. 增量合并 ADR-27/28 治理配置（保留用户原有全局规则，仅追加沙箱项）
-	if err := mergeSandboxGovernanceConfig(ctx, db); err != nil {
+	if err := mergeSandboxGovernanceConfig(ctx, db, productEl.ID); err != nil {
 		return nil, err
 	}
 
@@ -615,88 +615,51 @@ var sandboxExcludeGlobs = []string{
 	"**/m3/**",
 }
 
-func mergeSandboxGovernanceConfig(ctx context.Context, db *gorm.DB) error {
-	snap, err := gitclient.LoadActiveGovernanceConfig(ctx, db)
+func mergeSandboxGovernanceConfig(ctx context.Context, db *gorm.DB, productID uint) error {
+	ver, err := models.ResolveProductVersion(db.WithContext(ctx), productID, 0, true)
 	if err != nil {
 		return err
 	}
-	doc := snap.Doc
-	if doc.Repos == nil {
-		doc.Repos = map[string]gitclient.RepoGovernanceSpec{}
-	}
-
-	hasBase := false
-	for _, s := range doc.Global.SharedBaseSources {
-		if strings.TrimSpace(s.PathHint) == SandboxSharedBaseRel {
-			hasBase = true
-			break
+	return models.WithPool(db, productID, ver.ID, func(tx *gorm.DB) error {
+		snap, lErr := gitclient.LoadActiveGovernanceConfigForProduct(ctx, tx, productID)
+		if lErr != nil {
+			return lErr
 		}
-	}
-	if !hasBase {
-		doc.Global.SharedBaseSources = append(doc.Global.SharedBaseSources, gitclient.SharedBaseSourceSpec{
-			PathHint: SandboxSharedBaseRel,
-			Priority: 1,
-		})
-	}
-
-	doc.Global.ExcludeSubsystems = appendUniqueStr(doc.Global.ExcludeSubsystems, "SBX-3M")
-	for _, g := range sandboxExcludeGlobs {
-		doc.Global.ExcludeGlobs = appendUniqueStr(doc.Global.ExcludeGlobs, g)
-	}
-
-	var invRepo models.GitRepo
-	invSpec := doc.Repos["sandbox-inventory-svc"]
-	if err := db.WithContext(ctx).Where("name = ?", "sandbox-inventory-svc").First(&invRepo).Error; err == nil {
-		invSpec.PlatformRepoID = invRepo.PlatformRepoID
-	}
-	invSpec.StripPrefixes = []string{"server/pg/proto/"}
-	doc.Repos["sandbox-inventory-svc"] = invSpec
-
-	_, _, _, saveErr := gitclient.SaveGovernanceConfig(ctx, db, doc, "proto-sandbox")
-	return saveErr
-}
-
-func reverseSandboxGovernanceConfig(ctx context.Context, db *gorm.DB) error {
-	var cnt int64
-	if err := db.WithContext(ctx).Model(&models.ProtoGovernanceConfig{}).Count(&cnt).Error; err != nil || cnt == 0 {
-		return nil
-	}
-	snap, err := gitclient.LoadActiveGovernanceConfig(ctx, db)
-	if err != nil || snap == nil {
-		return err
-	}
-	doc := snap.Doc
-	changed := false
-
-	filteredBases := make([]gitclient.SharedBaseSourceSpec, 0, len(doc.Global.SharedBaseSources))
-	for _, s := range doc.Global.SharedBaseSources {
-		if strings.TrimSpace(s.PathHint) == SandboxSharedBaseRel {
-			changed = true
-			continue
+		doc := snap.Doc
+		if doc.Repos == nil {
+			doc.Repos = map[string]gitclient.RepoGovernanceSpec{}
 		}
-		filteredBases = append(filteredBases, s)
-	}
-	doc.Global.SharedBaseSources = filteredBases
 
-	if filteredSubs, removed := removeStr(doc.Global.ExcludeSubsystems, "SBX-3M"); removed {
-		doc.Global.ExcludeSubsystems = filteredSubs
-		changed = true
-	}
-	for _, g := range sandboxExcludeGlobs {
-		if filteredGlobs, removed := removeStr(doc.Global.ExcludeGlobs, g); removed {
-			doc.Global.ExcludeGlobs = filteredGlobs
-			changed = true
+		hasBase := false
+		for _, s := range doc.Global.SharedBaseSources {
+			if strings.TrimSpace(s.PathHint) == SandboxSharedBaseRel {
+				hasBase = true
+				break
+			}
 		}
-	}
-	if _, ok := doc.Repos["sandbox-inventory-svc"]; ok {
-		delete(doc.Repos, "sandbox-inventory-svc")
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	_, _, _, err = gitclient.SaveGovernanceConfig(ctx, db, doc, "proto-sandbox-clean")
-	return err
+		if !hasBase {
+			doc.Global.SharedBaseSources = append(doc.Global.SharedBaseSources, gitclient.SharedBaseSourceSpec{
+				PathHint: SandboxSharedBaseRel,
+				Priority: 1,
+			})
+		}
+
+		doc.Global.ExcludeSubsystems = appendUniqueStr(doc.Global.ExcludeSubsystems, "SBX-3M")
+		for _, g := range sandboxExcludeGlobs {
+			doc.Global.ExcludeGlobs = appendUniqueStr(doc.Global.ExcludeGlobs, g)
+		}
+
+		var invRepo models.GitRepo
+		invSpec := doc.Repos["sandbox-inventory-svc"]
+		if fErr := tx.WithContext(ctx).Where("name = ?", "sandbox-inventory-svc").First(&invRepo).Error; fErr == nil {
+			invSpec.PlatformRepoID = invRepo.PlatformRepoID
+		}
+		invSpec.StripPrefixes = []string{"server/pg/proto/"}
+		doc.Repos["sandbox-inventory-svc"] = invSpec
+
+		_, _, _, saveErr := gitclient.SaveGovernanceConfigForProduct(ctx, tx, productID, doc, "proto-sandbox")
+		return saveErr
+	})
 }
 
 // CleanSandboxDB 严格按沙箱命名空间（sandbox-* / SBX_* / sbx-* / SANDBOX_DEMO）清理数据库与本地缓存。
@@ -898,8 +861,53 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ModuleDependency{}).Error
 			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ModuleService{}).Error
 			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ServiceContract{}).Error
-			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ArchProcess{}).Error
-			_ = tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ArchProcessGroup{}).Error
+			if err := tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ArchProcess{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ArchProcessGroup{}).Error; err != nil {
+				return err
+			}
+			// 按外键顺序清理 SANDBOX_DEMO 的多版本契约池资产与版本配置
+			if err := tx.Where("report_id IN (?)", tx.Model(&models.CheckReport{}).Select("id").Where("product_id = ?", sbxProduct.ID)).Delete(&models.CheckViolation{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("proto_file_id IN (?)", tx.Model(&models.ProtoFile{}).Select("id").Where("git_repo_id IN (?)", tx.Model(&models.GitRepo{}).Select("id").Where("product_id = ?", sbxProduct.ID))).Delete(&models.ProtoFileVersion{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("git_repo_id IN (?)", tx.Model(&models.GitRepo{}).Select("id").Where("product_id = ?", sbxProduct.ID)).Delete(&models.ProtoFile{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("schema_id IN (?)", tx.Model(&models.ProtoSchema{}).Select("id").Where("product_id = ?", sbxProduct.ID)).Delete(&models.ProtoDocSymbol{}).Error; err != nil {
+				return err
+			}
+			for _, m := range []any{
+				&models.ContractCandidate{},
+				&models.ProtoGovernanceConfig{},
+				&models.ProtoPipelineRun{},
+				&models.ProtoPublishRun{},
+				&models.ProtoPoolReconcileRun{},
+				&models.ProtoSyncJob{},
+				&models.BreakingChangeEvent{},
+				&models.RemediationPlan{},
+				&models.CIGateRun{},
+				&models.MRCheckRun{},
+				&models.CheckReport{},
+				&models.ProtoImportOwner{},
+				&models.ProtoOperation{},
+				&models.GitProtoBundle{},
+				&models.ProtoSchema{},
+				&models.GitRepo{},
+			} {
+				if err := tx.Where("product_id = ?", sbxProduct.ID).Delete(m).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Where("version_id IN (?)", tx.Model(&models.ProductVersion{}).Select("id").Where("product_id = ?", sbxProduct.ID)).Delete(&models.VersionRepoOverride{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("product_id = ?", sbxProduct.ID).Delete(&models.ProductVersion{}).Error; err != nil {
+				return err
+			}
 		}
 		var sbxModIDs []uint
 		_ = tx.Model(&models.PlatformArchElement{}).Where("type = ? AND identifier LIKE ?", models.ArchElemTypeModule, "SBX_%").Pluck("id", &sbxModIDs).Error
@@ -961,10 +969,6 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 		return nil, txErr
 	}
 
-	if err := reverseSandboxGovernanceConfig(ctx, db); err != nil {
-		return nil, err
-	}
-
 	// 清理本地共享缓存中的沙箱目录与死软链
 	if strings.TrimSpace(codesDir) != "" {
 		absCodes, err := filepath.Abs(filepath.Clean(codesDir))
@@ -994,19 +998,6 @@ func appendUniqueStr(slice []string, item string) []string {
 		}
 	}
 	return append(slice, item)
-}
-
-func removeStr(slice []string, target string) ([]string, bool) {
-	out := make([]string, 0, len(slice))
-	removed := false
-	for _, s := range slice {
-		if s == target {
-			removed = true
-			continue
-		}
-		out = append(out, s)
-	}
-	return out, removed
 }
 
 var _ = json.Marshal

@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -166,101 +165,7 @@ func HandleGitMRWebhook(c *gin.Context) {
 		return
 	}
 
-	if ready, e := models.PoolWritesReady(db); e != nil {
-		versionError(c, e)
-		return
-	} else if ready {
-		handleVersionMR(c, repo, parsed, reg)
-		return
-	}
-	var bundles []models.GitProtoBundle
-	q := db.Where("git_repo_id = ?", repo.ID)
-	if parsed.BundleID != nil && *parsed.BundleID > 0 {
-		q = q.Where("id = ?", *parsed.BundleID)
-	}
-	if err := q.Order("id ASC").Find(&bundles).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取仓库 Bundle 配置失败"})
-		return
-	}
-
-	affectedBundles, matchErr := gitclient.FilterAffectedBundles(bundles, parsed.PatchFiles)
-	if matchErr != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":  "PATH_TRAVERSAL_DENIED",
-			"error": matchErr.Error(),
-		})
-		return
-	}
-	if len(affectedBundles) == 0 && len(bundles) > 0 && len(parsed.PatchFiles) == 0 {
-		affectedBundles = bundles
-	}
-	if len(affectedBundles) == 0 {
-		c.JSON(http.StatusAccepted, gin.H{
-			"status":         "skipped_no_proto_bundle_matched",
-			"check_run_ids":  []uint64{},
-			"affected_count": 0,
-		})
-		return
-	}
-
-	runner := gitclient.NewMRGateRunner(db, reg, GetGlobalSSEBroker())
-	checkRunIDs := make([]uint64, 0, len(affectedBundles))
-	runsOut := make([]MRCheckRunDTO, 0, len(affectedBundles))
-	allDeduplicated := true
-	runAsync := strings.EqualFold(c.Query("async"), "true")
-
-	for i := range affectedBundles {
-		b := affectedBundles[i]
-		execIn := parsed.input(repo, &b)
-
-		run, existed, createErr := runner.CreateOrGetCheckRun(c.Request.Context(), execIn)
-		if createErr != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建 MR 检查记录失败: " + createErr.Error()})
-			return
-		}
-		checkRunIDs = append(checkRunIDs, run.ID)
-
-		isTerminal := run.Status == models.MRCheckStatusPassed ||
-			run.Status == models.MRCheckStatusWarn ||
-			run.Status == models.MRCheckStatusFailed ||
-			run.Status == models.MRCheckStatusOverridden
-		if existed && isTerminal {
-			runsOut = append(runsOut, toMRCheckRunDTO(db, *run, repo, &b))
-			continue
-		}
-
-		allDeduplicated = false
-		if runAsync {
-			runIDCopy := run.ID
-			patchesCopy := append([]gitclient.MRPatchFile{}, parsed.PatchFiles...)
-			go func() {
-				bgCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-				defer cancel()
-				if _, execErr := runner.ExecuteCheckRun(bgCtx, runIDCopy, patchesCopy, false); execErr != nil {
-					log.Printf("[mr-gate] 异步执行 MRCheckRun #%d 失败: %v", runIDCopy, execErr)
-				}
-			}()
-			runsOut = append(runsOut, toMRCheckRunDTO(db, *run, repo, &b))
-		} else {
-			executed, execErr := runner.ExecuteCheckRun(c.Request.Context(), run.ID, parsed.PatchFiles, false)
-			if execErr != nil {
-				log.Printf("[mr-gate] 执行 MRCheckRun #%d 异常: %v", run.ID, execErr)
-			}
-			if executed != nil {
-				runsOut = append(runsOut, toMRCheckRunDTO(db, *executed, repo, &b))
-			} else {
-				runsOut = append(runsOut, toMRCheckRunDTO(db, *run, repo, &b))
-			}
-		}
-	}
-
-	c.JSON(http.StatusAccepted, gin.H{
-		"status":        "accepted",
-		"deduplicated":  allDeduplicated,
-		"event_phase":   parsed.EventPhase,
-		"check_run_ids": checkRunIDs,
-		"runs":          runsOut,
-	})
+	handleVersionMR(c, repo, parsed, reg)
 }
 
 // ListMRCheckRuns 分页查询 MR 质量门禁检查流水列表 (GET /api/mr-check-runs)

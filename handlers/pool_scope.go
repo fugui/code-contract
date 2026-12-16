@@ -18,6 +18,17 @@ import (
 
 const poolVersionKey = "contract_pool_version"
 const poolDBKey = "contract_pool_db"
+const poolAfterCommitKey = "code-contract:pool-after-commit"
+
+func afterPoolCommit(c *gin.Context, fn func()) {
+	if value, ok := c.Get(poolAfterCommitKey); ok {
+		if hooks, ok := value.(*[]func()); ok {
+			*hooks = append(*hooks, fn)
+			return
+		}
+	}
+	fn()
+}
 
 func poolDB(c *gin.Context) *gorm.DB {
 	if value, ok := c.Get(poolDBKey); ok {
@@ -199,15 +210,6 @@ func poolScopeMiddleware(c *gin.Context) {
 	}
 	fail := func(err error) { c.Abort(); versionError(c, err) }
 	db := models.DB.WithContext(c.Request.Context())
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
-		fail(err)
-		return
-	}
-	if !ready {
-		c.Next()
-		return
-	}
 	pid := GetProductID(c)
 	vid, err := requestVersion(c)
 	if err != nil {
@@ -247,6 +249,7 @@ func poolScopeMiddleware(c *gin.Context) {
 	c.Set(poolVersionKey, v)
 
 	writer := &poolResponse{ResponseWriter: c.Writer, code: 200}
+	var afterCommitHooks []func()
 	rollback := errors.New("请求未通过校验")
 	err = models.WithPool(db, pid, v.ID, func(tx *gorm.DB) error {
 		if c.Request.Method == http.MethodGet {
@@ -271,6 +274,7 @@ func poolScopeMiddleware(c *gin.Context) {
 			}
 		}
 		c.Set(poolDBKey, tx)
+		c.Set(poolAfterCommitKey, &afterCommitHooks)
 		c.Writer = writer
 		defer func() { c.Writer = writer.ResponseWriter }()
 		c.Next()
@@ -287,6 +291,11 @@ func poolScopeMiddleware(c *gin.Context) {
 		c.Writer.Header().Del("Content-Length")
 		fail(err)
 		return
+	}
+	if err == nil {
+		for _, fn := range afterCommitHooks {
+			fn()
+		}
 	}
 	c.Writer.WriteHeader(writer.code)
 	if writer.body.Len() > 0 {

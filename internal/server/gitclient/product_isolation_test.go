@@ -3,6 +3,7 @@ package gitclient
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"testing"
 
 	"code-common/backend/gitsync"
@@ -18,6 +19,7 @@ func TestPipelineLock_PerProductIsolation(t *testing.T) {
 
 	lock1, err := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
 		ProductID: 101,
+		VersionID: 1,
 		JobType:   "PIPELINE_RUN",
 		JobID:     1,
 		Holder:    "alice",
@@ -30,6 +32,7 @@ func TestPipelineLock_PerProductIsolation(t *testing.T) {
 	// 不同产品的流水线锁互不阻塞
 	lock2, err := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
 		ProductID: 202,
+		VersionID: 1,
 		JobType:   "PIPELINE_RUN",
 		JobID:     2,
 		Holder:    "bob",
@@ -42,6 +45,7 @@ func TestPipelineLock_PerProductIsolation(t *testing.T) {
 	// 同产品重复抢锁返回 ErrPipelineLocked
 	_, errDup := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
 		ProductID: 101,
+		VersionID: 1,
 		JobType:   "RECONCILE",
 		Holder:    "charlie",
 	})
@@ -190,23 +194,27 @@ func TestProductSync_DeduplicatesTreeAndRejectsDetachedRetry(t *testing.T) {
 	if _, _, err := gitsync.FetchBranchToRef(ctx, cfg.Storage.CodesDir, dir, source, "main", "refs/contract/heads"); err != nil {
 		t.Fatal(err)
 	}
+	if out, rErr := exec.Command("git", "-C", dir, "remote", "set-url", "origin", repo.URL).CombinedOutput(); rErr != nil {
+		t.Fatalf("set origin url failed: %v (%s)", rErr, string(out))
+	}
+	ver := testutil.EnsureDefaultVersion(t, db, a.Product.ID)
 	sched := NewSyncScheduler(db, reg, nil, &cfg)
-	job, err := RunSyncAllJob(ctx, db, sched, &cfg, SyncAllRequest{ProductID: a.Product.ID, WaitSync: true})
+	job, err := RunVersionCollection(ctx, db, cfg.Storage, SyncAllRequest{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly, WaitSync: true})
 	if err != nil || job.TotalRepos != 1 || job.HasProtoCount != 1 {
 		t.Fatalf("只采一次且应包含顶层 pg %+v %v", job, err)
 	}
 	var gr models.GitRepo
-	if err := db.Where("product_id = ?", a.Product.ID).First(&gr).Error; err != nil {
+	if err := db.Where("product_id = ? AND version_id = ?", a.Product.ID, ver.ID).First(&gr).Error; err != nil {
 		t.Fatal(err)
 	}
-	gov := models.ProtoGovernanceConfig{ProductID: a.Product.ID, Revision: 1, IsActive: true, ConfigJSON: []byte(`{"global":{"exclude_repo_patterns":["^tree$"]}}`)}
+	gov := models.ProtoGovernanceConfig{ProductID: a.Product.ID, VersionID: ver.ID, Revision: 1, IsActive: true, ConfigJSON: []byte(`{"global":{"exclude_repo_patterns":["^tree$"]}}`)}
 	if err := db.Create(&gov).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sched.TriggerRepoSync(ctx, gr.ID, PipelineOptions{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly}); !errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Errorf("重试不可绕过治理排除 %v", err)
+	if _, err := sched.TriggerRepoSync(ctx, gr.ID, PipelineOptions{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly}); !errors.Is(err, models.ErrVersionConflict) {
+		t.Errorf("已退役单仓同步接口应返回 ErrVersionConflict %v", err)
 	}
-	job, err = RunSyncAllJob(ctx, db, sched, &cfg, SyncAllRequest{ProductID: a.Product.ID, WaitSync: true})
+	job, err = RunVersionCollection(ctx, db, cfg.Storage, SyncAllRequest{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly, WaitSync: true})
 	if err != nil || job.TotalRepos != 0 {
 		t.Errorf("治理排除后任务应为空 %+v %v", job, err)
 	}
@@ -220,13 +228,19 @@ func TestProductSync_DeduplicatesTreeAndRejectsDetachedRetry(t *testing.T) {
 	if err := db.Model(&models.PlatformArchElement{}).Where("repo_id = ?", repo.ID).Update("repo_id", nil).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, report, err := RunPoolReconcile(ctx, db, PoolReconcileOptions{ProductID: a.Product.ID, CodesDir: cfg.Storage.CodesDir, ProtosDir: cfg.Storage.ProtosDir}); err != nil || report.Stats.TotalFiles != 0 {
-		t.Errorf("解绑仓不得参与下一次收敛 %+v %v", report, err)
+	if err := models.WithPool(db, a.Product.ID, ver.ID, func(tx *gorm.DB) error {
+		_, report, err := RunPoolReconcile(ctx, tx, PoolReconcileOptions{ProductID: a.Product.ID, CodesDir: cfg.Storage.CodesDir, ProtosDir: cfg.Storage.GetVersionProtosDir(a.Product.ID, ver.ID)})
+		if err != nil || report.Stats.TotalFiles != 0 {
+			t.Errorf("解绑仓不得参与下一次收敛 %+v %v", report, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := sched.TriggerRepoSync(ctx, gr.ID, PipelineOptions{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly}); !errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Fatalf("单仓重试不能采集已解绑仓 %v", err)
+	if _, err := sched.TriggerRepoSync(ctx, gr.ID, PipelineOptions{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly}); !errors.Is(err, models.ErrVersionConflict) {
+		t.Fatalf("已退役单仓同步接口应返回 ErrVersionConflict %v", err)
 	}
-	job, err = RunSyncAllJob(ctx, db, sched, &cfg, SyncAllRequest{ProductID: a.Product.ID, WaitSync: true})
+	job, err = RunVersionCollection(ctx, db, cfg.Storage, SyncAllRequest{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly, WaitSync: true})
 	if err != nil || job.TotalRepos != 0 {
 		t.Fatalf("空树应为零仓 %+v %v", job, err)
 	}
@@ -237,7 +251,7 @@ func TestPoolReconcile_AndFingerprint_PerProductIsolation(t *testing.T) {
 	cfg := isolatedStorageConfig(t)
 	ctx := context.Background()
 
-	createForProduct := func(pid uint, name string, platID uint64, filePath string) {
+	createForProduct := func(pid uint, name string, platID uint64, filePath string) models.ProductVersion {
 		product := models.PlatformArchElement{ID: pid, Type: "product", Identifier: name}
 		sub := models.PlatformArchElement{ID: pid + 100, ParentID: &pid, Type: "subsystem", Identifier: name + "-sub"}
 		if err := db.Create(&product).Error; err != nil {
@@ -246,52 +260,74 @@ func TestPoolReconcile_AndFingerprint_PerProductIsolation(t *testing.T) {
 		if err := db.Create(&sub).Error; err != nil {
 			t.Fatal(err)
 		}
-		gr, b, pf := createPoolRepoBundleFile(t, db, name, platID, "sub", name+"-bundle", name+"-schema", models.ProtoCategoryBusiness, filePath, "syntax = \"proto2\";\npackage demo;\nmessage M { optional int32 id = 1; }\n", nil)
-		testutil.BindGovernanceRepo(t, db, gr, sub.ID)
-		_ = db.Model(&models.GitRepo{}).Where("id = ?", pf.GitRepoID).Update("product_id", pid).Error
-		_ = db.Model(&models.GitProtoBundle{}).Where("id = ?", b.ID).Update("product_id", pid).Error
+		ver := testutil.EnsureDefaultVersion(t, db, pid)
+		if err := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+			gr, _, _ := createPoolRepoBundleFile(t, tx, pid, name, platID, "sub", name+"-bundle", name+"-schema", models.ProtoCategoryBusiness, filePath, "syntax = \"proto2\";\npackage demo;\nmessage M { optional int32 id = 1; }\n", nil)
+			testutil.BindGovernanceRepo(t, tx, gr, sub.ID)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return ver
 	}
 
 	const sharedLogicalPath = "shared/common/SamePath.proto"
-	createForProduct(11, "repo-p11", 9101, sharedLogicalPath)
-	createForProduct(12, "repo-p12", 9102, sharedLogicalPath)
+	ver11 := createForProduct(11, "repo-p11", 9101, sharedLogicalPath)
+	ver12 := createForProduct(12, "repo-p12", 9102, sharedLogicalPath)
 
-	fp11, err := ComputePoolInputFingerprint(ctx, db, 11)
-	if err != nil {
+	var fp11, fp12 string
+	if err := models.WithPool(db, 11, ver11.ID, func(tx *gorm.DB) error {
+		var fErr error
+		fp11, fErr = ComputePoolInputFingerprint(ctx, tx, 11)
+		return fErr
+	}); err != nil {
 		t.Fatalf("ComputePoolInputFingerprint(11) failed: %v", err)
 	}
-	fp12, err := ComputePoolInputFingerprint(ctx, db, 12)
-	if err != nil {
+	if err := models.WithPool(db, 12, ver12.ID, func(tx *gorm.DB) error {
+		var fErr error
+		fp12, fErr = ComputePoolInputFingerprint(ctx, tx, 12)
+		return fErr
+	}); err != nil {
 		t.Fatalf("ComputePoolInputFingerprint(12) failed: %v", err)
 	}
 	if fp11 == "" || fp12 == "" || fp11 == fp12 {
 		t.Fatalf("expected distinct non-empty fingerprints for product 11 (%s) and 12 (%s)", fp11, fp12)
 	}
 
-	run11, rep11, err := RunPoolReconcile(ctx, db, PoolReconcileOptions{
-		ProductID:   11,
-		CodesDir:    cfg.Storage.CodesDir,
-		ProtosDir:   ResolveProductProtosDir(cfg, 11),
-		TriggeredBy: "admin",
-	})
-	if err != nil {
-		t.Fatalf("RunPoolReconcile(11) failed: %v", err)
-	}
-	if run11.ProductID != 11 || rep11.Stats.TotalFiles != 1 {
-		t.Fatalf("expected product 11 reconcile total_files=1 (isolated from product 12), got product=%d stats=%+v", run11.ProductID, rep11.Stats)
+	if err := models.WithPool(db, 11, ver11.ID, func(tx *gorm.DB) error {
+		run11, rep11, err := RunPoolReconcile(ctx, tx, PoolReconcileOptions{
+			ProductID:   11,
+			CodesDir:    cfg.Storage.CodesDir,
+			ProtosDir:   cfg.Storage.GetVersionProtosDir(11, ver11.ID),
+			TriggeredBy: "admin",
+		})
+		if err != nil {
+			t.Fatalf("RunPoolReconcile(11) failed: %v", err)
+		}
+		if run11.ProductID != 11 || rep11.Stats.TotalFiles != 1 {
+			t.Fatalf("expected product 11 reconcile total_files=1 (isolated from product 12), got product=%d stats=%+v", run11.ProductID, rep11.Stats)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
-	run12, rep12, err := RunPoolReconcile(ctx, db, PoolReconcileOptions{
-		ProductID:   12,
-		CodesDir:    cfg.Storage.CodesDir,
-		ProtosDir:   ResolveProductProtosDir(cfg, 12),
-		TriggeredBy: "admin",
-	})
-	if err != nil {
-		t.Fatalf("RunPoolReconcile(12) failed: %v", err)
-	}
-	if run12.ProductID != 12 || rep12.Stats.TotalFiles != 1 {
-		t.Fatalf("expected product 12 reconcile total_files=1, got product=%d stats=%+v", run12.ProductID, rep12.Stats)
+	if err := models.WithPool(db, 12, ver12.ID, func(tx *gorm.DB) error {
+		run12, rep12, err := RunPoolReconcile(ctx, tx, PoolReconcileOptions{
+			ProductID:   12,
+			CodesDir:    cfg.Storage.CodesDir,
+			ProtosDir:   cfg.Storage.GetVersionProtosDir(12, ver12.ID),
+			TriggeredBy: "admin",
+		})
+		if err != nil {
+			t.Fatalf("RunPoolReconcile(12) failed: %v", err)
+		}
+		if run12.ProductID != 12 || rep12.Stats.TotalFiles != 1 {
+			t.Fatalf("expected product 12 reconcile total_files=1, got product=%d stats=%+v", run12.ProductID, rep12.Stats)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -306,6 +342,9 @@ func TestSyncSummary_CurrentProductOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verA := testutil.EnsureDefaultVersion(t, db, a.Product.ID)
+	verB := testutil.EnsureDefaultVersion(t, db, b.Product.ID)
+	vers := map[uint]uint{a.Product.ID: verA.ID, b.Product.ID: verB.ID}
 	for _, tree := range []models.TestProductTreeFixtures{a, b} {
 		name := tree.Product.Identifier
 		repo := models.Repository{Name: name, URL: "https://example.org/" + name + ".git", IsActive: true, ServiceGroup: name}
@@ -315,18 +354,23 @@ func TestSyncSummary_CurrentProductOnly(t *testing.T) {
 		if err := db.Model(&tree.Module).Update("repo_id", repo.ID).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Create(&models.GitRepo{ProductID: &tree.Product.ID, PlatformRepoID: uint64(repo.ID), Name: name, RepoURL: repo.URL}).Error; err != nil {
+		if err := db.Create(&models.GitRepo{VersionID: vers[tree.Product.ID], ProductID: &tree.Product.ID, PlatformRepoID: uint64(repo.ID), Name: name, RepoURL: repo.URL}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Create(&models.GitRepo{ProductID: &a.Product.ID, PlatformRepoID: SystemSharedBasePlatformRepoID, Name: "R4"}).Error; err != nil {
+	if err := db.Create(&models.GitRepo{VersionID: verA.ID, ProductID: &a.Product.ID, PlatformRepoID: SystemSharedBasePlatformRepoID, Name: "R4"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	sum, err := GetSyncSummaryForProduct(ctx, db, false, a.Product.ID)
-	if err != nil {
+	if err := models.WithPool(db, a.Product.ID, verA.ID, func(tx *gorm.DB) error {
+		sum, err := GetSyncSummaryForProduct(ctx, tx, false, a.Product.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.PlatformActiveTotal != 1 || sum.AlignedTotal != 1 || sum.PendingCount != 1 || len(sum.ServiceGroups) != 1 || sum.ServiceGroups[0] != a.Product.Identifier {
+			t.Fatalf("统计必须仅包含当前产品的活跃平台仓，实际 %+v", sum)
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
-	}
-	if sum.PlatformActiveTotal != 1 || sum.AlignedTotal != 1 || sum.PendingCount != 1 || len(sum.ServiceGroups) != 1 || sum.ServiceGroups[0] != a.Product.Identifier {
-		t.Fatalf("统计必须仅包含当前产品的活跃平台仓，实际 %+v", sum)
 	}
 }

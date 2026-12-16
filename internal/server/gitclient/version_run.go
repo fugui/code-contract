@@ -147,13 +147,6 @@ func ExecuteVersionPipeline(ctx context.Context, db *gorm.DB, st config.StorageS
 		return nil, models.ErrVersionConflict
 	}
 	db = db.WithContext(ctx)
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
-		return nil, err
-	}
-	if !ready {
-		return nil, models.ErrVersionConflict
-	}
 	v, err := models.ResolveProductVersion(db, req.ProductID, req.VersionID, true)
 	if err != nil {
 		return nil, err

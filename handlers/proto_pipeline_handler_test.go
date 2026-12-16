@@ -73,13 +73,16 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 	oldCodes := config.AppConfig.Storage.CodesDir
 	oldProtos := config.AppConfig.Storage.ProtosDir
 	oldSharedWrite := config.AppConfig.Storage.SharedWriteEnabled
+	oldPrivateFetch := config.AppConfig.Storage.PrivateRefFetchEnabled
 	config.AppConfig.Storage.CodesDir = filepath.Join(t.TempDir(), "codes")
 	config.AppConfig.Storage.ProtosDir = filepath.Join(t.TempDir(), "protos")
 	config.AppConfig.Storage.SharedWriteEnabled = true
+	config.AppConfig.Storage.PrivateRefFetchEnabled = true
 	defer func() {
 		config.AppConfig.Storage.CodesDir = oldCodes
 		config.AppConfig.Storage.ProtosDir = oldProtos
 		config.AppConfig.Storage.SharedWriteEnabled = oldSharedWrite
+		config.AppConfig.Storage.PrivateRefFetchEnabled = oldPrivateFetch
 	}()
 
 	adminUser := createTestUserInDB(t, db, "adr26_admin", config.AdminRole)
@@ -162,15 +165,15 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 		}
 	}
 	{
-		config.AppConfig.Storage.SharedWriteEnabled = false
+		config.AppConfig.Storage.PrivateRefFetchEnabled = false
 		req := httptest.NewRequest(http.MethodPost, "/api/git-repos/sync-all", bytes.NewReader([]byte(`{"scope":"ALL","cache_policy":"FETCH_MISSING","sync":true}`)))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		config.AppConfig.Storage.SharedWriteEnabled = true
-		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "SHARED_WRITE_DISABLED") {
-			t.Fatalf("FETCH_MISSING with SharedWriteEnabled=false expected 400 SHARED_WRITE_DISABLED, got %d: %s", w.Code, w.Body.String())
+		config.AppConfig.Storage.PrivateRefFetchEnabled = true
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "REF_FETCH_DISABLED") {
+			t.Fatalf("FETCH_MISSING with PrivateRefFetchEnabled=false expected 403 REF_FETCH_DISABLED, got %d: %s", w.Code, w.Body.String())
 		}
 	}
 
@@ -198,6 +201,62 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 		}
 		syncJobID = jobResp.ID
 	}
+	var repo1, repo2 models.GitRepo
+	if err := db.Where("platform_repo_id = ?", platRepo1.ID).First(&repo1).Error; err != nil {
+		t.Fatalf("aligned repo1 not found: %v", err)
+	}
+	if err := db.Where("platform_repo_id = ?", platRepo2.ID).First(&repo2).Error; err != nil {
+		t.Fatalf("aligned repo2 not found: %v", err)
+	}
+	importedRepoID1 := repo1.ID
+	importedRepoID2 := repo2.ID
+	if repo1.AutoActivate {
+		t.Fatalf("expected AutoActivate=false by default on aligned platform repo")
+	}
+	var commonBundle1 models.GitProtoBundle
+	if err := db.Where("git_repo_id = ? AND subdir_path = ?", repo1.ID, "pg").Order("id ASC").First(&commonBundle1).Error; err != nil {
+		t.Fatalf("auto candidate bundle pg not created for repo1: %v", err)
+	}
+	ownerBundleID1 := commonBundle1.ID
+
+	// 先在多版本池协调发布前完成冲突仲裁 RBAC 与落定 MANUAL 归属，随后运行整池流水线写入 contract_proto_files
+	conflictLogicalPath := "common/base.proto"
+	resolvePayload, _ := json.Marshal(map[string]any{
+		"kind":              "IMPORT",
+		"logical_path":      conflictLogicalPath,
+		"owner_git_repo_id": importedRepoID1,
+		"owner_bundle_id":   ownerBundleID1,
+	})
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/proto-conflicts/resolve", bytes.NewReader(resolvePayload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+viewerJWT)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("viewer POST /proto-conflicts/resolve expected 403, got %d", w.Code)
+		}
+	}
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/proto-conflicts/resolve", bytes.NewReader(resolvePayload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("admin POST /proto-conflicts/resolve expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+	}
+	{
+		runReq := httptest.NewRequest(http.MethodPost, "/api/proto-pipeline/run", bytes.NewReader([]byte(`{"cache_policy":"FETCH_MISSING","sync":true}`)))
+		runReq.Header.Set("Content-Type", "application/json")
+		runReq.Header.Set("Authorization", "Bearer "+adminJWT)
+		rw := httptest.NewRecorder()
+		r.ServeHTTP(rw, runReq)
+		if rw.Code != http.StatusOK {
+			t.Fatalf("proto-pipeline/run expected 200, got %d: %s", rw.Code, rw.Body.String())
+		}
+	}
 
 	// 验证 GET /sync-summary & GET /sync-jobs/:jobId
 	{
@@ -218,24 +277,6 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 		}
 	}
 
-	var repo1, repo2 models.GitRepo
-	if err := db.Where("platform_repo_id = ?", platRepo1.ID).First(&repo1).Error; err != nil {
-		t.Fatalf("aligned repo1 not found: %v", err)
-	}
-	if err := db.Where("platform_repo_id = ?", platRepo2.ID).First(&repo2).Error; err != nil {
-		t.Fatalf("aligned repo2 not found: %v", err)
-	}
-	importedRepoID1 := repo1.ID
-	importedRepoID2 := repo2.ID
-	if repo1.AutoActivate {
-		t.Fatalf("expected AutoActivate=false by default on aligned platform repo")
-	}
-	var commonBundle1 models.GitProtoBundle
-	if err := db.Where("git_repo_id = ? AND subdir_path = ?", repo1.ID, "pg").Order("id ASC").First(&commonBundle1).Error; err != nil {
-		t.Fatalf("auto candidate bundle pg not created for repo1: %v", err)
-	}
-	ownerBundleID1 := commonBundle1.ID
-
 	// 3. 验证批量同步 (?sync=true)、免网络重跑 re-normalize、基线报告与架构建议
 	{
 		req := httptest.NewRequest(http.MethodPost, "/api/git-repos/batch-sync", bytes.NewReader([]byte(`{"sync":true}`)))
@@ -249,9 +290,9 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 	}
 	{
 		body, _ := json.Marshal(map[string]any{
-			"repo_ids": []uint64{importedRepoID1, importedRepoID2},
-			"branch":   "main",
-			"sync":     true,
+			"repo_ids":     []uint64{importedRepoID1, importedRepoID2},
+			"cache_policy": "FETCH_MISSING",
+			"sync":         true,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/git-repos/batch-sync", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -261,21 +302,19 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 		if w.Code != http.StatusAccepted {
 			t.Fatalf("admin POST /batch-sync expected 202, got %d: %s", w.Code, w.Body.String())
 		}
-		var bsResp struct {
-			Errors map[string]string `json:"errors"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &bsResp); err != nil || len(bsResp.Errors) > 0 {
-			t.Fatalf("admin POST /batch-sync returned errors: err=%v body=%s", err, w.Body.String())
+		var jobResp models.ProtoSyncJob
+		if err := json.Unmarshal(w.Body.Bytes(), &jobResp); err != nil || jobResp.FailedCount > 0 {
+			t.Fatalf("admin POST /batch-sync failed: err=%v body=%s", err, w.Body.String())
 		}
 	}
 	{
-		req := httptest.NewRequest(http.MethodPost, "/api/git-repos/"+strconv.FormatUint(importedRepoID1, 10)+"/re-normalize", bytes.NewReader([]byte(`{"force":true}`)))
+		req := httptest.NewRequest(http.MethodPost, "/api/git-repos/"+strconv.FormatUint(importedRepoID1, 10)+"/re-normalize", bytes.NewReader([]byte(`{"cache_policy":"FETCH_MISSING","sync":true,"force":true}`)))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("POST /re-normalize expected 200, got %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("POST /re-normalize expected 202, got %d: %s", w.Code, w.Body.String())
 		}
 	}
 	{
@@ -358,51 +397,7 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 		}
 	}
 
-	// 5. 冲突发现、仲裁落定 MANUAL、导入归属表 CRUD 及 RBAC 验证
-	conflictLogicalPath := "common/base.proto"
-	{
-		req := httptest.NewRequest(http.MethodGet, "/api/proto-conflicts", nil)
-		req.Header.Set("Authorization", "Bearer "+viewerJWT)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "base.proto") {
-			t.Fatalf("GET /proto-conflicts expected ambiguity/conflict for base.proto: %d %s", w.Code, w.Body.String())
-		}
-		var confResp struct {
-			Items []struct {
-				LogicalPath string `json:"logical_path"`
-			} `json:"items"`
-		}
-		if json.Unmarshal(w.Body.Bytes(), &confResp) == nil && len(confResp.Items) > 0 && confResp.Items[0].LogicalPath != "" {
-			conflictLogicalPath = confResp.Items[0].LogicalPath
-		}
-	}
-	resolvePayload, _ := json.Marshal(map[string]any{
-		"kind":              "IMPORT",
-		"logical_path":      conflictLogicalPath,
-		"owner_git_repo_id": importedRepoID1,
-		"owner_bundle_id":   ownerBundleID1,
-	})
-	{
-		req := httptest.NewRequest(http.MethodPost, "/api/proto-conflicts/resolve", bytes.NewReader(resolvePayload))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+viewerJWT)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusForbidden {
-			t.Fatalf("viewer POST /proto-conflicts/resolve expected 403, got %d", w.Code)
-		}
-	}
-	{
-		req := httptest.NewRequest(http.MethodPost, "/api/proto-conflicts/resolve", bytes.NewReader(resolvePayload))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+adminJWT)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("admin POST /proto-conflicts/resolve expected 200, got %d: %s", w.Code, w.Body.String())
-		}
-	}
+	// 5. 验证导入归属表查询
 	var ownerID uint64
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-import-owners?source=MANUAL", nil)
@@ -419,14 +414,6 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 			t.Fatalf("expected >= 1 MANUAL import owner, got %s", w.Body.String())
 		}
 		ownerID = listResp.Items[0].ID
-
-		delReq := httptest.NewRequest(http.MethodDelete, "/api/proto-import-owners/"+strconv.FormatUint(ownerID, 10), nil)
-		delReq.Header.Set("Authorization", "Bearer "+adminJWT)
-		dw := httptest.NewRecorder()
-		r.ServeHTTP(dw, delReq)
-		if dw.Code != http.StatusOK {
-			t.Fatalf("DELETE /proto-import-owners/:id expected 200, got %d: %s", dw.Code, dw.Body.String())
-		}
 	}
 
 	// 6. Git Push Webhook 常量时间验签与 SyncScheduler 触发
@@ -463,6 +450,25 @@ func TestADR26PlatformImport_DualView_RawCleanContent_Conflicts_WebhookAndRBAC(t
 			t.Fatalf("valid webhook expected 202, got %d: %s", ow.Code, ow.Body.String())
 		}
 	}
+
+	// 7. 删除 MANUAL 仲裁后查询 GET /proto-conflicts 检出 base.proto 冲突
+	{
+		delReq := httptest.NewRequest(http.MethodDelete, "/api/proto-import-owners/"+strconv.FormatUint(ownerID, 10), nil)
+		delReq.Header.Set("Authorization", "Bearer "+adminJWT)
+		dw := httptest.NewRecorder()
+		r.ServeHTTP(dw, delReq)
+		if dw.Code != http.StatusOK {
+			t.Fatalf("DELETE /proto-import-owners/:id expected 200, got %d: %s", dw.Code, dw.Body.String())
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/proto-conflicts", nil)
+		req.Header.Set("Authorization", "Bearer "+viewerJWT)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "base.proto") {
+			t.Fatalf("GET /proto-conflicts expected ambiguity/conflict for base.proto: %d %s", w.Code, w.Body.String())
+		}
+	}
 }
 
 func TestProtoFilesTree_LazySummaryAndExpand(t *testing.T) {
@@ -473,13 +479,16 @@ func TestProtoFilesTree_LazySummaryAndExpand(t *testing.T) {
 	oldCodes := config.AppConfig.Storage.CodesDir
 	oldProtos := config.AppConfig.Storage.ProtosDir
 	oldShared := config.AppConfig.Storage.SharedWriteEnabled
+	oldPrivateFetch := config.AppConfig.Storage.PrivateRefFetchEnabled
 	config.AppConfig.Storage.CodesDir = filepath.Join(t.TempDir(), "codes")
 	config.AppConfig.Storage.ProtosDir = filepath.Join(t.TempDir(), "protos")
 	config.AppConfig.Storage.SharedWriteEnabled = true
+	config.AppConfig.Storage.PrivateRefFetchEnabled = true
 	defer func() {
 		config.AppConfig.Storage.CodesDir = oldCodes
 		config.AppConfig.Storage.ProtosDir = oldProtos
 		config.AppConfig.Storage.SharedWriteEnabled = oldShared
+		config.AppConfig.Storage.PrivateRefFetchEnabled = oldPrivateFetch
 	}()
 
 	adminUser := createTestUserInDB(t, db, "lazy_admin", config.AdminRole)
@@ -508,14 +517,14 @@ func TestProtoFilesTree_LazySummaryAndExpand(t *testing.T) {
 	_ = db.Create(&p3).Error
 
 	testutil.BindPlatformRepos(t, db, p1, p2, p3)
-	// Sync all
-	syncReq := httptest.NewRequest(http.MethodPost, "/api/git-repos/sync-all", bytes.NewReader([]byte(`{"scope":"ALL","cache_policy":"FETCH_MISSING","sync":true}`)))
+	// 通过全流水线采集、协调并发布至 contract_proto_files
+	syncReq := httptest.NewRequest(http.MethodPost, "/api/proto-pipeline/run", bytes.NewReader([]byte(`{"cache_policy":"FETCH_MISSING","sync":true}`)))
 	syncReq.Header.Set("Content-Type", "application/json")
 	syncReq.Header.Set("Authorization", "Bearer "+adminJWT)
 	sw := httptest.NewRecorder()
 	r.ServeHTTP(sw, syncReq)
-	if sw.Code != http.StatusAccepted {
-		t.Fatalf("sync-all failed: %d %s", sw.Code, sw.Body.String())
+	if sw.Code != http.StatusOK {
+		t.Fatalf("proto-pipeline/run failed: %d %s", sw.Code, sw.Body.String())
 	}
 
 	var r1, r3 models.GitRepo

@@ -745,22 +745,14 @@ func renderMarkdownReport(
 // startGate 在产品锁内登记任务，归档检查和默认切换可立即看见已固定的版本。
 // 不写入尚未验证的套件外键。环境为私有时，连运行中的流水也仅限所有者和管理员可见。
 func startGate(db *gorm.DB, requested uint, run *models.CIGateRun) (v models.ProductVersion, err error) {
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
-		return v, err
-	}
-	create := func(tx *gorm.DB) error {
-		if ready {
-			selected, e := models.ResolveProductVersion(tx, run.ProductID, requested, true)
-			if e != nil {
-				return e
-			}
-			v = selected
-			run.VersionID = v.ID
-			run.DecoderFingerprint = v.ActiveFingerprint
-		} else if requested != 0 {
-			return models.ErrVersionConflict
+	err = models.WithProductLock(db, run.ProductID, func(tx *gorm.DB) error {
+		selected, e := models.ResolveProductVersion(tx, run.ProductID, requested, true)
+		if e != nil {
+			return e
 		}
+		v = selected
+		run.VersionID = v.ID
+		run.DecoderFingerprint = v.ActiveFingerprint
 		var agent models.Agent
 		if e := tx.Select("scope,owner_id").Where("id=? AND product_id=?", run.EnvAgentID, run.ProductID).Limit(1).Find(&agent).Error; e != nil {
 			return e
@@ -772,11 +764,6 @@ func startGate(db *gorm.DB, requested uint, run *models.CIGateRun) (v models.Pro
 			}
 		}
 		return tx.Create(run).Error
-	}
-	if ready {
-		err = models.WithProductLock(db, run.ProductID, create)
-	} else {
-		err = create(db)
-	}
+	})
 	return v, err
 }

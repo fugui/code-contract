@@ -13,19 +13,23 @@ import (
 	"time"
 
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/crosrpc"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
 func TestReplayScheduler_SanitizesDirtyResult_InjectedDBFailure_AndReconcileStaleTasks(t *testing.T) {
 	db := setupIsolatedDiffDB(t)
-	reg := buildOrderProtoDecoder(t, db)
+	tree, _ := testutil.SeedDefaultPool(t, db, "PERSIST")
+	pid := tree.Product.ID
+	reg := buildOrderProtoDecoder(t, db, pid)
 
 	sseBroker := hub.NewSSEBroker()
 	hub.SetGlobalSSEBroker(sseBroker)
-	subID, sseCh := sseBroker.SubscribeForUser(200)
+	subID, sseCh := sseBroker.SubscribeForUserAndProduct(200, pid)
 	defer sseBroker.Unsubscribe(subID)
 
 	var agentResp agentproto.ReplayTaskResultResp
@@ -42,24 +46,17 @@ func TestReplayScheduler_SanitizesDirtyResult_InjectedDBFailure_AndReconcileStal
 	}))
 	defer agentSrv.Close()
 
-	pgrp := models.ArchProcessGroup{Code: "PG_PERSIST", Name: "持久化测试组"}
+	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PG_PERSIST", Name: "持久化测试组"}
 	db.Create(&pgrp)
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_PERSIST", Name: "订单进程", DefaultListenPort: 19101}
+	archProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_PERSIST", Name: "订单进程", DefaultListenPort: 19101}
 	db.Create(&archProc)
-	prod := models.PlatformArchElement{Identifier: "PROD_PERSIST", NameCn: "持久化测试产品", NameEn: "PROD_PERSIST", Type: models.ArchElemTypeProduct}
-	db.Create(&prod)
-	sub := models.PlatformArchElement{Identifier: "SUB_PERSIST", NameCn: "子系统", NameEn: "SUB_PERSIST", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
-	db.Create(&sub)
-	grp := models.PlatformArchElement{Identifier: "GRP_PERSIST", NameCn: "功能组", NameEn: "GRP_PERSIST", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
-	db.Create(&grp)
-	mod := models.PlatformArchElement{Identifier: "MOD_PERSIST", NameCn: "模块", NameEn: "MOD_PERSIST", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
-	db.Create(&mod)
-	_, _ = models.EnsureArchProfile(db, 0, mod, 200)
-	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: mod.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual})
-	db.Create(&models.ModuleService{ProductID: 0, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "dophi.order.OrderService"})
+	mod := tree.Module
+	_, _ = models.EnsureArchProfile(db, pid, mod, 200)
+	db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: mod.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleService{ProductID: pid, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "dophi.order.OrderService"})
 
 	userID := uint(200)
-	agt := models.Agent{Name: "agt-persist", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: userID}
+	agt := models.Agent{ProductID: pid, Name: "agt-persist", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: userID}
 	db.Create(&agt)
 	proc := models.Process{
 		AgentID: agt.ID, ArchProcessID: archProc.ID, EffectiveListenPort: 19101,
@@ -71,7 +68,7 @@ func TestReplayScheduler_SanitizesDirtyResult_InjectedDBFailure_AndReconcileStal
 		ProcessID: proc.ID, ArchProcessID: archProc.ID, Code: archProc.Code, Name: archProc.Name, ModuleIDs: []uint64{uint64(mod.ID)}, ListenPort: 19101,
 	}})
 	sess := models.RecordingSession{
-		SessionNo: "SESS_PERSIST", Name: "脏串清洗验证", Scope: models.ScopeShared, OwnerID: userID, Status: models.SessionStatusCompleted,
+		ProductID: pid, SessionNo: "SESS_PERSIST", Name: "脏串清洗验证", Scope: models.ScopeShared, OwnerID: userID, Status: models.SessionStatusCompleted,
 		TargetProcessIDs: datatypes.JSON([]byte("[]")), LeasedAgentIDs: datatypes.JSON([]byte("[]")),
 		ProcessSnapshots: datatypes.JSON(snapBytes), EndpointSnapshots: datatypes.JSON([]byte("[]")),
 		CSGSnapshots: datatypes.JSON([]byte("[]")), ProcessDiagnostics: datatypes.JSON([]byte("[]")),
@@ -84,14 +81,17 @@ func TestReplayScheduler_SanitizesDirtyResult_InjectedDBFailure_AndReconcileStal
 	now := time.Now().UTC()
 	_, _ = (&models.PartitionManager{}).EnsureDailyPartition(db, now)
 	var trace1 [16]byte
-	basePl := marshalOrderRspPayload(t, reg, "ORD-1", "100")
+	reqPl := marshalOrderReqPayload(t, reg, pid, "ORD-1")
+	basePl := marshalOrderRspPayload(t, reg, pid, "ORD-1", "100")
 	baseRsp := buildRspPacketWithAllTiming(1001, 0, trace1, 1, 2, 3, 4, basePl)
 	rec := models.RpcRecord{
-		CreatedAt: now, SessionID: sess.ID, SeqNo: 1, AgentID: agt.ID, ProcessID: proc.ID,
+		CreatedAt: now, ProductID: pid, SessionID: sess.ID, SeqNo: 1, AgentID: agt.ID, ProcessID: proc.ID,
 		Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary,
 		SNO: 1001, ServiceName: "dophi.order.OrderService", Operation: "CreateOrder",
-		ReqCapturedAtNs: now.UnixNano(), RawReqPacket: []byte("REQ1"), RawRspPacket: baseRsp,
-		IsReplayable: true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
+		ReqCapturedAtNs: now.UnixNano(),
+		RawReqPacket:    buildValidReqFrameForDiffTest(t, "dophi.order.OrderService", "CreateOrder", reqPl, crosrpc.ReqTypeSync, 1001),
+		RawRspPacket:    baseRsp,
+		IsReplayable:    true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
 	}
 	db.Create(&rec)
 
@@ -135,7 +135,7 @@ func TestReplayScheduler_SanitizesDirtyResult_InjectedDBFailure_AndReconcileStal
 	}
 
 	task1, err := sched.CreateAndExecuteTask(context.Background(), CreateReplayTaskReq{
-		Name: "NUL清洗落库测试", SessionID: sess.ID, SourceProcessID: proc.ID, TargetProcessID: proc.ID,
+		ProductID: pid, Name: "NUL清洗落库测试", SessionID: sess.ID, SourceProcessID: proc.ID, TargetProcessID: proc.ID,
 		SelectedRecordIDs: []uint64{rec.ID}, TimeoutMs: 3000,
 	}, userID, false)
 	if err != nil {
@@ -174,7 +174,7 @@ func TestReplayScheduler_SanitizesDirtyResult_InjectedDBFailure_AndReconcileStal
 	defer func() { _ = db.Callback().Update().Remove(cbName) }()
 
 	task2, err := sched.CreateAndExecuteTask(context.Background(), CreateReplayTaskReq{
-		Name: "DB写库失败收敛测试", SessionID: sess.ID, SourceProcessID: proc.ID, TargetProcessID: proc.ID,
+		ProductID: pid, Name: "DB写库失败收敛测试", SessionID: sess.ID, SourceProcessID: proc.ID, TargetProcessID: proc.ID,
 		SelectedRecordIDs: []uint64{rec.ID}, TimeoutMs: 3000,
 	}, userID, false)
 	if err != nil {
@@ -220,11 +220,11 @@ drainSSE:
 
 	// 3. ReconcileStaleTasks：超时滞留任务被收敛为 FAILED，活跃未超时任务保持 INJECTING
 	staleTask := models.ReplayTask{
-		TaskNo: "REP_STALE_01", Name: "超时滞留任务", OwnerID: userID, SessionID: &sess.ID,
+		ProductID: pid, TaskNo: "REP_STALE_01", Name: "超时滞留任务", OwnerID: userID, SessionID: &sess.ID,
 		ArchProcessID: archProc.ID, AgentID: agt.ID, TimeoutMs: 5000, LifecycleState: "INJECTING",
 	}
 	activeTask := models.ReplayTask{
-		TaskNo: "REP_ACTIVE_01", Name: "活跃任务", OwnerID: userID, SessionID: &sess.ID,
+		ProductID: pid, TaskNo: "REP_ACTIVE_01", Name: "活跃任务", OwnerID: userID, SessionID: &sess.ID,
 		ArchProcessID: archProc.ID, AgentID: agt.ID, TimeoutMs: 30000, LifecycleState: "INJECTING",
 	}
 	db.Create(&staleTask)

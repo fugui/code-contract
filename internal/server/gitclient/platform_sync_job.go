@@ -199,6 +199,18 @@ func AlignProductRepositories(ctx context.Context, db *gorm.DB, productID uint) 
 	if productID == 0 {
 		return 0, 0, 0, gorm.ErrRecordNotFound
 	}
+	if models.PoolID(db) == 0 {
+		v, e := models.ResolveProductVersion(db.WithContext(ctx), productID, 0, true)
+		if e != nil {
+			return 0, 0, 0, e
+		}
+		err = models.WithPool(db.WithContext(ctx), productID, v.ID, func(tx *gorm.DB) error {
+			var innerErr error
+			created, updated, deactivated, innerErr = AlignProductRepositories(ctx, tx, productID)
+			return innerErr
+		})
+		return created, updated, deactivated, err
+	}
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		domain, key := int32(0x41524131), int32(productID)
 		if vid := models.PoolID(db); vid != 0 {

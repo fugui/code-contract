@@ -38,6 +38,7 @@ import (
 	"code-contract/pkg/replay"
 	"code-contract/pkg/rpcmon"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
 )
 
 func newOrderCSGTestOrchestrator(csgAddr string, paySvcNames map[string]string) *orderTestOrchestrator {
@@ -971,7 +972,7 @@ func TestDemoCSG_ADR37_P1_MultiTenantMountReconcileAndExecute(t *testing.T) {
 					Operation:    "CreateOrder",
 					Status:       "PASS",
 					LatencyUs:    500,
-					ActualRspHex: hex.EncodeToString(rspBytes),
+					ActualRspHex: hex.EncodeToString(crosframe.BuildRspPacket(1, "OrderService-OrderService", "CreateOrder", 0, nil, rspBytes)),
 				})
 			}
 			sandbox := agentproto.CSGSandboxReport{
@@ -1022,23 +1023,64 @@ func TestDemoCSG_ADR37_P1_MultiTenantMountReconcileAndExecute(t *testing.T) {
 
 	// 3. 初始化隔离库、Agent、逻辑 ArchProcess 与双租户 Enroll + Reconcile
 	db := testutil.SetupContractDB(t)
+	tree, _ := testutil.SeedDefaultPool(t, db, "DEMO_ADR37")
+	ver := testutil.PublishDefaultVersion(t, db, tree.Product.ID, "fp-demo-adr37")
 	var adminUser models.User
 	if err := db.First(&adminUser).Error; err != nil {
 		t.Fatalf("load seed user failed: %v", err)
 	}
-	grp := models.ArchProcessGroup{Code: "PG_DEMO_ADR37", Name: "多租户演示"}
+	orderProto := `syntax = "proto3";
+package demo.order;
+service OrderService {
+  rpc CreateOrder (CreateOrderReq) returns (CreateOrderRsp);
+}
+message CreateOrderReq {
+  string user_id = 1;
+  string sku_id = 2;
+  int32 quantity = 3;
+  string client_order_ref = 4;
+  string payment_channel = 5;
+}
+message CreateOrderRsp {
+  int32 code = 1;
+  string message = 2;
+  string order_id = 3;
+  int64 total_amount_cents = 4;
+  string status = 5;
+}
+`
+	if err := models.WithPool(db, tree.Product.ID, ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		_, _, _, cErr := scopedReg.CompileAndSaveSchema(ctx, decoder.CompileProtoBundleInput{
+			ProductID:    tree.Product.ID,
+			Name:         "demo-order-adr37",
+			Category:     models.ProtoCategoryBusiness,
+			Files:        map[string]string{"demo/order.proto": orderProto},
+			AutoActivate: true,
+			OperatorID:   adminUser.ID,
+		})
+		return cErr
+	}); err != nil {
+		t.Fatalf("CompileAndSaveSchema failed: %v", err)
+	}
+	grp := models.ArchProcessGroup{ProductID: tree.Product.ID, Code: "PG_DEMO_ADR37", Name: "多租户演示"}
 	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("create grp failed: %v", err)
 	}
 	archProc := models.ArchProcess{
-		GroupID: models.Uint64Ptr(grp.ID), Code: "OrderService", Name: "订单服务",
+		ProductID: tree.Product.ID,
+		GroupID:   models.Uint64Ptr(grp.ID), Code: "OrderService", Name: "订单服务",
 		DefaultListenPort: int(rootTCPPort), DefaultCmdPattern: "OrderService",
 	}
 	if err := db.Create(&archProc).Error; err != nil {
 		t.Fatalf("create archProc failed: %v", err)
 	}
 	agent := models.Agent{
-		Name: "demo-host-shared", Endpoint: agentSrv.URL, Scope: models.ScopeShared,
+		ProductID: tree.Product.ID,
+		Name:      "demo-host-shared", Endpoint: agentSrv.URL, Scope: models.ScopeShared,
 		Status: models.AgentStatusOnline, CreatedBy: adminUser.ID, UpdatedBy: adminUser.ID,
 	}
 	if err := db.Create(&agent).Error; err != nil {
@@ -1105,14 +1147,17 @@ func TestDemoCSG_ADR37_P1_MultiTenantMountReconcileAndExecute(t *testing.T) {
 
 	// 4. 创建黄金套件并通过 ReplayScheduler 指定 epTenantA 执行
 	suite := models.GoldenSuite{
-		Code: "GS_DEMO_ADR37", Name: "多租户实测闭环套件", ArchProcessID: archProc.ID,
+		ProductID: tree.Product.ID,
+		Code:      "GS_DEMO_ADR37", Name: "多租户实测闭环套件", ArchProcessID: archProc.ID,
 		Status: models.GoldenSuiteStatusActive, ItemCount: 1, CreatedBy: adminUser.ID, UpdatedBy: adminUser.ID,
 	}
 	if err := db.Create(&suite).Error; err != nil {
 		t.Fatalf("create suite failed: %v", err)
 	}
-	reqPkt, _ := proto.Marshal(&orderpb.CreateOrderReq{UserId: "u-37", SkuId: "sku-1", Quantity: 1})
-	rspPkt, _ := proto.Marshal(&orderpb.CreateOrderRsp{Code: 0, OrderId: "TENANT-A-ORD", Status: "CREATED"})
+	reqPayload, _ := proto.Marshal(&orderpb.CreateOrderReq{UserId: "u-37", SkuId: "sku-1", Quantity: 1})
+	rspPayload, _ := proto.Marshal(&orderpb.CreateOrderRsp{Code: 0, OrderId: "TENANT-A-ORD", Status: "CREATED"})
+	reqPkt := crosframe.BuildReqPacket(1, "OrderService-OrderService", "CreateOrder", nil, reqPayload)
+	rspPkt := crosframe.BuildRspPacket(1, "OrderService-OrderService", "CreateOrder", 0, nil, rspPayload)
 	if err := db.Create(&models.GoldenSuiteItem{
 		SuiteID: suite.ID, OrderNo: 1, Name: "CreateOrderCase",
 		ServiceName: "OrderService-OrderService", Operation: "CreateOrder",

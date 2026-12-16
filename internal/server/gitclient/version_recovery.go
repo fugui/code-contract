@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"code-contract/config"
-	"code-contract/internal/server/decoder"
 	"code-contract/models"
 	"gorm.io/gorm"
 )
@@ -143,59 +142,26 @@ func rebuildVersionDir(db *gorm.DB, st config.StorageSection, pid, vid uint) err
 	return nil
 }
 
-// RecoverUpgradedPools 在停写切换后逐池重建并试读，任一池忙碌或不可用都需保留停写状态。
-func RecoverUpgradedPools(ctx context.Context, db *gorm.DB, st config.StorageSection) error {
-	return recoverVersionPools(ctx, db, st, true)
-}
-
+// RecoverVersionPools 逐池重建目录树与清理过期候选，跳过正在发布的池。
 func RecoverVersionPools(ctx context.Context, db *gorm.DB, st config.StorageSection) error {
-	return recoverVersionPools(ctx, db, st, false)
-}
-
-func recoverVersionPools(ctx context.Context, db *gorm.DB, st config.StorageSection, verify bool) error {
 	db = db.WithContext(ctx)
-	ready, err := models.PoolWritesReady(db)
-	if verify && err == nil && !ready {
-		return errors.New("数据库尚未完成契约池切换")
-	}
-	if err != nil || !ready {
-		return err
-	}
 	var versions []models.ProductVersion
-	if err = db.Find(&versions).Error; err != nil {
+	if err := db.Find(&versions).Error; err != nil {
 		return err
 	}
 	for _, v := range versions {
 		lock, err := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{ProductID: v.ProductID, VersionID: v.ID, JobType: "RECOVER"})
-		if !verify && errors.Is(err, ErrPipelineLocked) {
+		if errors.Is(err, ErrPipelineLocked) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
 		err = recoverLockedPool(db, st, v)
-		if err == nil && verify {
-			err = verifyRecoveredPool(db, st, v)
-		}
 		lock.Release()
 		if err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func verifyRecoveredPool(db *gorm.DB, st config.StorageSection, v models.ProductVersion) error {
-	if err := CheckVersionDir(st, v); err != nil {
-		return fmt.Errorf("版本 %d 目录校验失败: %w", v.ID, err)
-	}
-	reg, err := decoder.LoadVersion(db, v.ProductID, v.ID)
-	if err != nil {
-		return fmt.Errorf("版本 %d 解码器加载失败: %w", v.ID, err)
-	}
-	snapshot := reg.Snapshot(v.ProductID)
-	if snapshot.VersionID != v.ID || snapshot.Fingerprint != v.ActiveFingerprint {
-		return fmt.Errorf("版本 %d 解码器与升级基线不符", v.ID)
 	}
 	return nil
 }

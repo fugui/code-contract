@@ -293,15 +293,9 @@ func (r *Registry) notifyBreakingObserved(obs SchemaBreakingObservation) {
 // NewRegistry 构造解码器实例并预热编译所有处于激活态的 Schema
 func NewRegistry(db *gorm.DB) (*Registry, error) {
 	r := &Registry{
-		db:    db,
-		pools: make(map[uint]*atomic.Pointer[CompiledRegistry]),
-	}
-	if db != nil && models.PoolID(db) == 0 && db.Dialector.Name() == "postgres" {
-		ready, err := models.PoolWritesReady(db)
-		if err != nil {
-			return nil, err
-		}
-		r.versioned = ready
+		db:        db,
+		pools:     make(map[uint]*atomic.Pointer[CompiledRegistry]),
+		versioned: db != nil && models.PoolID(db) == 0 && db.Dialector.Name() == "postgres",
 	}
 	if err := r.Reload(); err != nil {
 		return nil, err

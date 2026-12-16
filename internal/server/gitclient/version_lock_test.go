@@ -50,9 +50,6 @@ func TestVersionGovernanceAlignment(t *testing.T) {
 	}
 	pid := a.Product.ID
 	testutil.BindGovernanceRepo(t, db, models.GitRepo{Name: "api", PlatformRepoID: 441, RepoURL: "https://example.org/api.git", DefaultBranch: "main"}, a.Module.ID)
-	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 	base, err := models.ResolveProductVersion(db, pid, 0, false)
 	if err != nil {
 		t.Fatal(err)

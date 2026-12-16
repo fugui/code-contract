@@ -103,11 +103,10 @@ func TryAcquirePipelineLock(ctx context.Context, db *gorm.DB, holder PipelineLoc
 		ctx = context.Background()
 	}
 	if holder.VersionID == 0 {
-		if ready, err := models.PoolWritesReady(db); err != nil {
-			return nil, err
-		} else if ready {
-			return nil, models.ErrVersionConflict
-		}
+		holder.VersionID = models.PoolID(db)
+	}
+	if holder.VersionID == 0 {
+		return nil, models.ErrVersionConflict
 	}
 	sqlDB, err := db.DB()
 	if err != nil {

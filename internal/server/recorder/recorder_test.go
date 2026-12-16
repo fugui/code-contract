@@ -470,32 +470,48 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 	db := setupIsolatedRecorderDB(t)
 	ctx := context.Background()
 
-	// 1. 初始化 IDL 注册中心并上传 V1 版本
+	// 1. 初始化产品默认池并上传 V1 版本
+	tree, v1 := testutil.SeedDefaultPool(t, db, "ANATOMY")
+	pid := tree.Product.ID
+	v1PB := buildOrderProtoDescriptorBytes(t, false)
+	var s1 *models.ProtoSchema
+	if err := models.WithPool(db, pid, v1.ID, func(tx *gorm.DB) error {
+		r, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		var uploadErr error
+		s1, _, _, uploadErr = r.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    pid,
+			Name:         "order_anatomy_idl",
+			VersionTag:   "v1.0.0",
+			FileName:     "order_anatomy.pb",
+			RawBytes:     v1PB,
+			AutoActivate: true,
+			OperatorID:   1,
+		})
+		return uploadErr
+	}); err != nil {
+		t.Fatalf("上传 V1 IDL 失败: %v", err)
+	}
+	v1 = testutil.PublishDefaultVersion(t, db, pid, "fp-anatomy-v1")
+
 	reg, err := decoder.NewRegistry(db)
 	if err != nil {
 		t.Fatalf("NewRegistry 失败: %v", err)
 	}
-
-	v1PB := buildOrderProtoDescriptorBytes(t, false)
-	s1, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
-		Name:         "order_anatomy_idl",
-		VersionTag:   "v1.0.0",
-		FileName:     "order_anatomy.pb",
-		RawBytes:     v1PB,
-		AutoActivate: true,
-		OperatorID:   1,
-	})
-	if err != nil {
-		t.Fatalf("上传 V1 IDL 失败: %v", err)
+	if err := reg.ReloadProduct(pid); err != nil {
+		t.Fatalf("ReloadProduct(V1) 失败: %v", err)
 	}
 
-	// 2. 构造含 DOTR 扩展头的双模RPC 记录
+	// 2. 构造含 DOTR 扩展头的双模RPC 记录（含 V2 新增字段 coupon_code="CPN1"）
 	sno := uint64(9999)
-	reqRaw := buildCrosReqFrameWithDOTR(sno, "dophi.order.v1.OrderService", "CreateOrder", 10001, 20002, 30003, []byte{0x08, 0x7b}) // order_id=123
-	rspRaw := buildCrosRspFrame(sno, crosrpc.MsgTypeRsp, 1, 0, "dophi.order.v1.OrderService", "CreateOrder", []byte{0x08, 0x00})    // status_code=0
+	reqRaw := buildCrosReqFrameWithDOTR(sno, "dophi.order.v1.OrderService", "CreateOrder", 10001, 20002, 30003, []byte{0x08, 0x7b, 0x1a, 0x04, 'C', 'P', 'N', '1'}) // order_id=123, coupon_code="CPN1"
+	rspRaw := buildCrosRspFrame(sno, crosrpc.MsgTypeRsp, 1, 0, "dophi.order.v1.OrderService", "CreateOrder", []byte{0x08, 0x00})                                    // status_code=0
 
 	rec := models.RpcRecord{
 		CreatedAt:     time.Now(),
+		ProductID:     pid,
 		SessionID:     1,
 		AgentID:       1,
 		ProcessID:     1,
@@ -550,18 +566,51 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 		t.Errorf("预期历史 SchemaVersion=1")
 	}
 
-	// 4. 上传并激活新版本 V2 (带 extraField)
+	// 4. 在第二个活跃 ProductVersion 中上传并激活新版本 V2 (带 extraField)
 	v2PB := buildOrderProtoDescriptorBytes(t, true)
-	s2, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
-		Name:         "order_anatomy_idl",
-		VersionTag:   "v2.0.0",
-		FileName:     "order_anatomy_v2.pb",
-		RawBytes:     v2PB,
-		AutoActivate: true,
-		OperatorID:   1,
-	})
-	if err != nil {
+	now := time.Now().UTC()
+	v2 := models.ProductVersion{
+		ProductID:         pid,
+		VersionCode:       "V2",
+		Name:              "V2版本",
+		TargetBranch:      "v2",
+		Status:            models.VersionActive,
+		ActiveFingerprint: "fp-anatomy-v2",
+		PublishedAt:       &now,
+	}
+	if err := db.Create(&v2).Error; err != nil {
+		t.Fatalf("创建 V2 ProductVersion 失败: %v", err)
+	}
+	var s2 *models.ProtoSchema
+	if err := models.WithPool(db, pid, v2.ID, func(tx *gorm.DB) error {
+		r, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		var uploadErr error
+		s2, _, _, uploadErr = r.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    pid,
+			Name:         "order_anatomy_idl",
+			VersionTag:   "v2.0.0",
+			FileName:     "order_anatomy_v2.pb",
+			RawBytes:     v2PB,
+			AutoActivate: true,
+			OperatorID:   1,
+		})
+		return uploadErr
+	}); err != nil {
 		t.Fatalf("上传并激活 V2 IDL 失败: %v", err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&models.ProductVersion{}).Where("id = ?", v1.ID).Update("is_default", false).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.ProductVersion{}).Where("id = ?", v2.ID).Update("is_default", true).Error
+	}); err != nil {
+		t.Fatalf("切换默认版本至 V2 失败: %v", err)
+	}
+	if err := reg.ReloadProduct(pid); err != nil {
+		t.Fatalf("ReloadProduct(V2) 失败: %v", err)
 	}
 
 	// 断言未显式重解码前，数据库中历史记录的 SchemaVersion 仍保持为 1 (不可变性)
@@ -581,9 +630,12 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 		t.Fatalf("RedecodeRpcRecord 失败: %v", err)
 	}
 
-	// 断言重解码后 SchemaVersion 已升级为 2
+	// 断言重解码已使用 V2 描述集（能解析新增字段 coupon_code）且版本匹配 s2
 	if redecodeDTO.ReqSide.Payload.SchemaVersion == nil || *redecodeDTO.ReqSide.Payload.SchemaVersion != s2.Version {
 		t.Errorf("显式重解码后预期 SchemaVersion=%d，实际: %v", s2.Version, redecodeDTO.ReqSide.Payload.SchemaVersion)
+	}
+	if reqMap, ok := redecodeDTO.ReqSide.Payload.DecodedJSON.(map[string]interface{}); !ok || reqMap["coupon_code"] != "CPN1" {
+		t.Errorf("显式重解码应解析到 V2 新增字段 coupon_code=CPN1，实际: %#v", redecodeDTO.ReqSide.Payload.DecodedJSON)
 	}
 
 	var recAfter models.RpcRecord
@@ -606,6 +658,7 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 	}
 	copy(commMng.Magic[:], []byte(crosrpc.MagicPrefix))
 	mngRec := models.RpcRecord{
+		ProductID:       pid,
 		SessionID:       rec.SessionID,
 		SeqNo:           99,
 		AgentID:         1,
@@ -641,9 +694,10 @@ func TestPacketAnatomyBuilderAndRedecode(t *testing.T) {
 func TestOrchestrator_ProcessSnapshotHydration(t *testing.T) {
 	db := setupIsolatedRecorderDB(t)
 
-	// 1. 创建平台四级架构树、架构进程及 N:M 绑定
+	// 1. 创建平台四级架构树、默认版本、架构进程及 N:M 绑定
 	prod := models.PlatformArchElement{Identifier: "TEST_PROD", NameCn: "测试产品", NameEn: "TEST_PROD", Type: models.ArchElemTypeProduct}
 	db.Create(&prod)
+	_ = testutil.EnsureDefaultVersion(t, db, prod.ID)
 	subsystem := models.PlatformArchElement{Identifier: "TEST_SUB", NameCn: "测试子系统", NameEn: "TEST_SUB", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&subsystem)
 	fnGroup := models.PlatformArchElement{Identifier: "TEST_GRP", NameCn: "测试功能组", NameEn: "TEST_GRP", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(subsystem.ID)}
@@ -689,9 +743,6 @@ func TestOrchestrator_ProcessSnapshotHydration(t *testing.T) {
 	}
 	db.Create(&proc)
 
-	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 	orch := NewOrchestrator(db, nil)
 	req := StartSessionReq{
 		Name:             "快照固化验证会话",
@@ -1019,7 +1070,6 @@ func TestRecordingContractSnapshot(t *testing.T) {
 	}
 	must(err)
 	pid := tree.Product.ID
-	must(models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }))
 	v, err := models.ResolveProductVersion(db, pid, 0, true)
 	must(err)
 	alt := models.ProductVersion{ProductID: pid, VersionCode: "FEATURE", TargetBranch: "feature", Name: "空池"}

@@ -26,6 +26,8 @@ func TestVerifyPlansForRepo_PartialFullExpiryAndIsolation(t *testing.T) {
 
 	pidA, subA := treeA.Product.ID, treeA.Subsystem.ID
 	pidB, subB := treeB.Product.ID, treeB.Subsystem.ID
+	verA := testutil.EnsureDefaultVersion(t, db, pidA)
+	verB := testutil.EnsureDefaultVersion(t, db, pidB)
 
 	tmpDir := t.TempDir()
 	cfg := config.Config{
@@ -33,12 +35,12 @@ func TestVerifyPlansForRepo_PartialFullExpiryAndIsolation(t *testing.T) {
 	}
 
 	repoA := models.GitRepo{
-		ProductID: &pidA, SubsystemElementID: &subA, PlatformRepoID: 4001,
+		ProductID: &pidA, VersionID: verA.ID, SubsystemElementID: &subA, PlatformRepoID: 4001,
 		SubsystemSlug: "sub-a", Name: "svc-a", RepoURL: "https://git.example.internal/a/svc-a.git",
 		DefaultBranch: "main", LastSyncCommit: "1111111111111111111111111111111111111111", SyncEnabled: true,
 	}
 	repoB := models.GitRepo{
-		ProductID: &pidB, SubsystemElementID: &subB, PlatformRepoID: 4002,
+		ProductID: &pidB, VersionID: verB.ID, SubsystemElementID: &subB, PlatformRepoID: 4002,
 		SubsystemSlug: "sub-b", Name: "svc-b", RepoURL: "https://git.example.internal/b/svc-b.git",
 		DefaultBranch: "main", LastSyncCommit: "2222222222222222222222222222222222222222", SyncEnabled: true,
 	}
@@ -50,8 +52,8 @@ func TestVerifyPlansForRepo_PartialFullExpiryAndIsolation(t *testing.T) {
 	}
 	testutil.BindGovernanceRepo(t, db, repoA, treeA.Module.ID)
 	testutil.BindGovernanceRepo(t, db, repoB, treeB.Module.ID)
-	bundleA := models.GitProtoBundle{ProductID: pidA, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "svc-a"}
-	bundleB := models.GitProtoBundle{ProductID: pidB, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "svc-b"}
+	bundleA := models.GitProtoBundle{ProductID: pidA, VersionID: verA.ID, GitRepoID: repoA.ID, BundleName: "default", TargetSchemaName: "svc-a"}
+	bundleB := models.GitProtoBundle{ProductID: pidB, VersionID: verB.ID, GitRepoID: repoB.ID, BundleName: "default", TargetSchemaName: "svc-b"}
 	db.Create(&bundleA)
 	db.Create(&bundleB)
 

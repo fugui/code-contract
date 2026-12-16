@@ -706,8 +706,10 @@ func TestListClaimableProtoServices(t *testing.T) {
 	}
 
 	// 2. 插入测试数据：1 个已激活 Schema + 1 个未激活 Schema
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	activeSchema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       verPool.ID,
 		Name:            "order_trade",
 		Version:         1,
 		FileName:        "order.pb",
@@ -722,6 +724,7 @@ func TestListClaimableProtoServices(t *testing.T) {
 
 	inactiveSchema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       verPool.ID,
 		Name:            "legacy_service",
 		Version:         1,
 		FileName:        "legacy.pb",
@@ -736,6 +739,8 @@ func TestListClaimableProtoServices(t *testing.T) {
 
 	ops := []models.ProtoOperation{
 		{
+			ProductID:          prod.ID,
+			VersionID:          verPool.ID,
 			SchemaID:           activeSchema.ID,
 			ProtoFile:          "order.proto",
 			ProtoPackage:       "dophi.order.v1",
@@ -747,6 +752,8 @@ func TestListClaimableProtoServices(t *testing.T) {
 			IsActive:           true,
 		},
 		{
+			ProductID:          prod.ID,
+			VersionID:          verPool.ID,
 			SchemaID:           activeSchema.ID,
 			ProtoFile:          "order.proto",
 			ProtoPackage:       "dophi.order.v1",
@@ -758,6 +765,8 @@ func TestListClaimableProtoServices(t *testing.T) {
 			IsActive:           true,
 		},
 		{
+			ProductID:          prod.ID,
+			VersionID:          verPool.ID,
 			SchemaID:           activeSchema.ID,
 			ProtoFile:          "user.proto",
 			ProtoPackage:       "dophi.user.v1",
@@ -769,6 +778,8 @@ func TestListClaimableProtoServices(t *testing.T) {
 			IsActive:           true,
 		},
 		{
+			ProductID:          prod.ID,
+			VersionID:          verPool.ID,
 			SchemaID:           inactiveSchema.ID,
 			ProtoFile:          "legacy.proto",
 			ProtoPackage:       "dophi.legacy.v1",

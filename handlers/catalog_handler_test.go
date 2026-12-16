@@ -12,6 +12,7 @@ import (
 
 	"code-contract/config"
 	"code-contract/internal/server/dashboard"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"gorm.io/datatypes"
 )
@@ -63,12 +64,13 @@ func TestConfirmProto_RBAC_UnclaimedVsClaimed(t *testing.T) {
 	_ = db.Create(&procPriv).Error
 
 	// 激活 .pb 操作用于启发式撮合
-	schema := models.ProtoSchema{ProductID: prod.ID, Name: "cat_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "cat.pb", FileSize: 128, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true, ServiceCount: 2}
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
+	schema := models.ProtoSchema{ProductID: prod.ID, VersionID: ver.ID, Name: "cat_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "cat.pb", FileSize: 128, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true, ServiceCount: 2}
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create cat schema: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.BillingService", ProtoPackage: "cat.v1", ProtoService: "BillingService", Operation: "Pay", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ClaimedService", ProtoPackage: "cat.v1", ProtoService: "ClaimedService", Operation: "Get", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: ver.ID, SchemaID: schema.ID, ServiceName: "cat.v1.BillingService", ProtoPackage: "cat.v1", ProtoService: "BillingService", Operation: "Pay", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: ver.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ClaimedService", ProtoPackage: "cat.v1", ProtoService: "ClaimedService", Operation: "Get", IsActive: true}).Error
 
 	now := time.Now().UTC()
 	// 1. 未认领 SHARED 服务

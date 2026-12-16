@@ -17,7 +17,6 @@ import (
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
-	"gorm.io/gorm"
 )
 
 func TestVersionedReplay(t *testing.T) {
@@ -32,7 +31,6 @@ func TestVersionedReplay(t *testing.T) {
 	tree, err := models.SeedTestProductTree(db, "RP", nil)
 	must(err)
 	pid := tree.Product.ID
-	must(models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }))
 	def, err := models.ResolveProductVersion(db, pid, 0, true)
 	must(err)
 	v := models.ProductVersion{ProductID: pid, VersionCode: "DEV", Name: "开发", TargetBranch: "dev", ActiveFingerprint: "A"}

@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/crosrpc"
 	"gorm.io/datatypes"
 )
 
@@ -168,12 +170,15 @@ func TestReplayScheduler_ADR37_BuildExecReqAndSnapshotPersistence(t *testing.T) 
 func TestReplayScheduler_ADR37_P1_MultiTenantProcessRoutingAndPromotedColumns(t *testing.T) {
 	db := setupIsolatedDiffDB(t)
 	userA := uint(1)
+	tree, _ := testutil.SeedDefaultPool(t, db, "ADR37_P1")
+	pid := tree.Product.ID
+	reg := buildOrderProtoDecoder(t, db, pid)
 
-	pgrp := models.ArchProcessGroup{Code: "PG_ADR37_P1", Name: "多租户P1组"}
+	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PG_ADR37_P1", Name: "多租户P1组"}
 	if err := db.Create(&pgrp).Error; err != nil {
 		t.Fatalf("create pgrp: %v", err)
 	}
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "BizProc_P1", Name: "BizProc", DefaultListenPort: 10053}
+	archProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "BizProc_P1", Name: "BizProc", DefaultListenPort: 10053}
 	if err := db.Create(&archProc).Error; err != nil {
 		t.Fatalf("create archProc: %v", err)
 	}
@@ -229,7 +234,7 @@ func TestReplayScheduler_ADR37_P1_MultiTenantProcessRoutingAndPromotedColumns(t 
 	defer mockAgent.Close()
 
 	agt := models.Agent{
-		Name: "host-a-p1", Endpoint: mockAgent.URL,
+		ProductID: pid, Name: "host-a-p1", Endpoint: mockAgent.URL,
 		Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: userA, UpdatedBy: userA,
 	}
 	if err := db.Create(&agt).Error; err != nil {
@@ -252,24 +257,23 @@ func TestReplayScheduler_ADR37_P1_MultiTenantProcessRoutingAndPromotedColumns(t 
 	}
 
 	suite := models.GoldenSuite{
-		Code: "SUITE_P1_MT", Name: "双环境路由套件", ArchProcessID: archProc.ID,
+		ProductID: pid, Code: "SUITE_P1_MT", Name: "双环境路由套件", ArchProcessID: archProc.ID,
 		Status: models.GoldenSuiteStatusActive, ItemCount: 1, CreatedBy: userA, UpdatedBy: userA,
 	}
 	if err := db.Create(&suite).Error; err != nil {
 		t.Fatalf("create suite: %v", err)
 	}
+	reqPl := marshalOrderReqPayload(t, reg, pid, "ORD-37")
+	rspPl := marshalOrderRspPayload(t, reg, pid, "ORD-37", "100")
 	suiteItem := models.GoldenSuiteItem{
-		SuiteID: suite.ID, OrderNo: 1, Name: "BizEcho", ServiceName: "BizService-BizService", Operation: "Echo",
-		RawReqPacket: []byte("dummy-req"), RawRspPacket: []byte("dummy-rsp"),
+		SuiteID: suite.ID, OrderNo: 1, Name: "BizEcho", ServiceName: "dophi.order.OrderService", Operation: "CreateOrder",
+		RawReqPacket: buildValidReqFrameForDiffTest(t, "dophi.order.OrderService", "CreateOrder", reqPl, crosrpc.ReqTypeSync, 1),
+		RawRspPacket: buildValidRspFrameForDiffTest(t, rspPl, 0, 1),
 	}
 	if err := db.Create(&suiteItem).Error; err != nil {
 		t.Fatalf("create suiteItem: %v", err)
 	}
 
-	reg, err := decoder.NewRegistry(db)
-	if err != nil {
-		t.Fatalf("NewRegistry failed: %v", err)
-	}
 	sched := NewReplayScheduler(db, reg)
 
 	// 1. 验证 ExecuteGoldenSuiteSyncWithOptions 指定 31806 精准路由到 procTenantA (17278) 且 7 个 D5 提升列落库
@@ -283,6 +287,7 @@ func TestReplayScheduler_ADR37_P1_MultiTenantProcessRoutingAndPromotedColumns(t 
 		5000,
 		1,
 		GoldenSuiteExecOptions{
+			ProductID:   pid,
 			CSGStrategy: string(agentproto.CSGStrategyPassthrough),
 			CSGAddr:     "198.51.100.10:31806",
 		},
@@ -311,7 +316,7 @@ func TestReplayScheduler_ADR37_P1_MultiTenantProcessRoutingAndPromotedColumns(t 
 
 	// 3. 验证失败路径 markTaskFailedWithReport 同样写入 7 个提升列
 	failedTask := &models.ReplayTask{
-		TaskNo: "REP_ADR37_P1_FAIL", Name: "失败提升列", OwnerID: userA, ArchProcessID: archProc.ID,
+		ProductID: pid, TaskNo: "REP_ADR37_P1_FAIL", Name: "失败提升列", OwnerID: userA, ArchProcessID: archProc.ID,
 		AgentID: agt.ID, LifecycleState: "ARMED", SelectedRecordIDs: datatypes.JSON([]byte("[]")),
 	}
 	db.Create(failedTask)

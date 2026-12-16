@@ -69,6 +69,7 @@ func TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd(t *testing.T) {
 	if err := db.Create(&prod).Error; err != nil {
 		t.Fatalf("create prod: %v", err)
 	}
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	subRepoID := uint(8103)
 	sub := models.PlatformArchElement{
 		Identifier: "SC39_SUB", NameCn: "SC39核心子系统", NameEn: "SC39_SUB",
@@ -113,6 +114,7 @@ func TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd(t *testing.T) {
 	}
 
 	gov := models.ProtoGovernanceConfig{
+		VersionID:    ver.ID,
 		ProductID:    prod.ID,
 		Revision:     1,
 		ConfigSHA256: "sc39-auto-dep-on",
@@ -124,25 +126,25 @@ func TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd(t *testing.T) {
 	}
 
 	// 2. 构建 GitRepo / Bundle / Schema / ProtoFile (含跨模块 ImportsJSON) / ProtoOperation
-	grConsumer := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: uint64(repoConsumerID), Name: "consumer-repo", SubsystemElementID: models.UintPtr(sub.ID)}
-	grProvider := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: uint64(repoProviderID), Name: "provider-repo", SubsystemElementID: models.UintPtr(sub.ID)}
-	grFallback := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: uint64(subRepoID), Name: "fallback-repo", SubsystemElementID: models.UintPtr(sub.ID)}
+	grConsumer := models.GitRepo{VersionID: ver.ID, ProductID: &prod.ID, PlatformRepoID: uint64(repoConsumerID), Name: "consumer-repo", SubsystemElementID: models.UintPtr(sub.ID)}
+	grProvider := models.GitRepo{VersionID: ver.ID, ProductID: &prod.ID, PlatformRepoID: uint64(repoProviderID), Name: "provider-repo", SubsystemElementID: models.UintPtr(sub.ID)}
+	grFallback := models.GitRepo{VersionID: ver.ID, ProductID: &prod.ID, PlatformRepoID: uint64(subRepoID), Name: "fallback-repo", SubsystemElementID: models.UintPtr(sub.ID)}
 	for _, gr := range []*models.GitRepo{&grConsumer, &grProvider, &grFallback} {
 		if err := db.Create(gr).Error; err != nil {
 			t.Fatalf("create git repo: %v", err)
 		}
 	}
-	bdConsumer := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: grConsumer.ID, BundleName: "consumer", TargetSchemaName: "sc39-consumer", Category: models.ProtoCategoryBusiness}
-	bdProvider := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: grProvider.ID, BundleName: "provider", TargetSchemaName: "sc39-provider", Category: models.ProtoCategoryBusiness}
-	bdFallback := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: grFallback.ID, BundleName: "fallback", TargetSchemaName: "sc39-fallback", Category: models.ProtoCategoryBusiness}
+	bdConsumer := models.GitProtoBundle{VersionID: ver.ID, ProductID: prod.ID, GitRepoID: grConsumer.ID, BundleName: "consumer", TargetSchemaName: "sc39-consumer", Category: models.ProtoCategoryBusiness}
+	bdProvider := models.GitProtoBundle{VersionID: ver.ID, ProductID: prod.ID, GitRepoID: grProvider.ID, BundleName: "provider", TargetSchemaName: "sc39-provider", Category: models.ProtoCategoryBusiness}
+	bdFallback := models.GitProtoBundle{VersionID: ver.ID, ProductID: prod.ID, GitRepoID: grFallback.ID, BundleName: "fallback", TargetSchemaName: "sc39-fallback", Category: models.ProtoCategoryBusiness}
 	for _, bd := range []*models.GitProtoBundle{&bdConsumer, &bdProvider, &bdFallback} {
 		if err := db.Create(bd).Error; err != nil {
 			t.Fatalf("create bundle: %v", err)
 		}
 	}
 
-	scConsumer := models.ProtoSchema{ProductID: prod.ID, GitRepoID: &grConsumer.ID, SourceBundleID: &bdConsumer.ID, Name: "sc39-consumer", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "consumer.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
-	scProvider := models.ProtoSchema{ProductID: prod.ID, GitRepoID: &grProvider.ID, SourceBundleID: &bdProvider.ID, Name: "sc39-provider", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "provider.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	scConsumer := models.ProtoSchema{VersionID: ver.ID, ProductID: prod.ID, GitRepoID: &grConsumer.ID, SourceBundleID: &bdConsumer.ID, Name: "sc39-consumer", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "consumer.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	scProvider := models.ProtoSchema{VersionID: ver.ID, ProductID: prod.ID, GitRepoID: &grProvider.ID, SourceBundleID: &bdProvider.ID, Name: "sc39-provider", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "provider.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
 	for _, sc := range []*models.ProtoSchema{&scConsumer, &scProvider} {
 		if err := db.Create(sc).Error; err != nil {
 			t.Fatalf("create schema: %v", err)
@@ -170,7 +172,7 @@ func TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd(t *testing.T) {
 	}
 
 	if err := db.Create(&models.ProtoOperation{
-		ProductID: prod.ID, SchemaID: scProvider.ID, ProtoFile: "services/provider/pay.proto",
+		VersionID: ver.ID, ProductID: prod.ID, SchemaID: scProvider.ID, ProtoFile: "services/provider/pay.proto",
 		ProtoPackage: "pay.v1", ProtoService: "PaymentService", ServiceName: "pay.v1.PaymentService", Operation: "Pay", IsActive: true,
 	}).Error; err != nil {
 		t.Fatalf("create proto operation: %v", err)

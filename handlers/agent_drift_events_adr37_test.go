@@ -15,6 +15,7 @@ import (
 	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/crosrpc"
 )
 
 func TestAgentDriftEvents_EnvHealthBadges_AntiIDOR403_AndAmbiguousTarget409_ADR37(t *testing.T) {
@@ -26,6 +27,21 @@ func TestAgentDriftEvents_EnvHealthBadges_AntiIDOR403_AndAmbiguousTarget409_ADR3
 	admin, adminToken := createTestUser(t, db, "adr37_p2_admin", config.AdminRole)
 	userA, userAToken := createTestUser(t, db, "adr37_p2_userA", "developer")
 	_, userBToken := createTestUser(t, db, "adr37_p2_userB", "developer")
+
+	tree, _ := testutil.SeedDefaultPool(t, db, "ADR37_P2")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "adr37_p2_biz", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"biz.proto": `syntax = "proto3"; package biz.v1; message EchoReq {} message EchoRsp {} service BizService { rpc Echo (EchoReq) returns (EchoRsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
+	_ = db.Create(&models.ModuleService{
+		ProductID:        pid,
+		ModuleElementID:  models.UintPtr(tree.Module.ID),
+		ServiceName:      "BizService-BizService",
+		ProtoServiceName: "biz.v1.BizService",
+	}).Error
 
 	var execAttempt atomic.Int32
 	var receivedExplicitDial string
@@ -115,7 +131,7 @@ func TestAgentDriftEvents_EnvHealthBadges_AntiIDOR403_AndAmbiguousTarget409_ADR3
 	defer mockAgent.Close()
 
 	sharedAgent := models.Agent{
-		Name: "host-p2-shared", Endpoint: mockAgent.URL, Scope: models.ScopeShared,
+		ProductID: pid, Name: "host-p2-shared", Endpoint: mockAgent.URL, Scope: models.ScopeShared,
 		Status: models.AgentStatusOnline, CreatedBy: admin.ID, UpdatedBy: admin.ID,
 	}
 	if err := db.Create(&sharedAgent).Error; err != nil {
@@ -123,16 +139,16 @@ func TestAgentDriftEvents_EnvHealthBadges_AntiIDOR403_AndAmbiguousTarget409_ADR3
 	}
 	ownerUID := userA.ID
 	privAgent := models.Agent{
-		Name: "host-p2-priv", Endpoint: mockAgent.URL + "#priv", Scope: models.ScopePrivate,
+		ProductID: pid, Name: "host-p2-priv", Endpoint: mockAgent.URL + "#priv", Scope: models.ScopePrivate,
 		OwnerID: &ownerUID, Status: models.AgentStatusOffline, CreatedBy: userA.ID, UpdatedBy: userA.ID,
 	}
 	if err := db.Create(&privAgent).Error; err != nil {
 		t.Fatalf("create privAgent: %v", err)
 	}
 
-	grp := models.ArchProcessGroup{Code: "PG_P2_37", Name: "P2环境组"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "PG_P2_37", Name: "P2环境组"}
 	_ = db.Create(&grp).Error
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "BizProcP2", Name: "业务进程P2", DefaultListenPort: 10053}
+	archProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(grp.ID), Code: "BizProcP2", Name: "业务进程P2", DefaultListenPort: 10053}
 	_ = db.Create(&archProc).Error
 
 	procRoot := models.Process{
@@ -150,7 +166,7 @@ func TestAgentDriftEvents_EnvHealthBadges_AntiIDOR403_AndAmbiguousTarget409_ADR3
 
 	// 插入一条 31806 环境的已适配历史 ReplayTask 与 1 条 STALE placement，供环境健康聚合与漂移流返回
 	db.Create(&models.ReplayTask{
-		TaskNo: "REP_P2_DRIFT_01", Name: "历史漂移任务", AgentID: sharedAgent.ID,
+		ProductID: pid, TaskNo: "REP_P2_DRIFT_01", Name: "历史漂移任务", AgentID: sharedAgent.ID,
 		TargetProcessID: &procTenantA.ID, ArchProcessID: archProc.ID,
 		LifecycleState: "COMPLETED", ResultStatus: "PASS",
 		TriggerSource: models.TriggerSourceGoldenSuite, CSGStrategy: "PASSTHROUGH",
@@ -216,13 +232,14 @@ func TestAgentDriftEvents_EnvHealthBadges_AntiIDOR403_AndAmbiguousTarget409_ADR3
 	// 3. 验证 POST /api/golden-suites/:id/execute 透传 409 AMBIGUOUS_TARGET candidates，携带 explicit_dial_addr 重试成功
 	db.Model(&models.Process{}).Where("id = ?", procTenantA.ID).Update("probe_status", models.ProbeStatusReady)
 	suite := models.GoldenSuite{
-		Code: "SUITE_P2_AMBIG", Name: "P2消歧套件", ArchProcessID: archProc.ID,
+		ProductID: pid, Code: "SUITE_P2_AMBIG", Name: "P2消歧套件", ArchProcessID: archProc.ID,
 		Status: models.GoldenSuiteStatusActive, ItemCount: 1, CreatedBy: admin.ID, UpdatedBy: admin.ID,
 	}
 	db.Create(&suite)
 	db.Create(&models.GoldenSuiteItem{
 		SuiteID: suite.ID, OrderNo: 1, Name: "AmbigCase", ServiceName: "BizService-BizService", Operation: "Echo",
-		RawReqPacket: []byte("req"), RawRspPacket: []byte("rsp"),
+		RawReqPacket: buildTestCrosReqFrame(1, crosrpc.ReqTypeSync, "BizService-BizService", "Echo", nil),
+		RawRspPacket: buildTestCrosRspFrame(1, crosrpc.MsgTypeRsp, 1, 0, "BizService-BizService", "Echo", nil),
 	})
 
 	execBody1, _ := json.Marshal(map[string]any{

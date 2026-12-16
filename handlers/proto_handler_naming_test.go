@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"code-contract/config"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 )
 
@@ -14,9 +15,12 @@ func TestProtoLedgerPoolSummaryAndServices_ShortNameViaProtoServiceName_G14(t *t
 	r, db := setupRouterAndDB(t)
 	adminUser := createTestUserInDB(t, db, "admin_proto_g14", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
+	tree, ver := testutil.SeedDefaultPool(t, db, "PROTO_G14")
 
 	// 1. 激活包含 3 个 .pb 服务的 Schema
 	schema := models.ProtoSchema{
+		ProductID:       tree.Product.ID,
+		VersionID:       ver.ID,
 		Name:            "g14_ledger_schema",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -30,9 +34,9 @@ func TestProtoLedgerPoolSummaryAndServices_ShortNameViaProtoServiceName_G14(t *t
 		t.Fatalf("create schema: %v", err)
 	}
 	ops := []models.ProtoOperation{
-		{SchemaID: schema.ID, ProtoFile: "acc.proto", ProtoPackage: "demo.account", ProtoService: "AccountService", ServiceName: "demo.account.AccountService", Operation: "GetAccount", IsActive: true},
-		{SchemaID: schema.ID, ProtoFile: "pay.proto", ProtoPackage: "demo.payment", ProtoService: "PaymentService", ServiceName: "demo.payment.PaymentService", Operation: "Pay", IsActive: true},
-		{SchemaID: schema.ID, ProtoFile: "ord.proto", ProtoPackage: "demo.order", ProtoService: "OrderService", ServiceName: "demo.order.OrderService", Operation: "Create", IsActive: true},
+		{ProductID: tree.Product.ID, VersionID: ver.ID, SchemaID: schema.ID, ProtoFile: "acc.proto", ProtoPackage: "demo.account", ProtoService: "AccountService", ServiceName: "demo.account.AccountService", Operation: "GetAccount", IsActive: true},
+		{ProductID: tree.Product.ID, VersionID: ver.ID, SchemaID: schema.ID, ProtoFile: "pay.proto", ProtoPackage: "demo.payment", ProtoService: "PaymentService", ServiceName: "demo.payment.PaymentService", Operation: "Pay", IsActive: true},
+		{ProductID: tree.Product.ID, VersionID: ver.ID, SchemaID: schema.ID, ProtoFile: "ord.proto", ProtoPackage: "demo.order", ProtoService: "OrderService", ServiceName: "demo.order.OrderService", Operation: "Create", IsActive: true},
 	}
 	for i := range ops {
 		if err := db.Create(&ops[i]).Error; err != nil {
@@ -40,7 +44,7 @@ func TestProtoLedgerPoolSummaryAndServices_ShortNameViaProtoServiceName_G14(t *t
 		}
 	}
 
-	sub := models.PlatformArchElement{Identifier: "SUB_G14", NameCn: "G14子系统", NameEn: "SUB_G14", Type: models.ArchElemTypeSubsystem}
+	sub := models.PlatformArchElement{Identifier: "SUB_G14", NameCn: "G14子系统", NameEn: "SUB_G14", Type: models.ArchElemTypeSubsystem, ParentID: &tree.Product.ID}
 	_ = db.Create(&sub).Error
 	grp := models.PlatformArchElement{Identifier: "GRP_G14", NameCn: "G14组", NameEn: "GRP_G14", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	_ = db.Create(&grp).Error
@@ -49,12 +53,14 @@ func TestProtoLedgerPoolSummaryAndServices_ShortNameViaProtoServiceName_G14(t *t
 
 	// AccountService-LocalAccountService 已认领 (module_element_id != nil) 且映射到 demo.account.AccountService
 	_ = db.Create(&models.ModuleService{
+		ProductID:        tree.Product.ID,
 		ModuleElementID:  models.UintPtr(modAcc.ID),
 		ServiceName:      "AccountService-LocalAccountService",
 		ProtoServiceName: "demo.account.AccountService",
 	}).Error
 	// PaymentService-WeChat 仅物理发现未认领 (module_element_id == nil)，绝不能计入已认领！
 	_ = db.Create(&models.ModuleService{
+		ProductID:        tree.Product.ID,
 		ModuleElementID:  nil,
 		ServiceName:      "PaymentService-WeChat",
 		ProtoServiceName: "demo.payment.PaymentService",

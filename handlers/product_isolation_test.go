@@ -250,11 +250,12 @@ func TestCrossProduct_SameNameCreation_And_AntiIDOR(t *testing.T) {
 	if err := db.Create(&taskA).Error; err != nil {
 		t.Fatalf("create taskA failed: %v", err)
 	}
-	bceA := models.BreakingChangeEvent{ProductID: prodA.ID, Source: "MANUAL", SchemaName: "order.pb", ToSchemaID: 1, ToVersion: 2, Status: models.BreakingAuditStatusOpen, BreakingRulesJSON: datatypes.JSON(`[]`), AffectedDependentsJSON: datatypes.JSON(`[]`)}
+	verA := testutil.EnsureDefaultVersion(t, db, prodA.ID)
+	bceA := models.BreakingChangeEvent{ProductID: prodA.ID, VersionID: verA.ID, Source: "MANUAL", SchemaName: "order.pb", ToSchemaID: 1, ToVersion: 2, Status: models.BreakingAuditStatusOpen, BreakingRulesJSON: datatypes.JSON(`[]`), AffectedDependentsJSON: datatypes.JSON(`[]`)}
 	if err := db.Create(&bceA).Error; err != nil {
 		t.Fatalf("create bceA failed: %v", err)
 	}
-	repA := models.CheckReport{ProductID: prodA.ID, TriggerSource: models.TriggerSourceManual, Status: "PASSED"}
+	repA := models.CheckReport{ProductID: prodA.ID, VersionID: verA.ID, TriggerSource: models.TriggerSourceManual, Status: "PASSED"}
 	if err := db.Create(&repA).Error; err != nil {
 		t.Fatalf("create repA failed: %v", err)
 	}
@@ -262,7 +263,7 @@ func TestCrossProduct_SameNameCreation_And_AntiIDOR(t *testing.T) {
 	if err := db.Create(&notifA).Error; err != nil {
 		t.Fatalf("create notifA failed: %v", err)
 	}
-	cgrA := models.CIGateRun{ProductID: prodA.ID, GateRunNo: "CGR-A-1", ArchProcessID: apA.ID, EnvAgentID: agentA.ID, AgentScope: models.ScopeShared, GateStatus: models.CIGateStatusPassed, StartedAt: time.Now()}
+	cgrA := models.CIGateRun{ProductID: prodA.ID, VersionID: verA.ID, GateRunNo: "CGR-A-1", ArchProcessID: apA.ID, EnvAgentID: agentA.ID, AgentScope: models.ScopeShared, GateStatus: models.CIGateStatusPassed, StartedAt: time.Now()}
 	if err := db.Create(&cgrA).Error; err != nil {
 		t.Fatalf("create cgrA failed: %v", err)
 	}
@@ -405,8 +406,11 @@ func TestProductIsolation_NoiseRules_Dashboard_And_SSE(t *testing.T) {
 	}
 
 	// 1.5 Protodoc 隔离：仅在 Product A 下存在已激活 ProtoSchema + ProtoOperation，Product B 下文档树为空
+	verA := testutil.EnsureDefaultVersion(t, db, prodA.ID)
+	_ = testutil.EnsureDefaultVersion(t, db, prodB.ID)
 	alphaSchema := models.ProtoSchema{
 		ProductID:       prodA.ID,
+		VersionID:       verA.ID,
 		Name:            "alpha_doc_only.pb",
 		Version:         1,
 		FileName:        "alpha_doc_only.pb",
@@ -420,6 +424,7 @@ func TestProductIsolation_NoiseRules_Dashboard_And_SSE(t *testing.T) {
 	}
 	if err := db.Create(&models.ProtoOperation{
 		ProductID:          prodA.ID,
+		VersionID:          verA.ID,
 		SchemaID:           alphaSchema.ID,
 		ProtoFile:          "alpha.proto",
 		ProtoPackage:       "alpha.v1",

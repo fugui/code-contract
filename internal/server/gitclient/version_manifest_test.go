@@ -8,7 +8,6 @@ import (
 	"code-contract/config"
 	"code-contract/internal/testutil"
 	"code-contract/models"
-	"gorm.io/gorm"
 )
 
 func TestVersionManifest(t *testing.T) {
@@ -36,9 +35,6 @@ func TestVersionManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		repos = append(repos, p)
-	}
-	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
-		t.Fatal(err)
 	}
 	v, err := models.ResolveProductVersion(db, pid, 0, false)
 	if err != nil {

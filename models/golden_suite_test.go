@@ -13,7 +13,7 @@ import (
 )
 
 func TestGoldenSuiteModelsSchemaConstraintsAndDecoupling(t *testing.T) {
-	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v1", models.SetupWithDB)
+	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v2", models.SetupWithDB)
 	models.DB = db
 
 	// 1. 验证表名前缀

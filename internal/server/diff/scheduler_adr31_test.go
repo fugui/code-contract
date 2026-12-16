@@ -12,8 +12,10 @@ import (
 
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/crosrpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -67,30 +69,57 @@ func orderDescriptor(t *testing.T) []byte {
 	return rawFDS
 }
 
-func buildOrderProtoDecoder(t *testing.T, db *gorm.DB) *decoder.Registry {
+func buildOrderProtoDecoder(t *testing.T, db *gorm.DB, productID uint) *decoder.Registry {
 	t.Helper()
 	rawFDS := orderDescriptor(t)
+	ver := testutil.PublishDefaultVersion(t, db, productID, "fp-order")
+	if err := models.WithPool(db, productID, ver.ID, func(tx *gorm.DB) error {
+		r, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		_, _, _, err = r.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    productID,
+			Name:         "order_v1_adr31",
+			FileName:     "order.pb",
+			RawBytes:     rawFDS,
+			AutoActivate: true,
+			SourceType:   "GIT_SYNC",
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("UploadSchema failed: %v", err)
+	}
 	reg, err := decoder.NewRegistry(db)
 	if err != nil {
 		t.Fatalf("decoder.NewRegistry failed: %v", err)
 	}
-	if _, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
-		Name:         "order_v1_adr31",
-		FileName:     "order.pb",
-		RawBytes:     rawFDS,
-		AutoActivate: true,
-		SourceType:   "GIT_SYNC",
-	}); err != nil {
-		t.Fatalf("UploadSchema failed: %v", err)
+	if err := reg.ReloadProduct(productID); err != nil {
+		t.Fatalf("ReloadProduct failed: %v", err)
 	}
 	return reg
 }
 
-func marshalOrderRspPayload(t *testing.T, reg *decoder.Registry, orderID, traceTs string) []byte {
+func marshalOrderReqPayload(t *testing.T, reg *decoder.Registry, productID uint, orderID string) []byte {
 	t.Helper()
-	op := reg.LookupOperation("dophi.order.OrderService", "CreateOrder")
+	op := reg.LookupOperationForProduct(productID, "dophi.order.OrderService", "CreateOrder")
+	if op == nil || op.ReqDesc == nil {
+		t.Fatalf("OrderService.CreateOrder request descriptor missing for product %d", productID)
+	}
+	msg := dynamicpb.NewMessage(op.ReqDesc)
+	msg.Set(op.ReqDesc.Fields().ByName("order_id"), protoreflect.ValueOfString(orderID))
+	b, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal dynamicpb req failed: %v", err)
+	}
+	return b
+}
+
+func marshalOrderRspPayload(t *testing.T, reg *decoder.Registry, productID uint, orderID, traceTs string) []byte {
+	t.Helper()
+	op := reg.LookupOperationForProduct(productID, "dophi.order.OrderService", "CreateOrder")
 	if op == nil || op.RspDesc == nil {
-		t.Fatalf("OrderService.CreateOrder descriptor missing")
+		t.Fatalf("OrderService.CreateOrder descriptor missing for product %d", productID)
 	}
 	msg := dynamicpb.NewMessage(op.RspDesc)
 	msg.Set(op.RspDesc.Fields().ByName("order_id"), protoreflect.ValueOfString(orderID))
@@ -104,12 +133,14 @@ func marshalOrderRspPayload(t *testing.T, reg *decoder.Registry, orderID, traceT
 
 func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T) {
 	db := setupIsolatedDiffDB(t)
-	reg := buildOrderProtoDecoder(t, db)
+	tree, _ := testutil.SeedDefaultPool(t, db, "ADR31")
+	pid := tree.Product.ID
+	reg := buildOrderProtoDecoder(t, db, pid)
 
 	// 注册独立 hub SSE 订阅验证回放 SSE 事件推流
 	sseBroker := hub.NewSSEBroker()
 	hub.SetGlobalSSEBroker(sseBroker)
-	subID, sseCh := sseBroker.SubscribeForUser(100)
+	subID, sseCh := sseBroker.SubscribeForUserAndProduct(100, pid)
 	defer sseBroker.Unsubscribe(subID)
 
 	var agentResp agentproto.ReplayTaskResultResp
@@ -136,24 +167,18 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 	defer agentSrv.Close()
 
 	// 基础建模数据
-	pgrp := models.ArchProcessGroup{Code: "PG_ADR31", Name: "ADR31组"}
+	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PG_ADR31", Name: "ADR31组"}
 	db.Create(&pgrp)
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ADR31", Name: "订单进程", DefaultListenPort: 19001}
+	archProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ADR31", Name: "订单进程", DefaultListenPort: 19001}
 	db.Create(&archProc)
-	prod := models.PlatformArchElement{Identifier: "PROD_ADR31", NameCn: "ADR31产品", NameEn: "PROD_ADR31", Type: models.ArchElemTypeProduct}
-	db.Create(&prod)
-	sub := models.PlatformArchElement{Identifier: "SUB_ADR31", NameCn: "ADR31子系统", NameEn: "SUB_ADR31", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
-	db.Create(&sub)
-	grp := models.PlatformArchElement{Identifier: "GRP_ADR31", NameCn: "ADR31功能组", NameEn: "GRP_ADR31", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
-	db.Create(&grp)
-	mod := models.PlatformArchElement{Identifier: "MOD_ADR31", NameCn: "订单模块", NameEn: "MOD_ADR31", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
-	db.Create(&mod)
-	_, _ = models.EnsureArchProfile(db, 0, mod, 100)
-	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: mod.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual})
-	db.Create(&models.ModuleService{ProductID: 0, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "dophi.order.OrderService"})
+	mod := tree.Module
+	_, _ = models.EnsureArchProfile(db, pid, mod, 100)
+	db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: mod.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual})
+	db.Create(&models.ModuleService{ProductID: pid, ModuleElementID: models.UintPtr(mod.ID), ServiceName: "dophi.order.OrderService"})
 
 	userA := uint(100)
 	agt := models.Agent{
+		ProductID: pid,
 		Name:      "agt-adr31",
 		Endpoint:  agentSrv.URL,
 		Scope:     models.ScopeShared,
@@ -175,6 +200,7 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 		ProcessID: proc.ID, ArchProcessID: archProc.ID, Code: archProc.Code, Name: archProc.Name, ModuleIDs: []uint64{uint64(mod.ID)}, ListenPort: 19001,
 	}})
 	sess := models.RecordingSession{
+		ProductID:          pid,
 		SessionNo:          "SESS_ADR31",
 		Name:               "ADR31 测试录制",
 		Scope:              models.ScopeShared,
@@ -197,31 +223,40 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 	_, _ = (&models.PartitionManager{}).EnsureDailyPartition(db, now)
 
 	var trace1 [16]byte
-	basePl := marshalOrderRspPayload(t, reg, "ORD-1", "100")
-	mutPl := marshalOrderRspPayload(t, reg, "ORD-1", "999")
+	reqPl1 := marshalOrderReqPayload(t, reg, pid, "ORD-1")
+	reqPl2 := marshalOrderReqPayload(t, reg, pid, "ORD-2")
+	reqPl3 := marshalOrderReqPayload(t, reg, pid, "ORD-3")
+	basePl := marshalOrderRspPayload(t, reg, pid, "ORD-1", "100")
+	mutPl := marshalOrderRspPayload(t, reg, pid, "ORD-1", "999")
 	baseRsp := buildRspPacketWithAllTiming(1001, 0, trace1, 1, 2, 3, 4, basePl)
 	mutRsp := buildRspPacketWithAllTiming(1001, 0, trace1, 1, 2, 3, 4, mutPl)
 
 	recPass := models.RpcRecord{
-		CreatedAt: now, SessionID: sess.ID, SeqNo: 1, AgentID: agt.ID, ProcessID: proc.ID,
+		CreatedAt: now, ProductID: pid, SessionID: sess.ID, SeqNo: 1, AgentID: agt.ID, ProcessID: proc.ID,
 		Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary,
 		SNO: 1001, ServiceName: "dophi.order.OrderService", Operation: "CreateOrder",
-		ReqCapturedAtNs: now.UnixNano(), RawReqPacket: []byte("REQ1"), RawRspPacket: baseRsp,
-		IsReplayable: true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
+		ReqCapturedAtNs: now.UnixNano(),
+		RawReqPacket:    buildValidReqFrameForDiffTest(t, "dophi.order.OrderService", "CreateOrder", reqPl1, crosrpc.ReqTypeSync, 1001),
+		RawRspPacket:    baseRsp,
+		IsReplayable:    true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
 	}
 	recMissHex := models.RpcRecord{
-		CreatedAt: now, SessionID: sess.ID, SeqNo: 2, AgentID: agt.ID, ProcessID: proc.ID,
+		CreatedAt: now, ProductID: pid, SessionID: sess.ID, SeqNo: 2, AgentID: agt.ID, ProcessID: proc.ID,
 		Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary,
 		SNO: 1002, ServiceName: "dophi.order.OrderService", Operation: "CreateOrder",
-		ReqCapturedAtNs: now.UnixNano() + 100, RawReqPacket: []byte("REQ2"), RawRspPacket: baseRsp,
-		IsReplayable: true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
+		ReqCapturedAtNs: now.UnixNano() + 100,
+		RawReqPacket:    buildValidReqFrameForDiffTest(t, "dophi.order.OrderService", "CreateOrder", reqPl2, crosrpc.ReqTypeSync, 1002),
+		RawRspPacket:    baseRsp,
+		IsReplayable:    true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
 	}
 	recOneway := models.RpcRecord{
-		CreatedAt: now, SessionID: sess.ID, SeqNo: 3, AgentID: agt.ID, ProcessID: proc.ID,
+		CreatedAt: now, ProductID: pid, SessionID: sess.ID, SeqNo: 3, AgentID: agt.ID, ProcessID: proc.ID,
 		Direction: models.RpcDirIngress, ExchangeType: models.ExchangeOneway,
 		SNO: 1003, ServiceName: "dophi.order.OrderService", Operation: "CreateOrder",
-		ReqCapturedAtNs: now.UnixNano() + 200, RawReqPacket: []byte("REQ3"), RawRspPacket: nil,
-		IsReplayable: true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
+		ReqCapturedAtNs: now.UnixNano() + 200,
+		RawReqPacket:    buildValidReqFrameForDiffTest(t, "dophi.order.OrderService", "CreateOrder", reqPl3, crosrpc.ReqTypeOneway, 1003),
+		RawRspPacket:    nil,
+		IsReplayable:    true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
 	}
 	db.Create(&recPass)
 	db.Create(&recMissHex)
@@ -241,7 +276,7 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 	}
 
 	task, err := sched.CreateAndExecuteTask(context.Background(), CreateReplayTaskReq{
-		Name: "FailClosed验证", SessionID: sess.ID, SourceProcessID: proc.ID, TargetProcessID: proc.ID,
+		ProductID: pid, Name: "FailClosed验证", SessionID: sess.ID, SourceProcessID: proc.ID, TargetProcessID: proc.ID,
 		SelectedRecordIDs: []uint64{recPass.ID, recMissHex.ID, recOneway.ID}, TimeoutMs: 3000,
 	}, userA, false)
 	if err != nil {
@@ -335,7 +370,7 @@ drainLoop:
 
 	// 4. CANCELLED 防并发覆写守卫
 	cancelTask := &models.ReplayTask{
-		TaskNo: "REP_CANCEL_GUARD", Name: "取消守卫测试", OwnerID: userA, SessionID: &sess.ID,
+		ProductID: pid, TaskNo: "REP_CANCEL_GUARD", Name: "取消守卫测试", OwnerID: userA, SessionID: &sess.ID,
 		ArchProcessID: archProc.ID, AgentID: agt.ID, LifecycleState: "CANCELLED",
 	}
 	db.Create(cancelTask)

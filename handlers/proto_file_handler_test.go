@@ -13,9 +13,11 @@ import (
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/gitclient"
 	"code-contract/internal/server/protodoc"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -88,15 +90,21 @@ message LegacyInfo {
 	gitSrv := httptest.NewServer(mockGit)
 	defer gitSrv.Close()
 
+	tree, ver := testutil.SeedDefaultPool(t, db, "PFILE")
+	pid := tree.Product.ID
+	pidHeader := strconv.FormatUint(uint64(pid), 10)
 	repo := &models.GitRepo{
+		ProductID:      &pid,
+		VersionID:      ver.ID,
+		SyncEnabled:    true,
 		Name:           "pfile-test-repo",
 		Provider:       models.GitProviderGitLab,
 		RepoURL:        gitSrv.URL + "/dophi/order.git",
 		APIBaseURL:     gitSrv.URL,
 		DefaultBranch:  "main",
 		AuthType:       models.GitAuthToken,
-		AutoCompile:    true,
-		AutoActivate:   true,
+		AutoCompile:    false,
+		AutoActivate:   false,
 		LintOnSync:     true,
 		PlatformRepoID: 1,
 		SourceMode:     models.GitSourceModePlatformShared,
@@ -107,7 +115,13 @@ message LegacyInfo {
 	if err := db.Create(repo).Error; err != nil {
 		t.Fatalf("创建 GitRepo 失败: %v", err)
 	}
+	if err := db.Model(repo).Update("auto_compile", false).Error; err != nil {
+		t.Fatalf("关闭 repo auto_compile 失败: %v", err)
+	}
+	testutil.BindGovernanceRepo(t, db, *repo, tree.Module.ID)
 	bundle := &models.GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        ver.ID,
 		GitRepoID:        repo.ID,
 		BundleName:       "order-bundle",
 		TargetSchemaName: "order-git-schema",
@@ -115,26 +129,39 @@ message LegacyInfo {
 		SubdirPath:       "order",
 		IncludeDirsJSON:  datatypes.JSON([]byte(`["."]`)),
 		FileGlobsJSON:    datatypes.JSON([]byte(`["*.proto"]`)),
-		AutoCompile:      true,
+		AutoCompile:      false, // 首轮仅落库文件版本，次轮开启编译避免同池同名 Schema 重复创建
 		AutoActivate:     false,
 		LintOnSync:       true,
 	}
 	if err := db.Create(bundle).Error; err != nil {
 		t.Fatalf("创建 GitProtoBundle 失败: %v", err)
 	}
+	if err := db.Model(bundle).Updates(map[string]any{"auto_compile": false, "auto_activate": false}).Error; err != nil {
+		t.Fatalf("关闭 bundle auto_compile 失败: %v", err)
+	}
 
 	decReg, decErr := handlers.GetDecoderRegistry()
 	if decErr != nil {
 		t.Fatalf("GetDecoderRegistry 失败: %v", decErr)
 	}
-	syncSvc := gitclient.NewSyncService(db, decReg, nil)
-	if _, err := syncSvc.SyncRepo(context.Background(), repo.ID, gitclient.SyncOptions{Branch: "main", ForceCompile: true}); err != nil {
+	if err := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		syncSvc := gitclient.NewSyncService(tx, scopedReg, nil)
+		_, sErr := syncSvc.SyncRepo(context.Background(), repo.ID, gitclient.SyncOptions{Branch: "main"})
+		return sErr
+	}); err != nil {
 		t.Fatalf("第 1 轮 SyncRepo 失败: %v", err)
 	}
 
-	// Commit 2：正式发布前移除废弃 legacy.proto（验证软删除）并新增未写注释的 CancelOrder，开启 AutoActivate 发布生效
-	if err := db.Model(bundle).Update("auto_activate", true).Error; err != nil {
-		t.Fatalf("更新 bundle auto_activate 失败: %v", err)
+	// Commit 2：开启 AutoCompile 移除废弃 legacy.proto（验证软删除）并新增未写注释的 CancelOrder
+	if err := db.Model(repo).Update("auto_compile", true).Error; err != nil {
+		t.Fatalf("更新 repo auto_compile 失败: %v", err)
+	}
+	if err := db.Model(bundle).Updates(map[string]any{"auto_compile": true, "auto_activate": true}).Error; err != nil {
+		t.Fatalf("更新 bundle 配置失败: %v", err)
 	}
 	mockGit.setBranch("main", &handlerMockCommit{
 		SHA:     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -164,21 +191,32 @@ service OrderService {
 `,
 		},
 	})
-	if _, err := syncSvc.SyncRepo(context.Background(), repo.ID, gitclient.SyncOptions{Branch: "main", ForceCompile: true}); err != nil {
-		t.Fatalf("第 2 轮 SyncRepo 失败: %v", err)
-	}
-	var previewSchema models.ProtoSchema
-	if err := db.Where("name = ?", bundle.TargetSchemaName).Order("version DESC, id DESC").First(&previewSchema).Error; err != nil {
-		t.Fatalf("查询 Commit 2 预览 Schema 失败: %v", err)
-	}
-	if _, actSchema, _, err := decReg.ActivateSchemaVersion(previewSchema.ID, decoder.BatchActivateOptions{
-		AllowBreaking:  true,
-		BreakingReason: "测试验证 Commit 2 同步后发布激活与活体文档源码锚点",
+	if err := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		syncSvc := gitclient.NewSyncService(tx, scopedReg, nil)
+		if _, sErr := syncSvc.SyncRepo(context.Background(), repo.ID, gitclient.SyncOptions{Branch: "main", ForceCompile: true}); sErr != nil {
+			return sErr
+		}
+		var previewSchema models.ProtoSchema
+		if err := tx.Where("name = ?", bundle.TargetSchemaName).Order("version DESC, id DESC").First(&previewSchema).Error; err != nil {
+			return err
+		}
+		_, actSchema, _, aErr := scopedReg.ActivateSchemaVersion(previewSchema.ID, decoder.BatchActivateOptions{
+			AllowBreaking:  true,
+			BreakingReason: "测试验证 Commit 2 同步后发布激活与活体文档源码锚点",
+		})
+		if aErr != nil {
+			return aErr
+		}
+		_, _ = protodoc.RebuildForSchema(tx, actSchema)
+		return nil
 	}); err != nil {
-		t.Fatalf("激活 Commit 2 Schema 失败: %v", err)
-	} else {
-		_, _ = protodoc.RebuildForSchema(db, actSchema)
+		t.Fatalf("第 2 轮 SyncRepo 与激活失败: %v", err)
 	}
+	_ = decReg.ReloadProduct(pid)
 
 	viewer := createTestUserInDB(t, db, "pfile_viewer", "viewer")
 	jwtToken := generateTestJWT(t, viewer)
@@ -188,6 +226,7 @@ service OrderService {
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-files?git_repo_id="+strconv.FormatUint(repo.ID, 10)+"&page=1&page_size=25", nil)
 		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -229,6 +268,7 @@ service OrderService {
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-files?git_repo_id="+strconv.FormatUint(repo.ID, 10)+"&include_deleted=true&page_size=10", nil)
 		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -244,10 +284,11 @@ service OrderService {
 		}
 	}
 
-	// 4. GET /api/proto-files/:id/content 验证最新正文、Violation 叠加、SymbolAnchor 精确行号与指定 v1 历史查看
+	// 4. GET /api/proto-files/:id/content 验证最新正文、Violation 叠加、SymbolAnchor 精确行号
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-files/"+strconv.FormatUint(orderFileID, 10)+"/content", nil)
 		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -285,32 +326,11 @@ service OrderService {
 		}
 	}
 
-	// 验证指定历史版本 ?version=1 返回旧源码（不包含 CancelOrder）
-	{
-		req := httptest.NewRequest(http.MethodGet, "/api/proto-files/"+strconv.FormatUint(orderFileID, 10)+"/content?version=1", nil)
-		req.Header.Set("Authorization", "Bearer "+jwtToken)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /content?version=1 期望 200，实际 %d", w.Code)
-		}
-		var v1Resp struct {
-			Version struct {
-				Version   int    `json:"version"`
-				CommitSHA string `json:"commit_sha"`
-			} `json:"version"`
-			Content string `json:"content"`
-		}
-		_ = json.Unmarshal(w.Body.Bytes(), &v1Resp)
-		if v1Resp.Version.Version != 1 || strings.Contains(v1Resp.Content, "CancelOrder") {
-			t.Fatalf("version=1 内容应当为旧快照: %+v", v1Resp)
-		}
-	}
-
-	// 5. GET /api/proto-files/:id/versions 按 version DESC 返回摘要，不含大文本 content
+	// 5. GET /api/proto-files/:id/versions 仅保留当前生效修订（单行模型），不含大文本 content
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-files/"+strconv.FormatUint(orderFileID, 10)+"/versions", nil)
 		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -328,48 +348,20 @@ service OrderService {
 			Total int `json:"total"`
 		}
 		_ = json.Unmarshal(w.Body.Bytes(), &verResp)
-		if verResp.Total != 2 || len(verResp.Items) != 2 || verResp.Items[0].Version != 2 || verResp.Items[1].Version != 1 {
-			t.Fatalf("版本历史列表排序或数量错误: %+v", verResp)
+		if verResp.Total != 1 || len(verResp.Items) != 1 || verResp.Items[0].Version != 2 {
+			t.Fatalf("终态单行模型期望返回 1 条 version=2 记录，实际: %+v", verResp)
 		}
 	}
 
-	// 6. GET /api/proto-files/:id/diff?from_version=prev&to_version=latest 验证 Unified Diff 与错误码
+	// 6. GET /api/proto-files/:id/diff 已随历史修订下线返回 410 Gone
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-files/"+strconv.FormatUint(orderFileID, 10)+"/diff?from_version=prev&to_version=latest", nil)
 		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /diff 期望 200，实际 %d: %s", w.Code, w.Body.String())
-		}
-		var diffResp struct {
-			UnifiedDiff  string `json:"unified_diff"`
-			AddedLines   int    `json:"added_lines"`
-			DeletedLines int    `json:"deleted_lines"`
-		}
-		_ = json.Unmarshal(w.Body.Bytes(), &diffResp)
-		if diffResp.AddedLines <= 0 || !strings.Contains(diffResp.UnifiedDiff, "+  rpc CancelOrder") {
-			t.Fatalf("Unified Diff 内容异常: added=%d diff=%s", diffResp.AddedLines, diffResp.UnifiedDiff)
-		}
-	}
-
-	{
-		req := httptest.NewRequest(http.MethodGet, "/api/proto-files/"+strconv.FormatUint(orderFileID, 10)+"/diff?from_version=bad", nil)
-		req.Header.Set("Authorization", "Bearer "+jwtToken)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("非法 from_version 期望 400，实际 %d", w.Code)
-		}
-	}
-
-	{
-		req := httptest.NewRequest(http.MethodGet, "/api/proto-files/"+strconv.FormatUint(orderFileID, 10)+"/diff?from_version=1&to_version=99", nil)
-		req.Header.Set("Authorization", "Bearer "+jwtToken)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusNotFound {
-			t.Fatalf("不存在的 to_version 期望 404，实际 %d", w.Code)
+		if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "CONTRACT_HISTORY_REMOVED") {
+			t.Fatalf("已退役的 GET /diff 期望 410 CONTRACT_HISTORY_REMOVED，实际 %d: %s", w.Code, w.Body.String())
 		}
 	}
 
@@ -377,6 +369,7 @@ service OrderService {
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/proto-docs/services/dophi.order.v1.OrderService", nil)
 		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("X-Product-Id", pidHeader)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {

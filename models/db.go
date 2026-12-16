@@ -141,7 +141,7 @@ func SharedModels() []interface{} {
 
 // InitDB 连接 PostgreSQL 数据库并执行自有表结构迁移与种子数据初始化
 func InitDB() error {
-	db, err := OpenDatabase()
+	db, err := gormdb.Connect(config.AppConfig.Database, gormdb.Options{ServiceName: config.ServiceName})
 	if err != nil {
 		return fmt.Errorf("连接数据库失败: %w", err)
 	}
@@ -620,6 +620,10 @@ END $$;`
 		log.Printf("[%s] 提示: 初始化 M30b 物理/逻辑解耦默认参数未完成: %v", config.ServiceName, err)
 	}
 
+	if err := DB.Transaction(protectPoolWrites); err != nil {
+		return fmt.Errorf("安装多版本契约池约束与隔离视图失败: %w", err)
+	}
+
 	return nil
 }
 
@@ -691,23 +695,9 @@ func seedDefaultSettings(db *gorm.DB) error {
 	return nil
 }
 
-// OpenDatabase 仅连接数据库，预检路径不得执行启动期迁移与种子写入。
-func OpenDatabase() (*gorm.DB, error) {
-	return gormdb.Connect(config.AppConfig.Database, gormdb.Options{ServiceName: config.ServiceName})
-}
-
-// PreparePoolSchema 在停写事务内升级契约池相关表，不触碰共享表。
-func PreparePoolSchema(db *gorm.DB) error {
-	if err := migratePoolSchema(db, []interface{}{&ProductVersion{}, &VersionRepoOverride{}, &ContractCandidate{}, &GitRepo{}, &GitProtoBundle{}, &ProtoImportOwner{}, &ProtoGovernanceConfig{}, &ProtoSyncJob{}, &ProtoPoolReconcileRun{}, &ProtoPublishRun{}, &ProtoPipelineRun{}, &ProtoSchema{}, &ProtoOperation{}, &ProtoDocSymbol{}, &RemediationPlan{}, &BreakingChangeEvent{}, &MRCheckRun{}, &CIGateRun{}, &CheckReport{}, &Agent{}, &RecordingSession{}, &ReplayTask{}}); err != nil {
-		return err
-	}
-	return ensureM26MRGateAndNotificationConstraints(db)
-}
-
 func migratePoolSchema(db *gorm.DB, modelsToMigrate []interface{}) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		installed, err := suspendPoolViews(tx)
-		if err != nil {
+		if err := suspendPoolViews(tx); err != nil {
 			return err
 		}
 		if err := preparePoolIndexes(tx); err != nil {
@@ -716,12 +706,6 @@ func migratePoolSchema(db *gorm.DB, modelsToMigrate []interface{}) error {
 		if err := tx.AutoMigrate(modelsToMigrate...); err != nil {
 			return err
 		}
-		if err := ensureProductVersionConstraints(tx); err != nil {
-			return err
-		}
-		if installed {
-			return installPoolViews(tx)
-		}
-		return nil
+		return ensureProductVersionConstraints(tx)
 	})
 }

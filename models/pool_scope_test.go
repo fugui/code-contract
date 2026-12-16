@@ -18,9 +18,6 @@ func TestPoolScope_SameNamesRawSQLAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := a.Product.ID
-	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 	base, err := models.ResolveProductVersion(db, pid, 0, false)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +104,7 @@ func TestPoolScope_SameNamesRawSQLAndRollback(t *testing.T) {
 	if err := db.Model(&models.GitRepo{}).Count(&n).Error; err != nil || n != 2 {
 		t.Fatal("连接未释放范围", n, err)
 	}
-	if err := models.PreparePoolSchema(db); err != nil {
+	if err := models.SetupWithDB(db); err != nil {
 		t.Fatal("重启结构迁移", err)
 	}
 	if err := db.Exec("DROP VIEW contract_pool.contract_proto_operations").Error; err != nil {

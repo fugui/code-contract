@@ -51,6 +51,7 @@ func RebuildForSchema(db *gorm.DB, schema *models.ProtoSchema, extraFiles ...*pr
 		}
 		for i := range symbols {
 			symbols[i].ID = 0
+			symbols[i].VersionID = schema.VersionID
 			symbols[i].SchemaID = schema.ID
 		}
 		return tx.CreateInBatches(&symbols, 100).Error

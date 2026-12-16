@@ -586,8 +586,15 @@ func TestAggregateProcessCentric_MultiEnvRootPathIsolation(t *testing.T) {
 
 func TestAggregateProcessCentric_FourTierProtoMatchAndConflictCandidates(t *testing.T) {
 	db := testutil.SetupContractDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "LIVE_FOUR_TIER")
+	agent := models.Agent{ProductID: verPool.ProductID, Name: "live-four-tier-agent", Endpoint: "http://127.0.0.1:19499", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	if err := db.Create(&agent).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
 
 	schema := models.ProtoSchema{
+		ProductID:       verPool.ProductID,
+		VersionID:       verPool.ID,
 		Name:            "live_four_tier",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -599,11 +606,11 @@ func TestAggregateProcessCentric_FourTierProtoMatchAndConflictCandidates(t *test
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.account.AccountService", ProtoPackage: "demo.account", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "com.a.DupSvc", ProtoPackage: "com.a", ProtoService: "DupSvc", Operation: "CallA", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "com.b.DupSvc", ProtoPackage: "com.b", ProtoService: "DupSvc", Operation: "CallB", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "pkg.EquipmentDataCollectTrafficService", ProtoPackage: "pkg", ProtoService: "EquipmentDataCollectTrafficService", Operation: "Collect", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: verPool.ProductID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: verPool.ProductID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "demo.account.AccountService", ProtoPackage: "demo.account", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: verPool.ProductID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.a.DupSvc", ProtoPackage: "com.a", ProtoService: "DupSvc", Operation: "CallA", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: verPool.ProductID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.b.DupSvc", ProtoPackage: "com.b", ProtoService: "DupSvc", Operation: "CallB", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: verPool.ProductID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "pkg.EquipmentDataCollectTrafficService", ProtoPackage: "pkg", ProtoService: "EquipmentDataCollectTrafficService", Operation: "Collect", IsActive: true}).Error
 
 	report := &agentproto.CSGTopologyReport{
 		DiscoveryMode: "CROSTCP_RPCMON",
@@ -618,7 +625,7 @@ func TestAggregateProcessCentric_FourTierProtoMatchAndConflictCandidates(t *test
 		{PID: 401, ListenPort: 29005, ExeName: "/opt/bin/biz_svr", Cmdline: "/opt/bin/biz_svr", Transports: []string{"TCP"}},
 	}
 
-	resp, err := AggregateProcessCentric(db, 1, report, discovered)
+	resp, err := AggregateProcessCentric(db, agent.ID, report, discovered)
 	if err != nil {
 		t.Fatalf("AggregateProcessCentric failed: %v", err)
 	}

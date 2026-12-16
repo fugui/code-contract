@@ -13,7 +13,6 @@ import (
 	"code-contract/handlers"
 	"code-contract/internal/server/gitclient"
 	"code-contract/models"
-	"gorm.io/gorm"
 )
 
 func TestVersionWebhooks(t *testing.T) {
@@ -32,7 +31,6 @@ func TestVersionWebhooks(t *testing.T) {
 	p := models.Repository{Name: "order", URL: remote, Branch: "main", IsActive: true}
 	must(db.Create(&p).Error)
 	must(db.Model(&tree.Module).Update("repo_id", p.ID).Error)
-	must(models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }))
 	base, e := models.ResolveProductVersion(db, pid, 0, true)
 	must(e)
 	dev := models.ProductVersion{ProductID: pid, VersionCode: "DEV", Name: "开发", TargetBranch: "main"}

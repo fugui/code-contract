@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -160,19 +161,30 @@ func buildOrderProtoDecoderForProduct(t *testing.T, db *gorm.DB, productID uint)
 	if err != nil {
 		t.Fatalf("marshal fds failed: %v", err)
 	}
+	ver := testutil.PublishDefaultVersion(t, db, productID, "fp-md-v1")
+	if err := models.WithPool(db, productID, ver.ID, func(tx *gorm.DB) error {
+		r, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		_, _, _, err = r.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    productID,
+			Name:         "order_v1_adr39_md",
+			FileName:     "order_md.pb",
+			RawBytes:     rawFDS,
+			AutoActivate: true,
+			SourceType:   "GIT_SYNC",
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("UploadSchema for product failed: %v", err)
+	}
 	reg, err := decoder.NewRegistry(db)
 	if err != nil {
 		t.Fatalf("decoder.NewRegistry failed: %v", err)
 	}
-	if _, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
-		ProductID:    productID,
-		Name:         "order_v1_adr39_md",
-		FileName:     "order_md.pb",
-		RawBytes:     rawFDS,
-		AutoActivate: true,
-		SourceType:   "GIT_SYNC",
-	}); err != nil {
-		t.Fatalf("UploadSchema for product failed: %v", err)
+	if err := reg.ReloadProduct(productID); err != nil {
+		t.Fatalf("ReloadProduct failed: %v", err)
 	}
 	op := reg.LookupOperationForProduct(productID, "dophi.order.OrderService", "CreateOrder")
 	if op == nil || op.ReqDesc == nil || op.RspDesc == nil {
@@ -237,9 +249,9 @@ func TestMutateDebug_PassEvenWhenResponseDiffers_ZeroEgressLeak_AndGuards(t *tes
 	}))
 	defer agentSrv.Close()
 
-	pgrp := models.ArchProcessGroup{Code: "PG_MD", Name: "MD组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PG_MD", Name: "MD组"}
 	db.Create(&pgrp)
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_MD", Name: "订单进程", DefaultListenPort: 19101}
+	archProc := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_MD", Name: "订单进程", DefaultListenPort: 19101}
 	db.Create(&archProc)
 	mod := models.PlatformArchElement{Identifier: "MOD_MD", NameCn: "模块", NameEn: "MOD_MD", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(prod.ID)}
 	db.Create(&mod)

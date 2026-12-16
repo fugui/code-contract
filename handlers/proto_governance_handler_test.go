@@ -40,15 +40,18 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 	oldCodes := config.AppConfig.Storage.CodesDir
 	oldProtos := config.AppConfig.Storage.ProtosDir
 	oldShared := config.AppConfig.Storage.SharedWriteEnabled
+	oldPrivateFetch := config.AppConfig.Storage.PrivateRefFetchEnabled
 	codesDir := filepath.Join(t.TempDir(), "codes")
 	protosDir := filepath.Join(t.TempDir(), "protos")
 	config.AppConfig.Storage.CodesDir = codesDir
 	config.AppConfig.Storage.ProtosDir = protosDir
 	config.AppConfig.Storage.SharedWriteEnabled = true
+	config.AppConfig.Storage.PrivateRefFetchEnabled = true
 	defer func() {
 		config.AppConfig.Storage.CodesDir = oldCodes
 		config.AppConfig.Storage.ProtosDir = oldProtos
 		config.AppConfig.Storage.SharedWriteEnabled = oldShared
+		config.AppConfig.Storage.PrivateRefFetchEnabled = oldPrivateFetch
 	}()
 
 	adminUser := createTestUserInDB(t, db, "gov_admin", config.AdminRole)
@@ -98,20 +101,55 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 	}
 
 	pid := testutil.BindPlatformRepos(t, db, platAlpha, platBeta)
-	protosDir = config.AppConfig.Storage.GetProductProtosDir(pid)
-	// 在同一产品内同步两仓并验证导出目录碰撞。
-	{
-		body := []byte(`{"scope":"ALL","cache_policy":"FETCH_MISSING","sync":true}`)
-		req := httptest.NewRequest(http.MethodPost, "/api/git-repos/sync-all", bytes.NewReader(body))
+	ver := testutil.EnsureDefaultVersion(t, db, pid)
+	protosDir = config.AppConfig.Storage.GetVersionProtosDir(pid, ver.ID)
+	runPoolPipeline := func(t *testing.T) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/proto-pipeline/run", bytes.NewReader([]byte(`{"cache_policy":"FETCH_MISSING","sync":true}`)))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Product-Id", strconv.Itoa(int(pid)))
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusAccepted {
-			t.Fatalf("sync-all expected 202, got %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("proto-pipeline/run expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var runOut struct {
+			PipelineRun models.ProtoPipelineRun `json:"pipeline_run"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &runOut); err != nil {
+			t.Fatalf("unmarshal pipeline/run response failed: %v body=%s", err, w.Body.String())
+		}
+		if runOut.PipelineRun.Status == models.PipelineRunStatusPartialBlocked && runOut.PipelineRun.PublishRunID != nil {
+			var pubRun models.ProtoPublishRun
+			if err := db.First(&pubRun, *runOut.PipelineRun.PublishRunID).Error; err != nil {
+				t.Fatalf("load publish run failed: %v", err)
+			}
+			var details gitclient.PublishRunDetails
+			if err := json.Unmarshal(pubRun.DetailsJSON, &details); err != nil {
+				t.Fatalf("unmarshal publish run details failed: %v", err)
+			}
+			schemaIDs := make([]uint64, 0, len(details.BreakingItems))
+			for _, item := range details.BreakingItems {
+				schemaIDs = append(schemaIDs, item.SchemaID)
+			}
+			approvePayload, _ := json.Marshal(map[string]any{
+				"schema_ids":      schemaIDs,
+				"breaking_reason": "测试验证全局治理规则重清洗生效",
+			})
+			approveReq := httptest.NewRequest(http.MethodPost, "/api/proto-pipeline/publish-runs/"+strconv.FormatUint(pubRun.ID, 10)+"/approve-breaking", bytes.NewReader(approvePayload))
+			approveReq.Header.Set("Content-Type", "application/json")
+			approveReq.Header.Set("X-Product-Id", strconv.Itoa(int(pid)))
+			approveReq.Header.Set("Authorization", "Bearer "+adminJWT)
+			aw := httptest.NewRecorder()
+			r.ServeHTTP(aw, approveReq)
+			if aw.Code != http.StatusOK || !strings.Contains(aw.Body.String(), models.PublishRunStatusCompleted) {
+				t.Fatalf("approve-breaking expected 200 COMPLETED, got %d: %s", aw.Code, aw.Body.String())
+			}
 		}
 	}
+	// 在同一产品内通过版本全流水线同步并发布两仓，验证导出目录与文件树落盘。
+	runPoolPipeline(t)
 
 	var repoAlpha, repoBeta models.GitRepo
 	_ = db.Where("platform_repo_id = ?", platAlpha.ID).First(&repoAlpha).Error
@@ -199,6 +237,7 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 		if w.Code != http.StatusOK {
 			t.Fatalf("admin PUT /governance expected 200, got %d: %s", w.Code, w.Body.String())
 		}
+		runPoolPipeline(t)
 		// Relocated symlink must exist under clean/trade/alpha-clean; raw/ stays under raw/legacy-dept/repo-alpha
 		if _, err := os.Stat(filepath.Join(protosDir, "clean", "trade", "alpha-clean")); err != nil {
 			t.Fatalf("expected relocated clean symlink: %v", err)
@@ -265,6 +304,8 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 	{
 		applyPayload, _ := json.Marshal(map[string]any{
 			"repo_ids":        []uint64{repoAlpha.ID},
+			"cache_policy":    "FETCH_MISSING",
+			"sync":            true,
 			"force_recompile": true,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/apply-and-renormalize", bytes.NewReader(applyPayload))
@@ -273,10 +314,11 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"succeeded_count":1`) {
-			t.Fatalf("POST /apply-and-renormalize expected 200 succeeded=1, got %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), models.SyncJobStatusCompleted) {
+			t.Fatalf("POST /apply-and-renormalize expected 202 COMPLETED, got %d: %s", w.Code, w.Body.String())
 		}
-		// Check re-normalized file content uses proto2 & mapped path clean/trade/alpha-clean/alpha.proto
+		runPoolPipeline(t)
+		// Check re-normalized file content uses proto3 & mapped path clean/trade/alpha-clean/alpha.proto
 		cleanData, rErr := os.ReadFile(filepath.Join(protosDir, "clean", "trade", "alpha-clean", "alpha.proto"))
 		if rErr != nil {
 			t.Fatalf("read relocated mapped alpha.proto: %v", rErr)
@@ -312,7 +354,7 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 	// Verify P1 audit logs persisted
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		_ = db.Where("action LIKE ?", "contract_git:%governance%").Find(&auditLogs).Error
+		_ = db.Where("action LIKE ? OR action LIKE ?", "contract_git:%governance%", "contract_proto_pipeline:%").Find(&auditLogs).Error
 		if len(auditLogs) >= 3 {
 			break
 		}
@@ -322,34 +364,23 @@ func TestProtoExportGovernance_API_Collisions_DryRun_ApplyAndAudit(t *testing.T)
 		t.Fatalf("expected >= 3 governance audit logs, got %d", len(auditLogs))
 	}
 
-	// 6. Multi-repo concurrent apply-and-renormalize (repo_ids omitted, force_recompile=false) preserves deterministic order
+	// 6. Multi-repo concurrent apply-and-renormalize (repo_ids omitted, force_recompile=false) executes COLLECT synchronously
 	{
-		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/apply-and-renormalize", bytes.NewReader([]byte(`{"force_recompile":false}`)))
+		req := httptest.NewRequest(http.MethodPost, "/api/proto-governance/apply-and-renormalize", bytes.NewReader([]byte(`{"cache_policy":"FETCH_MISSING","sync":true,"force_recompile":false}`)))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Product-Id", strconv.Itoa(int(pid)))
 		req.Header.Set("Authorization", "Bearer "+adminJWT)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("POST /apply-and-renormalize multi-repo expected 200, got %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("POST /apply-and-renormalize multi-repo expected 202, got %d: %s", w.Code, w.Body.String())
 		}
-		var resp struct {
-			ProcessedCount int `json:"processed_count"`
-			SucceededCount int `json:"succeeded_count"`
-			FailedCount    int `json:"failed_count"`
-			Results        []struct {
-				RepoID uint64 `json:"repo_id"`
-			} `json:"results"`
+		var jobResp models.ProtoSyncJob
+		if err := json.Unmarshal(w.Body.Bytes(), &jobResp); err != nil {
+			t.Fatalf("unmarshal multi-repo apply-and-renormalize job: %v", err)
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("unmarshal multi-repo apply-and-renormalize response: %v", err)
-		}
-		if resp.ProcessedCount != 2 || resp.SucceededCount != 2 || resp.FailedCount != 0 || len(resp.Results) != 2 {
-			t.Fatalf("unexpected multi-repo counts/results: %+v (%s)", resp, w.Body.String())
-		}
-		if resp.Results[0].RepoID != repoAlpha.ID || resp.Results[1].RepoID != repoBeta.ID {
-			t.Fatalf("expected deterministic ascending results [%d, %d], got [%d, %d]",
-				repoAlpha.ID, repoBeta.ID, resp.Results[0].RepoID, resp.Results[1].RepoID)
+		if jobResp.TotalRepos != 2 || jobResp.ProcessedRepos != 2 || jobResp.FailedCount != 0 {
+			t.Fatalf("unexpected multi-repo job counts: %+v (%s)", jobResp, w.Body.String())
 		}
 	}
 

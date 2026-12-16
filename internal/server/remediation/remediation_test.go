@@ -217,6 +217,7 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 		t.Fatalf("SeedTestProductTree 失败: %v", err)
 	}
 	pid := tree.Product.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pid)
 	subID := tree.Subsystem.ID
 
 	tmpDir := t.TempDir()
@@ -237,6 +238,7 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 	// 已归属仓
 	repoAssigned := models.GitRepo{
 		ProductID:          &pid,
+		VersionID:          verPool.ID,
 		SubsystemElementID: &subID,
 		PlatformRepoID:     2001,
 		SubsystemSlug:      "trade-sub",
@@ -252,6 +254,7 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 	}
 	bundle := models.GitProtoBundle{
 		ProductID:        pid,
+		VersionID:        verPool.ID,
 		GitRepoID:        repoAssigned.ID,
 		BundleName:       "default",
 		TargetSchemaName: "order-svc",
@@ -273,6 +276,7 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 	// UNASSIGNED 隔离仓（SubsystemElementID == nil）
 	repoUnassigned := models.GitRepo{
 		ProductID:      &pid,
+		VersionID:      verPool.ID,
 		PlatformRepoID: 2002,
 		Name:           "unassigned-svc",
 		RepoURL:        "https://git.example.internal/trade/unassigned.git",
@@ -361,7 +365,7 @@ func TestGeneratorConfirmAndPartialReplayChecksumDeterminism(t *testing.T) {
 
 	// 验证管理员不可越权代批 L2（构造一条 L2 测试项）
 	draft2 := models.RemediationPlan{
-		ProductID: pid, PlanID: "remp_l2_guard", GitRepoID: repoAssigned.ID, PlatformRepoID: repoAssigned.PlatformRepoID,
+		ProductID: pid, VersionID: confirmedPlan.VersionID, PlanID: "remp_l2_guard", GitRepoID: repoAssigned.ID, PlatformRepoID: repoAssigned.PlatformRepoID,
 		PlanVersion: 99, Wave: models.RemediationWave2, Status: models.RemediationStatusDraft,
 		GeneratedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 		PolicyJSON: datatypes.JSON(`{}`), FileTargetsJSON: datatypes.JSON(`[]`), ManualFindingsJSON: datatypes.JSON(`[]`), PlanSnapshotJSON: datatypes.JSON(`{}`),

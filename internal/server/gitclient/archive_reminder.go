@@ -40,7 +40,42 @@ func RunArchivedSchemaReminderCheck(
 		reminderDays = 30
 	}
 
-	items, err := ListArchivedExternalSchemas(ctx, db)
+	if vid := models.PoolID(db); vid > 0 {
+		var ver models.ProductVersion
+		if err := db.WithContext(ctx).Select("id, product_id").First(&ver, vid).Error; err != nil {
+			return 0, err
+		}
+		return runArchivedSchemaReminderForProduct(ctx, db, notifier, now, reminderDays, ver.ProductID)
+	}
+
+	var versions []models.ProductVersion
+	if err := db.WithContext(ctx).Where("is_default = true").Order("id ASC").Find(&versions).Error; err != nil {
+		return 0, err
+	}
+	totalSent := 0
+	for _, v := range versions {
+		var sent int
+		if err := models.WithPool(db, v.ProductID, v.ID, func(tx *gorm.DB) error {
+			var err error
+			sent, err = runArchivedSchemaReminderForProduct(ctx, tx, notifier, now, reminderDays, v.ProductID)
+			return err
+		}); err != nil {
+			return totalSent, err
+		}
+		totalSent += sent
+	}
+	return totalSent, nil
+}
+
+func runArchivedSchemaReminderForProduct(
+	ctx context.Context,
+	db *gorm.DB,
+	notifier *notify.Dispatcher,
+	now time.Time,
+	reminderDays int,
+	productID uint,
+) (int, error) {
+	items, err := ListArchivedExternalSchemasForProduct(ctx, db, productID)
 	if err != nil {
 		return 0, err
 	}

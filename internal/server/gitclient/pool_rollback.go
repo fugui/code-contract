@@ -84,6 +84,7 @@ func RollbackPoolAutoFixes(ctx context.Context, db *gorm.DB, req RollbackAutoFix
 	if !req.DryRun && !req.AlreadyLocked {
 		lk, lErr := TryAcquirePipelineLock(ctx, db, PipelineLockHolder{
 			ProductID: run.ProductID,
+			VersionID: run.VersionID,
 			JobType:   "ROLLBACK_AUTO_FIXES",
 			JobID:     req.RunID,
 			Holder:    strings.TrimSpace(req.TriggeredBy),

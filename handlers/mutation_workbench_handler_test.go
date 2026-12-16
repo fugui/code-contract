@@ -152,16 +152,25 @@ func setupMutationSchemaForProduct(t *testing.T, db *gorm.DB, reg *decoder.Regis
 	if err != nil {
 		t.Fatalf("marshal fds: %v", err)
 	}
-	if _, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
-		ProductID:    productID,
-		Name:         fmt.Sprintf("trade_mut_p%d", productID),
-		FileName:     "trade_mut.pb",
-		RawBytes:     rawFDS,
-		AutoActivate: true,
-		SourceType:   "GIT_SYNC",
+	ver := testutil.PublishDefaultVersion(t, db, productID, "")
+	if err := models.WithPool(db, productID, ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		_, _, _, uErr := scopedReg.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    productID,
+			Name:         fmt.Sprintf("trade_mut_p%d", productID),
+			FileName:     "trade_mut.pb",
+			RawBytes:     rawFDS,
+			AutoActivate: true,
+			SourceType:   "GIT_SYNC",
+		})
+		return uErr
 	}); err != nil {
 		t.Fatalf("upload schema: %v", err)
 	}
+	_ = reg.ReloadProduct(productID)
 	op := reg.LookupOperationForProduct(productID, "dophi.trade.TradeService", "PlaceOrder")
 	if op == nil || op.ReqDesc == nil || op.RspDesc == nil {
 		t.Fatalf("missing TradeService.PlaceOrder op")

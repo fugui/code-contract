@@ -14,6 +14,7 @@ import (
 	"code-contract/pkg/crosrpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"gorm.io/gorm"
 )
 
 func buildTestOrderFDS(t *testing.T) []byte {
@@ -87,19 +88,59 @@ func buildTestOrderFDS(t *testing.T) []byte {
 func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	db := testutil.SetupContractDB(t)
 
+	tree, ver := testutil.SeedDefaultPool(t, db, "ASM_SLOW")
+	if err := models.WithPool(db, tree.Product.ID, ver.ID, func(tx *gorm.DB) error {
+		r, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		_, _, _, err = r.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    tree.Product.ID,
+			Name:         "trade_schema",
+			VersionTag:   "v1.0.0",
+			FileName:     "trade.pb",
+			RawBytes:     buildTestOrderFDS(t),
+			AutoActivate: true,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("UploadSchema failed: %v", err)
+	}
+	testutil.PublishDefaultVersion(t, db, tree.Product.ID, "fp-asm-slow")
+
 	dec, err := decoder.NewRegistry(db)
 	if err != nil {
 		t.Fatalf("NewRegistry failed: %v", err)
 	}
-	_, _, _, err = dec.UploadSchema(decoder.UploadSchemaInput{
-		Name:         "trade_schema",
-		VersionTag:   "v1.0.0",
-		FileName:     "trade.pb",
-		RawBytes:     buildTestOrderFDS(t),
-		AutoActivate: true,
-	})
+	if err := dec.ReloadProduct(tree.Product.ID); err != nil {
+		t.Fatalf("ReloadProduct failed: %v", err)
+	}
+
+	sess := models.RecordingSession{
+		ProductID: tree.Product.ID,
+		SessionNo: "REC_ASM_SLOW_01",
+		Name:      "慢轨解码测试会话",
+		Scope:     models.ScopeShared,
+		Status:    models.SessionStatusRecording,
+	}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatalf("create RecordingSession failed: %v", err)
+	}
+	agt := models.Agent{
+		ProductID:  tree.Product.ID,
+		Name:       "asm-slow-agent",
+		Endpoint:   "http://127.0.0.1:19801",
+		Scope:      models.ScopeShared,
+		Status:     models.AgentStatusOnline,
+		LeaseType:  models.AgentLeaseRecording,
+		LeaseRefID: &sess.ID,
+	}
+	if err := db.Create(&agt).Error; err != nil {
+		t.Fatalf("create Agent failed: %v", err)
+	}
+	pins, err := decoder.PinRecording(db, &sess, []uint64{agt.ID})
 	if err != nil {
-		t.Fatalf("UploadSchema failed: %v", err)
+		t.Fatalf("PinRecording failed: %v", err)
 	}
 
 	// 构造 ExchangeAssembler
@@ -112,8 +153,10 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	}
 	assembler := NewExchangeAssembler(db, nil, nil, nil, dec, cfg)
 	defer assembler.Close()
+	assembler.registerRecording(&sess, pins)
 
-	sessionID := uint64(7001)
+	sessionID := sess.ID
+	agentID := agt.ID
 	processID := uint64(10)
 	pid := uint32(54321)
 
@@ -156,7 +199,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	}
 	mngEnv.SetSrcIP(srcIP)
 	mngEnv.SetDstIP(dstIP)
-	assembler.Feed(1, mngEnv, mngPacket)
+	assembler.Feed(agentID, mngEnv, mngPacket)
 
 	// 2. 构造父 INGRESS 报文 (SNO=1001, t=10ms)
 	// order_id = 9981 (field 1 varint: 0x08, 0xfd, 0x4d), sku_id = "SKU-99" (field 2 string: 0x12, 0x06, "SKU-99")
@@ -184,7 +227,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	parentEnvReq.SetDstIP(dstIP)
 
 	// 注入父 INGRESS REQ
-	assembler.Feed(1, parentEnvReq, parentReqPkt)
+	assembler.Feed(agentID, parentEnvReq, parentReqPkt)
 
 	// 3. 构造子 EGRESS 报文 (SNO=2001, t=12ms, 终结于 t=15ms)
 	childSrcPort := uint16(51234)
@@ -227,8 +270,8 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	childEnvRsp.SetDstIP(dstIP)
 
 	// 注入子 EGRESS REQ -> 子 EGRESS RSP
-	assembler.Feed(1, childEnvReq, childReqPkt)
-	assembler.Feed(1, childEnvRsp, childRspPkt)
+	assembler.Feed(agentID, childEnvReq, childReqPkt)
+	assembler.Feed(agentID, childEnvRsp, childRspPkt)
 
 	// 4. 注入父 INGRESS RSP (t=25ms)
 	parentEnvRsp := agentproto.EnvelopeHeader{
@@ -246,7 +289,7 @@ func TestAssembler_SlowTrackDecode_SeqNo_PeerProc_AndBizError(t *testing.T) {
 	}
 	parentEnvRsp.SetSrcIP(srcIP)
 	parentEnvRsp.SetDstIP(dstIP)
-	assembler.Feed(1, parentEnvRsp, parentRspPkt)
+	assembler.Feed(agentID, parentEnvRsp, parentRspPkt)
 
 	// 刷新落盘
 	assembler.Flush()

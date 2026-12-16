@@ -296,6 +296,29 @@ type PipelineRunResult struct {
 	VerifiedRemediationPlanIDs []string           `json:"verified_remediation_plan_ids,omitempty"`
 }
 
+// upsertCurrentProtoFileVersion 在单版本终态（uk_contract_current_file）下原地更新或新建文件的当前版本记录。
+func upsertCurrentProtoFileVersion(tx *gorm.DB, cur *models.ProtoFile, next models.ProtoFileVersion) (models.ProtoFileVersion, int, error) {
+	var existing models.ProtoFileVersion
+	err := tx.Where("proto_file_id = ?", cur.ID).Take(&existing).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return existing, 0, err
+	}
+	nextVer := cur.LatestVersionNum + 1
+	if existing.ID > 0 {
+		if existing.Version >= nextVer {
+			nextVer = existing.Version + 1
+		}
+		next.ID = existing.ID
+		next.CreatedAt = existing.CreatedAt
+	}
+	next.ProtoFileID = cur.ID
+	next.Version = nextVer
+	if err := tx.Save(&next).Error; err != nil {
+		return next, 0, err
+	}
+	return next, nextVer, nil
+}
+
 // RunFourStagePipeline 执行 ADR-26 「Stage A 采集 -> Stage B 清理整顿 -> Stage C 解析 -> Stage D 分仓编译」四段式流水线。
 func RunFourStagePipeline(
 	ctx context.Context,
@@ -1430,17 +1453,7 @@ func executeStagesBToD(
 				continue
 			}
 
-			var maxVer int
-			if err := tx.Model(&models.ProtoFileVersion{}).
-				Where("proto_file_id = ?", cur.ID).
-				Select("COALESCE(MAX(version), 0)").
-				Scan(&maxVer).Error; err != nil {
-				return err
-			}
-			nextVer := maxVer + 1
-			ver := models.ProtoFileVersion{
-				ProtoFileID:       cur.ID,
-				Version:           nextVer,
+			ver, nextVer, err := upsertCurrentProtoFileVersion(tx, cur, models.ProtoFileVersion{
 				VersionTag:        versionTag,
 				SourceType:        models.ProtoSourceGitSync,
 				CommitSHA:         commitSHA,
@@ -1453,8 +1466,8 @@ func executeStagesBToD(
 				ContentSHA256:     pf.CleanSHA256,
 				LineCount:         pf.LineCount,
 				CommittedAt:       commitMeta.CommittedAt,
-			}
-			if err := tx.Create(&ver).Error; err != nil {
+			})
+			if err != nil {
 				return err
 			}
 			if err := tx.Model(cur).Updates(map[string]any{

@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -27,6 +28,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func buildSC18ProtoDescriptor(t *testing.T) []byte {
@@ -109,15 +111,18 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
 	adminUser, adminToken := createTestUser(t, db, "admin_sc18_user", config.AdminRole)
+	tree, ver := testutil.SeedDefaultPool(t, db, "SC18")
+	pid := tree.Product.ID
 
 	// 1. 基础拓扑与 Schema 资产准备 (ADR-36: PlatformArchElement + ModuleProcessBinding)
-	subsys := models.PlatformArchElement{Identifier: "SUB_SC18", NameCn: "SC18Subsys", NameEn: "SUB_SC18", Type: models.ArchElemTypeSubsystem}
+	subsys := models.PlatformArchElement{Identifier: "SUB_SC18", NameCn: "SC18Subsys", NameEn: "SUB_SC18", Type: models.ArchElemTypeSubsystem, ParentID: &pid}
 	db.Create(&subsys)
 	fg := models.PlatformArchElement{Identifier: "FG_SC18", NameCn: "SC18FG", NameEn: "FG_SC18", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	db.Create(&fg)
-	grp := models.ArchProcessGroup{Code: "GRP_SC18", Name: "SC18Grp"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_SC18", Name: "SC18Grp"}
 	db.Create(&grp)
 	archProc := models.ArchProcess{
+		ProductID:         pid,
 		Code:              "order-service-proc",
 		Name:              "OrderServiceImpl-OrderService",
 		GroupID:           models.Uint64Ptr(grp.ID),
@@ -133,6 +138,7 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 	}
 	db.Create(&mod)
 	db.Create(&models.ModuleProcessBinding{
+		ProductID:       pid,
 		ModuleElementID: mod.ID,
 		ArchProcessID:   archProc.ID,
 		BindingSource:   models.BindingSourceManual,
@@ -142,18 +148,45 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 	if regErr != nil {
 		t.Fatalf("GetDecoderRegistry failed: %v", regErr)
 	}
-	if _, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
-		Name:         "order_sc18",
-		VersionTag:   "v1.0.0",
-		FileName:     "order_v1.pb",
-		RawBytes:     buildSC18ProtoDescriptor(t),
-		AutoActivate: true,
-		OperatorID:   adminUser.ID,
+	if err := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		_, _, _, uErr := scopedReg.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    pid,
+			Name:         "order_sc18",
+			VersionTag:   "v1.0.0",
+			FileName:     "order_v1.pb",
+			RawBytes:     buildSC18ProtoDescriptor(t),
+			AutoActivate: true,
+			OperatorID:   adminUser.ID,
+		})
+		return uErr
 	}); err != nil {
 		t.Fatalf("UploadSchema failed: %v", err)
 	}
+	_ = reg.ReloadProduct(pid)
+	testutil.PublishDefaultVersion(t, db, pid, "")
+
+	now := time.Now().UTC()
+	session := &models.RecordingSession{
+		ProductID:        pid,
+		SessionNo:        "REC-SC18-001",
+		Name:             "SC18 Mesh Capture Session",
+		Scope:            "SHARED",
+		OwnerID:          adminUser.ID,
+		Status:           models.SessionStatusRecording,
+		StartedAt:        &now,
+		TargetProcessIDs: datatypes.JSON([]byte(fmt.Sprintf("[%d]", archProc.ID))),
+		MaxFrames:        100,
+	}
+	if err := db.Create(session).Error; err != nil {
+		t.Fatalf("create recording session failed: %v", err)
+	}
 
 	agent := &models.Agent{
+		ProductID:       pid,
 		Name:            "sc18-mesh-agent",
 		Endpoint:        "http://127.0.0.1:8092",
 		Scope:           "SHARED",
@@ -162,22 +195,18 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 		MountsRevision:  1,
 		ProtocolVersion: "v1",
 		AgentVersion:    "1.0.0",
+		LeaseType:       models.AgentLeaseRecording,
+		LeaseRefID:      &session.ID,
 	}
 	if err := db.Create(agent).Error; err != nil {
 		t.Fatalf("create agent failed: %v", err)
 	}
-
-	session := &models.RecordingSession{
-		SessionNo:        "REC-SC18-001",
-		Name:             "SC18 Mesh Capture Session",
-		Scope:            "SHARED",
-		OwnerID:          adminUser.ID,
-		Status:           "COMPLETED",
-		TargetProcessIDs: datatypes.JSON([]byte(fmt.Sprintf("[%d]", archProc.ID))),
-		MaxFrames:        100,
+	if err := db.Model(session).Update("leased_agent_ids", datatypes.JSON([]byte(fmt.Sprintf("[%d]", agent.ID)))).Error; err != nil {
+		t.Fatalf("update leased_agent_ids failed: %v", err)
 	}
-	if err := db.Create(session).Error; err != nil {
-		t.Fatalf("create recording session failed: %v", err)
+	session.LeasedAgentIDs = datatypes.JSON([]byte(fmt.Sprintf("[%d]", agent.ID)))
+	if _, err := decoder.PinRecording(db, session, []uint64{agent.ID}); err != nil {
+		t.Fatalf("PinRecording failed: %v", err)
 	}
 
 	// 2. 模拟 dophi_mesh 数据面写侧旁路采集与双向相关性归一化 (builtin-drt-uprobe)
@@ -190,6 +219,13 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 	}
 	assembler := recorder.NewExchangeAssembler(db, nil, nil, nil, reg, &asmCfg)
 	defer assembler.Close()
+	orch := recorder.NewOrchestrator(db, assembler)
+	restoreCtx, restoreCancel := context.WithCancel(context.Background())
+	if err := orch.RestoreRecordings(restoreCtx); err != nil {
+		restoreCancel()
+		t.Fatalf("RestoreRecordings failed: %v", err)
+	}
+	restoreCancel()
 
 	drv := transport.NewDRTUprobeDriver(nil, transport.DRTUprobeConfig{
 		ProcRoot:      "/proc",
@@ -379,7 +415,7 @@ func TestSC18_EndToEnd_MeshCaptureToMOCKServerTCPReplay_ZeroLeak(t *testing.T) {
 		t.Fatalf("expected Layer 1 PASS, got %s: %s", l1Res.Status, l1Res.FailureReason)
 	}
 
-	op := reg.LookupOperation("order.v1.OrderService", "CreateOrder")
+	op := reg.LookupOperationForProduct(pid, "order.v1.OrderService", "CreateOrder")
 	if op == nil {
 		t.Fatalf("LookupOperation order.v1.OrderService/CreateOrder failed")
 	}

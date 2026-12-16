@@ -11,7 +11,7 @@ import (
 )
 
 func TestRemediationModels_AndGuard(t *testing.T) {
-	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v1", models.SetupWithDB)
+	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v2", models.SetupWithDB)
 	models.DB = db
 
 	tree, err := models.SeedTestProductTree(db, "REM_PROD", nil)
@@ -21,8 +21,13 @@ func TestRemediationModels_AndGuard(t *testing.T) {
 
 	subID := tree.Subsystem.ID
 	pid := tree.Product.ID
+	verPool, err := models.ResolveProductVersion(db, pid, 0, true)
+	if err != nil {
+		t.Fatalf("ResolveProductVersion 失败: %v", err)
+	}
 	repo := models.GitRepo{
 		ProductID:          &pid,
+		VersionID:          verPool.ID,
 		SubsystemElementID: &subID,
 		PlatformRepoID:     1001,
 		Name:               "order-service",
@@ -36,6 +41,7 @@ func TestRemediationModels_AndGuard(t *testing.T) {
 	now := time.Now().UTC()
 	plan := models.RemediationPlan{
 		ProductID:          pid,
+		VersionID:          verPool.ID,
 		ProductCode:        tree.Product.Identifier,
 		SubsystemElementID: &subID,
 		SubsystemCode:      tree.Subsystem.Identifier,

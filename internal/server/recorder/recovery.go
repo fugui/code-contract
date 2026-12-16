@@ -14,10 +14,6 @@ import (
 // RestoreRecordings 仅重新订阅仍持有原租约的会话，不重复下发采集指令。
 func (o *Orchestrator) RestoreRecordings(ctx context.Context) error {
 	db := o.db.WithContext(ctx)
-	ready, err := models.PoolWritesReady(db)
-	if err != nil || !ready {
-		return err
-	}
 	var sessions []models.RecordingSession
 	if err := db.Where("status IN ?", []string{models.SessionStatusRecording, models.SessionStatusPending, models.SessionStatusStopping}).Find(&sessions).Error; err != nil {
 		return err

@@ -29,13 +29,12 @@ func AgentVersion(db *gorm.DB, agent models.Agent, requested uint) (models.Produ
 
 // PinRecording 必须在取得租约后、下发采集指令前调用。快照提交与默认切换、归档串行化。
 func PinRecording(db *gorm.DB, session *models.RecordingSession, ids []uint64) (RecordingDecoders, error) {
-	ready, err := models.PoolWritesReady(db)
-	if err != nil || !ready {
-		return nil, err
-	}
 	pins := make(RecordingDecoders)
 	pid := session.ProductID
-	err = models.WithProductLock(db, pid, func(tx *gorm.DB) error {
+	if _, err := models.ResolveProductVersion(db, pid, 0, false); err != nil {
+		return nil, err
+	}
+	err := models.WithProductLock(db, pid, func(tx *gorm.DB) error {
 		var agents []models.Agent
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("product_id=? AND id IN ? AND lease_type=? AND lease_ref_id=?", pid, ids, models.AgentLeaseRecording, session.ID).Order("id").Find(&agents).Error; err != nil {
 			return err

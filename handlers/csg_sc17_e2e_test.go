@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func buildSC17OrderPBDescriptor(t *testing.T) []byte {
@@ -74,6 +75,16 @@ func buildSC17OrderPBDescriptor(t *testing.T) []byte {
 						Method: []*descriptorpb.MethodDescriptorProto{
 							{
 								Name:       proto.String("CreateOrder"),
+								InputType:  proto.String(".order.v1.OrderReq"),
+								OutputType: proto.String(".order.v1.OrderRsp"),
+							},
+						},
+					},
+					{
+						Name: proto.String("MeshDownstream"),
+						Method: []*descriptorpb.MethodDescriptorProto{
+							{
+								Name:       proto.String("Check"),
 								InputType:  proto.String(".order.v1.OrderReq"),
 								OutputType: proto.String(".order.v1.OrderRsp"),
 							},
@@ -159,6 +170,12 @@ func TestGateEvaluate_MockServerSandbox_SubAuditAndZeroLeak(t *testing.T) {
 		t.Fatalf("SeedTestProductTree 失败: %v", err)
 	}
 	pid := prodTree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, cErr := compileTestProtoSchemaForProduct(t, db, pid, "sb_gate_order", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package order.v1; message PayReq {} message PayRsp {} service OrderService { rpc Pay (PayReq) returns (PayRsp); }`,
+	}, true, false, ""); cErr != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", cErr)
+	}
 
 	// 2. Rotate CI token
 	reqRotate := httptest.NewRequest(http.MethodPost, "/api/admin/ci-token/rotate", bytes.NewReader([]byte("{}")))
@@ -199,8 +216,8 @@ func TestGateEvaluate_MockServerSandbox_SubAuditAndZeroLeak(t *testing.T) {
 		Status:        "ACTIVE",
 	}
 	db.Create(&suite)
-	reqPkt := buildTestCrosReqFrame(9001, crosrpc.ReqTypeSync, "order.v1.OrderService", "Pay", []byte("pay"))
-	rspPkt := buildTestCrosRspFrame(9001, crosrpc.MsgTypeRsp, 1, 0, "order.v1.OrderService", "Pay", []byte("ok"))
+	reqPkt := buildTestCrosReqFrame(9001, crosrpc.ReqTypeSync, "order.v1.OrderService", "Pay", nil)
+	rspPkt := buildTestCrosRspFrame(9001, crosrpc.MsgTypeRsp, 1, 0, "order.v1.OrderService", "Pay", nil)
 	item := models.GoldenSuiteItem{
 		SuiteID:        suite.ID,
 		OrderNo:        1,
@@ -462,6 +479,7 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 		t.Fatalf("SeedTestProductTree failed: %v", err)
 	}
 	pid := prodTree.Product.ID
+	ver := testutil.PublishDefaultVersion(t, db, pid, "")
 	layer20 := 20
 	_, _ = topology.UpsertArchProfile(db, pid, prodTree.Subsystem.ID, topology.UpsertArchProfileInput{
 		LayerLevel: &layer20,
@@ -583,17 +601,26 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 	if regErr != nil {
 		t.Fatalf("GetDecoderRegistry failed: %v", regErr)
 	}
-	if _, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
-		ProductID:    pid,
-		Name:         "order_sc17",
-		VersionTag:   "v1.0.0",
-		FileName:     "order_v1.pb",
-		RawBytes:     buildSC17OrderPBDescriptor(t),
-		AutoActivate: true,
-		OperatorID:   adminUser.ID,
+	if err := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		_, _, _, uErr := scopedReg.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    pid,
+			Name:         "order_sc17",
+			VersionTag:   "v1.0.0",
+			FileName:     "order_v1.pb",
+			RawBytes:     buildSC17OrderPBDescriptor(t),
+			AutoActivate: true,
+			OperatorID:   adminUser.ID,
+		})
+		return uErr
 	}); err != nil {
 		t.Fatalf("UploadSchema failed: %v", err)
 	}
+	_ = reg.ReloadProduct(pid)
+	_ = db.Model(&meshSvc).Update("proto_service_name", "order.v1.MeshDownstream").Error
 
 	updBody, _ := json.Marshal(map[string]interface{}{
 		"service_name":       orderSvc.ServiceName,

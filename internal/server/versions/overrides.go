@@ -60,13 +60,6 @@ func SaveOverrides(db *gorm.DB, pid, vid uint, changes []OverrideChange) (before
 	if len(changes) == 0 {
 		return nil, nil, models.ErrInvalidVersion
 	}
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ready {
-		return nil, nil, models.ErrVersionConflict
-	}
 	err = models.WithProductLock(db, pid, func(tx *gorm.DB) error {
 		if _, e := models.ResolveProductVersion(tx, pid, vid, true); e != nil {
 			return e

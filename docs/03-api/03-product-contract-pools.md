@@ -2,7 +2,7 @@
 
 [契约池设计](../02-design/10-product-contract-pools.md) · [通用 HTTP 契约](./01-http-api-contract.md)
 
-路径相对 `/api`。M70 按产品架构树选仓。[停写升级](../06-ops/01-verification-and-deployment-guide.md#契约池升级预检与恢复)后，M71～M75 的版本契约取代通用契约中同一操作的旧行为。
+路径相对 `/api`。M70 按产品架构树选仓。M71～M75 的版本契约取代通用契约中同一操作的旧行为。
 
 ## 范围、权限与错误
 

@@ -67,6 +67,12 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 		t.Fatalf("SeedTestProductTree 失败: %v", err)
 	}
 	pid := prodTree.Product.ID
+	ver := testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "cgr_order_schema", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package com.demo; message CreateReq { string order_id = 1; } message CreateRsp { int32 code = 1; } service OrderService { rpc Create (CreateReq) returns (CreateRsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
 	ciToken := rotateTestCIToken(t, r, adminToken)
 
 	mod := prodTree.Module
@@ -175,9 +181,9 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 	}
 
 	// 7. Mock Online Agent Server（切换返回值：PASS / VIOLATION / BREAKING）
-	reqPkt := buildTestCrosReqFrame(8101, crosrpc.ReqTypeSync, "com.demo.OrderService", "Create", []byte("req"))
-	rspGood := buildTestCrosRspFrame(8101, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "Create", []byte("good"))
-	rspBad := buildTestCrosRspFrame(8101, crosrpc.MsgTypeRsp, 1, 99, "com.demo.OrderService", "Create", []byte("bad"))
+	reqPkt := buildTestCrosReqFrame(8101, crosrpc.ReqTypeSync, "com.demo.OrderService", "Create", nil)
+	rspGood := buildTestCrosRspFrame(8101, crosrpc.MsgTypeRsp, 1, 0, "com.demo.OrderService", "Create", nil)
+	rspBad := buildTestCrosRspFrame(8101, crosrpc.MsgTypeRsp, 1, 99, "com.demo.OrderService", "Create", nil)
 
 	mode := "PASS"
 	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -391,6 +397,7 @@ func TestCIGateRuns_BusinessTables_EvaluateAudit_AntiIDOR_AndRecovery(t *testing
 	// 14. 主控重启遗留 RUNNING 对账为 ERROR
 	staleRun := models.CIGateRun{
 		ProductID:       pid,
+		VersionID:       ver.ID,
 		GateRunNo:       "CGR_STALE_RUNNING",
 		ArchProcessID:   archProc.ID,
 		EnvAgentID:      sharedAgent.ID,

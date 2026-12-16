@@ -8,6 +8,7 @@ import (
 	"code-contract/models"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"gorm.io/gorm"
 )
 
 // Helper to construct a FileDescriptorProto
@@ -795,6 +796,8 @@ func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 
 	prod := models.PlatformArchElement{Identifier: "PROD_BRK_G08", NameCn: "G08产品", NameEn: "PROD_BRK_G08", Type: models.ArchElemTypeProduct}
 	_ = db.Create(&prod).Error
+	pid := prod.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pid)
 	sub := models.PlatformArchElement{Identifier: "SUB_BRK_G08", NameCn: "G08子系统", NameEn: "SUB_BRK_G08", Type: models.ArchElemTypeSubsystem, ParentID: models.UintPtr(prod.ID)}
 	_ = db.Create(&sub).Error
 	grp := models.PlatformArchElement{Identifier: "GRP_BRK_G08", NameCn: "功能组", NameEn: "GRP_BRK_G08", Type: models.ArchElemTypeGroup, ParentID: models.UintPtr(sub.ID)}
@@ -804,12 +807,12 @@ func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 	modOrder := models.PlatformArchElement{Identifier: "MOD_ORD_G08", NameCn: "订单模块", NameEn: "MOD_ORD_G08", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(grp.ID)}
 	_ = db.Create(&modAccount).Error
 	_ = db.Create(&modOrder).Error
-	_, _ = models.EnsureArchProfile(db, 0, modAccount, 1)
-	_, _ = models.EnsureArchProfile(db, 0, modOrder, 1)
+	_, _ = models.EnsureArchProfile(db, pid, modAccount, 1)
+	_, _ = models.EnsureArchProfile(db, pid, modOrder, 1)
 
 	// 独占服务按短名 AccountService-AccountService 登记，ProtoServiceName 指向 demo.account.AccountService
 	msAcc := models.ModuleService{
-		ProductID:        0,
+		ProductID:        pid,
 		ModuleElementID:  models.UintPtr(modAccount.ID),
 		ServiceName:      "AccountService-AccountService",
 		ProtoServiceName: "demo.account.AccountService",
@@ -817,7 +820,7 @@ func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 	}
 	_ = db.Create(&msAcc).Error
 	_ = db.Create(&models.ModuleDependency{
-		ProductID:         0,
+		ProductID:         pid,
 		ConsumerElementID: modOrder.ID,
 		ServiceID:         &msAcc.ID,
 	}).Error
@@ -826,7 +829,7 @@ func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 		Rule:        RuleServiceOrMethodRemoved,
 		ServiceName: "demo.account.AccountService",
 	}}
-	affected := FindAffectedDependents(db, violations)
+	affected := FindAffectedDependentsForProduct(db, pid, violations)
 	if len(affected) != 1 || affected[0].ModuleID != uint64(modOrder.ID) {
 		t.Fatalf("修改 account.proto 应通过 proto_service_name 命中消费方 MOD_ORD_G08，实际: %+v", affected)
 	}
@@ -838,24 +841,38 @@ func TestFindAffectedDependents_MatchesProtoServiceName_G08(t *testing.T) {
 	}
 	baseProto := `syntax = "proto3"; package demo.common; message PageReq { int32 page = 1; }`
 	accProto := `syntax = "proto3"; package demo.account; import "common.proto"; message AccReq { demo.common.PageReq page = 1; } message AccRsp { bool ok = 1; } service AccountService { rpc Get(AccReq) returns (AccRsp); }`
-	if _, _, _, err := reg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
-		Name:         "base_g08",
-		Category:     models.ProtoCategoryBaseLib,
-		Files:        map[string]string{"common.proto": baseProto},
-		AutoActivate: true,
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		txReg, err := NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		if _, _, _, err := txReg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
+			ProductID:    pid,
+			Name:         "base_g08",
+			Category:     models.ProtoCategoryBaseLib,
+			Files:        map[string]string{"common.proto": baseProto},
+			AutoActivate: true,
+		}); err != nil {
+			t.Fatalf("CompileAndSaveSchema base: %v", err)
+		}
+		if _, _, _, err := txReg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
+			ProductID:    pid,
+			Name:         "acc_g08",
+			Category:     models.ProtoCategoryBusiness,
+			Files:        map[string]string{"account.proto": accProto},
+			AutoActivate: true,
+		}); err != nil {
+			t.Fatalf("CompileAndSaveSchema acc: %v", err)
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("CompileAndSaveSchema base: %v", err)
+		t.Fatalf("WithPool compile schemas failed: %v", err)
 	}
-	if _, _, _, err := reg.CompileAndSaveSchema(context.Background(), CompileProtoBundleInput{
-		Name:         "acc_g08",
-		Category:     models.ProtoCategoryBusiness,
-		Files:        map[string]string{"account.proto": accProto},
-		AutoActivate: true,
-	}); err != nil {
-		t.Fatalf("CompileAndSaveSchema acc: %v", err)
+	if err := reg.ReloadProduct(pid); err != nil {
+		t.Fatalf("ReloadProduct: %v", err)
 	}
-	cr := reg.compiled.Load()
-	affectedClosure := FindAffectedDependents(db, []BreakingRuleViolation{{
+	cr := reg.CurrentForProduct(pid)
+	affectedClosure := FindAffectedDependentsForProduct(db, pid, []BreakingRuleViolation{{
 		Rule:      RuleTypeIncompatible,
 		Symbol:    "demo.common.PageReq.page",
 		ProtoFile: "common.proto",
@@ -881,28 +898,43 @@ func TestBreaking_UnclaimedDesignOwnershipFallback_ADR38(t *testing.T) {
 	_ = db.Create(&mod).Error
 
 	pid := prod.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pid)
 	subID := sub.ID
 	modID := mod.ID
-	repo := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "brk-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/brk.git", PlatformRepoID: 6301, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
-	_ = db.Create(&repo).Error
-	bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "brk-s1"}
-	_ = db.Create(&bundle).Error
+	var affected []AffectedDependent
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		repo := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "brk-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/brk.git", PlatformRepoID: 6301, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+		if err := tx.Create(&repo).Error; err != nil {
+			return err
+		}
+		bundle := models.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "b1", TargetSchemaName: "brk-s1"}
+		if err := tx.Create(&bundle).Error; err != nil {
+			return err
+		}
 
-	_ = db.Create(&models.ProtoFile{
-		GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
-		FilePath: "unclaimed/mod.proto", RepoFilePath: "services/brk/mod.proto",
-		OwnerElementID: &modID, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedExact,
-	}).Error
-	_ = db.Create(&models.ProtoFile{
-		GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
-		FilePath: "unclaimed/subonly.proto", RepoFilePath: "legacy/subonly.proto",
-		OwnerElementID: nil, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedSubsystemFallback,
-	}).Error
+		if err := tx.Create(&models.ProtoFile{
+			GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
+			FilePath: "unclaimed/mod.proto", RepoFilePath: "services/brk/mod.proto",
+			OwnerElementID: &modID, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedExact,
+		}).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&models.ProtoFile{
+			GitRepoID: repo.ID, BundleID: bundle.ID, TargetSchemaName: bundle.TargetSchemaName,
+			FilePath: "unclaimed/subonly.proto", RepoFilePath: "legacy/subonly.proto",
+			OwnerElementID: nil, OwnerSubsystemElementID: &subID, OwnerMatchStatus: models.OwnerMatchStatusMatchedSubsystemFallback,
+		}).Error; err != nil {
+			return err
+		}
 
-	affected := FindAffectedDependentsForProduct(db, pid, []BreakingRuleViolation{
-		{Rule: RuleMethodSignatureChanged, ProtoFile: "unclaimed/mod.proto", ServiceName: "unclaimed.v1.UnclaimedSvc", Symbol: "unclaimed.v1.UnclaimedSvc.Call"},
-		{Rule: RuleTagMutation, ProtoFile: "unclaimed/subonly.proto", Symbol: "unclaimed.v1.SubOnlyReq.id"},
-	})
+		affected = FindAffectedDependentsForProduct(tx, pid, []BreakingRuleViolation{
+			{Rule: RuleMethodSignatureChanged, ProtoFile: "unclaimed/mod.proto", ServiceName: "unclaimed.v1.UnclaimedSvc", Symbol: "unclaimed.v1.UnclaimedSvc.Call"},
+			{Rule: RuleTagMutation, ProtoFile: "unclaimed/subonly.proto", Symbol: "unclaimed.v1.SubOnlyReq.id"},
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("WithPool setup failed: %v", err)
+	}
 	foundMod := false
 	foundSub := false
 	for _, a := range affected {

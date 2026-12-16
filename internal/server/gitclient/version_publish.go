@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"code-contract/internal/server/decoder"
@@ -287,6 +288,7 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 		return err
 	}
 	var added []models.ProtoSchema
+	schemaByName := make(map[string]models.ProtoSchema, len(build.schemas))
 	for i, s := range build.schemas {
 		bid := s.ID
 		old := build.previous[s.Name]
@@ -322,6 +324,7 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 			pub.PublishedCount++
 			result.Status = models.BundlePublishStatusPublished
 		}
+		schemaByName[s.Name] = s
 		result.SchemaID = &s.ID
 		result.ActiveSchemaID = &s.ID
 		ids[bid] = s.ID
@@ -345,6 +348,68 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 			if err = tx.CreateInBatches(symbols, 200).Error; err != nil {
 				return err
 			}
+		}
+	}
+	for _, item := range build.details.BreakingItems {
+		old := build.previous[item.TargetSchemaName]
+		var fromID *uint64
+		if old.ID > 0 {
+			idCopy := old.ID
+			fromID = &idCopy
+		}
+		var toSchemaID uint64
+		var toVersion int
+		var toCommitSHA string
+		if nextSchema, ok := schemaByName[item.TargetSchemaName]; ok {
+			toSchemaID = nextSchema.ID
+			toVersion = nextSchema.Version
+			toCommitSHA = strings.TrimSpace(nextSchema.SourceCommitSHA)
+		}
+		var bundleID *uint64
+		var gitRepoID *uint64
+		if item.BundleID > 0 {
+			bidCopy := item.BundleID
+			bundleID = &bidCopy
+			if b, ok := build.bundles[item.BundleID]; ok && b.GitRepoID > 0 {
+				ridCopy := b.GitRepoID
+				gitRepoID = &ridCopy
+			}
+		}
+		if bundleID == nil && old.SourceBundleID != nil {
+			bundleID = old.SourceBundleID
+		}
+		if gitRepoID == nil && old.GitRepoID != nil {
+			gitRepoID = old.GitRepoID
+		}
+		rulesJSON, err := json.Marshal(item.BreakingRules)
+		if err != nil {
+			return err
+		}
+		ev := models.BreakingChangeEvent{
+			ProductID:              pub.ProductID,
+			VersionID:              pub.VersionID,
+			Source:                 models.BreakingSourcePipelinePublish,
+			PublishRunID:           &pub.ID,
+			GitRepoID:              gitRepoID,
+			BundleID:               bundleID,
+			BundleName:             item.BundleName,
+			SchemaName:             item.TargetSchemaName,
+			FromSchemaID:           fromID,
+			FromVersion:            old.Version,
+			ToSchemaID:             toSchemaID,
+			ToVersion:              toVersion,
+			FromCommitSHA:          strings.TrimSpace(old.SourceCommitSHA),
+			ToCommitSHA:            toCommitSHA,
+			AttributionStatus:      models.BreakingAttrUnattributed,
+			BreakingCount:          len(item.BreakingRules),
+			AffectedCount:          0,
+			BreakingRulesJSON:      rulesJSON,
+			AffectedDependentsJSON: []byte("[]"),
+			Status:                 models.BreakingAuditStatusOpen,
+			TriggeredBy:            strings.TrimSpace(x.req.TriggeredBy),
+		}
+		if err := tx.Create(&ev).Error; err != nil {
+			return err
 		}
 	}
 	return nil

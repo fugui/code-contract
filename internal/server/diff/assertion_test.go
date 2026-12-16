@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -94,19 +95,30 @@ func buildRichAssertionDecoder(t *testing.T, db *gorm.DB, productID uint) (*deco
 	if err != nil {
 		t.Fatalf("marshal fds failed: %v", err)
 	}
+	ver := testutil.PublishDefaultVersion(t, db, productID, "fp-assert")
+	if err := models.WithPool(db, productID, ver.ID, func(tx *gorm.DB) error {
+		r, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		_, _, _, err = r.UploadSchema(decoder.UploadSchemaInput{
+			ProductID:    productID,
+			Name:         "assert_rich_v1",
+			FileName:     "assert_rich.pb",
+			RawBytes:     rawFDS,
+			AutoActivate: true,
+			SourceType:   "GIT_SYNC",
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("UploadSchema failed: %v", err)
+	}
 	reg, err := decoder.NewRegistry(db)
 	if err != nil {
 		t.Fatalf("decoder.NewRegistry failed: %v", err)
 	}
-	if _, _, _, err := reg.UploadSchema(decoder.UploadSchemaInput{
-		ProductID:    productID,
-		Name:         "assert_rich_v1",
-		FileName:     "assert_rich.pb",
-		RawBytes:     rawFDS,
-		AutoActivate: true,
-		SourceType:   "GIT_SYNC",
-	}); err != nil {
-		t.Fatalf("UploadSchema failed: %v", err)
+	if err := reg.ReloadProduct(productID); err != nil {
+		t.Fatalf("ReloadProduct failed: %v", err)
 	}
 	op := reg.LookupOperationForProduct(productID, "dophi.assert.AssertService", "Check")
 	if op == nil || op.RspDesc == nil {
@@ -117,28 +129,30 @@ func buildRichAssertionDecoder(t *testing.T, db *gorm.DB, productID uint) (*deco
 
 func TestAssertionEngine_ValidateAndEvaluateMatrix_AndRule0(t *testing.T) {
 	db := setupIsolatedDiffDB(t)
-	reg, op := buildRichAssertionDecoder(t, db, 0)
+	tree, _ := testutil.SeedDefaultPool(t, db, "ASRT_MATRIX")
+	pid := tree.Product.ID
+	reg, op := buildRichAssertionDecoder(t, db, pid)
 
 	// 1. ValidateAssertionRules checks
-	if err := ValidateAssertionRules(reg, 0, "dophi.assert.AssertService", "Check", nil); err == nil {
+	if err := ValidateAssertionRules(reg, pid, "dophi.assert.AssertService", "Check", nil); err == nil {
 		t.Fatalf("expected error on empty rules")
 	}
 	badRules := []models.AssertionRule{
 		{Target: "RSP_FIELD", Path: "non_existent", Operator: "EQ", Expected: "x"},
 	}
-	if err := ValidateAssertionRules(reg, 0, "dophi.assert.AssertService", "Check", badRules); err == nil {
+	if err := ValidateAssertionRules(reg, pid, "dophi.assert.AssertService", "Check", badRules); err == nil {
 		t.Fatalf("expected error on unknown field path")
 	}
 	badOpRules := []models.AssertionRule{
 		{Target: "RSP_FIELD", Path: "big_id", Operator: "REGEX", Expected: ".*"},
 	}
-	if err := ValidateAssertionRules(reg, 0, "dophi.assert.AssertService", "Check", badOpRules); err == nil {
+	if err := ValidateAssertionRules(reg, pid, "dophi.assert.AssertService", "Check", badOpRules); err == nil {
 		t.Fatalf("expected error on disallowed REGEX for INT64")
 	}
 	badMsgOp := []models.AssertionRule{
 		{Target: "RSP_FIELD", Path: "meta", Operator: "EQ", Expected: "{}"},
 	}
-	if err := ValidateAssertionRules(reg, 0, "dophi.assert.AssertService", "Check", badMsgOp); err == nil {
+	if err := ValidateAssertionRules(reg, pid, "dophi.assert.AssertService", "Check", badMsgOp); err == nil {
 		t.Fatalf("expected error on disallowed EQ for MESSAGE")
 	}
 
@@ -155,12 +169,12 @@ func TestAssertionEngine_ValidateAndEvaluateMatrix_AndRule0(t *testing.T) {
 		{Target: "RSP_FIELD", Path: "meta", Operator: "EXISTS"},
 		{Target: "RSP_FIELD", Path: "meta.trace_id", Operator: "NOT_EMPTY"},
 	}
-	if err := ValidateAssertionRules(reg, 0, "dophi.assert.AssertService", "Check", validRules); err != nil {
+	if err := ValidateAssertionRules(reg, pid, "dophi.assert.AssertService", "Check", validRules); err != nil {
 		t.Fatalf("expected validRules to validate cleanly, got %v", err)
 	}
 
 	// 2. Rule #0 fails on empty or malformed packet
-	allPassed, results, errMsg := EvaluateAssertionRules(reg, 0, "dophi.assert.AssertService", "Check", nil, validRules)
+	allPassed, results, errMsg := EvaluateAssertionRules(reg, pid, "dophi.assert.AssertService", "Check", nil, validRules)
 	if allPassed || len(results) == 0 || results[0].Target != "SCHEMA" || results[0].RuleIndex != 0 || results[0].Passed {
 		t.Fatalf("expected Rule #0 failure on nil packet, got passed=%v results=%+v err=%s", allPassed, results, errMsg)
 	}
@@ -184,7 +198,7 @@ func TestAssertionEngine_ValidateAndEvaluateMatrix_AndRule0(t *testing.T) {
 	rspPl, _ := proto.MarshalOptions{Deterministic: true}.Marshal(rspMsg)
 	rawRsp := buildValidRspFrameForDiffTest(t, rspPl, 4001, 3001)
 
-	allPassed, results, errMsg = EvaluateAssertionRules(reg, 0, "dophi.assert.AssertService", "Check", rawRsp, validRules)
+	allPassed, results, errMsg = EvaluateAssertionRules(reg, pid, "dophi.assert.AssertService", "Check", rawRsp, validRules)
 	if !allPassed {
 		t.Fatalf("expected all assertions to pass, err=%s results=%+v", errMsg, results)
 	}
@@ -192,7 +206,7 @@ func TestAssertionEngine_ValidateAndEvaluateMatrix_AndRule0(t *testing.T) {
 	// 4. Failing status code rule
 	failRules := append([]models.AssertionRule{}, validRules...)
 	failRules[0] = models.AssertionRule{Target: "STATUS_CODE", Operator: "EQ", Expected: uint64(0)}
-	allPassed, results, _ = EvaluateAssertionRules(reg, 0, "dophi.assert.AssertService", "Check", rawRsp, failRules)
+	allPassed, results, _ = EvaluateAssertionRules(reg, pid, "dophi.assert.AssertService", "Check", rawRsp, failRules)
 	if allPassed || results[1].Passed {
 		t.Fatalf("expected STATUS_CODE rule to fail, got results=%+v", results)
 	}
@@ -200,18 +214,16 @@ func TestAssertionEngine_ValidateAndEvaluateMatrix_AndRule0(t *testing.T) {
 
 func TestAssertionOnly_SuiteEval_Rediff_Warnings_AndStrictFallback(t *testing.T) {
 	db := setupIsolatedDiffDB(t)
-	reg, op := buildRichAssertionDecoder(t, db, 0)
+	tree, _ := testutil.SeedDefaultPool(t, db, "ASRT_SUITE")
+	pid := tree.Product.ID
+	reg, op := buildRichAssertionDecoder(t, db, pid)
 
-	pgrp := models.ArchProcessGroup{Code: "PG_ASRT", Name: "AssertGroup"}
+	pgrp := models.ArchProcessGroup{ProductID: pid, Code: "PG_ASRT", Name: "AssertGroup"}
 	db.Create(&pgrp)
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ASRT", Name: "AssertProc", DefaultListenPort: 19301}
+	archProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pgrp.ID), Code: "ARCH_ASRT", Name: "AssertProc", DefaultListenPort: 19301}
 	db.Create(&archProc)
-	prod := models.PlatformArchElement{Identifier: "PROD_ASRT", NameCn: "产品", NameEn: "PROD_ASRT", Type: models.ArchElemTypeProduct}
-	db.Create(&prod)
-	mod := models.PlatformArchElement{Identifier: "MOD_ASRT", NameCn: "模块", NameEn: "MOD_ASRT", Type: models.ArchElemTypeModule, ParentID: models.UintPtr(prod.ID)}
-	db.Create(&mod)
-	_, _ = models.EnsureArchProfile(db, 0, mod, 1)
-	db.Create(&models.ModuleProcessBinding{ProductID: 0, ModuleElementID: mod.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual})
+	_, _ = models.EnsureArchProfile(db, pid, tree.Module, 1)
+	db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: tree.Module.ID, ArchProcessID: archProc.ID, BindingSource: models.BindingSourceManual})
 
 	reqMsg := dynamicpb.NewMessage(op.ReqDesc)
 	reqMsg.Set(op.ReqDesc.Fields().ByName("req_id"), protoreflect.ValueOfString("REQ-1"))
@@ -231,6 +243,7 @@ func TestAssertionOnly_SuiteEval_Rediff_Warnings_AndStrictFallback(t *testing.T)
 	})
 
 	suite := models.GoldenSuite{
+		ProductID:     pid,
 		Code:          "SUITE_ASRT",
 		Name:          "Assertion Suite",
 		ArchProcessID: archProc.ID,
@@ -293,7 +306,7 @@ func TestAssertionOnly_SuiteEval_Rediff_Warnings_AndStrictFallback(t *testing.T)
 	}))
 	defer agentSrv.Close()
 
-	agt := models.Agent{Name: "agt-asrt", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: 1}
+	agt := models.Agent{ProductID: pid, Name: "agt-asrt", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline, CreatedBy: 1}
 	db.Create(&agt)
 	proc := models.Process{AgentID: agt.ID, Agent: &agt, ArchProcessID: archProc.ID, EffectiveListenPort: 19301, ProbeDesiredState: models.ProbeDesiredStateArmed, ProbeStatus: models.ProbeStatusReady, CreatedBy: 1}
 	db.Create(&proc)
@@ -333,6 +346,7 @@ func TestAssertionOnly_SuiteEval_Rediff_Warnings_AndStrictFallback(t *testing.T)
 
 	scheduler := NewReplayScheduler(db, reg)
 	task := &models.ReplayTask{
+		ProductID:      pid,
 		TaskNo:         "RPL-ASRT-1",
 		Name:           "assertion-suite-run",
 		TriggerSource:  models.TriggerSourceGoldenSuite,

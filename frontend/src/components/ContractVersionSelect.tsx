@@ -35,7 +35,7 @@ export function ContractVersionSelect({ label, placeholder, value, onChange, act
   return (
     <label className="cc-inline-tools">{label}
       <select aria-label={label} className="prod-switcher__select"
-        value={value ?? ''} disabled={disabled || !data?.writable}
+        value={value ?? ''} disabled={disabled || !data}
         onChange={(event) => onChange(Number(event.target.value) || undefined)}>
         <option value="">{placeholder}{fallback ? ' · ' + fallback.version_code : ''}</option>
         {value && !items.some((v) => v.id === value) && <option value={value}>版本 #{value}</option>}

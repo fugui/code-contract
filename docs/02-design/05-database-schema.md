@@ -1865,7 +1865,7 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 
 ## 17. ADR-41 产品版本、单仓覆写与契约池（M71～M75）
 
-[版本设计](./10-product-contract-pools.md) · [升级与演练](../06-ops/01-verification-and-deployment-guide.md#契约池升级预检与恢复)
+[版本设计](./10-product-contract-pools.md)
 
 `OwnModels` 注册 50 项，连同分区表共 51 张自有表。`contract_pool_candidates` 按版本主键暂存唯一候选，绑定产品、源任务、基线和有效期。压缩内容只用于续跑，替换、失败、超时、取消或发布后清除。版本配置使用 `contract_product_versions`，按产品与编码唯一。默认值使用每产品局部唯一索引，产品级事务串行化初始化、切换和归档，提交前校验活跃默认数。单仓覆写使用 `contract_version_repo_overrides`，按版本与平台仓 ID 唯一，通过产品、版本复合外键校验归属。平台仓与架构元素仍为软引用。
 

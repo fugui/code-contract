@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"testing"
+	"time"
 
 	"code-common/backend/testdb"
 	"code-contract/config"
@@ -10,7 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const contractSchemaTemplateKey = "contract_full_schema_v1"
+const contractSchemaTemplateKey = "contract_full_schema_v2"
 
 // SetupContractDB 创建并初始化物理隔离测试库（启用 testdb.RunMain 时自动复用进程级模板库）。
 func SetupContractDB(t *testing.T) *gorm.DB {
@@ -55,4 +56,43 @@ func BindGovernanceRepo(t *testing.T, db *gorm.DB, repo models.GitRepo, elementI
 			t.Fatal(err)
 		}
 	}
+}
+
+// EnsureDefaultVersion 解析或初始化指定产品的默认版本，确保池内写操作携带有效 version_id。
+func EnsureDefaultVersion(t *testing.T, db *gorm.DB, pid uint) models.ProductVersion {
+	t.Helper()
+	v, err := models.ResolveProductVersion(db, pid, 0, true)
+	if err != nil {
+		t.Fatalf("EnsureDefaultVersion(%d) 失败: %v", pid, err)
+	}
+	return v
+}
+
+// PublishDefaultVersion 解析默认版本并标记为已发布状态，供重放/门禁/解码等测试使用。
+func PublishDefaultVersion(t *testing.T, db *gorm.DB, pid uint, fingerprint string) models.ProductVersion {
+	t.Helper()
+	v := EnsureDefaultVersion(t, db, pid)
+	if fingerprint == "" {
+		fingerprint = "test-fp"
+	}
+	now := time.Now().UTC()
+	if err := db.Model(&v).Updates(map[string]any{
+		"active_fingerprint": fingerprint,
+		"published_at":       &now,
+	}).Error; err != nil {
+		t.Fatalf("PublishDefaultVersion(%d) 失败: %v", pid, err)
+	}
+	v.ActiveFingerprint = fingerprint
+	v.PublishedAt = &now
+	return v
+}
+
+// SeedDefaultPool 创建标准测试产品架构树并立即初始化其默认版本。
+func SeedDefaultPool(t *testing.T, db *gorm.DB, code string) (models.TestProductTreeFixtures, models.ProductVersion) {
+	t.Helper()
+	tree, err := models.SeedTestProductTree(db, code, nil)
+	if err != nil {
+		t.Fatalf("SeedTestProductTree(%s) 失败: %v", code, err)
+	}
+	return tree, EnsureDefaultVersion(t, db, tree.Product.ID)
 }

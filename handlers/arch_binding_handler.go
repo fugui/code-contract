@@ -287,8 +287,10 @@ func ConfirmBindingRecommendations(c *gin.Context) {
 		return
 	}
 	if res.ConfirmedClaimCount > 0 {
-		reloadDecoderRegistryForProductQuietly(productID)
-		NotifyAttributionJobWorker()
+		afterPoolCommit(c, func() {
+			reloadDecoderRegistryForProductQuietly(productID)
+			NotifyAttributionJobWorker()
+		})
 	}
 	recordAudit(c, "create", commonModels.AuditLevelP2,
 		fmt.Sprintf("批量确认智能绑定推荐（绑定 %d 条，认领 %d 项，跳过 %d 条）", res.ConfirmedBindingCount, res.ConfirmedClaimCount, res.SkippedCount),

@@ -215,7 +215,13 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 	}
 
 	// 2. 验证不同 ProtoSchema 激活相同 (ServiceName, Operation) 被 uk_contract_active_proto_op 拦截
+	verPool, err := ResolveProductVersion(db, tree.Product.ID, 0, true)
+	if err != nil {
+		t.Fatalf("ResolveProductVersion 失败: %v", err)
+	}
 	schema1 := ProtoSchema{
+		ProductID:       tree.Product.ID,
+		VersionID:       verPool.ID,
 		Name:            "order_proto_v1",
 		Version:         1,
 		FileName:        "order.pb",
@@ -229,6 +235,8 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 	}
 
 	op1 := ProtoOperation{
+		ProductID:          tree.Product.ID,
+		VersionID:          verPool.ID,
 		SchemaID:           schema1.ID,
 		ProtoFile:          "order.proto",
 		ProtoPackage:       "order.v1",
@@ -244,6 +252,8 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 	}
 
 	schema2 := ProtoSchema{
+		ProductID:       tree.Product.ID,
+		VersionID:       verPool.ID,
 		Name:            "order_proto_v2",
 		Version:         1,
 		FileName:        "order2.pb",
@@ -257,6 +267,8 @@ func TestPartialUniqueIndexesAndFKConstraints(t *testing.T) {
 	}
 
 	op2 := ProtoOperation{
+		ProductID:          tree.Product.ID,
+		VersionID:          verPool.ID,
 		SchemaID:           schema2.ID,
 		ProtoFile:          "order2.proto",
 		ProtoPackage:       "order.v2",
@@ -578,7 +590,10 @@ func TestProtoSchemaConstraints_16MBSize_CategoryEnum_AndBackfillCounts(t *testi
 	}
 
 	// 插入未回填计数的描述集记录，验证二次幂等 SetupWithDB 可准确回填统计字段且 16MB/分类约束生效
+	tree, verPool := seedModelDefaultPool(t, db, "PROTO_CONSTRAINTS")
 	legacySchema := ProtoSchema{
+		ProductID:       tree.Product.ID,
+		VersionID:       verPool.ID,
 		Name:            "legacy_proto_schema",
 		Version:         1,
 		FileName:        "legacy.pb",
@@ -595,6 +610,8 @@ func TestProtoSchemaConstraints_16MBSize_CategoryEnum_AndBackfillCounts(t *testi
 	}
 
 	opLegacy := ProtoOperation{
+		ProductID:          tree.Product.ID,
+		VersionID:          verPool.ID,
 		SchemaID:           legacySchema.ID,
 		ProtoFile:          "common/header.proto",
 		ProtoPackage:       "common",
@@ -627,6 +644,8 @@ func TestProtoSchemaConstraints_16MBSize_CategoryEnum_AndBackfillCounts(t *testi
 
 	// 2. 验证 8MB (8,388,608 bytes) BASE_LIB 描述集成功落库（旧 4MB 约束已成功升级为 16MB）
 	schema8MB := ProtoSchema{
+		ProductID:       tree.Product.ID,
+		VersionID:       verPool.ID,
 		Name:            "base_lib_8mb",
 		Version:         1,
 		FileName:        "base_lib_8mb.pb",
@@ -644,6 +663,8 @@ func TestProtoSchemaConstraints_16MBSize_CategoryEnum_AndBackfillCounts(t *testi
 
 	// 3. 验证 > 16MB (16,777,217 bytes) 触发 chk_contract_proto_size 拦截
 	schemaTooLarge := ProtoSchema{
+		ProductID:       tree.Product.ID,
+		VersionID:       verPool.ID,
 		Name:            "too_large_pb",
 		Version:         1,
 		FileName:        "large.pb",
@@ -658,6 +679,8 @@ func TestProtoSchemaConstraints_16MBSize_CategoryEnum_AndBackfillCounts(t *testi
 
 	// 4. 验证非法 category = 'UNKNOWN' 触发 chk_contract_proto_category 拦截
 	schemaBadCategory := ProtoSchema{
+		ProductID:       tree.Product.ID,
+		VersionID:       verPool.ID,
 		Name:            "bad_category_pb",
 		Version:         1,
 		FileName:        "bad.pb",
@@ -789,7 +812,11 @@ func TestProtoFileOwnershipSchemaAndConstraints_ADR38(t *testing.T) {
 		t.Fatalf("expected 50 OwnModels, got %d", got)
 	}
 
+	tree, verPool := seedModelDefaultPool(t, db, "OWNERSHIP_ADR38")
+	pid := tree.Product.ID
 	repo := GitRepo{
+		ProductID:      &pid,
+		VersionID:      verPool.ID,
 		Name:           "ownership-schema-repo",
 		Provider:       GitProviderGitLab,
 		RepoURL:        "https://git.example.com/team/ownership-schema-repo.git",
@@ -800,6 +827,8 @@ func TestProtoFileOwnershipSchemaAndConstraints_ADR38(t *testing.T) {
 		t.Fatalf("create GitRepo failed: %v", err)
 	}
 	bundle := GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        verPool.ID,
 		GitRepoID:        repo.ID,
 		BundleName:       "default",
 		TargetSchemaName: "ownership-schema-bundle",

@@ -174,14 +174,11 @@ func NewExchangeAssembler(
 		cfg:            *cfg,
 		flushQueue:     make(chan *models.RpcRecord, cfg.BatchSize*20),
 		flushReq:       make(chan chan struct{}, 4),
+		versioned:      db != nil && db.Dialector.Name() == "postgres",
 		ctx:            ctx,
 		cancel:         cancel,
 	}
 
-	if db != nil && db.Dialector.Name() == "postgres" {
-		ready, err := models.PoolWritesReady(db)
-		a.versioned = ready || err != nil
-	}
 	a.workers = make([]*assemblerWorker, cfg.WorkerShards)
 	for i := 0; i < cfg.WorkerShards; i++ {
 		w := &assemblerWorker{

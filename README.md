@@ -9,7 +9,7 @@
 
 ---
 
-**产品版本契约池**按当前产品架构树选仓，各版本独立指定分支或 Tag。每池只保留最近一次成功发布的整套契约。开启多版本写入前请按[停写升级与恢复指南](./docs/06-ops/01-verification-and-deployment-guide.md#契约池升级预检与恢复)执行预检、演练和切换。使用方式见[验收场景](./docs/01-features/04-product-contract-pools.md)。
+**产品版本契约池**按当前产品架构树选仓，各版本独立指定分支或 Tag。每池只保留最近一次成功发布的整套契约。使用方式见[验收场景](./docs/01-features/04-product-contract-pools.md)。
 
 ## 1. 产品本质与五大核心主线 (Core Essence & Five Pillars)
 

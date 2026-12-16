@@ -5,7 +5,6 @@ import (
 	"code-contract/models"
 	"encoding/json"
 	"fmt"
-	"gorm.io/gorm"
 	"strings"
 	"testing"
 	"time"
@@ -31,9 +30,6 @@ func TestAgentContractVersionAndRedecode(t *testing.T) {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
-		t.Fatal(err)
 	}
 	def, err := models.ResolveProductVersion(db, pid, 0, false)
 	if err != nil {
@@ -153,7 +149,6 @@ func TestReplayVersionAPI(t *testing.T) {
 	tree, err := models.SeedTestProductTree(db, "REPLAY_VERSION", nil)
 	must(err)
 	pid := tree.Product.ID
-	must(models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }))
 	v, err := models.ResolveProductVersion(db, pid, 0, true)
 	must(err)
 	group := models.ArchProcessGroup{ProductID: pid, Name: "group", Code: "replay"}

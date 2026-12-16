@@ -36,9 +36,6 @@ service Echo { rpc Search(Req) returns(Rsp); }`
 	if err = db.Model(&a.Module).Update("repo_id", p.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err = models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 	v, err := models.ResolveProductVersion(db, a.Product.ID, 0, true)
 	if err != nil {
 		t.Fatal(err)
@@ -318,9 +315,6 @@ func TestVersionRecovery(t *testing.T) {
 	lock, err := TryAcquirePipelineLock(t.Context(), db, PipelineLockHolder{ProductID: req.ProductID, VersionID: req.VersionID})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if err = RecoverUpgradedPools(t.Context(), db, st); !errors.Is(err, ErrPipelineLocked) {
-		t.Errorf("停写验收不得跳过忙碌池 %v", err)
 	}
 	err = RecoverVersionPools(t.Context(), db, st)
 	lock.Release()

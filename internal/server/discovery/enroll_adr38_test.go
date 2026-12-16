@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
@@ -65,29 +66,30 @@ func TestEnroll_AutoClaimWithSupplyHint_ContractLibGuard_AndClaimLock(t *testing
 	}
 
 	// 2. 构造 GitRepo / Bundle / Schema / ProtoOperation / 已物化 ProtoFile（含 MATCHED_EXACT 与 MATCHED_SUBSYSTEM_FALLBACK）
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	pAlpha := uint64(repoAlphaID)
 	pBeta := uint64(repoBetaID)
 	pFb := uint64(repoFallbackID)
-	grAlpha := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: pAlpha, Name: "repo-alpha", SubsystemElementID: models.UintPtr(sub.ID)}
-	grBeta := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: pBeta, Name: "repo-beta", SubsystemElementID: models.UintPtr(sub.ID)}
-	grFallback := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: pFb, Name: "repo-fallback", SubsystemElementID: models.UintPtr(sub.ID)}
+	grAlpha := models.GitRepo{ProductID: &prod.ID, VersionID: verPool.ID, PlatformRepoID: pAlpha, Name: "repo-alpha", SubsystemElementID: models.UintPtr(sub.ID)}
+	grBeta := models.GitRepo{ProductID: &prod.ID, VersionID: verPool.ID, PlatformRepoID: pBeta, Name: "repo-beta", SubsystemElementID: models.UintPtr(sub.ID)}
+	grFallback := models.GitRepo{ProductID: &prod.ID, VersionID: verPool.ID, PlatformRepoID: pFb, Name: "repo-fallback", SubsystemElementID: models.UintPtr(sub.ID)}
 	for _, r := range []*models.GitRepo{&grAlpha, &grBeta, &grFallback} {
 		if err := db.Create(r).Error; err != nil {
 			t.Fatalf("create git repo %s: %v", r.Name, err)
 		}
 	}
-	bdAlpha := models.GitProtoBundle{GitRepoID: grAlpha.ID, BundleName: "alpha", TargetSchemaName: "alpha-schema", Category: models.ProtoCategoryBusiness}
-	bdBeta := models.GitProtoBundle{GitRepoID: grBeta.ID, BundleName: "beta", TargetSchemaName: "beta-schema", Category: models.ProtoCategoryBusiness}
-	bdFb := models.GitProtoBundle{GitRepoID: grFallback.ID, BundleName: "fb", TargetSchemaName: "fb-schema", Category: models.ProtoCategoryBusiness}
+	bdAlpha := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: grAlpha.ID, BundleName: "alpha", TargetSchemaName: "alpha-schema", Category: models.ProtoCategoryBusiness}
+	bdBeta := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: grBeta.ID, BundleName: "beta", TargetSchemaName: "beta-schema", Category: models.ProtoCategoryBusiness}
+	bdFb := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: grFallback.ID, BundleName: "fb", TargetSchemaName: "fb-schema", Category: models.ProtoCategoryBusiness}
 	for _, b := range []*models.GitProtoBundle{&bdAlpha, &bdBeta, &bdFb} {
 		if err := db.Create(b).Error; err != nil {
 			t.Fatalf("create bundle %s: %v", b.BundleName, err)
 		}
 	}
 
-	scAlpha := models.ProtoSchema{ProductID: prod.ID, GitRepoID: &grAlpha.ID, SourceBundleID: &bdAlpha.ID, Name: "alpha-schema", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "alpha.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
-	scBeta := models.ProtoSchema{ProductID: prod.ID, GitRepoID: &grBeta.ID, SourceBundleID: &bdBeta.ID, Name: "beta-schema", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "beta.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
-	scFb := models.ProtoSchema{ProductID: prod.ID, GitRepoID: &grFallback.ID, SourceBundleID: &bdFb.ID, Name: "fb-schema", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "fb.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	scAlpha := models.ProtoSchema{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: &grAlpha.ID, SourceBundleID: &bdAlpha.ID, Name: "alpha-schema", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "alpha.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	scBeta := models.ProtoSchema{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: &grBeta.ID, SourceBundleID: &bdBeta.ID, Name: "beta-schema", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "beta.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	scFb := models.ProtoSchema{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: &grFallback.ID, SourceBundleID: &bdFb.ID, Name: "fb-schema", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "fb.pb", FileSize: 32, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
 	for _, s := range []*models.ProtoSchema{&scAlpha, &scBeta, &scFb} {
 		if err := db.Create(s).Error; err != nil {
 			t.Fatalf("create schema %s: %v", s.Name, err)
@@ -96,11 +98,11 @@ func TestEnroll_AutoClaimWithSupplyHint_ContractLibGuard_AndClaimLock(t *testing
 
 	// 同名短名 OrderService 同时存在于 alpha.v1 与 beta.v1
 	ops := []models.ProtoOperation{
-		{ProductID: prod.ID, SchemaID: scAlpha.ID, ProtoFile: "services/alpha/order.proto", ProtoPackage: "alpha.v1", ProtoService: "OrderService", ServiceName: "alpha.v1.OrderService", Operation: "Create", IsActive: true},
-		{ProductID: prod.ID, SchemaID: scBeta.ID, ProtoFile: "services/beta/order.proto", ProtoPackage: "beta.v1", ProtoService: "OrderService", ServiceName: "beta.v1.OrderService", Operation: "Create", IsActive: true},
-		{ProductID: prod.ID, SchemaID: scAlpha.ID, ProtoFile: "services/alpha/multi.proto", ProtoPackage: "alpha.v1", ProtoService: "MultiHostSvc", ServiceName: "alpha.v1.MultiHostSvc", Operation: "Ping", IsActive: true},
-		{ProductID: prod.ID, SchemaID: scAlpha.ID, ProtoFile: "services/lib/shared.proto", ProtoPackage: "lib.v1", ProtoService: "SharedContractSvc", ServiceName: "lib.v1.SharedContractSvc", Operation: "Exec", IsActive: true},
-		{ProductID: prod.ID, SchemaID: scFb.ID, ProtoFile: "legacy/fallback.proto", ProtoPackage: "fb.v1", ProtoService: "FallbackSvc", ServiceName: "fb.v1.FallbackSvc", Operation: "Run", IsActive: true},
+		{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: scAlpha.ID, ProtoFile: "services/alpha/order.proto", ProtoPackage: "alpha.v1", ProtoService: "OrderService", ServiceName: "alpha.v1.OrderService", Operation: "Create", IsActive: true},
+		{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: scBeta.ID, ProtoFile: "services/beta/order.proto", ProtoPackage: "beta.v1", ProtoService: "OrderService", ServiceName: "beta.v1.OrderService", Operation: "Create", IsActive: true},
+		{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: scAlpha.ID, ProtoFile: "services/alpha/multi.proto", ProtoPackage: "alpha.v1", ProtoService: "MultiHostSvc", ServiceName: "alpha.v1.MultiHostSvc", Operation: "Ping", IsActive: true},
+		{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: scAlpha.ID, ProtoFile: "services/lib/shared.proto", ProtoPackage: "lib.v1", ProtoService: "SharedContractSvc", ServiceName: "lib.v1.SharedContractSvc", Operation: "Exec", IsActive: true},
+		{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: scFb.ID, ProtoFile: "legacy/fallback.proto", ProtoPackage: "fb.v1", ProtoService: "FallbackSvc", ServiceName: "fb.v1.FallbackSvc", Operation: "Run", IsActive: true},
 	}
 	for i := range ops {
 		if err := db.Create(&ops[i]).Error; err != nil {

@@ -93,12 +93,13 @@ func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *
 	mustCreate(t, db, &pProtoOnly)
 
 	// Proto 血缘：GitRepo (PlatformRepoID=501) -> ProtoSchema -> ProtoOperation + ProtoFile -> Unclaimed Service
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	gr := models.GitRepo{
-		ProductID: &prod.ID, PlatformRepoID: uint64(repoID), Name: "m56-order-repo",
+		ProductID: &prod.ID, VersionID: verPool.ID, PlatformRepoID: uint64(repoID), Name: "m56-order-repo",
 		RepoURL: "file:///tmp/m56-order-repo", DefaultBranch: "main",
 	}
 	mustCreate(t, db, &gr)
-	bun := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: gr.ID, BundleName: "order_bundle", TargetSchemaName: "order_bundle", SubdirPath: "."}
+	bun := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: gr.ID, BundleName: "order_bundle", TargetSchemaName: "order_bundle", SubdirPath: "."}
 	mustCreate(t, db, &bun)
 	pf := models.ProtoFile{
 		GitRepoID: gr.ID, BundleID: bun.ID, TargetSchemaName: "order_bundle",
@@ -110,13 +111,13 @@ func TestBindingRecommendations_ThreeChannels_Confidence_And_ZeroSilentWrite(t *
 		t.Fatalf("ReconcileProtoFileOwnership failed: %v", err)
 	}
 	sc := models.ProtoSchema{
-		ProductID: prod.ID, Name: "order_bundle", Version: 1, GitRepoID: &gr.ID,
+		ProductID: prod.ID, VersionID: verPool.ID, Name: "order_bundle", Version: 1, GitRepoID: &gr.ID,
 		SourceType: models.ProtoSourceGitPipeline, FileName: "order.pb", FileSHA256: "abc", FileSize: 16,
 		DescriptorBytes: []byte{1}, IsActive: true,
 	}
 	mustCreate(t, db, &sc)
 	op := models.ProtoOperation{
-		ProductID: prod.ID, SchemaID: sc.ID, ProtoFile: "demo/order/order.proto",
+		ProductID: prod.ID, VersionID: verPool.ID, SchemaID: sc.ID, ProtoFile: "demo/order/order.proto",
 		ProtoPackage: "demo.order.v1", ProtoService: "OrderService",
 		ServiceName: "demo.order.v1.OrderService", Operation: "CreateOrder", IsActive: true,
 	}
@@ -193,10 +194,11 @@ func TestBindingRecommendations_Channel3ReadsMaterializedOwner_IgnoresFallbackAn
 	mustCreate(t, db, &mod)
 
 	pid := prod.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pid)
 	subID := sub.ID
-	gr := models.GitRepo{ProductID: &pid, SubsystemElementID: &subID, Name: "br-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/br.git", PlatformRepoID: 6501, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	gr := models.GitRepo{ProductID: &pid, VersionID: verPool.ID, SubsystemElementID: &subID, Name: "br-repo", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/br.git", PlatformRepoID: 6501, SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
 	mustCreate(t, db, &gr)
-	bun := models.GitProtoBundle{ProductID: pid, GitRepoID: gr.ID, BundleName: "b1", TargetSchemaName: "br-s1"}
+	bun := models.GitProtoBundle{ProductID: pid, VersionID: verPool.ID, GitRepoID: gr.ID, BundleName: "b1", TargetSchemaName: "br-s1"}
 	mustCreate(t, db, &bun)
 
 	// 1. 子系统回退 (MATCHED_SUBSYSTEM_FALLBACK) 严禁进入通道 3
@@ -213,10 +215,10 @@ func TestBindingRecommendations_Channel3ReadsMaterializedOwner_IgnoresFallbackAn
 		OwnerMatchStatus: models.OwnerMatchStatusExternalCopy,
 	})
 
-	sc := models.ProtoSchema{ProductID: pid, Name: "br-s1", Version: 1, GitRepoID: &gr.ID, SourceBundleID: &bun.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "br.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
+	sc := models.ProtoSchema{ProductID: pid, VersionID: verPool.ID, Name: "br-s1", Version: 1, GitRepoID: &gr.ID, SourceBundleID: &bun.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "br.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
 	mustCreate(t, db, &sc)
-	mustCreate(t, db, &models.ProtoOperation{ProductID: pid, SchemaID: sc.ID, ProtoFile: "fb/fb.proto", ProtoPackage: "fb.v1", ProtoService: "FallbackOnlySvc", ServiceName: "fb.v1.FallbackOnlySvc", Operation: "Op", IsActive: true})
-	mustCreate(t, db, &models.ProtoOperation{ProductID: pid, SchemaID: sc.ID, ProtoFile: "copy/copy.proto", ProtoPackage: "copy.v1", ProtoService: "CopyOnlySvc", ServiceName: "copy.v1.CopyOnlySvc", Operation: "Op", IsActive: true})
+	mustCreate(t, db, &models.ProtoOperation{ProductID: pid, VersionID: verPool.ID, SchemaID: sc.ID, ProtoFile: "fb/fb.proto", ProtoPackage: "fb.v1", ProtoService: "FallbackOnlySvc", ServiceName: "fb.v1.FallbackOnlySvc", Operation: "Op", IsActive: true})
+	mustCreate(t, db, &models.ProtoOperation{ProductID: pid, VersionID: verPool.ID, SchemaID: sc.ID, ProtoFile: "copy/copy.proto", ProtoPackage: "copy.v1", ProtoService: "CopyOnlySvc", ServiceName: "copy.v1.CopyOnlySvc", Operation: "Op", IsActive: true})
 	mustCreate(t, db, &models.ModuleService{ProductID: pid, ServiceName: "FallbackOnlySvc-Main", Source: models.ServiceSourceCSGDiscovered})
 	mustCreate(t, db, &models.ModuleService{ProductID: pid, ServiceName: "CopyOnlySvc-Main", Source: models.ServiceSourceCSGDiscovered})
 
@@ -444,12 +446,13 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 		ObservedExePath: "/opt/bin/conf_svr",
 	}
 	mustCreate(t, db, &pConf)
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	grConf := models.GitRepo{
-		ProductID: &prod.ID, PlatformRepoID: uint64(repoConfID), Name: "m65-conf-repo",
+		ProductID: &prod.ID, VersionID: verPool.ID, PlatformRepoID: uint64(repoConfID), Name: "m65-conf-repo",
 		RepoURL: "file:///tmp/m65-conf-repo", DefaultBranch: "main",
 	}
 	mustCreate(t, db, &grConf)
-	bunConf := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: grConf.ID, BundleName: "conf_bundle", TargetSchemaName: "conf_bundle", SubdirPath: "."}
+	bunConf := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: grConf.ID, BundleName: "conf_bundle", TargetSchemaName: "conf_bundle", SubdirPath: "."}
 	mustCreate(t, db, &bunConf)
 	mustCreate(t, db, &models.ProtoFile{
 		GitRepoID: grConf.ID, BundleID: bunConf.ID, TargetSchemaName: "conf_bundle",
@@ -458,13 +461,13 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 		OwnerMatchStatus: models.OwnerMatchStatusMatchedExact, OwnerMatchedSubdir: "services/conf_b",
 	})
 	scConf := models.ProtoSchema{
-		ProductID: prod.ID, Name: "conf_bundle", Version: 1, GitRepoID: &grConf.ID,
+		ProductID: prod.ID, VersionID: verPool.ID, Name: "conf_bundle", Version: 1, GitRepoID: &grConf.ID,
 		SourceType: models.ProtoSourceGitPipeline, FileName: "conf.pb", FileSHA256: "conf", FileSize: 16,
 		DescriptorBytes: []byte{1}, IsActive: true,
 	}
 	mustCreate(t, db, &scConf)
 	mustCreate(t, db, &models.ProtoOperation{
-		ProductID: prod.ID, SchemaID: scConf.ID, ProtoFile: "services/conf_b/conf.proto",
+		ProductID: prod.ID, VersionID: verPool.ID, SchemaID: scConf.ID, ProtoFile: "services/conf_b/conf.proto",
 		ProtoPackage: "conf.v1", ProtoService: "ConfConflictService",
 		ServiceName: "conf.v1.ConfConflictService", Operation: "Ping", IsActive: true,
 	})
@@ -477,6 +480,7 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 	// 1. 开关关闭时不自动绑定
 	mustCreate(t, db, &models.ProtoGovernanceConfig{
 		ProductID:    prod.ID,
+		VersionID:    verPool.ID,
 		Revision:     1,
 		ConfigSHA256: "sha-off",
 		IsActive:     true,
@@ -488,14 +492,15 @@ func TestAutoConvergeBindings_UniqueHighConf_ConflictFallback_AndDeleteIgnoreLoc
 	}
 
 	// 2. 开关开启：apHigh 唯一 HIGH 自动绑定，apConf 跨通道冲突拦截，modLib 忽略
+	db.Model(&models.ProtoGovernanceConfig{}).Where("product_id = ? AND revision = 1", prod.ID).Update("is_active", false)
 	mustCreate(t, db, &models.ProtoGovernanceConfig{
 		ProductID:    prod.ID,
+		VersionID:    verPool.ID,
 		Revision:     2,
 		ConfigSHA256: "sha-on",
 		IsActive:     true,
 		ConfigJSON:   datatypes.JSON(`{"version":"v2","global":{"ownership_attribution":{"auto_bind_process_high_conf":true}}}`),
 	})
-	db.Model(&models.ProtoGovernanceConfig{}).Where("product_id = ? AND revision = 1", prod.ID).Update("is_active", false)
 
 	onRes, err := AutoConvergeHighConfProcessBindings(ctx, db, prod.ID, 1)
 	if err != nil {

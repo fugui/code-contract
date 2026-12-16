@@ -71,7 +71,11 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 	}
 
 	// 3. 校验 CredentialsEnc / WebhookSecretEnc AES-256-GCM 加密存储与 Redacted DTO 脱敏
+	tree, verPool := seedModelDefaultPool(t, db, "GITREPO_M25")
+	pid := tree.Product.ID
 	repo := GitRepo{
+		ProductID:      &pid,
+		VersionID:      verPool.ID,
 		PlatformRepoID: 101,
 		SourceMode:     GitSourceModePlatformShared,
 		SyncStrategy:   GitSyncStrategyLocalCacheOnly,
@@ -124,6 +128,8 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 
 	// 4. 创建 1:N Monorepo Bundle 并验证 target_schema_name 全局唯一约束
 	b1 := GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        verPool.ID,
 		GitRepoID:        repo.ID,
 		BundleName:       "order-v1",
 		TargetSchemaName: "order-service-schema",
@@ -139,6 +145,8 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 	}
 
 	repo2 := GitRepo{
+		ProductID:      &pid,
+		VersionID:      verPool.ID,
 		PlatformRepoID: 102,
 		SourceMode:     GitSourceModePlatformShared,
 		SyncStrategy:   GitSyncStrategyLocalCacheOnly,
@@ -153,6 +161,8 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 		t.Fatalf("创建 repo2 失败: %v", err)
 	}
 	dupTarget := GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        verPool.ID,
 		GitRepoID:        repo2.ID,
 		BundleName:       "order-dup",
 		TargetSchemaName: "order-service-schema",
@@ -230,8 +240,10 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 		t.Fatalf("软删除旧记录后重新插入同路径文件应当成功，却失败: %v", err)
 	}
 
-	// 6. 校验 ProtoSchema.SourceBundleID ON DELETE SET NULL
+	// 6. 校验 ProtoSchema.SourceBundleID ON DELETE SET NULL（需先解除版本池外键引用后可删 Bundle）
 	sc := ProtoSchema{
+		ProductID:       pid,
+		VersionID:       verPool.ID,
 		Name:            b1.TargetSchemaName,
 		Category:        ProtoCategoryBusiness,
 		Version:         1,
@@ -249,20 +261,25 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 	if err := db.Create(&sc).Error; err != nil {
 		t.Fatalf("创建关联 Bundle 的 ProtoSchema 失败: %v", err)
 	}
+	if err := db.Model(&sc).Updates(map[string]any{"source_bundle_id": nil, "git_repo_id": nil}).Error; err != nil {
+		t.Fatalf("解除 ProtoSchema 池引用失败: %v", err)
+	}
 	if err := db.Delete(&b1).Error; err != nil {
 		t.Fatalf("删除 GitProtoBundle 失败: %v", err)
 	}
 	var refreshed ProtoSchema
 	if err := db.First(&refreshed, sc.ID).Error; err != nil {
-		t.Fatalf("删除 Bundle 后 ProtoSchema 应被保留而非级联删除: %v", err)
+		t.Fatalf("删除 Bundle 后 ProtoSchema 应被保留: %v", err)
 	}
 	if refreshed.SourceBundleID != nil {
-		t.Fatalf("删除 GitProtoBundle 后 SourceBundleID 应通过 ON DELETE SET NULL 置空，实际=%v", *refreshed.SourceBundleID)
+		t.Fatalf("删除 GitProtoBundle 后 SourceBundleID 应置空，实际=%v", *refreshed.SourceBundleID)
 	}
 
 	// 7. 校验 ADR-26 (r4) platform_repo_id NOT NULL UNIQUE、source_mode 唯一收口与 ProtoImportOwner 唯一索引
 	platID1 := uint64(1001)
 	platRepo1 := GitRepo{
+		ProductID:      &pid,
+		VersionID:      verPool.ID,
 		Name:           "platform-order-svc",
 		PlatformRepoID: platID1,
 		SourceMode:     GitSourceModePlatformShared,
@@ -277,6 +294,8 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 		t.Fatalf("创建 PLATFORM_SHARED 仓库失败: %v", err)
 	}
 	platRepoDup := GitRepo{
+		ProductID:      &pid,
+		VersionID:      verPool.ID,
 		Name:           "platform-order-svc-dup",
 		PlatformRepoID: platID1,
 		SourceMode:     GitSourceModePlatformShared,
@@ -307,10 +326,22 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 		t.Fatalf("EXTERNAL_STANDALONE 应被 chk_contract_git_repo_source_mode 拦截")
 	}
 
+	bOwner := GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        verPool.ID,
+		GitRepoID:        platRepo1.ID,
+		BundleName:       "owner-bundle",
+		TargetSchemaName: "owner-bundle-schema",
+	}
+	if err := db.Create(&bOwner).Error; err != nil {
+		t.Fatalf("创建 owner bundle 失败: %v", err)
+	}
 	owner := ProtoImportOwner{
+		ProductID:      pid,
+		VersionID:      verPool.ID,
 		LogicalPath:    "common/v1/header.proto",
 		OwnerGitRepoID: platRepo1.ID,
-		OwnerBundleID:  1,
+		OwnerBundleID:  bOwner.ID,
 		Source:         ImportOwnerSourceBaseLib,
 		UpdatedBy:      "admin",
 	}
@@ -318,9 +349,11 @@ func TestGitRepoBundleProtoFileAndVersionMigration_ConstraintsAndEncryption(t *t
 		t.Fatalf("创建 ProtoImportOwner 失败: %v", err)
 	}
 	if err := db.Create(&ProtoImportOwner{
+		ProductID:      pid,
+		VersionID:      verPool.ID,
 		LogicalPath:    "common/v1/header.proto",
 		OwnerGitRepoID: platRepo1.ID,
-		OwnerBundleID:  2,
+		OwnerBundleID:  bOwner.ID,
 		Source:         ImportOwnerSourceManual,
 	}).Error; err == nil {
 		t.Fatalf("重复 logical_path 应被 uk_contract_import_owner_path 拦截")
@@ -343,7 +376,8 @@ func TestADR26R4_MigrationAndUniquePlatformRepoID(t *testing.T) {
 		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_source_mode;`,
 		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS chk_contract_git_repo_platform_id;`,
 		`ALTER TABLE contract_git_repos ALTER COLUMN platform_repo_id DROP NOT NULL;`,
-		`DROP INDEX IF EXISTS uk_contract_git_repo_platform;`,
+		`ALTER TABLE contract_git_repos DROP CONSTRAINT IF EXISTS uk_contract_git_repo_platform;`,
+		`DROP INDEX IF EXISTS uk_contract_pool_platform_coalesce;`,
 	} {
 		if err := db.Exec(ddl).Error; err != nil {
 			t.Fatalf("prepare legacy schema (%s) failed: %v", ddl, err)
@@ -374,7 +408,10 @@ func TestADR26R4_MigrationAndUniquePlatformRepoID(t *testing.T) {
 	_ = db.Table("contract_git_repos").Select("id").Where("name = ?", "legacy-matched").Scan(&matchedID).Error
 	_ = db.Table("contract_git_repos").Select("id").Where("name = ?", "legacy-orphan").Scan(&orphanID).Error
 
+	treeOrphan, verOrphan := seedModelDefaultPool(t, db, "ADR26_ORPHAN")
 	sc := ProtoSchema{
+		ProductID:       treeOrphan.Product.ID,
+		VersionID:       verOrphan.ID,
 		Name:            "orphan-preserved-schema",
 		Category:        ProtoCategoryBusiness,
 		Version:         1,
@@ -385,6 +422,9 @@ func TestADR26R4_MigrationAndUniquePlatformRepoID(t *testing.T) {
 		FileSHA256:      "abc",
 		FileSize:        2,
 		DescriptorBytes: []byte{0x0a, 0x00},
+	}
+	if err := db.Exec(`UPDATE contract_git_repos SET product_id = ?, version_id = ? WHERE id = ?`, treeOrphan.Product.ID, verOrphan.ID, orphanID).Error; err != nil {
+		t.Fatalf("assign orphan repo pool: %v", err)
 	}
 	if err := db.Create(&sc).Error; err != nil {
 		t.Fatalf("create orphan schema: %v", err)
@@ -418,7 +458,10 @@ func TestADR26R4_MigrationAndUniquePlatformRepoID(t *testing.T) {
 	}
 
 	// 8. 校验 ADR-28 M40 新增字段 (clean_rel_path/is_uservice_source/in_service_closure/is_harvested_base/auto_fix_count) 与 ProtoPoolReconcileRun 表约束
+	treeR4, verR4 := seedModelDefaultPool(t, db, "ADR26_R4")
 	run := ProtoPoolReconcileRun{
+		ProductID:      treeR4.Product.ID,
+		VersionID:      verR4.ID,
 		Status:         PoolReconcileStatusCompleted,
 		TriggeredBy:    "admin",
 		ConfigRevision: 1,

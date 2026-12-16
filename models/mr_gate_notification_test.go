@@ -93,7 +93,11 @@ func TestM26_All30CoreTablesPlusSettings_MRDedupAndNotifications(t *testing.T) {
 
 	// 3. 验证 uk_contract_mr_dedup 表达式唯一索引:
 	// (git_repo_id, COALESCE(bundle_id, 0), event_phase, head_commit_sha, target_head_sha)
+	tree, verPool := seedModelDefaultPool(t, db, "MR_GATE_M26")
+	pid := tree.Product.ID
 	repo := GitRepo{
+		ProductID:      &pid,
+		VersionID:      verPool.ID,
 		Name:           "mr-gate-test-repo",
 		Provider:       GitProviderGitLab,
 		RepoURL:        "http://127.0.0.1:8080/org/mr-repo.git",
@@ -107,6 +111,8 @@ func TestM26_All30CoreTablesPlusSettings_MRDedupAndNotifications(t *testing.T) {
 		t.Fatalf("创建 GitRepo 失败: %v", err)
 	}
 	bundle := GitProtoBundle{
+		ProductID:        pid,
+		VersionID:        verPool.ID,
 		GitRepoID:        repo.ID,
 		BundleName:       "order-bundle",
 		TargetSchemaName: "order-mr-schema",
@@ -118,6 +124,8 @@ func TestM26_All30CoreTablesPlusSettings_MRDedupAndNotifications(t *testing.T) {
 	}
 
 	run1 := MRCheckRun{
+		ProductID:             pid,
+		VersionID:             verPool.ID,
 		GitRepoID:             repo.ID,
 		BundleID:              &bundle.ID,
 		MRIID:                 42,
@@ -165,6 +173,8 @@ func TestM26_All30CoreTablesPlusSettings_MRDedupAndNotifications(t *testing.T) {
 
 	// (d) bundle_id IS NULL 时 COALESCE(bundle_id, 0) 同样具备幂等去重保护
 	nullBundle1 := MRCheckRun{
+		ProductID:             pid,
+		VersionID:             verPool.ID,
 		GitRepoID:             repo.ID,
 		BundleID:              nil,
 		MRIID:                 43,

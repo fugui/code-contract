@@ -677,17 +677,7 @@ func (s *SyncService) applyBundleSnapshot(
 				continue
 			}
 
-			var maxVer int
-			if maxErr := tx.Model(&models.ProtoFileVersion{}).
-				Where("proto_file_id = ?", cur.ID).
-				Select("COALESCE(MAX(version), 0)").
-				Scan(&maxVer).Error; maxErr != nil {
-				return maxErr
-			}
-			nextVer := maxVer + 1
-			ver := models.ProtoFileVersion{
-				ProtoFileID:   cur.ID,
-				Version:       nextVer,
+			ver, nextVer, verErr := upsertCurrentProtoFileVersion(tx, cur, models.ProtoFileVersion{
 				VersionTag:    versionTag,
 				SourceType:    sourceType,
 				CommitSHA:     snap.CommitSHA,
@@ -698,8 +688,8 @@ func (s *SyncService) applyBundleSnapshot(
 				ContentSHA256: rf.SHA256,
 				LineCount:     rf.LineCount,
 				CommittedAt:   snap.CommittedAt,
-			}
-			if verErr := tx.Create(&ver).Error; verErr != nil {
+			})
+			if verErr != nil {
 				return verErr
 			}
 			if updErr := tx.Model(cur).Updates(map[string]any{

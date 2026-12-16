@@ -239,6 +239,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 	if _, err := models.EnsureArchProfile(db, prodElem.ID, subElem, adminUser.ID); err != nil {
 		t.Fatalf("预置子系统 ArchProfile 失败: %v", err)
 	}
+	_ = testutil.EnsureDefaultVersion(t, db, prodElem.ID)
 
 	var (
 		subsystemID = uint64(subElem.ID)
@@ -409,6 +410,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/agents", bytes.NewBufferString(agBody))
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusCreated {
@@ -423,6 +425,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		req = httptest.NewRequest(http.MethodPost, "/api/processes", bytes.NewBufferString(procBody))
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusCreated {
@@ -437,6 +440,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		req = httptest.NewRequest(http.MethodPost, "/api/agents", bytes.NewBufferString(privBody))
 		req.Header.Set("Authorization", "Bearer "+devToken)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusCreated {
@@ -448,6 +452,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		otherToken := generateE2EToken(t, otherUser, false)
 		req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/agents/%d", privAg.ID), nil)
 		req.Header.Set("Authorization", "Bearer "+otherToken)
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -482,6 +487,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/recording-sessions", bytes.NewBufferString(startBody))
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusCreated {
@@ -495,6 +501,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		req = httptest.NewRequest(http.MethodPost, "/api/recording-sessions", bytes.NewBufferString(startBody))
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusConflict {
@@ -535,6 +542,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		// 4. 检索 RPC 记录主表
 		req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/rpc-records?session_id=%d", sessionID), nil)
 		req.Header.Set("Authorization", "Bearer "+adminToken)
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -553,6 +561,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 		// 5. 停止录制并释放租约
 		req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/recording-sessions/%d/stop", sessionID), nil)
 		req.Header.Set("Authorization", "Bearer "+adminToken)
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -566,6 +575,7 @@ func TestAllScenarios_SC01_To_SC08(t *testing.T) {
 	t.Run("SC-06: Architecture Consistency Verification", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/recording-sessions/%d/consistency-report", sessionID), nil)
 		req.Header.Set("Authorization", "Bearer "+adminToken)
+		req.Header.Set("X-Product-Id", fmt.Sprintf("%d", prodElem.ID))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {

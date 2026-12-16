@@ -108,29 +108,15 @@ func SyncAllGitReposHandler(c *gin.Context) {
 	req.OperatorID = uid
 	req.TriggeredBy = opName
 
-	decReg, _ := GetDecoderRegistry()
-	broker := GetGlobalSSEBroker()
-	sched := EnsureSyncScheduler(models.DB, decReg, broker)
-
-	var job *models.ProtoSyncJob
-	ready, err := models.PoolWritesReady(poolDB(c))
-	if err != nil {
-		versionError(c, err)
+	job, err := gitclient.RunVersionCollection(c.Request.Context(), poolDB(c), config.AppConfig.Storage, req)
+	if err != nil && job == nil {
+		if !handlePipelineLockOrStaleError(c, err) {
+			versionError(c, err)
+		}
 		return
 	}
-	if ready || req.VersionID != 0 || req.InputFingerprint != "" {
-		job, err = gitclient.RunVersionCollection(c.Request.Context(), poolDB(c), config.AppConfig.Storage, req)
-		if err != nil && job == nil {
-			if !handlePipelineLockOrStaleError(c, err) {
-				versionError(c, err)
-			}
-			return
-		}
-		if job != nil && errors.Is(err, gitclient.ErrCollectionIncomplete) {
-			err = nil
-		}
-	} else {
-		job, err = gitclient.RunSyncAllJob(c.Request.Context(), poolDB(c), sched, &config.AppConfig, req)
+	if job != nil && errors.Is(err, gitclient.ErrCollectionIncomplete) {
+		err = nil
 	}
 	if err != nil {
 		if handlePipelineLockOrStaleError(c, err) {
@@ -818,72 +804,7 @@ func HandleGitSyncWebhook(c *gin.Context) {
 		return
 	}
 
-	if ready, e := models.PoolWritesReady(models.DB); e != nil {
-		versionError(c, e)
-		return
-	} else if ready {
-		handleVersionPush(c, &repo, rawBody)
-		return
-	}
-	var bodyPayload struct {
-		Branch string `json:"branch"`
-		Ref    string `json:"ref"`
-	}
-	if len(rawBody) > 0 {
-		_ = json.Unmarshal(rawBody, &bodyPayload)
-	}
-	branch := strings.TrimSpace(bodyPayload.Branch)
-	if branch == "" && strings.HasPrefix(strings.TrimSpace(bodyPayload.Ref), "refs/heads/") {
-		branch = strings.TrimPrefix(strings.TrimSpace(bodyPayload.Ref), "refs/heads/")
-	}
-	if branch == "" {
-		branch = repo.DefaultBranch
-	}
-
-	if repo.ProductID == nil {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"err_code": "UNASSIGNED_REPO_PRODUCT", "error": "仓库未绑定产品架构树"})
-		return
-	}
-	repoProductID := *repo.ProductID
-	if !checkSyncRepoScope(c, repoProductID, repo) {
-		return
-	}
-
-	decReg, _ := GetDecoderRegistry()
-	sched := EnsureSyncScheduler(models.DB, decReg, GetGlobalSSEBroker())
-	opts := gitclient.PipelineOptions{
-		ProductID:          repoProductID,
-		ProtosDir:          gitclient.ResolveProductProtosDir(&config.AppConfig, repoProductID),
-		Branch:             branch,
-		TriggerBlastRadius: true,
-	}
-
-	if strings.EqualFold(c.Query("sync"), "true") {
-		res, syncErr := sched.TriggerRepoSync(c.Request.Context(), repo.ID, opts)
-		if syncErr != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": syncErr.Error()})
-			return
-		}
-		c.JSON(http.StatusAccepted, gin.H{
-			"status":  "accepted",
-			"repo_id": repo.ID,
-			"branch":  branch,
-			"result":  res,
-		})
-		return
-	}
-
-	go func(id uint64, o gitclient.PipelineOptions) {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		_, _ = sched.TriggerRepoSync(bgCtx, id, o)
-	}(repo.ID, opts)
-
-	c.JSON(http.StatusAccepted, gin.H{
-		"status":  "accepted",
-		"repo_id": repo.ID,
-		"branch":  branch,
-	})
+	handleVersionPush(c, &repo, rawBody)
 }
 
 // checkSyncRepoScope 在派发异步任务前校验当前树，避免向已解绑仓返回成功受理。

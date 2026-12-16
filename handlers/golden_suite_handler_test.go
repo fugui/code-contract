@@ -85,11 +85,20 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 
 	// 1. 初始化标准用户与管理员
 	adminUser, adminToken := createTestUser(t, db, "gs_admin", config.AdminRole)
+	tree, _ := testutil.SeedDefaultPool(t, db, "GS_SNAP")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "gs_snap_order", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package order.v1; message Req {} message Rsp {} service OrderService { rpc CreateOrder (Req) returns (Rsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
 
 	// 2. 初始化标准架构进程
-	grp := models.ArchProcessGroup{Code: "GRP_ORDER", Name: "Order Group"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_ORDER", Name: "Order Group"}
 	db.Create(&grp)
 	archProc := models.ArchProcess{
+		ProductID:         pid,
 		Code:              "sut-order",
 		Name:              "订单标准进程",
 		GroupID:           models.Uint64Ptr(grp.ID),
@@ -123,6 +132,7 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 	defer agentServer.Close()
 
 	agent := models.Agent{
+		ProductID: pid,
 		Name:      "AGENT_SIT_01",
 		Endpoint:  agentServer.URL,
 		Scope:     models.ScopeShared,
@@ -146,6 +156,7 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 	_, _ = pm.EnsureDailyPartition(db, now)
 
 	recSess := models.RecordingSession{
+		ProductID:        pid,
 		SessionNo:        "SESS_TEST_001",
 		Name:             "临时录制批次_订单流",
 		Scope:            models.ScopeShared,
@@ -156,11 +167,12 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 	}
 	db.Create(&recSess)
 
-	reqPkt := buildTestCrosReqFrame(1001, crosrpc.ReqTypeSync, "order.v1.OrderService", "CreateOrder", []byte(`{"order_id":"ORD_001"}`))
-	rspPkt := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, "order.v1.OrderService", "CreateOrder", []byte(`{"order_id":"ORD_001","status":"SUCCESS"}`))
+	reqPkt := buildTestCrosReqFrame(1001, crosrpc.ReqTypeSync, "order.v1.OrderService", "CreateOrder", nil)
+	rspPkt := buildTestCrosRspFrame(1001, crosrpc.MsgTypeRsp, 1, 0, "order.v1.OrderService", "CreateOrder", nil)
 	mockActualRspPacket = rspPkt
 
 	ingressRec := models.RpcRecord{
+		ProductID:       pid,
 		CreatedAt:       now,
 		SessionID:       recSess.ID,
 		SeqNo:           1,
@@ -185,9 +197,10 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 	db.Create(&ingressRec)
 
 	// 模拟一条 EGRESS 下游调用
-	egressReq := buildTestCrosReqFrame(2001, crosrpc.ReqTypeSync, "pay.v1.PayService", "Deduct", []byte(`{"amount":100}`))
-	egressRsp := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "pay.v1.PayService", "Deduct", []byte(`{"code":"OK"}`))
+	egressReq := buildTestCrosReqFrame(2001, crosrpc.ReqTypeSync, "pay.v1.PayService", "Deduct", nil)
+	egressRsp := buildTestCrosRspFrame(2001, crosrpc.MsgTypeRsp, 1, 0, "pay.v1.PayService", "Deduct", nil)
 	egressRec := models.RpcRecord{
+		ProductID:       pid,
 		CreatedAt:       now,
 		SessionID:       recSess.ID,
 		SeqNo:           2,

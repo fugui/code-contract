@@ -17,7 +17,6 @@ import (
 	"code-contract/pkg/crosrpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
-	"gorm.io/gorm"
 )
 
 func TestVersionComparisonAndGate(t *testing.T) {
@@ -34,7 +33,6 @@ func TestVersionComparisonAndGate(t *testing.T) {
 	b, err := models.SeedTestProductTree(db, "GATEB", nil)
 	must(err)
 	pid := a.Product.ID
-	must(models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }))
 	base, err := models.ResolveProductVersion(db, pid, 0, true)
 	must(err)
 	other, err := models.ResolveProductVersion(db, b.Product.ID, 0, true)

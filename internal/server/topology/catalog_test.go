@@ -14,9 +14,13 @@ import (
 
 func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testing.T) {
 	db := testutil.SetupContractDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "CAT_CORR")
+	pid := verPool.ProductID
 
 	// 1. 构造激活态 ProtoSchema 与 ProtoOperation 字典
 	schema := models.ProtoSchema{
+		ProductID:       pid,
+		VersionID:       verPool.ID,
 		Name:            "catalog_correlate",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -32,28 +36,28 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 
 	ops := []models.ProtoOperation{
 		// Tier 1a: 全名直中
-		{SchemaID: schema.ID, ServiceName: "com.acme.ExactSvc", ProtoPackage: "com.acme", ProtoService: "ExactSvc", Operation: "Get", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.ExactSvc", ProtoPackage: "com.acme", ProtoService: "ExactSvc", Operation: "Get", IsActive: true},
 		// Tier 1b: 带 package 全限定前缀直中 (com.acme.AccountService-LocalAccountService)
-		{SchemaID: schema.ID, ServiceName: "com.acme.AccountService", ProtoPackage: "com.acme", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.AccountService", ProtoPackage: "com.acme", ProtoService: "AccountService", Operation: "GetAccount", IsActive: true},
 		// Tier 1c: 无 package 短名全库唯一命中 (OrderService-OrderService -> com.acme.OrderService)
-		{SchemaID: schema.ID, ServiceName: "com.acme.OrderService", ProtoPackage: "com.acme", ProtoService: "OrderService", Operation: "Create", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.OrderService", ProtoPackage: "com.acme", ProtoService: "OrderService", Operation: "Create", IsActive: true},
 		// 多包同名短名冲突: com.a.DupSvc 与 com.b.DupSvc
-		{SchemaID: schema.ID, ServiceName: "com.a.DupSvc", ProtoPackage: "com.a", ProtoService: "DupSvc", Operation: "CallA", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.b.DupSvc", ProtoPackage: "com.b", ProtoService: "DupSvc", Operation: "CallB", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.a.DupSvc", ProtoPackage: "com.a", ProtoService: "DupSvc", Operation: "CallA", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.b.DupSvc", ProtoPackage: "com.b", ProtoService: "DupSvc", Operation: "CallB", IsActive: true},
 		// Tier 2: DOPRA 31B 截断前缀启发 (len("EquipmentDataCollectTrafficServ") == 31)
-		{SchemaID: schema.ID, ServiceName: "pkg.EquipmentDataCollectTrafficService", ProtoPackage: "pkg", ProtoService: "EquipmentDataCollectTrafficService", Operation: "Collect", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "pkg.EquipmentDataCollectTrafficService", ProtoPackage: "pkg", ProtoService: "EquipmentDataCollectTrafficService", Operation: "Collect", IsActive: true},
 		// Tier 3 FINGERPRINT 命中 (5 个方法，录制命中 >= 4 个即 >= 80%)
-		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Pay", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Refund", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Query", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Cancel", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Settle", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Pay", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Refund", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Query", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Cancel", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.PaymentService", ProtoPackage: "com.acme", ProtoService: "PaymentService", Operation: "Settle", IsActive: true},
 		// Tier 3 FINGERPRINT 不足 80% (5 个方法，仅录制 2 个 = 40%)
-		{SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Reserve", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Release", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Commit", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Check", IsActive: true},
-		{SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "List", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Reserve", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Release", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Commit", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "Check", IsActive: true},
+		{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "com.acme.InventoryService", ProtoPackage: "com.acme", ProtoService: "InventoryService", Operation: "List", IsActive: true},
 	}
 	for i := range ops {
 		if err := db.Create(&ops[i]).Error; err != nil {
@@ -62,15 +66,15 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 	}
 
 	// 2. 创建 9 个待撮合的未认领 ModuleService
-	svcTier1a := models.ModuleService{ServiceName: "com.acme.ExactSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcTier1b := models.ModuleService{ServiceName: "com.acme.AccountService-LocalAccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcTier1c := models.ModuleService{ServiceName: "OrderService-OrderService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcConflictNoFP := models.ModuleService{ServiceName: "DupSvc-Alpha", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcConflictWithFP := models.ModuleService{ServiceName: "DupSvc-Beta", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcDopra31 := models.ModuleService{ServiceName: "EquipmentDataCollectTrafficServ-EquipmentDataCollectTrafficServ", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcLegacyReverse := models.ModuleService{ServiceName: "OrderServiceImpl-OrderService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcFPPass := models.ModuleService{ServiceName: "PayRuntime64B", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
-	svcFPFail := models.ModuleService{ServiceName: "InvRuntime64B", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier1a := models.ModuleService{ProductID: pid, ServiceName: "com.acme.ExactSvc", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier1b := models.ModuleService{ProductID: pid, ServiceName: "com.acme.AccountService-LocalAccountService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcTier1c := models.ModuleService{ProductID: pid, ServiceName: "OrderService-OrderService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcConflictNoFP := models.ModuleService{ProductID: pid, ServiceName: "DupSvc-Alpha", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcConflictWithFP := models.ModuleService{ProductID: pid, ServiceName: "DupSvc-Beta", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcDopra31 := models.ModuleService{ProductID: pid, ServiceName: "EquipmentDataCollectTrafficServ-EquipmentDataCollectTrafficServ", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcLegacyReverse := models.ModuleService{ProductID: pid, ServiceName: "OrderServiceImpl-OrderService", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcFPPass := models.ModuleService{ProductID: pid, ServiceName: "PayRuntime64B", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcFPFail := models.ModuleService{ProductID: pid, ServiceName: "InvRuntime64B", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 	for _, s := range []*models.ModuleService{
 		&svcTier1a, &svcTier1b, &svcTier1c,
 		&svcConflictNoFP, &svcConflictWithFP,
@@ -89,7 +93,7 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 		t.Fatalf("EnsureDailyPartition: %v", err)
 	}
 	sess := models.RecordingSession{
-		SessionNo: "CORR_01", Name: "CorrelateTest", Scope: models.ScopeShared, OwnerID: 1,
+		ProductID: pid, SessionNo: "CORR_01", Name: "CorrelateTest", Scope: models.ScopeShared, OwnerID: 1,
 		Status: models.SessionStatusCompleted, LeasedAgentIDs: datatypes.JSON("[]"), TargetProcessIDs: datatypes.JSON("[]"),
 	}
 	if err := db.Create(&sess).Error; err != nil {
@@ -98,6 +102,7 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 
 	insertRpcRecordOp := func(seq int64, svcName, opName string) {
 		tr := models.RpcRecord{
+			ProductID: pid,
 			CreatedAt: now, SessionID: sess.ID, SeqNo: seq, AgentID: 1, ProcessID: 1, CapturedPID: 100,
 			ConnKey: "c1", Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary,
 			SrcAddr: "127.0.0.1:1000", DstAddr: "127.0.0.1:2000", ReqCapturedAtNs: now.UnixNano() + seq,
@@ -116,7 +121,7 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 	insertRpcRecordOp(7, "DupSvc-Beta", "CallB")     // 1/1 = 100% -> 冲突子集指纹收敛为建议
 
 	// 4. 执行四级撮合
-	corrRes, err := CorrelateCatalogServices(context.Background(), db, nil)
+	corrRes, err := CorrelateCatalogServicesForProduct(context.Background(), db, pid, nil)
 	if err != nil {
 		t.Fatalf("CorrelateCatalogServices failed: %v", err)
 	}
@@ -163,7 +168,7 @@ func TestCatalogCorrelate_ExactAuto_HeuristicAndFingerprintSuggestOnly(t *testin
 	}
 
 	// 5. 验证目录列表透出派生字段与冲突候选列表
-	listRes, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{Page: 1, PageSize: 50}, 1, true)
+	listRes, err := ListUnifiedCatalogServices(context.Background(), db, CatalogServicesQuery{ProductID: pid, Page: 1, PageSize: 50}, 1, true)
 	if err != nil {
 		t.Fatalf("ListUnifiedCatalogServices failed: %v", err)
 	}
@@ -211,13 +216,14 @@ func TestFiveStateRadar_AuthoritySharedOnly_ExcludesPrivate(t *testing.T) {
 	_ = db.Create(&procPriv).Error
 
 	// 激活 .pb：包含 UnclaimedOrphan 对应服务 与 PhantomProto 纸面僵尸服务
-	schema := models.ProtoSchema{ProductID: prod.ID, Name: "radar_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "radar.pb", FileSize: 128, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true, ServiceCount: 3}
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
+	schema := models.ProtoSchema{ProductID: prod.ID, VersionID: verPool.ID, Name: "radar_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "radar.pb", FileSize: 128, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true, ServiceCount: 3}
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create radar schema: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "radar.v1.OrphanProtoSvc", ProtoPackage: "radar.v1", ProtoService: "OrphanProtoSvc", Operation: "Ping", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "radar.v1.PhantomSvc", ProtoPackage: "radar.v1", ProtoService: "PhantomSvc", Operation: "Ghost", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "radar.v1.PrivOnlySubscribed", ProtoPackage: "radar.v1", ProtoService: "PrivOnlySubscribed", Operation: "Call", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "radar.v1.OrphanProtoSvc", ProtoPackage: "radar.v1", ProtoService: "OrphanProtoSvc", Operation: "Ping", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "radar.v1.PhantomSvc", ProtoPackage: "radar.v1", ProtoService: "PhantomSvc", Operation: "Ghost", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "radar.v1.PrivOnlySubscribed", ProtoPackage: "radar.v1", ProtoService: "PrivOnlySubscribed", Operation: "Call", IsActive: true}).Error
 
 	now := time.Now().UTC()
 
@@ -289,8 +295,10 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 	_ = db.Create(&ap).Error
 	mod := seedTestModule(t, db, prod.ID, fg.ID, "MOD_CAT_GOLD", "核心模块", testModuleOpts{ArchProcessID: &ap.ID})
 
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
 	schema := models.ProtoSchema{
 		ProductID:       prod.ID,
+		VersionID:       verPool.ID,
 		Name:            "cat_gold_schema",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -303,9 +311,9 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 	if err := db.Create(&schema).Error; err != nil {
 		t.Fatalf("create schema failed: %v", err)
 	}
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Run", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Stop", IsActive: true}).Error
-	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, SchemaID: schema.ID, ServiceName: "cat.v1.UnprotectedSvc", ProtoPackage: "cat.v1", ProtoService: "UnprotectedSvc", Operation: "Ping", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Run", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "cat.v1.ProtectedSvc", ProtoPackage: "cat.v1", ProtoService: "ProtectedSvc", Operation: "Stop", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "cat.v1.UnprotectedSvc", ProtoPackage: "cat.v1", ProtoService: "UnprotectedSvc", Operation: "Ping", IsActive: true}).Error
 
 	modID := mod.ID
 	svcProtected := models.ModuleService{ProductID: prod.ID, ModuleElementID: &modID, ServiceName: "cat.v1.ProtectedSvc", ProtoServiceName: "cat.v1.ProtectedSvc", Source: "MANUAL"}
@@ -395,31 +403,33 @@ func TestCatalogCoverage_InstancePriorityAndRadarShortNameExactConvergence(t *te
 
 	// 2. 验证短名自动 EXACT 确认后，五态雷达同时消除 SHADOW_LIVE 与 PHANTOM_PROTO
 	db := testutil.SetupContractDB(t)
-	agent := models.Agent{Name: "radar-short-shared", Endpoint: "http://127.0.0.1:19411", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	_, verPool := testutil.SeedDefaultPool(t, db, "PAY_SHORT")
+	pid := verPool.ProductID
+	agent := models.Agent{ProductID: pid, Name: "radar-short-shared", Endpoint: "http://127.0.0.1:19411", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agent).Error
-	grp := models.ArchProcessGroup{Code: "PGRP_SHORT", Name: "短名组"}
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "PGRP_SHORT", Name: "短名组"}
 	_ = db.Create(&grp).Error
-	ap := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "AP_SHORT", Name: "支付进程", Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(grp.ID), Code: "AP_SHORT", Name: "支付进程", Lifecycle: models.ArchProcLifecycleConfirmed}
 	_ = db.Create(&ap).Error
 	proc := models.Process{AgentID: agent.ID, ArchProcessID: ap.ID, EffectiveListenPort: 24100, ExtraDownstreams: datatypes.JSON("[]")}
 	_ = db.Create(&proc).Error
 
-	schema := models.ProtoSchema{Name: "pay_short_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "pay.pb", FileSize: 64, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
+	schema := models.ProtoSchema{ProductID: pid, VersionID: verPool.ID, Name: "pay_short_pb", Version: 1, Category: models.ProtoCategoryBusiness, FileName: "pay.pb", FileSize: 64, DescriptorBytes: []byte{0x0a, 0x00}, IsActive: true}
 	_ = db.Create(&schema).Error
-	_ = db.Create(&models.ProtoOperation{SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
+	_ = db.Create(&models.ProtoOperation{ProductID: pid, VersionID: verPool.ID, SchemaID: schema.ID, ServiceName: "demo.payment.PaymentService", ProtoPackage: "demo.payment", ProtoService: "PaymentService", Operation: "Pay", IsActive: true}).Error
 
-	svcAlipay := models.ModuleService{ServiceName: "PaymentService-Alipay", Source: models.ServiceSourceCSGDiscovered}
-	svcWechat := models.ModuleService{ServiceName: "PaymentService-WeChat", Source: models.ServiceSourceCSGDiscovered}
+	svcAlipay := models.ModuleService{ProductID: pid, ServiceName: "PaymentService-Alipay", Source: models.ServiceSourceCSGDiscovered}
+	svcWechat := models.ModuleService{ProductID: pid, ServiceName: "PaymentService-WeChat", Source: models.ServiceSourceCSGDiscovered}
 	_ = db.Create(&svcAlipay).Error
 	_ = db.Create(&svcWechat).Error
 	now := time.Now().UTC()
 	_ = db.Create(&models.ServicePlacement{ModuleServiceID: svcAlipay.ID, ProcessID: proc.ID, AgentID: agent.ID, ArchProcessID: ap.ID, Status: models.PlacementStatusActive, FirstSeenAt: now, LastSeenAt: now}).Error
 	_ = db.Create(&models.ServicePlacement{ModuleServiceID: svcWechat.ID, ProcessID: proc.ID, AgentID: agent.ID, ArchProcessID: ap.ID, Status: models.PlacementStatusActive, FirstSeenAt: now, LastSeenAt: now}).Error
 
-	if _, err := CorrelateCatalogServices(context.Background(), db, nil); err != nil {
+	if _, err := CorrelateCatalogServicesForProduct(context.Background(), db, pid, nil); err != nil {
 		t.Fatalf("CorrelateCatalogServices failed: %v", err)
 	}
-	radar, err := ComputeFiveStateRadar(context.Background(), db)
+	radar, err := ComputeFiveStateRadarForProduct(context.Background(), db, pid)
 	if err != nil {
 		t.Fatalf("ComputeFiveStateRadar failed: %v", err)
 	}
@@ -445,13 +455,14 @@ func TestCatalog_DesignOwnershipAndSubsystemFallback_ADR38(t *testing.T) {
 	mustCreate(t, db, &mod)
 
 	pidCopy := prod.ID
+	verPool := testutil.EnsureDefaultVersion(t, db, pidCopy)
 	subIDCopy := sub.ID
-	r1 := models.GitRepo{ProductID: &pidCopy, SubsystemElementID: &subIDCopy, Name: "cat-r1", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/r1.git", PlatformRepoID: uint64(repoModID), SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
-	r2 := models.GitRepo{ProductID: &pidCopy, SubsystemElementID: &subIDCopy, Name: "cat-r2", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/r2.git", PlatformRepoID: uint64(repoSubOnlyID), SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	r1 := models.GitRepo{ProductID: &pidCopy, VersionID: verPool.ID, SubsystemElementID: &subIDCopy, Name: "cat-r1", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/r1.git", PlatformRepoID: uint64(repoModID), SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
+	r2 := models.GitRepo{ProductID: &pidCopy, VersionID: verPool.ID, SubsystemElementID: &subIDCopy, Name: "cat-r2", Provider: models.GitProviderGitLab, RepoURL: "https://git.example.com/r2.git", PlatformRepoID: uint64(repoSubOnlyID), SourceMode: models.GitSourceModePlatformShared, SyncEnabled: true}
 	mustCreate(t, db, &r1)
 	mustCreate(t, db, &r2)
-	b1 := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: r1.ID, BundleName: "b1", TargetSchemaName: "cat-s1"}
-	b2 := models.GitProtoBundle{ProductID: prod.ID, GitRepoID: r2.ID, BundleName: "b2", TargetSchemaName: "cat-s2"}
+	b1 := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: r1.ID, BundleName: "b1", TargetSchemaName: "cat-s1"}
+	b2 := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: r2.ID, BundleName: "b2", TargetSchemaName: "cat-s2"}
 	mustCreate(t, db, &b1)
 	mustCreate(t, db, &b2)
 
@@ -467,12 +478,12 @@ func TestCatalog_DesignOwnershipAndSubsystemFallback_ADR38(t *testing.T) {
 		t.Fatalf("ReconcileProtoFileOwnership failed: %v", err)
 	}
 
-	sc1 := models.ProtoSchema{ProductID: prod.ID, Name: b1.TargetSchemaName, Version: 1, GitRepoID: &r1.ID, SourceBundleID: &b1.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "s1.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
-	sc2 := models.ProtoSchema{ProductID: prod.ID, Name: b2.TargetSchemaName, Version: 1, GitRepoID: &r2.ID, SourceBundleID: &b2.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "s2.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
+	sc1 := models.ProtoSchema{ProductID: prod.ID, VersionID: verPool.ID, Name: b1.TargetSchemaName, Version: 1, GitRepoID: &r1.ID, SourceBundleID: &b1.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "s1.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
+	sc2 := models.ProtoSchema{ProductID: prod.ID, VersionID: verPool.ID, Name: b2.TargetSchemaName, Version: 1, GitRepoID: &r2.ID, SourceBundleID: &b2.ID, SourceType: models.ProtoSourceGitPipeline, FileName: "s2.pb", FileSize: 32, DescriptorBytes: []byte{1}, IsActive: true}
 	mustCreate(t, db, &sc1)
 	mustCreate(t, db, &sc2)
-	mustCreate(t, db, &models.ProtoOperation{ProductID: prod.ID, SchemaID: sc1.ID, ProtoFile: "order/v1/svc.proto", ProtoPackage: "order.v1", ProtoService: "OrderSvc", ServiceName: "order.v1.OrderSvc", Operation: "Get", IsActive: true})
-	mustCreate(t, db, &models.ProtoOperation{ProductID: prod.ID, SchemaID: sc2.ID, ProtoFile: "legacy/fb.proto", ProtoPackage: "legacy.v1", ProtoService: "LegacySvc", ServiceName: "legacy.v1.LegacySvc", Operation: "Ping", IsActive: true})
+	mustCreate(t, db, &models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: sc1.ID, ProtoFile: "order/v1/svc.proto", ProtoPackage: "order.v1", ProtoService: "OrderSvc", ServiceName: "order.v1.OrderSvc", Operation: "Get", IsActive: true})
+	mustCreate(t, db, &models.ProtoOperation{ProductID: prod.ID, VersionID: verPool.ID, SchemaID: sc2.ID, ProtoFile: "legacy/fb.proto", ProtoPackage: "legacy.v1", ProtoService: "LegacySvc", ServiceName: "legacy.v1.LegacySvc", Operation: "Ping", IsActive: true})
 
 	claimables, err := ListClaimableProtoServices(db, prod.ID)
 	if err != nil {

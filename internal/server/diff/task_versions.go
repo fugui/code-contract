@@ -30,16 +30,6 @@ func (s *ReplayScheduler) ForAgent(ctx context.Context, agent *models.Agent, req
 		}
 		return s, nil
 	}
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
-		return nil, err
-	}
-	if !ready {
-		if requested != 0 {
-			return nil, models.ErrVersionConflict
-		}
-		return s, nil
-	}
 	v, err := decoder.AgentVersion(db, *agent, requested)
 	if err != nil {
 		return nil, err

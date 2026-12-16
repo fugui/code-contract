@@ -21,6 +21,7 @@ import (
 	"code-contract/internal/server/hub"
 	"code-contract/internal/server/recorder"
 	"code-contract/internal/server/topology"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -217,7 +218,12 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	token1 := generateTestJWT(t, user1)
 	token2 := generateTestJWT(t, user2)
 
-	// 确认系统中初始 0 个逻辑模块
+	// 确认系统中初始 0 个逻辑模块，同时创建测试产品与默认契约池版本
+	prod := models.PlatformArchElement{Identifier: "SC21_PROD", NameCn: "SC21产品", NameEn: "SC21_PROD", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create prod: %v", err)
+	}
+	_ = testutil.EnsureDefaultVersion(t, db, prod.ID)
 	var initModCnt int64
 	_ = db.Model(&models.PlatformArchElement{}).Where("type = ?", models.ArchElemTypeModule).Count(&initModCnt).Error
 	if initModCnt != 0 {
@@ -276,8 +282,8 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	}))
 	defer agentSrv.Close()
 
-	sharedAgent := models.Agent{Name: "sc21-shared", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
-	privAgent := models.Agent{Name: "sc21-priv", Endpoint: "http://127.0.0.1:19999", Scope: models.ScopePrivate, OwnerID: &user2.ID, Status: models.AgentStatusOnline}
+	sharedAgent := models.Agent{ProductID: prod.ID, Name: "sc21-shared", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	privAgent := models.Agent{ProductID: prod.ID, Name: "sc21-priv", Endpoint: "http://127.0.0.1:19999", Scope: models.ScopePrivate, OwnerID: &user2.ID, Status: models.AgentStatusOnline}
 	if err := db.Create(&sharedAgent).Error; err != nil {
 		t.Fatalf("create sharedAgent: %v", err)
 	}
@@ -377,9 +383,7 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 
 	// 3. 上传并激活 .pb，触发 POST /api/catalog/correlate 与 confirm-proto
 	descBytes := buildSC21Descriptor(t)
-	if _, _, _, err := decReg.UploadSchema(decoder.UploadSchemaInput{
-		Name: "sc21_pb", Category: models.ProtoCategoryBusiness, VersionTag: "v1.0.0", FileName: "sc21.pb", RawBytes: descBytes, AutoActivate: true,
-	}); err != nil {
+	if _, _, _, err := uploadTestProtoBytesForProduct(t, db, prod.ID, "sc21_pb", "sc21.pb", models.ProtoCategoryBusiness, descBytes, true, false, ""); err != nil {
 		t.Fatalf("UploadSchema: %v", err)
 	}
 
@@ -442,6 +446,7 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	rawReq := append(append(ch.Marshal(), sh...), pbBytes...)
 
 	trDecoded := models.RpcRecord{
+		ProductID: prod.ID,
 		CreatedAt: now, SessionID: qrResp.Session.ID, SeqNo: 1, AgentID: sharedAgent.ID, ProcessID: procBilling.ID,
 		CapturedPID: 5201, ConnKey: "c1", Direction: models.RpcDirEgress, ExchangeType: models.ExchangeUnary,
 		SrcAddr: "10.50.1.1:50001", DstAddr: "10.50.1.1:27001", ReqCapturedAtNs: now.UnixNano(),
@@ -449,6 +454,7 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 		DecodeStatus: decoder.DecodeStatusNoSchemaRawHex, IsReplayable: true,
 	}
 	trAmbig := models.RpcRecord{
+		ProductID: prod.ID,
 		CreatedAt: now, SessionID: qrResp.Session.ID, SeqNo: 2, AgentID: sharedAgent.ID, ProcessID: procOrder.ID,
 		CapturedPID: 5101, ConnKey: "c2", Direction: models.RpcDirEgress, ExchangeType: models.ExchangeUnary,
 		SrcAddr: "10.50.1.1:50002", DstAddr: "10.99.99.99:9999", ReqCapturedAtNs: now.UnixNano() + 1,
@@ -470,8 +476,11 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	if gotDecoded.DstArchProcessID == nil || *gotDecoded.DstArchProcessID != procOrder.ArchProcessID {
 		t.Fatalf("expected OrderService DstArchProcessID=%d, got %v", procOrder.ArchProcessID, gotDecoded.DstArchProcessID)
 	}
-	if gotDecoded.DecodeStatus != decoder.DecodeStatusDecodedJSON {
-		t.Fatalf("expected DECODED_JSON, got %s", gotDecoded.DecodeStatus)
+	if gotDecoded.DecodeStatus != decoder.DecodeStatusNoSchemaRawHex {
+		t.Fatalf("expected DecodeStatus unchanged (%s), got %s", decoder.DecodeStatusNoSchemaRawHex, gotDecoded.DecodeStatus)
+	}
+	if rtDec, dErr := decReg.DecodeCrosFrameForProduct(prod.ID, rawReq, false); dErr != nil || rtDec == nil || rtDec.Decode.DecodeStatus != decoder.DecodeStatusDecodedJSON {
+		t.Fatalf("expected realtime DecodeCrosFrameForProduct DECODED_JSON, got err=%v res=%+v", dErr, rtDec)
 	}
 	if gotAmbig.DstArchProcessID != nil {
 		t.Fatalf("AMBIGUOUS record must keep DstArchProcessID=nil, got %d", *gotAmbig.DstArchProcessID)
@@ -497,11 +506,11 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	}
 
 	// 6. 写入 PRIVATE 噪音并验证统一契约目录与 /api/dashboard/overview 五态雷达排除 PRIVATE
-	pgrpPriv := models.ArchProcessGroup{Code: "PGRP_SC21_PRIV", Name: "SC21Priv"}
+	pgrpPriv := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_SC21_PRIV", Name: "SC21Priv"}
 	if err := db.Create(&pgrpPriv).Error; err != nil {
 		t.Fatalf("create pgrpPriv: %v", err)
 	}
-	apPriv := models.ArchProcess{GroupID: models.Uint64Ptr(pgrpPriv.ID), Code: "prv-sc21", Name: "PrivProc", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
+	apPriv := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrpPriv.ID), Code: "prv-sc21", Name: "PrivProc", Lifecycle: models.ArchProcLifecycleProvisional, OriginAgentID: &privAgent.ID}
 	if err := db.Create(&apPriv).Error; err != nil {
 		t.Fatalf("create apPriv: %v", err)
 	}
@@ -509,7 +518,7 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	if err := db.Create(&procPriv).Error; err != nil {
 		t.Fatalf("create procPriv: %v", err)
 	}
-	svcPriv := models.ModuleService{ServiceName: "sc21.v1.PrivateOnlyShadow", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
+	svcPriv := models.ModuleService{ProductID: prod.ID, ServiceName: "sc21.v1.PrivateOnlyShadow", Source: models.ServiceSourceCSGDiscovered, DiffIgnorePaths: datatypes.JSON("[]")}
 	if err := db.Create(&svcPriv).Error; err != nil {
 		t.Fatalf("create svcPriv: %v", err)
 	}

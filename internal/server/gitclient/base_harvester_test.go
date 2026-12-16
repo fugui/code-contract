@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"code-common/backend/gitsync"
+	"code-contract/internal/testutil"
 	"code-contract/models"
+	"gorm.io/gorm"
 )
 
 func TestBaseHarvester_ImmuneToR0Excludes_AndSymbolHarvest(t *testing.T) {
@@ -371,9 +373,26 @@ func TestBaseHarvester_UsesCollectedCommit(t *testing.T) {
 
 func TestSharedBaseByProduct(t *testing.T) {
 	db, _ := setupGitClientTestDB(t)
+	verByPID := make(map[uint]models.ProductVersion, 2)
+	for _, pid := range []uint{20, 21} {
+		prod := models.PlatformArchElement{
+			ID:         pid,
+			Type:       models.ArchElemTypeProduct,
+			Identifier: "SHARED_BASE_" + string(rune('A'+pid-20)),
+		}
+		if err := db.Create(&prod).Error; err != nil {
+			t.Fatalf("create product %d: %v", pid, err)
+		}
+		verByPID[pid] = testutil.EnsureDefaultVersion(t, db, pid)
+	}
 	for _, pid := range []uint{20, 21, 20} {
-		repo, bundle, err := EnsureSystemSharedBaseRepoAndBundle(context.Background(), db, pid)
-		if err != nil || repo.ProductID == nil || *repo.ProductID != pid || bundle.ProductID != pid {
+		var repo *models.GitRepo
+		var bundle *models.GitProtoBundle
+		if err := models.WithPool(db, pid, verByPID[pid].ID, func(tx *gorm.DB) error {
+			var err error
+			repo, bundle, err = EnsureSystemSharedBaseRepoAndBundle(context.Background(), tx, pid)
+			return err
+		}); err != nil || repo.ProductID == nil || *repo.ProductID != pid || bundle.ProductID != pid {
 			t.Fatalf("产品 %d 的 R4 仓及 Bundle 必须独立 %+v %v", pid, repo, err)
 		}
 	}

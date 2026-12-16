@@ -11,7 +11,7 @@ import (
 )
 
 func TestPlatformArchElement_ReadOnlyAndResolveProductID(t *testing.T) {
-	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v1", models.SetupWithDB)
+	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v2", models.SetupWithDB)
 	models.DB = db
 
 	// 1. 验证 PlatformArchElement 不在 OwnModels 中，但在 SharedModels 中
@@ -78,7 +78,7 @@ func TestPlatformArchElement_ReadOnlyAndResolveProductID(t *testing.T) {
 }
 
 func TestProductIsolation_MultiProductSameNamesAndUniqueIndexes(t *testing.T) {
-	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v1", models.SetupWithDB)
+	db := testdb.SetupIsolatedDBWithInit(t, config.ServiceName, "contract_full_schema_v2", models.SetupWithDB)
 	models.DB = db
 
 	treeA, err := models.SeedTestProductTree(db, "PROD_A", nil)
@@ -130,16 +130,24 @@ func TestProductIsolation_MultiProductSameNamesAndUniqueIndexes(t *testing.T) {
 	}
 
 	// 4. 同名激活 ProtoSchema 与 ProtoOperation 在不同产品可并存
-	scA := models.ProtoSchema{ProductID: pA, Name: "order.pb", Version: 1, FileName: "order.pb", FileSHA256: "aaa", FileSize: 10, DescriptorBytes: []byte("pb"), IsActive: true}
-	scB := models.ProtoSchema{ProductID: pB, Name: "order.pb", Version: 1, FileName: "order.pb", FileSHA256: "bbb", FileSize: 10, DescriptorBytes: []byte("pb"), IsActive: true}
+	verA, err := models.ResolveProductVersion(db, pA, 0, true)
+	if err != nil {
+		t.Fatalf("初始化产品 A 默认版本失败: %v", err)
+	}
+	verB, err := models.ResolveProductVersion(db, pB, 0, true)
+	if err != nil {
+		t.Fatalf("初始化产品 B 默认版本失败: %v", err)
+	}
+	scA := models.ProtoSchema{ProductID: pA, VersionID: verA.ID, Name: "order.pb", Version: 1, FileName: "order.pb", FileSHA256: "aaa", FileSize: 10, DescriptorBytes: []byte("pb"), IsActive: true}
+	scB := models.ProtoSchema{ProductID: pB, VersionID: verB.ID, Name: "order.pb", Version: 1, FileName: "order.pb", FileSHA256: "bbb", FileSize: 10, DescriptorBytes: []byte("pb"), IsActive: true}
 	if err := db.Create(&scA).Error; err != nil {
 		t.Fatalf("创建产品 A ProtoSchema 失败: %v", err)
 	}
 	if err := db.Create(&scB).Error; err != nil {
 		t.Fatalf("跨产品创建同名 ProtoSchema 失败: %v", err)
 	}
-	opA := models.ProtoOperation{ProductID: pA, SchemaID: scA.ID, ProtoFile: "o.proto", ProtoPackage: "order", ProtoService: "OrderSvc", ServiceName: "order.OrderSvc", Operation: "Create", ReqMessageFullName: "order.Req", RspMessageFullName: "order.Rsp", IsActive: true}
-	opB := models.ProtoOperation{ProductID: pB, SchemaID: scB.ID, ProtoFile: "o.proto", ProtoPackage: "order", ProtoService: "OrderSvc", ServiceName: "order.OrderSvc", Operation: "Create", ReqMessageFullName: "order.Req", RspMessageFullName: "order.Rsp", IsActive: true}
+	opA := models.ProtoOperation{ProductID: pA, VersionID: verA.ID, SchemaID: scA.ID, ProtoFile: "o.proto", ProtoPackage: "order", ProtoService: "OrderSvc", ServiceName: "order.OrderSvc", Operation: "Create", ReqMessageFullName: "order.Req", RspMessageFullName: "order.Rsp", IsActive: true}
+	opB := models.ProtoOperation{ProductID: pB, VersionID: verB.ID, SchemaID: scB.ID, ProtoFile: "o.proto", ProtoPackage: "order", ProtoService: "OrderSvc", ServiceName: "order.OrderSvc", Operation: "Create", ReqMessageFullName: "order.Req", RspMessageFullName: "order.Rsp", IsActive: true}
 	if err := db.Create(&opA).Error; err != nil {
 		t.Fatalf("创建产品 A ProtoOperation 失败: %v", err)
 	}
@@ -154,10 +162,10 @@ func TestProductIsolation_MultiProductSameNamesAndUniqueIndexes(t *testing.T) {
 	if err := db.Create(&models.TopologyLayout{ProductID: pB, Scope: models.ScopeShared, View: "LOGICAL", Name: "基准", FocusScope: "GLOBAL", IsDefault: false}).Error; err != nil {
 		t.Fatalf("跨产品创建同名 TopologyLayout 失败: %v", err)
 	}
-	if err := db.Create(&models.GitRepo{ProductID: &pA, PlatformRepoID: 101, Name: "common-repo", RepoURL: "https://git.local/a/common.git"}).Error; err != nil {
+	if err := db.Create(&models.GitRepo{ProductID: &pA, VersionID: verA.ID, PlatformRepoID: 101, Name: "common-repo", RepoURL: "https://git.local/a/common.git"}).Error; err != nil {
 		t.Fatalf("创建产品 A GitRepo 失败: %v", err)
 	}
-	if err := db.Create(&models.GitRepo{ProductID: &pB, PlatformRepoID: 102, Name: "common-repo", RepoURL: "https://git.local/b/common.git"}).Error; err != nil {
+	if err := db.Create(&models.GitRepo{ProductID: &pB, VersionID: verB.ID, PlatformRepoID: 102, Name: "common-repo", RepoURL: "https://git.local/b/common.git"}).Error; err != nil {
 		t.Fatalf("跨产品创建同名 GitRepo 失败: %v", err)
 	}
 	if err := db.Create(&models.GitRepo{ProductID: nil, PlatformRepoID: 103, Name: "unassigned-repo", RepoURL: "https://git.local/u/unassigned.git"}).Error; err != nil {

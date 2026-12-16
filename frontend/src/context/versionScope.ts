@@ -15,7 +15,6 @@ export interface ProductVersion {
 export interface VersionList {
   items: ProductVersion[];
   unbound_agents: { id: number; name: string }[];
-  writable: boolean;
 }
 
 export type VersionChange = Partial<Pick<ProductVersion,

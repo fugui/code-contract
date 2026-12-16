@@ -12,7 +12,6 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/models"
-	"gorm.io/gorm"
 )
 
 func TestProductVersionsAPI(t *testing.T) {
@@ -54,10 +53,6 @@ func TestProductVersionsAPI(t *testing.T) {
 	}
 	body := map[string]any{"version_code": "DEV", "name": "开发", "target_branch": "feature/dev", "fallback_branches": []string{"main", "stable"}}
 	call("POST", "", viewer, pid, body, 403)
-	call("POST", "", admin, pid, body, 409)
-	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 	var list struct {
 		Items  []models.ProductVersion
 		Agents []models.Agent `json:"unbound_agents"`
@@ -186,9 +181,6 @@ func TestVersionOverridesAndPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Model(&a.Module).Update("repo_id", repo.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := models.UpgradeContractPools(db, func(*gorm.DB, models.ProductVersion) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	v, err := models.ResolveProductVersion(db, pid, 0, false)

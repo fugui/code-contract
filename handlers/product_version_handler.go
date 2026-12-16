@@ -66,12 +66,7 @@ func ListProductVersions(c *gin.Context) {
 		versionError(c, err)
 		return
 	}
-	ready, err := models.PoolWritesReady(db)
-	if err != nil {
-		versionError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "unbound_agents": visible, "writable": ready})
+	c.JSON(http.StatusOK, gin.H{"items": items, "unbound_agents": visible})
 }
 
 func parseVersionID(c *gin.Context) (uint, bool) {

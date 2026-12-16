@@ -10,9 +10,12 @@ import (
 	"testing"
 
 	"code-contract/config"
+	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestRuleBasedNormalizer_All5Rules_Overrides_LineMap_AndIdempotency(t *testing.T) {
@@ -150,8 +153,10 @@ func TestRuleBasedNormalizer_All5Rules_Overrides_LineMap_AndIdempotency(t *testi
 }
 
 func TestSchemeAExportRelocation_IntraRepoPathMapping_AndCollisions(t *testing.T) {
-	db, reg := setupGitClientTestDB(t)
+	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
+	tree, verPool := testutil.SeedDefaultPool(t, db, "GOV_NORM")
+	pid := tree.Product.ID
 
 	oldCfg := config.AppConfig
 	codesDir := filepath.Join(t.TempDir(), "codes")
@@ -170,104 +175,121 @@ func TestSchemeAExportRelocation_IntraRepoPathMapping_AndCollisions(t *testing.T
 		{"pg/pay.proto": "syntax = \"proto3\";\npackage fin.pay;\nmessage PayMsg { int64 fen = 1; }\n"},
 	})
 
-	repoA := models.GitRepo{
-		Name:           "repo-a",
-		Provider:       models.GitProviderGeneric,
-		RepoURL:        bareA,
-		DefaultBranch:  "main",
-		AuthType:       models.GitAuthNone,
-		PlatformRepoID: 201,
-		SourceMode:     models.GitSourceModePlatformShared,
-		SyncStrategy:   models.GitSyncStrategyFetchAndRead,
-		SubsystemSlug:  "legacy-sub",
-		SyncEnabled:    true,
-	}
-	repoB := models.GitRepo{
-		Name:           "repo-b",
-		Provider:       models.GitProviderGeneric,
-		RepoURL:        bareB,
-		DefaultBranch:  "main",
-		AuthType:       models.GitAuthNone,
-		PlatformRepoID: 202,
-		SourceMode:     models.GitSourceModePlatformShared,
-		SyncStrategy:   models.GitSyncStrategyFetchAndRead,
-		SubsystemSlug:  "fin-sub",
-		SyncEnabled:    true,
-	}
-	if err := db.Create(&repoA).Error; err != nil {
-		t.Fatalf("create repoA: %v", err)
-	}
-	if err := db.Create(&repoB).Error; err != nil {
-		t.Fatalf("create repoB: %v", err)
-	}
+	if err := models.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
+		txReg, err := decoder.NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		repoA := models.GitRepo{
+			ProductID:      &pid,
+			Name:           "repo-a",
+			Provider:       models.GitProviderGeneric,
+			RepoURL:        bareA,
+			DefaultBranch:  "main",
+			AuthType:       models.GitAuthNone,
+			PlatformRepoID: 201,
+			SourceMode:     models.GitSourceModePlatformShared,
+			SyncStrategy:   models.GitSyncStrategyFetchAndRead,
+			SubsystemSlug:  "legacy-sub",
+			SyncEnabled:    true,
+		}
+		repoB := models.GitRepo{
+			ProductID:      &pid,
+			Name:           "repo-b",
+			Provider:       models.GitProviderGeneric,
+			RepoURL:        bareB,
+			DefaultBranch:  "main",
+			AuthType:       models.GitAuthNone,
+			PlatformRepoID: 202,
+			SourceMode:     models.GitSourceModePlatformShared,
+			SyncStrategy:   models.GitSyncStrategyFetchAndRead,
+			SubsystemSlug:  "fin-sub",
+			SyncEnabled:    true,
+		}
+		if err := tx.Create(&repoA).Error; err != nil {
+			t.Fatalf("create repoA: %v", err)
+		}
+		if err := tx.Create(&repoB).Error; err != nil {
+			t.Fatalf("create repoB: %v", err)
+		}
+		testutil.BindGovernanceRepo(t, tx, repoA, tree.Subsystem.ID)
+		testutil.BindGovernanceRepo(t, tx, repoB, tree.Module.ID)
 
-	if _, err := RunFourStagePipeline(ctx, db, reg, nil, repoA.ID, PipelineOptions{
-		Branch:             "main",
-		CodesDir:           codesDir,
-		ProtosDir:          protosDir,
-		SharedWriteEnabled: true,
+		if _, err := RunFourStagePipeline(ctx, tx, txReg, nil, repoA.ID, PipelineOptions{
+			ProductID:          pid,
+			AlreadyLocked:      true,
+			Branch:             "main",
+			CodesDir:           codesDir,
+			ProtosDir:          protosDir,
+			SharedWriteEnabled: true,
+		}); err != nil {
+			t.Fatalf("RunFourStagePipeline repoA: %v", err)
+		}
+
+		// Verify initial raw/ keeps pg/ and clean/ flattens pg/ under legacy-sub/repo-a
+		rawPath := filepath.Join(protosDir, TreeKindRaw, "legacy-sub", "repo-a", "pg", "server", "order.proto")
+		cleanOldPath := filepath.Join(protosDir, TreeKindClean, "legacy-sub", "repo-a", "server", "order.proto")
+		if _, err := os.Stat(rawPath); err != nil {
+			t.Fatalf("expected raw file at %s: %v", rawPath, err)
+		}
+		if _, err := os.Stat(cleanOldPath); err != nil {
+			t.Fatalf("expected initial clean file at %s: %v", cleanOldPath, err)
+		}
+
+		// Update Scheme A target export dir + intra-repo strip_prefixes on repoA and run network-free re-normalize
+		stripJSON, _ := json.Marshal([]string{"pg/server/"})
+		if err := tx.Model(&repoA).Updates(map[string]any{
+			"export_target_subsystem": "trade",
+			"export_target_repo_dir":  "order-service",
+			"strip_prefixes_json":     datatypes.JSON(stripJSON),
+		}).Error; err != nil {
+			t.Fatalf("update repoA export config: %v", err)
+		}
+
+		if _, err := ReNormalizeRepo(ctx, tx, txReg, nil, repoA.ID, PipelineOptions{
+			ProductID:        pid,
+			AlreadyLocked:    true,
+			ProtosDir:        protosDir,
+			ForceRenormalize: true,
+		}); err != nil {
+			t.Fatalf("ReNormalizeRepo failed: %v", err)
+		}
+
+		// raw/ must remain untouched at raw/legacy-sub/repo-a/pg/server/order.proto!
+		if _, err := os.Stat(rawPath); err != nil {
+			t.Fatalf("raw/ path must remain byte/path untouched at %s: %v", rawPath, err)
+		}
+		// old clean/ link must be cleaned up, and new clean/ link must contain stripped path order.proto!
+		if _, err := os.Stat(cleanOldPath); !os.IsNotExist(err) {
+			t.Fatalf("old clean symlink %s must be removed after relocation", cleanOldPath)
+		}
+		cleanNewPath := filepath.Join(protosDir, TreeKindClean, "trade", "order-service", "order.proto")
+		if _, err := os.Stat(cleanNewPath); err != nil {
+			t.Fatalf("expected relocated mapped clean file at %s: %v", cleanNewPath, err)
+		}
+
+		// Verify DB LogicalPath updated from strip_prefixes
+		var pf models.ProtoFile
+		if err := tx.Where("git_repo_id = ? AND is_deleted = false", repoA.ID).First(&pf).Error; err != nil {
+			t.Fatalf("query ProtoFile: %v", err)
+		}
+		if pf.FilePath != "order.proto" || pf.RepoFilePath != "pg/server/order.proto" {
+			t.Fatalf("expected FilePath=order.proto RepoFilePath=pg/server/order.proto, got %q / %q", pf.FilePath, pf.RepoFilePath)
+		}
+
+		// Global 409 collision check if repoB also tries to export to trade/order-service
+		cols, cErr := CheckGlobalExportTargetCollisions(ctx, tx, map[uint64]*RepoGovernanceSpec{
+			repoB.ID: {
+				ExportTargetSubsystem: "trade",
+				ExportTargetRepoDir:   "order-service",
+			},
+		}, pid)
+		if !errors.Is(cErr, ErrExportTargetConflict) || len(cols) != 1 {
+			t.Fatalf("expected ErrExportTargetConflict with 1 collision, got err=%v cols=%+v", cErr, cols)
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("RunFourStagePipeline repoA: %v", err)
-	}
-
-	// Verify initial raw/ keeps pg/ and clean/ flattens pg/ under legacy-sub/repo-a
-	rawPath := filepath.Join(protosDir, TreeKindRaw, "legacy-sub", "repo-a", "pg", "server", "order.proto")
-	cleanOldPath := filepath.Join(protosDir, TreeKindClean, "legacy-sub", "repo-a", "server", "order.proto")
-	if _, err := os.Stat(rawPath); err != nil {
-		t.Fatalf("expected raw file at %s: %v", rawPath, err)
-	}
-	if _, err := os.Stat(cleanOldPath); err != nil {
-		t.Fatalf("expected initial clean file at %s: %v", cleanOldPath, err)
-	}
-
-	// Update Scheme A target export dir + intra-repo strip_prefixes on repoA and run network-free re-normalize
-	stripJSON, _ := json.Marshal([]string{"pg/server/"})
-	if err := db.Model(&repoA).Updates(map[string]any{
-		"export_target_subsystem": "trade",
-		"export_target_repo_dir":  "order-service",
-		"strip_prefixes_json":     datatypes.JSON(stripJSON),
-	}).Error; err != nil {
-		t.Fatalf("update repoA export config: %v", err)
-	}
-
-	if _, err := ReNormalizeRepo(ctx, db, reg, nil, repoA.ID, PipelineOptions{
-		ProtosDir:        protosDir,
-		ForceRenormalize: true,
-	}); err != nil {
-		t.Fatalf("ReNormalizeRepo failed: %v", err)
-	}
-
-	// raw/ must remain untouched at raw/legacy-sub/repo-a/pg/server/order.proto!
-	if _, err := os.Stat(rawPath); err != nil {
-		t.Fatalf("raw/ path must remain byte/path untouched at %s: %v", rawPath, err)
-	}
-	// old clean/ link must be cleaned up, and new clean/ link must contain stripped path order.proto!
-	if _, err := os.Stat(cleanOldPath); !os.IsNotExist(err) {
-		t.Fatalf("old clean symlink %s must be removed after relocation", cleanOldPath)
-	}
-	cleanNewPath := filepath.Join(protosDir, TreeKindClean, "trade", "order-service", "order.proto")
-	if _, err := os.Stat(cleanNewPath); err != nil {
-		t.Fatalf("expected relocated mapped clean file at %s: %v", cleanNewPath, err)
-	}
-
-	// Verify DB LogicalPath updated from strip_prefixes
-	var pf models.ProtoFile
-	if err := db.Where("git_repo_id = ? AND is_deleted = false", repoA.ID).First(&pf).Error; err != nil {
-		t.Fatalf("query ProtoFile: %v", err)
-	}
-	if pf.FilePath != "order.proto" || pf.RepoFilePath != "pg/server/order.proto" {
-		t.Fatalf("expected FilePath=order.proto RepoFilePath=pg/server/order.proto, got %q / %q", pf.FilePath, pf.RepoFilePath)
-	}
-
-	// Global 409 collision check if repoB also tries to export to trade/order-service
-	cols, cErr := CheckGlobalExportTargetCollisions(ctx, db, map[uint64]*RepoGovernanceSpec{
-		repoB.ID: {
-			ExportTargetSubsystem: "trade",
-			ExportTargetRepoDir:   "order-service",
-		},
-	})
-	if !errors.Is(cErr, ErrExportTargetConflict) || len(cols) != 1 {
-		t.Fatalf("expected ErrExportTargetConflict with 1 collision, got err=%v cols=%+v", cErr, cols)
+		t.Fatalf("WithPool: %v", err)
 	}
 
 	// Intra-repo collision check when two files map onto same target

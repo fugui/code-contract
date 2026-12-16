@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"code-contract/config"
 	"code-contract/internal/testutil"
 	"code-contract/models"
+	"gorm.io/gorm"
 )
 
 func copyDirRecursive(t *testing.T, src, dst string) {
@@ -55,7 +57,7 @@ func copyDirRecursive(t *testing.T, src, dst string) {
 }
 
 func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
-	db, reg := setupGitClientTestDB(t)
+	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
 
 	oldCfg := config.AppConfig
@@ -135,6 +137,9 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 			} else {
 				copyDirRecursive(t, noPGCacheSrc, dst)
 			}
+			if out, rErr := exec.Command("git", "-C", dst, "remote", "set-url", "origin", repoURL).CombinedOutput(); rErr != nil {
+				t.Fatalf("set origin url %s failed: %v (%s)", repoURL, rErr, string(out))
+			}
 		}
 	}
 	if err := db.CreateInBatches(&plats, 100).Error; err != nil {
@@ -142,37 +147,48 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 	}
 
 	pid := testutil.BindPlatformRepos(t, db, plats...)
-	// 验证 FETCH_MISSING 在 SharedWriteEnabled=false 时必须被阻断
-	sched := NewSyncScheduler(db, reg, nil, &config.AppConfig)
+	ver := testutil.EnsureDefaultVersion(t, db, pid)
+	// 验证 FETCH_MISSING 在 PrivateRefFetchEnabled=false 时必须被阻断
 	var (
 		mu         sync.Mutex
-		progressEv []SyncJobProgressEvent
+		progressEv []VersionRunResult
 	)
-	sched.SetJobBroadcaster(func(evt SyncJobProgressEvent) {
+	progressFn := func(evt VersionRunResult) {
 		mu.Lock()
 		progressEv = append(progressEv, evt)
 		mu.Unlock()
-	})
+	}
 
-	if _, err := RunSyncAllJob(ctx, db, sched, &config.AppConfig, SyncAllRequest{ProductID: pid,
-		Scope:       models.SyncJobScopeAll,
-		CachePolicy: models.SyncCachePolicyFetchMissing,
-		WaitSync:    true,
-	}); !errors.Is(err, ErrSharedWriteDisabled) {
-		t.Fatalf("expected ErrSharedWriteDisabled when SharedWriteEnabled=false, got %v", err)
+	if _, err := ExecuteVersionPipeline(ctx, db, config.AppConfig.Storage, VersionRunRequest{
+		Action: "COLLECT",
+		SyncAllRequest: SyncAllRequest{
+			ProductID:   pid,
+			Scope:       models.SyncJobScopeAll,
+			CachePolicy: models.SyncCachePolicyFetchMissing,
+			WaitSync:    true,
+		},
+	}); !errors.Is(err, ErrFetchDisabled) {
+		t.Fatalf("expected ErrFetchDisabled when PrivateRefFetchEnabled=false, got %v", err)
 	}
 
 	// 3. 执行 500 仓 CACHE_ONLY 批处理扫描（零网络拉取）
-	job, err := RunSyncAllJob(ctx, db, sched, &config.AppConfig, SyncAllRequest{ProductID: pid,
-		Scope:       models.SyncJobScopeAll,
-		CachePolicy: models.SyncCachePolicyCacheOnly,
-		WaitSync:    true,
-		TriggeredBy: "scale-test",
+	runRes, err := ExecuteVersionPipeline(ctx, db, config.AppConfig.Storage, VersionRunRequest{
+		Action:   "COLLECT",
+		Progress: progressFn,
+		SyncAllRequest: SyncAllRequest{
+			ProductID:   pid,
+			Scope:       models.SyncJobScopeAll,
+			CachePolicy: models.SyncCachePolicyCacheOnly,
+			WaitSync:    true,
+			TriggeredBy: "scale-test",
+		},
 	})
-	if err != nil {
-		t.Fatalf("RunSyncAllJob 500 repos CACHE_ONLY failed: %v", err)
+	if !errors.Is(err, ErrCollectionIncomplete) {
+		t.Fatalf("expected ErrCollectionIncomplete with 450 uncached repos, got %v", err)
 	}
-	if job.Status != models.SyncJobStatusCompleted ||
+	job := runRes.Sync
+	if job == nil ||
+		job.Status != models.SyncJobStatusPartialFailed ||
 		job.TotalRepos != totalRepos ||
 		job.ProcessedRepos != totalRepos ||
 		job.HasProtoCount != pgCount ||
@@ -186,13 +202,13 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 	evCount := len(progressEv)
 	mu.Unlock()
 	if evCount == 0 {
-		t.Fatalf("expected SSE proto_sync_job.progress events, got 0")
+		t.Fatalf("expected version pipeline progress callbacks, got 0")
 	}
 
 	// 验证无 pg/ 的 30 个仓静默归档为 NO_PROTO 且零空 Bundle、零空目录
 	var noPGRepoIDs []uint64
 	if err := db.Model(&models.GitRepo{}).
-		Where("proto_status = ?", models.GitRepoProtoStatusNoProto).
+		Where("version_id = ? AND proto_status = ?", ver.ID, models.GitRepoProtoStatusNoProto).
 		Pluck("id", &noPGRepoIDs).Error; err != nil {
 		t.Fatalf("pluck NO_PROTO repo ids: %v", err)
 	}
@@ -200,19 +216,23 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 		t.Fatalf("expected %d NO_PROTO repos, got %d", noPGCount, len(noPGRepoIDs))
 	}
 	var noPGBundleCnt int64
-	_ = db.Model(&models.GitProtoBundle{}).Where("git_repo_id IN ?", noPGRepoIDs).Count(&noPGBundleCnt).Error
+	_ = db.Model(&models.GitProtoBundle{}).Where("version_id = ? AND git_repo_id IN ?", ver.ID, noPGRepoIDs).Count(&noPGBundleCnt).Error
 	if noPGBundleCnt != 0 {
 		t.Fatalf("NO_PROTO repos must not generate empty Bundles, got %d", noPGBundleCnt)
 	}
-	noPGRepoDir := filepath.Join(ResolveProductProtosDir(&config.AppConfig, pid), TreeKindRaw, "group-no-pg")
+	noPGRepoDir := filepath.Join(config.AppConfig.Storage.GetVersionProtosDir(pid, ver.ID), TreeKindRaw, "group-no-pg")
 	if _, statErr := os.Stat(noPGRepoDir); !os.IsNotExist(statErr) {
 		t.Fatalf("NO_PROTO repos must not materialize empty protos dir %s", noPGRepoDir)
 	}
 
 	// 验证 SyncSummaryDTO 统计一致
-	summary, sErr := GetSyncSummaryForProduct(ctx, db, false, pid)
-	if sErr != nil {
-		t.Fatalf("GetSyncSummary failed: %v", sErr)
+	var summary *SyncSummaryDTO
+	if err := models.WithPool(db, pid, ver.ID, func(tx *gorm.DB) error {
+		var sErr error
+		summary, sErr = GetSyncSummaryForProduct(ctx, tx, false, pid)
+		return sErr
+	}); err != nil {
+		t.Fatalf("GetSyncSummary failed: %v", err)
 	}
 	if summary.PlatformActiveTotal != totalRepos ||
 		summary.AlignedTotal != totalRepos ||
@@ -222,26 +242,26 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 		t.Fatalf("unexpected SyncSummary: %+v", summary)
 	}
 
-	// 4. 二次 CACHE_ONLY 增量跑必须跳过未变化 commit 的仓
-	job2, err := RunSyncAllJob(ctx, db, sched, &config.AppConfig, SyncAllRequest{ProductID: pid,
+	// 4. 二次 CACHE_ONLY 按服务组筛选跑：20 个已缓存 HAS_PROTO 仓全部命中无遗漏
+	job2, err := RunVersionCollection(ctx, db, config.AppConfig.Storage, SyncAllRequest{ProductID: pid,
 		Scope:        models.SyncJobScopeServiceGroup,
 		ServiceGroup: "group-has-pg",
 		CachePolicy:  models.SyncCachePolicyCacheOnly,
 		WaitSync:     true,
 	})
 	if err != nil {
-		t.Fatalf("second incremental RunSyncAllJob failed: %v", err)
+		t.Fatalf("second service-group RunVersionCollection failed: %v", err)
 	}
-	if job2.TotalRepos != pgCount || job2.SkippedUnchangedCount != pgCount || job2.HasProtoCount != pgCount {
-		t.Fatalf("expected all %d HAS_PROTO repos skipped unchanged on 2nd run, got %+v", pgCount, job2)
+	if job2.TotalRepos != pgCount || job2.HasProtoCount != pgCount {
+		t.Fatalf("expected all %d HAS_PROTO repos collected on 2nd run, got %+v", pgCount, job2)
 	}
 
-	// 5. 开启 SharedWriteEnabled 并为 1 个原 NO_LOCAL_CACHE 仓替换为本地真实 bare 仓，验证 FETCH_MISSING 成功拉取并转为 HAS_PROTO
+	// 5. 开启 PrivateRefFetchEnabled 并为 1 个原 NO_LOCAL_CACHE 仓替换为本地真实 bare 仓，验证 FETCH_MISSING 成功拉取并转为 HAS_PROTO
 	realBare := createBareGitRepoWithCommits(t, "main", []map[string]string{
 		{"pg/new.proto": "syntax = \"proto3\";\npackage recovered.v1;\nmessage RecRsp { bool ok = 1; }\n"},
 	})
 	var targetNoCache models.GitRepo
-	if err := db.Where("proto_status = ?", models.GitRepoProtoStatusNoLocalCache).Order("id ASC").First(&targetNoCache).Error; err != nil {
+	if err := db.Where("version_id = ? AND proto_status = ?", ver.ID, models.GitRepoProtoStatusNoLocalCache).Order("id ASC").First(&targetNoCache).Error; err != nil {
 		t.Fatalf("find NO_LOCAL_CACHE repo: %v", err)
 	}
 	if err := db.Model(&commonModels.Repository{}).Where("id = ?", targetNoCache.PlatformRepoID).
@@ -249,7 +269,8 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 		t.Fatalf("update platform repo URL: %v", err)
 	}
 	config.AppConfig.Storage.SharedWriteEnabled = true
-	job3, err := RunSyncAllJob(ctx, db, sched, &config.AppConfig, SyncAllRequest{ProductID: pid,
+	config.AppConfig.Storage.PrivateRefFetchEnabled = true
+	job3, err := RunVersionCollection(ctx, db, config.AppConfig.Storage, SyncAllRequest{ProductID: pid,
 		Scope:       models.SyncJobScopeSelected,
 		RepoIDs:     []uint64{targetNoCache.ID},
 		CachePolicy: models.SyncCachePolicyFetchMissing,
@@ -264,7 +285,7 @@ func TestRunSyncAllJob_500ReposScale_AndCacheOnlyNoFetch(t *testing.T) {
 }
 
 func TestRunSyncAllJob_DepartmentSubtreeExpansion(t *testing.T) {
-	db, reg := setupGitClientTestDB(t)
+	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
 
 	oldCfg := config.AppConfig
@@ -313,17 +334,17 @@ func TestRunSyncAllJob_DepartmentSubtreeExpansion(t *testing.T) {
 	}
 
 	pid := testutil.BindPlatformRepos(t, db, rChild, rOther)
-	sched := NewSyncScheduler(db, reg, nil, &config.AppConfig)
-	job, err := RunSyncAllJob(ctx, db, sched, &config.AppConfig, SyncAllRequest{ProductID: pid,
+	_ = testutil.EnsureDefaultVersion(t, db, pid)
+	job, err := RunVersionCollection(ctx, db, config.AppConfig.Storage, SyncAllRequest{ProductID: pid,
 		Scope:        models.SyncJobScopeDepartment,
 		DepartmentID: uint64(root.ID),
 		CachePolicy:  models.SyncCachePolicyCacheOnly,
 		WaitSync:     true,
 	})
-	if err != nil {
-		t.Fatalf("RunSyncAllJob subtree failed: %v", err)
+	if !errors.Is(err, ErrCollectionIncomplete) {
+		t.Fatalf("RunVersionCollection subtree expected ErrCollectionIncomplete, got: %v", err)
 	}
-	if job.TotalRepos != 1 {
-		t.Fatalf("expected 1 child-dept repo matched under root dept %d, got total_repos=%d", root.ID, job.TotalRepos)
+	if job == nil || job.TotalRepos != 1 {
+		t.Fatalf("expected 1 child-dept repo matched under root dept %d, got job=%+v", root.ID, job)
 	}
 }

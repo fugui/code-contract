@@ -8,6 +8,7 @@ import (
 
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/hub"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"gorm.io/datatypes"
@@ -56,7 +57,12 @@ func TestQuickRecordSaga_StepFailureCompensation_IdempotencyKey_AndNeedReconnect
 
 	// 1. 特性开关关闭时应返回 ErrDiscoveryV2Disabled
 	_ = db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "false").Error
-	agent := models.Agent{Name: "qr-agent", Endpoint: "http://10.10.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	prod := models.PlatformArchElement{Identifier: "QR_PROD_1", NameCn: "直录测试产品1", NameEn: "QR_PROD_1", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create prod: %v", err)
+	}
+	_ = testutil.EnsureDefaultVersion(t, db, prod.ID)
+	agent := models.Agent{ProductID: prod.ID, Name: "qr-agent", Endpoint: "http://10.10.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -102,11 +108,11 @@ func TestQuickRecordSaga_StepFailureCompensation_IdempotencyKey_AndNeedReconnect
 	enableDiscoveryV2(t, db)
 
 	// 2. Step 1 失败：歧义身份（同指纹 2 个 ArchProcess）-> 422 IDENTITY_AMBIGUOUS，不占租约
-	pgrp := models.ArchProcessGroup{Code: "PGRP_QR", Name: "直录组"}
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_QR", Name: "直录组"}
 	_ = db.Create(&pgrp).Error
 	fp, _, _ := ComputeIdentityFingerprint("/opt/bin/order_svr", "/opt/bin/order_svr --port=21001", "order_svr")
-	ap1 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "order-amb-1", Name: "Order 1", IdentityFingerprint: fp, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
-	ap2 := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "order-amb-2", Name: "Order 2", IdentityFingerprint: fp, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap1 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "order-amb-1", Name: "Order 1", IdentityFingerprint: fp, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
+	ap2 := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "order-amb-2", Name: "Order 2", IdentityFingerprint: fp, FingerprintVersion: CurrentFingerprintVersion, Lifecycle: models.ArchProcLifecycleConfirmed}
 	_ = db.Create(&ap1).Error
 	_ = db.Create(&ap2).Error
 	liveSvc.ResetCache()
@@ -363,7 +369,12 @@ func TestQuickRecordSaga_PersistsObservedExePathAndForwardsRootPath(t *testing.T
 	ResetQuickRecordIdempotencyCache()
 	enableDiscoveryV2(t, db)
 
-	agent := models.Agent{Name: "qr-root-agent", Endpoint: "http://10.10.1.9:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	prod := models.PlatformArchElement{Identifier: "QR_PROD_2", NameCn: "直录测试产品2", NameEn: "QR_PROD_2", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create prod: %v", err)
+	}
+	_ = testutil.EnsureDefaultVersion(t, db, prod.ID)
+	agent := models.Agent{ProductID: prod.ID, Name: "qr-root-agent", Endpoint: "http://10.10.1.9:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	if err := db.Create(&agent).Error; err != nil {
 		t.Fatalf("create agent: %v", err)
 	}

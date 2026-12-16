@@ -12,14 +12,14 @@ import (
 	"strconv"
 	"testing"
 
-	commonAudit "code-common/backend/audit"
-	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"gorm.io/gorm"
 )
 
 func TestProtoCompile_LinksDirectlyIntoBreakingChangeRadar(t *testing.T) {
@@ -33,14 +33,17 @@ func TestProtoCompile_LinksDirectlyIntoBreakingChangeRadar(t *testing.T) {
 	adminToken := generateTestJWT(t, adminUser)
 	normalToken := generateTestJWT(t, normalUser)
 
-	// 0. 准备下游血缘消费关系：MOD_ORDER (PROVIDE order.v1.OrderService) <- MOD_GATEWAY (DEPEND)
-	sub := models.PlatformArchElement{Identifier: "SUB_COMPILE_TEST", NameCn: "编译雷达子系统", NameEn: "SUB_COMPILE_TEST", Type: models.ArchElemTypeSubsystem}
+	// 0. 准备产品默认池与下游血缘消费关系：MOD_ORDER (PROVIDE order.v1.OrderService) <- MOD_GATEWAY (DEPEND)
+	tree, ver1 := testutil.SeedDefaultPool(t, db, "COMPILE_RADAR")
+	pid := tree.Product.ID
+	pidHeader := strconv.FormatUint(uint64(pid), 10)
+	sub := models.PlatformArchElement{Identifier: "SUB_COMPILE_TEST", NameCn: "编译雷达子系统", NameEn: "SUB_COMPILE_TEST", Type: models.ArchElemTypeSubsystem, ParentID: &pid}
 	db.Create(&sub)
 	grp := models.PlatformArchElement{Identifier: "GRP_COMPILE", NameCn: "编译雷达组", NameEn: "GRP_COMPILE", Type: models.ArchElemTypeGroup, ParentID: &sub.ID}
 	db.Create(&grp)
-	procGrp := models.ArchProcessGroup{Code: "PG_COMPILE", Name: "编译雷达进程组", CreatedBy: adminUser.ID}
+	procGrp := models.ArchProcessGroup{ProductID: pid, Code: "PG_COMPILE", Name: "编译雷达进程组", CreatedBy: adminUser.ID}
 	db.Create(&procGrp)
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(procGrp.ID), Code: "sut-gateway", Name: "网关标准进程", CreatedBy: adminUser.ID}
+	archProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(procGrp.ID), Code: "sut-gateway", Name: "网关标准进程", CreatedBy: adminUser.ID}
 	db.Create(&archProc)
 
 	modProv := models.PlatformArchElement{
@@ -62,6 +65,7 @@ func TestProtoCompile_LinksDirectlyIntoBreakingChangeRadar(t *testing.T) {
 	}
 	db.Create(&modCons)
 	db.Create(&models.ModuleProcessBinding{
+		ProductID:       pid,
 		ModuleElementID: modCons.ID,
 		ArchProcessID:   archProc.ID,
 		BindingSource:   models.BindingSourceManual,
@@ -69,6 +73,7 @@ func TestProtoCompile_LinksDirectlyIntoBreakingChangeRadar(t *testing.T) {
 	})
 
 	modSvc := models.ModuleService{
+		ProductID:       pid,
 		ModuleElementID: models.UintPtr(modProv.ID),
 		ServiceName:     "order.v1.OrderService",
 		CreatedBy:       adminUser.ID,
@@ -76,6 +81,7 @@ func TestProtoCompile_LinksDirectlyIntoBreakingChangeRadar(t *testing.T) {
 	db.Create(&modSvc)
 
 	dep := models.ModuleDependency{
+		ProductID:         pid,
 		ConsumerElementID: modCons.ID,
 		ServiceID:         &modSvc.ID,
 		CreatedBy:         adminUser.ID,
@@ -131,14 +137,15 @@ func TestProtoCompile_LinksDirectlyIntoBreakingChangeRadar(t *testing.T) {
 	}
 
 	// 4. 编译并激活 BASE_LIB (0-Service common/base.proto)
-	if _, _, _, err := compileTestProtoSchema(t, db, "common-base-online", "BASE_LIB", "", map[string]string{
+	baseV1Schema, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "common-base-online", "BASE_LIB", "", map[string]string{
 		"common/base.proto": "syntax = \"proto3\";\npackage common.v1;\nmessage Meta {\n  string req_id = 1;\n}\n",
-	}, true, false, ""); err != nil {
+	}, true, false, "")
+	if err != nil {
 		t.Fatalf("编译并激活 BASE_LIB v1 失败: %v", err)
 	}
 
 	// 5. 编译并激活业务包 v1（引用 Tier 3 common/base.proto 并保留 SourceCodeInfo）
-	orderV1Schema, v1Ops, docCnt, err := compileTestProtoSchema(t, db, "order-compile", "BUSINESS", "v1.0.0", map[string]string{
+	orderV1Schema, v1Ops, docCnt, err := compileTestProtoSchemaForProduct(t, db, pid, "order-compile", "BUSINESS", "v1.0.0", map[string]string{
 		"order/order.proto": `syntax = "proto3";
 package order.v1;
 import "common/base.proto";
@@ -165,15 +172,53 @@ service OrderService {
 	// 验证 GET /api/proto-schemas?source_type=GIT_SYNC 过滤与字段返回
 	listReq := httptest.NewRequest(http.MethodGet, "/api/proto-schemas?source_type=GIT_SYNC", nil)
 	listReq.Header.Set("Authorization", "Bearer "+normalToken)
+	listReq.Header.Set("X-Product-Id", pidHeader)
 	listResp := httptest.NewRecorder()
 	r.ServeHTTP(listResp, listReq)
 	if listResp.Code != http.StatusOK || !bytes.Contains(listResp.Body.Bytes(), []byte("GIT_SYNC")) {
 		t.Fatalf("GET /api/proto-schemas?source_type=GIT_SYNC 失败: code=%d body=%s", listResp.Code, listResp.Body.String())
 	}
 
-	// 7. 编译删字段而不保留 reserved 的 v2 草稿并直接 HTTP 激活 -> 不再阻断，返回 200 且落库破坏性变更审计
-	orderV2Draft, _, _, err := compileTestProtoSchema(t, db, "order-compile", "BUSINESS", "", map[string]string{
-		"order/order.proto": `syntax = "proto3";
+	// 7. 已退役的单包 HTTP 激活路由应返回 410 Gone；同时在第二个版本池编译删字段 v2 验证破坏性变更雷达与血缘命中
+	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/proto-schemas/%d/activate", orderV1Schema.ID), bytes.NewReader([]byte("{}")))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("X-Product-Id", pidHeader)
+	resp = httptest.NewRecorder()
+	r.ServeHTTP(resp, req)
+	if resp.Code != http.StatusGone || !bytes.Contains(resp.Body.Bytes(), []byte("CONTRACT_HISTORY_REMOVED")) {
+		t.Fatalf("已退役的激活接口期望 410 CONTRACT_HISTORY_REMOVED，实测 %d: %s", resp.Code, resp.Body.String())
+	}
+
+	ver2 := models.ProductVersion{ProductID: pid, VersionCode: "V2_RADAR", TargetBranch: "feat/v2", Name: "v2", Status: models.VersionActive}
+	if err := db.Create(&ver2).Error; err != nil {
+		t.Fatalf("创建第二版本 ver2 失败: %v", err)
+	}
+	var baseV2Schema, orderV2Schema *models.ProtoSchema
+	if err := models.WithPool(db, pid, ver2.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		var cErr error
+		baseV2Schema, _, _, cErr = scopedReg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
+			ProductID:    pid,
+			Name:         "common-base-online",
+			Category:     models.ProtoCategoryBaseLib,
+			Files:        map[string]string{"common/base.proto": "syntax = \"proto3\";\npackage common.v1;\nmessage Meta {\n  int64 req_id = 1;\n}\n"},
+			AutoActivate: true,
+			SourceType:   models.ProtoSourceGitSync,
+			OperatorID:   adminUser.ID,
+		})
+		if cErr != nil {
+			return cErr
+		}
+		orderV2Schema, _, _, cErr = scopedReg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
+			ProductID: pid,
+			Name:      "order-compile",
+			Category:  models.ProtoCategoryBusiness,
+			Files: map[string]string{
+				"order/order.proto": `syntax = "proto3";
 package order.v1;
 import "common/base.proto";
 message CreateOrderReq {
@@ -187,63 +232,68 @@ service OrderService {
   rpc CreateOrder(CreateOrderReq) returns (CreateOrderRsp);
 }
 `,
-	}, false, false, "")
-	if err != nil {
-		t.Fatalf("编译 v2 草稿失败: %v", err)
+			},
+			AutoActivate: true,
+			SourceType:   models.ProtoSourceGitSync,
+			OperatorID:   adminUser.ID,
+		})
+		return cErr
+	}); err != nil {
+		t.Fatalf("在 ver2 编译破坏性变更版本失败: %v", err)
 	}
+	_ = ver1
 
-	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/proto-schemas/%d/activate", orderV2Draft.ID), bytes.NewReader([]byte("{}")))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	resp = httptest.NewRecorder()
-	r.ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("破坏性 v2 激活应直接返回 200 OK，实测 %d: %s", resp.Code, resp.Body.String())
+	regFiles := (*decoder.CompiledRegistry)(nil)
+	if cr := reg.CurrentForProduct(pid); cr != nil {
+		regFiles = cr
 	}
-	var actResp struct {
-		BreakingEventCount int                             `json:"breaking_event_count"`
-		BreakingWarnings   []decoder.BreakingRuleViolation `json:"breaking_warnings"`
+	orderV1Files, err := decoder.ExtractOwnFilesFromSchema(orderV1Schema)
+	if err != nil {
+		t.Fatalf("ExtractOwnFilesFromSchema(orderV1) failed: %v", err)
 	}
-	_ = json.Unmarshal(resp.Body.Bytes(), &actResp)
-	if actResp.BreakingEventCount != 1 || len(actResp.BreakingWarnings) == 0 {
-		t.Fatalf("应返回 breaking_event_count=1 及 breaking_warnings，实测: %s", resp.Body.String())
+	orderV2Files, err := decoder.ExtractOwnFilesFromSchema(orderV2Schema)
+	if err != nil {
+		t.Fatalf("ExtractOwnFilesFromSchema(orderV2) failed: %v", err)
 	}
-	var orderEv models.BreakingChangeEvent
-	if err := db.Where("to_schema_id = ?", orderV2Draft.ID).First(&orderEv).Error; err != nil {
-		t.Fatalf("未落库 order-compile 破坏性变更审计事件: %v", err)
+	orderViolations := decoder.DetectBreakingChanges(orderV1Files, orderV2Files)
+	if len(orderViolations) == 0 {
+		t.Fatalf("期望检测到 order-compile 破坏性变更")
 	}
 	var orderAffected []decoder.AffectedDependent
-	_ = json.Unmarshal(orderEv.AffectedDependentsJSON, &orderAffected)
+	if regFiles != nil && regFiles.Files != nil {
+		orderAffected = decoder.FindAffectedDependentsForProduct(db, pid, orderViolations, regFiles.Files)
+	} else {
+		orderAffected = decoder.FindAffectedDependentsForProduct(db, pid, orderViolations)
+	}
 	if len(orderAffected) == 0 || orderAffected[0].ModuleCode != "MOD_GATEWAY" {
 		t.Errorf("期望下游受影响模块为 MOD_GATEWAY，实测: %+v", orderAffected)
 	}
 
-	// 8. 同时验证 BASE_LIB 变更 (common/base.proto req_id string -> int64) 自动激活成功，并在审计事件中命中 MOD_ORDER & MOD_GATEWAY
-	baseV2Schema, _, _, baseBreakErr := compileTestProtoSchema(t, db, "common-base-online", "BASE_LIB", "", map[string]string{
-		"common/base.proto": "syntax = \"proto3\";\npackage common.v1;\nmessage Meta {\n  int64 req_id = 1;\n}\n",
-	}, true, false, "")
-	if baseBreakErr != nil {
-		t.Fatalf("BASE_LIB 破坏性变更应努力激活成功并记录审计，实测失败: %v", baseBreakErr)
+	// 8. 同时验证 BASE_LIB 变更 (common/base.proto req_id string -> int64) 命中 MOD_ORDER & MOD_GATEWAY
+	baseV1Files, err := decoder.ExtractOwnFilesFromSchema(baseV1Schema)
+	if err != nil {
+		t.Fatalf("ExtractOwnFilesFromSchema(baseV1) failed: %v", err)
 	}
-	var baseEv models.BreakingChangeEvent
-	if err := db.Where("to_schema_id = ?", baseV2Schema.ID).First(&baseEv).Error; err != nil {
-		t.Fatalf("未落库 common-base-online 破坏性变更审计事件: %v", err)
+	baseV2Files, err := decoder.ExtractOwnFilesFromSchema(baseV2Schema)
+	if err != nil {
+		t.Fatalf("ExtractOwnFilesFromSchema(baseV2) failed: %v", err)
+	}
+	baseViolations := decoder.DetectBreakingChanges(baseV1Files, baseV2Files)
+	if len(baseViolations) == 0 {
+		t.Fatalf("期望检测到 common-base-online 破坏性变更")
 	}
 	var baseAffected []decoder.AffectedDependent
-	_ = json.Unmarshal(baseEv.AffectedDependentsJSON, &baseAffected)
+	if regFiles != nil && regFiles.Files != nil {
+		baseAffected = decoder.FindAffectedDependentsForProduct(db, pid, baseViolations, regFiles.Files)
+	} else {
+		baseAffected = decoder.FindAffectedDependentsForProduct(db, pid, baseViolations)
+	}
 	seenMod := make(map[string]bool)
 	for _, ad := range baseAffected {
 		seenMod[ad.ModuleCode] = true
 	}
 	if !seenMod["MOD_ORDER"] || !seenMod["MOD_GATEWAY"] {
 		t.Errorf("BASE_LIB 破坏性变更应透过 import 闭包命中 MOD_ORDER 与 MOD_GATEWAY，实测: %+v", baseAffected)
-	}
-
-	_ = commonAudit.Close(context.Background())
-	var actAudits []commonModels.SysAuditLog
-	_ = db.Where("module = ? AND action = ?", config.ModuleKey, "activate").Find(&actAudits).Error
-	if len(actAudits) == 0 {
-		t.Errorf("期望写入至少 1 条 activate 审计记录")
 	}
 }
 
@@ -259,6 +309,9 @@ func TestSC13_ProtoCompileClosureLayerGuardAndGraphExport(t *testing.T) {
 	r, db := setupRouterAndDB(t)
 	admin := createTestUserInDB(t, db, "sc13_admin", config.AdminRole)
 	token := generateTestJWT(t, admin)
+	tree, _ := testutil.SeedDefaultPool(t, db, "SC13")
+	pid := tree.Product.ID
+	pidHeader := strconv.FormatUint(uint64(pid), 10)
 
 	doJSON := func(method, path string, payload any) *httptest.ResponseRecorder {
 		var body []byte
@@ -272,19 +325,20 @@ func TestSC13_ProtoCompileClosureLayerGuardAndGraphExport(t *testing.T) {
 		req := httptest.NewRequest(method, path, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Product-Id", pidHeader)
 		resp := httptest.NewRecorder()
 		r.ServeHTTP(resp, req)
 		return resp
 	}
 
 	// 1. 架构分层初始化：SubInfra(10), SubBiz(20), SubGw(30) 及各自模块/独立物理进程 (满足 A-09)
-	pg := models.ArchProcessGroup{Code: "PG_SC13", Name: "SC13进程组", CreatedBy: admin.ID}
+	pg := models.ArchProcessGroup{ProductID: pid, Code: "PG_SC13", Name: "SC13进程组", CreatedBy: admin.ID}
 	if err := db.Create(&pg).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	procInfra := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-infra", Name: "SC13基础进程", CreatedBy: admin.ID}
-	procBiz := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-biz", Name: "SC13业务进程", CreatedBy: admin.ID}
-	procGw := models.ArchProcess{GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-gw", Name: "SC13网关进程", CreatedBy: admin.ID}
+	procInfra := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-infra", Name: "SC13基础进程", CreatedBy: admin.ID}
+	procBiz := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-biz", Name: "SC13业务进程", CreatedBy: admin.ID}
+	procGw := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(pg.ID), Code: "proc-sc13-gw", Name: "SC13网关进程", CreatedBy: admin.ID}
 	for _, p := range []*models.ArchProcess{&procInfra, &procBiz, &procGw} {
 		if err := db.Create(p).Error; err != nil {
 			t.Fatalf("创建进程失败: %v", err)
@@ -301,6 +355,7 @@ func TestSC13_ProtoCompileClosureLayerGuardAndGraphExport(t *testing.T) {
 			NameCn:     subCode + "-name",
 			NameEn:     subCode,
 			Type:       models.ArchElemTypeSubsystem,
+			ParentID:   &pid,
 		}
 		if err := db.Create(&subEl).Error; err != nil {
 			t.Fatalf("创建子系统 %s 失败: %v", subCode, err)
@@ -378,7 +433,7 @@ func TestSC13_ProtoCompileClosureLayerGuardAndGraphExport(t *testing.T) {
 	}
 
 	// 2. 纯 Go protocompile 多包编译：BASE_LIB -> order-domain -> pay-domain (跨 Bundle 外部依赖跳过与裁剪)
-	if _, _, _, cErr := compileTestProtoSchema(t, db, "sc13-common-base", "BASE_LIB", "", map[string]string{
+	sc13BaseV1, _, _, cErr := compileTestProtoSchemaForProduct(t, db, pid, "sc13-common-base", "BASE_LIB", "", map[string]string{
 		"common/v1/base.proto": `syntax = "proto3";
 package common.v1;
 // 公共追踪上下文元数据
@@ -387,11 +442,12 @@ message TraceMeta {
   string trace_id = 1;
 }
 `,
-	}, true, false, ""); cErr != nil {
+	}, true, false, "")
+	if cErr != nil {
 		t.Fatalf("SC13 编译 BASE_LIB 失败: %v", cErr)
 	}
 
-	if _, _, _, cErr := compileTestProtoSchema(t, db, "sc13-order-domain", "BUSINESS", "", map[string]string{
+	if _, _, _, cErr := compileTestProtoSchemaForProduct(t, db, pid, "sc13-order-domain", "BUSINESS", "", map[string]string{
 		"order/v1/order.proto": `syntax = "proto3";
 package order.v1;
 import "common/v1/base.proto";
@@ -406,7 +462,7 @@ service OrderService {
 		t.Fatalf("SC13 编译 order-domain 失败: %v", cErr)
 	}
 
-	paySchema, payOps, _, payErr := compileTestProtoSchema(t, db, "sc13-pay-domain", "GATEWAY", "", map[string]string{
+	paySchema, payOps, _, payErr := compileTestProtoSchemaForProduct(t, db, pid, "sc13-pay-domain", "GATEWAY", "", map[string]string{
 		"pay/v1/pay.proto": `syntax = "proto3";
 package pay.v1;
 import "order/v1/order.proto";
@@ -543,19 +599,53 @@ service PayService {
 		t.Fatalf("成环依赖 INFRA->GW(->BIZ->INFRA) 即使在 layer=0 也必须返回 409 ERR_CYCLIC_DEPENDENCY，实测 %d: %s", resp.Code, resp.Body.String())
 	}
 
-	// 4. F-26 BASE_LIB 递推闭包审计雷达：破坏 common/v1/base.proto 自动激活成功并在审计事件中透出 MOD_SC13_BIZ 与 MOD_SC13_GW
-	sc13BaseV2, _, _, baseBreakErr := compileTestProtoSchema(t, db, "sc13-common-base", "BASE_LIB", "", map[string]string{
-		"common/v1/base.proto": "syntax = \"proto3\";\npackage common.v1;\nmessage TraceMeta {\n  int32 trace_id = 1;\n}\n",
-	}, true, false, "")
-	if baseBreakErr != nil {
-		t.Fatalf("BASE_LIB 类型破坏应努力激活成功并记录审计，实测失败: %v", baseBreakErr)
+	// 4. F-26 BASE_LIB 递推闭包审计雷达：在第二版本池破坏 common/v1/base.proto，并在血缘命中 MOD_SC13_BIZ 与 MOD_SC13_GW
+	sc13Ver2 := models.ProductVersion{ProductID: pid, VersionCode: "SC13_V2", TargetBranch: "feat/sc13-v2", Name: "sc13_v2", Status: models.VersionActive}
+	if err := db.Create(&sc13Ver2).Error; err != nil {
+		t.Fatalf("创建 sc13Ver2 失败: %v", err)
 	}
-	var sc13Ev models.BreakingChangeEvent
-	if err := db.Where("to_schema_id = ?", sc13BaseV2.ID).First(&sc13Ev).Error; err != nil {
-		t.Fatalf("未落库 sc13-common-base 破坏性变更审计事件: %v", err)
+	var sc13BaseV2 *models.ProtoSchema
+	if err := models.WithPool(db, pid, sc13Ver2.ID, func(tx *gorm.DB) error {
+		scopedReg, rErr := decoder.NewRegistry(tx)
+		if rErr != nil {
+			return rErr
+		}
+		var bErr error
+		sc13BaseV2, _, _, bErr = scopedReg.CompileAndSaveSchema(context.Background(), decoder.CompileProtoBundleInput{
+			ProductID:    pid,
+			Name:         "sc13-common-base",
+			Category:     models.ProtoCategoryBaseLib,
+			Files:        map[string]string{"common/v1/base.proto": "syntax = \"proto3\";\npackage common.v1;\nmessage TraceMeta {\n  int32 trace_id = 1;\n}\n"},
+			AutoActivate: true,
+			SourceType:   models.ProtoSourceGitSync,
+			OperatorID:   admin.ID,
+		})
+		return bErr
+	}); err != nil {
+		t.Fatalf("在 sc13Ver2 编译 BASE_LIB 破坏性变更失败: %v", err)
+	}
+	sc13V1Files, err := decoder.ExtractOwnFilesFromSchema(sc13BaseV1)
+	if err != nil {
+		t.Fatalf("ExtractOwnFilesFromSchema(sc13BaseV1) failed: %v", err)
+	}
+	sc13V2Files, err := decoder.ExtractOwnFilesFromSchema(sc13BaseV2)
+	if err != nil {
+		t.Fatalf("ExtractOwnFilesFromSchema(sc13BaseV2) failed: %v", err)
+	}
+	sc13Violations := decoder.DetectBreakingChanges(sc13V1Files, sc13V2Files)
+	if len(sc13Violations) == 0 {
+		t.Fatalf("期望检测到 sc13-common-base 破坏性变更")
+	}
+	globalReg, regErr := handlers.GetDecoderRegistry()
+	if regErr != nil {
+		t.Fatalf("GetDecoderRegistry failed: %v", regErr)
 	}
 	var sc13Affected []decoder.AffectedDependent
-	_ = json.Unmarshal(sc13Ev.AffectedDependentsJSON, &sc13Affected)
+	if cr := globalReg.CurrentForProduct(pid); cr != nil && cr.Files != nil {
+		sc13Affected = decoder.FindAffectedDependentsForProduct(db, pid, sc13Violations, cr.Files)
+	} else {
+		sc13Affected = decoder.FindAffectedDependentsForProduct(db, pid, sc13Violations)
+	}
 	hitModules := make(map[string]bool)
 	for _, ad := range sc13Affected {
 		hitModules[ad.ModuleCode] = true

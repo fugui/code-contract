@@ -290,13 +290,6 @@ func (m *Manager) updateAgent(db *gorm.DB, agentID uint64, req AgentUpdateReq, c
 		if err := json.Unmarshal(req.BoundVersionID, &vid); err != nil || vid != nil && (*vid == 0 || uint64(*vid) > 1<<63-1) {
 			return nil, models.ErrInvalidVersion
 		}
-		ready, err := models.PoolWritesReady(db)
-		if err != nil {
-			return nil, err
-		}
-		if !ready {
-			return nil, models.ErrVersionConflict
-		}
 		if vid != nil {
 			if _, err := models.ResolveProductVersion(db, agent.ProductID, *vid, true); err != nil {
 				return nil, err

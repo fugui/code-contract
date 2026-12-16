@@ -120,7 +120,7 @@ function ProductVersions({ pid }: { pid: number }) {
 
   if (failed) return <button type="button" className="btn btn-secondary" onClick={() => setRefresh(refresh + 1)}>重试加载版本</button>;
   if (!data) return null;
-  const canEdit = data.writable && (user?.is_super_admin || user?.is_module_admin);
+  const canEdit = Boolean(user?.is_super_admin || user?.is_module_admin);
   const save = async (input: VersionChange) => {
     const epoch = requestEpoch.current;
     if (input.is_default && !(await confirmDialog({
@@ -160,7 +160,7 @@ function ProductVersions({ pid }: { pid: number }) {
           {showOverrides && <VersionOverrides key={selected.id} version={selected} editable={!!canEdit && selected.status === 'ACTIVE'} onSave={() => setRefresh((n) => n + 1)} />}
         </Drawer>
       </>}
-      {selected && data.writable && <>
+      {selected && <>
         <button type="button" className="btn btn-secondary" onClick={() => { setRefresh((n) => n + 1); setComparing(true); }}>比较版本</button>
         <Drawer open={comparing} title="比较当前发布的契约" width="min(92vw, 760px)" onClose={() => setComparing(false)}>
           {comparing && <VersionComparison current={selected} key={selected.id} items={data.items} />}

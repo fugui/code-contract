@@ -18,6 +18,7 @@ type inboxEnv struct {
 
 	sharedAgent, privAgent models.Agent
 	product                models.PlatformArchElement
+	verPool                models.ProductVersion
 	sub                    models.PlatformArchElement
 	fg                     models.PlatformArchElement
 	pgrp                   models.ArchProcessGroup
@@ -52,6 +53,7 @@ func newInboxEnv(t *testing.T) *inboxEnv {
 	}
 	mustCreate(t, db, &e.product)
 	pid := e.product.ID
+	e.verPool = testutil.EnsureDefaultVersion(t, db, pid)
 
 	e.sharedAgent = models.Agent{ProductID: pid, Name: "m32-shared", Endpoint: "10.50.1.1:19001", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	e.privAgent = models.Agent{ProductID: pid, Name: "m32-priv", Endpoint: "10.50.2.1:19001", Scope: models.ScopePrivate, OwnerID: &e.modOwner.ID, Status: models.AgentStatusOnline}

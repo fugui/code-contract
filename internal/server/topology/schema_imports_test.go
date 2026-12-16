@@ -29,10 +29,11 @@ func TestSchemaImportsAPI_CrossModuleOnly_ZeroPollutionToModuleDeps(t *testing.T
 		ModuleKind: models.ModuleKindContractLib, Status: models.ArchProfileStatusActive,
 	})
 
-	gr := models.GitRepo{ProductID: &prod.ID, PlatformRepoID: 9601, Name: "si-repo", SubsystemElementID: models.UintPtr(sub1.ID)}
+	verPool := testutil.EnsureDefaultVersion(t, db, prod.ID)
+	gr := models.GitRepo{ProductID: &prod.ID, VersionID: verPool.ID, PlatformRepoID: 9601, Name: "si-repo", SubsystemElementID: models.UintPtr(sub1.ID)}
 	mustCreate(t, db, &gr)
-	bdBiz := models.GitProtoBundle{GitRepoID: gr.ID, BundleName: "biz", TargetSchemaName: "si-biz", Category: models.ProtoCategoryBusiness}
-	bdBase := models.GitProtoBundle{GitRepoID: gr.ID, BundleName: "base", TargetSchemaName: "si-base", Category: models.ProtoCategoryBaseLib}
+	bdBiz := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: gr.ID, BundleName: "biz", TargetSchemaName: "si-biz", Category: models.ProtoCategoryBusiness}
+	bdBase := models.GitProtoBundle{ProductID: prod.ID, VersionID: verPool.ID, GitRepoID: gr.ID, BundleName: "base", TargetSchemaName: "si-base", Category: models.ProtoCategoryBaseLib}
 	mustCreate(t, db, &bdBiz)
 	mustCreate(t, db, &bdBase)
 

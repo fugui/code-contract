@@ -400,6 +400,7 @@ func ApplyAndRenormalizeGovernanceHandler(c *gin.Context) {
 
 	lockLease, lockErr := gitclient.TryAcquirePipelineLock(c.Request.Context(), poolDB(c), gitclient.PipelineLockHolder{
 		ProductID: productID,
+		VersionID: poolVersion(c).ID,
 		JobType:   "RENORMALIZE",
 		Holder:    opName,
 	})

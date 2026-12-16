@@ -11,6 +11,7 @@ import (
 	"code-contract/config"
 	"code-contract/internal/testutil"
 	"code-contract/models"
+	"code-contract/pkg/crosrpc"
 
 	"gorm.io/datatypes"
 )
@@ -23,12 +24,21 @@ func TestReplayVisibility_CIGateReadOnlyForNonAdmin_CancelRediff403(t *testing.T
 	userBob, _ := createTestUser(t, db, "bob_m47_vis", "developer")
 	_, adminToken := createTestUser(t, db, "admin_m47_vis", config.AdminRole)
 
-	grp := models.ArchProcessGroup{Code: "GRP_M47_VIS", Name: "M47 可见性进程组"}
+	tree, _ := testutil.SeedDefaultPool(t, db, "M47_VIS")
+	pid := tree.Product.ID
+	_ = testutil.PublishDefaultVersion(t, db, pid, "")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "m47_vis_order", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"order.proto": `syntax = "proto3"; package dophi.order.v1; message Req {} message Rsp {} service OrderService { rpc CreateOrder (Req) returns (Rsp); }`,
+	}, true, false, ""); err != nil {
+		t.Fatalf("compileTestProtoSchemaForProduct failed: %v", err)
+	}
+
+	grp := models.ArchProcessGroup{ProductID: pid, Code: "GRP_M47_VIS", Name: "M47 可见性进程组"}
 	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("创建进程组失败: %v", err)
 	}
-	archA := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_M47_A", Name: "进程 A", DefaultListenPort: 19101}
-	archB := models.ArchProcess{GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_M47_B", Name: "进程 B", DefaultListenPort: 19102}
+	archA := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_M47_A", Name: "进程 A", DefaultListenPort: 19101}
+	archB := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_M47_B", Name: "进程 B", DefaultListenPort: 19102}
 	if err := db.Create(&archA).Error; err != nil {
 		t.Fatalf("创建进程 A 失败: %v", err)
 	}
@@ -37,6 +47,7 @@ func TestReplayVisibility_CIGateReadOnlyForNonAdmin_CancelRediff403(t *testing.T
 	}
 
 	agent := models.Agent{
+		ProductID: pid,
 		Name:      "Agent-M47-Shared",
 		Endpoint:  "http://127.0.0.1:19190",
 		Scope:     models.ScopeShared,
@@ -47,13 +58,41 @@ func TestReplayVisibility_CIGateReadOnlyForNonAdmin_CancelRediff403(t *testing.T
 		t.Fatalf("创建 Agent 失败: %v", err)
 	}
 
+	gs := models.GoldenSuite{
+		ProductID:     pid,
+		Code:          "GS_M47_VIS",
+		Name:          "M47 黄金套件",
+		ArchProcessID: archA.ID,
+		Status:        models.GoldenSuiteStatusActive,
+		ItemCount:     1,
+	}
+	if err := db.Create(&gs).Error; err != nil {
+		t.Fatalf("创建 GoldenSuite 失败: %v", err)
+	}
+	reqPkt := buildTestCrosReqFrame(1, crosrpc.ReqTypeSync, "dophi.order.v1.OrderService", "CreateOrder", nil)
+	rspPkt := buildTestCrosRspFrame(1, crosrpc.MsgTypeRsp, 1, 0, "dophi.order.v1.OrderService", "CreateOrder", nil)
+	gsItem := models.GoldenSuiteItem{
+		SuiteID:      gs.ID,
+		OrderNo:      1,
+		Name:         "CreateOrderCase",
+		ServiceName:  "dophi.order.v1.OrderService",
+		Operation:    "CreateOrder",
+		RawReqPacket: reqPkt,
+		RawRspPacket: rspPkt,
+	}
+	if err := db.Create(&gsItem).Error; err != nil {
+		t.Fatalf("创建 GoldenSuiteItem 失败: %v", err)
+	}
+
 	ciTask := models.ReplayTask{
+		ProductID:         pid,
 		TaskNo:            "REP_M47_CI_01",
 		Name:              "CI 门禁回归流水",
 		TriggerSource:     models.TriggerSourceCIGate,
 		OwnerID:           0, // CI Token 触发无个人 Owner
 		ArchProcessID:     archA.ID,
 		AgentID:           agent.ID,
+		GoldenSuiteID:     &gs.ID,
 		SelectedRecordIDs: datatypes.JSON(`[]`),
 		ExtraIgnorePaths:  datatypes.JSON(`[]`),
 		LifecycleState:    "COMPLETED",
@@ -67,19 +106,22 @@ func TestReplayVisibility_CIGateReadOnlyForNonAdmin_CancelRediff403(t *testing.T
 		t.Fatalf("创建 CI_GATE 任务失败: %v", err)
 	}
 	ciItem := models.ReplayItem{
-		TaskID:       ciTask.ID,
-		SeqNo:        1,
-		ServiceName:  "dophi.order.v1.OrderService",
-		Operation:    "CreateOrder",
-		ResultStatus: models.ReplayResultFailed,
-		FailedLayer:  2,
-		ErrorMessage: "字段突变",
+		TaskID:          ciTask.ID,
+		SeqNo:           1,
+		SuiteItemID:     &gsItem.ID,
+		ServiceName:     "dophi.order.v1.OrderService",
+		Operation:       "CreateOrder",
+		RawActualPacket: rspPkt,
+		ResultStatus:    models.ReplayResultFailed,
+		FailedLayer:     2,
+		ErrorMessage:    "字段突变",
 	}
 	if err := db.Create(&ciItem).Error; err != nil {
 		t.Fatalf("创建 CI_GATE 条目失败: %v", err)
 	}
 
 	bobPrivateTask := models.ReplayTask{
+		ProductID:         pid,
 		TaskNo:            "REP_M47_BOB_01",
 		Name:              "Bob 手动调试重放",
 		TriggerSource:     models.TriggerSourceManual,
@@ -99,6 +141,7 @@ func TestReplayVisibility_CIGateReadOnlyForNonAdmin_CancelRediff403(t *testing.T
 	}
 
 	aliceOwnTask := models.ReplayTask{
+		ProductID:         pid,
 		TaskNo:            "REP_M47_ALICE_01",
 		Name:              "Alice 自己的回归",
 		TriggerSource:     models.TriggerSourceManual,

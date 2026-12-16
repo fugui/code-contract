@@ -862,10 +862,16 @@ func (r *MRGateRunner) syncAndPublishMergedBundle(
 	versionTag := fmt.Sprintf("mr-%d-%s", run.MRIID, shortSHA(run.HeadCommitSHA))
 	touchedVerIDs := make([]uint64, 0, len(paths))
 
+	var lockPID uint
+	if repo.ProductID != nil {
+		lockPID = *repo.ProductID
+	}
 	lk, lErr := AcquirePipelineLockWithTimeout(ctx, r.db, PipelineLockHolder{
-		JobType: "MR_MERGE",
-		JobID:   repo.ID,
-		Holder:  strings.TrimSpace(run.AuthorUsername),
+		ProductID: lockPID,
+		VersionID: repo.VersionID,
+		JobType:   "MR_MERGE",
+		JobID:     repo.ID,
+		Holder:    strings.TrimSpace(run.AuthorUsername),
 	}, 10*time.Minute)
 	if lErr != nil {
 		log.Printf("[mr-gate] MAIN_MERGE 获取流水线锁失败: %v", lErr)
@@ -944,15 +950,7 @@ func (r *MRGateRunner) syncAndPublishMergedBundle(
 				continue
 			}
 
-			var maxVer int
-			if err := tx.Model(&models.ProtoFileVersion{}).Where("proto_file_id = ?", cur.ID).
-				Select("COALESCE(MAX(version), 0)").Scan(&maxVer).Error; err != nil {
-				return err
-			}
-			nextVer := maxVer + 1
-			ver := models.ProtoFileVersion{
-				ProtoFileID:   cur.ID,
-				Version:       nextVer,
+			ver, nextVer, err := upsertCurrentProtoFileVersion(tx, cur, models.ProtoFileVersion{
 				VersionTag:    versionTag,
 				SourceType:    models.ProtoSourceGitMRAuto,
 				CommitSHA:     run.HeadCommitSHA,
@@ -963,8 +961,8 @@ func (r *MRGateRunner) syncAndPublishMergedBundle(
 				ContentSHA256: shaHex,
 				LineCount:     lineCnt,
 				CommittedAt:   now,
-			}
-			if err := tx.Create(&ver).Error; err != nil {
+			})
+			if err != nil {
 				return err
 			}
 			if err := tx.Model(cur).Updates(map[string]any{

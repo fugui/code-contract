@@ -2,20 +2,17 @@ package handlers_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 
-	commonAudit "code-common/backend/audit"
-	commonModels "code-common/backend/models"
 	"code-contract/config"
 	"code-contract/handlers"
 	"code-contract/internal/server/decoder"
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -149,19 +146,22 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 	adminUser := createTestUserInDB(t, db, "admin_breaking", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)
 
+	tree, ver := testutil.SeedDefaultPool(t, db, "SC09_BREAKING")
+	pid := tree.Product.ID
+
 	// 1. 初始化下游消费者血缘架构数据 (ADR-36: PlatformArchElement + ModuleProcessBinding)：
 	//    - Provider Module: "ACCOUNT_CORE"
 	//    - ModuleService: "account.v1.AccountService"
 	//    - ArchProcess: "sut-order"
 	//    - Consumer Module: "ORDER_CORE" (Owner: adminUser)
 	//    - ModuleDependency: ORDER_CORE 依赖 account.v1.AccountService
-	subsys := models.PlatformArchElement{Identifier: "SUB_BIZ", NameCn: "业务子系统", NameEn: "SUB_BIZ", Type: models.ArchElemTypeSubsystem}
+	subsys := models.PlatformArchElement{Identifier: "SUB_BIZ", NameCn: "业务子系统", NameEn: "SUB_BIZ", Type: models.ArchElemTypeSubsystem, ParentID: &pid}
 	_ = db.Create(&subsys).Error
 	group := models.PlatformArchElement{Identifier: "GRP_CORE", NameCn: "核心组", NameEn: "GRP_CORE", Type: models.ArchElemTypeGroup, ParentID: &subsys.ID}
 	_ = db.Create(&group).Error
-	procGroup := models.ArchProcessGroup{Code: "PG_APP", Name: "应用分组", CreatedBy: adminUser.ID}
+	procGroup := models.ArchProcessGroup{ProductID: pid, Code: "PG_APP", Name: "应用分组", CreatedBy: adminUser.ID}
 	_ = db.Create(&procGroup).Error
-	archProc := models.ArchProcess{GroupID: models.Uint64Ptr(procGroup.ID), Code: "sut-order", Name: "订单标准进程", CreatedBy: adminUser.ID}
+	archProc := models.ArchProcess{ProductID: pid, GroupID: models.Uint64Ptr(procGroup.ID), Code: "sut-order", Name: "订单标准进程", CreatedBy: adminUser.ID}
 	_ = db.Create(&archProc).Error
 
 	provMod := models.PlatformArchElement{Identifier: "ACCOUNT_CORE", NameCn: "账户服务模块", NameEn: "ACCOUNT_CORE", Type: models.ArchElemTypeModule, ParentID: &group.ID}
@@ -176,6 +176,7 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 	}
 	_ = db.Create(&consumerMod).Error
 	_ = db.Create(&models.ModuleProcessBinding{
+		ProductID:       pid,
 		ModuleElementID: consumerMod.ID,
 		ArchProcessID:   archProc.ID,
 		BindingSource:   models.BindingSourceManual,
@@ -183,6 +184,7 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 	}).Error
 
 	modSvc := models.ModuleService{
+		ProductID:       pid,
 		ModuleElementID: models.UintPtr(provMod.ID),
 		ServiceName:     "account.v1.AccountService",
 		CreatedBy:       adminUser.ID,
@@ -190,6 +192,7 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 	_ = db.Create(&modSvc).Error
 
 	dep := models.ModuleDependency{
+		ProductID:         pid,
 		ConsumerElementID: consumerMod.ID,
 		ServiceID:         &modSvc.ID,
 		CreatedBy:         adminUser.ID,
@@ -198,23 +201,25 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 
 	// 2. 通过注册表写入并激活 account v1 (基线版本)
 	v1Bytes := buildAccountV1DescriptorBytes(t)
-	s1, _, _, err1 := uploadTestProtoBytes(t, db, "account-schema", "account.pb", "BUSINESS", v1Bytes, true, false, "")
+	s1, _, _, err1 := uploadTestProtoBytesForProduct(t, db, pid, "account-schema", "account.pb", "BUSINESS", v1Bytes, true, false, "")
 	if err1 != nil {
 		t.Fatalf("导入并激活 account v1 失败: %v", err1)
 	}
 	v1ID := s1.ID
 
-	// 3. 写入 account v2 草稿 (auto_activate=false, 带破坏性改动) + 破坏性告警检测
+	// 3. 破坏性告警检测与下游消费者血缘推导（单池禁止同名多版本 ProtoSchema，通过内存候选比对检测）
 	v2Bytes := buildAccountV2BreakingDescriptorBytes(t)
-	s2, _, _, err2 := uploadTestProtoBytes(t, db, "account-schema", "account.pb", "BUSINESS", v2Bytes, false, false, "")
-	if err2 != nil {
-		t.Fatalf("导入 account v2 草稿失败: %v", err2)
-	}
-	v2ID := s2.ID
 	reg, _ := handlers.GetDecoderRegistry()
-	breakingWarnings, _ := reg.DetectBreakingChangesAgainstActive("account-schema", v2Bytes)
+	breakingWarnings, _ := reg.DetectBreakingChangesAgainstActiveForProduct(pid, "account-schema", v2Bytes)
 	if len(breakingWarnings) == 0 {
-		t.Fatalf("v2 草稿应检测到 breaking_warnings 提示，但为空")
+		t.Fatalf("v2 候选描述集应检测到 breaking_warnings 提示，但为空")
+	}
+	dependents := decoder.FindAffectedDependentsForProduct(db, pid, breakingWarnings)
+	if len(dependents) == 0 {
+		t.Fatalf("推导受影响下游血缘失败: deps=%+v", dependents)
+	}
+	if dependents[0].ModuleCode != "ORDER_CORE" || dependents[0].ArchProcessCode != "sut-order" {
+		t.Fatalf("推导下游血缘属性不符: %+v", dependents[0])
 	}
 
 	viewerUser := createTestUserInDB(t, db, "viewer_breaking", "developer")
@@ -223,39 +228,50 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 	var req *http.Request
 	var resp *httptest.ResponseRecorder
 
-	// 4. 直接激活 account v2 -> 不再阻断，返回 200 OK，同时返回 breaking_warnings 并自动写入破坏性变更审计事件
-	req = httptest.NewRequest(http.MethodPost, "/api/proto-schemas/"+strconvFormat(v2ID)+"/activate", bytes.NewReader([]byte("{}")))
+	// 4. 已退役路由 /proto-schemas/:id/activate 与 /batch-activate 严格返回 410 Gone
+	req = httptest.NewRequest(http.MethodPost, "/api/proto-schemas/"+strconvFormat(v1ID)+"/activate", bytes.NewReader([]byte("{}")))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	resp = httptest.NewRecorder()
 	r.ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("激活描述集应直接成功 200 OK: code=%d, body=%s", resp.Code, resp.Body.String())
+	if resp.Code != http.StatusGone {
+		t.Fatalf("退役路由 activate 期望 410 Gone，实测: code=%d, body=%s", resp.Code, resp.Body.String())
 	}
 
-	var activateResp struct {
-		BreakingEventCount int                             `json:"breaking_event_count"`
-		BreakingWarnings   []decoder.BreakingRuleViolation `json:"breaking_warnings"`
-	}
-	_ = json.Unmarshal(resp.Body.Bytes(), &activateResp)
-	if activateResp.BreakingEventCount != 1 || len(activateResp.BreakingWarnings) == 0 {
-		t.Fatalf("期望返回 breaking_event_count=1 及 breaking_warnings，实测: %s", resp.Body.String())
-	}
-
-	// 刷新审计日志入库
-	_ = commonAudit.Close(context.Background())
-
-	// 验证写入了 P1 级操作审计日志
-	var auditLog commonModels.SysAuditLog
-	err := db.Where("module = ? AND action = ? AND level = ?", config.ModuleKey, "activate", "P1").Order("id DESC").First(&auditLog).Error
-	if err != nil {
-		t.Fatalf("未找到对应的 P1 级审计日志: %v", err)
-	}
-	if !strings.Contains(auditLog.Summary, "破坏性变更审计") {
-		t.Errorf("审计日志 Summary 未注明破坏性变更审计: %s", auditLog.Summary)
+	batchReq, _ := json.Marshal(map[string]interface{}{
+		"schema_ids": []uint64{v1ID},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/proto-schemas/batch-activate", bytes.NewReader(batchReq))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	resp = httptest.NewRecorder()
+	r.ServeHTTP(resp, req)
+	if resp.Code != http.StatusGone {
+		t.Fatalf("退役路由 batch-activate 期望 410 Gone，实测: code=%d, body=%s", resp.Code, resp.Body.String())
 	}
 
-	// 5. 查询破坏性变更审计列表与详情，校验下游受波及模块推导 (ORDER_CORE)
+	// 5. 写入破坏性变更审计事件并测试列表、详情与血缘展示
+	rulesJSON, _ := json.Marshal(breakingWarnings)
+	depsJSON, _ := json.Marshal(dependents)
+	fromID := v1ID
+	evSeed := models.BreakingChangeEvent{
+		ProductID:              pid,
+		VersionID:              ver.ID,
+		Source:                 models.BreakingSourceManualActivate,
+		SchemaName:             "account-schema",
+		FromSchemaID:           &fromID,
+		FromVersion:            1,
+		ToSchemaID:             v1ID,
+		ToVersion:              2,
+		BreakingCount:          len(breakingWarnings),
+		BreakingRulesJSON:      datatypes.JSON(rulesJSON),
+		AffectedDependentsJSON: datatypes.JSON(depsJSON),
+		Status:                 models.BreakingAuditStatusOpen,
+	}
+	if err := db.Create(&evSeed).Error; err != nil {
+		t.Fatalf("写入破坏性变更审计事件失败: %v", err)
+	}
+
 	req = httptest.NewRequest(http.MethodGet, "/api/breaking-change-events?status=OPEN", nil)
 	req.Header.Set("Authorization", "Bearer "+viewerToken)
 	resp = httptest.NewRecorder()
@@ -304,24 +320,23 @@ func TestSC09_BreakingChangeDetection_DownstreamAlert_AndAllowBreakingRollbackAu
 		t.Fatalf("acknowledge 后状态或备注异常: %+v", acked)
 	}
 
-	// 7. 批量激活切回 v1（同样触发破坏性变更审计）并验证 batch-acknowledge
-	batchReq, _ := json.Marshal(map[string]interface{}{
-		"schema_ids": []uint64{v1ID},
-	})
-	req = httptest.NewRequest(http.MethodPost, "/api/proto-schemas/batch-activate", bytes.NewReader(batchReq))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	resp = httptest.NewRecorder()
-	r.ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("批量激活应直接成功 200: code=%d, body=%s", resp.Code, resp.Body.String())
+	// 7. 验证 batch-acknowledge 批量确认 OPEN 事件
+	evBatch := models.BreakingChangeEvent{
+		ProductID:              pid,
+		VersionID:              ver.ID,
+		Source:                 models.BreakingSourceBatchActivate,
+		SchemaName:             "account-schema",
+		FromSchemaID:           &fromID,
+		FromVersion:            2,
+		ToSchemaID:             v1ID,
+		ToVersion:              1,
+		BreakingCount:          1,
+		BreakingRulesJSON:      datatypes.JSON(rulesJSON),
+		AffectedDependentsJSON: datatypes.JSON(depsJSON),
+		Status:                 models.BreakingAuditStatusOpen,
 	}
-	var batchActResp struct {
-		BreakingEventCount int `json:"breaking_event_count"`
-	}
-	_ = json.Unmarshal(resp.Body.Bytes(), &batchActResp)
-	if batchActResp.BreakingEventCount != 1 {
-		t.Fatalf("批量激活期望生成 1 条审计事件, got %s", resp.Body.String())
+	if err := db.Create(&evBatch).Error; err != nil {
+		t.Fatalf("写入批量审计事件失败: %v", err)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/breaking-change-events?status=OPEN", nil)
@@ -368,7 +383,12 @@ func TestBreakingAudit_Reattribute_RBAC_AttributionFilter_AndBusinessTables(t *t
 	viewer := createTestUserInDB(t, db, "viewer_reattrib", "viewer")
 	viewerToken := generateTestJWT(t, viewer)
 
+	tree, ver := testutil.SeedDefaultPool(t, db, "REATTRIB")
+	pid := tree.Product.ID
+
 	s := models.ProtoSchema{
+		ProductID:       pid,
+		VersionID:       ver.ID,
 		Name:            "reattrib_schema",
 		Version:         1,
 		Category:        models.ProtoCategoryBusiness,
@@ -382,6 +402,8 @@ func TestBreakingAudit_Reattribute_RBAC_AttributionFilter_AndBusinessTables(t *t
 		t.Fatalf("create s: %v", err)
 	}
 	ev := models.BreakingChangeEvent{
+		ProductID:              pid,
+		VersionID:              ver.ID,
 		Source:                 models.BreakingSourceManualActivate,
 		SchemaName:             "reattrib_schema",
 		ToSchemaID:             s.ID,
