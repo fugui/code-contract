@@ -1,0 +1,158 @@
+package transport_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"sync/atomic"
+	"testing"
+
+	"code-contract/pkg/agentproto"
+	"code-contract/pkg/ebpf"
+	"code-contract/pkg/transport"
+)
+
+type fakeCloser struct {
+	closed atomic.Int32
+}
+
+func (f *fakeCloser) Close() error {
+	f.closed.Add(1)
+	return nil
+}
+
+func TestDecodeDataWithTrace_MatchesSpikeWireLayout(t *testing.T) {
+	// 对齐 ADR-42 附录 A.3: 0A 10 <16B rawData> 10 34 18 02 20 01
+	raw16 := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	wire := append([]byte{0x0a, 0x10}, raw16...)
+	wire = append(wire, 0x10, 0x34, 0x18, 0x02, 0x20, 0x01)
+
+	decoded, err := transport.DecodeDataWithTrace(wire)
+	if err != nil {
+		t.Fatalf("DecodeDataWithTrace failed: %v", err)
+	}
+	if !bytes.Equal(decoded.RawData, raw16) {
+		t.Fatalf("RawData mismatch: %x != %x", decoded.RawData, raw16)
+	}
+	if decoded.TraceID != 0x34 || decoded.SpanID != 2 || decoded.FatherSpanID != 1 {
+		t.Fatalf("trace ids mismatch: %+v", decoded)
+	}
+}
+
+func TestPubsubCaptureController_ArmedZeroAttach_CaptureAndFiveExitCleanup(t *testing.T) {
+	attachCount := 0
+	var closers []*fakeCloser
+
+	ctrl := transport.NewPubsubCaptureController(transport.PubsubCaptureConfig{
+		AttachHook: func(pid uint32, topics []string) (io.Closer, error) {
+			attachCount++
+			c := &fakeCloser{}
+			closers = append(closers, c)
+			return c, nil
+		},
+		ProbeCheckHook: func() (bool, string) {
+			return true, "ok"
+		},
+	})
+
+	// ARMED 期零 uprobe 挂载
+	if ctrl.ActiveLinkCount() != 0 {
+		t.Fatalf("ARMED phase must have 0 uprobe links, got %d", ctrl.ActiveLinkCount())
+	}
+	ready, _ := ctrl.ProbeReady()
+	if !ready {
+		t.Fatalf("expected probe_ready=true")
+	}
+
+	var received [][]byte
+	sink := transport.FrameSinkFunc(func(h agentproto.EnvelopeHeader, payload []byte) error {
+		received = append(received, agentproto.MarshalEnvelope(h, payload))
+		return nil
+	})
+
+	// CAPTURING 期间仅针对目标 PID + 白名单 topic 挂载
+	if err := ctrl.StartCapture(context.Background(), 101, []uint64{10}, []uint32{11697}, []string{"MSC_PARA_EVENT", "ESC_PARA_EVENT"}, sink); err != nil {
+		t.Fatalf("StartCapture failed: %v", err)
+	}
+	if attachCount != 1 || ctrl.ActiveLinkCount() != 1 {
+		t.Fatalf("expected 1 active link in CAPTURING, attach=%d active=%d", attachCount, ctrl.ActiveLinkCount())
+	}
+
+	// 模拟收到一条 pubsub ringbuf 事件并上行封装为 0x09 信封
+	raw16 := []byte{0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x42, 0x0f, 0x00, 0, 0, 0, 0}
+	wire := append([]byte{0x0a, 0x10}, raw16...)
+	wire = append(wire, 0x10, 0x34, 0x18, 0x02, 0x20, 0x01)
+	ctrl.HandleRawEvent(ebpf.PubsubUprobeEvent{
+		SessionID:   101,
+		ProcessID:   10,
+		TimestampNs: 999999,
+		PID:         11697,
+		TID:         11698,
+		UID:         1006,
+		OrigLen:     uint32(len(wire)),
+		Topic:       "MSC_PARA_EVENT",
+		Data:        wire,
+	})
+	if len(received) != 1 {
+		t.Fatalf("expected 1 emitted 0x09 envelope, got %d", len(received))
+	}
+	hdr, payload, err := agentproto.UnmarshalEnvelope(received[0])
+	if err != nil {
+		t.Fatalf("UnmarshalEnvelope failed: %v", err)
+	}
+	if hdr.EventType != agentproto.EventContractEvent || hdr.SessionOrTaskID != 101 {
+		t.Fatalf("unexpected envelope header: %+v", hdr)
+	}
+	ce, err := agentproto.DecodeContractEventPayload(payload)
+	if err != nil || ce.Topic != "MSC_PARA_EVENT" || ce.Side != "PUB" || ce.TraceID != 0x34 {
+		t.Fatalf("unexpected decoded contract event: %+v, err=%v", ce, err)
+	}
+
+	// 非白名单 topic 在 Go 兜底层也应被过滤
+	ctrl.HandleRawEvent(ebpf.PubsubUprobeEvent{
+		SessionID: 101,
+		Topic:     "UNRELATED_TOPIC",
+		Data:      wire,
+	})
+	if len(received) != 1 {
+		t.Fatalf("expected non-whitelisted topic to be filtered")
+	}
+
+	// 五出口幂等清理：多次调用 StopCapture / Purge 不会 panic 且链接归零
+	if err := ctrl.StopCapture(context.Background()); err != nil {
+		t.Fatalf("first StopCapture failed: %v", err)
+	}
+	if err := ctrl.StopCapture(context.Background()); err != nil {
+		t.Fatalf("second StopCapture should be idempotent: %v", err)
+	}
+	if err := ctrl.Purge(); err != nil {
+		t.Fatalf("Purge should be idempotent: %v", err)
+	}
+	if ctrl.ActiveLinkCount() != 0 || closers[0].closed.Load() != 1 {
+		t.Fatalf("expected idempotent single close and 0 active links, active=%d closed=%d", ctrl.ActiveLinkCount(), closers[0].closed.Load())
+	}
+}
+
+func TestPubsubCaptureController_DegradesGracefullyWhenSymbolMissing(t *testing.T) {
+	ctrl := transport.NewPubsubCaptureController(transport.PubsubCaptureConfig{
+		AttachHook: func(pid uint32, topics []string) (io.Closer, error) {
+			return nil, transport.ErrSymbolNotFound
+		},
+		ProbeCheckHook: func() (bool, string) {
+			return false, "PUBSUB_ProduceDataOneWay symbol missing"
+		},
+	})
+	ready, detail := ctrl.ProbeReady()
+	if ready || detail == "" {
+		t.Fatalf("expected probe_ready=false with detail, got ready=%v detail=%q", ready, detail)
+	}
+	// StartCapture 缺失符号时应显式降级置 probe_ready=false，但不返回阻塞性致命错误
+	if err := ctrl.StartCapture(context.Background(), 101, []uint64{10}, []uint32{11697}, []string{"MSC_PARA_EVENT"}, nil); err != nil && !errors.Is(err, transport.ErrSymbolNotFound) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	readyAfter, _ := ctrl.ProbeReady()
+	if readyAfter {
+		t.Fatalf("expected probe_ready=false after attach symbol failure")
+	}
+}

@@ -181,8 +181,12 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 		if _, ok := bizSet[rpcTable]; !ok {
 			t.Fatalf("BusinessTableNames must include partitioned table %q", rpcTable)
 		}
+		eventTable := (ContractEventRecord{}).TableName()
+		if _, ok := bizSet[eventTable]; !ok {
+			t.Fatalf("BusinessTableNames must include partitioned table %q", eventTable)
+		}
 		for name := range bizSet {
-			if name == rpcTable {
+			if name == rpcTable || name == eventTable {
 				continue
 			}
 			if _, ok := ownSet[name]; !ok {
@@ -194,12 +198,12 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 	t.Run("OwnModels_ExactADR41TableCount_NoDeprecatedTables", func(t *testing.T) {
 		own := OwnModels()
 		biz := BusinessTableNames()
-		// 51 OwnModels (含 ModuleSetting 与 InfraMockFixture) + 1 分区表 (contract_rpc_records) = 52 张自有表
-		if len(own) != 51 {
-			t.Fatalf("expected 51 OwnModels (total 52 tables with RpcRecord), got %d", len(own))
+		// 52 OwnModels (含 ModuleSetting, InfraMockFixture, ContractEventBinding) + 2 分区表 (contract_rpc_records, contract_event_records) = 54 张自有表
+		if len(own) != 52 {
+			t.Fatalf("expected 52 OwnModels (total 54 tables with partitioned tables), got %d", len(own))
 		}
-		if len(biz) != 51 {
-			t.Fatalf("expected 51 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
+		if len(biz) != 53 {
+			t.Fatalf("expected 53 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
 		}
 		deprecated := map[string]bool{
 			config.TablePrefix + "subsystems":        true,
@@ -249,6 +253,7 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 			GoldenSuite{}, CIGateRun{}, CheckReport{}, MRCheckRun{},
 			Notification{}, AttributionJob{}, ProductCIToken{},
 			RemediationPlan{}, ProductRemediationToken{}, InfraMockFixture{},
+			ContractEventBinding{}, ContractEventRecord{},
 		}
 		for _, m := range cClassModels {
 			typ := reflect.TypeOf(m)

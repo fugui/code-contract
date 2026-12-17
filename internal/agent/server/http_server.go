@@ -77,6 +77,8 @@ type AgentServer struct {
 	activeCSGSim      *csg.SimController
 	activeDone        chan struct{}
 	transportRegistry *transport.Registry
+	pubsubCtrl        *transport.PubsubCaptureController
+	syncMonitorsFn    func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error)
 	noiseFilterMu     sync.RWMutex
 	noiseFilter       *sessionNoiseFilter
 }
@@ -197,6 +199,11 @@ func NewAgentServer(cfg AgentServerConfig) (*AgentServer, error) {
 		Verbose:       s.cfg.Verbose,
 	})
 	_ = s.transportRegistry.Register(s.drtDriver)
+	s.pubsubCtrl = transport.NewPubsubCaptureController(transport.PubsubCaptureConfig{
+		ProcRoot: s.cfg.ProcRoot,
+		RootPath: s.cfg.RootPath,
+		EbpfMgr:  s.ebpfMgr,
+	})
 
 	return s, nil
 }
@@ -316,6 +323,9 @@ func (s *AgentServer) PurgeAll() {
 	if s.transportRegistry != nil {
 		_ = s.transportRegistry.ResetAll()
 	}
+	if s.pubsubCtrl != nil {
+		_ = s.pubsubCtrl.Purge()
+	}
 	if s.replayExec != nil && s.activeRefID > 0 {
 		s.replayExec.Cancel(s.activeRefID)
 	}
@@ -354,6 +364,9 @@ func (s *AgentServer) releaseStaleLease() {
 		}
 		if s.transportRegistry != nil {
 			_ = s.transportRegistry.StopCapture(context.Background(), refID)
+		}
+		if s.pubsubCtrl != nil {
+			_ = s.pubsubCtrl.StopCapture(context.Background())
 		}
 	case "REPLAY":
 		if s.replayExec != nil && refID > 0 {
@@ -521,6 +534,17 @@ func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
 	if s.transportRegistry != nil {
 		transDrivers = s.transportRegistry.Capabilities()
 	}
+	var contractEventCap *agentproto.ContractEventCapability
+	if s.pubsubCtrl != nil {
+		probeReady, probeDetail := s.pubsubCtrl.ProbeReady()
+		contractEventCap = &agentproto.ContractEventCapability{
+			Supported:   true,
+			ProbeReady:  probeReady,
+			InjectReady: false,
+			MountPoints: []string{agentproto.PubsubMountPointProduceOneWay},
+			Detail:      probeDetail,
+		}
+	}
 
 	resp := agentproto.HandshakeResp{
 		AgentVersion:      s.cfg.AgentVersion,
@@ -540,6 +564,7 @@ func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
 		TransportDrivers:  transDrivers,
 		HasProcessDrift:   len(driftedIDs) > 0,
 		DriftedProcessIDs: driftedIDs,
+		ContractEvent:     contractEventCap,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -625,7 +650,11 @@ func (s *AgentServer) handleSyncMonitors(w http.ResponseWriter, r *http.Request)
 	s.setNoiseFilter(req.ExcludeRules)
 
 	enrichedSpecs := s.enrichSpecsWithCSGAddr(req.Processes)
-	diags, err := s.ebpfMgr.SyncMonitors(req.SessionID, enrichedSpecs)
+	syncFn := s.ebpfMgr.SyncMonitors
+	if s.syncMonitorsFn != nil {
+		syncFn = s.syncMonitorsFn
+	}
+	diags, err := syncFn(req.SessionID, enrichedSpecs)
 	if err != nil {
 		log.Printf("[Agent] [❌ 下发监控失败 (HTTP 503)]: %v (SessionID=%d)", err, req.SessionID)
 		http.Error(w, fmt.Sprintf("下发监控失败: %v", err), http.StatusServiceUnavailable)
@@ -671,6 +700,19 @@ func (s *AgentServer) handleSyncMonitors(w http.ResponseWriter, r *http.Request)
 			Sink:            sink,
 		}); capErr != nil {
 			s.logf("[Agent] [⚠️ transportRegistry.StartCapture 警告]: SessionID=%d, err=%v", req.SessionID, capErr)
+		}
+	}
+
+	if s.pubsubCtrl != nil {
+		eventTopics, eventProcIDs, eventPIDs := collectPubsubCaptureTargets(req, diags)
+		if len(eventTopics) > 0 && len(eventPIDs) > 0 {
+			eventSink := transport.FrameSinkFunc(func(h agentproto.EnvelopeHeader, payload []byte) error {
+				s.buffer.Push(agentproto.MarshalEnvelope(h, payload))
+				return nil
+			})
+			if pubErr := s.pubsubCtrl.StartCapture(r.Context(), req.SessionID, eventProcIDs, eventPIDs, eventTopics, eventSink); pubErr != nil {
+				s.logf("[Agent] [⚠️ pubsubCtrl.StartCapture 降级]: SessionID=%d, err=%v", req.SessionID, pubErr)
+			}
 		}
 	}
 
@@ -785,6 +827,9 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 	}
 	if s.transportRegistry != nil {
 		_ = s.transportRegistry.StopCapture(r.Context(), oldRefID)
+	}
+	if s.pubsubCtrl != nil {
+		_ = s.pubsubCtrl.StopCapture(r.Context())
 	}
 
 	// 2. 全部尾部帧入队后，释放本地租约并投递 EVENT_SESSION_DRAINED 终结哨兵帧
@@ -1342,6 +1387,60 @@ func (s *AgentServer) captureStatsSnapshot() statsSnapshot {
 	}
 	snap.wsSent = s.wsSentFrames.Load()
 	return snap
+}
+
+func collectPubsubCaptureTargets(req agentproto.SyncMonitorReq, diags []agentproto.ProcessDiagStatus) (topics []string, procIDs []uint64, pids []uint32) {
+	topicSeen := make(map[string]bool)
+	addTopic := func(t string) {
+		trimmed := strings.TrimSpace(t)
+		if trimmed != "" && !topicSeen[trimmed] {
+			topicSeen[trimmed] = true
+			topics = append(topics, trimmed)
+		}
+	}
+	for _, t := range req.EventTopics {
+		addTopic(t)
+	}
+	for _, p := range req.Processes {
+		for _, t := range p.EventTopics {
+			addTopic(t)
+		}
+	}
+	if len(topics) == 0 {
+		return nil, nil, nil
+	}
+
+	pidSeen := make(map[uint32]bool)
+	addPID := func(procID uint64, pid uint32) {
+		if pid == 0 || pidSeen[pid] {
+			return
+		}
+		pidSeen[pid] = true
+		pids = append(pids, pid)
+		procIDs = append(procIDs, procID)
+	}
+	for _, p := range req.EventTargetPIDs {
+		var defaultProcID uint64
+		if len(req.Processes) > 0 {
+			defaultProcID = req.Processes[0].ProcessID
+		}
+		addPID(defaultProcID, p)
+	}
+	for _, d := range diags {
+		if len(d.ResolvedPIDs) > 0 {
+			for _, pid := range d.ResolvedPIDs {
+				addPID(d.ProcessID, pid)
+			}
+		} else if d.ResolvedPID > 0 {
+			addPID(d.ProcessID, d.ResolvedPID)
+		}
+	}
+	for _, p := range req.Processes {
+		for _, pid := range p.TargetPIDs {
+			addPID(p.ProcessID, pid)
+		}
+	}
+	return topics, procIDs, pids
 }
 
 // Ensure unused check

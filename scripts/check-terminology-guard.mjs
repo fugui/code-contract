@@ -40,6 +40,8 @@ const BANNED_PHRASES = [
   '事务分析',
   '事务调用树',
   '事务闭包',
+  '旁路通知',
+  '消息队列',
 ];
 
 function walkFiles(dir, out = []) {

@@ -20,6 +20,8 @@ var DB *gorm.DB
 func BusinessTableNames() []string {
 	return []string{
 		InfraMockFixture{}.TableName(),
+		ContractEventBinding{}.TableName(),
+		ContractEventRecord{}.TableName(),
 		ProductRemediationToken{}.TableName(),
 		RemediationExecution{}.TableName(),
 		RemediationItem{}.TableName(),
@@ -127,6 +129,7 @@ func OwnModels() []interface{} {
 		&RemediationItem{},
 		&RemediationExecution{},
 		&InfraMockFixture{},
+		&ContractEventBinding{},
 	}
 }
 
@@ -188,7 +191,7 @@ func setupWithDB(db *gorm.DB, migrateShared, seedAdmin bool) error {
 		return fmt.Errorf("迁移数据表及契约池索引失败: %w", err)
 	}
 
-	// 2. 初始化 contract_rpc_records 物理分区母表与近期按日分区
+	// 2. 初始化 contract_rpc_records 与 contract_event_records 物理分区母表与近期按日分区
 	pm := &PartitionManager{}
 	if err := pm.EnsureParentTable(db); err != nil {
 		return fmt.Errorf("初始化 RPC 记录分区母表失败: %w", err)
@@ -196,6 +199,13 @@ func setupWithDB(db *gorm.DB, migrateShared, seedAdmin bool) error {
 	now := time.Now()
 	if _, err := pm.EnsurePartitionsRange(db, now.AddDate(0, 0, -1), now.AddDate(0, 0, 7)); err != nil {
 		return fmt.Errorf("预建日常 RPC 记录分区子表失败: %w", err)
+	}
+	epm := &EventPartitionManager{}
+	if err := epm.EnsureParentTable(db); err != nil {
+		return fmt.Errorf("初始化契约事件分区母表失败: %w", err)
+	}
+	if _, err := epm.EnsurePartitionsRange(db, now.AddDate(0, 0, -1), now.AddDate(0, 0, 7)); err != nil {
+		return fmt.Errorf("预建日常契约事件分区子表失败: %w", err)
 	}
 
 	// 3. 显式幂等创建关键业务部分唯一索引与检查约束
@@ -363,6 +373,7 @@ END $$;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_impl ON contract_module_services (contract_id, impl_key) WHERE contract_id IS NOT NULL;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_mod ON contract_module_services (contract_id, module_element_id) WHERE contract_id IS NOT NULL;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_dep_consumer_contract ON contract_module_dependencies (consumer_element_id, contract_id) WHERE contract_id IS NOT NULL;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_eb_ver_topic_op ON contract_event_bindings (product_id, version_id, topic, entry_service_name, entry_operation);`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_schema_kind ON contract_proto_doc_symbols (schema_id, symbol_kind);`,
 		`DROP INDEX IF EXISTS idx_contract_pdoc_fts;`,
 		`DROP INDEX IF EXISTS idx_contract_pdoc_fields_gin;`,

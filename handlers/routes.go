@@ -346,6 +346,8 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/recording-sessions/:id/consistency-report", GetConsistencyReport)
 			prod.GET("/recording-sessions/:id/call-chains", GetRecordingSessionCallChains)
 			prod.GET("/recording-sessions/:id/call-chains/:rootRecordId/sequence", GetRecordingSessionCallChainSequence)
+			prod.GET("/recording-sessions/:id/contract-events", ListRecordingSessionContractEvents)
+			prod.GET("/recording-sessions/:id/contract-events/reconcile", ReconcileRecordingSessionContractEvents)
 
 			// 9. RPC 记录检索与解剖域 (F-03, F-11)
 			prod.GET("/noise-rules", GetNoiseRulesHandler)

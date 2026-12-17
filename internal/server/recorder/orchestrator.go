@@ -67,14 +67,16 @@ type SessionListQuery struct {
 
 // Orchestrator 多进程协同录制中枢编排器
 type Orchestrator struct {
-	db            *gorm.DB
-	assembler     *ExchangeAssembler
-	httpClient    *http.Client
-	timers        sync.Map // sessionID (uint64) -> *time.Timer
-	streamCancels sync.Map // sessionID (uint64) -> context.CancelFunc
-	streamDrains  sync.Map // sessionID (uint64) -> *sessionDrainTracker
-	drainTimeout  time.Duration
-	mu            sync.Mutex
+	db             *gorm.DB
+	assembler      *ExchangeAssembler
+	eventIngestor  *EventIngestor
+	httpClient     *http.Client
+	timers         sync.Map // sessionID (uint64) -> *time.Timer
+	streamCancels  sync.Map // sessionID (uint64) -> context.CancelFunc
+	streamDrains   sync.Map // sessionID (uint64) -> *sessionDrainTracker
+	drainTimeout   time.Duration
+	sessionProdIDs sync.Map // sessionID (uint64) -> uint (productID)
+	mu             sync.Mutex
 }
 
 var errSessionDrained = errors.New("agent stream session drained")
@@ -150,10 +152,11 @@ func NewOrchestrator(db *gorm.DB, assembler *ExchangeAssembler) *Orchestrator {
 		},
 	}
 	return &Orchestrator{
-		db:           db,
-		assembler:    assembler,
-		httpClient:   client,
-		drainTimeout: 2 * time.Second,
+		db:            db,
+		assembler:     assembler,
+		eventIngestor: NewEventIngestor(db),
+		httpClient:    client,
+		drainTimeout:  2 * time.Second,
 	}
 }
 
@@ -334,6 +337,7 @@ func (o *Orchestrator) StartSession(
 	}
 
 	// 5. 并发向所有相关 Agent 下发 /agent/v1/monitors/sync
+	eventTopics, eventTargetPIDs := o.resolveSessionEventTargets(ctx, productID, procs, req.TargetPIDsByProcess)
 	var allDiags []agentproto.ProcessDiagStatus
 	for agtID, agt := range agentMap {
 		var specs []agentproto.ProcessMonitorSpec
@@ -362,9 +366,11 @@ func (o *Orchestrator) StartSession(
 		}
 
 		syncReq := agentproto.SyncMonitorReq{
-			SessionID:    session.ID,
-			Processes:    specs,
-			ExcludeRules: effectiveNoiseRules,
+			SessionID:       session.ID,
+			Processes:       specs,
+			ExcludeRules:    effectiveNoiseRules,
+			EventTopics:     eventTopics,
+			EventTargetPIDs: eventTargetPIDs,
 		}
 		diags, syncErr := o.callAgentSync(ctx, agt, syncReq)
 		if syncErr != nil {
@@ -740,8 +746,9 @@ func (o *Orchestrator) DeleteSession(
 		return errors.New("409 Conflict: 存在依赖该素材的重放任务，无法删除")
 	}
 
-	// 删除关联RPC 记录与会话
+	// 删除关联RPC 记录、契约事件与会话
 	_ = o.db.WithContext(ctx).Where("session_id = ?", sessionID).Delete(&models.RpcRecord{}).Error
+	_ = o.db.WithContext(ctx).Where("session_id = ?", sessionID).Delete(&models.ContractEventRecord{}).Error
 	if err := o.db.WithContext(ctx).Delete(&session).Error; err != nil {
 		return fmt.Errorf("删除录制会话失败: %w", err)
 	}
@@ -1053,6 +1060,116 @@ func (o *Orchestrator) readAgentStream(ctx context.Context, sessionID uint64, ag
 			return errSessionDrained
 		case agentproto.EventCSGObservation:
 			o.handleCSGObservationPayload(sessionID, payload)
+		case agentproto.EventContractEvent:
+			o.handleContractEventPayload(ctx, sessionID, payload)
 		}
+	}
+}
+
+func (o *Orchestrator) resolveSessionEventTargets(
+	ctx context.Context,
+	productID uint,
+	procs []models.Process,
+	explicitPIDs map[uint64][]uint32,
+) (topics []string, pids []uint32) {
+	if o == nil || o.db == nil {
+		return nil, nil
+	}
+	var archIDs []uint64
+	archToPIDs := make(map[uint64][]uint32)
+	var allPIDs []uint32
+	addPID := func(dst *[]uint32, seen map[uint32]bool, pid uint32) {
+		if pid == 0 || seen[pid] {
+			return
+		}
+		seen[pid] = true
+		*dst = append(*dst, pid)
+	}
+	allSeen := make(map[uint32]bool)
+	for _, p := range procs {
+		archIDs = append(archIDs, p.ArchProcessID)
+		pSeen := make(map[uint32]bool)
+		if p.ResolvedPID > 0 {
+			addPID(&allPIDs, allSeen, p.ResolvedPID)
+			pList := archToPIDs[p.ArchProcessID]
+			addPID(&pList, pSeen, p.ResolvedPID)
+			archToPIDs[p.ArchProcessID] = pList
+		}
+		for _, pid := range explicitPIDs[p.ID] {
+			addPID(&allPIDs, allSeen, pid)
+			pList := archToPIDs[p.ArchProcessID]
+			addPID(&pList, pSeen, pid)
+			archToPIDs[p.ArchProcessID] = pList
+		}
+		if len(p.ObservedPIDs) > 0 {
+			var obs []uint32
+			if json.Unmarshal(p.ObservedPIDs, &obs) == nil {
+				for _, pid := range obs {
+					addPID(&allPIDs, allSeen, pid)
+					pList := archToPIDs[p.ArchProcessID]
+					addPID(&pList, pSeen, pid)
+					archToPIDs[p.ArchProcessID] = pList
+				}
+			}
+		}
+	}
+
+	var bindings []models.ContractEventBinding
+	if o.db.Migrator().HasTable(&models.ContractEventBinding{}) {
+		q := o.db.WithContext(ctx).Where("product_id = ? AND enabled = ?", productID, true)
+		if len(archIDs) > 0 {
+			q = q.Where("publisher_process_id IS NULL OR publisher_process_id IN ?", archIDs)
+		}
+		_ = q.Find(&bindings).Error
+	}
+
+	topicSeen := make(map[string]bool)
+	pidSeen := make(map[uint32]bool)
+	if len(bindings) > 0 {
+		for _, b := range bindings {
+			t := strings.TrimSpace(b.Topic)
+			if t != "" && !topicSeen[t] {
+				topicSeen[t] = true
+				topics = append(topics, t)
+			}
+			if b.PublisherProcessID != nil && *b.PublisherProcessID > 0 {
+				for _, pid := range archToPIDs[*b.PublisherProcessID] {
+					addPID(&pids, pidSeen, pid)
+				}
+			} else {
+				for _, pid := range allPIDs {
+					addPID(&pids, pidSeen, pid)
+				}
+			}
+		}
+		return topics, pids
+	}
+
+	// 若尚未显式配置绑定表记录，仍下发 ADR-42 首批默认主题白名单（MSC_PARA_EVENT / ESC_PARA_EVENT）以支撑即时捕获
+	for _, tmpl := range models.DefaultContractEventBindingTemplates() {
+		if !topicSeen[tmpl.Topic] {
+			topicSeen[tmpl.Topic] = true
+			topics = append(topics, tmpl.Topic)
+		}
+	}
+	return topics, allPIDs
+}
+
+func (o *Orchestrator) handleContractEventPayload(ctx context.Context, sessionID uint64, payload []byte) {
+	if o == nil || o.eventIngestor == nil || o.db == nil {
+		return
+	}
+	var prodID uint
+	if val, ok := o.sessionProdIDs.Load(sessionID); ok {
+		prodID = val.(uint)
+	} else {
+		var sess models.RecordingSession
+		if err := o.db.WithContext(ctx).Select("product_id").Where("id = ?", sessionID).First(&sess).Error; err == nil {
+			prodID = sess.ProductID
+			o.sessionProdIDs.Store(sessionID, prodID)
+		}
+	}
+	if err := o.eventIngestor.IngestPayload(ctx, prodID, sessionID, payload); err != nil {
+		log.Printf("[Orchestrator] 契约事件入库失败 (session=%d): %v", sessionID, err)
 	}
 }

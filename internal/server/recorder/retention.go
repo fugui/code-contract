@@ -38,6 +38,12 @@ func (c *RetentionCleaner) CleanExpired(ctx context.Context, retentionDays int) 
 	if err != nil {
 		log.Printf("[RetentionCleaner] 警告: DROP 分区表部分失败: %v", err)
 	}
+	epm := &models.EventPartitionManager{}
+	if droppedEventParts, eErr := epm.PurgeExpiredPartitions(c.db, retentionDays, now); eErr != nil {
+		log.Printf("[RetentionCleaner] 警告: DROP 契约事件分区表部分失败: %v", eErr)
+	} else if len(droppedEventParts) > 0 {
+		droppedPartitions = append(droppedPartitions, droppedEventParts...)
+	}
 
 	// 2. 分批清理过期终态会话及其关联记录
 	cutoff := now.AddDate(0, 0, -retentionDays)

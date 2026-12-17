@@ -1,0 +1,266 @@
+package ebpf
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/ringbuf"
+)
+
+const (
+	// PubsubTopicMaxLen matches PUBSUB_TOPIC_MAX_LEN in pubsub_probe.c.
+	PubsubTopicMaxLen = 64
+	// PubsubMaxPayloadBytes matches PUBSUB_MAX_PAYLOAD in pubsub_probe.c.
+	PubsubMaxPayloadBytes = 4096
+	// PubsubUprobeEventHeaderLen is the fixed header size before Data[4096].
+	PubsubUprobeEventHeaderLen = 112
+)
+
+// PubsubUprobeEvent represents a decoded event from pubsub_ringbuf.
+type PubsubUprobeEvent struct {
+	SessionID   uint64
+	ProcessID   uint64
+	TimestampNs uint64
+	PID         uint32
+	TID         uint32
+	UID         uint32
+	OrigLen     uint32
+	DataLen     uint32
+	Truncated   bool
+	Topic       string
+	Data        []byte
+}
+
+// LoadPubsubProbeSpec loads the embedded pubsub_probe eBPF CollectionSpec without kernel attach.
+func LoadPubsubProbeSpec() (*ebpf.CollectionSpec, error) {
+	return loadPubsub_probe()
+}
+
+// ParsePubsubUprobeEvent decodes a raw pubsub_ringbuf sample into PubsubUprobeEvent.
+func ParsePubsubUprobeEvent(raw []byte) (PubsubUprobeEvent, error) {
+	if len(raw) < PubsubUprobeEventHeaderLen {
+		return PubsubUprobeEvent{}, fmt.Errorf("ebpf: pubsub event buffer too short (%d < %d)", len(raw), PubsubUprobeEventHeaderLen)
+	}
+	dataLen := binary.LittleEndian.Uint32(raw[40:44])
+	if dataLen > PubsubMaxPayloadBytes {
+		dataLen = PubsubMaxPayloadBytes
+	}
+	if len(raw) < PubsubUprobeEventHeaderLen+int(dataLen) {
+		return PubsubUprobeEvent{}, fmt.Errorf("ebpf: pubsub event payload truncated (%d < %d)", len(raw), PubsubUprobeEventHeaderLen+int(dataLen))
+	}
+	topicSlice := raw[48:112]
+	if nul := bytes.IndexByte(topicSlice, 0); nul >= 0 {
+		topicSlice = topicSlice[:nul]
+	}
+	payload := make([]byte, int(dataLen))
+	copy(payload, raw[PubsubUprobeEventHeaderLen:PubsubUprobeEventHeaderLen+int(dataLen)])
+	return PubsubUprobeEvent{
+		SessionID:   binary.LittleEndian.Uint64(raw[0:8]),
+		ProcessID:   binary.LittleEndian.Uint64(raw[8:16]),
+		TimestampNs: binary.LittleEndian.Uint64(raw[16:24]),
+		PID:         binary.LittleEndian.Uint32(raw[24:28]),
+		TID:         binary.LittleEndian.Uint32(raw[28:32]),
+		UID:         binary.LittleEndian.Uint32(raw[32:36]),
+		OrigLen:     binary.LittleEndian.Uint32(raw[36:40]),
+		DataLen:     dataLen,
+		Truncated:   raw[44] != 0,
+		Topic:       string(topicSlice),
+		Data:        payload,
+	}, nil
+}
+
+// PubsubManager manages the standalone pubsub_probe eBPF lifecycle.
+// Strictly adheres to ARMED=0 uprobe mounts and CAPTURING-only attachment + idempotent cleanup.
+type PubsubManager struct {
+	mu       sync.Mutex
+	objs     *pubsub_probeObjects
+	links    []io.Closer
+	rbReader *ringbuf.Reader
+	stopCh   chan struct{}
+	stopped  bool
+}
+
+// NewPubsubManager creates an unattached PubsubManager (zero uprobe mounts).
+func NewPubsubManager() *PubsubManager {
+	return &PubsubManager{}
+}
+
+// ActiveLinkCount returns the number of currently attached uprobe links.
+func (m *PubsubManager) ActiveLinkCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.links)
+}
+
+// PubsubAttachTarget describes a target PID + shared library path + file offset to attach.
+type PubsubAttachTarget struct {
+	SessionID uint64
+	ProcessID uint64
+	PID       uint32
+	SoPath    string
+	Offset    uint64
+}
+
+// StartCapture loads pubsub_probe, registers target PIDs & topic whitelist, attaches uprobes,
+// and consumes pubsub_ringbuf until StopCapture/Purge is called.
+func (m *PubsubManager) StartCapture(
+	targets []PubsubAttachTarget,
+	topics []string,
+	onEvent func(PubsubUprobeEvent),
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.cleanupLocked()
+	if len(targets) == 0 || len(topics) == 0 {
+		return nil
+	}
+
+	objs := &pubsub_probeObjects{}
+	if err := loadPubsub_probeObjects(objs, nil); err != nil {
+		return fmt.Errorf("loadPubsub_probeObjects failed: %w", err)
+	}
+
+	for _, t := range targets {
+		if t.PID == 0 {
+			continue
+		}
+		val := pubsub_probePubsubTargetProc{
+			SessionId: t.SessionID,
+			ProcessId: t.ProcessID,
+		}
+		if err := objs.PubsubTargetPidsMap.Put(t.PID, val); err != nil {
+			_ = objs.Close()
+			return fmt.Errorf("update pubsub_target_pids_map for pid %d failed: %w", t.PID, err)
+		}
+	}
+
+	for _, topic := range topics {
+		if topic == "" {
+			continue
+		}
+		var key pubsub_probePubsubTopicKey
+		for i := 0; i < len(topic) && i < PubsubTopicMaxLen-1; i++ {
+			key.Topic[i] = int8(topic[i])
+		}
+		if err := objs.PubsubTopicWhitelistMap.Put(key, uint8(1)); err != nil {
+			_ = objs.Close()
+			return fmt.Errorf("update pubsub_topic_whitelist_map for %q failed: %w", topic, err)
+		}
+	}
+
+	var links []io.Closer
+	for _, t := range targets {
+		if t.PID == 0 || t.SoPath == "" || t.Offset == 0 {
+			continue
+		}
+		ex, err := link.OpenExecutable(t.SoPath)
+		if err != nil {
+			for _, l := range links {
+				_ = l.Close()
+			}
+			_ = objs.Close()
+			return fmt.Errorf("open executable %s failed: %w", t.SoPath, err)
+		}
+		lk, err := ex.Uprobe("", objs.PubsubProduceOneway, &link.UprobeOptions{
+			Address: t.Offset,
+			PID:     int(t.PID),
+		})
+		if err != nil {
+			for _, l := range links {
+				_ = l.Close()
+			}
+			_ = objs.Close()
+			return fmt.Errorf("attach pubsub uprobe on pid %d (%s+0x%x) failed: %w", t.PID, t.SoPath, t.Offset, err)
+		}
+		links = append(links, lk)
+	}
+
+	rd, err := ringbuf.NewReader(objs.PubsubRingbuf)
+	if err != nil {
+		for _, l := range links {
+			_ = l.Close()
+		}
+		_ = objs.Close()
+		return fmt.Errorf("open pubsub_ringbuf reader failed: %w", err)
+	}
+
+	stopCh := make(chan struct{})
+	m.objs = objs
+	m.links = links
+	m.rbReader = rd
+	m.stopCh = stopCh
+	m.stopped = false
+
+	go m.consumeLoop(rd, stopCh, onEvent)
+	return nil
+}
+
+func (m *PubsubManager) consumeLoop(rd *ringbuf.Reader, stopCh <-chan struct{}, onEvent func(PubsubUprobeEvent)) {
+	for {
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
+		rec, err := rd.Read()
+		if err != nil {
+			if errors.Is(err, ringbuf.ErrClosed) {
+				return
+			}
+			select {
+			case <-stopCh:
+				return
+			default:
+				continue
+			}
+		}
+		evt, pErr := ParsePubsubUprobeEvent(rec.RawSample)
+		if pErr != nil {
+			continue
+		}
+		if onEvent != nil {
+			onEvent(evt)
+		}
+	}
+}
+
+// StopCapture idempotently detaches all pubsub uprobes and closes maps/ringbuf.
+func (m *PubsubManager) StopCapture() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cleanupLocked()
+	return nil
+}
+
+// Purge aliases StopCapture for five-exit cleanup symmetry.
+func (m *PubsubManager) Purge() error {
+	return m.StopCapture()
+}
+
+func (m *PubsubManager) cleanupLocked() {
+	if !m.stopped && m.stopCh != nil {
+		close(m.stopCh)
+		m.stopped = true
+	}
+	for _, lk := range m.links {
+		if lk != nil {
+			_ = lk.Close()
+		}
+	}
+	m.links = nil
+	if m.rbReader != nil {
+		_ = m.rbReader.Close()
+		m.rbReader = nil
+	}
+	if m.objs != nil {
+		_ = m.objs.Close()
+		m.objs = nil
+	}
+}

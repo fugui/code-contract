@@ -41,6 +41,7 @@ const (
 	EventConnClosed       = uint8(0x06) // 监控连接关闭
 	EventSessionDrained   = uint8(0x07) // 会话积压已完全排空终结信号
 	EventCSGObservation   = uint8(0x08) // EgressProxy dlink 旁路观测到的 CSG SUB_ACK/PUB/NOTIFY 事件
+	EventContractEvent    = uint8(0x09) // Pub/Sub 契约事件采集帧 (ADR-42)
 
 	// RefKind 资产类型
 	RefKindRecordingSession = uint8(0)
@@ -110,6 +111,7 @@ type HandshakeResp struct {
 	TransportDrivers  []TransportDriverCapability `json:"transport_drivers,omitempty"`
 	HasProcessDrift   bool                        `json:"has_process_drift,omitempty"`
 	DriftedProcessIDs []uint64                    `json:"drifted_process_ids,omitempty"`
+	ContractEvent     *ContractEventCapability    `json:"contract_event,omitempty"`
 }
 
 // ArmStandbyReq 管控端向 Agent 预下发待命规格请求
@@ -189,6 +191,7 @@ type ProcessMonitorSpec struct {
 	Transports  []string             `json:"transports,omitempty"`  // 观测到的传输制式（如 ["MESH"] / ["TCP"] / ["TCP","MESH"]）
 	Downstreams []DownstreamEndpoint `json:"downstreams"`           // 下游端点清单
 	CSGAddr     string               `json:"csg_addr,omitempty"`    // 可选 CSG 控制面端点 (<ip>:<port>)
+	EventTopics []string             `json:"event_topics,omitempty"`
 }
 
 // IsPureMeshTransports 判断观测到的传输制式集合是否仅为 dophi_mesh（不含 TCP / MIXED）
@@ -230,11 +233,13 @@ type ProcessDiagStatus struct {
 
 // SyncMonitorReq 下发声明式监控进程规格
 type SyncMonitorReq struct {
-	SessionID      uint64               `json:"session_id"`
-	MaxFrameBytes  int                  `json:"max_frame_bytes"`
-	MaxBufferBytes int                  `json:"max_buffer_bytes"`
-	Processes      []ProcessMonitorSpec `json:"processes"`
-	ExcludeRules   []string             `json:"exclude_rules,omitempty"`
+	SessionID       uint64               `json:"session_id"`
+	MaxFrameBytes   int                  `json:"max_frame_bytes"`
+	MaxBufferBytes  int                  `json:"max_buffer_bytes"`
+	Processes       []ProcessMonitorSpec `json:"processes"`
+	ExcludeRules    []string             `json:"exclude_rules,omitempty"`
+	EventTopics     []string             `json:"event_topics,omitempty"`
+	EventTargetPIDs []uint32             `json:"event_target_pids,omitempty"`
 }
 
 // FilteredNoiseEntry 录制期源头丢弃的噪音服务聚合摘要（零 .pb 依赖）
@@ -294,6 +299,9 @@ type ExecuteReplayReq struct {
 	IngressRequests     [][]byte                        `json:"ingress_requests,omitempty"` // 纯二进制流切片传输，零 .pb (向后兼容)
 	EgressMocks         [][]byte                        `json:"egress_mocks,omitempty"`     // 向后兼容
 	MngMocks            [][]byte                        `json:"mng_mocks,omitempty"`
+	EventInjectionPlans []EventInjectionPlan            `json:"event_injection_plans,omitempty"`
+	MQExemptPorts       []uint16                        `json:"mq_exempt_ports,omitempty"`
+	ExpectedTenantUID   *uint32                         `json:"expected_tenant_uid,omitempty"`
 }
 
 // MockTraceEvent 结构化下游 Mock 命中/未命中轨迹事件 (D1 / ADR-31)
@@ -314,17 +322,18 @@ type MockTraceEvent struct {
 
 // ReplayItemDetail 单请求结构化执行结果明细 (D1 / ADR-31)
 type ReplayItemDetail struct {
-	RecordID         uint64           `json:"record_id"`
-	SeqNo            int64            `json:"seq_no"`
-	ServiceName      string           `json:"service_name,omitempty"`
-	Operation        string           `json:"operation,omitempty"`
-	SNO              string           `json:"sno,omitempty"`
-	Status           string           `json:"status,omitempty"` // PASS | FAILED | MOCK_MISS | TIMEOUT | ERROR
-	LatencyUs        int64            `json:"latency_us"`
-	ActualRspHex     string           `json:"actual_rsp_hex,omitempty"`
-	ActualRspSegsHex []string         `json:"actual_rsp_segs_hex,omitempty"`
-	MockTrace        []MockTraceEvent `json:"mock_trace,omitempty"`
-	ErrorMessage     string           `json:"error_message,omitempty"`
+	RecordID         uint64            `json:"record_id"`
+	SeqNo            int64             `json:"seq_no"`
+	ServiceName      string            `json:"service_name,omitempty"`
+	Operation        string            `json:"operation,omitempty"`
+	SNO              string            `json:"sno,omitempty"`
+	Status           string            `json:"status,omitempty"` // PASS | FAILED | MOCK_MISS | TIMEOUT | ERROR
+	LatencyUs        int64             `json:"latency_us"`
+	ActualRspHex     string            `json:"actual_rsp_hex,omitempty"`
+	ActualRspSegsHex []string          `json:"actual_rsp_segs_hex,omitempty"`
+	MockTrace        []MockTraceEvent  `json:"mock_trace,omitempty"`
+	EventTrace       []EventTraceEntry `json:"event_trace,omitempty"`
+	ErrorMessage     string            `json:"error_message,omitempty"`
 }
 
 // ObservedEgressCall 重放期实测出站调用汇总 (ADR-14, M17)
@@ -346,6 +355,7 @@ type ReplayTaskResultResp struct {
 	MockMissCount       int                  `json:"mock_miss_count"`
 	Items               []ReplayItemDetail   `json:"items,omitempty"`
 	MockEvents          []MockTraceEvent     `json:"mock_events,omitempty"`
+	EventTraces         []EventTraceEntry    `json:"event_traces,omitempty"`
 	ObservedEgressCalls []ObservedEgressCall `json:"observed_egress_calls"`
 	Details             string               `json:"details"`
 	CSGSandboxReport    *CSGSandboxReport    `json:"csg_sandbox_report,omitempty"`
