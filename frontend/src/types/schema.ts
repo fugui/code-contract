@@ -467,6 +467,12 @@ export interface ProtoFileDTO {
   source_origin: string;
   line_count: number;
   updated_at: string;
+  arch_element_id?: number;
+  arch_element_type?: 'subsystem' | 'group' | 'module' | string;
+  arch_element_code?: string;
+  arch_element_name?: string;
+  arch_subsystem_id?: number;
+  arch_subsystem_name?: string;
 }
 
 export interface ProtoFileVersionDTO {

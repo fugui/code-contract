@@ -54,6 +54,46 @@ function renderQuarantineStageBadge(stage?: string) {
   }
 }
 
+function renderArchElementBadge(type?: string) {
+  switch (type) {
+    case 'module':
+      return <span className="code-badge code-badge-info">模块</span>;
+    case 'group':
+      return <span className="code-badge code-badge-neutral">功能组</span>;
+    case 'subsystem':
+      return <span className="code-badge code-badge-neutral">子系统</span>;
+    default:
+      return null;
+  }
+}
+
+function renderArchElementCell(file: ProtoFileDTO) {
+  const name = file.arch_element_name || file.arch_element_code;
+  if (!name) {
+    return <span style={{ color: 'var(--color-text-secondary)' }}>未归属</span>;
+  }
+  const metaParts: string[] = [];
+  if (file.arch_subsystem_name && file.arch_element_type !== 'subsystem') {
+    metaParts.push(file.arch_subsystem_name);
+  }
+  if (file.arch_element_code && file.arch_element_code !== name) {
+    metaParts.push(file.arch_element_code);
+  }
+  return (
+    <div>
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+        {renderArchElementBadge(file.arch_element_type)}
+        <span>{name}</span>
+      </div>
+      {metaParts.length > 0 && (
+        <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
+          {metaParts.join(' · ')}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
   overview,
   isAdmin,
@@ -567,7 +607,7 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
               <input
                 type="text"
                 className="pgit-input"
-                placeholder="搜索仓库名、文件路径或隔离原因..."
+                placeholder="搜索仓库名、架构元素、文件路径或隔离原因..."
                 value={qSearchInput}
                 onChange={(e) => setQSearchInput(e.target.value)}
               />
@@ -582,6 +622,7 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
               <thead>
                 <tr>
                   <th>所属仓库</th>
+                  <th>架构元素</th>
                   <th>文件路径</th>
                   <th>隔离阶段</th>
                   <th>隔离原因</th>
@@ -591,13 +632,13 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
               <tbody>
                 {loadingQuarantined ? (
                   <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
                       正在加载隔离文件清单...
                     </td>
                   </tr>
                 ) : quarantinedFiles.length === 0 ? (
                   <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
                       当前筛选条件下无被隔离文件
                     </td>
                   </tr>
@@ -613,6 +654,7 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
                               (file.git_repo_id ? `仓库 #${file.git_repo_id}` : '未知仓库')}
                           </strong>
                         </td>
+                        <td>{renderArchElementCell(file)}</td>
                         <td>
                           <code>{displayPath}</code>
                           {file.repo_file_path &&

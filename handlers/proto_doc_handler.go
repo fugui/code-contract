@@ -54,6 +54,12 @@ type ProtoFileDTO struct {
 	SourceOrigin      string    `json:"source_origin"`
 	LineCount         int       `json:"line_count"`
 	UpdatedAt         time.Time `json:"updated_at"`
+	ArchElementID     *uint     `json:"arch_element_id,omitempty"`
+	ArchElementType   string    `json:"arch_element_type,omitempty"`
+	ArchElementCode   string    `json:"arch_element_code,omitempty"`
+	ArchElementName   string    `json:"arch_element_name,omitempty"`
+	ArchSubsystemID   *uint     `json:"arch_subsystem_id,omitempty"`
+	ArchSubsystemName string    `json:"arch_subsystem_name,omitempty"`
 }
 
 // ProtoFileVersionDTO 只读文件单版本内容元数据 DTO

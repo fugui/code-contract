@@ -1073,6 +1073,33 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
                   source_origin: 'GIT_SYNC',
                   line_count: 10,
                   updated_at: '2026-12-17T08:00:00Z',
+                  arch_element_id: 301,
+                  arch_element_type: 'module',
+                  arch_element_code: 'MOD_ORDER',
+                  arch_element_name: '订单服务模块',
+                  arch_subsystem_id: 100,
+                  arch_subsystem_name: '交易子系统',
+                },
+                {
+                  id: 702,
+                  schema_id: 0,
+                  git_repo_id: 13,
+                  git_repo_name: 'repo-unassigned',
+                  target_schema_name: 'unassigned-schema',
+                  category: 'BUSINESS',
+                  file_path: 'misc/orphan.proto',
+                  repo_file_path: 'misc/orphan.proto',
+                  package_name: 'misc.v1',
+                  latest_version: 1,
+                  is_active_schema: false,
+                  has_source_info: true,
+                  pipeline_status: 'QUARANTINED',
+                  quarantine_stage: 'COLLECT',
+                  status_reason: 'LFS_POINTER: git-lfs pointer',
+                  status_reason_zh: 'Git LFS 指针文件未拉取真实内容',
+                  source_origin: 'GIT_SYNC',
+                  line_count: 3,
+                  updated_at: '2026-12-17T08:00:00Z',
                 },
               ]}
             />
@@ -1082,7 +1109,13 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     ).replace(/<!-- -->/g, '');
 
     expect(quarantinedTabHtml).toContain('stage-normalize-quarantined-table');
+    expect(quarantinedTabHtml).toContain('<th>架构元素</th>');
     expect(quarantinedTabHtml).toContain('repo-order-bad');
+    expect(quarantinedTabHtml).toContain('模块');
+    expect(quarantinedTabHtml).toContain('订单服务模块');
+    expect(quarantinedTabHtml).toContain('交易子系统');
+    expect(quarantinedTabHtml).toContain('MOD_ORDER');
+    expect(quarantinedTabHtml).toContain('未归属');
     expect(quarantinedTabHtml).toContain('pg/order/broken.proto');
     expect(quarantinedTabHtml).toContain('清洗期');
     expect(quarantinedTabHtml).toContain('语法解析失败：第 3 行第 1 列：语法错误：文件意外结束（EOF）');

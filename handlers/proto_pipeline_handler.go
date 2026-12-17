@@ -473,10 +473,10 @@ func GetProtoFilesTreeHandler(c *gin.Context) {
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, files)
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName, archInfoByFile := resolveProtoFileRelations(poolDB(c), productID, files)
 	dtos := make([]ProtoFileDTO, 0, len(files))
 	for _, f := range files {
-		dtos = append(dtos, buildGitProtoFileDTO(f, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName))
+		dtos = append(dtos, buildGitProtoFileDTO(f, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName, archInfoByFile))
 	}
 
 	if view == "package" {

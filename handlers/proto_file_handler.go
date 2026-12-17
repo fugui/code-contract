@@ -11,11 +11,21 @@ import (
 
 	"code-contract/internal/server/protodiag"
 	"code-contract/internal/server/protodoc"
+	"code-contract/internal/server/topology"
 	"code-contract/models"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+type protoFileArchInfo struct {
+	ElementID     *uint
+	ElementType   string
+	ElementCode   string
+	ElementName   string
+	SubsystemID   *uint
+	SubsystemName string
+}
 
 func buildGitProtoFileDTO(
 	pf models.ProtoFile,
@@ -24,6 +34,7 @@ func buildGitProtoFileDTO(
 	schemaByID map[uint64]models.ProtoSchema,
 	latestVerSchemaByFile map[uint64]uint64,
 	activeSchemaByName map[string]models.ProtoSchema,
+	archInfoByFile map[uint64]protoFileArchInfo,
 ) ProtoFileDTO {
 	repoID := pf.GitRepoID
 	bundleID := pf.BundleID
@@ -51,6 +62,7 @@ func buildGitProtoFileDTO(
 		}
 	}
 
+	arch := archInfoByFile[pf.ID]
 	return ProtoFileDTO{
 		ID:                pf.ID,
 		SchemaID:          schemaID,
@@ -84,6 +96,12 @@ func buildGitProtoFileDTO(
 		SourceOrigin:      origin,
 		LineCount:         pf.LineCount,
 		UpdatedAt:         pf.UpdatedAt,
+		ArchElementID:     arch.ElementID,
+		ArchElementType:   arch.ElementType,
+		ArchElementCode:   arch.ElementCode,
+		ArchElementName:   arch.ElementName,
+		ArchSubsystemID:   arch.SubsystemID,
+		ArchSubsystemName: arch.SubsystemName,
 	}
 }
 
@@ -120,18 +138,142 @@ func buildGitProtoFileVersionDTO(ver models.ProtoFileVersion, activeSchemaID uin
 	}
 }
 
+func buildProtoFileArchInfo(
+	el models.PlatformArchElement,
+	snap *topology.ProductArchSnapshot,
+	fallbackSubID *uint,
+) protoFileArchInfo {
+	id := el.ID
+	info := protoFileArchInfo{
+		ElementID:   &id,
+		ElementType: el.Type,
+		ElementCode: el.Identifier,
+		ElementName: el.DisplayName(),
+	}
+	if el.Type == models.ArchElemTypeSubsystem {
+		subID := el.ID
+		info.SubsystemID = &subID
+		info.SubsystemName = el.DisplayName()
+		return info
+	}
+	if snap != nil {
+		if sub := snap.SubsystemOf(el.ID); sub != nil && sub.ID > 0 {
+			subID := sub.ID
+			info.SubsystemID = &subID
+			info.SubsystemName = sub.DisplayName()
+			return info
+		}
+		if fallbackSubID != nil && *fallbackSubID > 0 {
+			if subEl, ok := snap.ElementsByID[*fallbackSubID]; ok {
+				subID := subEl.ID
+				info.SubsystemID = &subID
+				info.SubsystemName = subEl.DisplayName()
+			}
+		}
+	}
+	return info
+}
+
+func resolveProtoFileArchInfo(
+	pf models.ProtoFile,
+	repo models.GitRepo,
+	snap *topology.ProductArchSnapshot,
+	elemsByRepo map[uint][]models.PlatformArchElement,
+	modsByRepo map[uint][]models.PlatformArchElement,
+) protoFileArchInfo {
+	if snap == nil {
+		return protoFileArchInfo{}
+	}
+
+	// 1. 优先使用已物化的设计期归属元素 (owner_element_id)
+	if pf.OwnerElementID != nil && *pf.OwnerElementID > 0 {
+		if el, ok := snap.ElementsByID[*pf.OwnerElementID]; ok {
+			return buildProtoFileArchInfo(el, snap, pf.OwnerSubsystemElementID)
+		}
+	}
+
+	// 2. 实时按仓库与子目录绑定匹配（覆盖未运行 Stage 3 的 PENDING 文件、EXTERNAL_COPY、业务仓内的共享基座等）
+	if repo.PlatformRepoID > 0 && repo.PlatformRepoID != models.SystemSharedBasePlatformRepoID {
+		repoRelPath := ""
+		for _, candidate := range []string{pf.RepoFilePath, pf.CleanRelPath, pf.FilePath} {
+			if cleaned := models.CleanProtoRelPath(candidate); cleaned != "" {
+				repoRelPath = cleaned
+				break
+			}
+		}
+
+		mods := modsByRepo[uint(repo.PlatformRepoID)]
+		if len(mods) > 0 {
+			bestMods := topology.MatchRepoModulePaths(repoRelPath, mods)
+			if len(bestMods) == 1 {
+				return buildProtoFileArchInfo(bestMods[0], snap, repo.SubsystemElementID)
+			}
+			if len(bestMods) == 0 && len(mods) == 1 && topology.IsRepoRootModule(mods[0]) {
+				return buildProtoFileArchInfo(mods[0], snap, repo.SubsystemElementID)
+			}
+		}
+
+		allBound := elemsByRepo[uint(repo.PlatformRepoID)]
+		if len(allBound) > 0 {
+			bestElems := topology.MatchRepoModulePaths(repoRelPath, allBound)
+			if len(bestElems) == 1 {
+				return buildProtoFileArchInfo(bestElems[0], snap, repo.SubsystemElementID)
+			}
+			if len(bestElems) == 0 && len(allBound) == 1 && topology.IsRepoRootModule(allBound[0]) {
+				return buildProtoFileArchInfo(allBound[0], snap, repo.SubsystemElementID)
+			}
+		}
+	}
+
+	// 3. 子系统兜底回退（仅当能唯一确定所属子系统时）
+	if pf.OwnerSubsystemElementID != nil && *pf.OwnerSubsystemElementID > 0 {
+		if subEl, ok := snap.ElementsByID[*pf.OwnerSubsystemElementID]; ok {
+			return buildProtoFileArchInfo(subEl, snap, nil)
+		}
+	}
+	if repo.SubsystemElementID != nil && *repo.SubsystemElementID > 0 {
+		if subEl, ok := snap.ElementsByID[*repo.SubsystemElementID]; ok {
+			return buildProtoFileArchInfo(subEl, snap, nil)
+		}
+	}
+	if repo.PlatformRepoID > 0 && repo.PlatformRepoID != models.SystemSharedBasePlatformRepoID {
+		var uniqueSub *models.PlatformArchElement
+		ambiguousSub := false
+		for _, el := range elemsByRepo[uint(repo.PlatformRepoID)] {
+			sub := snap.SubsystemOf(el.ID)
+			if sub == nil || sub.ID == 0 {
+				continue
+			}
+			if uniqueSub == nil {
+				cp := *sub
+				uniqueSub = &cp
+			} else if uniqueSub.ID != sub.ID {
+				ambiguousSub = true
+				break
+			}
+		}
+		if !ambiguousSub && uniqueSub != nil {
+			return buildProtoFileArchInfo(*uniqueSub, snap, nil)
+		}
+	}
+
+	return protoFileArchInfo{}
+}
+
 func resolveProtoFileRelations(db *gorm.DB, productID uint, files []models.ProtoFile) (
 	repoNames map[uint64]string,
 	bundleNames map[uint64]string,
 	schemaByID map[uint64]models.ProtoSchema,
 	latestVerSchemaByFile map[uint64]uint64,
 	activeSchemaByName map[string]models.ProtoSchema,
+	archInfoByFile map[uint64]protoFileArchInfo,
 ) {
 	repoNames = make(map[uint64]string)
 	bundleNames = make(map[uint64]string)
 	schemaByID = make(map[uint64]models.ProtoSchema)
 	latestVerSchemaByFile = make(map[uint64]uint64)
 	activeSchemaByName = make(map[string]models.ProtoSchema)
+	archInfoByFile = make(map[uint64]protoFileArchInfo)
 	if db == nil || len(files) == 0 {
 		return
 	}
@@ -163,11 +305,13 @@ func resolveProtoFileRelations(db *gorm.DB, productID uint, files []models.Proto
 		}
 	}
 
+	reposByID := make(map[uint64]models.GitRepo, len(repoIDs))
 	if len(repoIDs) > 0 {
 		var repos []models.GitRepo
-		if err := db.Select("id, name").Where("id IN ?", repoIDs).Find(&repos).Error; err == nil {
+		if err := db.Select("id, name, platform_repo_id, subsystem_element_id").Where("id IN ?", repoIDs).Find(&repos).Error; err == nil {
 			for _, r := range repos {
 				repoNames[r.ID] = r.Name
+				reposByID[r.ID] = r
 			}
 		}
 	}
@@ -213,7 +357,59 @@ func resolveProtoFileRelations(db *gorm.DB, productID uint, files []models.Proto
 			}
 		}
 	}
+
+	if snap, snapErr := topology.LoadProductArchSnapshot(db, productID); snapErr == nil && snap != nil {
+		elemsByRepo := make(map[uint][]models.PlatformArchElement)
+		modsByRepo := make(map[uint][]models.PlatformArchElement)
+		for _, el := range snap.Elements {
+			if el.Type == models.ArchElemTypeProduct || el.RepoID == nil || *el.RepoID == 0 {
+				continue
+			}
+			if snap.ProfileStatus(el.ID) == models.ArchProfileStatusDetached {
+				continue
+			}
+			elemsByRepo[*el.RepoID] = append(elemsByRepo[*el.RepoID], el)
+			if el.Type == models.ArchElemTypeModule {
+				modsByRepo[*el.RepoID] = append(modsByRepo[*el.RepoID], el)
+			}
+		}
+		for rid := range elemsByRepo {
+			sort.Slice(elemsByRepo[rid], func(i, j int) bool { return elemsByRepo[rid][i].ID < elemsByRepo[rid][j].ID })
+		}
+		for rid := range modsByRepo {
+			sort.Slice(modsByRepo[rid], func(i, j int) bool { return modsByRepo[rid][i].ID < modsByRepo[rid][j].ID })
+		}
+		for _, f := range files {
+			if info := resolveProtoFileArchInfo(f, reposByID[f.GitRepoID], snap, elemsByRepo, modsByRepo); info.ElementID != nil {
+				archInfoByFile[f.ID] = info
+			}
+		}
+	}
 	return
+}
+
+func matchesProtoFileSearch(dto ProtoFileDTO, searchLower string) bool {
+	if searchLower == "" {
+		return true
+	}
+	for _, field := range []string{
+		dto.TargetSchemaName,
+		dto.FilePath,
+		dto.RepoFilePath,
+		dto.CleanRelPath,
+		dto.PackageName,
+		dto.StatusReason,
+		dto.StatusReasonZH,
+		dto.GitRepoName,
+		dto.ArchElementName,
+		dto.ArchElementCode,
+		dto.ArchSubsystemName,
+	} {
+		if field != "" && strings.Contains(strings.ToLower(field), searchLower) {
+			return true
+		}
+	}
+	return false
 }
 
 // ListProtoFiles GET /api/proto-files
@@ -302,9 +498,75 @@ func ListProtoFiles(c *gin.Context) {
 			poolDB(c).Model(&models.GitRepo{}).Select("id").Where("name ILIKE ?", like),
 			productID,
 		)
+		elemIDsSubQ := poolDB(c).Model(&models.PlatformArchElement{}).
+			Select("id").
+			Where("name_cn ILIKE ? OR name_en ILIKE ? OR identifier ILIKE ?", like, like, like)
+		elemRepoIDsSubQ := poolDB(c).Model(&models.PlatformArchElement{}).
+			Select("repo_id").
+			Where("repo_id IS NOT NULL AND (name_cn ILIKE ? OR name_en ILIKE ? OR identifier ILIKE ?)", like, like, like)
+
+		// 若产品子树已加载，额外把命中子系统/功能组下的后代元素及其绑定仓库一并纳入候选，
+		// 以便未物化 owner_element_id 的文件也能通过所属子系统/父功能组关键词检索命中。
+		var extraElemIDs []uint
+		var extraPlatRepoIDs []uint
+		if snap, snapErr := topology.LoadProductArchSnapshot(poolDB(c), productID); snapErr == nil && snap != nil {
+			directMatch := make(map[uint]bool)
+			for _, el := range snap.Elements {
+				if el.Type == models.ArchElemTypeProduct {
+					continue
+				}
+				if strings.Contains(strings.ToLower(el.NameCn), searchLower) ||
+					strings.Contains(strings.ToLower(el.NameEn), searchLower) ||
+					strings.Contains(strings.ToLower(el.Identifier), searchLower) {
+					directMatch[el.ID] = true
+				}
+			}
+			if len(directMatch) > 0 {
+				hasMatchedAncestor := func(el models.PlatformArchElement) bool {
+					cur := el
+					for depth := 0; depth < 32; depth++ {
+						if directMatch[cur.ID] {
+							return true
+						}
+						if cur.ParentID == nil || *cur.ParentID == 0 {
+							return false
+						}
+						parent, ok := snap.ElementsByID[*cur.ParentID]
+						if !ok {
+							return false
+						}
+						cur = parent
+					}
+					return false
+				}
+				for _, el := range snap.Elements {
+					if el.Type == models.ArchElemTypeProduct {
+						continue
+					}
+					if hasMatchedAncestor(el) {
+						extraElemIDs = append(extraElemIDs, el.ID)
+						if el.RepoID != nil && *el.RepoID > 0 {
+							extraPlatRepoIDs = append(extraPlatRepoIDs, *el.RepoID)
+						}
+					}
+				}
+			}
+		}
+
+		repoElemCond := poolDB(c).Where("subsystem_element_id IN (?) OR platform_repo_id IN (?)", elemIDsSubQ, elemRepoIDsSubQ)
+		if len(extraElemIDs) > 0 {
+			repoElemCond = repoElemCond.Or("subsystem_element_id IN ?", extraElemIDs)
+		}
+		if len(extraPlatRepoIDs) > 0 {
+			repoElemCond = repoElemCond.Or("platform_repo_id IN ?", extraPlatRepoIDs)
+		}
+		repoByElemSubQ := applyGitRepoProductScope(
+			poolDB(c).Model(&models.GitRepo{}).Select("id").Where(repoElemCond),
+			productID,
+		)
 		q = q.Where(
-			"target_schema_name ILIKE ? OR file_path ILIKE ? OR repo_file_path ILIKE ? OR package_name ILIKE ? OR status_reason ILIKE ? OR git_repo_id IN (?)",
-			like, like, like, like, like, repoSubQ,
+			"target_schema_name ILIKE ? OR file_path ILIKE ? OR repo_file_path ILIKE ? OR package_name ILIKE ? OR status_reason ILIKE ? OR git_repo_id IN (?) OR owner_element_id IN (?) OR owner_subsystem_element_id IN (?) OR git_repo_id IN (?)",
+			like, like, like, like, like, repoSubQ, elemIDsSubQ, elemIDsSubQ, repoByElemSubQ,
 		)
 	}
 
@@ -314,12 +576,16 @@ func ListProtoFiles(c *gin.Context) {
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, realFiles)
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName, archInfoByFile := resolveProtoFileRelations(poolDB(c), productID, realFiles)
 	allItems := make([]ProtoFileDTO, 0, len(realFiles))
 	coveredSchemas := make(map[string]struct{})
 	for _, rf := range realFiles {
 		coveredSchemas[rf.TargetSchemaName] = struct{}{}
-		allItems = append(allItems, buildGitProtoFileDTO(rf, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName))
+		dto := buildGitProtoFileDTO(rf, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName, archInfoByFile)
+		if searchLower != "" && !matchesProtoFileSearch(dto, searchLower) {
+			continue
+		}
+		allItems = append(allItems, dto)
 	}
 
 	storageMode := "M25_GIT_SNAPSHOTS"
@@ -526,8 +792,8 @@ func GetProtoFileContent(c *gin.Context) {
 		}
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
-	fileDTO := buildGitProtoFileDTO(pf, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName)
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName, archInfoByFile := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
+	fileDTO := buildGitProtoFileDTO(pf, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName, archInfoByFile)
 
 	var targetSchemaID uint64
 	if ver.SchemaID != nil && *ver.SchemaID > 0 {
@@ -598,7 +864,7 @@ func ListProtoFileVersions(c *gin.Context) {
 		return
 	}
 
-	_, _, _, _, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
+	_, _, _, _, activeSchemaByName, _ := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
 	var activeSchemaID uint64
 	if sc, ok := activeSchemaByName[pf.TargetSchemaName]; ok {
 		activeSchemaID = sc.ID
@@ -738,7 +1004,7 @@ func GetProtoFileDiff(c *gin.Context) {
 		return
 	}
 
-	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
+	repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName, archInfoByFile := resolveProtoFileRelations(poolDB(c), productID, []models.ProtoFile{pf})
 	var activeSchemaID uint64
 	if sc, ok := activeSchemaByName[pf.TargetSchemaName]; ok {
 		activeSchemaID = sc.ID
@@ -752,7 +1018,7 @@ func GetProtoFileDiff(c *gin.Context) {
 	)
 
 	c.JSON(http.StatusOK, gin.H{
-		"file":          buildGitProtoFileDTO(pf, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName),
+		"file":          buildGitProtoFileDTO(pf, repoNames, bundleNames, schemaByID, latestVerSchemaByFile, activeSchemaByName, archInfoByFile),
 		"from_version":  buildGitProtoFileVersionDTO(fromVerFull, activeSchemaID),
 		"to_version":    buildGitProtoFileVersionDTO(toVerFull, activeSchemaID),
 		"unified_diff":  unifiedDiff,

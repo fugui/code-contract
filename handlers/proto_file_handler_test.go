@@ -427,9 +427,19 @@ func TestListProtoFiles_QuarantineFiltersAndReasonZH(t *testing.T) {
 	testutil.BindGovernanceRepo(t, db, *repoA, tree.Module.ID)
 	testutil.BindGovernanceRepo(t, db, *repoB, tree.Module.ID)
 
+	bundleA := &models.GitProtoBundle{ProductID: pid, VersionID: ver.ID, GitRepoID: repoA.ID, BundleName: "alpha-b", TargetSchemaName: "alpha-schema"}
+	bundleB := &models.GitProtoBundle{ProductID: pid, VersionID: ver.ID, GitRepoID: repoB.ID, BundleName: "beta-b", TargetSchemaName: "beta-schema"}
+	if err := db.Create(bundleA).Error; err != nil {
+		t.Fatalf("创建 bundleA 失败: %v", err)
+	}
+	if err := db.Create(bundleB).Error; err != nil {
+		t.Fatalf("创建 bundleB 失败: %v", err)
+	}
+
 	files := []models.ProtoFile{
 		{
 			GitRepoID:        repoA.ID,
+			BundleID:         bundleA.ID,
 			TargetSchemaName: "alpha-schema",
 			Category:         models.ProtoCategoryBusiness,
 			FilePath:         "ok.proto",
@@ -440,6 +450,7 @@ func TestListProtoFiles_QuarantineFiltersAndReasonZH(t *testing.T) {
 		},
 		{
 			GitRepoID:        repoA.ID,
+			BundleID:         bundleA.ID,
 			TargetSchemaName: "alpha-schema",
 			Category:         models.ProtoCategoryBusiness,
 			FilePath:         "lfs.proto",
@@ -451,6 +462,7 @@ func TestListProtoFiles_QuarantineFiltersAndReasonZH(t *testing.T) {
 		},
 		{
 			GitRepoID:        repoA.ID,
+			BundleID:         bundleA.ID,
 			TargetSchemaName: "alpha-schema",
 			Category:         models.ProtoCategoryBusiness,
 			FilePath:         "bad_syntax.proto",
@@ -462,6 +474,7 @@ func TestListProtoFiles_QuarantineFiltersAndReasonZH(t *testing.T) {
 		},
 		{
 			GitRepoID:        repoB.ID,
+			BundleID:         bundleB.ID,
 			TargetSchemaName: "beta-schema",
 			Category:         models.ProtoCategoryBusiness,
 			FilePath:         "missing_dep.proto",
@@ -478,12 +491,16 @@ func TestListProtoFiles_QuarantineFiltersAndReasonZH(t *testing.T) {
 
 	// 插入一条未关联 Git 的虚拟描述集记录，确保按 pipeline_status / quarantine_stage 过滤时不会回退混入
 	virtualSchema := &models.ProtoSchema{
-		ProductID:  pid,
-		VersionID:  ver.ID,
-		Name:       "virtual-only-schema",
-		Version:    1,
-		SourceType: models.ProtoSourceUploadPB,
-		IsActive:   true,
+		ProductID:       pid,
+		VersionID:       ver.ID,
+		Name:            "virtual-only-schema",
+		Version:         1,
+		SourceType:      models.ProtoSourceUploadPB,
+		FileName:        "virtual.pb",
+		FileSHA256:      "deadbeef",
+		FileSize:        5,
+		DescriptorBytes: []byte("dummy"),
+		IsActive:        true,
 	}
 	if err := db.Create(virtualSchema).Error; err != nil {
 		t.Fatalf("创建 virtualSchema 失败: %v", err)
@@ -569,5 +586,231 @@ func TestListProtoFiles_QuarantineFiltersAndReasonZH(t *testing.T) {
 	_ = json.Unmarshal(wReasonSearch.Body.Bytes(), &reasonSearchResp)
 	if reasonSearchResp.Total != 1 || reasonSearchResp.Items[0].FilePath != "bad_syntax.proto" {
 		t.Fatalf("按 status_reason 检索期望命中 bad_syntax.proto，实际: %+v", reasonSearchResp)
+	}
+}
+
+func TestListProtoFiles_ArchElementResolutionAndSearch(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+	tree, ver := testutil.SeedDefaultPool(t, db, "ARCHRES")
+	pid := tree.Product.ID
+	pidHeader := strconv.FormatUint(uint64(pid), 10)
+
+	// 创建两个挂在同一 Monorepo (platform_repo_id=201) 的模块，各自拥有不同 Subdirectory
+	platMonoID := uint(201)
+	if err := db.Create(&models.Repository{
+		ID:       platMonoID,
+		Name:     "mono-arch-repo",
+		URL:      "https://git.example.com/mono.git",
+		Branch:   "main",
+		IsActive: true,
+	}).Error; err != nil {
+		t.Fatalf("创建平台仓 mono 失败: %v", err)
+	}
+	modOrder := models.PlatformArchElement{
+		Identifier:   "MOD_ARCH_ORDER",
+		NameCn:       "订单核心模块",
+		NameEn:       "Order Core Module",
+		Type:         models.ArchElemTypeModule,
+		ParentID:     &tree.Group.ID,
+		RepoID:       &platMonoID,
+		Subdirectory: "order",
+	}
+	modPay := models.PlatformArchElement{
+		Identifier:   "MOD_ARCH_PAY",
+		NameCn:       "支付清算模块",
+		NameEn:       "Payment Clear Module",
+		Type:         models.ArchElemTypeModule,
+		ParentID:     &tree.Group.ID,
+		RepoID:       &platMonoID,
+		Subdirectory: "pay",
+	}
+	if err := db.Create(&modOrder).Error; err != nil {
+		t.Fatalf("创建 modOrder 失败: %v", err)
+	}
+	if err := db.Create(&modPay).Error; err != nil {
+		t.Fatalf("创建 modPay 失败: %v", err)
+	}
+
+	subID := tree.Subsystem.ID
+	monoRepo := &models.GitRepo{
+		ProductID:          &pid,
+		VersionID:          ver.ID,
+		SubsystemElementID: &subID,
+		SyncEnabled:        true,
+		Name:               "mono-arch-repo",
+		Provider:           models.GitProviderGitLab,
+		RepoURL:            "https://git.example.com/mono.git",
+		APIBaseURL:         "https://git.example.com",
+		DefaultBranch:      "main",
+		AuthType:           models.GitAuthNone,
+		PlatformRepoID:     uint64(platMonoID),
+		SourceMode:         models.GitSourceModePlatformShared,
+	}
+	subRepo := &models.GitRepo{
+		ProductID:          &pid,
+		VersionID:          ver.ID,
+		SubsystemElementID: &subID,
+		SyncEnabled:        true,
+		Name:               "sub-fallback-repo",
+		Provider:           models.GitProviderGitLab,
+		RepoURL:            "https://git.example.com/sub.git",
+		APIBaseURL:         "https://git.example.com",
+		DefaultBranch:      "main",
+		AuthType:           models.GitAuthNone,
+		PlatformRepoID:     202,
+		SourceMode:         models.GitSourceModePlatformShared,
+	}
+	if err := db.Create(monoRepo).Error; err != nil {
+		t.Fatalf("创建 monoRepo 失败: %v", err)
+	}
+	if err := db.Create(subRepo).Error; err != nil {
+		t.Fatalf("创建 subRepo 失败: %v", err)
+	}
+	testutil.BindGovernanceRepo(t, db, *subRepo, 0)
+
+	monoBundle := &models.GitProtoBundle{ProductID: pid, VersionID: ver.ID, GitRepoID: monoRepo.ID, BundleName: "mono-b", TargetSchemaName: "mono-schema"}
+	subBundle := &models.GitProtoBundle{ProductID: pid, VersionID: ver.ID, GitRepoID: subRepo.ID, BundleName: "sub-b", TargetSchemaName: "sub-schema"}
+	if err := db.Create(monoBundle).Error; err != nil {
+		t.Fatalf("创建 monoBundle 失败: %v", err)
+	}
+	if err := db.Create(subBundle).Error; err != nil {
+		t.Fatalf("创建 subBundle 失败: %v", err)
+	}
+
+	persistedModID := modPay.ID
+	files := []models.ProtoFile{
+		{
+			GitRepoID:        monoRepo.ID,
+			BundleID:         monoBundle.ID,
+			TargetSchemaName: "mono-schema",
+			Category:         models.ProtoCategoryBusiness,
+			FilePath:         "pay/broken.proto",
+			RepoFilePath:     "pay/broken.proto",
+			PackageName:      "pay.v1",
+			PipelineStatus:   models.ProtoPipelineQuarantined,
+			QuarantineStage:  models.ProtoQuarantineStageNormalize,
+			StatusReason:     "PARSE_FAILED: L1:1 bad syntax",
+			OwnerElementID:   &persistedModID,
+		},
+		{
+			GitRepoID:        monoRepo.ID,
+			BundleID:         monoBundle.ID,
+			TargetSchemaName: "mono-schema",
+			Category:         models.ProtoCategoryBusiness,
+			FilePath:         "order/broken.proto",
+			RepoFilePath:     "order/broken.proto",
+			PackageName:      "order.v1",
+			PipelineStatus:   models.ProtoPipelineQuarantined,
+			QuarantineStage:  models.ProtoQuarantineStageNormalize,
+			StatusReason:     "PARSE_FAILED: L2:1 bad syntax",
+			OwnerElementID:   nil, // 未物化归属，应实时按 Subdirectory 匹配 modOrder
+		},
+		{
+			GitRepoID:        subRepo.ID,
+			BundleID:         subBundle.ID,
+			TargetSchemaName: "sub-schema",
+			Category:         models.ProtoCategoryBusiness,
+			FilePath:         "misc/orphan.proto",
+			RepoFilePath:     "misc/orphan.proto",
+			PackageName:      "misc.v1",
+			PipelineStatus:   models.ProtoPipelineQuarantined,
+			QuarantineStage:  models.ProtoQuarantineStageCollect,
+			StatusReason:     "LFS_POINTER: git-lfs pointer",
+		},
+	}
+	if err := db.Create(&files).Error; err != nil {
+		t.Fatalf("写入 ProtoFile 失败: %v", err)
+	}
+
+	viewer := createTestUserInDB(t, db, "arch_res_viewer", "viewer")
+	jwtToken := generateTestJWT(t, viewer)
+
+	doGet := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("X-Product-Id", pidHeader)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	type archFileItem struct {
+		ID                uint64 `json:"id"`
+		FilePath          string `json:"file_path"`
+		ArchElementID     *uint  `json:"arch_element_id"`
+		ArchElementType   string `json:"arch_element_type"`
+		ArchElementCode   string `json:"arch_element_code"`
+		ArchElementName   string `json:"arch_element_name"`
+		ArchSubsystemID   *uint  `json:"arch_subsystem_id"`
+		ArchSubsystemName string `json:"arch_subsystem_name"`
+	}
+	type listResp struct {
+		Items []archFileItem `json:"items"`
+		Total int            `json:"total"`
+	}
+
+	wAll := doGet("/api/proto-files?pipeline_status=QUARANTINED")
+	if wAll.Code != http.StatusOK {
+		t.Fatalf("QUARANTINED 查询期望 200，实际 %d: %s", wAll.Code, wAll.Body.String())
+	}
+	var all listResp
+	if err := json.Unmarshal(wAll.Body.Bytes(), &all); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if all.Total != 3 || len(all.Items) != 3 {
+		t.Fatalf("期望返回 3 条隔离文件，实际: %+v", all)
+	}
+
+	byPath := make(map[string]archFileItem, len(all.Items))
+	for _, it := range all.Items {
+		byPath[it.FilePath] = it
+	}
+
+	payItem := byPath["pay/broken.proto"]
+	if payItem.ArchElementID == nil || *payItem.ArchElementID != modPay.ID ||
+		payItem.ArchElementType != models.ArchElemTypeModule ||
+		payItem.ArchElementCode != "MOD_ARCH_PAY" ||
+		payItem.ArchElementName != "支付清算模块" ||
+		payItem.ArchSubsystemID == nil || *payItem.ArchSubsystemID != tree.Subsystem.ID ||
+		payItem.ArchSubsystemName == "" {
+		t.Fatalf("持久化归属文件解析异常: %+v", payItem)
+	}
+
+	orderItem := byPath["order/broken.proto"]
+	if orderItem.ArchElementID == nil || *orderItem.ArchElementID != modOrder.ID ||
+		orderItem.ArchElementType != models.ArchElemTypeModule ||
+		orderItem.ArchElementCode != "MOD_ARCH_ORDER" ||
+		orderItem.ArchElementName != "订单核心模块" ||
+		orderItem.ArchSubsystemID == nil || *orderItem.ArchSubsystemID != tree.Subsystem.ID {
+		t.Fatalf("未物化 Monorepo 文件实时归属解析异常: %+v", orderItem)
+	}
+
+	subItem := byPath["misc/orphan.proto"]
+	if subItem.ArchElementID == nil || *subItem.ArchElementID != tree.Subsystem.ID ||
+		subItem.ArchElementType != models.ArchElemTypeSubsystem ||
+		subItem.ArchElementCode != tree.Subsystem.Identifier {
+		t.Fatalf("子系统兜底文件解析异常: %+v", subItem)
+	}
+
+	// 按模块中文名检索：应仅命中 order/broken.proto，排除同仓兄弟模块 pay/broken.proto
+	wOrder := doGet("/api/proto-files?pipeline_status=QUARANTINED&search=%E8%AE%A2%E5%8D%95%E6%A0%B8%E5%BF%83")
+	if wOrder.Code != http.StatusOK {
+		t.Fatalf("按模块名称检索期望 200，实际 %d: %s", wOrder.Code, wOrder.Body.String())
+	}
+	var orderResp listResp
+	_ = json.Unmarshal(wOrder.Body.Bytes(), &orderResp)
+	if orderResp.Total != 1 || len(orderResp.Items) != 1 || orderResp.Items[0].FilePath != "order/broken.proto" {
+		t.Fatalf("按模块名称检索期望仅命中 order/broken.proto，实际: %+v", orderResp)
+	}
+
+	// 按模块编码检索：应仅命中 pay/broken.proto
+	wPay := doGet("/api/proto-files?pipeline_status=QUARANTINED&search=MOD_ARCH_PAY")
+	if wPay.Code != http.StatusOK {
+		t.Fatalf("按模块编码检索期望 200，实际 %d: %s", wPay.Code, wPay.Body.String())
+	}
+	var payResp listResp
+	_ = json.Unmarshal(wPay.Body.Bytes(), &payResp)
+	if payResp.Total != 1 || len(payResp.Items) != 1 || payResp.Items[0].FilePath != "pay/broken.proto" {
+		t.Fatalf("按模块编码检索期望仅命中 pay/broken.proto，实际: %+v", payResp)
 	}
 }
