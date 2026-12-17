@@ -148,14 +148,20 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 	}
 
 	// 4. 检查契约事件通道就绪状态与已绑定的有状态事件规则 (ADR-42)
+	var effVerID uint
 	if targetProcessID > 0 {
 		var proc models.Process
 		if err := s.db.WithContext(ctx).Preload("Agent").Where("id = ?", targetProcessID).First(&proc).Error; err == nil && proc.Agent != nil {
 			ready := AgentEventChannelInjectReady(proc.Agent)
 			resp.EventChannelReady = &ready
+			if snap, sErr := session.AgentContract(proc.AgentID); sErr == nil && snap.VersionID > 0 {
+				effVerID = snap.VersionID
+			} else {
+				effVerID = s.resolveEffectiveEventVersionID(effProdID, 0, &proc)
+			}
 		}
 	}
-	bindings := loadActiveEventBindings(ctx, s.db, effProdID)
+	bindings := loadActiveEventBindings(ctx, s.db, effProdID, effVerID)
 	seenStateful := make(map[string]bool)
 	for _, b := range bindings {
 		if !b.Enabled || !b.Stateful {

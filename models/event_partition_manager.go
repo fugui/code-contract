@@ -33,12 +33,14 @@ CREATE TABLE IF NOT EXISTS contract_event_records (
     father_span_id VARCHAR(32) NOT NULL DEFAULT '',
     correlation JSONB NOT NULL DEFAULT '{}',
     pid INTEGER NOT NULL DEFAULT 0,
+    uid INTEGER NOT NULL DEFAULT 0,
     process_name VARCHAR(128) NOT NULL DEFAULT '',
     tenant_root VARCHAR(256) NOT NULL DEFAULT '',
     binding_id BIGINT,
     PRIMARY KEY (id, occurred_at)
 ) PARTITION BY RANGE (occurred_at);
 
+ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS uid INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_contract_er_session_topic_ts ON contract_event_records (session_id, topic, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_contract_er_product_session ON contract_event_records (product_id, session_id);
 CREATE INDEX IF NOT EXISTS idx_contract_er_correlation_gin ON contract_event_records USING GIN (correlation jsonb_path_ops);
@@ -58,7 +60,7 @@ func (pm *EventPartitionManager) FormatPartitionName(date time.Time) string {
 	return fmt.Sprintf("contract_event_records_y%04dm%02dd%02d", d.Year(), d.Month(), d.Day())
 }
 
-// EventDailyPartitionDDL 生成单日物理子分区及其 jsonb 列局部 GIN 索引 DDL
+// EventDailyPartitionDDL 生成单日物理子分区 DDL（GIN 索引由母表 PARTITIONED INDEX 自动派生，避免重复创建双份 GIN 索引）
 func (pm *EventPartitionManager) EventDailyPartitionDDL(date time.Time) (string, string) {
 	d := date.UTC()
 	from := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
@@ -71,10 +73,7 @@ func (pm *EventPartitionManager) EventDailyPartitionDDL(date time.Time) (string,
 	ddl := fmt.Sprintf(`
 CREATE TABLE IF NOT EXISTS %s PARTITION OF contract_event_records
 FOR VALUES FROM ('%s') TO ('%s');
-
-CREATE INDEX IF NOT EXISTS idx_%s_correlation_gin ON %s USING GIN (correlation jsonb_path_ops);
-CREATE INDEX IF NOT EXISTS idx_%s_payload_gin ON %s USING GIN (payload_json jsonb_path_ops);
-`, tableName, fromStr, toStr, tableName, tableName, tableName, tableName)
+`, tableName, fromStr, toStr)
 
 	return tableName, ddl
 }

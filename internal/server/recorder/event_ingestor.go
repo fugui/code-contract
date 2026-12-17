@@ -3,7 +3,6 @@ package recorder
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,10 +15,14 @@ import (
 
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/dophi_pubsub"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// minValidEventEpochNs 防止历史/旧版 Agent 上报的 monotonic ktime 被误认为 1970 年代 epoch 而落入过期分区被清删 (S1)
+const minValidEventEpochNs int64 = 1577836800_000_000_000 // 2020-01-01T00:00:00Z
 
 // EventReconcileSummary 录制期 PUB 契约事件与同窗口 SCQueueActionRep.actionids 对账结果
 type EventReconcileSummary struct {
@@ -51,62 +54,6 @@ func NewEventIngestor(db *gorm.DB) *EventIngestor {
 	}
 }
 
-func decodeDataWithTraceWire(wire []byte) (rawData []byte, traceID, spanID, fatherSpanID uint64, err error) {
-	if len(wire) == 0 {
-		return nil, 0, 0, 0, errors.New("empty DataWithTrace wire")
-	}
-	pos := 0
-	for pos < len(wire) {
-		tag, n := binary.Uvarint(wire[pos:])
-		if n <= 0 {
-			return nil, 0, 0, 0, errors.New("invalid DataWithTrace tag")
-		}
-		pos += n
-		fieldNum := tag >> 3
-		wireType := tag & 0x7
-		switch wireType {
-		case 0:
-			val, vn := binary.Uvarint(wire[pos:])
-			if vn <= 0 {
-				return nil, 0, 0, 0, errors.New("truncated varint")
-			}
-			pos += vn
-			switch fieldNum {
-			case 2:
-				traceID = val
-			case 3:
-				spanID = val
-			case 4:
-				fatherSpanID = val
-			}
-		case 2:
-			l, ln := binary.Uvarint(wire[pos:])
-			if ln <= 0 || pos+ln+int(l) > len(wire) {
-				return nil, 0, 0, 0, errors.New("truncated bytes field")
-			}
-			pos += ln
-			if fieldNum == 1 {
-				rawData = make([]byte, int(l))
-				copy(rawData, wire[pos:pos+int(l)])
-			}
-			pos += int(l)
-		case 1:
-			if pos+8 > len(wire) {
-				return nil, 0, 0, 0, errors.New("truncated fixed64")
-			}
-			pos += 8
-		case 5:
-			if pos+4 > len(wire) {
-				return nil, 0, 0, 0, errors.New("truncated fixed32")
-			}
-			pos += 4
-		default:
-			return nil, 0, 0, 0, fmt.Errorf("unsupported wire type %d", wireType)
-		}
-	}
-	return rawData, traceID, spanID, fatherSpanID, nil
-}
-
 // BuildContractEventRecord 从 0x09 采集帧与绑定定义构造可入库的 ContractEventRecord
 func BuildContractEventRecord(
 	productID uint,
@@ -119,18 +66,18 @@ func BuildContractEventRecord(
 	spanID := frame.SpanID
 	fatherSpanID := frame.FatherSpanID
 	if (len(payloadBytes) == 0 || traceID == 0) && len(frame.RawDataWithTrace) > 0 {
-		if raw, tid, sid, fsid, err := decodeDataWithTraceWire(frame.RawDataWithTrace); err == nil {
-			if len(payloadBytes) == 0 && len(raw) > 0 {
-				payloadBytes = raw
+		if dec, err := dophi_pubsub.DecodeDataWithTrace(frame.RawDataWithTrace); err == nil {
+			if len(payloadBytes) == 0 && len(dec.RawData) > 0 {
+				payloadBytes = dec.RawData
 			}
 			if traceID == 0 {
-				traceID = tid
+				traceID = dec.TraceID
 			}
 			if spanID == 0 {
-				spanID = sid
+				spanID = dec.SpanID
 			}
 			if fatherSpanID == 0 {
-				fatherSpanID = fsid
+				fatherSpanID = dec.FatherSpanID
 			}
 		}
 	}
@@ -144,7 +91,7 @@ func BuildContractEventRecord(
 	}
 
 	occurredAt := time.Now().UTC()
-	if frame.CapturedAtNs > 0 {
+	if frame.CapturedAtNs >= minValidEventEpochNs {
 		occurredAt = time.Unix(0, frame.CapturedAtNs).UTC()
 	}
 
@@ -210,14 +157,33 @@ func BuildContractEventRecord(
 		FatherSpanID:  fatherStr,
 		Correlation:   datatypes.JSON(corrJSONBytes),
 		PID:           frame.PID,
+		UID:           frame.UID,
 		ProcessName:   frame.ProcessName,
 		TenantRoot:    frame.TenantRoot,
 		BindingID:     bindingID,
 	}, nil
 }
 
+func resolveEventBindingForTopic(ctx context.Context, db *gorm.DB, productID uint, versionID uint, topic string) *models.ContractEventBinding {
+	if db == nil {
+		return nil
+	}
+	q := db.WithContext(ctx).Where("product_id = ? AND topic = ? AND enabled = ?", productID, topic, true)
+	if versionID > 0 {
+		q = q.Where("version_id IN ?", []uint{versionID, 0}).
+			Order(fmt.Sprintf("CASE WHEN version_id = %d THEN 0 ELSE 1 END, id ASC", versionID))
+	} else {
+		q = q.Order("version_id ASC, id ASC")
+	}
+	var binding models.ContractEventBinding
+	if err := q.First(&binding).Error; err == nil {
+		return &binding
+	}
+	return nil
+}
+
 // IngestPayload 解析 0x09 载荷并幂等写入当日物理分区
-func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, sessionID uint64, payload []byte) error {
+func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, versionID uint, sessionID uint64, payload []byte) error {
 	if ing == nil || ing.db == nil {
 		return nil
 	}
@@ -225,14 +191,7 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ses
 	if err != nil {
 		return err
 	}
-	var binding models.ContractEventBinding
-	var bindingPtr *models.ContractEventBinding
-	if err := ing.db.WithContext(ctx).
-		Where("product_id = ? AND topic = ? AND enabled = ?", productID, frame.Topic, true).
-		Order("id ASC").
-		First(&binding).Error; err == nil {
-		bindingPtr = &binding
-	}
+	bindingPtr := resolveEventBindingForTopic(ctx, ing.db, productID, versionID, frame.Topic)
 
 	rec, err := BuildContractEventRecord(productID, sessionID, frame, bindingPtr)
 	if err != nil {

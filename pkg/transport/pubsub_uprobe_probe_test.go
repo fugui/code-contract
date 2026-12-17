@@ -108,6 +108,10 @@ func TestPubsubCaptureController_ArmedZeroAttach_CaptureAndFiveExitCleanup(t *te
 	if err != nil || ce.Topic != "MSC_PARA_EVENT" || ce.Side != "PUB" || ce.TraceID != 0x34 {
 		t.Fatalf("unexpected decoded contract event: %+v, err=%v", ce, err)
 	}
+	// S1 回归验证：即使 eBPF evt.TimestampNs 为开机单调纳秒 999999，上行 CapturedAtNs 必须是真实 Unix epoch（>= 2023 年）
+	if ce.CapturedAtNs < 1_700_000_000_000_000_000 || hdr.CapturedAtNs < 1_700_000_000_000_000_000 {
+		t.Fatalf("S1 regression: expected wall-clock epoch ns (>= 2023), got ce=%d hdr=%d", ce.CapturedAtNs, hdr.CapturedAtNs)
+	}
 
 	// 非白名单 topic 在 Go 兜底层也应被过滤
 	ctrl.HandleRawEvent(ebpf.PubsubUprobeEvent{
@@ -154,5 +158,26 @@ func TestPubsubCaptureController_DegradesGracefullyWhenSymbolMissing(t *testing.
 	readyAfter, _ := ctrl.ProbeReady()
 	if readyAfter {
 		t.Fatalf("expected probe_ready=false after attach symbol failure")
+	}
+}
+
+func TestPubsubCaptureController_ArmedPrecheckSymbols_ZeroLinksAndDegradesOnMissingProc(t *testing.T) {
+	ctrl := transport.NewPubsubCaptureController(transport.PubsubCaptureConfig{
+		ProcRoot: "/nonexistent-proc-root-for-test",
+	})
+	ready, detail := ctrl.PrecheckSymbols([]uint32{999999})
+	if ready || detail == "" {
+		t.Fatalf("expected precheck to degrade when libdophipubsub.so missing, got ready=%v detail=%q", ready, detail)
+	}
+	if ctrl.ActiveLinkCount() != 0 {
+		t.Fatalf("ARMED precheck MUST keep 0 uprobe links, got %d", ctrl.ActiveLinkCount())
+	}
+	pr, _ := ctrl.ProbeReady()
+	if pr {
+		t.Fatalf("expected ProbeReady()=false after failed precheck")
+	}
+	st := ctrl.Stats()
+	if st.Captured != 0 || st.Filtered != 0 || st.Dropped != 0 || st.ReadErr != 0 {
+		t.Fatalf("expected zero stats before capture, got %+v", st)
 	}
 }

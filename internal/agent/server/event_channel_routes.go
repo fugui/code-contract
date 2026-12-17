@@ -14,6 +14,7 @@ import (
 
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/dophi_pubsub"
+	"code-contract/pkg/ebpf"
 )
 
 type eventChannelClient interface {
@@ -95,8 +96,10 @@ func (s *AgentServer) handleEventChannelStatus(w http.ResponseWriter, r *http.Re
 
 	probeReady := false
 	probeDetail := ""
+	var pubsubStats ebpf.PubsubStats
 	if s.pubsubCtrl != nil {
 		probeReady, probeDetail = s.pubsubCtrl.ProbeReady()
+		pubsubStats = s.pubsubCtrl.Stats()
 	}
 
 	var checkUID uint32
@@ -112,6 +115,9 @@ func (s *AgentServer) handleEventChannelStatus(w http.ResponseWriter, r *http.Re
 			}
 		}
 	}
+	if checkUID == 0 {
+		checkUID = s.resolveDefaultEventCheckUID()
+	}
 
 	injectReady, selfDetail, checkedAt := s.refreshEventInjectReadiness(r.Context(), checkUID, "")
 
@@ -123,6 +129,8 @@ func (s *AgentServer) handleEventChannelStatus(w http.ResponseWriter, r *http.Re
 		"inject_ready":      injectReady,
 		"self_check_detail": selfDetail,
 		"mount_points":      []string{agentproto.PubsubMountPointProduceOneWay},
+		"resolved_uid":      checkUID,
+		"pubsub_stats":      pubsubStats,
 		"checked_at":        checkedAt,
 	})
 }
@@ -149,13 +157,13 @@ func (s *AgentServer) handleEventChannelInject(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// 2. 禁止通用任意发布：必须完整携带快照、前置 item、白名单 topic (422)
+	// 2. 禁止通用任意发布：必须完整携带快照、前置 item、受控白名单 topic (422)
 	topic := strings.TrimSpace(req.Plan.Topic)
 	if topic == "" || len(req.Plan.PayloadSnapshot) == 0 || req.Plan.PreconditionItemID == 0 {
 		http.Error(w, "Unprocessable Entity: EventInjectionPlan missing topic/payload_snapshot/precondition_item_id", http.StatusUnprocessableEntity)
 		return
 	}
-	if !isTopicWhitelisted(topic, req.AllowedTopics) {
+	if !s.isTopicAllowedForActiveReplay(topic, req.AllowedTopics) {
 		http.Error(w, "Unprocessable Entity: topic not in allowed contract event whitelist", http.StatusUnprocessableEntity)
 		return
 	}
@@ -166,8 +174,8 @@ func (s *AgentServer) handleEventChannelInject(w http.ResponseWriter, r *http.Re
 		http.Error(w, fmt.Sprintf("Unprocessable Entity: resolve target pid %d uid failed: %v", req.TargetPID, err), http.StatusUnprocessableEntity)
 		return
 	}
-	if req.ExpectedTenantUID != nil && *req.ExpectedTenantUID != uid {
-		http.Error(w, fmt.Sprintf("Forbidden: cross-uid injection blocked (expected=%d, actual=%d)", *req.ExpectedTenantUID, uid), http.StatusForbidden)
+	if req.ExpectedTenantUID == nil || *req.ExpectedTenantUID != uid {
+		http.Error(w, fmt.Sprintf("Forbidden: missing or mismatched expected_tenant_uid (actual=%d)", uid), http.StatusForbidden)
 		return
 	}
 
@@ -202,9 +210,26 @@ func (s *AgentServer) newEventChannelClient(uid uint32, netnsPath string) eventC
 	return defaultEventInjectFactory(uid, netnsPath)
 }
 
+func (s *AgentServer) resolveDefaultEventCheckUID() uint32 {
+	s.mu.Lock()
+	diags := append([]agentproto.ProcessDiagStatus(nil), s.latestDiags...)
+	s.mu.Unlock()
+	for _, d := range diags {
+		if d.ResolvedUID != nil && *d.ResolvedUID > 0 {
+			return *d.ResolvedUID
+		}
+		if d.ResolvedPID > 0 {
+			if uid, _, err := s.resolvePIDUIDFn()(d.ResolvedPID); err == nil && uid > 0 {
+				return uid
+			}
+		}
+	}
+	return uint32(os.Getuid())
+}
+
 func (s *AgentServer) refreshEventInjectReadiness(ctx context.Context, uid uint32, netnsPath string) (bool, string, time.Time) {
 	if uid == 0 {
-		uid = uint32(os.Getuid())
+		uid = s.resolveDefaultEventCheckUID()
 	}
 	cli := s.newEventChannelClient(uid, netnsPath)
 	detail, err := cli.SelfCheck(ctx, uid, netnsPath)
@@ -233,7 +258,7 @@ func (s *AgentServer) currentEventInjectState() (bool, string) {
 	if !checked {
 		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 		defer cancel()
-		r, d, _ := s.refreshEventInjectReadiness(ctx, uint32(os.Getuid()), "")
+		r, d, _ := s.refreshEventInjectReadiness(ctx, s.resolveDefaultEventCheckUID(), "")
 		return r, d
 	}
 	return ready, detail
@@ -246,6 +271,11 @@ func (s *AgentServer) injectContractEventForTask(
 	plan agentproto.EventInjectionPlan,
 	payload []byte,
 ) (uint64, uint32, error) {
+	topic := strings.TrimSpace(plan.Topic)
+	if !s.isTopicAllowedForActiveReplay(topic, nil) {
+		return 0, uid, fmt.Errorf("forbidden: contract event topic %q not in allowed whitelist", topic)
+	}
+
 	s.mu.Lock()
 	cli := s.activeEventCli
 	if cli == nil {
@@ -254,7 +284,7 @@ func (s *AgentServer) injectContractEventForTask(
 	}
 	s.mu.Unlock()
 
-	res, err := cli.PublishOneWay(ctx, plan.Topic, payload, plan.RecordedTraceID)
+	res, err := cli.PublishOneWay(ctx, topic, payload, plan.RecordedTraceID)
 	if err != nil {
 		return 0, uid, err
 	}
@@ -265,7 +295,12 @@ func (s *AgentServer) closeActiveEventClient() {
 	s.mu.Lock()
 	cli := s.activeEventCli
 	s.activeEventCli = nil
+	s.activeAllowedTopics = nil
+	exec := s.replayExec
 	s.mu.Unlock()
+	if exec != nil {
+		exec.SetEventInjector(nil)
+	}
 	if cli != nil {
 		_ = cli.Close()
 	}
@@ -274,14 +309,35 @@ func (s *AgentServer) closeActiveEventClient() {
 	}
 }
 
-func isTopicWhitelisted(topic string, explicitAllowed []string) bool {
-	if len(explicitAllowed) > 0 {
-		for _, t := range explicitAllowed {
+func (s *AgentServer) isTopicAllowedForActiveReplay(topic string, reqNarrowing []string) bool {
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return false
+	}
+	s.mu.Lock()
+	activeAllowed := s.activeAllowedTopics
+	s.mu.Unlock()
+
+	if len(activeAllowed) > 0 {
+		if !activeAllowed[topic] {
+			return false
+		}
+	} else if !isDefaultEventTopicWhitelisted(topic) {
+		return false
+	}
+
+	// 调用方携带的 AllowedTopics 仅允许进一步收敛，绝不允许扩大白名单
+	if len(reqNarrowing) > 0 {
+		for _, t := range reqNarrowing {
 			if strings.TrimSpace(t) == topic {
 				return true
 			}
 		}
 		return false
 	}
+	return true
+}
+
+func isDefaultEventTopicWhitelisted(topic string) bool {
 	return topic == "MSC_PARA_EVENT" || topic == "ESC_PARA_EVENT" || strings.HasPrefix(topic, "CCTR_PROBE_")
 }

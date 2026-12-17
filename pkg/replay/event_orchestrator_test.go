@@ -198,10 +198,12 @@ func TestReplayExecutor_EventInjection_CausalAnchor_ConsumeAndRetry(t *testing.T
 		defer sutLn.Close()
 
 		var injectAttempts int
+		var seenKeys []string
 		var mu sync.Mutex
 		exec.SetEventInjector(func(ctx context.Context, plan agentproto.EventInjectionPlan, payload []byte, attempt int) (uint64, uint32, error) {
 			mu.Lock()
 			injectAttempts++
+			seenKeys = append(seenKeys, plan.IdempotencyKey)
 			mu.Unlock()
 			return uint64(0x5000 + attempt), 1006, nil
 		})
@@ -252,6 +254,7 @@ func TestReplayExecutor_EventInjection_CausalAnchor_ConsumeAndRetry(t *testing.T
 					CorrelationOffset:  8,
 					ConsumerOperation:  "SCGetActionResultA",
 					ConsumerFieldNum:   1,
+					IdempotencyKey:     "802:350:9",
 				},
 			},
 		}
@@ -265,9 +268,13 @@ func TestReplayExecutor_EventInjection_CausalAnchor_ConsumeAndRetry(t *testing.T
 		}
 		mu.Lock()
 		attempts := injectAttempts
+		keysCopy := append([]string(nil), seenKeys...)
 		mu.Unlock()
 		if attempts != 2 {
 			t.Fatalf("expected exactly 2 injection attempts (1 initial + 1 retry), got %d", attempts)
+		}
+		if len(keysCopy) != 2 || keysCopy[0] != "802:350:9:1" || keysCopy[1] != "802:350:9:2" {
+			t.Fatalf("expected attempt-scoped idempotency keys [802:350:9:1 802:350:9:2], got %v", keysCopy)
 		}
 		if len(res.Items[1].EventTrace) != 1 || res.Items[1].EventTrace[0].Status != agentproto.EventTraceStatusInjectedNotConsumed || res.Items[1].EventTrace[0].Attempts != 2 {
 			t.Fatalf("unexpected event_trace on timeout: %+v", res.Items[1].EventTrace)

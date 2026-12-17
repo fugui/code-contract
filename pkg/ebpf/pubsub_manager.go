@@ -75,15 +75,24 @@ func ParsePubsubUprobeEvent(raw []byte) (PubsubUprobeEvent, error) {
 	}, nil
 }
 
+// PubsubStats aggregates per-CPU counters from pubsub_stats_map.
+type PubsubStats struct {
+	Captured uint64 `json:"captured"`
+	Filtered uint64 `json:"filtered"`
+	Dropped  uint64 `json:"dropped"`
+	ReadErr  uint64 `json:"read_err"`
+}
+
 // PubsubManager manages the standalone pubsub_probe eBPF lifecycle.
 // Strictly adheres to ARMED=0 uprobe mounts and CAPTURING-only attachment + idempotent cleanup.
 type PubsubManager struct {
-	mu       sync.Mutex
-	objs     *pubsub_probeObjects
-	links    []io.Closer
-	rbReader *ringbuf.Reader
-	stopCh   chan struct{}
-	stopped  bool
+	mu        sync.Mutex
+	objs      *pubsub_probeObjects
+	links     []io.Closer
+	rbReader  *ringbuf.Reader
+	stopCh    chan struct{}
+	stopped   bool
+	lastStats PubsubStats
 }
 
 // NewPubsubManager creates an unattached PubsubManager (zero uprobe mounts).
@@ -244,7 +253,39 @@ func (m *PubsubManager) Purge() error {
 	return m.StopCapture()
 }
 
+// Stats returns current (or last snapshotted) pubsub_stats_map per-CPU totals.
+func (m *PubsubManager) Stats() PubsubStats {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snapshotStatsLocked()
+	return m.lastStats
+}
+
+func (m *PubsubManager) snapshotStatsLocked() {
+	if m.objs == nil || m.objs.PubsubStatsMap == nil {
+		return
+	}
+	readSum := func(idx uint32) uint64 {
+		var vals []uint64
+		if err := m.objs.PubsubStatsMap.Lookup(idx, &vals); err != nil {
+			return 0
+		}
+		var sum uint64
+		for _, v := range vals {
+			sum += v
+		}
+		return sum
+	}
+	m.lastStats = PubsubStats{
+		Captured: readSum(0),
+		Filtered: readSum(1),
+		Dropped:  readSum(2),
+		ReadErr:  readSum(3),
+	}
+}
+
 func (m *PubsubManager) cleanupLocked() {
+	m.snapshotStatsLocked()
 	if !m.stopped && m.stopCh != nil {
 		close(m.stopCh)
 		m.stopped = true

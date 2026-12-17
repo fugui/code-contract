@@ -223,6 +223,7 @@ type ProcessDiagStatus struct {
 	Status             string   `json:"status"`                         // "MONITORING" | "NOT_FOUND" | "PORT_DRIFT" | "CAP_DENIED" | "ERROR"
 	ResolvedPID        uint32   `json:"resolved_pid"`                   // 实时定位到的主 OS PID
 	ResolvedPIDs       []uint32 `json:"resolved_pids,omitempty"`        // M31 实际定位/挂载的 OS PID 列表
+	ResolvedUID        *uint32  `json:"resolved_uid,omitempty"`         // 运行期观测到的目标进程 Linux UID (ADR-42 E1)
 	ObservedListenIP   string   `json:"observed_listen_ip,omitempty"`   // 端口漂移或监听观测到的实际 IP
 	ObservedListenPort uint16   `json:"observed_listen_port,omitempty"` // 端口漂移时唯一观测到的实际监听端口（多端口歧义时为 0）
 	ObservedPorts      []uint16 `json:"observed_ports,omitempty"`       // 端口漂移时观测到的全部候选监听端口（升序去重）
@@ -300,6 +301,7 @@ type ExecuteReplayReq struct {
 	EgressMocks         [][]byte                        `json:"egress_mocks,omitempty"`     // 向后兼容
 	MngMocks            [][]byte                        `json:"mng_mocks,omitempty"`
 	EventInjectionPlans []EventInjectionPlan            `json:"event_injection_plans,omitempty"`
+	AllowedTopics       []string                        `json:"allowed_topics,omitempty"`
 	MQExemptPorts       []uint16                        `json:"mq_exempt_ports,omitempty"`
 	ExpectedTenantUID   *uint32                         `json:"expected_tenant_uid,omitempty"`
 }

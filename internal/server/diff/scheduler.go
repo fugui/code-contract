@@ -336,14 +336,19 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 	sessID := req.SessionID
 
-	if err := CheckStatefulSinglePacketGuard(records, req.EventInjectionPlans, loadActiveEventBindings(ctx, s.db, session.ProductID)); err != nil {
+	effVersionID := s.resolveEffectiveEventVersionID(session.ProductID, req.VersionID, &targetProc)
+	activeBindings := loadActiveEventBindings(ctx, s.db, session.ProductID, effVersionID)
+
+	if err := CheckStatefulSinglePacketGuard(records, req.EventInjectionPlans, activeBindings); err != nil {
 		return nil, err
 	}
 
 	var preparedEventPlans []agentproto.EventInjectionPlan
 	var eventAuthJSON []byte
+	var expectedTenantUID *uint32
+	var allowedEventTopics []string
 	if len(req.EventInjectionPlans) > 0 {
-		hydratedPlans, hErr := HydrateEventInjectionPlans(ctx, s.db, req.EventInjectionPlans)
+		hydratedPlans, hErr := HydrateEventInjectionPlans(ctx, s.db, session.ProductID, sessID, req.EventInjectionPlans)
 		if hErr != nil {
 			return nil, hErr
 		}
@@ -362,20 +367,33 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 			now,
 		)
 		if authErr != nil {
+			recordEventInjectionAudit(s.db, 0, userID, "DENIED", hydratedPlans, nil, "DENIED_SHARED", http.StatusForbidden)
 			return nil, authErr
+		}
+		actualUID := s.resolveServerTenantUID(ctx, &targetProc)
+		expectedTenantUID = actualUID
+		if req.ExpectedTenantUID != nil {
+			expectedTenantUID = req.ExpectedTenantUID
 		}
 		validatedPlans, vErr := ValidateEventInjectionPlans(EventInjectionValidationInput{
 			Records:            records,
 			MockActionIDs:      mockActionIDs,
 			TargetAgent:        targetProc.Agent,
 			AuthorizedForShare: true,
-			ExpectedTenantUID:  req.ExpectedTenantUID,
+			ExpectedTenantUID:  expectedTenantUID,
+			ActualTenantUID:    actualUID,
+			AllowedBindings:    activeBindings,
 			Plans:              hydratedPlans,
 		})
 		if vErr != nil {
+			var evErr *EventInjectionValidationError
+			if errors.As(vErr, &evErr) && evErr.HTTPStatus == http.StatusForbidden {
+				recordEventInjectionAudit(s.db, 0, userID, "DENIED", hydratedPlans, nil, "DENIED_UID", http.StatusForbidden)
+			}
 			return nil, vErr
 		}
 		preparedEventPlans = validatedPlans
+		allowedEventTopics = extractAllowedTopicsFromBindings(activeBindings)
 		eventAuthJSON, _ = json.Marshal(authMeta)
 	}
 	eventPlansBytes, _ := json.Marshal(preparedEventPlans)
@@ -412,6 +430,13 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	if err := s.createReplay(ctx, task); err != nil {
 		return nil, fmt.Errorf("创建重放任务失败: %w", err)
 	}
+	if len(preparedEventPlans) > 0 {
+		preparedEventPlans = AssignServerIdempotencyKeys(task.ID, preparedEventPlans)
+		if stampedBytes, mErr := json.Marshal(preparedEventPlans); mErr == nil {
+			task.EventInjectionPlans = datatypes.JSON(stampedBytes)
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("event_injection_plans", task.EventInjectionPlans).Error
+		}
+	}
 
 	// 7. 锁定目标 Agent 的 REPLAY 排他租约
 	leaseTTL := calcReplayLeaseTTL(timeoutMs, len(records))
@@ -433,7 +458,8 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	execReq.ExplicitDialAddr = strings.TrimSpace(req.ExplicitDialAddr)
 	execReq.StrictDialTarget = strictPin
 	execReq.EventInjectionPlans = preparedEventPlans
-	execReq.ExpectedTenantUID = req.ExpectedTenantUID
+	execReq.AllowedTopics = allowedEventTopics
+	execReq.ExpectedTenantUID = expectedTenantUID
 	initialReport, pErr := postExecuteReplayToAgent(ctx, s.httpClient, procCopy.Agent, execReq)
 	if initialReport != nil && strictOverridden {
 		initialReport.StrictPinOverridden = true
@@ -905,7 +931,7 @@ EVALUATE:
 		if result != nil {
 			eventTraces = result.EventTraces
 		}
-		recordEventInjectionAudit(task.ID, task.OwnerID, string(task.EventInjectionAuth), taskPlans, eventTraces)
+		recordEventInjectionAudit(s.db, task.ID, task.OwnerID, string(task.EventInjectionAuth), taskPlans, eventTraces, "DISPATCHED", http.StatusOK)
 		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(records), passedCount, mockHitCount, mockMissCount)
 	}
 }
@@ -982,10 +1008,20 @@ func (s *ReplayScheduler) markTaskFailedWithReport(taskID uint64, msg string, re
 	}
 	if txRes.RowsAffected > 0 {
 		var meta struct {
-			ProductID     uint
-			TotalRequests int
+			ProductID           uint
+			OwnerID             uint
+			TotalRequests       int
+			EventInjectionPlans datatypes.JSON
+			EventInjectionAuth  datatypes.JSON
 		}
-		if err := s.db.Model(&models.ReplayTask{}).Select("product_id", "total_requests").Where("id = ?", taskID).Take(&meta).Error; err == nil {
+		if err := s.db.Model(&models.ReplayTask{}).Select("product_id", "owner_id", "total_requests", "event_injection_plans", "event_injection_auth").Where("id = ?", taskID).Take(&meta).Error; err == nil {
+			var failedPlans []agentproto.EventInjectionPlan
+			if len(meta.EventInjectionPlans) > 0 {
+				_ = json.Unmarshal(meta.EventInjectionPlans, &failedPlans)
+			}
+			if len(failedPlans) > 0 {
+				recordEventInjectionAudit(s.db, taskID, meta.OwnerID, string(meta.EventInjectionAuth), failedPlans, nil, "FAILED", http.StatusInternalServerError)
+			}
 			hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(
 				meta.ProductID, taskID, "FAILED", models.ReplayResultError, meta.TotalRequests, 0, 0, 0,
 			)
@@ -1088,6 +1124,12 @@ func (s *ReplayScheduler) CancelTask(
 		"finished_at":     finishedAt,
 	}); err != nil {
 		return nil, err
+	}
+	if len(task.EventInjectionPlans) > 0 {
+		var cancelPlans []agentproto.EventInjectionPlan
+		if json.Unmarshal(task.EventInjectionPlans, &cancelPlans) == nil && len(cancelPlans) > 0 {
+			recordEventInjectionAudit(s.db, task.ID, userID, string(task.EventInjectionAuth), cancelPlans, nil, "CANCELLED", 499)
+		}
 	}
 
 	return &task, nil
@@ -1385,8 +1427,8 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	if err := s.validateCases(suite.ProductID, suite.Items); err != nil {
 		return nil, err
 	}
-	_, suiteEventPlansJSON, suiteEventAuthJSON, evErr := s.prepareGoldenSuiteEventPlans(
-		ctx, &suite, targetProc.Agent, userID, isAdmin, opts.AuthorizeSharedEventInjection, now,
+	validatedSuitePlans, suiteEventPlansJSON, suiteEventAuthJSON, evErr := s.prepareGoldenSuiteEventPlans(
+		ctx, &suite, &targetProc, opts.VersionID, userID, isAdmin, opts.AuthorizeSharedEventInjection, now,
 	)
 	if evErr != nil {
 		return nil, evErr
@@ -1417,6 +1459,13 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 
 	if err := s.createReplay(ctx, task); err != nil {
 		return nil, fmt.Errorf("创建脱机回归任务失败: %w", err)
+	}
+	if len(validatedSuitePlans) > 0 {
+		stampedSuitePlans := AssignServerIdempotencyKeys(task.ID, validatedSuitePlans)
+		if stampedBytes, mErr := json.Marshal(stampedSuitePlans); mErr == nil {
+			task.EventInjectionPlans = datatypes.JSON(stampedBytes)
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("event_injection_plans", task.EventInjectionPlans).Error
+		}
 	}
 
 	// 6. 获取目标 Agent 的排他租约
@@ -1606,8 +1655,8 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	if err := s.validateCases(suite.ProductID, suite.Items); err != nil {
 		return nil, err
 	}
-	_, suiteEventPlansJSON, suiteEventAuthJSON, evErr := s.prepareGoldenSuiteEventPlans(
-		ctx, &suite, targetProc.Agent, userID, isAdmin, opts.AuthorizeSharedEventInjection, now,
+	validatedGatePlans, suiteEventPlansJSON, suiteEventAuthJSON, evErr := s.prepareGoldenSuiteEventPlans(
+		ctx, &suite, &targetProc, opts.VersionID, userID, isAdmin, opts.AuthorizeSharedEventInjection, now,
 	)
 	if evErr != nil {
 		return nil, evErr
@@ -1638,6 +1687,13 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 
 	if err := s.createReplay(ctx, task); err != nil {
 		return nil, fmt.Errorf("创建门禁回归任务失败: %w", err)
+	}
+	if len(validatedGatePlans) > 0 {
+		stampedGatePlans := AssignServerIdempotencyKeys(task.ID, validatedGatePlans)
+		if stampedBytes, mErr := json.Marshal(stampedGatePlans); mErr == nil {
+			task.EventInjectionPlans = datatypes.JSON(stampedBytes)
+			_ = s.db.WithContext(ctx).Model(&models.ReplayTask{}).Where("id = ?", task.ID).Update("event_injection_plans", task.EventInjectionPlans).Error
+		}
 	}
 
 	// 6. 排他锁有界排队申请 (wait_lease_seconds)
@@ -1813,6 +1869,13 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 	if len(task.EventInjectionPlans) > 0 {
 		_ = json.Unmarshal(task.EventInjectionPlans, &taskEventPlans)
 	}
+	var allowedTopics []string
+	var expectedTenantUID *uint32
+	if len(taskEventPlans) > 0 {
+		effVer := s.resolveEffectiveEventVersionID(task.ProductID, 0, targetProc)
+		allowedTopics = extractAllowedTopicsFromBindings(loadActiveEventBindings(context.Background(), s.db, task.ProductID, effVer))
+		expectedTenantUID = s.resolveServerTenantUID(context.Background(), targetProc)
+	}
 
 	return agentproto.ExecuteReplayReq{
 		TaskID:              task.ID,
@@ -1829,13 +1892,70 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 		ScopedEgressMocks:   scopedEgressMocks,
 		GlobalFallbackMocks: s.loadProductInfraFallbackMocks(task.ProductID),
 		EventInjectionPlans: taskEventPlans,
+		AllowedTopics:       allowedTopics,
+		ExpectedTenantUID:   expectedTenantUID,
 	}
+}
+
+func (s *ReplayScheduler) resolveEffectiveEventVersionID(productID uint, reqVersionID uint, targetProc *models.Process) uint {
+	if reqVersionID > 0 {
+		return reqVersionID
+	}
+	if s != nil && s.dec != nil {
+		if ref := s.dec.FrozenVersion(productID); ref.VersionID > 0 {
+			return ref.VersionID
+		}
+	}
+	if targetProc != nil && targetProc.Agent != nil && targetProc.Agent.BoundVersionID != nil {
+		return *targetProc.Agent.BoundVersionID
+	}
+	return 0
+}
+
+func (s *ReplayScheduler) resolveServerTenantUID(ctx context.Context, targetProc *models.Process) *uint32 {
+	if targetProc == nil {
+		return nil
+	}
+	if targetProc.ResolvedUID != nil {
+		v := *targetProc.ResolvedUID
+		return &v
+	}
+	if targetProc.Agent != nil && strings.TrimSpace(targetProc.Agent.Endpoint) != "" && s != nil && s.httpClient != nil {
+		statusURL := strings.TrimRight(targetProc.Agent.Endpoint, "/") + "/agent/v1/event-channel/status"
+		if targetProc.ResolvedPID > 0 {
+			statusURL = fmt.Sprintf("%s?pid=%d", statusURL, targetProc.ResolvedPID)
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, statusURL, nil)
+		if err == nil {
+			if targetProc.Agent.ClaimCode != "" {
+				httpReq.Header.Set(agentproto.HeaderClaimCode, targetProc.Agent.ClaimCode)
+			}
+			if resp, rErr := s.httpClient.Do(httpReq); rErr == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					var st struct {
+						ResolvedUID *uint32 `json:"resolved_uid"`
+					}
+					if json.NewDecoder(resp.Body).Decode(&st) == nil && st.ResolvedUID != nil && (*st.ResolvedUID > 0 || targetProc.ResolvedPID > 0) {
+						v := *st.ResolvedUID
+						targetProc.ResolvedUID = &v
+						if s.db != nil && targetProc.ID > 0 {
+							_ = s.db.WithContext(ctx).Model(&models.Process{}).Where("id = ?", targetProc.ID).Update("resolved_uid", v).Error
+						}
+						return &v
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 	ctx context.Context,
 	suite *models.GoldenSuite,
-	agent *models.Agent,
+	targetProc *models.Process,
+	versionID uint,
 	userID uint,
 	isAdmin bool,
 	explicitAuthorize bool,
@@ -1844,6 +1964,10 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 	suiteRecords, rawPlans := BuildGoldenSuiteEventPlans(suite.Items)
 	if len(rawPlans) == 0 {
 		return nil, datatypes.JSON([]byte("[]")), datatypes.JSON([]byte("{}")), nil
+	}
+	var agent *models.Agent
+	if targetProc != nil {
+		agent = targetProc.Agent
 	}
 	scopedMocks := make(map[uint64][]agentproto.MockRuleDownstream)
 	for _, it := range suite.Items {
@@ -1856,7 +1980,11 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 		}
 	}
 	mockActionIDs := ExtractMockActionIDsByPrecondition(s.dec, suite.ProductID, scopedMocks)
-	grants := loadActiveEventInjectionGrants(ctx, s.db, suite.ProductID, agent.ID)
+	var agentID uint64
+	if agent != nil {
+		agentID = agent.ID
+	}
+	grants := loadActiveEventInjectionGrants(ctx, s.db, suite.ProductID, agentID)
 	authMeta, authErr := ResolveEventInjectionAuth(
 		agent,
 		userID,
@@ -1869,16 +1997,27 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 		now,
 	)
 	if authErr != nil {
+		recordEventInjectionAudit(s.db, 0, userID, "DENIED", rawPlans, nil, "DENIED_SHARED", http.StatusForbidden)
 		return nil, nil, nil, authErr
 	}
+	effVer := s.resolveEffectiveEventVersionID(suite.ProductID, versionID, targetProc)
+	activeBindings := loadActiveEventBindings(ctx, s.db, suite.ProductID, effVer)
+	actualUID := s.resolveServerTenantUID(ctx, targetProc)
 	validated, vErr := ValidateEventInjectionPlans(EventInjectionValidationInput{
 		Records:            suiteRecords,
 		MockActionIDs:      mockActionIDs,
 		TargetAgent:        agent,
 		AuthorizedForShare: true,
+		ExpectedTenantUID:  actualUID,
+		ActualTenantUID:    actualUID,
+		AllowedBindings:    activeBindings,
 		Plans:              rawPlans,
 	})
 	if vErr != nil {
+		var evErr *EventInjectionValidationError
+		if errors.As(vErr, &evErr) && evErr.HTTPStatus == http.StatusForbidden {
+			recordEventInjectionAudit(s.db, 0, userID, "DENIED", rawPlans, nil, "DENIED_UID", http.StatusForbidden)
+		}
 		return nil, nil, nil, vErr
 	}
 	plansJSON, _ := json.Marshal(validated)
@@ -2248,7 +2387,7 @@ EVALUATE_SUITE:
 	}
 	hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(items), passedCount, mockHitCount, mockMissCount)
 	if len(suiteTaskPlans) > 0 || len(allSuiteEventTraces) > 0 {
-		recordEventInjectionAudit(task.ID, task.OwnerID, string(task.EventInjectionAuth), suiteTaskPlans, allSuiteEventTraces)
+		recordEventInjectionAudit(s.db, task.ID, task.OwnerID, string(task.EventInjectionAuth), suiteTaskPlans, allSuiteEventTraces, "DISPATCHED", http.StatusOK)
 	}
 
 	return nil

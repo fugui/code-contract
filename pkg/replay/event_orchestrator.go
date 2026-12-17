@@ -270,7 +270,13 @@ func (o *EventOrchestrator) runSinglePlan(
 			return entry
 		}
 		entry.Attempts = attempt
-		replayTraceID, targetUID, injErr := o.injector(ctx, plan, payloadCopy, attempt)
+		planForAttempt := plan
+		if plan.IdempotencyKey != "" {
+			attemptKey := fmt.Sprintf("%s:%d", plan.IdempotencyKey, attempt)
+			entry.IdempotencyKey = attemptKey
+			planForAttempt.IdempotencyKey = attemptKey
+		}
+		replayTraceID, targetUID, injErr := o.injector(ctx, planForAttempt, payloadCopy, attempt)
 		if replayTraceID != 0 {
 			entry.ReplayTraceID = replayTraceID
 		}

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -35,7 +36,7 @@ type Config struct {
 // PublishResult describes a completed 7-step one-way event injection.
 type PublishResult struct {
 	Topic         string
-	TopicID       uint32
+	TopicID       uint64
 	MQAddr        string
 	ReplayTraceID uint64
 }
@@ -50,7 +51,8 @@ type Client struct {
 	corrSeq   uint32
 	seenAcks  map[uint64]bool
 	pubTopics map[string]TopicPubAck
-	mqRegSent map[uint32]bool
+	mqRegSent map[uint64]bool
+	msgSeq    map[uint64]uint64
 }
 
 // NewClient creates a pure Go pubsub Broker client.
@@ -70,7 +72,8 @@ func NewClient(cfg Config) *Client {
 		cfg:       cfg,
 		seenAcks:  make(map[uint64]bool),
 		pubTopics: make(map[string]TopicPubAck),
-		mqRegSent: make(map[uint32]bool),
+		mqRegSent: make(map[uint64]bool),
+		msgSeq:    make(map[uint64]uint64),
 	}
 }
 
@@ -84,7 +87,8 @@ func (c *Client) Close() error {
 	c.connID = 0
 	c.seenAcks = make(map[uint64]bool)
 	c.pubTopics = make(map[string]TopicPubAck)
-	c.mqRegSent = make(map[uint32]bool)
+	c.mqRegSent = make(map[uint64]bool)
+	c.msgSeq = make(map[uint64]uint64)
 	c.mu.Unlock()
 
 	var firstErr error
@@ -173,13 +177,7 @@ func (c *Client) PublishOneWay(ctx context.Context, topic string, rawPayload []b
 			_ = c.resetLocked()
 			return PublishResult{}, fmt.Errorf("dophi_pubsub: write MQ pubReg failed: %w", err)
 		}
-		ackBuf := make([]byte, 64)
-		n, err := c.mqConn.Read(ackBuf)
-		if err != nil {
-			_ = c.resetLocked()
-			return PublishResult{}, fmt.Errorf("dophi_pubsub: read MQ pubRegAck failed: %w", err)
-		}
-		if err := DecodeMQPubRegAck(ackBuf[:n]); err != nil {
+		if err := c.readMQPubRegAckLocked(); err != nil {
 			_ = c.resetLocked()
 			return PublishResult{}, err
 		}
@@ -188,7 +186,8 @@ func (c *Client) PublishOneWay(ctx context.Context, topic string, rawPayload []b
 
 	replayTraceID := generateFreshTraceID(recordedTraceID)
 	dwt := EncodeDataWithTrace(rawPayload, replayTraceID, 2, 1)
-	dataPkt := EncodeMQPubDataFrame(ack.TopicID, dwt)
+	seq := c.msgSeq[ack.TopicID]
+	dataPkt := EncodeMQPubDataFrame(ack.TopicID, seq, dwt)
 
 	if err := c.setMQDeadline(); err != nil {
 		_ = c.resetLocked()
@@ -198,6 +197,7 @@ func (c *Client) PublishOneWay(ctx context.Context, topic string, rawPayload []b
 		_ = c.resetLocked()
 		return PublishResult{}, fmt.Errorf("dophi_pubsub: write MQ pubData failed: %w", err)
 	}
+	c.msgSeq[ack.TopicID] = seq + 1
 
 	return PublishResult{
 		Topic:         topic,
@@ -227,9 +227,8 @@ func (c *Client) ensureControlConnectedLocked(ctx context.Context) error {
 	}
 	c.ctrlConn = conn
 
-	// STEP 2: DLNK REGISTER (0xFF00), uiRst == 1 is success
-	corrReg := atomic.AddUint32(&c.corrSeq, 1)
-	regFrame := EncodeDLNKRegisterFrame(corrReg, uint32(os.Getpid()))
+	// STEP 2: DLNK REGISTER (0xFF00) with corrID=0; uiRst == 0 is success
+	regFrame := EncodeDLNKRegisterFrame(0, uint32(os.Getpid()))
 	if err := c.setCtrlDeadline(); err != nil {
 		_ = c.resetLocked()
 		return err
@@ -238,7 +237,7 @@ func (c *Client) ensureControlConnectedLocked(ctx context.Context) error {
 		_ = c.resetLocked()
 		return fmt.Errorf("dophi_pubsub: write REGISTER failed: %w", err)
 	}
-	regAckBody, err := c.readDedupAckLocked(csgdlink.SubTypeRegisterAck, corrReg)
+	regAckBody, err := c.readDedupAckLocked(csgdlink.SubTypeRegisterAck, 0)
 	if err != nil {
 		_ = c.resetLocked()
 		return err
@@ -248,9 +247,9 @@ func (c *Client) ensureControlConnectedLocked(ctx context.Context) error {
 		return err
 	}
 
-	// STEP 3: PUBSUB CONNECT (0x0001) -> 0x8001 connID
+	// STEP 3: PUBSUB CONNECT (0x0001) -> 0x8001 connID (uiRst == 1 is success)
 	corrConn := atomic.AddUint32(&c.corrSeq, 1)
-	connFrame := EncodePubsubConnectFrame(corrConn, uint32(os.Getpid()), c.cfg.InstanceName)
+	connFrame := EncodePubsubConnectFrame(corrConn)
 	if err := c.setCtrlDeadline(); err != nil {
 		_ = c.resetLocked()
 		return err
@@ -296,6 +295,7 @@ func (c *Client) registerTopicPubLocked(topic string) (TopicPubAck, error) {
 }
 
 func (c *Client) readDedupAckLocked(wantSubType uint16, wantCorrID uint32) ([]byte, error) {
+	dedupKey := (uint64(wantSubType) << 32) | uint64(wantCorrID)
 	for {
 		fr, body, err := csgdlink.ReadFrame(c.ctrlConn)
 		if err != nil {
@@ -304,14 +304,44 @@ func (c *Client) readDedupAckLocked(wantSubType uint16, wantCorrID uint32) ([]by
 		if fr.Type == csgdlink.MsgTypeNotify {
 			continue
 		}
-		dedupKey := (uint64(fr.SubType) << 32) | uint64(fr.CorrID)
-		if c.seenAcks[dedupKey] {
-			continue
-		}
-		if fr.SubType == wantSubType && (fr.CorrID == 0 || fr.CorrID == wantCorrID) {
+		if fr.SubType == wantSubType && (fr.CorrID == wantCorrID || fr.CorrID == 0) {
+			if c.seenAcks[dedupKey] {
+				continue
+			}
 			c.seenAcks[dedupKey] = true
 			return body, nil
 		}
+	}
+}
+
+func (c *Client) readMQPubRegAckLocked() error {
+	head := make([]byte, MQCommHeadLen)
+	for {
+		if _, err := io.ReadFull(c.mqConn, head); err != nil {
+			return fmt.Errorf("dophi_pubsub: read MQ pubRegAck head failed: %w", err)
+		}
+		if binary.BigEndian.Uint32(head[0:4]) != MQMagic {
+			return fmt.Errorf("dophi_pubsub: bad MQ magic 0x%x", binary.BigEndian.Uint32(head[0:4]))
+		}
+		msgType := binary.BigEndian.Uint32(head[4:8])
+		msgLen := binary.BigEndian.Uint32(head[16:20])
+		if msgLen > MQMaxFrameBodyLen {
+			return fmt.Errorf("dophi_pubsub: MQ frame body too large %d", msgLen)
+		}
+		body := make([]byte, msgLen)
+		if msgLen > 0 {
+			if _, err := io.ReadFull(c.mqConn, body); err != nil {
+				return fmt.Errorf("dophi_pubsub: read MQ pubRegAck body failed: %w", err)
+			}
+		}
+		// Skip residual DATA_PUBLISH_ACK (type=10) frames on reused MQ connections.
+		if msgType == MQMsgTypePubDataAck {
+			continue
+		}
+		full := make([]byte, MQCommHeadLen+len(body))
+		copy(full[:MQCommHeadLen], head)
+		copy(full[MQCommHeadLen:], body)
+		return DecodeMQPubRegAck(full)
 	}
 }
 
@@ -360,7 +390,8 @@ func (c *Client) resetLocked() error {
 	c.connID = 0
 	c.seenAcks = make(map[uint64]bool)
 	c.pubTopics = make(map[string]TopicPubAck)
-	c.mqRegSent = make(map[uint32]bool)
+	c.mqRegSent = make(map[uint64]bool)
+	c.msgSeq = make(map[uint64]uint64)
 	return nil
 }
 

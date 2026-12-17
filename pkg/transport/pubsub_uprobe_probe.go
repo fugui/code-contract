@@ -2,84 +2,25 @@ package transport
 
 import (
 	"context"
-	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/dophi_pubsub"
 	"code-contract/pkg/ebpf"
 )
 
-// DataWithTraceDecoded represents SWP DataWithTrace wire fields (pure Go, zero dynamicpb).
-// Field 1: rawData (bytes), Field 2: traceId (uint64), Field 3: spanId (uint64), Field 4: fatherSpanID (uint64).
-type DataWithTraceDecoded struct {
-	RawData      []byte
-	TraceID      uint64
-	SpanID       uint64
-	FatherSpanID uint64
-}
+// DataWithTraceDecoded aliases the canonical SWP DataWithTrace decoded structure.
+type DataWithTraceDecoded = dophi_pubsub.DataWithTraceDecoded
 
-// DecodeDataWithTrace decodes serialized SWP DataWithTrace protobuf bytes without dynamicpb.
+// DecodeDataWithTrace decodes serialized SWP DataWithTrace protobuf bytes via the canonical pure Go implementation.
 func DecodeDataWithTrace(wire []byte) (DataWithTraceDecoded, error) {
-	if len(wire) == 0 {
-		return DataWithTraceDecoded{}, errors.New("transport: empty DataWithTrace wire")
-	}
-	var out DataWithTraceDecoded
-	pos := 0
-	for pos < len(wire) {
-		tag, n := binary.Uvarint(wire[pos:])
-		if n <= 0 {
-			return DataWithTraceDecoded{}, errors.New("transport: invalid DataWithTrace varint tag")
-		}
-		pos += n
-		fieldNum := tag >> 3
-		wireType := tag & 0x7
-		switch wireType {
-		case 0: // varint
-			val, vn := binary.Uvarint(wire[pos:])
-			if vn <= 0 {
-				return DataWithTraceDecoded{}, errors.New("transport: truncated DataWithTrace varint value")
-			}
-			pos += vn
-			switch fieldNum {
-			case 2:
-				out.TraceID = val
-			case 3:
-				out.SpanID = val
-			case 4:
-				out.FatherSpanID = val
-			}
-		case 2: // length-delimited
-			l, ln := binary.Uvarint(wire[pos:])
-			if ln <= 0 || pos+ln+int(l) > len(wire) {
-				return DataWithTraceDecoded{}, errors.New("transport: truncated DataWithTrace bytes field")
-			}
-			pos += ln
-			if fieldNum == 1 {
-				out.RawData = make([]byte, int(l))
-				copy(out.RawData, wire[pos:pos+int(l)])
-			}
-			pos += int(l)
-		case 1: // 64-bit
-			if pos+8 > len(wire) {
-				return DataWithTraceDecoded{}, errors.New("transport: truncated DataWithTrace fixed64")
-			}
-			pos += 8
-		case 5: // 32-bit
-			if pos+4 > len(wire) {
-				return DataWithTraceDecoded{}, errors.New("transport: truncated DataWithTrace fixed32")
-			}
-			pos += 4
-		default:
-			return DataWithTraceDecoded{}, fmt.Errorf("transport: unsupported wire type %d", wireType)
-		}
-	}
-	return out, nil
+	return dophi_pubsub.DecodeDataWithTrace(wire)
 }
 
 // PubsubCaptureConfig configures PubsubCaptureController.
@@ -145,6 +86,79 @@ func (c *PubsubCaptureController) ProbeReady() (bool, string) {
 		return false, c.probeDetail
 	}
 	return c.evaluateReadinessLocked()
+}
+
+// PrecheckSymbols performs a read-only symbol precheck on target PIDs during ARMED phase
+// (zero uprobe mounts; updates probe_ready / probe_detail if symbols are missing).
+func (c *PubsubCaptureController) PrecheckSymbols(pids []uint32) (bool, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg.ProbeCheckHook != nil {
+		ready, detail := c.cfg.ProbeCheckHook()
+		c.degradedFlag = !ready
+		c.probeReady = ready
+		c.probeDetail = detail
+		return ready, detail
+	}
+	if c.cfg.EbpfMgr != nil {
+		hasCaps, missing, detail := c.cfg.EbpfMgr.CheckCapabilities()
+		if !hasCaps {
+			c.degradedFlag = true
+			c.probeReady = false
+			c.probeDetail = fmt.Sprintf("缺少 eBPF 特权 (%v): %s", missing, detail)
+			return false, c.probeDetail
+		}
+	}
+	if _, err := ebpf.LoadPubsubProbeSpec(); err != nil {
+		c.degradedFlag = true
+		c.probeReady = false
+		c.probeDetail = fmt.Sprintf("加载 pubsub_probe 失败: %v", err)
+		return false, c.probeDetail
+	}
+
+	var nonZeroPIDs []uint32
+	for _, pid := range pids {
+		if pid > 0 {
+			nonZeroPIDs = append(nonZeroPIDs, pid)
+		}
+	}
+	if len(nonZeroPIDs) == 0 {
+		c.degradedFlag = false
+		c.probeReady = true
+		c.probeDetail = "PUBSUB_ProduceDataOneWay uprobe ready"
+		return true, c.probeDetail
+	}
+
+	var lastErr error
+	for _, pid := range nonZeroPIDs {
+		soPath, err := FindPubsubLibraryPath(c.cfg.ProcRoot, pid)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		offset, err := ResolvePubsubSymbolOffset(soPath)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		c.degradedFlag = false
+		c.probeReady = true
+		c.probeDetail = fmt.Sprintf("PUBSUB_ProduceDataOneWay symbol ready (%s+0x%x)", soPath, offset)
+		return true, c.probeDetail
+	}
+
+	c.degradedFlag = true
+	c.probeReady = false
+	c.probeDetail = fmt.Sprintf("PUBSUB_ProduceDataOneWay precheck failed: %v", lastErr)
+	return false, c.probeDetail
+}
+
+// Stats returns aggregated pubsub_stats_map counters from PubsubManager.
+func (c *PubsubCaptureController) Stats() ebpf.PubsubStats {
+	if c == nil || c.mgr == nil {
+		return ebpf.PubsubStats{}
+	}
+	return c.mgr.Stats()
 }
 
 // ActiveLinkCount returns the number of currently attached uprobe links (must be 0 during ARMED).
@@ -289,6 +303,10 @@ func (c *PubsubCaptureController) HandleRawEvent(evt ebpf.PubsubUprobeEvent) {
 	}
 
 	procName := readProcComm(procRoot, evt.PID)
+	// evt.TimestampNs originates from bpf_ktime_get_ns() (monotonic boot uptime), NOT Unix epoch.
+	// Stamp wall-clock Unix epoch nanoseconds in userspace so contract_event_records.occurred_at
+	// never lands in 1970 partitions and gets purged by RetentionCleaner.
+	capturedAtNs := time.Now().UnixNano()
 	frame := agentproto.ContractEventFrame{
 		Topic:            evt.Topic,
 		Side:             "PUB",
@@ -304,7 +322,7 @@ func (c *PubsubCaptureController) HandleRawEvent(evt ebpf.PubsubUprobeEvent) {
 		UID:              evt.UID,
 		Truncated:        evt.Truncated,
 		OrigLen:          evt.OrigLen,
-		CapturedAtNs:     int64(evt.TimestampNs),
+		CapturedAtNs:     capturedAtNs,
 	}
 	envBytes, err := agentproto.EncodeContractEventEnvelope(evt.SessionID, evt.ProcessID, frame)
 	if err != nil {

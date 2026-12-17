@@ -103,6 +103,7 @@ type Process struct {
 	ProbeDesiredState string     `gorm:"size:16;not null;default:'ARMED';check:chk_contract_proc_desired,probe_desired_state IN ('ARMED','DISARMED')" json:"probe_desired_state"`
 	ProbeStatus       string     `gorm:"size:32;not null;default:'DISARMED';index:idx_contract_proc_probe_status" json:"probe_status"`
 	ResolvedPID       uint32     `gorm:"not null;default:0" json:"resolved_pid"`
+	ResolvedUID       *uint32    `gorm:"column:resolved_uid" json:"resolved_uid,omitempty"`
 	EstablishedConns  int        `gorm:"not null;default:0" json:"established_conns"`
 	NeedReconnect     bool       `gorm:"not null;default:false" json:"need_reconnect"`
 	DiagMessage       string     `gorm:"size:512;not null;default:''" json:"diag_message"`

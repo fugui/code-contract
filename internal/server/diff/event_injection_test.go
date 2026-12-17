@@ -1,12 +1,18 @@
 package diff
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
@@ -28,7 +34,6 @@ func buildTestEventPayload16(actionID int32) []byte {
 }
 
 func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.T) {
-	// 构造前置 SCQueueActionA 出站 Mock 应答 (actionids = [1000113])
 	mockReq, mockRsp, err := crosrpc.BuildSynthesizedMockPairFrames("SyncControlService-SC", "SCQueueActionA", []byte("req"), []byte("rsp"), 1)
 	if err != nil {
 		t.Fatalf("BuildSynthesizedMockPairFrames failed: %v", err)
@@ -38,6 +43,8 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 	rec343 := models.RpcRecord{ID: 343, ServiceName: "WALService", Operation: "WALRequestPeriodicScanA"}
 	rec350 := models.RpcRecord{ID: 350, ServiceName: "WALService", Operation: "WALGetResultPeriodicScanA"}
 	records := []models.RpcRecord{rec343, rec350}
+	bindings := models.DefaultContractEventBindingTemplates()
+	uid := uint32(1006)
 
 	mockActionIDsByPrecond := map[uint64][]int32{
 		343: {1000113},
@@ -49,10 +56,13 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 		MockActionIDs:      mockActionIDsByPrecond,
 		TargetAgent:        testReadyAgent(models.ScopePrivate),
 		AuthorizedForShare: false,
+		ExpectedTenantUID:  &uid,
+		ActualTenantUID:    &uid,
+		AllowedBindings:    bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
-				PreconditionItemID: 999, // 悬空
+				PreconditionItemID: 999,
 				Topic:              "MSC_PARA_EVENT",
 				PayloadSnapshot:    buildTestEventPayload16(1000113),
 				CorrelationField:   "actionId",
@@ -67,15 +77,18 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 
 	// 2. actionId 与前置 Mock 应答不一致且未配置 action_id_rewrite_map -> 422
 	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:       records,
-		MockActionIDs: mockActionIDsByPrecond,
-		TargetAgent:   testReadyAgent(models.ScopePrivate),
+		Records:           records,
+		MockActionIDs:     mockActionIDsByPrecond,
+		TargetAgent:       testReadyAgent(models.ScopePrivate),
+		ExpectedTenantUID: &uid,
+		ActualTenantUID:   &uid,
+		AllowedBindings:   bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
 				PreconditionItemID: 343,
 				Topic:              "MSC_PARA_EVENT",
-				PayloadSnapshot:    buildTestEventPayload16(2000999), // 与 1000113 不一致
+				PayloadSnapshot:    buildTestEventPayload16(2000999),
 				CorrelationField:   "actionId",
 				CorrelationOffset:  8,
 			},
@@ -87,9 +100,12 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 
 	// 3. 配置显式 action_id_rewrite_map 时允许通过并改写 offset 8
 	prepared, err := ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:       records,
-		MockActionIDs: mockActionIDsByPrecond,
-		TargetAgent:   testReadyAgent(models.ScopePrivate),
+		Records:           records,
+		MockActionIDs:     mockActionIDsByPrecond,
+		TargetAgent:       testReadyAgent(models.ScopePrivate),
+		ExpectedTenantUID: &uid,
+		ActualTenantUID:   &uid,
+		AllowedBindings:   bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
@@ -116,6 +132,9 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 		MockActionIDs:      mockActionIDsByPrecond,
 		TargetAgent:        testReadyAgent(models.ScopeShared),
 		AuthorizedForShare: false,
+		ExpectedTenantUID:  &uid,
+		ActualTenantUID:    &uid,
+		AllowedBindings:    bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
@@ -131,7 +150,7 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 		t.Fatalf("expected 403 %s for unauthorized SHARED, got %v", ErrCodeEventInjectionSharedForbidden, err)
 	}
 
-	// 5. 租户 UID 交叉校验不一致 -> 403 EVENT_INJECTION_UID_MISMATCH
+	// 5. 租户 UID 交叉校验不一致或缺失 -> 403 EVENT_INJECTION_UID_MISMATCH (E1)
 	u1, u2 := uint32(1006), uint32(1007)
 	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
 		Records:           records,
@@ -139,6 +158,7 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 		TargetAgent:       testReadyAgent(models.ScopePrivate),
 		ExpectedTenantUID: &u1,
 		ActualTenantUID:   &u2,
+		AllowedBindings:   bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
@@ -153,6 +173,98 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 	if !errors.As(err, &planErr) || planErr.HTTPStatus != 403 || planErr.Code != ErrCodeEventInjectionUIDMismatch {
 		t.Fatalf("expected 403 %s for UID mismatch, got %v", ErrCodeEventInjectionUIDMismatch, err)
 	}
+	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
+		Records:         records,
+		MockActionIDs:   mockActionIDsByPrecond,
+		TargetAgent:     testReadyAgent(models.ScopePrivate),
+		AllowedBindings: bindings,
+		Plans: []agentproto.EventInjectionPlan{
+			{
+				TargetRecordID:     350,
+				PreconditionItemID: 343,
+				Topic:              "MSC_PARA_EVENT",
+				PayloadSnapshot:    buildTestEventPayload16(1000113),
+				CorrelationField:   "actionId",
+				CorrelationOffset:  8,
+			},
+		},
+	})
+	if !errors.As(err, &planErr) || planErr.HTTPStatus != 403 || planErr.Code != ErrCodeEventInjectionUIDMismatch {
+		t.Fatalf("expected 403 %s when Expected/ActualTenantUID nil (fail-closed E1), got %v", ErrCodeEventInjectionUIDMismatch, err)
+	}
+
+	// 6. E2: 未在 contract_event_bindings 白名单注册的 topic -> 422
+	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
+		Records:           records,
+		MockActionIDs:     mockActionIDsByPrecond,
+		TargetAgent:       testReadyAgent(models.ScopePrivate),
+		ExpectedTenantUID: &uid,
+		ActualTenantUID:   &uid,
+		AllowedBindings:   bindings,
+		Plans: []agentproto.EventInjectionPlan{
+			{
+				TargetRecordID:     350,
+				PreconditionItemID: 343,
+				Topic:              "ARBITRARY_UNBOUND_TOPIC",
+				PayloadSnapshot:    buildTestEventPayload16(1000113),
+				CorrelationField:   "actionId",
+				CorrelationOffset:  8,
+			},
+		},
+	})
+	if !errors.As(err, &planErr) || planErr.HTTPStatus != 422 || planErr.Code != ErrCodeEventInjectionPlanInvalid {
+		t.Fatalf("expected 422 %s for non-whitelisted topic (E2), got %v", ErrCodeEventInjectionPlanInvalid, err)
+	}
+
+	// 7. E4: MockActionIDs 为空时必须 fail-closed 拒绝（禁止跳过 actionId 校验）
+	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
+		Records:           records,
+		MockActionIDs:     map[uint64][]int32{},
+		TargetAgent:       testReadyAgent(models.ScopePrivate),
+		ExpectedTenantUID: &uid,
+		ActualTenantUID:   &uid,
+		AllowedBindings:   bindings,
+		Plans: []agentproto.EventInjectionPlan{
+			{
+				TargetRecordID:     350,
+				PreconditionItemID: 343,
+				Topic:              "MSC_PARA_EVENT",
+				PayloadSnapshot:    buildTestEventPayload16(1000113),
+				CorrelationField:   "actionId",
+				CorrelationOffset:  8,
+			},
+		},
+	})
+	if !errors.As(err, &planErr) || planErr.HTTPStatus != 422 || planErr.Code != ErrCodeEventInjectionPlanInvalid {
+		t.Fatalf("expected 422 %s when MockActionIDs missing (E4 fail-closed), got %v", ErrCodeEventInjectionPlanInvalid, err)
+	}
+
+	// 8. P2-2: Oneway 目标条目禁止挂载事件注入计划 -> 422
+	onewayRecords := []models.RpcRecord{
+		rec343,
+		{ID: 351, ServiceName: "WALService", Operation: "NotifyOneway", ExchangeType: models.ExchangeOneway, ReqType: crosrpc.ReqTypeOneway},
+	}
+	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
+		Records:           onewayRecords,
+		MockActionIDs:     mockActionIDsByPrecond,
+		TargetAgent:       testReadyAgent(models.ScopePrivate),
+		ExpectedTenantUID: &uid,
+		ActualTenantUID:   &uid,
+		AllowedBindings:   bindings,
+		Plans: []agentproto.EventInjectionPlan{
+			{
+				TargetRecordID:     351,
+				PreconditionItemID: 343,
+				Topic:              "MSC_PARA_EVENT",
+				PayloadSnapshot:    buildTestEventPayload16(1000113),
+				CorrelationField:   "actionId",
+				CorrelationOffset:  8,
+			},
+		},
+	})
+	if !errors.As(err, &planErr) || planErr.HTTPStatus != 422 || planErr.Code != ErrCodeEventInjectionPlanInvalid {
+		t.Fatalf("expected 422 %s for oneway target record (P2-2), got %v", ErrCodeEventInjectionPlanInvalid, err)
+	}
 	_ = mockRsp
 }
 
@@ -161,6 +273,7 @@ func TestValidateEventInjectionPlans_RejectsAgentNotReady(t *testing.T) {
 		{ID: 10, Operation: "WALRequestPeriodicScanA"},
 		{ID: 20, Operation: "WALGetResultPeriodicScanA"},
 	}
+	uid := uint32(1006)
 	plan := agentproto.EventInjectionPlan{
 		TargetRecordID:     20,
 		PreconditionItemID: 10,
@@ -175,9 +288,12 @@ func TestValidateEventInjectionPlans_RejectsAgentNotReady(t *testing.T) {
 		datatypes.JSON(`{"supported":true,"probe_ready":true,"inject_ready":false}`),
 	} {
 		_, err := ValidateEventInjectionPlans(EventInjectionValidationInput{
-			Records:     records,
-			TargetAgent: &models.Agent{ID: 1, Scope: models.ScopePrivate, EventChannelCapability: capJSON},
-			Plans:       []agentproto.EventInjectionPlan{plan},
+			Records:           records,
+			TargetAgent:       &models.Agent{ID: 1, Scope: models.ScopePrivate, EventChannelCapability: capJSON},
+			ExpectedTenantUID: &uid,
+			ActualTenantUID:   &uid,
+			AllowedBindings:   models.DefaultContractEventBindingTemplates(),
+			Plans:             []agentproto.EventInjectionPlan{plan},
 		})
 		var evErr *EventInjectionValidationError
 		if !errors.As(err, &evErr) || evErr.HTTPStatus != 422 || evErr.Code != ErrCodeEventInjectionAgentNotReady {
@@ -197,7 +313,6 @@ func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
 		},
 	}
 
-	// Single-packet blind replay on stateful op without injection plan -> 422
 	err := CheckStatefulSinglePacketGuard(
 		[]models.RpcRecord{{ID: 20, ServiceName: "WALService", Operation: models.DefaultActionResultEntryOp}},
 		nil,
@@ -208,7 +323,6 @@ func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
 		t.Fatalf("expected 422 %s, got %v", ErrCodeStatefulOpRequiresEventChain, err)
 	}
 
-	// Passes if multi-record causal chain OR non-stateful binding OR event plan supplied
 	if err := CheckStatefulSinglePacketGuard(
 		[]models.RpcRecord{
 			{ID: 10, Operation: "WALRequestPeriodicScanA"},
@@ -281,7 +395,6 @@ func TestResolveEventInjectionAuthorization_StandingGrant(t *testing.T) {
 		t.Fatalf("expected STANDING_GRANT GrantID=88, got %+v", meta)
 	}
 
-	// Expired grant must be rejected with 403
 	grants[0].ExpiresAt = now.Add(-time.Minute)
 	_, err = ResolveEventInjectionAuth(sharedAgent, 50, false, false, grants, models.GrantTargetGoldenSuite, "101", plans, now)
 	var evErr *EventInjectionValidationError
@@ -293,7 +406,7 @@ func TestResolveEventInjectionAuthorization_StandingGrant(t *testing.T) {
 func TestGoldenSuiteEventInjectionSnapshot_ImmuneToPartitionDrop(t *testing.T) {
 	recID1 := uint64(1001)
 	recID2 := uint64(1002)
-	missingEvtID := uint64(999999) // Dropped from contract_event_records partition
+	missingEvtID := uint64(999999)
 	snapBytes, _ := json.Marshal([]agentproto.EventInjectionPlan{
 		{
 			TargetRecordID:     recID2,
@@ -324,5 +437,135 @@ func TestGoldenSuiteEventInjectionSnapshot_ImmuneToPartitionDrop(t *testing.T) {
 	}
 	if len(suitePlans[0].PayloadSnapshot) != 16 {
 		t.Fatalf("expected self-contained 16B payload snapshot preserved without DB lookup")
+	}
+}
+
+func TestAssignServerIdempotencyKeys_And_AuditFullSHA256AndFailures(t *testing.T) {
+	evID := uint64(55)
+	payload := buildTestEventPayload16(1000113)
+	stamped := AssignServerIdempotencyKeys(9001, []agentproto.EventInjectionPlan{
+		{
+			TargetRecordID:  350,
+			EventRecordID:   &evID,
+			Topic:           "MSC_PARA_EVENT",
+			PayloadSnapshot: payload,
+			IdempotencyKey:  "client-forged-key",
+		},
+	})
+	if stamped[0].IdempotencyKey != "9001:350:55" {
+		t.Fatalf("P2-1: expected server idempotency key 9001:350:55, got %q", stamped[0].IdempotencyKey)
+	}
+
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	// E6: 完整 64 位 SHA-256 + FAILED / CANCELLED / DENIED 落审计
+	logsFail := buildEventInjectionAuditLogs(nil, 9001, 7, "PRIVATE", stamped, nil, "FAILED", http.StatusInternalServerError)
+	if len(logsFail) != 1 || !strings.Contains(logsFail[0].Summary, "sha256="+wantSHA) || !strings.Contains(logsFail[0].Summary, "result=FAILED") || logsFail[0].StatusCode != 500 {
+		t.Fatalf("E6 FAILED audit mismatch: %+v", logsFail)
+	}
+	logsCancel := buildEventInjectionAuditLogs(nil, 9001, 7, "PRIVATE", stamped, nil, "CANCELLED", 499)
+	if len(logsCancel) != 1 || !strings.Contains(logsCancel[0].Summary, "result=CANCELLED") || logsCancel[0].StatusCode != 499 {
+		t.Fatalf("E6 CANCELLED audit mismatch: %+v", logsCancel)
+	}
+	logsDenied := buildEventInjectionAuditLogs(nil, 0, 7, "DENIED", stamped, nil, "DENIED_SHARED", http.StatusForbidden)
+	if len(logsDenied) != 1 || !strings.Contains(logsDenied[0].Summary, "result=DENIED_SHARED") || logsDenied[0].StatusCode != 403 {
+		t.Fatalf("E6 DENIED audit mismatch: %+v", logsDenied)
+	}
+}
+
+func TestHydrateEventInjectionPlans_E3_S6_E6_WithIsolatedDB(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	pm := &models.EventPartitionManager{}
+	if err := pm.EnsureParentTable(db); err != nil {
+		t.Fatalf("EnsureParentTable failed: %v", err)
+	}
+	now := time.Now().UTC()
+	if _, err := pm.EnsureDailyPartition(db, now); err != nil {
+		t.Fatalf("EnsureDailyPartition failed: %v", err)
+	}
+
+	user := models.User{Username: "alice_reviewer", Email: "alice@example.com", Name: "Alice"}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+
+	payload := buildTestEventPayload16(1000113)
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	rec := models.ContractEventRecord{
+		OccurredAt:    now,
+		ProductID:     10,
+		SessionID:     200,
+		Topic:         "MSC_PARA_EVENT",
+		Side:          models.EventSidePub,
+		PayloadBytes:  payload,
+		PayloadSHA256: shaHex,
+		TraceID:       "52",
+	}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatalf("create contract_event_record failed: %v", err)
+	}
+
+	// E3-1: 缺失 event_record_id 必须拒绝
+	_, err := HydrateEventInjectionPlans(context.Background(), db, 10, 200, []agentproto.EventInjectionPlan{
+		{TargetRecordID: 350, PreconditionItemID: 343, Topic: "MSC_PARA_EVENT", PayloadSnapshot: payload},
+	})
+	if err == nil {
+		t.Fatalf("E3: expected missing event_record_id to fail")
+	}
+
+	// E3-2: 伪造载荷 (SHA-256 不匹配) 必须拒绝
+	tampered := buildTestEventPayload16(9999999)
+	_, err = HydrateEventInjectionPlans(context.Background(), db, 10, 200, []agentproto.EventInjectionPlan{
+		{TargetRecordID: 350, PreconditionItemID: 343, EventRecordID: &rec.ID, Topic: "MSC_PARA_EVENT", PayloadSnapshot: tampered},
+	})
+	if err == nil {
+		t.Fatalf("E3: expected tampered payload_snapshot SHA-256 mismatch to fail")
+	}
+
+	// E3-3: 跨产品 / 跨会话越权引用必须拒绝
+	_, err = HydrateEventInjectionPlans(context.Background(), db, 99, 200, []agentproto.EventInjectionPlan{
+		{TargetRecordID: 350, PreconditionItemID: 343, EventRecordID: &rec.ID, Topic: "MSC_PARA_EVENT"},
+	})
+	if err == nil {
+		t.Fatalf("E3: expected cross-product event_record_id reference to fail")
+	}
+
+	// E3-4: 合法来源补齐与哈希一致校验通过
+	hydrated, err := HydrateEventInjectionPlans(context.Background(), db, 10, 200, []agentproto.EventInjectionPlan{
+		{TargetRecordID: 350, PreconditionItemID: 343, EventRecordID: &rec.ID, Topic: "MSC_PARA_EVENT", PayloadSnapshot: payload},
+	})
+	if err != nil || len(hydrated) != 1 || hydrated[0].RecordedTraceID != 52 {
+		t.Fatalf("expected valid hydration with traceId=52, got err=%v hydrated=%+v", err, hydrated)
+	}
+
+	// S6: 版本优先加载绑定 (version_id=5 优先于 version_id=0)
+	bGlobal := models.ContractEventBinding{
+		ProductID: 10, VersionID: 0, Topic: "MSC_PARA_EVENT",
+		CorrelationField: "actionId", CorrelationOffset: 8, EntryOperation: "WALGetResultPeriodicScanA",
+		Description: "global",
+	}
+	bV5 := models.ContractEventBinding{
+		ProductID: 10, VersionID: 5, Topic: "MSC_PARA_EVENT",
+		CorrelationField: "actionId", CorrelationOffset: 8, EntryOperation: "WALGetResultPeriodicScanA",
+		Description: "v5-override",
+	}
+	if err := db.Create(&bGlobal).Error; err != nil {
+		t.Fatalf("create global binding failed: %v", err)
+	}
+	if err := db.Create(&bV5).Error; err != nil {
+		t.Fatalf("create v5 binding failed: %v", err)
+	}
+	activeV5 := loadActiveEventBindings(context.Background(), db, 10, 5)
+	if len(activeV5) != 1 || activeV5[0].Description != "v5-override" {
+		t.Fatalf("S6: expected version_id=5 binding to override global, got %+v", activeV5)
+	}
+
+	// E6: 审计日志解析真实用户名
+	auditLogs := buildEventInjectionAuditLogs(db, 9001, user.ID, "PRIVATE", hydrated, nil, "DISPATCHED", http.StatusOK)
+	if len(auditLogs) != 1 || auditLogs[0].Username != "alice_reviewer" {
+		t.Fatalf("E6: expected real username alice_reviewer, got %+v", auditLogs)
 	}
 }

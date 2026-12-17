@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -176,6 +178,136 @@ func TestAgentServer_EventChannelRoutes_AuthLeaseValidationAndCleanup(t *testing
 	srv.PurgeAll()
 	if stubCli.closeCount.Load() == 0 {
 		t.Fatalf("expected PurgeAll to close managed event injector client")
+	}
+
+	// 9. E2 回归：调用方在 /event-channel/inject 自报 allowed_topics 绝不能绕过受控白名单
+	srv.mu.Lock()
+	srv.activeLeaseType = "REPLAY"
+	srv.activeRefID = 701
+	srv.activeAllowedTopics = map[string]bool{"MSC_PARA_EVENT": true}
+	srv.mu.Unlock()
+
+	forgedReq := validReq
+	forgedReq.AllowedTopics = []string{"ARBITRARY_TOPIC"}
+	forgedReq.Plan.Topic = "ARBITRARY_TOPIC"
+	bForged, _ := json.Marshal(forgedReq)
+	reqForged := httptest.NewRequest(http.MethodPost, "/agent/v1/event-channel/inject", bytes.NewReader(bForged))
+	reqForged.Header.Set(agentproto.HeaderClaimCode, "secret-claim-123")
+	wForged := httptest.NewRecorder()
+	mux.ServeHTTP(wForged, reqForged)
+	if wForged.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 when attacker supplies allowed_topics=[ARBITRARY_TOPIC], got %d", wForged.Code)
+	}
+
+	// 10. E2 回归：executor 闭包直调 injectContractEventForTask 也必须校验白名单
+	if _, _, err := srv.injectContractEventForTask(context.Background(), 1006, "", agentproto.EventInjectionPlan{
+		Topic: "ESC_PARA_EVENT", // 不在 activeAllowedTopics={"MSC_PARA_EVENT"} 中
+	}, make([]byte, 16)); err == nil || !strings.Contains(err.Error(), "whitelist") {
+		t.Fatalf("expected injectContractEventForTask to block topic not in activeAllowedTopics, got err=%v", err)
+	}
+
+	// 11. /event-channel/status 透出 resolved_uid 与 pubsub_stats
+	wStatus2 := httptest.NewRecorder()
+	reqStatus2 := httptest.NewRequest(http.MethodGet, "/agent/v1/event-channel/status?pid=77177", nil)
+	reqStatus2.Header.Set(agentproto.HeaderClaimCode, "secret-claim-123")
+	mux.ServeHTTP(wStatus2, reqStatus2)
+	var stBody2 map[string]any
+	_ = json.NewDecoder(wStatus2.Body).Decode(&stBody2)
+	if uidVal, ok := stBody2["resolved_uid"].(float64); !ok || uint32(uidVal) != 1006 {
+		t.Fatalf("expected resolved_uid=1006, got %#v", stBody2["resolved_uid"])
+	}
+	if _, ok := stBody2["pubsub_stats"].(map[string]any); !ok {
+		t.Fatalf("expected pubsub_stats in status response, got %#v", stBody2)
+	}
+}
+
+func TestAgentServer_K1_LeaseConflictDoesNotClobberMQExemptPorts_And_E1RequiresTenantUID(t *testing.T) {
+	srv, err := NewAgentServer(AgentServerConfig{
+		ListenAddr:        "127.0.0.1:0",
+		AllowIPs:          []string{"127.0.0.1"},
+		CapabilityChecker: &stubEventCapChecker{hasCaps: true, detail: "ok"},
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer failed: %v", err)
+	}
+	srv.pidUIDLookup = func(pid uint32) (uint32, string, error) {
+		return 1006, "", nil
+	}
+
+	// 预置正在运行的任务 801 租约及其 MQ 豁免端口与注入器
+	if err := srv.ebpfMgr.SetReplayMQExemptPorts([]uint16{32506}); err != nil {
+		t.Fatalf("SetReplayMQExemptPorts failed: %v", err)
+	}
+	srv.replayExec.SetEventInjector(func(ctx context.Context, plan agentproto.EventInjectionPlan, payload []byte, attempt int) (uint64, uint32, error) {
+		return 1, 1006, nil
+	})
+	srv.mu.Lock()
+	srv.activeLeaseType = "REPLAY"
+	srv.activeRefID = 801
+	srv.mu.Unlock()
+
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+
+	// 另一个任务 802 发起 /replays/execute（期望 409），绝不能清空或覆盖 801 的 MQExemptPorts 与 eventInjector
+	conflictReq := agentproto.ExecuteReplayReq{
+		TaskID:            802,
+		MQExemptPorts:     []uint16{32599},
+		ExpectedTenantUID: ptrUint32(1006),
+		ProcessSpec: agentproto.ProcessMonitorSpec{
+			ProcessID:  1,
+			Transports: []string{"MESH"},
+			TargetPIDs: []uint32{uint32(1)},
+		},
+	}
+	// 使用当前自身 PID 确保进程存活校验通过至租约检查
+	conflictReq.ProcessSpec.TargetPIDs = []uint32{uint32(1)}
+	// 直接测第 0 步外层租约冲突 + 内层租约冲突前已配置场景：若 802 因其他进程未找到停在 409 前，改用当前进程 PID 测试完整路径
+	bConflict, _ := json.Marshal(conflictReq)
+	reqConflict := httptest.NewRequest(http.MethodPost, "/agent/v1/replays/execute", bytes.NewReader(bConflict))
+	reqConflict.RemoteAddr = "127.0.0.1:12345"
+	wConflict := httptest.NewRecorder()
+	mux.ServeHTTP(wConflict, reqConflict)
+	if wConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 conflict, got %d (%s)", wConflict.Code, wConflict.Body.String())
+	}
+	ports := srv.ebpfMgr.ReplayMQExemptPorts()
+	if len(ports) != 1 || ports[0] != 32506 {
+		t.Fatalf("K1 regression: 409 conflict clobbered active MQExemptPorts: %v", ports)
+	}
+	// E1 fail-closed: 空闲 Agent 收到含 EventInjectionPlans 但缺少 ExpectedTenantUID 的请求必须返回 403
+	srvNoCaps, err := NewAgentServer(AgentServerConfig{
+		ListenAddr:        "127.0.0.1:0",
+		AllowIPs:          []string{"127.0.0.1"},
+		CapabilityChecker: &stubEventCapChecker{hasCaps: false, detail: "no caps"},
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer srvNoCaps failed: %v", err)
+	}
+	srvNoCaps.pidUIDLookup = func(pid uint32) (uint32, string, error) {
+		return 1006, "", nil
+	}
+	muxNoCaps := http.NewServeMux()
+	srvNoCaps.registerRoutes(muxNoCaps)
+	noUIDReq := agentproto.ExecuteReplayReq{
+		TaskID:      803,
+		CSGStrategy: agentproto.CSGStrategyPassthrough,
+		ProcessSpec: agentproto.ProcessMonitorSpec{
+			ProcessID:  1,
+			Transports: []string{"MESH"},
+			TargetPIDs: []uint32{uint32(os.Getpid())},
+		},
+		EventInjectionPlans: []agentproto.EventInjectionPlan{
+			{TargetRecordID: 2, PreconditionItemID: 1, Topic: "MSC_PARA_EVENT", PayloadSnapshot: make([]byte, 16)},
+		},
+	}
+	bNoUID, _ := json.Marshal(noUIDReq)
+	reqNoUID := httptest.NewRequest(http.MethodPost, "/agent/v1/replays/execute", bytes.NewReader(bNoUID))
+	reqNoUID.RemoteAddr = "127.0.0.1:12345"
+	wNoUID := httptest.NewRecorder()
+	muxNoCaps.ServeHTTP(wNoUID, reqNoUID)
+	if wNoUID.Code != http.StatusForbidden {
+		t.Fatalf("E1 regression: missing expected_tenant_uid with EventInjectionPlans got %d, want 403 (%s)", wNoUID.Code, wNoUID.Body.String())
 	}
 }
 

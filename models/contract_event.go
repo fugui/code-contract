@@ -40,6 +40,7 @@ type ContractEventRecord struct {
 	FatherSpanID  string         `gorm:"column:father_span_id;size:32;not null;default:''" json:"father_span_id"`
 	Correlation   datatypes.JSON `gorm:"column:correlation;type:jsonb;not null;default:'{}'" json:"correlation"`
 	PID           uint32         `gorm:"column:pid;not null;default:0" json:"pid"`
+	UID           uint32         `gorm:"column:uid;not null;default:0" json:"uid"`
 	ProcessName   string         `gorm:"column:process_name;size:128;not null;default:''" json:"process_name"`
 	TenantRoot    string         `gorm:"column:tenant_root;size:256;not null;default:''" json:"tenant_root"`
 	BindingID     *uint64        `gorm:"column:binding_id" json:"binding_id,omitempty"`

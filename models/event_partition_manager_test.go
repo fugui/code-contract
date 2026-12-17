@@ -107,17 +107,12 @@ func TestEventPartitionDDL_Invariants_GINOnlyOnJSONB(t *testing.T) {
 	if partName != "contract_event_records_y2026m12d17" {
 		t.Fatalf("partName = %q, want contract_event_records_y2026m12d17", partName)
 	}
-	for _, want := range []string{
-		"PARTITION OF contract_event_records",
-		"USING GIN (correlation jsonb_path_ops)",
-		"USING GIN (payload_json jsonb_path_ops)",
-	} {
-		if !strings.Contains(partDDL, want) {
-			t.Fatalf("partition DDL missing %q:\n%s", want, partDDL)
-		}
+	if !strings.Contains(partDDL, "PARTITION OF contract_event_records") {
+		t.Fatalf("partition DDL missing PARTITION OF contract_event_records:\n%s", partDDL)
 	}
-	if strings.Contains(strings.ToLower(partDDL), "gin (payload_bytes") {
-		t.Fatalf("forbidden GIN index on bytea column payload_bytes in partition DDL")
+	// S5 硬约束：子分区 DDL 不得手写重复 GIN 索引（母表已定义 partitioned GIN，PG 自动继承 1 份）
+	if strings.Contains(strings.ToLower(partDDL), "using gin") {
+		t.Fatalf("duplicate GIN index DDL in daily partition DDL (parent partitioned index already propagates one):\n%s", partDDL)
 	}
 }
 
@@ -131,8 +126,21 @@ func TestEventPartitionManager_DBLifecycle(t *testing.T) {
 
 	today := time.Now().UTC()
 	oldDay := today.AddDate(0, 0, -40)
-	if _, err := pm.EnsurePartitionsRange(db, today, today.AddDate(0, 0, 1)); err != nil {
-		t.Fatalf("EnsurePartitionsRange failed: %v", err)
+	createdParts, err := pm.EnsurePartitionsRange(db, today, today.AddDate(0, 0, 1))
+	if err != nil || len(createdParts) == 0 {
+		t.Fatalf("EnsurePartitionsRange failed: parts=%v err=%v", createdParts, err)
+	}
+	// S5 实测 pg_indexes：每个日分区只能有 2 个 GIN 索引（correlation 与 payload_json 各 1 份，严禁双份）
+	var ginIndexes []string
+	if err := db.Raw(`
+		SELECT indexname FROM pg_indexes
+		WHERE tablename = ? AND indexdef ILIKE '%USING gin%'
+		ORDER BY indexname
+	`, createdParts[0]).Scan(&ginIndexes).Error; err != nil {
+		t.Fatalf("query pg_indexes failed: %v", err)
+	}
+	if len(ginIndexes) != 2 {
+		t.Fatalf("expected exactly 2 GIN indexes on partition %s (no duplicates), got %d: %v", createdParts[0], len(ginIndexes), ginIndexes)
 	}
 	oldPart, err := pm.EnsureDailyPartition(db, oldDay)
 	if err != nil {

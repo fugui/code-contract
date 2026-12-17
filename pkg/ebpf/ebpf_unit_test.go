@@ -1829,12 +1829,19 @@ func TestCrosProbe_MQExemptPortsMap_AndManagerLifecycle(t *testing.T) {
 	}
 
 	mgr := NewManager(ManagerConfig{})
-	if err := mgr.SetReplayMQExemptPorts([]uint16{32506}); err != nil {
+	if err := mgr.SetReplayMQExemptPorts([]uint16{32506, 32505, 32506, 0}); err != nil {
 		t.Fatalf("SetReplayMQExemptPorts failed: %v", err)
 	}
 	got := mgr.ReplayMQExemptPorts()
-	if len(got) != 1 || got[0] != 32506 {
-		t.Fatalf("ReplayMQExemptPorts = %v, want [32506]", got)
+	if len(got) != 2 || got[0] != 32505 || got[1] != 32506 {
+		t.Fatalf("ReplayMQExemptPorts = %v, want [32505 32506]", got)
+	}
+	mgr.ClearReplayMQExemptPorts()
+	if after := mgr.ReplayMQExemptPorts(); len(after) != 0 {
+		t.Fatalf("expected ClearReplayMQExemptPorts to clear MQ exempt ports, got %v", after)
+	}
+	if err := mgr.SetReplayMQExemptPorts([]uint16{32507}); err != nil {
+		t.Fatalf("re-set SetReplayMQExemptPorts failed: %v", err)
 	}
 	mgr.ResetPassthrough()
 	if after := mgr.ReplayMQExemptPorts(); len(after) != 0 {

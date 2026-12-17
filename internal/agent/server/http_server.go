@@ -50,43 +50,44 @@ type AgentServerConfig struct {
 
 // AgentServer code-contract-agent HTTP REST + WebSocket 二进制数据面服务端
 type AgentServer struct {
-	mu                 sync.Mutex
-	cfg                AgentServerConfig
-	allowPrefixes      []netip.Prefix
-	claimCode          string
-	bootID             string
-	startedAt          time.Time
-	buffer             *BoundedSessionBuffer
-	ebpfMgr            *ebpf.Manager
-	drtDriver          *transport.DRTUprobeDriver
-	replayExec         *replay.ReplayExecutor
-	procScanner        *ebpf.ProcScanner
-	activeLeaseType    string
-	activeRefID        uint64
-	lastContactAt      time.Time
-	wsActive           int32
-	wsSentFrames       atomic.Int64
-	httpServer         *http.Server
-	listener           net.Listener
-	watchdogStop       chan struct{}
-	upgrader           websocket.Upgrader
-	armedRevision      uint64
-	armedDigest        string
-	armedProcesses     []agentproto.ProcessMonitorSpec
-	latestDiags        []agentproto.ProcessDiagStatus
-	activeCSGSim       *csg.SimController
-	activeDone         chan struct{}
-	transportRegistry  *transport.Registry
-	pubsubCtrl         *transport.PubsubCaptureController
-	syncMonitorsFn     func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error)
-	eventInjectFactory func(uid uint32, netnsPath string) eventChannelClient
-	pidUIDLookup       func(pid uint32) (uint32, string, error)
-	activeEventCli     eventChannelClient
-	eventInjectReady   bool
-	eventCheckDetail   string
-	eventCheckAt       time.Time
-	noiseFilterMu      sync.RWMutex
-	noiseFilter        *sessionNoiseFilter
+	mu                  sync.Mutex
+	cfg                 AgentServerConfig
+	allowPrefixes       []netip.Prefix
+	claimCode           string
+	bootID              string
+	startedAt           time.Time
+	buffer              *BoundedSessionBuffer
+	ebpfMgr             *ebpf.Manager
+	drtDriver           *transport.DRTUprobeDriver
+	replayExec          *replay.ReplayExecutor
+	procScanner         *ebpf.ProcScanner
+	activeLeaseType     string
+	activeRefID         uint64
+	lastContactAt       time.Time
+	wsActive            int32
+	wsSentFrames        atomic.Int64
+	httpServer          *http.Server
+	listener            net.Listener
+	watchdogStop        chan struct{}
+	upgrader            websocket.Upgrader
+	armedRevision       uint64
+	armedDigest         string
+	armedProcesses      []agentproto.ProcessMonitorSpec
+	latestDiags         []agentproto.ProcessDiagStatus
+	activeCSGSim        *csg.SimController
+	activeDone          chan struct{}
+	transportRegistry   *transport.Registry
+	pubsubCtrl          *transport.PubsubCaptureController
+	syncMonitorsFn      func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error)
+	eventInjectFactory  func(uid uint32, netnsPath string) eventChannelClient
+	pidUIDLookup        func(pid uint32) (uint32, string, error)
+	activeEventCli      eventChannelClient
+	activeAllowedTopics map[string]bool
+	eventInjectReady    bool
+	eventCheckDetail    string
+	eventCheckAt        time.Time
+	noiseFilterMu       sync.RWMutex
+	noiseFilter         *sessionNoiseFilter
 }
 
 // NewAgentServer 构造 Agent 服务端实例
@@ -781,6 +782,25 @@ func (s *AgentServer) handleArmStandby(w http.ResponseWriter, r *http.Request) {
 	s.latestDiags = diags
 	s.mu.Unlock()
 
+	if s.pubsubCtrl != nil {
+		var resolvedPIDs []uint32
+		for _, d := range diags {
+			if len(d.ResolvedPIDs) > 0 {
+				resolvedPIDs = append(resolvedPIDs, d.ResolvedPIDs...)
+			} else if d.ResolvedPID > 0 {
+				resolvedPIDs = append(resolvedPIDs, d.ResolvedPID)
+			}
+		}
+		if len(resolvedPIDs) > 0 {
+			s.pubsubCtrl.PrecheckSymbols(resolvedPIDs)
+		}
+	}
+	if checkUID := s.resolveDefaultEventCheckUID(); checkUID > 0 {
+		chkCtx, chkCancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+		_, _, _ = s.refreshEventInjectReadiness(chkCtx, checkUID, "")
+		chkCancel()
+	}
+
 	s.logDiagDetails("ArmStandby", diags, req.Processes)
 	log.Printf("[Agent] [✓ 待命预挂载生效 (ARMED)]: Revision=%d, 摘要=%s, 就绪进程数=%d", req.Revision, digest, len(diags))
 
@@ -874,9 +894,14 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 		bypassed, _, _ = s.ebpfMgr.GetStats()
 	}
 	finalSnap := s.captureStatsSnapshot()
-	s.logf("[Agent] [✓ 停录完成]: SessionID=%d, 捕获总帧数=%d, 丢帧=%d, 过滤噪音帧=%d, TCP-In=%d, TCP-Out=%d(dlink=%d), Mesh=%d(写=%d,读=%d,截断=%d,丢弃=%d), WS已发=%d, 恢复 ARMED 待命状态",
+	var pubsubStats ebpf.PubsubStats
+	if s.pubsubCtrl != nil {
+		pubsubStats = s.pubsubCtrl.Stats()
+	}
+	s.logf("[Agent] [✓ 停录完成]: SessionID=%d, 捕获总帧数=%d, 丢帧=%d, 过滤噪音帧=%d, TCP-In=%d, TCP-Out=%d(dlink=%d), Mesh=%d(写=%d,读=%d,截断=%d,丢弃=%d), Pubsub=(cap=%d,flt=%d,drop=%d,err=%d), WS已发=%d, 恢复 ARMED 待命状态",
 		oldRefID, total, dropped, filteredNoise, finalSnap.ingress.CapturedFrames, finalSnap.egress.CapturedFrames, finalSnap.egress.DlinkEvents,
-		finalSnap.drt.ValidFrames, finalSnap.drt.WriteEvents, finalSnap.drt.ReadEvents, finalSnap.drt.TruncatedFrames, finalSnap.drt.DroppedEvents, finalSnap.wsSent)
+		finalSnap.drt.ValidFrames, finalSnap.drt.WriteEvents, finalSnap.drt.ReadEvents, finalSnap.drt.TruncatedFrames, finalSnap.drt.DroppedEvents,
+		pubsubStats.Captured, pubsubStats.Filtered, pubsubStats.Dropped, pubsubStats.ReadErr, finalSnap.wsSent)
 
 	resp := agentproto.StopMonitorResp{
 		CapturedFrames:       total,
@@ -1044,18 +1069,20 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 			mqExemptPorts = append(mqExemptPorts, MQPortForUID(u))
 		}
 	}
-	if s.ebpfMgr != nil && len(mqExemptPorts) > 0 {
-		_ = s.ebpfMgr.SetReplayMQExemptPorts(mqExemptPorts)
-	}
-	if len(req.EventInjectionPlans) > 0 && s.replayExec != nil {
-		s.replayExec.SetEventInjector(func(injCtx context.Context, plan agentproto.EventInjectionPlan, payload []byte, attempt int) (uint64, uint32, error) {
-			if !hasUID {
-				return 0, 0, fmt.Errorf("target pid %d uid unavailable", pid)
-			}
-			return s.injectContractEventForTask(injCtx, resolvedUID, resolvedNetns, plan, payload)
-		})
-	} else if s.replayExec != nil {
-		s.replayExec.SetEventInjector(nil)
+	// E1 fail-closed: 含契约事件注入计划时，目标 PID UID 必须可解析且与服务端下发 ExpectedTenantUID 严格一致
+	if len(req.EventInjectionPlans) > 0 {
+		if !hasUID {
+			s.finishCSGSim(simCtrl, 0)
+			s.replayExec.CloseMockListener()
+			http.Error(w, fmt.Sprintf("Unprocessable Entity: target pid %d uid unavailable for event injection", pid), http.StatusUnprocessableEntity)
+			return
+		}
+		if req.ExpectedTenantUID == nil || *req.ExpectedTenantUID != resolvedUID {
+			s.finishCSGSim(simCtrl, 0)
+			s.replayExec.CloseMockListener()
+			http.Error(w, "Forbidden: missing or mismatched expected_tenant_uid for event injection", http.StatusForbidden)
+			return
+		}
 	}
 
 	s.mu.Lock()
@@ -1071,7 +1098,46 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 	s.activeRefID = req.TaskID
 	s.activeCSGSim = simCtrl
 	s.activeDone = doneCh
+	if len(req.AllowedTopics) > 0 {
+		allowed := make(map[string]bool, len(req.AllowedTopics))
+		for _, t := range req.AllowedTopics {
+			trimmed := strings.TrimSpace(t)
+			if trimmed != "" {
+				allowed[trimmed] = true
+			}
+		}
+		s.activeAllowedTopics = allowed
+	} else {
+		s.activeAllowedTopics = nil
+	}
 	s.mu.Unlock()
+
+	// K1: 仅在成功抢占 REPLAY 排他租约后配置 MQ 豁免端口与事件注入器，避免 409 冲突破坏在途任务
+	if s.ebpfMgr != nil && len(mqExemptPorts) > 0 {
+		if mErr := s.ebpfMgr.SetReplayMQExemptPorts(mqExemptPorts); mErr != nil {
+			s.mu.Lock()
+			if s.activeLeaseType == "REPLAY" && s.activeRefID == req.TaskID {
+				s.activeLeaseType = ""
+				s.activeRefID = 0
+				s.activeCSGSim = nil
+				s.activeDone = nil
+				s.activeAllowedTopics = nil
+			}
+			s.mu.Unlock()
+			s.closeActiveEventClient()
+			s.finishCSGSim(simCtrl, 0)
+			s.replayExec.CloseMockListener()
+			http.Error(w, fmt.Sprintf("Service Unavailable: set MQ exempt ports failed: %v", mErr), http.StatusServiceUnavailable)
+			return
+		}
+	}
+	if len(req.EventInjectionPlans) > 0 && s.replayExec != nil {
+		s.replayExec.SetEventInjector(func(injCtx context.Context, plan agentproto.EventInjectionPlan, payload []byte, attempt int) (uint64, uint32, error) {
+			return s.injectContractEventForTask(injCtx, resolvedUID, resolvedNetns, plan, payload)
+		})
+	} else if s.replayExec != nil {
+		s.replayExec.SetEventInjector(nil)
+	}
 
 	if simOut != nil && simOut.TargetDialAddr != "" {
 		s.replayExec.SetTargetDialOverride(simOut.TargetDialAddr)

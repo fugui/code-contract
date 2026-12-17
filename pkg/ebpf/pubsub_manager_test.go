@@ -63,3 +63,17 @@ func TestParsePubsubUprobeEvent_RoundtripAndTruncation(t *testing.T) {
 		t.Fatalf("expected error for short event buffer")
 	}
 }
+
+func TestPubsubManager_StatsZeroSafe(t *testing.T) {
+	m := NewPubsubManager()
+	st := m.Stats()
+	if st.Captured != 0 || st.Filtered != 0 || st.Dropped != 0 || st.ReadErr != 0 {
+		t.Fatalf("expected zero stats before capture, got %+v", st)
+	}
+	if err := m.StopCapture(); err != nil {
+		t.Fatalf("StopCapture failed: %v", err)
+	}
+	if err := m.Purge(); err != nil {
+		t.Fatalf("Purge failed: %v", err)
+	}
+}

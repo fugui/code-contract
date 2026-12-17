@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
@@ -64,6 +65,25 @@ func TestParseAndBuildContractEventRecord_16BLayoutAndDataWithTrace(t *testing.T
 	}
 	if len(rec2.PayloadBytes) != 16 || rec2.TraceID != "52" {
 		t.Fatalf("expected wire unwrap of 16B payload and traceId=52, got len=%d trace=%s", len(rec2.PayloadBytes), rec2.TraceID)
+	}
+
+	// 场景 3 (S1): 即使旧版 Agent 上报了小于 2020 年的 ktime (如 999999 ns)，BuildContractEventRecord 必须兜底为当前时间，严禁落入 1970 年代分区
+	frameKtime := agentproto.ContractEventFrame{
+		Topic:            "MSC_PARA_EVENT",
+		Side:             "PUB",
+		RawDataWithTrace: wire,
+		UID:              1006,
+		CapturedAtNs:     999999,
+	}
+	rec3, err := BuildContractEventRecord(9, 88, frameKtime, nil)
+	if err != nil {
+		t.Fatalf("BuildContractEventRecord ktime fallback failed: %v", err)
+	}
+	if rec3.OccurredAt.Year() < 2024 || rec3.OccurredAt.After(time.Now().UTC().Add(time.Minute)) {
+		t.Fatalf("S1 guard failed: occurred_at=%v should be clamped to current wall clock", rec3.OccurredAt)
+	}
+	if rec3.UID != 1006 {
+		t.Fatalf("expected UID=1006 propagated, got %d", rec3.UID)
 	}
 }
 

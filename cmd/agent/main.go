@@ -140,7 +140,11 @@ func runDoctorCheck(procRoot string) int {
 	selfUID := uint32(os.Getuid())
 	psCli := dophi_pubsub.NewClient(dophi_pubsub.Config{UID: selfUID, Timeout: 800 * time.Millisecond})
 	if detail, scErr := psCli.SelfCheck(context.Background(), selfUID, ""); scErr != nil {
-		fmt.Printf("      - [⚠️] 提示: @broker_ns%d 无副作用自检未连通 (inject_ready=false，不影响捕获): %v\n", selfUID, scErr)
+		if selfUID == 0 {
+			fmt.Printf("      - [⚠️] 提示: 当前以 root (uid=0) 运行，@broker_ns0 未监听属正常（业务 Broker 按租户 uid 启动）；Arm 目标进程后将自动按目标进程 uid 探测 @broker_ns<uid> (%v)\n", scErr)
+		} else {
+			fmt.Printf("      - [⚠️] 提示: @broker_ns%d 无副作用自检未连通 (inject_ready=false，不影响捕获): %v\n", selfUID, scErr)
+		}
 	} else {
 		fmt.Printf("      - [✓] 纯 Go 事件注入无副作用自检通过 (inject_ready=true): %s\n", detail)
 	}

@@ -790,11 +790,20 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 			}
 		}
 
+		var resolvedUIDPtr *uint32
+		if diagPID > 0 && m.scanner != nil {
+			if _, uid, hasUID := m.scanner.ReadProcessCommAndUID(diagPID); hasUID {
+				uidCopy := uid
+				resolvedUIDPtr = &uidCopy
+			}
+		}
+
 		diag := agentproto.ProcessDiagStatus{
 			ProcessID:          spec.ProcessID,
 			Status:             status,
 			ResolvedPID:        diagPID,
 			ResolvedPIDs:       diagPIDs,
+			ResolvedUID:        resolvedUIDPtr,
 			ObservedListenIP:   obsListenIP,
 			ObservedListenPort: obsListenPort,
 			ObservedPorts:      obsPorts,
@@ -973,11 +982,20 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 			}
 		}
 
+		var resolvedUIDPtr *uint32
+		if diagPID > 0 && m.scanner != nil {
+			if _, uid, hasUID := m.scanner.ReadProcessCommAndUID(diagPID); hasUID {
+				uidCopy := uid
+				resolvedUIDPtr = &uidCopy
+			}
+		}
+
 		diag := agentproto.ProcessDiagStatus{
 			ProcessID:          spec.ProcessID,
 			Status:             status,
 			ResolvedPID:        diagPID,
 			ResolvedPIDs:       diagPIDs,
+			ResolvedUID:        resolvedUIDPtr,
 			ObservedListenIP:   obsListenIP,
 			ObservedListenPort: obsListenPort,
 			ObservedPorts:      obsPorts,
@@ -1598,6 +1616,22 @@ func (m *Manager) attachLocked() error {
 		return fmt.Errorf("配置 agent_cfg_map 失败: %w", err)
 	}
 
+	// K2: 若调用者在 attachLocked 前已缓存 MQ 豁免端口，objs 加载后回填至 mq_exempt_ports_map
+	if len(m.replayMQExemptPorts) > 0 && objs.MqExemptPortsMap != nil {
+		for p := range m.replayMQExemptPorts {
+			if p == 0 {
+				continue
+			}
+			if err := objs.MqExemptPortsMap.Put(htons(p), uint8(1)); err != nil {
+				_ = proxy.Close()
+				m.egressProxy = nil
+				_ = objs.Close()
+				m.objs = nil
+				return fmt.Errorf("回填 mq_exempt_ports_map (port=%d) 失败: %w", p, err)
+			}
+		}
+	}
+
 	cgroupPath := m.effectiveCgroupPath
 	if cgroupPath == "" {
 		cgroupPath = m.cfg.CgroupPath
@@ -2075,6 +2109,7 @@ func (m *Manager) SetReplayMQExemptPorts(ports []uint16) error {
 		m.replayMQExemptPorts[p] = true
 		if m.objs != nil && m.objs.MqExemptPortsMap != nil {
 			if err := m.objs.MqExemptPortsMap.Put(htons(p), uint8(1)); err != nil {
+				m.clearReplayMQExemptPortsLocked()
 				return fmt.Errorf("配置 mq_exempt_ports_map (port=%d) 失败: %w", p, err)
 			}
 		}

@@ -337,12 +337,13 @@ func (o *Orchestrator) StartSession(
 	}
 
 	// 5. 并发向所有相关 Agent 下发 /agent/v1/monitors/sync
-	eventTopics, eventTargetPIDs := o.resolveSessionEventTargets(ctx, productID, procs, req.TargetPIDsByProcess)
 	var allDiags []agentproto.ProcessDiagStatus
 	for agtID, agt := range agentMap {
 		var specs []agentproto.ProcessMonitorSpec
+		var agtProcs []models.Process
 		for _, p := range procs {
 			if p.AgentID == agtID {
+				agtProcs = append(agtProcs, p)
 				downstreams, _ := topology.CompileProcessDownstreams(o.db, p.ID, req.TargetProcessIDs, nil)
 				p.FillFromArchProcess()
 				targetPIDs := req.TargetPIDsByProcess[p.ID]
@@ -364,6 +365,14 @@ func (o *Orchestrator) StartSession(
 				})
 			}
 		}
+
+		var agentVerID uint
+		if snap, err := session.AgentContract(agtID); err == nil && snap.VersionID > 0 {
+			agentVerID = snap.VersionID
+		} else if agt.BoundVersionID != nil {
+			agentVerID = *agt.BoundVersionID
+		}
+		eventTopics, eventTargetPIDs := o.resolveSessionEventTargets(ctx, productID, agentVerID, agtProcs, req.TargetPIDsByProcess)
 
 		syncReq := agentproto.SyncMonitorReq{
 			SessionID:       session.ID,
@@ -1061,7 +1070,7 @@ func (o *Orchestrator) readAgentStream(ctx context.Context, sessionID uint64, ag
 		case agentproto.EventCSGObservation:
 			o.handleCSGObservationPayload(sessionID, payload)
 		case agentproto.EventContractEvent:
-			o.handleContractEventPayload(ctx, sessionID, payload)
+			o.handleContractEventPayload(ctx, sessionID, agentID, payload)
 		}
 	}
 }
@@ -1069,6 +1078,7 @@ func (o *Orchestrator) readAgentStream(ctx context.Context, sessionID uint64, ag
 func (o *Orchestrator) resolveSessionEventTargets(
 	ctx context.Context,
 	productID uint,
+	versionID uint,
 	procs []models.Process,
 	explicitPIDs map[uint64][]uint32,
 ) (topics []string, pids []uint32) {
@@ -1117,6 +1127,12 @@ func (o *Orchestrator) resolveSessionEventTargets(
 	var bindings []models.ContractEventBinding
 	if o.db.Migrator().HasTable(&models.ContractEventBinding{}) {
 		q := o.db.WithContext(ctx).Where("product_id = ? AND enabled = ?", productID, true)
+		if versionID > 0 {
+			q = q.Where("version_id IN ?", []uint{versionID, 0}).
+				Order(fmt.Sprintf("CASE WHEN version_id = %d THEN 0 ELSE 1 END, id ASC", versionID))
+		} else {
+			q = q.Order("version_id ASC, id ASC")
+		}
 		if len(archIDs) > 0 {
 			q = q.Where("publisher_process_id IS NULL OR publisher_process_id IN ?", archIDs)
 		}
@@ -1155,21 +1171,40 @@ func (o *Orchestrator) resolveSessionEventTargets(
 	return topics, allPIDs
 }
 
-func (o *Orchestrator) handleContractEventPayload(ctx context.Context, sessionID uint64, payload []byte) {
+type cachedSessionMeta struct {
+	productID uint
+	snapshots map[uint64]models.ContractSnapshot
+}
+
+func (o *Orchestrator) handleContractEventPayload(ctx context.Context, sessionID, agentID uint64, payload []byte) {
 	if o == nil || o.eventIngestor == nil || o.db == nil {
 		return
 	}
-	var prodID uint
+	var meta cachedSessionMeta
 	if val, ok := o.sessionProdIDs.Load(sessionID); ok {
-		prodID = val.(uint)
+		meta = val.(cachedSessionMeta)
 	} else {
 		var sess models.RecordingSession
-		if err := o.db.WithContext(ctx).Select("product_id").Where("id = ?", sessionID).First(&sess).Error; err == nil {
-			prodID = sess.ProductID
-			o.sessionProdIDs.Store(sessionID, prodID)
+		if err := o.db.WithContext(ctx).Select("product_id", "contract_snapshots").Where("id = ?", sessionID).First(&sess).Error; err == nil {
+			meta.productID = sess.ProductID
+			if len(sess.ContractSnapshots) > 0 {
+				_ = json.Unmarshal(sess.ContractSnapshots, &meta.snapshots)
+			}
+			o.sessionProdIDs.Store(sessionID, meta)
 		}
 	}
-	if err := o.eventIngestor.IngestPayload(ctx, prodID, sessionID, payload); err != nil {
+	var versionID uint
+	if snap, ok := meta.snapshots[agentID]; ok && snap.VersionID > 0 {
+		versionID = snap.VersionID
+	} else {
+		for _, s := range meta.snapshots {
+			if s.VersionID > 0 {
+				versionID = s.VersionID
+				break
+			}
+		}
+	}
+	if err := o.eventIngestor.IngestPayload(ctx, meta.productID, versionID, sessionID, payload); err != nil {
 		log.Printf("[Orchestrator] 契约事件入库失败 (session=%d): %v", sessionID, err)
 	}
 }

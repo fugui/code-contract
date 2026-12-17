@@ -403,7 +403,7 @@ func CurateGoldenSuite(c *gin.Context) {
 		maskBytes = []byte("[]")
 	}
 
-	hydratedEventPlans, hErr := diff.HydrateEventInjectionPlans(c.Request.Context(), models.DB, req.EventInjectionPlans)
+	hydratedEventPlans, hErr := diff.HydrateEventInjectionPlans(c.Request.Context(), models.DB, productID, req.SessionID, req.EventInjectionPlans)
 	if hErr != nil {
 		var evErr *diff.EventInjectionValidationError
 		if errors.As(hErr, &evErr) {

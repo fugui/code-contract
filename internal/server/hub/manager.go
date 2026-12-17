@@ -1241,14 +1241,18 @@ func (m *Manager) executeArmStandby(ctx context.Context, agentID uint64, allowPo
 				}
 			}
 
-			_ = tx.Model(&models.Process{}).Where("id = ?", p.ID).Updates(map[string]interface{}{
+			procUpdates := map[string]interface{}{
 				"probe_status":      probeStatus,
 				"resolved_p_id":     diag.ResolvedPID,
 				"established_conns": estConns,
 				"need_reconnect":    needReconnect,
 				"diag_message":      diagMsg,
 				"last_diag_at":      &nowDiag,
-			}).Error
+			}
+			if diag.ResolvedUID != nil {
+				procUpdates["resolved_uid"] = *diag.ResolvedUID
+			}
+			_ = tx.Model(&models.Process{}).Where("id = ?", p.ID).Updates(procUpdates).Error
 		}
 		return nil
 	})
