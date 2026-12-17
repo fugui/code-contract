@@ -20,6 +20,7 @@ import { AgentScopeTabs, AgentScopeType } from './AgentScopeTabs';
 import { AgentInstallGuidePane } from './AgentInstallGuidePane';
 import { AgentLeaseStatusBadge } from './AgentLeaseStatusBadge';
 import { AgentProcessMountDrawer } from './AgentProcessMountDrawer';
+import { EventInjectionGrantsModal } from './EventInjectionGrantsModal';
 
 export interface AgentManagementPageProps {
   initialAgent?: Agent | null;
@@ -95,6 +96,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   const [processes, setProcesses] = useState<Process[]>(initialProcesses);
   const [agentEnvironments, setAgentEnvironments] = useState<AgentEnvironment[]>(initialEnvironments);
   const [driftEvents, setDriftEvents] = useState<AgentEnvDriftEvent[]>(initialDriftEvents);
+  const [grantModalAgent, setGrantModalAgent] = useState<Agent | null>(null);
 
   const probeStatusOptions = useMemo(() => {
     const statuses = Array.from(
@@ -827,6 +829,14 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                         onClick={() => void handleHandshake(ag.id)}
                       >
                         探活
+                      </button>
+                      <button
+                        type="button"
+                        className="code-btn code-btn--secondary code-btn--xs"
+                        data-testid={`agent-event-grants-btn-${ag.id}`}
+                        onClick={() => setGrantModalAgent(ag)}
+                      >
+                        事件通道授权
                       </button>
                       {canDeleteAgent && (
                         <button
@@ -1569,6 +1579,18 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
           </div>
         </div>
       </Modal>
+
+      <EventInjectionGrantsModal
+        open={Boolean(grantModalAgent)}
+        onClose={() => setGrantModalAgent(null)}
+        agent={grantModalAgent}
+        canManage={Boolean(
+          grantModalAgent &&
+            (isAdmin ||
+              (grantModalAgent.scope === 'PRIVATE' &&
+                String(grantModalAgent.owner_id) === String(user?.id)))
+        )}
+      />
     </div>
   );
 };

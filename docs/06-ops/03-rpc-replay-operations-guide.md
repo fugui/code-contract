@@ -59,11 +59,13 @@ Agent 需要 Linux eBPF 内核能力才能拦截出站调用并挂载本地 Mock
 sudo ./code-contract-agent --doctor
 ```
 
-确认以下 4 项均显示 `[✓]`：
-- `[1/4]` Linux 操作系统
-- `[2/4]` 内核版本 `>= 5.8`
-- `[3/4]` Capabilities / `sudo` 特权完整
-- `[4/4]` `/proc` 与 `/sys/fs/bpf` 挂载就绪
+确认以下 6 项均显示 `[✓]`：
+- `[1/6]` Linux 操作系统
+- `[2/6]` 内核版本 `>= 5.8`
+- `[3/6]` Capabilities / `sudo` 特权完整
+- `[4/6]` `/proc` 与 `/sys/fs/bpf` 挂载就绪
+- `[5/6]` `cros_probe` uprobe 与目标进程发现可达
+- `[6/6]` Pub/Sub 契约事件通道就绪（只读连接 `@broker_ns<uid>` 握手与 `0x8003` 解析通过，零真实事件发送；异常时仍可降级启用纯 RPC 回放，仅拦截含契约事件注入的任务）
 
 ### 2.2 启动方式（二选一）
 
@@ -77,9 +79,15 @@ sudo ./code-contract-agent \
 
 #### 方式 B：一次性 `setcap` 授权，之后普通用户免 `sudo` 启动（推荐长期使用）
 
+- **同 network namespace 部署**：仅需 `cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf=ep`，无需 `cap_sys_admin`；
+- **跨容器 / 跨 network namespace 拨号 `@broker_ns<uid>`（调用 `setns`）**：额外需要 `cap_sys_admin`。
+
 ```bash
-# 1. 仅首次执行一次：赋予最小必要 eBPF 权限
-sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_sys_admin,cap_perfmon,cap_bpf=ep' ./code-contract-agent
+# 同 netns 推荐最小能力集；如需跨 netns 拨号请追加 cap_sys_admin
+sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf=ep' ./code-contract-agent
+
+# 如需跨 netns 拨号 @broker_ns<uid>：
+# sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_sys_admin,cap_perfmon,cap_bpf=ep' ./code-contract-agent
 
 # 2. 授权完成后，普通用户直接常驻启动（无需 sudo）
 ./code-contract-agent \
@@ -246,4 +254,10 @@ export SWP_CSG_TRANSPORT=tcp
 - [`ADR-31`：RPC 离线回放端到端审计与生产就绪](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)
 - [`ADR-34`：运行期服务实例命名规范](../05-adr/34-runtime-service-instance-naming-convention-adr.md)
 - [`ADR-37`：同机多租户环境归属与运行时目标解析适配](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)
+- [`ADR-42`：Pub/Sub 契约事件捕获与纯 Go 重放注入](../05-adr/42-pubsub-event-capture-and-injection-for-replay-adr.md)
 - [`03-csg-bind-addr-protocol-reference.md`：CSG BindAddr 与协议参考](../07-references/03-csg-bind-addr-protocol-reference.md)
+
+### 契约事件注入与 CI 门禁常设授权运维要点
+1. 若重放任务涉及 `stateful=true` 契约事件（如 `MSC_PARA_EVENT` / `ESC_PARA_EVENT` → `WALGetResultPeriodicScanA`），请确保录制时已启用相应事件捕获并在架构模型「契约事件绑定」页签维护绑定规则；单条盲放将被前置拦截（`422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`）。
+2. 当目标 Agent 上报 `inject_ready=false` 时，平台将在创建任务或门禁评估前返回 `422 EVENT_INJECTION_AGENT_NOT_READY`；请在对应宿主机确认 `dophi_broker` 已随目标租户同 UID 启动后重试探活与自检。
+3. 在 `SHARED` 环境自动运行 F-27 CI 门禁黄金套件时，需由管理员在 **「Agent 与进程」→「事件通道授权」** 为指定套件 ID 与 `plan_fingerprint` 授予带有效期的常设授权（过期或撤销返回 `403 EVENT_INJECTION_SHARED_FORBIDDEN`）。

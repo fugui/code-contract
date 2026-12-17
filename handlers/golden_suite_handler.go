@@ -208,11 +208,12 @@ func GetGoldenSuite(c *gin.Context) {
 
 // CurateGoldenSuiteReq 沉淀用例请求体
 type CurateGoldenSuiteReq struct {
-	SuiteID       *uint64            `json:"suite_id"`
-	NewSuite      *NewGoldenSuiteDTO `json:"new_suite"`
-	SessionID     uint64             `json:"session_id" binding:"required"`
-	RecordIDs     []uint64           `json:"record_ids" binding:"required"`
-	MaskRulesJSON []models.MaskRule  `json:"mask_rules_json"`
+	SuiteID             *uint64                         `json:"suite_id"`
+	NewSuite            *NewGoldenSuiteDTO              `json:"new_suite"`
+	SessionID           uint64                          `json:"session_id" binding:"required"`
+	RecordIDs           []uint64                        `json:"record_ids" binding:"required"`
+	MaskRulesJSON       []models.MaskRule               `json:"mask_rules_json"`
+	EventInjectionPlans []agentproto.EventInjectionPlan `json:"event_injection_plans,omitempty"`
 }
 
 // NewGoldenSuiteDTO 新建套件元数据
@@ -402,6 +403,21 @@ func CurateGoldenSuite(c *gin.Context) {
 		maskBytes = []byte("[]")
 	}
 
+	hydratedEventPlans, hErr := diff.HydrateEventInjectionPlans(c.Request.Context(), models.DB, req.EventInjectionPlans)
+	if hErr != nil {
+		var evErr *diff.EventInjectionValidationError
+		if errors.As(hErr, &evErr) {
+			c.JSON(evErr.HTTPStatus, gin.H{"code": evErr.Code, "error": evErr.Message})
+			return
+		}
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": hErr.Error()})
+		return
+	}
+	eventPlansByRecord := make(map[uint64][]agentproto.EventInjectionPlan)
+	for _, p := range hydratedEventPlans {
+		eventPlansByRecord[p.TargetRecordID] = append(eventPlansByRecord[p.TargetRecordID], p)
+	}
+
 	sessID := req.SessionID
 	var newItems []models.GoldenSuiteItem
 	txErr := models.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
@@ -460,28 +476,35 @@ func CurateGoldenSuite(c *gin.Context) {
 				}
 			}
 			egressEndpointsJSON, _ := json.Marshal(egressEndpoints)
+			eventSnapBytes := []byte("[]")
+			if recPlans := eventPlansByRecord[rec.ID]; len(recPlans) > 0 {
+				if b, mErr := json.Marshal(recPlans); mErr == nil {
+					eventSnapBytes = b
+				}
+			}
 
 			item := models.GoldenSuiteItem{
-				SuiteID:         suite.ID,
-				OrderNo:         maxOrder,
-				Name:            fmt.Sprintf("%s.%s#%d", rec.ServiceName, rec.Operation, rec.SeqNo),
-				SourceSessionID: &sessID,
-				SourceRecordID:  &recID,
-				ServiceName:     rec.ServiceName,
-				Operation:       rec.Operation,
-				BaselineStatus:  rec.StatusCode,
-				RspSegCount:     rec.RspSegCount,
-				RawReqPacket:    rec.RawReqPacket,
-				RawRspPacket:    rec.RawRspPacket,
-				ScopedMocks:     datatypes.JSON(scopedMocksJSON),
-				EgressEndpoints: datatypes.JSON(egressEndpointsJSON),
-				CSGSnapshots:    itemCSGSnapshots,
-				MaskRulesJSON:   datatypes.JSON(maskBytes),
-				OriginType:      models.GoldenItemOriginRecorded,
-				ItemStatus:      models.GoldenItemStatusActive,
-				CreatedBy:       userID,
-				CreatedAt:       time.Now(),
-				UpdatedAt:       time.Now(),
+				SuiteID:                 suite.ID,
+				OrderNo:                 maxOrder,
+				Name:                    fmt.Sprintf("%s.%s#%d", rec.ServiceName, rec.Operation, rec.SeqNo),
+				SourceSessionID:         &sessID,
+				SourceRecordID:          &recID,
+				ServiceName:             rec.ServiceName,
+				Operation:               rec.Operation,
+				BaselineStatus:          rec.StatusCode,
+				RspSegCount:             rec.RspSegCount,
+				RawReqPacket:            rec.RawReqPacket,
+				RawRspPacket:            rec.RawRspPacket,
+				ScopedMocks:             datatypes.JSON(scopedMocksJSON),
+				EgressEndpoints:         datatypes.JSON(egressEndpointsJSON),
+				CSGSnapshots:            itemCSGSnapshots,
+				MaskRulesJSON:           datatypes.JSON(maskBytes),
+				EventInjectionSnapshots: datatypes.JSON(eventSnapBytes),
+				OriginType:              models.GoldenItemOriginRecorded,
+				ItemStatus:              models.GoldenItemStatusActive,
+				CreatedBy:               userID,
+				CreatedAt:               time.Now(),
+				UpdatedAt:               time.Now(),
 			}
 			if item.RspSegCount <= 0 {
 				item.RspSegCount = 1
@@ -763,12 +786,13 @@ func ExecuteGoldenSuite(c *gin.Context) {
 	}
 
 	var req struct {
-		EnvAgentID       uint64 `json:"env_agent_id" binding:"required"`
-		TimeoutMs        int    `json:"timeout_ms"`
-		CSGStrategy      string `json:"csg_strategy"`
-		CSGAddr          string `json:"csg_addr"`
-		ExplicitDialAddr string `json:"explicit_dial_addr"`
-		StrictDialTarget *bool  `json:"strict_dial_target"`
+		EnvAgentID                    uint64 `json:"env_agent_id" binding:"required"`
+		TimeoutMs                     int    `json:"timeout_ms"`
+		CSGStrategy                   string `json:"csg_strategy"`
+		CSGAddr                       string `json:"csg_addr"`
+		ExplicitDialAddr              string `json:"explicit_dial_addr"`
+		StrictDialTarget              *bool  `json:"strict_dial_target"`
+		AuthorizeSharedEventInjection bool   `json:"authorize_shared_event_injection"`
 	}
 	vid, versionErr := requestVersion(c)
 	if versionErr != nil {
@@ -805,15 +829,21 @@ func ExecuteGoldenSuite(c *gin.Context) {
 		isAdmin,
 		req.TimeoutMs,
 		diff.GoldenSuiteExecOptions{
-			VersionID:        vid,
-			CSGStrategy:      req.CSGStrategy,
-			CSGAddr:          req.CSGAddr,
-			ExplicitDialAddr: req.ExplicitDialAddr,
-			StrictDialTarget: req.StrictDialTarget,
-			ProductID:        productID,
+			VersionID:                     vid,
+			CSGStrategy:                   req.CSGStrategy,
+			CSGAddr:                       req.CSGAddr,
+			ExplicitDialAddr:              req.ExplicitDialAddr,
+			StrictDialTarget:              req.StrictDialTarget,
+			ProductID:                     productID,
+			AuthorizeSharedEventInjection: req.AuthorizeSharedEventInjection,
 		},
 	)
 	if err != nil {
+		var evErr *diff.EventInjectionValidationError
+		if errors.As(err, &evErr) {
+			c.JSON(evErr.HTTPStatus, gin.H{"code": evErr.Code, "error": evErr.Message})
+			return
+		}
 		if replayVersionError(c, err) {
 			return
 		}

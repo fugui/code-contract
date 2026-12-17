@@ -3,11 +3,13 @@ import { Drawer } from '@code/common';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
 import { getReplayClosure } from '../../api/recording';
+import { listContractEventBindings } from '../../api/contract_event';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import { AmbiguousTargetCandidatePicker } from '../../components/AmbiguousTargetCandidatePicker';
 import {
   extractAmbiguousTargetPayload,
   type AmbiguousTargetErrorPayload,
+  type ContractEventBinding,
   type RpcRecordSummary,
   type Process,
   type Agent,
@@ -43,6 +45,7 @@ export interface SinglePacketReplayContentProps {
   onDismissAmbiguousTarget?: () => void;
   onOpenSequenceWithTask?: (rootRecordId: string, replayTaskId: string) => void;
   onOpenMutationWorkbench?: (record: RpcRecordSummary) => void;
+  contractEventBindings?: ContractEventBinding[];
 }
 
 export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps> = ({
@@ -60,6 +63,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   onDismissAmbiguousTarget,
   onOpenSequenceWithTask,
   onOpenMutationWorkbench,
+  contractEventBindings: suppliedEventBindings,
 }) => {
   const effectiveAmbiguousTarget = ambiguousTarget ?? initialAmbiguousTarget;
   const [selectedProcessId, setSelectedProcessId] = useState<string>('');
@@ -68,6 +72,24 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   const [closure, setClosure] = useState<ReplayClosurePreviewDTO | null>(null);
   const [loadingClosure, setLoadingClosure] = useState(false);
   const [includePrerequisites, setIncludePrerequisites] = useState(true);
+  const [loadedEventBindings, setLoadedEventBindings] = useState<ContractEventBinding[]>([]);
+
+  useEffect(() => {
+    if (suppliedEventBindings !== undefined) {
+      return;
+    }
+    let mounted = true;
+    listContractEventBindings({ enabled: true, stateful: true })
+      .then((res) => {
+        if (mounted) setLoadedEventBindings(res.items || []);
+      })
+      .catch(() => {
+        if (mounted) setLoadedEventBindings([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [suppliedEventBindings]);
 
   // 加载下游 Mock 闭包与前置依赖链
   useEffect(() => {
@@ -181,6 +203,24 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
     hasPrereqs && includePrerequisites
       ? (closure.recommended_record_ids || [record.id])
       : [record.id];
+
+  const effectiveEventBindings = suppliedEventBindings ?? loadedEventBindings;
+  const matchedStatefulBinding = useMemo(() => {
+    if (!record) return null;
+    const op = String(record.operation || '').trim();
+    const svc = String(record.service_name || '').trim();
+    return (
+      effectiveEventBindings.find((b) => {
+        if (!b.enabled || !b.stateful) return false;
+        const entryOp = String(b.entry_operation || '').trim();
+        if (!entryOp || entryOp !== op) return false;
+        const entrySvc = String(b.entry_service_name || '').trim();
+        if (entrySvc && svc && entrySvc !== svc) return false;
+        return true;
+      }) || null
+    );
+  }, [record, effectiveEventBindings]);
+  const statefulBlindReplayBlocked = Boolean(matchedStatefulBinding && effectiveRecordIds.length <= 1);
 
   return (
     <div className="code-single-replay-drawer code-p-md" data-testid="single-packet-replay-drawer">
@@ -427,9 +467,9 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                 <button
                   type="button"
                   className="code-btn code-btn--primary"
-                  disabled={executing || !selectedProcessId}
+                  disabled={executing || !selectedProcessId || statefulBlindReplayBlocked}
                   onClick={() => {
-                    if (onExecute && selectedProcessId) {
+                    if (onExecute && selectedProcessId && !statefulBlindReplayBlocked) {
                       void onExecute(selectedProcessId, effectiveRecordIds, csgStrategy, effectiveCsgAddr.trim() || undefined);
                     }
                   }}
@@ -438,6 +478,19 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                   {executing ? '注入重放中...' : `发起闭包验证 (${effectiveRecordIds.length} 笔)`}
                 </button>
               </div>
+            </div>
+          )}
+
+          {statefulBlindReplayBlocked && matchedStatefulBinding && (
+            <div
+              className="code-alert-banner code-alert-banner--danger code-mt-sm"
+              data-testid="stateful-single-packet-guard"
+            >
+              <span>
+                <strong>有状态契约事件拦截 (422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN)：</strong>
+                接口 <code>{record.operation}</code> 绑定了有状态契约事件{' '}
+                <code>{matchedStatefulBinding.topic}</code>，禁止单条盲放。请使用包含前置动作与事件注入计划的完整调用链重放。
+              </span>
             </div>
           )}
 

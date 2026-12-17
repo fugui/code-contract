@@ -7,6 +7,7 @@ import type { ReplayTask, ReplayItem, ReplayItemDetailDTO } from '../../../types
 import { HeaderAssertionCard } from './HeaderAssertionCard';
 import { ProtoFieldDiffTable } from './ProtoFieldDiffTable';
 import { MockHitMissTimeline } from './MockHitMissTimeline';
+import { EventTraceTimeline } from './EventTraceTimeline';
 
 export const ReplayAssertionAndWarningsSection: React.FC<{ item: ReplayItem }> = ({ item }) => {
   const hasAssertions = Boolean(item.assertion_results && item.assertion_results.length > 0);
@@ -482,6 +483,9 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
                     mockEvents={task.mock_events}
                     itemMockTrace={activeItem.mock_trace}
                   />
+                </div>
+                <div className="code-mt-sm">
+                  <EventTraceTimeline traces={activeItem.event_trace} />
                 </div>
               </div>
             );

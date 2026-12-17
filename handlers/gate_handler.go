@@ -443,6 +443,19 @@ func EvaluateGate(c *gin.Context) {
 		finalState.TotalRequests = task.TotalRequests
 	}
 	if err != nil {
+		var evErr *diff.EventInjectionValidationError
+		if errors.As(err, &evErr) {
+			finalState.GateStatus = models.CIGateStatusRejected
+			finalState.RejectCode = evErr.Code
+			finalState.HTTPStatus = evErr.HTTPStatus
+			finalState.ErrorMessage = evErr.Message
+			c.JSON(evErr.HTTPStatus, gin.H{
+				"gate_status": finalState.GateStatus,
+				"code":        evErr.Code,
+				"error":       evErr.Message,
+			})
+			return
+		}
 		if errors.Is(err, models.ErrVersionConflict) || errors.Is(err, diff.ErrReplayContract) {
 			rejectVersion(err)
 			return

@@ -1,4 +1,5 @@
 import type { FrameSideAnatomyDTO } from './recording';
+import type { EventInjectionPlan, EventTraceEntry } from './contract_event';
 
 export interface FieldDiff {
   field_path: string;
@@ -141,6 +142,8 @@ export interface ReplayTask {
   violation_count?: number;
   extra_ignore_paths?: string[];
   mock_events?: MockTraceEvent[];
+  event_injection_plans?: EventInjectionPlan[];
+  event_injection_auth?: Record<string, unknown>;
   csg_strategy?: CSGReplayStrategy;
   csg_sandbox_report?: CSGSandboxReport;
   resolved_csg_endpoint?: string;
@@ -193,6 +196,8 @@ export interface ReplayItem {
   field_diffs?: FieldDiff[];
   actual_payload?: Record<string, unknown> | unknown;
   mock_trace?: MockTraceEvent[] | MockTraceEvent;
+  event_injection_snapshot?: EventInjectionPlan[];
+  event_trace?: EventTraceEntry[];
   req_fingerprint?: string;
   verification_mode?: 'BASELINE_DIFF' | 'ASSERTION_ONLY' | string;
   assertion_results?: AssertionEvalResult[];
@@ -229,6 +234,8 @@ export interface ReplayPreflightResp {
   }>;
   infra_mock_count: number;
   stateful_replay_note: string;
+  event_channel_ready?: boolean;
+  stateful_bindings?: string[];
 }
 
 export interface InfraMockFixtureDTO {

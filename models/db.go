@@ -21,6 +21,7 @@ func BusinessTableNames() []string {
 	return []string{
 		InfraMockFixture{}.TableName(),
 		ContractEventBinding{}.TableName(),
+		ContractEventInjectionGrant{}.TableName(),
 		ContractEventRecord{}.TableName(),
 		ProductRemediationToken{}.TableName(),
 		RemediationExecution{}.TableName(),
@@ -130,6 +131,7 @@ func OwnModels() []interface{} {
 		&RemediationExecution{},
 		&InfraMockFixture{},
 		&ContractEventBinding{},
+		&ContractEventInjectionGrant{},
 	}
 }
 

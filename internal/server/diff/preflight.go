@@ -29,6 +29,8 @@ type ReplayPreflightResp struct {
 	FilteredSyncEgress []agentproto.FilteredNoiseEntry `json:"filtered_sync_egress"`
 	InfraMockCount     int                             `json:"infra_mock_count"`
 	StatefulReplayNote string                          `json:"stateful_replay_note"`
+	EventChannelReady  *bool                           `json:"event_channel_ready,omitempty"`
+	StatefulBindings   []string                        `json:"stateful_bindings,omitempty"`
 }
 
 const defaultStatefulReplayNote = "提示：单进程 Mock 仅隔离下游 CROS RPC，不隔离被测进程自身的内存状态机与内部副作用，严禁指向生产或共享活体进程；若接口依赖共享内存（如 PSSAF）等非 RPC 进程间异步推送，单进程网络层 Mock 无法触发回调，即使串行整链重放也会超时。"
@@ -143,6 +145,34 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 			Count(&infraCnt).Error; err == nil {
 			resp.InfraMockCount = int(infraCnt)
 		}
+	}
+
+	// 4. 检查契约事件通道就绪状态与已绑定的有状态事件规则 (ADR-42)
+	if targetProcessID > 0 {
+		var proc models.Process
+		if err := s.db.WithContext(ctx).Preload("Agent").Where("id = ?", targetProcessID).First(&proc).Error; err == nil && proc.Agent != nil {
+			ready := AgentEventChannelInjectReady(proc.Agent)
+			resp.EventChannelReady = &ready
+		}
+	}
+	bindings := loadActiveEventBindings(ctx, s.db, effProdID)
+	seenStateful := make(map[string]bool)
+	for _, b := range bindings {
+		if !b.Enabled || !b.Stateful {
+			continue
+		}
+		label := fmt.Sprintf("%s (%s)", b.EntryOperation, b.Topic)
+		if !seenStateful[label] {
+			seenStateful[label] = true
+			resp.StatefulBindings = append(resp.StatefulBindings, label)
+		}
+	}
+	if len(resp.StatefulBindings) > 0 && resp.EventChannelReady != nil && !*resp.EventChannelReady {
+		resp.Warnings = append(resp.Warnings, ReplayPreflightWarning{
+			Code:     ErrCodeEventInjectionAgentNotReady,
+			Severity: "HIGH",
+			Message:  "目标 Agent 事件通道未就绪 (inject_ready=false)，包含有状态契约事件的回放任务将被拦截。",
+		})
 	}
 
 	return resp, nil

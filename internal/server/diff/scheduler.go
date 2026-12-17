@@ -85,17 +85,20 @@ type CreateReplayTaskReq struct {
 	StrictDialTarget              *bool                           `json:"strict_dial_target"`
 	EventInjectionPlans           []agentproto.EventInjectionPlan `json:"event_injection_plans,omitempty"`
 	AuthorizeSharedEventInjection bool                            `json:"authorize_shared_event_injection,omitempty"`
+	GrantTargetType               string                          `json:"grant_target_type,omitempty"`
+	GrantTargetID                 string                          `json:"grant_target_id,omitempty"`
 	ExpectedTenantUID             *uint32                         `json:"expected_tenant_uid,omitempty"`
 }
 
 // GoldenSuiteExecOptions 配置黄金契约套件执行与运行时拨号目标选项 (ADR-37)
 type GoldenSuiteExecOptions struct {
-	VersionID        uint `json:"version_id,omitempty"`
-	CSGStrategy      string
-	CSGAddr          string
-	ExplicitDialAddr string
-	StrictDialTarget *bool
-	ProductID        uint
+	VersionID                     uint `json:"version_id,omitempty"`
+	CSGStrategy                   string
+	CSGAddr                       string
+	ExplicitDialAddr              string
+	StrictDialTarget              *bool
+	ProductID                     uint
+	AuthorizeSharedEventInjection bool
 }
 
 // ReplayTaskListQuery 任务列表筛选
@@ -333,6 +336,10 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 	sessID := req.SessionID
 
+	if err := CheckStatefulSinglePacketGuard(records, req.EventInjectionPlans, loadActiveEventBindings(ctx, s.db, session.ProductID)); err != nil {
+		return nil, err
+	}
+
 	var preparedEventPlans []agentproto.EventInjectionPlan
 	var eventAuthJSON []byte
 	if len(req.EventInjectionPlans) > 0 {
@@ -342,13 +349,26 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		}
 		_, _, mockActionPreview := s.buildScopedEgressMocksForSession(session.ProductID, sessID, srcPIDPtr, records)
 		mockActionIDs := ExtractMockActionIDsByPrecondition(s.dec, session.ProductID, mockActionPreview)
-		authorizedShare := targetProc.Agent.Scope != models.ScopeShared ||
-			(req.AuthorizeSharedEventInjection && (isAdmin || (targetProc.Agent.OwnerID != nil && *targetProc.Agent.OwnerID == userID)))
+		grants := loadActiveEventInjectionGrants(ctx, s.db, session.ProductID, targetProc.AgentID)
+		authMeta, authErr := ResolveEventInjectionAuth(
+			targetProc.Agent,
+			userID,
+			isAdmin,
+			req.AuthorizeSharedEventInjection,
+			grants,
+			req.GrantTargetType,
+			req.GrantTargetID,
+			hydratedPlans,
+			now,
+		)
+		if authErr != nil {
+			return nil, authErr
+		}
 		validatedPlans, vErr := ValidateEventInjectionPlans(EventInjectionValidationInput{
 			Records:            records,
 			MockActionIDs:      mockActionIDs,
 			TargetAgent:        targetProc.Agent,
-			AuthorizedForShare: authorizedShare,
+			AuthorizedForShare: true,
 			ExpectedTenantUID:  req.ExpectedTenantUID,
 			Plans:              hydratedPlans,
 		})
@@ -356,15 +376,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 			return nil, vErr
 		}
 		preparedEventPlans = validatedPlans
-		authMode := "PRIVATE"
-		if targetProc.Agent.Scope == models.ScopeShared {
-			authMode = "PER_TASK"
-		}
-		eventAuthJSON, _ = json.Marshal(EventInjectionAuthMetadata{
-			Mode:       authMode,
-			ApprovedBy: userID,
-			ApprovedAt: now.UTC().Format(time.RFC3339),
-		})
+		eventAuthJSON, _ = json.Marshal(authMeta)
 	}
 	eventPlansBytes, _ := json.Marshal(preparedEventPlans)
 	if len(preparedEventPlans) == 0 {
@@ -1373,26 +1385,34 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	if err := s.validateCases(suite.ProductID, suite.Items); err != nil {
 		return nil, err
 	}
+	_, suiteEventPlansJSON, suiteEventAuthJSON, evErr := s.prepareGoldenSuiteEventPlans(
+		ctx, &suite, targetProc.Agent, userID, isAdmin, opts.AuthorizeSharedEventInjection, now,
+	)
+	if evErr != nil {
+		return nil, evErr
+	}
 	task := &models.ReplayTask{
-		ProductID:         suite.ProductID,
-		TaskNo:            taskNo,
-		Name:              fmt.Sprintf("[%s] %s 脱机回归", suite.Code, suite.Name),
-		TriggerSource:     triggerSource,
-		OwnerID:           userID,
-		SessionID:         nil,
-		GoldenSuiteID:     &suite.ID,
-		ArchProcessID:     suite.ArchProcessID,
-		TargetProcessID:   &tgtPID,
-		AgentID:           envAgentID,
-		SelectedRecordIDs: datatypes.JSON([]byte("[]")),
-		ExtraIgnorePaths:  suite.ExtraIgnorePaths,
-		TimeoutMs:         timeoutMs,
-		CSGStrategy:       string(strategy),
-		LifecycleState:    "ARMED",
-		TotalRequests:     len(suite.Items),
-		CreatedBy:         userID,
-		CreatedAt:         now,
-		UpdatedAt:         now,
+		ProductID:           suite.ProductID,
+		TaskNo:              taskNo,
+		Name:                fmt.Sprintf("[%s] %s 脱机回归", suite.Code, suite.Name),
+		TriggerSource:       triggerSource,
+		OwnerID:             userID,
+		SessionID:           nil,
+		GoldenSuiteID:       &suite.ID,
+		ArchProcessID:       suite.ArchProcessID,
+		TargetProcessID:     &tgtPID,
+		AgentID:             envAgentID,
+		SelectedRecordIDs:   datatypes.JSON([]byte("[]")),
+		ExtraIgnorePaths:    suite.ExtraIgnorePaths,
+		EventInjectionPlans: suiteEventPlansJSON,
+		EventInjectionAuth:  suiteEventAuthJSON,
+		TimeoutMs:           timeoutMs,
+		CSGStrategy:         string(strategy),
+		LifecycleState:      "ARMED",
+		TotalRequests:       len(suite.Items),
+		CreatedBy:           userID,
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 
 	if err := s.createReplay(ctx, task); err != nil {
@@ -1586,26 +1606,34 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	if err := s.validateCases(suite.ProductID, suite.Items); err != nil {
 		return nil, err
 	}
+	_, suiteEventPlansJSON, suiteEventAuthJSON, evErr := s.prepareGoldenSuiteEventPlans(
+		ctx, &suite, targetProc.Agent, userID, isAdmin, opts.AuthorizeSharedEventInjection, now,
+	)
+	if evErr != nil {
+		return nil, evErr
+	}
 	task := &models.ReplayTask{
-		ProductID:         suite.ProductID,
-		TaskNo:            taskNo,
-		Name:              fmt.Sprintf("[CI/CD Gate] %s 脱机回归", suite.Name),
-		TriggerSource:     triggerSource,
-		OwnerID:           userID,
-		SessionID:         nil,
-		GoldenSuiteID:     &suite.ID,
-		ArchProcessID:     suite.ArchProcessID,
-		TargetProcessID:   &tgtPID,
-		AgentID:           envAgentID,
-		SelectedRecordIDs: datatypes.JSON([]byte("[]")),
-		ExtraIgnorePaths:  suite.ExtraIgnorePaths,
-		TimeoutMs:         timeoutMs,
-		CSGStrategy:       string(strategy),
-		LifecycleState:    "ARMED",
-		TotalRequests:     len(suite.Items),
-		CreatedBy:         userID,
-		CreatedAt:         now,
-		UpdatedAt:         now,
+		ProductID:           suite.ProductID,
+		TaskNo:              taskNo,
+		Name:                fmt.Sprintf("[CI/CD Gate] %s 脱机回归", suite.Name),
+		TriggerSource:       triggerSource,
+		OwnerID:             userID,
+		SessionID:           nil,
+		GoldenSuiteID:       &suite.ID,
+		ArchProcessID:       suite.ArchProcessID,
+		TargetProcessID:     &tgtPID,
+		AgentID:             envAgentID,
+		SelectedRecordIDs:   datatypes.JSON([]byte("[]")),
+		ExtraIgnorePaths:    suite.ExtraIgnorePaths,
+		EventInjectionPlans: suiteEventPlansJSON,
+		EventInjectionAuth:  suiteEventAuthJSON,
+		TimeoutMs:           timeoutMs,
+		CSGStrategy:         string(strategy),
+		LifecycleState:      "ARMED",
+		TotalRequests:       len(suite.Items),
+		CreatedBy:           userID,
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 
 	if err := s.createReplay(ctx, task); err != nil {
@@ -1781,6 +1809,11 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 	csgSnaps := mergeSuiteItemCSGSnapshots(items)
 	targetSvcs := collectReplayTargetServices(s.db, strat, task.ArchProcessID, ingressSvcs, nil, scopedEgressMocks, csgSnaps)
 
+	var taskEventPlans []agentproto.EventInjectionPlan
+	if len(task.EventInjectionPlans) > 0 {
+		_ = json.Unmarshal(task.EventInjectionPlans, &taskEventPlans)
+	}
+
 	return agentproto.ExecuteReplayReq{
 		TaskID:              task.ID,
 		ProcessSpec:         spec,
@@ -1795,7 +1828,68 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 		IngressItems:        ingressItems,
 		ScopedEgressMocks:   scopedEgressMocks,
 		GlobalFallbackMocks: s.loadProductInfraFallbackMocks(task.ProductID),
+		EventInjectionPlans: taskEventPlans,
 	}
+}
+
+func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
+	ctx context.Context,
+	suite *models.GoldenSuite,
+	agent *models.Agent,
+	userID uint,
+	isAdmin bool,
+	explicitAuthorize bool,
+	now time.Time,
+) ([]agentproto.EventInjectionPlan, datatypes.JSON, datatypes.JSON, error) {
+	suiteRecords, rawPlans := BuildGoldenSuiteEventPlans(suite.Items)
+	if len(rawPlans) == 0 {
+		return nil, datatypes.JSON([]byte("[]")), datatypes.JSON([]byte("{}")), nil
+	}
+	scopedMocks := make(map[uint64][]agentproto.MockRuleDownstream)
+	for _, it := range suite.Items {
+		if len(it.ScopedMocks) == 0 {
+			continue
+		}
+		var mocks []agentproto.MockRuleDownstream
+		if err := json.Unmarshal(it.ScopedMocks, &mocks); err == nil && len(mocks) > 0 {
+			scopedMocks[it.ID] = mocks
+		}
+	}
+	mockActionIDs := ExtractMockActionIDsByPrecondition(s.dec, suite.ProductID, scopedMocks)
+	grants := loadActiveEventInjectionGrants(ctx, s.db, suite.ProductID, agent.ID)
+	authMeta, authErr := ResolveEventInjectionAuth(
+		agent,
+		userID,
+		isAdmin,
+		explicitAuthorize,
+		grants,
+		models.GrantTargetGoldenSuite,
+		fmt.Sprintf("%d", suite.ID),
+		rawPlans,
+		now,
+	)
+	if authErr != nil {
+		return nil, nil, nil, authErr
+	}
+	validated, vErr := ValidateEventInjectionPlans(EventInjectionValidationInput{
+		Records:            suiteRecords,
+		MockActionIDs:      mockActionIDs,
+		TargetAgent:        agent,
+		AuthorizedForShare: true,
+		Plans:              rawPlans,
+	})
+	if vErr != nil {
+		return nil, nil, nil, vErr
+	}
+	plansJSON, _ := json.Marshal(validated)
+	if len(plansJSON) == 0 {
+		plansJSON = []byte("[]")
+	}
+	authJSON, _ := json.Marshal(authMeta)
+	if len(authJSON) == 0 {
+		authJSON = []byte("{}")
+	}
+	return validated, datatypes.JSON(plansJSON), datatypes.JSON(authJSON), nil
 }
 
 func (s *ReplayScheduler) loadProductInfraFallbackMocks(productID uint) []agentproto.MockRuleDownstream {
@@ -1957,6 +2051,16 @@ EVALUATE_SUITE:
 		_ = json.Unmarshal(suite.ExtraIgnorePaths, &suiteIgnorePaths)
 	}
 
+	var suiteTaskPlans []agentproto.EventInjectionPlan
+	if len(task.EventInjectionPlans) > 0 {
+		_ = json.Unmarshal(task.EventInjectionPlans, &suiteTaskPlans)
+	}
+	suitePlanByTarget := make(map[uint64][]agentproto.EventInjectionPlan)
+	for _, p := range suiteTaskPlans {
+		suitePlanByTarget[p.TargetRecordID] = append(suitePlanByTarget[p.TargetRecordID], p)
+	}
+	var allSuiteEventTraces []agentproto.EventTraceEntry
+
 	for i, item := range items {
 		d, hasDetail := detailMap[item.ID]
 		var detailPtr *agentproto.ReplayItemDetail
@@ -2016,28 +2120,41 @@ EVALUATE_SUITE:
 		if item.ItemStatus == models.GoldenItemStatusDraft {
 			reqFP = ComputeGoldenItemFingerprint(item)
 		}
+		var itemEventTraceBytes []byte
+		if detailPtr != nil && len(detailPtr.EventTrace) > 0 {
+			allSuiteEventTraces = append(allSuiteEventTraces, detailPtr.EventTrace...)
+			itemEventTraceBytes, _ = json.Marshal(detailPtr.EventTrace)
+		} else {
+			itemEventTraceBytes = []byte("[]")
+		}
+		var itemEventSnapBytes []byte
+		if matchedPlans := suitePlanByTarget[item.ID]; len(matchedPlans) > 0 {
+			itemEventSnapBytes, _ = json.Marshal(matchedPlans)
+		}
 		replayItem := models.ReplayItem{
-			TaskID:            task.ID,
-			SuiteItemID:       &curItemID,
-			RecordID:          nil,
-			SeqNo:             int64(i + 1),
-			ServiceName:       SanitizeTextForPG(item.ServiceName),
-			Operation:         SanitizeTextForPG(item.Operation),
-			ResultStatus:      eval.ResultStatus,
-			LatencyUs:         eval.LatencyUs,
-			ActualStatus:      models.U64Numeric(eval.ActualStatus),
-			BaselineStatus:    item.BaselineStatus,
-			FailedLayer:       eval.FailedLayer,
-			VerificationMode:  verMode,
-			ReqFingerprint:    reqFP,
-			AssertionResults:  SanitizeJSONBytesOrEmptyArray(assertionBytes),
-			MockMatchWarnings: SanitizeJSONBytesOrEmptyArray(warningBytes),
-			FieldDiffs:        SanitizeJSONBytesOrEmptyArray(diffBytes),
-			ActualPayload:     SanitizeNullableJSONBytes(eval.ActualPayload),
-			RawActualPacket:   eval.RawActualPacket,
-			MockTrace:         SanitizeJSONBytesOrEmptyArray(mockTraceBytes),
-			ErrorMessage:      SanitizeTextForPG(eval.ErrorMessage),
-			CreatedAt:         time.Now(),
+			TaskID:                 task.ID,
+			SuiteItemID:            &curItemID,
+			RecordID:               nil,
+			SeqNo:                  int64(i + 1),
+			ServiceName:            SanitizeTextForPG(item.ServiceName),
+			Operation:              SanitizeTextForPG(item.Operation),
+			ResultStatus:           eval.ResultStatus,
+			LatencyUs:              eval.LatencyUs,
+			ActualStatus:           models.U64Numeric(eval.ActualStatus),
+			BaselineStatus:         item.BaselineStatus,
+			FailedLayer:            eval.FailedLayer,
+			VerificationMode:       verMode,
+			ReqFingerprint:         reqFP,
+			AssertionResults:       SanitizeJSONBytesOrEmptyArray(assertionBytes),
+			MockMatchWarnings:      SanitizeJSONBytesOrEmptyArray(warningBytes),
+			FieldDiffs:             SanitizeJSONBytesOrEmptyArray(diffBytes),
+			ActualPayload:          SanitizeNullableJSONBytes(eval.ActualPayload),
+			RawActualPacket:        eval.RawActualPacket,
+			MockTrace:              SanitizeJSONBytesOrEmptyArray(mockTraceBytes),
+			EventInjectionSnapshot: SanitizeNullableJSONBytes(itemEventSnapBytes),
+			EventTrace:             SanitizeJSONBytesOrEmptyArray(itemEventTraceBytes),
+			ErrorMessage:           SanitizeTextForPG(eval.ErrorMessage),
+			CreatedAt:              time.Now(),
 		}
 		if err := s.persistItem(&replayItem); err != nil {
 			task.LifecycleState = "FAILED"
@@ -2130,6 +2247,9 @@ EVALUATE_SUITE:
 		applySandboxReportToTaskUpdates(nil, task, result.CSGSandboxReport)
 	}
 	hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(items), passedCount, mockHitCount, mockMissCount)
+	if len(suiteTaskPlans) > 0 || len(allSuiteEventTraces) > 0 {
+		recordEventInjectionAudit(task.ID, task.OwnerID, string(task.EventInjectionAuth), suiteTaskPlans, allSuiteEventTraces)
+	}
 
 	return nil
 }

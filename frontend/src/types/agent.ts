@@ -1,4 +1,5 @@
 import type { ArchProcess } from './arch';
+import type { ContractEventCapability } from './contract_event';
 
 export interface TransportDriverCapability {
   name: string;
@@ -29,6 +30,7 @@ export interface Agent {
   kernel_version?: string;
   has_ebpf_cap?: boolean;
   cap_detail?: string;
+  event_channel_capability?: ContractEventCapability;
   transport_drivers?: TransportDriverCapability[];
   lease_type: 'RECORDING' | 'REPLAY' | '';
   lease_ref_id?: string;

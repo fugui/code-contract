@@ -12,6 +12,7 @@ import {
   extractAmbiguousTargetPayload,
   type AmbiguousTargetErrorPayload,
   type CSGReplayStrategy,
+  type EventInjectionPlan,
   type FilteredNoiseEntry,
   type RecordingSession,
   type ReplayPreflightResp,
@@ -47,6 +48,8 @@ export interface ReplayTaskCreatorModalProps {
   defaultTargetProcessId?: string;
   defaultStrategy?: CSGReplayStrategy;
   initialAmbiguousTarget?: AmbiguousTargetErrorPayload | null;
+  initialEventInjectionPlans?: EventInjectionPlan[];
+  initialAuthorizeSharedEventInjection?: boolean;
 }
 
 export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
@@ -61,6 +64,8 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   defaultTargetProcessId,
   defaultStrategy,
   initialAmbiguousTarget = null,
+  initialEventInjectionPlans = [],
+  initialAuthorizeSharedEventInjection = false,
 }) => {
   const toast = useToast();
   const [name, setName] = useState('');
@@ -71,6 +76,9 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const [timeoutMs, setTimeoutMs] = useState(30000);
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>(defaultStrategy || 'PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState('');
+  const [authorizeSharedEventInjection, setAuthorizeSharedEventInjection] = useState(
+    initialAuthorizeSharedEventInjection
+  );
 
   const [ingressRecords, setIngressRecords] = useState<RpcRecordSummary[]>([]);
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
@@ -331,6 +339,12 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         csg_strategy: csgStrategy,
         csg_addr: csgAddr.trim() || undefined,
         ...(explicitDialAddrOverride ? { explicit_dial_addr: explicitDialAddrOverride } : {}),
+        ...(initialEventInjectionPlans.length > 0
+          ? {
+              event_injection_plans: initialEventInjectionPlans,
+              authorize_shared_event_injection: authorizeSharedEventInjection,
+            }
+          : {}),
       });
       toast.success('同构重放任务已创建并进入调度队列');
       onSuccess();
@@ -369,6 +383,15 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     targetProbeStatus === 'NEED_RECONNECT' ||
     targetProbeStatus === 'DISARMED';
 
+  const hasEventPlans = initialEventInjectionPlans.length > 0;
+  const targetAgent = activeTargetProc?.agent;
+  const eventChannelUnready = Boolean(
+    hasEventPlans && targetAgent && !targetAgent.event_channel_capability?.inject_ready
+  );
+  const sharedEventAuthMissing = Boolean(
+    hasEventPlans && targetAgent?.scope === 'SHARED' && !authorizeSharedEventInjection
+  );
+
   return (
     <Modal
       open={open}
@@ -380,7 +403,18 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
           <button type="button" className="code-btn code-btn--secondary" onClick={onClose} disabled={submitting}>
             取消
           </button>
-          <button type="button" className="code-btn code-btn--primary" onClick={() => void handleSubmit()} disabled={submitting || loadingRecords || !activeTargetProc}>
+          <button
+            type="button"
+            className="code-btn code-btn--primary"
+            onClick={() => void handleSubmit()}
+            disabled={
+              submitting ||
+              loadingRecords ||
+              !activeTargetProc ||
+              eventChannelUnready ||
+              sharedEventAuthMissing
+            }
+          >
             {submitting ? '排他加锁下发中...' : '启动同构重放与双层断言'}
           </button>
         </div>
@@ -515,6 +549,44 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
             <ModuleLink to="/agents" className="code-btn code-btn--secondary code-btn--xs" onClick={onClose}>
               前往 Agent 与进程就绪检查
             </ModuleLink>
+          </div>
+        )}
+
+        {hasEventPlans && (
+          <div className="code-form-item" style={{ gap: '8px' }}>
+            {eventChannelUnready && (
+              <div
+                className="code-alert-banner code-alert-banner--danger"
+                data-testid="event-channel-not-ready-alert"
+              >
+                <span>
+                  目标 Agent 事件通道未就绪（<code>inject_ready=false</code>
+                  {targetAgent?.event_channel_capability?.detail
+                    ? `: ${targetAgent.event_channel_capability.detail}`
+                    : ''}
+                  ），无法下发含契约事件注入的重放任务。
+                </span>
+              </div>
+            )}
+            {targetAgent?.scope === 'SHARED' && (
+              <div
+                className="code-alert-banner code-alert-banner--warning"
+                data-testid="shared-event-injection-auth-box"
+                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
+              >
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={authorizeSharedEventInjection}
+                    onChange={(e) => setAuthorizeSharedEventInjection(e.target.checked)}
+                  />
+                  <span>
+                    已取得环境所有者或管理员授权：允许向 <strong>SHARED</strong> 环境注入{' '}
+                    {initialEventInjectionPlans.length} 条契约事件快照（将记录审计日志）
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
         )}
 

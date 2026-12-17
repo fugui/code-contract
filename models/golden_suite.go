@@ -75,33 +75,34 @@ func (GoldenSuite) TableName() string { return config.TablePrefix + "golden_suit
 // 关键防腐设计：完整深拷贝固化入站请求帧、基线应答帧及下游成对 ScopedMocks 闭包，
 // 100% 免疫 contract_rpc_records 30 天按日分区 DROP TABLE 物理清理与源 RecordingSession 删除！
 type GoldenSuiteItem struct {
-	ID                 uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
-	SuiteID            uint64         `gorm:"not null;uniqueIndex:uk_contract_golden_item_order,priority:1;index:idx_contract_golden_item_suite" json:"suite_id"`
-	Suite              *GoldenSuite   `gorm:"foreignKey:SuiteID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
-	OrderNo            int            `gorm:"not null;uniqueIndex:uk_contract_golden_item_order,priority:2" json:"order_no"` // 套件内严格串行执行序 (1, 2, 3...)
-	Name               string         `gorm:"size:128;not null" json:"name"`                                                 // 用例业务语义名称
-	OriginType         string         `gorm:"size:16;not null;default:'RECORDED'" json:"origin_type"`                        // RECORDED | MUTATED
-	ItemStatus         string         `gorm:"size:16;not null;default:'ACTIVE';index:idx_contract_golden_item_status" json:"item_status"`
-	ParentItemID       *uint64        `gorm:"index:idx_contract_golden_item_parent" json:"parent_item_id,omitempty"` // 派生来源同套件用例 ID（ON DELETE SET NULL）
-	MutationPatchJSON  datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"mutation_patch_json"`
-	VerificationMode   string         `gorm:"size:24;not null;default:'BASELINE_DIFF'" json:"verification_mode"` // BASELINE_DIFF | ASSERTION_ONLY
-	AssertionRulesJSON datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"assertion_rules_json"`
-	StrictMockMatch    bool           `gorm:"not null;default:false" json:"strict_mock_match"`
-	SourceSessionID    *uint64        `gorm:"index:idx_contract_golden_item_src_sess" json:"source_session_id,omitempty"` // 可空溯源批次弱引用
-	SourceRecordID     *uint64        `gorm:"index:idx_contract_golden_item_src_rec" json:"source_record_id,omitempty"`   // 可空溯源 RPC 记录弱引用（绝不强依赖回查）
-	ServiceName        string         `gorm:"size:128;not null;index:idx_contract_golden_item_svc,priority:1" json:"service_name"`
-	Operation          string         `gorm:"size:128;not null;index:idx_contract_golden_item_svc,priority:2" json:"operation"`
-	BaselineStatus     U64Numeric     `gorm:"type:numeric(20,0);not null;default:0" json:"baseline_status,string"`
-	RspSegCount        int            `gorm:"not null;default:1" json:"rsp_seg_count"`
-	RawReqPacket       []byte         `gorm:"type:bytea;not null" json:"-"`                             // 深拷贝固化的无损入站请求 CROS RPC 帧
-	RawRspPacket       []byte         `gorm:"type:bytea;not null" json:"-"`                             // 深拷贝固化的无损预期应答 CROS RPC 帧
-	ScopedMocks        datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"scoped_mocks"`     // []agentproto.MockRuleDownstream 固化的专属下游请求+应答闭包
-	EgressEndpoints    datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"egress_endpoints"` // []agentproto.DownstreamEndpoint 固化的历史下游端点集
-	CSGSnapshots       datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"csg_snapshots"`    // []agentproto.CSGSnapshotRecord 固化的录制期 CSG 地址快照
-	MaskRulesJSON      datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"mask_rules_json"`  // []MaskRule 用例级动态掩码与忽略路径规则
-	CreatedBy          uint           `gorm:"not null;default:0" json:"created_by"`
-	CreatedAt          time.Time      `json:"created_at"`
-	UpdatedAt          time.Time      `json:"updated_at"`
+	ID                      uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	SuiteID                 uint64         `gorm:"not null;uniqueIndex:uk_contract_golden_item_order,priority:1;index:idx_contract_golden_item_suite" json:"suite_id"`
+	Suite                   *GoldenSuite   `gorm:"foreignKey:SuiteID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
+	OrderNo                 int            `gorm:"not null;uniqueIndex:uk_contract_golden_item_order,priority:2" json:"order_no"` // 套件内严格串行执行序 (1, 2, 3...)
+	Name                    string         `gorm:"size:128;not null" json:"name"`                                                 // 用例业务语义名称
+	OriginType              string         `gorm:"size:16;not null;default:'RECORDED'" json:"origin_type"`                        // RECORDED | MUTATED
+	ItemStatus              string         `gorm:"size:16;not null;default:'ACTIVE';index:idx_contract_golden_item_status" json:"item_status"`
+	ParentItemID            *uint64        `gorm:"index:idx_contract_golden_item_parent" json:"parent_item_id,omitempty"` // 派生来源同套件用例 ID（ON DELETE SET NULL）
+	MutationPatchJSON       datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"mutation_patch_json"`
+	VerificationMode        string         `gorm:"size:24;not null;default:'BASELINE_DIFF'" json:"verification_mode"` // BASELINE_DIFF | ASSERTION_ONLY
+	AssertionRulesJSON      datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"assertion_rules_json"`
+	StrictMockMatch         bool           `gorm:"not null;default:false" json:"strict_mock_match"`
+	SourceSessionID         *uint64        `gorm:"index:idx_contract_golden_item_src_sess" json:"source_session_id,omitempty"` // 可空溯源批次弱引用
+	SourceRecordID          *uint64        `gorm:"index:idx_contract_golden_item_src_rec" json:"source_record_id,omitempty"`   // 可空溯源 RPC 记录弱引用（绝不强依赖回查）
+	ServiceName             string         `gorm:"size:128;not null;index:idx_contract_golden_item_svc,priority:1" json:"service_name"`
+	Operation               string         `gorm:"size:128;not null;index:idx_contract_golden_item_svc,priority:2" json:"operation"`
+	BaselineStatus          U64Numeric     `gorm:"type:numeric(20,0);not null;default:0" json:"baseline_status,string"`
+	RspSegCount             int            `gorm:"not null;default:1" json:"rsp_seg_count"`
+	RawReqPacket            []byte         `gorm:"type:bytea;not null" json:"-"`                                      // 深拷贝固化的无损入站请求 CROS RPC 帧
+	RawRspPacket            []byte         `gorm:"type:bytea;not null" json:"-"`                                      // 深拷贝固化的无损预期应答 CROS RPC 帧
+	ScopedMocks             datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"scoped_mocks"`              // []agentproto.MockRuleDownstream 固化的专属下游请求+应答闭包
+	EgressEndpoints         datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"egress_endpoints"`          // []agentproto.DownstreamEndpoint 固化的历史下游端点集
+	CSGSnapshots            datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"csg_snapshots"`             // []agentproto.CSGSnapshotRecord 固化的录制期 CSG 地址快照
+	MaskRulesJSON           datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"mask_rules_json"`           // []MaskRule 用例级动态掩码与忽略路径规则
+	EventInjectionSnapshots datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"event_injection_snapshots"` // []agentproto.EventInjectionPlan 固化的自包含事件载荷快照 (ADR-42)
+	CreatedBy               uint           `gorm:"not null;default:0" json:"created_by"`
+	CreatedAt               time.Time      `json:"created_at"`
+	UpdatedAt               time.Time      `json:"updated_at"`
 }
 
 func (GoldenSuiteItem) TableName() string { return config.TablePrefix + "golden_suite_items" }
@@ -128,6 +129,7 @@ type GoldenSuiteItemSummary struct {
 	RawReqLen          int            `json:"raw_req_len"`
 	RawRspLen          int            `json:"raw_rsp_len"`
 	ScopedMockCount    int            `json:"scoped_mock_count"`
+	EventSnapshotCount int            `json:"event_snapshot_count"`
 	EgressEndpoints    datatypes.JSON `json:"egress_endpoints"`
 	CSGSnapshots       datatypes.JSON `json:"csg_snapshots"`
 	MaskRulesJSON      datatypes.JSON `json:"mask_rules_json"`
@@ -143,6 +145,13 @@ func (i *GoldenSuiteItem) ToSummary() GoldenSuiteItemSummary {
 		var mocks []interface{}
 		if err := json.Unmarshal(i.ScopedMocks, &mocks); err == nil {
 			mockCount = len(mocks)
+		}
+	}
+	eventSnapCount := 0
+	if len(i.EventInjectionSnapshots) > 0 {
+		var snaps []interface{}
+		if err := json.Unmarshal(i.EventInjectionSnapshots, &snaps); err == nil {
+			eventSnapCount = len(snaps)
 		}
 	}
 	originType := i.OriginType
@@ -186,6 +195,7 @@ func (i *GoldenSuiteItem) ToSummary() GoldenSuiteItemSummary {
 		RawReqLen:          len(i.RawReqPacket),
 		RawRspLen:          len(i.RawRspPacket),
 		ScopedMockCount:    mockCount,
+		EventSnapshotCount: eventSnapCount,
 		EgressEndpoints:    i.EgressEndpoints,
 		CSGSnapshots:       i.CSGSnapshots,
 		MaskRulesJSON:      i.MaskRulesJSON,
@@ -228,6 +238,7 @@ END $$;`,
 		`UPDATE contract_replay_items SET req_fingerprint = '' WHERE req_fingerprint IS NULL;`,
 		`UPDATE contract_replay_items SET assertion_results = '[]'::jsonb WHERE assertion_results IS NULL;`,
 		`UPDATE contract_replay_items SET mock_match_warnings = '[]'::jsonb WHERE mock_match_warnings IS NULL;`,
+		`UPDATE contract_golden_suite_items SET event_injection_snapshots = '[]'::jsonb WHERE event_injection_snapshots IS NULL;`,
 	}
 	for _, stmt := range stmts {
 		if err := db.Exec(stmt).Error; err != nil {
@@ -235,4 +246,20 @@ END $$;`,
 		}
 	}
 	return nil
+}
+
+type invalidMutationScopeError struct{ scope string }
+
+func (e *invalidMutationScopeError) Error() string {
+	return "MutationPatch target_scope 仅允许 REQ 或 MOCK_RSP，收到: " + e.scope
+}
+
+// ValidateMutationPatchScope 限制 MutationPatch 仅作用于 REQ 或 MOCK_RSP（ADR-42 D7 禁止篡改事件载荷）
+func ValidateMutationPatchScope(scope string) error {
+	switch scope {
+	case "REQ", "MOCK_RSP":
+		return nil
+	default:
+		return &invalidMutationScopeError{scope: scope}
+	}
 }

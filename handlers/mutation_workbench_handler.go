@@ -674,6 +674,10 @@ func PreviewMutationWorkbench(c *gin.Context) {
 		effectiveMocks = mutMocks
 		allPatches = append(allPatches, mockPatches...)
 	}
+	if err := diff.ValidateMutationPatches(allPatches); err != nil {
+		writeMutationErrorResponse(c, err)
+		return
+	}
 	fingerprint := diff.ComputeMutationReqFingerprint(built.MutatedPayload, effectiveMocks)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -866,6 +870,10 @@ func MutateGoldenSuite(c *gin.Context) {
 		effectiveMocks = mutMocks
 		allPatches = append(allPatches, mockPatches...)
 	}
+	if err := diff.ValidateMutationPatches(allPatches); err != nil {
+		writeMutationErrorResponse(c, err)
+		return
+	}
 	reqFingerprint := diff.ComputeMutationReqFingerprint(built.MutatedPayload, effectiveMocks)
 
 	rawRspPacket, baselineStatus, rspSegCount, oracleErr := resolveMutationOracleForSave(
@@ -950,32 +958,41 @@ func MutateGoldenSuite(c *gin.Context) {
 			return err
 		}
 
+		parentEventSnaps := datatypes.JSON([]byte("[]"))
+		if snap.ParentItemID != nil && *snap.ParentItemID > 0 {
+			var parentItem models.GoldenSuiteItem
+			if pErr := tx.Select("id, event_injection_snapshots").First(&parentItem, *snap.ParentItemID).Error; pErr == nil && len(parentItem.EventInjectionSnapshots) > 0 {
+				parentEventSnaps = parentItem.EventInjectionSnapshots
+			}
+		}
+
 		createdItem = models.GoldenSuiteItem{
-			SuiteID:            targetSuite.ID,
-			OrderNo:            nextOrder,
-			Name:               strings.TrimSpace(req.Name),
-			SourceSessionID:    snap.SessionID,
-			SourceRecordID:     snap.RecordID,
-			ServiceName:        snap.ServiceName,
-			Operation:          snap.Operation,
-			BaselineStatus:     models.U64Numeric(baselineStatus),
-			RspSegCount:        rspSegCount,
-			RawReqPacket:       built.RebuiltReqFrame,
-			RawRspPacket:       rawRspPacket,
-			ScopedMocks:        datatypes.JSON(scopedMocksJSON),
-			EgressEndpoints:    datatypes.JSON(egressEPsJSON),
-			CSGSnapshots:       datatypes.JSON(csgSnapsJSON),
-			MaskRulesJSON:      datatypes.JSON(masksJSON),
-			OriginType:         models.GoldenItemOriginMutated,
-			ItemStatus:         itemStatus,
-			ParentItemID:       snap.ParentItemID,
-			MutationPatchJSON:  datatypes.JSON(patchesJSON),
-			VerificationMode:   verMode,
-			AssertionRulesJSON: datatypes.JSON(assertionsJSON),
-			StrictMockMatch:    req.StrictMockMatch,
-			CreatedBy:          userID,
-			CreatedAt:          now,
-			UpdatedAt:          now,
+			SuiteID:                 targetSuite.ID,
+			OrderNo:                 nextOrder,
+			Name:                    strings.TrimSpace(req.Name),
+			SourceSessionID:         snap.SessionID,
+			SourceRecordID:          snap.RecordID,
+			ServiceName:             snap.ServiceName,
+			Operation:               snap.Operation,
+			BaselineStatus:          models.U64Numeric(baselineStatus),
+			RspSegCount:             rspSegCount,
+			RawReqPacket:            built.RebuiltReqFrame,
+			RawRspPacket:            rawRspPacket,
+			ScopedMocks:             datatypes.JSON(scopedMocksJSON),
+			EgressEndpoints:         datatypes.JSON(egressEPsJSON),
+			CSGSnapshots:            datatypes.JSON(csgSnapsJSON),
+			MaskRulesJSON:           datatypes.JSON(masksJSON),
+			EventInjectionSnapshots: parentEventSnaps,
+			OriginType:              models.GoldenItemOriginMutated,
+			ItemStatus:              itemStatus,
+			ParentItemID:            snap.ParentItemID,
+			MutationPatchJSON:       datatypes.JSON(patchesJSON),
+			VerificationMode:        verMode,
+			AssertionRulesJSON:      datatypes.JSON(assertionsJSON),
+			StrictMockMatch:         req.StrictMockMatch,
+			CreatedBy:               userID,
+			CreatedAt:               now,
+			UpdatedAt:               now,
 		}
 		if err := tx.Create(&createdItem).Error; err != nil {
 			return err
@@ -1136,6 +1153,10 @@ func UpdateGoldenSuiteItemMutation(c *gin.Context) {
 		}
 		effectiveMocks = mutMocks
 		patches = append(patches, mockPatches...)
+	}
+	if err := diff.ValidateMutationPatches(patches); err != nil {
+		writeMutationErrorResponse(c, err)
+		return
 	}
 	newFingerprint := diff.ComputeMutationReqFingerprint(built.MutatedPayload, effectiveMocks)
 
@@ -1387,6 +1408,11 @@ func verifyAndAdoptReplayItem(
 
 func writeMutationErrorResponse(c *gin.Context, err error) {
 	if replayVersionError(c, err) {
+		return
+	}
+	var evErr *diff.EventInjectionValidationError
+	if errors.As(err, &evErr) {
+		c.JSON(evErr.HTTPStatus, gin.H{"code": evErr.Code, "error": evErr.Message})
 		return
 	}
 	var valErr *diff.MutationValidationError

@@ -68,6 +68,7 @@ export interface GoldenSuiteItemSummary {
   raw_req_len: number;
   raw_rsp_len: number;
   scoped_mock_count: number;
+  event_snapshot_count?: number;
   egress_endpoints?: Array<{ ip: string; port: number }>;
   mask_rules_json?: MaskRule[];
   created_by?: number;
@@ -109,6 +110,7 @@ export interface CurateGoldenSuitePayload {
   session_id: number;
   record_ids: number[];
   mask_rules_json?: MaskRule[];
+  event_injection_plans?: import('./contract_event').EventInjectionPlan[];
 }
 
 export interface CurateGoldenSuiteResponse {

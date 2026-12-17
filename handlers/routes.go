@@ -308,6 +308,9 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/agents/:id/environments", ListAgentEnvironments)
 			prod.GET("/agents/:id/drift-events", ListAgentDriftEvents)
 			prod.GET("/agents/:id/event-channel/status", GetAgentEventChannelStatus)
+			prod.GET("/agents/:id/event-injection-grants", ListAgentEventInjectionGrants)
+			prod.POST("/agents/:id/event-injection-grants", CreateAgentEventInjectionGrant)
+			prod.DELETE("/agents/:id/event-injection-grants/:grantId", RevokeAgentEventInjectionGrant)
 
 			// 6.1 现网发现工作台、持久化快照与双模 Diff 域 (ADR-24, M30a, M30b, M31, F-36~F-38)
 			prod.GET("/discovery/live", GetDiscoveryLive)
@@ -349,6 +352,10 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/recording-sessions/:id/call-chains/:rootRecordId/sequence", GetRecordingSessionCallChainSequence)
 			prod.GET("/recording-sessions/:id/contract-events", ListRecordingSessionContractEvents)
 			prod.GET("/recording-sessions/:id/contract-events/reconcile", ReconcileRecordingSessionContractEvents)
+			prod.GET("/contract-event-bindings", ListContractEventBindings)
+			prod.POST("/contract-event-bindings", CreateContractEventBinding)
+			prod.PUT("/contract-event-bindings/:id", UpdateContractEventBinding)
+			prod.DELETE("/contract-event-bindings/:id", DeleteContractEventBinding)
 
 			// 9. RPC 记录检索与解剖域 (F-03, F-11)
 			prod.GET("/noise-rules", GetNoiseRulesHandler)

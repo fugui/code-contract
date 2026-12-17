@@ -81,6 +81,14 @@ func ValidateEventInjectionPlans(in EventInjectionValidationInput) ([]agentproto
 		}
 	}
 
+	if in.TargetAgent != nil && !AgentEventChannelInjectReady(in.TargetAgent) {
+		return nil, &EventInjectionValidationError{
+			HTTPStatus: http.StatusUnprocessableEntity,
+			Code:       ErrCodeEventInjectionAgentNotReady,
+			Message:    "目标 Agent 事件通道 inject_ready=false 或未就绪，拒绝创建含事件注入计划的重放任务",
+		}
+	}
+
 	recIndex := make(map[uint64]int, len(in.Records))
 	for i, r := range in.Records {
 		recIndex[r.ID] = i
@@ -184,6 +192,168 @@ func ValidateEventInjectionPlans(in EventInjectionValidationInput) ([]agentproto
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// AgentEventChannelInjectReady 解析 Agent 的事件通道就绪声明并返回 inject_ready
+func AgentEventChannelInjectReady(agent *models.Agent) bool {
+	if agent == nil || len(agent.EventChannelCapability) == 0 {
+		return false
+	}
+	var capDoc agentproto.ContractEventCapability
+	if err := json.Unmarshal(agent.EventChannelCapability, &capDoc); err != nil {
+		return false
+	}
+	return capDoc.InjectReady
+}
+
+// CheckStatefulSinglePacketGuard 拦截依赖有状态契约事件的单条盲放请求 (ADR-42 D4/D7)
+func CheckStatefulSinglePacketGuard(records []models.RpcRecord, plans []agentproto.EventInjectionPlan, bindings []models.ContractEventBinding) error {
+	if len(records) != 1 || len(plans) > 0 || len(bindings) == 0 {
+		return nil
+	}
+	rec := records[0]
+	recOp := strings.TrimSpace(rec.Operation)
+	recSvc := strings.TrimSpace(rec.ServiceName)
+	for _, b := range bindings {
+		if !b.Enabled || !b.Stateful {
+			continue
+		}
+		entryOp := strings.TrimSpace(b.EntryOperation)
+		if entryOp == "" || entryOp != recOp {
+			continue
+		}
+		entrySvc := strings.TrimSpace(b.EntryServiceName)
+		if entrySvc != "" && recSvc != "" && entrySvc != recSvc {
+			continue
+		}
+		return &EventInjectionValidationError{
+			HTTPStatus: http.StatusUnprocessableEntity,
+			Code:       ErrCodeStatefulOpRequiresEventChain,
+			Message: fmt.Sprintf(
+				"接口 %s 绑定了有状态契约事件 %s，严禁在无前置动作与事件注入计划下执行单条盲放，请勾选完整因果调用链后重放",
+				recOp, b.Topic,
+			),
+		}
+	}
+	return nil
+}
+
+// ValidateMutationPatches 限制黄金用例 MutationPatch 仅作用于 REQ 与 MOCK_RSP
+func ValidateMutationPatches(patches []models.MutationPatch) error {
+	for _, p := range patches {
+		if err := models.ValidateMutationPatchScope(p.TargetScope); err != nil {
+			return &EventInjectionValidationError{
+				HTTPStatus: http.StatusUnprocessableEntity,
+				Code:       ErrCodeEventInjectionPlanInvalid,
+				Message:    err.Error(),
+			}
+		}
+	}
+	return nil
+}
+
+// ResolveEventInjectionAuth 统一解析 PRIVATE、PER_TASK（单次显式授权）与 STANDING_GRANT（CI/常设授权）
+func ResolveEventInjectionAuth(
+	agent *models.Agent,
+	userID uint,
+	isAdmin bool,
+	explicitAuthorize bool,
+	grants []models.ContractEventInjectionGrant,
+	targetType string,
+	targetID string,
+	plans []agentproto.EventInjectionPlan,
+	now time.Time,
+) (*EventInjectionAuthMetadata, error) {
+	if agent == nil || agent.Scope != models.ScopeShared {
+		return &EventInjectionAuthMetadata{
+			Mode:       "PRIVATE",
+			ApprovedBy: userID,
+			ApprovedAt: now.UTC().Format(time.RFC3339),
+		}, nil
+	}
+	canExplicit := explicitAuthorize && (isAdmin || (agent.OwnerID != nil && *agent.OwnerID == userID))
+	if canExplicit {
+		return &EventInjectionAuthMetadata{
+			Mode:       "PER_TASK",
+			ApprovedBy: userID,
+			ApprovedAt: now.UTC().Format(time.RFC3339),
+		}, nil
+	}
+	fp := models.ComputeEventPlanFingerprint(plans)
+	if grant := models.MatchActiveEventInjectionGrant(grants, agent.ID, targetType, targetID, fp, now); grant != nil {
+		return &EventInjectionAuthMetadata{
+			Mode:       "STANDING_GRANT",
+			ApprovedBy: grant.AuthorizedBy,
+			ApprovedAt: grant.CreatedAt.UTC().Format(time.RFC3339),
+			GrantID:    grant.ID,
+		}, nil
+	}
+	return nil, &EventInjectionValidationError{
+		HTTPStatus: http.StatusForbidden,
+		Code:       ErrCodeEventInjectionSharedForbidden,
+		Message:    "SHARED 测试环境默认禁用契约事件注入，需管理员/所有者显式授权或配置未过期的常设授权",
+	}
+}
+
+// BuildGoldenSuiteEventPlans 从黄金套件条目自包含快照重构事件注入计划与条目因果序，免疫源事件分区过期
+func BuildGoldenSuiteEventPlans(items []models.GoldenSuiteItem) ([]models.RpcRecord, []agentproto.EventInjectionPlan) {
+	records := make([]models.RpcRecord, 0, len(items))
+	srcRecToSuiteItem := make(map[uint64]uint64, len(items))
+	suiteItemSet := make(map[uint64]bool, len(items))
+	for _, it := range items {
+		records = append(records, models.RpcRecord{
+			ID:          it.ID,
+			ServiceName: it.ServiceName,
+			Operation:   it.Operation,
+		})
+		suiteItemSet[it.ID] = true
+		if it.SourceRecordID != nil && *it.SourceRecordID > 0 {
+			srcRecToSuiteItem[*it.SourceRecordID] = it.ID
+		}
+	}
+
+	var plans []agentproto.EventInjectionPlan
+	for _, it := range items {
+		if len(it.EventInjectionSnapshots) == 0 {
+			continue
+		}
+		var itemPlans []agentproto.EventInjectionPlan
+		if err := json.Unmarshal(it.EventInjectionSnapshots, &itemPlans); err != nil || len(itemPlans) == 0 {
+			continue
+		}
+		for _, p := range itemPlans {
+			p.TargetRecordID = it.ID
+			if mappedPre, ok := srcRecToSuiteItem[p.PreconditionItemID]; ok {
+				p.PreconditionItemID = mappedPre
+			} else if !suiteItemSet[p.PreconditionItemID] && p.PreconditionItemID > 0 {
+				// Leave unmapped ID as-is so ValidateEventInjectionPlans detects dangling precondition if corrupted.
+			}
+			plans = append(plans, p)
+		}
+	}
+	return records, plans
+}
+
+func loadActiveEventBindings(ctx context.Context, db *gorm.DB, productID uint) []models.ContractEventBinding {
+	if db == nil || !db.Migrator().HasTable(&models.ContractEventBinding{}) {
+		return nil
+	}
+	var out []models.ContractEventBinding
+	_ = db.WithContext(ctx).
+		Where("product_id = ? AND enabled = ?", productID, true).
+		Find(&out).Error
+	return out
+}
+
+func loadActiveEventInjectionGrants(ctx context.Context, db *gorm.DB, productID uint, agentID uint64) []models.ContractEventInjectionGrant {
+	if db == nil || agentID == 0 || !db.Migrator().HasTable(&models.ContractEventInjectionGrant{}) {
+		return nil
+	}
+	var out []models.ContractEventInjectionGrant
+	_ = db.WithContext(ctx).
+		Where("product_id = ? AND agent_id = ? AND revoked_at IS NULL", productID, agentID).
+		Find(&out).Error
+	return out
 }
 
 // HydrateEventInjectionPlans 从 contract_event_records 补齐缺失的 payload_snapshot，实现源分区过期免疫

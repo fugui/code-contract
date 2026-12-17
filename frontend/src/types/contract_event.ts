@@ -1,0 +1,115 @@
+export interface ContractEventCapability {
+  supported: boolean;
+  probe_ready: boolean;
+  inject_ready: boolean;
+  mount_points?: string[];
+  detail?: string;
+}
+
+export interface ContractEventBinding {
+  id: number | string;
+  product_id?: number;
+  version_id?: number;
+  topic: string;
+  correlation_field: string;
+  correlation_offset: number;
+  payload_schema: string;
+  publisher_process_id?: number | null;
+  subscriber_process_id?: number | null;
+  entry_service_name?: string;
+  entry_operation?: string;
+  stateful: boolean;
+  enabled: boolean;
+  description?: string;
+  created_by?: number;
+  updated_by?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ContractEventRecord {
+  id: number | string;
+  occurred_at: string;
+  product_id?: number;
+  session_id: number | string;
+  topic: string;
+  side: 'PUB' | 'DELIVER' | string;
+  payload_sha256: string;
+  payload_json?: Record<string, unknown>;
+  trace_id?: string;
+  span_id?: string;
+  father_span_id?: string;
+  correlation?: Record<string, unknown>;
+  pid?: number;
+  process_name?: string;
+  tenant_root?: string;
+  binding_id?: number | null;
+}
+
+export interface EventInjectionPlan {
+  plan_id?: string;
+  target_record_id: number;
+  precondition_item_id: number;
+  event_record_id?: number | null;
+  topic: string;
+  payload_snapshot?: string;
+  correlation_field?: string;
+  correlation_offset: number;
+  consumer_operation?: string;
+  consumer_field_num?: number;
+  recorded_trace_id?: number;
+  action_id_rewrite_map?: Record<string, number>;
+  idempotency_key: string;
+}
+
+export type EventTraceStatus =
+  | 'injected'
+  | 'consumed'
+  | 'injected_not_consumed'
+  | 'inject_disabled'
+  | 'inject_failed';
+
+export interface EventTraceEntry {
+  record_id: number | string;
+  precondition_item_id: number | string;
+  event_record_id?: number | string;
+  topic: string;
+  idempotency_key?: string;
+  recorded_trace_id?: number | string;
+  replay_trace_id?: number | string;
+  correlation_field?: string;
+  original_action_id?: number | null;
+  injected_action_id?: number | null;
+  status: EventTraceStatus | string;
+  attempts: number;
+  injected_at_ns?: number;
+  consumed_at_ns?: number;
+  consumer_operation?: string;
+  consumer_tier?: string;
+  payload_sha256?: string;
+  target_uid?: number;
+  error_message?: string;
+}
+
+export type GrantTargetType = 'GOLDEN_SUITE' | 'TASK_TEMPLATE' | 'SERVICE_CONTRACT';
+
+export interface ContractEventInjectionGrant {
+  id: number | string;
+  product_id?: number;
+  agent_id: number | string;
+  target_type: GrantTargetType | string;
+  target_id: string;
+  plan_fingerprint: string;
+  authorized_by?: number;
+  expires_at: string;
+  revoked_at?: string | null;
+  note?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AgentEventChannelStatusResp {
+  agent_id: number | string;
+  status?: string;
+  event_channel_capability: ContractEventCapability;
+}

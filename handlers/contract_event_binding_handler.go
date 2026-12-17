@@ -1,0 +1,312 @@
+package handlers
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	commonAuth "code-common/backend/auth"
+	"code-contract/config"
+	"code-contract/models"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// ContractEventBindingUpsertReq 契约事件绑定创建/更新请求
+type ContractEventBindingUpsertReq struct {
+	VersionID           uint    `json:"version_id"`
+	Topic               string  `json:"topic"`
+	CorrelationField    string  `json:"correlation_field"`
+	CorrelationOffset   int     `json:"correlation_offset"`
+	PayloadSchema       string  `json:"payload_schema"`
+	PublisherProcessID  *uint64 `json:"publisher_process_id"`
+	SubscriberProcessID *uint64 `json:"subscriber_process_id"`
+	EntryServiceName    string  `json:"entry_service_name"`
+	EntryOperation      string  `json:"entry_operation"`
+	Stateful            *bool   `json:"stateful"`
+	Enabled             *bool   `json:"enabled"`
+	Description         string  `json:"description"`
+}
+
+// ValidateContractEventBindingInput 校验契约事件绑定参数与偏移边界 (ADR-42 D4)
+func ValidateContractEventBindingInput(req *ContractEventBindingUpsertReq) error {
+	if req == nil {
+		return errors.New("请求体不能为空")
+	}
+	req.Topic = strings.TrimSpace(req.Topic)
+	if req.Topic == "" || len(req.Topic) > 64 {
+		return errors.New("topic 不能为空且长度不超过 64 字符")
+	}
+	req.PayloadSchema = strings.TrimSpace(req.PayloadSchema)
+	if req.PayloadSchema == "" || len(req.PayloadSchema) > 128 {
+		return errors.New("payload_schema 不能为空且长度不超过 128 字符")
+	}
+	req.CorrelationField = strings.TrimSpace(req.CorrelationField)
+	if req.CorrelationField == "" {
+		req.CorrelationField = models.DefaultActionResultCorrelationField
+	}
+	if req.CorrelationOffset < 0 {
+		return errors.New("correlation_offset 不能为负数")
+	}
+	if req.PayloadSchema == models.DefaultActionResultSchema && req.CorrelationOffset+4 > models.DefaultActionResultPayloadLen {
+		return errors.New("SCActionResultAvailableMsg 固定 16B，4B 小端 int32 correlation_offset 必须 <= 12")
+	}
+	req.EntryServiceName = strings.TrimSpace(req.EntryServiceName)
+	req.EntryOperation = strings.TrimSpace(req.EntryOperation)
+	return nil
+}
+
+// AuthorizeContractEventBindingMutation 校验契约事件绑定变更权限（仅管理员或关联发布/订阅模块负责人）
+func AuthorizeContractEventBindingMutation(
+	uc *commonAuth.UserContext,
+	binding *models.ContractEventBinding,
+	isStakeholder func(archProcID uint64, userID uint) bool,
+) error {
+	if isCurrentUserAdmin(uc) {
+		return nil
+	}
+	if uc == nil || uc.UserID == 0 || binding == nil || isStakeholder == nil {
+		return errors.New("仅模块/子系统负责人或管理员可变更契约事件绑定")
+	}
+	if binding.PublisherProcessID != nil && *binding.PublisherProcessID > 0 && isStakeholder(*binding.PublisherProcessID, uc.UserID) {
+		return nil
+	}
+	if binding.SubscriberProcessID != nil && *binding.SubscriberProcessID > 0 && isStakeholder(*binding.SubscriberProcessID, uc.UserID) {
+		return nil
+	}
+	return errors.New("仅模块/子系统负责人或管理员可变更契约事件绑定")
+}
+
+// ListContractEventBindings 查询契约事件绑定列表 (GET /api/contract-event-bindings)
+func ListContractEventBindings(c *gin.Context) {
+	if models.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
+		return
+	}
+	productID := GetProductID(c)
+	q := applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.ContractEventBinding{}), productID)
+
+	if topic := strings.TrimSpace(c.Query("topic")); topic != "" {
+		q = q.Where("topic = ?", topic)
+	}
+	if enabledRaw := strings.TrimSpace(c.Query("enabled")); enabledRaw != "" {
+		if val, err := strconv.ParseBool(enabledRaw); err == nil {
+			q = q.Where("enabled = ?", val)
+		}
+	}
+	if statefulRaw := strings.TrimSpace(c.Query("stateful")); statefulRaw != "" {
+		if val, err := strconv.ParseBool(statefulRaw); err == nil {
+			q = q.Where("stateful = ?", val)
+		}
+	}
+	if procRaw := strings.TrimSpace(c.Query("arch_process_id")); procRaw != "" {
+		if procID, err := strconv.ParseUint(procRaw, 10, 64); err == nil && procID > 0 {
+			q = q.Where("publisher_process_id = ? OR subscriber_process_id = ?", procID, procID)
+		}
+	}
+
+	items := make([]models.ContractEventBinding, 0)
+	if err := q.Order("id ASC").Find(&items).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询契约事件绑定失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"items":             items,
+		"default_templates": models.DefaultContractEventBindingTemplates(),
+	})
+}
+
+// CreateContractEventBinding 创建契约事件绑定 (POST /api/contract-event-bindings)
+func CreateContractEventBinding(c *gin.Context) {
+	var req ContractEventBindingUpsertReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数解析失败: " + err.Error()})
+		return
+	}
+	if err := ValidateContractEventBindingInput(&req); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
+	if models.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
+		return
+	}
+
+	productID := GetProductID(c)
+	vid, verErr := requestVersion(c)
+	if verErr != nil {
+		versionError(c, verErr)
+		return
+	}
+	if vid == 0 {
+		vid = req.VersionID
+	}
+
+	stateful := true
+	if req.Stateful != nil {
+		stateful = *req.Stateful
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+
+	uc := commonAuth.GetUserContext(c)
+	userID := uint(0)
+	if uc != nil {
+		userID = uc.UserID
+	}
+	now := time.Now()
+	binding := models.ContractEventBinding{
+		ProductID:           productID,
+		VersionID:           vid,
+		Topic:               req.Topic,
+		CorrelationField:    req.CorrelationField,
+		CorrelationOffset:   req.CorrelationOffset,
+		PayloadSchema:       req.PayloadSchema,
+		PublisherProcessID:  req.PublisherProcessID,
+		SubscriberProcessID: req.SubscriberProcessID,
+		EntryServiceName:    req.EntryServiceName,
+		EntryOperation:      req.EntryOperation,
+		Stateful:            stateful,
+		Enabled:             enabled,
+		Description:         strings.TrimSpace(req.Description),
+		CreatedBy:           userID,
+		UpdatedBy:           userID,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+
+	stakeholderCheck := func(archProcID uint64, uid uint) bool {
+		return canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, archProcID, &commonAuth.UserContext{UserID: uid})
+	}
+	if err := AuthorizeContractEventBindingMutation(uc, &binding, stakeholderCheck); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
+	if err := models.DB.WithContext(c.Request.Context()).Create(&binding).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建契约事件绑定失败: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, binding)
+}
+
+// UpdateContractEventBinding 更新契约事件绑定 (PUT /api/contract-event-bindings/:id)
+func UpdateContractEventBinding(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的契约事件绑定 ID"})
+		return
+	}
+	var req ContractEventBindingUpsertReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数解析失败: " + err.Error()})
+		return
+	}
+	if err := ValidateContractEventBindingInput(&req); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
+	if models.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
+		return
+	}
+
+	productID := GetProductID(c)
+	var existing models.ContractEventBinding
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&existing, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "契约事件绑定不存在"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询契约事件绑定失败: " + err.Error()})
+		return
+	}
+
+	uc := commonAuth.GetUserContext(c)
+	stakeholderCheck := func(archProcID uint64, uid uint) bool {
+		return canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, archProcID, &commonAuth.UserContext{UserID: uid})
+	}
+	if err := AuthorizeContractEventBindingMutation(uc, &existing, stakeholderCheck); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
+	updatedCandidate := existing
+	updatedCandidate.PublisherProcessID = req.PublisherProcessID
+	updatedCandidate.SubscriberProcessID = req.SubscriberProcessID
+	if err := AuthorizeContractEventBindingMutation(uc, &updatedCandidate, stakeholderCheck); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
+	existing.Topic = req.Topic
+	existing.CorrelationField = req.CorrelationField
+	existing.CorrelationOffset = req.CorrelationOffset
+	existing.PayloadSchema = req.PayloadSchema
+	existing.PublisherProcessID = req.PublisherProcessID
+	existing.SubscriberProcessID = req.SubscriberProcessID
+	existing.EntryServiceName = req.EntryServiceName
+	existing.EntryOperation = req.EntryOperation
+	if req.Stateful != nil {
+		existing.Stateful = *req.Stateful
+	}
+	if req.Enabled != nil {
+		existing.Enabled = *req.Enabled
+	}
+	existing.Description = strings.TrimSpace(req.Description)
+	if uc != nil {
+		existing.UpdatedBy = uc.UserID
+	}
+	existing.UpdatedAt = time.Now()
+
+	if err := models.DB.WithContext(c.Request.Context()).Save(&existing).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新契约事件绑定失败: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, existing)
+}
+
+// DeleteContractEventBinding 删除契约事件绑定 (DELETE /api/contract-event-bindings/:id)
+func DeleteContractEventBinding(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的契约事件绑定 ID"})
+		return
+	}
+	if models.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
+		return
+	}
+
+	productID := GetProductID(c)
+	var existing models.ContractEventBinding
+	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&existing, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "契约事件绑定不存在"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询契约事件绑定失败: " + err.Error()})
+		return
+	}
+
+	uc := commonAuth.GetUserContext(c)
+	stakeholderCheck := func(archProcID uint64, uid uint) bool {
+		return canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, archProcID, &commonAuth.UserContext{UserID: uid})
+	}
+	if err := AuthorizeContractEventBindingMutation(uc, &existing, stakeholderCheck); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
+	if err := models.DB.WithContext(c.Request.Context()).Where("id = ?", existing.ID).Delete(&models.ContractEventBinding{}).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除契约事件绑定失败: " + err.Error()})
+		return
+	}
+	_ = config.AdminRole // 保持与权限角色常量包一致引用
+	c.JSON(http.StatusOK, gin.H{"deleted": true, "id": existing.ID})
+}
