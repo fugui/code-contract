@@ -1,8 +1,8 @@
 # RPC 离线回放实操指南
 
 - **文档编号**：`03-rpc-replay-operations-guide.md`
-- **文档版本**：v2.2.0
-- **编制日期**：2026-12-08（2026-12-17 修订：补充回放前风险预检、异常冷路径基础设施兜底 Mock、活体目标有状态契约提示与 `EgressProxy` 连接自愈说明）
+- **文档版本**：v2.3.0
+- **编制日期**：2026-12-08（2026-12-17 修订：补充回放前风险预检、异常冷路径基础设施兜底 Mock、单进程 Mock 隔离边界与非 RPC 侧通道限制、零出站超时排查及任务级超时预算说明）
 - **归属阶段**：阶段四：交付验证与运维指南
 - **关联基线**：[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)、[`ADR-34`](../05-adr/34-runtime-service-instance-naming-convention-adr.md)、[`ADR-37`](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)、[`03-csg-bind-addr-protocol-reference.md`](../07-references/03-csg-bind-addr-protocol-reference.md)
 
@@ -201,9 +201,10 @@ export SWP_CSG_TRANSPORT=tcp
 - **补充（CI 门禁自动化）**：流水线可在 **「CI 回归门禁」**（`/ci-gates`）配置或调用 `POST /api/gates/evaluate` 触发阻塞式回归卡点。
 
 > [!WARNING]
-> **回放前风险预检与活体目标有状态契约注意事项**：
+> **回放前风险预检、隔离边界与非 RPC 侧通道限制**：
 > - 发起批量回放前，平台会自动调用 `GET /api/replay-tasks/preflight` 核验该录制批次是否存在被噪音规则丢弃的同步 `EGRESS` 记录或静态依赖冲突；若提示高风险缺口，建议取消对应业务服务的噪音规则后重新录制。
-> - 向活体业务进程重放**写类或带状态机契约**时，目标进程残留状态（例如长周期结果缓存定时器）可能触发业务异常分支，进而把异常路径上未录制过的框架冷依赖放大成 `MOCK_MISS`。建议优先验证只读契约，或在 **「改参派生用例」** 中变异唯一键后再执行回放。
+> - **隔离红线**：单进程 Mock 仅隔离下游 CROS RPC 出站流量，不隔离被测进程自身的内存状态机与内部副作用（回放请求会真实驱动目标进程状态机），**严禁指向生产或共享活体进程**。写类或带状态机契约触发的残留状态可能走入异常分支，建议优先验证只读契约，或在 **「改参派生用例」** 中变异唯一键后再执行回放。
+> - **非 RPC 侧通道限制**：采用「CROS RPC 提交 + 共享内存（如 PSSAF pub/sub）等非 RPC 侧通道异步回调」的接口，单进程网络层 Mock 无法伪造共享内存推送，即便按业务链路串行整链重放也会超时；此类接口须由被测进程启用自身仿真桩或在独立验证环境做非 Mock 联调。
 
 ---
 
@@ -231,8 +232,9 @@ export SWP_CSG_TRANSPORT=tcp
 | **`409 CSG_SERVICE_ALREADY_PUBLISHED`** | 使用 `PUB_STUB` 时，真实 `csg_server` 上仍有在线下游实例。 | 停掉真实下游进程使在线实例数为 0，或改用 `MOCK_SERVER` 策略。 |
 | **`409 AMBIGUOUS_TARGET`** | 目标环境下匹配到多个同前缀服务实例。 | 在弹窗下方自动展开的候选实例列表中直接点选目标实例并一键重试。 |
 | **`MOCK_MISS` / 下游调用超时** | 1. 录制批次缺少对应 `EGRESS` 记录，或开启噪音过滤规则（`noise_exclude_rules`）把必须的同步下游 `EGRESS` 滤除（`EGRESS = 0`）；<br>2. **异常路径/框架冷依赖漏采**：健康录制期因进程内缓存命中从未上线缆的只读查询（如异常配置查询 `ExceptionHandleService:GetExceptionConfig`），在重放触发业务异常分支时被 fail-closed 拦截导致 `5s×N` 超时；<br>3. 请求参数变更未命中精确规则。 | 1. 查看报错汇总与 **MockTrace** 定位未命中的 `service/operation@peer_addr ×N`；<br>2. 若为噪音误滤，关注创建弹窗的 `preflight` 高风险告警，取消对应业务的噪音过滤后重录；<br>3. 若为异常路径只读基础设施冷依赖，在系统设置中登记产品级 **基础设施兜底 Mock**（`GET/POST /api/infra-mocks`，命中记 `INFRA_FALLBACK_HIT`，仅限只读/幂等基础设施服务，严格不穿透 `strict_mock_match`，严禁对写类/有副作用接口放宽）。 |
+| **请求 `TIMEOUT` 且 `MockTrace` 为空（零出站 CROS RPC）** | 1. 被测进程内部处理耗时超过了任务配置的 `timeout_ms`（如内部计算、磁盘/数据库 I/O 或定时器等待）；<br>2. **非 RPC 侧通道依赖**：被测接口（如 `GetResult` 类状态轮询接口）依赖共享内存（如 PSSAF pub/sub）等进程间非 RPC 通道接收下游异步推送；网络层 Mock 仅能代答前序 CROS RPC，无法伪造共享内存回调，导致被测进程等待结果直至超时。 | 1. 先排查被测进程日志确认其内部实际阻塞原因与配置超时时间；<br>2. 若确认为内部耗时较长，可适当调大任务 `timeout_ms`；<br>3. 若确认依赖共享内存等非 RPC 侧通道，请勿继续拉大超时窗口或盲目整链捆绑重试，应协调被测服务提供仿真桩开关或在独立验证环境做非 Mock 联调。 |
 | **回放结束后立即开展录制，部分下游长连接帧无声消失** | 旧版 Agent 的 `EgressProxy.handleMockConnection` 未在循环中复查代理模式且未关闭被接管连接，导致重放结束后既有长连接仍滞留 Mock 循环（不转发、不捕获）。 | 升级 Agent 至包含 `EgressProxy.ExitReplayMock()` 与 `handleMockConnection` 模式复查的版本（退出回放自动先切 `PASSTHROUGH` 再关闭 `mockHijackedConns` 促其重连自愈）。 |
-| **重放任务长期停留在 `INJECTING` 无结果 / 前端持续转圈** | 可能是 Agent 执行器仍在运行、发生未捕获异常，或旧版 Agent/Server 未清洗 C++ 定长字段 `\x00` 尾字节导致控制面写入 PostgreSQL `jsonb`/`text` 触发 `SQLSTATE 22P05`（`\u0000 cannot be converted to text`）失败。 | 1. 在验证机执行 `curl http://127.0.0.1:<agent_port>/agent/v1/replays/<task_id>/result` 确认 Agent 侧是否已产出结果；<br>2. 检查控制面数据库日志（如 `slow_sql.log`）是否出现 `22P05` 报错，若出现则升级 Agent 与 Server（含 `crosrpc.CString` 首 NUL 截断与双端 JSONB 清洗 + fail-closed 收敛）；<br>3. 重启 Server 时会自动通过 `ReconcileStaleTasks` 将超过 `timeout_ms + 60s` 的滞留 `ARMED`/`INJECTING` 任务收敛为 `FAILED` 并释放租约。 |
+| **重放任务长期停留在 `INJECTING` 无结果 / 前端持续转圈** | 可能是 Agent 执行器仍在运行、发生未捕获异常，或旧版 Agent/Server 未清洗 C++ 定长字段 `\x00` 尾字节导致控制面写入 PostgreSQL `jsonb`/`text` 触发 `SQLSTATE 22P05`（`\u0000 cannot be converted to text`）失败。 | 1. 在验证机执行 `curl http://127.0.0.1:<agent_port>/agent/v1/replays/<task_id>/result` 确认 Agent 侧是否已产出结果；<br>2. 检查控制面数据库日志（如 `slow_sql.log`）是否出现 `22P05` 报错，若出现则升级 Agent 与 Server（含 `crosrpc.CString` 首 NUL 截断与双端 JSONB 清洗 + fail-closed 收敛）；<br>3. 重启 Server 时会自动通过 `ReconcileStaleTasks` 将超过任务总超时预算 (`timeout_ms × 请求数`，上限 `30min`) `+ 60s` 的滞留 `ARMED`/`INJECTING` 任务收敛为 `FAILED` 并释放租约。 |
 | **Agent 找不到 `csg_server`** | 环境的 `csg_server` 不在默认 `31800~31900` 端口段。 | 启动 Agent 时显式加上 `--csg-addr <ip>:<port>`（或环境变量 `CONTRACT_AGENT_CSG_ADDR`）。 |
 
 ---

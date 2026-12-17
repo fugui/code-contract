@@ -232,7 +232,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
               color: 'var(--color-text-secondary, #475569)',
             }}
           >
-            有状态目标提示：对包含状态机/幂等键或全局序列写入的接口，单包重放可能因服务端已存在旧状态返回业务错误，必要时请勾选下方前置调用链或改参派生用例。
+            单进程 Mock 隔离提示：重放仅隔离下游 CROS RPC，会真实触发被测进程内部状态机变更，严禁指向生产或共享活体进程；若接口依赖共享内存等非 RPC 异步推送，网络层 Mock 无法触发回调（即使串行整链重放也会超时）；状态机/幂等键冲突时请结合前置调用链或改参派生用例调试。
           </div>
         </div>
       </div>

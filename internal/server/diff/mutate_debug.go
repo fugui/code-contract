@@ -580,7 +580,7 @@ func (s *ReplayScheduler) MutateDebug(
 		return nil, fmt.Errorf("创建单包试跑任务失败: %w", err)
 	}
 
-	leaseTTL := time.Duration(timeoutMs/1000+120) * time.Second
+	leaseTTL := calcReplayLeaseTTL(timeoutMs, 1)
 	if err := hub.AcquireAgentLeases(ctx, s.db, []uint64{targetProc.AgentID}, models.AgentLeaseReplay, task.ID, userID, leaseTTL); err != nil {
 		s.db.WithContext(ctx).Model(task).Updates(map[string]interface{}{
 			"lifecycle_state": "FAILED",
@@ -733,7 +733,7 @@ func (s *ReplayScheduler) pollAndEvaluateMutateDebug(
 ) {
 	startAt := time.Now()
 	persistedTerminal := false
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(task.TimeoutMs+10000)*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), calcReplayPollTimeout(task.TimeoutMs, 1))
 	defer cancel()
 	defer func() {
 		if relErr := hub.ReleaseAgentLeases(context.Background(), s.db, []uint64{task.AgentID}, models.AgentLeaseReplay, task.ID); relErr != nil {
@@ -1461,7 +1461,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		return nil, 0, fmt.Errorf("创建草稿试跑任务失败: %w", err)
 	}
 
-	leaseTTL := time.Duration(timeoutMs/1000+120) * time.Second
+	leaseTTL := calcReplayLeaseTTL(timeoutMs, len(draftItems))
 	if err := hub.AcquireAgentLeases(ctx, s.db, []uint64{agent.ID}, models.AgentLeaseReplay, task.ID, userID, leaseTTL); err != nil {
 		s.db.Model(task).Updates(map[string]interface{}{
 			"lifecycle_state": "FAILED",
@@ -1506,7 +1506,11 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 
 	taskCopy := *task
 	go func(t *models.ReplayTask, tp models.Process, su models.GoldenSuite, items []models.GoldenSuiteItem, ir *agentproto.CSGSandboxReport) {
-		bgCtx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs+5000)*time.Millisecond)
+		itemCount := len(items)
+		if itemCount <= 0 {
+			itemCount = t.TotalRequests
+		}
+		bgCtx, cancel := context.WithTimeout(context.Background(), calcReplayPollTimeout(t.TimeoutMs, itemCount))
 		defer cancel()
 		if pErr := s.pollAndEvaluateSuiteReplay(bgCtx, t, &tp, &su, items, ir); pErr != nil {
 			log.Printf("[ExecuteDrafts] pollAndEvaluateSuiteReplay task=%d failed: %v", t.ID, pErr)

@@ -31,7 +31,7 @@ type ReplayPreflightResp struct {
 	StatefulReplayNote string                          `json:"stateful_replay_note"`
 }
 
-const defaultStatefulReplayNote = "提示：向活体业务进程重放写类或带状态机契约时，目标进程残留状态（如结果缓存定时器）可能触发异常分支；建议优先验证只读契约，或在「改参派生用例」中变异唯一键后再回放。"
+const defaultStatefulReplayNote = "提示：单进程 Mock 仅隔离下游 CROS RPC，不隔离被测进程自身的内存状态机与内部副作用，严禁指向生产或共享活体进程；若接口依赖共享内存（如 PSSAF）等非 RPC 进程间异步推送，单进程网络层 Mock 无法触发回调，即使串行整链重放也会超时。"
 
 // PreflightSessionReplay 执行基于录制摘要与静态依赖的回放前精准风险预检
 func (s *ReplayScheduler) PreflightSessionReplay(

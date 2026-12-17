@@ -32,6 +32,41 @@ var (
 	ErrEnvBusy         = errors.New("503 Service Unavailable: GATED_ENV_BUSY: 测试环境排他租约等待超时")
 )
 
+const (
+	defaultReplayItemTimeoutMs = 30000
+	maxReplayTaskPollBudget    = 30 * time.Minute
+)
+
+// calcReplayTaskTimeoutBudget 计算重放任务的整任务超时预算（按单请求超时 * 请求数线性放大并封顶 30m）
+func calcReplayTaskTimeoutBudget(perItemTimeoutMs int, totalRequests int) time.Duration {
+	if perItemTimeoutMs <= 0 {
+		perItemTimeoutMs = defaultReplayItemTimeoutMs
+	}
+	if totalRequests <= 0 {
+		totalRequests = 1
+	}
+	budget := time.Duration(perItemTimeoutMs) * time.Millisecond * time.Duration(totalRequests)
+	if budget <= 0 || budget > maxReplayTaskPollBudget {
+		return maxReplayTaskPollBudget
+	}
+	return budget
+}
+
+// calcReplayPollTimeout 计算控制面轮询整批重放结果的超时上限
+func calcReplayPollTimeout(perItemTimeoutMs int, totalRequests int) time.Duration {
+	return calcReplayTaskTimeoutBudget(perItemTimeoutMs, totalRequests) + 10*time.Second
+}
+
+// calcReplayLeaseTTL 计算重放任务锁定的 Agent 排他租约 TTL
+func calcReplayLeaseTTL(perItemTimeoutMs int, totalRequests int) time.Duration {
+	return calcReplayTaskTimeoutBudget(perItemTimeoutMs, totalRequests) + 120*time.Second
+}
+
+// calcReplayStaleThreshold 计算启动对账判定 ARMED/INJECTING 滞留任务的超时阈值
+func calcReplayStaleThreshold(perItemTimeoutMs int, totalRequests int) time.Duration {
+	return calcReplayTaskTimeoutBudget(perItemTimeoutMs, totalRequests) + 60*time.Second
+}
+
 // CreateReplayTaskReq 创建并下发重放任务请求
 type CreateReplayTaskReq struct {
 	VersionID         uint     `json:"version_id,omitempty"`
@@ -321,7 +356,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 
 	// 7. 锁定目标 Agent 的 REPLAY 排他租约
-	leaseTTL := time.Duration(timeoutMs/1000+120) * time.Second
+	leaseTTL := calcReplayLeaseTTL(timeoutMs, len(records))
 	if err := hub.AcquireAgentLeases(ctx, s.db, []uint64{targetProc.AgentID}, models.AgentLeaseReplay, task.ID, userID, leaseTTL); err != nil {
 		s.db.WithContext(ctx).Model(task).Updates(map[string]interface{}{
 			"lifecycle_state": "FAILED",
@@ -397,7 +432,11 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithInitialReport(
 	extraIgnorePaths []string,
 	initialReport *agentproto.CSGSandboxReport,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(task.TimeoutMs+10000)*time.Millisecond)
+	itemCount := len(records)
+	if itemCount <= 0 {
+		itemCount = task.TotalRequests
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), calcReplayPollTimeout(task.TimeoutMs, itemCount))
 	defer cancel()
 	s.pollAndEvaluateSessionReplayWithCtx(ctx, task, targetProc, records, extraIgnorePaths, initialReport)
 }
@@ -836,11 +875,7 @@ func (s *ReplayScheduler) ReconcileStaleTasks(ctx context.Context) (int, error) 
 	now := time.Now()
 	reconciled := 0
 	for _, t := range candidates {
-		timeoutMs := t.TimeoutMs
-		if timeoutMs <= 0 {
-			timeoutMs = 30000
-		}
-		staleAfter := time.Duration(timeoutMs)*time.Millisecond + 60*time.Second
+		staleAfter := calcReplayStaleThreshold(t.TimeoutMs, t.TotalRequests)
 		if now.Sub(t.UpdatedAt) <= staleAfter {
 			continue
 		}
@@ -1244,7 +1279,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	}
 
 	// 6. 获取目标 Agent 的排他租约
-	leaseTTL := time.Duration(timeoutMs/1000+120) * time.Second
+	leaseTTL := calcReplayLeaseTTL(timeoutMs, len(suite.Items))
 	if err := hub.AcquireAgentLeases(ctx, s.db, []uint64{envAgentID}, models.AgentLeaseReplay, task.ID, userID, leaseTTL); err != nil {
 		s.db.WithContext(ctx).Model(task).Updates(map[string]interface{}{
 			"lifecycle_state": "FAILED",
@@ -1463,7 +1498,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	if waitLeaseSec > 300 {
 		waitLeaseSec = 300
 	}
-	leaseTTL := time.Duration(timeoutMs/1000+120) * time.Second
+	leaseTTL := calcReplayLeaseTTL(timeoutMs, len(suite.Items))
 	deadline := time.Now().Add(time.Duration(waitLeaseSec) * time.Second)
 	backoff := 50 * time.Millisecond
 
@@ -1523,7 +1558,11 @@ func (s *ReplayScheduler) pollGoldenSuiteAsyncWithInitialReport(
 	items []models.GoldenSuiteItem,
 	initialReport *agentproto.CSGSandboxReport,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(task.TimeoutMs+10000)*time.Millisecond)
+	itemCount := len(items)
+	if itemCount <= 0 {
+		itemCount = task.TotalRequests
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), calcReplayPollTimeout(task.TimeoutMs, itemCount))
 	defer cancel()
 	_ = s.pollAndEvaluateSuiteReplay(ctx, task, targetProc, suite, items, initialReport)
 }
@@ -1535,7 +1574,11 @@ func (s *ReplayScheduler) executeGoldenSuiteAsync(
 	items []models.GoldenSuiteItem,
 	csgAddr string,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(task.TimeoutMs+10000)*time.Millisecond)
+	itemCount := len(items)
+	if itemCount <= 0 {
+		itemCount = task.TotalRequests
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), calcReplayPollTimeout(task.TimeoutMs, itemCount))
 	defer cancel()
 	_ = s.runGoldenSuiteReplay(ctx, task, targetProc, suite, items, csgAddr)
 }

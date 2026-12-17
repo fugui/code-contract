@@ -606,7 +606,11 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 				}
 			} else {
 				itemDetail.Status = "TIMEOUT"
-				itemDetail.ErrorMessage = readErrMsg
+				if len(traces) == 0 {
+					itemDetail.ErrorMessage = readErrMsg + "（期间未观测到下游 CROS RPC 出站调用：可能为被测进程内部耗时超过单请求超时阈值，或该接口依赖共享内存/进程间异步推送等非 RPC 侧通道而无法由网络层 Mock 触发，请结合被测进程日志核实）"
+				} else {
+					itemDetail.ErrorMessage = readErrMsg
+				}
 			}
 			itemDetails = append(itemDetails, itemDetail)
 			continue

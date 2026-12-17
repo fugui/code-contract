@@ -264,6 +264,9 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
     expect(html).not.toContain('支付中心-异构干扰进程');
     expect(html).toContain('probe-readiness-alert');
     expect(html).toContain('replay-stateful-advisory');
+    expect(html).toContain('value="30000"');
+    expect(html).toContain('严禁指向生产或共享活体进程');
+    expect(html).toContain('非 RPC 进程间异步推送');
   });
 
   it('ReplayTaskCreatorModal renders local sync EGRESS preflight alert when filtered_noise_summary contains sync EGRESS', () => {

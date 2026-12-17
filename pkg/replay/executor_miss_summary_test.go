@@ -113,3 +113,116 @@ func TestExecuteWithMatcher_PopulatesMockMissErrorMessageAcrossBranches(t *testi
 		t.Fatalf("expected ErrorMessage to contain miss service/op and ×2, got %q", msg)
 	}
 }
+
+func TestExecuteWithMatcher_ZeroEgressTimeoutDiagnosticHint(t *testing.T) {
+	inReq, _, err := crosrpc.BuildSynthesizedMockPairFrames("WALService", "WALGetResultPeriodicScanA", []byte("in"), []byte("ok"), 0)
+	if err != nil {
+		t.Fatalf("BuildSynthesizedMockPairFrames failed: %v", err)
+	}
+
+	// 子用例 1: SUT 收到请求后零下游 RPC 且不回包直至超时 -> 附加非武断诊断提示
+	sutZeroLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen sutZero failed: %v", err)
+	}
+	defer sutZeroLn.Close()
+	go func() {
+		conn, aErr := sutZeroLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		time.Sleep(400 * time.Millisecond)
+	}()
+
+	exec1 := NewReplayExecutor()
+	res1, err := exec1.Execute(context.Background(), agentproto.ExecuteReplayReq{
+		TaskID: 902,
+		ProcessSpec: agentproto.ProcessMonitorSpec{
+			ProcessID:  1,
+			ListenIP:   "127.0.0.1",
+			ListenPort: uint16(sutZeroLn.Addr().(*net.TCPAddr).Port),
+		},
+		TimeoutMs: 120,
+		IngressItems: []agentproto.ReplayIngressItem{
+			{RecordID: 350, RawReq: inReq},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute zero egress failed: %v", err)
+	}
+	if res1.Status != "TIMEOUT" || len(res1.Items) != 1 || res1.Items[0].Status != "TIMEOUT" {
+		t.Fatalf("expected TIMEOUT item, got status=%s items=%+v", res1.Status, res1.Items)
+	}
+	hintMsg := res1.Items[0].ErrorMessage
+	if !strings.Contains(hintMsg, "期间未观测到下游 CROS RPC 出站调用") || !strings.Contains(hintMsg, "非 RPC 侧通道") {
+		t.Fatalf("expected zero-egress timeout diagnostic hint, got %q", hintMsg)
+	}
+
+	// 子用例 2: SUT 发起一次命中 Mock 的下游 RPC 但上游仍阻塞超时 -> 不附加零出站提示
+	exec2 := NewReplayExecutor()
+	mockPort, err := exec2.EnsureMockListener()
+	if err != nil {
+		t.Fatalf("EnsureMockListener failed: %v", err)
+	}
+	defer exec2.CloseMockListener()
+
+	scReq, scRsp, err := crosrpc.BuildSynthesizedMockPairFrames("SyncControlService-SCMA_MAIN_M", "SCQueueActionA", []byte("sc_in"), []byte("sc_ack"), 0)
+	if err != nil {
+		t.Fatalf("BuildSynthesizedMockPairFrames sc failed: %v", err)
+	}
+	sutHitLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen sutHit failed: %v", err)
+	}
+	defer sutHitLn.Close()
+	go func() {
+		conn, aErr := sutHitLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		mConn, dErr := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(mockPort))))
+		if dErr == nil {
+			_, _ = mConn.Write(scReq)
+			_ = mConn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			_, _ = mConn.Read(buf)
+			_ = mConn.Close()
+		}
+		time.Sleep(400 * time.Millisecond)
+	}()
+
+	res2, err := exec2.Execute(context.Background(), agentproto.ExecuteReplayReq{
+		TaskID: 903,
+		ProcessSpec: agentproto.ProcessMonitorSpec{
+			ProcessID:  1,
+			ListenIP:   "127.0.0.1",
+			ListenPort: uint16(sutHitLn.Addr().(*net.TCPAddr).Port),
+		},
+		TimeoutMs: 180,
+		IngressItems: []agentproto.ReplayIngressItem{
+			{RecordID: 351, RawReq: inReq},
+		},
+		ScopedEgressMocks: map[uint64][]agentproto.MockRuleDownstream{
+			351: {
+				{
+					ReqPacket:  scReq,
+					RspPackets: [][]byte{scRsp},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute hit-then-timeout failed: %v", err)
+	}
+	if res2.Status != "TIMEOUT" || len(res2.Items) != 1 || res2.Items[0].Status != "TIMEOUT" {
+		t.Fatalf("expected TIMEOUT item, got status=%s items=%+v", res2.Status, res2.Items)
+	}
+	if strings.Contains(res2.Items[0].ErrorMessage, "期间未观测到下游 CROS RPC 出站调用") {
+		t.Fatalf("unexpected zero-egress hint when mock traces exist: %q", res2.Items[0].ErrorMessage)
+	}
+}

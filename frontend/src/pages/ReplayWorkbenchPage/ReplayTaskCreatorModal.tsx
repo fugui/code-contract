@@ -68,7 +68,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const [selectedSourceProcessId, setSelectedSourceProcessId] = useState('');
   const [selectedTargetProcessId, setSelectedTargetProcessId] = useState(defaultTargetProcessId || '');
   const [extraIgnorePaths, setExtraIgnorePaths] = useState('');
-  const [timeoutMs, setTimeoutMs] = useState(5000);
+  const [timeoutMs, setTimeoutMs] = useState(30000);
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>(defaultStrategy || 'PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState('');
 
@@ -497,7 +497,8 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
             {preflight && preflight.infra_mock_count > 0
               ? `当前产品已配置 ${preflight.infra_mock_count} 条产品级公共兜底 Mock（INFRA_FALLBACK_HIT 可复用）。`
               : ''}
-            有状态写入/幂等校验接口若复用旧基线直连或反复重放，可能触发状态冲突或重复键错误；建议优先开启 Mock 隔离或检查前置状态。
+            {preflight?.stateful_replay_note ||
+              '提示：单进程 Mock 仅隔离下游 CROS RPC，不隔离被测进程自身的内存状态机与内部副作用，严禁指向生产或共享活体进程；若接口依赖共享内存（如 PSSAF）等非 RPC 进程间异步推送，单进程网络层 Mock 无法触发回调，即使串行整链重放也会超时。'}
           </span>
         </div>
 
