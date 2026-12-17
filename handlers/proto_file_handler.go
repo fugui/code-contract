@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"code-contract/internal/server/protodiag"
 	"code-contract/internal/server/protodoc"
 	"code-contract/models"
 
@@ -41,6 +42,15 @@ func buildGitProtoFileDTO(
 		origin = "GIT_DELETED"
 	}
 
+	var statusReasonZH string
+	if pf.PipelineStatus == models.ProtoPipelineQuarantined {
+		if rawReason := strings.TrimSpace(pf.StatusReason); rawReason != "" {
+			statusReasonZH = protodiag.FormatQuarantineReasonZH(rawReason)
+		} else if pf.QuarantineStage != "" {
+			statusReasonZH = protodiag.FormatQuarantineReasonZH(pf.QuarantineStage)
+		}
+	}
+
 	return ProtoFileDTO{
 		ID:                pf.ID,
 		SchemaID:          schemaID,
@@ -61,7 +71,9 @@ func buildGitProtoFileDTO(
 		HasSourceInfo:     true,
 		IsDeleted:         pf.IsDeleted,
 		PipelineStatus:    pf.PipelineStatus,
+		QuarantineStage:   pf.QuarantineStage,
 		StatusReason:      pf.StatusReason,
+		StatusReasonZH:    statusReasonZH,
 		NormalizerVersion: pf.NormalizerVersion,
 		IsExternalCopy:    pf.IsExternalCopy,
 		IsUServiceSource:  pf.IsUServiceSource,
@@ -252,8 +264,19 @@ func ListProtoFiles(c *gin.Context) {
 	if !includeDeleted {
 		q = q.Where("is_deleted = false")
 	}
-	if pStatus := strings.ToUpper(strings.TrimSpace(c.Query("pipeline_status"))); pStatus != "" {
+	pStatus := strings.ToUpper(strings.TrimSpace(c.Query("pipeline_status")))
+	if pStatus != "" {
 		q = q.Where("pipeline_status = ?", pStatus)
+	}
+	qStage := strings.ToUpper(strings.TrimSpace(c.Query("quarantine_stage")))
+	if qStage != "" {
+		switch qStage {
+		case models.ProtoQuarantineStageCollect, models.ProtoQuarantineStageNormalize, models.ProtoQuarantineStageReconcileR8:
+			q = q.Where("quarantine_stage = ?", qStage)
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 quarantine_stage 参数"})
+			return
+		}
 	}
 	if incExt := strings.TrimSpace(c.Query("include_external_copy")); incExt == "false" {
 		q = q.Where("is_external_copy = false")
@@ -275,8 +298,14 @@ func ListProtoFiles(c *gin.Context) {
 	}
 	if search != "" {
 		like := "%" + search + "%"
-		q = q.Where("target_schema_name ILIKE ? OR file_path ILIKE ? OR repo_file_path ILIKE ? OR package_name ILIKE ?",
-			like, like, like, like)
+		repoSubQ := applyGitRepoProductScope(
+			poolDB(c).Model(&models.GitRepo{}).Select("id").Where("name ILIKE ?", like),
+			productID,
+		)
+		q = q.Where(
+			"target_schema_name ILIKE ? OR file_path ILIKE ? OR repo_file_path ILIKE ? OR package_name ILIKE ? OR status_reason ILIKE ? OR git_repo_id IN (?)",
+			like, like, like, like, like, repoSubQ,
+		)
 	}
 
 	var realFiles []models.ProtoFile
@@ -294,7 +323,7 @@ func ListProtoFiles(c *gin.Context) {
 	}
 
 	storageMode := "M25_GIT_SNAPSHOTS"
-	if gitRepoID == nil && bundleID == nil && !includeDeleted {
+	if gitRepoID == nil && bundleID == nil && !includeDeleted && pStatus == "" && qStage == "" {
 		virtualDTOs, vErr := listVirtualProtoFileDTOs(poolDB(c), productID, targetSchema, packageFilter, searchLower, coveredSchemas)
 		if vErr == nil && len(virtualDTOs) > 0 {
 			if len(allItems) == 0 {

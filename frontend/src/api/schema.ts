@@ -328,6 +328,8 @@ export async function listProtoFiles(params?: {
   bundle_id?: number;
   target_schema_name?: string;
   package_name?: string;
+  pipeline_status?: 'COLLECTED' | 'NORMALIZED' | 'QUARANTINED' | string;
+  quarantine_stage?: 'COLLECT' | 'NORMALIZE' | 'RECONCILE_R8' | string;
   in_service_closure?: boolean;
   is_uservice_source?: boolean;
   is_harvested_base?: boolean;
@@ -341,6 +343,8 @@ export async function listProtoFiles(params?: {
   if (params?.bundle_id) qs.set('bundle_id', String(params.bundle_id));
   if (params?.target_schema_name) qs.set('target_schema_name', params.target_schema_name);
   if (params?.package_name) qs.set('package_name', params.package_name);
+  if (params?.pipeline_status) qs.set('pipeline_status', params.pipeline_status);
+  if (params?.quarantine_stage) qs.set('quarantine_stage', params.quarantine_stage);
   if (params?.in_service_closure !== undefined) {
     qs.set('in_service_closure', params.in_service_closure ? 'true' : 'false');
   }

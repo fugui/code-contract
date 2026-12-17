@@ -149,6 +149,12 @@ func formatReasonZHDepth(raw string, depth int) string {
 	if rest, ok := cutPrefixFold(s, "PARSE_FAILED:"); ok {
 		return "语法解析失败：" + formatReasonZHDepth(rest, depth+1)
 	}
+	if rest, ok := cutPrefixFold(s, "COLLECT_QUARANTINED:"); ok {
+		return "采集阶段隔离：" + strings.TrimSpace(rest)
+	}
+	if rest, ok := cutPrefixFold(s, "BUNDLE_UNMATCHED:"); ok {
+		return "未匹配契约包：" + strings.TrimSpace(rest)
+	}
 	if strings.EqualFold(s, "LFS_POINTER") || strings.HasPrefix(strings.ToUpper(s), "LFS_POINTER:") {
 		return "Git LFS 指针文件（非真实 Proto 源码）"
 	}

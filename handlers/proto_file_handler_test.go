@@ -385,3 +385,189 @@ service OrderService {
 		}
 	}
 }
+
+func TestListProtoFiles_QuarantineFiltersAndReasonZH(t *testing.T) {
+	r, db := setupProtoDocRouterAndDB(t)
+	tree, ver := testutil.SeedDefaultPool(t, db, "QFILT")
+	pid := tree.Product.ID
+	pidHeader := strconv.FormatUint(uint64(pid), 10)
+
+	repoA := &models.GitRepo{
+		ProductID:      &pid,
+		VersionID:      ver.ID,
+		SyncEnabled:    true,
+		Name:           "alpha-quar-repo",
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "https://git.example.com/alpha.git",
+		APIBaseURL:     "https://git.example.com",
+		DefaultBranch:  "main",
+		AuthType:       models.GitAuthNone,
+		PlatformRepoID: 101,
+		SourceMode:     models.GitSourceModePlatformShared,
+	}
+	repoB := &models.GitRepo{
+		ProductID:      &pid,
+		VersionID:      ver.ID,
+		SyncEnabled:    true,
+		Name:           "beta-quar-repo",
+		Provider:       models.GitProviderGitLab,
+		RepoURL:        "https://git.example.com/beta.git",
+		APIBaseURL:     "https://git.example.com",
+		DefaultBranch:  "main",
+		AuthType:       models.GitAuthNone,
+		PlatformRepoID: 102,
+		SourceMode:     models.GitSourceModePlatformShared,
+	}
+	if err := db.Create(repoA).Error; err != nil {
+		t.Fatalf("创建 repoA 失败: %v", err)
+	}
+	if err := db.Create(repoB).Error; err != nil {
+		t.Fatalf("创建 repoB 失败: %v", err)
+	}
+	testutil.BindGovernanceRepo(t, db, *repoA, tree.Module.ID)
+	testutil.BindGovernanceRepo(t, db, *repoB, tree.Module.ID)
+
+	files := []models.ProtoFile{
+		{
+			GitRepoID:        repoA.ID,
+			TargetSchemaName: "alpha-schema",
+			Category:         models.ProtoCategoryBusiness,
+			FilePath:         "ok.proto",
+			RepoFilePath:     "proto/ok.proto",
+			PackageName:      "alpha.v1",
+			PipelineStatus:   models.ProtoPipelineNormalized,
+			QuarantineStage:  models.ProtoQuarantineStageNone,
+		},
+		{
+			GitRepoID:        repoA.ID,
+			TargetSchemaName: "alpha-schema",
+			Category:         models.ProtoCategoryBusiness,
+			FilePath:         "lfs.proto",
+			RepoFilePath:     "proto/lfs.proto",
+			PackageName:      "alpha.v1",
+			PipelineStatus:   models.ProtoPipelineQuarantined,
+			QuarantineStage:  models.ProtoQuarantineStageCollect,
+			StatusReason:     "LFS_POINTER: git-lfs pointer",
+		},
+		{
+			GitRepoID:        repoA.ID,
+			TargetSchemaName: "alpha-schema",
+			Category:         models.ProtoCategoryBusiness,
+			FilePath:         "bad_syntax.proto",
+			RepoFilePath:     "proto/bad_syntax.proto",
+			PackageName:      "alpha.v1",
+			PipelineStatus:   models.ProtoPipelineQuarantined,
+			QuarantineStage:  models.ProtoQuarantineStageNormalize,
+			StatusReason:     "PARSE_FAILED: L3:1 syntax error: unexpected EOF",
+		},
+		{
+			GitRepoID:        repoB.ID,
+			TargetSchemaName: "beta-schema",
+			Category:         models.ProtoCategoryBusiness,
+			FilePath:         "missing_dep.proto",
+			RepoFilePath:     "proto/missing_dep.proto",
+			PackageName:      "beta.v1",
+			PipelineStatus:   models.ProtoPipelineQuarantined,
+			QuarantineStage:  models.ProtoQuarantineStageReconcileR8,
+			StatusReason:     "genuinely-missing: dep/foo.proto",
+		},
+	}
+	if err := db.Create(&files).Error; err != nil {
+		t.Fatalf("写入 ProtoFile 失败: %v", err)
+	}
+
+	// 插入一条未关联 Git 的虚拟描述集记录，确保按 pipeline_status / quarantine_stage 过滤时不会回退混入
+	virtualSchema := &models.ProtoSchema{
+		ProductID:  pid,
+		VersionID:  ver.ID,
+		Name:       "virtual-only-schema",
+		Version:    1,
+		SourceType: models.ProtoSourceUploadPB,
+		IsActive:   true,
+	}
+	if err := db.Create(virtualSchema).Error; err != nil {
+		t.Fatalf("创建 virtualSchema 失败: %v", err)
+	}
+
+	viewer := createTestUserInDB(t, db, "qfilt_viewer", "viewer")
+	jwtToken := generateTestJWT(t, viewer)
+
+	doGet := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("X-Product-Id", pidHeader)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	type listPayload struct {
+		Items []struct {
+			ID              uint64 `json:"id"`
+			GitRepoName     string `json:"git_repo_name"`
+			FilePath        string `json:"file_path"`
+			PipelineStatus  string `json:"pipeline_status"`
+			QuarantineStage string `json:"quarantine_stage"`
+			StatusReason    string `json:"status_reason"`
+			StatusReasonZH  string `json:"status_reason_zh"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+
+	// 1. pipeline_status=QUARANTINED 仅返回 3 条隔离文件并包含中文原因与隔离阶段
+	wAll := doGet("/api/proto-files?pipeline_status=QUARANTINED")
+	if wAll.Code != http.StatusOK {
+		t.Fatalf("QUARANTINED 查询期望 200，实际 %d: %s", wAll.Code, wAll.Body.String())
+	}
+	var allResp listPayload
+	if err := json.Unmarshal(wAll.Body.Bytes(), &allResp); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if allResp.Total != 3 || len(allResp.Items) != 3 {
+		t.Fatalf("QUARANTINED 期望返回 3 条，实际: %+v", allResp)
+	}
+	for _, it := range allResp.Items {
+		if it.PipelineStatus != models.ProtoPipelineQuarantined || it.QuarantineStage == "" || it.StatusReasonZH == "" {
+			t.Fatalf("隔离文件 DTO 缺少 quarantine_stage 或 status_reason_zh: %+v", it)
+		}
+	}
+
+	// 2. quarantine_stage=NORMALIZE 精确过滤
+	wNorm := doGet("/api/proto-files?pipeline_status=QUARANTINED&quarantine_stage=NORMALIZE")
+	if wNorm.Code != http.StatusOK {
+		t.Fatalf("NORMALIZE 查询期望 200，实际 %d: %s", wNorm.Code, wNorm.Body.String())
+	}
+	var normResp listPayload
+	_ = json.Unmarshal(wNorm.Body.Bytes(), &normResp)
+	if normResp.Total != 1 || normResp.Items[0].FilePath != "bad_syntax.proto" ||
+		!strings.Contains(normResp.Items[0].StatusReasonZH, "语法解析失败") {
+		t.Fatalf("NORMALIZE 过滤结果不符合预期: %+v", normResp)
+	}
+
+	// 3. 非法 quarantine_stage 返回 400
+	wBad := doGet("/api/proto-files?quarantine_stage=BAD")
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("非法 quarantine_stage 期望 400，实际 %d: %s", wBad.Code, wBad.Body.String())
+	}
+
+	// 4. search 支持仓库名与 status_reason 检索
+	wRepoSearch := doGet("/api/proto-files?pipeline_status=QUARANTINED&search=beta-quar-repo")
+	if wRepoSearch.Code != http.StatusOK {
+		t.Fatalf("按仓库名检索期望 200，实际 %d", wRepoSearch.Code)
+	}
+	var repoSearchResp listPayload
+	_ = json.Unmarshal(wRepoSearch.Body.Bytes(), &repoSearchResp)
+	if repoSearchResp.Total != 1 || repoSearchResp.Items[0].FilePath != "missing_dep.proto" {
+		t.Fatalf("按仓库名检索期望命中 missing_dep.proto，实际: %+v", repoSearchResp)
+	}
+
+	wReasonSearch := doGet("/api/proto-files?pipeline_status=QUARANTINED&search=unexpected%20EOF")
+	if wReasonSearch.Code != http.StatusOK {
+		t.Fatalf("按 status_reason 检索期望 200，实际 %d", wReasonSearch.Code)
+	}
+	var reasonSearchResp listPayload
+	_ = json.Unmarshal(wReasonSearch.Body.Bytes(), &reasonSearchResp)
+	if reasonSearchResp.Total != 1 || reasonSearchResp.Items[0].FilePath != "bad_syntax.proto" {
+		t.Fatalf("按 status_reason 检索期望命中 bad_syntax.proto，实际: %+v", reasonSearchResp)
+	}
+}

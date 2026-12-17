@@ -72,6 +72,10 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
     status: '' | GitRepoProtoStatus;
     seq: number;
   } | null>(null);
+  const [normalizeFocus, setNormalizeFocus] = useState<{
+    subTab: 'repos' | 'quarantined';
+    seq: number;
+  } | null>(null);
   const [reconcileFocus, setReconcileFocus] = useState<{
     subTab: 'conflicts' | 'auto_fixes' | 'quarantined' | 'harvested';
     seq: number;
@@ -118,6 +122,9 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
       const seq = focusSeqRef.current;
       if (opts?.collectStatus !== undefined) {
         setCollectFocus({ status: opts.collectStatus, seq });
+      }
+      if (opts?.normalizeSubTab !== undefined) {
+        setNormalizeFocus({ subTab: opts.normalizeSubTab, seq });
       }
       if (opts?.reconcileSubTab !== undefined) {
         setReconcileFocus({ subTab: opts.reconcileSubTab, seq });
@@ -268,6 +275,7 @@ export const ProtoPipelineWorkbenchPage: React.FC<ProtoPipelineWorkbenchPageProp
           overview={overview}
           isAdmin={isAdmin}
           locked={locked}
+          focusSubTab={normalizeFocus}
           onRefresh={() => void loadOverview()}
         />
       )}

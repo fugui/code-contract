@@ -48,6 +48,16 @@ func TestFormatQuarantineReasonZH_ParserAndDiagnostics(t *testing.T) {
 			raw:  "could not parse option value",
 			want: "无法解析 option value",
 		},
+		{
+			name: "collect-quarantined",
+			raw:  "COLLECT_QUARANTINED: 采集阶段隔离",
+			want: "采集阶段隔离：采集阶段隔离",
+		},
+		{
+			name: "bundle-unmatched",
+			raw:  "BUNDLE_UNMATCHED: foo/bar.proto 未匹配契约包",
+			want: "未匹配契约包：foo/bar.proto 未匹配契约包",
+		},
 	}
 
 	for _, tc := range cases {

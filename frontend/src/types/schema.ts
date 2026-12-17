@@ -453,7 +453,9 @@ export interface ProtoFileDTO {
   has_source_info: boolean;
   is_deleted?: boolean;
   pipeline_status?: 'COLLECTED' | 'NORMALIZED' | 'QUARANTINED' | string;
+  quarantine_stage?: '' | 'COLLECT' | 'NORMALIZE' | 'RECONCILE_R8' | string;
   status_reason?: string;
+  status_reason_zh?: string;
   normalizer_version?: string;
   clean_rel_path?: string;
   is_uservice_source?: boolean;

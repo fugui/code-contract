@@ -41,7 +41,9 @@ type ProtoFileDTO struct {
 	HasSourceInfo     bool      `json:"has_source_info"`
 	IsDeleted         bool      `json:"is_deleted"`
 	PipelineStatus    string    `json:"pipeline_status,omitempty"`
+	QuarantineStage   string    `json:"quarantine_stage,omitempty"`
 	StatusReason      string    `json:"status_reason,omitempty"`
+	StatusReasonZH    string    `json:"status_reason_zh,omitempty"`
 	NormalizerVersion string    `json:"normalizer_version,omitempty"`
 	IsExternalCopy    bool      `json:"is_external_copy,omitempty"`
 	IsUServiceSource  bool      `json:"is_uservice_source,omitempty"`

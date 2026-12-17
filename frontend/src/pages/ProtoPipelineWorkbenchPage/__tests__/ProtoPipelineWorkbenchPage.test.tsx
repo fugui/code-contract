@@ -967,4 +967,126 @@ describe('ProtoPipelineWorkbenchPage Suite (ADR-29 M44)', () => {
     expect(publishAllFailHtml).toContain('stage4-publish-error-banner');
     expect(publishAllFailHtml).toContain('全部 2 个契约包编译失败，生效池保持不变');
   });
+
+  it('renders stage 2 quarantined banner, jump action, and quarantined files ledger', () => {
+    const stage2WarnOverview: PipelineOverviewDTO = {
+      ...sampleOverview,
+      normalize_stale: false,
+      reconcile_stale: false,
+      publish_stale: false,
+      latest_pipeline_run: {
+        id: 601,
+        from_stage: 'COLLECT_NORMALIZE',
+        current_stage: 'PUBLISH',
+        status: 'COMPLETED',
+        trigger_source: 'MANUAL',
+        duration_ms: 500,
+        started_at: '2026-12-17T08:00:00Z',
+      },
+      stage2: {
+        ...sampleOverview.stage2,
+        quarantined_count: 2,
+      },
+    };
+
+    const headerHtml = renderToString(
+      <StaticRouter location="/proto-pipeline?stage=normalize">
+        <ModuleUserProvider
+          value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
+        >
+          <ConfirmProvider>
+            <PipelineStepperHeader
+              activeStage="normalize"
+              onSelectStage={vi.fn()}
+              onJumpToStage={vi.fn()}
+              overview={stage2WarnOverview}
+              lockHolder={null}
+              pipelineProgress={null}
+              isAdmin={true}
+              running={false}
+              fromStage="COLLECT_NORMALIZE"
+              onChangeFromStage={vi.fn()}
+              onRunAll={vi.fn()}
+              onRefresh={vi.fn()}
+            />
+          </ConfirmProvider>
+        </ModuleUserProvider>
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+    expect(headerHtml).toContain('查看清洗隔离 (2)');
+
+    const normalizeBannerHtml = renderToString(
+      <StaticRouter location="/proto-pipeline?stage=normalize">
+        <ModuleUserProvider
+          value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
+        >
+          <ConfirmProvider>
+            <StageNormalizePane
+              overview={stage2WarnOverview}
+              isAdmin={true}
+              locked={false}
+              onRefresh={vi.fn()}
+              initialRepos={[]}
+              initialTotal={0}
+            />
+          </ConfirmProvider>
+        </ModuleUserProvider>
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+    expect(normalizeBannerHtml).toContain('stage2-quarantined-banner');
+    expect(normalizeBannerHtml).toContain('stage2-subtab-quarantined');
+    expect(normalizeBannerHtml).toContain('隔离文件清单 (2)');
+
+    const quarantinedTabHtml = renderToString(
+      <StaticRouter location="/proto-pipeline?stage=normalize">
+        <ModuleUserProvider
+          value={{ user: adminUser, loadingUser: false, isEmbedded: false, reloadUser: async () => {} }}
+        >
+          <ConfirmProvider>
+            <StageNormalizePane
+              overview={stage2WarnOverview}
+              isAdmin={true}
+              locked={false}
+              onRefresh={vi.fn()}
+              initialRepos={[]}
+              initialTotal={0}
+              initialSubTab="quarantined"
+              initialQuarantinedTotal={30}
+              initialQuarantinedFiles={[
+                {
+                  id: 701,
+                  schema_id: 0,
+                  git_repo_id: 12,
+                  git_repo_name: 'repo-order-bad',
+                  target_schema_name: 'order-bad-schema',
+                  category: 'BUSINESS',
+                  file_path: 'order/broken.proto',
+                  repo_file_path: 'pg/order/broken.proto',
+                  package_name: 'order.v1',
+                  latest_version: 1,
+                  is_active_schema: false,
+                  has_source_info: true,
+                  pipeline_status: 'QUARANTINED',
+                  quarantine_stage: 'NORMALIZE',
+                  status_reason: 'PARSE_FAILED: L3:1 syntax error: unexpected EOF',
+                  status_reason_zh: '语法解析失败：第 3 行第 1 列：语法错误：文件意外结束（EOF）',
+                  source_origin: 'GIT_SYNC',
+                  line_count: 10,
+                  updated_at: '2026-12-17T08:00:00Z',
+                },
+              ]}
+            />
+          </ConfirmProvider>
+        </ModuleUserProvider>
+      </StaticRouter>
+    ).replace(/<!-- -->/g, '');
+
+    expect(quarantinedTabHtml).toContain('stage-normalize-quarantined-table');
+    expect(quarantinedTabHtml).toContain('repo-order-bad');
+    expect(quarantinedTabHtml).toContain('pg/order/broken.proto');
+    expect(quarantinedTabHtml).toContain('清洗期');
+    expect(quarantinedTabHtml).toContain('语法解析失败：第 3 行第 1 列：语法错误：文件意外结束（EOF）');
+    expect(quarantinedTabHtml).toContain('/proto-docs?docs_view=sources&amp;file_id=701');
+    expect(quarantinedTabHtml).toContain('共 30 条记录，当前第 1 / 2 页');
+  });
 });

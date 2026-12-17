@@ -6,6 +6,7 @@ import {
   Search,
   Settings2,
   Sliders,
+  X,
 } from 'lucide-react';
 import { Pagination, usePaginationState } from '@code/common';
 import * as remediationApi from '../../api/remediation';
@@ -14,30 +15,61 @@ import { ModuleLink } from '../../components/ModuleLink';
 import { useToast } from '../../utils/toast';
 import { GitRepoConfigDrawer } from '../ProtoSchemaWorkbenchPage/GitRepoConfigDrawer';
 import { GlobalGovernanceConfigDrawer } from '../ProtoSchemaWorkbenchPage/GlobalGovernanceConfigDrawer';
-import type { GitRepoDTO, PipelineOverviewDTO } from '../../types';
+import type { GitRepoDTO, PipelineOverviewDTO, ProtoFileDTO } from '../../types';
 
 export interface StageNormalizePaneProps {
   overview: PipelineOverviewDTO | null;
   isAdmin: boolean;
   locked: boolean;
+  focusSubTab?: { subTab: 'repos' | 'quarantined'; seq: number } | null;
   onRefresh: () => void;
   initialRepos?: GitRepoDTO[];
   initialTotal?: number;
+  initialSubTab?: 'repos' | 'quarantined';
+  initialQuarantinedFiles?: ProtoFileDTO[];
+  initialQuarantinedTotal?: number;
 }
 
+type NormalizeSubTab = 'repos' | 'quarantined';
 type NormalizeFilterMode = 'all_proto' | 'quarantined';
+type QuarantineStageFilter = '' | 'NORMALIZE' | 'COLLECT' | 'RECONCILE_R8';
+
+const QUARANTINE_STAGE_TABS: Array<{ key: QuarantineStageFilter; label: string }> = [
+  { key: '', label: '全部隔离' },
+  { key: 'NORMALIZE', label: '清洗规范化' },
+  { key: 'COLLECT', label: '仓库采集' },
+  { key: 'RECONCILE_R8', label: '全池编译 R8' },
+];
+
+function renderQuarantineStageBadge(stage?: string) {
+  switch (stage) {
+    case 'COLLECT':
+      return <span className="code-badge code-badge-warning">采集期</span>;
+    case 'NORMALIZE':
+      return <span className="code-badge code-badge-danger">清洗期</span>;
+    case 'RECONCILE_R8':
+      return <span className="code-badge code-badge-info">编译期 R8</span>;
+    default:
+      return <span className="code-badge code-badge-neutral">已隔离</span>;
+  }
+}
 
 export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
   overview,
   isAdmin,
   locked,
+  focusSubTab,
   onRefresh,
   initialRepos,
   initialTotal,
+  initialSubTab = 'repos',
+  initialQuarantinedFiles,
+  initialQuarantinedTotal,
 }) => {
   const toast = useToast();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [running, setRunning] = useState(false);
+  const [subTab, setSubTab] = useState<NormalizeSubTab>(initialSubTab);
 
   const { page, pageSize, setPage, setPageSize, resetPage } = usePaginationState({
     defaultPageSize: 25,
@@ -52,7 +84,36 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
   const [renormalizingRepoId, setRenormalizingRepoId] = useState<number | null>(null);
   const [generatingRemediation, setGeneratingRemediation] = useState(false);
 
+  const {
+    page: qPage,
+    pageSize: qPageSize,
+    setPage: setQPage,
+    setPageSize: setQPageSize,
+    resetPage: resetQPage,
+  } = usePaginationState({
+    defaultPageSize: 25,
+  });
+  const [quarantineStageFilter, setQuarantineStageFilter] = useState<QuarantineStageFilter>('');
+  const [quarantinedRepoFilter, setQuarantinedRepoFilter] = useState<{
+    id: number;
+    name: string;
+  } | null>(null);
+  const [qSearchInput, setQSearchInput] = useState('');
+  const [qSearchText, setQSearchText] = useState('');
+  const [quarantinedFiles, setQuarantinedFiles] = useState<ProtoFileDTO[]>(
+    initialQuarantinedFiles ?? []
+  );
+  const [quarantinedTotal, setQuarantinedTotal] = useState<number>(
+    initialQuarantinedTotal ?? (initialQuarantinedFiles?.length ?? 0)
+  );
+  const [loadingQuarantined, setLoadingQuarantined] = useState<boolean>(false);
+
   const stage2 = overview?.stage2;
+
+  useEffect(() => {
+    if (!focusSubTab) return;
+    setSubTab(focusSubTab.subTab);
+  }, [focusSubTab]);
 
   const loadRepos = useCallback(async () => {
     setLoadingRepos(true);
@@ -73,11 +134,42 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
     }
   }, [filterMode, searchText, page, pageSize, toast]);
 
+  const loadQuarantinedFiles = useCallback(async () => {
+    setLoadingQuarantined(true);
+    try {
+      const resp = await schemaApi.listProtoFiles({
+        pipeline_status: 'QUARANTINED',
+        quarantine_stage: quarantineStageFilter || undefined,
+        git_repo_id: quarantinedRepoFilter?.id,
+        search: qSearchText || undefined,
+        page: qPage,
+        page_size: qPageSize,
+      });
+      setQuarantinedFiles(resp.items ?? []);
+      setQuarantinedTotal(resp.total ?? 0);
+    } catch (err) {
+      toast.error((err as Error).message || '加载隔离文件清单失败');
+    } finally {
+      setLoadingQuarantined(false);
+    }
+  }, [quarantineStageFilter, quarantinedRepoFilter?.id, qSearchText, qPage, qPageSize, toast]);
+
   useEffect(() => {
     if (initialRepos === undefined) {
       void loadRepos();
     }
   }, [initialRepos, loadRepos]);
+
+  useEffect(() => {
+    if (subTab !== 'quarantined' || initialQuarantinedFiles !== undefined) return;
+    void loadQuarantinedFiles();
+  }, [
+    subTab,
+    initialQuarantinedFiles,
+    loadQuarantinedFiles,
+    overview?.stage2.quarantined_count,
+    overview?.latest_pipeline_run?.id,
+  ]);
 
   // 异常优先置顶：含隔离文件的仓库排在前面
   const displayedRepos = useMemo(() => {
@@ -96,6 +188,9 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
       const res = await schemaApi.applyAndRenormalizeGovernance();
       toast.success(schemaApi.normalizationMessage(res));
       await loadRepos();
+      if (subTab === 'quarantined' && initialQuarantinedFiles === undefined) {
+        await loadQuarantinedFiles();
+      }
       onRefresh();
     } catch (err) {
       toast.error((err as Error).message || '重清洗失败');
@@ -111,12 +206,22 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
       const res = await schemaApi.reNormalizeGitRepo(repo.id, true);
       toast.success(schemaApi.normalizationMessage(res));
       await loadRepos();
+      if (subTab === 'quarantined' && initialQuarantinedFiles === undefined) {
+        await loadQuarantinedFiles();
+      }
       onRefresh();
     } catch (err) {
       toast.error((err as Error).message || '单仓免网络重洗失败');
     } finally {
       setRenormalizingRepoId(null);
     }
+  };
+
+  const handleInspectRepoQuarantined = (repo: GitRepoDTO) => {
+    setQuarantinedRepoFilter({ id: repo.id, name: repo.name });
+    setQuarantineStageFilter('');
+    resetQPage();
+    setSubTab('quarantined');
   };
 
   return (
@@ -206,7 +311,49 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
         </div>
       </div>
 
+      {(stage2?.quarantined_count ?? 0) > 0 && (
+        <div className="ppipe-alert ppipe-alert--warning" data-testid="stage2-quarantined-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertTriangle size={15} style={{ color: 'var(--color-warning)', flexShrink: 0 }} />
+            <span>
+              当前共有 {stage2?.quarantined_count ?? 0} 个契约文件被隔离（含采集、清洗与编译期隔离），其余可用文件继续参与后续编译。
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => setSubTab('quarantined')}
+          >
+            查看隔离文件清单 ({stage2?.quarantined_count ?? 0})
+          </button>
+        </div>
+      )}
+
+      <div className="ppipe-subtabs" role="tablist" aria-label="阶段 ② 清洗与隔离视图">
+        <button
+          type="button"
+          role="tab"
+          data-testid="stage2-subtab-repos"
+          aria-selected={subTab === 'repos'}
+          className={`btn btn-sm ${subTab === 'repos' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setSubTab('repos')}
+        >
+          仓库清洗台账
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="stage2-subtab-quarantined"
+          aria-selected={subTab === 'quarantined'}
+          className={`btn btn-sm ${subTab === 'quarantined' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setSubTab('quarantined')}
+        >
+          隔离文件清单 ({stage2?.quarantined_count ?? quarantinedTotal})
+        </button>
+      </div>
+
       {/* 内嵌：仓库清洗与目录映射台账（异常优先置顶） */}
+      {subTab === 'repos' && (
       <div className="ppipe-ledger-section" data-testid="stage-normalize-ledger">
         <div className="ppipe-ledger-toolbar">
           <div className="ppipe-filter-pills" role="tablist" aria-label="清洗台账筛选">
@@ -329,6 +476,16 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
                               {renormalizingRepoId === repo.id ? '重洗中...' : '免网络重洗'}
                             </button>
                           )}
+                          {quarantined > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              data-testid={`normalize-repo-quarantined-btn-${repo.id}`}
+                              onClick={() => handleInspectRepoQuarantined(repo)}
+                            >
+                              看隔离文件
+                            </button>
+                          )}
                           <ModuleLink
                             to={`/proto-docs?docs_view=sources&repo_id=${repo.id}`}
                             className="btn btn-secondary btn-xs"
@@ -361,6 +518,152 @@ export const StageNormalizePane: React.FC<StageNormalizePaneProps> = ({
           </div>
         )}
       </div>
+      )}
+
+      {subTab === 'quarantined' && (
+        <div className="ppipe-ledger-section" data-testid="stage-normalize-quarantined-ledger">
+          <div className="ppipe-ledger-toolbar">
+            <div className="ppipe-filter-pills" role="tablist" aria-label="隔离阶段筛选">
+              {QUARANTINE_STAGE_TABS.map((tab) => (
+                <button
+                  key={tab.key || 'ALL'}
+                  type="button"
+                  role="tab"
+                  aria-selected={quarantineStageFilter === tab.key}
+                  className={`code-pill-btn ${
+                    quarantineStageFilter === tab.key ? 'code-pill-btn--active' : ''
+                  }`}
+                  onClick={() => {
+                    setQuarantineStageFilter(tab.key);
+                    resetQPage();
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+              {quarantinedRepoFilter && (
+                <button
+                  type="button"
+                  className="code-pill-btn code-pill-btn--active"
+                  title="点击清除仓库筛选"
+                  onClick={() => {
+                    setQuarantinedRepoFilter(null);
+                    resetQPage();
+                  }}
+                >
+                  仓：{quarantinedRepoFilter.name} <X size={12} style={{ marginLeft: 4 }} />
+                </button>
+              )}
+            </div>
+
+            <form
+              className="ppipe-search-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setQSearchText(qSearchInput.trim());
+                resetQPage();
+              }}
+            >
+              <input
+                type="text"
+                className="pgit-input"
+                placeholder="搜索仓库名、文件路径或隔离原因..."
+                value={qSearchInput}
+                onChange={(e) => setQSearchInput(e.target.value)}
+              />
+              <button type="submit" className="btn btn-secondary btn-sm">
+                <Search size={13} /> 筛选
+              </button>
+            </form>
+          </div>
+
+          <div className="ppipe-table-wrap">
+            <table className="ppipe-table" data-testid="stage-normalize-quarantined-table">
+              <thead>
+                <tr>
+                  <th>所属仓库</th>
+                  <th>文件路径</th>
+                  <th>隔离阶段</th>
+                  <th>隔离原因</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loadingQuarantined ? (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                      正在加载隔离文件清单...
+                    </td>
+                  </tr>
+                ) : quarantinedFiles.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                      当前筛选条件下无被隔离文件
+                    </td>
+                  </tr>
+                ) : (
+                  quarantinedFiles.map((file) => {
+                    const displayPath = file.repo_file_path || file.file_path;
+                    const reasonText = file.status_reason_zh || file.status_reason || '未记录原因';
+                    return (
+                      <tr key={file.id}>
+                        <td>
+                          <strong>
+                            {file.git_repo_name ||
+                              (file.git_repo_id ? `仓库 #${file.git_repo_id}` : '未知仓库')}
+                          </strong>
+                        </td>
+                        <td>
+                          <code>{displayPath}</code>
+                          {file.repo_file_path &&
+                            file.file_path &&
+                            file.repo_file_path !== file.file_path && (
+                              <div
+                                style={{
+                                  fontSize: '12px',
+                                  color: 'var(--color-text-secondary)',
+                                  marginTop: '2px',
+                                }}
+                              >
+                                逻辑路径：<code>{file.file_path}</code>
+                              </div>
+                            )}
+                        </td>
+                        <td>{renderQuarantineStageBadge(file.quarantine_stage)}</td>
+                        <td title={file.status_reason || undefined}>{reasonText}</td>
+                        <td>
+                          <ModuleLink
+                            to={`/proto-docs?docs_view=sources&file_id=${file.id}`}
+                            className="btn btn-secondary btn-xs"
+                          >
+                            查看源码 <ExternalLink size={12} />
+                          </ModuleLink>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {quarantinedTotal > 0 && (
+            <div className="ppipe-pagination-wrap">
+              <Pagination
+                page={qPage}
+                pageSize={qPageSize}
+                totalItems={quarantinedTotal}
+                onPageChange={setQPage}
+                onPageSizeChange={(ps) => {
+                  setQPageSize(ps);
+                  setQPage(1);
+                }}
+                pageSizeOptions={[15, 25, 50, 100]}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       <GitRepoConfigDrawer
         open={Boolean(editingRepo)}

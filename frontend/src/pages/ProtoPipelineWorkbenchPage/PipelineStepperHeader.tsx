@@ -11,6 +11,7 @@ export type PipelineStageKey = 'collect' | 'normalize' | 'reconcile' | 'publish'
 
 export interface PipelineJumpOptions {
   collectStatus?: '' | GitRepoProtoStatus;
+  normalizeSubTab?: 'repos' | 'quarantined';
   reconcileSubTab?: 'conflicts' | 'auto_fixes' | 'quarantined' | 'harvested';
   publishStatusFilter?: string;
 }
@@ -153,6 +154,7 @@ export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
       (latestRun.status === 'COMPLETED' || latestRun.status === 'PARTIAL_BLOCKED') &&
       (latestRun.error_message ||
         skippedRepoCount > 0 ||
+        stage2QuarantinedCount > 0 ||
         stage3QuarantinedCount > 0 ||
         stage4FailedCount > 0)
   );
@@ -163,6 +165,8 @@ export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
         onJumpToStage('collect', {
           collectStatus: syncFailedCount > 0 ? 'SYNC_FAILED' : 'NO_LOCAL_CACHE',
         });
+      } else if (stageKey === 'normalize') {
+        onJumpToStage('normalize', { normalizeSubTab: 'quarantined' });
       } else if (stageKey === 'reconcile') {
         onJumpToStage('reconcile', { reconcileSubTab: 'quarantined' });
       } else {
@@ -296,6 +300,7 @@ export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
                 {latestRun.error_message ||
                   [
                     skippedRepoCount > 0 ? `跳过异常仓库 ${skippedRepoCount} 个` : '',
+                    stage2QuarantinedCount > 0 ? `清洗/全库隔离文件 ${stage2QuarantinedCount} 个` : '',
                     stage3QuarantinedCount > 0 ? `隔离异常文件 ${stage3QuarantinedCount} 个` : '',
                     stage4FailedCount > 0 ? `跳过失败契约包 ${stage4FailedCount} 个` : '',
                   ]
@@ -318,6 +323,19 @@ export const PipelineStepperHeader: React.FC<PipelineStepperHeaderProps> = ({
                 }
               >
                 查看异常仓库 ({skippedRepoCount})
+              </button>
+            )}
+            {stage2QuarantinedCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() =>
+                  onJumpToStage
+                    ? onJumpToStage('normalize', { normalizeSubTab: 'quarantined' })
+                    : onSelectStage('normalize')
+                }
+              >
+                查看清洗隔离 ({stage2QuarantinedCount})
               </button>
             )}
             {stage3QuarantinedCount > 0 && (
