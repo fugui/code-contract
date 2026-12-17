@@ -16,7 +16,7 @@
 | 进度、历史交付与测试覆盖 | [工程路线图](./04-tasks/01-roadmap.md) |
 | 为什么这样设计、哪些条款已调整 | [架构决策索引](./05-adr/00-index.md) |
 | 部署、联调与排障 | [验证与部署](./06-ops/01-verification-and-deployment-guide.md) · [端到端走查](./06-ops/02-e2e-browser-test-and-ux-review.md) · [重放手册](./06-ops/03-rpc-replay-operations-guide.md) |
-| 外部协议与 ABI | [CROS RPC](./07-references/01-cros-rpc-protocol-spec.md) · [DRT uprobe](./07-references/02-drt-uprobe-abi-reference.md) · [CSG 端口分配](./07-references/03-csg-bind-addr-protocol-reference.md) |
+| 外部协议与 ABI | [CROS RPC](./07-references/01-cros-rpc-protocol-spec.md) · [DRT uprobe](./07-references/02-drt-uprobe-abi-reference.md) · [CSG 端口分配](./07-references/03-csg-bind-addr-protocol-reference.md) · [Dophi Pub/Sub](./07-references/04-dophi-pubsub-protocol-reference.md) |
 
 ## 维护约定
 

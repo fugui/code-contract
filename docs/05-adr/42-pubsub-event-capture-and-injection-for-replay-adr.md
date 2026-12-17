@@ -8,7 +8,7 @@
 | 文档版本 | v1.0.1（采纳评审 E1~E4 修正：16B 载荷布局与 offset=8、SC 配置区间、ESC_PARA_EVENT 兄弟绑定、Broker 清理函数名） |
 | 日期 | 2026-12-17 |
 | 关联特性 | `F-replay-event-channel`（新增） |
-| 关联设计 | [数据面与 CROS RPC 引擎](../02-design/02-data-plane-and-cros-rpc-engine.md)、[控制面与控制台](../02-design/04-control-plane-and-web-console.md)、[数据库 Schema](../02-design/05-database-schema.md)、[RPC 重放操作指南](../06-ops/03-rpc-replay-operations-guide.md) |
+| 关联设计 | [数据面与 CROS RPC 引擎](../02-design/02-data-plane-and-cros-rpc-engine.md)、[控制面与控制台](../02-design/04-control-plane-and-web-console.md)、[数据库 Schema](../02-design/05-database-schema.md)、[RPC 重放操作指南](../06-ops/03-rpc-replay-operations-guide.md)、[Dophi Pub/Sub 协议参考](../07-references/04-dophi-pubsub-protocol-reference.md) |
 | 演进关系 | 延续 ADR-31（RPC 重放端到端核验）与 ADR-22/23（传输驱动与探针卫生）；扩展 ADR-33（调用链与契约术语）至事件通道；严格遵守 ADR-21 D1（纯 Go 零外部子进程）；复用 ADR-37（同机多租户运行时归属与拨号目标解析）与 ADR-39（黄金套件快照与变异边界） |
 
 ---
