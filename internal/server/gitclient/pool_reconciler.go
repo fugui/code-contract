@@ -1554,8 +1554,22 @@ func extractRepoLineage(repoName string) string {
 
 func rewriteBareImportInSource(content, bareImp, expandedImp string) (string, bool) {
 	lines := strings.Split(content, "\n")
-	changed := false
+	alreadyHasExpanded := false
 	inBlk := false
+	for _, l := range lines {
+		code, nextBlk := stripLineCommentsAndTrackBlock(l, inBlk)
+		inBlk = nextBlk
+		if strings.TrimSpace(code) == "" {
+			continue
+		}
+		if m := importStmtRegex.FindStringSubmatch(l); len(m) == 4 && m[2] == expandedImp {
+			alreadyHasExpanded = true
+			break
+		}
+	}
+
+	changed := false
+	inBlk = false
 	for i, l := range lines {
 		code, nextBlk := stripLineCommentsAndTrackBlock(l, inBlk)
 		inBlk = nextBlk
@@ -1563,7 +1577,12 @@ func rewriteBareImportInSource(content, bareImp, expandedImp string) (string, bo
 			continue
 		}
 		if m := importStmtRegex.FindStringSubmatch(l); len(m) == 4 && m[2] == bareImp {
-			lines[i] = fmt.Sprintf(`%s"%s"%s`, m[1], expandedImp, m[3])
+			if alreadyHasExpanded {
+				lines[i] = "// " + l + " // dedup"
+			} else {
+				lines[i] = fmt.Sprintf(`%s"%s"%s`, m[1], expandedImp, m[3])
+				alreadyHasExpanded = true
+			}
 			changed = true
 		}
 	}

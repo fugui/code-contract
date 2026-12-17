@@ -634,14 +634,24 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 							matching = append(matching, c)
 						}
 					}
-					if len(matching) == 1 {
-						cand = matching[0]
-					} else if len(matching) > 1 {
-						// 优先来源权威度、同子系统、已有 active
-						cand = pickBestActiveOrSubsystemCandidate(st, matching, activeByLP)
-					} else {
-						// 先检查是否为被错误展开的标准 WKT 路径（如 comf-hpmc/.../empty.proto -> google/protobuf/empty.proto）
-						if wkt, ok := ResolveWellKnownBareProtoImport(base); ok && wkt != badImp {
+					wkt, isWKT := ResolveWellKnownBareProtoImport(base)
+					if isWKT && wkt != badImp {
+						stDir := path.Dir(st.LogicalPath)
+						hasGoogleProtoRef := strings.Contains(st.Content, "google.protobuf.")
+						var localMatching []*PoolFileState
+						for _, c := range matching {
+							if path.Dir(c.LogicalPath) == stDir ||
+								(st.PackageName != "" && c.PackageName == st.PackageName) ||
+								(!hasGoogleProtoRef && st.SubsystemSlug != "" && strings.EqualFold(c.SubsystemSlug, st.SubsystemSlug)) {
+								localMatching = append(localMatching, c)
+							}
+						}
+						if len(localMatching) == 1 {
+							cand = localMatching[0]
+						} else if len(localMatching) > 1 {
+							cand = pickBestActiveOrSubsystemCandidate(st, localMatching, activeByLP)
+						} else {
+							// 被错误展开的标准 WKT 路径（如 po/moe/.../empty.proto）在无同目录/同包/同子系统业务候选时直接还原为 google/protobuf/<name>
 							triedFixARewrites[lp][badImp] = struct{}{}
 							if newContent, replaced := replaceImportPathInSource(st.Content, badImp, wkt); replaced {
 								st.Content = newContent
@@ -670,6 +680,12 @@ func runR7R8Stage(ctx context.Context, statesPtr *[]*PoolFileState, report *Pool
 							}
 							continue
 						}
+					} else if len(matching) == 1 {
+						cand = matching[0]
+					} else if len(matching) > 1 {
+						// 优先来源权威度、同子系统、已有 active
+						cand = pickBestActiveOrSubsystemCandidate(st, matching, activeByLP)
+					} else {
 						// 尝试 R4 通道 B 按 import 收割
 						if opts.BaseIndex != nil {
 							harvested := opts.BaseIndex.HarvestOnDemandByImport(badImp, alreadyHarvested)
@@ -1633,6 +1649,16 @@ func extractMissingSymbols(fileErrs []poolCompileError) []string {
 	return out
 }
 
+// isUnqualifiedSymbolPackageVisible 判断未限定短名符号在 callerPkg 下是否按 Protobuf 包作用域可见（无包、同包或祖先包）。
+func isUnqualifiedSymbolPackageVisible(callerPkg, candPkg string) bool {
+	callerPkg = strings.TrimPrefix(strings.TrimSpace(callerPkg), ".")
+	candPkg = strings.TrimPrefix(strings.TrimSpace(candPkg), ".")
+	if candPkg == "" || candPkg == callerPkg {
+		return true
+	}
+	return callerPkg != "" && strings.HasPrefix(callerPkg, candPkg+".")
+}
+
 func stateDefinesSymbol(st *PoolFileState, symName string, callerPkg string) bool {
 	if st == nil {
 		return false
@@ -1645,13 +1671,19 @@ func stateDefinesSymbol(st *PoolFileState, symName string, callerPkg string) boo
 	if callerPkg != "" && !strings.Contains(target, ".") {
 		qualifiedCaller = callerPkg + "." + target
 	}
+	candPkg := strings.TrimPrefix(strings.TrimSpace(st.PackageName), ".")
 	for _, s := range st.Symbols {
 		fn := strings.TrimPrefix(s.FullName, ".")
 		if fn == target || (qualifiedCaller != "" && fn == qualifiedCaller) {
 			return true
 		}
-		if !strings.Contains(target, ".") && strings.HasSuffix(fn, "."+target) && st.PackageName == callerPkg {
-			return true
+		if !strings.Contains(target, ".") {
+			if strings.HasSuffix(fn, "."+target) && st.PackageName == callerPkg {
+				return true
+			}
+			if candPkg != "" && isUnqualifiedSymbolPackageVisible(callerPkg, candPkg) && fn == candPkg+"."+target {
+				return true
+			}
 		}
 		if strings.Contains(target, ".") && strings.HasSuffix(fn, "."+target) {
 			return true
@@ -1731,16 +1763,24 @@ func resolveMissingSymbolTarget(
 		return pickBestActiveOrSubsystemCandidate(caller, dirSiblings, activeByLP), nil
 	}
 
-	// 2. 全池符号倒排索引匹配（完整名或同包限定名优先于裸短名）
+	// 2. 全池符号倒排索引匹配（完整名或逐级祖先包限定名优先于裸短名，并校验包作用域可见性）
 	lookupKeys := []string{missSym}
 	if caller.PackageName != "" && !strings.Contains(missSym, ".") {
-		lookupKeys = append([]string{caller.PackageName + "." + missSym}, lookupKeys...)
+		parts := strings.Split(strings.TrimPrefix(strings.TrimSpace(caller.PackageName), "."), ".")
+		var pkgKeys []string
+		for i := len(parts); i >= 1; i-- {
+			if prefix := strings.Join(parts[:i], "."); prefix != "" {
+				pkgKeys = append(pkgKeys, prefix+"."+missSym)
+			}
+		}
+		lookupKeys = append(pkgKeys, lookupKeys...)
 	}
 	for _, key := range lookupKeys {
 		cands := symToStates[key]
 		var valid []*PoolFileState
 		for _, c := range cands {
-			if c != caller && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined && isAllowedAutoFixTarget(caller, c) {
+			if c != caller && !c.IsExternalCopy && c.PipelineStatus != models.ProtoPipelineQuarantined &&
+				isAllowedAutoFixTarget(caller, c) && stateDefinesSymbol(c, missSym, caller.PackageName) {
 				valid = append(valid, c)
 			}
 		}
@@ -1955,10 +1995,22 @@ func findBadImportToSwap(
 
 func replaceImportPathInSource(content, oldImp, newImp string) (string, bool) {
 	lines := strings.Split(content, "\n")
+	alreadyHasNew := false
+	for _, ln := range lines {
+		if m := reImportPathLine.FindStringSubmatch(ln); len(m) >= 2 && m[1] == newImp {
+			alreadyHasNew = true
+			break
+		}
+	}
 	changed := false
 	for i, ln := range lines {
 		if m := reImportPathLine.FindStringSubmatch(ln); len(m) >= 2 && m[1] == oldImp {
-			lines[i] = strings.Replace(ln, `"`+oldImp+`"`, `"`+newImp+`"`, 1)
+			if alreadyHasNew {
+				lines[i] = "// " + ln + " // dedup"
+			} else {
+				lines[i] = strings.Replace(ln, `"`+oldImp+`"`, `"`+newImp+`"`, 1)
+				alreadyHasNew = true
+			}
 			changed = true
 		}
 	}

@@ -196,6 +196,20 @@ func convertUServiceLines(
 	var hoistedImports []hoistedImportItem
 	usedEmpty := false
 	convertedIfaceCount := 0
+	definesLocalEmpty := false
+	if normEnabled {
+		var preCode strings.Builder
+		preBlk := false
+		for _, tl := range lines {
+			c, nb := stripLineCommentsAndTrackBlock(tl.text, preBlk)
+			preBlk = nb
+			if strings.TrimSpace(c) != "" {
+				preCode.WriteString(c)
+				preCode.WriteByte('\n')
+			}
+		}
+		definesLocalEmpty = definesSymbolInProtoCode(preCode.String(), "Empty")
+	}
 
 	emitPassthrough := func(tl trackedLine, prevInBlk, nextInBlk bool, trimmedCode string) {
 		if prevInBlk && !outInBlockComment {
@@ -270,7 +284,11 @@ func convertUServiceLines(
 		repType := strings.TrimSpace(m[3])
 		tailMeta := formatUServiceMetaComment(m[4])
 
-		if repType == "" {
+		if reqType == "" || (!definesLocalEmpty && reqType == "Empty") {
+			reqType = "google.protobuf.Empty"
+			usedEmpty = true
+		}
+		if repType == "" || (!definesLocalEmpty && repType == "Empty") {
 			repType = "google.protobuf.Empty"
 			usedEmpty = true
 		}

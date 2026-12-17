@@ -558,3 +558,175 @@ message Msg {
 		}
 	})
 }
+
+func TestUServiceConverter_BareEmptyNormalizationAndLocalGuard(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultGovernanceConfig()
+	norm := NewRuleBasedNormalizer(&cfg)
+
+	t.Run("normalizes_bare_Empty_in_req_and_rep_and_injects_wkt_import", func(t *testing.T) {
+		repo := models.GitRepo{ID: 91, Name: "pomipdc", PlatformRepoID: 911, SourceMode: models.GitSourceModePlatformShared}
+		raw := `package MOE;
+message InitializeAxisReq { optional int32 axis = 1; }
+message StatusRsp { optional int32 code = 1; }
+uService MOEIfService {
+  interface InitializeAxis(InitializeAxisReq) return (Empty);
+  interface Heartbeat() return (StatusRsp);
+  interface ResetAll(Empty) return (Empty);
+}
+`
+		out, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          repo,
+			Files:         map[string][]byte{"po/moe/include/MOEIfService.proto": []byte(raw)},
+			AuxConfigJSON: BuildEffectiveRepoAuxJSON(repo, &cfg),
+		})
+		if err != nil {
+			t.Fatalf("Normalize failed: %v", err)
+		}
+		clean := string(out.Files["po/moe/include/MOEIfService.proto"].CleanContent)
+		for _, want := range []string{
+			`import "google/protobuf/empty.proto";`,
+			`rpc InitializeAxis(InitializeAxisReq) returns (google.protobuf.Empty);`,
+			`rpc Heartbeat(google.protobuf.Empty) returns (StatusRsp);`,
+			`rpc ResetAll(google.protobuf.Empty) returns (google.protobuf.Empty);`,
+		} {
+			if !strings.Contains(clean, want) {
+				t.Fatalf("expected %q in clean output, got:\n%s", want, clean)
+			}
+		}
+	})
+
+	t.Run("preserves_bare_Empty_when_file_defines_local_Empty", func(t *testing.T) {
+		repo := models.GitRepo{ID: 92, Name: "local-empty", PlatformRepoID: 912, SourceMode: models.GitSourceModePlatformShared}
+		raw := `package local.demo;
+message Empty {}
+message Req { optional int32 id = 1; }
+uService LocalSvc {
+  interface Ping(Req) return (Empty);
+}
+`
+		out, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          repo,
+			Files:         map[string][]byte{"local/demo/LocalSvc.proto": []byte(raw)},
+			AuxConfigJSON: BuildEffectiveRepoAuxJSON(repo, &cfg),
+		})
+		if err != nil {
+			t.Fatalf("Normalize failed: %v", err)
+		}
+		clean := string(out.Files["local/demo/LocalSvc.proto"].CleanContent)
+		if !strings.Contains(clean, `rpc Ping(Req) returns (Empty);`) {
+			t.Fatalf("expected local Empty preserved, got:\n%s", clean)
+		}
+		if strings.Contains(clean, `google/protobuf/empty.proto`) || strings.Contains(clean, `google.protobuf.Empty`) {
+			t.Fatalf("must not inject google.protobuf.Empty when file defines local Empty, got:\n%s", clean)
+		}
+	})
+
+	t.Run("end_to_end_reconcile_MOEIfService_with_comf_hpmc_empty_in_pool", func(t *testing.T) {
+		moeRepo := models.GitRepo{ID: 93, Name: "pomipdc", PlatformRepoID: 913, SubsystemSlug: "pomipdc", SourceMode: models.GitSourceModePlatformShared}
+		hpmcRepo := models.GitRepo{ID: 94, Name: "comf-hpmc", PlatformRepoID: 914, SubsystemSlug: "comf-hpmc", SourceMode: models.GitSourceModePlatformShared}
+
+		moeRaw := `package MOE;
+import "empty.proto";
+message InitializeAxisReq { optional int32 axis = 1; }
+uService MOEIfService {
+  interface InitializeAxis(InitializeAxisReq) return (Empty);
+}
+`
+		hpmcEmptyRaw := `syntax = "proto2";
+package hpmc;
+message Empty {}
+`
+
+		moeOut, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          moeRepo,
+			Files:         map[string][]byte{"po/moe/include/MOEIfService.proto": []byte(moeRaw)},
+			AuxConfigJSON: BuildEffectiveRepoAuxJSON(moeRepo, &cfg),
+		})
+		if err != nil {
+			t.Fatalf("Normalize moe failed: %v", err)
+		}
+		hpmcOut, err := norm.Normalize(ctx, NormalizeInput{
+			Repo:          hpmcRepo,
+			Files:         map[string][]byte{"hpmc/src/script/proto2doc-linux/empty.proto": []byte(hpmcEmptyRaw)},
+			AuxConfigJSON: BuildEffectiveRepoAuxJSON(hpmcRepo, &cfg),
+		})
+		if err != nil {
+			t.Fatalf("Normalize hpmc empty failed: %v", err)
+		}
+
+		moeNF := moeOut.Files["po/moe/include/MOEIfService.proto"]
+		moeGate := ParseProtoSyntaxOnly(moeNF.CleanRelPath, moeNF.CleanContent)
+		if !moeGate.Passed {
+			t.Fatalf("MOE syntax gate failed: %s\n%s", moeGate.ErrorSummary, string(moeNF.CleanContent))
+		}
+		hpmcNF := hpmcOut.Files["hpmc/src/script/proto2doc-linux/empty.proto"]
+		hpmcGate := ParseProtoSyntaxOnly(hpmcNF.CleanRelPath, hpmcNF.CleanContent)
+		if !hpmcGate.Passed {
+			t.Fatalf("hpmc empty syntax gate failed: %s", hpmcGate.ErrorSummary)
+		}
+
+		reconcileOut, err := ReconcilePoolInMemory(ctx, []PoolFileInput{
+			{
+				ProtoFileID:        1,
+				GitRepoID:          moeRepo.ID,
+				RepoName:           moeRepo.Name,
+				SubsystemSlug:      moeRepo.SubsystemSlug,
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "po/moe/include/MOEIfService.proto",
+				CleanRelPath:       "po/moe/include/MOEIfService.proto",
+				LogicalPath:        "po/moe/include/MOEIfService.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   moeNF.IsUServiceSource,
+				PackageName:        moeGate.PackageName,
+				Imports:            moeGate.Imports,
+				Symbols:            moeGate.Symbols,
+				Content:            string(moeNF.CleanContent),
+			},
+			{
+				ProtoFileID:        2,
+				GitRepoID:          hpmcRepo.ID,
+				RepoName:           hpmcRepo.Name,
+				SubsystemSlug:      hpmcRepo.SubsystemSlug,
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "hpmc/src/script/proto2doc-linux/empty.proto",
+				CleanRelPath:       "comf-hpmc/hpmc/src/script/proto2doc-linux/empty.proto",
+				LogicalPath:        "comf-hpmc/hpmc/src/script/proto2doc-linux/empty.proto",
+				HasExplicitMapping: true,
+				PackageName:        hpmcGate.PackageName,
+				Imports:            hpmcGate.Imports,
+				Symbols:            hpmcGate.Symbols,
+				Content:            string(hpmcNF.CleanContent),
+			},
+		}, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        10,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+		})
+		if err != nil {
+			t.Fatalf("ReconcilePoolInMemory failed: %v", err)
+		}
+		if reconcileOut.Report.Stats.CompileErrorCount != 0 || reconcileOut.Report.Stats.QuarantinedCount != 0 {
+			t.Fatalf("expected 0 compile errors and 0 quarantined, got stats=%+v quarantined=%+v", reconcileOut.Report.Stats, reconcileOut.Report.Quarantined)
+		}
+		var moeFinal *PoolFileState
+		for _, f := range reconcileOut.Files {
+			if f.ProtoFileID == 1 {
+				moeFinal = f
+				break
+			}
+		}
+		if moeFinal == nil {
+			t.Fatalf("missing MOEIfService.proto in output")
+		}
+		if len(moeFinal.Imports) != 1 || moeFinal.Imports[0] != "google/protobuf/empty.proto" {
+			t.Fatalf("expected exactly [google/protobuf/empty.proto] import, got %v\ncontent:\n%s", moeFinal.Imports, moeFinal.Content)
+		}
+		if strings.Contains(moeFinal.Content, "comf-hpmc") {
+			t.Fatalf("MOEIfService.proto must not import comf-hpmc/.../empty.proto, got:\n%s", moeFinal.Content)
+		}
+	})
+}

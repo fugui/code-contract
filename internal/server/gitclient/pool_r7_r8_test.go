@@ -1991,3 +1991,284 @@ message Broken { invalid_field = ; }
 		}
 	})
 }
+
+func TestPoolR7_PackageVisibilityAndWKTPriorityHardening(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fix_b_rejects_cross_package_unqualified_symbol_and_allows_same_or_ancestor_pkg", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        1,
+				GitRepoID:          1,
+				RepoName:           "pomipdc",
+				SubsystemSlug:      "pomipdc",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "po/moe/include/MOESvc.proto",
+				CleanRelPath:       "po/moe/include/MOESvc.proto",
+				LogicalPath:        "po/moe/include/MOESvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "MOE",
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "MOE.MOESvc"}},
+				Content: `syntax = "proto2";
+package MOE;
+message Req { optional int32 id = 1; }
+service MOESvc {
+  rpc Init(Req) returns (Empty);
+}
+`,
+			},
+			{
+				ProtoFileID:        2,
+				GitRepoID:          2,
+				RepoName:           "comf-hpmc",
+				SubsystemSlug:      "comf-hpmc",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "hpmc/src/script/proto2doc-linux/empty.proto",
+				CleanRelPath:       "comf-hpmc/hpmc/src/script/proto2doc-linux/empty.proto",
+				LogicalPath:        "comf-hpmc/hpmc/src/script/proto2doc-linux/empty.proto",
+				HasExplicitMapping: true,
+				PackageName:        "hpmc",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "hpmc.Empty"}},
+				Content: `syntax = "proto2";
+package hpmc;
+message Empty {}
+`,
+			},
+			{
+				ProtoFileID:        3,
+				GitRepoID:          2,
+				RepoName:           "comf-hpmc",
+				SubsystemSlug:      "comf-hpmc",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "hpmc/src/HpmcSvc.proto",
+				CleanRelPath:       "comf-hpmc/hpmc/src/HpmcSvc.proto",
+				LogicalPath:        "comf-hpmc/hpmc/src/HpmcSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "hpmc",
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "hpmc.HpmcSvc"}},
+				Content: `syntax = "proto2";
+package hpmc;
+message HpmcReq { optional int32 id = 1; }
+service HpmcSvc {
+  rpc Ping(HpmcReq) returns (Empty);
+}
+`,
+			},
+			{
+				ProtoFileID:        4,
+				GitRepoID:          3,
+				RepoName:           "demo-app",
+				SubsystemSlug:      "demo",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "demo/sub/ChildSvc.proto",
+				CleanRelPath:       "demo/sub/ChildSvc.proto",
+				LogicalPath:        "demo/sub/ChildSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "a.b",
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "a.b.ChildSvc"}},
+				Content: `syntax = "proto2";
+package a.b;
+message ChildReq { optional int32 id = 1; }
+service ChildSvc {
+  rpc Get(ChildReq) returns (SharedMsg);
+}
+`,
+			},
+			{
+				ProtoFileID:        5,
+				GitRepoID:          3,
+				RepoName:           "demo-app",
+				SubsystemSlug:      "demo",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "demo/root/SharedMsg.proto",
+				CleanRelPath:       "demo/root/SharedMsg.proto",
+				LogicalPath:        "demo/root/SharedMsg.proto",
+				HasExplicitMapping: true,
+				PackageName:        "a",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "a.SharedMsg"}},
+				Content: `syntax = "proto2";
+package a;
+message SharedMsg { optional int32 code = 1; }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID := make(map[uint64]*PoolFileState, len(out.Files))
+		for _, f := range out.Files {
+			byID[f.ProtoFileID] = f
+		}
+		if byID[1].PipelineStatus != models.ProtoPipelineQuarantined {
+			t.Fatalf("expected MOESvc quarantined (cannot resolve MOE.Empty from hpmc.Empty), got %s", byID[1].PipelineStatus)
+		}
+		if strings.Contains(byID[1].Content, "comf-hpmc") {
+			t.Fatalf("fix(b) must NOT inject cross-package comf-hpmc/.../empty.proto into package MOE, got:\n%s", byID[1].Content)
+		}
+		if byID[3].PipelineStatus != models.ProtoPipelineNormalized {
+			t.Fatalf("expected HpmcSvc normalized via same-package fix(b), got %s (%s)", byID[3].PipelineStatus, byID[3].StatusReason)
+		}
+		if byID[4].PipelineStatus != models.ProtoPipelineNormalized {
+			t.Fatalf("expected ChildSvc (package a.b) normalized via ancestor package a.SharedMsg, got %s (%s)", byID[4].PipelineStatus, byID[4].StatusReason)
+		}
+	})
+
+	t.Run("fix_a_prefers_wkt_over_cross_subsystem_pool_file_and_dedups", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        10,
+				GitRepoID:          1,
+				RepoName:           "pomipdc",
+				SubsystemSlug:      "pomipdc",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "po/moe/include/MOEGhostSvc.proto",
+				CleanRelPath:       "po/moe/include/MOEGhostSvc.proto",
+				LogicalPath:        "po/moe/include/MOEGhostSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "MOE",
+				Imports:            []string{"po/moe/include/empty.proto", "google/protobuf/empty.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "MOE.MOEGhostSvc"}},
+				Content: `syntax = "proto2";
+package MOE;
+import "google/protobuf/empty.proto";
+import "po/moe/include/empty.proto";
+message Req { optional int32 id = 1; }
+service MOEGhostSvc {
+  rpc Ping(Req) returns (google.protobuf.Empty);
+}
+`,
+			},
+			{
+				ProtoFileID:        11,
+				GitRepoID:          2,
+				RepoName:           "comf-hpmc",
+				SubsystemSlug:      "comf-hpmc",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "hpmc/src/script/proto2doc-linux/empty.proto",
+				CleanRelPath:       "comf-hpmc/hpmc/src/script/proto2doc-linux/empty.proto",
+				LogicalPath:        "comf-hpmc/hpmc/src/script/proto2doc-linux/empty.proto",
+				HasExplicitMapping: true,
+				PackageName:        "hpmc",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "hpmc.Empty"}},
+				Content: `syntax = "proto2";
+package hpmc;
+message Empty {}
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 {
+			t.Fatalf("expected 0 errors and 0 quarantined, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+		}
+		var svc *PoolFileState
+		for _, f := range out.Files {
+			if f.ProtoFileID == 10 {
+				svc = f
+				break
+			}
+		}
+		if svc == nil {
+			t.Fatalf("missing MOEGhostSvc")
+		}
+		if strings.Contains(svc.Content, "comf-hpmc") {
+			t.Fatalf("fix(a) must NOT rewire ghost empty.proto to cross-subsystem comf-hpmc/.../empty.proto, got:\n%s", svc.Content)
+		}
+		if len(svc.Imports) != 1 || svc.Imports[0] != "google/protobuf/empty.proto" {
+			t.Fatalf("expected deduplicated google/protobuf/empty.proto import, got %v\ncontent:\n%s", svc.Imports, svc.Content)
+		}
+	})
+
+	t.Run("fix_a_preserves_same_subsystem_non_wkt_file_over_wkt", func(t *testing.T) {
+		inputs := []PoolFileInput{
+			{
+				ProtoFileID:        20,
+				GitRepoID:          1,
+				RepoName:           "foo-repo",
+				SubsystemSlug:      "foo",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "foo/svc/BizSvc.proto",
+				CleanRelPath:       "foo/svc/BizSvc.proto",
+				LogicalPath:        "foo/svc/BizSvc.proto",
+				HasExplicitMapping: true,
+				IsUServiceSource:   true,
+				PackageName:        "foo.svc",
+				Imports:            []string{"foo/old/type.proto"},
+				Symbols:            []ParsedProtoSymbol{{Kind: "SERVICE", FullName: "foo.svc.BizSvc"}},
+				Content: `syntax = "proto2";
+package foo.svc;
+import "foo/old/type.proto";
+message BizReq { optional foo.common.LocalType item = 1; }
+service BizSvc {
+  rpc Call(BizReq) returns (BizReq);
+}
+`,
+			},
+			{
+				ProtoFileID:        21,
+				GitRepoID:          1,
+				RepoName:           "foo-repo",
+				SubsystemSlug:      "foo",
+				Category:           models.ProtoCategoryBusiness,
+				RepoFilePath:       "foo/common/type.proto",
+				CleanRelPath:       "foo/common/type.proto",
+				LogicalPath:        "foo/common/type.proto",
+				HasExplicitMapping: true,
+				PackageName:        "foo.common",
+				Symbols:            []ParsedProtoSymbol{{Kind: "MESSAGE", FullName: "foo.common.LocalType"}},
+				Content: `syntax = "proto2";
+package foo.common;
+message LocalType { optional string name = 1; }
+`,
+			},
+		}
+
+		out, err := ReconcilePoolInMemory(ctx, inputs, PoolReconcileOptions{
+			ClosureOnly:        true,
+			StripPGSegment:     true,
+			EnableR7AutoFix:    true,
+			MaxR7Rounds:        5,
+			EnableR8Quarantine: true,
+			MaxR8Rounds:        10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Stats.CompileErrorCount != 0 || out.Report.Stats.QuarantinedCount != 0 {
+			t.Fatalf("expected 0 errors and 0 quarantined, got stats=%+v quarantined=%+v", out.Report.Stats, out.Report.Quarantined)
+		}
+		var svc *PoolFileState
+		for _, f := range out.Files {
+			if f.ProtoFileID == 20 {
+				svc = f
+				break
+			}
+		}
+		if svc == nil || len(svc.Imports) != 1 || svc.Imports[0] != "foo/common/type.proto" {
+			t.Fatalf("expected same-subsystem type.proto preserved over WKT, got %v", svc)
+		}
+	})
+}
