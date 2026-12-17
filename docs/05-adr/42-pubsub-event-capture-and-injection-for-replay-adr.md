@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | 文档编号 | ADR-42 |
-| 文档版本 | v1.0.0（合稿送审定版，归并原 ADR-42/43/44 与独立复核实证） |
+| 文档版本 | v1.0.1（采纳评审 E1~E4 修正：16B 载荷布局与 offset=8、SC 配置区间、ESC_PARA_EVENT 兄弟绑定、Broker 清理函数名） |
 | 日期 | 2026-12-17 |
 | 关联特性 | `F-replay-event-channel`（新增） |
 | 关联设计 | [数据面与 CROS RPC 引擎](../02-design/02-data-plane-and-cros-rpc-engine.md)、[控制面与控制台](../02-design/04-control-plane-and-web-console.md)、[数据库 Schema](../02-design/05-database-schema.md)、[RPC 重放操作指南](../06-ops/03-rpc-replay-operations-guide.md) |
@@ -21,11 +21,11 @@
 
 1. **GetResult 依赖进程间异步事件推送，而非下行 RPC 应答**：
    - 录制期完整链路：WAL 发起 `SCQueueActionA`（CROS RPC）→ SC 本地 `ActionIdGenerator` 生成 `actionId` 并经 `SCQueueActionRep.actionids` 返回 → SC 动作完成后通过 `ActionService::SendResultAvailableMsg` (`sc/ActionService.cpp:274`) 调用 `swp::pubsub::Publisher::Publish("MSC_PARA_EVENT", SCActionResultAvailableMsg)`；
-   - 载荷仅 12B（`{errorCode:4B, actionId:4B, isCancelled:4B}`），在 SWP 层由 `Publisher::PubsubDataWithTrace` (`Publisher.cpp:253-268`) 外包 `DataWithTrace` protobuf（field 1 `rawData`、field 2 `traceId`、field 3 `spanId`、field 4 `fatherSpanID`）；
+   - 载荷仅 16B（`errorCode:8B @0`，`HGXY_ERR_CODE = unsigned long long`，见 `HGXY_type.h:72`；`actionId:4B @8`，`HGXY_INT32` 有符号整型；`isCancelled:4B @12`，与附录 A.3 spike 帧 `0A 10` 16B `rawData` 吻合），在 SWP 层由 `Publisher::PubsubDataWithTrace` (`Publisher.cpp:253-268`) 外包 `DataWithTrace` protobuf（field 1 `rawData`、field 2 `traceId`、field 3 `spanId`、field 4 `fatherSpanID`）；
    - 事件经本机 DophiServer Broker 中转：**控制面**走域套接字 abstract socket `@broker_ns<uid>`（`DLNK` 协议），**数据面**走宿主机 IP TCP 端口 `32500 + userId`（`*MQ*` 协议）；
    - WAL 进程内 `sclof` 订阅者（`SyncControlLogicFacilitySC.cpp:52`）回调 `PhysicalActionResultAvailable`，随后调 `SCGetActionResultA`（CROS RPC，已在现有录制/Mock 面内，可被 `SCOPED_HIT` 代答）取真实结果填充 `logicalResultMap`，唤醒 GetResult 长轮询。
 2. **现有数据面对事件通道完全不可见**：eBPF `connect4` 重定向、`EgressProxy` 以及 `DRT_WriteBulk`/`DRT_ReadNoCheckLen` uprobe 仅覆盖 CROS RPC（TCP 与 `dophi_mesh://` VPI SHM-ring），pubsub 客户端独立收发且不经过 DRT，导致录制期事件丢失、重放期 `mock_trace = null`。
-3. **近期止血基线**：提交 `24f6424` 已先落地任务超时预算按条目数缩放、零出站超时诊断提示与隔离护栏；本 ADR 进一步补全事件通道的捕获与重放注入闭环（缺口只是那 12B 载荷及其 `DataWithTrace` 外壳）。
+3. **近期止血基线**：提交 `24f6424` 已先落地任务超时预算按条目数缩放、零出站超时诊断提示与隔离护栏；本 ADR 进一步补全事件通道的捕获与重放注入闭环（缺口只是那 16B 载荷及其 `DataWithTrace` 外壳）。
 
 ### 1.2 现状缺口表
 
@@ -93,7 +93,7 @@
    - 重放注入**生成全新的 `replay_trace_id`**，不复用录制期 `trace_id`，防止录制链与重放链在 DOTR 中串线污染归因；`event_trace` 记录 `recorded_trace_id → replay_trace_id` 映射。
 4. **无副作用启动自检与生命周期自愈**：
    - Agent 启动或预检时执行只读性质自检：走 `STEP1~STEP4` 对隔离自检 topic 做 `TOPIC_PUB` 注册、校验 `topicId` 与 MQ 地址有效后立即断开，不做任何数据发布、不触碰业务 topic；自检失败置 `inject_ready=false` 并在 `--doctor` 显式上报，捕获功能不受影响。
-   - **五出口幂等清理与断连自愈**：任务完成 / 取消 / Agent 退出 / 主控失联 5 分钟 / 退出信号五出口统一关闭 MQ 与 DLNK 连接。源码实证客户端断开后 Broker 经 `EPOLLHUP/RDHUP` → `PUBSUB_BrokerLinkFaultProc` → `pubsubBrokerConnectDestroy` → `CleanPubList` 自动清理发布者记录（`topic` 节点仅在 brokerdata 空表时清理），无需也严禁发送主动删除 topic 帧。
+   - **五出口幂等清理与断连自愈**：任务完成 / 取消 / Agent 退出 / 主控失联 5 分钟 / 退出信号五出口统一关闭 MQ 与 DLNK 连接。源码实证客户端断开后 Broker 经 `EPOLLHUP/RDHUP` → `PUBSUB_BrokerLinkFaultProc` → `pubsubBrokerConnectDestroy` → `pubsubBrokerCleanPubList`（`pubsub_broker.c:877`）自动清理发布者记录（`topic` 节点仅在 brokerdata 空表时清理），无需也严禁发送主动删除 topic 帧。
 5. **`connect4` 互操作豁免**：
    - Agent 自身 PID 已在 `pkg/ebpf/bpf/cros_probe.c:336` (`pid == cfg->agent_pid`) 获得出站豁免，注入连接不会被劫持。
    - `REPLAY_MOCK` 期间被测 SUT 若重连或建连 Broker MQ 端口（`32500 + userId`），需在捕获面配置中增加该租户 MQ 目的端口白名单豁免，防止被 `connect4` 误重定向至 EgressProxy。
@@ -124,7 +124,7 @@
 
 1. **事件归因绑定模型（`contract_event_bindings`）**：
    - 新增归因绑定配置表 `contract_event_bindings`（归属契约/架构域，由模块/子系统负责人或 `contract_admin` 维护）：包含 `id, product_id, version_id, topic, correlation_field, correlation_offset, payload_schema, publisher_process_id, subscriber_process_id, entry_service_name, entry_operation, stateful`；
-   - 首批绑定：`topic = "MSC_PARA_EVENT"`，`correlation_field = "actionId"`（`SCActionResultAvailableMsg` 偏移 4B 处 4B 小端无符号整型），入口接口 `WALGetResultPeriodicScanA` 标注 `stateful: true` 与关联绑定。
+   - 首批绑定同时登记同构兄弟 topic：`topic = "MSC_PARA_EVENT"`（测量端）与 `topic = "ESC_PARA_EVENT"`（曝光端分支，`SyncControlA.h:30` `SC_EXP_RESULT_AVAIL_EVENT` / `ActionService.cpp:276`，共用同一 `SCActionResultAvailableMsg` 布局与 `correlation_offset = 8`），按目标环境控制器类型选择生效；`correlation_field = "actionId"`（偏移 8B 处 4B 小端有符号整型 `HGXY_INT32`，`correlation_offset = 8`）；入口接口 `WALGetResultPeriodicScanA` 标注 `stateful: true` 与关联绑定。
 2. **录制期目标进程与白名单下发**：
    - 启动录制会话时，主控根据所选进程匹配的 `contract_event_bindings`（`publisher_process_id`），随 `PUT /agent/v1/monitors/sync` 扩展字段向 Agent 下发 `event_topics` 白名单及需要挂载 `PUBSUB_ProduceDataOneWay` 的目标 PID。
 3. **工作台与任务创建前置拦截**：
@@ -138,7 +138,7 @@
 ### D5 重放编排、因果锚定与消费确认
 
 1. **`actionId` 生命周期与免映射校验**：
-   - 源码考证：`actionId` 由 SC 在处理 `SCQueueActionA` 时通过 `ActionIdGenerator` 生成（区间 `1000000~1999999`）并随 `SCQueueActionRep.actionids` 返回，WAL/SCLOF 透传并以此作为 `PhysicalActionResultAvailable` 与 `WALGetResultPeriodicScanA` 的匹配键；未命中 `FindPhysicalEntry` 时 WAL 静默丢弃事件（`errIId=0x0`）。
+   - 源码考证：`actionId` 由 SC 在处理 `SCQueueActionA` 时通过 `ActionIdGenerator` 生成（ID 区间由 SC 部署 ini 配置经 `ScConfig.cpp:29` `ReadIniFile`/`RqadInitConfig` 加载，非源码硬编码；现网日志 `logical action 1000113` 可作量级佐证）并随 `SCQueueActionRep.actionids` 返回，WAL/SCLOF 透传并以此作为 `PhysicalActionResultAvailable` 与 `WALGetResultPeriodicScanA` 的匹配键；未命中 `FindPhysicalEntry` 时 WAL 静默丢弃事件（`errIId=0x0`）。
    - `EventInjectionPlan` 字段：`{precondition_item_id, event_record_id, payload_snapshot, topic, correlation_field, action_id_rewrite_map, idempotency_key}`，其中幂等键取 `(replay_task_id, item_id, event_record_id, attempt)`（重跑任务生成新 `replay_task_id`，键域天然隔离）。
    - **plan 前置校验**：主控在校验阶段比对 `precondition_item_id` 对应 Mock 应答（`SCQueueActionRep.actionids`）与事件快照中的 `actionId`：一致时允许免改写直接注入；不一致（如 ADR-39 变异用例或真实 SC 在环）时必须携带显式 `action_id_rewrite_map` 在注入前改写载荷，否则校验阶段直接拒绝。同时拒绝悬空的 `precondition_item_id`。
 2. **唯一触发锚点（对齐 `pkg/replay/executor.go:460` `SetActiveRecordID`）**：
