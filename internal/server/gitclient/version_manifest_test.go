@@ -126,7 +126,7 @@ func TestVersionManifest_DefaultVersionUsesRepoBranchAndFallbacks(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if def.TargetBranch != "" || len(def.FallbackBranches) != 2 || def.FallbackBranches[0] != "master" || def.FallbackBranches[1] != "main" {
+	if def.TargetBranch != "" || len(def.FallbackBranches) != 0 {
 		t.Fatalf("默认版本策略不符合预期: %+v", def)
 	}
 	if err := db.Create(&models.VersionRepoOverride{ProductID: pid, VersionID: def.ID, PlatformRepoID: uint64(rTag.ID), Enabled: true, RefType: "TAG", BranchOrTag: "v1.0.0"}).Error; err != nil {
@@ -153,4 +153,76 @@ func TestVersionManifest_DefaultVersionUsesRepoBranchAndFallbacks(t *testing.T) 
 	check(uint64(rMain.ID), "FALLBACK", "main")
 	check(uint64(rEmpty.ID), "FALLBACK", "main")
 	check(uint64(rTag.ID), "OVERRIDE", "v1.0.0")
+}
+
+func TestVersionManifest_CustomVersionFallsBackToRepoBranchMasterMain(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	tree, err := models.SeedTestProductTree(db, "CUSTOMCHAIN", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := tree.Product.ID
+	makeRepo := func(name, repoBranch string, extraBranches ...string) models.Repository {
+		t.Helper()
+		remote := createBareGitRepoWithCommits(t, "main", []map[string]string{{"pg/api.proto": `syntax="proto3"; message M {}`}})
+		for _, b := range extraBranches {
+			runGitFixtureCmd(t, remote, "branch", b, "main")
+		}
+		p := models.Repository{Name: name, URL: remote, IsActive: true, Branch: repoBranch}
+		if err := db.Create(&p).Error; err != nil {
+			t.Fatal(err)
+		}
+		node := models.PlatformArchElement{
+			Identifier: name, NameCn: name, NameEn: name, Type: models.ArchElemTypeModule,
+			ParentID: &tree.Group.ID, RepoID: &p.ID,
+		}
+		if err := db.Create(&node).Error; err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	rTarget := makeRepo("svc-target", "develop", "feature/x")
+	rUserFB := makeRepo("svc-user-fb", "develop", "release/2")
+	rRepoDef := makeRepo("svc-repo-def", "develop", "develop")
+	rMaster := makeRepo("svc-master-fb", "develop", "master")
+	rMain := makeRepo("svc-main-fb", "develop")
+	rTag := makeRepo("svc-tag-pin", "develop")
+	runGitFixtureCmd(t, rTag.URL, "tag", "v2.0.0", "main")
+
+	dev := models.ProductVersion{
+		ProductID:        pid,
+		VersionCode:      "DEV",
+		Name:             "开发版",
+		Status:           models.VersionActive,
+		TargetBranch:     "feature/x",
+		FallbackBranches: []string{"release/2"},
+	}
+	if err := db.Create(&dev).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.VersionRepoOverride{ProductID: pid, VersionID: dev.ID, PlatformRepoID: uint64(rTag.ID), Enabled: true, RefType: "TAG", BranchOrTag: "v2.0.0"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	st := config.StorageSection{CodesDir: t.TempDir(), PrivateRefFetchEnabled: true}
+	preview, err := PreviewVersion(context.Background(), db, st, pid, dev.ID, "FETCH_MISSING", nil)
+	if err != nil || preview.BlockingCount != 0 || preview.TotalRepos != 6 {
+		t.Fatalf("自定义版本预览失败: %+v %v", preview, err)
+	}
+	byID := map[uint64]VersionInput{}
+	for _, item := range preview.Items {
+		byID[item.PlatformRepoID] = item
+	}
+	check := func(id uint64, wantSource, wantName string) {
+		t.Helper()
+		got := byID[id]
+		if got.Source != wantSource || got.Name != wantName {
+			t.Fatalf("仓 #%d 预期 (%s, %s) 得到 (%s, %s, attempts=%v, reason=%s)", id, wantSource, wantName, got.Source, got.Name, got.Attempts, got.Reason)
+		}
+	}
+	check(uint64(rTarget.ID), "TARGET", "feature/x")
+	check(uint64(rUserFB.ID), "FALLBACK", "release/2")
+	check(uint64(rRepoDef.ID), "FALLBACK", "develop")
+	check(uint64(rMaster.ID), "FALLBACK", "master")
+	check(uint64(rMain.ID), "FALLBACK", "main")
+	check(uint64(rTag.ID), "OVERRIDE", "v2.0.0")
 }

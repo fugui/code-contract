@@ -4,7 +4,7 @@ import { VersionComparison, ComparisonResult } from '../components/VersionCompar
 import { setActiveProductId } from '../context/productStore';
 import { isContractPage, activatePool, scopeRequest } from '../context/poolStore';
 import { VersionForm } from '../components/VersionSwitcher';
-import { productParams, versionParams, chooseVersion, type ProductVersion } from '../context/versionScope';
+import { productParams, versionParams, chooseVersion, formatBranchPolicy, type ProductVersion } from '../context/versionScope';
 
 const base: ProductVersion = {
   id: 10, product_id: 1, version_code: 'DEFAULT', name: '主干',
@@ -39,11 +39,18 @@ describe('契约版本选择', () => {
     expect(create).toContain('复制来源');
     expect(create).toContain('分支策略、单仓覆写和治理配置');
     expect(create).not.toContain('live');
-    const defBase: ProductVersion = { ...base, target_branch: '', fallback_branches: ['master', 'main'] };
+    const defBase: ProductVersion = { ...base, target_branch: '', fallback_branches: [] };
     const editDefault = renderToStaticMarkup(<VersionForm items={[defBase, dev]} agents={[]} current={defBase} onSave={async () => {}} />);
     expect(editDefault).toContain('留空则以 code-bench 各代码仓默认分支为准');
-    expect(editDefault).toContain('value="master, main"');
+    expect(editDefault).toContain('可选；末尾自动回退至各仓默认分支 → master → main');
+    expect(editDefault).toContain('解析顺序：目标分支 → 回退分支 → 各仓在 code-bench 的默认分支 → master → main');
     expect(editDefault).not.toContain('name="target" required');
+  });
+  it('分支策略格式化按统一回退顺序去重保序', () => {
+    expect(formatBranchPolicy('', [])).toBe('各仓 code-bench 默认分支 → master → main');
+    expect(formatBranchPolicy('feature/x', [])).toBe('feature/x → 各仓 code-bench 默认分支 → master → main');
+    expect(formatBranchPolicy('feature/x', ['release/2'])).toBe('feature/x → release/2 → 各仓 code-bench 默认分支 → master → main');
+    expect(formatBranchPolicy('feature/x', ['main', 'master', 'main'])).toBe('feature/x → main → master → 各仓 code-bench 默认分支');
   });
 });
 

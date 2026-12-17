@@ -88,7 +88,7 @@
 | --- | --- |
 | 单仓排除 | 不采集，不沿用该仓旧文件，整池仍须通过依赖闭包检查。 |
 | 单仓固定分支或 Tag | 仅解析指定引用，缺失时阻断。关键仓可用固定分支关闭自动回退。 |
-| 无覆写 | `target_branch` 非空时先取该分支；留空则先取 `code-bench` 各代码仓自身默认分支，仅在远端确认不存在（或平台仓未配置默认分支）时依次尝试 `fallback_branches`。空链或全部缺失时阻断。 |
+| 无覆写 | 按 `目标分支（非空时）→ 用户回退分支 → 各仓 code-bench 默认分支 → master → main` 去重保序解析；仅在远端确认不存在（或对应项为空）时依次尝试下一项，全部缺失时阻断。 |
 | 仅本地缺缓存 | 标记 `NO_LOCAL_CACHE`，阻断发布，不推断远端缺分支。同一分支的远端跟踪引用和私有引用不一致时报告冲突，通过在线刷新或平台同步解决，禁止按提交时间猜测分支头。 |
 | 鉴权失败、超时、网络错误或对象损坏 | 记录失败原因并阻断，禁止以回退或上次采集结果代替。 |
 | 已成功扫描，白名单内无 `.proto` | 记为 `NO_PROTO`，按空输入处理。包括此前有文件而本次全部删除的情况，继续检查依赖及服务删除带来的破坏性变更。 |
@@ -160,7 +160,7 @@ flowchart LR
 
 | 模型与表 | 字段与约束 |
 | --- | --- |
-| `ProductVersion` · `contract_product_versions` | `id`、`product_id`、`version_code`、`name`、`target_branch`、`fallback_branches_json`、 `is_default`、`status`、`active_fingerprint`、`published_at`、`current_manifest_json`。`target_branch` 留空表示以 `code-bench` 各代码仓默认分支为准；`DEFAULT` 默认版本初始化为 `target_branch=""`、`fallback_branches=["master", "main"]`。后三项仅在成功替换时更新，首次发布前为空。`(product_id, version_code)` 唯一。`status` 取 `ACTIVE` 或 `ARCHIVED`。 |
+| `ProductVersion` · `contract_product_versions` | `id`、`product_id`、`version_code`、`name`、`target_branch`、`fallback_branches_json`、`is_default`、`status`、`active_fingerprint`、`published_at`、`current_manifest_json`。`target_branch` 留空表示以 `code-bench` 各代码仓默认分支为准；解析时统一在末尾自动追加 `code-bench` 各仓默认分支（非空时）与 `master`、`main`；`DEFAULT` 默认版本初始化为 `target_branch=""`、`fallback_branches=[]`。后三项仅在成功替换时更新，首次发布前为空。`(product_id, version_code)` 唯一。`status` 取 `ACTIVE` 或 `ARCHIVED`。 |
 | `VersionRepoOverride` · `contract_version_repo_overrides` | `product_id`、`version_id`、`platform_repo_id`、`enabled`、`ref_type`、`branch_or_tag`。`(version_id, platform_repo_id)` 唯一。无记录时继承版本策略，`enabled=false` 表示显式排除，启用时必须指定 `BRANCH` 或 `TAG` 及其名称。 |
 
 每个已初始化产品恰有一个活跃默认版本。`(product_id) WHERE is_default = true` 的唯一索引仅保证至多一个，创建、切换和归档还需在产品级数据库事务内保证至少一个。默认版本须先切换再归档。仍有显式绑定或任务运行的版本不可归档。

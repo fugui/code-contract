@@ -51,3 +51,19 @@ export function versionParams(params: URLSearchParams, version: ProductVersion) 
   next.set('version_id', String(version.id));
   return next;
 }
+
+export function formatBranchPolicy(targetBranch: string, fallbackBranches: string[]): string {
+  const verTarget = targetBranch.trim();
+  const raw = verTarget
+    ? [verTarget, ...fallbackBranches, '各仓 code-bench 默认分支', 'master', 'main']
+    : ['各仓 code-bench 默认分支', ...fallbackBranches, 'master', 'main'];
+  const seen = new Set<string>();
+  const chain: string[] = [];
+  for (const item of raw) {
+    const branch = item.trim();
+    if (!branch || seen.has(branch)) continue;
+    seen.add(branch);
+    chain.push(branch);
+  }
+  return chain.join(' → ');
+}

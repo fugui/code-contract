@@ -61,7 +61,7 @@ func TestProductVersionsAPI(t *testing.T) {
 		t.Fatalf("初始版本/可见范围 %+v %v", list, err)
 	}
 	original := list.Items[0]
-	if original.TargetBranch != "" || strings.Join(original.FallbackBranches, ",") != "master,main" {
+	if original.TargetBranch != "" || len(original.FallbackBranches) != 0 {
 		t.Fatalf("默认版本初始策略不符 %+v", original)
 	}
 	for _, branch := range []string{"../x", "feat a", "x.lock", "refs/heads/dev", "-bad", "x//y", "foo@{1}", "main"} {

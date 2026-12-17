@@ -21,16 +21,26 @@ describe('批量覆写', () => {
       resolved_ref: 'main', resolved_commit: '123456789abc', cache_source: 'REMOTE', reason: '目标分支不存在' }} />);
     for (const text of ['dev → main', '回退', '123456789abc', 'REMOTE', '目标分支不存在']) expect(html).toContain(text);
   });
-  it('默认版本空目标分支显示跟随各代码仓默认分支', () => {
-    const html = renderToStaticMarkup(<VersionOverrides
+  it('默认版本与自定义版本均显示完整回退策略链', () => {
+    const defHtml = renderToStaticMarkup(<VersionOverrides
       version={{
         id: 1, product_id: 1, version_code: 'DEFAULT', name: '默认版本',
-        target_branch: '', fallback_branches: ['master', 'main'],
+        target_branch: '', fallback_branches: [],
         is_default: true, status: 'ACTIVE', config_revision: 1, active_fingerprint: '', published_at: null,
       }}
       editable={false}
       onSave={() => {}}
     />);
-    expect(html).toContain('各代码仓默认分支 → master → main');
+    expect(defHtml).toContain('各仓 code-bench 默认分支 → master → main');
+    const customHtml = renderToStaticMarkup(<VersionOverrides
+      version={{
+        id: 2, product_id: 1, version_code: 'DEV', name: '开发版',
+        target_branch: 'feature/x', fallback_branches: [],
+        is_default: false, status: 'ACTIVE', config_revision: 1, active_fingerprint: '', published_at: null,
+      }}
+      editable={false}
+      onSave={() => {}}
+    />);
+    expect(customHtml).toContain('feature/x → 各仓 code-bench 默认分支 → master → main');
   });
 });

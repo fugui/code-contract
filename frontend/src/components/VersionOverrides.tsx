@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { overrideApi, type CachePolicy, type InputRepo, type OverrideKind, type RepoOverride, type VersionPreview } from '../api/versions';
-import type { ProductVersion } from '../context/versionScope';
+import { formatBranchPolicy, type ProductVersion } from '../context/versionScope';
 
 export function overrideChange(id: number, kind: OverrideKind, name: string): RepoOverride {
   const platform_repo_id = id;
@@ -59,7 +59,7 @@ export function VersionOverrides({ version, editable, onSave }: Props) {
 
   const items = Object.values(changes);
   const dirty = items.length > 0;
-  const branchChain = [version.target_branch || '各代码仓默认分支', ...version.fallback_branches].join(' → ');
+  const branchChain = formatBranchPolicy(version.target_branch, version.fallback_branches);
   const run = async (action: 'save' | 'preview' | 'collect') => {
     const req = controller.current;
     if (!req || busy) return;

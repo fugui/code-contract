@@ -48,18 +48,33 @@ func (v ProductVersion) UsesRepoDefaultBranch() bool {
 	return strings.TrimSpace(v.TargetBranch) == ""
 }
 
-// ResolveBranchChain 按版本策略与平台仓默认分支解析目标分支及有序回退分支列表（去重保序）。
+// ResolveBranchChain 按统一策略返回单个平台仓库的目标分支及去重保序的回退分支列表：
+// - 指定了版本目标分支时：目标分支 -> 用户回退分支 -> code-bench 仓默认分支 -> master -> main
+// - 未指定版本目标分支时：code-bench 仓默认分支 -> 用户回退分支 -> master -> main
 func (v ProductVersion) ResolveBranchChain(repoBranch string) (string, []string) {
-	target := strings.TrimSpace(v.TargetBranch)
-	if target == "" {
-		target = strings.TrimSpace(repoBranch)
+	verTarget := strings.TrimSpace(v.TargetBranch)
+	platformBranch := strings.TrimSpace(repoBranch)
+
+	var target string
+	rawFallbacks := make([]string, 0, len(v.FallbackBranches)+3)
+	if verTarget != "" {
+		target = verTarget
+		rawFallbacks = append(rawFallbacks, v.FallbackBranches...)
+		if platformBranch != "" {
+			rawFallbacks = append(rawFallbacks, platformBranch)
+		}
+	} else {
+		target = platformBranch
+		rawFallbacks = append(rawFallbacks, v.FallbackBranches...)
 	}
+	rawFallbacks = append(rawFallbacks, "master", "main")
+
 	seen := map[string]bool{}
 	if target != "" {
 		seen[target] = true
 	}
-	fallbacks := make([]string, 0, len(v.FallbackBranches))
-	for _, item := range v.FallbackBranches {
+	fallbacks := make([]string, 0, len(rawFallbacks))
+	for _, item := range rawFallbacks {
 		branch := strings.TrimSpace(item)
 		if branch == "" || seen[branch] {
 			continue
@@ -104,7 +119,7 @@ func WithProductLock(db *gorm.DB, pid uint, fn func(*gorm.DB) error) error {
 	})
 }
 
-// initDefaultVersion 要求持有产品锁。默认版本留空 target_branch 以跟随各平台仓默认分支，并按序回退 master、main。
+// initDefaultVersion 要求持有产品锁。默认版本留空 target_branch 与 fallback_branches，解析时跟随各平台仓默认分支并自动回退 master、main。
 func initDefaultVersion(tx *gorm.DB, pid uint) (ProductVersion, error) {
 	var v ProductVersion
 	if err := tx.Where("product_id=? AND is_default", pid).Take(&v).Error; err == nil || !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -116,7 +131,7 @@ func initDefaultVersion(tx *gorm.DB, pid uint) (ProductVersion, error) {
 		Name:             "默认版本",
 		Status:           VersionActive,
 		TargetBranch:     "",
-		FallbackBranches: []string{"master", "main"},
+		FallbackBranches: []string{},
 		IsDefault:        true,
 	}
 	if err := tx.Create(&v).Error; err != nil {

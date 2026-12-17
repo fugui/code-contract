@@ -161,4 +161,46 @@ func TestVersionSchedule_DefaultFollowsRepoBranch(t *testing.T) {
 	if hits, err := MatchVersionRefs(ctx, db, tree.Product.ID, uint64(p.ID), models.RefBranch, "other", false); err != nil || len(hits) != 0 {
 		t.Fatalf("无关分支不应匹配: hits=%+v err=%v", hits, err)
 	}
+
+	dev := models.ProductVersion{
+		ProductID:        tree.Product.ID,
+		VersionCode:      "DEV",
+		Name:             "开发版",
+		Status:           models.VersionActive,
+		TargetBranch:     "feature/x",
+		FallbackBranches: []string{"release/2"},
+	}
+	if err := db.Create(&dev).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, branch := range []string{"feature/x", "release/2", "develop", "master", "main"} {
+		hits, err := MatchVersionRefs(ctx, db, tree.Product.ID, uint64(p.ID), models.RefBranch, branch, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matchedDev := false
+		for _, h := range hits {
+			if h.VersionID == dev.ID {
+				matchedDev = true
+			}
+		}
+		if !matchedDev {
+			t.Fatalf("push 分支 %s 未匹配自定义版本 DEV: hits=%+v", branch, hits)
+		}
+	}
+	// MR 门禁在未激活回退分支时只匹配 feature/x。
+	if hits, err := MatchVersionRefs(ctx, db, tree.Product.ID, uint64(p.ID), models.RefBranch, "feature/x", true); err != nil || len(hits) != 1 || hits[0].VersionID != dev.ID {
+		t.Fatalf("MR 门禁应匹配自定义版本目标分支: hits=%+v err=%v", hits, err)
+	}
+	for _, nonTarget := range []string{"develop", "main"} {
+		hits, err := MatchVersionRefs(ctx, db, tree.Product.ID, uint64(p.ID), models.RefBranch, nonTarget, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range hits {
+			if h.VersionID == dev.ID {
+				t.Fatalf("未生效的回退分支 %s 不应触发 DEV 的 MR 门禁: %+v", nonTarget, hits)
+			}
+		}
+	}
 }

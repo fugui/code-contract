@@ -5,7 +5,7 @@ import { Drawer, useConfirm } from '@code/common';
 import { listVersions, saveVersion } from '../api/versions';
 import { useProductContext } from '../context/ProductContext';
 import { useModuleUser } from '../context/ModuleUserContext';
-import { chooseVersion, versionParams, type ProductVersion, type VersionChange, type VersionList } from '../context/versionScope';
+import { chooseVersion, formatBranchPolicy, versionParams, type ProductVersion, type VersionChange, type VersionList } from '../context/versionScope';
 import { isContractPage } from '../context/poolStore';
 import { useToast } from '../utils/toast';
 import { VersionComparison } from './VersionComparison';
@@ -61,13 +61,14 @@ export function VersionForm({ items, agents, current, onSave }: FormProps) {
       )}
       <label>版本名称<input name="name" defaultValue={current?.name} required maxLength={128} /></label>
       {source ? (
-        <p>目标分支为 <code>{source.target_branch || '各代码仓默认分支'}</code>，回退顺序为 {source.fallback_branches.join(' → ') || '无'}。</p>
+        <p>分支策略为 <code>{formatBranchPolicy(source.target_branch, source.fallback_branches)}</code>。</p>
       ) : (
         <>
           <label>目标分支（留空则以 code-bench 各代码仓默认分支为准）<input name="target" defaultValue={current?.target_branch} placeholder="留空：跟随各仓默认分支；或填固定分支如 feature/x" /></label>
           <label>回退分支（按优先级用逗号分隔）
-            <input name="fallback" defaultValue={current?.fallback_branches.join(', ')} placeholder="留空即禁止回退" />
+            <input name="fallback" defaultValue={current?.fallback_branches.join(', ')} placeholder="可选；末尾自动回退至各仓默认分支 → master → main" />
           </label>
+          <p>解析顺序：目标分支 → 回退分支 → 各仓在 code-bench 的默认分支 → master → main（单仓覆写优先）。</p>
         </>
       )}
       {!current?.is_default && (

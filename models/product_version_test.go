@@ -51,7 +51,7 @@ func TestProductVersions_PoolConstraintsAndIdempotentSetup(t *testing.T) {
 		}
 	}
 	pool, err := models.ResolveProductVersion(db, pid, 0, false)
-	if err != nil || pool.TargetBranch != "" || !slices.Equal(pool.FallbackBranches, []string{"master", "main"}) || !pool.UsesRepoDefaultBranch() {
+	if err != nil || pool.TargetBranch != "" || len(pool.FallbackBranches) != 0 || !pool.UsesRepoDefaultBranch() {
 		t.Fatalf("默认池 %+v %v", pool, err)
 	}
 	repo := models.GitRepo{ProductID: &pid, VersionID: pool.ID, PlatformRepoID: 900, Name: "main-repo", DefaultBranch: "main"}
@@ -118,31 +118,85 @@ func TestProductVersions_MigrationRollbackPreservesViews(t *testing.T) {
 }
 
 func TestProductVersion_ResolveBranchChain(t *testing.T) {
-	def := models.ProductVersion{TargetBranch: "", FallbackBranches: []string{"master", "main"}}
-	if !def.UsesRepoDefaultBranch() {
-		t.Fatal("空目标分支应视为跟随平台仓默认分支")
+	for _, def := range []models.ProductVersion{
+		{TargetBranch: "", FallbackBranches: nil},
+		{TargetBranch: "", FallbackBranches: []string{"master", "main"}},
+	} {
+		if !def.UsesRepoDefaultBranch() {
+			t.Fatal("空目标分支应视为跟随平台仓默认分支")
+		}
+		for _, tc := range []struct {
+			repoBranch    string
+			wantTarget    string
+			wantFallbacks []string
+		}{
+			{repoBranch: "develop", wantTarget: "develop", wantFallbacks: []string{"master", "main"}},
+			{repoBranch: "master", wantTarget: "master", wantFallbacks: []string{"main"}},
+			{repoBranch: "main", wantTarget: "main", wantFallbacks: []string{"master"}},
+			{repoBranch: "  ", wantTarget: "", wantFallbacks: []string{"master", "main"}},
+		} {
+			target, fallbacks := def.ResolveBranchChain(tc.repoBranch)
+			if target != tc.wantTarget || !slices.Equal(fallbacks, tc.wantFallbacks) {
+				t.Fatalf("fb=%v repo=%q target=%q fallbacks=%v want=(%q, %v)", def.FallbackBranches, tc.repoBranch, target, fallbacks, tc.wantTarget, tc.wantFallbacks)
+			}
+		}
 	}
 	for _, tc := range []struct {
+		name          string
+		ver           models.ProductVersion
 		repoBranch    string
 		wantTarget    string
 		wantFallbacks []string
 	}{
-		{repoBranch: "develop", wantTarget: "develop", wantFallbacks: []string{"master", "main"}},
-		{repoBranch: "master", wantTarget: "master", wantFallbacks: []string{"main"}},
-		{repoBranch: "main", wantTarget: "main", wantFallbacks: []string{"master"}},
-		{repoBranch: "  ", wantTarget: "", wantFallbacks: []string{"master", "main"}},
+		{
+			name:          "指定分支无回退",
+			ver:           models.ProductVersion{TargetBranch: "feature/x"},
+			repoBranch:    "develop",
+			wantTarget:    "feature/x",
+			wantFallbacks: []string{"develop", "master", "main"},
+		},
+		{
+			name:          "指定分支与用户回退",
+			ver:           models.ProductVersion{TargetBranch: "feature/x", FallbackBranches: []string{"release/2"}},
+			repoBranch:    "develop",
+			wantTarget:    "feature/x",
+			wantFallbacks: []string{"release/2", "develop", "master", "main"},
+		},
+		{
+			name:          "用户回退包含 main 去重",
+			ver:           models.ProductVersion{TargetBranch: "feature/x", FallbackBranches: []string{"main"}},
+			repoBranch:    "develop",
+			wantTarget:    "feature/x",
+			wantFallbacks: []string{"main", "develop", "master"},
+		},
+		{
+			name:          "平台仓默认分支为 main 去重",
+			ver:           models.ProductVersion{TargetBranch: "feature/x"},
+			repoBranch:    "main",
+			wantTarget:    "feature/x",
+			wantFallbacks: []string{"main", "master"},
+		},
+		{
+			name:          "平台仓默认分支为空",
+			ver:           models.ProductVersion{TargetBranch: "feature/x"},
+			repoBranch:    "",
+			wantTarget:    "feature/x",
+			wantFallbacks: []string{"master", "main"},
+		},
+		{
+			name:          "用户回退含重复项和空格",
+			ver:           models.ProductVersion{TargetBranch: "feature/x", FallbackBranches: []string{"feature/x", "master", "main", "master", ""}},
+			repoBranch:    "develop",
+			wantTarget:    "feature/x",
+			wantFallbacks: []string{"master", "main", "develop"},
+		},
 	} {
-		target, fallbacks := def.ResolveBranchChain(tc.repoBranch)
-		if target != tc.wantTarget || !slices.Equal(fallbacks, tc.wantFallbacks) {
-			t.Fatalf("repo=%q target=%q fallbacks=%v want=(%q, %v)", tc.repoBranch, target, fallbacks, tc.wantTarget, tc.wantFallbacks)
+		if tc.ver.UsesRepoDefaultBranch() {
+			t.Fatalf("%s: 固定目标分支不应视为跟随仓默认分支", tc.name)
 		}
-	}
-	fixed := models.ProductVersion{TargetBranch: "feature/x", FallbackBranches: []string{"feature/x", "master", "main", "master", ""}}
-	if fixed.UsesRepoDefaultBranch() {
-		t.Fatal("固定目标分支不应视为跟随仓默认分支")
-	}
-	target, fallbacks := fixed.ResolveBranchChain("develop")
-	if target != "feature/x" || !slices.Equal(fallbacks, []string{"master", "main"}) {
-		t.Fatalf("固定分支去重失败 target=%q fallbacks=%v", target, fallbacks)
+		target, fallbacks := tc.ver.ResolveBranchChain(tc.repoBranch)
+		if target != tc.wantTarget || !slices.Equal(fallbacks, tc.wantFallbacks) {
+			t.Fatalf("%s: target=%q fallbacks=%v want=(%q, %v)", tc.name, target, fallbacks, tc.wantTarget, tc.wantFallbacks)
+		}
 	}
 }
