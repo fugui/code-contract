@@ -504,6 +504,59 @@ func buildClosureRegistryForFiles(
 	return nil, perFile, nil, nil
 }
 
+// BuildPoolFilesFromSchemas 从给定 Schema 集合在内存中构建联合反射文件注册表（不访问数据库）。
+func BuildPoolFilesFromSchemas(schemas []models.ProtoSchema) (*protoregistry.Files, error) {
+	if len(schemas) == 0 {
+		return nil, nil
+	}
+	filesMap := collectOwnFilesMapFromSchemas(schemas)
+	if len(filesMap) == 0 {
+		return nil, nil
+	}
+	sortedFiles, _, err := topologicalSortFiles(filesMap)
+	if err != nil {
+		return nil, err
+	}
+	unifiedFiles, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles})
+	if err != nil {
+		return buildBestEffortFiles(sortedFiles), nil
+	}
+	return unifiedFiles, nil
+}
+
+// collectOwnFilesMapFromSchemas 按「普通业务包先、BASE_LIB 高优覆盖」合并各 Schema 自有文件描述符。
+func collectOwnFilesMapFromSchemas(schemas []models.ProtoSchema) map[string]*descriptorpb.FileDescriptorProto {
+	filesMap := make(map[string]*descriptorpb.FileDescriptorProto)
+	mergeByBaseLib := func(wantBaseLib bool) {
+		for _, s := range schemas {
+			isBase := s.Category == models.ProtoCategoryBaseLib
+			if isBase != wantBaseLib || len(s.DescriptorBytes) == 0 {
+				continue
+			}
+			var ownNames []string
+			if len(s.ProtoFiles) > 0 {
+				_ = json.Unmarshal(s.ProtoFiles, &ownNames)
+			}
+			ownSet := make(map[string]struct{}, len(ownNames))
+			for _, on := range ownNames {
+				ownSet[on] = struct{}{}
+			}
+			var fds descriptorpb.FileDescriptorSet
+			if err := proto.Unmarshal(s.DescriptorBytes, &fds); err == nil {
+				for _, f := range fds.File {
+					if _, isOwn := ownSet[f.GetName()]; isOwn || len(ownSet) == 0 {
+						filesMap[f.GetName()] = f
+					}
+				}
+			}
+		}
+	}
+	mergeByBaseLib(false)
+	mergeByBaseLib(true)
+	return filesMap
+}
+
+// buildBestEffortFiles 在全池联合编译存在冲突时，尽最大努力逐文件构建可用的反射注册表。
 func buildBestEffortFiles(sortedFiles []*descriptorpb.FileDescriptorProto) *protoregistry.Files {
 	reg := &protoregistry.Files{}
 	for _, fp := range sortedFiles {
@@ -732,9 +785,9 @@ func (r *Registry) ForVersion(pid, vid uint) (*Registry, error) {
 		return nil, err
 	}
 	var snapshot *CompiledRegistry
-	err = models.WithPool(r.db, pid, v.ID, func(tx *gorm.DB) error {
+	err = models.WithPoolSnapshot(r.db, pid, v.ID, func(tx *gorm.DB) error {
 		var locked models.ProductVersion
-		if err := tx.Raw("SELECT id,active_fingerprint FROM contract_product_versions WHERE id=? AND product_id=? FOR SHARE", v.ID, pid).Take(&locked).Error; err != nil {
+		if err := tx.Raw("SELECT id,active_fingerprint FROM contract_product_versions WHERE id=? AND product_id=?", v.ID, pid).Take(&locked).Error; err != nil {
 			return err
 		}
 		scoped := &Registry{db: tx}
@@ -831,54 +884,7 @@ func (r *Registry) loadProduct(productID uint) error {
 	// 跨集依赖联合编译：构建 deduplicated filesMap
 	// 严格规则：每个 Schema 仅向联合池贡献其自有 ProtoFiles 清单中的文件
 	// 优先级：BASE_LIB > 其他 Schema
-	filesMap := make(map[string]*descriptorpb.FileDescriptorProto)
-
-	// 先放非 BASE_LIB 的自有文件
-	for _, s := range activeSchemas {
-		if s.Category == models.ProtoCategoryBaseLib || len(s.DescriptorBytes) == 0 {
-			continue
-		}
-		var ownNames []string
-		if len(s.ProtoFiles) > 0 {
-			_ = json.Unmarshal(s.ProtoFiles, &ownNames)
-		}
-		ownSet := make(map[string]struct{}, len(ownNames))
-		for _, on := range ownNames {
-			ownSet[on] = struct{}{}
-		}
-
-		var fds descriptorpb.FileDescriptorSet
-		if err := proto.Unmarshal(s.DescriptorBytes, &fds); err == nil {
-			for _, f := range fds.File {
-				if _, isOwn := ownSet[f.GetName()]; isOwn || len(ownSet) == 0 {
-					filesMap[f.GetName()] = f
-				}
-			}
-		}
-	}
-	// 再覆盖 BASE_LIB 的自有文件（高优先级）
-	for _, s := range activeSchemas {
-		if s.Category != models.ProtoCategoryBaseLib || len(s.DescriptorBytes) == 0 {
-			continue
-		}
-		var ownNames []string
-		if len(s.ProtoFiles) > 0 {
-			_ = json.Unmarshal(s.ProtoFiles, &ownNames)
-		}
-		ownSet := make(map[string]struct{}, len(ownNames))
-		for _, on := range ownNames {
-			ownSet[on] = struct{}{}
-		}
-
-		var fds descriptorpb.FileDescriptorSet
-		if err := proto.Unmarshal(s.DescriptorBytes, &fds); err == nil {
-			for _, f := range fds.File {
-				if _, isOwn := ownSet[f.GetName()]; isOwn || len(ownSet) == 0 {
-					filesMap[f.GetName()] = f
-				}
-			}
-		}
-	}
+	filesMap := collectOwnFilesMapFromSchemas(activeSchemas)
 
 	sortedFiles, _, err := topologicalSortFiles(filesMap)
 	if err != nil {
@@ -1055,53 +1061,7 @@ func (r *Registry) CompileTrialPool(sNext []models.ProtoSchema, sNextOps map[uin
 
 	// 2. 仅凭 S_next ∪ WKT 执行联合 protodesc.NewFiles 并核验全部 Req/Rsp 可解析
 	// 严格规则：每个 Schema 仅向候选池贡献其自有 ProtoFiles 清单中的文件
-	filesMap := make(map[string]*descriptorpb.FileDescriptorProto)
-	// 普通业务包自有文件
-	for _, s := range sNext {
-		if s.Category == models.ProtoCategoryBaseLib || len(s.DescriptorBytes) == 0 {
-			continue
-		}
-		var ownNames []string
-		if len(s.ProtoFiles) > 0 {
-			_ = json.Unmarshal(s.ProtoFiles, &ownNames)
-		}
-		ownSet := make(map[string]struct{}, len(ownNames))
-		for _, on := range ownNames {
-			ownSet[on] = struct{}{}
-		}
-
-		var fds descriptorpb.FileDescriptorSet
-		if err := proto.Unmarshal(s.DescriptorBytes, &fds); err == nil {
-			for _, f := range fds.File {
-				if _, isOwn := ownSet[f.GetName()]; isOwn || len(ownSet) == 0 {
-					filesMap[f.GetName()] = f
-				}
-			}
-		}
-	}
-	// BASE_LIB 包自有文件高优覆盖
-	for _, s := range sNext {
-		if s.Category != models.ProtoCategoryBaseLib || len(s.DescriptorBytes) == 0 {
-			continue
-		}
-		var ownNames []string
-		if len(s.ProtoFiles) > 0 {
-			_ = json.Unmarshal(s.ProtoFiles, &ownNames)
-		}
-		ownSet := make(map[string]struct{}, len(ownNames))
-		for _, on := range ownNames {
-			ownSet[on] = struct{}{}
-		}
-
-		var fds descriptorpb.FileDescriptorSet
-		if err := proto.Unmarshal(s.DescriptorBytes, &fds); err == nil {
-			for _, f := range fds.File {
-				if _, isOwn := ownSet[f.GetName()]; isOwn || len(ownSet) == 0 {
-					filesMap[f.GetName()] = f
-				}
-			}
-		}
-	}
+	filesMap := collectOwnFilesMapFromSchemas(sNext)
 
 	sortedFiles, missingImports, err := topologicalSortFiles(filesMap)
 	if err != nil {
@@ -1259,6 +1219,308 @@ func (r *Registry) fetchBaseLibProtoFiles(tx *gorm.DB, productID uint, activeOnl
 	return res
 }
 
+type schemaSnapshotRow struct {
+	ID         uint64
+	Name       string
+	Version    int
+	Category   string
+	IsActive   bool
+	FileSHA256 string
+}
+
+type preparedUploadSchema struct {
+	nextVer        int
+	ownFiles       []*descriptorpb.FileDescriptorProto
+	schema         models.ProtoSchema
+	ops            []models.ProtoOperation
+	inheritedCount int
+	hasActivePrev  bool
+	activePrev     models.ProtoSchema
+	breakingRules  []BreakingRuleViolation
+}
+
+func productRegistryLock(tx *gorm.DB, productID uint) error {
+	lockKey := fmt.Sprintf("contract_proto_schema_registry:%d", productID)
+	if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
+		return fmt.Errorf("获取描述集事务咨询锁失败: %w", err)
+	}
+	return nil
+}
+
+func lookupSchemaProductID(db *gorm.DB, schemaID uint64) (uint, error) {
+	var row struct {
+		ProductID uint
+	}
+	if err := db.Model(&models.ProtoSchema{}).Select("product_id").Where("id = ?", schemaID).Take(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, ErrSchemaNotFound
+		}
+		return 0, err
+	}
+	return row.ProductID, nil
+}
+
+func preloadSchemaOpsMap(db *gorm.DB, schemas []models.ProtoSchema) map[uint64][]models.ProtoOperation {
+	out := make(map[uint64][]models.ProtoOperation, len(schemas))
+	if len(schemas) == 0 {
+		return out
+	}
+	ids := make([]uint64, 0, len(schemas))
+	for _, s := range schemas {
+		if s.ID > 0 {
+			ids = append(ids, s.ID)
+			out[s.ID] = nil
+		}
+	}
+	if len(ids) == 0 {
+		return out
+	}
+	var allOps []models.ProtoOperation
+	_ = db.Where("schema_id IN ?", ids).Find(&allOps).Error
+	for _, op := range allOps {
+		out[op.SchemaID] = append(out[op.SchemaID], op)
+	}
+	return out
+}
+
+func schemaPoolSnapshotDigest(db *gorm.DB, productID uint, schemaName string) (string, int, error) {
+	var rows []schemaSnapshotRow
+	if err := db.Model(&models.ProtoSchema{}).
+		Select("id, name, version, category, is_active, file_sha256").
+		Where("product_id = ? AND (is_active = true OR category = ? OR name = ?)", productID, models.ProtoCategoryBaseLib, schemaName).
+		Order("id ASC").
+		Scan(&rows).Error; err != nil {
+		return "", 1, err
+	}
+	maxVer := 0
+	var b strings.Builder
+	for _, r := range rows {
+		if r.Name == schemaName && r.Version > maxVer {
+			maxVer = r.Version
+		}
+		fmt.Fprintf(&b, "%d:%s:%d:%s:%t:%s;", r.ID, r.Name, r.Version, r.Category, r.IsActive, r.FileSHA256)
+	}
+	return b.String(), maxVer + 1, nil
+}
+
+func (r *Registry) prepareUploadSchema(
+	db *gorm.DB,
+	in UploadSchemaInput,
+	name, category, cleanFileName, fileSHA256 string,
+	nextVer int,
+) (*preparedUploadSchema, error) {
+	// 收集可用 BASE_LIB proto files
+	existingBaseProtos := r.fetchBaseLibProtoFiles(db, in.ProductID, in.AutoActivate)
+	if !in.AutoActivate {
+		// 草稿模式允许借用未激活的最新 BASE_LIB
+		existingBaseProtos = r.fetchBaseLibProtoFiles(db, in.ProductID, false)
+	}
+
+	fdsParsed, ownFiles, ops, protoFiles, externalImports, err := extractOperationsFromDescriptorWithOwn(
+		in.RawBytes,
+		category,
+		existingBaseProtos,
+		in.ExplicitOwnFiles,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// 静态合法性/外部依赖闭包预检
+	filesMap := make(map[string]*descriptorpb.FileDescriptorProto)
+	for _, f := range ownFiles {
+		filesMap[f.GetName()] = f
+	}
+
+	// 仅从可用描述集中寻找当前 Schema 所需的外部依赖 (externalImports)
+	needed := make(map[string]struct{}, len(externalImports))
+	for _, ext := range externalImports {
+		if !strings.HasPrefix(ext, "google/protobuf/") {
+			needed[ext] = struct{}{}
+		}
+	}
+
+	if len(needed) > 0 {
+		var availSchemas []models.ProtoSchema
+		q := db.Model(&models.ProtoSchema{}).Where("product_id = ? AND is_active = true", in.ProductID)
+		if !in.AutoActivate {
+			q = db.Model(&models.ProtoSchema{}).Where("product_id = ? AND (is_active = true OR category = ?)", in.ProductID, models.ProtoCategoryBaseLib)
+		}
+		_ = q.Find(&availSchemas).Error
+
+		// 修复多跳外部传递依赖顺序问题 (e.g. A <- B <- C): 迭代收敛直至全部 needed 闭包解析完毕
+		for progress := true; progress; {
+			progress = false
+			for _, as := range availSchemas {
+				if len(as.DescriptorBytes) == 0 {
+					continue
+				}
+				var fds descriptorpb.FileDescriptorSet
+				if err := proto.Unmarshal(as.DescriptorBytes, &fds); err == nil {
+					for _, f := range fds.File {
+						if _, isNeeded := needed[f.GetName()]; isNeeded {
+							if _, ok := filesMap[f.GetName()]; !ok {
+								filesMap[f.GetName()] = f
+								progress = true
+								for _, dep := range f.Dependency {
+									if _, inMap := filesMap[dep]; !inMap && !strings.HasPrefix(dep, "google/protobuf/") {
+										needed[dep] = struct{}{}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// 若允许自包含外部描述（如 Tier 2 ProtoSourceProvider 预供源的草稿模式），补全仍未命中的依赖描述符
+		if in.AllowSelfContainedExternal && fdsParsed != nil {
+			for progress := true; progress; {
+				progress = false
+				for _, f := range fdsParsed.File {
+					if _, isNeeded := needed[f.GetName()]; isNeeded {
+						if _, ok := filesMap[f.GetName()]; !ok {
+							filesMap[f.GetName()] = f
+							progress = true
+							for _, dep := range f.Dependency {
+								if _, inMap := filesMap[dep]; !inMap && !strings.HasPrefix(dep, "google/protobuf/") {
+									needed[dep] = struct{}{}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	sortedFiles, missingImports, err := topologicalSortFiles(filesMap)
+	if err != nil {
+		return nil, &SchemaBrokenDependentsError{BrokenDependents: []BrokenDependentItemDTO{{
+			SchemaName:    name,
+			Version:       nextVer,
+			MissingProtos: missingImports,
+			Reason:        fmt.Sprintf("缺失外部依赖: %v", missingImports),
+		}}}
+	}
+	if _, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles}); err != nil {
+		if len(protoFiles) > 1 {
+			if _, _, _, cErr := buildClosureRegistryForFiles(protoFiles, filesMap); cErr == nil {
+				err = nil
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("静态构建描述集类型库失败: %w", err)
+		}
+	}
+
+	// 同产品同名新版本 DiffIgnorePaths 前向自动继承
+	prevIgnoreMap := make(map[string]datatypes.JSON)
+	if nextVer > 1 {
+		var prevSchema models.ProtoSchema
+		// 优先读取同名已生效版本，否则取最大历史版本
+		err := db.Where("product_id = ? AND name = ? AND is_active = true", in.ProductID, name).First(&prevSchema).Error
+		if err != nil {
+			_ = db.Where("product_id = ? AND name = ? AND version < ?", in.ProductID, name, nextVer).Order("version DESC").First(&prevSchema).Error
+		}
+		if prevSchema.ID > 0 {
+			var prevOps []models.ProtoOperation
+			_ = db.Where("schema_id = ?", prevSchema.ID).Find(&prevOps).Error
+			for _, pop := range prevOps {
+				if len(pop.DiffIgnorePaths) > 0 && string(pop.DiffIgnorePaths) != "[]" {
+					prevIgnoreMap[pop.ServiceName+":"+pop.Operation] = pop.DiffIgnorePaths
+				}
+			}
+		}
+	}
+
+	protoFilesBytes, _ := json.Marshal(protoFiles)
+	extImportsBytes, _ := json.Marshal(externalImports)
+
+	// 计算导出的 ServiceCount
+	svcSet := make(map[string]struct{})
+	for _, op := range ops {
+		svcSet[op.ServiceName] = struct{}{}
+	}
+
+	sourceType := in.SourceType
+	if sourceType == "" {
+		sourceType = models.ProtoSourceUploadPB
+	}
+
+	schema := models.ProtoSchema{
+		ProductID:          in.ProductID,
+		Name:               name,
+		Version:            nextVer,
+		VersionTag:         in.VersionTag,
+		Category:           category,
+		SourceType:         sourceType,
+		GitRepoID:          in.GitRepoID,
+		SourceBundleID:     in.SourceBundleID,
+		SourceCommitSHA:    in.SourceCommitSHA,
+		SourceMRIID:        in.SourceMRIID,
+		CompileInputSHA256: in.CompileInputSHA256,
+		PublishRunID:       in.PublishRunID,
+		FileName:           cleanFileName,
+		FileSHA256:         fileSHA256,
+		FileSize:           len(in.RawBytes),
+		DescriptorBytes:    in.RawBytes,
+		IsActive:           false,
+		ProtoFileCount:     len(protoFiles),
+		ServiceCount:       len(svcSet),
+		OperationCount:     len(ops),
+		ProtoFiles:         datatypes.JSON(protoFilesBytes),
+		ExternalImports:    datatypes.JSON(extImportsBytes),
+		Description:        in.Description,
+		CreatedBy:          in.OperatorID,
+	}
+
+	inheritedCount := 0
+	preparedOps := make([]models.ProtoOperation, len(ops))
+	for i, op := range ops {
+		op.ProductID = in.ProductID
+		op.IsActive = false
+		key := op.ServiceName + ":" + op.Operation
+		if inherited, ok := prevIgnoreMap[key]; ok {
+			op.DiffIgnorePaths = inherited
+			inheritedCount++
+		}
+		preparedOps[i] = op
+	}
+
+	prep := &preparedUploadSchema{
+		nextVer:        nextVer,
+		ownFiles:       ownFiles,
+		schema:         schema,
+		ops:            preparedOps,
+		inheritedCount: inheritedCount,
+	}
+
+	if in.AutoActivate {
+		var activeSchema models.ProtoSchema
+		if err := db.Where("product_id = ? AND name = ? AND is_active = true", in.ProductID, name).First(&activeSchema).Error; err == nil {
+			prep.hasActivePrev = true
+			prep.activePrev = activeSchema
+			if activeOwn, err := ExtractOwnFilesFromSchema(&activeSchema); err == nil {
+				prep.breakingRules = DetectBreakingChanges(activeOwn, ownFiles)
+			}
+		}
+
+		var activeSchemas []models.ProtoSchema
+		_ = db.Where("product_id = ? AND is_active = true AND name != ?", in.ProductID, name).Find(&activeSchemas).Error
+		sNext := append(activeSchemas, schema)
+		sNextOps := preloadSchemaOpsMap(db, activeSchemas)
+		sNextOps[schema.ID] = preparedOps
+
+		if err := r.CompileTrialPool(sNext, sNextOps); err != nil {
+			return nil, err
+		}
+	}
+
+	return prep, nil
+}
+
 // UploadSchema 上传并持久化 .pb 描述集
 func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []models.ProtoOperation, int, error) {
 	name := strings.TrimSpace(in.Name)
@@ -1289,233 +1551,58 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 	shaBytes := sha256.Sum256(in.RawBytes)
 	fileSHA256 := hex.EncodeToString(shaBytes[:])
 
+	// 锁外预编译与试跑校验，避免持咨询锁期间执行 CPU 密集的 Proto 解析与反射校验
+	preSnapKey, preNextVer, err := schemaPoolSnapshotDigest(r.db, in.ProductID, name)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	prep, err := r.prepareUploadSchema(r.db, in, name, category, cleanFileName, fileSHA256, preNextVer)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
 	var schema models.ProtoSchema
 	var insertedOps []models.ProtoOperation
 	inheritedOpCount := 0
 	var observedBreaking *SchemaBreakingObservation
 
-	err := r.db.Transaction(func(tx *gorm.DB) error {
+	err = r.db.Transaction(func(tx *gorm.DB) error {
 		// 获取按 product_id 分片的 PostgreSQL 事务级咨询锁防并发竞争
-		lockKey := fmt.Sprintf("contract_proto_schema_registry:%d", in.ProductID)
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
-			return fmt.Errorf("获取描述集事务咨询锁失败: %w", err)
-		}
-
-		// 收集可用 BASE_LIB proto files
-		existingBaseProtos := r.fetchBaseLibProtoFiles(tx, in.ProductID, in.AutoActivate)
-		if !in.AutoActivate {
-			// 草稿模式允许借用未激活的最新 BASE_LIB
-			existingBaseProtos = r.fetchBaseLibProtoFiles(tx, in.ProductID, false)
-		}
-
-		fdsParsed, ownFiles, ops, protoFiles, externalImports, err := extractOperationsFromDescriptorWithOwn(
-			in.RawBytes,
-			category,
-			existingBaseProtos,
-			in.ExplicitOwnFiles,
-		)
-		if err != nil {
+		if err := productRegistryLock(tx, in.ProductID); err != nil {
 			return err
 		}
 
-		// 计算同产品同名自增版本号
-		var maxVer int
-		_ = tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND name = ?", in.ProductID, name).Select("COALESCE(MAX(version), 0)").Scan(&maxVer).Error
-		nextVer := maxVer + 1
-
-		// 静态合法性/外部依赖闭包预检
-		filesMap := make(map[string]*descriptorpb.FileDescriptorProto)
-		for _, f := range ownFiles {
-			filesMap[f.GetName()] = f
+		// 若持锁前同产品描述集发生并发变更，则在锁内重算一次确保线性一致性
+		curSnapKey, curNextVer, snapErr := schemaPoolSnapshotDigest(tx, in.ProductID, name)
+		if snapErr != nil {
+			return snapErr
 		}
-
-		// 仅从可用描述集中寻找当前 Schema 所需的外部依赖 (externalImports)
-		needed := make(map[string]struct{}, len(externalImports))
-		for _, ext := range externalImports {
-			if !strings.HasPrefix(ext, "google/protobuf/") {
-				needed[ext] = struct{}{}
+		if curSnapKey != preSnapKey {
+			prep, snapErr = r.prepareUploadSchema(tx, in, name, category, cleanFileName, fileSHA256, curNextVer)
+			if snapErr != nil {
+				return snapErr
 			}
 		}
 
-		if len(needed) > 0 {
-			var availSchemas []models.ProtoSchema
-			q := tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND is_active = true", in.ProductID)
-			if !in.AutoActivate {
-				q = tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND (is_active = true OR category = ?)", in.ProductID, models.ProtoCategoryBaseLib)
-			}
-			_ = q.Find(&availSchemas).Error
-
-			// 修复多跳外部传递依赖顺序问题 (e.g. A <- B <- C): 迭代收敛直至全部 needed 闭包解析完毕
-			for progress := true; progress; {
-				progress = false
-				for _, as := range availSchemas {
-					if len(as.DescriptorBytes) == 0 {
-						continue
-					}
-					var fds descriptorpb.FileDescriptorSet
-					if err := proto.Unmarshal(as.DescriptorBytes, &fds); err == nil {
-						for _, f := range fds.File {
-							if _, isNeeded := needed[f.GetName()]; isNeeded {
-								if _, ok := filesMap[f.GetName()]; !ok {
-									filesMap[f.GetName()] = f
-									progress = true
-									for _, dep := range f.Dependency {
-										if _, inMap := filesMap[dep]; !inMap && !strings.HasPrefix(dep, "google/protobuf/") {
-											needed[dep] = struct{}{}
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-
-			// 若允许自包含外部描述（如 Tier 2 ProtoSourceProvider 预供源的草稿模式），补全仍未命中的依赖描述符
-			if in.AllowSelfContainedExternal && fdsParsed != nil {
-				for progress := true; progress; {
-					progress = false
-					for _, f := range fdsParsed.File {
-						if _, isNeeded := needed[f.GetName()]; isNeeded {
-							if _, ok := filesMap[f.GetName()]; !ok {
-								filesMap[f.GetName()] = f
-								progress = true
-								for _, dep := range f.Dependency {
-									if _, inMap := filesMap[dep]; !inMap && !strings.HasPrefix(dep, "google/protobuf/") {
-										needed[dep] = struct{}{}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-
-		sortedFiles, missingImports, err := topologicalSortFiles(filesMap)
-		if err != nil {
-			return &SchemaBrokenDependentsError{BrokenDependents: []BrokenDependentItemDTO{{
-				SchemaName:    name,
-				Version:       nextVer,
-				MissingProtos: missingImports,
-				Reason:        fmt.Sprintf("缺失外部依赖: %v", missingImports),
-			}}}
-		}
-		if _, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles}); err != nil {
-			if len(protoFiles) > 1 {
-				if _, _, _, cErr := buildClosureRegistryForFiles(protoFiles, filesMap); cErr == nil {
-					err = nil
-				}
-			}
-			if err != nil {
-				return fmt.Errorf("静态构建描述集类型库失败: %w", err)
-			}
-		}
-
-		// 同产品同名新版本 DiffIgnorePaths 前向自动继承
-		prevIgnoreMap := make(map[string]datatypes.JSON)
-		if nextVer > 1 {
-			var prevSchema models.ProtoSchema
-			// 优先读取同名已生效版本，否则取最大历史版本
-			err := tx.Where("product_id = ? AND name = ? AND is_active = true", in.ProductID, name).First(&prevSchema).Error
-			if err != nil {
-				_ = tx.Where("product_id = ? AND name = ? AND version < ?", in.ProductID, name, nextVer).Order("version DESC").First(&prevSchema).Error
-			}
-			if prevSchema.ID > 0 {
-				var prevOps []models.ProtoOperation
-				_ = tx.Where("schema_id = ?", prevSchema.ID).Find(&prevOps).Error
-				for _, pop := range prevOps {
-					if len(pop.DiffIgnorePaths) > 0 && string(pop.DiffIgnorePaths) != "[]" {
-						prevIgnoreMap[pop.ServiceName+":"+pop.Operation] = pop.DiffIgnorePaths
-					}
-				}
-			}
-		}
-
-		protoFilesBytes, _ := json.Marshal(protoFiles)
-		extImportsBytes, _ := json.Marshal(externalImports)
-
-		// 计算导出的 ServiceCount
-		svcSet := make(map[string]struct{})
-		for _, op := range ops {
-			svcSet[op.ServiceName] = struct{}{}
-		}
-
-		sourceType := in.SourceType
-		if sourceType == "" {
-			sourceType = models.ProtoSourceUploadPB
-		}
-
-		schema = models.ProtoSchema{
-			ProductID:          in.ProductID,
-			Name:               name,
-			Version:            nextVer,
-			VersionTag:         in.VersionTag,
-			Category:           category,
-			SourceType:         sourceType,
-			GitRepoID:          in.GitRepoID,
-			SourceBundleID:     in.SourceBundleID,
-			SourceCommitSHA:    in.SourceCommitSHA,
-			SourceMRIID:        in.SourceMRIID,
-			CompileInputSHA256: in.CompileInputSHA256,
-			PublishRunID:       in.PublishRunID,
-			FileName:           cleanFileName,
-			FileSHA256:         fileSHA256,
-			FileSize:           len(in.RawBytes),
-			DescriptorBytes:    in.RawBytes,
-			IsActive:           false,
-			ProtoFileCount:     len(protoFiles),
-			ServiceCount:       len(svcSet),
-			OperationCount:     len(ops),
-			ProtoFiles:         datatypes.JSON(protoFilesBytes),
-			ExternalImports:    datatypes.JSON(extImportsBytes),
-			Description:        in.Description,
-			CreatedBy:          in.OperatorID,
-		}
+		schema = prep.schema
+		inheritedOpCount = prep.inheritedCount
 		if err := tx.Create(&schema).Error; err != nil {
 			return err
 		}
 
-		insertedOps = make([]models.ProtoOperation, len(ops))
-		for i, op := range ops {
-			op.ProductID = in.ProductID
-			op.SchemaID = schema.ID
-			op.IsActive = false
-			key := op.ServiceName + ":" + op.Operation
-			if inherited, ok := prevIgnoreMap[key]; ok {
-				op.DiffIgnorePaths = inherited
-				inheritedOpCount++
-			}
-			if err := tx.Create(&op).Error; err != nil {
+		insertedOps = make([]models.ProtoOperation, len(prep.ops))
+		copy(insertedOps, prep.ops)
+		for i := range insertedOps {
+			insertedOps[i].SchemaID = schema.ID
+		}
+		if len(insertedOps) > 0 {
+			if err := tx.CreateInBatches(&insertedOps, 200).Error; err != nil {
 				return err
 			}
-			insertedOps[i] = op
 		}
 
-		// 若指定自动激活，执行 CompileTrialPool 预演并切入生效池；破坏性变更仅作非阻断审计留痕
+		// 若指定自动激活，切入生效池；破坏性变更仅作非阻断审计留痕
 		if in.AutoActivate {
-			var activeSchema models.ProtoSchema
-			var hasActivePrev bool
-			var violations []BreakingRuleViolation
-			if err := tx.Where("product_id = ? AND name = ? AND is_active = true AND id != ?", in.ProductID, name, schema.ID).First(&activeSchema).Error; err == nil {
-				hasActivePrev = true
-				activeOwn, err := ExtractOwnFilesFromSchema(&activeSchema)
-				if err == nil {
-					violations = DetectBreakingChanges(activeOwn, ownFiles)
-				}
-			}
-
-			var activeSchemas []models.ProtoSchema
-			_ = tx.Where("product_id = ? AND is_active = true AND name != ?", in.ProductID, name).Find(&activeSchemas).Error
-			sNext := append(activeSchemas, schema)
-
-			sNextOps := make(map[uint64][]models.ProtoOperation)
-			sNextOps[schema.ID] = insertedOps
-
-			if err := r.CompileTrialPool(sNext, sNextOps); err != nil {
-				return err
-			}
-
 			// 停用同产品同名旧版本
 			_ = tx.Model(&models.ProtoSchema{}).Where("product_id = ? AND name = ? AND id != ?", in.ProductID, name, schema.ID).
 				Updates(map[string]interface{}{"is_active": false}).Error
@@ -1537,8 +1624,8 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 				insertedOps[i].IsActive = true
 			}
 
-			if hasActivePrev && len(violations) > 0 {
-				affected := FindAffectedDependentsForProduct(tx, in.ProductID, violations, r.compiledFilesForProduct(in.ProductID))
+			if prep.hasActivePrev && len(prep.breakingRules) > 0 {
+				affected := FindAffectedDependentsForProduct(tx, in.ProductID, prep.breakingRules, r.compiledFilesForProduct(in.ProductID))
 				auditSource := models.BreakingSourceAutoActivate
 				var pubRunID *uint64
 				var triggeredBy string
@@ -1556,9 +1643,10 @@ func (r *Registry) UploadSchema(in UploadSchemaInput) (*models.ProtoSchema, []mo
 						}
 					}
 				}
+				activePrev := prep.activePrev
 				obs, obsErr := persistBreakingChangeObservation(
 					tx, auditSource, pubRunID, triggeredBy, metaPtr,
-					&activeSchema, &schema, violations, affected,
+					&activePrev, &schema, prep.breakingRules, affected,
 				)
 				if obsErr != nil {
 					return obsErr
@@ -1635,15 +1723,20 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 		return nil, 0, errors.New("单次批量激活不能超过 100 个描述集")
 	}
 
+	expectedProductID, err := lookupSchemaProductID(r.db, schemaIDs[0])
+	if err != nil {
+		return nil, 0, err
+	}
+
 	var activatedSchemas []models.ProtoSchema
 	var totalActiveOps int
 	var observations []SchemaBreakingObservation
 	var batchProductID uint
 
-	err := r.db.Transaction(func(tx *gorm.DB) error {
-		// 咨询锁防并发竞争
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('contract_proto_schema_registry'))").Error; err != nil {
-			return fmt.Errorf("获取描述集事务咨询锁失败: %w", err)
+	err = r.db.Transaction(func(tx *gorm.DB) error {
+		// 按 product_id 分片的咨询锁防并发竞争
+		if err := productRegistryLock(tx, expectedProductID); err != nil {
+			return err
 		}
 
 		var targets []models.ProtoSchema
@@ -1655,6 +1748,9 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 		}
 
 		batchProductID = targets[0].ProductID
+		if batchProductID != expectedProductID {
+			return errors.New("描述集所属产品域发生并发变更，请重试")
+		}
 		for _, t := range targets {
 			if t.ProductID != batchProductID {
 				return errors.New("同一批次激活请求中的描述集必须属于同一产品域")
@@ -1731,12 +1827,7 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 			return sNext[i].ID < sNext[j].ID
 		})
 
-		sNextOps := make(map[uint64][]models.ProtoOperation)
-		for _, s := range sNext {
-			var ops []models.ProtoOperation
-			_ = tx.Where("schema_id = ?", s.ID).Find(&ops).Error
-			sNextOps[s.ID] = ops
-		}
+		sNextOps := preloadSchemaOpsMap(tx, sNext)
 
 		// 执行试编译演练门禁
 		if err := r.CompileTrialPool(sNext, sNextOps); err != nil {
@@ -1830,13 +1921,18 @@ func (r *Registry) BatchActivate(schemaIDs []uint64, opts ...BatchActivateOption
 
 // DeactivateSchemaVersion 停用指定已生效描述集 (带反向依赖 CompileTrialPool 保护)
 func (r *Registry) DeactivateSchemaVersion(schemaID uint64) (*models.ProtoSchema, int, error) {
+	expectedProductID, err := lookupSchemaProductID(r.db, schemaID)
+	if err != nil {
+		return nil, 0, err
+	}
+
 	var target models.ProtoSchema
 	var deactivatedOps int
 
-	err := r.db.Transaction(func(tx *gorm.DB) error {
-		// 咨询锁防并发竞争
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('contract_proto_schema_registry'))").Error; err != nil {
-			return fmt.Errorf("获取描述集事务咨询锁失败: %w", err)
+	err = r.db.Transaction(func(tx *gorm.DB) error {
+		// 按 product_id 分片的咨询锁防并发竞争
+		if err := productRegistryLock(tx, expectedProductID); err != nil {
+			return err
 		}
 
 		if err := tx.First(&target, schemaID).Error; err != nil {
@@ -1844,6 +1940,9 @@ func (r *Registry) DeactivateSchemaVersion(schemaID uint64) (*models.ProtoSchema
 				return ErrSchemaNotFound
 			}
 			return err
+		}
+		if target.ProductID != expectedProductID {
+			return errors.New("描述集所属产品域发生并发变更，请重试")
 		}
 		if !target.IsActive {
 			return errors.New("该描述集版本本来未生效")
@@ -1853,12 +1952,7 @@ func (r *Registry) DeactivateSchemaVersion(schemaID uint64) (*models.ProtoSchema
 		var currentActive []models.ProtoSchema
 		_ = tx.Where("product_id = ? AND is_active = true AND id != ?", target.ProductID, schemaID).Find(&currentActive).Error
 
-		sNextOps := make(map[uint64][]models.ProtoOperation)
-		for _, s := range currentActive {
-			var ops []models.ProtoOperation
-			_ = tx.Where("schema_id = ?", s.ID).Find(&ops).Error
-			sNextOps[s.ID] = ops
-		}
+		sNextOps := preloadSchemaOpsMap(tx, currentActive)
 
 		// 对 S_next 进行预编译校验反向依赖
 		if err := r.CompileTrialPool(currentActive, sNextOps); err != nil {
@@ -1891,10 +1985,15 @@ func (r *Registry) DeactivateSchemaVersion(schemaID uint64) (*models.ProtoSchema
 
 // DeleteSchemaVersion 删除未生效的描述集版本
 func (r *Registry) DeleteSchemaVersion(schemaID uint64) (*models.ProtoSchema, error) {
+	expectedProductID, err := lookupSchemaProductID(r.db, schemaID)
+	if err != nil {
+		return nil, err
+	}
+
 	var schema models.ProtoSchema
-	err := r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('contract_proto_schema_registry'))").Error; err != nil {
-			return fmt.Errorf("获取描述集事务咨询锁失败: %w", err)
+	err = r.db.Transaction(func(tx *gorm.DB) error {
+		if err := productRegistryLock(tx, expectedProductID); err != nil {
+			return err
 		}
 
 		if err := tx.First(&schema, schemaID).Error; err != nil {
@@ -1902,6 +2001,9 @@ func (r *Registry) DeleteSchemaVersion(schemaID uint64) (*models.ProtoSchema, er
 				return ErrSchemaNotFound
 			}
 			return err
+		}
+		if schema.ProductID != expectedProductID {
+			return errors.New("描述集所属产品域发生并发变更，请重试")
 		}
 
 		if schema.IsActive {

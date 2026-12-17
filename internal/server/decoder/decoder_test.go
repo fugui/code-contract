@@ -1642,3 +1642,94 @@ func TestDecoderRegistry_ProductIsolation(t *testing.T) {
 		t.Fatalf("产品 0 池不应泄露产品 A/B 的 Schema: %+v", op0)
 	}
 }
+
+func TestRegistry_PerProductAdvisoryLocksAndPrecompile(t *testing.T) {
+	db := setupIsolatedDecoderDB(t)
+	treeA, verA := testutil.SeedDefaultPool(t, db, "LOCK_A")
+	treeB, verB := testutil.SeedDefaultPool(t, db, "LOCK_B")
+
+	pbA := buildTestOrderDescriptorBytes(t, "lock.a.v1", "OrderServiceA", "GetOrderA", false)
+	pbB := buildTestOrderDescriptorBytes(t, "lock.b.v1", "OrderServiceB", "GetOrderB", true)
+
+	// 1. AutoActivate 上传（走锁外预编译 + 锁内批量插入 + 快路径）
+	var scA *models.ProtoSchema
+	if err := models.WithPool(db, treeA.Product.ID, verA.ID, func(tx *gorm.DB) error {
+		txReg, err := NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		var ops []models.ProtoOperation
+		scA, ops, _, err = txReg.UploadSchema(UploadSchemaInput{
+			ProductID:    treeA.Product.ID,
+			Name:         "lock-svc-a",
+			Category:     models.ProtoCategoryBusiness,
+			SourceType:   models.ProtoSourceGitPipeline,
+			FileName:     "lock-a.pb",
+			RawBytes:     pbA,
+			AutoActivate: true,
+		})
+		if err != nil {
+			return err
+		}
+		if !scA.IsActive || len(ops) != 1 || !ops[0].IsActive {
+			return errors.New("AutoActivate 后 Schema 与 Operation 均应处于生效态")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("产品 A UploadSchema 失败: %v", err)
+	}
+
+	// 2. 草稿上传 + BatchActivate + DeactivateSchemaVersion + DeleteSchemaVersion（per-product 锁）
+	var draftB, activeB *models.ProtoSchema
+	if err := models.WithPool(db, treeB.Product.ID, verB.ID, func(tx *gorm.DB) error {
+		txReg, err := NewRegistry(tx)
+		if err != nil {
+			return err
+		}
+		draftB, _, _, err = txReg.UploadSchema(UploadSchemaInput{
+			ProductID:    treeB.Product.ID,
+			Name:         "lock-svc-b",
+			Category:     models.ProtoCategoryBusiness,
+			SourceType:   models.ProtoSourceGitPipeline,
+			FileName:     "lock-b.pb",
+			RawBytes:     pbB,
+			AutoActivate: false,
+		})
+		if err != nil {
+			return err
+		}
+		activated, totalOps, err := txReg.BatchActivate([]uint64{draftB.ID})
+		if err != nil {
+			return err
+		}
+		if len(activated) != 1 || totalOps != 1 || !activated[0].IsActive {
+			return errors.New("BatchActivate 结果不符合预期")
+		}
+		activeB = &activated[0]
+
+		deactivated, deactCount, err := txReg.DeactivateSchemaVersion(activeB.ID)
+		if err != nil {
+			return err
+		}
+		if deactivated.IsActive || deactCount != 1 {
+			return errors.New("DeactivateSchemaVersion 结果不符合预期")
+		}
+
+		deleted, err := txReg.DeleteSchemaVersion(activeB.ID)
+		if err != nil {
+			return err
+		}
+		if deleted.ID != activeB.ID {
+			return errors.New("DeleteSchemaVersion 返回 ID 不匹配")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("产品 B 生命周期操作失败: %v", err)
+	}
+
+	// 确认产品 A 仍保持激活态且未受产品 B 操作影响
+	var checkA models.ProtoSchema
+	if err := db.First(&checkA, scA.ID).Error; err != nil || !checkA.IsActive {
+		t.Fatalf("产品 A 描述集应保持激活: err=%v active=%v", err, checkA.IsActive)
+	}
+}

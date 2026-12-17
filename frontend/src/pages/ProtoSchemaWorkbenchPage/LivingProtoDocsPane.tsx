@@ -228,9 +228,13 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
   selectedServiceRef.current = selectedService;
   const selectedSchemaIdRef = useRef<number | string>(selectedSchemaId);
   selectedSchemaIdRef.current = selectedSchemaId;
+  const isComposingRef = useRef(false);
 
-  // 搜索防抖（清空立即生效，非空延迟 300ms）
+  // 搜索防抖（清空立即生效，非空延迟 350ms，IME 组合输入期间不触发）
   useEffect(() => {
+    if (isComposingRef.current) {
+      return;
+    }
     const trimmed = searchInput.trim();
     if (!trimmed) {
       setDebouncedSearch('');
@@ -238,7 +242,7 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
     }
     const timer = setTimeout(() => {
       setDebouncedSearch(trimmed);
-    }, 300);
+    }, 350);
     return () => {
       clearTimeout(timer);
     };
@@ -683,6 +687,13 @@ export const LivingProtoDocsPane: React.FC<LivingProtoDocsPaneProps> = ({
               className="pdoc-tree-search"
               placeholder="搜索服务、方法、注释、@error_code..."
               value={searchInput}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                isComposingRef.current = false;
+                setSearchInput(e.currentTarget.value);
+              }}
               onChange={(e) => setSearchInput(e.target.value)}
             />
           </div>

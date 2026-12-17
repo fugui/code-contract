@@ -1,6 +1,7 @@
 package models
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -107,13 +108,24 @@ func PoolID(db *gorm.DB) uint {
 // WithPool 以版本全局主键约束所有契约表和从表，包括原生 SQL、子查询和关联加载。
 // SET LOCAL 只在本次事务有效。禁止嵌套切到别的池或将事务交给异步任务。
 func WithPool(db *gorm.DB, pid, vid uint, fn func(*gorm.DB) error) error {
+	return WithPoolTx(db, pid, vid, nil, fn)
+}
+
+// WithPoolSnapshot 在 REPEATABLE READ MVCC 快照隔离下进入契约池，保证多条查询同属一个已提交版本快照且不持有行锁。
+func WithPoolSnapshot(db *gorm.DB, pid, vid uint, fn func(*gorm.DB) error) error {
+	return WithPoolTx(db, pid, vid, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, fn)
+}
+
+// WithPoolTx 支持指定事务隔离选项进入版本契约池。
+func WithPoolTx(db *gorm.DB, pid, vid uint, opts *sql.TxOptions, fn func(*gorm.DB) error) error {
 	if pid == 0 || vid == 0 {
 		return ErrInvalidVersion
 	}
-	if outer := PoolID(db); outer != 0 && outer != vid {
+	outer := PoolID(db)
+	if outer != 0 && outer != vid {
 		return ErrVersionConflict
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
+	run := func(tx *gorm.DB) error {
 		var id uint
 		if err := tx.Model(&ProductVersion{}).Where("product_id=? AND id=?", pid, vid).Pluck("id", &id).Error; err != nil {
 			return err
@@ -121,14 +133,19 @@ func WithPool(db *gorm.DB, pid, vid uint, fn func(*gorm.DB) error) error {
 		if id == 0 {
 			return gorm.ErrRecordNotFound
 		}
-		if PoolID(db) == 0 {
+		if outer == 0 {
 			// 任一视图缺失都必须阻断，否则 search_path 会继续命中全局表。
 			var names []string
 			for _, view := range poolViews() {
 				names = append(names, "contract_"+view.name)
 			}
 			var valid bool
-			if err := tx.Raw("SELECT count(*)=? AND has_schema_privilege('contract_pool','USAGE') FROM pg_views WHERE schemaname='contract_pool' AND viewname IN ?", len(names), names).Scan(&valid).Error; err != nil {
+			if err := tx.Raw(`
+				SELECT count(*)=? AND has_schema_privilege('contract_pool','USAGE')
+				FROM pg_class c
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = 'contract_pool' AND c.relkind = 'v' AND c.relname IN ?`,
+				len(names), names).Scan(&valid).Error; err != nil {
 				return err
 			}
 			if !valid {
@@ -142,7 +159,11 @@ func WithPool(db *gorm.DB, pid, vid uint, fn func(*gorm.DB) error) error {
 			}
 		}
 		return fn(tx.Set(scopeKey, vid).Session(&gorm.Session{}))
-	})
+	}
+	if outer == 0 && opts != nil {
+		return db.Transaction(run, opts)
+	}
+	return db.Transaction(run)
 }
 
 type poolView struct{ name, condition string }
@@ -207,8 +228,11 @@ func (m *ProtoGovernanceConfig) BeforeCreate(tx *gorm.DB) error {
 }
 func (m *ProtoSchema) BeforeCreate(tx *gorm.DB) error    { return inheritVersion(tx, &m.VersionID) }
 func (m *ProtoOperation) BeforeCreate(tx *gorm.DB) error { return inheritVersion(tx, &m.VersionID) }
-func (m *ProtoDocSymbol) BeforeCreate(tx *gorm.DB) error { return inheritVersion(tx, &m.VersionID) }
-func (m *ProtoSyncJob) BeforeCreate(tx *gorm.DB) error   { return inheritVersion(tx, &m.VersionID) }
+func (m *ProtoDocSymbol) BeforeCreate(tx *gorm.DB) error {
+	m.EnsureSearchText()
+	return inheritVersion(tx, &m.VersionID)
+}
+func (m *ProtoSyncJob) BeforeCreate(tx *gorm.DB) error { return inheritVersion(tx, &m.VersionID) }
 func (m *ProtoPoolReconcileRun) BeforeCreate(tx *gorm.DB) error {
 	return inheritVersion(tx, &m.VersionID)
 }

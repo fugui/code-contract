@@ -251,11 +251,15 @@ func poolScopeMiddleware(c *gin.Context) {
 	writer := &poolResponse{ResponseWriter: c.Writer, code: 200}
 	var afterCommitHooks []func()
 	rollback := errors.New("请求未通过校验")
-	err = models.WithPool(db, pid, v.ID, func(tx *gorm.DB) error {
+	withPool := models.WithPool
+	if c.Request.Method == http.MethodGet {
+		withPool = models.WithPoolSnapshot
+	}
+	err = withPool(db, pid, v.ID, func(tx *gorm.DB) error {
 		if c.Request.Method == http.MethodGet {
-			// 发布切换在多次读取之间不能插入，确保正文、方法和索引始终属于同一指纹。
+			// REPEATABLE READ 快照下首条查询即确立一致性读视图，无需 FOR SHARE 行锁。
 			var snapshot models.ProductVersion
-			if err := tx.Raw("SELECT id,product_id,active_fingerprint,published_at FROM contract_product_versions WHERE id=? AND product_id=? FOR SHARE", v.ID, pid).Take(&snapshot).Error; err != nil {
+			if err := tx.Raw("SELECT id,product_id,active_fingerprint,published_at FROM contract_product_versions WHERE id=? AND product_id=?", v.ID, pid).Take(&snapshot).Error; err != nil {
 				return err
 			}
 			if strings.HasPrefix(path, "proto-files") || strings.HasPrefix(path, "proto-schemas") || strings.HasPrefix(path, "proto-doc") {

@@ -195,6 +195,7 @@ type goldenSuiteItemRow struct {
 	ItemID       uint64 `gorm:"column:item_id"`
 	OrderNo      int    `gorm:"column:order_no"`
 	ItemName     string `gorm:"column:item_name"`
+	Operation    string `gorm:"column:operation"`
 	RawReqPacket []byte `gorm:"column:raw_req_packet"`
 	RawRspPacket []byte `gorm:"column:raw_rsp_packet"`
 }
@@ -216,13 +217,13 @@ func MatchGoldenSamplesForProduct(
 	reqDesc, rspDesc protoreflect.MessageDescriptor,
 ) []GoldenSampleDTO {
 	out := make([]GoldenSampleDTO, 0)
-	if db == nil || serviceName == "" || operation == "" {
+	if db == nil || serviceName == "" || operation == "" || dbCtxErr(db) != nil {
 		return out
 	}
 
 	var rows []goldenSuiteItemRow
 	err := db.Table("contract_golden_suite_items AS i").
-		Select("s.id AS suite_id, s.code AS suite_code, s.name AS suite_name, i.id AS item_id, i.order_no, i.name AS item_name, i.raw_req_packet, i.raw_rsp_packet").
+		Select("s.id AS suite_id, s.code AS suite_code, s.name AS suite_name, i.id AS item_id, i.order_no, i.name AS item_name, i.operation, i.raw_req_packet, i.raw_rsp_packet").
 		Joins("JOIN contract_golden_suites AS s ON s.id = i.suite_id").
 		Where("s.product_id = ? AND s.status = ? AND i.service_name = ? AND i.operation = ?", productID, models.GoldenSuiteStatusActive, serviceName, operation).
 		Order("s.id DESC, i.order_no ASC, i.id ASC").
@@ -233,35 +234,82 @@ func MatchGoldenSamplesForProduct(
 	}
 
 	for _, row := range rows {
-		dto := GoldenSampleDTO{
-			SuiteID:   row.SuiteID,
-			SuiteCode: row.SuiteCode,
-			SuiteName: row.SuiteName,
-			ItemID:    row.ItemID,
-			OrderNo:   row.OrderNo,
-			Remark:    row.ItemName,
-		}
-
-		reqPayload := extractCrosPayloadBytes(row.RawReqPacket, false)
-		rspPayload := extractCrosPayloadBytes(row.RawRspPacket, true)
-
-		reqJSON, reqOK := decodeProtoBytesToJSON(reqPayload, reqDesc)
-		rspJSON, rspOK := decodeProtoBytesToJSON(rspPayload, rspDesc)
-
-		switch {
-		case reqDesc == nil && rspDesc == nil:
-			dto.DecodeStatus = "NO_SCHEMA"
-		case reqOK || rspOK:
-			dto.DecodeStatus = "DECODED_JSON"
-			dto.ReqJSON = reqJSON
-			dto.RspJSON = rspJSON
-		default:
-			dto.DecodeStatus = "DECODE_ERROR"
-		}
-		out = append(out, dto)
+		out = append(out, decodeGoldenSampleRow(row, reqDesc, rspDesc))
 	}
 
 	return out
+}
+
+// MatchGoldenSamplesForService 按服务批量一次查询并按 operation 分组解码 ACTIVE 黄金测试集样本（消除 N+1）。
+func MatchGoldenSamplesForService(
+	db *gorm.DB,
+	productID uint,
+	serviceName string,
+	descsByOp map[string][2]protoreflect.MessageDescriptor,
+) (map[string][]GoldenSampleDTO, error) {
+	out := make(map[string][]GoldenSampleDTO)
+	if db == nil || serviceName == "" {
+		return out, nil
+	}
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
+	}
+
+	var rows []goldenSuiteItemRow
+	err := db.Raw(`
+		SELECT suite_id, suite_code, suite_name, item_id, order_no, item_name, operation, raw_req_packet, raw_rsp_packet
+		FROM (
+			SELECT s.id AS suite_id, s.code AS suite_code, s.name AS suite_name,
+			       i.id AS item_id, i.order_no, i.name AS item_name, i.operation,
+			       i.raw_req_packet, i.raw_rsp_packet,
+			       ROW_NUMBER() OVER (PARTITION BY i.operation ORDER BY s.id DESC, i.order_no ASC, i.id ASC) AS rn
+			FROM contract_golden_suite_items AS i
+			JOIN contract_golden_suites AS s ON s.id = i.suite_id
+			WHERE s.product_id = ? AND s.status = ? AND i.service_name = ?
+		) ranked
+		WHERE rn <= 5
+		ORDER BY operation ASC, rn ASC
+	`, productID, models.GoldenSuiteStatusActive, serviceName).Scan(&rows).Error
+	if err != nil {
+		if isCtxErr(err) {
+			return nil, err
+		}
+		return out, nil
+	}
+	for _, row := range rows {
+		pair := descsByOp[row.Operation]
+		out[row.Operation] = append(out[row.Operation], decodeGoldenSampleRow(row, pair[0], pair[1]))
+	}
+	return out, nil
+}
+
+func decodeGoldenSampleRow(row goldenSuiteItemRow, reqDesc, rspDesc protoreflect.MessageDescriptor) GoldenSampleDTO {
+	dto := GoldenSampleDTO{
+		SuiteID:   row.SuiteID,
+		SuiteCode: row.SuiteCode,
+		SuiteName: row.SuiteName,
+		ItemID:    row.ItemID,
+		OrderNo:   row.OrderNo,
+		Remark:    row.ItemName,
+	}
+
+	reqPayload := extractCrosPayloadBytes(row.RawReqPacket, false)
+	rspPayload := extractCrosPayloadBytes(row.RawRspPacket, true)
+
+	reqJSON, reqOK := decodeProtoBytesToJSON(reqPayload, reqDesc)
+	rspJSON, rspOK := decodeProtoBytesToJSON(rspPayload, rspDesc)
+
+	switch {
+	case reqDesc == nil && rspDesc == nil:
+		dto.DecodeStatus = "NO_SCHEMA"
+	case reqOK || rspOK:
+		dto.DecodeStatus = "DECODED_JSON"
+		dto.ReqJSON = reqJSON
+		dto.RspJSON = rspJSON
+	default:
+		dto.DecodeStatus = "DECODE_ERROR"
+	}
+	return dto
 }
 
 func extractCrosPayloadBytes(raw []byte, allowMultiSeg bool) []byte {

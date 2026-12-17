@@ -22,6 +22,7 @@ import (
 
 const (
 	docTreeCacheTTL      = 5 * time.Minute
+	archIndexCacheTTL    = 30 * time.Second
 	maxDocTreeCachePerDB = 128
 )
 
@@ -64,6 +65,17 @@ type activeFilesRow struct {
 	UpdatedAt  time.Time `gorm:"column:updated_at"`
 }
 
+type archIndexCacheKey struct {
+	dbPtr            uintptr
+	productID        uint
+	loadProcAndOwner bool
+}
+
+type cachedArchIndex struct {
+	Index     *protodocArchIndex
+	ExpiresAt time.Time
+}
+
 var (
 	docTreeMu    sync.RWMutex
 	docTreeCache = make(map[docTreeCacheKey]*CachedDocTree)
@@ -74,6 +86,9 @@ var (
 
 	emptySymMu    sync.RWMutex
 	emptySymCache = make(map[dbProductCacheKey]map[uint64]string)
+
+	archIndexMu    sync.RWMutex
+	archIndexCache = make(map[archIndexCacheKey]*cachedArchIndex)
 )
 
 func dbCacheKey(db *gorm.DB) uintptr {
@@ -415,6 +430,10 @@ func InvalidateDocCache(dbs ...*gorm.DB) {
 		emptySymMu.Lock()
 		emptySymCache = make(map[dbProductCacheKey]map[uint64]string)
 		emptySymMu.Unlock()
+
+		archIndexMu.Lock()
+		archIndexCache = make(map[archIndexCacheKey]*cachedArchIndex)
+		archIndexMu.Unlock()
 		return
 	}
 
@@ -441,6 +460,14 @@ func InvalidateDocCache(dbs ...*gorm.DB) {
 		}
 	}
 	emptySymMu.Unlock()
+
+	archIndexMu.Lock()
+	for k := range archIndexCache {
+		if _, hit := targets[k.dbPtr]; hit {
+			delete(archIndexCache, k)
+		}
+	}
+	archIndexMu.Unlock()
 }
 
 // InvalidateDocCacheForProduct 仅清除指定产品域的活体文档目录树、活跃描述集与空符号缓存，实现跨产品缓存隔离。
@@ -466,4 +493,55 @@ func InvalidateDocCacheForProduct(db *gorm.DB, productID uint) {
 	emptySymMu.Lock()
 	delete(emptySymCache, bk)
 	emptySymMu.Unlock()
+
+	InvalidateArchIndexCacheForProduct(db, productID)
+}
+
+// InvalidateArchIndexCacheForProduct 仅清除指定产品域的架构元素/进程绑定缓存。
+func InvalidateArchIndexCacheForProduct(db *gorm.DB, productID uint) {
+	if db == nil {
+		return
+	}
+	dbPtr := dbCacheKey(db)
+	archIndexMu.Lock()
+	delete(archIndexCache, archIndexCacheKey{dbPtr: dbPtr, productID: productID, loadProcAndOwner: false})
+	delete(archIndexCache, archIndexCacheKey{dbPtr: dbPtr, productID: productID, loadProcAndOwner: true})
+	archIndexMu.Unlock()
+}
+
+// getCachedProtodocArchIndex 按产品维度缓存架构索引（TTL 30s），避免重复全表扫描。
+func getCachedProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) (*protodocArchIndex, error) {
+	if db == nil {
+		return &protodocArchIndex{
+			elemByID:     make(map[uint]models.PlatformArchElement),
+			profByElemID: make(map[uint]models.ArchProfile),
+			procCodeByEl: make(map[uint]string),
+			ownerNameByU: make(map[uint]string),
+		}, nil
+	}
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
+	}
+	dbPtr := dbCacheKey(db)
+	key := archIndexCacheKey{dbPtr: dbPtr, productID: productID, loadProcAndOwner: loadProcAndOwner}
+	now := time.Now()
+
+	archIndexMu.RLock()
+	if entry, ok := archIndexCache[key]; ok && now.Before(entry.ExpiresAt) && entry.Index != nil {
+		archIndexMu.RUnlock()
+		return entry.Index, nil
+	}
+	archIndexMu.RUnlock()
+
+	idx, loadErr := loadProtodocArchIndex(db, productID, loadProcAndOwner)
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	archIndexMu.Lock()
+	archIndexCache[key] = &cachedArchIndex{
+		Index:     idx,
+		ExpiresAt: time.Now().Add(archIndexCacheTTL),
+	}
+	archIndexMu.Unlock()
+	return idx, nil
 }

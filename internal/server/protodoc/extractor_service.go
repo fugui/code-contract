@@ -1,6 +1,7 @@
 package protodoc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,17 @@ import (
 	"gorm.io/gorm"
 )
 
+func dbCtxErr(db *gorm.DB) error {
+	if db == nil || db.Statement == nil || db.Statement.Context == nil {
+		return nil
+	}
+	return db.Statement.Context.Err()
+}
+
+func isCtxErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // LoadExtraActiveFiles 加载除指定 Schema 外的其余活跃 ProtoSchema 描述集以辅助跨文件类型解析（默认 product_id=0）
 func LoadExtraActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry.Files {
 	return loadCachedActiveFiles(db, excludeSchemaID, 0)
@@ -33,8 +45,14 @@ func RebuildForSchema(db *gorm.DB, schema *models.ProtoSchema, extraFiles ...*pr
 	if db == nil || schema == nil || schema.ID == 0 {
 		return 0, errors.New("db 或 schema 无效，无法重建文档符号")
 	}
+	if err := dbCtxErr(db); err != nil {
+		return 0, err
+	}
 	if len(extraFiles) == 0 {
 		extraFiles = LoadExtraActiveFilesForProduct(db, schema.ProductID, schema.ID)
+		if err := dbCtxErr(db); err != nil {
+			return 0, err
+		}
 	}
 
 	symbols, _, err := ExtractSymbols(schema, extraFiles...)
@@ -65,7 +83,7 @@ func RebuildForSchema(db *gorm.DB, schema *models.ProtoSchema, extraFiles ...*pr
 
 // EnsureSymbolsForSchema 惰性补建尚未建立文档符号的存量 Schema
 func EnsureSymbolsForSchema(db *gorm.DB, schema *models.ProtoSchema) {
-	if db == nil || schema == nil || schema.ID == 0 || len(schema.DescriptorBytes) == 0 {
+	if db == nil || schema == nil || schema.ID == 0 || len(schema.DescriptorBytes) == 0 || dbCtxErr(db) != nil {
 		return
 	}
 	var cnt int64
@@ -89,7 +107,7 @@ type protodocArchIndex struct {
 	ownerNameByU map[uint]string
 }
 
-func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) *protodocArchIndex {
+func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) (*protodocArchIndex, error) {
 	idx := &protodocArchIndex{
 		elemByID:     make(map[uint]models.PlatformArchElement),
 		profByElemID: make(map[uint]models.ArchProfile),
@@ -97,15 +115,25 @@ func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) *
 		ownerNameByU: make(map[uint]string),
 	}
 	if db == nil {
-		return idx
+		return idx, nil
+	}
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
 	}
 	var elems []models.PlatformArchElement
 	if productID > 0 {
-		if loaded, err := models.LoadProductArchElements(db, productID); err == nil {
+		loaded, err := models.LoadProductArchElements(db, productID)
+		if err != nil {
+			if isCtxErr(err) {
+				return nil, err
+			}
+		} else {
 			elems = loaded
 		}
 	} else {
-		_ = db.Order("id ASC").Find(&elems).Error
+		if err := db.Order("id ASC").Find(&elems).Error; err != nil && isCtxErr(err) {
+			return nil, err
+		}
 	}
 	ownerIDSet := make(map[uint]struct{})
 	for _, el := range elems {
@@ -114,18 +142,28 @@ func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) *
 			ownerIDSet[*el.OwnerID] = struct{}{}
 		}
 	}
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
+	}
 	var profs []models.ArchProfile
 	pq := db.Model(&models.ArchProfile{})
 	if productID > 0 {
 		pq = pq.Where("product_id = ?", productID)
 	}
-	if err := pq.Find(&profs).Error; err == nil {
+	if err := pq.Find(&profs).Error; err != nil {
+		if isCtxErr(err) {
+			return nil, err
+		}
+	} else {
 		for _, p := range profs {
 			idx.profByElemID[p.ArchElementID] = p
 		}
 	}
 	if !loadProcAndOwner {
-		return idx
+		return idx, nil
+	}
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
 	}
 
 	var bindings []models.ModuleProcessBinding
@@ -133,7 +171,11 @@ func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) *
 	if productID > 0 {
 		bq = bq.Where("product_id = ?", productID)
 	}
-	if err := bq.Order("id ASC").Find(&bindings).Error; err == nil && len(bindings) > 0 {
+	if err := bq.Order("id ASC").Find(&bindings).Error; err != nil {
+		if isCtxErr(err) {
+			return nil, err
+		}
+	} else if len(bindings) > 0 {
 		apIDs := make([]uint64, 0, len(bindings))
 		seenAP := make(map[uint64]struct{})
 		for _, b := range bindings {
@@ -143,7 +185,11 @@ func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) *
 			}
 		}
 		var aps []models.ArchProcess
-		if err := db.Select("id", "code").Where("id IN ?", apIDs).Find(&aps).Error; err == nil {
+		if err := db.Select("id", "code").Where("id IN ?", apIDs).Find(&aps).Error; err != nil {
+			if isCtxErr(err) {
+				return nil, err
+			}
+		} else {
 			apCode := make(map[uint64]string, len(aps))
 			for _, ap := range aps {
 				apCode[ap.ID] = ap.Code
@@ -156,12 +202,19 @@ func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) *
 		}
 	}
 	if len(ownerIDSet) > 0 {
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		uIDs := make([]uint, 0, len(ownerIDSet))
 		for id := range ownerIDSet {
 			uIDs = append(uIDs, id)
 		}
 		var users []models.User
-		if err := db.Select("id", "name", "username").Where("id IN ?", uIDs).Find(&users).Error; err == nil {
+		if err := db.Select("id", "name", "username").Where("id IN ?", uIDs).Find(&users).Error; err != nil {
+			if isCtxErr(err) {
+				return nil, err
+			}
+		} else {
 			for _, u := range users {
 				if u.Name != "" {
 					idx.ownerNameByU[u.ID] = u.Name
@@ -171,7 +224,7 @@ func loadProtodocArchIndex(db *gorm.DB, productID uint, loadProcAndOwner bool) *
 			}
 		}
 	}
-	return idx
+	return idx, nil
 }
 
 func (idx *protodocArchIndex) subsystemOf(elemID uint) (uint64, string) {
@@ -222,20 +275,30 @@ func (idx *protodocArchIndex) moduleMeta(elemID uint) (code, name string, subID 
 	return
 }
 
-func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[string]struct{}) map[string]serviceSubsystemInfo {
+func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[string]struct{}) (map[string]serviceSubsystemInfo, error) {
 	out := make(map[string]serviceSubsystemInfo)
 	if db == nil || len(svcNamesSet) == 0 {
-		return out
+		return out, nil
+	}
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
 	}
 
-	idx := loadProtodocArchIndex(db, productID, false)
+	idx, err := getCachedProtodocArchIndex(db, productID, false)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1. 先按 ModuleService.service_name 与 proto_service_name 认领记录解析子系统归属
 	var modSvcs []models.ModuleService
 	msQ := db.Select("id, service_name, proto_service_name, module_element_id").
 		Where("product_id = ? AND module_element_id IS NOT NULL", productID).
 		Order("id ASC")
-	if err := msQ.Find(&modSvcs).Error; err == nil {
+	if err := msQ.Find(&modSvcs).Error; err != nil {
+		if isCtxErr(err) {
+			return nil, err
+		}
+	} else {
 		for _, ms := range modSvcs {
 			if ms.ModuleElementID == nil || *ms.ModuleElementID == 0 {
 				continue
@@ -271,12 +334,20 @@ func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[str
 		}
 	}
 
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
+	}
+
 	// 2. 再补充 ServiceContract 定义方的子系统归属
 	var contracts []models.ServiceContract
 	if err := db.Select("id, service_name, definer_element_id").
 		Where("product_id = ?", productID).
 		Order("id ASC").
-		Find(&contracts).Error; err == nil {
+		Find(&contracts).Error; err != nil {
+		if isCtxErr(err) {
+			return nil, err
+		}
+	} else {
 		for _, sc := range contracts {
 			if _, needed := svcNamesSet[sc.ServiceName]; !needed {
 				continue
@@ -305,20 +376,27 @@ func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[str
 		}
 	}
 	if len(missingNames) > 0 {
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		type svcFileRow struct {
 			ServiceName string
 			SchemaID    uint64
 			ProtoFile   string
 		}
 		var rows []svcFileRow
-		_ = db.Model(&models.ProtoDocSymbol{}).
+		if err := db.Model(&models.ProtoDocSymbol{}).
 			Select("full_name AS service_name, schema_id, proto_file").
 			Where("symbol_kind = ? AND full_name IN ?", models.DocSymbolService, missingNames).
-			Find(&rows).Error
+			Find(&rows).Error; err != nil && isCtxErr(err) {
+			return nil, err
+		}
 		var ops []models.ProtoOperation
-		_ = db.Select("service_name, schema_id, proto_file").
+		if err := db.Select("service_name, schema_id, proto_file").
 			Where("product_id = ? AND is_active = true AND service_name IN ?", productID, missingNames).
-			Find(&ops).Error
+			Find(&ops).Error; err != nil && isCtxErr(err) {
+			return nil, err
+		}
 		for _, op := range ops {
 			rows = append(rows, svcFileRow{ServiceName: op.ServiceName, SchemaID: op.SchemaID, ProtoFile: op.ProtoFile})
 		}
@@ -330,12 +408,17 @@ func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[str
 			}
 		}
 		if len(schemaIDSet) > 0 {
+			if err := dbCtxErr(db); err != nil {
+				return nil, err
+			}
 			sids := make([]uint64, 0, len(schemaIDSet))
 			for id := range schemaIDSet {
 				sids = append(sids, id)
 			}
 			var schemas []models.ProtoSchema
-			_ = db.Select("id, product_id, git_repo_id").Where("id IN ? AND product_id = ?", sids, productID).Find(&schemas).Error
+			if err := db.Select("id, product_id, git_repo_id").Where("id IN ? AND product_id = ?", sids, productID).Find(&schemas).Error; err != nil && isCtxErr(err) {
+				return nil, err
+			}
 			schemaRepo := make(map[uint64]uint64, len(schemas))
 			repoIDSet := make(map[uint64]bool)
 			for _, sc := range schemas {
@@ -345,12 +428,17 @@ func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[str
 				}
 			}
 			if len(repoIDSet) > 0 {
+				if err := dbCtxErr(db); err != nil {
+					return nil, err
+				}
 				rids := make([]uint64, 0, len(repoIDSet))
 				for rid := range repoIDSet {
 					rids = append(rids, rid)
 				}
 				var pfiles []models.ProtoFile
-				_ = db.Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", rids).Find(&pfiles).Error
+				if err := db.Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", rids).Find(&pfiles).Error; err != nil && isCtxErr(err) {
+					return nil, err
+				}
 				pfLookup := models.BuildProtoFileLookupMap(pfiles)
 
 				for _, r := range rows {
@@ -403,7 +491,7 @@ func resolveServiceSubsystemMap(db *gorm.DB, productID uint, svcNamesSet map[str
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func resolveRepoSubsystemSlug(repo models.GitRepo) string {
@@ -453,6 +541,9 @@ type methodAggRow struct {
 func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
+	}
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
 	}
 
 	var schemaRows []docTreeSchemaRow
@@ -518,16 +609,32 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 		missingIDs = append(missingIDs, sid)
 	}
 	if len(missingIDs) > 0 {
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		var missingSchemas []models.ProtoSchema
-		if err := db.Where("id IN ?", missingIDs).Find(&missingSchemas).Error; err == nil && len(missingSchemas) > 0 {
+		if err := db.Where("id IN ?", missingIDs).Find(&missingSchemas).Error; err != nil {
+			if isCtxErr(err) {
+				return nil, err
+			}
+		} else if len(missingSchemas) > 0 {
 			extraFiles := LoadExtraActiveFilesForProduct(db, query.ProductID, 0)
+			if err := dbCtxErr(db); err != nil {
+				return nil, err
+			}
 			rebuiltIDs := make([]uint64, 0, len(missingSchemas))
 			for i := range missingSchemas {
+				if err := dbCtxErr(db); err != nil {
+					return nil, err
+				}
 				if len(missingSchemas[i].DescriptorBytes) == 0 {
 					markEmptySymbolChecked(db, missingSchemas[i].ID, missingSchemas[i].FileSHA256, query.ProductID)
 					continue
 				}
 				cnt, rebuildErr := RebuildForSchema(db, &missingSchemas[i], extraFiles...)
+				if rebuildErr != nil && isCtxErr(rebuildErr) {
+					return nil, rebuildErr
+				}
 				if rebuildErr == nil && cnt == 0 {
 					markEmptySymbolChecked(db, missingSchemas[i].ID, missingSchemas[i].FileSHA256, query.ProductID)
 				} else if rebuildErr == nil && cnt > 0 {
@@ -542,7 +649,11 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 					FROM contract_proto_doc_symbols
 					WHERE schema_id IN ?
 					GROUP BY schema_id
-				`, rebuiltIDs).Scan(&rebuiltSourceRows).Error; err == nil {
+				`, rebuiltIDs).Scan(&rebuiltSourceRows).Error; err != nil {
+					if isCtxErr(err) {
+						return nil, err
+					}
+				} else {
 					for _, r := range rebuiltSourceRows {
 						if r.HasSource {
 							hasSourceMap[r.SchemaID] = true
@@ -610,11 +721,14 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 		}
 	}
 
-	// 若指定了 search，则使用参数化 SQL 检索匹配任意层级的符号集合，定位命中的 Schema/Service
+	// 若指定了 search，则使用预生成小写 search_text 单列检索（支持 pg_trgm GIN 索引），定位命中的 Schema/Service
 	var searchMatchedServices map[string]bool
 	var searchMatchedSchemas map[uint64]bool
 	trimmedSearch := strings.TrimSpace(query.Search)
 	if trimmedSearch != "" {
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		searchMatchedServices = make(map[string]bool)
 		searchMatchedSchemas = make(map[uint64]bool)
 		pattern := "%" + strings.ToLower(trimmedSearch) + "%"
@@ -622,11 +736,7 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 		var matchedSyms []models.ProtoDocSymbol
 		if err := db.Model(&models.ProtoDocSymbol{}).
 			Select("schema_id, symbol_kind, full_name").
-			Where("schema_id IN ?", schemaIDs).
-			Where(
-				"LOWER(full_name) LIKE ? OR LOWER(short_name) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(leading_comments) LIKE ? OR LOWER(trailing_comments) LIKE ? OR LOWER(owner_tag) LIKE ? OR LOWER(error_codes_json::text) LIKE ? OR LOWER(fields_meta_json::text) LIKE ?",
-				pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern,
-			).
+			Where("schema_id IN ? AND search_text LIKE ?", schemaIDs, pattern).
 			Find(&matchedSyms).Error; err != nil {
 			return nil, err
 		}
@@ -651,7 +761,10 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 		}
 	}
 
-	subMap := resolveServiceSubsystemMap(db, query.ProductID, svcNamesSet)
+	subMap, err := resolveServiceSubsystemMap(db, query.ProductID, svcNamesSet)
+	if err != nil {
+		return nil, err
+	}
 
 	repoIDSet := make(map[uint64]struct{})
 	repoIDs := make([]uint64, 0)
@@ -665,10 +778,17 @@ func BuildDocTree(db *gorm.DB, query DocTreeQuery) (*ProtoDocTreeResponse, error
 	}
 	repoSlugBySchemaID := make(map[uint64]string)
 	if len(repoIDs) > 0 {
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		var repos []models.GitRepo
 		if err := db.Select("id", "subsystem_slug", "export_target_subsystem").
 			Where("id IN ?", repoIDs).
-			Find(&repos).Error; err == nil {
+			Find(&repos).Error; err != nil {
+			if isCtxErr(err) {
+				return nil, err
+			}
+		} else {
 			repoSlugByID := make(map[uint64]string, len(repos))
 			for _, r := range repos {
 				if slug := resolveRepoSubsystemSlug(r); slug != "" {
@@ -1026,8 +1146,21 @@ func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*Pr
 
 // GetServiceDocDetailForProduct 按 product_id 隔离查询单服务的完整活体文档详情、黄金样本、Enum 字典与 ADR-16 血缘矩阵
 func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName string, schemaID *uint64) (*ProtoServiceDocDetailDTO, error) {
+	return getServiceDocDetailForProduct(db, productID, serviceName, schemaID, nil)
+}
+
+func getServiceDocDetailForProduct(
+	db *gorm.DB,
+	productID uint,
+	serviceName string,
+	schemaID *uint64,
+	sharedArchIdx *protodocArchIndex,
+) (*ProtoServiceDocDetailDTO, error) {
 	if db == nil {
 		return nil, errors.New("db 不能为空")
+	}
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
 	}
 	trimmedSvc := strings.TrimSpace(serviceName)
 	if trimmedSvc == "" {
@@ -1045,6 +1178,9 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 			return nil, err
 		}
 		EnsureSymbolsForSchema(db, &schema)
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		if err := db.Where("schema_id = ? AND symbol_kind = ? AND full_name = ?",
 			schema.ID, models.DocSymbolService, trimmedSvc).
 			First(&svcSymbol).Error; err != nil {
@@ -1075,7 +1211,13 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 				return nil, err
 			}
 			for i := range activeSchemas {
+				if err := dbCtxErr(db); err != nil {
+					return nil, err
+				}
 				EnsureSymbolsForSchema(db, &activeSchemas[i])
+			}
+			if err := dbCtxErr(db); err != nil {
+				return nil, err
 			}
 			if err := db.Joins("JOIN contract_proto_schemas s ON s.id = contract_proto_doc_symbols.schema_id").
 				Where("s.product_id = ? AND s.is_active = ? AND contract_proto_doc_symbols.symbol_kind = ? AND contract_proto_doc_symbols.full_name = ?",
@@ -1093,6 +1235,10 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 		}
 	}
 
+	if err := dbCtxErr(db); err != nil {
+		return nil, err
+	}
+
 	var allSchemaSyms []models.ProtoDocSymbol
 	if err := db.Where("schema_id = ?", schema.ID).
 		Order("start_line ASC, full_name ASC").
@@ -1106,10 +1252,19 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 		reg, _, _ = buildRegistryFromSchema(&schema, nil)
 	}
 	if reg == nil {
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		extraFiles := LoadExtraActiveFilesForProduct(db, schema.ProductID, schema.ID)
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		reg, _, _ = buildRegistryFromSchema(&schema, extraFiles)
 	}
-	resolveSourceFileID := buildSourceFileIDResolver(db, &schema, allSchemaSyms)
+	resolveSourceFileID, err := buildSourceFileIDResolver(db, &schema, allSchemaSyms)
+	if err != nil {
+		return nil, err
+	}
 
 	var svcMeta serviceMetaStored
 	_ = json.Unmarshal(svcSymbol.FieldsMetaJSON, &svcMeta)
@@ -1161,7 +1316,10 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 		}
 	}
 
-	goldenCov, methodRegStatus, _ := AggregateServiceGoldenCoverageForProduct(db, schema.ProductID, svcSymbol.FullName, len(methodSyms))
+	goldenCov, methodRegStatus, covErr := AggregateServiceGoldenCoverageForProduct(db, schema.ProductID, svcSymbol.FullName, len(methodSyms))
+	if covErr != nil && isCtxErr(covErr) {
+		return nil, covErr
+	}
 
 	methods := make([]MethodDocDTO, 0, len(methodSyms))
 	referencedEnums := make(map[string]EnumDocDTO)
@@ -1182,11 +1340,28 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 		}
 	}
 	if needExtraPool {
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		if extraFiles := LoadExtraActiveFilesForProduct(db, schema.ProductID, schema.ID); len(extraFiles) > 0 {
 			if enrichedReg, _, err := buildRegistryFromSchema(&schema, extraFiles); err == nil && enrichedReg != nil {
 				reg = enrichedReg
 			}
 		}
+	}
+
+	// 先构建全服务方法的 Req/Rsp 描述符映射，单次批量查询黄金样本（消除 N+1）
+	descsByOp := make(map[string][2]protoreflect.MessageDescriptor, len(methodSyms))
+	for i, ms := range methodSyms {
+		mm := methodMetas[i]
+		descsByOp[ms.ShortName] = [2]protoreflect.MessageDescriptor{
+			findMsgDescriptor(reg, mm.ReqMessageFullName),
+			findMsgDescriptor(reg, mm.RspMessageFullName),
+		}
+	}
+	goldenSamplesByOp, gsErr := MatchGoldenSamplesForService(db, schema.ProductID, svcSymbol.FullName, descsByOp)
+	if gsErr != nil && isCtxErr(gsErr) {
+		return nil, gsErr
 	}
 
 	for i, ms := range methodSyms {
@@ -1197,8 +1372,9 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 			mErrs = []ErrorCodeDoc{}
 		}
 
-		reqDesc := findMsgDescriptor(reg, mm.ReqMessageFullName)
-		rspDesc := findMsgDescriptor(reg, mm.RspMessageFullName)
+		descs := descsByOp[ms.ShortName]
+		reqDesc := descs[0]
+		rspDesc := descs[1]
 
 		reqFields := resolveFieldsForMessage(mm.ReqMessageFullName, reqDesc, msgMetaByFull)
 		rspFields := resolveFieldsForMessage(mm.RspMessageFullName, rspDesc, msgMetaByFull)
@@ -1225,7 +1401,10 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 			}
 		}
 
-		goldenSamples := MatchGoldenSamplesForProduct(db, schema.ProductID, svcSymbol.FullName, ms.ShortName, reqDesc, rspDesc)
+		goldenSamples := goldenSamplesByOp[ms.ShortName]
+		if goldenSamples == nil {
+			goldenSamples = []GoldenSampleDTO{}
+		}
 
 		methods = append(methods, MethodDocDTO{
 			Operation:              ms.ShortName,
@@ -1279,7 +1458,10 @@ func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName stri
 		return refMsgsList[i].FullName < refMsgsList[j].FullName
 	})
 
-	lineage := ResolveServiceLineageForProduct(db, schema.ProductID, svcSymbol.FullName)
+	lineage, lineageErr := resolveServiceLineageWithIndex(db, schema.ProductID, svcSymbol.FullName, sharedArchIdx)
+	if lineageErr != nil && isCtxErr(lineageErr) {
+		return nil, lineageErr
+	}
 
 	return &ProtoServiceDocDetailDTO{
 		SchemaID:          schema.ID,
@@ -1334,6 +1516,9 @@ func AggregateServiceGoldenCoverageForProduct(
 	if db == nil || strings.TrimSpace(serviceName) == "" {
 		return cov, methodStatus, nil
 	}
+	if err := dbCtxErr(db); err != nil {
+		return cov, methodStatus, err
+	}
 
 	type suiteAggRow struct {
 		Operation string
@@ -1362,6 +1547,9 @@ func AggregateServiceGoldenCoverageForProduct(
 	cov.CoveredMethodCount = len(coveredOps)
 	cov.ActiveSuiteCount = len(activeSuites)
 
+	if err := dbCtxErr(db); err != nil {
+		return cov, methodStatus, err
+	}
 	type replayAggRow struct {
 		Operation    string
 		TaskID       uint64
@@ -1416,9 +1604,12 @@ func AggregateServiceGoldenCoverageForProduct(
 	return cov, methodStatus, nil
 }
 
-func buildSourceFileIDResolver(db *gorm.DB, schema *models.ProtoSchema, syms []models.ProtoDocSymbol) func(string) *uint64 {
+func buildSourceFileIDResolver(db *gorm.DB, schema *models.ProtoSchema, syms []models.ProtoDocSymbol) (func(string) *uint64, error) {
 	byExact := make(map[string]uint64)
 	if db != nil && schema != nil {
+		if err := dbCtxErr(db); err != nil {
+			return nil, err
+		}
 		var files []models.ProtoFile
 		q := db.Model(&models.ProtoFile{})
 		switch {
@@ -1429,7 +1620,11 @@ func buildSourceFileIDResolver(db *gorm.DB, schema *models.ProtoSchema, syms []m
 		default:
 			q = q.Where("target_schema_name = ?", schema.Name)
 		}
-		if err := q.Order("is_deleted ASC, id DESC").Find(&files).Error; err == nil {
+		if err := q.Order("is_deleted ASC, id DESC").Find(&files).Error; err != nil {
+			if isCtxErr(err) {
+				return nil, err
+			}
+		} else {
 			for _, f := range files {
 				if f.FilePath != "" {
 					if _, ok := byExact[f.FilePath]; !ok {
@@ -1463,7 +1658,7 @@ func buildSourceFileIDResolver(db *gorm.DB, schema *models.ProtoSchema, syms []m
 			return &copyID
 		}
 		return nil
-	}
+	}, nil
 }
 
 func findMsgDescriptor(reg *protoregistry.Files, fullName string) protoreflect.MessageDescriptor {
@@ -1539,25 +1734,70 @@ func ResolveServiceLineage(db *gorm.DB, serviceName string) ServiceContractLinea
 
 // ResolveServiceLineageForProduct 按 product_id 隔离查询服务的 ADR-16 公共契约定义方、多实现模块及下游依赖消费方
 func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName string) ServiceContractLineageDTO {
+	lineage, _ := resolveServiceLineageWithIndex(db, productID, serviceName, nil)
+	return lineage
+}
+
+func resolveServiceLineageWithIndex(
+	db *gorm.DB,
+	productID uint,
+	serviceName string,
+	sharedArchIdx *protodocArchIndex,
+) (ServiceContractLineageDTO, error) {
 	lineage := ServiceContractLineageDTO{
 		ClaimStatus:     "UNCLAIMED",
 		Implementations: make([]ServiceImplementationDTO, 0),
 		Consumers:       make([]ServiceConsumerDTO, 0),
 	}
 	if db == nil || serviceName == "" {
-		return lineage
+		return lineage, nil
 	}
-
-	archIdx := loadProtodocArchIndex(db, productID, true)
+	if err := dbCtxErr(db); err != nil {
+		return lineage, err
+	}
 
 	var contract models.ServiceContract
 	hasContract := false
 	if err := db.Where("product_id = ? AND service_name = ?", productID, serviceName).
 		First(&contract).Error; err == nil {
 		hasContract = true
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) && isCtxErr(err) {
+		return lineage, err
+	}
+
+	if err := dbCtxErr(db); err != nil {
+		return lineage, err
+	}
+
+	var impls []models.ModuleService
+	q := db.Where("product_id = ?", productID)
+	if hasContract {
+		q = q.Where("contract_id = ? OR service_name = ? OR proto_service_name = ?", contract.ID, serviceName, serviceName)
+	} else {
+		q = q.Where("service_name = ? OR proto_service_name = ?", serviceName, serviceName)
+	}
+	if err := q.Order("impl_key ASC, id ASC").Find(&impls).Error; err != nil && isCtxErr(err) {
+		return lineage, err
+	}
+
+	// 未认领服务（无契约且无实现）直接短路返回，跳过全量架构表查询
+	if !hasContract && len(impls) == 0 {
+		return lineage, nil
+	}
+
+	archIdx := sharedArchIdx
+	if archIdx == nil {
+		loaded, err := getCachedProtodocArchIndex(db, productID, true)
+		if err != nil {
+			return lineage, err
+		}
+		archIdx = loaded
+	}
+
+	if hasContract {
 		lineage.ClaimStatus = "CONTRACT"
 		mCode, mName, subID, subName, _, _ := archIdx.moduleMeta(contract.DefinerElementID)
-		def := &ContractDefinerDTO{
+		lineage.Definer = &ContractDefinerDTO{
 			ContractID:      contract.ID,
 			ServiceName:     contract.ServiceName,
 			DefinerModuleID: uint64(contract.DefinerElementID),
@@ -1568,17 +1808,9 @@ func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName st
 			ProvideMode:     contract.ProvideMode,
 			ImplKeyLabel:    contract.ImplKeyLabel,
 		}
-		lineage.Definer = def
 	}
 
-	var impls []models.ModuleService
-	q := db.Where("product_id = ?", productID)
-	if hasContract {
-		q = q.Where("contract_id = ? OR service_name = ? OR proto_service_name = ?", contract.ID, serviceName, serviceName)
-	} else {
-		q = q.Where("service_name = ? OR proto_service_name = ?", serviceName, serviceName)
-	}
-	if err := q.Order("impl_key ASC, id ASC").Find(&impls).Error; err == nil && len(impls) > 0 {
+	if len(impls) > 0 {
 		for _, im := range impls {
 			if im.ModuleElementID == nil || *im.ModuleElementID == 0 {
 				continue
@@ -1611,6 +1843,9 @@ func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName st
 	}
 
 	if hasContract || len(serviceIDs) > 0 {
+		if err := dbCtxErr(db); err != nil {
+			return lineage, err
+		}
 		var deps []models.ModuleDependency
 		depQ := db.Model(&models.ModuleDependency{})
 		switch {
@@ -1621,7 +1856,11 @@ func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName st
 		default:
 			depQ = depQ.Where("service_id IN ?", serviceIDs)
 		}
-		if err := depQ.Order("id ASC").Find(&deps).Error; err == nil {
+		if err := depQ.Order("id ASC").Find(&deps).Error; err != nil {
+			if isCtxErr(err) {
+				return lineage, err
+			}
+		} else {
 			seenMod := make(map[uint64]struct{})
 			for _, dep := range deps {
 				if dep.ConsumerElementID == 0 {
@@ -1651,13 +1890,16 @@ func ResolveServiceLineageForProduct(db *gorm.DB, productID uint, serviceName st
 		}
 	}
 
-	return lineage
+	return lineage, nil
 }
 
 // ExportMarkdown 按 service_name / schema_id / subsystem_id 范围生成离线 Markdown 手册及安全文件名
 func ExportMarkdown(db *gorm.DB, req ExportMarkdownRequest) (string, string, error) {
 	if db == nil {
 		return "", "", errors.New("db 不能为空")
+	}
+	if err := dbCtxErr(db); err != nil {
+		return "", "", err
 	}
 	format := strings.ToLower(strings.TrimSpace(req.Format))
 	if format != "" && format != "markdown" && format != "md" {
@@ -1673,7 +1915,7 @@ func ExportMarkdown(db *gorm.DB, req ExportMarkdownRequest) (string, string, err
 	var title string
 
 	if trimmedSvc != "" {
-		detail, err := GetServiceDocDetailForProduct(db, req.ProductID, trimmedSvc, req.SchemaID)
+		detail, err := getServiceDocDetailForProduct(db, req.ProductID, trimmedSvc, req.SchemaID, nil)
 		if err != nil {
 			return "", "", err
 		}
@@ -1704,11 +1946,18 @@ func ExportMarkdown(db *gorm.DB, req ExportMarkdownRequest) (string, string, err
 			return "", "", ErrServiceDocNotFound
 		}
 		for _, tgt := range targets {
-			sid := tgt.schemaID
-			d, err := GetServiceDocDetailForProduct(db, req.ProductID, tgt.name, &sid)
-			if err == nil {
-				details = append(details, d)
+			if err := dbCtxErr(db); err != nil {
+				return "", "", err
 			}
+			sid := tgt.schemaID
+			d, err := getServiceDocDetailForProduct(db, req.ProductID, tgt.name, &sid, nil)
+			if err != nil {
+				if isCtxErr(err) {
+					return "", "", err
+				}
+				continue
+			}
+			details = append(details, d)
 		}
 		if len(details) == 0 {
 			return "", "", ErrServiceDocNotFound

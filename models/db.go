@@ -364,9 +364,9 @@ END $$;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_mod ON contract_module_services (contract_id, module_element_id) WHERE contract_id IS NOT NULL;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_dep_consumer_contract ON contract_module_dependencies (consumer_element_id, contract_id) WHERE contract_id IS NOT NULL;`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_schema_kind ON contract_proto_doc_symbols (schema_id, symbol_kind);`,
-		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_fts ON contract_proto_doc_symbols USING gin (to_tsvector('simple', coalesce(full_name,'') || ' ' || coalesce(summary,'') || ' ' || coalesce(leading_comments,'') || ' ' || coalesce(trailing_comments,'') || ' ' || coalesce(owner_tag,'')));`,
-		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_fields_gin ON contract_proto_doc_symbols USING gin (fields_meta_json);`,
-		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_err_gin ON contract_proto_doc_symbols USING gin (error_codes_json);`,
+		`DROP INDEX IF EXISTS idx_contract_pdoc_fts;`,
+		`DROP INDEX IF EXISTS idx_contract_pdoc_fields_gin;`,
+		`DROP INDEX IF EXISTS idx_contract_pdoc_err_gin;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_pfile_bundle_path ON contract_proto_files (bundle_id, file_path) WHERE is_deleted = false;`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_pfile_active_cat_path ON contract_proto_files (file_path, category) WHERE is_deleted = false;`,
 		`DO $$
@@ -444,6 +444,28 @@ WHERE contract_proto_schemas.id = sub.schema_id
 	// 幂等补齐复合索引 idx_contract_rr_session_req_ns (ADR-12, M13)
 	if err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_contract_rr_session_req_ns ON contract_rpc_records (session_id, req_captured_at_ns, id)`).Error; err != nil {
 		log.Printf("[models] 提示: 创建复合索引 idx_contract_rr_session_req_ns: %v", err)
+	}
+
+	// 回填文档符号 search_text 并尝试安装 pg_trgm 三元组 GIN 索引（缺扩展权限时自动降级跳过）
+	pdocSearchSQL := `
+UPDATE contract_proto_doc_symbols
+SET search_text = LOWER(concat_ws(' ', full_name, short_name, summary, leading_comments, trailing_comments, owner_tag, deprecation_reason, error_codes_json::text, fields_meta_json::text))
+WHERE search_text = '';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+        CREATE EXTENSION IF NOT EXISTS pg_trgm;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+        CREATE INDEX IF NOT EXISTS idx_contract_pdoc_search_trgm
+            ON contract_proto_doc_symbols USING gin (search_text gin_trgm_ops);
+    END IF;
+EXCEPTION WHEN insufficient_privilege OR undefined_file OR feature_not_supported THEN
+    NULL;
+END $$;`
+	if err := db.Exec(pdocSearchSQL).Error; err != nil {
+		log.Printf("[models] 提示: 初始化文档检索索引未完成: %v", err)
 	}
 
 	// 4. 显式创建外键约束（由于工作区基础库默认配置 DisableForeignKeyConstraintWhenMigrating，此处补充自有表内部权威外键；严禁向 architecture_elements 建跨库物理外键）

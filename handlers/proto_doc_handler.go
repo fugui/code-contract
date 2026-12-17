@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -257,6 +258,10 @@ func GetProtoDocsTree(c *gin.Context) {
 		Search:            strings.TrimSpace(c.Query("search")),
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) || c.Request.Context().Err() != nil {
+			c.Status(499)
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -288,6 +293,10 @@ func GetProtoServiceDocDetail(c *gin.Context) {
 
 	detail, err := protodoc.GetServiceDocDetailForProduct(poolDB(c), GetProductID(c), serviceName, schemaID)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || c.Request.Context().Err() != nil {
+			c.Status(499)
+			return
+		}
 		if errors.Is(err, protodoc.ErrServiceDocNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 			return
@@ -320,6 +329,10 @@ func ExportProtoDocs(c *gin.Context) {
 		Format:      strings.TrimSpace(c.Query("format")),
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) || c.Request.Context().Err() != nil {
+			c.Status(499)
+			return
+		}
 		switch {
 		case errors.Is(err, protodoc.ErrMissingExportScope), errors.Is(err, protodoc.ErrInvalidExportFormat):
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -365,6 +378,10 @@ func GetProtoSchemaSources(c *gin.Context) {
 
 	files, err := protodoc.ReconstructProtoSources(&schema, syms)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || c.Request.Context().Err() != nil {
+			c.Status(499)
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -625,6 +642,10 @@ func listVirtualProtoFileVersions(c *gin.Context, fileID uint64, page, pageSize 
 
 	history, err := loadAllVersionsForVirtualFile(poolDB(c), baseSchema, baseFile.FilePath)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || c.Request.Context().Err() != nil {
+			c.Status(499)
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -683,6 +704,10 @@ func getVirtualProtoFileDiff(c *gin.Context, fileID uint64, fromParam, toParam s
 
 	history, err := loadAllVersionsForVirtualFile(poolDB(c), baseSchema, baseFile.FilePath)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || c.Request.Context().Err() != nil {
+			c.Status(499)
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

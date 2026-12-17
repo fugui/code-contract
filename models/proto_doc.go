@@ -1,6 +1,7 @@
 package models
 
 import (
+	"strings"
 	"time"
 
 	"code-contract/config"
@@ -37,8 +38,28 @@ type ProtoDocSymbol struct {
 	FieldsMetaJSON      datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"fields_meta_json"`
 	DefaultRequestJSON  datatypes.JSON `gorm:"type:jsonb;not null;default:'null'" json:"default_request_json"`
 	DefaultResponseJSON datatypes.JSON `gorm:"type:jsonb;not null;default:'null'" json:"default_response_json"`
+	SearchText          string         `gorm:"type:text;not null;default:''" json:"-"`
 	CreatedAt           time.Time      `json:"created_at"`
 	UpdatedAt           time.Time      `json:"updated_at"`
 }
 
 func (ProtoDocSymbol) TableName() string { return config.TablePrefix + "proto_doc_symbols" }
+
+// EnsureSearchText 在未预先生成纯净检索文本时，按符号及结构化字段兜底填充小写 search_text。
+func (m *ProtoDocSymbol) EnsureSearchText() {
+	if m == nil || m.SearchText != "" {
+		return
+	}
+	parts := []string{
+		m.FullName,
+		m.ShortName,
+		m.Summary,
+		m.LeadingComments,
+		m.TrailingComments,
+		m.OwnerTag,
+		m.DeprecationReason,
+		string(m.ErrorCodesJSON),
+		string(m.FieldsMetaJSON),
+	}
+	m.SearchText = strings.ToLower(strings.Join(parts, " "))
+}

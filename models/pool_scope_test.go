@@ -114,3 +114,79 @@ func TestPoolScope_SameNamesRawSQLAndRollback(t *testing.T) {
 		t.Fatal("缺少视图时禁止回落全局表")
 	}
 }
+
+func TestWithPoolSnapshot_DoesNotBlockOnForUpdate(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	a, err := models.SeedTestProductTree(db, "SNAP_LOCK", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := a.Product.ID
+	base, err := models.ResolveProductVersion(db, pid, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := models.WithPool(db, pid, base.ID, func(tx *gorm.DB) error {
+		return tx.Create(&models.ProtoSchema{
+			ProductID:       pid,
+			Name:            "snap-api",
+			Version:         1,
+			IsActive:        true,
+			FileSize:        2,
+			DescriptorBytes: []byte("ok"),
+		}).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	lockedReady := make(chan struct{})
+	releaseLock := make(chan struct{})
+	writerErr := make(chan error, 1)
+
+	go func() {
+		writerErr <- db.Transaction(func(tx *gorm.DB) error {
+			var locked models.ProductVersion
+			if err := tx.Raw("SELECT id,status,is_default FROM contract_product_versions WHERE id=? AND product_id=? FOR UPDATE", base.ID, pid).Scan(&locked).Error; err != nil {
+				close(lockedReady)
+				return err
+			}
+			close(lockedReady)
+			<-releaseLock
+			return nil
+		})
+	}()
+
+	<-lockedReady
+	snapshotDone := make(chan error, 1)
+	go func() {
+		snapshotDone <- models.WithPoolSnapshot(db, pid, base.ID, func(tx *gorm.DB) error {
+			var snapshot models.ProductVersion
+			if err := tx.Raw("SELECT id,product_id,active_fingerprint,published_at FROM contract_product_versions WHERE id=? AND product_id=?", base.ID, pid).Take(&snapshot).Error; err != nil {
+				return err
+			}
+			var count int64
+			if err := tx.Model(&models.ProtoSchema{}).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != 1 {
+				return fmt.Errorf("期望读取到 1 条 Schema，实际 %d", count)
+			}
+			return nil
+		})
+	}()
+
+	select {
+	case err := <-snapshotDone:
+		close(releaseLock)
+		if err != nil {
+			t.Fatalf("WithPoolSnapshot 失败: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseLock)
+		t.Fatal("WithPoolSnapshot 在 FOR UPDATE 持锁期间发生阻塞")
+	}
+
+	if err := <-writerErr; err != nil {
+		t.Fatalf("写事务失败: %v", err)
+	}
+}

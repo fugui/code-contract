@@ -203,6 +203,7 @@ func ensureADR39CaseMutationConstraints(db *gorm.DB) error {
 	stmts := []string{
 		`CREATE INDEX IF NOT EXISTS idx_contract_golden_item_status ON contract_golden_suite_items (item_status);`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_golden_item_parent ON contract_golden_suite_items (parent_item_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_contract_golden_item_svc_op ON contract_golden_suite_items (service_name, operation);`,
 		`UPDATE contract_golden_suite_items SET origin_type = 'RECORDED' WHERE origin_type = '' OR origin_type IS NULL;`,
 		`UPDATE contract_golden_suite_items SET item_status = 'ACTIVE' WHERE item_status = '' OR item_status IS NULL;`,
 		`UPDATE contract_golden_suite_items SET verification_mode = 'BASELINE_DIFF' WHERE verification_mode = '' OR verification_mode IS NULL;`,

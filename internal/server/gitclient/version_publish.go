@@ -22,6 +22,7 @@ type versionBuild struct {
 	bundles     map[uint64]models.GitProtoBundle
 	schemas     []models.ProtoSchema
 	ops         map[uint64][]models.ProtoOperation
+	docSymbols  map[uint64][]models.ProtoDocSymbol
 	commits     map[uint64]string
 	previous    map[string]models.ProtoSchema
 	details     PublishRunDetails
@@ -327,6 +328,9 @@ func (x *versionRun) publish(ctx context.Context) error {
 	if !x.matches(latest) {
 		return ErrInputChanged
 	}
+	if err = x.preExtractDocSymbols(build); err != nil {
+		return err
+	}
 	if err = x.locked(func(tx *gorm.DB) error {
 		if resume {
 			var count int64
@@ -397,7 +401,10 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 	if err := tx.Model(&models.GitProtoBundle{}).Where("version_id=?", pub.VersionID).Updates(map[string]any{"last_schema_id": nil, "pending_breaking_schema_id": nil, "last_sync_commit": "", "last_publish_status": models.BundlePublishStatusPending}).Error; err != nil {
 		return err
 	}
-	var added []models.ProtoSchema
+	var added []struct {
+		bid    uint64
+		schema models.ProtoSchema
+	}
 	schemaByName := make(map[string]models.ProtoSchema, len(build.schemas))
 	resultByBundle := make(map[uint64]*PublishBundleResultItem, len(build.details.BundleResults))
 	for i := range build.details.BundleResults {
@@ -444,7 +451,10 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 					return err
 				}
 			}
-			added = append(added, s)
+			added = append(added, struct {
+				bid    uint64
+				schema models.ProtoSchema
+			}{bid: bid, schema: s})
 			pub.PublishedCount++
 			pubStatus = models.BundlePublishStatusPublished
 		}
@@ -462,19 +472,20 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 	if err := x.replaceFiles(tx, build, ids); err != nil {
 		return err
 	}
-	reg, err := decoder.NewRegistry(tx)
-	if err != nil {
-		return err
-	}
-	for _, s := range added {
-		symbols, _, err := protodoc.ExtractSymbols(&s, reg.CurrentForProduct(s.ProductID).Files)
-		if err != nil {
-			return err
+	for _, item := range added {
+		symbols := build.docSymbols[item.bid]
+		if len(symbols) == 0 {
+			continue
 		}
-		if len(symbols) > 0 {
-			if err = tx.CreateInBatches(symbols, 200).Error; err != nil {
-				return err
-			}
+		rows := make([]models.ProtoDocSymbol, len(symbols))
+		copy(rows, symbols)
+		for i := range rows {
+			rows[i].ID = 0
+			rows[i].SchemaID = item.schema.ID
+			rows[i].VersionID = item.schema.VersionID
+		}
+		if err := tx.CreateInBatches(rows, 200).Error; err != nil {
+			return err
 		}
 	}
 	for _, item := range build.details.BreakingItems {
@@ -542,6 +553,44 @@ func (x *versionRun) replace(tx *gorm.DB, build *versionBuild) error {
 	return nil
 }
 
+func (x *versionRun) preExtractDocSymbols(build *versionBuild) error {
+	if build == nil || len(build.schemas) == 0 {
+		return nil
+	}
+	var needExtract []models.ProtoSchema
+	for _, s := range build.schemas {
+		old := build.previous[s.Name]
+		if old.ID != 0 && s.FileSHA256 == old.FileSHA256 && old.SourceBundleID != nil && *old.SourceBundleID == s.ID {
+			continue
+		}
+		needExtract = append(needExtract, s)
+	}
+	if len(needExtract) == 0 {
+		return nil
+	}
+	poolFiles, err := decoder.BuildPoolFilesFromSchemas(build.schemas)
+	if err != nil {
+		return err
+	}
+	build.docSymbols = make(map[uint64][]models.ProtoDocSymbol, len(needExtract))
+	for i := range needExtract {
+		s := needExtract[i]
+		symbols, _, err := protodoc.ExtractSymbols(&s, poolFiles)
+		if err != nil {
+			return err
+		}
+		build.docSymbols[s.ID] = symbols
+	}
+	return nil
+}
+
+func ptrUint64Equal(a, b *uint64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint64]uint64) error {
 	m := x.manifest
 	var files []models.ProtoFile
@@ -553,9 +602,23 @@ func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint
 		path string
 	}
 	old := map[fileKey]models.ProtoFile{}
+	verIDs := make([]uint64, 0, len(files))
 	for _, f := range files {
 		if !f.IsDeleted {
 			old[fileKey{f.GitRepoID, f.RepoFilePath}] = f
+			if f.LatestVersionID != nil && *f.LatestVersionID > 0 {
+				verIDs = append(verIDs, *f.LatestVersionID)
+			}
+		}
+	}
+	verByID := make(map[uint64]models.ProtoFileVersion, len(verIDs))
+	if len(verIDs) > 0 {
+		var existingVers []models.ProtoFileVersion
+		if err := tx.Where("id IN ?", verIDs).Find(&existingVers).Error; err != nil {
+			return err
+		}
+		for _, ev := range existingVers {
+			verByID[ev.ID] = ev
 		}
 	}
 	if err := tx.Model(&models.ProtoFile{}).Where("NOT is_deleted").Update("is_deleted", true).Error; err != nil {
@@ -574,13 +637,20 @@ func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint
 			return err
 		}
 	}
-	for _, f := range x.input.Files {
+	type pendingNewFile struct {
+		inputIdx int
+		row      models.ProtoFile
+		ver      models.ProtoFileVersion
+	}
+	var pendingNew []pendingNewFile
+	var pendingExistingVer []models.ProtoFileVersion
+	now := time.Now().UTC()
+
+	for idx, f := range x.input.Files {
 		row := old[fileKey{f.GitRepoID, f.RepoFilePath}]
 		var v models.ProtoFileVersion
 		if row.LatestVersionID != nil {
-			if err := tx.First(&v, *row.LatestVersionID).Error; err != nil {
-				return err
-			}
+			v = verByID[*row.LatestVersionID]
 		}
 		if v.ID == 0 || v.ContentText != f.Content || v.StageBContentText != f.StageBContent || v.RawContentText != f.RawContent {
 			row.LatestVersionNum++
@@ -620,11 +690,21 @@ func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint
 		row.ContentSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(f.Content)))
 		row.LineCount = countNormalizedLines(f.Content)
 		row.LatestCommitSHA = build.commits[f.GitRepoID]
-		if err := tx.Save(&row).Error; err != nil {
-			return err
+
+		var nextSchemaID *uint64
+		if sid := ids[f.BundleID]; sid != 0 && !f.IsExternalCopy && f.PipelineStatus != models.ProtoPipelineQuarantined {
+			sidCopy := sid
+			nextSchemaID = &sidCopy
 		}
-		f.ProtoFileID = row.ID
-		v.ProtoFileID = row.ID
+		verChanged := v.ID == 0 ||
+			v.Version != row.LatestVersionNum ||
+			v.CommitSHA != row.LatestCommitSHA ||
+			v.ContentSHA256 != row.ContentSHA256 ||
+			v.RawContentText != f.RawContent ||
+			v.StageBContentText != f.StageBContent ||
+			v.ContentText != f.Content ||
+			!ptrUint64Equal(v.SchemaID, nextSchemaID)
+
 		v.Version = row.LatestVersionNum
 		v.CommitSHA = row.LatestCommitSHA
 		v.RawContentText = f.RawContent
@@ -632,18 +712,59 @@ func (x *versionRun) replaceFiles(tx *gorm.DB, build *versionBuild, ids map[uint
 		v.ContentText = f.Content
 		v.ContentSHA256 = row.ContentSHA256
 		v.LineCount = row.LineCount
-		v.CommittedAt = time.Now().UTC()
-		v.SchemaID = nil
-		if sid := ids[f.BundleID]; sid != 0 && !f.IsExternalCopy && f.PipelineStatus != models.ProtoPipelineQuarantined {
-			v.SchemaID = &sid
+		v.CommittedAt = now
+		v.SchemaID = nextSchemaID
+
+		if row.ID == 0 {
+			pendingNew = append(pendingNew, pendingNewFile{inputIdx: idx, row: row, ver: v})
+			continue
 		}
-		if err := tx.Save(&v).Error; err != nil {
+		if err := tx.Save(&row).Error; err != nil {
 			return err
 		}
-		if row.LatestVersionID == nil {
-			if err := tx.Model(&row).Update("latest_version_id", v.ID).Error; err != nil {
+		f.ProtoFileID = row.ID
+		v.ProtoFileID = row.ID
+		if v.ID == 0 {
+			pendingExistingVer = append(pendingExistingVer, v)
+		} else if verChanged {
+			if err := tx.Save(&v).Error; err != nil {
 				return err
 			}
+		}
+	}
+
+	if len(pendingNew) > 0 {
+		newRows := make([]models.ProtoFile, len(pendingNew))
+		for i := range pendingNew {
+			newRows[i] = pendingNew[i].row
+		}
+		if err := tx.CreateInBatches(&newRows, 200).Error; err != nil {
+			return err
+		}
+		newVers := make([]models.ProtoFileVersion, len(pendingNew))
+		for i := range pendingNew {
+			fid := newRows[i].ID
+			x.input.Files[pendingNew[i].inputIdx].ProtoFileID = fid
+			newVers[i] = pendingNew[i].ver
+			newVers[i].ProtoFileID = fid
+		}
+		if err := tx.CreateInBatches(&newVers, 200).Error; err != nil {
+			return err
+		}
+	}
+	if len(pendingExistingVer) > 0 {
+		if err := tx.CreateInBatches(&pendingExistingVer, 200).Error; err != nil {
+			return err
+		}
+	}
+	if len(pendingNew) > 0 || len(pendingExistingVer) > 0 {
+		if err := tx.Exec(`
+			UPDATE contract_proto_files f
+			SET latest_version_id = v.id
+			FROM contract_proto_file_versions v
+			WHERE v.proto_file_id = f.id AND f.latest_version_id IS NULL
+		`).Error; err != nil {
+			return err
 		}
 	}
 	if err := tx.Delete(&models.ProtoFile{}, "is_deleted").Error; err != nil {

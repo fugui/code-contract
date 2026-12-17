@@ -635,6 +635,7 @@ func ExtractSymbols(schema *models.ProtoSchema, extraFiles ...*protoregistry.Fil
 			return
 		}
 		seenKey[k] = struct{}{}
+		sym.SearchText = BuildSymbolSearchText(&sym)
 		symbols = append(symbols, sym)
 	}
 
@@ -1174,4 +1175,96 @@ func isEnumValDeprecated(ev protoreflect.EnumValueDescriptor) bool {
 	}
 	opts, ok := ev.Options().(*descriptorpb.EnumValueOptions)
 	return ok && opts != nil && opts.GetDeprecated()
+}
+
+// BuildSymbolSearchText 构建供单列检索与 pg_trgm GIN 索引使用的小写扁平文本，剥离 JSON 键名噪音。
+func BuildSymbolSearchText(sym *models.ProtoDocSymbol) string {
+	if sym == nil {
+		return ""
+	}
+	parts := make([]string, 0, 16)
+	add := func(s string) {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+
+	add(sym.FullName)
+	add(sym.ShortName)
+	add(sym.Summary)
+	add(sym.LeadingComments)
+	add(sym.TrailingComments)
+	add(sym.OwnerTag)
+	add(sym.DeprecationReason)
+
+	if len(sym.ErrorCodesJSON) > 0 && string(sym.ErrorCodesJSON) != "[]" && string(sym.ErrorCodesJSON) != "null" {
+		var errs []ErrorCodeDoc
+		if err := json.Unmarshal(sym.ErrorCodesJSON, &errs); err == nil {
+			for _, ec := range errs {
+				add(ec.Code)
+				add(ec.HttpOrCrosCode)
+				add(ec.Description)
+			}
+		}
+	}
+
+	if len(sym.FieldsMetaJSON) > 0 && string(sym.FieldsMetaJSON) != "[]" && string(sym.FieldsMetaJSON) != "null" {
+		switch sym.SymbolKind {
+		case models.DocSymbolService:
+			var sm serviceMetaStored
+			if err := json.Unmarshal(sym.FieldsMetaJSON, &sm); err == nil {
+				add(sm.FileComments)
+			}
+		case models.DocSymbolMethod:
+			var mm methodMetaStored
+			if err := json.Unmarshal(sym.FieldsMetaJSON, &mm); err == nil {
+				add(mm.FileComments)
+				add(mm.ReqMessageFullName)
+				add(mm.RspMessageFullName)
+			}
+		case models.DocSymbolEnum:
+			var vals []EnumValueDoc
+			if err := json.Unmarshal(sym.FieldsMetaJSON, &vals); err == nil {
+				for _, ev := range vals {
+					add(ev.Name)
+					add(ev.Comment)
+					add(ev.DeprecationReason)
+				}
+			}
+		case models.DocSymbolMessage:
+			var msg MessageDocMeta
+			if err := json.Unmarshal(sym.FieldsMetaJSON, &msg); err == nil {
+				add(msg.Comment)
+				collectFieldSearchTokens(msg.Fields, &parts)
+			}
+		}
+	}
+
+	return strings.ToLower(strings.Join(parts, " "))
+}
+
+func collectFieldSearchTokens(fields []FieldDocNode, out *[]string) {
+	add := func(s string) {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			*out = append(*out, trimmed)
+		}
+	}
+	for _, f := range fields {
+		add(f.Name)
+		add(f.JSONName)
+		add(f.Type)
+		add(f.TypeFullName)
+		add(f.OneofGroup)
+		add(f.OneofComment)
+		add(f.Comment)
+		add(f.DeprecationReason)
+		for _, ev := range f.EnumValues {
+			add(ev.Name)
+			add(ev.Comment)
+			add(ev.DeprecationReason)
+		}
+		if len(f.Children) > 0 {
+			collectFieldSearchTokens(f.Children, out)
+		}
+	}
 }

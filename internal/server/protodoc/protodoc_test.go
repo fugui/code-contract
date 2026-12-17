@@ -1120,3 +1120,272 @@ func TestProtoDoc_ThreeTierOwnershipFallback_ADR38(t *testing.T) {
 		t.Fatalf("expected DESIGN_MODULE and SUBSYSTEM_FALLBACK service metadata, foundMod=%v foundFB=%v tree=%+v", foundMod, foundFB, tree.Items)
 	}
 }
+
+func TestProtodoc_SearchText_BeforeCreateAndQuery(t *testing.T) {
+	db := setupIsolatedProtoDocDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "PDOC_SEARCH")
+
+	protoSrc := `syntax = "proto3";
+package demo.search.v1;
+
+message WalletReq {
+  string wallet_account_no = 1; // 钱包账户号
+}
+message WalletRsp {
+  int32 balance_fen = 1;
+}
+
+// 钱包查询服务
+// @owner team-wallet
+// @error_code WALLET_FROZEN 403 账户已被风控冻结
+service WalletService {
+  // 查询余额方法
+  rpc QueryBalance (WalletReq) returns (WalletRsp);
+}`
+	schema, _ := compileTestProtoSchema(t, "wallet-proto", map[string]string{
+		"wallet/v1/wallet.proto": protoSrc,
+	})
+	schema.ID = 0
+	schema.ProductID = verPool.ProductID
+	schema.VersionID = verPool.ID
+	if err := db.Create(schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+
+	if cnt, err := protodoc.RebuildForSchema(db, schema); err != nil || cnt == 0 {
+		t.Fatalf("RebuildForSchema failed: cnt=%d err=%v", cnt, err)
+	}
+
+	// 验证 ExtractSymbols 已填充小写 search_text，能够命中服务注释、方法、@error_code 与消息字段
+	for _, kw := range []string{"walletservice", "querybalance", "wallet_frozen", "wallet_account_no", "team-wallet"} {
+		tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{
+			ProductID:         verPool.ProductID,
+			IncludeDeprecated: true,
+			Search:            kw,
+		})
+		if err != nil {
+			t.Fatalf("BuildDocTree search %q failed: %v", kw, err)
+		}
+		if tree.TotalServices != 1 {
+			t.Fatalf("search %q expected 1 matched service, got %d (%+v)", kw, tree.TotalServices, tree.Items)
+		}
+	}
+
+	// 验证直接 db.Create(&ProtoDocSymbol{...})（未经过 ExtractSymbols）也能通过 BeforeCreate 兜底生成 search_text
+	manualSchema := models.ProtoSchema{
+		ProductID:       verPool.ProductID,
+		VersionID:       verPool.ID,
+		Name:            "manual-search",
+		Version:         1,
+		IsActive:        true,
+		FileSize:        10,
+		FileName:        "manual.pb",
+		DescriptorBytes: schema.DescriptorBytes,
+	}
+	if err := db.Create(&manualSchema).Error; err != nil {
+		t.Fatalf("create manualSchema: %v", err)
+	}
+	if err := db.Create(&models.ProtoDocSymbol{
+		VersionID:       verPool.ID,
+		SchemaID:        manualSchema.ID,
+		SymbolKind:      models.DocSymbolService,
+		FullName:        "demo.manual.v1.LedgerService",
+		ShortName:       "LedgerService",
+		PackageName:     "demo.manual.v1",
+		ProtoFile:       "manual.proto",
+		Summary:         "DirectInsertAuditToken",
+		ErrorCodesJSON:  datatypes.JSON(`[{"code":"ERR_LEDGER_LOCK"}]`),
+		FieldsMetaJSON:  datatypes.JSON(`{}`),
+		LeadingComments: "ManualBeforeCreateMarker",
+	}).Error; err != nil {
+		t.Fatalf("create manual symbol: %v", err)
+	}
+	tree, err := protodoc.BuildDocTree(db, protodoc.DocTreeQuery{
+		ProductID:         verPool.ProductID,
+		IncludeDeprecated: true,
+		Search:            "err_ledger_lock",
+	})
+	if err != nil {
+		t.Fatalf("BuildDocTree manual search failed: %v", err)
+	}
+	if tree.TotalServices != 1 {
+		t.Fatalf("expected manual symbol search hit 1 service, got %d", tree.TotalServices)
+	}
+}
+
+func TestProtodoc_MatchGoldenSamplesForService_BatchMatchesPerOp(t *testing.T) {
+	db := setupIsolatedProtoDocDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "PDOC_GS_BATCH")
+
+	grp := models.ArchProcessGroup{ProductID: verPool.ProductID, Code: "GRP_GSB", Name: "GSB 组"}
+	_ = db.Create(&grp).Error
+	ap := models.ArchProcess{ProductID: verPool.ProductID, GroupID: models.Uint64Ptr(grp.ID), Code: "PROC_GSB", Name: "GSB 进程", DefaultListenPort: 19401}
+	_ = db.Create(&ap).Error
+
+	suiteOld := models.GoldenSuite{ProductID: verPool.ProductID, Code: "GS-OLD", Name: "旧套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive}
+	suiteNew := models.GoldenSuite{ProductID: verPool.ProductID, Code: "GS-NEW", Name: "新套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusActive}
+	suiteArch := models.GoldenSuite{ProductID: verPool.ProductID, Code: "GS-ARCH", Name: "归档套件", ArchProcessID: ap.ID, Status: models.GoldenSuiteStatusArchived}
+	_ = db.Create(&suiteOld).Error
+	_ = db.Create(&suiteNew).Error
+	_ = db.Create(&suiteArch).Error
+
+	// 为 OpA 插入 7 条样本（跨新旧两套 ACTIVE 套件）+ 1 条归档套件噪音；为 OpB 插入 2 条样本
+	for i := 1; i <= 4; i++ {
+		_ = db.Create(&models.GoldenSuiteItem{
+			SuiteID: suiteOld.ID, OrderNo: i, Name: "old",
+			ServiceName: "demo.batch.Svc", Operation: "OpA",
+			RawReqPacket: []byte{1}, RawRspPacket: []byte{2},
+		}).Error
+	}
+	for i := 1; i <= 3; i++ {
+		_ = db.Create(&models.GoldenSuiteItem{
+			SuiteID: suiteNew.ID, OrderNo: i, Name: "new",
+			ServiceName: "demo.batch.Svc", Operation: "OpA",
+			RawReqPacket: []byte{1}, RawRspPacket: []byte{2},
+		}).Error
+	}
+	_ = db.Create(&models.GoldenSuiteItem{
+		SuiteID: suiteArch.ID, OrderNo: 1, Name: "arch",
+		ServiceName: "demo.batch.Svc", Operation: "OpA",
+		RawReqPacket: []byte{1}, RawRspPacket: []byte{2},
+	}).Error
+	for i := 1; i <= 2; i++ {
+		if err := db.Create(&models.GoldenSuiteItem{
+			SuiteID: suiteNew.ID, OrderNo: 10 + i, Name: "opb",
+			ServiceName: "demo.batch.Svc", Operation: "OpB",
+			RawReqPacket: []byte{1}, RawRspPacket: []byte{2},
+		}).Error; err != nil {
+			t.Fatalf("create OpB item %d: %v", i, err)
+		}
+	}
+
+	descsByOp := map[string][2]protoreflect.MessageDescriptor{
+		"OpA": {nil, nil},
+		"OpB": {nil, nil},
+	}
+	batchMap, err := protodoc.MatchGoldenSamplesForService(db, verPool.ProductID, "demo.batch.Svc", descsByOp)
+	if err != nil {
+		t.Fatalf("MatchGoldenSamplesForService failed: %v", err)
+	}
+	for _, op := range []string{"OpA", "OpB"} {
+		single := protodoc.MatchGoldenSamplesForProduct(db, verPool.ProductID, "demo.batch.Svc", op, nil, nil)
+		got := batchMap[op]
+		if len(got) != len(single) {
+			t.Fatalf("%s 样本数量不一致: batch=%d single=%d", op, len(got), len(single))
+		}
+		for i := range single {
+			if got[i].ItemID != single[i].ItemID || got[i].SuiteID != single[i].SuiteID {
+				t.Fatalf("%s[%d] 顺序或条目不一致: batch=%+v single=%+v", op, i, got[i], single[i])
+			}
+		}
+	}
+	if len(batchMap["OpA"]) != 5 || len(batchMap["OpB"]) != 2 {
+		t.Fatalf("期望 OpA=5 条且 OpB=2 条，实际 OpA=%d OpB=%d", len(batchMap["OpA"]), len(batchMap["OpB"]))
+	}
+}
+
+func TestProtodoc_ContextCanceled_FastFail(t *testing.T) {
+	db := setupIsolatedProtoDocDB(t)
+	_, verPool := testutil.SeedDefaultPool(t, db, "PDOC_CANCEL")
+
+	protoSrc := `syntax = "proto3";
+package demo.cancel.v1;
+message Req { string id = 1; }
+message Rsp { string ok = 1; }
+service CancelService { rpc Ping (Req) returns (Rsp); }`
+	schema, _ := compileTestProtoSchema(t, "cancel-proto", map[string]string{
+		"cancel/v1/cancel.proto": protoSrc,
+	})
+	schema.ID = 0
+	schema.ProductID = verPool.ProductID
+	schema.VersionID = verPool.ID
+	if err := db.Create(schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	if _, err := protodoc.RebuildForSchema(db, schema); err != nil {
+		t.Fatalf("RebuildForSchema: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledDB := db.WithContext(ctx)
+
+	var sqlCount int
+	cbName := "test_protodoc_cancel_sql_guard"
+	_ = db.Callback().Query().Before("gorm:query").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Context != nil && tx.Statement.Context.Err() != nil {
+			sqlCount++
+		}
+	})
+	defer func() {
+		_ = db.Callback().Query().Remove(cbName)
+	}()
+
+	if _, err := protodoc.BuildDocTree(canceledDB, protodoc.DocTreeQuery{ProductID: verPool.ProductID}); err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("BuildDocTree 期望返回 context canceled, got %v", err)
+	}
+	if _, err := protodoc.GetServiceDocDetailForProduct(canceledDB, verPool.ProductID, "demo.cancel.v1.CancelService", &schema.ID); err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("GetServiceDocDetailForProduct 期望返回 context canceled, got %v", err)
+	}
+	if _, _, err := protodoc.ExportMarkdown(canceledDB, protodoc.ExportMarkdownRequest{ProductID: verPool.ProductID, SchemaID: &schema.ID}); err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("ExportMarkdown 期望返回 context canceled, got %v", err)
+	}
+	if sqlCount != 0 {
+		t.Fatalf("已取消 ctx 不应继续发起任何查询，实际发起 %d 次", sqlCount)
+	}
+}
+
+func TestProtodoc_ResolveServiceLineage_UnclaimedAndCacheInvalidation(t *testing.T) {
+	db := setupIsolatedProtoDocDB(t)
+	treeFix, _ := testutil.SeedDefaultPool(t, db, "PDOC_LIN")
+	pid := treeFix.Product.ID
+
+	// 1. 未认领服务短路返回 UNCLAIMED，且不查询 architecture_elements
+	var archQueries int
+	cbName := "test_protodoc_unclaimed_arch_guard"
+	_ = db.Callback().Query().Before("gorm:query").Register(cbName, func(tx *gorm.DB) {
+		if strings.Contains(strings.ToLower(tx.Statement.SQL.String()), "architecture_elements") {
+			archQueries++
+		}
+	})
+	unclaimed := protodoc.ResolveServiceLineageForProduct(db, pid, "demo.unclaimed.GhostService")
+	_ = db.Callback().Query().Remove(cbName)
+	if unclaimed.ClaimStatus != "UNCLAIMED" {
+		t.Fatalf("期望 UNCLAIMED，实际 %+v", unclaimed)
+	}
+	if archQueries != 0 {
+		t.Fatalf("未认领服务应短路跳过 architecture_elements 查询，实际查询 %d 次", archQueries)
+	}
+
+	// 2. 已认领服务命中缓存后，修改模块名并通过 InvalidateDocCacheForProduct 刷新生效
+	if err := db.Create(&models.ModuleService{
+		ProductID:        pid,
+		ModuleElementID:  models.UintPtr(treeFix.Module.ID),
+		ServiceName:      "ClaimedSvc-Inst",
+		ProtoServiceName: "demo.claimed.Svc",
+	}).Error; err != nil {
+		t.Fatalf("create ModuleService: %v", err)
+	}
+
+	l1 := protodoc.ResolveServiceLineageForProduct(db, pid, "demo.claimed.Svc")
+	if l1.ClaimStatus != "SINGLE_IMPL" || len(l1.Implementations) != 1 {
+		t.Fatalf("期望 SINGLE_IMPL，实际 %+v", l1)
+	}
+	origName := l1.Implementations[0].ModuleName
+
+	if err := db.Model(&models.PlatformArchElement{}).Where("id = ?", treeFix.Module.ID).Update("name_cn", "已重命名模块").Error; err != nil {
+		t.Fatalf("update module name: %v", err)
+	}
+	// 未失效前应命中缓存返回旧名
+	l2 := protodoc.ResolveServiceLineageForProduct(db, pid, "demo.claimed.Svc")
+	if l2.Implementations[0].ModuleName != origName {
+		t.Fatalf("期望命中缓存保留旧名 %q，实际 %q", origName, l2.Implementations[0].ModuleName)
+	}
+
+	// 失效缓存后立即反映新名
+	protodoc.InvalidateDocCacheForProduct(db, pid)
+	l3 := protodoc.ResolveServiceLineageForProduct(db, pid, "demo.claimed.Svc")
+	if l3.Implementations[0].ModuleName != "已重命名模块" {
+		t.Fatalf("失效缓存后期望刷新为 '已重命名模块'，实际 %q", l3.Implementations[0].ModuleName)
+	}
+}
