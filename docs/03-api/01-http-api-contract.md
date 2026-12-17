@@ -5,8 +5,8 @@
 工作台跳转和录制批次新增查询参数见[工作台导航与录制查询](./02-workbench.md)。
 
 - **文档编号**：`01-http-api-contract.md`
-- **文档版本**：v1.22.0
-- **更新日期**：2026-12-09
+- **文档版本**：v1.23.0
+- **更新日期**：2026-12-17
 - **归属阶段**：阶段三：接口与数据契约冻结 (`03-api`)
 - **状态**：M1~M66 接口全量交付 (`✅ 已交付`)；**依据 `ADR-39` (`M67 ~ M69`) 冻结用例变异工坊 10 个 HTTP 端点与增量 DTO 契约**
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](../02-design/02-data-plane-and-cros-rpc-engine.md) (v1.13.0)、[`03-architecture-elements-and-topology.md`](../02-design/03-architecture-elements-and-topology.md) (v1.16.0)、[`04-control-plane-and-web-console.md`](../02-design/04-control-plane-and-web-console.md) (v1.23.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v1.19.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.23.0** | **2026-12-17** | **沉淀重放前风险预检、噪音依赖冲突二次确认守卫与基础设施公共兜底 Mock 接口**：1. §2.6 新增 `GET /api/replay-tasks/preflight`；2. §16.1 补齐 `POST /api/admin/noise-rules/append`（及 `PUT /api/admin/settings`、`POST /api/arch/modules/:id/services`、`PUT /api/arch/module-services/:serviceId`）的 `409 NOISE_RULE_DEPENDENCY_CONFLICT` 守卫，并新增 `/api/infra-mocks*` 产品级基础设施兜底夹具 CRUD 端点 |
 | **v1.22.0** | **2026-12-09** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M69`）新增 §20 用例变异工坊、单包变异试跑、声明式断言与草稿流转接口契约**：冻结 10 个新端点、422 字段级校验信封（`field_errors`）及 `GoldenSuiteDTO`/`GoldenSuiteItemSummary`/`ReplayItem`/`ProtoFieldNodeDTO`/`ReplayIngressItem` 增量契约 |
 | **v1.21.0** | **2026-12-08** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)（`M64 ~ M66`）新增 §19 Proto 归属物化、缺口导出、重复供给闭环与 `SCHEMA_IMPORT` 只读图层接口契约** |
 | **v1.20.0** | **2026-12-07** | **依据 [`ADR-37` v0.4.0](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)（`M63` P2 体验增强，严格零 DDL）扩展多租户环境健康与消歧接口**：1. §2.4 扩展 `GET /api/agents/:id/environments`：单环境新增 `health_status`（`HEALTHY\|DRIFTED\|DEGRADED\|OFFLINE`）、`ready_process_count`、`stale_process_count`、`drift_count`、`last_drift_at`，顶层附带 `recent_drift_events`；2. §2.4 新增 `GET /api/agents/:id/drift-events`（支持 `?csg_endpoint=` 与 `?limit=`，严格执行 `SHARED`/`PRIVATE` Anti-IDOR `403`）；3. §2.6/§2.8 明确 `409 AMBIGUOUS_TARGET` 返回结构化 `candidates: []DialTargetCandidate` 与前端一键选定 `explicit_dial_addr` 重试契约 |
@@ -323,6 +324,7 @@
 
 | 方法 | 路由路径 | 守卫要求 | Query / Body 核心参数 | 响应 JSON 结构与状态码 | `AuditAction` (`module:action`) |
 | :---: | :--- | :---: | :--- | :--- | :--- |
+| `GET` | `/api/replay-tasks/preflight` | `ScopeReadGuard` | Query: `session_id`（必填 `uint64`）, `source_process_id?` (`uint64`), `target_process_id?` (`uint64`)（校验所属产品及 `PRIVATE` 录制批次所有权） | `200`: `ReplayPreflightResp`（含 `session_id`, `has_high_risk`, `warnings: []ReplayPreflightWarning`（`code: "FILTERED_SYNC_EGRESS" \| "STATIC_DEP_FILTERED_BY_NOISE"`, `severity: "HIGH" \| "MEDIUM"`, `service_name`, `operation?`, `count?`, `message`）, `filtered_sync_egress: []FilteredNoiseEntry`, `infra_mock_count`, `stateful_replay_note`）<br>`400`: 缺少或无效 `session_id`；`403`: 他人 `PRIVATE` 批次；`404`: 批次不存在 | - |
 | `GET` | `/api/replay-tasks` | `ScopeReadGuard` | Query: `session_id?, golden_suite_id?, trigger_source?` (`MANUAL\|SINGLE_DEBUG\|GOLDEN_SUITE\|CI_GATE`), `arch_process_id?, target_process_id?, agent_id?, resolved_csg_endpoint?, resolve_source?` (`EXPLICIT\|CSG_SUB\|L1_SCAN\|DB_CACHE`), `lifecycle_state?, result_status?, page?, page_size?` | `200`: 标准分页 `items: []ReplayTask`（非管理员可见条件 `owner_id = ? OR trigger_source = 'CI_GATE'`；含 D5 提升列 `resolved_csg_endpoint`, `resolve_source`, `resolved_dial_addr`, `resolved_transport`, `resolved_pid`, `registered_dial_addr`, `dial_target_adapted` 及派生汇总计数）<br>`400`: 非法 `trigger_source` | - |
 | `GET` | `/api/replay-tasks/:id` | `ScopeReadGuard` | Path: `id` | `200`: `ReplayTask`（`CI_GATE` 任务对全部已认证用户只读可见；含 `csg_strategy`、D5 解析快照提升列、汇总与派生 5 态计数、`violation_count`、`observed_egress_calls`、`csg_sandbox_report` 与 `mock_events`）<br>`403/404` | - |
 | `POST` | `/api/replay-tasks` | `JWT` | Body: `{name, session_id, source_process_id, target_process_id, selected_record_ids: uint64[], csg_strategy?: "PASSTHROUGH"\|"CLIENT_INJECT"\|"PUB_STUB"\|"MOCK_SERVER" (默认 "PASSTHROUGH"), csg_addr?: string, explicit_dial_addr?: string, strict_dial_target?: bool, trigger_source?: "MANUAL"\|"SINGLE_DEBUG", extra_ignore_paths?: string[], timeout_ms?: int}` | `201`: `ReplayTask`（校验素材可见性 + 目标 Agent 权限 + `ValidateReplayProcessCompatibility` + 经 D1 四级解析管线实时定位目标 `ip:port`/传输/PID（交互式默认自动适配漂移并写 `SysAuditLog`，快照写入 `csg_sandbox_report`） + 锁定目标 Agent `REPLAY` 排他租约 + `ScopedEgressMocks` / `dst_tag` 组装下发）<br>`400`: 异构进程、`csg_strategy` 非法或含截断帧；`403`: 他人 `PRIVATE` 资源；`404`: 不存在或 `SERVICE_NOT_PUBLISHED`；`409`: 租约冲突、`WAITING_PROC`/`NEED_RECONNECT`、`PROCESS_NOT_ARMED`、`DIAL_TARGET_DRIFT`、`AMBIGUOUS_TARGET`（含 `candidates`），或 `CSG_SERVICE_ALREADY_PUBLISHED`；`422`: 在线 `dophi_mesh://` SUT 需合入 K7 `cros_tcpadapter` (`CSG_DATAPLANE_MESH_UNSUPPORTED`) | `contract_replay:execute_replay` |
@@ -543,10 +545,23 @@
 
 | 方法 | 路径 | 权限 | 请求参数 / 载荷 | 响应与错误码 |
 | :--- | :--- | :---: | :--- | :--- |
-| `GET` | `/api/noise-rules` | `JWT` | 无 | `200`: 返回 `EffectiveNoiseConfigDTO`（`global_rules`、`marked_services[]`、`effective_rules` 合并去重结果及管理设置推荐模板 `preset_templates[]`） |
-| `POST` | `/api/admin/noise-rules/append` | `AdminOnly` | Body: `{ rule: string }`（必填，受 `MaxNoiseRules = 200` 与 `MaxNoiseRuleLen = 160` 约束） | `200`: 去重保序追加至 `contract_settings[noise_service_rules]` + `P1` 审计（`module_settings:append_noise_rule`），返回更新后的 `EffectiveNoiseConfigDTO` |
+| `GET` | `/api/noise-rules` | `JWT` | 无 | `200`: 返回 `EffectiveNoiseConfigDTO`（`product_id`、`global_rules`、`product_rules`、`marked_services[]`、`effective_rules` 合并去重结果及管理设置推荐模板 `preset_templates[]`） |
+| `POST` | `/api/admin/noise-rules/append` | `AdminOnly` | Body: `{ rule: string, scope?: "global" \| "", confirm_dependency_conflict?: bool }`（`rule` 必填，受 `MaxNoiseRules = 200` 与 `MaxNoiseRuleLen = 160` 约束） | `200`: 去重保序追加至对应产品或全局 `noise_service_rules` + `P1` 审计（`module_settings:append_noise_rule`），返回更新后的 `EffectiveNoiseConfigDTO`<br>`409`: 未传 `confirm_dependency_conflict: true` 且规则命中活跃静态架构依赖时，返回 `{ code: "NOISE_RULE_DEPENDENCY_CONFLICT", error, conflicts: []NoiseDependencyConflictDTO }` |
 
-> **录制与调用链查询扩展**：`POST /api/recording-sessions` 接收 `noise_filter_enabled` 与 `noise_exclude_rules`（Agent `SyncMonitorReq.exclude_rules` 下发）；`GET /api/recording-sessions/:id/call-chains` 与 `/api/rpc-records` 支持 `hide_noise`（默认 `true`）与 `exclude_services` 视图过滤。
+> **录制与调用链查询扩展 & 噪音依赖冲突二次确认守卫**：
+> - `POST /api/recording-sessions` 接收 `noise_filter_enabled` 与 `noise_exclude_rules`（Agent `SyncMonitorReq.exclude_rules` 下发）；`GET /api/recording-sessions/:id/call-chains` 与 `/api/rpc-records` 支持 `hide_noise`（默认 `true`）与 `exclude_services` 视图过滤。
+> - `PUT /api/admin/settings`（修改 `noise_service_rules` 或 `product.<id>.noise_service_rules`）以及 `POST /api/arch/modules/:id/services` / `PUT /api/arch/module-services/:serviceId`（开启 `is_noise_service`）复用同一 `409 NOISE_RULE_DEPENDENCY_CONFLICT` 守卫（传入 `confirm_dependency_conflict: true` 可二次确认通过）。
+
+#### 16.1.1 产品级基础设施公共兜底 Mock 夹具接口 (`handlers/infra_mock_handler.go`)
+
+用于为异常路径/框架冷依赖等健康录制期未上线缆的只读查询提供零外泄兜底响应（按当前产品域隔离，命中记 `INFRA_FALLBACK_HIT`）：
+
+| 方法 | 路径 | 权限 | 请求参数 / 载荷 | 响应与错误码 |
+| :--- | :--- | :---: | :--- | :--- |
+| `GET` | `/api/infra-mocks` | `JWT` | 无（按 `X-Product-Id` 过滤当前产品） | `200`: `{ items: []InfraMockFixture, total: int }` |
+| `POST` | `/api/infra-mocks` | `AdminOnly` | Body: `{ service_name?, operation?, status_code?, rsp_payload_json?, source_record_id?, enabled?, description? }`（支持传入 `source_record_id` 从非截断成对 `RpcRecord` 导入，或基于激活 Proto / 空 `{}` JSON 合成双帧） | `201`: `InfraMockFixture` + `P1` 审计（`infra_mock_fixture:create_infra_mock`）<br>`400`: 载荷/Proto 校验失败或源记录缺帧；`404`: 源记录不存在；`409`: 同产品 `(service_name, operation)` 已存在 |
+| `PUT` | `/api/infra-mocks/:id` | `AdminOnly` | Path: `id`；Body: `{ status_code?, rsp_payload_json?, enabled?, description? }` | `200`: `InfraMockFixture` + `P1` 审计（`infra_mock_fixture:update_infra_mock`）<br>`400/403/404` |
+| `DELETE` | `/api/infra-mocks/:id` | `AdminOnly` | Path: `id` | `200`: `{ deleted: true }` + `P1` 审计（`infra_mock_fixture:delete_infra_mock`）<br>`400/403/404` |
 
 ### 16.2 非阻断上线破坏性变更审计接口 (`handlers/breaking_audit_handler.go`)
 

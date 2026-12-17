@@ -1,8 +1,8 @@
 # RPC 离线回放实操指南
 
 - **文档编号**：`03-rpc-replay-operations-guide.md`
-- **文档版本**：v2.1.0
-- **编制日期**：2026-12-08（2026-12-16 修订：补充噪音过滤导致 `MOCK_MISS` 与任务滞留 `INJECTING` 的排查方法）
+- **文档版本**：v2.2.0
+- **编制日期**：2026-12-08（2026-12-17 修订：补充回放前风险预检、异常冷路径基础设施兜底 Mock、活体目标有状态契约提示与 `EgressProxy` 连接自愈说明）
 - **归属阶段**：阶段四：交付验证与运维指南
 - **关联基线**：[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)、[`ADR-34`](../05-adr/34-runtime-service-instance-naming-convention-adr.md)、[`ADR-37`](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)、[`03-csg-bind-addr-protocol-reference.md`](../07-references/03-csg-bind-addr-protocol-reference.md)
 
@@ -200,6 +200,11 @@ export SWP_CSG_TRANSPORT=tcp
   2. 选定目标环境与策略后直接发起单条回放。
 - **补充（CI 门禁自动化）**：流水线可在 **「CI 回归门禁」**（`/ci-gates`）配置或调用 `POST /api/gates/evaluate` 触发阻塞式回归卡点。
 
+> [!WARNING]
+> **回放前风险预检与活体目标有状态契约注意事项**：
+> - 发起批量回放前，平台会自动调用 `GET /api/replay-tasks/preflight` 核验该录制批次是否存在被噪音规则丢弃的同步 `EGRESS` 记录或静态依赖冲突；若提示高风险缺口，建议取消对应业务服务的噪音规则后重新录制。
+> - 向活体业务进程重放**写类或带状态机契约**时，目标进程残留状态（例如长周期结果缓存定时器）可能触发业务异常分支，进而把异常路径上未录制过的框架冷依赖放大成 `MOCK_MISS`。建议优先验证只读契约，或在 **「改参派生用例」** 中变异唯一键后再执行回放。
+
 ---
 
 ## 第 5 步：查看回放结果与离线消噪（`Rediff`）
@@ -207,7 +212,7 @@ export SWP_CSG_TRANSPORT=tcp
 1. 在 **「防劣化回归」**（`/replay`）点击任务行打开报告抽屉；
 2. 状态裁决优先级固定为 **`ERROR > TIMEOUT > MOCK_MISS > FAILED > PASS`**（异常或未命中绝不会误判为通过）；
 3. 常见结果处理方式：
-   - **`MOCK_MISS`**：被测进程发起了录制素材里没有的下游调用，或请求参数变化未命中 Mock（平台已静默拦截，不会发送到真实下游）。可在抽屉中查看 **「MockTrace 命中/未命中时序追踪」** 定位缺失的服务与方法；
+   - **`MOCK_MISS`**：被测进程发起了录制素材里没有的下游调用，或请求参数变化未命中 Mock（平台已静默拦截，不会发送到真实下游）。任务的 `error_message` 会直接汇总未命中的 `service/operation@peer_addr ×N` 明细，也可在抽屉中查看 **「MockTrace 命中/未命中时序追踪」** 定位缺失的服务与方法；
    - **`FAILED`**：展开明细查看 Layer 1 协议头断言与 Layer 2 Protobuf 字段级 Diff（`MODIFIED` / `ADDED` / `REMOVED`）；
    - **合法动态字段消噪（无需重跑回放）**：如果差异只是时间戳、随机 `trace_token` 等动态字段，直接在报告抽屉点击 **「离线重算双层 Diff」**，填入额外忽略路径（如 `header.client_time, items[*].id`）即可基于已保存的实测回包立即重算（仅重算 `PASS` / `FAILED` 条目，已有 `ERROR` / `TIMEOUT` / `MOCK_MISS` 原样保留）。
 
@@ -225,7 +230,8 @@ export SWP_CSG_TRANSPORT=tcp
 | **`409 WAITING_PROC`** | Agent 在验证机上没匹配到运行中的目标进程。 | 确认被测进程已启动，且在 **「Agent 与进程」** 中配置的进程名、命令行特征或租户路径无误。 |
 | **`409 CSG_SERVICE_ALREADY_PUBLISHED`** | 使用 `PUB_STUB` 时，真实 `csg_server` 上仍有在线下游实例。 | 停掉真实下游进程使在线实例数为 0，或改用 `MOCK_SERVER` 策略。 |
 | **`409 AMBIGUOUS_TARGET`** | 目标环境下匹配到多个同前缀服务实例。 | 在弹窗下方自动展开的候选实例列表中直接点选目标实例并一键重试。 |
-| **`MOCK_MISS` / 下游调用超时** | 录制批次缺少对应 `EGRESS` 记录，或开启噪音过滤规则（`noise_exclude_rules`）把该下游服务的 `EGRESS` 记录全量滤除（`EGRESS = 0`），或本次请求参数变更未命中规则。 | 确认录制批次内含同批 `EGRESS` 基线；检查录制会话的噪音过滤规则是否误滤该必须下游（如有需要请取消排除后重录）；打开报告抽屉中的 MockTrace 查看未命中的服务、方法及参数差异。 |
+| **`MOCK_MISS` / 下游调用超时** | 1. 录制批次缺少对应 `EGRESS` 记录，或开启噪音过滤规则（`noise_exclude_rules`）把必须的同步下游 `EGRESS` 滤除（`EGRESS = 0`）；<br>2. **异常路径/框架冷依赖漏采**：健康录制期因进程内缓存命中从未上线缆的只读查询（如异常配置查询 `ExceptionHandleService:GetExceptionConfig`），在重放触发业务异常分支时被 fail-closed 拦截导致 `5s×N` 超时；<br>3. 请求参数变更未命中精确规则。 | 1. 查看报错汇总与 **MockTrace** 定位未命中的 `service/operation@peer_addr ×N`；<br>2. 若为噪音误滤，关注创建弹窗的 `preflight` 高风险告警，取消对应业务的噪音过滤后重录；<br>3. 若为异常路径只读基础设施冷依赖，在系统设置中登记产品级 **基础设施兜底 Mock**（`GET/POST /api/infra-mocks`，命中记 `INFRA_FALLBACK_HIT`，仅限只读/幂等基础设施服务，严格不穿透 `strict_mock_match`，严禁对写类/有副作用接口放宽）。 |
+| **回放结束后立即开展录制，部分下游长连接帧无声消失** | 旧版 Agent 的 `EgressProxy.handleMockConnection` 未在循环中复查代理模式且未关闭被接管连接，导致重放结束后既有长连接仍滞留 Mock 循环（不转发、不捕获）。 | 升级 Agent 至包含 `EgressProxy.ExitReplayMock()` 与 `handleMockConnection` 模式复查的版本（退出回放自动先切 `PASSTHROUGH` 再关闭 `mockHijackedConns` 促其重连自愈）。 |
 | **重放任务长期停留在 `INJECTING` 无结果 / 前端持续转圈** | 可能是 Agent 执行器仍在运行、发生未捕获异常，或旧版 Agent/Server 未清洗 C++ 定长字段 `\x00` 尾字节导致控制面写入 PostgreSQL `jsonb`/`text` 触发 `SQLSTATE 22P05`（`\u0000 cannot be converted to text`）失败。 | 1. 在验证机执行 `curl http://127.0.0.1:<agent_port>/agent/v1/replays/<task_id>/result` 确认 Agent 侧是否已产出结果；<br>2. 检查控制面数据库日志（如 `slow_sql.log`）是否出现 `22P05` 报错，若出现则升级 Agent 与 Server（含 `crosrpc.CString` 首 NUL 截断与双端 JSONB 清洗 + fail-closed 收敛）；<br>3. 重启 Server 时会自动通过 `ReconcileStaleTasks` 将超过 `timeout_ms + 60s` 的滞留 `ARMED`/`INJECTING` 任务收敛为 `FAILED` 并释放租约。 |
 | **Agent 找不到 `csg_server`** | 环境的 `csg_server` 不在默认 `31800~31900` 端口段。 | 启动 Agent 时显式加上 `--csg-addr <ip>:<port>`（或环境变量 `CONTRACT_AGENT_CSG_ADDR`）。 |
 

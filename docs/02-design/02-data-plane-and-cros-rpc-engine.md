@@ -1,8 +1,8 @@
 # 架构与活体契约治理 (`code-contract`) 数据面引擎与 CROS RPC 协议栈设计
 
 - **文档编号**：`02-data-plane-and-cros-rpc-engine.md`
-- **文档版本**：v1.14.0
-- **更新日期**：2026-12-16
+- **文档版本**：v1.15.0
+- **更新日期**：2026-12-17
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M66 已交付 (`✅ 已交付`)；**依据 `ADR-39` (`M67 ~ M69`) 新增 CROS 帧无损重封包与双端 `strict_mock_match` 契约**
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.1.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) (v2.2.0)、[`ADR-22`](../05-adr/22-pluggable-transport-driver-and-mesh-capture-adr.md) (v2.0.0)、[`ADR-23`](../05-adr/23-dophi-mesh-uprobe-bypass-capture-adr.md) (v1.1.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) (v1.1.0)、[`ADR-25`](../05-adr/25-noise-service-filtering-and-traffic-denoising-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) 与 [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) (v0.2.0)
@@ -11,6 +11,7 @@
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.15.0** | **2026-12-17** | **沉淀重放防 `MOCK_MISS` 加固与 `EgressProxy` 连接自愈契约**：1. §2.3 补充 `StopMonitorResp.filtered_noise_summary`（`[]FilteredNoiseEntry`）聚合上报及 `ExitReplayMock` 原子退避与 `mockHijackedConns` 连接自愈清理；2. §3.1 补充 `formatMockMissSummary` 明细拼装；3. §3.2 / §10 补充第 3 级基础设施公共兜底池 `InfraFallback`（`INFRA_FALLBACK_HIT`, `Reusable=true`）及其不穿透 `strict_mock_match` 门禁 |
 | **v1.14.0** | **2026-12-16** | **沉淀 CROS RPC `MNG` 握手枚举与 C 定长字符串 NUL 防御契约**：1. §1.3.3 补齐 `RPC_MNG_HEAD_S` 的 `CROS_ROLE_E` / `CROS_MNG_MSG_TYPE_E` 枚举、辅助映射函数与 0 字节载荷语义；2. §1.4 导出 `crosrpc.CString`（首个 `\x00` 截断 + 非法 UTF-8 替换），明确全仓库严禁使用 `bytes.TrimRight(..., "\x00")`；3. §3.2 补齐 `ScopedMockMatcher` 优先走 `crosrpc.ParsePacket`、`SanitizeReplayTaskResult` 字符串清洗、`/execute` `defer recover()` + `SaveErrorResult` 与起止结构化日志契约 |
 | **v1.13.0** | **2026-12-09** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M68`）补齐数据面无损重封包与双端严格 Mock 匹配契约**：1. 新增 §9 `pkg/crosrpc/rebuilder.go`（`RebuildReqFrame`、`RebuildRspFrame` V1~V4 状态码布局与多分片收敛、`SynthesizeMockPair` 精确字节规范），严格维持 `pkg/crosrpc` 零 `.pb` 依赖；2. 新增 §10 `agentproto.ReplayIngressItem.StrictMockMatch` 与 `ScopedMockMatcher.SetRecordStrictMatch` 按 `RecordID` 禁用 `seqQueue`/`globalFallback` 契约 |
 | **v1.12.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）校准传输层与控制信封术语边界**：保留 L0 字节/带宽语义「流量」，将降噪章节中的帧级用词校准为「源头 RPC 帧降噪」与「非采集控制信封」 |
@@ -349,11 +350,11 @@ flowchart LR
    - **状态二 `CAPTURING`（有序闸门 0ms 零重启开录、会话归属注入与 `DirectionEgress` 恒定不变量）**：
      - **有序开录序列 (`StartCapture(sessionID)`)**：① 先将 `EgressProxy.activeSessionID` 原子置为 `sessionID` 并将所选 `process_id` 切换为 `CAPTURING`（动态挂载 SIMD `StreamFramer`） ➔ ② 通过 `/proc/<pid>/fd` 预热存量入站 `TCP_ESTABLISHED` FD 至 `ing_conn_map`、动态 `Attach` 入站读写钩子并将 `target_pids_map[pid].session_id` 置为 `sessionID` ➔ ③ 扫描该进程自有 FD 中启动前残留的未代理直连出站 `IP:Port` 补报初始连接观测事件；
      - **出站信封不变量**：`Client -> Target`（出站 `REQ`）与 `Target -> Client`（出站 `RSP / RSP_SEG`）切出的全部 CROS RPC 帧，统一填充 **`SessionOrTaskID = activeSessionID`（非零）、`Direction = agentproto.DirectionEgress (2)`、`Src = clientIP:clientPort`、`Dst = origDstIP:origDstPort`**，保证出站往返在慢轨 `ExchangeAssembler` 中 100% 聚合为同一行 `EGRESS` 记录；非 CROS RPC 连接因不含 `"CSE.TCP"` 魔术字而仅原样透传、零伪帧上报；
-     - **有序停录序列 (`StopCapture`)**：① 先将 `target_pids_map[pid].session_id` 拨回 `0` 并 `Detach` 入站读写钩子 ➔ ② 维持 `EgressProxy` `200ms` 极短在途应答排空窗（使停录前刚发出的在途 `EGRESS REQ` 能收齐对应 `RSP`） ➔ ③ 将 `EgressProxy` 原子拨回 `PASSTHROUGH`、清零 `activeSessionID` 并卸下 `StreamFramer` 归还预算池（**底层 TCP 长连接全程保持不断开**） ➔ ④ 刷空有界缓冲并发送 `EVENT_SESSION_DRAINED`。
+     - **有序停录序列 (`StopCapture`)**：① 先将 `target_pids_map[pid].session_id` 拨回 `0` 并 `Detach` 入站读写钩子 ➔ ② 维持 `EgressProxy` `200ms` 极短在途应答排空窗（使停录前刚发出的在途 `EGRESS REQ` 能收齐对应 `RSP`） ➔ ③ 将 `EgressProxy` 原子拨回 `PASSTHROUGH`、清零 `activeSessionID` 并卸下 `StreamFramer` 归还预算池（**底层 TCP 长连接全程保持不断开**） ➔ ④ 刷空有界缓冲并发送 `EVENT_SESSION_DRAINED`；同时 `sessionNoiseFilter` 在录制期按 `(direction, service_name, operation, req_type)` 聚合统计源头丢弃明细（上限 256 个键），停录时通过 `StopMonitorResp.filtered_noise_summary`（`[]FilteredNoiseEntry`）回填控制面，供回放前精准风险预检使用。
    - **状态三 `REPLAY_MOCK`（既有代理长连接零重启接管 + 写前 `"CSE.TCP"` 守卫，真实下游 100% 零外泄）**：
      - **重放启动前置硬门禁**：重放前基于 `/proc/<pid>/fd` 自有 Socket Inode 实时核验目标进程：若进程未运行（`WAITING_PROC`）或存在指向重放 Mock 端点集（`CompileProcessDownstreams ∪ 历史 EGRESS DstAddr`）的未代理直连长连接（`NEED_RECONNECT`, `established_conns > 0`），**立即拒绝启动重放并返回 `409 Conflict`**；
      - **零外泄本地 Mock 接管与写前魔术字守卫**：当目标进程已处于 `🟢 READY` 时无需重启进程——① `EgressProxy` 中目的地址命中 Mock 端点集的既有长连接立即关闭/物理阻断 `targetConn` 切入 `REPLAY_MOCK`，直接由本地 `ScopedMockMatcher` + `HealResponseFrames` 应答；② 同进程其余未命中 Mock 端点集的既有代理连接（如测试环境常驻 DB 连接）启用**写前 `"CSE.TCP"` 魔术字守卫**：客户端上行字节块在写入 `targetConn` 前若检出 `"CSE.TCP"` 合法公共头，立即切断 `targetConn` 转入 `REPLAY_MOCK` 交由 `ScopedMockMatcher` 记录 `MOCK_MISS`（确保代码突变新增调用闲置 RPC 连接时同样 0 字节外泄，同时不中断测试库 SQL 访问）；③ `target_pids_map[pid].mode` 置为 `MODE_REPLAY`，新建连接统一由内核导向物理零外拨的本地 `MockServer`；
-     - **重放终态干净恢复**：重放完成或取消时，主动关闭在重放期已脱离真实下游状态机的被接管连接，将规则恢复为 `ARMED` `PASSTHROUGH` 并释放本地租约。
+     - **重放终态干净恢复与连接模式自愈 (`ExitReplayMock`)**：`handleMockConnection` 在入口、每次循环迭代及 `Read` 返回后均复查 `p.Mode() == ModeReplayMock`，并将接管的客户端连接登记至 `mockHijackedConns`；`relayBidirectional` 在写前 `"CSE.TCP"` 魔术字守卫切断真实 `dst` 连接时亦将 `src` 登记至 `mockHijackedConns`。重放完成或取消调用 `ExitReplayMock()` 时按原子顺序执行：① 先将模式切回 `ModePassthrough`（避免先清 `mockMatcher` 产生瞬态丢帧窗口）➔ ② 清空 `mockMatcher` / `mockEndpoints` / `csgMatchFn` / `csgServeFn` ➔ ③ 遍历关闭全部 `mockHijackedConns` 客户端连接，促使客户端 SDK 重建连接并重新完成 MNG 握手，并释放本地租约（确保回放结束后立即开始的录制会话不会因长连接滞留 mock 循环而出现帧无声消失）。
 3. **原始目的地址还原、进程自有 Socket Inode 诊断与同机 INGRESS 对端反查**：
    - 客户端建立连接时，在 `BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB` 取出 `orig_dst` 写入 `nat_tuple_map[{local_ip, local_port}]`；
    - **基于 `/proc/<pid>/fd` 自有 Inode 的存量连接精准诊断 (`ProcScanner.DiagnoseEstablishedConns`)**：由于 Linux `/proc/<pid>/net/tcp` 返回整个网络命名空间的全部 Socket，扫描器强制先读取 `/proc/<pid>/fd` 收集目标 `pid` 亲身持有的 `socket:[inode]` 集合，排除 `local_port == listen_port` 的入站连接以及 `rem_addr == 127.0.0.1:proxy_port` 的已代理连接后，精准统计绕过 `EgressProxy` 的直连出站 `TCP_ESTABLISHED` 连接（根治同机 `agent_pid` 回源连接造成的假阳性 `NEED_RECONNECT`）；
@@ -391,26 +392,29 @@ flowchart LR
    - Agent 注入器通过 `/proc/net/tcp` 探知目标进程绑定的实际监听地址（如特定网卡 IP 或 `127.0.0.1`）及 `ListenPort` 建立 TCP 注入连接（注入协程 `pid == agent_pid`，不受重定向影响）；
    - 若录制会话中存在前置 `MNG` 管理消息帧（A-08），注入器按原连接时序先发送入站 MNG 帧（发送副本经 `NormalizeFrameTransportForTCP` 归一化）；
    - 按 `ExecuteReplayReq.IngressItems` 顺序逐条执行注入（若旧调用方仅传入平铺 `IngressRequests` 则自动包装为虚拟递增 `RecordID` 保持 100% 向后兼容）：**每发送一条 `IngressItem` 前，立即调用 `matcher.SetActiveRecordID(item.RecordID)` 将局部 Mock 匹配焦点切换至当前入口请求的因果闭包，并对待发副本执行 `NormalizeFrameTransportForTCP(item.RawReq)`（若录制自 `dophi_mesh` 即 `buf[7] == 4`，仅在发送副本中原地改写为 `1 (TransportTCP)`，绝不修改原始录制切片）**，随后写入 TCP 连接并在 `StreamFramer` 中按 `ullSNO` 读取应答；
-   - **多分片合并读取与单条故障隔离（`P2-1`）**：当 `readResponseBySNO` 连续收到 `ucMsgType == MsgTypeRspSeg (4)` 分片帧时，按到达顺序拼接为完整连续分片缓冲区（单包重放累计缓存 `actual_rsp_hex`），直至收到终结应答帧 `ucMsgType == MsgTypeRsp (3)`（或异常/超时中断）；当某条 `IngressItem` 发生 `TIMEOUT`、对端断连 `EOF` 或写入错误时，仅将当前条目显式记为 `TIMEOUT` / `ERROR`（或按 `MockTrace` 记录中出现的未命中事实标为 `MOCK_MISS`），自动关闭并重新 Dial 注入 TCP 连接后继续执行后续 `IngressItems`；在正常完成、超时、取消（`context.Canceled`）及部分失败各出口，均完整回填已执行明细 `Items`、`MockEvents` 与 `ObservedEgressCalls`。
+   - **多分片合并读取、单条故障隔离与 `MOCK_MISS` 明细汇总（`P2-1`）**：当 `readResponseBySNO` 连续收到 `ucMsgType == MsgTypeRspSeg (4)` 分片帧时，按到达顺序拼接为完整连续分片缓冲区（单包重放累计缓存 `actual_rsp_hex`），直至收到终结应答帧 `ucMsgType == MsgTypeRsp (3)`（或异常/超时中断）；当某条 `IngressItem` 发生 `TIMEOUT`、对端断连 `EOF` 或写入错误时，仅将当前条目显式记为 `TIMEOUT` / `ERROR`（或按 `MockTrace` 记录中出现的未命中事实标为 `MOCK_MISS`），自动关闭并重新 Dial 注入 TCP 连接后继续执行后续 `IngressItems`；在超时、已回包但存在未命中或出错伴随未命中（`hasMiss == true`）时，调用 `formatMockMissSummary(traces)` 将缺失的 `service/operation@peer_addr ×N` 明细直接拼入 `itemDetail.ErrorMessage`；在正常完成、超时、取消（`context.Canceled`）及部分失败各出口，均完整回填已执行明细 `Items`、`MockEvents` 与 `ObservedEgressCalls`。
 
 ### 3.2 分层作用域与双级无 Schema 二进制 Mock 匹配算法 (`ScopedMockMatcher`)
 
-为杜绝单批次多请求因全局顺序兜底导致的“张冠李戴”（例如第 10 次请求因为带时间戳无法精确哈希命中，却意外弹出了第 1 次请求录制的旧应答），`pkg/agentproto` 与 `pkg/replay` 端到端打通**「`RecordID` 因果闭包局部优先 + 全局顺序兜底」**与**结构化 `ReplayItemDetail` + `MockTraceEvent` 诊断回传（`D1` / `ADR-31`）**契约（零 DB、零 `.pb` 依赖）：
+为杜绝单批次多请求因全局顺序兜底导致的“张冠李戴”（例如第 10 次请求因为带时间戳无法精确哈希命中，却意外弹出了第 1 次请求录制的旧应答），`pkg/agentproto` 与 `pkg/replay` 端到端打通**「`RecordID` 因果闭包局部优先 + 全局顺序兜底 + 基础设施公共兜底」**与**结构化 `ReplayItemDetail` + `MockTraceEvent` 诊断回传（`D1` / `ADR-31`）**契约（零 DB、零 `.pb` 依赖）：
 
 ```go
 package agentproto
 
 // MockTraceEvent 结构化 Mock 命中/未命中轨迹事件（供主控按 RecordID 关联归档并渲染 MockHitMissTimeline）
 type MockTraceEvent struct {
-	RecordID     uint64 `json:"record_id"`               // 触发该下游调用时所处的入口 RecordID 作用域
-	SeqNo        int64  `json:"seq_no"`                  // 触发顺序序号
-	ServiceName  string `json:"service_name"`            // 下游服务名（含可选 @dst_tag 后缀日志字段）
-	Operation    string `json:"operation"`               // 下游方法名
-	SNO          uint64 `json:"sno"`                     // 本次出站请求帧序列号
-	Tier         string `json:"tier"`                    // SCOPED_EXACT | SCOPED_SEQ | GLOBAL_EXACT | GLOBAL_SEQ | MISS | MNG_HIT
-	Hit          bool   `json:"hit"`                     // 是否命中 Mock 应答
-	ErrorMessage string `json:"error_message,omitempty"` // 未命中或自愈失败诊断详情
-	TimestampNs  int64  `json:"timestamp_ns"`            // 纳秒时间戳
+	RecordID     uint64   `json:"record_id"`               // 触发该下游调用时所处的入口 RecordID 作用域
+	SeqNo        int64    `json:"seq_no"`                  // 触发顺序序号
+	SNO          string   `json:"sno"`                     // 本次出站请求帧序列号
+	ServiceName  string   `json:"service_name"`            // 下游服务名（含可选 @dst_tag 后缀日志字段）
+	Operation    string   `json:"operation"`               // 下游方法名
+	Tier         string   `json:"tier,omitempty"`          // SCOPED_HIT | SCOPED_SEQ_HIT | GLOBAL_FALLBACK_HIT | INFRA_FALLBACK_HIT | MNG_HIT | ONEWAY_HIT | MOCK_MISS
+	HitKind      string   `json:"hit_kind"`                // EXACT_HASH | ORDER_FALLBACK | INFRA_FALLBACK | MISS
+	HealedFields []string `json:"healed_fields,omitempty"`
+	IsMiss       bool     `json:"is_miss"`                 // 是否未命中 Mock 应答
+	PeerAddr     string   `json:"peer_addr,omitempty"`
+	ErrorMessage string   `json:"error_message,omitempty"` // 未命中或自愈失败诊断详情
+	TimestampNs  int64    `json:"timestamp_ns"`            // 纳秒时间戳
 }
 
 // ReplayItemDetail 单条入站重放执行结构化明细（供主控 Fail-Closed 校验与双层 Diff）
@@ -441,8 +445,11 @@ type ReplayIngressItem struct {
 
 // MockRuleDownstream 下游出站 Mock 规则（成对请求与应答，纯二进制切片，零 .pb 依赖）
 type MockRuleDownstream struct {
-	ReqPacket  []byte   `json:"req_packet"`  // 录制时的出站请求帧（用于提取 Service/Operation 并计算 ReqPayload SHA256 精确匹配）
-	RspPackets [][]byte `json:"rsp_packets"` // 录制时的出站应答帧组（可含拼接 RSP_SEG+RSP，用于自愈并回包）
+	DstTag          string   `json:"dst_tag,omitempty"`           // 目标进程编码/标识隔离标签 (如 "b_proc")
+	ReqPacket       []byte   `json:"req_packet"`                  // 录制时的出站请求帧（用于提取 Service/Operation 并计算 ReqPayload SHA256 精确匹配）
+	RspPackets      [][]byte `json:"rsp_packets"`                 // 录制时的出站应答帧组（可含拼接 RSP_SEG+RSP，用于自愈并回包）
+	Reusable        bool     `json:"reusable,omitempty"`          // 允许同一规则在多次重试/多条调用中被重复消费
+	IsInfraFallback bool     `json:"is_infra_fallback,omitempty"` // 归入基础设施公共兜底层级 (INFRA_FALLBACK_HIT)
 }
 
 // ExecuteReplayReq 主控向 Agent 下发的离线隔离重放执行载荷（纯二进制切片，零 .pb 依赖）
@@ -462,7 +469,7 @@ type ExecuteReplayReq struct {
 1. **局部作用域索引与切分**：
    - 主控 `diff.ReplayScheduler` 在下发重放包时，优先依据 DOTR `TraceID` 与 `SpanID / FatherSpanID` 因果子树（无 `TraceID` 时回退录制期请求往返时间窗口 `[req_ns - 500μs, rsp_ns + 500μs]`），将每条选定入站请求所触发的合格下游出站请求与应答帧成对提取为 `MockRuleDownstream`，按发起序划归至 `ScopedEgressMocks[record_id]`；
    - Agent 初始化 `ScopedMockMatcher` 时逐个解析 `rule.ReqPacket` 提取服务与方法名并计算 `ReqPayload` 的 SHA256，将 `rule.RspPackets` 注册至每个局部池内部的 `ExactMap[MethodKey + ReqPayloadSHA256] -> []MockRspFrames`，同时以 `MethodKey` 挂入 `SeqQueue[MethodKey] -> []MockRspFrames` 兜底；
-   - 同时将批次内未被认领的合格下游成对规则注册至全局兜底池 `GlobalFallbackMocks`。
+   - 同时将批次内未被认领的合格下游成对规则注册至全局兜底池 `GlobalFallbackMocks`；并将产品级启用的基础设施公共兜底夹具（`IsInfraFallback=true, Reusable=true`）注册至第 3 级兜底池 `InfraFallback`（`INFRA_FALLBACK_HIT`）。该层级专门用于解决异常路径/框架冷依赖（例如因进程内缓存命中、在健康录制期从未出现在线缆上的只读配置查询 `ExceptionHandleService:GetExceptionConfig`）在重放触发异常分支时被 fail-closed 拦截而放大为 `5s×N` 超时的问题；仅对显式登记且启用的产品级只读基础设施夹具生效（支持重试重复消费），**严禁穿透 `strict_mock_match`**，未命中仍严格保持静默零外泄。
 
 ```mermaid
 flowchart TD
@@ -475,9 +482,12 @@ flowchart TD
     ScopeCheck -- "命中精确哈希或专属顺序" --> ConsumeScope["从 ScopedMocks 弹出应答组 (SCOPED_HIT)"]
     ScopeCheck -- "专属池未命中/已耗尽" --> GlobalTier{"全局 GlobalFallbackMocks 存在未消费项?"}
     GlobalTier -- "命中" --> ConsumeGlobal["从全局池弹出并标记 GLOBAL_FALLBACK_HIT 警示"]
-    GlobalTier -- "已耗尽或未录制" --> Miss["严禁外泄连接真实下游! 记录 MOCK_MISS 明细并保持静默等待目标超时"]
+    GlobalTier -- "未命中或已耗尽" --> InfraTier{"非 strict_mock_match 且 InfraFallback 存在匹配项?"}
+    InfraTier -- "命中" --> ConsumeInfra["从基础设施兜底池复用应答 (INFRA_FALLBACK_HIT)"]
+    InfraTier -- "未命中或禁止兜底" --> Miss["严禁外泄连接真实下游! 记录 MOCK_MISS 明细并保持静默等待目标超时"]
     ConsumeScope --> Heal["执行 HealResponseFrames 表驱动自愈改写全部应答帧/分片"]
     ConsumeGlobal --> Heal
+    ConsumeInfra --> Heal
     Heal --> Send["写回 Mock 连接并记录 MockHit 明细"]
 ```
 
@@ -896,5 +906,5 @@ struct {
 2. **局部池严格模式 (`pkg/replay/matcher.go`)**：
    - `ScopedMockMatcher` 新增 `strictRecords map[uint64]bool` 与 `SetRecordStrictMatch(recordID uint64, strict bool)`；
    - `matchInPool(..., strict bool, ...)` 当 `strict == true` 时禁止消费 `seqQueue` / `anySeqQueue`（`ORDER_FALLBACK`）；
-   - `MatchAndHealWithDstTag` 检查 `m.strictRecords[m.activeRecordID]`：若为 `true`，局部池精确哈希未命中时**跳过 `m.globalFallback`**，直接判定 `MOCK_MISS` 并保持静默零外泄。
+   - `MatchAndHealWithDstTag` 检查 `m.strictRecords[m.activeRecordID]`：若为 `true`，局部池精确哈希未命中时**同时跳过 `m.globalFallback` 与 `m.infraFallback`**，直接判定 `MOCK_MISS` 并保持静默零外泄，确保变异用例严格匹配边界不受基础设施兜底池影响。
 3. **执行器注入 (`pkg/replay/executor.go` & `internal/agent/server/http_server.go`)**：在构造 `matcher` 时遍历 `req.IngressItems`，凡 `it.StrictMockMatch == true` 即注册 `matcher.SetRecordStrictMatch(it.RecordID, true)`；同时澄清 `CSGStrategy` 四种策略下出站连接均受 `EgressProxy` `REPLAY_MOCK` 接管，严禁任何“跳过沙箱直连真实下游”开关。

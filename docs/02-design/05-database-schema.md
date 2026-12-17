@@ -1,8 +1,8 @@
 # 架构与活体契约治理 (`code-contract`) 数据库物理模型与 GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.19.0
-- **更新日期**：2026-12-09
+- **文档版本**：v1.20.0
+- **更新日期**：2026-12-17
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M66 已交付 (`✅ 已交付`)；维持 **`48` 张 `contract_*` 自有表**（零新增物理表）；**依据 `ADR-39` (`M67 ~ M69`) 规划 `contract_golden_suite_items` 增量 7 列与 `contract_replay_items` 增量 4 列**
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
@@ -11,6 +11,7 @@
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.20.0** | **2026-12-17** | **重放防 `MOCK_MISS` 加固与基础设施兜底夹具表演进（新增 `contract_infra_mock_fixtures`，`OwnModels` 增至 `52` 项，连同物理分区表 `contract_rpc_records` 共 `53` 张 `contract_*` 自有表）**：1. §11 补齐 `contract_recording_sessions.filtered_noise_summary`（`jsonb NOT NULL DEFAULT '[]'`）；2. 新增 §18 记录 C 类产品域隔离表 `contract_infra_mock_fixtures`（`models.InfraMockFixture`）字段、复合唯一索引与 `BusinessTableNames()` 倒序首位注册 |
 | **v1.19.0** | **2026-12-09** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M69`，零新增物理表，维持 `48` 张自有表）演进用例变异血缘、草稿态与双轨断言列**：1. `contract_golden_suite_items`（表 #17）新增 7 列（`origin_type`、`item_status`、`parent_item_id`、`mutation_patch_json`、`verification_mode`、`assertion_rules_json`、`strict_mock_match`）及 3 项枚举 `CHECK` 约束与自关联弱外键（`ON DELETE SET NULL`）；2. `contract_replay_items`（表 #15）新增 4 列（`req_fingerprint`、`verification_mode`、`assertion_results`、`mock_match_warnings`） |
 | **v1.18.0** | **2026-12-08** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)（`M64 ~ M66`，零新增物理表，维持 `48` 张自有表）新增 §15 归属物化与自动化溯源列演进** |
 | **v1.17.0** | **2026-12-07** | **依据 [`ADR-37` v0.4.0](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)（`M62` P1 Clean Cutover，零新增物理表，维持 `48` 张自有表）演进多租户环境缓存与重放审计列**：1. `contract_processes` 新增 `csg_endpoint`（`varchar(128) NOT NULL DEFAULT ''`）与 `listen_ip`（`varchar(64) NOT NULL DEFAULT ''`），将 `uk_contract_proc_agent_arch` 演进为 `UNIQUE (agent_id, csg_endpoint, arch_process_id)`，将 `uk_contract_proc_agent_port` 演进为 `UNIQUE (agent_id, csg_endpoint, effective_listen_port) WHERE effective_listen_port > 0`；2. `contract_replay_tasks` 提升 D5 结构化解析列（`resolved_csg_endpoint`、`resolve_source`、`resolved_dial_addr`、`resolved_transport`、`resolved_pid`、`registered_dial_addr`、`dial_target_adapted`）；3. 不建独立环境实体表（Q2 拍板） |
@@ -1733,7 +1734,7 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 
 1. **`ADR-25` 噪音降噪增量列与参数键**：
    - `contract_module_services`（表 #5）新增 `is_noise_service`（`boolean NOT NULL DEFAULT false`，索引 `idx_contract_mod_svc_noise`）。
-   - `contract_recording_sessions`（表 #12）新增 `noise_filter_enabled`（`boolean NOT NULL DEFAULT false`）、`noise_exclude_rules`（`jsonb NOT NULL DEFAULT '[]'`）、`filtered_noise_frames`（`bigint NOT NULL DEFAULT 0`）。
+   - `contract_recording_sessions`（表 #12）新增 `noise_filter_enabled`（`boolean NOT NULL DEFAULT false`）、`noise_exclude_rules`（`jsonb NOT NULL DEFAULT '[]'`）、`filtered_noise_frames`（`bigint NOT NULL DEFAULT 0`）、`filtered_noise_summary`（`jsonb NOT NULL DEFAULT '[]'`，存储停录回填的 `[]agentproto.FilteredNoiseEntry` 聚合摘要）。
    - `contract_settings` 使用 `noise_service_rules` 存储团队全局通配噪音规则（初始化为空串，防止 `*Log*` 类通配误伤业务服务）。
 
 2. **新增表 #43：`contract_breaking_change_events`（非阻断破坏性变更审计事件表，`models/breaking_audit.go`）**：
@@ -1874,3 +1875,24 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 切换后 `uk_contract_current_file` 限制每个文件只有一行正文，复合外键核对指针与文件 ID。无归属仓若还有重复正文，升级将中止，须核对来源。原表位于 `public`，`contract_pool` 模式只含可更新视图，升级账号需要创建模式及视图的权限。版本范围由 `models.WithPool` 在事务内设置，视图缺失时拒绝请求。共享表不经过这些视图。数据库以检查约束及产品、版本复合外键阻止空产品引用正常池，也拒绝正常产品缺少版本。未归属旧记录仅在隔离区保留。
 
 `contract_agents.bound_version_id` 留空时跟随产品默认。录制在 `contract_recording_sessions.contract_snapshots` 按 Agent 保存版本与解码器指纹。重放和 CI 保存 `version_id`、`decoder_fingerprint`，离线重比通过 `rediff_of_task_id` 指向原任务。历史录制与重放不推测旧快照。MR 按治理仓、Bundle、阶段、双方提交、基线指纹、MR 编号和目标分支去重，重新发布后重新计算检查结论。
+
+---
+
+## 18. 重放防 `MOCK_MISS` 加固与基础设施兜底夹具表（新增 `contract_infra_mock_fixtures`）
+
+为解决异常路径/框架冷依赖（如健康录制期因进程内缓存未上线缆、重放触发异常分支才发起的只读查询调用）在离线重放期被 fail-closed 拦截导致上游超时的系统性盲区，新增 1 张产品域隔离表（`OwnModels()` 增至 **52** 项，连同物理分区表 `contract_rpc_records` 共 **53** 张 `contract_*` 自有表；`models.BusinessTableNames()` 将 `contract_infra_mock_fixtures` 置于倒序首位）：
+
+1. **`contract_infra_mock_fixtures`（`models.InfraMockFixture`，`models/infra_mock.go`，C 类产品域隔离表）**：
+   - **核心字段**：
+     - `id` (`bigserial PK`)、`product_id` (`uint NOT NULL DEFAULT 0`)
+     - `service_name` (`varchar(128) NOT NULL`)、`operation` (`varchar(128) NOT NULL`)
+     - `status_code` (`numeric(20,0) NOT NULL DEFAULT 0`)、`rsp_payload_json` (`jsonb NOT NULL DEFAULT '{}'`)
+     - `raw_req_packet` (`bytea`, `json:"-"`)、`raw_rsp_packet` (`bytea`, `json:"-"`)
+     - `source_record_id` (`bigint NULL`, 索引 `idx_contract_infra_mock_src_rec`)
+     - `enabled` (`boolean NOT NULL DEFAULT true`)、`description` (`varchar(255) NOT NULL DEFAULT ''`)
+     - `created_by` / `updated_by` (`varchar(64) NOT NULL DEFAULT ''`)、`created_at` / `updated_at`
+   - **索引与唯一约束**：
+     - 复合唯一索引 `uk_contract_infra_mock_prod_svc_op (product_id, service_name, operation)`；
+     - 复合查询索引 `idx_contract_infra_mock_prod_enabled (product_id, enabled)`。
+2. **`contract_recording_sessions`（表 #12）扩展列**：
+   - 补录 `filtered_noise_summary`（`jsonb NOT NULL DEFAULT '[]'`），持久化 Agent 停录回填的 `[]agentproto.FilteredNoiseEntry`（`direction`、`service_name`、`operation`、`req_type`、`count`），供 `GET /api/replay-tasks/preflight` 精准识别录制期被噪音过滤丢弃的同步 `EGRESS` 依赖。
