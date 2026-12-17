@@ -72,7 +72,8 @@
 | [ADR-14](./14-governance-dashboard-golden-suite-and-ci-gate-adr.md) | 大盘、黄金套件与 CI | 鉴权头见 ADR-20，门禁台账见 ADR-32，派生用例见 ADR-39。 |
 | [ADR-19](./19-proto-contract-ia-unbundling-and-four-workbenches-adr.md) | Proto 工作台拆分 | 工作台职责延续，入口整合见 ADR-29、ADR-30。 |
 | [ADR-30](./30-contract-library-and-three-lines-ia-adr.md) | 契约库与菜单 | 保留契约库，导航和审计入口见 ADR-32。 |
-| [ADR-31](./31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) | 重放结果核验 | 保留真实回包、失败处理和重放隔离。拨号目标改为运行时解析，见 ADR-37。 |
+| [ADR-31](./31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md) | 重放结果核验 | 保留真实回包、失败处理和重放隔离。拨号目标改为运行时解析，见 ADR-37。异步事件通道见 ADR-42。 |
 | [ADR-32](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) | 双门禁与审计追踪 | 关联 MR、破坏性变更和 CI 回归结果。 |
 | [ADR-40](./40-workbench.md) | 工作台与服务认领 | 六组菜单、任务视图、跨页定位与兼容。 |
 | [ADR-39](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) | 变异与派生黄金用例 | 严格编解码、断言、Mock 匹配和草稿隔离。 |
+| [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) | Pub/Sub 契约事件捕获与重放注入 | `Proposed`。eBPF 捕获 `PUBSUB_ProduceDataOneWay` 契约事件，Agent 内嵌纯 Go 协议客户端按因果锚点注入 Broker，保持零 CGO / 零外部子进程红线。 |
