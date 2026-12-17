@@ -1818,3 +1818,26 @@ func TestEgressProxy_ExitReplayMock_ClosesHijackedRelayButKeepsUntouchedConn(t *
 		t.Fatalf("unexpected connB echo %q", string(echoAfter))
 	}
 }
+
+func TestCrosProbe_MQExemptPortsMap_AndManagerLifecycle(t *testing.T) {
+	spec, err := loadCros_probe()
+	if err != nil {
+		t.Fatalf("loadCros_probe failed: %v", err)
+	}
+	if _, ok := spec.Maps["mq_exempt_ports_map"]; !ok {
+		t.Fatalf("expected mq_exempt_ports_map in cros_probe CollectionSpec")
+	}
+
+	mgr := NewManager(ManagerConfig{})
+	if err := mgr.SetReplayMQExemptPorts([]uint16{32506}); err != nil {
+		t.Fatalf("SetReplayMQExemptPorts failed: %v", err)
+	}
+	got := mgr.ReplayMQExemptPorts()
+	if len(got) != 1 || got[0] != 32506 {
+		t.Fatalf("ReplayMQExemptPorts = %v, want [32506]", got)
+	}
+	mgr.ResetPassthrough()
+	if after := mgr.ReplayMQExemptPorts(); len(after) != 0 {
+		t.Fatalf("expected ResetPassthrough to clear MQ exempt ports, got %v", after)
+	}
+}

@@ -196,6 +196,11 @@ func CreateReplayTask(c *gin.Context) {
 
 	task, err := sched.CreateAndExecuteTask(c.Request.Context(), req, userID, isAdmin)
 	if err != nil {
+		var evErr *diff.EventInjectionValidationError
+		if errors.As(err, &evErr) {
+			c.JSON(evErr.HTTPStatus, gin.H{"code": evErr.Code, "error": evErr.Message})
+			return
+		}
 		if replayVersionError(c, err) {
 			return
 		}

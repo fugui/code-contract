@@ -64,6 +64,8 @@ type ReplayTask struct {
 	MockMissCount       int               `gorm:"not null;default:0" json:"mock_miss_count"`
 	ObservedEgressCalls datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"observed_egress_calls"` // []ObservedEgressCall
 	MockEvents          datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"mock_events"`
+	EventInjectionPlans datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"event_injection_plans"`
+	EventInjectionAuth  datatypes.JSON    `gorm:"type:jsonb;not null;default:'{}'" json:"event_injection_auth"`
 	ErrorMessage        string            `gorm:"type:text" json:"error_message"`
 	StartedAt           *time.Time        `json:"started_at"`
 	FinishedAt          *time.Time        `json:"finished_at"`
@@ -98,34 +100,36 @@ type MockMatchWarning struct {
 // 15. ReplayItem 重放任务单请求独立执行结果与双层 Diff 明细表 (contract_replay_items)
 // 规范化拆解原 JSONB 大字段，支持明细项并发流式更新、分页检索与实际响应切片归档
 type ReplayItem struct {
-	ID                 uint64           `gorm:"primaryKey;autoIncrement" json:"id"`
-	TaskID             uint64           `gorm:"not null;uniqueIndex:uk_contract_replay_task_seq,priority:1;index:idx_contract_replay_item_task" json:"task_id"`
-	Task               *ReplayTask      `gorm:"foreignKey:TaskID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
-	RecordID           *uint64          `gorm:"index:idx_contract_replay_item_rec" json:"record_id,omitempty"`            // 批次源记录 ID（可空，防分区 DROP 断链）
-	SuiteItemID        *uint64          `gorm:"index:idx_contract_replay_item_suite_item" json:"suite_item_id,omitempty"` // 黄金套件源明细 ID (F-25)
-	SuiteItem          *GoldenSuiteItem `gorm:"foreignKey:SuiteItemID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL" json:"-"`
-	SeqNo              int64            `gorm:"not null;uniqueIndex:uk_contract_replay_task_seq,priority:2;index:idx_contract_replay_item_seq" json:"seq_no"`
-	ServiceName        string           `gorm:"size:128;not null" json:"service_name"`
-	Operation          string           `gorm:"size:128;not null" json:"operation"`
-	ResultStatus       string           `gorm:"size:32;not null;index:idx_contract_replay_item_status" json:"result_status"` // PASS | FAILED | MOCK_MISS | TIMEOUT | ERROR
-	LatencyUs          int64            `gorm:"not null;default:0" json:"latency_us"`
-	ActualStatus       U64Numeric       `gorm:"type:numeric(20,0);not null;default:0" json:"actual_status,string"`
-	BaselineStatus     U64Numeric       `gorm:"type:numeric(20,0);not null;default:0" json:"baseline_status,string"`
-	FailedLayer        int              `gorm:"not null;default:0" json:"failed_layer"`
-	ReqFingerprint     string           `gorm:"size:64;not null;default:''" json:"req_fingerprint"`
-	VerificationMode   string           `gorm:"size:24;not null;default:'BASELINE_DIFF'" json:"verification_mode"`
-	AssertionResults   datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"assertion_results"`
-	MockMatchWarnings  datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"mock_match_warnings"`
-	SNO                string           `gorm:"-" json:"sno,omitempty"`
-	HeaderDiffPassed   bool             `gorm:"-" json:"header_diff_passed"`
-	ActualStatusCode   uint64           `gorm:"-" json:"actual_status_code"`
-	BaselineStatusCode uint64           `gorm:"-" json:"baseline_status_code"`
-	FieldDiffs         datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"field_diffs"`
-	ActualPayload      datatypes.JSON   `gorm:"type:jsonb" json:"actual_payload,omitempty"`
-	RawActualPacket    []byte           `gorm:"type:bytea" json:"-"`
-	MockTrace          datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"mock_trace"`
-	ErrorMessage       string           `gorm:"type:text" json:"error_message"`
-	CreatedAt          time.Time        `json:"created_at"`
+	ID                     uint64           `gorm:"primaryKey;autoIncrement" json:"id"`
+	TaskID                 uint64           `gorm:"not null;uniqueIndex:uk_contract_replay_task_seq,priority:1;index:idx_contract_replay_item_task" json:"task_id"`
+	Task                   *ReplayTask      `gorm:"foreignKey:TaskID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
+	RecordID               *uint64          `gorm:"index:idx_contract_replay_item_rec" json:"record_id,omitempty"`            // 批次源记录 ID（可空，防分区 DROP 断链）
+	SuiteItemID            *uint64          `gorm:"index:idx_contract_replay_item_suite_item" json:"suite_item_id,omitempty"` // 黄金套件源明细 ID (F-25)
+	SuiteItem              *GoldenSuiteItem `gorm:"foreignKey:SuiteItemID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL" json:"-"`
+	SeqNo                  int64            `gorm:"not null;uniqueIndex:uk_contract_replay_task_seq,priority:2;index:idx_contract_replay_item_seq" json:"seq_no"`
+	ServiceName            string           `gorm:"size:128;not null" json:"service_name"`
+	Operation              string           `gorm:"size:128;not null" json:"operation"`
+	ResultStatus           string           `gorm:"size:32;not null;index:idx_contract_replay_item_status" json:"result_status"` // PASS | FAILED | MOCK_MISS | TIMEOUT | ERROR
+	LatencyUs              int64            `gorm:"not null;default:0" json:"latency_us"`
+	ActualStatus           U64Numeric       `gorm:"type:numeric(20,0);not null;default:0" json:"actual_status,string"`
+	BaselineStatus         U64Numeric       `gorm:"type:numeric(20,0);not null;default:0" json:"baseline_status,string"`
+	FailedLayer            int              `gorm:"not null;default:0" json:"failed_layer"`
+	ReqFingerprint         string           `gorm:"size:64;not null;default:''" json:"req_fingerprint"`
+	VerificationMode       string           `gorm:"size:24;not null;default:'BASELINE_DIFF'" json:"verification_mode"`
+	AssertionResults       datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"assertion_results"`
+	MockMatchWarnings      datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"mock_match_warnings"`
+	SNO                    string           `gorm:"-" json:"sno,omitempty"`
+	HeaderDiffPassed       bool             `gorm:"-" json:"header_diff_passed"`
+	ActualStatusCode       uint64           `gorm:"-" json:"actual_status_code"`
+	BaselineStatusCode     uint64           `gorm:"-" json:"baseline_status_code"`
+	FieldDiffs             datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"field_diffs"`
+	ActualPayload          datatypes.JSON   `gorm:"type:jsonb" json:"actual_payload,omitempty"`
+	RawActualPacket        []byte           `gorm:"type:bytea" json:"-"`
+	MockTrace              datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"mock_trace"`
+	EventInjectionSnapshot datatypes.JSON   `gorm:"type:jsonb" json:"event_injection_snapshot,omitempty"`
+	EventTrace             datatypes.JSON   `gorm:"type:jsonb;not null;default:'[]'" json:"event_trace"`
+	ErrorMessage           string           `gorm:"type:text" json:"error_message"`
+	CreatedAt              time.Time        `json:"created_at"`
 }
 
 func (ReplayItem) TableName() string { return config.TablePrefix + "replay_items" }

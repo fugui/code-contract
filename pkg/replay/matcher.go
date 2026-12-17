@@ -187,6 +187,7 @@ type ScopedMockMatcher struct {
 	mockEvents     []agentproto.MockTraceEvent
 	observedCalls  map[observedCallKey]int
 	observedOrder  []observedCallKey
+	hitObserver    func(recordID uint64, tier MatchResultType, svc, op string, reqPayload []byte)
 }
 
 // NewScopedMockMatcher 创建匹配器
@@ -231,6 +232,13 @@ func (m *ScopedMockMatcher) SetActiveRecordID(recordID uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.activeRecordID = recordID
+}
+
+// SetHitObserver 注册下游 Mock 命中消费观测回调（不持锁触发，避免死锁）
+func (m *ScopedMockMatcher) SetHitObserver(fn func(recordID uint64, tier MatchResultType, svc, op string, reqPayload []byte)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hitObserver = fn
 }
 
 // SetRecordStrictMatch 设定指定入站请求是否启用严格下游载荷匹配（禁用顺序兜底与全局兜底，ADR-39 D4）
@@ -412,7 +420,15 @@ func (m *ScopedMockMatcher) MatchAndHealWithDst(liveReq []byte, dstAddr string) 
 // MatchAndHealWithDstTag 针对 liveReq 附带目的地址与目的标签执行多实现隔离匹配与自愈 (ADR-16, M20)
 func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstTag string) (*MatchResult, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	res, obs, recID, reqPayload, err := m.matchAndHealLocked(liveReq, dstAddr, dstTag)
+	m.mu.Unlock()
+	if err == nil && res != nil && obs != nil && res.Result != MatchMiss && res.Result != MatchHitMng {
+		obs(recID, res.Result, res.ServiceName, res.Operation, reqPayload)
+	}
+	return res, err
+}
+
+func (m *ScopedMockMatcher) matchAndHealLocked(liveReq []byte, dstAddr, dstTag string) (*MatchResult, func(uint64, MatchResultType, string, string, []byte), uint64, []byte, error) {
 
 	dstAddr = cleanReplayStr(dstAddr)
 	dstTag = cleanReplayStr(dstTag)
@@ -423,7 +439,7 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 	}
 
 	if len(liveReq) < crosrpc.CommHeadLen {
-		return nil, ErrFrameTooShort
+		return nil, nil, 0, nil, ErrFrameTooShort
 	}
 
 	msgType := liveReq[22]
@@ -441,15 +457,15 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 			return &MatchResult{
 				Result:         MatchHitMng,
 				ResponseFrames: [][]byte{healed},
-			}, nil
+			}, nil, 0, nil, nil
 		}
 		// 没有录制 MNG 则安全忽略
-		return &MatchResult{Result: MatchHitMng}, nil
+		return &MatchResult{Result: MatchHitMng}, nil, 0, nil, nil
 	}
 
 	// 2. 仅对 REQ (MsgType == 2) 进行匹配
 	if msgType != crosrpc.MsgTypeReq {
-		return &MatchResult{Result: MatchMiss}, nil
+		return &MatchResult{Result: MatchMiss}, nil, 0, nil, nil
 	}
 
 	// 提取请求类型、ServiceName、Operation 与 Payload 偏移（优先走 crosrpc.ParsePacket 单一权威解析，失败时兼容最小帧并用 CString 截断）
@@ -487,7 +503,7 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 			Result:      MatchOneway,
 			ServiceName: serviceName,
 			Operation:   operation,
-		}, nil
+		}, m.hitObserver, m.activeRecordID, nil, nil
 	}
 
 	// 计算 Payload SHA256
@@ -550,7 +566,7 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 	if matchedRsps != nil {
 		healed, err := HealResponseFrames(liveReq, matchedRsps)
 		if err != nil {
-			return nil, err
+			return nil, nil, 0, nil, err
 		}
 		m.mockHitCount++
 		if serviceName != "" {
@@ -570,12 +586,14 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 			PeerAddr:     dstAddr,
 			TimestampNs:  time.Now().UnixNano(),
 		})
+		payloadCopy := make([]byte, len(payload))
+		copy(payloadCopy, payload)
 		return &MatchResult{
 			Result:         hitType,
 			ServiceName:    serviceName,
 			Operation:      operation,
 			ResponseFrames: healed,
-		}, nil
+		}, m.hitObserver, m.activeRecordID, payloadCopy, nil
 	}
 
 	// 6. 严禁外泄连接真实下游！记录 MOCK_MISS 并保持静默
@@ -607,7 +625,7 @@ func (m *ScopedMockMatcher) MatchAndHealWithDstTag(liveReq []byte, dstAddr, dstT
 		Result:      MatchMiss,
 		ServiceName: serviceName,
 		Operation:   operation,
-	}, nil
+	}, nil, 0, nil, nil
 }
 
 func (m *ScopedMockMatcher) recordObservedCallLocked(serviceName, operation, dstAddr, matchStatus string) {

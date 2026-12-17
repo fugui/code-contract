@@ -161,6 +161,7 @@ const (
 	cros_probeMapEbpfStatsMap             = "ebpf_stats_map"
 	cros_probeMapIngConnMap               = "ing_conn_map"
 	cros_probeMapIngRingbuf               = "ing_ringbuf"
+	cros_probeMapMqExemptPortsMap         = "mq_exempt_ports_map"
 	cros_probeMapNatTupleMap              = "nat_tuple_map"
 	cros_probeMapTargetCommsMap           = "target_comms_map"
 	cros_probeMapTargetPidsMap            = "target_pids_map"
@@ -262,6 +263,7 @@ type cros_probeMapSpecs struct {
 	EbpfStatsMap          *ebpf.MapSpec `ebpf:"ebpf_stats_map"`
 	IngConnMap            *ebpf.MapSpec `ebpf:"ing_conn_map"`
 	IngRingbuf            *ebpf.MapSpec `ebpf:"ing_ringbuf"`
+	MqExemptPortsMap      *ebpf.MapSpec `ebpf:"mq_exempt_ports_map"`
 	NatTupleMap           *ebpf.MapSpec `ebpf:"nat_tuple_map"`
 	TargetCommsMap        *ebpf.MapSpec `ebpf:"target_comms_map"`
 	TargetPidsMap         *ebpf.MapSpec `ebpf:"target_pids_map"`
@@ -307,6 +309,7 @@ type cros_probeMaps struct {
 	EbpfStatsMap          *ebpf.Map `ebpf:"ebpf_stats_map"`
 	IngConnMap            *ebpf.Map `ebpf:"ing_conn_map"`
 	IngRingbuf            *ebpf.Map `ebpf:"ing_ringbuf"`
+	MqExemptPortsMap      *ebpf.Map `ebpf:"mq_exempt_ports_map"`
 	NatTupleMap           *ebpf.Map `ebpf:"nat_tuple_map"`
 	TargetCommsMap        *ebpf.Map `ebpf:"target_comms_map"`
 	TargetPidsMap         *ebpf.Map `ebpf:"target_pids_map"`
@@ -324,6 +327,7 @@ func (m *cros_probeMaps) Close() error {
 		m.EbpfStatsMap,
 		m.IngConnMap,
 		m.IngRingbuf,
+		m.MqExemptPortsMap,
 		m.NatTupleMap,
 		m.TargetCommsMap,
 		m.TargetPidsMap,

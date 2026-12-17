@@ -86,6 +86,32 @@ func TestAgentDependencies_NoGormNoDynamicPBNoServer(t *testing.T) {
 		}
 	})
 
+	t.Run("DophiPubsub_PureStdlibAndCSGDlink_NoTopicDelete", func(t *testing.T) {
+		c := exec.Command("go", "list", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "-deps", "./pkg/dophi_pubsub")
+		c.Dir = "../.."
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list ./pkg/dophi_pubsub failed: %v\n%s", err, string(out))
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" && line != "code-contract/pkg/dophi_pubsub" && line != "code-contract/pkg/csgdlink" {
+				t.Fatalf("FORBIDDEN non-stdlib dependency in pkg/dophi_pubsub: %q", line)
+			}
+		}
+		walkNonTestGoFiles(t, "../../pkg/dophi_pubsub", func(path string, _ *token.FileSet, file *ast.File, raw string) {
+			ast.Inspect(file, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok {
+					lower := strings.ToLower(id.Name)
+					if strings.Contains(lower, "topicdel") || strings.Contains(lower, "deletetopic") || strings.Contains(lower, "unpubtopic") {
+						t.Fatalf("FORBIDDEN topic-delete identifier %s in %s", id.Name, path)
+					}
+				}
+				return true
+			})
+		})
+	})
+
 	t.Run("Transport_NoCGO", func(t *testing.T) {
 		c := exec.Command("go", "list", "-f", "{{.CgoFiles}}", "./pkg/transport")
 		c.Dir = "../.."
@@ -135,6 +161,7 @@ func TestAgentDependencies_NoGormNoDynamicPBNoServer(t *testing.T) {
 			"../../pkg/transport",
 			"../../pkg/rpcmon",
 			"../../pkg/csgdlink",
+			"../../pkg/dophi_pubsub",
 			"../../pkg/csgmock",
 			"../../pkg/crosrpc",
 			"../../pkg/replay",
@@ -291,7 +318,7 @@ func TestAgentDependencies_NoGormNoDynamicPBNoServer(t *testing.T) {
 		}
 	})
 
-	cmd := exec.Command("go", "list", "-deps", "./cmd/agent", "./pkg/crosrpc", "./pkg/agentproto", "./pkg/ebpf", "./pkg/replay", "./pkg/csgdlink", "./pkg/rpcmon", "./pkg/csgmock", "./pkg/transport")
+	cmd := exec.Command("go", "list", "-deps", "./cmd/agent", "./pkg/crosrpc", "./pkg/agentproto", "./pkg/ebpf", "./pkg/replay", "./pkg/csgdlink", "./pkg/dophi_pubsub", "./pkg/rpcmon", "./pkg/csgmock", "./pkg/transport")
 	cmd.Dir = "../.." // code-contract root
 	out, err := cmd.CombinedOutput()
 	if err != nil {

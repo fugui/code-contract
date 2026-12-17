@@ -50,37 +50,43 @@ type AgentServerConfig struct {
 
 // AgentServer code-contract-agent HTTP REST + WebSocket 二进制数据面服务端
 type AgentServer struct {
-	mu                sync.Mutex
-	cfg               AgentServerConfig
-	allowPrefixes     []netip.Prefix
-	claimCode         string
-	bootID            string
-	startedAt         time.Time
-	buffer            *BoundedSessionBuffer
-	ebpfMgr           *ebpf.Manager
-	drtDriver         *transport.DRTUprobeDriver
-	replayExec        *replay.ReplayExecutor
-	procScanner       *ebpf.ProcScanner
-	activeLeaseType   string
-	activeRefID       uint64
-	lastContactAt     time.Time
-	wsActive          int32
-	wsSentFrames      atomic.Int64
-	httpServer        *http.Server
-	listener          net.Listener
-	watchdogStop      chan struct{}
-	upgrader          websocket.Upgrader
-	armedRevision     uint64
-	armedDigest       string
-	armedProcesses    []agentproto.ProcessMonitorSpec
-	latestDiags       []agentproto.ProcessDiagStatus
-	activeCSGSim      *csg.SimController
-	activeDone        chan struct{}
-	transportRegistry *transport.Registry
-	pubsubCtrl        *transport.PubsubCaptureController
-	syncMonitorsFn    func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error)
-	noiseFilterMu     sync.RWMutex
-	noiseFilter       *sessionNoiseFilter
+	mu                 sync.Mutex
+	cfg                AgentServerConfig
+	allowPrefixes      []netip.Prefix
+	claimCode          string
+	bootID             string
+	startedAt          time.Time
+	buffer             *BoundedSessionBuffer
+	ebpfMgr            *ebpf.Manager
+	drtDriver          *transport.DRTUprobeDriver
+	replayExec         *replay.ReplayExecutor
+	procScanner        *ebpf.ProcScanner
+	activeLeaseType    string
+	activeRefID        uint64
+	lastContactAt      time.Time
+	wsActive           int32
+	wsSentFrames       atomic.Int64
+	httpServer         *http.Server
+	listener           net.Listener
+	watchdogStop       chan struct{}
+	upgrader           websocket.Upgrader
+	armedRevision      uint64
+	armedDigest        string
+	armedProcesses     []agentproto.ProcessMonitorSpec
+	latestDiags        []agentproto.ProcessDiagStatus
+	activeCSGSim       *csg.SimController
+	activeDone         chan struct{}
+	transportRegistry  *transport.Registry
+	pubsubCtrl         *transport.PubsubCaptureController
+	syncMonitorsFn     func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error)
+	eventInjectFactory func(uid uint32, netnsPath string) eventChannelClient
+	pidUIDLookup       func(pid uint32) (uint32, string, error)
+	activeEventCli     eventChannelClient
+	eventInjectReady   bool
+	eventCheckDetail   string
+	eventCheckAt       time.Time
+	noiseFilterMu      sync.RWMutex
+	noiseFilter        *sessionNoiseFilter
 }
 
 // NewAgentServer 构造 Agent 服务端实例
@@ -342,6 +348,7 @@ func (s *AgentServer) PurgeAll() {
 	s.mu.Unlock()
 
 	s.setNoiseFilter(nil)
+	s.closeActiveEventClient()
 	s.finishCSGSim(sim, 0)
 }
 
@@ -375,6 +382,7 @@ func (s *AgentServer) releaseStaleLease() {
 		if s.ebpfMgr != nil {
 			s.ebpfMgr.ResetPassthrough()
 		}
+		s.closeActiveEventClient()
 		s.finishCSGSim(sim, refID)
 	}
 }
@@ -473,6 +481,10 @@ func (s *AgentServer) registerRoutes(mux *http.ServeMux) {
 	// 9. 强制清理与复位
 	mux.HandleFunc("POST /agent/v1/purge", s.handlePurge)
 
+	// 9.1 契约事件通道状态自检与受控注入 (ADR-42)
+	mux.HandleFunc("GET /agent/v1/event-channel/status", s.handleEventChannelStatus)
+	mux.HandleFunc("POST /agent/v1/event-channel/inject", s.handleEventChannelInject)
+
 	// 10. WebSocket 二进制流
 	mux.HandleFunc("GET /agent/v1/stream", s.handleStream)
 }
@@ -537,12 +549,17 @@ func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
 	var contractEventCap *agentproto.ContractEventCapability
 	if s.pubsubCtrl != nil {
 		probeReady, probeDetail := s.pubsubCtrl.ProbeReady()
+		injectReady, injectDetail := s.currentEventInjectState()
+		detail := probeDetail
+		if injectDetail != "" {
+			detail = probeDetail + "; " + injectDetail
+		}
 		contractEventCap = &agentproto.ContractEventCapability{
 			Supported:   true,
 			ProbeReady:  probeReady,
-			InjectReady: false,
+			InjectReady: injectReady,
 			MountPoints: []string{agentproto.PubsubMountPointProduceOneWay},
-			Detail:      probeDetail,
+			Detail:      detail,
 		}
 	}
 
@@ -1008,6 +1025,39 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	var mqExemptPorts []uint16
+	mqExemptPorts = append(mqExemptPorts, req.MQExemptPorts...)
+	var resolvedUID uint32
+	var resolvedNetns string
+	var hasUID bool
+	if pid > 0 {
+		if u, ns, uErr := s.resolvePIDUIDFn()(pid); uErr == nil {
+			resolvedUID = u
+			resolvedNetns = ns
+			hasUID = true
+			if req.ExpectedTenantUID != nil && *req.ExpectedTenantUID != u {
+				s.finishCSGSim(simCtrl, 0)
+				s.replayExec.CloseMockListener()
+				http.Error(w, fmt.Sprintf("Forbidden: cross-uid replay blocked (expected=%d, actual=%d)", *req.ExpectedTenantUID, u), http.StatusForbidden)
+				return
+			}
+			mqExemptPorts = append(mqExemptPorts, MQPortForUID(u))
+		}
+	}
+	if s.ebpfMgr != nil && len(mqExemptPorts) > 0 {
+		_ = s.ebpfMgr.SetReplayMQExemptPorts(mqExemptPorts)
+	}
+	if len(req.EventInjectionPlans) > 0 && s.replayExec != nil {
+		s.replayExec.SetEventInjector(func(injCtx context.Context, plan agentproto.EventInjectionPlan, payload []byte, attempt int) (uint64, uint32, error) {
+			if !hasUID {
+				return 0, 0, fmt.Errorf("target pid %d uid unavailable", pid)
+			}
+			return s.injectContractEventForTask(injCtx, resolvedUID, resolvedNetns, plan, payload)
+		})
+	} else if s.replayExec != nil {
+		s.replayExec.SetEventInjector(nil)
+	}
+
 	s.mu.Lock()
 	if s.activeLeaseType != "" && (s.activeLeaseType != "REPLAY" || s.activeRefID != req.TaskID) {
 		s.mu.Unlock()
@@ -1114,6 +1164,7 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 		startAt := time.Now()
 		log.Printf("[Agent][Replay] start task_id=%d strategy=%s items=%d timeout_ms=%d", req.TaskID, req.CSGStrategy, itemCount, req.TimeoutMs)
 		defer func() {
+			s.closeActiveEventClient()
 			s.finishCSGSim(simCtrl, req.TaskID)
 			s.mu.Lock()
 			if s.activeLeaseType == "REPLAY" && s.activeRefID == req.TaskID {
@@ -1214,6 +1265,7 @@ func (s *AgentServer) handleCancelReplay(w http.ResponseWriter, r *http.Request)
 	}
 	s.mu.Unlock()
 	s.finishCSGSim(sim, taskID)
+	s.closeActiveEventClient()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{

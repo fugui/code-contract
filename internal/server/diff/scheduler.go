@@ -69,20 +69,23 @@ func calcReplayStaleThreshold(perItemTimeoutMs int, totalRequests int) time.Dura
 
 // CreateReplayTaskReq 创建并下发重放任务请求
 type CreateReplayTaskReq struct {
-	VersionID         uint     `json:"version_id,omitempty"`
-	ProductID         uint     `json:"-"`
-	Name              string   `json:"name" binding:"required"`
-	SessionID         uint64   `json:"session_id" binding:"required"`
-	SourceProcessID   uint64   `json:"source_process_id" binding:"required"`
-	TargetProcessID   uint64   `json:"target_process_id" binding:"required"`
-	SelectedRecordIDs []uint64 `json:"selected_record_ids" binding:"required"`
-	ExtraIgnorePaths  []string `json:"extra_ignore_paths"`
-	TimeoutMs         int      `json:"timeout_ms"`
-	TriggerSource     string   `json:"trigger_source"`
-	CSGStrategy       string   `json:"csg_strategy"`
-	CSGAddr           string   `json:"csg_addr"`
-	ExplicitDialAddr  string   `json:"explicit_dial_addr"`
-	StrictDialTarget  *bool    `json:"strict_dial_target"`
+	VersionID                     uint                            `json:"version_id,omitempty"`
+	ProductID                     uint                            `json:"-"`
+	Name                          string                          `json:"name" binding:"required"`
+	SessionID                     uint64                          `json:"session_id" binding:"required"`
+	SourceProcessID               uint64                          `json:"source_process_id" binding:"required"`
+	TargetProcessID               uint64                          `json:"target_process_id" binding:"required"`
+	SelectedRecordIDs             []uint64                        `json:"selected_record_ids" binding:"required"`
+	ExtraIgnorePaths              []string                        `json:"extra_ignore_paths"`
+	TimeoutMs                     int                             `json:"timeout_ms"`
+	TriggerSource                 string                          `json:"trigger_source"`
+	CSGStrategy                   string                          `json:"csg_strategy"`
+	CSGAddr                       string                          `json:"csg_addr"`
+	ExplicitDialAddr              string                          `json:"explicit_dial_addr"`
+	StrictDialTarget              *bool                           `json:"strict_dial_target"`
+	EventInjectionPlans           []agentproto.EventInjectionPlan `json:"event_injection_plans,omitempty"`
+	AuthorizeSharedEventInjection bool                            `json:"authorize_shared_event_injection,omitempty"`
+	ExpectedTenantUID             *uint32                         `json:"expected_tenant_uid,omitempty"`
 }
 
 // GoldenSuiteExecOptions 配置黄金契约套件执行与运行时拨号目标选项 (ADR-37)
@@ -330,26 +333,69 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 	sessID := req.SessionID
 
+	var preparedEventPlans []agentproto.EventInjectionPlan
+	var eventAuthJSON []byte
+	if len(req.EventInjectionPlans) > 0 {
+		hydratedPlans, hErr := HydrateEventInjectionPlans(ctx, s.db, req.EventInjectionPlans)
+		if hErr != nil {
+			return nil, hErr
+		}
+		_, _, mockActionPreview := s.buildScopedEgressMocksForSession(session.ProductID, sessID, srcPIDPtr, records)
+		mockActionIDs := ExtractMockActionIDsByPrecondition(s.dec, session.ProductID, mockActionPreview)
+		authorizedShare := targetProc.Agent.Scope != models.ScopeShared ||
+			(req.AuthorizeSharedEventInjection && (isAdmin || (targetProc.Agent.OwnerID != nil && *targetProc.Agent.OwnerID == userID)))
+		validatedPlans, vErr := ValidateEventInjectionPlans(EventInjectionValidationInput{
+			Records:            records,
+			MockActionIDs:      mockActionIDs,
+			TargetAgent:        targetProc.Agent,
+			AuthorizedForShare: authorizedShare,
+			ExpectedTenantUID:  req.ExpectedTenantUID,
+			Plans:              hydratedPlans,
+		})
+		if vErr != nil {
+			return nil, vErr
+		}
+		preparedEventPlans = validatedPlans
+		authMode := "PRIVATE"
+		if targetProc.Agent.Scope == models.ScopeShared {
+			authMode = "PER_TASK"
+		}
+		eventAuthJSON, _ = json.Marshal(EventInjectionAuthMetadata{
+			Mode:       authMode,
+			ApprovedBy: userID,
+			ApprovedAt: now.UTC().Format(time.RFC3339),
+		})
+	}
+	eventPlansBytes, _ := json.Marshal(preparedEventPlans)
+	if len(preparedEventPlans) == 0 {
+		eventPlansBytes = []byte("[]")
+	}
+	if len(eventAuthJSON) == 0 {
+		eventAuthJSON = []byte("{}")
+	}
+
 	task := &models.ReplayTask{
-		ProductID:         session.ProductID,
-		TaskNo:            taskNo,
-		Name:              req.Name,
-		TriggerSource:     triggerSource,
-		OwnerID:           userID,
-		SessionID:         &sessID,
-		ArchProcessID:     archPID,
-		SourceProcessID:   srcPIDPtr,
-		TargetProcessID:   tgtPIDPtr,
-		AgentID:           targetProc.AgentID,
-		SelectedRecordIDs: datatypes.JSON(selBytes),
-		ExtraIgnorePaths:  datatypes.JSON(ignoreBytes),
-		TimeoutMs:         timeoutMs,
-		CSGStrategy:       string(strategy),
-		LifecycleState:    "ARMED",
-		TotalRequests:     len(records),
-		CreatedBy:         userID,
-		CreatedAt:         now,
-		UpdatedAt:         now,
+		ProductID:           session.ProductID,
+		TaskNo:              taskNo,
+		Name:                req.Name,
+		TriggerSource:       triggerSource,
+		OwnerID:             userID,
+		SessionID:           &sessID,
+		ArchProcessID:       archPID,
+		SourceProcessID:     srcPIDPtr,
+		TargetProcessID:     tgtPIDPtr,
+		AgentID:             targetProc.AgentID,
+		SelectedRecordIDs:   datatypes.JSON(selBytes),
+		ExtraIgnorePaths:    datatypes.JSON(ignoreBytes),
+		EventInjectionPlans: datatypes.JSON(eventPlansBytes),
+		EventInjectionAuth:  datatypes.JSON(eventAuthJSON),
+		TimeoutMs:           timeoutMs,
+		CSGStrategy:         string(strategy),
+		LifecycleState:      "ARMED",
+		TotalRequests:       len(records),
+		CreatedBy:           userID,
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 	if err := s.createReplay(ctx, task); err != nil {
 		return nil, fmt.Errorf("创建重放任务失败: %w", err)
@@ -374,6 +420,8 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	execReq := s.buildSessionExecReq(task, &procCopy, records, req.CSGAddr)
 	execReq.ExplicitDialAddr = strings.TrimSpace(req.ExplicitDialAddr)
 	execReq.StrictDialTarget = strictPin
+	execReq.EventInjectionPlans = preparedEventPlans
+	execReq.ExpectedTenantUID = req.ExpectedTenantUID
 	initialReport, pErr := postExecuteReplayToAgent(ctx, s.httpClient, procCopy.Agent, execReq)
 	if initialReport != nil && strictOverridden {
 		initialReport.StrictPinOverridden = true
@@ -439,6 +487,53 @@ func (s *ReplayScheduler) pollAndEvaluateSessionReplayWithInitialReport(
 	ctx, cancel := context.WithTimeout(context.Background(), calcReplayPollTimeout(task.TimeoutMs, itemCount))
 	defer cancel()
 	s.pollAndEvaluateSessionReplayWithCtx(ctx, task, targetProc, records, extraIgnorePaths, initialReport)
+}
+
+func (s *ReplayScheduler) buildScopedEgressMocksForSession(
+	productID uint,
+	sessionID uint64,
+	sourceProcessID *uint64,
+	records []models.RpcRecord,
+) ([]models.RpcRecord, map[uint64]string, map[uint64][]agentproto.MockRuleDownstream) {
+	var egressRecords []models.RpcRecord
+	egressQuery := s.db.Where("session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", sessionID)
+	if sourceProcessID != nil && *sourceProcessID > 0 {
+		egressQuery = egressQuery.Where("process_id = ?", *sourceProcessID)
+	}
+	_ = egressQuery.Limit(500).Find(&egressRecords).Error
+
+	var allBindings []models.ModuleProcessBinding
+	_ = s.db.Preload("ArchProcess").Where("product_id = ?", productID).Order("id ASC").Find(&allBindings).Error
+	modArchCodes := make(map[uint64]string, len(allBindings))
+	for _, b := range allBindings {
+		if b.ArchProcess != nil && b.ArchProcess.Code != "" {
+			if _, exists := modArchCodes[uint64(b.ModuleElementID)]; !exists {
+				modArchCodes[uint64(b.ModuleElementID)] = b.ArchProcess.Code
+			}
+		}
+	}
+
+	scopedEgressMocks := make(map[uint64][]agentproto.MockRuleDownstream)
+	for _, r := range records {
+		var matchedEgress []models.RpcRecord
+		for _, eg := range egressRecords {
+			if r.TraceID != "" && r.TraceID != "0" && eg.TraceID == r.TraceID {
+				matchedEgress = append(matchedEgress, eg)
+			} else if eg.ReqCapturedAtNs >= r.ReqCapturedAtNs {
+				rEnd := r.ReqCapturedAtNs + 500_000_000
+				if r.RspCapturedAtNs != nil {
+					rEnd = *r.RspCapturedAtNs + 10_000_000
+				}
+				if eg.ReqCapturedAtNs <= rEnd {
+					matchedEgress = append(matchedEgress, eg)
+				}
+			}
+		}
+		if len(matchedEgress) > 0 {
+			scopedEgressMocks[r.ID] = callgraph.BuildScopedMockRulesWithDstTags(matchedEgress, modArchCodes)
+		}
+	}
+	return egressRecords, modArchCodes, scopedEgressMocks
 }
 
 func (s *ReplayScheduler) buildSessionExecReq(
@@ -663,6 +758,15 @@ EVALUATE:
 
 	detailMap := extractReplayItemDetails(result)
 
+	var taskPlans []agentproto.EventInjectionPlan
+	if len(task.EventInjectionPlans) > 0 {
+		_ = json.Unmarshal(task.EventInjectionPlans, &taskPlans)
+	}
+	planByTarget := make(map[uint64][]agentproto.EventInjectionPlan)
+	for _, p := range taskPlans {
+		planByTarget[p.TargetRecordID] = append(planByTarget[p.TargetRecordID], p)
+	}
+
 	for i, rec := range records {
 		d, hasDetail := detailMap[rec.ID]
 		var detailPtr *agentproto.ReplayItemDetail
@@ -691,24 +795,36 @@ EVALUATE:
 		itemStatuses = append(itemStatuses, eval.ResultStatus)
 		diffBytes, _ := json.Marshal(eval.FieldDiffs)
 		mockTraceBytes, _ := json.Marshal(eval.MockTrace)
+		var eventTraceBytes []byte
+		if detailPtr != nil && len(detailPtr.EventTrace) > 0 {
+			eventTraceBytes, _ = json.Marshal(detailPtr.EventTrace)
+		} else {
+			eventTraceBytes = []byte("[]")
+		}
+		var eventSnapBytes []byte
+		if matchedPlans := planByTarget[rec.ID]; len(matchedPlans) > 0 {
+			eventSnapBytes, _ = json.Marshal(matchedPlans)
+		}
 		recID := rec.ID
 		replayItem := models.ReplayItem{
-			TaskID:          task.ID,
-			RecordID:        &recID,
-			SeqNo:           int64(i + 1),
-			ServiceName:     SanitizeTextForPG(rec.ServiceName),
-			Operation:       SanitizeTextForPG(rec.Operation),
-			ResultStatus:    eval.ResultStatus,
-			LatencyUs:       eval.LatencyUs,
-			ActualStatus:    models.U64Numeric(eval.ActualStatus),
-			BaselineStatus:  rec.StatusCode,
-			FailedLayer:     eval.FailedLayer,
-			FieldDiffs:      SanitizeJSONBytesOrEmptyArray(diffBytes),
-			ActualPayload:   SanitizeNullableJSONBytes(eval.ActualPayload),
-			RawActualPacket: eval.RawActualPacket,
-			MockTrace:       SanitizeJSONBytesOrEmptyArray(mockTraceBytes),
-			ErrorMessage:    SanitizeTextForPG(eval.ErrorMessage),
-			CreatedAt:       time.Now(),
+			TaskID:                 task.ID,
+			RecordID:               &recID,
+			SeqNo:                  int64(i + 1),
+			ServiceName:            SanitizeTextForPG(rec.ServiceName),
+			Operation:              SanitizeTextForPG(rec.Operation),
+			ResultStatus:           eval.ResultStatus,
+			LatencyUs:              eval.LatencyUs,
+			ActualStatus:           models.U64Numeric(eval.ActualStatus),
+			BaselineStatus:         rec.StatusCode,
+			FailedLayer:            eval.FailedLayer,
+			FieldDiffs:             SanitizeJSONBytesOrEmptyArray(diffBytes),
+			ActualPayload:          SanitizeNullableJSONBytes(eval.ActualPayload),
+			RawActualPacket:        eval.RawActualPacket,
+			MockTrace:              SanitizeJSONBytesOrEmptyArray(mockTraceBytes),
+			EventInjectionSnapshot: SanitizeNullableJSONBytes(eventSnapBytes),
+			EventTrace:             SanitizeJSONBytesOrEmptyArray(eventTraceBytes),
+			ErrorMessage:           SanitizeTextForPG(eval.ErrorMessage),
+			CreatedAt:              time.Now(),
 		}
 		if err := s.persistItem(&replayItem); err != nil {
 			persistedTerminal = true
@@ -773,6 +889,11 @@ EVALUATE:
 	err := s.advanceReplay(task.ID, updates)
 	persistedTerminal = true
 	if err == nil {
+		var eventTraces []agentproto.EventTraceEntry
+		if result != nil {
+			eventTraces = result.EventTraces
+		}
+		recordEventInjectionAudit(task.ID, task.OwnerID, string(task.EventInjectionAuth), taskPlans, eventTraces)
 		hub.GetGlobalSSEBroker().BroadcastReplayCompletedForProduct(task.ProductID, task.ID, "COMPLETED", finalStatus, len(records), passedCount, mockHitCount, mockMissCount)
 	}
 }

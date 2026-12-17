@@ -14,6 +14,7 @@ import (
 
 	commonVersion "code-common/backend/version"
 	"code-contract/internal/agent/server"
+	"code-contract/pkg/dophi_pubsub"
 	"code-contract/pkg/ebpf"
 )
 
@@ -62,7 +63,7 @@ func runDoctorCheck(procRoot string) int {
 	hasErrors := false
 
 	// 1. 操作系统与系统架构检查
-	fmt.Printf("[1/5] 操作系统与系统架构检查:\n")
+	fmt.Printf("[1/6] 操作系统与系统架构检查:\n")
 	fmt.Printf("      - 操作系统: %s\n", runtime.GOOS)
 	fmt.Printf("      - 系统架构: %s\n", runtime.GOARCH)
 	if runtime.GOOS != "linux" {
@@ -73,7 +74,7 @@ func runDoctorCheck(procRoot string) int {
 	}
 
 	// 2. Linux 内核版本预检
-	fmt.Printf("\n[2/5] Linux 内核版本预检:\n")
+	fmt.Printf("\n[2/6] Linux 内核版本预检:\n")
 	releaseBytes, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
 		fmt.Printf("      - [?] 无法读取 /proc/sys/kernel/osrelease: %v\n", err)
@@ -91,7 +92,7 @@ func runDoctorCheck(procRoot string) int {
 	}
 
 	// 3. 内核运行特权与 Linux Capabilities 探测
-	fmt.Printf("\n[3/5] 内核运行特权与 Capabilities 探测:\n")
+	fmt.Printf("\n[3/6] 内核运行特权与 Capabilities 探测:\n")
 	checker := ebpf.NewLinuxCapabilityChecker()
 	hasCaps, missing, detail := checker.CheckCapabilities()
 	fmt.Printf("      - 运行 UID: EUID=%d\n", os.Geteuid())
@@ -105,7 +106,7 @@ func runDoctorCheck(procRoot string) int {
 	}
 
 	// 4. 关键虚拟文件系统挂载探测 (/proc 与 /sys/fs/bpf)
-	fmt.Printf("\n[4/5] 关键虚拟文件系统挂载探测:\n")
+	fmt.Printf("\n[4/6] 关键虚拟文件系统挂载探测:\n")
 	if _, err := os.Stat(procRoot); err != nil {
 		fmt.Printf("      - [✗] Procfs 无法访问 (%s): %v\n", procRoot, err)
 		hasErrors = true
@@ -120,7 +121,7 @@ func runDoctorCheck(procRoot string) int {
 
 	// 5. Cgroup v2 挂载路径探测 (connect4/sock_ops 出站劫持必需)
 	cgPath, cgFS := ebpf.DetectCgroupV2Info()
-	fmt.Printf("\n[5/5] Cgroup v2 挂载路径探测:\n")
+	fmt.Printf("\n[5/6] Cgroup v2 挂载路径探测:\n")
 	fmt.Printf("      - 探测路径: %s (fstype=%s)\n", cgPath, cgFS)
 	if cgFS != "cgroup2" {
 		fmt.Printf("      - [✗] 警告: 未检测到 cgroup2 文件系统 (当前 fstype=%s)，eBPF connect4/sock_ops 出站劫持将无法挂载！\n", cgFS)
@@ -128,6 +129,22 @@ func runDoctorCheck(procRoot string) int {
 	} else {
 		fmt.Printf("      - [✓] Cgroup v2 就绪\n")
 	}
+
+	// 6. Pub/Sub 契约事件通道就绪探测 (ADR-42)
+	fmt.Printf("\n[6/6] Pub/Sub 契约事件通道预检 (PUBSUB_ProduceDataOneWay + 纯 Go Broker 自检):\n")
+	if _, specErr := ebpf.LoadPubsubProbeSpec(); specErr != nil {
+		fmt.Printf("      - [⚠️] 警告: pubsub_probe eBPF 对象加载失败 (probe_ready=false): %v\n", specErr)
+	} else {
+		fmt.Printf("      - [✓] pubsub_probe eBPF 对象就绪 (主挂载点: PUBSUB_ProduceDataOneWay)\n")
+	}
+	selfUID := uint32(os.Getuid())
+	psCli := dophi_pubsub.NewClient(dophi_pubsub.Config{UID: selfUID, Timeout: 800 * time.Millisecond})
+	if detail, scErr := psCli.SelfCheck(context.Background(), selfUID, ""); scErr != nil {
+		fmt.Printf("      - [⚠️] 提示: @broker_ns%d 无副作用自检未连通 (inject_ready=false，不影响捕获): %v\n", selfUID, scErr)
+	} else {
+		fmt.Printf("      - [✓] 纯 Go 事件注入无副作用自检通过 (inject_ready=true): %s\n", detail)
+	}
+	_ = psCli.Close()
 
 	fmt.Println("================================================================================")
 	if hasErrors {

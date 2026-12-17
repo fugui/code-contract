@@ -964,3 +964,42 @@ func DownloadAgentBinary(c *gin.Context) {
 	c.Header("Content-Type", "application/octet-stream")
 	c.File(foundPath)
 }
+
+// GetAgentEventChannelStatus GET /api/agents/:id/event-channel/status
+func GetAgentEventChannelStatus(c *gin.Context) {
+	if models.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
+		return
+	}
+	agentID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || agentID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 Agent ID"})
+		return
+	}
+	if _, findErr := findAgentInProduct(models.DB, GetProductID(c), agentID); findErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": hub.ErrAgentNotFound.Error()})
+		return
+	}
+
+	uc := commonAuth.GetUserContext(c)
+	isAdmin := isCurrentUserAdmin(uc)
+	userID := uint(0)
+	if uc != nil {
+		userID = uc.UserID
+	}
+
+	status, err := GetHubManager().GetAgentEventChannelStatus(c.Request.Context(), agentID, userID, isAdmin)
+	if err != nil {
+		if errors.Is(err, hub.ErrAgentForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, hub.ErrAgentNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, status)
+}

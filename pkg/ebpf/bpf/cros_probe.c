@@ -277,6 +277,13 @@ struct {
     __type(value, __u64);
 } ebpf_stats_map SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 64);
+    __type(key, __u16); // 宿主机 MQ 数据面网络字节序端口 (32500 + userId)
+    __type(value, __u8);
+} mq_exempt_ports_map SEC(".maps");
+
 static __always_inline void incr_stat(__u32 idx) {
     __u64 *val = bpf_map_lookup_elem(&ebpf_stats_map, &idx);
     if (val) {
@@ -352,6 +359,15 @@ int cros_connect4(struct bpf_sock_addr *ctx) {
     if (ctx->user_ip4 == bpf_htonl(0x7f000001)) {
         if ((cfg->proxy_port != 0 && ctx->user_port == cfg->proxy_port) ||
             (cfg->mock_port != 0 && ctx->user_port == cfg->mock_port)) {
+            return 1;
+        }
+    }
+
+    // 豁免条件 4 (ADR-42 D2.5)：REPLAY_MOCK 期间放行 SUT 连接租户 Broker MQ 数据面端口 (32500 + userId)
+    if (tp->mode == MODE_REPLAY) {
+        __u16 dst_port_be = (__u16)ctx->user_port;
+        __u8 *mq_exempt = bpf_map_lookup_elem(&mq_exempt_ports_map, &dst_port_be);
+        if (mq_exempt && *mq_exempt != 0) {
             return 1;
         }
     }

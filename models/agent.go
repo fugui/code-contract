@@ -31,28 +31,29 @@ const (
 // 8. Agent 数据面宿主机守护进程纳管与动态排他租约表 (contract_agents)
 // 注：1 台 Agent 代表 1 套独立运行环境（支持多套 SHARED 公共测试环境与多套 PRIVATE 个人环境）
 type Agent struct {
-	BoundVersionID      *uint      `gorm:"index" json:"bound_version_id"`
-	ID                  uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
-	ProductID           uint       `gorm:"not null;default:0;uniqueIndex:uk_contract_agents_name,priority:1;index:idx_contract_agents_product" json:"product_id"`
-	Name                string     `gorm:"size:128;not null;uniqueIndex:uk_contract_agents_name,priority:2" json:"name"`
-	Endpoint            string     `gorm:"size:128;not null;uniqueIndex:uk_contract_agents_endpoint" json:"endpoint"` // 唯一 IP:Port
-	Scope               string     `gorm:"size:16;not null;default:'SHARED';index:idx_contract_agents_scope_owner,priority:1;check:chk_contract_agents_scope,scope IN ('SHARED','PRIVATE')" json:"scope"`
-	OwnerID             *uint      `gorm:"index:idx_contract_agents_scope_owner,priority:2" json:"owner_id,omitempty"` // SHARED 为 nil；PRIVATE 必填创建人
-	Owner               *User      `gorm:"foreignKey:OwnerID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"owner,omitempty"`
-	FallbackAgentID     *uint64    `gorm:"index:idx_contract_agents_fallback" json:"fallback_agent_id,omitempty"` // 可选关联的公共基准环境 Agent (仅允许指向 scope='SHARED' 且 != ID)
-	FallbackAgent       *Agent     `gorm:"foreignKey:FallbackAgentID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL" json:"fallback_agent,omitempty"`
-	ClaimCode           string     `gorm:"size:128;not null;default:''" json:"-"`     // 个人 Agent 认领鉴权码 (凭证绝密存储，禁止对外序列化)
-	MountsRevision      uint64     `gorm:"not null;default:0" json:"mounts_revision"` // 挂载配置单调递增版本号 (防并发覆盖与 Agent 乱序下发)
-	Status              string     `gorm:"size:32;not null;default:'OFFLINE';index:idx_contract_agents_status" json:"status"`
-	BootID              string     `gorm:"size:64;not null;default:''" json:"boot_id"`               // 感知 Agent 重启以触发预挂自动补齐
-	ExpectedArmedDigest string     `gorm:"size:64;not null;default:''" json:"expected_armed_digest"` // 主控编译的期望 ARMED 规格 SHA-256 摘要
-	ArmedDigest         string     `gorm:"size:64;not null;default:''" json:"armed_digest"`          // Agent 实际回报的已生效 ARMED 规格 SHA-256 摘要
-	AgentVersion        string     `gorm:"size:64;not null;default:''" json:"agent_version"`
-	ProtocolVersion     string     `gorm:"size:32;not null;default:''" json:"protocol_version"` // 如 "1.0"
-	KernelVersion       string     `gorm:"size:128;not null;default:''" json:"kernel_version"`
-	HasEbpfCap          bool       `gorm:"not null;default:false" json:"has_ebpf_cap"` // CAP_BPF + CAP_NET_ADMIN 具备状态
-	CapDetail           string     `gorm:"size:512;not null;default:''" json:"cap_detail"`
-	LastHeartbeatAt     *time.Time `gorm:"index:idx_contract_agents_hb" json:"last_heartbeat_at"`
+	BoundVersionID         *uint          `gorm:"index" json:"bound_version_id"`
+	ID                     uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID              uint           `gorm:"not null;default:0;uniqueIndex:uk_contract_agents_name,priority:1;index:idx_contract_agents_product" json:"product_id"`
+	Name                   string         `gorm:"size:128;not null;uniqueIndex:uk_contract_agents_name,priority:2" json:"name"`
+	Endpoint               string         `gorm:"size:128;not null;uniqueIndex:uk_contract_agents_endpoint" json:"endpoint"` // 唯一 IP:Port
+	Scope                  string         `gorm:"size:16;not null;default:'SHARED';index:idx_contract_agents_scope_owner,priority:1;check:chk_contract_agents_scope,scope IN ('SHARED','PRIVATE')" json:"scope"`
+	OwnerID                *uint          `gorm:"index:idx_contract_agents_scope_owner,priority:2" json:"owner_id,omitempty"` // SHARED 为 nil；PRIVATE 必填创建人
+	Owner                  *User          `gorm:"foreignKey:OwnerID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"owner,omitempty"`
+	FallbackAgentID        *uint64        `gorm:"index:idx_contract_agents_fallback" json:"fallback_agent_id,omitempty"` // 可选关联的公共基准环境 Agent (仅允许指向 scope='SHARED' 且 != ID)
+	FallbackAgent          *Agent         `gorm:"foreignKey:FallbackAgentID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL" json:"fallback_agent,omitempty"`
+	ClaimCode              string         `gorm:"size:128;not null;default:''" json:"-"`     // 个人 Agent 认领鉴权码 (凭证绝密存储，禁止对外序列化)
+	MountsRevision         uint64         `gorm:"not null;default:0" json:"mounts_revision"` // 挂载配置单调递增版本号 (防并发覆盖与 Agent 乱序下发)
+	Status                 string         `gorm:"size:32;not null;default:'OFFLINE';index:idx_contract_agents_status" json:"status"`
+	BootID                 string         `gorm:"size:64;not null;default:''" json:"boot_id"`               // 感知 Agent 重启以触发预挂自动补齐
+	ExpectedArmedDigest    string         `gorm:"size:64;not null;default:''" json:"expected_armed_digest"` // 主控编译的期望 ARMED 规格 SHA-256 摘要
+	ArmedDigest            string         `gorm:"size:64;not null;default:''" json:"armed_digest"`          // Agent 实际回报的已生效 ARMED 规格 SHA-256 摘要
+	AgentVersion           string         `gorm:"size:64;not null;default:''" json:"agent_version"`
+	ProtocolVersion        string         `gorm:"size:32;not null;default:''" json:"protocol_version"` // 如 "1.0"
+	KernelVersion          string         `gorm:"size:128;not null;default:''" json:"kernel_version"`
+	HasEbpfCap             bool           `gorm:"not null;default:false" json:"has_ebpf_cap"` // CAP_BPF + CAP_NET_ADMIN 具备状态
+	CapDetail              string         `gorm:"size:512;not null;default:''" json:"cap_detail"`
+	EventChannelCapability datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"event_channel_capability"`
+	LastHeartbeatAt        *time.Time     `gorm:"index:idx_contract_agents_hb" json:"last_heartbeat_at"`
 
 	// 动态排他租约列 (Agent Mutex Lease：仅活跃 RECORDING / REPLAY 占用；ARMED 预挂待命不占租约)
 	LeaseType       string     `gorm:"size:16;not null;default:'';index:idx_contract_agents_lease;check:chk_contract_agents_lease,lease_type IN ('','RECORDING','REPLAY')" json:"lease_type"`

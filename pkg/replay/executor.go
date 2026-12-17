@@ -20,13 +20,14 @@ import (
 
 // ReplayExecutor 离线隔离重放执行器
 type ReplayExecutor struct {
-	mu           sync.Mutex
-	activeTasks  map[uint64]context.CancelFunc
-	taskResults  map[uint64]*agentproto.ReplayTaskResultResp
-	mockListener net.Listener
-	mockPort     uint16
-	dialAddr     string
-	dialResolver func() string
+	mu            sync.Mutex
+	activeTasks   map[uint64]context.CancelFunc
+	taskResults   map[uint64]*agentproto.ReplayTaskResultResp
+	mockListener  net.Listener
+	mockPort      uint16
+	dialAddr      string
+	dialResolver  func() string
+	eventInjector EventInjectorFunc
 }
 
 // NewReplayExecutor 创建重放执行器
@@ -56,6 +57,13 @@ func (e *ReplayExecutor) SetTargetDialResolver(fn func() string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.dialResolver = fn
+}
+
+// SetEventInjector 注册纯 Go 契约事件注入器 (ADR-42 D2/D5)
+func (e *ReplayExecutor) SetEventInjector(fn EventInjectorFunc) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.eventInjector = fn
 }
 
 // EnsureMockListener 在重放启动前预绑定本地 MockServer 监听端口供 CSG PUB_STUB 注册使用
@@ -260,7 +268,15 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 	e.mu.Lock()
 	overrideAddr := e.dialAddr
 	dialResolver := e.dialResolver
+	eventInjector := e.eventInjector
 	e.mu.Unlock()
+
+	var eventOrch *EventOrchestrator
+	if len(req.EventInjectionPlans) > 0 {
+		eventOrch = NewEventOrchestrator(req.EventInjectionPlans, eventInjector)
+		matcher.SetHitObserver(eventOrch.ObserveMockHit)
+		defer matcher.SetHitObserver(nil)
+	}
 
 	resolveDialIP := func(candidates ...string) string {
 		for _, raw := range candidates {
@@ -413,6 +429,7 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 			MockMissCount:       matcher.MockMissCount(),
 			Items:               itemDetails,
 			MockEvents:          matcher.MockEvents(),
+			EventTraces:         eventOrch.AllTraces(),
 			ObservedEgressCalls: matcher.ObservedEgressCalls(),
 			Details:             string(detailsJSON),
 		}
@@ -532,12 +549,23 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 			} else {
 				passed++
 			}
+			eventOrch.MarkItemCompleted(item.recordID, itemDetail.Status == "PASS")
 			itemDetails = append(itemDetails, itemDetail)
 			continue
 		}
 
 		expectedSNO := binary.BigEndian.Uint64(item.rawReq[8:16])
 		_ = targetConn.SetReadDeadline(time.Now().Add(timeout))
+
+		// ADR-42 D5.2 唯一触发锚点：precondition_item_id 已完成 且 matcher.SetActiveRecordID(item.recordID) 已生效，在入站请求发出后异步触发注入与消费确认
+		var eventDoneCh chan []agentproto.EventTraceEntry
+		if eventOrch != nil && eventOrch.HasPlans(item.recordID) {
+			eventDoneCh = make(chan []agentproto.EventTraceEntry, 1)
+			recID := item.recordID
+			go func() {
+				eventDoneCh <- eventOrch.ExecuteForItem(taskCtx, recID, timeout)
+			}()
+		}
 
 		var gotRsp bool
 		var actualRspBytes []byte
@@ -591,6 +619,9 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 		traces, hasMiss := matcher.MockEventsForRecord(item.recordID)
 		itemDetail.MockTrace = traces
 		itemDetail.ActualRspSegsHex = actualRspSegsHex
+		if eventDoneCh != nil {
+			itemDetail.EventTrace = <-eventDoneCh
+		}
 
 		if timedOut {
 			// 关闭污染连接以免滞后回包或半残帧干扰下一条请求
@@ -649,6 +680,7 @@ func (e *ReplayExecutor) ExecuteWithMatcher(ctx context.Context, req agentproto.
 				itemDetail.ErrorMessage = baseMsg
 			}
 		}
+		eventOrch.MarkItemCompleted(item.recordID, itemDetail.Status == "PASS")
 		itemDetails = append(itemDetails, itemDetail)
 	}
 

@@ -202,24 +202,31 @@ func (m *Manager) RegisterAgent(ctx context.Context, req AgentRegisterReq, curre
 	}
 
 	now := time.Now()
+	eventCapJSON := datatypes.JSON([]byte("{}"))
+	if handshake.ContractEvent != nil {
+		if b, mErr := json.Marshal(handshake.ContractEvent); mErr == nil {
+			eventCapJSON = datatypes.JSON(b)
+		}
+	}
 	agent := &models.Agent{
-		ProductID:       req.ProductID,
-		Name:            name,
-		Endpoint:        validEp,
-		Scope:           scope,
-		OwnerID:         ownerID,
-		ClaimCode:       req.ClaimCode,
-		Status:          models.AgentStatusOnline,
-		BootID:          handshake.BootID,
-		AgentVersion:    handshake.AgentVersion,
-		ProtocolVersion: handshake.ProtocolVersion,
-		KernelVersion:   handshake.KernelVersion,
-		HasEbpfCap:      handshake.HasEbpfCap,
-		CapDetail:       handshake.CapDetail,
-		LastHeartbeatAt: &now,
-		Description:     req.Description,
-		CreatedBy:       currentUserID,
-		UpdatedBy:       currentUserID,
+		ProductID:              req.ProductID,
+		Name:                   name,
+		Endpoint:               validEp,
+		Scope:                  scope,
+		OwnerID:                ownerID,
+		ClaimCode:              req.ClaimCode,
+		Status:                 models.AgentStatusOnline,
+		BootID:                 handshake.BootID,
+		AgentVersion:           handshake.AgentVersion,
+		ProtocolVersion:        handshake.ProtocolVersion,
+		KernelVersion:          handshake.KernelVersion,
+		HasEbpfCap:             handshake.HasEbpfCap,
+		CapDetail:              handshake.CapDetail,
+		EventChannelCapability: eventCapJSON,
+		LastHeartbeatAt:        &now,
+		Description:            req.Description,
+		CreatedBy:              currentUserID,
+		UpdatedBy:              currentUserID,
 	}
 
 	if err := m.db.Create(agent).Error; err != nil {
@@ -527,6 +534,11 @@ func (m *Manager) HandshakeAgent(ctx context.Context, agentID uint64, currentUse
 		"has_ebpf_cap":      handshake.HasEbpfCap,
 		"cap_detail":        handshake.CapDetail,
 	}
+	if handshake.ContractEvent != nil {
+		if b, mErr := json.Marshal(handshake.ContractEvent); mErr == nil {
+			updates["event_channel_capability"] = datatypes.JSON(b)
+		}
+	}
 	_ = m.db.Model(&models.Agent{}).Where("id = ?", agentID).Updates(updates).Error
 
 	m.BroadcastEvent(AgentEvent{
@@ -681,6 +693,11 @@ func (m *Manager) ProbeAgentOnce(ctx context.Context, agentID uint64) error {
 			"kernel_version":    handshake.KernelVersion,
 			"has_ebpf_cap":      handshake.HasEbpfCap,
 			"cap_detail":        handshake.CapDetail,
+		}
+		if handshake.ContractEvent != nil {
+			if b, mErr := json.Marshal(handshake.ContractEvent); mErr == nil {
+				updates["event_channel_capability"] = datatypes.JSON(b)
+			}
 		}
 
 		if isRebooted {
@@ -1243,4 +1260,48 @@ func (m *Manager) executeArmStandby(ctx context.Context, agentID uint64, allowPo
 func (m *Manager) RearmAgentProbes(ctx context.Context, agentID uint64) (*agentproto.ArmStandbyResp, error) {
 	m.rearmBackoffs.Delete(agentID)
 	return m.AutoRearmAgent(ctx, agentID)
+}
+
+// GetAgentEventChannelStatus 查询指定 Agent 的事件通道就绪状态（含 PRIVATE 所有权校验）
+func (m *Manager) GetAgentEventChannelStatus(ctx context.Context, agentID uint64, currentUserID uint, isAdmin bool) (map[string]any, error) {
+	agent, err := m.GetAgent(ctx, agentID, currentUserID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+
+	var capMap map[string]any
+	if len(agent.EventChannelCapability) > 0 {
+		_ = json.Unmarshal(agent.EventChannelCapability, &capMap)
+	}
+	if capMap == nil {
+		capMap = map[string]any{}
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, agent.Endpoint+"/agent/v1/event-channel/status", nil)
+	if err != nil {
+		return capMap, nil
+	}
+	if agent.ClaimCode != "" {
+		httpReq.Header.Set(agentproto.HeaderClaimCode, agent.ClaimCode)
+	}
+	httpResp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		capMap["agent_reachable"] = false
+		capMap["detail"] = err.Error()
+		return capMap, nil
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode == http.StatusOK {
+		var live map[string]any
+		if decErr := json.NewDecoder(httpResp.Body).Decode(&live); decErr == nil && live != nil {
+			live["agent_reachable"] = true
+			if b, mErr := json.Marshal(live); mErr == nil {
+				_ = m.db.WithContext(ctx).Model(&models.Agent{}).Where("id = ?", agent.ID).
+					Update("event_channel_capability", datatypes.JSON(b)).Error
+			}
+			return live, nil
+		}
+	}
+	return capMap, nil
 }

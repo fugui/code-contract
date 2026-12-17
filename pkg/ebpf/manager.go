@@ -340,6 +340,7 @@ type Manager struct {
 	cgroupFSType        string
 	kernelRelease       string
 	natRetryDelays      []time.Duration
+	replayMQExemptPorts map[uint16]bool
 }
 
 var defaultNatRetryDelays = []time.Duration{
@@ -851,6 +852,7 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 
 	// 待命状态脱落大流量 Tracepoints，并置为 PASSTHROUGH 模式
 	m.detachCaptureTracepointsLocked()
+	m.clearReplayMQExemptPortsLocked()
 	if m.egressProxy != nil {
 		m.egressProxy.SetMode(ModePassthrough)
 	}
@@ -1018,6 +1020,7 @@ func (m *Manager) StopCapture() {
 	m.detachCaptureTracepointsLocked()
 	m.sessionID = 0
 	m.replayMode = false
+	m.clearReplayMQExemptPortsLocked()
 
 	// 恢复 BPF Map 中目标进程模式为 MODE_RECORDING (0)
 	if m.objs != nil {
@@ -1080,6 +1083,7 @@ func (m *Manager) ResetPassthrough() {
 	}
 	m.sessionID = 0
 	m.replayMode = false
+	m.clearReplayMQExemptPortsLocked()
 
 	if m.objs != nil {
 		for _, proc := range m.monitoredProcs {
@@ -1381,6 +1385,7 @@ func (m *Manager) purgeLocked() {
 		m.watcherStop = nil
 	}
 	m.detachCaptureTracepointsLocked()
+	m.clearReplayMQExemptPortsLocked()
 
 	// 1. 关闭 RingBuf Reader
 	if m.ringbufReader != nil {
@@ -2049,4 +2054,58 @@ func (m *Manager) EnsureAttached() error {
 		return nil
 	}
 	return m.attachLocked()
+}
+
+// SetReplayMQExemptPorts 设置 REPLAY_MOCK 期间放行的租户 Broker MQ 数据面端口 (32500 + userId)
+func (m *Manager) SetReplayMQExemptPorts(ports []uint16) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.clearReplayMQExemptPortsLocked()
+	if len(ports) == 0 {
+		return nil
+	}
+	if m.replayMQExemptPorts == nil {
+		m.replayMQExemptPorts = make(map[uint16]bool, len(ports))
+	}
+	for _, p := range ports {
+		if p == 0 {
+			continue
+		}
+		m.replayMQExemptPorts[p] = true
+		if m.objs != nil && m.objs.MqExemptPortsMap != nil {
+			if err := m.objs.MqExemptPortsMap.Put(htons(p), uint8(1)); err != nil {
+				return fmt.Errorf("配置 mq_exempt_ports_map (port=%d) 失败: %w", p, err)
+			}
+		}
+	}
+	return nil
+}
+
+// ClearReplayMQExemptPorts 清空租户 MQ 端口豁免
+func (m *Manager) ClearReplayMQExemptPorts() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.clearReplayMQExemptPortsLocked()
+}
+
+// ReplayMQExemptPorts 返回当前生效的 MQ 豁免端口列表（升序）
+func (m *Manager) ReplayMQExemptPorts() []uint16 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]uint16, 0, len(m.replayMQExemptPorts))
+	for p := range m.replayMQExemptPorts {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func (m *Manager) clearReplayMQExemptPortsLocked() {
+	if m.objs != nil && m.objs.MqExemptPortsMap != nil {
+		for p := range m.replayMQExemptPorts {
+			_ = m.objs.MqExemptPortsMap.Delete(htons(p))
+		}
+	}
+	m.replayMQExemptPorts = nil
 }
