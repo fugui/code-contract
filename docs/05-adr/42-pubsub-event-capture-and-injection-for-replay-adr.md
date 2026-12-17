@@ -22,7 +22,7 @@
 1. **GetResult 依赖进程间异步事件推送，而非下行 RPC 应答**：
    - 录制期完整链路：WAL 发起 `SCQueueActionA`（CROS RPC）→ SC 本地 `ActionIdGenerator` 生成 `actionId` 并经 `SCQueueActionRep.actionids` 返回 → SC 动作完成后通过 `ActionService::SendResultAvailableMsg` (`sc/ActionService.cpp:274`) 调用 `swp::pubsub::Publisher::Publish("MSC_PARA_EVENT", SCActionResultAvailableMsg)`；
    - 载荷仅 16B（`errorCode:8B @0`，`HGXY_ERR_CODE = unsigned long long`，见 `HGXY_type.h:72`；`actionId:4B @8`，`HGXY_INT32` 有符号整型；`isCancelled:4B @12`，与附录 A.3 spike 帧 `0A 10` 16B `rawData` 吻合），在 SWP 层由 `Publisher::PubsubDataWithTrace` (`Publisher.cpp:253-268`) 外包 `DataWithTrace` protobuf（field 1 `rawData`、field 2 `traceId`、field 3 `spanId`、field 4 `fatherSpanID`）；
-   - 事件经本机 DophiServer Broker 中转：**控制面**走域套接字 abstract socket `@broker_ns<uid>`（`DLNK` 协议），**数据面**走宿主机 IP TCP 端口 `32500 + userId`（`*MQ*` 协议）；
+   - 事件经本机 DophiServer Broker 中转：**控制面**走域套接字 abstract socket `@broker_ns<uid>`（`DLNK` 协议），**数据面**走宿主机 IP TCP（`*MQ*` 协议，端口由 Keeper 端口池动态分配并经 `0x8003` 应答下发，实测未必等于 `32500 + userId`）；
    - WAL 进程内 `sclof` 订阅者（`SyncControlLogicFacilitySC.cpp:52`）回调 `PhysicalActionResultAvailable`，随后调 `SCGetActionResultA`（CROS RPC，已在现有录制/Mock 面内，可被 `SCOPED_HIT` 代答）取真实结果填充 `logicalResultMap`，唤醒 GetResult 长轮询。
 2. **现有数据面对事件通道完全不可见**：eBPF `connect4` 重定向、`EgressProxy` 以及 `DRT_WriteBulk`/`DRT_ReadNoCheckLen` uprobe 仅覆盖 CROS RPC（TCP 与 `dophi_mesh://` VPI SHM-ring），pubsub 客户端独立收发且不经过 DRT，导致录制期事件丢失、重放期 `mock_trace = null`。
 3. **近期止血基线**：提交 `24f6424` 已先落地任务超时预算按条目数缩放、零出站超时诊断提示与隔离护栏；本 ADR 进一步补全事件通道的捕获与重放注入闭环（缺口只是那 16B 载荷及其 `DataWithTrace` 外壳）。
@@ -82,9 +82,9 @@
 1. **包定位与防腐守卫**：新增纯标准库包 `pkg/dophi_pubsub`（复用 `pkg/csgdlink` 32B `DLNK` 帧头与 `REGISTER 0xFF00` 编解码），纳入 `cmd/agent/deps_test.go` 九包零 CGO、零 `os/exec`、零 SQL 守卫。
 2. **7 步纯 Go 发布流程（已由 269 行静态 spike 实证 2/2 逐字节交付）**：
    - `STEP1`：连接本租户控制面 abstract socket `@broker_ns<uid>`（必须使用 **110B 全长 `sockaddr_un`** 末尾补零匹配内核精确长度校验，否则 `ECONNREFUSED`）；
-   - `STEP2`：发送 `DLNK REGISTER (0xFF00)`（注意 `uiRst=1` 为成功，且 Broker 对每个 DLNK ack 会重复发送两次，接收侧按 `CorrID`/序号去重）；
+   - `STEP2`：发送 `DLNK REGISTER (0xFF00)`（DLNK 传输层返回 `0xFF01 REGISTER_ACK`，其中 `uiRst=0` 为 `VOS_OK` 成功，区别于 PUBSUB 业务层 `0x8001`/`0x8003` 的 `uiRst=1`=`LNK_LINK_REQ_ACK_OK`；且 Broker 对每个 DLNK ack 会重复发送两次，接收侧按 `(subType, corrID)` 去重）；
    - `STEP3`：发送 `PUBSUB CONNECT (0x0001)` 获取 `connID`；
-   - `STEP4`：发送 `TOPIC_PUB (0x0003)` 注册目标 topic 发布者身份，从应答 `0x8003` 提取 Broker 分配的 `topicId` 及 MQ 数据面宿主机 IP/端口（偏移 22 为端口、24..28 为 IPv4，交叉校验等于 `32500 + userId`）；
+   - `STEP4`：发送 `TOPIC_PUB (0x0003)` 注册目标 topic 发布者身份，从应答 `0x8003` 提取 Broker 分配的 `topicId` 及 MQ 数据面宿主机 IP/端口（偏移 22 为端口、24..28 为 IPv4，直取 `0x8003` 实值；仅显式传入正整数 `ExpectedUserID` 时才启用 `32500 + userId` 校验）；
    - `STEP5`：TCP 建连 MQ 数据面；
    - `STEP6`：发送 `*MQ* msgType=0` 发布注册并校验 `msgType=1` 应答 `ackResult=0`；
    - `STEP7`：发送 `*MQ* msgType=8` 发布数据（CACHE 头必须严格对齐 C 基线 `uiMsgNum=0, ucPartitionNo=0, ucIsOneway=1`，`msgId=0xFFFFFFFF`）。
@@ -96,7 +96,7 @@
    - **五出口幂等清理与断连自愈**：任务完成 / 取消 / Agent 退出 / 主控失联 5 分钟 / 退出信号五出口统一关闭 MQ 与 DLNK 连接。源码实证客户端断开后 Broker 经 `EPOLLHUP/RDHUP` → `PUBSUB_BrokerLinkFaultProc` → `pubsubBrokerConnectDestroy` → `pubsubBrokerCleanPubList`（`pubsub_broker.c:877`）自动清理发布者记录（`topic` 节点仅在 brokerdata 空表时清理），无需也严禁发送主动删除 topic 帧。
 5. **`connect4` 互操作豁免**：
    - Agent 自身 PID 已在 `pkg/ebpf/bpf/cros_probe.c:336` (`pid == cfg->agent_pid`) 获得出站豁免，注入连接不会被劫持。
-   - `REPLAY_MOCK` 期间被测 SUT 若重连或建连 Broker MQ 端口（`32500 + userId`），需在捕获面配置中增加该租户 MQ 目的端口白名单豁免，防止被 `connect4` 误重定向至 EgressProxy。
+   - `REPLAY_MOCK` 期间被测 SUT 若重连或建连 Broker MQ 端口（由 `0x8003` 探测或注入应答获取的实值，探测不可用时回退 `32500 + userId` 经验预估），需在捕获面配置中增加该租户 MQ 目的端口白名单豁免，防止被 `connect4` 误重定向至 EgressProxy。
 
 ### D3 协议承载、能力声明与数据模型
 
@@ -194,7 +194,7 @@
 | Broker 默认无鉴权且 MQ 端口监听宿主机 IP | 中 | 明确环境基线声明；控制面严格限定同机目标 uid 的 abstract socket；白名单 topic + 快照载荷 + `SHARED` 显式/常设授权 + 全量审计；Broker 开启鉴权插件作为平台后续独立议题 |
 | `*MQ*` CACHE 头未文档化字段出错导致静默 0 投递（`ackResult=0`） | 中 | 协议常量集中管理并标注源码出处 + CI golden 帧逐字节回归 + `min(2s, item_timeout/3)` 消费确认 + 最多 1 次重试 |
 | `dopra` 版本升级导致符号/结构体偏移变化 | 中 | 运行期 ELF 解析符号地址；`PUBSUB_ProduceDataOneWay` 参数与 `+16` topic 偏移随 `--doctor` 预检；自检失败 fail-closed 降级置 `inject_ready=false` / `probe_ready=false` |
-| `REPLAY_MOCK` 下 SUT 连 Broker MQ (`32500+userId`) 被 `connect4` 劫持 | 中 | 捕获配置增加租户 MQ 目的端口豁免，并纳入 M2 验收 |
+| `REPLAY_MOCK` 下 SUT 连 Broker MQ (`0x8003` 下发端口) 被 `connect4` 劫持 | 中 | 捕获配置增加租户 MQ 目的端口豁免（前置探测 + 注入后增量兜底），并纳入 M2 验收 |
 | 可靠发布路径（`msgId>0` / `PUBSUB_ProduceDataSync`）未覆盖 | 低 | M1/M2 明确限定于单向事件（`NO_REPLY`）；若后续扩展可靠发布场景须先做源码与活体 spike |
 
 ---
@@ -206,7 +206,7 @@
 ### A.1 根因取证与通道形态修正
 
 - **DB 与日志取证**：item #1（343 `PASS`）`mock_trace` 显示 4 次 `SCQueueActionA` 全部命中 Mock（`SCOPED_HIT`/`EXACT_HIT`），真实 SC（pid 11697）零执行；item #2（350）`mock_trace = null`；单放 350 时 WAL（pid 77177）真实阻塞 25s 后在 `/log/<租户A>/debug/wa/wal.log` 记录 `get the logical action result is timeout, logical action 1000113` 并返回 `0x7ec05`。其余 4 租户（`<租户B>`、`<租户C>`、`<租户D>`、`<租户E>`）日志在重放时段均无相关活动，排除跨租户误命中。
-- **物理通道纠偏**：早先代码注释曾初判事件通道「纯共享内存不走网络」；经 `LD_PRELOAD` wiretap 实测更正为：**控制面走本机 abstract socket `@broker_ns<uid>`（`DLNK` 协议），数据面在本环境走宿主机 IP TCP `:32500+userId`（`*MQ*` 协议）**。
+- **物理通道纠偏**：早先代码注释曾初判事件通道「纯共享内存不走网络」；经 `LD_PRELOAD` wiretap 实测更正为：**控制面走本机 abstract socket `@broker_ns<uid>`（`DLNK` 协议），数据面走宿主机 IP TCP（`*MQ*` 协议，端口由 Keeper 端口池分配并经 `0x8003` 下发，验证环境-1 上为 `:32506`）**。
 
 ### A.2 `PUBSUB_ProduceDataOneWay` 活体探针验证（`perf probe`）
 
@@ -222,7 +222,7 @@
    - **数据面发布**：TCP 连 `:32506` → 发 `*MQ*`（magic `0x2a4d512a`）`msgType=0` 发布注册（152B）收 `msgType=1` ACK → 发 `*MQ* msgType=8` 发布帧（96B：`COMM` 头 + `CACHE` 头 + `topicId` + `msgId=0xFFFFFFFF` + 24B `DataWithTrace` `0A 10 ... 10 34 18 02 20 01`）。
 2. **269 行 `CGO_ENABLED=0` 纯 Go spike 结果**：
    - 实现 7 步发布流程并向隔离 topic `CCTR_PROBE_T3` 发布 2 条事件，C 监听器收到 `[cb #N] msgId=4294967295 len=24 raw: 0A 10 ... 10 34 18 02 20 01`，**2/2 逐字节一致**（保活与短连接模式均成功）。
-   - 实踩 6 项协议细节：① 110B 全长 sockaddr 补零；② DLNK ack 双发去重；③ DLNK `uiRst=1` 为成功；④ CACHE 头 `uiMsgNum=0 / ucPartitionNo=0 / ucIsOneway=1`（填 `1/1/0` 时 `ackResult=0` 但静默 0 投递，字节级对齐 C 基线后立即 2/2 交付）；⑤ 发布/订阅侧 `topicId` 各自独立分配，投递按 topic 名匹配；⑥ MQ 地址直取自 `0x8003` ack 偏移 22/24..28。
+   - 实踩 6 项协议细节：① 110B 全长 sockaddr 补零；② DLNK ack 双发去重；③ DLNK `0xFF01 REGISTER_ACK` 以 `uiRst=0`（`VOS_OK`）为成功，PUBSUB 业务层 `0x8001`/`0x8003` 以 `uiRst=1`（`LNK_LINK_REQ_ACK_OK`）为成功；④ CACHE 头 `uiMsgNum=0 / ucPartitionNo=0 / ucIsOneway=1`（填 `1/1/0` 时 `ackResult=0` 但静默 0 投递，字节级对齐 C 基线后立即 2/2 交付）；⑤ 发布/订阅侧 `topicId` 各自独立分配，投递按 topic 名匹配；⑥ MQ 地址直取自 `0x8003` ack 偏移 22/24..28（由 Keeper 端口池分配，未必等于 `32500 + userId`）。
 
 ### A.4 首轮业务 topic 实测与隔离说明
 

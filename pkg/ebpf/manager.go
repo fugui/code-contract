@@ -1577,6 +1577,79 @@ func (m *Manager) diagnoseNatMiss(clientIP net.IP, clientPort uint16) string {
 	)
 }
 
+func parseLeadingUint32(s string) (uint32, bool) {
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s[:end], 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(v), true
+}
+
+func parseKernelVersionCode(release string) (uint32, error) {
+	trimmed := strings.TrimSpace(release)
+	segments := strings.SplitN(trimmed, ".", 3)
+	if len(segments) < 2 {
+		return 0, fmt.Errorf("无法解析内核版本号: %q", trimmed)
+	}
+	major, okMajor := parseLeadingUint32(segments[0])
+	minor, okMinor := parseLeadingUint32(segments[1])
+	if !okMajor || !okMinor || major == 0 {
+		return 0, fmt.Errorf("无法解析内核版本号: %q", trimmed)
+	}
+	var patch uint32
+	if len(segments) >= 3 {
+		if p, ok := parseLeadingUint32(segments[2]); ok {
+			patch = p
+		}
+	}
+	if patch > 255 {
+		patch = 255
+	}
+	kv := uint32(uint8(major))<<16 | uint32(uint8(minor))<<8 | uint32(uint8(patch))
+	if kv == 0 {
+		return 0, fmt.Errorf("解析出无效零值内核版本号: %q", trimmed)
+	}
+	return kv, nil
+}
+
+// prefillKprobeKernelVersion 为 spec 中 KernelVersion 为空(0)或 magic 值
+// (0xFFFFFFFE, cilium internal.MagicKernelVersion)的 Kprobe 程序预填内核版本号,
+// 使 cilium/ebpf 跳过 vDSO/auxv 与 /proc/self/mem 探测。
+func prefillKprobeKernelVersion(spec *ebpf.CollectionSpec) error {
+	const magicKernelVersion = 0xFFFFFFFE
+	need := false
+	for _, p := range spec.Programs {
+		if p.Type == ebpf.Kprobe && (p.KernelVersion == 0 || p.KernelVersion == magicKernelVersion) {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return nil
+	}
+	data, err := os.ReadFile("/proc/sys/kernel/osrelease")
+	if err != nil {
+		return fmt.Errorf("读取 /proc/sys/kernel/osrelease 失败: %w", err)
+	}
+	kernelVersion, err := parseKernelVersionCode(string(data))
+	if err != nil {
+		return err
+	}
+	for _, p := range spec.Programs {
+		if p.Type == ebpf.Kprobe && (p.KernelVersion == 0 || p.KernelVersion == magicKernelVersion) {
+			p.KernelVersion = kernelVersion
+		}
+	}
+	return nil
+}
+
 func (m *Manager) attachLocked() error {
 	// 启动出站透明代理
 	proxy, err := NewEgressProxy(
@@ -1593,9 +1666,20 @@ func (m *Manager) attachLocked() error {
 	proxy.SetVerbose(m.cfg.Verbose)
 	m.egressProxy = proxy
 
-	// 加载 BPF 对象
+	// 加载 BPF 对象（先取 spec 预填 Kprobe 内核版本，绕过 setcap 下 vDSO/auxv 与 /proc/self/mem 受限问题）
+	spec, err := loadCros_probe()
+	if err != nil {
+		_ = proxy.Close()
+		m.egressProxy = nil
+		return fmt.Errorf("loadCros_probe spec 失败: %w", err)
+	}
+	if err := prefillKprobeKernelVersion(spec); err != nil {
+		_ = proxy.Close()
+		m.egressProxy = nil
+		return fmt.Errorf("预填内核版本失败: %w", err)
+	}
 	objs := &cros_probeObjects{}
-	if err := loadCros_probeObjects(objs, nil); err != nil {
+	if err := spec.LoadAndAssign(objs, nil); err != nil {
 		_ = proxy.Close()
 		m.egressProxy = nil
 		return fmt.Errorf("loadCros_probeObjects 失败: %w", err)
@@ -2090,7 +2174,7 @@ func (m *Manager) EnsureAttached() error {
 	return m.attachLocked()
 }
 
-// SetReplayMQExemptPorts 设置 REPLAY_MOCK 期间放行的租户 Broker MQ 数据面端口 (32500 + userId)
+// SetReplayMQExemptPorts 设置 REPLAY_MOCK 期间放行的租户 Broker MQ 数据面端口（以 0x8003 ack 实际下发为准）
 func (m *Manager) SetReplayMQExemptPorts(ports []uint16) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2114,6 +2198,29 @@ func (m *Manager) SetReplayMQExemptPorts(ports []uint16) error {
 			}
 		}
 	}
+	return nil
+}
+
+// AddReplayMQExemptPort 幂等增量追加单个 MQ 豁免端口；失败不清空已有豁免集合
+func (m *Manager) AddReplayMQExemptPort(port uint16) error {
+	if port == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.replayMQExemptPorts[port] {
+		return nil
+	}
+	if m.objs != nil && m.objs.MqExemptPortsMap != nil {
+		if err := m.objs.MqExemptPortsMap.Put(htons(port), uint8(1)); err != nil {
+			return fmt.Errorf("增量配置 mq_exempt_ports_map (port=%d) 失败: %w", port, err)
+		}
+	}
+	if m.replayMQExemptPorts == nil {
+		m.replayMQExemptPorts = make(map[uint16]bool)
+	}
+	m.replayMQExemptPorts[port] = true
 	return nil
 }
 

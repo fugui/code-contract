@@ -24,7 +24,7 @@ type MQDialerFn func(ctx context.Context, addr string) (net.Conn, error)
 // Config configures the pure Go pubsub Broker client.
 type Config struct {
 	UID               uint32
-	ExpectedUserID    int // >= 0 enables mqPort == 32500 + ExpectedUserID cross-check
+	ExpectedUserID    int // > 0 enables mqPort == 32500 + ExpectedUserID cross-check (disabled by default; Keeper allocates MQ ports from pool)
 	SkipPortBaseCheck bool
 	NetnsPath         string
 	InstanceName      string
@@ -63,10 +63,10 @@ func NewClient(cfg Config) *Client {
 	if cfg.InstanceName == "" {
 		cfg.InstanceName = fmt.Sprintf("cctr_inj_%d", os.Getpid())
 	}
-	if cfg.SkipPortBaseCheck {
+	// 默认禁用 mqPort == 32500+uid 交叉校验。MQ 数据面端口由 Keeper 端口池分配并经
+	// 0x8003 ack 下发（直取自 ack 偏移 22/24..28），仅显式传入正整数 ExpectedUserID 时才启用校验。
+	if cfg.SkipPortBaseCheck || cfg.ExpectedUserID <= 0 {
 		cfg.ExpectedUserID = -1
-	} else if cfg.ExpectedUserID == 0 && cfg.UID >= 1000 {
-		cfg.ExpectedUserID = int(cfg.UID - 1000)
 	}
 	return &Client{
 		cfg:       cfg,
@@ -105,9 +105,9 @@ func (c *Client) Close() error {
 	return firstErr
 }
 
-// SelfCheck executes non-invasive Steps 1..4 on an isolated topic (CCTR_SELFTEST_<pid>),
-// verifying topicId and MQ address validity without publishing data or touching business topics.
-func (c *Client) SelfCheck(ctx context.Context, uid uint32, netnsPath string) (string, error) {
+// ProbeEndpoint executes non-invasive Steps 1..4 on an isolated topic (CCTR_SELFTEST_<pid>),
+// returning the Broker-assigned TopicPubAck (including real MQHost/MQPort) without publishing data.
+func (c *Client) ProbeEndpoint(ctx context.Context, uid uint32, netnsPath string) (TopicPubAck, string, error) {
 	tempCli := NewClient(Config{
 		UID:               uid,
 		ExpectedUserID:    c.cfg.ExpectedUserID,
@@ -121,17 +121,25 @@ func (c *Client) SelfCheck(ctx context.Context, uid uint32, netnsPath string) (s
 	defer func() { _ = tempCli.Close() }()
 
 	if err := tempCli.ensureControlConnected(ctx); err != nil {
-		return "", err
+		return TopicPubAck{}, "", err
 	}
 	topic := fmt.Sprintf("CCTR_SELFTEST_%d", os.Getpid())
 	ack, err := tempCli.registerTopicPub(topic)
 	if err != nil {
-		return "", err
+		return TopicPubAck{}, "", err
 	}
 	if ack.TopicID == 0 || ack.MQPort == 0 {
-		return "", fmt.Errorf("dophi_pubsub: invalid self-check ack %+v", ack)
+		return TopicPubAck{}, "", fmt.Errorf("dophi_pubsub: invalid self-check ack %+v", ack)
 	}
-	return fmt.Sprintf("broker_ns%d ready (topicId=0x%x, mq=%s:%d)", uid, ack.TopicID, ack.MQHost, ack.MQPort), nil
+	detail := fmt.Sprintf("broker_ns%d ready (topicId=0x%x, mq=%s:%d)", uid, ack.TopicID, ack.MQHost, ack.MQPort)
+	return ack, detail, nil
+}
+
+// SelfCheck executes non-invasive Steps 1..4 on an isolated topic (CCTR_SELFTEST_<pid>),
+// verifying topicId and MQ address validity without publishing data or touching business topics.
+func (c *Client) SelfCheck(ctx context.Context, uid uint32, netnsPath string) (string, error) {
+	_, detail, err := c.ProbeEndpoint(ctx, uid, netnsPath)
+	return detail, err
 }
 
 // PublishOneWay executes the 7-step flow to publish payload with a fresh replay_trace_id.

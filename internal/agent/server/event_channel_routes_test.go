@@ -17,6 +17,7 @@ import (
 
 type stubEventChannelClient struct {
 	selfCheckErr error
+	probeMQPort  uint16
 	pubResult    dophi_pubsub.PublishResult
 	pubErr       error
 	closeCount   atomic.Int32
@@ -24,11 +25,25 @@ type stubEventChannelClient struct {
 	lastPayload  []byte
 }
 
-func (s *stubEventChannelClient) SelfCheck(_ context.Context, uid uint32, _ string) (string, error) {
+func (s *stubEventChannelClient) ProbeEndpoint(_ context.Context, uid uint32, _ string) (dophi_pubsub.TopicPubAck, string, error) {
 	if s.selfCheckErr != nil {
-		return "", s.selfCheckErr
+		return dophi_pubsub.TopicPubAck{}, "", s.selfCheckErr
 	}
-	return "mock broker_ns ready", nil
+	port := s.probeMQPort
+	if port == 0 {
+		port = 32506
+	}
+	return dophi_pubsub.TopicPubAck{
+		Result:  1,
+		TopicID: 0x000100E8,
+		MQHost:  "198.51.100.20",
+		MQPort:  port,
+	}, "mock broker_ns ready", nil
+}
+
+func (s *stubEventChannelClient) SelfCheck(ctx context.Context, uid uint32, netnsPath string) (string, error) {
+	_, detail, err := s.ProbeEndpoint(ctx, uid, netnsPath)
+	return detail, err
 }
 
 func (s *stubEventChannelClient) PublishOneWay(_ context.Context, topic string, rawPayload []byte, recordedTraceID uint64) (dophi_pubsub.PublishResult, error) {
@@ -313,4 +328,57 @@ func TestAgentServer_K1_LeaseConflictDoesNotClobberMQExemptPorts_And_E1RequiresT
 
 func ptrUint32(v uint32) *uint32 {
 	return &v
+}
+
+func TestAgentServer_MQPortProbeCache_And_AtomicExemptAppend(t *testing.T) {
+	srv, err := NewAgentServer(AgentServerConfig{
+		ListenAddr:        "127.0.0.1:0",
+		AllowIPs:          []string{"127.0.0.1"},
+		CapabilityChecker: &stubEventCapChecker{hasCaps: true, detail: "ok"},
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer failed: %v", err)
+	}
+	stubCli := &stubEventChannelClient{
+		probeMQPort: 32505, // 模拟 146 环境 uid=1001 实际分配 32505（非 32501）
+		pubResult: dophi_pubsub.PublishResult{
+			MQAddr:        "198.51.100.20:32509",
+			ReplayTraceID: 999,
+		},
+	}
+	srv.eventInjectFactory = func(uid uint32, netnsPath string) eventChannelClient {
+		return stubCli
+	}
+
+	// 1. status/SelfCheck 探测应缓存真实端口 32505，resolveTenantMQPort 直接命中缓存
+	ready, _, _ := srv.refreshEventInjectReadiness(context.Background(), 1001, "")
+	if !ready {
+		t.Fatalf("expected refreshEventInjectReadiness ready=true")
+	}
+	gotPort, ok := srv.resolveTenantMQPort(context.Background(), 1001, "")
+	if !ok || gotPort != 32505 {
+		t.Fatalf("resolveTenantMQPort = (%d, %v), want (32505, true)", gotPort, ok)
+	}
+
+	// 2. 注入成功后应原子增量追加 res.MQAddr 中的端口 32509，不覆盖原有 K1 端口 32505
+	if err := srv.ebpfMgr.SetReplayMQExemptPorts([]uint16{32505}); err != nil {
+		t.Fatalf("SetReplayMQExemptPorts failed: %v", err)
+	}
+	srv.mu.Lock()
+	srv.activeLeaseType = "REPLAY"
+	srv.activeRefID = 901
+	srv.mu.Unlock()
+
+	if _, _, err := srv.injectContractEventForTask(context.Background(), 1001, "", agentproto.EventInjectionPlan{
+		Topic: "MSC_PARA_EVENT",
+	}, make([]byte, 16)); err != nil {
+		t.Fatalf("injectContractEventForTask failed: %v", err)
+	}
+	exemptPorts := srv.ebpfMgr.ReplayMQExemptPorts()
+	if len(exemptPorts) != 2 || exemptPorts[0] != 32505 || exemptPorts[1] != 32509 {
+		t.Fatalf("ReplayMQExemptPorts = %v, want [32505 32509]", exemptPorts)
+	}
+	if cached, ok := srv.resolveTenantMQPort(context.Background(), 1001, ""); !ok || cached != 32509 {
+		t.Fatalf("expected cached MQ port updated to 32509 after publish, got (%d, %v)", cached, ok)
+	}
 }

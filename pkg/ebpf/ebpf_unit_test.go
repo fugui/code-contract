@@ -17,6 +17,8 @@ import (
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
 	"code-contract/pkg/replay"
+
+	ciliumebpf "github.com/cilium/ebpf"
 )
 
 // mockProcTree 在临时目录下构建伪造的 procfs 结构
@@ -1836,6 +1838,20 @@ func TestCrosProbe_MQExemptPortsMap_AndManagerLifecycle(t *testing.T) {
 	if len(got) != 2 || got[0] != 32505 || got[1] != 32506 {
 		t.Fatalf("ReplayMQExemptPorts = %v, want [32505 32506]", got)
 	}
+	// AddReplayMQExemptPort: 增量追加、幂等去重、忽略 0，不覆盖已有端口
+	if err := mgr.AddReplayMQExemptPort(0); err != nil {
+		t.Fatalf("AddReplayMQExemptPort(0) failed: %v", err)
+	}
+	if err := mgr.AddReplayMQExemptPort(32505); err != nil {
+		t.Fatalf("AddReplayMQExemptPort(32505) duplicate failed: %v", err)
+	}
+	if err := mgr.AddReplayMQExemptPort(32508); err != nil {
+		t.Fatalf("AddReplayMQExemptPort(32508) failed: %v", err)
+	}
+	got = mgr.ReplayMQExemptPorts()
+	if len(got) != 3 || got[0] != 32505 || got[1] != 32506 || got[2] != 32508 {
+		t.Fatalf("ReplayMQExemptPorts after Add = %v, want [32505 32506 32508]", got)
+	}
 	mgr.ClearReplayMQExemptPorts()
 	if after := mgr.ReplayMQExemptPorts(); len(after) != 0 {
 		t.Fatalf("expected ClearReplayMQExemptPorts to clear MQ exempt ports, got %v", after)
@@ -1846,5 +1862,62 @@ func TestCrosProbe_MQExemptPortsMap_AndManagerLifecycle(t *testing.T) {
 	mgr.ResetPassthrough()
 	if after := mgr.ReplayMQExemptPorts(); len(after) != 0 {
 		t.Fatalf("expected ResetPassthrough to clear MQ exempt ports, got %v", after)
+	}
+}
+
+func TestPrefillKprobeKernelVersion_AndClamp(t *testing.T) {
+	cases := []struct {
+		release string
+		want    uint32
+		wantErr bool
+	}{
+		{release: "5.15.0-generic\n", want: (5 << 16) | (15 << 8) | 0},
+		{release: "4.19.300-euleros", want: (4 << 16) | (19 << 8) | 255},
+		{release: "6.6", want: (6 << 16) | (6 << 8) | 0},
+		{release: "6.8.12-42-amd64", want: (6 << 16) | (8 << 8) | 12},
+		{release: "", wantErr: true},
+		{release: "unknown", wantErr: true},
+		{release: "0.0.0", wantErr: true},
+	}
+	for _, tc := range cases {
+		got, err := parseKernelVersionCode(tc.release)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("parseKernelVersionCode(%q) expected error, got 0x%x", tc.release, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("parseKernelVersionCode(%q) unexpected error: %v", tc.release, err)
+		}
+		if got != tc.want {
+			t.Fatalf("parseKernelVersionCode(%q) = 0x%x, want 0x%x", tc.release, got, tc.want)
+		}
+	}
+
+	crosSpec, err := loadCros_probe()
+	if err != nil {
+		t.Fatalf("loadCros_probe failed: %v", err)
+	}
+	if err := prefillKprobeKernelVersion(crosSpec); err != nil {
+		t.Fatalf("prefillKprobeKernelVersion(cros_probe) failed: %v", err)
+	}
+	for name, prog := range crosSpec.Programs {
+		if prog.Type == ciliumebpf.Kprobe && (prog.KernelVersion == 0 || prog.KernelVersion == 0xFFFFFFFE) {
+			t.Fatalf("cros_probe kprobe %s still has empty/magic KernelVersion 0x%x", name, prog.KernelVersion)
+		}
+	}
+
+	pubsubSpec, err := loadPubsub_probe()
+	if err != nil {
+		t.Fatalf("loadPubsub_probe failed: %v", err)
+	}
+	if err := prefillKprobeKernelVersion(pubsubSpec); err != nil {
+		t.Fatalf("prefillKprobeKernelVersion(pubsub_probe) failed: %v", err)
+	}
+	for name, prog := range pubsubSpec.Programs {
+		if prog.Type == ciliumebpf.Kprobe && (prog.KernelVersion == 0 || prog.KernelVersion == 0xFFFFFFFE) {
+			t.Fatalf("pubsub_probe kprobe %s still has empty/magic KernelVersion 0x%x", name, prog.KernelVersion)
+		}
 	}
 }

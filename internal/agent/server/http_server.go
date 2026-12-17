@@ -83,6 +83,7 @@ type AgentServer struct {
 	pidUIDLookup        func(pid uint32) (uint32, string, error)
 	activeEventCli      eventChannelClient
 	activeAllowedTopics map[string]bool
+	cachedMQPorts       map[uint32]uint16
 	eventInjectReady    bool
 	eventCheckDetail    string
 	eventCheckAt        time.Time
@@ -1066,7 +1067,6 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 				http.Error(w, fmt.Sprintf("Forbidden: cross-uid replay blocked (expected=%d, actual=%d)", *req.ExpectedTenantUID, u), http.StatusForbidden)
 				return
 			}
-			mqExemptPorts = append(mqExemptPorts, MQPortForUID(u))
 		}
 	}
 	// E1 fail-closed: 含契约事件注入计划时，目标 PID UID 必须可解析且与服务端下发 ExpectedTenantUID 严格一致
@@ -1113,6 +1113,13 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 	s.mu.Unlock()
 
 	// K1: 仅在成功抢占 REPLAY 排他租约后配置 MQ 豁免端口与事件注入器，避免 409 冲突破坏在途任务
+	if hasUID {
+		if realPort, ok := s.resolveTenantMQPort(r.Context(), resolvedUID, resolvedNetns); ok {
+			mqExemptPorts = append(mqExemptPorts, realPort)
+		} else {
+			mqExemptPorts = append(mqExemptPorts, MQPortForUID(resolvedUID))
+		}
+	}
 	if s.ebpfMgr != nil && len(mqExemptPorts) > 0 {
 		if mErr := s.ebpfMgr.SetReplayMQExemptPorts(mqExemptPorts); mErr != nil {
 			s.mu.Lock()

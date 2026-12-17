@@ -8,7 +8,7 @@
 ## 1. 传输通道与核心常量
 
 - **控制面（DLNK）**：本机 abstract domain socket `@broker_ns<uid>`，需使用 **110 字节全长 `sockaddr_un`**（`AF_UNIX` + `\0broker_ns<uid>` + 末尾 `\0` 补齐至 110B），以匹配内核精确 `addrlen` 校验。
-- **数据面（`*MQ*`）**：TCP 连接至 `0x8003` 应答返回的地址与端口（宿主机 IPv4 + `32500 + userId`）。
+- **数据面（`*MQ*`）**：TCP 连接至 `0x8003` 应答返回的地址与端口（宿主机 IPv4 + Keeper 端口池动态分配端口，直取 `0x8003` 应答；未必等于 `32500 + userId`，实测存在 `uid=1001` 分配 `32505` 的环境）。
 - **DLNK `LinkID`**：Pub/Sub Broker 固定观测值为 `0x02030000`（区别于 CSG 服务面 `0x020A0000`）。
 - **Ack 去重**：Broker 对每条控制面 ack（`0xFF01`、`0x8001`、`0x8003`）连续发送两次，读取侧必须按 `(subType, corrID)` 去重。
 - **红线约束**：严禁构造或发送任何 topic 删除帧；断开连接后 Broker 自动清理发布者记录。
@@ -74,7 +74,7 @@
   - `@0..4`: `uiRst` (`uint32` BE, **`1` = 成功**)
   - `@4..8`: `uiBrokerID` (`uint32` BE，非 `topicId`)
   - `@8..16`: **`ullTopicID` (`uint64` BE)**
-  - `@22..24`: `MQPort` (`uint16` BE, 等于 `32500 + userId`)
+  - `@22..24`: `MQPort` (`uint16` BE, Keeper 端口池动态分配，直取 `0x8003` 实值；未必等于 `32500 + userId`)
   - `@24..28`: `MQIPv4` (4B IPv4)
 
 ---

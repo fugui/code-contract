@@ -309,3 +309,69 @@ func TestClient_SelfCheck_ZeroDataPublished(t *testing.T) {
 		t.Fatalf("SelfCheck must NEVER publish data or touch MQ, got reg=%d data=%d", mb.receivedPubRegs, len(mb.receivedMQData))
 	}
 }
+
+func TestClient_DefaultDisablesPortBaseCheck_AndExplicitEnables(t *testing.T) {
+	mb := startMockBroker(t, 1, "")
+	defer mb.close()
+
+	ctrlLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock control failed: %v", err)
+	}
+	defer ctrlLn.Close()
+	go func() {
+		for {
+			conn, aErr := ctrlLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go mb.serveControl(conn)
+		}
+	}()
+
+	dialer := func(ctx context.Context, uid uint32, netnsPath string) (net.Conn, error) {
+		return net.DialTimeout("tcp", ctrlLn.Addr().String(), 2*time.Second)
+	}
+
+	// 默认不传 SkipPortBaseCheck / ExpectedUserID 时，即使动态端口 != 32501 也应放行并返回真实端口
+	cliDefault := NewClient(Config{
+		UID:           1001,
+		InstanceName:  "cctr_test",
+		Timeout:       2 * time.Second,
+		ControlDialer: dialer,
+	})
+	defer cliDefault.Close()
+
+	ack, detail, err := cliDefault.ProbeEndpoint(context.Background(), 1001, "")
+	if err != nil {
+		t.Fatalf("ProbeEndpoint with default config failed: %v", err)
+	}
+	if ack.MQPort != mb.mqPort() || detail == "" {
+		t.Fatalf("ProbeEndpoint ack.MQPort = %d, want %d (detail=%q)", ack.MQPort, mb.mqPort(), detail)
+	}
+	mb.mu.Lock()
+	mb.expectedTopic = "MSC_PARA_EVENT"
+	mb.mu.Unlock()
+	res, err := cliDefault.PublishOneWay(context.Background(), "MSC_PARA_EVENT", EncodeSCActionResultAvailableMsg(0, 1, 0), 10)
+	if err != nil {
+		t.Fatalf("PublishOneWay with default config failed: %v", err)
+	}
+	if res.MQAddr == "" {
+		t.Fatalf("expected non-empty MQAddr")
+	}
+
+	// 显式传入正整数 ExpectedUserID 时，启用交叉校验，端口不匹配 (mb.mqPort() != 32501) 必须报错
+	mb.mu.Lock()
+	mb.expectedTopic = ""
+	mb.mu.Unlock()
+	cliStrict := NewClient(Config{
+		UID:            1001,
+		ExpectedUserID: 1,
+		Timeout:        2 * time.Second,
+		ControlDialer:  dialer,
+	})
+	defer cliStrict.Close()
+	if _, _, err := cliStrict.ProbeEndpoint(context.Background(), 1001, ""); err == nil {
+		t.Fatalf("expected explicit ExpectedUserID=1 to fail port cross-check when mqPort=%d", mb.mqPort())
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +23,10 @@ type eventChannelClient interface {
 	SelfCheck(ctx context.Context, uid uint32, netnsPath string) (string, error)
 	PublishOneWay(ctx context.Context, topic string, rawPayload []byte, recordedTraceID uint64) (dophi_pubsub.PublishResult, error)
 	Close() error
+}
+
+type eventChannelEndpointProber interface {
+	ProbeEndpoint(ctx context.Context, uid uint32, netnsPath string) (dophi_pubsub.TopicPubAck, string, error)
 }
 
 // EventInjectHTTPReq Agent 内部受控事件注入请求（严禁通用任意发布）
@@ -79,7 +85,8 @@ func LookupPIDUIDAndNetns(procRoot string, pid uint32) (uint32, string, error) {
 	return uid, netnsPath, nil
 }
 
-// MQPortForUID computes the tenant DophiServer MQ TCP port (32500 + userId).
+// MQPortForUID computes the fallback heuristic DophiServer MQ TCP port (32500 + userId),
+// used only when 0x8003 endpoint probing is unavailable.
 func MQPortForUID(uid uint32) uint16 {
 	userID := uid
 	if uid >= 1000 {
@@ -232,7 +239,18 @@ func (s *AgentServer) refreshEventInjectReadiness(ctx context.Context, uid uint3
 		uid = s.resolveDefaultEventCheckUID()
 	}
 	cli := s.newEventChannelClient(uid, netnsPath)
-	detail, err := cli.SelfCheck(ctx, uid, netnsPath)
+	var (
+		detail string
+		err    error
+		mqPort uint16
+	)
+	if prober, ok := cli.(eventChannelEndpointProber); ok {
+		var ack dophi_pubsub.TopicPubAck
+		ack, detail, err = prober.ProbeEndpoint(ctx, uid, netnsPath)
+		mqPort = ack.MQPort
+	} else {
+		detail, err = cli.SelfCheck(ctx, uid, netnsPath)
+	}
 	_ = cli.Close()
 	now := time.Now().UTC()
 
@@ -245,8 +263,49 @@ func (s *AgentServer) refreshEventInjectReadiness(ctx context.Context, uid uint3
 	} else {
 		s.eventInjectReady = true
 		s.eventCheckDetail = detail
+		if mqPort > 0 && uid > 0 {
+			if s.cachedMQPorts == nil {
+				s.cachedMQPorts = make(map[uint32]uint16)
+			}
+			s.cachedMQPorts[uid] = mqPort
+		}
 	}
 	return s.eventInjectReady, s.eventCheckDetail, s.eventCheckAt
+}
+
+func (s *AgentServer) resolveTenantMQPort(ctx context.Context, uid uint32, netnsPath string) (uint16, bool) {
+	if uid == 0 {
+		return 0, false
+	}
+	s.mu.Lock()
+	if port := s.cachedMQPorts[uid]; port > 0 {
+		s.mu.Unlock()
+		return port, true
+	}
+	s.mu.Unlock()
+
+	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+
+	cli := s.newEventChannelClient(uid, netnsPath)
+	defer func() { _ = cli.Close() }()
+
+	prober, ok := cli.(eventChannelEndpointProber)
+	if !ok {
+		return 0, false
+	}
+	ack, _, err := prober.ProbeEndpoint(probeCtx, uid, netnsPath)
+	if err != nil || ack.MQPort == 0 {
+		return 0, false
+	}
+
+	s.mu.Lock()
+	if s.cachedMQPorts == nil {
+		s.cachedMQPorts = make(map[uint32]uint16)
+	}
+	s.cachedMQPorts[uid] = ack.MQPort
+	s.mu.Unlock()
+	return ack.MQPort, true
 }
 
 func (s *AgentServer) currentEventInjectState() (bool, string) {
@@ -287,6 +346,26 @@ func (s *AgentServer) injectContractEventForTask(
 	res, err := cli.PublishOneWay(ctx, topic, payload, plan.RecordedTraceID)
 	if err != nil {
 		return 0, uid, err
+	}
+	// MQ 数据面端口以 0x8003 ack 实际下发为准（Keeper 端口池分配，未必等于 32500+uid）。
+	// 注入成功后刷新端口缓存并原子增量追加至重放期 MQ 豁免集合，避免失败回滚误清 K1 已有端口。
+	if _, portStr, splitErr := net.SplitHostPort(res.MQAddr); splitErr == nil {
+		if port, atoiErr := strconv.Atoi(portStr); atoiErr == nil && port > 0 && port <= 65535 {
+			p := uint16(port)
+			if uid > 0 {
+				s.mu.Lock()
+				if s.cachedMQPorts == nil {
+					s.cachedMQPorts = make(map[uint32]uint16)
+				}
+				s.cachedMQPorts[uid] = p
+				s.mu.Unlock()
+			}
+			if s.ebpfMgr != nil {
+				if addErr := s.ebpfMgr.AddReplayMQExemptPort(p); addErr != nil {
+					log.Printf("[Agent] [⚠️ MQ 豁免端口增量追加失败] 注入后追加 0x8003 ack 端口 %d 失败: %v", p, addErr)
+				}
+			}
+		}
 	}
 	return res.ReplayTraceID, uid, nil
 }

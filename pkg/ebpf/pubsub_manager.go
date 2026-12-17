@@ -131,8 +131,15 @@ func (m *PubsubManager) StartCapture(
 		return nil
 	}
 
+	spec, err := loadPubsub_probe()
+	if err != nil {
+		return fmt.Errorf("load pubsub_probe spec failed: %w", err)
+	}
+	if err := prefillKprobeKernelVersion(spec); err != nil {
+		return fmt.Errorf("预填 pubsub_probe 内核版本失败: %w", err)
+	}
 	objs := &pubsub_probeObjects{}
-	if err := loadPubsub_probeObjects(objs, nil); err != nil {
+	if err := spec.LoadAndAssign(objs, nil); err != nil {
 		return fmt.Errorf("loadPubsub_probeObjects failed: %w", err)
 	}
 
