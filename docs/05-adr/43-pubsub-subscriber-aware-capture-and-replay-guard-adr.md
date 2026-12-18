@@ -1,9 +1,9 @@
 # ADR-43　Pub/Sub 契约事件订阅侧感知补挂、重放门禁与跨会话导入
 
 - **决策状态**：`Proposed`
-- **文档版本**　v1.2.1（2026-12-18）
+- **文档版本**　v1.2.2（2026-12-18）
 - **关联特性**　`F-replay-event-channel`
-- **评审基线**　`code-contract@7d98643`（v1.2.0）。本版回填 Q1–Q7，补充同租户双控制器的采集约束及失败重放的核查方法。合并内容已核对，架构决策仍待批准。
+- **评审基线**　`code-contract@f6b9b49`（v1.2.1）。本版排除研发期跨版本的历史数据转换。合并内容已核对，架构决策仍待批准。
 - **相关决策**　[ADR-42 事件通道](./42-pubsub-event-capture-and-injection-for-replay-adr.md)、[ADR-37 租户与寻址](./37-tenant-environment-binding-and-live-dial-target-adr.md)、[ADR-39 黄金用例](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)、[ADR-34 服务命名](./34-runtime-service-instance-naming-convention-adr.md)、[ADR-16 多实现](./16-multi-implementation-service-contract-adr.md)。
 
 **提议先修复执行顺序，再阻止缺少事件依赖的重放，并为只选订阅者的录制补挂同租户发布者。** 普通任务按录制时序执行，黄金套件按编排顺序执行。两条路径均用实际下发顺序校验。跨会话导入与真实发布者在环分别评审，首期默认仿真。[第 5 节](#5-待现网进一步确认)供现网核实证据和记录结论，未确认项不视为已具备的能力。
@@ -48,6 +48,8 @@
 
 ## 3. 拟议决策
 
+研发期每次更新版本先执行 `make reset-db`，再重新录制。无需开发存量事件绑定迁移或旧版黄金套件快照转换功能。
+
 ### D1　有状态入口的重放条件
 
 #### D1.1　普通任务与黄金套件共用门禁
@@ -61,7 +63,7 @@
 | 调序、派生、激活 | 依照变更后的生效序列和 Mock 重新校验，包含前置被停用、移除或修改 ID 的情况 | 不合法的变更不得生效，返回受影响条目。草稿不进入标准回归或 CI |
 | 手工执行、CI | 按目标版本复核生效条目、快照、绑定、授权和执行序。覆盖固化后新增或变更的规则 | 旧套件缺快照、快照损坏或前置不唯一时给出修复提示，禁止静默跳过 |
 
-固化时在同一批次内把源记录引用转换为黄金条目引用，持久化时标明引用类型。重建时不得把黄金条目 ID 再作为源记录 ID 查找。当前[单值映射](../../internal/server/diff/event_injection.go#L359-L389)会让后一次固化覆盖前一次。同一对源记录两次固化为 `11 → 12` 和 `13 → 14` 时，两组须各自引用本组前置。旧快照只允许无歧义转换。
+固化时在同一批次内把源记录引用转换为黄金条目引用，持久化时标明引用类型。重建时不得把黄金条目 ID 再作为源记录 ID 查找。当前[单值映射](../../internal/server/diff/event_injection.go#L359-L389)会让后一次固化覆盖前一次。同一对源记录两次固化为 `11 → 12` 和 `13 → 14` 时，两组须各自引用本组前置。
 
 #### D1.2　有效计划按目标调用和必需依赖判定
 
@@ -97,9 +99,9 @@
 
 #### D2.1　绑定来源与生效范围
 
-`publisher_process_id` 和 `subscriber_process_id` 引用 `ArchProcess.ID`。`process_id` 是运行实例，PID 是操作系统进程号，迁移禁止混用。先按产品与版本生成差异清单，核实 WAL 订阅、SC 发布和控制器适用范围后按绑定修正，记录原值、依据、审批人和回滚方式。旧数据中发布者等于入口进程且订阅者为空时，保留显式选择的采集并提示核实，禁止批量对调。
+`publisher_process_id` 和 `subscriber_process_id` 引用 `ArchProcess.ID`。`process_id` 是运行实例，PID 是操作系统进程号，三者禁止混用。建档时按产品与版本核实 WAL 订阅、SC 发布及控制器适用范围。
 
-- [默认模板](../../models/contract_event.go#L75-L99)缺少服务与双方进程。模板套用、新产品建档和存量迁移可沿 `EntryOperation → 当前产品版本的有效 ProtoOperation → ModuleService / ServiceContract → ModuleProcessBinding → ArchProcess` 生成候选。按 ADR-34 从契约正向展开实例名，禁止按实例后缀倒推。整个版本内唯一命中才可预填服务和订阅者候选。未认领、多命中、`MULTI_IMPL` 转人工。RPC 归属不能单独证明订阅或发布关系。发布者须另据配置、源码或现场记录确认。
+- [默认模板](../../models/contract_event.go#L75-L99)缺少服务与双方进程。套用模板或新建产品档案时，可沿 `EntryOperation → 当前产品版本的有效 ProtoOperation → ModuleService / ServiceContract → ModuleProcessBinding → ArchProcess` 生成候选。按 ADR-34 从契约正向展开实例名，禁止按实例后缀倒推。整个版本内唯一命中才可预填服务和订阅者候选。未认领、多命中、`MULTI_IMPL` 转人工。RPC 归属不能单独证明订阅或发布关系。发布者须另据配置、源码或现场记录确认。
 - 允许保存未补齐的候选及多订阅者绑定，提示缺项与冲突。由有权限的负责人或 `contract_admin` 核实后启用。缺少发布者时告警，不把全部所选 PID 当作发布者。
 - 录制、入库、推荐、重放使用同一套有效绑定规则。录制锁定源版本，重放复核目标版本和兼容性。按产品、topic、入口服务与操作、订阅者及发布者区分绑定。相同范围精确版本优先于全局版本，先判定覆盖再判断启用状态。显式禁用压制同范围的全局项和模板，不连带禁用其他版本或其他订阅者。
 - 替换[推荐端补模板](../../internal/server/callgraph/event_match.go#L22-L46)、[调度端仅按 topic 和操作去重](../../internal/server/diff/event_injection.go#L395-L423)和[入库端按 topic 取首条](../../internal/server/recorder/event_ingestor.go#L168-L184)的分散规则。禁用、未配置、无匹配、查询失败分别诊断。模板只供建档，不自动恢复采集或授权。多订阅者共用一次发布时，保留适用绑定集合，禁止随机归到首个订阅者。
@@ -159,12 +161,12 @@
 
 ## 4. 交付顺序与验收
 
-M4-P0 独立优先合入，随后先取得同租户联合录制的成功重放对照。M4-A 强制门禁切换前核查套件 1 和 CI。M4-B 按已核实的控制器范围启用。当前暂缓 M4-C，M4-L 保持关闭。以下为评审估算，真机排期、迁移规模和在环可行性以第 5 节为准。
+M4-P0 独立优先合入，随后先取得同租户联合录制的成功重放对照。M4-A 强制门禁切换前核查套件 1 和 CI。M4-B 按已核实的控制器范围启用。当前暂缓 M4-C，M4-L 保持关闭。以下为评审估算，真机排期和在环可行性以第 5 节为准。
 
 | 阶段 | 交付范围与主要影响模块 | 工作量 |
 | --- | --- | --- |
 | M4-P0　执行顺序 | §1.3。`internal/server/diff/{scheduler,event_injection}.go`、`internal/server/callgraph/{event_match,closure}.go`、`handlers/golden_suite_handler.go` 和选择界面 | 约 1–2 人日 |
-| M4-A　门禁与绑定治理 | D1 仿真路径、D2.1。`models/`、`handlers/`（黄金固化、CI、派生和绑定）、`internal/server/{diff,callgraph,recorder}/`、录制和重放工作台、`CallChainWorkbenchPage/GoldenCurateDrawer.tsx` | 约 3–5 人日，另核迁移规模 |
+| M4-A　门禁与绑定治理 | D1 仿真路径、D2.1。`models/`、`handlers/`（黄金固化、CI、派生和绑定）、`internal/server/{diff,callgraph,recorder}/`、录制和重放工作台、`CallChainWorkbenchPage/GoldenCurateDrawer.tsx` | 约 3–5 人日 |
 | M4-B　发布者补挂 | D2.2–D2.4 及 D3.4 消费确认。`internal/server/{recorder,discovery,diff}/`、`pkg/agentproto/`、`internal/agent/server/`、`pkg/transport/`、`pkg/ebpf/`、`pkg/replay/`、录制与对账界面 | 原 3–5 人日仅覆盖应用层，另估 eBPF 生成、兼容及真机回归 |
 | M4-C　跨会话导入 | D3。导入接口与选择界面、`internal/server/diff/`、`models/`、`pkg/agentproto/`、`pkg/replay/`、快照与审计 | 按需，核实历史样本和授权后估算 |
 | M4-L　真实发布者在环 | D1.3 独立规则、配置界面、调度授权、Agent 实际环境核验和消费观测 | 证据通过评审后单独估算 |
@@ -172,7 +174,7 @@ M4-P0 独立优先合入，随后先取得同租户联合录制的成功重放�
 ### 4.1 必须覆盖的验收场景
 
 - **M4-P0**　逆序勾选 `[863,848]` 且 848 确实更早时，推荐、闭包、固化、校验与普通下发均为 `848 → 863`。覆盖 §1.3 的黄金套件正反例、相同时间戳、相同序号、时间与序号相反、缺前置及存量调序。
-- **M4-A**　零事件、有事件但去勾、多目标漏一条、必需 ID 漏一个、错误控制器均不放行。单端等价 topic 覆盖齐全可通过。验证第 501 条关键 Mock、重复固化、校验失败零残留、草稿激活重验、例外缺原因拒绝与 CI 不免检。禁用规则不被模板恢复，迁移前后实例名匹配不退化。
+- **M4-A**　零事件、有事件但去勾、多目标漏一条、必需 ID 漏一个、错误控制器均不放行。单端等价 topic 覆盖齐全可通过。验证第 501 条关键 Mock、重复固化、校验失败零残留、草稿激活重验、例外缺原因拒绝与 CI 不免检。禁用规则不被模板恢复，按 ADR-34 验证实例名匹配。
 - **M4-B**　同租户只选 WAL 时 SC 只采事件。覆盖同一 `process_id` 下两个 PID 的场景。用隔离测试 topic 验证 A/X、B/Y 各捕获，A/Y、B/X 均在内核过滤。回执与入库身份一致。去勾、空列表、旧 Agent、端点未命中、跨 UID、`DISARMED` 与失联均不误挂，降级有记录。和联合录制作对照，两组分别满足全部必需 ID 的作用域消费确认和基线 `PASS`。
 - **M4-C**　覆盖 403/422、错误码与取消通知拒绝导入、同会话负向回归、原 ID 也在目标集合、重试成功与同目标一成一败。对已证明需要四个 ID 的样本，验收四条独立计划、4/4 消费、四条可区分的审计和基线 `PASS`。源分区清理后任务与套件快照仍可使用。
 - **M4-L**　同机切换端点、UID 或入口不继承豁免。历史 PUB 与注入计划可共存，本次真实来源与同一依赖注入冲突时拒绝。缺少在环证据、命中多条规则或目标漂移均不得免检。
