@@ -83,8 +83,8 @@ Agent 握手通过 `contract_event.target_filter` 声明按 PID 和 topic 组合
 
 - 登录后通过 `GET /api/agents/:id/event-policies` 查看本产品共享 Agent 的端点、已绑定 UID、当前版本主题和模式。管理员 `PUT` 同路径提交 `{"csg_endpoint":"tcp://test:8000","mode":"MANUAL"}`。模式为 `OFF`、`MANUAL`、`MANUAL_CI`。关闭无需在线，启用须解析端点的目标 PID。空端点、歧义或进程退出不能启用。
 - `GET /agent/v1/event-channel/status?pid=...` 返回 `resolved_uid` 与 `inject_ready`，指定 PID 优先且不回退。仅传 uid 只检查通道。共享策略不允许时返回 403 EVENT_INJECTION_SHARED_FORBIDDEN，UID 不符返回 403 EVENT_INJECTION_UID_MISMATCH，通道异常返回 422 EVENT_INJECTION_AGENT_NOT_READY。
-- 普通任务禁止自报 CI_GATE。套件执行、草稿与改参试跑按手工规则，后两者标记 SINGLE_DEBUG。门禁 JWT 与 CI 凭据都要求 MANUAL_CI。纯 RPC 不检查注入策略，私有注入只认所有者。例外只适用于指定缺计划条目，不能绕过无效计划或允许发送。
-- 保存绑定前通过 `GET /api/contract-event-bindings/impact` 查看环境及 CI 影响，保存写入操作审计。按目标条目、计划键及消费轨迹判定执行结果。即使断言通过，缺失或未确认消费也阻断门禁，按任务号查看尝试与断言。
+- 普通任务（`POST /api/replay-tasks`）自报 `CI_GATE` 返回 `403 TRIGGER_SOURCE_FORBIDDEN`。套件执行、草稿与改参试跑按手工规则，后两者标记 SINGLE_DEBUG。门禁 JWT 与 CI 凭据都要求 MANUAL_CI。纯 RPC 不检查注入策略，私有注入只认所有者。例外只适用于指定缺计划条目，不能绕过无效计划或允许发送。
+- 保存绑定前通过 `GET /api/contract-event-bindings/impact` 查看环境及 CI 影响，保存写入操作审计。按目标条目、计划键及消费轨迹判定执行结果。即使断言通过，缺失或未确认消费也阻断门禁：`422 GATED_BREAKING_DIFF` 响应携带 `unconsumed_events[]`（含 `record_id`、`topic`、`plan_idempotency_key`、`status`、`attempts`、`event_record_id`、`injected_action_id`、`error_message`），Markdown 报告附带未确认消费事件明细表，按任务号查看尝试与断言。
 
-- Server 与 Agent 同版部署。开启策略和租约复核均使用 `?pid=` 回显的 `resolved_pid`、`resolved_uid`，UID 0 有效。下发 `expected_target_pid` 固定此次目标，`expected_tenant_uid` 来自策略或私有目标。运行中 UID 改变将中止注入。
+- Server 与 Agent 同版部署。开启策略和租约复核均使用 `?pid=` 回显的 `resolved_pid`、`resolved_uid`，UID 0 有效。下发 `expected_target_pid` 固定此次目标，`expected_tenant_uid` 来自策略或私有目标。运行中 UID 改变将中止注入。新任务发起时若目标 PID 已退出，Server 通过 `/agent/v1/processes/discover` 在同端点唯一重新解析新 PID 并回写，随后仍执行 UID 核对（UID 漂移返回 403）；排队中的旧任务不做自动刷新，仍阻断并释放租约。
 - 发布者来自采集时已核实的挂载回执。服务端将 `publisher_arch_process_id` 固化为计划的 `source_publisher_arch_id`，忽略调用方自报值。原绑定改指其他发布者时，请重新录制。

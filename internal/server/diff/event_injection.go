@@ -28,6 +28,7 @@ const (
 	ErrCodeEventInjectionUIDMismatch     = "EVENT_INJECTION_UID_MISMATCH"
 	ErrCodeEventInjectionAgentNotReady   = "EVENT_INJECTION_AGENT_NOT_READY"
 	ErrCodeStatefulOpRequiresEventChain  = "STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN"
+	ErrCodeTriggerSourceForbidden        = "TRIGGER_SOURCE_FORBIDDEN"
 )
 
 // EventInjectionValidationError 结构化事件注入前置校验错误 (403/422)

@@ -113,7 +113,7 @@ func TestConsumptionIndependentOfRPC(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"trigger_source":" ci_gate ","authorize_shared_event_injection":true}`), &req); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&ReplayScheduler{}).CreateAndExecuteTask(context.Background(), req, 1, true); err == nil || !strings.Contains(err.Error(), "CI_GATE") {
+	if _, err := (&ReplayScheduler{}).CreateAndExecuteTask(context.Background(), req, 1, true); err == nil || !strings.Contains(err.Error(), ErrCodeTriggerSourceForbidden) {
 		t.Fatalf("未拒绝伪造来源 %v", err)
 	}
 }

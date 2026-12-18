@@ -32,4 +32,5 @@
 - [重置与策略](../../cmd/resetdb/main_test.go) 验证重复重置、保留项、旧表删除和默认关闭。严禁将测试 DSN 或重置目标指向正在使用的研发库。
 - [策略矩阵](../../internal/server/diff/event_policy_test.go) 与 [Agent 自检](../../internal/agent/server/event_channel_routes_test.go) 覆盖同机租户、身份漂移、PID 退出、发布者更换、触发来源和消费证据。
 - [门禁与租约](../../handlers/agent_event_policy_test.go) 使用实际门禁入口、两种凭据和模拟 Agent，核对排队期间收窄、关闭、停用绑定及 PID 更换。RPC 通过且缺消费时检查明细保留，完整证据作正对照。
+- [十组验收套](../../handlers/adr44_acceptance_test.go) 与 [重启 PID 自动解析单测](../../internal/server/diff/event_pid_refresh_test.go) 端到端覆盖 ADR-44 §4 全部十组场景（含同/异 UID 重启解析、`403 TRIGGER_SOURCE_FORBIDDEN` 及门禁结构化 `unconsumed_events`）。
 - [现场验收](../06-ops/04-pubsub-event-replay-hardware-checklist.md) 单独归档。本轮自动化结果不替代 Broker、真实发布捕获和退出清理验证。

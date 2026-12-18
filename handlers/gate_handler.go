@@ -58,6 +58,18 @@ type GateFailedItemDTO struct {
 	ErrorMessage   string           `json:"error_message,omitempty"`
 }
 
+// GateUnconsumedEventDTO 门禁检查到的未确认消费事件明细 (ADR-44 §3)
+type GateUnconsumedEventDTO struct {
+	RecordID           uint64 `json:"record_id"`
+	Topic              string `json:"topic"`
+	PlanIdempotencyKey string `json:"plan_idempotency_key,omitempty"`
+	Status             string `json:"status"`
+	Attempts           int    `json:"attempts"`
+	EventRecordID      uint64 `json:"event_record_id,omitempty"`
+	InjectedActionID   *int32 `json:"injected_action_id,omitempty"`
+	ErrorMessage       string `json:"error_message,omitempty"`
+}
+
 // GateEvaluateResp 门禁评估响应报文
 type GateEvaluateResp struct {
 	VersionID          uint                            `json:"version_id,omitempty"`
@@ -69,6 +81,7 @@ type GateEvaluateResp struct {
 	TotalRequests      int                             `json:"total_requests"`
 	Violations         []topology.ObservedViolationDTO `json:"violations,omitempty"`
 	FailedItems        []GateFailedItemDTO             `json:"failed_items,omitempty"`
+	UnconsumedEvents   []GateUnconsumedEventDTO        `json:"unconsumed_events,omitempty"`
 	MarkdownReport     string                          `json:"markdown_report"`
 }
 
@@ -586,7 +599,7 @@ func EvaluateGate(c *gin.Context) {
 	}
 
 	if len(violations) > 0 {
-		report := renderMarkdownReport("GATED_VIOLATION", &archProc, &agent, &suite, task, violations, nil, host)
+		report := renderMarkdownReport("GATED_VIOLATION", &archProc, &agent, &suite, task, violations, nil, nil, host)
 		finalState.GateStatus = models.CIGateStatusGatedViolation
 		finalState.HTTPStatus = http.StatusUnprocessableEntity
 		finalState.ViolationCount = len(violations)
@@ -619,16 +632,26 @@ func EvaluateGate(c *gin.Context) {
 
 	// 第二关：黄金契约套件防劣化强阻断 (422 GATED_BREAKING_DIFF)
 	if task.ResultStatus != models.ReplayResultPass {
-		var replayItems []models.ReplayItem
-		if err := models.DB.Where("task_id = ? AND result_status <> ?", task.ID, models.ReplayResultPass).
-			Order("seq_no ASC").Find(&replayItems).Error; err != nil {
+		var allReplayItems []models.ReplayItem
+		if err := models.DB.Where("task_id = ?", task.ID).
+			Order("seq_no ASC").Find(&allReplayItems).Error; err != nil {
 			finalState.ErrorMessage = "无法读取门禁回归明细"
 			c.JSON(500, gin.H{"error": finalState.ErrorMessage})
 			return
 		}
 
 		var failedItems []GateFailedItemDTO
-		for _, it := range replayItems {
+		var allTraces []agentproto.EventTraceEntry
+		for _, it := range allReplayItems {
+			if len(it.EventTrace) > 0 {
+				var itemTraces []agentproto.EventTraceEntry
+				if json.Unmarshal(it.EventTrace, &itemTraces) == nil {
+					allTraces = append(allTraces, itemTraces...)
+				}
+			}
+			if it.ResultStatus == models.ReplayResultPass {
+				continue
+			}
 			var fds []diff.FieldDiff
 			if len(it.FieldDiffs) > 0 {
 				_ = json.Unmarshal(it.FieldDiffs, &fds)
@@ -645,8 +668,26 @@ func EvaluateGate(c *gin.Context) {
 			})
 		}
 
+		var taskPlans []agentproto.EventInjectionPlan
+		if len(task.EventInjectionPlans) > 0 {
+			_ = json.Unmarshal(task.EventInjectionPlans, &taskPlans)
+		}
+		var unconsumedEvents []GateUnconsumedEventDTO
+		for _, iss := range diff.ConsumptionIssues(taskPlans, allTraces) {
+			unconsumedEvents = append(unconsumedEvents, GateUnconsumedEventDTO{
+				RecordID:           iss.RecordID,
+				Topic:              iss.Topic,
+				PlanIdempotencyKey: iss.PlanIdempotencyKey,
+				Status:             iss.Status,
+				Attempts:           iss.Attempts,
+				EventRecordID:      iss.EventRecordID,
+				InjectedActionID:   iss.InjectedActionID,
+				ErrorMessage:       iss.ErrorMessage,
+			})
+		}
+
 		finalState.ErrorMessage = task.ErrorMessage
-		report := renderMarkdownReport("GATED_BREAKING_DIFF", &archProc, &agent, &suite, task, nil, failedItems, host)
+		report := renderMarkdownReport("GATED_BREAKING_DIFF", &archProc, &agent, &suite, task, nil, failedItems, unconsumedEvents, host)
 		finalState.GateStatus = models.CIGateStatusGatedBreakingDiff
 		finalState.HTTPStatus = http.StatusUnprocessableEntity
 		finalState.MarkdownReport = report
@@ -660,24 +701,25 @@ func EvaluateGate(c *gin.Context) {
 			config.ModuleKey,
 			config.ServiceName,
 			nil,
-			map[string]interface{}{"gate_status": "GATED_BREAKING_DIFF", "task_id": task.ID, "failed_items": len(failedItems)},
+			map[string]interface{}{"gate_status": "GATED_BREAKING_DIFF", "task_id": task.ID, "failed_items": len(failedItems), "unconsumed_events": len(unconsumedEvents)},
 		)
 		c.JSON(http.StatusUnprocessableEntity, GateEvaluateResp{
 			VersionID: task.VersionID, DecoderFingerprint: task.DecoderFingerprint,
-			GateStatus:     "GATED_BREAKING_DIFF",
-			TaskID:         task.ID,
-			ViolationCount: 0,
-			PassedRequests: task.PassedRequests,
-			TotalRequests:  task.TotalRequests,
-			Violations:     []topology.ObservedViolationDTO{},
-			FailedItems:    failedItems,
-			MarkdownReport: report,
+			GateStatus:       "GATED_BREAKING_DIFF",
+			TaskID:           task.ID,
+			ViolationCount:   0,
+			PassedRequests:   task.PassedRequests,
+			TotalRequests:    task.TotalRequests,
+			Violations:       []topology.ObservedViolationDTO{},
+			FailedItems:      failedItems,
+			UnconsumedEvents: unconsumedEvents,
+			MarkdownReport:   report,
 		})
 		return
 	}
 
 	// 准出通过 (200 PASSED)
-	report := renderMarkdownReport("PASSED", &archProc, &agent, &suite, task, nil, nil, host)
+	report := renderMarkdownReport("PASSED", &archProc, &agent, &suite, task, nil, nil, nil, host)
 	finalState.GateStatus = models.CIGateStatusPassed
 	finalState.HTTPStatus = http.StatusOK
 	finalState.MarkdownReport = report
@@ -713,6 +755,7 @@ func renderMarkdownReport(
 	task *models.ReplayTask,
 	violations []topology.ObservedViolationDTO,
 	failedItems []GateFailedItemDTO,
+	unconsumedEvents []GateUnconsumedEventDTO,
 	host string,
 ) string {
 	var sb strings.Builder
@@ -762,6 +805,14 @@ func renderMarkdownReport(
 
 	if task.ErrorMessage != "" {
 		fmt.Fprintf(&sb, "\n[任务 #%d 执行明细](http://%s/contract/replay?task_id=%d)，RPC 断言通过 %d/%d。%s\n", task.ID, host, task.ID, task.PassedRequests, task.TotalRequests, task.ErrorMessage)
+	}
+	if len(unconsumedEvents) > 0 {
+		sb.WriteString("\n- **未确认消费事件明细**:\n")
+		sb.WriteString("  | 条目 | 主题 | 消费状态 | 尝试次数 |\n")
+		sb.WriteString("  | :--- | :--- | :--- | :--- |\n")
+		for _, ev := range unconsumedEvents {
+			sb.WriteString(fmt.Sprintf("  | #%d | `%s` | `%s` | %d |\n", ev.RecordID, ev.Topic, ev.Status, ev.Attempts))
+		}
 	}
 	if task.VersionID > 0 {
 		fmt.Fprintf(&sb, "\n契约版本 #%d · 解码指纹 `%s`\n", task.VersionID, task.DecoderFingerprint)

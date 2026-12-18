@@ -326,13 +326,13 @@ flowchart LR
 
 | 场景 | 自动化入口与核对项 |
 | --- | --- |
-| 日常操作 | `DiscoveryWorkbench`、`RecordingStartDrawer` 验证唯一目标和多候选。结合 `TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline` 和普通草稿固化验证自助流程 |
-| 重置与重录 | `TestResetEventPoliciesWithoutMigration` 验证重复重置。用 `TestAgentEventPolicies` 和 `TestEventGateEvidenceAndLease` 验证默认关闭、旧入口失效及两组 actionId |
-| 同机多环境 | `TestTenantPolicyMatrixAndDrift` 和 `TestEventGateEvidenceAndLease` 验证三档、双端点、手工及 CI 和纯 RPC 对照 |
-| 自检与漂移 | `TestEventChannelStrictTenantStatus`、`TestAgentEventPolicies` 验证交替查询、PID 退出、UID 0、身份不符和空端点 |
-| 排队与撤销 | `TestEventGateEvidenceAndLease` 验证收窄、关闭、绑定失效、PID 变化和租约释放。`TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503` 验证争用 |
-| 触发来源与范围 | `TestConsumptionIndependentOfRPC`、`TestAgentEventPolicies` 及 `TestMutationWorkbench_M67_EndToEndAPIs_D1D3D6_AndConcurrency` 验证伪造来源、绑定影响审计、试跑缺依赖。门禁测试核对 JWT 和产品凭据 |
-| 消费证据 | `TestEventGateEvidenceAndLease` 区分预检、轨迹缺失、注入未消费、完整消费，核对原 RPC 断言和报告 |
-| 草稿与默认套件 | `TestDraftIsolation_SixCheckpoints_ZeroPollution` 验证新建、追加、试跑、撤销、转正、退回、删除和显式空套件 |
-| 维护权限 | `TestMutationDraftsAPI_Generate_ExecuteSingleDebug_AndBatchStatusRBAC` 及草稿隔离测试覆盖本人及跨人、单项和批量。`TestArchSSOT_ServiceClaim_AncestorChainOwnerRBAC` 验证认领范围 |
-| 共享操作 | `TestSC03_ProcessBindingAndLeaseGuards`、`TestSharedRecordingImpactAuditAndInboxFailure`、`recordingConfirmation` 验证私有隔离、确认次数、审计及投递失败。仓库 Dry-Run 和 MR 审计分别见 `proto_governance_handler_test.go`、`mr_gate_handler_test.go` |
+| 日常操作 | `DiscoveryWorkbench`、`RecordingStartDrawer` 验证唯一目标和多候选。结合 `TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline`、`TestADR44_S01_DailyOpsAndPrivateIsolation` 和普通草稿固化验证自助流程 |
+| 重置与重录 | `TestResetEventPoliciesWithoutMigration` 验证重复重置。用 `TestAgentEventPolicies`、`TestEventGateEvidenceAndLease` 和 `TestADR44_S02_IsolatedDBResetAndFreshPolicy` 验证默认关闭、旧入口失效及两组 actionId |
+| 同机多环境 | `TestTenantPolicyMatrixAndDrift`、`TestEventGateEvidenceAndLease` 和 `TestADR44_S03_ColocatedMultiEnvPolicyMatrix` 验证三档、双端点、手工及 CI 和纯 RPC 对照 |
+| 自检与漂移 | `TestEventChannelStrictTenantStatus`、`TestAgentEventPolicies`、`TestRefreshRestartedTargetPID` 和 `TestADR44_S04_TenantSelfCheckUIDDriftAndPIDRefresh` 验证交替查询、PID 退出、UID 0、身份不符、同/异 UID 重启解析和空端点 |
+| 排队与撤销 | `TestEventGateEvidenceAndLease` 和 `TestADR44_S05_QueuedPolicyRevocationAndLeaseRelease` 验证收窄、关闭、绑定失效、PID 变化和租约释放。`TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503` 验证争用 |
+| 触发来源与范围 | `TestConsumptionIndependentOfRPC`、`TestAgentEventPolicies`、`TestADR44_S06_TriggerSourceAllowedTopicsBindingImpactAndDrafts` 及 `TestMutationWorkbench_M67_EndToEndAPIs_D1D3D6_AndConcurrency` 验证伪造来源（`403 TRIGGER_SOURCE_FORBIDDEN`）、绑定影响审计、试跑缺依赖。门禁测试核对 JWT 和产品凭据 |
+| 消费证据 | `TestEventGateEvidenceAndLease` 和 `TestADR44_S07_CIGateEventConsumptionEvidence` 区分预检、轨迹缺失、注入未消费（含结构化 `unconsumed_events`）、完整消费，核对原 RPC 断言和报告 |
+| 草稿与默认套件 | `TestDraftIsolation_SixCheckpoints_ZeroPollution` 和 `TestADR44_S08_DraftIsolationAndDefaultCISuiteSelection` 验证新建、追加、试跑、撤销、转正、退回、删除和显式空套件 |
+| 维护权限 | `TestMutationDraftsAPI_Generate_ExecuteSingleDebug_AndBatchStatusRBAC`、`TestADR44_S09_UnifiedBaselineRBACAndServiceClaimBoundary` 及草稿隔离测试覆盖本人及跨人、单项和批量。`TestArchSSOT_ServiceClaim_AncestorChainOwnerRBAC` 验证认领范围 |
+| 共享操作 | `TestSC03_ProcessBindingAndLeaseGuards`、`TestSharedRecordingImpactAuditAndInboxFailure`、`TestADR44_S10_SharedRecordingImpactConfirmAuditAndNonBlockingNotify`、`recordingConfirmation` 验证私有隔离、确认次数、审计及投递失败。仓库 Dry-Run 和 MR 审计分别见 `proto_governance_handler_test.go`、`mr_gate_handler_test.go` |

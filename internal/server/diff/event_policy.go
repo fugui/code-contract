@@ -96,25 +96,91 @@ func (s *ReplayScheduler) authorizeEvents(ctx context.Context, p *models.Process
 	return meta, nil
 }
 
-func consumptionFailure(plans []agentproto.EventInjectionPlan, traces []agentproto.EventTraceEntry) string {
+// ConsumptionIssue 逐条核对事件注入与消费证据后发现的缺口明细（ADR-44 §3）
+type ConsumptionIssue struct {
+	RecordID           uint64
+	Topic              string
+	PlanIdempotencyKey string
+	Status             string
+	Attempts           int
+	EventRecordID      uint64
+	InjectedActionID   *int32
+	ErrorMessage       string
+}
+
+// ConsumptionIssues 按计划逐项核对事件消费轨迹，返回缺失、重复或未确认消费的事件明细。
+func ConsumptionIssues(plans []agentproto.EventInjectionPlan, traces []agentproto.EventTraceEntry) []ConsumptionIssue {
 	if len(plans) == 0 {
-		return ""
+		return nil
 	}
 	byKey := map[string]agentproto.EventTraceEntry{}
 	for _, tr := range traces {
 		if _, ok := byKey[tr.PlanIdempotencyKey]; ok {
-			return "事件消费轨迹重复，请查看执行明细"
+			return []ConsumptionIssue{{
+				RecordID:           tr.RecordID,
+				Topic:              tr.Topic,
+				PlanIdempotencyKey: tr.PlanIdempotencyKey,
+				Status:             "duplicate",
+				Attempts:           tr.Attempts,
+				EventRecordID:      tr.EventRecordID,
+				InjectedActionID:   tr.InjectedActionID,
+				ErrorMessage:       "事件消费轨迹重复，请查看执行明细",
+			}}
 		}
 		byKey[tr.PlanIdempotencyKey] = tr
 	}
+	var issues []ConsumptionIssue
 	for _, plan := range plans {
+		var planEvtID uint64
+		if plan.EventRecordID != nil {
+			planEvtID = *plan.EventRecordID
+		}
 		tr, ok := byKey[plan.IdempotencyKey]
-		if !ok || plan.IdempotencyKey == "" || tr.Status != agentproto.EventTraceStatusConsumed || tr.RecordID != plan.TargetRecordID || tr.Topic != plan.Topic || tr.PreconditionItemID != plan.PreconditionItemID || plan.EventRecordID != nil && *plan.EventRecordID != tr.EventRecordID {
-			return fmt.Sprintf("条目 #%d 的事件 %s (%s) 未确认消费，请查看执行明细", plan.TargetRecordID, plan.Topic, plan.IdempotencyKey)
+		if !ok || plan.IdempotencyKey == "" {
+			issues = append(issues, ConsumptionIssue{
+				RecordID:           plan.TargetRecordID,
+				Topic:              plan.Topic,
+				PlanIdempotencyKey: plan.IdempotencyKey,
+				Status:             "missing",
+				EventRecordID:      planEvtID,
+				ErrorMessage:       "缺少事件消费轨迹",
+			})
+			continue
+		}
+		if tr.Status != agentproto.EventTraceStatusConsumed || tr.RecordID != plan.TargetRecordID || tr.Topic != plan.Topic || tr.PreconditionItemID != plan.PreconditionItemID || (plan.EventRecordID != nil && *plan.EventRecordID != tr.EventRecordID) {
+			status := tr.Status
+			if status == "" {
+				status = "missing"
+			}
+			evtID := tr.EventRecordID
+			if evtID == 0 {
+				evtID = planEvtID
+			}
+			issues = append(issues, ConsumptionIssue{
+				RecordID:           plan.TargetRecordID,
+				Topic:              plan.Topic,
+				PlanIdempotencyKey: plan.IdempotencyKey,
+				Status:             status,
+				Attempts:           tr.Attempts,
+				EventRecordID:      evtID,
+				InjectedActionID:   tr.InjectedActionID,
+				ErrorMessage:       tr.ErrorMessage,
+			})
 		}
 		delete(byKey, plan.IdempotencyKey)
 	}
-	return ""
+	return issues
+}
+
+func consumptionFailure(plans []agentproto.EventInjectionPlan, traces []agentproto.EventTraceEntry) string {
+	issues := ConsumptionIssues(plans, traces)
+	if len(issues) == 0 {
+		return ""
+	}
+	if issues[0].Status == "duplicate" {
+		return "事件消费轨迹重复，请查看执行明细"
+	}
+	return fmt.Sprintf("条目 #%d 的事件 %s (%s) 未确认消费，请查看执行明细", issues[0].RecordID, issues[0].Topic, issues[0].PlanIdempotencyKey)
 }
 
 func (s *ReplayScheduler) stampEventPlans(ctx context.Context, t *models.ReplayTask, plans []agentproto.EventInjectionPlan) error {

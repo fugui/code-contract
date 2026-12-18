@@ -183,7 +183,11 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		return nil, err
 	}
 	if triggerSource == models.TriggerSourceCIGate {
-		return nil, errors.New("400 Bad Request: CI_GATE 仅限门禁入口")
+		return nil, &EventInjectionValidationError{
+			HTTPStatus: http.StatusForbidden,
+			Code:       ErrCodeTriggerSourceForbidden,
+			Message:    "普通重放不接受 CI_GATE 来源，CI 请通过门禁入口 /api/gates/evaluate 触发",
+		}
 	}
 	if len(req.SelectedRecordIDs) == 0 {
 		return nil, errors.New("400 Bad Request: selected_record_ids 不能为空")
@@ -392,6 +396,9 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		return nil, cErr
 	}
 	if len(preparedEventPlans) > 0 {
+		if rErr := s.refreshRestartedTargetPID(ctx, &targetProc); rErr != nil {
+			return nil, rErr
+		}
 		authMeta, authErr := s.authorizeEvents(ctx, &targetProc, userID, false, preparedEventPlans, activeBindings)
 		if authErr != nil {
 			recordEventInjectionAudit(s.db, 0, userID, "DENIED", preparedEventPlans, nil, "DENIED_SHARED", http.StatusForbidden)
@@ -1916,6 +1923,9 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 	}
 	if len(validated) == 0 {
 		return nil, datatypes.JSON("[]"), datatypes.JSON("{}"), nil
+	}
+	if rErr := s.refreshRestartedTargetPID(ctx, targetProc); rErr != nil {
+		return nil, nil, nil, rErr
 	}
 	authMeta, authErr := s.authorizeEvents(ctx, targetProc, userID, ci, validated, activeBindings)
 	if authErr != nil {

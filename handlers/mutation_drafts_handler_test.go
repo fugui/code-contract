@@ -394,8 +394,8 @@ func TestDraftIsolation_SixCheckpoints_ZeroPollution(t *testing.T) {
 		return w.Body.String()
 	}
 	spoof := doAuthedJSONReq(r, "POST", "/api/replay-tasks", token, prod.ID, map[string]any{"name": "来源校验", "session_id": ses.ID, "source_process_id": proc.ID, "target_process_id": proc.ID, "selected_record_ids": []uint64{rec.ID}, "trigger_source": "ci_gate"})
-	if spoof.Code != 400 || !strings.Contains(spoof.Body.String(), "CI_GATE") {
-		t.Fatalf("自报 CI 应拒绝 %d %s", spoof.Code, spoof.Body.String())
+	if spoof.Code != http.StatusForbidden || !strings.Contains(spoof.Body.String(), "TRIGGER_SOURCE_FORBIDDEN") {
+		t.Fatalf("自报 CI 应拒绝 403 TRIGGER_SOURCE_FORBIDDEN，得到 %d %s", spoof.Code, spoof.Body.String())
 	}
 	curate := map[string]any{"session_id": ses.ID, "record_ids": []uint64{rec.ID}, "new_suite": map[string]any{"code": "B", "name": "个人用例", "arch_process_id": ap.ID}, "item_status": "ACTIVE"}
 	call(token, "POST", "/curate", curate, 403)

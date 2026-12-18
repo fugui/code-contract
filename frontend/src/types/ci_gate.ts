@@ -10,6 +10,17 @@ export type CIGateStatus =
   | 'ERROR'
   | string;
 
+export interface GateUnconsumedEvent {
+  record_id: number;
+  topic: string;
+  plan_idempotency_key?: string;
+  status: string;
+  attempts: number;
+  event_record_id?: number;
+  injected_action_id?: number | null;
+  error_message?: string;
+}
+
 export interface CIGateRunDTO {
   id: number;
   gate_run_no: string;
@@ -34,6 +45,7 @@ export interface CIGateRunDTO {
   total_requests: number;
   duration_ms: number;
   markdown_report: string;
+  unconsumed_events?: GateUnconsumedEvent[];
   caller_repo: string;
   caller_commit_sha: string;
   caller_mr_iid?: number | null;
