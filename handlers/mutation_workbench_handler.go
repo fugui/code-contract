@@ -16,6 +16,7 @@ import (
 	"code-contract/internal/server/callgraph"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/diff"
+	"code-contract/internal/server/hub"
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
@@ -1410,6 +1411,11 @@ func verifyAndAdoptReplayItem(
 }
 
 func writeMutationErrorResponse(c *gin.Context, err error) {
+	var busy *hub.LeaseConflictError
+	if errors.As(err, &busy) {
+		c.JSON(409, gin.H{"error": "目标环境已占用，请改选或重试"})
+		return
+	}
 	if replayVersionError(c, err) {
 		return
 	}

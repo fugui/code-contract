@@ -810,13 +810,12 @@ func ExecuteGoldenSuite(c *gin.Context) {
 
 	var req struct {
 		diff.StatefulException
-		EnvAgentID                    uint64 `json:"env_agent_id" binding:"required"`
-		TimeoutMs                     int    `json:"timeout_ms"`
-		CSGStrategy                   string `json:"csg_strategy"`
-		CSGAddr                       string `json:"csg_addr"`
-		ExplicitDialAddr              string `json:"explicit_dial_addr"`
-		StrictDialTarget              *bool  `json:"strict_dial_target"`
-		AuthorizeSharedEventInjection bool   `json:"authorize_shared_event_injection"`
+		EnvAgentID       uint64 `json:"env_agent_id" binding:"required"`
+		TimeoutMs        int    `json:"timeout_ms"`
+		CSGStrategy      string `json:"csg_strategy"`
+		CSGAddr          string `json:"csg_addr"`
+		ExplicitDialAddr string `json:"explicit_dial_addr"`
+		StrictDialTarget *bool  `json:"strict_dial_target"`
 	}
 	vid, versionErr := requestVersion(c)
 	if versionErr != nil {
@@ -853,14 +852,13 @@ func ExecuteGoldenSuite(c *gin.Context) {
 		isAdmin,
 		req.TimeoutMs,
 		diff.GoldenSuiteExecOptions{
-			StatefulException:             req.StatefulException,
-			VersionID:                     vid,
-			CSGStrategy:                   req.CSGStrategy,
-			CSGAddr:                       req.CSGAddr,
-			ExplicitDialAddr:              req.ExplicitDialAddr,
-			StrictDialTarget:              req.StrictDialTarget,
-			ProductID:                     productID,
-			AuthorizeSharedEventInjection: req.AuthorizeSharedEventInjection,
+			StatefulException: req.StatefulException,
+			VersionID:         vid,
+			CSGStrategy:       req.CSGStrategy,
+			CSGAddr:           req.CSGAddr,
+			ExplicitDialAddr:  req.ExplicitDialAddr,
+			StrictDialTarget:  req.StrictDialTarget,
+			ProductID:         productID,
 		},
 	)
 	if err != nil {

@@ -68,7 +68,7 @@ describe('ADR-42 M3: EventTraceTimeline & ReplayTaskCreatorModal Event Guards', 
     expect(html).toContain('未在窗口内收到匹配 SCGetActionResultA 消费确认');
   });
 
-  it('存在事件注入计划且 inject_ready=false 时阻止创建任务，SHARED 环境需显式授权勾选', () => {
+  it('按目标租户核实，整机状态不拦截且无需逐次授权', () => {
     const walSession: RecordingSession = {
       id: '10',
       session_no: 'REC_WAL',
@@ -130,9 +130,9 @@ describe('ADR-42 M3: EventTraceTimeline & ReplayTaskCreatorModal Event Guards', 
         />
       </StaticRouter>
     );
-    expect(unreadyHtml).toContain('data-testid="event-channel-not-ready-alert"');
-    expect(unreadyHtml).toContain('inject_ready=false');
-    expect(unreadyHtml).toContain('disabled=""');
+    expect(unreadyHtml).not.toContain('data-testid="event-channel-not-ready-alert"');
+    expect(unreadyHtml).toContain('按目标租户核实');
+
 
     const sharedReadyProcs: Process[] = [
       {
@@ -171,7 +171,7 @@ describe('ADR-42 M3: EventTraceTimeline & ReplayTaskCreatorModal Event Guards', 
         />
       </StaticRouter>
     );
-    expect(sharedHtml).toContain('data-testid="shared-event-injection-auth-box"');
-    expect(sharedHtml).toContain('SHARED');
+    expect(sharedHtml).not.toContain('data-testid="shared-event-injection-auth-box"');
+    expect(sharedHtml).toContain('按目标租户核实');
   });
 });

@@ -87,7 +87,7 @@ export interface EventChannelSummaryDTO {
   unattributed_events_7d: number;
   inject_ready_agents: number;
   probe_ready_agents: number;
-  active_grants: number;
+  enabled_policies: number;
 }
 
 export interface DashboardOverviewDTO {

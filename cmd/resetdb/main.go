@@ -118,6 +118,9 @@ func resetLocalData(db *gorm.DB, opts ResetOptions) (*ResetResult, error) {
 				return fmt.Errorf("清空配置表失败: %w", err)
 			}
 		}
+		if err := tx.Exec("DROP TABLE IF EXISTS contract_event_injection_grants").Error; err != nil {
+			return err
+		}
 		if err := models.SetupAfterReset(tx); err != nil {
 			return fmt.Errorf("重建业务表及内置数据失败: %w", err)
 		}

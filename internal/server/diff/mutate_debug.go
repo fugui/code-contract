@@ -553,6 +553,14 @@ func (s *ReplayScheduler) MutateDebug(
 	if archPID == 0 {
 		archPID = seed.ArchProcessID
 	}
+	bindings, err := models.EffectiveEventBindings(s.db.WithContext(ctx), taskPID, s.resolveEffectiveEventVersionID(taskPID, req.VersionID, &targetProc))
+	if err != nil {
+		return nil, err
+	}
+	entries := []models.RpcRecord{{ID: seed.SyntheticKey, ServiceName: seed.ServiceName, Operation: seed.Operation}}
+	if _, err = CheckReplayCoverage(s.dec, taskPID, archPID, entries, bindings, nil, nil, nil); err != nil {
+		return nil, err
+	}
 	tgtPID := targetProc.ID
 	now := time.Now()
 	task := &models.ReplayTask{
@@ -589,7 +597,7 @@ func (s *ReplayScheduler) MutateDebug(
 		return nil, err
 	}
 
-	if err := s.verifyLease(ctx, task); err != nil {
+	if err := s.verifyReplayScope(ctx, task, &targetProc, req.CSGAddr, false, bindings, entries); err != nil {
 		return nil, err
 	}
 	procCopy := targetProc
@@ -1400,7 +1408,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		return nil, 0, errors.New("403 Forbidden: 黄金套件与目标 Agent 不属于同一产品")
 	}
 
-	foundTargetProc, findErr := FindTargetProcessForEnv(s.db.WithContext(ctx), req.EnvAgentID, suite.ArchProcessID, req.CSGAddr)
+	foundTargetProc, findErr := findSuiteProcess(s.db.WithContext(ctx), req.EnvAgentID, suite.ArchProcessID, req.CSGAddr, draftItems, false)
 	if findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			return nil, 0, errors.New("400 Bad Request: 目标环境 Agent 未挂载该黄金套件对应的标准架构进程")
@@ -1423,6 +1431,16 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 	if err := s.validateCases(suite.ProductID, draftItems); err != nil {
 		return nil, 0, err
 	}
+	suite.Items = draftItems
+	entries := suiteEntries(draftItems)
+	bindings, err := models.EffectiveEventBindings(s.db.WithContext(ctx), suite.ProductID, s.resolveEffectiveEventVersionID(suite.ProductID, req.VersionID, &targetProc))
+	if err != nil {
+		return nil, 0, err
+	}
+	plans, planJSON, authJSON, err := s.prepareGoldenSuiteEventPlans(ctx, &suite, &targetProc, userID, isAdmin, GoldenSuiteExecOptions{CSGAddr: req.CSGAddr}, false, bindings)
+	if err != nil {
+		return nil, 0, err
+	}
 	selIDs := make([]uint64, 0, len(draftItems))
 	for _, it := range draftItems {
 		selIDs = append(selIDs, it.ID)
@@ -1437,8 +1455,8 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 	taskNo := fmt.Sprintf("DRAFT-RPL-%d", now.UnixNano())
 	suiteIDCopy := suite.ID
 	task := &models.ReplayTask{
-		ProductID:         suite.ProductID,
-		TaskNo:            taskNo,
+		ProductID: suite.ProductID,
+		TaskNo:    taskNo, EventInjectionPlans: planJSON, EventInjectionAuth: authJSON,
 		Name:              fmt.Sprintf("草稿批量试跑: %s (%d条)", suite.Name, len(draftItems)),
 		SessionID:         nil,
 		GoldenSuiteID:     &suiteIDCopy,
@@ -1461,6 +1479,9 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		return nil, 0, fmt.Errorf("创建草稿试跑任务失败: %w", err)
 	}
 
+	if err := s.stampEventPlans(ctx, task, plans); err != nil {
+		return nil, 0, err
+	}
 	leaseTTL := calcReplayLeaseTTL(timeoutMs, len(draftItems))
 	if err := hub.AcquireAgentLeases(ctx, s.db, []uint64{agent.ID}, models.AgentLeaseReplay, task.ID, userID, leaseTTL); err != nil {
 		s.db.Model(task).Updates(map[string]interface{}{
@@ -1471,7 +1492,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		return nil, 0, err
 	}
 
-	if err := s.verifyLease(ctx, task); err != nil {
+	if err := s.verifyReplayScope(ctx, task, &targetProc, req.CSGAddr, false, bindings, entries); err != nil {
 		return nil, 0, err
 	}
 	strictPin, strictOverridden := resolveStrictDialTarget(models.TriggerSourceSingleDebug, req.StrictDialTarget)

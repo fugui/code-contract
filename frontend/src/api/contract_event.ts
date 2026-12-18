@@ -3,11 +3,10 @@ import type {
   AgentEventChannelStatusResp,
   ContractEventAnatomyDTO,
   ContractEventBinding,
-  ContractEventInjectionGrant,
+  AgentEventPolicy,
   ContractEventRecord,
-  EventInjectionPlan,
   EventReconcileSummaryDTO,
-  GrantTargetType,
+  EventPolicyMode,
   SuggestEventInjectionPlansResp,
 } from '../types';
 
@@ -97,42 +96,22 @@ export async function getAgentEventChannelStatus(agentId: string | number) {
   return apiRequest<AgentEventChannelStatusResp>(`/agents/${agentId}/event-channel/status`);
 }
 
-export async function listAgentEventInjectionGrants(agentId: string | number) {
-  return apiRequest<{ items: ContractEventInjectionGrant[] }>(
-    `/agents/${agentId}/event-injection-grants`
-  );
+export function listAgentEventPolicies(agentId: string | number) {
+  return apiRequest<{ items: AgentEventPolicy[]; version_id: number }>(`/agents/${agentId}/event-policies`);
 }
 
-export async function createAgentEventInjectionGrant(
-  agentId: string | number,
-  data: {
-    target_type: GrantTargetType | string;
-    target_id: string;
-    plan_fingerprint?: string;
-    plans?: EventInjectionPlan[];
-    expires_at?: string;
-    ttl_hours?: number;
-    note?: string;
-  }
-) {
-  return apiRequest<ContractEventInjectionGrant>(
-    `/agents/${agentId}/event-injection-grants`,
-    {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }
-  );
+export function setAgentEventPolicy(agentId: string | number, endpoint: string, mode: EventPolicyMode) {
+  return apiRequest<Omit<AgentEventPolicy, 'topics'>>(`/agents/${agentId}/event-policies`, {
+    method: 'PUT', body: JSON.stringify({ csg_endpoint: endpoint, mode }),
+  });
 }
 
-export async function revokeAgentEventInjectionGrant(
-  agentId: string | number,
-  grantId: string | number
-) {
-  return apiRequest<ContractEventInjectionGrant>(
-    `/agents/${agentId}/event-injection-grants/${grantId}`,
-    {
-      method: 'DELETE',
-    }
+export function bindingImpact(version?: number, subscriber?: number | null) {
+  const query = new URLSearchParams();
+  if (version) query.set('version_id', String(version));
+  if (subscriber) query.set('subscriber_process_id', String(subscriber));
+  return apiRequest<{ items: { name: string; csg_endpoint: string; mode: EventPolicyMode }[] }>(
+    `/contract-event-bindings/impact?${query}`
   );
 }
 

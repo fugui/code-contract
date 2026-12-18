@@ -27,26 +27,27 @@ const (
 // ContractEventRecord 契约事件按日物理分区记录表 (contract_event_records, ADR-42 D3)
 // 主键为 (id, occurred_at)，按 occurred_at 执行 PostgreSQL PARTITION BY RANGE (occurred_at)。
 type ContractEventRecord struct {
-	ID            uint64         `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
-	OccurredAt    time.Time      `gorm:"column:occurred_at;primaryKey;not null" json:"occurred_at"`
-	ProductID     uint           `gorm:"column:product_id;not null;default:0" json:"product_id"`
-	SessionID     uint64         `gorm:"column:session_id;not null" json:"session_id"`
-	Topic         string         `gorm:"column:topic;size:64;not null" json:"topic"`
-	Side          string         `gorm:"column:side;size:16;not null" json:"side"`
-	PayloadBytes  []byte         `gorm:"column:payload_bytes;type:bytea;not null" json:"-"`
-	PayloadSHA256 string         `gorm:"column:payload_sha256;size:64;not null" json:"payload_sha256"`
-	PayloadJSON   datatypes.JSON `gorm:"column:payload_json;type:jsonb;not null;default:'{}'" json:"payload_json"`
-	TraceID       string         `gorm:"column:trace_id;size:32;not null;default:''" json:"trace_id"`
-	SpanID        string         `gorm:"column:span_id;size:32;not null;default:''" json:"span_id"`
-	FatherSpanID  string         `gorm:"column:father_span_id;size:32;not null;default:''" json:"father_span_id"`
-	Correlation   datatypes.JSON `gorm:"column:correlation;type:jsonb;not null;default:'{}'" json:"correlation"`
-	PID           uint32         `gorm:"column:pid;not null;default:0" json:"pid"`
-	UID           uint32         `gorm:"column:uid;not null;default:0" json:"uid"`
-	ProcessName   string         `gorm:"column:process_name;size:128;not null;default:''" json:"process_name"`
-	TenantRoot    string         `gorm:"column:tenant_root;size:256;not null;default:''" json:"tenant_root"`
-	BindingIDs    datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"binding_ids,omitempty"`
-	ProcessID     uint64         `gorm:"not null;default:0" json:"process_id"`
-	BindingID     *uint64        `gorm:"column:binding_id" json:"binding_id,omitempty"`
+	ID                     uint64         `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	OccurredAt             time.Time      `gorm:"column:occurred_at;primaryKey;not null" json:"occurred_at"`
+	ProductID              uint           `gorm:"column:product_id;not null;default:0" json:"product_id"`
+	SessionID              uint64         `gorm:"column:session_id;not null" json:"session_id"`
+	Topic                  string         `gorm:"column:topic;size:64;not null" json:"topic"`
+	Side                   string         `gorm:"column:side;size:16;not null" json:"side"`
+	PayloadBytes           []byte         `gorm:"column:payload_bytes;type:bytea;not null" json:"-"`
+	PayloadSHA256          string         `gorm:"column:payload_sha256;size:64;not null" json:"payload_sha256"`
+	PayloadJSON            datatypes.JSON `gorm:"column:payload_json;type:jsonb;not null;default:'{}'" json:"payload_json"`
+	TraceID                string         `gorm:"column:trace_id;size:32;not null;default:''" json:"trace_id"`
+	SpanID                 string         `gorm:"column:span_id;size:32;not null;default:''" json:"span_id"`
+	FatherSpanID           string         `gorm:"column:father_span_id;size:32;not null;default:''" json:"father_span_id"`
+	Correlation            datatypes.JSON `gorm:"column:correlation;type:jsonb;not null;default:'{}'" json:"correlation"`
+	PID                    uint32         `gorm:"column:pid;not null;default:0" json:"pid"`
+	UID                    uint32         `gorm:"column:uid;not null;default:0" json:"uid"`
+	ProcessName            string         `gorm:"column:process_name;size:128;not null;default:''" json:"process_name"`
+	TenantRoot             string         `gorm:"column:tenant_root;size:256;not null;default:''" json:"tenant_root"`
+	PublisherArchProcessID uint64         `gorm:"not null;default:0" json:"publisher_arch_process_id"`
+	BindingIDs             datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"binding_ids,omitempty"`
+	ProcessID              uint64         `gorm:"not null;default:0" json:"process_id"`
+	BindingID              *uint64        `gorm:"column:binding_id" json:"binding_id,omitempty"`
 }
 
 func (r ContractEventRecord) AppliesTo(id uint64) bool {

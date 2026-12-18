@@ -81,16 +81,10 @@ Agent 握手通过 `contract_event.target_filter` 声明按 PID 和 topic 组合
 
 ## 部署与授权
 
-现行规则只对实际注入事件的任务生效。纯 RPC 重放、事件采集和查看记录无需办理注入授权。
+- 登录后通过 `GET /api/agents/:id/event-policies` 查看本产品共享 Agent 的端点、已绑定 UID、当前版本主题和模式。管理员 `PUT` 同路径提交 `{"csg_endpoint":"tcp://test:8000","mode":"MANUAL"}`。模式为 `OFF`、`MANUAL`、`MANUAL_CI`。关闭无需在线，启用须解析端点的目标 PID。空端点、歧义或进程退出不能启用。
+- `GET /agent/v1/event-channel/status?pid=...` 返回 `resolved_uid` 与 `inject_ready`，指定 PID 优先且不回退。仅传 uid 只检查通道。共享策略不允许时返回 403 EVENT_INJECTION_SHARED_FORBIDDEN，UID 不符返回 403 EVENT_INJECTION_UID_MISMATCH，通道异常返回 422 EVENT_INJECTION_AGENT_NOT_READY。
+- 普通任务禁止自报 CI_GATE。套件执行、草稿与改参试跑按手工规则，后两者标记 SINGLE_DEBUG。门禁 JWT 与 CI 凭据都要求 MANUAL_CI。纯 RPC 不检查注入策略，私有注入只认所有者。例外只适用于指定缺计划条目，不能绕过无效计划或允许发送。
+- 保存绑定前通过 `GET /api/contract-event-bindings/impact` 查看环境及 CI 影响，保存写入操作审计。按目标条目、计划键及消费轨迹判定执行结果。即使断言通过，缺失或未确认消费也阻断门禁，按任务号查看尝试与断言。
 
-| 目标和触发方式 | 现行校验 |
-| --- | --- |
-| `PRIVATE` | 校验资源权限和排他租约，无需单独的事件授权 |
-| `SHARED` 手工执行 | 管理员可提交 `authorize_shared_event_injection=true` 授权本次。若 Agent 明确设有所有者，该所有者也可操作。常规共享 Agent 没有个人所有者。其他情况须匹配有效常设授权 |
-| `SHARED` CI | 只接受目标套件和最终计划匹配的有效常设授权。缺少、过期、撤销或不匹配返回 `403 EVENT_INJECTION_SHARED_FORBIDDEN`。不继承单次授权或手工诊断例外 |
-
-共享 Agent 的常设授权由管理员通过 `POST /api/agents/:id/event-injection-grants` 创建。指定 `target_type`、`target_id` 和 `expires_at` 或 `ttl_hours`。提供 `plan_fingerprint`，或省略该字段并提交最终 `plans` 由服务端计算摘要。用同路径 `GET` 查询，`DELETE /api/agents/:id/event-injection-grants/:grantId` 撤销。详情见[授权处理](../../handlers/event_injection_grant_handler.go)和[计划匹配](../../models/event_injection_grant.go)。
-
-消费确认按 `consumer_service_name`、操作、目标条目、关联 ID 和首次发送时间判定。须同步升级主控与 Agent，旧 Agent 无法验证新增的服务维度。常设授权指纹纳入已解析的消费服务名，升级后请用最终计划复核授权。指纹变化需重新授权，禁止沿用不匹配的指纹或改用 CI 例外。
-
-> **版本边界**　以上接口适用于现行版本。[ADR-44 §2](../05-adr/44-intranet-access-policy-adr.md) 拟在本次研发库重置后只使用共享测试环境策略，移除常设授权接口和逐任务授权参数，不迁移旧授权。该方案尚未上线。
+- Server 与 Agent 同版部署。开启策略和租约复核均使用 `?pid=` 回显的 `resolved_pid`、`resolved_uid`，UID 0 有效。下发 `expected_target_pid` 固定此次目标，`expected_tenant_uid` 来自策略或私有目标。运行中 UID 改变将中止注入。
+- 发布者来自采集时已核实的挂载回执。服务端将 `publisher_arch_process_id` 固化为计划的 `source_publisher_arch_id`，忽略调用方自报值。原绑定改指其他发布者时，请重新录制。

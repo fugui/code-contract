@@ -145,6 +145,8 @@ func TestAgentServer_EventChannelRoutes_AuthLeaseValidationAndCleanup(t *testing
 	srv.mu.Lock()
 	srv.activeLeaseType = "REPLAY"
 	srv.activeRefID = 701
+	srv.activeEventPID, srv.activeEventUID = 77177, 1006
+	srv.activeAllowedTopics = map[string]bool{"MSC_PARA_EVENT": true}
 	srv.mu.Unlock()
 
 	// 4. 租约不匹配 (TaskID=702) -> 409
@@ -205,6 +207,7 @@ func TestAgentServer_EventChannelRoutes_AuthLeaseValidationAndCleanup(t *testing
 	srv.mu.Lock()
 	srv.activeLeaseType = "REPLAY"
 	srv.activeRefID = 701
+	srv.activeEventPID, srv.activeEventUID = 77177, 1006
 	srv.activeAllowedTopics = map[string]bool{"MSC_PARA_EVENT": true}
 	srv.mu.Unlock()
 
@@ -372,6 +375,7 @@ func TestAgentServer_MQPortProbeCache_And_AtomicExemptAppend(t *testing.T) {
 	}
 	srv.mu.Lock()
 	srv.activeLeaseType = "REPLAY"
+	srv.activeAllowedTopics = map[string]bool{"MSC_PARA_EVENT": true}
 	srv.activeRefID = 901
 	srv.mu.Unlock()
 
@@ -408,6 +412,8 @@ func TestAgentServer_EventChannelRoutes_DefaultNoClaimCodeTrustsAllowlist(t *tes
 	srv.mu.Lock()
 	srv.activeLeaseType = "REPLAY"
 	srv.activeRefID = 701
+	srv.activeEventPID, srv.activeEventUID = 77177, 1006
+	srv.activeAllowedTopics = map[string]bool{"MSC_PARA_EVENT": true}
 	srv.mu.Unlock()
 
 	mux := http.NewServeMux()
@@ -450,6 +456,47 @@ func TestAgentServer_EventChannelRoutes_DefaultNoClaimCodeTrustsAllowlist(t *tes
 		handler.ServeHTTP(wInject, reqInject)
 		if wInject.Code != http.StatusOK {
 			t.Fatalf("inject with claim=%q got %d, want 200: %s", claim, wInject.Code, wInject.Body.String())
+		}
+	}
+}
+
+func TestEventChannelStrictTenantStatus(t *testing.T) {
+	s := &AgentServer{}
+	s.pidUIDLookup = func(pid uint32) (uint32, string, error) {
+		switch pid {
+		case 1:
+			return 1001, "a", nil
+		case 2:
+			return 1002, "b", nil
+		case 3:
+			return 0, "root", nil
+		}
+		return 0, "", os.ErrNotExist
+	}
+	s.eventInjectFactory = func(uid uint32, ns string) eventChannelClient {
+		c := &stubEventChannelClient{}
+		if uid == 1002 || ns == "b" {
+			c.selfCheckErr = os.ErrPermission
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		q     string
+		code  int
+		uid   uint32
+		ready bool
+	}{
+		{"pid=1", 200, 1001, true}, {"pid=2", 200, 1002, false}, {"pid=1", 200, 1001, true}, {"pid=3", 200, 0, true},
+		{"pid=99&uid=1001", 422, 0, false}, {"pid=0", 400, 0, false}, {"pid=x", 400, 0, false}, {"pid=", 400, 0, false}, {"uid=x", 400, 0, false}, {"pid=2&uid=1001", 200, 1002, false},
+	} {
+		w := httptest.NewRecorder()
+		s.handleEventChannelStatus(w, httptest.NewRequest("GET", "/?"+tc.q, nil))
+		var v struct {
+			UID   uint32 `json:"resolved_uid"`
+			Ready bool   `json:"inject_ready"`
+		}
+		if w.Code != tc.code || w.Code == 200 && (json.Unmarshal(w.Body.Bytes(), &v) != nil || v.UID != tc.uid || v.Ready != tc.ready) {
+			t.Errorf("%s: %d %s", tc.q, w.Code, w.Body.String())
 		}
 	}
 }

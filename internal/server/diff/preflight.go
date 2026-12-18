@@ -152,7 +152,14 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 	if targetProcessID > 0 {
 		var proc models.Process
 		if err := s.db.WithContext(ctx).Preload("Agent").Where("id = ?", targetProcessID).First(&proc).Error; err == nil && proc.Agent != nil {
-			ready := AgentEventChannelInjectReady(proc.Agent)
+			if proc.Agent.ProductID != effProdID {
+				return nil, errors.New("404 Not Found: 目标进程不存在")
+			}
+			if proc.Agent.Scope == models.ScopePrivate && (proc.Agent.OwnerID == nil || *proc.Agent.OwnerID != userID) && !isAdmin {
+				return nil, ErrForbiddenPrivateAgent
+			}
+			st, probeErr := s.ProbeTenant(ctx, proc.Agent, proc.ResolvedPID)
+			ready := probeErr == nil && st.Ready
 			resp.EventChannelReady = &ready
 			if snap, sErr := session.AgentContract(proc.AgentID); sErr == nil && snap.VersionID > 0 {
 				effVerID = snap.VersionID

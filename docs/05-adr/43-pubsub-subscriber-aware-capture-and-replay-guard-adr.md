@@ -73,7 +73,7 @@
 2. 对 WAL，用业务规则和目标作用域内录到的 `SCGetActionResultA` 请求核定必需 ID，核对严格在先的 `SCQueueActionRep.actionids`、通知 ID、目标结果查询 Mock 及其作用域。四次排队不直接推定等待四个 ID。无法确定时返回缺失证据，禁止按数量猜测或自动扇出。
 3. 例如单测量端依赖 A、B 两个 ID，MSC 计划覆盖两者即可，无需另配 ESC。只覆盖 A、只覆盖另一次调用、控制器不匹配或缺查询 Mock 均拒绝。一个依赖只选一个有效来源，重复计划不得重复计数。
 4. [预检](../../internal/server/diff/scheduler.go#L536-L542)、[下发](../../internal/server/diff/scheduler.go#L591-L598)和[固化](../../handlers/golden_suite_handler.go#L386-L388)统一按目标取齐并排序相关出站记录，同一次执行复用已校验的 Mock 集合。推荐与校验不得把前 500 条当全集，分页未取全时明确报告，禁止用截断数据判定无依赖。
-5. 固化时保留原始请求帧，套件合成记录传入 `RawReqPacket`，让[单向请求检查](../../internal/server/diff/event_injection.go#L245-L253)同样能拒绝 Oneway 注入目标。创建与执行时验证最终载荷、授权指纹、`inject_ready`、UID 和白名单。仅在前置已 `PASS` 且目标作用域已激活后注入。保留 ADR-42 的重试上限和结果枚举，消费证据另按 D3.4 记录。
+5. 固化时保留原始请求帧，套件合成记录传入 `RawReqPacket`，让[单向请求检查](../../internal/server/diff/event_injection.go#L245-L253)同样能拒绝 Oneway 注入目标。创建与执行时验证最终载荷、[环境策略](./44-intranet-access-policy-adr.md)、内部一致性摘要、`inject_ready`、UID 和白名单。仅在前置已 `PASS` 且目标作用域已激活后注入。保留 ADR-42 的重试上限和结果枚举，消费证据另按 D3.4 记录。
 
 #### D1.3　单次例外、CI 与真实发布者在环
 
@@ -141,12 +141,12 @@
 
 #### D3.3　服务端只改写一次
 
-> [ADR-44 §2](./44-intranet-access-policy-adr.md) 提议调整此处和 D1.3 的共享环境授权依据。最终载荷、前置依赖与消费证据仍须逐项核实。
+> [ADR-44 §2](./44-intranet-access-policy-adr.md) 调整此处和 D1.3 的共享环境授权依据。最终载荷、前置依赖与消费证据仍须逐项核实。
 
 同一历史通知按已核定的必需 ID 展开为多条独立计划。每条跨会话计划显式给出唯一的原始 ID 到目标 ID 的映射。即使原始 ID 也在前置返回集合中，仍核验并应用指定映射。拒绝缺项、映射链、重复目标依赖及目标未出现在对应前置 Mock 中的计划。
 
 1. 服务端保存 `source_session_id`、`source_event_record_id`、源摘要和独立的 `original_action_id`。生成最终 `PayloadSnapshot`、`injected_action_id` 与最终摘要，清空发往 Agent 的 `ActionIDRewriteMap`。
-2. 对最终载荷、目标、依赖和规则计算授权指纹，再检查 SHARED 授权。普通任务、黄金套件、CI 及变异重放共用该步骤。载荷或授权范围变化时重新授权。`ReplayItem.EventInjectionSnapshot` 和 `GoldenSuiteItem.EventInjectionSnapshots` 保存自包含数据，源分区清理后无需再次读取源事件。
+2. 对最终载荷、目标、依赖和规则计算内部一致性摘要，另行核对[共享环境策略](./44-intranet-access-policy-adr.md)。普通任务、黄金套件、CI 及变异重放共用该步骤。重录后按新证据校验，无需重新开启环境。`ReplayItem.EventInjectionSnapshot` 和 `GoldenSuiteItem.EventInjectionSnapshots` 保存自包含数据，源分区清理后无需再次读取源事件。
 3. [preparePlanPayload](../../pkg/replay/event_orchestrator.go#L318-L340) 只核验最终载荷、摘要和目标 ID。轨迹的 `OriginalActionID` 取服务端保存的原始值，`InjectedActionID` 取核验后的目标值。不得再执行映射或从最终载荷反推原始 ID。新协议收到非空映射或核验不一致时拒绝注入，未协商能力的 Agent 不执行跨会话改写计划。
 
 #### D3.4　稳定的计划标识与消费证据
@@ -163,7 +163,7 @@
 
 ## 4. 交付顺序与验收
 
-M4-P0 独立优先合入，随后先取得同租户联合录制的成功重放对照。M4-A 强制门禁切换前核查套件 1 和 CI。M4-B 按已核实的控制器范围启用。当前暂缓 M4-C，M4-L 保持关闭。以下为评审估算，真机排期和在环可行性以第 5 节为准。
+M4-P0 独立优先合入，随后先取得同租户联合录制的成功重放对照。M4-A 强制门禁切换前使用重置后新建的套件核查 CI。M4-B 按已核实的控制器范围启用。当前暂缓 M4-C，M4-L 保持关闭。以下为评审估算，真机排期和在环可行性以第 5 节为准。
 
 | 阶段 | 交付范围与主要影响模块 | 工作量 |
 | --- | --- | --- |
@@ -218,7 +218,7 @@ M4-P0 独立优先合入，随后先取得同租户联合录制的成功重放�
 
 **先查失败条目。** 两次套件回归均报告 `mock_hit=5`、`mock_miss=0`、`violation_count=1`。任务级 `mock_events` 为 JSON `null`，不能据此判断是否注入或消费。[条目轨迹](../../internal/server/diff/scheduler.go#L2262-L2295)写入 `contract_replay_items.event_trace`。服务端[汇总条目结果](../../internal/server/diff/scheduler.go#L2307-L2314)与[统计拓扑违规](../../internal/server/diff/scheduler.go#L2337-L2355)分开执行。还须区分 [Agent 标记的前置完成](../../pkg/replay/executor.go#L683)和后续服务端基线对比，不能从 0/2 推定前置从未解锁。
 
-下列只读查询供该测试环境的授权人员核对。保留无轨迹条目，不输出载荷。若轨迹缺失，继续核对 Agent 回执、条目 `mock_trace`、`failed_layer`、字段差异、断言和 CI 违规明细。历史轨迹的 `injected_at_ns` 在[注入调用返回后](../../pkg/replay/event_orchestrator.go#L279-L286)写入，不能充当 D3.4 的首次发送起点。
+以上编号仅为历史分析记录。复验一律重录。下列只读查询用 psql 变量 product_id、suite_id、task_id 指向本轮产品、套件和任务。保留无轨迹条目，不输出载荷。若轨迹缺失，继续核对 Agent 回执、条目 `mock_trace`、`failed_layer`、字段差异、断言和 CI 违规明细。历史轨迹的 `injected_at_ns` 在[注入调用返回后](../../pkg/replay/event_orchestrator.go#L279-L286)写入，不能充当 D3.4 的首次发送起点。
 
 ```sql
 SELECT t.id AS task_id, t.result_status AS task_status, t.violation_count,
@@ -238,7 +238,7 @@ LEFT JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(i.event_trace) = 'array'
          THEN i.event_trace ELSE '[]'::jsonb END
 ) WITH ORDINALITY AS e(trace, n) ON true
-WHERE t.product_id = 5359 AND t.golden_suite_id = 1 AND t.id IN (18, 19)
+WHERE t.product_id = :product_id AND t.golden_suite_id = :suite_id AND t.id = :task_id
 ORDER BY t.id, i.seq_no, e.n;
 ```
 
@@ -248,6 +248,6 @@ ORDER BY t.id, i.seq_no, e.n;
 
 ### 5.2 架构决策回填
 
-- **建议先行**　M4-P0 不依赖现场 422 的唯一归因。复核 task 18、19 可同步进行。修复后优先用同租户 WAL 与 SC 联合录制建立成功重放对照，再验证仅选 WAL 的补挂路径。
+- **建议先行**　M4-P0 不依赖现场 422 的唯一归因。历史编号仅为问题背景，验收一律使用新录制证据。修复后优先用同租户 WAL 与 SC 联合录制建立成功重放对照，再验证仅选 WAL 的补挂路径。
 - **CI 切换条件**　按当前绑定，条目 1 的 `WALRequestPeriodicScanA` 为前置生产者，自身不要求就绪计划。确认条目 2 的四条计划均引用条目 1，并与实际消费一致。[手工执行](../../internal/server/diff/scheduler.go#L1361-L1365)和 [CI](../../internal/server/diff/scheduler.go#L1586-L1590) 仅加载 ACTIVE 条目。草稿 3 在激活前独立复核。同源目标与重复前置不同，尚无证据表明本套件发生前置覆盖。若需重固化，从会话 8 新建对照套件，验证通过后再切换并保留原套件回滚。
 - **待批准**　ADR 保持 `Proposed`。适用版本、灰度范围、切换与回滚条件、责任人、批准人和日期待架构师回填。

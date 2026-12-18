@@ -152,18 +152,14 @@
 ### D6 租户隔离、控制面 API 与安全审计
 
 1. **单 uid 租户边界与 netns 处理**：
-   - 依据 ADR-37 运行时发现规则（`(agent_id, csg_endpoint, arch_process_id)` → PID → `/proc/<pid>` 的 `uid` 与 `netns`）计算目标 Broker `@broker_ns<uid>`，并与重放任务绑定的先验租户指纹交叉校验，不一致直接拒绝（`403`）。因单 uid 即完整独立系统，**禁止跨 uid 注入**。
+   - 依据 ADR-37 运行时发现规则（`(agent_id, csg_endpoint, arch_process_id)` → PID → `/proc/<pid>` 的 `uid` 与 `netns`）计算目标 Broker `@broker_ns<uid>`，并与重放任务绑定的预期 UID交叉校验，不一致直接拒绝（`403`）。因单 uid 即完整独立系统，**禁止跨 uid 注入**。
    - **能力面声明**：目标与 Agent 同 netns（常规默认场景）时，纯 Go 注入路径**零额外 Linux capabilities**；若目标运行于独立 netns，需临时切换 netns 拨号，必须在 Go 侧配合 `runtime.LockOSThread()` 执行 `setns`、建连后恢复原 netns 再 `UnlockOSThread`（失败则直接退出并保持锁线程不归还调度池），避免污染 Agent 其余 goroutine。
    - **ops 权限文档基线差异备忘**：当前 `pkg/ebpf/manager.go:41-46` 运行时仅检查 4 项 capability（`CAP_NET_ADMIN` / `CAP_SYS_PTRACE` / `CAP_PERFMON` / `CAP_BPF`，无 `CAP_SYS_ADMIN`），而 [RPC 重放操作指南](../06-ops/03-rpc-replay-operations-guide.md) 含 `cap_sys_admin`；实施跨 netns 开关时需在操作指南中同步对齐权限说明。
 2. **受控 API（无通用发布原语）**：
    - Agent 仅暴露 `GET /agent/v1/event-channel/status`（返回 `probe_ready`、`inject_ready`、自检详情）与 `POST /agent/v1/event-channel/inject`（仅接受重放引擎携带完整 `EventInjectionPlan` 快照调用）。
    - **严禁提供任意 topic/任意载荷的通用发布接口**；服务端下发前与 Agent 执行前双重校验 `topic ∈ 白名单`、载荷源自 `event_record_id` 快照、`precondition` 闭合、当前持有有效排他 `REPLAY` 租约（争抢 `409`）及 `SHARED`/`PRIVATE` 所有权（越权 `403`）。
-3. **SHARED 环境独立授权与 CI 常设授权**：
-   - [ADR-44 §2](./44-intranet-access-policy-adr.md) 提议按专用测试环境配置注入范围。该提案尚未替代下述授权规则。
-   - 不复用「服务认领」条款。`SHARED` 环境默认禁用注入；启用注入需由环境所有者或 `contract_admin` 执行：
-     - **逐任务显式授权**（审批人、时间写入任务元数据），或
-     - 面向黄金套件 / 固定 `EventInjectionPlan` 指纹授予**带有效期的常设授权**（满足 F-27 无人值守 CI 门禁与定时回归需求）。
-   - 每次注入均写不可抵赖审计日志（操作者/授权凭据、任务 ID、topic、载荷 SHA-256、目标 uid、执行结果）。
+3. **共享注入采用 [ADR-44 §2](./44-intranet-access-policy-adr.md) 的端点策略**。按目标 PID 核实绑定 UID 和通道，手工与 CI 分档。
+   - 每次注入均写不可抵赖审计日志（操作者和策略标识、任务 ID、topic、载荷 SHA-256、目标 uid、执行结果）。
 
 ### D7 代码影响面、路线图与风险矩阵
 
@@ -176,7 +172,7 @@
 | `pkg/agentproto` | 新增 `EventContractEvent = 0x09`、`HandshakeResp.contract_event` 与 `event_trace` 结构 |
 | `internal/agent` + `pkg/replay` | 事件上报通道、`/agent/v1/event-channel/*` 路由、因果锚点注入编排、消费确认与 1 次重试、`SetActiveRecordID` 作用域对齐 |
 | `models` + `internal/server` | `contract_event_records` 按日分区管理、`contract_event_bindings` 表、事件单条解剖 `event_anatomy.go`、闭包/重放推荐 `event_match.go`、调用链与时序泳道事件融合、拓扑只读 `pubsub_edges.go`、大盘独立 `event_channel`、快照入 `ReplayItem` / `GoldenSuiteItem`、`SHARED` 授权与审计 |
-| `frontend/src` | 契约事件绑定配置、`EventInjectionGrantsModal`、录制台账事件明细/对账/预告、`EventAnatomyDrawer`、`ReplayTaskCreatorModal`/`SinglePacketReplayDrawer`/`GoldenCurateDrawer` 事件注入联动、`CallChainTreeTable`/`SequenceSwimlaneCanvas` 事件与血缘融合、`ArchCanvas` `PUBSUB_EVENT` 只读图层、大盘 `EventChannelCard` |
+| `frontend/src` | 契约事件绑定配置、`EventPoliciesModal`、录制台账事件明细/对账/预告、`EventAnatomyDrawer`、`ReplayTaskCreatorModal`/`SinglePacketReplayDrawer`/`GoldenCurateDrawer` 事件注入联动、`CallChainTreeTable`/`SequenceSwimlaneCanvas` 事件与血缘融合、`ArchCanvas` `PUBSUB_EVENT` 只读图层、大盘 `EventChannelCard` |
 | `cmd/agent/deps_test.go` + `scripts/` | 纳入 `pkg/dophi_pubsub` 至九包零 CGO / 零 `os/exec` 守卫；「契约事件」「未归因事件」更新至 ADR-33 术语检查表 |
 
 ### D8 全工作台可观测、报文解剖与交互展示闭环（v1.1.0 新增）
@@ -190,7 +186,7 @@
    - 录制台账新增契约事件计数徽标与 `SessionContractEventsDrawer`（内含 `ContractEventTable` 与 `reconcile` 偏差横幅）；`RecordingStartDrawer` 按选中进程实时预览将下发的 `event_topics` 白名单及 Agent `probe_ready` 状态。
 3. **重放与黄金套件交互闭环（自动推荐）**：
    - 新增 `GET /api/recording-sessions/:id/event-injection-plans/suggest` 并扩展 `BuildReplayClosurePreview`：依据 `contract_event_bindings` 与同会话 `RpcRecord.PayloadJSON`（产出端 `actionids` / 消费端 `actionId`）自动补全前置 `INGRESS` 入口并生成 `EventInjectionPlan` 推荐列表。
-   - `ReplayTaskCreatorModal`、`SinglePacketReplayDrawer`、`GoldenCurateDrawer` 均已打通自动推荐勾选、`SHARED` 显式授权提示、快照固化与 `EventTraceTimeline` 展示。
+   - `ReplayTaskCreatorModal`、`SinglePacketReplayDrawer`、`GoldenCurateDrawer` 均已打通自动推荐勾选、`SHARED` 环境策略提示、快照固化与 `EventTraceTimeline` 展示。
 4. **调用链树与时序泳道因果融合**：
    - `GET /api/recording-sessions/:id/call-chains` 按 `trace_id` / `correlation` 将匹配事件挂载至 `CallChainGroupDTO.contract_events` 并返回 `session_event_count`；调用链工作台新增「契约事件」页签及树内异步事件子行。
    - `GET /api/recording-sessions/:id/call-chains/:rootRecordId/sequence` 融合 `CONTRACT_EVENT` 步骤（紫色虚线异步箭头，支持 `EventTrace` 叠加）并生成 `RPC(RSP) -> EVENT -> RPC(REQ)` 参数传递血缘弧线；点击泳道事件步直接在底部面板渲染 `EventAnatomyContent`。
@@ -204,7 +200,7 @@
 |---|---|---|
 | **M1 事件捕获** | eBPF `PUBSUB_ProduceDataOneWay` 探针 + 信封 `0x09` + 分区表 + 绑定基础结构 | 录制 343→350 链路：`contract_event_records` 捕获 `MSC_PARA_EVENT` PUB 记录 ≥4 条；`correlation.actionId` 与同窗口 `SCQueueActionRep.actionids` 匹配；PUB 条数与 WAL `Host.log` 回调次数偏差 = `0`；链路耗时偏差在噪音带内；`ARMED` 期 0 uprobe |
 | **M2 纯 Go 事件注入** | `pkg/dophi_pubsub` + 自检 + 因果锚定 + 消费确认 + `event_trace` + MQ 端口豁免 | CI golden 帧逐字节测试通过；重放 343+350 链路 item 350 **对比基线 `PASS`**（无 25s 超时），`event_trace` 记录注入 1 次、消费 1 次、`SCGetActionResultA` 为 `SCOPED_HIT`；三出口清理后 Broker 无残留连接与发布记录；未授权 `SHARED` 场景注入被拒并落审计 |
-| **M3 契约与回归闭环** | 绑定配置 UI + `stateful` 工作台前置拦截 + `inject_ready` 前置校验 + 黄金套件快照 + 常设授权 + 全工作台事件展示闭环（事件解剖/录制明细与对账/闭包与任务创建自动推荐/调用链与泳道融合/拓扑只读叠加/大盘统计） | `inject_ready=false` 环境创建含注入 plan 任务被前置拒绝；`stateful` 接口单条盲放被拦截；黄金套件脱机变异回归在源分区清理后仍 `PASS`；事件解剖、调用链泳道融合、拓扑 `PUBSUB_EVENT` 零环路误报与大盘独立指标单测通过；`make lint`（含 `lint-arch`）与 `make lint-docs` 全通过 |
+| **M3 契约与回归闭环** | 绑定配置 UI + `stateful` 工作台前置拦截 + `inject_ready` 前置校验 + 黄金套件快照 + 端点策略 + 全工作台事件展示闭环（事件解剖/录制明细与对账/闭包与任务创建自动推荐/调用链与泳道融合/拓扑只读叠加/大盘统计） | `inject_ready=false` 环境创建含注入 plan 任务被前置拒绝；`stateful` 接口单条盲放被拦截；黄金套件脱机变异回归在源分区清理后仍 `PASS`；事件解剖、调用链泳道融合、拓扑 `PUBSUB_EVENT` 零环路误报与大盘独立指标单测通过；`make lint`（含 `lint-arch`）与 `make lint-docs` 全通过 |
 
 *(注：原设想与 AFI `event_delete` 互操作的 M4 项尚未定义接口契约，本 ADR 不立项，保留作后续独立演进候选。)*
 
@@ -212,7 +208,7 @@
 
 | 风险 | 等级 | 缓解措施 |
 |---|---|---|
-| Broker 默认无鉴权且 MQ 端口监听宿主机 IP | 中 | 明确环境基线声明；控制面严格限定同机目标 uid 的 abstract socket；白名单 topic + 快照载荷 + `SHARED` 显式/常设授权 + 全量审计；Broker 开启鉴权插件作为平台后续独立议题 |
+| Broker 默认无鉴权且 MQ 端口监听宿主机 IP | 中 | 明确环境基线声明；控制面严格限定同机目标 uid 的 abstract socket；白名单 topic + 快照载荷 + `SHARED` 端点策略 + 全量审计；Broker 开启鉴权插件作为平台后续独立议题 |
 | `*MQ*` CACHE 头未文档化字段出错导致静默 0 投递（`ackResult=0`） | 中 | 协议常量集中管理并标注源码出处 + CI golden 帧逐字节回归 + `min(2s, item_timeout/3)` 消费确认 + 最多 1 次重试 |
 | `dopra` 版本升级导致符号/结构体偏移变化 | 中 | 运行期 ELF 解析符号地址；`PUBSUB_ProduceDataOneWay` 参数与 `+16` topic 偏移随 `--doctor` 预检；自检失败 fail-closed 降级置 `inject_ready=false` / `probe_ready=false` |
 | `REPLAY_MOCK` 下 SUT 连 Broker MQ (`0x8003` 下发端口) 被 `connect4` 劫持 | 中 | 捕获配置增加租户 MQ 目的端口豁免（前置探测 + 注入后增量兜底），并纳入 M2 验收 |

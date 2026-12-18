@@ -290,13 +290,10 @@ func TestDashboardOverview_EventChannelSummary_ZeroHealthScoreImpact(t *testing.
 		Status:                 "ONLINE",
 		EventChannelCapability: datatypes.JSON(`{"supported":true,"probe_ready":true,"inject_ready":true}`),
 	}).Error
-	_ = db.Create(&models.ContractEventInjectionGrant{
-		ProductID:       pid,
-		AgentID:         1,
-		TargetType:      models.GrantTargetGoldenSuite,
-		TargetID:        "10",
-		PlanFingerprint: "fp-1",
-		ExpiresAt:       time.Now().UTC().Add(24 * time.Hour),
+	_ = db.Create(&models.AgentEventPolicy{
+		ProductID:   pid,
+		AgentID:     1,
+		CSGEndpoint: "a", Mode: models.EventPolicyManual, BoundTenantUID: new(uint32),
 	}).Error
 
 	ov, err := GetOverviewForProduct(context.Background(), db, pid, nil)
@@ -312,7 +309,7 @@ func TestDashboardOverview_EventChannelSummary_ZeroHealthScoreImpact(t *testing.
 	if ov.EventChannel.CapturedEvents7d != 2 || ov.EventChannel.AttributedEvents7d != 1 || ov.EventChannel.UnattributedEvents7d != 1 {
 		t.Fatalf("unexpected event 7d stats: %+v", ov.EventChannel)
 	}
-	if ov.EventChannel.ProbeReadyAgents != 1 || ov.EventChannel.InjectReadyAgents != 1 || ov.EventChannel.ActiveGrants != 1 {
+	if ov.EventChannel.ProbeReadyAgents != 1 || ov.EventChannel.InjectReadyAgents != 1 || ov.EventChannel.EnabledPolicies != 1 {
 		t.Fatalf("unexpected agent/grant stats: %+v", ov.EventChannel)
 	}
 	if ov.HealthScore.Total != 100 {

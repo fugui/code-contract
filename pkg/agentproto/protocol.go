@@ -305,6 +305,7 @@ type ExecuteReplayReq struct {
 	EventInjectionPlans []EventInjectionPlan            `json:"event_injection_plans,omitempty"`
 	AllowedTopics       []string                        `json:"allowed_topics,omitempty"`
 	MQExemptPorts       []uint16                        `json:"mq_exempt_ports,omitempty"`
+	ExpectedTargetPID   uint32                          `json:"expected_target_pid,omitempty"`
 	ExpectedTenantUID   *uint32                         `json:"expected_tenant_uid,omitempty"`
 }
 

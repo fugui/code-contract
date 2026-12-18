@@ -343,7 +343,7 @@ erDiagram
 
 | 编号 | 特性名称 | 优先级 | 说明 |
 | :--- | :--- | :---: | :--- |
-| **F-17** | **Agent Token 鉴权加固** | **原 P1，建议按需** | `X-Contract-Agent-Token` 尚未启用。按 [ADR-44 提案](../05-adr/44-intranet-access-policy-adr.md)，受控内网沿用主控来源校验与可选认领码。跨越新的网络信任边界时再评估独立机器凭据或双向 TLS。 |
+| **F-17** | **Agent Token 鉴权加固** | **原 P1，建议按需** | `X-Contract-Agent-Token` 尚未启用。按 [ADR-44](../05-adr/44-intranet-access-policy-adr.md)，受控内网沿用主控来源校验与可选认领码。跨越新的网络信任边界时再评估独立机器凭据或双向 TLS。 |
 | **F-18** | **活体接口参考文档中心 (Living Proto Reference Docs)** | **P1 (M23)** | 基于 `protocompile`（`SourceInfoStandard`）提取全层级 `.proto` 源码注释（File/Service/Method/Message/Oneof/Enum 枚举值字典）与文档标签（`@deprecated`/`@owner`/`@error_code`），融合架构模块认领（含 `ADR-16` 多实现矩阵）及 `F-25` 黄金用例真实 JSON 样本；支持全文检索、类型跳转、源码行号直跳（`file.proto#L42`）及导出离线 Markdown 手册（[`ADR-18`](../05-adr/18-proto-full-lifecycle-and-git-mr-governance-adr.md)）。 |
 | **F-19** | **报文敏感字段脱敏与查看权限细分** | **P1** | 建议先按字段路径统一脱敏，沿用录制素材可见范围。待出现特定数据必须分级查看的需求，再增加明文查看角色。 |
 | **F-20** | **录制批次一键回归套件** | - | **已收敛 (SUPERSEDED)**：已升维融入 `F-25` 黄金契约套件资产库。 |
@@ -507,7 +507,7 @@ erDiagram
 
 ## 6. 非功能性需求与安全防护红线 (NFR & Security Guardrails)
 
-**受限内网的易用性目标**　复用 Server 已验证的登录身份。能由系统判定的权限、归属和执行条件在后台完成，普通成员直接使用本人资源及可用的团队测试环境。只有改变公共配置、影响他人任务或回写外部系统时，才按影响说明需要谁操作。日常流程优先减少重复登录、审批和手填技术参数。现行权限见[控制面 §5.1](../02-design/04-control-plane-and-web-console.md)，待实施的简化建议见 [ADR-44](../05-adr/44-intranet-access-policy-adr.md)。
+**受限内网的易用性目标**　复用 Server 已验证的登录身份。能由系统判定的权限、归属和执行条件在后台完成，普通成员直接使用本人资源及可用的团队测试环境。只有改变公共配置、影响他人任务或回写外部系统时，才按影响说明需要谁操作。日常流程优先减少重复登录、审批和手填技术参数。现行权限见[控制面 §5.1](../02-design/04-control-plane-and-web-console.md)，执行边界见 [ADR-44](../05-adr/44-intranet-access-policy-adr.md)。
 
 1. **报文边界、编译与出站安全红线**：
    - 分帧器执行 F-10 的长度契约校验，畸形长度立即丢弃并重置该连接的缓存；单帧采集阈值可配置（默认 4MB），防止整数溢出与超大包 OOM；

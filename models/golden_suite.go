@@ -107,35 +107,43 @@ type GoldenSuiteItem struct {
 
 func (GoldenSuiteItem) TableName() string { return config.TablePrefix + "golden_suite_items" }
 
+// GoldenEventSummary 只返回编排关系，避免在列表中泄露快照载荷。
+type GoldenEventSummary struct {
+	Topic              string `json:"topic"`
+	PreconditionItemID uint64 `json:"precondition_item_id"`
+	TargetRecordID     uint64 `json:"target_record_id"`
+}
+
 // GoldenSuiteItemSummary 用例摘要 DTO（不透出 raw_*_packet 大字段）
 type GoldenSuiteItemSummary struct {
-	ID                 uint64         `json:"id"`
-	SuiteID            uint64         `json:"suite_id"`
-	OrderNo            int            `json:"order_no"`
-	Name               string         `json:"name"`
-	OriginType         string         `json:"origin_type"`
-	ItemStatus         string         `json:"item_status"`
-	ParentItemID       *uint64        `json:"parent_item_id,omitempty"`
-	MutationPatchJSON  datatypes.JSON `json:"mutation_patch_json"`
-	VerificationMode   string         `json:"verification_mode"`
-	AssertionRulesJSON datatypes.JSON `json:"assertion_rules_json"`
-	StrictMockMatch    bool           `json:"strict_mock_match"`
-	SourceSessionID    *uint64        `json:"source_session_id,omitempty"`
-	SourceRecordID     *uint64        `json:"source_record_id,omitempty"`
-	ServiceName        string         `json:"service_name"`
-	Operation          string         `json:"operation"`
-	BaselineStatus     U64Numeric     `json:"baseline_status,string"`
-	RspSegCount        int            `json:"rsp_seg_count"`
-	RawReqLen          int            `json:"raw_req_len"`
-	RawRspLen          int            `json:"raw_rsp_len"`
-	ScopedMockCount    int            `json:"scoped_mock_count"`
-	EventSnapshotCount int            `json:"event_snapshot_count"`
-	EgressEndpoints    datatypes.JSON `json:"egress_endpoints"`
-	CSGSnapshots       datatypes.JSON `json:"csg_snapshots"`
-	MaskRulesJSON      datatypes.JSON `json:"mask_rules_json"`
-	CreatedBy          uint           `json:"created_by"`
-	CreatedAt          time.Time      `json:"created_at"`
-	UpdatedAt          time.Time      `json:"updated_at"`
+	ID                  uint64               `json:"id"`
+	SuiteID             uint64               `json:"suite_id"`
+	OrderNo             int                  `json:"order_no"`
+	Name                string               `json:"name"`
+	OriginType          string               `json:"origin_type"`
+	ItemStatus          string               `json:"item_status"`
+	ParentItemID        *uint64              `json:"parent_item_id,omitempty"`
+	MutationPatchJSON   datatypes.JSON       `json:"mutation_patch_json"`
+	VerificationMode    string               `json:"verification_mode"`
+	AssertionRulesJSON  datatypes.JSON       `json:"assertion_rules_json"`
+	StrictMockMatch     bool                 `json:"strict_mock_match"`
+	SourceSessionID     *uint64              `json:"source_session_id,omitempty"`
+	SourceRecordID      *uint64              `json:"source_record_id,omitempty"`
+	ServiceName         string               `json:"service_name"`
+	Operation           string               `json:"operation"`
+	BaselineStatus      U64Numeric           `json:"baseline_status,string"`
+	RspSegCount         int                  `json:"rsp_seg_count"`
+	RawReqLen           int                  `json:"raw_req_len"`
+	RawRspLen           int                  `json:"raw_rsp_len"`
+	ScopedMockCount     int                  `json:"scoped_mock_count"`
+	EventInjectionPlans []GoldenEventSummary `json:"event_injection_plans,omitempty"`
+	EventSnapshotCount  int                  `json:"event_snapshot_count"`
+	EgressEndpoints     datatypes.JSON       `json:"egress_endpoints"`
+	CSGSnapshots        datatypes.JSON       `json:"csg_snapshots"`
+	MaskRulesJSON       datatypes.JSON       `json:"mask_rules_json"`
+	CreatedBy           uint                 `json:"created_by"`
+	CreatedAt           time.Time            `json:"created_at"`
+	UpdatedAt           time.Time            `json:"updated_at"`
 }
 
 // ToSummary 转换为不含 bytea 大字段的轻量摘要对象
@@ -147,11 +155,10 @@ func (i *GoldenSuiteItem) ToSummary() GoldenSuiteItemSummary {
 			mockCount = len(mocks)
 		}
 	}
-	eventSnapCount := 0
+	var snaps []GoldenEventSummary
 	if len(i.EventInjectionSnapshots) > 0 {
-		var snaps []interface{}
-		if err := json.Unmarshal(i.EventInjectionSnapshots, &snaps); err == nil {
-			eventSnapCount = len(snaps)
+		if err := json.Unmarshal(i.EventInjectionSnapshots, &snaps); err != nil {
+			snaps = nil
 		}
 	}
 	originType := i.OriginType
@@ -195,13 +202,13 @@ func (i *GoldenSuiteItem) ToSummary() GoldenSuiteItemSummary {
 		RawReqLen:          len(i.RawReqPacket),
 		RawRspLen:          len(i.RawRspPacket),
 		ScopedMockCount:    mockCount,
-		EventSnapshotCount: eventSnapCount,
-		EgressEndpoints:    i.EgressEndpoints,
-		CSGSnapshots:       i.CSGSnapshots,
-		MaskRulesJSON:      i.MaskRulesJSON,
-		CreatedBy:          i.CreatedBy,
-		CreatedAt:          i.CreatedAt,
-		UpdatedAt:          i.UpdatedAt,
+		EventSnapshotCount: len(snaps), EventInjectionPlans: snaps,
+		EgressEndpoints: i.EgressEndpoints,
+		CSGSnapshots:    i.CSGSnapshots,
+		MaskRulesJSON:   i.MaskRulesJSON,
+		CreatedBy:       i.CreatedBy,
+		CreatedAt:       i.CreatedAt,
+		UpdatedAt:       i.UpdatedAt,
 	}
 }
 

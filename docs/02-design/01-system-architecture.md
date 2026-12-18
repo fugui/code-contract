@@ -743,7 +743,7 @@ flowchart LR
 
 ## 6. 系统级安全架构与验证计划基线 (Security Guardrails & Verification Plan)
 
-在入口受控、Server 已严格验证身份的内网，用户在有效会话内完成日常工作。服务端按请求自动核对产品、资源归属和执行条件。运维配置一次可复用的连接和凭据。涉及公共变更时，优先在提交前一次展示影响。具体动作见[角色权限矩阵](./04-control-plane-and-web-console.md)，共享事件注入的简化方案见待评审的 [ADR-44](../05-adr/44-intranet-access-policy-adr.md)。
+在入口受控、Server 已严格验证身份的内网，用户在有效会话内完成日常工作。服务端按请求自动核对产品、资源归属和执行条件。运维配置一次可复用的连接和凭据。涉及公共变更时，优先在提交前一次展示影响。具体动作见[角色权限矩阵](./04-control-plane-and-web-console.md)，共享事件注入的环境策略见 [ADR-44](../05-adr/44-intranet-access-policy-adr.md)。
 
 1. **认证、授权与会话安全**：
    - 控制面受保护的用户请求（含 `/api/events` SSE 流）经 `commonAuth.AuthMiddleware` 校验 `HS256` JWT（显式拒绝 `none` 算法、强制校验 `exp` 过期时间）；`JWT_SECRET` 通过环境变量或密钥管理系统注入，严禁源码硬编码回退字面量（生产集群接入 KMS 标记见 `config/config.go` `TODO(security)`）。

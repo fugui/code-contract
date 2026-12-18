@@ -249,6 +249,9 @@ func postExecuteReplayToAgent(
 		msg = msg + " (" + errResp.DiagMessage + ")"
 	}
 
+	if len(execReq.EventInjectionPlans) > 0 && resp.StatusCode == http.StatusForbidden && strings.Contains(string(rawBody), "expected_tenant_uid") {
+		return nil, uidMismatch()
+	}
 	if resp.StatusCode == http.StatusNotFound && errResp.Code == agentproto.ErrCodeServiceNotPublished {
 		return errResp.CSGSandboxReport, &CSGNotPublishedError{
 			Code:          errResp.Code,

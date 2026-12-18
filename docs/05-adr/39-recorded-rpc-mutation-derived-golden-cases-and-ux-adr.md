@@ -216,7 +216,7 @@ flowchart LR
 1. **探索、试跑与草稿编辑（开放给同产品认证研发/测试）**：
    - 调用只读引导/Schema 接口、`POST /api/mutation-workbench/preview`、`POST /api/replay-tasks/mutate-debug`，以及以 `item_status = 'DRAFT'` 创建/修改/删除个人草稿用例，对同 `product_id` 下已认证用户开放（仍受 `RecordingSession` `SHARED`/`PRIVATE` Anti-IDOR、目标 `Agent` `SHARED`/`PRIVATE` 权限及单机排他重放租约校验）。
 2. **正式生效资产写入与转正（`ACTIVE` / `DISABLED` 限权管控）**：
-   - 将派生用例保存为 `ACTIVE`、修改 `ACTIVE` 派生用例内容、或执行 `DRAFT -> ACTIVE` 批量转正，**仅限套件 `ArchProcessID` 关联模块/子系统的负责人（`topology.IsUserElementStakeholder(db, moduleOrSubsysID, userID, true)`）或 `contract_admin`（`isCurrentUserAdmin(uc)`）**；越权返回 `403 Forbidden`，并写入 `AuditLevelP2` 系统审计日志；
+   - [ADR-44 §1.2](./44-intranet-access-policy-adr.md) 统一普通和派生用例的维护权限。管理员、关联模块负责人、模块相关开发者及上级负责人可维护团队基线。直接新增、编辑、转正、退回草稿、停用和删除生效项均须检查原状态和目标状态，越权返回 403。其他成员默认保存本人草稿，可自行修改、试跑和撤销。
    - 上述权限策略在 `handlers/architecture_guard_test.go` 增补路由未登录 `401` 与越权 `403` 守卫测试。
 
 ### D7：Proto Schema 升级漂移检测与产品不实施红线（Out of Scope）
@@ -327,7 +327,7 @@ type AssertionRule struct {
 | :--- | :--- | :--- |
 | `POST /api/golden-suites/:id/items/:itemId/generate-drafts` | **批量生成边界草稿** | 依据 `OperationSchemaTreeDTO` 分析整型边界与当前套件尚未覆盖的枚举值，批量创建 `item_status = 'DRAFT'`、默认带 `ASSERTION_ONLY`（或待定基线占位标记）的草稿用例；同步返回生成清单。 |
 | `POST /api/golden-suites/:id/execute-drafts` | **一键批量试跑草稿** | 仅筛选套件内指定 `item_ids`（`item_status = 'DRAFT'`）下发异步重放任务，**`TriggerSource` 强制设为 `'SINGLE_DEBUG'`**，确保绝不计入大盘健康分与门禁统计。 |
-| `PATCH /api/golden-suites/:id/items/batch-status` | **草稿批量转正/停用** | 支持将选定草稿流转为 `ACTIVE` / `DISABLED`；转正为 `ACTIVE` 时执行 `D3` 完整性检查（不允许无基线且无断言的半成品转正，返 `422`）与 `D6` 负责人/管理员 RBAC 校验（越权返 `403`）。 |
+| `PATCH /api/golden-suites/:id/items/batch-status` | **草稿批量转正/停用** | 支持将选定草稿流转为 `ACTIVE` / `DISABLED`；转正为 `ACTIVE` 时执行 `D3` 完整性检查（不允许无基线且无断言的半成品转正，返 `422`）与 `D6` 基线维护者 RBAC 校验（越权返 `403`）。 |
 
 ---
 
@@ -440,7 +440,7 @@ UI 设计遵循 **“长在现有工作流中，而非割裂造包页”** 与 *
 | :--- | :--- | :--- |
 | **Phase 1（MVP 最小闭环）** | ① `GoldenSuiteItem` / `ReplayItem` 增量列及 `ProtoFieldNodeDTO` 枚举/`oneof`/`map` 元数据扩展；<br>② `pkg/crosrpc` `RebuildReqFrame` + `decoder` `protojson` 严格编码校验；<br>③ `mutation-context` / `by-method` / `preview` / `mutate-debug` / `mutate` / `mutation` API 及 `D6` RBAC；<br>④ 双栏 `CaseMutationWorkbenchDrawer`（表单树 + JSON 双视图、试跑定基线、`req_fingerprint` 校验）与入口 A/B 集成；<br>⑤ 套件列表父子缩进与来源徽标。 | 1. 向 `uint32` 传 `-1`、非法枚举或未知字段，`preview`/`mutate-debug` 均返回 `422` 含精确 `field_path`；合法值重封包后能通过 `crosrpc.ParsePacket` 与 `ValidateCommHead`；<br>2. 改参后未试跑或改参后未重跑，以 `BASELINE_DIFF` 保存强制返回 `422`；试跑 `PASS` 采纳后 `RawActualPacket` 固化成功，离线套件重放稳定 `PASS`；<br>3. 源 `RpcRecord` 与父 `RECORDED` 用例字节 100% 不变；非负责人以 `ACTIVE` 保存返 `403`。 |
 | **Phase 2（断言 + 下游 Mock 变异 + 双端严格匹配）** | ① `ASSERTION_ONLY` 校验/评估引擎（含 Rule #0 与全部操作符矩阵）及 `RediffTask` 双轨适配；<br>② `RebuildRspFrame` + `SynthesizeMockPair` 与左栏 Tab 2「下游 Mock 覆写/合成」；<br>③ `agentproto.ReplayIngressItem.StrictMockMatch` + `ScopedMockMatcher` 双端防护 + `buildSuiteExecReq` 去混池 + `mock_match_warnings` 告警与 `ReplayReportDrawer` 展示。 | 1. `ASSERTION_ONLY` 用例不存 `RawRspPacket` 可稳定回归；篡改响应二进制导致解码失败时 Rule #0 必拦（`FAILED`）；`RediffTask` 可重算断言结果；<br>2. 修改下游 Mock 错误码可纯离线覆盖本服务降级分支；红标 `MOCK_MISS` 可在 Tab 2 一键合成离线 Mock 后跑通，全程零真实下游外泄；<br>3. 触发 `SCOPED_SEQ_HIT` 报告必现告警；开启 `strict_mock_match` 后双端均严格转报 `MOCK_MISS`。 |
-| **Phase 3（`DRAFT` 草稿隔离 + 覆盖率批量裂变）** | ① 全栈 6 处 `item_status = 'ACTIVE'` 过滤检查点（调度器、CI 门禁、大盘、目录、套件计数）；<br>② `generate-drafts`、`execute-drafts`（`TriggerSource = 'SINGLE_DEBUG'`）及 `batch-status` 接口；<br>③ 批量边界/未覆盖枚举生成弹窗与草稿批量试跑转正工作流。 | 1. 套件含 `DRAFT` 用例时，`CI_GATE`、标准回归、大盘健康分与服务目录计数均 100% 排除 `DRAFT`；<br>2. 批量试跑草稿记录 `TriggerSource = 'SINGLE_DEBUG'` 不影响健康分；仅负责人/管理员可将达标草稿转为 `ACTIVE`。 |
+| **Phase 3（`DRAFT` 草稿隔离 + 覆盖率批量裂变）** | ① 全栈 6 处 `item_status = 'ACTIVE'` 过滤检查点（调度器、CI 门禁、大盘、目录、套件计数）；<br>② `generate-drafts`、`execute-drafts`（`TriggerSource = 'SINGLE_DEBUG'`）及 `batch-status` 接口；<br>③ 批量边界/未覆盖枚举生成弹窗与草稿批量试跑转正工作流。 | 1. 套件含 `DRAFT` 用例时，`CI_GATE`、标准回归、大盘健康分与服务目录计数均 100% 排除 `DRAFT`；<br>2. 批量试跑草稿记录 `TriggerSource = 'SINGLE_DEBUG'` 不影响健康分；仅基线维护者可将达标草稿转为 `ACTIVE`。 |
 
 ---
 

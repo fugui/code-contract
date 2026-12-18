@@ -252,7 +252,7 @@ func (m *Manager) UpdateAgent(ctx context.Context, agentID uint64, req AgentUpda
 	update := func(tx *gorm.DB) (*models.Agent, error) {
 		return m.updateAgent(tx, agentID, req, currentUserID, isAdmin)
 	}
-	if req.BoundVersionID == nil {
+	if req.BoundVersionID == nil && req.Endpoint == nil {
 		return update(db)
 	}
 	var row models.Agent
@@ -343,6 +343,12 @@ func (m *Manager) updateAgent(db *gorm.DB, agentID uint64, req AgentUpdateReq, c
 			if count > 0 {
 				return nil, errors.New("Agent 访问端点已存在冲突")
 			}
+			// 切换主机时不能继承原来同名端点、同数字 UID 的注入权限。
+			if agent.Scope == models.ScopeShared {
+				if err := db.Where("agent_id=? AND product_id=?", agentID, agent.ProductID).Delete(&models.AgentEventPolicy{}).Error; err != nil {
+					return nil, err
+				}
+			}
 			updates["endpoint"] = validEp
 			agent.Endpoint = validEp
 		}
@@ -394,7 +400,12 @@ func (m *Manager) DeleteAgent(ctx context.Context, agentID uint64, currentUserID
 		return ErrAgentHasProcesses
 	}
 
-	return m.db.Delete(&agent).Error
+	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("agent_id=? AND product_id=?", agentID, agent.ProductID).Delete(&models.AgentEventPolicy{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&agent).Error
+	})
 }
 
 // GetAgent 获取单个 Agent 详情

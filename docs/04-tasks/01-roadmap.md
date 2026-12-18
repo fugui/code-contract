@@ -305,7 +305,7 @@ flowchart LR
 
 ### 4.2 安全编码验证计划 (Security Verification Plan)
 
-按[系统架构 §6](../02-design/01-system-architecture.md)验证现行权限和执行条件。受控内网下，日常操作复用 Server 登录会话。下表区分现行验证项与部署条件变化时的候选方案。[ADR-44](../05-adr/44-intranet-access-policy-adr.md) 的共享注入授权用例仍待评审。
+按[系统架构 §6](../02-design/01-system-architecture.md)验证现行权限和执行条件。受控内网下，日常操作复用 Server 登录会话。下表区分现行验证项与部署条件变化时的候选方案。[ADR-44](../05-adr/44-intranet-access-policy-adr.md) 按下述两阶段验证。
 
 | 安全领域 | 防护措施与验证用例 | 后续演进与适用条件 |
 | :--- | :--- | :--- |
@@ -314,3 +314,8 @@ flowchart LR
 | **内网信道、Git/LLM/跨机 Notifier SSRF 防护** | 1. 主控 `AgentEndpointGuard` 与统一 `SafeDialer`（用于 Git REST API / `go-git memfs` / MR 回写 / LLM 客户端 / **跨机部署的同内网 `code-notifier`**）**永久硬阻断**云元数据与链路本地段（`169.254.0.0/16`、`fe80::/10`、`100.100.100.200/32`）及多播段；**默认拦截**未授权的回环 (`127.0.0.0/8`)、私网 RFC1918 与 ULA (`fc00::/7`)，但**显式支持通过 `contract_settings.outbound_trusted_cidrs` 配置受信任内网 CIDR/主机白名单**（放行企业内网 GitLab、内网 LLM 网关及独立机器部署的 `code-notifier`），并在 `DialContext`/`Control` 阶段对解析后的真实目标 IP 二次校验以阻断 DNS 重绑定 SSRF，同时限制跨信任域 HTTP 重定向；<br>2. LLM 术语辅助请求强制 `3s` 上下文硬超时并旁路降级；<br>3. Agent 校验实际主控来源（`--allow-ips`），覆盖认领码未启用、已启用且匹配、缺失或错误三种情况。重放未命中规则时内核 `connect4` 执行 Fail-Closed (`EPERM`)。 | F-17 为候选方案。跨网络部署或无法限定主控来源时再评估独立 Agent Token 或双向 TLS。 |
 | **前端防 XSS 与安全响应头** | 1. 保留 `cmd/server/main.go` 已启用的安全头（含 `Content-Security-Policy` 现有 `blob:` 支持仅用于客户端矢量 SVG/PNG 导出）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Permissions-Policy`，并在独立部署模式通过 `commonServer.Options.CustomMiddlewares` 收敛 CORS 域名白名单覆盖 `code-common` 默认 `*`；<br>2. `.proto` 只读代码阅读器、Diff 视图、文档注释文本与报文字符串全量依赖 React JSX 自动转义，严禁 `dangerouslySetInnerHTML`、`innerHTML` 或原生 `alert()`/`confirm()`。 | `cmd/server/main.go`：`// TODO(security): 独立部署时按受信任门户域名配置严格 CORS 白名单与滑动窗口 API 限流（并评估生产构建 CSP 收敛 `unsafe-inline`）`。 |
 | **测试网络绑定红线** | 所有单测/集成测试中的临时 `Server`、Mock `Agent`、Mock Git API / Mock LLM / Mock Notifier HTTP Server 与测试数据库连接强制绑定 `127.0.0.1`（单元测试显式注入 loopback 豁免），**严禁监听 `0.0.0.0`**。 | - |
+
+## ADR-44 验收顺序
+
+1. 隔离库重置及重录、双端点三档手工和 CI 矩阵、指定 PID 失败及 UID 漂移、排队撤销和租约回收、入口和绑定范围、RPC 通过但缺消费的对照。先通过 make test、make lint。
+2. 个人草稿与默认套件切换、单项及批量维护权限、跨人录制通知失败与审计。串联唯一目标自助流程，检查共享使用和管理分权、私有隔离、只读预检和正式回写。再次执行全量测试、静态检查、构建和二进制清理。真机证据单列。F-17、F-19 暂缓。

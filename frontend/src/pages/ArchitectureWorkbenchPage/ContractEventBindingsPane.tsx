@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Modal } from '@code/common';
+import { Modal, useConfirm } from '@code/common';
 import { ContractVersionSelect } from '../../components/ContractVersionSelect';
 import * as eventApi from '../../api/contract_event';
 import type { ArchProcess, ContractEventBinding } from '../../types';
@@ -34,6 +34,7 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
   isAdmin,
 }) => {
   const toast = useToast();
+  const confirmBinding = useConfirm();
   const [bindings, setBindings] = useState<ContractEventBinding[]>([]);
   const [templates, setTemplates] = useState<ContractEventBinding[]>([]);
   const [loading, setLoading] = useState(false);
@@ -154,6 +155,16 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
         enabled: form.enabled,
         description: form.description.trim(),
       };
+      if (payload.enabled) {
+        const { items } = await eventApi.bindingImpact(payload.version_id, payload.subscriber_process_id);
+        const affected = items.map(env => `${env.name} · ${env.csg_endpoint}（${env.mode === 'MANUAL_CI' ? '手工和 CI' : '仅手工'}）`);
+        if (!await confirmBinding({
+          title: `保存事件绑定 · ${payload.topic}`,
+          content: affected.length ? `匹配此绑定的用例可能在以下环境注入事件。
+${affected.join('\n')}` : '当前没有启用注入的相关共享环境。',
+          confirmText: '保存绑定',
+        })) return;
+      }
       if (editing) {
         await eventApi.updateContractEventBinding(editing.id, payload);
         toast.success('契约事件绑定已更新');

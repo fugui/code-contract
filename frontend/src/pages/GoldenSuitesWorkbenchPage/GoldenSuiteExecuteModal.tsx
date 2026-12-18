@@ -40,8 +40,6 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   const [timeoutMs, setTimeoutMs] = useState<number>(30000);
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>('PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState<string>('');
-  const [authorizeShared, setAuthorizeShared] = useState(false);
-  useEffect(() => setAuthorizeShared(false), [open, selectedAgentId, suite?.id]);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [ambiguousTarget, setAmbiguousTarget] = useState<AmbiguousTargetErrorPayload | null>(
     initialAmbiguousTarget
@@ -53,23 +51,24 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   );
   const candidateAgentIds = new Set(matchingProcesses.map((p) => String(p.agent_id)));
   const candidateAgents = allAgents.filter((a) => candidateAgentIds.has(String(a.id)));
-  const defaultAgentId = candidateAgents[0]?.id;
+  const defaultAgentId = candidateAgents.length === 1 ? candidateAgents[0].id : undefined;
   const activeAgentId = selectedAgentId ?? defaultAgentId;
-  const [loadedItems, setLoadedItems] = useState<{ suiteId: number; ids: number[] }>();
+  const [loadedItems, setLoadedItems] = useState<{ suiteId: number; items: NonNullable<GoldenSuite['items']> }>();
   const suiteId = suite?.id;
   useEffect(() => {
     setLoadedItems(undefined);
     if (!open || !suiteId || suite?.items) return;
     let active = true;
     fetchGoldenSuite(suiteId).then(({ items }) => {
-      if (active) setLoadedItems({ suiteId, ids: items.filter((it) => it.item_status === 'ACTIVE').map((it) => it.id) });
+      if (active) setLoadedItems({ suiteId, items });
     }).catch(() => {
       if (active) toast.warning('无法加载套件条目，本次无法选择单次例外');
     });
     return () => { active = false; };
   }, [open, suiteId, suite?.items, toast]);
-  const activeIds = suite?.items?.filter((it) => it.item_status === 'ACTIVE').map((it) => it.id)
-    ?? (loadedItems && loadedItems.suiteId === suiteId ? loadedItems.ids : []);
+  const activeItems = (suite?.items ?? (loadedItems?.suiteId === suiteId ? loadedItems?.items : undefined) ?? []).filter((it) => it.item_status === 'ACTIVE');
+  const activeIds = activeItems.map(it => it.id);
+  const topics = activeItems.flatMap(it => it.event_injection_plans?.map(plan => plan.topic) ?? []);
   const exception = useStatefulException([open, suiteId, activeAgentId, csgAddr].join(','), activeIds);
   const activeTargetProc =
     matchingProcesses.find(
@@ -88,10 +87,11 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
     activeProbeStatus === 'OFFLINE';
 
   useEffect(() => {
-    if (open && defaultAgentId) {
+    if (open) {
+      setCsgAddr('');
       setSelectedAgentId(defaultAgentId);
     }
-  }, [open, defaultAgentId]);
+  }, [open, defaultAgentId, suiteId]);
 
   if (!open || !suite) return null;
 
@@ -107,7 +107,6 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
       const task = await executeGoldenSuite(suite.id, {
         env_agent_id: Number(activeAgentId),
         ...exception.payload(),
-        authorize_shared_event_injection: authorizeShared,
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,
         csg_addr: csgAddr.trim() || undefined,
@@ -195,18 +194,14 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {topics.length > 0 && <p>本次注入 {topics.length} 条事件，主题为 {[...new Set(topics)].join('、')}。执行前核实租户及通道。</p>}
               {exception.control}
-              {candidateAgents.some((a) => String(a.id) === String(activeAgentId) && a.scope === 'SHARED') && (
-                <label><input type="checkbox" checked={authorizeShared} onChange={(e) => setAuthorizeShared(e.target.checked)} />
-                  本次显式授权向共享环境注入套件事件
-                </label>
-              )}
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
                   目标执行环境 Agent <span style={{ color: 'var(--color-danger)' }}>*</span>
                 </label>
                 <select
-                  value={activeAgentId}
+                  value={activeAgentId ?? ''}
                   onChange={(e) => {
                     setSelectedAgentId(Number(e.target.value));
                     setCsgAddr('');
@@ -222,6 +217,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                   }}
                   data-testid="select-execute-agent"
                 >
+                  {!defaultAgentId && <option value="">请选择目标环境</option>}
                   {candidateAgents.map((a) => (
                     <option key={a.id} value={a.id}>
                       [{a.scope}] {a.name} ({a.endpoint}) - {a.status}

@@ -104,25 +104,33 @@ func (s *AgentServer) handleEventChannelStatus(w http.ResponseWriter, r *http.Re
 		pubsubStats = s.pubsubCtrl.Stats()
 	}
 
-	var checkUID uint32
-	if uidStr := strings.TrimSpace(r.URL.Query().Get("uid")); uidStr != "" {
-		if parsed, err := strconv.ParseUint(uidStr, 10, 32); err == nil {
-			checkUID = uint32(parsed)
+	var checkUID, pid uint32
+	var ns string
+	q := r.URL.Query()
+	switch {
+	case q.Has("pid"):
+		n, err := strconv.ParseUint(q.Get("pid"), 10, 32)
+		if err != nil || n == 0 || len(q["pid"]) != 1 {
+			http.Error(w, "目标 PID 无效", 400)
+			return
 		}
-	} else if pidStr := strings.TrimSpace(r.URL.Query().Get("pid")); pidStr != "" {
-		if parsed, err := strconv.ParseUint(pidStr, 10, 32); err == nil && parsed > 0 {
-			lookupFn := s.resolvePIDUIDFn()
-			if uid, _, lErr := lookupFn(uint32(parsed)); lErr == nil {
-				checkUID = uid
-			}
+		pid = uint32(n)
+		checkUID, ns, err = s.resolvePIDUIDFn()(pid)
+		if err != nil {
+			http.Error(w, "目标 PID 已退出或身份不可读，请重新探活", 422)
+			return
 		}
-	}
-	if checkUID == 0 {
+	case q.Has("uid"):
+		n, err := strconv.ParseUint(q.Get("uid"), 10, 32)
+		if err != nil || len(q["uid"]) != 1 {
+			http.Error(w, "租户 UID 无效", 400)
+			return
+		}
+		checkUID = uint32(n)
+	default:
 		checkUID = s.resolveDefaultEventCheckUID()
 	}
-
-	injectReady, selfDetail, checkedAt := s.refreshEventInjectReadiness(r.Context(), checkUID, "")
-
+	injectReady, selfDetail, checkedAt := s.refreshEventInjectReadiness(r.Context(), checkUID, ns)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"supported":         true,
@@ -131,9 +139,9 @@ func (s *AgentServer) handleEventChannelStatus(w http.ResponseWriter, r *http.Re
 		"inject_ready":      injectReady,
 		"self_check_detail": selfDetail,
 		"mount_points":      []string{agentproto.PubsubMountPointProduceOneWay},
-		"resolved_uid":      checkUID,
-		"pubsub_stats":      pubsubStats,
-		"checked_at":        checkedAt,
+		"resolved_uid":      checkUID, "resolved_pid": pid,
+		"pubsub_stats": pubsubStats,
+		"checked_at":   checkedAt,
 	})
 }
 
@@ -148,6 +156,7 @@ func (s *AgentServer) handleEventChannelInject(w http.ResponseWriter, r *http.Re
 	s.mu.Lock()
 	leaseType := s.activeLeaseType
 	leaseRef := s.activeRefID
+	activePID, activeUID := s.activeEventPID, s.activeEventUID
 	s.mu.Unlock()
 	if leaseType != "REPLAY" || req.TaskID == 0 || leaseRef != req.TaskID {
 		http.Error(w, "Conflict: active REPLAY lease mismatch or missing", http.StatusConflict)
@@ -171,7 +180,7 @@ func (s *AgentServer) handleEventChannelInject(w http.ResponseWriter, r *http.Re
 		http.Error(w, fmt.Sprintf("Unprocessable Entity: resolve target pid %d uid failed: %v", req.TargetPID, err), http.StatusUnprocessableEntity)
 		return
 	}
-	if req.ExpectedTenantUID == nil || *req.ExpectedTenantUID != uid {
+	if req.ExpectedTenantUID == nil || *req.ExpectedTenantUID != uid || req.TargetPID != activePID || uid != activeUID {
 		http.Error(w, fmt.Sprintf("Forbidden: missing or mismatched expected_tenant_uid (actual=%d)", uid), http.StatusForbidden)
 		return
 	}
@@ -225,9 +234,7 @@ func (s *AgentServer) resolveDefaultEventCheckUID() uint32 {
 }
 
 func (s *AgentServer) refreshEventInjectReadiness(ctx context.Context, uid uint32, netnsPath string) (bool, string, time.Time) {
-	if uid == 0 {
-		uid = s.resolveDefaultEventCheckUID()
-	}
+
 	cli := s.newEventChannelClient(uid, netnsPath)
 	var (
 		detail string
@@ -365,6 +372,7 @@ func (s *AgentServer) closeActiveEventClient() {
 	cli := s.activeEventCli
 	s.activeEventCli = nil
 	s.activeAllowedTopics = nil
+	s.activeEventPID, s.activeEventUID = 0, 0
 	exec := s.replayExec
 	s.mu.Unlock()
 	if exec != nil {
@@ -391,7 +399,7 @@ func (s *AgentServer) isTopicAllowedForActiveReplay(topic string, reqNarrowing [
 		if !activeAllowed[topic] {
 			return false
 		}
-	} else if !isDefaultEventTopicWhitelisted(topic) {
+	} else {
 		return false
 	}
 
@@ -405,8 +413,4 @@ func (s *AgentServer) isTopicAllowedForActiveReplay(topic string, reqNarrowing [
 		return false
 	}
 	return true
-}
-
-func isDefaultEventTopicWhitelisted(topic string) bool {
-	return topic == "MSC_PARA_EVENT" || topic == "ESC_PARA_EVENT" || strings.HasPrefix(topic, "CCTR_PROBE_")
 }

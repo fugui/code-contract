@@ -2,43 +2,12 @@ package models_test
 
 import (
 	"testing"
-	"time"
 
-	"code-contract/config"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
 
-func TestContractEventInjectionGrant_IsActiveAndFingerprint(t *testing.T) {
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-
-	if got := (models.ContractEventInjectionGrant{}).TableName(); got != config.TablePrefix+"event_injection_grants" {
-		t.Fatalf("TableName() = %q, want %q", got, config.TablePrefix+"event_injection_grants")
-	}
-
-	active := models.ContractEventInjectionGrant{
-		ExpiresAt: now.Add(time.Hour),
-	}
-	if !active.IsActive(now) {
-		t.Fatalf("expected non-expired, non-revoked grant to be active")
-	}
-
-	expired := models.ContractEventInjectionGrant{
-		ExpiresAt: now.Add(-time.Second),
-	}
-	if expired.IsActive(now) {
-		t.Fatalf("expected expired grant to be inactive")
-	}
-
-	revokedAt := now.Add(-time.Minute)
-	revoked := models.ContractEventInjectionGrant{
-		ExpiresAt: now.Add(time.Hour),
-		RevokedAt: &revokedAt,
-	}
-	if revoked.IsActive(now) {
-		t.Fatalf("expected revoked grant to be inactive")
-	}
-
+func TestEventFingerprint(t *testing.T) {
 	payload := []byte{1, 0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0}
 	p1 := []agentproto.EventInjectionPlan{
 		{
@@ -79,7 +48,7 @@ func TestContractEventInjectionGrant_IsActiveAndFingerprint(t *testing.T) {
 	}
 	p2[0].ConsumerServiceName = "SC-Main"
 	if fp1 == models.ComputeEventPlanFingerprint(p2) {
-		t.Fatal("变更结果服务须重新授权")
+		t.Fatal("变更结果服务必须改变审计摘要")
 	}
 	if fp1 == fp3 {
 		t.Fatalf("expected different topic plans to yield distinct fingerprints")

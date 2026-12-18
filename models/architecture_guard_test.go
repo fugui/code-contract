@@ -198,7 +198,7 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 	t.Run("OwnModels_ExactADR41TableCount_NoDeprecatedTables", func(t *testing.T) {
 		own := OwnModels()
 		biz := BusinessTableNames()
-		// 53 OwnModels (含 ModuleSetting, InfraMockFixture, ContractEventBinding, ContractEventInjectionGrant) + 2 分区表 (contract_rpc_records, contract_event_records) = 55 张自有表
+		// 53 OwnModels (含 ModuleSetting, InfraMockFixture, ContractEventBinding, AgentEventPolicy) + 2 分区表 (contract_rpc_records, contract_event_records) = 55 张自有表
 		if len(own) != 53 {
 			t.Fatalf("expected 53 OwnModels (total 55 tables with partitioned tables), got %d", len(own))
 		}
@@ -253,7 +253,7 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 			GoldenSuite{}, CIGateRun{}, CheckReport{}, MRCheckRun{},
 			Notification{}, AttributionJob{}, ProductCIToken{},
 			RemediationPlan{}, ProductRemediationToken{}, InfraMockFixture{},
-			ContractEventBinding{}, ContractEventRecord{}, ContractEventInjectionGrant{},
+			ContractEventBinding{}, ContractEventRecord{}, AgentEventPolicy{},
 		}
 		for _, m := range cClassModels {
 			typ := reflect.TypeOf(m)

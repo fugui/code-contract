@@ -21,14 +21,6 @@ import (
 	"gorm.io/datatypes"
 )
 
-func testReadyAgent(scope string) *models.Agent {
-	return &models.Agent{
-		ID:                     1,
-		Scope:                  scope,
-		EventChannelCapability: datatypes.JSON(`{"supported":true,"probe_ready":true,"inject_ready":true}`),
-	}
-}
-
 func buildTestEventPayload16(actionID int32) []byte {
 	b := make([]byte, 16)
 	binary.LittleEndian.PutUint32(b[8:12], uint32(actionID))
@@ -46,7 +38,6 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 	rec350 := models.RpcRecord{ID: 350, ServiceName: "WALService", Operation: "WALGetResultPeriodicScanA"}
 	records := []models.RpcRecord{rec343, rec350}
 	bindings := models.DefaultContractEventBindingTemplates()
-	uid := uint32(1006)
 
 	mockActionIDsByPrecond := map[uint64][]int32{
 		343: {1000113},
@@ -54,13 +45,10 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 
 	// 1. precondition_item_id 不在 selected_record_ids 或在 target 之后 -> 422 EVENT_INJECTION_PLAN_INVALID
 	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:            records,
-		MockActionIDs:      mockActionIDsByPrecond,
-		TargetAgent:        testReadyAgent(models.ScopePrivate),
-		AuthorizedForShare: false,
-		ExpectedTenantUID:  &uid,
-		ActualTenantUID:    &uid,
-		AllowedBindings:    bindings,
+		Records:       records,
+		MockActionIDs: mockActionIDsByPrecond,
+
+		AllowedBindings: bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
@@ -79,12 +67,9 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 
 	// 2. actionId 与前置 Mock 应答不一致且未配置 action_id_rewrite_map -> 422
 	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:           records,
-		MockActionIDs:     mockActionIDsByPrecond,
-		TargetAgent:       testReadyAgent(models.ScopePrivate),
-		ExpectedTenantUID: &uid,
-		ActualTenantUID:   &uid,
-		AllowedBindings:   bindings,
+		Records:         records,
+		MockActionIDs:   mockActionIDsByPrecond,
+		AllowedBindings: bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
@@ -102,12 +87,9 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 
 	// 3. 配置显式 action_id_rewrite_map 时允许通过并改写 offset 8
 	prepared, err := ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:           records,
-		MockActionIDs:     mockActionIDsByPrecond,
-		TargetAgent:       testReadyAgent(models.ScopePrivate),
-		ExpectedTenantUID: &uid,
-		ActualTenantUID:   &uid,
-		AllowedBindings:   bindings,
+		Records:         records,
+		MockActionIDs:   mockActionIDsByPrecond,
+		AllowedBindings: bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
@@ -128,81 +110,11 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 		t.Fatalf("expected offset 8 rewritten to 1000113, got %d", rewrittenID)
 	}
 
-	// 4. SHARED 环境未获显式或常设授权 -> 403 EVENT_INJECTION_SHARED_FORBIDDEN
-	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:            records,
-		MockActionIDs:      mockActionIDsByPrecond,
-		TargetAgent:        testReadyAgent(models.ScopeShared),
-		AuthorizedForShare: false,
-		ExpectedTenantUID:  &uid,
-		ActualTenantUID:    &uid,
-		AllowedBindings:    bindings,
-		Plans: []agentproto.EventInjectionPlan{
-			{
-				TargetRecordID:     350,
-				PreconditionItemID: 343,
-				Topic:              "MSC_PARA_EVENT",
-				PayloadSnapshot:    buildTestEventPayload16(1000113),
-				CorrelationField:   "actionId",
-				CorrelationOffset:  8,
-			},
-		},
-	})
-	if !errors.As(err, &planErr) || planErr.HTTPStatus != 403 || planErr.Code != ErrCodeEventInjectionSharedForbidden {
-		t.Fatalf("expected 403 %s for unauthorized SHARED, got %v", ErrCodeEventInjectionSharedForbidden, err)
-	}
-
-	// 5. 租户 UID 交叉校验不一致或缺失 -> 403 EVENT_INJECTION_UID_MISMATCH (E1)
-	u1, u2 := uint32(1006), uint32(1007)
-	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:           records,
-		MockActionIDs:     mockActionIDsByPrecond,
-		TargetAgent:       testReadyAgent(models.ScopePrivate),
-		ExpectedTenantUID: &u1,
-		ActualTenantUID:   &u2,
-		AllowedBindings:   bindings,
-		Plans: []agentproto.EventInjectionPlan{
-			{
-				TargetRecordID:     350,
-				PreconditionItemID: 343,
-				Topic:              "MSC_PARA_EVENT",
-				PayloadSnapshot:    buildTestEventPayload16(1000113),
-				CorrelationField:   "actionId",
-				CorrelationOffset:  8,
-			},
-		},
-	})
-	if !errors.As(err, &planErr) || planErr.HTTPStatus != 403 || planErr.Code != ErrCodeEventInjectionUIDMismatch {
-		t.Fatalf("expected 403 %s for UID mismatch, got %v", ErrCodeEventInjectionUIDMismatch, err)
-	}
+	// 6. E2: 未在 contract_event_bindings 白名单注册的 topic -> 422
 	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
 		Records:         records,
 		MockActionIDs:   mockActionIDsByPrecond,
-		TargetAgent:     testReadyAgent(models.ScopePrivate),
 		AllowedBindings: bindings,
-		Plans: []agentproto.EventInjectionPlan{
-			{
-				TargetRecordID:     350,
-				PreconditionItemID: 343,
-				Topic:              "MSC_PARA_EVENT",
-				PayloadSnapshot:    buildTestEventPayload16(1000113),
-				CorrelationField:   "actionId",
-				CorrelationOffset:  8,
-			},
-		},
-	})
-	if !errors.As(err, &planErr) || planErr.HTTPStatus != 403 || planErr.Code != ErrCodeEventInjectionUIDMismatch {
-		t.Fatalf("expected 403 %s when Expected/ActualTenantUID nil (fail-closed E1), got %v", ErrCodeEventInjectionUIDMismatch, err)
-	}
-
-	// 6. E2: 未在 contract_event_bindings 白名单注册的 topic -> 422
-	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:           records,
-		MockActionIDs:     mockActionIDsByPrecond,
-		TargetAgent:       testReadyAgent(models.ScopePrivate),
-		ExpectedTenantUID: &uid,
-		ActualTenantUID:   &uid,
-		AllowedBindings:   bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
@@ -220,12 +132,9 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 
 	// 7. E4: MockActionIDs 为空时必须 fail-closed 拒绝（禁止跳过 actionId 校验）
 	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:           records,
-		MockActionIDs:     map[uint64][]int32{},
-		TargetAgent:       testReadyAgent(models.ScopePrivate),
-		ExpectedTenantUID: &uid,
-		ActualTenantUID:   &uid,
-		AllowedBindings:   bindings,
+		Records:         records,
+		MockActionIDs:   map[uint64][]int32{},
+		AllowedBindings: bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     350,
@@ -247,12 +156,9 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 		{ID: 351, ServiceName: "WALService", Operation: "NotifyOneway", ExchangeType: models.ExchangeOneway, ReqType: crosrpc.ReqTypeOneway},
 	}
 	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
-		Records:           onewayRecords,
-		MockActionIDs:     mockActionIDsByPrecond,
-		TargetAgent:       testReadyAgent(models.ScopePrivate),
-		ExpectedTenantUID: &uid,
-		ActualTenantUID:   &uid,
-		AllowedBindings:   bindings,
+		Records:         onewayRecords,
+		MockActionIDs:   mockActionIDsByPrecond,
+		AllowedBindings: bindings,
 		Plans: []agentproto.EventInjectionPlan{
 			{
 				TargetRecordID:     351,
@@ -268,40 +174,6 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 		t.Fatalf("expected 422 %s for oneway target record (P2-2), got %v", ErrCodeEventInjectionPlanInvalid, err)
 	}
 	_ = mockRsp
-}
-
-func TestValidateEventInjectionPlans_RejectsAgentNotReady(t *testing.T) {
-	records := []models.RpcRecord{
-		{ID: 10, Operation: "WALRequestPeriodicScanA"},
-		{ID: 20, Operation: "WALGetResultPeriodicScanA"},
-	}
-	uid := uint32(1006)
-	plan := agentproto.EventInjectionPlan{
-		TargetRecordID:     20,
-		PreconditionItemID: 10,
-		Topic:              models.DefaultTopicMSCParaEvent,
-		PayloadSnapshot:    buildTestEventPayload16(7),
-		CorrelationField:   "actionId",
-		CorrelationOffset:  8,
-	}
-
-	for _, capJSON := range []datatypes.JSON{
-		nil,
-		datatypes.JSON(`{"supported":true,"probe_ready":true,"inject_ready":false}`),
-	} {
-		_, err := ValidateEventInjectionPlans(EventInjectionValidationInput{
-			Records:           records,
-			TargetAgent:       &models.Agent{ID: 1, Scope: models.ScopePrivate, EventChannelCapability: capJSON},
-			ExpectedTenantUID: &uid,
-			ActualTenantUID:   &uid,
-			AllowedBindings:   models.DefaultContractEventBindingTemplates(),
-			Plans:             []agentproto.EventInjectionPlan{plan},
-		})
-		var evErr *EventInjectionValidationError
-		if !errors.As(err, &evErr) || evErr.HTTPStatus != 422 || evErr.Code != ErrCodeEventInjectionAgentNotReady {
-			t.Fatalf("expected 422 %s for cap=%s, got %v", ErrCodeEventInjectionAgentNotReady, string(capJSON), err)
-		}
-	}
 }
 
 func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
@@ -364,48 +236,6 @@ func TestValidateMutationPatchScopes(t *testing.T) {
 		if !errors.As(err, &evErr) || evErr.HTTPStatus != 422 {
 			t.Fatalf("expected 422 for forbidden MutationPatch scope %q, got %v", badScope, err)
 		}
-	}
-}
-
-func TestResolveEventInjectionAuthorization_StandingGrant(t *testing.T) {
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	plans := []agentproto.EventInjectionPlan{
-		{
-			TargetRecordID:     20,
-			PreconditionItemID: 10,
-			Topic:              models.DefaultTopicMSCParaEvent,
-			CorrelationOffset:  8,
-			PayloadSnapshot:    buildTestEventPayload16(42),
-		},
-	}
-	fp := models.ComputeEventPlanFingerprint(plans)
-	sharedAgent := &models.Agent{ID: 7, Scope: models.ScopeShared}
-
-	grants := []models.ContractEventInjectionGrant{
-		{
-			ID:              88,
-			AgentID:         7,
-			TargetType:      models.GrantTargetGoldenSuite,
-			TargetID:        "101",
-			PlanFingerprint: fp,
-			AuthorizedBy:    1,
-			ExpiresAt:       now.Add(2 * time.Hour),
-		},
-	}
-
-	meta, err := ResolveEventInjectionAuth(sharedAgent, 50, false, false, grants, models.GrantTargetGoldenSuite, "101", plans, now)
-	if err != nil {
-		t.Fatalf("expected active standing grant to authorize SHARED agent, got %v", err)
-	}
-	if meta.Mode != "STANDING_GRANT" || meta.GrantID != 88 {
-		t.Fatalf("expected STANDING_GRANT GrantID=88, got %+v", meta)
-	}
-
-	grants[0].ExpiresAt = now.Add(-time.Minute)
-	_, err = ResolveEventInjectionAuth(sharedAgent, 50, false, false, grants, models.GrantTargetGoldenSuite, "101", plans, now)
-	var evErr *EventInjectionValidationError
-	if !errors.As(err, &evErr) || evErr.HTTPStatus != 403 || evErr.Code != ErrCodeEventInjectionSharedForbidden {
-		t.Fatalf("expected 403 %s for expired grant, got %v", ErrCodeEventInjectionSharedForbidden, err)
 	}
 }
 

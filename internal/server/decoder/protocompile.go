@@ -193,6 +193,8 @@ type MissingImportHintProvider interface {
 // 仅检索 pipeline_status='NORMALIZED' AND is_external_copy=false AND is_deleted=false；
 // 按 contract_proto_import_owners -> BASE_LIB -> 全池唯一顺序解析，歧义时不静默择一。
 type DBProtoSourceProvider struct {
+	// 编译器会并行解析导入，同一版本池事务只有一条数据库连接。
+	queryMu   sync.Mutex
 	db        *gorm.DB
 	productID uint
 }
@@ -212,6 +214,8 @@ func (p *DBProtoSourceProvider) ResolveProtoSource(ctx context.Context, cleanPat
 	if p == nil || p.db == nil {
 		return nil, nil
 	}
+	p.queryMu.Lock()
+	defer p.queryMu.Unlock()
 	cleaned, err := SanitizeProtoRelPath(cleanPath, false)
 	if err != nil {
 		return nil, err

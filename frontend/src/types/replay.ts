@@ -143,7 +143,6 @@ export interface ReplayTask {
   extra_ignore_paths?: string[];
   mock_events?: MockTraceEvent[];
   event_injection_plans?: EventInjectionPlan[];
-  event_injection_auth?: Record<string, unknown>;
   csg_strategy?: CSGReplayStrategy;
   csg_sandbox_report?: CSGSandboxReport;
   resolved_csg_endpoint?: string;

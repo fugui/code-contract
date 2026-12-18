@@ -461,3 +461,24 @@ func TestResetLocalData_RollbackOnSchemaFailure(t *testing.T) {
 		t.Fatalf("重建失败后不应清空产物 %v", err)
 	}
 }
+
+func TestResetEventPoliciesWithoutMigration(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	for _, q := range []string{"ALTER TABLE contract_event_records DROP COLUMN publisher_arch_process_id", "CREATE TABLE contract_event_injection_grants(id bigint)", "INSERT INTO contract_event_injection_grants VALUES(1)", "INSERT INTO contract_agent_event_policies(product_id,agent_id,csg_endpoint,mode,bound_tenant_uid) VALUES(1,2,'a','MANUAL',123)"} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if _, err := resetLocalData(db, ResetOptions{ProtosDir: t.TempDir()}); err != nil {
+			t.Fatal(err)
+		}
+		var n int64
+		if !db.Migrator().HasColumn(&models.ContractEventRecord{}, "publisher_arch_process_id") {
+			t.Fatal("重置未补齐事件分区发布进程列")
+		}
+		if db.Migrator().HasTable("contract_event_injection_grants") || db.Table("contract_agent_event_policies").Count(&n).Error != nil || n != 0 {
+			t.Fatal("重置后策略须为空，旧表须消失")
+		}
+	}
+}

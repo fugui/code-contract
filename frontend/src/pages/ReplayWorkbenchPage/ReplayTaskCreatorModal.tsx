@@ -53,7 +53,6 @@ export interface ReplayTaskCreatorModalProps {
   defaultStrategy?: CSGReplayStrategy;
   initialAmbiguousTarget?: AmbiguousTargetErrorPayload | null;
   initialEventInjectionPlans?: EventInjectionPlan[];
-  initialAuthorizeSharedEventInjection?: boolean;
 }
 
 export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
@@ -69,7 +68,6 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   defaultStrategy,
   initialAmbiguousTarget = null,
   initialEventInjectionPlans = [],
-  initialAuthorizeSharedEventInjection = false,
 }) => {
   const toast = useToast();
   const [name, setName] = useState('');
@@ -80,9 +78,6 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const [timeoutMs, setTimeoutMs] = useState(30000);
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>(defaultStrategy || 'PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState('');
-  const [authorizeSharedEventInjection, setAuthorizeSharedEventInjection] = useState(
-    initialAuthorizeSharedEventInjection
-  );
 
   const [ingressRecords, setIngressRecords] = useState<RpcRecordSummary[]>([]);
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
@@ -428,7 +423,6 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         ...(activeEventPlans.length > 0
           ? {
               event_injection_plans: activeEventPlans,
-              authorize_shared_event_injection: authorizeSharedEventInjection,
             }
           : {}),
       });
@@ -470,13 +464,6 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     targetProbeStatus === 'DISARMED';
 
   const hasEventPlans = activeEventPlans.length > 0;
-  const targetAgent = activeTargetProc?.agent;
-  const eventChannelUnready = Boolean(
-    hasEventPlans && targetAgent && !targetAgent.event_channel_capability?.inject_ready
-  );
-  const sharedEventAuthMissing = Boolean(
-    hasEventPlans && targetAgent?.scope === 'SHARED' && !authorizeSharedEventInjection
-  );
 
   return (
     <>
@@ -497,9 +484,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
             disabled={
               submitting ||
               loadingRecords ||
-              !activeTargetProc ||
-              eventChannelUnready ||
-              sharedEventAuthMissing
+              !activeTargetProc
             }
           >
             {submitting ? '排他加锁下发中...' : '启动同构重放与双层断言'}
@@ -716,39 +701,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                 );
               })}
             </div>
-            {hasEventPlans && eventChannelUnready && (
-              <div
-                className="code-alert-banner code-alert-banner--danger"
-                data-testid="event-channel-not-ready-alert"
-              >
-                <span>
-                  目标 Agent 事件通道未就绪（<code>inject_ready=false</code>
-                  {targetAgent?.event_channel_capability?.detail
-                    ? `: ${targetAgent.event_channel_capability.detail}`
-                    : ''}
-                  ），无法下发含契约事件注入的重放任务。
-                </span>
-              </div>
-            )}
-            {hasEventPlans && targetAgent?.scope === 'SHARED' && (
-              <div
-                className="code-alert-banner code-alert-banner--warning"
-                data-testid="shared-event-injection-auth-box"
-                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
-              >
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={authorizeSharedEventInjection}
-                    onChange={(e) => setAuthorizeSharedEventInjection(e.target.checked)}
-                  />
-                  <span>
-                    已取得环境所有者或管理员授权：允许向 <strong>SHARED</strong> 环境注入{' '}
-                    {activeEventPlans.length} 条契约事件快照（将记录审计日志）
-                  </span>
-                </label>
-              </div>
-            )}
+            {hasEventPlans && <p>执行前按目标租户核实注入策略与通道，共 {activeEventPlans.length} 条事件。</p>}
           </div>
         )}
 

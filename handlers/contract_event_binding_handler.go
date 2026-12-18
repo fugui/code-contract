@@ -219,11 +219,16 @@ func CreateContractEventBinding(c *gin.Context) {
 		return
 	}
 
+	impact, impactErr := bindingImpact(models.DB.WithContext(c.Request.Context()), productID, binding.VersionID, binding.SubscriberProcessID)
+	if impactErr != nil {
+		eventReject(c, impactErr)
+		return
+	}
 	if err := models.DB.WithContext(c.Request.Context()).Create(&binding).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建契约事件绑定失败: " + err.Error()})
 		return
 	}
-	recordAudit(c, "create", commonModels.AuditLevelP2, "创建事件绑定", "event_binding", binding.ID, binding.Topic, nil, binding)
+	recordAudit(c, "create", commonModels.AuditLevelP2, "创建事件绑定", "event_binding", binding.ID, binding.Topic, nil, gin.H{"binding": binding, "affected_environments": impact})
 	c.JSON(http.StatusCreated, binding)
 }
 
@@ -301,11 +306,16 @@ func UpdateContractEventBinding(c *gin.Context) {
 	}
 	existing.UpdatedAt = time.Now()
 
+	impact, impactErr := bindingImpact(models.DB.WithContext(c.Request.Context()), productID, existing.VersionID, existing.SubscriberProcessID)
+	if impactErr != nil {
+		eventReject(c, impactErr)
+		return
+	}
 	if err := models.DB.WithContext(c.Request.Context()).Save(&existing).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新契约事件绑定失败: " + err.Error()})
 		return
 	}
-	recordAudit(c, "update", commonModels.AuditLevelP2, "更新事件绑定", "event_binding", existing.ID, existing.Topic, before, existing)
+	recordAudit(c, "update", commonModels.AuditLevelP2, "更新事件绑定", "event_binding", existing.ID, existing.Topic, before, gin.H{"binding": existing, "affected_environments": impact})
 	c.JSON(http.StatusOK, existing)
 }
 

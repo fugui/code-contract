@@ -33,7 +33,7 @@ export const EventChannelCard: React.FC<EventChannelCardProps> = ({ eventChannel
             <span className="dashboard-metric-tile__label">有状态入口绑定</span>
             <span className="dashboard-metric-tile__value">{eventChannel.stateful_bindings}</span>
             <span className="code-text-xs code-text-muted">
-              {`活跃常设授权 ${eventChannel.active_grants}`}
+              {`启用注入的环境 ${eventChannel.enabled_policies}`}
             </span>
           </div>
           <div className="dashboard-metric-tile">
@@ -51,7 +51,7 @@ export const EventChannelCard: React.FC<EventChannelCardProps> = ({ eventChannel
             <ArrowUpRight size={13} />
           </ModuleLink>
           <ModuleLink to="/agents" className="dashboard-action-link">
-            <span>检查事件通道与授权</span>
+            <span>检查事件通道与端点策略</span>
             <ArrowUpRight size={13} />
           </ModuleLink>
         </div>

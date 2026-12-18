@@ -42,7 +42,7 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		ProductCIToken{},
 		RemediationPlan{}, RemediationItem{}, RemediationExecution{}, ProductRemediationToken{},
 		InfraMockFixture{},
-		ContractEventBinding{}, ContractEventInjectionGrant{}, ContractEventRecord{},
+		ContractEventBinding{}, AgentEventPolicy{}, ContractEventRecord{},
 		ModuleSetting{},
 	}
 	for _, m := range allModels {

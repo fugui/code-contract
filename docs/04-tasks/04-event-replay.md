@@ -16,13 +16,20 @@
 
 ## 回归样本与切换条件
 
-- 顺序样本逆序勾选 863、848，核对普通执行为 848 → 863。同时间戳再核对序号与 ID。黄金执行保持 22 → 11 的人工编排，反向依赖拒绝。
+- 逆序勾选本轮前置和目标样本，核对普通执行恢复录制顺序。同时间戳再核对序号与 ID。黄金执行保持人工编排，反向依赖拒绝。
 - 以同一目标的 17、22 两条完整结果查询建立成功对照。单独替换第二条为仅请求、截断或缺帧，再测试重复通知、部分计划、错误控制器和未列明的第二个目标。拒绝时核查套件、条目和计数无残留。
 - 在一个 Agent 配置两个端点，显式选择 B 应命中 B，缺省与不存在的 C 均不得回退到 A。相同绑定只勾一个实例，预览后变更 PID 必须重新确认。
-- 首轮采用同租户 WAL 与 SC 联合录制。保留原套件，核实套件 1 和历史任务 18、19 的前置、逐 ID 消费及基线后再评估 CI 切换。随后只选 WAL 重录，按联调检查单对照。现场证据未齐时不推定曝光端可复用测量端配置。
+- 首轮采用同租户 WAL 与 SC 联合录制。用重置后新建的套件和两次新录制任务核实前置、逐 ID 消费及基线后再评估 CI 切换。随后只选 WAL 重录，按联调检查单对照。现场证据未齐时不推定曝光端可复用测量端配置。
 
 ## 补充回归入口
 
 - [普通任务实际下发顺序](../../internal/server/diff/scheduler_adr31_test.go)和[黄金固化、草稿激活、CI 拒绝](../../handlers/golden_suite_handler_test.go)分别覆盖实际下发和接口持久化路径。
 - [候选查询与鉴权](../../handlers/contract_event_binding_handler_test.go)、[端点歧义](../../internal/server/diff/event_endpoint_test.go)、[预览选择失效](../../internal/server/recorder/event_targets_test.go)验证建档及实例边界。
 - [前端例外与消费耗时](../../frontend/src/__tests__/StatefulEventReplay.test.tsx)检查条目列表与重试后的计时起点。
+
+## ADR-44 共享环境回归
+
+- [重置与策略](../../cmd/resetdb/main_test.go) 验证重复重置、保留项、旧表删除和默认关闭。严禁将测试 DSN 或重置目标指向正在使用的研发库。
+- [策略矩阵](../../internal/server/diff/event_policy_test.go) 与 [Agent 自检](../../internal/agent/server/event_channel_routes_test.go) 覆盖同机租户、身份漂移、PID 退出、发布者更换、触发来源和消费证据。
+- [门禁与租约](../../handlers/agent_event_policy_test.go) 使用实际门禁入口、两种凭据和模拟 Agent，核对排队期间收窄、关闭、停用绑定及 PID 更换。RPC 通过且缺消费时检查明细保留，完整证据作正对照。
+- [现场验收](../06-ops/04-pubsub-event-replay-hardware-checklist.md) 单独归档。本轮自动化结果不替代 Broker、真实发布捕获和退出清理验证。

@@ -20,7 +20,7 @@ import { AgentScopeTabs, AgentScopeType } from './AgentScopeTabs';
 import { AgentInstallGuidePane } from './AgentInstallGuidePane';
 import { AgentLeaseStatusBadge } from './AgentLeaseStatusBadge';
 import { AgentProcessMountDrawer } from './AgentProcessMountDrawer';
-import { EventInjectionGrantsModal } from './EventInjectionGrantsModal';
+import { EventPoliciesModal } from './EventPoliciesModal';
 
 export interface AgentManagementPageProps {
   initialAgent?: Agent | null;
@@ -96,7 +96,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   const [processes, setProcesses] = useState<Process[]>(initialProcesses);
   const [agentEnvironments, setAgentEnvironments] = useState<AgentEnvironment[]>(initialEnvironments);
   const [driftEvents, setDriftEvents] = useState<AgentEnvDriftEvent[]>(initialDriftEvents);
-  const [grantModalAgent, setGrantModalAgent] = useState<Agent | null>(null);
+  const [policyModalAgent, setPolicyModalAgent] = useState<Agent | null>(null);
 
   const probeStatusOptions = useMemo(() => {
     const statuses = Array.from(
@@ -830,14 +830,14 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                       >
                         探活
                       </button>
-                      <button
+                      {ag.scope === 'SHARED' && <button
                         type="button"
                         className="code-btn code-btn--secondary code-btn--xs"
-                        data-testid={`agent-event-grants-btn-${ag.id}`}
-                        onClick={() => setGrantModalAgent(ag)}
+                        data-testid={`agent-event-policy-btn-${ag.id}`}
+                        onClick={() => setPolicyModalAgent(ag)}
                       >
-                        事件通道授权
-                      </button>
+                        事件注入策略
+                      </button>}
                       {canDeleteAgent && (
                         <button
                           type="button"
@@ -1580,16 +1580,11 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
         </div>
       </Modal>
 
-      <EventInjectionGrantsModal
-        open={Boolean(grantModalAgent)}
-        onClose={() => setGrantModalAgent(null)}
-        agent={grantModalAgent}
-        canManage={Boolean(
-          grantModalAgent &&
-            (isAdmin ||
-              (grantModalAgent.scope === 'PRIVATE' &&
-                String(grantModalAgent.owner_id) === String(user?.id)))
-        )}
+      <EventPoliciesModal
+        open={Boolean(policyModalAgent)}
+        onClose={() => setPolicyModalAgent(null)}
+        agent={policyModalAgent}
+        canManage={isAdmin}
       />
     </div>
   );

@@ -111,7 +111,7 @@ type EventChannelSummaryDTO struct {
 	UnattributedEvents7d int `json:"unattributed_events_7d"`
 	InjectReadyAgents    int `json:"inject_ready_agents"`
 	ProbeReadyAgents     int `json:"probe_ready_agents"`
-	ActiveGrants         int `json:"active_grants"`
+	EnabledPolicies      int `json:"enabled_policies"`
 }
 
 // DashboardOverviewDTO 全景治理大盘响应 DTO
@@ -841,15 +841,15 @@ func computeEventChannelSummary(
 		}
 	}
 
-	if db.Migrator().HasTable(&models.ContractEventInjectionGrant{}) {
-		var grantCnt int64
-		gq := db.WithContext(ctx).Model(&models.ContractEventInjectionGrant{}).
-			Where("revoked_at IS NULL AND expires_at > ?", time.Now().UTC())
+	if db.Migrator().HasTable(&models.AgentEventPolicy{}) {
+		var policyCnt int64
+		gq := db.WithContext(ctx).Model(&models.AgentEventPolicy{}).
+			Where("mode <> ?", models.EventPolicyOff)
 		if productID > 0 {
 			gq = gq.Where("product_id = ?", productID)
 		}
-		if err := gq.Count(&grantCnt).Error; err == nil {
-			out.ActiveGrants = int(grantCnt)
+		if err := gq.Count(&policyCnt).Error; err == nil {
+			out.EnabledPolicies = int(policyCnt)
 		}
 	}
 

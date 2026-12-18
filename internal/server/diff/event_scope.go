@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
-	"time"
 
 	"code-contract/internal/server/hub"
 	"code-contract/models"
@@ -36,8 +35,8 @@ func uniqueEventProcess(db *gorm.DB, agent, arch uint64, endpoint string) (*mode
 	if err := q.Preload("ArchProcess").Limit(2).Find(&matches).Error; err != nil {
 		return nil, err
 	}
-	if len(matches) != 1 || strings.TrimSpace(matches[0].CSGEndpoint) == "" || matches[0].ResolvedUID == nil {
-		return nil, invalidChain("请指定唯一的事件目标端点并核实租户身份")
+	if len(matches) != 1 || strings.TrimSpace(matches[0].CSGEndpoint) == "" || matches[0].ResolvedPID == 0 {
+		return nil, invalidChain("请指定唯一的事件目标端点并重新探活")
 	}
 	return &matches[0], nil
 }
@@ -47,14 +46,17 @@ func (s *ReplayScheduler) checkEventEndpoint(ctx context.Context, p *models.Proc
 	if err != nil {
 		return err
 	}
-	if p.ResolvedUID == nil || actual.ID != p.ID || actual.CSGEndpoint != p.CSGEndpoint || *actual.ResolvedUID != *p.ResolvedUID || actual.ResolvedPID != p.ResolvedPID {
-		return invalidChain("事件目标实例不唯一或身份发生变化")
+	if actual.ID != p.ID || actual.CSGEndpoint != p.CSGEndpoint || actual.ResolvedPID != p.ResolvedPID {
+		return invalidChain("事件目标进程已变化，请重新探活并预检")
+	}
+	if !reflect.DeepEqual(actual.ResolvedUID, p.ResolvedUID) {
+		return uidMismatch()
 	}
 	return nil
 }
 
 // 拿到租约后复核，避免排队期间更改租户、绑定或撤销授权仍可执行。
-func (s *ReplayScheduler) verifyReplayScope(ctx context.Context, task *models.ReplayTask, p *models.Process, endpoint string, blind bool, grantType, grantTarget string, bindings []models.ContractEventBinding) (err error) {
+func (s *ReplayScheduler) verifyReplayScope(ctx context.Context, task *models.ReplayTask, p *models.Process, endpoint string, blind bool, bindings []models.ContractEventBinding, entries []models.RpcRecord) (err error) {
 	if err = s.verifyLease(ctx, task); err != nil {
 		return err
 	}
@@ -68,12 +70,27 @@ func (s *ReplayScheduler) verifyReplayScope(ctx context.Context, task *models.Re
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(current, bindings) {
+	// 仅复核本次入口，新增必需绑定同样阻断。其他服务调整不影响纯 RPC。
+	relevant := func(all []models.ContractEventBinding) []models.ContractEventBinding {
+		var out []models.ContractEventBinding
+		for _, b := range all {
+			for _, entry := range entries {
+				if b.MatchesEntry(entry, p.ArchProcessID) {
+					out = append(out, b)
+					break
+				}
+			}
+		}
+		return out
+	}
+	if !reflect.DeepEqual(relevant(current), relevant(bindings)) {
 		return invalidChain("等待租约期间事件绑定发生变化，请重新校验")
 	}
 	var plans []agentproto.EventInjectionPlan
-	if err = json.Unmarshal(task.EventInjectionPlans, &plans); err != nil {
-		return err
+	if len(task.EventInjectionPlans) > 0 {
+		if err = json.Unmarshal(task.EventInjectionPlans, &plans); err != nil {
+			return err
+		}
 	}
 	if len(plans) == 0 && !blind {
 		return nil
@@ -91,19 +108,20 @@ func (s *ReplayScheduler) verifyReplayScope(ctx context.Context, task *models.Re
 	if len(plans) == 0 {
 		return nil
 	}
-	if !AgentEventChannelInjectReady(&a) {
-		return invalidChain("目标事件通道已失效")
-	}
+	p.Agent = &a
 	var auth EventInjectionAuthMetadata
 	if err = json.Unmarshal(task.EventInjectionAuth, &auth); err != nil {
 		return err
 	}
-	if auth.Mode == "STANDING_GRANT" {
-		grants := loadActiveEventInjectionGrants(ctx, s.db, task.ProductID, p.AgentID)
-		grant := models.MatchActiveEventInjectionGrant(grants, p.AgentID, grantType, grantTarget, models.ComputeEventPlanFingerprint(plans), time.Now())
-		if grant == nil || grant.ID != auth.GrantID {
-			return &EventInjectionValidationError{HTTPStatus: 403, Code: ErrCodeEventInjectionSharedForbidden, Message: "注入授权已撤销、过期或指纹不符"}
-		}
+	fresh, err := s.authorizeEvents(ctx, p, task.OwnerID, auth.CI, plans, current)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(auth.ExpectedUID, fresh.ExpectedUID) {
+		return uidMismatch()
+	}
+	if auth.Fingerprint != fresh.Fingerprint || auth.Endpoint != fresh.Endpoint || auth.PolicyID != fresh.PolicyID {
+		return invalidChain("等待租约期间目标或计划变化，请重新预检")
 	}
 	return nil
 }

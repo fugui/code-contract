@@ -1,7 +1,7 @@
 # ADR-44　受限内网的授权与日常操作
 
-- **决策状态**：`Proposed`，待评审。本文记录修订建议，涉及权限或交互变化的建议尚未上线。
-- **评审基线**　2026-12-18，基于 `code-contract@cc976d3` 复审。
+- **决策状态**：`Accepted`，分两阶段实施。§1.3 暂缓，真机验收单列。
+- **评审基线**　2026-12-18，基于 `code-contract@baed987` 复审。
 - **本次升级前提**　研发环境将执行 `make reset-db`，重新登记 Agent、配置事件绑定并录制样本。共享事件注入只使用新环境策略，**不迁移、不兼容任何旧授权**。
 - **适用范围**　入口受控、Server 已严格校验用户身份和访问资格的内部研发环境。共享仿真只使用与真实业务隔离的测试实例。
 
@@ -43,13 +43,13 @@
 
 ## 2. 首先简化共享环境的事件注入
 
-现行[授权窗口](../../frontend/src/pages/AgentManagementPage/EventInjectionGrantsModal.tsx)要求管理员提供目标类型、ID、计划指纹和有效期。[接口](../../handlers/event_injection_grant_handler.go)能从计划计算指纹，页面仍要求手填。即使只把计算搬到后台，[常设授权匹配](../../internal/server/diff/event_injection.go)仍会在最终计划变化或到期时失效。重录同一用例就可能需要管理员再次介入。
+[环境策略](../../frontend/src/pages/AgentManagementPage/EventPoliciesModal.tsx)通过[策略接口](../../handlers/agent_event_policy.go)一次配置。重录后按本次证据重新校验，不以计划摘要授权。
 
 有些共享 Agent 仅用于录制。如果允许所有共享 Agent 注入，测试事件也可能发往这些机器。重放可以改变目标进程的内存状态，RPC Mock 无法回滚它对数据库和消息队列的写入。因此建议由管理员在登记专用测试环境时做一次选择。
 
 ### 2.1 重置后的唯一授权规则
 
-本次沿用 [ADR-43 的研发重置前提](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md#L51)。[原常设授权](../../models/event_injection_grant.go)缺少租户端点和 UID，无法据此确定允许注入的环境。**重置后所有共享环境默认关闭注入，未配置与显式关闭的执行结果相同。** 成功探活、重录或恢复事件绑定都不会自动开启注入。
+本次沿用 [ADR-43 的研发重置前提](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md#L51)。[环境策略模型](../../models/agent_event_policy.go)按端点和 UID 约束执行。**重置后所有共享环境默认关闭注入，未配置与显式关闭的执行结果相同。** 成功探活、重录或恢复事件绑定都不会自动开启注入。
 
 - 新版只按 `(product_id, agent_id, csg_endpoint)` 唯一确定一条环境策略。策略表 `contract_agent_event_policies` 随[业务表](../../models/db.go)注册和[重置](../../cmd/resetdb/main.go)，不写入重置时保留的 `contract_settings`。重置时清理已废弃的 `contract_event_injection_grants`，不再建表、转换或读取旧记录。
 - 移除旧授权窗口和 `/api/agents/:id/event-injection-grants` 的创建、查询与撤销接口。移除 `authorize_shared_event_injection`、`grant_target_type`、`grant_target_id` 及旧授权匹配逻辑。旧请求参数和计划指纹均不能放行。无需存量扫描、续期、切换向导或兼容期。
@@ -94,7 +94,7 @@
 
 手工诊断例外 `allow_stateful_blind` 沿用 [ADR-43 D1.3](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md)。仅在手工创建任务、固化或执行黄金套件时显式申请，填写原因并写入审计。使用例外执行时，共享环境限管理员，私有环境限所有者。例外只允许本次指定条目缺少计划，固化这类条目时只能保存为草稿。例外不能放行无效计划或授权发送事件，CI 一律拒绝。
 
-本提案调整 [ADR-42 D6 第 3 项](./42-pubsub-event-capture-and-injection-for-replay-adr.md) 和 [ADR-43 D1.3、D3.3](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md) 的共享注入授权依据。保留捕获时的逐 PID 和 topic 过滤、同租户检查、因果顺序与消费确认。捕获许可不能用于注入。继续采用仿真模式，真实发布者在环另行评审。
+本决策调整 [ADR-42 D6 第 3 项](./42-pubsub-event-capture-and-injection-for-replay-adr.md) 和 [ADR-43 D1.3、D3.3](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md) 的共享注入授权依据。保留捕获时的逐 PID 和 topic 过滤、同租户检查、因果顺序与消费确认。捕获许可不能用于注入。继续采用仿真模式，真实发布者在环另行评审。
 
 ## 3. 系统检查与失败处理
 
@@ -117,7 +117,7 @@
 | 优先实施 | 按第 2 节替换授权模型、接口与界面。同步落实租户自检、触发来源、试跑依赖检查与 CI 消费判定 | [事件场景](../01-features/05-event-replay.md)、[设计](../02-design/11-event-replay.md)、[接口](../03-api/04-event-replay.md)、[验收任务](../04-tasks/04-event-replay.md)、[操作手册](../06-ops/03-rpc-replay-operations-guide.md)、[真机检查 G4](../06-ops/04-pubsub-event-replay-hardware-checklist.md) |
 | 随后实施 | 同步交付个人草稿、基线权限和默认套件选择。共享录制确认与通知按第 1.1 节处理 | [工作台](../01-features/03-workbench.md)、[黄金用例 ADR-39](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)、[验证计划](../04-tasks/01-roadmap.md) |
 
-以下是提案的验收条件。现行版本仍按已发布接口和手册操作，交付时同步更新相关文档。
+以下条件用于代码回归和独立真机验收。
 
 | 验收场景 | 预期结果 |
 | --- | --- |

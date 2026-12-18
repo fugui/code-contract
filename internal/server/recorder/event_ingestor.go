@@ -216,6 +216,7 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 	}
 
 	rec.ProcessID = header.ProcessID
+	rec.PublisherArchProcessID = p.ArchProcessID
 	rec.BindingIDs, err = json.Marshal(frame.BindingIDs)
 	if err != nil {
 		return err

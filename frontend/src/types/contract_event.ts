@@ -102,21 +102,13 @@ export interface EventTraceEntry {
   error_message?: string;
 }
 
-export type GrantTargetType = 'GOLDEN_SUITE' | 'TASK_TEMPLATE' | 'SERVICE_CONTRACT';
+export type EventPolicyMode = 'OFF' | 'MANUAL' | 'MANUAL_CI';
 
-export interface ContractEventInjectionGrant {
-  id: number | string;
-  product_id?: number;
-  agent_id: number | string;
-  target_type: GrantTargetType | string;
-  target_id: string;
-  plan_fingerprint: string;
-  authorized_by?: number;
-  expires_at: string;
-  revoked_at?: string | null;
-  note?: string;
-  created_at?: string;
-  updated_at?: string;
+export interface AgentEventPolicy {
+  csg_endpoint: string;
+  bound_tenant_uid: number | null;
+  mode: EventPolicyMode;
+  topics: string[];
 }
 
 export interface AgentEventChannelStatusResp {

@@ -1669,7 +1669,7 @@ export interface DiscoveryProcessGroupDTO {
 
 ### 5.1 角色权限守卫与公私域防越权矩阵
 
-在受限内网，登录后优先让成员自助使用已配置的资源。下表列出现行权限。服务端使用 `AuthMiddleware`、`RequireAdmin("contract_admin")` 及资源归属校验，自动判断每次操作。**共享 Agent 的使用权与配置权分开**，普通成员不需要为录制或普通重放申请管理员角色。涉及事件注入时，另见[现行授权规则](../03-api/04-event-replay.md)和[简化提案 ADR-44](../05-adr/44-intranet-access-policy-adr.md)。
+在受限内网，登录后优先让成员自助使用已配置的资源。下表列出现行权限。服务端使用 `AuthMiddleware`、`RequireAdmin("contract_admin")` 及资源归属校验，自动判断每次操作。**共享 Agent 的使用权与配置权分开**，普通成员不需要为录制或普通重放申请管理员角色。涉及事件注入时，另见[现行授权规则](../03-api/04-event-replay.md)和[ADR-44](../05-adr/44-intranet-access-policy-adr.md)。
 
 | 业务资源与操作动作 | 免密访客 | 普通认证用户 (JWT) | 模块管理员 (`contract_admin` / `super_admin`) |
 | :--- | :---: | :---: | :---: |
@@ -1687,7 +1687,7 @@ export interface DiscoveryProcessGroupDTO {
 | **CI/CD 质量门禁** (`POST /api/gates/evaluate`) | `X-Contract-CI-Token` 常量时间验证放行（无效返回 `401`） | `403` | **允许** |
 | 查看公共 `SHARED` Agent、挂载进程就绪灯态、**CSG 现网拓扑对账** (`GET /api/agents/:id/csg/topology`) 与刷新就绪诊断；创建并全权管理**本人 `PRIVATE` Agent**（`1:1` 勾选挂载架构进程、本地覆盖、预挂/暂停探针、`/discover-processes`） | `401` | **允许**（访问或开关他人 `PRIVATE` Agent 探针/CSG 拓扑返 `403`；修改 `SHARED` Agent 挂载配置返 `403`） | **允许**（全团队 `SHARED` 与各用户 `PRIVATE` Agent 均可见；负责管理 `SHARED` Agent 挂载/探针及强制释放异常租约） |
 | 租用空闲 Agent 发起录制或普通重放 | `401` | **允许**（`SHARED` 或本人的 `PRIVATE`，占用时返回 `409`） | **允许**（含他人的 `PRIVATE`，以管理员本人身份发起，同样遵守租约） |
-| 停止录制、从录制中移除进程 | `401` | **允许**（按[录制批次](../../internal/server/recorder/orchestrator.go)的可见范围，限本产品 `SHARED` 或本人 `PRIVATE` 批次） | **允许** |
+| 停止录制、从录制中移除进程 | `401` | **允许**（按[录制批次](../../internal/server/recorder/orchestrator.go)的可见范围，限本产品 `SHARED` 或本人 `PRIVATE` 批次，变更他人共享录制时确认一次） | **允许** |
 | 查看 `SHARED` 录制素材及**本人的 `PRIVATE` 录制素材**；将本人 `PRIVATE` 素材发布为 `SHARED` 或删除本人 `PRIVATE` 素材 | `401` | **允许**（访问或删除他人 `PRIVATE` 素材返 `403`；删除公共 `SHARED` 素材返 `403`） | **允许**（全团队 `SHARED` 与所有用户的 `PRIVATE` 录制素材均可见与审计；可治理并删除无引用的素材） |
 | **跨 Agent 同构离线重放（含 CSG 多模式仿真策略 `PASSTHROUGH \| CLIENT_INJECT \| PUB_STUB \| MOCK_SERVER`）**：选用有权限的 `SHARED` 或本人 `PRIVATE` 素材，投递至空闲 `SHARED` 或本人 `PRIVATE` Agent 的同构挂载进程 | `401` | **允许**（支持投递至本人私有或空闲共享环境，架构进程/模块不匹配返 `400`，Agent 被占用或 `PUB_STUB` 冲突返 `409`，`CLIENT_INJECT` 目标在线且仅有 Mesh、没有 TCP 监听时返 `422`） | **允许**（具备跨公私域同构调度与故障恢复特权） |
 | **Proto 归属人工裁决 (`PUT /api/proto-files/:id/ownership`)** | `401` | **对应模块/子系统负责人允许裁决本人负责模块**；非负责人返 `403` | **允许** |
@@ -1889,7 +1889,7 @@ export interface DiscoveryProcessGroupDTO {
    - **去混池污染与严格匹配兜底**：`buildSuiteExecReq` 在存在 `ScopedEgressMocks` 时不再填充旧字段 `EgressMocks`，并透传 `StrictMockMatch`；`evaluateReplayItemForProduct` 对 `MUTATED` 用例命中 `SCOPED_SEQ_HIT`/`GLOBAL_FALLBACK_HIT` 写入 `mock_match_warnings`，并在 `strict_mock_match = true` 时执行服务端 Fail-Closed 强降级为 `MOCK_MISS`。
 3. **全栈 6 处 `item_status = 'ACTIVE'` 隔离与 D6 RBAC**：
    - 在 `ExecuteGoldenSuiteWithOptions`、`ExecuteGoldenSuiteSyncWithOptions`、`handlers/gate_handler.go:EvaluateGate`、`dashboard/overview.go`、`topology/catalog.go:aggregateCatalogGoldenCoverage` 及 `handlers/golden_suite_handler.go` 冗余 `ItemCount`（另透出 `draft_item_count`）全部强制过滤 `item_status = 'ACTIVE'`。
-   - 探索、预览、试跑与 `DRAFT` 草稿编辑对同产品认证用户开放（仍受 `RecordingSession`/`Agent` Anti-IDOR 与单机租约校验）；保存/修改 `ACTIVE`/`DISABLED` 或 `batch-status` 转正仅限套件 `ArchProcessID` 关联模块/子系统负责人（`topology.IsUserElementStakeholder`）或 `contract_admin`，越权返 `403` 并写 `P2` 审计。
+   - 探索和预览对同产品认证用户开放，试跑与个人草稿编辑限本人（仍受 `RecordingSession`/`Agent` Anti-IDOR 与单机租约校验）；维护生效集合及批量流转限套件 `ArchProcessID` 关联模块负责人、相关开发者、上级负责人（`topology.IsUserElementStakeholder`）或 `contract_admin`，越权返 `403` 并写 `P2` 审计。
 4. **双栏交互工坊 (`CaseMutationWorkbenchDrawer`)**：
    - 从 `/call-chains`（`INGRESS` 且 `is_replayable && !is_truncated`）与 `GoldenSuiteDetailDrawer` 接入「变异调试」「克隆并变异」「编辑变异」；采用 `@code/common` `Drawer`（`min(94vw, 1320px)`）左 55%/右 45% 分栏，左栏提供强约束类型控件（`BigInt` 64 位、枚举下拉、`oneof` 互斥、`map` 重复键拦截、`BYTES` Base64/UTF-8、`⚡` 边界芯片、Dirty Tracking 与表单/JSON 双视图）及 Tab 2「下游 Mock 覆写/合成」+ Tab 3「协议头只读」；右栏集成 `AgentEnvironmentSelect`、`AmbiguousTargetCandidatePicker`、四模 `CSGStrategy`、三色 Mock 状态条（红标 `MOCK_MISS` 一键跳 Tab 2 合成离线 Mock）与 `BASELINE_DIFF`/`ASSERTION_ONLY` 采纳门禁；Phase 3 扩展批量生成边界草稿、草稿试跑与批量转正工作流。
 
@@ -1904,7 +1904,7 @@ export interface DiscoveryProcessGroupDTO {
 2. **因果匹配推荐与调用链融合 (`internal/server/callgraph/`)**：
    - `event_match.go` 从 `RpcRecord.PayloadJSON` 递归抽取产出/消费关联值，打通三条链路：① `SuggestEventInjectionPlans` 与 `BuildReplayClosurePreview` 自动补全前置 `INGRESS` 并生成 `EventInjectionPlan` 快照清单；② `AttachEventsToCallChains` 在调用树列表为每条调用链挂载匹配的契约事件；③ `BuildCallChainSequenceWithOptions` 在时序泳道按时间偏移融合 `CONTRACT_EVENT` 步骤、叠加重放 `EventTrace` 消费态，并生成 `RPC(RSP) -> EVENT -> RPC(REQ)` 参数血缘边。
 3. **控制面事件注入鉴权与安全编排 (`internal/server/diff/event_injection.go`)**：
-   - `HydrateEventInjectionPlans` 强制核验 `event_record_id` 归属、topic 与载荷 SHA-256，防止客户端伪造载荷；`ValidateEventInjectionPlans` 校验 `Agent.event_channel_capability.inject_ready`、先验/运行期租户 UID 一致性（禁止跨 uid）、`SHARED` 环境逐任务授权或常设 `ContractEventInjectionGrant` 授权；`CheckStatefulSinglePacketGuard` 阻断缺计划的 `stateful=true` 单条盲放（`422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`）。
+   - 按[事件设计](./11-event-replay.md)核实同会话载荷、订阅进程、目标租户与通道。管理员一次配置端点，触发权限取自入口。
 4. **微前端全工作台交互闭环 (`frontend/src/`)**：
    - **独立事件解剖 & 通用台账**：`EventAnatomyDrawer` / `EventAnatomyContent`（展示字段分段、关联键 Hex 高亮与因果 RPC 跳转）与 `ContractEventTable`（含 Topic/方向筛选、对账横幅与解剖入口）。
    - **录制工作台**：`RecordingSessionTable` 展示 `captured_event_count` 徽标与 `SessionContractEventsDrawer`；`RecordingStartDrawer` 根据选中进程与绑定规则实时预告 `event_topics` 捕获白名单及 Agent `probe_ready` 状态。
@@ -1932,3 +1932,7 @@ export interface DiscoveryProcessGroupDTO {
 | 手工或 CI 执行 | 按目标版本与套件顺序校验，获取租约后复核身份和授权 | 端点歧义、授权撤销或绑定变更时停止执行 |
 
 [详细设计](11-event-replay.md) · [接口示例](../03-api/04-event-replay.md) · [回归台账](../04-tasks/04-event-replay.md)
+
+## 个人条目与共享操作
+
+套件状态保持 ACTIVE 或 ARCHIVED。条目草稿按创建人维护，涉及生效集合的单项及批量写入由管理员、对应模块负责人、相关开发者或上级负责人维护，不扩大服务认领范围。门禁查询用 EXISTS 限定生效条目，显式选择不回退。跨操作人录制变更按停止或移除分别审计原发起人、操作者、范围和结果。站内信失败不回滚操作。

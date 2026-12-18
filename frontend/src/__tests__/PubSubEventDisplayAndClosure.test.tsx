@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { renderToString } from 'react-dom/server';
+import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { EventReceipts } from '../pages/RecordingWorkbenchPage/EventReceipts';
 import { StaticRouter } from 'react-router-dom/server';
 import { EventAnatomyContent } from '../components/PacketAnatomyDrawer';
 import { SequenceSwimlaneCanvas } from '../pages/CallChainWorkbenchPage/SequenceSwimlaneCanvas';
 import { SinglePacketReplayContent } from '../pages/CallChainWorkbenchPage/SinglePacketReplayDrawer';
 import { EventChannelCard } from '../pages/DashboardWorkbenchPage/EventChannelCard';
+import { PolicyRow } from '../pages/AgentManagementPage/EventPoliciesModal';
 import { rollupEdges } from '../components/ArchCanvas/model/rollup';
 import { detectCycles } from '../components/ArchCanvas/model/metrics';
 import { resolveEdgeVisualStyle } from '../components/ArchCanvas/layout/layoutProcessor';
@@ -280,7 +281,7 @@ describe('PUB/SUB Contract Event Display & Closure Suite', () => {
             unattributed_events_7d: 2,
             inject_ready_agents: 1,
             probe_ready_agents: 1,
-            active_grants: 3,
+            enabled_policies: 3,
           }}
         />
       </StaticRouter>
@@ -311,5 +312,23 @@ describe('契约事件挂载回执', () => {
     expect(html).toContain('11, 12');
     expect(html).toContain('123');
     expect(html).not.toContain('普通 RPC');
+  });
+});
+
+describe('共享环境策略', () => {
+  it('展示端点、已核实的零 UID 和版本主题，只有管理员可以选择三档策略', () => {
+    const view = (canManage: boolean) => renderToStaticMarkup(
+      <PolicyRow row={{ csg_endpoint: 'test-a', bound_tenant_uid: 0, mode: 'MANUAL', topics: ['notify'] }}
+        canManage={canManage} saving={false} save={async () => undefined} />
+    );
+    const member = view(false);
+    expect(member).toContain('test-a');
+    expect(member).toContain('绑定 UID 0');
+    expect(member).toContain('notify');
+    expect(member).not.toContain('<select');
+    const admin = view(true);
+    expect(admin.match(/<option /g)).toHaveLength(3);
+    expect(admin).toContain('手工重放和 CI');
+    expect(admin).not.toContain('指纹');
   });
 });

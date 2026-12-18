@@ -84,6 +84,8 @@ type AgentServer struct {
 	pidUIDLookup        func(pid uint32) (uint32, string, error)
 	activeEventCli      eventChannelClient
 	activeAllowedTopics map[string]bool
+	activeEventPID      uint32
+	activeEventUID      uint32
 	cachedMQPorts       map[uint32]uint16
 	eventInjectReady    bool
 	eventCheckDetail    string
@@ -1052,14 +1054,14 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 			if req.ExpectedTenantUID != nil && *req.ExpectedTenantUID != u {
 				s.finishCSGSim(simCtrl, 0)
 				s.replayExec.CloseMockListener()
-				http.Error(w, fmt.Sprintf("Forbidden: cross-uid replay blocked (expected=%d, actual=%d)", *req.ExpectedTenantUID, u), http.StatusForbidden)
+				http.Error(w, fmt.Sprintf("Forbidden: cross-uid replay blocked (expected_tenant_uid=%d, actual=%d)", *req.ExpectedTenantUID, u), http.StatusForbidden)
 				return
 			}
 		}
 	}
 	// E1 fail-closed: 含契约事件注入计划时，目标 PID UID 必须可解析且与服务端下发 ExpectedTenantUID 严格一致
 	if len(req.EventInjectionPlans) > 0 {
-		if !hasUID {
+		if !hasUID || req.ExpectedTargetPID != 0 && req.ExpectedTargetPID != pid {
 			s.finishCSGSim(simCtrl, 0)
 			s.replayExec.CloseMockListener()
 			http.Error(w, fmt.Sprintf("Unprocessable Entity: target pid %d uid unavailable for event injection", pid), http.StatusUnprocessableEntity)
@@ -1086,12 +1088,18 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 	s.activeRefID = req.TaskID
 	s.activeCSGSim = simCtrl
 	s.activeDone = doneCh
-	if len(req.AllowedTopics) > 0 {
+	if len(req.EventInjectionPlans) > 0 && len(req.AllowedTopics) > 0 {
+		s.activeEventPID, s.activeEventUID = pid, resolvedUID
 		allowed := make(map[string]bool, len(req.AllowedTopics))
 		for _, t := range req.AllowedTopics {
 			trimmed := strings.TrimSpace(t)
 			if trimmed != "" {
-				allowed[trimmed] = true
+				for _, plan := range req.EventInjectionPlans {
+					if plan.Topic == trimmed {
+						allowed[trimmed] = true
+						break
+					}
+				}
 			}
 		}
 		s.activeAllowedTopics = allowed
@@ -1128,7 +1136,11 @@ func (s *AgentServer) handleExecuteReplay(w http.ResponseWriter, r *http.Request
 	}
 	if len(req.EventInjectionPlans) > 0 && s.replayExec != nil {
 		s.replayExec.SetEventInjector(func(injCtx context.Context, plan agentproto.EventInjectionPlan, payload []byte, attempt int) (uint64, uint32, error) {
-			return s.injectContractEventForTask(injCtx, resolvedUID, resolvedNetns, plan, payload)
+			actual, ns, err := s.resolvePIDUIDFn()(pid)
+			if err != nil || actual != resolvedUID {
+				return 0, actual, fmt.Errorf("目标 PID 或 UID 已改变，拒绝注入")
+			}
+			return s.injectContractEventForTask(injCtx, resolvedUID, ns, plan, payload)
 		})
 	} else if s.replayExec != nil {
 		s.replayExec.SetEventInjector(nil)

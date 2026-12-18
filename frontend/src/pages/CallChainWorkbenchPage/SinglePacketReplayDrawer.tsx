@@ -37,7 +37,6 @@ export interface SinglePacketReplayContentProps {
     csgAddr?: string,
     explicitDialAddr?: string,
     eventInjectionPlans?: EventInjectionPlan[],
-    authorizeSharedEventInjection?: boolean
   ) => Promise<void>;
   task?: ReplayTask | null;
   replayItem?: ReplayItem | null;
@@ -76,7 +75,6 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   const [loadingClosure, setLoadingClosure] = useState(false);
   const [includePrerequisites, setIncludePrerequisites] = useState(true);
   const [includeEventPlans, setIncludeEventPlans] = useState(true);
-  const [authorizeSharedEventInjection, setAuthorizeSharedEventInjection] = useState(false);
 
   // 加载下游 Mock 闭包与前置依赖链
   useEffect(() => {
@@ -216,15 +214,6 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   }, [record, suppliedEventBindings, closure]);
   const statefulBlindReplayBlocked = Boolean(
     matchedStatefulBinding && effectiveRecordIds.length <= 1 && selectedEventPlans.length === 0
-  );
-  const selectedTargetAgent = useMemo(
-    () => allAgents.find((a) => String(a.id) === String(selectedProcessObj?.agent_id)),
-    [allAgents, selectedProcessObj]
-  );
-  const sharedEventAuthMissing = Boolean(
-    selectedEventPlans.length > 0 &&
-      selectedTargetAgent?.scope === 'SHARED' &&
-      !authorizeSharedEventInjection
   );
 
   return (
@@ -432,19 +421,6 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                 )}
               </div>
             ))}
-            {includeEventPlans && selectedTargetAgent?.scope === 'SHARED' && (
-              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={authorizeSharedEventInjection}
-                  onChange={(e) => setAuthorizeSharedEventInjection(e.target.checked)}
-                  data-testid="checkbox-single-replay-shared-event-auth"
-                />
-                <span>
-                  已取得环境所有者或管理员授权向 <strong>SHARED</strong> 环境注入上述契约事件
-                </span>
-              </label>
-            )}
           </div>
         </div>
       )}
@@ -523,9 +499,9 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                 <button
                   type="button"
                   className="code-btn code-btn--primary"
-                  disabled={executing || !selectedProcessId || statefulBlindReplayBlocked || sharedEventAuthMissing}
+                  disabled={executing || !selectedProcessId || statefulBlindReplayBlocked}
                   onClick={() => {
-                    if (onExecute && selectedProcessId && !statefulBlindReplayBlocked && !sharedEventAuthMissing) {
+                    if (onExecute && selectedProcessId && !statefulBlindReplayBlocked) {
                       void onExecute(
                         selectedProcessId,
                         effectiveRecordIds,
@@ -533,7 +509,6 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                         effectiveCsgAddr.trim() || undefined,
                         undefined,
                         selectedEventPlans.length > 0 ? selectedEventPlans : undefined,
-                        selectedEventPlans.length > 0 ? authorizeSharedEventInjection : undefined
                       );
                     }
                   }}
@@ -676,7 +651,6 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
     csgAddrVal?: string,
     explicitDialAddrVal?: string,
     eventInjectionPlans?: EventInjectionPlan[],
-    authorizeSharedEventInjection?: boolean,
   ) => {
     if (!record) return;
 
@@ -698,7 +672,6 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
         ...(eventInjectionPlans && eventInjectionPlans.length > 0
           ? {
               event_injection_plans: eventInjectionPlans,
-              authorize_shared_event_injection: Boolean(authorizeSharedEventInjection),
             }
           : {}),
       });

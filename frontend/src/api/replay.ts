@@ -61,7 +61,6 @@ export async function createReplayTask(data: {
   explicit_dial_addr?: string;
   strict_dial_target?: boolean;
   event_injection_plans?: import('../types').EventInjectionPlan[];
-  authorize_shared_event_injection?: boolean;
   allow_stateful_blind?: boolean;
   stateful_blind_reason?: string;
   stateful_blind_item_ids?: number[];
@@ -78,7 +77,6 @@ export async function createReplayTask(data: {
     ...(data.explicit_dial_addr ? { explicit_dial_addr: data.explicit_dial_addr } : {}),
     ...(typeof data.strict_dial_target === 'boolean' ? { strict_dial_target: data.strict_dial_target } : {}),
     ...(data.event_injection_plans && data.event_injection_plans.length > 0 ? { event_injection_plans: data.event_injection_plans } : {}),
-    ...(data.authorize_shared_event_injection ? { authorize_shared_event_injection: true } : {}),
   };
   return apiRequestWithErrorPayload<ReplayTask>('/replay-tasks', {
     method: 'POST',

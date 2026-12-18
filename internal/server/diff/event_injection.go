@@ -45,62 +45,25 @@ func (e *EventInjectionValidationError) Error() string {
 
 // EventInjectionValidationInput 前置校验输入
 type EventInjectionValidationInput struct {
-	Records            []models.RpcRecord
-	MockActionIDs      map[uint64][]int32
-	TargetAgent        *models.Agent
-	AuthorizedForShare bool
-	ExpectedTenantUID  *uint32
-	ActualTenantUID    *uint32
-	AllowedBindings    []models.ContractEventBinding
-	Plans              []agentproto.EventInjectionPlan
+	Records         []models.RpcRecord
+	MockActionIDs   map[uint64][]int32
+	AllowedBindings []models.ContractEventBinding
+	Plans           []agentproto.EventInjectionPlan
 }
 
-// EventInjectionAuthMetadata 记录任务级事件注入授权元信息
 type EventInjectionAuthMetadata struct {
-	Mode       string `json:"mode"` // "PRIVATE" | "PER_TASK" | "STANDING_GRANT"
-	ApprovedBy uint   `json:"approved_by,omitempty"`
-	ApprovedAt string `json:"approved_at,omitempty"`
-	GrantID    uint64 `json:"grant_id,omitempty"`
+	Mode        string  `json:"mode"`
+	PolicyID    uint64  `json:"policy_id,omitempty"`
+	Endpoint    string  `json:"csg_endpoint"`
+	ExpectedUID *uint32 `json:"expected_tenant_uid"`
+	Fingerprint string  `json:"plan_fingerprint"`
+	CI          bool    `json:"ci"`
 }
 
-// ValidateEventInjectionPlans 校验因果前置、白名单绑定、Oneway 拒绝、actionId 一致性/改写(fail-closed)、SHARED 授权与单 uid 隔离 (ADR-42 D5/D6)
+// ValidateEventInjectionPlans 校验因果前置、白名单绑定、Oneway 拒绝、actionId 一致性/改写(fail-closed)。目标身份和通道由 authorizeEvents 核验。
 func ValidateEventInjectionPlans(in EventInjectionValidationInput) ([]agentproto.EventInjectionPlan, error) {
 	if len(in.Plans) == 0 {
 		return nil, nil
-	}
-
-	// E1: 当存在目标 Agent 时强制校验先验租户 UID 与运行期实际 UID 一致，禁止跳过校验
-	if in.TargetAgent != nil {
-		if in.ExpectedTenantUID == nil || in.ActualTenantUID == nil {
-			return nil, &EventInjectionValidationError{
-				HTTPStatus: http.StatusForbidden,
-				Code:       ErrCodeEventInjectionUIDMismatch,
-				Message:    "缺少目标进程先验或运行期租户 UID 指纹，拒绝执行契约事件注入",
-			}
-		}
-	}
-	if in.ExpectedTenantUID != nil && in.ActualTenantUID != nil && *in.ExpectedTenantUID != *in.ActualTenantUID {
-		return nil, &EventInjectionValidationError{
-			HTTPStatus: http.StatusForbidden,
-			Code:       ErrCodeEventInjectionUIDMismatch,
-			Message:    fmt.Sprintf("禁止跨 uid 注入契约事件 (expected=%d, actual=%d)", *in.ExpectedTenantUID, *in.ActualTenantUID),
-		}
-	}
-
-	if in.TargetAgent != nil && in.TargetAgent.Scope == models.ScopeShared && !in.AuthorizedForShare {
-		return nil, &EventInjectionValidationError{
-			HTTPStatus: http.StatusForbidden,
-			Code:       ErrCodeEventInjectionSharedForbidden,
-			Message:    "SHARED 测试环境默认禁用契约事件注入，需环境所有者或管理员显式授权或授予常设授权",
-		}
-	}
-
-	if in.TargetAgent != nil && !AgentEventChannelInjectReady(in.TargetAgent) {
-		return nil, &EventInjectionValidationError{
-			HTTPStatus: http.StatusUnprocessableEntity,
-			Code:       ErrCodeEventInjectionAgentNotReady,
-			Message:    "目标 Agent 事件通道 inject_ready=false 或未就绪，拒绝创建含事件注入计划的重放任务",
-		}
 	}
 
 	// E2: 构建当前版本有效的 contract_event_bindings 白名单索引
@@ -258,18 +221,6 @@ func isOnewayReplayRecord(rec models.RpcRecord) bool {
 	return false
 }
 
-// AgentEventChannelInjectReady 解析 Agent 的事件通道就绪声明并返回 inject_ready
-func AgentEventChannelInjectReady(agent *models.Agent) bool {
-	if agent == nil || len(agent.EventChannelCapability) == 0 {
-		return false
-	}
-	var capDoc agentproto.ContractEventCapability
-	if err := json.Unmarshal(agent.EventChannelCapability, &capDoc); err != nil {
-		return false
-	}
-	return capDoc.InjectReady
-}
-
 // ValidateMutationPatches 限制黄金用例 MutationPatch 仅作用于 REQ 与 MOCK_RSP
 func ValidateMutationPatches(patches []models.MutationPatch) error {
 	for _, p := range patches {
@@ -284,51 +235,8 @@ func ValidateMutationPatches(patches []models.MutationPatch) error {
 	return nil
 }
 
-// ResolveEventInjectionAuth 统一解析 PRIVATE、PER_TASK（单次显式授权）与 STANDING_GRANT（CI/常设授权）
-func ResolveEventInjectionAuth(
-	agent *models.Agent,
-	userID uint,
-	isAdmin bool,
-	explicitAuthorize bool,
-	grants []models.ContractEventInjectionGrant,
-	targetType string,
-	targetID string,
-	plans []agentproto.EventInjectionPlan,
-	now time.Time,
-) (*EventInjectionAuthMetadata, error) {
-	if agent == nil || agent.Scope != models.ScopeShared {
-		return &EventInjectionAuthMetadata{
-			Mode:       "PRIVATE",
-			ApprovedBy: userID,
-			ApprovedAt: now.UTC().Format(time.RFC3339),
-		}, nil
-	}
-	canExplicit := explicitAuthorize && (isAdmin || (agent.OwnerID != nil && *agent.OwnerID == userID))
-	if canExplicit {
-		return &EventInjectionAuthMetadata{
-			Mode:       "PER_TASK",
-			ApprovedBy: userID,
-			ApprovedAt: now.UTC().Format(time.RFC3339),
-		}, nil
-	}
-	fp := models.ComputeEventPlanFingerprint(plans)
-	if grant := models.MatchActiveEventInjectionGrant(grants, agent.ID, targetType, targetID, fp, now); grant != nil {
-		return &EventInjectionAuthMetadata{
-			Mode:       "STANDING_GRANT",
-			ApprovedBy: grant.AuthorizedBy,
-			ApprovedAt: grant.CreatedAt.UTC().Format(time.RFC3339),
-			GrantID:    grant.ID,
-		}, nil
-	}
-	return nil, &EventInjectionValidationError{
-		HTTPStatus: http.StatusForbidden,
-		Code:       ErrCodeEventInjectionSharedForbidden,
-		Message:    "SHARED 测试环境默认禁用契约事件注入，需管理员/所有者显式授权或配置未过期的常设授权",
-	}
-}
-
 // BuildGoldenSuiteEventPlans 从黄金套件条目自包含快照重构事件注入计划与条目因果序，免疫源事件分区过期
-func BuildGoldenSuiteEventPlans(items []models.GoldenSuiteItem) ([]models.RpcRecord, []agentproto.EventInjectionPlan) {
+func suiteEntries(items []models.GoldenSuiteItem) []models.RpcRecord {
 	records := make([]models.RpcRecord, 0, len(items))
 	for _, it := range items {
 		records = append(records, models.RpcRecord{
@@ -339,7 +247,11 @@ func BuildGoldenSuiteEventPlans(items []models.GoldenSuiteItem) ([]models.RpcRec
 		})
 
 	}
+	return records
+}
 
+func BuildGoldenSuiteEventPlans(items []models.GoldenSuiteItem) ([]models.RpcRecord, []agentproto.EventInjectionPlan) {
+	records := suiteEntries(items)
 	var plans []agentproto.EventInjectionPlan
 	for _, it := range items {
 		if len(it.EventInjectionSnapshots) == 0 {
@@ -358,20 +270,16 @@ func BuildGoldenSuiteEventPlans(items []models.GoldenSuiteItem) ([]models.RpcRec
 	return records, plans
 }
 
-func extractAllowedTopicsFromBindings(bindings []models.ContractEventBinding) []string {
-	seen := make(map[string]bool, len(bindings))
-	var out []string
-	for _, b := range bindings {
-		if !b.Enabled {
-			continue
-		}
-		t := strings.TrimSpace(b.Topic)
-		if t != "" && !seen[t] {
-			seen[t] = true
-			out = append(out, t)
+func planTopics(plans []agentproto.EventInjectionPlan) []string {
+	var topics []string
+	seen := map[string]bool{}
+	for _, p := range plans {
+		if !seen[p.Topic] {
+			seen[p.Topic] = true
+			topics = append(topics, p.Topic)
 		}
 	}
-	return out
+	return topics
 }
 
 // AssignServerIdempotencyKeys 服务端生成并覆写确定性幂等键前缀 (replay_task_id:item_id:event_record_id)
@@ -388,17 +296,6 @@ func AssignServerIdempotencyKeys(taskID uint64, plans []agentproto.EventInjectio
 		}
 		out[i].IdempotencyKey = fmt.Sprintf("%d:%d:%d", taskID, out[i].TargetRecordID, evID)
 	}
-	return out
-}
-
-func loadActiveEventInjectionGrants(ctx context.Context, db *gorm.DB, productID uint, agentID uint64) []models.ContractEventInjectionGrant {
-	if db == nil || agentID == 0 || !db.Migrator().HasTable(&models.ContractEventInjectionGrant{}) {
-		return nil
-	}
-	var out []models.ContractEventInjectionGrant
-	_ = db.WithContext(ctx).
-		Where("product_id = ? AND agent_id = ? AND revoked_at IS NULL", productID, agentID).
-		Find(&out).Error
 	return out
 }
 
@@ -471,6 +368,7 @@ func HydrateEventInjectionPlans(
 		}
 		out[i].PayloadSnapshot = append([]byte(nil), rec.PayloadBytes...)
 		out[i].Topic = rec.Topic
+		out[i].SourcePublisherArchID = rec.PublisherArchProcessID
 		out[i].SourceBindingIDs = nil
 		if rec.BindingID != nil {
 			out[i].SourceBindingIDs = []uint64{*rec.BindingID}

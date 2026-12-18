@@ -65,7 +65,7 @@ type ReplayTask struct {
 	ObservedEgressCalls datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"observed_egress_calls"` // []ObservedEgressCall
 	MockEvents          datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"mock_events"`
 	EventInjectionPlans datatypes.JSON    `gorm:"type:jsonb;not null;default:'[]'" json:"event_injection_plans"`
-	EventInjectionAuth  datatypes.JSON    `gorm:"type:jsonb;not null;default:'{}'" json:"event_injection_auth"`
+	EventInjectionAuth  datatypes.JSON    `gorm:"type:jsonb;not null;default:'{}'" json:"-"`
 	ErrorMessage        string            `gorm:"type:text" json:"error_message"`
 	StartedAt           *time.Time        `json:"started_at"`
 	FinishedAt          *time.Time        `json:"finished_at"`

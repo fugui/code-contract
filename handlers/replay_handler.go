@@ -13,6 +13,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/diff"
+	"code-contract/internal/server/hub"
 	"code-contract/internal/server/recorder"
 	"code-contract/models"
 
@@ -195,6 +196,11 @@ func CreateReplayTask(c *gin.Context) {
 	}
 
 	task, err := sched.CreateAndExecuteTask(c.Request.Context(), req, userID, isAdmin)
+	var leaseConflict *hub.LeaseConflictError
+	if errors.As(err, &leaseConflict) {
+		c.JSON(409, gin.H{"error": "目标环境已占用，请改选或重试"})
+		return
+	}
 	if err != nil {
 		var evErr *diff.EventInjectionValidationError
 		if errors.As(err, &evErr) {

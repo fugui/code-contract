@@ -644,6 +644,7 @@ func EvaluateGate(c *gin.Context) {
 			})
 		}
 
+		finalState.ErrorMessage = task.ErrorMessage
 		report := renderMarkdownReport("GATED_BREAKING_DIFF", &archProc, &agent, &suite, task, nil, failedItems, host)
 		finalState.GateStatus = models.CIGateStatusGatedBreakingDiff
 		finalState.HTTPStatus = http.StatusUnprocessableEntity
@@ -758,6 +759,9 @@ func renderMarkdownReport(
 		sb.WriteString(fmt.Sprintf("> 🔗 [点击直达 Code-Contract 调用链分析台排查根因](%s)\n", callChainURL))
 	}
 
+	if task.ErrorMessage != "" {
+		fmt.Fprintf(&sb, "\n[任务 #%d 执行明细](http://%s/contract/replay?task_id=%d)，RPC 断言通过 %d/%d。%s\n", task.ID, host, task.ID, task.PassedRequests, task.TotalRequests, task.ErrorMessage)
+	}
 	if task.VersionID > 0 {
 		fmt.Fprintf(&sb, "\n契约版本 #%d · 解码指纹 `%s`\n", task.VersionID, task.DecoderFingerprint)
 	}
