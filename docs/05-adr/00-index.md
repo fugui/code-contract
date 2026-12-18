@@ -76,4 +76,5 @@
 | [ADR-32](./32-five-lines-flywheel-ux-dual-gate-and-audit-traceability-adr.md) | 双门禁与审计追踪 | 关联 MR、破坏性变更和 CI 回归结果。 |
 | [ADR-40](./40-workbench.md) | 工作台与服务认领 | 六组菜单、任务视图、跨页定位与兼容。 |
 | [ADR-39](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) | 变异与派生黄金用例 | 严格编解码、断言、Mock 匹配和草稿隔离。 |
-| [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) | Pub/Sub 契约事件捕获、重放注入与全工作台展示 | `Accepted`。eBPF 捕获 `PUBSUB_ProduceDataOneWay` 契约事件，Agent 内嵌纯 Go 协议客户端按因果锚点注入 Broker（零 CGO / 零外部子进程），并打通事件解剖、录制对账、调用链泳道融合、拓扑只读叠加与重放闭环。 |
+| [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) | Pub/Sub 契约事件捕获、重放注入与全工作台展示 | `Accepted`。eBPF 捕获 `PUBSUB_ProduceDataOneWay` 契约事件，Agent 内嵌纯 Go 协议客户端按因果锚点注入 Broker（零 CGO / 零外部子进程），并打通事件解剖、录制对账、调用链泳道融合、拓扑只读叠加与重放闭环。订阅侧自动补挂、门禁补强与跨会话导入演进见 ADR-43。 |
+| [ADR-43](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md) | Pub/Sub 订阅侧感知补挂与重放门禁 | `Proposed`。基于 ADR-42 补齐有状态接口多条重放门禁（含兄弟 topic OR 语义与审计逃生口）、订阅侧反查同租户发布者自动补挂及受控跨会话事件导入；明确否决底层收帧+拦截 `TOPIC_SUB` 方案。 |
