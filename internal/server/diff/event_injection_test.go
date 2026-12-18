@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -567,5 +569,37 @@ func TestHydrateEventInjectionPlans_E3_S6_E6_WithIsolatedDB(t *testing.T) {
 	auditLogs := buildEventInjectionAuditLogs(db, 9001, user.ID, "PRIVATE", hydrated, nil, "DISPATCHED", http.StatusOK)
 	if len(auditLogs) != 1 || auditLogs[0].Username != "alice_reviewer" {
 		t.Fatalf("E6: expected real username alice_reviewer, got %+v", auditLogs)
+	}
+}
+
+func TestWalkActionIDFields_NestedSCQueueActionRepAndBounds(t *testing.T) {
+	raw := `{
+		"actionIds": {
+			"actionIds": [1000026, 1000027, 1000026, 12.5, 3000000000],
+			"ret": 0
+		},
+		"nested": {
+			"actionIds": [
+				{"actionId": 1000028},
+				{"action_ids": ["1000029", "invalid", "3000000001"]}
+			]
+		}
+	}`
+	var doc any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	seen := make(map[int32]bool)
+	var got []int32
+	walkActionIDFields(doc, func(id int32) {
+		if !seen[id] {
+			seen[id] = true
+			got = append(got, id)
+		}
+	})
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	want := []int32{1000026, 1000027, 1000028, 1000029}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("walkActionIDFields got %v, want %v", got, want)
 	}
 }

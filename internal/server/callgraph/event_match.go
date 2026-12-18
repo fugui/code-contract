@@ -74,7 +74,7 @@ func parseEventCorrelationAndJSON(ev *models.ContractEventRecord) (map[string]in
 func toInt32Safe(v interface{}) (int32, bool) {
 	switch val := v.(type) {
 	case float64:
-		if val >= math.MinInt32 && val <= math.MaxInt32 {
+		if math.Trunc(val) == val && val >= math.MinInt32 && val <= math.MaxInt32 {
 			return int32(val), true
 		}
 	case int64:
@@ -84,7 +84,9 @@ func toInt32Safe(v interface{}) (int32, bool) {
 	case int32:
 		return val, true
 	case int:
-		return int32(val), true
+		if val >= math.MinInt32 && val <= math.MaxInt32 {
+			return int32(val), true
+		}
 	case string:
 		if parsed, err := strconv.ParseInt(strings.TrimSpace(val), 10, 32); err == nil {
 			return int32(parsed), true
@@ -107,9 +109,10 @@ func extractCorrelationValuesFromJSON(raw []byte, extraField string) (reqVals []
 		return nil, nil
 	}
 	targetFields := map[string]bool{
-		"actionid":  true,
-		"action_id": true,
-		"actionids": true,
+		"actionid":   true,
+		"action_id":  true,
+		"actionids":  true,
+		"action_ids": true,
 	}
 	if ef := strings.ToLower(strings.TrimSpace(extraField)); ef != "" {
 		targetFields[ef] = true
@@ -122,14 +125,21 @@ func extractCorrelationValuesFromJSON(raw []byte, extraField string) (reqVals []
 			for k, v := range cur {
 				lk := strings.ToLower(strings.TrimSpace(k))
 				if targetFields[lk] {
-					switch arr := v.(type) {
+					switch val := v.(type) {
 					case []interface{}:
-						for _, elem := range arr {
-							if n, ok := toInt32Safe(elem); ok && n != 0 && !seen[n] {
-								seen[n] = true
-								*out = append(*out, n)
+						for _, elem := range val {
+							if n, ok := toInt32Safe(elem); ok {
+								if n != 0 && !seen[n] {
+									seen[n] = true
+									*out = append(*out, n)
+								}
+							} else {
+								walk(elem, out, seen)
 							}
 						}
+					case map[string]interface{}:
+						// 同名嵌套对象（如 {"actionIds": {"actionIds": [1000026]}}）继续下钻
+						walk(val, out, seen)
 					default:
 						if n, ok := toInt32Safe(v); ok && n != 0 && !seen[n] {
 							seen[n] = true

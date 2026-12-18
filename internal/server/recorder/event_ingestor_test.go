@@ -3,6 +3,7 @@ package recorder
 import (
 	"encoding/binary"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -108,9 +109,13 @@ func TestExtractSCQueueActionRepActionIDs(t *testing.T) {
 		`{"actionids":[1000110,1000111]}`,
 		`{"action_ids":["1000112",1000113]}`,
 		`{"actionId":1000114}`,
+		// 真实 SCQueueActionRep 同名嵌套对象 + 数组包对象 + 去重 + 非法小数/超 int32 边界过滤
+		`{"actionIds":{"actionIds":[1000026,1000110,12.5,3000000000],"ret":0}}`,
+		`{"actionIds":[{"actionId":1000027},{"action_ids":["1000028","9999999999"]}]}`,
 	}
 	got := ExtractActionIDsFromPayloads(payloads)
-	if len(got) != 5 {
-		t.Fatalf("expected 5 extracted actionIds, got %v", got)
+	want := []int32{1000026, 1000027, 1000028, 1000110, 1000111, 1000112, 1000113, 1000114}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected %v extracted actionIds, got %v", want, got)
 	}
 }

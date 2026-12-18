@@ -2,6 +2,7 @@ package callgraph
 
 import (
 	"encoding/binary"
+	"reflect"
 	"testing"
 	"time"
 
@@ -233,5 +234,28 @@ func TestCallgraphEventMatch_ClosureSuggestionTreeAndSequenceFusion(t *testing.T
 	}
 	if !foundLineage {
 		t.Fatalf("expected event:901 -> 351 lineage edge, got %+v", seq.ParameterLineages)
+	}
+}
+
+func TestExtractCorrelationValuesFromJSON_NestedActionIDs(t *testing.T) {
+	rawNested := []byte(`{
+		"req": {"action_ids": ["1000025", "0", "3000000000"]},
+		"rsp": {"actionIds": {"actionIds": [1000026, 1000027, 1000026, 0, 12.5, 3000000001], "ret": 0}}
+	}`)
+	reqVals, rspVals := extractCorrelationValuesFromJSON(rawNested, "")
+	if !reflect.DeepEqual(reqVals, []int32{1000025}) {
+		t.Fatalf("reqVals got %v, want [1000025]", reqVals)
+	}
+	if !reflect.DeepEqual(rspVals, []int32{1000026, 1000027}) {
+		t.Fatalf("rspVals got %v, want [1000026 1000027]", rspVals)
+	}
+
+	rawObjArray := []byte(`{"req":{},"rsp":{"actionIds":[{"actionId":1000028},{"action_ids":["1000029"]}]}}`)
+	reqVals2, rspVals2 := extractCorrelationValuesFromJSON(rawObjArray, "")
+	if len(reqVals2) != 0 {
+		t.Fatalf("reqVals2 got %v, want empty", reqVals2)
+	}
+	if !reflect.DeepEqual(rspVals2, []int32{1000028, 1000029}) {
+		t.Fatalf("rspVals2 got %v, want [1000028 1000029]", rspVals2)
 	}
 }

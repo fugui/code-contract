@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,13 +242,18 @@ func ExtractActionIDsFromPayloads(payloadJSONs []string) []int32 {
 			for k, v := range typed {
 				lk := strings.ToLower(strings.TrimSpace(k))
 				if lk == "actionids" || lk == "action_ids" || lk == "actionid" || lk == "action_id" {
-					switch arr := v.(type) {
+					switch val := v.(type) {
 					case []any:
-						for _, elem := range arr {
+						for _, elem := range val {
 							if id, ok := coerceInt32(elem); ok {
 								addID(id)
+							} else {
+								walk(elem)
 							}
 						}
+					case map[string]any:
+						// 同名嵌套对象（如 {"actionIds": {"actionIds": [1000026]}}）继续下钻
+						walk(val)
 					default:
 						if id, ok := coerceInt32(v); ok {
 							addID(id)
@@ -281,22 +287,31 @@ func ExtractActionIDsFromPayloads(payloadJSONs []string) []int32 {
 func coerceInt32(v any) (int32, bool) {
 	switch n := v.(type) {
 	case float64:
-		return int32(n), true
+		if math.Trunc(n) == n && n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), true
+		}
 	case int64:
-		return int32(n), true
+		if n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), true
+		}
 	case int32:
 		return n, true
 	case int:
-		return int32(n), true
+		if n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), true
+		}
 	case string:
 		parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 32)
 		if err != nil {
 			return 0, false
 		}
 		return int32(parsed), true
-	default:
-		return 0, false
+	case json.Number:
+		if parsed, err := n.Int64(); err == nil && parsed >= math.MinInt32 && parsed <= math.MaxInt32 {
+			return int32(parsed), true
+		}
 	}
+	return 0, false
 }
 
 // ReconcileActionIDLists 对比契约事件 PUB actionId 集合与 SCQueueActionRep actionId 集合

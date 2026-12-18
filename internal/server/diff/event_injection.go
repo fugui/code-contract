@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -553,7 +554,19 @@ func ExtractMockActionIDsByPrecondition(
 	if dec == nil || len(scopedMocks) == 0 {
 		return out
 	}
+	seenByRec := make(map[uint64]map[int32]bool)
 	for recID, rules := range scopedMocks {
+		seen := seenByRec[recID]
+		if seen == nil {
+			seen = make(map[int32]bool)
+			seenByRec[recID] = seen
+		}
+		add := func(id int32) {
+			if !seen[id] {
+				seen[id] = true
+				out[recID] = append(out[recID], id)
+			}
+		}
 		for _, rule := range rules {
 			parsedReq, err := crosrpc.ParsePacket(rule.ReqPacket)
 			if err != nil || parsedReq == nil || parsedReq.Req == nil {
@@ -571,38 +584,78 @@ func ExtractMockActionIDsByPrecondition(
 				if len(res.JSONBytes) == 0 {
 					continue
 				}
-				var doc map[string]any
+				var doc any
 				if json.Unmarshal(res.JSONBytes, &doc) != nil {
 					continue
 				}
-				for k, v := range doc {
-					lk := strings.ToLower(strings.TrimSpace(k))
-					if lk == "actionids" || lk == "action_ids" || lk == "actionid" || lk == "action_id" {
-						switch typed := v.(type) {
-						case []any:
-							for _, elem := range typed {
-								switch n := elem.(type) {
-								case float64:
-									out[recID] = append(out[recID], int32(n))
-								case string:
-									if id, pErr := strconv.ParseInt(strings.TrimSpace(n), 10, 32); pErr == nil {
-										out[recID] = append(out[recID], int32(id))
-									}
-								}
-							}
-						case float64:
-							out[recID] = append(out[recID], int32(typed))
-						case string:
-							if id, pErr := strconv.ParseInt(strings.TrimSpace(typed), 10, 32); pErr == nil {
-								out[recID] = append(out[recID], int32(id))
-							}
-						}
-					}
-				}
+				// 真实 SCQueueActionRep 解码形如 {"actionIds": {"actionIds": [1000026], ...}}（嵌套对象），
+				// 必须递归下钻且不在外层同名 key 处截断，并兼容数组包对象。
+				walkActionIDFields(doc, add)
 			}
 		}
 	}
 	return out
+}
+
+func walkActionIDFields(node any, add func(int32)) {
+	switch typed := node.(type) {
+	case map[string]any:
+		for k, v := range typed {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "actionids" || lk == "action_ids" || lk == "actionid" || lk == "action_id" {
+				switch val := v.(type) {
+				case []any:
+					for _, elem := range val {
+						if id, ok := coerceActionIDInt32(elem); ok {
+							add(id)
+						} else {
+							walkActionIDFields(elem, add)
+						}
+					}
+				case map[string]any:
+					walkActionIDFields(val, add)
+				default:
+					if id, ok := coerceActionIDInt32(v); ok {
+						add(id)
+					}
+				}
+			} else {
+				walkActionIDFields(v, add)
+			}
+		}
+	case []any:
+		for _, elem := range typed {
+			walkActionIDFields(elem, add)
+		}
+	}
+}
+
+func coerceActionIDInt32(v any) (int32, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.Trunc(n) == n && n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), true
+		}
+	case int64:
+		if n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), true
+		}
+	case int32:
+		return n, true
+	case int:
+		if n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), true
+		}
+	case string:
+		if id, err := strconv.ParseInt(strings.TrimSpace(n), 10, 32); err == nil {
+			return int32(id), true
+		}
+	case json.Number:
+		if id, err := n.Int64(); err == nil && id >= math.MinInt32 && id <= math.MaxInt32 {
+			return int32(id), true
+		}
+	}
+	return 0, false
 }
 
 func resolveAuditUsername(db *gorm.DB, actorID uint) string {
