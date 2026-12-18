@@ -9,8 +9,9 @@ export interface DebugSessionContextBarProps {
   onToggleLiveStream: () => void;
   isPaused: boolean;
   onTogglePause: () => void;
-  viewMode?: 'tree' | 'flat';
-  onChangeViewMode?: (mode: 'tree' | 'flat') => void;
+  viewMode?: 'tree' | 'flat' | 'events';
+  onChangeViewMode?: (mode: 'tree' | 'flat' | 'events') => void;
+  sessionEventCount?: number;
   onToggleExpandAll?: (expand: boolean) => void;
   hideNoise?: boolean;
   hiddenNoiseCount?: number;
@@ -27,6 +28,7 @@ export const DebugSessionContextBar: React.FC<DebugSessionContextBarProps> = ({
   onTogglePause,
   viewMode = 'tree',
   onChangeViewMode,
+  sessionEventCount = 0,
   onToggleExpandAll,
   hideNoise = true,
   hiddenNoiseCount = 0,
@@ -133,6 +135,24 @@ export const DebugSessionContextBar: React.FC<DebugSessionContextBarProps> = ({
                 }}
               >
                 📋 原始时序平铺
+              </button>
+              <button
+                type="button"
+                data-testid="switch-view-events"
+                onClick={() => onChangeViewMode('events')}
+                style={{
+                  padding: '3px 10px',
+                  fontSize: '12px',
+                  borderRadius: '4px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  backgroundColor: viewMode === 'events' ? 'var(--color-bg-primary, #ffffff)' : 'transparent',
+                  color: viewMode === 'events' ? 'var(--color-primary, #3b82f6)' : 'var(--color-text-secondary, #64748b)',
+                  fontWeight: viewMode === 'events' ? 600 : 400,
+                  boxShadow: viewMode === 'events' ? '0 1px 2px rgba(0,0,0,0.05)' : 'none',
+                }}
+              >
+                {`⚡ 契约事件${sessionEventCount > 0 ? ` (${sessionEventCount})` : ''}`}
               </button>
             </div>
           )}

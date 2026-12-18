@@ -9,4 +9,5 @@ export * from './SessionHeadDetailCard';
 export * from './ExtendHeadTraceCard';
 export * from './PayloadJsonHexSplitView';
 export * from './PacketAnatomyDrawer';
+export * from './EventAnatomyDrawer';
 export { default } from './PacketAnatomyDrawer';

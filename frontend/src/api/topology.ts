@@ -1,5 +1,8 @@
 import { apiRequest } from './client';
-import type { SchemaImportsResponseDTO } from '../types/topology_graph';
+import type {
+  PubSubTopologyEdgesResponseDTO,
+  SchemaImportsResponseDTO,
+} from '../types/topology_graph';
 
 export function getTopologySchemaImports(params?: {
   subsystem_id?: number;
@@ -14,4 +17,8 @@ export function getTopologySchemaImports(params?: {
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return apiRequest<SchemaImportsResponseDTO>(`/topology/schema-imports${suffix}`);
+}
+
+export function getTopologyPubSubEvents(): Promise<PubSubTopologyEdgesResponseDTO> {
+  return apiRequest<PubSubTopologyEdgesResponseDTO>('/topology/pubsub-events');
 }

@@ -81,7 +81,8 @@ export type EdgeKind =
   | 'EXTERNAL_UNREGISTERED'
   | 'UNDEPLOYED'
   | 'REALIZATION'
-  | 'SCHEMA_IMPORT';
+  | 'SCHEMA_IMPORT'
+  | 'PUBSUB_EVENT';
 
 export interface GraphEdge {
   id: string;
@@ -122,6 +123,28 @@ export interface SchemaImportsResponseDTO {
     edge_count: number;
     file_count: number;
   };
+}
+
+export interface PubSubTopologyEdgeDTO {
+  binding_id: number;
+  topic: string;
+  payload_schema: string;
+  correlation_field: string;
+  entry_service_name?: string;
+  entry_operation?: string;
+  stateful: boolean;
+  publisher_process_id?: number;
+  publisher_process_name?: string;
+  subscriber_process_id?: number;
+  subscriber_process_name?: string;
+  publisher_module_ids?: number[];
+  subscriber_module_ids?: number[];
+  observed_event_count: number;
+}
+
+export interface PubSubTopologyEdgesResponseDTO {
+  product_id: number;
+  edges: PubSubTopologyEdgeDTO[];
 }
 
 export interface TopologyGraphDTO {

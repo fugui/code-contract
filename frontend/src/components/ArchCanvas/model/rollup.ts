@@ -130,12 +130,15 @@ export function aggregateRollup(
       const tIdx = nodeIdxMap.get(tRep)!;
       const isRealization = edge.kind === 'REALIZATION';
       const isSchemaImport = edge.kind === 'SCHEMA_IMPORT';
-      const isNonRpcLayer = isRealization || isSchemaImport;
+      const isPubSubEvent = edge.kind === 'PUBSUB_EVENT';
+      const isNonRpcLayer = isRealization || isSchemaImport || isPubSubEvent;
       const basePairNum = sIdx * 65536 + tIdx;
       const rollupKeyNum = isRealization
         ? -basePairNum
         : isSchemaImport
         ? -(basePairNum + 1_000_000_000)
+        : isPubSubEvent
+        ? -(basePairNum + 2_000_000_000)
         : basePairNum;
       const status = isNonRpcLayer ? undefined : edgeStatusMap?.get(edge.id);
       const calls = isNonRpcLayer ? 0 : edgeCallCountMap?.get(edge.id) || 0;
@@ -149,7 +152,7 @@ export function aggregateRollup(
         }
         rollupServiceSetMap.set(rollupKeyNum, svcSet);
         rollupEdgeMap.set(rollupKeyNum, {
-          id: `rollup_${isRealization ? 'realization_' : isSchemaImport ? 'schema_import_' : ''}${sRep}_${tRep}`,
+          id: `rollup_${isRealization ? 'realization_' : isSchemaImport ? 'schema_import_' : isPubSubEvent ? 'pubsub_event_' : ''}${sRep}_${tRep}`,
           source: sRep,
           target: tRep,
           kind: edge.kind,

@@ -134,8 +134,8 @@ func BuildCallChainSequenceWithOptions(
 
 	// 5. 加载可选的重放任务结果覆盖
 	replayItemMap := make(map[uint64]*models.ReplayItem)
+	var replayItems []models.ReplayItem
 	if replayTaskID > 0 {
-		var replayItems []models.ReplayItem
 		if err := db.Where("task_id = ?", replayTaskID).Find(&replayItems).Error; err == nil {
 			for i := range replayItems {
 				if replayItems[i].RecordID != nil {
@@ -148,7 +148,7 @@ func BuildCallChainSequenceWithOptions(
 	// 6. 生成泳道步骤
 	var steps []SequenceStepDTO
 	stepIdx := 1
-	rootStartNs, _ := computeTimeSpan(&rootGroup.Root, recMap)
+	rootStartNs, rootEndNs := computeTimeSpan(&rootGroup.Root, recMap)
 
 	var walkTree func(n *CallChainNodeDTO, parentParticipant string)
 	walkTree = func(n *CallChainNodeDTO, parentParticipant string) {
@@ -247,9 +247,33 @@ func BuildCallChainSequenceWithOptions(
 
 	walkTree(&rootGroup.Root, callerKey)
 
+	// 6.5 融合契约事件异步步骤与参数血缘 (ADR-42)
+	eventSteps, eventLineages := buildSequenceEventStepsAndLineages(
+		db,
+		&session,
+		sessionID,
+		treeRecords,
+		rootStartNs,
+		rootEndNs,
+		participantsMap,
+		replayItems,
+	)
+	if len(eventSteps) > 0 {
+		steps = append(steps, eventSteps...)
+		sort.SliceStable(steps, func(i, j int) bool {
+			return steps[i].OffsetUs < steps[j].OffsetUs
+		})
+		for i := range steps {
+			steps[i].StepIndex = i + 1
+		}
+	}
+
 	// 7. 构建每步唯一的规范记录列表并计算血缘边与实体链
 	stepRecords := extractSequenceStepRecords(steps, recMap)
 	lineages := ExtractParameterLineage(stepRecords)
+	if len(eventLineages) > 0 {
+		lineages = append(lineages, eventLineages...)
+	}
 	entityChains := BuildEntityChains(treeRecords)
 
 	// 过滤幽灵参与者并按调用拓扑尽量从左到右排序
@@ -270,6 +294,7 @@ func BuildCallChainSequenceWithOptions(
 		TraceID:              rootGroup.TraceID,
 		TotalDurationUs:      rootGroup.TotalDurationUs,
 		HiddenNoiseStepCount: hiddenNoiseSteps,
+		EventStepCount:       len(eventSteps),
 		Participants:         participants,
 		Steps:                steps,
 		ParameterLineages:    lineages,

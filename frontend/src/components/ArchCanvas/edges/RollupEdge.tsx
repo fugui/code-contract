@@ -95,6 +95,10 @@ export const RollupEdge: React.FC<EdgeProps<ArchCanvasEdge>> = ({
     ? `+${foldedPeerCount} 个节点`
     : data?.kind === 'SCHEMA_IMPORT'
     ? `引用 · ${contractCount} 文件`
+    : data?.kind === 'PUBSUB_EVENT'
+    ? contractCount === 1 && data?.services?.[0]?.service_name
+      ? `⚡ ${data.services[0].service_name}`
+      : `⚡ 事件 · ${contractCount} Topic`
     : data?.totalCalls && data.totalCalls > 0
     ? `∑ ${data.totalCalls.toLocaleString()}`
     : data?.kind === 'HYBRID_PROCESS'

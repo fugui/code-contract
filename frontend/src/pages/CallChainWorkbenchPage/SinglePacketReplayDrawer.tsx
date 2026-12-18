@@ -10,6 +10,7 @@ import {
   extractAmbiguousTargetPayload,
   type AmbiguousTargetErrorPayload,
   type ContractEventBinding,
+  type EventInjectionPlan,
   type RpcRecordSummary,
   type Process,
   type Agent,
@@ -22,6 +23,7 @@ import {
   HeaderAssertionCard,
   ProtoFieldDiffTable,
   MockHitMissTimeline,
+  EventTraceTimeline,
 } from '../ReplayWorkbenchPage/ReplayReportDrawer';
 
 export interface SinglePacketReplayContentProps {
@@ -34,7 +36,9 @@ export interface SinglePacketReplayContentProps {
     recordIds: string[],
     csgStrategy: CSGReplayStrategy,
     csgAddr?: string,
-    explicitDialAddr?: string
+    explicitDialAddr?: string,
+    eventInjectionPlans?: EventInjectionPlan[],
+    authorizeSharedEventInjection?: boolean
   ) => Promise<void>;
   task?: ReplayTask | null;
   replayItem?: ReplayItem | null;
@@ -72,6 +76,8 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   const [closure, setClosure] = useState<ReplayClosurePreviewDTO | null>(null);
   const [loadingClosure, setLoadingClosure] = useState(false);
   const [includePrerequisites, setIncludePrerequisites] = useState(true);
+  const [includeEventPlans, setIncludeEventPlans] = useState(true);
+  const [authorizeSharedEventInjection, setAuthorizeSharedEventInjection] = useState(false);
   const [loadedEventBindings, setLoadedEventBindings] = useState<ContractEventBinding[]>([]);
 
   useEffect(() => {
@@ -204,6 +210,12 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
       ? (closure.recommended_record_ids || [record.id])
       : [record.id];
 
+  const hasClosureEventPlans = Boolean(
+    closure?.event_injection_plans && closure.event_injection_plans.length > 0
+  );
+  const selectedEventPlans =
+    hasClosureEventPlans && includeEventPlans ? (closure?.event_injection_plans || []) : [];
+
   const effectiveEventBindings = suppliedEventBindings ?? loadedEventBindings;
   const matchedStatefulBinding = useMemo(() => {
     if (!record) return null;
@@ -220,7 +232,18 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
       }) || null
     );
   }, [record, effectiveEventBindings]);
-  const statefulBlindReplayBlocked = Boolean(matchedStatefulBinding && effectiveRecordIds.length <= 1);
+  const statefulBlindReplayBlocked = Boolean(
+    matchedStatefulBinding && effectiveRecordIds.length <= 1 && selectedEventPlans.length === 0
+  );
+  const selectedTargetAgent = useMemo(
+    () => allAgents.find((a) => String(a.id) === String(selectedProcessObj?.agent_id)),
+    [allAgents, selectedProcessObj]
+  );
+  const sharedEventAuthMissing = Boolean(
+    selectedEventPlans.length > 0 &&
+      selectedTargetAgent?.scope === 'SHARED' &&
+      !authorizeSharedEventInjection
+  );
 
   return (
     <div className="code-single-replay-drawer code-p-md" data-testid="single-packet-replay-drawer">
@@ -393,6 +416,56 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
         </div>
       )}
 
+      {hasClosureEventPlans && (
+        <div
+          className="code-anatomy-card code-mt-md"
+          data-testid="single-replay-event-plans-card"
+        >
+          <div className="code-anatomy-card__header">
+            <span className="code-anatomy-card__title">
+              {`⚡ 关联契约事件注入计划 (${closure?.event_injection_plans?.length || 0} 条)`}
+            </span>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={includeEventPlans}
+                onChange={(e) => setIncludeEventPlans(e.target.checked)}
+                data-testid="checkbox-include-event-plans"
+              />
+              <span>随闭包容纳事件注入</span>
+            </label>
+          </div>
+          <div className="code-anatomy-card__body" style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+            {(closure?.event_injection_plans || []).map((plan, idx) => (
+              <div key={`${plan.topic}-${idx}`} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <strong className="code-font-mono">{plan.topic}</strong>
+                <span className="code-color-muted">
+                  {`前置 #${plan.precondition_item_id} → 目标 #${plan.target_record_id}`}
+                </span>
+                {plan.correlation_field && (
+                  <span className="code-badge code-badge--info code-font-mono">
+                    {`${plan.correlation_field} @ +${plan.correlation_offset}`}
+                  </span>
+                )}
+              </div>
+            ))}
+            {includeEventPlans && selectedTargetAgent?.scope === 'SHARED' && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={authorizeSharedEventInjection}
+                  onChange={(e) => setAuthorizeSharedEventInjection(e.target.checked)}
+                  data-testid="checkbox-single-replay-shared-event-auth"
+                />
+                <span>
+                  已取得环境所有者或管理员授权向 <strong>SHARED</strong> 环境注入上述契约事件
+                </span>
+              </label>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 目标进程选择与注入触发器 */}
       <div className="code-anatomy-card code-mt-md">
         <div className="code-anatomy-card__header">
@@ -467,10 +540,18 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                 <button
                   type="button"
                   className="code-btn code-btn--primary"
-                  disabled={executing || !selectedProcessId || statefulBlindReplayBlocked}
+                  disabled={executing || !selectedProcessId || statefulBlindReplayBlocked || sharedEventAuthMissing}
                   onClick={() => {
-                    if (onExecute && selectedProcessId && !statefulBlindReplayBlocked) {
-                      void onExecute(selectedProcessId, effectiveRecordIds, csgStrategy, effectiveCsgAddr.trim() || undefined);
+                    if (onExecute && selectedProcessId && !statefulBlindReplayBlocked && !sharedEventAuthMissing) {
+                      void onExecute(
+                        selectedProcessId,
+                        effectiveRecordIds,
+                        csgStrategy,
+                        effectiveCsgAddr.trim() || undefined,
+                        undefined,
+                        selectedEventPlans.length > 0 ? selectedEventPlans : undefined,
+                        selectedEventPlans.length > 0 ? authorizeSharedEventInjection : undefined
+                      );
                     }
                   }}
                   data-testid="btn-execute-single-replay"
@@ -554,6 +635,10 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
           <div className="code-mt-sm">
             <MockHitMissTimeline itemMockTrace={replayItem.mock_trace} mockEvents={task?.mock_events} />
           </div>
+
+          <div className="code-mt-sm">
+            <EventTraceTimeline traces={replayItem.event_trace} />
+          </div>
         </div>
       ) : task ? (
         <div className="code-alert-banner code-alert-banner--info code-mt-md" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -607,6 +692,8 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
     selectedStrategy: CSGReplayStrategy,
     csgAddrVal?: string,
     explicitDialAddrVal?: string,
+    eventInjectionPlans?: EventInjectionPlan[],
+    authorizeSharedEventInjection?: boolean,
   ) => {
     if (!record) return;
 
@@ -625,6 +712,12 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
         csg_strategy: selectedStrategy,
         csg_addr: csgAddrVal,
         ...(explicitDialAddrVal ? { explicit_dial_addr: explicitDialAddrVal } : {}),
+        ...(eventInjectionPlans && eventInjectionPlans.length > 0
+          ? {
+              event_injection_plans: eventInjectionPlans,
+              authorize_shared_event_injection: Boolean(authorizeSharedEventInjection),
+            }
+          : {}),
       });
       setTask(created);
 

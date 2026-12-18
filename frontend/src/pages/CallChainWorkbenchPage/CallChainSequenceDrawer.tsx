@@ -2,12 +2,14 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Drawer } from '@code/common';
 import type {
   CallChainSequenceDTO,
+  ContractEventAnatomyDTO,
   SequenceStepDTO,
   PacketAnatomyDrawerDTO,
 } from '../../types';
 import { getCallChainSequence, getRpcRecordAnatomy, redecodeRpcRecord } from '../../api/recording';
+import { getContractEventAnatomy } from '../../api/contract_event';
 import { SequenceSwimlaneCanvas } from './SequenceSwimlaneCanvas';
-import { PacketAnatomyContent } from '../../components/PacketAnatomyDrawer/PacketAnatomyDrawer';
+import { PacketAnatomyContent, EventAnatomyContent } from '../../components/PacketAnatomyDrawer';
 import './CallChainWorkbenchPage.css';
 
 export interface CallChainSequenceDrawerProps {
@@ -52,6 +54,7 @@ export const CallChainSequenceDrawer: React.FC<CallChainSequenceDrawerProps> = (
   // 下方报文解剖状态
   const [anatomyLoading, setAnatomyLoading] = useState(false);
   const [anatomyData, setAnatomyData] = useState<PacketAnatomyDrawerDTO | null>(null);
+  const [eventAnatomyData, setEventAnatomyData] = useState<ContractEventAnatomyDTO | null>(null);
 
   useEffect(() => {
     setAnatomyOpen(false);
@@ -90,20 +93,39 @@ export const CallChainSequenceDrawer: React.FC<CallChainSequenceDrawerProps> = (
     };
   }, [open, sessionId, rootRecordId, replayTaskId, localHideNoise, excludeServices]);
 
-  // 仅在解剖面板展开且已选步骤时加载四段解剖
+  // 仅在解剖面板展开且已选步骤时加载四段解剖或契约事件解剖
   useEffect(() => {
     if (!anatomyOpen || !selectedStep) {
       setAnatomyData(null);
+      setEventAnatomyData(null);
       return;
-    }
-
-    let targetRecordId = selectedStep.record.id;
-    if (stitchPerspective === 'INGRESS' && selectedStep.stitched_ingress_record) {
-      targetRecordId = selectedStep.stitched_ingress_record.id;
     }
 
     let isMounted = true;
     setAnatomyLoading(true);
+
+    if (selectedStep.step_kind === 'CONTRACT_EVENT' && selectedStep.event?.id) {
+      setAnatomyData(null);
+      getContractEventAnatomy(selectedStep.event.id, sessionId)
+        .then((dto) => {
+          if (isMounted) setEventAnatomyData(dto);
+        })
+        .catch(() => {
+          if (isMounted) setEventAnatomyData(null);
+        })
+        .finally(() => {
+          if (isMounted) setAnatomyLoading(false);
+        });
+      return () => {
+        isMounted = false;
+      };
+    }
+
+    setEventAnatomyData(null);
+    let targetRecordId = selectedStep.record.id;
+    if (stitchPerspective === 'INGRESS' && selectedStep.stitched_ingress_record) {
+      targetRecordId = selectedStep.stitched_ingress_record.id;
+    }
 
     getRpcRecordAnatomy(targetRecordId, sessionId)
       .then((dto) => {
@@ -301,8 +323,10 @@ export const CallChainSequenceDrawer: React.FC<CallChainSequenceDrawerProps> = (
 
                       {anatomyLoading ? (
                         <div className="code-sequence-state-box">
-                          正在解析当前交互步骤的报文四段解剖...
+                          正在解析当前交互步骤的报文解剖...
                         </div>
+                      ) : eventAnatomyData ? (
+                        <EventAnatomyContent data={eventAnatomyData} />
                       ) : anatomyData ? (
                         <PacketAnatomyContent
                           data={anatomyData}

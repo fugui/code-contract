@@ -255,6 +255,9 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			"PATCH /api/golden-suites/:id/items/batch-status",
 			"GET /api/recording-sessions/:id/contract-events",
 			"GET /api/recording-sessions/:id/contract-events/reconcile",
+			"GET /api/recording-sessions/:id/event-injection-plans/suggest",
+			"GET /api/contract-events/:id/anatomy",
+			"GET /api/topology/pubsub-events",
 			"GET /api/agents/:id/event-channel/status",
 		} {
 			if !registered[want] {
@@ -298,6 +301,9 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 			{http.MethodPatch, "/api/golden-suites/1/items/batch-status"},
 			{http.MethodGet, "/api/recording-sessions/1/contract-events"},
 			{http.MethodGet, "/api/recording-sessions/1/contract-events/reconcile"},
+			{http.MethodGet, "/api/recording-sessions/1/event-injection-plans/suggest"},
+			{http.MethodGet, "/api/contract-events/1/anatomy"},
+			{http.MethodGet, "/api/topology/pubsub-events"},
 			{http.MethodGet, "/api/agents/1/event-channel/status"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)

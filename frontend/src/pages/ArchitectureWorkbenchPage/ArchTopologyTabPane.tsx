@@ -7,7 +7,7 @@ import { useProductContext } from '../../context/ProductContext';
 import * as archApi from '../../api/arch';
 import * as recordingApi from '../../api/recording';
 import * as topologyApi from '../../api/topology';
-import type { SchemaImportEdgeDTO } from '../../types/topology_graph';
+import type { PubSubTopologyEdgeDTO, SchemaImportEdgeDTO } from '../../types/topology_graph';
 import * as agentApi from '../../api/agent';
 import type { Agent } from '../../types';
 import {
@@ -340,6 +340,8 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
   const [showRealization, setShowRealization] = useState<boolean>(initialUrlState.showRealization);
   const [showSchemaImports, setShowSchemaImports] = useState<boolean>(false);
   const [schemaImportEdges, setSchemaImportEdges] = useState<SchemaImportEdgeDTO[]>([]);
+  const [showPubSubEvents, setShowPubSubEvents] = useState<boolean>(false);
+  const [pubSubEdges, setPubSubEdges] = useState<PubSubTopologyEdgeDTO[]>([]);
   const [contractMode, setContractMode] = useState<'AGG' | 'EXPAND'>(initialUrlState.contractMode);
   const [expandedHubNodeIds, setExpandedHubNodeIds] = useState<Set<string>>(new Set());
 
@@ -1246,34 +1248,113 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
     }
   }, [view, showSchemaImports, loadSchemaImports, activeProductId]);
 
+  useEffect(() => {
+    if (!showPubSubEvents || typeof topologyApi.getTopologyPubSubEvents !== 'function') {
+      setPubSubEdges([]);
+      return;
+    }
+    let active = true;
+    void topologyApi
+      .getTopologyPubSubEvents()
+      .then((res) => {
+        if (active) setPubSubEdges(res?.edges || []);
+      })
+      .catch(() => {
+        if (active) setPubSubEdges([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [showPubSubEvents, activeProductId]);
+
   const combinedEdges = useMemo<GraphEdge[]>(() => {
     const base = graphData?.edges ?? [];
-    if (view !== 'LOGICAL' || !showSchemaImports || schemaImportEdges.length === 0) {
-      return base;
-    }
     const nodeIds = new Set((graphData?.nodes ?? []).map((n) => n.id));
     const extra: GraphEdge[] = [];
-    for (const se of schemaImportEdges) {
-      const sourceNodeId = `mod_${se.source_module_id}`;
-      const targetNodeId = `mod_${se.target_module_id}`;
-      if (!nodeIds.has(sourceNodeId) || !nodeIds.has(targetNodeId)) {
-        continue;
+
+    if (view === 'LOGICAL' && showSchemaImports && schemaImportEdges.length > 0) {
+      for (const se of schemaImportEdges) {
+        const sourceNodeId = `mod_${se.source_module_id}`;
+        const targetNodeId = `mod_${se.target_module_id}`;
+        if (!nodeIds.has(sourceNodeId) || !nodeIds.has(targetNodeId)) {
+          continue;
+        }
+        extra.push({
+          id: `schema_import_${se.source_module_id}_${se.target_module_id}`,
+          kind: 'SCHEMA_IMPORT',
+          source_node_id: sourceNodeId,
+          target_node_id: targetNodeId,
+          src_module_id: se.source_module_id,
+          dst_module_id: se.target_module_id,
+          services: se.import_paths.map((p) => ({
+            service_name: p,
+            description: `Proto 模型引用 (${se.file_count} 文件)`,
+          })),
+        });
       }
-      extra.push({
-        id: `schema_import_${se.source_module_id}_${se.target_module_id}`,
-        kind: 'SCHEMA_IMPORT',
-        source_node_id: sourceNodeId,
-        target_node_id: targetNodeId,
-        src_module_id: se.source_module_id,
-        dst_module_id: se.target_module_id,
-        services: se.import_paths.map((p) => ({
-          service_name: p,
-          description: `Proto 模型引用 (${se.file_count} 文件)`,
-        })),
-      });
     }
-    return [...base, ...extra];
-  }, [graphData?.edges, graphData?.nodes, view, showSchemaImports, schemaImportEdges]);
+
+    if (showPubSubEvents && pubSubEdges.length > 0) {
+      for (const pe of pubSubEdges) {
+        const desc = `${pe.payload_schema || 'Event'} (${pe.correlation_field}) · 已捕获 ${pe.observed_event_count} 条`;
+        if (view === 'PHYSICAL') {
+          if (!pe.publisher_process_id || !pe.subscriber_process_id) continue;
+          const sourceNodeId = `proc_${pe.publisher_process_id}`;
+          const targetNodeId = `proc_${pe.subscriber_process_id}`;
+          if (!nodeIds.has(sourceNodeId) || !nodeIds.has(targetNodeId)) continue;
+          extra.push({
+            id: `pubsub_event_proc_${pe.binding_id}_${pe.publisher_process_id}_${pe.subscriber_process_id}`,
+            kind: 'PUBSUB_EVENT',
+            source_node_id: sourceNodeId,
+            target_node_id: targetNodeId,
+            src_process_id: pe.publisher_process_id,
+            dst_process_id: pe.subscriber_process_id,
+            services: [
+              {
+                service_name: pe.topic,
+                description: desc,
+              },
+            ],
+          });
+        } else {
+          const pubMods = pe.publisher_module_ids || [];
+          const subMods = pe.subscriber_module_ids || [];
+          for (const pm of pubMods) {
+            for (const sm of subMods) {
+              if (pm === sm) continue;
+              const sourceNodeId = `mod_${pm}`;
+              const targetNodeId = `mod_${sm}`;
+              if (!nodeIds.has(sourceNodeId) || !nodeIds.has(targetNodeId)) continue;
+              extra.push({
+                id: `pubsub_event_mod_${pe.binding_id}_${pm}_${sm}`,
+                kind: 'PUBSUB_EVENT',
+                source_node_id: sourceNodeId,
+                target_node_id: targetNodeId,
+                src_module_id: pm,
+                dst_module_id: sm,
+                services: [
+                  {
+                    service_name: pe.topic,
+                    description: desc,
+                  },
+                ],
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return extra.length > 0 ? [...base, ...extra] : base;
+  }, [
+    graphData?.edges,
+    graphData?.nodes,
+    view,
+    showSchemaImports,
+    schemaImportEdges,
+    showPubSubEvents,
+    pubSubEdges,
+  ]);
 
   const handleOverrideAutoDep = useCallback(
     async (payload: EdgeOverridePayload) => {
@@ -1544,6 +1625,8 @@ export const ArchTopologyTabPane: React.FC<ArchTopologyTabPaneProps> = ({
         }}
         showSchemaImports={showSchemaImports}
         onToggleShowSchemaImports={(show) => setShowSchemaImports(show)}
+        showPubSubEvents={showPubSubEvents}
+        onToggleShowPubSubEvents={(show) => setShowPubSubEvents(show)}
         contractMode={contractMode}
         onContractModeChange={(mode) => {
           setContractMode(mode);

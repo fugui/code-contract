@@ -28,6 +28,7 @@ import type {
 } from '../../types/dashboard';
 import { StaticComplianceCard } from './StaticComplianceCard';
 import { FiveStateRadarCard } from './FiveStateRadarCard';
+import { EventChannelCard } from './EventChannelCard';
 import './dashboard.css';
 
 const GRADE_MAP: Record<HealthGrade, { label: string; className: string }> = {
@@ -670,6 +671,9 @@ export const DashboardWorkbenchPage: React.FC<DashboardWorkbenchPageProps> = ({
               }
             />
           )}
+
+          {/* 视窗七 (ADR-42): PUB/SUB 契约事件通道独立摘要 */}
+          {data.event_channel && <EventChannelCard eventChannel={data.event_channel} />}
         </div>
       )}
     </div>

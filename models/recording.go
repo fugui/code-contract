@@ -73,6 +73,7 @@ type RecordingSession struct {
 	FilteredNoiseFrames   int64          `gorm:"not null;default:0" json:"filtered_noise_frames"`
 	FilteredNoiseSummary  datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"filtered_noise_summary"`
 	CapturedFrames        int64          `gorm:"not null;default:0" json:"captured_frames"`
+	CapturedEventCount    int64          `gorm:"-" json:"captured_event_count"`
 	DroppedFrames         int64          `gorm:"not null;default:0" json:"dropped_frames"`
 	StartedAt             *time.Time     `json:"started_at"`
 	StoppedAt             *time.Time     `gorm:"index:idx_contract_rec_stopped_at" json:"stopped_at"`

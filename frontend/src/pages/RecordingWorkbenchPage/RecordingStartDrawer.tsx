@@ -5,7 +5,8 @@ import { Search, ChevronDown, ChevronRight, AlertCircle, Sparkles } from 'lucide
 import { useToast } from '../../utils/toast';
 import { useModuleNavigate, useModulePath } from '../../hooks/useModulePath';
 import * as recordingApi from '../../api/recording';
-import type { RecordingSession, Process, Agent, NoiseRulesConfigDTO } from '../../types';
+import { listContractEventBindings } from '../../api/contract_event';
+import type { RecordingSession, Process, Agent, NoiseRulesConfigDTO, ContractEventBinding } from '../../types';
 import { isMeshTransportProcess } from '../../types';
 import './recording_drawer.css';
 
@@ -146,6 +147,21 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
   const [disabledDefaultRules, setDisabledDefaultRules] = useState<string[]>([]);
   const [extraExcludeText, setExtraExcludeText] = useState('');
   const [noisePanelExpanded, setNoisePanelExpanded] = useState(false);
+  const [eventBindings, setEventBindings] = useState<ContractEventBinding[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    listContractEventBindings({ enabled: true })
+      .then((res) => {
+        if (active) setEventBindings(res.items || []);
+      })
+      .catch(() => {
+        // 离线或测试环境静默降级
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -631,6 +647,22 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
     onClose,
   ]);
 
+  const matchedEventTopics = useMemo(() => {
+    if (eventBindings.length === 0) return [];
+    const selectedArchProcIds = new Set(
+      allProcesses
+        .filter((p) => targetProcessIds.includes(normalizeId(p.id)) && p.arch_process_id)
+        .map((p) => String(p.arch_process_id))
+    );
+    const matched = eventBindings.filter((b) => {
+      if (!b.enabled) return false;
+      if (!b.publisher_process_id) return true;
+      return selectedArchProcIds.has(String(b.publisher_process_id));
+    });
+    const list = matched.length > 0 ? matched : eventBindings.filter((b) => b.enabled);
+    return Array.from(new Set(list.map((b) => b.topic).filter(Boolean)));
+  }, [eventBindings, allProcesses, targetProcessIds]);
+
   const canSubmit =
     !submitting &&
     Boolean(currentAgent) &&
@@ -1077,6 +1109,43 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
           {scope === 'PRIVATE' ? '个人私有' : '团队共享'} · {targetProcessIds.length} 个进程 · 最多 {maxDurationSec} 秒 / {maxFrames} 帧
           <span>{noiseFilterEnabled ? '已开启源头过滤，命中规则的调用将被丢弃' : '全量录制'}</span>
         </div>
+
+        {matchedEventTopics.length > 0 && (
+          <div
+            className="code-p-sm code-mt-sm"
+            data-testid="recording-event-topics-preview"
+            style={{
+              borderRadius: '6px',
+              border: '1px solid var(--color-border-primary)',
+              background: 'var(--color-bg-secondary)',
+              fontSize: '12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              flexWrap: 'wrap',
+              padding: '8px 10px',
+            }}
+          >
+            <div>
+              <strong>⚡ 契约事件自动捕获预告: </strong>
+              <span className="code-font-mono">{matchedEventTopics.join(', ')}</span>
+            </div>
+            {currentAgent?.event_channel_capability && (
+              <span
+                className={`code-badge ${
+                  currentAgent.event_channel_capability.probe_ready
+                    ? 'code-badge--success'
+                    : 'code-badge--warning'
+                }`}
+              >
+                {currentAgent.event_channel_capability.probe_ready
+                  ? 'Agent 事件探针就绪 (probe_ready)'
+                  : 'Agent 事件探针未就绪'}
+              </span>
+            )}
+          </div>
+        )}
       </section>
       <details className="cc-more">
         <summary>高级设置 · 噪音过滤、录制上限与备注</summary>

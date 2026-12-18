@@ -1896,3 +1896,30 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
      - 复合查询索引 `idx_contract_infra_mock_prod_enabled (product_id, enabled)`。
 2. **`contract_recording_sessions`（表 #12）扩展列**：
    - 补录 `filtered_noise_summary`（`jsonb NOT NULL DEFAULT '[]'`），持久化 Agent 停录回填的 `[]agentproto.FilteredNoiseEntry`（`direction`、`service_name`、`operation`、`req_type`、`count`），供 `GET /api/replay-tasks/preflight` 精准识别录制期被噪音过滤丢弃的同步 `EGRESS` 依赖。
+
+---
+
+## 19. ADR-42 Pub/Sub 契约事件捕获、绑定与常设授权表（新增 3 张核心表，总计 56 张 `contract_*` 自有表）
+
+为支撑 `F-replay-event-channel` 异步契约事件捕获、归因绑定与 `SHARED` 环境常设注入授权，`OwnModels()` 增至 **54** 项（含全局配置表 `ModuleSetting` 共 54 项非分区模型），连同 2 张 PostgreSQL `PARTITION BY RANGE` 物理分区表（`contract_rpc_records`、`contract_event_records`）总计 **56** 张 `contract_*` 自有业务表；`models.BusinessTableNames()` 同步纳入全部 3 张事件通道表（位于倒序拓扑前部）。
+
+1. **`contract_event_records`（`models.ContractEventRecord`，`models/contract_event.go`，D 类按日物理分区表，`EventPartitionManager`）**：
+   - **分区策略**：主键 `(id, occurred_at)`，按 `occurred_at` 执行 PostgreSQL `PARTITION BY RANGE (occurred_at)`（与 `contract_rpc_records` 一致的预建与日常 `Ensure` / 过期分区 `DROP` 机制）。
+   - **核心字段**：
+     - `id` (`bigserial`)、`occurred_at` (`timestamptz NOT NULL`)、`product_id` (`uint NOT NULL DEFAULT 0`)、`session_id` (`bigint NOT NULL`)
+     - `topic` (`varchar(64) NOT NULL`)、`side` (`varchar(16) NOT NULL`, `PUB | DELIVER`)
+     - `payload_bytes` (`bytea NOT NULL`, `json:"-"`)、`payload_sha256` (`varchar(64) NOT NULL`)、`payload_json` (`jsonb NOT NULL DEFAULT '{}'`)
+     - `trace_id` (`varchar(32) NOT NULL DEFAULT ''`)、`span_id` (`varchar(32) NOT NULL DEFAULT ''`)、`father_span_id` (`varchar(32) NOT NULL DEFAULT ''`)
+     - `correlation` (`jsonb NOT NULL DEFAULT '{}'`)、`pid` (`uint32 NOT NULL DEFAULT 0`)、`uid` (`uint32 NOT NULL DEFAULT 0`)、`process_name` (`varchar(128) NOT NULL DEFAULT ''`)、`tenant_root` (`varchar(256) NOT NULL DEFAULT ''`)、`binding_id` (`bigint NULL`)
+   - **索引**：`(session_id, topic, occurred_at)` 组合 B-Tree 索引、`(topic, trace_id, payload_sha256)` 去重索引，以及 `correlation`（`jsonb`）与 `payload_json`（`jsonb`）分区 GIN 索引（严禁对 `bytea` 建 GIN 索引）。
+2. **`contract_event_bindings`（`models.ContractEventBinding`，`models/contract_event.go`，C 类产品版本隔离表）**：
+   - **核心字段**：`id`、`product_id`、`version_id`、`topic` (`varchar(64)`)、`correlation_field` (`varchar(64)`, 默认 `actionId`)、`correlation_offset` (`int`, 默认 `8`)、`payload_schema` (`varchar(128)`, 默认 `SCActionResultAvailableMsg`)、`publisher_process_id` (`bigint NULL`)、`subscriber_process_id` (`bigint NULL`)、`entry_service_name`、`entry_operation`（默认 `WALGetResultPeriodicScanA`）、`stateful` (`bool`, 默认 `true`)、`enabled` (`bool`, 默认 `true`)、`description`、`created_by` / `updated_by`。
+3. **`contract_event_injection_grants`（`models.ContractEventInjectionGrant`，`models/event_injection_grant.go`，C 类产品域授权台账表）**：
+   - **核心字段**：`id`、`product_id`、`agent_id`、`target_type` (`GOLDEN_SUITE | TASK_TEMPLATE | SERVICE_CONTRACT`)、`target_id` (`varchar(128)`)、`plan_fingerprint` (`varchar(64)`)、`authorized_by`、`expires_at` (`timestamptz NOT NULL`)、`revoked_at` (`timestamptz NULL`)、`note`、`created_at` / `updated_at`。
+4. **既有表事件通道增量列**：
+   - `contract_agents`：新增 `event_channel_capability`（`jsonb NOT NULL DEFAULT '{}'`，保存握手 `supported` / `probe_ready` / `inject_ready` / `mount_points`）。
+   - `contract_replay_tasks`：新增 `event_injection_plans`（`jsonb NOT NULL DEFAULT '[]'`）与 `event_injection_auth`（`jsonb NOT NULL DEFAULT '{}'`）。
+   - `contract_replay_items`：新增 `event_injection_snapshot`（`jsonb`，自包含允许源事件分区清理）与 `event_trace`（`jsonb NOT NULL DEFAULT '[]'`）。
+   - `contract_golden_suite_items`：新增 `event_injection_plans`（`jsonb NOT NULL DEFAULT '[]'`，固化事件载荷快照，随 `GoldenSuite` 脱机回归）。
+   - `contract_recording_sessions`：结构体补充只读虚拟计数 `CapturedEventCount`（`gorm:"-" json:"captured_event_count"`，不新增物理列）。
+

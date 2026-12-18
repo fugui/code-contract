@@ -146,6 +146,10 @@ export function resolveEdgeVisualStyle(data?: Partial<RollupEdgeModel>): {
     statusClass = 'code-arch-edge--schema-import';
     strokeColor = 'var(--color-info)';
     strokeDasharray = '2 4';
+  } else if (data?.kind === 'PUBSUB_EVENT') {
+    statusClass = 'code-arch-edge--pubsub-event';
+    strokeColor = 'var(--color-primary)';
+    strokeDasharray = '6 3';
   } else if (data?.isHubSummary) {
     statusClass = 'code-arch-edge--hub-summary';
     strokeColor = 'var(--color-text-secondary)';

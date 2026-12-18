@@ -798,6 +798,7 @@ func (o *Orchestrator) GetSession(
 		return nil, ErrForbiddenPrivateSession
 	}
 	o.hydrateLiveCapturedFrames(ctx, []*models.RecordingSession{&session})
+	o.populateCapturedEventCounts(ctx, []*models.RecordingSession{&session})
 	return &session, nil
 }
 
@@ -866,6 +867,7 @@ func (o *Orchestrator) ListSessions(
 		ptrs[i] = &items[i]
 	}
 	o.hydrateLiveCapturedFrames(ctx, ptrs)
+	o.populateCapturedEventCounts(ctx, ptrs)
 	return items, total, nil
 }
 
@@ -907,6 +909,46 @@ func (o *Orchestrator) hydrateLiveCapturedFrames(ctx context.Context, sessions [
 			if liveCnt := cntMap[s.ID]; liveCnt > s.CapturedFrames {
 				s.CapturedFrames = liveCnt
 			}
+		}
+	}
+}
+
+func (o *Orchestrator) populateCapturedEventCounts(ctx context.Context, sessions []*models.RecordingSession) {
+	if o.db == nil || len(sessions) == 0 {
+		return
+	}
+	if !o.db.Migrator().HasTable(&models.ContractEventRecord{}) {
+		return
+	}
+	sessionIDs := make([]uint64, 0, len(sessions))
+	for _, s := range sessions {
+		if s != nil && s.ID > 0 {
+			sessionIDs = append(sessionIDs, s.ID)
+		}
+	}
+	if len(sessionIDs) == 0 {
+		return
+	}
+	type eventCountRow struct {
+		SessionID uint64 `gorm:"column:session_id"`
+		Cnt       int64  `gorm:"column:cnt"`
+	}
+	var rows []eventCountRow
+	if err := o.db.WithContext(ctx).
+		Model(&models.ContractEventRecord{}).
+		Select("session_id, COUNT(*) AS cnt").
+		Where("session_id IN ?", sessionIDs).
+		Group("session_id").
+		Scan(&rows).Error; err != nil {
+		return
+	}
+	cntMap := make(map[uint64]int64, len(rows))
+	for _, r := range rows {
+		cntMap[r.SessionID] = r.Cnt
+	}
+	for _, s := range sessions {
+		if s != nil {
+			s.CapturedEventCount = cntMap[s.ID]
 		}
 	}
 }

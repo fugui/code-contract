@@ -359,7 +359,37 @@ export const SuiteItemTreeCard: React.FC<SuiteItemTreeCardProps> = ({
             {item.scoped_mock_count} 组规约
           </span>
         </div>
+        {(item.event_snapshot_count || (item.event_injection_plans?.length ?? 0) > 0) && (
+          <div data-testid={`suite-item-events-${item.id}`}>
+            <span className="code-badge code-badge--info">
+              {`⚡ ${item.event_injection_plans?.length || item.event_snapshot_count} 条契约事件快照`}
+            </span>
+          </div>
+        )}
       </div>
+
+      {item.event_injection_plans && item.event_injection_plans.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            flexWrap: 'wrap',
+            marginBottom: '6px',
+            fontSize: '11px',
+          }}
+        >
+          <span style={{ color: 'var(--color-text-secondary)' }}>固化事件:</span>
+          {item.event_injection_plans.map((ep, idx) => (
+            <span
+              key={`${ep.topic}-${idx}`}
+              className="code-badge code-badge--neutral code-font-mono"
+            >
+              {`${ep.topic} (#${ep.precondition_item_id}→#${ep.target_record_id})`}
+            </span>
+          ))}
+        </div>
+      )}
 
       {item.mutation_patch_json && item.mutation_patch_json.length > 0 && (
         <div

@@ -1,11 +1,14 @@
 import { apiRequest } from './client';
 import type {
   AgentEventChannelStatusResp,
+  ContractEventAnatomyDTO,
   ContractEventBinding,
   ContractEventInjectionGrant,
   ContractEventRecord,
   EventInjectionPlan,
+  EventReconcileSummaryDTO,
   GrantTargetType,
+  SuggestEventInjectionPlansResp,
 } from '../types';
 
 export interface ContractEventBindingsListResp {
@@ -126,5 +129,43 @@ export async function revokeAgentEventInjectionGrant(
     {
       method: 'DELETE',
     }
+  );
+}
+
+export async function getContractEventAnatomy(
+  eventId: string | number,
+  sessionId?: string | number
+) {
+  const query = new URLSearchParams();
+  if (sessionId) query.set('session_id', String(sessionId));
+  const qs = query.toString();
+  return apiRequest<ContractEventAnatomyDTO>(
+    `/contract-events/${eventId}/anatomy${qs ? `?${qs}` : ''}`
+  );
+}
+
+export async function reconcileRecordingSessionContractEvents(
+  sessionId: string | number,
+  topic?: string
+) {
+  const query = new URLSearchParams();
+  if (topic) query.set('topic', topic);
+  const qs = query.toString();
+  return apiRequest<EventReconcileSummaryDTO>(
+    `/recording-sessions/${sessionId}/contract-events/reconcile${qs ? `?${qs}` : ''}`
+  );
+}
+
+export async function suggestSessionEventInjectionPlans(
+  sessionId: string | number,
+  recordIds?: Array<string | number>
+) {
+  const query = new URLSearchParams();
+  if (recordIds && recordIds.length > 0) {
+    query.set('record_ids', recordIds.map((id) => String(id)).join(','));
+  }
+  const qs = query.toString();
+  return apiRequest<SuggestEventInjectionPlansResp>(
+    `/recording-sessions/${sessionId}/event-injection-plans/suggest${qs ? `?${qs}` : ''}`
   );
 }

@@ -11,6 +11,7 @@ import type { RecordingSession, Process, Agent } from '../../types';
 import { ActiveRecordingBanner } from './ActiveRecordingBanner';
 import { RecordingStartDrawer } from './RecordingStartDrawer';
 import { RecordingSessionTable } from './RecordingSessionTable';
+import { SessionContractEventsDrawer } from './SessionContractEventsDrawer';
 
 export const RecordingWorkbenchPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -38,6 +39,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
   const [allProcesses, setAllProcesses] = useState<Process[]>([]);
   const [allAgents, setAllAgents] = useState<Agent[]>([]);
   const [startModalOpen, setStartModalOpen] = useState(false);
+  const [eventsDrawerSession, setEventsDrawerSession] = useState<RecordingSession | null>(null);
 
   // 解析 URL ?auto_start=1&agent_id=<id> 自动唤起协同录制抽屉
   const urlAutoStart = searchParams.get('auto_start') === '1';
@@ -266,9 +268,17 @@ export const RecordingWorkbenchPage: React.FC = () => {
           isAdmin={isAdmin}
           onPublish={handlePublishSession}
           onDelete={handleDeleteSession}
+          onInspectEvents={(sess) => setEventsDrawerSession(sess)}
           loading={loading}
         />}
       </div>
+
+      {/* 契约事件明细与对账抽屉 */}
+      <SessionContractEventsDrawer
+        open={Boolean(eventsDrawerSession)}
+        onClose={() => setEventsDrawerSession(null)}
+        session={eventsDrawerSession}
+      />
 
       {/* 发起多进程协同录制抽屉 */}
       <RecordingStartDrawer

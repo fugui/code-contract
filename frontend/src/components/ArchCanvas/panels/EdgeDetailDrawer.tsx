@@ -125,6 +125,8 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
   const sourceEp = resolveEndpointDisplay(edge.source, nodeMap);
   const targetEp = resolveEndpointDisplay(edge.target, nodeMap);
   const isSchemaImport = edge.kind === 'SCHEMA_IMPORT';
+  const isPubSubEvent = edge.kind === 'PUBSUB_EVENT';
+  const isReadonlyOverlayEdge = isSchemaImport || isPubSubEvent;
   const rawEdges = edge.rawEdges || [];
   const hasManualLock = rawEdges.some(
     (re) => re.decision_locked || re.dep_source === 'MANUAL'
@@ -222,11 +224,13 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
             <span className="code-edge-detail__value">
               {isSchemaImport
                 ? 'SCHEMA_IMPORT (Proto 模型只读引用)'
+                : isPubSubEvent
+                ? 'PUBSUB_EVENT (异步契约事件通道)'
                 : edge.kind === 'HYBRID_PROCESS'
                 ? 'HYBRID_PROCESS (混合同/跨进程)'
                 : edge.kind}
             </span>
-            {!isSchemaImport && hasAutoDep && !hasManualLock && (
+            {!isReadonlyOverlayEdge && hasAutoDep && !hasManualLock && (
               <span
                 className="code-arch-badge code-arch-badge--consume"
                 data-testid="edge-dep-source-auto"
@@ -234,7 +238,7 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
                 自动推导
               </span>
             )}
-            {!isSchemaImport && hasManualLock && (
+            {!isReadonlyOverlayEdge && hasManualLock && (
               <span
                 className="code-arch-badge code-arch-badge--provide"
                 data-testid="edge-dep-source-manual"
@@ -248,6 +252,14 @@ export const EdgeDetailDrawer: React.FC<EdgeDetailDrawerProps> = ({
               <Info size={14} />
               <span>
                 只读 Proto 模型引用图层（跨模块 .proto import 关系，不计入运行期 RPC 依赖与分层合规告警）。
+              </span>
+            </div>
+          )}
+          {isPubSubEvent && (
+            <div className="code-edge-detail__info-alert" data-testid="edge-pubsub-event-readonly-banner">
+              <Info size={14} />
+              <span>
+                只读 PUB/SUB 契约事件图层（依据契约事件绑定展示异步事件发布/订阅流向，不计入运行期 RPC 依赖与循环依赖告警）。
               </span>
             </div>
           )}

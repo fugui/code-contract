@@ -3,12 +3,14 @@ import { Sparkles, Plus, Trash2 } from 'lucide-react';
 import { Drawer } from '@code/common';
 import type {
   ArchProcess,
+  EventInjectionPlan,
   GoldenSuite,
   MaskRule,
   Process,
   RpcRecordSummary,
 } from '../../types';
 import { curateGoldenSuite, fetchGoldenSuites } from '../../api/golden_suite';
+import { suggestSessionEventInjectionPlans } from '../../api/contract_event';
 import { useToast } from '../../utils/toast';
 
 interface GoldenCurateDrawerProps {
@@ -50,6 +52,8 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
     { path: 'rsp.token', strategy: 'IGNORE' },
   ]);
   const [newMaskPath, setNewMaskPath] = useState<string>('');
+  const [suggestedEventPlans, setSuggestedEventPlans] = useState<EventInjectionPlan[]>([]);
+  const [includeEventSnapshots, setIncludeEventSnapshots] = useState<boolean>(true);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
 
@@ -90,16 +94,36 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
     }
   }, [open, record, currentArchProcess, archProcessId]);
 
-  if (!open || !record) return null;
-
-  const targetRecordIds: number[] = [Number(record.id)];
-  if (includeChain && relatedRecordIds.length > 0) {
+  const targetRecordIds: number[] = record ? [Number(record.id)] : [];
+  if (record && includeChain && relatedRecordIds.length > 0) {
     relatedRecordIds.forEach((rid) => {
       if (!targetRecordIds.includes(rid)) {
         targetRecordIds.push(rid);
       }
     });
   }
+  const targetRecordIdsKey = targetRecordIds.join(',');
+
+  useEffect(() => {
+    if (!open || !sessionId || !record || typeof suggestSessionEventInjectionPlans !== 'function') {
+      setSuggestedEventPlans([]);
+      return;
+    }
+    let active = true;
+    const ids = targetRecordIdsKey.split(',').filter(Boolean);
+    void suggestSessionEventInjectionPlans(sessionId, ids)
+      .then((res) => {
+        if (active) setSuggestedEventPlans(res?.plans || []);
+      })
+      .catch(() => {
+        if (active) setSuggestedEventPlans([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, sessionId, record, targetRecordIdsKey]);
+
+  if (!open || !record) return null;
 
   const handleAddMaskRule = () => {
     const trimmed = newMaskPath.trim();
@@ -165,6 +189,9 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
         session_id: sessionId,
         record_ids: targetRecordIds,
         mask_rules_json: maskRules,
+        ...(includeEventSnapshots && suggestedEventPlans.length > 0
+          ? { event_injection_plans: suggestedEventPlans }
+          : {}),
       };
 
       const res = await curateGoldenSuite(payload);
@@ -541,6 +568,30 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
             >
               当前共将固化 <strong>{targetRecordIds.length}</strong> 次调用，并打包对应的 ScopedMocks 闭包。
             </div>
+            {suggestedEventPlans.length > 0 && (
+              <div
+                data-testid="golden-curate-event-snapshots"
+                style={{
+                  marginTop: '10px',
+                  padding: '8px 10px',
+                  borderRadius: '6px',
+                  border: '1px solid var(--color-border, #e2e8f0)',
+                  backgroundColor: 'var(--color-bg-secondary, #f8fafc)',
+                  fontSize: '12px',
+                }}
+              >
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={includeEventSnapshots}
+                    onChange={(e) => setIncludeEventSnapshots(e.target.checked)}
+                  />
+                  <span>
+                    {`⚡ 同步固化 ${suggestedEventPlans.length} 条契约事件快照 (${Array.from(new Set(suggestedEventPlans.map((p) => p.topic))).join(', ')})`}
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
 
           {/* 用例动态掩码规则清单 */}

@@ -113,3 +113,130 @@ export interface AgentEventChannelStatusResp {
   status?: string;
   event_channel_capability: ContractEventCapability;
 }
+
+export interface EventFieldSegmentDTO {
+  offset_start: number;
+  byte_length: number;
+  field_name: string;
+  type_name: string;
+  raw_hex: string;
+  display_value: string;
+  is_correlation?: boolean;
+}
+
+export interface EventHexLineDTO {
+  offset_hex: string;
+  hex_cols: string;
+  ascii_cols: string;
+  highlight_start: number;
+  highlight_end: number;
+}
+
+export interface EventDataWithTraceDTO {
+  trace_id: string;
+  span_id: string;
+  father_span_id: string;
+  raw_data_len: number;
+}
+
+export interface EventCorrelationAnatomyDTO {
+  field: string;
+  offset: number;
+  value?: unknown;
+  raw_map?: Record<string, unknown>;
+}
+
+export interface RelatedEventRpcDTO {
+  record_id: string;
+  seq_no: number;
+  direction: string;
+  service_name: string;
+  operation: string;
+  relation: string;
+}
+
+export interface ContractEventAnatomyDTO {
+  id: string;
+  session_id: string;
+  occurred_at: string;
+  topic: string;
+  side: 'PUB' | 'DELIVER' | string;
+  attributed: boolean;
+  attribution_label: string;
+  payload_schema: string;
+  payload_sha256: string;
+  payload_length: number;
+  pid: number;
+  uid: number;
+  process_name: string;
+  tenant_root?: string;
+  binding_id?: string | null;
+  publisher_process_id?: string | null;
+  subscriber_process_id?: string | null;
+  entry_service_name?: string;
+  entry_operation?: string;
+  stateful: boolean;
+  data_with_trace: EventDataWithTraceDTO;
+  correlation: EventCorrelationAnatomyDTO;
+  decoded_json: Record<string, unknown>;
+  field_segments: EventFieldSegmentDTO[];
+  raw_hex_lines: EventHexLineDTO[];
+  related_rpcs: RelatedEventRpcDTO[];
+}
+
+export interface EventReconcileSummaryDTO {
+  session_id: number | string;
+  topic: string;
+  pub_count: number;
+  rpc_action_count: number;
+  matched_count: number;
+  delta: number;
+  matched_action_ids?: number[];
+  unmatched_event_action_ids?: number[];
+  missing_rpc_action_ids?: number[];
+}
+
+export interface ReplayClosureEventItemDTO {
+  event_record_id: string;
+  occurred_at: string;
+  topic: string;
+  side: string;
+  payload_sha256: string;
+  correlation_field: string;
+  correlation_offset: number;
+  correlation_value?: number | null;
+  payload_json?: Record<string, unknown>;
+  trace_id?: string;
+  precondition_record_id: string;
+  target_record_id: string;
+  attributed: boolean;
+  binding_id?: string | null;
+  consumer_operation?: string;
+}
+
+export interface SuggestEventInjectionPlansResp {
+  plans: EventInjectionPlan[];
+  events: ReplayClosureEventItemDTO[];
+  warnings: string[];
+}
+
+export interface CallChainEventNodeDTO {
+  id: string;
+  occurred_at: string;
+  occurred_at_ns: number;
+  topic: string;
+  side: string;
+  attributed: boolean;
+  payload_sha256: string;
+  payload_json?: Record<string, unknown>;
+  trace_id?: string;
+  span_id?: string;
+  father_span_id?: string;
+  correlation?: Record<string, unknown>;
+  pid?: number;
+  process_name?: string;
+  binding_id?: string | null;
+  entry_operation?: string;
+  linked_record_id?: string;
+  link_reason?: string;
+}

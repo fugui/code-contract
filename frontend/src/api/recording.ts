@@ -207,6 +207,7 @@ export interface CallChainListResponse {
   folded_noise_child_count?: number;
   hidden_noise_count?: number;
   effective_noise_rules?: string[];
+  session_event_count?: number;
 }
 
 export async function listCallChains(sessionId: string, params: CallChainListParams = {}) {

@@ -170,8 +170,114 @@ func BuildReplayClosurePreview(
 		}
 	}
 
+	// 4.5 契约事件关联前置分析 (ADR-42): 若当前入口消费了同会话契约事件的 actionId，补充产出该 actionId 的前置 INGRESS
+	sessionEvents := loadSessionContractEvents(db, session.ProductID, sessionID)
+	var suggestedEventPlans []agentproto.EventInjectionPlan
+	var relatedContractEvents []ReplayClosureEventItemDTO
+	if len(sessionEvents) > 0 {
+		eventBindings := LoadEffectiveEventBindings(db, session.ProductID)
+		targetCorrVals := make(map[int32]bool)
+		var targetNodeIDs []uint64
+		if targetNode != nil {
+			collectTreeNodeIDs(targetNode, &targetNodeIDs)
+		} else {
+			targetNodeIDs = []uint64{inRec.ID}
+		}
+		recByID := make(map[uint64]*models.RpcRecord, len(sessionRecords))
+		for i := range sessionRecords {
+			recByID[sessionRecords[i].ID] = &sessionRecords[i]
+		}
+		for _, tid := range targetNodeIDs {
+			if tr := recByID[tid]; tr != nil {
+				reqV, _ := extractCorrelationValuesFromJSON(tr.PayloadJSON, "")
+				for _, v := range reqV {
+					targetCorrVals[v] = true
+				}
+			}
+		}
+
+		// 查找与当前节点相关的事件及其关联值
+		matchedCorrVals := make(map[int32]string) // val -> topic
+		for ei := range sessionEvents {
+			ev := &sessionEvents[ei]
+			if strings.EqualFold(ev.Side, models.EventSideDeliver) {
+				continue
+			}
+			b := resolveBindingForEvent(ev, eventBindings)
+			if b == nil || !b.Enabled {
+				continue
+			}
+			corrField := b.CorrelationField
+			val, hasVal := extractEventCorrelationValue(ev, corrField)
+			if !hasVal {
+				continue
+			}
+			opMatch := b.EntryOperation != "" && strings.EqualFold(inRec.Operation, b.EntryOperation)
+			if targetCorrVals[val] || (opMatch && len(targetCorrVals) == 0) {
+				matchedCorrVals[val] = ev.Topic
+			}
+		}
+
+		if len(matchedCorrVals) > 0 {
+			for i := range trees {
+				rootID, pErr := strconv.ParseUint(trees[i].RootRecordID, 10, 64)
+				if pErr != nil || rootID == 0 || rootID == inRec.ID || seenPrereqID[rootID] {
+					continue
+				}
+				rootRec := recByID[rootID]
+				if rootRec == nil || rootRec.Direction != "INGRESS" || rootRec.SeqNo >= inRec.SeqNo {
+					continue
+				}
+				var rootNodeIDs []uint64
+				collectTreeNodeIDs(&trees[i].Root, &rootNodeIDs)
+				matchedKey := ""
+				for _, nid := range rootNodeIDs {
+					nr := recByID[nid]
+					if nr == nil {
+						continue
+					}
+					_, rspV := extractCorrelationValuesFromJSON(nr.PayloadJSON, "")
+					for _, v := range rspV {
+						if topic, ok := matchedCorrVals[v]; ok {
+							matchedKey = fmt.Sprintf("%s:%s=%d", topic, models.DefaultActionResultCorrelationField, v)
+							break
+						}
+					}
+					if matchedKey != "" {
+						break
+					}
+				}
+				if matchedKey != "" {
+					seenPrereqID[rootID] = true
+					prereqs = append(prereqs, ReplayClosurePrerequisiteDTO{
+						RecordID:        strconv.FormatUint(rootRec.ID, 10),
+						SeqNo:           rootRec.SeqNo,
+						ServiceName:     rootRec.ServiceName,
+						Operation:       rootRec.Operation,
+						SharedEntityKey: matchedKey,
+						Role:            "PRODUCER",
+					})
+					recommendedIDs = append(recommendedIDs, strconv.FormatUint(rootRec.ID, 10))
+				}
+			}
+		}
+	}
+
 	// 推荐重放列表最后加上当前记录
 	recommendedIDs = append(recommendedIDs, strconv.FormatUint(inRec.ID, 10))
+
+	if len(sessionEvents) > 0 {
+		recUintIDs := make([]uint64, 0, len(recommendedIDs))
+		for _, idStr := range recommendedIDs {
+			if id, pErr := strconv.ParseUint(idStr, 10, 64); pErr == nil && id > 0 {
+				recUintIDs = append(recUintIDs, id)
+			}
+		}
+		if plans, evItems, _, sErr := SuggestEventInjectionPlans(db, session.ProductID, sessionID, recUintIDs); sErr == nil {
+			suggestedEventPlans = plans
+			relatedContractEvents = evItems
+		}
+	}
 
 	if scopedMocks == nil {
 		scopedMocks = []ReplayClosureMockItemDTO{}
@@ -200,11 +306,13 @@ func BuildReplayClosurePreview(
 	}
 
 	return &ReplayClosurePreviewDTO{
-		IngressRecord:        ingressSummary,
-		ScopedEgressMocks:    scopedMocks,
-		PrerequisiteChain:    prereqs,
-		RecommendedRecordIDs: recommendedIDs,
-		NoiseFilterWarnings:  noiseWarnings,
+		IngressRecord:         ingressSummary,
+		ScopedEgressMocks:     scopedMocks,
+		PrerequisiteChain:     prereqs,
+		RecommendedRecordIDs:  recommendedIDs,
+		NoiseFilterWarnings:   noiseWarnings,
+		EventInjectionPlans:   suggestedEventPlans,
+		RelatedContractEvents: relatedContractEvents,
 	}, nil
 }
 

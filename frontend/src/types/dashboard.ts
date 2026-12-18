@@ -78,6 +78,18 @@ export interface StaticComplianceDTO {
   remediation_convergence?: RemediationConvergenceDTO;
 }
 
+export interface EventChannelSummaryDTO {
+  total_bindings: number;
+  enabled_bindings: number;
+  stateful_bindings: number;
+  captured_events_7d: number;
+  attributed_events_7d: number;
+  unattributed_events_7d: number;
+  inject_ready_agents: number;
+  probe_ready_agents: number;
+  active_grants: number;
+}
+
 export interface DashboardOverviewDTO {
   health_score: HealthScoreDTO;
   drift_radar: DriftRadarDTO;
@@ -85,4 +97,5 @@ export interface DashboardOverviewDTO {
   regression_defense: RegressionDefenseDTO;
   static_compliance?: StaticComplianceDTO;
   five_state_radar?: FiveStateRadarDTO;
+  event_channel?: EventChannelSummaryDTO;
 }

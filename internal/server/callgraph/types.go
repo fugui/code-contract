@@ -118,18 +118,42 @@ type EntityLifecycleChainDTO struct {
 	Steps                []EntityLifecycleStepDTO `json:"steps"`
 }
 
+// CallChainEventNodeDTO 调用链/时序中的契约事件节点 DTO (ADR-42)
+type CallChainEventNodeDTO struct {
+	ID             string                 `json:"id"`
+	OccurredAt     string                 `json:"occurred_at"`
+	OccurredAtNs   int64                  `json:"occurred_at_ns"`
+	Topic          string                 `json:"topic"`
+	Side           string                 `json:"side"`
+	Attributed     bool                   `json:"attributed"`
+	PayloadSHA256  string                 `json:"payload_sha256"`
+	PayloadJSON    map[string]interface{} `json:"payload_json,omitempty"`
+	TraceID        string                 `json:"trace_id,omitempty"`
+	SpanID         string                 `json:"span_id,omitempty"`
+	FatherSpanID   string                 `json:"father_span_id,omitempty"`
+	Correlation    map[string]interface{} `json:"correlation,omitempty"`
+	PID            uint32                 `json:"pid,omitempty"`
+	ProcessName    string                 `json:"process_name,omitempty"`
+	BindingID      *string                `json:"binding_id,omitempty"`
+	EntryOperation string                 `json:"entry_operation,omitempty"`
+	LinkedRecordID string                 `json:"linked_record_id,omitempty"`
+	LinkReason     string                 `json:"link_reason,omitempty"` // TRACE_EXACT | CORRELATION_MATCH | TEMPORAL_BINDING
+}
+
 // CallChainGroupDTO 单页根调用组
 type CallChainGroupDTO struct {
-	RootRecordID           string           `json:"root_record_id"`
-	TraceID                string           `json:"trace_id"`
-	TotalNodeCount         int              `json:"total_node_count"`
-	TruncatedChildrenCount int              `json:"truncated_children_count"`
-	TotalDurationUs        int64            `json:"total_duration_us"`
-	HasProtocolError       bool             `json:"has_protocol_error"`
-	HasBizError            bool             `json:"has_biz_error"`
-	HasCompensation        bool             `json:"has_compensation"`
-	EntityTags             []string         `json:"entity_tags"`
-	Root                   CallChainNodeDTO `json:"root"`
+	RootRecordID           string                  `json:"root_record_id"`
+	TraceID                string                  `json:"trace_id"`
+	TotalNodeCount         int                     `json:"total_node_count"`
+	TruncatedChildrenCount int                     `json:"truncated_children_count"`
+	TotalDurationUs        int64                   `json:"total_duration_us"`
+	HasProtocolError       bool                    `json:"has_protocol_error"`
+	HasBizError            bool                    `json:"has_biz_error"`
+	HasCompensation        bool                    `json:"has_compensation"`
+	EntityTags             []string                `json:"entity_tags"`
+	Root                   CallChainNodeDTO        `json:"root"`
+	ContractEvents         []CallChainEventNodeDTO `json:"contract_events,omitempty"`
+	EventCount             int                     `json:"event_count,omitempty"`
 }
 
 // ParameterLineageEdgeDTO 单条调用链内参数数据流传递血缘有向边
@@ -168,8 +192,10 @@ type SequenceReplayOverlayDTO struct {
 // SequenceStepDTO 交互步
 type SequenceStepDTO struct {
 	StepIndex             int                       `json:"step_index"`
+	StepKind              string                    `json:"step_kind,omitempty"` // "" / "RPC" | "CONTRACT_EVENT"
 	Record                RpcRecordSummary          `json:"record"`
 	StitchedIngressRecord *RpcRecordSummary         `json:"stitched_ingress_record,omitempty"`
+	Event                 *CallChainEventNodeDTO    `json:"event,omitempty"`
 	FromParticipant       string                    `json:"from_participant"`
 	ToParticipant         string                    `json:"to_participant"`
 	SiblingRelation       string                    `json:"sibling_relation"`
@@ -185,6 +211,7 @@ type CallChainSequenceDTO struct {
 	TraceID              string                    `json:"trace_id"`
 	TotalDurationUs      int64                     `json:"total_duration_us"`
 	HiddenNoiseStepCount int                       `json:"hidden_noise_step_count,omitempty"`
+	EventStepCount       int                       `json:"event_step_count,omitempty"`
 	Participants         []SequenceParticipantDTO  `json:"participants"`
 	Steps                []SequenceStepDTO         `json:"steps"`
 	ParameterLineages    []ParameterLineageEdgeDTO `json:"parameter_lineages"`
@@ -214,13 +241,34 @@ type ReplayClosurePrerequisiteDTO struct {
 	Role            string `json:"role"`
 }
 
+// ReplayClosureEventItemDTO 重放闭包关联契约事件推荐条目
+type ReplayClosureEventItemDTO struct {
+	EventRecordID        string                 `json:"event_record_id"`
+	OccurredAt           string                 `json:"occurred_at"`
+	Topic                string                 `json:"topic"`
+	Side                 string                 `json:"side"`
+	PayloadSHA256        string                 `json:"payload_sha256"`
+	CorrelationField     string                 `json:"correlation_field"`
+	CorrelationOffset    int                    `json:"correlation_offset"`
+	CorrelationValue     *int32                 `json:"correlation_value,omitempty"`
+	PayloadJSON          map[string]interface{} `json:"payload_json,omitempty"`
+	TraceID              string                 `json:"trace_id,omitempty"`
+	PreconditionRecordID string                 `json:"precondition_record_id"`
+	TargetRecordID       string                 `json:"target_record_id"`
+	Attributed           bool                   `json:"attributed"`
+	BindingID            *string                `json:"binding_id,omitempty"`
+	ConsumerOperation    string                 `json:"consumer_operation,omitempty"`
+}
+
 // ReplayClosurePreviewDTO 闭包预览响应 DTO
 type ReplayClosurePreviewDTO struct {
-	IngressRecord        RpcRecordSummary               `json:"ingress_record"`
-	ScopedEgressMocks    []ReplayClosureMockItemDTO     `json:"scoped_egress_mocks"`
-	PrerequisiteChain    []ReplayClosurePrerequisiteDTO `json:"prerequisite_chain"`
-	RecommendedRecordIDs []string                       `json:"recommended_record_ids"`
-	NoiseFilterWarnings  []string                       `json:"noise_filter_warnings,omitempty"`
+	IngressRecord         RpcRecordSummary                `json:"ingress_record"`
+	ScopedEgressMocks     []ReplayClosureMockItemDTO      `json:"scoped_egress_mocks"`
+	PrerequisiteChain     []ReplayClosurePrerequisiteDTO  `json:"prerequisite_chain"`
+	RecommendedRecordIDs  []string                        `json:"recommended_record_ids"`
+	NoiseFilterWarnings   []string                        `json:"noise_filter_warnings,omitempty"`
+	EventInjectionPlans   []agentproto.EventInjectionPlan `json:"event_injection_plans,omitempty"`
+	RelatedContractEvents []ReplayClosureEventItemDTO     `json:"related_contract_events,omitempty"`
 }
 
 // TreeFilterOptions 树过滤条件

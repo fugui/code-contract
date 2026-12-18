@@ -11,6 +11,7 @@ import (
 
 	"code-contract/internal/server/topology"
 	"code-contract/models"
+	"code-contract/pkg/agentproto"
 
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -100,6 +101,19 @@ type StaticComplianceDTO struct {
 	RemediationConvergence *RemediationConvergenceDTO `json:"remediation_convergence,omitempty"`
 }
 
+// EventChannelSummaryDTO PUB/SUB 契约事件通道治理摘要（独立卡片展示，严禁改动 40+30+30 HealthScore）
+type EventChannelSummaryDTO struct {
+	TotalBindings        int `json:"total_bindings"`
+	EnabledBindings      int `json:"enabled_bindings"`
+	StatefulBindings     int `json:"stateful_bindings"`
+	CapturedEvents7d     int `json:"captured_events_7d"`
+	AttributedEvents7d   int `json:"attributed_events_7d"`
+	UnattributedEvents7d int `json:"unattributed_events_7d"`
+	InjectReadyAgents    int `json:"inject_ready_agents"`
+	ProbeReadyAgents     int `json:"probe_ready_agents"`
+	ActiveGrants         int `json:"active_grants"`
+}
+
 // DashboardOverviewDTO 全景治理大盘响应 DTO
 type DashboardOverviewDTO struct {
 	HealthScore       HealthScoreDTO              `json:"health_score"`
@@ -108,6 +122,7 @@ type DashboardOverviewDTO struct {
 	RegressionDefense RegressionDefenseDTO        `json:"regression_defense"`
 	StaticCompliance  StaticComplianceDTO         `json:"static_compliance"`
 	FiveStateRadar    *topology.FiveStateRadarDTO `json:"five_state_radar,omitempty"`
+	EventChannel      *EventChannelSummaryDTO     `json:"event_channel,omitempty"`
 }
 
 type hintItem struct {
@@ -734,7 +749,111 @@ func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, sub
 		overview.FiveStateRadar = radar
 	}
 
+	// 9. ADR-42 PUB/SUB 契约事件通道独立摘要（零改动 40+30+30 HealthScore）
+	overview.EventChannel = computeEventChannelSummary(ctx, db, productID, targetArchProcIDMap, since7d)
+
 	return overview, nil
+}
+
+func computeEventChannelSummary(
+	ctx context.Context,
+	db *gorm.DB,
+	productID uint,
+	targetArchProcIDMap map[uint64]bool,
+	since7d time.Time,
+) *EventChannelSummaryDTO {
+	out := &EventChannelSummaryDTO{}
+	if db == nil {
+		return out
+	}
+
+	if db.Migrator().HasTable(&models.ContractEventBinding{}) {
+		var bindings []models.ContractEventBinding
+		bq := db.WithContext(ctx).Model(&models.ContractEventBinding{})
+		if productID > 0 {
+			bq = bq.Where("product_id = ?", productID)
+		}
+		if err := bq.Find(&bindings).Error; err == nil {
+			for _, b := range bindings {
+				if len(targetArchProcIDMap) > 0 {
+					pubHit := b.PublisherProcessID != nil && targetArchProcIDMap[*b.PublisherProcessID]
+					subHit := b.SubscriberProcessID != nil && targetArchProcIDMap[*b.SubscriberProcessID]
+					if !pubHit && !subHit {
+						continue
+					}
+				}
+				out.TotalBindings++
+				if b.Enabled {
+					out.EnabledBindings++
+				}
+				if b.Stateful {
+					out.StatefulBindings++
+				}
+			}
+		}
+	}
+
+	if db.Migrator().HasTable(&models.ContractEventRecord{}) {
+		type attrCountRow struct {
+			HasBinding bool  `gorm:"column:has_binding"`
+			Cnt        int64 `gorm:"column:cnt"`
+		}
+		var rows []attrCountRow
+		eq := db.WithContext(ctx).Model(&models.ContractEventRecord{}).
+			Select("(binding_id IS NOT NULL AND binding_id > 0) AS has_binding, COUNT(*) AS cnt").
+			Where("occurred_at >= ?", since7d)
+		if productID > 0 {
+			eq = eq.Where("product_id = ?", productID)
+		}
+		if err := eq.Group("has_binding").Scan(&rows).Error; err == nil {
+			for _, r := range rows {
+				out.CapturedEvents7d += int(r.Cnt)
+				if r.HasBinding {
+					out.AttributedEvents7d += int(r.Cnt)
+				} else {
+					out.UnattributedEvents7d += int(r.Cnt)
+				}
+			}
+		}
+	}
+
+	if db.Migrator().HasTable(&models.Agent{}) {
+		var agents []models.Agent
+		aq := db.WithContext(ctx).Select("id", "status", "event_channel_capability").Where("status = ?", "ONLINE")
+		if productID > 0 {
+			aq = aq.Where("product_id = ?", productID)
+		}
+		if err := aq.Find(&agents).Error; err == nil {
+			for _, ag := range agents {
+				if len(ag.EventChannelCapability) == 0 {
+					continue
+				}
+				var capDTO agentproto.ContractEventCapability
+				if json.Unmarshal(ag.EventChannelCapability, &capDTO) == nil {
+					if capDTO.ProbeReady {
+						out.ProbeReadyAgents++
+					}
+					if capDTO.InjectReady {
+						out.InjectReadyAgents++
+					}
+				}
+			}
+		}
+	}
+
+	if db.Migrator().HasTable(&models.ContractEventInjectionGrant{}) {
+		var grantCnt int64
+		gq := db.WithContext(ctx).Model(&models.ContractEventInjectionGrant{}).
+			Where("revoked_at IS NULL AND expires_at > ?", time.Now().UTC())
+		if productID > 0 {
+			gq = gq.Where("product_id = ?", productID)
+		}
+		if err := gq.Count(&grantCnt).Error; err == nil {
+			out.ActiveGrants = int(grantCnt)
+		}
+	}
+
+	return out
 }
 
 func computeStaticCompliance(ctx context.Context, db *gorm.DB, productID uint, subsystemID *uint64, since7d time.Time) StaticComplianceDTO {

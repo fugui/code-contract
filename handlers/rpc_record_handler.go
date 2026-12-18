@@ -530,6 +530,14 @@ func GetRecordingSessionCallChains(c *gin.Context) {
 		pagedItems = trees[start:end]
 	}
 
+	sessionEventCount := callgraph.AttachEventsToCallChains(
+		db.WithContext(c.Request.Context()),
+		session.ProductID,
+		sessionID,
+		pagedItems,
+		records,
+	)
+
 	c.JSON(http.StatusOK, gin.H{
 		"items":                    pagedItems,
 		"total":                    total,
@@ -540,6 +548,7 @@ func GetRecordingSessionCallChains(c *gin.Context) {
 		"folded_noise_child_count": treeRes.FoldedNoiseChildCount,
 		"hidden_noise_count":       treeRes.HiddenNoiseCount,
 		"effective_noise_rules":    effectiveRules,
+		"session_event_count":      sessionEventCount,
 	})
 }
 

@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | 文档编号 | ADR-42 |
-| 文档版本 | v1.0.1（采纳评审 E1~E4 修正：16B 载荷布局与 offset=8、SC 配置区间、ESC_PARA_EVENT 兄弟绑定、Broker 清理函数名） |
-| 日期 | 2026-12-17 |
+| 文档版本 | v1.1.0（在 v1.0.1 捕获/纯 Go 注入闭环基础上，补齐录制台账/事件解剖/重放闭包自动推荐/调用链树与泳道融合/拓扑只读叠加/大盘统计全栈展示） |
+| 日期 | 2026-12-18 |
 | 关联特性 | `F-replay-event-channel`（新增） |
 | 关联设计 | [数据面与 CROS RPC 引擎](../02-design/02-data-plane-and-cros-rpc-engine.md)、[控制面与控制台](../02-design/04-control-plane-and-web-console.md)、[数据库 Schema](../02-design/05-database-schema.md)、[RPC 重放操作指南](../06-ops/03-rpc-replay-operations-guide.md)、[Dophi Pub/Sub 协议参考](../07-references/04-dophi-pubsub-protocol-reference.md) |
 | 演进关系 | 延续 ADR-31（RPC 重放端到端核验）与 ADR-22/23（传输驱动与探针卫生）；扩展 ADR-33（调用链与契约术语）至事件通道；严格遵守 ADR-21 D1（纯 Go 零外部子进程）；复用 ADR-37（同机多租户运行时归属与拨号目标解析）与 ADR-39（黄金套件快照与变异边界） |
@@ -174,8 +174,28 @@
 | `pkg/ebpf` + `pkg/transport` | 新增 `pubsub_probe_*.o` 挂载 `PUBSUB_ProduceDataOneWay`（`+16(%di)` topic 过滤 + 载荷采样）；更新 `cros_probe` 捕获配置豁免 SUT MQ 端口 |
 | `pkg/agentproto` | 新增 `EventContractEvent = 0x09`、`HandshakeResp.contract_event` 与 `event_trace` 结构 |
 | `internal/agent` + `pkg/replay` | 事件上报通道、`/agent/v1/event-channel/*` 路由、因果锚点注入编排、消费确认与 1 次重试、`SetActiveRecordID` 作用域对齐 |
-| `models` + `internal/server` | `contract_event_records` 按日分区管理、`contract_event_bindings` 表、快照入 `ReplayItem` / `GoldenSuiteItem`、`SHARED` 授权与审计 |
+| `models` + `internal/server` | `contract_event_records` 按日分区管理、`contract_event_bindings` 表、事件单条解剖 `event_anatomy.go`、闭包/重放推荐 `event_match.go`、调用链与时序泳道事件融合、拓扑只读 `pubsub_edges.go`、大盘独立 `event_channel`、快照入 `ReplayItem` / `GoldenSuiteItem`、`SHARED` 授权与审计 |
+| `frontend/src` | 契约事件绑定配置、`EventInjectionGrantsModal`、录制台账事件明细/对账/预告、`EventAnatomyDrawer`、`ReplayTaskCreatorModal`/`SinglePacketReplayDrawer`/`GoldenCurateDrawer` 事件注入联动、`CallChainTreeTable`/`SequenceSwimlaneCanvas` 事件与血缘融合、`ArchCanvas` `PUBSUB_EVENT` 只读图层、大盘 `EventChannelCard` |
 | `cmd/agent/deps_test.go` + `scripts/` | 纳入 `pkg/dophi_pubsub` 至九包零 CGO / 零 `os/exec` 守卫；「契约事件」「未归因事件」更新至 ADR-33 术语检查表 |
+
+### D8 全工作台可观测、报文解剖与交互展示闭环（v1.1.0 新增）
+
+1. **独立事件报文解剖（不强套 RPC 四段头部模型）**：
+   - PUB/SUB 捕获自 `PUBSUB_ProduceDataOneWay`，载荷为单向事件（`DataWithTrace` + 业务载荷），不具有 CROS RPC 的 24B `CommHead` / `SessionHead` / `REQ+RSP` 往返结构。
+   - 新增只读端点 `GET /api/contract-events/:id/anatomy`（`ScopeReadGuard` + `ProductCtx`），返回 `ContractEventAnatomyDTO`：包含归因状态（「契约事件」/「未归因事件」）、`DataWithTrace`（`trace_id`/`span_id`/`father_span_id`）、`correlation` 字段与偏移、载荷分段拆解（如 `SCActionResultAvailableMsg` 16B 拆分为 `errorCode@0`、`actionId@8`、`isCancelled@12`）、16B 对齐 Hex/ASCII 行（高亮关联键字节区间）以及同批次关联因果 RPC 列表。
+   - 前端提供独立的 `EventAnatomyDrawer` / `EventAnatomyContent`，供录制批次明细、调用树事件子行、重放任务创建预览及泳道底部面板复用。
+2. **录制工作台可观测与启动预告**：
+   - `RecordingSession` 透出虚拟聚合字段 `captured_event_count`（基于 `contract_event_records` 单次 `GROUP BY` 填充，零 N+1）。
+   - 录制台账新增契约事件计数徽标与 `SessionContractEventsDrawer`（内含 `ContractEventTable` 与 `reconcile` 偏差横幅）；`RecordingStartDrawer` 按选中进程实时预览将下发的 `event_topics` 白名单及 Agent `probe_ready` 状态。
+3. **重放与黄金套件交互闭环（自动推荐）**：
+   - 新增 `GET /api/recording-sessions/:id/event-injection-plans/suggest` 并扩展 `BuildReplayClosurePreview`：依据 `contract_event_bindings` 与同会话 `RpcRecord.PayloadJSON`（产出端 `actionids` / 消费端 `actionId`）自动补全前置 `INGRESS` 入口并生成 `EventInjectionPlan` 推荐列表。
+   - `ReplayTaskCreatorModal`、`SinglePacketReplayDrawer`、`GoldenCurateDrawer` 均已打通自动推荐勾选、`SHARED` 显式授权提示、快照固化与 `EventTraceTimeline` 展示。
+4. **调用链树与时序泳道因果融合**：
+   - `GET /api/recording-sessions/:id/call-chains` 按 `trace_id` / `correlation` 将匹配事件挂载至 `CallChainGroupDTO.contract_events` 并返回 `session_event_count`；调用链工作台新增「契约事件」页签及树内异步事件子行。
+   - `GET /api/recording-sessions/:id/call-chains/:rootRecordId/sequence` 融合 `CONTRACT_EVENT` 步骤（紫色虚线异步箭头，支持 `EventTrace` 叠加）并生成 `RPC(RSP) -> EVENT -> RPC(REQ)` 参数传递血缘弧线；点击泳道事件步直接在底部面板渲染 `EventAnatomyContent`。
+5. **架构拓扑只读叠加与大盘独立指标**：
+   - 新增 `GET /api/topology/pubsub-events`（只读读取 `contract_event_bindings` 与各 topic 捕获计数），在 `ArchCanvas` 以 `PUBSUB_EVENT` 虚线边按需叠加（`LOGICAL`/`PHYSICAL` 双视角），参照 `SCHEMA_IMPORT` 严禁写入 `contract_module_dependencies` 且不参与 Tarjan 循环依赖检测。
+   - `DashboardOverviewDTO` 新增独立 `event_channel`（`EventChannelSummaryDTO`），严禁修改既有 `HealthScore`（`40+30+30`）计算逻辑。
 
 #### 2. 分阶段路线图与量化验收（M4 AFI 暂不立项）
 
@@ -183,7 +203,7 @@
 |---|---|---|
 | **M1 事件捕获** | eBPF `PUBSUB_ProduceDataOneWay` 探针 + 信封 `0x09` + 分区表 + 绑定基础结构 | 录制 343→350 链路：`contract_event_records` 捕获 `MSC_PARA_EVENT` PUB 记录 ≥4 条；`correlation.actionId` 与同窗口 `SCQueueActionRep.actionids` 匹配；PUB 条数与 WAL `Host.log` 回调次数偏差 = `0`；链路耗时偏差在噪音带内；`ARMED` 期 0 uprobe |
 | **M2 纯 Go 事件注入** | `pkg/dophi_pubsub` + 自检 + 因果锚定 + 消费确认 + `event_trace` + MQ 端口豁免 | CI golden 帧逐字节测试通过；重放 343+350 链路 item 350 **对比基线 `PASS`**（无 25s 超时），`event_trace` 记录注入 1 次、消费 1 次、`SCGetActionResultA` 为 `SCOPED_HIT`；三出口清理后 Broker 无残留连接与发布记录；未授权 `SHARED` 场景注入被拒并落审计 |
-| **M3 契约与回归闭环** | 绑定配置 UI + `stateful` 工作台前置拦截 + `inject_ready` 前置校验 + 黄金套件快照 + 常设授权 | `inject_ready=false` 环境创建含注入 plan 任务被前置拒绝；`stateful` 接口单条盲放被拦截；黄金套件脱机变异回归在源分区清理后仍 `PASS`；`make lint`（含 `lint-arch`）与 `make lint-docs` 全通过 |
+| **M3 契约与回归闭环** | 绑定配置 UI + `stateful` 工作台前置拦截 + `inject_ready` 前置校验 + 黄金套件快照 + 常设授权 + 全工作台事件展示闭环（事件解剖/录制明细与对账/闭包与任务创建自动推荐/调用链与泳道融合/拓扑只读叠加/大盘统计） | `inject_ready=false` 环境创建含注入 plan 任务被前置拒绝；`stateful` 接口单条盲放被拦截；黄金套件脱机变异回归在源分区清理后仍 `PASS`；事件解剖、调用链泳道融合、拓扑 `PUBSUB_EVENT` 零环路误报与大盘独立指标单测通过；`make lint`（含 `lint-arch`）与 `make lint-docs` 全通过 |
 
 *(注：原设想与 AFI `event_delete` 互操作的 M4 项尚未定义接口契约，本 ADR 不立项，保留作后续独立演进候选。)*
 

@@ -8,9 +8,12 @@ import { resolveReplaySource } from './replaySource';
 import { listReplayTargetProcesses } from '../../api/agent';
 import * as replayApi from '../../api/replay';
 import * as recordingApi from '../../api/recording';
+import * as eventApi from '../../api/contract_event';
+import { EventAnatomyDrawer } from '../../components/PacketAnatomyDrawer';
 import {
   extractAmbiguousTargetPayload,
   type AmbiguousTargetErrorPayload,
+  type ContractEventAnatomyDTO,
   type CSGReplayStrategy,
   type EventInjectionPlan,
   type FilteredNoiseEntry,
@@ -93,6 +96,12 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const [ambiguousTarget, setAmbiguousTarget] = useState<AmbiguousTargetErrorPayload | null>(
     initialAmbiguousTarget
   );
+  const [suggestedEventPlans, setSuggestedEventPlans] = useState<EventInjectionPlan[]>([]);
+  const [suggestedEventWarnings, setSuggestedEventWarnings] = useState<string[]>([]);
+  const [disabledEventPlanKeys, setDisabledEventPlanKeys] = useState<string[]>([]);
+  const [eventAnatomyOpen, setEventAnatomyOpen] = useState(false);
+  const [eventAnatomyLoading, setEventAnatomyLoading] = useState(false);
+  const [eventAnatomyData, setEventAnatomyData] = useState<ContractEventAnatomyDTO | null>(null);
 
   const effectiveSessionId = String(selectedSessionId || defaultSessionId || sessions[0]?.id || '');
   const loadingRecords = Boolean(effectiveSessionId && loadedSessionId !== effectiveSessionId);
@@ -252,6 +261,73 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     };
   }, [effectiveSessionId, effectiveSourceProcessId, selectedTargetProcessId, open]);
 
+  useEffect(() => {
+    if (
+      !open ||
+      !effectiveSessionId ||
+      selectedRecordIds.length === 0 ||
+      typeof eventApi.suggestSessionEventInjectionPlans !== 'function'
+    ) {
+      setSuggestedEventPlans([]);
+      setSuggestedEventWarnings([]);
+      return;
+    }
+    let active = true;
+    void eventApi
+      .suggestSessionEventInjectionPlans(effectiveSessionId, selectedRecordIds)
+      .then((res) => {
+        if (!active) return;
+        setSuggestedEventPlans(res?.plans || []);
+        setSuggestedEventWarnings(res?.warnings || []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSuggestedEventPlans([]);
+        setSuggestedEventWarnings([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, effectiveSessionId, selectedRecordIds]);
+
+  const planIdentityKey = (p: EventInjectionPlan) =>
+    p.idempotency_key ||
+    `${p.precondition_item_id}:${p.target_record_id}:${p.topic}:${p.event_record_id ?? ''}`;
+
+  const mergedEventPlans = useMemo(() => {
+    const out: EventInjectionPlan[] = [];
+    const seen = new Set<string>();
+    for (const p of [...initialEventInjectionPlans, ...suggestedEventPlans]) {
+      const k = planIdentityKey(p);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(p);
+      }
+    }
+    return out;
+  }, [initialEventInjectionPlans, suggestedEventPlans]);
+
+  const activeEventPlans = useMemo(
+    () => mergedEventPlans.filter((p) => !disabledEventPlanKeys.includes(planIdentityKey(p))),
+    [mergedEventPlans, disabledEventPlanKeys]
+  );
+
+  const handleInspectEventPlan = async (plan: EventInjectionPlan) => {
+    if (!plan.event_record_id || typeof eventApi.getContractEventAnatomy !== 'function') {
+      return;
+    }
+    setEventAnatomyOpen(true);
+    setEventAnatomyLoading(true);
+    try {
+      const dto = await eventApi.getContractEventAnatomy(plan.event_record_id, effectiveSessionId);
+      setEventAnatomyData(dto);
+    } catch {
+      setEventAnatomyData(null);
+    } finally {
+      setEventAnatomyLoading(false);
+    }
+  };
+
   const localSyncEgressWarnings = useMemo(() => {
     const entries = parseSessionNoiseSummary(selectedSession?.filtered_noise_summary);
     return entries
@@ -339,9 +415,9 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         csg_strategy: csgStrategy,
         csg_addr: csgAddr.trim() || undefined,
         ...(explicitDialAddrOverride ? { explicit_dial_addr: explicitDialAddrOverride } : {}),
-        ...(initialEventInjectionPlans.length > 0
+        ...(activeEventPlans.length > 0
           ? {
-              event_injection_plans: initialEventInjectionPlans,
+              event_injection_plans: activeEventPlans,
               authorize_shared_event_injection: authorizeSharedEventInjection,
             }
           : {}),
@@ -383,7 +459,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     targetProbeStatus === 'NEED_RECONNECT' ||
     targetProbeStatus === 'DISARMED';
 
-  const hasEventPlans = initialEventInjectionPlans.length > 0;
+  const hasEventPlans = activeEventPlans.length > 0;
   const targetAgent = activeTargetProc?.agent;
   const eventChannelUnready = Boolean(
     hasEventPlans && targetAgent && !targetAgent.event_channel_capability?.inject_ready
@@ -393,6 +469,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   );
 
   return (
+    <>
     <Modal
       open={open}
       onClose={onClose}
@@ -552,9 +629,83 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
           </div>
         )}
 
-        {hasEventPlans && (
-          <div className="code-form-item" style={{ gap: '8px' }}>
-            {eventChannelUnready && (
+        {(mergedEventPlans.length > 0 || suggestedEventWarnings.length > 0) && (
+          <div className="code-form-item" style={{ gap: '8px' }} data-testid="replay-event-injection-section">
+            <div
+              className="code-p-sm"
+              style={{
+                borderRadius: '6px',
+                border: '1px solid var(--color-border-primary)',
+                background: 'var(--color-bg-secondary)',
+                padding: '10px 12px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <strong style={{ fontSize: '13px' }}>
+                  {`⚡ 契约事件注入计划 (已选 ${activeEventPlans.length} / ${mergedEventPlans.length} 条)`}
+                </strong>
+                <span className="code-text-xs code-color-muted">前置 RPC 完成并激活目标作用域后自动触发注入</span>
+              </div>
+
+              {suggestedEventWarnings.length > 0 && (
+                <div className="code-alert-banner code-alert-banner--warning code-mb-xs" style={{ fontSize: '12px' }}>
+                  <ul style={{ margin: 0, paddingLeft: '16px' }}>
+                    {suggestedEventWarnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {mergedEventPlans.map((plan) => {
+                const key = planIdentityKey(plan);
+                const checked = !disabledEventPlanKeys.includes(key);
+                return (
+                  <div
+                    key={key}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '4px 0',
+                      fontSize: '12px',
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setDisabledEventPlanKeys((prev) =>
+                            prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+                          );
+                        }}
+                      />
+                      <strong className="code-font-mono">{plan.topic}</strong>
+                      <span className="code-color-muted">
+                        {`前置 #${plan.precondition_item_id} → 目标 #${plan.target_record_id}`}
+                      </span>
+                      {plan.correlation_field && (
+                        <span className="code-badge code-badge--info code-font-mono">
+                          {`${plan.correlation_field} @ +${plan.correlation_offset}`}
+                        </span>
+                      )}
+                    </label>
+                    {plan.event_record_id && (
+                      <button
+                        type="button"
+                        className="code-btn code-btn--secondary code-btn--xs"
+                        onClick={() => void handleInspectEventPlan(plan)}
+                      >
+                        事件解剖
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {hasEventPlans && eventChannelUnready && (
               <div
                 className="code-alert-banner code-alert-banner--danger"
                 data-testid="event-channel-not-ready-alert"
@@ -568,7 +719,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                 </span>
               </div>
             )}
-            {targetAgent?.scope === 'SHARED' && (
+            {hasEventPlans && targetAgent?.scope === 'SHARED' && (
               <div
                 className="code-alert-banner code-alert-banner--warning"
                 data-testid="shared-event-injection-auth-box"
@@ -582,7 +733,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                   />
                   <span>
                     已取得环境所有者或管理员授权：允许向 <strong>SHARED</strong> 环境注入{' '}
-                    {initialEventInjectionPlans.length} 条契约事件快照（将记录审计日志）
+                    {activeEventPlans.length} 条契约事件快照（将记录审计日志）
                   </span>
                 </label>
               </div>
@@ -738,5 +889,12 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         />
       </div>
     </Modal>
+    <EventAnatomyDrawer
+      open={eventAnatomyOpen}
+      onClose={() => setEventAnatomyOpen(false)}
+      data={eventAnatomyData}
+      loading={eventAnatomyLoading}
+    />
+    </>
   );
 };

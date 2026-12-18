@@ -719,3 +719,41 @@
 2. **`GoldenSuiteDTO` & `GoldenSuiteItemSummary`**：`GoldenSuiteDTO` 新增 `draft_item_count`（`ItemCount` 仅统计 `item_status = 'ACTIVE'`）；`GoldenSuiteItemSummary` 同步透出 `origin_type`、`item_status`、`parent_item_id`、`mutation_patch_json`、`verification_mode`、`assertion_rules_json`、`strict_mock_match`。
 3. **`ReplayItem` & `ProtoFieldNodeDTO` & `ReplayIngressItem`**：`ReplayItem` 新增 `req_fingerprint`、`verification_mode`、`assertion_results`、`mock_match_warnings`；`ProtoFieldNodeDTO` 双命名新增 `enumValues`/`oneofGroup`/`mapKeyKind`/`mapValueKind`/`mapValueEnumValues`/`protoSyntax`/`isExplicitOptional`；Agent 协议 `ReplayIngressItem` 新增 `strict_mock_match`。
 
+---
+
+## 21. Pub/Sub 契约事件捕获、注入、解剖与全链路可视化 API (`ADR-42` / `v1.1.0`)
+
+所有新增路由均挂载于 `prod` 分组（`RejectQueryTokenMiddleware` + `BuildAuthMiddleware` + `ProductContextMiddleware`），按 `product_id` 隔离，录制批次与事件记录接口复用 `ScopeReadGuard`（私有批次非创建者/非管理员返 `403`）。
+
+### 21.1 控制面 HTTP 接口清单
+
+| 方法 | 路径 | 权限 | 核心入参 / 出参契约 | 错误码边界 |
+| :--- | :--- | :---: | :--- | :--- |
+| `GET` | `/api/contract-event-bindings` | `JWT` + `ProductCtx` | Query: `topic?`, `arch_process_id?`, `enabled?`, `stateful?`；返回 `{ items: ContractEventBinding[], default_templates: ContractEventBinding[] }` | `503` |
+| `POST` | `/api/contract-event-bindings` | `StakeholderOrAdmin` | Body: `{ topic, correlation_field?, correlation_offset, payload_schema, publisher_process_id?, subscriber_process_id?, entry_service_name?, entry_operation?, stateful?, enabled?, description? }` | 非关联模块负责人/管理员返 `403`；`SCActionResultAvailableMsg` 偏移 `>12` 返 `422` |
+| `PUT` | `/api/contract-event-bindings/:id` | `StakeholderOrAdmin` | 更新绑定规则，校验新旧关联进程双侧所有权 | `403` / `404` / `422` |
+| `DELETE` | `/api/contract-event-bindings/:id` | `StakeholderOrAdmin` | 删除绑定规则，返回 `{ deleted: true, id }` | `403` / `404` |
+| `GET` | `/api/recording-sessions/:id/contract-events` | `ScopeReadGuard` + `ProductCtx` | Query: `topic?`, `side?`, `page?`, `page_size?`；返回 `{ items: ContractEventRecord[], total, page, page_size }` | 私有批次越权 `403`；批次不存在 `404` |
+| `GET` | `/api/recording-sessions/:id/contract-events/reconcile` | `ScopeReadGuard` + `ProductCtx` | Query: `topic?`；对比录制期 PUB 契约事件与同窗口 `SCQueueActionRep.actionids`，返回 `EventReconcileSummaryDTO`（`pub_count`, `rpc_action_count`, `matched_count`, `delta` 等） | `403` / `404` |
+| `GET` | `/api/recording-sessions/:id/event-injection-plans/suggest` | `ScopeReadGuard` + `ProductCtx` | Query: `record_ids?`（逗号分隔 INGRESS 记录 ID，缺省分析全批次）；自动关联产生/消费 `actionId` 的事件与前置 RPC，返回 `{ plans: EventInjectionPlan[], events: ReplayClosureEventItemDTO[], warnings: string[] }` | `403` / `404` |
+| `GET` | `/api/contract-events/:id/anatomy` | `ScopeReadGuard` + `ProductCtx` | Query: `session_id?`；返回 `ContractEventAnatomyDTO`（归因标签「契约事件」/「未归因事件」、`data_with_trace`、`correlation`、`field_segments`、`raw_hex_lines` 16B 高亮行、`related_rpcs`） | 私有批次越权 `403`；事件不存在 `404` |
+| `GET` | `/api/agents/:id/event-channel/status` | `ScopeReadGuard` + `ProductCtx` | 实时查询 Agent `/agent/v1/event-channel/status` 并与握手 `event_channel_capability` 对齐返回 `{ agent_id, status, event_channel_capability }` | 私有 Agent 越权 `403` |
+| `GET` | `/api/agents/:id/event-injection-grants` | `ScopeReadGuard` + `ProductCtx` | 列出指定 Agent 下的 `SHARED` 常设事件注入授权台账 | `403` / `404` |
+| `POST` | `/api/agents/:id/event-injection-grants` | `AgentOwnerOrAdmin` | 为 `GOLDEN_SUITE`/`TASK_TEMPLATE`/`SERVICE_CONTRACT` 及 `plan_fingerprint` 颁发带 `expires_at` / `ttl_hours` 的常设注入授权 | 非环境所有者/管理员 `403` |
+| `DELETE` | `/api/agents/:id/event-injection-grants/:grantId` | `AgentOwnerOrAdmin` | 吊销常设注入授权并写入 `revoked_at` | `403` / `404` |
+| `GET` | `/api/topology/pubsub-events` | `JWT` + `ProductCtx` | 只读聚合启用的 `contract_event_bindings`（含绑定模块/进程映射与 `observed_event_count`），返回 `PubSubTopologyEdgesResponseDTO`（绝不写入 `contract_module_dependencies`） | `500` |
+
+### 21.2 Agent 侧接口与既有接口增量扩展字段
+
+1. **Agent 侧受控接口（无通用发布原语）**：
+   - `GET /agent/v1/event-channel/status`：返回 `{ supported, probe_ready, inject_ready, mount_points, detail }`。
+   - `POST /agent/v1/event-channel/inject`：仅允许持有有效排他租约与合法 `EventInjectionPlan` 快照的重放引擎触发，严格校检同机目标 UID 与白名单 topic。
+2. **既有接口向后兼容扩展字段**：
+   - `GET /api/recording-sessions` & `GET /api/recording-sessions/:id`：`RecordingSession` 新增虚拟计数 `captured_event_count`。
+   - `GET /api/recording-sessions/:id/call-chains`：`CallChainGroupDTO` 新增 `contract_events?: CallChainEventNodeDTO[]` 与 `event_count`；响应顶层新增 `session_event_count`。
+   - `GET /api/recording-sessions/:id/call-chains/:rootRecordId/sequence`：`CallChainSequenceDTO` 新增 `event_step_count`；`SequenceParticipantDTO.kind` 新增 `EVENT_BROKER`；`SequenceStepDTO` 新增 `step_kind`（`RPC` \| `CONTRACT_EVENT`）与 `event`；`ParameterLineageEdgeDTO` 的 `from_side`/`to_side` 兼容 `EVENT`。
+   - `GET /api/rpc-records/:id/replay-closure`：`ReplayClosurePreviewDTO` 自动补充事件产出的前置记录入 `prerequisite_chain` / `recommended_record_ids`，并新增 `event_injection_plans` 与 `related_contract_events`。
+   - `GET /api/dashboard/overview`：`DashboardOverviewDTO` 新增独立只读字段 `event_channel`（`total_bindings`, `enabled_bindings`, `stateful_bindings`, `captured_events_7d`, `attributed_events_7d`, `unattributed_events_7d`, `inject_ready_agents`, `probe_ready_agents`, `active_grants`），**严禁修改既有 `health_score` (`40+30+30`) 计算逻辑**。
+   - `POST /api/replay-tasks` & `POST /api/golden-suites/curate`：支持传入 `event_injection_plans`（与 `authorize_shared_event_injection`）；未携带有效计划直放 `stateful=true` 接口时返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`。
+
+

@@ -246,3 +246,76 @@ func TestDashboardOverview_DesignCoverageMetrics_ADR38(t *testing.T) {
 		t.Fatalf("HealthScore 40+30+30 formula broken: %+v", ov.HealthScore)
 	}
 }
+
+func TestDashboardOverview_EventChannelSummary_ZeroHealthScoreImpact(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	prod := models.PlatformArchElement{Identifier: "DASH_EV_CH", NameCn: "事件通道产品", NameEn: "DASH_EV_CH", Type: models.ArchElemTypeProduct}
+	_ = db.Create(&prod).Error
+	pid := prod.ID
+
+	b := models.ContractEventBinding{
+		ProductID:         pid,
+		Topic:             models.DefaultTopicMSCParaEvent,
+		CorrelationField:  "actionId",
+		CorrelationOffset: 8,
+		PayloadSchema:     models.DefaultActionResultSchema,
+		Stateful:          true,
+		Enabled:           true,
+	}
+	_ = db.Create(&b).Error
+	_ = db.Create(&models.ContractEventRecord{
+		OccurredAt:    time.Now().UTC(),
+		ProductID:     pid,
+		SessionID:     1,
+		Topic:         models.DefaultTopicMSCParaEvent,
+		Side:          models.EventSidePub,
+		PayloadBytes:  make([]byte, 16),
+		PayloadSHA256: "sha-dash-1",
+		BindingID:     &b.ID,
+	}).Error
+	_ = db.Create(&models.ContractEventRecord{
+		OccurredAt:    time.Now().UTC(),
+		ProductID:     pid,
+		SessionID:     1,
+		Topic:         "CUSTOM_UNATTR_EVENT",
+		Side:          models.EventSidePub,
+		PayloadBytes:  make([]byte, 16),
+		PayloadSHA256: "sha-dash-2",
+	}).Error
+	_ = db.Create(&models.Agent{
+		ProductID:              pid,
+		Name:                   "ag-ev-1",
+		Endpoint:               "http://127.0.0.1:19991",
+		Scope:                  models.ScopeShared,
+		Status:                 "ONLINE",
+		EventChannelCapability: datatypes.JSON(`{"supported":true,"probe_ready":true,"inject_ready":true}`),
+	}).Error
+	_ = db.Create(&models.ContractEventInjectionGrant{
+		ProductID:       pid,
+		AgentID:         1,
+		TargetType:      models.GrantTargetGoldenSuite,
+		TargetID:        "10",
+		PlanFingerprint: "fp-1",
+		ExpiresAt:       time.Now().UTC().Add(24 * time.Hour),
+	}).Error
+
+	ov, err := GetOverviewForProduct(context.Background(), db, pid, nil)
+	if err != nil {
+		t.Fatalf("GetOverviewForProduct failed: %v", err)
+	}
+	if ov.EventChannel == nil {
+		t.Fatalf("expected non-nil EventChannel summary")
+	}
+	if ov.EventChannel.TotalBindings != 1 || ov.EventChannel.EnabledBindings != 1 || ov.EventChannel.StatefulBindings != 1 {
+		t.Fatalf("unexpected binding stats: %+v", ov.EventChannel)
+	}
+	if ov.EventChannel.CapturedEvents7d != 2 || ov.EventChannel.AttributedEvents7d != 1 || ov.EventChannel.UnattributedEvents7d != 1 {
+		t.Fatalf("unexpected event 7d stats: %+v", ov.EventChannel)
+	}
+	if ov.EventChannel.ProbeReadyAgents != 1 || ov.EventChannel.InjectReadyAgents != 1 || ov.EventChannel.ActiveGrants != 1 {
+		t.Fatalf("unexpected agent/grant stats: %+v", ov.EventChannel)
+	}
+	if ov.HealthScore.Total != 100 {
+		t.Fatalf("HealthScore must remain untouched (100), got %d", ov.HealthScore.Total)
+	}
+}

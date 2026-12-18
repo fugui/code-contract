@@ -1,3 +1,9 @@
+import type {
+  CallChainEventNodeDTO,
+  EventInjectionPlan,
+  ReplayClosureEventItemDTO,
+} from './contract_event';
+
 export interface ByteSliceSegment {
   offsetStart: number;
   byteLength: number;
@@ -220,14 +226,16 @@ export interface CallChainGroupDTO {
   has_compensation: boolean;
   entity_tags?: string[] | null;
   root: CallChainNodeDTO;
+  contract_events?: CallChainEventNodeDTO[] | null;
+  event_count?: number;
 }
 
 export interface ParameterLineageEdgeDTO {
   from_record_id: string;
-  from_side: 'REQ' | 'RSP';
+  from_side: 'REQ' | 'RSP' | 'EVENT';
   from_field_path: string;
   to_record_id: string;
-  to_side: 'REQ' | 'RSP';
+  to_side: 'REQ' | 'RSP' | 'EVENT';
   to_field_path: string;
   sample_value: string;
 }
@@ -236,7 +244,7 @@ export interface SequenceParticipantDTO {
   participant_key: string;
   title: string;
   subtitle: string;
-  kind: 'EXTERNAL_CALLER' | 'MONITORED_PROCESS' | 'EXTERNAL_DOWNSTREAM';
+  kind: 'EXTERNAL_CALLER' | 'MONITORED_PROCESS' | 'EXTERNAL_DOWNSTREAM' | 'EVENT_BROKER';
 }
 
 export interface SequenceStageTimingDTO {
@@ -253,8 +261,10 @@ export interface SequenceReplayOverlayDTO {
 
 export interface SequenceStepDTO {
   step_index: number;
+  step_kind?: 'RPC' | 'CONTRACT_EVENT' | string;
   record: RpcRecordSummary;
   stitched_ingress_record?: RpcRecordSummary;
+  event?: CallChainEventNodeDTO;
   from_participant: string;
   to_participant: string;
   sibling_relation: SiblingRelationKind;
@@ -269,6 +279,7 @@ export interface CallChainSequenceDTO {
   trace_id: string;
   total_duration_us: number;
   hidden_noise_step_count?: number;
+  event_step_count?: number;
   participants: SequenceParticipantDTO[];
   steps: SequenceStepDTO[];
   parameter_lineages?: ParameterLineageEdgeDTO[] | null;
@@ -324,6 +335,8 @@ export interface ReplayClosurePreviewDTO {
   prerequisite_chain?: ReplayClosurePrerequisiteDTO[] | null;
   recommended_record_ids?: string[] | null;
   noise_filter_warnings?: string[] | null;
+  event_injection_plans?: EventInjectionPlan[] | null;
+  related_contract_events?: ReplayClosureEventItemDTO[] | null;
 }
 
 export interface ProcessDiagnostic {
@@ -368,6 +381,7 @@ export interface RecordingSession {
   max_duration_sec: number;
   max_frames: number;
   captured_frames: number;
+  captured_event_count?: number;
   noise_filter_enabled?: boolean;
   noise_exclude_rules?: string[];
   filtered_noise_frames?: number;

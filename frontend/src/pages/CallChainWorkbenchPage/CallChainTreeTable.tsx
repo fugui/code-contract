@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import type { CallChainGroupDTO, CallChainNodeDTO, RpcRecordSummary } from '../../types';
+import type {
+  CallChainEventNodeDTO,
+  CallChainGroupDTO,
+  CallChainNodeDTO,
+  RpcRecordSummary,
+} from '../../types';
 import { InlineWaterfallBar } from './InlineWaterfallBar';
 import { resolveTopologyEndpoints } from './topologyUtils';
 import { formatMngRecordLabels } from '../../components/PacketAnatomyDrawer/mngFormatters';
@@ -11,6 +16,7 @@ interface CallChainTreeTableProps {
   onOpenSequenceDrawer: (rootRecordId: string) => void;
   onSinglePacketReplay?: (record: RpcRecordSummary) => void;
   onCurateRecord?: (record: RpcRecordSummary, relatedIds: number[]) => void;
+  onInspectEvent?: (event: CallChainEventNodeDTO) => void;
   forceExpandAll?: boolean;
   isAdmin?: boolean;
   onMuteServiceInView?: (serviceName: string) => void;
@@ -24,6 +30,7 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
   onOpenSequenceDrawer,
   onSinglePacketReplay,
   onCurateRecord,
+  onInspectEvent,
   forceExpandAll,
   isAdmin = false,
   onMuteServiceInView,
@@ -189,9 +196,13 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
     );
   };
 
-  const renderNodeRows = (node: CallChainNodeDTO, rootRecordId: string): React.ReactNode => {
+  const renderNodeRows = (
+    node: CallChainNodeDTO,
+    rootRecordId: string,
+    groupEvents?: CallChainEventNodeDTO[] | null
+  ): React.ReactNode => {
     const isExpanded = expandedNodes.has(node.record.id);
-    const hasChildren = node.children && node.children.length > 0;
+    const hasChildren = (node.children && node.children.length > 0) || (node.depth === 0 && Boolean(groupEvents && groupEvents.length > 0));
     const isRoot = node.depth === 0;
     const isError = node.record.status_code !== '0' && node.record.status_code !== 0 || node.record.biz_error;
     const endpoints = resolveTopologyEndpoints(node.record);
@@ -293,6 +304,15 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
                   <span style={{ fontWeight: 600, color: 'var(--color-text-primary, #1e293b)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                     <span>{primaryText}</span>
+                    {isRoot && groupEvents && groupEvents.length > 0 && (
+                      <span
+                        className="code-badge code-badge--info"
+                        data-testid={`badge-chain-events-${rootRecordId}`}
+                        title="该调用链关联的异步 PUB/SUB 契约事件数"
+                      >
+                        {`⚡ ${groupEvents.length} 事件`}
+                      </span>
+                    )}
                     {node.record.is_noise && (
                       <span
                         className="code-noise-inline-badge"
@@ -459,6 +479,61 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
           </td>
         </tr>
 
+        {/* 展开异步契约事件子行 */}
+        {isRoot && isExpanded && groupEvents && groupEvents.length > 0 && groupEvents.map((ev) => {
+          const corrStr = ev.correlation
+            ? Object.entries(ev.correlation).map(([k, v]) => `${k}=${String(v)}`).join(', ')
+            : '';
+          return (
+            <tr
+              key={`event-${rootRecordId}-${ev.id}`}
+              data-testid={`chain-event-row-${ev.id}`}
+              style={{
+                backgroundColor: 'rgba(139, 92, 246, 0.05)',
+                borderBottom: '1px dashed var(--color-border, #e2e8f0)',
+              }}
+            >
+              <td style={{ padding: '7px 12px', paddingLeft: '32px', whiteSpace: 'nowrap' }}>
+                <span className="code-badge code-badge--info">{`⚡ ${ev.side || 'PUB'}`}</span>
+              </td>
+              <td style={{ padding: '7px 12px', fontSize: '12px' }}>
+                <span className="code-font-mono">{ev.process_name || 'Pub/Sub 发布端'}</span>
+                {ev.pid ? <span className="code-text-xs code-color-muted">{` (PID ${ev.pid})`}</span> : null}
+              </td>
+              <td style={{ padding: '7px 12px', fontSize: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <strong className="code-font-mono">{ev.topic}</strong>
+                  <span className={`code-badge ${ev.attributed ? 'code-badge--success' : 'code-badge--warning'}`}>
+                    {ev.attributed ? '契约事件' : '未归因事件'}
+                  </span>
+                  {corrStr && <span className="code-text-xs code-font-mono code-color-muted">{corrStr}</span>}
+                </div>
+              </td>
+              <td style={{ padding: '7px 12px', fontSize: '12px' }}>
+                <span className="code-badge code-badge--neutral">异步事件</span>
+              </td>
+              <td style={{ padding: '7px 12px', fontSize: '12px' }}>
+                <span className="code-text-xs code-color-muted">{ev.link_reason || 'MATCHED'}</span>
+              </td>
+              <td style={{ padding: '7px 12px', fontSize: '12px' }} className="code-font-mono">
+                {ev.occurred_at ? new Date(ev.occurred_at).toLocaleTimeString() : '-'}
+              </td>
+              <td style={{ padding: '7px 12px', textAlign: 'right' }}>
+                {onInspectEvent && (
+                  <button
+                    type="button"
+                    className="code-btn code-btn--secondary code-btn--xs"
+                    onClick={() => onInspectEvent(ev)}
+                    data-testid={`btn-inspect-chain-event-${ev.id}`}
+                  >
+                    事件解剖
+                  </button>
+                )}
+              </td>
+            </tr>
+          );
+        })}
+
         {/* 递归渲染已展开的子节点 */}
         {hasChildren && isExpanded && node.children.map((child) => renderNodeRows(child, rootRecordId))}
 
@@ -566,7 +641,7 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
           </tr>
         </thead>
         <tbody>
-          {groups.map((group) => renderNodeRows(group.root, group.root_record_id))}
+          {groups.map((group) => renderNodeRows(group.root, group.root_record_id, group.contract_events))}
         </tbody>
       </table>
     </div>

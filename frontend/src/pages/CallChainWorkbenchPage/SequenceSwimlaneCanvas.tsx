@@ -81,6 +81,9 @@ export const buildLineageArcGroups = (
     if (step.stitched_ingress_record?.id) {
       recordToStep.set(step.stitched_ingress_record.id, { row, step });
     }
+    if (step.step_kind === 'CONTRACT_EVENT' && step.event?.id) {
+      recordToStep.set(`event:${step.event.id}`, { row, step });
+    }
   });
 
   const groupMap = new Map<
@@ -380,12 +383,33 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
   toolbarExtra,
 }) => {
   const [showLineage, setShowLineage] = useState(true);
+  const [showContractEvents, setShowContractEvents] = useState(true);
   const [hoveredGroupKey, setHoveredGroupKey] = useState<string | null>(null);
   const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
-  const participants = sequence?.participants || [];
-  const steps = useMemo(() => sequence?.steps ?? [], [sequence?.steps]);
+  const rawSteps = useMemo(() => sequence?.steps ?? [], [sequence?.steps]);
+  const eventStepTotal = useMemo(
+    () => rawSteps.filter((s) => s.step_kind === 'CONTRACT_EVENT').length,
+    [rawSteps]
+  );
+  const steps = useMemo(
+    () =>
+      showContractEvents
+        ? rawSteps
+        : rawSteps.filter((s) => s.step_kind !== 'CONTRACT_EVENT'),
+    [rawSteps, showContractEvents]
+  );
+  const participants = useMemo(() => {
+    const all = sequence?.participants || [];
+    if (showContractEvents || eventStepTotal === 0) return all;
+    const used = new Set<string>();
+    steps.forEach((s) => {
+      used.add(s.from_participant);
+      used.add(s.to_participant);
+    });
+    return all.filter((p) => used.has(p.participant_key));
+  }, [sequence?.participants, showContractEvents, eventStepTotal, steps]);
   const parameter_lineages = useMemo(
     () => sequence?.parameter_lineages ?? [],
     [sequence?.parameter_lineages]
@@ -475,6 +499,17 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
           </span>
         </div>
         <div className="code-sequence-toolbar-right">
+          {eventStepTotal > 0 && (
+            <label className="code-sequence-lineage-toggle">
+              <input
+                type="checkbox"
+                checked={showContractEvents}
+                onChange={(e) => setShowContractEvents(e.target.checked)}
+                data-testid="toggle-show-contract-events"
+              />
+              <span>{`⚡ 契约事件 (${eventStepTotal} 步)`}</span>
+            </label>
+          )}
           <label className="code-sequence-lineage-toggle">
             <input
               type="checkbox"
@@ -558,6 +593,17 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
               <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--color-danger)" />
             </marker>
             <marker
+              id="arrow-event"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--color-accent, #8b5cf6)" />
+            </marker>
+            <marker
               id="arrow-lineage-down"
               viewBox="0 0 10 10"
               refX="8"
@@ -606,8 +652,13 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                   height={headerHeight - 20}
                   rx={6}
                   fill="var(--color-bg-elevated)"
-                  stroke="var(--color-border-primary)"
+                  stroke={
+                    p.kind === 'EVENT_BROKER'
+                      ? 'var(--color-accent, #8b5cf6)'
+                      : 'var(--color-border-primary)'
+                  }
                   strokeWidth="1.5"
+                  strokeDasharray={p.kind === 'EVENT_BROKER' ? '4 2' : undefined}
                 />
                 <text
                   x={centerX}
@@ -670,19 +721,27 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
             const y = stepRowYList[idx];
             const isSelfCall = Math.abs(fromX - toX) < 1;
 
+            const isEventStep = step.step_kind === 'CONTRACT_EVENT' && Boolean(step.event);
             const isReqErr =
-              (step.record.status_code !== '0' && step.record.status_code !== 0) ||
-              step.record.biz_error;
+              !isEventStep &&
+              ((step.record.status_code !== '0' && step.record.status_code !== 0) ||
+                step.record.biz_error);
             const isMockMiss = step.replay_overlay?.status === 'MOCK_MISS';
             const isScopedHit = step.replay_overlay?.status === 'SCOPED_HIT';
             const hasDiff = step.replay_overlay && (step.replay_overlay.diff_count ?? 0) > 0;
 
-            let arrowColor = 'var(--color-primary)';
-            let markerId = 'url(#arrow-solid)';
-            if (isMockMiss || isReqErr) {
+            let arrowColor = isEventStep ? 'var(--color-accent, #8b5cf6)' : 'var(--color-primary)';
+            let markerId = isEventStep ? 'url(#arrow-event)' : 'url(#arrow-solid)';
+            if (isMockMiss || isReqErr || (isEventStep && step.replay_overlay?.status === 'FAILED')) {
               arrowColor = 'var(--color-danger)';
               markerId = 'url(#arrow-error)';
             }
+
+            const corrEntries = isEventStep && step.event?.correlation ? Object.entries(step.event.correlation) : [];
+            const corrSummary = corrEntries.map(([k, v]) => `${k}=${String(v)}`).join(', ');
+            const stepLabelText = isEventStep
+              ? `#${step.step_index} ⚡ PUB ${step.event?.topic || step.record.operation}${corrSummary ? ` (${corrSummary})` : ''}`
+              : `#${step.step_index} ${step.record.operation} (${step.duration_us}µs)`;
 
             const midX = (fromX + toX) / 2;
             const selfLoopWidth = 42;
@@ -717,6 +776,7 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                     fill="none"
                     stroke={arrowColor}
                     strokeWidth={isSelected ? '2.5' : '1.8'}
+                    strokeDasharray={isEventStep ? '6 3' : undefined}
                     markerEnd={markerId}
                   />
                 ) : (
@@ -727,6 +787,7 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                     y2={y}
                     stroke={arrowColor}
                     strokeWidth={isSelected ? '2.5' : '1.8'}
+                    strokeDasharray={isEventStep ? '6 3' : undefined}
                     markerEnd={markerId}
                   />
                 )}
@@ -739,7 +800,7 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                   fontWeight="600"
                   fill={arrowColor}
                 >
-                  #{step.step_index} {step.record.operation} ({step.duration_us}µs)
+                  {stepLabelText}
                 </text>
 
                 {step.replay_overlay && (

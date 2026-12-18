@@ -8,7 +8,11 @@ import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
 import * as recordingApi from '../../api/recording';
 import * as agentApi from '../../api/agent';
+import * as eventApi from '../../api/contract_event';
 import type {
+  CallChainEventNodeDTO,
+  ContractEventAnatomyDTO,
+  ContractEventRecord,
   RpcRecordSummary,
   RecordingSession,
   Process,
@@ -17,6 +21,7 @@ import type {
   CallChainGroupDTO,
   EntityLifecycleChainDTO,
 } from '../../types';
+import { ContractEventTable } from '../../components/ContractEventTable/ContractEventTable';
 import { DebugSessionContextBar } from './DebugSessionContextBar';
 import { LiveRpcFilterForm, type RpcFilterValues } from './LiveRpcFilterForm';
 import { RpcRecordTable } from './RpcRecordTable';
@@ -25,7 +30,7 @@ import { EntityLifecycleFilterStrip } from './EntityLifecycleFilterStrip';
 import { CallChainSequenceDrawer } from './CallChainSequenceDrawer';
 import { SinglePacketReplayDrawer } from './SinglePacketReplayDrawer';
 import { GoldenCurateDrawer } from './GoldenCurateDrawer';
-import { PacketAnatomyDrawer } from '../../components/PacketAnatomyDrawer';
+import { PacketAnatomyDrawer, EventAnatomyDrawer } from '../../components/PacketAnatomyDrawer';
 import { CaseMutationWorkbenchDrawer } from '../../components/CaseMutationWorkbench';
 import './CallChainWorkbenchPage.css';
 
@@ -43,12 +48,12 @@ export const CallChainWorkbenchPage: React.FC = () => {
   const urlTraceId = searchParams.get('trace_id') || '';
   const urlServiceName = searchParams.get('service_name') || '';
   const urlSearch = searchParams.get('search') || '';
-  const urlView = (searchParams.get('view') as 'tree' | 'flat') || 'tree';
+  const urlView = (searchParams.get('view') as 'tree' | 'flat' | 'events') || 'tree';
   const urlEntityKey = searchParams.get('entity_key') || undefined;
   const urlSeqRootId = searchParams.get('seq_root_id') || undefined;
   const urlHideNoise = searchParams.get('hide_noise') !== '0';
 
-  const [viewMode, setViewMode] = useState<'tree' | 'flat'>(urlView);
+  const [viewMode, setViewMode] = useState<'tree' | 'flat' | 'events'>(urlView);
   const [selectedEntityKey, setSelectedEntityKey] = useState<string | undefined>(urlEntityKey);
   const [forceExpandAll, setForceExpandAll] = useState<boolean | undefined>(undefined);
   const [hideNoise, setHideNoise] = useState<boolean>(urlHideNoise);
@@ -72,6 +77,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
   const [entityChains, setEntityChains] = useState<EntityLifecycleChainDTO[]>([]);
   const [records, setRecords] = useState<RpcRecordSummary[]>([]);
   const [totalRecords, setTotalRecords] = useState<number>(0);
+  const [sessionEventCount, setSessionEventCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
 
   const [allProcesses, setAllProcesses] = useState<Process[]>([]);
@@ -94,6 +100,9 @@ export const CallChainWorkbenchPage: React.FC = () => {
   const [anatomyData, setAnatomyData] = useState<PacketAnatomyDrawerDTO | null>(null);
   const [loadingAnatomy, setLoadingAnatomy] = useState(false);
   const [selectedRecordForAnatomy, setSelectedRecordForAnatomy] = useState<RpcRecordSummary | null>(null);
+  const [eventAnatomyOpen, setEventAnatomyOpen] = useState(false);
+  const [eventAnatomyLoading, setEventAnatomyLoading] = useState(false);
+  const [eventAnatomyData, setEventAnatomyData] = useState<ContractEventAnatomyDTO | null>(null);
 
   const [singleReplayDrawerOpen, setSingleReplayDrawerOpen] = useState(false);
   const [recordForReplay, setRecordForReplay] = useState<RpcRecordSummary | null>(null);
@@ -162,7 +171,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
 
   // 3. 核心数据加载 (按 viewMode 切换树表或平铺表)
   const loadData = useCallback(async () => {
-    if (!selectedSessionId) return;
+    if (!selectedSessionId || viewMode === 'events') return;
     const serial = ++dataRequest.current;
     setLoading(true);
 
@@ -189,6 +198,9 @@ export const CallChainWorkbenchPage: React.FC = () => {
         setTotalRecords(res.total ?? 0);
         setEntityChains(res.entity_chains ?? []);
         setHiddenNoiseCount(res.hidden_noise_count ?? 0);
+        if (typeof res.session_event_count === 'number') {
+          setSessionEventCount(res.session_event_count);
+        }
       } else {
         const res = await recordingApi.listRpcRecords({
           session_id: selectedSessionId,
@@ -278,7 +290,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
     });
   };
 
-  const handleViewModeChange = (mode: 'tree' | 'flat') => {
+  const handleViewModeChange = (mode: 'tree' | 'flat' | 'events') => {
     setViewMode(mode);
     setPage(1);
     setSearchParams((prev) => {
@@ -384,6 +396,20 @@ export const CallChainWorkbenchPage: React.FC = () => {
     }
   };
 
+  const handleOpenEventAnatomy = async (ev: Pick<ContractEventRecord | CallChainEventNodeDTO, 'id'>) => {
+    setEventAnatomyOpen(true);
+    setEventAnatomyLoading(true);
+    try {
+      const dto = await eventApi.getContractEventAnatomy(ev.id, selectedSessionId);
+      setEventAnatomyData(dto);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '获取契约事件解剖失败');
+      setEventAnatomyData(null);
+    } finally {
+      setEventAnatomyLoading(false);
+    }
+  };
+
   const handleOpenSingleReplay = (record: RpcRecordSummary) => {
     setRecordForReplay(record);
     setSingleReplayDrawerOpen(true);
@@ -444,6 +470,7 @@ export const CallChainWorkbenchPage: React.FC = () => {
         onTogglePause={() => setIsPaused((prev) => !prev)}
         viewMode={viewMode}
         onChangeViewMode={handleViewModeChange}
+        sessionEventCount={sessionEventCount || sessions.find((s) => String(s.id) === String(selectedSessionId))?.captured_event_count || 0}
         onToggleExpandAll={(expand) => setForceExpandAll(expand)}
         hideNoise={hideNoise}
         hiddenNoiseCount={hiddenNoiseCount}
@@ -501,43 +528,64 @@ export const CallChainWorkbenchPage: React.FC = () => {
         </div>
       )}
 
-      {/* 主表格：根据 viewMode 默认展示调用树或时序平铺 */}
+      {/* 主表格：根据 viewMode 展示调用树、原始时序平铺或契约事件 */}
       <div className="code-mt-sm code-page-main-card">
-        {viewMode === 'tree' ? (
-          <CallChainTreeTable
-            groups={treeGroups}
-            loading={loading}
-            onSelectRecordForAnatomy={(r) => void handleOpenAnatomy(r)}
-            onOpenSequenceDrawer={handleOpenSequenceDrawer}
-            onSinglePacketReplay={handleOpenSingleReplay}
-            onCurateRecord={handleOpenCurate}
-            forceExpandAll={forceExpandAll}
-            isAdmin={isAdmin}
-            onMuteServiceInView={handleMuteServiceInView}
-            onAddGlobalNoiseRule={(svc) => void handleAddGlobalNoiseRule(svc)}
-          />
+        {viewMode === 'events' ? (
+          selectedSessionId ? (
+            <div style={{ padding: '12px' }}>
+              <ContractEventTable
+                sessionId={selectedSessionId}
+                onInspectEvent={(ev) => void handleOpenEventAnatomy(ev)}
+                onFilterTrace={(tid) => {
+                  setFilters((prev) => ({ ...prev, trace_id: tid }));
+                  handleViewModeChange('tree');
+                  toast.info(`已切换至调用树并过滤 TraceID: ${tid}`);
+                }}
+              />
+            </div>
+          ) : (
+            <div className="code-page-state">请先选择录制批次</div>
+          )
         ) : (
-          <RpcRecordTable
-            records={records}
-            onSelectRecord={(r) => void handleOpenAnatomy(r)}
-            selectedRecordId={selectedRecordForAnatomy?.id}
-            onSinglePacketReplay={handleOpenSingleReplay}
-            loading={loading}
-            isAdmin={isAdmin}
-            onMuteServiceInView={handleMuteServiceInView}
-            onAddGlobalNoiseRule={(svc) => void handleAddGlobalNoiseRule(svc)}
-          />
-        )}
+          <>
+            {viewMode === 'tree' ? (
+              <CallChainTreeTable
+                groups={treeGroups}
+                loading={loading}
+                onSelectRecordForAnatomy={(r) => void handleOpenAnatomy(r)}
+                onOpenSequenceDrawer={handleOpenSequenceDrawer}
+                onSinglePacketReplay={handleOpenSingleReplay}
+                onCurateRecord={handleOpenCurate}
+                onInspectEvent={(ev) => void handleOpenEventAnatomy(ev)}
+                forceExpandAll={forceExpandAll}
+                isAdmin={isAdmin}
+                onMuteServiceInView={handleMuteServiceInView}
+                onAddGlobalNoiseRule={(svc) => void handleAddGlobalNoiseRule(svc)}
+              />
+            ) : (
+              <RpcRecordTable
+                records={records}
+                onSelectRecord={(r) => void handleOpenAnatomy(r)}
+                selectedRecordId={selectedRecordForAnatomy?.id}
+                onSinglePacketReplay={handleOpenSingleReplay}
+                loading={loading}
+                isAdmin={isAdmin}
+                onMuteServiceInView={handleMuteServiceInView}
+                onAddGlobalNoiseRule={(svc) => void handleAddGlobalNoiseRule(svc)}
+              />
+            )}
 
-        <div className="code-page-pagination">
-          <Pagination
-            totalItems={totalRecords}
-            page={page}
-            pageSize={pageSize}
-            onPageChange={setPage}
-            onPageSizeChange={setPageSize}
-          />
-        </div>
+            <div className="code-page-pagination">
+              <Pagination
+                totalItems={totalRecords}
+                page={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+              />
+            </div>
+          </>
+        )}
       </div>
 
       {/* 全链路交互式时序泳道抽屉 (双栏联动) */}
@@ -635,6 +683,20 @@ export const CallChainWorkbenchPage: React.FC = () => {
         sourceId={recordForMutation ? Number(recordForMutation.id) : null}
         allProcesses={allProcesses}
         allAgents={allAgents}
+      />
+
+      {/* 契约事件报文解剖抽屉 */}
+      <EventAnatomyDrawer
+        open={eventAnatomyOpen}
+        onClose={() => setEventAnatomyOpen(false)}
+        data={eventAnatomyData}
+        loading={eventAnatomyLoading}
+        onFilterTrace={(tid) => {
+          setFilters((prev) => ({ ...prev, trace_id: tid }));
+          setEventAnatomyOpen(false);
+          handleViewModeChange('tree');
+          toast.info(`已应用 TraceID 过滤: ${tid}`);
+        }}
       />
     </div>
   );

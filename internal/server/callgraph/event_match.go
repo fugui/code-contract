@@ -1,0 +1,886 @@
+package callgraph
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"code-contract/models"
+	"code-contract/pkg/agentproto"
+	"gorm.io/gorm"
+)
+
+const maxCallgraphSessionEvents = 500
+
+// LoadEffectiveEventBindings 加载当前产品已启用的契约事件绑定（表缺失时安全回退默认模板）
+func LoadEffectiveEventBindings(db *gorm.DB, productID uint) []models.ContractEventBinding {
+	var dbBindings []models.ContractEventBinding
+	if db != nil && db.Migrator().HasTable(&models.ContractEventBinding{}) {
+		q := db.Where("enabled = ?", true)
+		if productID > 0 {
+			q = q.Where("product_id = ?", productID)
+		}
+		_ = q.Order("id ASC").Find(&dbBindings).Error
+	}
+	seenTopic := make(map[string]bool, len(dbBindings))
+	out := make([]models.ContractEventBinding, 0, len(dbBindings)+2)
+	for _, b := range dbBindings {
+		t := strings.TrimSpace(b.Topic)
+		if t == "" {
+			continue
+		}
+		seenTopic[t] = true
+		out = append(out, b)
+	}
+	for _, tmpl := range models.DefaultContractEventBindingTemplates() {
+		if !seenTopic[tmpl.Topic] {
+			out = append(out, tmpl)
+		}
+	}
+	return out
+}
+
+func loadSessionContractEvents(db *gorm.DB, productID uint, sessionID uint64) []models.ContractEventRecord {
+	if db == nil || sessionID == 0 || !db.Migrator().HasTable(&models.ContractEventRecord{}) {
+		return nil
+	}
+	var events []models.ContractEventRecord
+	q := db.Where("session_id = ?", sessionID)
+	if productID > 0 {
+		q = q.Where("product_id = ?", productID)
+	}
+	_ = q.Order("occurred_at ASC, id ASC").Limit(maxCallgraphSessionEvents).Find(&events).Error
+	return events
+}
+
+func parseEventCorrelationAndJSON(ev *models.ContractEventRecord) (map[string]interface{}, map[string]interface{}) {
+	corr := make(map[string]interface{})
+	if len(ev.Correlation) > 0 {
+		_ = json.Unmarshal(ev.Correlation, &corr)
+	}
+	payload := make(map[string]interface{})
+	if len(ev.PayloadJSON) > 0 {
+		_ = json.Unmarshal(ev.PayloadJSON, &payload)
+	}
+	return corr, payload
+}
+
+func toInt32Safe(v interface{}) (int32, bool) {
+	switch val := v.(type) {
+	case float64:
+		if val >= math.MinInt32 && val <= math.MaxInt32 {
+			return int32(val), true
+		}
+	case int64:
+		if val >= math.MinInt32 && val <= math.MaxInt32 {
+			return int32(val), true
+		}
+	case int32:
+		return val, true
+	case int:
+		return int32(val), true
+	case string:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(val), 10, 32); err == nil {
+			return int32(parsed), true
+		}
+	case json.Number:
+		if parsed, err := val.Int64(); err == nil && parsed >= math.MinInt32 && parsed <= math.MaxInt32 {
+			return int32(parsed), true
+		}
+	}
+	return 0, false
+}
+
+// extractCorrelationValuesFromJSON 从 RPC payload_json 的 req/rsp 递归抽取整数关联键值
+func extractCorrelationValuesFromJSON(raw []byte, extraField string) (reqVals []int32, rspVals []int32) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var obj map[string]interface{}
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return nil, nil
+	}
+	targetFields := map[string]bool{
+		"actionid":  true,
+		"action_id": true,
+		"actionids": true,
+	}
+	if ef := strings.ToLower(strings.TrimSpace(extraField)); ef != "" {
+		targetFields[ef] = true
+		targetFields[ef+"s"] = true
+	}
+	var walk func(node interface{}, out *[]int32, seen map[int32]bool)
+	walk = func(node interface{}, out *[]int32, seen map[int32]bool) {
+		switch cur := node.(type) {
+		case map[string]interface{}:
+			for k, v := range cur {
+				lk := strings.ToLower(strings.TrimSpace(k))
+				if targetFields[lk] {
+					switch arr := v.(type) {
+					case []interface{}:
+						for _, elem := range arr {
+							if n, ok := toInt32Safe(elem); ok && n != 0 && !seen[n] {
+								seen[n] = true
+								*out = append(*out, n)
+							}
+						}
+					default:
+						if n, ok := toInt32Safe(v); ok && n != 0 && !seen[n] {
+							seen[n] = true
+							*out = append(*out, n)
+						}
+					}
+				} else {
+					walk(v, out, seen)
+				}
+			}
+		case []interface{}:
+			for _, elem := range cur {
+				walk(elem, out, seen)
+			}
+		}
+	}
+
+	reqSeen := make(map[int32]bool)
+	rspSeen := make(map[int32]bool)
+	if reqNode, ok := obj["req"]; ok {
+		walk(reqNode, &reqVals, reqSeen)
+	}
+	if rspNode, ok := obj["rsp"]; ok {
+		walk(rspNode, &rspVals, rspSeen)
+	}
+	if len(reqVals) == 0 && len(rspVals) == 0 {
+		walk(obj, &reqVals, reqSeen)
+	}
+	return reqVals, rspVals
+}
+
+func extractEventCorrelationValue(ev *models.ContractEventRecord, corrField string) (int32, bool) {
+	corr, payload := parseEventCorrelationAndJSON(ev)
+	if corrField == "" {
+		corrField = models.DefaultActionResultCorrelationField
+	}
+	for k, v := range corr {
+		if strings.EqualFold(k, corrField) || strings.EqualFold(k, "actionId") {
+			if n, ok := toInt32Safe(v); ok {
+				return n, true
+			}
+		}
+	}
+	for _, v := range corr {
+		if n, ok := toInt32Safe(v); ok && n != 0 {
+			return n, true
+		}
+	}
+	for k, v := range payload {
+		if strings.EqualFold(k, corrField) || strings.EqualFold(k, "actionId") {
+			if n, ok := toInt32Safe(v); ok {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func resolveBindingForEvent(ev *models.ContractEventRecord, bindings []models.ContractEventBinding) *models.ContractEventBinding {
+	if ev.BindingID != nil && *ev.BindingID > 0 {
+		for i := range bindings {
+			if bindings[i].ID == *ev.BindingID {
+				return &bindings[i]
+			}
+		}
+	}
+	for i := range bindings {
+		if bindings[i].Topic == ev.Topic {
+			return &bindings[i]
+		}
+	}
+	return nil
+}
+
+func buildCallChainEventNodeDTO(
+	ev *models.ContractEventRecord,
+	binding *models.ContractEventBinding,
+	linkedRecordID string,
+	linkReason string,
+) CallChainEventNodeDTO {
+	corr, payload := parseEventCorrelationAndJSON(ev)
+	attributed := (binding != nil && binding.ID > 0) || (ev.BindingID != nil && *ev.BindingID > 0)
+	var bindingIDStr *string
+	if ev.BindingID != nil && *ev.BindingID > 0 {
+		s := strconv.FormatUint(*ev.BindingID, 10)
+		bindingIDStr = &s
+	} else if binding != nil && binding.ID > 0 {
+		s := strconv.FormatUint(binding.ID, 10)
+		bindingIDStr = &s
+	}
+	entryOp := ""
+	if binding != nil {
+		entryOp = binding.EntryOperation
+	}
+	return CallChainEventNodeDTO{
+		ID:             strconv.FormatUint(ev.ID, 10),
+		OccurredAt:     ev.OccurredAt.UTC().Format(time.RFC3339Nano),
+		OccurredAtNs:   ev.OccurredAt.UnixNano(),
+		Topic:          ev.Topic,
+		Side:           ev.Side,
+		Attributed:     attributed,
+		PayloadSHA256:  ev.PayloadSHA256,
+		PayloadJSON:    payload,
+		TraceID:        ev.TraceID,
+		SpanID:         ev.SpanID,
+		FatherSpanID:   ev.FatherSpanID,
+		Correlation:    corr,
+		PID:            ev.PID,
+		ProcessName:    ev.ProcessName,
+		BindingID:      bindingIDStr,
+		EntryOperation: entryOp,
+		LinkedRecordID: linkedRecordID,
+		LinkReason:     linkReason,
+	}
+}
+
+func collectTreeNodeIDs(node *CallChainNodeDTO, out *[]uint64) {
+	if node == nil {
+		return
+	}
+	if id, err := strconv.ParseUint(node.Record.ID, 10, 64); err == nil && id > 0 {
+		*out = append(*out, id)
+	}
+	if node.StitchedIngressRecord != nil {
+		if sid, err := strconv.ParseUint(node.StitchedIngressRecord.ID, 10, 64); err == nil && sid > 0 {
+			*out = append(*out, sid)
+		}
+	}
+	for i := range node.Children {
+		collectTreeNodeIDs(&node.Children[i], out)
+	}
+}
+
+// AttachEventsToCallChains 将同会话的契约事件按 TraceID / 关联键挂载到对应调用树分组上
+func AttachEventsToCallChains(
+	db *gorm.DB,
+	productID uint,
+	sessionID uint64,
+	groups []CallChainGroupDTO,
+	records []models.RpcRecord,
+) int {
+	events := loadSessionContractEvents(db, productID, sessionID)
+	if len(events) == 0 || len(groups) == 0 {
+		return len(events)
+	}
+	bindings := LoadEffectiveEventBindings(db, productID)
+	recByID := make(map[uint64]*models.RpcRecord, len(records))
+	for i := range records {
+		recByID[records[i].ID] = &records[i]
+	}
+
+	for gi := range groups {
+		grp := &groups[gi]
+		var ids []uint64
+		collectTreeNodeIDs(&grp.Root, &ids)
+		traceSet := make(map[string]string)
+		corrValSet := make(map[int32]string)
+		for _, rid := range ids {
+			rec := recByID[rid]
+			if rec == nil {
+				continue
+			}
+			ridStr := strconv.FormatUint(rec.ID, 10)
+			if rec.TraceID != "" && rec.TraceID != "0" {
+				traceSet[rec.TraceID] = ridStr
+			}
+			reqVals, rspVals := extractCorrelationValuesFromJSON(rec.PayloadJSON, "")
+			for _, v := range reqVals {
+				if _, ok := corrValSet[v]; !ok {
+					corrValSet[v] = ridStr
+				}
+			}
+			for _, v := range rspVals {
+				if _, ok := corrValSet[v]; !ok {
+					corrValSet[v] = ridStr
+				}
+			}
+		}
+
+		matched := make([]CallChainEventNodeDTO, 0)
+		for ei := range events {
+			ev := &events[ei]
+			b := resolveBindingForEvent(ev, bindings)
+			corrField := ""
+			if b != nil {
+				corrField = b.CorrelationField
+			}
+			linkedID := ""
+			reason := ""
+			if ev.TraceID != "" && ev.TraceID != "0" {
+				if rStr, ok := traceSet[ev.TraceID]; ok {
+					linkedID = rStr
+					reason = "TRACE_EXACT"
+				}
+			}
+			if reason == "" {
+				if val, ok := extractEventCorrelationValue(ev, corrField); ok {
+					if rStr, hit := corrValSet[val]; hit {
+						linkedID = rStr
+						reason = "CORRELATION_MATCH"
+					}
+				}
+			}
+			if reason != "" {
+				matched = append(matched, buildCallChainEventNodeDTO(ev, b, linkedID, reason))
+			}
+		}
+		if len(matched) > 0 {
+			grp.ContractEvents = matched
+			grp.EventCount = len(matched)
+		}
+	}
+	return len(events)
+}
+
+func defaultConsumerOperationForBinding(b *models.ContractEventBinding) string {
+	if b != nil && strings.EqualFold(strings.TrimSpace(b.PayloadSchema), models.DefaultActionResultSchema) {
+		return "SCGetActionResultA"
+	}
+	return ""
+}
+
+// SuggestEventInjectionPlans 为重放任务与闭包预览自动匹配并构造契约事件注入计划 (ADR-42)
+func SuggestEventInjectionPlans(
+	db *gorm.DB,
+	productID uint,
+	sessionID uint64,
+	selectedRecordIDs []uint64,
+) ([]agentproto.EventInjectionPlan, []ReplayClosureEventItemDTO, []string, error) {
+	if db == nil || sessionID == 0 {
+		return nil, nil, nil, nil
+	}
+
+	events := loadSessionContractEvents(db, productID, sessionID)
+	if len(events) == 0 {
+		return nil, nil, nil, nil
+	}
+
+	var sessionRecords []models.RpcRecord
+	if err := db.Model(&models.RpcRecord{}).
+		Omit("raw_req_packet", "raw_rsp_packet").
+		Where("session_id = ?", sessionID).
+		Order("req_captured_at_ns ASC, seq_no ASC, id ASC").
+		Find(&sessionRecords).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	if len(sessionRecords) == 0 {
+		return nil, nil, nil, nil
+	}
+
+	bindings := LoadEffectiveEventBindings(db, productID)
+	var session models.RecordingSession
+	_ = db.Where("id = ?", sessionID).First(&session).Error
+	trees := BuildCallChains(db, sessionRecords, &session, nil)
+
+	recByID := make(map[uint64]*models.RpcRecord, len(sessionRecords))
+	for i := range sessionRecords {
+		recByID[sessionRecords[i].ID] = &sessionRecords[i]
+	}
+
+	// 将每条 INGRESS 根记录及其子孙记录提取出消费与产出的 correlation 值
+	type rootEventMeta struct {
+		rootRec      *models.RpcRecord
+		consumedVals map[int32]bool
+		producedVals map[int32]bool
+		allOps       map[string]bool
+	}
+	rootOrder := make([]uint64, 0, len(trees))
+	rootMetaMap := make(map[uint64]*rootEventMeta, len(trees))
+	for gi := range trees {
+		rootID, err := strconv.ParseUint(trees[gi].RootRecordID, 10, 64)
+		if err != nil || rootID == 0 {
+			continue
+		}
+		rootRec := recByID[rootID]
+		if rootRec == nil || rootRec.Direction != "INGRESS" {
+			continue
+		}
+		meta := &rootEventMeta{
+			rootRec:      rootRec,
+			consumedVals: make(map[int32]bool),
+			producedVals: make(map[int32]bool),
+			allOps:       make(map[string]bool),
+		}
+		var nodeIDs []uint64
+		collectTreeNodeIDs(&trees[gi].Root, &nodeIDs)
+		for _, nid := range nodeIDs {
+			nr := recByID[nid]
+			if nr == nil {
+				continue
+			}
+			if nr.Operation != "" {
+				meta.allOps[nr.Operation] = true
+			}
+			reqV, rspV := extractCorrelationValuesFromJSON(nr.PayloadJSON, "")
+			for _, v := range reqV {
+				meta.consumedVals[v] = true
+			}
+			for _, v := range rspV {
+				meta.producedVals[v] = true
+			}
+		}
+		rootOrder = append(rootOrder, rootID)
+		rootMetaMap[rootID] = meta
+	}
+
+	// 默认按会话内全部 INGRESS 排序处理
+	effectiveSelected := make([]uint64, 0, len(selectedRecordIDs))
+	if len(selectedRecordIDs) == 0 {
+		effectiveSelected = append(effectiveSelected, rootOrder...)
+	} else {
+		seenSel := make(map[uint64]bool, len(selectedRecordIDs))
+		for _, id := range selectedRecordIDs {
+			if id > 0 && !seenSel[id] {
+				seenSel[id] = true
+				effectiveSelected = append(effectiveSelected, id)
+			}
+		}
+	}
+
+	// 保持 selected 按 seq_no 升序以确定前置关系
+	selectedIdx := make(map[uint64]int, len(effectiveSelected))
+	for i, id := range effectiveSelected {
+		selectedIdx[id] = i
+	}
+
+	plans := make([]agentproto.EventInjectionPlan, 0)
+	items := make([]ReplayClosureEventItemDTO, 0)
+	warnings := make([]string, 0)
+	seenPlanKey := make(map[string]bool)
+
+	for _, targetID := range effectiveSelected {
+		targetRec := recByID[targetID]
+		if targetRec == nil || targetRec.Direction != "INGRESS" {
+			continue
+		}
+		targetMeta := rootMetaMap[targetID]
+		if targetMeta == nil {
+			continue
+		}
+
+		// 查找匹配的绑定（若目标操作匹配 EntryOperation 或子孙消费值命中事件）
+		for ei := range events {
+			ev := &events[ei]
+			if strings.EqualFold(ev.Side, models.EventSideDeliver) {
+				continue
+			}
+			b := resolveBindingForEvent(ev, bindings)
+			if b == nil || !b.Enabled {
+				continue
+			}
+			corrField := b.CorrelationField
+			if corrField == "" {
+				corrField = models.DefaultActionResultCorrelationField
+			}
+			corrOffset := b.CorrelationOffset
+			corrVal, hasCorr := extractEventCorrelationValue(ev, corrField)
+
+			opMatched := b.EntryOperation != "" && (strings.EqualFold(targetRec.Operation, b.EntryOperation) || targetMeta.allOps[b.EntryOperation])
+			valMatched := hasCorr && targetMeta.consumedVals[corrVal]
+
+			// 若目标未直接消费该值且也未匹配入口操作，跳过
+			if !valMatched && !opMatched {
+				continue
+			}
+			// 若目标匹配入口操作，但该事件属于其他 actionId（明确被别的请求消费而目标自己有不同 consumedVals 且都不等于 corrVal），避免误配
+			if !valMatched && opMatched && hasCorr && len(targetMeta.consumedVals) > 0 && !targetMeta.consumedVals[corrVal] {
+				continue
+			}
+
+			// 查找产出该 correlation 值的前置 INGRESS 记录
+			var selectedPrecondID uint64
+			var missingPrecondID uint64
+			for _, candID := range rootOrder {
+				candRec := recByID[candID]
+				if candRec == nil || candID == targetID {
+					continue
+				}
+				if candRec.SeqNo >= targetRec.SeqNo && candRec.ReqCapturedAtNs >= targetRec.ReqCapturedAtNs {
+					continue
+				}
+				candMeta := rootMetaMap[candID]
+				if candMeta == nil {
+					continue
+				}
+				producedHit := hasCorr && candMeta.producedVals[corrVal]
+				// 兜底：同链路时间早且无其他明确生产者时，匹配 SCQueueActionA
+				if !producedHit && candMeta.allOps["SCQueueActionA"] && b.EntryOperation == models.DefaultActionResultEntryOp {
+					producedHit = !hasCorr
+				}
+				if producedHit {
+					if pos, inSel := selectedIdx[candID]; inSel && pos < selectedIdx[targetID] {
+						selectedPrecondID = candID
+						break
+					}
+					if missingPrecondID == 0 {
+						missingPrecondID = candID
+					}
+				}
+			}
+
+			if selectedPrecondID == 0 {
+				if missingPrecondID > 0 {
+					missingRec := recByID[missingPrecondID]
+					opName := ""
+					if missingRec != nil {
+						opName = missingRec.Operation
+					}
+					warnings = append(warnings, fmt.Sprintf(
+						"目标请求 #%d (%s) 依赖事件 %s (%s=%d)，请一并勾选前置请求 #%d (%s) 置于其之前",
+						targetID, targetRec.Operation, ev.Topic, corrField, corrVal, missingPrecondID, opName,
+					))
+				}
+				continue
+			}
+
+			planKey := fmt.Sprintf("%d:%d:%d", selectedPrecondID, targetID, ev.ID)
+			if seenPlanKey[planKey] {
+				continue
+			}
+			seenPlanKey[planKey] = true
+
+			evID := ev.ID
+			var recTraceID uint64
+			if ev.TraceID != "" {
+				if parsed, pErr := strconv.ParseUint(ev.TraceID, 10, 64); pErr == nil {
+					recTraceID = parsed
+				}
+			}
+			sha := strings.TrimSpace(ev.PayloadSHA256)
+			if sha == "" && len(ev.PayloadBytes) > 0 {
+				sum := sha256.Sum256(ev.PayloadBytes)
+				sha = hex.EncodeToString(sum[:])
+			}
+
+			consumerOp := defaultConsumerOperationForBinding(b)
+			plans = append(plans, agentproto.EventInjectionPlan{
+				TargetRecordID:     targetID,
+				PreconditionItemID: selectedPrecondID,
+				EventRecordID:      &evID,
+				Topic:              ev.Topic,
+				PayloadSnapshot:    append([]byte(nil), ev.PayloadBytes...),
+				CorrelationField:   corrField,
+				CorrelationOffset:  corrOffset,
+				ConsumerOperation:  consumerOp,
+				RecordedTraceID:    recTraceID,
+				IdempotencyKey:     fmt.Sprintf("suggest:%d:%d:%d", selectedPrecondID, targetID, ev.ID),
+			})
+
+			_, payloadJSON := parseEventCorrelationAndJSON(ev)
+			var valPtr *int32
+			if hasCorr {
+				vCopy := corrVal
+				valPtr = &vCopy
+			}
+			var bIDStr *string
+			if b.ID > 0 {
+				s := strconv.FormatUint(b.ID, 10)
+				bIDStr = &s
+			}
+			items = append(items, ReplayClosureEventItemDTO{
+				EventRecordID:        strconv.FormatUint(ev.ID, 10),
+				OccurredAt:           ev.OccurredAt.UTC().Format(time.RFC3339Nano),
+				Topic:                ev.Topic,
+				Side:                 ev.Side,
+				PayloadSHA256:        sha,
+				CorrelationField:     corrField,
+				CorrelationOffset:    corrOffset,
+				CorrelationValue:     valPtr,
+				PayloadJSON:          payloadJSON,
+				TraceID:              ev.TraceID,
+				PreconditionRecordID: strconv.FormatUint(selectedPrecondID, 10),
+				TargetRecordID:       strconv.FormatUint(targetID, 10),
+				Attributed:           b.ID > 0,
+				BindingID:            bIDStr,
+				ConsumerOperation:    consumerOp,
+			})
+		}
+	}
+
+	sort.SliceStable(plans, func(i, j int) bool {
+		if plans[i].TargetRecordID != plans[j].TargetRecordID {
+			return plans[i].TargetRecordID < plans[j].TargetRecordID
+		}
+		return *plans[i].EventRecordID < *plans[j].EventRecordID
+	})
+
+	return plans, items, warnings, nil
+}
+
+// buildSequenceEventStepsAndLineages 为时序泳道融合契约事件步与 RPC<->Event 参数血缘边 (ADR-42)
+func buildSequenceEventStepsAndLineages(
+	db *gorm.DB,
+	session *models.RecordingSession,
+	sessionID uint64,
+	treeRecords []models.RpcRecord,
+	rootStartNs int64,
+	rootEndNs int64,
+	participantsMap map[string]*SequenceParticipantDTO,
+	replayItems []models.ReplayItem,
+) ([]SequenceStepDTO, []ParameterLineageEdgeDTO) {
+	var productID uint
+	if session != nil {
+		productID = session.ProductID
+	}
+	events := loadSessionContractEvents(db, productID, sessionID)
+	if len(events) == 0 {
+		return nil, nil
+	}
+	bindings := LoadEffectiveEventBindings(db, productID)
+
+	traceToRecID := make(map[string]string)
+	producerByCorr := make(map[int32][]uint64)
+	consumerByCorr := make(map[int32][]uint64)
+	allOps := make(map[string]uint64) // op -> ProcessID
+	pidToProcKey := make(map[uint32]string)
+	archProcToKey := make(map[uint64]string)
+
+	for _, r := range treeRecords {
+		ridStr := strconv.FormatUint(r.ID, 10)
+		if r.TraceID != "" && r.TraceID != "0" {
+			traceToRecID[r.TraceID] = ridStr
+		}
+		if r.Operation != "" && r.ProcessID > 0 {
+			if _, exists := allOps[r.Operation]; !exists {
+				allOps[r.Operation] = r.ProcessID
+			}
+		}
+		if r.CapturedPID > 0 && r.ProcessID > 0 {
+			pidToProcKey[r.CapturedPID] = fmt.Sprintf("proc:%d", r.ProcessID)
+		}
+		if r.DstArchProcessID != nil && *r.DstArchProcessID > 0 && r.Direction == "INGRESS" && r.ProcessID > 0 {
+			archProcToKey[*r.DstArchProcessID] = fmt.Sprintf("proc:%d", r.ProcessID)
+		}
+		if r.SrcArchProcessID != nil && *r.SrcArchProcessID > 0 && r.Direction == "EGRESS" && r.ProcessID > 0 {
+			archProcToKey[*r.SrcArchProcessID] = fmt.Sprintf("proc:%d", r.ProcessID)
+		}
+		reqV, rspV := extractCorrelationValuesFromJSON(r.PayloadJSON, "")
+		for _, v := range rspV {
+			producerByCorr[v] = append(producerByCorr[v], r.ID)
+		}
+		for _, v := range reqV {
+			consumerByCorr[v] = append(consumerByCorr[v], r.ID)
+		}
+	}
+
+	// 若存在重放条目，索引其 EventTrace
+	eventTraceByEventID := make(map[uint64]*agentproto.EventTraceEntry)
+	eventTraceByTopic := make(map[string]*agentproto.EventTraceEntry)
+	for i := range replayItems {
+		if len(replayItems[i].EventTrace) == 0 {
+			continue
+		}
+		var entries []agentproto.EventTraceEntry
+		if json.Unmarshal(replayItems[i].EventTrace, &entries) == nil {
+			for ei := range entries {
+				e := entries[ei]
+				if e.EventRecordID > 0 {
+					eventTraceByEventID[e.EventRecordID] = &e
+				}
+				if e.Topic != "" {
+					eventTraceByTopic[e.Topic] = &e
+				}
+			}
+		}
+	}
+
+	eventSteps := make([]SequenceStepDTO, 0)
+	eventLineages := make([]ParameterLineageEdgeDTO, 0)
+
+	for ei := range events {
+		ev := &events[ei]
+		b := resolveBindingForEvent(ev, bindings)
+		corrField := models.DefaultActionResultCorrelationField
+		if b != nil && strings.TrimSpace(b.CorrelationField) != "" {
+			corrField = strings.TrimSpace(b.CorrelationField)
+		}
+		corrVal, hasCorr := extractEventCorrelationValue(ev, corrField)
+
+		linkedRecID := ""
+		linkReason := ""
+		if ev.TraceID != "" && ev.TraceID != "0" {
+			if rid, ok := traceToRecID[ev.TraceID]; ok {
+				linkedRecID = rid
+				linkReason = "TRACE_EXACT"
+			}
+		}
+		if linkReason == "" && hasCorr {
+			if len(consumerByCorr[corrVal]) > 0 {
+				linkedRecID = strconv.FormatUint(consumerByCorr[corrVal][0], 10)
+				linkReason = "CORRELATION_MATCH"
+			} else if len(producerByCorr[corrVal]) > 0 {
+				linkedRecID = strconv.FormatUint(producerByCorr[corrVal][0], 10)
+				linkReason = "CORRELATION_MATCH"
+			}
+		}
+		if linkReason == "" && b != nil && b.EntryOperation != "" {
+			if _, ok := allOps[b.EntryOperation]; ok {
+				evNs := ev.OccurredAt.UnixNano()
+				if evNs >= rootStartNs-int64(60*time.Second) && (rootEndNs == 0 || evNs <= rootEndNs+int64(5*time.Second)) {
+					linkReason = "TEMPORAL_BINDING"
+				}
+			}
+		}
+		if linkReason == "" {
+			continue
+		}
+
+		// 确定发布方与订阅方泳道参与者
+		fromPart := ""
+		if ev.PID > 0 {
+			if pk, ok := pidToProcKey[ev.PID]; ok {
+				fromPart = pk
+			}
+		}
+		if fromPart == "" && b != nil && b.PublisherProcessID != nil {
+			if pk, ok := archProcToKey[*b.PublisherProcessID]; ok {
+				fromPart = pk
+			}
+		}
+		if fromPart == "" {
+			procLabel := strings.TrimSpace(ev.ProcessName)
+			if procLabel == "" {
+				procLabel = "Pub/Sub 发布端"
+			}
+			fromPart = fmt.Sprintf("event_pub:%s", procLabel)
+			if _, exists := participantsMap[fromPart]; !exists {
+				sub := fmt.Sprintf("Topic: %s", ev.Topic)
+				if ev.PID > 0 {
+					sub = fmt.Sprintf("PID %d", ev.PID)
+				}
+				participantsMap[fromPart] = &SequenceParticipantDTO{
+					ParticipantKey: fromPart,
+					Title:          procLabel,
+					Subtitle:       sub,
+					Kind:           "EVENT_BROKER",
+				}
+			}
+		}
+
+		toPart := ""
+		if b != nil && b.SubscriberProcessID != nil {
+			if pk, ok := archProcToKey[*b.SubscriberProcessID]; ok {
+				toPart = pk
+			}
+		}
+		if toPart == "" && b != nil && b.EntryOperation != "" {
+			if pid, ok := allOps[b.EntryOperation]; ok && pid > 0 {
+				toPart = fmt.Sprintf("proc:%d", pid)
+			}
+		}
+		if toPart == "" && hasCorr && len(consumerByCorr[corrVal]) > 0 {
+			cID := consumerByCorr[corrVal][0]
+			for _, tr := range treeRecords {
+				if tr.ID == cID && tr.ProcessID > 0 {
+					toPart = fmt.Sprintf("proc:%d", tr.ProcessID)
+					break
+				}
+			}
+		}
+		if toPart == "" {
+			toPart = "broker:pubsub"
+			if _, exists := participantsMap[toPart]; !exists {
+				participantsMap[toPart] = &SequenceParticipantDTO{
+					ParticipantKey: toPart,
+					Title:          "Dophi Pub/Sub Broker",
+					Subtitle:       ev.Topic,
+					Kind:           "EVENT_BROKER",
+				}
+			}
+		}
+
+		offsetUs := (ev.OccurredAt.UnixNano() - rootStartNs) / 1000
+		if offsetUs < 0 {
+			offsetUs = 0
+		}
+
+		var replayOverlay *SequenceReplayOverlayDTO
+		tr := eventTraceByEventID[ev.ID]
+		if tr == nil {
+			tr = eventTraceByTopic[ev.Topic]
+		}
+		if tr != nil {
+			status := "PASS"
+			if tr.Status == agentproto.EventTraceStatusInjectedNotConsumed || tr.Status == agentproto.EventTraceStatusInjectFailed {
+				status = "FAILED"
+			} else if tr.Status == agentproto.EventTraceStatusInjectDisabled {
+				status = "TIMEOUT"
+			}
+			summary := fmt.Sprintf("事件 %s (%d 次)", tr.Status, tr.Attempts)
+			if tr.ErrorMessage != "" {
+				summary = tr.ErrorMessage
+			}
+			replayOverlay = &SequenceReplayOverlayDTO{
+				Status:  status,
+				Summary: summary,
+			}
+		}
+
+		evDTO := buildCallChainEventNodeDTO(ev, b, linkedRecID, linkReason)
+		eventNodeID := "event:" + evDTO.ID
+		eventSteps = append(eventSteps, SequenceStepDTO{
+			StepKind: "CONTRACT_EVENT",
+			Record: RpcRecordSummary{
+				ID:           eventNodeID,
+				SessionID:    strconv.FormatUint(sessionID, 10),
+				Direction:    "EGRESS",
+				ExchangeType: "ONEWAY",
+				ServiceName:  ev.Topic,
+				Operation:    ev.Topic,
+				StatusCode:   "0",
+				TraceID:      ev.TraceID,
+				SpanID:       ev.SpanID,
+				FatherSpanID: ev.FatherSpanID,
+				ProcessName:  ev.ProcessName,
+			},
+			Event:           &evDTO,
+			FromParticipant: fromPart,
+			ToParticipant:   toPart,
+			SiblingRelation: SiblingParallel,
+			OffsetUs:        offsetUs,
+			DurationUs:      0,
+			ReplayOverlay:   replayOverlay,
+		})
+
+		if hasCorr {
+			valStr := strconv.FormatInt(int64(corrVal), 10)
+			for _, prodID := range producerByCorr[corrVal] {
+				eventLineages = append(eventLineages, ParameterLineageEdgeDTO{
+					FromRecordID:  strconv.FormatUint(prodID, 10),
+					FromSide:      "RSP",
+					FromFieldPath: corrField,
+					ToRecordID:    eventNodeID,
+					ToSide:        "EVENT",
+					ToFieldPath:   corrField,
+					SampleValue:   valStr,
+				})
+			}
+			for _, consID := range consumerByCorr[corrVal] {
+				eventLineages = append(eventLineages, ParameterLineageEdgeDTO{
+					FromRecordID:  eventNodeID,
+					FromSide:      "EVENT",
+					FromFieldPath: corrField,
+					ToRecordID:    strconv.FormatUint(consID, 10),
+					ToSide:        "REQ",
+					ToFieldPath:   corrField,
+					SampleValue:   valStr,
+				})
+			}
+		}
+	}
+
+	return eventSteps, eventLineages
+}

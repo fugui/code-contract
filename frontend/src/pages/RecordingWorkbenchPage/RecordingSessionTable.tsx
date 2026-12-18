@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bug, Network, RotateCcw, Share2, Trash2, type LucideIcon } from 'lucide-react';
+import { Bug, Network, RotateCcw, Share2, Trash2, Zap, type LucideIcon } from 'lucide-react';
 import { Modal, Pagination } from '@code/common';
 import { ModuleLink } from '../../components/ModuleLink';
 import type { FilteredNoiseEntry, RecordingSession } from '../../types';
@@ -61,6 +61,7 @@ export interface RecordingSessionTableProps {
   isAdmin: boolean;
   onPublish: (sessionId: string) => Promise<void>;
   onDelete: (sessionId: string) => Promise<void>;
+  onInspectEvents?: (session: RecordingSession) => void;
   loading?: boolean;
 }
 
@@ -79,6 +80,7 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
   isAdmin,
   onPublish,
   onDelete,
+  onInspectEvents,
   loading = false,
 }) => {
   const [deleteModalSession, setDeleteModalSession] = useState<RecordingSession | null>(null);
@@ -206,6 +208,25 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                       </td>
                       <td className="code-font-mono">
                         <div>{sess.captured_frames} 帧</div>
+                        {sess.captured_event_count !== undefined && sess.captured_event_count > 0 && (
+                          <div style={{ marginTop: '2px' }}>
+                            {onInspectEvents ? (
+                              <button
+                                type="button"
+                                className="code-badge code-badge--info"
+                                style={{ cursor: 'pointer', border: 'none' }}
+                                onClick={() => onInspectEvents(sess)}
+                                data-testid={`session-event-count-${sess.id}`}
+                              >
+                                {`⚡ ${sess.captured_event_count} 条契约事件`}
+                              </button>
+                            ) : (
+                              <span className="code-badge code-badge--info" data-testid={`session-event-count-${sess.id}`}>
+                                {`⚡ ${sess.captured_event_count} 条契约事件`}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {sess.filtered_noise_frames !== undefined && sess.filtered_noise_frames > 0 && (
                           <div className="code-text-xs code-text-muted" data-testid={`session-filtered-noise-${sess.id}`}>
                             {`🔇 已源头过滤 ${sess.filtered_noise_frames} 帧`}
@@ -248,6 +269,18 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                               <Icon size={15} />
                             </ModuleLink>
                           ))}
+                          {onInspectEvents && (
+                            <button
+                              type="button"
+                              className="code-icon-action"
+                              onClick={() => onInspectEvents(sess)}
+                              data-tip="查看契约事件与对账"
+                              aria-label="查看契约事件与对账"
+                              data-testid={`action-events-${sess.id}`}
+                            >
+                              <Zap size={15} />
+                            </button>
+                          )}
                           {canPublish && (
                             <button
                               type="button"

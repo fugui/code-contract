@@ -1,0 +1,237 @@
+package callgraph
+
+import (
+	"encoding/binary"
+	"testing"
+	"time"
+
+	"code-contract/internal/testutil"
+	"code-contract/models"
+	"gorm.io/datatypes"
+)
+
+func TestCallgraphEventMatch_ClosureSuggestionTreeAndSequenceFusion(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	now := time.Now().UTC()
+
+	prod := models.PlatformArchElement{Identifier: "PROD_CG_EV", NameCn: "EventTest", NameEn: "PROD_CG_EV", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create prod: %v", err)
+	}
+	ag := models.Agent{
+		ProductID: prod.ID,
+		Name:      "ag-cg-ev",
+		Endpoint:  "http://127.0.0.1:19801",
+		Scope:     models.ScopeShared,
+		Status:    "ONLINE",
+	}
+	_ = db.Create(&ag).Error
+
+	apSC := models.ArchProcess{ProductID: prod.ID, Code: "SC", Name: "SCProcess"}
+	apWAL := models.ArchProcess{ProductID: prod.ID, Code: "WAL", Name: "WALProcess"}
+	_ = db.Create(&apSC).Error
+	_ = db.Create(&apWAL).Error
+
+	procWAL := models.Process{AgentID: ag.ID, ArchProcessID: apWAL.ID}
+	procSC := models.Process{AgentID: ag.ID, ArchProcessID: apSC.ID}
+	_ = db.Create(&procWAL).Error
+	_ = db.Create(&procSC).Error
+
+	sess := models.RecordingSession{
+		ProductID: prod.ID,
+		SessionNo: "REC-EV-1",
+		Name:      "PubSub链路录制",
+		Scope:     models.ScopeShared,
+		OwnerID:   1,
+		Status:    models.SessionStatusCompleted,
+	}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	binding := models.ContractEventBinding{
+		ProductID:           prod.ID,
+		Topic:               models.DefaultTopicMSCParaEvent,
+		CorrelationField:    "actionId",
+		CorrelationOffset:   8,
+		PayloadSchema:       models.DefaultActionResultSchema,
+		PublisherProcessID:  &apSC.ID,
+		SubscriberProcessID: &apWAL.ID,
+		EntryOperation:      "WALGetResultPeriodicScanA",
+		Stateful:            true,
+		Enabled:             true,
+	}
+	if err := db.Create(&binding).Error; err != nil {
+		t.Fatalf("create binding: %v", err)
+	}
+
+	t0 := now.Add(-2 * time.Second).UnixNano()
+	lat5ms := int64(5000)
+
+	// Item 343: INGRESS WALRequestPeriodicScanA -> EGRESS SCQueueActionA (rsp actionids=[1000113])
+	rec343 := models.RpcRecord{
+		ID:              343,
+		CreatedAt:       now,
+		ProductID:       prod.ID,
+		SessionID:       sess.ID,
+		SeqNo:           1,
+		AgentID:         1,
+		ProcessID:       procWAL.ID,
+		ConnKey:         "conn-1",
+		Direction:       "INGRESS",
+		ExchangeType:    "UNARY",
+		ReqCapturedAtNs: t0,
+		LatencyUs:       &lat5ms,
+		SNO:             1,
+		ServiceName:     "WALService",
+		Operation:       "WALRequestPeriodicScanA",
+		TraceID:         "500",
+		SpanID:          "1",
+		FatherSpanID:    "",
+		PayloadJSON:     datatypes.JSON(`{"req":{"scanMode":1},"rsp":{"ret":0}}`),
+	}
+	rec344 := models.RpcRecord{
+		ID:              344,
+		CreatedAt:       now,
+		ProductID:       prod.ID,
+		SessionID:       sess.ID,
+		SeqNo:           2,
+		AgentID:         1,
+		ProcessID:       procWAL.ID,
+		ConnKey:         "conn-1",
+		Direction:       "EGRESS",
+		ExchangeType:    "UNARY",
+		ReqCapturedAtNs: t0 + int64(time.Millisecond),
+		LatencyUs:       &lat5ms,
+		SNO:             2,
+		ServiceName:     "SCService",
+		Operation:       "SCQueueActionA",
+		TraceID:         "500",
+		SpanID:          "2",
+		FatherSpanID:    "1",
+		PayloadJSON:     datatypes.JSON(`{"req":{},"rsp":{"actionids":[1000113]}}`),
+	}
+	// Item 350: INGRESS WALGetResultPeriodicScanA -> EGRESS SCGetActionResultA (req actionId=1000113)
+	rec350 := models.RpcRecord{
+		ID:              350,
+		CreatedAt:       now,
+		ProductID:       prod.ID,
+		SessionID:       sess.ID,
+		SeqNo:           3,
+		AgentID:         1,
+		ProcessID:       procWAL.ID,
+		ConnKey:         "conn-2",
+		Direction:       "INGRESS",
+		ExchangeType:    "UNARY",
+		ReqCapturedAtNs: t0 + int64(500*time.Millisecond),
+		LatencyUs:       &lat5ms,
+		SNO:             3,
+		ServiceName:     "WALService",
+		Operation:       "WALGetResultPeriodicScanA",
+		TraceID:         "501",
+		SpanID:          "10",
+		FatherSpanID:    "",
+		PayloadJSON:     datatypes.JSON(`{"req":{},"rsp":{"ret":0}}`),
+	}
+	rec351 := models.RpcRecord{
+		ID:              351,
+		CreatedAt:       now,
+		ProductID:       prod.ID,
+		SessionID:       sess.ID,
+		SeqNo:           4,
+		AgentID:         1,
+		ProcessID:       procWAL.ID,
+		ConnKey:         "conn-2",
+		Direction:       "EGRESS",
+		ExchangeType:    "UNARY",
+		ReqCapturedAtNs: t0 + int64(501*time.Millisecond),
+		LatencyUs:       &lat5ms,
+		SNO:             4,
+		ServiceName:     "SCService",
+		Operation:       "SCGetActionResultA",
+		TraceID:         "501",
+		SpanID:          "11",
+		FatherSpanID:    "10",
+		PayloadJSON:     datatypes.JSON(`{"req":{"actionId":1000113},"rsp":{"ret":0}}`),
+	}
+	for _, r := range []*models.RpcRecord{&rec343, &rec344, &rec350, &rec351} {
+		if err := db.Create(r).Error; err != nil {
+			t.Fatalf("create rpc record %d: %v", r.ID, err)
+		}
+	}
+
+	raw16 := make([]byte, 16)
+	binary.LittleEndian.PutUint32(raw16[8:12], uint32(1000113))
+	ev := models.ContractEventRecord{
+		ID:            901,
+		OccurredAt:    time.Unix(0, t0+int64(250*time.Millisecond)).UTC(),
+		ProductID:     prod.ID,
+		SessionID:     sess.ID,
+		Topic:         models.DefaultTopicMSCParaEvent,
+		Side:          models.EventSidePub,
+		PayloadBytes:  raw16,
+		PayloadSHA256: "sha-ev-901",
+		PayloadJSON:   datatypes.JSON(`{"errorCode":0,"actionId":1000113,"isCancelled":0}`),
+		TraceID:       "500",
+		Correlation:   datatypes.JSON(`{"actionId":1000113}`),
+		PID:           11697,
+		ProcessName:   "sc_proc",
+		BindingID:     &binding.ID,
+	}
+	if err := db.Create(&ev).Error; err != nil {
+		t.Fatalf("create event record: %v", err)
+	}
+
+	// 1. 闭包预览必须自动补充前置 343 并推荐 EventInjectionPlan
+	closure, err := BuildReplayClosurePreview(db, sess.ID, 350)
+	if err != nil {
+		t.Fatalf("BuildReplayClosurePreview failed: %v", err)
+	}
+	if len(closure.RecommendedRecordIDs) != 2 || closure.RecommendedRecordIDs[0] != "343" || closure.RecommendedRecordIDs[1] != "350" {
+		t.Fatalf("expected recommended [343, 350], got %v", closure.RecommendedRecordIDs)
+	}
+	if len(closure.EventInjectionPlans) != 1 {
+		t.Fatalf("expected 1 suggested event injection plan, got %d", len(closure.EventInjectionPlans))
+	}
+	if closure.EventInjectionPlans[0].PreconditionItemID != 343 || closure.EventInjectionPlans[0].TargetRecordID != 350 {
+		t.Fatalf("unexpected plan endpoints: %+v", closure.EventInjectionPlans[0])
+	}
+
+	// 2. 调用树列表事件挂载
+	records := []models.RpcRecord{rec343, rec344, rec350, rec351}
+	groups := BuildCallChains(db, records, &sess, nil)
+	cnt := AttachEventsToCallChains(db, prod.ID, sess.ID, groups, records)
+	if cnt != 1 {
+		t.Fatalf("expected session event count 1, got %d", cnt)
+	}
+	if groups[0].EventCount != 1 || len(groups[0].ContractEvents) != 1 {
+		t.Fatalf("expected root group 343 to have 1 attached event, got %+v", groups[0].ContractEvents)
+	}
+
+	// 3. 时序泳道融合 CONTRACT_EVENT 步骤及血缘边
+	seq, err := BuildCallChainSequence(db, sess.ID, 350, 0)
+	if err != nil {
+		t.Fatalf("BuildCallChainSequence failed: %v", err)
+	}
+	if seq.EventStepCount != 1 {
+		t.Fatalf("expected EventStepCount=1 in sequence for 350, got %d", seq.EventStepCount)
+	}
+	foundEventStep := false
+	for _, st := range seq.Steps {
+		if st.StepKind == "CONTRACT_EVENT" && st.Event != nil && st.Event.ID == "901" {
+			foundEventStep = true
+		}
+	}
+	if !foundEventStep {
+		t.Fatalf("expected CONTRACT_EVENT step 901 in sequence steps: %+v", seq.Steps)
+	}
+	foundLineage := false
+	for _, edge := range seq.ParameterLineages {
+		if edge.FromRecordID == "event:901" && edge.ToRecordID == "351" && edge.SampleValue == "1000113" {
+			foundLineage = true
+		}
+	}
+	if !foundLineage {
+		t.Fatalf("expected event:901 -> 351 lineage edge, got %+v", seq.ParameterLineages)
+	}
+}

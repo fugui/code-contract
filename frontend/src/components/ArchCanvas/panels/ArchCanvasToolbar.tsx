@@ -96,6 +96,8 @@ export interface ArchCanvasToolbarProps {
   onToggleShowRealization?: (show: boolean) => void;
   showSchemaImports?: boolean;
   onToggleShowSchemaImports?: (show: boolean) => void;
+  showPubSubEvents?: boolean;
+  onToggleShowPubSubEvents?: (show: boolean) => void;
   contractMode?: 'AGG' | 'EXPAND';
   onContractModeChange?: (mode: 'AGG' | 'EXPAND') => void;
   hasUnsavedDraft?: boolean;
@@ -161,6 +163,8 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
   onToggleShowRealization,
   showSchemaImports = false,
   onToggleShowSchemaImports,
+  showPubSubEvents = false,
+  onToggleShowPubSubEvents,
   contractMode = 'AGG',
   onContractModeChange,
   hasUnsavedDraft = false,
@@ -216,6 +220,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
     if (!foldHubEdges) count += 1;
     if (view === 'LOGICAL' && !showRealization) count += 1;
     if (view === 'LOGICAL' && showSchemaImports) count += 1;
+    if (showPubSubEvents) count += 1;
     if (view === 'LOGICAL' && contractMode === 'EXPAND') count += 1;
     return count;
   }, [
@@ -228,6 +233,7 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
     view,
     showRealization,
     showSchemaImports,
+    showPubSubEvents,
     contractMode,
   ]);
 
@@ -328,6 +334,14 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
         key: 'show-schema-imports',
         label: '图层: Proto 模型引用',
         onRemove: () => onToggleShowSchemaImports(false),
+      });
+    }
+
+    if (showPubSubEvents && onToggleShowPubSubEvents) {
+      chips.push({
+        key: 'show-pubsub-events',
+        label: '图层: PUB/SUB 契约事件',
+        onRemove: () => onToggleShowPubSubEvents(false),
       });
     }
 
@@ -683,6 +697,18 @@ export const ArchCanvasToolbar: React.FC<ArchCanvasToolbarProps> = ({
                       data-testid="toggle-schema-imports"
                     />
                     <span>◇⋯ 显示 Proto 模型引用 (SCHEMA_IMPORT)</span>
+                  </label>
+                )}
+
+                {onToggleShowPubSubEvents && (
+                  <label className="code-arch-toolbar__checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={showPubSubEvents}
+                      onChange={(e) => onToggleShowPubSubEvents(e.target.checked)}
+                      data-testid="toggle-pubsub-events"
+                    />
+                    <span>⚡ 显示契约事件通道 (PUBSUB_EVENT)</span>
                   </label>
                 )}
 

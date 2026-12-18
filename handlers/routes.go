@@ -177,6 +177,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/arch/topology/graph", GzipMiddleware(), GetTopologyGraph)
 			prod.GET("/arch/topology/static", GetStaticTopology)
 			prod.GET("/topology/schema-imports", GetTopologySchemaImportsHandler)
+			prod.GET("/topology/pubsub-events", GetTopologyPubSubEventsHandler)
 
 			// 4.2 拓扑画布双层布局与个人视图书签域 (F-04.3, ADR-15)
 			prod.GET("/arch/topology/layouts", ListTopologyLayouts)
@@ -352,6 +353,8 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/recording-sessions/:id/call-chains/:rootRecordId/sequence", GetRecordingSessionCallChainSequence)
 			prod.GET("/recording-sessions/:id/contract-events", ListRecordingSessionContractEvents)
 			prod.GET("/recording-sessions/:id/contract-events/reconcile", ReconcileRecordingSessionContractEvents)
+			prod.GET("/recording-sessions/:id/event-injection-plans/suggest", SuggestSessionEventInjectionPlans)
+			prod.GET("/contract-events/:id/anatomy", GetContractEventAnatomy)
 			prod.GET("/contract-event-bindings", ListContractEventBindings)
 			prod.POST("/contract-event-bindings", CreateContractEventBinding)
 			prod.PUT("/contract-event-bindings/:id", UpdateContractEventBinding)

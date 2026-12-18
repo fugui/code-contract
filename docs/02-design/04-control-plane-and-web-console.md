@@ -1890,3 +1890,23 @@ export interface DiscoveryProcessGroupDTO {
    - 探索、预览、试跑与 `DRAFT` 草稿编辑对同产品认证用户开放（仍受 `RecordingSession`/`Agent` Anti-IDOR 与单机租约校验）；保存/修改 `ACTIVE`/`DISABLED` 或 `batch-status` 转正仅限套件 `ArchProcessID` 关联模块/子系统负责人（`topology.IsUserElementStakeholder`）或 `contract_admin`，越权返 `403` 并写 `P2` 审计。
 4. **双栏交互工坊 (`CaseMutationWorkbenchDrawer`)**：
    - 从 `/call-chains`（`INGRESS` 且 `is_replayable && !is_truncated`）与 `GoldenSuiteDetailDrawer` 接入「变异调试」「克隆并变异」「编辑变异」；采用 `@code/common` `Drawer`（`min(94vw, 1320px)`）左 55%/右 45% 分栏，左栏提供强约束类型控件（`BigInt` 64 位、枚举下拉、`oneof` 互斥、`map` 重复键拦截、`BYTES` Base64/UTF-8、`⚡` 边界芯片、Dirty Tracking 与表单/JSON 双视图）及 Tab 2「下游 Mock 覆写/合成」+ Tab 3「协议头只读」；右栏集成 `AgentEnvironmentSelect`、`AmbiguousTargetCandidatePicker`、四模 `CSGStrategy`、三色 Mock 状态条（红标 `MOCK_MISS` 一键跳 Tab 2 合成离线 Mock）与 `BASELINE_DIFF`/`ASSERTION_ONLY` 采纳门禁；Phase 3 扩展批量生成边界草稿、草稿试跑与批量转正工作流。
+
+---
+
+## 8. ADR-42 Pub/Sub 契约事件通道、报文解剖与全工作台融合演进
+
+1. **事件捕获入库、对账与单条报文解剖 (`internal/server/recorder/`)**：
+   - `EventIngestor` 消费 Agent 上行 `0x09 EventContractEvent` 信封，解包 SWP `DataWithTrace` 后按 `ContractEventBinding`（含默认 `MSC_PARA_EVENT`/`ESC_PARA_EVENT` 模板）提取 `correlation` 与 `payload_json`，经 `(topic, trace_id, sha256(payload_bytes))` 去重并按日分区落库 `contract_event_records`。
+   - `ReconcileSessionEvents` 对比同录制会话内 `PUB` 契约事件与同窗口 `SCQueueActionRep.actionids` 产出偏差核验摘要。
+   - `BuildContractEventAnatomy`（`event_anatomy.go`）避免将单向事件硬套进 RPC 四段头模型，独立生成归因标签（`契约事件` / `未归因事件`）、`DataWithTrace` 追踪字段、载荷字段偏移分段（如 `SCActionResultAvailableMsg` 16B 的 `errorCode@0` / `actionId@8` / `isCancelled@12`）、16B 对齐 Hex/ASCII 行（带关联键高亮区间）及同批次关联因果 RPC 列表。
+2. **因果匹配推荐与调用链融合 (`internal/server/callgraph/`)**：
+   - `event_match.go` 从 `RpcRecord.PayloadJSON` 递归抽取产出/消费关联值，打通三条链路：① `SuggestEventInjectionPlans` 与 `BuildReplayClosurePreview` 自动补全前置 `INGRESS` 并生成 `EventInjectionPlan` 快照清单；② `AttachEventsToCallChains` 在调用树列表为每条调用链挂载匹配的契约事件；③ `BuildCallChainSequenceWithOptions` 在时序泳道按时间偏移融合 `CONTRACT_EVENT` 步骤、叠加重放 `EventTrace` 消费态，并生成 `RPC(RSP) -> EVENT -> RPC(REQ)` 参数血缘边。
+3. **控制面事件注入鉴权与安全编排 (`internal/server/diff/event_injection.go`)**：
+   - `HydrateEventInjectionPlans` 强制核验 `event_record_id` 归属、topic 与载荷 SHA-256，防止客户端伪造载荷；`ValidateEventInjectionPlans` 校验 `Agent.event_channel_capability.inject_ready`、先验/运行期租户 UID 一致性（禁止跨 uid）、`SHARED` 环境逐任务授权或常设 `ContractEventInjectionGrant` 授权；`CheckStatefulSinglePacketGuard` 阻断缺计划的 `stateful=true` 单条盲放（`422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`）。
+4. **微前端全工作台交互闭环 (`frontend/src/`)**：
+   - **独立事件解剖 & 通用台账**：`EventAnatomyDrawer` / `EventAnatomyContent`（展示字段分段、关联键 Hex 高亮与因果 RPC 跳转）与 `ContractEventTable`（含 Topic/方向筛选、对账横幅与解剖入口）。
+   - **录制工作台**：`RecordingSessionTable` 展示 `captured_event_count` 徽标与 `SessionContractEventsDrawer`；`RecordingStartDrawer` 根据选中进程与绑定规则实时预告 `event_topics` 捕获白名单及 Agent `probe_ready` 状态。
+   - **重放与黄金套件联动**：`ReplayTaskCreatorModal`、`SinglePacketReplayDrawer` 与 `GoldenCurateDrawer` 均自动拉取并支持勾选推荐的 `EventInjectionPlan`（及 `SHARED` 环境授权确认）；`SinglePacketReplayDrawer` 与 `ReplayReportDrawer` 共同渲染 `EventTraceTimeline`；`GoldenSuiteDetailDrawer` 展示条目的契约事件快照数量与清单。
+   - **调用链与时序泳道**：`CallChainWorkbenchPage` 新增「契约事件」页签、`CallChainTreeTable` 根行事件角标与展开态异步事件子行、`SequenceSwimlaneCanvas` 紫色虚线 `CONTRACT_EVENT` 异步箭头及 `RPC↔EVENT` 血缘弧线、`CallChainSequenceDrawer` 底部按步骤类型自动切换 `EventAnatomyContent` / `PacketAnatomyContent`。
+   - **拓扑只读图层与大盘卡片**：`ArchCanvas` 新增 `PUBSUB_EVENT` 只读图层开关（`LOGICAL`/`PHYSICAL` 双视角按需加载 `/topology/pubsub-events`，在 `rollup.ts`/`metrics.ts` 严格隔离，零参与 Tarjan 循环依赖告警）；`DashboardWorkbenchPage` 独立渲染 `EventChannelCard`（零改动 40+30+30 `HealthScore`）。
+
