@@ -1,134 +1,211 @@
-# ADR-43: Pub/Sub 契约事件订阅侧感知自动补挂、重放门禁补强与跨会话导入
+# ADR-43　Pub/Sub 契约事件订阅侧感知补挂、重放门禁与跨会话导入
 
-- **决策状态**：`Proposed`（基于对 2026-12-18 订阅侧感知提案的代码实证评审，给出修正后的演进架构与分阶段路线图）
+- **决策状态**：`Proposed`
+- **文档版本**　v1.2.0（2026-12-18）
+- **关联特性**　`F-replay-event-channel`
+- **评审基线**　`code-contract@312b546`（仓库 v1.1.0）。本版合并外部评审稿（标注 v1.3.0）及两轮复核意见，按仓库版本连续编号。
+- **相关决策**　[ADR-42 事件通道](./42-pubsub-event-capture-and-injection-for-replay-adr.md)、[ADR-37 租户与寻址](./37-tenant-environment-binding-and-live-dial-target-adr.md)、[ADR-39 黄金用例](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)、[ADR-34 服务命名](./34-runtime-service-instance-naming-convention-adr.md)、[ADR-16 多实现](./16-multi-implementation-service-contract-adr.md)。
 
-| | |
-|---|---|
-| 文档编号 | ADR-43 |
-| 文档版本 | v1.1.0（评审修订：D1.1 补固化期校验与逃生口、D1.3 补 Agent 级 `LIVE_PUBLISHER` 模式及边界、D2.1/D2.2 补模板种子全字段 enrich 与 `EntryOperation` 唯一性兜底、D3.2/M4-C 对齐 `403`/`422` 语义、D4.1 补前置 spike、修正 M4-A/M4-B 工作量与验收标准） |
-| 日期 | 2026-12-18 |
-| 关联特性 | `F-replay-event-channel` |
-| 演进关系 | 延续 [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md)（Pub/Sub 契约事件捕获与纯 Go 重放注入）；遵守 [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md)（同机多租户隔离与运行期归属）、[ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)（受控术语）及 [ADR-22](./22-pluggable-transport-driver-and-mesh-capture-adr.md) / [ADR-23](./23-dophi-mesh-uprobe-bypass-capture-adr.md)（探针卫生与五出口幂等清理） |
+**提议先修复执行顺序，再阻止缺少事件依赖的重放，并为只选订阅者的录制补挂同租户发布者。** 普通任务按录制时序执行，黄金套件按编排顺序执行。两条路径均用实际下发顺序校验。跨会话导入与真实发布者在环分别评审，首期默认仿真。[第 5 节](#5-待现网进一步确认)供现网核实证据和记录结论，未确认项不视为已具备的能力。
 
----
+## 1. 故障与证据
 
-## 1. 背景、案例根因与现状纠偏
+### 1.1 WAL 周期扫描
 
-### 1.1 问题背景与触发链路
+正常录制中，WAL 在 `WALRequestPeriodicScanA` 内调用 `SCQueueActionA`。SC 返回 `actionids`，完成动作后发布就绪通知。WAL 按 `actionId` 关联通知，调用 `SCGetActionResultA` 取回结果。仿真时排队请求由 Mock 代答，WAL 仍需收到匹配的通知。
 
-在 [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) M1~M3 落地后，跨进程（如 `WAL` 订阅 `SC` 发布的 `MSC_PARA_EVENT`）的录制与重放闭环在全选发布方和订阅方进程时已可稳定 `PASS`；但在用户仅勾选入口/订阅方进程（如仅选 `WAL`）发起录制时，仍会触发如下断点链导致重放失败：
+| 现场反馈 | 代码复核 | 处理 |
+| --- | --- | --- |
+| 产品 5359，session 11 仅选 WAL，未录到事件。task 20 多条无计划，排队调用命中 Mock，随后等待超时并出现 `GetExceptionConfig` 未命中 | [现有门禁](../../internal/server/diff/event_injection.go#L268-L297)只拦单条。缺少通知能解释等待，异常分支的因果关系待日志确认 | D1 拦截不完整的重放，D2 补齐发布侧捕获。用同租户 WAL、SC 联合录制作对照 |
+| session 12 报前置 848 必须先于目标 863 | 逆序数组能复现 422。现场查询的实际返回序待核实 | §1.3 单独修复，保留真正的前置依赖检查 |
 
-1. **录制期漏采发布者事件**：`resolveSessionEventTargets`（`internal/server/recorder/orchestrator.go:1178-1180`）仅按 `publisher_process_id IS NULL OR publisher_process_id IN (所选 archIDs)` 过滤绑定；当仅选订阅方时，真实发布者（`SC`）未被纳入 `event_target_pids`，同时现网部分 `contract_event_bindings` 记录存在 `publisher_process_id` 错填为入口归属进程、`subscriber_process_id` 为空的数据语义偏差，导致会话零事件入库。
-2. **任务创建期漏拦**：`CheckStatefulSinglePacketGuard`（`internal/server/diff/event_injection.go:268-297`）仅在 `len(records) == 1` 时拦截；当用户勾选包含 `WALGetResultPeriodicScanA` 的多条记录（且无事件注入计划）时，门禁静默放行。
-3. **重放期空等超时**：`SCQueueActionA` 全量命中 Mock，但依赖的 `MSC_PARA_EVENT` 永不到达，`WALGetResultPeriodicScanA` 在被测进程等待超时后触发异常分支并最终导致任务 `MOCK_MISS` / `TIMEOUT`。
-4. **事后无法借用同构事件**：`HydrateEventInjectionPlans`（`internal/server/diff/event_injection.go:470-545`）强制要求 `event_record_id` 归属同一 `session_id`，零事件会话无法从同产品同构历史会话补配就绪事件快照。
+### 1.2 当前能力与缺口
 
-### 1.2 代码实证纠偏（澄清已实现 vs 真缺口）
+- [重放弹窗](../../frontend/src/pages/ReplayWorkbenchPage/ReplayTaskCreatorModal.tsx#L264)已有推荐和默认勾选。[推荐函数](../../internal/server/callgraph/event_match.go#L376-L379)在零事件时直接返回，[闭包预览](../../internal/server/callgraph/closure.go#L269-L280)也会跳过推荐或丢弃告警。
+- [录制预览](../../frontend/src/pages/RecordingWorkbenchPage/RecordingStartDrawer.tsx#L650)无匹配时显示全部启用项。[服务端](../../internal/server/recorder/orchestrator.go#L1169-L1213)按发布者过滤后，绑定缺少发布者时取全部已选 PID，查询结果为空时又回退到 MSC、ESC 默认模板及全部已选 PID。两条路径都漏掉未选中的 SC。显示 topic 不能证明挂载成功。
+- 同会话原样重放先核对通知与前置 Mock 的 ID，一致时沿用载荷。跨会话导入或派生用例修改 Mock 返回值时按 D3.3 明确映射。
 
-在对 2026-12-18 原始提案进行代码逐行核对后，以下三点需在设计前提中显式纠偏：
+### 1.3 M4-P0　校验顺序与下发顺序一致
 
-1. **重放弹窗自动推荐默认勾选已在主干实现**：
-   - `frontend/src/pages/ReplayWorkbenchPage/ReplayTaskCreatorModal.tsx`（L264-313, L660-684）已实现选中 `selectedRecordIds` 后自动调用 `suggestSessionEventInjectionPlans`，并以 `disabledEventPlanKeys` 反向过滤（初始为空数组），推荐计划在前端默认即为勾选状态。
-   - **真缺口**在于 `internal/server/callgraph/event_match.go`（L376-379）：当 `len(events) == 0` 时函数直接 `return nil, nil, nil, nil`，既不检查所选入口是否命中 `stateful` 绑定，也不返回任何告警，导致重放弹窗在「会话 0 事件」时事件区完全隐身。
-2. **录制前预览存在误导性兜底假象**：
-   - `frontend/src/pages/RecordingWorkbenchPage/RecordingStartDrawer.tsx`（L650-664）在计算 `matchedEventTopics` 时，当 `matched.length === 0` 会回退展示全部 `enabled` 绑定的 topic（`matched.length > 0 ? matched : eventBindings.filter((b) => b.enabled)`）。这导致用户只选订阅方时界面仍展示预期捕获 topic，而后端 `resolveSessionEventTargets` 实际将其过滤为空，造成前后端语义割裂。
-3. **`action_id_rewrite_map` 的触发边界**：
-   - 同会话正常录制时，事件快照中的 `actionId` 与前置 `SCQueueActionRep.actionids` 天然一致，按 ADR-42 D5.1 免改写直接注入即可。仅在**跨会话导入**或**变异派生修改了 Mock 应答 `actionids`**（ADR-39）时才需要构造 `action_id_rewrite_map`。
+[普通任务](../../internal/server/diff/scheduler.go#L253-L260)和[黄金固化](../../handlers/golden_suite_handler.go#L266-L270)均以无排序的 `IN` 查询取源记录。数据库不保证按传入 ID 或录制顺序返回。[校验器](../../internal/server/diff/event_injection.go#L118-L170)用数组位置检查前置，[普通任务下发](../../internal/server/diff/scheduler.go#L671-L678)和[固化编号](../../handlers/golden_suite_handler.go#L429-L438)也沿用数组顺序。单独放宽 422 会让目标先执行，Agent 因前置未通过而禁用注入。
 
----
+| 路径 | 唯一执行顺序 | 实施要求 |
+| --- | --- | --- |
+| 普通任务、推荐与闭包 | `(req_captured_at_ns ASC, seq_no ASC, id ASC)` | 选择列表只表达成员。查询时排序，推荐与闭包使用同一比较规则筛选严格在先的候选。校验、`IngressItems` 和结果编号使用同一序列 |
+| `CurateGoldenSuite` | 新增批次沿用普通任务顺序 | 源记录查询补相同的 `ORDER BY`，锁定套件后依序追加 `order_no`，保留已有条目的编排 |
+| 黄金套件手工执行与 CI | 生效条目的 `order_no ASC` | [手工](../../internal/server/diff/scheduler.go#L1361-L1365)与 [CI](../../internal/server/diff/scheduler.go#L1586-L1590)已排序。`BuildGoldenSuiteEventPlans` 将合成记录的 `SeqNo` 设为 `int64(item.OrderNo)`，用于核对顺序和诊断。快照重建、校验与[下发](../../internal/server/diff/scheduler.go#L1804-L1811)共用同一条目序列 |
 
-## 2. 明确否决的原提案方案与实证依据（R-1 ~ R-2）
+**校验器只检查实际执行序列，不自行重排。** [套件合成记录](../../internal/server/diff/event_injection.go#L357-L371)当前未填采集时间和序号，按普通任务规则再排会退化为按 ID 升序。隔离验证中，按 `order_no` 下发 `[22,11]` 时，二次排序会误拒 `22 → 11` 并错误放行 `11 → 22`。编排违反依赖时返回冲突条目，禁止静默修改套件顺序。
 
-为避免将不可靠方案带入实施里程碑，以下两项原提案设计经代码与协议约束核查后予以否决：
+[序号由组帧器分配](../../internal/server/recorder/assembler.go#L269-L276)，可能与采集时间不一致。[推荐](../../internal/server/callgraph/event_match.go#L513-L540)与[闭包](../../internal/server/callgraph/closure.go#L222-L232)须同时改掉现有的不同先后判断。顺序只用于排除不可能的前置，仍需 D1.2 的业务关联。前端选择改变时清空旧推荐，忽略过期响应，提交时由服务端重验。
+
+## 2. 不采用的方案
 
 | 编号 | 原提案设计 | 否决依据 |
-|---|---|---|
-| **R-1** | 挂载底层 `PUBSUB_MsgRecv` / `PUBSUB_ClientUcMsgRecv` 并在捕获期拦截 `TOPIC_SUB`（`0x8003` ack）建立 BPF map `(pid, topicId) -> topicName[64]`，实现投递侧直接落库 `side=DELIVER`（原提案 P2） | **四项硬伤**：<br>1. **冷启动盲区（致命）**：遵守平台探针卫生红线（`ARMED` 待命零挂载，仅 `CAPTURING` 期间挂载），长驻业务进程在启动初始化时早已完成 `TOPIC_SUB`；热录制期间拦截 `0x8003` ack 几乎无法获得已订阅 topic 的映射，映射命中率趋近于 0（亦为 ADR-42 D1.2 原文否决底层收帧的核心原因）。<br>2. **去重键失效**：`models/event_partition_manager.go`（L48）与 `internal/server/recorder/event_ingestor.go`（L215-224）的唯一索引 `(session_id, topic, trace_id, payload_sha256, occurred_at)` 因 PostgreSQL 分区表主键要求包含纳秒级 `occurred_at`；`PUB` 与 `DELIVER` 侧（及多订阅者广播副本）的捕获时间戳必然不同，唯一索引无法对双侧或多副本去重。且 `SuggestEventInjectionPlans`（`event_match.go:487`）显式跳过 `DELIVER`，`ReconcileSessionEvents`（`event_ingestor.go:366`）硬编码仅统计 `PUB`。<br>3. **高频洪峰风险**：原提案在映射未命中时仍放行上报「未归因事件」，绕过了 `pubsub_topic_whitelist_map` 前置过滤，会把 `AllProcessInfo`/`ProcessInfo`/`SWP_EH_EVENT` 等高频系统周期事件全量灌入 4MB ringbuf 与按日分区表。<br>4. **底层流式帧复杂度**：TCP `*MQ*` 接收路径存在拆包、粘包及批量帧解析风险，稳定性远低于上层业务 API。 |
-| **R-2** | 捕获期部署控制面轻探针拦截运行期 `TOPIC_SUB` 帧以自动发现订阅关系并回溯归因未归因事件（原提案 P3） | 与 R-1 存在完全相同的**冷启动盲区**：长驻进程订阅注册发生在启动期而非录制窗口内。同时 `LD_PRELOAD`（ADR-42 R-2）仅限实验室离线协议勘探，不得作为平台运行期自发现机制。 |
+| --- | --- | --- |
+| R-1 | 挂载 `PUBSUB_MsgRecv` 或 `PUBSUB_ClientUcMsgRecv`，从订阅应答重建 topic 映射并直接采集 `DELIVER` | 当前[协议定义](../../pkg/dophi_pubsub/protocol.go#L27-L31)只证实 `0x8003` 为 `TOPIC_PUB` 应答，缺少订阅应答同码的依据。常驻进程通常已完成订阅，录制窗口内无法可靠恢复映射。放行未知 topic 会绕过前置过滤，还需处理拆包、批量消息和双侧去重 |
+| R-2 | 在捕获期监听 `TOPIC_SUB`，自动发现订阅关系 | 同样缺少启动期注册证据。保留待命零挂载约束，禁止使用 `LD_PRELOAD` 作为运行期发现机制。静态候选及回调验证见 D4 |
 
----
+## 3. 拟议决策
 
-## 3. 核心架构决策（D1 ~ D4）
+### D1　有状态入口的重放条件
 
-### D1：有状态接口重放门禁补强与前置提示闭环
+#### D1.1　普通任务与黄金套件共用门禁
 
-1. **全量程 `stateful` 门禁（消除多条盲放漏洞）**：
-   - 扩展 `CheckStatefulSinglePacketGuard`（`internal/server/diff/event_injection.go:268`）：只要 `len(records) >= 1` 且任一选中条目命中 `enabled && stateful` 的 `contract_event_bindings` 规则，而任务未针对该入口提供有效事件注入计划，即返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`（不再局限于 `len(records) == 1`，也不再以「同会话事件数 == 0」作为拦截前提——从而同步堵住「会话有事件但调用方未传/去勾计划」的盲放路径）。
-   - 根据同会话该入口关联 topic 的已捕获事件数区分引导文案：事件数为 `0` 时明确提示「录制未纳管发布者或未捕获该 topic，请补齐发布者重录或跨会话导入事件」；事件数 `> 0` 时提示「本会话已捕获可用事件，请为任务勾选或配置事件注入计划」。
-   - **黄金套件固化期与执行期双端对齐**：通过黄金套件触发重放的调度路径（`prepareGoldenSuiteEventPlans`）须执行该校验（检查条目快照中是否包含对应入口的事件注入计划），用于兜底存量套件与固化后新启用的 `stateful` 绑定；且校验必须**前移至固化（curate）时点**（`handlers/golden_suite_handler.go` `CurateGoldenSuite`）——若固化所选链包含 `stateful` 入口但未固化对应事件注入快照，默认直接返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN` 阻断，仅当请求显式传 `allow_stateful_blind=true` 时允许放行并写入 `sys_audit_logs`。
-2. **同构兄弟 topic 分组 OR 语义**：
-   - 针对同一 `EntryOperation`（及非空 `EntryServiceName`）存在多条同构绑定（如 `MSC_PARA_EVENT` 与 `ESC_PARA_EVENT` 同绑 `WALGetResultPeriodicScanA`），门禁校验与前置告警必须按入口操作分组采用 **OR 逻辑**：组内任一 topic 存在有效注入计划（或存在可用事件）即视为满足，严禁按 AND 逻辑在单测量端或单曝光端环境中误拦。
-3. **受控审计逃生口与 Agent 级模式声明**：
-   - 创建重放任务 / 黄金套件固化 / 黄金套件执行请求支持显式布尔字段 `allow_stateful_blind=true`；启用时允许放行无注入计划的 `stateful` 任务或固化条目（用于故意验证超时路径等单次场景），但必须强制写入 `sys_audit_logs` 记录操作者、入口接口与跳过原因。
-   - **半实车常驻场景免逐次传参（Agent 级 `event_chain_mode`）**：在 `Agent` 级（`contract_agents.event_chain_mode`，遵循 ADR-37 Q2 不建独立环境表，同时避免产品级开关穿透同产品纯仿真环境与 CI 门禁）新增事件链模式声明，取值 `SIMULATED`（默认：发布者由平台 Mock/事件注入仿真）与 `LIVE_PUBLISHER`（真实发布者常驻在环，`stateful` 入口默认不配注入计划）。声明为 `LIVE_PUBLISHER` 的 Agent 上任务创建/执行免传 `allow_stateful_blind` 即可放行，但每次放行仍写 `sys_audit_logs`；模式声明本身须由 Agent 所有者（`OwnerID`）或 `contract_admin` 设置并留痕。
-   - **模式互斥与固化期边界**：① `LIVE_PUBLISHER` 仅适用于真实发布者确实在环且未被下游 Mock 阻断的链路（如 `PASSTHROUGH` / 半实车外部硬件激励场景），前端与调度器在放行时须提示确认发布者未被全代答 `REPLAY_MOCK` 拦截；② 黄金套件固化期**不因**某台 Agent 为 `LIVE_PUBLISHER` 而静默跳过校验（仍须固化事件快照或显式传 `allow_stateful_blind=true`），防止无快照套件流入 `SIMULATED` CI 门禁。
-4. **前置可观测与引导修复**：
-   - 升级 `SuggestEventInjectionPlans`（`internal/server/callgraph/event_match.go:366`）：即使 `len(events) == 0`，仍需加载 `activeBindings` 检查选中记录是否命中 `stateful` 绑定，返回明确的结构化缺失告警与缺失绑定信息供 `ReplayTaskCreatorModal` 直接展示。
-   - 修复 `RecordingStartDrawer.tsx:650-664`：移除无条件回退到全部 `enabled` 绑定的兜底逻辑，仅展示与当前所选进程（含 D2 自动补挂后）真实匹配的事件 topic，避免给用户制造「会捕获事件」的假象。
+每个命中 `enabled && stateful` 的入口都要通过 D1.2，包括单条、多条、重复调用及存量套件。使用服务端解析的产品、版本、进程、服务与操作。加载规则出错时停止校验并报告错误，禁止视为无绑定。没有计划也必须经过门禁，移除[套件零计划提前放行](../../internal/server/diff/scheduler.go#L1964-L1967)。
 
-### D2：订阅侧拓扑驱动的发布者自动补挂（零新探针，核心治本）
+| 时点 | 应检查的内容 | 失败处理 |
+| --- | --- | --- |
+| 普通任务创建、下发 | 核实选中记录、有效计划、实际目标环境、权限和 Agent 能力。下发前复核目标未漂移 | 缺依赖返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`，列出目标和缺项。悬空、倒序、内容非法返回 `422 EVENT_INJECTION_PLAN_INVALID` |
+| 黄金固化或追加 | 核实同一架构进程的有序 INGRESS、前置、Mock 和自包含事件快照。新建套件、条目、引用与计数同一数据库事务提交 | 回滚后不留空 `ACTIVE` 套件、不占编码、不改变已有套件。缺计划默认拒绝，显式保存草稿见 D1.3 |
+| 调序、派生、激活 | 依照变更后的生效序列和 Mock 重新校验，包含前置被停用、移除或修改 ID 的情况 | 不合法的变更不得生效，返回受影响条目。草稿不进入标准回归或 CI |
+| 手工执行、CI | 按目标版本复核生效条目、快照、绑定、授权和执行序。覆盖固化后新增或变更的规则 | 旧套件缺快照、快照损坏或前置不唯一时给出修复提示，禁止静默跳过 |
 
-1. **前置数据修正与弹性校验**：
-   - 一次性迁移修正现网 `contract_event_bindings` 中填反的 `publisher_process_id` / `subscriber_process_id`（例如 `MSC_PARA_EVENT` / `ESC_PARA_EVENT` 绑定中将发布者置为 `SC` 蓝图、订阅者置为 `WAL` 蓝图）。
-   - **模板种子数据全字段 enrich**：`DefaultContractEventBindingTemplates`（`models/contract_event.go`）当前 `PublisherProcessID`、`SubscriberProcessID` 与 `EntryServiceName` 均为空——新产品以模板播种后，不仅 D2.2 分支 B 的判定 ①② 落空，且因缺少 `publisher_process_id` 也无法锁定待补挂发布者，自动补挂将开箱失效。迁移与新产品播种须沿 `EntryOperation → ProtoOperation(product_id, version_id, is_active=true) → ModuleService / ServiceContract → ModuleProcessBinding → ArchProcess` 反查，**仅在唯一命中时**自动补齐 `EntryServiceName` 与 `SubscriberProcessID`（多命中或命中 ADR-16 `MULTI_IMPL` 时标为待 `contract_admin` 人工确认，严禁猜测），并**同步引导/补齐 `PublisherProcessID`**；同时 D2.2 分支 B 保留判定 ③ 兜底历史绑定数据。
-   - 绑定管理 CRUD（`handlers/contract_event_binding_handler.go`）采用**「允许可选 + 语义告警」**而非强校验「publisher ≠ subscriber 且二者必填」，以兼容内置默认模板及多订阅者/过渡期绑定；仅当 `publisher_process_id` 有效且命中 D2.2 分支 B 任一订阅者判定时才启用自动补挂；若订阅者命中但 `publisher_process_id` 为空，须在 `process_diagnostics` 与录制启动预览中输出显式提示，严禁静默失效。
-   - 审计并按需调整 `loadActiveEventBindings`（`internal/server/diff/event_injection.go:415`）按 `Topic|EntryOperation` 去重的规则，确保同一 topic 存在多个订阅方绑定时不会在构建白名单或反查期间被误裁剪。
-2. **`resolveSessionEventTargets` 扩展双分支**：
-   - 保留现状分支 A：所选进程为绑定发布者 → 下发 topic + 该进程 PID。
-   - 新增分支 B：所选进程为绑定订阅者，按以下三判定**依次匹配、命中其一即触发**（兜底模板种子与历史绑定数据）：
-     ① `subscriber_process_id ∈ 所选 archIDs`；
-     ② `entry_service_name` 归属 `ArchProcess` ∈ 所选；
-     ③ 仅当 `subscriber_process_id` 与 `entry_service_name` 双空时兜底：`EntryOperation` 沿 `ProtoOperation(product_id, version_id, is_active=true) → ModuleService / ServiceContract → ModuleProcessBinding` 反查归属 `ArchProcess` ∈ 所选；若反查结果基数 > 1 或命中 ADR-16 `MULTI_IMPL` 多实现契约，拒绝静默盲挂并在诊断中告警提示补齐显式归属。
-     命中后：① 照常下发 topic 白名单；② 反查同机同租户的发布者运行期 PID 追加至事件探针列表（标记 `source = auto_publisher_heal`）。**补挂的发布者仅挂 `PUBSUB_ProduceDataOneWay` 事件探针，不进入 RPC 录制范围，不占用 RPC 帧预算**。
-   - 迁移过渡期兼容：若旧绑定 `publisher_process_id` 等于入口归属进程且 `subscriber_process_id` 为空，按旧语义运行并在预览与对账中输出修正提示。
-3. **ADR-37 同机多租户精确消歧（关键安全约束）**：
-   - `contract_event_bindings.publisher_process_id` 为架构蓝图 `ArchProcess.ID`，而宿主机同一 Agent 下常并行运行多套独立租户（同机多 `csg_endpoint` / 多 Linux `uid`，共享同一 `arch_process_id`）。
-   - 反查运行期发布者 `models.Process` 时，**严禁仅按 `(agent_id, arch_process_id)` 查询**，必须严格限定与所选订阅进程匹配的 **`(agent_id, csg_endpoint)`**，并交叉核验双方的 `resolved_uid` 一致（若任一方缺少有效 `resolved_uid` 或不一致则拒绝补挂并降级诊断），彻底杜绝跨租户事件串线。
-4. **结构化事件探针目标协议（修复 Agent 进程归属）**：
-   - 现状 `internal/agent/server/http_server.go:1546-1552` 将 `req.EventTargetPIDs` 中的所有裸 PID 一律归属至 `req.Processes[0].ProcessID`，会导致自动补挂发布的事件在 `ContractEventRecord` 中被错误标注为订阅方的进程身份，且 Agent 无法对补挂发布者做独立符号预检。
-   - 扩展 `SyncMonitorReq`：新增结构化 `event_targets`（含 `process_id`、`arch_process_id`、`process_name`、`pids`、`expected_uid`、`source`），Agent 侧按条目真实 `process_id` 与 `expected_uid` 执行 `PrecheckSymbols`、挂载 `PUBSUB_ProduceDataOneWay` 并回填 `process_name`。保留旧 `event_target_pids` 字段作向后兼容。
-5. **布防边界、可控降级与审计**：
-   - **尊重 `DISARMED` 边界**：若匹配到的同租户发布者进程 `probe_desired_state == 'DISARMED'`、进程未运行、已跨 Agent 或当前用户无访问权限，**不越权强行挂载、不阻塞录制启动**，在 `session.process_diagnostics` 写入显式降级事实与原因。
-   - **前端可控性与对账区分**：`RecordingStartDrawer` 展示「自动补挂发布者」清单（topic / 发布者实例 / PID / `csg_endpoint` / 补挂来源）并允许用户显式去勾（若对应 `stateful` 入口，去勾后显示明确风险提示）；`SessionContractEventsDrawer` 对账横幅明确区分「发布者未纳管（或降级未挂）」与「已纳管但零事件」两种口径；自动补挂与用户去勾动作均写入 `sys_audit_logs`。
+固化时在同一批次内把源记录引用转换为黄金条目引用，持久化时标明引用类型。重建时不得把黄金条目 ID 再作为源记录 ID 查找。当前[单值映射](../../internal/server/diff/event_injection.go#L359-L389)会让后一次固化覆盖前一次。同一对源记录两次固化为 `11 → 12` 和 `13 → 14` 时，两组须各自引用本组前置。旧快照只允许无歧义转换。
 
-### D3：显式跨会话契约事件导入（按需补救能力）
+#### D1.2　有效计划按目标调用和必需依赖判定
 
-1. **默认同会话 + 显式跨会话双路径**：
-   - `HydrateEventInjectionPlans`（`internal/server/diff/event_injection.go:470`）默认行为保持不变，继续强制同 `session_id` 校验；仅当计划显式传入 `source_session_id`（且不等于当前重放会话 ID）时进入跨会话导入分支。
-2. **权限、租户与载荷校验（不可放松）**：
-   - 必须校验调用者对 `source_session_id` 所属 `RecordingSession` 的读取权限：**引用他人同产品 `PRIVATE` 会话严格返回 `403`**（Anti-IDOR，禁止越权读取他人私有录制载荷）；**跨产品、不存在或已过期清理的 `source_session_id` / `event_record_id` 统一返回 `422 EVENT_INJECTION_PLAN_INVALID`**（与 `HydrateEventInjectionPlans` 现有语义一致，且防止跨产品 ID 存在性探测）。
-   - 复用 E3/E4 校验：同 `product_id`、同 `topic`、命中当前版本有效绑定白名单、`payload_bytes` SHA-256 校验，且源事件 `actionId` 必须通过显式 `action_id_rewrite_map` 对齐前置 Mock `SCQueueActionRep.actionids`。
-3. **1→N 多 `actionId` 扇出与幂等键防碰撞**：
-   - 一次入口调用（如 `WALRequestPeriodicScanA`）可能产生多个 `actionId`（例如 4 次 `SCQueueActionA`）。跨会话借用同一条同构就绪通知事件模板（如 16B `SCActionResultAvailableMsg`）时，允许按目标 `actionId` 扇出展开为多条 `EventInjectionPlan`（每条绑定独立的 `orig -> target` `action_id_rewrite_map`）。
-   - 升级 `AssignServerIdempotencyKeys`（`internal/server/diff/event_injection.go:442-456`）：将目标改写后 `actionId` 或计划索引纳入 `IdempotencyKey`（如 `taskID:targetRecordID:eventRecordID:planIndexOrActionID`），消除多条扇出复用同一 `event_record_id` 时的幂等键碰撞；并确保服务端改写后的 `PayloadSnapshot` 在 Agent 侧 `preparePlanPayload`（`pkg/replay/event_orchestrator.go:196`）不再触发二次冲突改写。
-4. **自包含快照与适用边界**：
-   - 导入后载荷全量快照进 `ReplayItem.EventInjectionSnapshot` 及 `GoldenSuiteItem.EventInjectionSnapshots`（免疫源事件分区过期 `DROP`），任务元数据与审计日志记录 `source_session_id` 与 `source_event_record_id`。
-   - UI 入口（「本会话无事件？从历史会话导入」）显式提示：跨会话导入仅适用于**载荷结构同构的纯就绪通知类事件**（如 16B `SCActionResultAvailableMsg`）；若事件载荷携带依赖上下文计算的业务数据，仍应补齐发布者重录。
+[HydrateEventInjectionPlans](../../internal/server/diff/event_injection.go#L470-L545)负责核实事件来源、topic 和载荷。仅补齐载荷、存在快照、同会话有事件或其他条目有计划，都不能证明当前目标已覆盖。校验须从每个目标条目出发。
 
-### D4：长期演进边界（暂不立项，记录正确替代路径）
+1. 按目标环境和有效绑定确定独立依赖组。同组只允许明确可替代、结构兼容且控制器适用的 topic 取 OR。独立组、不同目标调用及每个必需 `actionId` 均须覆盖。不能仅凭同一 `EntryOperation` 合并分组。
+2. 对 WAL，用业务规则和目标作用域内录到的 `SCGetActionResultA` 请求核定必需 ID，核对严格在先的 `SCQueueActionRep.actionids`、通知 ID、目标结果查询 Mock 及其作用域。四次排队不直接推定等待四个 ID。无法确定时返回缺失证据，禁止按数量猜测或自动扇出。
+3. 例如单测量端依赖 A、B 两个 ID，MSC 计划覆盖两者即可，无需另配 ESC。只覆盖 A、只覆盖另一次调用、控制器不匹配或缺查询 Mock 均拒绝。一个依赖只选一个有效来源，重复计划不得重复计数。
+4. [预检](../../internal/server/diff/scheduler.go#L536-L542)、[下发](../../internal/server/diff/scheduler.go#L591-L598)和[固化](../../handlers/golden_suite_handler.go#L386-L388)统一按目标取齐并排序相关出站记录，同一次执行复用已校验的 Mock 集合。推荐与校验不得把前 500 条当全集，分页未取全时明确报告，禁止用截断数据判定无依赖。
+5. 固化时保留原始请求帧，套件合成记录传入 `RawReqPacket`，让[单向请求检查](../../internal/server/diff/event_injection.go#L245-L253)同样能拒绝 Oneway 注入目标。创建与执行时验证最终载荷、授权指纹、`inject_ready`、UID 和白名单。仅在前置已 `PASS` 且目标作用域已激活后注入。保留 ADR-42 的重试上限和结果枚举，消费证据另按 D3.4 记录。
 
-以下能力当前不立项，若后续确因跨机分布式 Broker 拓扑或无绑定动态采集产生刚需，应按本路径推进而非采用已否决的 R-1/R-2 方案：
+#### D1.3　单次例外、CI 与真实发布者在环
 
-1. **投递侧（`DELIVER`）捕获演进路径**：
-   - 遵循 ADR-42 D1.2 原文指引，在 `dopra`/`swp` 源码中定位**已完成本地订阅表查表、可直接读取 `topicName[64]` 的上层订阅回调分发入口**（与 `PUBSUB_ProduceDataOneWay` 读 `hTopicHandle+16` 对称），确保 BPF 入口白名单过滤继续有效且无冷启动盲区。
-   - **前置 spike（立项准入门槛）**：候选挂载点须先经线上符号/偏移实证——`PUBSUB_ProduceDataOneWay` 可挂载源于 ADR-42 A.2 的实测，而收帧侧尚未实证。PSSAF 层候选点（如 `Subscriber.cpp` 的 `wrapContext->topic` / `TopicsSubSearch`）属 C++ 模板与 wrapper，符号稳定性弱于 dopra C 层，挂载点应优先落在 dopra client 内部「查订阅表得 `tagSubTopic.acSubTopicName[64]` 后调用 `pfnDataFunc`/`pfnCallback`」的单一直线路径上。spike 结论（无 debuginfo `.so` 符号可得性与防内联核验、偏移稳定性、每消息必经性、回调入参是否为完整单条 `DataWithTrace` 载荷）作为 D4 立项评审的准入材料。
-   - 若启用 `DELIVER` 入库，必须同步解决数据库去重策略（不再依赖含 `occurred_at` 的唯一索引去重双侧副本）、`SuggestEventInjectionPlans` 的 `PUB` 优先/`DELIVER` 兜底口径，以及 `ReconcileSessionEvents` 的双侧统计分离。
-2. **绑定自发现演进路径**：
-   - 优先通过**静态源码或配置扫描**（提取 `Publisher::Publish` / `Subscriber::Subscribe` 的 topic 常量与所属模块归属）自动生成 `contract_event_bindings` 候选记录，经 `contract_admin` 或模块负责人审核生效，零运行期开销且无冷启动盲区。
+**M4-A 默认执行 `SIMULATED`。** 服务端从实际调用路径识别 [CI 门禁](../../handlers/gate_handler.go#L420-L438)，向共用调度逻辑传递可信触发上下文。`TriggerSourceCIGate` 对有状态入口始终要求有效快照和执行授权，禁止继承任何豁免。内部 `isAdmin=true`、请求自报来源和 Agent 配置都不能改变该规则。
 
----
+- 有相应权限的操作者可在手工创建任务、固化或执行黄金套件时显式传 `allow_stateful_blind=true`，并填写跳过原因，例如验证超时分支。只放宽本次指定条目的缺计划检查，不放宽无效计划、访问权限、租户校验、租约和下游隔离。固化时只允许将缺计划条目保存为 `DRAFT`。激活、重跑、派生、跨套件和 CI 均不继承。
+- 例外和配置变更写入 `sys_audit_logs`，记录操作者、原因、产品、目标环境、入口、条目、命中规则及结果。实际执行时再次核实权限与环境。
 
-## 4. 分阶段路线图、影响面与量化验收
+**M4-L 单独评审 `LIVE_PUBLISHER`，默认关闭。** [CSG PASSTHROUGH](../../internal/agent/csg/sim_controller.go#L232-L243)解析入口，Agent 在 eBPF 管理器存在时仍会[设置出站 Mock](../../internal/agent/server/http_server.go#L1174-L1228)。若排队 RPC 被代答，SC 不会因该调用产生真实动作。须先按第 5 节给出独立激励、同租户事件、ID 对应及消费证据。不能仅凭进程在线、MQ 端口豁免或人工提示确认放行。
 
-| 阶段 | 核心交付 | 预估工作量 | 主要影响模块 | 量化验收标准 |
-|---|---|---|---|---|
-| **M4-A 门禁与可观测止血** | 现网 `contract_event_bindings` 归属数据修正与模板种子全字段 enrich（D2.1）；D1 全量程 `stateful` 门禁（含兄弟 topic OR 语义、`allow_stateful_blind` 逃生口、Agent 级 `event_chain_mode` 与审计）；黄金套件固化期校验；`SuggestEventInjectionPlans` 零事件告警；`RecordingStartDrawer` 预览假象修复 | 2~3 天 | `models/`（`agent.go`、迁移脚本）、`internal/server/diff/event_injection.go`、`internal/server/diff/scheduler.go`、`internal/server/callgraph/event_match.go`、`handlers/golden_suite_handler.go`、Agent 配置 handler、`frontend/src/pages/ReplayWorkbenchPage/`（`ReplayTaskCreatorModal.tsx`、`GoldenCurateDrawer`）、`frontend/src/pages/RecordingWorkbenchPage/RecordingStartDrawer.tsx`、Agent 配置表单 | 多条含 `stateful` 入口且无注入计划的任务创建返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`；同组兄弟 topic 满足其一即放行；`allow_stateful_blind=true` 放行且写入 `sys_audit_logs`；黄金套件固化无事件快照默认返回 `422` 且传 `allow_stateful_blind=true` 写审计；Agent 设 `LIVE_PUBLISHER` 后任务放行并写审计且不放开固化期校验；模板种子唯一反查补齐、多命中不误填；只选订阅方时录制预览不再误报无关 topic |
-| **M4-B 订阅侧自动补挂发布者** | D2 `resolveSessionEventTargets` 订阅者分支 + ADR-37 `(agent_id, csg_endpoint, resolved_uid)` 多租户消歧；`SyncMonitorReq` 结构化 `event_targets` 升级；`DISARMED`/跨 Agent 可控降级；预览去勾、对账口径区分与全量审计（跨 server/agentproto/agent/frontend 四层，含协议字段升级与 Agent 符号预检改造） | 3~5 天 | `internal/server/recorder/orchestrator.go`、`pkg/agentproto/`、`internal/agent/server/http_server.go`、`handlers/contract_event_binding_handler.go`、`frontend/src/pages/RecordingWorkbenchPage/` | 仅选订阅方 `WAL` 创建录制会话时，同租户发布者 `SC` 自动纳入事件探针，捕获 `MSC_PARA_EVENT` `PUB` 记录且归属进程为 `SC`；同机多租户环境无跨 `uid` 误挂；发布者 `DISARMED` 或失联时录制不阻塞且 `process_diagnostics` 留痕；后续重放自动推荐并通过基线 `PASS` |
-| **M4-C 显式跨会话事件导入（按需）** | D3 显式 `source_session_id` 导入校验（含 `PRIVATE` 403 越权拦截）、1→N 多 `actionId` 扇出与 `IdempotencyKey` 防碰撞、跨会话事件选择与导入 UI | 2 天 | `internal/server/diff/event_injection.go`、`internal/server/diff/scheduler.go`、`pkg/replay/event_orchestrator.go`、`handlers/`、`frontend/src/pages/ReplayWorkbenchPage/` | 跨产品或引用他人 `PRIVATE` 会话导入被拒（引用他人 `PRIVATE` 会话返回 `403` 越权、跨产品返回 `422 EVENT_INJECTION_PLAN_INVALID` 资源域不匹配）；复用单条历史事件模板扇出至 4 个 `actionId` 重放 `PASS` 且 `event_trace` 4/4 消费确认；源分区清理后任务与黄金套件仍可独立重放 |
+- 拟用 `contract_agents.event_chain_mode_rules`（JSONB 数组，默认 `[]`）承载规则，不新增独立环境表或 Agent 全局模式开关。Agent 行提供产品与 `agent_id`，每条保存 `csg_endpoint`、`expected_uid`、目标架构进程、入口服务与操作、绑定或依赖组、`mode`、`reason`、`updated_by`、`updated_at`。仅 PRIVATE 所有者或 `contract_admin` 可维护，SHARED 由 `contract_admin` 维护。
+- 依 D2.3 在创建与执行前严格匹配实际端点、进程、`resolved_uid` 与指定入口依赖。仅唯一命中 `mode=LIVE_PUBLISHER` 且在环证据成立时，真实来源才可替代该依赖的注入。无匹配、歧义、UID 缺失或环境漂移时取消豁免，回到 `SIMULATED` 复核。身份不明时禁止注入，无法排除真实来源并发时拒绝执行。无注入计划时也须独立校验 UID 并记录实际消费。
+- 同一目标调用的同一依赖已启用本次真实发布且又提交注入计划时拒绝，提示二选一，不静默删除快照。**历史录制的 PUB 是计划来源，不参与在环冲突判断。** 在环声明不豁免固化，不改变 CI 规则。
 
-### 继承红线与门禁约束
+#### D1.4　预览、推荐与诊断
 
-1. **`dopra/swp` 零修改**：所有阶段不修改或重编译任何 `dopra`/`swp` 二进制或 Broker。
-2. **Agent 纯 Go 零 CGO / 零子进程**：保持 `cmd/agent/deps_test.go` 守卫不变。
-3. **单 `uid` 租户隔离与探针卫生**：自动补挂严格校验同 `(agent_id, csg_endpoint, resolved_uid)`，继续遵守 `ARMED` 待命零 uprobe 挂载与五出口幂等清理。
-4. **术语与文档门禁**：遵循 ADR-33 术语约束，通过 `make lint`、`make lint-arch` 与 `make lint-docs`。
+录制预览与实际下发复用 D2 解析结果，去掉前端回退到全部绑定的逻辑。`SuggestEventInjectionPlans` 在零事件时仍加载绑定。重放弹窗、单包闭包预览和黄金固化抽屉展示相同的缺项及修复建议，选择入口时展示有序前置，出站调用只作为 Mock 证据。
+
+- 未捕获所需 topic 时区分发布者未挂载、挂载后无事件和查询失败。提示核实发布者并重录，M4-C 启用后才展示导入入口。
+- 已有事件时区分未勾选、缺前置、ID 不符、缺结果查询 Mock 及权限或能力不足。没有有效候选时不得显示“已有可用事件”。
+
+### D2　只选择订阅者时补挂同租户发布者
+
+#### D2.1　绑定来源与生效范围
+
+`publisher_process_id` 和 `subscriber_process_id` 引用 `ArchProcess.ID`。`process_id` 是运行实例，PID 是操作系统进程号，迁移禁止混用。先按产品与版本生成差异清单，核实 WAL 订阅、SC 发布和控制器适用范围后按绑定修正，记录原值、依据、审批人和回滚方式。旧数据中发布者等于入口进程且订阅者为空时，保留显式选择的采集并提示核实，禁止批量对调。
+
+- [默认模板](../../models/contract_event.go#L75-L99)缺少服务与双方进程。模板套用、新产品建档和存量迁移可沿 `EntryOperation → 当前产品版本的有效 ProtoOperation → ModuleService / ServiceContract → ModuleProcessBinding → ArchProcess` 生成候选。按 ADR-34 从契约正向展开实例名，禁止按实例后缀倒推。整个版本内唯一命中才可预填服务和订阅者候选。未认领、多命中、`MULTI_IMPL` 转人工。RPC 归属不能单独证明订阅或发布关系。发布者须另据配置、源码或现场记录确认。
+- 允许保存未补齐的候选及多订阅者绑定，提示缺项与冲突。由有权限的负责人或 `contract_admin` 核实后启用。缺少发布者时告警，不把全部所选 PID 当作发布者。
+- 录制、入库、推荐、重放使用同一套有效绑定规则。录制锁定源版本，重放复核目标版本和兼容性。按产品、topic、入口服务与操作、订阅者及发布者区分绑定。相同范围精确版本优先于全局版本，先判定覆盖再判断启用状态。显式禁用压制同范围的全局项和模板，不连带禁用其他版本或其他订阅者。
+- 替换[推荐端补模板](../../internal/server/callgraph/event_match.go#L22-L46)、[调度端仅按 topic 和操作去重](../../internal/server/diff/event_injection.go#L395-L423)和[入库端按 topic 取首条](../../internal/server/recorder/event_ingestor.go#L168-L184)的分散规则。禁用、未配置、无匹配、查询失败分别诊断。模板只供建档，不自动恢复采集或授权。多订阅者共用一次发布时，保留适用绑定集合，禁止随机归到首个订阅者。
+
+#### D2.2　目标选择与降级
+
+`resolveSessionEventTargets` 按两条路径计算候选，常规录制和快速录制共用相同规则。
+
+- **直接选择发布者**　仅给该发布者配置已确认的 topic，不附带其他进程的白名单。
+- **仅选择订阅者**　已填 `subscriber_process_id` 时只按该字段匹配。为空才查 `entry_service_name` 的归属，两者都空才用 D2.1 的唯一操作归属定位历史候选。显式不匹配立即停止，声明矛盾或归属不唯一时提示修复。确认匹配后，按 D2.3 补挂发布者，记 `source=auto_publisher_heal`。只挂 `PUBSUB_ProduceDataOneWay`，不进入 RPC 录制范围，不占 RPC 帧预算。
+- **预览与操作**　展示发布者实例、端点、PID、topic、来源和降级原因，允许按目标去勾。直接选择与补挂重复时合并已授权的组合并尊重去勾，启动前重新核实。去勾涉及有状态入口时提示风险，补挂、去勾和降级均留痕。
+
+#### D2.3　同租户身份校验
+
+按 `(agent_id, csg_endpoint, arch_process_id)` 精确查找发布者，交叉校验发布者和订阅者 `resolved_uid` 均已解析且相同。按 ADR-37 核实实际端点，Agent 在挂载前逐 PID 核验仍属目标实例且 UID 正确。自动补挂、在环授权与注入授权不得使用 [FindTargetProcessForEnv 的空端点或评分回退](../../internal/server/diff/csg_exec.go#L417-L462)。
+
+身份缺失、歧义、不同 UID、跨 Agent、发布者 `DISARMED`、进程退出、无权限、符号预检或挂载失败时跳过该补挂，不阻塞已有权限的 RPC 录制。写入 `session.process_diagnostics`，不得泄露不可见实例信息。授权路径无法核实时拒绝执行。补挂不改变进程布防状态、会话所有权或单机排他租约。
+
+#### D2.4　协议、内核过滤与挂载回执
+
+1. **按目标下发。** 扩展 [SyncMonitorReq](../../pkg/agentproto/protocol.go#L235-L244)，每个 `event_targets[]` 条目含 `process_id`、`arch_process_id`、`process_name`、`pids`、`expected_uid`、`source`、`topics` 和各 topic 对应的 `binding_ids`。按进程及主题保留已确认的绑定集合。新协议的列表是唯一依据，显式 `[]` 表示不采，序列化须区分未传和空列表。禁止再合入 [RPC 诊断 PID、裸 PID 或全局 topic](../../internal/agent/server/http_server.go#L1516-L1567)。握手协商能力，旧字段仅供旧协议使用。旧 Agent 无法保证目标范围时，关闭该次事件采集并报告升级要求，禁止扩大范围。
+2. **按组合过滤。** 当前 [pubsub_probe.c](../../pkg/ebpf/bpf/pubsub_probe.c#L87-L120) 使用两张独立表，会交叉放行 A/Y、B/X。保留 `pubsub_target_pids_map[pid]` 取得会话和进程身份，将 `pubsub_topic_whitelist_map` 的键改为 `{ __u32 pid; char topic[64]; }`。从同一 PID 和实际 topic 构造零初始化的键，在申请 ringbuf 空间前精确命中才放行。Go 与 C 对齐布局、终止符和长度边界，禁止截断造成别名。以去重后的组合数检查容量，超限或写表失败时清理未完成的挂载并明确降级。
+3. **打通构建链。** 同步修改 `internal/agent/server/`、[采集控制器](../../pkg/transport/pubsub_uprobe_probe.go#L173)、[PubsubManager](../../pkg/ebpf/pubsub_manager.go#L143) 和 `pkg/ebpf/bpf/pubsub_probe.c`，取消全局 topics 与 PID 的交叉写入。按 [pubsub_gen.go](../../pkg/ebpf/pubsub_gen.go) 的 `bpf2go` 指令运行 `go generate -run pubsub_probe ./pkg/ebpf`，重新生成并提交 `pubsub_probe_bpfel`、`pubsub_probe_bpfeb` 两套 `.go` 与 `.o`。检查 Map 键、容量与内嵌对象，在目标内核验证 verifier、实际挂载、交叉拒绝和清理。编译工具仅在构建期使用。
+4. **回执与对账。** Agent 针对每个发布者执行 `PrecheckSymbols`，返回会话、实例、PID、UID、绑定、topic、实际挂载状态与原因。裸 PID 归到首个 RPC 进程会污染信封 `ProcessID`，[进程名](../../pkg/transport/pubsub_uprobe_probe.go#L305)取自实际 PID，不能单凭名称验收。[接收端](../../internal/server/recorder/orchestrator.go#L1114)须保留信封实例身份，核对回执、PID、UID、绑定和入库事件。区分未纳管、用户去勾、降级未挂、已挂零事件和已捕获。
+
+### D3　显式跨会话导入与注入审计
+
+#### D3.1　来源和权限
+
+默认由 `HydrateEventInjectionPlans` 强制同会话。仅显式传入不同的 `source_session_id` 才启用跨会话导入。服务端先限定产品和源会话，验证调用者的读取权限以及目标资产的共享范围，再读取对应事件。引用同产品无权访问的他人 PRIVATE 会话返回 403。跨产品、记录不存在、与所指会话不符或已清理统一返回 `422 EVENT_INJECTION_PLAN_INVALID`。禁止借导入将私有载荷自动公开。
+
+#### D3.2　仅导入正向就绪通知
+
+逐项验证源记录、topic、目标版本有效绑定、载荷结构及 SHA-256。仅允许经确认的同构正向就绪通知。对 [SCActionResultAvailableMsg](../../models/contract_event.go#L101-L110) 使用固定 16B 布局，校验 `errorCode == 0 && isCancelled == 0`，从偏移 8 取 `actionId`。禁止借自定义偏移绕过解析。**异常错误码和取消分支的负向回归采用同会话原样录制重放。** 上下文相关业务数据须补齐发布者重录，不提供跨会话模板复用。
+
+#### D3.3　服务端只改写一次
+
+同一历史通知按已核定的必需 ID 展开为多条独立计划。每条跨会话计划显式给出唯一的原始 ID 到目标 ID 的映射。即使原始 ID 也在前置返回集合中，仍核验并应用指定映射。拒绝缺项、映射链、重复目标依赖及目标未出现在对应前置 Mock 中的计划。
+
+1. 服务端保存 `source_session_id`、`source_event_record_id`、源摘要和独立的 `original_action_id`。生成最终 `PayloadSnapshot`、`injected_action_id` 与最终摘要，清空发往 Agent 的 `ActionIDRewriteMap`。
+2. 对最终载荷、目标、依赖和规则计算授权指纹，再检查 SHARED 授权。普通任务、黄金套件、CI 及变异重放共用该步骤。载荷或授权范围变化时重新授权。`ReplayItem.EventInjectionSnapshot` 和 `GoldenSuiteItem.EventInjectionSnapshots` 保存自包含数据，源分区清理后无需再次读取源事件。
+3. [preparePlanPayload](../../pkg/replay/event_orchestrator.go#L318-L340) 只核验最终载荷、摘要和目标 ID。轨迹的 `OriginalActionID` 取服务端保存的原始值，`InjectedActionID` 取核验后的目标值。不得再执行映射或从最终载荷反推原始 ID。新协议收到非空映射或核验不一致时拒绝注入，未协商能力的 Agent 不执行跨会话改写计划。
+
+#### D3.4　稳定的计划标识与消费证据
+
+- [AssignServerIdempotencyKeys](../../internal/server/diff/event_injection.go#L441-L456) 为每条计划生成唯一稳定的 `baseKey`，例如 `taskID:targetRecordID:eventRecordID:planIndex`。同一任务内冻结计划顺序。`EventInjectionPlan.IdempotencyKey` 保存 `baseKey`，[EventTraceEntry](../../pkg/agentproto/contract_event.go#L66-L86) 新增 `PlanIdempotencyKey` 原样回传，`IdempotencyKey` 继续记录 `baseKey:attempt`。例如第二次成功时分别为 `42:863:901:0` 与 `42:863:901:0:2`。
+- [审计落库](../../internal/server/diff/event_injection.go#L694-L707) 按任务与完整 `PlanIdempotencyKey` 精确关联，逐计划记录来源、原始及注入 ID、最终摘要、`targetUID`、尝试次数和结果。禁止按 `recordID` 覆盖、模糊前缀匹配或把尝试键与计划键直接比较。无法关联的旧轨迹单列诊断。
+- **同会话自 M4-B 起执行消费时间窗检查。** 在目标作用域激活后按目标条目与注入 ID 登记等待者，紧靠首次发送前记录起点。只认起点后对应作用域内匹配 ID 的结果查询 Mock 命中，包括发送过程中到达的快速回调。更早的命中只作诊断，重试不重置首次起点。分别记录注入、消费与基线结果。验收须逐个核对必需 ID，单独的 `PASS` 不足以证明消费。
+
+### D4　投递侧捕获及绑定发现（暂不立项）
+
+优先从 `Publisher::Publish`、`Subscriber::Subscribe` 与部署配置静态提取候选，经授权负责人审核。若跨机发布者确实无法纳管，再验证 dopra client 查到 `tagSubTopic.acSubTopicName[64]` 后调用 `pfnDataFunc` 或 `pfnCallback` 的路径。立项前提供无调试符号环境的符号可得性、防内联、偏移稳定性、每消息必经性及完整单条 `DataWithTrace` 证据。保持采集前白名单过滤。
+
+启用 `DELIVER` 前须设计跨侧及多订阅者去重，含 `occurred_at` 的现有唯一索引无法合并时间不同的副本。推荐优先 `PUB`、必要时用 `DELIVER`，对账按侧分开统计。
+
+## 4. 交付顺序与验收
+
+M4-P0 独立优先合入，M4-A 随后实施。M4-B 需完成绑定核实，M4-C 按历史数据补救需求立项。M4-L 与 M4-C 均不得阻塞首期。以下为评审估算，真机排期、迁移规模和在环可行性以第 5 节为准。
+
+| 阶段 | 交付范围与主要影响模块 | 工作量 |
+| --- | --- | --- |
+| M4-P0　执行顺序 | §1.3。`internal/server/diff/{scheduler,event_injection}.go`、`internal/server/callgraph/{event_match,closure}.go`、`handlers/golden_suite_handler.go` 和选择界面 | 约 1–2 人日 |
+| M4-A　门禁与绑定治理 | D1 仿真路径、D2.1。`models/`、`handlers/`（黄金固化、CI、派生和绑定）、`internal/server/{diff,callgraph,recorder}/`、录制和重放工作台、`CallChainWorkbenchPage/GoldenCurateDrawer.tsx` | 约 3–5 人日，另核迁移规模 |
+| M4-B　发布者补挂 | D2.2–D2.4 及 D3.4 消费确认。`internal/server/{recorder,discovery,diff}/`、`pkg/agentproto/`、`internal/agent/server/`、`pkg/transport/`、`pkg/ebpf/`、`pkg/replay/`、录制与对账界面 | 原 3–5 人日仅覆盖应用层，另估 eBPF 生成、兼容及真机回归 |
+| M4-C　跨会话导入 | D3。导入接口与选择界面、`internal/server/diff/`、`models/`、`pkg/agentproto/`、`pkg/replay/`、快照与审计 | 按需，核实历史样本和授权后估算 |
+| M4-L　真实发布者在环 | D1.3 独立规则、配置界面、调度授权、Agent 实际环境核验和消费观测 | 证据通过评审后单独估算 |
+
+### 4.1 必须覆盖的验收场景
+
+- **M4-P0**　逆序勾选 `[863,848]` 且 848 确实更早时，推荐、闭包、固化、校验与普通下发均为 `848 → 863`。覆盖 §1.3 的黄金套件正反例、相同时间戳、相同序号、时间与序号相反、缺前置及存量调序。
+- **M4-A**　零事件、有事件但去勾、多目标漏一条、必需 ID 漏一个、错误控制器均不放行。单端等价 topic 覆盖齐全可通过。验证第 501 条关键 Mock、重复固化、校验失败零残留、草稿激活重验、例外缺原因拒绝与 CI 不免检。禁用规则不被模板恢复，迁移前后实例名匹配不退化。
+- **M4-B**　同租户只选 WAL 时 SC 只采事件。A/X、B/Y 各捕获，A/Y、B/X 均在内核过滤。回执与入库身份一致。去勾、空列表、旧 Agent、端点未命中、跨 UID、`DISARMED` 与失联均不误挂，降级有记录。和联合录制作对照，两组分别满足全部必需 ID 的作用域消费确认和基线 `PASS`。
+- **M4-C**　覆盖 403/422、错误码与取消通知拒绝导入、同会话负向回归、原 ID 也在目标集合、重试成功与同目标一成一败。对已证明需要四个 ID 的样本，验收四条独立计划、4/4 消费、四条可区分的审计和基线 `PASS`。源分区清理后任务与套件快照仍可使用。
+- **M4-L**　同机切换端点、UID 或入口不继承豁免。历史 PUB 与注入计划可共存，本次真实来源与同一依赖注入冲突时拒绝。缺少在环证据、命中多条规则或目标漂移均不得免检。
+
+### 4.2 共同约束
+
+遵循 [ADR-22](./22-pluggable-transport-driver-and-mesh-capture-adr.md)、[ADR-23](./23-dophi-mesh-uprobe-bypass-capture-adr.md) 和 [ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)。保持 DOPHI CROS RPC 与 Protobuf 边界，仿真重放使用 `tcp://`，`MOCK_MISS` 不向真实下游转发。保留 SHARED/PRIVATE 所有权检查（403）和单机排他租约（409）。不修改或重编 dopra、swp、Broker。Agent 纯 Go、零 CGO、零子进程。
+
+`ARMED` 零 uprobe，仅在 `CAPTURING` 用匿名 `perf_event_open` 挂载。完成、取消、`/purge`、主控失联 5 分钟及退出信号五条路径均须幂等清理。各阶段执行仓库测试、构建、`make lint`（含 `lint-docs` 与 `lint-arch`），内核实测另留回执。
+
+## 5. 待现网进一步确认
+
+请按编号回填。涉及现场取证时优先使用已有脱敏记录，新采集、注入和故障回归使用获准的隔离环境。每项注明产品与版本、Agent 构建、控制器类型、端点和 UID 的脱敏标识，以及可追溯的日志或工单。结论可填“确认”“不成立”或“证据不足”，并说明适用范围。
+
+| 编号 | 待确认问题与最小证据 | 影响的决策 | 现场结论、证据链接、负责人及日期 |
+| --- | --- | --- | --- |
+| Q1 | session 12 的 848、863 各自采集时间、序号、勾选序、数据库返回序、计划和 422 日志能否对应？若已下发，附实际 `IngressItems` 顺序 | 验证故障归因，不阻塞 M4-P0 | 待回填 |
+| Q2 | session 11 和 task 20 的排队应答、就绪通知、结果查询、超时与异常调用如何对应？单次取结果究竟等待哪些 ID？请附成功对照和下方逐项记录 | D1.2 覆盖规则及 D3 扇出数量 | 待回填 |
+| Q3 | 测量端与曝光端能否共存？控制器类型从何处读取？哪些版本允许 MSC/ESC 互替？附 WAL 订阅、SC 发布证据及绑定变更前后差异，区分蓝图和实例 ID | D2 迁移与自动补挂启用范围 | 待回填 |
+| Q4 | 各目标内核、Agent 版本和共享库能否通过加载、符号预检、组合过滤与五出口清理？附 verifier 记录、峰值 PID/topic 组合数、挂载回执和交叉拒绝结果 | M4-B 容量、兼容和真机工作量 | 待回填 |
+| Q5 | 排队 RPC 命中 Mock 后，哪个独立来源驱动真实 SC？如何保证当前 UID、目标入口、通知与 Mock 返回 ID 对应？附同次运行触发、发布、消费时序 | 未证实时 M4-L 保持关闭 | 待回填 |
+| Q6 | 哪些历史会话必须保留且无法重录？源载荷是否只表示正向就绪？私有源转为共享资产的授权范围是什么？附脱敏样本和审批依据 | M4-C 是否立项及导入白名单 | 待回填 |
+| Q7 | 存量黄金套件中有多少倒序、重复来源、无计划或快照不全的条目？哪些用于 CI？附受影响清单及重固化、回滚安排 | M4-A 强制门禁切换时点 | 待回填 |
+
+### 5.1 逐个 actionId 的核对记录
+
+同一次运行每个 ID 填一行。至少对比一次正常联合录制和一次只选 WAL 的录制。不同运行的 ID 数值可以不同。
+
+| 会话或任务、目标条目 | 前置条目及排队返回 ID | 是否必需及依据 | 发布者、topic 与通知 ID | 注入或真实触发时间 | 结果查询 ID、作用域及命中时间 | 消费结论与基线结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 联合录制及重放 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
+| 仅选 WAL 录制及重放 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
+
+### 5.2 架构决策回填
+
+- 允许先行实施的阶段、适用版本与环境　待定
+- 需补证或调整的条款、责任人和预计日期　待定
+- 灰度范围、回滚条件、批准人和日期　待定
