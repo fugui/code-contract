@@ -1,9 +1,9 @@
 # ADR-43　Pub/Sub 契约事件订阅侧感知补挂、重放门禁与跨会话导入
 
 - **决策状态**：`Proposed`
-- **文档版本**　v1.2.0（2026-12-18）
+- **文档版本**　v1.2.1（2026-12-18）
 - **关联特性**　`F-replay-event-channel`
-- **评审基线**　`code-contract@312b546`（仓库 v1.1.0）。本版合并外部评审稿（标注 v1.3.0）及两轮复核意见，按仓库版本连续编号。
+- **评审基线**　`code-contract@7d98643`（v1.2.0）。本版回填 Q1–Q7，补充同租户双控制器的采集约束及失败重放的核查方法。合并内容已核对，架构决策仍待批准。
 - **相关决策**　[ADR-42 事件通道](./42-pubsub-event-capture-and-injection-for-replay-adr.md)、[ADR-37 租户与寻址](./37-tenant-environment-binding-and-live-dial-target-adr.md)、[ADR-39 黄金用例](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)、[ADR-34 服务命名](./34-runtime-service-instance-naming-convention-adr.md)、[ADR-16 多实现](./16-multi-implementation-service-contract-adr.md)。
 
 **提议先修复执行顺序，再阻止缺少事件依赖的重放，并为只选订阅者的录制补挂同租户发布者。** 普通任务按录制时序执行，黄金套件按编排顺序执行。两条路径均用实际下发顺序校验。跨会话导入与真实发布者在环分别评审，首期默认仿真。[第 5 节](#5-待现网进一步确认)供现网核实证据和记录结论，未确认项不视为已具备的能力。
@@ -16,8 +16,8 @@
 
 | 现场反馈 | 代码复核 | 处理 |
 | --- | --- | --- |
-| 产品 5359，session 11 仅选 WAL，未录到事件。task 20 多条无计划，排队调用命中 Mock，随后等待超时并出现 `GetExceptionConfig` 未命中 | [现有门禁](../../internal/server/diff/event_injection.go#L268-L297)只拦单条。缺少通知能解释等待，异常分支的因果关系待日志确认 | D1 拦截不完整的重放，D2 补齐发布侧捕获。用同租户 WAL、SC 联合录制作对照 |
-| session 12 报前置 848 必须先于目标 863 | 逆序数组能复现 422。现场查询的实际返回序待核实 | §1.3 单独修复，保留真正的前置依赖检查 |
+| 产品 5359，session 11 仅选 WAL，零事件。task 20 无计划，4 次排队均由 Mock 代答，未见结果查询，随后出现 2 次 `GetExceptionConfig` 未命中 | [现有门禁](../../internal/server/diff/event_injection.go#L268-L297)只拦单条。缺少通知能解释等待，异常分支的因果关系待日志确认 | D1 拦截不完整的重放，D2 补齐发布侧捕获。用同租户 WAL、SC 联合录制作对照 |
+| session 12 报前置 848 必须先于目标 863。源记录确认 848 早 8.878689 ms | 逆序数组能复现 422。事后查询返回 `[848,863]`，报错当次的请求与校验输入未留存 | §1.3 单独修复，保留真正的前置依赖检查 |
 
 ### 1.2 当前能力与缺口
 
@@ -116,11 +116,13 @@
 
 按 `(agent_id, csg_endpoint, arch_process_id)` 精确查找发布者，交叉校验发布者和订阅者 `resolved_uid` 均已解析且相同。按 ADR-37 核实实际端点，Agent 在挂载前逐 PID 核验仍属目标实例且 UID 正确。自动补挂、在环授权与注入授权不得使用 [FindTargetProcessForEnv 的空端点或评分回退](../../internal/server/diff/csg_exec.go#L417-L462)。
 
+现场同一租户同时运行测量端和曝光端 SC（Q3）。[一个运行实例可记录多个 PID](../../models/agent.go#L79-L105)。端点、UID 与架构进程一致只确定租户和候选范围。还须依据经核实的部署配置或发现事实，将控制器角色与当前 PID、适用 topic 对应。无法区分时跳过该补挂并提示核实，禁止按历史 PID、进程名或列表顺序猜测。
+
 身份缺失、歧义、不同 UID、跨 Agent、发布者 `DISARMED`、进程退出、无权限、符号预检或挂载失败时跳过该补挂，不阻塞已有权限的 RPC 录制。写入 `session.process_diagnostics`，不得泄露不可见实例信息。授权路径无法核实时拒绝执行。补挂不改变进程布防状态、会话所有权或单机排他租约。
 
 #### D2.4　协议、内核过滤与挂载回执
 
-1. **按目标下发。** 扩展 [SyncMonitorReq](../../pkg/agentproto/protocol.go#L235-L244)，每个 `event_targets[]` 条目含 `process_id`、`arch_process_id`、`process_name`、`pids`、`expected_uid`、`source`、`topics` 和各 topic 对应的 `binding_ids`。按进程及主题保留已确认的绑定集合。新协议的列表是唯一依据，显式 `[]` 表示不采，序列化须区分未传和空列表。禁止再合入 [RPC 诊断 PID、裸 PID 或全局 topic](../../internal/agent/server/http_server.go#L1516-L1567)。握手协商能力，旧字段仅供旧协议使用。旧 Agent 无法保证目标范围时，关闭该次事件采集并报告升级要求，禁止扩大范围。
+1. **按目标下发。** 扩展 [SyncMonitorReq](../../pkg/agentproto/protocol.go#L235-L244)，每个 `event_targets[]` 条目含 `process_id`、`arch_process_id`、`process_name`、`pids`、`expected_uid`、`source`、`topics` 和各 topic 对应的 `binding_ids`。同一条目中的 PID 必须具有完全相同的授权 topic 与绑定集合。否则拆分条目，即使 `process_id` 相同也不得将两组 PID 和 topic 分别合并。新协议的列表是唯一依据，显式 `[]` 表示不采，序列化须区分未传和空列表。禁止再合入 [RPC 诊断 PID、裸 PID 或全局 topic](../../internal/agent/server/http_server.go#L1516-L1567)。握手协商能力，旧字段仅供旧协议使用。旧 Agent 无法保证目标范围时，关闭该次事件采集并报告升级要求，禁止扩大范围。
 2. **按组合过滤。** 当前 [pubsub_probe.c](../../pkg/ebpf/bpf/pubsub_probe.c#L87-L120) 使用两张独立表，会交叉放行 A/Y、B/X。保留 `pubsub_target_pids_map[pid]` 取得会话和进程身份，将 `pubsub_topic_whitelist_map` 的键改为 `{ __u32 pid; char topic[64]; }`。从同一 PID 和实际 topic 构造零初始化的键，在申请 ringbuf 空间前精确命中才放行。Go 与 C 对齐布局、终止符和长度边界，禁止截断造成别名。以去重后的组合数检查容量，超限或写表失败时清理未完成的挂载并明确降级。
 3. **打通构建链。** 同步修改 `internal/agent/server/`、[采集控制器](../../pkg/transport/pubsub_uprobe_probe.go#L173)、[PubsubManager](../../pkg/ebpf/pubsub_manager.go#L143) 和 `pkg/ebpf/bpf/pubsub_probe.c`，取消全局 topics 与 PID 的交叉写入。按 [pubsub_gen.go](../../pkg/ebpf/pubsub_gen.go) 的 `bpf2go` 指令运行 `go generate -run pubsub_probe ./pkg/ebpf`，重新生成并提交 `pubsub_probe_bpfel`、`pubsub_probe_bpfeb` 两套 `.go` 与 `.o`。检查 Map 键、容量与内嵌对象，在目标内核验证 verifier、实际挂载、交叉拒绝和清理。编译工具仅在构建期使用。
 4. **回执与对账。** Agent 针对每个发布者执行 `PrecheckSymbols`，返回会话、实例、PID、UID、绑定、topic、实际挂载状态与原因。裸 PID 归到首个 RPC 进程会污染信封 `ProcessID`，[进程名](../../pkg/transport/pubsub_uprobe_probe.go#L305)取自实际 PID，不能单凭名称验收。[接收端](../../internal/server/recorder/orchestrator.go#L1114)须保留信封实例身份，核对回执、PID、UID、绑定和入库事件。区分未纳管、用户去勾、降级未挂、已挂零事件和已捕获。
@@ -157,7 +159,7 @@
 
 ## 4. 交付顺序与验收
 
-M4-P0 独立优先合入，M4-A 随后实施。M4-B 需完成绑定核实，M4-C 按历史数据补救需求立项。M4-L 与 M4-C 均不得阻塞首期。以下为评审估算，真机排期、迁移规模和在环可行性以第 5 节为准。
+M4-P0 独立优先合入，随后先取得同租户联合录制的成功重放对照。M4-A 强制门禁切换前核查套件 1 和 CI。M4-B 按已核实的控制器范围启用。当前暂缓 M4-C，M4-L 保持关闭。以下为评审估算，真机排期、迁移规模和在环可行性以第 5 节为准。
 
 | 阶段 | 交付范围与主要影响模块 | 工作量 |
 | --- | --- | --- |
@@ -171,7 +173,7 @@ M4-P0 独立优先合入，M4-A 随后实施。M4-B 需完成绑定核实，M4-C
 
 - **M4-P0**　逆序勾选 `[863,848]` 且 848 确实更早时，推荐、闭包、固化、校验与普通下发均为 `848 → 863`。覆盖 §1.3 的黄金套件正反例、相同时间戳、相同序号、时间与序号相反、缺前置及存量调序。
 - **M4-A**　零事件、有事件但去勾、多目标漏一条、必需 ID 漏一个、错误控制器均不放行。单端等价 topic 覆盖齐全可通过。验证第 501 条关键 Mock、重复固化、校验失败零残留、草稿激活重验、例外缺原因拒绝与 CI 不免检。禁用规则不被模板恢复，迁移前后实例名匹配不退化。
-- **M4-B**　同租户只选 WAL 时 SC 只采事件。A/X、B/Y 各捕获，A/Y、B/X 均在内核过滤。回执与入库身份一致。去勾、空列表、旧 Agent、端点未命中、跨 UID、`DISARMED` 与失联均不误挂，降级有记录。和联合录制作对照，两组分别满足全部必需 ID 的作用域消费确认和基线 `PASS`。
+- **M4-B**　同租户只选 WAL 时 SC 只采事件。覆盖同一 `process_id` 下两个 PID 的场景。用隔离测试 topic 验证 A/X、B/Y 各捕获，A/Y、B/X 均在内核过滤。回执与入库身份一致。去勾、空列表、旧 Agent、端点未命中、跨 UID、`DISARMED` 与失联均不误挂，降级有记录。和联合录制作对照，两组分别满足全部必需 ID 的作用域消费确认和基线 `PASS`。
 - **M4-C**　覆盖 403/422、错误码与取消通知拒绝导入、同会话负向回归、原 ID 也在目标集合、重试成功与同目标一成一败。对已证明需要四个 ID 的样本，验收四条独立计划、4/4 消费、四条可区分的审计和基线 `PASS`。源分区清理后任务与套件快照仍可使用。
 - **M4-L**　同机切换端点、UID 或入口不继承豁免。历史 PUB 与注入计划可共存，本次真实来源与同一依赖注入冲突时拒绝。缺少在环证据、命中多条规则或目标漂移均不得免检。
 
@@ -183,29 +185,65 @@ M4-P0 独立优先合入，M4-A 随后实施。M4-B 需完成绑定核实，M4-C
 
 ## 5. 待现网进一步确认
 
-请按编号回填。涉及现场取证时优先使用已有脱敏记录，新采集、注入和故障回归使用获准的隔离环境。每项注明产品与版本、Agent 构建、控制器类型、端点和 UID 的脱敏标识，以及可追溯的日志或工单。结论可填“确认”“不成立”或“证据不足”，并说明适用范围。
+**2026-12-18 回填范围**　依据现场《ADR-43 v1.2.0 合并核对结论与 §5 遗留清单 Q1–Q7 回复》和 `7d98643` 代码复核。现场数据限产品 5359 的测试回放环境，真机仅做只读检查，未触及业务环境、未挂载新探针。下表区分可据此采取的行动与仍待验证的推断。后续证据按编号补充日期、脱敏环境、构建版本、负责人及工单。
 
-| 编号 | 待确认问题与最小证据 | 影响的决策 | 现场结论、证据链接、负责人及日期 |
-| --- | --- | --- | --- |
-| Q1 | session 12 的 848、863 各自采集时间、序号、勾选序、数据库返回序、计划和 422 日志能否对应？若已下发，附实际 `IngressItems` 顺序 | 验证故障归因，不阻塞 M4-P0 | 待回填 |
-| Q2 | session 11 和 task 20 的排队应答、就绪通知、结果查询、超时与异常调用如何对应？单次取结果究竟等待哪些 ID？请附成功对照和下方逐项记录 | D1.2 覆盖规则及 D3 扇出数量 | 待回填 |
-| Q3 | 测量端与曝光端能否共存？控制器类型从何处读取？哪些版本允许 MSC/ESC 互替？附 WAL 订阅、SC 发布证据及绑定变更前后差异，区分蓝图和实例 ID | D2 迁移与自动补挂启用范围 | 待回填 |
-| Q4 | 各目标内核、Agent 版本和共享库能否通过加载、符号预检、组合过滤与五出口清理？附 verifier 记录、峰值 PID/topic 组合数、挂载回执和交叉拒绝结果 | M4-B 容量、兼容和真机工作量 | 待回填 |
-| Q5 | 排队 RPC 命中 Mock 后，哪个独立来源驱动真实 SC？如何保证当前 UID、目标入口、通知与 Mock 返回 ID 对应？附同次运行触发、发布、消费时序 | 未证实时 M4-L 保持关闭 | 待回填 |
-| Q6 | 哪些历史会话必须保留且无法重录？源载荷是否只表示正向就绪？私有源转为共享资产的授权范围是什么？附脱敏样本和审批依据 | M4-C 是否立项及导入白名单 | 待回填 |
-| Q7 | 存量黄金套件中有多少倒序、重复来源、无计划或快照不全的条目？哪些用于 CI？附受影响清单及重固化、回滚安排 | M4-A 强制门禁切换时点 | 待回填 |
+| 编号 | 本轮确认的事实 | 尚缺证据与处置 |
+| --- | --- | --- |
+| Q1　顺序 | session 12 的 848（`seq_no=5`，`1797574554316876906 ns`）早于 863（`seq_no=10`，`1797574554325755595 ns`）。事后无排序查询返回 `[848,863]`，未查到该会话的重放任务或下发记录 | 时序确认。无法从事后查询反推当次勾选序或 422 原因。复现时同次记录接口、请求 ID 列表、查询结果、校验输入和计划。M4-P0 可先行 |
+| Q2　重放 | task 20 的 834 通过（5.85 ms），4 次 `SCQueueActionA` 均 `SCOPED_HIT / EXACT_HASH`，未见 `SCGetActionResultA`。841 阶段 `GetExceptionConfig` 两次 `MOCK_MISS`。另有 task 18、19 带 4 条计划仍均 `FAILED`，各通过 0/2 | 缺通知与 task 20 症状相符。尚无成功重放对照。先核查 18、19 的条目结果和消费轨迹，再判定各轮所需 ID，见 §5.1 |
+| Q3　归属 | 同机多租户，同租户测量端 M 与曝光端 E 为不同 SC 进程。45 条 MSC 的 PUB 均指向 M，ESC 为 0 条。入口均为 `WALService-WALService / WALGetResultPeriodicScanA` | 绑定 1（MSC）修正候选为发布者 `3(sc)`、订阅者 `2(wal)`。绑定 2（ESC）双方及适用版本待核实。共存不能证明可互替，禁止批量对调 |
+| Q4　真机 | 测试机 `x86_64`、内核 `6.4.0-150700.51-default`，BPF、uprobe、perf 配置与 BTF 可见。SC 和 WAL 均映射导出目标符号的 `libdophipubsub.so`，Broker 端口与 Agent 回执一致 | 只读检查支持进入隔离验证。补 Agent 构建版本、符号预检、verifier、实际挂载、峰值组合数及交叉拒绝回执。`uprobe_events` 当时为空不能证明匿名探针五出口均已清理 |
+| Q5　在环 | task 20 使用 `PASSTHROUGH`，4 次排队均由 Mock 代答，未发现匹配本轮 ID 的独立激励 | 测试环境的 M4-L 保持关闭。申请启用时补同次触发、发布、消费时序及 UID |
+| Q6　历史数据 | 会话 8、9 为 SHARED，10、12 为 PRIVATE。45 条 16B 通知均满足 `errorCode=0 && isCancelled=0`。未发现必须保留且不可重录的样本 | 优先重录，暂缓 M4-C。保留会话 11 作负向对照。异常与取消分支需同会话样本，私有载荷共享仍须另行授权 |
+| Q7　黄金套件 | 仅套件 1 在用。条目 1 源自 700，条目 2 与草稿 3 同源于 709。生效顺序为 `1 → 2`。task 19 为该套件的 CI 回归 | 从两条生效条目核对前置与快照。草稿未进入本次执行，不据同源直接合并或删除。M4-A 切换前完成 §5.2 的 CI 对照 |
+
+**Q1 的证据边界。** [推荐函数](../../internal/server/callgraph/event_match.go#L533-L556)在前置未被选中或勾选序颠倒时产生告警。普通任务的 [422 校验](../../internal/server/diff/scheduler.go#L378-L392)使用重新查询的记录数组，前置缺失或排在目标之后都能触发相同错误。[固化入口](../../handlers/golden_suite_handler.go#L406-L419)当前只补齐载荷。仅排序请求 ID 不能替代 §1.3 的查询和执行序修复。
+
+**Q3 的变更范围。** 两条绑定现均为 `version_id=0`、发布者 `2(wal)`、订阅者空。由 `contract_admin` 在核实产品版本与影响面后单独处理 MSC，保留变更前值与审计。若证据仅覆盖测量端指定版本，使用对应范围的规则，不直接推广到全局。ESC 不据此启用补挂。
 
 ### 5.1 逐个 actionId 的核对记录
 
-同一次运行每个 ID 填一行。至少对比一次正常联合录制和一次只选 WAL 的录制。不同运行的 ID 数值可以不同。
+会话 8 的事件 18–21 和套件 1 的四条快照提供了测量端样本。已知 ID 为 `1000090`、`1000091`、`1000092`、`1000093`。仍需逐条对应前置应答、通知及结果查询，不能据此推定 task 20 等待全部四个 ID，或把这组 ID 跨任务套用。
 
-| 会话或任务、目标条目 | 前置条目及排队返回 ID | 是否必需及依据 | 发布者、topic 与通知 ID | 注入或真实触发时间 | 结果查询 ID、作用域及命中时间 | 消费结论与基线结果 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 联合录制及重放 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
-| 仅选 WAL 录制及重放 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
+| 运行与目标 | 前置返回 ID | 通知或注入 ID | 结果查询、作用域与时间 | 消费及基线 |
+| --- | --- | --- | --- | --- |
+| task 20，841 | 834 排队 4 次，SNO 49–52，返回 ID 待取 | 零事件、零计划 | 未见结果查询 | 无消费证据，`MOCK_MISS` |
+| task 18、19，套件条目 2 | 条目 1 的排队返回值待核 | 各 4 条计划，实际注入待核 | 按下方查询逐任务、逐 ID 展开 | 消费待核，均 `FAILED` |
+| 联合录制重放（M4-P0 后） | 待填 | 待填 | 待填 | 待填 |
+| 仅选 WAL 重放（M4-B） | 待填 | 待填 | 待填 | 待填 |
+
+**先查失败条目。** 两次套件回归均报告 `mock_hit=5`、`mock_miss=0`、`violation_count=1`。任务级 `mock_events` 为 JSON `null`，不能据此判断是否注入或消费。[条目轨迹](../../internal/server/diff/scheduler.go#L2262-L2295)写入 `contract_replay_items.event_trace`。服务端[汇总条目结果](../../internal/server/diff/scheduler.go#L2307-L2314)与[统计拓扑违规](../../internal/server/diff/scheduler.go#L2337-L2355)分开执行。还须区分 [Agent 标记的前置完成](../../pkg/replay/executor.go#L683)和后续服务端基线对比，不能从 0/2 推定前置从未解锁。
+
+下列只读查询供该测试环境的授权人员核对。保留无轨迹条目，不输出载荷。若轨迹缺失，继续核对 Agent 回执、条目 `mock_trace`、`failed_layer`、字段差异、断言和 CI 违规明细。历史轨迹的 `injected_at_ns` 在[注入调用返回后](../../pkg/replay/event_orchestrator.go#L279-L286)写入，不能充当 D3.4 的首次发送起点。
+
+```sql
+SELECT t.id AS task_id, t.result_status AS task_status, t.violation_count,
+       i.suite_item_id, i.seq_no, i.result_status AS item_status, i.failed_layer,
+       CASE WHEN jsonb_typeof(i.event_injection_snapshot) = 'array'
+            THEN jsonb_array_length(i.event_injection_snapshot) END AS plan_count,
+       e.trace ->> 'event_record_id' AS event_id,
+       e.trace ->> 'injected_action_id' AS action_id,
+       e.trace ->> 'status' AS event_status, e.trace ->> 'attempts' AS attempts,
+       e.trace ->> 'consumer_operation' AS consumer_op,
+       e.trace ->> 'consumer_tier' AS consumer_tier,
+       e.trace ->> 'injected_at_ns' AS injected_ns,
+       e.trace ->> 'consumed_at_ns' AS consumed_ns
+FROM contract_replay_tasks AS t
+LEFT JOIN contract_replay_items AS i ON i.task_id = t.id
+LEFT JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(i.event_trace) = 'array'
+         THEN i.event_trace ELSE '[]'::jsonb END
+) WITH ORDINALITY AS e(trace, n) ON true
+WHERE t.product_id = 5359 AND t.golden_suite_id = 1 AND t.id IN (18, 19)
+ORDER BY t.id, i.seq_no, e.n;
+```
+
+若条目有计划但无轨迹，先核对 Agent 实际收到的计划和结果回传。若为 `inject_disabled`，核对前置完成状态与注入器就绪情况。若为 `injected_not_consumed`，核对控制器、ID、目标作用域和查询 Mock。若已逐条确认消费但基线仍失败，按失败层定位应答或断言差异。
+
+首次取得成功对照时，每个 ID 单独一行，注明是否必需及其依据、发布者与 topic、触发时间、结果查询命中时间和基线结果。两次独立运行的 ID 数值无需相同。
 
 ### 5.2 架构决策回填
 
-- 允许先行实施的阶段、适用版本与环境　待定
-- 需补证或调整的条款、责任人和预计日期　待定
-- 灰度范围、回滚条件、批准人和日期　待定
+- **建议先行**　M4-P0 不依赖现场 422 的唯一归因。复核 task 18、19 可同步进行。修复后优先用同租户 WAL 与 SC 联合录制建立成功重放对照，再验证仅选 WAL 的补挂路径。
+- **CI 切换条件**　按当前绑定，条目 1 的 `WALRequestPeriodicScanA` 为前置生产者，自身不要求就绪计划。确认条目 2 的四条计划均引用条目 1，并与实际消费一致。[手工执行](../../internal/server/diff/scheduler.go#L1361-L1365)和 [CI](../../internal/server/diff/scheduler.go#L1586-L1590) 仅加载 ACTIVE 条目。草稿 3 在激活前独立复核。同源目标与重复前置不同，尚无证据表明本套件发生前置覆盖。若需重固化，从会话 8 新建对照套件，验证通过后再切换并保留原套件回滚。
+- **待批准**　ADR 保持 `Proposed`。适用版本、灰度范围、切换与回滚条件、责任人、批准人和日期待架构师回填。
