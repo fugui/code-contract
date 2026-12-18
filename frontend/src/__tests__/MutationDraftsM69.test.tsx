@@ -108,6 +108,7 @@ describe('Mutation Drafts M69: Isolation, Draft Box & Batch Actions', () => {
   it('renders SuiteDraftsBatchToolbar with batch execute, promote, and disable actions', () => {
     const html = renderToString(
       <SuiteDraftsBatchToolbar
+        canManage={true}
         selectedCount={2}
         totalDraftCount={4}
         lastDraftTaskId={909}
@@ -126,5 +127,12 @@ describe('Mutation Drafts M69: Isolation, Draft Box & Batch Actions', () => {
     expect(html).toContain('批量转正为生效');
     expect(html).toContain('批量停用');
     expect(html).toContain('#909');
+    const noop = () => undefined;
+    const member = renderToString(<SuiteDraftsBatchToolbar selectedCount={1} totalDraftCount={1}
+      canManage={false} lastDraftTaskId={null} running={false} updating={false}
+      onSelectAll={noop} onClearSelection={noop} onExecuteSelected={noop} onPromoteSelected={noop} onDisableSelected={noop} />);
+    expect(member).toContain('试跑草稿');
+    expect(member).not.toContain('批量转正');
+    expect(member).not.toContain('批量停用');
   });
 });

@@ -806,31 +806,34 @@ func (s *AgentServer) handleArmStandby(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *AgentServer) handleRemoveProcessMonitor(w http.ResponseWriter, r *http.Request) {
-	procIDStr := r.PathValue("processId")
-	procID, err := strconv.ParseUint(procIDStr, 10, 64)
-	if err != nil {
-		http.Error(w, "Invalid processId", http.StatusBadRequest)
+	procID, err := strconv.ParseUint(r.PathValue("processId"), 10, 64)
+	sid, sidErr := strconv.ParseUint(r.PathValue("sessionId"), 10, 64)
+	if err != nil || sidErr != nil || procID == 0 || sid == 0 {
+		http.Error(w, "无效的录制或进程", 400)
 		return
 	}
-
-	rem, err := s.ebpfMgr.RemoveProcessMonitor(procID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	s.mu.Lock()
+	valid := s.activeLeaseType == "RECORDING" && s.activeRefID == sid
+	s.mu.Unlock()
+	if !valid || s.ebpfMgr == nil {
+		http.Error(w, "录制租约已变化", 409)
 		return
 	}
-
+	rem, err := s.ebpfMgr.RemoveProcessMonitor(sid, procID)
+	if err != nil {
+		http.Error(w, err.Error(), 409)
+		return
+	}
 	if s.transportRegistry != nil {
-		sessID, _ := strconv.ParseUint(r.PathValue("sessionId"), 10, 64)
-		_ = s.transportRegistry.RemoveTarget(sessID, procID)
+		if err := s.transportRegistry.RemoveTarget(sid, procID); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
 	}
-
-	if rem == 0 {
-		s.mu.Lock()
-		s.activeLeaseType = ""
-		s.activeRefID = 0
-		s.mu.Unlock()
+	if s.pubsubCtrl != nil {
+		s.pubsubCtrl.RemoveTarget(sid, procID)
 	}
-
+	// 整批租约由停止录制统一释放，避免其他传输驱动尚在采集时提前解锁。
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"removed":             true,
@@ -841,6 +844,12 @@ func (s *AgentServer) handleRemoveProcessMonitor(w http.ResponseWriter, r *http.
 func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	oldRefID := s.activeRefID
+	requested, parseErr := strconv.ParseUint(r.PathValue("sessionId"), 10, 64)
+	if parseErr != nil || requested == 0 || (s.activeLeaseType != "" && (s.activeLeaseType != "RECORDING" || oldRefID != requested)) {
+		s.mu.Unlock()
+		http.Error(w, "录制租约已变化", 409)
+		return
+	}
 	if oldRefID == 0 {
 		if sidStr := r.PathValue("sessionId"); sidStr != "" {
 			oldRefID, _ = strconv.ParseUint(sidStr, 10, 64)

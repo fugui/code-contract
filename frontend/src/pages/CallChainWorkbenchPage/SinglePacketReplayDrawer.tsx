@@ -170,7 +170,8 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   }, [record, allProcesses, allAgents, currentUserId, csgStrategy]);
 
   useEffect(() => {
-    if (candidateProcesses.length > 0) {
+    setCsgAddr('');
+    if (candidateProcesses.length === 1) {
       setSelectedProcessId(candidateProcesses[0].id);
     } else {
       setSelectedProcessId('');
@@ -477,6 +478,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                   }}
                   data-testid="select-target-process"
                 >
+                  {candidateProcesses.length > 1 && <option value="">请选择目标进程</option>}
                   {candidateProcesses.map((p) => {
                     const agent = allAgents.find((a) => String(a.id) === String(p.agent_id));
                     const isPrivateUser =

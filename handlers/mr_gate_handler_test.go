@@ -289,10 +289,26 @@ func TestMRGateWebhook_SignatureGuard_Dedup_OverrideGuardAndP1Audit(t *testing.T
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if len(auditLogs) == 0 || auditLogs[0].Level != "P1" {
+	if len(auditLogs) == 0 || auditLogs[0].Level != "P1" || auditLogs[0].UserID != adminUser.ID {
 		t.Fatalf("期望写入 Level=P1 的 contract_mr_gate/override_mr_gate 审计日志，实际: %+v", auditLogs)
 	}
 
+	rerun := fmt.Sprintf("/api/mr-check-runs/%d/rerun", breakingRun.ID)
+	if w := doAuthedJSONReq(r, "POST", rerun, memberToken, pid, nil); w.Code != 403 {
+		t.Fatal("非管理员触发正式重跑", w.Code)
+	}
+	if w := doAuthedJSONReq(r, "POST", rerun, adminToken, pid, nil); w.Code != 200 {
+		t.Fatalf("管理员重跑 %d %s", w.Code, w.Body.String())
+	}
+	var rerunAudit models.SysAuditLog
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if db.Where("action=? AND user_id=?", "rerun_mr_gate", adminUser.ID).Limit(1).Find(&rerunAudit).Error == nil && rerunAudit.ID > 0 {
+			break
+		}
+	}
+	if rerunAudit.ID == 0 {
+		t.Fatal("重跑未保留实际操作人")
+	}
 	// 5. 验证 GitHub X-Hub-Signature-256 HMAC-SHA256 验签与 GET /api/mr-check-runs 列表/详情查询
 	ghRepo := models.GitRepo{
 		ProductID:      &pid,

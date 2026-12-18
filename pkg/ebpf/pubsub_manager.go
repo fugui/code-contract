@@ -88,7 +88,7 @@ type PubsubStats struct {
 type PubsubManager struct {
 	mu        sync.Mutex
 	objs      *pubsub_probeObjects
-	links     []io.Closer
+	links     map[uint32]io.Closer
 	rbReader  *ringbuf.Reader
 	stopCh    chan struct{}
 	stopped   bool
@@ -170,7 +170,7 @@ func (m *PubsubManager) StartCapture(
 			return fmt.Errorf("写入 PID/topic 白名单失败: %w", err)
 		}
 	}
-	var links []io.Closer
+	links := make(map[uint32]io.Closer)
 	for _, t := range targets {
 		if t.PID == 0 || t.SoPath == "" || t.Offset == 0 {
 			continue
@@ -194,7 +194,7 @@ func (m *PubsubManager) StartCapture(
 			_ = objs.Close()
 			return fmt.Errorf("attach pubsub uprobe on pid %d (%s+0x%x) failed: %w", t.PID, t.SoPath, t.Offset, err)
 		}
-		links = append(links, lk)
+		links[t.PID] = lk
 	}
 
 	rd, err := ringbuf.NewReader(objs.PubsubRingbuf)
@@ -242,6 +242,19 @@ func (m *PubsubManager) consumeLoop(rd *ringbuf.Reader, stopCh <-chan struct{}, 
 		}
 		if onEvent != nil {
 			onEvent(evt)
+		}
+	}
+}
+
+// RemovePID 仅关闭当前发布进程的链接，其他进程继续采集。
+func (m *PubsubManager) RemovePID(pid uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if lk := m.links[pid]; lk != nil {
+		_ = lk.Close()
+		delete(m.links, pid)
+		if m.objs != nil {
+			_ = m.objs.PubsubTargetPidsMap.Delete(pid)
 		}
 	}
 }

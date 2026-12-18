@@ -397,13 +397,33 @@ func TestMutationWorkbench_M67_EndToEndAPIs_D1D3D6_AndConcurrency(t *testing.T) 
 		t.Fatalf("expected non-empty fingerprint and patches, got %+v", prevOKBody)
 	}
 
-	wDbg := doAuthedJSONReq(r, http.MethodPost, "/api/replay-tasks/mutate-debug", otherToken, prod.ID, map[string]any{
+	debugInput := map[string]any{
 		"source_type":       "RECORD",
 		"source_id":         recShared.ID,
 		"target_process_id": proc.ID,
 		"csg_strategy":      "PASSTHROUGH",
 		"req_payload_json":  mutPayloadObj,
-	})
+	}
+	ver := testutil.EnsureDefaultVersion(t, db, prod.ID)
+	binding := models.DefaultContractEventBindingTemplates()[0]
+	binding.ProductID, binding.VersionID = prod.ID, ver.ID
+	binding.EntryServiceName, binding.EntryOperation = recShared.ServiceName, recShared.Operation
+	binding.PublisherProcessID, binding.SubscriberProcessID = &archProc.ID, &archProc.ID
+	binding.Enabled, binding.Stateful = true, true
+	if err := db.Create(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	missing := doAuthedJSONReq(r, http.MethodPost, "/api/replay-tasks/mutate-debug", otherToken, prod.ID, debugInput)
+	var rejection struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(missing.Body.Bytes(), &rejection); err != nil || missing.Code != 422 || rejection.Code != "STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN" {
+		t.Fatalf("改参试跑必须拒绝依赖不完整的入口 %d %s", missing.Code, missing.Body.String())
+	}
+	if err := db.Model(&binding).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	wDbg := doAuthedJSONReq(r, http.MethodPost, "/api/replay-tasks/mutate-debug", otherToken, prod.ID, debugInput)
 	if wDbg.Code != http.StatusCreated {
 		t.Fatalf("mutate-debug got %d: %s", wDbg.Code, wDbg.Body.String())
 	}
@@ -466,11 +486,11 @@ func TestMutationWorkbench_M67_EndToEndAPIs_D1D3D6_AndConcurrency(t *testing.T) 
 
 	// Non-stakeholder saving DRAFT -> 201 (and item_count stays 1!)
 	wMutDraft := doAuthedJSONReq(r, http.MethodPost, "/api/golden-suites/mutate", otherToken, prod.ID, map[string]any{
-		"suite_id":          curateBody.Suite.ID,
-		"source_type":       "SUITE_ITEM",
-		"source_id":         recordedItem.ID,
-		"name":              "mutated-draft-by-dev",
-		"item_status":       "DRAFT",
+		"suite_id":    curateBody.Suite.ID,
+		"source_type": "SUITE_ITEM",
+		"source_id":   recordedItem.ID,
+		"name":        "mutated-draft-by-dev",
+
 		"verification_mode": "BASELINE_DIFF",
 		"req_payload_json":  mutPayloadObj,
 	})

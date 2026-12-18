@@ -162,7 +162,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     if (defaultTargetProcessId && targetProcessOptions.some((p) => String(p.id) === String(defaultTargetProcessId))) {
       return defaultTargetProcessId;
     }
-    return targetProcessOptions[0]?.id || '';
+    return targetProcessOptions.length === 1 ? targetProcessOptions[0].id : '';
   }, [selectedTargetProcessId, targetProcessOptions, defaultTargetProcessId]);
 
   const exception = useStatefulException(
@@ -418,7 +418,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         extra_ignore_paths: paths,
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,
-        csg_addr: csgAddr.trim() || undefined,
+        csg_addr: csgAddr.trim() || activeTargetProc?.csg_endpoint || undefined,
         ...(explicitDialAddrOverride ? { explicit_dial_addr: explicitDialAddrOverride } : {}),
         ...(activeEventPlans.length > 0
           ? {
@@ -557,11 +557,10 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                 const nextId = e.target.value;
                 setSelectedTargetProcessId(nextId);
                 const nextProc = targetProcessOptions.find((item) => String(item.id) === String(nextId));
-                if (nextProc?.csg_endpoint) {
-                  setCsgAddr(nextProc.csg_endpoint);
-                }
+                setCsgAddr(nextProc?.csg_endpoint || '');
               }}
             >
+              {targetProcessOptions.length > 1 && <option value="">请选择目标进程</option>}
               {!targetProcessOptions.length && <option value="">{targetPlaceholder}</option>}
               {targetProcessOptions.map((p) => {
                 const portVal = Number(p.effective_listen_port ?? p.listen_port ?? 0);
@@ -835,7 +834,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
             <AgentEnvironmentSelect
               agentId={activeTargetProc?.agent_id}
               archProcessId={activeTargetProc?.arch_process_id ?? undefined}
-              value={csgAddr}
+              value={csgAddr || activeTargetProc?.csg_endpoint || ''}
               onChange={setCsgAddr}
               selectTestId="select-replay-csg-env"
               manualInputTestId="input-csg-addr"

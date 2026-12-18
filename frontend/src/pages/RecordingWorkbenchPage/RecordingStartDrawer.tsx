@@ -51,7 +51,7 @@ export function normalizeId(id: string | number | null | undefined): string {
  * 解析当前应选中的 Agent ID（统一返回 string）：
  * 1. 若 currentSelectedId 在 agents 中存在，保持当前选择；
  * 2. 否则若 preferredUrlAgentId 在 agents 中存在，优先使用 URL 指定 Agent；
- * 3. 否则按 ONLINE 空闲 -> ONLINE -> 首个 Agent 兜底。
+ * 3. 唯一空闲目标自动选中。单台不可用时显示原因。
  */
 export function resolveSelectedAgentId(
   agents: Agent[],
@@ -72,13 +72,9 @@ export function resolveSelectedAgentId(
     if (preferred) return normalizeId(preferred.id);
   }
 
-  const ideal = agents.find((a) => a.status === 'ONLINE' && !a.lease_type);
-  if (ideal) return normalizeId(ideal.id);
-
-  const online = agents.find((a) => a.status === 'ONLINE');
-  if (online) return normalizeId(online.id);
-
-  return normalizeId(agents[0].id);
+  const idle = agents.filter(a => a.status === 'ONLINE' && !a.lease_type);
+  if (idle.length === 1) return normalizeId(idle[0].id);
+  return agents.length === 1 ? normalizeId(agents[0].id) : '';
 }
 
 /**
@@ -240,7 +236,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
     }
   }, [urlAgentId, urlSessionNo, allAgents, allProcesses]);
 
-  // 智能默认选中首个在线且空闲的 Agent（仅在未选中或当前选中已不存在时触发）
+  // 选中唯一在线且空闲的 Agent（仅在未选中或当前选中已不存在时触发）
   useEffect(() => {
     if (allAgents.length === 0) {
       if (selectedAgentId !== '') {
@@ -734,6 +730,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
               onChange={(e) => handleAgentChange(e.target.value)}
               data-testid="select-target-agent"
             >
+              {!selectedAgentId && allAgents.length > 0 && <option value="">请选择目标宿主机</option>}
               {allAgents.length === 0 ? (
                 <option value="">暂无可用 Agent</option>
               ) : (

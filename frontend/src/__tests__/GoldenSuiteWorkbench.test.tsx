@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom/server';
-import { ToastProvider } from '@code/common';
+import { ConfirmProvider, ToastProvider } from '@code/common';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import type {
   Agent,
@@ -202,11 +202,11 @@ export function testGoldenSuiteCreateAndExecuteModals(): void {
 
 export function testGoldenSuiteDetailDrawer_LedgerAndMasks(): void {
   const html = renderToString(
-    <GoldenSuiteDetailDrawer
+    <ConfirmProvider><GoldenSuiteDetailDrawer
       open={true}
       onClose={() => {}}
       suiteId={1}
-    />
+    /></ConfirmProvider>
   );
   expect(html).toContain('golden-suite-detail-drawer');
   expect(html).toContain('黄金契约用例套件详情');
@@ -215,7 +215,7 @@ export function testGoldenSuiteDetailDrawer_LedgerAndMasks(): void {
 export function testGoldenSuitesWorkbenchPage_Layout(): void {
   const html = renderToString(
     <StaticRouter location="/golden-suites?service_name=dophi.order.v1.OrderService">
-      <GoldenSuitesWorkbenchPage />
+      <ConfirmProvider><GoldenSuitesWorkbenchPage /></ConfirmProvider>
     </StaticRouter>
   );
 
@@ -261,9 +261,9 @@ describe('GoldenSuiteWorkbench Test Suite (M15)', () => {
             reloadUser: async () => {},
           }}
         >
-          <ToastProvider>
+          <ToastProvider><ConfirmProvider>
             <GoldenSuitesWorkbenchPage />
-          </ToastProvider>
+          </ConfirmProvider></ToastProvider>
         </ModuleUserProvider>
       </StaticRouter>
     );
@@ -284,9 +284,9 @@ describe('GoldenSuiteWorkbench Test Suite (M15)', () => {
             reloadUser: async () => {},
           }}
         >
-          <ToastProvider>
+          <ToastProvider><ConfirmProvider>
             <GoldenSuitesWorkbenchPage />
-          </ToastProvider>
+          </ConfirmProvider></ToastProvider>
         </ModuleUserProvider>
       </StaticRouter>
     );

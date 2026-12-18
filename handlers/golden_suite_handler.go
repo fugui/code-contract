@@ -26,6 +26,7 @@ import (
 
 // GoldenSuiteDTO 带有最近一次回归状态摘要的套件传输对象
 type GoldenSuiteDTO struct {
+	CanManageActiveItems bool `json:"can_manage_active_items"`
 	models.GoldenSuite
 	DraftItemCount   int        `json:"draft_item_count"`
 	LastReplayStatus *string    `json:"last_replay_status,omitempty"`
@@ -46,8 +47,10 @@ func ListGoldenSuites(c *gin.Context) {
 	productID := GetProductID(c)
 	db := applyProductScope(models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuite{}), productID)
 
+	var filterArch uint64
 	if archPIDStr := c.Query("arch_process_id"); archPIDStr != "" {
 		if archPID, err := strconv.ParseUint(archPIDStr, 10, 64); err == nil && archPID > 0 {
+			filterArch = archPID
 			db = db.Where("arch_process_id = ?", archPID)
 		}
 	}
@@ -92,12 +95,26 @@ func ListGoldenSuites(c *gin.Context) {
 		return
 	}
 
-	// 批量加载最近一次重放任务状态
+	// 相同架构进程只计算一次基线权限。
+	permissions := map[uint64]bool{}
+	canManage := func(arch uint64) bool {
+		if arch == 0 {
+			return false
+		}
+		if _, ok := permissions[arch]; !ok {
+			permissions[arch] = canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, arch, commonAuth.GetUserContext(c))
+		}
+		return permissions[arch]
+	}
 	dtos := make([]GoldenSuiteDTO, 0, len(suites))
 	if len(suites) > 0 {
 		suiteIDs := make([]uint64, len(suites))
+		var managedIDs []uint64
 		for i, s := range suites {
 			suiteIDs[i] = s.ID
+			if canManage(s.ArchProcessID) {
+				managedIDs = append(managedIDs, s.ID)
+			}
 		}
 
 		type TaskSummary struct {
@@ -109,7 +126,7 @@ func ListGoldenSuites(c *gin.Context) {
 		models.DB.WithContext(c.Request.Context()).
 			Raw(`SELECT DISTINCT ON (golden_suite_id) golden_suite_id, result_status, created_at 
 			     FROM contract_replay_tasks 
-			     WHERE product_id = ? AND golden_suite_id IN ? 
+			     WHERE product_id = ? AND golden_suite_id IN ? AND trigger_source <> 'SINGLE_DEBUG'
 			     ORDER BY golden_suite_id, id DESC`, productID, suiteIDs).
 			Scan(&recentTasks)
 
@@ -122,11 +139,16 @@ func ListGoldenSuites(c *gin.Context) {
 			SuiteID uint64
 			Cnt     int
 		}
+		var callerID uint
+		if caller := commonAuth.GetUserContext(c); caller != nil {
+			callerID = caller.UserID
+		}
 		var draftRows []DraftCountRow
 		models.DB.WithContext(c.Request.Context()).
 			Table("contract_golden_suite_items").
 			Select("suite_id, COUNT(*) AS cnt").
 			Where("suite_id IN ? AND item_status = ?", suiteIDs, models.GoldenItemStatusDraft).
+			Where("suite_id IN ? OR (created_by=? AND created_by<>0)", managedIDs, callerID).
 			Group("suite_id").
 			Scan(&draftRows)
 		draftCountMap := make(map[uint64]int, len(draftRows))
@@ -136,8 +158,9 @@ func ListGoldenSuites(c *gin.Context) {
 
 		for _, s := range suites {
 			dto := GoldenSuiteDTO{
-				GoldenSuite:    s,
-				DraftItemCount: draftCountMap[s.ID],
+				CanManageActiveItems: canManage(s.ArchProcessID),
+				GoldenSuite:          s,
+				DraftItemCount:       draftCountMap[s.ID],
 			}
 			if t, ok := taskMap[s.ID]; ok {
 				status := t.ResultStatus
@@ -151,7 +174,7 @@ func ListGoldenSuites(c *gin.Context) {
 
 	totalPages := int((total + int64(pageSize) - 1) / int64(pageSize))
 	c.JSON(http.StatusOK, gin.H{
-		"items":       dtos,
+		"items": dtos, "can_manage_active_items": canManage(filterArch),
 		"total":       total,
 		"page":        page,
 		"page_size":   pageSize,
@@ -177,10 +200,18 @@ func GetGoldenSuite(c *gin.Context) {
 		return
 	}
 
+	caller := commonAuth.GetUserContext(c)
+	canManage := canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, suite.ArchProcessID, caller)
+	query := models.DB.WithContext(c.Request.Context()).Where("suite_id=?", id)
+	if !canManage {
+		var callerID uint
+		if caller != nil {
+			callerID = caller.UserID
+		}
+		query = query.Where("item_status<>? OR (created_by=? AND created_by<>0)", models.GoldenItemStatusDraft, callerID)
+	}
 	var items []models.GoldenSuiteItem
-	if err := models.DB.WithContext(c.Request.Context()).
-		Where("suite_id = ?", id).
-		Order("order_no ASC").
+	if err := query.Order("order_no ASC").
 		Find(&items).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询套件用例明细失败: " + err.Error()})
 		return
@@ -196,8 +227,9 @@ func GetGoldenSuite(c *gin.Context) {
 	}
 
 	suiteDTO := GoldenSuiteDTO{
-		GoldenSuite:    suite,
-		DraftItemCount: draftCount,
+		CanManageActiveItems: canManage,
+		GoldenSuite:          suite,
+		DraftItemCount:       draftCount,
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"suite":            suiteDTO,
@@ -208,6 +240,7 @@ func GetGoldenSuite(c *gin.Context) {
 
 // CurateGoldenSuiteReq 沉淀用例请求体
 type CurateGoldenSuiteReq struct {
+	ItemStatus string `json:"item_status"`
 	diff.StatefulException
 	SuiteID             *uint64                         `json:"suite_id"`
 	NewSuite            *NewGoldenSuiteDTO              `json:"new_suite"`
@@ -377,7 +410,12 @@ func CurateGoldenSuite(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "必须提供 suite_id 或 new_suite 参数"})
 		return
 	}
-	if err := req.StatefulException.Validate(isAdmin || canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, targetArchProcID, uc), false); err != nil {
+	canManage := canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, suite.ArchProcessID, uc)
+	itemStatus, ok := newGoldenItemStatus(c, req.ItemStatus, canManage, false)
+	if !ok {
+		return
+	}
+	if err := req.StatefulException.Validate(canManage, false); err != nil {
 		eventReject(c, err)
 		return
 	}
@@ -421,7 +459,7 @@ func CurateGoldenSuite(c *gin.Context) {
 		eventReject(c, sErr)
 		return
 	}
-	matched, skipped, vErr := validateSavedEvents(models.DB.WithContext(c.Request.Context()), productID, snap.VersionID, targetArchProcID, records, scoped, hydratedEventPlans, req.ItemIDs)
+	matched, skipped, vErr := validateSavedEvents(models.DB.WithContext(c.Request.Context()), productID, snap.VersionID, suite.ArchProcessID, records, scoped, hydratedEventPlans, req.ItemIDs)
 	if vErr != nil {
 		eventReject(c, vErr)
 		return
@@ -503,7 +541,7 @@ func CurateGoldenSuite(c *gin.Context) {
 				MaskRulesJSON:           datatypes.JSON(maskBytes),
 				EventInjectionSnapshots: datatypes.JSON(eventSnapBytes),
 				OriginType:              models.GoldenItemOriginRecorded,
-				ItemStatus:              models.GoldenItemStatusActive,
+				ItemStatus:              itemStatus,
 				CreatedBy:               userID,
 				CreatedAt:               time.Now(),
 				UpdatedAt:               time.Now(),
@@ -565,13 +603,22 @@ func CurateGoldenSuite(c *gin.Context) {
 		return
 	}
 
+	draftCount := 0
+	for _, it := range newItems {
+		if it.ItemStatus == models.GoldenItemStatusDraft {
+			draftCount++
+		}
+	}
+	if draftCount == len(newItems) {
+		itemStatus = models.GoldenItemStatusDraft
+	}
 	recordAudit(c, "curate", commonModels.AuditLevelP2,
 		fmt.Sprintf("沉淀黄金契约用例: suite=%s, count=%d, drafts=%v, reason=%q", suite.Code, len(newItems), skipped, req.Reason),
-		"golden_suite", suite.ID, suite.Name, nil, suite)
+		"golden_suite", suite.ID, suite.Name, nil, gin.H{"suite": suite, "draft_count": draftCount, "item_status": itemStatus})
 
 	c.JSON(http.StatusCreated, gin.H{
 		"suite":       suite,
-		"added_items": len(newItems),
+		"added_items": len(newItems), "draft_count": draftCount, "item_status": itemStatus,
 	})
 }
 
@@ -642,7 +689,7 @@ func UpdateGoldenSuite(c *gin.Context) {
 	c.JSON(http.StatusOK, suite)
 }
 
-// UpdateGoldenSuiteItem PUT /api/golden-suites/:id/items/:itemId (AdminOnly)
+// UpdateGoldenSuiteItem PUT /api/golden-suites/:id/items/:itemId 本人草稿或基线维护者
 func UpdateGoldenSuiteItem(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
@@ -702,7 +749,7 @@ func UpdateGoldenSuiteItem(c *gin.Context) {
 	}
 	item.UpdatedAt = time.Now()
 
-	if err := changeGoldenItem(models.DB.WithContext(c.Request.Context()), &item, false); err != nil {
+	if err := changeGoldenItem(models.DB.WithContext(c.Request.Context()), commonAuth.GetUserContext(c), &item, false); err != nil {
 		eventReject(c, err)
 		return
 	}
@@ -713,7 +760,7 @@ func UpdateGoldenSuiteItem(c *gin.Context) {
 	c.JSON(http.StatusOK, item.ToSummary())
 }
 
-// DeleteGoldenSuiteItem DELETE /api/golden-suites/:id/items/:itemId (AdminOnly)
+// DeleteGoldenSuiteItem DELETE /api/golden-suites/:id/items/:itemId 本人草稿或基线维护者
 func DeleteGoldenSuiteItem(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
@@ -741,7 +788,7 @@ func DeleteGoldenSuiteItem(c *gin.Context) {
 		return
 	}
 
-	if err := changeGoldenItem(models.DB.WithContext(c.Request.Context()), &item, true); err != nil {
+	if err := changeGoldenItem(models.DB.WithContext(c.Request.Context()), commonAuth.GetUserContext(c), &item, true); err != nil {
 		eventReject(c, err)
 		return
 	}

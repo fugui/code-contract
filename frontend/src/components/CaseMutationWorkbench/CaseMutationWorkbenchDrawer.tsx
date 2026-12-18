@@ -9,7 +9,7 @@ import {
   Save,
   Sparkles,
 } from 'lucide-react';
-import { Drawer } from '@code/common';
+import { Drawer, useConfirm } from '@code/common';
 import * as agentApi from '../../api/agent';
 import * as goldenSuiteApi from '../../api/golden_suite';
 import * as mutationApi from '../../api/mutation';
@@ -89,6 +89,7 @@ function extractFieldErrorsFromApiError(err: unknown): Record<string, string> {
 }
 
 export interface CaseMutationWorkbenchContentProps {
+  canManage?: boolean;
   mode: 'create_from_record' | 'clone_suite_item' | 'edit_mutated_item';
   context: MutationContextResponse;
   reqPayload: Record<string, unknown>;
@@ -184,7 +185,7 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
   newSuiteCode,
   newSuiteName,
   caseName,
-  itemStatus,
+  itemStatus, canManage = true,
   verificationMode = 'BASELINE_DIFF',
   assertionRules = [],
   decodedMocks,
@@ -676,7 +677,7 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
                   value={itemStatus}
                   onChange={(e) => onChangeItemStatus(e.target.value as GoldenItemStatus)}
                 >
-                  <option value="ACTIVE">ACTIVE (生效纳入回归)</option>
+                  {canManage && <option value="ACTIVE">ACTIVE (生效纳入回归和 CI)</option>}
                   <option value="DRAFT">DRAFT (暂存草稿)</option>
                 </select>
               </div>
@@ -741,6 +742,8 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
   onSaved,
 }) => {
   const toast = useToast();
+  const reviewBaseline = useConfirm();
+  const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(false);
   const [context, setContext] = useState<MutationContextResponse | null>(null);
   const [reqPayload, setReqPayload] = useState<Record<string, unknown>>({});
@@ -770,7 +773,7 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
   const [newSuiteCode, setNewSuiteCode] = useState('');
   const [newSuiteName, setNewSuiteName] = useState('');
   const [caseName, setCaseName] = useState('');
-  const [itemStatus, setItemStatus] = useState<GoldenItemStatus>('ACTIVE');
+  const [itemStatus, setItemStatus] = useState<GoldenItemStatus>('DRAFT');
   const [activeLeftTab, setActiveLeftTab] = useState<'req' | 'mock'>('req');
   const [verificationMode, setVerificationMode] = useState<VerificationMode>('BASELINE_DIFF');
   const [assertionRules, setAssertionRules] = useState<AssertionRule[]>([]);
@@ -805,7 +808,7 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
         ctxPromise,
         propProcesses ? Promise.resolve(propProcesses) : agentApi.listProcesses(),
         propAgents ? Promise.resolve(propAgents) : agentApi.listAgents(),
-        goldenSuiteApi.fetchGoldenSuites({ page_size: 100 }),
+        ctxPromise.then(seed => goldenSuiteApi.fetchGoldenSuites({ arch_process_id: seed.seed_meta.arch_process_id, page_size: 100 })),
       ]);
 
       const procList: Process[] = Array.isArray(procRaw) ? procRaw : procRaw.items ?? [];
@@ -827,11 +830,12 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
         (s) => !archPid || s.arch_process_id === archPid
       );
       setSuites(filteredSuites);
-      if (suiteId) {
-        setTargetSuiteId(String(suiteId));
-      } else if (filteredSuites.length > 0) {
-        setTargetSuiteId(String(filteredSuites[0].id));
-      }
+      const allowed = Boolean(suiteList.can_manage_active_items);
+      setCanManage(allowed);
+      setTargetSuiteId(suiteId ? String(suiteId) : filteredSuites.length === 1 ? String(filteredSuites[0].id) : '');
+      setCreateNewSuite(!suiteId && !filteredSuites.length);
+      setNewSuiteCode(`GS_${Date.now()}`);
+      setNewSuiteName(`${ctx.seed_meta.service_name} 回归`);
 
       const defaultName =
         mode === 'edit_mutated_item' && ctx.item_summary?.name
@@ -841,13 +845,12 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
       if (mode === 'edit_mutated_item' && ctx.item_summary?.item_status) {
         setItemStatus(ctx.item_summary.item_status);
       } else {
-        setItemStatus('ACTIVE');
+        setItemStatus(allowed ? 'ACTIVE' : 'DRAFT');
       }
 
       const cand = procList.filter((p) => !archPid || Number(p.arch_process_id) === Number(archPid));
-      if (cand.length > 0) {
-        setSelectedProcessId(String(cand[0].id));
-      }
+      setSelectedProcessId(cand.length === 1 ? String(cand[0].id) : '');
+      setCsgAddr(cand.length === 1 ? cand[0].csg_endpoint ?? '' : '');
 
       if (ctx.eligible) {
         try {
@@ -1080,6 +1083,11 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
     if (!sourceId || !context) return;
     const payloadObj = parseActivePayload();
     if (!payloadObj) return;
+    if (!createNewSuite && !targetSuiteId) { toast.error('请选择目标套件'); return; }
+    if (itemStatus !== 'DRAFT' || (mode === 'edit_mutated_item' && context.item_summary?.item_status !== 'DRAFT')) {
+      const name = createNewSuite ? newSuiteName : suites.find(s => String(s.id) === targetSuiteId)?.name;
+      if (!await reviewBaseline({title: '更新团队基线', content: `将修改套件「${name ?? caseName}」的生效集合，立即影响团队回归和 CI 门禁。`, confirmText: '确认保存'})) return;
+    }
     setSaving(true);
     setFieldErrors({});
     try {
@@ -1127,7 +1135,7 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
           ...mockPayload,
         });
       }
-      toast.success('派生黄金用例已保存');
+      toast.success(itemStatus === 'DRAFT' ? '已保存个人草稿，不影响 CI' : '已保存团队用例');
       if (onSaved) onSaved(resp);
       onClose();
     } catch (err) {
@@ -1204,7 +1212,7 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
           newSuiteCode={newSuiteCode}
           newSuiteName={newSuiteName}
           caseName={caseName}
-          itemStatus={itemStatus}
+          itemStatus={itemStatus} canManage={canManage}
           verificationMode={verificationMode}
           assertionRules={assertionRules}
           decodedMocks={decodedMocks}
@@ -1225,7 +1233,10 @@ export const CaseMutationWorkbenchDrawer: React.FC<CaseMutationWorkbenchDrawerPr
           onChangeReqPayload={handlePayloadMutated}
           onChangeRawJsonText={handleRawJsonChange}
           onRunPreview={() => void handleRunPreview()}
-          onChangeProcessId={setSelectedProcessId}
+          onChangeProcessId={id => {
+            setSelectedProcessId(id);
+            setCsgAddr(processes.find(p => String(p.id) === id)?.csg_endpoint ?? '');
+          }}
           onChangeCsgStrategy={setCsgStrategy}
           onChangeCsgAddr={setCsgAddr}
           onRunTrial={() => void handleRunTrial()}

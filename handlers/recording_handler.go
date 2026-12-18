@@ -1,12 +1,17 @@
 package handlers
 
 import (
+	"code-contract/internal/server/notify"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
@@ -203,129 +208,158 @@ func StartRecordingSession(c *gin.Context) {
 }
 
 // StopRecordingSession 停止协同录制批次 (POST /api/recording-sessions/:id/stop)
-func StopRecordingSession(c *gin.Context) {
+func StopRecordingSession(c *gin.Context) { changeRecording(c, false) }
+
+func RemoveProcessFromSession(c *gin.Context) { changeRecording(c, true) }
+
+func changeRecording(c *gin.Context, remove bool) {
 	orch := GetGlobalOrchestrator()
 	if orch == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "录制编排器未就绪"})
+		c.JSON(503, gin.H{"error": "录制编排器未就绪"})
 		return
 	}
-
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的批次 ID"})
+	if err != nil || id == 0 {
+		c.JSON(400, gin.H{"error": "无效的录制批次"})
 		return
 	}
-
+	var processID uint64
+	action, verb := "stop_session", "停止录制"
+	if remove {
+		processID, err = strconv.ParseUint(c.Param("processId"), 10, 64)
+		if err != nil || processID == 0 {
+			c.JSON(400, gin.H{"error": "无效的进程"})
+			return
+		}
+		action, verb = "remove_recording_process", "移除录制进程"
+	}
 	uc := commonAuth.GetUserContext(c)
-	isAdmin := isCurrentUserAdmin(uc)
-	userID := uint(0)
-	if uc != nil {
-		userID = uc.UserID
+	ctx, pid, admin := c.Request.Context(), GetProductID(c), isCurrentUserAdmin(uc)
+	reject := func(err error) {
+		code := 500
+		for _, n := range []int{403, 404, 409} {
+			if strings.HasPrefix(err.Error(), strconv.Itoa(n)) {
+				code = n
+				break
+			}
+		}
+		c.JSON(code, gin.H{"error": err.Error()})
 	}
-
-	productID := GetProductID(c)
-	session, err := orch.StopSession(c.Request.Context(), id, userID, isAdmin, "USER_STOP", productID)
+	before, err := orch.GetSession(ctx, id, uc.UserID, admin, pid)
 	if err != nil {
-		if errors.Is(err, recorder.ErrForbiddenPrivateSession) || strings.Contains(err.Error(), "403") {
-			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
-			return
-		}
-		if errors.Is(err, recorder.ErrSessionNotFound) || strings.Contains(err.Error(), "404") {
-			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-			return
-		}
-		if errors.Is(err, recorder.ErrSessionAlreadyEnded) || strings.Contains(err.Error(), "409") {
-			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		reject(err)
 		return
 	}
-
-	recordAudit(
-		c,
-		"stop_session",
-		commonModels.AuditLevelP2,
-		fmt.Sprintf("停止协同录制批次: %s", session.Name),
-		"RECORDING_SESSION",
-		session.ID,
-		session.Name,
-		nil,
-		session,
-	)
-
+	if before.Status != models.SessionStatusRecording {
+		reject(recorder.ErrSessionAlreadyEnded)
+		return
+	}
+	// 录制素材可分享，操作前仍须校验实际承载录制的私有 Agent。
+	if !admin {
+		var agents []uint64
+		if err = json.Unmarshal(before.LeasedAgentIDs, &agents); err != nil {
+			reject(err)
+			return
+		}
+		if len(agents) > 0 {
+			var count int64
+			if err = models.DB.WithContext(ctx).Model(&models.Agent{}).Where("id IN ? AND product_id=? AND (scope=? OR (scope=? AND owner_id=?))", agents, before.ProductID, models.ScopeShared, models.ScopePrivate, uc.UserID).Count(&count).Error; err != nil {
+				reject(err)
+				return
+			}
+			if count != int64(len(agents)) {
+				reject(recorder.ErrForbiddenPrivateAgent)
+				return
+			}
+		}
+	}
+	var targets []uint64
+	if err = json.Unmarshal(before.TargetProcessIDs, &targets); err != nil {
+		reject(err)
+		return
+	}
+	var snapshots []models.ProcessSnapshotItem
+	if err = json.Unmarshal(before.ProcessSnapshots, &snapshots); err != nil {
+		reject(err)
+		return
+	}
+	names := map[uint64]string{}
+	for _, p := range snapshots {
+		names[p.ProcessID] = p.Name
+	}
+	var affected []string
+	for _, target := range targets {
+		if remove && target != processID {
+			continue
+		}
+		name := names[target]
+		if name == "" {
+			name = fmt.Sprintf("进程 #%d", target)
+		}
+		affected = append(affected, name)
+	}
+	if remove && len(affected) == 0 {
+		c.JSON(404, gin.H{"error": "进程不属于本次录制"})
+		return
+	}
+	cross := before.Scope == models.ScopeShared && before.OwnerID != uc.UserID
+	if cross && c.Query("confirm_shared") != "true" {
+		var owner models.User
+		if err = models.DB.WithContext(ctx).Select("id,name,username").First(&owner, before.OwnerID).Error; err != nil {
+			reject(err)
+			return
+		}
+		ownerName := owner.Name
+		if ownerName == "" {
+			ownerName = owner.Username
+		}
+		start := before.CreatedAt
+		if before.StartedAt != nil {
+			start = *before.StartedAt
+		}
+		c.JSON(409, gin.H{"code": "SHARED_RECORDING_CONFIRM_REQUIRED", "error": "请确认对共享录制的影响", "impact": gin.H{"owner": ownerName, "session_id": id, "name": before.Name, "duration_seconds": max(0, int(time.Since(start).Seconds())), "processes": affected, "ends_session": !remove || len(targets) == 1}})
+		return
+	}
+	var session *models.RecordingSession
+	if remove {
+		session, err = orch.RemoveProcessFromSession(ctx, id, processID, uc.UserID, admin, pid)
+	} else {
+		session, err = orch.StopSession(ctx, id, uc.UserID, admin, "USER_STOP", pid)
+	}
+	result := "SUCCESS"
+	if err != nil {
+		result = "FAILED"
+	}
+	outcome := gin.H{"owner_id": before.OwnerID, "operator_id": uc.UserID, "process_id": processID, "processes": affected, "result": result}
+	if session != nil {
+		outcome["status"] = session.Status
+		outcome["target_process_ids"] = session.TargetProcessIDs
+	}
+	recordAudit(c, action, commonModels.AuditLevelP2, fmt.Sprintf("%s · %s · %s", verb, before.Name, result), "RECORDING_SESSION", id, before.Name, gin.H{"status": before.Status, "target_process_ids": before.TargetProcessIDs}, outcome)
+	if err != nil {
+		reject(err)
+		return
+	}
+	if cross {
+		nctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, notifyErr := notify.NewDispatcher(models.DB, nil).DispatchSync(nctx, notify.DispatchInput{InboxOnly: true, ProductID: before.ProductID, RecipientUserIDs: []uint{before.OwnerID}, Category: models.NotifCategorySharedRecording, Title: "共享录制已变更", BodyMarkdown: fmt.Sprintf("%s 对「%s」执行了%s。受影响进程为 %s。", uc.Username, before.Name, verb, strings.Join(affected, "、")), SourceType: "RECORDING_SESSION", SourceID: id, LinkURL: fmt.Sprintf("/contract/record?session_id=%d", id), Metadata: outcome})
+		if notifyErr != nil {
+			log.Printf("录制 #%d 站内通知投递失败 %v", id, notifyErr)
+		}
+	}
 	if broker := GetGlobalSSEBroker(); broker != nil {
-		broker.BroadcastSessionLifecycleForProduct(productID, session.ID, gin.H{
-			"session_id": session.ID,
-			"status":     session.Status,
-			"event":      "SESSION_STOPPED",
-		})
-	}
-
-	c.JSON(http.StatusOK, session)
-}
-
-// RemoveProcessFromSession 从录制中单独热移除某进程监控 (DELETE /api/recording-sessions/:id/processes/:processId)
-func RemoveProcessFromSession(c *gin.Context) {
-	orch := GetGlobalOrchestrator()
-	if orch == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "录制编排器未就绪"})
-		return
-	}
-
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的批次 ID"})
-		return
-	}
-
-	processID, err := strconv.ParseUint(c.Param("processId"), 10, 64)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的进程 ID"})
-		return
-	}
-
-	uc := commonAuth.GetUserContext(c)
-	isAdmin := isCurrentUserAdmin(uc)
-	userID := uint(0)
-	if uc != nil {
-		userID = uc.UserID
-	}
-
-	session, err := orch.RemoveProcessFromSession(c.Request.Context(), id, processID, userID, isAdmin, GetProductID(c))
-	if err != nil {
-		if strings.Contains(err.Error(), "403") {
-			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
-			return
+		event := "SESSION_STOPPED"
+		if session.Status == models.SessionStatusRecording {
+			event = "PROCESS_REMOVED"
 		}
-		if strings.Contains(err.Error(), "404") {
-			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-			return
-		}
-		if strings.Contains(err.Error(), "409") {
-			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		broker.BroadcastSessionLifecycleForProduct(pid, id, gin.H{"session_id": id, "status": session.Status, "event": event})
+	}
+	if remove {
+		c.JSON(200, gin.H{"message": "进程监控已移除", "session": session})
 		return
 	}
-
-	recordAudit(
-		c,
-		"stop_session",
-		commonModels.AuditLevelP2,
-		fmt.Sprintf("从录制批次 %s 移除进程监控 [ProcessID=%d]", session.Name, processID),
-		"RECORDING_SESSION",
-		session.ID,
-		session.Name,
-		nil,
-		session,
-	)
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "进程监控已移除",
-		"session": session,
-	})
+	c.JSON(200, session)
 }
 
 // PublishRecordingSession 将本人合格的 PRIVATE 录制批次发布为团队 SHARED 素材 (PATCH /api/recording-sessions/:id/publish)

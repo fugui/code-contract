@@ -58,8 +58,8 @@ export const DiscoveryTopBar: React.FC<DiscoveryTopBarProps> = ({
   const endpoints = liveData?.csg_endpoints ?? [];
   const activeCsgAddr =
     selectedCsgAddr ||
-    liveData?.csg_addr ||
-    (endpoints[0] ? `${endpoints[0].listen_ip}:${endpoints[0].listen_port}` : '');
+    (endpoints.length <= 1 && liveData?.csg_addr) ||
+    (endpoints.length === 1 ? `${endpoints[0].listen_ip}:${endpoints[0].listen_port}` : '');
   const isProcOnly = liveData?.discovery_mode === 'PROC_ONLY';
   const hasErrors = Boolean(liveData?.errors && liveData.errors.length > 0);
 
@@ -79,6 +79,7 @@ export const DiscoveryTopBar: React.FC<DiscoveryTopBarProps> = ({
             value={selectedAgentId}
             onChange={(e) => onSelectAgent(e.target.value)}
           >
+            {!selectedAgentId && agents.length > 0 && <option value="" disabled>请选择发现目标</option>}
             {agents.length === 0 && <option value="">暂无可用 Agent</option>}
             {agents.map((ag) => (
               <option key={ag.id} value={String(ag.id)}>
@@ -110,6 +111,7 @@ export const DiscoveryTopBar: React.FC<DiscoveryTopBarProps> = ({
             disabled={endpoints.length === 0}
             onChange={(e) => onSelectCsgAddr(e.target.value)}
           >
+            {!activeCsgAddr && endpoints.length > 1 && <option value="" disabled>请选择运行环境</option>}
             {endpoints.length === 0 ? (
               <option value="">{activeCsgAddr || '自动探测 CSG 控制面'}</option>
             ) : (
@@ -174,7 +176,7 @@ export const DiscoveryTopBar: React.FC<DiscoveryTopBarProps> = ({
             type="button"
             className="code-btn code-btn--secondary code-btn--sm"
             data-testid="discovery-save-snapshot-btn"
-            disabled={!selectedAgentId || !liveData}
+            disabled={!selectedAgentId || !liveData || (endpoints.length > 1 && !activeCsgAddr) || Boolean(activeCsgAddr && liveData.csg_addr && activeCsgAddr !== liveData.csg_addr)}
             onClick={onOpenSaveSnapshot}
           >
             <Camera size={13} />

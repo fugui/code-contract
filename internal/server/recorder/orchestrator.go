@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -635,20 +636,22 @@ func (o *Orchestrator) StopSession(
 	session.FilteredNoiseFrames = totalFilteredNoiseFrames
 	session.FilteredNoiseSummary = datatypes.JSON(filteredNoiseSummaryBytes)
 
-	// 6. 审计日志
-	commonAudit.Push(&models.SysAuditLog{
-		CreatedAt:  time.Now(),
-		Service:    config.ServiceName,
-		Module:     config.ModuleKey,
-		Action:     "stop_session",
-		Level:      "P2",
-		Summary:    fmt.Sprintf("停录会话完成: status=%s, reason=%s, frames=%d", finalStatus, reason, capturedCount),
-		TargetType: "recording_session",
-		TargetID:   fmt.Sprintf("%d", session.ID),
-		UserID:     userID,
-		Username:   fmt.Sprintf("user_%d", userID),
-		StatusCode: 200,
-	})
+	// 用户操作由 API 统一记录双方身份和结果。系统自动停录在此留痕。
+	if userID == 0 {
+		commonAudit.Push(&models.SysAuditLog{
+			CreatedAt:  time.Now(),
+			Service:    config.ServiceName,
+			Module:     config.ModuleKey,
+			Action:     "stop_session",
+			Level:      "P2",
+			Summary:    fmt.Sprintf("停录会话完成: status=%s, reason=%s, frames=%d", finalStatus, reason, capturedCount),
+			TargetType: "recording_session",
+			TargetID:   fmt.Sprintf("%d", session.ID),
+			UserID:     userID,
+			Username:   fmt.Sprintf("user_%d", userID),
+			StatusCode: 200,
+		})
+	}
 
 	return &session, nil
 }
@@ -673,37 +676,61 @@ func (o *Orchestrator) RemoveProcessFromSession(
 		return nil, ErrForbiddenPrivateSession
 	}
 
+	if session.Status != models.SessionStatusRecording {
+		return nil, ErrSessionAlreadyEnded
+	}
+	var ids []uint64
+	if err := json.Unmarshal(session.TargetProcessIDs, &ids); err != nil {
+		return nil, err
+	}
+	i := slices.Index(ids, processID)
+	if i < 0 {
+		return nil, errors.New("404 进程不属于本次录制")
+	}
 	var proc models.Process
-	if err := o.db.WithContext(ctx).Preload("Agent").Where("id = ?", processID).First(&proc).Error; err != nil {
-		return nil, errors.New("进程不存在")
+	if err := o.db.WithContext(ctx).Preload("Agent").First(&proc, processID).Error; err != nil || proc.Agent == nil || proc.Agent.ProductID != session.ProductID {
+		return nil, errors.New("404 录制进程不存在")
 	}
-
-	// 向 Agent 发送 DELETE /monitors/:processId
-	if proc.Agent != nil {
-		url := fmt.Sprintf("%s/agent/v1/monitors/%d", proc.Agent.Endpoint, processID)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
-		if proc.Agent.ClaimCode != "" {
-			req.Header.Set(agentproto.HeaderClaimCode, proc.Agent.ClaimCode)
-		}
-		resp, err := o.httpClient.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-		}
+	a := proc.Agent
+	if a.Scope == models.ScopePrivate && (a.OwnerID == nil || *a.OwnerID != userID) && !isAdmin {
+		return nil, ErrForbiddenPrivateSession
 	}
-
-	// 更新 target_process_ids
-	var targetIDs []uint64
-	_ = json.Unmarshal(session.TargetProcessIDs, &targetIDs)
-	var filtered []uint64
-	for _, id := range targetIDs {
-		if id != processID {
-			filtered = append(filtered, id)
-		}
+	if a.LeaseType != models.AgentLeaseRecording || a.LeaseRefID == nil || *a.LeaseRefID != session.ID {
+		return nil, errors.New("409 录制租约已变化，请刷新")
 	}
-	newBytes, _ := json.Marshal(filtered)
-	session.TargetProcessIDs = datatypes.JSON(newBytes)
-	o.db.WithContext(ctx).Model(&session).Update("target_process_ids", session.TargetProcessIDs)
-
+	if len(ids) == 1 {
+		return o.StopSession(ctx, sessionID, userID, isAdmin, "USER_STOP", session.ProductID)
+	}
+	url := fmt.Sprintf("%s/agent/v1/monitors/%d/processes/%d", strings.TrimRight(a.Endpoint, "/"), sessionID, processID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if a.ClaimCode != "" {
+		req.Header.Set(agentproto.HeaderClaimCode, a.ClaimCode)
+	}
+	resp, err := o.httpClient.Do(req)
+	if err != nil {
+		return nil, errors.New("无法联系录制 Agent，请检查连通性")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("409 Agent 未确认移除，请刷新录制状态")
+	}
+	// 在数据库当前数组上删除，避免并发移除误恢复先前删掉的进程。
+	res := o.db.WithContext(ctx).Model(&session).Where("status=?", models.SessionStatusRecording).Update("target_process_ids", gorm.Expr("COALESCE((SELECT jsonb_agg(v) FROM jsonb_array_elements(target_process_ids) v WHERE v <> to_jsonb(?::bigint)), '[]'::jsonb)", processID))
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, ErrSessionAlreadyEnded
+	}
+	if err := o.db.WithContext(ctx).First(&session, sessionID).Error; err != nil {
+		return nil, err
+	}
+	if string(session.TargetProcessIDs) == "[]" {
+		return o.StopSession(ctx, sessionID, userID, isAdmin, "USER_STOP", session.ProductID)
+	}
 	return &session, nil
 }
 

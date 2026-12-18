@@ -312,7 +312,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 	// 6. 创建初始 ReplayTask
 	now := time.Now()
-	taskNo := fmt.Sprintf("REP_%s_%d", time.Now().Format("20060102150405"), time.Now().UnixNano()%1000)
+	taskNo := fmt.Sprintf("REP_%s_%d", time.Now().Format("20060102150405"), time.Now().Nanosecond())
 	orderedIDs := make([]uint64, len(records))
 	for i := range records {
 		orderedIDs[i] = records[i].ID
@@ -1382,7 +1382,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 
 	// 5. 创建 ReplayTask
 	now := time.Now()
-	taskNo := fmt.Sprintf("REP_GS_%s_%d", now.Format("20060102150405"), now.UnixNano()%1000)
+	taskNo := fmt.Sprintf("REP_GS_%s_%d", now.Format("20060102150405"), now.Nanosecond())
 	tgtPID := targetProc.ID
 	pinned, pinErr := s.ForAgent(ctx, targetProc.Agent, opts.VersionID)
 	if pinErr != nil {
@@ -1610,7 +1610,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 
 	// 5. 创建 ReplayTask
 	now := time.Now()
-	taskNo := fmt.Sprintf("REP_GATE_%s_%d", now.Format("20060102150405"), now.UnixNano()%1000)
+	taskNo := fmt.Sprintf("REP_GATE_%s_%d", now.Format("20060102150405"), now.Nanosecond())
 	tgtPID := targetProc.ID
 	pinned, pinErr := s.ForAgent(ctx, targetProc.Agent, opts.VersionID)
 	if pinErr != nil {

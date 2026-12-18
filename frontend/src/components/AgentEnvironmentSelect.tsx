@@ -21,7 +21,8 @@ export const AgentEnvironmentSelect: React.FC<AgentEnvironmentSelectProps> = ({
   manualInputTestId = 'input-csg-addr',
   label = '目标运行环境 (CSG 控制面端点)',
 }) => {
-  const [environments, setEnvironments] = useState<AgentEnvironment[]>([]);
+  const [loaded, setLoaded] = useState<{ key: string; items: AgentEnvironment[] }>();
+  const key = `${agentId}-${archProcessId}`;
   const [warning, setWarning] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [manualMode, setManualMode] = useState<boolean>(false);
@@ -37,11 +38,11 @@ export const AgentEnvironmentSelect: React.FC<AgentEnvironmentSelectProps> = ({
         const res = await agentApi.listAgentEnvironments(agentId, archProcessId);
         if (cancelled) return;
         const list = (res.environments ?? []).filter((e) => Boolean(e.csg_endpoint));
-        setEnvironments(list);
+        setLoaded({ key, items: list });
         setWarning(res.warning ?? '');
       } catch {
         if (cancelled) return;
-        setEnvironments([]);
+        setLoaded(undefined);
         setWarning('');
       } finally {
         if (!cancelled) {
@@ -52,9 +53,13 @@ export const AgentEnvironmentSelect: React.FC<AgentEnvironmentSelectProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [agentId, archProcessId]);
+  }, [agentId, archProcessId, key]);
 
-  const effectiveEnvs = agentId ? environments : [];
+  const effectiveEnvs = agentId && loaded?.key === key ? loaded.items : [];
+  const onlyEndpoint = effectiveEnvs.length === 1 ? effectiveEnvs[0].csg_endpoint : '';
+  useEffect(() => {
+    if (!manualMode && !value && onlyEndpoint) onChange(onlyEndpoint);
+  }, [onlyEndpoint, value, onChange, manualMode]);
   const hasKnownEnv = value !== '' && effectiveEnvs.some((e) => e.csg_endpoint === value);
   const showDropdown = effectiveEnvs.length > 0 && !manualMode && (value === '' || hasKnownEnv);
   const selectedEnv = effectiveEnvs.find((e) => e.csg_endpoint === value);
@@ -91,7 +96,7 @@ export const AgentEnvironmentSelect: React.FC<AgentEnvironmentSelectProps> = ({
             onChange(nextVal);
           }}
         >
-          <option value="">自动探测 (遵循当前环境 CSG 与运行时解析)</option>
+          <option value="">请选择运行环境</option>
           {effectiveEnvs.map((env) => (
             <option key={env.csg_endpoint} value={env.csg_endpoint}>
               {env.display_label}

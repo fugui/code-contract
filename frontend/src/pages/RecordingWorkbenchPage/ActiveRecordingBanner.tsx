@@ -6,12 +6,14 @@ import type { RecordingSession } from '../../types';
 export interface ActiveRecordingBannerProps {
   session: RecordingSession | null;
   onStop: (sessionId: string) => Promise<void>;
+  onRemove?: (sessionId: string, processId: string) => Promise<void>;
   stopping?: boolean;
 }
 
 export const ActiveRecordingBanner: React.FC<ActiveRecordingBannerProps> = ({
   session,
   onStop,
+  onRemove,
   stopping = false,
 }) => {
   if (!session || session.status !== 'RECORDING') {
@@ -53,6 +55,13 @@ export const ActiveRecordingBanner: React.FC<ActiveRecordingBannerProps> = ({
         </div>
 
         <div className="code-recording-banner-actions">
+          {onRemove && session.target_process_ids.length > 1 && session.target_process_ids.map(id => {
+            const name = session.process_snapshots?.find(p => String(p.process_id) === String(id))?.name;
+            return <button key={id} type="button" className="code-btn code-btn--secondary code-btn--sm"
+              disabled={stopping} onClick={() => void onRemove(session.id, String(id))}>
+              {`移除 ${name || '#' + id}`}
+            </button>;
+          })}
           <ModuleLink
             to={`/call-chains?session_id=${encodeURIComponent(session.id)}&live=1`}
             className="code-btn code-btn--primary code-btn--sm"

@@ -354,7 +354,7 @@ func EvaluateGate(c *gin.Context) {
 
 	// 4. 解析或定位黄金契约套件
 	var suite models.GoldenSuite
-	if req.GoldenSuiteID != nil && *req.GoldenSuiteID > 0 {
+	if req.GoldenSuiteID != nil {
 		if err := applyProductScope(models.DB, productID).Where("id = ? AND arch_process_id=? AND status=?", *req.GoldenSuiteID, req.TargetArchProcessID, models.GoldenSuiteStatusActive).First(&suite).Error; err != nil {
 			finalState.GateStatus = models.CIGateStatusSuiteNotFound
 			finalState.HTTPStatus = http.StatusNotFound
@@ -364,6 +364,7 @@ func EvaluateGate(c *gin.Context) {
 		}
 	} else {
 		if err := applyProductScope(models.DB, productID).Where("arch_process_id = ? AND status = 'ACTIVE'", req.TargetArchProcessID).
+			Where("EXISTS (SELECT 1 FROM contract_golden_suite_items i WHERE i.suite_id=contract_golden_suites.id AND i.item_status=?)", models.GoldenItemStatusActive).
 			Order("id DESC").First(&suite).Error; err != nil {
 			finalState.GateStatus = models.CIGateStatusSuiteNotFound
 			finalState.HTTPStatus = http.StatusNotFound
@@ -387,8 +388,8 @@ func EvaluateGate(c *gin.Context) {
 		finalState.GateStatus = models.CIGateStatusRejected
 		finalState.RejectCode = models.CIGateRejectSuiteEmpty
 		finalState.HTTPStatus = http.StatusBadRequest
-		finalState.ErrorMessage = "黄金套件中无可用用例"
-		c.JSON(http.StatusBadRequest, gin.H{"error": "黄金套件中无可用用例"})
+		finalState.ErrorMessage = "指定的黄金套件没有生效用例，请转正用例或改选套件"
+		c.JSON(http.StatusBadRequest, gin.H{"code": finalState.RejectCode, "error": finalState.ErrorMessage})
 		return
 	}
 

@@ -319,3 +319,20 @@ flowchart LR
 
 1. 隔离库重置及重录、双端点三档手工和 CI 矩阵、指定 PID 失败及 UID 漂移、排队撤销和租约回收、入口和绑定范围、RPC 通过但缺消费的对照。先通过 make test、make lint。
 2. 个人草稿与默认套件切换、单项及批量维护权限、跨人录制通知失败与审计。串联唯一目标自助流程，检查共享使用和管理分权、私有隔离、只读预检和正式回写。再次执行全量测试、静态检查、构建和二进制清理。真机证据单列。F-17、F-19 暂缓。
+
+### ADR-44 自动化验收索引
+
+以 `origin/main@baed987` 为评审起点。使用隔离 PostgreSQL 实例执行 `make test`，前端由 Vitest 检查交互和渲染。下表列出回归入口，现场证据请填入[真机检查单](../06-ops/04-pubsub-event-replay-hardware-checklist.md)。每次验收使用当次产生的批次号和任务号。
+
+| 场景 | 自动化入口与核对项 |
+| --- | --- |
+| 日常操作 | `DiscoveryWorkbench`、`RecordingStartDrawer` 验证唯一目标和多候选。结合 `TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline` 和普通草稿固化验证自助流程 |
+| 重置与重录 | `TestResetEventPoliciesWithoutMigration` 验证重复重置。用 `TestAgentEventPolicies` 和 `TestEventGateEvidenceAndLease` 验证默认关闭、旧入口失效及两组 actionId |
+| 同机多环境 | `TestTenantPolicyMatrixAndDrift` 和 `TestEventGateEvidenceAndLease` 验证三档、双端点、手工及 CI 和纯 RPC 对照 |
+| 自检与漂移 | `TestEventChannelStrictTenantStatus`、`TestAgentEventPolicies` 验证交替查询、PID 退出、UID 0、身份不符和空端点 |
+| 排队与撤销 | `TestEventGateEvidenceAndLease` 验证收窄、关闭、绑定失效、PID 变化和租约释放。`TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503` 验证争用 |
+| 触发来源与范围 | `TestConsumptionIndependentOfRPC`、`TestAgentEventPolicies` 及 `TestMutationWorkbench_M67_EndToEndAPIs_D1D3D6_AndConcurrency` 验证伪造来源、绑定影响审计、试跑缺依赖。门禁测试核对 JWT 和产品凭据 |
+| 消费证据 | `TestEventGateEvidenceAndLease` 区分预检、轨迹缺失、注入未消费、完整消费，核对原 RPC 断言和报告 |
+| 草稿与默认套件 | `TestDraftIsolation_SixCheckpoints_ZeroPollution` 验证新建、追加、试跑、撤销、转正、退回、删除和显式空套件 |
+| 维护权限 | `TestMutationDraftsAPI_Generate_ExecuteSingleDebug_AndBatchStatusRBAC` 及草稿隔离测试覆盖本人及跨人、单项和批量。`TestArchSSOT_ServiceClaim_AncestorChainOwnerRBAC` 验证认领范围 |
+| 共享操作 | `TestSC03_ProcessBindingAndLeaseGuards`、`TestSharedRecordingImpactAuditAndInboxFailure`、`recordingConfirmation` 验证私有隔离、确认次数、审计及投递失败。仓库 Dry-Run 和 MR 审计分别见 `proto_governance_handler_test.go`、`mr_gate_handler_test.go` |

@@ -500,3 +500,19 @@ func TestEventChannelStrictTenantStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleRecordingRequestCannotTouchAnotherLease(t *testing.T) {
+	for _, kind := range []string{"RECORDING", "REPLAY"} {
+		s := &AgentServer{activeLeaseType: kind, activeRefID: 67}
+		for _, do := range []http.HandlerFunc{s.handleRemoveProcessMonitor, s.handleStopMonitor} {
+			r := httptest.NewRequest("DELETE", "/", nil)
+			r.SetPathValue("sessionId", "66")
+			r.SetPathValue("processId", "2")
+			w := httptest.NewRecorder()
+			do(w, r)
+			if w.Code != 409 || s.activeRefID != 67 || s.activeLeaseType != kind {
+				t.Fatalf("过期录制请求影响新租约 %d", w.Code)
+			}
+		}
+	}
+}

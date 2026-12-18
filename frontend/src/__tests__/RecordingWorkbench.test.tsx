@@ -16,6 +16,7 @@ export function testSessionLedger_ActionsAndCrossWorkbenchLinks(): void {
     scope: 'SHARED',
     status: 'RECORDING',
     target_process_ids: ['p1', 'p2'],
+    process_snapshots: [{process_id:'p1',name:'OrderServer'}],
     max_duration_sec: 1800,
     max_frames: 100000,
     captured_frames: 8888,
@@ -82,13 +83,14 @@ export function testSessionLedger_ActionsAndCrossWorkbenchLinks(): void {
   // 1. 顶部 ActiveRecordingBanner 展示活跃批次帧数与【实时跟流调试】链接（指向 /call-chains?session_id=active&live=1）
   const bannerHtml = renderToString(
     <StaticRouter location="/">
-      <ActiveRecordingBanner session={activeSession} onStop={asyncNoop} />
+      <ActiveRecordingBanner session={activeSession} onStop={asyncNoop} onRemove={asyncNoop} />
     </StaticRouter>
   );
   expect(bannerHtml).toContain('8888 帧');
   expect(bannerHtml).toContain('/call-chains?session_id=active-1&amp;live=1');
   expect(bannerHtml).toContain('实时跟流调试');
   expect(bannerHtml).toContain('停止录制');
+  expect(bannerHtml).toContain('移除 OrderServer');
   // A-01 存量长连接提示
   expect(bannerHtml).toContain('A-01');
   expect(bannerHtml).toContain('OrderServer');

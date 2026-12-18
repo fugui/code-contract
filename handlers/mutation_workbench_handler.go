@@ -322,6 +322,9 @@ func loadWorkbenchSeedSnapshot(
 			}
 			return nil, http.StatusInternalServerError, "查询黄金套件失败: " + err.Error()
 		}
+		if item.ItemStatus == models.GoldenItemStatusDraft && item.CreatedBy != userID && !isAdmin && !canManageGoldenSuiteActiveItems(ctx, db, suite.ArchProcessID, &commonAuth.UserContext{UserID: userID}) {
+			return nil, 403, "无权读取他人草稿"
+		}
 
 		scopedMocks := make([]agentproto.MockRuleDownstream, 0)
 		if len(item.ScopedMocks) > 0 {
@@ -762,11 +765,6 @@ func MutateGoldenSuite(c *gin.Context) {
 		return
 	}
 
-	itemStatus, stErr := normalizeMutatedItemStatus(req.ItemStatus, models.GoldenItemStatusActive)
-	if stErr != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": stErr.Error()})
-		return
-	}
 	verMode, vmErr := normalizeVerificationMode(req.VerificationMode, models.VerificationModeBaselineDiff)
 	if vmErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": vmErr.Error()})
@@ -833,12 +831,9 @@ func MutateGoldenSuite(c *gin.Context) {
 		return
 	}
 
-	// D6 RBAC: 写入 ACTIVE 或 DISABLED 限套件绑定模块/子系统负责人或管理员
-	if itemStatus == models.GoldenItemStatusActive || itemStatus == models.GoldenItemStatusDisabled {
-		if !canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, targetArchProcID, uc) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "仅限所属架构进程关联模块/子系统负责人或管理员可将派生用例保存为 ACTIVE/DISABLED"})
-			return
-		}
+	itemStatus, ok := newGoldenItemStatus(c, req.ItemStatus, canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, targetArchProcID, uc), true)
+	if !ok {
+		return
 	}
 
 	effPID := productID
@@ -1001,6 +996,9 @@ func MutateGoldenSuite(c *gin.Context) {
 		if err := tx.Create(&createdItem).Error; err != nil {
 			return err
 		}
+		if itemStatus == models.GoldenItemStatusDraft {
+			return nil
+		}
 		activeCount, err := refreshSuiteActiveItemCountTx(tx, targetSuite.ID)
 		if err != nil {
 			return err
@@ -1101,7 +1099,7 @@ func UpdateGoldenSuiteItemMutation(c *gin.Context) {
 	// D6 RBAC: 若涉及非 DRAFT 状态，要求绑定模块负责人或管理员；若仅 DRAFT->DRAFT，也需是本人草稿或负责人/管理员
 	if item.ItemStatus != models.GoldenItemStatusDraft || targetStatus != models.GoldenItemStatusDraft {
 		if !canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, suite.ArchProcessID, uc) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "仅限所属架构进程关联模块/子系统负责人或管理员可修改或生效 ACTIVE/DISABLED 派生用例"})
+			c.JSON(http.StatusForbidden, gin.H{"error": "需要团队基线维护权限才能修改生效或停用的用例"})
 			return
 		}
 	} else if item.CreatedBy != userID && !canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, suite.ArchProcessID, uc) {
@@ -1202,7 +1200,7 @@ func UpdateGoldenSuiteItemMutation(c *gin.Context) {
 			rawRspPacket = adoptedRsp
 			baselineStatus = adoptedSt
 			rspSegCount = adoptedSegs
-		} else if targetStatus == models.GoldenItemStatusDraft && len(item.RawRspPacket) == 0 {
+		} else if targetStatus == models.GoldenItemStatusDraft && (len(item.RawRspPacket) == 0 || newFingerprint != prevFingerprint) {
 			rawRspPacket = []byte{}
 			baselineStatus = 0
 		} else if newFingerprint != prevFingerprint || len(item.RawRspPacket) == 0 {
@@ -1263,8 +1261,14 @@ func UpdateGoldenSuiteItemMutation(c *gin.Context) {
 	item.UpdatedAt = time.Now()
 
 	txErr := models.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := checkGoldenEdit(tx, uc, &item, beforeSummary.ItemStatus, targetStatus); err != nil {
+			return err
+		}
 		if err := tx.Save(&item).Error; err != nil {
 			return err
+		}
+		if targetStatus == models.GoldenItemStatusDraft && beforeSummary.ItemStatus == models.GoldenItemStatusDraft {
+			return nil
 		}
 		_, err := refreshSuiteActiveItemCountTx(tx, suite.ID)
 		return err
@@ -1649,6 +1653,11 @@ func GenerateMutationDrafts(c *gin.Context) {
 		return
 	}
 
+	uc := commonAuth.GetUserContext(c)
+	if seedItem.ItemStatus == models.GoldenItemStatusDraft && seedItem.CreatedBy != uc.UserID {
+		c.JSON(403, gin.H{"error": "只能使用本人草稿生成用例"})
+		return
+	}
 	parsedSeed, pErr := crosrpc.ParsePacket(seedItem.RawReqPacket)
 	if pErr != nil || parsedSeed == nil || parsedSeed.Req == nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": diff.ErrCodeSeedFrameTruncated, "error": "种子请求帧无法解析"})
@@ -1689,7 +1698,7 @@ func GenerateMutationDrafts(c *gin.Context) {
 	// 统计同接口既有套件用例已覆盖的枚举值，优先裂变未覆盖枚举
 	var sameOpItems []models.GoldenSuiteItem
 	models.DB.WithContext(ctx).
-		Where("suite_id = ? AND service_name = ? AND operation = ?", suite.ID, seedItem.ServiceName, seedItem.Operation).
+		Where("suite_id = ? AND service_name = ? AND operation = ? AND (item_status<>? OR created_by=?)", suite.ID, seedItem.ServiceName, seedItem.Operation, models.GoldenItemStatusDraft, uc.UserID).
 		Find(&sameOpItems)
 	coveredEnums := make(map[string]map[string]bool)
 	for _, it := range sameOpItems {
@@ -1803,26 +1812,29 @@ func GenerateMutationDrafts(c *gin.Context) {
 		for i, pd := range toCreate {
 			parentID := seedItem.ID
 			rec := models.GoldenSuiteItem{
-				SuiteID:           suite.ID,
-				OrderNo:           nextOrder + i,
-				Name:              pd.Name,
-				OriginType:        models.GoldenItemOriginMutated,
-				ItemStatus:        models.GoldenItemStatusDraft,
-				ParentItemID:      &parentID,
-				MutationPatchJSON: pd.PatchJSON,
-				VerificationMode:  models.VerificationModeBaselineDiff,
-				StrictMockMatch:   seedItem.StrictMockMatch,
-				SourceSessionID:   seedItem.SourceSessionID,
-				SourceRecordID:    seedItem.SourceRecordID,
-				ServiceName:       seedItem.ServiceName,
-				Operation:         seedItem.Operation,
-				RawReqPacket:      pd.ReqFrame,
-				RawRspPacket:      []byte{},
-				BaselineStatus:    0,
-				RspSegCount:       1,
-				ScopedMocks:       seedItem.ScopedMocks,
-				EgressEndpoints:   seedItem.EgressEndpoints,
-				MaskRulesJSON:     seedItem.MaskRulesJSON,
+				SuiteID:                 suite.ID,
+				OrderNo:                 nextOrder + i,
+				Name:                    pd.Name,
+				OriginType:              models.GoldenItemOriginMutated,
+				ItemStatus:              models.GoldenItemStatusDraft,
+				CreatedBy:               uc.UserID,
+				EventInjectionSnapshots: seedItem.EventInjectionSnapshots,
+				CSGSnapshots:            seedItem.CSGSnapshots,
+				ParentItemID:            &parentID,
+				MutationPatchJSON:       pd.PatchJSON,
+				VerificationMode:        models.VerificationModeBaselineDiff,
+				StrictMockMatch:         seedItem.StrictMockMatch,
+				SourceSessionID:         seedItem.SourceSessionID,
+				SourceRecordID:          seedItem.SourceRecordID,
+				ServiceName:             seedItem.ServiceName,
+				Operation:               seedItem.Operation,
+				RawReqPacket:            pd.ReqFrame,
+				RawRspPacket:            []byte{},
+				BaselineStatus:          0,
+				RspSegCount:             1,
+				ScopedMocks:             seedItem.ScopedMocks,
+				EgressEndpoints:         seedItem.EgressEndpoints,
+				MaskRulesJSON:           seedItem.MaskRulesJSON,
 			}
 			if cErr := tx.Create(&rec).Error; cErr != nil {
 				return cErr
@@ -1840,6 +1852,7 @@ func GenerateMutationDrafts(c *gin.Context) {
 	for _, it := range createdItems {
 		summaries = append(summaries, it.ToSummary())
 	}
+	recordAudit(c, "generate_drafts", commonModels.AuditLevelP2, "生成个人草稿", "golden_suite", suite.ID, suite.Name, nil, summaries)
 	c.JSON(http.StatusCreated, gin.H{
 		"created_count": len(summaries),
 		"items":         summaries,
@@ -1928,14 +1941,6 @@ func BatchUpdateGoldenSuiteItemStatus(c *gin.Context) {
 		return
 	}
 
-	// D6 RBAC: 仅模块/子系统负责人或 contract_admin 允许将用例批量转正为 ACTIVE 或置为 DISABLED
-	if targetStatus == models.GoldenItemStatusActive || targetStatus == models.GoldenItemStatusDisabled {
-		if !canManageGoldenSuiteActiveItems(ctx, models.DB, suite.ArchProcessID, uc) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "仅所属模块/子系统负责人或管理员可执行黄金用例转正或停用操作"})
-			return
-		}
-	}
-
 	var updatedItems []models.GoldenSuiteItem
 	var newActiveCount, newDraftCount int
 	txErr := models.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -1948,10 +1953,13 @@ func BatchUpdateGoldenSuiteItemStatus(c *gin.Context) {
 		if err := tx.Where("suite_id = ? AND id IN ?", suite.ID, req.ItemIDs).Find(&items).Error; err != nil {
 			return err
 		}
-		if len(items) == 0 {
-			return errors.New("400 Bad Request: 未找到匹配的套件用例")
+		if len(items) != len(req.ItemIDs) {
+			return errors.New("400 Bad Request: 存在重复或不属于本套件的用例")
 		}
 
+		if !canManageGoldenSuiteActiveItems(ctx, tx, lockedSuite.ArchProcessID, uc) {
+			return errGoldenForbidden
+		}
 		for i := range items {
 			it := &items[i]
 			if targetStatus == models.GoldenItemStatusActive {

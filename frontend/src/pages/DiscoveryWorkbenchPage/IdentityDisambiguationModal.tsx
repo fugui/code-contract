@@ -29,7 +29,7 @@ export const IdentityDisambiguationModal: React.FC<IdentityDisambiguationModalPr
   const candidates = payload?.candidates ?? processGroup?.candidates ?? EMPTY_CANDIDATES;
 
   useEffect(() => {
-    setSelectedCandidateId(candidates[0]?.arch_process_id ?? 0);
+    setSelectedCandidateId(candidates.length === 1 ? candidates[0].arch_process_id : 0);
   }, [candidates, payload?.process_key, processGroup?.process_key]);
 
   if (!payload) {

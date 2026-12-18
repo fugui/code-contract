@@ -242,6 +242,13 @@ export function testDiscoveryWorkbench_ProcessTree_PureClient_LDC_LiveGraph_AndS
     );
 
   // 1. Tree mode + search auto-expand + PRIVATE badge + stale + PROC_ONLY + multi-PID + CLIENT_ONLY
+  const first: Agent = { ...privateAgent, status: 'ONLINE' };
+  const second: Agent = { ...first, id: '43', name: '另一个目标' };
+  const multiple = wrap(<DiscoveryWorkbenchPage initialAgents={[first, second]} />);
+  expect(multiple).toContain('请选择发现目标');
+  expect(multiple).not.toContain('discovery-agent-scope-badge');
+  const unique = wrap(<DiscoveryWorkbenchPage initialAgents={[privateAgent, second]} />);
+  expect(unique).toMatch(/<option value="43" selected=""/);
   const treeHtml = wrap(
     <DiscoveryWorkbenchPage
       initialAgents={[privateAgent]}

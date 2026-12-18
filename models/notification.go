@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	NotifCategorySharedRecording     = "SHARED_RECORDING"
 	NotifCategoryMRGateBlocked       = "MR_GATE_BLOCKED"
 	NotifCategoryMRGatePassed        = "MR_GATE_PASSED"
 	NotifCategoryBreakingAlert       = "BREAKING_CHANGE_ALERT"

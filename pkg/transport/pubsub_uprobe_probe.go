@@ -38,7 +38,7 @@ type PubsubCaptureController struct {
 	mu           sync.Mutex
 	cfg          PubsubCaptureConfig
 	mgr          *ebpf.PubsubManager
-	hookLinks    []io.Closer
+	hookLinks    map[uint32]io.Closer
 	whitelist    map[uint32]agentproto.EventTarget
 	sessionID    uint64
 	sink         FrameSink
@@ -211,7 +211,10 @@ func (c *PubsubCaptureController) StartTargets(ctx context.Context, sessionID ui
 				return fail(err)
 			}
 			if link != nil {
-				c.hookLinks = append(c.hookLinks, link)
+				if c.hookLinks == nil {
+					c.hookLinks = map[uint32]io.Closer{}
+				}
+				c.hookLinks[pid] = link
 			}
 			continue
 		}
@@ -313,6 +316,26 @@ func readProcComm(procRoot string, pid uint32) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// RemoveTarget 按会话及进程撤下发布者，丢弃该目标剩余在途帧。
+func (c *PubsubCaptureController) RemoveTarget(session, process uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if session != c.sessionID {
+		return
+	}
+	for pid, target := range c.whitelist {
+		if target.ProcessID != process {
+			continue
+		}
+		delete(c.whitelist, pid)
+		if lk := c.hookLinks[pid]; lk != nil {
+			_ = lk.Close()
+			delete(c.hookLinks, pid)
+		}
+		c.mgr.RemovePID(pid)
+	}
 }
 
 // StopCapture idempotently detaches pubsub uprobes.

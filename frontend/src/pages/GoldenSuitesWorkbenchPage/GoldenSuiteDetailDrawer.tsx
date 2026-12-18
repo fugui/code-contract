@@ -14,7 +14,10 @@ import {
   Copy,
   Zap,
 } from 'lucide-react';
-import { Drawer, Modal } from '@code/common';
+import { useModuleUser } from '../../context/ModuleUserContext';
+import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
+import { ModuleLink } from '../../components/ModuleLink';
+import { Drawer, Modal, useConfirm } from '@code/common';
 import type {
   Agent,
   CSGReplayStrategy,
@@ -43,6 +46,8 @@ export function filterSuiteItemsByStatus(
 }
 
 export interface SuiteDraftsBatchToolbarProps {
+  canManage: boolean;
+  canRun?: boolean;
   selectedCount: number;
   totalDraftCount: number;
   lastDraftTaskId: number | null;
@@ -56,6 +61,7 @@ export interface SuiteDraftsBatchToolbarProps {
 }
 
 export const SuiteDraftsBatchToolbar: React.FC<SuiteDraftsBatchToolbarProps> = ({
+  canManage, canRun = true,
   selectedCount,
   totalDraftCount,
   lastDraftTaskId,
@@ -102,13 +108,14 @@ export const SuiteDraftsBatchToolbar: React.FC<SuiteDraftsBatchToolbarProps> = (
         type="button"
         className="code-btn code-btn--secondary code-btn--sm"
         data-testid="btn-batch-execute-drafts"
-        disabled={running || updating || selectedCount === 0}
+        disabled={!canRun || running || updating || selectedCount === 0}
+        title={!canRun ? '只能试跑本人草稿' : undefined}
         onClick={onExecuteSelected}
       >
         <Play size={12} />
         {running ? '试跑中...' : '批量试跑草稿'}
       </button>
-      <button
+      {canManage && <><button
         type="button"
         className="code-btn code-btn--primary code-btn--sm"
         data-testid="btn-batch-promote-drafts"
@@ -126,7 +133,7 @@ export const SuiteDraftsBatchToolbar: React.FC<SuiteDraftsBatchToolbarProps> = (
         onClick={onDisableSelected}
       >
         批量停用
-      </button>
+      </button></>}
     </div>
   </div>
 );
@@ -171,6 +178,8 @@ export function organizeSuiteItemTree(items: GoldenSuiteItemSummary[]): SuiteIte
 }
 
 export interface SuiteItemTreeCardProps {
+  canEdit?: boolean;
+  onStatus?: (status: GoldenItemStatus) => void;
   item: GoldenSuiteItemSummary;
   depth: number;
   isEditingMask: boolean;
@@ -189,6 +198,7 @@ export const SuiteItemTreeCard: React.FC<SuiteItemTreeCardProps> = ({
   item,
   depth,
   isEditingMask,
+  canEdit = true, onStatus,
   selectable = false,
   selected = false,
   onToggleSelect,
@@ -290,6 +300,13 @@ export const SuiteItemTreeCard: React.FC<SuiteItemTreeCardProps> = ({
             <Copy size={12} />
             克隆并改参
           </button>
+          {onStatus && !isDraft && <>
+            {isDisabled
+              ? <button type="button" className="code-btn code-btn--secondary code-btn--sm" onClick={() => onStatus('ACTIVE')}>恢复生效</button>
+              : <button type="button" className="code-btn code-btn--secondary code-btn--sm" onClick={() => onStatus('DISABLED')}>停用</button>}
+            <button type="button" className="code-btn code-btn--secondary code-btn--sm" onClick={() => onStatus('DRAFT')}>退回草稿</button>
+          </>}
+          {canEdit && <>
           {isMutated && (
             <button
               type="button"
@@ -324,7 +341,7 @@ export const SuiteItemTreeCard: React.FC<SuiteItemTreeCardProps> = ({
             }}
           >
             <Trash2 size={13} />
-          </button>
+          </button></>}
         </div>
       </div>
 
@@ -442,6 +459,10 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
   onExecuteSuite,
 }) => {
   const toast = useToast();
+  const { user } = useModuleUser();
+  const reviewBaseline = useConfirm();
+  const isAdmin = user?.is_module_admin || user?.is_super_admin;
+  const [draftEndpoint, setDraftEndpoint] = useState('');
   const [suite, setSuite] = useState<GoldenSuite | null>(null);
   useRecent('suite', open && suite?.id === suiteId ? suite.id : null);
   const [items, setItems] = useState<GoldenSuiteItemSummary[]>([]);
@@ -475,6 +496,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
   } | null>(null);
 
   // ADR-39 Phase 3 (M69): 状态分签、草稿批量裂变、试跑与转正状态
+  const canManage = Boolean(suite?.can_manage_active_items);
   const [statusTab, setStatusTab] = useState<GoldenItemStatus>('ACTIVE');
   const [selectedDraftIds, setSelectedDraftIds] = useState<number[]>([]);
   const [generateTargetItem, setGenerateTargetItem] = useState<GoldenSuiteItemSummary | null>(null);
@@ -484,6 +506,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
 
   const [executeDraftsModalOpen, setExecuteDraftsModalOpen] = useState<boolean>(false);
   const [draftAgents, setDraftAgents] = useState<Agent[]>([]);
+  const [multiTargetAgents, setMultiTargetAgents] = useState<string[]>([]);
   const [draftAgentId, setDraftAgentId] = useState<string>('');
   const [draftCSGStrategy, setDraftCSGStrategy] = useState<CSGReplayStrategy>('PASSTHROUGH');
   const [runningDrafts, setRunningDrafts] = useState<boolean>(false);
@@ -491,12 +514,12 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
   const [lastDraftTaskId, setLastDraftTaskId] = useState<number | null>(null);
 
   const activeItems = useMemo(() => filterSuiteItemsByStatus(items, 'ACTIVE'), [items]);
-  const draftItems = useMemo(() => filterSuiteItemsByStatus(items, 'DRAFT'), [items]);
+  const draftItems = useMemo(() => filterSuiteItemsByStatus(items, 'DRAFT').filter(it => canManage || it.created_by === user?.id), [items, canManage, user?.id]);
   const disabledItems = useMemo(() => filterSuiteItemsByStatus(items, 'DISABLED'), [items]);
 
   const tabItems = useMemo(
-    () => filterSuiteItemsByStatus(items, statusTab),
-    [items, statusTab]
+    () => statusTab === 'DRAFT' ? draftItems : filterSuiteItemsByStatus(items, statusTab),
+    [items, statusTab, draftItems]
   );
   const organizedItems = useMemo(() => organizeSuiteItemTree(tabItems), [tabItems]);
 
@@ -507,6 +530,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
       const res = await fetchGoldenSuite(suiteId);
       setSuite(res.suite);
       setItems(res.items || []);
+      if (!res.suite.item_count && res.items.some(item => item.item_status === 'DRAFT')) setStatusTab('DRAFT');
       setEditName(res.suite.name);
       setEditVersion(res.suite.version);
       setEditStatus(res.suite.status);
@@ -535,7 +559,34 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
 
   if (!open) return null;
 
+  const reviewTeamChange = (label: string) => reviewBaseline({
+    title: label,
+    content: `套件「${suite?.name}」的生效用例或配置将立即改变，影响团队回归和对应 CI 门禁。退出最后一条生效用例后，默认 CI 将跳过此套件。`,
+    confirmText: '确认变更',
+  });
+  const updateStatus = async (ids: number[], target: GoldenItemStatus) => {
+    if (!suite || !canManage || !ids.length) return;
+    const label = { ACTIVE: '转为生效', DISABLED: '停用', DRAFT: '退回草稿' }[target];
+    if (!await reviewTeamChange(`${label} · ${ids.length} 条用例`)) return;
+    setUpdatingDraftStatus(true);
+    try {
+      const result = await mutationApi.batchUpdateGoldenSuiteItemStatus(suite.id, {
+        item_ids: ids, target_status: target,
+        ...(target === 'ACTIVE' && lastDraftTaskId ? { adopt_replay_task_id: lastDraftTaskId } : {}),
+      });
+      toast.success(`已更新 ${result.updated_count} 条用例`);
+      setSelectedDraftIds([]);
+      await loadDetail();
+      onSuiteUpdated?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '更新用例状态失败');
+    } finally {
+      setUpdatingDraftStatus(false);
+    }
+  };
+
   const handleSaveSuite = async () => {
+    if (!await reviewTeamChange('更新套件配置')) return;
     if (!suite) return;
     if (!editName.trim()) {
       toast.error('套件名称不能为空');
@@ -611,6 +662,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
 
   const handleSaveItemMask = async (itemId: number) => {
     if (!suite) return;
+    if (items.find(item => item.id === itemId)?.item_status !== 'DRAFT' && !await reviewTeamChange('更新基线掩码')) return;
     setSavingItem(true);
     try {
       await updateGoldenSuiteItem(suite.id, itemId, {
@@ -665,7 +717,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
           <button
             type="button"
             className="code-btn code-btn--primary code-btn--sm"
-            onClick={() => onExecuteSuite(suite)}
+            disabled={!suite.item_count} onClick={() => onExecuteSuite(suite)}
             style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
           >
             <Play size={14} />
@@ -743,7 +795,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                     </span>
                   </div>
 
-                  {!isEditingSuite ? (
+                  {!isAdmin ? null : !isEditingSuite ? (
                     <button
                       type="button"
                       className="code-btn code-btn--secondary code-btn--sm"
@@ -968,70 +1020,45 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                   </button>
                 </div>
 
+                {lastDraftTaskId && <ModuleLink to={`/replay?task_id=${lastDraftTaskId}`}>查看试跑差异与事件证据</ModuleLink>}
                 {statusTab === 'DRAFT' && draftItems.length > 0 && (
                   <SuiteDraftsBatchToolbar
+                    canManage={canManage}
+                    canRun={draftItems.every(it => !selectedDraftIds.includes(it.id) || it.created_by === user?.id)}
                     selectedCount={selectedDraftIds.length}
                     totalDraftCount={draftItems.length}
                     lastDraftTaskId={lastDraftTaskId}
                     running={runningDrafts}
                     updating={updatingDraftStatus}
-                    onSelectAll={() => setSelectedDraftIds(draftItems.map((it) => it.id))}
+                    onSelectAll={() => setSelectedDraftIds(draftItems.map(it => it.id))}
                     onClearSelection={() => setSelectedDraftIds([])}
                     onExecuteSelected={() => {
                       void (async () => {
                         try {
-                          const raw = await agentApi.listAgents();
+                          const [raw, targets] = await Promise.all([
+                            agentApi.listAgents(), agentApi.listReplayTargetProcesses(String(suite.arch_process_id)),
+                          ]);
                           const list = Array.isArray(raw) ? raw : raw.items ?? [];
-                          const online = list.filter((a) => a.status === 'ONLINE');
+                          const counts = new Map<string, number>();
+                          for (const target of targets) {
+                            const key = String(target.agent_id);
+                            counts.set(key, (counts.get(key) ?? 0) + 1);
+                          }
+                          const online = list.filter(a => a.status === 'ONLINE' && counts.has(String(a.id)));
+                          const idle = online.filter(a => !a.lease_type);
+                          setMultiTargetAgents([...counts].filter(([, n]) => n > 1).map(([id]) => id));
                           setDraftAgents(online);
-                          if (online.length > 0) setDraftAgentId(String(online[0].id));
+                          setDraftAgentId(idle.length === 1 ? String(idle[0].id) : '');
+                          setDraftEndpoint('');
                         } catch {
-                          setDraftAgents([]);
+                          toast.error('读取试跑目标失败，请重试');
+                          return;
                         }
                         setExecuteDraftsModalOpen(true);
                       })();
                     }}
-                    onPromoteSelected={() => {
-                      if (!suite) return;
-                      void (async () => {
-                        setUpdatingDraftStatus(true);
-                        try {
-                          const resp = await mutationApi.batchUpdateGoldenSuiteItemStatus(suite.id, {
-                            item_ids: selectedDraftIds,
-                            target_status: 'ACTIVE',
-                            ...(lastDraftTaskId ? { adopt_replay_task_id: lastDraftTaskId } : {}),
-                          });
-                          toast.success(`已转正 ${resp.updated_count} 条草稿为生效用例`);
-                          setSelectedDraftIds([]);
-                          await loadDetail();
-                          if (onSuiteUpdated) onSuiteUpdated();
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : '批量转正失败');
-                        } finally {
-                          setUpdatingDraftStatus(false);
-                        }
-                      })();
-                    }}
-                    onDisableSelected={() => {
-                      if (!suite) return;
-                      void (async () => {
-                        setUpdatingDraftStatus(true);
-                        try {
-                          const resp = await mutationApi.batchUpdateGoldenSuiteItemStatus(suite.id, {
-                            item_ids: selectedDraftIds,
-                            target_status: 'DISABLED',
-                          });
-                          toast.success(`已停用 ${resp.updated_count} 条草稿`);
-                          setSelectedDraftIds([]);
-                          await loadDetail();
-                          if (onSuiteUpdated) onSuiteUpdated();
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : '批量停用失败');
-                        } finally {
-                          setUpdatingDraftStatus(false);
-                        }
-                      })();
-                    }}
+                    onPromoteSelected={() => void updateStatus(selectedDraftIds, 'ACTIVE')}
+                    onDisableSelected={() => void updateStatus(selectedDraftIds, 'DISABLED')}
                   />
                 )}
 
@@ -1061,7 +1088,9 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                           item={item}
                           depth={depth}
                           isEditingMask={isEditingThis}
-                          selectable={statusTab === 'DRAFT' && isDraftItem}
+                          canEdit={canManage || (isDraftItem && item.created_by === user?.id)}
+                          onStatus={canManage ? status => void updateStatus([item.id], status) : undefined}
+                          selectable={isDraftItem && (canManage || item.created_by === user?.id)}
                           selected={selectedDraftIds.includes(item.id)}
                           onToggleSelect={() =>
                             setSelectedDraftIds((prev) =>
@@ -1295,11 +1324,11 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
           >
             <div className="code-p-md">
               <p>
-                确定要从套件中移除用例{' '}
+                确定要从套件「{suite?.name}」中移除用例{' '}
                 <strong>
                   #{deleteConfirmItem.order_no} [{deleteConfirmItem.name || deleteConfirmItem.operation}]
                 </strong>{' '}
-                吗？
+                吗？{deleteConfirmItem.item_status === 'ACTIVE' && '移除后立即影响团队回归和 CI 门禁。'}
               </p>
             </div>
           </Modal>
@@ -1411,13 +1440,13 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                   type="button"
                   className="code-btn code-btn--primary"
                   data-testid="btn-confirm-execute-drafts"
-                  disabled={runningDrafts || !draftAgentId}
+                  disabled={runningDrafts || !draftAgentId || (multiTargetAgents.includes(draftAgentId) && !draftEndpoint.trim())}
                   onClick={() => {
                     void (async () => {
                       setRunningDrafts(true);
                       try {
                         const res = await mutationApi.executeGoldenSuiteDrafts(suite.id, {
-                          env_agent_id: Number(draftAgentId),
+                          env_agent_id: Number(draftAgentId), csg_addr: draftEndpoint || undefined,
                           item_ids: selectedDraftIds,
                           csg_strategy: draftCSGStrategy,
                         });
@@ -1437,7 +1466,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                         }
                         setLastDraftTaskId(Number(settled.id));
                         setExecuteDraftsModalOpen(false);
-                        toast.success(`草稿批量试跑完成 (${settled.passed_requests}/${settled.total_requests} PASS)，可直接点击「批量转正为生效」`);
+                        toast.success(`草稿批量试跑完成 (${settled.passed_requests}/${settled.total_requests} PASS)，可查看本次差异`);
                       } catch (err) {
                         toast.error(err instanceof Error ? err.message : '发起草稿批量试跑失败');
                       } finally {
@@ -1457,7 +1486,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                 <select
                   className="code-select"
                   value={draftAgentId}
-                  onChange={(e) => setDraftAgentId(e.target.value)}
+                  onChange={(e) => { setDraftAgentId(e.target.value); setDraftEndpoint(''); }}
                 >
                   <option value="">-- 请选择 Agent --</option>
                   {draftAgents.map((a) => (
@@ -1467,6 +1496,9 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                   ))}
                 </select>
               </div>
+              <AgentEnvironmentSelect key={draftAgentId} agentId={draftAgentId} archProcessId={suite.arch_process_id}
+                value={draftEndpoint} onChange={setDraftEndpoint} />
+              <p>本次试跑仅供个人调试，不计入团队回归。{Array.from(new Set(draftItems.filter(it => selectedDraftIds.includes(it.id)).flatMap(it => it.event_injection_plans?.map(plan => plan.topic) ?? []))).join('、')}</p>
               <div>
                 <label className="code-field-label">CSG 仿真策略:</label>
                 <select

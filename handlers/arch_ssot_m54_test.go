@@ -333,7 +333,7 @@ func TestArchSSOT_ServiceClaim_AncestorChainOwnerRBAC(t *testing.T) {
 	r, _ := setupGoldenSuiteTestServer(t, db)
 
 	subOwner, subOwnerToken := createTestUser(t, db, "m54_sub_owner", "developer")
-	_, strangerToken := createTestUser(t, db, "m54_stranger", "developer")
+	stranger, strangerToken := createTestUser(t, db, "m54_stranger", "developer")
 
 	// 构造 product -> subsystem(Owner=subOwner) -> group(Owner=nil) -> module(Owner=nil)
 	prod := models.PlatformArchElement{
@@ -423,6 +423,13 @@ func TestArchSSOT_ServiceClaim_AncestorChainOwnerRBAC(t *testing.T) {
 		t.Fatalf("unrelated non-admin claim expected 403, got %d: %s", wForbidden.Code, wForbidden.Body.String())
 	}
 
+	// 基线维护范围包含相关开发者，服务认领仍排除仅有开发者身份的成员。
+	if err := db.Model(&mod).Update("related_developers", fmt.Sprintf("[%d]", stranger.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := doProdReq(r, http.MethodPost, "/api/arch/services/claim", strangerToken, prod.ID, claimPayload); w.Code != 403 {
+		t.Fatalf("开发者不能凭基线权限认领服务 %d %s", w.Code, w.Body.String())
+	}
 	// 2. 父级子系统负责人调用 POST /api/arch/services/claim -> 200 OK
 	wOK := doProdReq(r, http.MethodPost, "/api/arch/services/claim", subOwnerToken, prod.ID, claimPayload)
 	if wOK.Code != http.StatusOK {

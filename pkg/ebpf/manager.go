@@ -1243,10 +1243,13 @@ func (m *Manager) MonitoredProcs() map[uint64]*MonitoredProc {
 }
 
 // RemoveProcessMonitor 单独移除指定进程的监控
-func (m *Manager) RemoveProcessMonitor(processID uint64) (remaining int, err error) {
+func (m *Manager) RemoveProcessMonitor(sessionID, processID uint64) (remaining int, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.sessionID != sessionID || m.replayMode {
+		return len(m.monitoredProcs), fmt.Errorf("录制租约已变化")
+	}
 	proc, ok := m.monitoredProcs[processID]
 	if !ok {
 		return len(m.monitoredProcs), nil

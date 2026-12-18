@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import { Drawer, EmptyState, Modal, Pagination } from '@code/common';
+import { Drawer, EmptyState, Modal, Pagination, useConfirm } from '@code/common';
 import * as schemaApi from '../../api/schema';
 import { subscribeServerEvents } from '../../api/sse';
 import type {
@@ -88,6 +88,7 @@ export const MRGateWorkbenchPane: React.FC<MRGateWorkbenchPaneProps> = ({
 }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const toast = useToast();
+  const reviewRerun = useConfirm();
 
   // 1. 从 URL SearchParams 同步分页与筛选条件（保证前进/后退历史导航与通知深链直接可用）
   const rawPage = Number(searchParams.get('mr_page') || searchParams.get('page') || '1');
@@ -261,6 +262,7 @@ export const MRGateWorkbenchPane: React.FC<MRGateWorkbenchPaneProps> = ({
 
   const handleRerun = async (run: MRCheckRunDTO) => {
     if (!isAdmin) return;
+    if (!await reviewRerun({ title: `正式重跑 MR #${run.mr_iid}`, content: '结果可能回写 Git 评论和提交状态。只检查本地配置时，请使用只读预检。', confirmText: '正式重跑' })) return;
     setRerunningId(run.id);
     try {
       await schemaApi.rerunMRCheckRun(run.id);
@@ -332,6 +334,7 @@ export const MRGateWorkbenchPane: React.FC<MRGateWorkbenchPaneProps> = ({
 
   return (
     <div className="pdoc-card pmrg-workbench" data-testid="mr-gate-workbench">
+      <p className="code-text-sm">在仓库配置中使用 Dry-Run 做本地只读预检，不回写 Git。管理员正式重跑可能回写 MR 评论和提交状态。</p>
       {/* 头部标题与跨页入口 */}
       <div className="pdoc-card__header pmrg-header">
         <div>
@@ -604,7 +607,7 @@ export const MRGateWorkbenchPane: React.FC<MRGateWorkbenchPaneProps> = ({
                             onClick={() => void handleRerun(run)}
                           >
                             <RefreshCw size={13} className={rerunningId === run.id ? 'pgit-spin' : ''} />
-                            <span>重跑</span>
+                            <span>正式重跑</span>
                           </button>
                         )}
 

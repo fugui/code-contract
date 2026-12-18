@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Modal } from '@code/common';
 import { ModuleLink } from '../../components/ModuleLink';
@@ -44,6 +44,12 @@ export interface DiscoveryWorkbenchPageProps {
   initialDisambiguation?: EnrollValidationErrorPayload | null;
 }
 
+function defaultDiscoveryAgent(agents: Agent[]) {
+  const online = agents.filter(agent => agent.status === 'ONLINE');
+  if (online.length === 1) return String(online[0].id);
+  return agents.length === 1 ? String(agents[0].id) : '';
+}
+
 export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
   initialAgents,
   initialLiveData = null,
@@ -67,8 +73,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
     const qAgent = searchParams.get('agent_id');
     if (qAgent) return qAgent;
     if (initialLiveData?.agent_id) return String(initialLiveData.agent_id);
-    if (initialAgents && initialAgents.length > 0) return String(initialAgents[0].id);
-    return '';
+    return defaultDiscoveryAgent(initialAgents ?? []);
   });
   const [selectedCsgAddr, setSelectedCsgAddr] = useState<string>(
     () => searchParams.get('csg_addr') ?? initialLiveData?.csg_addr ?? ''
@@ -85,7 +90,11 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
     () => initialSearch ?? searchParams.get('search') ?? ''
   );
 
-  const [liveData, setLiveData] = useState<DiscoveryLiveRespDTO | null>(initialLiveData);
+  const [discovery, setLiveData] = useState<DiscoveryLiveRespDTO | null>(initialLiveData);
+  const needsEndpoint = !selectedCsgAddr && (discovery?.csg_endpoints?.length ?? 0) > 1;
+  const liveData = needsEndpoint || (selectedCsgAddr && discovery?.csg_addr && selectedCsgAddr !== discovery.csg_addr) ? null : discovery;
+  const requestNo = useRef(0);
+  const lastRequest = useRef('');
   const [loadingLive, setLoadingLive] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [quickRecording, setQuickRecording] = useState(false);
@@ -234,9 +243,12 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
         if (!active) return;
         const list = res.items ?? [];
         setAgents(list);
-        if (!selectedAgentId && list.length > 0) {
-          const firstId = String(list[0].id);
-          setSelectedAgentId(firstId);
+        if (!list.some(a => String(a.id) === selectedAgentId)) {
+          setSelectedAgentId(defaultDiscoveryAgent(list));
+          if (selectedAgentId) {
+            setSelectedCsgAddr('');
+            setLiveData(null);
+          }
         }
       } catch (err) {
         if (active) {
@@ -256,6 +268,8 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
   const loadLive = useCallback(
     async (agentId: string, csgAddr: string, refresh: boolean) => {
       if (!agentId) return;
+      const seq = ++requestNo.current;
+      lastRequest.current = JSON.stringify([agentId, csgAddr]);
       setLoadingLive(true);
       setErrorMsg('');
       try {
@@ -264,14 +278,17 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
           csg_addr: csgAddr || undefined,
           refresh,
         });
+        if (seq !== requestNo.current) return;
         setLiveData(resp);
-        if (resp.csg_addr && !csgAddr) {
+        if (resp.csg_addr && !csgAddr && (resp.csg_endpoints?.length ?? 0) <= 1) {
+          lastRequest.current = JSON.stringify([agentId, resp.csg_addr]);
           setSelectedCsgAddr(resp.csg_addr);
         }
       } catch (err) {
+        if (seq !== requestNo.current) return;
         setErrorMsg(err instanceof Error ? err.message : '加载现网发现实况失败');
       } finally {
-        setLoadingLive(false);
+        if (seq === requestNo.current) setLoadingLive(false);
       }
     },
     []
@@ -279,12 +296,13 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
 
   const forceRefreshParam = searchParams.get('refresh') === '1';
   useEffect(() => {
-    if (initialLiveData !== null || !selectedAgentId) return;
+    if (initialLiveData !== null || !selectedAgentId || !agents.some(a => String(a.id) === selectedAgentId)) return;
+    if (!forceRefreshParam && lastRequest.current === JSON.stringify([selectedAgentId, selectedCsgAddr])) return;
     void loadLive(selectedAgentId, selectedCsgAddr, forceRefreshParam);
     if (forceRefreshParam) {
       syncQuery({ refresh: null });
     }
-  }, [initialLiveData, selectedAgentId, selectedCsgAddr, forceRefreshParam, loadLive, syncQuery]);
+  }, [initialLiveData, agents, selectedAgentId, selectedCsgAddr, forceRefreshParam, loadLive, syncQuery]);
 
   const loadSnapshots = useCallback(
     async (agentId: string, page: number, pageSize: number) => {
@@ -481,6 +499,7 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
         agents={agents}
         selectedAgentId={selectedAgentId}
         onSelectAgent={(nextId) => {
+          requestNo.current++;
           setSelectedAgentId(nextId);
           setSelectedCsgAddr('');
           setLiveData(null);
@@ -490,11 +509,13 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
         }}
         selectedCsgAddr={selectedCsgAddr}
         onSelectCsgAddr={(addr) => {
+          requestNo.current++;
           setSelectedCsgAddr(addr);
+          setSelectedKeys(new Set());
+          setEnrollOverrides({});
           syncQuery({ csg_addr: addr });
-          void loadLive(selectedAgentId, addr, false);
         }}
-        liveData={liveData}
+        liveData={discovery}
         loading={loadingLive}
         errorMsg={errorMsg}
         viewMode={viewMode}
@@ -557,6 +578,8 @@ export const DiscoveryWorkbenchPage: React.FC<DiscoveryWorkbenchPageProps> = ({
             </div>
           </div>
         </div>
+      ) : needsEndpoint ? (
+        <p>检测到多个 CSG 端点，请先选择要观测的运行环境。</p>
       ) : viewMode === 'tree' ? (
         <>
           {scopeTab === 'local' && (

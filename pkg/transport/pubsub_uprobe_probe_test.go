@@ -218,3 +218,23 @@ func TestEventTargetsIsolatePIDTopicAndBinding(t *testing.T) {
 		t.Fatalf("清空失败 %v", err)
 	}
 }
+
+func TestRemoveSinglePublisherPreservesOtherProbes(t *testing.T) {
+	links := map[uint32]*fakeCloser{}
+	ctrl := transport.NewPubsubCaptureController(transport.PubsubCaptureConfig{AttachHook: func(pid uint32, _ []string) (io.Closer, error) { links[pid] = &fakeCloser{}; return links[pid], nil }})
+	if err := ctrl.StartTargets(context.Background(), 7, []agentproto.EventTarget{{ProcessID: 1, PIDs: []uint32{11}, Topics: []string{"a"}}, {ProcessID: 2, PIDs: []uint32{12}, Topics: []string{"b"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.RemoveTarget(8, 1)
+	if ctrl.ActiveLinkCount() != 2 {
+		t.Fatal("跨会话误移除")
+	}
+	ctrl.RemoveTarget(7, 1)
+	ctrl.RemoveTarget(7, 1)
+	if ctrl.ActiveLinkCount() != 1 || links[11].closed.Load() != 1 || links[12].closed.Load() != 0 {
+		t.Fatal("未按目标移除")
+	}
+	if err := ctrl.Purge(); err != nil || links[12].closed.Load() != 1 {
+		t.Fatal("未清理剩余目标")
+	}
+}

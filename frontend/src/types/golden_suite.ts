@@ -78,6 +78,7 @@ export interface GoldenSuiteItemSummary {
 }
 
 export interface GoldenSuite {
+  can_manage_active_items?: boolean;
   id: number;
   code: string;
   name: string;
@@ -99,6 +100,7 @@ export interface GoldenSuite {
 }
 
 export interface CurateGoldenSuitePayload {
+  item_status?: 'ACTIVE' | 'DRAFT';
   suite_id?: number;
   new_suite?: {
     code: string;
@@ -118,6 +120,8 @@ export interface CurateGoldenSuitePayload {
 }
 
 export interface CurateGoldenSuiteResponse {
+  draft_count?: number;
+  item_status?: 'ACTIVE' | 'DRAFT';
   suite: GoldenSuite;
   added_items: number;
 }
@@ -128,6 +132,7 @@ export interface GoldenSuiteDetailResponse {
 }
 
 export interface GoldenSuiteListResponse {
+  can_manage_active_items?: boolean;
   items: GoldenSuite[];
   total: number;
   page: number;

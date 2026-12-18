@@ -1,4 +1,4 @@
-import { apiRequest } from './client';
+import { apiRequest, apiRequestWithErrorPayload, ApiRequestError } from './client';
 import type {
   RecordingSession,
   ConsistencyReportDTO,
@@ -96,15 +96,41 @@ export async function startRecordingSession(data: {
   });
 }
 
-export async function stopRecordingSession(id: string) {
-  return apiRequest<RecordingSession>(`/recording-sessions/${id}/stop`, {
+interface RecordingImpact {
+  owner: string;
+  session_id: number;
+  name: string;
+  duration_seconds: number;
+  processes: string[];
+  ends_session: boolean;
+}
+
+export async function changeRecording(
+  sessionId: string, processId: string | undefined,
+  review: (impact: RecordingImpact) => Promise<boolean>
+) {
+  const submit = (approved: boolean) => processId
+    ? removeProcessFromSession(sessionId, processId, approved)
+    : stopRecordingSession(sessionId, approved);
+  try {
+    return await submit(false);
+  } catch (err) {
+    if (!(err instanceof ApiRequestError) || err.status !== 409) throw err;
+    const data = err.data as { code?: string; impact?: RecordingImpact };
+    if (data?.code !== 'SHARED_RECORDING_CONFIRM_REQUIRED' || !data.impact) throw err;
+    if (await review(data.impact)) return submit(true);
+  }
+}
+
+export async function stopRecordingSession(id: string, approved = false) {
+  return apiRequestWithErrorPayload<RecordingSession>(`/recording-sessions/${id}/stop${approved ? "?confirm_shared=true" : ""}`, {
     method: 'POST',
   });
 }
 
-export async function removeProcessFromSession(sessionId: string, processId: string) {
-  return apiRequest<{ message: string; session: RecordingSession }>(
-    `/recording-sessions/${sessionId}/processes/${processId}`,
+export async function removeProcessFromSession(sessionId: string, processId: string, approved = false) {
+  return apiRequestWithErrorPayload<{ message: string; session: RecordingSession }>(
+    `/recording-sessions/${sessionId}/processes/${processId}${approved ? "?confirm_shared=true" : ""}`,
     {
       method: 'DELETE',
     }

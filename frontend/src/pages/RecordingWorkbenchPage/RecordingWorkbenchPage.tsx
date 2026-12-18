@@ -1,3 +1,4 @@
+import { useConfirm } from '@code/common';
 import { useRecent } from '../../hooks/useRecent';
 import { ModuleLink } from '../../components/ModuleLink';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -155,11 +156,17 @@ export const RecordingWorkbenchPage: React.FC = () => {
     }
   }, [urlAutoStart, loadMeta]);
 
-  const handleStopSession = async (sessionId: string) => {
+  const reviewChange = useConfirm();
+  const handleStopSession = async (sessionId: string, processId?: string) => {
     setStopping(true);
     try {
-      await recordingApi.stopRecordingSession(sessionId);
-      toast.success('协同录制已停止，正在排空聚合并释放排他租约');
+      const changed = await recordingApi.changeRecording(sessionId, processId, async impact => reviewChange({
+        title: impact.ends_session ? '停止他人的共享录制' : '移除共享录制中的进程',
+        content: `${impact.owner} 发起的「${impact.name}」任务 #${impact.session_id} 已运行 ${Math.floor(impact.duration_seconds / 60)} 分 ${impact.duration_seconds % 60} 秒。受影响进程为 ${impact.processes.join('、') || '全部目标'}。${impact.ends_session ? '本次操作会结束整个批次。' : '其余进程继续录制。'}发起人将收到站内通知。`,
+        confirmText: impact.ends_session ? '停止录制' : '移除进程',
+      }));
+      if (!changed) return;
+      toast.success(processId ? '已移除进程监控' : '录制已停止');
       void loadSessions();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '停止录制失败');
@@ -248,6 +255,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
       {!loading && <ActiveRecordingBanner
         session={activeSession}
         onStop={handleStopSession}
+        onRemove={handleStopSession}
         stopping={stopping}
       />}
 

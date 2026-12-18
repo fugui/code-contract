@@ -342,9 +342,156 @@ func TestDraftIsolation_SixCheckpoints_ZeroPollution(t *testing.T) {
 	gateReq.Header.Set("Content-Type", "application/json")
 	wGate := httptest.NewRecorder()
 	r.ServeHTTP(wGate, gateReq)
-	if wGate.Code != http.StatusBadRequest {
+	if wGate.Code != http.StatusBadRequest || !strings.Contains(wGate.Body.String(), "SUITE_EMPTY") {
 		t.Fatalf("Checkpoint 3: expected EvaluateGate on DRAFT-only suite to return 400 Bad Request, got %d body=%s", wGate.Code, wGate.Body.String())
 	}
+
+	var explicit models.CIGateRun
+	if db.Last(&explicit).Error != nil || explicit.RejectCode != "SUITE_EMPTY" {
+		t.Fatal("空套件拒绝原因未记录")
+	}
+	checkDefault := func(id uint64) {
+		t.Helper()
+		mu.Lock()
+		dispatchedItemIDs = nil
+		mu.Unlock()
+		w := doAuthedJSONReq(r, "POST", "/api/gates/evaluate", adminToken, prod.ID, map[string]any{"target_arch_process_id": ap.ID, "env_agent_id": agent.ID})
+		if id == 0 {
+			if w.Code != 404 || !strings.Contains(w.Body.String(), "SUITE_NOT_FOUND") {
+				t.Fatalf("无候选 %d %s", w.Code, w.Body.String())
+			}
+			return
+		}
+		var run models.CIGateRun
+		if db.Last(&run).Error != nil || run.GoldenSuiteID == nil || *run.GoldenSuiteID != id || w.Code != 200 {
+			t.Fatalf("应选择 #%d 得到 %d %s", id, w.Code, w.Body.String())
+		}
+	}
+	checkDefault(suite1.ID)
+	member, token := createTestUser(t, db, "member_draft", "user")
+	dev, devToken := createTestUser(t, db, "dev_draft", "user")
+	if err := db.Model(&mod).Update("related_developers", datatypes.JSON(fmt.Sprintf("[%d]", dev.ID))).Error; err != nil {
+		t.Fatal(err)
+	}
+	var proc models.Process
+	if err := db.Where("agent_id=?", agent.ID).First(&proc).Error; err != nil {
+		t.Fatal(err)
+	}
+	ses := models.RecordingSession{ProductID: prod.ID, OwnerID: member.ID, Scope: "SHARED", Status: "COMPLETED", Name: "共享", SessionNo: "fresh"}
+	if err := db.Create(&ses).Error; err != nil {
+		t.Fatal(err)
+	}
+	rec := models.RpcRecord{ProductID: prod.ID, SessionID: ses.ID, CreatedAt: time.Now(), AgentID: agent.ID, ProcessID: proc.ID, SeqNo: 1, Direction: "INGRESS", ServiceName: activeItem.ServiceName, Operation: activeItem.Operation, IsReplayable: true, RawReqPacket: activeReqFrame, RawRspPacket: activeRspFrame}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	call := func(who, method, path string, body any, code int) string {
+		t.Helper()
+		w := doAuthedJSONReq(r, method, "/api/golden-suites"+path, who, prod.ID, body)
+		if w.Code != code {
+			t.Fatalf("%s %s 期望 %d 得到 %d %s", method, path, code, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	spoof := doAuthedJSONReq(r, "POST", "/api/replay-tasks", token, prod.ID, map[string]any{"name": "来源校验", "session_id": ses.ID, "source_process_id": proc.ID, "target_process_id": proc.ID, "selected_record_ids": []uint64{rec.ID}, "trigger_source": "ci_gate"})
+	if spoof.Code != 400 || !strings.Contains(spoof.Body.String(), "CI_GATE") {
+		t.Fatalf("自报 CI 应拒绝 %d %s", spoof.Code, spoof.Body.String())
+	}
+	curate := map[string]any{"session_id": ses.ID, "record_ids": []uint64{rec.ID}, "new_suite": map[string]any{"code": "B", "name": "个人用例", "arch_process_id": ap.ID}, "item_status": "ACTIVE"}
+	call(token, "POST", "/curate", curate, 403)
+	curate["item_status"] = "BAD"
+	call(token, "POST", "/curate", curate, 400)
+	delete(curate, "item_status")
+	if !strings.Contains(call(token, "POST", "/curate", curate, 201), `"item_status":"DRAFT"`) {
+		t.Fatal("未默认保存个人草稿")
+	}
+	var b models.GoldenSuite
+	if db.Where("code=?", "B").First(&b).Error != nil || b.ItemCount != 0 {
+		t.Fatal("草稿干扰生效计数")
+	}
+	checkDefault(suite1.ID)
+	base := fmt.Sprintf("/%d", b.ID)
+	delete(curate, "new_suite")
+	curate["suite_id"] = b.ID
+	call(token, "POST", "/curate", curate, 201)
+	var items []models.GoldenSuiteItem
+	if db.Where("suite_id=?", b.ID).Order("id").Find(&items).Error != nil || len(items) != 2 {
+		t.Fatal("追加失败")
+	}
+	_, visitor := createTestUser(t, db, "draft_visitor", "user")
+	for _, check := range []struct {
+		user  string
+		count int
+	}{{visitor, 0}, {token, 2}, {devToken, 2}} {
+		detail := call(check.user, "GET", base, nil, 200)
+		var parsed struct {
+			Count int                             `json:"draft_item_count"`
+			Items []models.GoldenSuiteItemSummary `json:"items"`
+		}
+		if json.Unmarshal([]byte(detail), &parsed) != nil || parsed.Count != check.count || len(parsed.Items) != check.count {
+			t.Fatalf("草稿可见性错误，期望 %d 条 %s", check.count, detail)
+		}
+		var list struct {
+			Items []struct {
+				ID    uint64 `json:"id"`
+				Count int    `json:"draft_item_count"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(call(check.user, "GET", "", nil, 200)), &list); err != nil || len(list.Items) == 0 || list.Items[0].ID != b.ID || list.Items[0].Count != check.count {
+			t.Fatalf("草稿计数不符 %v %+v", err, list)
+		}
+	}
+	entry := fmt.Sprintf("%s/items/%d", base, items[0].ID)
+	call(visitor, "DELETE", entry, nil, 403)
+	rename := map[string]any{"name": "编辑"}
+	call(token, "PUT", entry, rename, 200)
+	debug := map[string]any{"env_agent_id": agent.ID, "item_ids": []uint64{items[0].ID}}
+	call(devToken, "POST", base+"/execute-drafts", debug, 403)
+	mu.Lock()
+	dispatchedItemIDs = nil
+	mu.Unlock()
+	call(token, "POST", base+"/execute-drafts", debug, 201)
+	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var a models.Agent
+		if db.First(&a, agent.ID).Error == nil && a.LeaseType == "" {
+			break
+		}
+	}
+	var trial models.ReplayTask
+	if db.Where("golden_suite_id=?", b.ID).Last(&trial).Error != nil || trial.TriggerSource != "SINGLE_DEBUG" || trial.ResultStatus != "PASS" {
+		t.Fatalf("草稿试跑 %s %s", trial.TriggerSource, trial.ResultStatus)
+	}
+	checkDefault(suite1.ID)
+	call(token, "DELETE", fmt.Sprintf("%s/items/%d", base, items[1].ID), nil, 200)
+	checkDefault(suite1.ID)
+	batch := func(who, status string, code int, ids ...uint64) {
+		t.Helper()
+		call(who, "PATCH", base+"/items/batch-status", map[string]any{"item_ids": ids, "target_status": status}, code)
+	}
+	batch(token, "ACTIVE", 403, items[0].ID)
+	batch(devToken, "ACTIVE", 400, items[0].ID, activeItem.ID)
+	batch(devToken, "ACTIVE", 200, items[0].ID)
+	checkDefault(b.ID)
+	call(token, "PUT", entry, rename, 403)
+	call(token, "DELETE", entry, nil, 403)
+	batch(token, "DRAFT", 403, items[0].ID)
+	batch(token, "DISABLED", 403, items[0].ID)
+	call(devToken, "PUT", entry, rename, 200)
+	batch(devToken, "DRAFT", 200, items[0].ID)
+	checkDefault(suite1.ID)
+	curate["item_status"] = "ACTIVE"
+	call(devToken, "POST", "/curate", curate, 201)
+	checkDefault(b.ID)
+	var last models.GoldenSuiteItem
+	if err := db.Where("suite_id=?", b.ID).Last(&last).Error; err != nil {
+		t.Fatal(err)
+	}
+	call(devToken, "DELETE", fmt.Sprintf("%s/items/%d", base, last.ID), nil, 200)
+	checkDefault(suite1.ID)
+	if err := db.Model(&activeItem).Update("item_status", "DISABLED").Error; err != nil {
+		t.Fatal(err)
+	}
+	checkDefault(0)
 }
 
 func TestMutationDraftsAPI_Generate_ExecuteSingleDebug_AndBatchStatusRBAC(t *testing.T) {

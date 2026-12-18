@@ -57,6 +57,8 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
   const [suggestedEventPlans, setSuggestedEventPlans] = useState<EventInjectionPlan[]>([]);
   const [includeEventSnapshots, setIncludeEventSnapshots] = useState<boolean>(true);
 
+  const [canManage, setCanManage] = useState(false);
+  const [saveActive, setSaveActive] = useState(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   // 识别当前记录归属的标准架构进程
@@ -64,14 +66,19 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
   const currentArchProcess = archProcesses.find(
     (ap) => currentProcess?.arch_process_id != null && String(ap.id) === String(currentProcess.arch_process_id)
   );
-  const archProcessId = currentArchProcess?.id || currentProcess?.arch_process_id;
+  const archProcessId = currentArchProcess?.id || currentProcess?.arch_process_id || Number(record?.arch_process_id);
 
   // 打开抽屉时初始化
   useEffect(() => {
     if (!open || !record) return;
 
+    let current = true;
+    setCanManage(false);
+    setSaveActive(false);
+    setSelectedSuiteId(undefined);
+    setExistingSuites([]);
     if (currentArchProcess) {
-      setNewCode(`GS_${currentArchProcess.code.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}_CORE`);
+      setNewCode(`GS_${currentArchProcess.code.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}_${Date.now()}`);
       setNewName(`${currentArchProcess.name} 黄金契约套件`);
     } else {
       setNewCode(`GS_SUITE_${Date.now()}`);
@@ -82,18 +89,22 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
     if (archProcessId) {
       fetchGoldenSuites({ arch_process_id: Number(archProcessId), page_size: 100 })
         .then((res) => {
+          if (!current) return;
+          setCanManage(Boolean(res.can_manage_active_items));
+          setSaveActive(Boolean(res.can_manage_active_items));
           setExistingSuites(res.items);
           if (res.items.length > 0) {
-            setSelectedSuiteId(res.items[0].id);
+            setSelectedSuiteId(res.items.length === 1 ? res.items[0].id : undefined);
             setCurateMode('EXISTING');
           } else {
             setCurateMode('NEW');
           }
         })
         .catch(() => {
-          setCurateMode('NEW');
+          if (current) setCurateMode('NEW');
         });
     }
+    return () => { current = false; };
   }, [open, record, currentArchProcess, archProcessId]);
 
   const targetRecordIds: number[] = record ? [Number(record.id)] : [];
@@ -190,7 +201,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
             ? {
                 code: newCode.trim(),
                 name: newName.trim(),
-                arch_process_id: archProcessId as number,
+                arch_process_id: Number(archProcessId),
                 version: newVersion.trim() || 'v1.0.0',
                 extra_ignore_paths: extraIgnorePaths,
                 description: newDescription.trim(),
@@ -205,9 +216,9 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
           : {}),
       };
 
-      const res = await curateGoldenSuite(payload);
+      const res = await curateGoldenSuite({ ...payload, item_status: saveActive ? 'ACTIVE' : 'DRAFT' });
       toast.success(
-        `🌟 成功沉淀 ${res.added_items} 笔黄金契约用例至套件 [${res.suite.name}]！`
+        `${res.suite.name} 已保存 ${res.added_items} 条用例，其中 ${res.draft_count ?? 0} 条为个人草稿`
       );
       if (onSuccess) {
         onSuccess(res.suite);
@@ -256,7 +267,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
             data-testid="btn-confirm-curate"
           >
             <Sparkles size={15} />
-            {submitting ? '正在固化快照...' : '确认沉淀为黄金契约'}
+            {submitting ? '正在固化快照...' : saveActive ? '确认加入团队基线' : '保存个人草稿'}
           </button>
         </>
       }
@@ -408,6 +419,13 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
           </div>
 
           {/* 新建套件表单 */}
+          <div className="code-mt-md">
+            {canManage && <label><input type="checkbox" checked={saveActive}
+              onChange={e => setSaveActive(e.target.checked)} /> 加入团队生效基线</label>}
+            <p>{saveActive
+              ? `将更新套件「${curateMode === 'NEW' ? newName : existingSuites.find(s => s.id === selectedSuiteId)?.name ?? '请选择套件'}」的回归和 CI 门禁。缺计划例外仅存为草稿。`
+              : '保存为个人草稿，可撤销和试跑，不参与团队回归或 CI。'}</p>
+          </div>
           {curateMode === 'NEW' && (
             <div
               style={{
@@ -523,7 +541,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
           {curateMode === 'EXISTING' && (
             <div style={{ marginBottom: '16px' }}>
               <select
-                value={selectedSuiteId}
+                value={selectedSuiteId ?? ''}
                 onChange={(e) => setSelectedSuiteId(Number(e.target.value))}
                 style={{
                   width: '100%',
@@ -534,6 +552,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
                 }}
                 data-testid="select-existing-suite"
               >
+                <option value="">请选择套件</option>
                 {existingSuites.map((s) => (
                   <option key={s.id} value={s.id}>
                     [{s.code}] {s.name} ({s.version}, {s.item_count} 用例)

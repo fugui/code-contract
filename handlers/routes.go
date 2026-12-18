@@ -401,8 +401,8 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/proto-operations/schema-tree/by-method", GetOperationSchemaTreeByMethod)
 			prod.POST("/mutation-workbench/preview", PreviewMutationWorkbench)
 			prodAdmin.PUT("/golden-suites/:id", UpdateGoldenSuite)
-			prodAdmin.PUT("/golden-suites/:id/items/:itemId", UpdateGoldenSuiteItem)
-			prodAdmin.DELETE("/golden-suites/:id/items/:itemId", DeleteGoldenSuiteItem)
+			prod.PUT("/golden-suites/:id/items/:itemId", UpdateGoldenSuiteItem)
+			prod.DELETE("/golden-suites/:id/items/:itemId", DeleteGoldenSuiteItem)
 			prodAdmin.DELETE("/golden-suites/:id", DeleteGoldenSuite)
 			prod.POST("/golden-suites/:id/execute", ExecuteGoldenSuite)
 

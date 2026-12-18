@@ -106,7 +106,7 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
     expect(html).toContain('自动生成名称');
   });
 
-  it('TC-REC-DRAWER-02: 宿主 Agent 优先自动默认选中首个在线且空闲 Agent', () => {
+  it('TC-REC-DRAWER-02: 宿主 Agent 自动选中唯一在线且空闲的 Agent', () => {
     const html = renderToString(
       <RecordingStartContent
         onClose={vi.fn()}
@@ -379,14 +379,15 @@ describe('RecordingStartDrawer TDD Test Suite', () => {
     expect(normalizeId(null)).toBe('');
     expect(normalizeId(undefined)).toBe('');
 
-    // 2. 默认选中首个在线空闲 Agent，返回字符串 "1"
-    expect(resolveSelectedAgentId(numericAgents)).toBe('1');
+    // 2. 多个在线空闲 Agent 时等待选择
+    expect(resolveSelectedAgentId(numericAgents)).toBe('');
+    expect(resolveSelectedAgentId(numericAgents, '', '2')).toBe('2');
 
     // 3. 用户从 <select> 选中第二个 Agent（DOM e.target.value 恒为 string "2"）时，必须保持 "2" 而非因 2 === "2" 失配跳回 "1"
     expect(resolveSelectedAgentId(numericAgents, '2')).toBe('2');
 
-    // 4. 仅当已选 Agent 不再存在于列表中时才回退到 "1"
-    expect(resolveSelectedAgentId(numericAgents, '999')).toBe('1');
+    // 4. 仅当已选 Agent 不再存在于列表中时才重新选择
+    expect(resolveSelectedAgentId(numericAgents, '999')).toBe('');
 
     // 5. computeSmartDefaultSelection 对数值 ID 进程返回字符串 ID 数组
     expect(computeSmartDefaultSelection([numericProcesses[1]])).toEqual(['201']);

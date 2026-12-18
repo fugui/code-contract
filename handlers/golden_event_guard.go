@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	commonAuth "code-common/backend/auth"
 	"code-contract/internal/server/diff"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
@@ -11,6 +12,14 @@ import (
 )
 
 func eventReject(c *gin.Context, err error) {
+	if errors.Is(err, errGoldenChanged) {
+		c.JSON(409, gin.H{"error": err.Error()})
+		return
+	}
+	if errors.Is(err, errGoldenForbidden) {
+		c.JSON(403, gin.H{"error": err.Error()})
+		return
+	}
 	var e *diff.EventInjectionValidationError
 	if errors.As(err, &e) {
 		c.JSON(e.HTTPStatus, e)
@@ -64,10 +73,51 @@ func validateActiveEvents(tx *gorm.DB, suiteID uint64) error {
 	return err
 }
 
-func changeGoldenItem(tx *gorm.DB, item *models.GoldenSuiteItem, remove bool) error {
+var errGoldenChanged = errors.New("409 用例状态已变化，请刷新套件后重试")
+var errGoldenForbidden = errors.New("403 无权修改他人草稿或团队基线")
+
+func newGoldenItemStatus(c *gin.Context, raw string, canManage, allowDisabled bool) (string, bool) {
+	fallback := models.GoldenItemStatusDraft
+	if canManage {
+		fallback = models.GoldenItemStatusActive
+	}
+	status, err := normalizeMutatedItemStatus(raw, fallback)
+	if err != nil || !allowDisabled && status == models.GoldenItemStatusDisabled {
+		c.JSON(400, gin.H{"error": "无效用例状态"})
+		return "", false
+	}
+	if status != models.GoldenItemStatusDraft && !canManage {
+		c.JSON(403, gin.H{"error": "没有团队基线维护权限，请保存为个人草稿"})
+		return "", false
+	}
+	return status, true
+}
+
+// 与转正、停用共用套件行锁，防止旧草稿请求覆盖已生效条目。
+func checkGoldenEdit(tx *gorm.DB, uc *commonAuth.UserContext, item *models.GoldenSuiteItem, previous, target string) error {
+	var suite models.GoldenSuite
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&suite, item.SuiteID).Error; err != nil {
+		return err
+	}
+	var current models.GoldenSuiteItem
+	if err := tx.Select("id,created_by,item_status").Where("id=? AND suite_id=?", item.ID, suite.ID).First(&current).Error; err != nil {
+		return err
+	}
+	if current.ItemStatus != previous {
+		return errGoldenChanged
+	}
+	if uc != nil && current.CreatedBy == uc.UserID && current.ItemStatus == models.GoldenItemStatusDraft && target == models.GoldenItemStatusDraft {
+		return nil
+	}
+	if !canManageGoldenSuiteActiveItems(tx.Statement.Context, tx, suite.ArchProcessID, uc) {
+		return errGoldenForbidden
+	}
+	return nil
+}
+
+func changeGoldenItem(tx *gorm.DB, uc *commonAuth.UserContext, item *models.GoldenSuiteItem, remove bool) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
-		var suite models.GoldenSuite
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&suite, item.SuiteID).Error; err != nil {
+		if err := checkGoldenEdit(tx, uc, item, item.ItemStatus, item.ItemStatus); err != nil {
 			return err
 		}
 		q := tx.Model(&models.GoldenSuiteItem{}).Where("id=? AND suite_id=?", item.ID, item.SuiteID)
@@ -77,6 +127,9 @@ func changeGoldenItem(tx *gorm.DB, item *models.GoldenSuiteItem, remove bool) er
 			}
 		} else if err := q.Select("name", "order_no", "mask_rules_json", "updated_at").Updates(item).Error; err != nil {
 			return err
+		}
+		if item.ItemStatus == models.GoldenItemStatusDraft {
+			return nil
 		}
 		_, err := refreshSuiteActiveItemCountTx(tx, item.SuiteID)
 		return err

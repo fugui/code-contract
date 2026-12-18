@@ -51,7 +51,8 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   );
   const candidateAgentIds = new Set(matchingProcesses.map((p) => String(p.agent_id)));
   const candidateAgents = allAgents.filter((a) => candidateAgentIds.has(String(a.id)));
-  const defaultAgentId = candidateAgents.length === 1 ? candidateAgents[0].id : undefined;
+  const idle = candidateAgents.filter(a => a.status === 'ONLINE' && !a.lease_type);
+  const defaultAgentId = idle.length === 1 ? idle[0].id : candidateAgents.length === 1 ? candidateAgents[0].id : undefined;
   const activeAgentId = selectedAgentId ?? defaultAgentId;
   const [loadedItems, setLoadedItems] = useState<{ suiteId: number; items: NonNullable<GoldenSuite['items']> }>();
   const suiteId = suite?.id;
@@ -101,6 +102,10 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
       return;
     }
 
+    if (!csgAddr.trim() && matchingProcesses.filter(p => String(p.agent_id) === String(activeAgentId)).length > 1) {
+      toast.error('此宿主机有多个目标，请选择运行环境');
+      return;
+    }
     setSubmitting(true);
     setAmbiguousTarget(null);
     try {
@@ -286,6 +291,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
               </div>
 
               <AgentEnvironmentSelect
+                key={activeAgentId}
                 agentId={activeAgentId}
                 archProcessId={suite.arch_process_id}
                 value={csgAddr}

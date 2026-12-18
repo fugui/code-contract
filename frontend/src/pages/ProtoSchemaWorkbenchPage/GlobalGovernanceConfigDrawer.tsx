@@ -565,7 +565,7 @@ export const GlobalGovernanceConfigDrawer: React.FC<GlobalGovernanceConfigDrawer
                 ) : (
                   <AlertTriangle size={15} />
                 )}{' '}
-                全局 Dry-Run 预演结果（{dryRunResult.affected_repos.length} 仓）
+                全局 Dry-Run 预演结果（{dryRunResult.affected_repos.length} 仓） · 本地只读预检，不回写 Git
               </h4>
             </div>
             {!dryRunResult.schema_valid && (

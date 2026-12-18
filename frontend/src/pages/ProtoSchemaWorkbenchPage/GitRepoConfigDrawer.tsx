@@ -566,7 +566,7 @@ export const GitRepoConfigDrawer: React.FC<GitRepoConfigDrawerProps> = ({
                   ) : (
                     <AlertTriangle size={15} />
                   )}{' '}
-                  Dry-Run 预演对照
+                  Dry-Run 预演对照 · 本地只读预检，不回写 Git
                 </h4>
                 <span className="pdoc-meta-row">
                   <code>{dryRunResult.before_target_dir}</code> →{' '}

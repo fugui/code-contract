@@ -19,6 +19,7 @@ import (
 
 // DispatchInput 站内持久通知 + 定向 SSE + 跨机邮件外发入参
 type DispatchInput struct {
+	InboxOnly        bool
 	ProductID        uint
 	RecipientUserIDs []uint
 	ToEmails         []string
@@ -107,7 +108,7 @@ func (d *Dispatcher) DispatchSync(ctx context.Context, in DispatchInput) ([]mode
 	}
 
 	userEmailMap := make(map[uint]string, len(uniqueUIDs))
-	if len(uniqueUIDs) > 0 {
+	if !in.InboxOnly && len(uniqueUIDs) > 0 {
 		var users []models.User
 		if err := d.db.WithContext(ctx).Select("id", "email").Where("id IN ?", uniqueUIDs).Find(&users).Error; err == nil {
 			for _, u := range users {
@@ -159,6 +160,9 @@ func (d *Dispatcher) DispatchSync(ctx context.Context, in DispatchInput) ([]mode
 		}
 	}
 
+	if in.InboxOnly {
+		return created, nil
+	}
 	// 3. 汇总有效 To / Cc 邮箱列表（自动过滤空邮箱与非法格式）
 	toSet := make(map[string]struct{})
 	toList := make([]string, 0)

@@ -387,6 +387,9 @@ func (s *ReplayScheduler) resolveMutationSeed(
 		if err := suiteQ.First(&suite).Error; err != nil {
 			return nil, errors.New("404 Not Found: 所属黄金契约套件不存在")
 		}
+		if item.ItemStatus == models.GoldenItemStatusDraft && item.CreatedBy != userID {
+			return nil, errors.New("403 只能调试本人草稿")
+		}
 
 		var scopedMocks []agentproto.MockRuleDownstream
 		if len(item.ScopedMocks) > 0 {
@@ -1390,8 +1393,13 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteDrafts(
 		Find(&draftItems).Error; err != nil {
 		return nil, 0, fmt.Errorf("查询草稿用例失败: %w", err)
 	}
-	if len(draftItems) == 0 {
-		return nil, 0, errors.New("400 Bad Request: 未找到匹配的 DRAFT 状态草稿用例")
+	if len(draftItems) != len(req.ItemIDs) || len(draftItems) == 0 {
+		return nil, 0, errors.New("400 Bad Request: 请选择同一套件内不重复的草稿")
+	}
+	for _, item := range draftItems {
+		if item.CreatedBy != userID {
+			return nil, 0, errors.New("403 只能试跑本人草稿")
+		}
 	}
 
 	var agent models.Agent

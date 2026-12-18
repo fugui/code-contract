@@ -11,6 +11,7 @@ vi.mock('@code/common', async () => {
   const actual = await vi.importActual<typeof import('@code/common')>('@code/common');
   return {
     ...actual,
+    useConfirm: () => vi.fn(),
     Drawer: ({ open, title, children }: { open: boolean; title?: React.ReactNode; children?: React.ReactNode }) =>
       open ? (
         <div data-testid="mock-drawer">
@@ -203,6 +204,8 @@ describe('MRGateWorkbenchPane & /proto-governance Test Suite', () => {
     expect(html).toContain('fix: broken syntax in order.proto');
     expect(html).toContain('契约版本 #12');
     expect(html).toContain('contract-baseline-dev');
+    expect(html).toContain('本地只读预检');
+    expect(html).toContain('正式重跑可能回写');
     expect(html).toContain('编译失败');
     expect(html).toContain('不可豁免');
     expect(html).toContain('feat!: remove legacy fee_type field');

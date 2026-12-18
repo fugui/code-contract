@@ -1,3 +1,4 @@
+import { useModuleUser } from '../../context/ModuleUserContext';
 import { ModuleLink } from '../../components/ModuleLink';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -27,6 +28,7 @@ import { GoldenSuiteDetailDrawer } from './GoldenSuiteDetailDrawer';
 
 export const GoldenSuitesWorkbenchPage: React.FC = () => {
   const toast = useToast();
+  const { user } = useModuleUser();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useModuleNavigate();
 
@@ -511,7 +513,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
                               data-testid={`suite-draft-count-${suite.id}`}
                               style={{ fontSize: '11px' }}
                             >
-                              {`${suite.draft_item_count} 条待审草稿`}
+                              {`${suite.draft_item_count} 条草稿`}
                             </span>
                           )}
                         </div>
@@ -566,6 +568,8 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
                           <button
                             type="button"
                             className="code-btn code-btn--primary code-btn--sm"
+                            disabled={!suite.item_count}
+                            title={!suite.item_count ? '没有生效用例，请在草稿箱试跑' : undefined}
                             onClick={() => openExecuteModal(suite)}
                             style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                             data-testid={`btn-execute-${suite.id}`}
@@ -573,7 +577,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
                             <Play size={13} />
                             脱机回归
                           </button>
-                          <button
+                          {(user?.is_module_admin || user?.is_super_admin) && <button
                             type="button"
                             className="code-btn code-btn--danger code-btn--sm"
                             onClick={() => setDeleteConfirmSuite(suite)}
@@ -581,7 +585,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
                             data-testid={`btn-delete-${suite.id}`}
                           >
                             <Trash2 size={13} />
-                          </button>
+                          </button>}
                         </div>
                       </td>
                     </tr>
@@ -612,6 +616,7 @@ export const GoldenSuitesWorkbenchPage: React.FC = () => {
         open={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         archProcesses={archProcesses}
+        processes={processes}
         onCreated={() => {
           void loadSuites();
         }}
