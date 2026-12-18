@@ -21,7 +21,7 @@
 | [ADR-20](./20-module-rebranding-code-traefik-to-code-contract-adr.md) | 模块更名 | 模块统一为 code-contract，本仓更名提交为 `6d70773`。 |
 | [ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) | 逻辑架构与产品隔离 | 逻辑树归口 code-bench。归属物化见 ADR-38，动态库推荐已停用。 |
 | [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md) | 租户环境与在线拨号 | 同机环境、端点归属和目标歧义处理。 |
-| [ADR-44](./44-intranet-access-policy-adr.md) | 受限内网的授权与日常操作 | `Proposed`。登录后日常操作自助完成。建议调整 ADR-42、ADR-43 的共享事件注入授权，按专用测试环境配置一次。 |
+| [ADR-44](./44-intranet-access-policy-adr.md) | 受限内网的授权与日常操作 | `Proposed`。研发库重置后，共享事件注入按测试租户配置一次，不兼容旧授权。个人草稿不改变默认 CI 套件。 |
 | [ADR-41](./41-arch-tree-repo-scoping-and-product-version-branch-contract-adr.md) | 架构树按产品入池与多版本多分支契约 | `Accepted`。平台库与业务仓按产品树入池。code-contract 管理版本与分支，同一产品版本只保留最新成功发布的一套契约。 |
 
 ## 发现、采集与调用链

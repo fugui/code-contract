@@ -93,4 +93,4 @@ Agent 握手通过 `contract_event.target_filter` 声明按 PID 和 topic 组合
 
 消费确认按 `consumer_service_name`、操作、目标条目、关联 ID 和首次发送时间判定。须同步升级主控与 Agent，旧 Agent 无法验证新增的服务维度。常设授权指纹纳入已解析的消费服务名，升级后请用最终计划复核授权。指纹变化需重新授权，禁止沿用不匹配的指纹或改用 CI 例外。
 
-> [ADR-44 §2](../05-adr/44-intranet-access-policy-adr.md) 提议改为按专用测试环境授权，当前接口未切换。
+> **版本边界**　以上接口适用于现行版本。[ADR-44 §2](../05-adr/44-intranet-access-policy-adr.md) 拟在本次研发库重置后只使用共享测试环境策略，移除常设授权接口和逐任务授权参数，不迁移旧授权。该方案尚未上线。
