@@ -357,6 +357,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/recording-sessions/:id/event-injection-plans/suggest", SuggestSessionEventInjectionPlans)
 			prod.GET("/contract-events/:id/anatomy", GetContractEventAnatomy)
 			prod.GET("/contract-event-bindings", ListContractEventBindings)
+			prod.GET("/contract-event-bindings/candidates", GetContractEventBindingCandidates)
 			prod.POST("/contract-event-bindings", CreateContractEventBinding)
 			prod.PUT("/contract-event-bindings/:id", UpdateContractEventBinding)
 			prod.DELETE("/contract-event-bindings/:id", DeleteContractEventBinding)

@@ -77,6 +77,10 @@ func TestContractEventInjectionGrant_IsActiveAndFingerprint(t *testing.T) {
 	if fp1 != fp2 {
 		t.Fatalf("expected deterministic fingerprint, got %q != %q", fp1, fp2)
 	}
+	p2[0].ConsumerServiceName = "SC-Main"
+	if fp1 == models.ComputeEventPlanFingerprint(p2) {
+		t.Fatal("变更结果服务须重新授权")
+	}
 	if fp1 == fp3 {
 		t.Fatalf("expected different topic plans to yield distinct fingerprints")
 	}

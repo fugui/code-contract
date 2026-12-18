@@ -16,25 +16,37 @@ import (
 
 // ContractEventBindingUpsertReq 契约事件绑定创建/更新请求
 type ContractEventBindingUpsertReq struct {
-	VersionID           uint    `json:"version_id"`
-	Topic               string  `json:"topic"`
-	CorrelationField    string  `json:"correlation_field"`
-	CorrelationOffset   int     `json:"correlation_offset"`
-	PayloadSchema       string  `json:"payload_schema"`
-	PublisherArg        string  `json:"publisher_arg"`
-	PublisherProcessID  *uint64 `json:"publisher_process_id"`
-	SubscriberProcessID *uint64 `json:"subscriber_process_id"`
-	EntryServiceName    string  `json:"entry_service_name"`
-	EntryOperation      string  `json:"entry_operation"`
-	Stateful            *bool   `json:"stateful"`
-	Enabled             *bool   `json:"enabled"`
-	Description         string  `json:"description"`
+	VersionID             uint    `json:"version_id"`
+	Topic                 string  `json:"topic"`
+	CorrelationField      string  `json:"correlation_field"`
+	CorrelationOffset     int     `json:"correlation_offset"`
+	PayloadSchema         string  `json:"payload_schema"`
+	DependencyGroup       string  `json:"dependency_group"`
+	ControllerRole        string  `json:"controller_role"`
+	ControllerServiceName string  `json:"controller_service_name"`
+	PublisherArg          string  `json:"publisher_arg"`
+	PublisherProcessID    *uint64 `json:"publisher_process_id"`
+	SubscriberProcessID   *uint64 `json:"subscriber_process_id"`
+	EntryServiceName      string  `json:"entry_service_name"`
+	EntryOperation        string  `json:"entry_operation"`
+	Stateful              *bool   `json:"stateful"`
+	Enabled               *bool   `json:"enabled"`
+	Description           string  `json:"description"`
 }
 
 // ValidateContractEventBindingInput 校验契约事件绑定参数与偏移边界 (ADR-42 D4)
 func ValidateContractEventBindingInput(req *ContractEventBindingUpsertReq) error {
 	if req == nil {
 		return errors.New("请求体不能为空")
+	}
+	for _, v := range []*string{&req.DependencyGroup, &req.ControllerRole, &req.ControllerServiceName} {
+		*v = strings.TrimSpace(*v)
+		if len(*v) > 128 || strings.ContainsAny(*v, "\x00\r\n") {
+			return errors.New("依赖组、控制器角色和结果服务名均不得超过 128 字节或包含控制字符")
+		}
+	}
+	if req.DependencyGroup != "" && (req.ControllerRole == "" || req.ControllerServiceName == "" || req.PublisherProcessID == nil || *req.PublisherProcessID == 0) {
+		return errors.New("依赖组须指定发布进程、控制器角色和结果服务名")
 	}
 	req.PublisherArg = strings.TrimSpace(req.PublisherArg)
 	if len(req.PublisherArg) > 160 || strings.ContainsAny(req.PublisherArg, "\x00\r\n") {
@@ -146,8 +158,18 @@ func CreateContractEventBinding(c *gin.Context) {
 		versionError(c, verErr)
 		return
 	}
+	if vid != 0 && req.VersionID != 0 && vid != req.VersionID {
+		versionError(c, models.ErrInvalidVersion)
+		return
+	}
 	if vid == 0 {
 		vid = req.VersionID
+	}
+	if vid != 0 {
+		if _, err := models.ResolveProductVersion(models.DB.WithContext(c.Request.Context()), productID, vid, true); err != nil {
+			versionError(c, err)
+			return
+		}
 	}
 
 	stateful := true
@@ -166,24 +188,27 @@ func CreateContractEventBinding(c *gin.Context) {
 	}
 	now := time.Now()
 	binding := models.ContractEventBinding{
-		ProductID:           productID,
-		VersionID:           vid,
-		Topic:               req.Topic,
-		CorrelationField:    req.CorrelationField,
-		CorrelationOffset:   req.CorrelationOffset,
-		PayloadSchema:       req.PayloadSchema,
-		PublisherArg:        req.PublisherArg,
-		PublisherProcessID:  req.PublisherProcessID,
-		SubscriberProcessID: req.SubscriberProcessID,
-		EntryServiceName:    req.EntryServiceName,
-		EntryOperation:      req.EntryOperation,
-		Stateful:            stateful,
-		Enabled:             enabled,
-		Description:         strings.TrimSpace(req.Description),
-		CreatedBy:           userID,
-		UpdatedBy:           userID,
-		CreatedAt:           now,
-		UpdatedAt:           now,
+		ProductID:             productID,
+		VersionID:             vid,
+		Topic:                 req.Topic,
+		CorrelationField:      req.CorrelationField,
+		CorrelationOffset:     req.CorrelationOffset,
+		PayloadSchema:         req.PayloadSchema,
+		DependencyGroup:       req.DependencyGroup,
+		ControllerRole:        req.ControllerRole,
+		ControllerServiceName: req.ControllerServiceName,
+		PublisherArg:          req.PublisherArg,
+		PublisherProcessID:    req.PublisherProcessID,
+		SubscriberProcessID:   req.SubscriberProcessID,
+		EntryServiceName:      req.EntryServiceName,
+		EntryOperation:        req.EntryOperation,
+		Stateful:              stateful,
+		Enabled:               enabled,
+		Description:           strings.TrimSpace(req.Description),
+		CreatedBy:             userID,
+		UpdatedBy:             userID,
+		CreatedAt:             now,
+		UpdatedAt:             now,
 	}
 
 	stakeholderCheck := func(archProcID uint64, uid uint) bool {
@@ -252,6 +277,9 @@ func UpdateContractEventBinding(c *gin.Context) {
 		return
 	}
 
+	existing.DependencyGroup = req.DependencyGroup
+	existing.ControllerRole = req.ControllerRole
+	existing.ControllerServiceName = req.ControllerServiceName
 	existing.PublisherArg = req.PublisherArg
 	existing.Topic = req.Topic
 	existing.CorrelationField = req.CorrelationField
@@ -319,4 +347,35 @@ func DeleteContractEventBinding(c *gin.Context) {
 	}
 	recordAudit(c, "delete", commonModels.AuditLevelP2, "删除事件绑定", "event_binding", existing.ID, existing.Topic, existing, nil)
 	c.JSON(http.StatusOK, gin.H{"deleted": true, "id": existing.ID})
+}
+
+// GetContractEventBindingCandidates 仅展示可核对的候选，发布进程和控制器由负责人确认。
+func GetContractEventBindingCandidates(c *gin.Context) {
+	if models.DB == nil {
+		c.JSON(503, gin.H{"error": "数据库未就绪"})
+		return
+	}
+	op := strings.TrimSpace(c.Query("entry_operation"))
+	if op == "" || len(op) > 128 {
+		c.JSON(400, gin.H{"error": "请填写有效入口操作"})
+		return
+	}
+	product := GetProductID(c)
+	db := models.DB.WithContext(c.Request.Context())
+	vid, err := requestVersion(c)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	version, err := models.ResolveProductVersion(db, product, vid, false)
+	if err != nil {
+		versionError(c, err)
+		return
+	}
+	candidates, err := models.EventBindingCandidates(db, product, version.ID, op)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "查询订阅方候选失败"})
+		return
+	}
+	c.JSON(200, gin.H{"version_id": version.ID, "candidates": candidates, "needs_manual_confirm": len(candidates) != 1 || candidates[0].ProvideMode == "MULTI_IMPL"})
 }

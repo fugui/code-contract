@@ -316,7 +316,7 @@ func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
 	}
 
 	guard := func(records []models.RpcRecord, plans []agentproto.EventInjectionPlan, bindings []models.ContractEventBinding) error {
-		_, err := CheckReplayCoverage(nil, 1, 1, records, bindings, plans, nil, false)
+		_, err := CheckReplayCoverage(nil, 1, 1, records, bindings, plans, nil, nil)
 		return err
 	}
 	err := guard(

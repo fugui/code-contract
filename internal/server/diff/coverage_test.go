@@ -30,7 +30,7 @@ func TestStatefulCoverage(t *testing.T) {
 	}
 }
 func TestBlindPermission(t *testing.T) {
-	e := StatefulException{Allow: true, Reason: "验证超时"}
+	e := StatefulException{Allow: true, Reason: "验证超时", ItemIDs: []uint64{8}}
 	if e.Validate(true, true) == nil || e.Validate(false, false) == nil || e.Validate(true, false) != nil {
 		t.Fatal("CI、未授权、手工例外混淆")
 	}
@@ -48,5 +48,25 @@ func TestGoldenRepeatedBatches(t *testing.T) {
 	_, plans := BuildGoldenSuiteEventPlans(items)
 	if len(plans) != 2 || plans[0].PreconditionItemID != 11 || plans[1].PreconditionItemID != 13 {
 		t.Fatalf("固化批次互相覆盖: %+v", plans)
+	}
+}
+
+func TestStatefulExceptionOnlyCoversNamedMissingItems(t *testing.T) {
+	b := models.DefaultContractEventBindingTemplates()[0]
+	records := []models.RpcRecord{{ID: 8, Operation: b.EntryOperation}, {ID: 9, Operation: b.EntryOperation}}
+	for _, ids := range [][]uint64{nil, {0}, {8, 8}} {
+		if (StatefulException{Allow: true, Reason: "超时", ItemIDs: ids}).Validate(true, false) == nil {
+			t.Fatalf("无效例外 %v", ids)
+		}
+	}
+	for _, ids := range [][]uint64{{8}, {8, 9, 10}, {8, 9}} {
+		skipped, err := CheckReplayCoverage(nil, 1, 1, records, []models.ContractEventBinding{b}, nil, nil, ids)
+		if len(ids) == 2 {
+			if err != nil || !skipped[8] || !skipped[9] {
+				t.Fatalf("逐条例外 %v %v", skipped, err)
+			}
+		} else if err == nil {
+			t.Fatalf("范围越界 %v", ids)
+		}
 	}
 }

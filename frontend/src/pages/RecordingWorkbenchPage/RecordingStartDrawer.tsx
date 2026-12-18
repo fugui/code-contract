@@ -147,7 +147,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
   const [extraExcludeText, setExtraExcludeText] = useState('');
   const [noisePanelExpanded, setNoisePanelExpanded] = useState(false);
   const [preview, setPreview] = useState<recordingApi.EventPreview>();
-  const [included, setIncluded] = useState<number[]>([]);
+  const [included, setIncluded] = useState<string[]>([]);
   const [previewFailed, setPreviewFailed] = useState(false);
   const previewKey = targetProcessIds.join(',');
   useEffect(() => {
@@ -160,7 +160,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
       .then((result) => {
         if (!active) return;
         setPreview(result);
-        setIncluded([...new Set(result.targets.flatMap((t) => Object.values(t.binding_ids).flat()))]);
+        setIncluded(result.targets.map((t) => t.target_key));
       })
       .catch(() => { if (active) setPreviewFailed(true); });
     return () => { active = false; };
@@ -619,7 +619,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
         name: name.trim(),
         scope,
         target_process_ids: targetProcessIds,
-        included_event_binding_ids: included,
+        included_event_target_keys: included,
         max_duration_sec: maxDurationSec,
         max_frames: maxFrames,
         noise_filter_enabled: noiseFilterEnabled,
@@ -1107,22 +1107,22 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
               : !preview && <p>正在核对发布者、端点与租户…</p>}
             {preview?.targets.map((t) => t.topics.map((topic) =>
               t.binding_ids[topic].map((id) => (
-                <div key={[t.process_id, topic, id].join('-')}>
+                <div key={t.target_key}>
                   <label>
-                    <input type="checkbox" checked={included.includes(id)}
+                    <input type="checkbox" checked={included.includes(t.target_key)}
                       onChange={(e) => {
                         const checked = e.target.checked;
-                        setIncluded((prev) => checked ? [...prev, id] : prev.filter((n) => n !== id));
+                        setIncluded((prev) => checked ? [...prev, t.target_key] : prev.filter((key) => key !== t.target_key));
                       }} />
                     {topic} · {t.process_name} · {t.source === 'auto_publisher_heal' ? '只补挂事件' : '已选发布者'}
-                    {' '}· {t.csg_endpoint} · 候选 PID {t.pids.join(', ')} · 绑定 #{id}
+                    {' '}· 实例 #{t.process_id} · {t.csg_endpoint} · UID {t.expected_uid} · 候选 PID {t.pids.join(', ')} · 绑定 #{id}
                     {t.publisher_arg && ' · 按控制器参数核验'}
                   </label>
                 </div>
               ))
             ))}
             {preview?.diagnostics.map((d, i) => <p key={i} role="status">{d.message}</p>)}
-            {preview?.targets.length && included.length === 0 ? <p role="alert">未勾选事件，有状态入口可能无法重放。</p> : null}
+            {preview && included.length < preview.targets.length ? <p role="alert">已排除部分或全部事件，有状态入口可能无法重放。</p> : null}
             {preview && <small>开始录制时会重新核验实际 PID 和 UID。取消勾选不影响 RPC 录制。</small>}
           </div>
         )}

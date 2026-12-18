@@ -356,15 +356,18 @@ func itoa(n int) string {
 }
 
 func TestOnlyConsumeAfterSend(t *testing.T) {
-	p := agentproto.EventInjectionPlan{TargetRecordID: 3, Topic: "X", PayloadSnapshot: buildTestActionResult16B(7), CorrelationOffset: 8, ConsumerFieldNum: 1, IdempotencyKey: "plan"}
+	p := agentproto.EventInjectionPlan{TargetRecordID: 3, Topic: "X", ConsumerServiceName: "measure", PayloadSnapshot: buildTestActionResult16B(7), CorrelationOffset: 8, ConsumerFieldNum: 1, IdempotencyKey: "plan"}
 	var o *EventOrchestrator
 	o = NewEventOrchestrator([]agentproto.EventInjectionPlan{p}, func(_ context.Context, _ agentproto.EventInjectionPlan, _ []byte, attempt int) (uint64, uint32, error) {
+		if attempt == 1 {
+			o.ObserveMockHit(3, MatchHitScoped, "expose", "SCGetActionResultA", []byte{8, 7})
+		}
 		if attempt == 2 {
-			o.ObserveMockHit(3, MatchHitScoped, "", "SCGetActionResultA", []byte{8, 7})
+			o.ObserveMockHit(3, MatchHitScoped, "measure", "SCGetActionResultA", []byte{8, 7})
 		}
 		return 1, 2, nil
 	})
-	o.ObserveMockHit(3, MatchHitScoped, "", "SCGetActionResultA", []byte{8, 7})
+	o.ObserveMockHit(3, MatchHitScoped, "measure", "SCGetActionResultA", []byte{8, 7})
 	e := o.runSinglePlan(context.Background(), p, 5*time.Millisecond)
 	if e.Status != "consumed" || e.Attempts != 2 || e.IdempotencyKey != "plan:2" {
 		t.Fatalf("早到命中被误认: %+v", e)

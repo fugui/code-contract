@@ -86,7 +86,6 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
 
   const [ingressRecords, setIngressRecords] = useState<RpcRecordSummary[]>([]);
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
-  const exception = useStatefulException([open,selectedSessionId,selectedTargetProcessId,...selectedRecordIds].join(","));
   const [loadedSessionId, setLoadedSessionId] = useState('');
   const [preflight, setPreflight] = useState<ReplayPreflightResp | null>(null);
   const [targetResult, setTargetResult] = useState<{
@@ -171,6 +170,10 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     return targetProcessOptions[0]?.id || '';
   }, [selectedTargetProcessId, targetProcessOptions, defaultTargetProcessId]);
 
+  const exception = useStatefulException(
+    [open, effectiveSessionId, effectiveSourceProcessId, effectiveTargetProcessId, csgAddr].join(','),
+    selectedRecordIds.map(Number)
+  );
   const activeTargetProc = useMemo(
     () => targetProcessOptions.find((p) => String(p.id) === String(effectiveTargetProcessId)),
     [targetProcessOptions, effectiveTargetProcessId]
@@ -416,7 +419,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         source_process_id: sourceProcId,
         target_process_id: effectiveTargetProcessId,
         selected_record_ids: selectedRecordIds,
-        ...exception.payload,
+        ...exception.payload(),
         extra_ignore_paths: paths,
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,

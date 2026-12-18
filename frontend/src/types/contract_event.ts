@@ -8,6 +8,9 @@ export interface ContractEventCapability {
 }
 
 export interface ContractEventBinding {
+  dependency_group?: string;
+  controller_role?: string;
+  controller_service_name?: string;
   publisher_arg?: string;
   id: number | string;
   product_id?: number;
@@ -61,6 +64,7 @@ export interface EventInjectionPlan {
   correlation_field?: string;
   correlation_offset: number;
   consumer_operation?: string;
+  consumer_service_name?: string;
   consumer_field_num?: number;
   recorded_trace_id?: number;
   action_id_rewrite_map?: Record<string, number>;

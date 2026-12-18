@@ -28,6 +28,7 @@ var ciGateRunSeq atomic.Uint64
 
 // GateEvaluateReq CI/CD 自动化门禁评估入参 (ADR-14, M17, F-27, ADR-32 M49)
 type GateEvaluateReq struct {
+	diff.StatefulException
 	VersionID           uint    `json:"version_id,omitempty"`
 	TargetArchProcessID uint64  `json:"target_arch_process_id" binding:"required"`
 	EnvAgentID          uint64  `json:"env_agent_id" binding:"required"`
@@ -225,6 +226,12 @@ func EvaluateGate(c *gin.Context) {
 			c.Error(err)
 		}
 	}()
+	if err := req.StatefulException.Validate(false, true); err != nil {
+		finalState.GateStatus, finalState.RejectCode = models.CIGateStatusRejected, "STATEFUL_BLIND_FORBIDDEN"
+		finalState.HTTPStatus, finalState.ErrorMessage = http.StatusForbidden, err.Error()
+		eventReject(c, err)
+		return
+	}
 	rejectVersion := func(err error) {
 		finalState.GateStatus = models.CIGateStatusRejected
 		finalState.HTTPStatus = 409
@@ -451,9 +458,10 @@ func EvaluateGate(c *gin.Context) {
 			finalState.HTTPStatus = evErr.HTTPStatus
 			finalState.ErrorMessage = evErr.Message
 			c.JSON(evErr.HTTPStatus, gin.H{
-				"gate_status": finalState.GateStatus,
-				"code":        evErr.Code,
-				"error":       evErr.Message,
+				"gate_status":    finalState.GateStatus,
+				"affected_items": evErr.AffectedItems, "missing_dependencies": evErr.MissingDependencies,
+				"code":  evErr.Code,
+				"error": evErr.Message,
 			})
 			return
 		}

@@ -351,12 +351,16 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	if err := req.StatefulException.Validate(isAdmin || (targetProc.Agent.Scope == models.ScopePrivate && targetProc.Agent.OwnerID != nil && *targetProc.Agent.OwnerID == userID), triggerSource == models.TriggerSourceCIGate); err != nil {
 		return nil, err
 	}
-	egressRecords, modArchCodes, scopedMocks, err := s.buildScopedEgressMocksForSession(session.ProductID, sessID, srcPIDPtr, records)
+	egressRecords, modArchCodes, scopedMocks, err := s.buildScopedEgressMocksForSession(session.ProductID, sessID, srcPIDPtr, records, req.EventInjectionPlans)
 	if err != nil {
 		return nil, err
 	}
 	if len(req.EventInjectionPlans) > 0 || req.Allow {
-		if err := s.checkEventEndpoint(ctx, &targetProc, req.CSGAddr); err != nil {
+		endpoint := strings.TrimSpace(req.CSGAddr)
+		if endpoint == "" {
+			endpoint = targetProc.CSGEndpoint
+		}
+		if err := s.checkEventEndpoint(ctx, &targetProc, endpoint); err != nil {
 			return nil, err
 		}
 	}
@@ -395,7 +399,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		}
 		preparedEventPlans = validatedPlans
 	}
-	skipped, cErr := CheckReplayCoverage(s.dec, session.ProductID, archPID, records, activeBindings, preparedEventPlans, scopedMocks, req.Allow)
+	skipped, cErr := CheckReplayCoverage(s.dec, session.ProductID, archPID, records, activeBindings, preparedEventPlans, scopedMocks, req.ItemIDs)
 	if cErr != nil {
 		return nil, cErr
 	}
@@ -462,7 +466,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 
 	// 8. 组装 ScopedMocks 与下发执行 (全策略同步下发 /execute 预检以即时暴露 409/422 冲突，随后异步轮询)
-	if err := s.verifyReplayScope(ctx, task, &targetProc, req.Allow, req.GrantTargetType, req.GrantTargetID, activeBindings); err != nil {
+	if err := s.verifyReplayScope(ctx, task, &targetProc, targetProc.CSGEndpoint, req.Allow, req.GrantTargetType, req.GrantTargetID, activeBindings); err != nil {
 		return nil, err
 	}
 	if len(skipped) > 0 {
@@ -548,13 +552,14 @@ func (s *ReplayScheduler) buildScopedEgressMocksForSession(
 	sessionID uint64,
 	sourceProcessID *uint64,
 	records []models.RpcRecord,
+	plans []agentproto.EventInjectionPlan,
 ) ([]models.RpcRecord, map[uint64]string, map[uint64][]agentproto.MockRuleDownstream, error) {
-	var egressRecords []models.RpcRecord
-	egressQuery := s.db.Where("session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", sessionID)
+	db := s.db
 	if sourceProcessID != nil && *sourceProcessID > 0 {
-		egressQuery = egressQuery.Where("process_id = ?", *sourceProcessID)
+		db = db.Where("process_id=?", *sourceProcessID)
 	}
-	if err := egressQuery.Where("product_id = ?", productID).Order(models.ReplayCaptureOrder).Find(&egressRecords).Error; err != nil {
+	egressRecords, err := LoadReplayEgress(db, productID, sessionID, records, plans)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -1359,7 +1364,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	}
 
 	// 3. 查找该 Agent 上绑定的与 suite.ArchProcessID 匹配的目标进程（优先按 csg_addr 精确隔离环境）
-	foundTargetProc, findErr := FindTargetProcessForEnv(s.db.WithContext(ctx), envAgentID, suite.ArchProcessID, opts.CSGAddr)
+	foundTargetProc, findErr := findSuiteProcess(s.db.WithContext(ctx), envAgentID, suite.ArchProcessID, opts.CSGAddr, suite.Items, opts.Allow)
 	if findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			return nil, errors.New("400 Bad Request: 目标环境 Agent 未挂载该黄金套件对应的标准架构进程")
@@ -1449,7 +1454,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	}
 
 	// 7. 执行重放与回归断言 (全策略同步发送预检请求以即时暴露 409/422 冲突)
-	if err := s.verifyReplayScope(ctx, task, &targetProc, opts.Allow, models.GrantTargetGoldenSuite, fmt.Sprint(suite.ID), suiteBindings); err != nil {
+	if err := s.verifyReplayScope(ctx, task, &targetProc, opts.CSGAddr, opts.Allow, models.GrantTargetGoldenSuite, fmt.Sprint(suite.ID), suiteBindings); err != nil {
 		return nil, err
 	}
 	procCopy := targetProc
@@ -1591,7 +1596,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	}
 
 	// 3. 查找该 Agent 上绑定的与 suite.ArchProcessID 匹配的目标进程（优先按 csg_addr 精确隔离环境）
-	foundTargetProc, findErr := FindTargetProcessForEnv(s.db.WithContext(ctx), envAgentID, suite.ArchProcessID, opts.CSGAddr)
+	foundTargetProc, findErr := findSuiteProcess(s.db.WithContext(ctx), envAgentID, suite.ArchProcessID, opts.CSGAddr, suite.Items, opts.Allow)
 	if findErr != nil {
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			return nil, errors.New("400 Bad Request: 目标环境 Agent 未挂载该黄金套件对应的标准架构进程")
@@ -1708,7 +1713,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	}
 
 	// 7. 同步执行重放与回归断言
-	if err := s.verifyReplayScope(ctx, task, &targetProc, opts.Allow, models.GrantTargetGoldenSuite, fmt.Sprint(suite.ID), suiteBindings); err != nil {
+	if err := s.verifyReplayScope(ctx, task, &targetProc, opts.CSGAddr, opts.Allow, models.GrantTargetGoldenSuite, fmt.Sprint(suite.ID), suiteBindings); err != nil {
 		return nil, err
 	}
 	procCopy := targetProc
@@ -1969,7 +1974,7 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 		}
 		return nil, nil, nil, vErr
 	}
-	skipped, guardErr := CheckReplayCoverage(s.dec, suite.ProductID, suite.ArchProcessID, suiteRecords, activeBindings, validated, scopedMocks, opts.Allow)
+	skipped, guardErr := CheckReplayCoverage(s.dec, suite.ProductID, suite.ArchProcessID, suiteRecords, activeBindings, validated, scopedMocks, opts.ItemIDs)
 	if guardErr != nil {
 		return nil, nil, nil, guardErr
 	}

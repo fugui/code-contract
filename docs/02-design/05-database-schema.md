@@ -1920,6 +1920,21 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
    - `contract_agents`：新增 `event_channel_capability`（`jsonb NOT NULL DEFAULT '{}'`，保存握手 `supported` / `probe_ready` / `inject_ready` / `mount_points`）。
    - `contract_replay_tasks`：新增 `event_injection_plans`（`jsonb NOT NULL DEFAULT '[]'`）与 `event_injection_auth`（`jsonb NOT NULL DEFAULT '{}'`）。
    - `contract_replay_items`：新增 `event_injection_snapshot`（`jsonb`，自包含允许源事件分区清理）与 `event_trace`（`jsonb NOT NULL DEFAULT '[]'`）。
-   - `contract_golden_suite_items`：新增 `event_injection_plans`（`jsonb NOT NULL DEFAULT '[]'`，固化事件载荷快照，随 `GoldenSuite` 脱机回归）。
+   - `contract_golden_suite_items`：新增 `event_injection_snapshots`（`jsonb NOT NULL DEFAULT '[]'`，固化事件载荷快照，随 `GoldenSuite` 脱机回归）。
    - `contract_recording_sessions`：结构体补充只读虚拟计数 `CapturedEventCount`（`gorm:"-" json:"captured_event_count"`，不新增物理列）。
 
+
+## 20. ADR-43 事件归属与快照边界
+
+沿用现有表。绑定由 [ContractEventBinding](../../models/contract_event.go) 定义，唯一索引见 [db.go](../../models/db.go)，分区事件列见 [EventPartitionManager](../../models/event_partition_manager.go)。
+
+| 表 | 字段或约束 | 含义 |
+| --- | --- | --- |
+| `contract_event_bindings` | `uk_contract_event_scope` | 产品、版本、topic、入口服务、操作、发布和订阅架构进程共同限定范围。可空进程 ID 按 0 参与唯一性判断 |
+| 同上 | `publisher_arg` | 最长 160 字节的一项非敏感启动参数。完整匹配以区分同一实例的候选 PID |
+| 同上 | `dependency_group`、`controller_role`、`controller_service_name` | 三列均为 `varchar(128)`，非空且默认空串。组名为空时独立检查。服务名须与排队、查询的实际请求一致 |
+| `contract_event_records` | `process_id`、`binding_ids` | 来源运行实例与适用绑定 ID 数组。单个绑定可由 `binding_id` 表示 |
+| `contract_recording_sessions` | `contract_snapshots`、`process_diagnostics` | 按 Agent 固定契约版本指纹，保存进程诊断与事件挂载回执 |
+| `contract_golden_suite_items` | `event_injection_snapshots`、`scoped_mocks`、`order_no` | 固化后的事件载荷、目标作用域 Mock 和执行顺序。前置引用指向同批次套件条目 |
+
+不转换历史快照。研发环境按[建档和录制流程](../01-features/05-event-replay.md)核实规则并重录。

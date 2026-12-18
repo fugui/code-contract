@@ -757,3 +757,15 @@
    - `POST /api/replay-tasks` & `POST /api/golden-suites/curate`：支持传入 `event_injection_plans`（与 `authorize_shared_event_injection`）；未携带有效计划直放 `stateful=true` 接口时返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`。
 
 
+## 22. ADR-43 订阅方录制与有状态重放
+
+以下是 ADR-42 接口的补充，完整请求和拒绝原因见[录制与重放接口](04-event-replay.md)。
+
+| 请求 | 调用约定 |
+| --- | --- |
+| `GET /api/contract-event-bindings/candidates` | 按 `entry_operation`、可选 `version_id` 返回当前产品候选。核对 `service_name`、`arch_process_id`、`provide_mode` |
+| `POST /api/recording-sessions/event-targets/preview` | 只读预览，按 `target_process_ids` 返回目标与诊断，越权访问 PRIVATE 环境被拒绝 |
+| `POST /api/recording-sessions` | 将确认过的 `target_key` 放入 `included_event_target_keys`。空数组仅录 RPC |
+| `POST /api/replay-tasks` 和 `POST /api/golden-suites/curate` | 只接受同会话事件来源。固化前校验依赖，例外须指定源记录 ID，缺计划项仅存为草稿 |
+| `POST /api/golden-suites/:id/execute` | 手工例外使用黄金条目 ID。多端点环境下，含注入或例外须显式指定唯一 `csg_addr` |
+| `POST /api/gates/evaluate` | 禁止继承或申请手工例外，按实际执行版本及当前授权重验 |

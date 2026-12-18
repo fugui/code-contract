@@ -33,6 +33,7 @@ func EventConsumptionWaitWindow(itemTimeout time.Duration) time.Duration {
 }
 
 type consumeKey struct {
+	service  string
 	recordID uint64
 	actionID int32
 }
@@ -89,7 +90,7 @@ func (o *EventOrchestrator) MarkItemCompleted(recordID uint64, passed bool) {
 }
 
 // ObserveMockHit is registered on ScopedMockMatcher.SetHitObserver to detect SCGetActionResultA consumption.
-func (o *EventOrchestrator) ObserveMockHit(recordID uint64, tier MatchResultType, _, op string, reqPayload []byte) {
+func (o *EventOrchestrator) ObserveMockHit(recordID uint64, tier MatchResultType, svc, op string, reqPayload []byte) {
 	if o == nil {
 		return
 	}
@@ -104,14 +105,19 @@ func (o *EventOrchestrator) ObserveMockHit(recordID uint64, tier MatchResultType
 		return
 	}
 
+	var consumerService string
 	var fieldNum uint32
 	matchedOp := false
 	for _, p := range plans {
+		if p.ConsumerServiceName != "" && svc != p.ConsumerServiceName {
+			continue
+		}
 		wantOp := strings.TrimSpace(p.ConsumerOperation)
 		if wantOp == "" {
 			wantOp = "SCGetActionResultA"
 		}
 		if strings.EqualFold(strings.TrimSpace(op), wantOp) {
+			consumerService = p.ConsumerServiceName
 			matchedOp = true
 			if p.ConsumerFieldNum > 0 {
 				fieldNum = p.ConsumerFieldNum
@@ -132,7 +138,7 @@ func (o *EventOrchestrator) ObserveMockHit(recordID uint64, tier MatchResultType
 		op:   op,
 		atNs: observedAt,
 	}
-	key := consumeKey{recordID: recordID, actionID: aid}
+	key := consumeKey{service: consumerService, recordID: recordID, actionID: aid}
 
 	o.mu.Lock()
 	ch := o.waiters[key]
@@ -256,7 +262,7 @@ func (o *EventOrchestrator) runPlan(ctx context.Context, plan agentproto.EventIn
 	var key consumeKey
 	var waitCh chan consumeNotification
 	if injectedID != nil {
-		key = consumeKey{recordID: plan.TargetRecordID, actionID: *injectedID}
+		key = consumeKey{service: plan.ConsumerServiceName, recordID: plan.TargetRecordID, actionID: *injectedID}
 		waitCh = make(chan consumeNotification, 2)
 		o.mu.Lock()
 		if o.waiters[key] != nil {

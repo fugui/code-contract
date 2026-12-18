@@ -381,9 +381,9 @@ func CurateGoldenSuite(c *gin.Context) {
 		eventReject(c, err)
 		return
 	}
-	var egressRecords []models.RpcRecord
-	if err := models.DB.WithContext(c.Request.Context()).Where("product_id = ? AND session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", productID, req.SessionID).Order(models.ReplayCaptureOrder).Find(&egressRecords).Error; err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+	egressRecords, loadErr := diff.LoadReplayEgress(models.DB.WithContext(c.Request.Context()), productID, req.SessionID, records, req.EventInjectionPlans)
+	if loadErr != nil {
+		eventReject(c, loadErr)
 		return
 	}
 	var srcSession models.RecordingSession
@@ -406,7 +406,7 @@ func CurateGoldenSuite(c *gin.Context) {
 	if hErr != nil {
 		var evErr *diff.EventInjectionValidationError
 		if errors.As(hErr, &evErr) {
-			c.JSON(evErr.HTTPStatus, gin.H{"code": evErr.Code, "error": evErr.Message})
+			c.JSON(evErr.HTTPStatus, evErr)
 			return
 		}
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": hErr.Error()})
@@ -421,7 +421,7 @@ func CurateGoldenSuite(c *gin.Context) {
 		eventReject(c, sErr)
 		return
 	}
-	matched, skipped, vErr := validateSavedEvents(models.DB.WithContext(c.Request.Context()), productID, snap.VersionID, targetArchProcID, records, scoped, hydratedEventPlans, req.Allow)
+	matched, skipped, vErr := validateSavedEvents(models.DB.WithContext(c.Request.Context()), productID, snap.VersionID, targetArchProcID, records, scoped, hydratedEventPlans, req.ItemIDs)
 	if vErr != nil {
 		eventReject(c, vErr)
 		return
@@ -866,7 +866,7 @@ func ExecuteGoldenSuite(c *gin.Context) {
 	if err != nil {
 		var evErr *diff.EventInjectionValidationError
 		if errors.As(err, &evErr) {
-			c.JSON(evErr.HTTPStatus, gin.H{"code": evErr.Code, "error": evErr.Message})
+			c.JSON(evErr.HTTPStatus, evErr)
 			return
 		}
 		if replayVersionError(c, err) {

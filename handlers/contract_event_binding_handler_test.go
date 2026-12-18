@@ -2,7 +2,9 @@ package handlers_test
 
 import (
 	"bytes"
+	"code-contract/internal/testutil"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -40,6 +42,7 @@ func TestContractEventBindingRoutes_AuthValidationAndRBAC(t *testing.T) {
 	}
 	for _, want := range []string{
 		"GET /api/contract-event-bindings",
+		"GET /api/contract-event-bindings/candidates",
 		"POST /api/contract-event-bindings",
 		"PUT /api/contract-event-bindings/:id",
 		"DELETE /api/contract-event-bindings/:id",
@@ -55,6 +58,7 @@ func TestContractEventBindingRoutes_AuthValidationAndRBAC(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api/contract-event-bindings"},
+		{http.MethodGet, "/api/contract-event-bindings/candidates"},
 		{http.MethodPost, "/api/contract-event-bindings"},
 		{http.MethodPut, "/api/contract-event-bindings/1"},
 		{http.MethodDelete, "/api/contract-event-bindings/1"},
@@ -150,5 +154,83 @@ func TestAuthorizeContractEventBindingMutation(t *testing.T) {
 	unbound := &models.ContractEventBinding{}
 	if err := handlers.AuthorizeContractEventBindingMutation(ownerUC, unbound, stakeholderChecker); err == nil {
 		t.Fatalf("unbound global binding must only be edited by admin")
+	}
+}
+
+func TestEventBindingCandidatesUseClaimedInstances(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	r, _ := setupGoldenSuiteTestServer(t, db)
+	_, token := createTestUser(t, db, "binding_admin", config.AdminRole)
+	tree, _ := testutil.SeedDefaultPool(t, db, "BINDING")
+	pid := tree.Product.ID
+	v := testutil.PublishDefaultVersion(t, db, pid, "fp-binding")
+	if _, _, _, err := compileTestProtoSchemaForProduct(t, db, pid, "binding", models.ProtoCategoryBusiness, "v1", map[string]string{
+		"wal.proto": `syntax = "proto3"; package dophi; message Empty {} service WAL { rpc Get (Empty) returns (Empty); }`,
+	}, true, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	arch := models.ArchProcess{ProductID: pid, Code: "WAL", Name: "订阅者"}
+	if err := db.Create(&arch).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.ModuleProcessBinding{ProductID: pid, ModuleElementID: tree.Module.ID, ArchProcessID: arch.ID, BindingSource: models.BindingSourceManual}).Error; err != nil {
+		t.Fatal(err)
+	}
+	add := func(name, protoName string) {
+		t.Helper()
+		row := models.ModuleService{ProductID: pid, ModuleElementID: models.UintPtr(tree.Module.ID), ServiceName: name, ProtoServiceName: protoName, Source: models.ServiceSourceManual}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("WAL-Fake", "dophi.Other")
+	add("WAL-Main", "dophi.WAL")
+	query := func(params string, code int) []models.EventServiceOwner {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/contract-event-bindings/candidates?"+params, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != code {
+			t.Fatalf("%s 返回 %d %s", params, w.Code, w.Body.String())
+		}
+		var body struct {
+			Candidates []models.EventServiceOwner `json:"candidates"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Candidates
+	}
+	rows := query(fmt.Sprintf("entry_operation=Get&version_id=%d", v.ID), 200)
+	if len(rows) != 1 || rows[0].ServiceName != "WAL-Main" || rows[0].ArchProcessID != arch.ID {
+		t.Fatalf("错误候选 %+v", rows)
+	}
+	if len(query("entry_operation=Other", 200)) != 0 {
+		t.Fatal("错误入口")
+	}
+	query("entry_operation=Get&version_id=987654", 404)
+	query("entry_operation=", 400)
+	// 候选建档只写入已核实的版本，拒绝不存在或不属于当前产品的版本。
+	for _, tc := range []struct {
+		vid    uint
+		status int
+	}{{987654, 404}, {v.ID, 201}} {
+		raw, err := json.Marshal(map[string]any{"version_id": tc.vid, "topic": "MEASURE", "entry_service_name": "WAL-Main", "entry_operation": "Get", "controller_service_name": "SC-Main", "controller_role": "measure", "dependency_group": "ready", "subscriber_process_id": arch.ID, "publisher_process_id": arch.ID, "publisher_arg": "--role=measure", "correlation_offset": 8, "payload_schema": models.DefaultActionResultSchema})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/api/contract-event-bindings", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("版本 %d 返回 %d %s", tc.vid, w.Code, w.Body.String())
+		}
+	}
+	var row models.ContractEventBinding
+	if err := db.Where("version_id=?", v.ID).First(&row).Error; err != nil || row.ControllerRole != "measure" || row.ControllerServiceName != "SC-Main" || row.DependencyGroup != "ready" || row.PublisherArg != "--role=measure" {
+		t.Fatalf("绑定信息缺失 %+v %v", row, err)
 	}
 }

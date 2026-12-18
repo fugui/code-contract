@@ -50,22 +50,23 @@ type ContractEventFrame struct {
 
 // EventInjectionPlan 重放期事件注入自包含计划与载荷快照 (ADR-42 D3/D5)
 type EventInjectionPlan struct {
-	SourceBindingIDs   []uint64        `json:"source_binding_ids,omitempty"`
-	ReferenceType      string          `json:"reference_type,omitempty"`
-	OriginalActionID   *int32          `json:"original_action_id,omitempty"`
-	PlanID             string          `json:"plan_id,omitempty"`
-	TargetRecordID     uint64          `json:"target_record_id"`
-	PreconditionItemID uint64          `json:"precondition_item_id"`
-	EventRecordID      *uint64         `json:"event_record_id,omitempty"`
-	Topic              string          `json:"topic"`
-	PayloadSnapshot    []byte          `json:"payload_snapshot"`
-	CorrelationField   string          `json:"correlation_field"`
-	CorrelationOffset  int             `json:"correlation_offset"`
-	ConsumerOperation  string          `json:"consumer_operation,omitempty"`
-	ConsumerFieldNum   uint32          `json:"consumer_field_num,omitempty"`
-	RecordedTraceID    uint64          `json:"recorded_trace_id,omitempty"`
-	ActionIDRewriteMap map[int32]int32 `json:"action_id_rewrite_map,omitempty"`
-	IdempotencyKey     string          `json:"idempotency_key"`
+	SourceBindingIDs    []uint64        `json:"source_binding_ids,omitempty"`
+	ReferenceType       string          `json:"reference_type,omitempty"`
+	OriginalActionID    *int32          `json:"original_action_id,omitempty"`
+	PlanID              string          `json:"plan_id,omitempty"`
+	TargetRecordID      uint64          `json:"target_record_id"`
+	PreconditionItemID  uint64          `json:"precondition_item_id"`
+	EventRecordID       *uint64         `json:"event_record_id,omitempty"`
+	Topic               string          `json:"topic"`
+	PayloadSnapshot     []byte          `json:"payload_snapshot"`
+	CorrelationField    string          `json:"correlation_field"`
+	CorrelationOffset   int             `json:"correlation_offset"`
+	ConsumerOperation   string          `json:"consumer_operation,omitempty"`
+	ConsumerServiceName string          `json:"consumer_service_name,omitempty"`
+	ConsumerFieldNum    uint32          `json:"consumer_field_num,omitempty"`
+	RecordedTraceID     uint64          `json:"recorded_trace_id,omitempty"`
+	ActionIDRewriteMap  map[int32]int32 `json:"action_id_rewrite_map,omitempty"`
+	IdempotencyKey      string          `json:"idempotency_key"`
 }
 
 // EventTraceEntry 重放任务与条目级事件注入/消费轨迹 (ADR-42 D5.3)

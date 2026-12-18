@@ -64,6 +64,7 @@ export async function createReplayTask(data: {
   authorize_shared_event_injection?: boolean;
   allow_stateful_blind?: boolean;
   stateful_blind_reason?: string;
+  stateful_blind_item_ids?: number[];
 }) {
   const payload = {
     ...data,

@@ -1910,3 +1910,23 @@ export interface DiscoveryProcessGroupDTO {
    - **调用链与时序泳道**：`CallChainWorkbenchPage` 新增「契约事件」页签、`CallChainTreeTable` 根行事件角标与展开态异步事件子行、`SequenceSwimlaneCanvas` 紫色虚线 `CONTRACT_EVENT` 异步箭头及 `RPC↔EVENT` 血缘弧线、`CallChainSequenceDrawer` 底部按步骤类型自动切换 `EventAnatomyContent` / `PacketAnatomyContent`。
    - **拓扑只读图层与大盘卡片**：`ArchCanvas` 新增 `PUBSUB_EVENT` 只读图层开关（`LOGICAL`/`PHYSICAL` 双视角按需加载 `/topology/pubsub-events`，在 `rollup.ts`/`metrics.ts` 严格隔离，零参与 Tarjan 循环依赖告警）；`DashboardWorkbenchPage` 独立渲染 `EventChannelCard`（零改动 40+30+30 `HealthScore`）。
 
+
+## 9. ADR-43 建档、录制与重放
+
+### 9.1 建档和运行期解析
+
+架构工作台沿当前版本的活跃操作、契约、已认领的服务、模块进程关系正向列出运行服务与订阅进程。点击候选只填写入口服务和订阅方，发布方、控制器服务与角色参数由负责人核实。多个实现时逐项确认。绑定按相同范围的精确版本优先，禁用也遮蔽全局项。模板仅用于填表。
+
+录制工作台调用预览接口，按实例显示端点、UID、候选 PID 和绑定。用户取消勾选后只提交保留项的选择键。主控按启动时的版本重新计算范围并取交集，未命中时通过会话诊断提示。预览失败时界面明确提示仅录 RPC。排查时先看实际回执，再看入库事件，最后核对逐条消费。
+
+### 9.2 门禁和黄金套件生命周期
+
+| 触发点 | 服务端检查 | 失败后的处理 |
+| --- | --- | --- |
+| 推荐与闭包 | 以采集顺序选择同进程的前置，检查结果查询是否完整 | 报告缺失的前置或异常查询，重新勾选或重录 |
+| 普通创建与固化 | 按作用域保留全部结果查询，逐依赖组验证 ID、排队应答、通知及查询 Mock | 422 返回受影响条目，部分计划不能使用例外 |
+| 同批固化 | 先校验，再在套件行锁保护下分配顺序并将源引用转换为 `SUITE_ITEM` | 创建失败不留空套件，同源再次固化使用新批次引用 |
+| 草稿激活、调序与删除 | 用保存的快照重验生效集合 | 缺计划、移除前置或使前置后移时回滚 |
+| 手工或 CI 执行 | 按目标版本与套件顺序校验，获取租约后复核身份和授权 | 端点歧义、授权撤销或绑定变更时停止执行 |
+
+[详细设计](11-event-replay.md) · [接口示例](../03-api/04-event-replay.md) · [回归台账](../04-tasks/04-event-replay.md)

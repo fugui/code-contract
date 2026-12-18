@@ -85,10 +85,10 @@ func BuildReplayClosurePreview(
 			return nil, err
 		}
 		for _, eg := range egressRecords {
-			usable := eg.ExchangeType != "REQ_ONLY" && len(eg.RawRspPacket) > 0
+			usable := !eg.IsTruncated && eg.ExchangeType != "REQ_ONLY" && len(eg.RawReqPacket) > 0 && len(eg.RawRspPacket) > 0
 			warning := ""
 			if !usable {
-				warning = "录制期仅捕获出站请求，无应答帧，重放时可能触发超时"
+				warning = "出站请求或应答缺失或被截断，无法作为完整 Mock"
 			}
 			scopedMocks = append(scopedMocks, ReplayClosureMockItemDTO{
 				RecordID:       strconv.FormatUint(eg.ID, 10),

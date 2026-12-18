@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -144,6 +145,7 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 	defer sseBroker.Unsubscribe(subID)
 
 	var agentResp agentproto.ReplayTaskResultResp
+	sent := make(chan []uint64, 1)
 	var executeStatus int = http.StatusOK
 	var executeBody map[string]any
 	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +157,17 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 				_ = json.NewEncoder(w).Encode(executeBody)
 				return
 			}
+			var req agentproto.ExecuteReplayReq
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			var ids []uint64
+			for _, it := range req.IngressItems {
+				ids = append(ids, it.RecordID)
+			}
+			sent <- ids
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ARMED"})
 		case r.Method == http.MethodGet && r.URL.Path[:17] == "/agent/v1/replays":
 			_ = json.NewEncoder(w).Encode(agentResp)
@@ -258,9 +271,9 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 		RawRspPacket:    nil,
 		IsReplayable:    true, HeadersJSON: datatypes.JSON(`{}`), PayloadJSON: datatypes.JSON(`{}`),
 	}
-	db.Create(&recPass)
-	db.Create(&recMissHex)
 	db.Create(&recOneway)
+	db.Create(&recMissHex)
+	db.Create(&recPass)
 
 	sched := NewReplayScheduler(db, reg)
 
@@ -277,12 +290,26 @@ func TestReplayScheduler_FailClosed_Rediff_CancelGuard_AndSSE_ADR31(t *testing.T
 
 	task, err := sched.CreateAndExecuteTask(context.Background(), CreateReplayTaskReq{
 		ProductID: pid, Name: "FailClosed验证", SessionID: sess.ID, SourceProcessID: proc.ID, TargetProcessID: proc.ID,
-		SelectedRecordIDs: []uint64{recPass.ID, recMissHex.ID, recOneway.ID}, TimeoutMs: 3000,
+		SelectedRecordIDs: []uint64{recOneway.ID, recMissHex.ID, recPass.ID}, TimeoutMs: 3000,
 	}, userA, false)
 	if err != nil {
 		t.Fatalf("CreateAndExecuteTask failed: %v", err)
 	}
 
+	// 反向插入并反向勾选，核对实际下发和任务存档使用同一采集顺序。
+	want := []uint64{recPass.ID, recMissHex.ID, recOneway.ID}
+	var saved []uint64
+	if err := json.Unmarshal(task.SelectedRecordIDs, &saved); err != nil || !slices.Equal(saved, want) {
+		t.Fatalf("任务顺序 %v %v", saved, err)
+	}
+	select {
+	case got := <-sent:
+		if !slices.Equal(got, want) {
+			t.Fatalf("下发顺序 %v，期望 %v", got, want)
+		}
+	default:
+		t.Fatal("未下发重放请求")
+	}
 	// 轮询等待 COMPLETED
 	var doneTask models.ReplayTask
 	for i := 0; i < 40; i++ {

@@ -107,10 +107,11 @@ func TestCallgraphEventMatch_ClosureSuggestionTreeAndSequenceFusion(t *testing.T
 		SNO:             2,
 		ServiceName:     "SCService",
 		Operation:       "SCQueueActionA",
-		TraceID:         "500",
-		SpanID:          "2",
-		FatherSpanID:    "1",
-		PayloadJSON:     datatypes.JSON(`{"req":{},"rsp":{"actionids":[1000113]}}`),
+		RawReqPacket:    []byte{1}, RawRspPacket: []byte{2},
+		TraceID:      "500",
+		SpanID:       "2",
+		FatherSpanID: "1",
+		PayloadJSON:  datatypes.JSON(`{"req":{},"rsp":{"actionids":[1000113]}}`),
 	}
 	// Item 350: INGRESS WALGetResultPeriodicScanA -> EGRESS SCGetActionResultA (req actionId=1000113)
 	rec350 := models.RpcRecord{
@@ -150,10 +151,11 @@ func TestCallgraphEventMatch_ClosureSuggestionTreeAndSequenceFusion(t *testing.T
 		SNO:             4,
 		ServiceName:     "SCService",
 		Operation:       "SCGetActionResultA",
-		TraceID:         "501",
-		SpanID:          "11",
-		FatherSpanID:    "10",
-		PayloadJSON:     datatypes.JSON(`{"req":{"actionId":1000113},"rsp":{"ret":0}}`),
+		RawReqPacket:    []byte{1}, RawRspPacket: []byte{2},
+		TraceID:      "501",
+		SpanID:       "11",
+		FatherSpanID: "10",
+		PayloadJSON:  datatypes.JSON(`{"req":{"actionId":1000113},"rsp":{"ret":0}}`),
 	}
 	for _, r := range []*models.RpcRecord{&rec343, &rec344, &rec350, &rec351} {
 		if err := db.Create(r).Error; err != nil {
@@ -186,6 +188,29 @@ func TestCallgraphEventMatch_ClosureSuggestionTreeAndSequenceFusion(t *testing.T
 	plans, _, warnings, suggestErr := SuggestEventInjectionPlans(db, prod.ID, sess.ID, []uint64{350, 343})
 	if suggestErr != nil || len(plans) != 1 || len(warnings) > 0 {
 		t.Errorf("逆序选择不能改变依赖: %v %v %v", plans, warnings, suggestErr)
+	}
+	for _, kind := range []string{"REQ_ONLY", "截断", "缺帧"} {
+		bad := rec351
+		bad.ID, bad.SeqNo = 352, 5
+		bad.PayloadJSON = datatypes.JSON(`{"req":{"actionId":22}}`)
+		switch kind {
+		case "REQ_ONLY":
+			bad.ExchangeType = kind
+		case "截断":
+			bad.IsTruncated = true
+		case "缺帧":
+			bad.RawRspPacket = nil
+		}
+		if err := db.Create(&bad).Error; err != nil {
+			t.Fatal(err)
+		}
+		got, _, warn, err := SuggestEventInjectionPlans(db, prod.ID, sess.ID, []uint64{343, 350})
+		if err != nil || len(got) != 0 || len(warn) == 0 {
+			t.Errorf("%s 不应推荐部分计划 %v %v %v", kind, got, warn, err)
+		}
+		if err := db.Where("session_id=? AND id=?", sess.ID, bad.ID).Delete(&models.RpcRecord{}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	// 1. 闭包预览必须自动补充前置 343 并推荐 EventInjectionPlan
 	closure, err := BuildReplayClosurePreview(db, sess.ID, 350)

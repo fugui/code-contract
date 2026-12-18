@@ -651,3 +651,96 @@ func TestListGoldenSuites_ProtoServiceExpansion_ADR34(t *testing.T) {
 		t.Fatalf("按 .pb 名筛选期望展开命中 OrderService-Primary 对应套件，实际 %+v", res)
 	}
 }
+
+func TestStatefulDraftLifecycleAndCI(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	r, _ := setupGoldenSuiteTestServer(t, db)
+	admin, token := createTestUser(t, db, "stateful_admin", config.AdminRole)
+	tree, _ := testutil.SeedDefaultPool(t, db, "WAL_DRAFT")
+	product := tree.Product.ID
+	v := testutil.PublishDefaultVersion(t, db, product, "fp-wal-draft")
+	ciToken := rotateTestCIToken(t, r, token)
+	create := func(row any) {
+		t.Helper()
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	arch := models.ArchProcess{ProductID: product, Code: "WAL", Name: "订阅者"}
+	create(&arch)
+	agent := models.Agent{ProductID: product, Name: "WAL", Endpoint: "http://wal.invalid", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	create(&agent)
+	process := models.Process{AgentID: agent.ID, ArchProcessID: arch.ID, ProbeStatus: models.ProbeStatusReady}
+	create(&process)
+	binding := models.DefaultContractEventBindingTemplates()[0]
+	binding.ProductID, binding.VersionID, binding.SubscriberProcessID = product, v.ID, &arch.ID
+	create(&binding)
+	snapshots, err := json.Marshal(map[uint64]models.ContractSnapshot{agent.ID: {VersionID: v.ID, Fingerprint: "fp-wal-draft"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := models.RecordingSession{ProductID: product, SessionNo: "WAL_DRAFT", OwnerID: admin.ID, Scope: models.ScopeShared, Status: models.SessionStatusCompleted, ContractSnapshots: snapshots}
+	create(&session)
+	rec := models.RpcRecord{ID: 863, ProductID: product, SessionID: session.ID, AgentID: agent.ID, ProcessID: process.ID, Direction: models.RpcDirIngress, ExchangeType: models.ExchangeUnary, IsReplayable: true, SeqNo: 9, ServiceName: "WAL-Main", Operation: binding.EntryOperation, ReqCapturedAtNs: 2000}
+	rec.RawReqPacket, rec.RawRspPacket, err = crosrpc.BuildSynthesizedMockPairFrames(rec.ServiceName, rec.Operation, nil, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create(&rec)
+	pre := rec
+	pre.ID, pre.SeqNo, pre.ReqCapturedAtNs, pre.Operation = 848, 10, 1000, "WALRequestPeriodicScanA"
+	pre.RawReqPacket, pre.RawRspPacket, err = crosrpc.BuildSynthesizedMockPairFrames(pre.ServiceName, pre.Operation, nil, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create(&pre)
+	send := func(method, path string, data map[string]any, status int) []byte {
+		t.Helper()
+		raw, err := json.Marshal(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		if path == "/api/gates/evaluate" {
+			req.Header.Set("X-Contract-CI-Token", ciToken)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s 期望 %d，实际 %d %s", path, status, w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	const curate = "/api/golden-suites/curate"
+	data := map[string]any{"session_id": session.ID, "record_ids": []uint64{863, 848}, "new_suite": map[string]any{"code": "GS_WAL_DRAFT", "name": "缺计划检查", "arch_process_id": arch.ID}}
+	var rejection diff.EventInjectionValidationError
+	if err := json.Unmarshal(send("POST", curate, data, 422), &rejection); err != nil || len(rejection.AffectedItems) != 1 || rejection.AffectedItems[0] != 863 || len(rejection.MissingDependencies) == 0 {
+		t.Fatalf("缺项未定位 %+v %v", rejection, err)
+	}
+	data["allow_stateful_blind"], data["stateful_blind_reason"] = true, "验证超时"
+	send("POST", curate, data, 422)
+	for _, row := range []any{&models.GoldenSuite{}, &models.GoldenSuiteItem{}} {
+		var count int64
+		if err := db.Model(row).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("固化失败有残留 %T %d %v", row, count, err)
+		}
+	}
+	data["stateful_blind_item_ids"] = []uint64{863}
+	send("POST", curate, data, 201)
+	var items []models.GoldenSuiteItem
+	if err := db.Order("order_no").Find(&items).Error; err != nil || len(items) != 2 || items[0].SourceRecordID == nil || *items[0].SourceRecordID != 848 || items[0].ItemStatus != models.GoldenItemStatusActive || items[1].ItemStatus != models.GoldenItemStatusDraft {
+		t.Fatalf("固化顺序或草稿状态错误 %v %+v", err, items)
+	}
+	draft := items[1]
+	send("PATCH", fmt.Sprintf("/api/golden-suites/%d/items/batch-status", draft.SuiteID), map[string]any{"item_ids": []uint64{draft.ID}, "target_status": "ACTIVE"}, 422)
+	if err := db.First(&draft, draft.ID).Error; err != nil || draft.ItemStatus != models.GoldenItemStatusDraft {
+		t.Fatalf("激活未回滚 %v %v", draft.ItemStatus, err)
+	}
+	gate := map[string]any{"target_arch_process_id": arch.ID, "golden_suite_id": draft.SuiteID, "env_agent_id": agent.ID, "allow_stateful_blind": true, "stateful_blind_item_ids": []uint64{draft.ID}, "stateful_blind_reason": "不得继承"}
+	if !bytes.Contains(send("POST", "/api/gates/evaluate", gate, 403), []byte("STATEFUL_BLIND_FORBIDDEN")) {
+		t.Fatal("CI 应明确拒绝例外")
+	}
+}

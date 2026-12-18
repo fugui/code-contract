@@ -43,6 +43,7 @@ type StartSessionReq struct {
 	Scope                   string              `json:"scope"`
 	TargetProcessIDs        []uint64            `json:"target_process_ids" binding:"required"`
 	ExcludedEventBindingIDs []uint64            `json:"excluded_event_binding_ids,omitempty"`
+	IncludedEventTargetKeys []string            `json:"included_event_target_keys"`
 	IncludedEventBindingIDs []uint64            `json:"included_event_binding_ids"`
 	TargetPIDsByProcess     map[uint64][]uint32 `json:"target_pids_by_process,omitempty"`
 	MaxDurationSec          int                 `json:"max_duration_sec"`
@@ -375,6 +376,9 @@ func (o *Orchestrator) StartSession(
 			agentVerID = *agt.BoundVersionID
 		}
 		targets, eventDiags := o.resolveSessionEventTargets(ctx, agt, agentVerID, agtProcs, req.ExcludedEventBindingIDs)
+		if req.IncludedEventTargetKeys != nil {
+			targets, eventDiags = restrictEventTargets(agentVerID, targets, eventDiags, req.IncludedEventTargetKeys)
+		}
 		if req.IncludedEventBindingIDs != nil {
 			targets, eventDiags = restrictEventSelection(targets, eventDiags, req.IncludedEventBindingIDs)
 		}

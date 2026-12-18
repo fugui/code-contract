@@ -371,8 +371,9 @@ func SuggestEventInjectionPlans(
 
 	var sessionRecords []models.RpcRecord
 	if err := db.Model(&models.RpcRecord{}).
-		Omit("raw_req_packet", "raw_rsp_packet").
-		Where("session_id = ?", sessionID).
+		Select(`id, process_id, agent_id, service_name, operation, direction, trace_id, req_captured_at_ns, rsp_captured_at_ns, payload_json,
+  (is_truncated OR exchange_type='REQ_ONLY' OR COALESCE(octet_length(raw_req_packet),0)=0 OR COALESCE(octet_length(raw_rsp_packet),0)=0) AS is_truncated`).
+		Where("product_id=? AND session_id=?", productID, sessionID).
 		Order(models.ReplayCaptureOrder).
 		Find(&sessionRecords).Error; err != nil {
 		return nil, nil, nil, err
@@ -399,10 +400,11 @@ func SuggestEventInjectionPlans(
 
 	// 将每条 INGRESS 根记录及其子孙记录提取出消费与产出的 correlation 值
 	type rootEventMeta struct {
-		rootRec      *models.RpcRecord
-		consumedVals map[int32]bool
-		producedVals map[int32]bool
-		allOps       map[string]bool
+		rootRec         *models.RpcRecord
+		incompleteQuery uint64
+		consumedVals    map[int32]string
+		producedVals    map[int32][]string
+		allOps          map[string]bool
 	}
 	var rootOrder []uint64
 	rootMetaMap := make(map[uint64]*rootEventMeta)
@@ -414,26 +416,37 @@ func SuggestEventInjectionPlans(
 		rootID := rootRec.ID
 		meta := &rootEventMeta{
 			rootRec:      rootRec,
-			consumedVals: make(map[int32]bool),
-			producedVals: make(map[int32]bool),
+			consumedVals: make(map[int32]string),
+			producedVals: make(map[int32][]string),
 			allOps:       make(map[string]bool),
 		}
 		for _, nr := range ScopeEgress(*rootRec, egress) {
+			if nr.IsTruncated {
+				if nr.Operation == "SCGetActionResultA" {
+					meta.incompleteQuery = nr.ID
+				}
+				continue
+			}
 			if nr.Operation != "" {
 				meta.allOps[nr.Operation] = true
 			}
 			reqV, rspV := extractCorrelationValuesFromJSON(nr.PayloadJSON, "")
 			if nr.Operation != "SCGetActionResultA" {
 				reqV = nil
+			} else if len(reqV) == 0 {
+				meta.incompleteQuery = nr.ID
 			}
 			if nr.Operation != "SCQueueActionA" {
 				rspV = nil
 			}
 			for _, v := range reqV {
-				meta.consumedVals[v] = true
+				if prev, ok := meta.consumedVals[v]; ok && prev != nr.ServiceName {
+					meta.incompleteQuery = nr.ID
+				}
+				meta.consumedVals[v] = nr.ServiceName
 			}
 			for _, v := range rspV {
-				meta.producedVals[v] = true
+				meta.producedVals[v] = append(meta.producedVals[v], nr.ServiceName)
 			}
 		}
 		rootMetaMap[rootID] = meta
@@ -483,14 +496,26 @@ func SuggestEventInjectionPlans(
 			cache[ver] = bindings
 		}
 		start := len(plans)
-		configured := false
+		var matches []models.ContractEventBinding
 		for _, b := range bindings {
 			if !b.MatchesEntry(*targetRec, arch) {
 				continue
 			}
-			configured = true
-			if b.Stateful && !slices.ContainsFunc(events, func(ev models.ContractEventRecord) bool {
-				return ev.Topic == b.Topic && ev.AppliesTo(b.ID) && ev.Side == models.EventSidePub
+			matches = append(matches, b)
+		}
+		groups, err := models.StatefulDependencyGroups(matches)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("入口 #%d %v", targetID, err))
+			continue
+		}
+		if len(groups) > 0 && targetMeta.incompleteQuery != 0 {
+			warnings = append(warnings, fmt.Sprintf("入口 #%d 的结果查询 #%d 缺少完整应答或无法确认唯一 actionId，请重录", targetID, targetMeta.incompleteQuery))
+			continue
+		}
+		for _, g := range groups {
+			b := g[0]
+			if !slices.ContainsFunc(events, func(ev models.ContractEventRecord) bool {
+				return ev.Side == models.EventSidePub && slices.ContainsFunc(g, func(x models.ContractEventBinding) bool { return x.Topic == ev.Topic && ev.AppliesTo(x.ID) })
 			}) {
 				state := "没有发布者挂载回执"
 				var diags []agentproto.ProcessDiagStatus
@@ -508,7 +533,7 @@ func SuggestEventInjectionPlans(
 				warnings = append(warnings, fmt.Sprintf("入口 #%d 未捕获 %s（%s），请核实发布者后重录", targetID, b.Topic, state))
 			}
 		}
-		if !configured && targetRec.Operation == models.DefaultActionResultEntryOp {
+		if len(matches) == 0 && targetRec.Operation == models.DefaultActionResultEntryOp {
 			warnings = append(warnings, fmt.Sprintf("入口 #%d 无匹配的启用绑定，请核实产品版本和双方进程", targetID))
 		}
 
@@ -529,7 +554,8 @@ func SuggestEventInjectionPlans(
 			corrVal, hasCorr := extractEventCorrelationValue(ev, corrField)
 
 			opMatched := b.EntryOperation != "" && (strings.EqualFold(targetRec.Operation, b.EntryOperation) || targetMeta.allOps[b.EntryOperation])
-			valMatched := hasCorr && targetMeta.consumedVals[corrVal]
+			service, consumed := targetMeta.consumedVals[corrVal]
+			valMatched := hasCorr && consumed && (b.ControllerServiceName == "" || b.ControllerServiceName == service)
 
 			if b.Stateful && !valMatched {
 				continue
@@ -538,7 +564,7 @@ func SuggestEventInjectionPlans(
 				continue
 			}
 			// 若目标匹配入口操作，但该事件属于其他 actionId（明确被别的请求消费而目标自己有不同 consumedVals 且都不等于 corrVal），避免误配
-			if !valMatched && opMatched && hasCorr && len(targetMeta.consumedVals) > 0 && !targetMeta.consumedVals[corrVal] {
+			if !valMatched && opMatched && hasCorr && len(targetMeta.consumedVals) > 0 && !consumed {
 				continue
 			}
 
@@ -553,7 +579,7 @@ func SuggestEventInjectionPlans(
 				if candMeta == nil || candMeta.rootRec.ProcessID != targetRec.ProcessID {
 					continue
 				}
-				producedHit := hasCorr && candMeta.producedVals[corrVal]
+				producedHit := hasCorr && slices.Contains(candMeta.producedVals[corrVal], service)
 				// 兜底：同链路时间早且无其他明确生产者时，匹配 SCQueueActionA
 				if !producedHit && candMeta.allOps["SCQueueActionA"] && b.EntryOperation == models.DefaultActionResultEntryOp {
 					producedHit = !hasCorr
@@ -585,6 +611,9 @@ func SuggestEventInjectionPlans(
 			}
 
 			planKey := fmt.Sprintf("%d:%d:%d", selectedPrecondID, targetID, ev.ID)
+			if b.Stateful {
+				planKey = fmt.Sprintf("stateful:%d:%d", targetID, corrVal)
+			}
 			if seenPlanKey[planKey] {
 				continue
 			}
@@ -605,16 +634,17 @@ func SuggestEventInjectionPlans(
 
 			consumerOp := defaultConsumerOperationForBinding(b)
 			plans = append(plans, agentproto.EventInjectionPlan{
-				TargetRecordID:     targetID,
-				PreconditionItemID: selectedPrecondID,
-				EventRecordID:      &evID,
-				Topic:              ev.Topic,
-				PayloadSnapshot:    append([]byte(nil), ev.PayloadBytes...),
-				CorrelationField:   corrField,
-				CorrelationOffset:  corrOffset,
-				ConsumerOperation:  consumerOp,
-				RecordedTraceID:    recTraceID,
-				IdempotencyKey:     fmt.Sprintf("suggest:%d:%d:%d", selectedPrecondID, targetID, ev.ID),
+				TargetRecordID:      targetID,
+				PreconditionItemID:  selectedPrecondID,
+				EventRecordID:       &evID,
+				Topic:               ev.Topic,
+				PayloadSnapshot:     append([]byte(nil), ev.PayloadBytes...),
+				CorrelationField:    corrField,
+				CorrelationOffset:   corrOffset,
+				ConsumerServiceName: service,
+				ConsumerOperation:   consumerOp,
+				RecordedTraceID:     recTraceID,
+				IdempotencyKey:      fmt.Sprintf("suggest:%d:%d:%d", selectedPrecondID, targetID, ev.ID),
 			})
 
 			_, payloadJSON := parseEventCorrelationAndJSON(ev)
@@ -646,23 +676,27 @@ func SuggestEventInjectionPlans(
 				ConsumerOperation:    consumerOp,
 			})
 		}
-		for _, b := range bindings {
-			if !b.Stateful || !b.MatchesEntry(*targetRec, arch) || len(events) == 0 {
+		for _, g := range groups {
+			if len(events) == 0 {
 				continue
 			}
+			b := g[0]
 			left := map[int32]bool{}
-			for id := range targetMeta.consumedVals {
-				left[id] = true
+			for id, service := range targetMeta.consumedVals {
+				if b.ControllerServiceName == "" || b.ControllerServiceName == service {
+					left[id] = true
+				}
 			}
+			required := len(left)
 			for _, p := range plans[start:] {
-				if p.Topic == b.Topic {
+				if slices.ContainsFunc(g, func(x models.ContractEventBinding) bool { return x.Topic == p.Topic }) {
 					_, id, _, e := models.ParseSCActionResultAvailableMsg(p.PayloadSnapshot)
 					if e == nil {
 						delete(left, id)
 					}
 				}
 			}
-			if len(targetMeta.consumedVals) == 0 || len(left) > 0 {
+			if required == 0 || len(left) > 0 {
 				warnings = append(warnings, fmt.Sprintf("入口 #%d 的 %s 缺少匹配的前置、通知或结果查询，请核实后重录", targetID, b.Topic))
 			}
 		}

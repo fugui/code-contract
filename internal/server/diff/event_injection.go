@@ -32,9 +32,11 @@ const (
 
 // EventInjectionValidationError 结构化事件注入前置校验错误 (403/422)
 type EventInjectionValidationError struct {
-	HTTPStatus int
-	Code       string
-	Message    string
+	HTTPStatus          int                 `json:"-"`
+	Code                string              `json:"code"`
+	Message             string              `json:"error"`
+	AffectedItems       []uint64            `json:"affected_items,omitempty"`
+	MissingDependencies []MissingDependency `json:"missing_dependencies,omitempty"`
 }
 
 func (e *EventInjectionValidationError) Error() string {
@@ -690,7 +692,7 @@ func auditBlind(db *gorm.DB, userID uint, task *models.ReplayTask, e StatefulExc
 	if task.GoldenSuiteID != nil {
 		typ, id = "golden_suite", *task.GoldenSuiteID
 	}
-	commonAudit.Push(&models.SysAuditLog{CreatedAt: time.Now(), Service: config.ServiceName, Module: config.ModuleKey, Action: "allow_stateful_blind", Level: "P2", Summary: fmt.Sprintf("手工缺计划例外 product=%d agent=%d entries=%v reason=%q", task.ProductID, task.AgentID, skipped, e.Reason), TargetType: typ, TargetID: fmt.Sprint(id), UserID: userID, Username: resolveAuditUsername(db, userID), StatusCode: 200})
+	commonAudit.Push(&models.SysAuditLog{CreatedAt: time.Now(), Service: config.ServiceName, Module: config.ModuleKey, Action: "allow_stateful_blind", Level: "P2", Summary: fmt.Sprintf("手工缺计划例外 product=%d agent=%d process=%d entries=%v reason=%q", task.ProductID, task.AgentID, *task.TargetProcessID, skipped, e.Reason), TargetType: typ, TargetID: fmt.Sprint(id), UserID: userID, Username: resolveAuditUsername(db, userID), StatusCode: 200})
 }
 
 func auditID(v *int32) string {

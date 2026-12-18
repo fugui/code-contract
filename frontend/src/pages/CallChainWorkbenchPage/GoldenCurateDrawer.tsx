@@ -104,7 +104,9 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
       }
     });
   }
-  const exception = useStatefulException([open,sessionId,...targetRecordIds].join(","), true);
+  const exception = useStatefulException(
+    [open, sessionId, curateMode, selectedSuiteId, newCode].join(','), targetRecordIds, true
+  );
   const targetRecordIdsKey = targetRecordIds.join(',');
 
   useEffect(() => {
@@ -196,7 +198,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
             : undefined,
         session_id: sessionId,
         record_ids: targetRecordIds,
-        ...exception.payload,
+        ...exception.payload(),
         mask_rules_json: maskRules,
         ...(includeEventSnapshots && suggestedEventPlans.length > 0
           ? { event_injection_plans: suggestedEventPlans }

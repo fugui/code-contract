@@ -908,3 +908,24 @@ struct {
    - `matchInPool(..., strict bool, ...)` 当 `strict == true` 时禁止消费 `seqQueue` / `anySeqQueue`（`ORDER_FALLBACK`）；
    - `MatchAndHealWithDstTag` 检查 `m.strictRecords[m.activeRecordID]`：若为 `true`，局部池精确哈希未命中时**同时跳过 `m.globalFallback` 与 `m.infraFallback`**，直接判定 `MOCK_MISS` 并保持静默零外泄，确保变异用例严格匹配边界不受基础设施兜底池影响。
 3. **执行器注入 (`pkg/replay/executor.go` & `internal/agent/server/http_server.go`)**：在构造 `matcher` 时遍历 `req.IngressItems`，凡 `it.StrictMockMatch == true` 即注册 `matcher.SetRecordStrictMatch(it.RecordID, true)`；同时澄清 `CSGStrategy` 四种策略下出站连接均受 `EgressProxy` `REPLAY_MOCK` 接管，严禁任何“跳过沙箱直连真实下游”开关。
+
+## 11. ADR-43 发布者过滤与消费确认
+
+### 11.1 从补挂候选到内核过滤
+
+[主控预览与下发](11-event-replay.md) 中的一个运行实例可以有多个候选 PID。Agent 声明 `contract_event.target_filter` 后才接收按目标限定的采集范围。[发布者选择](../../internal/agent/server/event_targets.go) 校验实际进程、UID、完整启动参数和符号，唯一命中后按 PID 合并允许的 topic，并保留每个 topic 对应的绑定集合。自动补挂不扩大 RPC 录制范围。
+
+| 环节 | 核验点 | 反例 |
+| --- | --- | --- |
+| [用户态配置](../../pkg/ebpf/pubsub_manager.go) | 按去重后的组合数检查容量，PID 表上限 1024，组合表上限 256 | 两个 PID 各 150 个不同 topic 已超过组合表上限 |
+| [内核探针](../../pkg/ebpf/bpf/pubsub_probe.c) | 先清零 68 字节键，填入 4 字节 PID 和 64 字节 topic，命中后才申请 ringbuf 空间 | 只配置 A/X 和 B/Y 时，A/Y、B/X 都要丢弃 |
+| 长度边界 | 读取长度包含结尾 NUL。返回 64 时再次读取源串第 64 字节 | 63 字节名称有效，更长的同前缀字符串不得命中 |
+| [服务端入库](../../internal/server/recorder/event_ingestor.go) | 以会话、信封中的运行实例、实际 PID、UID、topic 和挂载回执核查绑定 | 同名 topic 不能跨实例归集，多个订阅方可以共享一条发布记录 |
+
+待命期不挂载。现场分别验证完成、取消、清理接口、主控失联五分钟和退出信号五条清理路径，步骤见[真机联调检查单](../06-ops/04-pubsub-event-replay-hardware-checklist.md)。
+
+### 11.2 消费确认与重试
+
+1. 服务端从同会话事件复核载荷，按显式映射改写一次。下发保留原始 ID，清空改写表。仅允许前置通过的计划开始发送。
+2. [事件编排器](../../pkg/replay/event_orchestrator.go) 按顺序首次发送，独立等待各条消费。重试保持首次发送起点，计划键与带尝试次数的键分开记录。
+3. 只接受目标调用作用域内的 Mock 命中。服务端从结果查询帧确定 `consumer_service_name`，按对应版本描述符给出 `consumer_field_num`。其他服务的同号查询、首次发送前的命中和全局兜底均不计入消费。消费和基线断言分别判定。

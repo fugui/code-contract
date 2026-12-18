@@ -65,6 +65,10 @@ func ComputeEventPlanFingerprint(plans []agentproto.EventInjectionPlan) string {
 	parts := make([]string, 0, len(plans))
 	for _, p := range plans {
 		payloadSum := sha256.Sum256(p.PayloadSnapshot)
+		consumer := strings.TrimSpace(p.ConsumerOperation)
+		if p.ConsumerServiceName != "" {
+			consumer = fmt.Sprintf("%q.%s", p.ConsumerServiceName, consumer)
+		}
 		parts = append(parts, fmt.Sprintf(
 			"%d|%d|%s|%s|%d|%s|%s",
 			p.PreconditionItemID,
@@ -72,7 +76,7 @@ func ComputeEventPlanFingerprint(plans []agentproto.EventInjectionPlan) string {
 			strings.TrimSpace(p.Topic),
 			strings.TrimSpace(p.CorrelationField),
 			p.CorrelationOffset,
-			strings.TrimSpace(p.ConsumerOperation),
+			consumer,
 			hex.EncodeToString(payloadSum[:]),
 		))
 	}

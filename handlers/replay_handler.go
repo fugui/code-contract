@@ -198,7 +198,7 @@ func CreateReplayTask(c *gin.Context) {
 	if err != nil {
 		var evErr *diff.EventInjectionValidationError
 		if errors.As(err, &evErr) {
-			c.JSON(evErr.HTTPStatus, gin.H{"code": evErr.Code, "error": evErr.Message})
+			c.JSON(evErr.HTTPStatus, evErr)
 			return
 		}
 		if replayVersionError(c, err) {

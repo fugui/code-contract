@@ -13,14 +13,14 @@ import (
 func eventReject(c *gin.Context, err error) {
 	var e *diff.EventInjectionValidationError
 	if errors.As(err, &e) {
-		c.JSON(e.HTTPStatus, gin.H{"error": e.Message, "code": e.Code})
+		c.JSON(e.HTTPStatus, e)
 		return
 	}
 	c.JSON(500, gin.H{"error": err.Error()})
 }
 
 // 固化时使用源版本，编辑后按产品默认版本检查。执行时按实际目标版本再次验证。
-func validateSavedEvents(tx *gorm.DB, pid, version uint, arch uint64, records []models.RpcRecord, mocks map[uint64][]agentproto.MockRuleDownstream, plans []agentproto.EventInjectionPlan, blind bool) ([]agentproto.EventInjectionPlan, map[uint64]bool, error) {
+func validateSavedEvents(tx *gorm.DB, pid, version uint, arch uint64, records []models.RpcRecord, mocks map[uint64][]agentproto.MockRuleDownstream, plans []agentproto.EventInjectionPlan, blind []uint64) ([]agentproto.EventInjectionPlan, map[uint64]bool, error) {
 	if version == 0 {
 		var v models.ProductVersion
 		if err := tx.Where("product_id=? AND is_default", pid).Limit(1).Find(&v).Error; err != nil {
@@ -60,7 +60,7 @@ func validateActiveEvents(tx *gorm.DB, suiteID uint64) error {
 	if err != nil {
 		return err
 	}
-	_, _, err = validateSavedEvents(tx, suite.ProductID, 0, suite.ArchProcessID, records, mocks, plans, false)
+	_, _, err = validateSavedEvents(tx, suite.ProductID, 0, suite.ArchProcessID, records, mocks, plans, nil)
 	return err
 }
 

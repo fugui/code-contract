@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal } from '@code/common';
+import { ContractVersionSelect } from '../../components/ContractVersionSelect';
 import * as eventApi from '../../api/contract_event';
 import type { ArchProcess, ContractEventBinding } from '../../types';
 import { useToast } from '../../utils/toast';
@@ -10,10 +11,14 @@ export interface ContractEventBindingsPaneProps {
 }
 
 const DEFAULT_FORM = {
+  version_id: undefined as number | undefined,
   topic: 'MSC_PARA_EVENT',
   correlation_field: 'actionId',
   correlation_offset: 8,
   payload_schema: 'SCActionResultAvailableMsg',
+  dependency_group: '',
+  controller_role: '',
+  controller_service_name: '',
   publisher_arg: '',
   publisher_process_id: '' as string,
   subscriber_process_id: '' as string,
@@ -36,6 +41,28 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
   const [editing, setEditing] = useState<ContractEventBinding | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(DEFAULT_FORM);
+
+  const [candidates, setCandidates] = useState<eventApi.BindingCandidates>();
+  const [resolving, setResolving] = useState(false);
+  const requestId = useRef(0);
+  useEffect(() => {
+    requestId.current++;
+    setCandidates(undefined);
+    setResolving(false);
+  }, [modalOpen, editing?.id, form.entry_operation, form.version_id]);
+
+  const resolveCandidates = async () => {
+    const id = ++requestId.current;
+    setResolving(true);
+    try {
+      const result = await eventApi.getBindingCandidates(form.entry_operation.trim(), form.version_id);
+      if (id === requestId.current) setCandidates(result);
+    } catch (err) {
+      if (id === requestId.current) toast.error(err instanceof Error ? err.message : '查询候选失败');
+    } finally {
+      if (id === requestId.current) setResolving(false);
+    }
+  };
 
   const loadBindings = useCallback(async () => {
     setLoading(true);
@@ -63,10 +90,14 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
   const openCreateModal = (preset?: Partial<ContractEventBinding>) => {
     setEditing(null);
     setForm({
+      version_id: preset?.version_id || undefined,
       topic: preset?.topic || 'MSC_PARA_EVENT',
       correlation_field: preset?.correlation_field || 'actionId',
       correlation_offset: preset?.correlation_offset ?? 8,
       payload_schema: preset?.payload_schema || 'SCActionResultAvailableMsg',
+      dependency_group: preset?.dependency_group || '',
+      controller_role: preset?.controller_role || '',
+      controller_service_name: preset?.controller_service_name || '',
       publisher_arg: preset?.publisher_arg || '',
       publisher_process_id: preset?.publisher_process_id ? String(preset.publisher_process_id) : '',
       subscriber_process_id: preset?.subscriber_process_id ? String(preset.subscriber_process_id) : '',
@@ -82,10 +113,14 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
   const openEditModal = (b: ContractEventBinding) => {
     setEditing(b);
     setForm({
+      version_id: b.version_id || undefined,
       topic: b.topic,
       correlation_field: b.correlation_field || 'actionId',
       correlation_offset: b.correlation_offset ?? 8,
       payload_schema: b.payload_schema || 'SCActionResultAvailableMsg',
+      dependency_group: b.dependency_group || '',
+      controller_role: b.controller_role || '',
+      controller_service_name: b.controller_service_name || '',
       publisher_arg: b.publisher_arg || '',
       publisher_process_id: b.publisher_process_id ? String(b.publisher_process_id) : '',
       subscriber_process_id: b.subscriber_process_id ? String(b.subscriber_process_id) : '',
@@ -102,10 +137,14 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
     setSaving(true);
     try {
       const payload = {
+        version_id: form.version_id,
         topic: form.topic.trim(),
         correlation_field: form.correlation_field.trim() || 'actionId',
         correlation_offset: Number(form.correlation_offset),
         payload_schema: form.payload_schema.trim(),
+        dependency_group: form.dependency_group.trim(),
+        controller_role: form.controller_role.trim(),
+        controller_service_name: form.controller_service_name.trim(),
         publisher_arg: form.publisher_arg.trim(),
         publisher_process_id: form.publisher_process_id ? Number(form.publisher_process_id) : null,
         subscriber_process_id: form.subscriber_process_id ? Number(form.subscriber_process_id) : null,
@@ -218,7 +257,14 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
             <tbody>
               {bindings.map((b) => (
                 <tr key={String(b.id)}>
-                  <td className="code-font-mono">{b.topic}</td>
+                  <td className="code-font-mono">
+                    {b.topic}
+                    <div className="code-text-xs code-color-muted">
+                      {b.version_id ? '版本 #' + b.version_id : '全局'}
+                      {b.controller_role && ' · ' + b.controller_role}
+                      {b.dependency_group && ' · 组 ' + b.dependency_group}
+                    </div>
+                  </td>
                   <td className="code-font-mono">
                     {`${b.payload_schema} · ${b.correlation_field}@${b.correlation_offset}B`}
                   </td>
@@ -280,6 +326,9 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
         }
       >
         <div className="code-form">
+          <ContractVersionSelect label="生效范围" placeholder="全局" value={form.version_id}
+            disabled={Boolean(editing)} activeOnly
+            onChange={(value) => setForm((prev) => ({ ...prev, version_id: value }))} />
           <div className="code-form-item">
             <label className="code-form-label">Topic 名称:</label>
             <input
@@ -375,6 +424,44 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
                 onChange={(e) => setForm((f) => ({ ...f, entry_operation: e.target.value }))}
               />
             </div>
+          </div>
+          <div className="code-form-item">
+            <button type="button" className="btn btn-secondary" onClick={() => void resolveCandidates()}
+              disabled={resolving || !form.entry_operation.trim()}>
+              {resolving ? '查询中…' : '按入口查找订阅方'}
+            </button>
+            {candidates && (
+              <div role="status">
+                {!editing && !form.version_id && <p>选用候选时将限定为对应版本。需要全局生效时可再切换范围。</p>}
+                <p>版本 #{candidates.version_id} · {!candidates.candidates.length
+                  ? '未找到已认领的实现，请核实版本、入口和模块归属。'
+                  : candidates.needs_manual_confirm ? '请人工核实具体实现。' : '请确认入口服务和订阅进程。'}</p>
+                {candidates.candidates.map((c) => (
+                  <button type="button" className="btn btn-secondary" key={c.module_service_id + '-' + c.arch_process_id}
+                    onClick={() => setForm((prev) => ({
+                      ...prev, entry_service_name: c.service_name, subscriber_process_id: String(c.arch_process_id),
+                      version_id: editing ? prev.version_id : candidates.version_id,
+                    }))}>
+                    {c.contract_name || c.proto_service_name} · {c.service_name} → {procNameById(c.arch_process_id)}
+                    {c.provide_mode === 'MULTI_IMPL' && '（多实现）'}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="code-form-item">
+            <label className="code-form-label">依赖组
+              <input className="code-input" value={form.dependency_group} placeholder="留空时独立核验，只有可互替的来源才填同组"
+                onChange={(e) => setForm((f) => ({ ...f, dependency_group: e.target.value }))} />
+            </label>
+            <label className="code-form-label">控制器角色
+              <input className="code-input" value={form.controller_role} placeholder="按部署配置确认，如 MSC"
+                onChange={(e) => setForm((f) => ({ ...f, controller_role: e.target.value }))} />
+            </label>
+            <label className="code-form-label">控制器服务名
+              <input className="code-input" value={form.controller_service_name} placeholder="排队和查询请求中的完整 RPC 服务名"
+                onChange={(e) => setForm((f) => ({ ...f, controller_service_name: e.target.value }))} />
+            </label>
           </div>
           <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>

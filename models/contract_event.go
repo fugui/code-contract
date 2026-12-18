@@ -68,27 +68,30 @@ func (ContractEventRecord) TableName() string { return config.TablePrefix + "eve
 
 // ContractEventBinding 契约事件归因与因果关联绑定表 (contract_event_bindings, ADR-42 D4)
 type ContractEventBinding struct {
-	entryInstances      []string
-	scopeConflict       bool
-	ID                  uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
-	ProductID           uint      `gorm:"not null;default:0;index:idx_contract_eb_product" json:"product_id"`
-	VersionID           uint      `gorm:"not null;default:0;index:idx_contract_eb_version" json:"version_id"`
-	Topic               string    `gorm:"size:64;not null;index:idx_contract_eb_topic" json:"topic"`
-	CorrelationField    string    `gorm:"size:64;not null;default:'actionId'" json:"correlation_field"`
-	CorrelationOffset   int       `gorm:"not null;default:8" json:"correlation_offset"`
-	PayloadSchema       string    `gorm:"size:128;not null;default:'SCActionResultAvailableMsg'" json:"payload_schema"`
-	PublisherArg        string    `gorm:"size:160;not null;default:''" json:"publisher_arg,omitempty"`
-	PublisherProcessID  *uint64   `gorm:"index:idx_contract_eb_pub_proc" json:"publisher_process_id,omitempty"`
-	SubscriberProcessID *uint64   `gorm:"index:idx_contract_eb_sub_proc" json:"subscriber_process_id,omitempty"`
-	EntryServiceName    string    `gorm:"size:128;not null;default:''" json:"entry_service_name"`
-	EntryOperation      string    `gorm:"size:128;not null;default:''" json:"entry_operation"`
-	Stateful            bool      `gorm:"not null" json:"stateful"`
-	Enabled             bool      `gorm:"not null" json:"enabled"`
-	Description         string    `gorm:"type:text" json:"description"`
-	CreatedBy           uint      `gorm:"not null;default:0" json:"created_by"`
-	UpdatedBy           uint      `gorm:"not null;default:0" json:"updated_by"`
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	entryInstances        []string
+	scopeConflict         bool
+	ID                    uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID             uint      `gorm:"not null;default:0;index:idx_contract_eb_product" json:"product_id"`
+	VersionID             uint      `gorm:"not null;default:0;index:idx_contract_eb_version" json:"version_id"`
+	Topic                 string    `gorm:"size:64;not null;index:idx_contract_eb_topic" json:"topic"`
+	CorrelationField      string    `gorm:"size:64;not null;default:'actionId'" json:"correlation_field"`
+	CorrelationOffset     int       `gorm:"not null;default:8" json:"correlation_offset"`
+	PayloadSchema         string    `gorm:"size:128;not null;default:'SCActionResultAvailableMsg'" json:"payload_schema"`
+	DependencyGroup       string    `gorm:"size:128;not null;default:''" json:"dependency_group,omitempty"`
+	ControllerRole        string    `gorm:"size:128;not null;default:''" json:"controller_role,omitempty"`
+	ControllerServiceName string    `gorm:"size:128;not null;default:''" json:"controller_service_name,omitempty"`
+	PublisherArg          string    `gorm:"size:160;not null;default:''" json:"publisher_arg,omitempty"`
+	PublisherProcessID    *uint64   `gorm:"index:idx_contract_eb_pub_proc" json:"publisher_process_id,omitempty"`
+	SubscriberProcessID   *uint64   `gorm:"index:idx_contract_eb_sub_proc" json:"subscriber_process_id,omitempty"`
+	EntryServiceName      string    `gorm:"size:128;not null;default:''" json:"entry_service_name"`
+	EntryOperation        string    `gorm:"size:128;not null;default:''" json:"entry_operation"`
+	Stateful              bool      `gorm:"not null" json:"stateful"`
+	Enabled               bool      `gorm:"not null" json:"enabled"`
+	Description           string    `gorm:"type:text" json:"description"`
+	CreatedBy             uint      `gorm:"not null;default:0" json:"created_by"`
+	UpdatedBy             uint      `gorm:"not null;default:0" json:"updated_by"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 func (ContractEventBinding) TableName() string { return config.TablePrefix + "event_bindings" }

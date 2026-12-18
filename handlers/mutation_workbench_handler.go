@@ -1415,7 +1415,7 @@ func writeMutationErrorResponse(c *gin.Context, err error) {
 	}
 	var evErr *diff.EventInjectionValidationError
 	if errors.As(err, &evErr) {
-		c.JSON(evErr.HTTPStatus, gin.H{"code": evErr.Code, "error": evErr.Message})
+		c.JSON(evErr.HTTPStatus, evErr)
 		return
 	}
 	var valErr *diff.MutationValidationError

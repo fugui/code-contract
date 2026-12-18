@@ -17,6 +17,9 @@ export interface ContractEventBindingsListResp {
 }
 
 export interface ContractEventBindingUpsertReq {
+  dependency_group?: string;
+  controller_role?: string;
+  controller_service_name?: string;
   publisher_arg?: string;
   version_id?: number;
   topic: string;
@@ -169,4 +172,23 @@ export async function suggestSessionEventInjectionPlans(
   return apiRequest<SuggestEventInjectionPlansResp>(
     `/recording-sessions/${sessionId}/event-injection-plans/suggest${qs ? `?${qs}` : ''}`
   );
+}
+
+export interface BindingCandidates {
+  version_id: number;
+  needs_manual_confirm: boolean;
+  candidates: Array<{
+    module_service_id: number;
+    service_name: string;
+    proto_service_name: string;
+    contract_name: string;
+    arch_process_id: number;
+    provide_mode: string;
+  }>;
+}
+
+export function getBindingCandidates(operation: string, versionId?: number) {
+  const query = new URLSearchParams({ entry_operation: operation });
+  if (versionId) query.set('version_id', String(versionId));
+  return apiRequest<BindingCandidates>(`/contract-event-bindings/candidates?${query}`);
 }

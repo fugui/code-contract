@@ -62,3 +62,32 @@ func TestRestrictEventSelection(t *testing.T) {
 		t.Fatal("清空时应下发 []")
 	}
 }
+
+func TestEventSelectionPinsInstanceAndProcessIdentity(t *testing.T) {
+	uid := uint32(1000)
+	a := agentproto.EventTarget{ProcessID: 11, ExpectedUID: &uid, Endpoint: "tenant-a", PIDs: []uint32{31}, PublisherArg: "--role=measure", Topics: []string{"X"}, BindingIDs: map[string][]uint64{"X": {7}}}
+	b := a
+	b.ProcessID = 12
+	keys := []string{eventTargetKey(3, a)}
+	for _, other := range []agentproto.EventTarget{b, {ProcessID: 11, Endpoint: "tenant-b"}} {
+		got, diag := restrictEventTargets(3, []agentproto.EventTarget{other, a}, nil, keys)
+		if len(got) != 1 || got[0].ProcessID != 11 || len(diag) != 1 {
+			t.Fatalf("不得按绑定扩大范围 %+v", got)
+		}
+	}
+	for _, change := range []func(*agentproto.EventTarget){
+		func(t *agentproto.EventTarget) { t.PIDs = []uint32{32} },
+		func(t *agentproto.EventTarget) { t.Endpoint = "tenant-b" },
+		func(t *agentproto.EventTarget) { t.PublisherArg = "--role=expose" },
+		func(t *agentproto.EventTarget) { t.ExpectedUID = nil },
+	} {
+		changed := a
+		change(&changed)
+		if got, _ := restrictEventTargets(3, []agentproto.EventTarget{changed}, nil, keys); len(got) != 0 {
+			t.Fatal("身份变化应重新预览")
+		}
+	}
+	if got, _ := restrictEventTargets(4, []agentproto.EventTarget{a}, nil, keys); len(got) != 0 {
+		t.Fatal("版本变化应重新预览")
+	}
+}

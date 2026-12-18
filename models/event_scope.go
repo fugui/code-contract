@@ -87,17 +87,8 @@ func resolveEventEntries(db *gorm.DB, product, version uint, bindings []Contract
 	if len(bindings) == 0 {
 		return nil
 	}
-	type owner struct {
-		ServiceName, ProtoServiceName, ContractName string
-		ArchProcessID                               uint64
-		ProvideMode                                 string
-	}
-	var owners []owner
-	if err := db.Table((ModuleService{}).TableName()+" AS ms").
-		Select("ms.service_name, ms.proto_service_name, c.service_name AS contract_name, c.provide_mode, mp.arch_process_id").
-		Joins("LEFT JOIN "+(ServiceContract{}).TableName()+" c ON c.id=ms.contract_id AND c.product_id=ms.product_id").
-		Joins("JOIN "+(ModuleProcessBinding{}).TableName()+" mp ON mp.module_element_id=ms.module_element_id AND mp.product_id=ms.product_id").
-		Where("ms.product_id=?", product).Order("ms.id,mp.id").Scan(&owners).Error; err != nil {
+	owners, err := eventServiceOwners(db, product)
+	if err != nil {
 		return err
 	}
 	var missing []string
@@ -136,7 +127,7 @@ func resolveEventEntries(db *gorm.DB, product, version uint, bindings []Contract
 		seen := map[uint64]bool{}
 		multi := false
 		for _, o := range owners {
-			if o.ServiceName != svc && o.ProtoServiceName != svc && o.ContractName != svc {
+			if !o.matches(svc) {
 				continue
 			}
 			seen[o.ArchProcessID] = true
@@ -157,4 +148,89 @@ func resolveEventEntries(db *gorm.DB, product, version uint, bindings []Contract
 		}
 	}
 	return nil
+}
+
+// StatefulDependencyGroups 只对同一入口已命中的规则分组。未建组的绑定各自独立。
+func StatefulDependencyGroups(matches []ContractEventBinding) ([][]ContractEventBinding, error) {
+	var groups [][]ContractEventBinding
+	named := map[string]int{}
+	services := map[string]bool{}
+	for _, b := range matches {
+		if !b.Stateful {
+			continue
+		}
+		if b.DependencyGroup != "" {
+			if b.ControllerRole == "" || b.ControllerServiceName == "" || b.PublisherProcessID == nil || *b.PublisherProcessID == 0 {
+				return nil, fmt.Errorf("依赖组 %s 缺少控制器或发布进程", b.DependencyGroup)
+			}
+			if i, ok := named[b.DependencyGroup]; ok {
+				a := groups[i][0]
+				if a.ControllerRole != b.ControllerRole || a.ControllerServiceName != b.ControllerServiceName || *a.PublisherProcessID != *b.PublisherProcessID || a.PublisherArg != b.PublisherArg || a.PayloadSchema != b.PayloadSchema || a.CorrelationField != b.CorrelationField || a.CorrelationOffset != b.CorrelationOffset {
+					return nil, fmt.Errorf("依赖组 %s 控制器或载荷布局不一致", b.DependencyGroup)
+				}
+				groups[i] = append(groups[i], b)
+				continue
+			}
+			named[b.DependencyGroup] = len(groups)
+		}
+		if services[b.ControllerServiceName] {
+			return nil, fmt.Errorf("独立依赖须配置可区分的结果服务名")
+		}
+		services[b.ControllerServiceName] = true
+		groups = append(groups, []ContractEventBinding{b})
+	}
+	if len(groups) > 1 {
+		for _, g := range groups {
+			if g[0].ControllerServiceName == "" || g[0].ControllerRole == "" {
+				return nil, fmt.Errorf("独立依赖须配置控制器角色和结果服务名")
+			}
+		}
+	}
+	return groups, nil
+}
+
+// EventServiceOwner 供建档与运行期共享。只按已认领服务正向关联，不拆分实例名。
+type EventServiceOwner struct {
+	ModuleServiceID  uint64 `json:"module_service_id"`
+	ServiceName      string `json:"service_name"`
+	ProtoServiceName string `json:"proto_service_name"`
+	ContractName     string `json:"contract_name"`
+	ArchProcessID    uint64 `json:"arch_process_id"`
+	ProvideMode      string `json:"provide_mode"`
+}
+
+func (o EventServiceOwner) matches(svc string) bool {
+	return svc != "" && (o.ServiceName == svc || o.ProtoServiceName == svc || o.ContractName == svc)
+}
+
+func eventServiceOwners(db *gorm.DB, product uint) ([]EventServiceOwner, error) {
+	var owners []EventServiceOwner
+	if err := db.Table((ModuleService{}).TableName()+" AS ms").
+		Select("ms.id as module_service_id,ms.service_name, ms.proto_service_name, c.service_name AS contract_name, c.provide_mode, mp.arch_process_id").
+		Joins("LEFT JOIN "+(ServiceContract{}).TableName()+" c ON c.id=ms.contract_id AND c.product_id=ms.product_id").
+		Joins("JOIN "+(ModuleProcessBinding{}).TableName()+" mp ON mp.module_element_id=ms.module_element_id AND mp.product_id=ms.product_id").
+		Joins("JOIN "+(ArchProcess{}).TableName()+" ap ON ap.id=mp.arch_process_id AND ap.product_id=mp.product_id").
+		Where("ms.product_id=?", product).Order("ms.id,mp.id").Scan(&owners).Error; err != nil {
+		return nil, err
+	}
+
+	return owners, nil
+}
+
+func EventBindingCandidates(db *gorm.DB, product, version uint, operation string) ([]EventServiceOwner, error) {
+	var services []string
+	if err := db.Model(&ProtoOperation{}).Where("product_id=? AND version_id=? AND is_active AND operation=?", product, version, operation).Distinct().Pluck("service_name", &services).Error; err != nil {
+		return nil, err
+	}
+	owners, err := eventServiceOwners(db, product)
+	if err != nil {
+		return nil, err
+	}
+	result := []EventServiceOwner{}
+	for _, o := range owners {
+		if slices.ContainsFunc(services, o.matches) {
+			result = append(result, o)
+		}
+	}
+	return result, nil
 }

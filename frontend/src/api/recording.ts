@@ -52,6 +52,8 @@ export async function appendGlobalNoiseRule(rule: string) {
 
 export interface EventPreview {
   targets: Array<{
+    target_key: string;
+    expected_uid?: number;
     process_id: number;
     process_name: string;
     source: string;
@@ -73,6 +75,7 @@ export async function previewRecordingEvents(ids: number[]) {
 
 export async function startRecordingSession(data: {
   included_event_binding_ids?: number[];
+  included_event_target_keys?: string[];
   name: string;
   scope: 'SHARED' | 'PRIVATE';
   target_process_ids: (string | number)[];

@@ -11,7 +11,7 @@ import type {
   ReplayTask,
 } from '../../types';
 import { extractAmbiguousTargetPayload } from '../../types';
-import { executeGoldenSuite } from '../../api/golden_suite';
+import { executeGoldenSuite, fetchGoldenSuite } from '../../api/golden_suite';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import { AmbiguousTargetCandidatePicker } from '../../components/AmbiguousTargetCandidatePicker';
 import { useToast } from '../../utils/toast';
@@ -37,7 +37,6 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
 }) => {
   const toast = useToast();
   const [selectedAgentId, setSelectedAgentId] = useState<string | number | undefined>();
-  const exception = useStatefulException([open,suite?.id,selectedAgentId].join(","));
   const [timeoutMs, setTimeoutMs] = useState<number>(30000);
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>('PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState<string>('');
@@ -56,6 +55,22 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   const candidateAgents = allAgents.filter((a) => candidateAgentIds.has(String(a.id)));
   const defaultAgentId = candidateAgents[0]?.id;
   const activeAgentId = selectedAgentId ?? defaultAgentId;
+  const [loadedItems, setLoadedItems] = useState<{ suiteId: number; ids: number[] }>();
+  const suiteId = suite?.id;
+  useEffect(() => {
+    setLoadedItems(undefined);
+    if (!open || !suiteId || suite?.items) return;
+    let active = true;
+    fetchGoldenSuite(suiteId).then(({ items }) => {
+      if (active) setLoadedItems({ suiteId, ids: items.filter((it) => it.item_status === 'ACTIVE').map((it) => it.id) });
+    }).catch(() => {
+      if (active) toast.warning('无法加载套件条目，本次无法选择单次例外');
+    });
+    return () => { active = false; };
+  }, [open, suiteId, suite?.items, toast]);
+  const activeIds = suite?.items?.filter((it) => it.item_status === 'ACTIVE').map((it) => it.id)
+    ?? (loadedItems && loadedItems.suiteId === suiteId ? loadedItems.ids : []);
+  const exception = useStatefulException([open, suiteId, activeAgentId, csgAddr].join(','), activeIds);
   const activeTargetProc =
     matchingProcesses.find(
       (p) =>
@@ -91,7 +106,7 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
     try {
       const task = await executeGoldenSuite(suite.id, {
         env_agent_id: Number(activeAgentId),
-        ...exception.payload,
+        ...exception.payload(),
         authorize_shared_event_injection: authorizeShared,
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,

@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -120,13 +121,45 @@ func (o *Orchestrator) resolveSessionEventTargets(ctx context.Context, a *models
 	return eventTargets(a, selected, pubs, bindings, excluded)
 }
 
+// 选择键只在服务端预览和启动时生成，不传给 Agent。
+type PreviewTarget struct {
+	agentproto.EventTarget
+	TargetKey string `json:"target_key"`
+}
+
+func eventTargetKey(version uint, t agentproto.EventTarget) string {
+	raw, err := json.Marshal(t)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d-%x", version, sha256.Sum256(raw))
+}
+
+func restrictEventTargets(version uint, targets []agentproto.EventTarget, diag []agentproto.ProcessDiagStatus, keys []string) ([]agentproto.EventTarget, []agentproto.ProcessDiagStatus) {
+	allowed := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if key != "" {
+			allowed[key] = true
+		}
+	}
+	kept := []agentproto.EventTarget{}
+	for _, t := range targets {
+		if allowed[eventTargetKey(version, t)] {
+			kept = append(kept, t)
+			continue
+		}
+		diag = append(diag, eventWarning(t.ProcessID, strings.Join(t.Topics, ","), "本次未勾选或发布者身份已变更，请重新预览"))
+	}
+	return kept, diag
+}
+
 type EventPreview struct {
-	Targets     []agentproto.EventTarget       `json:"targets"`
+	Targets     []PreviewTarget                `json:"targets"`
 	Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
 }
 
 func (o *Orchestrator) PreviewEventTargets(ctx context.Context, req StartSessionReq, userID uint, admin bool) (EventPreview, error) {
-	result := EventPreview{Targets: []agentproto.EventTarget{}, Diagnostics: []agentproto.ProcessDiagStatus{}}
+	result := EventPreview{Targets: []PreviewTarget{}, Diagnostics: []agentproto.ProcessDiagStatus{}}
 	var procs []models.Process
 	if err := o.db.WithContext(ctx).Preload("Agent").Where("id IN ?", req.TargetProcessIDs).Find(&procs).Error; err != nil {
 		return result, err
@@ -149,11 +182,11 @@ func (o *Orchestrator) PreviewEventTargets(ctx context.Context, req StartSession
 			return result, fmt.Errorf("解析 Agent 版本失败: %w", err)
 		}
 		targets, diag := o.resolveSessionEventTargets(ctx, a, v.ID, group, nil)
-		for i := range targets {
-			targets[i].RootPath = ""
-			targets[i].CmdPattern = ""
+		for _, t := range targets {
+			key := eventTargetKey(v.ID, t)
+			t.RootPath, t.CmdPattern = "", ""
+			result.Targets = append(result.Targets, PreviewTarget{EventTarget: t, TargetKey: key})
 		}
-		result.Targets = append(result.Targets, targets...)
 		result.Diagnostics = append(result.Diagnostics, diag...)
 	}
 	return result, nil

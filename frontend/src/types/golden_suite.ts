@@ -112,6 +112,7 @@ export interface CurateGoldenSuitePayload {
   record_ids: number[];
   allow_stateful_blind?: boolean;
   stateful_blind_reason?: string;
+  stateful_blind_item_ids?: number[];
   mask_rules_json?: MaskRule[];
   event_injection_plans?: import('./contract_event').EventInjectionPlan[];
 }
