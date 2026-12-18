@@ -69,6 +69,7 @@ func calcReplayStaleThreshold(perItemTimeoutMs int, totalRequests int) time.Dura
 
 // CreateReplayTaskReq 创建并下发重放任务请求
 type CreateReplayTaskReq struct {
+	StatefulException
 	VersionID                     uint                            `json:"version_id,omitempty"`
 	ProductID                     uint                            `json:"-"`
 	Name                          string                          `json:"name" binding:"required"`
@@ -92,6 +93,8 @@ type CreateReplayTaskReq struct {
 
 // GoldenSuiteExecOptions 配置黄金契约套件执行与运行时拨号目标选项 (ADR-37)
 type GoldenSuiteExecOptions struct {
+	StatefulException
+	CIGate                        bool
 	VersionID                     uint `json:"version_id,omitempty"`
 	CSGStrategy                   string
 	CSGAddr                       string
@@ -253,7 +256,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	// 4. 加载选定RPC 记录并校验可重放性
 	var records []models.RpcRecord
 	if err := s.db.WithContext(ctx).Where("id IN ? AND session_id = ?", req.SelectedRecordIDs, req.SessionID).
-		Find(&records).Error; err != nil {
+		Order(models.ReplayCaptureOrder).Find(&records).Error; err != nil {
 		return nil, fmt.Errorf("查询选定记录失败: %w", err)
 	}
 	if len(records) != len(req.SelectedRecordIDs) {
@@ -261,7 +264,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 
 	for _, r := range records {
-		if !r.IsReplayable || len(r.RawReqPacket) == 0 || r.IsTruncated {
+		if r.Direction != "INGRESS" || r.ProcessID != req.SourceProcessID || !r.IsReplayable || len(r.RawReqPacket) == 0 || r.IsTruncated {
 			return nil, ErrRecordNotReplay
 		}
 	}
@@ -308,7 +311,11 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	// 6. 创建初始 ReplayTask
 	now := time.Now()
 	taskNo := fmt.Sprintf("REP_%s_%d", time.Now().Format("20060102150405"), time.Now().UnixNano()%1000)
-	selBytes, _ := json.Marshal(req.SelectedRecordIDs)
+	orderedIDs := make([]uint64, len(records))
+	for i := range records {
+		orderedIDs[i] = records[i].ID
+	}
+	selBytes, _ := json.Marshal(orderedIDs)
 	ignoreBytes, _ := json.Marshal(req.ExtraIgnorePaths)
 	timeoutMs := req.TimeoutMs
 	if timeoutMs <= 0 {
@@ -337,12 +344,22 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	sessID := req.SessionID
 
 	effVersionID := s.resolveEffectiveEventVersionID(session.ProductID, req.VersionID, &targetProc)
-	activeBindings := loadActiveEventBindings(ctx, s.db, session.ProductID, effVersionID)
-
-	if err := CheckStatefulSinglePacketGuard(records, req.EventInjectionPlans, activeBindings); err != nil {
+	activeBindings, err := models.EffectiveEventBindings(s.db.WithContext(ctx), session.ProductID, effVersionID)
+	if err != nil {
 		return nil, err
 	}
-
+	if err := req.StatefulException.Validate(isAdmin || (targetProc.Agent.Scope == models.ScopePrivate && targetProc.Agent.OwnerID != nil && *targetProc.Agent.OwnerID == userID), triggerSource == models.TriggerSourceCIGate); err != nil {
+		return nil, err
+	}
+	egressRecords, modArchCodes, scopedMocks, err := s.buildScopedEgressMocksForSession(session.ProductID, sessID, srcPIDPtr, records)
+	if err != nil {
+		return nil, err
+	}
+	if len(req.EventInjectionPlans) > 0 || req.Allow {
+		if err := s.checkEventEndpoint(ctx, &targetProc, req.CSGAddr); err != nil {
+			return nil, err
+		}
+	}
 	var preparedEventPlans []agentproto.EventInjectionPlan
 	var eventAuthJSON []byte
 	var expectedTenantUID *uint32
@@ -352,24 +369,8 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		if hErr != nil {
 			return nil, hErr
 		}
-		_, _, mockActionPreview := s.buildScopedEgressMocksForSession(session.ProductID, sessID, srcPIDPtr, records)
+		mockActionPreview := scopedMocks
 		mockActionIDs := ExtractMockActionIDsByPrecondition(s.dec, session.ProductID, mockActionPreview)
-		grants := loadActiveEventInjectionGrants(ctx, s.db, session.ProductID, targetProc.AgentID)
-		authMeta, authErr := ResolveEventInjectionAuth(
-			targetProc.Agent,
-			userID,
-			isAdmin,
-			req.AuthorizeSharedEventInjection,
-			grants,
-			req.GrantTargetType,
-			req.GrantTargetID,
-			hydratedPlans,
-			now,
-		)
-		if authErr != nil {
-			recordEventInjectionAudit(s.db, 0, userID, "DENIED", hydratedPlans, nil, "DENIED_SHARED", http.StatusForbidden)
-			return nil, authErr
-		}
 		actualUID := s.resolveServerTenantUID(ctx, &targetProc)
 		expectedTenantUID = actualUID
 		if req.ExpectedTenantUID != nil {
@@ -393,6 +394,18 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 			return nil, vErr
 		}
 		preparedEventPlans = validatedPlans
+	}
+	skipped, cErr := CheckReplayCoverage(s.dec, session.ProductID, archPID, records, activeBindings, preparedEventPlans, scopedMocks, req.Allow)
+	if cErr != nil {
+		return nil, cErr
+	}
+	if len(preparedEventPlans) > 0 {
+		grants := loadActiveEventInjectionGrants(ctx, s.db, session.ProductID, targetProc.AgentID)
+		authMeta, authErr := ResolveEventInjectionAuth(targetProc.Agent, userID, isAdmin, req.AuthorizeSharedEventInjection, grants, req.GrantTargetType, req.GrantTargetID, preparedEventPlans, now)
+		if authErr != nil {
+			recordEventInjectionAudit(s.db, 0, userID, "DENIED", preparedEventPlans, nil, "DENIED_SHARED", http.StatusForbidden)
+			return nil, authErr
+		}
 		allowedEventTopics = extractAllowedTopicsFromBindings(activeBindings)
 		eventAuthJSON, _ = json.Marshal(authMeta)
 	}
@@ -449,12 +462,15 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	}
 
 	// 8. 组装 ScopedMocks 与下发执行 (全策略同步下发 /execute 预检以即时暴露 409/422 冲突，随后异步轮询)
-	if err := s.verifyLease(ctx, task); err != nil {
+	if err := s.verifyReplayScope(ctx, task, &targetProc, req.Allow, req.GrantTargetType, req.GrantTargetID, activeBindings); err != nil {
 		return nil, err
+	}
+	if len(skipped) > 0 {
+		auditBlind(s.db, userID, task, req.StatefulException, skipped)
 	}
 	procCopy := targetProc
 	strictPin, strictOverridden := resolveStrictDialTarget(task.TriggerSource, req.StrictDialTarget)
-	execReq := s.buildSessionExecReq(task, &procCopy, records, req.CSGAddr)
+	execReq := s.buildSessionExecReq(task, &procCopy, records, req.CSGAddr, egressRecords, modArchCodes, scopedMocks)
 	execReq.ExplicitDialAddr = strings.TrimSpace(req.ExplicitDialAddr)
 	execReq.StrictDialTarget = strictPin
 	execReq.EventInjectionPlans = preparedEventPlans
@@ -532,16 +548,20 @@ func (s *ReplayScheduler) buildScopedEgressMocksForSession(
 	sessionID uint64,
 	sourceProcessID *uint64,
 	records []models.RpcRecord,
-) ([]models.RpcRecord, map[uint64]string, map[uint64][]agentproto.MockRuleDownstream) {
+) ([]models.RpcRecord, map[uint64]string, map[uint64][]agentproto.MockRuleDownstream, error) {
 	var egressRecords []models.RpcRecord
 	egressQuery := s.db.Where("session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", sessionID)
 	if sourceProcessID != nil && *sourceProcessID > 0 {
 		egressQuery = egressQuery.Where("process_id = ?", *sourceProcessID)
 	}
-	_ = egressQuery.Limit(500).Find(&egressRecords).Error
+	if err := egressQuery.Where("product_id = ?", productID).Order(models.ReplayCaptureOrder).Find(&egressRecords).Error; err != nil {
+		return nil, nil, nil, err
+	}
 
 	var allBindings []models.ModuleProcessBinding
-	_ = s.db.Preload("ArchProcess").Where("product_id = ?", productID).Order("id ASC").Find(&allBindings).Error
+	if err := s.db.Preload("ArchProcess").Where("product_id = ?", productID).Order("id ASC").Find(&allBindings).Error; err != nil {
+		return nil, nil, nil, err
+	}
 	modArchCodes := make(map[uint64]string, len(allBindings))
 	for _, b := range allBindings {
 		if b.ArchProcess != nil && b.ArchProcess.Code != "" {
@@ -553,25 +573,12 @@ func (s *ReplayScheduler) buildScopedEgressMocksForSession(
 
 	scopedEgressMocks := make(map[uint64][]agentproto.MockRuleDownstream)
 	for _, r := range records {
-		var matchedEgress []models.RpcRecord
-		for _, eg := range egressRecords {
-			if r.TraceID != "" && r.TraceID != "0" && eg.TraceID == r.TraceID {
-				matchedEgress = append(matchedEgress, eg)
-			} else if eg.ReqCapturedAtNs >= r.ReqCapturedAtNs {
-				rEnd := r.ReqCapturedAtNs + 500_000_000
-				if r.RspCapturedAtNs != nil {
-					rEnd = *r.RspCapturedAtNs + 10_000_000
-				}
-				if eg.ReqCapturedAtNs <= rEnd {
-					matchedEgress = append(matchedEgress, eg)
-				}
-			}
-		}
+		matchedEgress := callgraph.ScopeEgress(r, egressRecords)
 		if len(matchedEgress) > 0 {
 			scopedEgressMocks[r.ID] = callgraph.BuildScopedMockRulesWithDstTags(matchedEgress, modArchCodes)
 		}
 	}
-	return egressRecords, modArchCodes, scopedEgressMocks
+	return egressRecords, modArchCodes, scopedEgressMocks, nil
 }
 
 func (s *ReplayScheduler) buildSessionExecReq(
@@ -579,6 +586,7 @@ func (s *ReplayScheduler) buildSessionExecReq(
 	targetProc *models.Process,
 	records []models.RpcRecord,
 	csgAddr string,
+	egressRecords []models.RpcRecord, modArchCodes map[uint64]string, scopedEgressMocks map[uint64][]agentproto.MockRuleDownstream,
 ) agentproto.ExecuteReplayReq {
 	// 1. 组装输入帧与下游出站 Mocks
 	var ingressRequests [][]byte
@@ -587,14 +595,6 @@ func (s *ReplayScheduler) buildSessionExecReq(
 		ingressRequests = append(ingressRequests, r.RawReqPacket)
 		ingressSvcs = append(ingressSvcs, r.ServiceName)
 	}
-
-	// 检索同批次属于 source_process_id 的 Egress 调用用作 ScopedMock 与历史端点提取
-	var egressRecords []models.RpcRecord
-	egressQuery := s.db.Where("session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", task.SessionID)
-	if task.SourceProcessID != nil && *task.SourceProcessID > 0 {
-		egressQuery = egressQuery.Where("process_id = ?", *task.SourceProcessID)
-	}
-	_ = egressQuery.Limit(500).Find(&egressRecords).Error
 
 	var egressMocks [][]byte
 	var historyEgressEndpoints []agentproto.DownstreamEndpoint
@@ -656,43 +656,9 @@ func (s *ReplayScheduler) buildSessionExecReq(
 		CSGAddr:     effectiveCSG,
 	}
 
-	// 组装新版成对 ScopedMock 与 IngressItems (支持 DstTag 多实现隔离)
-	var allBindings []models.ModuleProcessBinding
-	_ = s.db.Preload("ArchProcess").Where("product_id = ?", task.ProductID).Order("id ASC").Find(&allBindings).Error
-	modArchCodes := make(map[uint64]string, len(allBindings))
-	for _, b := range allBindings {
-		if b.ArchProcess != nil && b.ArchProcess.Code != "" {
-			if _, exists := modArchCodes[uint64(b.ModuleElementID)]; !exists {
-				modArchCodes[uint64(b.ModuleElementID)] = b.ArchProcess.Code
-			}
-		}
-	}
-
 	var ingressItems []agentproto.ReplayIngressItem
-	scopedEgressMocks := make(map[uint64][]agentproto.MockRuleDownstream)
 	for _, r := range records {
-		ingressItems = append(ingressItems, agentproto.ReplayIngressItem{
-			RecordID: r.ID,
-			RawReq:   r.RawReqPacket,
-		})
-
-		var matchedEgress []models.RpcRecord
-		for _, eg := range egressRecords {
-			if r.TraceID != "" && r.TraceID != "0" && eg.TraceID == r.TraceID {
-				matchedEgress = append(matchedEgress, eg)
-			} else if eg.ReqCapturedAtNs >= r.ReqCapturedAtNs {
-				rEnd := r.ReqCapturedAtNs + 500_000_000
-				if r.RspCapturedAtNs != nil {
-					rEnd = *r.RspCapturedAtNs + 10_000_000
-				}
-				if eg.ReqCapturedAtNs <= rEnd {
-					matchedEgress = append(matchedEgress, eg)
-				}
-			}
-		}
-		if len(matchedEgress) > 0 {
-			scopedEgressMocks[r.ID] = callgraph.BuildScopedMockRulesWithDstTags(matchedEgress, modArchCodes)
-		}
+		ingressItems = append(ingressItems, agentproto.ReplayIngressItem{RecordID: r.ID, RawReq: r.RawReqPacket})
 	}
 	globalFallbackMocks := callgraph.BuildScopedMockRulesWithDstTags(egressRecords, modArchCodes)
 	globalFallbackMocks = append(globalFallbackMocks, s.loadProductInfraFallbackMocks(task.ProductID)...)
@@ -1427,8 +1393,12 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	if err := s.validateCases(suite.ProductID, suite.Items); err != nil {
 		return nil, err
 	}
+	suiteBindings, scopeErr := models.EffectiveEventBindings(s.db.WithContext(ctx), suite.ProductID, s.resolveEffectiveEventVersionID(suite.ProductID, opts.VersionID, &targetProc))
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
 	validatedSuitePlans, suiteEventPlansJSON, suiteEventAuthJSON, evErr := s.prepareGoldenSuiteEventPlans(
-		ctx, &suite, &targetProc, opts.VersionID, userID, isAdmin, opts.AuthorizeSharedEventInjection, now,
+		ctx, &suite, &targetProc, userID, isAdmin, opts, triggerSource == models.TriggerSourceCIGate, now, suiteBindings,
 	)
 	if evErr != nil {
 		return nil, evErr
@@ -1479,7 +1449,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteWithOptions(
 	}
 
 	// 7. 执行重放与回归断言 (全策略同步发送预检请求以即时暴露 409/422 冲突)
-	if err := s.verifyLease(ctx, task); err != nil {
+	if err := s.verifyReplayScope(ctx, task, &targetProc, opts.Allow, models.GrantTargetGoldenSuite, fmt.Sprint(suite.ID), suiteBindings); err != nil {
 		return nil, err
 	}
 	procCopy := targetProc
@@ -1655,8 +1625,12 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	if err := s.validateCases(suite.ProductID, suite.Items); err != nil {
 		return nil, err
 	}
+	suiteBindings, scopeErr := models.EffectiveEventBindings(s.db.WithContext(ctx), suite.ProductID, s.resolveEffectiveEventVersionID(suite.ProductID, opts.VersionID, &targetProc))
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
 	validatedGatePlans, suiteEventPlansJSON, suiteEventAuthJSON, evErr := s.prepareGoldenSuiteEventPlans(
-		ctx, &suite, &targetProc, opts.VersionID, userID, isAdmin, opts.AuthorizeSharedEventInjection, now,
+		ctx, &suite, &targetProc, userID, isAdmin, opts, triggerSource == models.TriggerSourceCIGate, now, suiteBindings,
 	)
 	if evErr != nil {
 		return nil, evErr
@@ -1734,7 +1708,7 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	}
 
 	// 7. 同步执行重放与回归断言
-	if err := s.verifyLease(ctx, task); err != nil {
+	if err := s.verifyReplayScope(ctx, task, &targetProc, opts.Allow, models.GrantTargetGoldenSuite, fmt.Sprint(suite.ID), suiteBindings); err != nil {
 		return nil, err
 	}
 	procCopy := targetProc
@@ -1872,9 +1846,10 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 	var allowedTopics []string
 	var expectedTenantUID *uint32
 	if len(taskEventPlans) > 0 {
-		effVer := s.resolveEffectiveEventVersionID(task.ProductID, 0, targetProc)
-		allowedTopics = extractAllowedTopicsFromBindings(loadActiveEventBindings(context.Background(), s.db, task.ProductID, effVer))
-		expectedTenantUID = s.resolveServerTenantUID(context.Background(), targetProc)
+		for _, p := range taskEventPlans {
+			allowedTopics = append(allowedTopics, p.Topic)
+		}
+		expectedTenantUID = targetProc.ResolvedUID
 	}
 
 	return agentproto.ExecuteReplayReq{
@@ -1955,54 +1930,28 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 	ctx context.Context,
 	suite *models.GoldenSuite,
 	targetProc *models.Process,
-	versionID uint,
 	userID uint,
 	isAdmin bool,
-	explicitAuthorize bool,
-	now time.Time,
+	opts GoldenSuiteExecOptions, ci bool,
+	now time.Time, activeBindings []models.ContractEventBinding,
 ) ([]agentproto.EventInjectionPlan, datatypes.JSON, datatypes.JSON, error) {
 	suiteRecords, rawPlans := BuildGoldenSuiteEventPlans(suite.Items)
-	if len(rawPlans) == 0 {
-		return nil, datatypes.JSON([]byte("[]")), datatypes.JSON([]byte("{}")), nil
+	agent := targetProc.Agent
+	ci = ci || opts.CIGate
+	if err := opts.StatefulException.Validate(isAdmin || (agent != nil && agent.Scope == models.ScopePrivate && agent.OwnerID != nil && *agent.OwnerID == userID), ci); err != nil {
+		return nil, nil, nil, err
 	}
-	var agent *models.Agent
-	if targetProc != nil {
-		agent = targetProc.Agent
-	}
-	scopedMocks := make(map[uint64][]agentproto.MockRuleDownstream)
-	for _, it := range suite.Items {
-		if len(it.ScopedMocks) == 0 {
-			continue
-		}
-		var mocks []agentproto.MockRuleDownstream
-		if err := json.Unmarshal(it.ScopedMocks, &mocks); err == nil && len(mocks) > 0 {
-			scopedMocks[it.ID] = mocks
-		}
+	scopedMocks, err := GoldenMocks(suite.Items)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	mockActionIDs := ExtractMockActionIDsByPrecondition(s.dec, suite.ProductID, scopedMocks)
-	var agentID uint64
-	if agent != nil {
-		agentID = agent.ID
+	if len(rawPlans) > 0 || opts.Allow {
+		if err := s.checkEventEndpoint(ctx, targetProc, opts.CSGAddr); err != nil {
+			return nil, nil, nil, err
+		}
 	}
-	grants := loadActiveEventInjectionGrants(ctx, s.db, suite.ProductID, agentID)
-	authMeta, authErr := ResolveEventInjectionAuth(
-		agent,
-		userID,
-		isAdmin,
-		explicitAuthorize,
-		grants,
-		models.GrantTargetGoldenSuite,
-		fmt.Sprintf("%d", suite.ID),
-		rawPlans,
-		now,
-	)
-	if authErr != nil {
-		recordEventInjectionAudit(s.db, 0, userID, "DENIED", rawPlans, nil, "DENIED_SHARED", http.StatusForbidden)
-		return nil, nil, nil, authErr
-	}
-	effVer := s.resolveEffectiveEventVersionID(suite.ProductID, versionID, targetProc)
-	activeBindings := loadActiveEventBindings(ctx, s.db, suite.ProductID, effVer)
-	actualUID := s.resolveServerTenantUID(ctx, targetProc)
+	actualUID := targetProc.ResolvedUID
 	validated, vErr := ValidateEventInjectionPlans(EventInjectionValidationInput{
 		Records:            suiteRecords,
 		MockActionIDs:      mockActionIDs,
@@ -2019,6 +1968,22 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 			recordEventInjectionAudit(s.db, 0, userID, "DENIED", rawPlans, nil, "DENIED_UID", http.StatusForbidden)
 		}
 		return nil, nil, nil, vErr
+	}
+	skipped, guardErr := CheckReplayCoverage(s.dec, suite.ProductID, suite.ArchProcessID, suiteRecords, activeBindings, validated, scopedMocks, opts.Allow)
+	if guardErr != nil {
+		return nil, nil, nil, guardErr
+	}
+	if len(skipped) > 0 {
+		auditBlind(s.db, userID, &models.ReplayTask{GoldenSuiteID: &suite.ID, ProductID: suite.ProductID, AgentID: targetProc.AgentID, TargetProcessID: &targetProc.ID}, opts.StatefulException, skipped)
+	}
+	if len(validated) == 0 {
+		return nil, datatypes.JSON("[]"), datatypes.JSON("{}"), nil
+	}
+	grants := loadActiveEventInjectionGrants(ctx, s.db, suite.ProductID, targetProc.AgentID)
+	authMeta, authErr := ResolveEventInjectionAuth(agent, userID, isAdmin, !ci && opts.AuthorizeSharedEventInjection, grants, models.GrantTargetGoldenSuite, fmt.Sprint(suite.ID), validated, now)
+	if authErr != nil {
+		recordEventInjectionAudit(s.db, 0, userID, "DENIED", validated, nil, "DENIED_SHARED", http.StatusForbidden)
+		return nil, nil, nil, authErr
 	}
 	plansJSON, _ := json.Marshal(validated)
 	if len(plansJSON) == 0 {

@@ -344,6 +344,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			prod.GET("/recording-sessions", ListRecordingSessions)
 			prod.GET("/recording-sessions/:id", GetRecordingSession)
 			prod.POST("/recording-sessions", StartRecordingSession)
+			prod.POST("/recording-sessions/event-targets/preview", PreviewRecordingEvents)
 			prod.POST("/recording-sessions/:id/stop", StopRecordingSession)
 			prod.DELETE("/recording-sessions/:id/processes/:processId", RemoveProcessFromSession)
 			prod.PATCH("/recording-sessions/:id/publish", PublishRecordingSession)

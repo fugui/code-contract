@@ -17,6 +17,7 @@ export interface ContractEventBindingsListResp {
 }
 
 export interface ContractEventBindingUpsertReq {
+  publisher_arg?: string;
   version_id?: number;
   topic: string;
   correlation_field?: string;

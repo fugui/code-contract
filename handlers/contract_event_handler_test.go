@@ -103,12 +103,14 @@ func TestGetContractEventAnatomy_AndPrivateScopeForbidden(t *testing.T) {
 		config.AppConfig = origCfg
 	})
 
+	owner, ownerJWT := createTestUser(t, db, "event-owner", "developer")
+	_, otherJWT := createTestUser(t, db, "event-other", "developer")
 	sess := models.RecordingSession{
 		ProductID: 0,
 		SessionNo: "REC-ANAT-1",
 		Name:      "私有事件测试批次",
 		Scope:     models.ScopePrivate,
-		OwnerID:   201,
+		OwnerID:   owner.ID,
 		Status:    models.SessionStatusCompleted,
 	}
 	if err := db.Create(&sess).Error; err != nil {
@@ -136,9 +138,6 @@ func TestGetContractEventAnatomy_AndPrivateScopeForbidden(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	handlers.RegisterAPIRoutes(r)
-
-	otherJWT, _ := commonAuth.GenerateToken(202, "other", "o@e.com", "Other", false, []string{"developer"}, config.AppConfig.Auth.JWTSecret, time.Hour)
-	ownerJWT, _ := commonAuth.GenerateToken(201, "owner", "ow@e.com", "Owner", false, []string{"developer"}, config.AppConfig.Auth.JWTSecret, time.Hour)
 
 	// 其他用户访问私有批次事件解剖 -> 403
 	req403 := httptest.NewRequest(http.MethodGet, "/api/contract-events/5001/anatomy", nil)

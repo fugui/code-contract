@@ -1,3 +1,4 @@
+import { useStatefulException } from '../StatefulException';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
 import { ModuleLink } from '../../components/ModuleLink';
@@ -85,6 +86,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
 
   const [ingressRecords, setIngressRecords] = useState<RpcRecordSummary[]>([]);
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
+  const exception = useStatefulException([open,selectedSessionId,selectedTargetProcessId,...selectedRecordIds].join(","));
   const [loadedSessionId, setLoadedSessionId] = useState('');
   const [preflight, setPreflight] = useState<ReplayPreflightResp | null>(null);
   const [targetResult, setTargetResult] = useState<{
@@ -272,6 +274,9 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       setSuggestedEventWarnings([]);
       return;
     }
+    setSuggestedEventPlans([]);
+    setSuggestedEventWarnings([]);
+    setDisabledEventPlanKeys([]);
     let active = true;
     void eventApi
       .suggestSessionEventInjectionPlans(effectiveSessionId, selectedRecordIds)
@@ -283,7 +288,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       .catch(() => {
         if (!active) return;
         setSuggestedEventPlans([]);
-        setSuggestedEventWarnings([]);
+        setSuggestedEventWarnings(["事件推荐查询失败，请重试并核对录制回执。"]);
       });
     return () => {
       active = false;
@@ -298,6 +303,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     const out: EventInjectionPlan[] = [];
     const seen = new Set<string>();
     for (const p of [...initialEventInjectionPlans, ...suggestedEventPlans]) {
+      if (selectedRecordIds.length > 0 && (!selectedRecordIds.includes(String(p.target_record_id)) || !selectedRecordIds.includes(String(p.precondition_item_id)))) continue;
       const k = planIdentityKey(p);
       if (!seen.has(k)) {
         seen.add(k);
@@ -305,7 +311,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       }
     }
     return out;
-  }, [initialEventInjectionPlans, suggestedEventPlans]);
+  }, [initialEventInjectionPlans, selectedRecordIds, suggestedEventPlans]);
 
   const activeEventPlans = useMemo(
     () => mergedEventPlans.filter((p) => !disabledEventPlanKeys.includes(planIdentityKey(p))),
@@ -410,6 +416,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         source_process_id: sourceProcId,
         target_process_id: effectiveTargetProcessId,
         selected_record_ids: selectedRecordIds,
+        ...exception.payload,
         extra_ignore_paths: paths,
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,
@@ -629,6 +636,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
           </div>
         )}
 
+        {exception.control}
         {(mergedEventPlans.length > 0 || suggestedEventWarnings.length > 0) && (
           <div className="code-form-item" style={{ gap: '8px' }} data-testid="replay-event-injection-section">
             <div

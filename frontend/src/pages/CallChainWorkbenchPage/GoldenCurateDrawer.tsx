@@ -1,3 +1,4 @@
+import { useStatefulException } from '../StatefulException';
 import React, { useEffect, useState } from 'react';
 import { Sparkles, Plus, Trash2 } from 'lucide-react';
 import { Drawer } from '@code/common';
@@ -52,6 +53,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
     { path: 'rsp.token', strategy: 'IGNORE' },
   ]);
   const [newMaskPath, setNewMaskPath] = useState<string>('');
+  const [eventWarnings, setEventWarnings] = useState<string[]>([]);
   const [suggestedEventPlans, setSuggestedEventPlans] = useState<EventInjectionPlan[]>([]);
   const [includeEventSnapshots, setIncludeEventSnapshots] = useState<boolean>(true);
 
@@ -102,6 +104,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
       }
     });
   }
+  const exception = useStatefulException([open,sessionId,...targetRecordIds].join(","), true);
   const targetRecordIdsKey = targetRecordIds.join(',');
 
   useEffect(() => {
@@ -109,14 +112,19 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
       setSuggestedEventPlans([]);
       return;
     }
+    setSuggestedEventPlans([]);
+    setEventWarnings([]);
     let active = true;
     const ids = targetRecordIdsKey.split(',').filter(Boolean);
     void suggestSessionEventInjectionPlans(sessionId, ids)
       .then((res) => {
-        if (active) setSuggestedEventPlans(res?.plans || []);
+        if (active) {
+          setSuggestedEventPlans(res?.plans || []);
+          setEventWarnings(res?.warnings || []);
+        }
       })
       .catch(() => {
-        if (active) setSuggestedEventPlans([]);
+        if (active) setEventWarnings(['查询事件计划失败，请重试。']);
       });
     return () => {
       active = false;
@@ -188,6 +196,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
             : undefined,
         session_id: sessionId,
         record_ids: targetRecordIds,
+        ...exception.payload,
         mask_rules_json: maskRules,
         ...(includeEventSnapshots && suggestedEventPlans.length > 0
           ? { event_injection_plans: suggestedEventPlans }
@@ -568,6 +577,8 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
             >
               当前共将固化 <strong>{targetRecordIds.length}</strong> 次调用，并打包对应的 ScopedMocks 闭包。
             </div>
+            {exception.control}
+            {eventWarnings.map((w) => <p key={w} role="alert">{w}</p>)}
             {suggestedEventPlans.length > 0 && (
               <div
                 data-testid="golden-curate-event-snapshots"

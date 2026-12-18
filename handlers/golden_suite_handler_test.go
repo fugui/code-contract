@@ -243,6 +243,19 @@ func TestGoldenSuiteSelfContainedSnapshot_SurvivesSourceSessionAndPartitionDrop(
 			},
 		},
 	}
+	// 无效事件来源必须连同新套件一起回滚，修正后同一编码可重试。
+	curateBody["event_injection_plans"] = []map[string]any{{"target_record_id": ingressRec.ID, "topic": "unknown"}}
+	badBody, _ := json.Marshal(curateBody)
+	bad := httptest.NewRequest(http.MethodPost, "/api/golden-suites/curate", bytes.NewReader(badBody))
+	bad.Header.Set("Authorization", "Bearer "+adminToken)
+	bad.Header.Set("Content-Type", "application/json")
+	badW := httptest.NewRecorder()
+	r.ServeHTTP(badW, bad)
+	var remaining int64
+	if err := models.DB.Model(&models.GoldenSuite{}).Where("code=?", "GS_ORDER_SUT").Count(&remaining).Error; err != nil || badW.Code != 422 || remaining != 0 {
+		t.Fatalf("固化失败有残留 %d, HTTP %d, %v", remaining, badW.Code, err)
+	}
+	delete(curateBody, "event_injection_plans")
 	bodyBytes, _ := json.Marshal(curateBody)
 	curateReq := httptest.NewRequest(http.MethodPost, "/api/golden-suites/curate", bytes.NewReader(bodyBytes))
 	curateReq.Header.Set("Authorization", "Bearer "+adminToken)

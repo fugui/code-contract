@@ -50,7 +50,7 @@ type EventOrchestrator struct {
 	plansByTarget map[uint64][]agentproto.EventInjectionPlan
 	completed     map[uint64]bool
 	waiters       map[consumeKey]chan consumeNotification
-	consumedEarly map[consumeKey]consumeNotification
+	sendMu        sync.Mutex
 	injector      EventInjectorFunc
 	traces        []agentproto.EventTraceEntry
 }
@@ -65,8 +65,8 @@ func NewEventOrchestrator(plans []agentproto.EventInjectionPlan, injector EventI
 		plansByTarget: byTarget,
 		completed:     make(map[uint64]bool),
 		waiters:       make(map[consumeKey]chan consumeNotification),
-		consumedEarly: make(map[consumeKey]consumeNotification),
-		injector:      injector,
+
+		injector: injector,
 	}
 }
 
@@ -93,6 +93,7 @@ func (o *EventOrchestrator) ObserveMockHit(recordID uint64, tier MatchResultType
 	if o == nil {
 		return
 	}
+	observedAt := time.Now().UnixNano()
 	if tier != MatchHitScoped && tier != MatchHitScopedSeq {
 		return
 	}
@@ -129,15 +130,12 @@ func (o *EventOrchestrator) ObserveMockHit(recordID uint64, tier MatchResultType
 	note := consumeNotification{
 		tier: string(tier),
 		op:   op,
-		atNs: time.Now().UnixNano(),
+		atNs: observedAt,
 	}
 	key := consumeKey{recordID: recordID, actionID: aid}
 
 	o.mu.Lock()
 	ch := o.waiters[key]
-	if ch == nil {
-		o.consumedEarly[key] = note
-	}
 	o.mu.Unlock()
 	if ch != nil {
 		select {
@@ -163,13 +161,16 @@ func (o *EventOrchestrator) ExecuteForItem(
 	}
 
 	waitWindow := EventConsumptionWaitWindow(itemTimeout)
-	out := make([]agentproto.EventTraceEntry, 0, len(plans))
-
-	for _, plan := range plans {
-		entry := o.runSinglePlan(ctx, plan, waitWindow)
-		out = append(out, entry)
+	// 首次发送保持计划顺序，消费等待互不阻塞。允许收到全部通知后才查询结果。
+	out := make([]agentproto.EventTraceEntry, len(plans))
+	var wg sync.WaitGroup
+	for i, plan := range plans {
+		sent := make(chan struct{})
+		wg.Add(1)
+		go func() { defer wg.Done(); out[i] = o.runPlan(ctx, plan, waitWindow, sent) }()
+		<-sent
 	}
-
+	wg.Wait()
 	o.mu.Lock()
 	o.traces = append(o.traces, out...)
 	o.mu.Unlock()
@@ -193,6 +194,16 @@ func (o *EventOrchestrator) runSinglePlan(
 	plan agentproto.EventInjectionPlan,
 	waitWindow time.Duration,
 ) agentproto.EventTraceEntry {
+	return o.runPlan(ctx, plan, waitWindow, nil)
+}
+func (o *EventOrchestrator) runPlan(ctx context.Context, plan agentproto.EventInjectionPlan, waitWindow time.Duration, sent chan struct{}) agentproto.EventTraceEntry {
+	notify := func() {
+		if sent != nil {
+			close(sent)
+			sent = nil
+		}
+	}
+	defer notify()
 	payloadCopy, origID, injectedID, err := preparePlanPayload(plan)
 	sum := sha256.Sum256(payloadCopy)
 
@@ -200,6 +211,7 @@ func (o *EventOrchestrator) runSinglePlan(
 		RecordID:           plan.TargetRecordID,
 		PreconditionItemID: plan.PreconditionItemID,
 		Topic:              plan.Topic,
+		PlanIdempotencyKey: plan.IdempotencyKey,
 		IdempotencyKey:     plan.IdempotencyKey,
 		RecordedTraceID:    plan.RecordedTraceID,
 		CorrelationField:   plan.CorrelationField,
@@ -247,9 +259,11 @@ func (o *EventOrchestrator) runSinglePlan(
 		key = consumeKey{recordID: plan.TargetRecordID, actionID: *injectedID}
 		waitCh = make(chan consumeNotification, 2)
 		o.mu.Lock()
-		if early, ok := o.consumedEarly[key]; ok {
-			delete(o.consumedEarly, key)
-			waitCh <- early
+		if o.waiters[key] != nil {
+			o.mu.Unlock()
+			entry.Status = agentproto.EventTraceStatusInjectDisabled
+			entry.ErrorMessage = "同一目标的 actionId 重复"
+			return entry
 		}
 		o.waiters[key] = waitCh
 		o.mu.Unlock()
@@ -276,7 +290,13 @@ func (o *EventOrchestrator) runSinglePlan(
 			entry.IdempotencyKey = attemptKey
 			planForAttempt.IdempotencyKey = attemptKey
 		}
+		o.sendMu.Lock()
+		if attempt == 1 {
+			entry.FirstSendAtNs = time.Now().UnixNano()
+		}
 		replayTraceID, targetUID, injErr := o.injector(ctx, planForAttempt, payloadCopy, attempt)
+		o.sendMu.Unlock()
+		notify()
 		if replayTraceID != 0 {
 			entry.ReplayTraceID = replayTraceID
 		}
@@ -296,19 +316,26 @@ func (o *EventOrchestrator) runSinglePlan(
 		}
 
 		timer := time.NewTimer(waitWindow)
-		select {
-		case note := <-waitCh:
-			timer.Stop()
-			entry.Status = agentproto.EventTraceStatusConsumed
-			entry.ConsumedAtNs = note.atNs
-			entry.ConsumerTier = note.tier
-			entry.ConsumerOperation = note.op
-			return entry
-		case <-timer.C:
-			entry.Status = agentproto.EventTraceStatusInjectedNotConsumed
-		case <-ctx.Done():
-			timer.Stop()
-			return entry
+	wait:
+		for {
+			select {
+			case note := <-waitCh:
+				if note.atNs < entry.FirstSendAtNs {
+					continue
+				}
+				timer.Stop()
+				entry.Status = agentproto.EventTraceStatusConsumed
+				entry.ConsumedAtNs = note.atNs
+				entry.ConsumerTier = note.tier
+				entry.ConsumerOperation = note.op
+				return entry
+			case <-timer.C:
+				entry.Status = agentproto.EventTraceStatusInjectedNotConsumed
+				break wait
+			case <-ctx.Done():
+				timer.Stop()
+				return entry
+			}
 		}
 	}
 
@@ -326,15 +353,19 @@ func preparePlanPayload(plan agentproto.EventInjectionPlan) (payload []byte, ori
 	if offset == 0 && len(payload) == 16 && strings.EqualFold(plan.CorrelationField, "actionId") {
 		offset = 8
 	}
-	if offset >= 0 && offset+4 <= len(payload) {
+	if offset >= 0 && offset <= len(payload)-4 {
 		orig := int32(binary.LittleEndian.Uint32(payload[offset : offset+4]))
 		inj := orig
-		if mapped, ok := plan.ActionIDRewriteMap[orig]; ok {
-			inj = mapped
-			binary.LittleEndian.PutUint32(payload[offset:offset+4], uint32(mapped))
+		if len(plan.ActionIDRewriteMap) != 0 {
+			return nil, nil, nil, fmt.Errorf("载荷应由服务端完成改写")
+		}
+		if plan.OriginalActionID != nil {
+			orig = *plan.OriginalActionID
 		}
 		origID = &orig
 		injectedID = &inj
+	} else {
+		return nil, nil, nil, fmt.Errorf("事件关联字段越界")
 	}
 	return payload, origID, injectedID, nil
 }

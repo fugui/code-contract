@@ -94,6 +94,9 @@ export async function executeGoldenSuite(
   id: number,
   payload: {
     env_agent_id: number;
+    authorize_shared_event_injection?: boolean;
+    allow_stateful_blind?: boolean;
+    stateful_blind_reason?: string;
     timeout_ms?: number;
     csg_strategy?: CSGReplayStrategy;
     csg_addr?: string;

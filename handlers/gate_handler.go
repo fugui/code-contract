@@ -428,6 +428,7 @@ func EvaluateGate(c *gin.Context) {
 		timeoutSec*1000,
 		waitLeaseSec,
 		diff.GoldenSuiteExecOptions{
+			CIGate:           true,
 			VersionID:        selected.ID,
 			CSGStrategy:      req.CSGStrategy,
 			CSGAddr:          req.CSGAddr,

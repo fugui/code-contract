@@ -110,6 +110,8 @@ export interface CurateGoldenSuitePayload {
   };
   session_id: number;
   record_ids: number[];
+  allow_stateful_blind?: boolean;
+  stateful_blind_reason?: string;
   mask_rules_json?: MaskRule[];
   event_injection_plans?: import('./contract_event').EventInjectionPlan[];
 }

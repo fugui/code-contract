@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -40,14 +41,16 @@ func BuildReplayClosurePreview(
 	if err := db.Model(&models.RpcRecord{}).
 		Omit("raw_req_packet", "raw_rsp_packet").
 		Where("session_id = ?", sessionID).
-		Order("req_captured_at_ns ASC, seq_no ASC, id ASC").
+		Order(models.ReplayCaptureOrder).
 		Find(&sessionRecords).Error; err != nil {
 		return nil, fmt.Errorf("查询会话记录失败: %w", err)
 	}
 
 	// 加载 session 快照
 	var session models.RecordingSession
-	_ = db.Where("id = ?", sessionID).First(&session).Error
+	if err := db.Where("id = ?", sessionID).First(&session).Error; err != nil {
+		return nil, err
+	}
 
 	hydratedList := HydrateRecords(db, &session, []models.RpcRecord{inRec})
 	ingressSummary := hydratedList[0]
@@ -78,7 +81,9 @@ func BuildReplayClosurePreview(
 	var scopedMocks []ReplayClosureMockItemDTO
 	if len(descendantEgressIDs) > 0 {
 		var egressRecords []models.RpcRecord
-		_ = db.Where("id IN (?)", descendantEgressIDs).Order("seq_no ASC, id ASC").Find(&egressRecords).Error
+		if err := db.Where("session_id=? AND id IN ?", sessionID, descendantEgressIDs).Order(models.ReplayCaptureOrder).Find(&egressRecords).Error; err != nil {
+			return nil, err
+		}
 		for _, eg := range egressRecords {
 			usable := eg.ExchangeType != "REQ_ONLY" && len(eg.RawRspPacket) > 0
 			warning := ""
@@ -117,6 +122,13 @@ func BuildReplayClosurePreview(
 
 	var prereqs []ReplayClosurePrerequisiteDTO
 	recommendedIDs := make([]string, 0)
+	position := make(map[string]int, len(sessionRecords))
+	for i, r := range sessionRecords {
+		position[strconv.FormatUint(r.ID, 10)] = i
+	}
+	beforeTarget := func(id uint64) bool {
+		return position[strconv.FormatUint(id, 10)] < position[strconv.FormatUint(inRec.ID, 10)]
+	}
 	seenPrereqID := make(map[uint64]bool)
 
 	if len(consumedEntities) > 0 {
@@ -132,7 +144,7 @@ func BuildReplayClosurePreview(
 
 			// 在较早记录中查找 PRODUCER
 			for _, prev := range sessionRecords {
-				if prev.SeqNo >= inRec.SeqNo || prev.Direction != "INGRESS" {
+				if !beforeTarget(prev.ID) || prev.Direction != "INGRESS" {
 					continue
 				}
 				prod, _ := ExtractEntitiesFromMeta(prev.HeadersJSON)
@@ -164,7 +176,7 @@ func BuildReplayClosurePreview(
 						SharedEntityKey: ce,
 						Role:            "PRODUCER",
 					})
-					recommendedIDs = append(recommendedIDs, strconv.FormatUint(prev.ID, 10))
+
 				}
 			}
 		}
@@ -174,8 +186,21 @@ func BuildReplayClosurePreview(
 	sessionEvents := loadSessionContractEvents(db, session.ProductID, sessionID)
 	var suggestedEventPlans []agentproto.EventInjectionPlan
 	var relatedContractEvents []ReplayClosureEventItemDTO
-	if len(sessionEvents) > 0 {
-		eventBindings := LoadEffectiveEventBindings(db, session.ProductID)
+	var statefulTopics []string
+	{
+		ver, arch, err := session.EventScope(db, inRec)
+		if err != nil {
+			return nil, err
+		}
+		eventBindings, err := models.EffectiveEventBindings(db, session.ProductID, ver)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range eventBindings {
+			if b.Stateful && b.MatchesEntry(inRec, arch) {
+				statefulTopics = append(statefulTopics, b.Topic)
+			}
+		}
 		targetCorrVals := make(map[int32]bool)
 		var targetNodeIDs []uint64
 		if targetNode != nil {
@@ -203,7 +228,7 @@ func BuildReplayClosurePreview(
 			if strings.EqualFold(ev.Side, models.EventSideDeliver) {
 				continue
 			}
-			b := resolveBindingForEvent(ev, eventBindings)
+			b := entryBinding(ev, eventBindings, inRec, arch)
 			if b == nil || !b.Enabled {
 				continue
 			}
@@ -225,7 +250,7 @@ func BuildReplayClosurePreview(
 					continue
 				}
 				rootRec := recByID[rootID]
-				if rootRec == nil || rootRec.Direction != "INGRESS" || rootRec.SeqNo >= inRec.SeqNo {
+				if rootRec == nil || rootRec.ProcessID != inRec.ProcessID || rootRec.Direction != "INGRESS" || !beforeTarget(rootRec.ID) {
 					continue
 				}
 				var rootNodeIDs []uint64
@@ -257,23 +282,30 @@ func BuildReplayClosurePreview(
 						SharedEntityKey: matchedKey,
 						Role:            "PRODUCER",
 					})
-					recommendedIDs = append(recommendedIDs, strconv.FormatUint(rootRec.ID, 10))
+
 				}
 			}
 		}
 	}
 
-	// 推荐重放列表最后加上当前记录
+	sort.Slice(prereqs, func(i, j int) bool { return position[prereqs[i].RecordID] < position[prereqs[j].RecordID] })
+	for _, pre := range prereqs {
+		recommendedIDs = append(recommendedIDs, pre.RecordID)
+	}
 	recommendedIDs = append(recommendedIDs, strconv.FormatUint(inRec.ID, 10))
 
-	if len(sessionEvents) > 0 {
+	var eventWarnings []string
+	{
 		recUintIDs := make([]uint64, 0, len(recommendedIDs))
 		for _, idStr := range recommendedIDs {
 			if id, pErr := strconv.ParseUint(idStr, 10, 64); pErr == nil && id > 0 {
 				recUintIDs = append(recUintIDs, id)
 			}
 		}
-		if plans, evItems, _, sErr := SuggestEventInjectionPlans(db, session.ProductID, sessionID, recUintIDs); sErr == nil {
+		if plans, evItems, warns, sErr := SuggestEventInjectionPlans(db, session.ProductID, sessionID, recUintIDs); sErr != nil {
+			return nil, sErr
+		} else {
+			eventWarnings = warns
 			suggestedEventPlans = plans
 			relatedContractEvents = evItems
 		}
@@ -306,11 +338,12 @@ func BuildReplayClosurePreview(
 	}
 
 	return &ReplayClosurePreviewDTO{
-		IngressRecord:         ingressSummary,
-		ScopedEgressMocks:     scopedMocks,
-		PrerequisiteChain:     prereqs,
-		RecommendedRecordIDs:  recommendedIDs,
-		NoiseFilterWarnings:   noiseWarnings,
+		IngressRecord:        ingressSummary,
+		ScopedEgressMocks:    scopedMocks,
+		PrerequisiteChain:    prereqs,
+		RecommendedRecordIDs: recommendedIDs,
+		NoiseFilterWarnings:  noiseWarnings,
+		EventWarnings:        eventWarnings, StatefulTopics: statefulTopics,
 		EventInjectionPlans:   suggestedEventPlans,
 		RelatedContractEvents: relatedContractEvents,
 	}, nil
@@ -369,4 +402,28 @@ func BuildScopedMockRulesWithDstTags(egressRecords []models.RpcRecord, modArchCo
 		})
 	}
 	return rules
+}
+
+// ScopeEgress 限定源进程和调用链。有明确 Trace 时不借用相邻请求的结果。
+func ScopeEgress(r models.RpcRecord, egress []models.RpcRecord) []models.RpcRecord {
+	var out []models.RpcRecord
+	end := r.ReqCapturedAtNs + 500_000_000
+	if r.RspCapturedAtNs != nil {
+		end = *r.RspCapturedAtNs + 10_000_000
+	}
+	for _, eg := range egress {
+		if eg.ProcessID != r.ProcessID {
+			continue
+		}
+		if r.TraceID != "" && r.TraceID != "0" && eg.TraceID != "" && eg.TraceID != "0" {
+			if eg.TraceID == r.TraceID {
+				out = append(out, eg)
+			}
+			continue
+		}
+		if eg.ReqCapturedAtNs >= r.ReqCapturedAtNs && eg.ReqCapturedAtNs <= end {
+			out = append(out, eg)
+		}
+	}
+	return out
 }

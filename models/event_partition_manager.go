@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS contract_event_records (
     process_name VARCHAR(128) NOT NULL DEFAULT '',
     tenant_root VARCHAR(256) NOT NULL DEFAULT '',
     binding_id BIGINT,
+    binding_ids JSONB NOT NULL DEFAULT '[]',
+    process_id BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (id, occurred_at)
 ) PARTITION BY RANGE (occurred_at);
 

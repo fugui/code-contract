@@ -114,26 +114,33 @@ type PubsubAttachTarget struct {
 	PID       uint32
 	SoPath    string
 	Offset    uint64
+	Topics    []string
 }
 
 // StartCapture loads pubsub_probe, registers target PIDs & topic whitelist, attaches uprobes,
 // and consumes pubsub_ringbuf until StopCapture/Purge is called.
 func (m *PubsubManager) StartCapture(
 	targets []PubsubAttachTarget,
-	topics []string,
 	onEvent func(PubsubUprobeEvent),
 ) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	m.cleanupLocked()
-	if len(targets) == 0 || len(topics) == 0 {
+	if len(targets) == 0 {
 		return nil
 	}
 
 	spec, err := loadPubsub_probe()
 	if err != nil {
 		return fmt.Errorf("load pubsub_probe spec failed: %w", err)
+	}
+	keys, err := pubsubTopicKeys(targets)
+	if err != nil {
+		return err
+	}
+	if len(keys) > int(spec.Maps["pubsub_topic_whitelist_map"].MaxEntries) || len(targets) > int(spec.Maps["pubsub_target_pids_map"].MaxEntries) {
+		return fmt.Errorf("发布者或 PID/topic 组合超出容量: %d/%d", len(targets), len(keys))
 	}
 	if err := prefillKprobeKernelVersion(spec); err != nil {
 		return fmt.Errorf("预填 pubsub_probe 内核版本失败: %w", err)
@@ -157,20 +164,12 @@ func (m *PubsubManager) StartCapture(
 		}
 	}
 
-	for _, topic := range topics {
-		if topic == "" {
-			continue
-		}
-		var key pubsub_probePubsubTopicKey
-		for i := 0; i < len(topic) && i < PubsubTopicMaxLen-1; i++ {
-			key.Topic[i] = int8(topic[i])
-		}
+	for key := range keys {
 		if err := objs.PubsubTopicWhitelistMap.Put(key, uint8(1)); err != nil {
 			_ = objs.Close()
-			return fmt.Errorf("update pubsub_topic_whitelist_map for %q failed: %w", topic, err)
+			return fmt.Errorf("写入 PID/topic 白名单失败: %w", err)
 		}
 	}
-
 	var links []io.Closer
 	for _, t := range targets {
 		if t.PID == 0 || t.SoPath == "" || t.Offset == 0 {
@@ -311,4 +310,26 @@ func (m *PubsubManager) cleanupLocked() {
 		_ = m.objs.Close()
 		m.objs = nil
 	}
+}
+
+func pubsubTopicKeys(targets []PubsubAttachTarget) (map[pubsub_probePubsubTopicKey]bool, error) {
+	keys := map[pubsub_probePubsubTopicKey]bool{}
+	seen := map[uint32]bool{}
+	for _, t := range targets {
+		if t.PID == 0 || t.ProcessID == 0 || seen[t.PID] || len(t.Topics) == 0 {
+			return nil, fmt.Errorf("发布目标无效或重复 PID %d", t.PID)
+		}
+		seen[t.PID] = true
+		for _, topic := range t.Topics {
+			if len(topic) == 0 || len(topic) >= PubsubTopicMaxLen || bytes.IndexByte([]byte(topic), 0) >= 0 {
+				return nil, fmt.Errorf("topic 长度或终止符非法")
+			}
+			key := pubsub_probePubsubTopicKey{Pid: t.PID}
+			for i := 0; i < len(topic); i++ {
+				key.Topic[i] = int8(topic[i])
+			}
+			keys[key] = true
+		}
+	}
+	return keys, nil
 }

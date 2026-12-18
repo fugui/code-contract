@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -165,26 +165,8 @@ func BuildContractEventRecord(
 	}, nil
 }
 
-func resolveEventBindingForTopic(ctx context.Context, db *gorm.DB, productID uint, versionID uint, topic string) *models.ContractEventBinding {
-	if db == nil {
-		return nil
-	}
-	q := db.WithContext(ctx).Where("product_id = ? AND topic = ? AND enabled = ?", productID, topic, true)
-	if versionID > 0 {
-		q = q.Where("version_id IN ?", []uint{versionID, 0}).
-			Order(fmt.Sprintf("CASE WHEN version_id = %d THEN 0 ELSE 1 END, id ASC", versionID))
-	} else {
-		q = q.Order("version_id ASC, id ASC")
-	}
-	var binding models.ContractEventBinding
-	if err := q.First(&binding).Error; err == nil {
-		return &binding
-	}
-	return nil
-}
-
 // IngestPayload 解析 0x09 载荷并幂等写入当日物理分区
-func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, versionID uint, sessionID uint64, payload []byte) error {
+func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, versionID uint, sessionID, agentID uint64, header agentproto.EnvelopeHeader, payload []byte, receipts []agentproto.ProcessDiagStatus) error {
 	if ing == nil || ing.db == nil {
 		return nil
 	}
@@ -192,13 +174,55 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 	if err != nil {
 		return err
 	}
-	bindingPtr := resolveEventBindingForTopic(ctx, ing.db, productID, versionID, frame.Topic)
+	if frame.Truncated || frame.PID != header.CapturedPID || len(frame.BindingIDs) == 0 {
+		return errors.New("事件截断或信封不完整")
+	}
+	db := ing.db.WithContext(ctx)
+	var p models.Process
+	if err := db.Where("id=? AND agent_id=?", header.ProcessID, agentID).First(&p).Error; err != nil {
+		return err
+	}
+	if p.ResolvedUID == nil || *p.ResolvedUID != frame.UID {
+		return errors.New("发布者 UID 不符")
+	}
+	bindings, err := models.EffectiveEventBindings(db, productID, versionID)
+	if err != nil {
+		return err
+	}
+	allowed := map[uint64]*models.ContractEventBinding{}
+	for i, b := range bindings {
+		if b.Topic == frame.Topic && b.PublisherProcessID != nil && *b.PublisherProcessID == p.ArchProcessID {
+			allowed[b.ID] = &bindings[i]
+		}
+	}
+	bindingPtr := allowed[frame.BindingIDs[0]]
+	for _, id := range frame.BindingIDs {
+		confirmed := slices.ContainsFunc(receipts, func(d agentproto.ProcessDiagStatus) bool {
+			t := d.EventTarget
+			return d.Status == "EVENT_MOUNTED" && d.ProcessID == p.ID && d.ResolvedPID == frame.PID && d.ResolvedUID != nil && *d.ResolvedUID == frame.UID && t != nil && t.ProcessID == p.ID && t.ArchProcessID == p.ArchProcessID && t.Endpoint == p.CSGEndpoint && slices.Contains(t.Topics, frame.Topic) && slices.Contains(t.BindingIDs[frame.Topic], id)
+		})
+		if !confirmed {
+			return errors.New("事件来源与本会话挂载回执不符")
+		}
+		b := allowed[id]
+		if b == nil || b.CorrelationField != bindingPtr.CorrelationField || b.CorrelationOffset != bindingPtr.CorrelationOffset || b.PayloadSchema != bindingPtr.PayloadSchema {
+			return errors.New("事件绑定范围或载荷定义不一致")
+		}
+	}
 
 	rec, err := BuildContractEventRecord(productID, sessionID, frame, bindingPtr)
 	if err != nil {
 		return err
 	}
 
+	rec.ProcessID = header.ProcessID
+	rec.BindingIDs, err = json.Marshal(frame.BindingIDs)
+	if err != nil {
+		return err
+	}
+	if len(frame.BindingIDs) > 1 {
+		rec.BindingID = nil
+	}
 	dayKey := ing.pm.FormatPartitionName(rec.OccurredAt)
 	ing.mu.Lock()
 	alreadyEnsured := ing.ensuredD[dayKey]

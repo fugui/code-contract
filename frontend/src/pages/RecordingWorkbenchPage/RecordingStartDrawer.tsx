@@ -5,8 +5,7 @@ import { Search, ChevronDown, ChevronRight, AlertCircle, Sparkles } from 'lucide
 import { useToast } from '../../utils/toast';
 import { useModuleNavigate, useModulePath } from '../../hooks/useModulePath';
 import * as recordingApi from '../../api/recording';
-import { listContractEventBindings } from '../../api/contract_event';
-import type { RecordingSession, Process, Agent, NoiseRulesConfigDTO, ContractEventBinding } from '../../types';
+import type { RecordingSession, Process, Agent, NoiseRulesConfigDTO } from '../../types';
 import { isMeshTransportProcess } from '../../types';
 import './recording_drawer.css';
 
@@ -147,21 +146,25 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
   const [disabledDefaultRules, setDisabledDefaultRules] = useState<string[]>([]);
   const [extraExcludeText, setExtraExcludeText] = useState('');
   const [noisePanelExpanded, setNoisePanelExpanded] = useState(false);
-  const [eventBindings, setEventBindings] = useState<ContractEventBinding[]>([]);
-
+  const [preview, setPreview] = useState<recordingApi.EventPreview>();
+  const [included, setIncluded] = useState<number[]>([]);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const previewKey = targetProcessIds.join(',');
   useEffect(() => {
+    setPreview(undefined);
+    setIncluded([]);
+    setPreviewFailed(false);
+    if (!previewKey) return;
     let active = true;
-    listContractEventBindings({ enabled: true })
-      .then((res) => {
-        if (active) setEventBindings(res.items || []);
+    recordingApi.previewRecordingEvents(previewKey.split(',').map(Number))
+      .then((result) => {
+        if (!active) return;
+        setPreview(result);
+        setIncluded([...new Set(result.targets.flatMap((t) => Object.values(t.binding_ids).flat()))]);
       })
-      .catch(() => {
-        // 离线或测试环境静默降级
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+      .catch(() => { if (active) setPreviewFailed(true); });
+    return () => { active = false; };
+  }, [previewKey]);
 
   useEffect(() => {
     let active = true;
@@ -616,6 +619,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
         name: name.trim(),
         scope,
         target_process_ids: targetProcessIds,
+        included_event_binding_ids: included,
         max_duration_sec: maxDurationSec,
         max_frames: maxFrames,
         noise_filter_enabled: noiseFilterEnabled,
@@ -636,6 +640,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
     isAgentOffline,
     isAgentLeased,
     targetProcessIds,
+    included,
     scope,
     maxDurationSec,
     maxFrames,
@@ -647,23 +652,8 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
     onClose,
   ]);
 
-  const matchedEventTopics = useMemo(() => {
-    if (eventBindings.length === 0) return [];
-    const selectedArchProcIds = new Set(
-      allProcesses
-        .filter((p) => targetProcessIds.includes(normalizeId(p.id)) && p.arch_process_id)
-        .map((p) => String(p.arch_process_id))
-    );
-    const matched = eventBindings.filter((b) => {
-      if (!b.enabled) return false;
-      if (!b.publisher_process_id) return true;
-      return selectedArchProcIds.has(String(b.publisher_process_id));
-    });
-    const list = matched.length > 0 ? matched : eventBindings.filter((b) => b.enabled);
-    return Array.from(new Set(list.map((b) => b.topic).filter(Boolean)));
-  }, [eventBindings, allProcesses, targetProcessIds]);
-
   const canSubmit =
+    (Boolean(preview) || previewFailed) &&
     !submitting &&
     Boolean(currentAgent) &&
     !isAgentOffline &&
@@ -1110,40 +1100,30 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
           <span>{noiseFilterEnabled ? '已开启源头过滤，命中规则的调用将被丢弃' : '全量录制'}</span>
         </div>
 
-        {matchedEventTopics.length > 0 && (
-          <div
-            className="code-p-sm code-mt-sm"
-            data-testid="recording-event-topics-preview"
-            style={{
-              borderRadius: '6px',
-              border: '1px solid var(--color-border-primary)',
-              background: 'var(--color-bg-secondary)',
-              fontSize: '12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '8px',
-              flexWrap: 'wrap',
-              padding: '8px 10px',
-            }}
-          >
-            <div>
-              <strong>⚡ 契约事件自动捕获预告: </strong>
-              <span className="code-font-mono">{matchedEventTopics.join(', ')}</span>
-            </div>
-            {currentAgent?.event_channel_capability && (
-              <span
-                className={`code-badge ${
-                  currentAgent.event_channel_capability.probe_ready
-                    ? 'code-badge--success'
-                    : 'code-badge--warning'
-                }`}
-              >
-                {currentAgent.event_channel_capability.probe_ready
-                  ? 'Agent 事件探针就绪 (probe_ready)'
-                  : 'Agent 事件探针未就绪'}
-              </span>
-            )}
+        {previewKey && (
+          <div className="code-p-sm code-mt-sm" data-testid="recording-event-topics-preview">
+            <strong>契约事件采集</strong>
+            {previewFailed ? <p role="alert">预览失败，本次只录制 RPC。请重新选择进程再试。</p>
+              : !preview && <p>正在核对发布者、端点与租户…</p>}
+            {preview?.targets.map((t) => t.topics.map((topic) =>
+              t.binding_ids[topic].map((id) => (
+                <div key={[t.process_id, topic, id].join('-')}>
+                  <label>
+                    <input type="checkbox" checked={included.includes(id)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIncluded((prev) => checked ? [...prev, id] : prev.filter((n) => n !== id));
+                      }} />
+                    {topic} · {t.process_name} · {t.source === 'auto_publisher_heal' ? '只补挂事件' : '已选发布者'}
+                    {' '}· {t.csg_endpoint} · 候选 PID {t.pids.join(', ')} · 绑定 #{id}
+                    {t.publisher_arg && ' · 按控制器参数核验'}
+                  </label>
+                </div>
+              ))
+            ))}
+            {preview?.diagnostics.map((d, i) => <p key={i} role="status">{d.message}</p>)}
+            {preview?.targets.length && included.length === 0 ? <p role="alert">未勾选事件，有状态入口可能无法重放。</p> : null}
+            {preview && <small>开始录制时会重新核验实际 PID 和 UID。取消勾选不影响 RPC 录制。</small>}
           </div>
         )}
       </section>

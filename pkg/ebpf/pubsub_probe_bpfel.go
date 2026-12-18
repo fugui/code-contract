@@ -21,6 +21,7 @@ type pubsub_probePubsubTargetProc struct {
 
 type pubsub_probePubsubTopicKey struct {
 	_     structs.HostLayout
+	Pid   uint32
 	Topic [64]int8
 }
 

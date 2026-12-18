@@ -487,3 +487,33 @@ func GetConsistencyReport(c *gin.Context) {
 
 	c.JSON(http.StatusOK, report)
 }
+
+func PreviewRecordingEvents(c *gin.Context) {
+	o := GetGlobalOrchestrator()
+	if o == nil {
+		c.JSON(503, gin.H{"error": "录制编排器未就绪"})
+		return
+	}
+	var req struct {
+		IDs []uint64 `json:"target_process_ids" binding:"required,min=1"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": "请选择录制进程"})
+		return
+	}
+	uc := commonAuth.GetUserContext(c)
+	if uc == nil {
+		c.JSON(403, gin.H{"error": "缺少访问权限"})
+		return
+	}
+	result, err := o.PreviewEventTargets(c.Request.Context(), recorder.StartSessionReq{ProductID: GetProductID(c), TargetProcessIDs: req.IDs}, uc.UserID, isCurrentUserAdmin(uc))
+	if err != nil {
+		code := 422
+		if errors.Is(err, recorder.ErrForbiddenPrivateAgent) {
+			code = 403
+		}
+		c.JSON(code, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(200, result)
+}

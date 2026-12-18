@@ -181,3 +181,40 @@ func TestPubsubCaptureController_ArmedPrecheckSymbols_ZeroLinksAndDegradesOnMiss
 		t.Fatalf("expected zero stats before capture, got %+v", st)
 	}
 }
+
+func TestEventTargetsIsolatePIDTopicAndBinding(t *testing.T) {
+	c := transport.NewPubsubCaptureController(transport.PubsubCaptureConfig{AttachHook: func(uint32, []string) (io.Closer, error) { return &fakeCloser{}, nil }})
+	ctx := context.Background()
+	defer c.StopCapture(ctx)
+	var got []uint64
+	uid := uint32(42)
+	targets := []agentproto.EventTarget{
+		{PIDs: []uint32{1}, ProcessID: 9, ExpectedUID: &uid, Topics: []string{"X"}, BindingIDs: map[string][]uint64{"X": {111}}},
+		{PIDs: []uint32{2}, ProcessID: 9, ExpectedUID: &uid, Topics: []string{"Y"}, BindingIDs: map[string][]uint64{"Y": {222}}},
+	}
+	err := c.StartTargets(ctx, 11, targets, transport.FrameSinkFunc(func(h agentproto.EnvelopeHeader, b []byte) error {
+		f, err := agentproto.DecodeContractEventPayload(b)
+		if err != nil || h.ProcessID != 9 || h.CapturedPID != f.PID || len(f.BindingIDs) != 1 {
+			t.Fatalf("错误的事件归属 %+v %v", h, err)
+		}
+		got = append(got, f.BindingIDs[0])
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range []uint32{1, 2} {
+		for _, topic := range []string{"X", "Y"} {
+			e := ebpf.PubsubUprobeEvent{PID: pid, UID: 42, ProcessID: 9, SessionID: 11, Topic: topic, Data: append([]byte{10, 16}, make([]byte, 16)...)}
+			c.HandleRawEvent(e)
+			e.UID = 43
+			c.HandleRawEvent(e)
+		}
+	}
+	if len(got) != 2 || got[0] != 111 || got[1] != 222 {
+		t.Fatalf("交叉放行 %v", got)
+	}
+	if err := c.StartTargets(ctx, 11, []agentproto.EventTarget{}, nil); err != nil || c.ActiveLinkCount() != 0 {
+		t.Fatalf("清空失败 %v", err)
+	}
+}

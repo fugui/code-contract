@@ -208,6 +208,7 @@ func GetGoldenSuite(c *gin.Context) {
 
 // CurateGoldenSuiteReq 沉淀用例请求体
 type CurateGoldenSuiteReq struct {
+	diff.StatefulException
 	SuiteID             *uint64                         `json:"suite_id"`
 	NewSuite            *NewGoldenSuiteDTO              `json:"new_suite"`
 	SessionID           uint64                          `json:"session_id" binding:"required"`
@@ -266,7 +267,7 @@ func CurateGoldenSuite(c *gin.Context) {
 	var records []models.RpcRecord
 	if err := models.DB.WithContext(c.Request.Context()).
 		Where("product_id = ? AND id IN ? AND session_id = ?", productID, req.RecordIDs, req.SessionID).
-		Find(&records).Error; err != nil {
+		Order(models.ReplayCaptureOrder).Find(&records).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询选定RPC 记录失败: " + err.Error()})
 		return
 	}
@@ -372,21 +373,19 @@ func CurateGoldenSuite(c *gin.Context) {
 			CreatedAt:        time.Now(),
 			UpdatedAt:        time.Now(),
 		}
-		if err := models.DB.WithContext(c.Request.Context()).Create(&suite).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建黄金套件失败: " + err.Error()})
-			return
-		}
 	} else {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "必须提供 suite_id 或 new_suite 参数"})
 		return
 	}
-
-	// 4. 检索同批次属于该进程的 EGRESS 记录以提取 ScopedMocks 和历史下游端点
+	if err := req.StatefulException.Validate(isAdmin || canManageGoldenSuiteActiveItems(c.Request.Context(), models.DB, targetArchProcID, uc), false); err != nil {
+		eventReject(c, err)
+		return
+	}
 	var egressRecords []models.RpcRecord
-	_ = models.DB.WithContext(c.Request.Context()).
-		Where("product_id = ? AND session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", productID, req.SessionID).
-		Limit(500).Find(&egressRecords).Error
-
+	if err := models.DB.WithContext(c.Request.Context()).Where("product_id = ? AND session_id = ? AND direction = 'EGRESS' AND is_truncated = false AND exchange_type != 'REQ_ONLY'", productID, req.SessionID).Order(models.ReplayCaptureOrder).Find(&egressRecords).Error; err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
 	var srcSession models.RecordingSession
 	itemCSGSnapshots := datatypes.JSON([]byte("[]"))
 	if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).
@@ -413,14 +412,37 @@ func CurateGoldenSuite(c *gin.Context) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": hErr.Error()})
 		return
 	}
-	eventPlansByRecord := make(map[uint64][]agentproto.EventInjectionPlan)
-	for _, p := range hydratedEventPlans {
+	scoped := map[uint64][]agentproto.MockRuleDownstream{}
+	for _, r := range records {
+		scoped[r.ID] = callgraph.BuildScopedMockRules(callgraph.ScopeEgress(r, egressRecords))
+	}
+	snap, sErr := session.AgentContract(records[0].AgentID)
+	if sErr != nil {
+		eventReject(c, sErr)
+		return
+	}
+	matched, skipped, vErr := validateSavedEvents(models.DB.WithContext(c.Request.Context()), productID, snap.VersionID, targetArchProcID, records, scoped, hydratedEventPlans, req.Allow)
+	if vErr != nil {
+		eventReject(c, vErr)
+		return
+	}
+	eventPlansByRecord := map[uint64][]agentproto.EventInjectionPlan{}
+	for _, p := range matched {
+		if skipped[p.PreconditionItemID] {
+			eventReject(c, &diff.EventInjectionValidationError{HTTPStatus: 422, Code: diff.ErrCodeEventInjectionPlanInvalid, Message: fmt.Sprintf("前置 #%d 为草稿", p.PreconditionItemID)})
+			return
+		}
 		eventPlansByRecord[p.TargetRecordID] = append(eventPlansByRecord[p.TargetRecordID], p)
 	}
 
 	sessID := req.SessionID
 	var newItems []models.GoldenSuiteItem
 	txErr := models.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if suite.ID == 0 {
+			if err := tx.Create(&suite).Error; err != nil {
+				return err
+			}
+		}
 		var lockedSuite models.GoldenSuite
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedSuite, suite.ID).Error; err != nil {
 			return err
@@ -438,22 +460,8 @@ func CurateGoldenSuite(c *gin.Context) {
 			recID := rec.ID
 
 			// 匹配针对此请求的下游 EGRESS 调用闭包
-			var matchedEgress []models.RpcRecord
-			for _, eg := range egressRecords {
-				if rec.TraceID != "" && rec.TraceID != "0" && eg.TraceID == rec.TraceID {
-					matchedEgress = append(matchedEgress, eg)
-				} else if eg.ReqCapturedAtNs >= rec.ReqCapturedAtNs {
-					rEnd := rec.ReqCapturedAtNs + 500_000_000
-					if rec.RspCapturedAtNs != nil {
-						rEnd = *rec.RspCapturedAtNs + 10_000_000
-					}
-					if eg.ReqCapturedAtNs <= rEnd {
-						matchedEgress = append(matchedEgress, eg)
-					}
-				}
-			}
-
-			scopedMocks := callgraph.BuildScopedMockRules(matchedEgress)
+			matchedEgress := callgraph.ScopeEgress(rec, egressRecords)
+			scopedMocks := scoped[rec.ID]
 			scopedMocksJSON, _ := json.Marshal(scopedMocks)
 
 			var egressEndpoints []agentproto.DownstreamEndpoint
@@ -477,12 +485,6 @@ func CurateGoldenSuite(c *gin.Context) {
 			}
 			egressEndpointsJSON, _ := json.Marshal(egressEndpoints)
 			eventSnapBytes := []byte("[]")
-			if recPlans := eventPlansByRecord[rec.ID]; len(recPlans) > 0 {
-				if b, mErr := json.Marshal(recPlans); mErr == nil {
-					eventSnapBytes = b
-				}
-			}
-
 			item := models.GoldenSuiteItem{
 				SuiteID:                 suite.ID,
 				OrderNo:                 maxOrder,
@@ -506,6 +508,9 @@ func CurateGoldenSuite(c *gin.Context) {
 				CreatedAt:               time.Now(),
 				UpdatedAt:               time.Now(),
 			}
+			if skipped[rec.ID] {
+				item.ItemStatus = models.GoldenItemStatusDraft
+			}
 			if item.RspSegCount <= 0 {
 				item.RspSegCount = 1
 			}
@@ -516,6 +521,33 @@ func CurateGoldenSuite(c *gin.Context) {
 			return err
 		}
 
+		// 只在本批创建的条目中解析前置。重复固化也不会串到另一个批次。
+		itemIDs := map[uint64]uint64{}
+		for _, it := range newItems {
+			itemIDs[*it.SourceRecordID] = it.ID
+		}
+		for _, it := range newItems {
+			plans := eventPlansByRecord[*it.SourceRecordID]
+			if len(plans) == 0 {
+				continue
+			}
+			for i := range plans {
+				p := &plans[i]
+				p.PreconditionItemID = itemIDs[p.PreconditionItemID]
+				if p.PreconditionItemID == 0 {
+					return fmt.Errorf("前置不属于本次固化批次")
+				}
+				p.TargetRecordID = it.ID
+				p.ReferenceType = "SUITE_ITEM"
+			}
+			data, err := json.Marshal(plans)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&models.GoldenSuiteItem{}).Where("id = ?", it.ID).Update("event_injection_snapshots", datatypes.JSON(data)).Error; err != nil {
+				return err
+			}
+		}
 		var activeCount int64
 		if err := tx.Model(&models.GoldenSuiteItem{}).
 			Where("suite_id = ? AND item_status = ?", suite.ID, models.GoldenItemStatusActive).
@@ -534,7 +566,7 @@ func CurateGoldenSuite(c *gin.Context) {
 	}
 
 	recordAudit(c, "curate", commonModels.AuditLevelP2,
-		fmt.Sprintf("沉淀黄金契约用例: suite=%s, count=%d", suite.Code, len(newItems)),
+		fmt.Sprintf("沉淀黄金契约用例: suite=%s, count=%d, drafts=%v, reason=%q", suite.Code, len(newItems), skipped, req.Reason),
 		"golden_suite", suite.ID, suite.Name, nil, suite)
 
 	c.JSON(http.StatusCreated, gin.H{
@@ -670,11 +702,10 @@ func UpdateGoldenSuiteItem(c *gin.Context) {
 	}
 	item.UpdatedAt = time.Now()
 
-	if err := models.DB.WithContext(c.Request.Context()).Save(&item).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新黄金用例失败: " + err.Error()})
+	if err := changeGoldenItem(models.DB.WithContext(c.Request.Context()), &item, false); err != nil {
+		eventReject(c, err)
 		return
 	}
-
 	recordAudit(c, "update_item", commonModels.AuditLevelP2,
 		fmt.Sprintf("更新黄金用例 [%s] (ID: %d)", item.Name, item.ID),
 		"golden_suite_item", item.ID, item.Name, before, item)
@@ -710,18 +741,10 @@ func DeleteGoldenSuiteItem(c *gin.Context) {
 		return
 	}
 
-	if err := models.DB.WithContext(c.Request.Context()).Delete(&item).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除黄金用例失败: " + err.Error()})
+	if err := changeGoldenItem(models.DB.WithContext(c.Request.Context()), &item, true); err != nil {
+		eventReject(c, err)
 		return
 	}
-
-	// 维护冗余生效用例数 (ADR-39 D5: 仅计 ACTIVE)
-	var count int64
-	models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuiteItem{}).
-		Where("suite_id = ? AND item_status = ?", id, models.GoldenItemStatusActive).Count(&count)
-	models.DB.WithContext(c.Request.Context()).Model(&models.GoldenSuite{}).
-		Where("id = ?", id).Update("item_count", count)
-
 	recordAudit(c, "delete_item", commonModels.AuditLevelP2,
 		fmt.Sprintf("移除黄金用例 [%s] (ID: %d)", item.Name, item.ID),
 		"golden_suite_item", item.ID, item.Name, item, nil)
@@ -786,6 +809,7 @@ func ExecuteGoldenSuite(c *gin.Context) {
 	}
 
 	var req struct {
+		diff.StatefulException
 		EnvAgentID                    uint64 `json:"env_agent_id" binding:"required"`
 		TimeoutMs                     int    `json:"timeout_ms"`
 		CSGStrategy                   string `json:"csg_strategy"`
@@ -829,6 +853,7 @@ func ExecuteGoldenSuite(c *gin.Context) {
 		isAdmin,
 		req.TimeoutMs,
 		diff.GoldenSuiteExecOptions{
+			StatefulException:             req.StatefulException,
 			VersionID:                     vid,
 			CSGStrategy:                   req.CSGStrategy,
 			CSGAddr:                       req.CSGAddr,

@@ -525,7 +525,9 @@ func ExecuteQuickRecordSaga(
 	// 构建覆盖度告警
 	diagByProc := make(map[uint64]agentproto.ProcessDiagStatus, len(diags))
 	for _, d := range diags {
-		diagByProc[d.ProcessID] = d
+		if !strings.HasPrefix(d.Status, "EVENT_") {
+			diagByProc[d.ProcessID] = d
+		}
 	}
 	warnings := make([]CoverageWarningDTO, 0)
 	for i := range procs {

@@ -219,21 +219,23 @@ func (s ProcessMonitorSpec) IsPureMesh() bool {
 
 // ProcessDiagStatus 下发监控后的实时定位与存量长连接诊断结果
 type ProcessDiagStatus struct {
-	ProcessID          uint64   `json:"process_id"`
-	Status             string   `json:"status"`                         // "MONITORING" | "NOT_FOUND" | "PORT_DRIFT" | "CAP_DENIED" | "ERROR"
-	ResolvedPID        uint32   `json:"resolved_pid"`                   // 实时定位到的主 OS PID
-	ResolvedPIDs       []uint32 `json:"resolved_pids,omitempty"`        // M31 实际定位/挂载的 OS PID 列表
-	ResolvedUID        *uint32  `json:"resolved_uid,omitempty"`         // 运行期观测到的目标进程 Linux UID (ADR-42 E1)
-	ObservedListenIP   string   `json:"observed_listen_ip,omitempty"`   // 端口漂移或监听观测到的实际 IP
-	ObservedListenPort uint16   `json:"observed_listen_port,omitempty"` // 端口漂移时唯一观测到的实际监听端口（多端口歧义时为 0）
-	ObservedPorts      []uint16 `json:"observed_ports,omitempty"`       // 端口漂移时观测到的全部候选监听端口（升序去重）
-	EstablishedConns   int      `json:"established_conns"`              // 指向已登记下游的存量 TCP_ESTABLISHED 连接数
-	NeedReconnect      bool     `json:"need_reconnect"`                 // EstablishedConns > 0 时为 true
-	Message            string   `json:"message"`
+	EventTarget        *EventTarget `json:"event_target,omitempty"`
+	ProcessID          uint64       `json:"process_id"`
+	Status             string       `json:"status"`                         // "MONITORING" | "NOT_FOUND" | "PORT_DRIFT" | "CAP_DENIED" | "ERROR"
+	ResolvedPID        uint32       `json:"resolved_pid"`                   // 实时定位到的主 OS PID
+	ResolvedPIDs       []uint32     `json:"resolved_pids,omitempty"`        // M31 实际定位/挂载的 OS PID 列表
+	ResolvedUID        *uint32      `json:"resolved_uid,omitempty"`         // 运行期观测到的目标进程 Linux UID (ADR-42 E1)
+	ObservedListenIP   string       `json:"observed_listen_ip,omitempty"`   // 端口漂移或监听观测到的实际 IP
+	ObservedListenPort uint16       `json:"observed_listen_port,omitempty"` // 端口漂移时唯一观测到的实际监听端口（多端口歧义时为 0）
+	ObservedPorts      []uint16     `json:"observed_ports,omitempty"`       // 端口漂移时观测到的全部候选监听端口（升序去重）
+	EstablishedConns   int          `json:"established_conns"`              // 指向已登记下游的存量 TCP_ESTABLISHED 连接数
+	NeedReconnect      bool         `json:"need_reconnect"`                 // EstablishedConns > 0 时为 true
+	Message            string       `json:"message"`
 }
 
 // SyncMonitorReq 下发声明式监控进程规格
 type SyncMonitorReq struct {
+	EventTargets    []EventTarget        `json:"event_targets"`
 	SessionID       uint64               `json:"session_id"`
 	MaxFrameBytes   int                  `json:"max_frame_bytes"`
 	MaxBufferBytes  int                  `json:"max_buffer_bytes"`

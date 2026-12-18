@@ -154,34 +154,14 @@ func GetContractEventAnatomy(c *gin.Context) {
 		return
 	}
 
+	// 多订阅者共用发布时展示原始绑定集合，不按 topic 猜测唯一订阅者。
 	var binding *models.ContractEventBinding
-	if models.DB.Migrator().HasTable(&models.ContractEventBinding{}) {
+	if rec.BindingID != nil {
 		var b models.ContractEventBinding
-		if rec.BindingID != nil && *rec.BindingID > 0 {
-			if err := models.DB.WithContext(c.Request.Context()).Where("id = ?", *rec.BindingID).First(&b).Error; err == nil {
-				binding = &b
-			}
-		}
-		if binding == nil {
-			bq := models.DB.WithContext(c.Request.Context()).Where("topic = ?", rec.Topic)
-			if rec.ProductID > 0 {
-				bq = bq.Where("product_id = ?", rec.ProductID)
-			}
-			if err := bq.Order("enabled DESC, id ASC").First(&b).Error; err == nil {
-				binding = &b
-			}
+		if err := models.DB.WithContext(c.Request.Context()).Where("product_id=? AND id=?", rec.ProductID, *rec.BindingID).First(&b).Error; err == nil {
+			binding = &b
 		}
 	}
-	if binding == nil {
-		for _, tmpl := range models.DefaultContractEventBindingTemplates() {
-			if tmpl.Topic == rec.Topic {
-				copyTmpl := tmpl
-				binding = &copyTmpl
-				break
-			}
-		}
-	}
-
 	relatedRpcs := findRelatedRpcsForEvent(c, &rec, binding)
 	dto := recorder.BuildContractEventAnatomy(&rec, binding, relatedRpcs)
 	c.JSON(http.StatusOK, dto)

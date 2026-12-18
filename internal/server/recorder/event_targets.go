@@ -1,0 +1,184 @@
+package recorder
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"code-contract/internal/server/decoder"
+	"code-contract/models"
+	"code-contract/pkg/agentproto"
+)
+
+func eventWarning(pid uint64, topic, msg string) agentproto.ProcessDiagStatus {
+	return agentproto.ProcessDiagStatus{ProcessID: pid, Status: "EVENT_SKIPPED", Message: strings.TrimSpace(topic + " " + msg)}
+}
+
+// eventTargets 不改变 RPC 选择。多 PID 时 Agent 再以完整启动参数确认唯一实例。
+func eventTargets(agent *models.Agent, selected, candidates []models.Process, bindings []models.ContractEventBinding, excluded []uint64) ([]agentproto.EventTarget, []agentproto.ProcessDiagStatus) {
+	out := []agentproto.EventTarget{}
+	var diag []agentproto.ProcessDiagStatus
+	var capability agentproto.ContractEventCapability
+	capable := json.Unmarshal(agent.EventChannelCapability, &capability) == nil && capability.Supported && capability.TargetFilter
+	if len(bindings) == 0 {
+		return out, []agentproto.ProcessDiagStatus{eventWarning(0, "", "当前版本没有启用的事件绑定")}
+	}
+	type key struct{ process, binding uint64 }
+	seen := map[key]bool{}
+	for _, b := range bindings {
+		if !b.Enabled {
+			continue
+		}
+		for _, src := range selected {
+			if src.AgentID != agent.ID {
+				continue
+			}
+			direct := b.PublisherProcessID != nil && src.ArchProcessID == *b.PublisherProcessID
+			if !direct && (b.SubscriberProcessID == nil || src.ArchProcessID != *b.SubscriberProcessID) {
+				continue
+			}
+			skip := func(msg string) { diag = append(diag, eventWarning(src.ID, b.Topic, msg)) }
+			if b.EntryConflict() {
+				skip("入口服务与订阅者声明矛盾，请核实归属")
+				continue
+			}
+			if slices.Contains(excluded, b.ID) {
+				skip("用户取消事件采集")
+				continue
+			}
+			if !capable {
+				skip("Agent 不支持按发布者隔离，请升级并刷新握手")
+				continue
+			}
+			if b.PublisherProcessID == nil || strings.TrimSpace(src.CSGEndpoint) == "" || src.ResolvedUID == nil {
+				skip("发布者、端点或 UID 未确认")
+				continue
+			}
+			var pub *models.Process
+			for i := range candidates {
+				p := &candidates[i]
+				if p.AgentID == agent.ID && p.CSGEndpoint == src.CSGEndpoint && p.ArchProcessID == *b.PublisherProcessID {
+					if pub != nil {
+						pub = nil
+						break
+					}
+					pub = p
+				}
+			}
+			if pub == nil || pub.ResolvedUID == nil || *pub.ResolvedUID != *src.ResolvedUID || pub.ProbeDesiredState != "ARMED" {
+				skip("同租户发布者未就绪或身份不唯一")
+				continue
+			}
+			k := key{pub.ID, b.ID}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			var pids []uint32
+			if len(pub.ObservedPIDs) > 0 && json.Unmarshal(pub.ObservedPIDs, &pids) != nil {
+				skip("PID 清单无效")
+				continue
+			}
+			pids = append(pids, pub.ResolvedPID)
+			slices.Sort(pids)
+			pids = slices.Compact(pids)
+			if len(pids) > 0 && pids[0] == 0 {
+				pids = pids[1:]
+			}
+			if len(pids) == 0 || len(pids) > 1 && b.PublisherArg == "" {
+				skip("缺少 PID 或控制器角色参数")
+				continue
+			}
+			source := "auto_publisher_heal"
+			if slices.ContainsFunc(selected, func(p models.Process) bool { return p.ID == pub.ID }) {
+				source = "selected_publisher"
+			}
+			out = append(out, agentproto.EventTarget{ProcessID: pub.ID, ArchProcessID: pub.ArchProcessID, ProcessName: pub.Name, Endpoint: pub.CSGEndpoint, PIDs: pids, ExpectedUID: pub.ResolvedUID, Source: source, Topics: []string{b.Topic}, BindingIDs: map[string][]uint64{b.Topic: {b.ID}}, PublisherArg: b.PublisherArg, CmdPattern: pub.EffectiveCmdPattern(), RootPath: pub.EffectiveRootPath()})
+		}
+	}
+	if len(out) == 0 && len(diag) == 0 {
+		diag = append(diag, eventWarning(0, "", "所选进程无匹配的事件绑定，请核实订阅方"))
+	}
+	return out, diag
+}
+
+func (o *Orchestrator) resolveSessionEventTargets(ctx context.Context, a *models.Agent, version uint, selected []models.Process, excluded []uint64) ([]agentproto.EventTarget, []agentproto.ProcessDiagStatus) {
+	db := o.db.WithContext(ctx)
+	bindings, err := models.EffectiveEventBindings(db, a.ProductID, version)
+	var pubs []models.Process
+	if err == nil {
+		err = db.Preload("ArchProcess").Where("agent_id=?", a.ID).Find(&pubs).Error
+	}
+	if err != nil {
+		return []agentproto.EventTarget{}, []agentproto.ProcessDiagStatus{eventWarning(0, "", "查询事件绑定或发布者失败")}
+	}
+	for i := range pubs {
+		pubs[i].FillFromArchProcess()
+	}
+	return eventTargets(a, selected, pubs, bindings, excluded)
+}
+
+type EventPreview struct {
+	Targets     []agentproto.EventTarget       `json:"targets"`
+	Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
+}
+
+func (o *Orchestrator) PreviewEventTargets(ctx context.Context, req StartSessionReq, userID uint, admin bool) (EventPreview, error) {
+	result := EventPreview{Targets: []agentproto.EventTarget{}, Diagnostics: []agentproto.ProcessDiagStatus{}}
+	var procs []models.Process
+	if err := o.db.WithContext(ctx).Preload("Agent").Where("id IN ?", req.TargetProcessIDs).Find(&procs).Error; err != nil {
+		return result, err
+	}
+	if len(procs) != len(req.TargetProcessIDs) {
+		return result, ErrTargetProcessesEmpty
+	}
+	groups := map[uint64][]models.Process{}
+	for _, p := range procs {
+		a := p.Agent
+		if a == nil || a.ProductID != req.ProductID || a.Scope == models.ScopePrivate && !admin && (a.OwnerID == nil || *a.OwnerID != userID) {
+			return result, ErrForbiddenPrivateAgent
+		}
+		groups[a.ID] = append(groups[a.ID], p)
+	}
+	for _, group := range groups {
+		a := group[0].Agent
+		v, err := decoder.AgentVersion(o.db.WithContext(ctx), *a, 0)
+		if err != nil {
+			return result, fmt.Errorf("解析 Agent 版本失败: %w", err)
+		}
+		targets, diag := o.resolveSessionEventTargets(ctx, a, v.ID, group, nil)
+		for i := range targets {
+			targets[i].RootPath = ""
+			targets[i].CmdPattern = ""
+		}
+		result.Targets = append(result.Targets, targets...)
+		result.Diagnostics = append(result.Diagnostics, diag...)
+	}
+	return result, nil
+}
+
+// 只允许用户看到并保留的绑定。空切片与未指定分开处理，预览后新增的绑定也不会被意外放行。
+func restrictEventSelection(targets []agentproto.EventTarget, ds []agentproto.ProcessDiagStatus, ids []uint64) ([]agentproto.EventTarget, []agentproto.ProcessDiagStatus) {
+	selected := []agentproto.EventTarget{}
+	for _, t := range targets {
+		for _, topic := range t.Topics {
+			var kept []uint64
+			for _, id := range t.BindingIDs[topic] {
+				if slices.Contains(ids, id) {
+					kept = append(kept, id)
+				}
+			}
+			if len(kept) == 0 {
+				ds = append(ds, eventWarning(t.ProcessID, topic, "本次未勾选或预览后绑定已变更"))
+				continue
+			}
+			part := t
+			part.Topics = []string{topic}
+			part.BindingIDs = map[string][]uint64{topic: kept}
+			selected = append(selected, part)
+		}
+	}
+	return selected, ds
+}

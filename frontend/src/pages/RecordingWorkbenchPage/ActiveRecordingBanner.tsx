@@ -1,3 +1,4 @@
+import { EventReceipts } from './EventReceipts';
 import React from 'react';
 import { ModuleLink } from '../../components/ModuleLink';
 import type { RecordingSession } from '../../types';
@@ -71,6 +72,7 @@ export const ActiveRecordingBanner: React.FC<ActiveRecordingBannerProps> = ({
         </div>
       </div>
 
+      <EventReceipts session={session} />
       {reconnectDiagnostics.length > 0 && (
         <div className="code-alert-banner code-alert-banner--warning code-mt-sm" data-testid="reconnect-banner">
           <div className="code-alert-banner__icon">⚠</div>

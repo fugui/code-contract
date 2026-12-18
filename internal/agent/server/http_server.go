@@ -563,11 +563,12 @@ func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
 			detail = probeDetail + "; " + injectDetail
 		}
 		contractEventCap = &agentproto.ContractEventCapability{
-			Supported:   true,
-			ProbeReady:  probeReady,
-			InjectReady: injectReady,
-			MountPoints: []string{agentproto.PubsubMountPointProduceOneWay},
-			Detail:      detail,
+			TargetFilter: true,
+			Supported:    true,
+			ProbeReady:   probeReady,
+			InjectReady:  injectReady,
+			MountPoints:  []string{agentproto.PubsubMountPointProduceOneWay},
+			Detail:       detail,
 		}
 	}
 
@@ -728,19 +729,7 @@ func (s *AgentServer) handleSyncMonitors(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	if s.pubsubCtrl != nil {
-		eventTopics, eventProcIDs, eventPIDs := collectPubsubCaptureTargets(req, diags)
-		if len(eventTopics) > 0 && len(eventPIDs) > 0 {
-			eventSink := transport.FrameSinkFunc(func(h agentproto.EnvelopeHeader, payload []byte) error {
-				s.buffer.Push(agentproto.MarshalEnvelope(h, payload))
-				return nil
-			})
-			if pubErr := s.pubsubCtrl.StartCapture(r.Context(), req.SessionID, eventProcIDs, eventPIDs, eventTopics, eventSink); pubErr != nil {
-				s.logf("[Agent] [⚠️ pubsubCtrl.StartCapture 降级]: SessionID=%d, err=%v", req.SessionID, pubErr)
-			}
-		}
-	}
-
+	diags = append(diags, s.startEventTargets(r.Context(), req)...)
 	s.logDiagDetails("SyncMonitors", diags, req.Processes)
 	s.logf("[Agent] [✓ 监控下发成功]: SessionID=%d, 诊断进程数=%d", req.SessionID, len(diags))
 
@@ -1511,60 +1500,6 @@ func (s *AgentServer) captureStatsSnapshot() statsSnapshot {
 	}
 	snap.wsSent = s.wsSentFrames.Load()
 	return snap
-}
-
-func collectPubsubCaptureTargets(req agentproto.SyncMonitorReq, diags []agentproto.ProcessDiagStatus) (topics []string, procIDs []uint64, pids []uint32) {
-	topicSeen := make(map[string]bool)
-	addTopic := func(t string) {
-		trimmed := strings.TrimSpace(t)
-		if trimmed != "" && !topicSeen[trimmed] {
-			topicSeen[trimmed] = true
-			topics = append(topics, trimmed)
-		}
-	}
-	for _, t := range req.EventTopics {
-		addTopic(t)
-	}
-	for _, p := range req.Processes {
-		for _, t := range p.EventTopics {
-			addTopic(t)
-		}
-	}
-	if len(topics) == 0 {
-		return nil, nil, nil
-	}
-
-	pidSeen := make(map[uint32]bool)
-	addPID := func(procID uint64, pid uint32) {
-		if pid == 0 || pidSeen[pid] {
-			return
-		}
-		pidSeen[pid] = true
-		pids = append(pids, pid)
-		procIDs = append(procIDs, procID)
-	}
-	for _, p := range req.EventTargetPIDs {
-		var defaultProcID uint64
-		if len(req.Processes) > 0 {
-			defaultProcID = req.Processes[0].ProcessID
-		}
-		addPID(defaultProcID, p)
-	}
-	for _, d := range diags {
-		if len(d.ResolvedPIDs) > 0 {
-			for _, pid := range d.ResolvedPIDs {
-				addPID(d.ProcessID, pid)
-			}
-		} else if d.ResolvedPID > 0 {
-			addPID(d.ProcessID, d.ResolvedPID)
-		}
-	}
-	for _, p := range req.Processes {
-		for _, pid := range p.TargetPIDs {
-			addPID(p.ProcessID, pid)
-		}
-	}
-	return topics, procIDs, pids
 }
 
 // Ensure unused check

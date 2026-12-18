@@ -138,3 +138,6 @@ type RpcRecord struct {
 }
 
 func (RpcRecord) TableName() string { return config.TablePrefix + "rpc_records" }
+
+// ReplayCaptureOrder 用于普通重放与每次黄金固化批次。已有套件只遵循 order_no。
+const ReplayCaptureOrder = "req_captured_at_ns ASC, seq_no ASC, id ASC"

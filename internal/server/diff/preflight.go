@@ -161,7 +161,10 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 			}
 		}
 	}
-	bindings := loadActiveEventBindings(ctx, s.db, effProdID, effVerID)
+	bindings, bErr := models.EffectiveEventBindings(s.db.WithContext(ctx), effProdID, effVerID)
+	if bErr != nil {
+		return nil, bErr
+	}
 	seenStateful := make(map[string]bool)
 	for _, b := range bindings {
 		if !b.Enabled || !b.Stateful {

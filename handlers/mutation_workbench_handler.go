@@ -100,6 +100,9 @@ func allocateNextOrderNoLocked(tx *gorm.DB, suiteID uint64) (int, error) {
 }
 
 func refreshSuiteActiveItemCountTx(tx *gorm.DB, suiteID uint64) (int, error) {
+	if err := validateActiveEvents(tx, suiteID); err != nil {
+		return 0, err
+	}
 	var activeCount int64
 	if err := tx.Model(&models.GoldenSuiteItem{}).
 		Where("suite_id = ? AND item_status = ?", suiteID, models.GoldenItemStatusActive).
@@ -1009,7 +1012,7 @@ func MutateGoldenSuite(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "目标黄金契约套件不存在"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存派生黄金用例失败: " + txErr.Error()})
+		writeMutationErrorResponse(c, txErr)
 		return
 	}
 
@@ -1266,7 +1269,7 @@ func UpdateGoldenSuiteItemMutation(c *gin.Context) {
 		return err
 	})
 	if txErr != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新派生黄金用例失败: " + txErr.Error()})
+		writeMutationErrorResponse(c, txErr)
 		return
 	}
 

@@ -315,7 +315,11 @@ func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
 		},
 	}
 
-	err := CheckStatefulSinglePacketGuard(
+	guard := func(records []models.RpcRecord, plans []agentproto.EventInjectionPlan, bindings []models.ContractEventBinding) error {
+		_, err := CheckReplayCoverage(nil, 1, 1, records, bindings, plans, nil, false)
+		return err
+	}
+	err := guard(
 		[]models.RpcRecord{{ID: 20, ServiceName: "WALService", Operation: models.DefaultActionResultEntryOp}},
 		nil,
 		bindings,
@@ -325,17 +329,17 @@ func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
 		t.Fatalf("expected 422 %s, got %v", ErrCodeStatefulOpRequiresEventChain, err)
 	}
 
-	if err := CheckStatefulSinglePacketGuard(
+	if err := guard(
 		[]models.RpcRecord{
 			{ID: 10, Operation: "WALRequestPeriodicScanA"},
 			{ID: 20, Operation: models.DefaultActionResultEntryOp},
 		},
 		nil,
 		bindings,
-	); err != nil {
-		t.Fatalf("expected causal chain with multiple records to pass, got %v", err)
+	); err == nil {
+		t.Fatalf("多条也应拒绝无计划重放, got %v", err)
 	}
-	if err := CheckStatefulSinglePacketGuard(
+	if err := guard(
 		[]models.RpcRecord{{ID: 20, Operation: "NonStatefulOp"}},
 		nil,
 		bindings,
@@ -411,8 +415,8 @@ func TestGoldenSuiteEventInjectionSnapshot_ImmuneToPartitionDrop(t *testing.T) {
 	missingEvtID := uint64(999999)
 	snapBytes, _ := json.Marshal([]agentproto.EventInjectionPlan{
 		{
-			TargetRecordID:     recID2,
-			PreconditionItemID: recID1,
+			ReferenceType: "SUITE_ITEM", TargetRecordID: 12,
+			PreconditionItemID: 11,
 			EventRecordID:      &missingEvtID,
 			Topic:              models.DefaultTopicMSCParaEvent,
 			PayloadSnapshot:    buildTestEventPayload16(777),
@@ -547,12 +551,12 @@ func TestHydrateEventInjectionPlans_E3_S6_E6_WithIsolatedDB(t *testing.T) {
 	bGlobal := models.ContractEventBinding{
 		ProductID: 10, VersionID: 0, Topic: "MSC_PARA_EVENT",
 		CorrelationField: "actionId", CorrelationOffset: 8, EntryOperation: "WALGetResultPeriodicScanA",
-		Description: "global",
+		Description: "global", Enabled: true,
 	}
 	bV5 := models.ContractEventBinding{
 		ProductID: 10, VersionID: 5, Topic: "MSC_PARA_EVENT",
 		CorrelationField: "actionId", CorrelationOffset: 8, EntryOperation: "WALGetResultPeriodicScanA",
-		Description: "v5-override",
+		Description: "v5-override", Enabled: true,
 	}
 	if err := db.Create(&bGlobal).Error; err != nil {
 		t.Fatalf("create global binding failed: %v", err)
@@ -560,7 +564,10 @@ func TestHydrateEventInjectionPlans_E3_S6_E6_WithIsolatedDB(t *testing.T) {
 	if err := db.Create(&bV5).Error; err != nil {
 		t.Fatalf("create v5 binding failed: %v", err)
 	}
-	activeV5 := loadActiveEventBindings(context.Background(), db, 10, 5)
+	activeV5, err := models.EffectiveEventBindings(db, 10, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(activeV5) != 1 || activeV5[0].Description != "v5-override" {
 		t.Fatalf("S6: expected version_id=5 binding to override global, got %+v", activeV5)
 	}
@@ -601,5 +608,12 @@ func TestWalkActionIDFields_NestedSCQueueActionRepAndBounds(t *testing.T) {
 	want := []int32{1000026, 1000027, 1000028, 1000029}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("walkActionIDFields got %v, want %v", got, want)
+	}
+}
+
+func TestGoldenEventExecutionOrder(t *testing.T) {
+	records, _ := BuildGoldenSuiteEventPlans([]models.GoldenSuiteItem{{ID: 22, OrderNo: 1, RawReqPacket: []byte{42}}, {ID: 11, OrderNo: 2}})
+	if records[0].ID != 22 || records[0].SeqNo != 1 || records[1].SeqNo != 2 || len(records[0].RawReqPacket) != 1 {
+		t.Fatalf("编排序号与原始帧未保留: %+v", records)
 	}
 }

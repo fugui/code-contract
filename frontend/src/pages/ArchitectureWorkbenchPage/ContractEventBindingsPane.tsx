@@ -14,6 +14,7 @@ const DEFAULT_FORM = {
   correlation_field: 'actionId',
   correlation_offset: 8,
   payload_schema: 'SCActionResultAvailableMsg',
+  publisher_arg: '',
   publisher_process_id: '' as string,
   subscriber_process_id: '' as string,
   entry_service_name: '',
@@ -66,6 +67,7 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
       correlation_field: preset?.correlation_field || 'actionId',
       correlation_offset: preset?.correlation_offset ?? 8,
       payload_schema: preset?.payload_schema || 'SCActionResultAvailableMsg',
+      publisher_arg: preset?.publisher_arg || '',
       publisher_process_id: preset?.publisher_process_id ? String(preset.publisher_process_id) : '',
       subscriber_process_id: preset?.subscriber_process_id ? String(preset.subscriber_process_id) : '',
       entry_service_name: preset?.entry_service_name || '',
@@ -84,6 +86,7 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
       correlation_field: b.correlation_field || 'actionId',
       correlation_offset: b.correlation_offset ?? 8,
       payload_schema: b.payload_schema || 'SCActionResultAvailableMsg',
+      publisher_arg: b.publisher_arg || '',
       publisher_process_id: b.publisher_process_id ? String(b.publisher_process_id) : '',
       subscriber_process_id: b.subscriber_process_id ? String(b.subscriber_process_id) : '',
       entry_service_name: b.entry_service_name || '',
@@ -103,6 +106,7 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
         correlation_field: form.correlation_field.trim() || 'actionId',
         correlation_offset: Number(form.correlation_offset),
         payload_schema: form.payload_schema.trim(),
+        publisher_arg: form.publisher_arg.trim(),
         publisher_process_id: form.publisher_process_id ? Number(form.publisher_process_id) : null,
         subscriber_process_id: form.subscriber_process_id ? Number(form.subscriber_process_id) : null,
         entry_service_name: form.entry_service_name.trim(),
@@ -330,6 +334,11 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="code-form-item">
+              <label className="code-form-label">发布者角色参数（同进程多 PID 时必填）</label>
+              <input className="code-input" value={form.publisher_arg} placeholder="完整匹配一项非敏感启动参数，如 --role=measure" maxLength={160}
+                onChange={(e) => setForm((f) => ({ ...f, publisher_arg: e.target.value }))} />
             </div>
             <div className="code-form-item">
               <label className="code-form-label">订阅方标准进程:</label>

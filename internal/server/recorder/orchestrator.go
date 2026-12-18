@@ -38,17 +38,19 @@ var (
 
 // StartSessionReq 创建协同录制请求
 type StartSessionReq struct {
-	ProductID           uint                `json:"-"`
-	Name                string              `json:"name" binding:"required"`
-	Scope               string              `json:"scope"`
-	TargetProcessIDs    []uint64            `json:"target_process_ids" binding:"required"`
-	TargetPIDsByProcess map[uint64][]uint32 `json:"target_pids_by_process,omitempty"`
-	MaxDurationSec      int                 `json:"max_duration_sec"`
-	MaxFrames           int                 `json:"max_frames"`
-	MaxFrameBytes       int                 `json:"max_frame_bytes"`
-	NoiseFilterEnabled  *bool               `json:"noise_filter_enabled,omitempty"`
-	NoiseExcludeRules   []string            `json:"noise_exclude_rules,omitempty"`
-	Description         string              `json:"description"`
+	ProductID               uint                `json:"-"`
+	Name                    string              `json:"name" binding:"required"`
+	Scope                   string              `json:"scope"`
+	TargetProcessIDs        []uint64            `json:"target_process_ids" binding:"required"`
+	ExcludedEventBindingIDs []uint64            `json:"excluded_event_binding_ids,omitempty"`
+	IncludedEventBindingIDs []uint64            `json:"included_event_binding_ids"`
+	TargetPIDsByProcess     map[uint64][]uint32 `json:"target_pids_by_process,omitempty"`
+	MaxDurationSec          int                 `json:"max_duration_sec"`
+	MaxFrames               int                 `json:"max_frames"`
+	MaxFrameBytes           int                 `json:"max_frame_bytes"`
+	NoiseFilterEnabled      *bool               `json:"noise_filter_enabled,omitempty"`
+	NoiseExcludeRules       []string            `json:"noise_exclude_rules,omitempty"`
+	Description             string              `json:"description"`
 }
 
 // SessionListQuery 列表检索参数
@@ -75,7 +77,7 @@ type Orchestrator struct {
 	streamCancels  sync.Map // sessionID (uint64) -> context.CancelFunc
 	streamDrains   sync.Map // sessionID (uint64) -> *sessionDrainTracker
 	drainTimeout   time.Duration
-	sessionProdIDs sync.Map // sessionID (uint64) -> uint (productID)
+	sessionProdIDs sync.Map // sessionID (uint64) -> cachedSessionMeta
 	mu             sync.Mutex
 }
 
@@ -372,17 +374,21 @@ func (o *Orchestrator) StartSession(
 		} else if agt.BoundVersionID != nil {
 			agentVerID = *agt.BoundVersionID
 		}
-		eventTopics, eventTargetPIDs := o.resolveSessionEventTargets(ctx, productID, agentVerID, agtProcs, req.TargetPIDsByProcess)
+		targets, eventDiags := o.resolveSessionEventTargets(ctx, agt, agentVerID, agtProcs, req.ExcludedEventBindingIDs)
+		if req.IncludedEventBindingIDs != nil {
+			targets, eventDiags = restrictEventSelection(targets, eventDiags, req.IncludedEventBindingIDs)
+		}
+		allDiags = append(allDiags, eventDiags...)
 
 		syncReq := agentproto.SyncMonitorReq{
-			SessionID:       session.ID,
-			Processes:       specs,
-			ExcludeRules:    effectiveNoiseRules,
-			EventTopics:     eventTopics,
-			EventTargetPIDs: eventTargetPIDs,
+			SessionID:    session.ID,
+			Processes:    specs,
+			ExcludeRules: effectiveNoiseRules,
+			EventTargets: targets,
 		}
 		diags, syncErr := o.callAgentSync(ctx, agt, syncReq)
 		if syncErr != nil {
+			allDiags = append(allDiags, eventWarning(0, "", "Agent 未返回监控下发回执"))
 			log.Printf("[Orchestrator] 警告: 向 Agent [%s] 下发监控失败: %v", agt.Name, syncErr)
 		} else {
 			allDiags = append(allDiags, diags...)
@@ -430,7 +436,26 @@ func (o *Orchestrator) StartSession(
 
 // SyncAgentMonitors 向指定 Agent 下发 /agent/v1/monitors/sync（供 quick-record Saga 等复用）
 func (o *Orchestrator) SyncAgentMonitors(ctx context.Context, agt *models.Agent, req agentproto.SyncMonitorReq) ([]agentproto.ProcessDiagStatus, error) {
-	return o.callAgentSync(ctx, agt, req)
+	var ids []uint64
+	for _, spec := range req.Processes {
+		ids = append(ids, spec.ProcessID)
+	}
+	var procs []models.Process
+	var session models.RecordingSession
+	if err := o.db.WithContext(ctx).Where("id IN ? AND agent_id=?", ids, agt.ID).Find(&procs).Error; err != nil {
+		return nil, err
+	}
+	if err := o.db.WithContext(ctx).Where("id=? AND product_id=?", req.SessionID, agt.ProductID).First(&session).Error; err != nil {
+		return nil, err
+	}
+	snap, err := session.AgentContract(agt.ID)
+	if err != nil {
+		return nil, err
+	}
+	targets, warnings := o.resolveSessionEventTargets(ctx, agt, snap.VersionID, procs, nil)
+	req.EventTargets = targets
+	diags, err := o.callAgentSync(ctx, agt, req)
+	return append(diags, warnings...), err
 }
 
 // AttachRecordingSession 为外部已启动的录制会话挂载 WebSocket 采集流、帧数上限与自动停录定时器
@@ -547,6 +572,7 @@ func (o *Orchestrator) StopSession(
 	}
 
 	// 2.6 关闭采集流协程上下文
+	defer o.sessionProdIDs.Delete(sessionID)
 	if cancelVal, ok := o.streamCancels.LoadAndDelete(sessionID); ok {
 		if cancelFn, ok := cancelVal.(context.CancelFunc); ok {
 			cancelFn()
@@ -978,7 +1004,9 @@ func (o *Orchestrator) callAgentSync(ctx context.Context, agt *models.Agent, req
 	var result struct {
 		Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&result)
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, err
+	}
 	return result.Diagnostics, nil
 }
 
@@ -1112,113 +1140,20 @@ func (o *Orchestrator) readAgentStream(ctx context.Context, sessionID uint64, ag
 		case agentproto.EventCSGObservation:
 			o.handleCSGObservationPayload(sessionID, payload)
 		case agentproto.EventContractEvent:
-			o.handleContractEventPayload(ctx, sessionID, agentID, payload)
-		}
-	}
-}
-
-func (o *Orchestrator) resolveSessionEventTargets(
-	ctx context.Context,
-	productID uint,
-	versionID uint,
-	procs []models.Process,
-	explicitPIDs map[uint64][]uint32,
-) (topics []string, pids []uint32) {
-	if o == nil || o.db == nil {
-		return nil, nil
-	}
-	var archIDs []uint64
-	archToPIDs := make(map[uint64][]uint32)
-	var allPIDs []uint32
-	addPID := func(dst *[]uint32, seen map[uint32]bool, pid uint32) {
-		if pid == 0 || seen[pid] {
-			return
-		}
-		seen[pid] = true
-		*dst = append(*dst, pid)
-	}
-	allSeen := make(map[uint32]bool)
-	for _, p := range procs {
-		archIDs = append(archIDs, p.ArchProcessID)
-		pSeen := make(map[uint32]bool)
-		if p.ResolvedPID > 0 {
-			addPID(&allPIDs, allSeen, p.ResolvedPID)
-			pList := archToPIDs[p.ArchProcessID]
-			addPID(&pList, pSeen, p.ResolvedPID)
-			archToPIDs[p.ArchProcessID] = pList
-		}
-		for _, pid := range explicitPIDs[p.ID] {
-			addPID(&allPIDs, allSeen, pid)
-			pList := archToPIDs[p.ArchProcessID]
-			addPID(&pList, pSeen, pid)
-			archToPIDs[p.ArchProcessID] = pList
-		}
-		if len(p.ObservedPIDs) > 0 {
-			var obs []uint32
-			if json.Unmarshal(p.ObservedPIDs, &obs) == nil {
-				for _, pid := range obs {
-					addPID(&allPIDs, allSeen, pid)
-					pList := archToPIDs[p.ArchProcessID]
-					addPID(&pList, pSeen, pid)
-					archToPIDs[p.ArchProcessID] = pList
-				}
+			if header.SessionOrTaskID == sessionID && header.ProcessID > 0 {
+				o.handleContractEventPayload(ctx, sessionID, agentID, header, payload)
 			}
 		}
 	}
-
-	var bindings []models.ContractEventBinding
-	if o.db.Migrator().HasTable(&models.ContractEventBinding{}) {
-		q := o.db.WithContext(ctx).Where("product_id = ? AND enabled = ?", productID, true)
-		if versionID > 0 {
-			q = q.Where("version_id IN ?", []uint{versionID, 0}).
-				Order(fmt.Sprintf("CASE WHEN version_id = %d THEN 0 ELSE 1 END, id ASC", versionID))
-		} else {
-			q = q.Order("version_id ASC, id ASC")
-		}
-		if len(archIDs) > 0 {
-			q = q.Where("publisher_process_id IS NULL OR publisher_process_id IN ?", archIDs)
-		}
-		_ = q.Find(&bindings).Error
-	}
-
-	topicSeen := make(map[string]bool)
-	pidSeen := make(map[uint32]bool)
-	if len(bindings) > 0 {
-		for _, b := range bindings {
-			t := strings.TrimSpace(b.Topic)
-			if t != "" && !topicSeen[t] {
-				topicSeen[t] = true
-				topics = append(topics, t)
-			}
-			if b.PublisherProcessID != nil && *b.PublisherProcessID > 0 {
-				for _, pid := range archToPIDs[*b.PublisherProcessID] {
-					addPID(&pids, pidSeen, pid)
-				}
-			} else {
-				for _, pid := range allPIDs {
-					addPID(&pids, pidSeen, pid)
-				}
-			}
-		}
-		return topics, pids
-	}
-
-	// 若尚未显式配置绑定表记录，仍下发 ADR-42 首批默认主题白名单（MSC_PARA_EVENT / ESC_PARA_EVENT）以支撑即时捕获
-	for _, tmpl := range models.DefaultContractEventBindingTemplates() {
-		if !topicSeen[tmpl.Topic] {
-			topicSeen[tmpl.Topic] = true
-			topics = append(topics, tmpl.Topic)
-		}
-	}
-	return topics, allPIDs
 }
 
 type cachedSessionMeta struct {
+	receipts  []agentproto.ProcessDiagStatus
 	productID uint
 	snapshots map[uint64]models.ContractSnapshot
 }
 
-func (o *Orchestrator) handleContractEventPayload(ctx context.Context, sessionID, agentID uint64, payload []byte) {
+func (o *Orchestrator) handleContractEventPayload(ctx context.Context, sessionID, agentID uint64, header agentproto.EnvelopeHeader, payload []byte) {
 	if o == nil || o.eventIngestor == nil || o.db == nil {
 		return
 	}
@@ -1227,26 +1162,23 @@ func (o *Orchestrator) handleContractEventPayload(ctx context.Context, sessionID
 		meta = val.(cachedSessionMeta)
 	} else {
 		var sess models.RecordingSession
-		if err := o.db.WithContext(ctx).Select("product_id", "contract_snapshots").Where("id = ?", sessionID).First(&sess).Error; err == nil {
+		if err := o.db.WithContext(ctx).Select("product_id", "contract_snapshots", "process_diagnostics").Where("id = ?", sessionID).First(&sess).Error; err == nil {
 			meta.productID = sess.ProductID
+			if json.Unmarshal(sess.ProcessDiagnostics, &meta.receipts) != nil {
+				return
+			}
 			if len(sess.ContractSnapshots) > 0 {
 				_ = json.Unmarshal(sess.ContractSnapshots, &meta.snapshots)
 			}
 			o.sessionProdIDs.Store(sessionID, meta)
 		}
 	}
-	var versionID uint
-	if snap, ok := meta.snapshots[agentID]; ok && snap.VersionID > 0 {
-		versionID = snap.VersionID
-	} else {
-		for _, s := range meta.snapshots {
-			if s.VersionID > 0 {
-				versionID = s.VersionID
-				break
-			}
-		}
+	snap, ok := meta.snapshots[agentID]
+	if !ok || snap.VersionID == 0 {
+		return
 	}
-	if err := o.eventIngestor.IngestPayload(ctx, meta.productID, versionID, sessionID, payload); err != nil {
+	versionID := snap.VersionID
+	if err := o.eventIngestor.IngestPayload(ctx, meta.productID, versionID, sessionID, agentID, header, payload, meta.receipts); err != nil {
 		log.Printf("[Orchestrator] 契约事件入库失败 (session=%d): %v", sessionID, err)
 	}
 }

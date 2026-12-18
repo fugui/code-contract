@@ -1,4 +1,5 @@
 export interface ContractEventCapability {
+  target_filter?: boolean;
   supported: boolean;
   probe_ready: boolean;
   inject_ready: boolean;
@@ -7,6 +8,7 @@ export interface ContractEventCapability {
 }
 
 export interface ContractEventBinding {
+  publisher_arg?: string;
   id: number | string;
   product_id?: number;
   version_id?: number;
@@ -44,6 +46,9 @@ export interface ContractEventRecord {
   process_name?: string;
   tenant_root?: string;
   binding_id?: number | null;
+  binding_ids?: number[];
+  process_id?: number;
+  uid?: number;
 }
 
 export interface EventInjectionPlan {
@@ -70,6 +75,8 @@ export type EventTraceStatus =
   | 'inject_failed';
 
 export interface EventTraceEntry {
+  plan_idempotency_key?: string;
+  first_send_at_ns?: number;
   record_id: number | string;
   precondition_item_id: number | string;
   event_record_id?: number | string;

@@ -50,7 +50,29 @@ export async function appendGlobalNoiseRule(rule: string) {
   });
 }
 
+export interface EventPreview {
+  targets: Array<{
+    process_id: number;
+    process_name: string;
+    source: string;
+    csg_endpoint: string;
+    publisher_arg?: string;
+    topics: string[];
+    pids: number[];
+    binding_ids: Record<string, number[]>;
+  }>;
+  diagnostics: Array<{ message: string }>;
+}
+
+export async function previewRecordingEvents(ids: number[]) {
+  return apiRequest<EventPreview>('/recording-sessions/event-targets/preview', {
+    method: 'POST',
+    body: JSON.stringify({ target_process_ids: ids }),
+  });
+}
+
 export async function startRecordingSession(data: {
+  included_event_binding_ids?: number[];
   name: string;
   scope: 'SHARED' | 'PRIVATE';
   target_process_ids: (string | number)[];

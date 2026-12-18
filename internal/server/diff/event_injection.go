@@ -174,7 +174,7 @@ func ValidateEventInjectionPlans(in EventInjectionValidationInput) ([]agentproto
 		if offset == 0 && len(p.PayloadSnapshot) == models.DefaultActionResultPayloadLen {
 			offset = models.DefaultActionResultCorrelationOffset
 		}
-		if offset < 0 || offset+4 > len(p.PayloadSnapshot) {
+		if offset < 0 || offset > len(p.PayloadSnapshot)-4 {
 			return nil, &EventInjectionValidationError{
 				HTTPStatus: http.StatusUnprocessableEntity,
 				Code:       ErrCodeEventInjectionPlanInvalid,
@@ -202,7 +202,7 @@ func ValidateEventInjectionPlans(in EventInjectionValidationInput) ([]agentproto
 				break
 			}
 		}
-		if !matched {
+		if !matched || len(p.ActionIDRewriteMap) > 0 {
 			mapped, hasMap := p.ActionIDRewriteMap[origID]
 			if !hasMap {
 				return nil, &EventInjectionValidationError{
@@ -236,6 +236,10 @@ func ValidateEventInjectionPlans(in EventInjectionValidationInput) ([]agentproto
 		if strings.TrimSpace(p.ConsumerOperation) == "" {
 			p.ConsumerOperation = "SCGetActionResultA"
 		}
+		if p.OriginalActionID == nil {
+			p.OriginalActionID = &origID
+		}
+		p.ActionIDRewriteMap = nil
 		p.PayloadSnapshot = snapCopy
 		out = append(out, p)
 	}
@@ -262,38 +266,6 @@ func AgentEventChannelInjectReady(agent *models.Agent) bool {
 		return false
 	}
 	return capDoc.InjectReady
-}
-
-// CheckStatefulSinglePacketGuard 拦截依赖有状态契约事件的单条盲放请求 (ADR-42 D4/D7)
-func CheckStatefulSinglePacketGuard(records []models.RpcRecord, plans []agentproto.EventInjectionPlan, bindings []models.ContractEventBinding) error {
-	if len(records) != 1 || len(plans) > 0 || len(bindings) == 0 {
-		return nil
-	}
-	rec := records[0]
-	recOp := strings.TrimSpace(rec.Operation)
-	recSvc := strings.TrimSpace(rec.ServiceName)
-	for _, b := range bindings {
-		if !b.Enabled || !b.Stateful {
-			continue
-		}
-		entryOp := strings.TrimSpace(b.EntryOperation)
-		if entryOp == "" || entryOp != recOp {
-			continue
-		}
-		entrySvc := strings.TrimSpace(b.EntryServiceName)
-		if entrySvc != "" && recSvc != "" && entrySvc != recSvc {
-			continue
-		}
-		return &EventInjectionValidationError{
-			HTTPStatus: http.StatusUnprocessableEntity,
-			Code:       ErrCodeStatefulOpRequiresEventChain,
-			Message: fmt.Sprintf(
-				"接口 %s 绑定了有状态契约事件 %s，严禁在无前置动作与事件注入计划下执行单条盲放，请勾选完整因果调用链后重放",
-				recOp, b.Topic,
-			),
-		}
-	}
-	return nil
 }
 
 // ValidateMutationPatches 限制黄金用例 MutationPatch 仅作用于 REQ 与 MOCK_RSP
@@ -356,18 +328,14 @@ func ResolveEventInjectionAuth(
 // BuildGoldenSuiteEventPlans 从黄金套件条目自包含快照重构事件注入计划与条目因果序，免疫源事件分区过期
 func BuildGoldenSuiteEventPlans(items []models.GoldenSuiteItem) ([]models.RpcRecord, []agentproto.EventInjectionPlan) {
 	records := make([]models.RpcRecord, 0, len(items))
-	srcRecToSuiteItem := make(map[uint64]uint64, len(items))
-	suiteItemSet := make(map[uint64]bool, len(items))
 	for _, it := range items {
 		records = append(records, models.RpcRecord{
-			ID:          it.ID,
+			ID:    it.ID,
+			SeqNo: int64(it.OrderNo), RawReqPacket: it.RawReqPacket,
 			ServiceName: it.ServiceName,
 			Operation:   it.Operation,
 		})
-		suiteItemSet[it.ID] = true
-		if it.SourceRecordID != nil && *it.SourceRecordID > 0 {
-			srcRecToSuiteItem[*it.SourceRecordID] = it.ID
-		}
+
 	}
 
 	var plans []agentproto.EventInjectionPlan
@@ -381,45 +349,11 @@ func BuildGoldenSuiteEventPlans(items []models.GoldenSuiteItem) ([]models.RpcRec
 		}
 		for _, p := range itemPlans {
 			p.TargetRecordID = it.ID
-			if mappedPre, ok := srcRecToSuiteItem[p.PreconditionItemID]; ok {
-				p.PreconditionItemID = mappedPre
-			} else if !suiteItemSet[p.PreconditionItemID] && p.PreconditionItemID > 0 {
-				// Leave unmapped ID as-is so ValidateEventInjectionPlans detects dangling precondition if corrupted.
-			}
+			// 前置 ID 已在固化批次中解析。派生条目的目标为自身，禁止再按源记录 ID 映射。
 			plans = append(plans, p)
 		}
 	}
 	return records, plans
-}
-
-func loadActiveEventBindings(ctx context.Context, db *gorm.DB, productID uint, versionID uint) []models.ContractEventBinding {
-	if db == nil || !db.Migrator().HasTable(&models.ContractEventBinding{}) {
-		return nil
-	}
-	q := db.WithContext(ctx).Where("product_id = ? AND enabled = ?", productID, true)
-	if versionID > 0 {
-		q = q.Where("version_id IN ?", []uint{versionID, 0}).
-			Order(fmt.Sprintf("CASE WHEN version_id = %d THEN 0 ELSE 1 END, id ASC", versionID))
-	} else {
-		q = q.Order("version_id ASC, id ASC")
-	}
-	var raw []models.ContractEventBinding
-	_ = q.Find(&raw).Error
-	if len(raw) == 0 {
-		return raw
-	}
-	// 同 topic + entry_operation 优先保留精确 version_id 绑定，不让全局 version_id=0 重复覆盖
-	seen := make(map[string]bool, len(raw))
-	out := make([]models.ContractEventBinding, 0, len(raw))
-	for _, b := range raw {
-		key := strings.TrimSpace(b.Topic) + "|" + strings.TrimSpace(b.EntryOperation)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, b)
-	}
-	return out
 }
 
 func extractAllowedTopicsFromBindings(bindings []models.ContractEventBinding) []string {
@@ -535,6 +469,17 @@ func HydrateEventInjectionPlans(
 		}
 		out[i].PayloadSnapshot = append([]byte(nil), rec.PayloadBytes...)
 		out[i].Topic = rec.Topic
+		out[i].SourceBindingIDs = nil
+		if rec.BindingID != nil {
+			out[i].SourceBindingIDs = []uint64{*rec.BindingID}
+		} else if len(rec.BindingIDs) > 0 {
+			if err := json.Unmarshal(rec.BindingIDs, &out[i].SourceBindingIDs); err != nil {
+				return nil, invalidChain("事件的绑定清单损坏")
+			}
+		}
+		out[i].OriginalActionID = nil
+		out[i].ReferenceType = ""
+		out[i].RecordedTraceID = 0
 		if out[i].RecordedTraceID == 0 && rec.TraceID != "" {
 			if tid, pErr := strconv.ParseUint(rec.TraceID, 10, 64); pErr == nil {
 				out[i].RecordedTraceID = tid
@@ -572,7 +517,7 @@ func ExtractMockActionIDsByPrecondition(
 			if err != nil || parsedReq == nil || parsedReq.Req == nil {
 				continue
 			}
-			if !strings.Contains(parsedReq.Req.Operation, "SCQueueAction") {
+			if parsedReq.Req.Operation != "SCQueueActionA" {
 				continue
 			}
 			for _, rspFrame := range rule.RspPackets {
@@ -691,9 +636,11 @@ func buildEventInjectionAuditLogs(
 		fallbackOutcome = "DISPATCHED"
 	}
 	username := resolveAuditUsername(db, actorID)
-	traceByRec := make(map[uint64]agentproto.EventTraceEntry)
+	traceByKey := make(map[string]agentproto.EventTraceEntry)
 	for _, tr := range traces {
-		traceByRec[tr.RecordID] = tr
+		if tr.PlanIdempotencyKey != "" {
+			traceByKey[tr.PlanIdempotencyKey] = tr
+		}
 	}
 	logs := make([]*models.SysAuditLog, 0, len(plans))
 	for _, p := range plans {
@@ -701,7 +648,8 @@ func buildEventInjectionAuditLogs(
 		shaHex := hex.EncodeToString(sum[:])
 		outcome := fallbackOutcome
 		var targetUID uint32
-		if tr, ok := traceByRec[p.TargetRecordID]; ok {
+		tr, ok := traceByKey[p.IdempotencyKey]
+		if ok && tr.RecordID == p.TargetRecordID {
 			outcome = tr.Status
 			targetUID = tr.TargetUID
 		}
@@ -711,7 +659,7 @@ func buildEventInjectionAuditLogs(
 			Module:     config.ModuleKey,
 			Action:     "event_channel_inject",
 			Level:      "P2",
-			Summary:    fmt.Sprintf("契约事件注入: task=%d, topic=%s, sha256=%s, uid=%d, auth=%s, result=%s", taskID, p.Topic, shaHex, targetUID, authCredential, outcome),
+			Summary:    fmt.Sprintf("契约事件注入: task=%d, topic=%s, sha256=%s, uid=%d, auth=%s, result=%s, key=%s, attempts=%d, event=%d, original=%v, injected=%v", taskID, p.Topic, shaHex, targetUID, authCredential, outcome, p.IdempotencyKey, tr.Attempts, tr.EventRecordID, auditID(tr.OriginalActionID), auditID(tr.InjectedActionID)),
 			TargetType: "replay_task",
 			TargetID:   fmt.Sprintf("%d", taskID),
 			UserID:     actorID,
@@ -735,4 +683,19 @@ func recordEventInjectionAudit(
 	for _, entry := range buildEventInjectionAuditLogs(db, taskID, actorID, authCredential, plans, traces, fallbackOutcome, statusCode) {
 		commonAudit.Push(entry)
 	}
+}
+
+func auditBlind(db *gorm.DB, userID uint, task *models.ReplayTask, e StatefulException, skipped map[uint64]bool) {
+	typ, id := "replay_task", task.ID
+	if task.GoldenSuiteID != nil {
+		typ, id = "golden_suite", *task.GoldenSuiteID
+	}
+	commonAudit.Push(&models.SysAuditLog{CreatedAt: time.Now(), Service: config.ServiceName, Module: config.ModuleKey, Action: "allow_stateful_blind", Level: "P2", Summary: fmt.Sprintf("手工缺计划例外 product=%d agent=%d entries=%v reason=%q", task.ProductID, task.AgentID, skipped, e.Reason), TargetType: typ, TargetID: fmt.Sprint(id), UserID: userID, Username: resolveAuditUsername(db, userID), StatusCode: 200})
+}
+
+func auditID(v *int32) string {
+	if v == nil {
+		return "-"
+	}
+	return fmt.Sprint(*v)
 }

@@ -182,7 +182,7 @@ export const ContractEventTable: React.FC<ContractEventTableProps> = ({
                 </tr>
               ) : (
                 items.map((ev) => {
-                  const isAttributed = Boolean(ev.binding_id);
+                  const isAttributed = Boolean(ev.binding_id || ev.binding_ids?.length);
                   const corrText = ev.correlation
                     ? Object.entries(ev.correlation)
                         .map(([k, v]) => `${k}=${String(v)}`)
@@ -228,7 +228,9 @@ export const ContractEventTable: React.FC<ContractEventTableProps> = ({
                       </td>
                       <td className="code-text-xs code-font-mono">
                         {ev.process_name || '-'}
-                        {ev.pid ? ` (${ev.pid})` : ''}
+                        {ev.pid ? ` (PID ${ev.pid})` : ''}
+                        {ev.process_id && <div>实例 #{ev.process_id} · UID {ev.uid}</div>}
+                        {ev.binding_ids?.length ? <div>绑定 {ev.binding_ids.join(', ')}</div> : null}
                       </td>
                       <td className="code-text-xs code-font-mono" style={{ maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {ev.payload_json ? JSON.stringify(ev.payload_json) : ev.payload_sha256.slice(0, 12)}

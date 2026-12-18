@@ -2,6 +2,7 @@ package ebpf
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 )
 
@@ -75,5 +76,34 @@ func TestPubsubManager_StatsZeroSafe(t *testing.T) {
 	}
 	if err := m.Purge(); err != nil {
 		t.Fatalf("Purge failed: %v", err)
+	}
+}
+
+func TestPubsubCompositeKey(t *testing.T) {
+	spec, err := LoadPubsubProbeSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := spec.Maps["pubsub_topic_whitelist_map"].KeySize; got != 68 {
+		t.Fatalf("缺 PID 的白名单键，长度 %d", got)
+	}
+}
+
+func TestPubsubWhitelistPairs(t *testing.T) {
+	targets := []PubsubAttachTarget{{PID: 1, ProcessID: 9, Topics: []string{"X", "X"}}, {PID: 2, ProcessID: 9, Topics: []string{"Y"}}}
+	keys, err := pubsubTopicKeys(targets)
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("组合错误 %v %v", keys, err)
+	}
+	for k := range keys {
+		if k.Pid == 1 && k.Topic[0] != 'X' || k.Pid == 2 && k.Topic[0] != 'Y' {
+			t.Fatal("交叉写表")
+		}
+	}
+	for _, topic := range []string{"", strings.Repeat("x", 63), strings.Repeat("x", 64), "x\x00y"} {
+		targets[0].Topics = []string{topic}
+		if _, err := pubsubTopicKeys(targets); (err == nil) != (len(topic) == 63) {
+			t.Fatalf("错误的 topic 边界 %q %v", topic, err)
+		}
 	}
 }

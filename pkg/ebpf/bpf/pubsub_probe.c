@@ -25,6 +25,7 @@ typedef struct {
 } pubsub_target_proc;
 
 typedef struct {
+    __u32 pid;
     char topic[PUBSUB_TOPIC_MAX_LEN];
 } pubsub_topic_key;
 
@@ -105,8 +106,12 @@ int pubsub_produce_oneway(struct pt_regs *ctx) {
 
     pubsub_topic_key tkey;
     __builtin_memset(&tkey, 0, sizeof(tkey));
+    tkey.pid = pid;
     long n = bpf_probe_read_user_str(tkey.topic, sizeof(tkey.topic), (const void *)(h_topic_handle + PUBSUB_TOPIC_OFFSET));
-    if (n <= 1) {
+    // 长度包含 NUL。区分合法的 63B topic 和被截断的同前缀输入。
+    char last = 0;
+    if (n <= 1 || (n == PUBSUB_TOPIC_MAX_LEN &&
+        (bpf_probe_read_user(&last, 1, (const void *)(h_topic_handle + PUBSUB_TOPIC_OFFSET + PUBSUB_TOPIC_MAX_LEN - 1)) || last))) {
         pubsub_incr_stat(PUBSUB_STAT_READ_ERR);
         return 0;
     }

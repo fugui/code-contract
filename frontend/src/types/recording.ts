@@ -334,12 +334,19 @@ export interface ReplayClosurePreviewDTO {
   scoped_egress_mocks?: ReplayClosureMockItemDTO[] | null;
   prerequisite_chain?: ReplayClosurePrerequisiteDTO[] | null;
   recommended_record_ids?: string[] | null;
+  event_warnings?: string[];
+  stateful_topics?: string[];
   noise_filter_warnings?: string[] | null;
   event_injection_plans?: EventInjectionPlan[] | null;
   related_contract_events?: ReplayClosureEventItemDTO[] | null;
 }
 
 export interface ProcessDiagnostic {
+  status?: string;
+  message?: string;
+  resolved_pid?: number;
+  resolved_uid?: number;
+  event_target?: { process_name: string; topics: string[]; source: string; binding_ids: Record<string, number[]> };
   process_id: string;
   arch_process_id?: string;
   process_name?: string;

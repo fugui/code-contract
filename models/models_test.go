@@ -407,14 +407,14 @@ WHERE p.relname = 'contract_rpc_records' AND c.relname = ?;
 func TestCleanRebuild15Tables_MultiSharedEnvAndPortPartialUnique(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, config.ServiceName)
 
-	// 1. 执行 SetupWithDB，验证核心业务表（ADR-41 M73 为 50 张）与 BusinessTableNames() 清单完整创建
+	// 1. 执行 SetupWithDB，验证核心业务表（含事件绑定、注入授权和按日分区事件表）与 BusinessTableNames() 清单完整创建
 	if err := SetupWithDB(db); err != nil {
 		t.Fatalf("SetupWithDB 失败: %v", err)
 	}
 
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 51 {
-		t.Fatalf("BusinessTableNames() 期望返回 51 张业务表，实际为 %d", len(bizTables))
+	if len(bizTables) != 54 {
+		t.Fatalf("BusinessTableNames() 期望返回 54 张业务表，实际为 %d", len(bizTables))
 	}
 	for _, tbl := range bizTables {
 		if tbl == (ModuleSetting{}).TableName() {
@@ -808,8 +808,8 @@ func TestMultiTenantProcessMountsAndCrossTenantPortReuse_ADR37(t *testing.T) {
 func TestProtoFileOwnershipSchemaAndConstraints_ADR38(t *testing.T) {
 	db := setupContractModelTestDB(t)
 
-	if got := len(OwnModels()); got != 51 {
-		t.Fatalf("expected 51 OwnModels, got %d", got)
+	if got := len(OwnModels()); got != 53 {
+		t.Fatalf("expected 53 OwnModels, got %d", got)
 	}
 
 	tree, verPool := seedModelDefaultPool(t, db, "OWNERSHIP_ADR38")
@@ -903,8 +903,8 @@ func TestProtoFileOwnershipSchemaAndConstraints_ADR38(t *testing.T) {
 
 func TestModuleServiceAutoClaimAndLockFields_ADR38(t *testing.T) {
 	db := setupContractModelTestDB(t)
-	if len(OwnModels()) != 51 {
-		t.Fatalf("expected OwnModels == 51, got %d", len(OwnModels()))
+	if len(OwnModels()) != 53 {
+		t.Fatalf("expected OwnModels == 53, got %d", len(OwnModels()))
 	}
 
 	modID := uint(8101)
@@ -964,8 +964,8 @@ func TestModuleServiceAutoClaimAndLockFields_ADR38(t *testing.T) {
 
 func TestModuleDependencySourceConstraint_ADR38(t *testing.T) {
 	db := setupContractModelTestDB(t)
-	if len(OwnModels()) != 51 {
-		t.Fatalf("expected OwnModels == 51, got %d", len(OwnModels()))
+	if len(OwnModels()) != 53 {
+		t.Fatalf("expected OwnModels == 53, got %d", len(OwnModels()))
 	}
 
 	svc := ModuleService{
@@ -1020,8 +1020,8 @@ func TestModuleDependencySourceConstraint_ADR38(t *testing.T) {
 
 func TestADR39GoldenSuiteAndReplaySchemaConstraints(t *testing.T) {
 	db := setupContractModelTestDB(t)
-	if len(OwnModels()) != 51 {
-		t.Fatalf("expected OwnModels == 51, got %d", len(OwnModels()))
+	if len(OwnModels()) != 53 {
+		t.Fatalf("expected OwnModels == 53, got %d", len(OwnModels()))
 	}
 
 	ap := ArchProcess{

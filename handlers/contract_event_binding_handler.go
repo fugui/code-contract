@@ -8,7 +8,7 @@ import (
 	"time"
 
 	commonAuth "code-common/backend/auth"
-	"code-contract/config"
+	commonModels "code-common/backend/models"
 	"code-contract/models"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -21,6 +21,7 @@ type ContractEventBindingUpsertReq struct {
 	CorrelationField    string  `json:"correlation_field"`
 	CorrelationOffset   int     `json:"correlation_offset"`
 	PayloadSchema       string  `json:"payload_schema"`
+	PublisherArg        string  `json:"publisher_arg"`
 	PublisherProcessID  *uint64 `json:"publisher_process_id"`
 	SubscriberProcessID *uint64 `json:"subscriber_process_id"`
 	EntryServiceName    string  `json:"entry_service_name"`
@@ -35,9 +36,13 @@ func ValidateContractEventBindingInput(req *ContractEventBindingUpsertReq) error
 	if req == nil {
 		return errors.New("请求体不能为空")
 	}
+	req.PublisherArg = strings.TrimSpace(req.PublisherArg)
+	if len(req.PublisherArg) > 160 || strings.ContainsAny(req.PublisherArg, "\x00\r\n") {
+		return errors.New("控制器参数必须是一项完整的启动参数")
+	}
 	req.Topic = strings.TrimSpace(req.Topic)
-	if req.Topic == "" || len(req.Topic) > 64 {
-		return errors.New("topic 不能为空且长度不超过 64 字符")
+	if req.Topic == "" || len(req.Topic) >= 64 || strings.ContainsRune(req.Topic, 0) {
+		return errors.New("topic 不能为空且长度不超过 63 字节")
 	}
 	req.PayloadSchema = strings.TrimSpace(req.PayloadSchema)
 	if req.PayloadSchema == "" || len(req.PayloadSchema) > 128 {
@@ -167,6 +172,7 @@ func CreateContractEventBinding(c *gin.Context) {
 		CorrelationField:    req.CorrelationField,
 		CorrelationOffset:   req.CorrelationOffset,
 		PayloadSchema:       req.PayloadSchema,
+		PublisherArg:        req.PublisherArg,
 		PublisherProcessID:  req.PublisherProcessID,
 		SubscriberProcessID: req.SubscriberProcessID,
 		EntryServiceName:    req.EntryServiceName,
@@ -192,6 +198,7 @@ func CreateContractEventBinding(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建契约事件绑定失败: " + err.Error()})
 		return
 	}
+	recordAudit(c, "create", commonModels.AuditLevelP2, "创建事件绑定", "event_binding", binding.ID, binding.Topic, nil, binding)
 	c.JSON(http.StatusCreated, binding)
 }
 
@@ -236,6 +243,7 @@ func UpdateContractEventBinding(c *gin.Context) {
 		return
 	}
 
+	before := existing
 	updatedCandidate := existing
 	updatedCandidate.PublisherProcessID = req.PublisherProcessID
 	updatedCandidate.SubscriberProcessID = req.SubscriberProcessID
@@ -244,6 +252,7 @@ func UpdateContractEventBinding(c *gin.Context) {
 		return
 	}
 
+	existing.PublisherArg = req.PublisherArg
 	existing.Topic = req.Topic
 	existing.CorrelationField = req.CorrelationField
 	existing.CorrelationOffset = req.CorrelationOffset
@@ -268,6 +277,7 @@ func UpdateContractEventBinding(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新契约事件绑定失败: " + err.Error()})
 		return
 	}
+	recordAudit(c, "update", commonModels.AuditLevelP2, "更新事件绑定", "event_binding", existing.ID, existing.Topic, before, existing)
 	c.JSON(http.StatusOK, existing)
 }
 
@@ -307,6 +317,6 @@ func DeleteContractEventBinding(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除契约事件绑定失败: " + err.Error()})
 		return
 	}
-	_ = config.AdminRole // 保持与权限角色常量包一致引用
+	recordAudit(c, "delete", commonModels.AuditLevelP2, "删除事件绑定", "event_binding", existing.ID, existing.Topic, existing, nil)
 	c.JSON(http.StatusOK, gin.H{"deleted": true, "id": existing.ID})
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,7 +39,8 @@ type PubsubCaptureController struct {
 	cfg          PubsubCaptureConfig
 	mgr          *ebpf.PubsubManager
 	hookLinks    []io.Closer
-	whitelist    map[string]bool
+	whitelist    map[uint32]agentproto.EventTarget
+	sessionID    uint64
 	sink         FrameSink
 	probeReady   bool
 	probeDetail  string
@@ -53,7 +55,7 @@ func NewPubsubCaptureController(cfg PubsubCaptureConfig) *PubsubCaptureControlle
 	c := &PubsubCaptureController{
 		cfg:       cfg,
 		mgr:       ebpf.NewPubsubManager(),
-		whitelist: make(map[string]bool),
+		whitelist: make(map[uint32]agentproto.EventTarget),
 	}
 	c.probeReady, c.probeDetail = c.evaluateReadinessLocked()
 	return c
@@ -169,107 +171,70 @@ func (c *PubsubCaptureController) ActiveLinkCount() int {
 	return hookCnt + c.mgr.ActiveLinkCount()
 }
 
-// StartCapture mounts PUBSUB_ProduceDataOneWay only for CAPTURING target PIDs and topic whitelist.
-func (c *PubsubCaptureController) StartCapture(
-	_ context.Context,
-	sessionID uint64,
-	processIDs []uint64,
-	pids []uint32,
-	topics []string,
-	sink FrameSink,
-) error {
+// StartCapture 仅用于一个发布者的直接采集。
+func (c *PubsubCaptureController) StartCapture(ctx context.Context, sessionID uint64, processIDs []uint64, pids []uint32, topics []string, sink FrameSink) error {
+	if len(processIDs) != 1 || len(pids) != 1 {
+		return fmt.Errorf("多个发布者需要独立 topic 列表")
+	}
+	return c.StartTargets(ctx, sessionID, []agentproto.EventTarget{{ProcessID: processIDs[0], PIDs: pids, Topics: topics}}, sink)
+}
+
+// StartTargets 收到的目标已逐个完成身份检查，每个 PID 只挂载一次。
+func (c *PubsubCaptureController) StartTargets(ctx context.Context, sessionID uint64, selection []agentproto.EventTarget, sink FrameSink) error {
+	if err := c.StopCapture(ctx); err != nil {
+		return err
+	}
 	c.mu.Lock()
-	c.stopLocked()
+	c.sessionID = sessionID
 	c.sink = sink
-	c.whitelist = make(map[string]bool, len(topics))
-	cleanTopics := make([]string, 0, len(topics))
-	for _, t := range topics {
-		trimmed := strings.TrimSpace(t)
-		if trimmed != "" && !c.whitelist[trimmed] {
-			c.whitelist[trimmed] = true
-			cleanTopics = append(cleanTopics, trimmed)
-		}
-	}
-	if len(cleanTopics) == 0 || len(pids) == 0 {
-		c.mu.Unlock()
-		return nil
-	}
-
-	if c.cfg.AttachHook != nil {
-		for _, pid := range pids {
-			if pid == 0 {
-				continue
-			}
-			lk, err := c.cfg.AttachHook(pid, cleanTopics)
-			if err != nil {
-				c.degradedFlag = true
-				c.probeReady = false
-				c.probeDetail = fmt.Sprintf("PUBSUB_ProduceDataOneWay attach degraded: %v", err)
-				c.stopLocked()
-				c.mu.Unlock()
-				return err
-			}
-			if lk != nil {
-				c.hookLinks = append(c.hookLinks, lk)
-			}
-		}
-		c.degradedFlag = false
-		c.probeReady = true
-		c.probeDetail = "PUBSUB_ProduceDataOneWay uprobe active"
-		c.mu.Unlock()
-		return nil
-	}
-
-	var targets []ebpf.PubsubAttachTarget
-	var lastErr error
-	for i, pid := range pids {
-		if pid == 0 {
-			continue
-		}
-		procID := uint64(0)
-		if i < len(processIDs) {
-			procID = processIDs[i]
-		} else if len(processIDs) == 1 {
-			procID = processIDs[0]
-		}
-		soPath, err := FindPubsubLibraryPath(c.cfg.ProcRoot, pid)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		offset, err := ResolvePubsubSymbolOffset(soPath)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		targets = append(targets, ebpf.PubsubAttachTarget{
-			SessionID: sessionID,
-			ProcessID: procID,
-			PID:       pid,
-			SoPath:    soPath,
-			Offset:    offset,
-		})
-	}
-	if len(targets) == 0 {
-		if lastErr != nil {
-			c.degradedFlag = true
-			c.probeReady = false
-			c.probeDetail = fmt.Sprintf("PUBSUB_ProduceDataOneWay symbol/library unavailable: %v", lastErr)
-		}
-		c.mu.Unlock()
-		return lastErr
-	}
-	c.mu.Unlock()
-
-	if err := c.mgr.StartCapture(targets, cleanTopics, c.HandleRawEvent); err != nil {
-		c.mu.Lock()
+	fail := func(err error) error {
 		c.degradedFlag = true
 		c.probeReady = false
-		c.probeDetail = fmt.Sprintf("PUBSUB_ProduceDataOneWay attach failed: %v", err)
+		c.probeDetail = err.Error()
+		c.stopLocked()
 		c.mu.Unlock()
 		return err
 	}
-
+	var targets []ebpf.PubsubAttachTarget
+	for _, t := range selection {
+		if len(t.PIDs) != 1 || t.PIDs[0] == 0 || t.ProcessID == 0 || len(t.Topics) == 0 {
+			return fail(fmt.Errorf("发布目标缺失身份或白名单"))
+		}
+		pid := t.PIDs[0]
+		if _, ok := c.whitelist[pid]; ok {
+			return fail(fmt.Errorf("重复 PID %d", pid))
+		}
+		c.whitelist[pid] = t
+		if c.cfg.AttachHook != nil {
+			link, err := c.cfg.AttachHook(pid, t.Topics)
+			if err != nil {
+				return fail(err)
+			}
+			if link != nil {
+				c.hookLinks = append(c.hookLinks, link)
+			}
+			continue
+		}
+		path, err := FindPubsubLibraryPath(c.cfg.ProcRoot, pid)
+		if err != nil {
+			return fail(err)
+		}
+		offset, err := ResolvePubsubSymbolOffset(path)
+		if err != nil {
+			return fail(err)
+		}
+		targets = append(targets, ebpf.PubsubAttachTarget{ProcessID: t.ProcessID, SessionID: sessionID, PID: pid, SoPath: path, Offset: offset, Topics: t.Topics})
+	}
+	c.mu.Unlock()
+	if len(selection) == 0 {
+		return nil
+	}
+	if len(targets) > 0 {
+		if err := c.mgr.StartCapture(targets, c.HandleRawEvent); err != nil {
+			c.mu.Lock()
+			return fail(err)
+		}
+	}
 	c.mu.Lock()
 	c.degradedFlag = false
 	c.probeReady = true
@@ -281,7 +246,8 @@ func (c *PubsubCaptureController) StartCapture(
 // HandleRawEvent filters, decodes DataWithTrace, and emits EventContractEvent (0x09) to the sink.
 func (c *PubsubCaptureController) HandleRawEvent(evt ebpf.PubsubUprobeEvent) {
 	c.mu.Lock()
-	allowed := len(c.whitelist) == 0 || c.whitelist[evt.Topic]
+	target, ok := c.whitelist[evt.PID]
+	allowed := ok && c.sessionID == evt.SessionID && evt.ProcessID == target.ProcessID && slices.Contains(target.Topics, evt.Topic) && (target.ExpectedUID == nil || *target.ExpectedUID == evt.UID)
 	sink := c.sink
 	procRoot := c.cfg.ProcRoot
 	rootPath := c.cfg.RootPath
@@ -308,7 +274,7 @@ func (c *PubsubCaptureController) HandleRawEvent(evt ebpf.PubsubUprobeEvent) {
 	// never lands in 1970 partitions and gets purged by RetentionCleaner.
 	capturedAtNs := time.Now().UnixNano()
 	frame := agentproto.ContractEventFrame{
-		Topic:            evt.Topic,
+		Topic: evt.Topic, BindingIDs: target.BindingIDs[evt.Topic],
 		Side:             "PUB",
 		RawDataWithTrace: evt.Data,
 		PayloadBytes:     payloadBytes,
@@ -374,5 +340,5 @@ func (c *PubsubCaptureController) stopLocked() {
 		}
 	}
 	c.hookLinks = nil
-	c.whitelist = make(map[string]bool)
+	c.whitelist = make(map[uint32]agentproto.EventTarget)
 }

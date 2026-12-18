@@ -20,34 +20,39 @@ const (
 
 // ContractEventCapability 握手响应中的契约事件通道就绪声明（不占用 ADR-22 Cap* 位图）
 type ContractEventCapability struct {
-	Supported   bool     `json:"supported"`
-	ProbeReady  bool     `json:"probe_ready"`
-	InjectReady bool     `json:"inject_ready"`
-	MountPoints []string `json:"mount_points"`
-	Detail      string   `json:"detail,omitempty"`
+	TargetFilter bool     `json:"target_filter"`
+	Supported    bool     `json:"supported"`
+	ProbeReady   bool     `json:"probe_ready"`
+	InjectReady  bool     `json:"inject_ready"`
+	MountPoints  []string `json:"mount_points"`
+	Detail       string   `json:"detail,omitempty"`
 }
 
 // ContractEventFrame WebSocket 0x09 契约事件上行采集帧载荷
 type ContractEventFrame struct {
-	Topic            string `json:"topic"`
-	Side             string `json:"side"` // "PUB" | "DELIVER"
-	RawDataWithTrace []byte `json:"raw_data_with_trace"`
-	PayloadBytes     []byte `json:"payload_bytes,omitempty"`
-	TraceID          uint64 `json:"trace_id,omitempty"`
-	SpanID           uint64 `json:"span_id,omitempty"`
-	FatherSpanID     uint64 `json:"father_span_id,omitempty"`
-	PID              uint32 `json:"pid"`
-	TID              uint32 `json:"tid,omitempty"`
-	ProcessName      string `json:"process_name,omitempty"`
-	TenantRoot       string `json:"tenant_root,omitempty"`
-	UID              uint32 `json:"uid,omitempty"`
-	Truncated        bool   `json:"truncated,omitempty"`
-	OrigLen          uint32 `json:"orig_len,omitempty"`
-	CapturedAtNs     int64  `json:"captured_at_ns"`
+	BindingIDs       []uint64 `json:"binding_ids,omitempty"`
+	Topic            string   `json:"topic"`
+	Side             string   `json:"side"` // "PUB" | "DELIVER"
+	RawDataWithTrace []byte   `json:"raw_data_with_trace"`
+	PayloadBytes     []byte   `json:"payload_bytes,omitempty"`
+	TraceID          uint64   `json:"trace_id,omitempty"`
+	SpanID           uint64   `json:"span_id,omitempty"`
+	FatherSpanID     uint64   `json:"father_span_id,omitempty"`
+	PID              uint32   `json:"pid"`
+	TID              uint32   `json:"tid,omitempty"`
+	ProcessName      string   `json:"process_name,omitempty"`
+	TenantRoot       string   `json:"tenant_root,omitempty"`
+	UID              uint32   `json:"uid,omitempty"`
+	Truncated        bool     `json:"truncated,omitempty"`
+	OrigLen          uint32   `json:"orig_len,omitempty"`
+	CapturedAtNs     int64    `json:"captured_at_ns"`
 }
 
 // EventInjectionPlan 重放期事件注入自包含计划与载荷快照 (ADR-42 D3/D5)
 type EventInjectionPlan struct {
+	SourceBindingIDs   []uint64        `json:"source_binding_ids,omitempty"`
+	ReferenceType      string          `json:"reference_type,omitempty"`
+	OriginalActionID   *int32          `json:"original_action_id,omitempty"`
 	PlanID             string          `json:"plan_id,omitempty"`
 	TargetRecordID     uint64          `json:"target_record_id"`
 	PreconditionItemID uint64          `json:"precondition_item_id"`
@@ -65,6 +70,8 @@ type EventInjectionPlan struct {
 
 // EventTraceEntry 重放任务与条目级事件注入/消费轨迹 (ADR-42 D5.3)
 type EventTraceEntry struct {
+	PlanIdempotencyKey string `json:"plan_idempotency_key,omitempty"`
+	FirstSendAtNs      int64  `json:"first_send_at_ns,omitempty"`
 	RecordID           uint64 `json:"record_id"`
 	PreconditionItemID uint64 `json:"precondition_item_id"`
 	EventRecordID      uint64 `json:"event_record_id,omitempty"`
@@ -119,4 +126,20 @@ func DecodeContractEventPayload(payload []byte) (ContractEventFrame, error) {
 		return ContractEventFrame{}, fmt.Errorf("agentproto: unmarshal contract event payload failed: %w", err)
 	}
 	return frame, nil
+}
+
+// EventTarget 独立的发布者采集范围，不参与 RPC 进程选择。
+type EventTarget struct {
+	ProcessID     uint64              `json:"process_id"`
+	ArchProcessID uint64              `json:"arch_process_id"`
+	ProcessName   string              `json:"process_name"`
+	Endpoint      string              `json:"csg_endpoint"`
+	PIDs          []uint32            `json:"pids"`
+	ExpectedUID   *uint32             `json:"expected_uid"`
+	Topics        []string            `json:"topics"`
+	BindingIDs    map[string][]uint64 `json:"binding_ids"`
+	Source        string              `json:"source"`
+	CmdPattern    string              `json:"cmd_pattern,omitempty"`
+	RootPath      string              `json:"root_path,omitempty"`
+	PublisherArg  string              `json:"publisher_arg,omitempty"`
 }

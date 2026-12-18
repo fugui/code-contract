@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -43,13 +44,32 @@ type ContractEventRecord struct {
 	UID           uint32         `gorm:"column:uid;not null;default:0" json:"uid"`
 	ProcessName   string         `gorm:"column:process_name;size:128;not null;default:''" json:"process_name"`
 	TenantRoot    string         `gorm:"column:tenant_root;size:256;not null;default:''" json:"tenant_root"`
+	BindingIDs    datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"binding_ids,omitempty"`
+	ProcessID     uint64         `gorm:"not null;default:0" json:"process_id"`
 	BindingID     *uint64        `gorm:"column:binding_id" json:"binding_id,omitempty"`
 }
 
+func (r ContractEventRecord) AppliesTo(id uint64) bool {
+	if r.BindingID != nil {
+		return *r.BindingID == id
+	}
+	var ids []uint64
+	if len(r.BindingIDs) > 0 && json.Unmarshal(r.BindingIDs, &ids) != nil {
+		return false
+	}
+	for _, v := range ids {
+		if v == id {
+			return true
+		}
+	}
+	return false
+}
 func (ContractEventRecord) TableName() string { return config.TablePrefix + "event_records" }
 
 // ContractEventBinding 契约事件归因与因果关联绑定表 (contract_event_bindings, ADR-42 D4)
 type ContractEventBinding struct {
+	entryInstances      []string
+	scopeConflict       bool
 	ID                  uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProductID           uint      `gorm:"not null;default:0;index:idx_contract_eb_product" json:"product_id"`
 	VersionID           uint      `gorm:"not null;default:0;index:idx_contract_eb_version" json:"version_id"`
@@ -57,12 +77,13 @@ type ContractEventBinding struct {
 	CorrelationField    string    `gorm:"size:64;not null;default:'actionId'" json:"correlation_field"`
 	CorrelationOffset   int       `gorm:"not null;default:8" json:"correlation_offset"`
 	PayloadSchema       string    `gorm:"size:128;not null;default:'SCActionResultAvailableMsg'" json:"payload_schema"`
+	PublisherArg        string    `gorm:"size:160;not null;default:''" json:"publisher_arg,omitempty"`
 	PublisherProcessID  *uint64   `gorm:"index:idx_contract_eb_pub_proc" json:"publisher_process_id,omitempty"`
 	SubscriberProcessID *uint64   `gorm:"index:idx_contract_eb_sub_proc" json:"subscriber_process_id,omitempty"`
 	EntryServiceName    string    `gorm:"size:128;not null;default:''" json:"entry_service_name"`
 	EntryOperation      string    `gorm:"size:128;not null;default:''" json:"entry_operation"`
-	Stateful            bool      `gorm:"not null;default:true" json:"stateful"`
-	Enabled             bool      `gorm:"not null;default:true" json:"enabled"`
+	Stateful            bool      `gorm:"not null" json:"stateful"`
+	Enabled             bool      `gorm:"not null" json:"enabled"`
 	Description         string    `gorm:"type:text" json:"description"`
 	CreatedBy           uint      `gorm:"not null;default:0" json:"created_by"`
 	UpdatedBy           uint      `gorm:"not null;default:0" json:"updated_by"`

@@ -1,3 +1,4 @@
+import { useStatefulException } from '../StatefulException';
 import React, { useEffect, useState } from 'react';
 import { Play, AlertCircle } from 'lucide-react';
 import { Modal } from '@code/common';
@@ -36,9 +37,12 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
 }) => {
   const toast = useToast();
   const [selectedAgentId, setSelectedAgentId] = useState<string | number | undefined>();
+  const exception = useStatefulException([open,suite?.id,selectedAgentId].join(","));
   const [timeoutMs, setTimeoutMs] = useState<number>(30000);
   const [csgStrategy, setCsgStrategy] = useState<CSGReplayStrategy>('PASSTHROUGH');
   const [csgAddr, setCsgAddr] = useState<string>('');
+  const [authorizeShared, setAuthorizeShared] = useState(false);
+  useEffect(() => setAuthorizeShared(false), [open, selectedAgentId, suite?.id]);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [ambiguousTarget, setAmbiguousTarget] = useState<AmbiguousTargetErrorPayload | null>(
     initialAmbiguousTarget
@@ -87,6 +91,8 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
     try {
       const task = await executeGoldenSuite(suite.id, {
         env_agent_id: Number(activeAgentId),
+        ...exception.payload,
+        authorize_shared_event_injection: authorizeShared,
         timeout_ms: timeoutMs,
         csg_strategy: csgStrategy,
         csg_addr: csgAddr.trim() || undefined,
@@ -174,6 +180,12 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {exception.control}
+              {candidateAgents.some((a) => String(a.id) === String(activeAgentId) && a.scope === 'SHARED') && (
+                <label><input type="checkbox" checked={authorizeShared} onChange={(e) => setAuthorizeShared(e.target.checked)} />
+                  本次显式授权向共享环境注入套件事件
+                </label>
+              )}
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
                   目标执行环境 Agent <span style={{ color: 'var(--color-danger)' }}>*</span>

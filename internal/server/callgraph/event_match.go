@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,34 +16,28 @@ import (
 	"gorm.io/gorm"
 )
 
-const maxCallgraphSessionEvents = 500
-
-// LoadEffectiveEventBindings 加载当前产品已启用的契约事件绑定（表缺失时安全回退默认模板）
+// 展示只读取已启用的绑定，模板不自动参与采集或推荐。
 func LoadEffectiveEventBindings(db *gorm.DB, productID uint) []models.ContractEventBinding {
-	var dbBindings []models.ContractEventBinding
-	if db != nil && db.Migrator().HasTable(&models.ContractEventBinding{}) {
-		q := db.Where("enabled = ?", true)
-		if productID > 0 {
-			q = q.Where("product_id = ?", productID)
-		}
-		_ = q.Order("id ASC").Find(&dbBindings).Error
+	var rows []models.ContractEventBinding
+	if db == nil || db.Where("product_id=? AND enabled", productID).Order("id").Find(&rows).Error != nil {
+		return nil
 	}
-	seenTopic := make(map[string]bool, len(dbBindings))
-	out := make([]models.ContractEventBinding, 0, len(dbBindings)+2)
-	for _, b := range dbBindings {
-		t := strings.TrimSpace(b.Topic)
-		if t == "" {
+	return rows
+}
+
+func entryBinding(ev *models.ContractEventRecord, bindings []models.ContractEventBinding, r models.RpcRecord, arch uint64) *models.ContractEventBinding {
+	var match *models.ContractEventBinding
+	for i := range bindings {
+		b := &bindings[i]
+		if b.Topic != ev.Topic || !b.MatchesEntry(r, arch) || !ev.AppliesTo(b.ID) {
 			continue
 		}
-		seenTopic[t] = true
-		out = append(out, b)
-	}
-	for _, tmpl := range models.DefaultContractEventBindingTemplates() {
-		if !seenTopic[tmpl.Topic] {
-			out = append(out, tmpl)
+		if match != nil {
+			return nil
 		}
+		match = b
 	}
-	return out
+	return match
 }
 
 func loadSessionContractEvents(db *gorm.DB, productID uint, sessionID uint64) []models.ContractEventRecord {
@@ -55,7 +49,7 @@ func loadSessionContractEvents(db *gorm.DB, productID uint, sessionID uint64) []
 	if productID > 0 {
 		q = q.Where("product_id = ?", productID)
 	}
-	_ = q.Order("occurred_at ASC, id ASC").Limit(maxCallgraphSessionEvents).Find(&events).Error
+	_ = q.Order("occurred_at ASC, id ASC").Find(&events).Error
 	return events
 }
 
@@ -199,19 +193,16 @@ func extractEventCorrelationValue(ev *models.ContractEventRecord, corrField stri
 }
 
 func resolveBindingForEvent(ev *models.ContractEventRecord, bindings []models.ContractEventBinding) *models.ContractEventBinding {
-	if ev.BindingID != nil && *ev.BindingID > 0 {
-		for i := range bindings {
-			if bindings[i].ID == *ev.BindingID {
-				return &bindings[i]
-			}
-		}
-	}
+	var match *models.ContractEventBinding
 	for i := range bindings {
-		if bindings[i].Topic == ev.Topic {
-			return &bindings[i]
+		if bindings[i].Topic == ev.Topic && ev.AppliesTo(bindings[i].ID) {
+			if match != nil {
+				return nil
+			}
+			match = &bindings[i]
 		}
 	}
-	return nil
+	return match
 }
 
 func buildCallChainEventNodeDTO(
@@ -373,16 +364,16 @@ func SuggestEventInjectionPlans(
 		return nil, nil, nil, nil
 	}
 
-	events := loadSessionContractEvents(db, productID, sessionID)
-	if len(events) == 0 {
-		return nil, nil, nil, nil
+	var events []models.ContractEventRecord
+	if err := db.Where("product_id=? AND session_id=?", productID, sessionID).Order("occurred_at,id").Find(&events).Error; err != nil {
+		return nil, nil, nil, err
 	}
 
 	var sessionRecords []models.RpcRecord
 	if err := db.Model(&models.RpcRecord{}).
 		Omit("raw_req_packet", "raw_rsp_packet").
 		Where("session_id = ?", sessionID).
-		Order("req_captured_at_ns ASC, seq_no ASC, id ASC").
+		Order(models.ReplayCaptureOrder).
 		Find(&sessionRecords).Error; err != nil {
 		return nil, nil, nil, err
 	}
@@ -390,11 +381,17 @@ func SuggestEventInjectionPlans(
 		return nil, nil, nil, nil
 	}
 
-	bindings := LoadEffectiveEventBindings(db, productID)
 	var session models.RecordingSession
-	_ = db.Where("id = ?", sessionID).First(&session).Error
-	trees := BuildCallChains(db, sessionRecords, &session, nil)
-
+	if err := db.Where("product_id=? AND id=?", productID, sessionID).First(&session).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	cache := make(map[uint][]models.ContractEventBinding)
+	var egress []models.RpcRecord
+	for _, r := range sessionRecords {
+		if r.Direction == "EGRESS" {
+			egress = append(egress, r)
+		}
+	}
 	recByID := make(map[uint64]*models.RpcRecord, len(sessionRecords))
 	for i := range sessionRecords {
 		recByID[sessionRecords[i].ID] = &sessionRecords[i]
@@ -407,34 +404,31 @@ func SuggestEventInjectionPlans(
 		producedVals map[int32]bool
 		allOps       map[string]bool
 	}
-	rootOrder := make([]uint64, 0, len(trees))
-	rootMetaMap := make(map[uint64]*rootEventMeta, len(trees))
-	for gi := range trees {
-		rootID, err := strconv.ParseUint(trees[gi].RootRecordID, 10, 64)
-		if err != nil || rootID == 0 {
+	var rootOrder []uint64
+	rootMetaMap := make(map[uint64]*rootEventMeta)
+	for i := range sessionRecords {
+		rootRec := &sessionRecords[i]
+		if rootRec.Direction != "INGRESS" {
 			continue
 		}
-		rootRec := recByID[rootID]
-		if rootRec == nil || rootRec.Direction != "INGRESS" {
-			continue
-		}
+		rootID := rootRec.ID
 		meta := &rootEventMeta{
 			rootRec:      rootRec,
 			consumedVals: make(map[int32]bool),
 			producedVals: make(map[int32]bool),
 			allOps:       make(map[string]bool),
 		}
-		var nodeIDs []uint64
-		collectTreeNodeIDs(&trees[gi].Root, &nodeIDs)
-		for _, nid := range nodeIDs {
-			nr := recByID[nid]
-			if nr == nil {
-				continue
-			}
+		for _, nr := range ScopeEgress(*rootRec, egress) {
 			if nr.Operation != "" {
 				meta.allOps[nr.Operation] = true
 			}
 			reqV, rspV := extractCorrelationValuesFromJSON(nr.PayloadJSON, "")
+			if nr.Operation != "SCGetActionResultA" {
+				reqV = nil
+			}
+			if nr.Operation != "SCQueueActionA" {
+				rspV = nil
+			}
 			for _, v := range reqV {
 				meta.consumedVals[v] = true
 			}
@@ -442,30 +436,25 @@ func SuggestEventInjectionPlans(
 				meta.producedVals[v] = true
 			}
 		}
-		rootOrder = append(rootOrder, rootID)
 		rootMetaMap[rootID] = meta
 	}
 
-	// 默认按会话内全部 INGRESS 排序处理
-	effectiveSelected := make([]uint64, 0, len(selectedRecordIDs))
-	if len(selectedRecordIDs) == 0 {
-		effectiveSelected = append(effectiveSelected, rootOrder...)
-	} else {
-		seenSel := make(map[uint64]bool, len(selectedRecordIDs))
-		for _, id := range selectedRecordIDs {
-			if id > 0 && !seenSel[id] {
-				seenSel[id] = true
-				effectiveSelected = append(effectiveSelected, id)
-			}
+	// 选择只决定成员。根节点的展示顺序可能与下发顺序不同。
+	selected := make(map[uint64]bool, len(selectedRecordIDs))
+	for _, id := range selectedRecordIDs {
+		selected[id] = true
+	}
+	var effectiveSelected []uint64
+	for _, r := range sessionRecords {
+		if rootMetaMap[r.ID] == nil {
+			continue
+		}
+		rootOrder = append(rootOrder, r.ID)
+		if len(selectedRecordIDs) == 0 || selected[r.ID] {
+			selected[r.ID] = true
+			effectiveSelected = append(effectiveSelected, r.ID)
 		}
 	}
-
-	// 保持 selected 按 seq_no 升序以确定前置关系
-	selectedIdx := make(map[uint64]int, len(effectiveSelected))
-	for i, id := range effectiveSelected {
-		selectedIdx[id] = i
-	}
-
 	plans := make([]agentproto.EventInjectionPlan, 0)
 	items := make([]ReplayClosureEventItemDTO, 0)
 	warnings := make([]string, 0)
@@ -481,13 +470,54 @@ func SuggestEventInjectionPlans(
 			continue
 		}
 
-		// 查找匹配的绑定（若目标操作匹配 EntryOperation 或子孙消费值命中事件）
+		ver, arch, err := session.EventScope(db, *targetRec)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		bindings, ok := cache[ver]
+		if !ok {
+			bindings, err = models.EffectiveEventBindings(db, productID, ver)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			cache[ver] = bindings
+		}
+		start := len(plans)
+		configured := false
+		for _, b := range bindings {
+			if !b.MatchesEntry(*targetRec, arch) {
+				continue
+			}
+			configured = true
+			if b.Stateful && !slices.ContainsFunc(events, func(ev models.ContractEventRecord) bool {
+				return ev.Topic == b.Topic && ev.AppliesTo(b.ID) && ev.Side == models.EventSidePub
+			}) {
+				state := "没有发布者挂载回执"
+				var diags []agentproto.ProcessDiagStatus
+				if json.Unmarshal(session.ProcessDiagnostics, &diags) == nil {
+					for _, d := range diags {
+						if d.Status == "EVENT_MOUNTED" && d.EventTarget != nil && slices.Contains(d.EventTarget.BindingIDs[b.Topic], b.ID) {
+							state = "发布者已挂载但没有匹配的入库事件"
+							break
+						}
+						if d.Status == "EVENT_SKIPPED" && strings.HasPrefix(d.Message, b.Topic+" ") {
+							state = d.Message
+						}
+					}
+				}
+				warnings = append(warnings, fmt.Sprintf("入口 #%d 未捕获 %s（%s），请核实发布者后重录", targetID, b.Topic, state))
+			}
+		}
+		if !configured && targetRec.Operation == models.DefaultActionResultEntryOp {
+			warnings = append(warnings, fmt.Sprintf("入口 #%d 无匹配的启用绑定，请核实产品版本和双方进程", targetID))
+		}
+
 		for ei := range events {
 			ev := &events[ei]
 			if strings.EqualFold(ev.Side, models.EventSideDeliver) {
 				continue
 			}
-			b := resolveBindingForEvent(ev, bindings)
+			b := entryBinding(ev, bindings, *targetRec, arch)
 			if b == nil || !b.Enabled {
 				continue
 			}
@@ -501,7 +531,9 @@ func SuggestEventInjectionPlans(
 			opMatched := b.EntryOperation != "" && (strings.EqualFold(targetRec.Operation, b.EntryOperation) || targetMeta.allOps[b.EntryOperation])
 			valMatched := hasCorr && targetMeta.consumedVals[corrVal]
 
-			// 若目标未直接消费该值且也未匹配入口操作，跳过
+			if b.Stateful && !valMatched {
+				continue
+			}
 			if !valMatched && !opMatched {
 				continue
 			}
@@ -514,15 +546,11 @@ func SuggestEventInjectionPlans(
 			var selectedPrecondID uint64
 			var missingPrecondID uint64
 			for _, candID := range rootOrder {
-				candRec := recByID[candID]
-				if candRec == nil || candID == targetID {
-					continue
-				}
-				if candRec.SeqNo >= targetRec.SeqNo && candRec.ReqCapturedAtNs >= targetRec.ReqCapturedAtNs {
-					continue
+				if candID == targetID {
+					break
 				}
 				candMeta := rootMetaMap[candID]
-				if candMeta == nil {
+				if candMeta == nil || candMeta.rootRec.ProcessID != targetRec.ProcessID {
 					continue
 				}
 				producedHit := hasCorr && candMeta.producedVals[corrVal]
@@ -531,7 +559,7 @@ func SuggestEventInjectionPlans(
 					producedHit = !hasCorr
 				}
 				if producedHit {
-					if pos, inSel := selectedIdx[candID]; inSel && pos < selectedIdx[targetID] {
+					if selected[candID] {
 						selectedPrecondID = candID
 						break
 					}
@@ -549,7 +577,7 @@ func SuggestEventInjectionPlans(
 						opName = missingRec.Operation
 					}
 					warnings = append(warnings, fmt.Sprintf(
-						"目标请求 #%d (%s) 依赖事件 %s (%s=%d)，请一并勾选前置请求 #%d (%s) 置于其之前",
+						"目标请求 #%d (%s) 依赖事件 %s (%s=%d)，请一并勾选前置请求 #%d (%s)",
 						targetID, targetRec.Operation, ev.Topic, corrField, corrVal, missingPrecondID, opName,
 					))
 				}
@@ -618,15 +646,27 @@ func SuggestEventInjectionPlans(
 				ConsumerOperation:    consumerOp,
 			})
 		}
-	}
-
-	sort.SliceStable(plans, func(i, j int) bool {
-		if plans[i].TargetRecordID != plans[j].TargetRecordID {
-			return plans[i].TargetRecordID < plans[j].TargetRecordID
+		for _, b := range bindings {
+			if !b.Stateful || !b.MatchesEntry(*targetRec, arch) || len(events) == 0 {
+				continue
+			}
+			left := map[int32]bool{}
+			for id := range targetMeta.consumedVals {
+				left[id] = true
+			}
+			for _, p := range plans[start:] {
+				if p.Topic == b.Topic {
+					_, id, _, e := models.ParseSCActionResultAvailableMsg(p.PayloadSnapshot)
+					if e == nil {
+						delete(left, id)
+					}
+				}
+			}
+			if len(targetMeta.consumedVals) == 0 || len(left) > 0 {
+				warnings = append(warnings, fmt.Sprintf("入口 #%d 的 %s 缺少匹配的前置、通知或结果查询，请核实后重录", targetID, b.Topic))
+			}
 		}
-		return *plans[i].EventRecordID < *plans[j].EventRecordID
-	})
-
+	}
 	return plans, items, warnings, nil
 }
 

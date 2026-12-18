@@ -15,6 +15,7 @@
 | 接口、事件与权限 | [HTTP、SSE 与主从信道契约](./03-api/01-http-api-contract.md) |
 | 进度、历史交付与测试覆盖 | [工程路线图](./04-tasks/01-roadmap.md) |
 | 为什么这样设计、哪些条款已调整 | [架构决策索引](./05-adr/00-index.md) |
+| WAL 与 SC 契约事件 | [使用范围](./01-features/05-event-replay.md) · [依赖与作用域](./02-design/11-event-replay.md) · [接口](./03-api/04-event-replay.md) · [交付顺序](./04-tasks/04-event-replay.md) · [真机联调检查单](./06-ops/04-pubsub-event-replay-hardware-checklist.md) |
 | 部署、联调与排障 | [验证与部署](./06-ops/01-verification-and-deployment-guide.md) · [端到端走查](./06-ops/02-e2e-browser-test-and-ux-review.md) · [重放手册](./06-ops/03-rpc-replay-operations-guide.md) |
 | 外部协议与 ABI | [CROS RPC](./07-references/01-cros-rpc-protocol-spec.md) · [DRT uprobe](./07-references/02-drt-uprobe-abi-reference.md) · [CSG 端口分配](./07-references/03-csg-bind-addr-protocol-reference.md) · [Dophi Pub/Sub](./07-references/04-dophi-pubsub-protocol-reference.md) |
 

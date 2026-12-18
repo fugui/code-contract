@@ -262,10 +262,12 @@ type ReplayClosureEventItemDTO struct {
 
 // ReplayClosurePreviewDTO 闭包预览响应 DTO
 type ReplayClosurePreviewDTO struct {
+	StatefulTopics        []string                        `json:"stateful_topics,omitempty"`
 	IngressRecord         RpcRecordSummary                `json:"ingress_record"`
 	ScopedEgressMocks     []ReplayClosureMockItemDTO      `json:"scoped_egress_mocks"`
 	PrerequisiteChain     []ReplayClosurePrerequisiteDTO  `json:"prerequisite_chain"`
 	RecommendedRecordIDs  []string                        `json:"recommended_record_ids"`
+	EventWarnings         []string                        `json:"event_warnings,omitempty"`
 	NoiseFilterWarnings   []string                        `json:"noise_filter_warnings,omitempty"`
 	EventInjectionPlans   []agentproto.EventInjectionPlan `json:"event_injection_plans,omitempty"`
 	RelatedContractEvents []ReplayClosureEventItemDTO     `json:"related_contract_events,omitempty"`

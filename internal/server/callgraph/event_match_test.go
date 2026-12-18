@@ -183,6 +183,10 @@ func TestCallgraphEventMatch_ClosureSuggestionTreeAndSequenceFusion(t *testing.T
 		t.Fatalf("create event record: %v", err)
 	}
 
+	plans, _, warnings, suggestErr := SuggestEventInjectionPlans(db, prod.ID, sess.ID, []uint64{350, 343})
+	if suggestErr != nil || len(plans) != 1 || len(warnings) > 0 {
+		t.Errorf("逆序选择不能改变依赖: %v %v %v", plans, warnings, suggestErr)
+	}
 	// 1. 闭包预览必须自动补充前置 343 并推荐 EventInjectionPlan
 	closure, err := BuildReplayClosurePreview(db, sess.ID, 350)
 	if err != nil {
@@ -235,6 +239,20 @@ func TestCallgraphEventMatch_ClosureSuggestionTreeAndSequenceFusion(t *testing.T
 	if !foundLineage {
 		t.Fatalf("expected event:901 -> 351 lineage edge, got %+v", seq.ParameterLineages)
 	}
+	// 序号由组帧器分配。录制时间优先，完全相同再用 ID。
+	for _, tc := range []struct {
+		ns, seq int64
+		want    int
+	}{{t0, 9, 1}, {rec350.ReqCapturedAtNs, 3, 1}, {rec350.ReqCapturedAtNs + 1, 1, 0}} {
+		if err := db.Model(&models.RpcRecord{}).Where("id = ? AND session_id = ?", rec343.ID, sess.ID).Updates(map[string]any{"req_captured_at_ns": tc.ns, "seq_no": tc.seq}).Error; err != nil {
+			t.Fatal(err)
+		}
+		got, _, _, err := SuggestEventInjectionPlans(db, prod.ID, sess.ID, []uint64{350, 343})
+		if err != nil || len(got) != tc.want {
+			t.Fatalf("时序 %+v 推荐 %d 条: %v", tc, len(got), err)
+		}
+	}
+
 }
 
 func TestExtractCorrelationValuesFromJSON_NestedActionIDs(t *testing.T) {

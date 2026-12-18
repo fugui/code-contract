@@ -3,6 +3,7 @@ package replay
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -352,4 +353,42 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+func TestOnlyConsumeAfterSend(t *testing.T) {
+	p := agentproto.EventInjectionPlan{TargetRecordID: 3, Topic: "X", PayloadSnapshot: buildTestActionResult16B(7), CorrelationOffset: 8, ConsumerFieldNum: 1, IdempotencyKey: "plan"}
+	var o *EventOrchestrator
+	o = NewEventOrchestrator([]agentproto.EventInjectionPlan{p}, func(_ context.Context, _ agentproto.EventInjectionPlan, _ []byte, attempt int) (uint64, uint32, error) {
+		if attempt == 2 {
+			o.ObserveMockHit(3, MatchHitScoped, "", "SCGetActionResultA", []byte{8, 7})
+		}
+		return 1, 2, nil
+	})
+	o.ObserveMockHit(3, MatchHitScoped, "", "SCGetActionResultA", []byte{8, 7})
+	e := o.runSinglePlan(context.Background(), p, 5*time.Millisecond)
+	if e.Status != "consumed" || e.Attempts != 2 || e.IdempotencyKey != "plan:2" {
+		t.Fatalf("早到命中被误认: %+v", e)
+	}
+}
+
+func TestMultipleNotificationsBeforeConsumption(t *testing.T) {
+	plans := []agentproto.EventInjectionPlan{}
+	for _, v := range []int32{7, 8} {
+		plans = append(plans, agentproto.EventInjectionPlan{TargetRecordID: 3, Topic: "X", PayloadSnapshot: buildTestActionResult16B(v), CorrelationOffset: 8, ConsumerFieldNum: 1, IdempotencyKey: fmt.Sprint(v)})
+	}
+	var o *EventOrchestrator
+	var order string
+	o = NewEventOrchestrator(plans, func(_ context.Context, p agentproto.EventInjectionPlan, _ []byte, _ int) (uint64, uint32, error) {
+		order += p.IdempotencyKey[:1]
+		if len(order) == 2 {
+			for _, v := range []byte{8, 7} {
+				o.ObserveMockHit(3, MatchHitScoped, "", "SCGetActionResultA", []byte{8, v})
+			}
+		}
+		return 1, 2, nil
+	})
+	traces := o.ExecuteForItem(context.Background(), 3, time.Second)
+	if len(traces) != 2 || order != "78" || traces[0].Status != "consumed" || traces[1].Status != "consumed" {
+		t.Fatalf("多通知发送或等待异常 %s %+v", order, traces)
+	}
 }

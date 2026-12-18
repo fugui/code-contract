@@ -34,9 +34,10 @@ export const EventTraceTimeline: React.FC<EventTraceTimelineProps> = ({ traces }
             label: tr.status,
             badgeClass: 'code-badge code-badge--neutral',
           };
+          const startedAt = tr.first_send_at_ns ?? tr.injected_at_ns;
           const latencyMs =
-            tr.injected_at_ns && tr.consumed_at_ns && tr.consumed_at_ns >= tr.injected_at_ns
-              ? ((tr.consumed_at_ns - tr.injected_at_ns) / 1_000_000).toFixed(2)
+            startedAt && tr.consumed_at_ns && tr.consumed_at_ns >= startedAt
+              ? ((tr.consumed_at_ns - startedAt) / 1_000_000).toFixed(2)
               : null;
           return (
             <div
@@ -75,6 +76,9 @@ export const EventTraceTimeline: React.FC<EventTraceTimelineProps> = ({ traces }
                   <span className="code-font-mono">
                     {`${tr.correlation_field || 'actionId'}: ${tr.original_action_id ?? '-'} → ${tr.injected_action_id ?? '-'}`}
                   </span>
+                )}
+                {tr.plan_idempotency_key && (
+                  <span className="code-font-mono">计划 {tr.plan_idempotency_key} · 尝试 {tr.idempotency_key}</span>
                 )}
                 {tr.consumer_operation && (
                   <span className="code-font-mono">

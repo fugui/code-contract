@@ -3,7 +3,6 @@ import { Drawer } from '@code/common';
 import { useToast } from '../../utils/toast';
 import * as replayApi from '../../api/replay';
 import { getReplayClosure } from '../../api/recording';
-import { listContractEventBindings } from '../../api/contract_event';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import { AmbiguousTargetCandidatePicker } from '../../components/AmbiguousTargetCandidatePicker';
 import {
@@ -78,24 +77,6 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   const [includePrerequisites, setIncludePrerequisites] = useState(true);
   const [includeEventPlans, setIncludeEventPlans] = useState(true);
   const [authorizeSharedEventInjection, setAuthorizeSharedEventInjection] = useState(false);
-  const [loadedEventBindings, setLoadedEventBindings] = useState<ContractEventBinding[]>([]);
-
-  useEffect(() => {
-    if (suppliedEventBindings !== undefined) {
-      return;
-    }
-    let mounted = true;
-    listContractEventBindings({ enabled: true, stateful: true })
-      .then((res) => {
-        if (mounted) setLoadedEventBindings(res.items || []);
-      })
-      .catch(() => {
-        if (mounted) setLoadedEventBindings([]);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [suppliedEventBindings]);
 
   // 加载下游 Mock 闭包与前置依赖链
   useEffect(() => {
@@ -216,9 +197,10 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   const selectedEventPlans =
     hasClosureEventPlans && includeEventPlans ? (closure?.event_injection_plans || []) : [];
 
-  const effectiveEventBindings = suppliedEventBindings ?? loadedEventBindings;
   const matchedStatefulBinding = useMemo(() => {
+    const effectiveEventBindings = suppliedEventBindings ?? [];
     if (!record) return null;
+    if (closure?.stateful_topics?.length) return { topic: closure.stateful_topics.join(", ") };
     const op = String(record.operation || '').trim();
     const svc = String(record.service_name || '').trim();
     return (
@@ -231,7 +213,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
         return true;
       }) || null
     );
-  }, [record, effectiveEventBindings]);
+  }, [record, suppliedEventBindings, closure]);
   const statefulBlindReplayBlocked = Boolean(
     matchedStatefulBinding && effectiveRecordIds.length <= 1 && selectedEventPlans.length === 0
   );
@@ -300,6 +282,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
         </div>
       </div>
 
+      {closure?.event_warnings?.map((w) => <p role="alert" key={w}>{w}</p>)}
       {closure && (closure.noise_filter_warnings ?? []).length > 0 && (
         <div
           className="code-alert-banner code-alert-banner--warning code-mt-md"

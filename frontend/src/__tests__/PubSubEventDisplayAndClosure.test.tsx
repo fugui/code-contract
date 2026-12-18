@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import { EventReceipts } from '../pages/RecordingWorkbenchPage/EventReceipts';
+import { StaticRouter } from 'react-router-dom/server';
 import { EventAnatomyContent } from '../components/PacketAnatomyDrawer';
 import { SequenceSwimlaneCanvas } from '../pages/CallChainWorkbenchPage/SequenceSwimlaneCanvas';
 import { SinglePacketReplayContent } from '../pages/CallChainWorkbenchPage/SinglePacketReplayDrawer';
@@ -13,6 +14,7 @@ import type {
   ContractEventAnatomyDTO,
   Process,
   ReplayItem,
+  RecordingSession,
   RpcRecordSummary,
 } from '../types';
 import type { GraphEdge, GraphNode } from '../types/topology_graph';
@@ -267,7 +269,7 @@ describe('PUB/SUB Contract Event Display & Closure Suite', () => {
 
   it('renders Dashboard EventChannelCard cleanly inside router', () => {
     const html = renderToString(
-      <MemoryRouter>
+      <StaticRouter location="/">
         <EventChannelCard
           eventChannel={{
             total_bindings: 2,
@@ -281,10 +283,33 @@ describe('PUB/SUB Contract Event Display & Closure Suite', () => {
             active_grants: 3,
           }}
         />
-      </MemoryRouter>
+      </StaticRouter>
     );
     expect(html).toContain('PUB/SUB 契约事件通道');
     expect(html).toContain('dashboard-event-channel-card');
     expect(html).toContain('14');
+  });
+});
+
+describe('契约事件挂载回执', () => {
+  it('区分未挂载、已挂零事件，并保留同 PID 的全部绑定', () => {
+    const session = {
+      status: 'COMPLETED',
+      captured_event_count: 0,
+      process_diagnostics: [
+        { status: 'MONITORING', message: '普通 RPC' },
+        { status: 'EVENT_SKIPPED', message: '控制器角色不唯一' },
+        {
+          status: 'EVENT_MOUNTED', resolved_pid: 123, resolved_uid: 0,
+          event_target: { process_name: 'SC', topics: ['X'], binding_ids: { X: [11, 12] } },
+        },
+      ],
+    } as unknown as RecordingSession;
+    const html = renderToString(<EventReceipts session={session} />);
+    expect(html).toContain('控制器角色不唯一');
+    expect(html).toContain('已挂载但没有事件入库');
+    expect(html).toContain('11, 12');
+    expect(html).toContain('123');
+    expect(html).not.toContain('普通 RPC');
   });
 });

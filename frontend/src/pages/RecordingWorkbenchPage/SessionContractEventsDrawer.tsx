@@ -1,3 +1,4 @@
+import { EventReceipts } from './EventReceipts';
 import React, { useState } from 'react';
 import { Drawer } from '@code/common';
 import * as eventApi from '../../api/contract_event';
@@ -46,6 +47,7 @@ export const SessionContractEventsDrawer: React.FC<SessionContractEventsDrawerPr
         destroyOnClose
         testId="session-contract-events-drawer"
       >
+        {session && <EventReceipts session={session} />}
         {session && (
           <ContractEventTable
             sessionId={session.id}
