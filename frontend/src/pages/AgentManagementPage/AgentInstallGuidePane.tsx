@@ -167,7 +167,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
           </div>
         </div>
 
-        {/* 步骤 3: 启动 Agent 并提取认领码 */}
+        {/* 步骤 3: 启动 Agent 守护进程 */}
         <div className="code-guide-step-card" data-testid="guide-step-start">
           <div className="code-guide-step-card__header">
             <span className="code-step-number">3</span>
@@ -217,7 +217,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
                   </tr>
                   <tr>
                     <td><code>--claim-code</code></td>
-                    <td>预设私有认领码（留空将自动在控制台打印一次性认领凭证）</td>
+                    <td>可选认领码（默认留空不校验，仅信任白名单主控；按需显式配置后开启强校验）</td>
                     <td>选填</td>
                   </tr>
                   <tr>
@@ -230,11 +230,11 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
             </div>
 
             <div className="code-log-preview-box code-mt-sm">
-              <span className="code-log-preview-box__title">💡 终端启动日志示例（请关注认领码 ClaimCode）：</span>
+              <span className="code-log-preview-box__title">💡 终端启动日志示例：</span>
               <pre className="code-log-preview-box__content code-font-mono">
 {`[Agent] 启动 code-contract-agent 版本: v0.x.x (GitCommit: ..., BuildTime: ...)
 [Agent] 监听地址: 0.0.0.0:9091, 白名单: [${host} 127.0.0.1]
-[Agent] 认领码 (ClaimCode): c7a8b9f2e1
+[Agent] 认领码校验 (ClaimCode): 未启用 (默认信任白名单 IP: [${host} 127.0.0.1]；如需开启请通过 --claim-code 显式配置)
 [Agent] 实例 BootID: e702ba7c-728b-4a55-a226-c116c49ce3ea
 [Agent] [✓] 内核特权检测通过: EUID=0 (Full root privileges)`}
               </pre>
@@ -299,7 +299,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
 
           <div className="code-guide-step-card__body">
             <p className="code-step-p">
-              当目标主机上的 Agent 显示 <code>[Agent] 认领码 (ClaimCode)</code> 后，点击下方按钮打开登记弹窗。输入目标主机的 IP 端点与认领码即可完成安全绑定。
+              当目标主机上的 Agent 启动成功且内核特权检测通过后，点击下方按钮打开登记弹窗。输入目标主机的 IP 端点即可完成纳管绑定（如启动时额外指定了 <code>--claim-code</code>，请一并填写）。
             </p>
 
             <div className="code-cta-action-area code-mt-md">

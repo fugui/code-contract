@@ -86,13 +86,19 @@ func TestAgentServer_EventChannelRoutes_AuthLeaseValidationAndCleanup(t *testing
 	mux := http.NewServeMux()
 	srv.registerRoutes(mux)
 
-	// 1. ClaimCode 校验失败 -> 403
+	// 1. ClaimCode 校验失败 -> 403 (错误值与空值均拒绝)
 	reqBadClaim := httptest.NewRequest(http.MethodGet, "/agent/v1/event-channel/status", nil)
 	reqBadClaim.Header.Set(agentproto.HeaderClaimCode, "wrong-claim")
 	wBad := httptest.NewRecorder()
 	mux.ServeHTTP(wBad, reqBadClaim)
 	if wBad.Code != http.StatusForbidden {
 		t.Fatalf("bad claim status = %d, want 403", wBad.Code)
+	}
+	reqEmptyClaim := httptest.NewRequest(http.MethodGet, "/agent/v1/event-channel/status", nil)
+	wEmpty := httptest.NewRecorder()
+	mux.ServeHTTP(wEmpty, reqEmptyClaim)
+	if wEmpty.Code != http.StatusForbidden {
+		t.Fatalf("empty claim status = %d, want 403", wEmpty.Code)
 	}
 
 	// 2. GET /agent/v1/event-channel/status 成功返回并触发无副作用自检
@@ -380,5 +386,70 @@ func TestAgentServer_MQPortProbeCache_And_AtomicExemptAppend(t *testing.T) {
 	}
 	if cached, ok := srv.resolveTenantMQPort(context.Background(), 1001, ""); !ok || cached != 32509 {
 		t.Fatalf("expected cached MQ port updated to 32509 after publish, got (%d, %v)", cached, ok)
+	}
+}
+
+func TestAgentServer_EventChannelRoutes_DefaultNoClaimCodeTrustsAllowlist(t *testing.T) {
+	srv, err := NewAgentServer(AgentServerConfig{
+		ListenAddr:        "127.0.0.1:0",
+		AllowIPs:          []string{"127.0.0.1", "10.1.64.178"},
+		CapabilityChecker: &stubEventCapChecker{hasCaps: true, detail: "ok"},
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer failed: %v", err)
+	}
+	stubCli := &stubEventChannelClient{}
+	srv.eventInjectFactory = func(uid uint32, netnsPath string) eventChannelClient {
+		return stubCli
+	}
+	srv.pidUIDLookup = func(pid uint32) (uint32, string, error) {
+		return 1006, "", nil
+	}
+	srv.mu.Lock()
+	srv.activeLeaseType = "REPLAY"
+	srv.activeRefID = 701
+	srv.mu.Unlock()
+
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+	handler := srv.ipAllowlistMiddleware(mux)
+
+	injectBody, _ := json.Marshal(EventInjectHTTPReq{
+		TaskID:            701,
+		TargetPID:         77177,
+		ExpectedTenantUID: ptrUint32(1006),
+		AllowedTopics:     []string{"MSC_PARA_EVENT"},
+		Plan: agentproto.EventInjectionPlan{
+			TargetRecordID:     350,
+			PreconditionItemID: 343,
+			Topic:              "MSC_PARA_EVENT",
+			PayloadSnapshot:    make([]byte, 16),
+			CorrelationField:   "actionId",
+			CorrelationOffset:  8,
+		},
+	})
+
+	for _, claim := range []string{"", "stale-legacy-claim-code"} {
+		reqStatus := httptest.NewRequest(http.MethodGet, "/agent/v1/event-channel/status?uid=1006", nil)
+		reqStatus.RemoteAddr = "10.1.64.178:54321"
+		if claim != "" {
+			reqStatus.Header.Set(agentproto.HeaderClaimCode, claim)
+		}
+		wStatus := httptest.NewRecorder()
+		handler.ServeHTTP(wStatus, reqStatus)
+		if wStatus.Code != http.StatusOK {
+			t.Fatalf("status with claim=%q got %d, want 200: %s", claim, wStatus.Code, wStatus.Body.String())
+		}
+
+		reqInject := httptest.NewRequest(http.MethodPost, "/agent/v1/event-channel/inject", bytes.NewReader(injectBody))
+		reqInject.RemoteAddr = "10.1.64.178:54321"
+		if claim != "" {
+			reqInject.Header.Set(agentproto.HeaderClaimCode, claim)
+		}
+		wInject := httptest.NewRecorder()
+		handler.ServeHTTP(wInject, reqInject)
+		if wInject.Code != http.StatusOK {
+			t.Fatalf("inject with claim=%q got %d, want 200: %s", claim, wInject.Code, wInject.Body.String())
+		}
 	}
 }

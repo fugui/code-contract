@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -103,18 +104,11 @@ func NewAgentServer(cfg AgentServerConfig) (*AgentServer, error) {
 		cfg.MaxSessionBufferBytes = DefaultMaxSessionBufferBytes
 	}
 
-	// 1. 生成一次性认领码 (16 字节十六进制)
-	claimCode := cfg.ClaimCode
-	if claimCode == "" {
-		randomBytes := make([]byte, 16)
-		if _, err := rand.Read(randomBytes); err != nil {
-			return nil, fmt.Errorf("生成 ClaimCode 失败: %w", err)
-		}
-		claimCode = hex.EncodeToString(randomBytes)
-	}
+	// 1. 仅在显式配置时启用认领码校验；默认留空以信任白名单主控 IP
+	claimCode := strings.TrimSpace(cfg.ClaimCode)
 
-	// 若配置了认领码输出路径，写入受保护文件
-	if cfg.ClaimCodeFile != "" {
+	// 若显式配置了认领码及输出路径，写入受保护文件
+	if claimCode != "" && cfg.ClaimCodeFile != "" {
 		_ = os.MkdirAll(filepath.Dir(cfg.ClaimCodeFile), 0755)
 		_ = os.WriteFile(cfg.ClaimCodeFile, []byte(claimCode), 0600)
 	}
@@ -451,54 +445,66 @@ func (s *AgentServer) watchdogLoop() {
 	}
 }
 
+func (s *AgentServer) verifyClaimCode(r *http.Request) bool {
+	if s.claimCode == "" {
+		return true
+	}
+	clientClaim := r.Header.Get(agentproto.HeaderClaimCode)
+	return subtle.ConstantTimeCompare([]byte(clientClaim), []byte(s.claimCode)) == 1
+}
+
+func (s *AgentServer) withClaimCode(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.verifyClaimCode(r) {
+			log.Printf("[Agent] [HTTP 403] 认领码不匹配 (Method: %s, Path: %s, RemoteAddr: %s)", r.Method, r.URL.Path, r.RemoteAddr)
+			http.Error(w, "Forbidden: Invalid ClaimCode", http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (s *AgentServer) registerRoutes(mux *http.ServeMux) {
 	// 1. 握手与心跳双向对账
-	mux.HandleFunc("GET /agent/v1/handshake", s.handleHandshake)
-	mux.HandleFunc("GET /agent/v1/health", s.handleHandshake)
+	mux.HandleFunc("GET /agent/v1/handshake", s.withClaimCode(s.handleHandshake))
+	mux.HandleFunc("GET /agent/v1/health", s.withClaimCode(s.handleHandshake))
 
 	// 2. 候选进程与 CSG 拓扑探查
-	mux.HandleFunc("GET /agent/v1/processes/discover", s.handleDiscoverProcesses)
-	mux.HandleFunc("GET /agent/v1/csg/topology", s.handleCSGTopology)
+	mux.HandleFunc("GET /agent/v1/processes/discover", s.withClaimCode(s.handleDiscoverProcesses))
+	mux.HandleFunc("GET /agent/v1/csg/topology", s.withClaimCode(s.handleCSGTopology))
 
 	// 3. 待命预挂载与状态同步
-	mux.HandleFunc("POST /agent/v1/monitors/arm", s.handleArmStandby)
-	mux.HandleFunc("POST /agent/v1/monitors/sync", s.handleSyncMonitors)
-	mux.HandleFunc("PUT /agent/v1/monitors/sync", s.handleSyncMonitors)
+	mux.HandleFunc("POST /agent/v1/monitors/arm", s.withClaimCode(s.handleArmStandby))
+	mux.HandleFunc("POST /agent/v1/monitors/sync", s.withClaimCode(s.handleSyncMonitors))
+	mux.HandleFunc("PUT /agent/v1/monitors/sync", s.withClaimCode(s.handleSyncMonitors))
 
 	// 4. 单独移除进程监控
-	mux.HandleFunc("DELETE /agent/v1/monitors/{sessionId}/processes/{processId}", s.handleRemoveProcessMonitor)
+	mux.HandleFunc("DELETE /agent/v1/monitors/{sessionId}/processes/{processId}", s.withClaimCode(s.handleRemoveProcessMonitor))
 
 	// 5. 停止录制会话
-	mux.HandleFunc("POST /agent/v1/monitors/{sessionId}/stop", s.handleStopMonitor)
+	mux.HandleFunc("POST /agent/v1/monitors/{sessionId}/stop", s.withClaimCode(s.handleStopMonitor))
 
 	// 6. 执行离线重放
-	mux.HandleFunc("POST /agent/v1/replays/execute", s.handleExecuteReplay)
+	mux.HandleFunc("POST /agent/v1/replays/execute", s.withClaimCode(s.handleExecuteReplay))
 
 	// 7. 查询重放结果
-	mux.HandleFunc("GET /agent/v1/replays/{taskId}/result", s.handleGetReplayResult)
+	mux.HandleFunc("GET /agent/v1/replays/{taskId}/result", s.withClaimCode(s.handleGetReplayResult))
 
 	// 8. 取消重放
-	mux.HandleFunc("POST /agent/v1/replays/{taskId}/cancel", s.handleCancelReplay)
+	mux.HandleFunc("POST /agent/v1/replays/{taskId}/cancel", s.withClaimCode(s.handleCancelReplay))
 
 	// 9. 强制清理与复位
-	mux.HandleFunc("POST /agent/v1/purge", s.handlePurge)
+	mux.HandleFunc("POST /agent/v1/purge", s.withClaimCode(s.handlePurge))
 
 	// 9.1 契约事件通道状态自检与受控注入 (ADR-42)
-	mux.HandleFunc("GET /agent/v1/event-channel/status", s.handleEventChannelStatus)
-	mux.HandleFunc("POST /agent/v1/event-channel/inject", s.handleEventChannelInject)
+	mux.HandleFunc("GET /agent/v1/event-channel/status", s.withClaimCode(s.handleEventChannelStatus))
+	mux.HandleFunc("POST /agent/v1/event-channel/inject", s.withClaimCode(s.handleEventChannelInject))
 
 	// 10. WebSocket 二进制流
-	mux.HandleFunc("GET /agent/v1/stream", s.handleStream)
+	mux.HandleFunc("GET /agent/v1/stream", s.withClaimCode(s.handleStream))
 }
 
 func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
-	// 校验 ClaimCode
-	clientClaim := r.Header.Get(agentproto.HeaderClaimCode)
-	if clientClaim != "" && clientClaim != s.claimCode {
-		http.Error(w, "Forbidden: Invalid ClaimCode", http.StatusForbidden)
-		return
-	}
-
 	// 检查主控期望租约
 	expectedType := r.Header.Get(agentproto.HeaderExpectedLeaseType)
 	expectedRefStr := r.Header.Get(agentproto.HeaderExpectedLeaseRef)
@@ -745,13 +751,6 @@ func (s *AgentServer) handleSyncMonitors(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *AgentServer) handleArmStandby(w http.ResponseWriter, r *http.Request) {
-	clientClaim := r.Header.Get(agentproto.HeaderClaimCode)
-	if clientClaim != "" && clientClaim != s.claimCode {
-		log.Printf("[Agent] [HTTP 403] 待命预挂载认领码不匹配 (RemoteAddr: %s)", r.RemoteAddr)
-		http.Error(w, "Forbidden: Invalid ClaimCode", http.StatusForbidden)
-		return
-	}
-
 	var req agentproto.ArmStandbyReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		log.Printf("[Agent] [HTTP 400] 待命预挂载 JSON 解析失败: %v", err)

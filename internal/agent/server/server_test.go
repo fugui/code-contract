@@ -117,6 +117,16 @@ func TestAgentIPAllowlistAndClaimCode(t *testing.T) {
 		t.Errorf("expected 403 Forbidden for wrong ClaimCode, got %d", recBadClaim.Code)
 	}
 
+	// 2.5 白名单 IP 未携带 ClaimCode (显式配置了 ClaimCode 时必须拒绝)
+	reqEmptyClaim := httptest.NewRequest(http.MethodGet, "/agent/v1/handshake", nil)
+	reqEmptyClaim.RemoteAddr = "127.0.0.1:54321"
+	recEmptyClaim := httptest.NewRecorder()
+	handler.ServeHTTP(recEmptyClaim, reqEmptyClaim)
+
+	if recEmptyClaim.Code != http.StatusForbidden {
+		t.Errorf("expected 403 Forbidden for missing ClaimCode when ClaimCode is configured, got %d", recEmptyClaim.Code)
+	}
+
 	// 3. 白名单 IP 携带正确的 ClaimCode
 	reqOK := httptest.NewRequest(http.MethodGet, "/agent/v1/handshake", nil)
 	reqOK.RemoteAddr = "127.0.0.1:54321"
@@ -187,6 +197,61 @@ func TestAgentIPAllowlistWithProductionControlPlane(t *testing.T) {
 
 	if recForbidden.Code != http.StatusForbidden {
 		t.Errorf("expected 403 Forbidden for non-whitelisted IP, got %d", recForbidden.Code)
+	}
+}
+
+// TestAgentServer_DefaultNoClaimCodeTrustsAllowlist 验证默认未配置 ClaimCode 时信任白名单主控 IP，并容忍空或历史遗留认领码
+func TestAgentServer_DefaultNoClaimCodeTrustsAllowlist(t *testing.T) {
+	srv, err := NewAgentServer(AgentServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		AllowIPs:   []string{"127.0.0.1", "10.1.64.178"},
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer failed: %v", err)
+	}
+	if srv.ClaimCode() != "" {
+		t.Fatalf("expected empty ClaimCode by default, got %q", srv.ClaimCode())
+	}
+	srv.eventInjectFactory = func(uid uint32, netnsPath string) eventChannelClient {
+		return &stubEventChannelClient{}
+	}
+
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+	handler := srv.ipAllowlistMiddleware(mux)
+
+	for _, tc := range []struct {
+		name      string
+		claimCode string
+	}{
+		{name: "empty_claim_code", claimCode: ""},
+		{name: "stale_claim_code", claimCode: "stale-old-code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, path := range []string{"/agent/v1/handshake", "/agent/v1/event-channel/status"} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.RemoteAddr = "10.1.64.178:54321"
+				if tc.claimCode != "" {
+					req.Header.Set(agentproto.HeaderClaimCode, tc.claimCode)
+				}
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET %s from 10.1.64.178 (%s) = %d, want 200 (body: %s)", path, tc.name, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+
+	// 非白名单 IP 依然被 ipAllowlistMiddleware 拦截
+	for _, path := range []string{"/agent/v1/handshake", "/agent/v1/event-channel/status"} {
+		reqForbidden := httptest.NewRequest(http.MethodGet, path, nil)
+		reqForbidden.RemoteAddr = "10.20.30.40:54321"
+		recForbidden := httptest.NewRecorder()
+		handler.ServeHTTP(recForbidden, reqForbidden)
+		if recForbidden.Code != http.StatusForbidden {
+			t.Fatalf("GET %s from non-allowlisted IP = %d, want 403", path, recForbidden.Code)
+		}
 	}
 }
 

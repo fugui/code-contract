@@ -96,11 +96,6 @@ func MQPortForUID(uid uint32) uint16 {
 }
 
 func (s *AgentServer) handleEventChannelStatus(w http.ResponseWriter, r *http.Request) {
-	if clientClaim := r.Header.Get(agentproto.HeaderClaimCode); s.claimCode != "" && clientClaim != s.claimCode {
-		http.Error(w, "Forbidden: Invalid ClaimCode", http.StatusForbidden)
-		return
-	}
-
 	probeReady := false
 	probeDetail := ""
 	var pubsubStats ebpf.PubsubStats
@@ -143,11 +138,6 @@ func (s *AgentServer) handleEventChannelStatus(w http.ResponseWriter, r *http.Re
 }
 
 func (s *AgentServer) handleEventChannelInject(w http.ResponseWriter, r *http.Request) {
-	if clientClaim := r.Header.Get(agentproto.HeaderClaimCode); s.claimCode != "" && clientClaim != s.claimCode {
-		http.Error(w, "Forbidden: Invalid ClaimCode", http.StatusForbidden)
-		return
-	}
-
 	var req EventInjectHTTPReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
