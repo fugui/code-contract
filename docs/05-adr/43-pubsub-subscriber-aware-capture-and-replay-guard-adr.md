@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | 文档编号 | ADR-43 |
-| 文档版本 | v1.0.0 |
+| 文档版本 | v1.1.0（评审修订：D1.1 补固化期校验与逃生口、D1.3 补 Agent 级 `LIVE_PUBLISHER` 模式及边界、D2.1/D2.2 补模板种子全字段 enrich 与 `EntryOperation` 唯一性兜底、D3.2/M4-C 对齐 `403`/`422` 语义、D4.1 补前置 spike、修正 M4-A/M4-B 工作量与验收标准） |
 | 日期 | 2026-12-18 |
 | 关联特性 | `F-replay-event-channel` |
 | 演进关系 | 延续 [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md)（Pub/Sub 契约事件捕获与纯 Go 重放注入）；遵守 [ADR-37](./37-tenant-environment-binding-and-live-dial-target-adr.md)（同机多租户隔离与运行期归属）、[ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)（受控术语）及 [ADR-22](./22-pluggable-transport-driver-and-mesh-capture-adr.md) / [ADR-23](./23-dophi-mesh-uprobe-bypass-capture-adr.md)（探针卫生与五出口幂等清理） |
@@ -55,11 +55,13 @@
 1. **全量程 `stateful` 门禁（消除多条盲放漏洞）**：
    - 扩展 `CheckStatefulSinglePacketGuard`（`internal/server/diff/event_injection.go:268`）：只要 `len(records) >= 1` 且任一选中条目命中 `enabled && stateful` 的 `contract_event_bindings` 规则，而任务未针对该入口提供有效事件注入计划，即返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`（不再局限于 `len(records) == 1`，也不再以「同会话事件数 == 0」作为拦截前提——从而同步堵住「会话有事件但调用方未传/去勾计划」的盲放路径）。
    - 根据同会话该入口关联 topic 的已捕获事件数区分引导文案：事件数为 `0` 时明确提示「录制未纳管发布者或未捕获该 topic，请补齐发布者重录或跨会话导入事件」；事件数 `> 0` 时提示「本会话已捕获可用事件，请为任务勾选或配置事件注入计划」。
-   - **黄金套件执行对齐**：通过黄金套件触发重放的调度路径同样须执行该校验（检查条目快照中是否包含对应入口的事件注入计划）。
+   - **黄金套件固化期与执行期双端对齐**：通过黄金套件触发重放的调度路径（`prepareGoldenSuiteEventPlans`）须执行该校验（检查条目快照中是否包含对应入口的事件注入计划），用于兜底存量套件与固化后新启用的 `stateful` 绑定；且校验必须**前移至固化（curate）时点**（`handlers/golden_suite_handler.go` `CurateGoldenSuite`）——若固化所选链包含 `stateful` 入口但未固化对应事件注入快照，默认直接返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN` 阻断，仅当请求显式传 `allow_stateful_blind=true` 时允许放行并写入 `sys_audit_logs`。
 2. **同构兄弟 topic 分组 OR 语义**：
    - 针对同一 `EntryOperation`（及非空 `EntryServiceName`）存在多条同构绑定（如 `MSC_PARA_EVENT` 与 `ESC_PARA_EVENT` 同绑 `WALGetResultPeriodicScanA`），门禁校验与前置告警必须按入口操作分组采用 **OR 逻辑**：组内任一 topic 存在有效注入计划（或存在可用事件）即视为满足，严禁按 AND 逻辑在单测量端或单曝光端环境中误拦。
-3. **受控审计逃生口**：
-   - 创建重放任务/黄金套件执行请求支持显式布尔字段 `allow_stateful_blind=true`；启用时允许放行无注入计划的 `stateful` 任务（用于故意验证超时路径、半实车真实发布者在环或业务侧自研仿真桩联调场景），但必须强制写入 `sys_audit_logs` 记录操作者、入口接口与跳过原因。
+3. **受控审计逃生口与 Agent 级模式声明**：
+   - 创建重放任务 / 黄金套件固化 / 黄金套件执行请求支持显式布尔字段 `allow_stateful_blind=true`；启用时允许放行无注入计划的 `stateful` 任务或固化条目（用于故意验证超时路径等单次场景），但必须强制写入 `sys_audit_logs` 记录操作者、入口接口与跳过原因。
+   - **半实车常驻场景免逐次传参（Agent 级 `event_chain_mode`）**：在 `Agent` 级（`contract_agents.event_chain_mode`，遵循 ADR-37 Q2 不建独立环境表，同时避免产品级开关穿透同产品纯仿真环境与 CI 门禁）新增事件链模式声明，取值 `SIMULATED`（默认：发布者由平台 Mock/事件注入仿真）与 `LIVE_PUBLISHER`（真实发布者常驻在环，`stateful` 入口默认不配注入计划）。声明为 `LIVE_PUBLISHER` 的 Agent 上任务创建/执行免传 `allow_stateful_blind` 即可放行，但每次放行仍写 `sys_audit_logs`；模式声明本身须由 Agent 所有者（`OwnerID`）或 `contract_admin` 设置并留痕。
+   - **模式互斥与固化期边界**：① `LIVE_PUBLISHER` 仅适用于真实发布者确实在环且未被下游 Mock 阻断的链路（如 `PASSTHROUGH` / 半实车外部硬件激励场景），前端与调度器在放行时须提示确认发布者未被全代答 `REPLAY_MOCK` 拦截；② 黄金套件固化期**不因**某台 Agent 为 `LIVE_PUBLISHER` 而静默跳过校验（仍须固化事件快照或显式传 `allow_stateful_blind=true`），防止无快照套件流入 `SIMULATED` CI 门禁。
 4. **前置可观测与引导修复**：
    - 升级 `SuggestEventInjectionPlans`（`internal/server/callgraph/event_match.go:366`）：即使 `len(events) == 0`，仍需加载 `activeBindings` 检查选中记录是否命中 `stateful` 绑定，返回明确的结构化缺失告警与缺失绑定信息供 `ReplayTaskCreatorModal` 直接展示。
    - 修复 `RecordingStartDrawer.tsx:650-664`：移除无条件回退到全部 `enabled` 绑定的兜底逻辑，仅展示与当前所选进程（含 D2 自动补挂后）真实匹配的事件 topic，避免给用户制造「会捕获事件」的假象。
@@ -68,11 +70,16 @@
 
 1. **前置数据修正与弹性校验**：
    - 一次性迁移修正现网 `contract_event_bindings` 中填反的 `publisher_process_id` / `subscriber_process_id`（例如 `MSC_PARA_EVENT` / `ESC_PARA_EVENT` 绑定中将发布者置为 `SC` 蓝图、订阅者置为 `WAL` 蓝图）。
-   - 绑定管理 CRUD（`handlers/contract_event_binding_handler.go`）采用**「允许可选 + 语义告警」**而非强校验「publisher ≠ subscriber 且二者必填」，以兼容内置默认模板及多订阅者/过渡期绑定；仅当 `publisher_process_id` 有效且（`subscriber_process_id` 命中或 `entry_service_name` 归属进程命中）时才启用自动补挂。
+   - **模板种子数据全字段 enrich**：`DefaultContractEventBindingTemplates`（`models/contract_event.go`）当前 `PublisherProcessID`、`SubscriberProcessID` 与 `EntryServiceName` 均为空——新产品以模板播种后，不仅 D2.2 分支 B 的判定 ①② 落空，且因缺少 `publisher_process_id` 也无法锁定待补挂发布者，自动补挂将开箱失效。迁移与新产品播种须沿 `EntryOperation → ProtoOperation(product_id, version_id, is_active=true) → ModuleService / ServiceContract → ModuleProcessBinding → ArchProcess` 反查，**仅在唯一命中时**自动补齐 `EntryServiceName` 与 `SubscriberProcessID`（多命中或命中 ADR-16 `MULTI_IMPL` 时标为待 `contract_admin` 人工确认，严禁猜测），并**同步引导/补齐 `PublisherProcessID`**；同时 D2.2 分支 B 保留判定 ③ 兜底历史绑定数据。
+   - 绑定管理 CRUD（`handlers/contract_event_binding_handler.go`）采用**「允许可选 + 语义告警」**而非强校验「publisher ≠ subscriber 且二者必填」，以兼容内置默认模板及多订阅者/过渡期绑定；仅当 `publisher_process_id` 有效且命中 D2.2 分支 B 任一订阅者判定时才启用自动补挂；若订阅者命中但 `publisher_process_id` 为空，须在 `process_diagnostics` 与录制启动预览中输出显式提示，严禁静默失效。
    - 审计并按需调整 `loadActiveEventBindings`（`internal/server/diff/event_injection.go:415`）按 `Topic|EntryOperation` 去重的规则，确保同一 topic 存在多个订阅方绑定时不会在构建白名单或反查期间被误裁剪。
 2. **`resolveSessionEventTargets` 扩展双分支**：
    - 保留现状分支 A：所选进程为绑定发布者 → 下发 topic + 该进程 PID。
-   - 新增分支 B：所选进程为绑定订阅者（`subscriber_process_id ∈ 所选 archIDs`，或 `entry_service_name` 归属 `ArchProcess` ∈ 所选）→ ① 照常下发 topic 白名单；② 反查同机同租户的发布者运行期 PID 追加至事件探针列表（标记 `source = auto_publisher_heal`）。**补挂的发布者仅挂 `PUBSUB_ProduceDataOneWay` 事件探针，不进入 RPC 录制范围，不占用 RPC 帧预算**。
+   - 新增分支 B：所选进程为绑定订阅者，按以下三判定**依次匹配、命中其一即触发**（兜底模板种子与历史绑定数据）：
+     ① `subscriber_process_id ∈ 所选 archIDs`；
+     ② `entry_service_name` 归属 `ArchProcess` ∈ 所选；
+     ③ 仅当 `subscriber_process_id` 与 `entry_service_name` 双空时兜底：`EntryOperation` 沿 `ProtoOperation(product_id, version_id, is_active=true) → ModuleService / ServiceContract → ModuleProcessBinding` 反查归属 `ArchProcess` ∈ 所选；若反查结果基数 > 1 或命中 ADR-16 `MULTI_IMPL` 多实现契约，拒绝静默盲挂并在诊断中告警提示补齐显式归属。
+     命中后：① 照常下发 topic 白名单；② 反查同机同租户的发布者运行期 PID 追加至事件探针列表（标记 `source = auto_publisher_heal`）。**补挂的发布者仅挂 `PUBSUB_ProduceDataOneWay` 事件探针，不进入 RPC 录制范围，不占用 RPC 帧预算**。
    - 迁移过渡期兼容：若旧绑定 `publisher_process_id` 等于入口归属进程且 `subscriber_process_id` 为空，按旧语义运行并在预览与对账中输出修正提示。
 3. **ADR-37 同机多租户精确消歧（关键安全约束）**：
    - `contract_event_bindings.publisher_process_id` 为架构蓝图 `ArchProcess.ID`，而宿主机同一 Agent 下常并行运行多套独立租户（同机多 `csg_endpoint` / 多 Linux `uid`，共享同一 `arch_process_id`）。
@@ -89,7 +96,7 @@
 1. **默认同会话 + 显式跨会话双路径**：
    - `HydrateEventInjectionPlans`（`internal/server/diff/event_injection.go:470`）默认行为保持不变，继续强制同 `session_id` 校验；仅当计划显式传入 `source_session_id`（且不等于当前重放会话 ID）时进入跨会话导入分支。
 2. **权限、租户与载荷校验（不可放松）**：
-   - 必须校验调用者对 `source_session_id` 所属 `RecordingSession` 的读取权限：**他人 `PRIVATE` 会话严格返回 `403`**（禁止仅校验同 `product_id` 导致越权读取他人私有录制载荷）。
+   - 必须校验调用者对 `source_session_id` 所属 `RecordingSession` 的读取权限：**引用他人同产品 `PRIVATE` 会话严格返回 `403`**（Anti-IDOR，禁止越权读取他人私有录制载荷）；**跨产品、不存在或已过期清理的 `source_session_id` / `event_record_id` 统一返回 `422 EVENT_INJECTION_PLAN_INVALID`**（与 `HydrateEventInjectionPlans` 现有语义一致，且防止跨产品 ID 存在性探测）。
    - 复用 E3/E4 校验：同 `product_id`、同 `topic`、命中当前版本有效绑定白名单、`payload_bytes` SHA-256 校验，且源事件 `actionId` 必须通过显式 `action_id_rewrite_map` 对齐前置 Mock `SCQueueActionRep.actionids`。
 3. **1→N 多 `actionId` 扇出与幂等键防碰撞**：
    - 一次入口调用（如 `WALRequestPeriodicScanA`）可能产生多个 `actionId`（例如 4 次 `SCQueueActionA`）。跨会话借用同一条同构就绪通知事件模板（如 16B `SCActionResultAvailableMsg`）时，允许按目标 `actionId` 扇出展开为多条 `EventInjectionPlan`（每条绑定独立的 `orig -> target` `action_id_rewrite_map`）。
@@ -104,6 +111,7 @@
 
 1. **投递侧（`DELIVER`）捕获演进路径**：
    - 遵循 ADR-42 D1.2 原文指引，在 `dopra`/`swp` 源码中定位**已完成本地订阅表查表、可直接读取 `topicName[64]` 的上层订阅回调分发入口**（与 `PUBSUB_ProduceDataOneWay` 读 `hTopicHandle+16` 对称），确保 BPF 入口白名单过滤继续有效且无冷启动盲区。
+   - **前置 spike（立项准入门槛）**：候选挂载点须先经线上符号/偏移实证——`PUBSUB_ProduceDataOneWay` 可挂载源于 ADR-42 A.2 的实测，而收帧侧尚未实证。PSSAF 层候选点（如 `Subscriber.cpp` 的 `wrapContext->topic` / `TopicsSubSearch`）属 C++ 模板与 wrapper，符号稳定性弱于 dopra C 层，挂载点应优先落在 dopra client 内部「查订阅表得 `tagSubTopic.acSubTopicName[64]` 后调用 `pfnDataFunc`/`pfnCallback`」的单一直线路径上。spike 结论（无 debuginfo `.so` 符号可得性与防内联核验、偏移稳定性、每消息必经性、回调入参是否为完整单条 `DataWithTrace` 载荷）作为 D4 立项评审的准入材料。
    - 若启用 `DELIVER` 入库，必须同步解决数据库去重策略（不再依赖含 `occurred_at` 的唯一索引去重双侧副本）、`SuggestEventInjectionPlans` 的 `PUB` 优先/`DELIVER` 兜底口径，以及 `ReconcileSessionEvents` 的双侧统计分离。
 2. **绑定自发现演进路径**：
    - 优先通过**静态源码或配置扫描**（提取 `Publisher::Publish` / `Subscriber::Subscribe` 的 topic 常量与所属模块归属）自动生成 `contract_event_bindings` 候选记录，经 `contract_admin` 或模块负责人审核生效，零运行期开销且无冷启动盲区。
@@ -114,9 +122,9 @@
 
 | 阶段 | 核心交付 | 预估工作量 | 主要影响模块 | 量化验收标准 |
 |---|---|---|---|---|
-| **M4-A 门禁与可观测止血** | 现网 `contract_event_bindings` 归属数据修正；D1 全量程 `stateful` 门禁（含兄弟 topic OR 语义、`allow_stateful_blind` 逃生口与审计）；`SuggestEventInjectionPlans` 零事件告警；`RecordingStartDrawer` 预览假象修复 | 1~2 天 | `models/`（迁移脚本）、`internal/server/diff/event_injection.go`、`internal/server/diff/scheduler.go`、`internal/server/callgraph/event_match.go`、`frontend/src/pages/ReplayWorkbenchPage/ReplayTaskCreatorModal.tsx`、`frontend/src/pages/RecordingWorkbenchPage/RecordingStartDrawer.tsx` | 多条含 `stateful` 入口且无注入计划的任务创建返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`；同组兄弟 topic 满足其一即放行；`allow_stateful_blind=true` 放行且写入 `sys_audit_logs`；只选订阅方时录制预览不再误报无关 topic |
-| **M4-B 订阅侧自动补挂发布者** | D2 `resolveSessionEventTargets` 订阅者分支 + ADR-37 `(agent_id, csg_endpoint, resolved_uid)` 多租户消歧；`SyncMonitorReq` 结构化 `event_targets` 升级；`DISARMED`/跨 Agent 可控降级；预览去勾、对账口径区分与全量审计 | 2~3 天 | `internal/server/recorder/orchestrator.go`、`pkg/agentproto/`、`internal/agent/server/http_server.go`、`handlers/contract_event_binding_handler.go`、`frontend/src/pages/RecordingWorkbenchPage/` | 仅选订阅方 `WAL` 创建录制会话时，同租户发布者 `SC` 自动纳入事件探针，捕获 `MSC_PARA_EVENT` `PUB` 记录且归属进程为 `SC`；同机多租户环境无跨 `uid` 误挂；发布者 `DISARMED` 或失联时录制不阻塞且 `process_diagnostics` 留痕；后续重放自动推荐并通过基线 `PASS` |
-| **M4-C 显式跨会话事件导入（按需）** | D3 显式 `source_session_id` 导入校验（含 `PRIVATE` 403 越权拦截）、1→N 多 `actionId` 扇出与 `IdempotencyKey` 防碰撞、跨会话事件选择与导入 UI | 2 天 | `internal/server/diff/event_injection.go`、`internal/server/diff/scheduler.go`、`pkg/replay/event_orchestrator.go`、`handlers/`、`frontend/src/pages/ReplayWorkbenchPage/` | 跨产品或引用他人 `PRIVATE` 会话导入返回 `403`；复用单条历史事件模板扇出至 4 个 `actionId` 重放 `PASS` 且 `event_trace` 4/4 消费确认；源分区清理后任务与黄金套件仍可独立重放 |
+| **M4-A 门禁与可观测止血** | 现网 `contract_event_bindings` 归属数据修正与模板种子全字段 enrich（D2.1）；D1 全量程 `stateful` 门禁（含兄弟 topic OR 语义、`allow_stateful_blind` 逃生口、Agent 级 `event_chain_mode` 与审计）；黄金套件固化期校验；`SuggestEventInjectionPlans` 零事件告警；`RecordingStartDrawer` 预览假象修复 | 2~3 天 | `models/`（`agent.go`、迁移脚本）、`internal/server/diff/event_injection.go`、`internal/server/diff/scheduler.go`、`internal/server/callgraph/event_match.go`、`handlers/golden_suite_handler.go`、Agent 配置 handler、`frontend/src/pages/ReplayWorkbenchPage/`（`ReplayTaskCreatorModal.tsx`、`GoldenCurateDrawer`）、`frontend/src/pages/RecordingWorkbenchPage/RecordingStartDrawer.tsx`、Agent 配置表单 | 多条含 `stateful` 入口且无注入计划的任务创建返回 `422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`；同组兄弟 topic 满足其一即放行；`allow_stateful_blind=true` 放行且写入 `sys_audit_logs`；黄金套件固化无事件快照默认返回 `422` 且传 `allow_stateful_blind=true` 写审计；Agent 设 `LIVE_PUBLISHER` 后任务放行并写审计且不放开固化期校验；模板种子唯一反查补齐、多命中不误填；只选订阅方时录制预览不再误报无关 topic |
+| **M4-B 订阅侧自动补挂发布者** | D2 `resolveSessionEventTargets` 订阅者分支 + ADR-37 `(agent_id, csg_endpoint, resolved_uid)` 多租户消歧；`SyncMonitorReq` 结构化 `event_targets` 升级；`DISARMED`/跨 Agent 可控降级；预览去勾、对账口径区分与全量审计（跨 server/agentproto/agent/frontend 四层，含协议字段升级与 Agent 符号预检改造） | 3~5 天 | `internal/server/recorder/orchestrator.go`、`pkg/agentproto/`、`internal/agent/server/http_server.go`、`handlers/contract_event_binding_handler.go`、`frontend/src/pages/RecordingWorkbenchPage/` | 仅选订阅方 `WAL` 创建录制会话时，同租户发布者 `SC` 自动纳入事件探针，捕获 `MSC_PARA_EVENT` `PUB` 记录且归属进程为 `SC`；同机多租户环境无跨 `uid` 误挂；发布者 `DISARMED` 或失联时录制不阻塞且 `process_diagnostics` 留痕；后续重放自动推荐并通过基线 `PASS` |
+| **M4-C 显式跨会话事件导入（按需）** | D3 显式 `source_session_id` 导入校验（含 `PRIVATE` 403 越权拦截）、1→N 多 `actionId` 扇出与 `IdempotencyKey` 防碰撞、跨会话事件选择与导入 UI | 2 天 | `internal/server/diff/event_injection.go`、`internal/server/diff/scheduler.go`、`pkg/replay/event_orchestrator.go`、`handlers/`、`frontend/src/pages/ReplayWorkbenchPage/` | 跨产品或引用他人 `PRIVATE` 会话导入被拒（引用他人 `PRIVATE` 会话返回 `403` 越权、跨产品返回 `422 EVENT_INJECTION_PLAN_INVALID` 资源域不匹配）；复用单条历史事件模板扇出至 4 个 `actionId` 重放 `PASS` 且 `event_trace` 4/4 消费确认；源分区清理后任务与黄金套件仍可独立重放 |
 
 ### 继承红线与门禁约束
 
