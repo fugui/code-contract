@@ -159,6 +159,7 @@
    - Agent 仅暴露 `GET /agent/v1/event-channel/status`（返回 `probe_ready`、`inject_ready`、自检详情）与 `POST /agent/v1/event-channel/inject`（仅接受重放引擎携带完整 `EventInjectionPlan` 快照调用）。
    - **严禁提供任意 topic/任意载荷的通用发布接口**；服务端下发前与 Agent 执行前双重校验 `topic ∈ 白名单`、载荷源自 `event_record_id` 快照、`precondition` 闭合、当前持有有效排他 `REPLAY` 租约（争抢 `409`）及 `SHARED`/`PRIVATE` 所有权（越权 `403`）。
 3. **SHARED 环境独立授权与 CI 常设授权**：
+   - [ADR-44 §2](./44-intranet-access-policy-adr.md) 提议按专用测试环境配置注入范围。该提案尚未替代下述授权规则。
    - 不复用「服务认领」条款。`SHARED` 环境默认禁用注入；启用注入需由环境所有者或 `contract_admin` 执行：
      - **逐任务显式授权**（审批人、时间写入任务元数据），或
      - 面向黄金套件 / 固定 `EventInjectionPlan` 指纹授予**带有效期的常设授权**（满足 F-27 无人值守 CI 门禁与定时回归需求）。

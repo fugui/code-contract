@@ -3,8 +3,8 @@
 [产品版本契约池设计](./10-product-contract-pools.md) 说明 ADR-41 涉及的范围、发布与恢复边界。
 
 - **文档编号**：`01-system-architecture.md`
-- **文档版本**：v1.17.0（M1~M57 已交付，依据 `ADR-35` 规划 `M58 ~ M60`：业务仓 Proto 源码源头整改 Plan → Approve → Apply → Verify 闭环，保持 `code-contract` 对业务仓只读边界、全产品域 `product_id` 强隔离与 `cmd/agent` 九包防腐红线不变）
-- **更新日期**：2026-12-07
+- **文档版本**：v1.17.1（M1~M57 已交付，依据 `ADR-35` 规划 `M58 ~ M60`：业务仓 Proto 源码源头整改 Plan → Approve → Apply → Verify 闭环，保持 `code-contract` 对业务仓只读边界、全产品域 `product_id` 强隔离与 `cmd/agent` 九包防腐红线不变）
+- **更新日期**：2026-12-18
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M57 已交付 (`✅ 已交付`)；启动 `ADR-35` (`M58 ~ M60`) 架构演进设计
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.35.0)、[`02-living-contract-philosophy.md`](../01-features/02-living-contract-philosophy.md)、[`01-cros-rpc-protocol-spec.md`](../07-references/01-cros-rpc-protocol-spec.md) (v1.0.0)、[`02-drt-uprobe-abi-reference.md`](../07-references/02-drt-uprobe-abi-reference.md)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-36`](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)
@@ -13,6 +13,7 @@
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.17.1** | **2026-12-18** | 区分用户会话和机器调用，校准 Agent 可选认领码、共享纳管、租用与管理员权限。 |
 | **v1.17.0** | **2026-12-07** | **依据 [`ADR-35` v1.1.0](../05-adr/35-proto-source-remediation-and-plan-apply-governance-adr.md)（`M58 ~ M60`）新增 §5.9 业务仓 Proto 源码源头整改（Plan → Approve → Apply → Verify）架构**：1. 严格维持 `code-contract` 对业务仓只读边界（不持有写凭据、不推送提交），新增领域包 `internal/server/remediation` 消费 `data/protos/products/<product_id>/`；2. 新增 4 张控制面表（C 类：`contract_remediation_plans`、`contract_product_remediation_tokens`；D 类：`contract_remediation_items`、`contract_remediation_executions`，自有表总数 44 → 48）；3. 分产品 `X-Remediation-Token` 定域拉取不可变 `RemediationPlan v1` JSON 并回传幂等 `ExecutionReport v1`，Git 同步新 Commit 后自动核销 `VERIFIED` |
 | **v1.16.0** | **2026-12-06** | **依据 [`ADR-36` v1.2.0](../05-adr/36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（`M53 ~ M57`）演进系统总体架构**：1. 接入 `code-bench` 共享只读表 `architecture_elements`（`PlatformArchElement` 严禁入 `OwnModels()`）与 `repositories.subsystem_id -> product_id` 归属；2. 废旧 4 表（`contract_subsystems/functional_groups/modules/mig_backups`）并新增 3 表（`contract_arch_profiles` / `contract_module_process_bindings` / `contract_product_ci_tokens`），全库收敛为 `44` 张 `contract_*` 自有表；3. 建立全系统 `product_id` 强隔离与 `data/protos/products/<product_id>/` 分产品存储目录树；4. 保持 `cmd/agent` 九包零 DB / 零 `.pb` / 零 CGO 防腐红线不变，仅在 `M56` 增补纯标准库 `/proc/<pid>/maps` `.so` basename 轻量采样 |
 | **v1.15.0** | **2026-11-29** | **依据 [`ADR-33`](../05-adr/33-rpc-record-and-call-chain-terminology-unification-adr.md)（`M50` 规划）同步术语正名**：采集事件统一为 `EVENT_CAPTURE_FRAME`，控制面/API/数据库语境统一为「RPC 记录 / 调用 / 采集帧」，DB 语义统一标注「单个数据库事务」 |
@@ -212,9 +213,9 @@ stateDiagram-v2
      - ① 严禁配置为回环地址（`127.0.0.0/8`，本地联调测试环境显式开启 `--dev-allow-loopback` 除外）；
      - ② 严禁指向公有云/私有云元数据地址（如 `169.254.169.254`）及广播/组播段；
      - ③ 校验目标端口在合规端口范围（`1024..65535`）；探测超时统一为 `3s`，握手探测失败时返回通用错误提示，严禁将对端真实原始响应体透出给客户端。
-3. **PRIVATE Agent 认领防抢注机制 (`Claim Code Guard`)**：
-   - 为防止普通用户在共享网络中恶意探测或将他人已启动的宿主机 Agent 抢注为个人的 `PRIVATE` 资产，Agent 在启动时通过 `crypto/rand` 自动生成一次性 16 字节十六进制安全认领码（`ClaimCode`，打印于 Agent 本地终端日志及受保护的本地文件 `/var/run/code-contract/claim.token`，仅宿主机拥有者可见）；
-   - 普通用户在控制台纳管个人 `PRIVATE` Agent 时，除填写 `IP:Port` 外必须填写正确的 `ClaimCode`；主控在向 Agent 发送首次初始化校验时传递该认领码，Agent 内存比对一致后建立绑定关系，杜绝内网盲注与未授权窃听。
+3. **Agent 认领码（可选）**
+   - [启动参数](../../cmd/agent/main.go)默认留空。受限内网按 `--allow-ips` 校验主控来源。登记时选择 `PRIVATE` 不会自动开启认领码。
+   - 显式配置 `--claim-code` 或 `CONTRACT_AGENT_CLAIM_CODE` 后，登记时填写匹配值，主控在握手等请求中携带 `X-Claim-Code`。[Agent](../../internal/agent/server/http_server.go) 在请求时校验，缺失或不匹配返回 `403`。使用者无需在每次录制或重放时重新输入。
 4. **WebSocket 采集帧安全边界**：
    - 主控在升级接收 WebSocket 连接时，设置 `conn.SetReadLimit(int64(MaxFrameBytes) + 56 + 1024)`，防止畸形超大帧引起内存溢出；单 Agent 实例挂载滑动窗口速率限制器。
 
@@ -432,9 +433,9 @@ sequenceDiagram
     participant Agent as code-contract-agent
     participant Kernel as Linux Kernel (BPF Subsystem)
 
-    User->>Server: POST /api/agents (指定 scope=PRIVATE/SHARED 与 IP:Port, PRIVATE 携带 claim_code)
+    User->>Server: POST /api/agents (指定 scope=PRIVATE/SHARED 与 IP:Port, 仅启用认领码时携带 claim_code)
     Server->>Server: 校验 SSRF (禁止回环/云元数据) + RBAC (普通用户仅允许创建 scope=PRIVATE 且绑定 owner_id=本人)
-    Server->>Agent: GET /agent/v1/handshake (附带 Claim-Code 校验头与 X-Expected-Lease: NONE/0)
+    Server->>Agent: GET /agent/v1/handshake (按配置携带 X-Claim-Code)
     Agent->>Kernel: Capget 校验 CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON + CAP_SYS_PTRACE & 读取 uname
     Kernel-->>Agent: 返回权限位图与内核版本
     Agent-->>Server: 200 OK (ProtocolVersion="1.0", BootID="...", HasEbpfCap=true, ActiveLease="", ArmedDigest="")
@@ -742,13 +743,14 @@ flowchart LR
 
 ## 6. 系统级安全架构与验证计划基线 (Security Guardrails & Verification Plan)
 
-依据工作区安全编码红线，阶段二架构冻结以下强制安全防护契约，并纳入阶段四自动化验收计划：
+在入口受控、Server 已严格验证身份的内网，用户在有效会话内完成日常工作。服务端按请求自动核对产品、资源归属和执行条件。运维配置一次可复用的连接和凭据。涉及公共变更时，优先在提交前一次展示影响。具体动作见[角色权限矩阵](./04-control-plane-and-web-console.md)，共享事件注入的简化方案见待评审的 [ADR-44](../05-adr/44-intranet-access-policy-adr.md)。
 
 1. **认证、授权与会话安全**：
-   - 控制面所有非公开 `/api/*` 接口（含 `/api/events` SSE 流）强制经 `commonAuth.AuthMiddleware` 校验 `HS256` JWT（显式拒绝 `none` 算法、强制校验 `exp` 过期时间）；`JWT_SECRET` 通过环境变量或密钥管理系统注入，严禁源码硬编码回退字面量（生产集群接入 KMS 标记见 `config/config.go` `TODO(security)`）。
+   - 控制面受保护的用户请求（含 `/api/events` SSE 流）经 `commonAuth.AuthMiddleware` 校验 `HS256` JWT（显式拒绝 `none` 算法、强制校验 `exp` 过期时间）；`JWT_SECRET` 通过环境变量或密钥管理系统注入，严禁源码硬编码回退字面量（生产集群接入 KMS 标记见 `config/config.go` `TODO(security)`）。
+   - CI 和源码整改执行器可分别使用产品级 `X-Contract-CI-Token` 与 `X-Remediation-Token`。Git Webhook 按仓库验签。主控与 Agent 的通信沿用 §4.1。机器请求独立识别调用方，具体规则见 [HTTP §1.2、§17、§18](../03-api/01-http-api-contract.md)。
    - 严禁在 URL Query 参数中传递 JWT 或任何凭据；前端登出时清空内存认证上下文并触发页面级重载跳转。
-   - 独立密码登录（调试模式）复用平台 `bcrypt` 加盐哈希存储，预留 MFA 与泄露密码库检测扩展位（`// TODO(security): 企业生产门户统一走 OAuth2/OIDC + MFA 强认证`）。
-   - **公私域防横向越权（Anti-IDOR）**：所有涉及 `PRIVATE` Agent、名下进程及 `PRIVATE` 录制素材的查询、修改、SSE 订阅与重放接口，普通用户之间强制在数据访问层校验 `owner_id == currentUser.ID`（未匹配返回 `403 Forbidden`）；管理员（`contract_admin`）被授予全团队运维查看、审计、租约异常解锁与安全审查特权，严禁仅靠前端隐藏入口。
+   - 独立密码登录（调试模式）复用平台 `bcrypt` 加盐哈希存储。门户登录策略由统一入口管理，模块内无需叠加第二次身份验证。
+   - **公私域归属**　普通用户只可访问本人的 `PRIVATE` Agent、挂载和录制素材，越权返回 `403`。管理员可跨用户运维和审计，以管理员本人身份发起录制或重放，仍受租约约束。服务端执行校验，前端按权限展示可用操作。
 2. **输入校验、编译沙箱与出站 SSRF/凭据零信任**：
    - `.pb` 描述集上传与 `POST /api/proto-schemas/compile` / Git `protocompile` Compilation Bundle 统一强制通过流式 `http.MaxBytesReader` / 解压边界校验 `<= 16MB` 体积上限；编译 100% 运行于纯 Go `github.com/bufbuild/protocompile` 内存虚拟文件解析器中（**全仓严禁 `os/exec` 调用外部 `protoc` 或 `git` 命令行**），所有 `.proto` 相对路径与 `proto_include_dirs` 经 `path.Clean` 强制消毒，拒绝 `..` 路径穿越与绝对路径；二进制 `FileDescriptorSet` 直接存入 PostgreSQL `bytea` 字段，不落地宿主机可执行文件系统，下载响应强制附加 `Content-Disposition: attachment`、`X-Content-Type-Options: nosniff` 与 `Cache-Control: no-store`（病毒扫描外部网关集成留存 `// TODO(security): 接入企业制品防病毒扫描服务`）。
    - **Git 凭据 / 敏感集成配置加密与脱敏**：`contract_git_repos` 的 `credentials_encrypted`、`webhook_secret_encrypted` 及 `contract_settings` 的 `llm_api_key_enc`、`smtp_password_enc`、`code_notifier_token_enc` 统一使用主密钥 **AES-256-GCM**（通过 **`CONTRACT_CRYPTO_KEY`** 环境变量或 KMS 注入；`// TODO(security): 生产环境接入 KMS`，严禁生产模式静默无密钥回退）加密持久化；改造 `handlers/settings.go` 与 `git_handler.go`，API 响应结构体统一标注 `json:"-"` 并过滤全部 `*_enc` / `*_sha256` 内部键，仅透出 `has_credentials`、`has_webhook_secret`、`llm_key_configured` 等布尔标记，且严禁向 `commonAudit` 写入未脱敏的敏感配置字段级 Diff；Webhook 回调签名为常量时间比对 (`subtle.ConstantTimeCompare`) 并受 `uk_contract_mr_dedup` (`git_repo_id, COALESCE(bundle_id, 0), event_phase, head_commit_sha, target_head_sha`) 唯一约束保护，兼顾 Fast-Forward/Rebase 同 SHA 合并门禁与重放幂等性。
@@ -765,7 +767,7 @@ flowchart LR
    - 数据库交互 100% 使用 GORM 参数化预编译查询，排序字段与状态枚举执行严格白名单校验，SQL 原始错误严禁透出至客户端响应。
    - **现网发现快照、纳管限流与公私域数据隔离守卫 (`ADR-24`)**：
      1. **快照脱敏与速率限制**：`POST /api/discovery/snapshots` 落盘前与 `GET /api/discovery/live` / `snapshots` 返回前均经 `Redactor` 对 `cmdline`/环境变量敏感参数掩码为 `***`，手动刷新按 `(user_id, agent_id)` 限 1 次 / 3 秒（并共享 `singleflight` 5s TTL 缓存），且每 `(agent_id, csg_addr)` 通过 FIFO 自动保留最近 `discovery.snapshot_retention_count`（默认 `50`，跳过最多 `20` 份置顶快照）防磁盘膨胀；
-     2. **权限分层与私有隔离**：观测纳管 (`POST /api/discovery/enroll`)、提升转正 (`POST /api/admin/arch-processes/:id/promote`) 与一键直录 (`POST /api/discovery/quick-record`) 严格按 `SHARED`（默认仅 `contract_admin` 或开启 `discovery.shared_enroll_enabled` 后的项目成员，单批上限 `discovery.enroll_batch_limit_shared=50`）vs `PRIVATE`（仅本人）校验，且私有 `PRIVATE` 录制及 `PROVISIONAL` 草稿节点（编码 `prv<agent_id>-<norm>`）默认严格隔离出全局 `SHARED` 物理依赖图、统一契约雷达、架构收件箱与 MR 权威影响分析；
+     2. **观测与使用**　启用 `discovery.v2_enabled` 后，已登录成员可在可见 Agent 上观测纳管（共享环境默认每批最多 50 项）。一键直录需取得排他租约。资产提升限管理员。个人 `PRIVATE` 录制和未转正的 `PROVISIONAL` 节点继续隔离于公共拓扑、契约雷达和 MR 影响分析。
      3. **Enroll 与 Arm 零旁路**：现网发现与 `Enroll` 流程严禁向 Agent 下发 `PUT /agent/v1/monitors/arm` 或触碰 `ExpectedArmedDigest`，防止未审查进程无意触发生产/共享测试机 eBPF 挂钩。
 3. **浏览器安全响应头与前端防 XSS**：
    - 保留并在 `cmd/server/main.go` 演进全局安全响应头：`Content-Security-Policy`（注：当前 `cmd/server/main.go` 已放行 `img-src`/`connect-src` 的 `blob:`，供 `/topology` 与 `/schemas?tab=graph` 纯客户端程序化矢量 SVG / 离屏 Canvas PNG 导出使用；Vite 微前端兼容期间保留 `style-src 'unsafe-inline'`，`script-src` 严禁启用 `unsafe-inline` 或 `unsafe-eval`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Permissions-Policy: camera=(), microphone=(), geolocation=()`，敏感 API 响应附加 `Cache-Control: no-store`；注：由于 `code-common/backend/server` 默认全局挂载 `Access-Control-Allow-Origin: *`，独立部署模式应通过 `commonServer.Options.CustomMiddlewares` 在门户路由前置覆盖严格受信任 CORS 域名白名单并挂载 API 速率限制器（`// TODO(security): 按生产门户域名收敛 CORS 白名单并收紧生产 CSP`）。

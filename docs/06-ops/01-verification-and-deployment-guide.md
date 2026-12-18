@@ -1,9 +1,9 @@
 # 架构与活体契约治理 (`code-contract`) 联调验证与生产部署手册
 
 - **文档编号**：`01-verification-and-deployment-guide.md`
-- **文档版本**：v1.4.0
+- **文档版本**：v1.4.1
 - **编制日期**：2026-10-29
-- **更新日期**：2026-11-23
+- **更新日期**：2026-12-18
 - **归属阶段**：阶段四：交付验证与运维指南
 
 ---
@@ -12,11 +12,11 @@
 
 ### 1.1 执行全套静态检查与单元测试
 ```bash
-# 后端格式化、静态检查与基础单测
-make test
+# 快速验证，跳过需要 PostgreSQL 的用例
+make test-unit
 
 # 携带物理隔离临时数据库的完整 CRUD 集成单测（注意：dbname 必须为 postgres 或 *_test）
-TEST_DB_DSN="host=127.0.0.1 port=5432 user=postgres password=CodeShield618! dbname=postgres sslmode=disable" make test
+TEST_DB_DSN="host=127.0.0.1 port=5432 user=postgres password=${TEST_DB_PASSWORD:?请设置本机隔离测试库密码} dbname=postgres sslmode=disable" make test
 
 # 前端 TypeScript 与 ESLint 检查（零 any、零警告）
 make lint
@@ -25,11 +25,11 @@ make lint
 ### 1.2 独立调试模式启动
 ```bash
 # 终端 1：编译并启动控制面后端（监听 :8091，自动承载内嵌微前端）
-cp config.yaml.example config.yaml
+test -f config.yaml || cp config.yaml.example config.yaml
 make build && ./code-contract-server
 
 # 终端 2（可选）：在目标被测节点上启动数据面 Agent（监听 :8092）
-./code-contract-agent --endpoint http://0.0.0.0:8092 --claim-code "your-claim-code"
+./code-contract-agent --listen 0.0.0.0:8092 --allow-ips "${SERVER_IP:?请设置主控实际来源 IP},127.0.0.1"
 
 # 终端 3（可选，仅用于前端热更新调试）：启动 Vite 开发服务器（监听 :5181）
 cd frontend && npm run dev
@@ -107,6 +107,9 @@ go run ./scripts/seed-large-topology \
 > 本节参数与命令行指引随 M22~M26 推进分阶段启用；因 `code-proto` 与 `protohub` 均未开发完成且未实际投入运行，**系统无任何历史 SQLite 或外部旧系统数据需要迁移**；`code-contract-server` 与 `code-contract-agent` 全仓严禁引入任何 SQLite 运行时依赖。
 
 ### 5.1 关键环境变量与安全配置
+
+**受限内网部署**　用户复用 Server 登录会话。部署时配置 Agent 允许的主控来源和实际使用的内网集成地址。Agent 认领码默认留空，见[登记步骤](./03-rpc-replay-operations-guide.md)。CI 和整改执行器使用各自的产品凭据，Webhook 使用对应仓库的密钥。日常查阅、录制、普通重放无需成员填写这些机器凭据。
+
 1. **`CONTRACT_CRYPTO_KEY`（32 字节 Base64 / Hex AES-256-GCM 主密钥）**：用于加密持久化 Git 访问令牌、Webhook Secret、LLM API Key、SMTP 密码及 `code-notifier` 调用令牌；生产环境由 KMS/环境变量注入，严禁硬编码于 `config.yaml` 或源码中；
 2. **内置标准规则与通用词根幂等初始化 (`M24`)**：
    - 无需运行任何外部迁移脚本，服务启动 `models.SetupWithDB` 时自动通过 `INSERT ... ON CONFLICT DO NOTHING` 幂等初始化默认静态规范规则（含 `dophi.order.v1` 多段式包名合规、`COMMENT_REQUIRED=WARNING` 等）及 `contract_vocabulary_terms` 通用基础词根（`source='BUILTIN_SEED'`、`is_approved=true`）；

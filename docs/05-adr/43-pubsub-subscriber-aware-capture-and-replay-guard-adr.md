@@ -141,6 +141,8 @@
 
 #### D3.3　服务端只改写一次
 
+> [ADR-44 §2](./44-intranet-access-policy-adr.md) 提议调整此处和 D1.3 的共享环境授权依据。最终载荷、前置依赖与消费证据仍须逐项核实。
+
 同一历史通知按已核定的必需 ID 展开为多条独立计划。每条跨会话计划显式给出唯一的原始 ID 到目标 ID 的映射。即使原始 ID 也在前置返回集合中，仍核验并应用指定映射。拒绝缺项、映射链、重复目标依赖及目标未出现在对应前置 Mock 中的计划。
 
 1. 服务端保存 `source_session_id`、`source_event_record_id`、源摘要和独立的 `original_action_id`。生成最终 `PayloadSnapshot`、`injected_action_id` 与最终摘要，清空发往 Agent 的 `ActionIDRewriteMap`。

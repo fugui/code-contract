@@ -1,7 +1,7 @@
 # RPC 离线回放实操指南
 
 - **文档编号**：`03-rpc-replay-operations-guide.md`
-- **文档版本**：v2.3.0
+- **文档版本**：v2.3.1（2026-12-18 校准 Agent 认领码及事件注入授权操作）
 - **编制日期**：2026-12-08（2026-12-17 修订：补充回放前风险预检、异常冷路径基础设施兜底 Mock、单进程 Mock 隔离边界与非 RPC 侧通道限制、零出站超时排查及任务级超时预算说明）
 - **归属阶段**：阶段四：交付验证与运维指南
 - **关联基线**：[`ADR-21`](../05-adr/21-csg-aware-agent-service-discovery-and-replay-mock-adr.md)、[`ADR-31`](../05-adr/31-rpc-replay-end-to-end-audit-and-production-readiness-adr.md)、[`ADR-34`](../05-adr/34-runtime-service-instance-naming-convention-adr.md)、[`ADR-37`](../05-adr/37-tenant-environment-binding-and-live-dial-target-adr.md)、[`03-csg-bind-addr-protocol-reference.md`](../07-references/03-csg-bind-addr-protocol-reference.md)
@@ -10,7 +10,9 @@
 
 ## 开始前 30 秒速览
 
-在验证环境做一次 RPC 离线回放，核心就做 **4 件事**：
+已有空闲且配置就绪的团队测试 Agent 时，登录后直接从第 4.3 节选择仿真策略。无需重复安装、登记或输入认领码。只有涉及契约事件注入的重放才需核对文末的授权条件。
+
+首次搭建验证环境共 **4 步**。
 
 | 步骤 | 要做什么 | 在哪操作 |
 | :--- | :--- | :--- |
@@ -100,20 +102,14 @@ sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf=ep' ./code-contrac
 | 参数 | 对应环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `--listen` | — | `0.0.0.0:9091` | Agent HTTP 管控监听地址与端口 |
-| `--allow-ips` | `CONTRACT_AGENT_ALLOW_IPS` | `127.0.0.1,...` | 允许访问该 Agent 的平台主控 IP/CIDR 白名单（逗号分隔） |
-| `--claim-code` | — | 自动生成 | 私有 Agent 认领码；留空时启动日志会自动打印一次性认领码 |
+| `--allow-ips` | `CONTRACT_AGENT_ALLOW_IPS` | 见[启动默认值](../../cmd/agent/main.go) | 部署时填实际的平台主控 IP 或 CIDR，多个值用逗号分隔 |
+| `--claim-code` | `CONTRACT_AGENT_CLAIM_CODE` | 空 | 选填。启用后在登记 Agent 时填写匹配值 |
 | `--csg-addr` | `CONTRACT_AGENT_CSG_ADDR` | 自动探测 | 当 `csg_server` 不在 `31800~31900` 端口段时显式指定 `<ip>:<port>`（支持逗号分隔） |
 | `--root-path` | `CONTRACT_AGENT_ROOT_PATH` | 空 | 可选，同机多租户环境下限定该 Agent 仅过滤某个租户根路径前缀 |
 
-### 2.4 记下终端输出的认领码
+### 2.4 确认主控可以访问 Agent
 
-启动成功后，在终端日志中找到并复制 `ClaimCode`，下一步在网页登记私有 Agent 时需要填写：
-
-```text
-[Agent] 监听地址: 0.0.0.0:9091, 白名单: [<平台主控IP> 127.0.0.1]
-[Agent] 认领码 (ClaimCode): c7a8b9f2e1
-[Agent] [✓] 内核特权检测通过: ...
-```
+检查启动日志中的监听地址，确认白名单包含主控实际来源。日志显示认领码校验“未启用”时，登记页的认领凭证留空。只有显式配置过认领码时才填写对应值。启动日志只显示启用状态，无需从日志寻找或复制密钥。
 
 ---
 
@@ -168,7 +164,7 @@ export SWP_CSG_TRANSPORT=tcp
 3. 点击 **「+ 登记我的私有 Agent」**，填写弹窗：
    - **Agent 唯一名称**：自定义标识，例如 `my-dev-agent-01`；
    - **HTTP 管控端点**：填写 `http://<验证机IP>:9091`；
-   - **私有 Agent 认领凭证 (ClaimCode)**：粘贴第 2 步终端输出的 `ClaimCode`；
+   - **私有 Agent 认领凭证**默认留空，已启用时按第 2.4 节填写。
 4. 点击 **「登记并探活」**，确认 Agent 状态显示在线且内核特权已就绪。
 
 ### 4.2 挂载被测进程并按需激活 `ARMED`
@@ -211,7 +207,7 @@ export SWP_CSG_TRANSPORT=tcp
 > [!WARNING]
 > **回放前风险预检、隔离边界与非 RPC 侧通道限制**：
 > - 发起批量回放前，平台会自动调用 `GET /api/replay-tasks/preflight` 核验该录制批次是否存在被噪音规则丢弃的同步 `EGRESS` 记录或静态依赖冲突；若提示高风险缺口，建议取消对应业务服务的噪音规则后重新录制。
-> - **隔离红线**：单进程 Mock 仅隔离下游 CROS RPC 出站流量，不隔离被测进程自身的内存状态机与内部副作用（回放请求会真实驱动目标进程状态机），**严禁指向生产或共享活体进程**。写类或带状态机契约触发的残留状态可能走入异常分支，建议优先验证只读契约，或在 **「改参派生用例」** 中变异唯一键后再执行回放。
+> - **隔离红线**：单进程 Mock 仅隔离下游 CROS RPC 出站流量，不隔离被测进程自身的内存状态机与内部副作用（回放请求会真实驱动目标进程状态机），**严禁指向生产进程或同时承担真实业务的共享进程**。团队公共 Agent 的 `SHARED` 只标识可见范围，重放应使用隔离的测试实例。写类或带状态机契约触发的残留状态可能走入异常分支，建议优先验证只读契约，或在 **「改参派生用例」** 中变异唯一键后再执行回放。
 > - **异步契约事件通道（PUB/SUB）**：对于「CROS RPC 提交 + Dophi Pub/Sub 异步事件回调」的有状态接口（如 `WALRequestPeriodicScanA` + `MSC_PARA_EVENT` / `ESC_PARA_EVENT` + `WALGetResultPeriodicScanA`），单靠网络层 RPC Mock 无法触发异步事件推送。请先确保录制时启用了对应 `contract_event_bindings` 绑定并捕获了契约事件，在创建重放任务或单包闭包重放时勾选系统自动推荐的 **契约事件注入计划 (`EventInjectionPlan`)**，由 Agent 在前置 RPC 完成后通过纯 Go 客户端向目标租户 Broker 注入事件快照。若依赖的是未纳管的其他进程内共享内存通道且未配置事件绑定，则仍需由被测进程启用自身仿真桩或在独立环境做非 Mock 联调。
 
 ---
@@ -260,4 +256,6 @@ export SWP_CSG_TRANSPORT=tcp
 ### 契约事件注入与 CI 门禁常设授权运维要点
 1. 若重放任务涉及 `stateful=true` 契约事件（如 `MSC_PARA_EVENT` / `ESC_PARA_EVENT` → `WALGetResultPeriodicScanA`），请确保录制时已启用相应事件捕获并在架构模型「契约事件绑定」页签维护绑定规则；单条盲放将被前置拦截（`422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN`）。
 2. 当目标 Agent 上报 `inject_ready=false` 时，平台将在创建任务或门禁评估前返回 `422 EVENT_INJECTION_AGENT_NOT_READY`；请在对应宿主机确认 `dophi_broker` 已随目标租户同 UID 启动后重试探活与自检。
-3. 在 `SHARED` 环境自动运行 F-27 CI 门禁黄金套件时，需由管理员在 **「Agent 与进程」→「事件通道授权」** 为指定套件 ID 与 `plan_fingerprint` 授予带有效期的常设授权（过期或撤销返回 `403 EVENT_INJECTION_SHARED_FORBIDDEN`）。
+3. 本人私有环境无需额外的事件注入授权。团队公共环境手工执行时，管理员可仅授权本次。已有匹配的常设授权时，成员可直接执行。
+4. 在共享环境通过 CI 执行注入，管理员进入 **「环境与设置 → Agent 与进程 → 团队公共 Agent」**，在目标 Agent 卡片的「探活」旁打开 **「事件通道授权」**。选择 `GOLDEN_SUITE`，填写套件 ID、最终计划指纹和有效期。页面目前要求手填指纹，也可通过[授权接口](../03-api/04-event-replay.md)提交最终计划，由主控计算。
+5. 遇到 `403 EVENT_INJECTION_SHARED_FORBIDDEN` 时，核对当前 Agent、目标套件、授权有效期和最终计划是否一致。CI 不使用手工单次授权。按测试环境配置一次的方案见 [ADR-44](../05-adr/44-intranet-access-policy-adr.md)，当前版本仍按上述步骤操作。

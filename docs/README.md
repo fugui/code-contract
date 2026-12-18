@@ -13,6 +13,7 @@
 | 模块归属、服务认领与进程绑定 | [架构元素与拓扑](./02-design/03-architecture-elements-and-topology.md) · [领域模型图](./02-design/08-adr38-domain-model-uml.md) |
 | 工作台、存储与源码整改 | [控制面](./02-design/04-control-plane-and-web-console.md) · [数据库设计](./02-design/05-database-schema.md) · [整改规则](./02-design/07-proto-source-remediation-rules-policy.md) |
 | 接口、事件与权限 | [HTTP、SSE 与主从信道契约](./03-api/01-http-api-contract.md) |
+| 登录后能做什么，何时需要管理员 | [现行权限矩阵 §5.1](./02-design/04-control-plane-and-web-console.md) · [受限内网授权简化提案 ADR-44](./05-adr/44-intranet-access-policy-adr.md) |
 | 进度、历史交付与测试覆盖 | [工程路线图](./04-tasks/01-roadmap.md) |
 | 为什么这样设计、哪些条款已调整 | [架构决策索引](./05-adr/00-index.md) |
 | WAL 与 SC 契约事件 | [使用范围](./01-features/05-event-replay.md) · [依赖与作用域](./02-design/11-event-replay.md) · [接口](./03-api/04-event-replay.md) · [交付顺序](./04-tasks/04-event-replay.md) · [真机联调检查单](./06-ops/04-pubsub-event-replay-hardware-checklist.md) |

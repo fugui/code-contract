@@ -81,4 +81,16 @@ Agent 握手通过 `contract_event.target_filter` 声明按 PID 和 topic 组合
 
 ## 部署与授权
 
+现行规则只对实际注入事件的任务生效。纯 RPC 重放、事件采集和查看记录无需办理注入授权。
+
+| 目标和触发方式 | 现行校验 |
+| --- | --- |
+| `PRIVATE` | 校验资源权限和排他租约，无需单独的事件授权 |
+| `SHARED` 手工执行 | 管理员可提交 `authorize_shared_event_injection=true` 授权本次。若 Agent 明确设有所有者，该所有者也可操作。常规共享 Agent 没有个人所有者。其他情况须匹配有效常设授权 |
+| `SHARED` CI | 只接受目标套件和最终计划匹配的有效常设授权。缺少、过期、撤销或不匹配返回 `403 EVENT_INJECTION_SHARED_FORBIDDEN`。不继承单次授权或手工诊断例外 |
+
+共享 Agent 的常设授权由管理员通过 `POST /api/agents/:id/event-injection-grants` 创建。指定 `target_type`、`target_id` 和 `expires_at` 或 `ttl_hours`。提供 `plan_fingerprint`，或省略该字段并提交最终 `plans` 由服务端计算摘要。用同路径 `GET` 查询，`DELETE /api/agents/:id/event-injection-grants/:grantId` 撤销。详情见[授权处理](../../handlers/event_injection_grant_handler.go)和[计划匹配](../../models/event_injection_grant.go)。
+
 消费确认按 `consumer_service_name`、操作、目标条目、关联 ID 和首次发送时间判定。须同步升级主控与 Agent，旧 Agent 无法验证新增的服务维度。常设授权指纹纳入已解析的消费服务名，升级后请用最终计划复核授权。指纹变化需重新授权，禁止沿用不匹配的指纹或改用 CI 例外。
+
+> [ADR-44 §2](../05-adr/44-intranet-access-policy-adr.md) 提议改为按专用测试环境授权，当前接口未切换。

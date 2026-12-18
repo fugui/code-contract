@@ -1,8 +1,8 @@
 # 架构与活体契约治理 (`code-contract`) 数据库物理模型与 GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.20.0
-- **更新日期**：2026-12-17
+- **文档版本**：v1.20.1
+- **更新日期**：2026-12-18
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M66 已交付 (`✅ 已交付`)；维持 **`48` 张 `contract_*` 自有表**（零新增物理表）；**依据 `ADR-39` (`M67 ~ M69`) 规划 `contract_golden_suite_items` 增量 7 列与 `contract_replay_items` 增量 4 列**
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
@@ -11,6 +11,7 @@
 
 | 版本 | 日期 | 修订说明 |
 | :--- | :--- | :--- |
+| **v1.20.1** | **2026-12-18** | 校准 CI 机器凭据存储、发现参数与私有 Agent 租用规则。 |
 | **v1.20.0** | **2026-12-17** | **重放防 `MOCK_MISS` 加固与基础设施兜底夹具表演进（新增 `contract_infra_mock_fixtures`，`OwnModels` 增至 `52` 项，连同物理分区表 `contract_rpc_records` 共 `53` 张 `contract_*` 自有表）**：1. §11 补齐 `contract_recording_sessions.filtered_noise_summary`（`jsonb NOT NULL DEFAULT '[]'`）；2. 新增 §18 记录 C 类产品域隔离表 `contract_infra_mock_fixtures`（`models.InfraMockFixture`）字段、复合唯一索引与 `BusinessTableNames()` 倒序首位注册 |
 | **v1.19.0** | **2026-12-09** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M69`，零新增物理表，维持 `48` 张自有表）演进用例变异血缘、草稿态与双轨断言列**：1. `contract_golden_suite_items`（表 #17）新增 7 列（`origin_type`、`item_status`、`parent_item_id`、`mutation_patch_json`、`verification_mode`、`assertion_rules_json`、`strict_mock_match`）及 3 项枚举 `CHECK` 约束与自关联弱外键（`ON DELETE SET NULL`）；2. `contract_replay_items`（表 #15）新增 4 列（`req_fingerprint`、`verification_mode`、`assertion_results`、`mock_match_warnings`） |
 | **v1.18.0** | **2026-12-08** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)（`M64 ~ M66`，零新增物理表，维持 `48` 张自有表）新增 §15 归属物化与自动化溯源列演进** |
@@ -65,7 +66,7 @@
         - ② 对 `contract_module_services` 执行 `ALTER COLUMN module_id DROP NOT NULL`，将 FK `fk_contract_mod_svc_module` 从 `CASCADE` 替换为 `ON DELETE RESTRICT`（删除路径移交服务层 `DeleteModuleTx` 显式迁移），新增 `source`/`proto_match_confidence`/`proto_suggested_name`/`claimed_at`/`claimed_by` 列、CHECK I1 `chk_contract_mod_svc_unclaimed` 及部分索引 `idx_contract_mod_svc_unclaimed`（**保留 `uk_contract_mod_svc_name_excl` 不变且不加 `arch_process_id`**）；
         - ③ `AutoMigrate` 按序新建 #32 `contract_service_placements`、#33 `contract_process_dependencies`、#34 `contract_dependency_decisions`、#35 `contract_attribution_jobs`、#36 `contract_mig_backups` 并建立全部 `CASCADE/SET NULL` 外键、唯一索引与 CHECK；
         - ④ 为 `contract_rpc_records` 母表追加可空列 `src_arch_process_id BIGINT NULL`、`dst_arch_process_id BIGINT NULL`，在 M31 索引迁移任务中通过 `CREATE INDEX ... ON ONLY` + 逐子分区 `CREATE INDEX CONCURRENTLY` + `ALTER INDEX ... ATTACH PARTITION` 完成零长锁表建索引；
-        - ⑤ 启动幂等注入 10 项 `discovery.*` 默认 `ModuleSetting`（`discovery.v2_enabled = 'false'`）。
+        - ⑤ 启动幂等注入 10 项 `discovery.*` 默认 `ModuleSetting`（新配置 `discovery.v2_enabled = 'true'`，保留已设置的值）。
 4. **海量 RPC 记录时间范围物理分区 (`Range Partitioning`)**：
    - 核心 RPC 往返表 **`contract_rpc_records`** 采用 PostgreSQL 原生 **`PARTITION BY RANGE (created_at)`** 按日（或按周）自动建表；
    - 30 天保留期清理流水线采用轻量级 **`DROP TABLE contract_rpc_records_yYYYYmMMdDD`**，实现磁盘空间毫秒级无锁释放。
@@ -1437,12 +1438,12 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 > **附：`BusinessTableNames()` 全量业务表注册（36 + 1 = 37 张）与治理配置/分区增量说明**：
 > - `BusinessTableNames()` 完整注册表清单（含删除重置逆序考量）：`contract_discovery_snapshots`（M30a 新增）、`contract_mig_backups`、`contract_attribution_jobs`、`contract_dependency_decisions`、`contract_process_dependencies`、`contract_service_placements`（M30b 新增），连同既有 30 核心表（`contract_subsystems`、`contract_functional_groups`、`contract_modules`、`contract_service_contracts`、`contract_module_services`、`contract_module_dependencies`、`contract_arch_process_groups`、`contract_arch_processes`、`contract_agents`、`contract_processes`、`contract_proto_schemas`、`contract_proto_operations`、`contract_recording_sessions`、`contract_rpc_records`、`contract_replay_tasks`、`contract_replay_items`、`contract_topology_layouts`、`contract_golden_suites`、`contract_golden_suite_items`、`contract_audit_reports`、`contract_git_repos`、`contract_git_proto_bundles`、`contract_proto_files`、`contract_proto_file_versions`、`contract_proto_doc_symbols`、`contract_check_rules`、`contract_vocabulary_terms`、`contract_check_reports`、`contract_mr_check_runs`、`contract_notifications`）及系统配置表 `contract_settings`。
 > 1. 工程初始化模板自带的 `ModuleSetting`（`contract_settings`）保留用于持久化管理员可调模块治理参数：
->    - 既有运维参数：`rpc_record_retention_days`、`default_max_frames`、`default_max_duration_sec`、新挂载进程默认预挂策略 `default_probe_desired_state_shared='ARMED'` / `default_probe_desired_state_private='ARMED'`、以及 `F-27` CI 门禁机器凭据摘要 `ci_gate_token_sha256`（**仅存 SHA-256 哈希，永不存明文且不在通用配置列表中回显**）；
+>    - 既有运维参数：`rpc_record_retention_days`、`default_max_frames`、`default_max_duration_sec`、新挂载进程默认预挂策略 `default_probe_desired_state_shared='ARMED'` / `default_probe_desired_state_private='ARMED'`。F-27 的 CI 凭据摘要已按产品存入 `contract_product_ci_tokens.token_sha256`，旧设置键 `ci_gate_token_sha256` 不参与鉴权。
 >    - ADR-18 (`v1.2.0`) 新增可选协同配置键（均使用环境主密钥 **`CONTRACT_CRYPTO_KEY`** 执行 AES-256-GCM 加密，且放宽配置值长度上限，如 `outbound_trusted_cidrs` 支持 `4096` 字符）：
 >      - **出站信任白名单**：`outbound_trusted_cidrs`（逗号分隔的内网 CIDR / 精确 `host:port`，供 `SafeDialer` 在永久阻断云元数据与组播段后放行同内网 GitLab、内网 LLM 与**跨机独立部署的 `code-notifier` 机器**）；
 >      - **可选 LLM 建议**：`llm_enabled` (`true|false`)、`llm_base_url`、`llm_model`、`llm_timeout_ms`（默认 `3000`）、`llm_api_key_enc`（AES-256-GCM 密文）；
 >      - **跨机 `code-notifier` / SMTP 邮件外发**：`code_notifier_enabled` (`true|false`)、`code_notifier_url`（指向独立机器上的 `code-notifier`，服务端发起 `POST <url>/api/notify/email` 时校验非空 `markdown_content`、HTML 正文与解析后的真实收件邮箱）、`code_notifier_token_enc`（AES-256-GCM 密文）；`smtp_host`、`smtp_port`、`smtp_username`、`smtp_from`、`smtp_password_enc`（AES-256-GCM 密文）；
->      - **ADR-24 (`v1.1.0`) 现网发现与双态演进特性开关（10 键，`M30a ~ M32`）**：`discovery.v2_enabled`（默认 `"false"` 灰度总开关）、`discovery.snapshot_retention_count`（默认 `"50"`）、`discovery.snapshot_pin_limit`（默认 `"20"`）、`discovery.enroll_batch_limit_shared`（默认 `"50"`）、`discovery.shared_enroll_enabled`（默认 `"true"` / 按角色授权 `SHARED` 观测纳管）、`discovery.reconcile_interval_sec`（默认 `"600"`）、`discovery.reconcile_stale_miss_count`（默认 `"3"`）、`discovery.reconcile_retired_days`（默认 `"7"`）、`discovery.gc_unclaimed_retired_days`（默认 `"30"`）与 `discovery.auto_downstreams`（默认 `"false"`，控制面自动并入已布防 `ACTIVE` TCP 订阅下游）；
+>      - **现网发现**　[10 项配置与默认值](./04-control-plane-and-web-console.md)见控制面设计中的治理参数表。共享观测纳管按 Agent 可见性判断，单次上限由 `discovery.enroll_batch_limit_shared` 控制（默认 50）。
 >      - **严密脱敏与审计红线**：`handlers/settings.go` 对所有 `*_enc` / `*_secret` / `*_sha256` 键在 `GET /api/admin/settings` 中强制过滤，仅返回布尔状态位（`ci_token_configured` / `llm_key_configured` / `code_notifier_token_configured` / `smtp_password_configured`），拒绝通过通用配置直改摘要键，且写入 `commonAudit` 前将所有密钥替换成 `***REDACTED***` 占位符；
 >    - 模板示例占位表 `contract_items` 在阶段四 M1 迁移时已彻底移除；
 > 2. `contract_rpc_records` 分区母表 DDL 由独立 SQL 执行（M20 起幂等追加 `dst_contract_id BIGINT`；M30b 起幂等追加 `src_arch_process_id BIGINT`、`dst_arch_process_id BIGINT`，并通过 **`CREATE INDEX ... ON ONLY` + 各分区 `CREATE INDEX CONCURRENTLY` + `ALTER INDEX ... ATTACH PARTITION`** 无锁在线建索引）：
@@ -1584,7 +1585,7 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 | 同机重复挂载 `ArchProcess` 或端口冲突 | 同一台 `Agent`（无论 `SHARED` 或 `PRIVATE`）重复挂载同一 `arch_process_id`，或同机非零 `effective_listen_port` 冲突 | `409 Conflict` | `uk_contract_proc_agent_arch` / `uk_contract_proc_agent_port`（支持多套 `SHARED` 公共测试环境各自 `1:1` 挂载同一 `ArchProcess`） |
 | 配置 `Agent.FallbackAgentID` | `fallback_agent_id` 指向自身，或指向非 `SHARED` 域的 `PRIVATE` Agent | `400 Bad Request` | 应用层域隔离强校验 + 数据库外键 `ON DELETE SET NULL` |
 | 访问/查看 `PRIVATE` 资源 | 非 `owner_id` 本人且非 `contract_admin` 操作 `PRIVATE` Agent、挂载实例或 `PRIVATE` 录制素材 | `403 Forbidden` | 应用层 `owner_id` 鉴权过滤（管理员可穿透查看/审计） |
-| 操作/租用 `PRIVATE` 资源 | 非 `owner_id` 本人尝试修改挂载/探针或租用他人 `PRIVATE` Agent（即使是管理员也不得代为持锁录制） | `403 Forbidden` | 应用层排他租约与挂载写权限强校验 |
+| 操作或租用 `PRIVATE` 资源 | 非本人且非管理员修改挂载、探针或租用私有 Agent | `403 Forbidden` | 管理员可以本人身份操作，发起录制或重放仍需取得排他租约 |
 | 并发租用 `Agent`（录制/重放） | 目标 `Agent`（无论 `SHARED` 还是 `PRIVATE`）存在未过期的活跃租约（`lease_type != '' && now < lease_expires_at`） | `409 Conflict` / `409 LEASE_CONFLICT` | 升序 `SELECT ... FOR UPDATE` 行锁 + Agent 内存 `SingleTenantGuard` |
 | 删除 `Agent` | 仍纳管任何 `Process` 挂载实例或持有活跃排他租约（`lease_type != ''`） | `409 Conflict` | `ON DELETE RESTRICT`（被引用的 `fallback_agent_id` 自动 `SET NULL`） |
 | 删除/卸载 `Process` | 所属 Agent 当前持有涉及该进程的活跃排他租约（空闲态允许随时卸载，不受历史录制/重放阻碍） | `409 Conflict` | RPC 记录母表逻辑解耦；`RecordingSession` 保存 `ProcessSnapshots` 快照，历史 `ReplayTask` 外键自动 `ON DELETE SET NULL`；Agent 在线时递增 `mounts_revision` 热卸载规则 |

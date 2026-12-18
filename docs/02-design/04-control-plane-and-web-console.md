@@ -3,8 +3,8 @@
 当前菜单与操作入口见[工作台与页面组织](./09-workbench.md)。
 
 - **文档编号**：`04-control-plane-and-web-console.md`
-- **文档版本**：v1.24.0
-- **更新日期**：2026-12-16
+- **文档版本**：v1.24.1
+- **更新日期**：2026-12-18
 - **归属阶段**：阶段二：系统架构与数据模型设计 (`02-design`)
 - **状态**：M1~M66 已交付 (`✅ 已交付`)；依据 `ADR-39` 规划基于录制 RPC 变异派生黄金用例与双栏交互工坊演进 (`M67 ~ M69`)
 - **上位基线**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v2.36.0)、[`01-system-architecture.md`](./01-system-architecture.md) (v1.17.0)、[`02-data-plane-and-cros-rpc-engine.md`](./02-data-plane-and-cros-rpc-engine.md) (v1.14.0)、[`03-architecture-elements-and-topology.md`](./03-architecture-elements-and-topology.md) (v1.16.0)、[`ADR-24`](../05-adr/24-csg-discovery-process-centric-and-physical-logical-boundary-adr.md) ~ [`ADR-39`](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)
@@ -13,6 +13,7 @@
 
 | 版本 | 日期 | 作者 | 变更说明 |
 | :--- | :--- | :--- | :--- |
+| **v1.24.1** | **2026-12-18** | Codex | 区分共享环境的使用与配置，校准 MR 重跑、私有资源与共享录制的现行权限。 |
 | **`v1.24.0`** | **2026-12-16** | **Architecture Team** | **沉淀 CROS `MNG` 握手全链路对齐与重放持久化 NUL 防御契约**：1. 更新 §1.2 `ExchangeAssembler` `MNG.acProcName` 方向+`bRspResult` 对端过滤及 `MNG_RAW` 元数据写入规则；2. 更新 §1.3 补充 PostgreSQL `jsonb`/`text` `SQLSTATE 22P05` NUL 防御（`SanitizeTextForPG` / `SanitizeJSONForJSONB`）、持久化失败 Fail-Closed（`markTaskFailed` + `defer` 守卫）与 `ReconcileStaleTasks` 滞留任务启动对账；3. 更新 §1.5 明确纯 `MNG` 握手不参与业务时间窗挂载且默认作为内置噪音隐藏；4. 更新 §4.3 补齐 `MngHeadSummaryDTO` 与 `BuildPacketAnatomy` 对 `MNG` / `MNG_RAW` 的分型渲染契约 |
 | **`v1.23.0`** | **2026-12-09** | **Architecture Team** | **依据 [`ADR-39` v0.2.0](../05-adr/39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md)（`M67 ~ M69`）新增 §7 用例变异工坊、双轨预言机、指纹防篡改与草稿隔离设计**：补齐 `decoder` `ProtoFieldNodeDTO` 枚举/`oneof`/`map` 元数据与 `EncodeJSONToProtoPayload` 严格编解码、`mutate-debug` 异步调度与 `req_fingerprint` 校验、`ASSERTION_ONLY`（Rule #0 + 操作符矩阵）与 `RediffTask` 双轨分流、`buildSuiteExecReq` 去 `EgressMocks` 混池污染与旧 Agent `MOCK_MISS` 兜底降级、全栈 6 处 `item_status = 'ACTIVE'` 检查点、D6 模块负责人/管理员 RBAC 及双栏 `CaseMutationWorkbenchDrawer` |
 | **`v1.22.0`** | **2026-12-08** | **Architecture Team** | **依据 [`ADR-38` v0.2.1](../05-adr/38-proto-ownership-materialization-and-automated-topology-adr.md)（`M64 ~ M66`）新增 §6 归属物化消费面与自动化控制台工作台演进** |
@@ -290,11 +291,11 @@ flowchart LR
    - **单个数据库事务迁移动作**：将模块/服务完整快照写入 `contract_mig_backups` ➔ 名下服务置 `module_id = NULL, source = 'MIGRATED'` ➔ 为挂载了 `module.arch_process_id` 的每个 `Process` 生成 `ServicePlacement (status = 'STALE')` 等待 `PhysicalReconciler` 复核 ➔ `ArchProcess.origin = 'MIGRATED', lifecycle = 'CONFIRMED'` ➔ 删除假模块（功能组变空后一并删除）➔ 创建 `job_type = 'MIGRATION'` 的 `contract_attribution_jobs` 分批改写 `contract_rpc_records` 中指向假模块的 `src/dst_module_id` 为 `src/dst_arch_process_id` 并清空模块 ID；
    - **Dry-Run 与回滚**：正式执行前必须运行 `dry_run = true` 审阅可迁移数量、影响会话数与阻断列表；以 `migration_key` 保证幂等；`rollback` 依据 `contract_mig_backups` 恢复原模块与未再认领服务的归属。
 
-3. **新增 10 项 `ModuleSetting` 治理参数字典 (`models/setting.go`)**：
+3. **现网发现的 10 项治理参数**（[初始化代码](../../models/discovery.go)）
 
 | 参数键 (`setting_key`) | 默认值 | 生效阶段 | 合法范围与说明 |
 | :--- | :---: | :---: | :--- |
-| `discovery.v2_enabled` | `false` | M30b | 特性开关：控制 `Enroll`、`quick-record`、L1 物理拓扑数据源与 `import-blueprint` 委托；关闭可功能回滚 |
+| `discovery.v2_enabled` | `true` | M30b 引入，M55 默认开启 | 控制观测纳管和一键直录等入口，关闭时相应接口返回 `404`。已有显式配置保持原值 |
 | `discovery.enroll_batch_limit_shared` | `50` | M30b | `SHARED` 环境单次 `Enroll` 进程上限（`1..200`） |
 | `discovery.reconcile_interval_sec` | `600` | M30b | `PhysicalReconciler` 周期对账间隔秒数（`60..86400`） |
 | `discovery.stale_miss_threshold` | `3` | M30b | 连续未观测触发 `STALE` 的次数阈值（`1..20`） |
@@ -1668,26 +1669,27 @@ export interface DiscoveryProcessGroupDTO {
 
 ### 5.1 角色权限守卫与公私域防越权矩阵
 
-基于 `code-common/backend/auth` 的 `AuthMiddleware`（登录态校验）、`RequireAdmin("contract_admin")` 以及资源层 `owner_id` 归属核验，严格划分以下权限边界：
+在受限内网，登录后优先让成员自助使用已配置的资源。下表列出现行权限。服务端使用 `AuthMiddleware`、`RequireAdmin("contract_admin")` 及资源归属校验，自动判断每次操作。**共享 Agent 的使用权与配置权分开**，普通成员不需要为录制或普通重放申请管理员角色。涉及事件注入时，另见[现行授权规则](../03-api/04-event-replay.md)和[简化提案 ADR-44](../05-adr/44-intranet-access-policy-adr.md)。
 
 | 业务资源与操作动作 | 免密访客 | 普通认证用户 (JWT) | 模块管理员 (`contract_admin` / `super_admin`) |
 | :--- | :---: | :---: | :---: |
 | 健康检查 (`/api/health`) 与认证配置 (`/api/auth/*`) | 允许 | 允许 | 允许 |
 | 查看公共三级逻辑架构、**物理进程蓝图 (`ArchProcessGroup / CONFIRMED ArchProcess`)**、**多实现服务契约 (`ServiceContract`)**、模块契约、静态拓扑与 `.pb` 映射 | `401` | **允许**（`PROVISIONAL` 进程仅 `origin_agent_id` 的 owner 与管理员可见） | **允许** |
 | **L0 现网实况与快照（`/discovery`、实时探测、时间轴/跨环境 Diff）** | `401` | **允许**（`SHARED` 全员可读；`PRIVATE` 仅本人可读，`SHARED` 快照置顶/删除限创建人与管理员） | **允许** |
-| **L1 物理观测纳管（`POST /api/discovery/enroll`）、一键直录/仿真与未认领身份 `.pb` 建议确认** | `401` | **允许**（受 `ScopeEnrollGuard` 限制：`DISARMED` 零副作用、`SHARED` 单次 ≤ 50；直录受排他租约 `409` 保护） | **允许** |
+| **L1 物理观测纳管（`POST /api/discovery/enroll`）、一键直录/仿真与未认领身份 `.pb` 建议确认** | `401` | **允许**（受 `ScopeEnrollGuard` 限制：新挂载为 `DISARMED`、`SHARED` 默认单次 ≤ 50；直录受排他租约 `409` 保护） | **允许** |
 | **L1 资产提升 (`PROVISIONAL ➔ CONFIRMED`)、新建 `ArchProcessGroup`、批量上限/对账/迁移接口** | `401` | `403` | **允许** |
 | **L2 服务认领 / 取消认领 (`claim` / `unclaim`) 与已认领服务 `.pb` 建议确认** | `401` | **模块/子系统负责人 (`Module.owner` / `Subsystem.owner`) 允许操作本人负责模块**；非负责人返 `403` | **允许** |
 | **L2 逻辑蓝图结构 CRUD、多宿主 `MULTI_IMPL` 拆分与依赖建议裁决 (`decide`)** | `401` | `403` | **允许** |
 | **活体接口参考文档中心 / 只读 Git 源码与 Diff / MR 门禁列表 / 依赖图查看与文档/图片导出** (`F-18`, `F-28`, `F-29`, `F-32`) | `401` | **允许**（只读浏览、导出 Markdown 与 SVG/PNG） | **允许** |
-| **Git 仓库集成 CRUD、手动全量同步、规则矩阵 (`CheckRule`) 与词库 (`VocabularyTerm`) 配置、MR 门禁 `Override` 人工豁免** | `401` | `403` | **允许**（MR 门禁列表查验与触发 `rerun` 按配置允许开发者使用，涉及秘钥/豁免仅限管理员） |
+| **Git 仓库配置、手动全量同步、规则矩阵与词库配置、MR 正式重跑和人工豁免** | `401` | `403` | **允许**（[正式重跑](../../internal/server/gitclient/mr_runner.go)可能回写 Git 评论与提交状态，人工豁免须说明原因） |
 | **手动静态扫描 (`POST /api/check-reports/scan`)** 与 **个人持久化通知收件箱** (`/api/notifications*`) | `401` | **允许**（通知严格按 `recipient_user_id == currentUser.ID` 防横向越权隔离） | **允许** |
 | **Git 平台 Webhook 回调** (`POST /api/webhooks/git-mr/:repoId`) | 经 Webhook Secret (`X-Gitlab-Token` / `X-Hub-Signature-256` / `X-Gitea-Signature`) 常量时间验签放行（无有效签名为 `401/403`） | — | — |
 | **CI/CD 质量门禁** (`POST /api/gates/evaluate`) | `X-Contract-CI-Token` 常量时间验证放行（无效返回 `401`） | `403` | **允许** |
 | 查看公共 `SHARED` Agent、挂载进程就绪灯态、**CSG 现网拓扑对账** (`GET /api/agents/:id/csg/topology`) 与刷新就绪诊断；创建并全权管理**本人 `PRIVATE` Agent**（`1:1` 勾选挂载架构进程、本地覆盖、预挂/暂停探针、`/discover-processes`） | `401` | **允许**（访问或开关他人 `PRIVATE` Agent 探针/CSG 拓扑返 `403`；修改 `SHARED` Agent 挂载配置返 `403`） | **允许**（全团队 `SHARED` 与各用户 `PRIVATE` Agent 均可见；负责管理 `SHARED` Agent 挂载/探针及强制释放异常租约） |
-| 租用空闲的 `SHARED` Agent 或本人的 `PRIVATE` Agent **启动/停止录制** | `401` | **允许**（若目标 Agent 已被占用返 `409 Conflict`） | **允许**（同样遵守动态排他租约 `409` 互斥） |
+| 租用空闲 Agent 发起录制或普通重放 | `401` | **允许**（`SHARED` 或本人的 `PRIVATE`，占用时返回 `409`） | **允许**（含他人的 `PRIVATE`，以管理员本人身份发起，同样遵守租约） |
+| 停止录制、从录制中移除进程 | `401` | **允许**（按[录制批次](../../internal/server/recorder/orchestrator.go)的可见范围，限本产品 `SHARED` 或本人 `PRIVATE` 批次） | **允许** |
 | 查看 `SHARED` 录制素材及**本人的 `PRIVATE` 录制素材**；将本人 `PRIVATE` 素材发布为 `SHARED` 或删除本人 `PRIVATE` 素材 | `401` | **允许**（访问或删除他人 `PRIVATE` 素材返 `403`；删除公共 `SHARED` 素材返 `403`） | **允许**（全团队 `SHARED` 与所有用户的 `PRIVATE` 录制素材均可见与审计；可治理并删除无引用的素材） |
-| **跨 Agent 同构离线重放（含 CSG 多模式仿真策略 `PASSTHROUGH \| CLIENT_INJECT \| PUB_STUB \| MOCK_SERVER`）**：选用有权限的 `SHARED` 或本人 `PRIVATE` 素材，投递至空闲 `SHARED` 或本人 `PRIVATE` Agent 的同构挂载进程 | `401` | **允许**（支持投递至本人私有或空闲共享环境，架构进程/模块不匹配返 `400`，Agent 被占用或 `PUB_STUB` 冲突返 `409`，纯 Mesh 仿真返 `422`） | **允许**（具备跨公私域同构调度与故障恢复特权） |
+| **跨 Agent 同构离线重放（含 CSG 多模式仿真策略 `PASSTHROUGH \| CLIENT_INJECT \| PUB_STUB \| MOCK_SERVER`）**：选用有权限的 `SHARED` 或本人 `PRIVATE` 素材，投递至空闲 `SHARED` 或本人 `PRIVATE` Agent 的同构挂载进程 | `401` | **允许**（支持投递至本人私有或空闲共享环境，架构进程/模块不匹配返 `400`，Agent 被占用或 `PUB_STUB` 冲突返 `409`，`CLIENT_INJECT` 目标在线且仅有 Mesh、没有 TCP 监听时返 `422`） | **允许**（具备跨公私域同构调度与故障恢复特权） |
 | **Proto 归属人工裁决 (`PUT /api/proto-files/:id/ownership`)** | `401` | **对应模块/子系统负责人允许裁决本人负责模块**；非负责人返 `403` | **允许** |
 | **全量归属重算、重复供给加豁免/转整改 (`POST /api/proto-ownership/*`)** | `401` | `403` | **允许** |
 | **归属缺口清单/重复供给侦测/Schema 引用图层只读查询 (`GET /api/proto-ownership/*`, `GET /api/topology/schema-imports`)** | `401` | **允许**（按 `product_id` 隔离只读浏览与 CSV/JSON 导出） | **允许** |
