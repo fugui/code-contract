@@ -666,17 +666,21 @@ func TestGateEvaluate_ConcurrentPipelinesQueueSmoothly_AndTimeoutReturns503(t *t
 	// -------------------------------------------------------------
 	// 场景 C: 目标进程处于 WAITING_PROC / NEED_RECONNECT 态 -> 503 GATED_ENV_NOT_READY
 	// -------------------------------------------------------------
-	db.Model(&proc).Update("probe_status", models.ProbeStatusNeedReconnect)
-	reqNotReady := httptest.NewRequest(http.MethodPost, "/api/gates/evaluate", bytes.NewReader(evalReqBodyQueue))
-	reqNotReady.Header.Set("X-Contract-CI-Token", ciToken)
-	reqNotReady.Header.Set("Content-Type", "application/json")
-	wNotReady := httptest.NewRecorder()
-	r.ServeHTTP(wNotReady, reqNotReady)
-	if wNotReady.Code != http.StatusServiceUnavailable {
-		t.Fatalf("期望探针未就绪返回 503，实际: %d", wNotReady.Code)
-	}
-	if !strings.Contains(wNotReady.Body.String(), "GATED_ENV_NOT_READY") {
-		t.Errorf("期望返回 GATED_ENV_NOT_READY，实际: %s", wNotReady.Body.String())
+	for _, status := range []string{models.ProbeStatusWaitingProc, models.ProbeStatusNeedReconnect, models.ProbeStatusDisarmed} {
+		if err := db.Model(&proc).Update("probe_status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		reqNotReady := httptest.NewRequest(http.MethodPost, "/api/gates/evaluate", bytes.NewReader(evalReqBodyQueue))
+		reqNotReady.Header.Set("X-Contract-CI-Token", ciToken)
+		reqNotReady.Header.Set("Content-Type", "application/json")
+		wNotReady := httptest.NewRecorder()
+		r.ServeHTTP(wNotReady, reqNotReady)
+		if wNotReady.Code != http.StatusServiceUnavailable {
+			t.Fatalf("期望探针未就绪返回 503，实际: %d", wNotReady.Code)
+		}
+		if !strings.Contains(wNotReady.Body.String(), "GATED_ENV_NOT_READY") {
+			t.Errorf("期望返回 GATED_ENV_NOT_READY，实际: %s", wNotReady.Body.String())
+		}
 	}
 }
 

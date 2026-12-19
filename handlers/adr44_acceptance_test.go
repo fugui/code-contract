@@ -320,18 +320,9 @@ func TestADR44_S01_DailyOpsAndPrivateIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	newRPCMock := func() *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.URL.Path == "/agent/v1/replays/execute" {
-				_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{Status: models.ReplayResultPass, TotalRequests: 1, PassedRequests: 1})
-		}))
-	}
-	privMock := newRPCMock()
+	privMock := httptest.NewServer(adr44ReplayAgent(t, db, nil))
 	defer privMock.Close()
-	sharedMock := newRPCMock()
+	sharedMock := httptest.NewServer(adr44ReplayAgent(t, db, nil))
 	defer sharedMock.Close()
 
 	privAgent := models.Agent{ProductID: pid, Name: "priv-a", Endpoint: privMock.URL, Scope: models.ScopePrivate, OwnerID: &devA.ID, Status: models.AgentStatusOnline}
@@ -367,11 +358,7 @@ func TestADR44_S01_DailyOpsAndPrivateIsolation(t *testing.T) {
 	if wOwner.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for owner PRIVATE replay, got %d %s", wOwner.Code, wOwner.Body.String())
 	}
-	var t1 struct {
-		ID uint64 `json:"id"`
-	}
-	_ = json.Unmarshal(wOwner.Body.Bytes(), &t1)
-	_ = hub.ReleaseAgentLeases(context.Background(), db, []uint64{privAgent.ID}, models.AgentLeaseReplay, t1.ID)
+	waitADR44Replay(t, db, wOwner, 1)
 
 	if wIDOR := adr44Req(r, http.MethodPost, "/api/replay-tasks", devBTok, pid, map[string]any{
 		"name": "priv-idor", "session_id": privSess.ID, "source_process_id": privProc.ID, "target_process_id": privProc.ID, "selected_record_ids": []uint64{rec.ID},
@@ -386,25 +373,131 @@ func TestADR44_S01_DailyOpsAndPrivateIsolation(t *testing.T) {
 	shRec.SessionID = sharedSess.ID
 	shRec.ProcessID = sharedProc.ID
 	db.Create(&shRec)
-	if wPure := adr44Req(r, http.MethodPost, "/api/replay-tasks", devBTok, pid, map[string]any{
+	wPure := adr44Req(r, http.MethodPost, "/api/replay-tasks", devBTok, pid, map[string]any{
 		"name": "shared-pure-rpc", "session_id": sharedSess.ID, "source_process_id": sharedProc.ID, "target_process_id": sharedProc.ID, "selected_record_ids": []uint64{shRec.ID},
-	}); wPure.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for pure RPC on SHARED without event policy, got %d %s", wPure.Code, wPure.Body.String())
+	})
+	waitADR44Replay(t, db, wPure, 1)
+}
+
+// 按下发的任务和条目回传真实基线帧，消费证据必须对应本次下发的计划。
+func adr44ReplayAgent(t *testing.T, db *gorm.DB, customize func(agentproto.ExecuteReplayReq, *agentproto.EventTraceEntry)) http.HandlerFunc {
+	t.Helper()
+	var results sync.Map
+	return func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/agent/v1/replays/execute" {
+			result, ok := results.Load(req.URL.Path)
+			if !ok {
+				http.NotFound(w, req)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(result)
+			return
+		}
+		var exec agentproto.ExecuteReplayReq
+		if err := json.NewDecoder(req.Body).Decode(&exec); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		var task models.ReplayTask
+		if err := db.First(&task, exec.TaskID).Error; err != nil {
+			t.Error(err)
+			w.WriteHeader(500)
+			return
+		}
+		result := agentproto.ReplayTaskResultResp{TaskID: task.ID, Status: models.ReplayResultPass, TotalRequests: len(exec.IngressItems), PassedRequests: len(exec.IngressItems)}
+		for _, item := range exec.IngressItems {
+			var row struct{ RawRspPacket []byte }
+			q := db.Model(&models.RpcRecord{}).Where("session_id=?", task.SessionID)
+			if task.GoldenSuiteID != nil {
+				q = db.Model(&models.GoldenSuiteItem{}).Where("suite_id=?", *task.GoldenSuiteID)
+			}
+			if err := q.Select("raw_rsp_packet").Where("id=?", item.RecordID).Take(&row).Error; err != nil {
+				t.Error(err)
+				w.WriteHeader(500)
+				return
+			}
+			detail := agentproto.ReplayItemDetail{RecordID: item.RecordID, Status: models.ReplayResultPass, ActualRspHex: fmt.Sprintf("%x", row.RawRspPacket)}
+			for _, plan := range exec.EventInjectionPlans {
+				if plan.TargetRecordID != item.RecordID {
+					continue
+				}
+				if plan.EventRecordID == nil || exec.ExpectedTenantUID == nil || exec.ExpectedTargetPID == 0 || len(exec.ProcessSpec.TargetPIDs) != 1 || exec.ProcessSpec.TargetPIDs[0] != exec.ExpectedTargetPID {
+					t.Error("下发计划未固定事件、租户与唯一进程")
+					w.WriteHeader(422)
+					return
+				}
+				tr := agentproto.EventTraceEntry{PlanIdempotencyKey: plan.IdempotencyKey, PreconditionItemID: plan.PreconditionItemID, RecordID: item.RecordID, EventRecordID: *plan.EventRecordID, Topic: plan.Topic, TargetUID: *exec.ExpectedTenantUID, Status: agentproto.EventTraceStatusConsumed, Attempts: 1}
+				if customize != nil {
+					customize(exec, &tr)
+				}
+				detail.EventTrace = append(detail.EventTrace, tr)
+			}
+			result.Items = append(result.Items, detail)
+		}
+		results.Store(fmt.Sprintf("/agent/v1/replays/%d/result", task.ID), result)
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
 	}
 }
 
-// Scenario 2: 隔离重置移除旧授权、默认关闭，配置一次后重录两次不同指纹均无需续签
-func TestADR44_S02_IsolatedDBResetAndFreshPolicy(t *testing.T) {
-	db := testutil.SetupContractDB(t)
-	if err := db.Exec(`CREATE TABLE IF NOT EXISTS contract_event_injection_grants (id BIGSERIAL PRIMARY KEY)`).Error; err != nil {
+func waitADR44Replay(t *testing.T, db *gorm.DB, w *httptest.ResponseRecorder, count int) models.ReplayTask {
+	t.Helper()
+	var created struct {
+		ID uint64 `json:"id"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &created) != nil || created.ID == 0 {
+		t.Fatalf("创建重放失败 %d %s", w.Code, w.Body.String())
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var task models.ReplayTask
+		if err := db.First(&task, created.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if task.FinishedAt == nil {
+			continue
+		}
+		var agent models.Agent
+		if err := db.First(&agent, task.AgentID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if agent.LeaseType != "" {
+			continue
+		}
+		if task.ResultStatus != models.ReplayResultPass || task.PassedRequests != count || task.TotalRequests != count {
+			t.Fatalf("任务 %d 终态 %s，RPC 通过 %d/%d，期望 %d 条全部通过", task.ID, task.ResultStatus, task.PassedRequests, task.TotalRequests, count)
+		}
+		return task
+	}
+	t.Fatalf("任务 %d 未结束或未释放租约", created.ID)
+	return models.ReplayTask{}
+}
+
+func checkADR44Rerecord(t *testing.T, db *gorm.DB, w *httptest.ResponseRecorder, eventID uint64) string {
+	t.Helper()
+	task := waitADR44Replay(t, db, w, 2)
+	var auth struct {
+		Fingerprint string `json:"plan_fingerprint"`
+	}
+	var plans []agentproto.EventInjectionPlan
+	if json.Unmarshal(task.EventInjectionPlans, &plans) != nil || len(plans) != 1 || plans[0].EventRecordID == nil || *plans[0].EventRecordID != eventID ||
+		json.Unmarshal(task.EventInjectionAuth, &auth) != nil || auth.Fingerprint == "" || auth.Fingerprint != models.ComputeEventPlanFingerprint(plans) {
+		t.Fatalf("任务 %d 的计划、事件或指纹不符", task.ID)
+	}
+	var item models.ReplayItem
+	if err := db.Where("task_id=? AND record_id=?", task.ID, plans[0].TargetRecordID).First(&item).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := models.SetupAfterReset(db); err != nil {
-		t.Fatalf("SetupAfterReset failed: %v", err)
+	var traces []agentproto.EventTraceEntry
+	if json.Unmarshal(item.EventTrace, &traces) != nil || len(traces) != 1 || traces[0].Status != agentproto.EventTraceStatusConsumed ||
+		traces[0].PlanIdempotencyKey != plans[0].IdempotencyKey || traces[0].EventRecordID != eventID {
+		t.Fatalf("任务 %d 缺少本轮事件的消费证据 %s", task.ID, item.EventTrace)
 	}
-	if db.Migrator().HasTable("contract_event_injection_grants") {
-		t.Fatal("expected legacy contract_event_injection_grants table to be dropped after reset")
-	}
+	return auth.Fingerprint
+}
+
+// S02 默认关闭，配置一次后两轮不同指纹重放都必须执行成功。隔离重置另见 cmd/resetdb 的 TestResetEventPoliciesWithoutMigration。
+func TestADR44_S02_IsolatedDBResetAndFreshPolicy(t *testing.T) {
+	db := testutil.SetupContractDB(t)
 	if !db.Migrator().HasTable(&models.AgentEventPolicy{}) {
 		t.Fatal("expected contract_agent_event_policies table to exist after reset")
 	}
@@ -413,14 +506,13 @@ func TestADR44_S02_IsolatedDBResetAndFreshPolicy(t *testing.T) {
 	fx := seedADR44StatefulChainFixtures(t, db, "S02")
 
 	var uid uint32 = 1001
+	replay := adr44ReplayAgent(t, db, nil)
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/agent/v1/event-channel/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "probe_ready": true, "inject_ready": true, "resolved_pid": 4001, "resolved_uid": uid})
-		case "/agent/v1/replays/execute":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
 		default:
-			_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{Status: models.ReplayResultPass})
+			replay(w, req)
 		}
 	}))
 	defer mockSrv.Close()
@@ -461,14 +553,7 @@ func TestADR44_S02_IsolatedDBResetAndFreshPolicy(t *testing.T) {
 		"selected_record_ids":   []uint64{fx.RPre.ID, fx.RTarget.ID},
 		"event_injection_plans": makeADR44EventPlanBody(fx.RPre.ID, fx.RTarget.ID, fx.Event.ID, fx.Event.PayloadBytes),
 	})
-	if wRun1.Code != http.StatusCreated {
-		t.Fatalf("run1 expected 201, got %d %s", wRun1.Code, wRun1.Body.String())
-	}
-	var run1 struct {
-		ID uint64 `json:"id"`
-	}
-	_ = json.Unmarshal(wRun1.Body.Bytes(), &run1)
-	_ = hub.ReleaseAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, run1.ID)
+	first := checkADR44Rerecord(t, db, wRun1, fx.Event.ID)
 
 	// 重录第二轮（actionId=99 -> 不同指纹），无需管理员续签 -> 201
 	sess2 := models.RecordingSession{ProductID: fx.ProductID, SessionNo: "REC-S02-2", Name: "rerec-2", Scope: models.ScopeShared, Status: models.SessionStatusCompleted, OwnerID: fx.Session.OwnerID}
@@ -484,12 +569,13 @@ func TestADR44_S02_IsolatedDBResetAndFreshPolicy(t *testing.T) {
 	evt2 := models.ContractEventRecord{ProductID: fx.ProductID, OccurredAt: time.Now(), SessionID: sess2.ID, Topic: models.DefaultTopicMSCParaEvent, Side: models.EventSidePub, BindingID: &fx.Binding.ID, PublisherArchProcessID: fx.PubProc.ID, PayloadBytes: buildADR44ActionPayload16(99), Correlation: datatypes.JSON(`{"actionId":99}`), TraceID: "601", PID: 3001}
 	db.Create(&evt2)
 
-	if wRun2 := adr44Req(r, http.MethodPost, "/api/replay-tasks", fx.DevTok, fx.ProductID, map[string]any{
+	wRun2 := adr44Req(r, http.MethodPost, "/api/replay-tasks", fx.DevTok, fx.ProductID, map[string]any{
 		"name": "run2-new-fp", "session_id": sess2.ID, "source_process_id": rPre2.ProcessID, "target_process_id": proc.ID,
 		"selected_record_ids":   []uint64{rPre2.ID, rTgt2.ID},
 		"event_injection_plans": makeADR44EventPlanBody(rPre2.ID, rTgt2.ID, evt2.ID, evt2.PayloadBytes),
-	}); wRun2.Code != http.StatusCreated {
-		t.Fatalf("expected re-recorded run2 with new fingerprint to succeed (201), got %d %s", wRun2.Code, wRun2.Body.String())
+	})
+	if first == checkADR44Rerecord(t, db, wRun2, evt2.ID) {
+		t.Fatal("第二次录制未改变计划指纹")
 	}
 }
 
@@ -500,8 +586,7 @@ func TestADR44_S03_ColocatedMultiEnvPolicyMatrix(t *testing.T) {
 	fx := seedADR44StatefulChainFixtures(t, db, "S03")
 
 	uidA, uidB, uidC := uint32(2001), uint32(2002), uint32(2003)
-	var lastExec agentproto.ExecuteReplayReq
-	var mu sync.Mutex
+	replay := adr44ReplayAgent(t, db, nil)
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/agent/v1/event-channel/status":
@@ -519,41 +604,8 @@ func TestADR44_S03_ColocatedMultiEnvPolicyMatrix(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "probe_ready": true, "inject_ready": true, "resolved_pid": v.pid, "resolved_uid": v.uid})
-		case "/agent/v1/replays/execute":
-			mu.Lock()
-			_ = json.NewDecoder(req.Body).Decode(&lastExec)
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
 		default:
-			mu.Lock()
-			execCopy := lastExec
-			mu.Unlock()
-			var items []models.GoldenSuiteItem
-			var lastTask models.ReplayTask
-			db.Order("id DESC").First(&lastTask)
-			if lastTask.GoldenSuiteID != nil {
-				db.Where("suite_id = ? AND item_status = ?", *lastTask.GoldenSuiteID, models.GoldenItemStatusActive).Order("order_no ASC").Find(&items)
-			}
-			var details []map[string]any
-			for _, it := range items {
-				d := map[string]any{"record_id": it.ID, "status": models.ReplayResultPass, "actual_rsp_hex": fmt.Sprintf("%x", it.RawRspPacket)}
-				for _, p := range execCopy.EventInjectionPlans {
-					if p.TargetRecordID == it.ID {
-						d["event_trace"] = []agentproto.EventTraceEntry{{
-							PlanIdempotencyKey: p.IdempotencyKey,
-							PreconditionItemID: p.PreconditionItemID,
-							RecordID:           it.ID,
-							EventRecordID:      fx.Event.ID,
-							Topic:              p.Topic,
-							Status:             agentproto.EventTraceStatusConsumed,
-							Attempts:           1,
-						}}
-					}
-				}
-				details = append(details, d)
-			}
-			b, _ := json.Marshal(details)
-			_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{Status: models.ReplayResultPass, TotalRequests: len(items), PassedRequests: len(items), Details: string(b)})
+			replay(w, req)
 		}
 	}))
 	defer mockSrv.Close()
@@ -594,11 +646,7 @@ func TestADR44_S03_ColocatedMultiEnvPolicyMatrix(t *testing.T) {
 	if wAMan.Code != http.StatusCreated {
 		t.Fatalf("expected A manual 201, got %d %s", wAMan.Code, wAMan.Body.String())
 	}
-	var manTask struct {
-		ID uint64 `json:"id"`
-	}
-	_ = json.Unmarshal(wAMan.Body.Bytes(), &manTask)
-	_ = hub.ReleaseAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, manTask.ID)
+	waitADR44Replay(t, db, wAMan, 2)
 
 	// A CI 拒绝 -> 403
 	if wACI := adr44Req(r, http.MethodPost, "/api/gates/evaluate", fx.AdminTok, fx.ProductID, map[string]any{
@@ -635,11 +683,7 @@ func TestADR44_S03_ColocatedMultiEnvPolicyMatrix(t *testing.T) {
 		if wPure.Code != http.StatusCreated {
 			t.Fatalf("expected pure RPC on %s 201, got %d %s", p.CSGEndpoint, wPure.Code, wPure.Body.String())
 		}
-		var pt struct {
-			ID uint64 `json:"id"`
-		}
-		_ = json.Unmarshal(wPure.Body.Bytes(), &pt)
-		_ = hub.ReleaseAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, pt.ID)
+		waitADR44Replay(t, db, wPure, 1)
 	}
 }
 
@@ -650,12 +694,19 @@ func TestADR44_S04_TenantSelfCheckUIDDriftAndPIDRefresh(t *testing.T) {
 	fx := seedADR44StatefulChainFixtures(t, db, "S04")
 
 	var (
-		mu         sync.Mutex
-		pidAlive   = map[string]bool{"6001": true, "6002": true, "6003": false, "6004": false}
-		pidReady   = map[string]bool{"6001": true, "6002": false, "6003": true, "6004": true}
-		pidUID     = map[string]uint32{"6001": 3001, "6002": 3002, "6003": 3001, "6004": 3999}
-		discovered []agentproto.DiscoveredProcess
+		mu                           sync.Mutex
+		pidAlive                     = map[string]bool{"6001": true, "6002": true, "6003": false, "6004": false}
+		pidReady                     = map[string]bool{"6001": true, "6002": false, "6003": true, "6004": true}
+		pidUID                       = map[string]uint32{"6001": 3001, "6002": 3002, "6003": 3001, "6004": 3999}
+		candidateProbes, discoveries atomic.Int32
+		exitOnRecheck                atomic.Bool
+		discovered                   []agentproto.DiscoveredProcess
 	)
+	replay := adr44ReplayAgent(t, db, func(exec agentproto.ExecuteReplayReq, _ *agentproto.EventTraceEntry) {
+		if exec.ExpectedTargetPID != 6003 || *exec.ExpectedTenantUID != 3001 {
+			t.Errorf("重启后下发到错误进程 %d", exec.ExpectedTargetPID)
+		}
+	})
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/agent/v1/event-channel/status":
@@ -665,30 +716,33 @@ func TestADR44_S04_TenantSelfCheckUIDDriftAndPIDRefresh(t *testing.T) {
 			ready := pidReady[pidStr]
 			u := pidUID[pidStr]
 			mu.Unlock()
+			if pidStr == "6003" && candidateProbes.Add(1) == 2 && exitOnRecheck.Load() {
+				alive = false
+			}
 			if !alive {
-				http.Error(w, "pid exited", http.StatusUnprocessableEntity)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				fmt.Fprintf(w, `{"code":"EVENT_TARGET_PID_EXITED","pid":%s}`, pidStr)
 				return
 			}
 			var pidNum uint32
 			_, _ = fmt.Sscanf(pidStr, "%d", &pidNum)
 			_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "probe_ready": true, "inject_ready": ready, "resolved_pid": pidNum, "resolved_uid": u})
 		case "/agent/v1/processes/discover":
+			discoveries.Add(1)
 			mu.Lock()
 			items := append([]agentproto.DiscoveredProcess(nil), discovered...)
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
-		case "/agent/v1/replays/execute":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
 		default:
-			_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{Status: models.ReplayResultPass})
+			replay(w, req)
 		}
 	}))
 	defer mockSrv.Close()
 
 	uidA, uidB := uint32(3001), uint32(3002)
-	agent := models.Agent{ProductID: fx.ProductID, Name: "s04-agent", Endpoint: mockSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	agent := models.Agent{ProductID: fx.ProductID, Name: "s04-agent", BoundVersionID: &fx.VersionID, Endpoint: mockSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	db.Create(&agent)
-	procA := models.Process{AgentID: agent.ID, ArchProcessID: fx.ArchProc.ID, CmdPattern: "wal_a", EffectiveListenPort: 18080, CSGEndpoint: "10.0.2.1:18080", ResolvedPID: 6001, ResolvedUID: &uidA, ProbeStatus: models.ProbeStatusArmed}
+	procA := models.Process{AgentID: agent.ID, ArchProcessID: fx.ArchProc.ID, OverrideCmdPattern: "wal_a", EffectiveListenPort: 18080, CSGEndpoint: "10.0.2.1:18080", ResolvedPID: 6001, ResolvedUID: &uidA, ProbeStatus: models.ProbeStatusArmed}
 	procB := models.Process{AgentID: agent.ID, ArchProcessID: fx.ArchProc.ID, CmdPattern: "wal_b", EffectiveListenPort: 18081, CSGEndpoint: "10.0.2.2:18080", ResolvedPID: 6002, ResolvedUID: &uidB, ProbeStatus: models.ProbeStatusArmed}
 	db.Create(&procA)
 	db.Create(&procB)
@@ -753,10 +807,27 @@ func TestADR44_S04_TenantSelfCheckUIDDriftAndPIDRefresh(t *testing.T) {
 	pidAlive["6003"] = true
 	discovered = []agentproto.DiscoveredProcess{{PID: 6003, ListenPort: 18080, Cmdline: "/opt/bin/wal_a --run", CSGEndpoint: procA.CSGEndpoint}}
 	mu.Unlock()
-	wRestartOK := adr44Req(r, http.MethodPost, "/api/replay-tasks", fx.DevTok, fx.ProductID, map[string]any{
-		"name": "restart-same-uid", "session_id": fx.Session.ID, "source_process_id": fx.RPre.ProcessID, "target_process_id": procA.ID,
-		"selected_record_ids": []uint64{fx.RPre.ID, fx.RTarget.ID}, "event_injection_plans": plans,
-	})
+	preflight := adr44Req(r, http.MethodGet, fmt.Sprintf("/api/replay-tasks/preflight?session_id=%d&source_process_id=%d&target_process_id=%d", fx.Session.ID, fx.RPre.ProcessID, procA.ID), fx.DevTok, fx.ProductID, nil)
+	if preflight.Code != 200 || !strings.Contains(preflight.Body.String(), "同一端点") || !strings.Contains(preflight.Body.String(), `"event_channel_ready":false`) || discoveries.Load() != 0 {
+		t.Fatalf("重启预检应只读并说明重新解析条件 %d %.700s", preflight.Code, preflight.Body.String())
+	}
+	restart := func() *httptest.ResponseRecorder {
+		return adr44Req(r, http.MethodPost, "/api/replay-tasks", fx.DevTok, fx.ProductID, map[string]any{
+			"name": "restart-same-uid", "session_id": fx.Session.ID, "source_process_id": fx.RPre.ProcessID, "target_process_id": procA.ID,
+			"selected_record_ids": []uint64{fx.RPre.ID, fx.RTarget.ID}, "event_injection_plans": plans,
+		})
+	}
+	// 租约复核时新候选也退出，不能在排队后再选一次。
+	exitOnRecheck.Store(true)
+	if wGone := restart(); wGone.Code != 422 || discoveries.Load() != 1 || candidateProbes.Load() != 2 {
+		t.Fatalf("排队后目标消失应阻断且不重选 %d %s，发现 %d 次，探测 %d 次", wGone.Code, wGone.Body.String(), discoveries.Load(), candidateProbes.Load())
+	}
+	var original models.Process
+	if err := db.First(&original, procA.ID).Error; err != nil || original.ResolvedPID != 6001 {
+		t.Fatalf("租约复核失败后不应改写 PID=%d，err=%v", original.ResolvedPID, err)
+	}
+	exitOnRecheck.Store(false)
+	wRestartOK := restart()
 	if wRestartOK.Code != http.StatusCreated {
 		t.Fatalf("expected 201 after same-UID PID restart auto-refresh, got %d %s", wRestartOK.Code, wRestartOK.Body.String())
 	}
@@ -765,11 +836,7 @@ func TestADR44_S04_TenantSelfCheckUIDDriftAndPIDRefresh(t *testing.T) {
 	if refreshedProc.ResolvedPID != 6003 {
 		t.Fatalf("expected DB resolved_p_id refreshed to 6003, got %d", refreshedProc.ResolvedPID)
 	}
-	var okTask struct {
-		ID uint64 `json:"id"`
-	}
-	_ = json.Unmarshal(wRestartOK.Body.Bytes(), &okTask)
-	_ = hub.ReleaseAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, okTask.ID)
+	waitADR44Replay(t, db, wRestartOK, 2)
 
 	// 6. 异 UID 重启（6003 退出 -> 新进程 6004 为 UID 3999）-> 403 EVENT_INJECTION_UID_MISMATCH
 	mu.Lock()
@@ -783,6 +850,10 @@ func TestADR44_S04_TenantSelfCheckUIDDriftAndPIDRefresh(t *testing.T) {
 	}); wRestartBadUID.Code != http.StatusForbidden || !bytes.Contains(wRestartBadUID.Body.Bytes(), []byte("EVENT_INJECTION_UID_MISMATCH")) {
 		t.Fatalf("expected 403 EVENT_INJECTION_UID_MISMATCH on different-UID restart, got %d %s", wRestartBadUID.Code, wRestartBadUID.Body.String())
 	}
+	if err := db.First(&refreshedProc, procA.ID).Error; err != nil || refreshedProc.ResolvedPID != 6003 || refreshedProc.ResolvedUID == nil || *refreshedProc.ResolvedUID != uidA {
+		t.Fatalf("拒绝异 UID 后不应改写进程 PID=%d，err=%v", refreshedProc.ResolvedPID, err)
+	}
+
 }
 
 // Scenario 5: 手工冲突 409、CI 等待超时 503、排队期间撤销策略 403 并释放租约且零下发
@@ -792,11 +863,19 @@ func TestADR44_S05_QueuedPolicyRevocationAndLeaseRelease(t *testing.T) {
 	fx := seedADR44StatefulChainFixtures(t, db, "S05")
 
 	var uid uint32 = 1001
-	var execCalls atomic.Int32
+	var execCalls, discoverCalls atomic.Int32
+	const endpoint = "10.0.0.30:18080"
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
+		case "/agent/v1/processes/discover":
+			discoverCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []agentproto.DiscoveredProcess{{PID: 7002, Cmdline: "wal_s05", CSGEndpoint: endpoint}}})
 		case "/agent/v1/event-channel/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "probe_ready": true, "inject_ready": true, "resolved_pid": 7001, "resolved_uid": uid})
+			pid := req.URL.Query().Get("pid")
+			if pid != "7001" && pid != "7002" {
+				t.Errorf("意外复核 PID %s", pid)
+			}
+			fmt.Fprintf(w, `{"inject_ready":true,"resolved_pid":%s,"resolved_uid":%d}`, pid, uid)
 		case "/agent/v1/replays/execute":
 			execCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
@@ -808,7 +887,7 @@ func TestADR44_S05_QueuedPolicyRevocationAndLeaseRelease(t *testing.T) {
 
 	agent := models.Agent{ProductID: fx.ProductID, Name: "s05-agent", Endpoint: mockSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	db.Create(&agent)
-	proc := models.Process{AgentID: agent.ID, ArchProcessID: fx.ArchProc.ID, CmdPattern: "wal_s05", CSGEndpoint: "10.0.0.30:18080", ResolvedPID: 7001, ResolvedUID: &uid, ProbeStatus: models.ProbeStatusArmed}
+	proc := models.Process{AgentID: agent.ID, ArchProcessID: fx.ArchProc.ID, OverrideCmdPattern: "wal_s05", CSGEndpoint: endpoint, ResolvedPID: 7001, ResolvedUID: &uid, ProbeStatus: models.ProbeStatusArmed}
 	db.Create(&proc)
 	if w := adr44Req(r, http.MethodPut, fmt.Sprintf("/api/agents/%d/event-policies", agent.ID), fx.AdminTok, fx.ProductID, map[string]any{
 		"csg_endpoint": proc.CSGEndpoint, "mode": models.EventPolicyManualCI,
@@ -826,6 +905,10 @@ func TestADR44_S05_QueuedPolicyRevocationAndLeaseRelease(t *testing.T) {
 	var suiteRow models.GoldenSuite
 	db.Where("code = ?", "GS_S05").First(&suiteRow)
 
+	// 进程消失后心跳清空 PID，保留原 UID。候选不可在拿到租约前写入。
+	if err := db.Model(&proc).Updates(map[string]any{"resolved_p_id": 0, "probe_status": models.ProbeStatusWaitingProc}).Error; err != nil {
+		t.Fatal(err)
+	}
 	// 预先占用租约
 	if err := hub.AcquireAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, 9901, fx.Admin.ID, 30*time.Second); err != nil {
 		t.Fatal(err)
@@ -848,9 +931,25 @@ func TestADR44_S05_QueuedPolicyRevocationAndLeaseRelease(t *testing.T) {
 	doneRevoke := make(chan struct{})
 	go func() {
 		defer close(doneRevoke)
-		time.Sleep(120 * time.Millisecond)
-		db.Model(&models.AgentEventPolicy{}).Where("agent_id = ?", agent.ID).Update("mode", models.EventPolicyOff)
-		_ = hub.ReleaseAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, 9901)
+		var n int64
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if err := db.Model(&models.ReplayTask{}).Where("agent_id = ? AND trigger_source = ?", agent.ID, models.TriggerSourceCIGate).Count(&n).Error; err != nil {
+				t.Error(err)
+				break
+			}
+			if n >= 2 {
+				break
+			}
+		}
+		if n != 2 {
+			t.Errorf("撤销前未观察到第二个 CI 排队任务，实际任务数 %d", n)
+		}
+		if err := db.Model(&models.AgentEventPolicy{}).Where("agent_id = ?", agent.ID).Update("mode", models.EventPolicyOff).Error; err != nil {
+			t.Error(err)
+		}
+		if err := hub.ReleaseAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, 9901); err != nil {
+			t.Error(err)
+		}
 	}()
 	wRevoked := adr44Req(r, http.MethodPost, "/api/gates/evaluate", fx.AdminTok, fx.ProductID, map[string]any{
 		"target_arch_process_id": fx.ArchProc.ID, "golden_suite_id": suiteRow.ID, "env_agent_id": agent.ID, "csg_addr": proc.CSGEndpoint, "wait_lease_seconds": 5,
@@ -858,6 +957,19 @@ func TestADR44_S05_QueuedPolicyRevocationAndLeaseRelease(t *testing.T) {
 	<-doneRevoke
 	if wRevoked.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when policy revoked during queue, got %d %s", wRevoked.Code, wRevoked.Body.String())
+	}
+	if wOff := adr44Req(r, http.MethodPost, "/api/replay-tasks", fx.DevTok, fx.ProductID, map[string]any{
+		"name": "manual-off", "session_id": fx.Session.ID, "source_process_id": fx.RPre.ProcessID, "target_process_id": proc.ID,
+		"selected_record_ids": []uint64{fx.RPre.ID, fx.RTarget.ID}, "event_injection_plans": plans,
+	}); wOff.Code != http.StatusForbidden {
+		t.Fatalf("关闭策略应优先返回 403，得到 %d %s", wOff.Code, wOff.Body.String())
+	}
+	if discoverCalls.Load() != 3 {
+		t.Fatalf("仅三次已授权的新任务可发现候选，实际 %d 次", discoverCalls.Load())
+	}
+	var stored models.Process
+	if err := db.First(&stored, proc.ID).Error; err != nil || stored.ResolvedPID != 0 || stored.ResolvedUID == nil || *stored.ResolvedUID != uid {
+		t.Fatalf("争抢租约、超时或撤销后错误回写 PID=%d，err=%v", stored.ResolvedPID, err)
 	}
 	if execCalls.Load() != 0 {
 		t.Fatalf("expected 0 /replays/execute calls after revocation, got %d", execCalls.Load())
@@ -887,17 +999,17 @@ func TestADR44_S06_TriggerSourceAllowedTopicsBindingImpactAndDrafts(t *testing.T
 	var uid uint32 = 1001
 	var capturedExec agentproto.ExecuteReplayReq
 	var mu sync.Mutex
+	replay := adr44ReplayAgent(t, db, func(exec agentproto.ExecuteReplayReq, _ *agentproto.EventTraceEntry) {
+		mu.Lock()
+		capturedExec = exec
+		mu.Unlock()
+	})
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/agent/v1/event-channel/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "probe_ready": true, "inject_ready": true, "resolved_pid": 8001, "resolved_uid": uid})
-		case "/agent/v1/replays/execute":
-			mu.Lock()
-			_ = json.NewDecoder(req.Body).Decode(&capturedExec)
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
 		default:
-			_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{Status: models.ReplayResultPass})
+			replay(w, req)
 		}
 	}))
 	defer mockSrv.Close()
@@ -936,11 +1048,7 @@ func TestADR44_S06_TriggerSourceAllowedTopicsBindingImpactAndDrafts(t *testing.T
 	if len(topics) != 1 || topics[0] != models.DefaultTopicMSCParaEvent {
 		t.Fatalf("expected allowed_topics=[%s], got %v", models.DefaultTopicMSCParaEvent, topics)
 	}
-	var t6 struct {
-		ID uint64 `json:"id"`
-	}
-	_ = json.Unmarshal(wOK.Body.Bytes(), &t6)
-	_ = hub.ReleaseAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, t6.ID)
+	waitADR44Replay(t, db, wOK, 2)
 
 	// 3. 绑定影响范围查询列出已启用的共享环境端点
 	if wImp := adr44Req(r, http.MethodGet, fmt.Sprintf("/api/contract-event-bindings/impact?subscriber_process_id=%d", fx.ArchProc.ID), fx.AdminTok, fx.ProductID, nil); wImp.Code != http.StatusOK || !bytes.Contains(wImp.Body.Bytes(), []byte(proc.CSGEndpoint)) {
@@ -975,53 +1083,31 @@ func TestADR44_S07_CIGateEventConsumptionEvidence(t *testing.T) {
 		uid         uint32 = 1001
 		mu          sync.Mutex
 		traceStatus = agentproto.EventTraceStatusInjectedNotConsumed
-		lastExec    agentproto.ExecuteReplayReq
+		mismatch    bool
 	)
+	replay := adr44ReplayAgent(t, db, func(_ agentproto.ExecuteReplayReq, tr *agentproto.EventTraceEntry) {
+		mu.Lock()
+		defer mu.Unlock()
+		tr.Status, tr.Attempts = traceStatus, 3
+		if mismatch {
+			tr.EventRecordID++
+		}
+	})
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/agent/v1/event-channel/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "probe_ready": true, "inject_ready": true, "resolved_pid": 9001, "resolved_uid": uid})
-		case "/agent/v1/replays/execute":
-			mu.Lock()
-			_ = json.NewDecoder(req.Body).Decode(&lastExec)
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
+		case "/agent/v1/processes/discover":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []agentproto.DiscoveredProcess{{PID: 9001, Cmdline: "wal_s07", CSGEndpoint: "10.0.0.50:18080"}}})
 		default:
-			mu.Lock()
-			execCopy := lastExec
-			st := traceStatus
-			mu.Unlock()
-			var lastTask models.ReplayTask
-			db.Order("id DESC").First(&lastTask)
-			var items []models.GoldenSuiteItem
-			db.Where("suite_id = ? AND item_status = ?", *lastTask.GoldenSuiteID, models.GoldenItemStatusActive).Order("order_no ASC").Find(&items)
-			var details []map[string]any
-			for _, it := range items {
-				d := map[string]any{"record_id": it.ID, "status": models.ReplayResultPass, "actual_rsp_hex": fmt.Sprintf("%x", it.RawRspPacket)}
-				for _, p := range execCopy.EventInjectionPlans {
-					if p.TargetRecordID == it.ID {
-						d["event_trace"] = []agentproto.EventTraceEntry{{
-							PlanIdempotencyKey: p.IdempotencyKey,
-							PreconditionItemID: p.PreconditionItemID,
-							RecordID:           it.ID,
-							EventRecordID:      fx.Event.ID,
-							Topic:              p.Topic,
-							Status:             st,
-							Attempts:           3,
-						}}
-					}
-				}
-				details = append(details, d)
-			}
-			b, _ := json.Marshal(details)
-			_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{Status: models.ReplayResultPass, TotalRequests: len(items), PassedRequests: len(items), Details: string(b)})
+			replay(w, req)
 		}
 	}))
 	defer mockSrv.Close()
 
 	agent := models.Agent{ProductID: fx.ProductID, Name: "s07-agent", Endpoint: mockSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	db.Create(&agent)
-	proc := models.Process{AgentID: agent.ID, ArchProcessID: fx.ArchProc.ID, CmdPattern: "wal_s07", CSGEndpoint: "10.0.0.50:18080", ResolvedPID: 9001, ResolvedUID: &uid, ProbeStatus: models.ProbeStatusArmed}
+	proc := models.Process{AgentID: agent.ID, ArchProcessID: fx.ArchProc.ID, OverrideCmdPattern: "wal_s07", CSGEndpoint: "10.0.0.50:18080", ResolvedPID: 9001, ResolvedUID: &uid, ProbeStatus: models.ProbeStatusArmed}
 	db.Create(&proc)
 	if w := adr44Req(r, http.MethodPut, fmt.Sprintf("/api/agents/%d/event-policies", agent.ID), fx.AdminTok, fx.ProductID, map[string]any{
 		"csg_endpoint": proc.CSGEndpoint, "mode": models.EventPolicyManualCI,
@@ -1051,10 +1137,11 @@ func TestADR44_S07_CIGateEventConsumptionEvidence(t *testing.T) {
 	var gateResp struct {
 		GateStatus       string `json:"gate_status"`
 		UnconsumedEvents []struct {
-			RecordID uint64 `json:"record_id"`
-			Topic    string `json:"topic"`
-			Status   string `json:"status"`
-			Attempts int    `json:"attempts"`
+			RecordID      uint64 `json:"record_id"`
+			EventRecordID uint64 `json:"event_record_id"`
+			Topic         string `json:"topic"`
+			Status        string `json:"status"`
+			Attempts      int    `json:"attempts"`
 		} `json:"unconsumed_events"`
 		MarkdownReport string `json:"markdown_report"`
 	}
@@ -1072,14 +1159,38 @@ func TestADR44_S07_CIGateEventConsumptionEvidence(t *testing.T) {
 		t.Fatalf("expected markdown report to contain unconsumed events table, got %s", gateResp.MarkdownReport)
 	}
 
-	// 2. 全部确认消费 -> 200 PASSED
+	// 已消费的回执引用了错误事件，报告必须保留计划 ID，不能显示 consumed。
 	mu.Lock()
 	traceStatus = agentproto.EventTraceStatusConsumed
+	mismatch = true
 	mu.Unlock()
+	wMismatch := adr44CIReq(r, http.MethodPost, "/api/gates/evaluate", ciToken, map[string]any{
+		"target_arch_process_id": fx.ArchProc.ID, "golden_suite_id": suiteRow.ID, "env_agent_id": agent.ID, "csg_addr": proc.CSGEndpoint,
+	})
+	if wMismatch.Code != 422 || json.Unmarshal(wMismatch.Body.Bytes(), &gateResp) != nil || len(gateResp.UnconsumedEvents) != 1 ||
+		gateResp.UnconsumedEvents[0].Status != "mismatch" || gateResp.UnconsumedEvents[0].EventRecordID != fx.Event.ID || !strings.Contains(gateResp.MarkdownReport, "mismatch") {
+		t.Fatalf("错配事件未标明计划和原因 %d %s", wMismatch.Code, wMismatch.Body.String())
+	}
+
+	// 清空 PID 后的 CI 新任务找回同租户进程，全部确认消费。
+	mu.Lock()
+	mismatch = false
+	mu.Unlock()
+	if err := db.Model(&proc).Updates(map[string]any{"resolved_p_id": 0, "probe_status": models.ProbeStatusWaitingProc}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if wPass := adr44CIReq(r, http.MethodPost, "/api/gates/evaluate", ciToken, map[string]any{
 		"target_arch_process_id": fx.ArchProc.ID, "golden_suite_id": suiteRow.ID, "env_agent_id": agent.ID, "csg_addr": proc.CSGEndpoint,
 	}); wPass.Code != http.StatusOK {
 		t.Fatalf("expected 200 PASSED when all events consumed, got %d %s", wPass.Code, wPass.Body.String())
+	}
+
+	var stored models.Process
+	if err := db.First(&stored, proc.ID).Error; err != nil || stored.ResolvedPID != 9001 || stored.ResolvedUID == nil || *stored.ResolvedUID != uid {
+		t.Fatalf("未找回同租户 PID %d，err=%v", stored.ResolvedPID, err)
+	}
+	if err := db.Model(&proc).Update("probe_status", models.ProbeStatusArmed).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	// 3. 缺事件快照 -> 预检 422 STATEFUL_OPERATION_REQUIRES_EVENT_CHAIN
@@ -1104,22 +1215,7 @@ func TestADR44_S08_DraftIsolationAndDefaultCISuiteSelection(t *testing.T) {
 
 	archProc := models.ArchProcess{ProductID: pid, Code: "s08-arch", Name: "S08 Proc", DefaultListenPort: 18080}
 	db.Create(&archProc)
-	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/agent/v1/replays/execute" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
-			return
-		}
-		var lastTask models.ReplayTask
-		db.Order("id DESC").First(&lastTask)
-		var items []models.GoldenSuiteItem
-		db.Where("suite_id = ? AND item_status = ?", *lastTask.GoldenSuiteID, models.GoldenItemStatusActive).Find(&items)
-		var details []map[string]any
-		for _, it := range items {
-			details = append(details, map[string]any{"record_id": it.ID, "status": models.ReplayResultPass, "actual_rsp_hex": fmt.Sprintf("%x", it.RawRspPacket)})
-		}
-		b, _ := json.Marshal(details)
-		_ = json.NewEncoder(w).Encode(agentproto.ReplayTaskResultResp{Status: models.ReplayResultPass, PassedRequests: len(items), TotalRequests: len(items), Details: string(b)})
-	}))
+	mockSrv := httptest.NewServer(adr44ReplayAgent(t, db, nil))
 	defer mockSrv.Close()
 
 	agent := models.Agent{ProductID: pid, Name: "s08-agent", Endpoint: mockSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}

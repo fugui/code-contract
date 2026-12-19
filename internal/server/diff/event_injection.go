@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -53,6 +54,7 @@ type EventInjectionValidationInput struct {
 }
 
 type EventInjectionAuthMetadata struct {
+	TargetPID   uint32  `json:"target_pid"`
 	Mode        string  `json:"mode"`
 	PolicyID    uint64  `json:"policy_id,omitempty"`
 	Endpoint    string  `json:"csg_endpoint"`
@@ -543,6 +545,15 @@ func buildEventInjectionAuditLogs(
 			traceByKey[tr.PlanIdempotencyKey] = tr
 		}
 	}
+	// 门禁、任务与审计采用同一套消费证据判定，不能把错配回执记为已消费。
+	if fallbackOutcome == "DISPATCHED" {
+		for _, issue := range ConsumptionIssues(plans, traces) {
+			tr := traceByKey[issue.PlanIdempotencyKey]
+			tr.RecordID, tr.EventRecordID = issue.RecordID, issue.EventRecordID
+			tr.Status, tr.Attempts, tr.InjectedActionID = issue.Status, issue.Attempts, issue.InjectedActionID
+			traceByKey[issue.PlanIdempotencyKey] = tr
+		}
+	}
 	logs := make([]*models.SysAuditLog, 0, len(plans))
 	for _, p := range plans {
 		sum := sha256.Sum256(p.PayloadSnapshot)
@@ -569,6 +580,21 @@ func buildEventInjectionAuditLogs(
 		})
 	}
 	return logs
+}
+
+func recordEventRejection(db *gorm.DB, actor uint, plans []agentproto.EventInjectionPlan, err error) {
+	status, outcome := http.StatusInternalServerError, "FAILED"
+	var validation *EventInjectionValidationError
+	switch {
+	case errors.As(err, &validation):
+		status, outcome = validation.HTTPStatus, validation.Code
+		if validation.Code == ErrCodeEventInjectionSharedForbidden {
+			outcome = "DENIED_SHARED"
+		}
+	case errors.Is(err, ErrForbiddenPrivateAgent):
+		status, outcome = http.StatusForbidden, "DENIED_PRIVATE"
+	}
+	recordEventInjectionAudit(db, 0, actor, "DENIED", plans, nil, outcome, status)
 }
 
 func recordEventInjectionAudit(

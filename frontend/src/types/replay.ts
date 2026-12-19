@@ -1,3 +1,4 @@
+import type { Process } from './agent';
 import type { FrameSideAnatomyDTO } from './recording';
 import type { EventInjectionPlan, EventTraceEntry } from './contract_event';
 
@@ -60,6 +61,12 @@ export interface AmbiguousTargetErrorPayload {
   code: 'AMBIGUOUS_TARGET';
   error: string;
   candidates: DialTargetCandidate[];
+}
+
+export function eventPIDRecoveryHint(proc: Process | undefined, hasPlans: boolean): string {
+  if (!hasPlans || proc?.probe_status !== 'WAITING_PROC' || !proc.csg_endpoint?.trim() ||
+      proc.probe_desired_state === 'DISARMED' || proc.need_reconnect) return '';
+  return '新任务将尝试在同一端点找回进程，并核对租户 UID。';
 }
 
 export function candidateToDialAddr(c: DialTargetCandidate): string {

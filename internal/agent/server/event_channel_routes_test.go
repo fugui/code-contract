@@ -470,6 +470,8 @@ func TestEventChannelStrictTenantStatus(t *testing.T) {
 			return 1002, "b", nil
 		case 3:
 			return 0, "root", nil
+		case 4:
+			return 0, "", os.ErrPermission
 		}
 		return 0, "", os.ErrNotExist
 	}
@@ -487,10 +489,20 @@ func TestEventChannelStrictTenantStatus(t *testing.T) {
 		ready bool
 	}{
 		{"pid=1", 200, 1001, true}, {"pid=2", 200, 1002, false}, {"pid=1", 200, 1001, true}, {"pid=3", 200, 0, true},
-		{"pid=99&uid=1001", 422, 0, false}, {"pid=0", 400, 0, false}, {"pid=x", 400, 0, false}, {"pid=", 400, 0, false}, {"uid=x", 400, 0, false}, {"pid=2&uid=1001", 200, 1002, false},
+		{"pid=99&uid=1001", 422, 0, false}, {"pid=4", 422, 0, false}, {"pid=0", 400, 0, false}, {"pid=x", 400, 0, false}, {"pid=", 400, 0, false}, {"uid=x", 400, 0, false}, {"pid=2&uid=1001", 200, 1002, false},
 	} {
 		w := httptest.NewRecorder()
 		s.handleEventChannelStatus(w, httptest.NewRequest("GET", "/?"+tc.q, nil))
+		if w.Code == 422 {
+			var failed struct {
+				Code string `json:"code"`
+				PID  uint32 `json:"pid"`
+			}
+			exited := json.Unmarshal(w.Body.Bytes(), &failed) == nil && failed.Code == "EVENT_TARGET_PID_EXITED"
+			if tc.q == "pid=99&uid=1001" && (!exited || failed.PID != 99) || tc.q == "pid=4" && exited {
+				t.Errorf("退出与不可读必须区分 %s %s", tc.q, w.Body.String())
+			}
+		}
 		var v struct {
 			UID   uint32 `json:"resolved_uid"`
 			Ready bool   `json:"inject_ready"`

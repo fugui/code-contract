@@ -353,14 +353,14 @@ func EvaluateGate(c *gin.Context) {
 	}
 	targetProc := *targetProcPtr
 
-	if targetProc.ProbeStatus == models.ProbeStatusWaitingProc || targetProc.ProbeStatus == models.ProbeStatusNeedReconnect || targetProc.NeedReconnect || targetProc.ProbeStatus == models.ProbeStatusDisarmed {
+	if targetProc.ProbeDesiredState == models.ProbeDesiredStateDisarmed || targetProc.ProbeStatus == models.ProbeStatusNeedReconnect || targetProc.NeedReconnect || targetProc.ProbeStatus == models.ProbeStatusDisarmed {
 		finalState.GateStatus = models.CIGateStatusGatedEnvNotReady
 		finalState.HTTPStatus = http.StatusServiceUnavailable
-		finalState.ErrorMessage = "目标进程未就绪 (WAITING_PROC 或 NEED_RECONNECT)"
+		finalState.ErrorMessage = "目标进程已解除待命或需重连"
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"gate_status": "GATED_ENV_NOT_READY",
-			"error":       "目标进程未就绪 (WAITING_PROC 或 NEED_RECONNECT)，请检查环境进程状态",
-			"message":     "目标进程未就绪 (WAITING_PROC 或 NEED_RECONNECT)，请检查环境进程状态",
+			"error":       "目标进程已解除待命或需重连，请检查环境进程状态",
+			"message":     "目标进程已解除待命或需重连，请检查环境进程状态",
 		})
 		return
 	}
@@ -545,13 +545,16 @@ func EvaluateGate(c *gin.Context) {
 			})
 			return
 		}
-		if errors.Is(err, diff.ErrAgentOffline) {
+		if errors.Is(err, diff.ErrAgentOffline) || errors.Is(err, diff.ErrEnvNotReady) {
 			finalState.GateStatus = models.CIGateStatusGatedEnvNotReady
 			finalState.HTTPStatus = http.StatusServiceUnavailable
 			finalState.ErrorMessage = "测试环境 Agent 处于离线状态"
+			if errors.Is(err, diff.ErrEnvNotReady) {
+				finalState.ErrorMessage = err.Error()
+			}
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"gate_status": "GATED_ENV_NOT_READY",
-				"error":       "测试环境 Agent 处于离线状态",
+				"error":       finalState.ErrorMessage,
 			})
 			return
 		}

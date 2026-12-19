@@ -29,6 +29,7 @@ var (
 	ErrTaskAlreadyDone = errors.New("409 Conflict: 重放任务已结束")
 	ErrRecordNotReplay = errors.New("400 Bad Request: 选定记录包含不可重放或已被截断的报文")
 	ErrAgentOffline    = errors.New("503 Service Unavailable: 目标 Agent 处于离线状态")
+	ErrEnvNotReady     = errors.New("目标进程未就绪，请检查环境进程状态")
 	ErrEnvBusy         = errors.New("503 Service Unavailable: GATED_ENV_BUSY: 测试环境排他租约等待超时")
 )
 
@@ -365,7 +366,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		if endpoint == "" {
 			endpoint = targetProc.CSGEndpoint
 		}
-		if err := s.checkEventEndpoint(ctx, &targetProc, endpoint); err != nil {
+		if err := s.checkEventEndpoint(ctx, &targetProc, endpoint, len(req.EventInjectionPlans) > 0); err != nil {
 			return nil, err
 		}
 	}
@@ -396,12 +397,9 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 		return nil, cErr
 	}
 	if len(preparedEventPlans) > 0 {
-		if rErr := s.refreshRestartedTargetPID(ctx, &targetProc); rErr != nil {
-			return nil, rErr
-		}
-		authMeta, authErr := s.authorizeEvents(ctx, &targetProc, userID, false, preparedEventPlans, activeBindings)
+		authMeta, authErr := s.authorizeEvents(ctx, &targetProc, userID, false, preparedEventPlans, activeBindings, nil)
 		if authErr != nil {
-			recordEventInjectionAudit(s.db, 0, userID, "DENIED", preparedEventPlans, nil, "DENIED_SHARED", http.StatusForbidden)
+			recordEventRejection(s.db, userID, preparedEventPlans, authErr)
 			return nil, authErr
 		}
 		expectedTenantUID = authMeta.ExpectedUID
@@ -474,6 +472,7 @@ func (s *ReplayScheduler) CreateAndExecuteTask(
 	execReq.ExpectedTenantUID = expectedTenantUID
 	if expectedTenantUID != nil {
 		execReq.ExpectedTargetPID = targetProc.ResolvedPID
+		execReq.ProcessSpec.TargetPIDs = []uint32{targetProc.ResolvedPID}
 	}
 	initialReport, pErr := postExecuteReplayToAgent(ctx, s.httpClient, procCopy.Agent, execReq)
 	if initialReport != nil && strictOverridden {
@@ -1604,8 +1603,10 @@ func (s *ReplayScheduler) ExecuteGoldenSuiteSyncWithOptions(
 	targetProc.Agent = &agent
 
 	// 4. 检查进程就绪状态
-	if targetProc.ProbeStatus == models.ProbeStatusDisarmed || targetProc.NeedReconnect {
-		return nil, errors.New("503 Service Unavailable: GATED_ENV_NOT_READY: 目标进程探针未就绪 (NEED_RECONNECT)")
+	if targetProc.ProbeStatus == models.ProbeStatusDisarmed || targetProc.ProbeDesiredState == models.ProbeDesiredStateDisarmed ||
+		targetProc.ProbeStatus == models.ProbeStatusNeedReconnect || targetProc.NeedReconnect ||
+		targetProc.ProbeStatus == models.ProbeStatusWaitingProc && !hasSuiteEventPlans(suite.Items) {
+		return nil, ErrEnvNotReady
 	}
 
 	if timeoutMs <= 0 {
@@ -1844,6 +1845,7 @@ func (s *ReplayScheduler) buildSuiteExecReq(
 	var meta EventInjectionAuthMetadata
 	if len(taskEventPlans) > 0 {
 		json.Unmarshal(task.EventInjectionAuth, &meta)
+		spec.TargetPIDs = []uint32{targetProc.ResolvedPID}
 	}
 	return agentproto.ExecuteReplayReq{
 		TaskID:              task.ID,
@@ -1901,7 +1903,7 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 	}
 	mockActionIDs := ExtractMockActionIDsByPrecondition(s.dec, suite.ProductID, scopedMocks)
 	if len(rawPlans) > 0 || opts.Allow {
-		if err := s.checkEventEndpoint(ctx, targetProc, opts.CSGAddr); err != nil {
+		if err := s.checkEventEndpoint(ctx, targetProc, opts.CSGAddr, len(rawPlans) > 0); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -1924,12 +1926,9 @@ func (s *ReplayScheduler) prepareGoldenSuiteEventPlans(
 	if len(validated) == 0 {
 		return nil, datatypes.JSON("[]"), datatypes.JSON("{}"), nil
 	}
-	if rErr := s.refreshRestartedTargetPID(ctx, targetProc); rErr != nil {
-		return nil, nil, nil, rErr
-	}
-	authMeta, authErr := s.authorizeEvents(ctx, targetProc, userID, ci, validated, activeBindings)
+	authMeta, authErr := s.authorizeEvents(ctx, targetProc, userID, ci, validated, activeBindings, nil)
 	if authErr != nil {
-		recordEventInjectionAudit(s.db, 0, userID, "DENIED", validated, nil, "DENIED_SHARED", http.StatusForbidden)
+		recordEventRejection(s.db, userID, validated, authErr)
 		return nil, nil, nil, authErr
 	}
 	plansJSON, _ := json.Marshal(validated)

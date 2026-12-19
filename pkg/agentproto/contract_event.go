@@ -7,6 +7,9 @@ import (
 )
 
 const (
+	// ErrCodeEventTargetPIDExited 仅用于指定进程已经不存在的自检响应。
+	ErrCodeEventTargetPIDExited = "EVENT_TARGET_PID_EXITED"
+
 	// PubsubMountPointProduceOneWay ADR-42 D1 发布侧唯一主挂载符号
 	PubsubMountPointProduceOneWay = "PUBSUB_ProduceDataOneWay"
 
@@ -17,6 +20,12 @@ const (
 	EventTraceStatusInjectDisabled      = "inject_disabled"
 	EventTraceStatusInjectFailed        = "inject_failed"
 )
+
+// EventTargetError 保留原请求的 PID，防止把其他进程的退出信号用于重选目标。
+type EventTargetError struct {
+	Code string `json:"code"`
+	PID  uint32 `json:"pid"`
+}
 
 // ContractEventCapability 握手响应中的契约事件通道就绪声明（不占用 ADR-22 Cap* 位图）
 type ContractEventCapability struct {

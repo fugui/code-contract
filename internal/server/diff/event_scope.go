@@ -12,15 +12,19 @@ import (
 	"gorm.io/gorm"
 )
 
-// 含注入或显式例外的执行不能依赖 RPC 的评分回退。
-func findSuiteProcess(db *gorm.DB, agent, arch uint64, endpoint string, items []models.GoldenSuiteItem, blind bool) (*models.Process, error) {
+func hasSuiteEventPlans(items []models.GoldenSuiteItem) bool {
 	for _, it := range items {
 		raw := strings.TrimSpace(string(it.EventInjectionSnapshots))
 		if raw != "" && raw != "[]" && raw != "null" {
-			return uniqueEventProcess(db, agent, arch, endpoint)
+			return true
 		}
 	}
-	if blind {
+	return false
+}
+
+// 含注入或显式例外的执行不能依赖 RPC 的评分回退。
+func findSuiteProcess(db *gorm.DB, agent, arch uint64, endpoint string, items []models.GoldenSuiteItem, blind bool) (*models.Process, error) {
+	if blind || hasSuiteEventPlans(items) {
 		return uniqueEventProcess(db, agent, arch, endpoint)
 	}
 	return FindTargetProcessForEnv(db, agent, arch, endpoint)
@@ -35,18 +39,24 @@ func uniqueEventProcess(db *gorm.DB, agent, arch uint64, endpoint string) (*mode
 	if err := q.Preload("ArchProcess").Limit(2).Find(&matches).Error; err != nil {
 		return nil, err
 	}
-	if len(matches) != 1 || strings.TrimSpace(matches[0].CSGEndpoint) == "" || matches[0].ResolvedPID == 0 {
+	if len(matches) != 1 || strings.TrimSpace(matches[0].CSGEndpoint) == "" {
 		return nil, invalidChain("请指定唯一的事件目标端点并重新探活")
 	}
 	return &matches[0], nil
 }
 
-func (s *ReplayScheduler) checkEventEndpoint(ctx context.Context, p *models.Process, endpoint string) error {
+func (s *ReplayScheduler) checkEventEndpoint(ctx context.Context, p *models.Process, endpoint string, hasPlans bool) error {
+	if !hasPlans && p.ResolvedPID == 0 {
+		return invalidChain("请指定唯一的事件目标端点并重新探活")
+	}
 	actual, err := uniqueEventProcess(s.db.WithContext(ctx), p.AgentID, p.ArchProcessID, endpoint)
 	if err != nil {
 		return err
 	}
-	if actual.ID != p.ID || actual.CSGEndpoint != p.CSGEndpoint || actual.ResolvedPID != p.ResolvedPID {
+	if actual.ID != p.ID || actual.CSGEndpoint != p.CSGEndpoint || actual.ResolvedPID != p.ResolvedPID ||
+		actual.ProbeDesiredState != p.ProbeDesiredState || actual.NeedReconnect != p.NeedReconnect ||
+		actual.EffectiveListenPort != p.EffectiveListenPort || actual.EffectiveCmdPattern() != p.EffectiveCmdPattern() ||
+		actual.EffectiveRootPath() != p.EffectiveRootPath() {
 		return invalidChain("事件目标进程已变化，请重新探活并预检")
 	}
 	if !reflect.DeepEqual(actual.ResolvedUID, p.ResolvedUID) {
@@ -95,7 +105,7 @@ func (s *ReplayScheduler) verifyReplayScope(ctx context.Context, task *models.Re
 	if len(plans) == 0 && !blind {
 		return nil
 	}
-	if err = s.checkEventEndpoint(ctx, p, endpoint); err != nil {
+	if err = s.checkEventEndpoint(ctx, p, endpoint, len(plans) > 0); err != nil {
 		return err
 	}
 	var a models.Agent
@@ -113,7 +123,7 @@ func (s *ReplayScheduler) verifyReplayScope(ctx context.Context, task *models.Re
 	if err = json.Unmarshal(task.EventInjectionAuth, &auth); err != nil {
 		return err
 	}
-	fresh, err := s.authorizeEvents(ctx, p, task.OwnerID, auth.CI, plans, current)
+	fresh, err := s.authorizeEvents(ctx, p, task.OwnerID, auth.CI, plans, current, &auth.TargetPID)
 	if err != nil {
 		return err
 	}
@@ -123,5 +133,5 @@ func (s *ReplayScheduler) verifyReplayScope(ctx context.Context, task *models.Re
 	if auth.Fingerprint != fresh.Fingerprint || auth.Endpoint != fresh.Endpoint || auth.PolicyID != fresh.PolicyID {
 		return invalidChain("等待租约期间目标或计划变化，请重新预检")
 	}
-	return nil
+	return s.commitEventPID(ctx, p, fresh.TargetPID)
 }

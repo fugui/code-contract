@@ -12,6 +12,7 @@ import * as recordingApi from '../../api/recording';
 import * as eventApi from '../../api/contract_event';
 import { EventAnatomyDrawer } from '../../components/PacketAnatomyDrawer';
 import {
+  eventPIDRecoveryHint,
   extractAmbiguousTargetPayload,
   type AmbiguousTargetErrorPayload,
   type ContractEventAnatomyDTO,
@@ -316,6 +317,15 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     [mergedEventPlans, disabledEventPlanKeys]
   );
 
+  const targetProbeStatus = activeTargetProc?.probe_status;
+  const targetUnready =
+    targetProbeStatus === 'WAITING_PROC' ||
+    targetProbeStatus === 'NEED_RECONNECT' ||
+    targetProbeStatus === 'DISARMED';
+
+  const hasEventPlans = activeEventPlans.length > 0;
+  const recoveryHint = eventPIDRecoveryHint(activeTargetProc, hasEventPlans);
+
   const handleInspectEventPlan = async (plan: EventInjectionPlan) => {
     if (!plan.event_record_id || typeof eventApi.getContractEventAnatomy !== 'function') {
       return;
@@ -401,8 +411,8 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
-    if (activeTargetProc?.probe_status && activeTargetProc.probe_status !== 'READY' && activeTargetProc.probe_status !== 'MONITORING') {
-      toast.warning(`目标进程探针处于未就绪状态 (${activeTargetProc.probe_status})，请先确保宿主机进程启动并就绪`);
+    if (!recoveryHint && targetProbeStatus && targetProbeStatus !== 'READY' && targetProbeStatus !== 'MONITORING') {
+      toast.warning(`目标进程探针处于未就绪状态 (${targetProbeStatus})，请先确保宿主机进程启动并就绪`);
     }
 
     setSubmitting(true);
@@ -441,8 +451,8 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
         toast.error(`CSG PUB_STUB 预检冲突 (409): 现网 CSG 已存在目标服务实例 (${errMsg})`);
       } else if (errMsg.includes('PROCESS_NOT_ARMED')) {
         toast.error(`探针尚未布防待命 (409 PROCESS_NOT_ARMED): 请先在「Agent 与进程」为目标进程启用 ARMED 待命 (${errMsg})`);
-      } else if (errMsg.includes('CSG_DATAPLANE_MESH_UNSUPPORTED') || errMsg.includes('422')) {
-        toast.error(`CSG 数据面不兼容 (422): 目标服务当前仅发布 dophi_mesh://，需先合入 cros_tcpadapter 修复包 (K7) (${errMsg})`);
+      } else if (errMsg.includes('CSG_DATAPLANE_MESH_UNSUPPORTED')) {
+        toast.error(`目标服务仅发布 dophi_mesh://，请确认目标进程已启用 TCP 监听 (${errMsg})`);
       } else if (errMsg.includes('409') || errMsg.includes('WAITING_PROC') || errMsg.includes('NEED_RECONNECT')) {
         toast.error(`启动被拒绝 (409): 目标业务进程探针未就绪 (${errMsg})，请检查宿主机进程与网络连接`);
       } else {
@@ -456,14 +466,6 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
   const handleSubmit = async () => {
     await submitCreateTask();
   };
-
-  const targetProbeStatus = activeTargetProc?.probe_status;
-  const targetUnready =
-    targetProbeStatus === 'WAITING_PROC' ||
-    targetProbeStatus === 'NEED_RECONNECT' ||
-    targetProbeStatus === 'DISARMED';
-
-  const hasEventPlans = activeEventPlans.length > 0;
 
   return (
     <>
@@ -584,7 +586,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
             data-testid="replay-noise-preflight-alert"
             style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}
           >
-            <strong>重放预检告警：检测到录制期同步出站依赖曾被噪音规则过滤</strong>
+            <strong>重放预检提示</strong>
             <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px' }}>
               {preflightWarnings.slice(0, 5).map((w, idx) => (
                 <li key={idx}>{w}</li>
@@ -615,7 +617,8 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
           >
             <span>
               目标进程 <strong>{activeTargetProc.name}</strong> 当前探针状态为{' '}
-              <strong>{targetProbeStatus}</strong>，直接发起可能返回 <code>409</code>。
+              <strong>{targetProbeStatus}</strong>
+              {recoveryHint ? <>。{recoveryHint}</> : <>，直接发起可能返回 <code>409</code>。</>}
             </span>
             <ModuleLink to="/agents" className="code-btn code-btn--secondary code-btn--xs" onClick={onClose}>
               前往 Agent 与进程就绪检查

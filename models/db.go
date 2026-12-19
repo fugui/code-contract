@@ -174,8 +174,8 @@ func setupWithDB(db *gorm.DB, migrateShared, seedAdmin bool) error {
 		db.IgnoreRelationshipsWhenMigrating = true
 	}
 
-	// 0. ADR-36 §8.1 & ADR-44 §2.1: 幂等清理已废止的历史旧表
-	if err := db.Exec(`DROP TABLE IF EXISTS contract_modules, contract_functional_groups, contract_subsystems, contract_mig_backups, contract_event_injection_grants CASCADE;`).Error; err != nil {
+	// 0. ADR-36 §8.1: 幂等清理已废止的历史旧表
+	if err := db.Exec(`DROP TABLE IF EXISTS contract_modules, contract_functional_groups, contract_subsystems, contract_mig_backups CASCADE;`).Error; err != nil {
 		return fmt.Errorf("清理已废止历史表失败: %w", err)
 	}
 

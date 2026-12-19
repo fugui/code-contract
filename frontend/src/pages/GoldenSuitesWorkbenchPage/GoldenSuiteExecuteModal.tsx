@@ -10,7 +10,7 @@ import type {
   Process,
   ReplayTask,
 } from '../../types';
-import { extractAmbiguousTargetPayload } from '../../types';
+import { eventPIDRecoveryHint, extractAmbiguousTargetPayload } from '../../types';
 import { executeGoldenSuite, fetchGoldenSuite } from '../../api/golden_suite';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import { AmbiguousTargetCandidatePicker } from '../../components/AmbiguousTargetCandidatePicker';
@@ -238,7 +238,8 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
                   style={{ fontSize: '12px' }}
                 >
                   目标进程 [{activeTargetProc?.name || suite.arch_process?.name}] 探针处于{' '}
-                  <strong>{activeProbeStatus}</strong> 状态，请在执行前确认宿主机进程已就绪或重启恢复待命。
+                  <strong>{activeProbeStatus}</strong> 状态。
+                  {eventPIDRecoveryHint(activeTargetProc, topics.length > 0) || '请在执行前确认宿主机进程已就绪或重启恢复待命。'}
                 </div>
               )}
 

@@ -35,7 +35,7 @@ func TestTenantPolicyMatrixAndDrift(t *testing.T) {
 	bindings := []models.ContractEventBinding{{ID: 1, Topic: "t", Enabled: true, PublisherProcessID: models.Uint64Ptr(3), SubscriberProcessID: models.Uint64Ptr(2)}}
 	check := func(ci bool, code string) string {
 		t.Helper()
-		meta, err := s.authorizeEvents(context.Background(), &p, 7, ci, plans, bindings)
+		meta, err := s.authorizeEvents(context.Background(), &p, 7, ci, plans, bindings, nil)
 		if code == "" {
 			if err != nil || meta.ExpectedUID == nil || *meta.ExpectedUID != bound {
 				t.Fatalf("授权异常 %+v %v", meta, err)
@@ -115,5 +115,48 @@ func TestConsumptionIndependentOfRPC(t *testing.T) {
 	}
 	if _, err := (&ReplayScheduler{}).CreateAndExecuteTask(context.Background(), req, 1, true); err == nil || !strings.Contains(err.Error(), ErrCodeTriggerSourceForbidden) {
 		t.Fatalf("未拒绝伪造来源 %v", err)
+	}
+}
+
+func TestConsumptionIssuesReportAllPlanGaps(t *testing.T) {
+	plans := []agentproto.EventInjectionPlan{}
+	var traces []agentproto.EventTraceEntry
+	for _, key := range []string{"重复", "缺失", "目标", "主题", "前置", "事件", "未消费", "成功"} {
+		plans = append(plans, agentproto.EventInjectionPlan{IdempotencyKey: key, TargetRecordID: 2, Topic: "A", PreconditionItemID: 1, EventRecordID: models.Uint64Ptr(3)})
+		tr := agentproto.EventTraceEntry{PlanIdempotencyKey: key, RecordID: 2, Topic: "A", PreconditionItemID: 1, EventRecordID: 3, Status: agentproto.EventTraceStatusConsumed, Attempts: 2}
+		switch key {
+		case "缺失":
+			continue
+		case "重复":
+			traces = append(traces, tr, tr)
+		case "目标":
+			tr.RecordID++
+		case "主题":
+			tr.Topic = "B"
+		case "前置":
+			tr.PreconditionItemID++
+		case "事件":
+			tr.EventRecordID++
+		case "未消费":
+			tr.Status = agentproto.EventTraceStatusInjectedNotConsumed
+		}
+		traces = append(traces, tr)
+	}
+	want := []string{"duplicate", "missing", "mismatch", "mismatch", "mismatch", "mismatch", agentproto.EventTraceStatusInjectedNotConsumed}
+	got := ConsumptionIssues(plans, traces)
+	if len(got) != len(want) {
+		t.Fatalf("未完整报告消费缺口 %+v", got)
+	}
+	logs := buildEventInjectionAuditLogs(nil, 1, 7, "MANUAL", plans, traces, "DISPATCHED", http.StatusOK)
+	if len(logs) != len(plans) || !strings.Contains(logs[len(logs)-1].Summary, "result=consumed,") {
+		t.Fatal("正常消费的审计不符")
+	}
+	for i, issue := range got {
+		if !strings.Contains(logs[i].Summary, "result="+want[i]+",") || !strings.Contains(logs[i].Summary, "event=3,") {
+			t.Errorf("计划 %s 的审计与消费缺口不符 %s", plans[i].IdempotencyKey, logs[i].Summary)
+		}
+		if issue.Status != want[i] || issue.PlanIdempotencyKey != plans[i].IdempotencyKey || issue.RecordID != 2 || issue.Topic != "A" || issue.EventRecordID != 3 || (issue.Status != "missing" && issue.Attempts != 2) {
+			t.Errorf("计划 %s 缺口不符 %+v", plans[i].IdempotencyKey, issue)
+		}
 	}
 }

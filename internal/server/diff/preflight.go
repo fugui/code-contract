@@ -149,9 +149,10 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 
 	// 4. 检查契约事件通道就绪状态与已绑定的有状态事件规则 (ADR-42)
 	var effVerID uint
+	var pendingPID bool
 	if targetProcessID > 0 {
 		var proc models.Process
-		if err := s.db.WithContext(ctx).Preload("Agent").Where("id = ?", targetProcessID).First(&proc).Error; err == nil && proc.Agent != nil {
+		if err := s.db.WithContext(ctx).Preload("Agent").Preload("ArchProcess").Where("id = ?", targetProcessID).First(&proc).Error; err == nil && proc.Agent != nil {
 			if proc.Agent.ProductID != effProdID {
 				return nil, errors.New("404 Not Found: 目标进程不存在")
 			}
@@ -159,6 +160,7 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 				return nil, ErrForbiddenPrivateAgent
 			}
 			st, probeErr := s.ProbeTenant(ctx, proc.Agent, proc.ResolvedPID)
+			pendingPID = (proc.ResolvedPID == 0 || st.exited) && canResolveEventPID(&proc)
 			ready := probeErr == nil && st.Ready
 			resp.EventChannelReady = &ready
 			if snap, sErr := session.AgentContract(proc.AgentID); sErr == nil && snap.VersionID > 0 {
@@ -184,11 +186,16 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 		}
 	}
 	if len(resp.StatefulBindings) > 0 && resp.EventChannelReady != nil && !*resp.EventChannelReady {
-		resp.Warnings = append(resp.Warnings, ReplayPreflightWarning{
+		warning := ReplayPreflightWarning{
 			Code:     ErrCodeEventInjectionAgentNotReady,
 			Severity: "HIGH",
-			Message:  "目标 Agent 事件通道未就绪 (inject_ready=false)，包含有状态契约事件的回放任务将被拦截。",
-		})
+			Message:  "暂时无法确认目标租户的事件通道就绪，请检查目标进程和该租户的 Broker。",
+		}
+		if pendingPID {
+			warning.Severity = "MEDIUM"
+			warning.Message = "目标 PID 已退出或已清空。新事件任务通过授权后，会尝试在同一端点找回唯一匹配进程并核对租户 UID。"
+		}
+		resp.Warnings = append(resp.Warnings, warning)
 	}
 
 	return resp, nil

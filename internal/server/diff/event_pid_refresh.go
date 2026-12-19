@@ -2,126 +2,87 @@ package diff
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
+	"code-contract/internal/server/discovery"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
 
-// refreshRestartedTargetPID 仅在新任务创建且原 PID 已退出时尝试按同端点唯一重新解析新 PID（ADR-44 §2.3 / §4）。
-// 绝不在排队后 verifyReplayScope 中调用，也不改写 ResolvedUID，后续仍由 authorizeEvents 严格核对策略与 UID。
-func (s *ReplayScheduler) refreshRestartedTargetPID(ctx context.Context, p *models.Process) error {
-	if p == nil || p.Agent == nil || strings.TrimSpace(p.Agent.Endpoint) == "" || strings.TrimSpace(p.CSGEndpoint) == "" {
-		return tenantUnavailable()
-	}
-	oldPID := p.ResolvedPID
-	if oldPID != 0 {
-		if _, err := s.ProbeTenant(ctx, p.Agent, oldPID); err == nil {
-			return nil
-		}
-	}
+func canResolveEventPID(p *models.Process) bool {
+	return strings.TrimSpace(p.CSGEndpoint) != "" &&
+		p.ProbeDesiredState != models.ProbeDesiredStateDisarmed && p.ProbeStatus != models.ProbeStatusDisarmed &&
+		p.ProbeStatus != models.ProbeStatusNeedReconnect && !p.NeedReconnect &&
+		(p.EffectiveListenPort > 0 || strings.TrimSpace(p.EffectiveCmdPattern()) != "")
+}
 
-	if s.db != nil && p.ID > 0 {
-		var latest models.Process
-		if err := s.db.WithContext(ctx).Select("id", "resolved_p_id").First(&latest, p.ID).Error; err == nil && latest.ResolvedPID > 0 && latest.ResolvedPID != oldPID {
-			if _, pErr := s.ProbeTenant(ctx, p.Agent, latest.ResolvedPID); pErr == nil {
-				p.ResolvedPID = latest.ResolvedPID
-				return nil
-			}
+// 新任务只解析候选。取得租约后只能复核已固定的 PID，不能替换目标。
+func (s *ReplayScheduler) resolveEventTenant(ctx context.Context, p *models.Process, pinnedPID *uint32) (TenantStatus, error) {
+	if pinnedPID != nil {
+		return s.ProbeTenant(ctx, p.Agent, *pinnedPID)
+	}
+	if p.ResolvedPID != 0 {
+		st, err := s.ProbeTenant(ctx, p.Agent, p.ResolvedPID)
+		if !st.exited {
+			return st, err
 		}
 	}
-
-	httpCli := s.httpClient
-	if httpCli == nil {
-		httpCli = &http.Client{Timeout: 5 * time.Second}
+	if !canResolveEventPID(p) {
+		return TenantStatus{}, tenantUnavailable()
 	}
-	targetEP := strings.TrimSpace(p.CSGEndpoint)
-	discoverURL := strings.TrimRight(p.Agent.Endpoint, "/") + "/agent/v1/processes/discover?csg_addr=" + url.QueryEscape(targetEP)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoverURL, nil)
+	ep := strings.TrimSpace(p.CSGEndpoint)
+	resp, err := s.eventAgentGet(ctx, p.Agent, "/agent/v1/processes/discover?csg_addr="+url.QueryEscape(ep))
 	if err != nil {
-		return &EventInjectionValidationError{
-			HTTPStatus: http.StatusUnprocessableEntity,
-			Code:       ErrCodeEventInjectionAgentNotReady,
-			Message:    "目标进程已重启且无法唯一确认新进程，请重新探活",
-		}
-	}
-	if p.Agent.ClaimCode != "" {
-		req.Header.Set(agentproto.HeaderClaimCode, p.Agent.ClaimCode)
-	}
-	resp, err := httpCli.Do(req)
-	if err != nil {
-		return &EventInjectionValidationError{
-			HTTPStatus: http.StatusUnprocessableEntity,
-			Code:       ErrCodeEventInjectionAgentNotReady,
-			Message:    "目标进程已重启且无法唯一确认新进程，请重新探活",
-		}
+		return TenantStatus{}, tenantUnavailable()
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return &EventInjectionValidationError{
-			HTTPStatus: http.StatusUnprocessableEntity,
-			Code:       ErrCodeEventInjectionAgentNotReady,
-			Message:    "目标进程已重启且无法唯一确认新进程，请重新探活",
-		}
-	}
-	var payload struct {
+	var result struct {
 		Items []agentproto.DiscoveredProcess `json:"items"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return &EventInjectionValidationError{
-			HTTPStatus: http.StatusUnprocessableEntity,
-			Code:       ErrCodeEventInjectionAgentNotReady,
-			Message:    "目标进程已重启且无法唯一确认新进程，请重新探活",
-		}
+	if resp.StatusCode != http.StatusOK || !decodeEventResponse(resp.Body, &result) {
+		return TenantStatus{}, tenantUnavailable()
 	}
 
-	targetPattern := strings.TrimSpace(p.EffectiveCmdPattern())
-	targetPort := p.EffectiveListenPort
-	seen := make(map[uint32]bool)
-	var matched []uint32
-	for _, dp := range payload.Items {
-		if dp.PID == 0 {
+	// 发现接口可能回退到整机扫描，查询参数不能证明候选所属的端点。
+	pattern, port := strings.TrimSpace(p.EffectiveCmdPattern()), p.EffectiveListenPort
+	var pid uint32
+	for _, dp := range result.Items {
+		if dp.PID == 0 || dp.PID == p.ResolvedPID || strings.TrimSpace(dp.CSGEndpoint) != ep ||
+			port != 0 && int(dp.ListenPort) != port ||
+			pattern != "" && !discovery.MatchCmdPattern(pattern, dp.Cmdline, dp.ExeName) ||
+			!agentproto.MatchPathPrefix(p.EffectiveRootPath(), dp.ExePath, dp.WorkDir, dp.Cmdline) {
 			continue
 		}
-		if dpEP := strings.TrimSpace(dp.CSGEndpoint); dpEP != "" && dpEP != targetEP {
-			continue
+		if pid != 0 && pid != dp.PID {
+			return TenantStatus{}, tenantUnavailable()
 		}
-		portMatch := targetPort > 0 && dp.ListenPort == uint16(targetPort)
-		cmdMatch := targetPattern != "" && (strings.Contains(dp.Cmdline, targetPattern) || strings.Contains(dp.ExeName, targetPattern))
-		if portMatch || cmdMatch {
-			if !seen[dp.PID] {
-				seen[dp.PID] = true
-				matched = append(matched, dp.PID)
-			}
-		}
+		pid = dp.PID
 	}
-	if len(matched) != 1 {
-		return &EventInjectionValidationError{
-			HTTPStatus: http.StatusUnprocessableEntity,
-			Code:       ErrCodeEventInjectionAgentNotReady,
-			Message:    "目标进程已重启且无法唯一确认新进程，请重新探活",
-		}
+	if pid == 0 {
+		return TenantStatus{}, tenantUnavailable()
 	}
+	return s.ProbeTenant(ctx, p.Agent, pid)
+}
 
-	newPID := matched[0]
-	if _, err := s.ProbeTenant(ctx, p.Agent, newPID); err != nil {
-		return err
+// 复核完成后以预检时的进程快照为条件，避免覆盖排队或自检期间的探活结果。
+func (s *ReplayScheduler) commitEventPID(ctx context.Context, p *models.Process, pid uint32) error {
+	if pid == p.ResolvedPID {
+		return nil
 	}
-	if s.db != nil && p.ID > 0 {
-		res := s.db.WithContext(ctx).Model(&models.Process{}).
-			Where("id = ? AND resolved_p_id = ?", p.ID, oldPID).
-			Update("resolved_p_id", newPID)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return invalidChain("事件目标进程已变化，请重新探活并预检")
-		}
+	res := s.db.WithContext(ctx).Model(&models.Process{}).
+		Where("id=? AND agent_id=? AND arch_process_id=? AND csg_endpoint=?", p.ID, p.AgentID, p.ArchProcessID, p.CSGEndpoint).
+		Where("resolved_p_id=? AND resolved_uid IS NOT DISTINCT FROM ?", p.ResolvedPID, p.ResolvedUID).
+		Where("probe_desired_state=? AND probe_status=? AND need_reconnect=?", p.ProbeDesiredState, p.ProbeStatus, p.NeedReconnect).
+		Where("effective_listen_port=? AND override_cmd_pattern=? AND observed_exe_path=?", p.EffectiveListenPort, p.OverrideCmdPattern, p.ObservedExePath).
+		Update("resolved_p_id", pid)
+	if res.Error != nil {
+		return res.Error
 	}
-	p.ResolvedPID = newPID
+	if res.RowsAffected != 1 {
+		return invalidChain("事件目标进程已变化，请重新探活并预检")
+	}
+	p.ResolvedPID = pid
 	return nil
 }

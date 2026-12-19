@@ -38,7 +38,7 @@ func TestEventEndpointRejectsAmbiguousTenants(t *testing.T) {
 		}
 		p, err := FindTargetProcessForEnv(db, ag.ID, ap.ID, ep)
 		if err == nil {
-			err = s.checkEventEndpoint(context.Background(), p, ep)
+			err = s.checkEventEndpoint(context.Background(), p, ep, true)
 		}
 		if ep == "tenant-b:9002" && (err != nil || p.CSGEndpoint != ep) {
 			t.Fatalf("有效端点被拒 %v", err)

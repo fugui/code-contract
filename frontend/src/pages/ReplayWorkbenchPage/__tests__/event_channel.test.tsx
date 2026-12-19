@@ -134,6 +134,23 @@ describe('ADR-42 M3: EventTraceTimeline & ReplayTaskCreatorModal Event Guards', 
     expect(unreadyHtml).toContain('按目标租户核实');
 
 
+    const waitingHtml = (plans: EventInjectionPlan[]) => renderToString(
+      <StaticRouter location="/">
+        <ReplayTaskCreatorModal
+          open
+          sessions={[walSession]}
+          processes={[{ ...unreadyProcs[0], probe_status: 'WAITING_PROC', csg_endpoint: 'tenant-a:9100' }]}
+          defaultTargetProcessId="201"
+          initialEventInjectionPlans={plans}
+          onClose={() => {}}
+          onSuccess={() => {}}
+        />
+      </StaticRouter>
+    );
+    expect(waitingHtml(samplePlans)).toContain('同一端点');
+    expect(waitingHtml(samplePlans)).not.toContain('直接发起可能返回');
+    expect(waitingHtml([])).toContain('直接发起可能返回');
+
     const sharedReadyProcs: Process[] = [
       {
         id: '202',

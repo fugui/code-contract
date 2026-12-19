@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -116,8 +117,14 @@ func (s *AgentServer) handleEventChannelStatus(w http.ResponseWriter, r *http.Re
 		}
 		pid = uint32(n)
 		checkUID, ns, err = s.resolvePIDUIDFn()(pid)
+		if errors.Is(err, os.ErrNotExist) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(agentproto.EventTargetError{Code: agentproto.ErrCodeEventTargetPIDExited, PID: pid})
+			return
+		}
 		if err != nil {
-			http.Error(w, "目标 PID 已退出或身份不可读，请重新探活", 422)
+			http.Error(w, "目标 PID 身份不可读，请重新探活", http.StatusUnprocessableEntity)
 			return
 		}
 	case q.Has("uid"):

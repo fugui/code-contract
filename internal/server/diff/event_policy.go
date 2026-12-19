@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,9 +14,10 @@ import (
 )
 
 type TenantStatus struct {
-	PID   uint32  `json:"resolved_pid"`
-	UID   *uint32 `json:"resolved_uid"`
-	Ready bool    `json:"inject_ready"`
+	PID    uint32  `json:"resolved_pid"`
+	UID    *uint32 `json:"resolved_uid"`
+	Ready  bool    `json:"inject_ready"`
+	exited bool
 }
 
 func tenantUnavailable() error {
@@ -26,32 +28,46 @@ func uidMismatch() error {
 	return &EventInjectionValidationError{HTTPStatus: 403, Code: ErrCodeEventInjectionUIDMismatch, Message: "租户 UID 已变化，请重新探活并由管理员核实端点策略"}
 }
 
+func (s *ReplayScheduler) eventAgentGet(ctx context.Context, a *models.Agent, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(a.Endpoint, "/")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if a.ClaimCode != "" {
+		req.Header.Set(agentproto.HeaderClaimCode, a.ClaimCode)
+	}
+	return s.httpClient.Do(req)
+}
+
+// 身份证据须为单个完整 JSON，损坏的退出响应不能触发重新发现。
+func decodeEventResponse(body io.Reader, value any) bool {
+	dec := json.NewDecoder(body)
+	return dec.Decode(value) == nil && dec.Decode(&struct{}{}) == io.EOF
+}
+
 // ProbeTenant 不接受只返回 UID 的旧自检结果，避免指定进程退出后误用默认租户。
 func (s *ReplayScheduler) ProbeTenant(ctx context.Context, a *models.Agent, pid uint32) (TenantStatus, error) {
 	var st TenantStatus
 	if pid == 0 || a == nil || a.Endpoint == "" {
 		return st, tenantUnavailable()
 	}
-	addr := fmt.Sprintf("%s/agent/v1/event-channel/status?pid=%d", strings.TrimRight(a.Endpoint, "/"), pid)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
-	if err != nil {
-		return st, tenantUnavailable()
-	}
-	if a.ClaimCode != "" {
-		req.Header.Set(agentproto.HeaderClaimCode, a.ClaimCode)
-	}
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.eventAgentGet(ctx, a, fmt.Sprintf("/agent/v1/event-channel/status?pid=%d", pid))
 	if err != nil {
 		return st, tenantUnavailable()
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&st) != nil || st.UID == nil || st.PID != pid {
+	if resp.StatusCode == http.StatusUnprocessableEntity {
+		var failure agentproto.EventTargetError
+		st.exited = decodeEventResponse(resp.Body, &failure) && failure.Code == agentproto.ErrCodeEventTargetPIDExited && failure.PID == pid
+		return st, tenantUnavailable()
+	}
+	if resp.StatusCode != http.StatusOK || !decodeEventResponse(resp.Body, &st) || st.UID == nil || st.PID != pid {
 		return TenantStatus{}, tenantUnavailable()
 	}
 	return st, nil
 }
 
-func (s *ReplayScheduler) authorizeEvents(ctx context.Context, p *models.Process, user uint, ci bool, plans []agentproto.EventInjectionPlan, bindings []models.ContractEventBinding) (EventInjectionAuthMetadata, error) {
+func (s *ReplayScheduler) authorizeEvents(ctx context.Context, p *models.Process, user uint, ci bool, plans []agentproto.EventInjectionPlan, bindings []models.ContractEventBinding, pinnedPID *uint32) (EventInjectionAuthMetadata, error) {
 	a := p.Agent
 	meta := EventInjectionAuthMetadata{Endpoint: p.CSGEndpoint, CI: ci, Fingerprint: models.ComputeEventPlanFingerprint(plans)}
 	if a == nil || a.ID != p.AgentID || strings.TrimSpace(p.CSGEndpoint) == "" {
@@ -83,16 +99,20 @@ func (s *ReplayScheduler) authorizeEvents(ctx context.Context, p *models.Process
 		}
 		meta.Mode, meta.ExpectedUID = models.ScopePrivate, p.ResolvedUID
 	}
-	st, err := s.ProbeTenant(ctx, a, p.ResolvedPID)
+	if meta.ExpectedUID == nil || p.ResolvedUID != nil && *p.ResolvedUID != *meta.ExpectedUID {
+		return meta, uidMismatch()
+	}
+	st, err := s.resolveEventTenant(ctx, p, pinnedPID)
 	if err != nil {
 		return meta, err
 	}
-	if meta.ExpectedUID == nil || *meta.ExpectedUID != *st.UID || p.ResolvedUID != nil && *p.ResolvedUID != *st.UID {
+	if *meta.ExpectedUID != *st.UID {
 		return meta, uidMismatch()
 	}
 	if !st.Ready {
 		return meta, &EventInjectionValidationError{HTTPStatus: 422, Code: ErrCodeEventInjectionAgentNotReady, Message: "目标租户事件通道未就绪，请检查该租户的 Broker 或改选环境"}
 	}
+	meta.TargetPID = st.PID
 	return meta, nil
 }
 
@@ -113,61 +133,53 @@ func ConsumptionIssues(plans []agentproto.EventInjectionPlan, traces []agentprot
 	if len(plans) == 0 {
 		return nil
 	}
-	byKey := map[string]agentproto.EventTraceEntry{}
+	byKey := make(map[string]agentproto.EventTraceEntry, len(traces))
+	duplicates := make(map[string]bool)
 	for _, tr := range traces {
 		if _, ok := byKey[tr.PlanIdempotencyKey]; ok {
-			return []ConsumptionIssue{{
-				RecordID:           tr.RecordID,
-				Topic:              tr.Topic,
-				PlanIdempotencyKey: tr.PlanIdempotencyKey,
-				Status:             "duplicate",
-				Attempts:           tr.Attempts,
-				EventRecordID:      tr.EventRecordID,
-				InjectedActionID:   tr.InjectedActionID,
-				ErrorMessage:       "事件消费轨迹重复，请查看执行明细",
-			}}
+			duplicates[tr.PlanIdempotencyKey] = true
+			continue
 		}
 		byKey[tr.PlanIdempotencyKey] = tr
 	}
 	var issues []ConsumptionIssue
 	for _, plan := range plans {
-		var planEvtID uint64
+		key := plan.IdempotencyKey
+		tr, ok := byKey[key]
+		issue := ConsumptionIssue{
+			RecordID: plan.TargetRecordID, Topic: plan.Topic, PlanIdempotencyKey: key,
+			Attempts: tr.Attempts, InjectedActionID: tr.InjectedActionID, EventRecordID: tr.EventRecordID,
+			Status: tr.Status, ErrorMessage: tr.ErrorMessage,
+		}
 		if plan.EventRecordID != nil {
-			planEvtID = *plan.EventRecordID
+			issue.EventRecordID = *plan.EventRecordID
 		}
-		tr, ok := byKey[plan.IdempotencyKey]
-		if !ok || plan.IdempotencyKey == "" {
-			issues = append(issues, ConsumptionIssue{
-				RecordID:           plan.TargetRecordID,
-				Topic:              plan.Topic,
-				PlanIdempotencyKey: plan.IdempotencyKey,
-				Status:             "missing",
-				EventRecordID:      planEvtID,
-				ErrorMessage:       "缺少事件消费轨迹",
-			})
+		delete(byKey, key)
+		switch {
+		case duplicates[key]:
+			issue.Status, issue.ErrorMessage = "duplicate", "事件消费轨迹重复，请查看执行明细"
+			delete(duplicates, key)
+		case !ok || key == "":
+			issue.Status, issue.ErrorMessage = "missing", "缺少事件消费轨迹"
+		case tr.RecordID != plan.TargetRecordID || tr.Topic != plan.Topic || tr.PreconditionItemID != plan.PreconditionItemID || tr.EventRecordID != issue.EventRecordID:
+			issue.Status, issue.ErrorMessage = "mismatch", "消费轨迹与计划的目标、主题、前置或事件记录不符"
+		case tr.Status == agentproto.EventTraceStatusConsumed:
 			continue
+		case tr.Status == "":
+			issue.Status, issue.ErrorMessage = "missing", "缺少事件消费状态"
 		}
-		if tr.Status != agentproto.EventTraceStatusConsumed || tr.RecordID != plan.TargetRecordID || tr.Topic != plan.Topic || tr.PreconditionItemID != plan.PreconditionItemID || (plan.EventRecordID != nil && *plan.EventRecordID != tr.EventRecordID) {
-			status := tr.Status
-			if status == "" {
-				status = "missing"
-			}
-			evtID := tr.EventRecordID
-			if evtID == 0 {
-				evtID = planEvtID
-			}
+		issues = append(issues, issue)
+	}
+	// 未知计划键的重复回执同样阻断，按回执顺序报告一次。
+	for _, tr := range traces {
+		if duplicates[tr.PlanIdempotencyKey] {
 			issues = append(issues, ConsumptionIssue{
-				RecordID:           plan.TargetRecordID,
-				Topic:              plan.Topic,
-				PlanIdempotencyKey: plan.IdempotencyKey,
-				Status:             status,
-				Attempts:           tr.Attempts,
-				EventRecordID:      evtID,
-				InjectedActionID:   tr.InjectedActionID,
-				ErrorMessage:       tr.ErrorMessage,
+				RecordID: tr.RecordID, Topic: tr.Topic, PlanIdempotencyKey: tr.PlanIdempotencyKey,
+				Status: "duplicate", Attempts: tr.Attempts, EventRecordID: tr.EventRecordID,
+				InjectedActionID: tr.InjectedActionID, ErrorMessage: "未知计划的事件消费轨迹重复",
 			})
+			delete(duplicates, tr.PlanIdempotencyKey)
 		}
-		delete(byKey, plan.IdempotencyKey)
 	}
 	return issues
 }

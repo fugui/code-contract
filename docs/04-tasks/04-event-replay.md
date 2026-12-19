@@ -33,4 +33,5 @@
 - [策略矩阵](../../internal/server/diff/event_policy_test.go) 与 [Agent 自检](../../internal/agent/server/event_channel_routes_test.go) 覆盖同机租户、身份漂移、PID 退出、发布者更换、触发来源和消费证据。
 - [门禁与租约](../../handlers/agent_event_policy_test.go) 使用实际门禁入口、两种凭据和模拟 Agent，核对排队期间收窄、关闭、停用绑定及 PID 更换。RPC 通过且缺消费时检查明细保留，完整证据作正对照。
 - [十组验收套](../../handlers/adr44_acceptance_test.go) 与 [重启 PID 自动解析单测](../../internal/server/diff/event_pid_refresh_test.go) 端到端覆盖 ADR-44 §4 全部十组场景（含同/异 UID 重启解析、`403 TRIGGER_SOURCE_FORBIDDEN` 及门禁结构化 `unconsumed_events`）。
+- 回归启动保留旧表及依赖、显式重置清理旧表。S02 必须等两轮任务自然结束并释放租约，核实不同指纹、两条 RPC 与消费证据均通过。S04、S05 覆盖空 PID 恢复、探测异常、候选冲突和拒绝后无回写。S07 核实门禁和报告对错配回执的处理，策略单测验证同批缺失、重复与错配的报告和审计。[重放提示](../../frontend/src/pages/ReplayWorkbenchPage/__tests__/event_channel.test.tsx) 区分等待进程的事件任务与纯 RPC。
 - [现场验收](../06-ops/04-pubsub-event-replay-hardware-checklist.md) 单独归档。本轮自动化结果不替代 Broker、真实发布捕获和退出清理验证。

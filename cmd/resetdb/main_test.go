@@ -482,3 +482,23 @@ func TestResetEventPoliciesWithoutMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestStartupPreservesLegacyGrantDependencies(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	for _, stmt := range []string{
+		"CREATE TABLE contract_event_injection_grants (id bigint PRIMARY KEY)",
+		"INSERT INTO contract_event_injection_grants VALUES (42)",
+		"CREATE VIEW legacy_grant_view AS SELECT id FROM contract_event_injection_grants",
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := models.SetupWithDB(db); err != nil {
+		t.Fatal(err)
+	}
+	var id int
+	if err := db.Raw("SELECT id FROM legacy_grant_view").Scan(&id).Error; err != nil || id != 42 {
+		t.Fatalf("普通启动破坏旧表或其依赖，id=%d err=%v", id, err)
+	}
+}
