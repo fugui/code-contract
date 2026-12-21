@@ -189,6 +189,7 @@ export interface ReplayItem {
   task_id: string;
   record_id?: string | number;
   suite_item_id?: string | number;
+  /** 任务内执行顺序 (1..M)，与 RpcRecordSummary.seq_no（会话捕获序 1..N）同名不同义；展示时统一标为「任务内 #N」。 */
   seq_no?: number;
   sno: string;
   service_name: string;

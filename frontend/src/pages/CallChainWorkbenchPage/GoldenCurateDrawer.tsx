@@ -12,6 +12,7 @@ import type {
 } from '../../types';
 import { curateGoldenSuite, fetchGoldenSuites } from '../../api/golden_suite';
 import { suggestSessionEventInjectionPlans } from '../../api/contract_event';
+import { formatRecordRef } from '../../utils/displayId';
 import { useToast } from '../../utils/toast';
 
 interface GoldenCurateDrawerProps {
@@ -116,7 +117,13 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
     });
   }
   const exception = useStatefulException(
-    [open, sessionId, curateMode, selectedSuiteId, newCode].join(','), targetRecordIds, true
+    [open, sessionId, curateMode, selectedSuiteId, newCode].join(','),
+    targetRecordIds,
+    true,
+    (id) =>
+      record && String(id) === String(record.id)
+        ? formatRecordRef(record.seq_no, id)
+        : `ID:${id}`
   );
   const targetRecordIdsKey = targetRecordIds.join(',');
 
@@ -315,7 +322,7 @@ export const GoldenCurateDrawer: React.FC<GoldenCurateDrawerProps> = ({
                   color: 'var(--color-text-secondary, #64748b)',
                 }}
               >
-                选定根入站调用 #seq_{record.seq_no}
+                {`选定根入站调用 ${formatRecordRef(record.seq_no, record.id)}`}
               </span>
               <span
                 style={{

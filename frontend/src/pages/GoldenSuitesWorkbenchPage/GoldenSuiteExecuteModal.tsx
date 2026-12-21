@@ -70,7 +70,15 @@ export const GoldenSuiteExecuteModal: React.FC<GoldenSuiteExecuteModalProps> = (
   const activeItems = (suite?.items ?? (loadedItems?.suiteId === suiteId ? loadedItems?.items : undefined) ?? []).filter((it) => it.item_status === 'ACTIVE');
   const activeIds = activeItems.map(it => it.id);
   const topics = activeItems.flatMap(it => it.event_injection_plans?.map(plan => plan.topic) ?? []);
-  const exception = useStatefulException([open, suiteId, activeAgentId, csgAddr].join(','), activeIds);
+  const exception = useStatefulException(
+    [open, suiteId, activeAgentId, csgAddr].join(','),
+    activeIds,
+    false,
+    (id) => {
+      const it = activeItems.find((x) => x.id === id);
+      return it ? `用例 #${it.order_no} (ID:${id})` : `条目 ID:${id}`;
+    }
+  );
   const activeTargetProc =
     matchingProcesses.find(
       (p) =>

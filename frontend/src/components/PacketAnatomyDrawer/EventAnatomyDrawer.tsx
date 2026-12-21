@@ -1,5 +1,6 @@
 import React from 'react';
 import { Drawer } from '@code/common';
+import { formatRecordRef } from '../../utils/displayId';
 import type { ContractEventAnatomyDTO, RelatedEventRpcDTO } from '../../types';
 
 export interface EventAnatomyContentProps {
@@ -310,7 +311,12 @@ export const EventAnatomyContent: React.FC<EventAnatomyContentProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <span className="code-badge code-badge--neutral">{rpc.direction}</span>
                   <strong className="code-font-mono">{`${rpc.service_name}.${rpc.operation}`}</strong>
-                  <span className="code-text-xs code-color-muted">{`#${rpc.record_id} · seq ${rpc.seq_no}`}</span>
+                  <span
+                    className="code-text-xs code-color-muted code-font-mono"
+                    title={`记录 ID: ${rpc.record_id}${rpc.seq_no > 0 ? ` · 捕获序号 #${rpc.seq_no}` : ''}`}
+                  >
+                    {formatRecordRef(rpc.seq_no, rpc.record_id)}
+                  </span>
                   <span className="code-badge code-badge--info">{renderRelationLabel(rpc.relation)}</span>
                 </div>
                 {onInspectRpcRecord && (

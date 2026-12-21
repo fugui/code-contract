@@ -65,7 +65,16 @@ describe('ADR-42 M3: EventTraceTimeline & ReplayTaskCreatorModal Event Guards', 
     expect(html).toContain('SCOPED_HIT');
     expect(html).toContain('ESC_PARA_EVENT');
     expect(html).toContain('injected_not_consumed');
+    expect(html).toContain('前置 ID:343 → 目标 ID:350');
     expect(html).toContain('未在窗口内收到匹配 SCGetActionResultA 消费确认');
+
+    const htmlWithSeq = renderToString(
+      <EventTraceTimeline
+        traces={traces}
+        recordSeqMap={new Map([['343', 6], ['350', 8]])}
+      />
+    );
+    expect(htmlWithSeq).toContain('前置 #6 (ID:343) → 目标 #8 (ID:350)');
   });
 
   it('按目标租户核实，整机状态不拦截且无需逐次授权', () => {
@@ -132,6 +141,8 @@ describe('ADR-42 M3: EventTraceTimeline & ReplayTaskCreatorModal Event Guards', 
     );
     expect(unreadyHtml).not.toContain('data-testid="event-channel-not-ready-alert"');
     expect(unreadyHtml).toContain('按目标租户核实');
+    expect(unreadyHtml).toContain('前置 ID:343 → 目标 ID:350');
+    expect(unreadyHtml).not.toContain('#undefined');
 
 
     const waitingHtml = (plans: EventInjectionPlan[]) => renderToString(

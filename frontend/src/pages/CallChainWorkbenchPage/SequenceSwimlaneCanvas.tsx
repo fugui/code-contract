@@ -137,7 +137,7 @@ export const buildLineageArcGroups = (
     const tooltip = entry.items
       .map(
         (item) =>
-          `#${entry.fromStep.step_index} ${item.from_field_path} ➔ #${entry.toStep.step_index} ${item.to_field_path} = ${item.sample_value}`
+          `S${entry.fromStep.step_index} ${item.from_field_path} ➔ S${entry.toStep.step_index} ${item.to_field_path} = ${item.sample_value}`
       )
       .join('\n');
 
@@ -740,8 +740,11 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
             const corrEntries = isEventStep && step.event?.correlation ? Object.entries(step.event.correlation) : [];
             const corrSummary = corrEntries.map(([k, v]) => `${k}=${String(v)}`).join(', ');
             const stepLabelText = isEventStep
-              ? `#${step.step_index} ⚡ PUB ${step.event?.topic || step.record.operation}${corrSummary ? ` (${corrSummary})` : ''}`
-              : `#${step.step_index} ${step.record.operation} (${step.duration_us}µs)`;
+              ? `S${step.step_index} ⚡ PUB ${step.event?.topic || step.record.operation}${corrSummary ? ` (${corrSummary})` : ''}`
+              : `S${step.step_index} ${step.record.operation} (${step.duration_us}µs)`;
+            const stepTooltip = isEventStep
+              ? `${stepLabelText}${step.event?.id ? ` · 事件 ID:${step.event.id}` : ''}`
+              : `${stepLabelText}${step.record.seq_no && step.record.seq_no > 0 ? ` · 捕获序 #${step.record.seq_no}` : ''}${step.record.id ? ` · ID:${step.record.id}` : ''}`;
 
             const midX = (fromX + toX) / 2;
             const selfLoopWidth = 42;
@@ -756,6 +759,7 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                 style={{ cursor: 'pointer' }}
                 data-testid={`sequence-step-${step.step_index}`}
               >
+                <title>{stepTooltip}</title>
                 {isSelected && (
                   <rect
                     x={isSelfCall ? fromX - 16 : Math.min(fromX, toX) - 20}
@@ -905,7 +909,7 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                     fontFamily="var(--font-family-mono)"
                     fill="var(--color-text-primary)"
                   >
-                    #{step.step_index}
+                    S{step.step_index}
                   </text>
                 </g>
               );
@@ -973,7 +977,7 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
           <div className="code-sequence-lineage-detail-header">
             <span className="code-sequence-lineage-detail-title">
               {activeGroupKey
-                ? `参数传递血缘明细 · 步骤 #${detailGroups[0].fromStepIndex} (${detailGroups[0].fromOperation}) ➔ #${detailGroups[0].toStepIndex} (${detailGroups[0].toOperation}) · 共 ${detailGroups[0].items.length} 项`
+                ? `参数传递血缘明细 · 步骤 S${detailGroups[0].fromStepIndex} (${detailGroups[0].fromOperation}) ➔ S${detailGroups[0].toStepIndex} (${detailGroups[0].toOperation}) · 共 ${detailGroups[0].items.length} 项`
                 : `全链路参数传递血缘明细 · 共 ${arcGroups.length} 组 / ${effectiveEdgeCount} 项`}
             </span>
             <div className="code-sequence-lineage-detail-actions">
@@ -1009,7 +1013,7 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                     {group.direction === 'down' ? '↓ 向下传递' : '↑ 结果回流'}
                   </span>
                   <span>
-                    #{group.fromStepIndex} {group.fromOperation} ➔ #{group.toStepIndex}{' '}
+                    S{group.fromStepIndex} {group.fromOperation} ➔ S{group.toStepIndex}{' '}
                     {group.toOperation}
                   </span>
                   <span className="code-sequence-lineage-group-count">
@@ -1023,11 +1027,11 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                       className="code-sequence-lineage-item-row"
                     >
                       <span className="code-sequence-lineage-path">
-                        #{group.fromStepIndex} {item.from_field_path}
+                        S{group.fromStepIndex} {item.from_field_path}
                       </span>
                       <span className="code-sequence-lineage-arrow">➔</span>
                       <span className="code-sequence-lineage-path">
-                        #{group.toStepIndex} {item.to_field_path}
+                        S{group.toStepIndex} {item.to_field_path}
                       </span>
                       <span className="code-sequence-lineage-val" title={item.sample_value}>
                         = {item.sample_value}

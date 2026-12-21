@@ -228,7 +228,14 @@ export const BusinessSummaryBar: React.FC<BusinessSummaryProps> = ({
 
         <div className="code-biz-meta-item">
           <span className="code-meta-label">流水号 (SNO):</span>
-          <span className="code-meta-val code-font-mono">{data.recordId}</span>
+          <span className="code-meta-val code-font-mono">
+            {data.reqSide?.commHead.snoDec || data.rspSide?.commHead.snoDec || '-'}
+          </span>
+        </div>
+
+        <div className="code-biz-meta-item">
+          <span className="code-meta-label">记录 ID:</span>
+          <span className="code-meta-val code-font-mono">{`ID:${data.recordId}`}</span>
         </div>
       </div>
     </div>

@@ -47,6 +47,7 @@ export function testGoldenCurateDrawer_RenderingAndSelfContainedSnapshot(): void
   const dummyRecord: RpcRecordSummary = {
     id: '101',
     session_id: '1',
+    seq_no: 6,
     process_id: '10',
     direction: 'INGRESS',
     exchange_type: 'UNARY',
@@ -107,6 +108,7 @@ export function testGoldenCurateDrawer_RenderingAndSelfContainedSnapshot(): void
   expect(html).toContain('order.OrderService');
   expect(html).toContain('CreateOrder');
   expect(html).toContain('订单核心服务进程');
+  expect(html).toContain('选定根入站调用 #6 (ID:101)');
 }
 
 export function testGoldenSuiteCreateAndExecuteModals(): void {

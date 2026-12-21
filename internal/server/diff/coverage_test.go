@@ -4,6 +4,7 @@ import (
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 	"code-contract/pkg/crosrpc"
+	"strings"
 	"testing"
 )
 
@@ -97,6 +98,18 @@ func TestCheckReplayCoverage_UnboundActionResultConsumer(t *testing.T) {
 		if !ok || evErr.HTTPStatus != 422 || evErr.Code != ErrCodeStatefulOpRequiresEventChain {
 			t.Fatalf("预期 422 %s，实际 %v", ErrCodeStatefulOpRequiresEventChain, err)
 		}
+		if got := evErr.Message; got != "入口 ID:1371 方法 WALGetResultZigzagScanA 存在 SCGetActionResultA 结果查询但未匹配任何启用的事件绑定，请将该入口方法加入事件绑定的 entry_operation，请核实绑定、前置和通知后重新录制或选择完整调用链" {
+			t.Fatalf("无 seq_no 时应降级为 ID:1371，实际 %q", got)
+		}
+	}
+
+	// 1b. 带 SeqNo 时应展示 #<seq> (ID:<id>)
+	zigzagWithSeq := zigzagRec
+	zigzagWithSeq.SeqNo = 7
+	if _, err := CheckReplayCoverage(nil, 1, 1, []models.RpcRecord{zigzagWithSeq}, bindings, nil, mocks, nil); err == nil {
+		t.Fatal("带 SeqNo 的未绑定入口仍须返回 422")
+	} else if evErr, ok := err.(*EventInjectionValidationError); !ok || !strings.HasPrefix(evErr.Message, "入口 #7 (ID:1371)") {
+		t.Fatalf("预期前缀 '入口 #7 (ID:1371)'，实际 %v", err)
 	}
 
 	// 2. 显式 blindIDs 可跳过

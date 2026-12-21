@@ -144,7 +144,7 @@ export const ScopedMockEditorTab: React.FC<ScopedMockEditorTabProps> = ({
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                 <div>
-                  <strong style={{ fontSize: '12px' }}>{`#${mock.index} ${mock.service_name}::${mock.operation}`}</strong>
+                  <strong style={{ fontSize: '12px' }}>{`Mock #${mock.index + 1} · ${mock.service_name}::${mock.operation}`}</strong>
                   {mock.dst_tag && (
                     <span className="code-badge code-badge--neutral" style={{ marginLeft: '6px' }}>
                       {mock.dst_tag}

@@ -135,6 +135,7 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
       id: 'item-1',
       task_id: '1',
       record_id: '100',
+      seq_no: 2,
       sno: '888123',
       service_name: 'dophi.order.OrderService',
       operation: 'CreateOrder',
@@ -181,6 +182,9 @@ describe('ADR-31 Phase 2: Derived Contracts, Report Alignment & Probe Readiness 
     );
 
     expect(html).toContain('888123');
+    expect(html).toContain('任务内序号:');
+    expect(html).toContain('#2');
+    expect(html).toContain('ID:100');
     expect(html).toContain('Layer 2');
     expect(html).toContain('Proto 字段 trace_ts 不一致');
     expect(html).toContain('dophi.stock.StockService');

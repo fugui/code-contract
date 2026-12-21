@@ -54,10 +54,17 @@ type MissingDependency struct {
 	ActionID        *int32 `json:"action_id,omitempty"`
 }
 
-func missingChain(id uint64, reason string) *EventInjectionValidationError {
+func formatCoverageRecordRef(r models.RpcRecord) string {
+	if r.SeqNo > 0 {
+		return fmt.Sprintf("#%d (ID:%d)", r.SeqNo, r.ID)
+	}
+	return fmt.Sprintf("ID:%d", r.ID)
+}
+
+func missingChain(r models.RpcRecord, reason string) *EventInjectionValidationError {
 	return &EventInjectionValidationError{HTTPStatus: 422, Code: ErrCodeStatefulOpRequiresEventChain,
-		Message:       fmt.Sprintf("入口 #%d %s，请核实绑定、前置和通知后重新录制或选择完整调用链", id, reason),
-		AffectedItems: []uint64{id}, MissingDependencies: []MissingDependency{{ItemID: id, Reason: reason}}}
+		Message:       fmt.Sprintf("入口 %s %s，请核实绑定、前置和通知后重新录制或选择完整调用链", formatCoverageRecordRef(r), reason),
+		AffectedItems: []uint64{r.ID}, MissingDependencies: []MissingDependency{{ItemID: r.ID, Reason: reason}}}
 }
 
 // 从目标条目的结果查询 Mock 读 ID。字段号由该版本的契约确定，不能猜测第一个 varint。
@@ -128,10 +135,10 @@ func requiredActionIDs(dec *decoder.Registry, productID uint, mocks []agentproto
 func checkEventCoverage(r models.RpcRecord, group []models.ContractEventBinding, plans []agentproto.EventInjectionPlan, ids []int32) error {
 	b := group[0]
 	if b.PayloadSchema != models.DefaultActionResultSchema {
-		return invalidChain("入口 #%d 未支持的有状态载荷 %s", r.ID, b.PayloadSchema)
+		return invalidChain("入口 %s 未支持的有状态载荷 %s", formatCoverageRecordRef(r), b.PayloadSchema)
 	}
 	missing := func(id *int32, reason string) error {
-		e := missingChain(r.ID, reason)
+		e := missingChain(r, reason)
 		d := &e.MissingDependencies[0]
 		d.Topic, d.DependencyGroup, d.ActionID = b.Topic, b.DependencyGroup, id
 		return e
@@ -146,7 +153,7 @@ func checkEventCoverage(r models.RpcRecord, group []models.ContractEventBinding,
 		}
 		_, id, _, err := models.ParseSCActionResultAvailableMsg(p.PayloadSnapshot)
 		if err != nil || covered[id] {
-			return invalidChain("入口 #%d 的通知损坏或重复", r.ID)
+			return invalidChain("入口 %s 的通知损坏或重复", formatCoverageRecordRef(r))
 		}
 		if !slices.Contains(ids, id) {
 			return missing(&id, fmt.Sprintf("缺少 %s actionId=%d 的目标结果查询 Mock", p.Topic, id))
@@ -177,7 +184,7 @@ func mocksByService(rules []agentproto.MockRuleDownstream, op string) map[string
 func checkControllerCoverage(dec *decoder.Registry, pid uint, r models.RpcRecord, matches []models.ContractEventBinding, plans []agentproto.EventInjectionPlan, mocks map[uint64][]agentproto.MockRuleDownstream) error {
 	groups, err := models.StatefulDependencyGroups(matches)
 	if err != nil {
-		return invalidChain("入口 #%d %v", r.ID, err)
+		return invalidChain("入口 %s %v", formatCoverageRecordRef(r), err)
 	}
 	queries := mocksByService(mocks[r.ID], "SCGetActionResultA")
 	queues := map[uint64]map[string][]agentproto.MockRuleDownstream{}
@@ -189,7 +196,7 @@ func checkControllerCoverage(dec *decoder.Registry, pid uint, r models.RpcRecord
 			}
 		}
 		if svc == "" && len(queries) > 1 {
-			return invalidChain("入口 #%d 请按控制器指定结果服务名", r.ID)
+			return invalidChain("入口 %s 请按控制器指定结果服务名", formatCoverageRecordRef(r))
 		}
 		ids, field, err := requiredActionIDs(dec, pid, queries[svc])
 		if err != nil {
@@ -214,13 +221,13 @@ func checkControllerCoverage(dec *decoder.Registry, pid uint, r models.RpcRecord
 			}
 			_, id, _, err := models.ParseSCActionResultAvailableMsg(p.PayloadSnapshot)
 			if err != nil || !slices.Contains(queueIDs[pre], id) {
-				return missingChain(r.ID, fmt.Sprintf("缺少 %s 排队应答中的 actionId=%d", svc, id))
+				return missingChain(r, fmt.Sprintf("缺少 %s 排队应答中的 actionId=%d", svc, id))
 			}
 			p.ConsumerServiceName, p.ConsumerOperation, p.ConsumerFieldNum = svc, "SCGetActionResultA", field
 		}
 	}
 	if len(queries) > 0 {
-		return invalidChain("入口 #%d 存在未归属控制器的结果查询", r.ID)
+		return invalidChain("入口 %s 存在未归属控制器的结果查询", formatCoverageRecordRef(r))
 	}
 	return nil
 }
@@ -248,10 +255,10 @@ func CheckReplayCoverage(dec *decoder.Registry, pid uint, arch uint64, records [
 				continue
 			}
 			if b.EntryConflict() {
-				return nil, invalidChain("入口 #%d 服务与订阅者声明矛盾", r.ID)
+				return nil, invalidChain("入口 %s 服务与订阅者声明矛盾", formatCoverageRecordRef(r))
 			}
 			if _, dup := byTopic[b.Topic]; dup {
-				return nil, invalidChain("入口 #%d 的 %s 发布者存在歧义", r.ID, b.Topic)
+				return nil, invalidChain("入口 %s 的 %s 发布者存在歧义", formatCoverageRecordRef(r), b.Topic)
 			}
 			matches = append(matches, b)
 			byTopic[b.Topic] = b
@@ -265,15 +272,15 @@ func CheckReplayCoverage(dec *decoder.Registry, pid uint, arch uint64, records [
 			}
 			b, ok := byTopic[p.Topic]
 			if !ok || b.ID != 0 && !slices.Contains(p.SourceBindingIDs, b.ID) || p.CorrelationOffset != b.CorrelationOffset || p.CorrelationField != b.CorrelationField {
-				return nil, invalidChain("入口 #%d 的 topic 或关联字段与有效绑定不符", r.ID)
+				return nil, invalidChain("入口 %s 的 topic 或关联字段与有效绑定不符", formatCoverageRecordRef(r))
 			}
 			if b.PayloadSchema == models.DefaultActionResultSchema && (b.CorrelationOffset != models.DefaultActionResultCorrelationOffset || len(p.PayloadSnapshot) != models.DefaultActionResultPayloadLen) {
-				return nil, invalidChain("入口 #%d 的通知布局不符合契约", r.ID)
+				return nil, invalidChain("入口 %s 的通知布局不符合契约", formatCoverageRecordRef(r))
 			}
 			if b.Stateful && b.PayloadSchema == models.DefaultActionResultSchema {
 				_, id, _, parseErr := models.ParseSCActionResultAvailableMsg(p.PayloadSnapshot)
 				if parseErr != nil || usedIDs[id] {
-					return nil, invalidChain("入口 #%d 的 actionId 损坏或重复，无法独立确认消费", r.ID)
+					return nil, invalidChain("入口 %s 的 actionId 损坏或重复，无法独立确认消费", formatCoverageRecordRef(r))
 				}
 				usedIDs[id] = true
 			}
@@ -285,7 +292,7 @@ func CheckReplayCoverage(dec *decoder.Registry, pid uint, arch uint64, records [
 					skipped[r.ID] = true
 					continue
 				}
-				return nil, missingChain(r.ID, fmt.Sprintf("入口 %s 存在 SCGetActionResultA 结果查询但未匹配任何启用的事件绑定，请将该入口方法加入事件绑定的 entry_operation", r.Operation))
+				return nil, missingChain(r, fmt.Sprintf("方法 %s 存在 SCGetActionResultA 结果查询但未匹配任何启用的事件绑定，请将该入口方法加入事件绑定的 entry_operation", r.Operation))
 			}
 			continue
 		}
@@ -294,7 +301,7 @@ func CheckReplayCoverage(dec *decoder.Registry, pid uint, arch uint64, records [
 				skipped[r.ID] = true
 				continue
 			}
-			return nil, missingChain(r.ID, "缺少有状态事件计划")
+			return nil, missingChain(r, "缺少有状态事件计划")
 		}
 		if err := checkControllerCoverage(dec, pid, r, matches, plans, mocks); err != nil {
 			return nil, err
@@ -302,7 +309,7 @@ func CheckReplayCoverage(dec *decoder.Registry, pid uint, arch uint64, records [
 	}
 	for _, id := range blindIDs {
 		if !skipped[id] {
-			return nil, invalidChain("例外条目 #%d 不在本次缺计划的有状态入口中", id)
+			return nil, invalidChain("例外条目 ID:%d 不在本次缺计划的有状态入口中", id)
 		}
 	}
 	return skipped, nil
@@ -314,15 +321,15 @@ func GoldenMocks(items []models.GoldenSuiteItem) (map[uint64][]agentproto.MockRu
 	for _, it := range items {
 		var rules []agentproto.MockRuleDownstream
 		if len(it.ScopedMocks) > 0 && json.Unmarshal(it.ScopedMocks, &rules) != nil {
-			return nil, invalidChain("条目 #%d 的 Mock 损坏", it.ID)
+			return nil, invalidChain("条目 ID:%d 的 Mock 损坏", it.ID)
 		}
 		var snaps []agentproto.EventInjectionPlan
 		if len(it.EventInjectionSnapshots) > 0 && json.Unmarshal(it.EventInjectionSnapshots, &snaps) != nil {
-			return nil, invalidChain("条目 #%d 的事件快照损坏", it.ID)
+			return nil, invalidChain("条目 ID:%d 的事件快照损坏", it.ID)
 		}
 		for _, p := range snaps {
 			if p.ReferenceType != "SUITE_ITEM" || p.PreconditionItemID == 0 {
-				return nil, invalidChain("条目 #%d 缺少套件前置引用", it.ID)
+				return nil, invalidChain("条目 ID:%d 缺少套件前置引用", it.ID)
 			}
 		}
 		mocks[it.ID] = rules

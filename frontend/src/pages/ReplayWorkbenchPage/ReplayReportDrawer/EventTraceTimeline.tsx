@@ -1,8 +1,10 @@
 import React from 'react';
+import { formatEventAnchorPair, type RecordSeqLookup } from '../../../utils/displayId';
 import type { EventTraceEntry } from '../../../types';
 
 export interface EventTraceTimelineProps {
   traces?: EventTraceEntry[] | null;
+  recordSeqMap?: RecordSeqLookup;
 }
 
 const STATUS_META: Record<string, { label: string; badgeClass: string }> = {
@@ -16,7 +18,7 @@ const STATUS_META: Record<string, { label: string; badgeClass: string }> = {
   inject_failed: { label: 'inject_failed (注入失败)', badgeClass: 'code-badge code-badge--danger' },
 };
 
-export const EventTraceTimeline: React.FC<EventTraceTimelineProps> = ({ traces }) => {
+export const EventTraceTimeline: React.FC<EventTraceTimelineProps> = ({ traces, recordSeqMap }) => {
   if (!traces || traces.length === 0) {
     return null;
   }
@@ -57,7 +59,7 @@ export const EventTraceTimeline: React.FC<EventTraceTimelineProps> = ({ traces }
                   <strong className="code-font-mono">{tr.topic}</strong>
                   <span className={meta.badgeClass}>{meta.label}</span>
                   <span className="code-text-xs code-color-muted">
-                    前置 #{String(tr.precondition_item_id)} → 目标 #{String(tr.record_id)}
+                    {formatEventAnchorPair(tr.precondition_item_id, tr.record_id, recordSeqMap)}
                   </span>
                 </div>
                 <div className="code-text-xs code-color-muted">

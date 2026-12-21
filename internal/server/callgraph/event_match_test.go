@@ -363,8 +363,8 @@ func TestCallgraphEventMatch_MultiOpZigzagAndUnboundWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plans) != 0 || len(warns) == 0 || !strings.Contains(warns[0], "WALGetResultZigzagScanA") {
-		t.Fatalf("仅绑 Periodic 时 Zigzag 应产出 P1 警告: plans=%v warns=%v", plans, warns)
+	if len(plans) != 0 || len(warns) == 0 || !strings.Contains(warns[0], "#3 (ID:1371, WALGetResultZigzagScanA)") {
+		t.Fatalf("仅绑 Periodic 时 Zigzag 应产出带 seq_no 与记录 ID 的警告: plans=%v warns=%v", plans, warns)
 	}
 
 	// 2. 扩为多值后，Zigzag 必须产出事件注入计划且零警告
@@ -385,5 +385,22 @@ func TestCallgraphEventMatch_MultiOpZigzagAndUnboundWarning(t *testing.T) {
 	discovered, err := DiscoverSessionActionResultEntryOps(db, prod.ID, sess.ID, procWAL.ID)
 	if err != nil || len(discovered) != 1 || discovered[0].Operation != "WALGetResultZigzagScanA" {
 		t.Fatalf("DiscoverSessionActionResultEntryOps 异常: %+v err=%v", discovered, err)
+	}
+}
+
+func TestFormatRecordRef_WithAndWithoutSeqNo(t *testing.T) {
+	rec := &models.RpcRecord{ID: 1381, SeqNo: 8, Operation: "WALGetResultObliqueScanA"}
+	if got := formatRecordRef(rec, rec.ID, true); got != "#8 (ID:1381, WALGetResultObliqueScanA)" {
+		t.Fatalf("got %q", got)
+	}
+	if got := formatRecordRef(rec, rec.ID, false); got != "#8 (ID:1381)" {
+		t.Fatalf("got %q", got)
+	}
+	noSeq := &models.RpcRecord{ID: 1381, SeqNo: 0, Operation: "WALGetResultObliqueScanA"}
+	if got := formatRecordRef(noSeq, noSeq.ID, true); got != "ID:1381 (WALGetResultObliqueScanA)" {
+		t.Fatalf("got %q", got)
+	}
+	if got := formatRecordRef(nil, 1381, false); got != "ID:1381" {
+		t.Fatalf("got %q", got)
 	}
 }

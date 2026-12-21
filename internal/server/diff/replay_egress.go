@@ -40,7 +40,7 @@ func LoadReplayEgress(db *gorm.DB, product uint, session uint64, records []model
 				continue
 			}
 			if bad := callgraph.ScopeEgress(r, invalid); len(bad) > 0 {
-				e := missingChain(r.ID, fmt.Sprintf("结果查询 #%d 的请求或应答不完整", bad[0].ID))
+				e := missingChain(r, fmt.Sprintf("结果查询 %s 的请求或应答不完整", formatCoverageRecordRef(bad[0])))
 				e.MissingDependencies[0].QueryRecordID = bad[0].ID
 				return nil, e
 			}

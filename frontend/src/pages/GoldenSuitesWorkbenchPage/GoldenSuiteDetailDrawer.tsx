@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useModuleUser } from '../../context/ModuleUserContext';
+import { formatSuiteAnchorPair } from '../../utils/displayId';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import { ModuleLink } from '../../components/ModuleLink';
 import { Drawer, Modal, useConfirm } from '@code/common';
@@ -140,6 +141,7 @@ export const SuiteDraftsBatchToolbar: React.FC<SuiteDraftsBatchToolbarProps> = (
 
 export interface SuiteItemTreeNode {
   item: GoldenSuiteItemSummary;
+  suiteItemOrderMap?: ReadonlyMap<string, number>;
   depth: number;
 }
 
@@ -181,6 +183,7 @@ export interface SuiteItemTreeCardProps {
   canEdit?: boolean;
   onStatus?: (status: GoldenItemStatus) => void;
   item: GoldenSuiteItemSummary;
+  suiteItemOrderMap?: ReadonlyMap<string, number>;
   depth: number;
   isEditingMask: boolean;
   selectable?: boolean;
@@ -196,6 +199,7 @@ export interface SuiteItemTreeCardProps {
 
 export const SuiteItemTreeCard: React.FC<SuiteItemTreeCardProps> = ({
   item,
+  suiteItemOrderMap,
   depth,
   isEditingMask,
   canEdit = true, onStatus,
@@ -245,7 +249,12 @@ export const SuiteItemTreeCard: React.FC<SuiteItemTreeCardProps> = ({
             />
           )}
           {depth > 0 && <GitBranch size={13} color="var(--color-primary)" />}
-          <span className="code-badge code-badge--primary">#{item.order_no}</span>
+          <span
+            className="code-badge code-badge--primary"
+            title={`用例 ID: ${item.id}${item.source_record_id ? ` · 源记录 ID: ${item.source_record_id}` : ''}`}
+          >
+            #{item.order_no}
+          </span>
           <span
             style={{
               fontSize: '14px',
@@ -402,7 +411,7 @@ export const SuiteItemTreeCard: React.FC<SuiteItemTreeCardProps> = ({
               key={`${ep.topic}-${idx}`}
               className="code-badge code-badge--neutral code-font-mono"
             >
-              {`${ep.topic} (#${ep.precondition_item_id}→#${ep.target_record_id})`}
+              {`${ep.topic} (${formatSuiteAnchorPair(ep.precondition_item_id, ep.target_record_id, ep.reference_type, suiteItemOrderMap)})`}
             </span>
           ))}
         </div>
@@ -522,6 +531,15 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
     [items, statusTab, draftItems]
   );
   const organizedItems = useMemo(() => organizeSuiteItemTree(tabItems), [tabItems]);
+  const suiteItemOrderMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const it of items) {
+      if (it.order_no > 0) {
+        map.set(String(it.id), it.order_no);
+      }
+    }
+    return map;
+  }, [items]);
 
   const loadDetail = useCallback(async () => {
     if (!suiteId) return;
@@ -1086,6 +1104,7 @@ export const GoldenSuiteDetailDrawer: React.FC<GoldenSuiteDetailDrawerProps> = (
                         <SuiteItemTreeCard
                           key={item.id}
                           item={item}
+                          suiteItemOrderMap={suiteItemOrderMap}
                           depth={depth}
                           isEditingMask={isEditingThis}
                           canEdit={canManage || (isDraftItem && item.created_by === user?.id)}

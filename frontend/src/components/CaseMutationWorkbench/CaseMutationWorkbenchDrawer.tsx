@@ -512,7 +512,7 @@ export const CaseMutationWorkbenchContent: React.FC<CaseMutationWorkbenchContent
                           }}
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                            <strong>{`#${ev.sno} ${ev.service_name}::${ev.operation}`}</strong>
+                            <strong>{`SNO ${ev.sno} · ${ev.service_name}::${ev.operation}`}</strong>
                             <span>{`${ev.tier} (${ev.hit_kind})`}</span>
                           </div>
                           {isFallback && (

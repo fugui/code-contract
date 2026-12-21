@@ -5,6 +5,11 @@ import { ModuleLink } from '../../components/ModuleLink';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
 import { AmbiguousTargetCandidatePicker } from '../../components/AmbiguousTargetCandidatePicker';
 import { useToast } from '../../utils/toast';
+import {
+  formatEventAnchorPair,
+  formatRecordPrimarySeq,
+  formatRecordRef,
+} from '../../utils/displayId';
 import { resolveReplaySource } from './replaySource';
 import { listReplayTargetProcesses } from '../../api/agent';
 import * as replayApi from '../../api/replay';
@@ -166,9 +171,21 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     return targetProcessOptions.length === 1 ? targetProcessOptions[0].id : '';
   }, [selectedTargetProcessId, targetProcessOptions, defaultTargetProcessId]);
 
+  const recordSeqMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of ingressRecords) {
+      if (typeof r.seq_no === 'number' && r.seq_no > 0) {
+        map.set(String(r.id), r.seq_no);
+      }
+    }
+    return map;
+  }, [ingressRecords]);
+
   const exception = useStatefulException(
     [open, effectiveSessionId, effectiveSourceProcessId, effectiveTargetProcessId, csgAddr].join(','),
-    selectedRecordIds.map(Number)
+    selectedRecordIds.map(Number),
+    false,
+    (id) => formatRecordRef(recordSeqMap.get(String(id)), id)
   );
   const activeTargetProc = useMemo(
     () => targetProcessOptions.find((p) => String(p.id) === String(effectiveTargetProcessId)),
@@ -188,7 +205,14 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
     defaultPageSize: 15,
     resetKey: `${effectiveSessionId}-${effectiveSourceProcessId}`,
     defaultFilters: { statusFilter: 'ALL' },
-    searchFields: (r) => [r.sno, r.service_name, r.operation],
+    searchFields: (r) => [
+      r.seq_no != null ? String(r.seq_no) : '',
+      r.seq_no != null ? `#${r.seq_no}` : '',
+      String(r.id),
+      r.sno,
+      r.service_name,
+      r.operation,
+    ],
     filterPredicates: {
       statusFilter: (r, val) => (val === 'OK' ? r.status_code === 0 : r.status_code !== 0),
     },
@@ -682,7 +706,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                       />
                       <strong className="code-font-mono">{plan.topic}</strong>
                       <span className="code-color-muted">
-                        {`前置 #${plan.precondition_item_id} → 目标 #${plan.target_record_id}`}
+                        {formatEventAnchorPair(plan.precondition_item_id, plan.target_record_id, recordSeqMap)}
                       </span>
                       {plan.correlation_field && (
                         <span className="code-badge code-badge--info code-font-mono">
@@ -728,7 +752,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                 compact
                 search={recordsTable.search}
                 onSearchChange={recordsTable.setSearch}
-                searchPlaceholder="搜索流水号 SNO、服务契约或调用方法..."
+                searchPlaceholder="搜索捕获序号 (#seq)、记录 ID、流水号 SNO、服务契约或调用方法..."
                 filters={[
                   {
                     key: 'statusFilter',
@@ -752,9 +776,9 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                   <thead>
                     <tr>
                       <th style={{ width: 40 }}>勾选</th>
-                      <th>流水号 (SNO)</th>
+                      <th>捕获序号 / 调用方法</th>
                       <th>服务契约</th>
-                      <th>调用方法</th>
+                      <th>流水号 (SNO)</th>
                       <th>原始耗时</th>
                       <th>状态码</th>
                     </tr>
@@ -769,6 +793,7 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                     ) : (
                       recordsTable.pageItems.map((r) => {
                         const checked = selectedRecordIds.includes(r.id);
+                        const seqTitle = `记录 ID: ${r.id}${r.seq_no ? ` · 捕获序号 #${r.seq_no}` : ''}`;
                         return (
                           <tr key={r.id}>
                             <td>
@@ -778,9 +803,12 @@ export const ReplayTaskCreatorModal: React.FC<ReplayTaskCreatorModalProps> = ({
                                 onChange={() => toggleRecord(r.id)}
                               />
                             </td>
-                            <td className="code-font-mono">{r.sno}</td>
+                            <td className="code-font-mono" title={seqTitle}>
+                              <div>{`${formatRecordPrimarySeq(r.seq_no, r.id)} · ${r.operation}`}</div>
+                              <div className="code-text-xs code-color-muted">{`ID:${r.id}`}</div>
+                            </td>
                             <td className="code-font-mono code-color-primary">{r.service_name}</td>
-                            <td className="code-font-mono">{r.operation}</td>
+                            <td className="code-font-mono code-color-muted">{r.sno}</td>
                             <td className="code-font-mono">{r.latency_us} μs</td>
                             <td>
                               <span className={`code-font-mono ${r.status_code === 0 ? 'code-color-success' : 'code-color-danger'}`}>

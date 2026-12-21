@@ -81,6 +81,8 @@ describe('PUB/SUB Contract Event Display & Closure Suite', () => {
     expect(html).toContain('契约事件');
     expect(html).toContain('1000113');
     expect(html).toContain('WALGetResultPeriodicScanA');
+    expect(html).toContain('#12 (ID:350)');
+    expect(html).not.toContain('#350 · seq 12');
     expect(html).toContain('event-raw-hex');
   });
 

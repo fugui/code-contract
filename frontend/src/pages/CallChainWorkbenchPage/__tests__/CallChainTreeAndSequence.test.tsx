@@ -1017,7 +1017,7 @@ describe('M13 Frontend Test Suite: Transaction Call Tree and Sequence Workbench'
     expect(html).toContain('SKU-101 +1');
     expect(html).toContain('9500');
     expect(html).toContain('data-testid="toggle-lineage-detail"');
-    expect(html).toContain('#1 req.sku_id ➔ #2 req.sku_id = SKU-101');
+    expect(html).toContain('S1 req.sku_id ➔ S2 req.sku_id = SKU-101');
     expect(html).toContain('↓ 向下传递');
     expect(html).toContain('↑ 结果回流');
     expect(html).not.toContain('SELF_LOOP_DROP');

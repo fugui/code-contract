@@ -417,6 +417,29 @@ func defaultConsumerOperationForBinding(b *models.ContractEventBinding) string {
 	return ""
 }
 
+func formatRecordRef(rec *models.RpcRecord, fallbackID uint64, includeOp bool) string {
+	id := fallbackID
+	seq := int64(0)
+	op := ""
+	if rec != nil {
+		if id == 0 {
+			id = rec.ID
+		}
+		seq = rec.SeqNo
+		op = rec.Operation
+	}
+	if includeOp && op != "" {
+		if seq > 0 {
+			return fmt.Sprintf("#%d (ID:%d, %s)", seq, id, op)
+		}
+		return fmt.Sprintf("ID:%d (%s)", id, op)
+	}
+	if seq > 0 {
+		return fmt.Sprintf("#%d (ID:%d)", seq, id)
+	}
+	return fmt.Sprintf("ID:%d", id)
+}
+
 // SuggestEventInjectionPlans 为重放任务与闭包预览自动匹配并构造契约事件注入计划 (ADR-42)
 func SuggestEventInjectionPlans(
 	db *gorm.DB,
@@ -435,7 +458,7 @@ func SuggestEventInjectionPlans(
 
 	var sessionRecords []models.RpcRecord
 	if err := db.Model(&models.RpcRecord{}).
-		Select(`id, process_id, agent_id, service_name, operation, direction, trace_id, req_captured_at_ns, rsp_captured_at_ns, payload_json,
+		Select(`id, seq_no, process_id, agent_id, service_name, operation, direction, trace_id, req_captured_at_ns, rsp_captured_at_ns, payload_json,
   (is_truncated OR exchange_type='REQ_ONLY' OR COALESCE(octet_length(raw_req_packet),0)=0 OR COALESCE(octet_length(raw_rsp_packet),0)=0) AS is_truncated`).
 		Where("product_id=? AND session_id=?", productID, sessionID).
 		Order(models.ReplayCaptureOrder).
@@ -569,11 +592,11 @@ func SuggestEventInjectionPlans(
 		}
 		groups, err := models.StatefulDependencyGroups(matches)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("入口 #%d %v", targetID, err))
+			warnings = append(warnings, fmt.Sprintf("入口 %s %v", formatRecordRef(targetRec, targetID, false), err))
 			continue
 		}
 		if len(groups) > 0 && targetMeta.incompleteQuery != 0 {
-			warnings = append(warnings, fmt.Sprintf("入口 #%d 的结果查询 #%d 缺少完整应答或无法确认唯一 actionId，请重录", targetID, targetMeta.incompleteQuery))
+			warnings = append(warnings, fmt.Sprintf("入口 %s 的结果查询 %s 缺少完整应答或无法确认唯一 actionId，请重录", formatRecordRef(targetRec, targetID, false), formatRecordRef(recByID[targetMeta.incompleteQuery], targetMeta.incompleteQuery, false)))
 			continue
 		}
 		for _, g := range groups {
@@ -594,13 +617,13 @@ func SuggestEventInjectionPlans(
 						}
 					}
 				}
-				warnings = append(warnings, fmt.Sprintf("入口 #%d 未捕获 %s（%s），请核实发布者后重录", targetID, b.Topic, state))
+				warnings = append(warnings, fmt.Sprintf("入口 %s 未捕获 %s（%s），请核实发布者后重录", formatRecordRef(targetRec, targetID, false), b.Topic, state))
 			}
 		}
 		if len(matches) == 0 && (len(targetMeta.consumedVals) > 0 || targetMeta.incompleteQuery != 0) {
 			warnings = append(warnings, fmt.Sprintf(
-				"入口 #%d (%s) 已消费 SCGetActionResultA (actionId) 但无匹配的启用事件绑定，重放将缺少异步结果，请将该入口方法加入契约事件绑定的 entry_operation",
-				targetID, targetRec.Operation,
+				"入口 %s 已消费 SCGetActionResultA (actionId) 但无匹配的启用事件绑定，重放将缺少异步结果，请将该入口方法加入契约事件绑定的 entry_operation",
+				formatRecordRef(targetRec, targetID, true),
 			))
 		}
 
@@ -665,13 +688,9 @@ func SuggestEventInjectionPlans(
 			if selectedPrecondID == 0 {
 				if missingPrecondID > 0 {
 					missingRec := recByID[missingPrecondID]
-					opName := ""
-					if missingRec != nil {
-						opName = missingRec.Operation
-					}
 					warnings = append(warnings, fmt.Sprintf(
-						"目标请求 #%d (%s) 依赖事件 %s (%s=%d)，请一并勾选前置请求 #%d (%s)",
-						targetID, targetRec.Operation, ev.Topic, corrField, corrVal, missingPrecondID, opName,
+						"目标请求 %s 依赖事件 %s (%s=%d)，请一并勾选前置请求 %s",
+						formatRecordRef(targetRec, targetID, true), ev.Topic, corrField, corrVal, formatRecordRef(missingRec, missingPrecondID, true),
 					))
 				}
 				continue
@@ -764,7 +783,7 @@ func SuggestEventInjectionPlans(
 				}
 			}
 			if required == 0 || len(left) > 0 {
-				warnings = append(warnings, fmt.Sprintf("入口 #%d 的 %s 缺少匹配的前置、通知或结果查询，请核实后重录", targetID, b.Topic))
+				warnings = append(warnings, fmt.Sprintf("入口 %s 的 %s 缺少匹配的前置、通知或结果查询，请核实后重录", formatRecordRef(targetRec, targetID, false), b.Topic))
 			}
 		}
 	}

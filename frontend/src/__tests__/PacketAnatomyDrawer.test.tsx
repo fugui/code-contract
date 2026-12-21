@@ -244,6 +244,8 @@ describe('PacketAnatomyDrawer (M18 业务级视图与向后兼容性)', () => {
     expect(html).toContain('MOD_API_GATEWAY');
     expect(html).toContain('MOD_ORDER_SUT');
     expect(html).toContain('0123456789abcdef0123456789abcdef');
+    expect(html).toContain('1000000001');
+    expect(html).toContain('ID:10001');
     expect(html).toContain('💼 业务视图');
     expect(html).toContain('🔬 协议专家');
   });

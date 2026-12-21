@@ -10,6 +10,7 @@ import { getCallChainSequence, getRpcRecordAnatomy, redecodeRpcRecord } from '..
 import { getContractEventAnatomy } from '../../api/contract_event';
 import { SequenceSwimlaneCanvas } from './SequenceSwimlaneCanvas';
 import { PacketAnatomyContent, EventAnatomyContent } from '../../components/PacketAnatomyDrawer';
+import { formatRecordRef } from '../../utils/displayId';
 import './CallChainWorkbenchPage.css';
 
 export interface CallChainSequenceDrawerProps {
@@ -193,11 +194,16 @@ export const CallChainSequenceDrawer: React.FC<CallChainSequenceDrawerProps> = (
     setAnatomyData((prev) => prev?.recordId === recordId ? updated : prev);
   };
 
+  const rootStep = rootRecordId
+    ? sequence?.steps.find((s) => String(s.record.id) === String(rootRecordId))
+    : undefined;
+  const rootRef = formatRecordRef(rootStep?.record.seq_no, rootRecordId);
+
   return (
     <Drawer
       open={open}
       onClose={onClose}
-      title={`全链路时序泳道与报文因果透视 (根调用 #${rootRecordId || ''})`}
+      title={`全链路时序泳道与报文因果透视 (根调用 ${rootRef})`}
       width="min(1440px, 95vw)"
       bodyStyle={{ padding: 0, overflow: 'hidden' }}
       extra={
@@ -277,7 +283,7 @@ export const CallChainSequenceDrawer: React.FC<CallChainSequenceDrawerProps> = (
                 <div className="code-sequence-anatomy-header">
                   <span className="code-sequence-anatomy-title">
                     {selectedStep
-                      ? `报文解剖 · #${selectedStep.step_index} ${selectedStep.record.operation}`
+                      ? `报文解剖 · 步骤 ${selectedStep.step_index} ${selectedStep.record.operation}${selectedStep.record.seq_no ? ` (${formatRecordRef(selectedStep.record.seq_no, selectedStep.record.id)})` : ''}`
                       : '报文解剖'}
                   </span>
                   <button

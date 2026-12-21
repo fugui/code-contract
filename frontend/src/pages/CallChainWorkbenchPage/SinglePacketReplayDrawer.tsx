@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Drawer } from '@code/common';
 import { useToast } from '../../utils/toast';
+import {
+  formatEventAnchorPair,
+  formatRecordPrimarySeq,
+  formatRecordRef,
+} from '../../utils/displayId';
 import * as replayApi from '../../api/replay';
 import { getReplayClosure } from '../../api/recording';
 import { AgentEnvironmentSelect } from '../../components/AgentEnvironmentSelect';
@@ -193,6 +198,26 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
   const hasClosureEventPlans = Boolean(
     closure?.event_injection_plans && closure.event_injection_plans.length > 0
   );
+  const recordSeqMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (typeof record.seq_no === 'number' && record.seq_no > 0) {
+      map.set(String(record.id), record.seq_no);
+    }
+    if (closure?.ingress_record && typeof closure.ingress_record.seq_no === 'number' && closure.ingress_record.seq_no > 0) {
+      map.set(String(closure.ingress_record.id), closure.ingress_record.seq_no);
+    }
+    for (const p of closure?.prerequisite_chain ?? []) {
+      if (typeof p.seq_no === 'number' && p.seq_no > 0) {
+        map.set(String(p.record_id), p.seq_no);
+      }
+    }
+    for (const m of closure?.scoped_egress_mocks ?? []) {
+      if (typeof m.seq_no === 'number' && m.seq_no > 0) {
+        map.set(String(m.record_id), m.seq_no);
+      }
+    }
+    return map;
+  }, [record.id, record.seq_no, closure]);
   const selectedEventPlans =
     hasClosureEventPlans && includeEventPlans ? (closure?.event_injection_plans || []) : [];
 
@@ -318,7 +343,12 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
                 <tbody>
                   {(closure.scoped_egress_mocks || []).map((mock) => (
                     <tr key={mock.record_id}>
-                      <td className="code-font-mono">#{mock.seq_no}</td>
+                      <td
+                        className="code-font-mono"
+                        title={`记录 ID: ${mock.record_id}`}
+                      >
+                        {formatRecordPrimarySeq(mock.seq_no, mock.record_id)}
+                      </td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column' }}>
                           <span style={{ fontWeight: 600 }}>{mock.operation}</span>
@@ -376,7 +406,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
           <ul style={{ margin: '0 0 10px 20px', padding: 0, fontSize: '12px' }}>
             {(closure.prerequisite_chain || []).map((prereq) => (
               <li key={prereq.record_id}>
-                前序 #{prereq.seq_no} <code>{prereq.operation}</code> (产出 <b>{prereq.shared_entity_key}</b>)
+                {`前序 ${formatRecordRef(prereq.seq_no, prereq.record_id)} `}<code>{prereq.operation}</code> (产出 <b>{prereq.shared_entity_key}</b>)
               </li>
             ))}
           </ul>
@@ -416,7 +446,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
               <div key={`${plan.topic}-${idx}`} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <strong className="code-font-mono">{plan.topic}</strong>
                 <span className="code-color-muted">
-                  {`前置 #${plan.precondition_item_id} → 目标 #${plan.target_record_id}`}
+                  {formatEventAnchorPair(plan.precondition_item_id, plan.target_record_id, recordSeqMap)}
                 </span>
                 {plan.correlation_field && (
                   <span className="code-badge code-badge--info code-font-mono">
@@ -600,7 +630,7 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
           </div>
 
           <div className="code-mt-sm">
-            <EventTraceTimeline traces={replayItem.event_trace} />
+            <EventTraceTimeline traces={replayItem.event_trace} recordSeqMap={recordSeqMap} />
           </div>
         </div>
       ) : task ? (
@@ -749,7 +779,7 @@ export const SinglePacketReplayDrawer: React.FC<SinglePacketReplayDrawerProps> =
       onClose={onClose}
       width="xl"
       title="调用链闭包重放与有状态前置链回放"
-      subtitle={`来源批次: ${record.session_id} | 报文流水号: ${record.sno} | 方法: ${record.service_name}/${record.operation}`}
+      subtitle={`来源批次: ${record.session_id} | 记录: ${formatRecordRef(record.seq_no, record.id)} | SNO: ${record.sno} | 方法: ${record.service_name}/${record.operation}`}
     >
       <SinglePacketReplayContent
         record={record}

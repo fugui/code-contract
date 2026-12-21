@@ -285,7 +285,20 @@ describe('CaseMutationWorkbench M67 MVP', () => {
 
     const childHtml = renderToString(
       <SuiteItemTreeCard
-        item={childMutated}
+        item={{
+          ...childMutated,
+          event_injection_plans: [
+            {
+              topic: 'MSC_PARA_EVENT',
+              precondition_item_id: 10,
+              target_record_id: 11,
+              reference_type: 'SUITE_ITEM',
+              correlation_offset: 8,
+              idempotency_key: 'plan-10-11',
+            },
+          ],
+        }}
+        suiteItemOrderMap={new Map([['10', 1], ['11', 2]])}
         depth={1}
         isEditingMask={false}
         onToggleMask={() => {}}
@@ -299,5 +312,6 @@ describe('CaseMutationWorkbench M67 MVP', () => {
     expect(childHtml).toContain('变异派生');
     expect(childHtml).toContain('草稿');
     expect(childHtml).toContain('quantity');
+    expect(childHtml).toContain('用例 #1 (ID:10) → 用例 #2 (ID:11)');
   });
 });

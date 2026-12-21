@@ -4,6 +4,7 @@ import { Modal } from '@code/common';
 import { listRpcRecords, getReplayClosure } from '../../api/recording';
 import type { ArchProcess, GoldenSuite, Process, RpcRecordSummary, ReplayClosurePreviewDTO } from '../../types';
 import { curateGoldenSuite } from '../../api/golden_suite';
+import { formatRecordPrimarySeq } from '../../utils/displayId';
 import { useToast } from '../../utils/toast';
 
 interface GoldenSuiteCreateModalProps {
@@ -204,7 +205,11 @@ export const GoldenSuiteCreateModal: React.FC<GoldenSuiteCreateModalProps> = ({
                 <label className="code-field-label">近期可重放样本</label>
                 <select className="code-select" value={String(recordId ?? '')} onChange={e => setSampleId(e.target.value)}>
                   <option value="">{archProcessId && !candidates.length ? '暂无样本，请先录制或从调用链固化' : '请选择录制样本'}</option>
-                  {candidates.map(r => <option key={r.id} value={r.id}>{r.service_name}.{r.operation} · 批次 {r.session_id} · {r.seq_no}</option>)}
+                  {candidates.map(r => (
+                    <option key={r.id} value={r.id}>
+                      {`${formatRecordPrimarySeq(r.seq_no, r.id)} · ${r.service_name}.${r.operation} · 批次 ID:${r.session_id} (ID:${r.id})`}
+                    </option>
+                  ))}
                 </select>
                 {closure && <p>包含 {closure.prerequisite_chain?.length ?? 0} 条前置调用。{closure.event_injection_plans?.map(p => p.topic).join('、')}</p>}
               </div>

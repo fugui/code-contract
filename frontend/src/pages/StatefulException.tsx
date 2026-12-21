@@ -14,7 +14,12 @@ export function statefulExceptionPayload(enabled: boolean, reason: string, selec
 }
 
 // 切换环境、选择集合或重新打开弹窗时不沿用例外。
-export function useStatefulException(scope: string, available: number[], draft = false) {
+export function useStatefulException(
+  scope: string,
+  available: number[],
+  draft = false,
+  formatItemLabel?: (id: number) => string
+) {
   const [enabled, setEnabled] = useState(false);
   const [reason, setReason] = useState('');
   const [selected, setSelected] = useState<number[]>([]);
@@ -44,7 +49,7 @@ export function useStatefulException(scope: string, available: number[], draft =
                     const checked = e.target.checked;
                     setSelected((prev) => checked ? [...prev, id] : prev.filter((item) => item !== id));
                   }} />
-                #{id}
+                {formatItemLabel ? formatItemLabel(id) : `ID:${id}`}
               </label>
             ))}
             {!available.length && <p role="status">暂无可选条目，请核实当前选择。</p>}

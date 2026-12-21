@@ -409,11 +409,22 @@ export const ReplayReportDrawer: React.FC<ReplayReportDrawerProps> = ({
                   key={it.id}
                   type="button"
                   className={`code-replay-tab-chip ${selectedItemId === it.id ? 'code-replay-tab-chip--active' : ''}`}
+                  title={[
+                    it.seq_no != null ? `任务内序号: #${it.seq_no}` : '',
+                    it.record_id != null ? `源记录 ID: ${it.record_id}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || undefined}
                   onClick={() => setSelectedItemId(it.id)}
                 >
                   <span className={`code-badge ${it.result_status === 'PASS' ? 'code-badge--success' : 'code-badge--danger'}`}>
                     {it.result_status}
                   </span>
+                  {it.seq_no != null && (
+                    <span className="code-text-xs code-color-muted code-ml-xs code-font-mono">
+                      {`任务内 #${it.seq_no}`}
+                    </span>
+                  )}
                   <span className="code-font-mono code-ml-xs">
                     {it.service_name}.{it.operation}
                   </span>

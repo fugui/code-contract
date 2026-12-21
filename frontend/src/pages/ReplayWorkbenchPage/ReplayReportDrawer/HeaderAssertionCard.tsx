@@ -30,6 +30,18 @@ export const HeaderAssertionCard: React.FC<HeaderAssertionCardProps> = ({ item }
       <div className="code-anatomy-card__body">
         <div className="code-meta-grid">
           <div className="code-meta-item">
+            <span className="code-meta-label">任务内序号:</span>
+            <span className="code-meta-val code-font-mono">
+              {item.seq_no != null ? `#${item.seq_no}` : '-'}
+            </span>
+          </div>
+          <div className="code-meta-item">
+            <span className="code-meta-label">记录 ID:</span>
+            <span className="code-meta-val code-font-mono">
+              {item.record_id != null ? `ID:${item.record_id}` : '-'}
+            </span>
+          </div>
+          <div className="code-meta-item">
             <span className="code-meta-label">流水号 (SNO):</span>
             <span className="code-meta-val code-font-mono">{item.sno || '-'}</span>
           </div>

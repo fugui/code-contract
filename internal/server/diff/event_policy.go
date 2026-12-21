@@ -90,7 +90,7 @@ func (s *ReplayScheduler) authorizeEvents(ctx context.Context, p *models.Process
 			if !slices.ContainsFunc(bindings, func(b models.ContractEventBinding) bool {
 				return b.Enabled && b.ID != 0 && b.Topic == plan.Topic && !b.EntryConflict() && b.PublisherProcessID != nil && *b.PublisherProcessID != 0 && *b.PublisherProcessID == plan.SourcePublisherArchID && b.SubscriberProcessID != nil && *b.SubscriberProcessID == p.ArchProcessID && slices.Contains(plan.SourceBindingIDs, b.ID)
 			}) {
-				return meta, invalidChain("条目 #%d 的 %s 缺少有效发布者与明确订阅进程的绑定", plan.TargetRecordID, plan.Topic)
+				return meta, invalidChain("条目 ID:%d 的 %s 缺少有效发布者与明确订阅进程的绑定", plan.TargetRecordID, plan.Topic)
 			}
 		}
 	} else {

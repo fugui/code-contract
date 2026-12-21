@@ -68,6 +68,7 @@ export interface EventInjectionPlan {
   consumer_field_num?: number;
   recorded_trace_id?: number;
   action_id_rewrite_map?: Record<string, number>;
+  reference_type?: string;
   idempotency_key: string;
 }
 
