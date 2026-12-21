@@ -126,6 +126,7 @@ func TestEventGateEvidenceAndLease(t *testing.T) {
 	create(&sc)
 	b := models.DefaultContractEventBindingTemplates()[0]
 	b.ProductID, b.VersionID, b.PublisherProcessID, b.SubscriberProcessID = pid, v.ID, &sc.ID, &arch.ID
+	b.EntryOperation = "WALGetResultPeriodicScanA"
 	create(&b)
 	suite := models.GoldenSuite{ProductID: pid, ArchProcessID: arch.ID, Name: "回归", Code: "gs"}
 	create(&suite)

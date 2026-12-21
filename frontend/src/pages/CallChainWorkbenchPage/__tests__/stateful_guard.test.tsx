@@ -32,7 +32,7 @@ describe('ADR-42 M3: Stateful SinglePacketReplayDrawer Guard', () => {
       correlation_field: 'actionId',
       correlation_offset: 8,
       payload_schema: 'SCActionResultAvailableMsg',
-      entry_operation: 'WALGetResultPeriodicScanA',
+      entry_operation: 'WALGetResultPeriodicScanA,WALGetResultZigzagScanA',
       stateful: true,
       enabled: true,
     },
@@ -69,6 +69,40 @@ describe('ADR-42 M3: Stateful SinglePacketReplayDrawer Guard', () => {
     expect(html).toContain('data-testid="stateful-single-packet-guard"');
     expect(html).toContain('MSC_PARA_EVENT');
     expect(html).toContain('WALGetResultPeriodicScanA');
+    expect(html).toContain('disabled=""');
+  });
+
+  it('多值绑定对 Zigzag 入口同样触发单条盲放拦截', () => {
+    const zigzagRecord: RpcRecordSummary = {
+      id: '1371',
+      session_id: '12',
+      process_id: 'p-src',
+      arch_process_id: '49',
+      direction: 'INGRESS',
+      exchange_type: 'UNARY',
+      sno: '10009',
+      service_name: 'WALService',
+      operation: 'WALGetResultZigzagScanA',
+      latency_us: 1200,
+      status_code: 0,
+      decode_status: 'SUCCESS',
+      dst_module_name: 'M-WAL',
+      is_replayable: true,
+      captured_at: '2026-12-21T08:00:00Z',
+    };
+
+    const html = renderToString(
+      <SinglePacketReplayContent
+        record={zigzagRecord}
+        allProcesses={processes}
+        allAgents={agents}
+        currentUserId={100}
+        contractEventBindings={bindings}
+      />
+    );
+    expect(html).toContain('data-testid="stateful-single-packet-guard"');
+    expect(html).toContain('MSC_PARA_EVENT');
+    expect(html).toContain('WALGetResultZigzagScanA');
     expect(html).toContain('disabled=""');
   });
 

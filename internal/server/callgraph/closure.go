@@ -237,7 +237,7 @@ func BuildReplayClosurePreview(
 			if !hasVal {
 				continue
 			}
-			opMatch := b.EntryOperation != "" && strings.EqualFold(inRec.Operation, b.EntryOperation)
+			opMatch := b.MatchesOperation(inRec.Operation)
 			if targetCorrVals[val] || (opMatch && len(targetCorrVals) == 0) {
 				matchedCorrVals[val] = ev.Topic
 			}

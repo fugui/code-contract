@@ -181,7 +181,7 @@ func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
 		{
 			ID:             1,
 			Topic:          models.DefaultTopicMSCParaEvent,
-			EntryOperation: models.DefaultActionResultEntryOp,
+			EntryOperation: "WALGetResultPeriodicScanA",
 			Stateful:       true,
 			Enabled:        true,
 		},
@@ -192,7 +192,7 @@ func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
 		return err
 	}
 	err := guard(
-		[]models.RpcRecord{{ID: 20, ServiceName: "WALService", Operation: models.DefaultActionResultEntryOp}},
+		[]models.RpcRecord{{ID: 20, ServiceName: "WALService", Operation: "WALGetResultPeriodicScanA"}},
 		nil,
 		bindings,
 	)
@@ -204,7 +204,7 @@ func TestValidateStatefulSinglePacketReplayGuard(t *testing.T) {
 	if err := guard(
 		[]models.RpcRecord{
 			{ID: 10, Operation: "WALRequestPeriodicScanA"},
-			{ID: 20, Operation: models.DefaultActionResultEntryOp},
+			{ID: 20, Operation: "WALGetResultPeriodicScanA"},
 		},
 		nil,
 		bindings,

@@ -225,6 +225,17 @@ func checkControllerCoverage(dec *decoder.Registry, pid uint, r models.RpcRecord
 	return nil
 }
 
+func hasApplicableActionResultBinding(bindings []models.ContractEventBinding, arch uint64) bool {
+	for _, b := range bindings {
+		if b.Enabled && b.Stateful &&
+			strings.EqualFold(strings.TrimSpace(b.PayloadSchema), models.DefaultActionResultSchema) &&
+			(b.SubscriberProcessID == nil || arch == 0 || *b.SubscriberProcessID == arch) {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckReplayCoverage 在已核实来源、顺序和前置 ID 的计划上，逐个目标审查覆盖。
 func CheckReplayCoverage(dec *decoder.Registry, pid uint, arch uint64, records []models.RpcRecord, bindings []models.ContractEventBinding, plans []agentproto.EventInjectionPlan, mocks map[uint64][]agentproto.MockRuleDownstream, blindIDs []uint64) (map[uint64]bool, error) {
 	skipped := map[uint64]bool{}
@@ -269,6 +280,13 @@ func CheckReplayCoverage(dec *decoder.Registry, pid uint, arch uint64, records [
 			hasPlan = true
 		}
 		if !required {
+			if len(mocksByService(mocks[r.ID], "SCGetActionResultA")) > 0 && hasApplicableActionResultBinding(bindings, arch) {
+				if slices.Contains(blindIDs, r.ID) {
+					skipped[r.ID] = true
+					continue
+				}
+				return nil, missingChain(r.ID, fmt.Sprintf("入口 %s 存在 SCGetActionResultA 结果查询但未匹配任何启用的事件绑定，请将该入口方法加入事件绑定的 entry_operation", r.Operation))
+			}
 			continue
 		}
 		if !hasPlan {

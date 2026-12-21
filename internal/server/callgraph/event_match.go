@@ -346,6 +346,70 @@ func AttachEventsToCallChains(
 	return len(events)
 }
 
+// SessionActionResultEntryOp 表示录制批次中消费了 SCGetActionResultA 的入口方法样本。
+type SessionActionResultEntryOp struct {
+	ServiceName string
+	Operation   string
+	Record      models.RpcRecord
+}
+
+// DiscoverSessionActionResultEntryOps 发现指定批次中调用过 SCGetActionResultA 的 INGRESS 入口（轻量投影，按服务+操作去重）。
+func DiscoverSessionActionResultEntryOps(db *gorm.DB, productID uint, sessionID, sourceProcessID uint64) ([]SessionActionResultEntryOp, error) {
+	if db == nil || sessionID == 0 {
+		return nil, nil
+	}
+	egQuery := db.Model(&models.RpcRecord{}).
+		Select("id, process_id, trace_id, req_captured_at_ns").
+		Where("session_id = ? AND direction = ? AND operation = ?", sessionID, models.RpcDirEgress, "SCGetActionResultA")
+	if productID > 0 {
+		egQuery = egQuery.Where("product_id = ?", productID)
+	}
+	if sourceProcessID > 0 {
+		egQuery = egQuery.Where("process_id = ?", sourceProcessID)
+	}
+	var scGetEgress []models.RpcRecord
+	if err := egQuery.Order(models.ReplayCaptureOrder).Find(&scGetEgress).Error; err != nil {
+		return nil, err
+	}
+	if len(scGetEgress) == 0 {
+		return nil, nil
+	}
+
+	inQuery := db.Model(&models.RpcRecord{}).
+		Select("id, process_id, agent_id, service_name, operation, direction, trace_id, req_captured_at_ns, rsp_captured_at_ns").
+		Where("session_id = ? AND direction = ?", sessionID, models.RpcDirIngress)
+	if productID > 0 {
+		inQuery = inQuery.Where("product_id = ?", productID)
+	}
+	if sourceProcessID > 0 {
+		inQuery = inQuery.Where("process_id = ?", sourceProcessID)
+	}
+	var ingressRecords []models.RpcRecord
+	if err := inQuery.Order(models.ReplayCaptureOrder).Find(&ingressRecords).Error; err != nil {
+		return nil, err
+	}
+
+	type entryKey struct{ service, operation string }
+	seen := make(map[entryKey]bool)
+	out := make([]SessionActionResultEntryOp, 0)
+	for _, inRec := range ingressRecords {
+		if len(ScopeEgress(inRec, scGetEgress)) == 0 {
+			continue
+		}
+		k := entryKey{service: inRec.ServiceName, operation: inRec.Operation}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, SessionActionResultEntryOp{
+			ServiceName: inRec.ServiceName,
+			Operation:   inRec.Operation,
+			Record:      inRec,
+		})
+	}
+	return out, nil
+}
+
 func defaultConsumerOperationForBinding(b *models.ContractEventBinding) string {
 	if b != nil && strings.EqualFold(strings.TrimSpace(b.PayloadSchema), models.DefaultActionResultSchema) {
 		return "SCGetActionResultA"
@@ -533,8 +597,11 @@ func SuggestEventInjectionPlans(
 				warnings = append(warnings, fmt.Sprintf("入口 #%d 未捕获 %s（%s），请核实发布者后重录", targetID, b.Topic, state))
 			}
 		}
-		if len(matches) == 0 && targetRec.Operation == models.DefaultActionResultEntryOp {
-			warnings = append(warnings, fmt.Sprintf("入口 #%d 无匹配的启用绑定，请核实产品版本和双方进程", targetID))
+		if len(matches) == 0 && (len(targetMeta.consumedVals) > 0 || targetMeta.incompleteQuery != 0) {
+			warnings = append(warnings, fmt.Sprintf(
+				"入口 #%d (%s) 已消费 SCGetActionResultA (actionId) 但无匹配的启用事件绑定，重放将缺少异步结果，请将该入口方法加入契约事件绑定的 entry_operation",
+				targetID, targetRec.Operation,
+			))
 		}
 
 		for ei := range events {
@@ -553,7 +620,7 @@ func SuggestEventInjectionPlans(
 			corrOffset := b.CorrelationOffset
 			corrVal, hasCorr := extractEventCorrelationValue(ev, corrField)
 
-			opMatched := b.EntryOperation != "" && (strings.EqualFold(targetRec.Operation, b.EntryOperation) || targetMeta.allOps[b.EntryOperation])
+			opMatched := b.MatchesOperation(targetRec.Operation) || slices.ContainsFunc(b.EntryOperations(), func(op string) bool { return targetMeta.allOps[op] })
 			service, consumed := targetMeta.consumedVals[corrVal]
 			valMatched := hasCorr && consumed && (b.ControllerServiceName == "" || b.ControllerServiceName == service)
 
@@ -581,7 +648,7 @@ func SuggestEventInjectionPlans(
 				}
 				producedHit := hasCorr && slices.Contains(candMeta.producedVals[corrVal], service)
 				// 兜底：同链路时间早且无其他明确生产者时，匹配 SCQueueActionA
-				if !producedHit && candMeta.allOps["SCQueueActionA"] && b.EntryOperation == models.DefaultActionResultEntryOp {
+				if !producedHit && candMeta.allOps["SCQueueActionA"] && strings.EqualFold(strings.TrimSpace(b.PayloadSchema), models.DefaultActionResultSchema) {
 					producedHit = !hasCorr
 				}
 				if producedHit {
@@ -810,12 +877,10 @@ func buildSequenceEventStepsAndLineages(
 				linkReason = "CORRELATION_MATCH"
 			}
 		}
-		if linkReason == "" && b != nil && b.EntryOperation != "" {
-			if _, ok := allOps[b.EntryOperation]; ok {
-				evNs := ev.OccurredAt.UnixNano()
-				if evNs >= rootStartNs-int64(60*time.Second) && (rootEndNs == 0 || evNs <= rootEndNs+int64(5*time.Second)) {
-					linkReason = "TEMPORAL_BINDING"
-				}
+		if linkReason == "" && b != nil && slices.ContainsFunc(b.EntryOperations(), func(op string) bool { _, ok := allOps[op]; return ok }) {
+			evNs := ev.OccurredAt.UnixNano()
+			if evNs >= rootStartNs-int64(60*time.Second) && (rootEndNs == 0 || evNs <= rootEndNs+int64(5*time.Second)) {
+				linkReason = "TEMPORAL_BINDING"
 			}
 		}
 		if linkReason == "" {
@@ -860,9 +925,12 @@ func buildSequenceEventStepsAndLineages(
 				toPart = pk
 			}
 		}
-		if toPart == "" && b != nil && b.EntryOperation != "" {
-			if pid, ok := allOps[b.EntryOperation]; ok && pid > 0 {
-				toPart = fmt.Sprintf("proc:%d", pid)
+		if toPart == "" && b != nil {
+			for _, op := range b.EntryOperations() {
+				if pid, ok := allOps[op]; ok && pid > 0 {
+					toPart = fmt.Sprintf("proc:%d", pid)
+					break
+				}
 			}
 		}
 		if toPart == "" && hasCorr && len(consumerByCorr[corrVal]) > 0 {

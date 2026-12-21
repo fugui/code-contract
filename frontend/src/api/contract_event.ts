@@ -156,6 +156,7 @@ export async function suggestSessionEventInjectionPlans(
 export interface BindingCandidates {
   version_id: number;
   needs_manual_confirm: boolean;
+  discovered_entry_operations?: string[];
   candidates: Array<{
     module_service_id: number;
     service_name: string;

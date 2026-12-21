@@ -23,7 +23,7 @@ const DEFAULT_FORM = {
   publisher_process_id: '' as string,
   subscriber_process_id: '' as string,
   entry_service_name: '',
-  entry_operation: 'WALGetResultPeriodicScanA',
+  entry_operation: '',
   stateful: true,
   enabled: true,
   description: '',
@@ -103,7 +103,7 @@ export const ContractEventBindingsPane: React.FC<ContractEventBindingsPaneProps>
       publisher_process_id: preset?.publisher_process_id ? String(preset.publisher_process_id) : '',
       subscriber_process_id: preset?.subscriber_process_id ? String(preset.subscriber_process_id) : '',
       entry_service_name: preset?.entry_service_name || '',
-      entry_operation: preset?.entry_operation || 'WALGetResultPeriodicScanA',
+      entry_operation: preset?.entry_operation || '',
       stateful: preset?.stateful ?? true,
       enabled: preset?.enabled ?? true,
       description: preset?.description || '',
@@ -210,7 +210,7 @@ ${affected.join('\n')}` : '当前没有启用注入的相关共享环境。',
                   correlation_field: 'actionId',
                   correlation_offset: 8,
                   payload_schema: 'SCActionResultAvailableMsg',
-                  entry_operation: 'WALGetResultPeriodicScanA',
+                  entry_operation: '',
                   stateful: true,
                   enabled: true,
                 },
@@ -220,7 +220,7 @@ ${affected.join('\n')}` : '当前没有启用注入的相关共享环境。',
                   correlation_field: 'actionId',
                   correlation_offset: 8,
                   payload_schema: 'SCActionResultAvailableMsg',
-                  entry_operation: 'WALGetResultPeriodicScanA',
+                  entry_operation: '',
                   stateful: true,
                   enabled: true,
                 },
@@ -431,6 +431,8 @@ ${affected.join('\n')}` : '当前没有启用注入的相关共享环境。',
               <input
                 type="text"
                 className="code-input"
+                maxLength={512}
+                placeholder="支持逗号分隔多个入口方法，如 WALGetResultPeriodicScanA,WALGetResultZigzagScanA"
                 value={form.entry_operation}
                 onChange={(e) => setForm((f) => ({ ...f, entry_operation: e.target.value }))}
               />

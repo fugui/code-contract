@@ -66,6 +66,7 @@ func TestWALCoverageUsesPublishedFieldAndScopedMocks(t *testing.T) {
 	scoped[20] = append(scoped[20], mock("SCGetActionResultA", 17), mock("SCGetActionResultA", 22))
 	b := models.DefaultContractEventBindingTemplates()[0]
 	b.ID = 7
+	b.EntryOperation = "WALGetResultPeriodicScanA"
 	records := []models.RpcRecord{{ID: 10, Operation: "WALRequestPeriodicScanA"}, {ID: 20, Operation: b.EntryOperation}}
 	var plans []agentproto.EventInjectionPlan
 	for _, id := range []int32{17, 22} {

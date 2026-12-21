@@ -674,6 +674,7 @@ func TestStatefulDraftLifecycleAndCI(t *testing.T) {
 	create(&process)
 	binding := models.DefaultContractEventBindingTemplates()[0]
 	binding.ProductID, binding.VersionID, binding.SubscriberProcessID = product, v.ID, &arch.ID
+	binding.EntryOperation = "WALGetResultPeriodicScanA"
 	create(&binding)
 	snapshots, err := json.Marshal(map[uint64]models.ContractSnapshot{agent.ID: {VersionID: v.ID, Fingerprint: "fp-wal-draft"}})
 	if err != nil {

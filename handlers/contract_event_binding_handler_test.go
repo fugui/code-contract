@@ -85,7 +85,7 @@ func TestContractEventBindingRoutes_AuthValidationAndRBAC(t *testing.T) {
 		"correlation_field":  models.DefaultActionResultCorrelationField,
 		"correlation_offset": 8,
 		"payload_schema":     models.DefaultActionResultSchema,
-		"entry_operation":    models.DefaultActionResultEntryOp,
+		"entry_operation":    "WALGetResultPeriodicScanA",
 		"stateful":           true,
 	})
 	authReq := httptest.NewRequest(http.MethodPost, "/api/contract-event-bindings", bytes.NewReader(validRaw))
@@ -106,6 +106,8 @@ func TestContractEventBindingRoutes_AuthValidationAndRBAC(t *testing.T) {
 		{"topic": models.DefaultTopicMSCParaEvent, "correlation_offset": -1, "payload_schema": models.DefaultActionResultSchema},
 		{"topic": models.DefaultTopicMSCParaEvent, "correlation_offset": 13, "payload_schema": models.DefaultActionResultSchema},
 		{"topic": models.DefaultTopicMSCParaEvent, "correlation_offset": 8, "payload_schema": ""},
+		{"topic": models.DefaultTopicMSCParaEvent, "correlation_offset": 8, "payload_schema": models.DefaultActionResultSchema, "entry_operation": "A|B"},
+		{"topic": models.DefaultTopicMSCParaEvent, "correlation_offset": 8, "payload_schema": models.DefaultActionResultSchema, "entry_operation": "A B"},
 	}
 	for _, body := range invalidPayloads {
 		raw, _ := json.Marshal(body)
@@ -232,5 +234,69 @@ func TestEventBindingCandidatesUseClaimedInstances(t *testing.T) {
 	var row models.ContractEventBinding
 	if err := db.Where("version_id=?", v.ID).First(&row).Error; err != nil || row.ControllerRole != "measure" || row.ControllerServiceName != "SC-Main" || row.DependencyGroup != "ready" || row.PublisherArg != "--role=measure" {
 		t.Fatalf("绑定信息缺失 %+v %v", row, err)
+	}
+
+	// 同范围下重叠入口方法返回 422
+	overlapRaw, _ := json.Marshal(map[string]any{
+		"version_id": v.ID, "topic": "MEASURE", "entry_service_name": "WAL-Main", "entry_operation": "Get,Zigzag",
+		"controller_service_name": "SC-Main", "controller_role": "measure", "dependency_group": "ready",
+		"subscriber_process_id": arch.ID, "publisher_process_id": arch.ID, "publisher_arg": "--role=measure",
+		"correlation_offset": 8, "payload_schema": models.DefaultActionResultSchema,
+	})
+	overlapReq := httptest.NewRequest("POST", "/api/contract-event-bindings", bytes.NewReader(overlapRaw))
+	overlapReq.Header.Set("Authorization", "Bearer "+token)
+	overlapReq.Header.Set("Content-Type", "application/json")
+	overlapW := httptest.NewRecorder()
+	r.ServeHTTP(overlapW, overlapReq)
+	if overlapW.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("重叠入口方法应返回 422，实际 %d %s", overlapW.Code, overlapW.Body.String())
+	}
+
+	// 多值候选查询支持逗号分隔
+	multiRows := query(fmt.Sprintf("entry_operation=Get,UnknownOp&version_id=%d", v.ID), 200)
+	if len(multiRows) != 1 || multiRows[0].ServiceName != "WAL-Main" {
+		t.Fatalf("多值候选查询异常 %+v", multiRows)
+	}
+
+	// 通过 session_id 反查已录批次中的入口方法（含私有会话越权检查）
+	owner, _ := createTestUser(t, db, "sess_owner", "developer")
+	_, otherTok := createTestUser(t, db, "other_dev", "developer")
+	sess := models.RecordingSession{
+		ProductID: pid, SessionNo: "CAND-DISC-1", Name: "反查会话", Scope: models.ScopePrivate, OwnerID: owner.ID, Status: models.SessionStatusCompleted,
+	}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []models.RpcRecord{
+		{ProductID: pid, SessionID: sess.ID, SeqNo: 1, ProcessID: 1, Direction: models.RpcDirIngress, ServiceName: "WAL-Main", Operation: "Get", TraceID: "t1", ReqCapturedAtNs: 1000},
+		{ProductID: pid, SessionID: sess.ID, SeqNo: 2, ProcessID: 1, Direction: models.RpcDirEgress, ServiceName: "SC-Main", Operation: "SCGetActionResultA", TraceID: "t1", ReqCapturedAtNs: 1001},
+	} {
+		if err := db.Create(&rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	forbidReq := httptest.NewRequest("GET", fmt.Sprintf("/api/contract-event-bindings/candidates?session_id=%d&version_id=%d", sess.ID, v.ID), nil)
+	forbidReq.Header.Set("Authorization", "Bearer "+otherTok)
+	forbidW := httptest.NewRecorder()
+	r.ServeHTTP(forbidW, forbidReq)
+	if forbidW.Code != http.StatusForbidden {
+		t.Fatalf("私有会话反查应返回 403，实际 %d %s", forbidW.Code, forbidW.Body.String())
+	}
+	discReq := httptest.NewRequest("GET", fmt.Sprintf("/api/contract-event-bindings/candidates?session_id=%d&version_id=%d", sess.ID, v.ID), nil)
+	discReq.Header.Set("Authorization", "Bearer "+token)
+	discW := httptest.NewRecorder()
+	r.ServeHTTP(discW, discReq)
+	if discW.Code != http.StatusOK {
+		t.Fatalf("session_id 反查返回 %d %s", discW.Code, discW.Body.String())
+	}
+	var discBody struct {
+		Candidates                []models.EventServiceOwner `json:"candidates"`
+		DiscoveredEntryOperations []string                   `json:"discovered_entry_operations"`
+	}
+	if err := json.Unmarshal(discW.Body.Bytes(), &discBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(discBody.DiscoveredEntryOperations) != 1 || discBody.DiscoveredEntryOperations[0] != "Get" || len(discBody.Candidates) != 1 {
+		t.Fatalf("session_id 反查结果异常 %+v", discBody)
 	}
 }

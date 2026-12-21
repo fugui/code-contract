@@ -3,6 +3,7 @@ package callgraph
 import (
 	"encoding/binary"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -300,5 +301,89 @@ func TestExtractCorrelationValuesFromJSON_NestedActionIDs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(rspVals2, []int32{1000028, 1000029}) {
 		t.Fatalf("rspVals2 got %v, want [1000028 1000029]", rspVals2)
+	}
+}
+
+func TestCallgraphEventMatch_MultiOpZigzagAndUnboundWarning(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	now := time.Now().UTC()
+
+	prod := models.PlatformArchElement{Identifier: "PROD_CG_ZZ", NameCn: "ZigzagTest", NameEn: "PROD_CG_ZZ", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatal(err)
+	}
+	ag := models.Agent{ProductID: prod.ID, Name: "ag-zz", Endpoint: "http://127.0.0.1:19802", Scope: models.ScopeShared, Status: "ONLINE"}
+	_ = db.Create(&ag).Error
+	apSC := models.ArchProcess{ProductID: prod.ID, Code: "SC", Name: "SCProcess"}
+	apWAL := models.ArchProcess{ProductID: prod.ID, Code: "WAL", Name: "WALProcess"}
+	_ = db.Create(&apSC).Error
+	_ = db.Create(&apWAL).Error
+	procWAL := models.Process{AgentID: ag.ID, ArchProcessID: apWAL.ID}
+	_ = db.Create(&procWAL).Error
+
+	sess := models.RecordingSession{ProductID: prod.ID, SessionNo: "REC-ZZ-1", Name: "Zigzag录制", Scope: models.ScopeShared, OwnerID: 1, Status: models.SessionStatusCompleted}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatal(err)
+	}
+	binding := models.ContractEventBinding{
+		ProductID: prod.ID, Topic: models.DefaultTopicMSCParaEvent, CorrelationField: "actionId", CorrelationOffset: 8,
+		PayloadSchema: models.DefaultActionResultSchema, PublisherProcessID: &apSC.ID, SubscriberProcessID: &apWAL.ID,
+		EntryOperation: "WALGetResultPeriodicScanA", Stateful: true, Enabled: true,
+	}
+	if err := db.Create(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := now.Add(-2 * time.Second).UnixNano()
+	lat := int64(5000)
+	for _, r := range []*models.RpcRecord{
+		{ID: 1313, CreatedAt: now, ProductID: prod.ID, SessionID: sess.ID, SeqNo: 1, AgentID: ag.ID, ProcessID: procWAL.ID, ConnKey: "c1", Direction: "INGRESS", ExchangeType: "UNARY", ReqCapturedAtNs: t0, LatencyUs: &lat, SNO: 1, ServiceName: "WALService", Operation: "WALRequestZigzagScanA", TraceID: "700", SpanID: "1", PayloadJSON: datatypes.JSON(`{"req":{},"rsp":{"ret":0}}`)},
+		{ID: 1314, CreatedAt: now, ProductID: prod.ID, SessionID: sess.ID, SeqNo: 2, AgentID: ag.ID, ProcessID: procWAL.ID, ConnKey: "c1", Direction: "EGRESS", ExchangeType: "UNARY", ReqCapturedAtNs: t0 + int64(time.Millisecond), LatencyUs: &lat, SNO: 2, ServiceName: "SCService", Operation: "SCQueueActionA", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}, TraceID: "700", SpanID: "2", FatherSpanID: "1", PayloadJSON: datatypes.JSON(`{"req":{},"rsp":{"actionids":[2000101]}}`)},
+		{ID: 1371, CreatedAt: now, ProductID: prod.ID, SessionID: sess.ID, SeqNo: 3, AgentID: ag.ID, ProcessID: procWAL.ID, ConnKey: "c2", Direction: "INGRESS", ExchangeType: "UNARY", ReqCapturedAtNs: t0 + int64(200*time.Millisecond), LatencyUs: &lat, SNO: 3, ServiceName: "WALService", Operation: "WALGetResultZigzagScanA", TraceID: "701", SpanID: "10", PayloadJSON: datatypes.JSON(`{"req":{},"rsp":{"ret":0}}`)},
+		{ID: 1372, CreatedAt: now, ProductID: prod.ID, SessionID: sess.ID, SeqNo: 4, AgentID: ag.ID, ProcessID: procWAL.ID, ConnKey: "c2", Direction: "EGRESS", ExchangeType: "UNARY", ReqCapturedAtNs: t0 + int64(201*time.Millisecond), LatencyUs: &lat, SNO: 4, ServiceName: "SCService", Operation: "SCGetActionResultA", RawReqPacket: []byte{1}, RawRspPacket: []byte{2}, TraceID: "701", SpanID: "11", FatherSpanID: "10", PayloadJSON: datatypes.JSON(`{"req":{"actionId":2000101},"rsp":{"ret":0}}`)},
+	} {
+		if err := db.Create(r).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw16 := make([]byte, 16)
+	binary.LittleEndian.PutUint32(raw16[8:12], uint32(2000101))
+	ev := models.ContractEventRecord{
+		ID: 991, OccurredAt: time.Unix(0, t0+int64(100*time.Millisecond)).UTC(), ProductID: prod.ID, SessionID: sess.ID,
+		Topic: models.DefaultTopicMSCParaEvent, Side: models.EventSidePub, PayloadBytes: raw16, PayloadSHA256: "sha-zz-991",
+		PayloadJSON: datatypes.JSON(`{"errorCode":0,"actionId":2000101,"isCancelled":0}`), TraceID: "700",
+		Correlation: datatypes.JSON(`{"actionId":2000101}`), PID: 12000, ProcessName: "sc_proc", BindingID: &binding.ID,
+	}
+	if err := db.Create(&ev).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 仅绑定 Periodic 时，Zigzag 必须产出明确警告而非静默
+	plans, _, warns, err := SuggestEventInjectionPlans(db, prod.ID, sess.ID, []uint64{1313, 1371})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plans) != 0 || len(warns) == 0 || !strings.Contains(warns[0], "WALGetResultZigzagScanA") {
+		t.Fatalf("仅绑 Periodic 时 Zigzag 应产出 P1 警告: plans=%v warns=%v", plans, warns)
+	}
+
+	// 2. 扩为多值后，Zigzag 必须产出事件注入计划且零警告
+	if err := db.Model(&binding).Update("entry_operation", "WALGetResultPeriodicScanA,WALGetResultZigzagScanA").Error; err != nil {
+		t.Fatal(err)
+	}
+	plans2, _, warns2, err := SuggestEventInjectionPlans(db, prod.ID, sess.ID, []uint64{1313, 1371})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plans2) != 1 || plans2[0].PreconditionItemID != 1313 || plans2[0].TargetRecordID != 1371 || len(warns2) != 0 {
+		t.Fatalf("多值绑定后 Zigzag 应产出 1 条计划且零警告: plans=%+v warns=%v", plans2, warns2)
+	}
+	closure, err := BuildReplayClosurePreview(db, sess.ID, 1371)
+	if err != nil || len(closure.EventInjectionPlans) != 1 || len(closure.StatefulTopics) != 1 {
+		t.Fatalf("多值绑定后闭包预览异常: closure=%+v err=%v", closure, err)
+	}
+	discovered, err := DiscoverSessionActionResultEntryOps(db, prod.ID, sess.ID, procWAL.ID)
+	if err != nil || len(discovered) != 1 || discovered[0].Operation != "WALGetResultZigzagScanA" {
+		t.Fatalf("DiscoverSessionActionResultEntryOps 异常: %+v err=%v", discovered, err)
 	}
 }

@@ -3,11 +3,13 @@ package diff
 import (
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/crosrpc"
 	"testing"
 )
 
 func TestStatefulCoverage(t *testing.T) {
 	b := models.DefaultContractEventBindingTemplates()[0]
+	b.EntryOperation = "WALGetResultPeriodicScanA"
 	r := models.RpcRecord{ID: 8, Operation: b.EntryOperation}
 	p := agentproto.EventInjectionPlan{Topic: b.Topic, TargetRecordID: 8, PreconditionItemID: 4, PayloadSnapshot: buildTestEventPayload16(17)}
 	q := p
@@ -53,6 +55,7 @@ func TestGoldenRepeatedBatches(t *testing.T) {
 
 func TestStatefulExceptionOnlyCoversNamedMissingItems(t *testing.T) {
 	b := models.DefaultContractEventBindingTemplates()[0]
+	b.EntryOperation = "WALGetResultPeriodicScanA"
 	records := []models.RpcRecord{{ID: 8, Operation: b.EntryOperation}, {ID: 9, Operation: b.EntryOperation}}
 	for _, ids := range [][]uint64{nil, {0}, {8, 8}} {
 		if (StatefulException{Allow: true, Reason: "超时", ItemIDs: ids}).Validate(true, false) == nil {
@@ -69,4 +72,62 @@ func TestStatefulExceptionOnlyCoversNamedMissingItems(t *testing.T) {
 			t.Fatalf("范围越界 %v", ids)
 		}
 	}
+}
+
+func TestCheckReplayCoverage_UnboundActionResultConsumer(t *testing.T) {
+	b := models.DefaultContractEventBindingTemplates()[0]
+	b.ID = 1
+	b.EntryOperation = "WALGetResultPeriodicScanA"
+	b.SubscriberProcessID = models.Uint64Ptr(1)
+	bindings := []models.ContractEventBinding{b}
+
+	scGetReq, scGetRsp := buildMockPairForCoverageTest(t, "SCService", "SCGetActionResultA")
+	zigzagRec := models.RpcRecord{ID: 1371, ServiceName: "WALService", Operation: "WALGetResultZigzagScanA"}
+	plainRec := models.RpcRecord{ID: 1372, ServiceName: "WALService", Operation: "WALPingA"}
+
+	mocks := map[uint64][]agentproto.MockRuleDownstream{
+		1371: {{ReqPacket: scGetReq, RspPackets: [][]byte{scGetRsp}}},
+	}
+
+	// 1. 含 SCGetActionResultA Mock 且未命中任何绑定（但存在启用有状态 SCActionResultAvailableMsg 绑定）-> 422
+	if _, err := CheckReplayCoverage(nil, 1, 1, []models.RpcRecord{zigzagRec}, bindings, nil, mocks, nil); err == nil {
+		t.Fatal("未绑定的 SCGetActionResultA 消费入口必须返回 422")
+	} else {
+		evErr, ok := err.(*EventInjectionValidationError)
+		if !ok || evErr.HTTPStatus != 422 || evErr.Code != ErrCodeStatefulOpRequiresEventChain {
+			t.Fatalf("预期 422 %s，实际 %v", ErrCodeStatefulOpRequiresEventChain, err)
+		}
+	}
+
+	// 2. 显式 blindIDs 可跳过
+	skipped, err := CheckReplayCoverage(nil, 1, 1, []models.RpcRecord{zigzagRec}, bindings, nil, mocks, []uint64{1371})
+	if err != nil || !skipped[1371] {
+		t.Fatalf("显式例外应放行: skipped=%v err=%v", skipped, err)
+	}
+
+	// 3. 纯 RPC 入口（无 SCGetActionResultA Mock）不误报
+	if _, err := CheckReplayCoverage(nil, 1, 1, []models.RpcRecord{plainRec}, bindings, nil, mocks, nil); err != nil {
+		t.Fatalf("纯 RPC 入口不应误报: %v", err)
+	}
+
+	// 4. 无适用的启用有状态 SCActionResultAvailableMsg 绑定时不误报
+	disabled := b
+	disabled.Enabled = false
+	if _, err := CheckReplayCoverage(nil, 1, 1, []models.RpcRecord{zigzagRec}, []models.ContractEventBinding{disabled}, nil, mocks, nil); err != nil {
+		t.Fatalf("无启用有状态绑定时不应误报: %v", err)
+	}
+	otherArch := b
+	otherArch.SubscriberProcessID = models.Uint64Ptr(999)
+	if _, err := CheckReplayCoverage(nil, 1, 1, []models.RpcRecord{zigzagRec}, []models.ContractEventBinding{otherArch}, nil, mocks, nil); err != nil {
+		t.Fatalf("其他订阅进程的绑定不应误报: %v", err)
+	}
+}
+
+func buildMockPairForCoverageTest(t *testing.T, svc, op string) ([]byte, []byte) {
+	t.Helper()
+	req, rsp, err := crosrpc.BuildSynthesizedMockPairFrames(svc, op, []byte{8, 1}, []byte{8, 0}, 0)
+	if err != nil {
+		t.Fatalf("BuildSynthesizedMockPairFrames failed: %v", err)
+	}
+	return req, rsp
 }

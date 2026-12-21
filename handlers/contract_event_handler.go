@@ -203,11 +203,6 @@ func findRelatedRpcsForEvent(c *gin.Context, rec *models.ContractEventRecord, bi
 	}
 	_ = rq.Order("req_captured_at_ns ASC, seq_no ASC, id ASC").Limit(200).Find(&candidates).Error
 
-	entryOp := ""
-	if binding != nil {
-		entryOp = strings.TrimSpace(binding.EntryOperation)
-	}
-
 	out := make([]recorder.RelatedEventRpcDTO, 0)
 	seen := make(map[uint64]bool)
 	for _, r := range candidates {
@@ -227,7 +222,7 @@ func findRelatedRpcsForEvent(c *gin.Context, rec *models.ContractEventRecord, bi
 				}
 			}
 		}
-		if relation == "" && entryOp != "" && strings.EqualFold(r.Operation, entryOp) {
+		if relation == "" && binding != nil && binding.MatchesOperation(r.Operation) {
 			relation = "ENTRY_OPERATION"
 		}
 		if relation == "" || seen[r.ID] {

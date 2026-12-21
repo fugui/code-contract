@@ -376,6 +376,18 @@ END $$;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_mod_svc_contract_mod ON contract_module_services (contract_id, module_element_id) WHERE contract_id IS NOT NULL;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_dep_consumer_contract ON contract_module_dependencies (consumer_element_id, contract_id) WHERE contract_id IS NOT NULL;`,
 		`DROP INDEX IF EXISTS uk_contract_eb_ver_topic_op;`,
+		`DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'contract_event_bindings'
+          AND column_name = 'entry_operation'
+          AND character_maximum_length IS NOT NULL
+          AND character_maximum_length < 512
+    ) THEN
+        ALTER TABLE contract_event_bindings ALTER COLUMN entry_operation TYPE varchar(512);
+    END IF;
+END $$;`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_event_scope ON contract_event_bindings (product_id, version_id, topic, entry_service_name, entry_operation, COALESCE(publisher_process_id,0), COALESCE(subscriber_process_id,0));`,
 		`CREATE INDEX IF NOT EXISTS idx_contract_pdoc_schema_kind ON contract_proto_doc_symbols (schema_id, symbol_kind);`,
 		`DROP INDEX IF EXISTS idx_contract_pdoc_fts;`,

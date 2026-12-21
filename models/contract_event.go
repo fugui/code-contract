@@ -21,7 +21,7 @@ const (
 	DefaultActionResultPayloadLen        = 16
 	DefaultActionResultCorrelationField  = "actionId"
 	DefaultActionResultCorrelationOffset = 8
-	DefaultActionResultEntryOp           = "WALGetResultPeriodicScanA"
+	MaxEntryOperationLen                 = 512
 )
 
 // ContractEventRecord 契约事件按日物理分区记录表 (contract_event_records, ADR-42 D3)
@@ -85,7 +85,7 @@ type ContractEventBinding struct {
 	PublisherProcessID    *uint64   `gorm:"index:idx_contract_eb_pub_proc" json:"publisher_process_id,omitempty"`
 	SubscriberProcessID   *uint64   `gorm:"index:idx_contract_eb_sub_proc" json:"subscriber_process_id,omitempty"`
 	EntryServiceName      string    `gorm:"size:128;not null;default:''" json:"entry_service_name"`
-	EntryOperation        string    `gorm:"size:128;not null;default:''" json:"entry_operation"`
+	EntryOperation        string    `gorm:"size:512;not null;default:''" json:"entry_operation"`
 	Stateful              bool      `gorm:"not null" json:"stateful"`
 	Enabled               bool      `gorm:"not null" json:"enabled"`
 	Description           string    `gorm:"type:text" json:"description"`
@@ -105,20 +105,20 @@ func DefaultContractEventBindingTemplates() []ContractEventBinding {
 			CorrelationField:  DefaultActionResultCorrelationField,
 			CorrelationOffset: DefaultActionResultCorrelationOffset,
 			PayloadSchema:     DefaultActionResultSchema,
-			EntryOperation:    DefaultActionResultEntryOp,
+			EntryOperation:    "",
 			Stateful:          true,
 			Enabled:           true,
-			Description:       "测量端 SC 异步动作结果契约事件 (MSC_PARA_EVENT -> WALGetResultPeriodicScanA)",
+			Description:       "测量端 SC 异步动作结果契约事件 (MSC_PARA_EVENT)",
 		},
 		{
 			Topic:             DefaultTopicESCParaEvent,
 			CorrelationField:  DefaultActionResultCorrelationField,
 			CorrelationOffset: DefaultActionResultCorrelationOffset,
 			PayloadSchema:     DefaultActionResultSchema,
-			EntryOperation:    DefaultActionResultEntryOp,
+			EntryOperation:    "",
 			Stateful:          true,
 			Enabled:           true,
-			Description:       "曝光端 SC 异步动作结果契约事件 (ESC_PARA_EVENT -> WALGetResultPeriodicScanA)",
+			Description:       "曝光端 SC 异步动作结果契约事件 (ESC_PARA_EVENT)",
 		},
 	}
 }

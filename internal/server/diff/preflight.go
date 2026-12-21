@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"code-contract/internal/server/callgraph"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
@@ -170,6 +171,21 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 			}
 		}
 	}
+	if effVerID == 0 && sourceProcessID > 0 {
+		var srcProc models.Process
+		if err := s.db.WithContext(ctx).Preload("Agent").Where("id = ?", sourceProcessID).First(&srcProc).Error; err == nil {
+			if snap, sErr := session.AgentContract(srcProc.AgentID); sErr == nil && snap.VersionID > 0 {
+				effVerID = snap.VersionID
+			} else {
+				effVerID = s.resolveEffectiveEventVersionID(effProdID, 0, &srcProc)
+			}
+		}
+	}
+	if effVerID == 0 {
+		if defVer, vErr := models.ResolveProductVersion(s.db.WithContext(ctx), effProdID, 0, false); vErr == nil {
+			effVerID = defVer.ID
+		}
+	}
 	bindings, bErr := models.EffectiveEventBindings(s.db.WithContext(ctx), effProdID, effVerID)
 	if bErr != nil {
 		return nil, bErr
@@ -179,10 +195,42 @@ func (s *ReplayScheduler) PreflightSessionReplay(
 		if !b.Enabled || !b.Stateful {
 			continue
 		}
-		label := fmt.Sprintf("%s (%s)", b.EntryOperation, b.Topic)
+		entryOpLabel := b.EntryOperation
+		if entryOpLabel == "" {
+			entryOpLabel = "(未配置入口)"
+		}
+		label := fmt.Sprintf("%s (%s)", entryOpLabel, b.Topic)
 		if !seenStateful[label] {
 			seenStateful[label] = true
 			resp.StatefulBindings = append(resp.StatefulBindings, label)
+		}
+	}
+	archProcID := s.resolvePreflightArchProcessID(ctx, &session, sourceProcessID, targetProcessID)
+	if hasApplicableActionResultBinding(bindings, archProcID) {
+		discovered, dErr := callgraph.DiscoverSessionActionResultEntryOps(s.db.WithContext(ctx), effProdID, session.ID, sourceProcessID)
+		if dErr == nil {
+			for _, item := range discovered {
+				matched := false
+				for _, b := range bindings {
+					if b.Enabled && b.Stateful && b.MatchesEntry(item.Record, archProcID) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					resp.HasHighRisk = true
+					resp.Warnings = append(resp.Warnings, ReplayPreflightWarning{
+						Code:        "UNBOUND_STATEFUL_ENTRY_OPERATION",
+						Severity:    "HIGH",
+						ServiceName: item.ServiceName,
+						Operation:   item.Operation,
+						Message: fmt.Sprintf(
+							"本批次入口 %s.%s 包含 SCGetActionResultA 异步结果查询，但未命中任何启用的事件绑定，重放时将缺少事件注入计划并超时；请先在契约事件绑定中将该入口方法加入 entry_operation。",
+							item.ServiceName, item.Operation,
+						),
+					})
+				}
+			}
 		}
 	}
 	if len(resp.StatefulBindings) > 0 && resp.EventChannelReady != nil && !*resp.EventChannelReady {

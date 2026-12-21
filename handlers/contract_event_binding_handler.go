@@ -2,13 +2,16 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
+	"code-contract/internal/server/callgraph"
 	"code-contract/models"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -71,7 +74,49 @@ func ValidateContractEventBindingInput(req *ContractEventBindingUpsertReq) error
 		return errors.New("SCActionResultAvailableMsg 固定 16B，4B 小端 int32 correlation_offset 必须 <= 12")
 	}
 	req.EntryServiceName = strings.TrimSpace(req.EntryServiceName)
-	req.EntryOperation = strings.TrimSpace(req.EntryOperation)
+	normalizedOps, _, err := models.NormalizeEntryOperations(req.EntryOperation)
+	if err != nil {
+		return err
+	}
+	req.EntryOperation = normalizedOps
+	return nil
+}
+
+// checkOverlappingEventBinding 校验同一生效范围与 Topic 下是否存在重复或入口方法重叠的绑定。
+func checkOverlappingEventBinding(db *gorm.DB, productID, versionID uint, excludeID uint64, req *ContractEventBindingUpsertReq) error {
+	if db == nil || req == nil {
+		return nil
+	}
+	var pubID, subID uint64
+	if req.PublisherProcessID != nil {
+		pubID = *req.PublisherProcessID
+	}
+	if req.SubscriberProcessID != nil {
+		subID = *req.SubscriberProcessID
+	}
+	q := db.Where(
+		"product_id = ? AND version_id = ? AND topic = ? AND entry_service_name = ? AND COALESCE(publisher_process_id, 0) = ? AND COALESCE(subscriber_process_id, 0) = ?",
+		productID, versionID, req.Topic, req.EntryServiceName, pubID, subID,
+	)
+	if excludeID > 0 {
+		q = q.Where("id <> ?", excludeID)
+	}
+	var peers []models.ContractEventBinding
+	if err := q.Find(&peers).Error; err != nil {
+		return err
+	}
+	newOps := models.ParseEntryOperations(req.EntryOperation)
+	for _, peer := range peers {
+		peerOps := peer.EntryOperations()
+		if len(newOps) == 0 && len(peerOps) == 0 {
+			return errors.New("同一生效范围与 Topic 下已存在未指定入口方法的重复绑定")
+		}
+		for _, op := range newOps {
+			if slices.Contains(peerOps, op) {
+				return fmt.Errorf("同一生效范围与 Topic 下已存在重叠的入口方法: %s", op)
+			}
+		}
+	}
 	return nil
 }
 
@@ -219,6 +264,10 @@ func CreateContractEventBinding(c *gin.Context) {
 		return
 	}
 
+	if err := checkOverlappingEventBinding(models.DB.WithContext(c.Request.Context()), productID, binding.VersionID, 0, &req); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
 	impact, impactErr := bindingImpact(models.DB.WithContext(c.Request.Context()), productID, binding.VersionID, binding.SubscriberProcessID)
 	if impactErr != nil {
 		eventReject(c, impactErr)
@@ -306,6 +355,10 @@ func UpdateContractEventBinding(c *gin.Context) {
 	}
 	existing.UpdatedAt = time.Now()
 
+	if err := checkOverlappingEventBinding(models.DB.WithContext(c.Request.Context()), productID, existing.VersionID, existing.ID, &req); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
 	impact, impactErr := bindingImpact(models.DB.WithContext(c.Request.Context()), productID, existing.VersionID, existing.SubscriberProcessID)
 	if impactErr != nil {
 		eventReject(c, impactErr)
@@ -365,8 +418,63 @@ func GetContractEventBindingCandidates(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "数据库未就绪"})
 		return
 	}
-	op := strings.TrimSpace(c.Query("entry_operation"))
-	if op == "" || len(op) > 128 {
+	normalizedOp, ops, opErr := models.NormalizeEntryOperations(c.Query("entry_operation"))
+	if opErr != nil {
+		c.JSON(400, gin.H{"error": opErr.Error()})
+		return
+	}
+
+	discoveredOps := []string{}
+	if sessRaw := strings.TrimSpace(c.Query("session_id")); sessRaw != "" {
+		sessID, err := strconv.ParseUint(sessRaw, 10, 64)
+		if err != nil || sessID == 0 {
+			c.JSON(400, gin.H{"error": "无效的录制批次 ID"})
+			return
+		}
+		session, ok := loadAuthorizedRecordingSession(c, sessID)
+		if !ok {
+			return
+		}
+		entries, err := callgraph.DiscoverSessionActionResultEntryOps(models.DB.WithContext(c.Request.Context()), session.ProductID, session.ID, 0)
+		if err != nil {
+			c.JSON(500, gin.H{"error": "分析录制批次入口方法失败"})
+			return
+		}
+		seen := map[string]bool{}
+		for _, entry := range entries {
+			if entry.Operation != "" && !seen[entry.Operation] {
+				seen[entry.Operation] = true
+				discoveredOps = append(discoveredOps, entry.Operation)
+			}
+		}
+		if len(ops) == 0 && len(discoveredOps) > 0 {
+			normalizedOp = strings.Join(discoveredOps, ",")
+			ops = discoveredOps
+		}
+	}
+
+	if len(ops) == 0 {
+		if strings.TrimSpace(c.Query("session_id")) != "" {
+			product := GetProductID(c)
+			db := models.DB.WithContext(c.Request.Context())
+			vid, err := requestVersion(c)
+			if err != nil {
+				versionError(c, err)
+				return
+			}
+			version, err := models.ResolveProductVersion(db, product, vid, false)
+			if err != nil {
+				versionError(c, err)
+				return
+			}
+			c.JSON(200, gin.H{
+				"version_id":                  version.ID,
+				"candidates":                  []models.EventServiceOwner{},
+				"discovered_entry_operations": discoveredOps,
+				"needs_manual_confirm":        true,
+			})
+			return
+		}
 		c.JSON(400, gin.H{"error": "请填写有效入口操作"})
 		return
 	}
@@ -382,10 +490,15 @@ func GetContractEventBindingCandidates(c *gin.Context) {
 		versionError(c, err)
 		return
 	}
-	candidates, err := models.EventBindingCandidates(db, product, version.ID, op)
+	candidates, err := models.EventBindingCandidates(db, product, version.ID, normalizedOp)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "查询订阅方候选失败"})
 		return
 	}
-	c.JSON(200, gin.H{"version_id": version.ID, "candidates": candidates, "needs_manual_confirm": len(candidates) != 1 || candidates[0].ProvideMode == "MULTI_IMPL"})
+	c.JSON(200, gin.H{
+		"version_id":                  version.ID,
+		"candidates":                  candidates,
+		"discovered_entry_operations": discoveredOps,
+		"needs_manual_confirm":        len(candidates) != 1 || candidates[0].ProvideMode == "MULTI_IMPL",
+	})
 }

@@ -4,17 +4,96 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"gorm.io/gorm"
 )
 
-type bindingKey struct {
-	topic, service, operation string
-	publisher, subscriber     uint64
+const maxSingleEntryOpLen = 128
+
+// ParseEntryOperations 按逗号拆分入口操作列表，trim、忽略空项并保序去重。
+func ParseEntryOperations(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		op := strings.TrimSpace(part)
+		if op == "" || seen[op] {
+			continue
+		}
+		seen[op] = true
+		out = append(out, op)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
-func (b ContractEventBinding) key() bindingKey {
-	k := bindingKey{topic: b.Topic, service: b.EntryServiceName, operation: b.EntryOperation}
+// NormalizeEntryOperations 校验并规范化逗号分隔的入口操作列表（仅支持逗号分隔、大小写精确匹配）。
+func NormalizeEntryOperations(raw string) (string, []string, error) {
+	if strings.ContainsAny(raw, "\x00\r\n") {
+		return "", nil, fmt.Errorf("入口方法不能包含控制字符")
+	}
+	parts := strings.Split(raw, ",")
+	ops := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		op := strings.TrimSpace(part)
+		if op == "" {
+			continue
+		}
+		if strings.ContainsAny(op, " \t") || strings.ContainsAny(op, "|/") {
+			return "", nil, fmt.Errorf("入口方法 %q 格式无效，多个方法请使用英文逗号分隔且勿包含空白或 | /", op)
+		}
+		if len(op) > maxSingleEntryOpLen {
+			return "", nil, fmt.Errorf("单个入口方法 %q 长度超过 %d 字节", op, maxSingleEntryOpLen)
+		}
+		if seen[op] {
+			continue
+		}
+		seen[op] = true
+		ops = append(ops, op)
+	}
+	normalized := strings.Join(ops, ",")
+	if len(normalized) > MaxEntryOperationLen {
+		return "", nil, fmt.Errorf("入口方法列表总长度超过 %d 字节", MaxEntryOperationLen)
+	}
+	if len(ops) == 0 {
+		return "", nil, nil
+	}
+	return normalized, ops, nil
+}
+
+// EntryOperations 返回绑定配置的入口操作切片。
+func (b ContractEventBinding) EntryOperations() []string {
+	return ParseEntryOperations(b.EntryOperation)
+}
+
+// MatchesOperation 判断目标方法名是否精确命中绑定的任一入口操作。
+func (b ContractEventBinding) MatchesOperation(op string) bool {
+	op = strings.TrimSpace(op)
+	if op == "" {
+		return false
+	}
+	return slices.Contains(b.EntryOperations(), op)
+}
+
+type bindingScopeKey struct {
+	topic, service        string
+	publisher, subscriber uint64
+}
+
+type bindingOpKey struct {
+	scope bindingScopeKey
+	op    string
+}
+
+func (b ContractEventBinding) scopeKey() bindingScopeKey {
+	k := bindingScopeKey{topic: b.Topic, service: b.EntryServiceName}
 	if b.PublisherProcessID != nil {
 		k.publisher = *b.PublisherProcessID
 	}
@@ -24,7 +103,7 @@ func (b ContractEventBinding) key() bindingKey {
 	return k
 }
 
-// EffectiveEventBindings 精确版本先占位，显式禁用也必须遮蔽同范围全局项。
+// EffectiveEventBindings 精确版本按单个入口操作维度先占位，显式禁用也必须遮蔽同范围全局同名入口。
 func EffectiveEventBindings(db *gorm.DB, productID, versionID uint) ([]ContractEventBinding, error) {
 	if db == nil {
 		return nil, fmt.Errorf("事件绑定存储未就绪")
@@ -34,15 +113,33 @@ func EffectiveEventBindings(db *gorm.DB, productID, versionID uint) ([]ContractE
 	if err != nil {
 		return nil, fmt.Errorf("查询事件绑定失败: %w", err)
 	}
-	seen := map[bindingKey]bool{}
+	seenOp := map[bindingOpKey]bool{}
 	out := make([]ContractEventBinding, 0, len(rows))
 	for _, b := range rows {
-		k := b.key()
-		if seen[k] {
+		scope := b.scopeKey()
+		ops := b.EntryOperations()
+		if len(ops) == 0 {
+			k := bindingOpKey{scope: scope, op: ""}
+			if seenOp[k] {
+				continue
+			}
+			seenOp[k] = true
+			if b.Enabled {
+				out = append(out, b)
+			}
 			continue
 		}
-		seen[k] = true
-		if b.Enabled {
+		kept := make([]string, 0, len(ops))
+		for _, op := range ops {
+			k := bindingOpKey{scope: scope, op: op}
+			if seenOp[k] {
+				continue
+			}
+			seenOp[k] = true
+			kept = append(kept, op)
+		}
+		if b.Enabled && len(kept) > 0 {
+			b.EntryOperation = strings.Join(kept, ",")
 			out = append(out, b)
 		}
 	}
@@ -50,7 +147,7 @@ func EffectiveEventBindings(db *gorm.DB, productID, versionID uint) ([]ContractE
 }
 
 func (b ContractEventBinding) MatchesEntry(r RpcRecord, archID uint64) bool {
-	return b.Enabled && b.EntryOperation != "" && b.EntryOperation == r.Operation &&
+	return b.Enabled && b.MatchesOperation(r.Operation) &&
 		(b.EntryServiceName == "" || b.EntryServiceName == r.ServiceName || slices.Contains(b.entryInstances, r.ServiceName)) &&
 		(b.SubscriberProcessID == nil || *b.SubscriberProcessID == archID)
 }
@@ -92,9 +189,15 @@ func resolveEventEntries(db *gorm.DB, product, version uint, bindings []Contract
 		return err
 	}
 	var missing []string
+	seenMissing := map[string]bool{}
 	for _, b := range bindings {
-		if b.EntryServiceName == "" && b.SubscriberProcessID == nil && b.EntryOperation != "" {
-			missing = append(missing, b.EntryOperation)
+		if b.EntryServiceName == "" && b.SubscriberProcessID == nil {
+			for _, op := range b.EntryOperations() {
+				if !seenMissing[op] {
+					seenMissing[op] = true
+					missing = append(missing, op)
+				}
+			}
 		}
 	}
 	var ops []ProtoOperation
@@ -111,7 +214,7 @@ func resolveEventEntries(db *gorm.DB, product, version uint, bindings []Contract
 				continue
 			}
 			for _, op := range ops {
-				if op.Operation != b.EntryOperation {
+				if !b.MatchesOperation(op.Operation) {
 					continue
 				}
 				if svc != "" && svc != op.ServiceName {
@@ -218,8 +321,12 @@ func eventServiceOwners(db *gorm.DB, product uint) ([]EventServiceOwner, error) 
 }
 
 func EventBindingCandidates(db *gorm.DB, product, version uint, operation string) ([]EventServiceOwner, error) {
+	ops := ParseEntryOperations(operation)
+	if len(ops) == 0 {
+		return []EventServiceOwner{}, nil
+	}
 	var services []string
-	if err := db.Model(&ProtoOperation{}).Where("product_id=? AND version_id=? AND is_active AND operation=?", product, version, operation).Distinct().Pluck("service_name", &services).Error; err != nil {
+	if err := db.Model(&ProtoOperation{}).Where("product_id=? AND version_id=? AND is_active AND operation IN ?", product, version, ops).Distinct().Pluck("service_name", &services).Error; err != nil {
 		return nil, err
 	}
 	owners, err := eventServiceOwners(db, product)

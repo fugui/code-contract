@@ -45,7 +45,7 @@ func TestBuildContractEventAnatomy_16BSegmentsAndHexHighlight(t *testing.T) {
 		PayloadSchema:       models.DefaultActionResultSchema,
 		PublisherProcessID:  &pubID,
 		SubscriberProcessID: &subID,
-		EntryOperation:      models.DefaultActionResultEntryOp,
+		EntryOperation:      "WALGetResultPeriodicScanA",
 		Stateful:            true,
 	}
 	related := []RelatedEventRpcDTO{

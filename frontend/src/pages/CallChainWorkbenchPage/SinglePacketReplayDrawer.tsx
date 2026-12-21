@@ -205,8 +205,11 @@ export const SinglePacketReplayContent: React.FC<SinglePacketReplayContentProps>
     return (
       effectiveEventBindings.find((b) => {
         if (!b.enabled || !b.stateful) return false;
-        const entryOp = String(b.entry_operation || '').trim();
-        if (!entryOp || entryOp !== op) return false;
+        const entryOps = String(b.entry_operation || '')
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+        if (entryOps.length === 0 || !entryOps.includes(op)) return false;
         const entrySvc = String(b.entry_service_name || '').trim();
         if (entrySvc && svc && entrySvc !== svc) return false;
         return true;
