@@ -88,6 +88,10 @@ func TestEventPartitionDDL_Invariants_GINOnlyOnJSONB(t *testing.T) {
 		"PRIMARY KEY (id, occurred_at)",
 		"PARTITION BY RANGE (occurred_at)",
 		"CHECK (side IN ('PUB','DELIVER'))",
+		"ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS uid INTEGER NOT NULL DEFAULT 0;",
+		"ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS publisher_arch_process_id BIGINT NOT NULL DEFAULT 0;",
+		"ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS binding_ids JSONB NOT NULL DEFAULT '[]';",
+		"ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS process_id BIGINT NOT NULL DEFAULT 0;",
 		"USING GIN (correlation jsonb_path_ops)",
 		"USING GIN (payload_json jsonb_path_ops)",
 		"(session_id, topic, occurred_at)",
@@ -122,6 +126,20 @@ func TestEventPartitionManager_DBLifecycle(t *testing.T) {
 
 	if err := pm.EnsureParentTable(db); err != nil {
 		t.Fatalf("EnsureParentTable failed: %v", err)
+	}
+
+	// 模拟存量环境缺列，验证 EnsureParentTable 幂等补齐 binding_ids 与 process_id
+	if err := db.Exec(`ALTER TABLE contract_event_records DROP COLUMN binding_ids, DROP COLUMN process_id`).Error; err != nil {
+		t.Fatalf("drop legacy columns failed: %v", err)
+	}
+	if err := pm.EnsureParentTable(db); err != nil {
+		t.Fatalf("EnsureParentTable backfill failed: %v", err)
+	}
+	if !db.Migrator().HasColumn(&ContractEventRecord{}, "binding_ids") {
+		t.Fatalf("expected binding_ids column to be backfilled by EnsureParentTable")
+	}
+	if !db.Migrator().HasColumn(&ContractEventRecord{}, "process_id") {
+		t.Fatalf("expected process_id column to be backfilled by EnsureParentTable")
 	}
 
 	today := time.Now().UTC()

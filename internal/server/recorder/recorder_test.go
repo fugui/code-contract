@@ -1058,6 +1058,93 @@ func TestOrchestrator_StopSessionDrainsTrailingFramesOverWebSocketBeforeClosing(
 	}
 }
 
+func TestOrchestrator_StopSessionPopulatesCapturedEventCount(t *testing.T) {
+	db := setupIsolatedRecorderDB(t)
+	ctx := context.Background()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/agent/v1/monitors/") && strings.HasSuffix(r.URL.Path, "/stop") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	agt := models.Agent{
+		Name:      "test-agent-event-count",
+		Endpoint:  srv.URL,
+		Scope:     models.ScopeShared,
+		Status:    models.AgentStatusOnline,
+		CreatedBy: 1,
+	}
+	if err := db.Create(&agt).Error; err != nil {
+		t.Fatalf("创建 Agent 失败: %v", err)
+	}
+
+	session := models.RecordingSession{
+		SessionNo:        "REC_TEST_EVENT_CNT_01",
+		Name:             "停录事件计数回填测试",
+		Scope:            models.ScopeShared,
+		OwnerID:          1,
+		Status:           models.SessionStatusRecording,
+		TargetProcessIDs: datatypes.JSON([]byte("[1]")),
+		LeasedAgentIDs:   datatypes.JSON([]byte(fmt.Sprintf("[%d]", agt.ID))),
+		MaxFrames:        1000,
+		CreatedBy:        1,
+	}
+	if err := db.Create(&session).Error; err != nil {
+		t.Fatalf("创建录制会话失败: %v", err)
+	}
+	if err := hub.AcquireAgentLeases(ctx, db, []uint64{agt.ID}, models.AgentLeaseRecording, session.ID, 1, time.Hour); err != nil {
+		t.Fatalf("锁定 Agent 租约失败: %v", err)
+	}
+
+	now := time.Now().UTC()
+	events := []models.ContractEventRecord{
+		{
+			OccurredAt:    now,
+			SessionID:     session.ID,
+			Topic:         models.DefaultTopicMSCParaEvent,
+			Side:          models.EventSidePub,
+			PayloadBytes:  make([]byte, models.DefaultActionResultPayloadLen),
+			PayloadSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			TraceID:       "trace-evt-1",
+		},
+		{
+			OccurredAt:    now,
+			SessionID:     session.ID,
+			Topic:         models.DefaultTopicESCParaEvent,
+			Side:          models.EventSidePub,
+			PayloadBytes:  make([]byte, models.DefaultActionResultPayloadLen),
+			PayloadSHA256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			TraceID:       "trace-evt-2",
+		},
+		{
+			OccurredAt:    now,
+			SessionID:     session.ID + 9999,
+			Topic:         models.DefaultTopicMSCParaEvent,
+			Side:          models.EventSidePub,
+			PayloadBytes:  make([]byte, models.DefaultActionResultPayloadLen),
+			PayloadSHA256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+			TraceID:       "trace-evt-other",
+		},
+	}
+	if err := db.Create(&events).Error; err != nil {
+		t.Fatalf("写入契约事件记录失败: %v", err)
+	}
+
+	orch := NewOrchestrator(db, nil)
+	stopped, err := orch.StopSession(ctx, session.ID, 1, true, "USER_STOP")
+	if err != nil {
+		t.Fatalf("StopSession failed: %v", err)
+	}
+	if stopped.CapturedEventCount != 2 {
+		t.Fatalf("stopped.CapturedEventCount = %d, want 2", stopped.CapturedEventCount)
+	}
+}
+
 // 两个 Agent 同时录制。默认 Agent 的契约被替换，另一个池没有任何契约。
 func TestRecordingContractSnapshot(t *testing.T) {
 	db := setupIsolatedRecorderDB(t)

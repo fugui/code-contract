@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS contract_event_records (
 
 ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS uid INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS publisher_arch_process_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS binding_ids JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS process_id BIGINT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_contract_er_session_topic_ts ON contract_event_records (session_id, topic, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_contract_er_product_session ON contract_event_records (product_id, session_id);
 CREATE INDEX IF NOT EXISTS idx_contract_er_correlation_gin ON contract_event_records USING GIN (correlation jsonb_path_ops);

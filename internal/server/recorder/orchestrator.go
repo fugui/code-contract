@@ -653,6 +653,7 @@ func (o *Orchestrator) StopSession(
 		})
 	}
 
+	o.populateCapturedEventCounts(ctx, []*models.RecordingSession{&session})
 	return &session, nil
 }
 
