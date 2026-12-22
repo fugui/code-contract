@@ -61,7 +61,7 @@ export interface RecordingSessionTableProps {
   isAdmin: boolean;
   onPublish: (sessionId: string) => Promise<void>;
   onDelete: (sessionId: string) => Promise<void>;
-  onInspectEvents?: (session: RecordingSession) => void;
+  onInspectEvents?: (session: RecordingSession, tab?: 'contract' | 'observation') => void;
   loading?: boolean;
 }
 
@@ -215,7 +215,7 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                                 type="button"
                                 className="code-badge code-badge--info"
                                 style={{ cursor: 'pointer', border: 'none' }}
-                                onClick={() => onInspectEvents(sess)}
+                                onClick={() => onInspectEvents(sess, 'contract')}
                                 data-testid={`session-event-count-${sess.id}`}
                               >
                                 {`⚡ ${sess.captured_event_count} 条契约事件`}
@@ -234,7 +234,7 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                                 type="button"
                                 className="code-badge code-badge--secondary"
                                 style={{ cursor: 'pointer', border: 'none' }}
-                                onClick={() => onInspectEvents(sess)}
+                                onClick={() => onInspectEvents(sess, 'observation')}
                                 data-testid={`session-obs-count-${sess.id}`}
                               >
                                 {`👁️ ${sess.observed_event_count} 条观测记录`}

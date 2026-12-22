@@ -43,7 +43,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 1 | 正常停录完成 | `POST /api/recording-sessions/:id/stop` | [ ] 0 | [ ] 0 | 待填 |
 | 2 | 录制中取消 / 超限停录 | 设 `max_duration_sec=15` 或手动停止 | [ ] 0 | [ ] 0 | 待填 |
-| 3 | `/purge` 强清 | 调 Agent `POST /agent/v1/monitors/purge`（带 `X-Agent-Claim-Code`） | [ ] 0 | [ ] 0 | 待填 |
+| 3 | `/purge` 强清 | 调 Agent `POST /agent/v1/purge`（带 `X-Agent-Claim-Code`） | [ ] 0 | [ ] 0 | 待填 |
 | 4 | 主控失联 5 分钟定时器 | 断开主控心跳/WS 后静待看门狗触发（或在隔离机缩配测试窗口） | [ ] 0 | [ ] 0 | 待填 |
 | 5 | Agent 进程退出信号 | `kill -TERM $(pidof code-contract-agent)` | [ ] 进程退出无孤儿 | [ ] 0 | 待填 |
 

@@ -227,6 +227,12 @@ func (c *PubsubCaptureController) PrecheckSymbols(pids []uint32) (bool, string) 
 		c.probeDetail = fmt.Sprintf("加载 pubsub_probe 失败: %v", err)
 		return false, c.probeDetail
 	}
+	if err := c.mgr.CheckAnonPMU(); err != nil {
+		c.degradedFlag = true
+		c.probeReady = false
+		c.probeDetail = err.Error()
+		return false, c.probeDetail
+	}
 
 	var nonZeroPIDs []uint32
 	for _, pid := range pids {
@@ -774,12 +780,15 @@ func decodeEnvelopeV5(dataWithTrace []byte) (status string, payloadBytes []byte,
 // SuppressionSummary returns per-(pid, topic, side) suppression counters and session totals (ADR-46 D2).
 func (c *PubsubCaptureController) SuppressionSummary(agentBufferDropped, drainTimeoutDrops uint64) ([]agentproto.ObservationSuppressionEntry, agentproto.ObservationStatsTotals) {
 	kStats := c.Stats()
+	var kRateEntries []ebpf.PubsubRateEntry
+	if c != nil && c.mgr != nil {
+		kRateEntries = c.mgr.RateStats()
+	}
 
 	c.mu.Lock()
-	entries := make([]agentproto.ObservationSuppressionEntry, 0, len(c.obsStats))
-	var totals agentproto.ObservationStatsTotals
+	merged := make(map[obsStatKey]*agentproto.ObservationSuppressionEntry, len(c.obsStats)+len(kRateEntries))
 	for k, st := range c.obsStats {
-		e := agentproto.ObservationSuppressionEntry{
+		merged[k] = &agentproto.ObservationSuppressionEntry{
 			PID:                 k.pid,
 			Topic:               k.topic,
 			Side:                k.side,
@@ -788,12 +797,45 @@ func (c *PubsubCaptureController) SuppressionSummary(agentBufferDropped, drainTi
 			AgentBufferDrops:    st.agentBufferDrops,
 			SampledOnlyEstimate: st.activeSuppressed > 0,
 		}
-		entries = append(entries, e)
-		totals.PreSampleHits += st.preSampleHits
-		totals.ActiveSuppressed += st.activeSuppressed
-		totals.AgentBufferDrops += st.agentBufferDrops
 	}
 	c.mu.Unlock()
+
+	// Reconcile per-(pid, side, topic) kernel pubsub_rate_map counters so trailing suppressed hits
+	// before StopCapture are never lost from per-topic entries (ADR-46 D2.2).
+	for _, kr := range kRateEntries {
+		sideStr := "PUB"
+		if kr.Side == ebpf.PubsubSideDeliver {
+			sideStr = "DELIVER"
+		}
+		k := obsStatKey{pid: kr.PID, topic: kr.Topic, side: sideStr}
+		e := merged[k]
+		if e == nil {
+			e = &agentproto.ObservationSuppressionEntry{
+				PID:   kr.PID,
+				Topic: kr.Topic,
+				Side:  sideStr,
+			}
+			merged[k] = e
+		}
+		if kr.TotalHits > e.PreSampleHits {
+			e.PreSampleHits = kr.TotalHits
+		}
+		if kr.TotalSuppressed > e.ActiveSuppressed {
+			e.ActiveSuppressed = kr.TotalSuppressed
+		}
+		if e.ActiveSuppressed > 0 {
+			e.SampledOnlyEstimate = true
+		}
+	}
+
+	entries := make([]agentproto.ObservationSuppressionEntry, 0, len(merged))
+	var totals agentproto.ObservationStatsTotals
+	for _, e := range merged {
+		entries = append(entries, *e)
+		totals.PreSampleHits += e.PreSampleHits
+		totals.ActiveSuppressed += e.ActiveSuppressed
+		totals.AgentBufferDrops += e.AgentBufferDrops
+	}
 
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].PID != entries[j].PID {

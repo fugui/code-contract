@@ -474,8 +474,11 @@ func (o *Orchestrator) SyncAgentMonitors(ctx context.Context, agt *models.Agent,
 	}
 	var procs []models.Process
 	var session models.RecordingSession
-	if err := o.db.WithContext(ctx).Where("id IN ? AND agent_id=?", ids, agt.ID).Find(&procs).Error; err != nil {
+	if err := o.db.WithContext(ctx).Preload("ArchProcess").Where("id IN ? AND agent_id=?", ids, agt.ID).Find(&procs).Error; err != nil {
 		return nil, err
+	}
+	for i := range procs {
+		procs[i].FillFromArchProcess()
 	}
 	if err := o.db.WithContext(ctx).Where("id=? AND product_id=?", req.SessionID, agt.ProductID).First(&session).Error; err != nil {
 		return nil, err

@@ -217,6 +217,16 @@ type PubsubStats struct {
 	P2ABIErr      uint64 `json:"p2_abi_err"`
 }
 
+// PubsubRateEntry captures per-(pid, side, topic) kernel counters from pubsub_rate_map (ADR-46 D2.2),
+// ensuring trailing suppressed hits before StopCapture are reconciled into per-topic summaries.
+type PubsubRateEntry struct {
+	PID             uint32
+	Side            uint8
+	Topic           string
+	TotalHits       uint64
+	TotalSuppressed uint64
+}
+
 // PubsubRateConfig configures kernel sliding-window downsampling (ADR-46 D2.2).
 type PubsubRateConfig struct {
 	WindowSec    int
@@ -288,6 +298,7 @@ type PubsubManager struct {
 	wg            sync.WaitGroup
 	stopped       bool
 	lastStats     PubsubStats
+	lastRateStats []PubsubRateEntry
 	degradedDiag  string
 	checkAnonPMU  func() error
 	removeMemlock func() error
@@ -326,6 +337,32 @@ func (m *PubsubManager) DegradedDiagnostic() string {
 	return m.degradedDiag
 }
 
+// CheckAnonPMU checks anonymous perf_event uprobe PMU availability without attaching any probe.
+func (m *PubsubManager) CheckAnonPMU() error {
+	m.mu.Lock()
+	fn := m.checkAnonPMU
+	m.mu.Unlock()
+	if fn == nil {
+		fn = CheckAnonUprobePMUAvailable
+	}
+	return fn()
+}
+
+// SetTestRateStats injects synthetic kernel pubsub_rate_map entries for deterministic unit testing.
+func (m *PubsubManager) SetTestRateStats(entries []PubsubRateEntry) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastRateStats = append([]PubsubRateEntry(nil), entries...)
+}
+
+// RateStats returns current (or last snapshotted) per-(pid, side, topic) counters from pubsub_rate_map.
+func (m *PubsubManager) RateStats() []PubsubRateEntry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snapshotStatsLocked()
+	return append([]PubsubRateEntry(nil), m.lastRateStats...)
+}
+
 // ActiveLinkCount returns the number of currently attached uprobe links.
 func (m *PubsubManager) ActiveLinkCount() int {
 	m.mu.Lock()
@@ -361,6 +398,8 @@ func (m *PubsubManager) StartCaptureWithOptions(
 ) (PubsubAttachReport, error) {
 	m.mu.Lock()
 	m.cleanupLocked()
+	m.lastStats = PubsubStats{}
+	m.lastRateStats = nil
 	report := PubsubAttachReport{
 		AttachedLinks: make(map[PubsubLinkKey]bool),
 		DegradedP2:    make(map[uint32]string),
@@ -759,6 +798,32 @@ func (m *PubsubManager) snapshotStatsLocked() {
 		ObsDropped:    readSum(6),
 		ObsCaptured:   readSum(7),
 		P2ABIErr:      readSum(8),
+	}
+	if m.objs.PubsubRateMap != nil {
+		var rateEntries []PubsubRateEntry
+		var key pubsub_probePubsubTopicKey
+		var val pubsub_probePubsubRateState
+		it := m.objs.PubsubRateMap.Iterate()
+		for it.Next(&key, &val) {
+			topicBytes := make([]byte, 0, PubsubTopicMaxLen)
+			for _, ch := range key.Topic {
+				if ch == 0 {
+					break
+				}
+				topicBytes = append(topicBytes, byte(ch))
+			}
+			if len(topicBytes) == 0 {
+				continue
+			}
+			rateEntries = append(rateEntries, PubsubRateEntry{
+				PID:             key.Pid,
+				Side:            key.Side,
+				Topic:           string(topicBytes),
+				TotalHits:       val.TotalHits,
+				TotalSuppressed: val.TotalSuppressed,
+			})
+		}
+		m.lastRateStats = rateEntries
 	}
 }
 

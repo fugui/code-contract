@@ -278,5 +278,37 @@ func TestADR46_P2RuntimeABIDegradationAndDualSideNoiseDownsampling(t *testing.T)
 	if len(entries) < 2 || totals.ActiveSuppressed != 8 {
 		t.Fatalf("unexpected suppression summary: entries=%+v totals=%+v", entries, totals)
 	}
+
+	// Trailing kernel pubsub_rate_map suppressed hits (e.g., stopped mid-window before next emitted sample)
+	// must be reconciled into per-(pid, topic, side) entries & totals.
+	ctrl.Manager().SetTestRateStats([]ebpf.PubsubRateEntry{
+		{PID: 101, Side: ebpf.PubsubSideDeliver, Topic: "AllProcessInfo", TotalHits: 120, TotalSuppressed: 108},
+	})
+	entries2, totals2 := ctrl.SuppressionSummary(0, 0)
+	foundAll := false
+	for _, e := range entries2 {
+		if e.PID == 101 && e.Topic == "AllProcessInfo" && e.Side == "DELIVER" {
+			foundAll = true
+			if e.PreSampleHits != 120 || e.ActiveSuppressed != 108 || !e.SampledOnlyEstimate {
+				t.Fatalf("expected reconciled kernel rate entry (120/108), got %+v", e)
+			}
+		}
+	}
+	if !foundAll || totals2.ActiveSuppressed < 116 {
+		t.Fatalf("expected AllProcessInfo kernel rate entry reconciled into summary: entries=%+v totals=%+v", entries2, totals2)
+	}
 	_ = ctrl.StopCapture(context.Background())
+}
+
+func TestADR46_PrecheckSymbolsRejectsUnavailableAnonPMU(t *testing.T) {
+	ctrl := transport.NewPubsubCaptureController(transport.PubsubCaptureConfig{})
+	ctrl.Manager().SetTestHooks(
+		func() error { return ebpf.ErrAnonUprobePMUUnavailable },
+		nil,
+		nil,
+	)
+	ready, detail := ctrl.PrecheckSymbols([]uint32{1234})
+	if ready || detail == "" {
+		t.Fatalf("expected PrecheckSymbols to fail when anon uprobe PMU is unavailable, got ready=%v detail=%q", ready, detail)
+	}
 }

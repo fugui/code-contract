@@ -627,4 +627,93 @@ func TestADR46_M46B_VersionedObservationDecodeAndCandidatePrivacy(t *testing.T) 
 	if wB.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("B-class (stateful=false) with inject_enabled=true must return 422, got %d (%s)", wB.Code, wB.Body.String())
 	}
+
+	// 8. 静态目录候选（side 为空）即使携带 arch_process_id 也绝不猜测填入 publisher_process_id (ADR-46 D4.3)
+	staticDraftReq, _ := json.Marshal(map[string]any{
+		"version_id": v1.ID,
+		"items": []map[string]any{{
+			"topic":           "STATIC_NO_SIDE_TOPIC",
+			"side":            "",
+			"arch_process_id": 101,
+		}},
+	})
+	reqSD := httptest.NewRequest(http.MethodPost, "/api/pubsub-observations/candidates/draft-bindings", bytes.NewReader(staticDraftReq))
+	reqSD.Header.Set("Content-Type", "application/json")
+	reqSD.Header.Set("Authorization", "Bearer "+jwtA)
+	reqSD.Header.Set("X-Product-ID", fmt.Sprintf("%d", tree.Product.ID))
+	wSD := httptest.NewRecorder()
+	r.ServeHTTP(wSD, reqSD)
+	if wSD.Code != http.StatusCreated {
+		t.Fatalf("static draft got %d: %s", wSD.Code, wSD.Body.String())
+	}
+	var sdResp struct {
+		Created []models.ContractEventBinding `json:"created"`
+	}
+	_ = json.Unmarshal(wSD.Body.Bytes(), &sdResp)
+	if len(sdResp.Created) != 1 || sdResp.Created[0].PublisherProcessID != nil || sdResp.Created[0].SubscriberProcessID != nil {
+		t.Fatalf("empty side candidate must leave publisher/subscriber nil, got %+v", sdResp.Created)
+	}
+
+	// 9. 清单内完全相同的重复条目自动去重，不双计 summary.created
+	dupManifest, _ := json.Marshal(map[string]any{
+		"schema_version": "1.0",
+		"events": []map[string]any{
+			{"topic": "DUP_IDENTICAL_TOPIC", "payload_format": "RAW_BYTES", "description": "same"},
+			{"topic": "DUP_IDENTICAL_TOPIC", "payload_format": "RAW_BYTES", "description": "same"},
+		},
+	})
+	reqDup := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/contract-event-catalog/import?dry_run=false&version_id=%d", v1.ID), bytes.NewReader(dupManifest))
+	reqDup.Header.Set("Content-Type", "application/json")
+	reqDup.Header.Set("Authorization", "Bearer "+adminJWT)
+	reqDup.Header.Set("X-Product-ID", fmt.Sprintf("%d", tree.Product.ID))
+	wDup := httptest.NewRecorder()
+	r.ServeHTTP(wDup, reqDup)
+	if wDup.Code != http.StatusOK {
+		t.Fatalf("duplicate identical manifest import got %d: %s", wDup.Code, wDup.Body.String())
+	}
+	var dupResp struct {
+		Summary handlers.EventCatalogImportSummary `json:"summary"`
+	}
+	_ = json.Unmarshal(wDup.Body.Bytes(), &dupResp)
+	if dupResp.Summary.Created != 1 || dupResp.Summary.Unchanged != 1 {
+		t.Fatalf("expected created=1 unchanged=1 for duplicate identical items, got %+v", dupResp.Summary)
+	}
+
+	// 10. arch_process_ids 过滤时仍通过 publishers_hint/subscribers_hint 并入静态目录
+	ap := models.ArchProcess{ProductID: tree.Product.ID, Code: "wal_proc_code", Name: "WALProc"}
+	if err := db.Create(&ap).Error; err != nil {
+		t.Fatalf("create arch process: %v", err)
+	}
+	staticCat := models.ContractEventCatalog{
+		ProductID:      tree.Product.ID,
+		VersionID:      v1.ID,
+		Topic:          "WAL_HINT_ONLY_STATIC",
+		PayloadFormat:  models.EventPayloadFormatRawBytes,
+		DecodeEnabled:  true,
+		PublishersHint: datatypes.JSON(`["wal_proc_code"]`),
+	}
+	if err := models.UpsertEventCatalog(db, &staticCat); err != nil {
+		t.Fatalf("upsert staticCat: %v", err)
+	}
+	reqArchCand := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/pubsub-observations/candidates?version_id=%d&arch_process_ids=%d", v1.ID, ap.ID), nil)
+	reqArchCand.Header.Set("Authorization", "Bearer "+jwtA)
+	reqArchCand.Header.Set("X-Product-ID", fmt.Sprintf("%d", tree.Product.ID))
+	wArchCand := httptest.NewRecorder()
+	r.ServeHTTP(wArchCand, reqArchCand)
+	if wArchCand.Code != http.StatusOK {
+		t.Fatalf("arch filtered candidates got %d: %s", wArchCand.Code, wArchCand.Body.String())
+	}
+	var archCandResp struct {
+		Items []handlers.PubsubCandidateDTO `json:"items"`
+	}
+	_ = json.Unmarshal(wArchCand.Body.Bytes(), &archCandResp)
+	foundStaticByHint := false
+	for _, it := range archCandResp.Items {
+		if it.Topic == "WAL_HINT_ONLY_STATIC" && it.Source == "STATIC_CATALOG" {
+			foundStaticByHint = true
+		}
+	}
+	if !foundStaticByHint {
+		t.Fatalf("expected static catalog entry matching arch_process_ids via publishers_hint, got %+v", archCandResp.Items)
+	}
 }

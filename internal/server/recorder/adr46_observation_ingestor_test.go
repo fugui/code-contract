@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -385,5 +387,81 @@ func TestADR46_OrchestratorServerGuard_CascadeDeleteAndRetention(t *testing.T) {
 	}
 	if !db.Migrator().HasTable(evPart) {
 		t.Fatalf("10-day-old contract event partition %s should still exist under 30-day retention", evPart)
+	}
+}
+
+func TestADR46_SyncAgentMonitors_FillsInheritedCmdPatternForBlindObservation(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+
+	var received agentproto.SyncMonitorReq
+	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/agent/v1/monitors/sync" {
+			_ = json.NewDecoder(r.Body).Decode(&received)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"diagnostics":[]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockAgent.Close()
+
+	uid := uint32(1001)
+	arch := models.ArchProcess{ProductID: 19, Code: "wal_inherit", Name: "WALInherit", DefaultCmdPattern: "/opt/bin/wal_server"}
+	if err := db.Create(&arch).Error; err != nil {
+		t.Fatalf("create arch process: %v", err)
+	}
+	capBytes, _ := json.Marshal(agentproto.ContractEventCapability{Supported: true, TargetFilter: true, BlindObservation: true})
+	agt := models.Agent{
+		ProductID:              19,
+		Name:                   "quick-record-agt",
+		Endpoint:               mockAgent.URL,
+		Scope:                  models.ScopeShared,
+		Status:                 models.AgentStatusOnline,
+		EventChannelCapability: datatypes.JSON(capBytes),
+	}
+	if err := db.Create(&agt).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	// Process has empty CmdPattern & RootPath — MUST inherit from ArchProcess via FillFromArchProcess!
+	proc := models.Process{
+		AgentID:       agt.ID,
+		ArchProcessID: arch.ID,
+		Name:          "wal-proc",
+		ResolvedPID:   7788,
+		ResolvedUID:   &uid,
+	}
+	if err := db.Create(&proc).Error; err != nil {
+		t.Fatalf("create process: %v", err)
+	}
+	snaps, _ := json.Marshal(map[uint64]models.ContractSnapshot{agt.ID: {VersionID: 1, Fingerprint: "fp1"}})
+	sess := models.RecordingSession{
+		ProductID:               19,
+		SessionNo:               "REC_INHERIT_CMD",
+		Name:                    "quick-record-inherit-test",
+		Scope:                   models.ScopeShared,
+		Status:                  models.SessionStatusRecording,
+		BlindObservationEnabled: true,
+		ContractSnapshots:       datatypes.JSON(snaps),
+	}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	orch := NewOrchestrator(db, nil)
+	defer orch.obsIngestor.Close()
+
+	_, err := orch.SyncAgentMonitors(context.Background(), &agt, agentproto.SyncMonitorReq{
+		SessionID:        sess.ID,
+		BlindObservation: true,
+		Processes:        []agentproto.ProcessMonitorSpec{{ProcessID: proc.ID}},
+	})
+	if err != nil {
+		t.Fatalf("SyncAgentMonitors failed: %v", err)
+	}
+	if !received.BlindObservation || len(received.ObservationTargets) != 1 {
+		t.Fatalf("expected 1 observation target with BlindObservation=true, got %+v", received)
+	}
+	if received.ObservationTargets[0].CmdPattern != "/opt/bin/wal_server" {
+		t.Fatalf("expected inherited CmdPattern=/opt/bin/wal_server, got %q", received.ObservationTargets[0].CmdPattern)
 	}
 }

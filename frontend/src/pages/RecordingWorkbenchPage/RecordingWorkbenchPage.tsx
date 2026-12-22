@@ -41,6 +41,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
   const [allAgents, setAllAgents] = useState<Agent[]>([]);
   const [startModalOpen, setStartModalOpen] = useState(false);
   const [eventsDrawerSession, setEventsDrawerSession] = useState<RecordingSession | null>(null);
+  const [eventsDrawerTab, setEventsDrawerTab] = useState<'contract' | 'observation'>('contract');
 
   // 解析 URL ?auto_start=1&agent_id=<id> 自动唤起协同录制抽屉
   const urlAutoStart = searchParams.get('auto_start') === '1';
@@ -276,7 +277,10 @@ export const RecordingWorkbenchPage: React.FC = () => {
           isAdmin={isAdmin}
           onPublish={handlePublishSession}
           onDelete={handleDeleteSession}
-          onInspectEvents={(sess) => setEventsDrawerSession(sess)}
+          onInspectEvents={(sess, tab) => {
+            setEventsDrawerTab(tab ?? 'contract');
+            setEventsDrawerSession(sess);
+          }}
           loading={loading}
         />}
       </div>
@@ -286,6 +290,7 @@ export const RecordingWorkbenchPage: React.FC = () => {
         open={Boolean(eventsDrawerSession)}
         onClose={() => setEventsDrawerSession(null)}
         session={eventsDrawerSession}
+        initialTab={eventsDrawerTab}
       />
 
       {/* 发起多进程协同录制抽屉 */}

@@ -139,11 +139,13 @@ func ListPubsubObservationCandidates(c *gin.Context) {
 	filterSide := strings.ToUpper(strings.TrimSpace(c.Query("side")))
 	filterSearch := strings.ToLower(strings.TrimSpace(c.Query("search")))
 
-	// 加载架构进程名称字典
+	// 加载架构进程名称与编码字典
 	archNames := make(map[uint64]string)
+	archCodes := make(map[uint64]string)
 	var archProcs []models.ArchProcess
 	_ = models.DB.WithContext(ctx).Select("id", "name", "code").Where("product_id = ?", productID).Find(&archProcs).Error
 	for _, ap := range archProcs {
+		archCodes[ap.ID] = strings.TrimSpace(ap.Code)
 		if strings.TrimSpace(ap.Name) != "" {
 			archNames[ap.ID] = ap.Name
 		} else {
@@ -314,15 +316,53 @@ func ListPubsubObservationCandidates(c *gin.Context) {
 		candidates = append(candidates, item)
 	}
 
-	// Step 3: 并入静态事件目录（仅在未指定 session_id 或未限制为已观测时补充未观测到的静态清单条目）
+	// Step 3: 并入静态事件目录（按 arch_process_ids / side 线索过滤匹配后并入观测 ∪ 静态清单）
 	includeStatic := true
 	if raw := strings.TrimSpace(c.Query("include_static")); raw != "" {
 		includeStatic, _ = strconv.ParseBool(raw)
 	}
-	if includeStatic && requestedSessionID == 0 && len(filterArchIDs) == 0 && filterSide == "" {
+	filterArchTokenSet := make(map[string]bool)
+	for _, id := range filterArchIDs {
+		if n := strings.ToLower(strings.TrimSpace(archNames[id])); n != "" {
+			filterArchTokenSet[n] = true
+		}
+		if code := strings.ToLower(strings.TrimSpace(archCodes[id])); code != "" {
+			filterArchTokenSet[code] = true
+		}
+	}
+	hintsMatchFilter := func(cat *models.ContractEventCatalog) bool {
+		if len(filterArchIDs) == 0 && filterSide == "" {
+			return true
+		}
+		var pubs, subs []string
+		_ = json.Unmarshal(cat.PublishersHint, &pubs)
+		_ = json.Unmarshal(cat.SubscribersHint, &subs)
+		var pool []string
+		switch filterSide {
+		case models.EventSidePub:
+			pool = pubs
+		case models.EventSideDeliver:
+			pool = subs
+		default:
+			pool = append(pubs, subs...)
+		}
+		if len(filterArchIDs) == 0 {
+			return len(pool) > 0
+		}
+		for _, h := range pool {
+			if filterArchTokenSet[strings.ToLower(strings.TrimSpace(h))] {
+				return true
+			}
+		}
+		return false
+	}
+	if includeStatic && requestedSessionID == 0 {
 		for i := range catalogs {
 			cat := &catalogs[i]
 			if !cat.IsDynamic && observedExactTopics[cat.Topic] {
+				continue
+			}
+			if !hintsMatchFilter(cat) {
 				continue
 			}
 			displayName := cat.Topic
@@ -471,10 +511,11 @@ func CreateDraftBindingsFromCandidates(c *gin.Context) {
 		var pubProcID, subProcID *uint64
 		if it.ArchProcessID > 0 {
 			pid := it.ArchProcessID
-			if side == models.EventSideDeliver {
+			switch side {
+			case models.EventSideDeliver:
 				// ADR-46 D4.3: DELIVER 绝不可将订阅者填作发布者！
 				subProcID = &pid
-			} else {
+			case models.EventSidePub:
 				pubProcID = &pid
 			}
 		}
@@ -509,6 +550,13 @@ func CreateDraftBindingsFromCandidates(c *gin.Context) {
 			catalogID = &cid
 			if cat.PayloadType != "" {
 				payloadSchema = cat.PayloadType
+				if len(payloadSchema) > 128 {
+					if dot := strings.LastIndex(payloadSchema, "."); dot >= 0 && len(payloadSchema)-dot-1 <= 128 {
+						payloadSchema = payloadSchema[dot+1:]
+					} else {
+						payloadSchema = payloadSchema[:128]
+					}
+				}
 			} else if cat.PayloadFormat != "" {
 				payloadSchema = cat.PayloadFormat
 			}

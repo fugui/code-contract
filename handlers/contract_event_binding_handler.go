@@ -425,9 +425,9 @@ func UpdateContractEventBinding(c *gin.Context) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
 		return
 	}
-	if !existing.InjectEnabled {
+	if !existing.InjectEnabled || existing.CatalogID == nil || *existing.CatalogID == 0 {
 		existing.LockedCatalogSHA256 = ""
-	} else if existing.CatalogID != nil && *existing.CatalogID > 0 {
+	} else {
 		catalogChanged := before.CatalogID == nil || *before.CatalogID != *existing.CatalogID || !before.InjectEnabled || existing.LockedCatalogSHA256 == ""
 		if catalogChanged {
 			var cat models.ContractEventCatalog

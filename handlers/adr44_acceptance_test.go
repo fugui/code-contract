@@ -250,8 +250,10 @@ func seedADR44StatefulChainFixtures(t *testing.T, db *gorm.DB, suffix string) ad
 		SubscriberProcessID: &archProc.ID,
 		EntryServiceName:    "WALService",
 		EntryOperation:      "WALGetResultPeriodicScanA",
+		Status:              models.EventBindingStatusEnabled,
 		Stateful:            true,
 		Enabled:             true,
+		InjectEnabled:       true,
 	}
 	if err := db.Create(&binding).Error; err != nil {
 		t.Fatal(err)

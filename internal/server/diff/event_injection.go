@@ -69,17 +69,24 @@ func ValidateEventInjectionPlans(in EventInjectionValidationInput) ([]agentproto
 		return nil, nil
 	}
 
-	// E2: 构建当前版本有效的 contract_event_bindings 白名单索引
+	// E2 + ADR-46 D7.1: 构建当前版本有效的重放注入白名单索引
+	// 严格解耦 enabled 与 inject_enabled：仅 status=ENABLED && enabled=true && inject_enabled=true && stateful=true 才允许重放注入
 	allowedTopics := make(map[string]models.ContractEventBinding, len(in.AllowedBindings))
+	disabledInjectTopics := make(map[string]bool)
 	for _, b := range in.AllowedBindings {
-		if !b.Enabled {
+		if !b.IsEffectiveEnabled() {
 			continue
 		}
 		t := strings.TrimSpace(b.Topic)
-		if t != "" {
-			if _, exists := allowedTopics[t]; !exists {
-				allowedTopics[t] = b
-			}
+		if t == "" {
+			continue
+		}
+		if !b.InjectEnabled || !b.Stateful {
+			disabledInjectTopics[t] = true
+			continue
+		}
+		if _, exists := allowedTopics[t]; !exists {
+			allowedTopics[t] = b
 		}
 	}
 
@@ -99,10 +106,14 @@ func ValidateEventInjectionPlans(in EventInjectionValidationInput) ([]agentproto
 			}
 		}
 		if _, whitelisted := allowedTopics[topic]; !whitelisted {
+			msg := fmt.Sprintf("事件 topic %q 未在当前产品版本有效的 contract_event_bindings 重放注入白名单中", topic)
+			if disabledInjectTopics[topic] {
+				msg = fmt.Sprintf("事件 topic %q 未开启重放注入白名单 (inject_enabled=false) 或为 B 类非有状态事件 (stateful=false)，禁止重放注入（ADR-46 D7）", topic)
+			}
 			return nil, &EventInjectionValidationError{
 				HTTPStatus: http.StatusUnprocessableEntity,
 				Code:       ErrCodeEventInjectionPlanInvalid,
-				Message:    fmt.Sprintf("事件 topic %q 未在当前产品版本有效的 contract_event_bindings 白名单中", topic),
+				Message:    msg,
 			}
 		}
 		if len(p.PayloadSnapshot) == 0 {

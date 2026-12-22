@@ -1,5 +1,5 @@
 import { EventReceipts } from './EventReceipts';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Drawer } from '@code/common';
 import * as eventApi from '../../api/contract_event';
 import type { ContractEventAnatomyDTO, ContractEventRecord, RecordingSession } from '../../types';
@@ -26,6 +26,12 @@ export const SessionContractEventsDrawer: React.FC<SessionContractEventsDrawerPr
   const [anatomyOpen, setAnatomyOpen] = useState(false);
   const [anatomyLoading, setAnatomyLoading] = useState(false);
   const [anatomyData, setAnatomyData] = useState<ContractEventAnatomyDTO | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab);
+    }
+  }, [open, session?.id, initialTab]);
 
   const handleInspectEvent = async (ev: ContractEventRecord) => {
     setAnatomyOpen(true);

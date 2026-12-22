@@ -173,6 +173,38 @@ func TestValidateAndPrepareEventInjectionPlans_CausalActionIDAndAuth(t *testing.
 	if !errors.As(err, &planErr) || planErr.HTTPStatus != 422 || planErr.Code != ErrCodeEventInjectionPlanInvalid {
 		t.Fatalf("expected 422 %s for oneway target record (P2-2), got %v", ErrCodeEventInjectionPlanInvalid, err)
 	}
+
+	// 9. ADR-46 D7.1: Enabled=true 但 InjectEnabled=false（或 Stateful=false）必须被 422 拒绝，禁止绕过四态解耦
+	captureOnlyBindings := []models.ContractEventBinding{
+		{
+			ID:                99,
+			Topic:             "MSC_PARA_EVENT",
+			Status:            models.EventBindingStatusEnabled,
+			Enabled:           true,
+			Stateful:          true,
+			InjectEnabled:     false,
+			CorrelationField:  "actionId",
+			CorrelationOffset: models.IntPtr(8),
+		},
+	}
+	_, err = ValidateEventInjectionPlans(EventInjectionValidationInput{
+		Records:         records,
+		MockActionIDs:   mockActionIDsByPrecond,
+		AllowedBindings: captureOnlyBindings,
+		Plans: []agentproto.EventInjectionPlan{
+			{
+				TargetRecordID:     350,
+				PreconditionItemID: 343,
+				Topic:              "MSC_PARA_EVENT",
+				PayloadSnapshot:    buildTestEventPayload16(1000113),
+				CorrelationField:   "actionId",
+				CorrelationOffset:  8,
+			},
+		},
+	})
+	if !errors.As(err, &planErr) || planErr.HTTPStatus != 422 || planErr.Code != ErrCodeEventInjectionPlanInvalid {
+		t.Fatalf("expected 422 %s when InjectEnabled=false (ADR-46 D7.1), got %v", ErrCodeEventInjectionPlanInvalid, err)
+	}
 	_ = mockRsp
 }
 

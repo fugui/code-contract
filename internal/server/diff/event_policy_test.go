@@ -32,7 +32,7 @@ func TestTenantPolicyMatrixAndDrift(t *testing.T) {
 	s := NewReplayScheduler(db, nil)
 	pol := models.AgentEventPolicy{ProductID: 1, AgentID: 1, CSGEndpoint: "A", BoundTenantUID: &bound}
 	plans := []agentproto.EventInjectionPlan{{Topic: "t", SourcePublisherArchID: 3, SourceBindingIDs: []uint64{1}}}
-	bindings := []models.ContractEventBinding{{ID: 1, Topic: "t", Enabled: true, PublisherProcessID: models.Uint64Ptr(3), SubscriberProcessID: models.Uint64Ptr(2)}}
+	bindings := []models.ContractEventBinding{{ID: 1, Topic: "t", Status: models.EventBindingStatusEnabled, Enabled: true, Stateful: true, InjectEnabled: true, PublisherProcessID: models.Uint64Ptr(3), SubscriberProcessID: models.Uint64Ptr(2)}}
 	check := func(ci bool, code string) string {
 		t.Helper()
 		meta, err := s.authorizeEvents(context.Background(), &p, 7, ci, plans, bindings, nil)
@@ -83,6 +83,10 @@ func TestTenantPolicyMatrixAndDrift(t *testing.T) {
 	p.ResolvedPID = 88
 	bindings[0].SubscriberProcessID = nil
 	check(false, ErrCodeEventInjectionPlanInvalid)
+	bindings[0].SubscriberProcessID = models.Uint64Ptr(2)
+	bindings[0].InjectEnabled = false
+	check(false, ErrCodeEventInjectionPlanInvalid)
+	bindings[0].InjectEnabled = true
 	if db.First(&pol, pol.ID).Error != nil || *pol.BoundTenantUID != bound {
 		t.Fatal("错误改写 UID")
 	}

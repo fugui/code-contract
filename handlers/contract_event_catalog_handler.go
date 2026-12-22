@@ -620,14 +620,20 @@ func ImportContractEventCatalog(c *gin.Context) {
 		cat.CatalogSHA256 = models.ComputeCatalogSHA256(cat)
 		rep.CatalogSHA256 = cat.CatalogSHA256
 
-		// 4. 清单内部同名不同定义冲突检测
+		// 4. 清单内部同名冲突与重复项去重检测
 		dedupKey := "exact:" + cat.Topic
 		if cat.IsDynamic {
 			dedupKey = "dyn:" + cat.TopicPattern
 		}
-		if prevSHA, dup := seenInManifest[dedupKey]; dup && prevSHA != cat.CatalogSHA256 {
-			rep.Valid = false
-			rep.Errors = append(rep.Errors, "同一清单内存在同名但定义冲突的条目")
+		isManifestDuplicate := false
+		if prevSHA, dup := seenInManifest[dedupKey]; dup {
+			if prevSHA != cat.CatalogSHA256 {
+				rep.Valid = false
+				rep.Errors = append(rep.Errors, "同一清单内存在同名但定义冲突的条目")
+			} else {
+				isManifestDuplicate = true
+				rep.Warnings = append(rep.Warnings, "同一清单内存在完全相同的重复条目，已自动去重")
+			}
 		} else {
 			seenInManifest[dedupKey] = cat.CatalogSHA256
 		}
@@ -641,7 +647,9 @@ func ImportContractEventCatalog(c *gin.Context) {
 			summary.Invalid++
 		} else {
 			summary.Valid++
-			if existing == nil {
+			if isManifestDuplicate {
+				rep.Action = "UNCHANGED"
+			} else if existing == nil {
 				rep.Action = "CREATE"
 			} else if existing.CatalogSHA256 == cat.CatalogSHA256 &&
 				existing.Description == cat.Description &&
