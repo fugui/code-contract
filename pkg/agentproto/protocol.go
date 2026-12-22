@@ -40,8 +40,9 @@ const (
 	EventReplayCompleted  = uint8(0x05) // 重放任务汇总完成
 	EventConnClosed       = uint8(0x06) // 监控连接关闭
 	EventSessionDrained   = uint8(0x07) // 会话积压已完全排空终结信号
-	EventCSGObservation   = uint8(0x08) // EgressProxy dlink 旁路观测到的 CSG SUB_ACK/PUB/NOTIFY 事件
-	EventContractEvent    = uint8(0x09) // Pub/Sub 契约事件采集帧 (ADR-42)
+	EventCSGObservation    = uint8(0x08) // EgressProxy dlink 旁路观测到的 CSG SUB_ACK/PUB/NOTIFY 事件
+	EventContractEvent     = uint8(0x09) // Pub/Sub 契约事件采集帧 (ADR-42)
+	EventPubsubObservation = uint8(0x0A) // Pub/Sub 盲录观测采集帧 (ADR-46)
 
 	// RefKind 资产类型
 	RefKindRecordingSession = uint8(0)
@@ -235,14 +236,21 @@ type ProcessDiagStatus struct {
 
 // SyncMonitorReq 下发声明式监控进程规格
 type SyncMonitorReq struct {
-	EventTargets    []EventTarget        `json:"event_targets"`
-	SessionID       uint64               `json:"session_id"`
-	MaxFrameBytes   int                  `json:"max_frame_bytes"`
-	MaxBufferBytes  int                  `json:"max_buffer_bytes"`
-	Processes       []ProcessMonitorSpec `json:"processes"`
-	ExcludeRules    []string             `json:"exclude_rules,omitempty"`
-	EventTopics     []string             `json:"event_topics,omitempty"`
-	EventTargetPIDs []uint32             `json:"event_target_pids,omitempty"`
+	EventTargets              []EventTarget        `json:"event_targets"`
+	BlindObservation          bool                 `json:"blind_observation,omitempty"`
+	ObservationTargets        []ObservationTarget  `json:"observation_targets,omitempty"`
+	ObservationPromotedTopics []string             `json:"observation_promoted_topics,omitempty"`
+	ObservationRateWindowSec  int                  `json:"observation_rate_window_sec,omitempty"`
+	ObservationRateThreshold  uint32               `json:"observation_rate_threshold,omitempty"`
+	ObservationSampleRate     uint32               `json:"observation_sample_rate,omitempty"`
+	ObservationNoiseRules     []string             `json:"observation_noise_rules,omitempty"`
+	SessionID                 uint64               `json:"session_id"`
+	MaxFrameBytes             int                  `json:"max_frame_bytes"`
+	MaxBufferBytes            int                  `json:"max_buffer_bytes"`
+	Processes                 []ProcessMonitorSpec `json:"processes"`
+	ExcludeRules              []string             `json:"exclude_rules,omitempty"`
+	EventTopics               []string             `json:"event_topics,omitempty"`
+	EventTargetPIDs           []uint32             `json:"event_target_pids,omitempty"`
 }
 
 // FilteredNoiseEntry 录制期源头丢弃的噪音服务聚合摘要（零 .pb 依赖）
@@ -256,11 +264,13 @@ type FilteredNoiseEntry struct {
 
 // StopMonitorResp 停止会话累计统计
 type StopMonitorResp struct {
-	CapturedFrames       int64                `json:"captured_frames"`
-	DroppedFrames        int64                `json:"dropped_frames"`
-	BypassedSelfCount    int64                `json:"bypassed_self_count"`
-	FilteredNoiseFrames  int64                `json:"filtered_noise_frames,omitempty"`
-	FilteredNoiseSummary []FilteredNoiseEntry `json:"filtered_noise_summary,omitempty"`
+	CapturedFrames                int64                         `json:"captured_frames"`
+	DroppedFrames                 int64                         `json:"dropped_frames"`
+	BypassedSelfCount             int64                         `json:"bypassed_self_count"`
+	FilteredNoiseFrames           int64                         `json:"filtered_noise_frames,omitempty"`
+	FilteredNoiseSummary          []FilteredNoiseEntry          `json:"filtered_noise_summary,omitempty"`
+	ObservationSuppressionSummary []ObservationSuppressionEntry `json:"observation_suppression_summary,omitempty"`
+	ObservationStatsSummary       *ObservationStatsTotals       `json:"observation_stats_summary,omitempty"`
 }
 
 // ReplayIngressItem 带原始 RecordID 的入站重放请求项

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"code-contract/pkg/agentproto"
+	"code-contract/pkg/ebpf"
 	"code-contract/pkg/transport"
 )
 
@@ -62,9 +63,46 @@ func (s *AgentServer) selectPublisher(t agentproto.EventTarget) (uint32, string)
 	return match, ""
 }
 
-// 只接受 event_targets。裸 PID、RPC 的实际挂载集合和全局 topic 均不授予事件采集权限。
+// selectObservationPIDs validates explicitly authorized blind-observation targets (ADR-46 D1).
+// Never widens scope to unselected processes or auto_publisher_heal processes.
+func (s *AgentServer) selectObservationPIDs(t agentproto.ObservationTarget) ([]uint32, string) {
+	if t.ProcessID == 0 || t.ArchProcessID == 0 || (!t.AllowPub && !t.AllowSub) {
+		return nil, "盲录观测目标缺少身份或采集方向"
+	}
+	if t.CmdPattern == "" && t.RootPath == "" {
+		return nil, "盲录观测目标缺少进程匹配约束"
+	}
+	var matched []uint32
+	for _, pid := range t.PIDs {
+		if pid == 0 || !s.procScanner.PIDMatchesCmdAndRoot(pid, t.CmdPattern, t.RootPath) {
+			continue
+		}
+		if t.ExpectedUID != nil {
+			uid, _, err := s.resolvePIDUIDFn()(pid)
+			if err != nil || uid != *t.ExpectedUID {
+				continue
+			}
+		}
+		if !slices.Contains(matched, pid) {
+			matched = append(matched, pid)
+		}
+	}
+	if len(matched) == 0 {
+		return nil, "未找到匹配的盲录观测目标 PID/UID"
+	}
+	if s.pubsubCtrl == nil {
+		return nil, "事件探针不可用"
+	}
+	if ok, _ := s.pubsubCtrl.PrecheckSymbols(matched); !ok {
+		return nil, "Pub/Sub 观测符号预检失败"
+	}
+	return matched, ""
+}
+
+// 只接受显式下发的 event_targets（契约 P-1）与 blind_observation=true 时的 observation_targets（盲录 P-1/P-2）。
+// 裸 PID、RPC 的实际挂载集合和全局 topic 均不授予事件采集权限；auto_publisher_heal 严禁获得盲录权限。
 func (s *AgentServer) startEventTargets(ctx context.Context, req agentproto.SyncMonitorReq) []agentproto.ProcessDiagStatus {
-	diags := make([]agentproto.ProcessDiagStatus, 0, len(req.EventTargets))
+	diags := make([]agentproto.ProcessDiagStatus, 0, len(req.EventTargets)+len(req.ObservationTargets))
 	byPID := map[uint32]*agentproto.EventTarget{}
 	for _, t := range req.EventTargets {
 		pid, why := s.selectPublisher(t)
@@ -105,17 +143,66 @@ func (s *AgentServer) startEventTargets(ctx context.Context, req agentproto.Sync
 			selected = append(selected, *target)
 		}
 	}
-	var err error
-	if s.pubsubCtrl != nil {
-		err = s.pubsubCtrl.StartTargets(ctx, req.SessionID, selected, transport.FrameSinkFunc(func(h agentproto.EnvelopeHeader, payload []byte) error {
-			s.buffer.Push(agentproto.MarshalEnvelope(h, payload))
-			return nil
-		}))
-		if err != nil {
-			s.logf("[Agent] 会话 %d 事件挂载失败 %v", req.SessionID, err)
+
+	// Build validated blind observation targets ONLY when req.BlindObservation is explicitly true
+	var selectedObs []agentproto.ObservationTarget
+	obsDiagStart := len(diags)
+	if req.BlindObservation {
+		for _, ot := range req.ObservationTargets {
+			pids, why := s.selectObservationPIDs(ot)
+			d := agentproto.ProcessDiagStatus{
+				ProcessID:    ot.ProcessID,
+				Status:       "OBS_SKIPPED",
+				ResolvedPIDs: pids,
+				ResolvedUID:  ot.ExpectedUID,
+				Message:      why,
+			}
+			if len(pids) > 0 {
+				d.ResolvedPID = pids[0]
+				otCopy := ot
+				otCopy.PIDs = pids
+				otCopy.CmdPattern, otCopy.RootPath = "", ""
+				selectedObs = append(selectedObs, otCopy)
+			}
+			diags = append(diags, d)
 		}
 	}
-	for i := range diags {
+
+	s.obsBuffer.ResetAll()
+
+	var startReport transport.PubsubSessionStartReport
+	var err error
+	if s.pubsubCtrl != nil && (len(selected) > 0 || (req.BlindObservation && len(selectedObs) > 0)) {
+		contractSink := transport.FrameSinkFunc(func(h agentproto.EnvelopeHeader, payload []byte) error {
+			s.buffer.Push(agentproto.MarshalEnvelope(h, payload))
+			return nil
+		})
+		obsSink := transport.FrameSinkFunc(func(h agentproto.EnvelopeHeader, payload []byte) error {
+			if !s.obsBuffer.Push(agentproto.MarshalEnvelope(h, payload)) {
+				return transport.ErrObservationBufferFull
+			}
+			return nil
+		})
+		startReport, err = s.pubsubCtrl.StartSession(ctx, req.SessionID, transport.PubsubSessionOptions{
+			ContractTargets:    selected,
+			BlindObservation:   req.BlindObservation,
+			ObservationTargets: selectedObs,
+			PromotedTopics:     req.ObservationPromotedTopics,
+			NoisePatterns:      req.ObservationNoiseRules,
+			RateConfig: ebpf.PubsubRateConfig{
+				WindowSec:    req.ObservationRateWindowSec,
+				Threshold:    req.ObservationRateThreshold,
+				SampleEveryN: req.ObservationSampleRate,
+			},
+			ContractSink:    contractSink,
+			ObservationSink: obsSink,
+		})
+		if err != nil {
+			s.logf("[Agent] 会话 %d 事件/盲录挂载失败 %v", req.SessionID, err)
+		}
+	}
+
+	for i := 0; i < obsDiagStart; i++ {
 		d := &diags[i]
 		switch {
 		case d.ResolvedPID == 0:
@@ -126,6 +213,22 @@ func (s *AgentServer) startEventTargets(ctx context.Context, req agentproto.Sync
 		default:
 			d.Status = "EVENT_MOUNTED"
 			d.Message = "发布探针已挂载"
+		}
+	}
+
+	for i := obsDiagStart; i < len(diags); i++ {
+		d := &diags[i]
+		switch {
+		case d.ResolvedPID == 0:
+		case err != nil:
+			d.Message = "盲录观测挂载失败，已清理本批次挂载，请检查 Agent 日志"
+		default:
+			d.Status = "OBS_MOUNTED"
+			if degMsg, deg := startReport.DegradedP2[d.ResolvedPID]; deg {
+				d.Message = "盲录观测已挂载（仅 P-1，P-2 降级: " + degMsg + "）"
+			} else {
+				d.Message = "盲录观测探针已挂载（P-1/P-2）"
+			}
 		}
 	}
 	return diags

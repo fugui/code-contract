@@ -58,6 +58,9 @@ type AgentServer struct {
 	bootID              string
 	startedAt           time.Time
 	buffer              *BoundedSessionBuffer
+	obsBuffer           *BoundedSessionBuffer
+	wsWakeCh            chan struct{}
+	stopDrainTimeout    time.Duration
 	ebpfMgr             *ebpf.Manager
 	drtDriver           *transport.DRTUprobeDriver
 	replayExec          *replay.ReplayExecutor
@@ -147,16 +150,29 @@ func NewAgentServer(cfg AgentServerConfig) (*AgentServer, error) {
 	}
 
 	buf := NewBoundedSessionBuffer(cfg.MaxSessionBufferBytes)
+	obsBuf := NewBoundedSessionBuffer(DefaultMaxObservationBufferBytes)
+	wakeCh := make(chan struct{}, 1)
+	signalWake := func() {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+	buf.SetOnWake(signalWake)
+	obsBuf.SetOnWake(signalWake)
 	cfg.RootPath = ebpf.NormalizePathPrefix(cfg.RootPath)
 
 	s := &AgentServer{
-		cfg:           cfg,
-		allowPrefixes: prefixes,
-		claimCode:     claimCode,
-		bootID:        bootID,
-		startedAt:     time.Now(),
-		buffer:        buf,
-		procScanner:   ebpf.NewProcScannerWithRootPath(cfg.ProcRoot, cfg.RootPath),
+		cfg:              cfg,
+		allowPrefixes:    prefixes,
+		claimCode:        claimCode,
+		bootID:           bootID,
+		startedAt:        time.Now(),
+		buffer:           buf,
+		obsBuffer:        obsBuf,
+		wsWakeCh:         wakeCh,
+		stopDrainTimeout: 2 * time.Second,
+		procScanner:      ebpf.NewProcScannerWithRootPath(cfg.ProcRoot, cfg.RootPath),
 		replayExec:    replay.NewReplayExecutor(),
 		lastContactAt: time.Now(),
 		watchdogStop:  make(chan struct{}),
@@ -311,6 +327,9 @@ func (s *AgentServer) Shutdown(ctx context.Context) error {
 		_ = s.transportRegistry.CloseAll()
 	}
 	s.buffer.Close()
+	if s.obsBuffer != nil {
+		s.obsBuffer.Close()
+	}
 
 	if s.httpServer != nil {
 		return s.httpServer.Shutdown(ctx)
@@ -343,6 +362,9 @@ func (s *AgentServer) PurgeAll() {
 	s.armedProcesses = nil
 	s.latestDiags = nil
 	s.buffer.Reset()
+	if s.obsBuffer != nil {
+		s.obsBuffer.ResetAll()
+	}
 	s.mu.Unlock()
 
 	s.setNoiseFilter(nil)
@@ -565,12 +587,13 @@ func (s *AgentServer) handleHandshake(w http.ResponseWriter, r *http.Request) {
 			detail = probeDetail + "; " + injectDetail
 		}
 		contractEventCap = &agentproto.ContractEventCapability{
-			TargetFilter: true,
-			Supported:    true,
-			ProbeReady:   probeReady,
-			InjectReady:  injectReady,
-			MountPoints:  []string{agentproto.PubsubMountPointProduceOneWay},
-			Detail:       detail,
+			TargetFilter:     true,
+			Supported:        true,
+			ProbeReady:       probeReady,
+			InjectReady:      injectReady,
+			BlindObservation: true,
+			MountPoints:      s.pubsubCtrl.SupportedMountPoints(),
+			Detail:           detail,
 		}
 	}
 
@@ -858,7 +881,7 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 	log.Printf("[Agent] [HTTP] 收到停录请求: ActiveSessionID=%d (RemoteAddr: %s)", oldRefID, r.RemoteAddr)
 	s.mu.Unlock()
 
-	// 1. 先平滑停止录制并排空在途 TCP 与 Mesh RingBuf 数据，期间暂保留租约防止并发心跳误判
+	// 1. 先平滑停止探针生产并排空在途内核 RingBuf 数据，期间暂保留租约防止并发心跳误判 (ADR-46 D2.3)
 	if s.ebpfMgr != nil {
 		s.ebpfMgr.StopCapture()
 	}
@@ -869,7 +892,30 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 		_ = s.pubsubCtrl.StopCapture(r.Context())
 	}
 
-	// 2. 全部尾部帧入队后，释放本地租约并投递 EVENT_SESSION_DRAINED 终结哨兵帧
+	// 2. 排空核心/契约队列与低优观测队列（超时则统计超时丢弃），严禁 0x07 抢先截断观测尾部
+	var drainTimeoutDrops uint64
+	drainTimeout := s.stopDrainTimeout
+	if drainTimeout <= 0 {
+		drainTimeout = 2 * time.Second
+	}
+	if atomic.LoadInt32(&s.wsActive) == 1 {
+		deadline := time.Now().Add(drainTimeout)
+		for time.Now().Before(deadline) {
+			if atomic.LoadInt32(&s.wsActive) == 0 {
+				break
+			}
+			if s.buffer.Len() == 0 && (s.obsBuffer == nil || s.obsBuffer.Len() == 0) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if s.obsBuffer != nil && s.obsBuffer.Len() > 0 {
+		leftover := s.obsBuffer.Drain()
+		drainTimeoutDrops = uint64(len(leftover))
+	}
+
+	// 3. 双队列排空后，释放本地租约并最后投递 0x07 EVENT_SESSION_DRAINED 终结哨兵帧
 	s.mu.Lock()
 	if s.activeLeaseType == "RECORDING" && (s.activeRefID == oldRefID || oldRefID == 0) {
 		s.activeLeaseType = ""
@@ -886,6 +932,10 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 	s.mu.Unlock()
 
 	_, dropped, total := s.buffer.Stats()
+	var obsBufDropped int64
+	if s.obsBuffer != nil {
+		_, obsBufDropped, _ = s.obsBuffer.Stats()
+	}
 	filteredNoise := s.currentFilteredNoiseFrames()
 	filteredSummary := s.currentFilteredNoiseSummary()
 	s.setNoiseFilter(nil)
@@ -895,20 +945,30 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 	}
 	finalSnap := s.captureStatsSnapshot()
 	var pubsubStats ebpf.PubsubStats
+	var obsSuppression []agentproto.ObservationSuppressionEntry
+	var obsStatsTotals *agentproto.ObservationStatsTotals
 	if s.pubsubCtrl != nil {
 		pubsubStats = s.pubsubCtrl.Stats()
+		entries, totals := s.pubsubCtrl.SuppressionSummary(uint64(obsBufDropped), drainTimeoutDrops)
+		obsSuppression = entries
+		if len(entries) > 0 || totals.PreSampleHits > 0 || totals.KernelRingbufDrops > 0 || totals.AgentBufferDrops > 0 || totals.DrainTimeoutDrops > 0 {
+			obsStatsTotals = &totals
+		}
 	}
-	s.logf("[Agent] [✓ 停录完成]: SessionID=%d, 捕获总帧数=%d, 丢帧=%d, 过滤噪音帧=%d, TCP-In=%d, TCP-Out=%d(dlink=%d), Mesh=%d(写=%d,读=%d,截断=%d,丢弃=%d), Pubsub=(cap=%d,flt=%d,drop=%d,err=%d), WS已发=%d, 恢复 ARMED 待命状态",
+	s.logf("[Agent] [✓ 停录完成]: SessionID=%d, 捕获总帧数=%d, 丢帧=%d, 过滤噪音帧=%d, TCP-In=%d, TCP-Out=%d(dlink=%d), Mesh=%d(写=%d,读=%d,截断=%d,丢弃=%d), Pubsub=(cap=%d,flt=%d,drop=%d,err=%d,obs_hits=%d,obs_sup=%d,obs_kdrop=%d,obs_bdrop=%d,obs_tdrop=%d), WS已发=%d, 恢复 ARMED 待命状态",
 		oldRefID, total, dropped, filteredNoise, finalSnap.ingress.CapturedFrames, finalSnap.egress.CapturedFrames, finalSnap.egress.DlinkEvents,
 		finalSnap.drt.ValidFrames, finalSnap.drt.WriteEvents, finalSnap.drt.ReadEvents, finalSnap.drt.TruncatedFrames, finalSnap.drt.DroppedEvents,
-		pubsubStats.Captured, pubsubStats.Filtered, pubsubStats.Dropped, pubsubStats.ReadErr, finalSnap.wsSent)
+		pubsubStats.Captured, pubsubStats.Filtered, pubsubStats.Dropped, pubsubStats.ReadErr,
+		pubsubStats.ObsPreHits, pubsubStats.ObsSuppressed, pubsubStats.ObsDropped, obsBufDropped, drainTimeoutDrops, finalSnap.wsSent)
 
 	resp := agentproto.StopMonitorResp{
-		CapturedFrames:       total,
-		DroppedFrames:        dropped,
-		BypassedSelfCount:    bypassed,
-		FilteredNoiseFrames:  filteredNoise,
-		FilteredNoiseSummary: filteredSummary,
+		CapturedFrames:                total,
+		DroppedFrames:                 dropped,
+		BypassedSelfCount:             bypassed,
+		FilteredNoiseFrames:           filteredNoise,
+		FilteredNoiseSummary:          filteredSummary,
+		ObservationSuppressionSummary: obsSuppression,
+		ObservationStatsSummary:       obsStatsTotals,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1398,10 +1458,22 @@ func (s *AgentServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		item, ok := s.buffer.Pop(ctx)
-		if !ok || ctx.Err() != nil {
-			closeReason = ctx.Err()
-			return
+		// Priority drain: core RPC + 0x09 contract + 0x07 drained ALWAYS preempt 0x0A observation frames
+		item, ok := s.buffer.TryPop()
+		if !ok && s.obsBuffer != nil {
+			item, ok = s.obsBuffer.TryPop()
+		}
+		if !ok {
+			if s.buffer.IsClosed() {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				closeReason = ctx.Err()
+				return
+			case <-s.wsWakeCh:
+				continue
+			}
 		}
 
 		if err := conn.WriteMessage(websocket.BinaryMessage, item); err != nil {

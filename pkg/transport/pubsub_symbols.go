@@ -6,10 +6,12 @@ import (
 )
 
 const (
-	// DefaultPubsubLibraryName is the shared library exporting PUBSUB_ProduceDataOneWay.
+	// DefaultPubsubLibraryName is the shared library exporting PUBSUB_ProduceDataOneWay & pubsubSubscribePassiveProc.
 	DefaultPubsubLibraryName = "libdophipubsub.so"
-	// PubsubProduceOneWaySymbol is the ADR-42 D1 primary publish-side uprobe symbol.
+	// PubsubProduceOneWaySymbol is the ADR-42 D1 primary publish-side uprobe symbol (P-1).
 	PubsubProduceOneWaySymbol = "PUBSUB_ProduceDataOneWay"
+	// PubsubSubscribePassiveSymbol is the ADR-46 D1 passive subscribe-side convergence uprobe symbol (P-2).
+	PubsubSubscribePassiveSymbol = "pubsubSubscribePassiveProc"
 )
 
 // FindPubsubLibraryPath scans /proc/<pid>/maps for the mapped executable libdophipubsub.so path.
@@ -20,6 +22,11 @@ func FindPubsubLibraryPath(procRoot string, pid uint32) (string, error) {
 // ResolvePubsubSymbolOffset resolves the ELF file offset of PUBSUB_ProduceDataOneWay using pure Go debug/elf.
 func ResolvePubsubSymbolOffset(soPath string) (uint64, error) {
 	return ResolveSymbolFileOffset(soPath, PubsubProduceOneWaySymbol)
+}
+
+// ResolvePubsubSubscribePassiveOffset resolves the ELF file offset of pubsubSubscribePassiveProc using pure Go debug/elf.
+func ResolvePubsubSubscribePassiveOffset(soPath string) (uint64, error) {
+	return ResolveSymbolFileOffset(soPath, PubsubSubscribePassiveSymbol)
 }
 
 // ResolveSymbolFileOffset resolves any STT_FUNC / defined ELF symbol's file offset from .dynsym or .symtab.

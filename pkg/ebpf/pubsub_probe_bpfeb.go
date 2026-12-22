@@ -13,43 +13,75 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type pubsub_probePubsubRateConfig struct {
+	_            structs.HostLayout
+	WindowNs     uint64
+	Threshold    uint32
+	SampleEveryN uint32
+}
+
+type pubsub_probePubsubRateState struct {
+	_                   structs.HostLayout
+	WindowStartNs       uint64
+	WindowCount         uint32
+	SuppressedSinceLast uint32
+	TotalHits           uint64
+	TotalSuppressed     uint64
+}
+
 type pubsub_probePubsubTargetProc struct {
 	_         structs.HostLayout
 	SessionId uint64
 	ProcessId uint64
+	ModeFlags uint32
+	Reserved  uint32
 }
 
 type pubsub_probePubsubTopicKey struct {
 	_     structs.HostLayout
 	Pid   uint32
+	Side  uint8
+	Pad   [3]uint8
 	Topic [64]int8
 }
 
 type pubsub_probePubsubUprobeEvent struct {
-	_           structs.HostLayout
-	SessionId   uint64
-	ProcessId   uint64
-	TimestampNs uint64
-	Pid         uint32
-	Tid         uint32
-	Uid         uint32
-	OrigLen     uint32
-	DataLen     uint32
-	Truncated   uint8
-	Pad         [3]uint8
-	Topic       [64]int8
-	Data        [4096]uint8
+	_               structs.HostLayout
+	SessionId       uint64
+	ProcessId       uint64
+	TimestampNs     uint64
+	Pid             uint32
+	Tid             uint32
+	Uid             uint32
+	OrigLen         uint32
+	DataLen         uint32
+	Truncated       uint8
+	Side            uint8
+	Channel         uint8
+	AbiErr          uint8
+	Topic           [64]int8
+	Data            [4096]uint8
+	TopicId         uint64
+	SampleRate      uint32
+	ExtHeadLen      uint32
+	SuppressedCount uint64
 }
 
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
+	pubsub_probeMapPubsubConfigMap         = "pubsub_config_map"
+	pubsub_probeMapPubsubObsRingbuf        = "pubsub_obs_ringbuf"
+	pubsub_probeMapPubsubRateMap           = "pubsub_rate_map"
 	pubsub_probeMapPubsubRingbuf           = "pubsub_ringbuf"
 	pubsub_probeMapPubsubStatsMap          = "pubsub_stats_map"
 	pubsub_probeMapPubsubTargetPidsMap     = "pubsub_target_pids_map"
 	pubsub_probeMapPubsubTopicWhitelistMap = "pubsub_topic_whitelist_map"
 	pubsub_probeProgPubsubProduceOneway    = "pubsub_produce_oneway"
+	pubsub_probeProgPubsubSubscribePassive = "pubsub_subscribe_passive"
+	pubsub_probeVarUnusedPrc               = "__unused_prc"
+	pubsub_probeVarUnusedPrs               = "__unused_prs"
 	pubsub_probeVarUnusedPtk               = "__unused_ptk"
 	pubsub_probeVarUnusedPtp               = "__unused_ptp"
 	pubsub_probeVarUnusedPue               = "__unused_pue"
@@ -97,13 +129,17 @@ type pubsub_probeSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type pubsub_probeProgramSpecs struct {
-	PubsubProduceOneway *ebpf.ProgramSpec `ebpf:"pubsub_produce_oneway"`
+	PubsubProduceOneway    *ebpf.ProgramSpec `ebpf:"pubsub_produce_oneway"`
+	PubsubSubscribePassive *ebpf.ProgramSpec `ebpf:"pubsub_subscribe_passive"`
 }
 
 // pubsub_probeMapSpecs contains maps before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type pubsub_probeMapSpecs struct {
+	PubsubConfigMap         *ebpf.MapSpec `ebpf:"pubsub_config_map"`
+	PubsubObsRingbuf        *ebpf.MapSpec `ebpf:"pubsub_obs_ringbuf"`
+	PubsubRateMap           *ebpf.MapSpec `ebpf:"pubsub_rate_map"`
 	PubsubRingbuf           *ebpf.MapSpec `ebpf:"pubsub_ringbuf"`
 	PubsubStatsMap          *ebpf.MapSpec `ebpf:"pubsub_stats_map"`
 	PubsubTargetPidsMap     *ebpf.MapSpec `ebpf:"pubsub_target_pids_map"`
@@ -114,6 +150,8 @@ type pubsub_probeMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type pubsub_probeVariableSpecs struct {
+	UnusedPrc *ebpf.VariableSpec `ebpf:"__unused_prc"`
+	UnusedPrs *ebpf.VariableSpec `ebpf:"__unused_prs"`
 	UnusedPtk *ebpf.VariableSpec `ebpf:"__unused_ptk"`
 	UnusedPtp *ebpf.VariableSpec `ebpf:"__unused_ptp"`
 	UnusedPue *ebpf.VariableSpec `ebpf:"__unused_pue"`
@@ -139,6 +177,9 @@ func (o *pubsub_probeObjects) Close() error {
 //
 // It can be passed to loadPubsub_probeObjects or ebpf.CollectionSpec.LoadAndAssign.
 type pubsub_probeMaps struct {
+	PubsubConfigMap         *ebpf.Map `ebpf:"pubsub_config_map"`
+	PubsubObsRingbuf        *ebpf.Map `ebpf:"pubsub_obs_ringbuf"`
+	PubsubRateMap           *ebpf.Map `ebpf:"pubsub_rate_map"`
 	PubsubRingbuf           *ebpf.Map `ebpf:"pubsub_ringbuf"`
 	PubsubStatsMap          *ebpf.Map `ebpf:"pubsub_stats_map"`
 	PubsubTargetPidsMap     *ebpf.Map `ebpf:"pubsub_target_pids_map"`
@@ -147,6 +188,9 @@ type pubsub_probeMaps struct {
 
 func (m *pubsub_probeMaps) Close() error {
 	return _Pubsub_probeClose(
+		m.PubsubConfigMap,
+		m.PubsubObsRingbuf,
+		m.PubsubRateMap,
 		m.PubsubRingbuf,
 		m.PubsubStatsMap,
 		m.PubsubTargetPidsMap,
@@ -158,6 +202,8 @@ func (m *pubsub_probeMaps) Close() error {
 //
 // It can be passed to loadPubsub_probeObjects or ebpf.CollectionSpec.LoadAndAssign.
 type pubsub_probeVariables struct {
+	UnusedPrc *ebpf.Variable `ebpf:"__unused_prc"`
+	UnusedPrs *ebpf.Variable `ebpf:"__unused_prs"`
 	UnusedPtk *ebpf.Variable `ebpf:"__unused_ptk"`
 	UnusedPtp *ebpf.Variable `ebpf:"__unused_ptp"`
 	UnusedPue *ebpf.Variable `ebpf:"__unused_pue"`
@@ -167,12 +213,14 @@ type pubsub_probeVariables struct {
 //
 // It can be passed to loadPubsub_probeObjects or ebpf.CollectionSpec.LoadAndAssign.
 type pubsub_probePrograms struct {
-	PubsubProduceOneway *ebpf.Program `ebpf:"pubsub_produce_oneway"`
+	PubsubProduceOneway    *ebpf.Program `ebpf:"pubsub_produce_oneway"`
+	PubsubSubscribePassive *ebpf.Program `ebpf:"pubsub_subscribe_passive"`
 }
 
 func (p *pubsub_probePrograms) Close() error {
 	return _Pubsub_probeClose(
 		p.PubsubProduceOneway,
+		p.PubsubSubscribePassive,
 	)
 }
 

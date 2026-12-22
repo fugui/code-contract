@@ -84,8 +84,12 @@ func TestPubsubCompositeKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := spec.Maps["pubsub_topic_whitelist_map"].KeySize; got != 68 {
-		t.Fatalf("缺 PID 的白名单键，长度 %d", got)
+	wl := spec.Maps["pubsub_topic_whitelist_map"]
+	if got := wl.KeySize; got != 72 {
+		t.Fatalf("期望 (pid, side, topic) 复合键长度 72，实际 %d", got)
+	}
+	if wl.MaxEntries != 1024 {
+		t.Fatalf("期望策略表容量 1024，实际 %d", wl.MaxEntries)
 	}
 }
 
