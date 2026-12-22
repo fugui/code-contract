@@ -545,8 +545,10 @@ type quickRecordDiscoveryReq struct {
 	RequestID            string            `json:"request_id" binding:"required"`
 	IdentityOverrides    map[string]uint64 `json:"identity_overrides"`
 	ConfirmLowConfidence bool              `json:"confirm_low_confidence"`
-	NoiseFilterEnabled   *bool             `json:"noise_filter_enabled,omitempty"`
-	NoiseExcludeRules    []string          `json:"noise_exclude_rules,omitempty"`
+	NoiseFilterEnabled        *bool    `json:"noise_filter_enabled,omitempty"`
+	NoiseExcludeRules         []string `json:"noise_exclude_rules,omitempty"`
+	BlindObservation          bool     `json:"blind_observation,omitempty"`
+	ObservationPromotedTopics []string `json:"observation_promoted_topics,omitempty"`
 }
 
 // QuickRecordDiscovery handles POST /api/discovery/quick-record (M31 4-step Saga).
@@ -603,9 +605,11 @@ func QuickRecordDiscovery(c *gin.Context) {
 		RequestID:            strings.TrimSpace(req.RequestID),
 		IdentityOverrides:    req.IdentityOverrides,
 		ConfirmLowConfidence: req.ConfirmLowConfidence,
-		NoiseFilterEnabled:   req.NoiseFilterEnabled,
-		NoiseExcludeRules:    req.NoiseExcludeRules,
-		OperatorID:           userID,
+		NoiseFilterEnabled:        req.NoiseFilterEnabled,
+		NoiseExcludeRules:         req.NoiseExcludeRules,
+		BlindObservation:          req.BlindObservation,
+		ObservationPromotedTopics: req.ObservationPromotedTopics,
+		OperatorID:                userID,
 		IsAdmin:              isAdmin,
 	})
 	if err != nil {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
+	"strings"
 	"time"
 
 	commonAudit "code-common/backend/audit"
@@ -45,6 +47,21 @@ func (c *RetentionCleaner) CleanExpired(ctx context.Context, retentionDays int) 
 		droppedPartitions = append(droppedPartitions, droppedEventParts...)
 	}
 
+	// 1.5 独立短保留期（默认 7 天）自动 DROP 过期的 Pub/Sub 盲录观测分区表 (ADR-46 D5)
+	obsRetentionDays := models.DefaultObservationRetentionDays
+	var obsSetting models.ModuleSetting
+	if sErr := c.db.WithContext(ctx).Where("setting_key = ?", "pubsub_observation_retention_days").First(&obsSetting).Error; sErr == nil {
+		if parsed, pErr := strconv.Atoi(strings.TrimSpace(obsSetting.SettingVal)); pErr == nil && parsed > 0 {
+			obsRetentionDays = parsed
+		}
+	}
+	opm := &models.PubsubObservationPartitionManager{}
+	if droppedObsParts, oErr := opm.PurgeExpiredPartitions(c.db, obsRetentionDays, now); oErr != nil {
+		log.Printf("[RetentionCleaner] 警告: DROP Pub/Sub 观测分区表部分失败: %v", oErr)
+	} else if len(droppedObsParts) > 0 {
+		droppedPartitions = append(droppedPartitions, droppedObsParts...)
+	}
+
 	// 2. 分批清理过期终态会话及其关联记录
 	cutoff := now.AddDate(0, 0, -retentionDays)
 	var deletedSessionsCount int64
@@ -59,8 +76,12 @@ func (c *RetentionCleaner) CleanExpired(ctx context.Context, retentionDays int) 
 	}
 
 	if len(sessionIDs) > 0 {
-		// 删除关联未分区的辅助数据 (如有)
+		// 删除关联未分区的辅助数据与残余事件/观测行
 		_ = c.db.WithContext(ctx).Where("session_id IN ?", sessionIDs).Delete(&models.RpcRecord{}).Error
+		_ = c.db.WithContext(ctx).Where("session_id IN ?", sessionIDs).Delete(&models.ContractEventRecord{}).Error
+		if c.db.Migrator().HasTable(&models.PubsubObservationRecord{}) {
+			_ = c.db.WithContext(ctx).Where("session_id IN ?", sessionIDs).Delete(&models.PubsubObservationRecord{}).Error
+		}
 		res := c.db.WithContext(ctx).Where("id IN ?", sessionIDs).Delete(&models.RecordingSession{})
 		deletedSessionsCount = res.RowsAffected
 	}

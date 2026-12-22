@@ -323,6 +323,14 @@ func HydrateEventInjectionPlans(
 	out := make([]agentproto.EventInjectionPlan, len(plans))
 	copy(out, plans)
 	for i := range out {
+		refType := strings.ToUpper(strings.TrimSpace(out[i].ReferenceType))
+		if refType == "OBSERVATION" || refType == "OBSERVATION_RECORD" {
+			return nil, &EventInjectionValidationError{
+				HTTPStatus: http.StatusUnprocessableEntity,
+				Code:       ErrCodeEventInjectionPlanInvalid,
+				Message:    fmt.Sprintf("第 %d 条事件注入计划引用了盲录观测记录，观测层严禁用于重放注入（ADR-46 D4）", i+1),
+			}
+		}
 		if out[i].EventRecordID == nil || *out[i].EventRecordID == 0 {
 			return nil, &EventInjectionValidationError{
 				HTTPStatus: http.StatusUnprocessableEntity,
@@ -339,6 +347,17 @@ func HydrateEventInjectionPlans(
 		}
 		var rec models.ContractEventRecord
 		if err := q.First(&rec).Error; err != nil {
+			var obsCnt int64
+			if db.Migrator().HasTable(&models.PubsubObservationRecord{}) {
+				_ = db.WithContext(ctx).Model(&models.PubsubObservationRecord{}).Where("id = ?", *out[i].EventRecordID).Count(&obsCnt).Error
+			}
+			if obsCnt > 0 {
+				return nil, &EventInjectionValidationError{
+					HTTPStatus: http.StatusUnprocessableEntity,
+					Code:       ErrCodeEventInjectionPlanInvalid,
+					Message:    fmt.Sprintf("引用的记录 ID:%d 属于盲录观测层，观测记录严禁用于重放注入，请审核启用绑定后重新录制契约事件（ADR-46 D4）", *out[i].EventRecordID),
+				}
+			}
 			return nil, &EventInjectionValidationError{
 				HTTPStatus: http.StatusUnprocessableEntity,
 				Code:       ErrCodeEventInjectionPlanInvalid,

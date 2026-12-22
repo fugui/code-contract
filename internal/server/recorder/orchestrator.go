@@ -39,20 +39,26 @@ var (
 
 // StartSessionReq 创建协同录制请求
 type StartSessionReq struct {
-	ProductID               uint                `json:"-"`
-	Name                    string              `json:"name" binding:"required"`
-	Scope                   string              `json:"scope"`
-	TargetProcessIDs        []uint64            `json:"target_process_ids" binding:"required"`
-	ExcludedEventBindingIDs []uint64            `json:"excluded_event_binding_ids,omitempty"`
-	IncludedEventTargetKeys []string            `json:"included_event_target_keys"`
-	IncludedEventBindingIDs []uint64            `json:"included_event_binding_ids"`
-	TargetPIDsByProcess     map[uint64][]uint32 `json:"target_pids_by_process,omitempty"`
-	MaxDurationSec          int                 `json:"max_duration_sec"`
-	MaxFrames               int                 `json:"max_frames"`
-	MaxFrameBytes           int                 `json:"max_frame_bytes"`
-	NoiseFilterEnabled      *bool               `json:"noise_filter_enabled,omitempty"`
-	NoiseExcludeRules       []string            `json:"noise_exclude_rules,omitempty"`
-	Description             string              `json:"description"`
+	ProductID                 uint                `json:"-"`
+	Name                      string              `json:"name" binding:"required"`
+	Scope                     string              `json:"scope"`
+	TargetProcessIDs          []uint64            `json:"target_process_ids" binding:"required"`
+	ExcludedEventBindingIDs   []uint64            `json:"excluded_event_binding_ids,omitempty"`
+	IncludedEventTargetKeys   []string            `json:"included_event_target_keys"`
+	IncludedEventBindingIDs   []uint64            `json:"included_event_binding_ids"`
+	TargetPIDsByProcess       map[uint64][]uint32 `json:"target_pids_by_process,omitempty"`
+	MaxDurationSec            int                 `json:"max_duration_sec"`
+	MaxFrames                 int                 `json:"max_frames"`
+	MaxFrameBytes             int                 `json:"max_frame_bytes"`
+	NoiseFilterEnabled        *bool               `json:"noise_filter_enabled,omitempty"`
+	NoiseExcludeRules         []string            `json:"noise_exclude_rules,omitempty"`
+	BlindObservation          bool                `json:"blind_observation,omitempty"`
+	ObservationPromotedTopics []string            `json:"observation_promoted_topics,omitempty"`
+	ObservationRateWindowSec  int                 `json:"observation_rate_window_sec,omitempty"`
+	ObservationRateThreshold  uint32              `json:"observation_rate_threshold,omitempty"`
+	ObservationSampleRate     uint32              `json:"observation_sample_rate,omitempty"`
+	ObservationNoiseRules     []string            `json:"observation_noise_rules,omitempty"`
+	Description               string              `json:"description"`
 }
 
 // SessionListQuery 列表检索参数
@@ -74,6 +80,7 @@ type Orchestrator struct {
 	db             *gorm.DB
 	assembler      *ExchangeAssembler
 	eventIngestor  *EventIngestor
+	obsIngestor    *ObservationIngestor
 	httpClient     *http.Client
 	timers         sync.Map // sessionID (uint64) -> *time.Timer
 	streamCancels  sync.Map // sessionID (uint64) -> context.CancelFunc
@@ -159,6 +166,7 @@ func NewOrchestrator(db *gorm.DB, assembler *ExchangeAssembler) *Orchestrator {
 		db:            db,
 		assembler:     assembler,
 		eventIngestor: NewEventIngestor(db),
+		obsIngestor:   NewObservationIngestor(db, defaultObsQueueCapacity),
 		httpClient:    client,
 		drainTimeout:  2 * time.Second,
 	}
@@ -294,28 +302,37 @@ func (o *Orchestrator) StartSession(
 	targetProcBytes, _ := json.Marshal(req.TargetProcessIDs)
 	sessionNo := fmt.Sprintf("REC_%s_%d", time.Now().Format("20060102150405"), time.Now().UnixNano()%1000)
 
+	// 合并会话级与产品级「下次全量」观测主题列表 (ADR-46 D2.1)
+	promotedMerged := mergeUniqueTopics(LoadProductPromotedTopics(ctx, o.db, productID), req.ObservationPromotedTopics)
+	promotedBytes, _ := json.Marshal(promotedMerged)
+	if len(promotedMerged) == 0 {
+		promotedBytes = []byte("[]")
+	}
+
 	session := &models.RecordingSession{
-		ProductID:          productID,
-		SessionNo:          sessionNo,
-		Name:               req.Name,
-		Scope:              scope,
-		OwnerID:            userID,
-		Status:             models.SessionStatusPending,
-		LeasedAgentIDs:     datatypes.JSON(leasedBytes),
-		TargetProcessIDs:   datatypes.JSON(targetProcBytes),
-		ProcessSnapshots:   datatypes.JSON(snapshotBytes),
-		EndpointSnapshots:  datatypes.JSON(epSnapshotBytes),
-		CSGSnapshots:       datatypes.JSON(csgSnapshotBytes),
-		ProcessDiagnostics: datatypes.JSON([]byte("[]")),
-		MaxDurationSec:     maxDur,
-		MaxFrames:          maxFrames,
-		MaxFrameBytes:      maxBytes,
-		NoiseFilterEnabled: noiseEnabled,
-		NoiseExcludeRules:  datatypes.JSON(noiseRulesBytes),
-		CreatedBy:          userID,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-		Description:        req.Description,
+		ProductID:                 productID,
+		SessionNo:                 sessionNo,
+		Name:                      req.Name,
+		Scope:                     scope,
+		OwnerID:                   userID,
+		Status:                    models.SessionStatusPending,
+		LeasedAgentIDs:            datatypes.JSON(leasedBytes),
+		TargetProcessIDs:          datatypes.JSON(targetProcBytes),
+		ProcessSnapshots:          datatypes.JSON(snapshotBytes),
+		EndpointSnapshots:         datatypes.JSON(epSnapshotBytes),
+		CSGSnapshots:              datatypes.JSON(csgSnapshotBytes),
+		ProcessDiagnostics:        datatypes.JSON([]byte("[]")),
+		MaxDurationSec:            maxDur,
+		MaxFrames:                 maxFrames,
+		MaxFrameBytes:             maxBytes,
+		NoiseFilterEnabled:        noiseEnabled,
+		NoiseExcludeRules:         datatypes.JSON(noiseRulesBytes),
+		BlindObservationEnabled:   req.BlindObservation,
+		ObservationPromotedTopics: datatypes.JSON(promotedBytes),
+		CreatedBy:                 userID,
+		CreatedAt:                 now,
+		UpdatedAt:                 now,
+		Description:               req.Description,
 	}
 
 	if err := o.db.WithContext(ctx).Create(session).Error; err != nil {
@@ -385,11 +402,21 @@ func (o *Orchestrator) StartSession(
 		}
 		allDiags = append(allDiags, eventDiags...)
 
+		obsTargets, obsDiags := buildObservationTargets(agt, agtProcs, req.BlindObservation)
+		allDiags = append(allDiags, obsDiags...)
+
 		syncReq := agentproto.SyncMonitorReq{
-			SessionID:    session.ID,
-			Processes:    specs,
-			ExcludeRules: effectiveNoiseRules,
-			EventTargets: targets,
+			SessionID:                 session.ID,
+			Processes:                 specs,
+			ExcludeRules:              effectiveNoiseRules,
+			EventTargets:              targets,
+			BlindObservation:          req.BlindObservation && len(obsTargets) > 0,
+			ObservationTargets:        obsTargets,
+			ObservationPromotedTopics: promotedMerged,
+			ObservationRateWindowSec:  req.ObservationRateWindowSec,
+			ObservationRateThreshold:  req.ObservationRateThreshold,
+			ObservationSampleRate:     req.ObservationSampleRate,
+			ObservationNoiseRules:     req.ObservationNoiseRules,
 		}
 		diags, syncErr := o.callAgentSync(ctx, agt, syncReq)
 		if syncErr != nil {
@@ -459,6 +486,19 @@ func (o *Orchestrator) SyncAgentMonitors(ctx context.Context, agt *models.Agent,
 	}
 	targets, warnings := o.resolveSessionEventTargets(ctx, agt, snap.VersionID, procs, nil)
 	req.EventTargets = targets
+
+	blindEnabled := req.BlindObservation || session.BlindObservationEnabled
+	if blindEnabled {
+		obsTargets, obsDiags := buildObservationTargets(agt, procs, true)
+		warnings = append(warnings, obsDiags...)
+		req.BlindObservation = len(obsTargets) > 0
+		req.ObservationTargets = obsTargets
+		req.ObservationPromotedTopics = mergeUniqueTopics(LoadProductPromotedTopics(ctx, o.db, agt.ProductID), req.ObservationPromotedTopics)
+	} else {
+		req.BlindObservation = false
+		req.ObservationTargets = nil
+	}
+
 	diags, err := o.callAgentSync(ctx, agt, req)
 	return append(diags, warnings...), err
 }
@@ -522,6 +562,8 @@ func (o *Orchestrator) StopSession(
 		reqType   string
 	}
 	noiseAgg := make(map[noiseAggKey]int64)
+	var agentObsEntries []agentproto.ObservationSuppressionEntry
+	var agentObsTotals []agentproto.ObservationStatsTotals
 	for _, agt := range agents {
 		if stopResp, stopErr := o.callAgentStop(ctx, &agt, session.ID); stopErr == nil && stopResp != nil {
 			totalFilteredNoiseFrames += stopResp.FilteredNoiseFrames
@@ -534,6 +576,13 @@ func (o *Orchestrator) StopSession(
 					reqType:   entry.ReqType,
 				}
 				noiseAgg[k] += entry.Count
+			}
+			for _, obsEntry := range stopResp.ObservationSuppressionSummary {
+				obsEntry.AgentID = agt.ID
+				agentObsEntries = append(agentObsEntries, obsEntry)
+			}
+			if stopResp.ObservationStatsSummary != nil {
+				agentObsTotals = append(agentObsTotals, *stopResp.ObservationStatsSummary)
 			}
 		}
 	}
@@ -584,12 +633,24 @@ func (o *Orchestrator) StopSession(
 		}
 	}
 
-	// 3. 刷空 ExchangeAssembler 挂起帧
+	// 3. 刷空 ExchangeAssembler 挂起帧与异步观测批量入库队列
 	if o.assembler != nil {
 		defer o.assembler.releaseRecording(sessionID)
 		o.assembler.RemoveSessionLimit(sessionID)
 		o.assembler.drainRecording(sessionID)
 	}
+	var serverObsStats map[obsServerStatKey]obsServerStat
+	if o.obsIngestor != nil {
+		flushCtx, flushCancel := context.WithTimeout(ctx, 5*time.Second)
+		serverObsStats = o.obsIngestor.FlushSession(flushCtx, sessionID)
+		flushCancel()
+	}
+	mergedObsEntries, mergedObsTotals := MergeObservationSuppressionStats(agentObsEntries, agentObsTotals, serverObsStats)
+	obsSuppressionBytes, _ := json.Marshal(mergedObsEntries)
+	if len(mergedObsEntries) == 0 {
+		obsSuppressionBytes = []byte("[]")
+	}
+	obsStatsBytes, _ := json.Marshal(mergedObsTotals)
 
 	// 4. 原子释放全部 Agent 排他租约
 	if len(agentIDs) > 0 {
@@ -614,12 +675,14 @@ func (o *Orchestrator) StopSession(
 	stoppedAt := time.Now()
 
 	updates := map[string]interface{}{
-		"status":                 finalStatus,
-		"stopped_at":             &stoppedAt,
-		"stop_reason":            reason,
-		"captured_frames":        capturedCount,
-		"filtered_noise_frames":  totalFilteredNoiseFrames,
-		"filtered_noise_summary": datatypes.JSON(filteredNoiseSummaryBytes),
+		"status":                          finalStatus,
+		"stopped_at":                      &stoppedAt,
+		"stop_reason":                     reason,
+		"captured_frames":                 capturedCount,
+		"filtered_noise_frames":           totalFilteredNoiseFrames,
+		"filtered_noise_summary":          datatypes.JSON(filteredNoiseSummaryBytes),
+		"observation_suppression_summary": datatypes.JSON(obsSuppressionBytes),
+		"observation_stats_summary":       datatypes.JSON(obsStatsBytes),
 	}
 	if totalAgentDroppedFrames > session.DroppedFrames {
 		updates["dropped_frames"] = totalAgentDroppedFrames
@@ -635,6 +698,8 @@ func (o *Orchestrator) StopSession(
 	session.CapturedFrames = capturedCount
 	session.FilteredNoiseFrames = totalFilteredNoiseFrames
 	session.FilteredNoiseSummary = datatypes.JSON(filteredNoiseSummaryBytes)
+	session.ObservationSuppressionSummary = datatypes.JSON(obsSuppressionBytes)
+	session.ObservationStatsSummary = datatypes.JSON(obsStatsBytes)
 
 	// 用户操作由 API 统一记录双方身份和结果。系统自动停录在此留痕。
 	if userID == 0 {
@@ -726,6 +791,8 @@ func (o *Orchestrator) RemoveProcessFromSession(
 	if res.RowsAffected == 0 {
 		return nil, ErrSessionAlreadyEnded
 	}
+	// 使会话进程授权缓存失效，防止已移除进程继续接收观测帧 (ADR-46 D1)
+	o.sessionProdIDs.Delete(sessionID)
 	if err := o.db.WithContext(ctx).First(&session, sessionID).Error; err != nil {
 		return nil, err
 	}
@@ -813,9 +880,12 @@ func (o *Orchestrator) DeleteSession(
 		return errors.New("409 Conflict: 存在依赖该素材的重放任务，无法删除")
 	}
 
-	// 删除关联RPC 记录、契约事件与会话
+	// 删除关联RPC 记录、契约事件、盲录观测记录与会话 (ADR-46 O-1 级联删除)
 	_ = o.db.WithContext(ctx).Where("session_id = ?", sessionID).Delete(&models.RpcRecord{}).Error
 	_ = o.db.WithContext(ctx).Where("session_id = ?", sessionID).Delete(&models.ContractEventRecord{}).Error
+	if o.db.Migrator().HasTable(&models.PubsubObservationRecord{}) {
+		_, _ = (&models.PubsubObservationPartitionManager{}).DeleteBySessionID(o.db.WithContext(ctx), sessionID)
+	}
 	if err := o.db.WithContext(ctx).Delete(&session).Error; err != nil {
 		return fmt.Errorf("删除录制会话失败: %w", err)
 	}
@@ -1009,6 +1079,25 @@ func (o *Orchestrator) populateCapturedEventCounts(ctx context.Context, sessions
 			s.CapturedEventCount = cntMap[s.ID]
 		}
 	}
+	if o.db.Migrator().HasTable(&models.PubsubObservationRecord{}) {
+		var obsRows []eventCountRow
+		if err := o.db.WithContext(ctx).
+			Model(&models.PubsubObservationRecord{}).
+			Select("session_id, COUNT(*) AS cnt").
+			Where("session_id IN ?", sessionIDs).
+			Group("session_id").
+			Scan(&obsRows).Error; err == nil {
+			obsCntMap := make(map[uint64]int64, len(obsRows))
+			for _, r := range obsRows {
+				obsCntMap[r.SessionID] = r.Cnt
+			}
+			for _, s := range sessions {
+				if s != nil {
+					s.ObservedEventCount = obsCntMap[s.ID]
+				}
+			}
+		}
+	}
 }
 
 func (o *Orchestrator) callAgentSync(ctx context.Context, agt *models.Agent, req agentproto.SyncMonitorReq) ([]agentproto.ProcessDiagStatus, error) {
@@ -1175,36 +1264,82 @@ func (o *Orchestrator) readAgentStream(ctx context.Context, sessionID uint64, ag
 			if header.SessionOrTaskID == sessionID && header.ProcessID > 0 {
 				o.handleContractEventPayload(ctx, sessionID, agentID, header, payload)
 			}
+		case agentproto.EventPubsubObservation:
+			if header.SessionOrTaskID == sessionID && header.ProcessID > 0 {
+				o.handlePubsubObservationPayload(ctx, sessionID, agentID, header, payload)
+			}
 		}
 	}
 }
 
 type cachedSessionMeta struct {
-	receipts  []agentproto.ProcessDiagStatus
-	productID uint
-	snapshots map[uint64]models.ContractSnapshot
+	receipts                []agentproto.ProcessDiagStatus
+	productID               uint
+	snapshots               map[uint64]models.ContractSnapshot
+	procArchByID            map[uint64]uint64
+	leasedAgentIDs          map[uint64]bool
+	targetProcIDs           map[uint64]bool
+	blindObservationEnabled bool
+}
+
+func (o *Orchestrator) loadCachedSessionMeta(ctx context.Context, sessionID uint64) cachedSessionMeta {
+	if val, ok := o.sessionProdIDs.Load(sessionID); ok {
+		return val.(cachedSessionMeta)
+	}
+	var meta cachedSessionMeta
+	var sess models.RecordingSession
+	if err := o.db.WithContext(ctx).Select(
+		"product_id",
+		"contract_snapshots",
+		"process_diagnostics",
+		"process_snapshots",
+		"target_process_ids",
+		"leased_agent_ids",
+		"blind_observation_enabled",
+	).Where("id = ?", sessionID).First(&sess).Error; err == nil {
+		meta.productID = sess.ProductID
+		meta.blindObservationEnabled = sess.BlindObservationEnabled
+		_ = json.Unmarshal(sess.ProcessDiagnostics, &meta.receipts)
+		if len(sess.ContractSnapshots) > 0 {
+			_ = json.Unmarshal(sess.ContractSnapshots, &meta.snapshots)
+		}
+		if len(sess.ProcessSnapshots) > 0 {
+			var pSnaps []models.ProcessSnapshotItem
+			if json.Unmarshal(sess.ProcessSnapshots, &pSnaps) == nil {
+				meta.procArchByID = make(map[uint64]uint64, len(pSnaps))
+				for _, ps := range pSnaps {
+					meta.procArchByID[ps.ProcessID] = ps.ArchProcessID
+				}
+			}
+		}
+		if len(sess.TargetProcessIDs) > 0 {
+			var tIDs []uint64
+			if json.Unmarshal(sess.TargetProcessIDs, &tIDs) == nil {
+				meta.targetProcIDs = make(map[uint64]bool, len(tIDs))
+				for _, tid := range tIDs {
+					meta.targetProcIDs[tid] = true
+				}
+			}
+		}
+		if len(sess.LeasedAgentIDs) > 0 {
+			var aIDs []uint64
+			if json.Unmarshal(sess.LeasedAgentIDs, &aIDs) == nil && len(aIDs) > 0 {
+				meta.leasedAgentIDs = make(map[uint64]bool, len(aIDs))
+				for _, aid := range aIDs {
+					meta.leasedAgentIDs[aid] = true
+				}
+			}
+		}
+		o.sessionProdIDs.Store(sessionID, meta)
+	}
+	return meta
 }
 
 func (o *Orchestrator) handleContractEventPayload(ctx context.Context, sessionID, agentID uint64, header agentproto.EnvelopeHeader, payload []byte) {
 	if o == nil || o.eventIngestor == nil || o.db == nil {
 		return
 	}
-	var meta cachedSessionMeta
-	if val, ok := o.sessionProdIDs.Load(sessionID); ok {
-		meta = val.(cachedSessionMeta)
-	} else {
-		var sess models.RecordingSession
-		if err := o.db.WithContext(ctx).Select("product_id", "contract_snapshots", "process_diagnostics").Where("id = ?", sessionID).First(&sess).Error; err == nil {
-			meta.productID = sess.ProductID
-			if json.Unmarshal(sess.ProcessDiagnostics, &meta.receipts) != nil {
-				return
-			}
-			if len(sess.ContractSnapshots) > 0 {
-				_ = json.Unmarshal(sess.ContractSnapshots, &meta.snapshots)
-			}
-			o.sessionProdIDs.Store(sessionID, meta)
-		}
-	}
+	meta := o.loadCachedSessionMeta(ctx, sessionID)
 	snap, ok := meta.snapshots[agentID]
 	if !ok || snap.VersionID == 0 {
 		return
@@ -1213,4 +1348,42 @@ func (o *Orchestrator) handleContractEventPayload(ctx context.Context, sessionID
 	if err := o.eventIngestor.IngestPayload(ctx, meta.productID, versionID, sessionID, agentID, header, payload, meta.receipts); err != nil {
 		log.Printf("[Orchestrator] 契约事件入库失败 (session=%d): %v", sessionID, err)
 	}
+}
+
+func (o *Orchestrator) handlePubsubObservationPayload(ctx context.Context, sessionID, agentID uint64, header agentproto.EnvelopeHeader, payload []byte) {
+	if o == nil || o.obsIngestor == nil || o.db == nil {
+		return
+	}
+	meta := o.loadCachedSessionMeta(ctx, sessionID)
+	// 严格遵循 ADR-46 D1 授权判定矩阵：盲录未开启、非明选进程（含 auto_publisher_heal 或已移除进程）或 Agent 不属于本会话一律丢弃
+	if !meta.blindObservationEnabled || !meta.targetProcIDs[header.ProcessID] {
+		return
+	}
+	if len(meta.leasedAgentIDs) > 0 && !meta.leasedAgentIDs[agentID] {
+		return
+	}
+	var versionID uint
+	if snap, ok := meta.snapshots[agentID]; ok {
+		versionID = snap.VersionID
+	}
+	archID := meta.procArchByID[header.ProcessID]
+	if err := o.obsIngestor.EnqueuePayload(meta.productID, versionID, sessionID, agentID, header, payload, archID); err != nil {
+		log.Printf("[Orchestrator] 盲录观测事件入队失败 (session=%d): %v", sessionID, err)
+	}
+}
+
+func mergeUniqueTopics(lists ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, list := range lists {
+		for _, item := range list {
+			t := strings.TrimSpace(item)
+			if t == "" || len(t) > models.MaxPubsubTopicLen || strings.ContainsRune(t, 0) || seen[t] {
+				continue
+			}
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
 }

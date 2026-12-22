@@ -62,12 +62,25 @@ func BuildContractEventRecord(
 	frame agentproto.ContractEventFrame,
 	binding *models.ContractEventBinding,
 ) (*models.ContractEventRecord, error) {
+	envStatus := strings.ToUpper(strings.TrimSpace(frame.EnvelopeStatus))
+	if envStatus == agentproto.EnvelopeStatusDecodeFailed {
+		return nil, errors.New("剥壳失败帧 (DECODE_FAILED) 严禁提取关联键或写入契约事件层")
+	}
+	if frame.Truncated {
+		return nil, errors.New("截断事件帧严禁提取关联键或写入契约事件层")
+	}
+
 	payloadBytes := frame.PayloadBytes
 	traceID := frame.TraceID
 	spanID := frame.SpanID
 	fatherSpanID := frame.FatherSpanID
-	if (len(payloadBytes) == 0 || traceID == 0) && len(frame.RawDataWithTrace) > 0 {
-		if dec, err := dophi_pubsub.DecodeDataWithTrace(frame.RawDataWithTrace); err == nil {
+	if (len(payloadBytes) == 0 || traceID == 0) && len(frame.RawDataWithTrace) > 0 && envStatus != agentproto.EnvelopeStatusEmptyRaw {
+		dec, err := dophi_pubsub.DecodeDataWithTrace(frame.RawDataWithTrace)
+		if err != nil {
+			if len(payloadBytes) == 0 {
+				return nil, errors.New("DataWithTrace 剥壳失败 (DECODE_FAILED)，严禁提取关联键或写入契约层")
+			}
+		} else {
 			if len(payloadBytes) == 0 && len(dec.RawData) > 0 {
 				payloadBytes = dec.RawData
 			}
@@ -82,8 +95,8 @@ func BuildContractEventRecord(
 			}
 		}
 	}
-	if len(payloadBytes) == 0 {
-		payloadBytes = frame.RawDataWithTrace
+	if envStatus == agentproto.EnvelopeStatusEmptyRaw {
+		payloadBytes = nil
 	}
 
 	side := strings.ToUpper(strings.TrimSpace(frame.Side))
@@ -185,6 +198,9 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 	}
 	if frame.Truncated || frame.PID != header.CapturedPID || len(frame.BindingIDs) == 0 {
 		return errors.New("事件截断或信封不完整")
+	}
+	if strings.EqualFold(strings.TrimSpace(frame.EnvelopeStatus), agentproto.EnvelopeStatusDecodeFailed) {
+		return errors.New("剥壳失败帧 (DECODE_FAILED) 严禁写入契约事件层")
 	}
 	db := ing.db.WithContext(ctx)
 	var p models.Process

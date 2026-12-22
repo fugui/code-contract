@@ -103,11 +103,13 @@ type QuickRecordInput struct {
 	RequestID            string
 	IdentityOverrides    map[string]uint64
 	ConfirmLowConfidence bool
-	NoiseFilterEnabled   *bool
-	NoiseExcludeRules    []string
-	OperatorID           uint
-	IsAdmin              bool
-	beforeStep3Hook      func() error
+	NoiseFilterEnabled        *bool
+	NoiseExcludeRules         []string
+	BlindObservation          bool
+	ObservationPromotedTopics []string
+	OperatorID                uint
+	IsAdmin                   bool
+	beforeStep3Hook           func() error
 }
 
 // QuickRecordResult 一键直录 Saga 返回结果
@@ -399,28 +401,34 @@ func ExecuteQuickRecordSaga(
 		noiseRulesBytes = []byte("[]")
 	}
 	now := time.Now()
+	promotedBytes, _ := json.Marshal(in.ObservationPromotedTopics)
+	if len(in.ObservationPromotedTopics) == 0 {
+		promotedBytes = []byte("[]")
+	}
 	session := &models.RecordingSession{
-		ProductID:          agent.ProductID,
-		SessionNo:          fmt.Sprintf("QREC_%s_%d", now.Format("20060102150405"), now.UnixNano()%10000),
-		Name:               sessName,
-		Scope:              scope,
-		OwnerID:            in.OperatorID,
-		Status:             models.SessionStatusPending,
-		LeasedAgentIDs:     datatypes.JSON(leasedBytes),
-		TargetProcessIDs:   datatypes.JSON(targetProcBytes),
-		ProcessSnapshots:   datatypes.JSON(procSnapBytes),
-		EndpointSnapshots:  datatypes.JSON(epSnapBytes),
-		CSGSnapshots:       datatypes.JSON(csgSnapBytes),
-		ProcessDiagnostics: datatypes.JSON([]byte("[]")),
-		MaxDurationSec:     maxDur,
-		MaxFrames:          maxFrames,
-		MaxFrameBytes:      maxBytes,
-		NoiseFilterEnabled: noiseEnabled,
-		NoiseExcludeRules:  datatypes.JSON(noiseRulesBytes),
-		CreatedBy:          in.OperatorID,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-		Description:        fmt.Sprintf("Discovery 一键直录 (request_id=%s)", reqID),
+		ProductID:                 agent.ProductID,
+		SessionNo:                 fmt.Sprintf("QREC_%s_%d", now.Format("20060102150405"), now.UnixNano()%10000),
+		Name:                      sessName,
+		Scope:                     scope,
+		OwnerID:                   in.OperatorID,
+		Status:                    models.SessionStatusPending,
+		LeasedAgentIDs:            datatypes.JSON(leasedBytes),
+		TargetProcessIDs:          datatypes.JSON(targetProcBytes),
+		ProcessSnapshots:          datatypes.JSON(procSnapBytes),
+		EndpointSnapshots:         datatypes.JSON(epSnapBytes),
+		CSGSnapshots:              datatypes.JSON(csgSnapBytes),
+		ProcessDiagnostics:        datatypes.JSON([]byte("[]")),
+		MaxDurationSec:            maxDur,
+		MaxFrames:                 maxFrames,
+		MaxFrameBytes:             maxBytes,
+		NoiseFilterEnabled:        noiseEnabled,
+		NoiseExcludeRules:         datatypes.JSON(noiseRulesBytes),
+		BlindObservationEnabled:   in.BlindObservation,
+		ObservationPromotedTopics: datatypes.JSON(promotedBytes),
+		CreatedBy:                 in.OperatorID,
+		CreatedAt:                 now,
+		UpdatedAt:                 now,
+		Description:               fmt.Sprintf("Discovery 一键直录 (request_id=%s)", reqID),
 	}
 
 	if err := db.WithContext(ctx).Create(session).Error; err != nil {
@@ -485,11 +493,13 @@ func ExecuteQuickRecordSaga(
 	}
 
 	syncReq := agentproto.SyncMonitorReq{
-		SessionID:      session.ID,
-		MaxFrameBytes:  maxBytes,
-		MaxBufferBytes: 64 * 1024 * 1024,
-		Processes:      specs,
-		ExcludeRules:   effectiveNoiseRules,
+		SessionID:                 session.ID,
+		MaxFrameBytes:             maxBytes,
+		MaxBufferBytes:            64 * 1024 * 1024,
+		Processes:                 specs,
+		ExcludeRules:              effectiveNoiseRules,
+		BlindObservation:          in.BlindObservation,
+		ObservationPromotedTopics: in.ObservationPromotedTopics,
 	}
 
 	pins, syncErr := decoder.PinRecording(db.WithContext(ctx), session, []uint64{agent.ID})

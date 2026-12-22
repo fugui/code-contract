@@ -154,12 +154,13 @@ func restrictEventTargets(version uint, targets []agentproto.EventTarget, diag [
 }
 
 type EventPreview struct {
-	Targets     []PreviewTarget                `json:"targets"`
-	Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
+	Targets                   []PreviewTarget                `json:"targets"`
+	Diagnostics               []agentproto.ProcessDiagStatus `json:"diagnostics"`
+	BlindObservationSupported bool                           `json:"blind_observation_supported"`
 }
 
 func (o *Orchestrator) PreviewEventTargets(ctx context.Context, req StartSessionReq, userID uint, admin bool) (EventPreview, error) {
-	result := EventPreview{Targets: []PreviewTarget{}, Diagnostics: []agentproto.ProcessDiagStatus{}}
+	result := EventPreview{Targets: []PreviewTarget{}, Diagnostics: []agentproto.ProcessDiagStatus{}, BlindObservationSupported: true}
 	var procs []models.Process
 	if err := o.db.WithContext(ctx).Preload("Agent").Where("id IN ?", req.TargetProcessIDs).Find(&procs).Error; err != nil {
 		return result, err
@@ -175,8 +176,15 @@ func (o *Orchestrator) PreviewEventTargets(ctx context.Context, req StartSession
 		}
 		groups[a.ID] = append(groups[a.ID], p)
 	}
+	if len(groups) == 0 {
+		result.BlindObservationSupported = false
+	}
 	for _, group := range groups {
 		a := group[0].Agent
+		var cap agentproto.ContractEventCapability
+		if json.Unmarshal(a.EventChannelCapability, &cap) != nil || !cap.BlindObservation {
+			result.BlindObservationSupported = false
+		}
 		v, err := decoder.AgentVersion(o.db.WithContext(ctx), *a, 0)
 		if err != nil {
 			return result, fmt.Errorf("解析 Agent 版本失败: %w", err)
@@ -214,4 +222,54 @@ func restrictEventSelection(targets []agentproto.EventTarget, ds []agentproto.Pr
 		}
 	}
 	return selected, ds
+}
+
+// buildObservationTargets 仅对明确勾选的被录制进程在显式开启 blind_observation=true 且 Agent 支持盲录时构造观测目标。
+// auto_publisher_heal 自动补挂发布者绝不进入此列表 (ADR-46 D1)。
+func buildObservationTargets(agent *models.Agent, selected []models.Process, blindEnabled bool) ([]agentproto.ObservationTarget, []agentproto.ProcessDiagStatus) {
+	if !blindEnabled || agent == nil || len(selected) == 0 {
+		return nil, nil
+	}
+	var capability agentproto.ContractEventCapability
+	if json.Unmarshal(agent.EventChannelCapability, &capability) != nil || !capability.BlindObservation {
+		return nil, []agentproto.ProcessDiagStatus{{
+			ProcessID: 0,
+			Status:    "OBS_DEGRADED",
+			Message:   "Agent 未协商 blind_observation 能力，已降级为仅契约模式",
+		}}
+	}
+	out := make([]agentproto.ObservationTarget, 0, len(selected))
+	for _, p := range selected {
+		if p.AgentID != agent.ID {
+			continue
+		}
+		var pids []uint32
+		if len(p.ObservedPIDs) > 0 {
+			_ = json.Unmarshal(p.ObservedPIDs, &pids)
+		}
+		if p.ResolvedPID > 0 {
+			pids = append(pids, p.ResolvedPID)
+		}
+		slices.Sort(pids)
+		pids = slices.Compact(pids)
+		if len(pids) > 0 && pids[0] == 0 {
+			pids = pids[1:]
+		}
+		if len(pids) == 0 {
+			continue
+		}
+		out = append(out, agentproto.ObservationTarget{
+			ProcessID:     p.ID,
+			ArchProcessID: p.ArchProcessID,
+			ProcessName:   p.Name,
+			Endpoint:      p.CSGEndpoint,
+			PIDs:          pids,
+			ExpectedUID:   p.ResolvedUID,
+			AllowPub:      true,
+			AllowSub:      true,
+			CmdPattern:    p.EffectiveCmdPattern(),
+			RootPath:      p.EffectiveRootPath(),
+		})
+	}
+	return out, nil
 }
