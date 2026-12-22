@@ -137,17 +137,23 @@ type CompiledOperation struct {
 
 // CompiledRegistry 不可变无锁内存注册表快照
 type CompiledRegistry struct {
-	VersionID         uint
-	Fingerprint       string
-	Files             *protoregistry.Files
-	SchemaFiles       map[uint64]*protoregistry.Files
-	FileClosures      map[string]*protoregistry.Files
-	RawFileProtos     map[string]*descriptorpb.FileDescriptorProto
-	Operations        map[string]*CompiledOperation // key: serviceName + ":" + operation
-	ShortOperations   map[string]*CompiledOperation // key: protoService + ":" + operation（全局唯一短名零配置索引）
-	AmbiguousShortOps map[string]bool               // key: protoService + ":" + operation（多包同名短名歧义屏蔽集合）
-	ServiceAliases    map[string]string             // publishedCustomServiceName -> contractServiceName
-	ServiceIgnores    map[string][]string           // 运行期发布服务名 -> DiffIgnorePaths 列表
+	VersionID              uint
+	Fingerprint            string
+	Files                  *protoregistry.Files
+	SchemaFiles            map[uint64]*protoregistry.Files
+	FileClosures           map[string]*protoregistry.Files
+	RawFileProtos          map[string]*descriptorpb.FileDescriptorProto
+	Operations             map[string]*CompiledOperation // key: serviceName + ":" + operation
+	ShortOperations        map[string]*CompiledOperation // key: protoService + ":" + operation（全局唯一短名零配置索引）
+	AmbiguousShortOps      map[string]bool               // key: protoService + ":" + operation（多包同名短名歧义屏蔽集合）
+	ServiceAliases         map[string]string             // publishedCustomServiceName -> contractServiceName
+	ServiceIgnores         map[string][]string           // 运行期发布服务名 -> DiffIgnorePaths 列表
+	EventMessagesByKey     map[EventMessageKey]*EventMessageEntry
+	EventMessagesByFull    map[string][]*EventMessageEntry
+	EventMessagesByFile    map[string][]*EventMessageEntry
+	ShortMessages          map[string]*EventMessageEntry
+	AmbiguousShortMessages map[string][]*EventMessageEntry
+	EventPoolDegraded      bool
 }
 
 // UploadSchemaInput 上传或在线直编 .pb 描述集参数
@@ -902,8 +908,10 @@ func (r *Registry) loadProduct(productID uint) error {
 
 	schemaFiles := make(map[uint64]*protoregistry.Files, len(activeSchemas))
 	fileClosures := make(map[string]*protoregistry.Files)
+	poolDegraded := false
 	unifiedFiles, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: sortedFiles})
 	if err != nil {
+		poolDegraded = true
 		// 全池合并若因无包文件枚举/符号重定义冲突失败，降级为按 Schema / 单文件有向闭包独立构建反射注册表
 		for _, s := range activeSchemas {
 			ownNames := extractSchemaOwnFileNames(s)
@@ -922,6 +930,9 @@ func (r *Registry) loadProduct(productID uint) error {
 		}
 		unifiedFiles = buildBestEffortFiles(sortedFiles)
 	}
+
+	// ADR-46 D7.2: 在正常编译与冲突降级两路径下统一构建事件消息索引与短名消歧表
+	eventIdx := buildEventMessageIndex(activeSchemas, filesMap, unifiedFiles, poolDegraded)
 
 	for _, s := range activeSchemas {
 		var ops []models.ProtoOperation
@@ -1003,15 +1014,21 @@ func (r *Registry) loadProduct(productID uint) error {
 	}
 
 	r.storeCompiledForProduct(productID, &CompiledRegistry{
-		Files:             unifiedFiles,
-		SchemaFiles:       schemaFiles,
-		FileClosures:      fileClosures,
-		RawFileProtos:     filesMap,
-		Operations:        opsMap,
-		ShortOperations:   shortOpsMap,
-		AmbiguousShortOps: ambiguousShortOps,
-		ServiceAliases:    serviceAliases,
-		ServiceIgnores:    svcIgnoresMap,
+		Files:                  unifiedFiles,
+		SchemaFiles:            schemaFiles,
+		FileClosures:           fileClosures,
+		RawFileProtos:          filesMap,
+		Operations:             opsMap,
+		ShortOperations:        shortOpsMap,
+		AmbiguousShortOps:      ambiguousShortOps,
+		ServiceAliases:         serviceAliases,
+		ServiceIgnores:         svcIgnoresMap,
+		EventMessagesByKey:     eventIdx.byKey,
+		EventMessagesByFull:    eventIdx.byFull,
+		EventMessagesByFile:    eventIdx.byFile,
+		ShortMessages:          eventIdx.shortMessages,
+		AmbiguousShortMessages: eventIdx.ambiguousShortMessages,
+		EventPoolDegraded:      poolDegraded,
 	})
 	return nil
 }
