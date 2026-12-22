@@ -265,6 +265,8 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 		Clauses(clause.OnConflict{
 			Columns: []clause.Column{
 				{Name: "session_id"},
+				{Name: "side"},
+				{Name: "process_id"},
 				{Name: "topic"},
 				{Name: "trace_id"},
 				{Name: "payload_sha256"},

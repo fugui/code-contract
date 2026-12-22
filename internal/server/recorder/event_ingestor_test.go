@@ -1,12 +1,15 @@
 package recorder
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
 
+	"code-contract/internal/testutil"
 	"code-contract/models"
 	"code-contract/pkg/agentproto"
 )
@@ -117,5 +120,182 @@ func TestExtractSCQueueActionRepActionIDs(t *testing.T) {
 	want := []int32{1000026, 1000027, 1000028, 1000110, 1000111, 1000112, 1000113, 1000114}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("expected %v extracted actionIds, got %v", want, got)
+	}
+}
+
+func TestEventIngestor_IngestPayload_PostgresOnConflict7Cols(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	if err := (&models.EventPartitionManager{}).EnsureParentTable(db); err != nil {
+		t.Fatalf("ensure contract_event_records parent table: %v", err)
+	}
+
+	const productID uint = 42
+	const versionID uint = 7
+	const sessionID uint64 = 9001
+
+	arch := models.ArchProcess{
+		ProductID: productID,
+		Code:      "sc_onconflict",
+		Name:      "SCOnConflict",
+	}
+	if err := db.Create(&arch).Error; err != nil {
+		t.Fatalf("create arch process: %v", err)
+	}
+	agt := models.Agent{
+		ProductID: productID,
+		Name:      "agt-onconflict",
+		Endpoint:  "http://127.0.0.1:18080",
+		Scope:     models.ScopeShared,
+		Status:    models.AgentStatusOnline,
+	}
+	if err := db.Create(&agt).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	uid := uint32(1006)
+	p1 := models.Process{
+		AgentID:       agt.ID,
+		ArchProcessID: arch.ID,
+		Name:          "sc-proc-1",
+		CSGEndpoint:   "tcp://127.0.0.1:31001",
+		ResolvedPID:   21001,
+		ResolvedUID:   &uid,
+	}
+	p2 := models.Process{
+		AgentID:       agt.ID,
+		ArchProcessID: arch.ID,
+		Name:          "sc-proc-2",
+		CSGEndpoint:   "tcp://127.0.0.1:31002",
+		ResolvedPID:   21002,
+		ResolvedUID:   &uid,
+	}
+	if err := db.Create(&p1).Error; err != nil {
+		t.Fatalf("create p1: %v", err)
+	}
+	if err := db.Create(&p2).Error; err != nil {
+		t.Fatalf("create p2: %v", err)
+	}
+
+	binding := models.ContractEventBinding{
+		ProductID:          productID,
+		VersionID:          versionID,
+		Topic:              models.DefaultTopicMSCParaEvent,
+		PublisherProcessID: &arch.ID,
+		CorrelationField:   models.DefaultActionResultCorrelationField,
+		CorrelationOffset:  models.IntPtr(models.DefaultActionResultCorrelationOffset),
+		PayloadSchema:      models.DefaultActionResultSchema,
+		Status:             models.EventBindingStatusEnabled,
+		Enabled:            true,
+		Stateful:           true,
+	}
+	if err := db.Create(&binding).Error; err != nil {
+		t.Fatalf("create binding: %v", err)
+	}
+
+	raw16 := make([]byte, 16)
+	binary.LittleEndian.PutUint32(raw16[8:12], 1000888)
+	capturedAtNs := time.Now().UTC().Truncate(time.Microsecond).UnixNano()
+
+	makeEnvelope := func(proc models.Process, side string) (agentproto.EnvelopeHeader, []byte, []agentproto.ProcessDiagStatus) {
+		frame := agentproto.ContractEventFrame{
+			Topic:          models.DefaultTopicMSCParaEvent,
+			BindingIDs:     []uint64{binding.ID},
+			Side:           side,
+			EnvelopeStatus: agentproto.EnvelopeStatusOK,
+			PayloadBytes:   raw16,
+			TraceID:        123456,
+			SpanID:         2,
+			FatherSpanID:   1,
+			PID:            proc.ResolvedPID,
+			UID:            uid,
+			ProcessName:    proc.Name,
+			CapturedAtNs:   capturedAtNs,
+		}
+		envBytes, err := agentproto.EncodeContractEventEnvelope(sessionID, proc.ID, frame)
+		if err != nil {
+			t.Fatalf("encode envelope: %v", err)
+		}
+		hdr, payload, err := agentproto.UnmarshalEnvelope(envBytes)
+		if err != nil {
+			t.Fatalf("unmarshal envelope: %v", err)
+		}
+		hdr.CapturedPID = proc.ResolvedPID
+		uidCopy := uid
+		receipts := []agentproto.ProcessDiagStatus{
+			{
+				ProcessID:   proc.ID,
+				Status:      "EVENT_MOUNTED",
+				ResolvedPID: proc.ResolvedPID,
+				ResolvedUID: &uidCopy,
+				EventTarget: &agentproto.EventTarget{
+					ProcessID:     proc.ID,
+					ArchProcessID: arch.ID,
+					Endpoint:      proc.CSGEndpoint,
+					Topics:        []string{models.DefaultTopicMSCParaEvent},
+					BindingIDs:    map[string][]uint64{models.DefaultTopicMSCParaEvent: {binding.ID}},
+				},
+			},
+		}
+		return hdr, payload, receipts
+	}
+
+	ing := NewEventIngestor(db)
+	ctx := context.Background()
+
+	assertCount := func(want int64) {
+		t.Helper()
+		var cnt int64
+		if err := db.Model(&models.ContractEventRecord{}).Where("session_id = ?", sessionID).Count(&cnt).Error; err != nil {
+			t.Fatalf("count contract_event_records: %v", err)
+		}
+		if cnt != want {
+			t.Fatalf("contract_event_records count = %d, want %d", cnt, want)
+		}
+	}
+
+	// 1. 首次写入 (p1, PUB) -> 成功，计数 1
+	hdr, payload, receipts := makeEnvelope(p1, models.EventSidePub)
+	if err := ing.IngestPayload(ctx, productID, versionID, sessionID, agt.ID, hdr, payload, receipts); err != nil {
+		t.Fatalf("first ingest (p1, PUB) failed: %v", err)
+	}
+	assertCount(1)
+
+	// 2. 重复写入相同 7 键 (p1, PUB) -> 幂等忽略，计数仍为 1
+	if err := ing.IngestPayload(ctx, productID, versionID, sessionID, agt.ID, hdr, payload, receipts); err != nil {
+		t.Fatalf("duplicate ingest (p1, PUB) failed: %v", err)
+	}
+	assertCount(1)
+
+	// 3. 相同 5 键但不同 side (p1, DELIVER) -> 不误冲突，计数增至 2
+	hdrDeliv, payloadDeliv, receiptsDeliv := makeEnvelope(p1, models.EventSideDeliver)
+	if err := ing.IngestPayload(ctx, productID, versionID, sessionID, agt.ID, hdrDeliv, payloadDeliv, receiptsDeliv); err != nil {
+		t.Fatalf("ingest (p1, DELIVER) failed: %v", err)
+	}
+	assertCount(2)
+
+	// 4. 相同 5 键与 side=PUB 但不同 process_id (p2, PUB) -> 不误冲突，计数增至 3
+	hdrP2, payloadP2, receiptsP2 := makeEnvelope(p2, models.EventSidePub)
+	if err := ing.IngestPayload(ctx, productID, versionID, sessionID, agt.ID, hdrP2, payloadP2, receiptsP2); err != nil {
+		t.Fatalf("ingest (p2, PUB) failed: %v", err)
+	}
+	assertCount(3)
+
+	var recs []models.ContractEventRecord
+	if err := db.Where("session_id = ?", sessionID).Order("id ASC").Find(&recs).Error; err != nil {
+		t.Fatalf("query contract_event_records: %v", err)
+	}
+	gotPairs := make(map[string]bool, len(recs))
+	for _, r := range recs {
+		gotPairs[fmt.Sprintf("%s:%d", r.Side, r.ProcessID)] = true
+	}
+	wantPairs := []string{
+		fmt.Sprintf("%s:%d", models.EventSidePub, p1.ID),
+		fmt.Sprintf("%s:%d", models.EventSideDeliver, p1.ID),
+		fmt.Sprintf("%s:%d", models.EventSidePub, p2.ID),
+	}
+	for _, wp := range wantPairs {
+		if !gotPairs[wp] {
+			t.Fatalf("missing expected (side:process_id) pair %s, got %+v", wp, gotPairs)
+		}
 	}
 }
