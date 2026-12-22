@@ -143,3 +143,28 @@
 | `PUBSUB_PUB_TOPIC_ACK_MSG_S` | `pubsub/base/pubsub_base/include/dopra/pubsub_mq_data.ph:77` | `ullTopicID@0` / `uiAckResult@8`（`0`=成功）/ `priority@12` |
 | `PUBSUB_CACHE_DATA_MSG_S` | `pubsub/base/pubsub_base/include/dopra/pubsub_mq_data.ph:238` | 40B，`ullTopicId@0` / `ullMsgSeq@8` / `uiMsgLen@16` / `uiMsgId@20` / `uiMsgNum@24` / `isOneway@31` |
 | `swp::pubsub::Publisher` 挂载与封装点 | `swp/platform/pss/pssaf/src/libPSSAF/Publisher.cpp:228/253/272` | `DataWithTrace` protobuf 序列化封装与 `PUBSUB_ProduceDataOneWay` 调用点 |
+
+---
+
+## 5. uprobe 捕获点 ABI 与结构体偏移对照（PUB / SUB 分列）
+
+> 适用于 `pkg/ebpf/bpf/pubsub_probe.c` 与 `pkg/transport/`（遵循 ADR-42、ADR-43 与 ADR-46 实证归档）。PUB 与 SUB 句柄结构布局不同，**严禁混用偏移**。
+
+### 5.1 挂载点与结构偏移
+
+| 挂载点 / 结构体 | 源码位置 | 寄存器与字段偏移（x86_64，活体已验证） |
+| --- | --- | --- |
+| **P-1** `PUBSUB_ProduceDataOneWay` | `pubsub_trans_cache.h:165` | `%rdi` = `DOPHI_PUB_TOPIC_S*`，`%rsi` = `pcMsgBuf`（`DataWithTrace` 字节流），`%edx` = `uiBufLength` |
+| `DOPHI_PUB_TOPIC_S` | `pubsub_client.ph:296-300` | `+0` 链表节点（16B）、`+16` `acPubTopicName[64]`、`+80` `pstPublisher*`（8B）、**`+88` `ullTopicID`** |
+| **P-2** `pubsubSubscribePassiveProc` | `pubsub_trans_cache_utils.c:883` | `%rdi` = `DOPHI_SUB_TOPIC_S*`，`%rsi` = `PUBSUB_CONSUME_MSG_S*`，`%rdx` = `pfnMsgConsume`，`%rcx` = `PUBSUB_SUBER_CONSUME_TIME_STAMP_S*`（48B，6 个 `uint64`） |
+| `DOPHI_SUB_TOPIC_S` | `pubsub_client.ph:337-370` | `+0` 链表节点（16B）、`+16` `acSubTopicName[64]`、**`+80` `ucTopicNameLen`**、`+88` `ullConsumeSeq`（被动消费恒 `0`）、**`+96` `ullTopicID`** |
+| `PUBSUB_CONSUME_MSG_S`（16B） | `pubsub_trans_cache.ph:57-62` | `+0` `ppucMsg`（`VOS_UINT8**` **双重指针**）、`+8` `uiMsgLen`（`uint32`）、`+12` `usExternHeadLen`（`uint16`）、`+14` `usReserved` |
+| `PUBSUB_DOTR_TRACE_KEY_S`（16B） | `pubsub_base.h:260-264` | extern head 前 16B：`ullPubsubTraceID`（8B）+ `uiPubsubSpanID`（4B）+ `uiPubsubFatherSpanID`（4B）；`usExternHeadLen=20` 时后接 4B 尾头 |
+
+### 5.2 实现约束
+
+1. **`usExternHeadLen` 可为 `0`**：实测 `MSC_PARA_EVENT` 的 `usExternHeadLen == 0`，其余常规消息多为 `20`。剥离长度必须读取 `+12` 字段值，严禁硬编码 `20`；eBPF 侧须校验 `usExternHeadLen <= uiMsgLen && usExternHeadLen <= 256` 后再计算 `msg_ptr + usExternHeadLen`。剥离后字节流与 P-1 采到的 SWP `DataWithTrace` 逐字节同构。
+2. **双重指针判空与边界检查**：`PUBSUB_CONSUME_MSG_S.ppucMsg`（`+0`）须执行两次 `bpf_probe_read_user` 解引用并逐级判空；topic 字符串合法长度严格 `≤ 63B`（64B 数组含 NUL 终止符），可结合 `ucTopicNameLen`（`+80`）交叉校验。
+3. **运行期动态符号偏移解析**：同一符号在不同部署副本上的 `.so` 文件偏移实测不同（如 `0x11b30` vs `0x11690`），必须通过 `pkg/transport/pubsub_symbols.go` 的纯 Go `debug/elf` 解析，禁止硬编码文件偏移。
+4. **2 的幂截断上限规则**：`pkg/ebpf/bpf/pubsub_probe.c` 采用位掩码 `copy_len & (PUBSUB_MAX_PAYLOAD - 1)` 满足 Verifier 边界检查，当前 `PUBSUB_MAX_PAYLOAD = 4096`。如需扩容，必须取 2 的幂（如 `16384`）或同步改写钳制逻辑，严禁改为非 2 的幂值（如 `12288`）造成静默截断损坏。
+5. **非目标符号备忘**：`pubsubPubTopicInfoFill` 实为客户端库函数（`pubsub_client_suber.c:68`），非 Broker 函数；主动消费入口 `pubsubDataActiveConsumeMsgProc` 在平台与业务仓中为 0 处使用。
