@@ -1,6 +1,8 @@
 import type {
   CallChainEventNodeDTO,
   EventInjectionPlan,
+  ObservationStatsTotals,
+  ObservationSuppressionEntry,
   ReplayClosureEventItemDTO,
 } from './contract_event';
 
@@ -389,6 +391,11 @@ export interface RecordingSession {
   max_frames: number;
   captured_frames: number;
   captured_event_count?: number;
+  observed_event_count?: number;
+  blind_observation_enabled?: boolean;
+  observation_promoted_topics?: string[];
+  observation_suppression_summary?: ObservationSuppressionEntry[];
+  observation_stats_summary?: ObservationStatsTotals;
   noise_filter_enabled?: boolean;
   noise_exclude_rules?: string[];
   filtered_noise_frames?: number;

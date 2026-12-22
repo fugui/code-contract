@@ -34,8 +34,8 @@ func makeTestFDS(files ...*descriptorpb.FileDescriptorProto) []byte {
 
 func makeSimpleProtoFile(name, pkg string, msgNames ...string) *descriptorpb.FileDescriptorProto {
 	fp := &descriptorpb.FileDescriptorProto{
-		Name:    proto.String(name),
-		Syntax:  proto.String("proto3"),
+		Name:        proto.String(name),
+		Syntax:      proto.String("proto3"),
 		MessageType: make([]*descriptorpb.DescriptorProto, 0, len(msgNames)),
 	}
 	if pkg != "" {

@@ -33,13 +33,13 @@ const (
 	DirectionEgress  = uint8(2)
 
 	// EventType WebSocket 事件类型
-	EventCaptureFrame     = uint8(0x01) // 采集到的单条完整或截断 CROS RPC 原始帧
-	EventProcessLifecycle = uint8(0x02) // 目标进程生命周期事件
-	EventSessionStats     = uint8(0x03) // 周期会话统计指标
-	EventReplayItemDone   = uint8(0x04) // 单条重放请求完成
-	EventReplayCompleted  = uint8(0x05) // 重放任务汇总完成
-	EventConnClosed       = uint8(0x06) // 监控连接关闭
-	EventSessionDrained   = uint8(0x07) // 会话积压已完全排空终结信号
+	EventCaptureFrame      = uint8(0x01) // 采集到的单条完整或截断 CROS RPC 原始帧
+	EventProcessLifecycle  = uint8(0x02) // 目标进程生命周期事件
+	EventSessionStats      = uint8(0x03) // 周期会话统计指标
+	EventReplayItemDone    = uint8(0x04) // 单条重放请求完成
+	EventReplayCompleted   = uint8(0x05) // 重放任务汇总完成
+	EventConnClosed        = uint8(0x06) // 监控连接关闭
+	EventSessionDrained    = uint8(0x07) // 会话积压已完全排空终结信号
 	EventCSGObservation    = uint8(0x08) // EgressProxy dlink 旁路观测到的 CSG SUB_ACK/PUB/NOTIFY 事件
 	EventContractEvent     = uint8(0x09) // Pub/Sub 契约事件采集帧 (ADR-42)
 	EventPubsubObservation = uint8(0x0A) // Pub/Sub 盲录观测采集帧 (ADR-46)

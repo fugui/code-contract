@@ -404,11 +404,11 @@ func CreateDraftBindingsFromCandidates(c *gin.Context) {
 	var req struct {
 		VersionID uint `json:"version_id"`
 		Items     []struct {
-			Topic         string `json:"topic" binding:"required"`
-			Side          string `json:"side"`
-			ArchProcessID uint64 `json:"arch_process_id"`
+			Topic         string  `json:"topic" binding:"required"`
+			Side          string  `json:"side"`
+			ArchProcessID uint64  `json:"arch_process_id"`
 			CatalogID     *uint64 `json:"catalog_id"`
-			Description   string `json:"description"`
+			Description   string  `json:"description"`
 		} `json:"items" binding:"required,min=1"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {

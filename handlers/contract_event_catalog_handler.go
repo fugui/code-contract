@@ -77,17 +77,17 @@ type EventCatalogImportItemReport struct {
 
 // EventCatalogImportSummary 批量导入汇总
 type EventCatalogImportSummary struct {
-	Total       int `json:"total"`
-	Matched     int `json:"matched"`
-	Ambiguous   int `json:"ambiguous"`
-	NotFound    int `json:"not_found"`
-	Valid       int `json:"valid"`
-	Invalid     int `json:"invalid"`
-	Forbidden   int `json:"forbidden"`
-	Created     int `json:"created"`
-	Updated     int `json:"updated"`
-	Unchanged   int `json:"unchanged"`
-	Skipped     int `json:"skipped"`
+	Total     int `json:"total"`
+	Matched   int `json:"matched"`
+	Ambiguous int `json:"ambiguous"`
+	NotFound  int `json:"not_found"`
+	Valid     int `json:"valid"`
+	Invalid   int `json:"invalid"`
+	Forbidden int `json:"forbidden"`
+	Created   int `json:"created"`
+	Updated   int `json:"updated"`
+	Unchanged int `json:"unchanged"`
+	Skipped   int `json:"skipped"`
 }
 
 // decodeObservationWithCatalogAndSnapshot 基于会话快照 ForVersion 与事件目录解码观测载荷 (ADR-46 D7.2)
@@ -473,12 +473,12 @@ func ImportContractEventCatalog(c *gin.Context) {
 	}
 	if providedFP != "" && providedFP != actualFingerprint {
 		c.JSON(http.StatusConflict, gin.H{
-			"code":                   "DESCRIPTOR_FINGERPRINT_MISMATCH",
-			"error":                  "目标版本的描述集指纹已变化，请重新执行 dry_run 预演核对后再导入",
-			"expected_fingerprint":   providedFP,
-			"current_fingerprint":    actualFingerprint,
-			"version_id":             ver.ID,
-			"product_id":             productID,
+			"code":                 "DESCRIPTOR_FINGERPRINT_MISMATCH",
+			"error":                "目标版本的描述集指纹已变化，请重新执行 dry_run 预演核对后再导入",
+			"expected_fingerprint": providedFP,
+			"current_fingerprint":  actualFingerprint,
+			"version_id":           ver.ID,
+			"product_id":           productID,
 		})
 		return
 	}

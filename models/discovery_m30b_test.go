@@ -24,8 +24,8 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 
 	// 2. 验证核心业务表（含事件绑定、注入授权和按日分区事件表）全部注册且存在
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 54 {
-		t.Fatalf("BusinessTableNames 期望 54 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
+	if len(bizTables) != 56 {
+		t.Fatalf("BusinessTableNames 期望 56 张核心业务表，实际为 %d: %v", len(bizTables), bizTables)
 	}
 
 	allModels := []tabler{

@@ -173,9 +173,9 @@ func NewAgentServer(cfg AgentServerConfig) (*AgentServer, error) {
 		wsWakeCh:         wakeCh,
 		stopDrainTimeout: 2 * time.Second,
 		procScanner:      ebpf.NewProcScannerWithRootPath(cfg.ProcRoot, cfg.RootPath),
-		replayExec:    replay.NewReplayExecutor(),
-		lastContactAt: time.Now(),
-		watchdogStop:  make(chan struct{}),
+		replayExec:       replay.NewReplayExecutor(),
+		lastContactAt:    time.Now(),
+		watchdogStop:     make(chan struct{}),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return true

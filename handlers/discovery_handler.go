@@ -534,21 +534,21 @@ func EnrollDiscoveryProcesses(c *gin.Context) {
 }
 
 type quickRecordDiscoveryReq struct {
-	AgentID              FlexUint64        `json:"agent_id" binding:"required"`
-	ProcessKeys          []string          `json:"process_keys" binding:"required"`
-	Name                 string            `json:"name"`
-	Scope                string            `json:"scope"`
-	DurationSec          int               `json:"duration_sec"`
-	MaxFrames            int               `json:"max_frames"`
-	MaxFrameBytes        int               `json:"max_frame_bytes"`
-	CSGAddr              string            `json:"csg_addr"`
-	RequestID            string            `json:"request_id" binding:"required"`
-	IdentityOverrides    map[string]uint64 `json:"identity_overrides"`
-	ConfirmLowConfidence bool              `json:"confirm_low_confidence"`
-	NoiseFilterEnabled        *bool    `json:"noise_filter_enabled,omitempty"`
-	NoiseExcludeRules         []string `json:"noise_exclude_rules,omitempty"`
-	BlindObservation          bool     `json:"blind_observation,omitempty"`
-	ObservationPromotedTopics []string `json:"observation_promoted_topics,omitempty"`
+	AgentID                   FlexUint64        `json:"agent_id" binding:"required"`
+	ProcessKeys               []string          `json:"process_keys" binding:"required"`
+	Name                      string            `json:"name"`
+	Scope                     string            `json:"scope"`
+	DurationSec               int               `json:"duration_sec"`
+	MaxFrames                 int               `json:"max_frames"`
+	MaxFrameBytes             int               `json:"max_frame_bytes"`
+	CSGAddr                   string            `json:"csg_addr"`
+	RequestID                 string            `json:"request_id" binding:"required"`
+	IdentityOverrides         map[string]uint64 `json:"identity_overrides"`
+	ConfirmLowConfidence      bool              `json:"confirm_low_confidence"`
+	NoiseFilterEnabled        *bool             `json:"noise_filter_enabled,omitempty"`
+	NoiseExcludeRules         []string          `json:"noise_exclude_rules,omitempty"`
+	BlindObservation          bool              `json:"blind_observation,omitempty"`
+	ObservationPromotedTopics []string          `json:"observation_promoted_topics,omitempty"`
 }
 
 // QuickRecordDiscovery handles POST /api/discovery/quick-record (M31 4-step Saga).
@@ -593,24 +593,24 @@ func QuickRecordDiscovery(c *gin.Context) {
 	}
 
 	res, err := discovery.ExecuteQuickRecordSaga(c.Request.Context(), models.DB, GetDiscoveryService(), syncer, discovery.QuickRecordInput{
-		ProductID:            productID,
-		AgentID:              uint64(req.AgentID),
-		ProcessKeys:          req.ProcessKeys,
-		Name:                 req.Name,
-		Scope:                req.Scope,
-		DurationSec:          req.DurationSec,
-		MaxFrames:            req.MaxFrames,
-		MaxFrameBytes:        req.MaxFrameBytes,
-		CSGAddr:              strings.TrimSpace(req.CSGAddr),
-		RequestID:            strings.TrimSpace(req.RequestID),
-		IdentityOverrides:    req.IdentityOverrides,
-		ConfirmLowConfidence: req.ConfirmLowConfidence,
+		ProductID:                 productID,
+		AgentID:                   uint64(req.AgentID),
+		ProcessKeys:               req.ProcessKeys,
+		Name:                      req.Name,
+		Scope:                     req.Scope,
+		DurationSec:               req.DurationSec,
+		MaxFrames:                 req.MaxFrames,
+		MaxFrameBytes:             req.MaxFrameBytes,
+		CSGAddr:                   strings.TrimSpace(req.CSGAddr),
+		RequestID:                 strings.TrimSpace(req.RequestID),
+		IdentityOverrides:         req.IdentityOverrides,
+		ConfirmLowConfidence:      req.ConfirmLowConfidence,
 		NoiseFilterEnabled:        req.NoiseFilterEnabled,
 		NoiseExcludeRules:         req.NoiseExcludeRules,
 		BlindObservation:          req.BlindObservation,
 		ObservationPromotedTopics: req.ObservationPromotedTopics,
 		OperatorID:                userID,
-		IsAdmin:              isAdmin,
+		IsAdmin:                   isAdmin,
 	})
 	if err != nil {
 		var valErr *discovery.EnrollValidationError

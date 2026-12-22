@@ -227,6 +227,25 @@ export const RecordingSessionTable: React.FC<RecordingSessionTableProps> = ({
                             )}
                           </div>
                         )}
+                        {sess.observed_event_count !== undefined && sess.observed_event_count > 0 && (
+                          <div style={{ marginTop: '2px' }}>
+                            {onInspectEvents ? (
+                              <button
+                                type="button"
+                                className="code-badge code-badge--secondary"
+                                style={{ cursor: 'pointer', border: 'none' }}
+                                onClick={() => onInspectEvents(sess)}
+                                data-testid={`session-obs-count-${sess.id}`}
+                              >
+                                {`👁️ ${sess.observed_event_count} 条观测记录`}
+                              </button>
+                            ) : (
+                              <span className="code-badge code-badge--secondary" data-testid={`session-obs-count-${sess.id}`}>
+                                {`👁️ ${sess.observed_event_count} 条观测记录`}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {sess.filtered_noise_frames !== undefined && sess.filtered_noise_frames > 0 && (
                           <div className="code-text-xs code-text-muted" data-testid={`session-filtered-noise-${sess.id}`}>
                             {`🔇 已源头过滤 ${sess.filtered_noise_frames} 帧`}

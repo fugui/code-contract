@@ -64,6 +64,7 @@ export interface EventPreview {
     binding_ids: Record<string, number[]>;
   }>;
   diagnostics: Array<{ message: string }>;
+  blind_observation_supported?: boolean;
 }
 
 export async function previewRecordingEvents(ids: number[]) {
@@ -84,6 +85,8 @@ export async function startRecordingSession(data: {
   max_frame_bytes?: number;
   noise_filter_enabled?: boolean;
   noise_exclude_rules?: string[];
+  blind_observation?: boolean;
+  observation_promoted_topics?: string[];
   description?: string;
 }) {
   const payload = {

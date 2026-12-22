@@ -50,24 +50,24 @@ func (s RecordingSession) AgentContract(agentID uint64) (ContractSnapshot, error
 
 // 12. RecordingSession 任务级多进程协同录制批次表 (contract_recording_sessions)
 type RecordingSession struct {
-	ContractSnapshots     datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"contract_snapshots"`
-	ID                    uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
-	ProductID             uint           `gorm:"not null;default:0;index:idx_contract_rec_product" json:"product_id"`
-	SessionNo             string         `gorm:"size:64;not null;uniqueIndex:uk_contract_rec_session_no" json:"session_no"`
-	Name                  string         `gorm:"size:128;not null;index:idx_contract_rec_name" json:"name"`
-	Scope                 string         `gorm:"size:16;not null;default:'PRIVATE';index:idx_contract_rec_scope_owner,priority:1;check:chk_contract_rec_scope,scope IN ('SHARED','PRIVATE')" json:"scope"`
-	OwnerID               uint           `gorm:"not null;index:idx_contract_rec_scope_owner,priority:2" json:"owner_id"`
-	Owner                 *User          `gorm:"foreignKey:OwnerID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"owner,omitempty"`
-	Status                string         `gorm:"size:32;not null;default:'PENDING';index:idx_contract_rec_status" json:"status"`
-	LeasedAgentIDs        datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"leased_agent_ids"`
-	TargetProcessIDs      datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"target_process_ids"`
-	ProcessSnapshots      datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"process_snapshots"`  // []ProcessSnapshotItem 录制时刻快照，解耦后续卸载挂载实例
-	EndpointSnapshots     datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"endpoint_snapshots"` // []EndpointSnapshotItem 录制时刻端点快照字典 (ADR-16 §3.6)
-	CSGSnapshots          datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"csg_snapshots"`      // []agentproto.CSGSnapshotRecord 录制阶段观测到的 CSG 服务地址快照 (ADR-21)
-	ProcessDiagnostics    datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"process_diagnostics"`
-	MaxDurationSec        int            `gorm:"not null;default:1800" json:"max_duration_sec"`
-	MaxFrames             int            `gorm:"not null;default:100000" json:"max_frames"`
-	MaxFrameBytes         int            `gorm:"not null;default:4194304" json:"max_frame_bytes"`
+	ContractSnapshots             datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"contract_snapshots"`
+	ID                            uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
+	ProductID                     uint           `gorm:"not null;default:0;index:idx_contract_rec_product" json:"product_id"`
+	SessionNo                     string         `gorm:"size:64;not null;uniqueIndex:uk_contract_rec_session_no" json:"session_no"`
+	Name                          string         `gorm:"size:128;not null;index:idx_contract_rec_name" json:"name"`
+	Scope                         string         `gorm:"size:16;not null;default:'PRIVATE';index:idx_contract_rec_scope_owner,priority:1;check:chk_contract_rec_scope,scope IN ('SHARED','PRIVATE')" json:"scope"`
+	OwnerID                       uint           `gorm:"not null;index:idx_contract_rec_scope_owner,priority:2" json:"owner_id"`
+	Owner                         *User          `gorm:"foreignKey:OwnerID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT" json:"owner,omitempty"`
+	Status                        string         `gorm:"size:32;not null;default:'PENDING';index:idx_contract_rec_status" json:"status"`
+	LeasedAgentIDs                datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"leased_agent_ids"`
+	TargetProcessIDs              datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"target_process_ids"`
+	ProcessSnapshots              datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"process_snapshots"`  // []ProcessSnapshotItem 录制时刻快照，解耦后续卸载挂载实例
+	EndpointSnapshots             datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"endpoint_snapshots"` // []EndpointSnapshotItem 录制时刻端点快照字典 (ADR-16 §3.6)
+	CSGSnapshots                  datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"csg_snapshots"`      // []agentproto.CSGSnapshotRecord 录制阶段观测到的 CSG 服务地址快照 (ADR-21)
+	ProcessDiagnostics            datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"process_diagnostics"`
+	MaxDurationSec                int            `gorm:"not null;default:1800" json:"max_duration_sec"`
+	MaxFrames                     int            `gorm:"not null;default:100000" json:"max_frames"`
+	MaxFrameBytes                 int            `gorm:"not null;default:4194304" json:"max_frame_bytes"`
 	NoiseFilterEnabled            bool           `gorm:"not null;default:false" json:"noise_filter_enabled"`
 	NoiseExcludeRules             datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"noise_exclude_rules"`
 	FilteredNoiseFrames           int64          `gorm:"not null;default:0" json:"filtered_noise_frames"`
@@ -80,14 +80,14 @@ type RecordingSession struct {
 	CapturedEventCount            int64          `gorm:"-" json:"captured_event_count"`
 	ObservedEventCount            int64          `gorm:"-" json:"observed_event_count"`
 	DroppedFrames                 int64          `gorm:"not null;default:0" json:"dropped_frames"`
-	StartedAt             *time.Time     `json:"started_at"`
-	StoppedAt             *time.Time     `gorm:"index:idx_contract_rec_stopped_at" json:"stopped_at"`
-	StopReason            string         `gorm:"size:255;not null;default:''" json:"stop_reason"`
-	TopologyVerifySummary datatypes.JSON `gorm:"type:jsonb" json:"topology_verify_summary,omitempty"`
-	Description           string         `gorm:"type:text" json:"description"`
-	CreatedBy             uint           `gorm:"not null;default:0;index:idx_contract_rec_creator" json:"created_by"`
-	CreatedAt             time.Time      `gorm:"index:idx_contract_rec_created_at" json:"created_at"`
-	UpdatedAt             time.Time      `json:"updated_at"`
+	StartedAt                     *time.Time     `json:"started_at"`
+	StoppedAt                     *time.Time     `gorm:"index:idx_contract_rec_stopped_at" json:"stopped_at"`
+	StopReason                    string         `gorm:"size:255;not null;default:''" json:"stop_reason"`
+	TopologyVerifySummary         datatypes.JSON `gorm:"type:jsonb" json:"topology_verify_summary,omitempty"`
+	Description                   string         `gorm:"type:text" json:"description"`
+	CreatedBy                     uint           `gorm:"not null;default:0;index:idx_contract_rec_creator" json:"created_by"`
+	CreatedAt                     time.Time      `gorm:"index:idx_contract_rec_created_at" json:"created_at"`
+	UpdatedAt                     time.Time      `json:"updated_at"`
 }
 
 func (RecordingSession) TableName() string { return config.TablePrefix + "recording_sessions" }

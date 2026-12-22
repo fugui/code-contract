@@ -91,18 +91,18 @@ type CoverageWarningDTO struct {
 
 // QuickRecordInput 一键直录 4 步 Saga 入参
 type QuickRecordInput struct {
-	AgentID              uint64
-	ProcessKeys          []string
-	Name                 string
-	ProductID            uint
-	Scope                string
-	DurationSec          int
-	MaxFrames            int
-	MaxFrameBytes        int
-	CSGAddr              string
-	RequestID            string
-	IdentityOverrides    map[string]uint64
-	ConfirmLowConfidence bool
+	AgentID                   uint64
+	ProcessKeys               []string
+	Name                      string
+	ProductID                 uint
+	Scope                     string
+	DurationSec               int
+	MaxFrames                 int
+	MaxFrameBytes             int
+	CSGAddr                   string
+	RequestID                 string
+	IdentityOverrides         map[string]uint64
+	ConfirmLowConfidence      bool
 	NoiseFilterEnabled        *bool
 	NoiseExcludeRules         []string
 	BlindObservation          bool

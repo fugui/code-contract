@@ -1,12 +1,20 @@
-import { apiRequest } from './client';
+import { apiRequest, apiRequestWithErrorPayload } from './client';
 import type {
   AgentEventChannelStatusResp,
   ContractEventAnatomyDTO,
   ContractEventBinding,
+  ContractEventCatalog,
   AgentEventPolicy,
   ContractEventRecord,
+  EventBindingStatus,
+  EventCatalogImportResp,
   EventReconcileSummaryDTO,
   EventPolicyMode,
+  ObservationStatsTotals,
+  ObservationSuppressionEntry,
+  PubsubCandidateDTO,
+  PubsubObservationDetailDTO,
+  PubsubObservationItem,
   SuggestEventInjectionPlansResp,
 } from '../types';
 
@@ -23,14 +31,17 @@ export interface ContractEventBindingUpsertReq {
   version_id?: number;
   topic: string;
   correlation_field?: string;
-  correlation_offset: number;
+  correlation_offset: number | null;
   payload_schema: string;
   publisher_process_id?: number | null;
   subscriber_process_id?: number | null;
   entry_service_name?: string;
   entry_operation?: string;
+  status?: EventBindingStatus;
   stateful?: boolean;
   enabled?: boolean;
+  inject_enabled?: boolean;
+  catalog_id?: number | null;
   description?: string;
 }
 
@@ -171,4 +182,182 @@ export function getBindingCandidates(operation: string, versionId?: number) {
   const query = new URLSearchParams({ entry_operation: operation });
   if (versionId) query.set('version_id', String(versionId));
   return apiRequest<BindingCandidates>(`/contract-event-bindings/candidates?${query}`);
+}
+
+export interface SessionPubsubObservationsResp {
+  items: PubsubObservationItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  can_view_payload: boolean;
+  blind_observation_enabled: boolean;
+  suppression_summary: ObservationSuppressionEntry[];
+  stats_summary: ObservationStatsTotals;
+}
+
+export async function listSessionPubsubObservations(
+  sessionId: string | number,
+  params?: {
+    topic?: string;
+    search?: string;
+    side?: string;
+    envelope_status?: string;
+    truncated?: boolean;
+    page?: number;
+    page_size?: number;
+  }
+) {
+  const query = new URLSearchParams();
+  if (params?.topic) query.set('topic', params.topic);
+  if (params?.search) query.set('search', params.search);
+  if (params?.side) query.set('side', params.side);
+  if (params?.envelope_status) query.set('envelope_status', params.envelope_status);
+  if (typeof params?.truncated === 'boolean') query.set('truncated', String(params.truncated));
+  if (params?.page) query.set('page', String(params.page));
+  if (params?.page_size) query.set('page_size', String(params.page_size));
+  const qs = query.toString();
+  return apiRequest<SessionPubsubObservationsResp>(
+    `/recording-sessions/${sessionId}/pubsub-observations${qs ? `?${qs}` : ''}`
+  );
+}
+
+export async function getPubsubObservationDetail(
+  obsId: string | number,
+  sessionId?: string | number
+) {
+  const query = new URLSearchParams();
+  if (sessionId) query.set('session_id', String(sessionId));
+  const qs = query.toString();
+  return apiRequest<PubsubObservationDetailDTO>(
+    `/pubsub-observations/${obsId}${qs ? `?${qs}` : ''}`
+  );
+}
+
+export async function getObservationPromotedTopics() {
+  return apiRequest<{ product_id: number; topics: string[] }>(
+    '/pubsub-observations/promoted-topics'
+  );
+}
+
+export async function updateObservationPromotedTopics(topics: string[]) {
+  return apiRequest<{ product_id: number; topics: string[] }>(
+    '/pubsub-observations/promoted-topics',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ topics }),
+    }
+  );
+}
+
+export interface PubsubCandidatesListResp {
+  items: PubsubCandidateDTO[];
+  total: number;
+  version_id: number;
+  visible_session_count: number;
+  length_stat_note: string;
+}
+
+export async function listPubsubObservationCandidates(params?: {
+  session_id?: string | number;
+  version_id?: number;
+  arch_process_ids?: Array<string | number>;
+  side?: string;
+  search?: string;
+  include_static?: boolean;
+}) {
+  const query = new URLSearchParams();
+  if (params?.session_id) query.set('session_id', String(params.session_id));
+  if (params?.version_id) query.set('version_id', String(params.version_id));
+  if (params?.arch_process_ids && params.arch_process_ids.length > 0) {
+    query.set('arch_process_ids', params.arch_process_ids.map(String).join(','));
+  }
+  if (params?.side) query.set('side', params.side);
+  if (params?.search) query.set('search', params.search);
+  if (typeof params?.include_static === 'boolean') {
+    query.set('include_static', String(params.include_static));
+  }
+  const qs = query.toString();
+  return apiRequest<PubsubCandidatesListResp>(
+    `/pubsub-observations/candidates${qs ? `?${qs}` : ''}`
+  );
+}
+
+export async function createDraftBindingsFromCandidates(
+  items: Array<{
+    topic: string;
+    side?: string;
+    arch_process_id?: number;
+    catalog_id?: number | null;
+    description?: string;
+  }>,
+  versionId?: number
+) {
+  return apiRequest<{
+    created: ContractEventBinding[];
+    skipped: Array<{ topic: string; reason: string }>;
+  }>('/pubsub-observations/candidates/draft-bindings', {
+    method: 'POST',
+    body: JSON.stringify({
+      version_id: versionId || 0,
+      items,
+    }),
+  });
+}
+
+export async function listContractEventCatalogs(params?: {
+  version_id?: number;
+  search?: string;
+  payload_format?: string;
+  is_dynamic?: boolean;
+}) {
+  const query = new URLSearchParams();
+  if (params?.version_id) query.set('version_id', String(params.version_id));
+  if (params?.search) query.set('search', params.search);
+  if (params?.payload_format) query.set('payload_format', params.payload_format);
+  if (typeof params?.is_dynamic === 'boolean') query.set('is_dynamic', String(params.is_dynamic));
+  const qs = query.toString();
+  return apiRequest<{
+    items: ContractEventCatalog[];
+    version_id: number;
+    descriptor_fingerprint: string;
+  }>(`/contract-event-catalog${qs ? `?${qs}` : ''}`);
+}
+
+export async function importContractEventCatalog(
+  rawManifestJson: string,
+  opts: {
+    dry_run: boolean;
+    version_id?: number;
+    descriptor_fingerprint?: string;
+    skip_errors?: boolean;
+  }
+) {
+  const query = new URLSearchParams();
+  query.set('dry_run', String(opts.dry_run));
+  if (opts.version_id) query.set('version_id', String(opts.version_id));
+  if (opts.descriptor_fingerprint) query.set('descriptor_fingerprint', opts.descriptor_fingerprint);
+  if (opts.skip_errors) query.set('skip_errors', 'true');
+  return apiRequestWithErrorPayload<EventCatalogImportResp>(
+    `/contract-event-catalog/import?${query.toString()}`,
+    {
+      method: 'POST',
+      body: rawManifestJson,
+    }
+  );
+}
+
+export async function updateContractEventCatalog(
+  id: string | number,
+  data: { decode_enabled?: boolean; description?: string }
+) {
+  return apiRequest<ContractEventCatalog>(`/contract-event-catalog/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteContractEventCatalog(id: string | number) {
+  return apiRequest<{ deleted: boolean; id: number }>(`/contract-event-catalog/${id}`, {
+    method: 'DELETE',
+  });
 }

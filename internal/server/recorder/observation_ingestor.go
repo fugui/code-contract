@@ -470,10 +470,10 @@ func MergeObservationSuppressionStats(
 		cur := byKey[k]
 		if cur == nil {
 			cur = &models.ObservationSuppressionEntry{
-				AgentID: sk.agentID,
-				PID:     sk.pid,
-				Topic:   sk.topic,
-				Side:    sk.side,
+				AgentID:       sk.agentID,
+				PID:           sk.pid,
+				Topic:         sk.topic,
+				Side:          sk.side,
 				PreSampleHits: st.persisted + st.queueDrops,
 			}
 			byKey[k] = cur

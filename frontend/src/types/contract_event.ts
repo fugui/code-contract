@@ -1,11 +1,14 @@
 export interface ContractEventCapability {
   target_filter?: boolean;
+  blind_observation?: boolean;
   supported: boolean;
   probe_ready: boolean;
   inject_ready: boolean;
   mount_points?: string[];
   detail?: string;
 }
+
+export type EventBindingStatus = 'DRAFT' | 'ENABLED' | 'DISABLED';
 
 export interface ContractEventBinding {
   dependency_group?: string;
@@ -17,14 +20,18 @@ export interface ContractEventBinding {
   version_id?: number;
   topic: string;
   correlation_field: string;
-  correlation_offset: number;
+  correlation_offset: number | null;
   payload_schema: string;
   publisher_process_id?: number | null;
   subscriber_process_id?: number | null;
   entry_service_name?: string;
   entry_operation?: string;
+  status?: EventBindingStatus;
   stateful: boolean;
   enabled: boolean;
+  inject_enabled?: boolean;
+  catalog_id?: number | null;
+  locked_catalog_sha256?: string;
   description?: string;
   created_by?: number;
   updated_by?: number;
@@ -243,4 +250,201 @@ export interface CallChainEventNodeDTO {
   entry_operation?: string;
   linked_record_id?: string;
   link_reason?: string;
+}
+
+export type EnvelopeStatus = 'OK' | 'EMPTY_RAW' | 'DECODE_FAILED';
+
+export interface ObservationSuppressionEntry {
+  agent_id?: number;
+  pid: number;
+  topic: string;
+  side: 'PUB' | 'DELIVER' | string;
+  pre_sample_hits: number;
+  active_suppressed: number;
+  kernel_ringbuf_drops: number;
+  agent_buffer_drops: number;
+  server_queue_drops: number;
+  persisted_count: number;
+  drain_timeout_drops?: number;
+  sampled_only_estimate?: boolean;
+}
+
+export interface ObservationStatsTotals {
+  pre_sample_hits: number;
+  active_suppressed: number;
+  kernel_ringbuf_drops: number;
+  agent_buffer_drops: number;
+  server_queue_drops: number;
+  persisted_count: number;
+  drain_timeout_drops?: number;
+}
+
+export interface PubsubObservationItem {
+  id: number | string;
+  occurred_at: string;
+  product_id: number;
+  version_id: number;
+  agent_id: number;
+  session_id: number;
+  source_seq: number;
+  process_id: number;
+  arch_process_id: number;
+  side: 'PUB' | 'DELIVER' | string;
+  topic: string;
+  topic_id: number;
+  pid: number;
+  uid: number;
+  process_name: string;
+  envelope_status: EnvelopeStatus | string;
+  payload_sha256: string;
+  orig_len: number;
+  truncated: boolean;
+  trace_id?: string;
+  span_id?: string;
+  father_span_id?: string;
+  sample_rate: number;
+  suppressed_count: number;
+}
+
+export interface PubsubObservationDetailDTO extends PubsubObservationItem {
+  payload_hex: string;
+  payload_len: number;
+  can_trust_decode: boolean;
+  decode_status:
+    | 'OK'
+    | 'TRUNCATED'
+    | 'DECODE_FAILED'
+    | 'EMPTY_RAW'
+    | 'RAW_BYTES'
+    | 'NO_CATALOG'
+    | 'SNAPSHOT_ERROR'
+    | 'DECODE_ERROR'
+    | string;
+  decode_error?: string;
+  decoded_json?: Record<string, unknown>;
+  catalog_id?: number | null;
+  payload_format?: EventPayloadFormat | string;
+  payload_type?: string;
+}
+
+export interface PubsubCandidateDTO {
+  key: string;
+  source: 'OBSERVATION' | 'STATIC_CATALOG' | 'BOTH' | string;
+  topic: string;
+  is_dynamic: boolean;
+  topic_pattern?: string;
+  side?: 'PUB' | 'DELIVER' | string;
+  arch_process_id: number;
+  arch_process_name?: string;
+  sample_count: number;
+  session_count: number;
+  first_seen_at?: string;
+  last_seen_at?: string;
+  max_orig_len: number;
+  truncated_count: number;
+  truncated_ratio: number;
+  total_suppressed: number;
+  sampled_only_estimate: boolean;
+  length_stat_note: string;
+  rate_category: 'BOUND_CONTRACT' | 'NORMAL_BUSINESS' | 'HIGH_FREQ_NOISE' | string;
+  promoted_for_next_record: boolean;
+  catalog_id?: number | null;
+  payload_format?: EventPayloadFormat | string;
+  payload_type?: string;
+  decode_enabled: boolean;
+  stateful_hint: boolean;
+  correlation_field_hint?: string;
+  description?: string;
+  binding_status: EventBindingStatus | 'NONE' | string;
+  binding_id?: number | null;
+  inject_enabled: boolean;
+  publishers_hint?: string[];
+  subscribers_hint?: string[];
+}
+
+export type EventPayloadFormat = 'PROTOBUF' | 'C_STRUCT' | 'RAW_BYTES';
+
+export interface StructFieldDTO {
+  name: string;
+  type: string;
+  offset: number;
+  size?: number;
+  is_correlation?: boolean;
+}
+
+export interface ContractEventCatalog {
+  id: number | string;
+  product_id: number;
+  version_id: number;
+  topic: string;
+  is_dynamic: boolean;
+  topic_pattern?: string;
+  payload_format: EventPayloadFormat | string;
+  payload_type?: string;
+  proto_file?: string;
+  struct_size?: number;
+  struct_layout?: StructFieldDTO[];
+  decode_enabled: boolean;
+  stateful_hint: boolean;
+  correlation_field_hint?: string;
+  publishers_hint?: string[];
+  subscribers_hint?: string[];
+  description?: string;
+  catalog_sha256: string;
+  manifest_sha256?: string;
+  source_refs?: string[];
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EventMessageCandidateDTO {
+  full_name: string;
+  proto_file: string;
+  schema_id: number;
+  schema_name: string;
+  schema_version: number;
+}
+
+export interface EventCatalogImportItemReport {
+  index: number;
+  topic?: string;
+  is_dynamic: boolean;
+  topic_pattern?: string;
+  payload_format: string;
+  payload_type?: string;
+  proto_file?: string;
+  valid: boolean;
+  authorized: boolean;
+  match_status?: 'MATCHED' | 'AMBIGUOUS' | 'NOT_FOUND' | 'N/A' | string;
+  candidates?: EventMessageCandidateDTO[];
+  action: 'CREATE' | 'UPDATE' | 'UNCHANGED' | 'SKIPPED' | 'ERROR' | 'FORBIDDEN' | string;
+  catalog_id?: number | null;
+  catalog_sha256?: string;
+  errors?: string[];
+  warnings?: string[];
+}
+
+export interface EventCatalogImportSummary {
+  total: number;
+  matched: number;
+  ambiguous: number;
+  not_found: number;
+  valid: number;
+  invalid: number;
+  forbidden: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+}
+
+export interface EventCatalogImportResp {
+  dry_run: boolean;
+  product_id: number;
+  version_id: number;
+  descriptor_fingerprint: string;
+  manifest_sha256: string;
+  summary: EventCatalogImportSummary;
+  items: EventCatalogImportItemReport[];
+  error?: string;
 }

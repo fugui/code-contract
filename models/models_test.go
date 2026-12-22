@@ -413,8 +413,8 @@ func TestCleanRebuild15Tables_MultiSharedEnvAndPortPartialUnique(t *testing.T) {
 	}
 
 	bizTables := BusinessTableNames()
-	if len(bizTables) != 54 {
-		t.Fatalf("BusinessTableNames() 期望返回 54 张业务表，实际为 %d", len(bizTables))
+	if len(bizTables) != 56 {
+		t.Fatalf("BusinessTableNames() 期望返回 56 张业务表，实际为 %d", len(bizTables))
 	}
 	for _, tbl := range bizTables {
 		if tbl == (ModuleSetting{}).TableName() {
@@ -808,8 +808,8 @@ func TestMultiTenantProcessMountsAndCrossTenantPortReuse_ADR37(t *testing.T) {
 func TestProtoFileOwnershipSchemaAndConstraints_ADR38(t *testing.T) {
 	db := setupContractModelTestDB(t)
 
-	if got := len(OwnModels()); got != 53 {
-		t.Fatalf("expected 53 OwnModels, got %d", got)
+	if got := len(OwnModels()); got != 54 {
+		t.Fatalf("expected 54 OwnModels, got %d", got)
 	}
 
 	tree, verPool := seedModelDefaultPool(t, db, "OWNERSHIP_ADR38")
@@ -903,8 +903,8 @@ func TestProtoFileOwnershipSchemaAndConstraints_ADR38(t *testing.T) {
 
 func TestModuleServiceAutoClaimAndLockFields_ADR38(t *testing.T) {
 	db := setupContractModelTestDB(t)
-	if len(OwnModels()) != 53 {
-		t.Fatalf("expected OwnModels == 53, got %d", len(OwnModels()))
+	if len(OwnModels()) != 54 {
+		t.Fatalf("expected OwnModels == 54, got %d", len(OwnModels()))
 	}
 
 	modID := uint(8101)
@@ -964,8 +964,8 @@ func TestModuleServiceAutoClaimAndLockFields_ADR38(t *testing.T) {
 
 func TestModuleDependencySourceConstraint_ADR38(t *testing.T) {
 	db := setupContractModelTestDB(t)
-	if len(OwnModels()) != 53 {
-		t.Fatalf("expected OwnModels == 53, got %d", len(OwnModels()))
+	if len(OwnModels()) != 54 {
+		t.Fatalf("expected OwnModels == 54, got %d", len(OwnModels()))
 	}
 
 	svc := ModuleService{
@@ -1020,8 +1020,8 @@ func TestModuleDependencySourceConstraint_ADR38(t *testing.T) {
 
 func TestADR39GoldenSuiteAndReplaySchemaConstraints(t *testing.T) {
 	db := setupContractModelTestDB(t)
-	if len(OwnModels()) != 53 {
-		t.Fatalf("expected OwnModels == 53, got %d", len(OwnModels()))
+	if len(OwnModels()) != 54 {
+		t.Fatalf("expected OwnModels == 54, got %d", len(OwnModels()))
 	}
 
 	ap := ArchProcess{

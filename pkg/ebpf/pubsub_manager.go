@@ -51,13 +51,13 @@ const (
 	PubsubPolicyDefaultDownsample uint8 = 3
 
 	// P-2 runtime ABI error codes matching pubsub_probe.c.
-	PubsubABIOK             uint8 = 0
-	PubsubABIErrNullArg     uint8 = 1
-	PubsubABIErrTopicLen    uint8 = 2
-	PubsubABIErrTopicRead   uint8 = 3
-	PubsubABIErrPpucNull    uint8 = 4
-	PubsubABIErrMsgPtrNull  uint8 = 5
-	PubsubABIErrExtHead     uint8 = 6
+	PubsubABIOK            uint8 = 0
+	PubsubABIErrNullArg    uint8 = 1
+	PubsubABIErrTopicLen   uint8 = 2
+	PubsubABIErrTopicRead  uint8 = 3
+	PubsubABIErrPpucNull   uint8 = 4
+	PubsubABIErrMsgPtrNull uint8 = 5
+	PubsubABIErrExtHead    uint8 = 6
 
 	// Default sliding-window rate limit (ADR-46 D2.2): 100 hits / 5s / proc -> 1/10.
 	DefaultPubsubRateWindowSec        = 5
