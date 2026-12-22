@@ -1,7 +1,7 @@
 # ADR-46　Pub/Sub 录制边界盲录、噪音自适应抑制与观测-契约分层
 
 - **决策状态**：`Proposed`（已完成代码基线复核与现网活体实证，待 O-1 共享观测权限口径拍板后进入 M46-A 实施）
-- **文档版本**：v2.1.0（在 v2.0.0 基础上补齐 D7 事件契约目录与轻量 JSON 导入规范、双轮驱动用户操作流、附录 B 现网扫描导出格式契约，并精化 `PUBSUB_MAX_PAYLOAD` 边界说明）
+- **文档版本**：v2.2.0（在 v2.1.0 基础上定案独立事件目录表 `contract_event_catalogs`、补齐 `DecodeEventPayload` 注册表查找规则、显式化 `inject_enabled × stateful` 组合门禁、`PROTOBUF` 关联键路径变异与 Agent 零 `dynamicpb` 约束，并细化附录 B 规格）
 - **决策日期**：2026-12-22
 - **适用范围**：事件通道录制（eBPF/uprobe 捕获面与观测层）、事件契约目录与载荷解码、录制抽屉候选项生成、重放注入边界与多侧去重；涉及 `pkg/ebpf/`、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/{recorder,callgraph,diff,decoder}/`、`models/`、`handlers/`、`frontend/src/`
 - **演进关系**：接续并修订 [ADR-43](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md) §3 D4（投递侧捕获从「暂不立项」转为本 ADR 立项）；扩展 [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) M1（发布侧白名单探针 → 录制边界 PUB/SUB 双入口盲录 + 契约层白名单注入不变）；对齐 [ADR-44](./44-intranet-access-policy-adr.md)（共享环境注入策略与 UID 锚定）、[ADR-45](./45-user-friendly-identifier-display-policy-adr.md)（编号展示策略）、[ADR-25](./25-noise-service-filtering-and-traffic-denoising-adr.md)（降噪摘要持久化）、[ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)（受控术语）、[ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（多产品隔离）、[ADR-21](./21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) D1（纯 Go 零外部子进程）、[ADR-22](./22-pluggable-transport-driver-and-mesh-capture-adr.md) / [ADR-23](./23-dophi-mesh-uprobe-bypass-capture-adr.md)（探针卫生与传输边界）
@@ -143,10 +143,15 @@
    - 包含 `product_id`（ADR-36 C 类业务表必填），核心字段：`id, occurred_at, product_id, session_id, process_id, arch_process_id, side(PUB|DELIVER), topic, topic_id, pid, uid, process_name, payload_bytes, payload_sha256, orig_len, truncated, trace_id, span_id, father_span_id, sample_rate, suppressed_count`；
    - 仿照 [event_partition_manager.go](../../models/event_partition_manager.go) 按 `occurred_at` 执行 PostgreSQL 按日 `PARTITION BY RANGE`，接入 [retention.go](../../internal/server/recorder/retention.go) 自动 DROP 过期子分区，**独立短保留期建议 7 天**（独立于契约事件 30 天）；
    - 同步更新 `models/db.go`（`OwnModels` / `BusinessTableNames`）与 `models/architecture_guard_test.go` 表计数守卫。
-2. **主从协议与能力协商**：
+2. **新事件目录表 `contract_event_catalogs`（M46-B 新增）**：
+   - 严格遵循 `config.TablePrefix`（`contract_`）与 ADR-36 `product_id` 要求，**唯一键为 `(product_id, version_id, topic)`**；
+   - 承载 topic 级契约定义：`id, product_id, version_id, topic, is_dynamic, topic_pattern, payload_format, payload_type, proto_file, struct_size, struct_layout, decode_enabled, stateful_hint, manifest_sha256, source_refs, created_at, updated_at`；
+   - `contract_event_bindings` 通过可选外键 `catalog_id`（或按 `(product_id, version_id, topic)`）引用目录定义，彻底消除同一 topic 多订阅者（如 `MSC_PARA_EVENT` 实测 4 订阅者）在多条 binding 行间维护解码定义必然漂移的问题；
+   - **`models/architecture_guard_test.go` 表计数守卫演进路径**：现行 `53 OwnModels + 2 分区表 = 55 张`（`BusinessTableNames = 54`）→ M46-A 新增分区表 `contract_pubsub_observation_records` 后 **`53 + 3 = 56 张`**（`BusinessTableNames = 55`）→ M46-B 新增普通表 `contract_event_catalogs` 后 **`54 + 3 = 57 张`**（`BusinessTableNames = 56`）。
+3. **主从协议与能力协商**：
    - `HandshakeResp.contract_event`（[protocol.go](../../pkg/agentproto/protocol.go)）新增 `blind_observation: bool` 与 `mount_points` 动态声明；
    - 新增独立 WebSocket 事件信封 **`EventPubsubObservation = 0x0A`**（与 `0x09 EventContractEvent` 物理路由和缓冲队列解耦，保持 `event_ingestor.go` 对 `0x09` 的强校验不被削弱）；旧版 Agent 未协商 `blind_observation` 时自动降级为仅契约模式。
-3. **编号展示**：遵循 [ADR-45](./45-user-friendly-identifier-display-policy-adr.md)，录制/重放上下文中 `#` 专指 `seq_no`，数据库主键统一显式标 `ID:`。
+4. **编号展示**：遵循 [ADR-45](./45-user-friendly-identifier-display-policy-adr.md)，录制/重放上下文中 `#` 专指 `seq_no`，数据库主键统一显式标 `ID:`。
 
 ### D6　探针卫生与物理防腐红线（继承不变）
 
@@ -159,13 +164,25 @@
 
 观测盲录解决了「先看见」的问题，但如果没有载荷格式定义，`DataWithTrace.rawData` 始终只是十六进制字节流，既不可读也无法在重放变异时改写关联键。本决策以**「静态目录导入（解决 ~80% 已知 topic 载荷契约）+ 动态盲录观测（解决剩余 ~20% 动态 topic 与运行拓扑）」**双轮驱动，同时避免为事件另造第二套 `.proto` 真源：
 
-1. **职责解耦（只读解码目录 vs 重放注入白名单）**：
-   - 拆分「**解码定义**（`decode_enabled = true, inject_enabled = false`，低门槛、可批量导入，仅影响报文可读解剖）」与「**重放注入白名单**（`inject_enabled = true`，限模块/子系统负责人或 `contract_admin` 确认并受 ADR-44 策略约束）」；
+1. **职责解耦与 `inject_enabled × stateful` 组合门禁**：
+   - 解码定义归属独立目录表 `contract_event_catalogs`（唯一键 `(product_id, version_id, topic)`，见 D5），重放运行绑定归属 `contract_event_bindings`（可选外键 `catalog_id` 引用目录）：
+     - **解码定义**（`decode_enabled = true, inject_enabled = false`）：低门槛、可批量导入，仅影响报文可读解剖；
+     - **重放注入白名单**（`inject_enabled = true`）：限模块/子系统负责人或 `contract_admin` 确认并受 ADR-44 策略约束。
    - 对现有 `contract_event_bindings` 减负：`publisher_process_id` / `subscriber_process_id` 优先由盲录观测或导入线索自动回填，`entry_operation` 随证据优先机制降级为可选兜底，普通/非因果事件允许 `correlation_field` 与 `correlation_offset` 留空（不再强制默认 `actionId@8`）。
-2. **三类载荷格式（复用 Proto 契约库，零双真源）**：
+   - **`inject_enabled × stateful` 组合门禁（严禁放松重放校验）**：
+     - **A 类（`stateful = true`）** 开启 `inject_enabled = true` 必须同时具备非空 `correlation_field`（`C_STRUCT` 须含有效偏移锚点、`PROTOBUF` 须含合法字段路径）+ 前置 RPC / 依赖组证据；
+     - **B 类（`stateful = false`，纯通知型）** 在 M46-C2 独立 ADR 立项前**一律禁止开启 `inject_enabled = true`**；
+     - 目录 JSON 导入仅允许写入 `stateful_hint` 提示位，严禁修改或开启 `inject_enabled`。
+2. **三类载荷格式、解码对象边界与 `Registry` 新增 API**：
    - **`PROTOBUF`（主力，覆盖绝大多数业务事件）**：只需声明 `payload_type`（完整 Protobuf Message 全名，如 `wa.wal.WACStatusChangedMsg`，可选 `proto_file` 用于重名消歧），直接复用 `internal/server/decoder` 产品版本编译池与描述集解码为 JSON，天然共享 Proto 破坏性变更检测；**严禁为事件另行生成或维护独立 `.proto` 文件**；
    - **`C_STRUCT`（极少数裸结构体，如 16B `SCActionResultAvailableMsg`）**：通过声明式 `struct_layout`（字段名、类型、偏移、可选 `size` / `is_correlation`）替代 [contract_event.go](../../models/contract_event.go) 中的 Go 硬编码解析；
    - **`RAW_BYTES`（默认兜底）**：零配置，仅展示 Hex 与字节长度，不阻塞先录先看。
+   - **解码对象与截断门禁**：业务解码严格作用于**经 `DecodeDataWithTrace` 剥离信封后的内层 `RawData`**（[event_ingestor.go](../../internal/server/recorder/event_ingestor.go) 现行兜底落存整个 `DataWithTrace` 信封时，禁止将其喂给业务 `payload_type`，须回退 Hex 并标 `ENVELOPE_DECODE_FAILED`）；`truncated == true` 的观测帧**禁止产出可信解码结果**（跳过解码或标 `TRUNCATED_UNTRUSTED`，防止截断 protobuf 尾部字段静默丢失）。
+   - **`CompiledRegistry` 新增事件解码入口（非零改动复用）**：现行 [registry.go](../../internal/server/decoder/registry.go) 全部索引与公开入口均为 operation 级（`Operations` / `ShortOperations` / `AmbiguousShortOps`）。须新增 `DecodeEventPayload(productID, typeName, protoFile, rawData)` 与 `LookupEventMessageDescriptor(...)`，并补建 `ShortMessages` / `AmbiguousShortMessages` 索引（对齐现有短名歧义机制）。查找优先级：
+     1. 显式携带 `proto_file` 时，**优先查 `FileClosures[proto_file]`**（规避全局 `Files` 遇跨仓同名文件跳过冲突）；
+     2. 未带 `proto_file` 且为全名时，查全局 `Files.FindDescriptorByName(FullName)`；
+     3. 无包前缀短名查 `ShortMessages` / `AmbiguousShortMessages`，多包同名报 `AMBIGUOUS` 并列出全部候选 `(full_name, proto_file)`。
+   - **`PROTOBUF` 关联键路径变异与 Agent 零 `dynamicpb` 约束（M46-C1 前置依赖）**：`PROTOBUF` 的关联键为解码后 JSON 的字段路径（而非固定字节偏移）。因 Protobuf 采用变长 varint 编码无法按固定偏移覆写，服务端在 `ValidateEventInjectionPlans` 阶段须复用 `internal/server/decoder/mutation_codec.go` 的按路径反序列化→改写→重序列化能力；同时为遵守 [deps_test.go](../../cmd/agent/deps_test.go) 的 Agent 零 `dynamicpb` / `protoregistry` 守卫，M46-C1 须扩展 `EventInjectionPlan` 由服务端显式下发 `InjectedActionID`，避免 Agent 侧 [event_orchestrator.go](../../pkg/replay/event_orchestrator.go)（`preparePlanPayload`）再按 `CorrelationOffset` 从最终载荷反读报越界。
 3. **轻量 JSON 批量导入与安全幂等规则**：
    - 新增导入接口 `POST /api/contract-event-catalog/import?dry_run=true|false`（限负责人或 `contract_admin`），载荷格式见附录 B（`EventCatalogManifest v1.0`）；
    - **`dry_run=true` 预演校验**：逐条校验 `topic ≤ 63B`、`C_STRUCT` 偏移/长度不越界，并输出每条 `PROTOBUF` 在当前产品版本 Proto 池中的匹配状态（`MATCHED` / `AMBIGUOUS` / `NOT_FOUND`）；
@@ -185,8 +202,8 @@
 | 阶段 | 范围 | 主要影响模块 | 估算工作量（含联调/回归） |
 | --- | --- | --- | --- |
 | **M46-A　观测盲录闭环** | D1（P-1 + P-2 入口 uprobe，无 `uretprobe`，4096B 上限 + 截断标记）+ D2（Map 扩 1024 与契约豁免限流、独立缓冲/低优先背压、停录抑制摘要）+ D5（`contract_pubsub_observation_records` 分区表与 `0x0A` 信封协商） | `pkg/ebpf/`（含 `bpf2go` 生成）、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/recorder/`、`models/`、`handlers/`、`frontend/src/` | **10–15 人日** |
-| **M46-B　观测聚合候选与事件目录导入** | D3（按 `product_id, arch_process_id, topic, side` 聚合候选榜 ∪ 静态清单，一键生成绑定草稿，支持标记「下次全量」）+ D7（`EventCatalogManifest v1.0` 导入接口与 `dry_run` 预演、复用 `decoder.Registry` 解码 `PROTOBUF`、声明式 `C_STRUCT` 字段解剖） | `internal/server/recorder/`、`internal/server/discovery/`、`internal/server/decoder/`、`handlers/`、`frontend/src/` | **5–8 人日**（零额外 eBPF 改动） |
-| **M46-C1　因果闭环型 SUB 入契约** | D4 A 类 SUB 事件（载荷同构、未截断、有前置 RPC/关联键/消费 RPC）复用 ADR-42/43/44 重放引擎，补齐 `(topic, trace_id, span_id, payload_sha256)` 跨侧关联去重 | `internal/server/callgraph/`、`internal/server/diff/`、`pkg/replay/` | **3–5 人日** |
+| **M46-B　观测聚合候选与事件目录导入** | D3（按 `product_id, arch_process_id, topic, side` 聚合候选榜 ∪ 静态清单，一键生成绑定草稿，支持标记「下次全量」）+ D5（`contract_event_catalogs` 表与守卫 `56 → 57`）+ D7（`EventCatalogManifest v1.0` 导入接口与 `dry_run` 预演、新增 `DecodeEventPayload` 解码 `PROTOBUF`、声明式 `C_STRUCT` 字段解剖） | `models/`、`internal/server/recorder/`、`internal/server/discovery/`、`internal/server/decoder/`、`handlers/`、`frontend/src/` | **5–8 人日**（零额外 eBPF 改动） |
+| **M46-C1　因果闭环型 SUB 入契约** | D4 A 类 SUB 事件（载荷同构、未截断、有前置 RPC/关联键/消费 RPC）复用 ADR-42/43/44 重放引擎，补齐 `(topic, trace_id, span_id, payload_sha256)` 跨侧关联去重；补齐 `PROTOBUF` 关联键路径变异与 `EventInjectionPlan.InjectedActionID` 显式下发 | `internal/server/callgraph/`、`internal/server/diff/`、`internal/server/decoder/`、`pkg/agentproto/`、`pkg/replay/` | **3–5 人日** |
 | **M46-C2　无前置纯通知型 SUB 重放** | 针对 `WASSD_STATUS_TOPIC_CHANGED` 等 B 类事件，设计无前置事件驱动触发与多订阅者隔离方案 | 待独立立项 | **单列后续 ADR 评估** |
 
 ### 4.2 必须覆盖的验收场景
@@ -201,12 +218,14 @@
   7. `ARMED` 期零 uprobe，五出口幂等清理验证为空。
 - **M46-B**：
   1. 候选视图正确聚合活跃频次、最大长度与截断比例，未绑定高频 topic 可一键「下次全量」并在下次录制生效，勾选候选可生成 `contract_event_bindings` 草稿；
-  2. `POST /api/contract-event-catalog/import?dry_run=true` 正确报告 `PROTOBUF` 匹配状态（`MATCHED` / `AMBIGUOUS` / `NOT_FOUND`）、`topic > 63B` 及 `C_STRUCT` 偏移越界；
-  3. 正式导入严格默认 `inject_enabled=false` 且不覆盖已锁定的重放绑定字段；`is_dynamic: true` 模板不进入精确白名单；
-  4. `PROTOBUF` 事件复用产品版本 `decoder.Registry` 正确解码为 JSON，`C_STRUCT` 按声明式 `struct_layout` 输出字段切分与高亮，`RAW_BYTES` 兜底正常展示 Hex。
+  2. `contract_event_catalogs` 唯一键 `(product_id, version_id, topic)` 生效，多订阅者 topic 共享同一目录定义，通过 `make lint-arch` 表计数校验（`54 OwnModels + 3 分区表 = 57 张`）；
+  3. `POST /api/contract-event-catalog/import?dry_run=true` 正确按 `FileClosures` → `Files` → `ShortMessages` 顺序报告 `PROTOBUF` 匹配状态（`MATCHED` / `AMBIGUOUS` 含候选列表 / `NOT_FOUND`）、`topic > 63B` 及 `C_STRUCT` 偏移越界；
+  4. 正式导入严格默认 `inject_enabled=false`、仅写 `stateful_hint` 且不覆盖已锁定的重放绑定字段；`is_dynamic: true` 模板不进入精确白名单；B 类（`stateful=false`）在 M46-C2 立项前尝试开启 `inject_enabled=true` 被拒；
+  5. 解码对象严格为剥壳后的 `RawData`（信封剥离失败标 `ENVELOPE_DECODE_FAILED` 绝不喂给业务类型），`truncated=true` 观测帧标 `TRUNCATED_UNTRUSTED` 不产出可信解码；`PROTOBUF` 经 `DecodeEventPayload` 正确解码为 JSON，`C_STRUCT` 按声明式 `struct_layout`（含 `NUL` 终止定长 `string`）输出字段切分与高亮，`RAW_BYTES` 兜底正常展示 Hex。
 - **M46-C1**：
   1. A 类同构未截断 SUB 记录完成绑定后可进入重放闭环；未绑定或截断观测记录尝试注入返 `422`；
-  2. `trace_id != ""` 且批量同 span 多事件场景按 `(topic, trace_id, span_id, payload_sha256)` 正确关联去重，无误合并；`trace_id == ""` 场景不做错误强制去重。
+  2. `PROTOBUF` A 类事件经服务端 `mutation_codec` 按路径改写关联键，并经 `EventInjectionPlan.InjectedActionID` 显式下发后在 Agent 侧零 `dynamicpb` 完成消费确认；
+  3. `trace_id != ""` 且批量同 span 多事件场景按 `(topic, trace_id, span_id, payload_sha256)` 正确关联去重，无误合并；`trace_id == ""` 场景不做错误强制去重。
 
 ---
 
@@ -285,6 +304,7 @@
 | `schema_version` | `string` | 是 | 固定 `"1.0"` |
 | `product_code` | `string` | 否 | 产品标识，导入时以当前选中产品上下文为准 |
 | `generated_at` | `string` | 否 | 生成时间（ISO 8601） |
+| `manifest_sha256` | `string` | 否 | 清单指纹（SHA-256 hex）；服务端入库时对规范化清单自动计算并写入审计日志与 `contract_event_catalogs.manifest_sha256`，若请求携带则做一致性核验 |
 | `source_repos` | `string[]` | 否 | 扫描来源仓库列表 |
 | `events` | `EventCatalogItem[]` | 是 | 事件目录条目数组 |
 
@@ -298,12 +318,12 @@
 | `payload_format` | `string` | 是 | 枚举：`"PROTOBUF"` \| `"C_STRUCT"` \| `"RAW_BYTES"` |
 | `payload_type` | `string` | `PROTOBUF`/`C_STRUCT` 必填 | Protobuf Message 全名（如 `"wa.wal.WACStatusChangedMsg"`；若脚本暂只能提取 C++ 短类名，可先填短名并由 `dry_run` 预演辅助消歧）或 C 结构体名 |
 | `proto_file` | `string` | 否 | 可选 `.proto` 相对路径，用于同名 Message 消歧 |
-| `struct_size` | `number` | `C_STRUCT` 建议填 | 结构体固定总字节数，导入校验偏移越界用 |
+| `struct_size` | `number` | 有 `struct_layout` 时必填 | 结构体固定总字节数；用于校验 `offset + field_size <= struct_size` 静态越界（缺省拒绝通过） |
 | `struct_layout` | `StructField[]` | `C_STRUCT` 必填 | 字段偏移定义数组（见下表） |
 | `publishers` | `string[]` | 否 | 发布方进程/模块名线索（仅用于辅助自动关联，导入时不覆盖人工锁定） |
 | `subscribers` | `string[]` | 否 | 订阅方进程/模块名线索 |
-| `stateful` | `boolean` | 否 | 默认 `false`；是否属于需前置 RPC 闭环的 A 类有状态事件（参考提示） |
-| `correlation_field` | `string` | 否 | A 类事件的关联字段名（如 `"actionId"`）；普通事件留空 |
+| `stateful` | `boolean` | 否 | 默认 `false`；是否属于需前置 RPC 闭环的 A 类有状态事件（导入时仅写入 `stateful_hint` 提示位，绝不开启 `inject_enabled`） |
+| `correlation_field` | `string` | 否 | A 类事件的关联字段：`C_STRUCT` 须对应 `struct_layout` 中 `is_correlation: true` 的偏移锚点；`PROTOBUF` 为解码后 JSON 的字段路径（如 `"actionId"` 或 `"meta.actionId"`）；普通事件留空 |
 | `description` | `string` | 否 | 事件用途简述 |
 | `source_refs` | `string[]` | 否 | 代码出处定位列表（`repo-rel-path:line`） |
 
@@ -314,7 +334,7 @@
 | `name` | `string` | 是 | 字段名 |
 | `type` | `string` | 是 | 枚举：`"uint8"` \| `"int8"` \| `"uint16_le"` \| `"int16_le"` \| `"uint32_le"` \| `"int32_le"` \| `"uint64_le"` \| `"int64_le"` \| `"uint16_be"` \| `"int16_be"` \| `"uint32_be"` \| `"int32_be"` \| `"uint64_be"` \| `"int64_be"` \| `"float32_le"` \| `"float64_le"` \| `"bytes"` \| `"string"` |
 | `offset` | `number` | 是 | 起始字节偏移（`>= 0`） |
-| `size` | `number` | `bytes`/`string` 必填 | 字节长度；定长数值类型可省略 |
+| `size` | `number` | `bytes`/`string` 必填 | 字节长度；定长数值类型可省略。`string` 编码语义固定为 **`NUL` 终止的定长 `char[size]` 数组**（遇首个 `\0` 截断，无 `\0` 时截断至 `size` 字节，按 UTF-8/ASCII 展示） |
 | `is_correlation` | `boolean` | 否 | 默认 `false`；标识该字段是否为因果关联键 |
 
 ### B.2 参考样例 JSON
@@ -324,6 +344,7 @@
   "schema_version": "1.0",
   "product_code": "example-product",
   "generated_at": "2026-12-22T10:30:00+08:00",
+  "manifest_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "source_repos": ["swp", "wa", "sc"],
   "events": [
     {
