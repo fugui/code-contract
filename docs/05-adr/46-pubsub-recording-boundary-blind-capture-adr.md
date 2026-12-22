@@ -1,9 +1,9 @@
 # ADR-46　Pub/Sub 录制边界盲录、噪音自适应抑制与观测-契约分层
 
 - **决策状态**：`Proposed`（已完成代码基线复核与现网活体实证，待 O-1 共享观测权限口径拍板后进入 M46-A 实施）
-- **文档版本**：v2.0.0（合稿原提案、评审基线核对与现网活体实证结果）
+- **文档版本**：v2.1.0（在 v2.0.0 基础上补齐 D7 事件契约目录与轻量 JSON 导入规范、双轮驱动用户操作流、附录 B 现网扫描导出格式契约，并精化 `PUBSUB_MAX_PAYLOAD` 边界说明）
 - **决策日期**：2026-12-22
-- **适用范围**：事件通道录制（eBPF/uprobe 捕获面与观测层）、录制抽屉候选项生成、重放注入边界与多侧去重；涉及 `pkg/ebpf/`、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/{recorder,callgraph,diff}/`、`models/`、`handlers/`、`frontend/src/`
+- **适用范围**：事件通道录制（eBPF/uprobe 捕获面与观测层）、事件契约目录与载荷解码、录制抽屉候选项生成、重放注入边界与多侧去重；涉及 `pkg/ebpf/`、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/{recorder,callgraph,diff,decoder}/`、`models/`、`handlers/`、`frontend/src/`
 - **演进关系**：接续并修订 [ADR-43](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md) §3 D4（投递侧捕获从「暂不立项」转为本 ADR 立项）；扩展 [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) M1（发布侧白名单探针 → 录制边界 PUB/SUB 双入口盲录 + 契约层白名单注入不变）；对齐 [ADR-44](./44-intranet-access-policy-adr.md)（共享环境注入策略与 UID 锚定）、[ADR-45](./45-user-friendly-identifier-display-policy-adr.md)（编号展示策略）、[ADR-25](./25-noise-service-filtering-and-traffic-denoising-adr.md)（降噪摘要持久化）、[ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)（受控术语）、[ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（多产品隔离）、[ADR-21](./21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) D1（纯 Go 零外部子进程）、[ADR-22](./22-pluggable-transport-driver-and-mesh-capture-adr.md) / [ADR-23](./23-dophi-mesh-uprobe-bypass-capture-adr.md)（探针卫生与传输边界）
 - **协议参考**：[Dophi Pub/Sub 协议参考](../07-references/04-dophi-pubsub-protocol-reference.md)
 
@@ -67,7 +67,7 @@
 
 ---
 
-## 3. 核心架构决策（D1 ~ D6）
+## 3. 核心架构决策（D1 ~ D7）
 
 ### D1　录制边界双入口盲录（P-1 + P-2）与首期裁剪
 
@@ -90,8 +90,8 @@
    - **P-3（`pubsubDataActiveConsumeMsgProc`）不立项**：在平台仓 `swp` 与业务仓全库检索为 **0 处使用**，无业务方需求；
    - **首期不引入 `uretprobe`**：消费结果仅存在于函数返回值，时延结构 `PUBSUB_SUBER_CONSUME_TIME_STAMP_S` 实为 48B 6 字段结构（非四元组）。M46-A 仅挂 P-1 + P-2 入口 `uprobe` 采集 `topic + payload + trace_key`，暂不采消费结果与时延字段，以规避 verifier 复杂度、异常退出配对泄漏与工期膨胀。
 4. **载荷截断上限维持 `PUBSUB_MAX_PAYLOAD = 4096B`**：
-   - 现行 [pubsub_probe.c](../../pkg/ebpf/bpf/pubsub_probe.c) 使用**2 的幂位掩码** `copy_len & (PUBSUB_MAX_PAYLOAD - 1)` 通过 Verifier 边界检查；**严禁直接改为非 2 的幂值（如 `12288`）**，否则会导致 `4096~8191B` 载荷被静默截断损坏（例如 `5912 & 0x2FFF = 1816B`）。
-   - 实测超 4096B 的仅 2 个非契约大包（`ProcessInfo` 与 `GVVACGP_DEVICES_DATAS`），其余业务 topic 均 ≤ 3.7KB。因此 M46-A 保持 `4096B` 上限：**观测层允许 `truncated=true` 入库并显式标记（禁止用于注入），契约层保持拒收截断帧**（[event_ingestor.go](../../internal/server/recorder/event_ingestor.go)）。后续若确需扩大上限，必须取 2 的幂（如 `16384`）或改写边界钳制并同步复核 ringbuf 大小。
+   - 现行 [pubsub_probe.c](../../pkg/ebpf/bpf/pubsub_probe.c) 在 `:132-135` 通过 `if (copy_len > PUBSUB_MAX_PAYLOAD)` 执行截断钳制，而在 `:151/:158` 的 `else` 分支（覆盖**全部 `copy_len < PUBSUB_MAX_PAYLOAD`** 的包）使用位掩码 `copy_len & (PUBSUB_MAX_PAYLOAD - 1)` 满足 Verifier 边界检查；**严禁直接改为非 2 的幂值（如 `12288` = `0x3000`，掩码 `0x2FFF` 会抹掉 bit 12）**，否则 `5912`（`0x1718`）会仅读取 `1816B` 却上报 `data_len=5912, truncated=0` 且混入 `4096B` 未初始化 ringbuf 脏内存（`4096` 甚至会读取 `0B`），同时每条事件内存占用从 `~4.2KB` 膨胀至 `~12.3KB`、大幅压缩 ringbuf 可容纳条数。
+   - 实测超 4096B 的仅 2 个非契约大包（`ProcessInfo` 与 `GVVACGP_DEVICES_DATAS`），其余业务 topic 均 ≤ 3.7KB。因此 M46-A 保持 `4096B` 上限：**观测层允许 `truncated=true` 入库并显式标记（禁止用于注入），契约层保持拒收截断帧**（[event_ingestor.go](../../internal/server/recorder/event_ingestor.go)）。后续若确需扩大上限，必须取 2 的幂（如 `16384`）或改写边界钳制并同步复核 `evt->data` 与 ringbuf 容量预算。
 
 ### D2　噪音自适应抑制、契约豁免与双优先级背压隔离
 
@@ -155,6 +155,27 @@
 - **零侵入与纯 Go**：`dopra`/`swp`/Broker 零修改；Agent 纯 Go、零 CGO、零 `os/exec`（[deps_test.go](../../cmd/agent/deps_test.go)）；
 - **租户隔离**：单 uid 租户隔离与 `@broker_ns<uid>` 限定不变，越权 `403`、租约争抢 `409`。
 
+### D7　事件契约目录、载荷格式极简定义与轻量 JSON 批量导入（双轮驱动）
+
+观测盲录解决了「先看见」的问题，但如果没有载荷格式定义，`DataWithTrace.rawData` 始终只是十六进制字节流，既不可读也无法在重放变异时改写关联键。本决策以**「静态目录导入（解决 ~80% 已知 topic 载荷契约）+ 动态盲录观测（解决剩余 ~20% 动态 topic 与运行拓扑）」**双轮驱动，同时避免为事件另造第二套 `.proto` 真源：
+
+1. **职责解耦（只读解码目录 vs 重放注入白名单）**：
+   - 拆分「**解码定义**（`decode_enabled = true, inject_enabled = false`，低门槛、可批量导入，仅影响报文可读解剖）」与「**重放注入白名单**（`inject_enabled = true`，限模块/子系统负责人或 `contract_admin` 确认并受 ADR-44 策略约束）」；
+   - 对现有 `contract_event_bindings` 减负：`publisher_process_id` / `subscriber_process_id` 优先由盲录观测或导入线索自动回填，`entry_operation` 随证据优先机制降级为可选兜底，普通/非因果事件允许 `correlation_field` 与 `correlation_offset` 留空（不再强制默认 `actionId@8`）。
+2. **三类载荷格式（复用 Proto 契约库，零双真源）**：
+   - **`PROTOBUF`（主力，覆盖绝大多数业务事件）**：只需声明 `payload_type`（完整 Protobuf Message 全名，如 `wa.wal.WACStatusChangedMsg`，可选 `proto_file` 用于重名消歧），直接复用 `internal/server/decoder` 产品版本编译池与描述集解码为 JSON，天然共享 Proto 破坏性变更检测；**严禁为事件另行生成或维护独立 `.proto` 文件**；
+   - **`C_STRUCT`（极少数裸结构体，如 16B `SCActionResultAvailableMsg`）**：通过声明式 `struct_layout`（字段名、类型、偏移、可选 `size` / `is_correlation`）替代 [contract_event.go](../../models/contract_event.go) 中的 Go 硬编码解析；
+   - **`RAW_BYTES`（默认兜底）**：零配置，仅展示 Hex 与字节长度，不阻塞先录先看。
+3. **轻量 JSON 批量导入与安全幂等规则**：
+   - 新增导入接口 `POST /api/contract-event-catalog/import?dry_run=true|false`（限负责人或 `contract_admin`），载荷格式见附录 B（`EventCatalogManifest v1.0`）；
+   - **`dry_run=true` 预演校验**：逐条校验 `topic ≤ 63B`、`C_STRUCT` 偏移/长度不越界，并输出每条 `PROTOBUF` 在当前产品版本 Proto 池中的匹配状态（`MATCHED` / `AMBIGUOUS` / `NOT_FOUND`）；
+   - **安全幂等写入**：按 `(product_id, version_id, topic)` 幂等 Upsert，**仅更新解码契约与拓扑线索，严禁自动开启 `inject_enabled=true`，且不得覆盖管理员已手工锁定的重放绑定字段**；
+   - **动态 topic 模板**：静态扫描识别出的运行期拼接 topic 允许以 `is_dynamic: true` + `topic_pattern` 导入作为参考模板，不直接写入精确 topic 白名单。
+4. **ADR-46 落地后的用户操作流**：
+   - **冷启动一次**：现网代码扫描导出 `event-catalog.json` → 在平台执行 `dry_run` 预演与一键导入 → 立刻解锁绝大多数已知 topic 的明文 JSON 解码；
+   - **日常录制（零前置配置）**：勾选目标进程直接开录；高频心跳自动降采样、已绑定契约 topic 天然豁免；偶发误抑制在停录后点一次「下次全量」；
+   - **日常重放**：已建档链路零配置自动推荐；新发现的动态 topic 在候选榜勾选「转正」，下拉补选 Protobuf Message（若需解码），并仅对真正需要参与重放的少量 topic 开启「允许重放注入」。
+
 ---
 
 ## 4. 分阶段交付顺序、影响面与验收清单
@@ -164,7 +185,7 @@
 | 阶段 | 范围 | 主要影响模块 | 估算工作量（含联调/回归） |
 | --- | --- | --- | --- |
 | **M46-A　观测盲录闭环** | D1（P-1 + P-2 入口 uprobe，无 `uretprobe`，4096B 上限 + 截断标记）+ D2（Map 扩 1024 与契约豁免限流、独立缓冲/低优先背压、停录抑制摘要）+ D5（`contract_pubsub_observation_records` 分区表与 `0x0A` 信封协商） | `pkg/ebpf/`（含 `bpf2go` 生成）、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/recorder/`、`models/`、`handlers/`、`frontend/src/` | **10–15 人日** |
-| **M46-B　观测聚合候选发现** | D3（按 `product_id, arch_process_id, topic, side` 聚合候选榜 ∪ 静态清单，一键生成绑定草稿进入审核流，支持标记「下次全量」） | `internal/server/recorder/`、`internal/server/discovery/`、`handlers/`、`frontend/src/` | **3–5 人日**（零额外 eBPF 改动） |
+| **M46-B　观测聚合候选与事件目录导入** | D3（按 `product_id, arch_process_id, topic, side` 聚合候选榜 ∪ 静态清单，一键生成绑定草稿，支持标记「下次全量」）+ D7（`EventCatalogManifest v1.0` 导入接口与 `dry_run` 预演、复用 `decoder.Registry` 解码 `PROTOBUF`、声明式 `C_STRUCT` 字段解剖） | `internal/server/recorder/`、`internal/server/discovery/`、`internal/server/decoder/`、`handlers/`、`frontend/src/` | **5–8 人日**（零额外 eBPF 改动） |
 | **M46-C1　因果闭环型 SUB 入契约** | D4 A 类 SUB 事件（载荷同构、未截断、有前置 RPC/关联键/消费 RPC）复用 ADR-42/43/44 重放引擎，补齐 `(topic, trace_id, span_id, payload_sha256)` 跨侧关联去重 | `internal/server/callgraph/`、`internal/server/diff/`、`pkg/replay/` | **3–5 人日** |
 | **M46-C2　无前置纯通知型 SUB 重放** | 针对 `WASSD_STATUS_TOPIC_CHANGED` 等 B 类事件，设计无前置事件驱动触发与多订阅者隔离方案 | 待独立立项 | **单列后续 ADR 评估** |
 
@@ -179,7 +200,10 @@
   6. `contract_pubsub_observation_records` 通过 `make lint-arch` 与 `RetentionCleaner` 7 天分区 DROP 单测；
   7. `ARMED` 期零 uprobe，五出口幂等清理验证为空。
 - **M46-B**：
-  1. 候选视图正确聚合活跃频次、最大长度与截断比例，未绑定高频 topic 可一键「下次全量」并在下次录制生效，勾选候选可生成 `contract_event_bindings` 草稿。
+  1. 候选视图正确聚合活跃频次、最大长度与截断比例，未绑定高频 topic 可一键「下次全量」并在下次录制生效，勾选候选可生成 `contract_event_bindings` 草稿；
+  2. `POST /api/contract-event-catalog/import?dry_run=true` 正确报告 `PROTOBUF` 匹配状态（`MATCHED` / `AMBIGUOUS` / `NOT_FOUND`）、`topic > 63B` 及 `C_STRUCT` 偏移越界；
+  3. 正式导入严格默认 `inject_enabled=false` 且不覆盖已锁定的重放绑定字段；`is_dynamic: true` 模板不进入精确白名单；
+  4. `PROTOBUF` 事件复用产品版本 `decoder.Registry` 正确解码为 JSON，`C_STRUCT` 按声明式 `struct_layout` 输出字段切分与高亮，`RAW_BYTES` 兜底正常展示 Hex。
 - **M46-C1**：
   1. A 类同构未截断 SUB 记录完成绑定后可进入重放闭环；未绑定或截断观测记录尝试注入返 `422`；
   2. `trace_id != ""` 且批量同 span 多事件场景按 `(topic, trace_id, span_id, payload_sha256)` 正确关联去重，无误合并；`trace_id == ""` 场景不做错误强制去重。
@@ -245,3 +269,111 @@
 | `MSC_PARA_EVENT` | 2,220 | 8,880 | **4** |
 | `ESC_PARA_EVENT` | 7,396 | 51,754 | **≈7** |
 | `AllProcessInfo` | 6,100 | 664,863 | ≈109（心跳扇出） |
+
+---
+
+## 附录 B：现网代码扫描导出格式规范（`EventCatalogManifest v1.0`）
+
+> 供现网与开发同事在现有三仓 topic 扫描脚本基础上扩展使用，导出轻量 JSON 清单直接导入平台（见 D7）。**无需生成新的 `.proto` 文件**，直接引用现有仓内 Protobuf Message 名称。
+
+### B.1 顶层与单条事件字段表
+
+**顶层对象**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `schema_version` | `string` | 是 | 固定 `"1.0"` |
+| `product_code` | `string` | 否 | 产品标识，导入时以当前选中产品上下文为准 |
+| `generated_at` | `string` | 否 | 生成时间（ISO 8601） |
+| `source_repos` | `string[]` | 否 | 扫描来源仓库列表 |
+| `events` | `EventCatalogItem[]` | 是 | 事件目录条目数组 |
+
+**`EventCatalogItem` 字段**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `topic` | `string` | 非动态时必填 | 精确 topic 名，严格 `≤ 63B`，不含 NUL；动态模板可留空 |
+| `is_dynamic` | `boolean` | 否 | 默认 `false`；运行期拼接 topic 置 `true` |
+| `topic_pattern` | `string` | 动态时必填 | 动态 topic 模式（如 `"DEVICE_STATUS_{id}"`），仅作参考模板，不进精确白名单 |
+| `payload_format` | `string` | 是 | 枚举：`"PROTOBUF"` \| `"C_STRUCT"` \| `"RAW_BYTES"` |
+| `payload_type` | `string` | `PROTOBUF`/`C_STRUCT` 必填 | Protobuf Message 全名（如 `"wa.wal.WACStatusChangedMsg"`；若脚本暂只能提取 C++ 短类名，可先填短名并由 `dry_run` 预演辅助消歧）或 C 结构体名 |
+| `proto_file` | `string` | 否 | 可选 `.proto` 相对路径，用于同名 Message 消歧 |
+| `struct_size` | `number` | `C_STRUCT` 建议填 | 结构体固定总字节数，导入校验偏移越界用 |
+| `struct_layout` | `StructField[]` | `C_STRUCT` 必填 | 字段偏移定义数组（见下表） |
+| `publishers` | `string[]` | 否 | 发布方进程/模块名线索（仅用于辅助自动关联，导入时不覆盖人工锁定） |
+| `subscribers` | `string[]` | 否 | 订阅方进程/模块名线索 |
+| `stateful` | `boolean` | 否 | 默认 `false`；是否属于需前置 RPC 闭环的 A 类有状态事件（参考提示） |
+| `correlation_field` | `string` | 否 | A 类事件的关联字段名（如 `"actionId"`）；普通事件留空 |
+| `description` | `string` | 否 | 事件用途简述 |
+| `source_refs` | `string[]` | 否 | 代码出处定位列表（`repo-rel-path:line`） |
+
+**`StructField` 字段（仅 `C_STRUCT` 使用）**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `name` | `string` | 是 | 字段名 |
+| `type` | `string` | 是 | 枚举：`"uint8"` \| `"int8"` \| `"uint16_le"` \| `"int16_le"` \| `"uint32_le"` \| `"int32_le"` \| `"uint64_le"` \| `"int64_le"` \| `"uint16_be"` \| `"int16_be"` \| `"uint32_be"` \| `"int32_be"` \| `"uint64_be"` \| `"int64_be"` \| `"float32_le"` \| `"float64_le"` \| `"bytes"` \| `"string"` |
+| `offset` | `number` | 是 | 起始字节偏移（`>= 0`） |
+| `size` | `number` | `bytes`/`string` 必填 | 字节长度；定长数值类型可省略 |
+| `is_correlation` | `boolean` | 否 | 默认 `false`；标识该字段是否为因果关联键 |
+
+### B.2 参考样例 JSON
+
+```json
+{
+  "schema_version": "1.0",
+  "product_code": "example-product",
+  "generated_at": "2026-12-22T10:30:00+08:00",
+  "source_repos": ["swp", "wa", "sc"],
+  "events": [
+    {
+      "topic": "WAC_STATUS_TOPIC_CHANGED",
+      "payload_format": "PROTOBUF",
+      "payload_type": "wa.wal.WACStatusChangedMsg",
+      "proto_file": "wa/wal/proto/wac_status.proto",
+      "publishers": ["wal"],
+      "subscribers": ["..."],
+      "stateful": false,
+      "description": "WAC 状态变更通知（B 类无前置通知）",
+      "source_refs": ["wal/src/support/stateManager/WALStateManager.cpp:94"]
+    },
+    {
+      "topic": "MSC_PARA_EVENT",
+      "payload_format": "C_STRUCT",
+      "payload_type": "SCActionResultAvailableMsg",
+      "struct_size": 16,
+      "struct_layout": [
+        { "name": "errorCode", "type": "uint64_le", "offset": 0 },
+        { "name": "actionId", "type": "int32_le", "offset": 8, "is_correlation": true },
+        { "name": "isCancelled", "type": "int32_le", "offset": 12 }
+      ],
+      "publishers": ["sc"],
+      "subscribers": ["wal"],
+      "stateful": true,
+      "correlation_field": "actionId",
+      "description": "测量端 SC 异步动作结果就绪事件（A 类因果闭环）",
+      "source_refs": ["sc/ActionService.cpp:274"]
+    },
+    {
+      "is_dynamic": true,
+      "topic_pattern": "UNIT_STATUS_{unitId}",
+      "payload_format": "PROTOBUF",
+      "payload_type": "UnitStatusMsg",
+      "publishers": ["unit_ctrl"],
+      "description": "运行期拼接 topic 参考模板（不进入精确白名单）"
+    },
+    {
+      "topic": "LEGACY_CUSTOM_BIN_EVENT",
+      "payload_format": "RAW_BYTES",
+      "publishers": ["legacy_proc"],
+      "description": "暂未整理结构体的事件，先按原始字节观测"
+    }
+  ]
+}
+```
+
+### B.3 现网扫描脚本提取提示
+
+1. **同时提取类型与位置**：在现有扫描 `Publisher::Publish` / `Subscriber::Subscribe` 的正则/AST 逻辑中，同步提取载荷参数的 C++ 类型名（如 `WACStatusChangedMsg msg;`、`SCActionResultAvailableMsg`）与所在源码文件路径及行号；
+2. **短类名兼容**：若 C++ 代码难以直接解析 `.proto` `package` 前缀，脚本可先填短类名（如 `UnitStatusMsg`），导入预演（`dry_run=true`）会在产品版本 Proto 编译池中自动尝试匹配并标出 `MATCHED` 或 `AMBIGUOUS` 候选列表；
+3. **仅作解码与线索，严禁绕过注入审批**：导入脚本产出的清单默认一律以 `decode_enabled=true, inject_enabled=false` 落库，无需在扫描阶段判断重放安全性。

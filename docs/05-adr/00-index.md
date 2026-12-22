@@ -80,4 +80,4 @@
 | [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) | Pub/Sub 契约事件捕获、重放注入与全工作台展示 | `Accepted`。eBPF 捕获 `PUBSUB_ProduceDataOneWay` 契约事件，Agent 内嵌纯 Go 协议客户端按因果锚点注入 Broker（零 CGO / 零外部子进程），并打通事件解剖、录制对账、调用链泳道融合、拓扑只读叠加与重放闭环。订阅侧自动补挂、门禁补强与跨会话导入演进见 ADR-43。 |
 | [ADR-43](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md) | Pub/Sub 订阅侧感知补挂与重放门禁 | `Proposed`。按实际执行顺序校验事件依赖，对同租户发布者按 PID 与 topic 补挂。第 5 节记录现场 Q1–Q7 反馈、失败重放核查方法与待验证项。 |
 | [ADR-45](./45-user-friendly-identifier-display-policy-adr.md) | 用户友好编号展示策略 | `Accepted`。统一录制/调用链/重放/事件/黄金套件的编号展示语义：`#` 专指会话捕获序号 `seq_no`，主键显式标 `ID:`，`SNO` 不加 `#`，局部序号带作用域词；API 契约与快照结构零改动。 |
-| [ADR-46](./46-pubsub-recording-boundary-blind-capture-adr.md) | Pub/Sub 录制边界盲录与观测-契约分层 | `Proposed`。P-1/P-2 双入口盲录、契约 topic 豁免降采样、独立缓冲隔离、`contract_pubsub_observation_records` 分区观测表及观测聚合候选发现；已完成真机 ABI/载荷同构实证，待共享观测权限口径拍板后实施。 |
+| [ADR-46](./46-pubsub-recording-boundary-blind-capture-adr.md) | Pub/Sub 录制边界盲录与观测-契约分层 | `Proposed`。P-1/P-2 双入口盲录、契约 topic 豁免降采样、独立缓冲隔离、`contract_pubsub_observation_records` 分区观测表、观测聚合候选发现及事件目录 JSON 导入与 Protobuf/C 结构体声明式解码；已完成真机 ABI/载荷同构实证，待共享观测权限口径拍板后实施。 |
