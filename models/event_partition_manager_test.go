@@ -68,8 +68,9 @@ func TestDefaultContractEventBindingTemplates_CoversBothMSCAndESC(t *testing.T) 
 	seen := map[string]bool{}
 	for _, b := range templates {
 		seen[b.Topic] = true
-		if b.CorrelationField != "actionId" || b.CorrelationOffset != 8 {
-			t.Fatalf("binding %s invalid correlation config: field=%s offset=%d", b.Topic, b.CorrelationField, b.CorrelationOffset)
+		off, ok := b.CorrelationOffsetValue()
+		if b.CorrelationField != "actionId" || !ok || off != 8 {
+			t.Fatalf("binding %s invalid correlation config: field=%s offset=%v", b.Topic, b.CorrelationField, b.CorrelationOffset)
 		}
 		if b.PayloadSchema != "SCActionResultAvailableMsg" || b.EntryOperation != "" || !b.Stateful {
 			t.Fatalf("binding %s unexpected schema/entry: %+v", b.Topic, b)

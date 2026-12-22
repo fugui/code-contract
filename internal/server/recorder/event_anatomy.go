@@ -117,7 +117,9 @@ func BuildContractEventAnatomy(
 		if strings.TrimSpace(binding.CorrelationField) != "" {
 			corrField = strings.TrimSpace(binding.CorrelationField)
 		}
-		corrOffset = binding.CorrelationOffset
+		if off, ok := binding.CorrelationOffsetValue(); ok {
+			corrOffset = off
+		}
 		payloadSchema = strings.TrimSpace(binding.PayloadSchema)
 		entryService = binding.EntryServiceName
 		entryOp = binding.EntryOperation

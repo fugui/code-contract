@@ -9,11 +9,16 @@ import (
 
 	"code-contract/config"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const (
 	EventSidePub     = "PUB"
 	EventSideDeliver = "DELIVER"
+
+	EventBindingStatusDraft    = "DRAFT"
+	EventBindingStatusEnabled  = "ENABLED"
+	EventBindingStatusDisabled = "DISABLED"
 
 	DefaultTopicMSCParaEvent             = "MSC_PARA_EVENT"
 	DefaultTopicESCParaEvent             = "ESC_PARA_EVENT"
@@ -23,6 +28,9 @@ const (
 	DefaultActionResultCorrelationOffset = 8
 	MaxEntryOperationLen                 = 512
 )
+
+// IntPtr 返回 int 指针，用于区分合法偏移 0 与未设置 nil (ADR-46 D7)
+func IntPtr(v int) *int { return &v }
 
 // ContractEventRecord 契约事件按日物理分区记录表 (contract_event_records, ADR-42 D3)
 // 主键为 (id, occurred_at)，按 occurred_at 执行 PostgreSQL PARTITION BY RANGE (occurred_at)。
@@ -67,7 +75,7 @@ func (r ContractEventRecord) AppliesTo(id uint64) bool {
 }
 func (ContractEventRecord) TableName() string { return config.TablePrefix + "event_records" }
 
-// ContractEventBinding 契约事件归因与因果关联绑定表 (contract_event_bindings, ADR-42 D4)
+// ContractEventBinding 契约事件归因与因果关联绑定表 (contract_event_bindings, ADR-42 D4 / ADR-46 D7)
 type ContractEventBinding struct {
 	entryInstances        []string
 	scopeConflict         bool
@@ -75,9 +83,9 @@ type ContractEventBinding struct {
 	ProductID             uint      `gorm:"not null;default:0;index:idx_contract_eb_product" json:"product_id"`
 	VersionID             uint      `gorm:"not null;default:0;index:idx_contract_eb_version" json:"version_id"`
 	Topic                 string    `gorm:"size:64;not null;index:idx_contract_eb_topic" json:"topic"`
-	CorrelationField      string    `gorm:"size:64;not null;default:'actionId'" json:"correlation_field"`
-	CorrelationOffset     int       `gorm:"not null;default:8" json:"correlation_offset"`
-	PayloadSchema         string    `gorm:"size:128;not null;default:'SCActionResultAvailableMsg'" json:"payload_schema"`
+	CorrelationField      string    `gorm:"size:64;not null;default:''" json:"correlation_field"`
+	CorrelationOffset     *int      `gorm:"column:correlation_offset" json:"correlation_offset"`
+	PayloadSchema         string    `gorm:"size:128;not null;default:''" json:"payload_schema"`
 	DependencyGroup       string    `gorm:"size:128;not null;default:''" json:"dependency_group,omitempty"`
 	ControllerRole        string    `gorm:"size:128;not null;default:''" json:"controller_role,omitempty"`
 	ControllerServiceName string    `gorm:"size:128;not null;default:''" json:"controller_service_name,omitempty"`
@@ -86,8 +94,12 @@ type ContractEventBinding struct {
 	SubscriberProcessID   *uint64   `gorm:"index:idx_contract_eb_sub_proc" json:"subscriber_process_id,omitempty"`
 	EntryServiceName      string    `gorm:"size:128;not null;default:''" json:"entry_service_name"`
 	EntryOperation        string    `gorm:"size:512;not null;default:''" json:"entry_operation"`
+	Status                string    `gorm:"size:16;not null;default:'ENABLED'" json:"status"`
 	Stateful              bool      `gorm:"not null" json:"stateful"`
 	Enabled               bool      `gorm:"not null" json:"enabled"`
+	InjectEnabled         bool      `gorm:"not null;default:false" json:"inject_enabled"`
+	CatalogID             *uint64   `gorm:"column:catalog_id;index:idx_contract_eb_catalog" json:"catalog_id,omitempty"`
+	LockedCatalogSHA256   string    `gorm:"column:locked_catalog_sha256;size:64;not null;default:''" json:"locked_catalog_sha256,omitempty"`
 	Description           string    `gorm:"type:text" json:"description"`
 	CreatedBy             uint      `gorm:"not null;default:0" json:"created_by"`
 	UpdatedBy             uint      `gorm:"not null;default:0" json:"updated_by"`
@@ -97,27 +109,129 @@ type ContractEventBinding struct {
 
 func (ContractEventBinding) TableName() string { return config.TablePrefix + "event_bindings" }
 
+// IsDraft 判断绑定是否处于未审核草稿态（不参与 EffectiveEventBindings 且不得遮蔽全局有效项）。
+func (b ContractEventBinding) IsDraft() bool {
+	return strings.EqualFold(strings.TrimSpace(b.Status), EventBindingStatusDraft)
+}
+
+// EffectiveStatus 返回规范化后的绑定生效态 (DRAFT / ENABLED / DISABLED)。
+func (b ContractEventBinding) EffectiveStatus() string {
+	switch strings.ToUpper(strings.TrimSpace(b.Status)) {
+	case EventBindingStatusDraft:
+		return EventBindingStatusDraft
+	case EventBindingStatusDisabled:
+		return EventBindingStatusDisabled
+	case EventBindingStatusEnabled:
+		if !b.Enabled {
+			return EventBindingStatusDisabled
+		}
+		return EventBindingStatusEnabled
+	default:
+		if b.Enabled {
+			return EventBindingStatusEnabled
+		}
+		return EventBindingStatusDisabled
+	}
+}
+
+// IsEffectiveEnabled 判断绑定是否处于生效启用态。
+func (b ContractEventBinding) IsEffectiveEnabled() bool {
+	return b.EffectiveStatus() == EventBindingStatusEnabled
+}
+
+// CorrelationOffsetValue 返回 (偏移量, 是否已设置)，用于区分合法偏移 0 与未设置 nil。
+func (b ContractEventBinding) CorrelationOffsetValue() (int, bool) {
+	if b.CorrelationOffset == nil {
+		return 0, false
+	}
+	return *b.CorrelationOffset, true
+}
+
+// SameCorrelationOffset 判断两个绑定的关联偏移是否一致（nil 仅等于 nil，0 仅等于 0）。
+func (b ContractEventBinding) SameCorrelationOffset(other ContractEventBinding) bool {
+	if b.CorrelationOffset == nil || other.CorrelationOffset == nil {
+		return b.CorrelationOffset == nil && other.CorrelationOffset == nil
+	}
+	return *b.CorrelationOffset == *other.CorrelationOffset
+}
+
+// ValidateInjectGuard 校验 ADR-46 D7 四态解耦与 inject_enabled × stateful 组合门禁。
+func (b ContractEventBinding) ValidateInjectGuard() error {
+	if !b.InjectEnabled {
+		return nil
+	}
+	if b.IsDraft() {
+		return fmt.Errorf("草稿态 (DRAFT) 绑定不允许开启重放注入 (inject_enabled)")
+	}
+	if !b.IsEffectiveEnabled() {
+		return fmt.Errorf("未启用 (DISABLED) 绑定不允许开启重放注入 (inject_enabled)")
+	}
+	if !b.Stateful {
+		return fmt.Errorf("B 类无前置通知型事件 (stateful=false) 禁止开启重放注入 (inject_enabled)，须待 M46-C2 新机制启用")
+	}
+	if strings.TrimSpace(b.CorrelationField) == "" {
+		return fmt.Errorf("A 类有状态事件开启重放注入必须配置非空 correlation_field")
+	}
+	if strings.EqualFold(strings.TrimSpace(b.PayloadSchema), DefaultActionResultSchema) {
+		off, ok := b.CorrelationOffsetValue()
+		if !ok || off < 0 || off+4 > DefaultActionResultPayloadLen {
+			return fmt.Errorf("SCActionResultAvailableMsg 开启重放注入必须配置合法 correlation_offset (0..12)")
+		}
+	}
+	return nil
+}
+
+// BeforeCreate 保证 Status/Enabled/InjectEnabled 在入库时语义一致。
+func (b *ContractEventBinding) BeforeCreate(_ *gorm.DB) error {
+	st := strings.ToUpper(strings.TrimSpace(b.Status))
+	switch st {
+	case EventBindingStatusDraft:
+		b.Status = EventBindingStatusDraft
+		b.Enabled = false
+		b.InjectEnabled = false
+	case EventBindingStatusDisabled:
+		b.Status = EventBindingStatusDisabled
+		b.Enabled = false
+		b.InjectEnabled = false
+	case EventBindingStatusEnabled:
+		b.Status = EventBindingStatusEnabled
+		b.Enabled = true
+	default:
+		if b.Enabled {
+			b.Status = EventBindingStatusEnabled
+		} else {
+			b.Status = EventBindingStatusDisabled
+			b.InjectEnabled = false
+		}
+	}
+	return nil
+}
+
 // DefaultContractEventBindingTemplates 返回 ADR-42 首批同构兄弟绑定模板（MSC_PARA_EVENT 与 ESC_PARA_EVENT）
 func DefaultContractEventBindingTemplates() []ContractEventBinding {
 	return []ContractEventBinding{
 		{
 			Topic:             DefaultTopicMSCParaEvent,
 			CorrelationField:  DefaultActionResultCorrelationField,
-			CorrelationOffset: DefaultActionResultCorrelationOffset,
+			CorrelationOffset: IntPtr(DefaultActionResultCorrelationOffset),
 			PayloadSchema:     DefaultActionResultSchema,
 			EntryOperation:    "",
+			Status:            EventBindingStatusEnabled,
 			Stateful:          true,
 			Enabled:           true,
+			InjectEnabled:     true,
 			Description:       "测量端 SC 异步动作结果契约事件 (MSC_PARA_EVENT)",
 		},
 		{
 			Topic:             DefaultTopicESCParaEvent,
 			CorrelationField:  DefaultActionResultCorrelationField,
-			CorrelationOffset: DefaultActionResultCorrelationOffset,
+			CorrelationOffset: IntPtr(DefaultActionResultCorrelationOffset),
 			PayloadSchema:     DefaultActionResultSchema,
 			EntryOperation:    "",
+			Status:            EventBindingStatusEnabled,
 			Stateful:          true,
 			Enabled:           true,
+			InjectEnabled:     true,
 			Description:       "曝光端 SC 异步动作结果契约事件 (ESC_PARA_EVENT)",
 		},
 	}

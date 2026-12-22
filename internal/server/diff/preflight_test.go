@@ -55,7 +55,7 @@ func TestReplayScheduler_PreflightDetectsUnboundStatefulEntryOp(t *testing.T) {
 	}
 	binding := models.ContractEventBinding{
 		ProductID: pid, VersionID: ver.ID, Topic: models.DefaultTopicMSCParaEvent,
-		CorrelationField: "actionId", CorrelationOffset: 8, PayloadSchema: models.DefaultActionResultSchema,
+		CorrelationField: "actionId", CorrelationOffset: models.IntPtr(8), PayloadSchema: models.DefaultActionResultSchema,
 		SubscriberProcessID: &arch.ID, EntryOperation: "WALGetResultPeriodicScanA", Stateful: true, Enabled: true,
 	}
 	if err := db.Create(&binding).Error; err != nil {

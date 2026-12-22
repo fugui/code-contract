@@ -51,7 +51,17 @@ CREATE INDEX IF NOT EXISTS idx_contract_er_session_topic_ts ON contract_event_re
 CREATE INDEX IF NOT EXISTS idx_contract_er_product_session ON contract_event_records (product_id, session_id);
 CREATE INDEX IF NOT EXISTS idx_contract_er_correlation_gin ON contract_event_records USING GIN (correlation jsonb_path_ops);
 CREATE INDEX IF NOT EXISTS idx_contract_er_payload_gin ON contract_event_records USING GIN (payload_json jsonb_path_ops);
-CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_er_dedup ON contract_event_records (session_id, topic, trace_id, payload_sha256, occurred_at);
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE indexname = 'uk_contract_er_dedup'
+          AND (indexdef NOT LIKE '%side%' OR indexdef NOT LIKE '%process_id%')
+    ) THEN
+        DROP INDEX IF EXISTS uk_contract_er_dedup;
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_er_dedup ON contract_event_records (session_id, side, process_id, topic, trace_id, payload_sha256, occurred_at);
 `
 }
 

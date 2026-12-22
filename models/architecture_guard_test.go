@@ -185,8 +185,12 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 		if _, ok := bizSet[eventTable]; !ok {
 			t.Fatalf("BusinessTableNames must include partitioned table %q", eventTable)
 		}
+		obsTable := (PubsubObservationRecord{}).TableName()
+		if _, ok := bizSet[obsTable]; !ok {
+			t.Fatalf("BusinessTableNames must include partitioned table %q", obsTable)
+		}
 		for name := range bizSet {
-			if name == rpcTable || name == eventTable {
+			if name == rpcTable || name == eventTable || name == obsTable {
 				continue
 			}
 			if _, ok := ownSet[name]; !ok {
@@ -198,12 +202,12 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 	t.Run("OwnModels_ExactADR41TableCount_NoDeprecatedTables", func(t *testing.T) {
 		own := OwnModels()
 		biz := BusinessTableNames()
-		// 53 OwnModels (含 ModuleSetting, InfraMockFixture, ContractEventBinding, AgentEventPolicy) + 2 分区表 (contract_rpc_records, contract_event_records) = 55 张自有表
-		if len(own) != 53 {
-			t.Fatalf("expected 53 OwnModels (total 55 tables with partitioned tables), got %d", len(own))
+		// 54 OwnModels (含 ModuleSetting, InfraMockFixture, ContractEventCatalog, ContractEventBinding, AgentEventPolicy) + 3 分区表 (contract_rpc_records, contract_event_records, contract_pubsub_observation_records) = 57 张自有表 (ADR-46 D5)
+		if len(own) != 54 {
+			t.Fatalf("expected 54 OwnModels (total 57 tables with partitioned tables), got %d", len(own))
 		}
-		if len(biz) != 54 {
-			t.Fatalf("expected 54 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
+		if len(biz) != 56 {
+			t.Fatalf("expected 56 BusinessTableNames (excluding ModuleSetting), got %d", len(biz))
 		}
 		deprecated := map[string]bool{
 			config.TablePrefix + "subsystems":        true,
@@ -253,7 +257,7 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 			GoldenSuite{}, CIGateRun{}, CheckReport{}, MRCheckRun{},
 			Notification{}, AttributionJob{}, ProductCIToken{},
 			RemediationPlan{}, ProductRemediationToken{}, InfraMockFixture{},
-			ContractEventBinding{}, ContractEventRecord{}, AgentEventPolicy{},
+			ContractEventCatalog{}, ContractEventBinding{}, ContractEventRecord{}, PubsubObservationRecord{}, AgentEventPolicy{},
 		}
 		for _, m := range cClassModels {
 			typ := reflect.TypeOf(m)

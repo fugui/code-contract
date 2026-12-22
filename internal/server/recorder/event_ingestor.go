@@ -98,11 +98,17 @@ func BuildContractEventRecord(
 
 	corrField := models.DefaultActionResultCorrelationField
 	corrOffset := models.DefaultActionResultCorrelationOffset
+	hasCorrOffset := false
 	schema := ""
 	var bindingID *uint64
 	if binding != nil {
 		corrField = binding.CorrelationField
-		corrOffset = binding.CorrelationOffset
+		if off, ok := binding.CorrelationOffsetValue(); ok {
+			corrOffset = off
+			hasCorrOffset = true
+		} else if strings.EqualFold(strings.TrimSpace(binding.PayloadSchema), models.DefaultActionResultSchema) {
+			hasCorrOffset = true
+		}
 		schema = binding.PayloadSchema
 		idCopy := binding.ID
 		bindingID = &idCopy
@@ -110,7 +116,10 @@ func BuildContractEventRecord(
 		for _, tmpl := range models.DefaultContractEventBindingTemplates() {
 			if tmpl.Topic == frame.Topic {
 				corrField = tmpl.CorrelationField
-				corrOffset = tmpl.CorrelationOffset
+				if off, ok := tmpl.CorrelationOffsetValue(); ok {
+					corrOffset = off
+					hasCorrOffset = true
+				}
 				schema = tmpl.PayloadSchema
 				break
 			}
@@ -119,7 +128,7 @@ func BuildContractEventRecord(
 
 	corrJSONBytes := []byte("{}")
 	payloadJSONBytes := []byte("{}")
-	if len(payloadBytes) > 0 {
+	if len(payloadBytes) > 0 && (hasCorrOffset || strings.EqualFold(strings.TrimSpace(schema), models.DefaultActionResultSchema)) {
 		if corrMap, payloadMap, err := models.BuildEventCorrelation(payloadBytes, corrField, corrOffset, schema); err == nil {
 			if b, mErr := json.Marshal(corrMap); mErr == nil {
 				corrJSONBytes = b
@@ -205,7 +214,7 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 			return errors.New("事件来源与本会话挂载回执不符")
 		}
 		b := allowed[id]
-		if b == nil || b.CorrelationField != bindingPtr.CorrelationField || b.CorrelationOffset != bindingPtr.CorrelationOffset || b.PayloadSchema != bindingPtr.PayloadSchema {
+		if b == nil || b.CorrelationField != bindingPtr.CorrelationField || !b.SameCorrelationOffset(*bindingPtr) || b.PayloadSchema != bindingPtr.PayloadSchema {
 			return errors.New("事件绑定范围或载荷定义不一致")
 		}
 	}

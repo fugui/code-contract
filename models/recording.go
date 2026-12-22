@@ -68,13 +68,18 @@ type RecordingSession struct {
 	MaxDurationSec        int            `gorm:"not null;default:1800" json:"max_duration_sec"`
 	MaxFrames             int            `gorm:"not null;default:100000" json:"max_frames"`
 	MaxFrameBytes         int            `gorm:"not null;default:4194304" json:"max_frame_bytes"`
-	NoiseFilterEnabled    bool           `gorm:"not null;default:false" json:"noise_filter_enabled"`
-	NoiseExcludeRules     datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"noise_exclude_rules"`
-	FilteredNoiseFrames   int64          `gorm:"not null;default:0" json:"filtered_noise_frames"`
-	FilteredNoiseSummary  datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"filtered_noise_summary"`
-	CapturedFrames        int64          `gorm:"not null;default:0" json:"captured_frames"`
-	CapturedEventCount    int64          `gorm:"-" json:"captured_event_count"`
-	DroppedFrames         int64          `gorm:"not null;default:0" json:"dropped_frames"`
+	NoiseFilterEnabled            bool           `gorm:"not null;default:false" json:"noise_filter_enabled"`
+	NoiseExcludeRules             datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"noise_exclude_rules"`
+	FilteredNoiseFrames           int64          `gorm:"not null;default:0" json:"filtered_noise_frames"`
+	FilteredNoiseSummary          datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"filtered_noise_summary"`
+	BlindObservationEnabled       bool           `gorm:"not null;default:false" json:"blind_observation_enabled"`
+	ObservationPromotedTopics     datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"observation_promoted_topics"`
+	ObservationSuppressionSummary datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"observation_suppression_summary"`
+	ObservationStatsSummary       datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"observation_stats_summary"`
+	CapturedFrames                int64          `gorm:"not null;default:0" json:"captured_frames"`
+	CapturedEventCount            int64          `gorm:"-" json:"captured_event_count"`
+	ObservedEventCount            int64          `gorm:"-" json:"observed_event_count"`
+	DroppedFrames                 int64          `gorm:"not null;default:0" json:"dropped_frames"`
 	StartedAt             *time.Time     `json:"started_at"`
 	StoppedAt             *time.Time     `gorm:"index:idx_contract_rec_stopped_at" json:"stopped_at"`
 	StopReason            string         `gorm:"size:255;not null;default:''" json:"stop_reason"`

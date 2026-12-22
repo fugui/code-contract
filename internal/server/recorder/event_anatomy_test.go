@@ -41,7 +41,7 @@ func TestBuildContractEventAnatomy_16BSegmentsAndHexHighlight(t *testing.T) {
 		ID:                  bid,
 		Topic:               models.DefaultTopicMSCParaEvent,
 		CorrelationField:    "actionId",
-		CorrelationOffset:   8,
+		CorrelationOffset:   models.IntPtr(8),
 		PayloadSchema:       models.DefaultActionResultSchema,
 		PublisherProcessID:  &pubID,
 		SubscriberProcessID: &subID,

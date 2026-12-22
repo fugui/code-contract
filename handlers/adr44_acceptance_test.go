@@ -244,7 +244,7 @@ func seedADR44StatefulChainFixtures(t *testing.T, db *gorm.DB, suffix string) ad
 		VersionID:           ver.ID,
 		Topic:               models.DefaultTopicMSCParaEvent,
 		CorrelationField:    "actionId",
-		CorrelationOffset:   8,
+		CorrelationOffset:   models.IntPtr(8),
 		PayloadSchema:       "SCActionResultAvailableMsg",
 		PublisherProcessID:  &pubProc.ID,
 		SubscriberProcessID: &archProc.ID,
@@ -990,7 +990,7 @@ func TestADR44_S06_TriggerSourceAllowedTopicsBindingImpactAndDrafts(t *testing.T
 	// 增加一条无关绑定，验证下发 allowed_topics 仅含本次计划主题
 	extraBinding := models.ContractEventBinding{
 		ProductID: fx.ProductID, VersionID: fx.VersionID, Topic: "UNRELATED_EXTRA_TOPIC",
-		CorrelationField: "actionId", CorrelationOffset: 8, PayloadSchema: "SCActionResultAvailableMsg",
+		CorrelationField: "actionId", CorrelationOffset: models.IntPtr(8), PayloadSchema: "SCActionResultAvailableMsg",
 		PublisherProcessID: &fx.PubProc.ID, SubscriberProcessID: &fx.ArchProc.ID,
 		EntryServiceName: "OtherSvc", EntryOperation: "OtherOp", Stateful: false, Enabled: true,
 	}

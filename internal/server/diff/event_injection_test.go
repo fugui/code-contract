@@ -380,12 +380,12 @@ func TestHydrateEventInjectionPlans_E3_S6_E6_WithIsolatedDB(t *testing.T) {
 	// S6: 版本优先加载绑定 (version_id=5 优先于 version_id=0)
 	bGlobal := models.ContractEventBinding{
 		ProductID: 10, VersionID: 0, Topic: "MSC_PARA_EVENT",
-		CorrelationField: "actionId", CorrelationOffset: 8, EntryOperation: "WALGetResultPeriodicScanA",
+		CorrelationField: "actionId", CorrelationOffset: models.IntPtr(8), EntryOperation: "WALGetResultPeriodicScanA",
 		Description: "global", Enabled: true,
 	}
 	bV5 := models.ContractEventBinding{
 		ProductID: 10, VersionID: 5, Topic: "MSC_PARA_EVENT",
-		CorrelationField: "actionId", CorrelationOffset: 8, EntryOperation: "WALGetResultPeriodicScanA",
+		CorrelationField: "actionId", CorrelationOffset: models.IntPtr(8), EntryOperation: "WALGetResultPeriodicScanA",
 		Description: "v5-override", Enabled: true,
 	}
 	if err := db.Create(&bGlobal).Error; err != nil {

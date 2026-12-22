@@ -103,19 +103,24 @@ func (b ContractEventBinding) scopeKey() bindingScopeKey {
 	return k
 }
 
-// EffectiveEventBindings 精确版本按单个入口操作维度先占位，显式禁用也必须遮蔽同范围全局同名入口。
+// EffectiveEventBindings 精确版本按单个入口操作维度先占位，显式禁用也必须遮蔽同范围全局同名入口；
+// 未审核草稿态 (DRAFT) 严禁参与计算且不得遮蔽全局有效项 (ADR-46 D7.1)。
 func EffectiveEventBindings(db *gorm.DB, productID, versionID uint) ([]ContractEventBinding, error) {
 	if db == nil {
 		return nil, fmt.Errorf("事件绑定存储未就绪")
 	}
 	var rows []ContractEventBinding
-	err := db.Where("product_id = ? AND version_id IN ?", productID, []uint{versionID, 0}).Order("version_id DESC, id ASC").Find(&rows).Error
+	err := db.Where("product_id = ? AND version_id IN ? AND status <> ?", productID, []uint{versionID, 0}, EventBindingStatusDraft).Order("version_id DESC, id ASC").Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("查询事件绑定失败: %w", err)
 	}
 	seenOp := map[bindingOpKey]bool{}
 	out := make([]ContractEventBinding, 0, len(rows))
 	for _, b := range rows {
+		if b.IsDraft() {
+			continue
+		}
+		effectiveEnabled := b.IsEffectiveEnabled()
 		scope := b.scopeKey()
 		ops := b.EntryOperations()
 		if len(ops) == 0 {
@@ -124,7 +129,7 @@ func EffectiveEventBindings(db *gorm.DB, productID, versionID uint) ([]ContractE
 				continue
 			}
 			seenOp[k] = true
-			if b.Enabled {
+			if effectiveEnabled {
 				out = append(out, b)
 			}
 			continue
@@ -138,7 +143,7 @@ func EffectiveEventBindings(db *gorm.DB, productID, versionID uint) ([]ContractE
 			seenOp[k] = true
 			kept = append(kept, op)
 		}
-		if b.Enabled && len(kept) > 0 {
+		if effectiveEnabled && len(kept) > 0 {
 			b.EntryOperation = strings.Join(kept, ",")
 			out = append(out, b)
 		}
@@ -147,7 +152,7 @@ func EffectiveEventBindings(db *gorm.DB, productID, versionID uint) ([]ContractE
 }
 
 func (b ContractEventBinding) MatchesEntry(r RpcRecord, archID uint64) bool {
-	return b.Enabled && b.MatchesOperation(r.Operation) &&
+	return b.IsEffectiveEnabled() && b.MatchesOperation(r.Operation) &&
 		(b.EntryServiceName == "" || b.EntryServiceName == r.ServiceName || slices.Contains(b.entryInstances, r.ServiceName)) &&
 		(b.SubscriberProcessID == nil || *b.SubscriberProcessID == archID)
 }
@@ -268,7 +273,7 @@ func StatefulDependencyGroups(matches []ContractEventBinding) ([][]ContractEvent
 			}
 			if i, ok := named[b.DependencyGroup]; ok {
 				a := groups[i][0]
-				if a.ControllerRole != b.ControllerRole || a.ControllerServiceName != b.ControllerServiceName || *a.PublisherProcessID != *b.PublisherProcessID || a.PublisherArg != b.PublisherArg || a.PayloadSchema != b.PayloadSchema || a.CorrelationField != b.CorrelationField || a.CorrelationOffset != b.CorrelationOffset {
+				if a.ControllerRole != b.ControllerRole || a.ControllerServiceName != b.ControllerServiceName || *a.PublisherProcessID != *b.PublisherProcessID || a.PublisherArg != b.PublisherArg || a.PayloadSchema != b.PayloadSchema || a.CorrelationField != b.CorrelationField || !a.SameCorrelationOffset(b) {
 					return nil, fmt.Errorf("依赖组 %s 控制器或载荷布局不一致", b.DependencyGroup)
 				}
 				groups[i] = append(groups[i], b)

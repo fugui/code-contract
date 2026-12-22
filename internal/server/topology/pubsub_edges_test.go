@@ -33,7 +33,7 @@ func TestBuildPubSubTopologyEdges_ProcessAndModuleMapping(t *testing.T) {
 		ProductID:           prod.ID,
 		Topic:               models.DefaultTopicMSCParaEvent,
 		CorrelationField:    "actionId",
-		CorrelationOffset:   8,
+		CorrelationOffset:   models.IntPtr(8),
 		PayloadSchema:       models.DefaultActionResultSchema,
 		PublisherProcessID:  &apPub.ID,
 		SubscriberProcessID: &apSub.ID,

@@ -257,7 +257,7 @@ func TestDashboardOverview_EventChannelSummary_ZeroHealthScoreImpact(t *testing.
 		ProductID:         pid,
 		Topic:             models.DefaultTopicMSCParaEvent,
 		CorrelationField:  "actionId",
-		CorrelationOffset: 8,
+		CorrelationOffset: models.IntPtr(8),
 		PayloadSchema:     models.DefaultActionResultSchema,
 		Stateful:          true,
 		Enabled:           true,

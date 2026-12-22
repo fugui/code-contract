@@ -55,7 +55,7 @@ func TestCallgraphEventMatch_ClosureSuggestionTreeAndSequenceFusion(t *testing.T
 		ProductID:           prod.ID,
 		Topic:               models.DefaultTopicMSCParaEvent,
 		CorrelationField:    "actionId",
-		CorrelationOffset:   8,
+		CorrelationOffset:   models.IntPtr(8),
 		PayloadSchema:       models.DefaultActionResultSchema,
 		PublisherProcessID:  &apSC.ID,
 		SubscriberProcessID: &apWAL.ID,
@@ -326,7 +326,7 @@ func TestCallgraphEventMatch_MultiOpZigzagAndUnboundWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := models.ContractEventBinding{
-		ProductID: prod.ID, Topic: models.DefaultTopicMSCParaEvent, CorrelationField: "actionId", CorrelationOffset: 8,
+		ProductID: prod.ID, Topic: models.DefaultTopicMSCParaEvent, CorrelationField: "actionId", CorrelationOffset: models.IntPtr(8),
 		PayloadSchema: models.DefaultActionResultSchema, PublisherProcessID: &apSC.ID, SubscriberProcessID: &apWAL.ID,
 		EntryOperation: "WALGetResultPeriodicScanA", Stateful: true, Enabled: true,
 	}

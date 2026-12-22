@@ -271,10 +271,11 @@ func CheckReplayCoverage(dec *decoder.Registry, pid uint, arch uint64, records [
 				continue
 			}
 			b, ok := byTopic[p.Topic]
-			if !ok || b.ID != 0 && !slices.Contains(p.SourceBindingIDs, b.ID) || p.CorrelationOffset != b.CorrelationOffset || p.CorrelationField != b.CorrelationField {
+			bOff, hasBOff := b.CorrelationOffsetValue()
+			if !ok || b.ID != 0 && !slices.Contains(p.SourceBindingIDs, b.ID) || (hasBOff && p.CorrelationOffset != bOff) || p.CorrelationField != b.CorrelationField {
 				return nil, invalidChain("入口 %s 的 topic 或关联字段与有效绑定不符", formatCoverageRecordRef(r))
 			}
-			if b.PayloadSchema == models.DefaultActionResultSchema && (b.CorrelationOffset != models.DefaultActionResultCorrelationOffset || len(p.PayloadSnapshot) != models.DefaultActionResultPayloadLen) {
+			if b.PayloadSchema == models.DefaultActionResultSchema && ((!hasBOff || bOff != models.DefaultActionResultCorrelationOffset) || len(p.PayloadSnapshot) != models.DefaultActionResultPayloadLen) {
 				return nil, invalidChain("入口 %s 的通知布局不符合契约", formatCoverageRecordRef(r))
 			}
 			if b.Stateful && b.PayloadSchema == models.DefaultActionResultSchema {

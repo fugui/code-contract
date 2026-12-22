@@ -21,7 +21,9 @@ func BusinessTableNames() []string {
 	return []string{
 		InfraMockFixture{}.TableName(),
 		ContractEventBinding{}.TableName(),
+		ContractEventCatalog{}.TableName(),
 		AgentEventPolicy{}.TableName(),
+		PubsubObservationRecord{}.TableName(),
 		ContractEventRecord{}.TableName(),
 		ProductRemediationToken{}.TableName(),
 		RemediationExecution{}.TableName(),
@@ -130,6 +132,7 @@ func OwnModels() []interface{} {
 		&RemediationItem{},
 		&RemediationExecution{},
 		&InfraMockFixture{},
+		&ContractEventCatalog{},
 		&ContractEventBinding{},
 		&AgentEventPolicy{},
 	}
@@ -208,6 +211,13 @@ func setupWithDB(db *gorm.DB, migrateShared, seedAdmin bool) error {
 	}
 	if _, err := epm.EnsurePartitionsRange(db, now.AddDate(0, 0, -1), now.AddDate(0, 0, 7)); err != nil {
 		return fmt.Errorf("预建日常契约事件分区子表失败: %w", err)
+	}
+	opm := &PubsubObservationPartitionManager{}
+	if err := opm.EnsureParentTable(db); err != nil {
+		return fmt.Errorf("初始化 Pub/Sub 观测分区母表失败: %w", err)
+	}
+	if _, err := opm.EnsurePartitionsRange(db, now.AddDate(0, 0, -1), now.AddDate(0, 0, 7)); err != nil {
+		return fmt.Errorf("预建日常 Pub/Sub 观测分区子表失败: %w", err)
 	}
 
 	// 3. 显式幂等创建关键业务部分唯一索引与检查约束
@@ -651,6 +661,9 @@ END $$;
 	if err := ensureADR39CaseMutationConstraints(db); err != nil {
 		return fmt.Errorf("初始化 ADR-39 用例变异与断言约束失败: %w", err)
 	}
+	if err := ensureADR46Constraints(db); err != nil {
+		return fmt.Errorf("初始化 ADR-46 事件目录与绑定四态约束失败: %w", err)
+	}
 	depSourceSQL := `
 UPDATE contract_module_dependencies SET dep_source = 'MANUAL' WHERE dep_source IS NULL OR dep_source = '';
 DO $$
@@ -680,11 +693,14 @@ END $$;`
 	if err := ensureM30bDefaultSettings(db); err != nil {
 		log.Printf("[%s] 提示: 初始化 M30b 物理/逻辑解耦默认参数未完成: %v", config.ServiceName, err)
 	}
+	if err := ensureADR46DefaultSettings(db); err != nil {
+		log.Printf("[%s] 提示: 初始化 ADR-46 观测保留期默认参数未完成: %v", config.ServiceName, err)
+	}
 
 	return nil
 }
 
-// EnsureDefaultSettings 幂等恢复模块运行参数与 M24/M30a/M30b 默认配置项
+// EnsureDefaultSettings 幂等恢复模块运行参数与 M24/M30a/M30b/ADR-46 默认配置项
 func EnsureDefaultSettings(db *gorm.DB) error {
 	if err := seedDefaultSettings(db); err != nil {
 		return fmt.Errorf("初始化默认运行参数失败: %w", err)
@@ -697,6 +713,69 @@ func EnsureDefaultSettings(db *gorm.DB) error {
 	}
 	if err := ensureM30bDefaultSettings(db); err != nil {
 		return fmt.Errorf("初始化 M30b 物理/逻辑解耦默认参数未完成: %w", err)
+	}
+	if err := ensureADR46DefaultSettings(db); err != nil {
+		return fmt.Errorf("初始化 ADR-46 观测保留期默认参数未完成: %w", err)
+	}
+	return nil
+}
+
+func ensureADR46Constraints(db *gorm.DB) error {
+	sqls := []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_ec_exact_topic ON contract_event_catalogs (product_id, version_id, topic) WHERE is_dynamic = false;`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_ec_dynamic_pattern ON contract_event_catalogs (product_id, version_id, topic_pattern) WHERE is_dynamic = true;`,
+		`DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_ec_topic_xor') THEN
+        ALTER TABLE contract_event_catalogs ADD CONSTRAINT chk_contract_ec_topic_xor
+            CHECK ((is_dynamic = false AND topic <> '' AND topic_pattern = '') OR (is_dynamic = true AND topic_pattern <> '' AND topic = ''));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_ec_payload_format') THEN
+        ALTER TABLE contract_event_catalogs ADD CONSTRAINT chk_contract_ec_payload_format
+            CHECK (payload_format IN ('PROTOBUF','C_STRUCT','RAW_BYTES'));
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'contract_event_bindings' AND column_name = 'correlation_offset' AND is_nullable = 'NO'
+    ) THEN
+        ALTER TABLE contract_event_bindings ALTER COLUMN correlation_offset DROP NOT NULL;
+    END IF;
+    ALTER TABLE contract_event_bindings ALTER COLUMN correlation_offset DROP DEFAULT;
+    UPDATE contract_event_bindings
+    SET status = CASE WHEN enabled THEN 'ENABLED' ELSE 'DISABLED' END
+    WHERE status = '' OR (status = 'ENABLED' AND enabled = false);
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_contract_eb_status') THEN
+        ALTER TABLE contract_event_bindings ADD CONSTRAINT chk_contract_eb_status
+            CHECK (status IN ('DRAFT','ENABLED','DISABLED'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_contract_eb_catalog') THEN
+        ALTER TABLE contract_event_bindings
+        ADD CONSTRAINT fk_contract_eb_catalog
+        FOREIGN KEY (catalog_id) REFERENCES contract_event_catalogs(id)
+        ON UPDATE CASCADE ON DELETE SET NULL;
+    END IF;
+END $$;`,
+	}
+	for _, stmt := range sqls {
+		if err := db.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureADR46DefaultSettings(db *gorm.DB) error {
+	var cnt int64
+	if err := db.Model(&ModuleSetting{}).Where("setting_key = ?", "pubsub_observation_retention_days").Count(&cnt).Error; err != nil {
+		return err
+	}
+	if cnt == 0 {
+		return db.Create(&ModuleSetting{
+			SettingKey:  "pubsub_observation_retention_days",
+			SettingVal:  "7",
+			Description: "Pub/Sub 盲录观测记录物理分区保留天数（独立于契约事件 30 天，默认 7 天自动 DROP）",
+			UpdatedBy:   "system",
+		}).Error
 	}
 	return nil
 }

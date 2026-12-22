@@ -640,7 +640,10 @@ func SuggestEventInjectionPlans(
 			if corrField == "" {
 				corrField = models.DefaultActionResultCorrelationField
 			}
-			corrOffset := b.CorrelationOffset
+			corrOffset := models.DefaultActionResultCorrelationOffset
+			if off, ok := b.CorrelationOffsetValue(); ok {
+				corrOffset = off
+			}
 			corrVal, hasCorr := extractEventCorrelationValue(ev, corrField)
 
 			opMatched := b.MatchesOperation(targetRec.Operation) || slices.ContainsFunc(b.EntryOperations(), func(op string) bool { return targetMeta.allOps[op] })

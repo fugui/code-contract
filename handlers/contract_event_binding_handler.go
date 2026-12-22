@@ -17,12 +17,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// ContractEventBindingUpsertReq 契约事件绑定创建/更新请求
+// ContractEventBindingUpsertReq 契约事件绑定创建/更新请求 (ADR-42 D4 / ADR-46 D7)
 type ContractEventBindingUpsertReq struct {
 	VersionID             uint    `json:"version_id"`
 	Topic                 string  `json:"topic"`
 	CorrelationField      string  `json:"correlation_field"`
-	CorrelationOffset     int     `json:"correlation_offset"`
+	CorrelationOffset     *int    `json:"correlation_offset"`
 	PayloadSchema         string  `json:"payload_schema"`
 	DependencyGroup       string  `json:"dependency_group"`
 	ControllerRole        string  `json:"controller_role"`
@@ -32,12 +32,15 @@ type ContractEventBindingUpsertReq struct {
 	SubscriberProcessID   *uint64 `json:"subscriber_process_id"`
 	EntryServiceName      string  `json:"entry_service_name"`
 	EntryOperation        string  `json:"entry_operation"`
+	Status                string  `json:"status"`
 	Stateful              *bool   `json:"stateful"`
 	Enabled               *bool   `json:"enabled"`
+	InjectEnabled         *bool   `json:"inject_enabled"`
+	CatalogID             *uint64 `json:"catalog_id"`
 	Description           string  `json:"description"`
 }
 
-// ValidateContractEventBindingInput 校验契约事件绑定参数与偏移边界 (ADR-42 D4)
+// ValidateContractEventBindingInput 校验契约事件绑定参数、偏移边界与四态门禁 (ADR-42 D4 / ADR-46 D7)
 func ValidateContractEventBindingInput(req *ContractEventBindingUpsertReq) error {
 	if req == nil {
 		return errors.New("请求体不能为空")
@@ -59,19 +62,25 @@ func ValidateContractEventBindingInput(req *ContractEventBindingUpsertReq) error
 	if req.Topic == "" || len(req.Topic) >= 64 || strings.ContainsRune(req.Topic, 0) {
 		return errors.New("topic 不能为空且长度不超过 63 字节")
 	}
+	req.Status = strings.ToUpper(strings.TrimSpace(req.Status))
+	if req.Status != "" && req.Status != models.EventBindingStatusDraft && req.Status != models.EventBindingStatusEnabled && req.Status != models.EventBindingStatusDisabled {
+		return errors.New("status 仅支持 DRAFT / ENABLED / DISABLED")
+	}
 	req.PayloadSchema = strings.TrimSpace(req.PayloadSchema)
+	if req.Status == models.EventBindingStatusDraft && req.PayloadSchema == "" {
+		req.PayloadSchema = models.EventPayloadFormatRawBytes
+	}
 	if req.PayloadSchema == "" || len(req.PayloadSchema) > 128 {
 		return errors.New("payload_schema 不能为空且长度不超过 128 字符")
 	}
 	req.CorrelationField = strings.TrimSpace(req.CorrelationField)
-	if req.CorrelationField == "" {
-		req.CorrelationField = models.DefaultActionResultCorrelationField
-	}
-	if req.CorrelationOffset < 0 {
-		return errors.New("correlation_offset 不能为负数")
-	}
-	if req.PayloadSchema == models.DefaultActionResultSchema && req.CorrelationOffset+4 > models.DefaultActionResultPayloadLen {
-		return errors.New("SCActionResultAvailableMsg 固定 16B，4B 小端 int32 correlation_offset 必须 <= 12")
+	if req.CorrelationOffset != nil {
+		if *req.CorrelationOffset < 0 {
+			return errors.New("correlation_offset 不能为负数")
+		}
+		if req.PayloadSchema == models.DefaultActionResultSchema && *req.CorrelationOffset+4 > models.DefaultActionResultPayloadLen {
+			return errors.New("SCActionResultAvailableMsg 固定 16B，4B 小端 int32 correlation_offset 必须 <= 12")
+		}
 	}
 	req.EntryServiceName = strings.TrimSpace(req.EntryServiceName)
 	normalizedOps, _, err := models.NormalizeEntryOperations(req.EntryOperation)
@@ -153,9 +162,17 @@ func ListContractEventBindings(c *gin.Context) {
 	if topic := strings.TrimSpace(c.Query("topic")); topic != "" {
 		q = q.Where("topic = ?", topic)
 	}
+	if status := strings.ToUpper(strings.TrimSpace(c.Query("status"))); status != "" {
+		q = q.Where("status = ?", status)
+	}
 	if enabledRaw := strings.TrimSpace(c.Query("enabled")); enabledRaw != "" {
 		if val, err := strconv.ParseBool(enabledRaw); err == nil {
 			q = q.Where("enabled = ?", val)
+		}
+	}
+	if injectRaw := strings.TrimSpace(c.Query("inject_enabled")); injectRaw != "" {
+		if val, err := strconv.ParseBool(injectRaw); err == nil {
+			q = q.Where("inject_enabled = ?", val)
 		}
 	}
 	if statefulRaw := strings.TrimSpace(c.Query("stateful")); statefulRaw != "" {
@@ -217,13 +234,33 @@ func CreateContractEventBinding(c *gin.Context) {
 		}
 	}
 
-	stateful := true
+	stateful := false
 	if req.Stateful != nil {
 		stateful = *req.Stateful
 	}
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
+	status := req.Status
+	enabled := false
+	switch status {
+	case models.EventBindingStatusEnabled:
+		enabled = true
+	case models.EventBindingStatusDisabled, models.EventBindingStatusDraft:
+		enabled = false
+	default:
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+			if enabled {
+				status = models.EventBindingStatusEnabled
+			} else {
+				status = models.EventBindingStatusDisabled
+			}
+		} else {
+			status = models.EventBindingStatusDraft
+			enabled = false
+		}
+	}
+	injectEnabled := false
+	if req.InjectEnabled != nil {
+		injectEnabled = *req.InjectEnabled
 	}
 
 	uc := commonAuth.GetUserContext(c)
@@ -247,13 +284,34 @@ func CreateContractEventBinding(c *gin.Context) {
 		SubscriberProcessID:   req.SubscriberProcessID,
 		EntryServiceName:      req.EntryServiceName,
 		EntryOperation:        req.EntryOperation,
+		Status:                status,
 		Stateful:              stateful,
 		Enabled:               enabled,
+		InjectEnabled:         injectEnabled,
+		CatalogID:             req.CatalogID,
 		Description:           strings.TrimSpace(req.Description),
 		CreatedBy:             userID,
 		UpdatedBy:             userID,
 		CreatedAt:             now,
 		UpdatedAt:             now,
+	}
+	if err := binding.ValidateInjectGuard(); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
+	if binding.CatalogID != nil && *binding.CatalogID > 0 {
+		var cat models.ContractEventCatalog
+		if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&cat, *binding.CatalogID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "引用的事件目录条目不存在"})
+				return
+			}
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "查询事件目录失败: " + err.Error()})
+			return
+		}
+		if binding.InjectEnabled {
+			binding.LockedCatalogSHA256 = cat.CatalogSHA256
+		}
 	}
 
 	stakeholderCheck := func(archProcID uint64, uid uint) bool {
@@ -343,11 +401,46 @@ func UpdateContractEventBinding(c *gin.Context) {
 	existing.SubscriberProcessID = req.SubscriberProcessID
 	existing.EntryServiceName = req.EntryServiceName
 	existing.EntryOperation = req.EntryOperation
+	existing.CatalogID = req.CatalogID
 	if req.Stateful != nil {
 		existing.Stateful = *req.Stateful
 	}
-	if req.Enabled != nil {
+	if req.Status != "" {
+		existing.Status = req.Status
+		existing.Enabled = req.Status == models.EventBindingStatusEnabled
+	} else if req.Enabled != nil {
 		existing.Enabled = *req.Enabled
+		if existing.Enabled {
+			existing.Status = models.EventBindingStatusEnabled
+		} else {
+			existing.Status = models.EventBindingStatusDisabled
+		}
+	}
+	if req.InjectEnabled != nil {
+		existing.InjectEnabled = *req.InjectEnabled
+	} else if !existing.IsEffectiveEnabled() {
+		existing.InjectEnabled = false
+	}
+	if err := existing.ValidateInjectGuard(); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
+	if !existing.InjectEnabled {
+		existing.LockedCatalogSHA256 = ""
+	} else if existing.CatalogID != nil && *existing.CatalogID > 0 {
+		catalogChanged := before.CatalogID == nil || *before.CatalogID != *existing.CatalogID || !before.InjectEnabled || existing.LockedCatalogSHA256 == ""
+		if catalogChanged {
+			var cat models.ContractEventCatalog
+			if err := applyProductScope(models.DB.WithContext(c.Request.Context()), productID).First(&cat, *existing.CatalogID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					c.JSON(http.StatusNotFound, gin.H{"error": "引用的事件目录条目不存在"})
+					return
+				}
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "查询事件目录失败: " + err.Error()})
+				return
+			}
+			existing.LockedCatalogSHA256 = cat.CatalogSHA256
+		}
 	}
 	existing.Description = strings.TrimSpace(req.Description)
 	if uc != nil {
