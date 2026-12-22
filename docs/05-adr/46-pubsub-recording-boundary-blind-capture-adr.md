@@ -1,7 +1,7 @@
 # ADR-46　Pub/Sub 录制边界盲录、噪音自适应抑制与观测-契约分层
 
-- **决策状态**：`Proposed`（O-1 已定案；M46-A 须完成 §6 P0 隔离真机核实后正式开放；M46-C1 已拆分为 C1a/C1b，C1b 与共享环境注入单独准入评审）
-- **文档版本**：v2.3.0（基于 `19a053a` 评审意见定案 O-1、补齐录制边界授权矩阵与内核/主控背压隔离、纠偏 ABI 校验时机与 `cilium/ebpf` 零 tracefs 回退约束、重写目录条件唯一索引与版本化 `DecodeEventPayload` 查找规则、贯通剥壳失败状态、拆分 M46-C1a/C1b，并新增 §6 现网与隔离真机核实清单）
+- **决策状态**：`Proposed`（O-1 与 V-5 已定案，V-4 逐字节同构基本实证，M46-A/B 已具备启动开发条件；M46-A 正式开放须完成 §6 P0 剩余项与产品 Agent 联调验收；M46-C1 已拆分为 C1a/C1b，C1b 与共享环境注入仍受 O-2 与独立准入评审约束）
+- **文档版本**：v2.4.0（吸收 2026-12-22 首轮实测回填：按 V-5 反例废除 extern head 提取跨侧 trace 逻辑、按 V-1 调整 D2 限流窗口与心跳/事件枢纽降采样策略、升级 §1.3 #4 与附录 A.2 为全载荷 SHA-256 逐字节同构、补充 V-2 `RLIMIT_MEMLOCK` 兼容与 V-6 否决单播路线，并收口 §6 仅保留待核实剩余项）
 - **决策日期**：2026-12-22
 - **适用范围**：事件通道录制（eBPF/uprobe 捕获面与观测层）、事件契约目录与载荷解码、录制抽屉候选项生成、重放注入边界与多侧关联；涉及 `pkg/ebpf/`、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/{recorder,callgraph,diff,decoder}/`、`models/`、`handlers/`、`frontend/src/`
 - **演进关系**：接续并修订 [ADR-43](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md) §3 D4（投递侧捕获从「暂不立项」转为本 ADR 立项）；扩展 [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) M1（发布侧白名单探针 → 录制边界 PUB/SUB 双入口盲录 + 契约层白名单注入不变）；部分修订 [ADR-44](./44-intranet-access-policy-adr.md) §1/L97（仅对「明选进程 + 显式开启盲录」放开观测采集，自动补挂发布者及契约层严格延续逐 `(pid, topic)` 隔离与注入门禁）；对齐 [ADR-45](./45-user-friendly-identifier-display-policy-adr.md)（编号展示策略）、[ADR-25](./25-noise-service-filtering-and-traffic-denoising-adr.md)（降噪摘要持久化）、[ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)（受控术语）、[ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（多产品隔离）、[ADR-21](./21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) D1（纯 Go 零外部子进程）、[ADR-22](./22-pluggable-transport-driver-and-mesh-capture-adr.md) / [ADR-23](./23-dophi-mesh-uprobe-bypass-capture-adr.md)（探针卫生与传输边界）
@@ -27,9 +27,9 @@
 
 | 维度 | 实测数值 / 证据与口径说明 |
 | --- | --- |
-| 全系统消息量 | PUB 145,437 + SUB 投递 804,074 = **949,511 次/统计日**。口径区分：24h 日均 `≈11.0 次/s`；此前估算的活跃均值 `≈160 次/s`（`25 PUB/s + 135 SUB/s`）对应约 `99 分钟` 活跃窗口，**精确活跃总秒数与窗口筛选方法待 §6 `V-1` 补算**；DOTR 分片 11（~34 分钟）样本合计 `33,604` 次，均值 `≈16.5 次/s` |
-| 活跃 topic 分布与覆盖率 | **140 个活跃 topic**，其中静态清单命中 **65 个（名称覆盖率 46.4%）**，其余 75 个不在静态清单内（含运行期拼接与未扫描仓库）；`AllProcessInfo` 单日发布 6,100 次、投递 664,863 次（`SUB/PUB` 均摊比 ≈109，占总投递量约 70%）；Top 4 心跳/健康类占 85%；其余 136 个 topic 多为每分钟个位数 |
-| 被录制进程视角 | 常规业务进程 SUB 消费为个位数～二十次/秒；10 分钟录制数百～数千事件，挂消费收敛点后记录量 = 被录制进程实际消费量，不存在全系统扇出膨胀。注意：按 `AllProcessInfo` 6,100 次发布估算，即便在约 99 分钟活跃窗口内均匀投递给 ~109 个接收方，**单接收进程均摊仅 `~1 次/s`**，因此限流阈值 `20 次/秒/进程` 仅为待 §6 `V-1` 校准的初值 |
+| 全系统消息量 | **11.35h 完整窗口（44 个 DOTR 分片、2.2GB、`00:14:00–11:34:58`、40,859s）**：PUB 158,232 + SUB 1,124,167 = **1,282,399 次**，1s 粒度**活跃秒数 9,985 s（占 24.4%）**，窗口均值 `≈31.4 次/s`、活跃均值 `≈128.4 次/s`（早前 7.25h 窗口 PUB 145,437 + SUB 804,074 = 949,511 次；两窗口 `AllProcessInfo` PUB 速率均为 `0.23/s`、扇出均为 `108.9–109.0`，量级一致）；**全系统 1s 峰值待 §6 `V-1` 补算**；DOTR 分片 11（~34 分钟）样本合计 `33,604` 次，均值 `≈16.5 次/s` |
+| 活跃 topic 分布与覆盖率 | 早前 7.25h 窗口：**140 个活跃 topic**，静态清单命中 **65 个（名称覆盖率 46.4%）**；11.35h 全量解析：**116 个活跃 topic**，命中 **53 个（名称覆盖率 45.7%，受 2048B 邻近过滤略去 24 个 `*_CONTROL_STATE` 族，待 `V-1` 修正复算）**，**消息量加权覆盖率 90.2%**（其中 `AllProcessInfo` 单项占 11.35h 总量的 **79.8%**）；*产品 Proto 编译池内实际可解析率（口径②）由 M46-B `dry_run` 预演实测* |
+| 被录制进程视角 | 首轮实测特征：`AllProcessInfo` 单订阅实例常态 **`~1/s`**（不会触及 `20/s`）；`MSC_PARA_EVENT` 为突发型（订阅族 P50=11/s、P99=20/s、Max=23/s）；`SWP_EH_EVENT` 发布侧（EHSF）为唯一常态大幅超 `20/s` 的事件枢纽源（P95=54/s、P99=92/s、Max=98/s）。*注：首轮按组件族聚合且「每族 ≈12 实例」折算与扇出比存在矛盾，精确单 PID 秒级分布及另 2 项 Top 4 心跳待 §6 `V-1` 补核* |
 | 载荷长度分布（DOTR 分片 11，~34 分钟） | PUB（n=4,593）：P50=299B、P95=11,627B、P99=11,627B、Max=11,627B，**>4096B 占 8.4%**；SUB（n=29,011）：P50=746B、P95=2,808B、P99=10,513B、Max=10,513B，**>4096B 占 4.0%** |
 | 超 4096B topic（仅限该分片） | 在 DOTR 分片 11（~34 分钟）内观测到 **2 个**：`ProcessInfo`（10,513B，PUB+SUB）与 `GVVACGP_DEVICES_DATAS`（11,627B，仅 PUB）；其余业务 topic 均 ≤ 3.7KB（详细分布见附录 A.3）。*注：`<隔离验证环境>` 曾采到 `AllProcessInfo` 5,912B，截断判定一律按剥离 extern head 后的完整 `DataWithTrace` 字节长度执行* |
 
@@ -40,7 +40,7 @@
 | 1 | 无调试符号环境的符号可得性 | 部署版 `libdophipubsub.so` 动态符号表导出 `pubsubSubscribePassiveProc`（`T`）；不同部署副本文件偏移不同（`0x11b30` vs `0x11690`），须经运行期 `debug/elf` 动态解析（[pubsub_symbols.go](../../pkg/transport/pubsub_symbols.go)） | ✅ 已证实 |
 | 2 | 防内联 / 每消息必经性 | 被动消费三路径（直通 `pubsub_trans_cache_inner.c:703`、异步 `pubsub_trans_cache_utils.c:962`、调度框架 `pubsub_trans_cache_sch.c:290`）**单点收敛于 `pubsubSubscribePassiveProc`**（`pubsub_trans_cache_utils.c:883`）；DOTR trace 打点同函数（`:904-924`），统计日 949,511 条计数自洽。*注：函数入口仅代表一次投递进入，不能证明业务回调执行成功* | ✅ 已证实 |
 | 3 | 结构体偏移稳定性与纠偏 | 原提案误将 PUB 偏移套用于 SUB；实证 `DOPHI_SUB_TOPIC_S` 为 **`+16` `acSubTopicName[64]`、`+80` `ucTopicNameLen`、`+88` `ullConsumeSeq`（恒 0）、`+96` `ullTopicID`**（活体逐项验证）；`PUBSUB_CONSUME_MSG_S` 为 **`+0` `ppucMsg`（双重指针）、`+8` `uiMsgLen`、`+12` `usExternHeadLen`**（见附录 A.1） | ✅ 已纠偏并活体验证 |
-| 4 | 完整单条 `DataWithTrace` 同构证据 | `<隔离验证环境>` `SWP_EH_EVENT`（Δ252µs）与 `AllProcessInfo`（Δ194µs）双端样本显示剥离 `usExternHeadLen` 后**长度与前 12B 吻合**；`MSC_PARA_EVENT` 实测 `usExternHeadLen == 0`；extern head 16B `PUBSUB_DOTR_TRACE_KEY_S` 与 `DataWithTrace` trace 字段同源。*注：完整全载荷 SHA-256 及 `MSC`/`ESC` 双端配对样本待 §6 `V-4` 补齐，32 位/64 位 span 映射待 `V-5` 核实* | 🟡 长度与前缀吻合，完整同构待 `V-4` 补证 |
+| 4 | 完整单条 `DataWithTrace` 同构证据 | `<隔离真机 A>`（`libdophipubsub.so` SHA-256 `c375f8bd…`）活体 P-1+P-2 双挂证实 **119/119** 配对样本（`MSC_PARA_EVENT` 5/5、`AllProcessInfo` 114/114）剥离 `usExternHeadLen` 后完整 `DataWithTrace` SHA-256 逐字节一致，`MSC_PARA_EVENT` 内层 16B `RawData` 6/6 一致；同时 V-5 证实内层 `spanId` 高 32 bit 恒 0（121/121 + 三处源码闭环），且 extern head trace/span 与内层 `DataWithTrace` **数值不等**（已修正 D1.2）。*注：`ESC_PARA_EVENT` 双端配对与 4095/4096/4097B 边界归入 §6 `V-4` 剩余项* | ✅ 完整逐字节同构已实证 |
 | 5 | 白名单过滤前提 | 「白名单」职责重定位：采集层改为录制边界盲录 + 噪音自适应抑制（契约 topic 豁免降采样）；**白名单与注入安全门禁严格保留在契约层** | 本 ADR 核心决策 |
 
 ### 1.4 术语边界与 `lint-arch` 门禁口径
@@ -95,7 +95,7 @@
 2. **P-2 ABI 校验时机与内核读取安全边界**：
    - **挂载前**仅可检查：CPU 架构、目标进程映射的 `libdophipubsub.so` 路径、动态符号偏移与匿名 PMU 挂载能力（`ucTopicNameLen` 属于运行期入参实例字段，挂载前无从定位该实例）；
    - **P-2 运行期命中时**核验：`ucTopicNameLen`（`+80`）与实际 NUL 位置一致且满足 `0 < len < 64`；`pstConsumeMsg->ppucMsg`（`+0`）两次解引用逐级判空；读取 `uiMsgLen`（`+8`）与 `usExternHeadLen`（`+12`）后**校验 `usExternHeadLen <= uiMsgLen && usExternHeadLen <= 256`** 再执行指针偏移 `msg_ptr + usExternHeadLen`，防止无符号下溢与 Verifier 拒绝。无命中时记为「待运行期验证」；持续异常时按 PID 降级关闭 P-2 并保留 P-1；
-   - **严禁硬编码 `usExternHeadLen == 20`**：`<隔离验证环境>` 实测 `MSC_PARA_EVENT` 的 `usExternHeadLen == 0`；仅当 `usExternHeadLen >= 16` 时从 extern head 前 16B 提取 `PUBSUB_DOTR_TRACE_KEY_S`，否则由用户态解码 `DataWithTrace` 补提 trace 信息。
+   - **严禁硬编码 `usExternHeadLen == 20`，且严禁以 extern head 提取跨侧关联 trace**：同 topic（如 `MSC_PARA_EVENT`）在不同构建/轮次已实测同时存在 `usExternHeadLen == 0` 与 `20`，须逐包按 `+12` 动态剥离；V-5 活体反例证实同一条消息中 extern head 的 `PUBSUB_DOTR_TRACE_KEY_S`（传输层在 P-1 后附加的发送侧上下文）与内层 `DataWithTrace` 的 `traceId/spanId` **数值不等**，因此 **P-1 与 P-2 必须统一在剥离 extern head 后的 `DataWithTrace` 中解码提取 `traceId / spanId / fatherSpanId`**，extern head 仅用于计算剥离偏移。
 3. **运行时符号解析、多挂点跟踪与降级**：
    - 严格沿用 [pubsub_symbols.go](../../pkg/transport/pubsub_symbols.go) 的纯 Go `debug/elf` 动态偏移解析，**严禁硬编码任何 `.so` 文件偏移**（同符号不同部署副本已实测偏移不同：`0x11b30` vs `0x11690`）；
    - 现行 [pubsub_manager.go](../../pkg/ebpf/pubsub_manager.go) 按单 `PID` 仅存一个 `io.Closer` 且拒绝重复 PID；实施须升级为按 **`(pid, hook)`** 跟踪多链接，完整覆盖同 PID 双挂（P-1 + P-2）、第二挂点失败回滚、单进程移除（同时卸载该 PID 的 P-1/P-2）及五出口幂等清理；
@@ -105,7 +105,7 @@
    - **首期不引入 `uretprobe`**：消费结果仅存在于函数返回值，时延结构 `PUBSUB_SUBER_CONSUME_TIME_STAMP_S` 实为 48B 6 字段结构（非四元组）。M46-A 仅挂 P-1 + P-2 入口 `uprobe` 采集 `topic + payload + trace_key`，暂不采消费结果与时延字段，以规避 verifier 复杂度、异常退出配对泄漏与工期膨胀。
 5. **载荷截断上限维持 `PUBSUB_MAX_PAYLOAD = 4096B`**：
    - 现行 [pubsub_probe.c](../../pkg/ebpf/bpf/pubsub_probe.c) 在 `:132-135` 通过 `if (copy_len > PUBSUB_MAX_PAYLOAD)` 执行截断钳制，而在 `:151/:158` 的 `else` 分支（覆盖**全部 `copy_len < PUBSUB_MAX_PAYLOAD`** 的包）使用位掩码 `copy_len & (PUBSUB_MAX_PAYLOAD - 1)` 满足 Verifier 边界检查；**严禁直接改为非 2 的幂值（如 `12288` = `0x3000`，掩码 `0x2FFF` 会抹掉 bit 12）**，否则 `5912`（`0x1718`）会仅读取 `1816B` 却上报 `data_len=5912, truncated=0` 且混入 `4096B` 未初始化 ringbuf 脏内存（`4096` 甚至会读取 `0B`），同时每条事件内存占用从 `~4.2KB` 膨胀至 `~12.3KB`、大幅压缩 ringbuf 可容纳条数。
-   - **截断边界统一定义**：一律按剥离 `usExternHeadLen` 后的完整 `DataWithTrace` 字节长度判定截断（验收必须覆盖 `4095 / 4096 / 4097B` × `usExternHeadLen = 0 / 20B` 组合）。M46-A 保持 `4096B` 上限：**观测层允许 `truncated=true` 入库并显式标记（禁止用于注入），契约层保持拒收截断帧**（[event_ingestor.go](../../internal/server/recorder/event_ingestor.go)）。后续若确需扩大上限，必须取 2 的幂（如 `16384`）或改写边界钳制并同步复核 `evt->data` 与 ringbuf 容量预算。
+   - **截断边界统一定义**：**内核态须先按 `msg_ptr + usExternHeadLen` 剥头定位 `DataWithTrace`，再基于 `DataWithTrace` 净长度判定截断并拷贝最多 `4096B`**；严禁先截断含 extern head 的原包再在用户态剥头（否则 `4096B` 净载荷 + `20B` extern head 会被误截成 `4076B`）。验收必须覆盖 `4095 / 4096 / 4097B` × `usExternHeadLen = 0 / 20B` 组合。M46-A 保持 `4096B` 上限：**观测层允许 `truncated=true` 入库并显式标记（禁止用于注入），契约层保持拒收截断帧**（[event_ingestor.go](../../internal/server/recorder/event_ingestor.go)）。后续若确需扩大上限，必须取 2 的幂（如 `16384`）或改写边界钳制并同步复核 `evt->data` 与 ringbuf 容量预算。
 
 ### D2　噪音自适应抑制、全链路背压隔离与停录排空
 
@@ -117,7 +117,9 @@
      - 未命中：仅对已开启盲录模式位的明选进程执行观测模式与自适应速率降采样；对自动补挂发布者（仅契约模式）在复制载荷前直接丢弃。
 2. **速率降采样参数规格与分层统计**：
    - 按 `(pid, side, topic)` 维护滑动窗口速率计数（窗口时长 `window_sec` 默认 `1s`、超阈后采样率 `1/N` 默认 `1/10`、计数 map 建议容量 `2048` 并在满表时执行保守降采样或 LRU 淘汰，均须可配置且有界）；
-   - 默认阈值 **`20 次/秒/进程`** 标明为**待 §6 `V-1` 单 PID 秒级分布校准的初值**（§1.2 估算显示 `AllProcessInfo` 单进程均摊仅 `~1/s`，须依实测分布定案阈值）；
+   - **双机制降采样校准方案（基于 V-1 首轮实测）**：
+     1. **滑动窗口与突发阈值校准**：V-1 证实 `MSC_PARA_EVENT` 1s 粒度突发可达 `P99=20/s, Max=23/s`（`>20/s` 占 0.7%），为避免未绑定阶段首次盲录误伤同类业务突发，推荐默认窗口调为 **`5s`**（按 5s 均化吸收短突发，如 `100 次/5s/进程`）；若保留 `1s` 粒度则默认阈值上调至 **`25 次/秒/进程`**（均须可配置，最终精确值待 §6 `V-1` 补核单 PID 分布后锁死）；
+     2. **高频心跳/事件枢纽规则**：V-1 证实 `AllProcessInfo` 单订阅实例常态 `~1/s`（固定 `20/s` 无法抑制），而 `SWP_EH_EVENT` 发布侧（EHSF）常态突发至 `P99=92/s, Max=98/s`；因此对高频低单速心跳、大流量设备数据族（`AllProcessInfo`、`ProcessInfo`、`GV*`/`TC*`/`OCP*`）与事件枢纽聚合转发引入可配置的「心跳/事件枢纽默认降采样规则」，并支持「下次全量」覆写豁免。
    - 停录抑制摘要对齐 [ADR-25](./25-noise-service-filtering-and-traffic-denoising-adr.md)，经 `StopMonitorResp` 新增字段回传并持久化到 `RecordingSession`。须按 `(pid, topic, side)` 分别统计：**采样前命中数、主动抑制数、内核 ringbuf 丢弃数、Agent 缓冲丢弃数、主控异步队列丢弃数、实际落库数**；
    - UI 候选榜中「最大载荷长度」「截断比例」若仅来自留样，必须显式标注为「**基于留样统计**」。
 3. **内核 → Agent → 主控全链路背压隔离与停录排空**：
@@ -156,15 +158,16 @@
    - **优先级**：保留 ADR-43 D2 的同租户发布者自动补挂作为契约层首选 `PUB` 来源；P-2 盲录用于未知 topic 发现及发布者无法纳管时的只读观测；
    - **展示口径**：同批次同时捕获 `PUB` 与 `DELIVER` 时，调用链与时序泳道默认主展示 `PUB`，`DELIVER` 作为对账与观测辅通道；
    - **四元组 `(topic, trace_id, span_id, payload_sha256)` 仅作跨侧候选关联键，严禁作强制去重键**：若同一 span 连续发布两条完全相同的消息且两个订阅者各收两次，正确结果必须保留全部 **2 条 PUB 和 4 条 DELIVER**。存储幂等、视图关联与重放选择必须分离：每条采集记录携带稳定来源序号（`source_seq`），跨侧关联优先使用剥头后的完整 `RawData` SHA-256 并按订阅实例与发生次序呈现一对多关系；`trace_id == ""`、缺 span、截断或同键多解时仅作弱候选提示，不自动合并也不生成重复注入计划；
-   - **既有唯一索引与 span 宽度复核**：实施时须同步复核 [event_partition_manager.go](../../models/event_partition_manager.go) 中 `uk_contract_er_dedup` 与新观测表索引，避免同一时间戳下不同 `side` / `process_id` 发生误冲突；extern head 中 32 位 `span` 与 `DataWithTrace` 中按 64 位读取的 `span` 的对应关系待 §6 `V-5` 核实。
+   - **既有唯一索引与 span 宽度定案**：实施时须同步复核 [event_partition_manager.go](../../models/event_partition_manager.go) 中 `uk_contract_er_dedup` 与新观测表索引，避免同一时间戳下不同 `side` / `process_id` 发生误冲突；V-5 已证实内层 `DataWithTrace.spanId` 高 32 bit 恒 0（发布侧 `uint32` 零扩展、订阅侧 `static_cast<VOS_UINT32>`、生成侧 32 位，121/121 活体零例外），跨侧关联**直接按内层 `DataWithTrace.spanId` 匹配，严禁混用 extern head 的 `uiPubsubSpanID`**。
 5. **SUB 重放分类与拆分推进（M46-C1a / M46-C1b vs M46-C2）**：
    - **A 类（因果闭环型）**：如 `MSC_PARA_EVENT` / `ESC_PARA_EVENT`（前置 RPC 返 ID → 事件携 ID → 后置拉取 RPC 消费 ID），拆分为两段独立评审推进：
      - **M46-C1a**：聚焦来源可证、环境已隔离的现有 `SCActionResultAvailableMsg` 结构体链路与跨侧候选关联展示；
      - **M46-C1b**：通用 `PROTOBUF` 关联键路径变异与重放引擎扩展（前置应答 / 事件关联键 / 消费请求三处通用字段路径定义、独立于盲录的注入能力协商），**单独准入评审并重估工期**；
    - **B 类（无前置纯通知型）**：如 `WASSD_STATUS_TOPIC_CHANGED`（源码核实 WAL 是 `WAC_STATUS_TOPIC_CHANGED` 的**发布方**、是 `WASSD_STATUS_TOPIC_CHANGED` 的**订阅方**），无前置 RPC、无关联键、无后置拉取 RPC，**从本 ADR 剥离，单列后续 ADR（M46-C2）设计**。
 6. **O-2 升格为共享环境注入前置门禁**：
-   - 现行 `SelfCheck`（[client.go](../../pkg/dophi_pubsub/client.go)）仅在隔离自检 topic `CCTR_SELFTEST_<pid>` 注册发布，**无法证明目标进程已订阅业务 topic，也无法排除同租户的其他订阅者**；`<现网全系统环境>` `SUB/PUB` 比值估算显示 `MSC_PARA_EVENT` 约为 4、`ESC_PARA_EVENT` 约为 7（推翻 [ADR-42 附录 A.4](./42-pubsub-event-capture-and-injection-for-replay-adr.md) 旧环境「单订阅者」假设）；
-   - **硬门禁**：对可能广播的 topic，共享环境允许注入前必须通过 O-2 核实（确认独立重放租户或经实测的定向单播能力）；订阅者未知或存在非目标接收方时阻断注入（该风险亦适用于原 PUB 来源）。
+   - 现行 `SelfCheck`（[client.go](../../pkg/dophi_pubsub/client.go)）仅在隔离自检 topic `CCTR_SELFTEST_<pid>` 注册发布，**无法证明目标进程已订阅业务 topic，也无法排除同租户的其他订阅者**；`<现网全系统环境>` V-6 实测确认 `MSC_PARA_EVENT` 至少被 **4 个有状态业务组件族**（CSDRL/WPL/FLL/WAL，扇出比 `4.27`）消费、`ESC_PARA_EVENT` 至少被 **8+ 组件族**（扇出比 `7.24`）消费（彻底推翻 [ADR-42 附录 A.4](./42-pubsub-event-capture-and-injection-for-replay-adr.md) 旧环境「单订阅者」假设），O-2 阻断前提成立；
+   - **定向单播否决 & 隔离路线收敛**：源码核实 `PUBSUB_MSG_ATTR_SUBER_ID` 走 `PUBSUB_ProduceDataSync` 且目标不匹配时**静默回退为 0 长度槽（无错误反馈）**，**否决定向单播作为共享环境注入首选机制**；M46-C1 共享环境注入收敛为「**独立重放租户（`@broker_ns<replay_uid>`）**」或「**仅限私有环境**」（能否提供独立重放租户待 §6 `V-6` 确认）；
+   - **硬门禁**：对可能广播的 topic，共享环境允许注入前必须通过 O-2 核实确认独立重放租户；订阅者未知或存在非目标接收方时阻断注入（该风险亦适用于原 PUB 来源）。
 
 ### D5　存储模型、条件唯一索引、信封协议与编号展示
 
@@ -191,7 +194,7 @@
 ### D6　探针卫生与物理防腐红线（继承并加固）
 
 - **`ARMED` 零挂载与零 tracefs 回退**：仅 `CAPTURING` 期间通过匿名 `perf_event_open` 挂载 uprobe；完成 / 取消 / `/purge` / 主控失联 5 分钟 / 退出信号五出口幂等清理。**严禁 `cilium/ebpf` 静默回退 tracefs**：当前依赖 `cilium/ebpf v0.22.0` 的 `link/uprobe.go` 在 perf PMU 路径返回不支持时会尝试写全局 tracefs（`uprobe_events`）；实现须确保匿名 PMU 路径不可用时直接拒绝该挂点并上报降级，不得写入全局 tracefs（详见 §6 `V-2`）；
-- **内核能力准确表述（区分基线与 uprobe 自身）**：uprobe + `pt_regs` + `bpf_probe_read_user` **不依赖 BTF**，依赖内核 `uprobe`/`perf_event_open` 与 `CAP_BPF` / `CAP_PERFMON` / `CAP_SYS_PTRACE`；非 root 模式下现行 Agent 统一能力检查 [manager.go](../../pkg/ebpf/manager.go) 还会校验 `CAP_NET_ADMIN`（Agent 网络捕获基线需求），文档与预检提示应分开表述两者；
+- **内核能力与 `RLIMIT_MEMLOCK`（区分基线与 uprobe 自身）**：目标内核 `6.4.0-150700.51-default`（SLES 15 SP7、`perf_event_paranoid=2`）已实证匿名 `perf_event_open` uprobe 可用且零 `uprobe_events` 写入。uprobe + `pt_regs` + `bpf_probe_read_user` **不依赖 BTF**，依赖内核 `uprobe`/`perf_event_open` 与 `CAP_BPF` / `CAP_PERFMON` / `CAP_SYS_PTRACE`；非 root 模式下现行 Agent 统一能力检查 [manager.go](../../pkg/ebpf/manager.go) 还会校验 `CAP_NET_ADMIN`（Agent 网络捕获基线需求），文档与预检提示应分开表述两者。**工程约束**：M46-A 实现须在 Agent 启动/加载前调用 `rlimit.RemoveMemlock()`（兼顾低 `RLIMIT_MEMLOCK` 或老内核）并将 BPF 加载失败映射为显式降级诊断而非静默重试；非 root 最小能力集是否额外依赖 `CAP_SYS_RESOURCE` 待 §6 `V-2` 补核；
 - **零侵入与纯 Go**：`dopra`/`swp`/Broker 零修改；Agent 纯 Go、零 CGO、零 `os/exec`（[deps_test.go](../../cmd/agent/deps_test.go)）；
 - **租户隔离**：单 uid 租户隔离与 `@broker_ns<uid>` 限定不变，越权 `403`、租约争抢 `409`。
 
@@ -238,9 +241,9 @@
 
 | 阶段 | 范围 | 主要影响模块 | 估算工作量（含联调/回归） |
 | --- | --- | --- | --- |
-| **M46-A　观测盲录闭环** | D1（授权判定矩阵、P-1/P-2 分侧多挂点与运行期 ABI 自检、零 tracefs 回退、4096B 上限与截断边界）+ D2（内核/Agent/主控全链路背压隔离、停录先排空后 `0x07`、分层统计）+ D5（`contract_pubsub_observation_records` 分区表、`0x0A` 信封、`envelope_status`/`source_seq`/`version_id`、`DeleteSession` 级联删除）+ O-1 权限落地 | `pkg/ebpf/`（含 `bpf2go` 生成）、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/recorder/`、`models/`、`handlers/`、`frontend/src/` | **10–15 人日（初估，待 §6 P0 真实 Agent 隔离核实后定案交付工期）** |
+| **M46-A　观测盲录闭环** | D1（授权判定矩阵、P-1/P-2 分侧多挂点与运行期 ABI 自检、零 tracefs 回退、4096B 上限与截断边界）+ D2（内核/Agent/主控全链路背压隔离、停录先排空后 `0x07`、分层统计）+ D5（`contract_pubsub_observation_records` 分区表、`0x0A` 信封、`envelope_status`/`source_seq`/`version_id`、`DeleteSession` 级联删除）+ O-1 权限落地 | `pkg/ebpf/`（含 `bpf2go` 生成）、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/recorder/`、`models/`、`handlers/`、`frontend/src/` | **10–15 人日（已具备启动开发条件；正式开放须通过 §6 P0 剩余项与真实 Agent 联调验收）** |
 | **M46-B　观测聚合候选与事件目录导入** | D3（按权限过滤后聚合候选榜 ∪ 静态清单，生成 `DRAFT` 草稿，留样口径提示）+ D5（`contract_event_catalogs` 互斥条件唯一索引、`catalog_sha256` 锁定与守卫 `56 → 57`）+ D7（四态解耦、`EventCatalogManifest v1.0` 逐条权限导入、`dry_run` 同指纹预演、正常/冲突两路径版本化 `DecodeEventPayload` 解码、声明式 `C_STRUCT` 运行期越界校验） | `models/`、`internal/server/recorder/`、`internal/server/discovery/`、`internal/server/decoder/`、`handlers/`、`frontend/src/` | **5–8 人日**（分开验收候选权限、批量导入与版本化解码；零额外 eBPF 改动） |
-| **M46-C1a　现有 SC 结构体链路 SUB 归因与跨侧关联** | 来源可证、环境已隔离（过 O-2）的现有 `SCActionResultAvailableMsg` 链路、跨侧候选关联视图（保留一对多真实投递，不强制合并）、复核 `uk_contract_er_dedup` 与 span 宽度规则 | `internal/server/callgraph/`、`internal/server/recorder/`、`models/`、`frontend/src/` | **待过 O-2 与 §6 `V-4`/`V-5`/`V-6` 后估算** |
+| **M46-C1a　现有 SC 结构体链路 SUB 归因与跨侧关联** | 来源可证、环境已隔离（过 O-2）的现有 `SCActionResultAvailableMsg` 链路、跨侧候选关联视图（保留一对多真实投递，不强制合并）、复核 `uk_contract_er_dedup` 与 span 宽度规则 | `internal/server/callgraph/`、`internal/server/recorder/`、`models/`、`frontend/src/` | **待过 O-2（§6 `V-6` 独立租户确认）与 `ESC_PARA_EVENT` 双端配对（§6 `V-4`）后估算** |
 | **M46-C1b　通用 `PROTOBUF` 关联键重放扩展** | 前置应答 / 事件关联键 / 消费请求三处通用字段路径定义、服务端 `mutation_codec` 动态消息路径改写（保留未知字段）、`EventInjectionPlan.InjectedActionID` 显式下发与独立注入能力协商（旧 Agent 下发前拦截）、普通重放/黄金套件/CI/租约后复核全链路统一 | `internal/server/decoder/`、`internal/server/diff/`、`pkg/agentproto/`、`pkg/replay/`、`models/` | **独立准入评审后重估**（原 3–5 人日未覆盖引擎全链路改造） |
 | **M46-C2　无前置纯通知型 SUB 重放** | 针对 `WASSD_STATUS_TOPIC_CHANGED` 等 B 类事件，设计无前置事件驱动触发与多订阅者隔离方案（新机制正式启用前 B 类禁注入） | 待独立立项 | **单列后续 ADR 评估** |
 
@@ -248,10 +251,10 @@
 
 - **M46-A**：
   1. **授权矩阵**：明选进程开盲录可采 P-1/P-2；仅 `auto_publisher_heal` 自动补挂发布者只挂 P-1 且非授权 topic 在复制载荷前丢弃、绝不挂 P-2；显式完全排除时两通道均不回收；自发自收按 `(pid, side, topic)` 正确区分；
-  2. **ABI 运行期校验与多挂点**：挂载前仅查架构/库/符号/匿名 PMU；P-2 命中时校验 `ucTopicNameLen`（`+80`）、`ppucMsg` 双重解引用与 `usExternHeadLen`（含 `==0` 路径），持续异常按 PID 降级保 P-1；`PubsubManager` 支持同 PID 双挂、第二挂点失败回滚、单进程移除与五出口幂等清理；
+  2. **ABI 运行期校验与多挂点**：挂载前仅查架构/库/符号/匿名 PMU；P-2 命中时校验 `ucTopicNameLen`（`+80`）、`ppucMsg` 双重解引用与 `usExternHeadLen`（含 `==0` 路径），**P-1/P-2 统一从剥头后 `DataWithTrace` 提取 `traceId/spanId/fatherSpanId`，不读 extern head trace 字段**，持续异常按 PID 降级保 P-1；`PubsubManager` 支持同 PID 双挂、第二挂点失败回滚、单进程移除与五出口幂等清理；
   3. **零 tracefs 与符号动态解析**：仓库零硬编码偏移；真实 Agent 挂载期间核对全局 `uprobe_events` 无新增、FD 确为 `anon_inode:[perf_event]`，匿名路径不可用时拒绝挂点不回退 tracefs；
   4. **全链路背压与停录排空**：使用固定输入同时构造高频心跳突发 + `29/s` 契约消息 + 慢 DB + 停录积压，对照关闭盲录基线逐层核对损失（区分契约豁免抽样与全链路零丢失），验证 `0x07` 不抢先截断观测尾部；
-  5. **截断边界与剥壳失败贯通**：覆盖 `4095 / 4096 / 4097B` × `usExternHeadLen = 0 / 20B`；剥壳失败的 16B 数据（偏移 8 恰为 7）标 `DECODE_FAILED` 仅留观测，绝不产出 `actionId=7` 或进入契约关联；`EMPTY_RAW` 与 `DECODE_FAILED` 严格区分；
+  5. **截断边界与剥壳失败贯通**：验证**内核先剥 `usExternHeadLen` 再按 `4096B` 截断**，覆盖 `4095 / 4096 / 4097B` × `usExternHeadLen = 0 / 20B`（含 `4096B + 20B ext = 4116B` 必须 `truncated=false` 且完整保留 `4096B`）；剥壳失败的 16B 数据（偏移 8 恰为 7）标 `DECODE_FAILED` 仅留观测，绝不产出 `actionId=7` 或进入契约关联；`EMPTY_RAW` 与 `DECODE_FAILED` 严格区分；
   6. **O-1 权限与表守卫**：覆盖跨产品隔离、他人 `PRIVATE` 不可见、`PRIVATE -> SHARED` 转共享后载荷仍仅 Owner/Admin 可读、`DeleteSession` 级联删除、越权 `403` 与租约冲突 `409`；`contract_pubsub_observation_records` 通过 `make lint-arch` 与 7 天分区 DROP 单测；
   7. **`ARMED` 期零 uprobe 与五出口清理归零**。
 - **M46-B**：
@@ -277,90 +280,85 @@
 > - ~~原 O-2（P-3 主动消费使用率）~~ → 已关闭，全仓 0 处使用，不立项；
 > - ~~原 O-4（「观测记录」术语白名单与 `lint-arch`）~~ → 已关闭，`check-terminology-guard.mjs` 为黑名单，无需白名单改动；
 > - ~~原 O-5（无 BTF 环境可用性）~~ → 已关闭，uprobe 不依赖 BTF，按内核 `perf_event_open` 与 CAP 能力清单校验；
-> - ~~v2.2.0 O-1（`SHARED` 共享录制会话中盲录观测记录的访问权限）~~ → **已关闭定案**：可见成员仅共享候选列表与统计计数，原始载荷 / Hex / 解码 JSON 默认仅会话所有者与管理员可读（`PRIVATE -> SHARED` 保持限制，跨会话候选先按权限过滤再聚合，详见 D4.1）。
+> - ~~v2.2.0 O-1（`SHARED` 共享录制会话中盲录观测记录的访问权限）~~ → **已关闭定案**：可见成员仅共享候选列表与统计计数，原始载荷 / Hex / 解码 JSON 默认仅会话所有者与管理员可读（`PRIVATE -> SHARED` 保持限制，跨会话候选先按权限过滤再聚合，详见 D4.1）；
+> - ~~§6 V-5（extern head 32 位 span 与 `DataWithTrace` 64 位 span 映射）~~ → **已关闭定案**：内层 `DataWithTrace.spanId` 高 32 bit 恒 0（121/121 活体 + 三处源码闭环），extern head trace/span 与内层数值不等，已修正 D1.2/D4.4 统一取内层；
+> - ~~§6 V-4 核心同构项（P-1 与剥头后 P-2 全载荷 SHA-256）~~ → **核心同构已关闭**：119/119 配对逐字节一致（含 `MSC_PARA_EVENT` 5/5、`AllProcessInfo` 114/114），`MSC_PARA_EVENT` 内层 16B `RawData` 6/6 一致；仅 4095/4096/4097B 边界与 `ESC_PARA_EVENT` 配对留 §6；
+> - ~~§6 V-6 定向单播隔离路线评估~~ → **已关闭**：源码核实 `PUBSUB_MSG_ATTR_SUBER_ID` 走 `PUBSUB_ProduceDataSync` 且目标不匹配时静默回退 0 长度槽（无错误反馈），否决作为共享环境注入首选方案。
 
 | 编号 | 待决项 / 阻塞范围 | 说明与处置 |
 | --- | --- | --- |
-| **O-2**（阻塞 M46-C1 共享环境注入；不阻塞 M46-A/B 只读观测） | **共享环境多订阅者广播核查与重放隔离** | `SUB/PUB` 均摊比估算 `MSC_PARA_EVENT` 约为 4、`ESC_PARA_EVENT` 约为 7，与 ADR-42 A.4 旧环境「单订阅者」前提不符；现网 `SelfCheck` 仅探隔离自检 topic 无法排除同租户其他订阅者（风险亦适用于原 PUB 来源）。共享环境开启注入前必须通过 §6 `V-6` 核实确认独立重放租户或经实测的定向单播能力，否则阻断注入。 |
+| **O-2**（阻塞 M46-C1 共享环境注入；不阻塞 M46-A/B 只读观测） | **共享环境多订阅者核查与独立重放租户确认** | V-6 已证实 `MSC_PARA_EVENT`（扇出比 `4.27`）、`ESC_PARA_EVENT`（扇出比 `7.24`）存在多个有状态业务组件族消费且定向单播已否决。阻塞点收口至 §6 `V-6` 剩余两项：① 只读 `show pubsub` 核实真实在线实例去重清单；② 确认测试环境能否提供独立重放租户（`@broker_ns<replay_uid>`），否则 M46-C1 直接限定为私有环境。 |
 
-> M46-A 上线前及 M46-C1 准入前的实机核实任务统一收口至 **§6**。
+> M46-A 正式上线前及 M46-C1 准入前的**未闭环剩余核实项**统一收口至 **§6**。
 
 ---
 
-## 6. 现网与隔离真机核实清单（待现网同事执行回填）
+## 6. 现网与隔离真机核实清单（仅保留待补核剩余项）
 
+> **首轮核实收口说明**：2026-12-22 首轮反馈报告（`46-adr46-s6-live-verification-report-20261222.md`）已闭环 **`V-5`**（已彻底移除）、**`V-4` 主体同构**（119/119 逐字节一致）、**`V-2` root 下匿名 PMU 与零 tracefs 基线**、**`V-3` 等效探针双挂与多线程 ABI**、**`V-6` 广播风险确认与单播否决**。上述已核实内容已全部从本章删除并回填至正文（§1.2/§1.3/D1/D2/D4/D6/§5）及附录 A，**本章仅保留尚未闭环的剩余核实项**。
+>
 > **执行安全红线**：
 > 1. 标注「现网只读」的任务（`V-1`、`V-6` 只读盘点部分）**严禁挂载探针、严禁写入业务数据、严禁发送测试消息**，仅允许解析既有 DOTR 日志与执行只读维测命令（如 `show pubsub`）。
-> 2. 标注「隔离真机」的任务（`V-2`、`V-3`、`V-4`、`V-5` 及 `V-6` 单播验证）**仅限独立隔离测试环境执行**，执行完毕后必须确认无残留 uprobe、无新增 tracefs 条目、无测试脏数据。
+> 2. 标注「隔离真机」的任务（`V-2`、`V-3`、`V-4`）**仅限独立隔离测试环境执行**，执行完毕后必须确认无残留 uprobe、无新增 tracefs 条目、无测试脏数据。
 > 3. 回填材料涉及宿主机 IP、路径、租户名或完整业务明文载荷时请先脱敏，保留长度、摘要、时间戳与十六进制头字段。
+> 4. **证据留档提示**：首轮脱敏证据包（`46-adr46-s6-verify-evidence-20261222/`）待同步归档，以供复核探针所用 `cilium/ebpf` 版本（是否确为 `v0.22.0`）并复算单实例统计。
 
-### V-1（P0｜现网只读）单 PID × 单 topic 秒级速率分布、活跃窗口与覆盖率口径
+### V-1（P0｜现网只读｜剩余项）单 PID 真实秒级分布、另 2 项 Top 4 心跳与全系统 1s 峰值
 
-- **关联决策**：§1.2、D2（`20 次/秒/进程` 限流初值校准）、D7（静态覆盖率口径）
-- **核实目的**：复算显示 `AllProcessInfo` 按 99 分钟活跃窗口均摊至 ~109 个订阅进程仅约 `~1 次/s`，需实测秒级尖峰分布以确定降采样阈值，并补全活跃窗口与三口径静态覆盖率。
+- **关联决策**：§1.2、D2（`5s` 滑动窗口与 `25/s` 突发阈值最终锁死）
+- **剩余缺口**：首轮解析按**组件族**聚合，且「每族 ≈12 实例」折算与报告自身扇出比存在矛盾（`MSC_PARA_EVENT` 扇出 `4.27`/4 重载族、`ESC_PARA_EVENT` 扇出 `7.24`/8+ 族、`WAC_STATUS_TOPIC_CHANGED` 扇出 `1.00`/1 族，实更接近单实例订阅）；同时遗漏了 Top 4 心跳中的另外 2 项与全系统 1s 峰值，且因 `2048B` 邻近过滤略去了 24 个 `*_CONTROL_STATE` topic。
 - **操作要点**：
-  1. 明确 DOTR 全日统计所用的**活跃窗口筛选方法与精确活跃秒数**，同时输出日均、活跃均值与 1s 峰值；
-  2. 基于 DOTR 原始日志按 **`(process/pid, topic, side, 1s桶)`** 聚合，重点输出 `AllProcessInfo`、Top 4 心跳类及 `MSC_PARA_EVENT` / `ESC_PARA_EVENT` 的 **P50 / P95 / P99 / Max（次/秒）**，以及超过 `5/s`、`10/s`、`20/s` 窗口占比；
-  3. 分别统计三仓静态清单的：**① 活跃名称覆盖率**（基线 `65/140 = 46.4%`）、**② 可解析 Protobuf/结构体类型覆盖率**、**③ 按全系统消息量加权的解码覆盖率**。
-- **准出标准**：拿到可复现的口径说明与单 PID 秒级分布表，据此定案 D2 默认阈值与滑动窗口 `N` 值（若心跳单 PID 常态低于 20/s，同步调整为基于真实分布的新阈值或改用「高频心跳识别规则」）。
+  1. 按**真实单 PID / 单实例**（而非组件族）聚合 `AllProcessInfo`、Top 4 心跳（补齐另 2 项）、`MSC_PARA_EVENT`、`ESC_PARA_EVENT`、`SWP_EH_EVENT` 的秒级分布，输出 P50 / P95 / P99 / Max 及 `>5/s`、`>10/s`、`>20/s`、`>25/s` 活跃秒占比；
+  2. 补算全系统 **1s 峰值**；
+  3. 修正 DOTR 解析的 `2048B` 邻近过滤，补回 24 个 `*_CONTROL_STATE` topic 并复算口径①（名称覆盖率）与口径③（消息量加权覆盖率）。*注：口径②（产品 Proto 编译池实际可解析率）移交 M46-B `dry_run` 预演自动产出。*
+- **准出标准**：拿到单 PID 真实分布表、全系统 1s 峰值与修正后的覆盖率口径①③，锁死 D2 最终默认窗口与阈值。
 
-### V-2（P0｜目标内核隔离真机）匿名 PMU FD 与零 tracefs 回退验证
+### V-2（P0｜隔离真机｜剩余项）非 root 最小能力集实测与真实 Agent 五出口清理
 
-- **关联决策**：D6、`cilium/ebpf v0.22.0` 风险防控
-- **核实目的**：确认目标生产内核支持匿名 `perf_event_open` uprobe 挂载，且 `cilium/ebpf v0.22.0` 未静默回退写入全局 tracefs。
+- **关联决策**：D6、`RLIMIT_MEMLOCK` 兼容与非 root 部署基线
+- **剩余缺口**：首轮仅测了 `sudo` 全量特权（`CapEff: 000001ffffffffff`）与完全无特权；`cilium/ebpf` 在缺 `CAP_BPF` 返回 `EPERM` 时也会统一打印 `(MEMLOCK may be too low)`，需甄别 6.4 内核上是否真的额外依赖 `CAP_SYS_RESOURCE` / 调高 `RLIMIT_MEMLOCK`。此外，`/purge` 与失联 5 分钟定时器属产品 Agent 状态机，尚未验证。
 - **操作要点**：
-  1. 记录目标机 `uname -r`、OS 版本、`perf_event_paranoid` 与 Agent 运行身份/Capabilities（`grep CapEff /proc/<agent_pid>/status`）；
-  2. 挂载前记录基线：`cat /sys/kernel/debug/tracing/uprobe_events` 与 `/sys/kernel/debug/tracing/kprobe_events`（或 `/sys/kernel/tracing/uprobe_events`）；
-  3. 启动真实 Agent 并进入 `CAPTURING` 挂载 P-1 + P-2，检查 `uprobe_events` 确认**零新增**，检查 `ls -l /proc/<agent_pid>/fd | grep perf_event` 确认存在对应数量的 `anon_inode:[perf_event]` 匿名 FD；
-  4. 分别走「完成 / 取消 / `/purge` / 主控失联 5 分钟 / 退出信号」清理后复查 `uprobe_events` 与匿名 FD 归零（如具备条件，另在禁用 PMU 路径下验证拒绝挂点而非写入 tracefs）。
-- **准出标准**：全程 `uprobe_events` 零新增、挂载期 FD 均为匿名 `perf_event`、五出口清理后残留为 0。
+  1. **非 root 最小能力集（隔离真机可先补测）**：在目标内核上以**非 root + `CAP_BPF,CAP_PERFMON,CAP_SYS_PTRACE`**（另组可选叠加 `CAP_NET_ADMIN`）实测 BPF 加载，明确是否必须额外授予 `CAP_SYS_RESOURCE` / 调用 `rlimit.RemoveMemlock()`；同时**顺手清理隔离机 `uprobe_events` 上遗留的 5 条旧 `perf probe`**；
+  2. **真实 Agent 五出口（M46-A 联调门禁）**：补充验证「取消 / `/purge` / 主控失联 5 分钟定时器」清理后 `uprobe_events` 零新增且匿名 `perf_event` FD 归零（禁用 PMU 路径拒绝挂点不回退 tracefs 若无专用机则由代码评审 + 单测桩兜底）。
+- **准出标准**：明确非 root 最小 Capabilities 清单并验证真实 Agent 五出口清理残留为 0。
 
-### V-3（P0｜隔离真机真实 Agent）多线程双挂与合成洪峰背压对账
+### V-3（P0｜隔离真机真实 Agent｜M46-A 正式上线前门禁）合成洪峰背压隔离、六层计数对账与停录排空
 
-- **关联决策**：D1（按 `(pid, hook)` 多挂点）、D2（内核/Agent/主控隔离与停录排空）
-- **核实目的**：此前 P-2 仅通过 `perf probe` 验证，需在真实 Agent 路径下验证同 PID 双挂、三消费路径、运行中新建工作线程及高压停录对账。
+- **关联决策**：D1（`(pid, hook)` 多挂点）、D2（内核/Agent/主控隔离与停录排空）
+- **剩余缺口**：*不阻断 M46-A 开发启动，但阻断 M46-A 正式上线开放*；首轮仅完成等效探针双挂与多线程 ABI 验证，产品 Agent 本体链路均未覆盖。
 - **操作要点**：
-  1. 在目标进程（覆盖直通、异步、调度三消费路径及运行期新建工作线程）通过真实 Agent 同时挂载 P-1 + P-2，分别验证：同 PID 双挂、第二挂点失败回滚、单进程移除后其他进程不受影响；
-  2. 构造固定输入对照实验（**关闭盲录基线 vs 开启盲录**）：同时施加高频心跳突发 + `29/s` 已绑定契约事件 + 慢 DB 写延迟 + 停录积压；
-  3. 逐层核对计数：采样前命中数、主动抑制数、内核 ringbuf 丢弃数、Agent 缓冲丢弃数、主控异步队列丢弃数、实际落库数，及核心 RPC 帧数与 `0x09` 契约帧数。
-- **准出标准**：直通/异步/调度/新建线程均能捕获；开启盲录后核心 RPC 与 `0x09` 契约帧数与基线一致（零被挤丢）；停录排空行为符合预期且超时丢弃计数准确。
+  1. 通过真实 Agent 验证：同 PID 双挂下**第二挂点失败回滚**、**`RemovePID` 双删**后其他进程不受影响、运行期**新建工作线程**自动捕获；
+  2. 构造固定输入对照实验（**关闭盲录基线 vs 开启盲录**）：叠加高频心跳突发 + `29/s` 已绑定契约事件 + 慢 DB 写延迟 + 停录积压；
+  3. 逐层对账六层计数：**采样前命中数、主动抑制数、内核 ringbuf 丢弃数、Agent 缓冲丢弃数、主控异步队列丢弃数、实际落库数**，以及核心 RPC 帧数与 `0x09` 契约帧数。
+- **准出标准**：新建线程正常捕获；开启盲录后核心 RPC 与 `0x09` 契约帧数与基线一致（零被挤丢）；停录按「停生产 → 排空双队列 → 发 `0x07`」顺序执行且超时丢弃计数准确。
 
-### V-4（P1｜隔离真机）完整双端全载荷摘要与截断边界补采
+### V-4（P1｜隔离真机｜剩余项）4095/4096/4097B 截断边界与 `ESC_PARA_EVENT` 双端配对
 
-- **关联决策**：§1.3 #4、D1.5（4096B 截断边界）、附录 A.2
-- **核实目的**：附录 A.2 现有样本仅保留长度与前 12B，且缺 `MSC_PARA_EVENT` / `ESC_PARA_EVENT` 双端配对，需补采全载荷摘要以将结论升级为「完整逐字节同构」。
+- **关联决策**：§1.3 #4、D1.5（内核先剥头再按 4096B 截断）
+- **剩余缺口**：首轮已闭环主体同构（119/119），但未测最易暴露位掩码缺陷的精确边界组合与 `ext=0` 大包（且首轮探针为先截原包再用户态剥头，与产品「内核先剥头再截断」相反），另缺 `ESC_PARA_EVENT` 双端配对样本。
 - **操作要点**：
-  1. 记录被测 `libdophipubsub.so` 的构建标识（SHA-256 或 BuildID）；
-  2. 对 `SWP_EH_EVENT`、`AllProcessInfo`、`MSC_PARA_EVENT`、`ESC_PARA_EVENT` 各自抓取同一条消息的 P-1 与 P-2 样本，记录：剥头前 `uiMsgLen`、`usExternHeadLen`、剥头后长度、P-1 与剥头后 P-2 的完整 `DataWithTrace` SHA-256、内层 `RawData` SHA-256；
-  3. 补测截断边界组合：剥头后长度 `4095B` / `4096B` / `4097B` × `usExternHeadLen = 0 / 20B`，确认 `truncated` 标志与拷贝字节数严格正确。
-- **准出标准**：各样本 P-1 与剥头后 P-2 的 `DataWithTrace` SHA-256 与 `RawData` SHA-256 完全一致，且边界组合无越界、无脏内存、无误标。
+  1. **截断边界（M46-A 联调补测）**：构造并实测剥头后 `4095B` / `4096B` / `4097B` × `usExternHeadLen = 0 / 20B` 共 6 组用例，重点验证 **`4096B + 20B ext = 4116B` 必须 `truncated=false` 且完整保留 `4096B`**；
+  2. **`ESC_PARA_EVENT` 配对（M46-C1a 准入前）**：在隔离环境补充 ESNC 触发源，抓取同消息 P-1 与剥头后 P-2 的 `DataWithTrace` / `RawData` SHA-256 配对；若需完整闭环 `SWP_EH_EVENT` 亦可顺带补采其 P-1 侧样本。
+- **准出标准**：6 组边界全部无越界、无脏内存、无误标；`ESC_PARA_EVENT` 双端摘要逐字节一致。
 
-### V-5（P1｜隔离真机）extern head 32 位 span 与 `DataWithTrace` 64 位 span 对应规则
-
-- **关联决策**：D4.4（跨侧候选关联键）、附录 A.1
-- **核实目的**：`PUBSUB_DOTR_TRACE_KEY_S` 的 `uiPubsubSpanID` / `uiPubsubFatherSpanID` 为 `uint32`，而 [protocol.go](../../pkg/dophi_pubsub/protocol.go) 解析 `DataWithTrace` 时按 `uint64` 读取，需确认高位非零时是否会失配。
-- **操作要点**：在 `V-4` 同消息双端采样中同步导出两侧原始十六进制的 `traceId`、`spanId`、`fatherSpanId`（含 `usExternHeadLen = 20` 与 `usExternHeadLen = 0` 样本）。
-- **准出标准**：明确 32 位与 64 位字段的赋值/截断/对齐规则（如是否恒为低 32 位一致或可能高位非零），据此定案跨侧关联比较逻辑。
-
-### V-6（P1｜现网只读 + 隔离验证）多订阅者在线实例清单与定向单播可行性
+### V-6（P1｜现网只读 + 环境评估｜剩余项，阻塞 M46-C1 共享环境注入）`show pubsub` 在线实例去重清单与独立重放租户可行性
 
 - **关联决策**：§5 O-2、D4.6（M46-C1 共享环境注入前置门禁）
-- **核实目的**：`SUB/PUB` 比值（4 / ≈7）仅为平均扇出估算，需去重核实同时在线订阅实例与业务身份，并评估定向单播隔离可行性。
+- **剩余缺口**：首轮已完成广播风险确认与单播路线否决，但未核实当前真实同时在线实例去重清单，亦未答复测试环境能否拉起独立重放租户。
 - **操作要点**：
-  1. **现网只读**：通过只读维测（如 `show pubsub` 或等价只读手段）导出 `MSC_PARA_EVENT`、`ESC_PARA_EVENT`、`WAC_STATUS_TOPIC_CHANGED` 当前**同时在线的订阅进程/实例去重清单**，逐项确认其角色（无状态监控/日志 vs 有状态业务进程）；
-  2. **源码/隔离验证**：核实 `PUBSUB_MSG_ATTR_SUBER_ID` 在当前部署版本 `*MQ*` 协议帧中是否真正携带目标订阅者 ID、Broker 是否支持按单播投递、以及失败回退行为；或评估测试环境能否提供独立重放租户（`@broker_ns<replay_uid>`）。
-- **准出标准**：输出三类 topic 在线订阅者清单与风险等级，并给出 M46-C1 共享环境注入的隔离方案结论（独立租户 vs 定向单播 vs 仅限私有环境）。
+  1. **现网只读**：执行一次只读 `show pubsub`（或等价实时只读查询），导出 `MSC_PARA_EVENT`、`ESC_PARA_EVENT`、`WAC_STATUS_TOPIC_CHANGED` 当前**同时在线的订阅进程/实例去重清单**与角色（无状态监控/日志 vs 有状态业务进程），彻底消除首轮「每族 12 实例」估算矛盾；
+  2. **环境评估**：确认共享测试环境在部署与运维机制上能否拉起**独立重放租户（`@broker_ns<replay_uid>`）**；若不具备，M46-C1 即直接定性为「仅限私有环境」。
+- **准出标准**：产出真实在线实例去重清单，并明确 M46-C1 最终隔离路线（独立重放租户 vs 仅限私有环境）。
 
-### 现网与隔离真机核实回填汇总表
+### 剩余核实项汇总表
 
-| 编号 | 优先级 | 核实项 | 实测结果摘要 | 证据 / 日志路径（脱敏） | 结论（通过 / 需调参 / 阻断） | 核实人 / 日期 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `V-1` | P0 | 单 PID × topic 秒级分布、活跃秒数与三口径覆盖率 | 待回填 | 待回填 | 待核实 | 待填 |
-| `V-2` | P0 | `cilium/ebpf v0.22.0` 匿名 PMU FD 与零 tracefs 回退 | 待回填 | 待回填 | 待核实 | 待填 |
-| `V-3` | P0 | 真实 Agent 多线程双挂与合成洪峰背压/停录对账 | 待回填 | 待回填 | 待核实 | 待填 |
-| `V-4` | P1 | 双端全载荷 SHA-256（含 `MSC`/`ESC`）与 4096B 边界 | 待回填 | 待回填 | 待核实 | 待填 |
-| `V-5` | P1 | extern head 32 位 span 与 `DataWithTrace` 64 位 span 映射 | 待回填 | 待回填 | 待核实 | 待填 |
-| `V-6` | P1 | `MSC`/`ESC` 在线订阅者去重清单与单播/租户隔离可行性 | 待回填 | 待回填 | 待核实 | 待填 |
+| 编号 | 优先级 | 核实项（仅剩余缺口） | 阻塞阶段 | 实测结果摘要 | 证据 / 日志路径（脱敏） | 结论 | 核实人 / 日期 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `V-1` | P0 | 单 PID 秒级分布、另 2 项 Top 4 心跳、全系统 1s 峰值及口径①③复算 | M46-A 阈值锁死（不阻断开发） | 待补核 | 待补核 | 待补核 | 待填 |
+| `V-2` | P0 | 非 root 最小能力集实测、清旧 `perf probe` 与真实 Agent 五出口清理 | M46-A 正式上线门禁 | 待补核 | 待补核 | 待补核 | 待填 |
+| `V-3` | P0 | 真实 Agent 第二挂点回滚、`RemovePID` 双删、新建线程与洪峰六层对账 | M46-A 正式上线门禁 | 待补核 | 待补核 | 待补核 | 待填 |
+| `V-4` | P1 | 内核先剥头 `4095/4096/4097B` 边界（M46-A）与 `ESC` 双端配对（C1a） | M46-A 联调 / M46-C1a 准入 | 待补核 | 待补核 | 待补核 | 待填 |
+| `V-6` | P1 | `show pubsub` 在线实例去重清单与独立重放租户可行性 | M46-C1 共享环境注入（O-2） | 待补核 | 待补核 | 待补核 | 待填 |
 
 ---
 
@@ -375,19 +373,32 @@
 | `DOPHI_PUB_TOPIC_S`（P-1 `%rdi`） | `pubsub_client.ph:296-300` | `+0` 链表节点（16B）、`+16` `acPubTopicName[64]`、`+80` `pstPublisher*`（8B）、**`+88` `ullTopicID`** |
 | `DOPHI_SUB_TOPIC_S`（P-2 `%rdi`） | `pubsub_client.ph:337-370` | `+0` 链表节点（16B）、`+16` `acSubTopicName[64]`、**`+80` `ucTopicNameLen`**（活体 `0xc`/`0xe`）、`+88` `ullConsumeSeq`（活体恒 `0`）、**`+96` `ullTopicID`**（活体 `0x10022`/`0x1014e`/`0x10189`/`0x101ae`） |
 | `PUBSUB_CONSUME_MSG_S`（P-2 `%rsi`，16B） | `pubsub_trans_cache.ph:57-62` | `+0` `ppucMsg`（`VOS_UINT8**` **双重指针**）、`+8` `uiMsgLen`（`uint32`，活体 `AllProcessInfo`=3166/5932、`SWP_EH_EVENT`=212/247、`WAC`=44/38）、`+12` `usExternHeadLen`（`uint16`，常规 `20`，`MSC_PARA_EVENT` 实测 `0`）、`+14` `usReserved` |
-| `PUBSUB_DOTR_TRACE_KEY_S`（extern head 前 16B） | `pubsub_base.h:260-264` | `ullPubsubTraceID`（8B）+ `uiPubsubSpanID`（4B）+ `uiPubsubFatherSpanID`（4B）；`usExternHeadLen=20` 时后接 4B 尾头；与 SWP `DataWithTrace` trace 字段同源 |
+| `PUBSUB_DOTR_TRACE_KEY_S`（extern head 前 16B） | `pubsub_base.h:260-264` | `ullPubsubTraceID`（8B）+ `uiPubsubSpanID`（4B）+ `uiPubsubFatherSpanID`（4B）；`usExternHeadLen=20` 时后接 4B 尾头；**同属 dotr 体系但数值不等（V-5 已证为发送传输层独立上下文），仅用于剥离偏移，严禁用于跨侧关联** |
 | `PUBSUB_SUBER_CONSUME_TIME_STAMP_S`（P-2 `%rcx`，48B） | `pubsub_trans_cache.ph:29-36` | 6 个 `uint64`（入队/开始/结束/epoll 唤醒×2/处理线程唤醒），首期不采集 |
 
-### A.2 P-1 与 P-2 同消息长度与前缀吻合样本（`<隔离验证环境>`；完整同构待 `V-4` 补证）
+### A.2 P-1 与 P-2 逐字节同构实证与 V-5 反例归档
 
-- **样本 1：`SWP_EH_EVENT`**（发布方 `EHSF` → 消费方 `Async_event0`，端到端 Δ252µs）：
-  - P-1：`plen=192`，前 16B：`0a ab 01 0a 01 30 12 a5 01 08 e5 f0 0b 10 86 fc`
-  - P-2：`mlen=212, ext=20`，剥离 20B extern head 后 `20..31B`：`0a ab 01 0a 01 30 12 a5 01 08 e5 f0`（重叠 **12B 一致**，未留存全载荷 SHA-256）
-- **样本 2：`AllProcessInfo`**（`SLCM` 自发自收，Δ194µs）：
-  - P-1：`plen=3146`，前 12B：`0a b5 18 0a 2a 0a 04 43 4d 4d 41 10`
-  - P-2：`mlen=3166, ext=20`，剥离 20B extern head 后前 12B：`0a b5 18 0a 2a 0a 04 43 4d 4d 41 10`（重叠 **12B 一致**，未留存全载荷 SHA-256）
-- **样本 3：`MSC_PARA_EVENT`**：仅实测 `mlen=32, ext=0`（无 extern head，直接为 32B `DataWithTrace`），**尚缺 P-1/P-2 配对样本**；`ESC_PARA_EVENT` 亦待补采配对样本（见 §6 `V-4`）。
-- 全部所列活体样本满足 `plen == uiMsgLen - usExternHeadLen`（`3146=3166-20`、`5912=5932-20`、`192=212-20`、`24=44-20`、`18=38-20`、`32=32-0`）。
+**`<隔离真机 A>` 全载荷 SHA-256 对账**（`libdophipubsub.so` SHA-256 `c375f8bd0cb0a9c50b7480f5219f03ef529c2bc716955042490216a8e028be17`，119.1s 采样 683 事件，`abi_bad=0`，总对账 **119/119 配对逐字节一致**）：
+
+- **`MSC_PARA_EVENT`**（16B `SCActionResultAvailableMsg`，5 组配对全部一致，内层 `RawData` 6/6 一致）：
+  - P-1：`uiMsgLen=36, ext=0`，前 16B `0a10000000000000000075430f000000`，`DataWithTrace` SHA-256 `4feff31600e356d6…`
+  - P-2：`uiMsgLen=56, ext=20`，剥离 20B extern head 后 `dwt=36`，SHA-256 `4feff31600e356d6…` **逐字节一致**；内层 trace 三元组两侧一致（如 `traceId=0x7f1f8cd13f88, spanId=0x8cd14070, fatherSpanId=0x7f1f`）。
+  - *注：早前 `<隔离验证环境>` 另一构建曾实测 `mlen=32, ext=0`，证实 `usExternHeadLen` 随构建/路径差异既可为 `0` 也可为 `20`。*
+- **`AllProcessInfo`**（114 组配对全部一致）：
+  - 非截断 `3,146B`：P-1 `msg_len=3146, ext=0` ↔ P-2 `3166, ext=20`，剥头后 SHA-256 与内层 `RawData` SHA-256 均一致（如 `22b1f35bd4bc0cd4…` / `8c976828f5f403ca…`）；
+  - 截断 `5,912B`：P-2 `5,932B`（含 20B ext）截前 4096B，剥头后前 `4,076B` 与 P-1 前 `4,076B` 一致（`truncated=true`）。
+- **`SWP_EH_EVENT`**：早前 `<隔离验证环境>`（Δ252µs）已验证 `P-1 plen=192` vs `P-2 mlen=212, ext=20` 前 12B 一致；`<隔离真机 A>` 采得 P-2 侧 26 样本非截断（`dwt=192`）。
+- 全部所列活体样本满足 `plen == uiMsgLen - usExternHeadLen`（`36=56-20`、`3146=3166-20`、`5912=5932-20`、`192=212-20`、`24=44-20`、`18=38-20`、`32=32-0`）。
+
+**V-5 关键反例（同一条 `MSC_PARA_EVENT` 投递中 extern head vs 内层 `DataWithTrace` 数值不等）**：
+
+| 字段 | extern head（P-2 前 16B） | 内层 `DataWithTrace`（两侧一致） |
+| --- | --- | --- |
+| `traceId` | `0xb3bfdc0800001000` | `0x7f1f8cd13be8` |
+| `spanId` | `0xad1a0ae5`（u32） | `0x8cd13cd0`（u64，高 32 bit 恒 0） |
+| `fatherSpanId` | `0x8b7d0000`（u32） | `0x7f1f` |
+
+> 5 组配对样本均呈同模式（extern trace 低 32 位恒 `0x00001000`、extern span 同族递增），证明两者分别为传输层发送上下文与消息信封自身 trace；121/121 样本内层 `spanId` 高 32 bit 恒 0（max `0x8fd44e10`）。
 
 ### A.3 载荷长度分布与扇出均摊比统计（`<现网全系统环境>`）
 
@@ -400,14 +411,14 @@
 
 在该 34 分钟分片内，超 4096B 仅观测到 `ProcessInfo`（10,513B）与 `GVVACGP_DEVICES_DATAS`（11,627B）两个非契约大包；常见业务 topic 均 ≤ 3.7KB（如 `MHSX_CARRIER_WAFERS_UPDATE` 3,706B、`TCUCWCP_DEVICES_DATA` 2,010B、`SWP_EH_EVENT` ≤ 314B、`*_STATUS_CHANGED` 24～54B）。注意同名 topic 载荷长度随部署变化（如 `AllProcessInfo` 在 `<隔离验证环境>` 为 3,146/5,912B，在 `<现网全系统环境>` 为 2,808B）。
 
-**典型 topic 日度 PUB/SUB 与扇出均摊比（非在线订阅实例去重值，待 §6 `V-6` 核实）**：
+**典型 topic PUB/SUB 与扇出均摊比对账（7.25h 早前窗口 vs 11.35h 44 分片窗口；组件族内真实实例数待 §6 `V-6` `show pubsub` 核清）**：
 
-| topic | PUB/统计日 | SUB/统计日 | `SUB/PUB` 均摊比（平均扇出估算） |
-| --- | --- | --- | --- |
-| `WAC_STATUS_TOPIC_CHANGED` | 240 | 240 | 1.00（当前统计比值，非协议保证） |
-| `MSC_PARA_EVENT` | 2,220 | 8,880 | **4.00**（可能受上下线/重试/漏记影响） |
-| `ESC_PARA_EVENT` | 7,396 | 51,754 | **≈7.00**（可能受上下线/重试/漏记影响） |
-| `AllProcessInfo` | 6,100 | 664,863 | ≈109（心跳扇出） |
+| topic | 7.25h PUB / SUB | 7.25h 均摊比 | 11.35h 均摊比（44 分片） | 主要订阅组件族（11.35h 只读） |
+| --- | --- | --- | --- | --- |
+| `WAC_STATUS_TOPIC_CHANGED` | 240 / 240 | 1.00 | **1.00**（WAL PUB 321 ↔ MCS SUB 320） | MCS |
+| `MSC_PARA_EVENT` | 2,220 / 8,880 | 4.00 | **4.27** | CSDRL、WPL、FLL、WAL（4 个有状态族） |
+| `ESC_PARA_EVENT` | 7,396 / 51,754 | ≈7.00 | **7.24** | ISSIL、ICSEL、RAIPL、ICIPL、RPL、CSDRL、WPL 等（8+ 族） |
+| `AllProcessInfo` | 6,100 / 664,863 | ≈109 | **108.9**（PUB 9,312 / SUB 1,014,333） | 全系统心跳扇出 |
 
 ---
 
