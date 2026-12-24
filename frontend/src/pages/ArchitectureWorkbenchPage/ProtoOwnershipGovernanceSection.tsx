@@ -336,7 +336,7 @@ export const ProtoOwnershipGovernanceSection: React.FC<ProtoOwnershipGovernanceS
                   {isAdmin && (
                     <div className="code-inbox-dep-card__actions">
                       <select
-                        className="code-input code-inbox-select"
+                        className="code-select code-inbox-select"
                         aria-label={`选择 ${file.file_path} 归属模块`}
                         data-testid={`proto-ownership-override-select-${file.proto_file_id}`}
                         value={targetVal > 0 ? String(targetVal) : ''}

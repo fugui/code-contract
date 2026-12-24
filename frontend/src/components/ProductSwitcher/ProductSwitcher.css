@@ -39,6 +39,7 @@
 }
 
 .prod-switcher__select {
+  box-sizing: border-box;
   height: 30px;
   min-width: 210px;
   max-width: 320px;
@@ -48,6 +49,7 @@
   background: var(--color-bg-surface);
   color: var(--color-text-primary);
   font-size: 0.8125rem;
+  line-height: 1.35;
   font-weight: 500;
   cursor: pointer;
 }

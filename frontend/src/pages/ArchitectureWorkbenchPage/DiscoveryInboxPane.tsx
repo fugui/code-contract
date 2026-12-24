@@ -904,7 +904,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
           <div>
             <label className="code-form-label">契约定义接口库 (CONTRACT_LIB)</label>
             <select
-              className="code-input"
+              className="code-select"
               value={splitDefinerId}
               onChange={(e) => setSplitDefinerId(e.target.value)}
               data-testid="inbox-split-definer-select"
@@ -922,7 +922,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
             <div key={row.arch_process_id} className="code-inbox-split-row">
               <span className="code-inbox-code">进程 #{row.arch_process_id}</span>
               <select
-                className="code-input"
+                className="code-select"
                 value={row.module_id}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -991,7 +991,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
           <div>
             <label className="code-form-label">契约定义接口库 (CONTRACT_LIB)</label>
             <select
-              className="code-input"
+              className="code-select"
               value={claimMultiDefinerId}
               disabled={Boolean(claimMultiTarget?.existing_definer_module_id)}
               onChange={(e) => setClaimMultiDefinerId(e.target.value)}
@@ -1030,7 +1030,7 @@ export const DiscoveryInboxPane: React.FC<DiscoveryInboxPaneProps> = ({
                   {row.service_name}
                 </span>
                 <select
-                  className="code-input"
+                  className="code-select"
                   value={row.module_id}
                   onChange={(e) => {
                     const val = e.target.value;

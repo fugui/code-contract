@@ -849,33 +849,7 @@ body {
   color: var(--color-text-muted);
 }
 
-/* 表单元素 */
-.code-input,
-.code-select,
-.code-textarea {
-  background: var(--color-bg-input);
-  border: 1px solid var(--color-border-primary);
-  color: var(--color-text-primary);
-  border-radius: var(--radius-md);
-  padding: 0.5rem 0.75rem;
-  font-size: 0.875rem;
-  box-sizing: border-box;
-}
-
-.code-input--sm,
-.code-select--compact {
-  padding: 0.3rem 0.6rem;
-  font-size: 0.8rem;
-}
-
-.code-input:focus,
-.code-select:focus,
-.code-textarea:focus {
-  outline: none;
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px var(--color-primary-glow);
-}
-
+/* 表单元素（基础 .code-input / .code-select / .code-textarea 与紧凑变体统一由 @code/common/src/styles/theme.css 的 @layer 提供） */
 .code-textarea {
   min-height: 80px;
   resize: vertical;

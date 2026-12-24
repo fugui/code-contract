@@ -690,13 +690,13 @@ export const ArchProcessTreePanel: React.FC<ArchProcessTreePanelProps> = ({
           </div>
           <div className="code-arch-proc-batch-footer__row">
             <select
-              className="code-select"
+              className="code-select code-select--sm"
               value={batchTargetGroupId}
               onChange={(e) => {
                 setBatchTargetGroupId(e.target.value);
                 setBatchCreateError('');
               }}
-              style={{ flex: 1, height: '30px', fontSize: '0.78rem' }}
+              style={{ flex: 1, fontSize: '0.78rem' }}
               data-testid="batch-move-target-select"
             >
               <option value="">-- 请选择目标进程组 --</option>

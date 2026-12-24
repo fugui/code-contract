@@ -781,11 +781,10 @@ export const AgentProcessMountContent: React.FC<AgentProcessMountContentProps> =
                     目标 CSG 环境（可选，默认不区分环境）
                   </label>
                   <select
-                    className="code-select"
+                    className="code-select code-select--sm"
                     value={catalogCsgEndpoint}
                     onChange={(e) => setCatalogCsgEndpoint(e.target.value)}
                     data-testid="catalog-csg-select"
-                    style={{ height: '30px', fontSize: '0.78rem' }}
                   >
                     <option value="">不限定 CSG 环境</option>
                     {existingCsgEndpoints.map((ep) => (

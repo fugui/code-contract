@@ -592,8 +592,8 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                                   </span>
                                   <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                                     <select
-                                      className="code-input"
-                                      style={{ maxWidth: '200px', fontSize: '0.75rem', padding: '2px 6px' }}
+                                      className="code-select code-select--sm"
+                                      style={{ maxWidth: '200px', fontSize: '0.75rem' }}
                                       value={selectedConflict}
                                       data-testid={`catalog-conflict-select-${item.id}`}
                                       onChange={(e) =>
@@ -775,8 +775,8 @@ export const UnifiedCatalogPane: React.FC<UnifiedCatalogPaneProps> = ({
                           </span>
                           <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                             <select
-                              className="code-input"
-                              style={{ maxWidth: '200px', fontSize: '0.75rem', padding: '2px 6px' }}
+                              className="code-select code-select--sm"
+                              style={{ maxWidth: '200px', fontSize: '0.75rem' }}
                               value={selectedConflict}
                               data-testid={`catalog-conflict-select-${item.id}`}
                               onChange={(e) =>

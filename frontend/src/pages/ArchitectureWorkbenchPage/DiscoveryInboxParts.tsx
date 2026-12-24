@@ -242,7 +242,7 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
                   <div className="code-inbox-item-row__actions">
                     {item.kind === 'UNCLAIMED' && (
                       <select
-                        className="code-input code-inbox-select"
+                        className="code-select code-inbox-select"
                         value={targetVal}
                         disabled={busy}
                         onChange={(e) => onTarget(item.service_id, e.target.value)}
@@ -263,7 +263,7 @@ export const InboxProcessGroupList: React.FC<InboxProcessGroupListProps> = ({
                         {onClaimMultiHostShared && (
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                             <select
-                              className="code-input code-inbox-select"
+                              className="code-select code-inbox-select"
                               value={targetVal}
                               disabled={busy}
                               onChange={(e) => onTarget(item.service_id, e.target.value)}
@@ -497,7 +497,7 @@ export const InboxDepSuggestionCard: React.FC<InboxDepSuggestionCardProps> = ({
           <Layers size={13} />
           <span>消费方业务模块：</span>
           <select
-            className="code-input code-inbox-select"
+            className="code-select code-inbox-select"
             value={selectVal}
             disabled={busy}
             onChange={(e) => {
@@ -527,7 +527,7 @@ export const InboxDepSuggestionCard: React.FC<InboxDepSuggestionCardProps> = ({
               </span>
               {onChangeScope && (
                 <select
-                  className="code-input code-inbox-select"
+                  className="code-select code-inbox-select"
                   value={decisionScope}
                   disabled={busy}
                   onChange={(e) => onChangeScope(e.target.value as DependencyDecisionScope)}

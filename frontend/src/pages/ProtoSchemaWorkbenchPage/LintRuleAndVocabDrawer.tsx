@@ -400,7 +400,7 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
           <>
             <div className="plint-toolbar">
               <select
-                className="code-input"
+                className="code-select"
                 aria-label="规则分类过滤"
                 value={ruleCategoryFilter}
                 onChange={(e) => {
@@ -443,13 +443,13 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                   value={newRuleName}
                   onChange={(e) => setNewRuleName(e.target.value)}
                 />
-                <select className="code-input" value={newRuleCategory} onChange={(e) => setNewRuleCategory(e.target.value)}>
+                <select className="code-select" value={newRuleCategory} onChange={(e) => setNewRuleCategory(e.target.value)}>
                   <option value="NAMING">NAMING</option>
                   <option value="PACKAGE">PACKAGE</option>
                   <option value="STYLE">STYLE</option>
                   <option value="COMMENT">COMMENT</option>
                 </select>
-                <select className="code-input" value={newRuleScope} onChange={(e) => setNewRuleScope(e.target.value)}>
+                <select className="code-select" value={newRuleScope} onChange={(e) => setNewRuleScope(e.target.value)}>
                   <option value="MESSAGE">MESSAGE</option>
                   <option value="FIELD">FIELD</option>
                   <option value="RPC">RPC</option>
@@ -460,7 +460,7 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                   <option value="FILE">FILE</option>
                 </select>
                 <select
-                  className="code-input"
+                  className="code-select"
                   value={newRuleSeverity}
                   onChange={(e) => setNewRuleSeverity(e.target.value as RuleSeverity)}
                 >
@@ -531,7 +531,7 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                         <td>
                           {isAdmin ? (
                             <select
-                              className="code-input"
+                              className="code-select"
                               aria-label={`级别-${rule.rule_code}`}
                               value={rule.severity}
                               onChange={(e) => void handleChangeRuleSeverity(rule, e.target.value as RuleSeverity)}
@@ -621,7 +621,7 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                 }}
               />
               <select
-                className="code-input"
+                className="code-select"
                 aria-label="词库来源过滤"
                 value={vocabSourceFilter}
                 onChange={(e) => {
@@ -673,7 +673,7 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
                   value={newTermAliases}
                   onChange={(e) => setNewTermAliases(e.target.value)}
                 />
-                <select className="code-input" value={newTermDomain} onChange={(e) => setNewTermDomain(e.target.value)}>
+                <select className="code-select" value={newTermDomain} onChange={(e) => setNewTermDomain(e.target.value)}>
                   <option value="GENERAL">GENERAL</option>
                   <option value="FINANCE">FINANCE</option>
                   <option value="TRADE">TRADE</option>
@@ -822,7 +822,7 @@ export const LintRuleAndVocabPanel: React.FC<LintRuleAndVocabPanelProps> = ({
               </label>
               {recentReports.length > 0 && (
                 <select
-                  className="code-input"
+                  className="code-select"
                   aria-label="切换历史检查报告"
                   value={activeReport?.id ?? ''}
                   onChange={(e) => {

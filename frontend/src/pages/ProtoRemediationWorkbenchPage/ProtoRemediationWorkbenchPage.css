@@ -53,8 +53,10 @@
 
 .prem-select,
 .prem-input {
+  box-sizing: border-box;
   height: 34px;
   padding: 0 10px;
+  line-height: 1.35;
   border-radius: 6px;
   border: 1px solid var(--color-border);
   background: var(--color-bg-primary);

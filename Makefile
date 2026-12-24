@@ -86,6 +86,7 @@ run: build
 lint: $(NODE_MODULES) lint-docs
 	cd $(FRONTEND_DIR) && npm run lint
 	node ../code-common/scripts/check-overlay-guard.mjs $(FRONTEND_DIR)/src
+	node ../code-common/scripts/check-select-guard.mjs $(FRONTEND_DIR)/src
 	$(MAKE) lint-arch
 
 lint-docs:

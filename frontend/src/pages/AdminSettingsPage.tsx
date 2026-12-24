@@ -629,7 +629,7 @@ export const AdminSettingsPage: React.FC = () => {
               <span className="text-secondary">启用 3s 超时熔断 LLM 辅助识别</span>
             </div>
             <select
-              className="code-input"
+              className="code-select"
               aria-label="llm_enabled"
               value={getSettingVal('llm_enabled', 'false')}
               onChange={(e) => handleValueChange('llm_enabled', e.target.value, '是否启用 LLM 辅助词根识别')}
@@ -707,7 +707,7 @@ export const AdminSettingsPage: React.FC = () => {
               <span className="text-secondary">启用跨机 LAN code-notifier 异步外发</span>
             </div>
             <select
-              className="code-input"
+              className="code-select"
               aria-label="code_notifier_enabled"
               value={getSettingVal('code_notifier_enabled', 'false')}
               onChange={(e) =>
@@ -849,7 +849,7 @@ export const AdminSettingsPage: React.FC = () => {
               </div>
               {spec.kind === 'bool' ? (
                 <select
-                  className="code-input"
+                  className="code-select"
                   aria-label={spec.key}
                   value={getSettingVal(spec.key, spec.defaultVal)}
                   onChange={(e) => handleValueChange(spec.key, e.target.value, spec.description)}
