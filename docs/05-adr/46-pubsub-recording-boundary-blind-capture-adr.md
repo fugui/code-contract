@@ -406,6 +406,20 @@
 3. **Broker 侧记录体量**：12h+ 窗口 `BROKER_RECV` 393,939 条、`BROKER_FWD` 6,344,379 条（每转发一条记录且 ext1 无 topic/对象名），进一步印证 R-3 不挂 Broker；
 4. **DOTR 解析口径提示**：同文件混记 PUBSUB（`ucTraceType==3`）与 RPC（`ucTraceType==2`），结构化解析须按 `ucTraceType==3` 过滤；`DOTR_TRACE_DATA_S` 的 `u64@+48` 单位未证实，时间间隔一律以 `acTimeString` 为准。
 
+### A.4 M46-B 现网目录预演、Proto 池缺口清单与实测观察项（2026-12-24，脱敏）
+
+基于脱敏产品域（553 个激活 Proto Schema / 1,644 个 `.proto`）与 838 条 `EventCatalogManifest v1.0` 清单（从 850 个去重 topic 剔除 12 个非 `swp::pubsub` 条目：含未用常量、进程内队列与仅测试条目）执行 `dry_run` 预演与端到端解码抽检：
+
+1. **已实证的核心解码映射**：
+   - **`C_STRUCT`（4 条）**：`SCActionResultAvailableMsg`（16B，`MSC_PARA_EVENT` / `ESC_PARA_EVENT`：`HGXY_ERR_CODE` 8B LE + `actionId` 4B LE @8 + `isCancelled` 4B LE @12，已逐字节核对 `0x000F4277 = 1000055`）与 `SCQueueSpaceAvailableMsg`（8B ×2）；
+   - **`PROTOBUF` 实证抽检**：`WAC_STATUS_TOPIC_CHANGED`（`WACStatusChangedMsg`）、`WASSD_STATUS_TOPIC_CHANGED`（`WASSDStatusChangedMsg`）、`AllProcessInfo`（`ProcessInfoList`，`sw/slcm/ControllerLifecycleMsg.proto`，含 103 条存量历史观测回溯实时解码 OK）。
+2. **Proto 池覆盖面缺口清单（供后续按需纳管拉升覆盖率）**：
+   - **未入池域 `.proto`（7 条）**：`me/mcs` 域 `MeasureSeqCtrlAMsg`（4 条 `MSC/ESC_STATUS_*`）、`3M/mic` 域 `LiveDefectDetectionServiceMsgA.proto`、`ems_facility` 域 `ErrorCodeReportMsg.proto`、`icc` 域 `ICCPreparationShutdownMsgA.proto`；
+   - **源码树外短名（4 条）**：`LPCStatusTransferMsg`、`ShsStatusUpdateMsg`、`MhsxCarrierStateUpdateMsg`、`DefaultReticleLoadedMsg`；
+   - **静态扫描误标为 Protobuf 的 C++ 裸结构体（2 条，清单侧应归为 `C_STRUCT`/`RAW_BYTES`）**：`SCPHFSaraEventMsg`、`Subsystem2SSInfoMsg`。
+3. **现网非 Pub/Sub 附带观察项备忘**：
+   - 同租户下 `SC-M` 与 `SC-E` 共享相同 `comm/uid`，在 CROS RPC 侧 `target_comms_map` 存在键冲突告警（按 PID 索引的 Pub/Sub P-1/P-2 不受影响，留作 RPC 进程识别后续跟踪项）。
+
 ---
 
 ## 附录 B：现网代码扫描导出格式规范（`EventCatalogManifest v1.0`）

@@ -159,7 +159,7 @@
 | **P-2** `pubsubSubscribePassiveProc` | `pubsub_trans_cache_utils.c:883` | `%rdi` = `DOPHI_SUB_TOPIC_S*`，`%rsi` = `PUBSUB_CONSUME_MSG_S*`，`%rdx` = `pfnMsgConsume`，`%rcx` = `PUBSUB_SUBER_CONSUME_TIME_STAMP_S*`（48B，6 个 `uint64`） |
 | `DOPHI_SUB_TOPIC_S` | `pubsub_client.ph:337-370` | `+0` 链表节点（16B）、`+16` `acSubTopicName[64]`、**`+80` `ucTopicNameLen`**、`+88` `ullConsumeSeq`（被动消费恒 `0`）、**`+96` `ullTopicID`** |
 | `PUBSUB_CONSUME_MSG_S`（16B） | `pubsub_trans_cache.ph:57-62` | `+0` `ppucMsg`（`VOS_UINT8**` **双重指针**）、`+8` `uiMsgLen`（`uint32`）、`+12` `usExternHeadLen`（`uint16`）、`+14` `usReserved` |
-| `PUBSUB_DOTR_TRACE_KEY_S`（16B） | `pubsub_base.h:260-264` | extern head 前 16B：`ullPubsubTraceID`（8B）+ `uiPubsubSpanID`（4B）+ `uiPubsubFatherSpanID`（4B）；`usExternHeadLen=20` 时后接 4B 尾头 |
+| `PUBSUB_DOTR_TRACE_KEY_S`（16B） | `pubsub_base.h:260-264` | extern head 前 16B：`ullPubsubTraceID`（8B）+ `uiPubsubSpanID`（4B）+ `uiPubsubFatherSpanID`（4B）；`usExternHeadLen=20` 时后接 4B 尾头；**与内层 `DataWithTrace` 数值不等，仅用于剥离偏移** |
 
 ### 5.2 实现约束
 
@@ -168,3 +168,31 @@
 3. **运行期动态符号偏移解析**：同一符号在不同部署副本上的 `.so` 文件偏移实测不同（如 `0x11b30` vs `0x11690`），必须通过 `pkg/transport/pubsub_symbols.go` 的纯 Go `debug/elf` 解析，禁止硬编码文件偏移。
 4. **2 的幂截断上限规则**：`pkg/ebpf/bpf/pubsub_probe.c` 在 `:132-135` 用 `if (copy_len > PUBSUB_MAX_PAYLOAD)` 钳制上限，并在 `:151/:158` 的 `else` 分支（覆盖全部 `copy_len < PUBSUB_MAX_PAYLOAD`）采用位掩码 `copy_len & (PUBSUB_MAX_PAYLOAD - 1)` 满足 Verifier 边界检查，当前 `PUBSUB_MAX_PAYLOAD = 4096`。如需扩容，必须取 2 的幂（如 `16384`）或同步改写钳制逻辑，并复核 `evt->data` 与 ringbuf 容量预算；严禁直接改为非 2 的幂值（如 `12288` = `0x3000`，掩码 `0x2FFF` 抹掉 bit 12 会使 `5912` 仅读 `1816B` 且混入 `4096B` 未初始化 ringbuf 脏内存、`4096` 甚至读 `0B`）。
 5. **非目标符号备忘**：`pubsubPubTopicInfoFill` 实为客户端库函数（`pubsub_client_suber.c:68`），非 Broker 函数；主动消费入口 `pubsubDataActiveConsumeMsgProc` 在平台与业务仓中为 0 处使用。
+6. **trace/span 来源与宽度约束（V-5 实证）**：extern head 承载的是发送侧传输层上下文，与内层 `DataWithTrace` 的 `traceId`/`spanId` 仅结构同源、**数值不等**（活体 5 组配对反例已证实），因此 extern head **仅用于计算剥离偏移，严禁用于跨侧关联**。内层 `DataWithTrace.spanId` 高 32 bit 恒为 `0`（121/121 活体样本零例外 + `Publisher.cpp:253-266` / `Subscriber.cpp:122-140` / `dotr_track.c:69-80` 三处源码闭环）。
+7. **定向单播 `PUBSUB_MSG_ATTR_SUBER_ID` 协议行为（M46-C2 防踩坑备忘）**：`PUBSUB_MSG_ATTR_SUBER_ID` 携带订阅者名字符串（`≤ 32B`，extern head `type=2`），Broker 在 `pubsub_brokerdata_utils.c:1091-1102` 按 `strcmp` 匹配 `pcSubscriberName`；该路径走 `PUBSUB_ProduceDataSync` 而非 `OneWay`（`Publisher.cpp:276-298`），且目标名不匹配时**静默回退为 0 长度槽（无错误反馈）**，不宜作为共享环境重放隔离首选机制。
+
+---
+
+## 6. DOTR 离线只读日志帧结构（维测与容量评估参考）
+
+> 来源：vendor 源码（`dotr_public.h`、`dotr_factory.h`、`dotr_storage.c`、`pubsub_cache_dotr.h`、`pubsub_broker_dotr.h`）交叉核验，并经全量滚动 44 分片 `resyncs=0`、`end_gap=0` 实证。仅用于离线只读维测分析与容量评估，**不进入产品采集链路**（ADR-42 R-5 / ADR-46 R-1）。
+
+### 6.1 单条记录二进制布局
+
+| 段 | 长度 | 字段构成 |
+| --- | --- | --- |
+| `ROLE` | `24 B` | `acProcessName[16]` + `uiProcessPid` (`u32`) + `uiLocalId` (`u32`) |
+| `KEY` | `16 B` | `ullTraceId` (`u64`) + `uiSpanId` (`u32`) + `uiFatherSpanId` (`u32`) |
+| `DATA` | `64 B` | `uiTotalLen` (`u32`) + `usDataHdrLen` (`u16`, 固定 `64`) + `ucTraceType` (`u8`: `1=MESH` / `2=RPC` / `3=PUBSUB`) + `ucTraceAction` (`u8`, PUBSUB: `1–4=PUB` / `5–6=Broker` / `7–9=SUB`) + `u64@+48`（**单位未证实，弃用**）+ `auiExtDataLen[4]` (`u32`) + `acTimeString[32]` |
+| `ext1`（客户端） | 变长 | `PUBSUB_DOTR_TRACE_INFO_S`：`uiMsgLen` (`u32`)、`uiRet` (`u32`)、`ullTopicID` (`u64`)、`acTopicName[64]`、`acPubOrSubName[32]`、`uiReserved` (`u32`)、`uiSubGroupNameLen` (`u32`)、`acSubGroupName[]` |
+| `ext1`（Broker） | 定长 | `PUBSUB_BROKERDATA_DOTR_TRACE_INFO_S`（8×`u64` 时间戳，无 topic 与对象名） |
+| 分隔符 | `1 B` | `'\n'`（`dotrStorageWriteFile` 追加，**不计入 `uiTotalLen`**） |
+
+链式行走步长：`pos += uiTotalLen + 1`，且校验 `uiTotalLen == 104 + ΣauiExtDataLen`。
+
+### 6.2 离线解析避坑要点
+
+1. **必须按 `ucTraceType == 3` 过滤**：同一 DOTR 文件混记 `MESH(1)` / `RPC(2)` / `PUBSUB(3)`。
+2. **严禁用 `(Publisher|Subscriber)-\d+` 角色令牌锚点**：发布/订阅对象名可为自定义名（如事件枢纽客户端 `event0_1_*`、自定义调试订阅名），角色令牌锚点会整类漏采（实测 `SWP_EH_EVENT` 漏采近 24 倍）。
+3. **严禁明文字符串扫 topic 名**：会误命中 `SWP_EH_EVENT` 等消息载荷内嵌的 topic 名产生假阳性。
+4. **时间间隔一律以 `acTimeString` 为准**：`DATA` 头 `u64@+48` 字段单位未证实，不可用于间隔统计。
