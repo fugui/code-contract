@@ -1,6 +1,6 @@
 # ADR-46 M46-A / M46-B 隔离真机联调操作核对清单
 
-> **对应决策**：[ADR-46 v2.5.0](../05-adr/46-pubsub-recording-boundary-blind-capture-adr.md) §6 剩余隔离真机验收项（`V-2` / `V-3` / `V-4`）。
+> **对应决策**：[ADR-46 v2.6.0](../05-adr/46-pubsub-recording-boundary-blind-capture-adr.md) §6 隔离真机验收项（`V-2` / `V-3` / `V-4`）。
 > **适用范围**：本清单**仅限独立隔离测试环境执行**，用于 M46-A 正式上线前门禁与 M46-C1a 准入前置对账；严禁在共享环境或生产环境执行。
 
 ---
@@ -34,6 +34,7 @@
      - [ ] `rlimit.RemoveMemlock()` 行为结果已明确记录；若出现 `EPERM (MEMLOCK may be too low)`，切换至 **B 组**叠加 `cap_sys_resource=ep` 复测并明确结论。
      - [ ] 确认 `ARMED` 待命期（未开始录制）`ls -l /proc/$(pidof code-contract-agent)/fd | grep perf_event` 数量为 **`0`**。
      - [ ] 确认 `CAPTURING` 录制期间 `anon_inode:[perf_event]` FD 数等于已挂 `(pid, hook)` 链接数，且 `/sys/kernel/tracing/uprobe_events` **零新增**（严禁回退写入 tracefs）。
+   - **已实证提示**：6.4 内核（`perf_event_paranoid=2`、`ulimit -l=8192KB`）下 A 组已可直接通过 `rlimit.RemoveMemlock()`，无需 `cap_sys_resource`；非 root 若未放开 tracefs 只读权限（DAC 权限），核心常驻钩子 `sched_process_exec`（2/3）会因 `permission denied` 退化为 2s 后台进程巡检，属预期现象、不影响 Pub/Sub 匿名 uprobe 挂载与采集。
 
 ### 1.2 真实 Agent 五出口幂等清理验证
 
@@ -54,6 +55,7 @@
 ### 2.1 `(pid, hook)` 多挂点健壮性
 
 - [ ] **同 PID 双挂（P-1 + P-2）**：明选目标进程并开启 `blind_observation=true`，验证同一 PID 同时捕获 `PUB` 与 `DELIVER`，且 `auto_publisher_heal` 自动补挂发布者**只挂 P-1、绝不挂 P-2、不产生 `0x0A` 观测记录**。
+- [ ] **同 PID 双挂第二挂点失败回滚**：生产路径固定 `AllowP2Degrade: true` 优先保 P-1（降级保 P-1 见下条真机验证）；`AllowP2Degrade=false` 的整批回滚分支由单测 `TestADR46_MultiHookAttachRollbackDegradeAndRemovePID` 覆盖断言（P-1 回滚关闭、`ActiveLinkCount()==0` 且返回错误）。
 - [ ] **单进程热移除（`RemovePID` 双删）**：双进程录制期间调 `DELETE /api/recording-sessions/:id/processes/:processId` 移除其中一个进程，验证该进程的 P-1 + P-2 `perf_event` FD 双删、后续不再入库其观测记录，而另一进程 RPC/契约/观测持续正常。
 - [ ] **运行期新建工作线程**：在 `CAPTURING` 期间触发目标进程新建工作线程发布/消费 Pub/Sub 消息，确认新线程自动命中 uprobe 并落库。
 - [ ] **P-2 降级保 P-1**：若目标库或 ABI 异常触发 P-2 降级，核对会话诊断出现降级提示且 P-1 仍正常采集。
@@ -93,6 +95,8 @@
 | 4 | `4095 B` | `20 B` | `4115 B` | `false` | `4095 B` | [ ] SHA-256 一致 | 待填 |
 | 5 | **`4096 B`** | **`20 B`** | **`4116 B`** | **`false`** | **`4096 B`（核心边界！）** | [ ] **严禁误截为 4076B** | 待填 |
 | 6 | `4097 B` | `20 B` | `4117 B` | `true` | `4096 B`（仅前 4096B） | [ ] 标记截断且禁可信解码 | 待填 |
+
+> **入库字段口径说明**：`OK` 行 `orig_len` 记录剥头后的 `DataWithTrace` 净长度（如 `4095/4096 B`），`payload_bytes` 存储解包后的内层 `RawData`（核对内层 `raw_sha256` 一致）；截断行（`truncated=true`、`envelope_status=DECODE_FAILED`）原样存储前 `4096 B` `DataWithTrace` 切片并校验无脏内存与尾字节完整。
 
 ### 3.2 `ESC_PARA_EVENT` 双端同构配对（M46-C1a 准入前置）
 

@@ -78,19 +78,46 @@ type AgentEvent struct {
 	Data      interface{} `json:"data"`
 }
 
+// MaxRecordingLeaseMismatches defines consecutive heartbeats where the Agent reports no matching
+// RECORDING lease before the control plane reconciles the orphaned RecordingSession to FAILED.
+const MaxRecordingLeaseMismatches = 3
+
+type recordingLeaseMismatchState struct {
+	refID uint64
+	count int
+}
+
 // Manager 控制面与 Agent 通信及租约调度中枢
 type Manager struct {
-	db               *gorm.DB
-	cfg              *config.Config
-	httpClient       *http.Client
-	discoveryClient  *http.Client
-	failureCounters  sync.Map // agentID (uint64) -> int (consecutive failures)
-	eventSubscribers sync.Map // subscriberID -> chan AgentEvent
-	subCounter       uint64
-	subMutex         sync.Mutex
-	rearmGroup       singleflight.Group
-	rearmBackoffs    sync.Map // agentID -> *rearmBackoffState
-	rearmMu          sync.Mutex
+	db                    *gorm.DB
+	cfg                   *config.Config
+	httpClient            *http.Client
+	discoveryClient       *http.Client
+	failureCounters       sync.Map // agentID (uint64) -> int (consecutive failures)
+	leaseMismatchCounters sync.Map // agentID (uint64) -> recordingLeaseMismatchState
+	eventSubscribers      sync.Map // subscriberID -> chan AgentEvent
+	subCounter            uint64
+	subMutex              sync.Mutex
+	rearmGroup            singleflight.Group
+	rearmBackoffs         sync.Map // agentID -> *rearmBackoffState
+	rearmMu               sync.Mutex
+}
+
+// recordRecordingLeaseMismatch tracks consecutive mismatches for a RECORDING lease.
+// It returns true once the mismatch count reaches MaxRecordingLeaseMismatches.
+func (m *Manager) recordRecordingLeaseMismatch(agentID, refID uint64, matched bool) bool {
+	if matched {
+		m.leaseMismatchCounters.Delete(agentID)
+		return false
+	}
+	next := recordingLeaseMismatchState{refID: refID, count: 1}
+	if val, ok := m.leaseMismatchCounters.Load(agentID); ok {
+		if prev, ok := val.(recordingLeaseMismatchState); ok && prev.refID == refID {
+			next.count = prev.count + 1
+		}
+	}
+	m.leaseMismatchCounters.Store(agentID, next)
+	return next.count >= MaxRecordingLeaseMismatches
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -644,6 +671,7 @@ func (m *Manager) ProbeAgentOnce(ctx context.Context, agentID uint64) error {
 		m.failureCounters.Store(agentID, fails)
 
 		if fails >= MaxMissedHeartbeats {
+			m.leaseMismatchCounters.Delete(agentID)
 			// 连续 3 次探活失败：标记 OFFLINE，释放租约，并将关联进行中的任务标记为 FAILED
 			_ = m.db.Transaction(func(tx *gorm.DB) error {
 				if agent.LeaseType == models.AgentLeaseRecording && agent.LeaseRefID != nil {
@@ -694,6 +722,18 @@ func (m *Manager) ProbeAgentOnce(ctx context.Context, agentID uint64) error {
 		isRebooted = true
 	}
 
+	var shouldReconcilePurgedLease bool
+	if isRebooted {
+		m.leaseMismatchCounters.Delete(agentID)
+	} else if agent.LeaseType == models.AgentLeaseRecording && agent.LeaseRefID != nil {
+		// 仅对 RECORDING 租约连续失配执行 /purge 孤儿会话自愈；严禁误伤已完成但主控仍在拉取结果的 REPLAY 租约。
+		matched := handshake.ActiveLeaseType == models.AgentLeaseRecording && handshake.ActiveRefID == *agent.LeaseRefID
+		shouldReconcilePurgedLease = m.recordRecordingLeaseMismatch(agentID, *agent.LeaseRefID, matched)
+	} else {
+		m.leaseMismatchCounters.Delete(agentID)
+	}
+
+	var reconciledPurgedLease bool
 	err = m.db.Transaction(func(tx *gorm.DB) error {
 		updates := map[string]interface{}{
 			"status":            models.AgentStatusOnline,
@@ -735,6 +775,25 @@ func (m *Manager) ProbeAgentOnce(ctx context.Context, agentID uint64) error {
 
 			// 重启自愈：清除历史对账退避，允许立即对账
 			m.rearmBackoffs.Delete(agentID)
+		} else if shouldReconcilePurgedLease && agent.LeaseRefID != nil {
+			var freshAgent models.Agent
+			if qErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&freshAgent, agentID).Error; qErr != nil {
+				return qErr
+			}
+			if freshAgent.LeaseType == models.AgentLeaseRecording && freshAgent.LeaseRefID != nil && *freshAgent.LeaseRefID == *agent.LeaseRefID {
+				_ = tx.Model(&models.RecordingSession{}).
+					Where("id = ? AND status = ?", *freshAgent.LeaseRefID, models.SessionStatusRecording).
+					Updates(map[string]interface{}{
+						"status":      models.SessionStatusFailed,
+						"stop_reason": "Agent 本地录制租约已丢失或被强制清理 (Purge)",
+					}).Error
+				updates["lease_type"] = models.AgentLeaseNone
+				updates["lease_ref_id"] = nil
+				updates["lease_holder_id"] = nil
+				updates["lease_acquired_at"] = nil
+				updates["lease_expires_at"] = nil
+				reconciledPurgedLease = true
+			}
 		} else if agent.LeaseType != models.AgentLeaseNone {
 			// 正常持锁且存活：滑窗续约
 			exp := now.Add(DefaultLeaseTTL)
@@ -749,6 +808,17 @@ func (m *Manager) ProbeAgentOnce(ctx context.Context, agentID uint64) error {
 	})
 	if err != nil {
 		return err
+	}
+	if reconciledPurgedLease {
+		m.leaseMismatchCounters.Delete(agentID)
+		log.Printf("[Hub] Agent %d 连续 %d 次心跳未持有预期录制租约 (session=%d)，已收敛为 FAILED 并释放租约",
+			agentID, MaxRecordingLeaseMismatches, *agent.LeaseRefID)
+		m.BroadcastEvent(AgentEvent{
+			Type:      "LEASE_CHANGE",
+			AgentID:   agentID,
+			Timestamp: now.Unix(),
+			Data:      map[string]interface{}{"lease_type": models.AgentLeaseNone, "reason": "PURGE_RECONCILED"},
+		})
 	}
 
 	// 检查待命状态对账: 若 Agent 发生重启、存在待同步进程端口漂移，或其实际 ArmedDigest 与预期 ExpectedArmedDigest 不一致，触发 Single-Flight 自动对账

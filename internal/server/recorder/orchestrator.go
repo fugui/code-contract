@@ -25,6 +25,7 @@ import (
 	"github.com/gorilla/websocket"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -725,6 +726,44 @@ func (o *Orchestrator) StopSession(
 	return &session, nil
 }
 
+// markProcessDiagnosticsRemoved updates monitoring/observation diagnostics for a hot-removed process
+// while strictly preserving EVENT_MOUNTED receipts for earlier contract event verification.
+func markProcessDiagnosticsRemoved(raw datatypes.JSON, processID uint64) datatypes.JSON {
+	if len(raw) == 0 {
+		return raw
+	}
+	var diags []agentproto.ProcessDiagStatus
+	if err := json.Unmarshal(raw, &diags); err != nil {
+		return raw
+	}
+	changed := false
+	for i := range diags {
+		d := &diags[i]
+		if d.ProcessID != processID {
+			continue
+		}
+		switch d.Status {
+		case "OBS_MOUNTED":
+			d.Status = "OBS_REMOVED"
+			d.Message = "已从录制会话热移除，盲录观测探针已卸载"
+			changed = true
+		case "MONITORING":
+			d.Status = "REMOVED"
+			d.NeedReconnect = false
+			d.Message = "已从录制会话热移除"
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(diags)
+	if err != nil {
+		return raw
+	}
+	return datatypes.JSON(b)
+}
+
 // RemoveProcessFromSession 录制中热移除某进程监控
 func (o *Orchestrator) RemoveProcessFromSession(
 	ctx context.Context,
@@ -786,13 +825,32 @@ func (o *Orchestrator) RemoveProcessFromSession(
 	if resp.StatusCode != http.StatusOK {
 		return nil, errors.New("409 Agent 未确认移除，请刷新录制状态")
 	}
-	// 在数据库当前数组上删除，避免并发移除误恢复先前删掉的进程。
-	res := o.db.WithContext(ctx).Model(&session).Where("status=?", models.SessionStatusRecording).Update("target_process_ids", gorm.Expr("COALESCE((SELECT jsonb_agg(v) FROM jsonb_array_elements(target_process_ids) v WHERE v <> to_jsonb(?::bigint)), '[]'::jsonb)", processID))
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, ErrSessionAlreadyEnded
+	// 在数据库当前数组上原子删除并同步更新 process_diagnostics，避免并发移除误恢复或残留 OBS_MOUNTED。
+	err = o.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var cur models.RecordingSession
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND status = ?", session.ID, models.SessionStatusRecording).
+			First(&cur).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrSessionAlreadyEnded
+			}
+			return err
+		}
+		updatedDiags := markProcessDiagnosticsRemoved(cur.ProcessDiagnostics, processID)
+		res := tx.Model(&cur).Where("status = ?", models.SessionStatusRecording).Updates(map[string]interface{}{
+			"target_process_ids":  gorm.Expr("COALESCE((SELECT jsonb_agg(v) FROM jsonb_array_elements(target_process_ids) v WHERE v <> to_jsonb(?::bigint)), '[]'::jsonb)", processID),
+			"process_diagnostics": updatedDiags,
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrSessionAlreadyEnded
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	// 使会话进程授权缓存失效，防止已移除进程继续接收观测帧 (ADR-46 D1)
 	o.sessionProdIDs.Delete(sessionID)

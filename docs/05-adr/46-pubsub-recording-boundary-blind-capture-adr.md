@@ -1,8 +1,8 @@
 # ADR-46　Pub/Sub 录制边界盲录、噪音自适应抑制与观测-契约分层
 
-- **决策状态**：`Proposed`（`O-1`、`O-2` 与现网只读核实 `V-1`/`V-5`/`V-6` 已全部定案关闭，`V-4` 逐字节同构基本实证，M46-A/B 已具备启动开发条件；M46-A 正式开放须完成 §6 隔离真机剩余项 `V-2`/`V-3`/`V-4`；M46-C1 已拆分为 C1a/C1b，C1b 须独立准入评审）
-- **文档版本**：v2.5.0（吸收 2026-12-22 第二轮 DOTR 二进制结构化重解析 `resyncs=0` 与独立重放环境前提定案：回填全系统客户端 1s 峰值 `3,132/s`、消解「每族 12 实例」为「9 进程 × ~12 常驻订阅对象」及 `MSC/ESC/WAC` 精确扇出 `4/7/1`、按 `SWP_EH_EVENT` PUB+SUB 双侧 `P99=96/max=136/s` 修订 D2 为双侧心跳/事件枢纽降采样、记录多节点跨机 SUB 与对象 churn 实证；基于独立重放环境前提关闭 `O-2` 与 `V-6`，关闭 `V-1` 并从 §6 删除，§6 仅保留隔离真机与 M46-A 联调剩余项 `V-2`/`V-3`/`V-4`）
-- **决策日期**：2026-12-22
+- **决策状态**：`Accepted`（`O-1`、`O-2` 与现网只读核实 `V-1`/`V-5`/`V-6` 已定案关闭，隔离真机验收项 `V-2`/`V-3`/`V-4` 已于 2026-12-23 全部实测通过，M46-A/B 已完成开发并满足 M46-A 正式开放与 M46-C1a 准入前置；M46-C1b 仍须独立准入评审）
+- **文档版本**：v2.6.0（吸收 2026-12-23 隔离真机 `V-2`/`V-3`/`V-4` 全量实测结论：定案非 root 最小能力集 A 组无需 `CAP_SYS_RESOURCE` 并补充 `sched_process_exec` 降级说明，回填五出口/多挂点/六层洪峰对账/6 组截断边界与 `ESC_PARA_EVENT` 双端逐字节同构实证，关闭 §6 全部剩余核实项并正式升格为 `Accepted`）
+- **决策日期**：2026-12-22（2026-12-23 验收定案）
 - **适用范围**：事件通道录制（eBPF/uprobe 捕获面与观测层）、事件契约目录与载荷解码、录制抽屉候选项生成、重放注入边界与多侧关联；涉及 `pkg/ebpf/`、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/{recorder,callgraph,diff,decoder}/`、`models/`、`handlers/`、`frontend/src/`
 - **演进关系**：接续并修订 [ADR-43](./43-pubsub-subscriber-aware-capture-and-replay-guard-adr.md) §3 D4（投递侧捕获从「暂不立项」转为本 ADR 立项）；扩展 [ADR-42](./42-pubsub-event-capture-and-injection-for-replay-adr.md) M1（发布侧白名单探针 → 录制边界 PUB/SUB 双入口盲录 + 契约层白名单注入不变）；部分修订 [ADR-44](./44-intranet-access-policy-adr.md) §1/L97（仅对「明选进程 + 显式开启盲录」放开观测采集，自动补挂发布者及契约层严格延续逐 `(pid, topic)` 隔离与注入门禁）；对齐 [ADR-45](./45-user-friendly-identifier-display-policy-adr.md)（编号展示策略）、[ADR-25](./25-noise-service-filtering-and-traffic-denoising-adr.md)（降噪摘要持久化）、[ADR-33](./33-rpc-record-and-call-chain-terminology-unification-adr.md)（受控术语）、[ADR-36](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md)（多产品隔离）、[ADR-21](./21-csg-aware-agent-service-discovery-and-replay-mock-adr.md) D1（纯 Go 零外部子进程）、[ADR-22](./22-pluggable-transport-driver-and-mesh-capture-adr.md) / [ADR-23](./23-dophi-mesh-uprobe-bypass-capture-adr.md)（探针卫生与传输边界）
 - **协议参考**：[Dophi Pub/Sub 协议参考](../07-references/04-dophi-pubsub-protocol-reference.md)
@@ -193,7 +193,7 @@
 ### D6　探针卫生与物理防腐红线（继承并加固）
 
 - **`ARMED` 零挂载与零 tracefs 回退**：仅 `CAPTURING` 期间通过匿名 `perf_event_open` 挂载 uprobe；完成 / 取消 / `/purge` / 主控失联 5 分钟 / 退出信号五出口幂等清理。**严禁 `cilium/ebpf` 静默回退 tracefs**：当前依赖 `cilium/ebpf v0.22.0` 的 `link/uprobe.go` 在 perf PMU 路径返回不支持时会尝试写全局 tracefs（`uprobe_events`）；实现须确保匿名 PMU 路径不可用时直接拒绝该挂点并上报降级，不得写入全局 tracefs（详见 §6 `V-2`）；
-- **内核能力与 `RLIMIT_MEMLOCK`（区分基线与 uprobe 自身）**：目标内核 `6.4.0-150700.51-default`（SLES 15 SP7、`perf_event_paranoid=2`）已实证匿名 `perf_event_open` uprobe 可用且零 `uprobe_events` 写入。uprobe + `pt_regs` + `bpf_probe_read_user` **不依赖 BTF**，依赖内核 `uprobe`/`perf_event_open` 与 `CAP_BPF` / `CAP_PERFMON` / `CAP_SYS_PTRACE`；非 root 模式下现行 Agent 统一能力检查 [manager.go](../../pkg/ebpf/manager.go) 还会校验 `CAP_NET_ADMIN`（Agent 网络捕获基线需求），文档与预检提示应分开表述两者。**工程约束**：M46-A 实现须在 Agent 启动/加载前调用 `rlimit.RemoveMemlock()`（兼顾低 `RLIMIT_MEMLOCK` 或老内核）并将 BPF 加载失败映射为显式降级诊断而非静默重试；非 root 最小能力集是否额外依赖 `CAP_SYS_RESOURCE` 待 §6 `V-2` 补核；
+- **内核能力与 `RLIMIT_MEMLOCK`（区分基线与 uprobe 自身）**：目标内核 `6.4.0-150700.51-default`（SLES 15 SP7、`perf_event_paranoid=2`、`ulimit -l=8192KB`）已实证匿名 `perf_event_open` uprobe 可用且零 `uprobe_events` 写入。uprobe + `pt_regs` + `bpf_probe_read_user` **不依赖 BTF**，依赖内核 `uprobe`/`perf_event_open` 与 `CAP_BPF` / `CAP_PERFMON` / `CAP_SYS_PTRACE`；非 root 模式下现行 Agent 统一能力检查 [manager.go](../../pkg/ebpf/manager.go) 还会校验 `CAP_NET_ADMIN`（Agent 网络捕获基线需求），文档与预检提示应分开表述两者。**工程约束与实证定案**：M46-A 在 Agent 启动/加载前调用 `rlimit.RemoveMemlock()`（兼顾低 `RLIMIT_MEMLOCK` 或老内核）并将 BPF 加载失败映射为显式降级诊断而非静默重试；`V-2` 隔离真机已实证 **A 组最小权限（`CAP_BPF`、`CAP_PERFMON`、`CAP_SYS_PTRACE`、`CAP_NET_ADMIN`）直接通过，`rlimit.RemoveMemlock()` 成功、无需 `CAP_SYS_RESOURCE`**。此外，非 root 若缺少 tracefs 只读权限（DAC 文件权限，非 `CAP_SYS_PTRACE`），核心常驻钩子 `sched_process_exec` 会打印告警并自动降级为 2s 后台进程巡检（2/3 常驻钩子），不影响 Pub/Sub 匿名 uprobe 挂载与采集；
 - **零侵入与纯 Go**：`dopra`/`swp`/Broker 零修改；Agent 纯 Go、零 CGO、零 `os/exec`（[deps_test.go](../../cmd/agent/deps_test.go)）；
 - **租户隔离**：单 uid 租户隔离与 `@broker_ns<uid>` 限定不变，越权 `403`、租约争抢 `409`。
 
@@ -240,9 +240,9 @@
 
 | 阶段 | 范围 | 主要影响模块 | 估算工作量（含联调/回归） |
 | --- | --- | --- | --- |
-| **M46-A　观测盲录闭环** | D1（授权判定矩阵、P-1/P-2 分侧多挂点与运行期 ABI 自检、零 tracefs 回退、4096B 上限与截断边界）+ D2（内核/Agent/主控全链路背压隔离、停录先排空后 `0x07`、分层统计）+ D5（`contract_pubsub_observation_records` 分区表、`0x0A` 信封、`envelope_status`/`source_seq`/`version_id`、`DeleteSession` 级联删除）+ O-1 权限落地 | `pkg/ebpf/`（含 `bpf2go` 生成）、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/recorder/`、`models/`、`handlers/`、`frontend/src/` | **10–15 人日（已具备启动开发条件；正式开放须通过 §6 隔离真机剩余项 `V-2`/`V-3`/`V-4`）** |
+| **M46-A　观测盲录闭环** | D1（授权判定矩阵、P-1/P-2 分侧多挂点与运行期 ABI 自检、零 tracefs 回退、4096B 上限与截断边界）+ D2（内核/Agent/主控全链路背压隔离、停录先排空后 `0x07`、分层统计）+ D5（`contract_pubsub_observation_records` 分区表、`0x0A` 信封、`envelope_status`/`source_seq`/`version_id`、`DeleteSession` 级联删除）+ O-1 权限落地 | `pkg/ebpf/`（含 `bpf2go` 生成）、`pkg/transport/`、`pkg/agentproto/`、`internal/agent/server/`、`internal/server/recorder/`、`models/`、`handlers/`、`frontend/src/` | **10–15 人日（已开发完成并通过 §6 `V-2`/`V-3`/`V-4` 隔离真机全部门禁，具备正式开放条件）** |
 | **M46-B　观测聚合候选与事件目录导入** | D3（按权限过滤后聚合候选榜 ∪ 静态清单，生成 `DRAFT` 草稿，留样口径提示）+ D5（`contract_event_catalogs` 互斥条件唯一索引、`catalog_sha256` 锁定与守卫 `56 → 57`）+ D7（四态解耦、`EventCatalogManifest v1.0` 逐条权限导入、`dry_run` 同指纹预演、正常/冲突两路径版本化 `DecodeEventPayload` 解码、声明式 `C_STRUCT` 运行期越界校验） | `models/`、`internal/server/recorder/`、`internal/server/discovery/`、`internal/server/decoder/`、`handlers/`、`frontend/src/` | **5–8 人日**（分开验收候选权限、批量导入与版本化解码；零额外 eBPF 改动） |
-| **M46-C1a　现有 SC 结构体链路 SUB 归因与跨侧关联** | 来源可证、运行于独立重放环境的现有 `SCActionResultAvailableMsg` 链路、跨侧候选关联视图（保留一对多真实投递，不强制合并）、复核 `uk_contract_er_dedup` 与 span 宽度规则 | `internal/server/callgraph/`、`internal/server/recorder/`、`models/`、`frontend/src/` | **待补采 `ESC_PARA_EVENT` 双端配对（§6 `V-4`）后估算** |
+| **M46-C1a　现有 SC 结构体链路 SUB 归因与跨侧关联** | 来源可证、运行于独立重放环境的现有 `SCActionResultAvailableMsg` 链路、跨侧候选关联视图（保留一对多真实投递，不强制合并）、复核 `uk_contract_er_dedup` 与 span 宽度规则 | `internal/server/callgraph/`、`internal/server/recorder/`、`models/`、`frontend/src/` | **`ESC_PARA_EVENT` 双端配对已实证闭环（§6 `V-4`），可进入详细设计与排期** |
 | **M46-C1b　通用 `PROTOBUF` 关联键重放扩展** | 前置应答 / 事件关联键 / 消费请求三处通用字段路径定义、服务端 `mutation_codec` 动态消息路径改写（保留未知字段）、`EventInjectionPlan.InjectedActionID` 显式下发与独立注入能力协商（旧 Agent 下发前拦截）、普通重放/黄金套件/CI/租约后复核全链路统一 | `internal/server/decoder/`、`internal/server/diff/`、`pkg/agentproto/`、`pkg/replay/`、`models/` | **独立准入评审后重估**（原 3–5 人日未覆盖引擎全链路改造） |
 | **M46-C2　无前置纯通知型 SUB 重放** | 针对 `WASSD_STATUS_TOPIC_CHANGED` 等 B 类事件，设计无前置事件驱动触发与多订阅者隔离方案（新机制正式启用前 B 类禁注入） | 待独立立项 | **单列后续 ADR 评估** |
 
@@ -284,9 +284,12 @@
 > - ~~§6 V-4 核心同构项（P-1 与剥头后 P-2 全载荷 SHA-256）~~ → **核心同构已关闭**：119/119 配对逐字节一致（含 `MSC_PARA_EVENT` 5/5、`AllProcessInfo` 114/114），`MSC_PARA_EVENT` 内层 16B `RawData` 6/6 一致；仅 4095/4096/4097B 边界与 `ESC_PARA_EVENT` 配对留 §6；
 > - ~~§6 V-6 定向单播隔离路线评估~~ → **已关闭**：源码核实 `PUBSUB_MSG_ATTR_SUBER_ID` 走 `PUBSUB_ProduceDataSync` 且目标不匹配时静默回退 0 长度槽（无错误反馈），否决作为共享环境注入首选方案；
 > - ~~§6 V-1（单 PID 真实秒级分布、Top 4 心跳与全系统 1s 峰值）~~ → **已关闭定案**：第二轮 DOTR 结构化重解析（`resyncs=0`）补齐单 PID 分布、Top 4 音量 topic 与 1s 峰值 `3,132/s`，彻底消解「每族 12 实例」矛盾，锁死 D2 双侧降采样与 `5s`/`25s` 阈值；
-> - ~~§6 V-6 & O-2（共享环境多订阅者广播核查与重放隔离）~~ → **已关闭定案**：PID 级精确清单确认 `MSC` 4 进程、`ESC` 7 进程、`WAC` 1 进程，否决定向单播；且架构前提已明确平台**重放环境全部为独立独占环境，不面向共享环境开放事件注入**，保留 ADR-44 租约与策略护栏。
+> - ~~§6 V-6 & O-2（共享环境多订阅者广播核查与重放隔离）~~ → **已关闭定案**：PID 级精确清单确认 `MSC` 4 进程、`ESC` 7 进程、`WAC` 1 进程，否决定向单播；且架构前提已明确平台**重放环境全部为独立独占环境，不面向共享环境开放事件注入**，保留 ADR-44 租约与策略护栏；
+> - ~~§6 V-2（非 root 最小能力集实测与真实 Agent 五出口清理）~~ → **已关闭通过（2026-12-23）**：A 组（`CAP_BPF`、`CAP_PERFMON`、`CAP_SYS_PTRACE`、`CAP_NET_ADMIN`）无需 `CAP_SYS_RESOURCE` 即通过 `rlimit.RemoveMemlock()`；`ARMED` FD=0、`CAPTURING` 匿名 `perf_event` FD=15 与 links=15 精确一致、`uprobe_events` 零新增；五出口（正常停录/超限/`/purge`/失联看门狗/`SIGTERM`）全部归零；
+> - ~~§6 V-3（真实 Agent 多挂点回滚、`RemovePID` 双删、新建线程与洪峰六层对账）~~ → **已关闭通过（2026-12-23）**：同 PID 双挂、`auto_publisher_heal` 仅 P-1、`RemovePID` 双删、新建线程 12/12 落库、P-2 符号缺失与运行时 ABI 异常降级保 P-1 均真机通过（`AllowP2Degrade=false` 回滚由单测覆盖）；20 万实验组与 40 万增强压力组六层精确闭合且 DB 精确相等，核心 RPC/0x09 零被挤丢；
+> - ~~§6 V-4（4095/4096/4097B 截断边界与 `ESC_PARA_EVENT` 双端配对）~~ → **已关闭通过（2026-12-23）**：6 组 `4095/4096/4097B × ext=0/20B` 边界全过（`4096B+20B=4116B` 为 `truncated=false`），`ESC_PARA_EVENT` P-1/P-2 36B `DataWithTrace` 与 16B `RawData` 逐字节一致、内层 trace 三元组一致且 `spanId` 高 32bit 为 0。
 
-> **当前无未闭环架构待决项（`O-1`、`O-2` 均已关闭）**；M46-A 正式上线前及 M46-C1a 准入前的隔离真机实测门禁统一收口至 **§6**（仅剩 `V-2`/`V-3`/`V-4`），M46-C1b 仍按 §4.1 单独准入评审。
+> **当前无未闭环架构待决项（`O-1`、`O-2` 均已关闭）与 §6 隔离真机剩余门禁（`V-2`/`V-3`/`V-4` 已全部 PASS 清零）**；仅 M46-C1b 按 §4.1 保留独立准入评审。
 
 ---
 
@@ -331,9 +334,9 @@
 
 | 编号 | 优先级 | 核实项（仅剩余缺口） | 阻塞阶段 | 实测结果摘要 | 证据 / 日志路径（脱敏） | 结论 | 核实人 / 日期 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `V-2` | P0 | 非 root 最小能力集实测、清旧 `perf probe` 与真实 Agent 五出口清理 | M46-A 正式上线门禁 | 待补核 | 待补核 | 待补核 | 待填 |
-| `V-3` | P0 | 真实 Agent 第二挂点回滚、`RemovePID` 双删、新建线程与洪峰六层对账 | M46-A 正式上线门禁 | 待补核 | 待补核 | 待补核 | 待填 |
-| `V-4` | P1 | 内核先剥头 `4095/4096/4097B` 边界（M46-A）与 `ESC` 双端配对（C1a） | M46-A 联调 / M46-C1a 准入 | 待补核 | 待补核 | 待补核 | 待填 |
+| `V-2` | P0 | 非 root 最小能力集实测、清旧 `perf probe` 与真实 Agent 五出口清理 | M46-A 正式上线门禁 | 已清理 5 条历史 `perf probe`；A 组非 root（`cap_bpf,cap_perfmon,cap_sys_ptrace,cap_net_admin=ep`，无 `cap_sys_resource`，`ulimit -l=8192KB`）直接通过 `rlimit.RemoveMemlock()`；`ARMED` FD=0、`CAPTURING` 匿名 `perf_event` FD=15 == `bpftool perf list` 15 links、`uprobe_events` 零新增；五出口（正常停录 / `max_duration_sec` 超限 / `/purge` / 失联看门狗 t+294s 真实触发 t+315s 归零 / `SIGTERM`）全部 FD=0、零孤儿、零 tracefs（观察项：非 root 缺 tracefs 读权限致 `sched_process_exec` 降级为 2s 巡检，不影响 Pub/Sub 匿名 uprobe） | 隔离真机脱敏证据包 `#01–#13`（2026-12-23） | `PASS` | 现网验证同事 / 2026-12-23 |
+| `V-3` | P0 | 真实 Agent 第二挂点回滚、`RemovePID` 双删、新建线程与洪峰六层对账 | M46-A 正式上线门禁 | 同 PID 双挂 PUB+DELIVER 闭环；`auto_publisher_heal` 仅挂 P-1（`mode_flags=1`、零 `0x0A`）；`RemovePID` 双删且后续零入库；`CAPTURING` 期新建工作线程 12/12 落库；P-2 符号缺失与运行时非法 `usExternHeadLen=600` 均降级保 P-1（`AllowP2Degrade=false` 回滚分支生产写死 `true`，由 `TestADR46_MultiHookAttachRollbackDegradeAndRemovePID` 兜底）；洪峰实验组 `200149=180010+0+0+15867+4272` 与增强压力组 `400155=104+251261+105255+15017+28518` 六层精确闭合且 DB 精确相等，三层溢出下核心 `RPC=24` / `0x09=15` 与关闭盲录基线一致，`obs_tdrop=0` | 隔离真机脱敏证据包 `#16–#22`（2026-12-23） | `PASS` | 现网验证同事 / 2026-12-23 |
+| `V-4` | P1 | 内核先剥头 `4095/4096/4097B` 边界（M46-A）与 `ESC` 双端配对（C1a） | M46-A 联调 / M46-C1a 准入 | 6 组 `4095/4096/4097B × ext=0/20B` 边界全过，`4096B+20B=4116B` 判定 `truncated=false`（未误截为 `4076B`），并明确 `OK` 行 `orig_len` 记 `DataWithTrace` 净长度、`payload_bytes` 存内层 `RawData`（4077/4078B），截断行 `DECODE_FAILED` 存前 `4096B` 且无脏内存；`ESC_PARA_EVENT` 双端 P-1/P-2 36B `DataWithTrace`（SHA-256 `dd44ee71…c7bf22`）与内层 16B `SCActionResultAvailableMsg`（SHA-256 `7e809475…836ae`）逐字节一致，`actionId` 位于 `offset=8`，内层 trace 三元组一致且 `spanId` 高 32bit 恒为 0 | 隔离真机脱敏证据包 `#14–#15/#23–#24`（2026-12-23） | `PASS` | 现网验证同事 / 2026-12-23 |
 
 ---
 

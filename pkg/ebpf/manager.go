@@ -1764,6 +1764,8 @@ func (m *Manager) attachLocked() error {
 	tpSchedExec, err := link.Tracepoint("sched", "sched_process_exec", objs.CrosSchedExec, nil)
 	if err == nil {
 		links = append(links, tpSchedExec)
+	} else if errors.Is(err, os.ErrPermission) || strings.Contains(strings.ToLower(err.Error()), "permission denied") {
+		log.Printf("[eBPF] Tracepoint sched_process_exec 警告: %v (非 root 缺少 tracefs 只读权限，已自动降级为 2s 后台进程巡检，不影响 Pub/Sub 匿名 uprobe)", err)
 	} else {
 		log.Printf("[eBPF] Tracepoint sched_process_exec 警告: %v", err)
 	}

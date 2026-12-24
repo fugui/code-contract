@@ -1181,3 +1181,117 @@ func TestProbeAgentOnce_HasProcessDriftTriggersRearm(t *testing.T) {
 		t.Fatalf("expected async auto-adapt [17290, 17295], got %v", seenPorts)
 	}
 }
+
+func TestProbeAgentOnce_PurgedRecordingLeaseReconcilesAfterThreshold(t *testing.T) {
+	db := setupTestDB(t)
+	user := createTestUser(t, db, "purge-reconcile-user", "contract_admin")
+
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/agent/v1/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(agentproto.HandshakeResp{
+				AgentVersion:    "1.0.0",
+				ProtocolVersion: "1.0",
+				BootID:          "boot-stable-purge",
+				HasEbpfCap:      true,
+				ActiveLeaseType: "",
+				ActiveRefID:     0,
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer agentSrv.Close()
+
+	agent := models.Agent{
+		Name:           "PurgedRecordingAgent",
+		Endpoint:       agentSrv.URL,
+		Scope:          models.ScopeShared,
+		Status:         models.AgentStatusOnline,
+		BootID:         "boot-stable-purge",
+		MountsRevision: 1,
+	}
+	if err := db.Create(&agent).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	sess := models.RecordingSession{
+		SessionNo:        "REC-PURGE-RECONCILE",
+		Name:             "Purged-Session",
+		Scope:            models.ScopeShared,
+		OwnerID:          user.ID,
+		Status:           models.SessionStatusRecording,
+		TargetProcessIDs: datatypes.JSON([]byte("[]")),
+		CreatedBy:        user.ID,
+	}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if err := hub.AcquireAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseRecording, sess.ID, user.ID, 30*time.Second); err != nil {
+		t.Fatalf("acquire recording lease: %v", err)
+	}
+
+	mgr := hub.NewManager(db, &config.Config{AgentHub: config.AgentHubSection{DevAllowLoopback: true}})
+
+	// First two heartbeats must NOT kill the session (race window protection).
+	for i := 0; i < hub.MaxRecordingLeaseMismatches-1; i++ {
+		if err := mgr.ProbeAgentOnce(context.Background(), agent.ID); err != nil {
+			t.Fatalf("probe #%d failed: %v", i+1, err)
+		}
+		var s models.RecordingSession
+		_ = db.First(&s, sess.ID).Error
+		if s.Status != models.SessionStatusRecording {
+			t.Fatalf("probe #%d prematurely changed session status to %s", i+1, s.Status)
+		}
+	}
+
+	// Third consecutive mismatch must reconcile session to FAILED and release lease.
+	if err := mgr.ProbeAgentOnce(context.Background(), agent.ID); err != nil {
+		t.Fatalf("probe #%d failed: %v", hub.MaxRecordingLeaseMismatches, err)
+	}
+	var freshSess models.RecordingSession
+	_ = db.First(&freshSess, sess.ID).Error
+	if freshSess.Status != models.SessionStatusFailed {
+		t.Fatalf("expected purged recording session to become FAILED, got %s", freshSess.Status)
+	}
+	var freshAgent models.Agent
+	_ = db.First(&freshAgent, agent.ID).Error
+	if freshAgent.LeaseType != models.AgentLeaseNone {
+		t.Fatalf("expected agent lease released, got %s", freshAgent.LeaseType)
+	}
+
+	// REPLAY lease reporting empty active lease must NOT be prematurely killed (server may still fetch /result).
+	pgrp := models.ArchProcessGroup{Code: "PGRP_PURGE_TEST", Name: "purge-grp"}
+	_ = db.Create(&pgrp).Error
+	ap := models.ArchProcess{GroupID: models.Uint64Ptr(pgrp.ID), Code: "AP_PURGE_TEST", Name: "purge-ap", DefaultListenPort: 18088}
+	_ = db.Create(&ap).Error
+	replayTask := models.ReplayTask{
+		TaskNo:            "REP-PURGE-KEEP",
+		Name:              "Replay-Keep",
+		OwnerID:           user.ID,
+		SessionID:         &sess.ID,
+		ArchProcessID:     ap.ID,
+		AgentID:           agent.ID,
+		LifecycleState:    "RUNNING",
+		SelectedRecordIDs: datatypes.JSON([]byte("[]")),
+	}
+	if err := db.Create(&replayTask).Error; err != nil {
+		t.Fatalf("create replay task: %v", err)
+	}
+	if err := hub.AcquireAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseReplay, replayTask.ID, user.ID, 30*time.Second); err != nil {
+		t.Fatalf("acquire replay lease: %v", err)
+	}
+	for i := 0; i < hub.MaxRecordingLeaseMismatches+1; i++ {
+		if err := mgr.ProbeAgentOnce(context.Background(), agent.ID); err != nil {
+			t.Fatalf("replay probe #%d failed: %v", i+1, err)
+		}
+	}
+	var freshTask models.ReplayTask
+	_ = db.First(&freshTask, replayTask.ID).Error
+	if freshTask.LifecycleState != "RUNNING" {
+		t.Fatalf("expected REPLAY task to remain RUNNING, got %s", freshTask.LifecycleState)
+	}
+	_ = db.First(&freshAgent, agent.ID).Error
+	if freshAgent.LeaseType != models.AgentLeaseReplay {
+		t.Fatalf("expected REPLAY lease to remain intact, got %s", freshAgent.LeaseType)
+	}
+}

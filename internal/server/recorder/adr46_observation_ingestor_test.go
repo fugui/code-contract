@@ -465,3 +465,46 @@ func TestADR46_SyncAgentMonitors_FillsInheritedCmdPatternForBlindObservation(t *
 		t.Fatalf("expected inherited CmdPattern=/opt/bin/wal_server, got %q", received.ObservationTargets[0].CmdPattern)
 	}
 }
+
+func TestMarkProcessDiagnosticsRemoved(t *testing.T) {
+	input := []agentproto.ProcessDiagStatus{
+		{ProcessID: 10, Status: "OBS_MOUNTED", Message: "盲录观测探针已挂载（P-1/P-2）"},
+		{ProcessID: 10, Status: "MONITORING", NeedReconnect: true, Message: "存量长连接"},
+		{ProcessID: 10, Status: "EVENT_MOUNTED", Message: "发布探针已挂载"},
+		{ProcessID: 20, Status: "OBS_MOUNTED", Message: "盲录观测探针已挂载（P-1/P-2）"},
+		{ProcessID: 20, Status: "MONITORING", NeedReconnect: true, Message: "存量长连接"},
+	}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		t.Fatalf("marshal input: %v", err)
+	}
+	updated := markProcessDiagnosticsRemoved(datatypes.JSON(raw), 10)
+	var got []agentproto.ProcessDiagStatus
+	if err := json.Unmarshal(updated, &got); err != nil {
+		t.Fatalf("unmarshal updated: %v", err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("expected 5 diagnostics, got %d", len(got))
+	}
+	if got[0].Status != "OBS_REMOVED" || got[0].Message != "已从录制会话热移除，盲录观测探针已卸载" {
+		t.Fatalf("expected OBS_REMOVED for target process, got %+v", got[0])
+	}
+	if got[1].Status != "REMOVED" || got[1].NeedReconnect || got[1].Message != "已从录制会话热移除" {
+		t.Fatalf("expected REMOVED with NeedReconnect=false, got %+v", got[1])
+	}
+	if got[2].Status != "EVENT_MOUNTED" || got[2].Message != "发布探针已挂载" {
+		t.Fatalf("EVENT_MOUNTED receipt must be preserved, got %+v", got[2])
+	}
+	if got[3].Status != "OBS_MOUNTED" || got[4].Status != "MONITORING" || !got[4].NeedReconnect {
+		t.Fatalf("other process diagnostics must remain unchanged, got %+v %+v", got[3], got[4])
+	}
+
+	// Empty and invalid JSON should be returned as-is without panic.
+	if empty := markProcessDiagnosticsRemoved(nil, 10); len(empty) != 0 {
+		t.Fatalf("expected empty JSON preserved, got %q", string(empty))
+	}
+	bad := datatypes.JSON([]byte("{invalid"))
+	if gotBad := markProcessDiagnosticsRemoved(bad, 10); string(gotBad) != string(bad) {
+		t.Fatalf("expected invalid JSON preserved, got %q", string(gotBad))
+	}
+}
