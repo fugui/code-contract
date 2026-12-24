@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 
 export interface AgentInstallGuidePaneProps {
   onOpenRegisterModal: () => void;
+  isAdmin?: boolean;
 }
 
 export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
@@ -318,7 +319,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
                 data-testid="cta-register-agent-btn"
                 onClick={onOpenRegisterModal}
               >
-                🚀 已在主机启动完成？立即登记私有 Agent
+                🚀 已在主机启动完成？立即登记 Agent
               </button>
             </div>
           </div>

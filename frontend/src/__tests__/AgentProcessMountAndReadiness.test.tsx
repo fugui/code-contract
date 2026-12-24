@@ -3,6 +3,7 @@ import { renderToString } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom/server';
 import { AgentProcessMountContent } from '../pages/AgentManagementPage/AgentProcessMountDrawer';
 import { AgentManagementPage } from '../pages/AgentManagementPage/AgentManagementPage';
+import { ProcessConfigFormContent } from '../pages/AgentManagementPage/ProcessConfigModal';
 import { RecordingStartContent } from '../pages/RecordingWorkbenchPage/RecordingStartDrawer';
 import { ModuleUserProvider } from '../context/ModuleUserContext';
 import type {
@@ -10,6 +11,7 @@ import type {
   Process,
   ArchProcessGroup,
   CurrentUserProfile,
+  DiscoveryLiveRespDTO,
 } from '../types';
 
 describe('AgentProcessMountAndReadiness Test Suite', () => {
@@ -97,7 +99,104 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     is_super_admin: false,
   };
 
-  it('renders AgentProcessMountContent with agent context and scan/match action', () => {
+  it('renders AgentProcessMountContent in discovery mode (default) and catalog incremental mode', () => {
+    const dummyLiveData: DiscoveryLiveRespDTO = {
+      agent_id: 101,
+      agent_name: 'prod-gateway-node-01',
+      agent_scope: 'SHARED',
+      csg_addr: '192.168.56.18:31800',
+      csg_endpoints: [],
+      stale: false,
+      captured_at: '2026-12-24T08:00:00Z',
+      discovery_mode: 'HYBRID',
+      ports: [],
+      summary: {
+        process_count: 2,
+        client_only_count: 0,
+        remote_ldc_count: 0,
+        total_services: 3,
+        total_subscriptions: 1,
+        tcp_count: 2,
+        mesh_count: 0,
+        matched_services: 1,
+        undeclared_services: 2,
+      },
+      remote_ldc_processes: [],
+      processes: [
+        {
+          process_key: 'pk-order',
+          proc_name: 'order_srv',
+          exe_name: 'order_srv',
+          cmdline: './bin/order_srv',
+          identity_fingerprint: 'fp-1',
+          pids: [1024],
+          listen_ports: [8081],
+          observed_role: 'SERVER',
+          observed_transports: ['TCP'],
+          enroll_status: 'UNENROLLED',
+          identity_match: 'NEW',
+          is_remote_ldc: false,
+          claimed_service_count: 0,
+          unclaimed_service_count: 2,
+          services: [
+            {
+              service_name: 'OrderService',
+              raw_service_name: 'OrderService',
+              endpoints: ['192.168.56.18:8081'],
+              transport: 'TCP',
+              server_pids: [1024],
+              instance_count: 1,
+              is_multi_host: false,
+              subscriber_count: 0,
+              proto_match_status: 'UNMATCHED',
+              claim_status: 'UNCLAIMED',
+            },
+          ],
+          subscriptions: [],
+        },
+        {
+          process_key: 'pk-account',
+          proc_name: 'account_srv',
+          exe_name: 'account_srv',
+          cmdline: './bin/account_srv',
+          identity_fingerprint: 'fp-2',
+          pids: [1025],
+          listen_ports: [8080],
+          observed_role: 'SERVER',
+          observed_transports: ['TCP'],
+          enroll_status: 'ARMED_READY',
+          identity_match: 'MATCHED',
+          is_remote_ldc: false,
+          claimed_service_count: 1,
+          unclaimed_service_count: 0,
+          services: [],
+          subscriptions: [],
+        },
+      ],
+    };
+
+    const discoveryHtml = renderToString(
+      <StaticRouter location="/agents?agent_id=agent-101">
+        <AgentProcessMountContent
+          agent={dummyAgent}
+          existingProcesses={dummyProcesses}
+          initialLiveData={dummyLiveData}
+          onSuccess={() => {}}
+        />
+      </StaticRouter>
+    );
+
+    expect(discoveryHtml).toContain('data-testid="agent-process-mount-drawer"');
+    expect(discoveryHtml).toContain('data-testid="mount-mode-discovery"');
+    expect(discoveryHtml).toContain('从宿主机实时发现（推荐）');
+    expect(discoveryHtml).toContain('data-testid="discovery-proc-row-pk-order"');
+    expect(discoveryHtml).toContain('未纳管');
+    expect(discoveryHtml).toContain('已纳管');
+    expect(discoveryHtml).toContain('data-testid="enroll-auto-arm-checkbox"');
+    expect(discoveryHtml).toContain('纳管后立即激活探针');
+    expect(discoveryHtml).toContain('data-testid="confirm-discovery-enroll-btn"');
+    expect(discoveryHtml).toContain('data-testid="mount-goto-discovery-link"');
+
     const dummyArchGroups: ArchProcessGroup[] = [
       {
         id: 1,
@@ -116,12 +215,12 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
             sort_order: 1,
           },
           {
-            id: 2,
+            id: 99,
             group_id: 1,
-            code: 'proc-order-srv',
-            name: '订单服务进程',
-            default_listen_port: 8081,
-            default_cmd_pattern: 'proc-order-srv',
+            code: 'proc-risk-srv',
+            name: '风控服务进程',
+            default_listen_port: 8099,
+            default_cmd_pattern: 'proc-risk-srv',
             description: '',
             sort_order: 2,
           },
@@ -129,25 +228,60 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
       },
     ];
 
+    const catalogHtml = renderToString(
+      <StaticRouter location="/agents?agent_id=agent-101">
+        <AgentProcessMountContent
+          agent={dummyAgent}
+          existingProcesses={dummyProcesses}
+          initialArchGroups={dummyArchGroups}
+          initialMode="catalog"
+          onSuccess={() => {}}
+        />
+      </StaticRouter>
+    );
+
+    expect(catalogHtml).toContain('data-testid="mount-mode-catalog"');
+    expect(catalogHtml).toContain('订单域进程组');
+    expect(catalogHtml).toContain('账户服务进程');
+    expect(catalogHtml).toContain('data-testid="mounted-badge-1"');
+    expect(catalogHtml).toContain('已挂载');
+    expect(catalogHtml).not.toContain('data-testid="mounted-badge-99"');
+    expect(catalogHtml).toContain('data-testid="save-mounts-btn"');
+    expect(catalogHtml).not.toContain('确认全量挂载并同步探针');
+  });
+
+  it('renders ProcessConfigFormContent with override inputs and context summary', () => {
     const html = renderToString(
-      <AgentProcessMountContent
-        agent={dummyAgent}
-        existingProcesses={dummyProcesses}
-        initialArchGroups={dummyArchGroups}
+      <ProcessConfigFormContent
+        process={{
+          ...dummyProcesses[1],
+          arch_process: {
+            id: 2,
+            group_id: 1,
+            code: 'PROC_ORDER',
+            name: '订单服务进程',
+            default_listen_port: 8080,
+            default_cmd_pattern: './bin/order_srv',
+            description: '',
+            sort_order: 1,
+          },
+          csg_endpoint: '192.168.56.18:31800',
+        }}
         onSuccess={() => {}}
+        onCancel={() => {}}
       />
     );
 
-    expect(html).toContain('data-testid="agent-process-mount-drawer"');
-    expect(html).toContain('data-testid="auto-scan-procs-btn"');
-    expect(html).toContain('⚡ 自动扫描宿主机进程并匹配架构树');
-    expect(html).toContain('data-testid="save-mounts-btn"');
-    expect(html).toContain('确认全量挂载并同步探针');
-    expect(html).toContain('订单域进程组');
-    expect(html).toContain('账户服务进程');
+    expect(html).toContain('data-testid="process-config-form"');
+    expect(html).toContain('data-testid="process-config-context"');
+    expect(html).toContain('订单服务进程');
+    expect(html).toContain('192.168.56.18:31800');
+    expect(html).toContain('data-testid="cfg-input-override-port"');
+    expect(html).toContain('data-testid="cfg-input-override-cmd"');
+    expect(html).toContain('data-testid="cfg-submit-btn"');
   });
 
-  it('renders AgentManagementPage with mounts_revision, fallback_agent, batch mount button and 7-state badges', () => {
+  it('renders AgentManagementPage with slim 5-column table, Chinese probe labels, fallback badge, and actions', () => {
     const html = renderToString(
       <StaticRouter location="/agents?scope=SHARED&agent_id=agent-101">
         <ModuleUserProvider
@@ -165,18 +299,25 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
 
     expect(html).toContain('Agent 契约版本');
     expect(html).toContain('跟随产品默认');
-    // Header actions & right pane details
     expect(html).toContain('Agent 与进程');
-    expect(html).toContain('团队公共 Agent');
-    expect(html).toContain('mounts-revision-badge');
+    expect(html).toContain('团队公共');
+    expect(html).toContain('我的私有');
+    expect(html).toContain('agent-scope-tab--active');
+    expect(html).toContain('data-testid="open-install-guide-btn"');
+    expect(html).toContain('data-testid="batch-mount-btn"');
+    expect(html).toContain('添加进程');
+    expect(html).not.toContain('mounts-revision-badge');
     expect(html).toContain('fallback-agent-badge');
     expect(html).toContain('agent-cap-ready-agent-101');
     expect(html).toContain('probe-badge-cap-denied');
-    expect(html).toContain('🔴 CAP_DENIED');
+    expect(html).toContain('权限不足');
     expect(html).toContain('自动对账待命失败: HTTP 状态码 503');
     expect(html).toContain('rearm-agent-probes-btn');
     expect(html).toContain('rearm-process-p4');
     expect(html).toContain('rearm-process-p5');
+    expect(html).toContain('data-testid="config-process-p1"');
+    expect(html).toContain('data-testid="delete-process-p1"');
+    expect(html).toContain('role="switch"');
   });
 
   it('renders RecordingStartDrawer with 7-state badges, zero-restart banner, and need-reconnect warning', () => {
@@ -268,9 +409,9 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
       </StaticRouter>
     );
 
-    expect(agentHtml).toContain('探针管理');
+    expect(agentHtml).toContain('data-testid="agent-more-actions-btn"');
     expect(agentHtml).toContain('data-testid="start-record-btn"');
-    expect(agentHtml).toContain('🎬 发起录制');
+    expect(agentHtml).toContain('发起录制');
 
     // 2. /record?auto_start=1&agent_id=agent-101 验证抽屉自动唤起、文案与单进程默认全选
     const singleProc: Process[] = [
@@ -372,15 +513,14 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
       </StaticRouter>
     );
 
-    // 验证当期望状态为 DISARMED 时：行内渲染 [激活探针] 按钮，且顶部渲染 [⚡ 一键激活全部探针]
+    // 验证当期望状态为 DISARMED 时：行内 Switch 为关闭态（arm-process-*），且更多菜单渲染一键激活全部探针
     expect(disarmedHtml).toContain('data-testid="arm-process-proc-disarmed-1"');
-    expect(disarmedHtml).toContain('激活探针');
     expect(disarmedHtml).not.toContain('data-testid="disarm-process-proc-disarmed-1"');
     expect(disarmedHtml).toContain('data-testid="arm-all-probes-btn"');
-    expect(disarmedHtml).toContain('⚡ 一键激活全部探针');
+    expect(disarmedHtml).toContain('一键激活全部探针');
   });
 
-  it('renders AgentScopeTabs with SHARED, PRIVATE, and INSTALL tabs', () => {
+  it('renders underline AgentScopeTabs without INSTALL tab and opens install guide drawer for legacy ?scope=INSTALL', () => {
     const html = renderToString(
       <StaticRouter location="/agents?scope=INSTALL">
         <ModuleUserProvider
@@ -396,16 +536,15 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
       </StaticRouter>
     );
 
-    // 验证 3 个 Tab 均正确渲染
+    // 验证仅渲染 2 个下划线数据 Tab，不再有 INSTALL Tab
     expect(html).toContain('data-testid="tab-scope-shared"');
-    expect(html).toContain('团队公共 Agent (SHARED)');
+    expect(html).toContain('团队公共');
     expect(html).toContain('data-testid="tab-scope-private"');
-    expect(html).toContain('我的私有 Agent (PRIVATE)');
-    expect(html).toContain('data-testid="tab-scope-install"');
-    expect(html).toContain('📥 Agent 下载与接入说明 (INSTALL)');
-    expect(html).toContain('code-scope-tab--active');
+    expect(html).toContain('我的私有');
+    expect(html).not.toContain('data-testid="tab-scope-install"');
+    expect(html).toContain('agent-scope-tab--active');
 
-    // 验证 INSTALL Tab 内容面板
+    // 验证旧链接 ?scope=INSTALL 自动打开接入指引抽屉内容
     expect(html).toContain('data-testid="agent-install-guide-pane"');
     expect(html).toContain('code-contract-agent 部署与快速接入');
     expect(html).toContain('data-testid="guide-runtime-notice"');
@@ -438,11 +577,11 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
     expect(html).toContain('data-testid="nonsudo-start-command-text"');
     expect(html).toContain('data-testid="guide-step-register"');
     expect(html).toContain('data-testid="cta-register-agent-btn"');
-    expect(html).toContain('🚀 已在主机启动完成？立即登记私有 Agent');
+    expect(html).toContain('🚀 已在主机启动完成？立即登记 Agent');
   });
 
-  it('renders empty guide card in PRIVATE scope when no agents are registered (Plan B联动)', () => {
-    const html = renderToString(
+  it('renders unified onboarding empty guide cards in both PRIVATE and SHARED scopes when no agents are registered', () => {
+    const privateHtml = renderToString(
       <StaticRouter location="/agents?scope=PRIVATE">
         <ModuleUserProvider
           value={{
@@ -457,13 +596,31 @@ describe('AgentProcessMountAndReadiness Test Suite', () => {
       </StaticRouter>
     );
 
-    // 验证私有 Agent 空状态引导卡片
-    expect(html).toContain('data-testid="private-agent-empty-guide"');
-    expect(html).toContain('暂无已登记的私有 Agent');
-    expect(html).toContain('data-testid="empty-guide-to-install-btn"');
-    expect(html).toContain('📥 查看下载与启动指引');
-    expect(html).toContain('data-testid="empty-guide-direct-register-btn"');
-    expect(html).toContain('+ 已有运行中的 Agent？直接登记');
+    expect(privateHtml).toContain('data-testid="private-agent-empty-guide"');
+    expect(privateHtml).toContain('尚未登记个人私有 Agent');
+    expect(privateHtml).toContain('data-testid="empty-guide-to-install-btn"');
+    expect(privateHtml).toContain('查看下载与启动指引');
+    expect(privateHtml).toContain('data-testid="empty-guide-direct-register-btn"');
+
+    const sharedHtml = renderToString(
+      <StaticRouter location="/agents?scope=SHARED">
+        <ModuleUserProvider
+          value={{
+            user: adminUser,
+            loadingUser: false,
+            isEmbedded: false,
+            reloadUser: async () => {},
+          }}
+        >
+          <AgentManagementPage />
+        </ModuleUserProvider>
+      </StaticRouter>
+    );
+
+    expect(sharedHtml).toContain('data-testid="shared-agent-empty-guide"');
+    expect(sharedHtml).toContain('尚未登记团队公共 Agent');
+    expect(sharedHtml).toContain('data-testid="empty-guide-to-install-btn"');
+    expect(sharedHtml).toContain('data-testid="empty-guide-direct-register-btn"');
   });
 
   it('renders dophi_mesh endpoint label and NEED_RECONNECT reason with retry button', () => {

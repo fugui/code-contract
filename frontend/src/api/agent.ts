@@ -117,13 +117,19 @@ export async function listReplayTargetProcesses(archProcessId: string): Promise<
 
 export async function createProcess(data: {
   agent_id: string;
+  arch_process_id?: number | string;
+  csg_endpoint?: string;
   group_name?: string;
-  name: string;
-  listen_port: number;
+  name?: string;
+  listen_port?: number;
+  override_listen_port?: number | null;
+  override_cmd_pattern?: string;
   advertise_ip?: string;
+  listen_ip?: string;
   cmd_pattern?: string;
   module_ids?: string[];
   extra_downstreams?: string[];
+  probe_desired_state?: 'ARMED' | 'DISARMED';
   description?: string;
 }) {
   return apiRequest<Process>('/processes', {
@@ -133,13 +139,18 @@ export async function createProcess(data: {
 }
 
 export async function updateProcess(id: string, data: {
-  name: string;
+  name?: string;
   group_name?: string;
-  listen_port: number;
+  csg_endpoint?: string;
+  listen_port?: number;
+  override_listen_port?: number | null;
+  override_cmd_pattern?: string;
   advertise_ip?: string;
+  listen_ip?: string;
   cmd_pattern?: string;
   module_ids?: string[];
   extra_downstreams?: string[];
+  probe_desired_state?: 'ARMED' | 'DISARMED';
   description?: string;
 }) {
   return apiRequest<Process>(`/processes/${id}`, {

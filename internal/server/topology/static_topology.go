@@ -143,22 +143,23 @@ type UpdateModuleServiceInput struct {
 
 // ProcessInput 进程部署与模块承载映射新增/修改入参
 type ProcessInput struct {
-	AgentID            uint64
-	CSGEndpoint        string
-	ArchProcessID      uint64
-	GroupName          string
-	Name               string
-	ListenPort         int
-	OverrideListenPort *int
-	OverrideCmdPattern string
-	AdvertiseIP        string
-	ListenIP           string
-	CmdPattern         string
-	ModuleIDs          []uint64
-	ExtraDownstreams   []string
-	ProbeDesiredState  string
-	Description        string
-	OperatorID         uint
+	AgentID               uint64
+	CSGEndpoint           string
+	ArchProcessID         uint64
+	GroupName             string
+	Name                  string
+	ListenPort            int
+	OverrideListenPort    *int
+	OverrideCmdPattern    string
+	OverrideCmdPatternSet bool
+	AdvertiseIP           string
+	ListenIP              string
+	CmdPattern            string
+	ModuleIDs             []uint64
+	ExtraDownstreams      []string
+	ProbeDesiredState     string
+	Description           string
+	OperatorID            uint
 }
 
 // StaticTopologyNode 静态架构拓扑节点 DTO
@@ -1052,6 +1053,10 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 	if desiredState == "" {
 		desiredState = models.ProbeDesiredStateArmed
 	}
+	probeStatus := models.ProbeStatusReady
+	if desiredState == models.ProbeDesiredStateDisarmed {
+		probeStatus = models.ProbeStatusDisarmed
+	}
 
 	proc := &models.Process{
 		AgentID:             in.AgentID,
@@ -1065,7 +1070,7 @@ func CreateProcess(db *gorm.DB, in ProcessInput) (*models.Process, error) {
 		ExtraDownstreams:    datatypes.JSON(extraJSON),
 		Description:         in.Description,
 		ProbeDesiredState:   desiredState,
-		ProbeStatus:         models.ProbeStatusReady,
+		ProbeStatus:         probeStatus,
 		CreatedBy:           in.OperatorID,
 		UpdatedBy:           in.OperatorID,
 	}
@@ -1188,7 +1193,9 @@ func UpdateProcess(db *gorm.DB, procID uint64, in ProcessInput) (*models.Process
 	}
 
 	after.EffectiveListenPort = effectiveListenPort
-	if in.OverrideCmdPattern != "" {
+	if in.OverrideCmdPatternSet {
+		after.OverrideCmdPattern = strings.TrimSpace(in.OverrideCmdPattern)
+	} else if in.OverrideCmdPattern != "" {
 		after.OverrideCmdPattern = in.OverrideCmdPattern
 	} else if in.CmdPattern != "" {
 		after.OverrideCmdPattern = in.CmdPattern

@@ -1,6 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Modal, Pagination, TableToolbar, useClientTable } from '@code/common';
+import {
+  Drawer,
+  Modal,
+  Pagination,
+  Switch,
+  TableToolbar,
+  useClientTable,
+  useConfirm,
+  useOutsideClick,
+} from '@code/common';
+import {
+  AlertTriangle,
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  MoreHorizontal,
+  Play,
+  Plus,
+  RefreshCw,
+} from 'lucide-react';
 import { useUrlPagination } from '../../hooks/useUrlPagination';
 import { useToast } from '../../utils/toast';
 import { useModuleUser } from '../../context/ModuleUserContext';
@@ -20,10 +40,13 @@ import { AgentScopeTabs, AgentScopeType } from './AgentScopeTabs';
 import { AgentInstallGuidePane } from './AgentInstallGuidePane';
 import { AgentLeaseStatusBadge } from './AgentLeaseStatusBadge';
 import { AgentProcessMountDrawer } from './AgentProcessMountDrawer';
+import { ProcessConfigModal } from './ProcessConfigModal';
 import { EventPoliciesModal } from './EventPoliciesModal';
+import './AgentManagementPage.css';
 
 export interface AgentManagementPageProps {
   initialAgent?: Agent | null;
+  initialAgents?: Agent[];
   initialProcesses?: Process[];
   initialEnvironments?: AgentEnvironment[];
   initialDriftEvents?: AgentEnvDriftEvent[];
@@ -31,28 +54,12 @@ export interface AgentManagementPageProps {
 
 const ENV_HEALTH_META: Record<
   AgentEnvHealthStatus,
-  { label: string; colorVar: string; bgVar: string }
+  { label: string; modClass: string }
 > = {
-  HEALTHY: {
-    label: '健康 HEALTHY',
-    colorVar: 'var(--color-success)',
-    bgVar: 'var(--color-success-bg)',
-  },
-  DRIFTED: {
-    label: '存在漂移 DRIFTED',
-    colorVar: 'var(--color-warning)',
-    bgVar: 'var(--color-warning-bg)',
-  },
-  DEGRADED: {
-    label: '状态退化 DEGRADED',
-    colorVar: 'var(--color-danger)',
-    bgVar: 'var(--color-danger-bg)',
-  },
-  OFFLINE: {
-    label: '离线 OFFLINE',
-    colorVar: 'var(--color-text-secondary)',
-    bgVar: 'var(--color-bg-secondary)',
-  },
+  HEALTHY: { label: '健康 HEALTHY', modClass: 'agent-env-pill__status--healthy' },
+  DRIFTED: { label: '存在漂移 DRIFTED', modClass: 'agent-env-pill__status--drifted' },
+  DEGRADED: { label: '状态退化 DEGRADED', modClass: 'agent-env-pill__status--degraded' },
+  OFFLINE: { label: '离线 OFFLINE', modClass: 'agent-env-pill__status--offline' },
 };
 
 const DRIFT_EVENT_META: Record<string, { label: string; badgeClass: string }> = {
@@ -62,8 +69,67 @@ const DRIFT_EVENT_META: Record<string, { label: string; badgeClass: string }> = 
   PROCESS_STALE: { label: '进程失联', badgeClass: 'code-badge code-badge--secondary' },
 };
 
+const PROBE_STATUS_META: Record<
+  string,
+  { label: string; pillClass: string; testId: string; defaultTitle: string }
+> = {
+  READY: {
+    label: '就绪',
+    pillClass: 'agent-probe-pill agent-probe-pill--ready',
+    testId: 'probe-badge-ready',
+    defaultTitle: '探针就绪且心跳健康',
+  },
+  NEED_RECONNECT: {
+    label: '需重启重连',
+    pillClass: 'agent-probe-pill agent-probe-pill--warning',
+    testId: 'probe-badge-need-reconnect',
+    defaultTitle: '检测到存量长连接，需重启业务进程生效',
+  },
+  WAITING_PROC: {
+    label: '等待进程',
+    pillClass: 'agent-probe-pill agent-probe-pill--info',
+    testId: 'probe-badge-waiting-proc',
+    defaultTitle: '等待宿主机目标进程启动',
+  },
+  MONITORING: {
+    label: '录制中',
+    pillClass: 'agent-probe-pill agent-probe-pill--purple',
+    testId: 'probe-badge-monitoring',
+    defaultTitle: '录制监控中',
+  },
+  DISARMED: {
+    label: '已停用',
+    pillClass: 'agent-probe-pill agent-probe-pill--muted',
+    testId: 'probe-badge-disarmed',
+    defaultTitle: '探针未启用',
+  },
+  OFFLINE: {
+    label: 'Agent 离线',
+    pillClass: 'agent-probe-pill agent-probe-pill--muted',
+    testId: 'probe-badge-offline',
+    defaultTitle: 'Agent 宿主机离线',
+  },
+  CAP_DENIED: {
+    label: '权限不足',
+    pillClass: 'agent-probe-pill agent-probe-pill--danger',
+    testId: 'probe-badge-cap-denied',
+    defaultTitle: '缺少 CAP_BPF / root 特权',
+  },
+  ERROR: {
+    label: '探针异常',
+    pillClass: 'agent-probe-pill agent-probe-pill--danger',
+    testId: 'probe-badge-error',
+    defaultTitle: '探针异常',
+  },
+};
+
+function getProbeStatusFilterLabel(status: string): string {
+  return PROBE_STATUS_META[status]?.label || status;
+}
+
 export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   initialAgent = null,
+  initialAgents,
   initialProcesses = [],
   initialEnvironments = [],
   initialDriftEvents = [],
@@ -73,11 +139,22 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   const { user } = useModuleUser();
   const { activeProduct, activeProductId } = useProductContext();
   const toast = useToast();
+  const confirmDialog = useConfirm();
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
 
   const rawScope = searchParams.get('scope');
+  const isLegacyInstallUrl = rawScope === 'INSTALL';
   const scopeParam: AgentScopeType =
-    rawScope === 'PRIVATE' ? 'PRIVATE' : rawScope === 'INSTALL' ? 'INSTALL' : 'SHARED';
+    rawScope === 'PRIVATE'
+      ? 'PRIVATE'
+      : rawScope === 'SHARED'
+      ? 'SHARED'
+      : isLegacyInstallUrl
+      ? isAdmin
+        ? 'SHARED'
+        : 'PRIVATE'
+      : 'SHARED';
+
   const urlAgentId = searchParams.get('agent_id') || '';
   const urlProcessId = searchParams.get('process_id') || '';
   const allOwnersParam = searchParams.get('all_owners') === 'true';
@@ -87,22 +164,116 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     defaultPageSize: 25,
   });
 
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [totalAgents, setTotalAgents] = useState(0);
+  const [agents, setAgents] = useState<Agent[]>(
+    () => initialAgents ?? (initialAgent ? [initialAgent] : [])
+  );
+  const [totalAgents, setTotalAgents] = useState<number>(
+    () => (initialAgents ? initialAgents.length : initialAgent ? 1 : 0)
+  );
+  const [sharedCount, setSharedCount] = useState<number | undefined>(() =>
+    initialAgents
+      ? initialAgents.filter((a) => a.scope === 'SHARED').length
+      : initialAgent?.scope === 'SHARED'
+      ? 1
+      : undefined
+  );
+  const [privateCount, setPrivateCount] = useState<number | undefined>(() =>
+    initialAgents
+      ? initialAgents.filter((a) => a.scope === 'PRIVATE').length
+      : initialAgent?.scope === 'PRIVATE'
+      ? 1
+      : undefined
+  );
+  const [agentSearch, setAgentSearch] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // 选中的 Agent 及其进程列表与多租户环境健康/漂移事件
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(initialAgent);
   const [processes, setProcesses] = useState<Process[]>(initialProcesses);
   const [agentEnvironments, setAgentEnvironments] = useState<AgentEnvironment[]>(initialEnvironments);
   const [driftEvents, setDriftEvents] = useState<AgentEnvDriftEvent[]>(initialDriftEvents);
+  const [driftExpanded, setDriftExpanded] = useState(false);
+
+  const [installGuideOpen, setInstallGuideOpen] = useState(isLegacyInstallUrl);
+  const [mountDrawerOpen, setMountDrawerOpen] = useState(false);
+  const [configProcess, setConfigProcess] = useState<Process | null>(null);
   const [policyModalAgent, setPolicyModalAgent] = useState<Agent | null>(null);
+  const [togglingProcId, setTogglingProcId] = useState<string | null>(null);
+
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  useOutsideClick(moreMenuRef, () => setMoreMenuOpen(false));
+
+  const [registerModalOpen, setRegisterModalOpen] = useState(false);
+  const [registerForm, setRegisterForm] = useState<{
+    name: string;
+    endpoint: string;
+    scope: AgentScopeType;
+    claim_code: string;
+    description: string;
+  }>({
+    name: '',
+    endpoint: 'http://127.0.0.1:9091',
+    scope: isAdmin && scopeParam === 'SHARED' ? 'SHARED' : 'PRIVATE',
+    claim_code: '',
+    description: '',
+  });
+
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [unlockAgentId, setUnlockAgentId] = useState<string>('');
+  const [unlockReason, setUnlockReason] = useState<string>('');
+
+  const canRegisterInCurrentScope = isAdmin || scopeParam === 'PRIVATE';
+
+  const openRegisterModal = useCallback(
+    (preferredScope?: AgentScopeType) => {
+      const targetScope: AgentScopeType = isAdmin
+        ? preferredScope ?? scopeParam
+        : 'PRIVATE';
+      setRegisterForm({
+        name: '',
+        endpoint: 'http://127.0.0.1:9091',
+        scope: targetScope,
+        claim_code: '',
+        description: '',
+      });
+      setRegisterModalOpen(true);
+    },
+    [isAdmin, scopeParam]
+  );
+
+  // 兼容旧链接 ?scope=INSTALL：打开抽屉并归位 URL
+  useEffect(() => {
+    if (isLegacyInstallUrl) {
+      setInstallGuideOpen(true);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set('scope', isAdmin ? 'SHARED' : 'PRIVATE');
+          return next;
+        },
+        { replace: true }
+      );
+    }
+  }, [isLegacyInstallUrl, isAdmin, setSearchParams]);
+
+  // ESC 关闭更多下拉菜单
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [moreMenuOpen]);
 
   const probeStatusOptions = useMemo(() => {
     const statuses = Array.from(
       new Set((processes ?? []).map((p) => p.probe_status || '').filter(Boolean))
     ).sort();
-    return [{ value: 'ALL', label: '全部探针状态' }, ...statuses.map((s) => ({ value: s, label: s }))];
+    return [
+      { value: 'ALL', label: '全部探针状态' },
+      ...statuses.map((s) => ({ value: s, label: getProbeStatusFilterLabel(s) })),
+    ];
   }, [processes]);
 
   const csgEndpointOptions = useMemo(() => {
@@ -115,7 +286,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   const procTable = useClientTable(processes ?? [], {
     defaultPageSize: 25,
     resetKey: selectedAgent?.id ?? '',
-    defaultFilters: { probeStatus: 'ALL', desiredState: 'ALL', csgEndpoint: 'ALL' },
+    defaultFilters: { probeStatus: 'ALL', csgEndpoint: 'ALL' },
     searchFields: (proc) => [
       proc.arch_process?.name,
       proc.name,
@@ -131,7 +302,6 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     ],
     filterPredicates: {
       probeStatus: (proc, val) => (proc.probe_status || '') === val,
-      desiredState: (proc, val) => (proc.probe_desired_state || 'ARMED') === val,
       csgEndpoint: (proc, val) => (proc.csg_endpoint || '') === val,
     },
   });
@@ -142,34 +312,10 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     if (!urlProcessId || filteredProcs.length === 0) return;
     const idx = filteredProcs.findIndex((p) => String(p.id) === String(urlProcessId));
     if (idx >= 0) {
-      const targetPage = Math.floor(idx / procPageSize) + 1;
-      setProcPage(targetPage);
+      setProcPage(Math.floor(idx / procPageSize) + 1);
     }
   }, [urlProcessId, filteredProcs, procPageSize, setProcPage]);
 
-  // 弹窗状态
-  const [registerModalOpen, setRegisterModalOpen] = useState(false);
-  const [registerForm, setRegisterForm] = useState<{
-    name: string;
-    endpoint: string;
-    scope: 'SHARED' | 'PRIVATE';
-    claim_code: string;
-    description: string;
-  }>({
-    name: '',
-    endpoint: 'http://127.0.0.1:9091',
-    scope: scopeParam === 'SHARED' ? 'SHARED' : 'PRIVATE',
-    claim_code: '',
-    description: '',
-  });
-
-  const [mountDrawerOpen, setMountDrawerOpen] = useState(false);
-
-  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
-  const [unlockAgentId, setUnlockAgentId] = useState<string>('');
-  const [unlockReason, setUnlockReason] = useState<string>('');
-
-  // 判断当前用户对当前选中的 Agent 是否具备写权限 (RBAC)
   const canWriteSelectedAgent = useMemo(() => {
     if (isAdmin) return true;
     if (!selectedAgent) return false;
@@ -178,7 +324,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     return String(selectedAgent.owner_id) === String(user?.id);
   }, [isAdmin, selectedAgent, user]);
 
-  // 解析 URL ?agent_id=<id>&open_mount=1 (Anti-IDOR 守卫：写权限自动滑出挂载抽屉，只读权限提示并清理参数)
+  // 解析 URL ?agent_id=<id>&open_mount=1（Anti-IDOR 守卫）
   const openMountParam = searchParams.get('open_mount');
   useEffect(() => {
     if (!selectedAgent || openMountParam !== '1') return;
@@ -186,33 +332,47 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
       setMountDrawerOpen(true);
     } else {
       toast.warning('您无权编辑该 Agent 的进程挂载');
-      setSearchParams((prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete('open_mount');
-        return next;
-      }, { replace: true });
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('open_mount');
+          return next;
+        },
+        { replace: true }
+      );
     }
   }, [selectedAgent, canWriteSelectedAgent, openMountParam, setSearchParams, toast]);
 
-  const loadAgents = useCallback(async () => {
-    if (scopeParam === 'INSTALL') {
-      setLoading(false);
-      setAgents([]);
-      setTotalAgents(0);
-      setSelectedAgent(null);
-      return;
+  const loadScopeCounts = useCallback(async () => {
+    try {
+      const [sharedRes, privateRes] = await Promise.all([
+        agentApi.listAgents({ scope: 'SHARED', page: 1, page_size: 1 }),
+        agentApi.listAgents({ scope: 'PRIVATE', page: 1, page_size: 1 }),
+      ]);
+      setSharedCount(sharedRes.total ?? 0);
+      setPrivateCount(privateRes.total ?? 0);
+    } catch {
+      // 计数查询失败不阻塞主列表
     }
+  }, []);
+
+  const loadAgents = useCallback(async () => {
     setLoading(true);
     try {
       const res = await agentApi.listAgents({
-        scope: scopeParam as 'SHARED' | 'PRIVATE',
+        scope: scopeParam,
         all_owners: isAllOwners,
+        search: agentSearch.trim() || undefined,
         page,
         page_size: pageSize,
       });
       const items = res.items ?? [];
       setAgents(items);
       setTotalAgents(res.total ?? 0);
+      if (!agentSearch.trim() && !isAllOwners) {
+        if (scopeParam === 'SHARED') setSharedCount(res.total ?? 0);
+        else setPrivateCount(res.total ?? 0);
+      }
       if (items.length > 0) {
         setSelectedAgent((prev) => {
           if (urlAgentId) {
@@ -224,26 +384,47 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
           }
           return items[0];
         });
+      } else {
+        setSelectedAgent(null);
+        setProcesses([]);
+        setAgentEnvironments([]);
+        setDriftEvents([]);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '加载 Agent 列表失败');
     } finally {
       setLoading(false);
     }
-  }, [scopeParam, isAllOwners, page, pageSize, urlAgentId, toast]);
+  }, [scopeParam, isAllOwners, agentSearch, page, pageSize, urlAgentId, toast]);
 
   useEffect(() => {
     void loadAgents();
-  }, [loadAgents, activeProductId]);
+    void loadScopeCounts();
+  }, [loadAgents, loadScopeCounts, activeProductId]);
 
-  // 当选中的 Agent 变更时，加载该 Agent 详情、进程及多租户环境健康/漂移事件
+  const refreshSelectedAgent = useCallback(
+    async (agentId: string) => {
+      const res = await agentApi.getAgent(agentId);
+      setSelectedAgent(res.agent);
+      setProcesses(res.processes ?? []);
+      setAgents((prev) => prev.map((a) => (a.id === res.agent.id ? { ...a, ...res.agent } : a)));
+    },
+    []
+  );
+
   const [binding, setBinding] = useState(false);
   const bindVersion = async (version?: number) => {
     if (!selectedAgent || !canWriteSelectedAgent || selectedAgent.lease_type || binding) return;
     setBinding(true);
     try {
-      const updated = await agentApi.updateAgent(selectedAgent.id, { bound_version_id: version ?? null });
-      setSelectedAgent((current) => current?.id === selectedAgent.id ? { ...current, bound_version_id: updated.bound_version_id } : current);
+      const updated = await agentApi.updateAgent(selectedAgent.id, {
+        bound_version_id: version ?? null,
+      });
+      setSelectedAgent((current) =>
+        current?.id === selectedAgent.id
+          ? { ...current, bound_version_id: updated.bound_version_id }
+          : current
+      );
       toast.success('已更新该 Agent 全部租户后续任务的契约版本');
       await loadAgents();
     } catch (error) {
@@ -275,7 +456,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
           setAgentEnvironments(envRes.environments ?? []);
           setDriftEvents(envRes.recent_drift_events ?? []);
         } catch {
-          // 环境下拉/健康接口加载失败不阻塞主表格展示
+          // 环境健康接口失败不阻塞主表格展示
         }
       }
     })();
@@ -295,14 +476,17 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
       next.delete('open_mount');
       return next;
     });
+    setAgentSearch('');
     setSelectedAgent(null);
-    setRegisterForm((prev) => ({
-      ...prev,
-      scope: newScope === 'SHARED' ? 'SHARED' : 'PRIVATE',
-    }));
+    setProcesses([]);
+    setAgentEnvironments([]);
+    setDriftEvents([]);
+    setDriftExpanded(false);
+    setMoreMenuOpen(false);
   };
 
   const handleHandshake = async (agentId: string) => {
+    setMoreMenuOpen(false);
     try {
       const res = await agentApi.handshakeAgent(agentId);
       const version = res.handshake.agent_version || res.agent.agent_version || '未知';
@@ -315,26 +499,53 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
   };
 
   const handleRegister = async () => {
-    if (!registerForm.name || !registerForm.endpoint) {
+    if (!registerForm.name.trim() || !registerForm.endpoint.trim()) {
       toast.error('请填写完整名称与端点地址');
       return;
     }
     try {
-      await agentApi.registerAgent(registerForm);
+      const created = await agentApi.registerAgent({
+        ...registerForm,
+        name: registerForm.name.trim(),
+        endpoint: registerForm.endpoint.trim(),
+      });
       toast.success('Agent 登记成功并已完成握手校验');
       setRegisterModalOpen(false);
-      void loadAgents();
+      if (registerForm.scope !== scopeParam) {
+        setSearchParams((prev) => {
+          const next = new URLSearchParams(prev);
+          next.set('scope', registerForm.scope);
+          next.set('page', '1');
+          next.set('agent_id', String(created.id));
+          return next;
+        });
+      } else {
+        setSelectedAgent(created);
+        void loadAgents();
+      }
+      void loadScopeCounts();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '登记 Agent 失败');
     }
   };
 
-  const handleDeleteAgent = async (id: string) => {
+  const handleDeleteAgent = async (agent: Agent) => {
+    setMoreMenuOpen(false);
+    const ok = await confirmDialog({
+      title: `注销 Agent「${agent.name}」`,
+      content: `确定要注销该 Agent（${agent.endpoint}）吗？其下挂载的进程记录将被一并移除，该操作不可恢复。`,
+      confirmText: '确认注销',
+      cancelText: '取消',
+      type: 'danger',
+    });
+    if (!ok) return;
     try {
-      await agentApi.deleteAgent(id);
+      await agentApi.deleteAgent(agent.id);
       toast.success('Agent 已注销');
       setSelectedAgent(null);
+      setProcesses([]);
       void loadAgents();
+      void loadScopeCounts();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '注销 Agent 失败');
     }
@@ -346,7 +557,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
       return;
     }
     try {
-      await agentApi.forceUnlockAgentLease(unlockAgentId, unlockReason);
+      await agentApi.forceUnlockAgentLease(unlockAgentId, unlockReason.trim());
       toast.success('排他租约已强制释放并下发自洁');
       setUnlockModalOpen(false);
       void loadAgents();
@@ -355,46 +566,53 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
     }
   };
 
-  const handleDeleteProcess = async (procId: string) => {
+  const handleDeleteProcess = async (proc: Process) => {
+    const label = proc.arch_process?.name || proc.name;
+    const ok = await confirmDialog({
+      title: `移除进程「${label}」`,
+      content: '移除后该进程将不再参与本 Agent 的探针待命与录制重放，可在「添加进程」中随时重新挂载。',
+      confirmText: '确认移除',
+      cancelText: '取消',
+      type: 'danger',
+    });
+    if (!ok) return;
     try {
-      await agentApi.deleteProcess(procId);
-      toast.success('进程映射已删除');
+      await agentApi.deleteProcess(proc.id);
+      toast.success('进程挂载已移除');
       if (selectedAgent) {
-        const res = await agentApi.getAgent(selectedAgent.id);
-        setProcesses(res.processes ?? []);
+        await refreshSelectedAgent(selectedAgent.id);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '删除进程失败');
+      toast.error(err instanceof Error ? err.message : '移除进程失败');
     }
   };
 
   const handleDisarmAllProbes = async () => {
     if (!selectedAgent) return;
+    setMoreMenuOpen(false);
     try {
       const res = await agentApi.disarmAllProbes(selectedAgent.id);
-      toast.success(`已下发卸载指令，成功卸载 ${res.disarmed_count} 个进程探针`);
-      const refreshed = await agentApi.getAgent(selectedAgent.id);
-      setProcesses(refreshed.processes ?? []);
-      setSelectedAgent(refreshed.agent);
+      toast.success(`已停用 ${res.disarmed_count} 个进程探针`);
+      await refreshSelectedAgent(selectedAgent.id);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '一键卸载探针失败');
+      toast.error(err instanceof Error ? err.message : '一键停用探针失败');
     }
   };
 
   const handleArmAllProbes = async () => {
     if (!selectedAgent) return;
+    setMoreMenuOpen(false);
     try {
       const res = await agentApi.armAllProbes(selectedAgent.id);
       toast.success(res.message || '已一键激活全部探针');
-      const refreshed = await agentApi.getAgent(selectedAgent.id);
-      setProcesses(refreshed.processes ?? []);
-      setSelectedAgent(refreshed.agent);
+      await refreshSelectedAgent(selectedAgent.id);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '一键激活探针失败');
     }
   };
 
   const handleRearmAgent = async (agentId: string) => {
+    setMoreMenuOpen(false);
     try {
       const res = await agentApi.rearmAgentProbes(agentId);
       if (res.has_error) {
@@ -402,268 +620,236 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
       } else {
         toast.success(res.message || '探针预挂载对账成功');
       }
-      if (res.processes) {
-        setProcesses(res.processes);
-      }
-      if (res.agent) {
-        setSelectedAgent(res.agent);
-      }
+      if (res.processes) setProcesses(res.processes);
+      if (res.agent) setSelectedAgent(res.agent);
       await loadAgents();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '探针重试对账失败');
     }
   };
 
-  const handleDisarmProcess = async (procId: string) => {
+  const handleToggleProcessProbe = async (proc: Process, nextArmed: boolean) => {
+    if (!selectedAgent || togglingProcId === proc.id) return;
+    setTogglingProcId(proc.id);
     try {
-      await agentApi.disarmProcessProbe(procId);
-      toast.success('进程探针已卸载');
-      if (selectedAgent) {
-        const refreshed = await agentApi.getAgent(selectedAgent.id);
-        setProcesses(refreshed.processes ?? []);
-        setSelectedAgent(refreshed.agent);
-      }
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (errMsg.includes('409') || errMsg.includes('录制') || errMsg.includes('force')) {
+      if (nextArmed) {
+        await agentApi.armProcessProbe(proc.id);
+        toast.success(`已启用「${proc.arch_process?.name || proc.name}」探针`);
+      } else {
         try {
-          await agentApi.disarmProcessProbe(procId, true);
-          toast.success('已强制卸载进程探针');
-          if (selectedAgent) {
-            const refreshed = await agentApi.getAgent(selectedAgent.id);
-            setProcesses(refreshed.processes ?? []);
-            setSelectedAgent(refreshed.agent);
+          await agentApi.disarmProcessProbe(proc.id);
+          toast.success(`已停用「${proc.arch_process?.name || proc.name}」探针`);
+        } catch (err: unknown) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (errMsg.includes('409') || errMsg.includes('录制') || errMsg.includes('force')) {
+            const forceOk = await confirmDialog({
+              title: '该进程正在任务中',
+              content: '该进程当前关联正在进行的录制或重放任务，强行停用可能导致数据缺失。确认强制停用探针吗？',
+              confirmText: '强制停用',
+              cancelText: '取消',
+              type: 'warning',
+            });
+            if (!forceOk) return;
+            await agentApi.disarmProcessProbe(proc.id, true);
+            toast.success('已强制停用进程探针');
+          } else {
+            throw err;
           }
-        } catch (forceErr) {
-          toast.error(forceErr instanceof Error ? forceErr.message : '强制卸载探针失败');
         }
-        return;
       }
-      toast.error(errMsg || '卸载探针失败');
+      await refreshSelectedAgent(selectedAgent.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : nextArmed ? '启用探针失败' : '停用探针失败');
+    } finally {
+      setTogglingProcId(null);
     }
   };
 
-  const handleArmProcess = async (procId: string) => {
-    try {
-      await agentApi.armProcessProbe(procId);
-      toast.success('进程探针已激活待命');
-      if (selectedAgent) {
-        const refreshed = await agentApi.getAgent(selectedAgent.id);
-        setProcesses(refreshed.processes ?? []);
-        setSelectedAgent(refreshed.agent);
-      }
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : '激活探针失败');
-    }
+  const renderProbeStatusCell = (proc: Process) => {
+    const status = proc.probe_status || (proc.probe_desired_state === 'DISARMED' ? 'DISARMED' : 'ERROR');
+    const meta = PROBE_STATUS_META[status] ?? {
+      label: status || '未知状态',
+      pillClass: 'agent-probe-pill agent-probe-pill--danger',
+      testId: 'probe-badge-error',
+      defaultTitle: status || '探针异常',
+    };
+    const diag = proc.diag_message || proc.probe_status_reason;
+    const canRetry =
+      canWriteSelectedAgent &&
+      selectedAgent &&
+      (status === 'ERROR' ||
+        status === 'CAP_DENIED' ||
+        status === 'NEED_RECONNECT' ||
+        status === 'WAITING_PROC');
+
+    return (
+      <div className="agent-probe-status">
+        <span
+          className={meta.pillClass}
+          title={diag || meta.defaultTitle}
+          data-testid={meta.testId}
+        >
+          {meta.label}
+        </span>
+        {diag && (
+          <span className="agent-probe-status__diag" title={diag}>
+            {diag}
+          </span>
+        )}
+        {canRetry && (
+          <button
+            type="button"
+            className="agent-probe-status__retry"
+            data-testid={`rearm-process-${proc.id}`}
+            onClick={() => void handleRearmAgent(selectedAgent.id)}
+            title={diag || '重试预挂载待命对账并自愈'}
+          >
+            重试对账
+          </button>
+        )}
+      </div>
+    );
   };
 
-  const renderProbeStatusBadge = (status?: string, reason?: string) => {
-    switch (status) {
-      case 'READY':
-        return (
-          <span
-            className="code-badge"
-            style={{
-              background: 'rgba(34, 197, 94, 0.15)',
-              color: 'var(--color-success)',
-              border: '1px solid var(--color-success)',
-            }}
-            title={reason || '探针就绪且心跳健康 (READY)'}
-            data-testid="probe-badge-ready"
-          >
-            🟢 READY
-          </span>
-        );
-      case 'NEED_RECONNECT':
-        return (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }}>
-            <span
-              className="code-badge"
-              style={{
-                background: 'rgba(234, 179, 8, 0.15)',
-                color: 'var(--color-warning)',
-                border: '1px solid var(--color-warning)',
-              }}
-              title={reason || '需重连以截获长连接 (NEED_RECONNECT)'}
-              data-testid="probe-badge-need-reconnect"
-            >
-              🟡 NEED_RECONNECT
-            </span>
-            {reason && (
-              <span className="code-text-xs code-color-muted" style={{ maxWidth: 260 }}>
-                {reason}
-              </span>
-            )}
-          </div>
-        );
-      case 'WAITING_PROC':
-        return (
-          <span
-            className="code-badge"
-            style={{
-              background: 'rgba(59, 130, 246, 0.15)',
-              color: 'var(--color-primary)',
-              border: '1px solid var(--color-primary)',
-            }}
-            title={reason || '等待宿主机目标进程启动 (WAITING_PROC)'}
-            data-testid="probe-badge-waiting-proc"
-          >
-            🔵 WAITING_PROC
-          </span>
-        );
-      case 'MONITORING':
-        return (
-          <span
-            className="code-badge"
-            style={{
-              background: 'rgba(168, 85, 247, 0.15)',
-              color: '#a855f7',
-              border: '1px solid #a855f7',
-            }}
-            title="录制监控中 (MONITORING)"
-            data-testid="probe-badge-monitoring"
-          >
-            🟣 MONITORING
-          </span>
-        );
-      case 'DISARMED':
-        return (
-          <span
-            className="code-badge"
-            style={{
-              background: 'var(--color-bg-muted)',
-              color: 'var(--color-text-muted)',
-              border: '1px solid var(--color-border-primary)',
-            }}
-            title="探针未激活 (DISARMED)"
-            data-testid="probe-badge-disarmed"
-          >
-            ⚪ DISARMED
-          </span>
-        );
-      case 'OFFLINE':
-        return (
-          <span
-            className="code-badge"
-            style={{
-              background: 'var(--color-bg-muted)',
-              color: 'var(--color-text-muted)',
-              border: '1px solid var(--color-border-secondary)',
-            }}
-            title="Agent 宿主机离线 (OFFLINE)"
-            data-testid="probe-badge-offline"
-          >
-            ⚫ OFFLINE
-          </span>
-        );
-      case 'CAP_DENIED':
-        return (
-          <span
-            className="code-badge"
-            style={{
-              background: 'rgba(239, 68, 68, 0.15)',
-              color: 'var(--color-danger)',
-              border: '1px solid var(--color-danger)',
-            }}
-            title={reason || '权限不足：缺少 CAP_BPF / root 特权 (CAP_DENIED)'}
-            data-testid="probe-badge-cap-denied"
-          >
-            🔴 CAP_DENIED
-          </span>
-        );
-      case 'ERROR':
-      default:
-        return (
-          <span
-            className="code-badge"
-            style={{
-              background: 'rgba(239, 68, 68, 0.15)',
-              color: 'var(--color-danger)',
-              border: '1px solid var(--color-danger)',
-            }}
-            title={reason || (status ? `${status} 异常` : '探针异常 (ERROR)')}
-            data-testid="probe-badge-error"
-          >
-            🔴 {status || 'ERROR'}
-          </span>
-        );
-    }
-  };
+  const allProcessesDisarmed =
+    processes.length > 0 && processes.every((p) => p.probe_desired_state === 'DISARMED');
+  const showEmptyOnboarding = !loading && agents.length === 0 && !agentSearch.trim() && !selectedAgent;
+  const canDeleteSelectedAgent = Boolean(
+    selectedAgent &&
+      (isAdmin ||
+        (selectedAgent.scope === 'PRIVATE' &&
+          (!selectedAgent.owner_id || String(selectedAgent.owner_id) === String(user?.id))))
+  );
+  const latestDrift = driftEvents[0] ?? null;
 
   return (
     <div className="code-workbench-page code-agent-workbench" data-testid="agent-management-page">
+      {/* 顶栏 */}
       <div className="code-workbench-header">
         <div className="code-workbench-title-group">
           <h2 className="code-workbench-title">Agent 与进程</h2>
-          <span className="code-workbench-subtitle">管理用于现网发现、调用录制和重放的节点与运行进程。</span>
+          <span className="code-workbench-subtitle">
+            管理宿主机节点、纳管运行进程与探针状态，一站式准备录制与重放环境。
+          </span>
         </div>
 
         <div className="code-header-actions">
-          {(isAdmin || scopeParam === 'PRIVATE' || scopeParam === 'INSTALL') && (
+          <button
+            type="button"
+            className="code-btn code-btn--secondary"
+            data-testid="open-install-guide-btn"
+            onClick={() => setInstallGuideOpen(true)}
+          >
+            <BookOpen size={14} />
+            <span>接入指引</span>
+          </button>
+          {canRegisterInCurrentScope && (
             <button
               type="button"
               className="code-btn code-btn--primary"
               data-testid="register-agent-btn"
-              onClick={() => {
-                setRegisterForm({
-                  name: '',
-                  endpoint: 'http://127.0.0.1:9091',
-                  scope: scopeParam === 'SHARED' ? 'SHARED' : 'PRIVATE',
-                  claim_code: '',
-                  description: '',
-                });
-                setRegisterModalOpen(true);
-              }}
+              onClick={() => openRegisterModal(scopeParam)}
             >
-              {`+ 登记 ${scopeParam === 'SHARED' ? '公共 Agent' : '我的私有 Agent'}`}
+              <Plus size={14} />
+              <span>登记 Agent</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* 作用域切换 */}
-      <AgentScopeTabs currentScope={scopeParam} onChangeScope={handleScopeChange} />
+      {/* 下划线纯数据作用域 Tab */}
+      <AgentScopeTabs
+        currentScope={scopeParam}
+        onChangeScope={handleScopeChange}
+        sharedCount={sharedCount}
+        privateCount={privateCount}
+      />
 
-      {scopeParam === 'INSTALL' ? (
-        <div className="code-mt-md">
-          <AgentInstallGuidePane
-            onOpenRegisterModal={() => {
-              setRegisterForm({
-                name: '',
-                endpoint: 'http://127.0.0.1:9091',
-                scope: 'PRIVATE',
-                claim_code: '',
-                description: '',
-              });
-              setRegisterModalOpen(true);
-            }}
-          />
+      {showEmptyOnboarding ? (
+        <div
+          className="agent-onboarding-empty"
+          data-testid={
+            scopeParam === 'PRIVATE' ? 'private-agent-empty-guide' : 'shared-agent-empty-guide'
+          }
+        >
+          <div className="agent-onboarding-empty__header">
+            <h3 className="agent-onboarding-empty__title">
+              {scopeParam === 'PRIVATE'
+                ? '尚未登记个人私有 Agent'
+                : '尚未登记团队公共 Agent'}
+            </h3>
+            <p className="agent-onboarding-empty__desc">
+              {scopeParam === 'PRIVATE'
+                ? '私有 Agent 运行在您的开发机或测试虚机上，支持独占的 eBPF 调用录制与单机调试。只需两步即可接入。'
+                : '团队公共 Agent 供全员共享查看环境实况、契约服务与发起协同录制重放。只需两步即可接入。'}
+            </p>
+          </div>
+
+          <div className="agent-onboarding-empty__steps">
+            <div className="agent-onboarding-step">
+              <span className="agent-onboarding-step__num">1</span>
+              <h4 className="agent-onboarding-step__title">在目标主机下载并启动 Agent</h4>
+              <p className="agent-onboarding-step__desc">
+                获取单二进制可执行文件，执行环境体检并常驻启动（零外部依赖，推荐 sudo）。
+              </p>
+              <div className="agent-onboarding-step__action">
+                <button
+                  type="button"
+                  className="code-btn code-btn--secondary code-btn--sm"
+                  data-testid="empty-guide-to-install-btn"
+                  onClick={() => setInstallGuideOpen(true)}
+                >
+                  查看下载与启动指引
+                </button>
+              </div>
+            </div>
+
+            <div className="agent-onboarding-step">
+              <span className="agent-onboarding-step__num">2</span>
+              <h4 className="agent-onboarding-step__title">填写端点地址完成纳管</h4>
+              <p className="agent-onboarding-step__desc">
+                {canRegisterInCurrentScope
+                  ? 'Agent 启动后，在此登记节点名称与 HTTP 管控端点，平台将自动探活并校验内核能力。'
+                  : '登记团队公共 Agent 需要模块管理员权限；您也可以切换到「我的私有」登记个人调试节点。'}
+              </p>
+              <div className="agent-onboarding-step__action">
+                {canRegisterInCurrentScope ? (
+                  <button
+                    type="button"
+                    className="code-btn code-btn--primary code-btn--sm"
+                    data-testid="empty-guide-direct-register-btn"
+                    onClick={() => openRegisterModal(scopeParam)}
+                  >
+                    + 登记 Agent
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="code-btn code-btn--primary code-btn--sm"
+                    onClick={() => handleScopeChange('PRIVATE')}
+                  >
+                    切换到「我的私有」登记
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       ) : (
-        /* Agent 列表与进程映射双栏 */
-        <div className="code-agent-layout">
-          {/* 左栏：Agent 列表 */}
-          <div className="code-agent-list-pane">
-            <div className="code-pane-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="code-pane-title">
+        <div className="agent-split-layout">
+          {/* 左栏：精简 Agent 列表 */}
+          <div className="agent-list-pane">
+            <div className="agent-list-pane__header">
+              <span className="agent-list-pane__title">
                 {scopeParam === 'SHARED'
-                  ? '团队公共 Agent'
+                  ? '团队公共'
                   : isAllOwners
-                  ? '全量私有 Agent (管理员视角)'
-                  : '我的私有 Agent'} ({totalAgents})
+                  ? '全量私有（管理员）'
+                  : '我的私有'}{' '}
+                ({totalAgents})
               </span>
               {isAdmin && scopeParam === 'PRIVATE' && (
-                <label
-                  className="code-checkbox-label"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.35rem',
-                    fontSize: '0.8rem',
-                    cursor: 'pointer',
-                    userSelect: 'none',
-                  }}
-                >
+                <label className="agent-all-owners-toggle">
                   <input
                     type="checkbox"
                     data-testid="toggle-all-owners-checkbox"
@@ -671,525 +857,551 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                     onChange={(e) => {
                       setSearchParams((prev) => {
                         const next = new URLSearchParams(prev);
-                        if (e.target.checked) {
-                          next.set('all_owners', 'true');
-                        } else {
-                          next.delete('all_owners');
-                        }
+                        if (e.target.checked) next.set('all_owners', 'true');
+                        else next.delete('all_owners');
                         next.set('page', '1');
                         return next;
                       });
                     }}
                   />
-                  <span>全量同事视角</span>
+                  <span>全量同事</span>
                 </label>
               )}
             </div>
 
+            <input
+              type="text"
+              className="code-input agent-list-search"
+              placeholder="搜索 Agent 名称或地址..."
+              value={agentSearch}
+              onChange={(e) => {
+                setAgentSearch(e.target.value);
+                setPage(1);
+              }}
+              data-testid="agent-list-search"
+            />
+
             {loading ? (
               <div className="code-page-state">正在加载 Agent 列表...</div>
             ) : agents.length === 0 ? (
-              scopeParam === 'PRIVATE' ? (
-                <div className="code-agent-empty-guide-card code-p-lg" data-testid="private-agent-empty-guide">
-                  <div className="code-agent-empty-guide-icon">🖥️</div>
-                  <h4 className="code-agent-empty-guide-title">暂无已登记的私有 Agent</h4>
-                  <p className="code-agent-empty-guide-desc">
-                    私有 Agent 运行在您的个人主机或本地开发机上，支持独占的单机 eBPF 调用录制、免重启套接字待命与排他联调。
-                  </p>
-                  <div className="code-agent-empty-guide-actions code-mt-md">
+              <div className="code-page-state">未找到匹配的 Agent</div>
+            ) : (
+              <div className="agent-cards-stack">
+                {agents.map((ag) => {
+                  const isSelected = selectedAgent?.id === ag.id;
+                  const isOnline = ag.status === 'ONLINE';
+                  return (
                     <button
                       type="button"
-                      className="code-btn code-btn--primary code-btn--sm"
-                      data-testid="empty-guide-to-install-btn"
-                      onClick={() => handleScopeChange('INSTALL')}
-                    >
-                      📥 查看下载与启动指引
-                    </button>
-                    <button
-                      type="button"
-                      className="code-btn code-btn--secondary code-btn--sm"
-                      data-testid="empty-guide-direct-register-btn"
+                      key={ag.id}
+                      className={`agent-slim-card ${isSelected ? 'agent-slim-card--selected' : ''}`}
+                      data-testid={`agent-card-${ag.id}`}
                       onClick={() => {
-                        setRegisterForm({
-                          name: '',
-                          endpoint: 'http://127.0.0.1:9091',
-                          scope: 'PRIVATE',
-                          claim_code: '',
-                          description: '',
+                        setSelectedAgent(ag);
+                        setMoreMenuOpen(false);
+                        setDriftExpanded(false);
+                        setSearchParams((prev) => {
+                          const next = new URLSearchParams(prev);
+                          next.set('agent_id', ag.id);
+                          next.delete('open_mount');
+                          return next;
                         });
-                        setRegisterModalOpen(true);
                       }}
                     >
-                      + 已有运行中的 Agent？直接登记
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="code-page-state">当前作用域下暂无已登记的 Agent</div>
-              )
-            ) : (
-            <div className="code-agent-cards-grid">
-              {(agents ?? []).map((ag) => {
-                const isSelected = selectedAgent?.id === ag.id;
-                const canDeleteAgent = isAdmin || (ag.scope === 'PRIVATE' && (!ag.owner_id || String(ag.owner_id) === String(user?.id)));
-                return (
-                  <div
-                    key={ag.id}
-                    className={`code-agent-card ${isSelected ? 'code-agent-card--selected' : ''}`}
-                    data-testid={`agent-card-${ag.id}`}
-                    onClick={() => {
-                      setSelectedAgent(ag);
-                      setSearchParams((prev) => {
-                        const next = new URLSearchParams(prev);
-                        next.set('agent_id', ag.id);
-                        next.delete('open_mount');
-                        return next;
-                      });
-                    }}
-                  >
-                    <div className="code-agent-card__header">
-                      <div>
-                        <div className="code-agent-card__title">{ag.name}</div>
-                        <div className="code-agent-card__endpoint code-font-mono">{ag.endpoint}</div>
+                      <div className="agent-slim-card__top">
+                        <span className="agent-slim-card__name">{ag.name}</span>
+                        <span
+                          className={`agent-slim-card__status ${
+                            isOnline
+                              ? 'agent-slim-card__status--online'
+                              : 'agent-slim-card__status--offline'
+                          }`}
+                        >
+                          <span className="agent-slim-card__dot" />
+                          <span>{isOnline ? '在线' : '离线'}</span>
+                        </span>
                       </div>
-                      <span className={`code-status-dot ${ag.status === 'ONLINE' ? 'code-status-dot--online' : 'code-status-dot--offline'}`}>
-                        {ag.status}
-                      </span>
-                    </div>
 
-                    <div className="code-agent-card__meta">
-                      <div className="code-meta-item">
-                        <span className="code-meta-label">排他租约:</span>
-                        <AgentLeaseStatusBadge
-                          agent={ag}
-                          isAdmin={isAdmin}
-                          onForceUnlock={(id) => {
-                            setUnlockAgentId(id);
-                            setUnlockReason('');
-                            setUnlockModalOpen(true);
-                          }}
-                        />
-                      </div>
-                      <div className="code-meta-item">
-                        <span className="code-meta-label">纳管进程:</span>
-                        <span className="code-meta-val">{ag.processes_count ?? 0} 个</span>
-                      </div>
-                      <div className="code-meta-item">
-                        <span className="code-meta-label">归属作用域:</span>
-                        <span className="code-badge code-badge--secondary">{ag.scope}</span>
-                      </div>
-                      <div className="code-meta-item">
-                        <span className="code-meta-label">eBPF 特权:</span>
-                        {ag.has_ebpf_cap ? (
-                          <span
-                            className="code-badge"
-                            style={{
-                              background: 'rgba(34, 197, 94, 0.15)',
-                              color: 'var(--color-success)',
-                              border: '1px solid var(--color-success)',
-                              fontSize: '0.75rem',
-                              padding: '1px 6px',
-                            }}
-                            title={ag.cap_detail || '具备完整 root/eBPF 权限'}
-                            data-testid={`agent-cap-ready-${ag.id}`}
-                          >
-                            🟢 具备
-                          </span>
-                        ) : (
-                          <span
-                            className="code-badge"
-                            style={{
-                              background: 'rgba(239, 68, 68, 0.15)',
-                              color: 'var(--color-danger)',
-                              border: '1px solid var(--color-danger)',
-                              fontSize: '0.75rem',
-                              padding: '1px 6px',
-                            }}
-                            title={ag.cap_detail || '缺少 CAP_BPF / root 特权，无法挂载探针'}
-                            data-testid={`agent-cap-missing-${ag.id}`}
-                          >
-                            🔴 缺失
+                      <div className="agent-slim-card__endpoint code-font-mono">{ag.endpoint}</div>
+
+                      <div className="agent-slim-card__meta">
+                        <span>
+                          {ag.lease_type ? (
+                            <span className="agent-slim-card__lease">
+                              {ag.lease_type === 'RECORDING' ? '录制中' : '重放中'}
+                            </span>
+                          ) : (
+                            '空闲'
+                          )}
+                          {' · '}
+                          {ag.processes_count ?? 0} 个进程
+                        </span>
+                        {isAllOwners && ag.scope === 'PRIVATE' && (
+                          <span className="agent-slim-card__owner">
+                            {ag.owner?.name ||
+                              ag.owner?.username ||
+                              ag.owner_name ||
+                              (ag.owner_id ? `用户 #${ag.owner_id}` : '')}
                           </span>
                         )}
                       </div>
-                      {ag.scope === 'PRIVATE' && (
-                        <div className="code-meta-item">
-                          <span className="code-meta-label">所有者:</span>
-                          <span className="code-meta-val">
-                            {ag.owner?.name || ag.owner?.username || ag.owner_name || (ag.owner_id ? `用户 #${ag.owner_id}` : '未登记')}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="code-agent-card__actions" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        className="code-btn code-btn--secondary code-btn--xs"
-                        onClick={() => void handleHandshake(ag.id)}
-                      >
-                        探活
-                      </button>
-                      {ag.scope === 'SHARED' && <button
-                        type="button"
-                        className="code-btn code-btn--secondary code-btn--xs"
-                        data-testid={`agent-event-policy-btn-${ag.id}`}
-                        onClick={() => setPolicyModalAgent(ag)}
-                      >
-                        事件注入策略
-                      </button>}
-                      {canDeleteAgent && (
-                        <button
-                          type="button"
-                          className="code-btn code-btn--danger code-btn--xs"
-                          data-testid={`delete-agent-${ag.id}`}
-                          onClick={() => void handleDeleteAgent(ag.id)}
-                        >
-                          注销
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="code-page-pagination">
-            <Pagination
-              totalItems={totalAgents}
-              page={page}
-              pageSize={pageSize}
-              onPageChange={setPage}
-              onPageSizeChange={setPageSize}
-            />
-          </div>
-        </div>
-
-        {/* 右栏：所选 Agent 的进程映射 */}
-        <div className="code-agent-detail-pane">
-          {selectedAgent ? (
-            <div>
-              <div className="code-pane-header">
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem' }}>
-                    <h3 className="code-pane-title">
-                      业务进程映射 - [{selectedAgent.name}]
-                    </h3>
-                    <span
-                      className="code-badge code-badge--secondary"
-                      style={{ fontSize: '0.75rem', fontWeight: 600 }}
-                      data-testid="mounts-revision-badge"
-                    >
-                      v{selectedAgent.mounts_revision ?? 0}
-                    </span>
-                    <span
-                      className="code-badge"
-                      style={{
-                        fontSize: '0.75rem',
-                        background: selectedAgent.has_ebpf_cap ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                        color: selectedAgent.has_ebpf_cap ? 'var(--color-success)' : 'var(--color-danger)',
-                        border: selectedAgent.has_ebpf_cap ? '1px solid var(--color-success)' : '1px solid var(--color-danger)',
-                      }}
-                      title={selectedAgent.cap_detail || (selectedAgent.has_ebpf_cap ? '具备完整 root/eBPF 权限' : '缺少特权')}
-                      data-testid={`agent-cap-${selectedAgent.has_ebpf_cap ? 'ready' : 'missing'}-${selectedAgent.id}`}
-                    >
-                      {selectedAgent.has_ebpf_cap ? '🟢 eBPF 特权就绪' : '🔴 缺少 eBPF 特权'}
-                    </span>
-                    {selectedAgent.transport_drivers && selectedAgent.transport_drivers.length > 0 && selectedAgent.transport_drivers.map((td) => (
-                      <span
-                        key={td.name}
-                        className="code-badge"
-                        style={{
-                          fontSize: '0.75rem',
-                          background: td.is_available ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                          color: td.is_available ? 'var(--color-success)' : 'var(--color-danger)',
-                          border: td.is_available ? '1px solid var(--color-success)' : '1px solid var(--color-danger)',
-                        }}
-                        title={td.is_available ? `${td.name} 可用: ${td.transports.join(', ')}` : (td.unavailable_reason || '不可用')}
-                        data-testid={`driver-cap-${td.name}`}
-                      >
-                        {td.name === 'builtin-tcp'
-                          ? (td.is_available ? 'TCP ✓' : 'TCP ✗')
-                          : td.name === 'builtin-drt-uprobe'
-                          ? (td.is_available ? 'dophi_mesh (uprobe) ✓' : 'dophi_mesh ✗')
-                          : `${td.name} ${td.is_available ? '✓' : '✗'}`}
-                      </span>
-                    ))}
-                    {selectedAgent.fallback_agent_id && (
-                      <span
-                        className="code-badge"
-                        style={{
-                          fontSize: '0.75rem',
-                          background: 'rgba(59, 130, 246, 0.12)',
-                          color: 'var(--color-primary)',
-                        }}
-                        data-testid="fallback-agent-badge"
-                      >
-                        回退端点: Agent #{selectedAgent.fallback_agent_id}
-                      </span>
-                    )}
-                  </div>
-                  <span className="code-color-muted code-text-sm">
-                    端点 {selectedAgent.endpoint} · {selectedAgent.lease_type ? '占用中 ' + selectedAgent.lease_type : '空闲'} · {processes.length} 个进程
-                  </span>
-                  <ContractVersionSelect key={selectedAgent.id} label="Agent 契约版本" placeholder="跟随产品默认" activeOnly
-                    value={selectedAgent.bound_version_id} onChange={bindVersion}
-                    disabled={binding || !canWriteSelectedAgent || Boolean(selectedAgent.lease_type)} />
-                  <small>所有租户共用此版本，录制或重放占用期间不可修改。</small>
-                </div>
-                <div className="cc-inline-tools">
-                  <button
-                    type="button"
-                    className="code-btn code-btn--primary code-btn--xs"
-                    data-testid="start-record-btn"
-                    disabled={selectedAgent.status !== 'ONLINE' || Boolean(selectedAgent.lease_type) || processes.length === 0}
-                    title={
-                      selectedAgent.status !== 'ONLINE'
-                        ? 'Agent 处于离线状态，无法发起录制'
-                        : selectedAgent.lease_type
-                        ? `Agent 已被占用 (${selectedAgent.lease_type})`
-                        : processes.length === 0
-                        ? '未挂载任何业务进程，请先挂载进程'
-                        : '前往调用录制工作台快速发起录制'
-                    }
-                    onClick={() => {
-                      if (selectedAgent.status === 'ONLINE' && !selectedAgent.lease_type && processes.length > 0) {
-                        navigate(`/record?auto_start=1&agent_id=${selectedAgent.id}`);
-                      }
-                    }}
-                  >
-                    🎬 发起录制
-                  </button>
-                  {canWriteSelectedAgent && (
-                    <>
-                      <button
-                        type="button"
-                        className="code-btn code-btn--secondary code-btn--xs"
-                        data-testid="open-discovery-workbench-link"
-                        onClick={() =>
-                          navigate(`/discovery?agent_id=${selectedAgent.id}`)
-                        }
-                        title="在全新一级「现网发现」工作台中查看进程主轴视图与快照 Diff"
-                      >
-                        现网发现
-                      </button>
-                      <button
-                        type="button"
-                        className="code-btn code-btn--primary code-btn--xs"
-                        data-testid="batch-mount-btn"
-                        onClick={() => setMountDrawerOpen(true)}
-                      >
-                        挂载进程
-                      </button>
-                      <details className="cc-more">
-                        <summary>探针管理</summary>
-                        <div className="cc-inline-tools">
-                      {processes.length > 0 && processes.every((p) => p.probe_desired_state === 'DISARMED') ? (
-                        <button
-                          type="button"
-                          className="code-btn code-btn--primary code-btn--xs"
-                          data-testid="arm-all-probes-btn"
-                          onClick={() => void handleArmAllProbes()}
-                          title="一键激活此 Agent 上的所有进程探针"
-                        >
-                          ⚡ 一键激活全部探针
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="code-btn code-btn--secondary code-btn--xs"
-                          data-testid="disarm-all-probes-btn"
-                          onClick={() => void handleDisarmAllProbes()}
-                          title="一键卸载此 Agent 上的所有已激活探针"
-                        >
-                          一键卸载全部探针
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="code-btn code-btn--secondary code-btn--xs"
-                        data-testid="rearm-agent-probes-btn"
-                        disabled={selectedAgent.status !== 'ONLINE' || Boolean(selectedAgent.lease_type) || processes.length === 0}
-                        onClick={() => void handleRearmAgent(selectedAgent.id)}
-                        title="立即向 Agent 下发待命预挂载对账，清除退避并自愈探针状态"
-                      >
-                        🔄 探针立即对账
-                      </button>
-                        </div>
-                      </details>
-                    </>
-                  )}
-                </div>
+                    </button>
+                  );
+                })}
               </div>
+            )}
 
-              {agentEnvironments.length > 0 && (
-                <div
-                  data-testid="agent-env-health-bar"
-                  className="code-mt-sm"
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
-                    gap: '8px',
-                  }}
-                >
-                  {agentEnvironments.map((env) => {
-                    const statusKey: AgentEnvHealthStatus = env.health_status ?? 'HEALTHY';
-                    const meta = ENV_HEALTH_META[statusKey] ?? ENV_HEALTH_META.HEALTHY;
-                    const envKey = env.csg_endpoint || 'default';
-                    const isActiveFilter = Boolean(
-                      env.csg_endpoint && procTable.filters.csgEndpoint === env.csg_endpoint
-                    );
-                    const discoverUrl = `/discovery?agent_id=${selectedAgent.id}${
-                      env.csg_endpoint ? `&csg_addr=${encodeURIComponent(env.csg_endpoint)}` : ''
-                    }&refresh=1`;
-                    return (
-                      <div
-                        key={envKey}
-                        data-testid={`env-health-badge-${envKey}`}
-                        onClick={() => {
-                          if (!env.csg_endpoint) return;
-                          procTable.setFilter('csgEndpoint', isActiveFilter ? 'ALL' : env.csg_endpoint);
+            {totalAgents > pageSize && (
+              <div className="code-page-pagination">
+                <Pagination
+                  totalItems={totalAgents}
+                  page={page}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={setPageSize}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* 右栏：Agent 详情与 5 列进程表 */}
+          <div className="agent-detail-pane">
+            {selectedAgent ? (
+              <>
+                {/* 精简双行详情头 */}
+                <div className="agent-detail-header">
+                  <div className="agent-detail-header__top">
+                    <div className="agent-detail-header__title-wrap">
+                      <h3 className="agent-detail-header__title">{selectedAgent.name}</h3>
+                      <span
+                        className={`agent-slim-card__status ${
+                          selectedAgent.status === 'ONLINE'
+                            ? 'agent-slim-card__status--online'
+                            : 'agent-slim-card__status--offline'
+                        }`}
+                      >
+                        <span className="agent-slim-card__dot" />
+                        <span>{selectedAgent.status === 'ONLINE' ? '在线' : '离线'}</span>
+                      </span>
+                      <AgentLeaseStatusBadge
+                        agent={selectedAgent}
+                        isAdmin={isAdmin}
+                        onForceUnlock={(id) => {
+                          setUnlockAgentId(id);
+                          setUnlockReason('');
+                          setUnlockModalOpen(true);
                         }}
-                        style={{
-                          padding: '8px 10px',
-                          borderRadius: '6px',
-                          border: isActiveFilter
-                            ? '1px solid var(--color-primary)'
-                            : '1px solid var(--color-border)',
-                          backgroundColor: 'var(--color-bg-secondary)',
-                          cursor: env.csg_endpoint ? 'pointer' : 'default',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '6px',
+                      />
+                    </div>
+
+                    <div className="agent-detail-header__actions">
+                      {canWriteSelectedAgent && (
+                        <button
+                          type="button"
+                          className="code-btn code-btn--primary code-btn--sm"
+                          data-testid="batch-mount-btn"
+                          onClick={() => setMountDrawerOpen(true)}
+                        >
+                          <Plus size={14} />
+                          <span>添加进程</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="code-btn code-btn--secondary code-btn--sm"
+                        data-testid="start-record-btn"
+                        disabled={
+                          selectedAgent.status !== 'ONLINE' ||
+                          Boolean(selectedAgent.lease_type) ||
+                          processes.length === 0
+                        }
+                        title={
+                          selectedAgent.status !== 'ONLINE'
+                            ? 'Agent 处于离线状态，无法发起录制'
+                            : selectedAgent.lease_type
+                            ? `Agent 已被占用 (${selectedAgent.lease_type})`
+                            : processes.length === 0
+                            ? '尚未添加任何业务进程'
+                            : '前往调用录制工作台发起录制'
+                        }
+                        onClick={() => {
+                          if (
+                            selectedAgent.status === 'ONLINE' &&
+                            !selectedAgent.lease_type &&
+                            processes.length > 0
+                          ) {
+                            navigate(`/record?auto_start=1&agent_id=${selectedAgent.id}`);
+                          }
                         }}
                       >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                          <code className="code-font-mono" style={{ fontSize: '12px', fontWeight: 600 }}>
-                            {env.csg_endpoint || '传统未归属端点'}
-                          </code>
-                          <span
-                            className="code-badge"
-                            style={{
-                              fontSize: '11px',
-                              color: meta.colorVar,
-                              backgroundColor: meta.bgVar,
-                              border: `1px solid ${meta.colorVar}`,
+                        <Play size={13} />
+                        <span>发起录制</span>
+                      </button>
+
+                      <div className="agent-more-wrap" ref={moreMenuRef}>
+                        <button
+                          type="button"
+                          className="code-btn code-btn--secondary code-btn--sm"
+                          data-testid="agent-more-actions-btn"
+                          aria-haspopup="menu"
+                          aria-expanded={moreMenuOpen}
+                          onClick={() => setMoreMenuOpen((v) => !v)}
+                        >
+                          <MoreHorizontal size={14} />
+                          <span>更多</span>
+                        </button>
+
+                        <div
+                          role="menu"
+                          className={`agent-more-menu ${moreMenuOpen ? 'agent-more-menu--open' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="agent-more-menu__item"
+                            onClick={() => void handleHandshake(selectedAgent.id)}
+                          >
+                            <span>探活检查</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="agent-more-menu__item"
+                            data-testid="open-discovery-workbench-link"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              navigate(`/discovery?agent_id=${selectedAgent.id}`);
                             }}
                           >
+                            <span>前往现网发现工作台</span>
+                            <Compass size={13} />
+                          </button>
+
+                          {canWriteSelectedAgent && (
+                            <>
+                              <div className="agent-more-menu__divider" />
+                              {allProcessesDisarmed ? (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="agent-more-menu__item"
+                                  data-testid="arm-all-probes-btn"
+                                  onClick={() => void handleArmAllProbes()}
+                                >
+                                  <span>一键激活全部探针</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="agent-more-menu__item"
+                                  data-testid="disarm-all-probes-btn"
+                                  disabled={processes.length === 0}
+                                  onClick={() => void handleDisarmAllProbes()}
+                                >
+                                  <span>一键停用全部探针</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="agent-more-menu__item"
+                                data-testid="rearm-agent-probes-btn"
+                                disabled={
+                                  selectedAgent.status !== 'ONLINE' ||
+                                  Boolean(selectedAgent.lease_type) ||
+                                  processes.length === 0
+                                }
+                                onClick={() => void handleRearmAgent(selectedAgent.id)}
+                              >
+                                <span>探针立即对账</span>
+                                <RefreshCw size={13} />
+                              </button>
+                            </>
+                          )}
+
+                          {selectedAgent.scope === 'SHARED' && (
+                            <>
+                              <div className="agent-more-menu__divider" />
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="agent-more-menu__item"
+                                data-testid={`agent-event-policy-btn-${selectedAgent.id}`}
+                                onClick={() => {
+                                  setMoreMenuOpen(false);
+                                  setPolicyModalAgent(selectedAgent);
+                                }}
+                              >
+                                <span>事件注入策略</span>
+                              </button>
+                            </>
+                          )}
+
+                          {canDeleteSelectedAgent && (
+                            <>
+                              <div className="agent-more-menu__divider" />
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="agent-more-menu__item agent-more-menu__item--danger"
+                                data-testid={`delete-agent-${selectedAgent.id}`}
+                                onClick={() => void handleDeleteAgent(selectedAgent)}
+                              >
+                                <span>注销 Agent</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="agent-detail-header__meta">
+                    <div className="agent-detail-header__caps">
+                      <code className="code-font-mono">{selectedAgent.endpoint}</code>
+                      <span>·</span>
+                      <span
+                        className={`agent-cap-pill ${
+                          selectedAgent.has_ebpf_cap ? 'agent-cap-pill--ok' : 'agent-cap-pill--err'
+                        }`}
+                        title={
+                          selectedAgent.cap_detail ||
+                          (selectedAgent.has_ebpf_cap ? '具备完整 root/eBPF 权限' : '缺少特权')
+                        }
+                        data-testid={`agent-cap-${selectedAgent.has_ebpf_cap ? 'ready' : 'missing'}-${selectedAgent.id}`}
+                      >
+                        {selectedAgent.has_ebpf_cap ? 'eBPF ✓' : 'eBPF 缺失'}
+                      </span>
+                      {selectedAgent.transport_drivers &&
+                        selectedAgent.transport_drivers.map((td) => (
+                          <span
+                            key={td.name}
+                            className={`agent-cap-pill ${
+                              td.is_available ? 'agent-cap-pill--ok' : 'agent-cap-pill--err'
+                            }`}
+                            title={
+                              td.is_available
+                                ? `${td.name} 可用: ${td.transports.join(', ')}`
+                                : td.unavailable_reason || '不可用'
+                            }
+                            data-testid={`driver-cap-${td.name}`}
+                          >
+                            {td.name === 'builtin-tcp'
+                              ? td.is_available
+                                ? 'TCP ✓'
+                                : 'TCP ✗'
+                              : td.name === 'builtin-drt-uprobe'
+                              ? td.is_available
+                                ? 'dophi_mesh ✓'
+                                : 'dophi_mesh ✗'
+                              : `${td.name} ${td.is_available ? '✓' : '✗'}`}
+                          </span>
+                        ))}
+                      {selectedAgent.fallback_agent_id && (
+                        <span
+                          className="agent-cap-pill agent-cap-pill--info"
+                          data-testid="fallback-agent-badge"
+                        >
+                          回退节点 #{selectedAgent.fallback_agent_id}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className="agent-version-inline"
+                      title="所有租户共用此契约版本，录制或重放占用期间不可修改。"
+                    >
+                      <ContractVersionSelect
+                        key={selectedAgent.id}
+                        label="Agent 契约版本"
+                        placeholder="跟随产品默认"
+                        activeOnly
+                        value={selectedAgent.bound_version_id}
+                        onChange={bindVersion}
+                        disabled={
+                          binding || !canWriteSelectedAgent || Boolean(selectedAgent.lease_type)
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 紧凑环境健康筛选胶囊条 */}
+                {agentEnvironments.length > 0 && (
+                  <div className="agent-env-pills" data-testid="agent-env-health-bar">
+                    <button
+                      type="button"
+                      className={`agent-env-pill ${
+                        procTable.filters.csgEndpoint === 'ALL' ? 'agent-env-pill--active' : ''
+                      }`}
+                      onClick={() => procTable.setFilter('csgEndpoint', 'ALL')}
+                    >
+                      <span>全部环境</span>
+                      <span className="code-color-muted">{processes.length}</span>
+                    </button>
+
+                    {agentEnvironments.map((env) => {
+                      const statusKey: AgentEnvHealthStatus = env.health_status ?? 'HEALTHY';
+                      const meta = ENV_HEALTH_META[statusKey] ?? ENV_HEALTH_META.HEALTHY;
+                      const envKey = env.csg_endpoint || 'default';
+                      const isActive = Boolean(
+                        env.csg_endpoint && procTable.filters.csgEndpoint === env.csg_endpoint
+                      );
+                      const discoverUrl = `/discovery?agent_id=${selectedAgent.id}${
+                        env.csg_endpoint ? `&csg_addr=${encodeURIComponent(env.csg_endpoint)}` : ''
+                      }&refresh=1`;
+
+                      return (
+                        <div
+                          key={envKey}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`env-health-badge-${envKey}`}
+                          className={`agent-env-pill ${isActive ? 'agent-env-pill--active' : ''}`}
+                          onClick={() => {
+                            if (!env.csg_endpoint) return;
+                            procTable.setFilter(
+                              'csgEndpoint',
+                              isActive ? 'ALL' : env.csg_endpoint
+                            );
+                          }}
+                          onKeyDown={(e) => {
+                            if ((e.key === 'Enter' || e.key === ' ') && env.csg_endpoint) {
+                              e.preventDefault();
+                              procTable.setFilter(
+                                'csgEndpoint',
+                                isActive ? 'ALL' : env.csg_endpoint
+                              );
+                            }
+                          }}
+                        >
+                          <code className="code-font-mono">
+                            {env.csg_endpoint || '默认环境'}
+                          </code>
+                          <span className={`agent-env-pill__status ${meta.modClass}`}>
                             {meta.label}
                           </span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: 'var(--color-text-secondary)', gap: '6px', flexWrap: 'wrap' }}>
-                          <span>
-                            {env.user_id_label ? `userId=${env.user_id_label} · ` : ''}
-                            就绪 {env.ready_process_count ?? 0}/{env.mounted_count}
-                            {(env.drift_count ?? 0) > 0 ? ` · 漂移 ${env.drift_count}` : ''}
-                            {(env.stale_process_count ?? 0) > 0 ? ` · 异常 ${env.stale_process_count}` : ''}
+                          <span className="code-color-muted">
+                            {env.ready_process_count ?? 0}/{env.mounted_count}
                           </span>
                           <button
                             type="button"
-                            className="code-btn code-btn--secondary code-btn--xs"
+                            className="agent-env-pill__refresh"
                             data-testid={`btn-rediscover-env-${envKey}`}
+                            title="前往现网发现重新扫描该环境"
                             onClick={(e) => {
                               e.stopPropagation();
                               navigate(discoverUrl);
                             }}
                           >
-                            🔄 一键重新发现
+                            刷新
                           </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {driftEvents.length > 0 && (
-                <div
-                  data-testid="agent-drift-events-panel"
-                  className="code-mt-sm"
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: '6px',
-                    border: '1px solid var(--color-warning-border, var(--color-border))',
-                    backgroundColor: 'var(--color-bg-secondary)',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                    <span style={{ fontSize: '12px', fontWeight: 600 }}>
-                      📡 近期注册漂移与环境健康事件流 ({driftEvents.length})
-                    </span>
-                    <button
-                      type="button"
-                      className="code-btn-text code-text-xs"
-                      onClick={() => navigate(`/discovery?agent_id=${selectedAgent.id}&refresh=1`)}
-                    >
-                      前往现网发现工作台刷新 →
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {driftEvents.slice(0, 6).map((ev) => {
-                      const evMeta = DRIFT_EVENT_META[ev.event_type] ?? {
-                        label: ev.event_type,
-                        badgeClass: 'code-badge code-badge--neutral',
-                      };
-                      const rediscoverUrl = `/discovery?agent_id=${selectedAgent.id}${
-                        ev.csg_endpoint ? `&csg_addr=${encodeURIComponent(ev.csg_endpoint)}` : ''
-                      }&refresh=1`;
-                      return (
-                        <div
-                          key={ev.event_id}
-                          data-testid={`drift-event-item-${ev.event_id}`}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: '8px',
-                            padding: '6px 8px',
-                            borderRadius: '4px',
-                            backgroundColor: 'var(--color-bg-primary)',
-                            border: '1px solid var(--color-border)',
-                            fontSize: '12px',
-                            flexWrap: 'wrap',
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
-                            <span className={evMeta.badgeClass}>{evMeta.label}</span>
-                            {ev.csg_endpoint && (
-                              <code className="code-font-mono" style={{ fontSize: '11px' }}>
-                                {ev.csg_endpoint}
-                              </code>
-                            )}
-                            {ev.registered_dial_addr && ev.resolved_dial_addr && (
-                              <span className="code-font-mono" style={{ fontSize: '11px', color: 'var(--color-warning)' }}>
-                                {ev.registered_dial_addr} ➔ {ev.resolved_dial_addr}
-                                {ev.resolve_source ? ` (${ev.resolve_source})` : ''}
-                              </span>
-                            )}
-                            <span style={{ color: 'var(--color-text-secondary)' }}>{ev.message}</span>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span className="code-font-mono code-text-xs code-color-muted">
-                              {ev.occurred_at}
-                            </span>
-                            <button
-                              type="button"
-                              className="code-btn code-btn--secondary code-btn--xs"
-                              data-testid={`btn-rediscover-event-${ev.event_id}`}
-                              onClick={() => navigate(rediscoverUrl)}
-                            >
-                              🔄 重新发现
-                            </button>
-                          </div>
                         </div>
                       );
                     })}
                   </div>
-                </div>
-              )}
+                )}
 
-              <div className="code-mt-sm">
+                {/* 默认折叠的漂移告警横幅 */}
+                {driftEvents.length > 0 && (
+                  <div className="agent-drift-banner" data-testid="agent-drift-events-panel">
+                    <div className="agent-drift-banner__summary">
+                      <div className="agent-drift-banner__summary-main">
+                        <AlertTriangle size={14} style={{ color: 'var(--color-warning)' }} />
+                        <span>
+                          近期检测到 <strong>{driftEvents.length}</strong> 条地址漂移与环境健康事件
+                        </span>
+                        {latestDrift?.registered_dial_addr && latestDrift?.resolved_dial_addr && (
+                          <span className="agent-drift-item__addr code-font-mono">
+                            {latestDrift.registered_dial_addr} ➔ {latestDrift.resolved_dial_addr}
+                          </span>
+                        )}
+                      </div>
+                      <div className="agent-drift-banner__summary-actions">
+                        <button
+                          type="button"
+                          className="code-btn-text code-text-xs"
+                          data-testid="toggle-drift-events-btn"
+                          onClick={() => setDriftExpanded((v) => !v)}
+                        >
+                          {driftExpanded ? (
+                            <>
+                              <ChevronDown size={13} /> 收起详情
+                            </>
+                          ) : (
+                            <>
+                              <ChevronRight size={13} /> 展开详情
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="code-btn-text code-text-xs"
+                          onClick={() =>
+                            navigate(`/discovery?agent_id=${selectedAgent.id}&refresh=1`)
+                          }
+                        >
+                          重新发现 →
+                        </button>
+                      </div>
+                    </div>
+
+                    {driftExpanded && (
+                      <div className="agent-drift-banner__list">
+                        {driftEvents.slice(0, 6).map((ev) => {
+                          const evMeta = DRIFT_EVENT_META[ev.event_type] ?? {
+                            label: ev.event_type,
+                            badgeClass: 'code-badge code-badge--secondary',
+                          };
+                          const rediscoverUrl = `/discovery?agent_id=${selectedAgent.id}${
+                            ev.csg_endpoint
+                              ? `&csg_addr=${encodeURIComponent(ev.csg_endpoint)}`
+                              : ''
+                          }&refresh=1`;
+                          return (
+                            <div
+                              key={ev.event_id}
+                              className="agent-drift-item"
+                              data-testid={`drift-event-item-${ev.event_id}`}
+                            >
+                              <div className="agent-drift-item__main">
+                                <span className={evMeta.badgeClass}>{evMeta.label}</span>
+                                {ev.csg_endpoint && (
+                                  <code className="code-font-mono">{ev.csg_endpoint}</code>
+                                )}
+                                {ev.registered_dial_addr && ev.resolved_dial_addr && (
+                                  <span className="agent-drift-item__addr code-font-mono">
+                                    {ev.registered_dial_addr} ➔ {ev.resolved_dial_addr}
+                                    {ev.resolve_source ? ` (${ev.resolve_source})` : ''}
+                                  </span>
+                                )}
+                                <span className="code-color-muted">{ev.message}</span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <span className="code-font-mono code-text-xs code-color-muted">
+                                  {ev.occurred_at}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="code-btn code-btn--secondary code-btn--xs"
+                                  data-testid={`btn-rediscover-event-${ev.event_id}`}
+                                  onClick={() => navigate(rediscoverUrl)}
+                                >
+                                  重新发现
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 筛选工具栏 */}
                 <TableToolbar
                   compact
                   search={procTable.search}
@@ -1217,246 +1429,228 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
                       options: probeStatusOptions,
                       testId: 'agent-processes-probe-filter',
                     },
-                    {
-                      key: 'desiredState',
-                      ariaLabel: '按期望状态过滤',
-                      value: procTable.filters.desiredState,
-                      onChange: (val) => procTable.setFilter('desiredState', val),
-                      options: [
-                        { value: 'ALL', label: '全部期望状态' },
-                        { value: 'ARMED', label: 'ARMED' },
-                        { value: 'DISARMED', label: 'DISARMED' },
-                      ],
-                      testId: 'agent-processes-desired-filter',
-                    },
                   ]}
                   totalCount={procTable.totalItems}
                   filteredCount={procTable.filteredTotal}
                   hasActiveFilter={procTable.hasActiveFilter}
                   onReset={procTable.resetFilters}
                 />
-              </div>
 
-              <div className="code-table-wrapper code-mt-sm">
-                <table className="code-table" data-testid="agent-processes-table">
-                  <thead>
-                    <tr>
-                      <th>架构物理进程</th>
-                      <th>所属环境 (CSG)</th>
-                      <th>生效端点 (Effective IP:Port)</th>
-                      <th>端口策略</th>
-                      <th>命令行特征</th>
-                      <th>探针就绪状态</th>
-                      <th>期望状态</th>
-                      <th>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {procTable.pageItems.map((proc) => {
-                      const isHighlighted = urlProcessId === proc.id;
-                      const effPort = proc.effective_listen_port ?? proc.listen_port;
-                      const hasOverride =
-                        proc.override_listen_port !== undefined && proc.override_listen_port !== null;
+                {/* 精简 5 列进程表 */}
+                <div className="code-table-wrapper agent-proc-table">
+                  <table className="code-table" data-testid="agent-processes-table">
+                    <thead>
+                      <tr>
+                        <th>进程名称</th>
+                        <th>监听端点 / 特征</th>
+                        <th>探针状态</th>
+                        <th style={{ width: 92 }}>探针启用</th>
+                        <th style={{ width: 120 }}>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {procTable.pageItems.map((proc) => {
+                        const isHighlighted = urlProcessId === proc.id;
+                        const effPort = proc.effective_listen_port ?? proc.listen_port;
+                        const hasOverride =
+                          proc.override_listen_port !== undefined &&
+                          proc.override_listen_port !== null;
+                        const cmdPattern =
+                          proc.override_cmd_pattern ||
+                          proc.cmd_pattern ||
+                          proc.arch_process?.default_cmd_pattern ||
+                          '';
+                        const isMesh = isMeshTransportProcess(proc);
+                        const isArmed = proc.probe_desired_state !== 'DISARMED';
 
-                      return (
-                        <tr
-                          key={proc.id}
-                          className={isHighlighted ? 'code-table-row--highlighted' : ''}
-                          data-testid={`process-row-${proc.id}`}
-                          style={
-                            isHighlighted
-                              ? { backgroundColor: 'var(--color-bg-hover)', outline: '1px solid var(--color-primary)' }
-                              : undefined
-                          }
-                        >
-                          <td>
-                            <div style={{ display: 'flex', flexDirection: 'column' }}>
-                              <strong className="code-color-primary" data-testid={`proc-name-${proc.id}`}>
-                                {proc.arch_process?.name || proc.name}
-                              </strong>
-                              <span className="code-font-mono code-text-xs code-color-muted">
-                                {proc.arch_process?.code || proc.group_name || '默认进程组'}
-                              </span>
-                            </div>
-                          </td>
-                          <td>
-                            {proc.csg_endpoint ? (
-                              <span
-                                className="code-badge code-badge--info code-font-mono"
-                                data-testid={`proc-csg-env-${proc.id}`}
-                              >
-                                {proc.csg_endpoint}
-                              </span>
-                            ) : (
-                              <span className="code-color-muted code-text-xs">未区分环境</span>
-                            )}
-                          </td>
-                          <td className="code-font-mono" style={{ fontWeight: 600 }}>
-                            {effPort === 0 ? (
-                              isMeshTransportProcess(proc) ? (
-                                proc.observed_role === 'CLIENT_ONLY' ? (
-                                  'dophi_mesh (客户端)'
-                                ) : (
-                                  'dophi_mesh (内存环)'
-                                )
-                              ) : (
-                                '0 (纯客户端)'
-                              )
-                            ) : (
-                              <>
-                                {`${proc.listen_ip || proc.advertise_ip || '127.0.0.1'}:${effPort}`}
-                                {isMeshTransportProcess(proc) && (
-                                  <span
-                                    className="code-badge"
-                                    style={{
-                                      marginLeft: '6px',
-                                      fontSize: '0.675rem',
-                                      padding: '0 4px',
-                                      background: 'rgba(59, 130, 246, 0.12)',
-                                      color: 'var(--color-primary)',
-                                    }}
+                        return (
+                          <tr
+                            key={proc.id}
+                            className={isHighlighted ? 'code-table-row--highlighted' : ''}
+                            data-testid={`process-row-${proc.id}`}
+                          >
+                            <td>
+                              <div className="agent-proc-name">
+                                <div className="agent-proc-name__title-row">
+                                  <strong
+                                    className="code-color-primary"
+                                    data-testid={`proc-name-${proc.id}`}
                                   >
-                                    dophi_mesh
+                                    {proc.arch_process?.name || proc.name}
+                                  </strong>
+                                  {proc.csg_endpoint && (
+                                    <span
+                                      className="code-badge code-badge--info code-font-mono"
+                                      data-testid={`proc-csg-env-${proc.id}`}
+                                    >
+                                      {proc.csg_endpoint}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="agent-proc-name__sub code-font-mono">
+                                  {proc.arch_process?.code || proc.group_name || '默认进程组'}
+                                </span>
+                              </div>
+                            </td>
+
+                            <td>
+                              <div className="agent-proc-endpoint">
+                                <div className="agent-proc-endpoint__main code-font-mono">
+                                  {effPort === 0 ? (
+                                    isMesh ? (
+                                      proc.observed_role === 'CLIENT_ONLY' ? (
+                                        'dophi_mesh (客户端)'
+                                      ) : (
+                                        'dophi_mesh (内存环)'
+                                      )
+                                    ) : (
+                                      '纯客户端'
+                                    )
+                                  ) : (
+                                    <>
+                                      <span>{`${proc.listen_ip || proc.advertise_ip || '127.0.0.1'}:${effPort}`}</span>
+                                      {isMesh && <span className="agent-mesh-tag">dophi_mesh</span>}
+                                    </>
+                                  )}
+                                  {hasOverride && (
+                                    <span
+                                      className="agent-override-tag"
+                                      title={`覆盖默认端口 ${proc.arch_process?.default_listen_port ?? proc.listen_port} 为 ${proc.override_listen_port}`}
+                                    >
+                                      已覆盖
+                                    </span>
+                                  )}
+                                </div>
+                                {cmdPattern && (
+                                  <span className="agent-proc-cmd code-font-mono" title={cmdPattern}>
+                                    {cmdPattern}
                                   </span>
                                 )}
-                              </>
-                            )}
-                          </td>
-                          <td>
-                            {hasOverride ? (
-                              <span
-                                className="code-font-mono"
-                                style={{
-                                  fontSize: '0.75rem',
-                                  color: 'var(--color-warning)',
-                                  background: 'rgba(234, 179, 8, 0.1)',
-                                  padding: '1px 6px',
-                                  borderRadius: 'var(--radius-sm)',
-                                }}
-                              >
-                                覆盖为 :{proc.override_listen_port}
-                              </span>
-                            ) : (
-                              <span className="code-color-muted code-text-xs">
-                                继承默认 ({proc.arch_process?.default_listen_port ?? proc.listen_port})
-                              </span>
-                            )}
-                          </td>
-                          <td className="code-font-mono code-text-xs code-color-muted">
-                            {proc.override_cmd_pattern || proc.cmd_pattern || proc.arch_process?.default_cmd_pattern || '-'}
-                          </td>
-                          <td>{renderProbeStatusBadge(proc.probe_status, proc.diag_message || proc.probe_status_reason)}</td>
-                          <td>
-                            <span
-                              className="code-badge"
-                              style={{
-                                background:
-                                  proc.probe_desired_state === 'ARMED'
-                                    ? 'rgba(34, 197, 94, 0.12)'
-                                    : 'var(--color-bg-muted)',
-                                color:
-                                  proc.probe_desired_state === 'ARMED'
-                                    ? 'var(--color-success)'
-                                    : 'var(--color-text-muted)',
-                              }}
-                            >
-                              {proc.probe_desired_state || 'ARMED'}
-                            </span>
-                          </td>
-                          <td>
-                            <div className="code-table-actions">
+                              </div>
+                            </td>
+
+                            <td>{renderProbeStatusCell(proc)}</td>
+
+                            <td>
+                              <Switch
+                                checked={isArmed}
+                                disabled={
+                                  !canWriteSelectedAgent ||
+                                  togglingProcId === proc.id ||
+                                  proc.probe_status === 'MONITORING'
+                                }
+                                ariaLabel={`切换进程 ${proc.arch_process?.name || proc.name} 探针`}
+                                testId={
+                                  isArmed ? `disarm-process-${proc.id}` : `arm-process-${proc.id}`
+                                }
+                                onChange={(checked) => void handleToggleProcessProbe(proc, checked)}
+                              />
+                            </td>
+
+                            <td>
                               {canWriteSelectedAgent ? (
-                                <>
-                                  {(proc.probe_status === 'ERROR' ||
-                                    proc.probe_status === 'CAP_DENIED' ||
-                                    proc.probe_status === 'NEED_RECONNECT' ||
-                                    proc.probe_status === 'WAITING_PROC') && (
-                                    <button
-                                      type="button"
-                                      className="code-btn code-btn--primary code-btn--xs"
-                                      data-testid={`rearm-process-${proc.id}`}
-                                      onClick={() => void handleRearmAgent(selectedAgent.id)}
-                                      title={proc.diag_message || '重试预挂载待命对账并自愈'}
-                                    >
-                                      重试对账
-                                    </button>
-                                  )}
-                                  {proc.probe_desired_state === 'DISARMED' ? (
-                                    <button
-                                      type="button"
-                                      className="code-btn code-btn--primary code-btn--xs"
-                                      data-testid={`arm-process-${proc.id}`}
-                                      onClick={() => void handleArmProcess(proc.id)}
-                                      title="激活该进程的 eBPF 探针并设为待命"
-                                    >
-                                      激活探针
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className="code-btn code-btn--secondary code-btn--xs"
-                                      data-testid={`disarm-process-${proc.id}`}
-                                      onClick={() => void handleDisarmProcess(proc.id)}
-                                      title="卸载该进程的 eBPF 探针"
-                                    >
-                                      卸载探针
-                                    </button>
-                                  )}
+                                <div className="code-table-actions">
+                                  <button
+                                    type="button"
+                                    className="code-btn code-btn--secondary code-btn--xs"
+                                    data-testid={`config-process-${proc.id}`}
+                                    onClick={() => setConfigProcess(proc)}
+                                  >
+                                    配置
+                                  </button>
                                   <button
                                     type="button"
                                     className="code-btn code-btn--danger code-btn--xs"
                                     data-testid={`delete-process-${proc.id}`}
-                                    onClick={() => void handleDeleteProcess(proc.id)}
+                                    onClick={() => void handleDeleteProcess(proc)}
                                   >
-                                    删除
+                                    移除
                                   </button>
-                                </>
+                                </div>
                               ) : (
-                                <span className="code-color-muted code-text-xs" data-testid={`read-only-${proc.id}`}>
+                                <span
+                                  className="code-color-muted code-text-xs"
+                                  data-testid={`read-only-${proc.id}`}
+                                >
                                   只读
                                 </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+
+                      {procTable.pageItems.length === 0 && (
+                        <tr>
+                          <td colSpan={5}>
+                            <div className="agent-proc-table__empty">
+                              <span>
+                                {(processes ?? []).length === 0
+                                  ? '当前 Agent 尚未挂载任何业务进程'
+                                  : '当前筛选条件下无匹配的进程'}
+                              </span>
+                              {(processes ?? []).length === 0 && canWriteSelectedAgent && (
+                                <button
+                                  type="button"
+                                  className="code-btn code-btn--primary code-btn--xs"
+                                  onClick={() => setMountDrawerOpen(true)}
+                                >
+                                  + 添加进程
+                                </button>
                               )}
                             </div>
                           </td>
                         </tr>
-                      );
-                    })}
-                    {procTable.pageItems.length === 0 && (
-                      <tr>
-                        <td colSpan={7} className="code-table-empty">
-                          {(processes ?? []).length === 0
-                            ? '当前 Agent 尚未挂载任何业务进程，请点击上方「挂载进程」'
-                            : '当前筛选条件下无匹配的托管进程'}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {procTable.filteredTotal > 0 && (
-                <div className="code-mt-sm">
-                  <Pagination {...procTable.paginationProps} />
+                      )}
+                    </tbody>
+                  </table>
                 </div>
-              )}
-            </div>
-          ) : (
-            <div className="code-page-state">请在左侧选择一个 Agent 查看进程映射</div>
-          )}
+
+                {procTable.filteredTotal > 0 && <Pagination {...procTable.paginationProps} />}
+              </>
+            ) : (
+              <div className="code-page-state">请在左侧选择一个 Agent 查看纳管进程</div>
+            )}
+          </div>
         </div>
-      </div>
       )}
+
+      {/* 接入指引抽屉 */}
+      <Drawer
+        open={installGuideOpen}
+        onClose={() => setInstallGuideOpen(false)}
+        title="Agent 下载与接入指引"
+        subtitle="单二进制 · 零依赖部署至 Linux 宿主机或测试虚机"
+        width="lg"
+      >
+        <AgentInstallGuidePane
+          isAdmin={isAdmin}
+          onOpenRegisterModal={() => {
+            setInstallGuideOpen(false);
+            openRegisterModal(isAdmin ? scopeParam : 'PRIVATE');
+          }}
+        />
+      </Drawer>
 
       {/* 登记 Agent 弹窗 */}
       <Modal
         open={registerModalOpen}
         onClose={() => setRegisterModalOpen(false)}
-        title={registerForm.scope === 'SHARED' ? '登记团队公共 Agent (SHARED)' : '登记我的私有 Agent (PRIVATE)'}
+        title="登记 Agent 节点"
         footer={
           <div className="code-modal-footer">
-            <button type="button" className="code-btn code-btn--secondary" onClick={() => setRegisterModalOpen(false)}>
+            <button
+              type="button"
+              className="code-btn code-btn--secondary"
+              onClick={() => setRegisterModalOpen(false)}
+            >
               取消
             </button>
-            <button type="button" className="code-btn code-btn--primary" onClick={() => void handleRegister()}>
+            <button
+              type="button"
+              className="code-btn code-btn--primary"
+              onClick={() => void handleRegister()}
+            >
               登记并探活
             </button>
           </div>
@@ -1469,11 +1663,38 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
               data-testid="agent-register-product-hint"
               style={{ marginBottom: '0.75rem', padding: '0.5rem 0.75rem', fontSize: '0.8rem' }}
             >
-              该 Agent 将自动绑定到当前产品域：<strong>{activeProduct.name} ({activeProduct.identifier})</strong>
+              该 Agent 将自动绑定到当前产品域：
+              <strong>
+                {activeProduct.name} ({activeProduct.identifier})
+              </strong>
             </div>
           )}
+
+          {isAdmin && (
+            <div className="code-form-item">
+              <label className="code-form-label" htmlFor="reg-agent-scope">
+                归属作用域
+              </label>
+              <select
+                id="reg-agent-scope"
+                className="code-select"
+                value={registerForm.scope}
+                data-testid="register-scope-select"
+                onChange={(e) =>
+                  setRegisterForm({
+                    ...registerForm,
+                    scope: e.target.value as AgentScopeType,
+                  })
+                }
+              >
+                <option value="SHARED">团队公共 Agent（全员共享）</option>
+                <option value="PRIVATE">我的私有 Agent（仅本人与管理员可见）</option>
+              </select>
+            </div>
+          )}
+
           <div className="code-form-item">
-            <label className="code-form-label">Agent 唯一名称:</label>
+            <label className="code-form-label">Agent 唯一名称</label>
             <input
               type="text"
               className="code-input"
@@ -1483,10 +1704,10 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
             />
           </div>
           <div className="code-form-item">
-            <label className="code-form-label">HTTP 管控端点 (遵守 SSRF 安全防腐策略):</label>
+            <label className="code-form-label">HTTP 管控端点（遵守 SSRF 安全防腐策略）</label>
             <input
               type="text"
-              className="code-input"
+              className="code-input code-font-mono"
               value={registerForm.endpoint}
               onChange={(e) => setRegisterForm({ ...registerForm, endpoint: e.target.value })}
               placeholder="如 http://192.168.56.19:9091"
@@ -1494,7 +1715,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
           </div>
           {registerForm.scope === 'PRIVATE' && (
             <div className="code-form-item">
-              <label className="code-form-label">私有 Agent 认领凭证 (ClaimCode - 选填):</label>
+              <label className="code-form-label">私有 Agent 认领凭证（选填）</label>
               <input
                 type="text"
                 className="code-input"
@@ -1505,7 +1726,7 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
             </div>
           )}
           <div className="code-form-item">
-            <label className="code-form-label">说明描述:</label>
+            <label className="code-form-label">说明描述</label>
             <input
               type="text"
               className="code-input"
@@ -1516,31 +1737,42 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
         </div>
       </Modal>
 
-      {/* 批量挂载架构进程抽屉 (680px) */}
+      {/* 统一添加进程抽屉（实时发现 + 架构模型增量添加） */}
       {selectedAgent && (
         <AgentProcessMountDrawer
           open={mountDrawerOpen}
           onClose={() => {
             setMountDrawerOpen(false);
             if (searchParams.get('open_mount')) {
-              setSearchParams((prev) => {
-                const next = new URLSearchParams(prev);
-                next.delete('open_mount');
-                return next;
-              }, { replace: true });
+              setSearchParams(
+                (prev) => {
+                  const next = new URLSearchParams(prev);
+                  next.delete('open_mount');
+                  return next;
+                },
+                { replace: true }
+              );
             }
           }}
           agent={selectedAgent}
           existingProcesses={processes}
           onSuccess={() => {
-            void (async () => {
-              const res = await agentApi.getAgent(selectedAgent.id);
-              setProcesses(res.processes ?? []);
-              setSelectedAgent(res.agent);
-            })();
+            void refreshSelectedAgent(selectedAgent.id);
           }}
         />
       )}
+
+      {/* 单进程配置弹窗 */}
+      <ProcessConfigModal
+        open={Boolean(configProcess)}
+        process={configProcess}
+        onClose={() => setConfigProcess(null)}
+        onSuccess={() => {
+          if (selectedAgent) {
+            void refreshSelectedAgent(selectedAgent.id);
+          }
+        }}
+      />
 
       {/* 强制解锁排他租约弹窗 */}
       <Modal
@@ -1549,27 +1781,26 @@ export const AgentManagementPage: React.FC<AgentManagementPageProps> = ({
         title="管理员强制释放 Agent 排他租约"
         footer={
           <div className="code-modal-footer">
-            <button type="button" className="code-btn code-btn--secondary" onClick={() => setUnlockModalOpen(false)}>
+            <button
+              type="button"
+              className="code-btn code-btn--secondary"
+              onClick={() => setUnlockModalOpen(false)}
+            >
               取消
             </button>
-            <button type="button" className="code-btn code-btn--danger" onClick={() => void handleConfirmUnlock()}>
+            <button
+              type="button"
+              className="code-btn code-btn--danger"
+              onClick={() => void handleConfirmUnlock()}
+            >
               确认强制解锁
             </button>
           </div>
         }
       >
         <div className="code-form">
-          {activeProduct && (
-            <div
-              className="code-alert-banner code-alert-banner--info"
-              data-testid="agent-register-product-hint"
-              style={{ marginBottom: '0.75rem', padding: '0.5rem 0.75rem', fontSize: '0.8rem' }}
-            >
-              该 Agent 将自动绑定到当前产品域：<strong>{activeProduct.name} ({activeProduct.identifier})</strong>
-            </div>
-          )}
           <div className="code-form-item">
-            <label className="code-form-label">强制解锁原因 (将记入系统操作审计日志):</label>
+            <label className="code-form-label">强制解锁原因（将记入系统操作审计日志）</label>
             <textarea
               className="code-textarea"
               value={unlockReason}

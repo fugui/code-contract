@@ -26,7 +26,7 @@ type ProcessReq struct {
 	Name               string          `json:"name"`
 	ListenPort         int             `json:"listen_port"`
 	OverrideListenPort *int            `json:"override_listen_port"`
-	OverrideCmdPattern string          `json:"override_cmd_pattern"`
+	OverrideCmdPattern *string         `json:"override_cmd_pattern"`
 	AdvertiseIP        string          `json:"advertise_ip"`
 	ListenIP           string          `json:"listen_ip"`
 	CmdPattern         string          `json:"cmd_pattern"`
@@ -204,23 +204,29 @@ func CreateProcess(c *gin.Context) {
 		return
 	}
 
+	overrideCmd := ""
+	overrideCmdSet := req.OverrideCmdPattern != nil
+	if overrideCmdSet {
+		overrideCmd = *req.OverrideCmdPattern
+	}
 	proc, err := topology.CreateProcess(models.DB, topology.ProcessInput{
-		AgentID:            agentID,
-		CSGEndpoint:        req.CSGEndpoint,
-		ArchProcessID:      req.ArchProcessID.Uint64(),
-		GroupName:          req.GroupName,
-		Name:               req.Name,
-		ListenPort:         req.ListenPort,
-		OverrideListenPort: req.OverrideListenPort,
-		OverrideCmdPattern: req.OverrideCmdPattern,
-		AdvertiseIP:        req.AdvertiseIP,
-		ListenIP:           req.ListenIP,
-		CmdPattern:         req.CmdPattern,
-		ModuleIDs:          []uint64(req.ModuleIDs),
-		ExtraDownstreams:   req.ExtraDownstreams,
-		ProbeDesiredState:  req.ProbeDesiredState,
-		Description:        req.Description,
-		OperatorID:         uc.UserID,
+		AgentID:               agentID,
+		CSGEndpoint:           req.CSGEndpoint,
+		ArchProcessID:         req.ArchProcessID.Uint64(),
+		GroupName:             req.GroupName,
+		Name:                  req.Name,
+		ListenPort:            req.ListenPort,
+		OverrideListenPort:    req.OverrideListenPort,
+		OverrideCmdPattern:    overrideCmd,
+		OverrideCmdPatternSet: overrideCmdSet,
+		AdvertiseIP:           req.AdvertiseIP,
+		ListenIP:              req.ListenIP,
+		CmdPattern:            req.CmdPattern,
+		ModuleIDs:             []uint64(req.ModuleIDs),
+		ExtraDownstreams:      req.ExtraDownstreams,
+		ProbeDesiredState:     req.ProbeDesiredState,
+		Description:           req.Description,
+		OperatorID:            uc.UserID,
 	})
 	if err != nil {
 		if errors.Is(err, topology.ErrDuplicateProcessPort) || errors.Is(err, topology.ErrDuplicateProcessName) ||
@@ -295,23 +301,29 @@ func UpdateProcess(c *gin.Context) {
 		}
 	}
 
+	overrideCmd := ""
+	overrideCmdSet := req.OverrideCmdPattern != nil
+	if overrideCmdSet {
+		overrideCmd = *req.OverrideCmdPattern
+	}
 	before, after, err := topology.UpdateProcess(models.DB, id, topology.ProcessInput{
-		AgentID:            existing.AgentID,
-		CSGEndpoint:        req.CSGEndpoint,
-		ArchProcessID:      req.ArchProcessID.Uint64(),
-		GroupName:          req.GroupName,
-		Name:               req.Name,
-		ListenPort:         req.ListenPort,
-		OverrideListenPort: req.OverrideListenPort,
-		OverrideCmdPattern: req.OverrideCmdPattern,
-		AdvertiseIP:        req.AdvertiseIP,
-		ListenIP:           req.ListenIP,
-		CmdPattern:         req.CmdPattern,
-		ModuleIDs:          []uint64(req.ModuleIDs),
-		ExtraDownstreams:   req.ExtraDownstreams,
-		ProbeDesiredState:  req.ProbeDesiredState,
-		Description:        req.Description,
-		OperatorID:         uc.UserID,
+		AgentID:               existing.AgentID,
+		CSGEndpoint:           req.CSGEndpoint,
+		ArchProcessID:         req.ArchProcessID.Uint64(),
+		GroupName:             req.GroupName,
+		Name:                  req.Name,
+		ListenPort:            req.ListenPort,
+		OverrideListenPort:    req.OverrideListenPort,
+		OverrideCmdPattern:    overrideCmd,
+		OverrideCmdPatternSet: overrideCmdSet,
+		AdvertiseIP:           req.AdvertiseIP,
+		ListenIP:              req.ListenIP,
+		CmdPattern:            req.CmdPattern,
+		ModuleIDs:             []uint64(req.ModuleIDs),
+		ExtraDownstreams:      req.ExtraDownstreams,
+		ProbeDesiredState:     req.ProbeDesiredState,
+		Description:           req.Description,
+		OperatorID:            uc.UserID,
 	})
 	if err != nil {
 		if errors.Is(err, topology.ErrProcessNotFound) {

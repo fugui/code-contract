@@ -961,3 +961,51 @@ func TestClientOnlyProcessWithZeroPort(t *testing.T) {
 		t.Fatalf("期望 ListenPort 为 0，实际为 %d", client1Reverted.EffectiveListenPort)
 	}
 }
+
+func TestCreateProcessDisarmedAndClearOverrideCmdPattern(t *testing.T) {
+	db := setupIsolatedTopologyDB(t)
+	prod := seedTestProduct(t, db, "OVRD")
+	agent := models.Agent{
+		ProductID: prod.ID,
+		Name:      "ovrd-agent",
+		Endpoint:  "http://127.0.0.1:9099",
+		Scope:     models.ScopeShared,
+		Status:    models.AgentStatusOnline,
+	}
+	if err := db.Create(&agent).Error; err != nil {
+		t.Fatalf("创建测试 Agent 失败: %v", err)
+	}
+
+	proc, err := CreateProcess(db, ProcessInput{
+		AgentID:               agent.ID,
+		Name:                  "ovrd-svc",
+		ListenPort:            9811,
+		CmdPattern:            "./bin/ovrd-default",
+		OverrideCmdPattern:    "./bin/ovrd-custom",
+		OverrideCmdPatternSet: true,
+		ProbeDesiredState:     models.ProbeDesiredStateDisarmed,
+	})
+	if err != nil {
+		t.Fatalf("CreateProcess 失败: %v", err)
+	}
+	if proc.ProbeStatus != models.ProbeStatusDisarmed {
+		t.Fatalf("期望 DISARMED 初始状态为 DISARMED，实际为 %s", proc.ProbeStatus)
+	}
+	if proc.OverrideCmdPattern != "./bin/ovrd-custom" {
+		t.Fatalf("期望 OverrideCmdPattern 为 ./bin/ovrd-custom，实际为 %s", proc.OverrideCmdPattern)
+	}
+
+	_, updated, err := UpdateProcess(db, proc.ID, ProcessInput{
+		AgentID:               agent.ID,
+		Name:                  "ovrd-svc",
+		ListenPort:            9811,
+		OverrideCmdPattern:    "",
+		OverrideCmdPatternSet: true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateProcess 清空覆盖命令失败: %v", err)
+	}
+	if updated.OverrideCmdPattern != "" {
+		t.Fatalf("期望清空 OverrideCmdPattern 为空串，实际为 %q", updated.OverrideCmdPattern)
+	}
+}

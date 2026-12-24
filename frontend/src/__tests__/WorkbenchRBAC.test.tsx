@@ -170,7 +170,7 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
   expect(binderHtml).not.toMatch(/module-chip-mod-pay-02[^>]*code-checkbox-chip--checked/);
 
   // 2. 断言 AgentManagementPage RBAC 边界控制
-  // 2.1 普通用户操作本人 PRIVATE Agent: 允许挂载业务进程、修改与注销
+  // 2.1 普通用户操作本人 PRIVATE Agent: 允许登记私有节点
   const normalUserPrivateAgentHtml = renderToString(
     <StaticRouter location="/agents?scope=PRIVATE">
       <ModuleUserProvider
@@ -185,7 +185,7 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
       </ModuleUserProvider>
     </StaticRouter>
   );
-  expect(normalUserPrivateAgentHtml).toContain('我的私有 Agent');
+  expect(normalUserPrivateAgentHtml).toContain('我的私有');
   expect(normalUserPrivateAgentHtml).toContain('data-testid="register-agent-btn"');
   expect(normalUserPrivateAgentHtml).not.toContain('data-testid="toggle-all-owners-checkbox"');
 
@@ -205,8 +205,8 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
     </StaticRouter>
   );
   // 普通用户在公共 SHARED Agent 下不能登记公共 Agent
-  expect(normalUserSharedAgentHtml).not.toContain('+ 登记 公共 Agent');
   expect(normalUserSharedAgentHtml).not.toContain('data-testid="register-agent-btn"');
+  expect(normalUserSharedAgentHtml).not.toContain('data-testid="empty-guide-direct-register-btn"');
 
   // 2.3 管理员在公共 SHARED Agent 下: 享有完整写权限
   const adminSharedAgentHtml = renderToString(
@@ -223,10 +223,10 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
       </ModuleUserProvider>
     </StaticRouter>
   );
-  expect(adminSharedAgentHtml).toContain('+ 登记 公共 Agent');
+  expect(adminSharedAgentHtml).toContain('登记 Agent');
   expect(adminSharedAgentHtml).toContain('data-testid="register-agent-btn"');
 
-  // 2.4 管理员在私有 PRIVATE Agent 下: 默认“我的私有 Agent”，且具备“全量同事视角”开关
+  // 2.4 管理员在私有 PRIVATE Agent 下（含节点时）: 默认“我的私有”，且具备“全量同事”视角开关
   const adminPrivateAgentHtml = renderToString(
     <StaticRouter location="/agents?scope=PRIVATE">
       <ModuleUserProvider
@@ -237,14 +237,14 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
           reloadUser: async () => {},
         }}
       >
-        <AgentManagementPage />
+        <AgentManagementPage initialAgents={[dummyPrivateAgent]} initialAgent={dummyPrivateAgent} />
       </ModuleUserProvider>
     </StaticRouter>
   );
-  expect(adminPrivateAgentHtml).toContain('我的私有 Agent');
+  expect(adminPrivateAgentHtml).toContain('我的私有');
   expect(adminPrivateAgentHtml).toContain('data-testid="toggle-all-owners-checkbox"');
 
-  // 2.5 管理员携带 all_owners=true: 标题呈现“全量私有 Agent (管理员视角)”
+  // 2.5 管理员携带 all_owners=true: 标题呈现“全量私有（管理员）”
   const adminAllOwnersHtml = renderToString(
     <StaticRouter location="/agents?scope=PRIVATE&all_owners=true">
       <ModuleUserProvider
@@ -255,11 +255,11 @@ export function testAgentProcessConsolidation_GroupNameAndRBAC(): void {
           reloadUser: async () => {},
         }}
       >
-        <AgentManagementPage />
+        <AgentManagementPage initialAgents={[dummyPrivateAgent]} initialAgent={dummyPrivateAgent} />
       </ModuleUserProvider>
     </StaticRouter>
   );
-  expect(adminAllOwnersHtml).toContain('全量私有 Agent (管理员视角)');
+  expect(adminAllOwnersHtml).toContain('全量私有（管理员）');
 }
 
 describe('WorkbenchRBAC', () => {

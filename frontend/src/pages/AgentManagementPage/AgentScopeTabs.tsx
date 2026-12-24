@@ -1,6 +1,6 @@
 import React from 'react';
 
-export type AgentScopeType = 'SHARED' | 'PRIVATE' | 'INSTALL';
+export type AgentScopeType = 'SHARED' | 'PRIVATE';
 
 export interface AgentScopeTabsProps {
   currentScope: AgentScopeType;
@@ -16,34 +16,42 @@ export const AgentScopeTabs: React.FC<AgentScopeTabsProps> = ({
   privateCount,
 }) => {
   return (
-    <div className="code-scope-tabs" data-testid="agent-scope-tabs">
+    <div
+      className="agent-scope-tabs"
+      role="tablist"
+      aria-label="Agent 作用域"
+      data-testid="agent-scope-tabs"
+    >
       <button
         type="button"
-        className={`code-scope-tab ${currentScope === 'SHARED' ? 'code-scope-tab--active' : ''}`}
+        role="tab"
+        aria-selected={currentScope === 'SHARED'}
+        className={`agent-scope-tab ${currentScope === 'SHARED' ? 'agent-scope-tab--active' : ''}`}
         onClick={() => onChangeScope('SHARED')}
         data-testid="tab-scope-shared"
       >
-        <span className="code-scope-tab__title">团队公共 Agent (SHARED)</span>
-        {sharedCount !== undefined && <span className="code-badge code-badge--secondary">{sharedCount}</span>}
+        <span>团队公共</span>
+        {sharedCount !== undefined && (
+          <span className="agent-scope-tab__count" data-testid="tab-count-shared">
+            {sharedCount}
+          </span>
+        )}
       </button>
 
       <button
         type="button"
-        className={`code-scope-tab ${currentScope === 'PRIVATE' ? 'code-scope-tab--active' : ''}`}
+        role="tab"
+        aria-selected={currentScope === 'PRIVATE'}
+        className={`agent-scope-tab ${currentScope === 'PRIVATE' ? 'agent-scope-tab--active' : ''}`}
         onClick={() => onChangeScope('PRIVATE')}
         data-testid="tab-scope-private"
       >
-        <span className="code-scope-tab__title">我的私有 Agent (PRIVATE)</span>
-        {privateCount !== undefined && <span className="code-badge code-badge--info">{privateCount}</span>}
-      </button>
-
-      <button
-        type="button"
-        className={`code-scope-tab ${currentScope === 'INSTALL' ? 'code-scope-tab--active' : ''}`}
-        onClick={() => onChangeScope('INSTALL')}
-        data-testid="tab-scope-install"
-      >
-        <span className="code-scope-tab__title">📥 Agent 下载与接入说明 (INSTALL)</span>
+        <span>我的私有</span>
+        {privateCount !== undefined && (
+          <span className="agent-scope-tab__count" data-testid="tab-count-private">
+            {privateCount}
+          </span>
+        )}
       </button>
     </div>
   );
