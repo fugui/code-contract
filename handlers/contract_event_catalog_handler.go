@@ -598,6 +598,9 @@ func ImportContractEventCatalog(c *gin.Context) {
 			switch lk.Status {
 			case decoder.EventLookupMatched:
 				summary.Matched++
+				if lk.Warning != "" {
+					rep.Warnings = append(rep.Warnings, lk.Warning)
+				}
 				if lk.Entry != nil {
 					cat.PayloadType = lk.Entry.MessageFullName
 					if cat.ProtoFile == "" {

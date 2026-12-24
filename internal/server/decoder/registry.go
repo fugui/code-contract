@@ -154,6 +154,7 @@ type CompiledRegistry struct {
 	ShortMessages          map[string]*EventMessageEntry
 	AmbiguousShortMessages map[string][]*EventMessageEntry
 	EventPoolDegraded      bool
+	EventFailedFiles       int
 }
 
 // UploadSchemaInput 上传或在线直编 .pb 描述集参数
@@ -1029,6 +1030,7 @@ func (r *Registry) loadProduct(productID uint) error {
 		ShortMessages:          eventIdx.shortMessages,
 		AmbiguousShortMessages: eventIdx.ambiguousShortMessages,
 		EventPoolDegraded:      poolDegraded,
+		EventFailedFiles:       eventIdx.failedFiles,
 	})
 	return nil
 }

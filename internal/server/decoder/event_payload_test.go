@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 
 	"code-contract/models"
@@ -166,15 +167,15 @@ func TestADR46_EventMessageIndex_NormalAndAmbiguousAndCrossSourceSameFile(t *tes
 }
 
 func TestADR46_EventMessageIndex_ConflictFallbackPath(t *testing.T) {
-	// 两个无包文件定义同名顶层枚举导致全池联合编译冲突降级
-	fA := makeSimpleProtoFile("a/events.proto", "", "AlphaEvent")
+	// 两个无包文件定义同名顶层枚举导致全池联合编译冲突降级，同时包含唯一消息与真重名消息
+	fA := makeSimpleProtoFile("a/events.proto", "", "AlphaEvent", "SharedConflictEvent")
 	fA.EnumType = []*descriptorpb.EnumDescriptorProto{{
 		Name: proto.String("DupEnum"),
 		Value: []*descriptorpb.EnumValueDescriptorProto{
 			{Name: proto.String("DUP_ZERO"), Number: proto.Int32(0)},
 		},
 	}}
-	fB := makeSimpleProtoFile("b/events.proto", "", "BetaEvent")
+	fB := makeSimpleProtoFile("b/events.proto", "", "BetaEvent", "SharedConflictEvent")
 	fB.EnumType = []*descriptorpb.EnumDescriptorProto{{
 		Name: proto.String("DupEnum"),
 		Value: []*descriptorpb.EnumValueDescriptorProto{
@@ -203,24 +204,54 @@ func TestADR46_EventMessageIndex_ConflictFallbackPath(t *testing.T) {
 		ShortMessages:          idx.shortMessages,
 		AmbiguousShortMessages: idx.ambiguousShortMessages,
 		EventPoolDegraded:      true,
+		EventFailedFiles:       idx.failedFiles,
 	}
 	reg := NewRegistryWithCompiled(2, compiled)
 
-	// 冲突降级下不传 proto_file -> AMBIGUOUS
-	if r := reg.LookupEventMessageDescriptor(2, "BetaEvent", ""); r.Status != EventLookupAmbiguous {
-		t.Fatalf("degraded pool without proto_file must return AMBIGUOUS, got %+v", r)
+	// 1. 冲突降级下全池唯一短名不传 proto_file -> MATCHED + 非空 Warning + 自动定位 proto_file 并成功解码
+	rUnique := reg.LookupEventMessageDescriptor(2, "BetaEvent", "")
+	if rUnique.Status != EventLookupMatched || rUnique.Entry == nil || rUnique.Entry.ProtoFile != "b/events.proto" {
+		t.Fatalf("degraded pool unique short name must MATCH b/events.proto, got %+v", rUnique)
 	}
-	// 冲突降级下显式携带 proto_file -> MATCHED 并成功解码
-	r := reg.LookupEventMessageDescriptor(2, "BetaEvent", "b/events.proto")
-	if r.Status != EventLookupMatched || r.Entry == nil {
-		t.Fatalf("degraded pool with explicit proto_file must MATCH, got %+v", r)
+	if rUnique.Warning == "" {
+		t.Fatalf("degraded pool unique match must return non-empty warning, got %+v", rUnique)
 	}
-	dyn := dynamicpb.NewMessage(r.Entry.Desc)
-	dyn.Set(r.Entry.Desc.Fields().ByName("code"), protoreflectValueOfInt32(9))
+	dyn := dynamicpb.NewMessage(rUnique.Entry.Desc)
+	dyn.Set(rUnique.Entry.Desc.Fields().ByName("code"), protoreflectValueOfInt32(9))
 	raw, _ := proto.Marshal(dyn)
-	dec := reg.DecodeEventPayload(2, "BetaEvent", "b/events.proto", raw)
+	dec := reg.DecodeEventPayload(2, "BetaEvent", "", raw)
 	if dec.Status != "OK" {
-		t.Fatalf("DecodeEventPayload on degraded pool with proto_file failed: %+v", dec)
+		t.Fatalf("DecodeEventPayload on degraded pool unique short name failed: %+v", dec)
+	}
+
+	// 2. 真重名短名不传 proto_file -> 仍严格返回 AMBIGUOUS 并列出 2 个候选
+	rAmb := reg.LookupEventMessageDescriptor(2, "SharedConflictEvent", "")
+	if rAmb.Status != EventLookupAmbiguous || len(rAmb.Candidates) != 2 {
+		t.Fatalf("true duplicate short name in degraded pool must return AMBIGUOUS with 2 candidates, got %+v", rAmb)
+	}
+
+	// 3. 真重名短名显式携带 proto_file -> MATCHED
+	rAmbDisamb := reg.LookupEventMessageDescriptor(2, "SharedConflictEvent", "b/events.proto")
+	if rAmbDisamb.Status != EventLookupMatched || rAmbDisamb.Entry == nil || rAmbDisamb.Entry.ProtoFile != "b/events.proto" {
+		t.Fatalf("duplicate short name with explicit proto_file must MATCH, got %+v", rAmbDisamb)
+	}
+
+	// 4. 显式携带 proto_file 查找唯一消息 -> MATCHED 且无降级告警
+	rExplicit := reg.LookupEventMessageDescriptor(2, "BetaEvent", "b/events.proto")
+	if rExplicit.Status != EventLookupMatched || rExplicit.Entry == nil || rExplicit.Warning != "" {
+		t.Fatalf("explicit proto_file lookup must MATCH without warning, got %+v", rExplicit)
+	}
+
+	// 5. 存在未编译文件时 Warning 应显式包含未编译文件数提示
+	compiledWithFailed := *compiled
+	compiledWithFailed.EventFailedFiles = 2
+	regFailed := NewRegistryWithCompiled(3, &compiledWithFailed)
+	rFailed := regFailed.LookupEventMessageDescriptor(3, "BetaEvent", "")
+	if rFailed.Status != EventLookupMatched || rFailed.Warning == "" {
+		t.Fatalf("expected MATCHED with warning when EventFailedFiles>0, got %+v", rFailed)
+	}
+	if !strings.Contains(rFailed.Warning, "2 个未编译文件") {
+		t.Fatalf("expected warning to mention failed file count, got %q", rFailed.Warning)
 	}
 }
 

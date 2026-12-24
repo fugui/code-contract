@@ -57,6 +57,7 @@ type EventMessageLookupResult struct {
 	Entry      *EventMessageEntry      `json:"-"`
 	Candidates []EventMessageCandidate `json:"candidates,omitempty"`
 	Error      string                  `json:"error,omitempty"`
+	Warning    string                  `json:"warning,omitempty"`
 }
 
 // EventPayloadDecodeResult 事件载荷版本化解码结果
@@ -79,6 +80,7 @@ type eventMessageIndex struct {
 	byFile                 map[string][]*EventMessageEntry
 	shortMessages          map[string]*EventMessageEntry
 	ambiguousShortMessages map[string][]*EventMessageEntry
+	failedFiles            int
 }
 
 func normalizeEventProtoPath(p string) string {
@@ -187,14 +189,19 @@ func buildEventMessageIndex(
 	}
 
 	for _, s := range activeSchemas {
+		ownList := schemaOwnNames[s.ID]
 		if len(s.DescriptorBytes) == 0 {
 			continue
 		}
 		var fds descriptorpb.FileDescriptorSet
 		if err := proto.Unmarshal(s.DescriptorBytes, &fds); err != nil {
+			if len(ownList) > 0 {
+				idx.failedFiles += len(ownList)
+			} else {
+				idx.failedFiles++
+			}
 			continue
 		}
-		ownList := schemaOwnNames[s.ID]
 		ownSet := make(map[string]bool, len(ownList))
 		for _, fn := range ownList {
 			ownSet[fn] = true
@@ -241,6 +248,8 @@ func buildEventMessageIndex(
 			}
 			if fd != nil {
 				collectMessages(s, normName, fd.Messages())
+			} else {
+				idx.failedFiles++
 			}
 		}
 	}
@@ -262,10 +271,25 @@ func buildEventMessageIndex(
 	return idx
 }
 
+// degradedUniqueMatchWarning builds a non-blocking warning when a unique message is matched
+// inside a degraded or partially failed descriptor pool (ADR-46 D7.2).
+func degradedUniqueMatchWarning(compiled *CompiledRegistry, entry *EventMessageEntry) string {
+	if compiled == nil || entry == nil {
+		return ""
+	}
+	if !compiled.EventPoolDegraded && compiled.EventFailedFiles == 0 {
+		return ""
+	}
+	if compiled.EventFailedFiles > 0 {
+		return fmt.Sprintf("当前描述集池处于降级态且存在 %d 个未编译文件，已按唯一已编译定义匹配并自动锁定 %s (%s)", compiled.EventFailedFiles, entry.MessageFullName, entry.ProtoFile)
+	}
+	return fmt.Sprintf("当前描述集池处于全局冲突降级态，已通过逐文件独立闭包唯一匹配并自动锁定 %s (%s)", entry.MessageFullName, entry.ProtoFile)
+}
+
 // LookupEventMessageDescriptor 按 ADR-46 D7.2 三条规则在产品已编译池中定位事件 Protobuf Message 描述符：
 //  1. 显式携带 proto_file 时，核验声明文件与来源描述集确实匹配；跨来源同名文件无法唯一定位时返 AMBIGUOUS 并列出候选；
-//  2. 未带 proto_file 且为全名时，查全池索引（冲突降级或存在多个定义时返 AMBIGUOUS）；
-//  3. 无包前缀短名查 ShortMessages / AmbiguousShortMessages，多包同名或冲突降级报 AMBIGUOUS 并列出全部候选。
+//  2. 未带 proto_file 且为全名时，查全池索引（存在多个定义时返 AMBIGUOUS；全局冲突降级态下全池唯一定义返 MATCHED + Warning 并自动锁定来源）；
+//  3. 无包前缀短名查 ShortMessages / AmbiguousShortMessages（多包同名报 AMBIGUOUS 并列出全部候选；降级态下全池唯一定义返 MATCHED + Warning 并自动锁定来源）。
 func (r *Registry) LookupEventMessageDescriptor(productID uint, typeName, protoFile string) EventMessageLookupResult {
 	compiled := r.CurrentForProduct(productID)
 	return LookupEventMessageDescriptorFromCompiled(compiled, typeName, protoFile)
@@ -336,24 +360,21 @@ func LookupEventMessageDescriptorFromCompiled(compiled *CompiledRegistry, typeNa
 				Error:  fmt.Sprintf("未在当前产品版本描述集池中找到消息全名 %s", typeName),
 			}
 		}
-		if len(entries) > 1 || compiled.EventPoolDegraded {
+		if len(entries) > 1 {
 			cands := make([]EventMessageCandidate, 0, len(entries))
 			for _, e := range entries {
 				cands = append(cands, toEventCandidate(e))
 			}
-			reason := fmt.Sprintf("存在 %d 个同名消息 %s，请补充 proto_file 消歧", len(entries), typeName)
-			if len(entries) == 1 && compiled.EventPoolDegraded {
-				reason = fmt.Sprintf("当前描述集池处于冲突降级态，未指定 proto_file 时无法保证全名 %s 唯一性，请补充 proto_file", typeName)
-			}
 			return EventMessageLookupResult{
 				Status:     EventLookupAmbiguous,
 				Candidates: cands,
-				Error:      reason,
+				Error:      fmt.Sprintf("存在 %d 个同名消息 %s，请补充 proto_file 消歧", len(entries), typeName),
 			}
 		}
 		return EventMessageLookupResult{
-			Status: EventLookupMatched,
-			Entry:  entries[0],
+			Status:  EventLookupMatched,
+			Entry:   entries[0],
+			Warning: degradedUniqueMatchWarning(compiled, entries[0]),
 		}
 	}
 
@@ -370,16 +391,10 @@ func LookupEventMessageDescriptorFromCompiled(compiled *CompiledRegistry, typeNa
 		}
 	}
 	if uniqueEntry := compiled.ShortMessages[typeName]; uniqueEntry != nil {
-		if compiled.EventPoolDegraded {
-			return EventMessageLookupResult{
-				Status:     EventLookupAmbiguous,
-				Candidates: []EventMessageCandidate{toEventCandidate(uniqueEntry)},
-				Error:      fmt.Sprintf("当前描述集池处于冲突降级态，短名 %s 须补充 proto_file 确认来源", typeName),
-			}
-		}
 		return EventMessageLookupResult{
-			Status: EventLookupMatched,
-			Entry:  uniqueEntry,
+			Status:  EventLookupMatched,
+			Entry:   uniqueEntry,
+			Warning: degradedUniqueMatchWarning(compiled, uniqueEntry),
 		}
 	}
 	return EventMessageLookupResult{
