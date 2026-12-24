@@ -29,14 +29,12 @@ import { SubsystemGroupTreePanel } from './SubsystemGroupTreePanel';
 import { ModuleContractDetailPane } from './ModuleContractDetailPane';
 import { ArchProcessTreePanel } from './ArchProcessTreePanel';
 import { ArchProcessDetailPane } from './ArchProcessDetailPane';
-import { ContractEventBindingsPane } from './ContractEventBindingsPane';
 import { flattenElementsTree } from './elements';
 import { ModuleLink } from '../../components/ModuleLink';
 import { InboxCountBadge } from './DiscoveryInboxParts';
 
-function parseArchTreeViewParam(raw: string | null): 'logical' | 'physical' | 'event_bindings' {
+function parseArchTreeViewParam(raw: string | null): 'logical' | 'physical' {
   if (raw === 'physical') return 'physical';
-  if (raw === 'event_bindings') return 'event_bindings';
   return 'logical';
 }
 
@@ -108,9 +106,9 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
     module_kind: 'BUSINESS',
   });
   const [savingProfile, setSavingProfile] = useState(false);
-  // 视图模式: 逻辑模块、标准进程与契约事件绑定
+  // 视图模式: 逻辑模块与标准进程
   const initialTree = parseArchTreeViewParam(searchParams.get('tree'));
-  const [treeView, setTreeView] = useState<'logical' | 'physical' | 'event_bindings'>(initialTree);
+  const [treeView, setTreeView] = useState<'logical' | 'physical'>(initialTree);
   const [inboxPendingCount, setInboxPendingCount] = useState<number>(0);
 
   // 物理进程蓝图数据状态
@@ -1045,24 +1043,11 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
             <Server size={14} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
             标准进程
           </button>
-          <button
-            type="button"
-            className={`code-arch-segmented__item ${treeView === 'event_bindings' ? 'code-arch-segmented__item--active' : ''}`}
-            onClick={() => {
-              setTreeView('event_bindings');
-              updateParams({ tree: 'event_bindings' });
-            }}
-            data-testid="toggle-tree-event-bindings"
-          >
-            契约事件绑定
-          </button>
         </div>
         <span className="code-workbench-subtitle">
           {treeView === 'physical'
             ? '查看标准进程承载的模块和各环境的运行实例。'
-            : treeView === 'event_bindings'
-              ? '管理 Pub/Sub 契约事件与 RPC 入口调用链的因果绑定规则。'
-              : '查看模块的负责人、服务、依赖和承载进程。'}
+            : '查看模块的负责人、服务、依赖和承载进程。'}
         </span>
         {treeView === 'physical' && selectedArchProcessId &&
           <ModuleLink className="btn btn-secondary btn-sm" to={`/topology?view=PHYSICAL&topo_focus=proc_${selectedArchProcessId}`}>在拓扑中查看</ModuleLink>}
@@ -1073,9 +1058,7 @@ export const ArchitectureWorkbenchPage: React.FC = () => {
       </div>
 
       <div className="code-workbench-body">
-        {treeView === 'event_bindings' ? (
-          <ContractEventBindingsPane archProcesses={allArchProcesses} isAdmin={isAdmin} />
-        ) : treeView === 'physical' ? (
+        {treeView === 'physical' ? (
           <div className="code-arch-split-layout">
             <ArchProcessTreePanel
               panelWidth={treePanelWidth}

@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom/server';
 import { ConfirmProvider } from '@code/common';
 import { contractMenuConfig, DEFAULT_ENTRY_PATH, DEFAULT_STANDALONE_PATH } from '../menu';
-import { EmbeddedRoutes, ProtoDocsRouteWrapper, ProtoSourcesRouteWrapper, SchemasRouteWrapper } from '../App';
+import { ArchitectureRouteWrapper, EmbeddedRoutes, ProtoDocsRouteWrapper, ProtoSourcesRouteWrapper, SchemasRouteWrapper } from '../App';
 
 function renderEmbeddedRoute(location: string): string {
   return renderToString(
@@ -31,17 +31,18 @@ export function testMenuStructure_SixGroupsSixteenItems(): void {
   expect(contractMenuConfig.groups[5].title).toBe('环境与设置');
 
   const allItems = contractMenuConfig.groups.flatMap((g) => g.items);
-  // 严格共 16 个子项 (ADR-32 M49 新增 /ci-gates，ADR-35 M59 新增 /proto-remediation)
-  expect(allItems.length).toBe(16);
+  // 严格共 17 个子项（在「接口与契约」下新增 /event-contracts）
+  expect(allItems.length).toBe(17);
 
   const group0Paths = contractMenuConfig.groups[0].items.map((i) => i.path);
   expect(group0Paths).toEqual(['/dashboard']);
   expect(contractMenuConfig.groups[0].items[0].label).toBe('工作台');
 
   const group1Paths = contractMenuConfig.groups[1].items.map((i) => i.path);
-  expect(group1Paths).toEqual(['/proto-docs', '/proto-pipeline']);
+  expect(group1Paths).toEqual(['/proto-docs', '/proto-pipeline', '/event-contracts']);
   expect(contractMenuConfig.groups[1].items[0].label).toBe('契约中心');
   expect(contractMenuConfig.groups[1].items[1].label).toBe('契约入库');
+  expect(contractMenuConfig.groups[1].items[2].label).toBe('事件契约');
 
   const group2Paths = contractMenuConfig.groups[2].items.map((i) => i.path);
   expect(group2Paths).toEqual(['/discovery', '/proto-catalog', '/architecture', '/topology']);
@@ -94,6 +95,19 @@ export function testLegacyDeepLinks_LosslessRedirect(): void {
   {
     const html = renderEmbeddedRoute('/architecture?tab=physical&session_id=s1');
     expect(getRedirectTarget(html)).toBe('/contract/topology?session_id=s1&view=PHYSICAL');
+  }
+
+  // 2.1 /architecture?tree=event_bindings&topic=MSC_PARA_EVENT 无损重定向至 /event-contracts?topic=MSC_PARA_EVENT
+  {
+    const html = renderEmbeddedRoute('/architecture?tree=event_bindings&topic=MSC_PARA_EVENT');
+    expect(getRedirectTarget(html)).toBe('/contract/event-contracts?topic=MSC_PARA_EVENT');
+
+    const standaloneHtml = renderToString(
+      <StaticRouter location="/architecture?tree=event_bindings&topic=MSC_PARA_EVENT">
+        <ArchitectureRouteWrapper />
+      </StaticRouter>
+    );
+    expect(getRedirectTarget(standaloneHtml)).toBe('/event-contracts?topic=MSC_PARA_EVENT');
   }
 
   // 3. / 自动落地至 /dashboard (嵌入模式下为 /contract/dashboard)
@@ -239,6 +253,10 @@ export function testLegacyDeepLinks_LosslessRedirect(): void {
     const discHtml = renderEmbeddedRoute('/discovery');
     expect(getRedirectTarget(discHtml)).toBeNull();
     expect(discHtml).toContain('discovery-workbench-page');
+
+    const eventHtml = renderEmbeddedRoute('/event-contracts');
+    expect(getRedirectTarget(eventHtml)).toBeNull();
+    expect(eventHtml).toContain('event-contracts-workbench-page');
   }
 }
 

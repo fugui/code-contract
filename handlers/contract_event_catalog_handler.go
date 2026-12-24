@@ -334,6 +334,87 @@ func lowerSlice(in []string) []string {
 	return out
 }
 
+// EventCatalogListItemDTO 事件目录列表条目（附带当前版本关联绑定的聚合状态）
+type EventCatalogListItemDTO struct {
+	models.ContractEventCatalog
+	BindingCount       int    `json:"binding_count"`
+	BindingStatus      string `json:"binding_status"`
+	InjectEnabled      bool   `json:"inject_enabled"`
+	HasDefinitionDrift bool   `json:"has_definition_drift"`
+}
+
+// EventCatalogSummaryDTO 当前产品版本的全量事件目录分类汇总
+type EventCatalogSummaryDTO struct {
+	Total      int `json:"total"`
+	Protobuf   int `json:"protobuf"`
+	CStruct    int `json:"c_struct"`
+	RawBytes   int `json:"raw_bytes"`
+	Dynamic    int `json:"dynamic"`
+	Stateful   int `json:"stateful"`
+	Bound      int `json:"bound"`
+	DraftBound int `json:"draft_bound"`
+}
+
+type topicBindingAgg struct {
+	count         int
+	status        string
+	injectEnabled bool
+	enabledSHAs   []string
+}
+
+func bindingStatusPriority(status string) int {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case models.EventBindingStatusEnabled:
+		return 3
+	case models.EventBindingStatusDraft:
+		return 2
+	case models.EventBindingStatusDisabled:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func effectiveBindingStatus(b models.ContractEventBinding) string {
+	st := strings.ToUpper(strings.TrimSpace(b.Status))
+	if st == models.EventBindingStatusEnabled || st == models.EventBindingStatusDraft || st == models.EventBindingStatusDisabled {
+		return st
+	}
+	if b.Enabled {
+		return models.EventBindingStatusEnabled
+	}
+	return models.EventBindingStatusDisabled
+}
+
+func matchesEventCatalogSearch(cat models.ContractEventCatalog, lowerSearch string) bool {
+	if lowerSearch == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(cat.Topic), lowerSearch) ||
+		strings.Contains(strings.ToLower(cat.TopicPattern), lowerSearch) ||
+		strings.Contains(strings.ToLower(cat.PayloadType), lowerSearch) ||
+		strings.Contains(strings.ToLower(cat.Description), lowerSearch) ||
+		strings.Contains(strings.ToLower(string(cat.PublishersHint)), lowerSearch) ||
+		strings.Contains(strings.ToLower(string(cat.SubscribersHint)), lowerSearch)
+}
+
+func matchesEventCatalogBindingStatus(item EventCatalogListItemDTO, filter string) bool {
+	switch strings.ToUpper(strings.TrimSpace(filter)) {
+	case "":
+		return true
+	case "BOUND":
+		return item.BindingCount > 0
+	case "UNBOUND":
+		return item.BindingCount == 0
+	case "INJECT_ENABLED":
+		return item.InjectEnabled
+	case models.EventBindingStatusEnabled, models.EventBindingStatusDraft, models.EventBindingStatusDisabled:
+		return item.BindingStatus == strings.ToUpper(strings.TrimSpace(filter))
+	default:
+		return false
+	}
+}
+
 // ListContractEventCatalogs 查询当前产品版本的事件目录列表 (GET /api/contract-event-catalog)
 func ListContractEventCatalogs(c *gin.Context) {
 	if models.DB == nil {
@@ -352,39 +433,190 @@ func ListContractEventCatalogs(c *gin.Context) {
 		return
 	}
 
-	q := models.DB.WithContext(c.Request.Context()).
+	var allCatalogs []models.ContractEventCatalog
+	if err := models.DB.WithContext(c.Request.Context()).
 		Model(&models.ContractEventCatalog{}).
-		Where("product_id = ? AND version_id = ?", productID, ver.ID)
-
-	if topic := strings.TrimSpace(c.Query("topic")); topic != "" {
-		q = q.Where("topic = ?", topic)
-	}
-	if search := strings.TrimSpace(c.Query("search")); search != "" {
-		q = q.Where("topic ILIKE ? OR topic_pattern ILIKE ? OR payload_type ILIKE ? OR description ILIKE ?",
-			"%"+search+"%", "%"+search+"%", "%"+search+"%", "%"+search+"%")
-	}
-	if fmtStr := strings.ToUpper(strings.TrimSpace(c.Query("payload_format"))); fmtStr != "" {
-		q = q.Where("payload_format = ?", fmtStr)
-	}
-	if dynRaw := strings.TrimSpace(c.Query("is_dynamic")); dynRaw != "" {
-		if val, pErr := strconv.ParseBool(dynRaw); pErr == nil {
-			q = q.Where("is_dynamic = ?", val)
-		}
-	}
-	if decRaw := strings.TrimSpace(c.Query("decode_enabled")); decRaw != "" {
-		if val, pErr := strconv.ParseBool(decRaw); pErr == nil {
-			q = q.Where("decode_enabled = ?", val)
-		}
-	}
-
-	items := make([]models.ContractEventCatalog, 0)
-	if err := q.Order("is_dynamic ASC, topic ASC, topic_pattern ASC, id ASC").Find(&items).Error; err != nil {
+		Where("product_id = ? AND version_id = ?", productID, ver.ID).
+		Order("is_dynamic ASC, topic ASC, topic_pattern ASC, id ASC").
+		Find(&allCatalogs).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询事件目录失败: " + err.Error()})
 		return
 	}
 
+	// 聚合当前产品版本（含全局 version_id = 0）下按 topic 归属的绑定状态
+	var bindings []models.ContractEventBinding
+	if err := models.DB.WithContext(c.Request.Context()).
+		Where("product_id = ? AND version_id IN ?", productID, []uint{0, ver.ID}).
+		Find(&bindings).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询关联事件绑定失败: " + err.Error()})
+		return
+	}
+
+	aggByTopic := make(map[string]*topicBindingAgg, len(bindings))
+	for _, b := range bindings {
+		topic := strings.TrimSpace(b.Topic)
+		if topic == "" {
+			continue
+		}
+		agg, ok := aggByTopic[topic]
+		if !ok {
+			agg = &topicBindingAgg{}
+			aggByTopic[topic] = agg
+		}
+		agg.count++
+		st := effectiveBindingStatus(b)
+		if bindingStatusPriority(st) > bindingStatusPriority(agg.status) {
+			agg.status = st
+		}
+		if st == models.EventBindingStatusEnabled {
+			if b.InjectEnabled {
+				agg.injectEnabled = true
+			}
+			if sha := strings.TrimSpace(b.LockedCatalogSHA256); sha != "" {
+				agg.enabledSHAs = append(agg.enabledSHAs, sha)
+			}
+		}
+	}
+
+	// 解析可选过滤条件
+	topicFilter := strings.TrimSpace(c.Query("topic"))
+	lowerSearch := strings.ToLower(strings.TrimSpace(c.Query("search")))
+	fmtFilter := strings.ToUpper(strings.TrimSpace(c.Query("payload_format")))
+	bindingFilter := strings.ToUpper(strings.TrimSpace(c.Query("binding_status")))
+	var hasDynFilter, dynFilterVal bool
+	if dynRaw := strings.TrimSpace(c.Query("is_dynamic")); dynRaw != "" {
+		if val, pErr := strconv.ParseBool(dynRaw); pErr == nil {
+			hasDynFilter, dynFilterVal = true, val
+		}
+	}
+	var hasDecFilter, decFilterVal bool
+	if decRaw := strings.TrimSpace(c.Query("decode_enabled")); decRaw != "" {
+		if val, pErr := strconv.ParseBool(decRaw); pErr == nil {
+			hasDecFilter, decFilterVal = true, val
+		}
+	}
+	var hasStatefulFilter, statefulFilterVal bool
+	if sfRaw := strings.TrimSpace(c.Query("stateful_hint")); sfRaw != "" {
+		if val, pErr := strconv.ParseBool(sfRaw); pErr == nil {
+			hasStatefulFilter, statefulFilterVal = true, val
+		}
+	}
+
+	// 全量分类汇总（不受筛选条件影响）与过滤列表同时构建
+	summary := EventCatalogSummaryDTO{}
+	filtered := make([]EventCatalogListItemDTO, 0, len(allCatalogs))
+	for _, cat := range allCatalogs {
+		dto := EventCatalogListItemDTO{
+			ContractEventCatalog: cat,
+		}
+		if !cat.IsDynamic {
+			if agg, ok := aggByTopic[strings.TrimSpace(cat.Topic)]; ok {
+				dto.BindingCount = agg.count
+				dto.BindingStatus = agg.status
+				dto.InjectEnabled = agg.injectEnabled
+				for _, sha := range agg.enabledSHAs {
+					if sha != cat.CatalogSHA256 {
+						dto.HasDefinitionDrift = true
+						break
+					}
+				}
+			}
+		}
+
+		summary.Total++
+		switch strings.ToUpper(strings.TrimSpace(cat.PayloadFormat)) {
+		case models.EventPayloadFormatProtobuf:
+			summary.Protobuf++
+		case models.EventPayloadFormatCStruct:
+			summary.CStruct++
+		default:
+			summary.RawBytes++
+		}
+		if cat.IsDynamic {
+			summary.Dynamic++
+		}
+		if cat.StatefulHint {
+			summary.Stateful++
+		}
+		if dto.BindingCount > 0 {
+			summary.Bound++
+			if dto.BindingStatus == models.EventBindingStatusDraft {
+				summary.DraftBound++
+			}
+		}
+
+		if topicFilter != "" && cat.Topic != topicFilter {
+			continue
+		}
+		if fmtFilter != "" && strings.ToUpper(strings.TrimSpace(cat.PayloadFormat)) != fmtFilter {
+			continue
+		}
+		if hasDynFilter && cat.IsDynamic != dynFilterVal {
+			continue
+		}
+		if hasDecFilter && cat.DecodeEnabled != decFilterVal {
+			continue
+		}
+		if hasStatefulFilter && cat.StatefulHint != statefulFilterVal {
+			continue
+		}
+		if !matchesEventCatalogSearch(cat, lowerSearch) {
+			continue
+		}
+		if !matchesEventCatalogBindingStatus(dto, bindingFilter) {
+			continue
+		}
+		filtered = append(filtered, dto)
+	}
+
+	total := len(filtered)
+	pageRaw := strings.TrimSpace(c.Query("page"))
+	pageSizeRaw := strings.TrimSpace(c.Query("page_size"))
+	var reqPage, reqPageSize int
+	if pageRaw != "" {
+		if v, pErr := strconv.Atoi(pageRaw); pErr == nil && v > 0 {
+			reqPage = v
+		}
+	}
+	if pageSizeRaw != "" {
+		if v, pErr := strconv.Atoi(pageSizeRaw); pErr == nil && v > 0 {
+			reqPageSize = v
+		}
+	}
+
+	items := filtered
+	respPage := 1
+	respPageSize := total
+	if reqPage > 0 || reqPageSize > 0 {
+		if reqPage <= 0 {
+			reqPage = 1
+		}
+		if reqPageSize <= 0 {
+			reqPageSize = 25
+		}
+		if reqPageSize > 200 {
+			reqPageSize = 200
+		}
+		respPage = reqPage
+		respPageSize = reqPageSize
+		start := (reqPage - 1) * reqPageSize
+		if start >= total {
+			items = []EventCatalogListItemDTO{}
+		} else {
+			end := start + reqPageSize
+			if end > total {
+				end = total
+			}
+			items = filtered[start:end]
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"items":                  items,
+		"total":                  total,
+		"page":                   respPage,
+		"page_size":              respPageSize,
+		"summary":                summary,
 		"version_id":             ver.ID,
 		"descriptor_fingerprint": ver.ActiveFingerprint,
 	})

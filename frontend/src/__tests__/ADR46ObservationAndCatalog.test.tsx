@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom/server';
+import { ConfirmProvider } from '@code/common';
 import { RecordingStartContent } from '../pages/RecordingWorkbenchPage/RecordingStartDrawer';
 import { RecordingSessionTable } from '../pages/RecordingWorkbenchPage/RecordingSessionTable';
-import { ContractEventBindingsPane } from '../pages/ArchitectureWorkbenchPage/ContractEventBindingsPane';
+import { EventContractsWorkbenchPage } from '../pages/EventContractsWorkbenchPage';
 import { PubsubObservationPane } from '../components/PubsubObservationPane/PubsubObservationPane';
 import { EventCatalogImportModal } from '../components/EventCatalogImportModal/EventCatalogImportModal';
 import * as eventApi from '../api/contract_event';
@@ -112,20 +113,27 @@ describe('ADR-46 M46-A/B Frontend UI & API Contract Suite', () => {
     expect(html).toContain('EMPTY_RAW');
   });
 
-  it('renders ContractEventBindingsPane with four-state decoupling and catalog tab', () => {
+  it('renders EventContractsWorkbenchPage with clean productized labels and without ADR noise', () => {
     const html = renderToString(
-      <ContractEventBindingsPane
-        archProcesses={[{ id: '10', code: 'wal', name: 'wal' } as never]}
-        isAdmin={true}
-      />
+      <StaticRouter location="/event-contracts">
+        <ConfirmProvider>
+          <EventContractsWorkbenchPage
+            initialArchProcesses={[{ id: '10', code: 'wal', name: 'wal' } as never]}
+          />
+        </ConfirmProvider>
+      </StaticRouter>
     );
     expect(html).toContain('tab-event-bindings');
     expect(html).toContain('tab-event-catalog');
-    expect(html).toContain('四态解耦');
-    expect(html).toContain('事件目录与 JSON 批量导入');
+    expect(html).toContain('事件目录');
+    expect(html).toContain('绑定规则');
+    expect(html).not.toContain('ADR-46');
+    expect(html).not.toContain('contract_event_catalogs');
+    expect(html).not.toContain('四态解耦');
+    expect(html).not.toContain('解码已启用');
   });
 
-  it('renders EventCatalogImportModal with dry_run and safety guards', () => {
+  it('renders EventCatalogImportModal with localized labels and safety guards', () => {
     const html = renderToString(
       <EventCatalogImportModal
         open={true}
@@ -133,10 +141,12 @@ describe('ADR-46 M46-A/B Frontend UI & API Contract Suite', () => {
         onImported={() => undefined}
       />
     );
-    expect(html).toContain('EventCatalogManifest v1.0');
+    expect(html).toContain('导入事件清单');
     expect(html).toContain('btn-catalog-dry-run');
+    expect(html).toContain('先校验预览');
     expect(html).toContain('btn-catalog-commit-import');
-    expect(html).toContain('catalog_sha256');
+    expect(html).toContain('不会自动启用重放注入');
+    expect(html).not.toContain('ADR-46');
   });
 
   it('constructs exact ADR-46 API paths and query parameters', async () => {

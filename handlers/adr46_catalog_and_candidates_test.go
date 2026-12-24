@@ -717,3 +717,199 @@ func TestADR46_M46B_VersionedObservationDecodeAndCandidatePrivacy(t *testing.T) 
 		t.Fatalf("expected static catalog entry matching arch_process_ids via publishers_hint, got %+v", archCandResp.Items)
 	}
 }
+
+func TestListContractEventCatalogs_SummaryBindingAggAndPagination(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	origDB := models.DB
+	origCfg := config.AppConfig
+	models.DB = db
+	config.AppConfig = config.Config{Auth: config.AuthSection{JWTSecret: "event-catalog-list-secret-0123456789"}}
+	t.Cleanup(func() {
+		models.DB = origDB
+		config.AppConfig = origCfg
+	})
+
+	tree, err := models.SeedTestProductTree(db, "CAT_LIST_PROD", nil)
+	if err != nil {
+		t.Fatalf("seed product tree: %v", err)
+	}
+	ver, err := models.ResolveProductVersion(db, tree.Product.ID, 0, true)
+	if err != nil {
+		t.Fatalf("resolve default version: %v", err)
+	}
+	_, userJWT := createTestUser(t, db, "cat-list-user", "developer")
+
+	cStructLayout := datatypes.JSON(`[{"name":"errorCode","type":"uint64_le","offset":0},{"name":"actionId","type":"int32_le","offset":8,"is_correlation":true},{"name":"isCancelled","type":"int32_le","offset":12}]`)
+	seedCats := []models.ContractEventCatalog{
+		{
+			ProductID:            tree.Product.ID,
+			VersionID:            ver.ID,
+			Topic:                "MSC_PARA_EVENT",
+			PayloadFormat:        models.EventPayloadFormatCStruct,
+			PayloadType:          "SCActionResultAvailableMsg",
+			StructSize:           16,
+			StructLayout:         cStructLayout,
+			DecodeEnabled:        true,
+			StatefulHint:         true,
+			CorrelationFieldHint: "actionId",
+			PublishersHint:       datatypes.JSON(`["sc"]`),
+			SubscribersHint:      datatypes.JSON(`["wal"]`),
+			Description:          "测量端异步动作结果",
+		},
+		{
+			ProductID:       tree.Product.ID,
+			VersionID:       ver.ID,
+			Topic:           "WAC_STATUS_CHANGED",
+			PayloadFormat:   models.EventPayloadFormatProtobuf,
+			PayloadType:     "wa.wal.WACStatusChangedMsg",
+			ProtoFile:       "wa/wal/WALServiceMsg.proto",
+			DecodeEnabled:   true,
+			PublishersHint:  datatypes.JSON(`["wal_pub"]`),
+			SubscribersHint: datatypes.JSON(`["ui"]`),
+			Description:     "状态变更通知",
+		},
+		{
+			ProductID:     tree.Product.ID,
+			VersionID:     ver.ID,
+			Topic:         "RAW_NOTIFY_ALPHA",
+			PayloadFormat: models.EventPayloadFormatRawBytes,
+			DecodeEnabled: true,
+			Description:   "原始通知",
+		},
+		{
+			ProductID:     tree.Product.ID,
+			VersionID:     ver.ID,
+			IsDynamic:     true,
+			TopicPattern:  "UNIT_STATUS_{unitId}",
+			PayloadFormat: models.EventPayloadFormatRawBytes,
+			DecodeEnabled: true,
+			Description:   "动态模板",
+		},
+	}
+	for i := range seedCats {
+		if err := models.UpsertEventCatalog(db, &seedCats[i]); err != nil {
+			t.Fatalf("upsert seed catalog %d: %v", i, err)
+		}
+	}
+
+	// 为 MSC_PARA_EVENT 创建 ENABLED+inject+锁定指纹不一致 的绑定 + 1 条 DRAFT 绑定
+	// 为 WAC_STATUS_CHANGED 创建 1 条 DRAFT 绑定
+	b1 := models.ContractEventBinding{
+		ProductID:           tree.Product.ID,
+		VersionID:           ver.ID,
+		Topic:               "MSC_PARA_EVENT",
+		PayloadSchema:       "SCActionResultAvailableMsg",
+		CorrelationField:    "actionId",
+		Status:              models.EventBindingStatusEnabled,
+		Stateful:            true,
+		Enabled:             true,
+		InjectEnabled:       true,
+		LockedCatalogSHA256: "outdated-sha-000000",
+	}
+	b2 := models.ContractEventBinding{
+		ProductID:     tree.Product.ID,
+		VersionID:     0, // 全局绑定同样应聚合
+		Topic:         "MSC_PARA_EVENT",
+		PayloadSchema: "SCActionResultAvailableMsg",
+		Status:        models.EventBindingStatusDraft,
+		Enabled:       false,
+	}
+	b3 := models.ContractEventBinding{
+		ProductID:     tree.Product.ID,
+		VersionID:     ver.ID,
+		Topic:         "WAC_STATUS_CHANGED",
+		PayloadSchema: "wa.wal.WACStatusChangedMsg",
+		Status:        models.EventBindingStatusDraft,
+		Enabled:       false,
+	}
+	for _, b := range []models.ContractEventBinding{b1, b2, b3} {
+		if err := db.Create(&b).Error; err != nil {
+			t.Fatalf("create binding: %v", err)
+		}
+	}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	handlers.RegisterAPIRoutes(r)
+
+	doGet := func(path string) (int, struct {
+		Items    []handlers.EventCatalogListItemDTO `json:"items"`
+		Total    int                                `json:"total"`
+		Page     int                                `json:"page"`
+		PageSize int                                `json:"page_size"`
+		Summary  handlers.EventCatalogSummaryDTO    `json:"summary"`
+	}) {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+userJWT)
+		req.Header.Set("X-Product-ID", fmt.Sprintf("%d", tree.Product.ID))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var out struct {
+			Items    []handlers.EventCatalogListItemDTO `json:"items"`
+			Total    int                                `json:"total"`
+			Page     int                                `json:"page"`
+			PageSize int                                `json:"page_size"`
+			Summary  handlers.EventCatalogSummaryDTO    `json:"summary"`
+		}
+		if w.Code == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatalf("unmarshal %s: %v", path, err)
+			}
+		}
+		return w.Code, out
+	}
+
+	// 1. 不传分页参数，向后兼容返回全部 + 准确汇总与绑定聚合
+	code, all := doGet(fmt.Sprintf("/api/contract-event-catalog?version_id=%d", ver.ID))
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if all.Total != 4 || len(all.Items) != 4 {
+		t.Fatalf("expected 4 items, got total=%d len=%d", all.Total, len(all.Items))
+	}
+	if all.Summary.Total != 4 || all.Summary.Protobuf != 1 || all.Summary.CStruct != 1 ||
+		all.Summary.RawBytes != 2 || all.Summary.Dynamic != 1 || all.Summary.Stateful != 1 ||
+		all.Summary.Bound != 2 || all.Summary.DraftBound != 1 {
+		t.Fatalf("unexpected summary: %+v", all.Summary)
+	}
+	byTopic := map[string]handlers.EventCatalogListItemDTO{}
+	for _, it := range all.Items {
+		byTopic[it.Topic] = it
+	}
+	msc := byTopic["MSC_PARA_EVENT"]
+	if msc.BindingCount != 2 || msc.BindingStatus != models.EventBindingStatusEnabled || !msc.InjectEnabled || !msc.HasDefinitionDrift {
+		t.Fatalf("unexpected MSC_PARA_EVENT agg: %+v", msc)
+	}
+	wac := byTopic["WAC_STATUS_CHANGED"]
+	if wac.BindingCount != 1 || wac.BindingStatus != models.EventBindingStatusDraft || wac.InjectEnabled || wac.HasDefinitionDrift {
+		t.Fatalf("unexpected WAC_STATUS_CHANGED agg: %+v", wac)
+	}
+
+	// 2. 分页验证
+	code, paged := doGet(fmt.Sprintf("/api/contract-event-catalog?version_id=%d&page=2&page_size=2", ver.ID))
+	if code != http.StatusOK || paged.Total != 4 || len(paged.Items) != 2 || paged.Page != 2 || paged.PageSize != 2 {
+		t.Fatalf("unexpected paged resp: code=%d total=%d len=%d page=%d pageSize=%d", code, paged.Total, len(paged.Items), paged.Page, paged.PageSize)
+	}
+
+	// 3. 筛选与发布方关键词搜索（summary 始终反映全量）
+	code, sf := doGet(fmt.Sprintf("/api/contract-event-catalog?version_id=%d&stateful_hint=true", ver.ID))
+	if code != http.StatusOK || sf.Total != 1 || sf.Items[0].Topic != "MSC_PARA_EVENT" || sf.Summary.Total != 4 {
+		t.Fatalf("unexpected stateful filter resp: code=%d total=%d summary=%+v", code, sf.Total, sf.Summary)
+	}
+	code, bound := doGet(fmt.Sprintf("/api/contract-event-catalog?version_id=%d&binding_status=BOUND", ver.ID))
+	if code != http.StatusOK || bound.Total != 2 {
+		t.Fatalf("unexpected BOUND resp: code=%d total=%d", code, bound.Total)
+	}
+	code, unbound := doGet(fmt.Sprintf("/api/contract-event-catalog?version_id=%d&binding_status=UNBOUND", ver.ID))
+	if code != http.StatusOK || unbound.Total != 2 {
+		t.Fatalf("unexpected UNBOUND resp: code=%d total=%d", code, unbound.Total)
+	}
+	code, draft := doGet(fmt.Sprintf("/api/contract-event-catalog?version_id=%d&binding_status=DRAFT", ver.ID))
+	if code != http.StatusOK || draft.Total != 1 || draft.Items[0].Topic != "WAC_STATUS_CHANGED" {
+		t.Fatalf("unexpected DRAFT resp: code=%d total=%d", code, draft.Total)
+	}
+	code, searched := doGet(fmt.Sprintf("/api/contract-event-catalog?version_id=%d&search=wal_pub", ver.ID))
+	if code != http.StatusOK || searched.Total != 1 || searched.Items[0].Topic != "WAC_STATUS_CHANGED" {
+		t.Fatalf("unexpected publisher search resp: code=%d total=%d", code, searched.Total)
+	}
+}

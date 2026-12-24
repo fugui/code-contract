@@ -22,16 +22,25 @@ import {
   X,
 } from 'lucide-react';
 import { Drawer, Pagination, TableToolbar, useClientTable } from '@code/common';
+import { ModuleLink } from '../../components/ModuleLink';
+import * as eventApi from '../../api/contract_event';
 import './ArchProcessBlueprint.css';
+import '../EventContractsWorkbenchPage/EventContractsWorkbenchPage.css';
 import type {
   ArchProcess,
   ArchProcessGroup,
+  ContractEventBinding,
   Module,
   ModuleService,
   ModuleDependency,
   Process,
   AutoPinnedOverride,
 } from '../../types';
+import {
+  formatBindingStatusLabel,
+  getBindingStatusBadgeClass,
+  resolveBindingStatus,
+} from '../EventContractsWorkbenchPage/eventContractHelpers';
 import { isMeshTransportProcess } from '../../types';
 
 const PGRP_CODE_REGEX = /^[A-Z0-9_-]{2,64}$/;
@@ -93,6 +102,26 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
   const [newGroupDesc, setNewGroupDesc] = useState('');
   const [createGroupError, setCreateGroupError] = useState('');
   const switcherRef = useRef<HTMLDivElement | null>(null);
+  const [relatedEventBindings, setRelatedEventBindings] = useState<ContractEventBinding[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof eventApi.listContractEventBindings !== 'function') {
+      return () => {
+        active = false;
+      };
+    }
+    void Promise.resolve(eventApi.listContractEventBindings({ arch_process_id: archProcess.id }))
+      .then((res) => {
+        if (active) setRelatedEventBindings(res?.items || []);
+      })
+      .catch(() => {
+        if (active) setRelatedEventBindings([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [archProcess.id]);
 
   const modulesTable = useClientTable(modules, {
     defaultPageSize: 15,
@@ -1127,6 +1156,50 @@ export const ArchProcessDetailPane: React.FC<ArchProcessDetailPaneProps> = ({
                   </div>
                   <Pagination {...dependenciesTable.paginationProps} />
                 </>
+              )}
+            </div>
+
+            <div className="ec-process-event-section" data-testid="process-related-events-section">
+              <div className="ec-process-event-section__header">
+                <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 600 }}>
+                  {`关联事件契约 (${relatedEventBindings.length})`}
+                </h4>
+                <ModuleLink to="/event-contracts?view=bindings" className="code-btn code-btn--secondary code-btn--xs">
+                  前往事件契约管理
+                </ModuleLink>
+              </div>
+              {relatedEventBindings.length === 0 ? (
+                <div className="ec-empty-hint">当前标准进程暂无关联的 Pub/Sub 事件绑定规则。</div>
+              ) : (
+                <div className="ec-process-event-list">
+                  {relatedEventBindings.map((b) => {
+                    const st = resolveBindingStatus(b);
+                    const isPub = String(b.publisher_process_id || '') === String(archProcess.id);
+                    const isSub = String(b.subscriber_process_id || '') === String(archProcess.id);
+                    return (
+                      <div key={String(b.id)} className="ec-process-event-item">
+                        <div className="ec-actions-cell">
+                          {isPub && <span className="code-badge code-badge--info">发布</span>}
+                          {isSub && <span className="code-badge code-badge--warning">订阅</span>}
+                          <ModuleLink
+                            to={`/event-contracts?view=catalog&topic=${encodeURIComponent(b.topic)}`}
+                            className="code-font-mono"
+                          >
+                            {b.topic}
+                          </ModuleLink>
+                        </div>
+                        <div className="ec-actions-cell">
+                          <span className={getBindingStatusBadgeClass(st)}>
+                            {formatBindingStatusLabel(st)}
+                          </span>
+                          {b.inject_enabled && (
+                            <span className="code-badge code-badge--info">允许重放注入</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>

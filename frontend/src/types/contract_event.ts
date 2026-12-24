@@ -458,8 +458,33 @@ export interface ContractEventCatalog {
   catalog_sha256: string;
   manifest_sha256?: string;
   source_refs?: string[];
+  binding_count?: number;
+  binding_status?: EventBindingStatus | '';
+  inject_enabled?: boolean;
+  has_definition_drift?: boolean;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface EventCatalogSummaryDTO {
+  total: number;
+  protobuf: number;
+  c_struct: number;
+  raw_bytes: number;
+  dynamic: number;
+  stateful: number;
+  bound: number;
+  draft_bound: number;
+}
+
+export interface ContractEventCatalogListResp {
+  items: ContractEventCatalog[];
+  total?: number;
+  page?: number;
+  page_size?: number;
+  summary?: EventCatalogSummaryDTO;
+  version_id: number;
+  descriptor_fingerprint: string;
 }
 
 export interface EventMessageCandidateDTO {

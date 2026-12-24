@@ -20,6 +20,7 @@ import {
   Compass,
   ListChecks,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import {
   AUTH_TOKEN_KEY,
@@ -66,6 +67,7 @@ import { GoldenSuitesWorkbenchPage } from './pages/GoldenSuitesWorkbenchPage';
 import CIGatesWorkbenchPage from './pages/CIGatesWorkbenchPage';
 import ProtoRemediationWorkbenchPage from './pages/ProtoRemediationWorkbenchPage';
 import DiscoveryWorkbenchPage from './pages/DiscoveryWorkbenchPage';
+import EventContractsWorkbenchPage from './pages/EventContractsWorkbenchPage';
 import type { CurrentUserProfile } from './types';
 
 // 安装全局 fetch 拦截器：在微前端嵌入模式下自动将 /api/* 重写为 /<MODULE_KEY>/api/* 并注入 Bearer Token
@@ -112,6 +114,11 @@ export const ArchitectureRouteWrapper: React.FC<{ isEmbedded?: boolean }> = ({ i
     searchParams.delete('tree');
     searchParams.set('catalog_view', 'inbox');
     return <RouteRedirect target={resolveModulePath(`/proto-catalog?${searchParams}${location.hash}`, Boolean(isEmbedded))} />;
+  }
+  if (searchParams.get('tree') === 'event_bindings') {
+    searchParams.delete('tree');
+    const qs = searchParams.toString();
+    return <RouteRedirect target={`${resolveModulePath(`/event-contracts${qs ? `?${qs}` : ''}`, Boolean(isEmbedded))}${location.hash || ''}`} />;
   }
   if (tab === 'topology' || tab === 'physical' || tab === 'verify') {
     const nextParams = new URLSearchParams(location.search);
@@ -273,6 +280,8 @@ const renderNavIcon = (path: string) => {
       return <Code2 size={16} />;
     case '/proto-pipeline':
       return <FileCode size={16} />;
+    case '/event-contracts':
+      return <Zap size={16} />;
     case '/proto-governance':
       return <ShieldCheck size={16} />;
     case '/proto-remediation':
@@ -336,6 +345,8 @@ export const EmbeddedRoutes: React.FC = () => {
       <Route path={`${MODULE_BASE_PATH}/proto-sources`} element={<ProtoSourcesRouteWrapper isEmbedded />} />
       <Route path="/proto-pipeline" element={<PoolBoundary><ProtoPipelineWorkbenchPage /></PoolBoundary>} />
       <Route path={`${MODULE_BASE_PATH}/proto-pipeline`} element={<PoolBoundary><ProtoPipelineWorkbenchPage /></PoolBoundary>} />
+      <Route path="/event-contracts" element={<EventContractsWorkbenchPage />} />
+      <Route path={`${MODULE_BASE_PATH}/event-contracts`} element={<EventContractsWorkbenchPage />} />
       <Route path="/proto-governance" element={<PoolBoundary><ProtoGovernanceWorkbenchPage /></PoolBoundary>} />
       <Route path={`${MODULE_BASE_PATH}/proto-governance`} element={<PoolBoundary><ProtoGovernanceWorkbenchPage /></PoolBoundary>} />
       <Route path="/proto-remediation" element={<PoolBoundary><ProtoRemediationWorkbenchPage /></PoolBoundary>} />
@@ -491,6 +502,7 @@ export const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }
             <Route path="/proto-catalog" element={<PoolBoundary><ProtoCatalogWorkbenchPage /></PoolBoundary>} />
             <Route path="/proto-sources" element={<ProtoSourcesRouteWrapper />} />
             <Route path="/proto-pipeline" element={<PoolBoundary><ProtoPipelineWorkbenchPage /></PoolBoundary>} />
+            <Route path="/event-contracts" element={<EventContractsWorkbenchPage />} />
             <Route path="/proto-governance" element={<PoolBoundary><ProtoGovernanceWorkbenchPage /></PoolBoundary>} />
             <Route path="/proto-remediation" element={<PoolBoundary><ProtoRemediationWorkbenchPage /></PoolBoundary>} />
             <Route path="/ci-gates" element={<CIGatesWorkbenchPage />} />

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ModuleLink } from '../../components/ModuleLink';
 import { exportProtoDocsMarkdown } from '../../api/schema';
+import * as eventApi from '../../api/contract_event';
 import { formatLineageClaimStatus, formatStreamMode } from '../../utils/catalogTerms';
 import { useToast } from '../../utils/toast';
 import type {
@@ -358,6 +359,36 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
   const toast = useToast();
   useRecent('doc', detail.service_name, detail.schema_id);
   const [exporting, setExporting] = useState(false);
+  const [relatedEventCount, setRelatedEventCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof eventApi.listContractEventBindings !== 'function') {
+      return () => {
+        active = false;
+      };
+    }
+    const methodNames = new Set((detail.methods || []).map((m) => m.operation));
+    void Promise.resolve(eventApi.listContractEventBindings())
+      .then((res) => {
+        if (!active) return;
+        const matched = (res?.items || []).filter((b) => {
+          if (b.entry_service_name && b.entry_service_name === detail.service_name) return true;
+          if (!b.entry_operation) return false;
+          return b.entry_operation
+            .split(',')
+            .map((op) => op.trim())
+            .some((op) => op && methodNames.has(op));
+        });
+        setRelatedEventCount(matched.length);
+      })
+      .catch(() => {
+        if (active) setRelatedEventCount(0);
+      });
+    return () => {
+      active = false;
+    };
+  }, [detail.service_name, detail.methods]);
 
   const handleExportMarkdown = async () => {
     setExporting(true);
@@ -504,6 +535,19 @@ export const ServiceReferenceDocView: React.FC<ServiceReferenceDocViewProps> = (
             className="pdoc-deep-link"
           >
             关联黄金用例 <ExternalLink size={12} />
+          </ModuleLink>
+          <span className="pdoc-ecology-bar__label">事件契约</span>
+          <ModuleLink
+            to={
+              relatedEventCount > 0
+                ? `/event-contracts?view=bindings&search=${encodeURIComponent(detail.service_name)}`
+                : '/event-contracts'
+            }
+            className="pdoc-deep-link"
+            data-testid="service-related-events-link"
+          >
+            {relatedEventCount > 0 ? `关联事件 (${relatedEventCount})` : '事件契约'}
+            <ExternalLink size={12} />
           </ModuleLink>
         </div>
 

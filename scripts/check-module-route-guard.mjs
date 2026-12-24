@@ -35,6 +35,7 @@ const MODULE_ROUTE_SEGMENTS = [
   'proto-catalog',
   'proto-sources',
   'proto-pipeline',
+  'event-contracts',
   'proto-governance',
   'proto-remediation',
   'ci-gates',

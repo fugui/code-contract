@@ -11,7 +11,7 @@ export const DEFAULT_ENTRY_PATH = `${MODULE_BASE_PATH}/dashboard`;
 export const DEFAULT_STANDALONE_PATH = '/dashboard';
 
 // 标准侧边栏菜单契约（由 CodeBench 宿主在运行时通过 remoteEntry.js -> ./menu 动态拉取）
-// ADR-40 六组十六项，模块参数配置仅管理员可见。
+// 六组十七项，模块参数配置仅管理员可见。
 export const contractMenuConfig: ContractMenuConfig = {
   moduleKey: MODULE_KEY,
   moduleName: MODULE_TITLE,
@@ -39,6 +39,11 @@ export const contractMenuConfig: ContractMenuConfig = {
           path: '/proto-pipeline',
           label: '契约入库',
           icon: 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4',
+        },
+        {
+          path: '/event-contracts',
+          label: '事件契约',
+          icon: 'M4.9 19.1C1 15.2 1 8.8 4.9 4.9m2.8 11.4a6 6 0 010-8.5m8.5 8.5a6 6 0 000-8.5m2.9 11.3c3.9-3.9 3.9-10.2 0-14.1M12 12h.01',
         },
       ],
     },

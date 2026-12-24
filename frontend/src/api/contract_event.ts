@@ -4,6 +4,7 @@ import type {
   ContractEventAnatomyDTO,
   ContractEventBinding,
   ContractEventCatalog,
+  ContractEventCatalogListResp,
   CrossSideCorrelationReport,
   AgentEventPolicy,
   ContractEventRecord,
@@ -310,18 +311,26 @@ export async function listContractEventCatalogs(params?: {
   search?: string;
   payload_format?: string;
   is_dynamic?: boolean;
+  stateful_hint?: boolean;
+  binding_status?: string;
+  page?: number;
+  page_size?: number;
 }) {
   const query = new URLSearchParams();
   if (params?.version_id) query.set('version_id', String(params.version_id));
   if (params?.search) query.set('search', params.search);
   if (params?.payload_format) query.set('payload_format', params.payload_format);
   if (typeof params?.is_dynamic === 'boolean') query.set('is_dynamic', String(params.is_dynamic));
+  if (typeof params?.stateful_hint === 'boolean') {
+    query.set('stateful_hint', String(params.stateful_hint));
+  }
+  if (params?.binding_status) query.set('binding_status', params.binding_status);
+  if (params?.page && params.page > 0) query.set('page', String(params.page));
+  if (params?.page_size && params.page_size > 0) query.set('page_size', String(params.page_size));
   const qs = query.toString();
-  return apiRequest<{
-    items: ContractEventCatalog[];
-    version_id: number;
-    descriptor_fingerprint: string;
-  }>(`/contract-event-catalog${qs ? `?${qs}` : ''}`);
+  return apiRequest<ContractEventCatalogListResp>(
+    `/contract-event-catalog${qs ? `?${qs}` : ''}`
+  );
 }
 
 export async function importContractEventCatalog(
