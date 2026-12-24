@@ -51,50 +51,51 @@ type AgentServerConfig struct {
 
 // AgentServer code-contract-agent HTTP REST + WebSocket 二进制数据面服务端
 type AgentServer struct {
-	mu                  sync.Mutex
-	cfg                 AgentServerConfig
-	allowPrefixes       []netip.Prefix
-	claimCode           string
-	bootID              string
-	startedAt           time.Time
-	buffer              *BoundedSessionBuffer
-	obsBuffer           *BoundedSessionBuffer
-	wsWakeCh            chan struct{}
-	stopDrainTimeout    time.Duration
-	ebpfMgr             *ebpf.Manager
-	drtDriver           *transport.DRTUprobeDriver
-	replayExec          *replay.ReplayExecutor
-	procScanner         *ebpf.ProcScanner
-	activeLeaseType     string
-	activeRefID         uint64
-	lastContactAt       time.Time
-	wsActive            int32
-	wsSentFrames        atomic.Int64
-	httpServer          *http.Server
-	listener            net.Listener
-	watchdogStop        chan struct{}
-	upgrader            websocket.Upgrader
-	armedRevision       uint64
-	armedDigest         string
-	armedProcesses      []agentproto.ProcessMonitorSpec
-	latestDiags         []agentproto.ProcessDiagStatus
-	activeCSGSim        *csg.SimController
-	activeDone          chan struct{}
-	transportRegistry   *transport.Registry
-	pubsubCtrl          *transport.PubsubCaptureController
-	syncMonitorsFn      func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error)
-	eventInjectFactory  func(uid uint32, netnsPath string) eventChannelClient
-	pidUIDLookup        func(pid uint32) (uint32, string, error)
-	activeEventCli      eventChannelClient
-	activeAllowedTopics map[string]bool
-	activeEventPID      uint32
-	activeEventUID      uint32
-	cachedMQPorts       map[uint32]uint16
-	eventInjectReady    bool
-	eventCheckDetail    string
-	eventCheckAt        time.Time
-	noiseFilterMu       sync.RWMutex
-	noiseFilter         *sessionNoiseFilter
+	mu                             sync.Mutex
+	cfg                            AgentServerConfig
+	allowPrefixes                  []netip.Prefix
+	claimCode                      string
+	bootID                         string
+	startedAt                      time.Time
+	buffer                         *BoundedSessionBuffer
+	obsBuffer                      *BoundedSessionBuffer
+	wsWakeCh                       chan struct{}
+	stopDrainTimeout               time.Duration
+	ebpfMgr                        *ebpf.Manager
+	drtDriver                      *transport.DRTUprobeDriver
+	replayExec                     *replay.ReplayExecutor
+	procScanner                    *ebpf.ProcScanner
+	activeLeaseType                string
+	activeRefID                    uint64
+	activeSessionExpectsTCPIngress bool
+	lastContactAt                  time.Time
+	wsActive                       int32
+	wsSentFrames                   atomic.Int64
+	httpServer                     *http.Server
+	listener                       net.Listener
+	watchdogStop                   chan struct{}
+	upgrader                       websocket.Upgrader
+	armedRevision                  uint64
+	armedDigest                    string
+	armedProcesses                 []agentproto.ProcessMonitorSpec
+	latestDiags                    []agentproto.ProcessDiagStatus
+	activeCSGSim                   *csg.SimController
+	activeDone                     chan struct{}
+	transportRegistry              *transport.Registry
+	pubsubCtrl                     *transport.PubsubCaptureController
+	syncMonitorsFn                 func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error)
+	eventInjectFactory             func(uid uint32, netnsPath string) eventChannelClient
+	pidUIDLookup                   func(pid uint32) (uint32, string, error)
+	activeEventCli                 eventChannelClient
+	activeAllowedTopics            map[string]bool
+	activeEventPID                 uint32
+	activeEventUID                 uint32
+	cachedMQPorts                  map[uint32]uint16
+	eventInjectReady               bool
+	eventCheckDetail               string
+	eventCheckAt                   time.Time
+	noiseFilterMu                  sync.RWMutex
+	noiseFilter                    *sessionNoiseFilter
 }
 
 // NewAgentServer 构造 Agent 服务端实例
@@ -356,6 +357,7 @@ func (s *AgentServer) PurgeAll() {
 	s.activeCSGSim = nil
 	s.activeLeaseType = ""
 	s.activeRefID = 0
+	s.activeSessionExpectsTCPIngress = false
 	s.activeDone = nil
 	s.armedRevision = 0
 	s.armedDigest = ""
@@ -380,6 +382,7 @@ func (s *AgentServer) releaseStaleLease() {
 	sim := s.activeCSGSim
 	s.activeLeaseType = ""
 	s.activeRefID = 0
+	s.activeSessionExpectsTCPIngress = false
 	s.activeCSGSim = nil
 	s.activeDone = nil
 	s.mu.Unlock()
@@ -694,6 +697,7 @@ func (s *AgentServer) handleSyncMonitors(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Conflict: Agent leased by other task", http.StatusConflict)
 		return
 	}
+	acquiredNewLease := s.activeLeaseType == ""
 	s.activeLeaseType = "RECORDING"
 	s.activeRefID = req.SessionID
 	s.mu.Unlock()
@@ -707,10 +711,38 @@ func (s *AgentServer) handleSyncMonitors(w http.ResponseWriter, r *http.Request)
 	}
 	diags, err := syncFn(req.SessionID, enrichedSpecs)
 	if err != nil {
+		if acquiredNewLease {
+			s.mu.Lock()
+			if s.activeLeaseType == "RECORDING" && s.activeRefID == req.SessionID {
+				s.activeLeaseType = ""
+				s.activeRefID = 0
+				s.activeSessionExpectsTCPIngress = false
+			}
+			s.mu.Unlock()
+			s.setNoiseFilter(nil)
+		}
 		log.Printf("[Agent] [❌ 下发监控失败 (HTTP 503)]: %v (SessionID=%d)", err, req.SessionID)
-		http.Error(w, fmt.Sprintf("下发监控失败: %v", err), http.StatusServiceUnavailable)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"error":       fmt.Sprintf("下发监控失败: %v", err),
+			"diagnostics": diags,
+		})
 		return
 	}
+
+	expectsTCPIngress := false
+	for _, p := range enrichedSpecs {
+		if !p.IsPureMesh() && p.ListenPort > 0 {
+			expectsTCPIngress = true
+			break
+		}
+	}
+	s.mu.Lock()
+	if s.activeLeaseType == "RECORDING" && s.activeRefID == req.SessionID {
+		s.activeSessionExpectsTCPIngress = expectsTCPIngress
+	}
+	s.mu.Unlock()
 
 	if s.transportRegistry != nil {
 		pidMap := make(map[uint64]uint32)
@@ -879,7 +911,11 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	log.Printf("[Agent] [HTTP] 收到停录请求: ActiveSessionID=%d (RemoteAddr: %s)", oldRefID, r.RemoteAddr)
+	expectsTCPIngress := s.activeSessionExpectsTCPIngress
+	s.activeSessionExpectsTCPIngress = false
 	s.mu.Unlock()
+
+	hadActiveTCPTracepoints := s.ebpfMgr != nil && s.ebpfMgr.ActiveRWLinkCount() > 0
 
 	// 1. 先平滑停止探针生产并排空在途内核 RingBuf 数据，期间暂保留租约防止并发心跳误判 (ADR-46 D2.3)
 	if s.ebpfMgr != nil {
@@ -960,6 +996,9 @@ func (s *AgentServer) handleStopMonitor(w http.ResponseWriter, r *http.Request) 
 		finalSnap.drt.ValidFrames, finalSnap.drt.WriteEvents, finalSnap.drt.ReadEvents, finalSnap.drt.TruncatedFrames, finalSnap.drt.DroppedEvents,
 		pubsubStats.Captured, pubsubStats.Filtered, pubsubStats.Dropped, pubsubStats.ReadErr,
 		pubsubStats.ObsPreHits, pubsubStats.ObsSuppressed, pubsubStats.ObsDropped, obsBufDropped, drainTimeoutDrops, finalSnap.wsSent)
+	if expectsTCPIngress && finalSnap.ingress.CapturedFrames == 0 && !hadActiveTCPTracepoints {
+		s.logf("[Agent] [⚠️ 入站零采集告警]: SessionID=%d 包含监听端口>0的 TCP 进程，但停录前未检测到活跃 TCP tracepoint 且 TCP-In=0", oldRefID)
+	}
 
 	resp := agentproto.StopMonitorResp{
 		CapturedFrames:                total,

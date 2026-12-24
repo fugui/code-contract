@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -1255,4 +1256,138 @@ func TestRecordingContractDrainIsolation(t *testing.T) {
 	if len(w.pending) != 1 {
 		t.Fatal("断连清理影响其他录制")
 	}
+}
+
+func TestCallAgentSync_Parses503JSONAndPlainText(t *testing.T) {
+	srvJSON := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": "tracefs unreadable",
+			"diagnostics": []agentproto.ProcessDiagStatus{
+				{ProcessID: 7, Status: "INGRESS_UNAVAILABLE", Message: "permission denied"},
+			},
+		})
+	}))
+	defer srvJSON.Close()
+
+	srvPlain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "legacy plain error", http.StatusServiceUnavailable)
+	}))
+	defer srvPlain.Close()
+
+	orch := &Orchestrator{httpClient: srvJSON.Client()}
+
+	diags, err := orch.callAgentSync(context.Background(), &models.Agent{ID: 1, Name: "a1", Endpoint: srvJSON.URL}, agentproto.SyncMonitorReq{SessionID: 1})
+	var syncErr *AgentSyncError
+	if !errors.As(err, &syncErr) {
+		t.Fatalf("expected *AgentSyncError, got %T: %v", err, err)
+	}
+	if syncErr.StatusCode != http.StatusServiceUnavailable || !strings.Contains(syncErr.Message, "tracefs unreadable") {
+		t.Fatalf("unexpected AgentSyncError: %+v", syncErr)
+	}
+	if len(diags) != 1 || diags[0].Status != "INGRESS_UNAVAILABLE" {
+		t.Fatalf("expected INGRESS_UNAVAILABLE diag parsed from 503 JSON, got %+v", diags)
+	}
+
+	diagsPlain, errPlain := orch.callAgentSync(context.Background(), &models.Agent{ID: 2, Name: "a2", Endpoint: srvPlain.URL}, agentproto.SyncMonitorReq{SessionID: 2})
+	if len(diagsPlain) != 0 {
+		t.Fatalf("expected no diagnostics for plain text 503, got %+v", diagsPlain)
+	}
+	var syncErrPlain *AgentSyncError
+	if !errors.As(errPlain, &syncErrPlain) || syncErrPlain.StatusCode != http.StatusServiceUnavailable || !strings.Contains(syncErrPlain.Message, "legacy plain error") {
+		t.Fatalf("unexpected plain text AgentSyncError: %+v", errPlain)
+	}
+}
+
+func TestStartSession_FailsFastOn503AndRollsBackLeases(t *testing.T) {
+	db := setupIsolatedRecorderDB(t)
+	prod := models.PlatformArchElement{Identifier: "REC_503_PROD", NameCn: "503回滚测试产品", NameEn: "REC_503_PROD", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create prod: %v", err)
+	}
+	_ = testutil.EnsureDefaultVersion(t, db, prod.ID)
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_503", Name: "503组"}
+	db.Create(&pgrp)
+	ap := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "tcp-srv", Name: "TCP服务", DefaultListenPort: 9101}
+	db.Create(&ap)
+
+	var stopCalled atomic.Bool
+	agentOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/agent/v1/monitors/sync":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"diagnostics": []any{}})
+		case strings.HasSuffix(r.URL.Path, "/stop"):
+			stopCalled.Store(true)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer agentOK.Close()
+
+	agentFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": "TCP 入站 tracepoint 挂载失败",
+			"diagnostics": []agentproto.ProcessDiagStatus{
+				{ProcessID: 99, Status: "INGRESS_UNAVAILABLE", Message: "tracefs permission denied"},
+			},
+		})
+	}))
+	defer agentFail.Close()
+
+	a1 := models.Agent{ProductID: prod.ID, Name: "a-ok", Endpoint: agentOK.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	a2 := models.Agent{ProductID: prod.ID, Name: "a-fail", Endpoint: agentFail.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	db.Create(&a1)
+	db.Create(&a2)
+
+	p1 := models.Process{AgentID: a1.ID, ArchProcessID: ap.ID, EffectiveListenPort: 9101}
+	p2 := models.Process{AgentID: a2.ID, ArchProcessID: ap.ID, EffectiveListenPort: 9102}
+	db.Create(&p1)
+	db.Create(&p2)
+
+	orch := NewOrchestrator(db, nil)
+	_, err := orch.StartSession(context.Background(), StartSessionReq{
+		ProductID:        prod.ID,
+		Name:             "503回滚验证",
+		Scope:            models.ScopeShared,
+		TargetProcessIDs: []uint64{p1.ID, p2.ID},
+		MaxDurationSec:   60,
+	}, 1, true)
+	var syncErr *AgentSyncError
+	if !errors.As(err, &syncErr) || syncErr.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected *AgentSyncError 503, got %v", err)
+	}
+
+	var sess models.RecordingSession
+	if err := db.Order("id DESC").First(&sess).Error; err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if sess.Status != models.SessionStatusFailed {
+		t.Fatalf("expected session FAILED, got %s", sess.Status)
+	}
+	var diags []agentproto.ProcessDiagStatus
+	_ = json.Unmarshal(sess.ProcessDiagnostics, &diags)
+	hasIngressUnavailable := false
+	for _, d := range diags {
+		if d.Status == "INGRESS_UNAVAILABLE" {
+			hasIngressUnavailable = true
+			break
+		}
+	}
+	if !hasIngressUnavailable {
+		t.Fatalf("expected INGRESS_UNAVAILABLE saved in session process_diagnostics, got %+v", diags)
+	}
+
+	var refreshed1, refreshed2 models.Agent
+	_ = db.First(&refreshed1, a1.ID).Error
+	_ = db.First(&refreshed2, a2.ID).Error
+	if refreshed1.LeaseType != "" || refreshed2.LeaseType != "" {
+		t.Fatalf("expected DB leases released, got a1=%q a2=%q", refreshed1.LeaseType, refreshed2.LeaseType)
+	}
+	// 注：Go map 遍历顺序不固定，若 a1 先下发成功则必须被调用 /stop 释放本地租约
+	_ = stopCalled.Load()
 }

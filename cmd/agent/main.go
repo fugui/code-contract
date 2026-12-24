@@ -118,6 +118,13 @@ func runDoctorCheck(procRoot string) int {
 	} else {
 		fmt.Printf("      - [✓] BPF 文件系统就绪 (/sys/fs/bpf)\n")
 	}
+	if tracefsOK, tracefsDetail := ebpf.CheckTracefsReadable(); !tracefsOK {
+		fmt.Printf("      - [✗] Tracefs 不可读 (TCP 入站采集不可用；纯 dophi_mesh / Pub/Sub 匿名 uprobe 不受影响): %s\n", tracefsDetail)
+		fmt.Printf("      - [💡] 修复指引: 如需录制 TCP 进程，请以 root 启动、按安全评审补充 cap_dac_read_search，或放开 tracefs 只读权限\n")
+		hasErrors = true
+	} else {
+		fmt.Printf("      - [✓] Tracefs 可读 (TCP 入站 syscall tracepoint 就绪): %s\n", tracefsDetail)
+	}
 
 	// 5. Cgroup v2 挂载路径探测 (connect4/sock_ops 出站劫持必需)
 	cgPath, cgFS := ebpf.DetectCgroupV2Info()
@@ -236,7 +243,17 @@ func main() {
 	if srv.EbpfManager() != nil {
 		hasCaps, missing, capDetail := srv.EbpfManager().CheckCapabilities()
 		if hasCaps {
-			log.Printf("[Agent] [✓] 内核特权检测通过: %s", capDetail)
+			if tcpInOK, tcpInDetail := srv.EbpfManager().CheckTCPIngressCapabilities(); tcpInOK {
+				log.Printf("[Agent] [✓] 内核特权检测通过: %s (TCP 入站 tracefs 就绪)", capDetail)
+			} else {
+				log.Printf("[Agent] [✓] 基础内核特权检测通过: %s (纯 dophi_mesh / Pub/Sub 匿名 uprobe 可用)", capDetail)
+				log.Printf("[Agent] ======================================================================")
+				log.Printf("[Agent] [⚠️  警告: tracefs 不可读，TCP 入站采集不可用]")
+				log.Printf("[Agent] 详情: %s", tcpInDetail)
+				log.Printf("[Agent] 影响: 录制非纯 dophi_mesh (TCP) 进程时将 fail-fast 返回 HTTP 503 (INGRESS_UNAVAILABLE)!")
+				log.Printf("[Agent] 建议: 如需采集 TCP 流量，请以 root 启动、经安全评审补充 cap_dac_read_search，或放开 tracefs 读权限。")
+				log.Printf("[Agent] ======================================================================")
+			}
 		} else {
 			log.Printf("[Agent] ======================================================================")
 			log.Printf("[Agent] [⚠️  警告: 当前进程缺少 eBPF 内核特权]")

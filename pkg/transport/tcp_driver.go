@@ -38,13 +38,12 @@ func (d *TCPDriver) Info() DriverInfo {
 	}
 }
 
-// IsAvailable 返回宿主机运行权限
+// IsAvailable 返回宿主机运行权限（基础 eBPF 特权 + tracefs 可读性）
 func (d *TCPDriver) IsAvailable() (bool, string) {
 	if d.mgr == nil {
 		return false, "ebpf manager not initialized"
 	}
-	hasCaps, _, detail := d.mgr.CheckCapabilities()
-	return hasCaps, detail
+	return d.mgr.CheckTCPIngressCapabilities()
 }
 
 // StartCapture 下发采集规格

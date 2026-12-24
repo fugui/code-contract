@@ -5,9 +5,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -97,6 +99,78 @@ func (c *LinuxCapabilityChecker) CheckCapabilities() (bool, []string, string) {
 	return true, nil, fmt.Sprintf("特权完整 (CapEff: 0x%x)", capEff)
 }
 
+const tracefsProbeRelPath = "events/syscalls/sys_enter_recvfrom/id"
+
+var defaultTracefsFallbackRoots = []string{
+	"/sys/kernel/tracing",
+	"/sys/kernel/debug/tracing",
+}
+
+// ProbeTracefsReadable 使用 os.Open 真实打开 tracefs 事件 id 文件来判定当前进程是否具备读权限。
+// 优先解析 mountInfoPath 中 fstype == "tracefs" 且 root == "/" 的挂载点，再按序尝试 fallbackRoots。
+func ProbeTracefsReadable(mountInfoPath string, fallbackRoots []string) (bool, string) {
+	var candidates []string
+	seen := make(map[string]struct{})
+	addCandidate := func(root string) {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			return
+		}
+		if _, ok := seen[root]; ok {
+			return
+		}
+		seen[root] = struct{}{}
+		candidates = append(candidates, root)
+	}
+
+	if mountInfoPath != "" {
+		if data, err := os.ReadFile(mountInfoPath); err == nil {
+			scanner := bufio.NewScanner(strings.NewReader(string(data)))
+			for scanner.Scan() {
+				fields := strings.Fields(scanner.Text())
+				sep := -1
+				for i, f := range fields {
+					if f == "-" {
+						sep = i
+						break
+					}
+				}
+				if sep < 5 || sep+1 >= len(fields) {
+					continue
+				}
+				root := fields[3]
+				mountPoint := fields[4]
+				fsType := fields[sep+1]
+				if fsType == "tracefs" && root == "/" {
+					addCandidate(mountPoint)
+				}
+			}
+		}
+	}
+
+	for _, r := range fallbackRoots {
+		addCandidate(r)
+	}
+
+	var lastErr error
+	for _, root := range candidates {
+		probePath := filepath.Join(root, tracefsProbeRelPath)
+		f, err := os.Open(probePath)
+		if err == nil {
+			_ = f.Close()
+			return true, fmt.Sprintf("tracefs 可读 (%s)", probePath)
+		}
+		lastErr = err
+	}
+
+	return false, fmt.Sprintf("tracefs 不可读（TCP 入站 syscall tracepoint 需要 root、CAP_DAC_READ_SEARCH 或放开 tracefs 读权限；最后错误: %v）", lastErr)
+}
+
+// CheckTracefsReadable 探测当前宿主机的 tracefs 是否对本进程可读（TCP 入站 syscall tracepoint 所需）。
+func CheckTracefsReadable() (bool, string) {
+	return ProbeTracefsReadable("/proc/self/mountinfo", defaultTracefsFallbackRoots)
+}
+
 // LifecycleEventSink 进程生命周期或连接变更事件回调
 type LifecycleEventSink func(eventType uint8, eventData []byte)
 
@@ -110,6 +184,7 @@ type ManagerConfig struct {
 	MaxFramerBudget    int
 	Verbose            bool
 	CapabilityChecker  CapabilityChecker
+	TracefsProbe       func() (bool, string)
 	FrameSink          FrameSinkFunc
 	LifecycleEventSink LifecycleEventSink
 	PIDsChangedSink    func(sessionID uint64, processID uint64, pids []uint32)
@@ -313,19 +388,20 @@ func parsePortFromAddr(raw string) uint16 {
 
 // Manager eBPF 探针装载、规则热更新与生命周期自洁中枢
 type Manager struct {
-	mu            sync.Mutex
-	cfg           ManagerConfig
-	capChecker    CapabilityChecker
-	scanner       *ProcScanner
-	ingressReader *GapAwareIngressReader
-	egressProxy   *EgressProxy
-	objs          *cros_probeObjects
-	links         []link.Link
-	rwLinks       []link.Link
-	ringbufReader *ringbuf.Reader
-	attached      bool
-	watcherStop   chan struct{}
-	sessionID     uint64
+	mu                 sync.Mutex
+	cfg                ManagerConfig
+	capChecker         CapabilityChecker
+	attachTracepointFn func(group, name string, prog *ebpf.Program) (io.Closer, error)
+	scanner            *ProcScanner
+	ingressReader      *GapAwareIngressReader
+	egressProxy        *EgressProxy
+	objs               *cros_probeObjects
+	links              []link.Link
+	rwLinks            []io.Closer
+	ringbufReader      *ringbuf.Reader
+	attached           bool
+	watcherStop        chan struct{}
+	sessionID          uint64
 
 	monitoredProcs      map[uint64]*MonitoredProc // processID -> MonitoredProc
 	statBypassed        int64
@@ -534,6 +610,35 @@ func (m *Manager) CheckCapabilities() (bool, []string, string) {
 	return m.CheckPrivileges()
 }
 
+// CheckTCPIngressCapabilities 分层检查 TCP 入站采集所需能力：基础 4-cap + tracefs 可读性。
+// 不修改 CheckCapabilities() 语义，确保纯 Mesh、Pub/Sub 匿名 uprobe 与 ArmStandby 不受 tracefs 权限影响。
+func (m *Manager) CheckTCPIngressCapabilities() (bool, string) {
+	if m == nil || m.capChecker == nil {
+		return false, "capability checker not initialized"
+	}
+	hasCaps, missing, detail := m.capChecker.CheckCapabilities()
+	if !hasCaps {
+		return false, fmt.Sprintf("缺少基础 eBPF 特权: %s (%s)", strings.Join(missing, ", "), detail)
+	}
+	if m.cfg.TracefsProbe != nil {
+		return m.cfg.TracefsProbe()
+	}
+	if _, isLinux := m.capChecker.(*LinuxCapabilityChecker); isLinux {
+		return CheckTracefsReadable()
+	}
+	return true, detail
+}
+
+// ActiveRWLinkCount 返回当前已挂载的 TCP 读写 tracepoint link 数量
+func (m *Manager) ActiveRWLinkCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.rwLinks)
+}
+
 // IsAttached 返回内核探针当前是否处于挂载状态
 func (m *Manager) IsAttached() bool {
 	m.mu.Lock()
@@ -631,7 +736,7 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 	}
 
 	// 录制阶段：仅存在非纯 Mesh 进程时动态按需挂载 TCP 读写 Tracepoints；纯 Mesh 走 DRT uprobe 无需全局 TCP syscall 挂载
-	needTCPTracepoints := len(specs) == 0
+	needTCPTracepoints := false
 	for _, sp := range specs {
 		if !sp.IsPureMesh() {
 			needTCPTracepoints = true
@@ -639,7 +744,20 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 		}
 	}
 	if needTCPTracepoints {
-		m.attachCaptureTracepointsLocked()
+		if err := m.attachCaptureTracepointsLocked(); err != nil {
+			m.sessionID = 0
+			var diags []agentproto.ProcessDiagStatus
+			for _, sp := range specs {
+				if !sp.IsPureMesh() {
+					diags = append(diags, agentproto.ProcessDiagStatus{
+						ProcessID: sp.ProcessID,
+						Status:    "INGRESS_UNAVAILABLE",
+						Message:   fmt.Sprintf("TCP 入站 tracepoint 挂载失败，无法采集入站流量: %v", err),
+					})
+				}
+			}
+			return diags, fmt.Errorf("TCP 入站 tracepoint 挂载失败: %w", err)
+		}
 	} else {
 		m.detachCaptureTracepointsLocked()
 	}
@@ -1807,35 +1925,118 @@ func (m *Manager) attachLocked() error {
 	return nil
 }
 
-// attachCaptureTracepointsLocked 录制阶段动态挂载大流量读写 Tracepoint
-func (m *Manager) attachCaptureTracepointsLocked() {
-	if m.objs == nil || len(m.rwLinks) > 0 {
-		return
+type tpAttachSpec struct {
+	group     string
+	name      string
+	prog      *ebpf.Program
+	required  bool
+	acceptAlt bool
+}
+
+// attachCaptureTracepointsLocked 录制阶段动态挂载大流量读写 Tracepoint。
+// read/write/recvfrom/sendto (enter+exit) 与 sys_enter_close 全部为必选集；
+// sys_exit_accept4 与 sys_exit_accept 至少须成功其一（兼容 arm64 无 legacy accept）。
+// 任一必选条件未满足时关闭全部已挂载 link 并清空 m.rwLinks 后返回 error，防止残缺缓存与 FD 泄漏。
+func (m *Manager) attachCaptureTracepointsLocked() error {
+	if (m.objs == nil && m.attachTracepointFn == nil) || len(m.rwLinks) > 0 {
+		return nil
 	}
-	var rwLinks []link.Link
-	attachTP := func(group, name string, prog *ebpf.Program) {
-		l, err := link.Tracepoint(group, name, prog, nil)
-		if err == nil {
-			rwLinks = append(rwLinks, l)
-		} else {
-			log.Printf("[eBPF] Tracepoint %s/%s 警告: %v", group, name, err)
+	var (
+		pEnterRead     *ebpf.Program
+		pExitRead      *ebpf.Program
+		pEnterWrite    *ebpf.Program
+		pExitWrite     *ebpf.Program
+		pEnterRecvfrom *ebpf.Program
+		pExitRecvfrom  *ebpf.Program
+		pEnterSendto   *ebpf.Program
+		pExitSendto    *ebpf.Program
+		pExitAccept4   *ebpf.Program
+		pExitAccept    *ebpf.Program
+		pEnterClose    *ebpf.Program
+	)
+	if m.objs != nil {
+		pEnterRead = m.objs.TraceSysEnterRead
+		pExitRead = m.objs.TraceSysExitRead
+		pEnterWrite = m.objs.TraceSysEnterWrite
+		pExitWrite = m.objs.TraceSysExitWrite
+		pEnterRecvfrom = m.objs.TraceSysEnterRecvfrom
+		pExitRecvfrom = m.objs.TraceSysExitRecvfrom
+		pEnterSendto = m.objs.TraceSysEnterSendto
+		pExitSendto = m.objs.TraceSysExitSendto
+		pExitAccept4 = m.objs.TraceSysExitAccept4
+		pExitAccept = m.objs.TraceSysExitAccept
+		pEnterClose = m.objs.TraceSysEnterClose
+	}
+	specs := []tpAttachSpec{
+		{group: "syscalls", name: "sys_enter_read", prog: pEnterRead, required: true},
+		{group: "syscalls", name: "sys_exit_read", prog: pExitRead, required: true},
+		{group: "syscalls", name: "sys_enter_write", prog: pEnterWrite, required: true},
+		{group: "syscalls", name: "sys_exit_write", prog: pExitWrite, required: true},
+		{group: "syscalls", name: "sys_enter_recvfrom", prog: pEnterRecvfrom, required: true},
+		{group: "syscalls", name: "sys_exit_recvfrom", prog: pExitRecvfrom, required: true},
+		{group: "syscalls", name: "sys_enter_sendto", prog: pEnterSendto, required: true},
+		{group: "syscalls", name: "sys_exit_sendto", prog: pExitSendto, required: true},
+		{group: "syscalls", name: "sys_exit_accept4", prog: pExitAccept4, acceptAlt: true},
+		{group: "syscalls", name: "sys_exit_accept", prog: pExitAccept, acceptAlt: true},
+		{group: "syscalls", name: "sys_enter_close", prog: pEnterClose, required: true},
+	}
+	return m.attachTracepointSpecsLocked(specs)
+}
+
+func (m *Manager) attachTracepointSpecsLocked(specs []tpAttachSpec) error {
+	if len(m.rwLinks) > 0 {
+		return nil
+	}
+	attachFn := m.attachTracepointFn
+	if attachFn == nil {
+		attachFn = func(group, name string, prog *ebpf.Program) (io.Closer, error) {
+			return link.Tracepoint(group, name, prog, nil)
 		}
 	}
 
-	attachTP("syscalls", "sys_enter_read", m.objs.TraceSysEnterRead)
-	attachTP("syscalls", "sys_exit_read", m.objs.TraceSysExitRead)
-	attachTP("syscalls", "sys_enter_write", m.objs.TraceSysEnterWrite)
-	attachTP("syscalls", "sys_exit_write", m.objs.TraceSysExitWrite)
-	attachTP("syscalls", "sys_enter_recvfrom", m.objs.TraceSysEnterRecvfrom)
-	attachTP("syscalls", "sys_exit_recvfrom", m.objs.TraceSysExitRecvfrom)
-	attachTP("syscalls", "sys_enter_sendto", m.objs.TraceSysEnterSendto)
-	attachTP("syscalls", "sys_exit_sendto", m.objs.TraceSysExitSendto)
-	attachTP("syscalls", "sys_exit_accept4", m.objs.TraceSysExitAccept4)
-	attachTP("syscalls", "sys_exit_accept", m.objs.TraceSysExitAccept)
-	attachTP("syscalls", "sys_enter_close", m.objs.TraceSysEnterClose)
+	var rwLinks []io.Closer
+	var reqErrs []string
+	var acceptErrs []string
+	acceptCount := 0
+	acceptTotal := 0
+
+	for _, sp := range specs {
+		if sp.acceptAlt {
+			acceptTotal++
+		}
+		l, err := attachFn(sp.group, sp.name, sp.prog)
+		if err == nil {
+			if l != nil {
+				rwLinks = append(rwLinks, l)
+			}
+			if sp.acceptAlt {
+				acceptCount++
+			}
+			continue
+		}
+		log.Printf("[eBPF] Tracepoint %s/%s 挂载失败: %v", sp.group, sp.name, err)
+		if sp.required {
+			reqErrs = append(reqErrs, fmt.Sprintf("%s/%s: %v", sp.group, sp.name, err))
+		} else if sp.acceptAlt {
+			acceptErrs = append(acceptErrs, fmt.Sprintf("%s/%s: %v", sp.group, sp.name, err))
+		}
+	}
+
+	if acceptTotal > 0 && acceptCount == 0 {
+		reqErrs = append(reqErrs, fmt.Sprintf("accept 组至少需挂载一个 (%s)", strings.Join(acceptErrs, "; ")))
+	}
+
+	if len(reqErrs) > 0 {
+		for _, l := range rwLinks {
+			_ = l.Close()
+		}
+		m.rwLinks = nil
+		return fmt.Errorf("入站关键 tracepoint 挂载失败 (%d/%d 成功): %s", len(rwLinks), len(specs), strings.Join(reqErrs, "; "))
+	}
 
 	m.rwLinks = rwLinks
 	log.Printf("[eBPF] 录制阶段动态挂载 %d 个读写 tracepoints (read/write/recvfrom/sendto/accept4/accept/close)", len(rwLinks))
+	return nil
 }
 
 // detachCaptureTracepointsLocked 停录阶段立即卸载大流量读写 Tracepoint (恢复 0 CPU 损耗)

@@ -34,7 +34,7 @@
      - [ ] `rlimit.RemoveMemlock()` 行为结果已明确记录；若出现 `EPERM (MEMLOCK may be too low)`，切换至 **B 组**叠加 `cap_sys_resource=ep` 复测并明确结论。
      - [ ] 确认 `ARMED` 待命期（未开始录制）`ls -l /proc/$(pidof code-contract-agent)/fd | grep perf_event` 数量为 **`0`**。
      - [ ] 确认 `CAPTURING` 录制期间 `anon_inode:[perf_event]` FD 数等于已挂 `(pid, hook)` 链接数，且 `/sys/kernel/tracing/uprobe_events` **零新增**（严禁回退写入 tracefs）。
-   - **已实证提示**：6.4 内核（`perf_event_paranoid=2`、`ulimit -l=8192KB`）下 A 组已可直接通过 `rlimit.RemoveMemlock()`，无需 `cap_sys_resource`；非 root 若未放开 tracefs 只读权限（DAC 权限），核心常驻钩子 `sched_process_exec`（2/3）会因 `permission denied` 退化为 2s 后台进程巡检，属预期现象、不影响 Pub/Sub 匿名 uprobe 挂载与采集。
+   - **已实证提示**：6.4 内核（`perf_event_paranoid=2`、`ulimit -l=8192KB`）下 A 组已可直接通过 `rlimit.RemoveMemlock()`，无需 `cap_sys_resource`；非 root 若未放开 tracefs 只读权限（DAC 权限），核心常驻钩子 `sched_process_exec`（2/3）会因 `permission denied` 退化为 2s 后台进程巡检，**该结论仅对 Pub/Sub 与 DRT 匿名 uprobe 成立；TCP 入站（TCP-In）依赖 syscall tracepoint，tracefs 不可读会导致 TCP 录制 fail-fast（HTTP 503 `INGRESS_UNAVAILABLE`）**。如需录制 TCP 进程，须以 root 运行、经安全评审补 `cap_dac_read_search`，或放开 tracefs 读权限。
 
 ### 1.2 真实 Agent 五出口幂等清理验证
 

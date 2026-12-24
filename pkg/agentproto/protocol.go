@@ -222,7 +222,7 @@ func (s ProcessMonitorSpec) IsPureMesh() bool {
 type ProcessDiagStatus struct {
 	EventTarget        *EventTarget `json:"event_target,omitempty"`
 	ProcessID          uint64       `json:"process_id"`
-	Status             string       `json:"status"`                         // "MONITORING" | "NOT_FOUND" | "PORT_DRIFT" | "CAP_DENIED" | "ERROR"
+	Status             string       `json:"status"`                         // "MONITORING" | "NOT_FOUND" | "PORT_DRIFT" | "CAP_DENIED" | "INGRESS_UNAVAILABLE" | "ERROR"
 	ResolvedPID        uint32       `json:"resolved_pid"`                   // 实时定位到的主 OS PID
 	ResolvedPIDs       []uint32     `json:"resolved_pids,omitempty"`        // M31 实际定位/挂载的 OS PID 列表
 	ResolvedUID        *uint32      `json:"resolved_uid,omitempty"`         // 运行期观测到的目标进程 Linux UID (ADR-42 E1)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -68,7 +69,23 @@ func (s *HTTPMonitorSyncer) SyncMonitors(ctx context.Context, agt *models.Agent,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("agent monitors/sync returned status %d", resp.StatusCode)
+		rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		var errPayload struct {
+			Error       string                         `json:"error"`
+			Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
+		}
+		msg := strings.TrimSpace(string(rawBody))
+		var diags []agentproto.ProcessDiagStatus
+		if json.Unmarshal(rawBody, &errPayload) == nil && (errPayload.Error != "" || len(errPayload.Diagnostics) > 0) {
+			if errPayload.Error != "" {
+				msg = errPayload.Error
+			}
+			diags = errPayload.Diagnostics
+		}
+		if msg == "" {
+			return diags, fmt.Errorf("agent monitors/sync returned status %d", resp.StatusCode)
+		}
+		return diags, fmt.Errorf("agent monitors/sync returned status %d: %s", resp.StatusCode, msg)
 	}
 	var out struct {
 		Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
@@ -508,10 +525,16 @@ func ExecuteQuickRecordSaga(
 		diags, syncErr = syncer.SyncMonitors(ctx, &agent, syncReq)
 	}
 	if syncErr != nil {
-		_ = db.WithContext(ctx).Model(session).Updates(map[string]interface{}{
+		updates := map[string]interface{}{
 			"status":      models.SessionStatusFailed,
 			"stop_reason": syncErr.Error(),
-		}).Error
+		}
+		if len(diags) > 0 {
+			if diagBytes, mErr := json.Marshal(diags); mErr == nil {
+				updates["process_diagnostics"] = datatypes.JSON(diagBytes)
+			}
+		}
+		_ = db.WithContext(ctx).Model(session).Updates(updates).Error
 		_ = hub.ReleaseAgentLeases(context.Background(), db, []uint64{agent.ID}, models.AgentLeaseRecording, session.ID)
 		return nil, fmt.Errorf("下发 Agent 采集规格失败: %w", syncErr)
 	}

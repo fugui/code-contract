@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"slices"
@@ -37,6 +38,25 @@ var (
 	ErrSessionNotCompleted     = errors.New("400 Bad Request: 录制批次未完成，无法发布")
 	ErrSessionInUse            = errors.New("409 Conflict: 录制批次正在录制中或被重放任务引用")
 )
+
+// AgentSyncError 表示向 Agent 下发监控规格 (/agent/v1/monitors/sync) 失败，携带可选的结构化诊断明细。
+type AgentSyncError struct {
+	AgentID     uint64                         `json:"agent_id"`
+	AgentName   string                         `json:"agent_name"`
+	StatusCode  int                            `json:"status_code"`
+	Message     string                         `json:"message"`
+	Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics,omitempty"`
+}
+
+func (e *AgentSyncError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.AgentName != "" {
+		return fmt.Sprintf("Agent [%s] 下发监控失败 (HTTP %d): %s", e.AgentName, e.StatusCode, e.Message)
+	}
+	return fmt.Sprintf("Agent 下发监控失败 (HTTP %d): %s", e.StatusCode, e.Message)
+}
 
 // StartSessionReq 创建协同录制请求
 type StartSessionReq struct {
@@ -360,6 +380,7 @@ func (o *Orchestrator) StartSession(
 
 	// 5. 并发向所有相关 Agent 下发 /agent/v1/monitors/sync
 	var allDiags []agentproto.ProcessDiagStatus
+	var syncedAgents []*models.Agent
 	for agtID, agt := range agentMap {
 		var specs []agentproto.ProcessMonitorSpec
 		var agtProcs []models.Process
@@ -421,11 +442,30 @@ func (o *Orchestrator) StartSession(
 		}
 		diags, syncErr := o.callAgentSync(ctx, agt, syncReq)
 		if syncErr != nil {
-			allDiags = append(allDiags, eventWarning(0, "", "Agent 未返回监控下发回执"))
-			log.Printf("[Orchestrator] 警告: 向 Agent [%s] 下发监控失败: %v", agt.Name, syncErr)
-		} else {
-			allDiags = append(allDiags, diags...)
+			if len(diags) > 0 {
+				allDiags = append(allDiags, diags...)
+			} else {
+				allDiags = append(allDiags, agentproto.ProcessDiagStatus{
+					ProcessID: 0,
+					Status:    "ERROR",
+					Message:   syncErr.Error(),
+				})
+			}
+			for _, prevAgt := range syncedAgents {
+				_, _ = o.callAgentStop(context.Background(), prevAgt, session.ID)
+			}
+			diagBytes, _ := json.Marshal(allDiags)
+			_ = o.db.WithContext(ctx).Model(session).Updates(map[string]interface{}{
+				"status":              models.SessionStatusFailed,
+				"stop_reason":         syncErr.Error(),
+				"process_diagnostics": datatypes.JSON(diagBytes),
+			}).Error
+			_ = hub.ReleaseAgentLeases(context.Background(), o.db, agentIDs, models.AgentLeaseRecording, session.ID)
+			log.Printf("[Orchestrator] 错误: 向 Agent [%s] 下发监控失败，已中止启动并回滚租约: %v", agt.Name, syncErr)
+			return nil, syncErr
 		}
+		syncedAgents = append(syncedAgents, agt)
+		allDiags = append(allDiags, diags...)
 	}
 
 	diagBytes, _ := json.Marshal(allDiags)
@@ -1180,7 +1220,29 @@ func (o *Orchestrator) callAgentSync(ctx context.Context, agt *models.Agent, req
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
+		rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		var errPayload struct {
+			Error       string                         `json:"error"`
+			Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
+		}
+		msg := strings.TrimSpace(string(rawBody))
+		var diags []agentproto.ProcessDiagStatus
+		if json.Unmarshal(rawBody, &errPayload) == nil && (errPayload.Error != "" || len(errPayload.Diagnostics) > 0) {
+			if errPayload.Error != "" {
+				msg = errPayload.Error
+			}
+			diags = errPayload.Diagnostics
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("status %d", resp.StatusCode)
+		}
+		return diags, &AgentSyncError{
+			AgentID:     agt.ID,
+			AgentName:   agt.Name,
+			StatusCode:  resp.StatusCode,
+			Message:     msg,
+			Diagnostics: diags,
+		}
 	}
 
 	var result struct {

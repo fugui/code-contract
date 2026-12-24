@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"go/parser"
 	"go/token"
 	"net/http"
@@ -1003,5 +1004,104 @@ func TestAgentReplayResultSanitizationAndPanicRecovery(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), `\u0000`) {
 		t.Fatalf("HTTP result still contains NUL escape: %s", rec.Body.String())
+	}
+}
+
+func TestHandleSyncMonitors_503JSONDiagnosticsAndLeaseRollback(t *testing.T) {
+	srv, err := NewAgentServer(AgentServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		AllowIPs:   []string{"127.0.0.1/32"},
+		ClaimCode:  "test-claim",
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer failed: %v", err)
+	}
+	var logLines []string
+	srv.cfg.LogFunc = func(format string, args ...interface{}) {
+		logLines = append(logLines, format)
+	}
+
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+
+	postSync := func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(agentproto.SyncMonitorReq{
+			SessionID: sessionID,
+			Processes: specs,
+		})
+		req := httptest.NewRequest(http.MethodPut, "/agent/v1/monitors/sync", bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set(agentproto.HeaderClaimCode, "test-claim")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 新占租约失败：返回 503 JSON（含 error 与 diagnostics）并回滚本地租约
+	srv.syncMonitorsFn = func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error) {
+		return []agentproto.ProcessDiagStatus{
+			{ProcessID: 11, Status: "INGRESS_UNAVAILABLE", Message: "tracefs permission denied"},
+		}, errors.New("TCP 入站 tracepoint 挂载失败")
+	}
+
+	rec503 := postSync(501, []agentproto.ProcessMonitorSpec{{ProcessID: 11, ListenPort: 8080, Transports: []string{"tcp"}}})
+	if rec503.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", rec503.Code, rec503.Body.String())
+	}
+	var errResp struct {
+		Error       string                         `json:"error"`
+		Diagnostics []agentproto.ProcessDiagStatus `json:"diagnostics"`
+	}
+	if err := json.Unmarshal(rec503.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("expected JSON 503 body, got err=%v body=%s", err, rec503.Body.String())
+	}
+	if errResp.Error == "" || len(errResp.Diagnostics) != 1 || errResp.Diagnostics[0].Status != "INGRESS_UNAVAILABLE" {
+		t.Fatalf("unexpected 503 payload: %+v", errResp)
+	}
+	leaseType, refID := srv.ActiveLease()
+	if leaseType != "" || refID != 0 {
+		t.Fatalf("expected lease rolled back after 503, got (%q, %d)", leaseType, refID)
+	}
+
+	// 2. 回滚后以不同 SessionID 重试必须成功（不得 409）
+	srv.syncMonitorsFn = func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error) {
+		return []agentproto.ProcessDiagStatus{{ProcessID: 11, Status: "MONITORING"}}, nil
+	}
+	recOK := postSync(502, []agentproto.ProcessMonitorSpec{{ProcessID: 11, ListenPort: 8080, Transports: []string{"tcp"}}})
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 after rollback with new SessionID, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+
+	// 3. 已有同 SessionID 租约重入失败时不得误清原租约
+	srv.syncMonitorsFn = func(sessionID uint64, specs []agentproto.ProcessMonitorSpec) ([]agentproto.ProcessDiagStatus, error) {
+		return nil, errors.New("reentrant sync failed")
+	}
+	recReentrant := postSync(502, []agentproto.ProcessMonitorSpec{{ProcessID: 11, ListenPort: 8080, Transports: []string{"tcp"}}})
+	if recReentrant.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on reentrant failure, got %d", recReentrant.Code)
+	}
+	leaseType, refID = srv.ActiveLease()
+	if leaseType != "RECORDING" || refID != 502 {
+		t.Fatalf("reentrant failure must preserve existing lease (RECORDING, 502), got (%q, %d)", leaseType, refID)
+	}
+
+	// 4. 停录兜底告警：期望 TCP 入站但活跃 tracepoint 为 0 且 TCP-In=0 时打印告警
+	stopReq := httptest.NewRequest(http.MethodPost, "/agent/v1/monitors/502/stop", nil)
+	stopReq.RemoteAddr = "127.0.0.1:12345"
+	stopReq.Header.Set(agentproto.HeaderClaimCode, "test-claim")
+	stopRec := httptest.NewRecorder()
+	mux.ServeHTTP(stopRec, stopReq)
+	if stopRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on stop, got %d: %s", stopRec.Code, stopRec.Body.String())
+	}
+	foundAlert := false
+	for _, line := range logLines {
+		if strings.Contains(line, "入站零采集告警") {
+			foundAlert = true
+			break
+		}
+	}
+	if !foundAlert {
+		t.Fatalf("expected stop alert log for missing TCP tracepoints and TCP-In=0, got logs: %v", logLines)
 	}
 }

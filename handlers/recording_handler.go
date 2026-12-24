@@ -179,6 +179,14 @@ func StartRecordingSession(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
+		var syncErr *recorder.AgentSyncError
+		if errors.As(err, &syncErr) && syncErr.StatusCode == http.StatusServiceUnavailable {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error":       syncErr.Error(),
+				"diagnostics": syncErr.Diagnostics,
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

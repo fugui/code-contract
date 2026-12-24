@@ -2,7 +2,11 @@ package discovery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -431,4 +435,37 @@ func TestQuickRecordSaga_PersistsObservedExePathAndForwardsRootPath(t *testing.T
 		t.Fatalf("expected persisted ObservedExePath=/opt/env_a/bin/order_mesh, got %q", proc.ObservedExePath)
 	}
 	_ = res
+}
+
+func TestHTTPMonitorSyncer_Parses503JSONAndPlainText(t *testing.T) {
+	srvJSON := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": "tracefs denied",
+			"diagnostics": []agentproto.ProcessDiagStatus{
+				{ProcessID: 12, Status: "INGRESS_UNAVAILABLE", Message: "permission denied"},
+			},
+		})
+	}))
+	defer srvJSON.Close()
+
+	srvPlain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "plain failure", http.StatusServiceUnavailable)
+	}))
+	defer srvPlain.Close()
+
+	syncer := &HTTPMonitorSyncer{}
+	diags, err := syncer.SyncMonitors(context.Background(), &models.Agent{Endpoint: srvJSON.URL}, agentproto.SyncMonitorReq{SessionID: 1})
+	if err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "tracefs denied") {
+		t.Fatalf("expected 503 error with message, got %v", err)
+	}
+	if len(diags) != 1 || diags[0].Status != "INGRESS_UNAVAILABLE" {
+		t.Fatalf("expected INGRESS_UNAVAILABLE diag, got %+v", diags)
+	}
+
+	diagsPlain, errPlain := syncer.SyncMonitors(context.Background(), &models.Agent{Endpoint: srvPlain.URL}, agentproto.SyncMonitorReq{SessionID: 2})
+	if errPlain == nil || !strings.Contains(errPlain.Error(), "plain failure") || len(diagsPlain) != 0 {
+		t.Fatalf("expected plain 503 error without diags, got diags=%+v err=%v", diagsPlain, errPlain)
+	}
 }
