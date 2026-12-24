@@ -276,6 +276,8 @@ func AttachEventsToCallChains(
 	if len(events) == 0 || len(groups) == 0 {
 		return len(events)
 	}
+	crossReport, _ := LoadSessionCrossSideCorrelations(db, productID, sessionID, "", "")
+	deliverByPubID, pairedContractDeliverIDs := indexCrossSideDeliveriesForContractPubs(crossReport)
 	bindings := LoadEffectiveEventBindings(db, productID)
 	recByID := make(map[uint64]*models.RpcRecord, len(records))
 	for i := range records {
@@ -313,6 +315,11 @@ func AttachEventsToCallChains(
 		matched := make([]CallChainEventNodeDTO, 0)
 		for ei := range events {
 			ev := &events[ei]
+			evIDStr := strconv.FormatUint(ev.ID, 10)
+			// 同批次已捕获对应 PUB 时，默认主展示 PUB，DELIVER 作为辅通道挂接在 PUB 上 (ADR-46 D4.4)
+			if strings.EqualFold(ev.Side, models.EventSideDeliver) && pairedContractDeliverIDs[evIDStr] {
+				continue
+			}
 			b := resolveBindingForEvent(ev, bindings)
 			corrField := ""
 			if b != nil {
@@ -335,7 +342,15 @@ func AttachEventsToCallChains(
 				}
 			}
 			if reason != "" {
-				matched = append(matched, buildCallChainEventNodeDTO(ev, b, linkedID, reason))
+				nodeDTO := buildCallChainEventNodeDTO(ev, b, linkedID, reason)
+				if strings.EqualFold(ev.Side, models.EventSidePub) {
+					if att, ok := deliverByPubID[evIDStr]; ok {
+						nodeDTO.CrossSideDeliverCount = len(att.refs)
+						nodeDTO.CrossSideConfidence = att.confidence
+						nodeDTO.CrossSideDelivers = att.refs
+					}
+				}
+				matched = append(matched, nodeDTO)
 			}
 		}
 		if len(matched) > 0 {
@@ -627,14 +642,31 @@ func SuggestEventInjectionPlans(
 			))
 		}
 
+		orderedEvents := make([]*models.ContractEventRecord, 0, len(events))
+		for ei := range events {
+			if !strings.EqualFold(events[ei].Side, models.EventSideDeliver) {
+				orderedEvents = append(orderedEvents, &events[ei])
+			}
+		}
 		for ei := range events {
 			ev := &events[ei]
-			if strings.EqualFold(ev.Side, models.EventSideDeliver) {
-				continue
+			if strings.EqualFold(ev.Side, models.EventSideDeliver) && ev.PublisherArchProcessID > 0 && ev.SubscriberArchProcessID > 0 {
+				orderedEvents = append(orderedEvents, ev)
 			}
+		}
+
+		for _, ev := range orderedEvents {
 			b := entryBinding(ev, bindings, *targetRec, arch)
 			if b == nil || !b.Enabled {
 				continue
+			}
+			if strings.EqualFold(ev.Side, models.EventSideDeliver) {
+				if !b.IsEffectiveEnabled() || !b.InjectEnabled || !b.Stateful ||
+					!strings.EqualFold(strings.TrimSpace(b.PayloadSchema), models.DefaultActionResultSchema) ||
+					b.PublisherProcessID == nil || *b.PublisherProcessID != ev.PublisherArchProcessID ||
+					b.SubscriberProcessID == nil || *b.SubscriberProcessID != ev.SubscriberArchProcessID {
+					continue
+				}
 			}
 			corrField := b.CorrelationField
 			if corrField == "" {
@@ -812,6 +844,8 @@ func buildSequenceEventStepsAndLineages(
 	if len(events) == 0 {
 		return nil, nil
 	}
+	crossReport, _ := LoadSessionCrossSideCorrelations(db, productID, sessionID, "", "")
+	deliverByPubID, pairedContractDeliverIDs := indexCrossSideDeliveriesForContractPubs(crossReport)
 	bindings := LoadEffectiveEventBindings(db, productID)
 
 	traceToRecID := make(map[string]string)
@@ -875,6 +909,11 @@ func buildSequenceEventStepsAndLineages(
 
 	for ei := range events {
 		ev := &events[ei]
+		evIDStr := strconv.FormatUint(ev.ID, 10)
+		// 同批次已捕获对应 PUB 时，泳道主展示 PUB，DELIVER 挂接为辅通道 (ADR-46 D4.4)
+		if strings.EqualFold(ev.Side, models.EventSideDeliver) && pairedContractDeliverIDs[evIDStr] {
+			continue
+		}
 		b := resolveBindingForEvent(ev, bindings)
 		corrField := models.DefaultActionResultCorrelationField
 		if b != nil && strings.TrimSpace(b.CorrelationField) != "" {
@@ -1004,6 +1043,13 @@ func buildSequenceEventStepsAndLineages(
 		}
 
 		evDTO := buildCallChainEventNodeDTO(ev, b, linkedRecID, linkReason)
+		if strings.EqualFold(ev.Side, models.EventSidePub) {
+			if att, ok := deliverByPubID[evIDStr]; ok {
+				evDTO.CrossSideDeliverCount = len(att.refs)
+				evDTO.CrossSideConfidence = att.confidence
+				evDTO.CrossSideDelivers = att.refs
+			}
+		}
 		eventNodeID := "event:" + evDTO.ID
 		eventSteps = append(eventSteps, SequenceStepDTO{
 			StepKind: "CONTRACT_EVENT",

@@ -12,6 +12,7 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
+	"code-contract/internal/server/callgraph"
 	"code-contract/internal/server/recorder"
 	"code-contract/models"
 	"github.com/gin-gonic/gin"
@@ -384,4 +385,36 @@ func UpdateObservationPromotedTopics(c *gin.Context) {
 		"product_id": productID,
 		"topics":     saved,
 	})
+}
+
+// GetSessionEventCrossSideCorrelations 查询录制批次内 Pub/Sub 跨侧一对多候选关联 (GET /api/recording-sessions/:id/event-cross-side-correlations)
+// 严格遵循 ADR-46 O-1 与 D4.4：仅返回元数据与候选分组（零载荷/Hex/解码 JSON），严禁强制合并原始记录。
+func GetSessionEventCrossSideCorrelations(c *gin.Context) {
+	if models.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
+		return
+	}
+	sessionID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || sessionID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的录制批次 ID"})
+		return
+	}
+	session, ok := loadAuthorizedRecordingSession(c, sessionID)
+	if !ok {
+		return
+	}
+	topic := strings.TrimSpace(c.Query("topic"))
+	confidence := strings.TrimSpace(c.Query("confidence"))
+	report, err := callgraph.LoadSessionCrossSideCorrelations(
+		models.DB.WithContext(c.Request.Context()),
+		session.ProductID,
+		session.ID,
+		topic,
+		confidence,
+	)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "构建跨侧候选关联失败: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, report)
 }

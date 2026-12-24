@@ -250,6 +250,71 @@ export interface CallChainEventNodeDTO {
   entry_operation?: string;
   linked_record_id?: string;
   link_reason?: string;
+  cross_side_deliver_count?: number;
+  cross_side_confidence?: string;
+  cross_side_delivers?: CrossSideDeliveryRefDTO[];
+}
+
+export interface CrossSideEventItem {
+  source_layer: 'CONTRACT' | 'OBSERVATION';
+  record_id: string;
+  source_seq: number;
+  occurred_at: string;
+  occurred_at_ns: number;
+  side: 'PUB' | 'DELIVER' | string;
+  topic: string;
+  process_id: number;
+  arch_process_id?: number;
+  process_name?: string;
+  pid?: number;
+  trace_id?: string;
+  span_id?: string;
+  payload_sha256?: string;
+  truncated?: boolean;
+  envelope_status?: string;
+  publisher_arch_process_id?: number;
+  subscriber_arch_process_id?: number;
+}
+
+export interface CrossSideDeliveryRefDTO {
+  source_layer: 'CONTRACT' | 'OBSERVATION';
+  record_id: string;
+  source_seq: number;
+  occurred_at: string;
+  process_id: number;
+  arch_process_id?: number;
+  process_name?: string;
+  pid?: number;
+  confidence: string;
+}
+
+export interface CrossSideCorrelationGroup {
+  group_key: string;
+  topic: string;
+  trace_id?: string;
+  span_id?: string;
+  payload_sha256?: string;
+  confidence: 'EXACT_QUAD' | 'WEAK_CANDIDATE' | 'PUB_ONLY' | 'DELIVER_ONLY' | string;
+  weak_reason?: string;
+  multi_pub_ambiguous?: boolean;
+  can_auto_merge: boolean;
+  pubs: CrossSideEventItem[];
+  delivers: CrossSideEventItem[];
+}
+
+export interface CrossSideCorrelationSummary {
+  total_pub_count: number;
+  total_deliver_count: number;
+  exact_group_count: number;
+  weak_group_count: number;
+  pub_only_count: number;
+  deliver_only_count: number;
+}
+
+export interface CrossSideCorrelationReport {
+  session_id: number;
+  summary: CrossSideCorrelationSummary;
+  groups: CrossSideCorrelationGroup[];
 }
 
 export type EnvelopeStatus = 'OK' | 'EMPTY_RAW' | 'DECODE_FAILED';

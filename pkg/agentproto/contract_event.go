@@ -256,18 +256,20 @@ func DecodePubsubObservationPayload(payload []byte) (PubsubObservationFrame, err
 	return frame, nil
 }
 
-// EventTarget 独立的发布者采集范围，不参与 RPC 进程选择。
+// EventTarget 独立的发布者或分侧契约订阅采集范围，不参与 RPC 进程选择。
 type EventTarget struct {
-	ProcessID     uint64              `json:"process_id"`
-	ArchProcessID uint64              `json:"arch_process_id"`
-	ProcessName   string              `json:"process_name"`
-	Endpoint      string              `json:"csg_endpoint"`
-	PIDs          []uint32            `json:"pids"`
-	ExpectedUID   *uint32             `json:"expected_uid"`
-	Topics        []string            `json:"topics"`
-	BindingIDs    map[string][]uint64 `json:"binding_ids"`
-	Source        string              `json:"source"`
-	CmdPattern    string              `json:"cmd_pattern,omitempty"`
-	RootPath      string              `json:"root_path,omitempty"`
-	PublisherArg  string              `json:"publisher_arg,omitempty"`
+	ProcessID               uint64              `json:"process_id"`
+	ArchProcessID           uint64              `json:"arch_process_id"`
+	ProcessName             string              `json:"process_name"`
+	Endpoint                string              `json:"csg_endpoint"`
+	PIDs                    []uint32            `json:"pids"`
+	ExpectedUID             *uint32             `json:"expected_uid"`
+	Topics                  []string            `json:"topics"`
+	BindingIDs              map[string][]uint64 `json:"binding_ids"`
+	Source                  string              `json:"source"`
+	Side                    string              `json:"side,omitempty"` // "" / "PUB" | "DELIVER" (ADR-46 M46-C1a)
+	VerifiedPublisherArchID uint64              `json:"verified_publisher_arch_id,omitempty"`
+	CmdPattern              string              `json:"cmd_pattern,omitempty"`
+	RootPath                string              `json:"root_path,omitempty"`
+	PublisherArg            string              `json:"publisher_arg,omitempty"`
 }

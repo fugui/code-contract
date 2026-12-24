@@ -35,3 +35,15 @@
 - [十组验收套](../../handlers/adr44_acceptance_test.go) 与 [重启 PID 自动解析单测](../../internal/server/diff/event_pid_refresh_test.go) 端到端覆盖 ADR-44 §4 全部十组场景（含同/异 UID 重启解析、`403 TRIGGER_SOURCE_FORBIDDEN` 及门禁结构化 `unconsumed_events`）。
 - 回归启动保留旧表及依赖、显式重置清理旧表。S02 必须等两轮任务自然结束并释放租约，核实不同指纹、两条 RPC 与消费证据均通过。S04、S05 覆盖空 PID 恢复、探测异常、候选冲突和拒绝后无回写。S07 核实门禁和报告对错配回执的处理，策略单测验证同批缺失、重复与错配的报告和审计。[重放提示](../../frontend/src/pages/ReplayWorkbenchPage/__tests__/event_channel.test.tsx) 区分等待进程的事件任务与纯 RPC。
 - [现场验收](../06-ops/04-pubsub-event-replay-hardware-checklist.md) 单独归档。本轮自动化结果不替代 Broker、真实发布捕获和退出清理验证。
+
+## ADR-46 录制边界盲录、事件目录与跨侧关联（M46-A / M46-B / M46-C1a）
+
+对应决策：[ADR-46 v2.7.0](../05-adr/46-pubsub-recording-boundary-blind-capture-adr.md)。
+
+| 阶段 | 状态 | 验收与回归入口 |
+| --- | --- | --- |
+| M46-A 观测盲录闭环 | **已交付** | 2026-12-23 完成 [隔离真机验收清单](../06-ops/05-adr46-isolated-baremetal-verification-checklist.md) `V-2`/`V-3`/`V-4` 全量 PASS（A 组非 root 最小能力集、五出口归零、多挂点与双删、20 万/40 万六层洪峰精确对账、6 组剥头截断边界与 `ESC_PARA_EVENT` 双端逐字节同构）。 |
+| M46-B 事件目录导入与版本化解码 | **已交付** | 2026-12-24 完成 [M46-B 预演指引](../06-ops/06-adr46-m46b-event-catalog-dry-run-guide.md) 端到端闭环：降级池唯一短名修复复验 `23/23` 自动 `MATCHED` 并固化 `proto_file`；原始 838 条清单正式导入（`created=823, skipped=15, forbidden=0`，零触碰注入授权表）；`AllProcessInfo` 增量升级 `updated=1, unchanged=822`；五类抽检（`PROTOBUF`/`C_STRUCT` 字节级核对/存量 103 条回溯解码/`RAW_BYTES` 兜底/`truncated=true` 拒解）全部 PASS。 |
+| M46-C1a SC 结构体 SUB 归因与跨侧关联 | **核心已落地** | `uk_contract_er_dedup` 升级为 8 列（追加 `source_seq`）防微秒碰撞；`DELIVER` 契约入库与重放强校验独立核实的 `verified_publisher_arch_id` 与 `subscriber_arch_process_id`；[cross_side_test.go](../../internal/server/callgraph/cross_side_test.go)、[event_ingestor_test.go](../../internal/server/recorder/event_ingestor_test.go)、[ADR46CrossSideCorrelation.test.tsx](../../frontend/src/__tests__/ADR46CrossSideCorrelation.test.tsx) 覆盖 2 PUB + 4 DELIVER 保真、1:N 精确关联、弱候选隔离与抽屉展示。 |
+
+> **后续边界**：通用 `PROTOBUF` 关联键重放扩展（M46-C1b）须独立准入评审；无前置纯通知型 SUB 重放（M46-C2）单列后续 ADR 评估，启用前持续禁止 `stateful=false` 开启 `inject_enabled`。

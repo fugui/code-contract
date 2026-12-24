@@ -48,14 +48,16 @@ type ContractEventRecord struct {
 	SpanID                 string         `gorm:"column:span_id;size:32;not null;default:''" json:"span_id"`
 	FatherSpanID           string         `gorm:"column:father_span_id;size:32;not null;default:''" json:"father_span_id"`
 	Correlation            datatypes.JSON `gorm:"column:correlation;type:jsonb;not null;default:'{}'" json:"correlation"`
-	PID                    uint32         `gorm:"column:pid;not null;default:0" json:"pid"`
-	UID                    uint32         `gorm:"column:uid;not null;default:0" json:"uid"`
-	ProcessName            string         `gorm:"column:process_name;size:128;not null;default:''" json:"process_name"`
-	TenantRoot             string         `gorm:"column:tenant_root;size:256;not null;default:''" json:"tenant_root"`
-	PublisherArchProcessID uint64         `gorm:"not null;default:0" json:"publisher_arch_process_id"`
-	BindingIDs             datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"binding_ids,omitempty"`
-	ProcessID              uint64         `gorm:"not null;default:0" json:"process_id"`
-	BindingID              *uint64        `gorm:"column:binding_id" json:"binding_id,omitempty"`
+	PID                     uint32         `gorm:"column:pid;not null;default:0" json:"pid"`
+	UID                     uint32         `gorm:"column:uid;not null;default:0" json:"uid"`
+	ProcessName             string         `gorm:"column:process_name;size:128;not null;default:''" json:"process_name"`
+	TenantRoot              string         `gorm:"column:tenant_root;size:256;not null;default:''" json:"tenant_root"`
+	SourceSeq               uint64         `gorm:"column:source_seq;not null;default:0" json:"source_seq"`
+	PublisherArchProcessID  uint64         `gorm:"not null;default:0" json:"publisher_arch_process_id"`
+	SubscriberArchProcessID uint64         `gorm:"column:subscriber_arch_process_id;not null;default:0" json:"subscriber_arch_process_id"`
+	BindingIDs              datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"binding_ids,omitempty"`
+	ProcessID               uint64         `gorm:"not null;default:0" json:"process_id"`
+	BindingID               *uint64        `gorm:"column:binding_id" json:"binding_id,omitempty"`
 }
 
 func (r ContractEventRecord) AppliesTo(id uint64) bool {

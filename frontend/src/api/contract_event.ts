@@ -4,6 +4,7 @@ import type {
   ContractEventAnatomyDTO,
   ContractEventBinding,
   ContractEventCatalog,
+  CrossSideCorrelationReport,
   AgentEventPolicy,
   ContractEventRecord,
   EventBindingStatus,
@@ -360,4 +361,17 @@ export async function deleteContractEventCatalog(id: string | number) {
   return apiRequest<{ deleted: boolean; id: number }>(`/contract-event-catalog/${id}`, {
     method: 'DELETE',
   });
+}
+
+export async function getSessionEventCrossSideCorrelations(
+  sessionId: string | number,
+  params?: { topic?: string; confidence?: string }
+) {
+  const query = new URLSearchParams();
+  if (params?.topic) query.set('topic', params.topic);
+  if (params?.confidence) query.set('confidence', params.confidence);
+  const qs = query.toString();
+  return apiRequest<CrossSideCorrelationReport>(
+    `/recording-sessions/${encodeURIComponent(String(sessionId))}/event-cross-side-correlations${qs ? `?${qs}` : ''}`
+  );
 }

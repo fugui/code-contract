@@ -37,14 +37,18 @@ CREATE TABLE IF NOT EXISTS contract_event_records (
     process_name VARCHAR(128) NOT NULL DEFAULT '',
     tenant_root VARCHAR(256) NOT NULL DEFAULT '',
     binding_id BIGINT,
+    source_seq BIGINT NOT NULL DEFAULT 0,
     publisher_arch_process_id BIGINT NOT NULL DEFAULT 0,
+    subscriber_arch_process_id BIGINT NOT NULL DEFAULT 0,
     binding_ids JSONB NOT NULL DEFAULT '[]',
     process_id BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (id, occurred_at)
 ) PARTITION BY RANGE (occurred_at);
 
 ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS uid INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS source_seq BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS publisher_arch_process_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS subscriber_arch_process_id BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS binding_ids JSONB NOT NULL DEFAULT '[]';
 ALTER TABLE contract_event_records ADD COLUMN IF NOT EXISTS process_id BIGINT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_contract_er_session_topic_ts ON contract_event_records (session_id, topic, occurred_at);
@@ -56,12 +60,12 @@ BEGIN
     IF EXISTS (
         SELECT 1 FROM pg_indexes
         WHERE indexname = 'uk_contract_er_dedup'
-          AND (indexdef NOT LIKE '%side%' OR indexdef NOT LIKE '%process_id%')
+          AND (indexdef NOT LIKE '%side%' OR indexdef NOT LIKE '%process_id%' OR indexdef NOT LIKE '%source_seq%')
     ) THEN
         DROP INDEX IF EXISTS uk_contract_er_dedup;
     END IF;
 END $$;
-CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_er_dedup ON contract_event_records (session_id, side, process_id, topic, trace_id, payload_sha256, occurred_at);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_contract_er_dedup ON contract_event_records (session_id, side, process_id, topic, trace_id, payload_sha256, occurred_at, source_seq);
 `
 }
 

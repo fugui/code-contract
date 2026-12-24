@@ -183,6 +183,7 @@ func BuildContractEventRecord(
 		UID:           frame.UID,
 		ProcessName:   frame.ProcessName,
 		TenantRoot:    frame.TenantRoot,
+		SourceSeq:     frame.SourceSeq,
 		BindingID:     bindingID,
 	}, nil
 }
@@ -202,13 +203,21 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 	if strings.EqualFold(strings.TrimSpace(frame.EnvelopeStatus), agentproto.EnvelopeStatusDecodeFailed) {
 		return errors.New("剥壳失败帧 (DECODE_FAILED) 严禁写入契约事件层")
 	}
+	side := strings.ToUpper(strings.TrimSpace(frame.Side))
+	if side == "" {
+		side = models.EventSidePub
+	}
+	if side != models.EventSidePub && side != models.EventSideDeliver {
+		return errors.New("非法的事件方向 side")
+	}
+
 	db := ing.db.WithContext(ctx)
 	var p models.Process
 	if err := db.Where("id=? AND agent_id=?", header.ProcessID, agentID).First(&p).Error; err != nil {
 		return err
 	}
 	if p.ResolvedUID == nil || *p.ResolvedUID != frame.UID {
-		return errors.New("发布者 UID 不符")
+		return errors.New("采集进程 UID 不符")
 	}
 	bindings, err := models.EffectiveEventBindings(db, productID, versionID)
 	if err != nil {
@@ -216,22 +225,72 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 	}
 	allowed := map[uint64]*models.ContractEventBinding{}
 	for i, b := range bindings {
-		if b.Topic == frame.Topic && b.PublisherProcessID != nil && *b.PublisherProcessID == p.ArchProcessID {
-			allowed[b.ID] = &bindings[i]
+		if b.Topic != frame.Topic {
+			continue
+		}
+		if side == models.EventSideDeliver {
+			// ADR-46 M46-C1a / D4.3: 契约层 DELIVER 首期仅限 SCActionResultAvailableMsg 且须同时具备订阅者与独立核实的发布者架构进程
+			if strings.EqualFold(strings.TrimSpace(b.PayloadSchema), models.DefaultActionResultSchema) &&
+				b.SubscriberProcessID != nil && *b.SubscriberProcessID == p.ArchProcessID &&
+				b.PublisherProcessID != nil && *b.PublisherProcessID > 0 {
+				allowed[b.ID] = &bindings[i]
+			}
+		} else {
+			if b.PublisherProcessID != nil && *b.PublisherProcessID == p.ArchProcessID {
+				allowed[b.ID] = &bindings[i]
+			}
 		}
 	}
 	bindingPtr := allowed[frame.BindingIDs[0]]
+	var verifiedPubArchID uint64
 	for _, id := range frame.BindingIDs {
-		confirmed := slices.ContainsFunc(receipts, func(d agentproto.ProcessDiagStatus) bool {
-			t := d.EventTarget
-			return d.Status == "EVENT_MOUNTED" && d.ProcessID == p.ID && d.ResolvedPID == frame.PID && d.ResolvedUID != nil && *d.ResolvedUID == frame.UID && t != nil && t.ProcessID == p.ID && t.ArchProcessID == p.ArchProcessID && t.Endpoint == p.CSGEndpoint && slices.Contains(t.Topics, frame.Topic) && slices.Contains(t.BindingIDs[frame.Topic], id)
-		})
-		if !confirmed {
-			return errors.New("事件来源与本会话挂载回执不符")
-		}
 		b := allowed[id]
-		if b == nil || b.CorrelationField != bindingPtr.CorrelationField || !b.SameCorrelationOffset(*bindingPtr) || b.PayloadSchema != bindingPtr.PayloadSchema {
+		if b == nil || bindingPtr == nil || b.CorrelationField != bindingPtr.CorrelationField || !b.SameCorrelationOffset(*bindingPtr) || b.PayloadSchema != bindingPtr.PayloadSchema {
 			return errors.New("事件绑定范围或载荷定义不一致")
+		}
+		if side == models.EventSideDeliver {
+			confirmed := slices.ContainsFunc(receipts, func(d agentproto.ProcessDiagStatus) bool {
+				t := d.EventTarget
+				if d.Status != "EVENT_MOUNTED" || d.ProcessID != p.ID || d.ResolvedPID != frame.PID || d.ResolvedUID == nil || *d.ResolvedUID != frame.UID || t == nil {
+					return false
+				}
+				return strings.EqualFold(strings.TrimSpace(t.Side), models.EventSideDeliver) &&
+					t.ProcessID == p.ID &&
+					t.ArchProcessID == p.ArchProcessID &&
+					t.Endpoint == p.CSGEndpoint &&
+					t.VerifiedPublisherArchID > 0 &&
+					b.PublisherProcessID != nil &&
+					t.VerifiedPublisherArchID == *b.PublisherProcessID &&
+					slices.Contains(t.Topics, frame.Topic) &&
+					slices.Contains(t.BindingIDs[frame.Topic], id)
+			})
+			if !confirmed {
+				return errors.New("DELIVER 契约事件缺少独立核实的发布者来源证明或订阅挂载回执（ADR-46 D4.3）")
+			}
+			if verifiedPubArchID == 0 {
+				verifiedPubArchID = *b.PublisherProcessID
+			} else if verifiedPubArchID != *b.PublisherProcessID {
+				return errors.New("DELIVER 契约事件多绑定对应的核实发布者不一致")
+			}
+		} else {
+			confirmed := slices.ContainsFunc(receipts, func(d agentproto.ProcessDiagStatus) bool {
+				t := d.EventTarget
+				if d.Status != "EVENT_MOUNTED" || d.ProcessID != p.ID || d.ResolvedPID != frame.PID || d.ResolvedUID == nil || *d.ResolvedUID != frame.UID || t == nil {
+					return false
+				}
+				tSide := strings.ToUpper(strings.TrimSpace(t.Side))
+				if tSide != "" && tSide != models.EventSidePub {
+					return false
+				}
+				return t.ProcessID == p.ID &&
+					t.ArchProcessID == p.ArchProcessID &&
+					t.Endpoint == p.CSGEndpoint &&
+					slices.Contains(t.Topics, frame.Topic) &&
+					slices.Contains(t.BindingIDs[frame.Topic], id)
+			})
+			if !confirmed {
+				return errors.New("事件来源与本会话挂载回执不符")
+			}
 		}
 	}
 
@@ -241,7 +300,14 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 	}
 
 	rec.ProcessID = header.ProcessID
-	rec.PublisherArchProcessID = p.ArchProcessID
+	rec.SourceSeq = frame.SourceSeq
+	if side == models.EventSideDeliver {
+		rec.SubscriberArchProcessID = p.ArchProcessID
+		rec.PublisherArchProcessID = verifiedPubArchID
+	} else {
+		rec.PublisherArchProcessID = p.ArchProcessID
+		rec.SubscriberArchProcessID = 0
+	}
 	rec.BindingIDs, err = json.Marshal(frame.BindingIDs)
 	if err != nil {
 		return err
@@ -271,6 +337,7 @@ func (ing *EventIngestor) IngestPayload(ctx context.Context, productID uint, ver
 				{Name: "trace_id"},
 				{Name: "payload_sha256"},
 				{Name: "occurred_at"},
+				{Name: "source_seq"},
 			},
 			DoNothing: true,
 		}).

@@ -324,6 +324,16 @@ func HydrateEventInjectionPlans(
 	if len(plans) == 0 {
 		return plans, nil
 	}
+	for i := range plans {
+		refType := strings.ToUpper(strings.TrimSpace(plans[i].ReferenceType))
+		if refType == "OBSERVATION" || refType == "OBSERVATION_RECORD" {
+			return nil, &EventInjectionValidationError{
+				HTTPStatus: http.StatusUnprocessableEntity,
+				Code:       ErrCodeEventInjectionPlanInvalid,
+				Message:    fmt.Sprintf("第 %d 条事件注入计划引用了盲录观测记录，观测层严禁用于重放注入（ADR-46 D4）", i+1),
+			}
+		}
+	}
 	if db == nil {
 		return nil, &EventInjectionValidationError{
 			HTTPStatus: http.StatusServiceUnavailable,
@@ -373,6 +383,22 @@ func HydrateEventInjectionPlans(
 				HTTPStatus: http.StatusUnprocessableEntity,
 				Code:       ErrCodeEventInjectionPlanInvalid,
 				Message:    fmt.Sprintf("引用的事件记录 event_record_id=%d 不存在、跨项目越权或已过期清理", *out[i].EventRecordID),
+			}
+		}
+		if len(rec.PayloadBytes) == 0 {
+			return nil, &EventInjectionValidationError{
+				HTTPStatus: http.StatusUnprocessableEntity,
+				Code:       ErrCodeEventInjectionPlanInvalid,
+				Message:    fmt.Sprintf("引用的事件记录 event_record_id=%d 载荷为空，禁止重放注入", rec.ID),
+			}
+		}
+		if strings.EqualFold(rec.Side, models.EventSideDeliver) {
+			if rec.PublisherArchProcessID == 0 || rec.SubscriberArchProcessID == 0 || len(rec.PayloadBytes) != models.DefaultActionResultPayloadLen {
+				return nil, &EventInjectionValidationError{
+					HTTPStatus: http.StatusUnprocessableEntity,
+					Code:       ErrCodeEventInjectionPlanInvalid,
+					Message:    "DELIVER 契约记录缺少独立核实的发布者/订阅者来源证明或载荷不完整，禁止重放注入",
+				}
 			}
 		}
 		reqTopic := strings.TrimSpace(out[i].Topic)

@@ -136,8 +136,11 @@ type CallChainEventNodeDTO struct {
 	ProcessName    string                 `json:"process_name,omitempty"`
 	BindingID      *string                `json:"binding_id,omitempty"`
 	EntryOperation string                 `json:"entry_operation,omitempty"`
-	LinkedRecordID string                 `json:"linked_record_id,omitempty"`
-	LinkReason     string                 `json:"link_reason,omitempty"` // TRACE_EXACT | CORRELATION_MATCH | TEMPORAL_BINDING
+	LinkedRecordID        string                    `json:"linked_record_id,omitempty"`
+	LinkReason            string                    `json:"link_reason,omitempty"` // TRACE_EXACT | CORRELATION_MATCH | TEMPORAL_BINDING
+	CrossSideDeliverCount int                       `json:"cross_side_deliver_count,omitempty"`
+	CrossSideConfidence   string                    `json:"cross_side_confidence,omitempty"`
+	CrossSideDelivers     []CrossSideDeliveryRefDTO `json:"cross_side_delivers,omitempty"`
 }
 
 // CallChainGroupDTO 单页根调用组

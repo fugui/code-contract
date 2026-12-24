@@ -22,6 +22,7 @@
 | [契约归属物化与自动拓扑](./02-archive/10-m64-m66-ownership.md) | 已交付 | [M64](./02-archive/10-m64-m66-ownership.md#m64) · [M65](./02-archive/10-m64-m66-ownership.md#m65) · [M66](./02-archive/10-m64-m66-ownership.md#m66) |
 | [用例变异工坊与黄金用例](./02-archive/11-m67-m69-mutation.md) | 已交付 | [M67](./02-archive/11-m67-m69-mutation.md#m67) · [M68](./02-archive/11-m67-m69-mutation.md#m68) · [M69](./02-archive/11-m67-m69-mutation.md#m69) |
 | [产品版本契约池](./02-archive/12-m70-m75-contract-pools.md) | 已交付 | [M70](./02-archive/12-m70-m75-contract-pools.md#m70) · [M71](./02-archive/12-m70-m75-contract-pools.md#m71) · [M72](./02-archive/12-m70-m75-contract-pools.md#m72) · [M73](./02-archive/12-m70-m75-contract-pools.md#m73) · [M74](./02-archive/12-m70-m75-contract-pools.md#m74) · [M75](./02-archive/12-m70-m75-contract-pools.md#m75) |
+| [Pub/Sub 盲录、事件目录与跨侧关联](./04-event-replay.md) | M46-A/B 已交付，M46-C1a 已落地 | ADR-46 M46-A · M46-B · M46-C1a |
 
 M30 分为 M30a 和 M30b。§3 保留特性、场景和测试的对应关系，§4 列出通用门禁。要查归档前的任务拆分，可在仓库根目录运行 `git ls-tree --name-only 00072b6:docs/04-tasks`，再用 `git show 00072b6:docs/04-tasks/文件名` 查看原文。
 
