@@ -154,7 +154,7 @@
 1. **单 uid 租户边界与 netns 处理**：
    - 依据 ADR-37 运行时发现规则（`(agent_id, csg_endpoint, arch_process_id)` → PID → `/proc/<pid>` 的 `uid` 与 `netns`）计算目标 Broker `@broker_ns<uid>`，并与重放任务绑定的预期 UID交叉校验，不一致直接拒绝（`403`）。因单 uid 即完整独立系统，**禁止跨 uid 注入**。
    - **能力面声明**：目标与 Agent 同 netns（常规默认场景）时，纯 Go 注入路径**零额外 Linux capabilities**；若目标运行于独立 netns，需临时切换 netns 拨号，必须在 Go 侧配合 `runtime.LockOSThread()` 执行 `setns`、建连后恢复原 netns 再 `UnlockOSThread`（失败则直接退出并保持锁线程不归还调度池），避免污染 Agent 其余 goroutine。
-   - **ops 权限文档基线差异备忘**：当前 `pkg/ebpf/manager.go:41-46` 运行时仅检查 4 项 capability（`CAP_NET_ADMIN` / `CAP_SYS_PTRACE` / `CAP_PERFMON` / `CAP_BPF`，无 `CAP_SYS_ADMIN`），而 [RPC 重放操作指南](../06-ops/03-rpc-replay-operations-guide.md) 含 `cap_sys_admin`；实施跨 netns 开关时需在操作指南中同步对齐权限说明。
+   - **ops 权限文档基线说明**：`pkg/ebpf/manager.go` 基础能力检查为 4 项 capability（`CAP_NET_ADMIN` / `CAP_SYS_PTRACE` / `CAP_PERFMON` / `CAP_BPF`），启动门禁（`--require-caps=true`，默认开启）另行强制校验 `tracefs` 真实读权限（对应 `sudo` 或 `CAP_DAC_READ_SEARCH`）与 `cgroup2`；跨 netns 拨号需额外追加 `CAP_SYS_ADMIN`，详见 [RPC 重放操作指南](../06-ops/03-rpc-replay-operations-guide.md)。
 2. **受控 API（无通用发布原语）**：
    - Agent 仅暴露 `GET /agent/v1/event-channel/status`（返回 `probe_ready`、`inject_ready`、自检详情）与 `POST /agent/v1/event-channel/inject`（仅接受重放引擎携带完整 `EventInjectionPlan` 快照调用）。
    - **严禁提供任意 topic/任意载荷的通用发布接口**；服务端下发前与 Agent 执行前双重校验 `topic ∈ 白名单`、载荷源自 `event_record_id` 快照、`precondition` 闭合、当前持有有效排他 `REPLAY` 租约（争抢 `409`）及 `SHARED`/`PRIVATE` 所有权（越权 `403`）。

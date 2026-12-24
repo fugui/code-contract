@@ -54,5 +54,5 @@
 ## 3. 决策后果与约束 (Consequences)
 
 - **正面收益**：入站业务零代理、零时延损耗；同机多进程互调完全无死锁；Agent 单二进制无状态交付且内存稳定受控（单机恒定至多 1 个 64MB 缓冲）；公私域 Agent 与录制素材灵活跨环境同构重放；数据库单行完备归档且查询零自连接开销。
-- **运行约束**：宿主机内核需支持 `BPF_MAP_TYPE_RINGBUF` 与 `cgroup v2`（Linux Kernel `>= 5.8`），Agent 进程需授予 `CAP_BPF` 与 `CAP_NET_ADMIN`；出站重定向仅作用于监控下发后新建的 TCP 连接（已通过存量长连接诊断与重连引导闭环）。
+- **运行约束**：宿主机内核需支持 `BPF_MAP_TYPE_RINGBUF` 与 `cgroup v2`（Linux Kernel `>= 5.8`），推荐直接以 `sudo`（root）启动 Agent（非 root `setcap` 须授齐完整 5-cap：`CAP_BPF`、`CAP_NET_ADMIN`、`CAP_PERFMON`、`CAP_SYS_PTRACE`、`CAP_DAC_READ_SEARCH` 以读取 `tracefs`）；Agent 启动默认开启全量权限强校验（`--require-caps=true`），不足直接打印原因并退出。出站重定向仅作用于监控下发后新建的 TCP 连接（已通过存量长连接诊断与重连引导闭环）。
 

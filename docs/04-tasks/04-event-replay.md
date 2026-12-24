@@ -42,7 +42,7 @@
 
 | 阶段 | 状态 | 验收与回归入口 |
 | --- | --- | --- |
-| M46-A 观测盲录闭环 | **已交付** | 2026-12-23 完成 [隔离真机验收清单](../06-ops/05-adr46-isolated-baremetal-verification-checklist.md) `V-2`/`V-3`/`V-4` 全量 PASS（A 组非 root 最小能力集、五出口归零、多挂点与双删、20 万/40 万六层洪峰精确对账、6 组剥头截断边界与 `ESC_PARA_EVENT` 双端逐字节同构）。 |
+| M46-A 观测盲录闭环 | **已交付** | 2026-12-23 完成 [隔离真机验收清单](../06-ops/05-adr46-isolated-baremetal-verification-checklist.md) `V-2`/`V-3`/`V-4` 全量 PASS（A 组非 root 最小能力集仅针对 Pub/Sub 匿名 uprobe 单项实测，生产 Agent 启动默认 `--require-caps=true` 校验含 `tracefs` 在内的完整权限并推荐 `sudo`；五出口归零、多挂点与双删、20 万/40 万六层洪峰精确对账、6 组剥头截断边界与 `ESC_PARA_EVENT` 双端逐字节同构）。 |
 | M46-B 事件目录导入与版本化解码 | **已交付** | 2026-12-24 完成 [M46-B 预演指引](../06-ops/06-adr46-m46b-event-catalog-dry-run-guide.md) 端到端闭环：降级池唯一短名修复复验 `23/23` 自动 `MATCHED` 并固化 `proto_file`；原始 838 条清单正式导入（`created=823, skipped=15, forbidden=0`，零触碰注入授权表）；`AllProcessInfo` 增量升级 `updated=1, unchanged=822`；五类抽检（`PROTOBUF`/`C_STRUCT` 字节级核对/存量 103 条回溯解码/`RAW_BYTES` 兜底/`truncated=true` 拒解）全部 PASS。 |
 | M46-C1a SC 结构体 SUB 归因与跨侧关联 | **核心已落地** | `uk_contract_er_dedup` 升级为 8 列（追加 `source_seq`）防微秒碰撞；`DELIVER` 契约入库与重放强校验独立核实的 `verified_publisher_arch_id` 与 `subscriber_arch_process_id`；[cross_side_test.go](../../internal/server/callgraph/cross_side_test.go)、[event_ingestor_test.go](../../internal/server/recorder/event_ingestor_test.go)、[ADR46CrossSideCorrelation.test.tsx](../../frontend/src/__tests__/ADR46CrossSideCorrelation.test.tsx) 覆盖 2 PUB + 4 DELIVER 保真、1:N 精确关联、弱候选隔离与抽屉展示。 |
 

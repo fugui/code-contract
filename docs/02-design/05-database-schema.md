@@ -415,7 +415,7 @@ const (
 	ProbeStatusMonitoring    = "MONITORING"     // 🟣 采集中：当前持有活跃录制/重放租约作业中
 	ProbeStatusDisarmed      = "DISARMED"       // ⚪ 已暂停探针：用户手动设为 DISARMED 卸挂
 	ProbeStatusOffline       = "OFFLINE"        // ⚫ Agent 离线：宿主 Agent 当前处于 OFFLINE
-	ProbeStatusCapDenied     = "CAP_DENIED"     // 🔴 权限不足：缺少 CAP_BPF/CAP_NET_ADMIN
+	ProbeStatusCapDenied     = "CAP_DENIED"     // 🔴 权限不足：缺少完整 eBPF 特权（推荐 sudo，或 5-cap 含 CAP_DAC_READ_SEARCH）
 	ProbeStatusError         = "ERROR"          // 🔴 异常：探针挂载或同步报错
 )
 
@@ -482,7 +482,7 @@ type Agent struct {
 	AgentVersion        string     `gorm:"size:64;not null;default:''" json:"agent_version"`
 	ProtocolVersion     string     `gorm:"size:32;not null;default:''" json:"protocol_version"` // 如 "1.0"
 	KernelVersion       string     `gorm:"size:128;not null;default:''" json:"kernel_version"`
-	HasEbpfCap          bool       `gorm:"not null;default:false" json:"has_ebpf_cap"` // CAP_BPF + CAP_NET_ADMIN 具备状态
+	HasEbpfCap          bool       `gorm:"not null;default:false" json:"has_ebpf_cap"` // 基础 eBPF 特权具备状态（启动门禁另校验 tracefs 与 cgroup2）
 	CapDetail           string     `gorm:"size:512;not null;default:''" json:"cap_detail"`
 	LastHeartbeatAt     *time.Time `gorm:"index:idx_contract_agents_hb" json:"last_heartbeat_at"`
 

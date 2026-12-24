@@ -215,7 +215,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | 1 | **契约 `.pb` 已入库并激活** | 「契约入库流水线」(`/proto-pipeline`) 确认相关服务对应的 Proto 描述集处于 `ACTIVE` 状态；若 CSG 64B 服务名（如 `OrderServiceImpl-OrderService`）与 `.proto` 全限定名不同，需在服务目录补充 `proto_service_name` 映射。 | Layer 2 退化为原始字节对比（`<raw_bytes>`），无法展示字段级 Diff 也无法使用 `ignore_paths`。 |
 | 2 | **架构进程蓝图对齐** | 「架构元素」(`/architecture`) 或「现网发现」(`/discovery`) 确认来源进程与目标进程归属同一 `ArchProcess`（或目标进程承载请求所需的全部功能模块）。 | 跨进程同构校验报错 `400`。 |
-| 3 | **特权 Agent 就绪与进程 `ARMED`** | 在验证机以 `root` 或具备 `CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON + CAP_SYS_PTRACE` 启动 `code-contract-agent`；在「Agent 与进程」(`/agents`) 挂载目标 `ArchProcess` 并开启 **待命预挂 (`ARMED`)**。 | 未 `ARMED` 或无权限无法拦截目标进程的出站调用。 |
+| 3 | **特权 Agent 就绪与进程 `ARMED`** | 在验证机推荐以 `sudo`（`root`）启动 `code-contract-agent`（非 root 需完整 5-cap：`CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON + CAP_SYS_PTRACE + CAP_DAC_READ_SEARCH` 以读取 `tracefs`；Agent 启动默认 `--require-caps=true` 强校验，不足直接退出）；在「Agent 与进程」(`/agents`) 挂载目标 `ArchProcess` 并开启 **待命预挂 (`ARMED`)**。 | 未 `ARMED` 或无权限无法拦截目标进程的出站调用。 |
 | 4 | **消除存量长连接** | 若被测进程有下游依赖且需使用 Mock 隔离，**必须在 Agent `ARMED` 后重启一次被测业务进程**，确保其出站建连与 CSG 连接经过内核 `cgroup/connect4` 与 `EgressProxy`。 | Agent 检测到存量直连会拦截并返回 `409 NEED_RECONNECT`。 |
 | 5 | **开启 TCP 监听通道** | 验证环境目标进程需监听 IPv4 TCP 端口（`listen_port > 0` 或向 CSG 注册 `tcp://` 端点）。 | 纯 `dophi_mesh://` 无 TCP 端口的进程无法注入（`CLIENT_INJECT` 返 `422`）。 |
 | 6 | **拥有可重放录制素材** | 在「流量采集」(`/record`) 完成录制并停录，确保包含 `direction = INGRESS`、`is_truncated = false` 且 `exchange_type ∉ {REQ_ONLY, RSP_ORPHAN, MNG}`（即 `is_replayable = true`，依据 `internal/server/recorder/assembler.go#L657`）的成对记录；若需隔离下游，同批次应包含该进程的 `EGRESS` 成对流量（建议关闭过激的源头噪音过滤，避免同步依赖缺失）。 | 截断帧、无应答挂起请求、孤儿应答与 MNG 管理帧不允许用于重放；缺少 `EGRESS` 记录会触发 `MOCK_MISS`。 |

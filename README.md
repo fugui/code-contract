@@ -43,7 +43,7 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | **① Git/代码仓 ➔ 契约库**<br/>*(契约清洗、文档与依赖分析)* | Polyrepo 多仓 `.proto` 分散、存在私有 `uService` 语法与非标路径无法直接编译、跨仓副本冲突、接口文档与代码脱节 | 1. **复用平台 `code-bench` 真值源与共享 `codes/` 缓存**：两层并发锁（`RWMutex + flock`）与无工作树直读，500+ 仓毫秒级 `pg/` 白名单对齐（`CACHE_ONLY` / `FETCH_MISSING`）；<br/>2. **`rule-normalizer/v2` 与 `clean/` 去 `/pg` 扁平化**：注释感知 `uService` 转换、精确 `line_map` 溯源与 R0 分层排除；<br/>3. **Stage C+ 全池收敛与自封闭发布**：R4 双通道基座收割、R2 投票定标、R3 7 级仲裁、纯 Go `protocompile` R7 自愈与 R8 根因隔离，驱动阶段 ④ 拓扑层序单仓发布；<br/>4. **纯只读契约库**：全注释参考文档（`@deprecated/@owner/@error_code`、Enum 字典、黄金 JSON 与 Markdown 导出）、Raw/Clean 源码对照与跨包依赖关系图。 | **契约库与构建**<br/>`契约入库流水线` (`/proto-pipeline`)<br/>`契约库` (`/proto-docs`) |
 | **② 现网发现 ➔ 进程与架构对齐**<br/>*(物理与逻辑双态治理)* | 先静态建模再抓包冷启动门槛极高；纸面架构与现网进程、多 PID 实例、多实现契约严重脱节，私自跨层调用与僵尸接口难以发现 | 1. **CSG 双层自动发现（100% 纯 Go）**：`pkg/rpcmon`（`CrosTCP` + `CrosMesh` 128B HELLO）+ `pkg/csgdlink`，隔离跨板 LDC、覆盖纯客户端与 `dophi_mesh://` 进程；<br/>2. **Discovery-First 与 L1 双粒度解耦**：`/discovery` 进程主轴视图、快照去重/脱敏/Diff、`Enroll` 观测纳管（`DISARMED`，不造假模块）与 `PhysicalReconciler` 周期衰减；<br/>3. **统一契约目录与架构收件箱**：三级 `.pb` 撮合（`EXACT`/`HEURISTIC`/`FINGERPRINT`）、五态健康雷达、`1 进程 : N 模块` 认领、`MULTI_IMPL` 拆分与依赖反向合成；<br/>4. **单层平铺架构数字孪生**：无外层包裹框、ELK 110px 正交对齐、四向智能锚点、作用域位置记忆与纯矢量 SVG/PNG 导出。 | **架构与契约对齐**<br/>`契约认领与雷达` (`/proto-catalog`)<br/>`架构元素` (`/architecture`)<br/>`现网发现` (`/discovery`)<br/>`架构拓扑` (`/topology`) |
-| **③ 现网 RPC 采集 ➔ 调用链分析**<br/>*(全双工无感观测与脉搏透视)* | 抓包需要改业务代码或重启进程；`dophi_mesh` 走共享内存旁路无 Socket 通道；基础设施日志刷爆录制并淹没业务主干 | 1. **纯 Go 可插拔传输驱动 (`pkg/transport`)**：`builtin-tcp`（全出站透明代理与按需入站钩子，支持 `setcap` 免 sudo 与 `ARMED` 零重启开录）+ `builtin-drt-uprobe`（`debug/elf` `.dynsym` 锚定 `DRT_WriteBulk` + `DRT_ReadNoCheckLen` 全双工采集 `dophi_mesh`）；<br/>2. **ADR-25 全链路降噪**：全局规则 + 服务标记双源合并、`Agent` 源头成对丢弃，调用树先完成耗时算账再折叠（异常破格绝不掩盖根因）；<br/>3. **业务视角调用链剖析**：DOTR 因果调用树、多进程 `EGRESS ⇔ INGRESS` 跨跳缝合、微秒级阶段耗时甘特条、交互式 SVG 时序泳道、参数血缘与双栏入参/出参对比。 | **调用核验与回归**<br/>`调用采集` (`/record`)<br/>`调用链分析` (`/call-chains`) |
+| **③ 现网 RPC 采集 ➔ 调用链分析**<br/>*(全双工无感观测与脉搏透视)* | 抓包需要改业务代码或重启进程；`dophi_mesh` 走共享内存旁路无 Socket 通道；基础设施日志刷爆录制并淹没业务主干 | 1. **纯 Go 可插拔传输驱动 (`pkg/transport`)**：`builtin-tcp`（全出站透明代理与按需入站钩子，推荐 `sudo` 运行并默认启动全量权限强校验杜绝静默失效，`ARMED` 零重启开录）+ `builtin-drt-uprobe`（`debug/elf` `.dynsym` 锚定 `DRT_WriteBulk` + `DRT_ReadNoCheckLen` 全双工采集 `dophi_mesh`）；<br/>2. **ADR-25 全链路降噪**：全局规则 + 服务标记双源合并、`Agent` 源头成对丢弃，调用树先完成耗时算账再折叠（异常破格绝不掩盖根因）；<br/>3. **业务视角调用链剖析**：DOTR 因果调用树、多进程 `EGRESS ⇔ INGRESS` 跨跳缝合、微秒级阶段耗时甘特条、交互式 SVG 时序泳道、参数血缘与双栏入参/出参对比。 | **调用核验与回归**<br/>`调用采集` (`/record`)<br/>`调用链分析` (`/call-chains`) |
 | **④ 黄金用例库 ➔ RPC 重放验证**<br/>*(脱机回归与质量门禁)* | 跨微服务回归严重依赖全套下游环境；测试造数失真；RPC 记录分区清理后高价值用例流失 | 1. **自包含黄金契约套件**：将高价值调用链一键固化为完全自包含快照（二进制报文 + 闭包），支持动态掩码脱敏并永久免疫 30 天分区清理；<br/>2. **零外泄因果闭包重放**：`ScopedMock` 局部因果池接管出口请求（**真实下游 0 字节外泄**），自动自愈 `ullSNO`/`aucTraceBuff`/`ullClientSendTime`，支持 `Mesh ➔ tcp://`（`ucProtocol: 4->1`）跨传输归一化与 CSG 三模沙箱（`CLIENT_INJECT`/`PUB_STUB`/`MOCK_SERVER`）；<br/>3. **双层语义 Diff 与 CI 门禁**：协议头状态码 + Protobuf 字段级精准比对，支持 `/api/gates/evaluate`（`X-Contract-CI-Token` + 有界排队锁）流水线强阻断。 | **调用核验与回归**<br/>`防劣化回归` (`/replay`)<br/>`黄金用例库` (`/golden-suites`) |
 | **⑤ 契约开发审计 ➔ MR 流水线**<br/>*(研发期规范守护与变更审计)* | 接口命名混乱、重复结构体泛滥、破坏性变更在合入前无预警；或因阻断策略导致主干契约库同步断链 | 1. **Git MR 四合一自动化门禁 (`/api/webhooks/git-mr`)**：基线+补丁虚拟树（支持增删改名与 Fast-Forward 去重）、静态规则/词库/3s 降级 LLM 检查、`Jaccard >= 0.85` 三护栏 AST 重复探测、含 `BASE_LIB` 传递扩散与权威 `SHARED` 现网影响面的破坏性检查，支持原位评论回写与管理员 `Override` 审计；<br/>2. **破坏性变更管理**。切换版本契约池后，破坏性变更需要整池审批，待审期间继续使用上一次成功发布的契约；<br/>3. **全网健康与定向触达**：治理大盘（三维封顶健康分 + 合标卡 + 五态雷达）、`SSEBroker(userID)` 定向推送、站内收件箱与跨机 `code-notifier`/SMTP 通知。 | **开发合规**<br/>`规范与 MR 门禁` (`/proto-governance`)<br/><br/>**全局概览**<br/>`治理大盘` (`/dashboard`) |
 
@@ -167,10 +167,10 @@ make build
 # 4. 启动控制面服务（默认监听 :8091）
 ./code-contract-server
 
-# 5. 启动数据面 Agent（需特权或 setcap 权能，默认监听 :9091）
+# 5. 启动数据面 Agent（推荐 sudo 启动；默认开启启动全量权限强校验，不足直接报错退出，默认监听 :9091）
 sudo ./code-contract-agent
-# 或免 sudo 启动（提前执行: sudo setcap cap_net_raw,cap_net_admin,cap_bpf+ep ./code-contract-agent）
-./code-contract-agent
+# 若策略禁止 sudo，必须提前授予完整 5 项 Capabilities（含 cap_dac_read_search）:
+# sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf,cap_dac_read_search=ep' ./code-contract-agent && ./code-contract-agent
 
 # 6. 运行 4 进程微服务 Demo 集群（田字格 Tmux 可视化分屏联调）
 cd demo && make tmux-demo
@@ -268,7 +268,7 @@ cd demo && make tmux-demo
   - 提供微秒级阶段耗时彩色甘特条（客户端传输 / 队列等待 / 服务端处理比例）；
   - 渐进式折叠底层协议专家手风琴区（24B CommHead 位图、SessionHead 字段表、ExtendHead 链路与 16B 对齐 HexDump 完整保留）。
 * **⚡ 数据面 Agent 体验、高可用与自愈加固**：
-  - 支持免 sudo 运行（`setcap CAP_NET_RAW,CAP_NET_ADMIN,CAP_BPF` Linux Capabilities 配置指引）；
+  - 早期提供免 sudo 配置指引（注：后续已收紧为启动默认强制全量权限校验 `--require-caps=true`，推荐 `sudo` 运行；非 root 需完整 5-cap `cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf,cap_dac_read_search=ep`）；
   - 启动特权自检与全链路探针生命周期自动自愈；
   - 控制台新增 Agent 下载与一键接入说明 TAB，提供多架构二进制直下与自动化挂载脚本；
   - 现网主控 IP 默认白名单支持与动态白名单机制；

@@ -854,7 +854,7 @@ export type ProbeReadinessStatus =
   | 'MONITORING'     // 🟣 当前正处于活跃录制/重放作业中
   | 'DISARMED'       // ⚪ 用户手动暂停该进程探针
   | 'OFFLINE'        // ⚫ 所属环境 Agent 离线失联
-  | 'CAP_DENIED'     // 🔴 Agent 缺少 CAP_BPF / CAP_NET_ADMIN / CAP_PERFMON / CAP_SYS_PTRACE 权限
+  | 'CAP_DENIED'     // 🔴 Agent 缺少完整 eBPF 特权（推荐 sudo，或 5-cap 含 CAP_DAC_READ_SEARCH）
   | 'ERROR';         // 🔴 探针挂载或规则同步异常
 
 export interface AgentEnvironmentDTO {

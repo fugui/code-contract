@@ -1883,7 +1883,7 @@ func (m *Manager) attachLocked() error {
 	if err == nil {
 		links = append(links, tpSchedExec)
 	} else if errors.Is(err, os.ErrPermission) || strings.Contains(strings.ToLower(err.Error()), "permission denied") {
-		log.Printf("[eBPF] Tracepoint sched_process_exec 警告: %v (非 root 缺少 tracefs 只读权限，已自动降级为 2s 后台进程巡检，不影响 Pub/Sub 匿名 uprobe)", err)
+		log.Printf("[eBPF] Tracepoint sched_process_exec 警告: %v (tracefs 不可读，sched_process_exec 已退化为 2s 巡检且 TCP 入站采集不可用，请以 sudo 启动或补充 cap_dac_read_search)", err)
 	} else {
 		log.Printf("[eBPF] Tracepoint sched_process_exec 警告: %v", err)
 	}

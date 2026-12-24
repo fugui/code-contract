@@ -17,7 +17,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
   const curlCommand = `curl -fsSL "${downloadUrl}" -o code-contract-agent && chmod +x code-contract-agent`;
   const doctorCommand = `sudo ./code-contract-agent --doctor`;
   const startCommand = `sudo ./code-contract-agent --listen 0.0.0.0:9091 --allow-ips "${host},127.0.0.1"`;
-  const setcapCommand = `sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_sys_admin,cap_perfmon,cap_bpf=ep' ./code-contract-agent`;
+  const setcapCommand = `sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf,cap_dac_read_search=ep' ./code-contract-agent`;
   const nonSudoStartCommand = `./code-contract-agent --listen 0.0.0.0:9091 --allow-ips "${host},127.0.0.1"`;
 
   const handleCopy = (text: string, key: string) => {
@@ -53,7 +53,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
         </div>
         <ul className="code-guide-notice-box__list">
           <li>
-            <strong>宿主机需启用 Cgroup v2：</strong>出站连接拦截（<code>cgroup/connect4</code> 与 <code>sock_ops</code>）依赖宿主机启用 cgroup v2（通常挂载于 <code>/sys/fs/cgroup</code>）；未启用时 <code>--doctor</code> 第 <code>[5/5]</code> 项将报错，预挂载探针会返回 <code>ERROR</code> 而非静默降级。
+            <strong>宿主机需启用 Cgroup v2 且具备完整运行权限：</strong>Agent 启动默认开启全量权限强校验（<code>--require-caps=true</code>），依次核验基础 eBPF 特权、<code>tracefs</code> 真实读权限、<code>/proc</code> 与 <code>cgroup2</code> 挂载；任一不满足时 <code>--doctor</code>（第 <code>[4/6]</code>/<code>[5/6]</code> 项）报错且启动直接退出，绝不静默失效。
           </li>
           <li>
             <strong>首次重连与重启 0ms 接管边界：</strong>Agent 纳管前已建立的存量 TCP 长连接会提示 <code>NEED_RECONNECT</code>，需重启一次业务进程以切入 eBPF 代理通道；此后再次重启进程，内核将在启动瞬间 0ms 自动接管，不再反复提示重连。
@@ -62,7 +62,7 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
             <strong>进程类型与协议栈范围：</strong>原生编译二进制（如 C++/Go，<code>/proc/&lt;pid&gt;/comm</code> 为自身程序名）重启时享受内核 0ms 自动接管；通用解释器进程（<code>java</code>/<code>python</code>/<code>node</code>/<code>bash</code> 等）为防误劫持同机其他进程，回退至 2 秒周期扫描。当前出站代理拦截面向 <strong>IPv4 (<code>AF_INET</code>)</strong> TCP 连接。
           </li>
           <li>
-            <strong>版本同步与 <code>setcap</code> 维护：</strong>平台服务端升级若涉及探针变更，请在目标主机重新拉取最新二进制并重启 Agent；若采用 <code>setcap</code> 免 <code>sudo</code> 运行，每次替换二进制文件后需重新执行一次 <code>setcap</code> 授权。
+            <strong>版本同步与 <code>setcap</code> 维护：</strong>平台服务端升级若涉及探针变更，请在目标主机重新拉取最新二进制并重启 Agent；推荐直接使用 <code>sudo</code> 启动。若因策略限制采用 <code>setcap</code> 非 root 启动，必须授齐完整 5 项 Capabilities（含 <code>cap_dac_read_search</code>），且每次替换二进制文件后需重新执行一次 <code>setcap</code> 授权。
           </li>
         </ul>
       </div>
@@ -145,23 +145,27 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
             <div className="code-guide-doctor-items code-mt-sm">
               <div className="code-doctor-pill">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[1/5] Linux 操作系统支持</span>
+                <span>[1/6] Linux 操作系统支持</span>
               </div>
               <div className="code-doctor-pill">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[2/5] 内核版本 &ge; 5.8 (BPF RingBuf)</span>
+                <span>[2/6] 内核版本 &ge; 5.8 (BPF RingBuf)</span>
               </div>
               <div className="code-doctor-pill">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[3/5] CAP_BPF / sudo 权限完整</span>
+                <span>[3/6] CAP_BPF / sudo 权限完整</span>
               </div>
               <div className="code-doctor-pill">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[4/5] /proc 与 /sys/fs/bpf 虚拟挂载</span>
+                <span>[4/6] /proc、/sys/fs/bpf 与 tracefs 读权限就绪</span>
               </div>
               <div className="code-doctor-pill" data-testid="doctor-pill-cgroupv2">
                 <span className="code-status-dot code-status-dot--online" />
-                <span>[5/5] Cgroup v2 挂载路径探测 (出站劫持必需)</span>
+                <span>[5/6] Cgroup v2 挂载路径探测 (出站劫持必需)</span>
+              </div>
+              <div className="code-doctor-pill">
+                <span className="code-status-dot code-status-dot--online" />
+                <span>[6/6] Pub/Sub 契约事件通道预检</span>
               </div>
             </div>
           </div>
@@ -225,6 +229,11 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
                     <td>可选工作目录前缀过滤（同机多套环境时用于进程与 CSG 隔离）</td>
                     <td>选填（同机多环境推荐）</td>
                   </tr>
+                  <tr>
+                    <td><code>--require-caps</code></td>
+                    <td>启动时强制校验完整 eBPF、<code>tracefs</code> 读权限与 <code>cgroup2</code>，不满足直接报错退出</td>
+                    <td>默认 <code>true</code>（勿随意关闭）</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -236,18 +245,18 @@ export const AgentInstallGuidePane: React.FC<AgentInstallGuidePaneProps> = ({
 [Agent] 监听地址: 0.0.0.0:9091, 白名单: [${host} 127.0.0.1]
 [Agent] 认领码校验 (ClaimCode): 未启用 (默认信任白名单 IP: [${host} 127.0.0.1]；如需开启请通过 --claim-code 显式配置)
 [Agent] 实例 BootID: e702ba7c-728b-4a55-a226-c116c49ce3ea
-[Agent] [✓] 内核特权检测通过: EUID=0 (Full root privileges)`}
+[Agent] [✓] 启动权限与内核环境全量检查通过: EUID=0 (Full root privileges); tracefs 可读 (/sys/kernel/tracing/events/syscalls/sys_enter_recvfrom/id) (cgroup2 就绪)`}
               </pre>
             </div>
 
-            {/* 进阶技巧：配置 Linux Capabilities 免 sudo 运行 */}
+            {/* 备选方案：配置完整 5-cap Linux Capabilities 免 sudo 运行 */}
             <div className="code-guide-advance-box code-mt-sm" data-testid="guide-advance-setcap">
               <div className="code-guide-advance-box__header">
-                <span className="code-badge code-badge--info">💡 进阶技巧</span>
-                <span className="code-guide-advance-box__title">配置 Linux Capabilities 实现普通用户免 sudo 运行</span>
+                <span className="code-badge code-badge--info">💡 备选方案</span>
+                <span className="code-guide-advance-box__title">仅在禁止 sudo 时使用：授予完整 5 项 Capabilities（含 cap_dac_read_search）</span>
               </div>
               <p className="code-guide-advance-box__desc">
-                若出于安全合规要求不希望长期以 <code>sudo</code> (root) 运行常驻进程，可执行以下一次性授权，将 eBPF 所需的最小特权直接赋予二进制文件：
+                推荐直接使用 <code>sudo</code> 启动。仅在策略禁止长期以 <code>sudo</code> (root) 运行时，可执行以下一次性授权（缺 <code>cap_dac_read_search</code> 将因 <code>tracefs</code> 不可读在启动阶段直接退出；跨 netns 拨号需额外追加 <code>cap_sys_admin</code>）：
               </p>
 
               <div className="code-cmd-block code-mt-xs">

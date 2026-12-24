@@ -17,6 +17,9 @@
 
 ## 1. V-2（P0｜M46-A 正式上线门禁）：非 root 最小能力集与真实 Agent 五出口清理
 
+> [!IMPORTANT]
+> 本节 A 组（4-cap 非 root）仅用于 `V-2` 隔离单项实测 Pub/Sub 匿名 uprobe 挂载与五出口清理（需显式加 `--require-caps=false`），**非生产 Agent 推荐基线**。生产 Agent 启动默认开启全量权限强校验（`--require-caps=true`，含 `tracefs` 读权限与 `cgroup2`），推荐直接使用 `sudo` 启动（非 root 需完整 5-cap 含 `cap_dac_read_search`）。
+
 ### 1.1 清理旧残留与验证非 root 最小 Capabilities
 
 1. **清理历史 `perf probe` 残留**：

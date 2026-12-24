@@ -91,7 +91,7 @@ flowchart LR
 | 架构维度 | 控制面主控 (`cmd/server` -> `code-contract-server`) | 数据面代理 (`cmd/agent` -> `code-contract-agent`) |
 | :--- | :--- | :--- |
 | **部署拓扑与规模** | 集中式无特权部署（对接 CodeBench 网关与共享 PostgreSQL） | 每台受控业务宿主机部署 1 个守护进程（`1 Agent : N 目标进程`） |
-| **操作系统特权** | 普通非特权用户运行，**零内核钩子、零业务宿主机 `/proc` 访问** | 需具备 `CAP_BPF` + `CAP_NET_ADMIN`（挂载 eBPF 与读取本机 `/proc`；纯 CSG 发现与 `CLIENT_INJECT`/`PUB_STUB` 仿真可按降级能力运行） |
+| **操作系统特权** | 普通非特权用户运行，**零内核钩子、零业务宿主机 `/proc` 访问** | 推荐以 **`sudo` (root)** 启动，或授权完整 5-cap（`CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON` + `CAP_SYS_PTRACE` + `CAP_DAC_READ_SEARCH`）+ `tracefs` 可读 + `cgroup2`；启动默认开启全量权限强校验（`--require-caps=true`），不满足直接打印原因并退出 |
 | **持久化与状态** | 有状态：唯一连接 PostgreSQL（读写 **44 张自有 `contract_*` 表**及只读平台共享表 `users`/`departments`/`repositories`/`architecture_elements`/`sys_audit_logs`，生产 `OwnModels()` 严禁迁移共享表）；聚合 Proto 产物目录按 `data/protos/products/<product_id>/` 分产品隔离 | **完全无数据库**：不连任何 DB、不持有数据库凭据，仅维护运行期内存态 |
 | **Protobuf 依赖** | 引入 `google.golang.org/protobuf/types/dynamicpb` 动态反序列化、`protocompile` 纯 Go 编译与 AST Diff | **零 `.pb` / `protoregistry` 依赖**：编译依赖图严禁出现 `dynamicpb` / `protoregistry` / `protocompile` / `gorm`（`pkg/rpcmon` 采用纯 Go 手写 Wire 编解码） |
 | **协议解析深度** | 调用 `pkg/crosrpc` 解析头（`ucProtocol ∈ [0..7]`）+ 调用 `internal/server/decoder` 解码 Payload；调用 CSG 发现/蓝图对账引擎与四阶段共享 Git 缓存流水线 | 调用 `pkg/crosrpc` 解析 `24 + usHeadLen` 之前的协议头（Payload 视为不透明字节切片）；通过 `pkg/csgdlink` / `pkg/rpcmon` / `pkg/csgmock` 处理 CSG `dlink` 控制面与 `RPCMonitorService` |
@@ -436,7 +436,7 @@ sequenceDiagram
     User->>Server: POST /api/agents (指定 scope=PRIVATE/SHARED 与 IP:Port, 仅启用认领码时携带 claim_code)
     Server->>Server: 校验 SSRF (禁止回环/云元数据) + RBAC (普通用户仅允许创建 scope=PRIVATE 且绑定 owner_id=本人)
     Server->>Agent: GET /agent/v1/handshake (按配置携带 X-Claim-Code)
-    Agent->>Kernel: Capget 校验 CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON + CAP_SYS_PTRACE & 读取 uname
+    Agent->>Kernel: 启动强校验 (--require-caps=true)：Capabilities + tracefs 读权限 + procfs + cgroup2（不足即退出）
     Kernel-->>Agent: 返回权限位图与内核版本
     Agent-->>Server: 200 OK (ProtocolVersion="1.0", BootID="...", HasEbpfCap=true, ActiveLease="", ArmedDigest="")
     Server->>DB: INSERT contract_agents (status='ONLINE', lease_type='', boot_id='...', last_heartbeat_at=NOW())

@@ -29,14 +29,14 @@ flowchart TD
 ## 2. 系统设计与架构方案 (Architecture Design)
 
 ### 模块一：Agent 自身终端增强 (CLI & Dataplane Runtime)
-1. **启动前置自检 (Startup Pre-flight Check)**：
-   * 在 `cmd/agent/main.go` 启动时，主动调用 `ebpf.LinuxCapabilityChecker.CheckCapabilities()`；
-   * 若具备特权（EUID=0 或完整 CapEff）：输出 `[✓] 内核特权完整: EUID=0 / CapDetail: ...`；
-   * 若缺少特权：终端输出醒目的黄色/红色警告横幅，明确指出缺少 `CAP_BPF`、`CAP_NET_ADMIN` 等，提示后续探针操作必将失败，并给出具体修复命令（`sudo ...`）。
-2. **严格模式参数 (`--require-caps`)**：
-   * 支持通过命令行参数要求特权强校验，若不满足则直接以状态码 `1` 退出，拒绝伪在线。
-3. **环境体检命令 (`--doctor` / `check`)**：
-   * 独立体检模式：检测 Linux 内核版本（>= 5.8）、BPF 文件系统挂载、Procfs 可读性及特权位，输出结构化清单。
+1. **启动全量权限门禁（默认强制，`--require-caps=true`）**：
+   * 在 `cmd/agent/main.go` 监听端口前一次性校验 Linux 操作系统、基础 Capabilities（`EUID=0` 或 `CAP_NET_ADMIN`/`CAP_SYS_PTRACE`/`CAP_PERFMON`/`CAP_BPF`）、`tracefs` 真实读权限（`os.Open`）、`procfs` 与 `cgroup2`；
+   * 全部通过：输出 `[Agent] [✓] 启动权限与内核环境全量检查通过: ...`；
+   * 任一不满足：终端列出全部 `[✗]` 失败项及修复方式（优先推荐 `sudo` 启动，备选完整 5-cap `setcap` 含 `cap_dac_read_search`），并立即以退出码 `1` 中止启动，杜绝静默失效。
+2. **排查开关 (`--require-caps=false`)**：
+   * 仅限本地排障或隔离单项验证时显式关闭启动强校验；生产部署严禁关闭，受限采集链路仍将在下发时返回 HTTP 503（`CAP_DENIED` / `INGRESS_UNAVAILABLE`）。
+3. **环境体检命令 (`--doctor` / `--check`)**：
+   * 独立体检模式（共 6 项）：检测操作系统、Linux 内核版本（>= 5.8）、Capabilities/sudo、`/proc` + `/sys/fs/bpf` + `tracefs` 读权限、`cgroup2` 挂载以及 Pub/Sub 契约事件通道就绪状态，输出结构化清单。
 4. **请求生命周期审计日志**：
    * 在 `internal/agent/server/http_server.go` 中，对握手、预挂载（`arm`）、监控同步（`sync`）、停止（`stop`）、重放（`replays`）等关键动作打印清晰的标准日志，错误时显式记录原因与 HTTP 状态码。
 5. **开箱即用提权脚本 (`demo/start-agent.sh`)**：
@@ -73,7 +73,7 @@ flowchart TD
 
 ## 3. 验收标准与验证矩阵 (Acceptance Criteria)
 
-* [x] **AC-1 (Agent CLI)**：普通用户启动 Agent 时终端输出醒目警告横幅；`--doctor` 正确输出体检报告；`--require-caps` 在无权限时退出。
+* [x] **AC-1 (Agent CLI)**：启动默认开启全量权限门禁（`--require-caps=true`），缺基础能力 / `tracefs` 读权限 / `cgroup2` 时打印完整修复指引并退出码 `1`；`--doctor` 完整输出 6 项体检报告。
 * [x] **AC-2 (Agent 日志)**：Agent 在处理 `arm` 请求时输出请求与结果日志，失败时输出具体原因。
 * [x] **AC-3 (主控 7 态精准解析)**：Agent 报 503 CAP_DENIED 时，主控如实将 `probe_status` 设为 `CAP_DENIED` 并记录 `diag_message`。
 * [x] **AC-4 (自愈闭环)**：`expected_armed_digest` 提前固化，Agent 重启或具备特权后心跳自动对账自愈。

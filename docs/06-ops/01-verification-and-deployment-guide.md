@@ -28,8 +28,8 @@ make lint
 test -f config.yaml || cp config.yaml.example config.yaml
 make build && ./code-contract-server
 
-# 终端 2（可选）：在目标被测节点上启动数据面 Agent（监听 :8092）
-./code-contract-agent --listen 0.0.0.0:8092 --allow-ips "${SERVER_IP:?请设置主控实际来源 IP},127.0.0.1"
+# 终端 2（可选）：在目标被测节点上启动数据面 Agent（监听 :8092；推荐 sudo，权限或 tracefs 不足会直接报错退出）
+sudo ./code-contract-agent --listen 0.0.0.0:8092 --allow-ips "${SERVER_IP:?请设置主控实际来源 IP},127.0.0.1"
 
 # 终端 3（可选，仅用于前端热更新调试）：启动 Vite 开发服务器（监听 :5181）
 cd frontend && npm run dev

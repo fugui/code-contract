@@ -367,7 +367,7 @@ flowchart LR
    - **`sched_process_exec`（事件驱动即时匹配 + 诚实对账）**：新进程执行 `execve` 时通过 `lifecycle_ringbuf` 唤醒用户态高优先级协程，即时读取 `/proc/<pid>/cmdline` 匹配已预挂进程的 `(EffectiveListenPort, EffectiveCmdPattern)` 并写入 `target_pids_map`；2s 间隔的 `ProcWatcher` 持续执行全量 `/proc` 对账，若某进程在微秒级用户态匹配窗口内抢先建立了极少数直连连接，`ProcWatcher` 如实将其状态置为 `🟡 NEED_RECONNECT`（`established_conns > 0`），绝不产生虚假的 `🟢 READY` 误导；
    - **`sched_process_exit`（防 PID 回绕污染）**：目标进程退出时内核态立即从 `target_pids_map` 删除该 `pid` 并通知用户态刷新为 `🔵 WAITING_PROC`，彻底消除 Linux PID 回绕复用后误拦截无关系统进程的风险。
 2. **完整特权集、手动暂停 (`DISARMED`) 与 5 分钟失联平滑排空 (`Graceful Drain`)**：
-   - Agent 启动时校验 Effective Capability 集合必须同时包含：**`CAP_BPF`、`CAP_NET_ADMIN`、`CAP_PERFMON` 与 `CAP_SYS_PTRACE`**（用于只读解析宿主机目标进程 `/proc/<pid>/fd`）；
+   - Agent 启动默认开启全量权限强校验（`--require-caps=true`），推荐直接以 `sudo`（root）运行；若使用非 root `setcap`，Effective Capability 集合必须同时包含：**`CAP_BPF`、`CAP_NET_ADMIN`、`CAP_PERFMON`、`CAP_SYS_PTRACE` 与 `CAP_DAC_READ_SEARCH`**（用于读取 `0700` `tracefs` 下 syscall tracepoint id 与目标进程 `/proc/<pid>/fd`），并同时核验 `procfs` 与 `cgroup2` 挂载，任一不满足直接报错退出；
    - **`DISARMED` 与 5 分钟心跳失联的平滑排空（不闪断在途业务）**：
      - 当用户在空闲期将某进程或整机置为 `DISARMED`，或主控与 Agent 网络失联达到 **5 分钟宽限期**（`GracePeriodWatchdog`）时，Agent **立即从 BPF Map 移除规则 / 调用 `link.Close()` 卸载全部 `bpf_link` 并关闭 `EgressProxy` 监听端口 `listener.Close()`**，使此后一切新建 TCP 连接 100% 恢复内核原生直连；
      - 对于此时仍在 `EgressProxy` 上传输业务数据的存量连接，转入 **`Draining` 平滑排空态**：停止一切统计与采集，继续维持纯字节透传直至连接自然关闭或达到最大排空时限（`--drain-timeout=60s`），避免管控面网络抖动直接掐断测试环境正在运行的业务长连接；
@@ -668,7 +668,7 @@ func HealSingleResponseFrame(liveReq []byte, mockRsp []byte) ([]byte, error) {
    - 依赖约束：仅依赖 `pkg/csgdlink`、`pkg/rpcmon` 与 Go 标准库，**严禁依赖 `pkg/ebpf` 与数据库包**；
    - 实现完整 10 类 dlink/CSG 控制面消息 + 断链自动清理 `sessions`/`reg`（对齐 `csgServerLinkFaultProc`）+ 原生实现 `rpcmon.Provider`；
    - `StartMonitor(addr)` 在开启 `pkg/crosrpc` 标准 `rpcmon.Server` 监听的同时自动向 `reg` 写入 `"RPCMonitorService-RPCMonitorService"` -> `"tcp://ipv4:" + monAddr`，实现与真机 `DophiServer` 100% 同构的自注册与 `SUB` 寻址；
-   - **双通路接入**：支持通过 `ServeConn(conn)` 由 `EgressProxy` 在 `REPLAY_MOCK` 下对 `[31800, 31900]`/`"DLNK"` 连接进行进程内透明接管，亦支持独立 `-addr/-monitor` 端口供容器/无特权降级使用。
+   - **双通路接入**：支持通过 `ServeConn(conn)` 由 `EgressProxy` 在 `REPLAY_MOCK` 下对 `[31800, 31900]`/`"DLNK"` 连接进行进程内透明接管，亦支持独立 `-addr/-monitor` 端口供独立 `csgmockserver` 沙箱或显式 `--require-caps=false` 本地排障使用。
 2. **快照预载、`Mesh->TCP` 无缝改写放行与 PID 后缀归一化 (`Config`, `ADR-22 v2.0 D5`)**：
    - 初始化预载 `Preload []csgdlink.Instance`（源自录制 `csg_snapshots` 或发现快照）；
    - **Mesh➔TCP 重放全放行策略（依据 ADR-22 现网实证 F4：Mock 阶段全部业务进程均支持 `tcp://`，只需 CSG 返回 `tcp://` 地址）**：
