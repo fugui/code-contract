@@ -21,6 +21,103 @@ import (
 // DefaultAllowIPs 默认受信任主控 IP 白名单（支持环回联调及现网主控服务器 10.1.64.178 直连挂载）
 const DefaultAllowIPs = "127.0.0.1,10.1.64.178"
 
+// defaultRequireCaps 默认强制开启启动全量权限门禁，权限不足直接退出，避免静默失效
+const defaultRequireCaps = true
+
+type startupCheckDeps struct {
+	goos           string
+	euid           int
+	procRoot       string
+	checkCaps      func() (bool, []string, string)
+	checkTracefs   func() (bool, string)
+	detectCgroupV2 func() (string, string)
+}
+
+type startupCheckFailure struct {
+	Item   string
+	Reason string
+	Hint   string
+}
+
+func evaluateStartupPrerequisites(deps startupCheckDeps) (failures []startupCheckFailure, capSummary string, tracefsSummary string) {
+	if deps.goos != "linux" {
+		failures = append(failures, startupCheckFailure{
+			Item:   "操作系统",
+			Reason: fmt.Sprintf("当前系统为 %s，eBPF 探针仅支持 Linux", deps.goos),
+			Hint:   "请在 Linux 宿主机上运行 code-contract-agent",
+		})
+	}
+
+	if deps.checkCaps != nil {
+		hasCaps, missing, detail := deps.checkCaps()
+		capSummary = detail
+		if !hasCaps {
+			reason := detail
+			if len(missing) > 0 {
+				reason = fmt.Sprintf("缺少 Capabilities: %s (%s)", strings.Join(missing, ", "), detail)
+			}
+			failures = append(failures, startupCheckFailure{
+				Item:   "基础 eBPF 特权",
+				Reason: reason,
+				Hint:   "推荐以 sudo 启动 Agent，或配置完整 5 项 Capabilities（含 cap_dac_read_search）",
+			})
+		}
+	}
+
+	if deps.checkTracefs != nil {
+		tracefsOK, tracefsDetail := deps.checkTracefs()
+		tracefsSummary = tracefsDetail
+		if !tracefsOK {
+			failures = append(failures, startupCheckFailure{
+				Item:   "Tracefs 读权限 (TCP 入站/进程感知)",
+				Reason: tracefsDetail,
+				Hint:   "推荐以 sudo 启动 Agent，或补充 cap_dac_read_search / 放开 tracefs 读权限",
+			})
+		}
+	}
+
+	if deps.procRoot != "" {
+		if _, err := os.Stat(deps.procRoot); err != nil {
+			failures = append(failures, startupCheckFailure{
+				Item:   "Procfs 可访问性",
+				Reason: fmt.Sprintf("无法访问 %s: %v", deps.procRoot, err),
+				Hint:   "请检查宿主机 procfs 挂载路径或 --proc-root 参数",
+			})
+		}
+	}
+
+	if deps.detectCgroupV2 != nil {
+		cgPath, cgFS := deps.detectCgroupV2()
+		if cgFS != "cgroup2" {
+			failures = append(failures, startupCheckFailure{
+				Item:   "Cgroup v2 挂载 (出站劫持)",
+				Reason: fmt.Sprintf("路径 %s 文件系统为 %s，未检测到 cgroup2", cgPath, cgFS),
+				Hint:   "请确认宿主机已挂载 cgroup2（connect4/sock_ops 出站劫持必需）",
+			})
+		}
+	}
+
+	return failures, capSummary, tracefsSummary
+}
+
+func formatStartupFailureReport(binName string, euid int, failures []startupCheckFailure) string {
+	var b strings.Builder
+	b.WriteString("[Agent] ======================================================================\n")
+	fmt.Fprintf(&b, "[Agent] [✗ 启动权限与运行环境检查未通过] (EUID=%d, 失败项=%d)\n", euid, len(failures))
+	for _, f := range failures {
+		fmt.Fprintf(&b, "[Agent]   [✗] %s: %s\n", f.Item, f.Reason)
+		if f.Hint != "" {
+			fmt.Fprintf(&b, "[Agent]       修复: %s\n", f.Hint)
+		}
+	}
+	b.WriteString("[Agent] 修复方式（二选一）:\n")
+	fmt.Fprintf(&b, "[Agent]   1. 推荐直接以 sudo 启动: sudo %s ...\n", binName)
+	fmt.Fprintf(&b, "[Agent]   2. 非 root 授权完整 5-cap: sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf,cap_dac_read_search=ep' %s\n", binName)
+	fmt.Fprintf(&b, "[Agent] 体检命令: sudo %s --doctor\n", binName)
+	b.WriteString("[Agent] ======================================================================")
+	return b.String()
+}
+
 // resolveDefaultAllowIPs 支持环境变量 CONTRACT_AGENT_ALLOW_IPS 覆盖默认白名单
 func resolveDefaultAllowIPs() string {
 	if env := os.Getenv("CONTRACT_AGENT_ALLOW_IPS"); env != "" {
@@ -99,7 +196,7 @@ func runDoctorCheck(procRoot string) int {
 	fmt.Printf("      - 特权详情: %s\n", detail)
 	if !hasCaps {
 		fmt.Printf("      - [✗] 权限不足: 缺少必要 Capabilities: %s\n", strings.Join(missing, ", "))
-		fmt.Printf("      - [💡] 修复指引: 请使用 sudo 权限启动 Agent (sudo ./bin/code-contract-agent)，或通过 setcap 授权\n")
+		fmt.Printf("      - [💡] 修复指引: 推荐直接使用 sudo 启动 Agent (sudo ./code-contract-agent)，或授权完整 5-cap: sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf,cap_dac_read_search=ep' ./code-contract-agent\n")
 		hasErrors = true
 	} else {
 		fmt.Printf("      - [✓] Linux Capabilities 具备状态完整\n")
@@ -119,8 +216,8 @@ func runDoctorCheck(procRoot string) int {
 		fmt.Printf("      - [✓] BPF 文件系统就绪 (/sys/fs/bpf)\n")
 	}
 	if tracefsOK, tracefsDetail := ebpf.CheckTracefsReadable(); !tracefsOK {
-		fmt.Printf("      - [✗] Tracefs 不可读 (TCP 入站采集不可用；纯 dophi_mesh / Pub/Sub 匿名 uprobe 不受影响): %s\n", tracefsDetail)
-		fmt.Printf("      - [💡] 修复指引: 如需录制 TCP 进程，请以 root 启动、按安全评审补充 cap_dac_read_search，或放开 tracefs 只读权限\n")
+		fmt.Printf("      - [✗] Tracefs 不可读 (TCP 入站 syscall tracepoint 与 sched_process_exec 不可用): %s\n", tracefsDetail)
+		fmt.Printf("      - [💡] 修复指引: 推荐直接以 sudo 启动 (sudo ./code-contract-agent)，或补充 cap_dac_read_search: sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf,cap_dac_read_search=ep' ./code-contract-agent\n")
 		hasErrors = true
 	} else {
 		fmt.Printf("      - [✓] Tracefs 可读 (TCP 入站 syscall tracepoint 就绪): %s\n", tracefsDetail)
@@ -181,7 +278,7 @@ func main() {
 		showVersion    = flag.Bool("version", false, "显示版本信息并退出")
 		doctor         = flag.Bool("doctor", false, "执行环境与内核特权就绪体检诊断并退出")
 		check          = flag.Bool("check", false, "执行环境与内核特权就绪体检诊断并退出 (等同于 --doctor)")
-		requireCaps    = flag.Bool("require-caps", false, "是否强制要求必须具备 eBPF 内核特权，若缺少则拒绝启动")
+		requireCaps    = flag.Bool("require-caps", defaultRequireCaps, "强制校验完整 eBPF 与 tracefs/cgroup2 运行权限，不满足时打印原因并退出（默认开启；仅本地排障可显式传 --require-caps=false）")
 		verbose        = flag.Bool("verbose", defaultVerbose, "开启详细控制台诊断日志（不打印业务 payload）")
 		verboseShort   = flag.Bool("v", defaultVerbose, "等同于 --verbose")
 		csgAddr        = flag.String("csg-addr", os.Getenv("CONTRACT_AGENT_CSG_ADDR"), "可选预设 CSG 控制面端点 (<ip>:<port>，支持逗号分隔)")
@@ -239,33 +336,27 @@ func main() {
 	log.Printf("[Agent] CSG 发现配置: csg_addrs=%v, monitor_addr=%q, root_path=%q (支持纯 Go dlink 自动发现 tcp:// 与 dophi_mesh://)", cfg.CSGAddrs, cfg.CSGMonitorAddr, cfg.RootPath)
 	log.Printf("[Agent] 日志模式: verbose=%v (可通过 --verbose / -v 或 CONTRACT_AGENT_VERBOSE=1 开启)", cfg.Verbose)
 
-	// 启动特权自检与显式横幅输出
+	// 启动全量权限与内核环境门禁（默认强制，不足则打印原因并立即退出，杜绝静默失效）
+	capCheckFn := ebpf.NewLinuxCapabilityChecker().CheckCapabilities
 	if srv.EbpfManager() != nil {
-		hasCaps, missing, capDetail := srv.EbpfManager().CheckCapabilities()
-		if hasCaps {
-			if tcpInOK, tcpInDetail := srv.EbpfManager().CheckTCPIngressCapabilities(); tcpInOK {
-				log.Printf("[Agent] [✓] 内核特权检测通过: %s (TCP 入站 tracefs 就绪)", capDetail)
-			} else {
-				log.Printf("[Agent] [✓] 基础内核特权检测通过: %s (纯 dophi_mesh / Pub/Sub 匿名 uprobe 可用)", capDetail)
-				log.Printf("[Agent] ======================================================================")
-				log.Printf("[Agent] [⚠️  警告: tracefs 不可读，TCP 入站采集不可用]")
-				log.Printf("[Agent] 详情: %s", tcpInDetail)
-				log.Printf("[Agent] 影响: 录制非纯 dophi_mesh (TCP) 进程时将 fail-fast 返回 HTTP 503 (INGRESS_UNAVAILABLE)!")
-				log.Printf("[Agent] 建议: 如需采集 TCP 流量，请以 root 启动、经安全评审补充 cap_dac_read_search，或放开 tracefs 读权限。")
-				log.Printf("[Agent] ======================================================================")
-			}
-		} else {
-			log.Printf("[Agent] ======================================================================")
-			log.Printf("[Agent] [⚠️  警告: 当前进程缺少 eBPF 内核特权]")
-			log.Printf("[Agent] 运行 UID: EUID=%d, 缺少 Capabilities: %s", os.Geteuid(), strings.Join(missing, ", "))
-			log.Printf("[Agent] 详情: %s", capDetail)
-			log.Printf("[Agent] 影响: Agent 将无法向内核挂载探针，后续预挂载与 RPC 报文捕获请求将被拒绝 (HTTP 503)!")
-			log.Printf("[Agent] 建议: 请使用 sudo 权限运行 (sudo %s)，或通过 setcap 授权。", os.Args[0])
-			log.Printf("[Agent] ======================================================================")
-			if *requireCaps {
-				log.Fatalf("[Agent] 错误: 已开启 --require-caps，由于缺少特权，启动中止。")
-			}
+		capCheckFn = srv.EbpfManager().CheckCapabilities
+	}
+	failures, capSummary, tracefsSummary := evaluateStartupPrerequisites(startupCheckDeps{
+		goos:           runtime.GOOS,
+		euid:           os.Geteuid(),
+		procRoot:       *procRoot,
+		checkCaps:      capCheckFn,
+		checkTracefs:   ebpf.CheckTracefsReadable,
+		detectCgroupV2: ebpf.DetectCgroupV2Info,
+	})
+	if len(failures) == 0 {
+		log.Printf("[Agent] [✓] 启动权限与内核环境全量检查通过: %s; %s (cgroup2 就绪)", capSummary, tracefsSummary)
+	} else {
+		log.Printf("\n%s", formatStartupFailureReport(os.Args[0], os.Geteuid(), failures))
+		if *requireCaps {
+			log.Fatalf("[Agent] 启动中止: 运行权限或宿主机内核环境不满足要求（请使用 sudo 启动或按上述指引授权后重试）。")
 		}
+		log.Printf("[Agent] [⚠️ 警告] 已显式指定 --require-caps=false，跳过启动权限强制退出；受限采集链路将在下发时返回 HTTP 503。")
 	}
 
 	if err := srv.Start(); err != nil {

@@ -65,13 +65,13 @@ sudo ./code-contract-agent --doctor
 - `[1/6]` Linux 操作系统
 - `[2/6]` 内核版本 `>= 5.8`
 - `[3/6]` Capabilities / `sudo` 特权完整
-- `[4/6]` `/proc` 与 `/sys/fs/bpf` 挂载就绪
-- `[5/6]` `cros_probe` uprobe 与目标进程发现可达
+- `[4/6]` `/proc`、`/sys/fs/bpf` 与 `tracefs` 真实读权限就绪（TCP 入站 `syscall tracepoint` 必需）
+- `[5/6]` Cgroup v2 挂载路径就绪（`connect4`/`sock_ops` 出站劫持必需）
 - `[6/6]` Pub/Sub 契约事件通道就绪（只读连接 `@broker_ns<uid>` 握手与 `0x8003` 解析通过，零真实事件发送；异常时仍可降级启用纯 RPC 回放，仅拦截含契约事件注入的任务）
 
 ### 2.2 启动方式（二选一）
 
-#### 方式 A：直接 `sudo` 启动（最简单，适合快速验证）
+#### 方式 A：直接 `sudo` 启动（推荐）
 
 ```bash
 sudo ./code-contract-agent \
@@ -79,19 +79,20 @@ sudo ./code-contract-agent \
   --allow-ips "<平台主控IP>,127.0.0.1"
 ```
 
-#### 方式 B：一次性 `setcap` 授权，之后普通用户免 `sudo` 启动（推荐长期使用）
+#### 方式 B：一次性 `setcap` 授权完整 5 项能力后启动（仅在禁止 `sudo` 时使用）
 
-- **同 network namespace 部署**：仅需 `cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf=ep`，无需 `cap_sys_admin`；
+- Agent 启动默认开启全量权限门禁（`--require-caps=true`），缺基础能力或 `tracefs` 不可读都会打印原因并**直接退出**，防止静默失效；
+- **同 network namespace 部署**：需 `cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf,cap_dac_read_search=ep`（`cap_dac_read_search` 用于读取 `0700` `tracefs` 下的 syscall tracepoint id）；
 - **跨容器 / 跨 network namespace 拨号 `@broker_ns<uid>`（调用 `setns`）**：额外需要 `cap_sys_admin`。
 
 ```bash
-# 同 netns 推荐最小能力集；如需跨 netns 拨号请追加 cap_sys_admin
-sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf=ep' ./code-contract-agent
+# 非 root 完整 5 项能力集；如需跨 netns 拨号请追加 cap_sys_admin
+sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf,cap_dac_read_search=ep' ./code-contract-agent
 
 # 如需跨 netns 拨号 @broker_ns<uid>：
-# sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_sys_admin,cap_perfmon,cap_bpf=ep' ./code-contract-agent
+# sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_sys_admin,cap_perfmon,cap_bpf,cap_dac_read_search=ep' ./code-contract-agent
 
-# 2. 授权完成后，普通用户直接常驻启动（无需 sudo）
+# 2. 授权完成后，普通用户常驻启动
 ./code-contract-agent \
   --listen 0.0.0.0:9091 \
   --allow-ips "<平台主控IP>,127.0.0.1"
@@ -106,6 +107,7 @@ sudo setcap 'cap_net_admin,cap_sys_ptrace,cap_perfmon,cap_bpf=ep' ./code-contrac
 | `--claim-code` | `CONTRACT_AGENT_CLAIM_CODE` | 空 | 选填。启用后在登记 Agent 时填写匹配值 |
 | `--csg-addr` | `CONTRACT_AGENT_CSG_ADDR` | 自动探测 | 当 `csg_server` 不在 `31800~31900` 端口段时显式指定 `<ip>:<port>`（支持逗号分隔） |
 | `--root-path` | `CONTRACT_AGENT_ROOT_PATH` | 空 | 可选，同机多租户环境下限定该 Agent 仅过滤某个租户根路径前缀 |
+| `--require-caps` | — | `true` | 启动时强制校验完整 eBPF、`tracefs` 读权限与 `cgroup2`，不满足直接报错退出；仅本地排障可显式传 `--require-caps=false` |
 
 ### 2.4 确认主控可以访问 Agent
 
