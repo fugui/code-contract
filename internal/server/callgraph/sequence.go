@@ -145,8 +145,9 @@ func BuildCallChainSequenceWithOptions(
 		}
 	}
 
-	// 6. 生成泳道步骤
+	// 6. 生成泳道步骤（RPC 严格保持 DOTR DFS 因果序）
 	var steps []SequenceStepDTO
+	var rpcCapturedAtNs []int64
 	stepIdx := 1
 	rootStartNs, rootEndNs := computeTimeSpan(&rootGroup.Root, recMap)
 
@@ -238,6 +239,7 @@ func BuildCallChainSequenceWithOptions(
 			ReplayOverlay:         replayOverlay,
 		}
 		steps = append(steps, step)
+		rpcCapturedAtNs = append(rpcCapturedAtNs, rec.ReqCapturedAtNs)
 		stepIdx++
 
 		for i := range n.Children {
@@ -247,11 +249,14 @@ func BuildCallChainSequenceWithOptions(
 
 	walkTree(&rootGroup.Root, callerKey)
 
-	// 6.5 融合契约事件异步步骤与参数血缘 (ADR-42)
+	// 6.5 融合契约事件异步步骤与参数血缘 (ADR-42)：RPC 保 DFS 因果序，事件按发生时刻插入
 	eventSteps, eventLineages := buildSequenceEventStepsAndLineages(
 		db,
 		&session,
 		sessionID,
+		trees,
+		rootGroup.RootRecordID,
+		recMap,
 		treeRecords,
 		rootStartNs,
 		rootEndNs,
@@ -259,13 +264,7 @@ func BuildCallChainSequenceWithOptions(
 		replayItems,
 	)
 	if len(eventSteps) > 0 {
-		steps = append(steps, eventSteps...)
-		sort.SliceStable(steps, func(i, j int) bool {
-			return steps[i].OffsetUs < steps[j].OffsetUs
-		})
-		for i := range steps {
-			steps[i].StepIndex = i + 1
-		}
+		steps = mergeEventStepsIntoSequence(steps, rpcCapturedAtNs, eventSteps)
 	}
 
 	// 7. 构建每步唯一的规范记录列表并计算血缘边与实体链
@@ -300,6 +299,60 @@ func BuildCallChainSequenceWithOptions(
 		ParameterLineages:    lineages,
 		EntityChains:         entityChains,
 	}, nil
+}
+
+// mergeEventStepsIntoSequence 保持 RPC 步骤 DFS 因果序不变，按发生时刻将契约事件插入对应槽位并重编号
+func mergeEventStepsIntoSequence(
+	rpcSteps []SequenceStepDTO,
+	rpcCapturedAtNs []int64,
+	eventSteps []SequenceStepDTO,
+) []SequenceStepDTO {
+	if len(eventSteps) == 0 {
+		return rpcSteps
+	}
+	sortedEvents := make([]SequenceStepDTO, len(eventSteps))
+	copy(sortedEvents, eventSteps)
+	sort.SliceStable(sortedEvents, func(i, j int) bool {
+		var nsI, nsJ int64
+		if sortedEvents[i].Event != nil {
+			nsI = sortedEvents[i].Event.OccurredAtNs
+		}
+		if sortedEvents[j].Event != nil {
+			nsJ = sortedEvents[j].Event.OccurredAtNs
+		}
+		if nsI != nsJ && nsI > 0 && nsJ > 0 {
+			return nsI < nsJ
+		}
+		return sortedEvents[i].OffsetUs < sortedEvents[j].OffsetUs
+	})
+
+	buckets := make([][]SequenceStepDTO, len(rpcSteps)+1)
+	for _, es := range sortedEvents {
+		var evNs int64
+		if es.Event != nil {
+			evNs = es.Event.OccurredAtNs
+		}
+		pos := -1
+		if evNs > 0 {
+			for i := 0; i < len(rpcCapturedAtNs); i++ {
+				if rpcCapturedAtNs[i] <= evNs {
+					pos = i
+				}
+			}
+		}
+		buckets[pos+1] = append(buckets[pos+1], es)
+	}
+
+	merged := make([]SequenceStepDTO, 0, len(rpcSteps)+len(sortedEvents))
+	merged = append(merged, buckets[0]...)
+	for i := range rpcSteps {
+		merged = append(merged, rpcSteps[i])
+		merged = append(merged, buckets[i+1]...)
+	}
+	for i := range merged {
+		merged[i].StepIndex = i + 1
+	}
+	return merged
 }
 
 // extractSequenceStepRecords 按泳道步骤提取每步唯一的规范记录（避免跨跳缝合 EGRESS+INGRESS 双记录导致自环或重复血缘边）

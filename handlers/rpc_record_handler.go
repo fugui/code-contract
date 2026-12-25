@@ -525,18 +525,19 @@ func GetRecordingSessionCallChains(c *gin.Context) {
 		end = total
 	}
 
-	pagedItems := make([]callgraph.CallChainGroupDTO, 0)
-	if start < end {
-		pagedItems = trees[start:end]
-	}
-
+	// 先基于全量调用树挂载契约事件，确保同角色宽松窗口就近归属不受分页切片影响
 	sessionEventCount := callgraph.AttachEventsToCallChains(
 		db.WithContext(c.Request.Context()),
 		session.ProductID,
 		sessionID,
-		pagedItems,
+		trees,
 		records,
 	)
+
+	pagedItems := make([]callgraph.CallChainGroupDTO, 0)
+	if start < end {
+		pagedItems = trees[start:end]
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"items":                    pagedItems,

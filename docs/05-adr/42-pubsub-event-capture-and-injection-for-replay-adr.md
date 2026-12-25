@@ -188,8 +188,9 @@
    - 新增 `GET /api/recording-sessions/:id/event-injection-plans/suggest` 并扩展 `BuildReplayClosurePreview`：依据 `contract_event_bindings` 与同会话 `RpcRecord.PayloadJSON`（产出端 `actionids` / 消费端 `actionId`）自动补全前置 `INGRESS` 入口并生成 `EventInjectionPlan` 推荐列表。
    - `ReplayTaskCreatorModal`、`SinglePacketReplayDrawer`、`GoldenCurateDrawer` 均已打通自动推荐勾选、`SHARED` 环境策略提示、快照固化与 `EventTraceTimeline` 展示。
 4. **调用链树与时序泳道因果融合**：
-   - `GET /api/recording-sessions/:id/call-chains` 按 `trace_id` / `correlation` 将匹配事件挂载至 `CallChainGroupDTO.contract_events` 并返回 `session_event_count`；调用链工作台新增「契约事件」页签及树内异步事件子行。
-   - `GET /api/recording-sessions/:id/call-chains/:rootRecordId/sequence` 融合 `CONTRACT_EVENT` 步骤（紫色虚线异步箭头，支持 `EventTrace` 叠加）并生成 `RPC(RSP) -> EVENT -> RPC(REQ)` 参数传递血缘弧线；点击泳道事件步直接在底部面板渲染 `EventAnatomyContent`。
+   - `GET /api/recording-sessions/:id/call-chains` 与 `GET /api/recording-sessions/:id/call-chains/:rootRecordId/sequence` **共用同一挂接引擎（SSOT）**（`matchSessionEventsToTrees`），统一支持 `TRACE_EXACT` → `CORRELATION_MATCH` → `TEMPORAL_BINDING` 三级挂接；`CORRELATION_MATCH` 区分 Producer/Consumer 角色（允许跨角色同时挂接以支持产出/消费桥接），同角色命中多棵调用树时优先保留落在宽松窗口 `[rootStart-5m, rootEnd+10m]` 内的树，全部超窗时取时间最近者并下发 `window_warning` 软告警（不硬丢弃）。
+   - **双视图语义约定**：调用树表格的事件块表达「结构归属」，置于全部子调用（及折叠噪音胶囊）之后，带分组说明、毫秒级时间与相对根调用有符号偏移；时序泳道标题为 `DOTR 因果时序`，**RPC 步骤严格保持 DOTR DFS 因果序不变**，异步契约事件按发生时刻插入对应槽位（避免事件叠加扰动 RPC 顺序或跨进程时钟漂移倒置父子关系），并在早于根调用（`BEFORE_ROOT`）或晚于链路结束（`AFTER_CHAIN`）的事件上展示窗外角标。
+   - 时序泳道融合 `CONTRACT_EVENT` 步骤（紫色虚线异步箭头，支持 `EventTrace` 叠加）并生成 `RPC(RSP) -> EVENT -> RPC(REQ)` 参数传递血缘弧线；点击泳道事件步直接在底部面板渲染 `EventAnatomyContent`。
 5. **架构拓扑只读叠加与大盘独立指标**：
    - 新增 `GET /api/topology/pubsub-events`（只读读取 `contract_event_bindings` 与各 topic 捕获计数），在 `ArchCanvas` 以 `PUBSUB_EVENT` 虚线边按需叠加（`LOGICAL`/`PHYSICAL` 双视角），参照 `SCHEMA_IMPORT` 严禁写入 `contract_module_dependencies` 且不参与 Tarjan 循环依赖检测。
    - `DashboardOverviewDTO` 新增独立 `event_channel`（`EventChannelSummaryDTO`），严禁修改既有 `HealthScore`（`40+30+30`）计算逻辑。

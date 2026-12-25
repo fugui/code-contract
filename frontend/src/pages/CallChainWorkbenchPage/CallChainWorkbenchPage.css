@@ -976,3 +976,75 @@
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+/* 调用树关联异步契约事件分组与时间窗徽标 */
+.code-chain-event-section-row {
+  background-color: var(--color-bg-muted);
+  border-top: 1px dashed var(--color-border-primary);
+  border-bottom: 1px dashed var(--color-border-primary);
+}
+
+.code-chain-event-section-cell {
+  padding: 5px 12px 5px 32px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.code-chain-event-row {
+  background-color: var(--color-bg-hover);
+  border-bottom: 1px dashed var(--color-border-primary);
+}
+
+.code-chain-event-cell {
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.code-chain-event-cell--indent {
+  padding-left: 32px;
+  white-space: nowrap;
+}
+
+.code-chain-event-cell--actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.code-chain-event-topic-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.code-chain-event-time-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.code-chain-event-offset {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background-color: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+}
+
+.code-chain-event-window-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background-color: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-primary);
+  white-space: nowrap;
+}
+
+.code-chain-event-window-badge--warning {
+  background-color: var(--color-warning-subtle);
+  color: var(--color-warning);
+  border-color: var(--color-warning-border);
+}

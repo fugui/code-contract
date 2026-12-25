@@ -118,26 +118,37 @@ type EntityLifecycleChainDTO struct {
 	Steps                []EntityLifecycleStepDTO `json:"steps"`
 }
 
+// 事件相对调用链时间窗状态常量
+const (
+	EventWindowInWindow   = "IN_WINDOW"
+	EventWindowBeforeRoot = "BEFORE_ROOT"
+	EventWindowAfterChain = "AFTER_CHAIN"
+)
+
 // CallChainEventNodeDTO 调用链/时序中的契约事件节点 DTO (ADR-42)
 type CallChainEventNodeDTO struct {
-	ID             string                 `json:"id"`
-	OccurredAt     string                 `json:"occurred_at"`
-	OccurredAtNs   int64                  `json:"occurred_at_ns"`
-	Topic          string                 `json:"topic"`
-	Side           string                 `json:"side"`
-	Attributed     bool                   `json:"attributed"`
-	PayloadSHA256  string                 `json:"payload_sha256"`
-	PayloadJSON    map[string]interface{} `json:"payload_json,omitempty"`
-	TraceID        string                 `json:"trace_id,omitempty"`
-	SpanID         string                 `json:"span_id,omitempty"`
-	FatherSpanID   string                 `json:"father_span_id,omitempty"`
-	Correlation    map[string]interface{} `json:"correlation,omitempty"`
-	PID            uint32                 `json:"pid,omitempty"`
-	ProcessName    string                 `json:"process_name,omitempty"`
-	BindingID      *string                `json:"binding_id,omitempty"`
-	EntryOperation string                 `json:"entry_operation,omitempty"`
+	ID                    string                    `json:"id"`
+	OccurredAt            string                    `json:"occurred_at"`
+	OccurredAtNs          int64                     `json:"occurred_at_ns"`
+	Topic                 string                    `json:"topic"`
+	Side                  string                    `json:"side"`
+	Attributed            bool                      `json:"attributed"`
+	PayloadSHA256         string                    `json:"payload_sha256"`
+	PayloadJSON           map[string]interface{}    `json:"payload_json,omitempty"`
+	TraceID               string                    `json:"trace_id,omitempty"`
+	SpanID                string                    `json:"span_id,omitempty"`
+	FatherSpanID          string                    `json:"father_span_id,omitempty"`
+	Correlation           map[string]interface{}    `json:"correlation,omitempty"`
+	PID                   uint32                    `json:"pid,omitempty"`
+	ProcessName           string                    `json:"process_name,omitempty"`
+	BindingID             *string                   `json:"binding_id,omitempty"`
+	EntryOperation        string                    `json:"entry_operation,omitempty"`
 	LinkedRecordID        string                    `json:"linked_record_id,omitempty"`
 	LinkReason            string                    `json:"link_reason,omitempty"` // TRACE_EXACT | CORRELATION_MATCH | TEMPORAL_BINDING
+	RelativeOffsetUs      *int64                    `json:"relative_offset_us,omitempty"`
+	WindowStatus          string                    `json:"window_status,omitempty"` // IN_WINDOW | BEFORE_ROOT | AFTER_CHAIN
+	WindowDeltaUs         *int64                    `json:"window_delta_us,omitempty"`
+	WindowWarning         string                    `json:"window_warning,omitempty"`
 	CrossSideDeliverCount int                       `json:"cross_side_deliver_count,omitempty"`
 	CrossSideConfidence   string                    `json:"cross_side_confidence,omitempty"`
 	CrossSideDelivers     []CrossSideDeliveryRefDTO `json:"cross_side_delivers,omitempty"`

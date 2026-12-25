@@ -8,6 +8,12 @@ import type {
 import { InlineWaterfallBar } from './InlineWaterfallBar';
 import { resolveTopologyEndpoints } from './topologyUtils';
 import { formatMngRecordLabels } from '../../components/PacketAnatomyDrawer/mngFormatters';
+import {
+  formatEventWindowBadge,
+  formatRelativeOffsetUs,
+  formatTimeWithMs,
+  resolveEventRelativeOffsetUs,
+} from './eventTimingUtils';
 
 interface CallChainTreeTableProps {
   groups: CallChainGroupDTO[];
@@ -479,61 +485,6 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
           </td>
         </tr>
 
-        {/* 展开异步契约事件子行 */}
-        {isRoot && isExpanded && groupEvents && groupEvents.length > 0 && groupEvents.map((ev) => {
-          const corrStr = ev.correlation
-            ? Object.entries(ev.correlation).map(([k, v]) => `${k}=${String(v)}`).join(', ')
-            : '';
-          return (
-            <tr
-              key={`event-${rootRecordId}-${ev.id}`}
-              data-testid={`chain-event-row-${ev.id}`}
-              style={{
-                backgroundColor: 'rgba(139, 92, 246, 0.05)',
-                borderBottom: '1px dashed var(--color-border, #e2e8f0)',
-              }}
-            >
-              <td style={{ padding: '7px 12px', paddingLeft: '32px', whiteSpace: 'nowrap' }}>
-                <span className="code-badge code-badge--info">{`⚡ ${ev.side || 'PUB'}`}</span>
-              </td>
-              <td style={{ padding: '7px 12px', fontSize: '12px' }}>
-                <span className="code-font-mono">{ev.process_name || 'Pub/Sub 发布端'}</span>
-                {ev.pid ? <span className="code-text-xs code-color-muted">{` (PID ${ev.pid})`}</span> : null}
-              </td>
-              <td style={{ padding: '7px 12px', fontSize: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <strong className="code-font-mono">{ev.topic}</strong>
-                  <span className={`code-badge ${ev.attributed ? 'code-badge--success' : 'code-badge--warning'}`}>
-                    {ev.attributed ? '契约事件' : '未归因事件'}
-                  </span>
-                  {corrStr && <span className="code-text-xs code-font-mono code-color-muted">{corrStr}</span>}
-                </div>
-              </td>
-              <td style={{ padding: '7px 12px', fontSize: '12px' }}>
-                <span className="code-badge code-badge--neutral">异步事件</span>
-              </td>
-              <td style={{ padding: '7px 12px', fontSize: '12px' }}>
-                <span className="code-text-xs code-color-muted">{ev.link_reason || 'MATCHED'}</span>
-              </td>
-              <td style={{ padding: '7px 12px', fontSize: '12px' }} className="code-font-mono">
-                {ev.occurred_at ? new Date(ev.occurred_at).toLocaleTimeString() : '-'}
-              </td>
-              <td style={{ padding: '7px 12px', textAlign: 'right' }}>
-                {onInspectEvent && (
-                  <button
-                    type="button"
-                    className="code-btn code-btn--secondary code-btn--xs"
-                    onClick={() => onInspectEvent(ev)}
-                    data-testid={`btn-inspect-chain-event-${ev.id}`}
-                  >
-                    事件解剖
-                  </button>
-                )}
-              </td>
-            </tr>
-          );
-        })}
-
         {/* 递归渲染已展开的子节点 */}
         {hasChildren && isExpanded && node.children.map((child) => renderNodeRows(child, rootRecordId))}
 
@@ -577,6 +528,93 @@ export const CallChainTreeTable: React.FC<CallChainTreeTableProps> = ({
             </tr>
             {expandedFoldedNoiseParents.has(node.record.id) &&
               node.folded_noise_children?.map((foldedChild) => renderNodeRows(foldedChild, rootRecordId))}
+          </React.Fragment>
+        )}
+
+        {/* 关联异步契约事件块（结构归属，置于全部子调用之后） */}
+        {isRoot && isExpanded && groupEvents && groupEvents.length > 0 && (
+          <React.Fragment>
+            <tr
+              className="code-chain-event-section-row"
+              data-testid={`chain-event-section-${rootRecordId}`}
+            >
+              <td colSpan={7} className="code-chain-event-section-cell">
+                <span>
+                  {`⚡ 关联异步契约事件（共 ${groupEvents.length} 条 · 按发生时间排列，非同步调用栈顺序）`}
+                </span>
+              </td>
+            </tr>
+            {groupEvents.map((ev) => {
+              const corrStr = ev.correlation
+                ? Object.entries(ev.correlation).map(([k, v]) => `${k}=${String(v)}`).join(', ')
+                : '';
+              const relOffsetUs = resolveEventRelativeOffsetUs(ev, node.record.req_captured_at_ns);
+              const windowBadge = formatEventWindowBadge(ev);
+              return (
+                <tr
+                  key={`event-${rootRecordId}-${ev.id}`}
+                  data-testid={`chain-event-row-${ev.id}`}
+                  className="code-chain-event-row"
+                >
+                  <td className="code-chain-event-cell code-chain-event-cell--indent">
+                    <span className="code-badge code-badge--info">{`⚡ ${ev.side || 'PUB'}`}</span>
+                  </td>
+                  <td className="code-chain-event-cell">
+                    <span className="code-font-mono">{ev.process_name || 'Pub/Sub 发布端'}</span>
+                    {ev.pid ? <span className="code-text-xs code-color-muted">{` (PID ${ev.pid})`}</span> : null}
+                  </td>
+                  <td className="code-chain-event-cell">
+                    <div className="code-chain-event-topic-wrap">
+                      <strong className="code-font-mono">{ev.topic}</strong>
+                      <span className={`code-badge ${ev.attributed ? 'code-badge--success' : 'code-badge--warning'}`}>
+                        {ev.attributed ? '契约事件' : '未归因事件'}
+                      </span>
+                      {corrStr && <span className="code-text-xs code-font-mono code-color-muted">{corrStr}</span>}
+                    </div>
+                  </td>
+                  <td className="code-chain-event-cell">
+                    <span className="code-badge code-badge--neutral">异步事件</span>
+                  </td>
+                  <td className="code-chain-event-cell">
+                    <span className="code-text-xs code-color-muted">{ev.link_reason || 'MATCHED'}</span>
+                  </td>
+                  <td className="code-chain-event-cell code-font-mono">
+                    <div className="code-chain-event-time-wrap">
+                      <span>{formatTimeWithMs(ev.occurred_at)}</span>
+                      {relOffsetUs !== undefined && (
+                        <span
+                          className="code-chain-event-offset"
+                          title={`相对根调用起点的发生时刻偏移: ${formatRelativeOffsetUs(relOffsetUs)}`}
+                        >
+                          {formatRelativeOffsetUs(relOffsetUs)}
+                        </span>
+                      )}
+                      {windowBadge && (
+                        <span
+                          className={`code-chain-event-window-badge${windowBadge.isWarning ? ' code-chain-event-window-badge--warning' : ''}`}
+                          title={windowBadge.title}
+                          data-testid={`chain-event-window-badge-${ev.id}`}
+                        >
+                          {windowBadge.text}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="code-chain-event-cell code-chain-event-cell--actions">
+                    {onInspectEvent && (
+                      <button
+                        type="button"
+                        className="code-btn code-btn--secondary code-btn--xs"
+                        onClick={() => onInspectEvent(ev)}
+                        data-testid={`btn-inspect-chain-event-${ev.id}`}
+                      >
+                        事件解剖
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </React.Fragment>
         )}
       </React.Fragment>

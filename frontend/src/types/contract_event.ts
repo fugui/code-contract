@@ -250,6 +250,10 @@ export interface CallChainEventNodeDTO {
   entry_operation?: string;
   linked_record_id?: string;
   link_reason?: string;
+  relative_offset_us?: number;
+  window_status?: 'IN_WINDOW' | 'BEFORE_ROOT' | 'AFTER_CHAIN';
+  window_delta_us?: number;
+  window_warning?: string;
   cross_side_deliver_count?: number;
   cross_side_confidence?: string;
   cross_side_delivers?: CrossSideDeliveryRefDTO[];

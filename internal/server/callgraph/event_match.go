@@ -264,7 +264,312 @@ func collectTreeNodeIDs(node *CallChainNodeDTO, out *[]uint64) {
 	}
 }
 
-// AttachEventsToCallChains 将同会话的契约事件按 TraceID / 关联键挂载到对应调用树分组上
+var (
+	// CORRELATION_MATCH 宽松软告警时间窗（仅用于同角色去重与软告警，不硬丢弃合法异步事件）
+	correlationSoftWindowBefore = 5 * time.Minute
+	correlationSoftWindowAfter  = 10 * time.Minute
+)
+
+type matchedTreeEvent struct {
+	ev             *models.ContractEventRecord
+	binding        *models.ContractEventBinding
+	linkedRecordID string
+	linkReason     string
+	dto            CallChainEventNodeDTO
+}
+
+type treeEventIndex struct {
+	rootRecordID   string
+	rootStartNs    int64
+	rootEndNs      int64
+	traceSet       map[string]string
+	producerByCorr map[int32]string
+	consumerByCorr map[int32]string
+	ops            map[string]struct{}
+}
+
+func formatWindowDurationZh(deltaNs int64) string {
+	d := time.Duration(deltaNs)
+	if d < 0 {
+		d = -d
+	}
+	if d >= time.Minute {
+		return fmt.Sprintf("%.1f 分钟", d.Minutes())
+	}
+	if d >= time.Second {
+		return fmt.Sprintf("%.1f 秒", d.Seconds())
+	}
+	return fmt.Sprintf("%.1fms", float64(d)/float64(time.Millisecond))
+}
+
+func populateEventWindowMeta(dto *CallChainEventNodeDTO, evNs, rootStartNs, rootEndNs int64, linkReason string) {
+	if dto == nil || rootStartNs <= 0 {
+		return
+	}
+	relUs := (evNs - rootStartNs) / 1000
+	dto.RelativeOffsetUs = &relUs
+
+	if evNs < rootStartNs {
+		dto.WindowStatus = EventWindowBeforeRoot
+		deltaUs := (rootStartNs - evNs) / 1000
+		dto.WindowDeltaUs = &deltaUs
+	} else if rootEndNs > 0 && evNs > rootEndNs {
+		dto.WindowStatus = EventWindowAfterChain
+		deltaUs := (evNs - rootEndNs) / 1000
+		dto.WindowDeltaUs = &deltaUs
+	} else {
+		dto.WindowStatus = EventWindowInWindow
+	}
+
+	if linkReason == "CORRELATION_MATCH" {
+		if evNs < rootStartNs-int64(correlationSoftWindowBefore) {
+			dto.WindowWarning = fmt.Sprintf(
+				"事件早于根调用 %s（超出宽松窗口 %s），可能存在关联键复用",
+				formatWindowDurationZh(rootStartNs-evNs),
+				formatWindowDurationZh(int64(correlationSoftWindowBefore)),
+			)
+		} else if rootEndNs > 0 && evNs > rootEndNs+int64(correlationSoftWindowAfter) {
+			dto.WindowWarning = fmt.Sprintf(
+				"事件晚于链路结束 %s（超出宽松窗口 %s），可能存在关联键复用",
+				formatWindowDurationZh(evNs-rootEndNs),
+				formatWindowDurationZh(int64(correlationSoftWindowAfter)),
+			)
+		}
+	}
+}
+
+func distanceToChainWindow(evNs, rootStartNs, rootEndNs int64) int64 {
+	if evNs < rootStartNs {
+		return rootStartNs - evNs
+	}
+	if rootEndNs > 0 && evNs > rootEndNs {
+		return evNs - rootEndNs
+	}
+	return 0
+}
+
+func isWithinSoftWindow(evNs, rootStartNs, rootEndNs int64) bool {
+	if rootStartNs <= 0 {
+		return true
+	}
+	if evNs < rootStartNs-int64(correlationSoftWindowBefore) {
+		return false
+	}
+	if rootEndNs > 0 && evNs > rootEndNs+int64(correlationSoftWindowAfter) {
+		return false
+	}
+	return true
+}
+
+type corrRoleCandidate struct {
+	treeIdx int
+	recID   string
+}
+
+func selectCorrelationRoleTrees(candidates []corrRoleCandidate, evNs int64, indices []treeEventIndex) []corrRoleCandidate {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+	inWindow := make([]corrRoleCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		ti := indices[c.treeIdx]
+		if isWithinSoftWindow(evNs, ti.rootStartNs, ti.rootEndNs) {
+			inWindow = append(inWindow, c)
+		}
+	}
+	if len(inWindow) > 0 {
+		return inWindow
+	}
+	// 全部超窗时仅保留时间距离最近的一棵（不硬丢弃）
+	best := candidates[0]
+	bestDist := distanceToChainWindow(evNs, indices[best.treeIdx].rootStartNs, indices[best.treeIdx].rootEndNs)
+	for _, c := range candidates[1:] {
+		d := distanceToChainWindow(evNs, indices[c.treeIdx].rootStartNs, indices[c.treeIdx].rootEndNs)
+		if d < bestDist {
+			best = c
+			bestDist = d
+		}
+	}
+	return []corrRoleCandidate{best}
+}
+
+// matchSessionEventsToTrees 统一计算会话契约事件到各调用树的归属（表格与泳道单一事实源）
+func matchSessionEventsToTrees(
+	events []models.ContractEventRecord,
+	bindings []models.ContractEventBinding,
+	pairedContractDeliverIDs map[string]bool,
+	deliverByPubID map[string]crossSidePubAttachment,
+	groups []CallChainGroupDTO,
+	recByID map[uint64]*models.RpcRecord,
+) map[int][]matchedTreeEvent {
+	result := make(map[int][]matchedTreeEvent)
+	if len(events) == 0 || len(groups) == 0 {
+		return result
+	}
+
+	indices := make([]treeEventIndex, len(groups))
+	for gi := range groups {
+		grp := &groups[gi]
+		var ids []uint64
+		collectTreeNodeIDs(&grp.Root, &ids)
+		var rootStartNs, rootEndNs int64
+		if hasValidTreeRecords(&grp.Root, recByID) {
+			rootStartNs, rootEndNs = computeTimeSpan(&grp.Root, recByID)
+		}
+		ti := treeEventIndex{
+			rootRecordID:   grp.RootRecordID,
+			rootStartNs:    rootStartNs,
+			rootEndNs:      rootEndNs,
+			traceSet:       make(map[string]string),
+			producerByCorr: make(map[int32]string),
+			consumerByCorr: make(map[int32]string),
+			ops:            make(map[string]struct{}),
+		}
+		for _, rid := range ids {
+			rec := recByID[rid]
+			if rec == nil {
+				continue
+			}
+			ridStr := strconv.FormatUint(rec.ID, 10)
+			if rec.TraceID != "" && rec.TraceID != "0" {
+				ti.traceSet[rec.TraceID] = ridStr
+			}
+			if rec.Operation != "" {
+				ti.ops[rec.Operation] = struct{}{}
+			}
+			reqVals, rspVals := extractCorrelationValuesFromJSON(rec.PayloadJSON, "")
+			for _, v := range reqVals {
+				if _, ok := ti.consumerByCorr[v]; !ok {
+					ti.consumerByCorr[v] = ridStr
+				}
+			}
+			for _, v := range rspVals {
+				if _, ok := ti.producerByCorr[v]; !ok {
+					ti.producerByCorr[v] = ridStr
+				}
+			}
+		}
+		indices[gi] = ti
+	}
+
+	appendMatch := func(treeIdx int, ev *models.ContractEventRecord, evIDStr string, b *models.ContractEventBinding, linkedID, reason string) {
+		ti := indices[treeIdx]
+		dto := buildCallChainEventNodeDTO(ev, b, linkedID, reason)
+		populateEventWindowMeta(&dto, ev.OccurredAt.UnixNano(), ti.rootStartNs, ti.rootEndNs, reason)
+		if strings.EqualFold(ev.Side, models.EventSidePub) && deliverByPubID != nil {
+			if att, ok := deliverByPubID[evIDStr]; ok {
+				dto.CrossSideDeliverCount = len(att.refs)
+				dto.CrossSideConfidence = att.confidence
+				dto.CrossSideDelivers = att.refs
+			}
+		}
+		result[treeIdx] = append(result[treeIdx], matchedTreeEvent{
+			ev:             ev,
+			binding:        b,
+			linkedRecordID: linkedID,
+			linkReason:     reason,
+			dto:            dto,
+		})
+	}
+
+	for ei := range events {
+		ev := &events[ei]
+		evIDStr := strconv.FormatUint(ev.ID, 10)
+		// 同批次已捕获对应 PUB 时，默认主展示 PUB，DELIVER 作为辅通道挂接在 PUB 上 (ADR-46 D4.4)
+		if strings.EqualFold(ev.Side, models.EventSideDeliver) && pairedContractDeliverIDs[evIDStr] {
+			continue
+		}
+		evNs := ev.OccurredAt.UnixNano()
+		b := resolveBindingForEvent(ev, bindings)
+		corrField := ""
+		if b != nil {
+			corrField = b.CorrelationField
+		}
+
+		matchedByTree := make(map[int]bool)
+
+		// L1: TRACE_EXACT
+		if ev.TraceID != "" && ev.TraceID != "0" {
+			for gi := range indices {
+				if rStr, ok := indices[gi].traceSet[ev.TraceID]; ok {
+					matchedByTree[gi] = true
+					appendMatch(gi, ev, evIDStr, b, rStr, "TRACE_EXACT")
+				}
+			}
+		}
+
+		// L2: CORRELATION_MATCH（区分 Producer/Consumer 角色，同角色按宽松窗口就近归属）
+		if val, ok := extractEventCorrelationValue(ev, corrField); ok {
+			var prodCandidates []corrRoleCandidate
+			var consCandidates []corrRoleCandidate
+			for gi := range indices {
+				if matchedByTree[gi] {
+					continue
+				}
+				if rStr, hit := indices[gi].producerByCorr[val]; hit {
+					prodCandidates = append(prodCandidates, corrRoleCandidate{treeIdx: gi, recID: rStr})
+				}
+				if rStr, hit := indices[gi].consumerByCorr[val]; hit {
+					consCandidates = append(consCandidates, corrRoleCandidate{treeIdx: gi, recID: rStr})
+				}
+			}
+			chosen := make(map[int]string)
+			for _, c := range selectCorrelationRoleTrees(prodCandidates, evNs, indices) {
+				chosen[c.treeIdx] = c.recID
+			}
+			// 同一棵树同时具备产出与消费角色时，优先保留 consumer 记录 ID（与历史行为一致）
+			for _, c := range selectCorrelationRoleTrees(consCandidates, evNs, indices) {
+				chosen[c.treeIdx] = c.recID
+			}
+			for gi := range indices {
+				if rStr, ok := chosen[gi]; ok {
+					matchedByTree[gi] = true
+					appendMatch(gi, ev, evIDStr, b, rStr, "CORRELATION_MATCH")
+				}
+			}
+		}
+
+		// L3: TEMPORAL_BINDING（仅对未命中 L1/L2 的树生效，与泳道口径统一）
+		if b != nil {
+			entryOps := b.EntryOperations()
+			if len(entryOps) > 0 {
+				for gi := range indices {
+					if matchedByTree[gi] {
+						continue
+					}
+					ti := indices[gi]
+					if ti.rootStartNs <= 0 {
+						continue
+					}
+					if !slices.ContainsFunc(entryOps, func(op string) bool {
+						_, ok := ti.ops[op]
+						return ok
+					}) {
+						continue
+					}
+					if evNs >= ti.rootStartNs-int64(60*time.Second) && (ti.rootEndNs == 0 || evNs <= ti.rootEndNs+int64(5*time.Second)) {
+						matchedByTree[gi] = true
+						appendMatch(gi, ev, evIDStr, b, "", "TEMPORAL_BINDING")
+					}
+				}
+			}
+		}
+	}
+
+	return result
+}
+
+func hasValidTreeRecords(node *CallChainNodeDTO, recByID map[uint64]*models.RpcRecord) bool {
+	if node == nil {
+		return false
+	}
+	if id, err := strconv.ParseUint(node.Record.ID, 10, 64); err == nil && recByID[id] != nil {
+		return true
+	}
+	return false
+}
+
+// AttachEventsToCallChains 将同会话的契约事件统一挂载到对应调用树分组上（表格与泳道 SSOT）
 func AttachEventsToCallChains(
 	db *gorm.DB,
 	productID uint,
@@ -284,79 +589,18 @@ func AttachEventsToCallChains(
 		recByID[records[i].ID] = &records[i]
 	}
 
+	matchedByTree := matchSessionEventsToTrees(events, bindings, pairedContractDeliverIDs, deliverByPubID, groups, recByID)
 	for gi := range groups {
-		grp := &groups[gi]
-		var ids []uint64
-		collectTreeNodeIDs(&grp.Root, &ids)
-		traceSet := make(map[string]string)
-		corrValSet := make(map[int32]string)
-		for _, rid := range ids {
-			rec := recByID[rid]
-			if rec == nil {
-				continue
-			}
-			ridStr := strconv.FormatUint(rec.ID, 10)
-			if rec.TraceID != "" && rec.TraceID != "0" {
-				traceSet[rec.TraceID] = ridStr
-			}
-			reqVals, rspVals := extractCorrelationValuesFromJSON(rec.PayloadJSON, "")
-			for _, v := range reqVals {
-				if _, ok := corrValSet[v]; !ok {
-					corrValSet[v] = ridStr
-				}
-			}
-			for _, v := range rspVals {
-				if _, ok := corrValSet[v]; !ok {
-					corrValSet[v] = ridStr
-				}
-			}
+		items := matchedByTree[gi]
+		if len(items) == 0 {
+			continue
 		}
-
-		matched := make([]CallChainEventNodeDTO, 0)
-		for ei := range events {
-			ev := &events[ei]
-			evIDStr := strconv.FormatUint(ev.ID, 10)
-			// 同批次已捕获对应 PUB 时，默认主展示 PUB，DELIVER 作为辅通道挂接在 PUB 上 (ADR-46 D4.4)
-			if strings.EqualFold(ev.Side, models.EventSideDeliver) && pairedContractDeliverIDs[evIDStr] {
-				continue
-			}
-			b := resolveBindingForEvent(ev, bindings)
-			corrField := ""
-			if b != nil {
-				corrField = b.CorrelationField
-			}
-			linkedID := ""
-			reason := ""
-			if ev.TraceID != "" && ev.TraceID != "0" {
-				if rStr, ok := traceSet[ev.TraceID]; ok {
-					linkedID = rStr
-					reason = "TRACE_EXACT"
-				}
-			}
-			if reason == "" {
-				if val, ok := extractEventCorrelationValue(ev, corrField); ok {
-					if rStr, hit := corrValSet[val]; hit {
-						linkedID = rStr
-						reason = "CORRELATION_MATCH"
-					}
-				}
-			}
-			if reason != "" {
-				nodeDTO := buildCallChainEventNodeDTO(ev, b, linkedID, reason)
-				if strings.EqualFold(ev.Side, models.EventSidePub) {
-					if att, ok := deliverByPubID[evIDStr]; ok {
-						nodeDTO.CrossSideDeliverCount = len(att.refs)
-						nodeDTO.CrossSideConfidence = att.confidence
-						nodeDTO.CrossSideDelivers = att.refs
-					}
-				}
-				matched = append(matched, nodeDTO)
-			}
+		dtos := make([]CallChainEventNodeDTO, 0, len(items))
+		for _, it := range items {
+			dtos = append(dtos, it.dto)
 		}
-		if len(matched) > 0 {
-			grp.ContractEvents = matched
-			grp.EventCount = len(matched)
-		}
+		groups[gi].ContractEvents = dtos
+		groups[gi].EventCount = len(dtos)
 	}
 	return len(events)
 }
@@ -830,6 +1074,9 @@ func buildSequenceEventStepsAndLineages(
 	db *gorm.DB,
 	session *models.RecordingSession,
 	sessionID uint64,
+	allTrees []CallChainGroupDTO,
+	targetRootID string,
+	recMap map[uint64]*models.RpcRecord,
 	treeRecords []models.RpcRecord,
 	rootStartNs int64,
 	rootEndNs int64,
@@ -848,7 +1095,22 @@ func buildSequenceEventStepsAndLineages(
 	deliverByPubID, pairedContractDeliverIDs := indexCrossSideDeliveriesForContractPubs(crossReport)
 	bindings := LoadEffectiveEventBindings(db, productID)
 
-	traceToRecID := make(map[string]string)
+	targetIdx := -1
+	for i := range allTrees {
+		if allTrees[i].RootRecordID == targetRootID {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return nil, nil
+	}
+	matchedByTree := matchSessionEventsToTrees(events, bindings, pairedContractDeliverIDs, deliverByPubID, allTrees, recMap)
+	targetMatches := matchedByTree[targetIdx]
+	if len(targetMatches) == 0 {
+		return nil, nil
+	}
+
 	producerByCorr := make(map[int32][]uint64)
 	consumerByCorr := make(map[int32][]uint64)
 	allOps := make(map[string]uint64) // op -> ProcessID
@@ -856,10 +1118,6 @@ func buildSequenceEventStepsAndLineages(
 	archProcToKey := make(map[uint64]string)
 
 	for _, r := range treeRecords {
-		ridStr := strconv.FormatUint(r.ID, 10)
-		if r.TraceID != "" && r.TraceID != "0" {
-			traceToRecID[r.TraceID] = ridStr
-		}
 		if r.Operation != "" && r.ProcessID > 0 {
 			if _, exists := allOps[r.Operation]; !exists {
 				allOps[r.Operation] = r.ProcessID
@@ -904,49 +1162,18 @@ func buildSequenceEventStepsAndLineages(
 		}
 	}
 
-	eventSteps := make([]SequenceStepDTO, 0)
+	eventSteps := make([]SequenceStepDTO, 0, len(targetMatches))
 	eventLineages := make([]ParameterLineageEdgeDTO, 0)
 
-	for ei := range events {
-		ev := &events[ei]
-		evIDStr := strconv.FormatUint(ev.ID, 10)
-		// 同批次已捕获对应 PUB 时，泳道主展示 PUB，DELIVER 挂接为辅通道 (ADR-46 D4.4)
-		if strings.EqualFold(ev.Side, models.EventSideDeliver) && pairedContractDeliverIDs[evIDStr] {
-			continue
-		}
-		b := resolveBindingForEvent(ev, bindings)
+	for _, match := range targetMatches {
+		ev := match.ev
+		b := match.binding
+		evDTO := match.dto
 		corrField := models.DefaultActionResultCorrelationField
 		if b != nil && strings.TrimSpace(b.CorrelationField) != "" {
 			corrField = strings.TrimSpace(b.CorrelationField)
 		}
 		corrVal, hasCorr := extractEventCorrelationValue(ev, corrField)
-
-		linkedRecID := ""
-		linkReason := ""
-		if ev.TraceID != "" && ev.TraceID != "0" {
-			if rid, ok := traceToRecID[ev.TraceID]; ok {
-				linkedRecID = rid
-				linkReason = "TRACE_EXACT"
-			}
-		}
-		if linkReason == "" && hasCorr {
-			if len(consumerByCorr[corrVal]) > 0 {
-				linkedRecID = strconv.FormatUint(consumerByCorr[corrVal][0], 10)
-				linkReason = "CORRELATION_MATCH"
-			} else if len(producerByCorr[corrVal]) > 0 {
-				linkedRecID = strconv.FormatUint(producerByCorr[corrVal][0], 10)
-				linkReason = "CORRELATION_MATCH"
-			}
-		}
-		if linkReason == "" && b != nil && slices.ContainsFunc(b.EntryOperations(), func(op string) bool { _, ok := allOps[op]; return ok }) {
-			evNs := ev.OccurredAt.UnixNano()
-			if evNs >= rootStartNs-int64(60*time.Second) && (rootEndNs == 0 || evNs <= rootEndNs+int64(5*time.Second)) {
-				linkReason = "TEMPORAL_BINDING"
-			}
-		}
-		if linkReason == "" {
-			continue
-		}
 
 		// 确定发布方与订阅方泳道参与者
 		fromPart := ""
@@ -1042,13 +1269,8 @@ func buildSequenceEventStepsAndLineages(
 			}
 		}
 
-		evDTO := buildCallChainEventNodeDTO(ev, b, linkedRecID, linkReason)
-		if strings.EqualFold(ev.Side, models.EventSidePub) {
-			if att, ok := deliverByPubID[evIDStr]; ok {
-				evDTO.CrossSideDeliverCount = len(att.refs)
-				evDTO.CrossSideConfidence = att.confidence
-				evDTO.CrossSideDelivers = att.refs
-			}
+		if evDTO.RelativeOffsetUs == nil {
+			populateEventWindowMeta(&evDTO, ev.OccurredAt.UnixNano(), rootStartNs, rootEndNs, evDTO.LinkReason)
 		}
 		eventNodeID := "event:" + evDTO.ID
 		eventSteps = append(eventSteps, SequenceStepDTO{

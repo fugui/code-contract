@@ -4,6 +4,7 @@ import type {
   ParameterLineageEdgeDTO,
   SequenceStepDTO,
 } from '../../types';
+import { formatEventWindowBadge } from './eventTimingUtils';
 
 interface SequenceSwimlaneCanvasProps {
   sequence: CallChainSequenceDTO;
@@ -493,7 +494,12 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
       {/* 顶部工具栏 */}
       <div className="code-sequence-toolbar">
         <div className="code-sequence-toolbar-left">
-          <span className="code-sequence-toolbar-title">全链路时序泳道图 (DOTR 权威时序)</span>
+          <span
+            className="code-sequence-toolbar-title"
+            title="RPC 按 DOTR 因果树序排列，异步契约事件按发生时刻插入对应位置"
+          >
+            全链路时序泳道图 (DOTR 因果时序)
+          </span>
           <span className="code-sequence-toolbar-meta">
             {`总耗时: ${sequence.total_duration_us ?? 0}µs · 步骤: ${steps.length}步`}
           </span>
@@ -739,11 +745,12 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
 
             const corrEntries = isEventStep && step.event?.correlation ? Object.entries(step.event.correlation) : [];
             const corrSummary = corrEntries.map(([k, v]) => `${k}=${String(v)}`).join(', ');
+            const eventWindowBadge = isEventStep ? formatEventWindowBadge(step.event) : null;
             const stepLabelText = isEventStep
               ? `S${step.step_index} ⚡ PUB ${step.event?.topic || step.record.operation}${corrSummary ? ` (${corrSummary})` : ''}`
               : `S${step.step_index} ${step.record.operation} (${step.duration_us}µs)`;
             const stepTooltip = isEventStep
-              ? `${stepLabelText}${step.event?.id ? ` · 事件 ID:${step.event.id}` : ''}`
+              ? `${stepLabelText}${step.event?.id ? ` · 事件 ID:${step.event.id}` : ''}${eventWindowBadge?.title ? ` · ${eventWindowBadge.title}` : ''}`
               : `${stepLabelText}${step.record.seq_no && step.record.seq_no > 0 ? ` · 捕获序 #${step.record.seq_no}` : ''}${step.record.id ? ` · ID:${step.record.id}` : ''}`;
 
             const midX = (fromX + toX) / 2;
@@ -807,10 +814,24 @@ export const SequenceSwimlaneCanvas: React.FC<SequenceSwimlaneCanvasProps> = ({
                   {stepLabelText}
                 </text>
 
+                {eventWindowBadge && (
+                  <text
+                    x={isSelfCall ? fromX + selfLoopWidth + 6 : midX}
+                    y={y + 14}
+                    textAnchor={isSelfCall ? 'start' : 'middle'}
+                    fontSize="10"
+                    fontWeight={eventWindowBadge.isWarning ? '600' : '500'}
+                    fill={eventWindowBadge.isWarning ? 'var(--color-warning)' : 'var(--color-text-secondary)'}
+                    data-testid={`sequence-step-window-badge-${step.step_index}`}
+                  >
+                    {`[${eventWindowBadge.text}]`}
+                  </text>
+                )}
+
                 {step.replay_overlay && (
                   <text
                     x={isSelfCall ? fromX + selfLoopWidth + 6 : midX}
-                    y={y + 16}
+                    y={eventWindowBadge ? y + 28 : y + 16}
                     textAnchor={isSelfCall ? 'start' : 'middle'}
                     fontSize="10"
                     fontWeight="600"

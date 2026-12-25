@@ -4,6 +4,7 @@ import { EventReceipts } from '../pages/RecordingWorkbenchPage/EventReceipts';
 import { StaticRouter } from 'react-router-dom/server';
 import { EventAnatomyContent } from '../components/PacketAnatomyDrawer';
 import { SequenceSwimlaneCanvas } from '../pages/CallChainWorkbenchPage/SequenceSwimlaneCanvas';
+import { CallChainTreeTable } from '../pages/CallChainWorkbenchPage/CallChainTreeTable';
 import { SinglePacketReplayContent } from '../pages/CallChainWorkbenchPage/SinglePacketReplayDrawer';
 import { EventChannelCard } from '../pages/DashboardWorkbenchPage/EventChannelCard';
 import { PolicyRow } from '../pages/AgentManagementPage/EventPoliciesModal';
@@ -11,6 +12,7 @@ import { rollupEdges } from '../components/ArchCanvas/model/rollup';
 import { detectCycles } from '../components/ArchCanvas/model/metrics';
 import { resolveEdgeVisualStyle } from '../components/ArchCanvas/layout/layoutProcessor';
 import type {
+  CallChainGroupDTO,
   CallChainSequenceDTO,
   ContractEventAnatomyDTO,
   Process,
@@ -332,5 +334,167 @@ describe('共享环境策略', () => {
     expect(admin.match(/<option /g)).toHaveLength(3);
     expect(admin).toContain('手工重放和 CI');
     expect(admin).not.toContain('指纹');
+  });
+});
+
+describe('双视图契约事件顺序消歧与时间窗徽标', () => {
+  it('CallChainTreeTable 将事件分组置于子调用之后，并展示毫秒时间、相对偏移与窗外告警', () => {
+    const group: CallChainGroupDTO = {
+      root_record_id: '5',
+      trace_id: 't-5',
+      total_node_count: 2,
+      truncated_children_count: 0,
+      total_duration_us: 10000,
+      has_protocol_error: false,
+      has_biz_error: false,
+      has_compensation: false,
+      entity_tags: [],
+      root: {
+        record: {
+          id: '5',
+          session_id: '1',
+          seq_no: 5,
+          process_id: '1',
+          process_name: 'WAL',
+          direction: 'INGRESS',
+          exchange_type: 'UNARY',
+          sno: '10',
+          service_name: 'WALService',
+          operation: 'WALRequestPeriodicScanA',
+          status_code: '0',
+          decode_status: 'SUCCESS',
+          is_replayable: true,
+          req_captured_at_ns: '1700000000000000000',
+        },
+        depth: 0,
+        link_confidence: 'ROOT',
+        sibling_relation: 'ROOT',
+        waterfall_offset_pct: 0,
+        waterfall_width_pct: 100,
+        is_critical_path: true,
+        matched_filter: false,
+        children: [
+          {
+            record: {
+              id: '6',
+              session_id: '1',
+              seq_no: 6,
+              process_id: '1',
+              process_name: 'WAL',
+              direction: 'EGRESS',
+              exchange_type: 'UNARY',
+              sno: '180',
+              service_name: 'SCService',
+              operation: 'SCQueueActionA',
+              status_code: '0',
+              decode_status: 'SUCCESS',
+              is_replayable: false,
+            },
+            depth: 1,
+            link_confidence: 'DOTR_EXACT',
+            sibling_relation: 'SEQUENTIAL',
+            waterfall_offset_pct: 10,
+            waterfall_width_pct: 30,
+            is_critical_path: false,
+            matched_filter: false,
+            children: [],
+          },
+        ],
+      },
+      event_count: 1,
+      contract_events: [
+        {
+          id: '901',
+          occurred_at: '2026-12-25T12:19:21.345Z',
+          occurred_at_ns: 1700000720000000000,
+          topic: 'MSC_PARA_EVENT',
+          side: 'PUB',
+          attributed: true,
+          payload_sha256: 'abc',
+          correlation: { actionId: 1000158 },
+          link_reason: 'CORRELATION_MATCH',
+          relative_offset_us: 720_000_000,
+          window_status: 'AFTER_CHAIN',
+          window_delta_us: 719_990_000,
+          window_warning: '事件晚于链路结束 12.0 分钟（超出宽松窗口 10.0 分钟），可能存在关联键复用',
+        },
+      ],
+    };
+
+    const html = renderToString(
+      <CallChainTreeTable
+        groups={[group]}
+        onSelectRecordForAnatomy={() => undefined}
+        onOpenSequenceDrawer={() => undefined}
+        forceExpandAll={true}
+      />
+    );
+
+    const childPos = html.indexOf('SCQueueActionA');
+    const eventSectionPos = html.indexOf('chain-event-section-5');
+    expect(childPos).toBeGreaterThan(-1);
+    expect(eventSectionPos).toBeGreaterThan(childPos);
+    expect(html).toContain('关联异步契约事件（共 1 条 · 按发生时间排列，非同步调用栈顺序）');
+    expect(html).toContain('.345');
+    expect(html).toContain('+12.0m');
+    expect(html).toContain('chain-event-window-badge-901');
+    expect(html).toContain('链路窗外');
+    expect(html).toContain('code-chain-event-window-badge--warning');
+  });
+
+  it('SequenceSwimlaneCanvas 显示 DOTR 因果时序标题与早于根调用/窗外角标', () => {
+    const seq: CallChainSequenceDTO = {
+      root_record_id: '5',
+      trace_id: 't-5',
+      total_duration_us: 1000,
+      event_step_count: 2,
+      participants: [
+        { participant_key: 'caller:client', title: 'Caller', subtitle: '', kind: 'EXTERNAL_CALLER' },
+        { participant_key: 'proc:1', title: 'WAL', subtitle: '', kind: 'MONITORED_PROCESS' },
+        { participant_key: 'event_pub:sc', title: 'SC', subtitle: '', kind: 'EVENT_BROKER' },
+      ],
+      steps: [
+        {
+          step_index: 1,
+          step_kind: 'CONTRACT_EVENT',
+          record: {
+            id: 'event:1', session_id: '1', process_id: '0', direction: 'EGRESS', exchange_type: 'ONEWAY',
+            sno: '0', service_name: 'MSC_PARA_EVENT', operation: 'MSC_PARA_EVENT', status_code: '0',
+            decode_status: 'SUCCESS', is_replayable: false,
+          },
+          event: {
+            id: '1', occurred_at: '2026-12-25T12:19:20.000Z', occurred_at_ns: 100, topic: 'MSC_PARA_EVENT',
+            side: 'PUB', attributed: true, payload_sha256: 'a',
+            window_status: 'BEFORE_ROOT', window_delta_us: 2_300_000,
+          },
+          from_participant: 'event_pub:sc', to_participant: 'proc:1',
+          sibling_relation: 'PARALLEL', offset_us: 0, duration_us: 0,
+        },
+        {
+          step_index: 2,
+          step_kind: 'CONTRACT_EVENT',
+          record: {
+            id: 'event:2', session_id: '1', process_id: '0', direction: 'EGRESS', exchange_type: 'ONEWAY',
+            sno: '0', service_name: 'MSC_PARA_EVENT', operation: 'MSC_PARA_EVENT', status_code: '0',
+            decode_status: 'SUCCESS', is_replayable: false,
+          },
+          event: {
+            id: '2', occurred_at: '2026-12-25T12:19:25.000Z', occurred_at_ns: 500, topic: 'MSC_PARA_EVENT',
+            side: 'PUB', attributed: true, payload_sha256: 'b',
+            window_status: 'AFTER_CHAIN', window_delta_us: 4_000_000,
+          },
+          from_participant: 'event_pub:sc', to_participant: 'proc:1',
+          sibling_relation: 'PARALLEL', offset_us: 5000, duration_us: 0,
+        },
+      ],
+      parameter_lineages: [],
+    };
+
+    const html = renderToString(<SequenceSwimlaneCanvas sequence={seq} onSelectStep={() => undefined} />);
+    expect(html).toContain('全链路时序泳道图 (DOTR 因果时序)');
+    expect(html).toContain('sequence-step-window-badge-1');
+    expect(html).toContain('早于根调用 -2.30s');
+    expect(html).toContain('sequence-step-window-badge-2');
+    expect(html).toContain('链路窗外 +4.00s');
   });
 });
