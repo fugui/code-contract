@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Link2, List, Zap } from 'lucide-react';
+import { Link2, List, Radar, Zap } from 'lucide-react';
 import { useConfirm } from '@code/common';
 import * as archApi from '../../api/arch';
 import * as eventApi from '../../api/contract_event';
@@ -17,6 +17,7 @@ import type {
 import { useToast } from '../../utils/toast';
 import { EventBindingFormModal } from './EventBindingFormModal';
 import { EventBindingsTab } from './EventBindingsTab';
+import { EventCandidatesTab } from './EventCandidatesTab';
 import { EventCatalogDetailDrawer } from './EventCatalogDetailDrawer';
 import { EventCatalogTab } from './EventCatalogTab';
 import {
@@ -52,7 +53,7 @@ function parseQuickFilter(raw: string | null): CatalogQuickFilter {
 }
 
 export interface EventContractsWorkbenchPageProps {
-  initialView?: 'catalog' | 'bindings';
+  initialView?: 'catalog' | 'bindings' | 'candidates';
   initialCatalogs?: ContractEventCatalog[];
   initialSummary?: EventCatalogSummaryDTO;
   initialBindings?: ContractEventBinding[];
@@ -73,8 +74,14 @@ export const EventContractsWorkbenchPage: React.FC<EventContractsWorkbenchPagePr
   const isAdmin = Boolean(user?.is_module_admin || user?.is_super_admin);
 
   const rawView = searchParams.get('view');
-  const activeView: 'catalog' | 'bindings' =
-    rawView === 'bindings' ? 'bindings' : rawView === 'catalog' ? 'catalog' : initialView || 'catalog';
+  const activeView: 'catalog' | 'bindings' | 'candidates' =
+    rawView === 'bindings'
+      ? 'bindings'
+      : rawView === 'candidates'
+      ? 'candidates'
+      : rawView === 'catalog'
+      ? 'catalog'
+      : initialView || 'catalog';
 
   const rawVersionId = searchParams.get('version_id');
   const versionId = rawVersionId && Number(rawVersionId) > 0 ? Number(rawVersionId) : undefined;
@@ -294,7 +301,7 @@ export const EventContractsWorkbenchPage: React.FC<EventContractsWorkbenchPagePr
   const handleDeleteBinding = async (binding: ContractEventBinding) => {
     const ok = await confirmDialog({
       title: `删除绑定规则 · ${binding.topic}`,
-      content: `确定要删除绑定规则 #${binding.id} 吗？删除后相关事件将不再按该规则归因或注入。`,
+      content: `确定要删除绑定规则 ID:${binding.id} 吗？删除后相关事件将不再按该规则归因或注入。`,
       confirmText: '确认删除',
     });
     if (!ok) return;
@@ -362,6 +369,17 @@ export const EventContractsWorkbenchPage: React.FC<EventContractsWorkbenchPagePr
               <span className="ec-tab-draft-badge">{`待审核 ${draftBindingCount}`}</span>
             )}
           </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="tab-event-candidates"
+            aria-selected={activeView === 'candidates'}
+            className={`code-pill-btn ${activeView === 'candidates' ? 'code-pill-btn--active' : ''}`}
+            onClick={() => updateParams({ view: 'candidates', topic: null })}
+          >
+            <Radar size={14} />
+            <span>观测候选</span>
+          </button>
         </div>
       </header>
 
@@ -391,7 +409,7 @@ export const EventContractsWorkbenchPage: React.FC<EventContractsWorkbenchPagePr
           onViewBindingsForTopic={(topic) => updateParams({ view: 'bindings', search: topic, topic: null })}
           onDelete={(cat) => void handleDeleteCatalog(cat)}
         />
-      ) : (
+      ) : activeView === 'bindings' ? (
         <EventBindingsTab
           bindings={bindings}
           templates={templates}
@@ -404,6 +422,15 @@ export const EventContractsWorkbenchPage: React.FC<EventContractsWorkbenchPagePr
           onCreateNew={openCreateBinding}
           onEdit={openEditBinding}
           onDelete={(b) => void handleDeleteBinding(b)}
+        />
+      ) : (
+        <EventCandidatesTab
+          versionId={versionId}
+          onDraftsCreated={() => loadBindings()}
+          onViewBindingsForTopic={(topic) =>
+            updateParams({ view: 'bindings', search: topic, topic: null })
+          }
+          onGoToBindingsReview={() => updateParams({ view: 'bindings', topic: null })}
         />
       )}
 

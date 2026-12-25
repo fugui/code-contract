@@ -30,13 +30,14 @@ import (
 )
 
 var (
-	ErrForbiddenPrivateSession = errors.New("403 Forbidden: 无权访问私有录制批次")
-	ErrForbiddenPrivateAgent   = errors.New("403 Forbidden: 包含无权访问的私有 Agent")
-	ErrTargetProcessesEmpty    = errors.New("400 Bad Request: 目标进程列表不能为空")
-	ErrSessionAlreadyEnded     = errors.New("409 Conflict: 录制批次已处于终态")
-	ErrSessionNotFound         = errors.New("404 Not Found: 录制批次不存在")
-	ErrSessionNotCompleted     = errors.New("400 Bad Request: 录制批次未完成，无法发布")
-	ErrSessionInUse            = errors.New("409 Conflict: 录制批次正在录制中或被重放任务引用")
+	ErrForbiddenPrivateSession         = errors.New("403 Forbidden: 无权访问私有录制批次")
+	ErrForbiddenPrivateAgent           = errors.New("403 Forbidden: 包含无权访问的私有 Agent")
+	ErrTargetProcessesEmpty            = errors.New("400 Bad Request: 目标进程列表不能为空")
+	ErrSessionAlreadyEnded             = errors.New("409 Conflict: 录制批次已处于终态")
+	ErrSessionNotFound                 = errors.New("404 Not Found: 录制批次不存在")
+	ErrSessionNotCompleted             = errors.New("400 Bad Request: 录制批次未完成，无法发布")
+	ErrSessionInUse                    = errors.New("409 Conflict: 录制批次正在录制中或被重放任务引用")
+	ErrInvalidObservationPromotedTopic = errors.New("422: 无效的不降采样观测主题")
 )
 
 // AgentSyncError 表示向 Agent 下发监控规格 (/agent/v1/monitors/sync) 失败，携带可选的结构化诊断明细。
@@ -60,26 +61,27 @@ func (e *AgentSyncError) Error() string {
 
 // StartSessionReq 创建协同录制请求
 type StartSessionReq struct {
-	ProductID                 uint                `json:"-"`
-	Name                      string              `json:"name" binding:"required"`
-	Scope                     string              `json:"scope"`
-	TargetProcessIDs          []uint64            `json:"target_process_ids" binding:"required"`
-	ExcludedEventBindingIDs   []uint64            `json:"excluded_event_binding_ids,omitempty"`
-	IncludedEventTargetKeys   []string            `json:"included_event_target_keys"`
-	IncludedEventBindingIDs   []uint64            `json:"included_event_binding_ids"`
-	TargetPIDsByProcess       map[uint64][]uint32 `json:"target_pids_by_process,omitempty"`
-	MaxDurationSec            int                 `json:"max_duration_sec"`
-	MaxFrames                 int                 `json:"max_frames"`
-	MaxFrameBytes             int                 `json:"max_frame_bytes"`
-	NoiseFilterEnabled        *bool               `json:"noise_filter_enabled,omitempty"`
-	NoiseExcludeRules         []string            `json:"noise_exclude_rules,omitempty"`
-	BlindObservation          bool                `json:"blind_observation,omitempty"`
-	ObservationPromotedTopics []string            `json:"observation_promoted_topics,omitempty"`
-	ObservationRateWindowSec  int                 `json:"observation_rate_window_sec,omitempty"`
-	ObservationRateThreshold  uint32              `json:"observation_rate_threshold,omitempty"`
-	ObservationSampleRate     uint32              `json:"observation_sample_rate,omitempty"`
-	ObservationNoiseRules     []string            `json:"observation_noise_rules,omitempty"`
-	Description               string              `json:"description"`
+	ProductID                         uint                `json:"-"`
+	Name                              string              `json:"name" binding:"required"`
+	Scope                             string              `json:"scope"`
+	TargetProcessIDs                  []uint64            `json:"target_process_ids" binding:"required"`
+	ExcludedEventBindingIDs           []uint64            `json:"excluded_event_binding_ids,omitempty"`
+	IncludedEventTargetKeys           []string            `json:"included_event_target_keys"`
+	IncludedEventBindingIDs           []uint64            `json:"included_event_binding_ids"`
+	TargetPIDsByProcess               map[uint64][]uint32 `json:"target_pids_by_process,omitempty"`
+	MaxDurationSec                    int                 `json:"max_duration_sec"`
+	MaxFrames                         int                 `json:"max_frames"`
+	MaxFrameBytes                     int                 `json:"max_frame_bytes"`
+	NoiseFilterEnabled                *bool               `json:"noise_filter_enabled,omitempty"`
+	NoiseExcludeRules                 []string            `json:"noise_exclude_rules,omitempty"`
+	BlindObservation                  bool                `json:"blind_observation,omitempty"`
+	ObservationPromotedTopics         []string            `json:"observation_promoted_topics,omitempty"`
+	ObservationPromotedTopicsOverride bool                `json:"observation_promoted_topics_override,omitempty"`
+	ObservationRateWindowSec          int                 `json:"observation_rate_window_sec,omitempty"`
+	ObservationRateThreshold          uint32              `json:"observation_rate_threshold,omitempty"`
+	ObservationSampleRate             uint32              `json:"observation_sample_rate,omitempty"`
+	ObservationNoiseRules             []string            `json:"observation_noise_rules,omitempty"`
+	Description                       string              `json:"description"`
 }
 
 // SessionListQuery 列表检索参数
@@ -323,8 +325,19 @@ func (o *Orchestrator) StartSession(
 	targetProcBytes, _ := json.Marshal(req.TargetProcessIDs)
 	sessionNo := fmt.Sprintf("REC_%s_%d", time.Now().Format("20060102150405"), time.Now().UnixNano()%1000)
 
-	// 合并会话级与产品级「下次全量」观测主题列表 (ADR-46 D2.1)
-	promotedMerged := mergeUniqueTopics(LoadProductPromotedTopics(ctx, o.db, productID), req.ObservationPromotedTopics)
+	// 解析会话级「不降采样」观测主题列表 (ADR-46 D2.1)
+	var promotedMerged []string
+	if req.BlindObservation {
+		validated, valErr := NormalizeAndValidatePromotedTopics(req.ObservationPromotedTopics)
+		if valErr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidObservationPromotedTopic, valErr)
+		}
+		if req.ObservationPromotedTopicsOverride {
+			promotedMerged = validated
+		} else {
+			promotedMerged = mergeUniqueTopics(LoadProductPromotedTopics(ctx, o.db, productID), validated)
+		}
+	}
 	promotedBytes, _ := json.Marshal(promotedMerged)
 	if len(promotedMerged) == 0 {
 		promotedBytes = []byte("[]")
@@ -537,7 +550,17 @@ func (o *Orchestrator) SyncAgentMonitors(ctx context.Context, agt *models.Agent,
 		warnings = append(warnings, obsDiags...)
 		req.BlindObservation = len(obsTargets) > 0
 		req.ObservationTargets = obsTargets
-		req.ObservationPromotedTopics = mergeUniqueTopics(LoadProductPromotedTopics(ctx, o.db, agt.ProductID), req.ObservationPromotedTopics)
+		if len(req.ObservationPromotedTopics) == 0 && len(session.ObservationPromotedTopics) > 0 {
+			var saved []string
+			if unmarshalErr := json.Unmarshal(session.ObservationPromotedTopics, &saved); unmarshalErr == nil {
+				req.ObservationPromotedTopics = saved
+			}
+		}
+		if len(req.ObservationPromotedTopics) == 0 {
+			req.ObservationPromotedTopics = mergeUniqueTopics(LoadProductPromotedTopics(ctx, o.db, agt.ProductID))
+		} else {
+			req.ObservationPromotedTopics = mergeUniqueTopics(req.ObservationPromotedTopics)
+		}
 	} else {
 		req.BlindObservation = false
 		req.ObservationTargets = nil
@@ -1505,7 +1528,7 @@ func mergeUniqueTopics(lists ...[]string) []string {
 	for _, list := range lists {
 		for _, item := range list {
 			t := strings.TrimSpace(item)
-			if t == "" || len(t) > models.MaxPubsubTopicLen || strings.ContainsRune(t, 0) || seen[t] {
+			if t == "" || len(t) > models.MaxPubsubTopicLen || strings.ContainsRune(t, 0) || strings.ContainsAny(t, "*?") || seen[t] {
 				continue
 			}
 			seen[t] = true

@@ -14,6 +14,7 @@ import type {
   PubsubCandidateDTO,
 } from '../../types';
 import { isMeshTransportProcess } from '../../types';
+import { BlindObservationCard } from './BlindObservationCard';
 import './recording_drawer.css';
 
 export interface RecordingStartDrawerProps {
@@ -153,14 +154,15 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
   const [included, setIncluded] = useState<string[]>([]);
   const [previewFailed, setPreviewFailed] = useState(false);
 
-  // 4.6 Pub/Sub 边界盲录观测与候选发现 (ADR-46 D1 / D2 / D3)
+  // 4.6 Pub/Sub 边界盲录观测与候选参考 (ADR-46 D1 / D2 / D3)
   const [blindObservation, setBlindObservation] = useState(false);
-  const [promotedTopicsText, setPromotedTopicsText] = useState('');
+  const [productDefaultPromotedTopics, setProductDefaultPromotedTopics] = useState<string[]>([]);
+  const [promotedTopics, setPromotedTopics] = useState<string[]>([]);
+  const promotedEditedRef = useRef(false);
   const [candidatesOpen, setCandidatesOpen] = useState(false);
   const [candidatesLoading, setCandidatesLoading] = useState(false);
+  const [onlySelectedProcessCandidates, setOnlySelectedProcessCandidates] = useState(true);
   const [obsCandidates, setObsCandidates] = useState<PubsubCandidateDTO[]>([]);
-  const [selectedCandidateKeys, setSelectedCandidateKeys] = useState<string[]>([]);
-  const [creatingDrafts, setCreatingDrafts] = useState(false);
   const previewKey = targetProcessIds.join(',');
   useEffect(() => {
     setPreview(undefined);
@@ -193,53 +195,35 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
     };
   }, []);
 
-  const loadCandidates = useCallback(async () => {
-    setCandidatesLoading(true);
-    try {
-      const [candRes, promotedRes] = await Promise.all([
-        eventApi.listPubsubObservationCandidates(),
-        eventApi.getObservationPromotedTopics().catch(() => ({ product_id: 0, topics: [] })),
-      ]);
-      setObsCandidates(candRes.items || []);
-      if (promotedRes.topics && promotedRes.topics.length > 0) {
-        setPromotedTopicsText((prev) => prev || promotedRes.topics.join(', '));
-      }
-    } catch {
-      // 候选视图加载失败不阻塞开录
-    } finally {
-      setCandidatesLoading(false);
-    }
+  // 初始化即拉取产品级「默认不降采样 Topic」，避免隐藏生效或删不掉
+  useEffect(() => {
+    let active = true;
+    eventApi
+      .getObservationPromotedTopics()
+      .then((res) => {
+        if (!active) return;
+        const defaults = Array.isArray(res?.topics) ? res.topics : [];
+        setProductDefaultPromotedTopics(defaults);
+        if (!promotedEditedRef.current) {
+          setPromotedTopics(defaults);
+        }
+      })
+      .catch(() => {
+        // 测试或离线环境静默回退为空列表
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const handleGenerateDraftsFromCandidates = async () => {
-    const picked = obsCandidates.filter(
-      (c) => selectedCandidateKeys.includes(c.key) && !c.is_dynamic && c.topic
-    );
-    if (picked.length === 0) {
-      toast.error('请先勾选至少一条精确 Topic 候选（动态模板不直接进入精确绑定）');
-      return;
-    }
-    setCreatingDrafts(true);
-    try {
-      const res = await eventApi.createDraftBindingsFromCandidates(
-        picked.map((c) => ({
-          topic: c.topic,
-          side: c.side,
-          arch_process_id: c.arch_process_id,
-          catalog_id: c.catalog_id ?? null,
-        }))
-      );
-      const createdCnt = res.created?.length ?? 0;
-      const skippedCnt = res.skipped?.length ?? 0;
-      toast.success(`已生成 ${createdCnt} 条待审核绑定草稿 (DRAFT)${skippedCnt > 0 ? `，跳过 ${skippedCnt} 条` : ''}`);
-      setSelectedCandidateKeys([]);
-      await loadCandidates();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '生成绑定草稿失败');
-    } finally {
-      setCreatingDrafts(false);
-    }
-  };
+  const handlePromotedTopicsChange = useCallback((next: string[]) => {
+    promotedEditedRef.current = true;
+    setPromotedTopics(next);
+  }, []);
+
+  const handleToggleBlindObservation = useCallback((checked: boolean) => {
+    setBlindObservation(checked);
+  }, []);
 
   const effectiveSelectedNoiseRules = useMemo(() => {
     const disabledSet = new Set(disabledDefaultRules.map((r) => r.toLowerCase()));
@@ -390,6 +374,65 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
     const idSet = new Set(targetProcessIds.map(normalizeId));
     return currentAgentProcesses.filter((p) => idSet.has(normalizeId(p.id)));
   }, [currentAgentProcesses, targetProcessIds]);
+
+  const selectedArchProcessIds = useMemo(() => {
+    const ids = new Set<number>();
+    selectedProcesses.forEach((p) => {
+      const archId = Number(p.arch_process_id);
+      if (Number.isFinite(archId) && archId > 0) {
+        ids.add(archId);
+      }
+    });
+    return Array.from(ids).sort((a, b) => a - b);
+  }, [selectedProcesses]);
+
+  const selectedArchProcessKey = selectedArchProcessIds.join(',');
+
+  const includedContractTopics = useMemo(() => {
+    if (!preview?.targets?.length) return [];
+    const includedSet = new Set(included);
+    const topics = new Set<string>();
+    preview.targets.forEach((t) => {
+      if (includedSet.has(t.target_key)) {
+        t.topics.forEach((topic) => topics.add(topic));
+      }
+    });
+    return Array.from(topics);
+  }, [preview, included]);
+
+  const loadCandidates = useCallback(
+    async (onlySelected: boolean, archIdsKey: string) => {
+      setCandidatesLoading(true);
+      try {
+        const archIds =
+          onlySelected && archIdsKey
+            ? archIdsKey.split(',').map(Number).filter((n) => n > 0)
+            : undefined;
+        const candRes = await eventApi.listPubsubObservationCandidates({
+          arch_process_ids: archIds && archIds.length > 0 ? archIds : undefined,
+        });
+        setObsCandidates(candRes.items || []);
+      } catch {
+        // 候选视图加载失败不阻塞开录
+      } finally {
+        setCandidatesLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!candidatesOpen) return;
+    void loadCandidates(onlySelectedProcessCandidates, selectedArchProcessKey);
+  }, [candidatesOpen, onlySelectedProcessCandidates, selectedArchProcessKey, loadCandidates]);
+
+  // 开启盲录后若尚未加载过候选，后台预取一次供高频 Topic 警示校验使用
+  const prefetchedForHighFreqRef = useRef(false);
+  useEffect(() => {
+    if (!blindObservation || candidatesOpen || prefetchedForHighFreqRef.current) return;
+    prefetchedForHighFreqRef.current = true;
+    void loadCandidates(onlySelectedProcessCandidates, selectedArchProcessKey);
+  }, [blindObservation, candidatesOpen, onlySelectedProcessCandidates, selectedArchProcessKey, loadCandidates]);
 
   // 是否所有选中的进程探针均处于 READY 状态 (零重启录制)
   const isAllSelectedReady = useMemo(() => {
@@ -675,10 +718,6 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
 
     setSubmitting(true);
     try {
-      const promotedTopics = promotedTopicsText
-        .split(/[\n\r,]+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
       const sess = await recordingApi.startRecordingSession({
         name: name.trim(),
         scope,
@@ -690,6 +729,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
         noise_exclude_rules: noiseFilterEnabled ? effectiveSelectedNoiseRules : [],
         blind_observation: blindObservation,
         observation_promoted_topics: blindObservation ? promotedTopics : [],
+        observation_promoted_topics_override: blindObservation,
         description: description.trim(),
       });
       toast.success(`协同录制批次 [${sess.session_no}] 启动成功`);
@@ -713,7 +753,7 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
     noiseFilterEnabled,
     effectiveSelectedNoiseRules,
     blindObservation,
-    promotedTopicsText,
+    promotedTopics,
     description,
     toast,
     onSuccess,
@@ -1170,208 +1210,112 @@ const RecordingStartInner: React.FC<RecordingStartInnerProps> = ({
         </div>
 
         {previewKey && (
-          <div className="code-p-sm code-mt-sm" data-testid="recording-event-topics-preview">
-            <strong>契约事件采集</strong>
-            {previewFailed ? <p role="alert">预览失败，本次只录制 RPC。请重新选择进程再试。</p>
-              : !preview && <p>正在核对发布者、端点与租户…</p>}
-            {preview?.targets.map((t) => t.topics.map((topic) =>
-              t.binding_ids[topic].map((id) => (
-                <div key={t.target_key}>
-                  <label>
-                    <input type="checkbox" checked={included.includes(t.target_key)}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setIncluded((prev) => checked ? [...prev, t.target_key] : prev.filter((key) => key !== t.target_key));
-                      }} />
-                    {topic} · {t.process_name} · {t.source === 'auto_publisher_heal' ? '只补挂事件' : '已选发布者'}
-                    {' '}· 实例 #{t.process_id} · {t.csg_endpoint} · UID {t.expected_uid} · 候选 PID {t.pids.join(', ')} · 绑定 #{id}
-                    {t.publisher_arg && ' · 按控制器参数核验'}
-                  </label>
-                </div>
-              ))
-            ))}
-            {preview?.diagnostics.map((d, i) => <p key={i} role="status">{d.message}</p>)}
-            {preview && included.length < preview.targets.length ? <p role="alert">已排除部分或全部事件，有状态入口可能无法重放。</p> : null}
-            {preview && <small>开始录制时会重新核验实际 PID 和 UID。取消勾选不影响 RPC 录制。</small>}
-
-            {/* ADR-46 边界盲录观测开关与候选发现抽屉区 */}
+          <div className="code-recording-layer-stack">
+            {/* 契约层卡片 */}
             <div
-              style={{
-                marginTop: '10px',
-                paddingTop: '10px',
-                borderTop: '1px solid var(--color-border-primary)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
-              }}
-              data-testid="recording-blind-observation-section"
+              className="code-recording-layer-card code-recording-layer-card--contract"
+              data-testid="recording-event-topics-preview"
             >
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
-                <input
-                  type="checkbox"
-                  checked={blindObservation}
-                  data-testid="toggle-blind-observation"
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setBlindObservation(checked);
-                    if (checked && !candidatesOpen) {
-                      setCandidatesOpen(true);
-                      void loadCandidates();
-                    }
-                  }}
-                />
-                <span>
-                  <strong>开启 Pub/Sub 边界盲录观测 (PUB + DELIVER)</strong>
-                </span>
-              </label>
-              <div className="code-text-xs code-color-muted">
-                仅对已勾选的被录制进程挂载 P-1/P-2 盲录观测，落入独立观测表（自动降采样高频心跳，7 天过期，严禁直接用于重放注入）；自动补挂发布者绝不越权采集其他 topic。
-                {preview && preview.blind_observation_supported === false && (
-                  <span style={{ color: 'var(--color-warning)', marginLeft: '6px' }}>
-                    （当前 Agent 尚未协商 blind_observation 能力，开启后将自动降级为仅契约模式）
-                  </span>
-                )}
-              </div>
-
-              {blindObservation && (
-                <div className="code-form-item" style={{ marginBottom: 0 }}>
-                  <label className="code-form-label" style={{ fontSize: '12px' }}>
-                    本次全量采集 Topic（豁免自适应降采样，逗号或换行分隔，不扩大授权与注入资格）:
-                  </label>
-                  <input
-                    type="text"
-                    className="code-input code-input--sm"
-                    data-testid="input-observation-promoted-topics"
-                    placeholder="例如：SWP_EH_EVENT, AllProcessInfo"
-                    value={promotedTopicsText}
-                    onChange={(e) => setPromotedTopicsText(e.target.value)}
-                  />
+              <div
+                className="code-recording-layer-card__header"
+                data-testid="recording-contract-events-section"
+              >
+                <div className="code-recording-layer-card__title-group">
+                  <strong>契约事件采集</strong>
+                  <span className="code-badge code-badge--primary">契约层 · 满足门禁后可重放</span>
                 </div>
-              )}
-
-              <div>
-                <button
-                  type="button"
-                  className="code-btn code-btn--secondary code-btn--xs"
-                  data-testid="btn-toggle-obs-candidates"
-                  onClick={() => {
-                    const next = !candidatesOpen;
-                    setCandidatesOpen(next);
-                    if (next) void loadCandidates();
-                  }}
-                >
-                  {candidatesOpen ? '收起观测候选榜' : '查看观测聚合候选榜 ∪ 静态目录'}
-                </button>
               </div>
 
-              {candidatesOpen && (
-                <div
-                  data-testid="recording-obs-candidates-panel"
-                  style={{
-                    border: '1px solid var(--color-border-primary)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '8px',
-                    background: 'var(--color-bg-surface)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <span className="code-text-xs code-color-muted">
-                      最大载荷长度与截断比例均<strong>基于留样统计</strong>；仅统计当前用户可见会话。
-                    </span>
-                    <button
-                      type="button"
-                      className="code-btn code-btn--primary code-btn--xs"
-                      disabled={creatingDrafts || selectedCandidateKeys.length === 0}
-                      data-testid="btn-create-drafts-from-candidates"
-                      onClick={() => void handleGenerateDraftsFromCandidates()}
-                    >
-                      {creatingDrafts ? '生成中...' : `勾选生成 DRAFT 草稿 (${selectedCandidateKeys.length})`}
-                    </button>
-                  </div>
-
-                  {candidatesLoading ? (
-                    <div className="code-text-xs code-color-muted">正在加载观测候选...</div>
-                  ) : obsCandidates.length === 0 ? (
-                    <div className="code-text-xs code-color-muted">暂无历史观测候选或静态事件目录。</div>
-                  ) : (
-                    <div style={{ maxHeight: '200px', overflow: 'auto' }}>
-                      <table className="code-table code-table--compact">
-                        <thead>
-                          <tr>
-                            <th style={{ width: '28px' }} />
-                            <th>Topic / 模板</th>
-                            <th>方向 / 分类</th>
-                            <th>留样数 / 最大长度 (基于留样统计)</th>
-                            <th>绑定态</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {obsCandidates.map((cand) => {
-                            const checked = selectedCandidateKeys.includes(cand.key);
-                            return (
-                              <tr key={cand.key}>
-                                <td>
-                                  <input
-                                    type="checkbox"
-                                    disabled={cand.is_dynamic}
-                                    checked={checked}
-                                    onChange={(e) => {
-                                      const on = e.target.checked;
-                                      setSelectedCandidateKeys((prev) =>
-                                        on ? [...prev, cand.key] : prev.filter((k) => k !== cand.key)
-                                      );
-                                    }}
-                                  />
-                                </td>
-                                <td className="code-font-mono">
-                                  {cand.is_dynamic ? (
-                                    <span>
-                                      <span className="code-badge code-badge--info">动态</span>{' '}
-                                      {cand.topic_pattern}
-                                    </span>
-                                  ) : (
-                                    cand.topic
-                                  )}
-                                </td>
-                                <td>
-                                  {cand.side && <span className="code-badge code-badge--neutral">{cand.side}</span>}{' '}
-                                  <span
-                                    className={`code-badge ${
-                                      cand.rate_category === 'BOUND_CONTRACT'
-                                        ? 'code-badge--success'
-                                        : cand.rate_category === 'HIGH_FREQ_NOISE'
-                                        ? 'code-badge--warning'
-                                        : 'code-badge--info'
-                                    }`}
-                                  >
-                                    {cand.rate_category === 'BOUND_CONTRACT'
-                                      ? '已绑定契约'
-                                      : cand.rate_category === 'HIGH_FREQ_NOISE'
-                                      ? '高频疑似心跳'
-                                      : '正常业务'}
-                                  </span>
-                                </td>
-                                <td className="code-font-mono code-text-xs">
-                                  {cand.sample_count > 0
-                                    ? `${cand.sample_count} 次 · 最大 ${cand.max_orig_len}B${cand.truncated_count > 0 ? ` · 截断 ${Math.round(cand.truncated_ratio * 100)}%` : ''} (基于留样统计)`
-                                    : '静态目录'}
-                                </td>
-                                <td>
-                                  <span className="code-badge code-badge--secondary">{cand.binding_status}</span>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
+              {previewFailed ? (
+                <div className="code-agent-alert code-agent-alert--warning" role="alert">
+                  <AlertCircle size={14} className="code-obs-alert-icon" />
+                  <span>预览失败，本次只录制 RPC。请重新选择进程再试。</span>
+                </div>
+              ) : !preview ? (
+                <div className="code-recording-layer-card__empty">
+                  正在核对发布者、端点与租户…
+                </div>
+              ) : preview.targets.length === 0 ? (
+                <div className="code-recording-layer-card__empty" data-testid="contract-events-empty">
+                  当前所选进程暂无已启用的契约事件绑定，本次仅录制 RPC；如需发现未知 Topic，可在下方开启边界盲录观测。
+                </div>
+              ) : (
+                <div className="code-recording-layer-card__list">
+                  {preview.targets.map((t) =>
+                    t.topics.map((topic) =>
+                      t.binding_ids[topic].map((id) => (
+                        <label
+                          key={`${t.target_key}:${topic}:${id}`}
+                          className="code-recording-layer-card__item"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={included.includes(t.target_key)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setIncluded((prev) =>
+                                checked
+                                  ? prev.includes(t.target_key)
+                                    ? prev
+                                    : [...prev, t.target_key]
+                                  : prev.filter((key) => key !== t.target_key)
+                              );
+                            }}
+                          />
+                          <span>
+                            <strong>{topic}</strong>
+                            {` · ${t.process_name} · ${
+                              t.source === 'auto_publisher_heal' ? '只补挂事件' : '已选发布者'
+                            } · 实例 ID:${t.process_id} · ${t.csg_endpoint} · UID ${
+                              t.expected_uid
+                            } · 候选 PID ${t.pids.join(', ')} · 绑定 ID:${id}`}
+                            {t.publisher_arg ? ' · 按控制器参数核验' : ''}
+                          </span>
+                        </label>
+                      ))
+                    )
                   )}
                 </div>
               )}
+
+              {preview?.diagnostics.map((d, i) => (
+                <div key={i} className="code-recording-layer-card__hint" role="status">
+                  {d.message}
+                </div>
+              ))}
+              {preview && included.length < preview.targets.length ? (
+                <div className="code-agent-alert code-agent-alert--warning" role="alert">
+                  <AlertCircle size={14} className="code-obs-alert-icon" />
+                  <span>已排除部分或全部契约事件，有状态入口后续重放可能受影响。</span>
+                </div>
+              ) : null}
+              {preview && (
+                <div className="code-recording-layer-card__hint">
+                  取消勾选不影响 RPC 录制；开始录制时会重新核验实际 PID 和 UID。
+                </div>
+              )}
             </div>
+
+            {/* 观测层卡片（独立视觉层级，与契约层解耦） */}
+            <BlindObservationCard
+              selectedProcessCount={selectedProcesses.length}
+              selectedArchProcessIds={selectedArchProcessIds}
+              preview={preview}
+              previewFailed={previewFailed}
+              includedContractTopics={includedContractTopics}
+              blindObservation={blindObservation}
+              onToggleBlindObservation={handleToggleBlindObservation}
+              promotedTopics={promotedTopics}
+              productDefaultPromotedTopics={productDefaultPromotedTopics}
+              onPromotedTopicsChange={handlePromotedTopicsChange}
+              candidatesOpen={candidatesOpen}
+              candidatesLoading={candidatesLoading}
+              onlySelectedProcessCandidates={onlySelectedProcessCandidates}
+              onToggleOnlySelectedProcess={setOnlySelectedProcessCandidates}
+              onToggleCandidatesOpen={() => setCandidatesOpen((prev) => !prev)}
+              candidates={obsCandidates}
+              onCloseDrawer={onClose}
+            />
           </div>
         )}
       </section>

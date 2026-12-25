@@ -108,11 +108,11 @@ export const PubsubObservationPane: React.FC<PubsubObservationPaneProps> = ({ se
       setPromotedTopics(res.topics || next);
       toast.success(
         exists
-          ? `已取消 ${topic} 的「下次全量」豁免`
-          : `已将 ${topic} 加入「下次全量」清单（仅下次录制生效，不扩大授权或注入资格）`
+          ? `已取消 ${topic} 的「下次不降采样」设置`
+          : `已将 ${topic} 加入「下次不降采样」清单（仅下次录制生效，不扩大授权或注入资格）`
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '更新「下次全量」配置失败');
+      toast.error(err instanceof Error ? err.message : '更新「下次不降采样」配置失败');
     }
   };
 
@@ -126,7 +126,9 @@ export const PubsubObservationPane: React.FC<PubsubObservationPaneProps> = ({ se
         },
       ]);
       if (res.created && res.created.length > 0) {
-        toast.success(`已为 ${item.topic} 生成待审核草稿 (DRAFT · ID:${res.created[0].id})`);
+        toast.success(
+          `已为 ${item.topic} 生成待审核草稿 (DRAFT · ID:${res.created[0].id})。DRAFT 默认未启用且不可注入，需审核启用并重新录制后进入契约事件层。`
+        );
       } else if (res.skipped && res.skipped.length > 0) {
         toast.info(`${item.topic}：${res.skipped[0].reason}`);
       }
@@ -366,7 +368,7 @@ export const PubsubObservationPane: React.FC<PubsubObservationPaneProps> = ({ se
                           data-testid={`btn-obs-promote-${item.topic}`}
                           onClick={() => void handleTogglePromoted(item.topic)}
                         >
-                          {isPromoted ? '已设下次全量' : '下次全量'}
+                          {isPromoted ? '已设不降采样' : '下次不降采样'}
                         </button>
                         <button
                           type="button"

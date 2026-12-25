@@ -549,3 +549,85 @@
   max-height: 280px;
   overflow: auto;
 }
+
+/* 观测候选 Tab */
+.ec-cand-feedback-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-primary-border);
+  background: var(--color-primary-subtle);
+  color: var(--color-text-primary);
+  font-size: 12.5px;
+}
+
+.ec-cand-feedback-banner__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ec-cand-skipped-list {
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border-subtle);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.ec-cand-skipped-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.ec-cand-skipped-list ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.ec-cand-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ec-cand-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 220px;
+}
+
+.ec-cand-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.ec-cand-search-input {
+  width: 100%;
+  padding-left: 28px;
+}
+
+.ec-cand-check-col {
+  width: 32px;
+}
+
+.ec-cand-topic-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ec-cand-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

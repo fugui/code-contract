@@ -87,6 +87,7 @@ export async function startRecordingSession(data: {
   noise_exclude_rules?: string[];
   blind_observation?: boolean;
   observation_promoted_topics?: string[];
+  observation_promoted_topics_override?: boolean;
   description?: string;
 }) {
   const payload = {

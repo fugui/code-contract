@@ -516,7 +516,32 @@ func MergeObservationSuppressionStats(
 	return out, totals
 }
 
-// LoadProductPromotedTopics 读取产品级「下次全量」观测主题列表（存于 contract_settings）
+// NormalizeAndValidatePromotedTopics 规范化并校验「不降采样」观测主题列表：
+// 自动 trim、跳过空串、保留原始大小写、去重，并拦截通配符（*、?）、超长与 NUL 字符。
+func NormalizeAndValidatePromotedTopics(topics []string) ([]string, error) {
+	clean := make([]string, 0, len(topics))
+	seen := make(map[string]bool, len(topics))
+	for _, raw := range topics {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if strings.ContainsAny(t, "*?") {
+			return nil, fmt.Errorf("topic %q 不支持通配符（*、?），请填写精确 Topic 名称", t)
+		}
+		if len(t) > models.MaxPubsubTopicLen || strings.ContainsRune(t, 0) {
+			return nil, fmt.Errorf("topic %q 长度超过 %d 字节或包含非法 NUL 字符", t, models.MaxPubsubTopicLen)
+		}
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		clean = append(clean, t)
+	}
+	return clean, nil
+}
+
+// LoadProductPromotedTopics 读取产品级「下次不降采样」观测主题列表（存于 contract_settings）
 func LoadProductPromotedTopics(ctx context.Context, db *gorm.DB, productID uint) []string {
 	if db == nil {
 		return nil
@@ -533,26 +558,14 @@ func LoadProductPromotedTopics(ctx context.Context, db *gorm.DB, productID uint)
 	return topics
 }
 
-// SaveProductPromotedTopics 保存产品级「下次全量」观测主题列表（仅下次录制生效，ADR-46 D2.1）
+// SaveProductPromotedTopics 保存产品级「下次不降采样」观测主题列表（仅下次录制生效，ADR-46 D2.1）
 func SaveProductPromotedTopics(ctx context.Context, db *gorm.DB, productID uint, topics []string) ([]string, error) {
 	if db == nil {
 		return nil, errors.New("数据库未就绪")
 	}
-	clean := make([]string, 0, len(topics))
-	seen := make(map[string]bool, len(topics))
-	for _, raw := range topics {
-		t := strings.TrimSpace(raw)
-		if t == "" {
-			continue
-		}
-		if len(t) > models.MaxPubsubTopicLen || strings.ContainsRune(t, 0) {
-			return nil, fmt.Errorf("topic %q 长度超过 %d 字节或包含非法 NUL 字符", t, models.MaxPubsubTopicLen)
-		}
-		if seen[t] {
-			continue
-		}
-		seen[t] = true
-		clean = append(clean, t)
+	clean, err := NormalizeAndValidatePromotedTopics(topics)
+	if err != nil {
+		return nil, err
 	}
 	encoded, err := json.Marshal(clean)
 	if err != nil {

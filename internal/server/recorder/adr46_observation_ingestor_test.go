@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -506,5 +507,143 @@ func TestMarkProcessDiagnosticsRemoved(t *testing.T) {
 	bad := datatypes.JSON([]byte("{invalid"))
 	if gotBad := markProcessDiagnosticsRemoved(bad, 10); string(gotBad) != string(bad) {
 		t.Fatalf("expected invalid JSON preserved, got %q", string(gotBad))
+	}
+}
+
+func TestNormalizeAndValidatePromotedTopics(t *testing.T) {
+	// 正常：trim、保留原始大小写、去重、跳过空串
+	got, err := NormalizeAndValidatePromotedTopics([]string{
+		"  AllProcessInfo ",
+		"",
+		"   ",
+		"SWP_EH_EVENT",
+		"AllProcessInfo",
+		"swp_eh_event",
+	})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	want := []string{"AllProcessInfo", "SWP_EH_EVENT", "swp_eh_event"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d]=%q, want %q", i, got[i], want[i])
+		}
+	}
+
+	// 通配符拒绝
+	for _, bad := range []string{"*", "SWP_*", "AllProcess?", "a*b?"} {
+		if _, err := NormalizeAndValidatePromotedTopics([]string{bad}); err == nil {
+			t.Fatalf("expected wildcard error for %q", bad)
+		}
+	}
+
+	// 超长 (>63B) 与 NUL 拒绝
+	tooLong := make([]byte, models.MaxPubsubTopicLen+1)
+	for i := range tooLong {
+		tooLong[i] = 'A'
+	}
+	if _, err := NormalizeAndValidatePromotedTopics([]string{string(tooLong)}); err == nil {
+		t.Fatal("expected length error for 64B topic")
+	}
+	if _, err := NormalizeAndValidatePromotedTopics([]string{"ABC\x00DEF"}); err == nil {
+		t.Fatal("expected NUL error for topic")
+	}
+
+	// mergeUniqueTopics 也过滤脏通配符
+	merged := mergeUniqueTopics([]string{"Good", "Bad*", "Q?"}, []string{"Good", "Ok"})
+	if len(merged) != 2 || merged[0] != "Good" || merged[1] != "Ok" {
+		t.Fatalf("unexpected merged topics: %v", merged)
+	}
+}
+
+func TestStartSession_ObservationPromotedTopicsOverrideAndWildcard(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+	tree, err := models.SeedTestProductTree(db, "ADR46_PROMOTED_TEST", nil)
+	if err != nil {
+		t.Fatalf("seed product: %v", err)
+	}
+	if _, err := SaveProductPromotedTopics(context.Background(), db, tree.Product.ID, []string{"AllProcessInfo", "SWP_EH_EVENT"}); err != nil {
+		t.Fatalf("save product defaults: %v", err)
+	}
+
+	var syncedReq agentproto.SyncMonitorReq
+	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/agent/v1/monitors/sync":
+			_ = json.NewDecoder(r.Body).Decode(&syncedReq)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"diagnostics":[]}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer mockAgent.Close()
+
+	agt := models.Agent{
+		ProductID:              tree.Product.ID,
+		Name:                   "test-agent-promoted",
+		Endpoint:               mockAgent.URL,
+		Scope:                  models.ScopeShared,
+		Status:                 models.AgentStatusOnline,
+		EventChannelCapability: datatypes.JSON(`{"blind_observation":true}`),
+	}
+	if err := db.Create(&agt).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	proc := models.Process{
+		AgentID:             agt.ID,
+		Name:                "wal",
+		Code:                "wal",
+		EffectiveListenPort: 18080,
+		ResolvedPID:         1234,
+		ProbeStatus:         models.ProbeStatusReady,
+	}
+	if err := db.Create(&proc).Error; err != nil {
+		t.Fatalf("create proc: %v", err)
+	}
+
+	orch := NewOrchestrator(db, nil)
+	defer func() {
+		_ = db.Model(&models.Agent{}).Where("id = ?", agt.ID).Update("lease_type", "").Error
+	}()
+
+	// 1. 传入通配符必须返回 ErrInvalidObservationPromotedTopic
+	_, err = orch.StartSession(context.Background(), StartSessionReq{
+		ProductID:                 tree.Product.ID,
+		Name:                      "bad-wildcard-sess",
+		Scope:                     models.ScopeShared,
+		TargetProcessIDs:          []uint64{proc.ID},
+		BlindObservation:          true,
+		ObservationPromotedTopics: []string{"SWP_*"},
+	}, 1, true)
+	if err == nil || !errors.Is(err, ErrInvalidObservationPromotedTopic) {
+		t.Fatalf("expected ErrInvalidObservationPromotedTopic, got %v", err)
+	}
+
+	// 2. Override=true 允许显式移除产品默认项甚至清空
+	sess, err := orch.StartSession(context.Background(), StartSessionReq{
+		ProductID:                         tree.Product.ID,
+		Name:                              "override-empty-sess",
+		Scope:                             models.ScopeShared,
+		TargetProcessIDs:                  []uint64{proc.ID},
+		BlindObservation:                  true,
+		ObservationPromotedTopics:         []string{},
+		ObservationPromotedTopicsOverride: true,
+	}, 1, true)
+	if err != nil {
+		t.Fatalf("StartSession with override empty failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = orch.StopSession(context.Background(), sess.ID, 1, true, "TEST_CLEANUP", tree.Product.ID)
+	})
+	if string(sess.ObservationPromotedTopics) != "[]" {
+		t.Fatalf("expected session promoted topics [], got %s", string(sess.ObservationPromotedTopics))
+	}
+	if len(syncedReq.ObservationPromotedTopics) != 0 {
+		t.Fatalf("expected synced promoted topics empty, got %v", syncedReq.ObservationPromotedTopics)
 	}
 }

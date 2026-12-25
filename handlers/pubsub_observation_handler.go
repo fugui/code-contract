@@ -332,7 +332,7 @@ func GetPubsubObservationDetail(c *gin.Context) {
 	c.JSON(http.StatusOK, dto)
 }
 
-// GetObservationPromotedTopics 查询当前产品的「下次全量」观测主题列表 (GET /api/pubsub-observations/promoted-topics)
+// GetObservationPromotedTopics 查询当前产品的「下次不降采样」观测主题列表 (GET /api/pubsub-observations/promoted-topics)
 func GetObservationPromotedTopics(c *gin.Context) {
 	if models.DB == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未就绪"})
@@ -349,7 +349,7 @@ func GetObservationPromotedTopics(c *gin.Context) {
 	})
 }
 
-// UpdateObservationPromotedTopics 更新当前产品的「下次全量」观测主题列表 (PUT /api/pubsub-observations/promoted-topics)
+// UpdateObservationPromotedTopics 更新当前产品的「下次不降采样」观测主题列表 (PUT /api/pubsub-observations/promoted-topics)
 // ADR-46 D1/D2：仅取消指定观测项的速率降采样且仅下次录制生效，不得扩大进程授权范围或赋予注入资格。
 func UpdateObservationPromotedTopics(c *gin.Context) {
 	if models.DB == nil {
@@ -374,7 +374,7 @@ func UpdateObservationPromotedTopics(c *gin.Context) {
 		c,
 		"update_observation_promoted_topics",
 		commonModels.AuditLevelP2,
-		fmt.Sprintf("更新产品 ID:%d 观测「下次全量」主题配置 (%d 项)", productID, len(saved)),
+		fmt.Sprintf("更新产品 ID:%d 观测「下次不降采样」主题配置 (%d 项)", productID, len(saved)),
 		"pubsub_promoted_topics",
 		uint64(productID),
 		fmt.Sprintf("product_%d", productID),

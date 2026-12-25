@@ -212,11 +212,18 @@ func TestADR46_O1_ObservationPermissionsCrossProductAndPublish(t *testing.T) {
 		t.Fatalf("expected 422 for ReferenceType=OBSERVATION, got %T %v", err, err)
 	}
 
-	// 6. 「下次全量」观测主题配置读写与 63B 长度校验
+	// 6. 「下次不降采样」观测主题配置读写、63B 长度与通配符校验
 	wBad := doReq(http.MethodPut, "/api/pubsub-observations/promoted-topics", ownerJWT, treeA.Product.ID,
 		[]byte(`{"topics":["`+strings.Repeat("A", 64)+`"]}`))
 	if wBad.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("promoted topic >63B got %d, want 422", wBad.Code)
+	}
+	for _, wildcard := range []string{"SWP_*", "AllProcess?", "*"} {
+		wWild := doReq(http.MethodPut, "/api/pubsub-observations/promoted-topics", ownerJWT, treeA.Product.ID,
+			[]byte(fmt.Sprintf(`{"topics":[%q]}`, wildcard)))
+		if wWild.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("promoted wildcard topic %q got %d, want 422 (body=%s)", wildcard, wWild.Code, wWild.Body.String())
+		}
 	}
 	wPut := doReq(http.MethodPut, "/api/pubsub-observations/promoted-topics", ownerJWT, treeA.Product.ID,
 		[]byte(`{"topics":["AllProcessInfo","SWP_EH_EVENT","AllProcessInfo"]}`))

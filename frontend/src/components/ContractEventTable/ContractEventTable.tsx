@@ -229,7 +229,7 @@ export const ContractEventTable: React.FC<ContractEventTableProps> = ({
                       <td className="code-text-xs code-font-mono">
                         {ev.process_name || '-'}
                         {ev.pid ? ` (PID ${ev.pid})` : ''}
-                        {ev.process_id && <div>实例 #{ev.process_id} · UID {ev.uid}</div>}
+                        {ev.process_id && <div>实例 ID:{ev.process_id} · UID {ev.uid}</div>}
                         {ev.binding_ids?.length ? <div>绑定 {ev.binding_ids.join(', ')}</div> : null}
                       </td>
                       <td className="code-text-xs code-font-mono" style={{ maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

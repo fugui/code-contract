@@ -73,10 +73,14 @@ describe('ADR-46 M46-A/B Frontend UI & API Contract Suite', () => {
         />
       </StaticRouter>
     );
+    expect(html).toContain('recording-contract-events-section');
     expect(html).toContain('recording-blind-observation-section');
-    expect(html).toContain('开启 Pub/Sub 边界盲录观测');
+    expect(html).toContain('边界盲录观测');
+    expect(html).toContain('发布边界 PUB');
+    expect(html).toContain('投递边界 DELIVER');
     expect(html).toContain('btn-toggle-obs-candidates');
     expect(html).not.toContain('checked="" data-testid="toggle-blind-observation"');
+    expect(html).not.toContain('btn-create-drafts-from-candidates');
   });
 
   it('renders observed_event_count badge alongside captured_event_count in RecordingSessionTable', () => {
@@ -125,8 +129,10 @@ describe('ADR-46 M46-A/B Frontend UI & API Contract Suite', () => {
     );
     expect(html).toContain('tab-event-bindings');
     expect(html).toContain('tab-event-catalog');
+    expect(html).toContain('tab-event-candidates');
     expect(html).toContain('事件目录');
     expect(html).toContain('绑定规则');
+    expect(html).toContain('观测候选');
     expect(html).not.toContain('ADR-46');
     expect(html).not.toContain('contract_event_catalogs');
     expect(html).not.toContain('四态解耦');

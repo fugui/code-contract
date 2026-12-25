@@ -174,6 +174,10 @@ func StartRecordingSession(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
+		if errors.Is(err, recorder.ErrInvalidObservationPromotedTopic) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+			return
+		}
 		var leaseErr *hub.LeaseConflictError
 		if errors.As(err, &leaseErr) || strings.Contains(err.Error(), "already leased") || strings.Contains(err.Error(), "409") {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
