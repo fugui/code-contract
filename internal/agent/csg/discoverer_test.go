@@ -219,10 +219,10 @@ func TestDiscoverAndFuse_709Servers724Clients_RemoteLDCFiltered(t *testing.T) {
 	if report.DiscoveryMode != "CROSTCP_RPCMON" {
 		t.Fatalf("DiscoveryMode = %q, want CROSTCP_RPCMON", report.DiscoveryMode)
 	}
-	if len(report.Services) != 700 {
-		t.Fatalf("expected 700 local services (9 remote LDC filtered), got %d", len(report.Services))
+	if len(report.Services) != 709 {
+		t.Fatalf("expected 709 services (700 local + 9 remote LDC), got %d", len(report.Services))
 	}
-	// Remote LDC filtered count: 9 servers + 3 clients = 12
+	// Remote LDC count: 9 servers + 3 clients = 12
 	if report.FilteredRemoteCount != 12 {
 		t.Fatalf("FilteredRemoteCount = %d, want 12", report.FilteredRemoteCount)
 	}
@@ -232,10 +232,45 @@ func TestDiscoverAndFuse_709Servers724Clients_RemoteLDCFiltered(t *testing.T) {
 	if len(report.Subscriptions) != 719 {
 		t.Fatalf("expected 719 local subscriptions, got %d", len(report.Subscriptions))
 	}
+	for _, sub := range report.Subscriptions {
+		if !sub.IsLocal {
+			t.Fatalf("non-local subscription leaked into report.Subscriptions: %+v", sub)
+		}
+	}
+	if len(report.RawClients) != 722 {
+		t.Fatalf("expected 722 raw clients (719 local + 3 remote LDC), got %d", len(report.RawClients))
+	}
+	var localClientCnt, remoteClientCnt int
+	for _, rc := range report.RawClients {
+		if rc.IsLocal && !rc.IsRemoteLDC {
+			localClientCnt++
+		} else if !rc.IsLocal && rc.IsRemoteLDC {
+			remoteClientCnt++
+		} else {
+			t.Fatalf("unexpected raw client flags: %+v", rc)
+		}
+	}
+	if localClientCnt != 719 || remoteClientCnt != 3 {
+		t.Fatalf("raw clients local=%d remote=%d, want 719/3", localClientCnt, remoteClientCnt)
+	}
 
-	// Verify dlink Sub->Unsub enrichment happened for BizSvc000-BizSvc000 and left zero residual mock session!
+	// Verify dlink Sub->Unsub enrichment happened only for local services and left remote LDC untouched!
 	var found0, foundMesh bool
+	var localSvcCnt, remoteSvcCnt int
 	for _, s := range report.Services {
+		if s.IsLocal && !s.IsRemoteLDC {
+			localSvcCnt++
+		} else if !s.IsLocal && s.IsRemoteLDC {
+			remoteSvcCnt++
+			if s.HostIP != "10.200.99.88" {
+				t.Fatalf("unexpected remote LDC HostIP: %+v", s)
+			}
+			if s.ResolvedBySub {
+				t.Fatalf("remote LDC service must not be enriched via dlink Sub: %+v", s)
+			}
+		} else {
+			t.Fatalf("unexpected service flags: %+v", s)
+		}
 		if s.ServiceName == "BizSvc000-BizSvc000" {
 			found0 = true
 			if !s.ResolvedBySub || s.OsNodeID != 12 || s.Version != 99 {
@@ -248,18 +283,29 @@ func TestDiscoverAndFuse_709Servers724Clients_RemoteLDCFiltered(t *testing.T) {
 				t.Fatalf("expected BizSvc699 MESH service enriched, got %+v", s)
 			}
 		}
-		if strings.Contains(s.HostIP, "10.200.99.88") {
-			t.Fatalf("remote LDC service leaked into report.Services: %+v", s)
-		}
+	}
+	if localSvcCnt != 700 || remoteSvcCnt != 9 {
+		t.Fatalf("services local=%d remote=%d, want 700/9", localSvcCnt, remoteSvcCnt)
 	}
 	if !found0 || !foundMesh {
 		t.Fatalf("missing expected services found0=%v foundMesh=%v", found0, foundMesh)
 	}
 
-	// Verify fused L1+L2 process list backfilled pure client (listen_port==0) and dophi_mesh worker.
+	// Verify fused L1+L2 process list backfilled pure client (listen_port==0) and dophi_mesh worker,
+	// and never included remote LDC server/client PIDs.
 	procByPID := make(map[uint32]agentproto.DiscoveredProcess, len(fusedProcs))
 	for _, p := range fusedProcs {
 		procByPID[p.PID] = p
+	}
+	for pid := uint32(5700); pid <= 5708; pid++ {
+		if _, leaked := procByPID[pid]; leaked {
+			t.Fatalf("remote LDC server PID %d leaked into fusedProcs: %+v", pid, procByPID[pid])
+		}
+	}
+	for pid := uint32(9721); pid <= 9723; pid++ {
+		if _, leaked := procByPID[pid]; leaked {
+			t.Fatalf("remote LDC client PID %d leaked into fusedProcs: %+v", pid, procByPID[pid])
+		}
 	}
 	if pMesh, ok := procByPID[5699]; !ok || len(pMesh.ServiceNames) != 1 || pMesh.IsPureClient {
 		t.Fatalf("mesh_worker process (PID 5699) not properly backfilled: ok=%v proc=%+v", ok, pMesh)
@@ -360,11 +406,27 @@ func TestDiscoverAndFuse_BareIPRemoteLDCFilteredAndSubEnrichBackfillsAddr(t *tes
 	if err != nil {
 		t.Fatalf("DiscoverAndFuse failed: %v", err)
 	}
-	if len(report.Services) != 2 {
-		t.Fatalf("expected 2 local services (1 bare-IP remote LDC filtered), got %d: %+v", len(report.Services), report.Services)
+	if len(report.Services) != 3 {
+		t.Fatalf("expected 3 services (2 local + 1 bare-IP remote LDC), got %d: %+v", len(report.Services), report.Services)
 	}
 	if len(report.Subscriptions) != 1 {
 		t.Fatalf("expected 1 local subscription (1 remote LDC client filtered), got %d: %+v", len(report.Subscriptions), report.Subscriptions)
+	}
+	if len(report.RawClients) != 2 {
+		t.Fatalf("expected 2 raw clients (1 local + 1 remote LDC), got %d: %+v", len(report.RawClients), report.RawClients)
+	}
+	var rawLocal, rawRemote int
+	for _, rc := range report.RawClients {
+		if rc.IsLocal && !rc.IsRemoteLDC {
+			rawLocal++
+		} else if !rc.IsLocal && rc.IsRemoteLDC {
+			rawRemote++
+		} else {
+			t.Fatalf("unexpected raw client flags: %+v", rc)
+		}
+	}
+	if rawLocal != 1 || rawRemote != 1 {
+		t.Fatalf("expected raw clients local=1 remote=1, got %d/%d", rawLocal, rawRemote)
 	}
 	if report.FilteredRemoteCount != 2 {
 		t.Fatalf("expected FilteredRemoteCount=2, got %d", report.FilteredRemoteCount)
@@ -374,11 +436,14 @@ func TestDiscoverAndFuse_BareIPRemoteLDCFilteredAndSubEnrichBackfillsAddr(t *tes
 	for _, s := range report.Services {
 		byName[s.ServiceName] = s
 	}
-	if tcpSvc := byName["LocalTCP-LocalTCP"]; tcpSvc.Addr != "tcp://ipv4:127.0.0.1:28101" || tcpSvc.Transport != "TCP" || tcpSvc.Port != 28101 || !tcpSvc.ResolvedBySub {
+	if tcpSvc := byName["LocalTCP-LocalTCP"]; tcpSvc.Addr != "tcp://ipv4:127.0.0.1:28101" || tcpSvc.Transport != "TCP" || tcpSvc.Port != 28101 || !tcpSvc.ResolvedBySub || !tcpSvc.IsLocal || tcpSvc.IsRemoteLDC {
 		t.Fatalf("expected LocalTCP bare IP enriched to full tcp URI & port, got %+v", tcpSvc)
 	}
-	if meshSvc := byName["LocalMesh-LocalMesh"]; meshSvc.Addr != "dophi_mesh://ipv4:127.0.0.1:28102" || meshSvc.Transport != "MESH" || meshSvc.Port != 28102 || !meshSvc.ResolvedBySub {
+	if meshSvc := byName["LocalMesh-LocalMesh"]; meshSvc.Addr != "dophi_mesh://ipv4:127.0.0.1:28102" || meshSvc.Transport != "MESH" || meshSvc.Port != 28102 || !meshSvc.ResolvedBySub || !meshSvc.IsLocal || meshSvc.IsRemoteLDC {
 		t.Fatalf("expected LocalMesh bare IP enriched to full dophi_mesh URI & port, got %+v", meshSvc)
+	}
+	if remoteSvc := byName["RemoteLDC-RemoteLDC"]; remoteSvc.IsLocal || !remoteSvc.IsRemoteLDC || remoteSvc.HostIP != "10.1.126.150" || remoteSvc.ResolvedBySub {
+		t.Fatalf("expected RemoteLDC preserved without dlink Sub enrichment, got %+v", remoteSvc)
 	}
 
 	procByPID := make(map[uint32]agentproto.DiscoveredProcess, len(fusedProcs))
@@ -387,6 +452,9 @@ func TestDiscoverAndFuse_BareIPRemoteLDCFilteredAndSubEnrichBackfillsAddr(t *tes
 	}
 	if _, leaked := procByPID[900001]; leaked {
 		t.Fatalf("remote bare-IP server leaked into fusedProcs: %+v", procByPID[900001])
+	}
+	if _, leaked := procByPID[900002]; leaked {
+		t.Fatalf("remote client leaked into fusedProcs: %+v", procByPID[900002])
 	}
 	if pTCP := procByPID[6001]; pTCP.ListenPort != 28101 {
 		t.Fatalf("expected local_tcp_svr ListenPort=28101 backfilled from SubEnrich, got %+v", pTCP)

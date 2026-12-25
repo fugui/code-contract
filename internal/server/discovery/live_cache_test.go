@@ -651,3 +651,83 @@ func TestAggregateProcessCentric_FourTierProtoMatchAndConflictCandidates(t *test
 		t.Fatalf("31B DOPRA expected SUGGESTED, got %+v", dopra)
 	}
 }
+
+func TestAggregateProcessCentric_RemoteLDCFoldNoPIDCollisionAndNormalizedHost(t *testing.T) {
+	report := &agentproto.CSGTopologyReport{
+		DiscoveryMode: "CROSTCP_RPCMON",
+		Services: []agentproto.CSGServiceInfo{
+			{
+				ServiceName: "LocalSvc-LocalSvc",
+				Addr:        "tcp://ipv4:127.0.0.1:21001",
+				Transport:   "TCP",
+				HostIP:      "127.0.0.1",
+				Port:        21001,
+				ServerPID:   1001,
+				ServerProc:  "local_app",
+				IsLocal:     true,
+			},
+			{
+				ServiceName: "RemoteBizSvc-RemoteBizSvc",
+				Addr:        "tcp://ipv4:10.1.126.150:22001",
+				Transport:   "TCP",
+				HostIP:      "10.1.126.150",
+				Port:        22001,
+				ServerPID:   1001, // Intentionally collides with local PID 1001
+				ServerProc:  "remote_biz_svr",
+				IsLocal:     false,
+				IsRemoteLDC: true,
+			},
+		},
+		Subscriptions: []agentproto.CSGSubscription{
+			{
+				ClientPID:   1001,
+				ClientProc:  "local_app",
+				ClientAddr:  "127.0.0.1",
+				ServiceName: "RemoteBizSvc-RemoteBizSvc",
+				IsLocal:     true,
+			},
+		},
+		RawClients: []agentproto.CSGClientEntry{
+			{
+				PID:         1001,
+				ProcName:    "remote_biz_svr",
+				ClientAddr:  "ipv4:10.1.126.150",
+				ServiceName: "LocalSvc-LocalSvc",
+				IsLocal:     false,
+				IsRemoteLDC: true,
+			},
+		},
+	}
+
+	discovered := []agentproto.DiscoveredProcess{
+		{PID: 1001, ListenPort: 21001, ExeName: "local_app", ExePath: "/opt/local/app", Cmdline: "/opt/local/app --port=21001"},
+	}
+
+	resp, err := AggregateProcessCentric(nil, 1, report, discovered)
+	if err != nil {
+		t.Fatalf("AggregateProcessCentric failed: %v", err)
+	}
+	if len(resp.RemoteLDCProcesses) != 1 {
+		t.Fatalf("expected 1 folded remote LDC process, got %d: %+v", len(resp.RemoteLDCProcesses), resp.RemoteLDCProcesses)
+	}
+	rem := resp.RemoteLDCProcesses[0]
+	if !rem.IsRemoteLDC || rem.RemoteNode != "10.1.126.150" || rem.ObservedRole != "DUAL" {
+		t.Fatalf("unexpected remote LDC process: %+v", rem)
+	}
+	if rem.ExePath != "" {
+		t.Fatalf("remote LDC process leaked local ExePath on PID collision: %+v", rem)
+	}
+	if len(rem.Services) != 1 || rem.Services[0].ServiceName != "RemoteBizSvc-RemoteBizSvc" {
+		t.Fatalf("unexpected remote LDC services: %+v", rem.Services)
+	}
+	if len(rem.Subscriptions) != 1 || rem.Subscriptions[0].ServiceName != "LocalSvc-LocalSvc" {
+		t.Fatalf("unexpected remote LDC subscriptions: %+v", rem.Subscriptions)
+	}
+	if len(resp.Processes) != 1 {
+		t.Fatalf("expected 1 local process, got %d", len(resp.Processes))
+	}
+	loc := resp.Processes[0]
+	if len(loc.Subscriptions) != 1 || loc.Subscriptions[0].ProviderKind != "REMOTE_LDC" || loc.Subscriptions[0].RemoteNode != "10.1.126.150" || loc.Subscriptions[0].ProviderProcName != "remote_biz_svr" {
+		t.Fatalf("expected local subscription marked REMOTE_LDC with remote host & proc, got %+v", loc.Subscriptions)
+	}
+}

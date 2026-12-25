@@ -387,7 +387,6 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 		CapturedAt:           live.CapturedAt,
 		Errors:               live.Errors,
 	}
-	resp.Summary.LiveServiceCount = len(live.Services)
 	resp.Summary.LiveSubCount = len(live.Subscriptions)
 
 	populateSSOTServiceMeta := func(item *ReconciledCSGService, svc models.ModuleService, includeExpectedPort bool) {
@@ -418,6 +417,10 @@ func ReconcileLiveCSGWithSSOT(db *gorm.DB, agentID uint64, live *agentproto.CSGT
 
 	matchedSvcIDs := make(map[uint64]struct{})
 	for _, ls := range live.Services {
+		if ls.IsRemoteLDC || (!ls.IsLocal && ls.OsNodeID > 0) {
+			continue
+		}
+		resp.Summary.LiveServiceCount++
 		item := ReconciledCSGService{
 			ServiceName:   ls.ServiceName,
 			Addr:          ls.Addr,

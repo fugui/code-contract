@@ -575,23 +575,28 @@ func AggregateProcessCentricWithCSG(db *gorm.DB, agentID uint64, requestedCSGAdd
 		}
 		remoteNode := ""
 		if isRemote {
+			normHost := normalizeRemoteNodeHost(hostIP)
 			if osNodeID > 0 {
 				remoteNode = fmt.Sprintf("node-%d", osNodeID)
-			} else if hostIP != "" {
-				remoteNode = hostIP
+			} else if normHost != "" {
+				remoteNode = normHost
 			} else {
 				remoteNode = "remote-ldc"
 			}
 			groupKey = fmt.Sprintf("remote:%s:%s", remoteNode, strings.ToLower(procName))
 		}
 
+		initExePath := exePath
+		if !isRemote {
+			initExePath = firstNonEmpty(launchPathByPID[pid], exePath)
+		}
 		g, exists := groups[groupKey]
 		if !exists {
 			g = &procAccum{
 				processKey:  groupKey,
 				procName:    procName,
 				exeName:     firstNonEmpty(filepath.Base(exeName), procName),
-				exePath:     firstNonEmpty(launchPathByPID[pid], exePath),
+				exePath:     initExePath,
 				workDir:     workDir,
 				cmdline:     cmdline,
 				fingerprint: fp,
@@ -614,7 +619,7 @@ func AggregateProcessCentricWithCSG(db *gorm.DB, agentID uint64, requestedCSGAdd
 			if g.exeName == "" && exeName != "" {
 				g.exeName = filepath.Base(exeName)
 			}
-			if g.exePath == "" {
+			if g.exePath == "" && !isRemote {
 				g.exePath = firstNonEmpty(launchPathByPID[pid], exePath)
 			}
 			if g.workDir == "" && workDir != "" {
@@ -813,9 +818,16 @@ func AggregateProcessCentricWithCSG(db *gorm.DB, agentID uint64, requestedCSGAdd
 	matchByGroupKey := make(map[string]procSSOTMatchResult, len(groups))
 	activeEnrolledProcIDs := make(map[uint64]struct{})
 	for k, g := range groups {
+		if g.isRemoteLDC {
+			matchByGroupKey[k] = procSSOTMatchResult{
+				enrollStatus:  "UNENROLLED",
+				identityMatch: "NEW",
+			}
+			continue
+		}
 		mr := matchProcessSSOT(ssotMeta, g.exeName, g.cmdline, g.procName, g.lowConf)
 		matchByGroupKey[k] = mr
-		if !g.isRemoteLDC && (len(g.services) > 0 || len(g.subs) > 0) && mr.processID != nil {
+		if (len(g.services) > 0 || len(g.subs) > 0) && mr.processID != nil {
 			activeEnrolledProcIDs[*mr.processID] = struct{}{}
 		}
 	}
@@ -1351,6 +1363,33 @@ func pickPreferredListenIP(existing, candidate string) string {
 		return cand
 	}
 	return cur
+}
+
+func normalizeRemoteNodeHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	for _, prefix := range []string{"tcp://", "dophi_mesh://", "dms://", "dpuc://", "domain://"} {
+		if strings.HasPrefix(strings.ToLower(s), prefix) {
+			s = s[len(prefix):]
+			break
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(s), "ipv4:") {
+		s = s[len("ipv4:"):]
+	}
+	if idx := strings.LastIndex(s, ":"); idx > 0 && idx < len(s)-1 {
+		portPart := s[idx+1:]
+		allDigits := true
+		for i := 0; i < len(portPart); i++ {
+			if portPart[i] < '0' || portPart[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			s = s[:idx]
+		}
+	}
+	return strings.TrimSpace(s)
 }
 
 func launchDirFromPath(launchPath, workDir string) string {

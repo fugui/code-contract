@@ -36,7 +36,7 @@ export const DiscoveryLiveDepGraph: React.FC<DiscoveryLiveDepGraphProps> = ({
 
     const safeLocal = localProcesses ?? [];
     const safeRemote = remoteLdcProcesses ?? [];
-    const allProcs = [...safeLocal, ...safeRemote];
+    const allProcs = [...safeRemote, ...safeLocal];
     const providerByService = new Map<string, { id: string; label: string; sub: string }>();
 
     for (const p of allProcs) {

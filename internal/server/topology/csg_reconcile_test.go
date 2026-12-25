@@ -160,6 +160,17 @@ func TestReconcileLiveCSGWithSSOT_ThreeStates(t *testing.T) {
 				ServerProc:  "pay_svr",
 				IsLocal:     true,
 			},
+			{
+				ServiceName: "RemoteLDCSvc-RemoteLDCSvc",
+				Addr:        "tcp://ipv4:10.1.126.150:20099",
+				Transport:   "TCP",
+				HostIP:      "10.1.126.150",
+				Port:        20099,
+				ServerPID:   90099,
+				ServerProc:  "remote_ldc_svr",
+				IsLocal:     false,
+				IsRemoteLDC: true,
+			},
 		},
 		Subscriptions: []agentproto.CSGSubscription{
 			{

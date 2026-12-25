@@ -239,9 +239,9 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 
 		for _, s := range monRep.Servers {
 			hostIP, port := extractHostIPAndPort(s.ServerAddr)
-			if !isHostLocal(hostIP, localSet) {
+			isLocal := isHostLocal(hostIP, localSet)
+			if !isLocal {
 				report.FilteredRemoteCount++
-				continue
 			}
 			transport := detectTransport(s.ServerAddr)
 			if transport == "" && port > 0 {
@@ -255,7 +255,8 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 				Port:        port,
 				ServerPID:   s.Pid,
 				ServerProc:  s.ProcName,
-				IsLocal:     true,
+				IsLocal:     isLocal,
+				IsRemoteLDC: !isLocal,
 			}
 			report.Services = append(report.Services, svc)
 		}
@@ -266,24 +267,27 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 				continue
 			}
 			clientIP, _ := extractHostIPAndPort(c.ClientAddr)
-			if !isHostLocal(clientIP, localSet) {
+			isLocal := isHostLocal(clientIP, localSet)
+			if !isLocal {
 				report.FilteredRemoteCount++
-				continue
 			}
 			report.RawClients = append(report.RawClients, agentproto.CSGClientEntry{
 				ProcName:    c.ProcName,
 				PID:         c.Pid,
 				ClientAddr:  c.ClientAddr,
 				ServiceName: c.ServerName,
-				IsLocal:     true,
+				IsLocal:     isLocal,
+				IsRemoteLDC: !isLocal,
 			})
-			report.Subscriptions = append(report.Subscriptions, agentproto.CSGSubscription{
-				ClientPID:   c.Pid,
-				ClientProc:  c.ProcName,
-				ClientAddr:  c.ClientAddr,
-				ServiceName: c.ServerName,
-				IsLocal:     true,
-			})
+			if isLocal {
+				report.Subscriptions = append(report.Subscriptions, agentproto.CSGSubscription{
+					ClientPID:   c.Pid,
+					ClientProc:  c.ProcName,
+					ClientAddr:  c.ClientAddr,
+					ServiceName: c.ServerName,
+					IsLocal:     true,
+				})
+			}
 		}
 	}
 
@@ -347,7 +351,7 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 	}
 
 	for _, svc := range report.Services {
-		if svc.ServerPID == 0 {
+		if svc.IsRemoteLDC || !svc.IsLocal || svc.ServerPID == 0 {
 			continue
 		}
 		p, allowed := ensureProc(svc.ServerPID, svc.ServerProc)
@@ -369,7 +373,7 @@ func DiscoverAndFuse(ctx context.Context, cfg DiscovererConfig) (*agentproto.CSG
 	}
 
 	for _, sub := range report.Subscriptions {
-		if sub.ClientPID == 0 {
+		if !sub.IsLocal || sub.ClientPID == 0 {
 			continue
 		}
 		p, allowed := ensureProc(sub.ClientPID, sub.ClientProc)
@@ -445,6 +449,22 @@ func enrichServicesByDlinkSub(ctx context.Context, csgAddr string, timeout time.
 	if len(services) == 0 {
 		return nil
 	}
+	byName := make(map[string][]int)
+	names := make([]string, 0)
+	for i := range services {
+		if services[i].IsRemoteLDC || !services[i].IsLocal {
+			continue
+		}
+		name := services[i].ServiceName
+		if _, exists := byName[name]; !exists {
+			names = append(names, name)
+		}
+		byName[name] = append(byName[name], i)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+
 	enrichCtx, cancel := context.WithTimeout(ctx, defaultSubEnrichBudget)
 	defer cancel()
 
@@ -459,16 +479,6 @@ func enrichServicesByDlinkSub(ctx context.Context, csgAddr string, timeout time.
 	}
 	if _, err := client.ClientID(cappedOpTimeout(enrichCtx, timeout)); err != nil {
 		return err
-	}
-
-	byName := make(map[string][]int)
-	names := make([]string, 0)
-	for i := range services {
-		name := services[i].ServiceName
-		if _, exists := byName[name]; !exists {
-			names = append(names, name)
-		}
-		byName[name] = append(byName[name], i)
 	}
 
 	enrichedNames := 0
