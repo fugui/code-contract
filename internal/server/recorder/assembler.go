@@ -123,14 +123,20 @@ type ExchangeAssembler struct {
 	cancel     context.CancelFunc
 }
 
+type peerProcFallback struct {
+	name string
+	pid  uint32
+}
+
 type assemblerWorker struct {
-	id            int
-	parent        *ExchangeAssembler
-	ch            chan *envelopeFrame
-	pending       map[string]*pendingExchange // key: connKey + "#" + SNO
-	pendingMu     sync.Mutex
-	peerProcNames map[string]string // connKey -> 对端自报进程名
-	stopCh        chan struct{}
+	id                int
+	parent            *ExchangeAssembler
+	ch                chan *envelopeFrame
+	pending           map[string]*pendingExchange // key: connKey + "#" + SNO
+	pendingMu         sync.Mutex
+	peerProcNames     map[string]string           // connKey -> 对端自报进程名
+	peerProcFallbacks map[string]peerProcFallback // connKey -> 用户态 /proc/EgressProxy 反查兜底进程名
+	stopCh            chan struct{}
 }
 
 // NewExchangeAssembler 构建 ExchangeAssembler
@@ -182,12 +188,13 @@ func NewExchangeAssembler(
 	a.workers = make([]*assemblerWorker, cfg.WorkerShards)
 	for i := 0; i < cfg.WorkerShards; i++ {
 		w := &assemblerWorker{
-			id:            i,
-			parent:        a,
-			ch:            make(chan *envelopeFrame, 2048),
-			pending:       make(map[string]*pendingExchange),
-			peerProcNames: make(map[string]string),
-			stopCh:        make(chan struct{}),
+			id:                i,
+			parent:            a,
+			ch:                make(chan *envelopeFrame, 2048),
+			pending:           make(map[string]*pendingExchange),
+			peerProcNames:     make(map[string]string),
+			peerProcFallbacks: make(map[string]peerProcFallback),
+			stopCh:            make(chan struct{}),
 		}
 		a.workers[i] = w
 		go w.run()
@@ -439,6 +446,17 @@ func (a *ExchangeAssembler) FeedConnClosed(agentID uint64, env agentproto.Envelo
 	}
 }
 
+// FeedPeerInfo 投递同机 TCP 入站连接对端进程元信息，作为 peer_proc_name 兜底来源
+func (a *ExchangeAssembler) FeedPeerInfo(agentID uint64, env agentproto.EnvelopeHeader, payload []byte) {
+	connKey := calcConnKey(env.SrcIP(), env.SrcPort, env.DstIP(), env.DstPort, env.ConnSeq)
+	w := a.getWorker(env.SessionOrTaskID, env.ProcessID, connKey)
+	env.EventType = agentproto.EventConnPeerInfo
+	select {
+	case w.ch <- &envelopeFrame{agentID: agentID, header: env, payload: payload}:
+	default:
+	}
+}
+
 func (w *assemblerWorker) run() {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -455,9 +473,12 @@ func (w *assemblerWorker) run() {
 				close(item.drained)
 				continue
 			}
-			if item.header.EventType == agentproto.EventConnClosed {
+			switch item.header.EventType {
+			case agentproto.EventConnClosed:
 				w.handleConnClosed(item.header)
-			} else {
+			case agentproto.EventConnPeerInfo:
+				w.handleConnPeerInfo(item.header, item.payload)
+			default:
 				w.processFrame(item.agentID, item.header, item.payload)
 			}
 		}
@@ -710,6 +731,36 @@ func (w *assemblerWorker) handleConnClosed(env agentproto.EnvelopeHeader) {
 	}
 }
 
+func (w *assemblerWorker) handleConnPeerInfo(env agentproto.EnvelopeHeader, payload []byte) {
+	if len(payload) == 0 {
+		return
+	}
+	var info agentproto.ConnPeerInfoPayload
+	if err := json.Unmarshal(payload, &info); err != nil {
+		return
+	}
+	name := strings.TrimSpace(info.PeerProcName)
+	if name == "" {
+		return
+	}
+	connKey := calcConnKey(env.SrcIP(), env.SrcPort, env.DstIP(), env.DstPort, env.ConnSeq)
+	w.peerProcFallbacks[fmt.Sprintf("%d#%s", env.SessionOrTaskID, connKey)] = peerProcFallback{
+		name: name,
+		pid:  info.PeerPID,
+	}
+}
+
+func (w *assemblerWorker) resolvePeerMeta(sessionID uint64, connKey string) (string, uint32) {
+	key := fmt.Sprintf("%d#%s", sessionID, connKey)
+	if peerProc, ok := w.peerProcNames[key]; ok && peerProc != "" {
+		return peerProc, 0
+	}
+	if fb, ok := w.peerProcFallbacks[key]; ok && fb.name != "" {
+		return fb.name, fb.pid
+	}
+	return "", 0
+}
+
 func (w *assemblerWorker) cleanExpiredPending() {
 	now := time.Now()
 	w.pendingMu.Lock()
@@ -804,8 +855,11 @@ func (w *assemblerWorker) buildSingleRecord(
 		"biz_error":          false,
 		"biz_status_summary": "",
 	}
-	if peerProc, ok := w.peerProcNames[fmt.Sprintf("%d#%s", env.SessionOrTaskID, connKey)]; ok && peerProc != "" {
+	if peerProc, peerPID := w.resolvePeerMeta(env.SessionOrTaskID, connKey); peerProc != "" {
 		meta["peer_proc_name"] = peerProc
+		if peerPID > 0 {
+			meta["peer_pid"] = peerPID
+		}
 	}
 
 	if exType == models.ExchangeMng {
@@ -929,8 +983,11 @@ func (w *assemblerWorker) pendingToRecord(item *pendingExchange, exType string) 
 		"biz_status_summary": "",
 		"consumed_entities":  consumed,
 	}
-	if peerProc, ok := w.peerProcNames[fmt.Sprintf("%d#%s", item.sessionID, item.connKey)]; ok && peerProc != "" {
+	if peerProc, peerPID := w.resolvePeerMeta(item.sessionID, item.connKey); peerProc != "" {
 		meta["peer_proc_name"] = peerProc
+		if peerPID > 0 {
+			meta["peer_pid"] = peerPID
+		}
 	}
 	item.headersJSON["meta"] = meta
 
@@ -1061,8 +1118,11 @@ func (w *assemblerWorker) assembleMatchedRecord(
 		"produced_entities":  produced,
 		"consumed_entities":  consumed,
 	}
-	if peerProc, ok := w.peerProcNames[fmt.Sprintf("%d#%s", item.sessionID, item.connKey)]; ok && peerProc != "" {
+	if peerProc, peerPID := w.resolvePeerMeta(item.sessionID, item.connKey); peerProc != "" {
 		meta["peer_proc_name"] = peerProc
+		if peerPID > 0 {
+			meta["peer_pid"] = peerPID
+		}
 	}
 	item.headersJSON["meta"] = meta
 	hdrBytes, _ := json.Marshal(item.headersJSON)
@@ -1223,6 +1283,11 @@ func (w *assemblerWorker) drainSession(id uint64) {
 	for k := range w.peerProcNames {
 		if strings.HasPrefix(k, prefix) {
 			delete(w.peerProcNames, k)
+		}
+	}
+	for k := range w.peerProcFallbacks {
+		if strings.HasPrefix(k, prefix) {
+			delete(w.peerProcFallbacks, k)
 		}
 	}
 }

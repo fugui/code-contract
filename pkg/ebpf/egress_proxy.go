@@ -79,6 +79,20 @@ type EgressStats struct {
 	MockMiss        int64
 }
 
+type egressPeerOrigin struct {
+	processID uint64
+	pid       uint32
+}
+
+func formatEgressPeerKey(localIP string, localPort uint16, remoteIP string, remotePort uint16) string {
+	lIP := normalizeIPv4String(localIP)
+	rIP := normalizeIPv4String(remoteIP)
+	if lIP == "" || rIP == "" || localPort == 0 || remotePort == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s:%d->%s:%d", lIP, localPort, rIP, remotePort)
+}
+
 // EgressProxy 透明 TCP 出站代理（三态隔离与零泄漏不断连机制）
 type EgressProxy struct {
 	mu                sync.RWMutex
@@ -90,6 +104,7 @@ type EgressProxy struct {
 	frameSink         FrameSinkFunc
 	activeConns       sync.Map // net.Conn -> bool
 	mockHijackedConns sync.Map // net.Conn -> struct{} (被 Mock 接管或已切断真实下游的客户端连接)
+	upstreamPeers     sync.Map // "localIP:localPort->remoteIP:remotePort" -> egressPeerOrigin
 	connSeqGen        uint32
 	closed            chan struct{}
 	statCaptured      int64
@@ -492,6 +507,15 @@ func (p *EgressProxy) handleConnection(clientConn net.Conn) {
 		return
 	}
 	defer targetConn.Close()
+
+	if lAddr, ok1 := targetConn.LocalAddr().(*net.TCPAddr); ok1 {
+		if rAddr, ok2 := targetConn.RemoteAddr().(*net.TCPAddr); ok2 {
+			if peerKey := formatEgressPeerKey(lAddr.IP.String(), uint16(lAddr.Port), rAddr.IP.String(), uint16(rAddr.Port)); peerKey != "" {
+				p.upstreamPeers.Store(peerKey, egressPeerOrigin{processID: processID, pid: pid})
+				defer p.upstreamPeers.Delete(peerKey)
+			}
+		}
+	}
 
 	p.activeConns.Store(clientConn, true)
 	p.activeConns.Store(targetConn, true)
@@ -913,4 +937,24 @@ func detectCSGTransport(addr string) string {
 	default:
 		return "TCP"
 	}
+}
+
+// LookupUpstreamOrigin 反查由 EgressProxy 转发至上游服务端的连接所对应的真实业务进程 PID
+func (p *EgressProxy) LookupUpstreamOrigin(localIP string, localPort uint16, remoteIP string, remotePort uint16) (processID uint64, pid uint32, ok bool) {
+	if p == nil {
+		return 0, 0, false
+	}
+	key := formatEgressPeerKey(localIP, localPort, remoteIP, remotePort)
+	if key == "" {
+		return 0, 0, false
+	}
+	val, exists := p.upstreamPeers.Load(key)
+	if !exists {
+		return 0, 0, false
+	}
+	origin, valid := val.(egressPeerOrigin)
+	if !valid {
+		return 0, 0, false
+	}
+	return origin.processID, origin.pid, true
 }

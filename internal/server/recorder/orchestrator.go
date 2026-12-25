@@ -1377,6 +1377,10 @@ func (o *Orchestrator) readAgentStream(ctx context.Context, sessionID uint64, ag
 			if o.assembler != nil {
 				o.assembler.FeedConnClosed(agentID, header)
 			}
+		case agentproto.EventConnPeerInfo:
+			if o.assembler != nil {
+				o.assembler.FeedPeerInfo(agentID, header, payload)
+			}
 		case agentproto.EventSessionDrained:
 			log.Printf("[Orchestrator] Agent 会话排空信号: session=%d", sessionID)
 			markDone()

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"code-contract/internal/server/callgraph"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/testutil"
 	"code-contract/models"
@@ -571,5 +572,169 @@ func TestExchangeAssembler_BidirectionalMngDoesNotOverwritePeerProcName(t *testi
 	meta, _ := bizHeaders["meta"].(map[string]interface{})
 	if meta["peer_proc_name"] != "WALST" {
 		t.Fatalf("peer_proc_name 被本端应答覆写，期望 WALST，实际 %v", meta["peer_proc_name"])
+	}
+}
+
+func TestExchangeAssembler_PeerInfoFallbackPriorityAndDrain(t *testing.T) {
+	db := testutil.SetupContractDB(t)
+
+	cfg := &AssemblerConfig{
+		WorkerShards:    1,
+		BatchSize:       10,
+		FlushInterval:   20 * time.Millisecond,
+		DefaultTimeout:  5 * time.Second,
+		MaxPendingLimit: 100,
+	}
+	assembler := NewExchangeAssembler(db, nil, nil, nil, nil, cfg)
+	defer assembler.Close()
+
+	makeEnv := func(sessionID uint64, srcIP, dstIP string, srcPort, dstPort uint16, connSeq uint32, evType uint8, ts int64) agentproto.EnvelopeHeader {
+		env := agentproto.EnvelopeHeader{
+			Magic:           agentproto.EnvelopeMagic,
+			ProtoVer:        agentproto.EnvelopeProtoVer,
+			EventType:       evType,
+			SessionOrTaskID: sessionID,
+			ProcessID:       10,
+			CapturedPID:     100,
+			Direction:       agentproto.DirectionIngress,
+			CapturedAtNs:    ts,
+			SrcPort:         srcPort,
+			DstPort:         dstPort,
+			ConnSeq:         connSeq,
+		}
+		env.SetSrcIP(net.ParseIP(srcIP))
+		env.SetDstIP(net.ParseIP(dstIP))
+		return env
+	}
+
+	buildMng := func(procName string) []byte {
+		sess := make([]byte, 88)
+		binary.BigEndian.PutUint16(sess[0:2], crosrpc.MngRoleClient)
+		binary.BigEndian.PutUint16(sess[2:4], crosrpc.MngAuthorizeConn)
+		binary.BigEndian.PutUint32(sess[4:8], 0)
+		copy(sess[8:72], []byte(procName+"\x00"))
+		comm := crosrpc.CommHead{
+			TransportProto: crosrpc.TransportTCP,
+			SNO:            0,
+			Length:         88,
+			HeadLen:        88,
+			MsgType:        crosrpc.MsgTypeMng,
+		}
+		copy(comm.Magic[:], []byte(crosrpc.MagicPrefix))
+		return append(comm.Marshal(), sess...)
+	}
+
+	buildOneway := func(sno uint64, op string) []byte {
+		sessionHead := make([]byte, 160)
+		binary.BigEndian.PutUint16(sessionHead[0:2], 1)
+		binary.BigEndian.PutUint16(sessionHead[2:4], 160)
+		copy(sessionHead[8:72], []byte("WALService-0"))
+		copy(sessionHead[72:136], []byte(op))
+		sessionHead[136] = crosrpc.ReqTypeOneway
+		comm := crosrpc.CommHead{
+			TransportProto: crosrpc.TransportTCP,
+			SNO:            sno,
+			Length:         uint32(len(sessionHead) + 2),
+			HeadLen:        uint16(len(sessionHead)),
+			MsgType:        crosrpc.MsgTypeReq,
+		}
+		copy(comm.Magic[:], []byte(crosrpc.MagicPrefix))
+		return append(append(comm.Marshal(), sessionHead...), 0x08, 0x01)
+	}
+
+	fbBytes := func(pid uint32, name string) []byte {
+		b, _ := json.Marshal(agentproto.ConnPeerInfoPayload{PeerPID: pid, PeerProcName: name})
+		return b
+	}
+
+	s1 := uint64(8101)
+	s2 := uint64(8102)
+
+	// Case 1: 连接 1 仅 FeedPeerInfo -> UNARY、ONEWAY、REQ_ONLY 均注入兜底 peer_proc_name 与 peer_pid
+	assembler.FeedPeerInfo(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45101, 9001, 11, agentproto.EventConnPeerInfo, 1_000_000), fbBytes(200, "order_client"))
+	assembler.Feed(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45101, 9001, 11, agentproto.EventCaptureFrame, 2_000_000),
+		buildCrosReqFrameWithDOTR(1, "WALService-0", "OpUnary", 1, 1, 0, []byte{0x08, 0x01}))
+	assembler.Feed(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45101, 9001, 11, agentproto.EventCaptureFrame, 3_000_000),
+		buildCrosRspFrame(1, crosrpc.MsgTypeRsp, 1, 0, "WALService-0", "OpUnary", []byte{0x08, 0x00}))
+	assembler.Feed(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45101, 9001, 11, agentproto.EventCaptureFrame, 4_000_000),
+		buildOneway(2, "OpOneway"))
+	assembler.Feed(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45101, 9001, 11, agentproto.EventCaptureFrame, 5_000_000),
+		buildCrosReqFrameWithDOTR(3, "WALService-0", "OpReqOnly", 1, 2, 0, []byte{0x08, 0x01}))
+	assembler.FeedConnClosed(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45101, 9001, 11, agentproto.EventConnClosed, 6_000_000))
+
+	// Case 2: MNG 对端自报进程名优先级高于 FeedPeerInfo（MNG 在后也应覆盖兜底）
+	assembler.FeedPeerInfo(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45102, 9001, 12, agentproto.EventConnPeerInfo, 1_000_000), fbBytes(201, "proc_exe_fallback"))
+	assembler.Feed(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45102, 9001, 12, agentproto.EventCaptureFrame, 2_000_000), buildMng("MNG_AUTH_NAME"))
+	assembler.Feed(1, makeEnv(s1, "10.29.92.80", "10.29.92.80", 45102, 9001, 12, agentproto.EventCaptureFrame, 3_000_000),
+		buildOneway(4, "OpAfterMng"))
+
+	// Case 3: 另一会话 s2 的兜底不应受 DrainSession(s1) 影响
+	assembler.FeedPeerInfo(1, makeEnv(s2, "10.29.92.80", "10.29.92.80", 45201, 9001, 21, agentproto.EventConnPeerInfo, 1_000_000), fbBytes(300, "s2_client"))
+	assembler.drainRecording(s1)
+
+	// drainRecording(s1) 后 s1 兜底应被清理
+	for _, w := range assembler.workers {
+		for k := range w.peerProcFallbacks {
+			if len(k) >= 5 && k[:5] == "8101#" {
+				t.Fatalf("expected s1 peerProcFallbacks cleared after drainRecording, found %s", k)
+			}
+		}
+	}
+
+	// s2 兜底仍保留
+	assembler.Feed(1, makeEnv(s2, "10.29.92.80", "10.29.92.80", 45201, 9001, 21, agentproto.EventCaptureFrame, 2_000_000),
+		buildOneway(5, "OpS2"))
+	assembler.Flush()
+	time.Sleep(80 * time.Millisecond)
+
+	var s1Records []models.RpcRecord
+	if err := db.Where("session_id = ?", s1).Order("seq_no ASC, id ASC").Find(&s1Records).Error; err != nil {
+		t.Fatalf("query s1 records: %v", err)
+	}
+	byOp := make(map[string]models.RpcRecord)
+	for _, r := range s1Records {
+		if r.Operation != "" {
+			byOp[r.Operation] = r
+		}
+	}
+	for _, op := range []string{"OpUnary", "OpOneway", "OpReqOnly"} {
+		rec, ok := byOp[op]
+		if !ok {
+			t.Fatalf("missing record for %s", op)
+		}
+		var hdr map[string]interface{}
+		_ = json.Unmarshal([]byte(rec.HeadersJSON), &hdr)
+		meta, _ := hdr["meta"].(map[string]interface{})
+		if meta["peer_proc_name"] != "order_client" {
+			t.Fatalf("%s peer_proc_name = %v, want order_client", op, meta["peer_proc_name"])
+		}
+		if pidVal, _ := meta["peer_pid"].(float64); uint32(pidVal) != 200 {
+			t.Fatalf("%s peer_pid = %v, want 200", op, meta["peer_pid"])
+		}
+	}
+	recMng := byOp["OpAfterMng"]
+	var mngHdr map[string]interface{}
+	_ = json.Unmarshal([]byte(recMng.HeadersJSON), &mngHdr)
+	mngMeta, _ := mngHdr["meta"].(map[string]interface{})
+	if mngMeta["peer_proc_name"] != "MNG_AUTH_NAME" {
+		t.Fatalf("expected MNG name to override fallback, got %v", mngMeta["peer_proc_name"])
+	}
+	if _, hasPID := mngMeta["peer_pid"]; hasPID {
+		t.Fatalf("expected peer_pid omitted when resolved from MNG, got %v", mngMeta["peer_pid"])
+	}
+
+	// 验证与 callgraph.HydrateRecords 串联后 PeerProcName 正确水合
+	hydrated := callgraph.HydrateRecords(db, nil, []models.RpcRecord{byOp["OpUnary"]})
+	if len(hydrated) != 1 || hydrated[0].PeerProcName != "order_client" {
+		t.Fatalf("HydrateRecords PeerProcName mismatch: %+v", hydrated)
+	}
+
+	var s2Records []models.RpcRecord
+	if err := db.Where("session_id = ?", s2).Find(&s2Records).Error; err != nil || len(s2Records) != 1 {
+		t.Fatalf("expected 1 s2 record, got %d err=%v", len(s2Records), err)
+	}
+	s2Hydrated := callgraph.HydrateRecords(db, nil, s2Records)
+	if s2Hydrated[0].PeerProcName != "s2_client" {
+		t.Fatalf("expected s2 fallback preserved, got %q", s2Hydrated[0].PeerProcName)
 	}
 }

@@ -3,6 +3,7 @@ package ebpf
 import (
 	"bufio"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -386,6 +387,19 @@ func parsePortFromAddr(raw string) uint16 {
 	return uint16(p)
 }
 
+type acceptedConnKey struct {
+	pid uint32
+	fd  int32
+}
+
+type acceptedConnEntry struct {
+	inode   string
+	srcIP   net.IP
+	srcPort uint16
+	dstIP   net.IP
+	dstPort uint16
+}
+
 // Manager eBPF 探针装载、规则热更新与生命周期自洁中枢
 type Manager struct {
 	mu                 sync.Mutex
@@ -402,6 +416,8 @@ type Manager struct {
 	attached           bool
 	watcherStop        chan struct{}
 	sessionID          uint64
+	acceptedConnsMu    sync.Mutex
+	acceptedConns      map[acceptedConnKey]*acceptedConnEntry
 
 	monitoredProcs      map[uint64]*MonitoredProc // processID -> MonitoredProc
 	statBypassed        int64
@@ -594,6 +610,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		scanner:             NewProcScannerWithRootPath(cfg.ProcRoot, cfg.RootPath),
 		ingressReader:       reader,
 		monitoredProcs:      make(map[uint64]*MonitoredProc),
+		acceptedConns:       make(map[acceptedConnKey]*acceptedConnEntry),
 		effectiveCgroupPath: effectiveCgroup,
 		cgroupFSType:        cgroupFS,
 		kernelRelease:       kernelRel,
@@ -646,6 +663,158 @@ func (m *Manager) IsAttached() bool {
 	return m.attached
 }
 
+func (m *Manager) resetAcceptedConns() {
+	m.acceptedConnsMu.Lock()
+	m.acceptedConns = make(map[acceptedConnKey]*acceptedConnEntry)
+	m.acceptedConnsMu.Unlock()
+}
+
+func (m *Manager) resolveAndEmitLocalPeerInfo(
+	sessionID uint64,
+	processID uint64,
+	targetServerPID uint32,
+	srcIP net.IP,
+	srcPort uint16,
+	dstIP net.IP,
+	dstPort uint16,
+	connSeq uint32,
+) {
+	if m.cfg.FrameSink == nil || m.scanner == nil || srcPort == 0 || srcIP == nil || dstIP == nil {
+		return
+	}
+	srcV4 := srcIP.To4()
+	dstV4 := dstIP.To4()
+	if srcV4 == nil || dstV4 == nil {
+		return
+	}
+	if !m.scanner.IsLocalHostIP(srcV4.String()) {
+		return
+	}
+
+	selfPID := m.cfg.AgentPID
+	if selfPID == 0 {
+		selfPID = uint32(os.Getpid())
+	}
+
+	var peerPID uint32
+	var viaProxy bool
+	if m.egressProxy != nil {
+		if _, origPID, ok := m.egressProxy.LookupUpstreamOrigin(srcV4.String(), srcPort, dstV4.String(), dstPort); ok && origPID > 0 {
+			peerPID = origPID
+			viaProxy = true
+		}
+	}
+	if peerPID == 0 {
+		foundPID, _, err := m.scanner.FindPeerProcessForTuple(dstV4.String(), dstPort, srcV4.String(), srcPort, targetServerPID)
+		if err != nil || foundPID == 0 || foundPID == selfPID {
+			return
+		}
+		peerPID = foundPID
+	}
+
+	procName := strings.TrimSpace(m.scanner.ReadProcessName(peerPID))
+	if procName == "" {
+		return
+	}
+
+	payload, err := json.Marshal(agentproto.ConnPeerInfoPayload{
+		PeerPID:      peerPID,
+		PeerProcName: procName,
+		ViaProxy:     viaProxy,
+	})
+	if err != nil {
+		return
+	}
+
+	env := agentproto.EnvelopeHeader{
+		Magic:           agentproto.EnvelopeMagic,
+		ProtoVer:        agentproto.EnvelopeProtoVer,
+		EventType:       agentproto.EventConnPeerInfo,
+		SessionOrTaskID: sessionID,
+		ProcessID:       processID,
+		CapturedPID:     targetServerPID,
+		Direction:       agentproto.DirectionIngress,
+		TransportProto:  crosrpc.TransportTCP,
+		CapturedAtNs:    time.Now().UnixNano(),
+		SrcPort:         srcPort,
+		DstPort:         dstPort,
+		ConnSeq:         connSeq,
+	}
+	env.SetSrcIP(srcV4)
+	env.SetDstIP(dstV4)
+	m.cfg.FrameSink(agentproto.MarshalEnvelope(env, payload))
+}
+
+func (m *Manager) processIngressChunk(chunk IngressChunk) {
+	if chunk.SrcPort == 0 && chunk.ConnSeq > 0 && m.scanner != nil {
+		key := acceptedConnKey{pid: chunk.PID, fd: int32(chunk.ConnSeq)}
+		m.acceptedConnsMu.Lock()
+		cached := m.acceptedConns[key]
+		m.acceptedConnsMu.Unlock()
+
+		var resolved *acceptedConnEntry
+		var emitNew bool
+		if cached == nil || (chunk.Direction == 1 && chunk.StreamOff == 0) {
+			if sock, ok := m.scanner.ScanProcessSocketByFD(chunk.PID, int32(chunk.ConnSeq)); ok && sock.RemPort > 0 {
+				remV4 := net.ParseIP(sock.RemIP).To4()
+				localV4 := net.ParseIP(sock.LocalIP).To4()
+				if remV4 != nil && localV4 != nil {
+					isNew := cached == nil || cached.inode != sock.Inode || cached.srcPort != sock.RemPort || !cached.srcIP.Equal(remV4)
+					entry := &acceptedConnEntry{
+						inode:   sock.Inode,
+						srcIP:   append(net.IP(nil), remV4...),
+						srcPort: sock.RemPort,
+						dstIP:   append(net.IP(nil), localV4...),
+						dstPort: sock.LocalPort,
+					}
+					m.acceptedConnsMu.Lock()
+					m.acceptedConns[key] = entry
+					m.acceptedConnsMu.Unlock()
+					resolved = entry
+					emitNew = isNew
+				}
+			} else if chunk.Direction == 1 && chunk.StreamOff == 0 && cached != nil {
+				m.acceptedConnsMu.Lock()
+				delete(m.acceptedConns, key)
+				m.acceptedConnsMu.Unlock()
+			} else {
+				resolved = cached
+			}
+		} else {
+			resolved = cached
+		}
+
+		if resolved != nil {
+			if emitNew {
+				m.resolveAndEmitLocalPeerInfo(
+					chunk.SessionID,
+					chunk.ProcessID,
+					chunk.PID,
+					resolved.srcIP,
+					resolved.srcPort,
+					resolved.dstIP,
+					resolved.dstPort,
+					chunk.ConnSeq,
+				)
+			}
+			chunk.SrcIP = resolved.srcIP
+			chunk.SrcPort = resolved.srcPort
+			chunk.DstIP = resolved.dstIP
+			chunk.DstPort = resolved.dstPort
+		}
+	}
+
+	res, _ := m.ingressReader.FeedChunk(chunk)
+	if res.HasGap && m.cfg.Verbose {
+		log.Printf("[eBPF][Ingress] 检测到流断层 (Gap): pid=%d connSeq=%d dir=%d streamOff=%d", chunk.PID, chunk.ConnSeq, chunk.Direction, chunk.StreamOff)
+	}
+	if m.cfg.FrameSink != nil {
+		for _, env := range res.Frames {
+			m.cfg.FrameSink(env)
+		}
+	}
+}
+
 // StartIngressReaderLoop 启动 RingBuf 消费循环
 func (m *Manager) startRingbufConsumer(rb *ringbuf.Reader) {
 	go func() {
@@ -681,7 +850,7 @@ func (m *Manager) startRingbufConsumer(rb *ringbuf.Reader) {
 			}
 			data := b[52 : 52+dataLen]
 
-			chunk := IngressChunk{
+			m.processIngressChunk(IngressChunk{
 				SessionID: sessionID,
 				ProcessID: processID,
 				PID:       pid,
@@ -693,17 +862,7 @@ func (m *Manager) startRingbufConsumer(rb *ringbuf.Reader) {
 				ConnSeq:   connSeq,
 				StreamOff: streamOff,
 				Data:      data,
-			}
-
-			res, _ := m.ingressReader.FeedChunk(chunk)
-			if res.HasGap && m.cfg.Verbose {
-				log.Printf("[eBPF][Ingress] 检测到流断层 (Gap): pid=%d connSeq=%d dir=%d streamOff=%d", pid, connSeq, direction, streamOff)
-			}
-			if m.cfg.FrameSink != nil {
-				for _, env := range res.Frames {
-					m.cfg.FrameSink(env)
-				}
-			}
+			})
 		}
 	}()
 }
@@ -727,6 +886,7 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 	}
 
 	m.sessionID = sessionID
+	m.resetAcceptedConns()
 
 	// 1. 若尚未挂载探针，执行内核探针挂载
 	if !m.attached {
@@ -879,6 +1039,17 @@ func (m *Manager) SyncMonitors(sessionID uint64, specs []agentproto.ProcessMonit
 									}
 									if pErr := m.objs.IngConnMap.Put(pfd, conn); pErr != nil {
 										log.Printf("[eBPF] 预热入站连接 (pid=%d, fd=%d) 警告: %v", targetPID, isock.FD, pErr)
+									} else {
+										m.resolveAndEmitLocalPeerInfo(
+											sessionID,
+											spec.ProcessID,
+											targetPID,
+											net.ParseIP(isock.RemIP),
+											isock.RemPort,
+											net.ParseIP(isock.LocalIP),
+											isock.LocalPort,
+											conn.ConnSeq,
+										)
 									}
 								}
 							}
@@ -979,6 +1150,7 @@ func (m *Manager) ArmStandby(specs []agentproto.ProcessMonitorSpec) ([]agentprot
 
 	// 待命状态脱落大流量 Tracepoints，并置为 PASSTHROUGH 模式
 	m.detachCaptureTracepointsLocked()
+	m.resetAcceptedConns()
 	m.clearReplayMQExemptPortsLocked()
 	if m.egressProxy != nil {
 		m.egressProxy.SetMode(ModePassthrough)
@@ -1154,6 +1326,7 @@ func (m *Manager) StopCapture() {
 		m.egressProxy.DrainAndSetPassthrough(200 * time.Millisecond)
 	}
 	m.detachCaptureTracepointsLocked()
+	m.resetAcceptedConns()
 	m.sessionID = 0
 	m.replayMode = false
 	m.clearReplayMQExemptPortsLocked()
@@ -1214,6 +1387,7 @@ func (m *Manager) ResetPassthrough() {
 	defer m.mu.Unlock()
 
 	m.detachCaptureTracepointsLocked()
+	m.resetAcceptedConns()
 	if m.egressProxy != nil {
 		m.egressProxy.ExitReplayMock()
 	}
@@ -1524,6 +1698,7 @@ func (m *Manager) purgeLocked() {
 		m.watcherStop = nil
 	}
 	m.detachCaptureTracepointsLocked()
+	m.resetAcceptedConns()
 	m.clearReplayMQExemptPortsLocked()
 
 	// 1. 关闭 RingBuf Reader

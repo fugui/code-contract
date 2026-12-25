@@ -43,6 +43,7 @@ const (
 	EventCSGObservation    = uint8(0x08) // EgressProxy dlink 旁路观测到的 CSG SUB_ACK/PUB/NOTIFY 事件
 	EventContractEvent     = uint8(0x09) // Pub/Sub 契约事件采集帧 (ADR-42)
 	EventPubsubObservation = uint8(0x0A) // Pub/Sub 盲录观测采集帧 (ADR-46)
+	EventConnPeerInfo      = uint8(0x0B) // 同机 TCP 入站连接对端进程元信息（纯用户态 /proc + EgressProxy 反查兜底）
 
 	// RefKind 资产类型
 	RefKindRecordingSession = uint8(0)
@@ -85,6 +86,13 @@ type DiscoveredProcess struct {
 	Transports   []string `json:"transports,omitempty"`
 	LoadedLibs   []string `json:"loaded_libs,omitempty"`
 	CSGEndpoint  string   `json:"csg_endpoint,omitempty"`
+}
+
+// ConnPeerInfoPayload 同机 TCP 入站连接对端进程元信息载荷（EventConnPeerInfo）
+type ConnPeerInfoPayload struct {
+	PeerPID      uint32 `json:"peer_pid,omitempty"`
+	PeerProcName string `json:"peer_proc_name"`
+	ViaProxy     bool   `json:"via_proxy,omitempty"`
 }
 
 var (

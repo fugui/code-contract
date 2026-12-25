@@ -25,8 +25,9 @@ const CommUIDWildcard uint32 = 0xFFFFFFFF
 
 // ProcScanner 负责以只读方式解析 /proc 文件系统 (零 os/exec 依赖)
 type ProcScanner struct {
-	root     string
-	rootPath string
+	root       string
+	rootPath   string
+	localIPsFn func() map[string]bool
 }
 
 // NewProcScanner 创建 procfs 扫描器，支持自定义根目录便于单测
@@ -58,6 +59,69 @@ func (s *ProcScanner) RootPath() string {
 		return ""
 	}
 	return s.rootPath
+}
+
+// SetLocalIPsFunc 注入本机网卡 IPv4 集合获取函数（用于单测隔离真实网卡地址）
+func (s *ProcScanner) SetLocalIPsFunc(fn func() map[string]bool) {
+	if s == nil {
+		return
+	}
+	s.localIPsFn = fn
+}
+
+func normalizeIPv4String(raw string) string {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return ""
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	return ""
+}
+
+// IsLocalHostIP 判断给定 IP 是否属于本机（回环地址或本机网卡 IPv4 地址）
+func (s *ProcScanner) IsLocalHostIP(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	target := v4.String()
+	if s != nil && s.localIPsFn != nil {
+		return s.localIPsFn()[target]
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		var cand net.IP
+		switch v := addr.(type) {
+		case *net.IPNet:
+			cand = v.IP
+		case *net.IPAddr:
+			cand = v.IP
+		}
+		if cv4 := cand.To4(); cv4 != nil && cv4.String() == target {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadProcessName 读取指定 PID 的进程名（优先 /proc/<pid>/exe 基名，回退 /proc/<pid>/comm）
+func (s *ProcScanner) ReadProcessName(pid uint32) string {
+	if s == nil || pid == 0 {
+		return ""
+	}
+	return s.readExeName(pid)
 }
 
 // cleanProcPath 清洗 /proc/<pid>/exe 或 cwd 的路径字符串（去除 " (deleted)" 后缀并做 Clean）
@@ -861,6 +925,152 @@ func (s *ProcScanner) FindPeerPIDForLocalPort(localPort uint16) (uint32, error) 
 	}
 
 	return 0, nil
+}
+
+// ScanProcessSocketByFD 按目标进程 PID 与 FD 编号反查 TCP_ESTABLISHED 套接字四元组与 inode
+func (s *ProcScanner) ScanProcessSocketByFD(pid uint32, fd int32) (EstablishedSocket, bool) {
+	if s == nil || pid == 0 || fd < 0 {
+		return EstablishedSocket{}, false
+	}
+	fdLink := filepath.Join(s.root, strconv.FormatUint(uint64(pid), 10), "fd", strconv.FormatInt(int64(fd), 10))
+	linkTarget, err := os.Readlink(fdLink)
+	if err != nil || !strings.HasPrefix(linkTarget, "socket:[") || !strings.HasSuffix(linkTarget, "]") {
+		return EstablishedSocket{}, false
+	}
+	inode := linkTarget[8 : len(linkTarget)-1]
+	if inode == "" || inode == "0" {
+		return EstablishedSocket{}, false
+	}
+
+	files, err := s.openProcNetFiles(pid, "tcp", "tcp6")
+	if err != nil {
+		return EstablishedSocket{}, false
+	}
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
+
+	for _, f := range files {
+		scanner := bufio.NewScanner(f)
+		if scanner.Scan() { // 跳过标题行
+			for scanner.Scan() {
+				fields := strings.Fields(scanner.Text())
+				if len(fields) < 10 {
+					continue
+				}
+				if fields[3] != "01" || fields[9] != inode {
+					continue
+				}
+				localIP, localPort, lErr := parseHexAddr(fields[1])
+				if lErr != nil {
+					continue
+				}
+				remIP, remPort, rErr := parseHexAddr(fields[2])
+				if rErr != nil {
+					continue
+				}
+				return EstablishedSocket{
+					FD:        fd,
+					Inode:     inode,
+					LocalIP:   localIP,
+					LocalPort: localPort,
+					RemIP:     remIP,
+					RemPort:   remPort,
+				}, true
+			}
+		}
+	}
+	return EstablishedSocket{}, false
+}
+
+// FindPeerProcessForTuple 依据服务端视角四元组精确反查同机客户端进程 PID 与可执行文件名
+func (s *ProcScanner) FindPeerProcessForTuple(serverLocalIP string, serverLocalPort uint16, clientRemIP string, clientRemPort uint16, excludePID uint32) (uint32, string, error) {
+	if s == nil || serverLocalPort == 0 || clientRemPort == 0 {
+		return 0, "", nil
+	}
+	srvIP := normalizeIPv4String(serverLocalIP)
+	cliIP := normalizeIPv4String(clientRemIP)
+	if srvIP == "" || cliIP == "" {
+		return 0, "", nil
+	}
+
+	files, err := s.openProcNetFiles(excludePID, "tcp", "tcp6")
+	if err != nil {
+		return 0, "", err
+	}
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
+
+	var targetInode string
+	for _, f := range files {
+		scanner := bufio.NewScanner(f)
+		if scanner.Scan() { // 跳过标题行
+			for scanner.Scan() {
+				fields := strings.Fields(scanner.Text())
+				if len(fields) < 10 || fields[3] != "01" {
+					continue
+				}
+				localIP, localPort, lErr := parseHexAddr(fields[1])
+				if lErr != nil {
+					continue
+				}
+				remIP, remPort, rErr := parseHexAddr(fields[2])
+				if rErr != nil {
+					continue
+				}
+				if localPort == clientRemPort && remPort == serverLocalPort &&
+					normalizeIPv4String(localIP) == cliIP && normalizeIPv4String(remIP) == srvIP {
+					targetInode = fields[9]
+					break
+				}
+			}
+		}
+		if targetInode != "" && targetInode != "0" {
+			break
+		}
+	}
+
+	if targetInode == "" || targetInode == "0" {
+		return 0, "", nil
+	}
+
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return 0, "", err
+	}
+
+	targetPattern := fmt.Sprintf("socket:[%s]", targetInode)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pidNum, pErr := strconv.ParseUint(entry.Name(), 10, 32)
+		if pErr != nil {
+			continue
+		}
+		pid := uint32(pidNum)
+		if excludePID > 0 && pid == excludePID {
+			continue
+		}
+		fdDir := filepath.Join(s.root, entry.Name(), "fd")
+		fds, fErr := os.ReadDir(fdDir)
+		if fErr != nil {
+			continue
+		}
+		for _, fd := range fds {
+			linkTarget, rErr := os.Readlink(filepath.Join(fdDir, fd.Name()))
+			if rErr == nil && linkTarget == targetPattern {
+				return pid, s.readExeName(pid), nil
+			}
+		}
+	}
+
+	return 0, "", nil
 }
 
 func (s *ProcScanner) readCmdline(pid uint32) string {
